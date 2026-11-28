@@ -7,7 +7,7 @@ Set up an SSH `ProxyCommand` block so editors and standard file tools can connec
 simstim ssh-config
 ```
 
-This writes `~/.ssh/simstim/config` and `~/.ssh/simstim/known_hosts` with a per-laptop Ed25519 host key, and asks before adding `Include ~/.ssh/simstim/config` to the top of `~/.ssh/config`. Run `simstim ssh-config --remove` to undo both.
+This writes `~/.ssh/simstim/config` and `~/.ssh/simstim/known_hosts` with a per-laptop Ed25519 host key, and asks before adding `Include ~/.ssh/simstim/config` to the top of `~/.ssh/config` (pass `-y` or `--yes` to add it without asking). Run `simstim ssh-config --remove` to undo both.
 
 SSH ends in the client on your laptop, so no SSH daemon listens in the session. Only interactive shells, `exec`, `subsystem sftp` (`github.com/pkg/sftp`), and loopback `direct-tcpip` forwards are allowed. Agent forwarding (`-A`), X11 (`-X`), reverse port forwarding (`-R`), `SendEnv`, and non-loopback forwards are refused.
 
@@ -27,7 +27,7 @@ rsync -av ./dir/ auth-fix.my-server.simstim:dir/
 
 Open `<session>.<host>.simstim` as a Remote-SSH host:
 
-- **VS Code and Cursor:** set `"remote.SSH.localServerDownload": "always"` so the editor uploads its server over SFTP without needing extra network rules.
+- **VS Code and Cursor:** set `"remote.SSH.localServerDownload": "always"` so the editor uploads its server over SFTP even when a session's network policy is narrowed (`balanced` or `locked`).
 - **Zed:** enable `upload_binary_over_ssh` in your Zed settings.
 
 > [!WARNING]

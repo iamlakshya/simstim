@@ -11,7 +11,12 @@ simstim host restore my-server
 
 `--all` also restarts sessions whose holder stopped for another reason. A process that was running when the host stopped does not come back; the conversation does.
 
-A session that had [secrets](secrets.md) comes back without them, because nothing on the host keeps them. Its terminal and the launcher say so; start a new session to pass them again.
+A session that had laptop-fetched [secrets](secrets.md) or [SSH keys](ssh-keys.md) comes back without them, because nothing on the host keeps them. Its terminal and the launcher say so; pass `--secret` to `resume`, or start a new session, to provide them again.
+
+## Walled and microvm sessions
+
+- **Lazy restore for idle microVMs:** after a host restart, a `microvm` session that was not actively `working` or `starting` before the reboot is marked `stopped` (`lazy restore: wakes on attach`) so idle microVMs use no RAM at boot. Attaching to it, running `simstim resume`, or running `simstim host restore <host> --all` wakes it.
+- **Kept caches and state:** a walled session's kept package caches (`sandbox.keep_caches`), `sandbox.keep` files, `/work` workspace (or microVM `disk.img`) and agent state folders survive reboots. Any laptop files copied with `--copy` are marked pending until the next client-driven resume.
 
 ## What comes back
 
@@ -38,7 +43,7 @@ The agent table lists each agent's resume command. An older helper did not keep 
 simstim stop my-server/app
 ```
 
-A stopped session appears as `stopped` in `ls` and stays stopped after a host restart. Bring it back whenever you need it with `attach` (which wakes a stopped session on demand), `resume`, or `host restore <host> --all`. Use `kill` when you want to stop a session and remove its files.
+A stopped session appears as `stopped` in `ls` and stays stopped after a host restart. Bring it back whenever you need it with `attach` (which wakes a stopped session on demand), `resume`, or `host restore <host> --all`. Use `rm` when you want to stop a session and remove its files.
 
 ## Bring back one session
 
@@ -56,7 +61,7 @@ Both start the agent again as [what comes back](#what-comes-back) says, in the s
 | Sessions | Every session that a host restart stopped, or with `--all`, stopped or crashed sessions | The one you name, however its agent ended or stopped |
 | When | At boot, or when you run it | When you run it |
 | Tries | Three for each session, then it skips the session | As many as you like. A resume also gives restore its three tries again. |
-| Secrets | None: nothing can fetch them from your laptop | Fetched again on your laptop: those that `hosts.toml` gives the host, and those you pass with `--secret` ([secrets](secrets.md#after-a-resume)) |
+| Secrets | None: nothing can fetch them from your laptop | Fetched again on your laptop: those that `hosts.toml` gives the host, plus `--secret` ([secrets](secrets.md#after-a-resume)) |
 | Alert | `restored` | `started`, as for a new session |
 | First | Nothing to stop: the restart stopped it all | Stops the old holder. With systemd, it also stops any process that the agent left in the session. |
 | At the same time | One at a time for each session, with a resume or a delete | The same: another one says that the session is busy |

@@ -2,6 +2,9 @@
 
 A repository can prepare each new session itself: install dependencies, start a database, write a config file. Put an executable script at `.simstim/setup` in the repository. When a session starts in the repository, or in a new worktree of it, the script runs in the session's terminal before the agent, so you see its output when you attach.
 
+> [!NOTE]
+> Repository hooks (`.simstim/setup`, `.simstim/resume`, `.simstim/stop`) and host hooks (`~/.config/simstim/hooks/*`) currently run on unwalled sessions (`--wall none --downgrade`). Walled sessions (`process`, `gvisor` and `microvm`) do not run these hooks today; prepare walled sessions with `--copy`, `--seed`, `sandbox.env` or a custom microVM image (`--image`) instead ([sandboxes](sandboxes.md), [session images](images.md)).
+
 ## Write the script
 
 <!-- test: skip (writes files in a repository) -->

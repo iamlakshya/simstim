@@ -6,12 +6,14 @@ The debug mode records why a session goes wrong, such as a lag while you type or
 
 Add `--debug` to any command, or to the launcher:
 
+<!-- test: help (attaches to a session) -->
 ```sh
 simstim --debug attach my-vps/auth-fix
 ```
 
 `--debug` alone turns on every category. To turn on some only, list them in the `=` form:
 
+<!-- test: help (attaches to a session) -->
 ```sh
 simstim --debug=attach,net attach my-vps/auth-fix
 ```
@@ -44,6 +46,7 @@ The launcher prints no such line. Its header shows `debug` instead, and a notice
 
 `debug start` turns on the debug of a session that already runs, from any terminal. The session does not restart:
 
+<!-- test: help (needs a running session) -->
 ```sh
 simstim debug start my-vps/auth-fix
 ```
@@ -87,6 +90,7 @@ While a bundle is being written, the header says `bundling…`. A notice then gi
 
 While the session's `runtime` category is on, the session's process on the host keeps the newest 10 s or so of Go's execution trace. This is the session's recent debug record. Just after a lag, run this from a second terminal:
 
+<!-- test: help (needs a running session) -->
 ```sh
 simstim debug save my-vps/auth-fix
 ```
@@ -104,6 +108,7 @@ A window saved by itself has `auto-` before `flight-` in its name. Each folder k
 
 ## Write a profile
 
+<!-- test: help (needs a running session) -->
 ```sh
 simstim debug profile my-vps/auth-fix cpu --for 1m
 simstim debug profile my-vps/auth-fix heap
@@ -136,6 +141,7 @@ On the host, in `~/.local/state/simstim/`, or under `$XDG_STATE_HOME` there:
 
 `debug bundle` collects the debug files into one archive in the current folder. It works over every kind of host, one made with `host create docker` or `e2b` too:
 
+<!-- test: help (needs a running session) -->
 ```sh
 simstim debug bundle my-vps/auth-fix
 ```
@@ -200,12 +206,14 @@ The replacement is a best effort. A log line can hold a name that the bundle doe
 
 To copy a host's files without the bundle, use the target that you gave to `host add`:
 
+<!-- test: skip (copies files from a host) -->
 ```sh
 scp -r 'my-vps:.local/state/simstim/sessions/<id>/debug*' .
 ```
 
 `scp` cannot reach a host made with `host create docker` or `e2b`, because the client reaches those through the provider's API. For a Docker host, use `docker cp` with the machine's `id` in `~/.config/simstim/hosts.toml`. The sessions run as the user `user`, or as `root` when the container could not add that user:
 
+<!-- test: skip (copies files from a Docker container) -->
 ```sh
 docker cp <container>:/home/user/.local/state/simstim/sessions/<id>/debug.jsonl .
 ```
@@ -237,4 +245,4 @@ Profiles and saved windows hold function and file names, counts, sizes and times
 
 ## An older host helper
 
-When the helper on a host predates the debug mode, `debug start` says that it is too old. `debug bundle` says the same of a helper without the bundle. Update it with `simstim host add <host>`. A session that started before the update keeps its old process, which has no debug mode. Debug works once that session starts again.
+When the helper on a host predates the debug mode, `debug start` says that it is too old. `debug bundle` says the same of a helper without the bundle. Update it with `simstim host upgrade <host>`. A session that started before the update keeps its old process, which has no debug mode. Debug works once that session starts again.

@@ -2,15 +2,17 @@
 
 A session can get its own git worktree and branch, so several agents can work in one repository without touching each other's files.
 
+<!-- test: help (needs a repository on the host) -->
 ```sh
 simstim new my-server --agent claude --dir ~/src/app --name auth-fix --worktree --detach
 ```
 
 The session starts in a new worktree next to the repository, on a branch named after the session. `--base main` starts the branch from `main` instead of the current `HEAD`.
 
+- On `process` and `gvisor` sandboxes, the new worktree is mounted into the sandbox at `/work/<name>`. A `microvm` sandbox uses its own session disk at `/work` instead; pass `--seed .` to bring a laptop repository into a microVM and [`simstim pull`](pull.md) to bring commits back.
 - The worktree is locked while the session lives, so `git worktree prune` leaves it alone.
 - Files listed in the repository's `.worktreeinclude` (one pattern a line, for example `.env`) are copied into the new worktree. The rules for the copy are in [what `.worktreeinclude` copies](#what-worktreeinclude-copies).
-- If the repository has a [setup script](setup-hooks.md), it runs in the new worktree after the copy, before the agent, once you trust the repository.
+- On unwalled sessions (`--wall none --downgrade`), if the repository has a [setup script](setup-hooks.md), it runs in the new worktree after the copy, before the agent, once you trust the repository.
 - When you delete the session, the worktree is removed only if nothing would be lost: no uncommitted changes and no commits that are not on another branch. Otherwise it stays, and the client says where.
 
 In the launcher, press `n`, then `+wt` at the end of the quick-start line, or `ctrl+f` for the form, which has a worktree switch.

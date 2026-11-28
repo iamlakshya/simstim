@@ -62,6 +62,18 @@ Enter or `y` starts the agent again in the same session, as `resume` does, then 
 simstim send my-server/app "run the tests and fix what fails"
 ```
 
+## Stop or rename a session
+
+`stop` stops a session's agent (and its sandbox wall) while keeping its folder, manifest, worktree and conversation on disk so you can wake it later with `attach` or `resume`:
+
+<!-- test: help (needs a session) -->
+```sh
+simstim stop my-server/app
+simstim rename my-server/app auth-fix
+```
+
+`rename` changes a session's display name (up to 64 characters; names shaped like a session ID are refused). Its ID stays the same, so scripts that hold `<host>/<id>` keep working.
+
 ## Start an agent again
 
 `resume` starts an ended agent again, in the same session, and attaches. On an agent that still runs, it attaches, with a note. With `--detach`, it says that the agent runs, and exits with 0. `--memory-max` and `--secret` change nothing while the agent runs, and `resume` says so: pass them again after the agent ends.
@@ -96,7 +108,7 @@ app on my-server
   Attach          simstim attach my-server/abcd2345
 ```
 
-The state says where the client learnt it, and why an agent ended, such as `errored (exit code 3, from process)`. A detail that the state does not say has its own line, such as the reason of a start that failed. With `--screen`, `show` prints the session's last screen as plain text, one line per row, with no escape sequences. With `--json`, `show` prints the session as one object, with `host`, `address` and every field that has a value (and a `screen` array when combined with `--screen`). [Use in scripts](scripting.md) has its keys. Without a session, at a terminal, `show` opens the list of sessions. It never starts a stopped host. When a provider script says that the host is stopped, `show` says so, and names `simstim host start`.
+The state says where the client learnt it, and why an agent ended, such as `errored (exit code 3, from process)`. A detail that the state does not say has its own line, such as the reason of a start that failed, the `Sandbox` wall level and preset (with `!` when downgraded), `Secrets`, `SSH keys` (`ssh-key: …`), and model `Usage` when present. With `--screen`, `show` prints the session's last screen as plain text, one line per row, with no escape sequences. With `--json`, `show` prints the session as one object, with `host`, `address` and every field that has a value (and a `screen` array when combined with `--screen`). [Use in scripts](scripting.md) has its keys. Without a session, at a terminal, `show` opens the list of sessions. It never starts a stopped host. When a provider script says that the host is stopped, `show` says so, and names `simstim host start`.
 
 ## List sessions
 
@@ -182,7 +194,7 @@ simstim events my-server/app --follow
 simstim events --follow --json
 ```
 
-The stream carries `state_changed`, `needs_input`, `turn_done`, `ended`, `egress_held`, `classifier_allow`, `sandbox_ready`, `sandbox_stopped` and `sandbox_error`. With `--follow --json`, each event prints as one compact JSON object per line.
+The stream carries session events (`state_changed`, `needs_input`, `turn_done`, `ended`), network events (`egress_held`, plus `classifier_allow` once classifiers are added) and sandbox lifecycle events (`sandbox_ready`, `sandbox_stopped`, `sandbox_error`). With `--follow --json`, each event prints as one compact JSON object per line.
 
 ## Old names
 

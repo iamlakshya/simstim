@@ -8,6 +8,7 @@ A host can tell you when a session needs you, finishes a long turn or fails. It 
 
 Install the ntfy app on your phone and subscribe to a topic with a long, random name. The name is the only thing that keeps others out of a public topic, so treat it like a password. Then:
 
+<!-- test: help (changes host alert settings) -->
 ```sh
 simstim host alerts set my-vps --ntfy https://ntfy.sh/<your-topic>
 simstim host alerts test my-vps
@@ -23,6 +24,7 @@ Your phone shows "Test alert from my-vps". From now on, every session on `my-vps
 
 **Your own ntfy server, or a reserved topic.** These need an access token. Give `--token-command` a command that prints the token on your laptop, such as a keychain read. The client runs it, sends the token to the host, and never prints it:
 
+<!-- test: help (changes host alert settings) -->
 ```sh
 # macOS keychain
 simstim host alerts set my-vps --ntfy https://ntfy.example.com/agents \
@@ -35,12 +37,13 @@ simstim host alerts set my-vps --ntfy https://ntfy.example.com/agents \
 
 The token is stored only on the host, in the alerts file, which only you can read. To keep it in a file of its own instead, edit the alerts file by hand and set `token_file` (see [the alerts file](#the-alerts-file)). The token file must be mode 0600 too.
 
-The alert's title names the host, and its text is the summary, such as "auth-fix on my-vps needs you". `needs_input`, `failed`, `oom`, `memory`, `model_budget` and `secret_minted` have high priority. The others have the default. Set `priority` in the file to change that.
+The alert's title names the host, and its text is the summary, such as "auth-fix on my-vps needs you". `needs_input`, `failed`, `oom`, `memory`, `link_silent`, `model_budget`, `disk_full`, `egress_blocked`, `secret_minted`, `sandbox_error` and `health_degraded` have high priority. The others have the default. Set `priority` in the file to change that.
 
 ## Set up a webhook
 
 A webhook gets an HTTP POST of the event as JSON (see [what is sent](#what-is-sent)). For Slack, Discord or an OpenTelemetry (OTLP/HTTP) log collector, choose the matching format:
 
+<!-- test: help (changes host alert settings) -->
 ```sh
 simstim host alerts set my-vps --webhook https://hooks.slack.com/services/… --format slack
 simstim host alerts set my-vps --webhook https://discord.com/api/webhooks/… --format discord
@@ -72,6 +75,7 @@ A command runs on the host with `sh -c`, in your home folder and your login envi
 
 Some examples:
 
+<!-- test: help (changes host alert settings) -->
 ```sh
 # Keep every event in a file.
 simstim host alerts set my-vps --command 'cat >> ~/agent-events.jsonl'
@@ -93,7 +97,7 @@ A command has 10 seconds. After that it is stopped, with any children it started
 `host alerts set` writes `~/.config/simstim/alerts.toml` on the host, mode 0600. You may also edit it by hand. A file that other users can read is not used: `chmod 600` it. An unknown key is an error, so a typo never turns alerts off without a word.
 
 ```toml
-events = ["needs_input", "turn_done", "failed", "oom", "memory"]  # the default
+events = ["needs_input", "turn_done", "failed", "oom", "memory"]  # omit to use all default events
 delay = "10s"               # how long needs_input waits before it is sent
 min_turn = "60s"            # the shortest turn that sends turn_done
 detail = false              # add the agent's question to needs_input
@@ -143,9 +147,11 @@ A destination flag without `--add` replaces the whole file. With no destination 
 | `failed` | The program ended with another code, or a signal |
 | `oom` | A process in the session hit its memory cap and was stopped. When that process was the program itself, `oom` is the session's end, in place of `failed`, and has `exit_code` and `signal`. A program that runs on does not also send `needs_input`. [Memory](memory.md) says how to raise the cap |
 | `memory` | The session is close to its memory cap, before the cap stops a process |
-| `egress_blocked` | A walled session reached a blocked or unknown host that is waiting for your approval |
+| `link_silent` | Guest init inside a walled sandbox stopped sending heartbeats |
 | `model_budget` | A walled session reached `network.model_budget`, and its egress process started refusing model requests |
-| `egress_blocked` | An outbound request was held for approval or refused by policy, at most once a minute per session |
+| `disk_full` | A walled session exceeded `sandbox.disk_max`, or the host fell below 5% free disk space |
+| `wall_downgraded` | A session started below its host's pinned `wall_floor` or with `--wall none --downgrade` |
+| `egress_blocked` | A held outbound request opened for approval, or the model guard or registry gate refused a request, at most once a minute per session |
 | `secret_minted` | The egress process replaced a newly minted credential in a response from a bound host with an in-memory sentinel |
 | `sandbox_ready` | A sandbox started and its guest init answered |
 | `sandbox_stopped` | A sandbox stopped via `stop`, idle stop or `sandbox.max_run` |
@@ -156,7 +162,7 @@ A destination flag without `--add` replaces the whole file. With no destination 
 | `restored` | The session was started again after a host restart |
 | `test` | `host alerts test` |
 
-No event is sent when you kill a session, or when the host shuts down.
+When `events` is omitted, every event above except `exited`, `started`, `restored` and `test` is enabled by default. No event is sent when you remove a session with `rm`, or when the host shuts down.
 
 A session's end is `exited`, `failed`, or the `oom` that stopped the program itself. The limit of one event of a kind a minute never holds an end back ([keep the noise down](#keep-the-noise-down)). So if the cap stops a process that the program started, and then the program itself within a minute, both `oom` alerts go out. Only the second has `exit_code` and `signal`. For processes that the program started, a session sends one `oom` a minute at most.
 
@@ -197,6 +203,7 @@ An event looks like this:
 
 Start with a test, which ignores the delay and the limits:
 
+<!-- test: help (sends a test alert on a host) -->
 ```sh
 simstim host alerts test my-vps
 simstim host alerts test my-vps --event needs_input
@@ -204,6 +211,7 @@ simstim host alerts test my-vps --event needs_input
 
 It says what each destination did. Then look at the delivery log, which also says why an event was not sent:
 
+<!-- test: help (needs a configured host) -->
 ```sh
 simstim host alerts log my-vps --lines 50
 ```
@@ -224,6 +232,7 @@ The log is `~/.local/state/simstim/alerts.log` on the host, one JSON object a li
 
 ## Turn alerts off
 
+<!-- test: help (removes host alert settings) -->
 ```sh
 simstim host alerts off my-vps
 ```

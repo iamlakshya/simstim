@@ -72,9 +72,9 @@ You can also start a detached command in the same sandbox:
 simstim new my-server --in auth-fix --name watcher --detach -- npm run watch
 ```
 
-Every installed agent on the host is mounted read-only into process-wall sandboxes at start, so a second agent can join right away. Its allowed model hosts are added to the running network policy.
+Every installed agent on the host is mounted read-only under `/opt/agents` inside walled sandboxes at start, so a second agent can join right away. Its allowed model hosts are added to the running network policy.
 
-Because the sandbox is already running, `new --in` refuses flags that would change the sandbox itself, such as `--wall`, `--dir`, `--worktree`, `--mount` or `--memory-max`.
+Because the sandbox is already running, `new --in` refuses flags that would change the sandbox itself, such as `--wall`, `--dir`, `--worktree`, `--preset`, `--image`, `--ssh-key` or `--memory-max`.
 
 ## Stopping, waking and deleting
 

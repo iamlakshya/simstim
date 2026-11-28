@@ -29,19 +29,23 @@ These are the questions, and the flag that answers each:
 | --- | --- | --- | --- |
 | `host add` | Install the helper? | `--yes` | Fails with exit code 4 |
 | `host add` | Which agents to install, when the host lacks one | `--yes` offers none | Installs nothing |
-| `new` | Make the folder that does not exist? | `--mkdir` | Fails with exit code 4. Without a terminal and without `--detach`, `new` fails with exit code 2 first |
+| `new` | Make the folder that does not exist? | `--mkdir` | Fails with exit code 4. Without a terminal and without `--detach`, `--count` or `-- <command>`, `new` fails with exit code 2 first |
 | `new` | Run the repository's setup script? | `--setup-script` or `--no-setup-script` | Skips the script, and says so |
 | `doctor --fix`, `host doctor --fix` | Fix it? | `-y` | Fails with exit code 4. With `--json` and `-y`, the JSON holds how each fix ended |
 | `host rm --destroy` | Type the host's name to delete the machine? | `--confirm <host>` | Fails with exit code 4 |
 | `host set <host> trusted=true` | Type the host's name to mark it trusted? | `--confirm <host>` | Fails with exit code 4 |
+| `host rekey <host>` | Type the host's name to replace the pinned host key? | `--confirm <host>` | Fails with exit code 4 |
 | `host destroy` (old name) | Type the host's name to delete the machine? | `-y` | Fails with exit code 4 |
 | `setup` | Each question of the guided setup | `--yes`, with `--host` or `--create`, and `--agents` | Fails with exit code 4 |
+| `ssh-config` | Add `Include ~/.ssh/simstim/config` to `~/.ssh/config`? | `-y` or `--yes` | Fails with exit code 4 |
+| `prune` | Remove stopped sessions with no unpulled commits? | `-y` or `--yes` | Fails with exit code 4 when stopped sessions would be removed |
+| `cp`, `pull` | Accept flagged files (such as `.github/workflows/**` or `.envrc`)? | `--allow-flagged` | Fails with exit code 4 (or leaves changes in the quarantine ref for `pull`) |
 | `rm` | Delete the session? | `-y` | Deletes, and warns, until v0.4.0 and 11 November 2027, whichever comes later. Then fails with exit code 4 |
 | `attach`, on an agent that has ended | Start the agent again? | `--restart` | At a terminal, fails with exit code 4. Without one, `attach` fails with exit code 2 first: use `resume --detach` |
 
 At a terminal, `attach`, `show` and `rm` with no session open a short list of your sessions to pick from. It shows the sessions that it saw last at once, then asks the hosts. Type to filter it, then press Enter, or Esc to cancel. Type to the session after its screen appears: keys typed before that can be lost. With input off, these commands need the session, and fail with exit code 2 without one. When the hosts answer with no session, they fail with exit code 3, and when no host answers, with the host's error and exit code 1.
 
-`attach` needs a terminal. In a script it fails with exit code 2 before it looks for the session, so it opens no connection and wakes no host. `new` and `resume` without `--detach` attach too, so they fail in the same way, before any lookup, and start or resume nothing. Use `--detach` in a script. `doctor keys` and `doctor terminal` fail the same way without a terminal.
+`attach` needs a terminal. In a script it fails with exit code 2 before it looks for the session, so it opens no connection and wakes no host. `new` (unless you pass `--detach`, `--count`, or `-- <command>`) and `resume` without `--detach` attach too, so they fail in the same way, before any lookup, and start or resume nothing. Without a terminal, `new <host> -- <command>` runs `<command>` non-interactively through `exec`, streams stdout and stderr, and exits with `<command>`'s exit code ([throwaway runs](sessions.md#run-throwaway-and-parallel-sessions)). `doctor keys` and `doctor terminal` fail with exit code 2 without a terminal.
 
 A script can leave out a session's host when no other host has a session of that name, as in `simstim send app 'text'`. `-` is the session last attached to. [Work with sessions](sessions.md) has the rules. When two hosts have a session of that name, the command fails with exit code 2, so a script that must not guess names the host.
 
@@ -57,7 +61,7 @@ Esc, Ctrl+C, the end of input, or a signal at a question cancels. The command pr
 
 JSON keeps integer sizes exact, including values above 2 to the power of 53. Use an integer type when reading them.
 
-These commands take `--json`: `ls`, `show`, `new --detach`, `shell --detach`, `resume --detach`, `ports`, `doctor`, `host ls`, `host show`, `host test`, `host upgrade`, `host doctor`, `host restore`, `host status`, `host alerts`, `host alerts log`, `agents ls`, `agents login`, `config check`, `config keymap` and `version`. `new`, `shell` and `resume` need `--detach` with `--json`, because an attached session owns the terminal.
+These commands take `--json`: `ls`, `show`, `new --detach`, `new --count`, `shell --detach`, `stop`, `resume --detach`, `prune`, `events`, `ports`, `policy ls`, `policy allow`, `policy deny`, `policy rm`, `policy refuse`, `image ls`, `image pull`, `image rm`, `doctor`, `host ls`, `host show`, `host test`, `host upgrade`, `host doctor`, `host restore`, `host status`, `host alerts`, `host alerts log`, `agents ls`, `agents login`, `config check`, `config keymap` and `version`. `new` (without `--count`), `shell` and `resume` need `--detach` with `--json`, because an attached session owns the terminal.
 
 <!-- test: help (needs a host) -->
 ```sh
@@ -97,19 +101,27 @@ A session that `new --detach --json` starts prints as one object, with its `host
 }
 ```
 
-The `address` is always the host and the session's ID, never its name. A name can change, or come to mean another session, before your script uses it. An ID cannot.
+The `address` is always the host and the session's ID, never its name. A name can change, or come to mean another session, before your script uses it. An ID cannot. Walled sessions also carry a `wall` object (`level`, `driver`, `version`, `floor`, `preset`, `package_managers`, `min_release_age`, and `downgraded_from` when downgraded) plus `ssh_keys`, `bound_secrets`, `exposed_secrets`, `profile`, `repo` and `unknown` when set.
 
 The other commands print these shapes. Each object at the top also has `"v": 1`:
 
 | Command | JSON |
 | --- | --- |
 | `ls` | An array with one object for each host: `host`, `sessions`, and `error` when the host did not answer |
+| `stop` | The updated session object (`state: "stopped"`) |
+| `prune` | An array with one object per host: `host`, `sessions`, `dry_run`, `removed_images` and `error` when set |
+| `events` | Array of recent events, or with `--follow`, one compact JSON event object per line |
 | `ports` | `host`, `session` (the name), `id`, and `ports`: each with `port`, `address`, `pid` and `process` |
+| `policy ls` | `session`, `level`, `preset`, `unknown`, `hold`, `ask_open`, `rules` and `held` |
+| `image ls` | An array of stored microVM OCI image records (`ref`, `digest`, `platform_digest`, `arch`, `root_hash`, `size`, `converted_at`, `used_at`) |
 | `doctor` | `checks`, each with `name`, `ok`, `detail` and `fix`, and `fixes`, each with `id`, `problem`, `action` and `command` |
 | `host ls` | An array of hosts, with the keys of `hosts.toml`: `name`, `ssh`, `ssh_config`, `labels`, `provider`, `machine` and `secrets` |
+| `host show` | Host details: `reachable`, `trusted`, `wall_floor`, `session_count`, `info` (including `agent_versions`) and `sandbox` probe |
 | `host test` | `host`, `connect_ms` and `round_trip_ms` |
+| `host upgrade` | Helper and sandbox runtime install or verification status on the host |
 | `host restore` | `host`, and `results`: each with `id`, `name`, `action` and `why` |
 | `host status` | `host`, `state`, `provider` and `id` for a host that `host create` made, or `host` and `output` with a provider script's output |
+| `config check` | Validation result: `ok`, `files`, `findings` (`path`, `line`, `column`, `severity`, `code`, `message`) and `layers` |
 | `agents login` | A session object whose `address` is always `host/id`, plus `started` (`true` when the command started the login, `false` when one was already running) |
 | `version` | `version`, `protocol` and `helper` |
 

@@ -76,7 +76,7 @@ Completion reads local files only. It never dials a host, runs a provider script
 
 - **Hosts** come from `hosts.toml` (`simstim config path` prints where it lives).
 - **Sessions** (`<host>/<session>`, or `<host>/<id>` when two sessions on one host share a name) come from the last list that the launcher or `simstim ls` saw. When a host's cached list is more than 60 seconds old, the description notes its age, such as `seen 5m ago`. Run `simstim ls` or open the launcher to refresh the cache.
-- **Agents** come from the built-in agent table, and **secrets** come from `[secrets]` in `config.toml`.
-- **Settings and fixed values** (`host set` keys and values, `--wall`, `--floor`, `--debug`, `--autostart`, `--format`, `--events`) come from the command definitions.
+- **Agents** come from the built-in agent table, and **secrets** and **SSH keys** (`--secret`, `--expose`, `--ssh-key`) come from `[secrets]` in `config.toml`.
+- **Settings and fixed values** (`host set` keys and values, `--wall`, `--preset`, `--floor`, `--images`, `--debug`, `--autostart`, `--format`, `--events`, `--event`) come from the command definitions.
 
 See the [`completion`](../reference/cli/completion.md) reference for every shell flag, including `--no-descriptions`.
