@@ -291,6 +291,22 @@ func serveLink(ctx context.Context, sess *link.Session, ctl *link.Stream, ctlRea
 		defer cancel()
 		serveCtlLoop(ctlReader, ctlWriter, srv, id)
 	}()
+	if srv.Addrs != nil && srv.Addrs.canRefresh() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.NewTicker(srv.Addrs.refreshPeriod())
+			defer t.Stop()
+			for {
+				select {
+				case <-serveCtx.Done():
+					return
+				case <-t.C:
+					srv.Addrs.RefreshHostAddrs()
+				}
+			}
+		}()
+	}
 
 	for {
 		st, err := sess.Accept(serveCtx)

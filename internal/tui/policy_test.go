@@ -30,7 +30,7 @@ func policyTestBackend() *fakeBackend {
 			Revision:     1,
 			Session:      "atlas-dev/s4",
 			Level:        api.LevelProcess,
-			Preset:       api.DefaultSandboxPreset,
+			Preset:       "balanced",
 			Unknown:      "ask",
 			Profile:      "web",
 			Repo:         "github.com/acme/app",

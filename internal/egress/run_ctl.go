@@ -23,7 +23,7 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 		return handleCtlHoldAnswer(req, srv)
 	case "policy.refuse":
 		return handleCtlHoldRefuse(req, srv)
-	case "policy.reload":
+	case "policy.reload", "policy.replace":
 		return handleCtlReload(req, srv)
 	case "policy.allow_tools":
 		var a AllowToolsArgs
@@ -170,6 +170,7 @@ func handleCtlReload(req proto.Request, srv *Server) proto.Response {
 	if err := srv.Engine.Reload(cfg); err != nil {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the policy fields"}}
 	}
+	srv.Addrs.RefreshHostAddrs()
 	srv.UploadBudget.SetLimit(srv.Engine.UploadBudget())
 	srv.Holds.ReconcilePolicy(true)
 	return proto.Response{ID: req.ID, OK: true}

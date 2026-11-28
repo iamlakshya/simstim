@@ -58,12 +58,19 @@ func checkedAddrsFrom(ctx context.Context) ([]netip.Addr, bool) {
 // the address policy. If any address is refused, the whole lookup fails closed
 // with *RefusedAddrError.
 func (d *SafeDialer) ResolveAndCheck(ctx context.Context, host string, port int) ([]netip.Addr, error) {
+	allowLAN := d.Engine != nil && d.Engine.AllowsLAN()
 	allowIP := func(a netip.Addr) bool {
 		return d.Engine != nil && d.Engine.AllowExplicitIP(a, port)
 	}
+	checkOne := func(clean netip.Addr) error {
+		if d.Engine != nil && d.Engine.DenyResolvedIP(clean, port) {
+			return &RefusedAddrError{Addr: clean, Reason: "denied by policy"}
+		}
+		return d.Addrs.CheckAddrPolicy(clean, allowLAN, allowIP)
+	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		clean := addr.WithZone("").Unmap()
-		if err := d.Addrs.CheckAddr(clean, allowIP); err != nil {
+		if err := checkOne(clean); err != nil {
 			return nil, err
 		}
 		return []netip.Addr{clean}, nil
@@ -82,7 +89,7 @@ func (d *SafeDialer) ResolveAndCheck(ctx context.Context, host string, port int)
 	checked := make([]netip.Addr, 0, len(ips))
 	for _, ip := range ips {
 		clean := ip.WithZone("").Unmap()
-		if err := d.Addrs.CheckAddr(clean, allowIP); err != nil {
+		if err := checkOne(clean); err != nil {
 			return nil, err
 		}
 		checked = append(checked, clean)

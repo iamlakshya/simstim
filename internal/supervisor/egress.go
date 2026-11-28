@@ -43,6 +43,14 @@ func (s *Supervisor) initEgress() error {
 	dnsMode := egress.DNSMode("")
 	if s.m.Wall != nil {
 		policyTOML = s.m.Wall.PolicyTOML
+		if policyTOML == "" && (s.m.Wall.Preset != "" || s.m.Wall.NetworkLAN != nil) {
+			if s.m.Wall.Preset != "" {
+				policyTOML += fmt.Sprintf("[sandbox]\npreset = %q\n", s.m.Wall.Preset)
+			}
+			if s.m.Wall.NetworkLAN != nil {
+				policyTOML += fmt.Sprintf("[network]\nlan = %t\n", *s.m.Wall.NetworkLAN)
+			}
+		}
 		if isMicroVMDriver(s.m.Wall.Driver) {
 			dnsMode = egress.DNSModeSynthetic
 		}

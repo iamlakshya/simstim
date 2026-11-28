@@ -12,7 +12,8 @@ import (
 const (
 	FeaturePolicy = "policy"
 
-	DefaultSandboxPreset  = "balanced"
+	DefaultSandboxPreset  = "open"
+	DefaultNetworkLAN     = true
 	DefaultNetworkUnknown = "deny"
 	DefaultNetworkHold    = "20s"
 	DefaultNetworkAskOpen = "5m"

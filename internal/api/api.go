@@ -175,6 +175,9 @@ type NewArgs struct {
 	// Preset overrides the session's built-in network preset ("locked",
 	// "balanced" or "open") for walled sessions.
 	Preset string `json:"preset,omitempty"`
+	// NetworkLAN controls whether the open preset allows private LAN ranges
+	// (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7). Nil defaults to true.
+	NetworkLAN *bool `json:"network_lan,omitempty"`
 	// Profile records the config profile name active for this session.
 	Profile string `json:"profile,omitempty"`
 	// Repo records the repository key associated with this session.

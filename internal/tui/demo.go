@@ -270,7 +270,7 @@ func (c *demoConn) PolicyList(_ context.Context, id string) (api.PolicySnapshot,
 		Revision:     1,
 		Session:      c.host + "/" + id,
 		Level:        api.LevelProcess,
-		Preset:       api.DefaultSandboxPreset,
+		Preset:       "balanced",
 		Unknown:      "ask",
 		RefusalLimit: api.HoldRefusalLimit,
 		Rules: []api.PolicyRule{

@@ -303,13 +303,14 @@ func hasWalledSettingsOverride(a NewArgs) bool {
 	return a.PackageManagers != "" || a.MinReleaseAge != "" ||
 		a.ModelBudget != 0 || a.UploadBudget != "" || len(a.SandboxEnv) > 0 ||
 		a.Image != "" || a.KeepSystem || a.Docker || a.Sudo ||
-		a.Preset != "" || a.Profile != "" || a.Repo != "" || a.NetworkUnknown != "" ||
+		a.Preset != "" || a.Profile != "" || a.Repo != "" || a.NetworkLAN != nil || a.NetworkUnknown != "" ||
 		a.NetworkHold != "" || a.NetworkAskOpen != "" ||
 		len(a.NetworkAllow) > 0 || len(a.NetworkDeny) > 0
 }
 
 type resolvedPolicy struct {
 	preset, profile, unknown, hold, askOpen string
+	lan                                     *bool
 	allow, deny                             []string
 }
 
@@ -319,6 +320,9 @@ func (p *resolvedPolicy) merge(l PolicyLayer) {
 	}
 	if l.Sandbox.Profile != "" {
 		p.profile = l.Sandbox.Profile
+	}
+	if l.Network.LAN != nil {
+		p.lan = l.Network.LAN
 	}
 	if l.Network.Unknown != "" {
 		p.unknown = l.Network.Unknown
@@ -339,6 +343,7 @@ func applyPolicyLayers(a NewArgs, s Settings) (NewArgs, error) {
 	p := resolvedPolicy{
 		preset:  s.Sandbox.Preset,
 		profile: s.Sandbox.Profile,
+		lan:     s.Network.LAN,
 		unknown: s.Network.Unknown,
 		hold:    s.Network.Hold,
 		askOpen: s.Network.AskOpen,
@@ -363,6 +368,9 @@ func applyPolicyLayers(a NewArgs, s Settings) (NewArgs, error) {
 func checkResolvedPolicyArgs(a NewArgs, p resolvedPolicy) (NewArgs, error) {
 	if a.Preset == "" {
 		a.Preset = p.preset
+	}
+	if a.NetworkLAN == nil {
+		a.NetworkLAN = p.lan
 	}
 	if a.Preset != "" {
 		v, err := CheckSandboxPreset(a.Preset)

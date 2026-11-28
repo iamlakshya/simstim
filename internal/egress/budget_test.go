@@ -304,6 +304,7 @@ func TestStricterWildcardPublicAndPrivateSuffixes(t *testing.T) {
 
 	// Specific hosts and subdomains of specific hosts on shared suffixes pass.
 	eng, err := NewEngine(Config{
+		Sandbox: SandboxConfig{Preset: PresetBalanced},
 		Network: NetworkConfig{
 			Allow: []string{"app.vercel.app", "*.app.vercel.app", "docs.github.io"},
 		},

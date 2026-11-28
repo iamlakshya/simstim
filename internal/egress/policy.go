@@ -34,7 +34,8 @@ const (
 	PresetLocked Preset = "locked"
 	// PresetBalanced allows locked hosts plus common package registries and code hosts on port 443.
 	PresetBalanced Preset = "balanced"
-	// PresetOpen allows every public host outside refused ranges and locked or explicit denies.
+	// PresetOpen allows every public host (and LAN ranges when network.lan is true)
+	// outside always-refused ranges, host interfaces and locked or explicit denies.
 	PresetOpen Preset = "open"
 )
 
@@ -114,6 +115,7 @@ type SandboxConfig struct {
 type NetworkConfig struct {
 	Allow         []string            `toml:"allow"`
 	Deny          []string            `toml:"deny"`
+	LAN           *bool               `toml:"lan"`
 	Unknown       UnknownAction       `toml:"unknown"`
 	Hold          string              `toml:"hold"`
 	AskOpen       string              `toml:"ask_open"`
@@ -150,6 +152,7 @@ type policySnapshot struct {
 	session        string
 	agent          string
 	preset         Preset
+	lan            bool
 	unknown        UnknownAction
 	holdTimeout    time.Duration
 	holdRaw        string
@@ -193,7 +196,11 @@ func NewEngine(cfg Config) (*Engine, error) {
 func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 	preset := cfg.Sandbox.Preset
 	if preset == "" {
-		preset = PresetBalanced
+		preset = PresetOpen
+	}
+	lan := api.DefaultNetworkLAN
+	if cfg.Network.LAN != nil {
+		lan = *cfg.Network.LAN
 	}
 	switch preset {
 	case PresetLocked, PresetBalanced, PresetOpen:
@@ -270,6 +277,7 @@ func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 		session:        cfg.Session,
 		agent:          cfg.Agent,
 		preset:         preset,
+		lan:            lan,
 		unknown:        unknown,
 		holdTimeout:    holdDur,
 		holdRaw:        holdRaw,

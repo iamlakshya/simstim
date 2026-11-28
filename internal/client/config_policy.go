@@ -60,6 +60,7 @@ type PolicySandbox struct {
 type PolicyNetwork struct {
 	Allow         []string `toml:"allow,omitempty"`
 	Deny          []string `toml:"deny,omitempty"`
+	LAN           *bool    `toml:"lan,omitempty"`
 	Unknown       string   `toml:"unknown,omitempty"`
 	Hold          string   `toml:"hold,omitempty"`
 	AskOpen       string   `toml:"ask_open,omitempty"`

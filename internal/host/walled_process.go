@@ -112,7 +112,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	if repoName == "" && wsHost != "" {
 		repoName = detectHostRepoOrigin(wsHost)
 	}
-	preset := string(egress.PresetBalanced)
+	preset := string(egress.PresetOpen)
 	if ws.preset != "" {
 		preset = ws.preset
 	}
@@ -154,6 +154,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			IdleStop:         ws.idleStop,
 			Keep:             keepFiles,
 			Shell:            strings.TrimSpace(a.Shell),
+			NetworkLAN:       ws.lan,
 			Unknown:          ws.unknown,
 			Hold:             ws.hold,
 			AskOpen:          ws.askOpen,

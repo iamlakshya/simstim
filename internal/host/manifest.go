@@ -174,6 +174,7 @@ type WallRecord struct {
 	Keep             []string `json:"keep,omitempty"`
 	Shell            string   `json:"shell,omitempty"`
 	ExtraAgents      []string `json:"extra_agents,omitempty"`
+	NetworkLAN       *bool    `json:"network_lan,omitempty"`
 	Unknown          string   `json:"unknown,omitempty"`
 	Hold             string   `json:"hold,omitempty"`
 	AskOpen          string   `json:"ask_open,omitempty"`

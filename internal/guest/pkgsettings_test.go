@@ -319,9 +319,10 @@ func TestGuestProxyDefaultPolicyAllowsPackageRegistries(t *testing.T) {
 			UpstreamTLS: &tls.Config{RootCAs: pool},
 		})
 	}()
-	// Empty policy uses the default preset ("balanced").
+	// Explicit balanced preset allows package registries and refuses unlisted hosts.
 	cli, err := egress.NewClient(ctx, supConn, egress.StartArgs{
-		Session: "box/pkg1",
+		Session:    "box/pkg1",
+		PolicyTOML: "[sandbox]\npreset = \"balanced\"\n",
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

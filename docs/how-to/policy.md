@@ -6,13 +6,13 @@ The egress process opens no listening TCP or UDP port on the host ([decision 003
 
 ## Presets
 
-Each walled session starts with one preset:
+New walled sessions start with full network access by default (`preset = "open"` with `network.lan = true`, [decision 0060](../contributing/decisions/0060-full-network-by-default.md)): the session, not the network, is the boundary. Loopback, link-local, cloud metadata, the host's own interface addresses and direct connections to model API hosts stay refused in every preset. Narrow a host, repository, profile or session with `[sandbox] preset` or `[network] lan = false`:
 
-| Preset | Allows on port 443 | Meant for |
+| Preset | Allows | Meant for |
 | --- | --- | --- |
-| `locked` | Only the agent's own model API and login hosts from the agent table | Untrusted repositories and research |
-| `balanced` | `locked`, plus common package registries (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `rubygems.org`) and code hosts (`github.com`, `api.github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com`, `codeload.github.com`, `gitlab.com`) | Daily work |
-| `open` | Every public host and port outside the refused address ranges and denies | Exploration |
+| `open` (default) | Every public host and port, plus private LAN ranges when `network.lan = true`, outside the always-refused ranges, the host's own interfaces, direct model API hosts and denies | Default work |
+| `balanced` | `locked`, plus common package registries (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `rubygems.org`) and code hosts (`github.com`, `api.github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com`, `codeload.github.com`, `gitlab.com`) on port 443; private LAN ranges refused unless granted | Narrowed daily work |
+| `locked` | Only the agent's own model API and login hosts from the agent table on port 443; private LAN ranges refused unless granted | Untrusted repositories and research |
 
 ## Policy format
 
@@ -23,9 +23,10 @@ session = "devbox/auth-fix"
 agent = "claude"
 
 [sandbox]
-preset = "balanced"
+preset = "open"
 
 [network]
+lan = true
 allow = ["api.stripe.com", "*.internal.example:8443", "example.com:80"]
 deny = ["pastebin.com"]
 unknown = "deny"
@@ -104,14 +105,16 @@ For intercepted hosts:
 
 ## Refused addresses and TLS checks
 
-Before dialling any host, the egress process resolves the name once and checks every returned address. If any address is refused, the whole flow fails closed with HTTP 403 and nothing is dialled. The dial then uses the verified IP address directly, with no second DNS lookup, so DNS rebinding cannot redirect a connection to a private address.
+Before dialling any host, the egress process resolves the name once and checks every returned address. If any address is refused, the whole flow fails closed with HTTP 403 and nothing is dialled. The dial then uses the verified IP address directly, with no second DNS lookup, so DNS rebinding cannot redirect a connection to a refused address.
 
-These addresses are refused unless an explicit IP or CIDR grant names them:
+These addresses stay refused in every preset:
 
-- `0.0.0.0/8`, RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), CGNAT (`100.64/10`), loopback (`127.0.0.0/8`, `::1/128`), link-local and cloud metadata (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254/128`)
-- IETF protocol (`192.0.0.0/24`), benchmarking and synthetic DNS (`198.18.0.0/15`), multicast (`224.0.0.0/4`, `ff00::/8`), reserved (`240.0.0.0/4`), IPv6 unspecified (`::/128`), unique local (`fc00::/7`), discard (`100::/64`) and deprecated site-local (`fec0::/10`)
+- Loopback (`127.0.0.0/8`, `::1/128`), link-local and cloud metadata (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254/128`)
+- Unspecified (`0.0.0.0/8`, `::/128`), IETF protocol (`192.0.0.0/24`), benchmarking and synthetic DNS (`198.18.0.0/15`), multicast (`224.0.0.0/4`, `ff00::/8`), reserved and broadcast (`240.0.0.0/4`), IPv6 discard (`100::/64`) and deprecated site-local (`fec0::/10`)
 - IPv4 addresses embedded inside IPv6 transition formats: IPv4-mapped (`::ffff:0:0/96`), IPv4-translated (`::ffff:0:0:0/96`), deprecated IPv4-compatible (`::/96`), NAT64 (`64:ff9b::/96` when the inner IPv4 is refused, and all of `64:ff9b:1::/48`), 6to4 (`2002::/16`) and Teredo (`2001::/32`)
-- Every address assigned to the host's own network interfaces, read when the egress process starts
+- Every address assigned to the host's own network interfaces, read at start via `net.Interfaces` and refreshed on policy reloads and every 60 seconds
+
+Private LAN ranges — RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), CGNAT (`100.64/10`) and IPv6 unique local (`fc00::/7`, still excluding `fd00:ec2::254` and the host's own interface addresses) — are allowed by default under `preset = "open"` when `network.lan = true`. Set `network.lan = false` to refuse them under `open`, or switch to `preset = "balanced"` or `"locked"` (which refuse private ranges unless an explicit IP or CIDR grant names them).
 
 On port 443, the egress process inspects the TLS ClientHello with Go's `crypto/tls` before dialling upstream. It refuses any flow whose SNI does not match the `CONNECT` host, and refuses Encrypted Client Hello (ECH) extensions (`0xfe0d` and `0xfd00`).
 

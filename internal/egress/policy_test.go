@@ -404,9 +404,28 @@ func TestEngineConcurrentAccess(t *testing.T) {
 }
 
 func TestDefaultPolicyAllowsPackageRegistriesAndValidatesPackageFields(t *testing.T) {
-	eng, err := NewEngine(Config{Session: "devbox/pkg"})
+	// Decision 0060: empty preset defaults to open with network.lan = true.
+	defEng, err := NewEngine(Config{Session: "devbox/pkg"})
 	if err != nil {
 		t.Fatalf("NewEngine(default): %v", err)
+	}
+	if defEng.Preset() != PresetOpen || !defEng.LAN() || !defEng.AllowsLAN() {
+		t.Fatalf("default policy = preset:%s lan:%v allowsLAN:%v, want open/true/true", defEng.Preset(), defEng.LAN(), defEng.AllowsLAN())
+	}
+	if dec := defEng.Decide(Request{Host: "example.com", Port: 443}); dec.Action != ActionAllow || dec.Rule != "preset:open" {
+		t.Errorf("default open policy denied example.com:443: %+v", dec)
+	}
+	if dec := defEng.Decide(Request{Host: "api.anthropic.com", Port: 443}); dec.Action != ActionDeny || dec.Rule != "gateway:api.anthropic.com" {
+		t.Errorf("default open policy must still refuse direct model host api.anthropic.com: %+v", dec)
+	}
+
+	// Explicit balanced preset restricts to agent hosts, package registries and code hosts on 443.
+	eng, err := NewEngine(Config{Session: "devbox/pkg", Sandbox: SandboxConfig{Preset: PresetBalanced}})
+	if err != nil {
+		t.Fatalf("NewEngine(balanced): %v", err)
+	}
+	if eng.AllowsLAN() {
+		t.Error("balanced preset must not allow LAN by default")
 	}
 	for _, host := range []string{
 		"registry.npmjs.org",
@@ -419,14 +438,14 @@ func TestDefaultPolicyAllowsPackageRegistriesAndValidatesPackageFields(t *testin
 		"static.crates.io",
 	} {
 		if dec := eng.Decide(Request{Host: host, Port: 443}); dec.Action != ActionAllow {
-			t.Errorf("default balanced policy denied %s:443: %+v", host, dec)
+			t.Errorf("balanced policy denied %s:443: %+v", host, dec)
 		}
 		if dec := eng.Decide(Request{Host: host, Port: 80}); dec.Action != ActionDeny {
-			t.Errorf("default balanced policy allowed %s:80: %+v", host, dec)
+			t.Errorf("balanced policy allowed %s:80: %+v", host, dec)
 		}
 	}
 	if dec := eng.Decide(Request{Host: "evil.example", Port: 443}); dec.Action != ActionDeny {
-		t.Errorf("default balanced policy allowed evil.example:443: %+v", dec)
+		t.Errorf("balanced policy allowed evil.example:443: %+v", dec)
 	}
 
 	validTOML := `

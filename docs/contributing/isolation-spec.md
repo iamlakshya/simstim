@@ -168,7 +168,7 @@ Each guarantee names the levels and the phase from which it holds.
 | ID | Guarantee | Levels | From |
 | --- | --- | --- | --- |
 | G1 | Without a grant, no process in a sandbox can read or change a file outside it: the host user's home, SSH keys, agent logins, cloud credentials, other sessions' folders, the helper's files. | process, gvisor, microvm | P1 |
-| G2 | Without a grant, a sandbox has no network. It has no network card and an empty network namespace. Every connection goes through the egress process. The egress process refuses loopback, private, link-local, shared (`100.64/10`) and unique local ranges, cloud metadata addresses and the host's own addresses unless a grant names them. No UDP, ICMP or raw packet leaves. | process, gvisor, microvm | P1 |
+| G2 | A sandbox has no network card and an empty network namespace. Every connection goes through the egress process. Under the default `open` preset ([decision 0060](decisions/0060-full-network-by-default.md)), public hosts and private LAN ranges are allowed while loopback, link-local, cloud metadata (`169.254/16`, `fe80::/10`, `fd00:ec2::254`), unspecified, multicast, broadcast, the synthetic DNS range (`198.18/15`), direct model API hosts and every address of the host's own interfaces stay refused in every preset. Setting `network.lan = false`, `sandbox.preset = "balanced"` or `"locked"` refuses private LAN ranges again unless explicitly granted. No UDP, ICMP or raw packet leaves. | process, gvisor, microvm | P1 |
 | G3 | DNS answers only granted names, and on a microvm gives unknown names a synthetic address (7.2). No name goes upstream before the policy allows it. | process, gvisor, microvm | P2 |
 | G4 | A bound secret's value never enters the sandbox. The egress process puts it into one named header, only on its bound hosts, and only while the session is armed. On a bound host, a request with any other credential is refused. Elsewhere, a sentinel in a DNS name, an SNI or a plain or intercepted request is refused and raises an alert. The egress process cannot see into a spliced flow (N3). | process, gvisor, microvm | P2 |
 | G5 | A sandbox reaches no socket, process, file or network of another sandbox. It does not reach the host's systemd user bus, its SSH agent or the holder sockets of unwalled sessions. The sessions inside one sandbox share it (6.11). | process, gvisor, microvm | P1 |
@@ -960,7 +960,7 @@ Before P2 there is no stub, and lookups in the guest fail. Tools that use the pr
 **Decisions.** For each flow the egress process:
 
 1. Evaluates the session's flat deny-wins policy ([decision 0053](decisions/0053-rebuild-with-open-source-parts.md)): locks first, then any deny rule, then explicit allows, live session grants, agent `Egress` hosts and presets. Any deny beats any allow. With no match, it takes the unknown action below (`deny` by default in v1).
-2. Resolves the name once and refuses every address in `internal/egress/rules/ranges.toml`: `0.0.0.0/8`, the private ranges of RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), the shared address space (`100.64/10`), `127.0.0.0/8`, `169.254.0.0/16`, `192.0.0.0/24`, `198.18.0.0/15`, `224.0.0.0/4`, `240.0.0.0/4`, `::/128`, `::1/128`, `::/96`, `100::/64`, `64:ff9b:1::/48`, `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8`, `fd00:ec2::254`, IPv4 addresses embedded in `::ffff:0:0/96`, `::ffff:0:0:0/96`, NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`) and Teredo (`2001::/32`), and the host's own addresses, read at start. A grant that names such an address by number opens it. Short forms such as `10/8` stand for the full ranges. If any returned address is refused, the whole lookup fails closed. It then dials only an address that it checked, and keeps the name for the SNI and the certificate check. Every dial does this, those of the `http.Transport` and retries included. So a second lookup cannot bring in a refused address.
+2. Resolves the name once and checks every returned address against `internal/egress/rules/ranges.toml` and the host's own interfaces ([decision 0060](decisions/0060-full-network-by-default.md)). These stay refused in every preset: `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`, `192.0.0.0/24`, `198.18.0.0/15`, `224.0.0.0/4`, `240.0.0.0/4`, `::/128`, `::1/128`, `::/96`, `100::/64`, `64:ff9b:1::/48`, `fe80::/10`, `fec0::/10`, `ff00::/8`, `fd00:ec2::254`, IPv4 addresses embedded in `::ffff:0:0/96`, `::ffff:0:0:0/96`, NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`) and Teredo (`2001::/32`), and every address of the host's own interfaces (read via `net.Interfaces` at start and refreshed on `policy.reload` / `policy.replace` and every 60 s). The private LAN ranges (`10/8`, `172.16/12`, `192.168/16`, `100.64/10` and `fc00::/7`, still excluding `fd00:ec2::254` and the host's own interface addresses) are allowed by default under `preset = "open"` when `network.lan = true`, and refused under `network.lan = false`, `balanced` or `locked` unless an explicit IP or CIDR grant opens them. Short forms such as `10/8` stand for the full ranges. If any returned address is refused, the whole lookup fails closed. It then dials only an address that it checked, and keeps the name for the SNI and the certificate check. Every dial does this, those of the `http.Transport` and retries included. So a second lookup cannot bring in a refused address.
 3. On port 443, reads the ClientHello with `crypto/tls`, checks that the SNI equals the host, and refuses one that carries the `encrypted_client_hello` (`0xfe0d`) or `ech_outer_extensions` (`0xfd00`) extension.
 4. Splices through `elazarl/goproxy`'s `ConnectHijack` (or forwards absolute-form HTTP through the safe transport). Model gateway routes (P2.4) and later interception plug into the same proxy front.
 5. Writes one audit line.
@@ -980,8 +980,8 @@ Before P2 there is no stub, and lookups in the guest fail. Tools that use the pr
 | Preset | Allows | Meant for |
 | --- | --- | --- |
 | `locked` | The agent's `Egress` hosts (its model API and its login hosts) and nothing else | Untrusted repositories and research |
-| `balanced` (the built-in default) | `locked`, plus package registries (GET and HEAD only from P2), plus code hosts for reading, plus pushes to granted repositories | Daily work |
-| `open` | Every public host, still never the refused ranges or a locked deny, with secrets still bound and every flow logged | Exploration. The row shows "net: open". |
+| `balanced` | `locked`, plus package registries (GET and HEAD only from P2), plus code hosts for reading, plus pushes to granted repositories | Narrowed daily work |
+| `open` (the built-in default, [0060](decisions/0060-full-network-by-default.md)) | Every public host and (when `network.lan = true`) private LAN ranges, still never loopback, link-local, metadata, the host's own interfaces, direct model API hosts or a locked deny, with secrets still bound and every flow logged | Default work: the session is the boundary |
 
 **Rules for services (P2).** Data in `internal/egress/rules/*.toml`:
 
@@ -1035,7 +1035,7 @@ A refused flow gets a 403 whose body is one line, the same each time: `simstim: 
 
 **Budgets (P2).** For each host that is not a model API and not a granted push remote, a session may upload `[network] upload_budget` (`16M` by default, `"0"` for no limit) in each rolling hour. A spliced or plain-HTTP upload that reaches the cap stops there, and later flows to that host receive HTTP 403 with a `Try:` hint until the hour rolls over or `network.upload_budget` is raised (refuse-then-retry, [reuse](../research/reuse.md)). Wildcards over public or private shared suffixes (such as `*.vercel.app` or `*.github.io`) are refused in allow rules, while specific hosts (`app.vercel.app`) pass.
 
-**Private addresses.** A `net` grant to a private range or to the host's LAN goes only to sandboxes on an `own` host (14.8.2).
+**Private addresses.** Under the default `open` preset with `network.lan = true` ([decision 0060](decisions/0060-full-network-by-default.md)), private LAN ranges (`10/8`, `172.16/12`, `192.168/16`, `100.64/10` and `fc00::/7`) are allowed while the host's own interface addresses, loopback, link-local and cloud metadata (`169.254/16`, `fe80::/10`, `fd00:ec2::254`) remain refused. Set `network.lan = false` to refuse private ranges under `open`; under `balanced` and `locked`, private ranges stay refused unless an explicit IP or CIDR grant names them (and explicit grants go only to `own` hosts in 14.8.2).
 
 **Audit line.** One JSON line for each flow, or for each request on an intercepted host:
 
@@ -1324,7 +1324,7 @@ The comments on the fields in `internal/client/config.go` are the config referen
 
 [sandbox]
 wall = "auto"          # auto = the host's floor | none | process | gvisor | microvm
-preset = "balanced"    # locked | balanced | open
+preset = "open"        # locked | balanced | open (decision 0060)
 profile = ""           # a profile that every session uses unless a narrower layer names another
 system = "reset"       # reset | keep: whether system changes stay across starts (microvm)
 image = "default"      # default (pinned by the release) or an OCI reference pinned in images.lock (microvm)
@@ -1363,6 +1363,7 @@ trusted_root = ""        # a Sigstore trusted_root.json on the laptop. Empty: th
 [network]
 allow = []             # hosts that sessions may reach
 deny = []              # hosts that sessions may not reach
+lan = true             # allow private LAN ranges under preset = "open" (0060); false refuses them again
 unknown = "ask"        # ask | deny | allow | classify: a flow that no rule covers (7.2)
 hold = "20s"           # how long a flow waits for an answer under ask
 ask_open = "5m"        # how long a held request stays open after its flows end (7.2)

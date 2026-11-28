@@ -5,8 +5,11 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func ip4(a, b, c, d byte) netip.Addr {
@@ -231,4 +234,299 @@ func TestDNSRebindingNeverDialsMetadata(t *testing.T) {
 	if _, err := sd.ResolveAndCheck(context.Background(), "mixed.example", 443); err == nil {
 		t.Fatal("mixed public+metadata resolution must fail closed")
 	}
+}
+
+// TestAddressPolicyOpenLANAndAlwaysRefused verifies decision 0060:
+// LAN ranges (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) are allowed
+// when allowLAN is true, while loopback, link-local, metadata (including
+// fd00:ec2::254), unspecified, multicast, broadcast, synthetic DNS (198.18/15),
+// transition prefixes and the host's own interface addresses stay refused.
+func TestAddressPolicyOpenLANAndAlwaysRefused(t *testing.T) {
+	hostLANv4 := ip4(10, 128, 0, 5)
+	hostLANv4Home := ip4(192, 168, 1, 10)
+	hostULAv6 := netip.MustParseAddr("fd12:3456:789a::10")
+	ap, err := NewAddressPolicyWithHosts([]netip.Addr{hostLANv4, hostLANv4Home, hostULAv6})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lanPeers := []struct {
+		name string
+		addr netip.Addr
+	}{
+		{"rfc1918 10/8 peer", ip4(10, 128, 0, 1)},
+		{"rfc1918 172.16/12 peer", ip4(172, 16, 0, 5)},
+		{"rfc1918 192.168/16 peer", ip4(192, 168, 1, 1)},
+		{"cgnat 100.64/10 peer", ip4(100, 64, 0, 1)},
+		{"ipv6 ula peer", netip.MustParseAddr("fd12:3456:789a::1")},
+		{"ipv4-mapped lan peer", ip4In6Mapped(192, 168, 1, 1)},
+		{"nat64 lan peer", nat64Addr(10, 0, 0, 2)},
+	}
+	for _, tc := range lanPeers {
+		if err := ap.CheckAddrPolicy(tc.addr, true, nil); err != nil {
+			t.Errorf("allowLAN=true CheckAddrPolicy(%s = %s) = %v, want nil", tc.name, tc.addr, err)
+		}
+		var refusedErr *RefusedAddrError
+		if err := ap.CheckAddrPolicy(tc.addr, false, nil); !errors.As(err, &refusedErr) {
+			t.Errorf("allowLAN=false CheckAddrPolicy(%s = %s) = %v, want *RefusedAddrError", tc.name, tc.addr, err)
+		}
+	}
+
+	alwaysRefused := []struct {
+		name string
+		addr netip.Addr
+	}{
+		{"host own 10/8", hostLANv4},
+		{"host own 192.168/16", hostLANv4Home},
+		{"host own ula v6", hostULAv6},
+		{"v4-mapped host own", ip4In6Mapped(10, 128, 0, 5)},
+		{"nat64 host own", nat64Addr(10, 128, 0, 5)},
+		{"loopback v4", ip4(127, 0, 0, 1)},
+		{"loopback v6", netip.MustParseAddr("::1")},
+		{"link-local v4", ip4(169, 254, 0, 1)},
+		{"cloud imds v4", ip4(169, 254, 169, 254)},
+		{"cloud imds v6 (inside fc00::/7)", netip.MustParseAddr("fd00:ec2::254")},
+		{"link-local v6", netip.MustParseAddr("fe80::1")},
+		{"unspecified v4", ip4(0, 0, 0, 0)},
+		{"unspecified v6", netip.MustParseAddr("::")},
+		{"synthetic dns 198.18/15", ip4(198, 18, 0, 1)},
+		{"synthetic dns upper", ip4(198, 19, 255, 254)},
+		{"multicast v4", ip4(224, 0, 0, 1)},
+		{"broadcast v4", ip4(255, 255, 255, 255)},
+		{"multicast v6", netip.MustParseAddr("ff02::1")},
+		{"6to4 lan", sixToFourAddr(10, 0, 0, 1)},
+		{"teredo lan", teredoAddr([4]byte{8, 8, 8, 8}, [4]byte{10, 0, 0, 1})},
+		{"v4-translated lan", ip4In6Translated(10, 0, 0, 1)},
+		{"v4-compatible lan", ip4In6Compat(10, 0, 0, 1)},
+	}
+	for _, tc := range alwaysRefused {
+		var refusedErr *RefusedAddrError
+		if err := ap.CheckAddrPolicy(tc.addr, true, nil); !errors.As(err, &refusedErr) {
+			t.Errorf("allowLAN=true CheckAddrPolicy(%s = %s) = %v, want *RefusedAddrError", tc.name, tc.addr, err)
+		}
+	}
+	// Host's own interface address stays refused even if an explicit CIDR allow covers its subnet.
+	var refusedErr *RefusedAddrError
+	if err := ap.CheckAddrPolicy(hostLANv4, true, func(netip.Addr) bool { return true }); !errors.As(err, &refusedErr) {
+		t.Errorf("host own address %s must stay refused even under explicit CIDR allow: got %v", hostLANv4, err)
+	}
+}
+
+// TestSafeDialerDefaultOpenLANAndHostInterfaceRefusal proves that dialing a
+// host's own interface address is refused under the default open preset, while
+// non-host LAN peers succeed under default open + network.lan=true and are
+// refused under network.lan=false, balanced and locked.
+func TestSafeDialerDefaultOpenLANAndHostInterfaceRefusal(t *testing.T) {
+	// 1. Real net.Interfaces() host addresses via NewAddressPolicy() are refused.
+	realAP, err := NewAddressPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defEng, err := NewEngine(Config{Session: "box/default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dialCount atomic.Int32
+	realSD := &SafeDialer{
+		Addrs:  realAP,
+		Engine: defEng,
+		Dial: func(_ context.Context, _, _ string) (net.Conn, error) {
+			dialCount.Add(1)
+			return nil, errors.New("should not dial")
+		},
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkedReal := 0
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			addr, ok := netip.AddrFromSlice(ip)
+			if !ok {
+				continue
+			}
+			clean := addr.WithZone("").Unmap()
+			checkedReal++
+			var refusedErr *RefusedAddrError
+			if _, err := realSD.DialContext(context.Background(), "tcp", netip.AddrPortFrom(clean, 22).String()); !errors.As(err, &refusedErr) {
+				t.Errorf("DialContext(host iface %s:22) = %v, want *RefusedAddrError", clean, err)
+			}
+		}
+	}
+	if checkedReal == 0 {
+		t.Fatal("expected at least one local interface address from net.Interfaces()")
+	}
+	if dialCount.Load() != 0 {
+		t.Fatalf("Dial was invoked %d times for host interface addresses, want 0", dialCount.Load())
+	}
+
+	// 2. Deterministic preset + network.lan matrix.
+	hostIP := ip4(10, 128, 0, 5)
+	lanPeer := ip4(10, 128, 0, 1)
+	ap, err := NewAddressPolicyWithHosts([]netip.Addr{hostIP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := &sequenceResolver{answers: [][]netip.Addr{{lanPeer}}}
+	dialOK := func(_ context.Context, _, _ string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+
+	// Default (preset=open, network.lan=true): LAN peer succeeds, host own IP refused.
+	peerTarget := netip.AddrPortFrom(lanPeer, 22).String()
+	hostTarget := netip.AddrPortFrom(hostIP, 22).String()
+	sdDefault := &SafeDialer{Addrs: ap, Engine: defEng, Resolver: res, Dial: dialOK}
+	if c, err := sdDefault.DialContext(context.Background(), "tcp", peerTarget); err != nil {
+		t.Fatalf("default open+lan DialContext(%s) = %v, want nil", peerTarget, err)
+	} else {
+		_ = c.Close()
+	}
+	if c, err := sdDefault.DialContext(context.Background(), "tcp", "router.lan:22"); err != nil {
+		t.Fatalf("default open+lan DialContext(router.lan:22) = %v, want nil", err)
+	} else {
+		_ = c.Close()
+	}
+	var refusedErr *RefusedAddrError
+	if _, err := sdDefault.DialContext(context.Background(), "tcp", hostTarget); !errors.As(err, &refusedErr) || !strings.Contains(err.Error(), "host's own address") {
+		t.Fatalf("default open+lan DialContext(host own %s) = %v, want host's own address refusal", hostTarget, err)
+	}
+	// DNS name resolving to host's own IP is also refused.
+	hostRes := &sequenceResolver{answers: [][]netip.Addr{{hostIP}}}
+	sdHostName := &SafeDialer{Addrs: ap, Engine: defEng, Resolver: hostRes, Dial: dialOK}
+	if _, err := sdHostName.DialContext(context.Background(), "tcp", "self.lan:22"); !errors.As(err, &refusedErr) {
+		t.Fatalf("DialContext(self.lan -> host IP) = %v, want *RefusedAddrError", err)
+	}
+
+	// network.lan = false under open refuses LAN peers again.
+	lanFalse := false
+	engNoLAN, err := NewEngine(Config{Sandbox: SandboxConfig{Preset: PresetOpen}, Network: NetworkConfig{LAN: &lanFalse}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdNoLAN := &SafeDialer{Addrs: ap, Engine: engNoLAN, Resolver: res, Dial: dialOK}
+	if _, err := sdNoLAN.DialContext(context.Background(), "tcp", peerTarget); !errors.As(err, &refusedErr) {
+		t.Fatalf("open + network.lan=false DialContext(%s) = %v, want *RefusedAddrError", peerTarget, err)
+	}
+
+	// balanced and locked refuse LAN even when network.lan = true unless explicitly allowed.
+	lanTrue := true
+	for _, preset := range []Preset{PresetBalanced, PresetLocked} {
+		eng, err := NewEngine(Config{Sandbox: SandboxConfig{Preset: preset}, Network: NetworkConfig{LAN: &lanTrue}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sd := &SafeDialer{Addrs: ap, Engine: eng, Resolver: res, Dial: dialOK}
+		if _, err := sd.DialContext(context.Background(), "tcp", peerTarget); !errors.As(err, &refusedErr) {
+			t.Errorf("%s + lan=true DialContext(%s) = %v, want *RefusedAddrError", preset, peerTarget, err)
+		}
+	}
+
+	// network.deny CIDR blocks a hostname resolving to a denied LAN IP even under open+lan.
+	denyCIDR := netip.PrefixFrom(ip4(10, 128, 0, 0), 24).String()
+	engDenyLAN, err := NewEngine(Config{Network: NetworkConfig{Deny: []string{denyCIDR}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdDeny := &SafeDialer{Addrs: ap, Engine: engDenyLAN, Resolver: res, Dial: dialOK}
+	if _, err := sdDeny.DialContext(context.Background(), "tcp", "router.lan:22"); !errors.As(err, &refusedErr) {
+		t.Fatalf("open + deny %s DialContext(router.lan) = %v, want *RefusedAddrError", denyCIDR, err)
+	}
+}
+
+// TestAddressPolicyRefreshOnReloadAndPeriodicTick proves host interface
+// addresses are refreshed immediately on policy.reload / policy.replace and
+// periodically on the background ticker.
+func TestAddressPolicyRefreshOnReloadAndPeriodicTick(t *testing.T) {
+	ipA := ip4(10, 20, 30, 1)
+	ipB := ip4(10, 20, 30, 2)
+	ipC := ip4(10, 20, 30, 3)
+	ipD := ip4(10, 20, 30, 4)
+	var (
+		mu    sync.Mutex
+		addrs = []netip.Addr{ipA}
+	)
+	reader := func() ([]netip.Addr, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]netip.Addr(nil), addrs...), nil
+	}
+	ap, err := NewAddressPolicyWithReader(reader, 25*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	supConn, egConn := net.Pipe()
+	egDone := make(chan error, 1)
+	go func() {
+		egDone <- RunOnConn(ctx, "refresh-test", egConn, &ServerOptions{Addrs: ap})
+	}()
+	cli, err := NewClient(ctx, supConn, StartArgs{Session: "host/refresh"}, nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() {
+		cancel()
+		_ = cli.Close()
+		<-egDone
+	}()
+
+	// Initially ipA is refused (host own), while ipB/ipC/ipD are allowed LAN peers.
+	if err := ap.CheckAddrPolicy(ipA, true, nil); err == nil {
+		t.Fatalf("initial host addr %s should be refused", ipA)
+	}
+	if err := ap.CheckAddrPolicy(ipB, true, nil); err != nil {
+		t.Fatalf("initial peer %s should be allowed: %v", ipB, err)
+	}
+
+	// Add ipB as a host interface and trigger policy.reload -> refused immediately.
+	mu.Lock()
+	addrs = append(addrs, ipB)
+	mu.Unlock()
+	if err := cli.Reload(ctx, "[sandbox]\npreset = \"open\"\n"); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	var refusedErr *RefusedAddrError
+	if err := ap.CheckAddrPolicy(ipB, true, nil); !errors.As(err, &refusedErr) {
+		t.Fatalf("after Reload, new host addr %s = %v, want *RefusedAddrError", ipB, err)
+	}
+
+	// Add ipC and verify policy.replace alias also refreshes immediately.
+	mu.Lock()
+	addrs = append(addrs, ipC)
+	mu.Unlock()
+	if _, err := cli.call(ctx, "policy.replace", ReloadArgs{PolicyTOML: "[sandbox]\npreset = \"open\"\n"}); err != nil {
+		t.Fatalf("policy.replace: %v", err)
+	}
+	if err := ap.CheckAddrPolicy(ipC, true, nil); !errors.As(err, &refusedErr) {
+		t.Fatalf("after policy.replace, new host addr %s = %v, want *RefusedAddrError", ipC, err)
+	}
+
+	// Add ipD without reloading -> periodic ticker picks it up automatically.
+	mu.Lock()
+	addrs = append(addrs, ipD)
+	mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := ap.CheckAddrPolicy(ipD, true, nil); errors.As(err, &refusedErr) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("periodic host-interface refresh did not pick up %s within 2s", ipD)
 }

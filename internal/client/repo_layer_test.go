@@ -123,3 +123,37 @@ allow = ["repo-layer.example"]
 		t.Fatalf("NewArgs.NetworkAllow = %v, missing repo-layer.example from [repos] layer", gotNewArgs.NetworkAllow)
 	}
 }
+
+func TestDefaultPolicyPresetOpenAndLANLayer(t *testing.T) {
+	def := DefaultSettings()
+	if def.Sandbox.Preset != "open" {
+		t.Fatalf("DefaultSettings().Sandbox.Preset = %q, want open", def.Sandbox.Preset)
+	}
+	if def.Network.LAN == nil || !*def.Network.LAN {
+		t.Fatalf("DefaultSettings().Network.LAN = %v, want true", def.Network.LAN)
+	}
+
+	// Repo or profile layer can narrow sandbox.preset and set network.lan = false.
+	lanFalse := false
+	s := DefaultSettings()
+	s.Repos = map[string]PolicyLayer{
+		"github.com/acme/demo": {
+			Network: PolicyNetwork{LAN: &lanFalse},
+		},
+	}
+	s.Profiles = map[string]PolicyLayer{
+		"strict": {
+			Sandbox: PolicySandbox{Preset: "balanced"},
+		},
+	}
+	got, err := applyPolicyLayers(NewArgs{Repo: "github.com/acme/demo", Profile: "strict"}, s)
+	if err != nil {
+		t.Fatalf("applyPolicyLayers: %v", err)
+	}
+	if got.Preset != "balanced" {
+		t.Errorf("Preset = %q, want balanced", got.Preset)
+	}
+	if got.NetworkLAN == nil || *got.NetworkLAN {
+		t.Errorf("NetworkLAN = %v, want false", got.NetworkLAN)
+	}
+}

@@ -169,7 +169,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	env, term := processWalledEnv(a, id, extraPathDirs, agent, inline)
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
 
-	preset := string(egress.PresetBalanced)
+	preset := string(egress.PresetOpen)
 	if ws.preset != "" {
 		preset = ws.preset
 	}
@@ -219,6 +219,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			Sudo:             a.Sudo,
 			Docker:           a.Docker,
 			ImageRef:         a.Image,
+			NetworkLAN:       ws.lan,
 			Unknown:          ws.unknown,
 			Hold:             ws.hold,
 			AskOpen:          ws.askOpen,

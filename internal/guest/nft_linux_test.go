@@ -131,6 +131,12 @@ func TestTransparentProxyCloseRefusedResetsClient(t *testing.T) {
 	d := net.Dialer{Timeout: 3 * time.Second}
 	c, err := d.DialContext(ctx, "tcp4", tp.Addr().String())
 	if err != nil {
+		if errors.Is(err, syscall.ECONNRESET) {
+			if serr := <-supErrCh; serr != nil {
+				t.Fatalf("supervisor CloseRefused: %v", serr)
+			}
+			return
+		}
 		t.Fatalf("dial transparent proxy: %v", err)
 	}
 	defer func() { _ = c.Close() }()

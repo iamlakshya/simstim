@@ -15,6 +15,7 @@ type walledSettings struct {
 	uploadBudget string
 	idleStop     string
 	preset       string
+	lan          *bool
 	unknown      string
 	hold         string
 	askOpen      string
@@ -72,6 +73,7 @@ func checkWalledSettings(a NewArgs) (walledSettings, error) {
 		uploadBudget: canonUpload,
 		idleStop:     canonIdle,
 		preset:       preset,
+		lan:          a.NetworkLAN,
 		unknown:      unknown,
 		hold:         hold,
 		askOpen:      askOpen,
@@ -127,6 +129,9 @@ func buildSessionPolicyTOML(preset string, ws walledSettings) string {
 		fmt.Fprintf(&b, "package_managers = %s\n", strconv.Quote(ws.pkgLevel))
 	}
 	b.WriteString("\n[network]\n")
+	if ws.lan != nil {
+		fmt.Fprintf(&b, "lan = %t\n", *ws.lan)
+	}
 	if ws.unknown != "" {
 		fmt.Fprintf(&b, "unknown = %s\n", strconv.Quote(ws.unknown))
 	}

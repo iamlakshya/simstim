@@ -71,7 +71,7 @@ var (
 	presetItems = []compItem{
 		{"locked", "Only the agent's model API and login hosts"},
 		{"balanced", "Agent hosts plus package registries and code hosts"},
-		{"open", "Every public host except refused ranges and denies"},
+		{"open", "Full network (public hosts and LAN, excluding host and metadata)"},
 	}
 	profileItems = []compItem{
 		{diag.ProfileCPU, "CPU profile"},

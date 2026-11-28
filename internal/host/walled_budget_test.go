@@ -27,6 +27,22 @@ func TestCheckWalledSettingsBudgetsAndPolicyTOML(t *testing.T) {
 		}
 	}
 
+	// Decision 0060: network.lan = false serialises into [network] and open preset is preserved.
+	lanFalse := false
+	wsNoLAN, err := checkWalledSettings(NewArgs{
+		Preset:     "open",
+		NetworkLAN: &lanFalse,
+	})
+	if err != nil {
+		t.Fatalf("checkWalledSettings(open, lan=false): %v", err)
+	}
+	tomlNoLAN := buildSessionPolicyTOML("open", wsNoLAN)
+	for _, want := range []string{`preset = "open"`, `lan = false`} {
+		if !strings.Contains(tomlNoLAN, want) {
+			t.Errorf("policy TOML missing %q:\n%s", want, tomlNoLAN)
+		}
+	}
+
 	if _, err := checkWalledSettings(NewArgs{ModelBudget: -5}); err == nil {
 		t.Error("expected error for negative model_budget")
 	}

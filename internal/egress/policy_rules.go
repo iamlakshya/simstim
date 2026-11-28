@@ -314,3 +314,33 @@ func (e *Engine) AllowExplicitIP(addr netip.Addr, port int) bool {
 	}
 	return false
 }
+
+// LAN reports the configured network.lan boolean (default true).
+func (e *Engine) LAN() bool {
+	return e.snap.Load().lan
+}
+
+// AllowsLAN reports whether private LAN ranges (10/8, 172.16/12, 192.168/16,
+// 100.64/10 and fc00::/7) are permitted by the active policy (decision 0060):
+// true only under preset = "open" when network.lan is true.
+func (e *Engine) AllowsLAN() bool {
+	s := e.snap.Load()
+	return s.preset == PresetOpen && s.lan
+}
+
+// DenyResolvedIP reports whether a resolved IP address matches any locked or
+// explicit deny rule in the session policy.
+func (e *Engine) DenyResolvedIP(addr netip.Addr, port int) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	host := addr.WithZone("").Unmap().String()
+	s := e.snap.Load()
+	if _, ok := matchWholeHostRule(s.locks, host, port); ok {
+		return true
+	}
+	if _, ok := matchWholeHostRule(s.denies, host, port); ok {
+		return true
+	}
+	return false
+}

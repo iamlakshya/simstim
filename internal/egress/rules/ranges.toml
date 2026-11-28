@@ -1,5 +1,11 @@
-# Refused IP ranges for sandbox egress (spec 7.2 and Stripe smokescreen).
+# Refused IP ranges for sandbox egress (spec 7.2, decision 0060 and Stripe smokescreen).
 # Short IPv4 forms such as "10/8" expand to full CIDRs at load time.
+# Entries marked lan = true are private/LAN ranges: allowed by default under
+# preset = "open" when network.lan = true, and refused under locked, balanced
+# or network.lan = false unless explicitly granted by IP or CIDR.
+# All other ranges (loopback, link-local, cloud metadata including fd00:ec2::254,
+# unspecified, multicast, broadcast, synthetic DNS 198.18/15 and transition prefixes)
+# plus the host's own interface addresses stay refused in every preset.
 # Embedded IPv4 addresses in NAT64 (64:ff9b::/96), 6to4 (2002::/16), Teredo
 # (2001::/32) and IPv4-translated (::ffff:0:0:0/96) are checked in code too.
 
@@ -12,11 +18,13 @@ source = "https://www.rfc-editor.org/rfc/rfc6890"
 cidr = "10/8"
 reason = "private IPv4 network (RFC 1918)"
 source = "https://www.rfc-editor.org/rfc/rfc1918"
+lan = true
 
 [[ranges]]
 cidr = "100.64/10"
 reason = "shared address space / CGNAT (RFC 6598)"
 source = "https://www.rfc-editor.org/rfc/rfc6598"
+lan = true
 
 [[ranges]]
 cidr = "127.0.0.0/8"
@@ -32,6 +40,7 @@ source = "https://www.rfc-editor.org/rfc/rfc3927"
 cidr = "172.16/12"
 reason = "private IPv4 network (RFC 1918)"
 source = "https://www.rfc-editor.org/rfc/rfc1918"
+lan = true
 
 [[ranges]]
 cidr = "192.0.0.0/24"
@@ -42,6 +51,7 @@ source = "https://www.rfc-editor.org/rfc/rfc6890"
 cidr = "192.168/16"
 reason = "private IPv4 network (RFC 1918)"
 source = "https://www.rfc-editor.org/rfc/rfc1918"
+lan = true
 
 [[ranges]]
 cidr = "198.18.0.0/15"
@@ -102,6 +112,7 @@ source = "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-
 cidr = "fc00::/7"
 reason = "IPv6 unique local address (RFC 4193)"
 source = "https://www.rfc-editor.org/rfc/rfc4193"
+lan = true
 
 [[ranges]]
 cidr = "fe80::/10"

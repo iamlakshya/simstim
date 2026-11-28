@@ -105,7 +105,7 @@ type Settings struct {
 		// "none" or below a host's floor requires `new --downgrade`.
 		Wall string `toml:"wall"`
 		// Preset picks the default network allowlist for walled sessions:
-		// "locked", "balanced" (the default) or "open".
+		// "locked", "balanced" or "open" (the default).
 		Preset string `toml:"preset"`
 		// Profile names a [profiles.<name>] table in config.toml that every
 		// new walled session uses unless --profile names another.
@@ -198,6 +198,11 @@ type Settings struct {
 		// Deny lists network destinations that walled sessions may not reach.
 		// Deny wins over allow.
 		Deny []string `toml:"deny"`
+		// LAN allows walled sessions using the open preset to reach private
+		// ranges (10/8, 172.16/12, 192.168/16, 100.64/10 and fc00::/7), while
+		// still refusing loopback, link-local, metadata and host interfaces.
+		// Defaults to true; locked and balanced still refuse private ranges.
+		LAN *bool `toml:"lan"`
 		// Unknown says what happens when a walled session reaches a host that
 		// no rule covers: "ask" (wait for an answer in the launcher or CLI),
 		// "deny" or "allow".
@@ -266,6 +271,7 @@ func DefaultSettings() Settings {
 	s.Sandbox.SeedMax = "512M"
 	s.Sandbox.System = api.DefaultSandboxSystem
 	s.Sandbox.PullMax = api.DefaultPullMax
+	s.Network.LAN = boolPtr(api.DefaultNetworkLAN)
 	s.Network.Unknown = api.DefaultNetworkUnknown
 	s.Network.Hold = api.DefaultNetworkHold
 	s.Network.AskOpen = api.DefaultNetworkAskOpen
