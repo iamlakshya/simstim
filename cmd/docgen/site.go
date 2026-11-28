@@ -54,7 +54,7 @@ How the project is run, what changed, what comes next, and how to help build it.
 // siteDescription is the site's description: Starlight's, which
 // site/astro.config.mjs reads from generated/brand.json, and the quote at
 // the top of llms.txt.
-const siteDescription = brand.DisplayName + " runs Claude Code, Codex or any terminal agent in a session on a machine you own, and shows you its real screen, byte for byte."
+const siteDescription = brand.DisplayName + " runs Claude Code, Codex or any terminal agent in a sandboxed session on your own Linux server or Mac, and shows you its real screen, byte for byte."
 
 // page is one Markdown file of the repository as a page of the site.
 type page struct {

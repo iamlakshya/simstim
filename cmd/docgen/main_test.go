@@ -170,6 +170,24 @@ func TestSitePages(t *testing.T) {
 	}
 }
 
+func TestCheckSidebarRejectsUnlistedPage(t *testing.T) {
+	pages := map[string]string{
+		"README.md":                "/",
+		"docs/README.md":           "/docs/",
+		"docs/tutorials/new.md":    "/tutorials/new/",
+		"docs/tutorials/README.md": "/tutorials/",
+	}
+	tabs := []tab{{
+		Label: "Docs", Link: "/docs/", Prefixes: []string{"/docs/", "/tutorials/"},
+		Items: []item{{Label: "Overview", Slug: "docs"}},
+		Links: map[string]string{"Get started": "/tutorials/"},
+	}}
+	err := checkSidebar(tabs, pages)
+	if err == nil || !strings.Contains(err.Error(), "/tutorials/new/") || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("checkSidebar unlisted page: err %v, want /tutorials/new/ with Try: hint", err)
+	}
+}
+
 func TestResolve(t *testing.T) {
 	if _, err := os.Stat("go.mod"); err != nil {
 		t.Chdir("../..")

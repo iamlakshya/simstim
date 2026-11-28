@@ -1,6 +1,6 @@
 # {{display}}
 
-> {{display}} runs Claude Code, Codex or any terminal agent in a session on a machine you own, and shows you its real screen, byte for byte.
+> {{display}} runs Claude Code, Codex or any terminal agent in a sandboxed session on your own Linux server or Mac, and shows you its real screen, byte for byte.
 
 Each link below goes to the Markdown copy of a page. Every page of the site has one, at its address without the trailing slash, plus `.md`. `{{name}} <command> --help` prints a command's description, usage, examples and flags, as its page under Reference does.
 

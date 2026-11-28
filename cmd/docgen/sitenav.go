@@ -100,19 +100,27 @@ func sidebar(docs string, pages map[string]string) ([]tab, error) {
 		return !strings.HasPrefix(l.target, "decisions") && !strings.HasPrefix(l.target, "../")
 	})
 	contribute := append([]item{at("CONTRIBUTING.md", "How to contribute"), at("docs/contributing/README.md", "Contributor guide")}, guideItems...)
+	contribSeen := map[string]bool{"docs/contributing/README.md": true, "docs/contributing/phone-path.md": true}
+	for _, it := range guideItems {
+		contribSeen["docs/"+it.Slug+".md"] = true
+	}
+	projectItems := []item{
+		at("docs/project/README.md", "Overview"),
+		at("CHANGELOG.md", "Changelog"),
+		at("docs/roadmap.md", "Roadmap"),
+		at("SUPPORT.md", "Getting help"),
+		at("SECURITY.md", "Security policy"),
+		{Label: "Contribute", Items: contribute},
+		{Label: "Decision records", Collapsed: true, Items: decisionItems(filepath.Join(docs, "contributing", "decisions"), pages)},
+		{Label: "Research notes", Collapsed: true, Items: append([]item{at("docs/research/README.md", "All notes")}, research.items("docs/research", pages, nil)...)},
+	}
+	if notes := internalNoteItems(filepath.Join(docs, "contributing"), pages, contribSeen); len(notes) > 0 {
+		projectItems = append(projectItems, item{Label: "Internal notes", Collapsed: true, Items: notes})
+	}
+	projectItems = append(projectItems, item{Label: "Community", Items: []item{at("GOVERNANCE.md", "Governance"), at("MAINTAINERS.md", "Maintainers"), at("CODE_OF_CONDUCT.md", "Code of conduct")}})
 	projectTab := tab{
 		Label: "Project", Link: "/project/", Prefixes: []string{"/project/", "/roadmap/", "/contributing/", "/research/"},
-		Items: []item{
-			at("docs/project/README.md", "Overview"),
-			at("CHANGELOG.md", "Changelog"),
-			at("docs/roadmap.md", "Roadmap"),
-			at("SUPPORT.md", "Getting help"),
-			at("SECURITY.md", "Security policy"),
-			{Label: "Contribute", Items: contribute},
-			{Label: "Decision records", Collapsed: true, Items: decisionItems(filepath.Join(docs, "contributing", "decisions"), pages)},
-			{Label: "Research notes", Collapsed: true, Items: append([]item{at("docs/research/README.md", "All notes")}, research.items("docs/research", pages, nil)...)},
-			{Label: "Community", Items: []item{at("GOVERNANCE.md", "Governance"), at("MAINTAINERS.md", "Maintainers"), at("CODE_OF_CONDUCT.md", "Code of conduct")}},
-		},
+		Items:    projectItems,
 		Links:    map[string]string{"Contribute": "/contributing/", "Decision records": "/contributing/decisions/", "Research notes": "/research/"},
 		optional: true, // the contributing docs, the research notes and the project pages
 	}
@@ -120,18 +128,29 @@ func sidebar(docs string, pages map[string]string) ([]tab, error) {
 	return tabs, checkSidebar(tabs, pages)
 }
 
-// checkSidebar fails when an item names a page the site does not have, so
-// a renamed page cannot leave a hole in the sidebar.
+// hiddenPages lists scaffolded pages intentionally left out of the sidebar.
+var hiddenPages = map[string]bool{
+	"/contributing/phone-path/": true, // scaffolded, hidden until launched (decision 0019)
+}
+
+// checkSidebar fails when an item names a page the site does not have, or when
+// a hosted page is missing from every tab's sidebar (apart from the landing
+// page, section index pages linked from tab breadcrumbs, and hiddenPages), so
+// a renamed or newly added page cannot leave a hole or go unlisted.
 func checkSidebar(tabs []tab, pages map[string]string) error {
 	have := map[string]bool{}
 	for _, url := range pages {
 		have[strings.Trim(url, "/")] = true
 	}
+	placed := map[string]bool{"/": true}
 	var walk func([]item) error
 	walk = func(items []item) error {
 		for _, it := range items {
-			if it.Items == nil && (it.Slug == "" || !have[it.Slug]) {
-				return fmt.Errorf("the sidebar's %q names no page; Try: check the README that lists it", it.Label)
+			if it.Items == nil {
+				if it.Slug == "" || !have[it.Slug] {
+					return fmt.Errorf("the sidebar's %q names no page; Try: check the README that lists it", it.Label)
+				}
+				placed["/"+it.Slug+"/"] = true
 			}
 			if err := walk(it.Items); err != nil {
 				return err
@@ -143,8 +162,52 @@ func checkSidebar(tabs []tab, pages map[string]string) error {
 		if err := walk(t.Items); err != nil {
 			return err
 		}
+		for _, url := range t.Links {
+			placed[url] = true
+		}
+	}
+	srcs := make([]string, 0, len(pages))
+	for src := range pages {
+		if strings.HasSuffix(src, ".md") {
+			srcs = append(srcs, src)
+		}
+	}
+	sort.Strings(srcs)
+	for _, src := range srcs {
+		url := pages[src]
+		if !placed[url] && !hiddenPages[url] {
+			return fmt.Errorf("the page %s (%s) is not in the sidebar; Try: link it in its folder's README or add it to cmd/docgen/sitenav.go", url, src)
+		}
 	}
 	return nil
+}
+
+// internalNoteItems lists contributor engineering notes in dir that are not
+// already placed in the main Contribute group, sorted by file name.
+func internalNoteItems(dir string, pages map[string]string, seen map[string]bool) []item {
+	files, _ := filepath.Glob(filepath.Join(dir, "*.md"))
+	sort.Strings(files)
+	var out []item
+	for _, f := range files {
+		src := path.Join("docs/contributing", filepath.Base(f))
+		if seen[src] {
+			continue
+		}
+		url, ok := pages[src]
+		if !ok {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		title, _ := splitTitle(string(b))
+		if title == "" {
+			title = strings.TrimSuffix(filepath.Base(f), ".md")
+		}
+		out = append(out, item{Label: title, Slug: strings.Trim(url, "/")})
+	}
+	return out
 }
 
 // commandItems is the command tree as sidebar items: a command with

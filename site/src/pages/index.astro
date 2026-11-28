@@ -11,6 +11,7 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 import HeroStory from '../components/landing/HeroStory.astro';
 import Hosts from '../components/landing/Hosts.astro';
 import Marks from '../components/landing/Marks.astro';
+import Sandbox from '../components/landing/Sandbox.astro';
 import brand from '../generated/brand.json';
 import agents from '../generated/agents.json';
 import '../styles/landing.css';
@@ -27,7 +28,7 @@ const agentNames = agents.filter((a) => a.kind !== 'shell').map((a) => a.title);
 const steps = [
 	{ title: 'Install', cmd: install, label: 'Copy the install command' },
 	{ title: 'Set up', cmd: `${brand.name} setup`, label: 'Copy the setup command' },
-	{ title: 'Start an agent', cmd: `${brand.name} new my-server --agent claude`, label: 'Copy the command' },
+	{ title: 'Start an agent', cmd: `${brand.name} new my-vps --agent claude`, label: 'Copy the command' },
 ];
 ---
 
@@ -53,7 +54,7 @@ const steps = [
 				<div class="hero-text">
 					<h1 id="hero-title">Walk away.<br /> Your agents <em>keep&nbsp;working.</em></h1>
 					<p class="lead">
-						{name} runs Claude Code, Codex or any terminal agent on your own machine, over your own SSH.
+						{name} runs Claude Code, Codex or any terminal agent in a sandbox on your own Linux server or Mac, in your own terminal.
 					</p>
 					<div class="act">
 						<a class="btn primary" href={to('/tutorials/getting-started/')}>Get started</a>
@@ -98,6 +99,18 @@ const steps = [
 				</figure>
 			</section>
 
+			<section class="cell" aria-labelledby="sandbox-title">
+				<div class="cell-head">
+					<h2 id="sandbox-title">Sandboxed by default. Secrets stay outside.</h2>
+					<p>Every session starts behind a wall — process, gVisor or microVM — and reaches models through a local gateway.</p>
+					<a class="more" href={to('/explanation/security/')}>The security model</a>
+				</div>
+				<figure class="plate grid">
+					<Sandbox />
+					<Marks />
+				</figure>
+			</section>
+
 			<section class="cell" aria-labelledby="bytes-title">
 				<div class="cell-head">
 					<h2 id="bytes-title">The real screen, not a copy.</h2>
@@ -132,8 +145,8 @@ const steps = [
 
 			<section class="cell" aria-labelledby="hosts-title">
 				<div class="cell-head">
-					<h2 id="hosts-title">Your machines. Your SSH.</h2>
-					<p>Any Linux host that <code>ssh</code> reaches. No account, no relay, no telemetry.</p>
+					<h2 id="hosts-title">Three kinds of host. Your SSH.</h2>
+					<p>A Linux server, this Mac, or a Mac on your network. No account, no relay, no telemetry.</p>
 					<a class="more" href={to('/explanation/how-it-works/')}>How it works</a>
 				</div>
 				<figure class="plate grid">
@@ -173,11 +186,12 @@ const steps = [
 			<section class="cell" aria-labelledby="agents-title">
 				<div class="cell-head">
 					<h2 id="agents-title">Use the agent you already have.</h2>
+					<p>Bring your Claude subscription, ChatGPT sign-in or API keys — held in memory outside the wall.</p>
 					<a class="more" href={to('/reference/agents/')}>The agent table</a>
 				</div>
 				<div class="plate">
 					<div class="panel agents">
-						<p class="panel-title"><span>my-server</span><span>agents</span></p>
+						<p class="panel-title"><span>my-vps</span><span>agents</span></p>
 						<ul>
 							{agentNames.map((a) => <li>{a}</li>)}
 							<li class="any">any terminal program</li>

@@ -1,0 +1,209 @@
+---
+// Sandboxed by default, secrets outside: every new session starts behind a
+// wall (process, gVisor or microVM) with no keys and no direct route to model
+// APIs. Model subscriptions and API keys live in memory in the host's egress
+// process, which injects them on its local gateway route (/gw/<route>).
+// A still Blueprint line drawing; a wide version, and a tall one for phones.
+---
+
+<div
+	class="sandbox"
+	role="img"
+	aria-label="A sandbox wall (process, gVisor or microVM) holds the agent with workspace access only, no API keys and no direct connection to model hosts. Requests travel over a private link to the host egress gateway outside the wall, which holds Claude setup-token, Codex ChatGPT sign-in and API keys in memory, enforces the allowlist and budgets, and connects to upstream providers over verified TLS."
+>
+	<svg class="wide" viewBox="0 0 900 276" aria-hidden="true" focusable="false">
+		{/* Sandbox wall */}
+		<rect class="box" x="16" y="20" width="268" height="232" rx="6"></rect>
+		<path class="rule" d="M16 56H284"></path>
+		<text class="tx ink" x="32" y="43">[ sandbox wall ]</text>
+		<text class="tx accent" x="268" y="43" text-anchor="end">default</text>
+		<rect class="wall" x="28" y="68" width="244" height="172" rx="4"></rect>
+		<text class="tx" x="42" y="94">process · gvisor · microvm</text>
+		<text class="tx ink" x="42" y="128">claude / codex</text>
+		<rect class="fill" x="42" y="138" width="136" height="8"></rect>
+		<rect class="track" x="182" y="138" width="66" height="8"></rect>
+		<text class="tx sm" x="42" y="176">workspace only (/work)</text>
+		<text class="tx sm" x="42" y="198">placeholder auth, no keys</text>
+		<text class="tx sm" x="42" y="220">no direct outbound route</text>
+
+		{/* Private link into gateway + blocked direct model path */}
+		<path class="wire" d="M284 114H368"></path>
+		<rect class="node" x="321" y="109" width="10" height="10"></rect>
+		<text class="tx sm ink" x="326" y="99" text-anchor="middle">[ /gw ]</text>
+
+		<path class="wire off" d="M284 190H338"></path>
+		<path class="cross" d="M342 184l12 12M354 184l-12 12"></path>
+		<text class="tx sm" x="324" y="216" text-anchor="middle">direct API</text>
+
+		{/* Host egress gateway, outside the wall */}
+		<rect class="box" x="368" y="20" width="276" height="232" rx="6"></rect>
+		<path class="rule" d="M368 56H644"></path>
+		<text class="tx ink" x="384" y="43">[ egress gateway ]</text>
+		<text class="tx sm" x="628" y="43" text-anchor="end">outside wall</text>
+
+		<rect class="node" x="384" y="81" width="7" height="7"></rect>
+		<text class="tx ink" x="400" y="89">Claude setup-token</text>
+
+		<rect class="node" x="384" y="111" width="7" height="7"></rect>
+		<text class="tx ink" x="400" y="119">Codex ChatGPT (/gw/chatgpt)</text>
+
+		<rect class="node" x="384" y="141" width="7" height="7"></rect>
+		<text class="tx ink" x="400" y="149">API keys &amp; [secrets]</text>
+
+		<path class="subrule" d="M384 172H628"></path>
+		<text class="tx sm" x="384" y="198">allowlist · budgets · holds</text>
+		<text class="tx sm accent" x="384" y="222">credentials in memory only</text>
+
+		{/* Verified TLS to upstream */}
+		<path class="wire" d="M644 136H712"></path>
+		<rect class="node" x="673" y="131" width="10" height="10"></rect>
+		<text class="tx sm ink" x="678" y="121" text-anchor="middle">[ tls ]</text>
+
+		{/* Upstream */}
+		<rect class="box" x="712" y="48" width="172" height="176" rx="6"></rect>
+		<path class="rule" d="M712 84H884"></path>
+		<text class="tx ink" x="726" y="71">[ upstream ]</text>
+		<text class="tx sm ink" x="726" y="115">api.anthropic.com</text>
+		<text class="tx sm ink" x="726" y="145">chatgpt.com</text>
+		<text class="tx sm" x="726" y="175">allowed registries</text>
+		<text class="tx sm" x="726" y="201">&amp; allowed hosts</text>
+	</svg>
+
+	<svg class="tall" viewBox="0 0 380 572" aria-hidden="true" focusable="false">
+		{/* Sandbox wall */}
+		<rect class="box" x="16" y="12" width="348" height="172" rx="6"></rect>
+		<path class="rule" d="M16 46H364"></path>
+		<text class="tx ink" x="32" y="34">[ sandbox wall ]</text>
+		<text class="tx sm accent" x="348" y="34" text-anchor="end">default</text>
+		<rect class="wall" x="28" y="56" width="324" height="116" rx="4"></rect>
+		<text class="tx sm" x="42" y="78">process · gvisor · microvm</text>
+		<text class="tx ink" x="42" y="106">claude / codex</text>
+		<rect class="fill" x="184" y="97" width="96" height="8"></rect>
+		<rect class="track" x="284" y="97" width="48" height="8"></rect>
+		<text class="tx sm" x="42" y="134">workspace only · no keys</text>
+		<text class="tx sm" x="42" y="156">no direct outbound route</text>
+
+		{/* Private link + blocked direct path */}
+		<path class="wire" d="M132 184V234"></path>
+		<rect class="node" x="127" y="204" width="10" height="10"></rect>
+		<text class="tx sm ink" x="148" y="213">[ /gw ]</text>
+
+		<path class="wire off" d="M268 184V212"></path>
+		<path class="cross" d="M262 216l12 12M274 216l-12 12"></path>
+		<text class="tx sm" x="284" y="226">direct API</text>
+
+		{/* Host egress gateway */}
+		<rect class="box" x="16" y="234" width="348" height="178" rx="6"></rect>
+		<path class="rule" d="M16 268H364"></path>
+		<text class="tx ink" x="32" y="256">[ egress gateway ]</text>
+		<text class="tx sm" x="348" y="256" text-anchor="end">outside wall</text>
+
+		<rect class="node" x="32" y="286" width="7" height="7"></rect>
+		<text class="tx ink" x="48" y="294">Claude setup-token</text>
+
+		<rect class="node" x="32" y="312" width="7" height="7"></rect>
+		<text class="tx ink" x="48" y="320">Codex ChatGPT (/gw/chatgpt)</text>
+
+		<rect class="node" x="32" y="338" width="7" height="7"></rect>
+		<text class="tx ink" x="48" y="346">API keys &amp; [secrets]</text>
+
+		<path class="subrule" d="M32 362H348"></path>
+		<text class="tx sm" x="32" y="382">allowlist · budgets · holds</text>
+		<text class="tx sm accent" x="32" y="400">credentials in memory only</text>
+
+		{/* TLS wire */}
+		<path class="wire" d="M190 412V458"></path>
+		<rect class="node" x="185" y="430" width="10" height="10"></rect>
+		<text class="tx sm ink" x="206" y="439">[ tls ]</text>
+
+		{/* Upstream */}
+		<rect class="box" x="16" y="458" width="348" height="102" rx="6"></rect>
+		<path class="rule" d="M16 490H364"></path>
+		<text class="tx ink" x="32" y="479">[ upstream ]</text>
+		<text class="tx sm ink" x="32" y="515">api.anthropic.com · chatgpt.com</text>
+		<text class="tx sm" x="32" y="540">allowed registries &amp; allowed hosts</text>
+	</svg>
+</div>
+
+<style>
+	.sandbox svg {
+		display: block;
+		width: 100%;
+		height: auto;
+		margin-inline: auto;
+		overflow: visible;
+	}
+	.wide {
+		max-width: 62rem;
+		aspect-ratio: 900 / 276;
+	}
+	.tall {
+		display: none !important;
+		max-width: 24rem;
+		margin-inline: auto;
+		aspect-ratio: 380 / 572;
+	}
+	@media (max-width: 48rem) {
+		.wide {
+			display: none !important;
+		}
+		.tall {
+			display: block !important;
+		}
+	}
+	.box {
+		fill: var(--sl-color-black);
+		stroke: var(--sl-color-white);
+		stroke-width: 2;
+	}
+	.rule {
+		stroke: var(--sl-color-white);
+		stroke-width: 1;
+	}
+	.subrule {
+		stroke: var(--sl-color-hairline-light);
+		stroke-width: 1;
+	}
+	.wall {
+		fill: none;
+		stroke: var(--sl-color-gray-4);
+		stroke-width: 1.5;
+		stroke-dasharray: 4 4;
+	}
+	.wire {
+		fill: none;
+		stroke: var(--sl-color-white);
+		stroke-width: 2;
+	}
+	.wire.off {
+		stroke: var(--sl-color-gray-4);
+		stroke-dasharray: 4 5;
+	}
+	.cross {
+		fill: none;
+		stroke: var(--site-orange);
+		stroke-width: 2;
+		stroke-linecap: square;
+	}
+	.node,
+	.fill {
+		fill: var(--site-orange);
+	}
+	.track {
+		fill: var(--sl-color-gray-5);
+	}
+	.tx {
+		font-family: var(--sl-font-mono);
+		font-size: 13px;
+		fill: var(--sl-color-gray-3);
+	}
+	.tx.sm {
+		font-size: 12px;
+	}
+	.tx.ink {
+		fill: var(--sl-color-white);
+	}
+	.tx.accent {
+		fill: var(--sl-color-text-accent);
+	}
+</style>

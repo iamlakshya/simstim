@@ -509,7 +509,7 @@ export class Launcher {
         this.say("Search every host. Type to filter, enter attaches.");
       } else if (k === "?" || (k === "o" && e.ctrlKey)) this.openSheet(k === "?" ? "Keys" : "Commands");
       else if (k === "y" && this.view === "sessions") this.copyAttach();
-      else if (k === "n" || k === "r" || k === "d" || k === " " || k === "a" || k === "i") {
+      else if (k === "n" || k === "r" || k === "d" || k === " " || k === "a" || k === "i" || k === "p" || k === "t") {
         this.notice = { at: this.now(), line: [["• ", "a"], ["This copy shows the main keys. Run ", "f"], [`${this.name} demo`, "t"], [" for all of them.", "f"]] };
         this.say(`This copy shows the main keys. Run ${this.name} demo for all of them.`);
       } else used = false;

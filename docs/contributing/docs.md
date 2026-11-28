@@ -56,7 +56,7 @@ The same run writes the docs for coding agents into `site/public/`, which git ig
 
 ### Tabs and the sidebar
 
-The site has three tabs, each with its own sidebar: **Docs** (Overview, Get started, Guides, Concepts, Help), **Reference** (generated) and **Project** (the changelog, roadmap, contributor guide, decision records and research notes). `cmd/docgen/sitenav.go` sets their shape; **the order and the labels come from each folder's README**, in the order of its links and under its `##` headings. So to move a guide, move its row in `docs/how-to/README.md`; to add one, add a row. The build fails if the sidebar names a page that does not exist.
+The site has three tabs, each with its own sidebar: **Docs** (Overview, Get started, Guides, Concepts, Help), **Reference** (generated) and **Project** (the changelog, roadmap, contributor guide, decision records, research notes and collapsed internal contributor notes). `cmd/docgen/sitenav.go` sets their shape; **the order and the labels come from each folder's README**, in the order of its links and under its `##` headings. So to move a guide, move its row in `docs/how-to/README.md`; to add one, add a row. The build fails if the sidebar names a page that does not exist, or leaves a hosted page out of the sidebar.
 
 ### Where things are
 
@@ -66,7 +66,7 @@ The site has three tabs, each with its own sidebar: **Docs** (Overview, Get star
 | `site/src/route-data.js` | Shows the current tab's sidebar only, keeps previous and next inside it, and works out the breadcrumbs |
 | `site/src/components/overrides/` | Starlight's parts we replace: the top bar, the sidebar, the title with its breadcrumbs, the footer, the source links |
 | `site/src/pages/index.astro` | The landing page |
-| `site/src/components/landing/` | The landing page's drawings: the hero's story (`HeroStory.astro`), the hosts, and the plates' corner marks |
+| `site/src/components/landing/` | The landing page's drawings: the hero's story (`HeroStory.astro`), the sandbox gateway (`Sandbox.astro`), the three host kinds (`Hosts.astro`), and the plates' corner marks |
 | `site/src/scripts/` | The live launcher and the copy buttons |
 | `site/src/styles/` | The look (`theme.css`), the fonts, and the landing page |
 | `site/package.json`, `site/pnpm-lock.yaml` | The npm packages, at exact versions, with their hashes |
