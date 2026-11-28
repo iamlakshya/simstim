@@ -8,7 +8,7 @@
 | `docker` | A container, for testing (experimental) | `docker exec -i` | None |
 | `e2b` | An E2B sandbox in the cloud | E2B's own process API | An E2B account and API key |
 
-Creating a host counts as your consent to install the helper on it. `host create` still prints what it installs and where. Nothing new listens on the host: the door is sshd, or the provider's own exec API.
+Creating a host counts as your consent to install the helper on it. `host create` still prints what it installs and where. Nothing new listens on the host: the door is sshd, or the provider's own exec API. Local `lima` and `docker` hosts start trusted (`trusted = true`, override with `--trusted=false`) because they run on your own machine; `e2b` hosts start untrusted (`trusted = false`).
 
 ## With the guided setup
 

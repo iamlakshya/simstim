@@ -21,7 +21,7 @@ import (
 
 func TestHostCommands(t *testing.T) {
 	th := newTestHost(t)
-	if out := ok(t, "host", "ls"); out != "box              box\n" {
+	if out := ok(t, "host", "ls"); out != "box              box                      untrusted\n" {
 		t.Errorf("host ls = %q", out)
 	}
 	var hosts []client.Host

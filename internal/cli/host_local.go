@@ -101,6 +101,7 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 		Autostart:         autostart,
 		AutostartExplicit: cmd.Flags().Changed("autostart"),
 		Interactive:       inputOn(cmd),
+		Trusted:           &trusted,
 		Out:               os.Stderr,
 	}
 	if err := onboard.CheckCreate(p, req); err != nil {
@@ -128,7 +129,6 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 		h.Labels = labels
 	}
 	h.WallFloor = floor
-	h.Trusted = trusted
 	fmt.Fprintf(os.Stderr, "  ✓ created %s %s in %s\n\n", h.Machine.Provider, h.Machine.ID, time.Since(start).Round(time.Second))
 	// Setting up this Mac's VM counts as consent to install the helper inside it.
 	if err := addHostWithOptions(ctx, prompts(cmd), h, "", opts.imagesMode, true, yes); err != nil {

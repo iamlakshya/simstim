@@ -125,7 +125,11 @@ func (d *details) view(m *Model) string {
 	if det.SSHConfig != "" {
 		route += sFaint.Render("  with " + det.SSHConfig)
 	}
-	body := []string{"", field("Route", route)}
+	trusted := "no"
+	if det.Trusted {
+		trusted = "yes"
+	}
+	body := []string{"", field("Route", route), field("Trusted", trusted)}
 	if det.Reachable {
 		body = append(body,
 			field("System", det.System),

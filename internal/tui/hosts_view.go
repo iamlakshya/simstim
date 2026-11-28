@@ -190,9 +190,18 @@ func joinFacts(facts ...string) string {
 	return strings.Join(out, sFaint.Render(dot))
 }
 
-// hostDetail is the line under the hosts: how it is reached, and what it is.
+// hostDetail is the line under the hosts: how it is reached, whether it is
+// trusted, and what it is.
 func (m *Model) hostDetail(h *hostConn, cw int) string {
-	parts := []string{"ssh " + h.host.SSH}
+	route := h.host.Target()
+	if h.host.SSH != "" {
+		route = "ssh " + h.host.SSH
+	}
+	trust := "untrusted"
+	if h.host.Trusted {
+		trust = "trusted"
+	}
+	parts := []string{route, trust}
 	if i := h.info; i != nil {
 		for _, s := range []string{i.Distro, plural(i.CPUs, "CPU", "CPUs")} {
 			if s != "" && !strings.HasPrefix(s, "0 ") {

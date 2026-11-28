@@ -10,7 +10,7 @@ Replace a host's pinned SSH host key.
 simstim host rekey <host> [flags]
 ```
 
-Reads the host's current SSH public key without logging in, shows the old and new fingerprints, and replaces the pinned key after you type the host's name.
+Reads the host's current SSH public key without logging in, shows the old and new fingerprints, and replaces the pinned key after you type the host's name. If the host was marked trusted, rekeying resets it to untrusted until you mark it trusted again.
 
 Use this only when you know why the key changed, for example after reinstalling the host. Without a terminal, pass `--confirm` &lt;host&gt; (and `--host-key` SHA256:… to check the new key).
 

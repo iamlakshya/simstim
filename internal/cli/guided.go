@@ -26,6 +26,7 @@ type guideOpts struct {
 	host, create, name      string
 	agents                  []string
 	agentsSet, yes, noLogin bool
+	trusted, trustedSet     bool
 }
 
 func setupCmd() *cobra.Command {
@@ -45,6 +46,7 @@ func setupCmd() *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			o.agentsSet = cmd.Flags().Changed("agents")
+			o.trustedSet = cmd.Flags().Changed("trusted")
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
 			g := newGuide(ctx, o, onboard.System{Providers: providers})
@@ -61,6 +63,7 @@ func setupCmd() *cobra.Command {
 	f.StringSliceVar(&o.agents, "agents", nil, "the agents to install, such as claude,codex (none installs nothing)")
 	addYes(cmd, &o.yes, "do not ask: install the helper, and only the agents in --agents")
 	f.BoolVar(&o.noLogin, "no-login", false, "do not offer the agents' logins")
+	f.BoolVar(&o.trusted, "trusted", false, "mark the host as trusted (you control root on it)")
 	return cmd
 }
 
@@ -114,6 +117,9 @@ func (g *guide) all() error {
 	if err != nil {
 		return err
 	}
+	if err := g.resolveTrust(&h, made); err != nil {
+		return err
+	}
 	g.heading("Connect " + h.Name)
 	consent := func(q string) (bool, error) {
 		switch {
@@ -151,6 +157,34 @@ func (g *guide) all() error {
 		return err
 	}
 	g.done(h, f)
+	return nil
+}
+
+// resolveTrust sets h.Trusted from --trusted, or asks interactively when
+// adding a new SSH host in a terminal.
+func (g *guide) resolveTrust(h *client.Host, made bool) error {
+	if g.o.trustedSet {
+		h.Trusted = g.o.trusted
+		if made {
+			return client.SaveHost(g.ctx, *h)
+		}
+		return nil
+	}
+	if made || !g.tty || g.o.yes {
+		return nil
+	}
+	if _, err := client.FindHost(h.Name); err == nil {
+		return nil
+	}
+	fmt.Fprintln(g.out)
+	trusted, err := g.yesNo("Do you control root on this host?", false)
+	if err != nil {
+		return err
+	}
+	if g.ctx.Err() != nil {
+		return g.ctx.Err()
+	}
+	h.Trusted = trusted
 	return nil
 }
 

@@ -97,7 +97,7 @@ secrets = ["ANTHROPIC_API_KEY", "GITHUB_TOKEN"]
 
 No secret value is ever written to a manifest, a log, `audit.jsonl`, `ls --json` or an error message, and it never appears on a command line in `ps`. Printing one by mistake in the code shows `[redacted]`.
 
-On the host, root — and anything running outside the wall as your login user that can trace processes — can still inspect process memory ([security model](../explanation/security.md#what-a-hosts-root-can-always-see)). Pass a secret only to a host you trust with it.
+On the host, root — and anything running outside the wall as your login user that can trace processes — can still inspect process memory ([security model](../explanation/security.md#what-a-hosts-root-can-always-see)). Pass a secret only to a host you trust with it. Under [decision 0061](../contributing/decisions/0061-one-command-local-feel-sessions.md) and [decision 0062](../contributing/decisions/0062-simple-host-trust.md), a host is only infrastructure, so `trusted = true|false` in `hosts.toml` only gates which secrets a host may receive ([add a host](add-a-host.md#trusted-hosts)). Today, SSH keys (`kind = "ssh-key"`) refuse untrusted hosts unless `[secrets.NAME] on_hosts` lists them; enforcing `trusted` across every other `[secrets]` call site is tracked in H5.
 
 ## After a resume
 

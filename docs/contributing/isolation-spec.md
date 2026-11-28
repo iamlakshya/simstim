@@ -2691,27 +2691,11 @@ Section 21.9 specifies the slots, the store, the requests and the tests of this 
 
 ### 14.6 Configuration
 
-Section 8.4 specifies the keys that this section adds to `hosts.toml`: `default`, `repos`, the prepare cache in `[host.prepared]`, and `[host.place]`. Section 8.3 specifies its keys in `config.toml`: `[placement]`, `[images]` and `[secret_tiers]`. Tiers live in a file of their own.
+Section 8.4 specifies the keys that this section adds to `hosts.toml`: `trusted`, `wall_floor`, `default`, `repos`, the prepare cache in `[host.prepared]`, and `[host.place]`. Section 8.3 specifies its keys in `config.toml`: `[placement]` and `[images]`.
 
 #### 14.6.1 `tiers.toml`
 
-```toml
-# Tiers of simstim hosts. Edit with `simstim host set <host> tier=<tier>`.
-migrated = 2026-11-09T10:00:00Z
-
-[[host]]
-name = "box"
-tier = "own"
-host_id = "6f1d0c9e7a2b4c3d8e9f0a1b2c3d4e5f"
-key = "SHA256:3f9a…c1"
-set_at = 2026-11-09T10:00:00Z
-```
-
-An older client's `SaveHosts` writes `hosts.toml` from its own struct, so it drops keys that it does not know. So tiers live in `tiers.toml`, which older clients never write.
-
-- **Migration.** When `tiers.toml` does not exist, the first client that reads it writes every host in `hosts.toml` as `own`. It copies the fingerprint of each `known_hosts-<host>` that H3 wrote into `key`, and sets `migrated`. Today's hosts keep today's behaviour.
-- **After the migration,** a host in `hosts.toml` with no entry, for example one that an older client added, has no tier. It counts as `shared`. In a terminal, the client asks the tier question at its next use.
-- **An unanswered tier** stays `shared` when a connection records its host ID or key. Such a row has `needs_answer = true`. Only a successfully saved explicit tier answer clears it. The next foreground use checks a pinned live connection and asks without holding policy locks. A cancelled question or a failed save keeps it unanswered. Background and non-interactive uses ask nothing and keep `shared`.
+Retired by [decision 0062](decisions/0062-simple-host-trust.md) (replacing 0036). The client does not create or read `tiers.toml`. Per-host trust lives in `hosts.toml` as a single boolean (`trusted = true|false`).
 
 ### 14.7 Host identity
 
@@ -2753,83 +2737,56 @@ Each SSH host's public keys live in `~/.config/simstim/ssh/known_hosts-<host>` (
 
 #### 14.7.2 The host ID
 
-- On its first run, the helper writes 16 random bytes, in hex, to `~/.local/state/simstim/host-id` (0600). It writes a temporary file, then links it to that name, which fails when the file exists. A helper that loses this race reads the winner's ID. An ID that is not 32 hex characters is an error, and the helper never replaces it.
-- The bridge's hello carries it: `proto.Hello` gains a field `HostID`, with the JSON name `host_id` (10.5).
-- The client stores it in `tiers.toml` the first time. When a later hello carries a different ID, the client prints the warning in section 14.14, sets the tier to `shared`, and marks the host in the launcher.
-- The host ID is a hint, not proof. A copied home folder, or a compromised account, can return the same ID.
+Dropped by [decision 0062](decisions/0062-simple-host-trust.md). There is no separate `host-id` file and no `HostID` field on `proto.Hello`. The pinned SSH host key of section 14.7.1 ([decision 0054](decisions/0054-simple-pinned-host-keys.md)) is the host's identity. Replacing that pin with `host rekey` resets `trusted = false` and reports the change.
 
 ### 14.8 Tiers and grants
 
+This section follows [decision 0062](decisions/0062-simple-host-trust.md) (replacing 0036) and [decision 0061](decisions/0061-one-command-local-feel-sessions.md). Under 0061, a host is only infrastructure: every session brings its own pinned runtime, agent and workspace, so `trusted` only gates which secrets a host may receive.
+
 #### 14.8.1 The scale
 
-`shared` < `throwaway` < `own`.
+Each host in `hosts.toml` has one boolean, `trusted`:
 
-| Tier | Means |
+| Value | Means |
 | --- | --- |
-| `own` | Only the user has root on the machine. |
-| `throwaway` | The user's own machine, made for one task, that may be lost. It gets only short-lived secrets. |
-| `shared` | Someone else has root: a teammate's or a company's machine, or a hosted service. |
+| `trusted = true` | Only the user controls root on the machine. |
+| `trusted = false` | Someone else may have root, or the user has not marked the host trusted yet. |
 
-The host never learns its tier. The client enforces every rule in this section, and only the client.
+The host never learns its `trusted` setting. The client enforces every rule in this section, and only the client.
 
 #### 14.8.2 What each tier may get
 
-| Grant | `own` | `throwaway` | `shared` |
-| --- | --- | --- | --- |
-| A secret from `[secrets]` | Yes | Only when `[secret_tiers]` marks it `throwaway` or `shared` | Only when `[secret_tiers]` marks it `shared`, and in a terminal after "Send CLAUDE_LAB to lab? Its owner can read it. [y/N]" |
-| The laptop's SSH agent, for one session at level `none` with `new --ssh-agent`. No sandbox ever gets it (7.9). | Yes | No | No |
-| An SSH key for a sandbox's own agent (7.9) | Yes | Only when `[secret_tiers]` marks it `throwaway` or `shared` | Only when `[secret_tiers]` marks it `shared`, after a question |
-| An alert token (`host alerts set --token-cmd`, or a webhook URL with a credential) | Yes | No | No |
-| A repository in clone mode | Any | Any | Only those that match `repos` |
-| Port forward, image paste | Yes | Yes, with a notice about localhost cookies | Yes, with the notice |
-| A reverse port forward, `forward --reverse` (7.4) | Yes | No | No |
-| A place in the auto pool | Yes, unless `pool = false` | Only for `new auto --untrusted`, or when the request names `throwaway` | Only when the request names `shared`, or `pool = true` is set by hand |
-| The default host | Yes | Yes | No |
-| The root step in `run` mode | Default at first add | Default at first add | Only after typing the host's name |
-| Silent runtime upgrades | Yes | Yes | No: the client asks |
-| A `net` grant to a private range or the LAN (7.2) | Yes | No | No |
-| The lowest floor allowed | `process`, with a notice | `process`, with a notice | `gvisor` |
-| A user template | Yes | Yes | Only one named with `--template` on that start |
-
-`--ssh-agent` and `net` grants to private ranges are doors of section 7. This section only gates them. `host set … floor=` refuses a floor below the tier's lowest floor. Lowering a host's tier raises its floor to that tier's lowest floor when the floor is below it ([question 5](#15-open-questions)). Some hosts cannot run their tier's lowest floor, such as a Docker host, which runs only `none`. The client then pins the probe's best level, `host show` marks the host "below its tier's floor", and each new session there needs `--downgrade` ([question 6](#15-open-questions)).
+| Grant | `trusted = true` | `trusted = false` |
+| --- | --- | --- |
+| A secret from `[secrets]` | Yes (unless `[secrets.NAME] on_hosts` excludes it) | Only when `[secrets.NAME] on_hosts` lists the host |
+| An SSH key (`kind = "ssh-key"`, 7.9) | Yes (unless `on_hosts` excludes it) | Only when `[secrets.NAME] on_hosts` lists the host |
+| The laptop's SSH agent (`new --ssh-agent`, level `none` only, 7.9) | Yes | No |
+| Shared-host wall floor (`client.IsSharedHost`: provider `e2b` or label `tier=shared`) | `process` (or host floor) | `gvisor` without `--downgrade` |
 
 #### 14.8.3 The tier at each way in
 
-| Way in | Tier |
+| Way in | Default `trusted` |
 | --- | --- |
-| `host add` or `setup --host` in a terminal | The question in 14.2.1. It has no default answer. |
-| `host add --yes` without `--tier` | None. The command fails with exit code 4, "needs an answer", and names `--tier` ([question 50](#15-open-questions)). |
-| `host create lima`, `host create docker` | `own` |
-| `host create e2b` | `shared` ([question 32](#15-open-questions)) |
-| `host add --provider-script` | The question. With `--yes`, it needs `--tier`, as in the first row. |
-| `host add --accept` | The question. It shows the reply's suggestion: `shared` for a Mac enrolled in MDM (18.4). |
-| A host that existed before the migration | `own` |
-| A host with no entry after the migration | `shared` until the user answers |
+| `host add --local`, `host create lima`, `host create docker` | `true` (`--trusted=false` overrides) |
+| `host create e2b` | `false` (`--trusted` overrides) |
+| `host add <name>` | `false` (`--trusted` overrides; no interactive trust prompt) |
+| `setup` and the launcher add-host wizard (new SSH host) | Asks "Do you control root on this host?" interactively (default `no` / `false`); `--trusted` overrides in scripts |
+| `host rekey <host>` | Resets `trusted = false` and says so |
 
-`simstim host show <name>` prints the tier. `simstim host set <name> tier=own|throwaway|shared` sets it.
+`simstim host ls`, `simstim host show <name>` and the launcher's hosts view and host details sheet show whether each host is trusted. `simstim host set <name> trusted=true|false` changes it:
 
-- **Lowering** works at once in H4. From H5 on, it asks first at a terminal, and `--yes` answers it in a script. The client then lists the sessions that hold grants the new tier refuses, and says that a value already sent cannot be taken back.
-- **Raising** needs a connection that passes the pinned key, and the user must type the host's name, or pass `--confirm <name>`.
+- **Lowering (`trusted=false`)** takes effect at once.
+- **Raising (`trusted=true`)** checks a live connection against the pinned SSH host key and requires typing the host's name, or passing `--confirm <name>`.
 
 #### 14.8.4 Request tier
 
-`new --untrusted` sets the session's ceiling to `min(host tier, throwaway)`. Its grants follow the column of that ceiling: `throwaway` on an `own` or `throwaway` host, and `shared` on a `shared` host. The client records the ceiling with the session in `hosts/<name>/sandboxes.json` (14.5). `resume` and `arm` check against it, never against the host's tier alone. With `auto`, it prefers `throwaway` hosts.
+Retired by [decision 0062](decisions/0062-simple-host-trust.md). Per-session secret exposure is controlled directly by `--secret`, `[secrets.NAME] on_hosts` and `--expose`.
 
 #### 14.8.5 Where the client checks
 
-All checks call `client.Allow`, which returns a `*client.UserError` with a hint. `Allow` asks no question. When a grant needs the question of 14.8.2, `Allow` returns a `*client.ConfirmError`. The CLI command or the launcher then asks it once, at a terminal, and sets `Outbound.Confirmed` on a yes. Later checks in the same command then pass. With input off, the command treats a `*client.ConfirmError` as a refusal.
+The client checks `h.Trusted` and `[secrets.NAME] on_hosts` before fetching or sending secrets and SSH keys (`internal/client/sshkeys.go` and H5 secret checks), so a refused secret never runs its command.
 
-1. `newCmd` (`internal/cli/session.go`), before `FetchSecrets`, so a refused secret never asks for a password.
-2. `Conn.NewSession` (`internal/client/ops.go`), next to `RequireSecrets`, as a second check of `NewArgs.Secrets`.
-3. `Conn.Resume` and `ResumeSecrets` (`internal/client/resume.go`).
-4. The launcher's new-session form (`internal/tui/actions.go`): it hides secrets above the tier. Its backend's secret fetch checks again.
-5. `alertsSetCmd` (`internal/cli/alerts.go`).
-6. `forwardCmd` (`internal/cli/forward.go`): the notice below `own`.
-7. `client.Filter`, for `new auto`.
-8. Prepare: the root step's default mode, and silent upgrades.
-9. `arm`, before an attach and after a reconnect (6.3, P2.3). It sends a value only when `Allow` passes for the host's tier and the session's ceiling at that time.
-
-`SSH.baseArgs` also turns off forwarding for every host, whatever its tier:
+`SSH.baseArgs` also turns off forwarding for every host, whether trusted or not:
 
 ```text
 -o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no -o GSSAPIDelegateCredentials=no
@@ -2847,24 +2804,7 @@ The user's config can also send the laptop's environment to the host's sshd, whe
 
 #### 14.8.6 The grant ledger
 
-`~/.local/state/simstim/grants.json` records, for each grant: the host's name and ID, the kind, the name, the first and last time, and a count. It never holds a value.
-
-```text
-$ simstim host show lab
-…
-Sent to lab (shared, host ID 6f1d…4e5f)
-  secret     CLAUDE_LAB              sent 3 times, last 9 Nov 14:02
-  ssh agent  never
-  ssh keys   never
-  repos      github.com/example/web
-  pastes     2 images
-```
-
-`host rm`, `host rm --destroy` and `host rm --purge` end with the rotate list:
-
-```text
-Rotate these secrets, which lab got: CLAUDE_LAB.
-```
+Retired by [decision 0062](decisions/0062-simple-host-trust.md). There is no `grants.json` ledger on disk. `host rm` can determine which secrets to rotate from the host's `secrets` list and `[secrets.NAME] on_hosts` in configuration.
 
 ### 14.9 Images and templates
 

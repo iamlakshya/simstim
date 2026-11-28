@@ -10,7 +10,7 @@ Make a host with lima, docker or e2b, and connect it.
 simstim host create <provider> [<name>] [flags]
 ```
 
-Make a host and set it up in one step: a local Lima VM, a Docker container (experimental), or an E2B sandbox. Creating a host counts as consent to install the helper on it; what is installed, and where, is printed. The name defaults to the provider's name.
+Make a host and set it up in one step: a local Lima VM, a Docker container (experimental), or an E2B sandbox. Creating a host counts as consent to install the helper on it; what is installed, and where, is printed. The name defaults to the provider's name. Local Lima and Docker hosts start trusted by default (`--trusted=false` overrides); E2B hosts start untrusted.
 
 ## Examples
 
@@ -33,7 +33,7 @@ simstim host create e2b cloud --template simstim
 | `--memory <size>` | lima: memory size, such as 4G (default: `4G`) |
 | `--template <string>` | e2b: the template, which sets CPUs and memory (default: `simstim`) |
 | `--token-command <string>` | e2b: a command that prints the API key, if E2B_API_KEY is not set and the E2B CLI is not logged in |
-| `--trusted` | mark the host as trusted (you control root on it) |
+| `--trusted` | mark the host as trusted (default true for lima and docker, false for e2b; pass `--trusted=false` to override) |
 
 ## Flags from the parent command
 

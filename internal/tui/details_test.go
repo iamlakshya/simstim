@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/iamlakshya/simstim/internal/client"
@@ -39,9 +40,49 @@ func TestDetailsSheetUsesSharedHostDetails(t *testing.T) {
 	hs := newHarness(t, be, 120, 40)
 
 	sheetText := ansi.Strip((&details{host: "box"}).view(hs.m))
-	for _, want := range []string{det.Target, det.System, det.Helper, "claude 2.1.3", det.Limits} {
+	for _, want := range []string{det.Target, "Trusted", "yes", det.System, det.Helper, "claude 2.1.3", det.Limits} {
 		if !strings.Contains(sheetText, want) {
 			t.Errorf("launcher details sheet lacks shared value %q:\n%s", want, sheetText)
 		}
+	}
+	hostsText := ansi.Strip(hs.m.hostDetail(hs.m.hostByName("box"), 120))
+	if !strings.Contains(hostsText, "trusted") {
+		t.Errorf("launcher host detail lacks trust status: %q", hostsText)
+	}
+}
+
+func TestWizardRootControlField(t *testing.T) {
+	be := newFakeBackend()
+	hs := newHarness(t, be, 80, 24)
+	w := newWizard()
+	w.in[0].set("dev@box.example")
+	w.follow()
+	hs.m.modal = w
+
+	before := ansi.Strip(w.view(hs.m))
+	if !strings.Contains(before, "Do you control root on this host?") || !strings.Contains(before, "no (untrusted)") {
+		t.Fatalf("wizard initial view lacks root-control prompt:\n%s", before)
+	}
+
+	// Tab through Name (1), SSH config (2), Control root (3), then toggle with space.
+	for range 3 {
+		w.key(hs.m, tea.KeyPressMsg{Code: tea.KeyTab})
+	}
+	if w.field != 3 {
+		t.Fatalf("field = %d, want 3", w.field)
+	}
+	w.key(hs.m, tea.KeyPressMsg{Code: tea.KeySpace})
+	if !w.trusted {
+		t.Fatal("space on field 3 did not toggle trusted=true")
+	}
+	after := ansi.Strip(w.view(hs.m))
+	if !strings.Contains(after, "yes (trusted)") {
+		t.Fatalf("wizard toggled view lacks yes (trusted):\n%s", after)
+	}
+
+	// Submitting copies w.trusted onto w.host.
+	w.key(hs.m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !w.host.Trusted || w.host.Name != "box.example" {
+		t.Fatalf("submitted host = %+v, want Trusted=true", w.host)
 	}
 }

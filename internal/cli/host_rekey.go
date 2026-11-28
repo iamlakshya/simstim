@@ -18,7 +18,8 @@ func hostRekeyCmd() *cobra.Command {
 		Use:   "rekey <host>",
 		Short: "Replace a host's pinned SSH host key",
 		Long: "Reads the host's current SSH public key without logging in, shows the old and new\n" +
-			"fingerprints, and replaces the pinned key after you type the host's name.\n\n" +
+			"fingerprints, and replaces the pinned key after you type the host's name. If the host\n" +
+			"was marked trusted, rekeying resets it to untrusted until you mark it trusted again.\n\n" +
 			"Use this only when you know why the key changed, for example after reinstalling the host.\n" +
 			"Without a terminal, pass --confirm <host> (and --host-key SHA256:… to check the new key).",
 		Example: "  " + brand.Name + " host rekey my-vps\n" +
@@ -86,10 +87,25 @@ func rekeyHost(ctx context.Context, p *prompter, name, hostKey, confirm string) 
 			return errInterrupted
 		}
 	}
+	unlock, err := client.LockHost(ctx, h.Name, "host rekey")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	h, err = client.FindHost(h.Name)
+	if err != nil {
+		return err
+	}
+	wasTrusted := h.Trusted
 	fps, err := client.ApplyRekey(ctx, h, keys)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(p.out, "Replaced the pinned host key of %s: %s.\n", h.Name, fps[0])
+	if wasTrusted {
+		fmt.Fprintf(p.out, "Replaced the pinned host key of %s: %s. Marked %s untrusted (run `%s host set %s trusted=true` once you are sure).\n",
+			h.Name, fps[0], h.Name, brand.Name, client.ShellQuote(h.Name))
+	} else {
+		fmt.Fprintf(p.out, "Replaced the pinned host key of %s: %s.\n", h.Name, fps[0])
+	}
 	return nil
 }

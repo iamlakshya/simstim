@@ -2,10 +2,7 @@ package client
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
-
-	tomlv2 "github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -46,66 +43,14 @@ func ParseWallSetting(raw string) (string, error) {
 	return lvl.String(), nil
 }
 
-// IsSharedHost reports whether h belongs to the "shared" trust tier (spec 14.8,
-// Q5, Q32), where `new` never picks `process` without `--downgrade`.
+// IsSharedHost reports whether h is a shared host (such as an E2B sandbox or a
+// host labelled tier=shared), where `new` never picks `process` without
+// `--downgrade` (decision 0062).
 func IsSharedHost(h Host) bool {
 	if h.Machine != nil && strings.EqualFold(strings.TrimSpace(h.Machine.Provider), "e2b") {
 		return true
 	}
-	if strings.EqualFold(strings.TrimSpace(h.Labels["tier"]), "shared") {
-		return true
-	}
-	return strings.EqualFold(loadHostTier(h.Name), "shared")
-}
-
-// loadHostTier reads an optional tiers.toml in ConfigDir (H4 forward-compat)
-// and returns the saved tier for hostName, or "" when absent or unreadable.
-func loadHostTier(hostName string) string {
-	if strings.TrimSpace(hostName) == "" {
-		return ""
-	}
-	b, exists, err := ReadConfigFile(filepath.Join(ConfigDir(), "tiers.toml"))
-	if err != nil || !exists {
-		return ""
-	}
-	var raw map[string]any
-	if err := tomlv2.Unmarshal(b, &raw); err != nil {
-		return ""
-	}
-	if tier := tierFromEntry(raw[hostName]); tier != "" {
-		return tier
-	}
-	if hosts, ok := raw["hosts"].(map[string]any); ok {
-		if tier := tierFromEntry(hosts[hostName]); tier != "" {
-			return tier
-		}
-	}
-	if list, ok := raw["host"].([]any); ok {
-		for _, item := range list {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if name, _ := m["name"].(string); name == hostName {
-				if tier, _ := m["tier"].(string); tier != "" {
-					return strings.TrimSpace(tier)
-				}
-			}
-		}
-	}
-	return ""
-}
-
-func tierFromEntry(v any) string {
-	switch x := v.(type) {
-	case string:
-		return strings.TrimSpace(x)
-	case map[string]any:
-		if t, ok := x["tier"].(string); ok {
-			return strings.TrimSpace(t)
-		}
-	}
-	return ""
+	return strings.EqualFold(strings.TrimSpace(h.Labels["tier"]), "shared")
 }
 
 // ResolveWall decides the wall level for a new session on host h given

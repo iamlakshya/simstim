@@ -54,7 +54,9 @@ func hostCreateCmd() *cobra.Command {
 		Short: "Make a host with lima, docker or e2b, and connect it",
 		Long: "Make a host and set it up in one step: a local Lima VM, a Docker container (experimental),\n" +
 			"or an E2B sandbox. Creating a host counts as consent to install the helper on it;\n" +
-			"what is installed, and where, is printed. The name defaults to the provider's name.",
+			"what is installed, and where, is printed. The name defaults to the provider's name.\n" +
+			"Local Lima and Docker hosts start trusted by default (--trusted=false overrides); E2B\n" +
+			"hosts start untrusted.",
 		Example: "  " + brand.Name + " host create lima\n  " + brand.Name + " host create docker test --image debian:stable-slim\n  " +
 			brand.Name + " host create e2b cloud --template " + e2b.DefaultTemplate,
 		Args: cobra.RangeArgs(1, 2),
@@ -95,7 +97,11 @@ func hostCreateCmd() *cobra.Command {
 			req.AutostartExplicit = cmd.Flags().Changed("autostart")
 			req.Interactive = inputOn(cmd)
 			req.Out = os.Stderr
-			return createHostWithOptions(cmd.Context(), p, req, floor, trusted)
+			hostTrusted := onboard.DefaultTrusted(p.Name())
+			if cmd.Flags().Changed("trusted") {
+				hostTrusted = trusted
+			}
+			return createHostWithOptions(cmd.Context(), p, req, floor, hostTrusted)
 		},
 	}
 	f := cmd.Flags()
@@ -108,12 +114,12 @@ func hostCreateCmd() *cobra.Command {
 	f.StringVar(&req.IdleStop, "idle-stop", "", "stop after this long with no client and no working session, or never (lima: 30m, e2b: 15m)")
 	f.StringVar(&floor, "floor", "", "weakest sandbox level to pin: none, process, gvisor or microvm")
 	f.StringVar(&req.Autostart, "autostart", "", "lima on macOS: start VM automatically: boot, login or off")
-	f.BoolVar(&trusted, "trusted", false, "mark the host as trusted (you control root on it)")
+	f.BoolVar(&trusted, "trusted", false, "mark the host as trusted (default true for lima and docker, false for e2b; pass --trusted=false to override)")
 	return cmd
 }
 
 func createHost(ctx context.Context, p provider.Provider, req provider.Request) error {
-	return createHostWithOptions(ctx, p, req, "", false)
+	return createHostWithOptions(ctx, p, req, "", onboard.DefaultTrusted(p.Name()))
 }
 
 func createHostWithOptions(ctx context.Context, p provider.Provider, req provider.Request, floor string, trusted bool) error {
@@ -127,12 +133,12 @@ func createHostWithOptions(ctx context.Context, p provider.Provider, req provide
 	defer unlock()
 	fmt.Fprintf(os.Stderr, "Creating %s with %s…\n", req.Name, p.Name())
 	start := time.Now()
+	req.Trusted = &trusted
 	h, err := onboard.Create(ctx, p, req)
 	if err != nil {
 		return err
 	}
 	h.WallFloor = floor
-	h.Trusted = trusted
 	fmt.Fprintf(os.Stderr, "  ✓ created %s %s in %s\n\n", h.Machine.Provider, h.Machine.ID, time.Since(start).Round(time.Second))
 	// Making the host counts as the yes to its helper, so nothing is asked.
 	if err := addHost(ctx, &prompter{ctx: ctx, out: os.Stderr}, h, true); err != nil {

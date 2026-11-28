@@ -47,8 +47,9 @@ func hostAddCmd() *cobra.Command {
 			"from your SSH config, or user@host. It defaults to the name. --ssh-config adds an extra\n" +
 			"SSH config file, for example a repo's own. --host-key pins the host key with the given\n" +
 			"SHA256 fingerprint instead of asking OpenSSH. --trusted marks the host as trusted (you\n" +
-			"control root on it); hosts default to untrusted. --images chooses how sandbox runtime\n" +
-			"files reach the host: auto (default), host or laptop.\n\n" +
+			"control root on it); SSH hosts default to untrusted, while --local defaults to trusted\n" +
+			"(--trusted=false overrides). --images chooses how sandbox runtime files reach the host:\n" +
+			"auto (default), host or laptop.\n\n" +
 			"On a Mac, --local sets up this Mac as a host in a pinned Lima VM under your own account,\n" +
 			"started automatically with limactl autostart.",
 		Example: "  " + brand.Name + " host add my-vps\n" +
@@ -82,17 +83,10 @@ func hostAddCmd() *cobra.Command {
 						Kind: client.KindUsage,
 					}
 				}
-				return addLocalMacHost(cmd, args, loc, labels, floor, trusted, yes)
+				return addLocalMacHost(cmd, args, loc, labels, floor, defaultTrueFlag(cmd, "trusted", trusted), yes)
 			}
-			for _, f := range []string{"cpus", "memory", "disk", "autostart", "idle-stop"} {
-				if cmd.Flags().Changed(f) {
-					return &client.UserError{
-						Msg:  "--" + f + " needs --local",
-						Hint: brand.Name + " host add --local --" + f + "=…",
-						Code: "bad_flag",
-						Kind: client.KindUsage,
-					}
-				}
+			if err := checkNonLocalFlags(cmd); err != nil {
+				return err
 			}
 			if len(args) == 0 {
 				return &client.UserError{
@@ -124,7 +118,7 @@ func hostAddCmd() *cobra.Command {
 	f.BoolVar(&wake, "wake", false, "start the host through its provider script when it does not answer")
 	f.StringVar(&floor, "floor", "", "weakest sandbox level to pin: none, process, gvisor or microvm")
 	addImages(cmd, &imagesMode, "how runtime files reach the host: auto, host or laptop")
-	f.BoolVar(&trusted, "trusted", false, "mark the host as trusted (you control root on it)")
+	f.BoolVar(&trusted, "trusted", false, "mark the host as trusted (default false for SSH, true for --local; pass --trusted=false to override)")
 	f.BoolVar(&loc.local, "local", false, "set up this Mac as a host in a pinned Lima VM")
 	addCPUs(cmd, &loc.cpus, 0, "--local: VM CPUs (default: under half of this Mac)")
 	addMemory(cmd, &loc.memory, "", "--local: VM memory `size`, such as 8G (default: under half of this Mac)")
@@ -132,6 +126,27 @@ func hostAddCmd() *cobra.Command {
 	f.StringVar(&loc.autostart, "autostart", "", "--local: start VM automatically: boot, login or off (default boot)")
 	f.StringVar(&loc.idleStop, "idle-stop", "", "--local: idle power-off time, or never (default never)")
 	return cmd
+}
+
+func defaultTrueFlag(cmd *cobra.Command, name string, val bool) bool {
+	if cmd.Flags().Changed(name) {
+		return val
+	}
+	return true
+}
+
+func checkNonLocalFlags(cmd *cobra.Command) error {
+	for _, f := range []string{"cpus", "memory", "disk", "autostart", "idle-stop"} {
+		if cmd.Flags().Changed(f) {
+			return &client.UserError{
+				Msg:  "--" + f + " needs --local",
+				Hint: brand.Name + " host add --local --" + f + "=…",
+				Code: "bad_flag",
+				Kind: client.KindUsage,
+			}
+		}
+	}
+	return nil
 }
 
 func parseLabels(values []string) map[string]string {
@@ -422,11 +437,15 @@ func hostLsCmd() *cobra.Command {
 				return nil
 			}
 			for _, h := range hosts {
+				trust := "untrusted"
+				if h.Trusted {
+					trust = "trusted"
+				}
 				extra := ""
 				if h.SSHConfig != "" {
 					extra = "  (+ " + h.SSHConfig + ")"
 				}
-				fmt.Printf("%-16s %s%s\n", h.Name, h.Target(), extra)
+				fmt.Printf("%-16s %-24s %s%s\n", h.Name, h.Target(), trust, extra)
 			}
 			return nil
 		},

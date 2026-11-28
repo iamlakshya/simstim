@@ -281,9 +281,17 @@ func FetchRekeyKeys(ctx context.Context, h Host, wantHostKey string) ([]ssh.Publ
 	return keys, fingerprintsOf(keys), nil
 }
 
-// ApplyRekey writes keys as the new pinned host keys of h and stops its
-// shared SSH connection so the new pin takes effect immediately.
+// ApplyRekey resets a saved host's trusted flag to false (decision 0062),
+// writes keys as the new pinned host keys of h, and stops its shared SSH
+// connection so the new pin takes effect immediately.
 func ApplyRekey(ctx context.Context, h Host, keys []ssh.PublicKey) ([]string, error) {
+	if saved, err := FindHost(h.Name); err == nil && saved.Trusted {
+		updated := saved
+		updated.Trusted = false
+		if err := SaveHostIfUnchanged(ctx, &saved, updated); err != nil {
+			return nil, err
+		}
+	}
 	if err := writePinFile(ctx, h.Name, keys); err != nil {
 		return nil, err
 	}

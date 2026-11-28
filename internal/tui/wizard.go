@@ -49,12 +49,13 @@ type check struct {
 }
 
 type wizard struct {
-	step  wizStep
-	field int // 0 target, 1 name, 2 SSH config
-	in    [3]input
-	named bool // the name was typed, so it no longer follows the target
-	known []string
-	pick  int
+	step    wizStep
+	field   int // 0 target, 1 name, 2 SSH config, 3 control root (trusted)
+	in      [3]input
+	trusted bool
+	named   bool // the name was typed, so it no longer follows the target
+	known   []string
+	pick    int
 
 	host   client.Host
 	plat   client.Platform
@@ -121,7 +122,7 @@ func newWizard() *wizard {
 func (w *wizard) busy() bool { return w.run || w.checking }
 
 func (w *wizard) paste(s string) {
-	if w.step == wzWhere {
+	if w.step == wzWhere && w.field < len(w.in) {
 		w.in[w.field].insert(s)
 		w.follow()
 	}
@@ -231,15 +232,15 @@ func (w *wizard) back(m *Model) tea.Cmd {
 func (w *wizard) whereKey(m *Model, k tea.KeyPressMsg) tea.Cmd {
 	switch k.String() {
 	case "tab":
-		w.field = (w.field + 1) % 3
+		w.field = (w.field + 1) % 4
 		return nil
 	case "shift+tab":
-		w.field = (w.field + 2) % 3
+		w.field = (w.field + 3) % 4
 		return nil
 	case "up", "down":
 		if w.field != 0 {
 			step := map[string]int{"up": -1, "down": 1}[k.String()]
-			w.field = min(max(w.field+step, 0), 2)
+			w.field = min(max(w.field+step, 0), 3)
 			return nil
 		}
 		list := w.matches()
@@ -256,6 +257,17 @@ func (w *wizard) whereKey(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "enter":
 		return w.submit(m)
+	}
+	if w.field == 3 {
+		switch k.String() {
+		case "space", " ", "left", "right":
+			w.trusted = !w.trusted
+		case "y", "Y":
+			w.trusted = true
+		case "n", "N":
+			w.trusted = false
+		}
+		return nil
 	}
 	if w.in[w.field].key(k) {
 		switch w.field {
@@ -285,7 +297,7 @@ func (w *wizard) submit(m *Model) tea.Cmd {
 	if w.err != nil {
 		return nil
 	}
-	w.host = client.Host{Name: name, SSH: target, SSHConfig: strings.TrimSpace(w.in[2].value())}
+	w.host = client.Host{Name: name, SSH: target, SSHConfig: strings.TrimSpace(w.in[2].value()), Trusted: w.trusted}
 	return w.probe(m)
 }
 

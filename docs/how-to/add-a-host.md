@@ -48,14 +48,18 @@ simstim host add box admin@203.0.113.7 --yes
 
 ## Trusted hosts
 
-Every host starts untrusted (`trusted = false` in `hosts.toml`). Mark a host trusted only when you control root on it:
+A host is only infrastructure ([decision 0061](../contributing/decisions/0061-one-command-local-feel-sessions.md)), so the `trusted` flag in `hosts.toml` is only for gating which secrets a host may receive ([decision 0062](../contributing/decisions/0062-simple-host-trust.md)). Today, SSH keys (`kind = "ssh-key"`) refuse untrusted hosts unless `[secrets.NAME] on_hosts` lists them; enforcing `trusted` across every other secret is tracked in H5.
+
+- Remote SSH hosts added with `host add` and hosted E2B sandboxes start untrusted (`trusted = false`). Pass `--trusted` only when you control root on the machine.
+- Local hosts created on your own computer (`host add --local`, `host create lima` and `host create docker`) start trusted (`trusted = true`). Pass `--trusted=false` to override.
+- `simstim setup` and the launcher's add-host wizard ask "Do you control root on this host?" interactively for new SSH hosts, defaulting to untrusted.
 
 <!-- test: help (needs a reachable address) -->
 ```sh
 simstim host add box admin@203.0.113.7 --trusted --yes
 ```
 
-You can change the flag later with `host set`:
+`host ls`, `host show` and the launcher's hosts view show whether each host is trusted. You can change the flag later with `host set`:
 
 <!-- test: help (needs a saved host) -->
 ```sh
@@ -63,7 +67,7 @@ simstim host set box trusted=true
 simstim host set box trusted=false
 ```
 
-Raising a host from untrusted to trusted checks its pinned SSH host key and asks you to type the host's name (or pass `--confirm <host>` in a script). Lowering it takes effect at once.
+Raising a host from untrusted to trusted checks its pinned SSH host key and asks you to type the host's name (or pass `--confirm <host>` in a script). Lowering it takes effect at once. Replacing a host's pinned key with `host rekey` also resets `trusted = false` until you confirm again.
 
 ## Pinned host keys and rekey
 
@@ -80,7 +84,7 @@ If you reinstalled the host and know why its key changed, replace the pin with `
 simstim host rekey my-server
 ```
 
-`host rekey` shows the old and new fingerprints and asks you to type the host's name. In a script, pass `--host-key` and `--confirm`:
+`host rekey` shows the old and new fingerprints and asks you to type the host's name. If the host was marked trusted, `host rekey` resets it to untrusted and says so. In a script, pass `--host-key` and `--confirm`:
 
 <!-- test: help (needs a saved host and fingerprint) -->
 ```sh

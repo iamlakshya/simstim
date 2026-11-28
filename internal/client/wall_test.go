@@ -162,7 +162,7 @@ func TestResolveWallSharedHostAndConfigRaising(t *testing.T) {
 		t.Fatalf("config layer above floor plan = %+v, err = %v", plan, err)
 	}
 
-	// Host tiers.toml support.
+	// tiers.toml is no longer used (decision 0062); only e2b and tier=shared label mark a host shared.
 	cfgDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)
 	appDir := ConfigDir()
@@ -172,8 +172,8 @@ func TestResolveWallSharedHostAndConfigRaising(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(appDir, "tiers.toml"), []byte("tenantbox = \"shared\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !IsSharedHost(Host{Name: "tenantbox"}) {
-		t.Fatal("tiers.toml shared host was not detected")
+	if IsSharedHost(Host{Name: "tenantbox"}) {
+		t.Fatal("tiers.toml should be ignored (decision 0062)")
 	}
 }
 

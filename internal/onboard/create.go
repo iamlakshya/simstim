@@ -23,6 +23,11 @@ var named = map[string]bool{Lima: true, Docker: true}
 // client (sandboxes), or not at all (containers).
 func PowersOffWhenIdle(p string) bool { return p == Lima }
 
+// DefaultTrusted reports whether hosts created by provider start trusted by
+// default (decision 0062): local VMs and containers run on the user's own
+// machine, whereas hosted providers such as E2B start untrusted.
+func DefaultTrusted(provider string) bool { return provider == Lima || provider == Docker }
+
 // CheckCreate checks a new host's name and idle time before anything is
 // made.
 func CheckCreate(p provider.Provider, req provider.Request) error {
@@ -65,6 +70,10 @@ func Create(ctx context.Context, p provider.Provider, req provider.Request) (cli
 	if err == nil {
 		if h.Machine != nil && h.Machine.Created == "" {
 			h.Machine.Created = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+		h.Trusted = DefaultTrusted(p.Name())
+		if req.Trusted != nil {
+			h.Trusted = *req.Trusted
 		}
 		// The machine is made: it is saved, also when a cancel came just
 		// now, so that host destroy finds it. The caller's next step sees

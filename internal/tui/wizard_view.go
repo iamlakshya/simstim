@@ -97,12 +97,29 @@ func (w *wizard) whereView(cw int) ([]string, []hint) {
 	} else if len(w.known) > 0 {
 		body = append(body, strings.Repeat(" ", lw)+sFaint.Render(trunc("Nothing in your SSH config matches.", fw)))
 	}
+	rootAnswer := "no (untrusted)"
+	if w.trusted {
+		rootAnswer = "yes (trusted)"
+	}
+	rootVal := sPlain.Render(rootAnswer)
+	if w.field == 3 {
+		rootVal = sBold.Render(rootAnswer)
+	}
+	if cells(rootAnswer+"  space to toggle") <= fw {
+		rootVal += sFaint.Render("  space to toggle")
+	}
 	body = append(body,
 		label(1, "Name")+w.in[1].view(fw, w.field == 1),
 		label(2, "SSH config")+w.in[2].view(fw, w.field == 2),
+		"",
+		sFaint.Render(trunc("Do you control root on this host?", cw)),
+		label(3, "Control root")+rootVal,
 	)
 	hints := []hint{{"↑↓", "pick from SSH config"}, {"tab", "next field"}, {"enter", "test"}, {"esc", "cancel"}}
-	if w.field != 0 {
+	switch w.field {
+	case 3:
+		hints[0] = hint{"space", "toggle"}
+	case 1, 2:
 		hints[0] = hint{"↑↓", "field"}
 	}
 	return body, hints

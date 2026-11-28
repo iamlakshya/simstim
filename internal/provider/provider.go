@@ -58,6 +58,9 @@ type Request struct {
 	// input is allowed, so `limactl autostart enable --condition=boot` may
 	// prompt for sudo.
 	Interactive bool
+	// Trusted overrides the provider's default host trust when non-nil
+	// (decision 0062).
+	Trusted *bool
 	// TokenCommand prints an API key, for providers that need one.
 	TokenCommand string
 	// Out gets progress lines.

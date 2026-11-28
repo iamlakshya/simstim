@@ -31,6 +31,7 @@ simstim setup --create lima --agents claude --yes --no-login
 | `--host <string>` | use this host: a saved host, a Host from your SSH config, or user@host |
 | `-n`, `--name <string>` | the host's name (default: from `--host`, or the provider's name) |
 | `--no-login` | do not offer the agents' logins |
+| `--trusted` | mark the host as trusted (you control root on it) |
 | `-y`, `--yes` | do not ask: install the helper, and only the agents in `--agents` |
 
 ## Flags from the parent command

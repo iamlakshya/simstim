@@ -6,8 +6,7 @@
     2 ◌ aws-gpu    offline                                            ⣀⣀⣀⣀⣀⣀⣀⣀
     3 ● gcp-dev    2 sessions                                   41ms  ⣀⣀⣀⣀⣀⣀⣀⣼
 
-    ssh atlas-dev · Debian 13 · 4 CPUs · claude, codex, opencode, shell
-
+    ssh atlas-dev · untrusted · Debian 13 · 4 CPUs · claude, codex, opencode,…
 
 
 
@@ -16,6 +15,7 @@
   ── atlas-dev ───────────────────────────── 9ms · 4 sessions · 1 needs you ──
 
     Route      atlas-dev
+    Trusted    no
     System     Debian 13 · amd64 · 4 CPUs · 8 GiB · 61 GiB free
     Helper     simstim-host 0.1.0
     Agents     claude 2.1.3 · codex 0.46.0 · opencode 1.0.12 · shell

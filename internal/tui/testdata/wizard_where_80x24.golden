@@ -9,9 +9,6 @@
                         ⢀⡠⠒⠉    ⠈⢑⢔⠉   ⠑⢄⡠⠒⠁       ⣀⢤⣚⣓⣦⣤⣀
                   ⠶⠶⠶⢶⡒⠪⢅⡀     ⢀⠔⠁ ⠑⢄  ⡠⠊⠑⡄     ⢀⠔⡩⠊⠁   ⠈⠉⠛⠓⠶⠶
                       ⠈⠑⠢⢌⡑⠢⠤⠤⠒⠁    ⢈⠦⡊   ⠈⠢⢄ ⢀⣔⠕⠊
-                          ⠈⠒⠢⢄⣀⣀⣀⡠⠤⠒⠁ ⠈⠢⢄⡀ ⣀⡠⠝⠉
-                                         ⠈⠉
-
   ── Add a host ─────────────────────────────────────────────── step 1 of 6 ──
 
     Where does it live?
@@ -20,5 +17,8 @@
                  From your SSH config: hetzner-1  (1 found)
     Name         het
     SSH config   optional: an extra SSH config file
+
+    Do you control root on this host?
+    Control root no (untrusted)  space to toggle
 
     ↑↓ pick from SSH config   tab next field   enter test   esc cancel

@@ -175,6 +175,27 @@ func TestHostRekeyCLI(t *testing.T) {
 		t.Fatalf("rekey --confirm --host-key: exit %d\n%s", code, errOut)
 	}
 
+	// Rekeying a trusted host resets trusted=false and says so (decision 0062).
+	saved, err := client.FindHost("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Trusted = true
+	if err := client.SaveHost(ctx, saved); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code = mainRun(t, "host", "rekey", "box", "--host-key", fp2, "--confirm", "box", "--no-input")
+	if code != 0 || !strings.Contains(errOut, "Marked box untrusted") || !strings.Contains(errOut, brand.Name+" host set box trusted=true") {
+		t.Fatalf("rekey trusted host: exit %d\n%s", code, errOut)
+	}
+	afterRekey, err := client.FindHost("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterRekey.Trusted {
+		t.Fatal("host rekey left trusted=true")
+	}
+
 	// host rm removes the pin file too.
 	outRm := okSaid(t, "host", "rm", "box")
 	if !strings.Contains(outRm, "Forgot box.") {
