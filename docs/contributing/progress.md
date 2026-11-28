@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 61 |
-| To do | 38 |
+| Done | 62 |
+| To do | 37 |
 | **All** | **99** |
 
 ## Current focus
@@ -92,7 +92,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | C12 | cli | Day 1 | Done | Docs for agents |
 | T1 | test reliability | Day 1 | Done | The fake envd hang and the input and kill fixes |
 | P2.2 | 2 | Later | Done | Interception, and method and path rules |
-| P2.5 | 2 | Later | To do | Service rules |
+| P2.5 | 2 | Later | Done | Service rules |
 | P2.6 | 2 | Later | Done | Holds and approvals |
 | P2.11 | 2 | Later | To do | The unknown action and the classifier's fixed steps |
 | P2.12 | 2 | Later | To do | The judge |
