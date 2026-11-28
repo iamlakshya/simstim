@@ -58,5 +58,6 @@ Each record explains one choice: the context, the options and the outcome. Recor
 | [0057](0057-model-gateway-route.md) | Route sandboxed model API calls through plain-HTTP `/gw/<route>` paths on the egress process with verified upstream TLS, no TLS interception and no direct `CONNECT` to model hosts | Proposed |
 | [0058](0058-upstream-runsc-gvisor-wall.md) | Build the gVisor wall on pinned upstream `runsc` without patches, with single-entry OCI user namespaces and an Ubuntu AppArmor profile when required (applies 0053) | Proposed |
 | [0059](0059-codex-chatgpt-gateway.md) | Route Codex ChatGPT sign-in through `/gw/chatgpt` on the egress process with trusted OAuth refresh, non-secret sandbox placeholders and narrow host `auth.json` write-back under `flock` (extends 0032 and 0057) | Proposed |
+| [0060](0060-full-network-by-default.md) | Give each walled session full network by default, the local network too, and keep the session itself as the boundary: the host's own and link-local addresses stay refused (replaces the default preset of spec 8.3) | Accepted |
 
 Write a new record from [the template](template.md).
