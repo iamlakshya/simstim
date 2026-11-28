@@ -52,7 +52,7 @@ func newTestSFTP(t *testing.T, workDir string) *sftp.Client {
 
 func TestCPNeverImportsTar(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, file := range []string{"cp.go", "cp_in.go", "cp_root.go"} {
+	for _, file := range []string{"cp.go", "cp_in.go", "cp_remote.go", "cp_root.go"} {
 		f, err := parser.ParseFile(fset, file, nil, parser.ImportsOnly)
 		if err != nil {
 			t.Fatal(err)

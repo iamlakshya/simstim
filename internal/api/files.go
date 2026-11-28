@@ -41,6 +41,32 @@ func ParsePullMax(raw string) (bytes int64, canonical string, err error) {
 	return n, trimmed, nil
 }
 
+// Defaults and hints for sandbox.cp_max (isolation spec 8.3 and 21.1).
+const (
+	DefaultCPMax      = "256M"
+	DefaultCPMaxBytes = 256 << 20
+	CPMaxHint         = `Set sandbox.cp_max to a size such as "256M" or "1G" in config.toml`
+)
+
+// CPMaxMessage returns the error sentence for an invalid sandbox.cp_max value,
+// without a trailing Try: hint.
+func CPMaxMessage(raw string) string {
+	return fmt.Sprintf(`sandbox.cp_max is %q, and it must be a size such as "256M" or "1G".`, raw)
+}
+
+// ParseCPMax validates sandbox.cp_max (empty defaults to 256 MiB).
+func ParseCPMax(raw string) (bytes int64, canonical string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return DefaultCPMaxBytes, DefaultCPMax, nil
+	}
+	n, perr := ParseSize(trimmed)
+	if perr != nil {
+		return 0, "", fmt.Errorf("%s Try: %s", CPMaxMessage(raw), CPMaxHint)
+	}
+	return n, trimmed, nil
+}
+
 // GitOpBundleCreate is the host helper's git operation that creates a git
 // bundle for a session's branch inside the git scope, with hooks and
 // fsmonitor off.

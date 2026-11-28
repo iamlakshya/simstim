@@ -10,12 +10,13 @@ Copy files or folders into or out of a session over SFTP.
 simstim cp <source> <destination> [flags]
 ```
 
-Copies a file or folder between this machine and a session's workspace over SFTP. Name the remote side as &lt;host&gt;/&lt;session&gt;:&lt;path&gt;. A relative path starts in the session's workspace. Writes on this machine stay inside os.Root without following symbolic links, and files that can run code are flagged for review.
+Copies a file or folder between this machine and a session's workspace over SFTP. Name the remote side as &lt;host&gt;/&lt;session&gt;:&lt;path&gt;. A relative path starts in the session's workspace; inside a sandbox, ~/ expands to /home/agent/ and cp reaches /work, /home/agent, /tmp and /mnt. sandbox.cp_max in config.toml caps each copy (256 MiB by default). Writes on this machine stay inside os.Root without following symbolic links, and files that can run code are flagged for review.
 
 ## Examples
 
 ```sh
 simstim cp my-vps/auth-fix:notes.md .
+simstim cp my-vps/auth-fix:~/notes.md .
 simstim cp ./data.csv my-vps/auth-fix:data.csv
 ```
 

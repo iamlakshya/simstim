@@ -4,6 +4,7 @@ package supervisor_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -183,6 +184,38 @@ func TestProcessWallSFTPExecAndPullEndToEnd(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(outDir, "in.txt")); err != nil || string(b) != "hello-process-wall\n" {
 		t.Fatalf("out/in.txt = %q, %v", b, err)
+	}
+
+	// Verify walled P5.2 rules on the live bubblewrap sandbox: ~/ -> /home/agent/,
+	// four-folder scope (/work, /home/agent, /tmp, /mnt), ".." refusal and cp_max.
+	walledOpt := client.CopyOptions{
+		RemoteHome:         client.GuestHomeDir,
+		AllowedRemoteRoots: client.WalledCPRoots(),
+	}
+	noteSrc := filepath.Join(laptopDir, "notes.md")
+	if err := os.WriteFile(noteSrc, []byte("guest-home-note\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CopyToSFTP(sc, noteSrc, "~/notes.md", walledOpt); err != nil {
+		t.Fatalf("CopyToSFTP ~/notes.md: %v", err)
+	}
+	if _, err := client.CopyFromSFTP(sc, "~/notes.md", outDir, walledOpt); err != nil {
+		t.Fatalf("CopyFromSFTP ~/notes.md: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(outDir, "notes.md")); err != nil || string(b) != "guest-home-note\n" {
+		t.Fatalf("out/notes.md = %q, %v", b, err)
+	}
+	var ue *client.UserError
+	if _, err := client.CopyFromSFTP(sc, "/etc/passwd", outDir, walledOpt); !errors.As(err, &ue) || ue.Code != "cp_path" {
+		t.Fatalf("CopyFromSFTP /etc/passwd = %v, want cp_path", err)
+	}
+	if _, err := client.CopyFromSFTP(sc, "../etc/passwd", outDir, walledOpt); !errors.As(err, &ue) || ue.Code != "cp_path" {
+		t.Fatalf("CopyFromSFTP ../etc/passwd = %v, want cp_path", err)
+	}
+	smallCap := walledOpt
+	smallCap.MaxBytes = 4
+	if _, err := client.CopyFromSFTP(sc, "~/notes.md", outDir, smallCap); !errors.As(err, &ue) || ue.Code != "cp_too_big" {
+		t.Fatalf("CopyFromSFTP over cp_max = %v, want cp_too_big", err)
 	}
 
 	// 2. Run exec inside the process wall and verify uid=1000, pwd=/work/m1, and copied files are visible.

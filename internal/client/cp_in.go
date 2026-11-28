@@ -36,19 +36,31 @@ func CopyToSFTP(sc *sftp.Client, localSrc, remoteDst string, opt CopyOptions) (C
 	if err != nil {
 		return CopyResult{}, err
 	}
-	dstBase, err := resolveRemotePath(sc, remoteDst)
+	dstBase, wd, err := resolveRemotePath(sc, remoteDst, opt, false)
 	if err != nil {
 		return CopyResult{}, err
 	}
-	if dstSt, err := sc.Stat(dstBase); err == nil && dstSt.IsDir() {
+	// Use Lstat so a planted symlink pointing to a directory outside the
+	// allowed guest folders is never followed as a target directory.
+	if dstSt, lerr := sc.Lstat(dstBase); lerr == nil && dstSt.Mode()&fs.ModeSymlink == 0 && dstSt.IsDir() {
 		dstBase = path.Join(dstBase, topName)
+	}
+	// Verify no ancestor directory inside the allowed guest folders is a symlink
+	// before creating directories or writing files. When copying a directory,
+	// also refuse a symlink at dstBase itself.
+	checkPath := path.Dir(dstBase)
+	if st.IsDir() {
+		checkPath = dstBase
+	}
+	if err := checkNoRemoteSymlinkAncestors(sc, checkPath, wd, opt, false); err != nil {
+		return CopyResult{}, err
 	}
 	if !opt.Force {
 		if err := checkRemoteTargetsMissing(sc, dstBase, entries); err != nil {
 			return CopyResult{}, err
 		}
 	}
-	copiedFiles, copiedBytes, err := uploadLocalEntries(sc, root, dstBase, st.IsDir(), entries, opt)
+	copiedFiles, copiedBytes, err := uploadLocalEntries(sc, root, dstBase, wd, st.IsDir(), entries, opt)
 	if err != nil {
 		return CopyResult{}, err
 	}
@@ -189,7 +201,7 @@ func checkRemoteTargetsMissing(sc *sftp.Client, dstBase string, entries []localE
 	return nil
 }
 
-func uploadLocalEntries(sc *sftp.Client, root *os.Root, dstBase string, isDir bool, entries []localEntry, opt CopyOptions) (int, int64, error) {
+func uploadLocalEntries(sc *sftp.Client, root *os.Root, dstBase, wd string, isDir bool, entries []localEntry, opt CopyOptions) (int, int64, error) {
 	if isDir {
 		if err := sc.MkdirAll(dstBase); err != nil {
 			return 0, 0, fmt.Errorf("create %s in session: %w", dstBase, err)
@@ -200,10 +212,16 @@ func uploadLocalEntries(sc *sftp.Client, root *os.Root, dstBase string, isDir bo
 	for _, e := range entries {
 		target := remoteTargetPath(dstBase, e.remoteRel)
 		if e.isDir {
+			if err := checkNoRemoteSymlinkAncestors(sc, target, wd, opt, false); err != nil {
+				return copiedFiles, copiedBytes, err
+			}
 			if err := sc.MkdirAll(target); err != nil {
 				return copiedFiles, copiedBytes, fmt.Errorf("create %s in session: %w", target, err)
 			}
 			continue
+		}
+		if err := checkNoRemoteSymlinkAncestors(sc, path.Dir(target), wd, opt, false); err != nil {
+			return copiedFiles, copiedBytes, err
 		}
 		if err := sc.MkdirAll(path.Dir(target)); err != nil {
 			return copiedFiles, copiedBytes, fmt.Errorf("create parent of %s in session: %w", target, err)

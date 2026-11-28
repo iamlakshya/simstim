@@ -299,13 +299,13 @@ func UploadCopyIn(sc *sftp.Client, items []CopyInItem, maxBytes int64, maxEntrie
 			_ = root.Close()
 			return nil, fmt.Errorf("create staging folder for %s: %w", item.GuestPath, err)
 		}
-		dstBase, err := resolveRemotePath(sc, stageRel)
+		dstBase, _, err := resolveRemotePath(sc, stageRel, CopyOptions{}, false)
 		if err != nil {
 			_ = root.Close()
 			return nil, err
 		}
 		remainingBytes := maxBytes - totalBytes
-		_, copiedBytes, err := uploadLocalEntries(sc, root, dstBase, st.IsDir(), entries, CopyOptions{
+		_, copiedBytes, err := uploadLocalEntries(sc, root, dstBase, "", st.IsDir(), entries, CopyOptions{
 			Force:      true,
 			MaxBytes:   remainingBytes,
 			MaxEntries: maxEntries - totalEntries,

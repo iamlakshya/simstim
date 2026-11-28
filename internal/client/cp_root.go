@@ -18,7 +18,7 @@ import (
 )
 
 // DefaultCPMaxBytes caps one `cp` command (256 MiB, spec 21.1).
-const DefaultCPMaxBytes int64 = 256 << 20
+const DefaultCPMaxBytes int64 = api.DefaultCPMaxBytes
 
 // DefaultCPMaxEntries caps the entries copied by one `cp` command (10,000, spec 21.1).
 const DefaultCPMaxEntries = 10_000
@@ -226,6 +226,9 @@ func openRootRelative(cleaned, asChildName string) (*os.Root, string, error) {
 	cwd, cerr := os.Getwd()
 	if cerr != nil {
 		return nil, "", fmt.Errorf("read current folder: %w", cerr)
+	}
+	if err := checkNoGitSegment(cwd, cleaned); err != nil {
+		return nil, "", err
 	}
 	r, rerr := os.OpenRoot(cwd)
 	if rerr != nil {

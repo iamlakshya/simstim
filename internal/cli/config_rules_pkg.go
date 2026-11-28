@@ -55,19 +55,7 @@ func validatePackageSettings(abbrev string, s client.Settings, ins *client.TOMLI
 			})
 		}
 	}
-	if v := s.Sandbox.PullMax; v != "" {
-		if _, _, err := api.ParsePullMax(v); err != nil {
-			pos := ins.Pos("sandbox", "pull_max")
-			out = append(out, configFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "pull_max_invalid",
-				Message:  strings.TrimSuffix(api.PullMaxMessage(v), "."),
-			})
-		}
-	}
+	out = append(out, validateSandboxLimits(abbrev, s, ins)...)
 	out = append(out, validateNetworkPolicySettings(abbrev, s, ins)...)
 	if v := s.Network.MinReleaseAge; v != "" {
 		if _, _, err := api.ParseMinReleaseAge(v); err != nil {
@@ -309,6 +297,37 @@ func validateModelTools(abbrev string, m map[string][]string, posFor func(host s
 					Suggestions: suggestFromStrings(name, known),
 				})
 			}
+		}
+	}
+	return out
+}
+
+func validateSandboxLimits(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
+	var out []configFinding
+	if v := s.Sandbox.PullMax; v != "" {
+		if _, _, err := api.ParsePullMax(v); err != nil {
+			pos := ins.Pos("sandbox", "pull_max")
+			out = append(out, configFinding{
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "error",
+				Code:     "pull_max_invalid",
+				Message:  strings.TrimSuffix(api.PullMaxMessage(v), "."),
+			})
+		}
+	}
+	if v := s.Sandbox.CPMax; v != "" {
+		if _, _, err := api.ParseCPMax(v); err != nil {
+			pos := ins.Pos("sandbox", "cp_max")
+			out = append(out, configFinding{
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "error",
+				Code:     "cp_max_invalid",
+				Message:  strings.TrimSuffix(api.CPMaxMessage(v), "."),
+			})
 		}
 	}
 	return out

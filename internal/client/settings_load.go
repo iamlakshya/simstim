@@ -85,6 +85,7 @@ func applySettingsDefaults(s *Settings, d Settings) {
 	fill(&s.Sandbox.SeedMax, d.Sandbox.SeedMax)
 	fill(&s.Sandbox.System, d.Sandbox.System)
 	fill(&s.Sandbox.PullMax, d.Sandbox.PullMax)
+	fill(&s.Sandbox.CPMax, d.Sandbox.CPMax)
 	if s.Network.LAN == nil {
 		s.Network.LAN = d.Network.LAN
 	}

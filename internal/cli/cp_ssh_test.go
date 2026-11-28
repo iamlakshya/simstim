@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,6 +63,54 @@ func TestCPCommandEndToEnd(t *testing.T) {
 
 	// Usage error when neither or both sides are remote.
 	fails(t, "one side of cp must be", "cp", "a.txt", "b.txt")
+
+	// sandbox.cp_max in config.toml caps both copy-out and copy-in with cp_too_big.
+	bigRemote := filepath.Join(work, "big.bin")
+	if err := os.WriteFile(bigRemote, make([]byte, 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bigLocal := filepath.Join(localDir, "big-in.bin")
+	if err := os.WriteFile(bigLocal, make([]byte, 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(client.ConfigDir(), "config.toml")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("[sandbox]\ncp_max = \"1K\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, "cp copies at most", "cp", "box/work:big.bin", localDir)
+	fails(t, "cp copies at most", "cp", bigLocal, "box/work:big-in.bin")
+	// Files under sandbox.cp_max still copy cleanly.
+	okSaid(t, "cp", "-f", "box/work:hello.txt", localDir)
+
+	// Invalid sandbox.cp_max fails before opening a session.
+	if err := os.WriteFile(cfgPath, []byte("[sandbox]\ncp_max = \"bogus\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, "sandbox.cp_max", "cp", "box/work:hello.txt", localDir)
+}
+
+func TestCPPackagesNeverImportTar(t *testing.T) {
+	fset := token.NewFileSet()
+	files := []string{
+		"cp.go",
+		filepath.Join("..", "guest", "sftp.go"),
+		filepath.Join("..", "host", "sftp.go"),
+		filepath.Join("..", "supervisor", "stream.go"),
+	}
+	for _, file := range files {
+		f, err := parser.ParseFile(fset, file, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("parse %s: %v", file, err)
+		}
+		for _, imp := range f.Imports {
+			if strings.Trim(imp.Path.Value, `"`) == "archive/tar" {
+				t.Errorf("%s imports archive/tar, which spec 21.1 forbids", file)
+			}
+		}
+	}
 }
 
 func TestSSHConfigCommandLifecycle(t *testing.T) {

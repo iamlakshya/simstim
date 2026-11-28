@@ -183,6 +183,9 @@ type Settings struct {
 		// PullMax caps the size of a git bundle streamed by pull, such as
 		// "512M" or "1G".
 		PullMax string `toml:"pull_max"`
+		// CPMax caps the total bytes copied by one `cp` command in either
+		// direction, such as "256M" or "1G".
+		CPMax string `toml:"cp_max"`
 		// MaxRun stops a sandbox this long after its start, such as "4h" or
 		// "1m", keeping its work and raising sandbox_stopped with reason
 		// "max_run". Empty turns the cap off.
@@ -282,6 +285,7 @@ func DefaultSettings() Settings {
 	s.Sandbox.SeedMax = "512M"
 	s.Sandbox.System = api.DefaultSandboxSystem
 	s.Sandbox.PullMax = api.DefaultPullMax
+	s.Sandbox.CPMax = api.DefaultCPMax
 	s.Network.LAN = boolPtr(api.DefaultNetworkLAN)
 	s.Network.Unknown = api.DefaultNetworkUnknown
 	s.Network.Hold = api.DefaultNetworkHold

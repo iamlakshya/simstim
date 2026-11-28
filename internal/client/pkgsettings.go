@@ -169,6 +169,9 @@ func ValidatePackageSettings(s Settings) error {
 	if _, _, err := CheckPullMax(s.Sandbox.PullMax); err != nil {
 		return err
 	}
+	if _, _, err := CheckCPMax(s.Sandbox.CPMax); err != nil {
+		return err
+	}
 	if _, err := CheckNetworkUnknown(s.Network.Unknown); err != nil {
 		return err
 	}

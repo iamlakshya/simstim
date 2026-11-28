@@ -54,6 +54,7 @@ type PolicySandbox struct {
 	Shell           string            `toml:"shell,omitempty"`
 	Keep            []string          `toml:"keep,omitempty"`
 	PullMax         string            `toml:"pull_max,omitempty"`
+	CPMax           string            `toml:"cp_max,omitempty"`
 }
 
 // PolicyNetwork holds network fields allowed in a profile or repository layer.

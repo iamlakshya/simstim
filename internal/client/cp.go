@@ -20,10 +20,20 @@ type CopyOptions struct {
 	AllowFlagged bool
 	MaxBytes     int64
 	MaxEntries   int
+	// RemoteHome expands a leading "~" or "~/" on the remote path (set to
+	// GuestHomeDir for walled sessions per spec 21.1).
+	RemoteHome string
+	// AllowedRemoteRoots, when non-empty, restricts remote paths (and their
+	// resolved real paths) to these roots or the session's workspace (Getwd).
+	AllowedRemoteRoots []string
 	// ConfirmFlagged, when non-nil and AllowFlagged is false, asks the user
 	// whether to continue when flagged files are found. Returning false cancels.
 	ConfirmFlagged func(res review.Result) (bool, error)
 }
+
+// beforeCommitCopyHook runs right before commitTempInRoot in CopyFromSFTP.
+// Nil in production; tests use it to simulate a file appearing concurrently.
+var beforeCommitCopyHook func(destRel string)
 
 func (o CopyOptions) withDefaults() CopyOptions {
 	if o.MaxBytes <= 0 {
@@ -102,6 +112,9 @@ func CopyFromSFTP(sc *sftp.Client, remotePath, localDst string, opt CopyOptions)
 		}
 	}
 	for _, s := range staged {
+		if beforeCommitCopyHook != nil {
+			beforeCommitCopyHook(s.destRel)
+		}
 		if err := commitTempInRoot(root, s.tmpRel, s.destRel, opt.Force); err != nil {
 			cleanup()
 			return CopyResult{}, err
@@ -111,7 +124,7 @@ func CopyFromSFTP(sc *sftp.Client, remotePath, localDst string, opt CopyOptions)
 }
 
 func listRemoteSource(sc *sftp.Client, remotePath string, opt CopyOptions) (string, fs.FileInfo, []remoteEntry, []string, error) {
-	srcPath, err := resolveRemotePath(sc, remotePath)
+	srcPath, wd, err := resolveRemotePath(sc, remotePath, opt, true)
 	if err != nil {
 		return "", nil, nil, nil, err
 	}
@@ -131,6 +144,9 @@ func listRemoteSource(sc *sftp.Client, remotePath string, opt CopyOptions) (stri
 			Code: "cp_path",
 			Kind: KindRefused,
 		}
+	}
+	if err := checkNoRemoteSymlinkAncestors(sc, srcPath, wd, opt, true); err != nil {
+		return "", nil, nil, nil, err
 	}
 	if !st.IsDir() && !st.Mode().IsRegular() {
 		return "", nil, nil, nil, &UserError{
@@ -311,24 +327,6 @@ func walkSFTP(sc *sftp.Client, curRemote, curRel string, opt CopyOptions, out *[
 	return nil
 }
 
-func resolveRemotePath(sc *sftp.Client, p string) (string, error) {
-	if p == "" || p == "." {
-		wd, err := sc.Getwd()
-		if err != nil {
-			return "", fmt.Errorf("read session workspace path: %w", err)
-		}
-		return wd, nil
-	}
-	if strings.HasPrefix(p, "/") {
-		return path.Clean(p), nil
-	}
-	wd, err := sc.Getwd()
-	if err != nil {
-		return "", fmt.Errorf("read session workspace path: %w", err)
-	}
-	return path.Join(wd, p), nil
-}
-
 func handleFlagged(res review.Result, opt CopyOptions) error {
 	if opt.ConfirmFlagged != nil {
 		ok, err := opt.ConfirmFlagged(res)
@@ -350,7 +348,7 @@ func handleFlagged(res review.Result, opt CopyOptions) error {
 func copyTooBigError(size, maxBytes int64) error {
 	return &UserError{
 		Msg:  fmt.Sprintf("the copy holds %s, and cp copies at most %s", formatCopySize(size), formatCopySize(maxBytes)),
-		Hint: brand.Name + " pull <host>/<session> for work in git, or copy fewer files.",
+		Hint: brand.Name + " pull <host>/<session> for work in git, or raise sandbox.cp_max in config.toml.",
 		Code: "cp_too_big",
 		Kind: KindRefused,
 	}

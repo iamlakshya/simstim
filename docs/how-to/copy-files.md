@@ -5,17 +5,27 @@ Copy a file or a folder between your laptop and a session's workspace over SFTP 
 <!-- test: help (needs a running session) -->
 ```sh
 simstim cp my-server/auth-fix:notes.md .
+simstim cp my-server/auth-fix:~/notes.md .
 simstim cp ./data.csv my-server/auth-fix:data.csv
 ```
 
 A relative path on the remote side starts in the session's workspace. Folders copy recursively by default (you may also pass `-r`). Use `-f` to replace existing files at the destination.
 
-On walled sessions, SFTP runs inside the sandbox as the user `agent` over a link stream through the supervisor, and the host helper refuses direct host SFTP for walled sessions.
+On walled sessions, SFTP runs inside the sandbox as the user `agent` over a link stream through the supervisor, and the host helper refuses direct host SFTP for walled sessions. Inside a sandbox, `~/` expands to `/home/agent/`, and `cp` only reaches `/work`, `/home/agent`, `/tmp` and `/mnt` (plus the session's workspace). Paths outside those folders or containing `..` are refused with `cp_path`.
+
+## Size cap
+
+One `cp` command copies at most 256 MiB and 10,000 entries by default, in either direction. Change the byte cap in `~/.config/simstim/config.toml`:
+
+```toml
+[sandbox]
+cp_max = "512M"
+```
 
 ## Safety checks
 
-- **Laptop writes stay inside `os.Root`.** Symbolic links in the destination path or inside the session are never followed, and files in `.git` folders are refused.
-- **No tar extraction.** Every file streams directly over SFTP with a default cap of 256 MiB and 10,000 entries.
+- **Laptop writes stay inside `os.Root`.** Symbolic links in the destination path or inside the session are never followed, `..` segments are refused, and files in `.git` folders are refused (`cp_git`).
+- **No tar extraction.** Every file streams directly over SFTP under both per-file and total byte caps (`sandbox.cp_max`).
 - **Flagged files stop for review.** Files that can run code on your laptop or in CI (such as `.envrc`, `.githooks/**`, `.github/workflows/**`, or files with hidden Unicode characters) stop before landing unless you confirm at a terminal or pass `--allow-flagged`. A `.gitmodules` file with a carriage return is always refused.
 - **Private laptop files stay put.** Uploading files from private folders (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config`) or private names (`.env`, `*.pem`, `*.key`, `id_*`, `credentials*`) is refused.
 - **Modes do not cross.** Files copied out arrive with mode `0644` and folders with `0755`.

@@ -20,9 +20,12 @@ func cpCmd() *cobra.Command {
 		Use:   "cp <source> <destination>",
 		Short: "Copy files or folders into or out of a session over SFTP",
 		Long: "Copies a file or folder between this machine and a session's workspace over SFTP.\n" +
-			"Name the remote side as <host>/<session>:<path>. A relative path starts in the session's workspace.\n" +
-			"Writes on this machine stay inside os.Root without following symbolic links, and files that can run code are flagged for review.",
+			"Name the remote side as <host>/<session>:<path>. A relative path starts in the session's workspace;\n" +
+			"inside a sandbox, ~/ expands to /home/agent/ and cp reaches /work, /home/agent, /tmp and /mnt.\n" +
+			"sandbox.cp_max in config.toml caps each copy (256 MiB by default). Writes on this machine stay\n" +
+			"inside os.Root without following symbolic links, and files that can run code are flagged for review.",
 		Example: "  " + brand.Name + " cp my-vps/auth-fix:notes.md .\n" +
+			"  " + brand.Name + " cp my-vps/auth-fix:~/notes.md .\n" +
 			"  " + brand.Name + " cp ./data.csv my-vps/auth-fix:data.csv",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -36,6 +39,11 @@ func cpCmd() *cobra.Command {
 					Kind: client.KindUsage,
 				}
 			}
+			settings := client.LoadSettings()
+			maxBytes, _, err := client.CheckCPMax(settings.Sandbox.CPMax)
+			if err != nil {
+				return err
+			}
 			p := prompts(cmd)
 			confirm := func(res review.Result) (bool, error) {
 				if !p.on {
@@ -47,6 +55,7 @@ func cpCmd() *cobra.Command {
 			opt := client.CopyOptions{
 				Force:          force,
 				AllowFlagged:   allowFlagged,
+				MaxBytes:       maxBytes,
 				ConfirmFlagged: confirm,
 			}
 			if srcRemote {
@@ -56,7 +65,7 @@ func cpCmd() *cobra.Command {
 						return err
 					}
 					defer closer.Close()
-					res, err := client.CopyFromSFTP(sc, srcPath, args[1], opt)
+					res, err := client.CopyFromSFTP(sc, srcPath, args[1], sessionCopyOptions(opt, s))
 					if err != nil {
 						return err
 					}
@@ -70,7 +79,7 @@ func cpCmd() *cobra.Command {
 					return err
 				}
 				defer closer.Close()
-				res, err := client.CopyToSFTP(sc, args[0], dstPath, opt)
+				res, err := client.CopyToSFTP(sc, args[0], dstPath, sessionCopyOptions(opt, s))
 				if err != nil {
 					return err
 				}
@@ -83,6 +92,14 @@ func cpCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&recursive, "recursive", "r", false, "copy folders recursively (already the default)")
 	cmd.Flags().BoolVar(&allowFlagged, "allow-flagged", false, "copy files that can run code or contain hidden text without asking")
 	return cmd
+}
+
+func sessionCopyOptions(base client.CopyOptions, s *client.Session) client.CopyOptions {
+	if s != nil && api.IsWalled(s.Wall) {
+		base.RemoteHome = client.GuestHomeDir
+		base.AllowedRemoteRoots = client.WalledCPRoots()
+	}
+	return base
 }
 
 func runCP(cmd *cobra.Command, target string, fn func(context.Context, client.Host, *client.Session) error) error {

@@ -5419,10 +5419,10 @@ This section specifies the tasks of phases 5 to 8 that the sections above only n
 
 - `simstim cp <host>/<session>:<path> <laptop path> [-f] [--allow-flagged]` copies out of the session.
 - `simstim cp <laptop path> <host>/<session>:<path> [-f]` copies into the session.
-- A relative remote path starts in the session's workspace (`m.Cwd`, set via `sftp.WithServerWorkingDirectory`). On walled sessions (once the process wall lands), the guest init serves the same SFTP protocol as the user `agent`.
+- A relative remote path starts in the session's workspace (`m.Cwd`, set via `sftp.WithServerWorkingDirectory`). On walled sessions, the guest init serves the same SFTP protocol as the user `agent`, `~/` expands to `/home/agent/`, and `cp` reaches `/work`, `/home/agent`, `/tmp` and `/mnt` (plus the session's workspace). Paths containing `..` or resolving outside those folders via symlinks are refused with `cp_path`.
 - The source is a file or a folder. A folder copies with its files and folders, at most 10,000 entries.
-- `sandbox.cp_max` (256 MiB by default) caps the bytes of one command, in both directions.
-- The bridge advertises the `sftp`, `ssh-exec` and `pull.bundle` features (10.5). No `cp.list`, `cp.read` or `get` stream kind is needed.
+- `sandbox.cp_max` (256 MiB by default, in `config.toml`) caps the bytes of one command, in both directions.
+- The bridge advertises the `sftp`, `ssh-exec` and `pull.bundle` features (10.5). No `cp.list`, `cp.read` or `get` stream kind is needed. Unwalled sessions share the same `<helper> sftp <id>` path, so `cp` works on unwalled sessions too instead of failing with `cp_unwalled`.
 
 **Out.**
 
@@ -5450,7 +5450,6 @@ This section specifies the tasks of phases 5 to 8 that the sections above only n
 | A destination in a `.git` folder | `cp_git` | out/.git/hooks/pre-commit would land in a .git folder on your laptop. | Copy the files you need, without their .git folder |
 | The destination exists | `cp_exists` | ./notes.md already exists on your laptop. | `simstim cp devbox/auth-fix:/work/app/notes.md ./notes.md -f` (replaces it) |
 | Files that run code | `cp_flagged` | The copy holds files that run code on your laptop or in CI: .envrc, .githooks/pre-commit. | Read them with `simstim shell devbox/auth-fix`, then add `--allow-flagged` |
-| A session at `none` | `cp_unwalled` | auth-fix runs with no wall, so its files are your own files on devbox. | `scp devbox:<path> .` |
 
 **Tests.**
 
