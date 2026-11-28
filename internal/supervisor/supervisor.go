@@ -101,6 +101,8 @@ type Supervisor struct {
 	idleBusyAt       time.Time
 	budgetAlerted    bool
 	budgetAlertLimit int64
+	held             []api.HeldRequest
+	askPaused        bool
 
 	saveMu        sync.Mutex
 	closed        bool

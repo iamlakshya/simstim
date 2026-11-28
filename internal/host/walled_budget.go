@@ -14,6 +14,12 @@ type walledSettings struct {
 	modelBudget  int64
 	uploadBudget string
 	idleStop     string
+	preset       string
+	unknown      string
+	hold         string
+	askOpen      string
+	allow        []string
+	deny         []string
 }
 
 func checkWalledSettings(a NewArgs) (walledSettings, error) {
@@ -43,12 +49,34 @@ func checkWalledSettings(a NewArgs) (walledSettings, error) {
 	if idleDur > 0 {
 		canonIdle = strings.TrimSpace(a.IdleStop)
 	}
+	preset, err := api.ParseSandboxPreset(a.Preset)
+	if err != nil {
+		return walledSettings{}, UserError("preset_invalid", api.SandboxPresetMessage(a.Preset), api.SandboxPresetHint)
+	}
+	unknown, err := api.ParseNetworkUnknown(a.NetworkUnknown)
+	if err != nil {
+		return walledSettings{}, UserError("network_unknown_invalid", api.NetworkUnknownMessage(a.NetworkUnknown), api.NetworkUnknownHint)
+	}
+	_, hold, err := api.ParseNetworkHold(a.NetworkHold)
+	if err != nil {
+		return walledSettings{}, UserError("network_hold_invalid", api.NetworkHoldMessage(a.NetworkHold), api.NetworkHoldHint)
+	}
+	_, askOpen, err := api.ParseNetworkAskOpen(a.NetworkAskOpen)
+	if err != nil {
+		return walledSettings{}, UserError("network_ask_open_invalid", api.NetworkAskOpenMessage(a.NetworkAskOpen), api.NetworkAskOpenHint)
+	}
 	return walledSettings{
 		pkgLevel:     pkgLevel,
 		minAge:       minAge,
 		modelBudget:  a.ModelBudget,
 		uploadBudget: canonUpload,
 		idleStop:     canonIdle,
+		preset:       preset,
+		unknown:      unknown,
+		hold:         hold,
+		askOpen:      askOpen,
+		allow:        a.NetworkAllow,
+		deny:         a.NetworkDeny,
 	}, nil
 }
 
@@ -89,6 +117,9 @@ func checkMicroVMOnlyOptions(a NewArgs) error {
 // buildSessionPolicyTOML serialises the initial session network policy passed
 // to the egress process on start.
 func buildSessionPolicyTOML(preset string, ws walledSettings) string {
+	if ws.preset != "" {
+		preset = ws.preset
+	}
 	var b strings.Builder
 	b.WriteString("[sandbox]\n")
 	fmt.Fprintf(&b, "preset = %s\n", strconv.Quote(preset))
@@ -96,6 +127,21 @@ func buildSessionPolicyTOML(preset string, ws walledSettings) string {
 		fmt.Fprintf(&b, "package_managers = %s\n", strconv.Quote(ws.pkgLevel))
 	}
 	b.WriteString("\n[network]\n")
+	if ws.unknown != "" {
+		fmt.Fprintf(&b, "unknown = %s\n", strconv.Quote(ws.unknown))
+	}
+	if ws.hold != "" {
+		fmt.Fprintf(&b, "hold = %s\n", strconv.Quote(ws.hold))
+	}
+	if ws.askOpen != "" {
+		fmt.Fprintf(&b, "ask_open = %s\n", strconv.Quote(ws.askOpen))
+	}
+	if len(ws.allow) > 0 {
+		writeTOMLStringArray(&b, "allow", ws.allow)
+	}
+	if len(ws.deny) > 0 {
+		writeTOMLStringArray(&b, "deny", ws.deny)
+	}
 	if ws.minAge != "" {
 		fmt.Fprintf(&b, "min_release_age = %s\n", strconv.Quote(ws.minAge))
 	}
@@ -106,4 +152,16 @@ func buildSessionPolicyTOML(preset string, ws walledSettings) string {
 		fmt.Fprintf(&b, "upload_budget = %s\n", strconv.Quote(ws.uploadBudget))
 	}
 	return b.String()
+}
+
+func writeTOMLStringArray(b *strings.Builder, key string, vals []string) {
+	b.WriteString(key)
+	b.WriteString(" = [")
+	for i, v := range vals {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(strconv.Quote(v))
+	}
+	b.WriteString("]\n")
 }

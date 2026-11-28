@@ -96,9 +96,68 @@ func CheckPullMax(raw string) (bytes int64, canonical string, err error) {
 	return bytes, canonical, nil
 }
 
+// CheckSandboxPreset validates sandbox.preset and returns a UserError when invalid.
+func CheckSandboxPreset(raw string) (string, error) {
+	p, err := api.ParseSandboxPreset(raw)
+	if err != nil {
+		return "", &UserError{
+			Msg:  api.SandboxPresetMessage(raw),
+			Hint: api.SandboxPresetHint,
+			Code: "sandbox_preset_invalid",
+			Kind: KindUsage,
+		}
+	}
+	return p, nil
+}
+
+// CheckNetworkUnknown validates network.unknown and returns a UserError when invalid.
+func CheckNetworkUnknown(raw string) (string, error) {
+	u, err := api.ParseNetworkUnknown(raw)
+	if err != nil {
+		return "", &UserError{
+			Msg:  api.NetworkUnknownMessage(raw),
+			Hint: api.NetworkUnknownHint,
+			Code: "network_unknown_invalid",
+			Kind: KindUsage,
+		}
+	}
+	return u, nil
+}
+
+// CheckNetworkHold validates network.hold and returns a UserError when invalid.
+func CheckNetworkHold(raw string) (string, error) {
+	_, canon, err := api.ParseNetworkHold(raw)
+	if err != nil {
+		return "", &UserError{
+			Msg:  api.NetworkHoldMessage(raw),
+			Hint: api.NetworkHoldHint,
+			Code: "network_hold_invalid",
+			Kind: KindUsage,
+		}
+	}
+	return canon, nil
+}
+
+// CheckNetworkAskOpen validates network.ask_open and returns a UserError when invalid.
+func CheckNetworkAskOpen(raw string) (string, error) {
+	_, canon, err := api.ParseNetworkAskOpen(raw)
+	if err != nil {
+		return "", &UserError{
+			Msg:  api.NetworkAskOpenMessage(raw),
+			Hint: api.NetworkAskOpenHint,
+			Code: "network_ask_open_invalid",
+			Kind: KindUsage,
+		}
+	}
+	return canon, nil
+}
+
 // ValidatePackageSettings checks sandbox and network policy defaults in s,
 // returning a UserError on invalid values.
 func ValidatePackageSettings(s Settings) error {
+	if _, err := CheckSandboxPreset(s.Sandbox.Preset); err != nil {
+		return err
+	}
 	if _, err := CheckPackageManagers(s.Sandbox.PackageManagers); err != nil {
 		return err
 	}
@@ -106,6 +165,15 @@ func ValidatePackageSettings(s Settings) error {
 		return err
 	}
 	if _, _, err := CheckPullMax(s.Sandbox.PullMax); err != nil {
+		return err
+	}
+	if _, err := CheckNetworkUnknown(s.Network.Unknown); err != nil {
+		return err
+	}
+	if _, err := CheckNetworkHold(s.Network.Hold); err != nil {
+		return err
+	}
+	if _, err := CheckNetworkAskOpen(s.Network.AskOpen); err != nil {
 		return err
 	}
 	if _, _, err := CheckMinReleaseAge(s.Network.MinReleaseAge); err != nil {
@@ -163,11 +231,15 @@ func withPackageSettings(a NewArgs) (NewArgs, error) {
 	if a.Shell == "" && (walled || a.In != "") && s.Sandbox.Shell != "" {
 		a.Shell = s.Sandbox.Shell
 	}
-	if !walled && a.PackageManagers == "" && a.MinReleaseAge == "" &&
-		a.ModelBudget == 0 && a.UploadBudget == "" && len(a.SandboxEnv) == 0 &&
-		a.Image == "" && !a.KeepSystem && !a.Docker && !a.Sudo {
+	if !walled && !hasWalledSettingsOverride(a) {
 		return a, nil
 	}
+	var err error
+	a, err = applyPolicyLayers(a, s)
+	if err != nil {
+		return a, err
+	}
+
 	if a.PackageManagers == "" {
 		a.PackageManagers = s.Sandbox.PackageManagers
 	}
@@ -223,6 +295,111 @@ func withPackageSettings(a NewArgs) (NewArgs, error) {
 		merged := maps.Clone(s.Sandbox.Env)
 		maps.Copy(merged, a.SandboxEnv)
 		a.SandboxEnv = merged
+	}
+	return a, nil
+}
+
+func hasWalledSettingsOverride(a NewArgs) bool {
+	return a.PackageManagers != "" || a.MinReleaseAge != "" ||
+		a.ModelBudget != 0 || a.UploadBudget != "" || len(a.SandboxEnv) > 0 ||
+		a.Image != "" || a.KeepSystem || a.Docker || a.Sudo ||
+		a.Preset != "" || a.Profile != "" || a.NetworkUnknown != "" ||
+		a.NetworkHold != "" || a.NetworkAskOpen != "" ||
+		len(a.NetworkAllow) > 0 || len(a.NetworkDeny) > 0
+}
+
+type resolvedPolicy struct {
+	preset, profile, unknown, hold, askOpen string
+	allow, deny                             []string
+}
+
+func (p *resolvedPolicy) merge(l PolicyLayer) {
+	if l.Sandbox.Preset != "" {
+		p.preset = l.Sandbox.Preset
+	}
+	if l.Sandbox.Profile != "" {
+		p.profile = l.Sandbox.Profile
+	}
+	if l.Network.Unknown != "" {
+		p.unknown = l.Network.Unknown
+	}
+	if l.Network.Hold != "" {
+		p.hold = l.Network.Hold
+	}
+	if l.Network.AskOpen != "" {
+		p.askOpen = l.Network.AskOpen
+	}
+	p.allow = append(p.allow, l.Network.Allow...)
+	p.deny = append(p.deny, l.Network.Deny...)
+}
+
+// applyPolicyLayers resolves policy layers in spec 8.2 order:
+// all sessions -> repo -> profile -> session flags.
+func applyPolicyLayers(a NewArgs, s Settings) (NewArgs, error) {
+	p := resolvedPolicy{
+		preset:  s.Sandbox.Preset,
+		profile: s.Sandbox.Profile,
+		unknown: s.Network.Unknown,
+		hold:    s.Network.Hold,
+		askOpen: s.Network.AskOpen,
+		allow:   slices.Clone(s.Network.Allow),
+		deny:    slices.Clone(s.Network.Deny),
+	}
+	if rl, ok := s.Repos[a.Repo]; a.Repo != "" && ok {
+		p.merge(rl)
+	}
+	if a.Profile != "" {
+		p.profile = a.Profile
+	}
+	if pl, ok := s.Profiles[p.profile]; p.profile != "" && ok {
+		p.merge(pl)
+	}
+	a.Profile = p.profile
+	a.NetworkAllow = append(p.allow, a.NetworkAllow...)
+	a.NetworkDeny = append(p.deny, a.NetworkDeny...)
+	return checkResolvedPolicyArgs(a, p)
+}
+
+func checkResolvedPolicyArgs(a NewArgs, p resolvedPolicy) (NewArgs, error) {
+	if a.Preset == "" {
+		a.Preset = p.preset
+	}
+	if a.Preset != "" {
+		v, err := CheckSandboxPreset(a.Preset)
+		if err != nil {
+			return a, err
+		}
+		a.Preset = v
+	}
+	if a.NetworkUnknown == "" {
+		a.NetworkUnknown = p.unknown
+	}
+	if a.NetworkUnknown != "" {
+		v, err := CheckNetworkUnknown(a.NetworkUnknown)
+		if err != nil {
+			return a, err
+		}
+		a.NetworkUnknown = v
+	}
+	if a.NetworkHold == "" {
+		a.NetworkHold = p.hold
+	}
+	if a.NetworkHold != "" {
+		v, err := CheckNetworkHold(a.NetworkHold)
+		if err != nil {
+			return a, err
+		}
+		a.NetworkHold = v
+	}
+	if a.NetworkAskOpen == "" {
+		a.NetworkAskOpen = p.askOpen
+	}
+	if a.NetworkAskOpen != "" {
+		v, err := CheckNetworkAskOpen(a.NetworkAskOpen)
+		if err != nil {
+			return a, err
+		}
+		a.NetworkAskOpen = v
 	}
 	return a, nil
 }

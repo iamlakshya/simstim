@@ -108,6 +108,10 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	env, term := processWalledEnv(a, id, extraPathDirs, agent, inline)
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
 
+	preset := string(egress.PresetBalanced)
+	if ws.preset != "" {
+		preset = ws.preset
+	}
 	now := time.Now().UTC()
 	m := &Manifest{
 		Schema: 1, ID: id, Name: name, CreatedAt: now, HostVersion: version.Version,
@@ -126,14 +130,14 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			Version:          ver,
 			Floor:            a.WallFloor,
 			DowngradedFrom:   a.DowngradedFrom,
-			Preset:           string(egress.PresetBalanced),
+			Preset:           preset,
 			WorkspaceHost:    wsHost,
 			WorkspaceGuest:   wsGuest,
 			StateDirs:        allAgentStateDirs(),
 			CacheDirs:        cacheDirs,
 			ExtraRO:          extraRO,
 			At:               now,
-			PolicyTOML:       buildSessionPolicyTOML(string(egress.PresetBalanced), ws),
+			PolicyTOML:       buildSessionPolicyTOML(preset, ws),
 			PackageManagers:  ws.pkgLevel,
 			MinReleaseAge:    ws.minAge,
 			ModelBudget:      ws.modelBudget,
@@ -145,6 +149,11 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			IdleStop:         ws.idleStop,
 			Keep:             keepFiles,
 			Shell:            strings.TrimSpace(a.Shell),
+			Unknown:          ws.unknown,
+			Hold:             ws.hold,
+			AskOpen:          ws.askOpen,
+			Profile:          strings.TrimSpace(a.Profile),
+			Repo:             strings.TrimSpace(a.Repo),
 		},
 		HostName:         a.HostName,
 		SandboxName:      name,

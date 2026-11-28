@@ -249,6 +249,7 @@ func snapshotManifest(m *host.Manifest) host.Manifest {
 	cp.GrantedPorts = slices.Clone(m.GrantedPorts)
 	cp.MissingSecrets = slices.Clone(m.MissingSecrets)
 	cp.Pulled = slices.Clone(m.Pulled)
+	cp.Held = slices.Clone(m.Held)
 	return cp
 }
 

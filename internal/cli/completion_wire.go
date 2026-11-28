@@ -53,6 +53,7 @@ var (
 	}
 	alertEventItems = []compItem{
 		{"needs_input", "Agent is waiting for input"},
+		{"egress_blocked", "Sandbox reached a blocked or unknown host"},
 		{"turn_done", "Agent finished a turn"},
 		{"exited", "Agent exited"},
 		{"failed", "Agent failed"},
@@ -66,6 +67,11 @@ var (
 		{"sandbox_error", "Sandbox failed to start or wall failed"},
 		{"health_degraded", "Host health degraded"},
 		{"health_recovered", "Host health recovered"},
+	}
+	presetItems = []compItem{
+		{"locked", "Only the agent's model API and login hosts"},
+		{"balanced", "Agent hosts plus package registries and code hosts"},
+		{"open", "Every public host except refused ranges and denies"},
 	}
 	profileItems = []compItem{
 		{diag.ProfileCPU, "CPU profile"},
@@ -179,6 +185,12 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"agents"},
 		[]string{"agents", "ls"},
 		[]string{"image"},
+		[]string{"policy"},
+		[]string{"policy", "ls"},
+		[]string{"policy", "allow"},
+		[]string{"policy", "deny"},
+		[]string{"policy", "rm"},
+		[]string{"policy", "refuse"},
 		[]string{"doctor"},
 		[]string{"doctor", "terminal"},
 		[]string{"doctor", "keys"},
@@ -219,6 +231,12 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"new"}, flag: "agent", fn: completeAgents},
 		{path: []string{"new"}, flag: "in", fn: completeSessions},
 		{path: []string{"new"}, flag: "wall", fn: completeFixed(wallItems)},
+		{path: []string{"new"}, flag: "preset", fn: completeFixed(presetItems)},
+		{path: []string{"policy", "ls"}, flag: "in", fn: completeSessions},
+		{path: []string{"policy", "allow"}, flag: "in", fn: completeSessions},
+		{path: []string{"policy", "deny"}, flag: "in", fn: completeSessions},
+		{path: []string{"policy", "rm"}, flag: "in", fn: completeSessions},
+		{path: []string{"policy", "refuse"}, flag: "in", fn: completeSessions},
 		{path: []string{"new"}, flag: "secret", fn: completeSecrets},
 		{path: []string{"new"}, flag: "expose", fn: completeSecrets},
 		{path: []string{"resume"}, flag: "secret", fn: completeSecrets},

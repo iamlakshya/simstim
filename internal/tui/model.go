@@ -79,6 +79,7 @@ type Model struct {
 
 	rename    *renameState
 	modal     modal
+	policySeq uint64
 	toasts    toastStack
 	quitArmed bool
 
@@ -400,6 +401,10 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.applySettings(msg.s, msg.warn, msg.seq)
 	case sshHostsMsg:
 		return m.onSSHHosts(msg)
+	case policyLoadedMsg:
+		return m.onPolicyLoaded(msg)
+	case policyActionMsg:
+		return m.onPolicyAction(msg)
 	}
 	switch d := m.modal.(type) {
 	case *wizard:

@@ -88,9 +88,12 @@ func (s *Supervisor) step() {
 	}
 }
 
-// reconcileStatus combines trusted memory warnings with guest claims.
-// Caller holds s.mu.
+// reconcileStatus combines trusted memory warnings and network holds with
+// guest claims. Caller holds s.mu.
 func (s *Supervisor) reconcileStatus(memRes host.MemTickResult) {
+	if len(s.held) > 0 {
+		return
+	}
 	if memRes.Mark {
 		if s.m.Status.State != host.StateNeedsInput || s.m.Status.Source != host.SrcMemory || s.m.Status.Reason != memRes.Reason {
 			// Agent's own needs_input takes precedence over memory warning.
@@ -250,6 +253,10 @@ func (s *Supervisor) applyGuestStatus(sess *sandboxSession, ev guest.Event, nowU
 	}
 	if s.alerts != nil {
 		s.alerts.StateChanged()
+	}
+	if sess.id == s.id && len(s.held) > 0 {
+		s.dirty = true
+		return
 	}
 	if sess.m.Status.Source != host.SrcMemory || ev.State == host.StateNeedsInput {
 		sess.m.Status = host.Status{

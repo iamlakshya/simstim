@@ -146,6 +146,7 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 		Secrets: values, SecretBinds: secretBinds, ExposedSecrets: o.expose,
 		Wall: wallPlan.Level, Downgrade: wallPlan.Downgraded,
 		WallFloor: wallPlan.Floor, DowngradedFrom: wallPlan.DowngradedFrom,
+		Preset: o.preset, Profile: o.profile, NetworkAllow: o.allow, NetworkDeny: o.deny,
 		Image: o.image, KeepSystem: o.keepSystem, Docker: o.docker, Task: o.task,
 		RemoveOnExit:     o.rm,
 		RemoveWaitAttach: o.rm && !o.detach && !m.countMode && !m.nonTTYExec,

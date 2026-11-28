@@ -13,7 +13,7 @@ import (
 // of a session whose agent ended (resume.go), stopping a session while
 // keeping its state (stop.go), SFTP/SSH-exec/bundle-pull/seed file transfers,
 // and port grants for walled sessions (bridge_ports.go).
-var moreFeatures = []string{"agents.check", "doctor.fix", "secrets", "mkdir", "setup.trust", "resume", "stop", api.FeatureSFTP, api.FeatureSSHExec, api.FeaturePullBundle, api.FeatureSeed, api.FeaturePulled, api.FeatureEvents, "port.grant"}
+var moreFeatures = []string{"agents.check", "doctor.fix", "secrets", "mkdir", "setup.trust", "resume", "stop", api.FeatureSFTP, api.FeatureSSHExec, api.FeaturePullBundle, api.FeatureSeed, api.FeaturePulled, api.FeatureEvents, "port.grant", api.FeaturePolicy}
 
 func init() { Features = append(Features, moreFeatures...) }
 
@@ -50,6 +50,8 @@ func (b *bridge) handleMore(req proto.Request) bool {
 		b.reply(req.ID, v, err)
 	case "port.grant", "port.revoke":
 		b.handlePortGrant(req)
+	case "policy.ls", "policy.add", "policy.rm", "policy.refuse", "hold.answer":
+		b.handlePolicy(req)
 	case "session.start":
 		var a api.SessionStartArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {

@@ -57,6 +57,12 @@ type fakeHost struct {
 	folders []string
 	// probedFloor overrides what ProbeWallFloor returns for unpinned hosts.
 	probedFloor string
+	// policySnap is the session policy snapshot served to the policy sheet.
+	policySnap      map[string]api.PolicySnapshot
+	policyErr       error
+	policyHook      func(context.Context, string) (api.PolicySnapshot, error)
+	policyActionErr error
+	policyOldHelper bool
 }
 
 // fakeBackend pretends to be SSH, the hosts and the terminal.
@@ -107,6 +113,8 @@ type fakeBackend struct {
 	loadCtx           context.Context
 	saveGate, saving  chan struct{}
 	saveCtx           context.Context
+	policyRulesAdded  []string
+	policySaveErr     error
 }
 
 func newFakeBackend() *fakeBackend {
@@ -273,6 +281,17 @@ func (b *fakeBackend) Attach(_ context.Context, o client.AttachOptions) (client.
 	}
 	o.State.Key, o.State.Offset, o.State.Valid = o.Host.Name+"/"+o.Session, int64(100*len(b.attached)), true
 	return b.attach, b.attachErr
+}
+
+func (b *fakeBackend) AddPolicyRule(_ context.Context, layerKind, layerName, action, target string) error {
+	b.record("policy-config %s:%s %s %s", layerKind, layerName, action, target)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.policySaveErr != nil {
+		return b.policySaveErr
+	}
+	b.policyRulesAdded = append(b.policyRulesAdded, fmt.Sprintf("%s:%s %s %s", layerKind, layerName, action, target))
+	return nil
 }
 
 // fakeConn is one pretend bridge connection.
@@ -493,6 +512,163 @@ func (c *fakeConn) RoundTrip(context.Context) (time.Duration, error) {
 	return h.latency, nil
 }
 
+func (c *fakeConn) PolicyList(ctx context.Context, id string) (api.PolicySnapshot, error) {
+	c.be.mu.Lock()
+	h := c.host()
+	hook := h.policyHook
+	old := h.policyOldHelper
+	perr := h.policyErr
+	var snap api.PolicySnapshot
+	hasSnap := false
+	if h.policySnap != nil {
+		snap, hasSnap = h.policySnap[id]
+	}
+	c.be.mu.Unlock()
+	if old {
+		return api.PolicySnapshot{}, &client.UserError{
+			Msg:  "the helper on " + c.name + " is too old for policy commands",
+			Hint: "upgrade host",
+			Code: "wall_helper_old",
+		}
+	}
+	if hook != nil {
+		return hook(ctx, id)
+	}
+	if perr != nil {
+		return api.PolicySnapshot{}, perr
+	}
+	if hasSnap {
+		return snap, nil
+	}
+	return api.PolicySnapshot{
+		Version:      api.PolicySnapshotVersion,
+		Revision:     1,
+		Session:      c.name + "/" + id,
+		Level:        api.LevelProcess,
+		Preset:       api.DefaultSandboxPreset,
+		Unknown:      "ask",
+		RefusalLimit: api.HoldRefusalLimit,
+	}, nil
+}
+
+func (c *fakeConn) PolicyAdd(ctx context.Context, a api.PolicyAddArgs) (api.PolicyRuleResult, error) {
+	c.be.record("policy.add %s %s %s %s once=%v", c.name, a.ID, a.Action, a.Target, a.Once)
+	snap, err := c.PolicyList(ctx, a.ID)
+	if err != nil {
+		return api.PolicyRuleResult{}, err
+	}
+	rule := api.PolicyRule{
+		ID:        api.PolicyRuleID("session", "", a.Action, api.DefaultPolicyDoor, a.Target, ""),
+		Action:    a.Action,
+		Door:      api.DefaultPolicyDoor,
+		Target:    a.Target,
+		Layer:     "session",
+		Removable: true,
+	}
+	snap.Revision++
+	snap.Rules = append(snap.Rules, rule)
+	c.be.mu.Lock()
+	if c.host().policySnap == nil {
+		c.host().policySnap = map[string]api.PolicySnapshot{}
+	}
+	c.host().policySnap[a.ID] = snap
+	c.be.mu.Unlock()
+	return api.PolicyRuleResult{Rule: rule, Snapshot: snap}, nil
+}
+
+func (c *fakeConn) PolicyRemove(_ context.Context, id, target string) (api.PolicySnapshot, error) {
+	c.be.record("policy.rm %s %s %s", c.name, id, target)
+	c.be.mu.Lock()
+	defer c.be.mu.Unlock()
+	h := c.host()
+	if h.policyActionErr != nil {
+		return api.PolicySnapshot{}, h.policyActionErr
+	}
+	snap := h.policySnap[id]
+	out := make([]api.PolicyRule, 0, len(snap.Rules))
+	for _, r := range snap.Rules {
+		if r.ID == target || r.Target == target {
+			continue
+		}
+		out = append(out, r)
+	}
+	snap.Rules = out
+	snap.Revision++
+	if h.policySnap == nil {
+		h.policySnap = map[string]api.PolicySnapshot{}
+	}
+	h.policySnap[id] = snap
+	return snap, nil
+}
+
+func (c *fakeConn) PolicyRefuse(_ context.Context, id, holdID string) (api.PolicySnapshot, error) {
+	c.be.record("policy.refuse %s %s %s", c.name, id, holdID)
+	c.be.mu.Lock()
+	defer c.be.mu.Unlock()
+	h := c.host()
+	if h.policyActionErr != nil {
+		return api.PolicySnapshot{}, h.policyActionErr
+	}
+	snap := h.policySnap[id]
+	out := make([]api.HeldRequest, 0, len(snap.Held))
+	for _, req := range snap.Held {
+		if req.ID == holdID {
+			continue
+		}
+		out = append(out, req)
+	}
+	snap.Held = out
+	snap.Refusals++
+	if snap.Refusals >= api.HoldRefusalLimit {
+		snap.AskPaused = true
+	}
+	snap.Revision++
+	if h.policySnap == nil {
+		h.policySnap = map[string]api.PolicySnapshot{}
+	}
+	h.policySnap[id] = snap
+	return snap, nil
+}
+
+func (c *fakeConn) AnswerHold(_ context.Context, id, holdID, action string) (api.PolicySnapshot, error) {
+	c.be.record("hold.answer %s %s %s %s", c.name, id, holdID, action)
+	c.be.mu.Lock()
+	defer c.be.mu.Unlock()
+	h := c.host()
+	if h.policyActionErr != nil {
+		return api.PolicySnapshot{}, h.policyActionErr
+	}
+	snap := h.policySnap[id]
+	var answered *api.HeldRequest
+	out := make([]api.HeldRequest, 0, len(snap.Held))
+	for _, req := range snap.Held {
+		if req.ID == holdID {
+			cp := req
+			answered = &cp
+			continue
+		}
+		out = append(out, req)
+	}
+	snap.Held = out
+	if answered != nil && action == "session" {
+		target := formatRuleTargetForLayer(*answered)
+		snap.Rules = append(snap.Rules, api.PolicyRule{
+			ID:        api.PolicyRuleID("session", "", "allow", api.DefaultPolicyDoor, target, ""),
+			Action:    "allow",
+			Door:      api.DefaultPolicyDoor,
+			Target:    target,
+			Layer:     "session",
+			Removable: true,
+		})
+	}
+	snap.Revision++
+	if h.policySnap == nil {
+		h.policySnap = map[string]api.PolicySnapshot{}
+	}
+	h.policySnap[id] = snap
+	return snap, nil
+}
+
 // Done counts its callers as blocked, so the harness knows they wait.
 func (c *fakeConn) Done() <-chan struct{} {
 	c.mu.Lock()
@@ -663,9 +839,11 @@ func keyMsg(k string) tea.KeyPressMsg {
 		"left":       {Code: tea.KeyLeft},
 		"right":      {Code: tea.KeyRight},
 		"backspace":  {Code: tea.KeyBackspace},
+		"delete":     {Code: tea.KeyDelete},
 		"space":      {Code: tea.KeySpace, Text: " "},
 		"ctrl+c":     {Code: 'c', Mod: tea.ModCtrl},
 		"ctrl+o":     {Code: 'o', Mod: tea.ModCtrl},
+		"ctrl+r":     {Code: 'r', Mod: tea.ModCtrl},
 		"ctrl+u":     {Code: 'u', Mod: tea.ModCtrl},
 		"ctrl+f":     {Code: 'f', Mod: tea.ModCtrl},
 		"alt+e":      {Code: 'e', Mod: tea.ModAlt},

@@ -98,6 +98,14 @@ func (m *Model) sessionNow(h *hostConn, s client.Session) (string, []hint) {
 		return glyph.st.Render(glyph.s) + " " + label.st.Render(endWhy(s)), endedSteps(h, s)
 	}
 	switch a := m.activity[sessKey{h.name(), s.ID}]; {
+	case s.State == api.StateNeedsInput && (s.Source == api.NetworkSource || len(s.Held) > 0):
+		reason := s.Reason
+		if reason == "" && len(s.Held) > 0 {
+			reason = "wants " + s.Held[0]
+		}
+		if reason != "" {
+			return sWarning.Render("● " + reason), []hint{{"p", "policy"}}
+		}
 	case s.State == api.StateNeedsInput && s.Reason != "":
 		return sWarning.Render("● " + s.Reason), nil
 	case len(s.MissingSecrets) > 0:

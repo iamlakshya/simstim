@@ -170,6 +170,11 @@ func addCount(cmd *cobra.Command, p *int, usage string) {
 	markSharedFlag(cmd.Flags().Lookup("count"))
 }
 
+func addProfile(cmd *cobra.Command, p *string, usage string) {
+	cmd.Flags().StringVar(p, "profile", "", usage)
+	markSharedFlag(cmd.Flags().Lookup("profile"))
+}
+
 // oldFlagValue writes to the target flag's value so last-flag-wins semantics
 // hold when both the old and new flags appear, and records that the old flag
 // was used so the command warns once.

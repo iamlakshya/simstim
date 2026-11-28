@@ -46,9 +46,18 @@ type StartArgs struct {
 	InitialUsage   *UsageSummary        `json:"initial_usage,omitempty"`
 }
 
-// TargetArgs is the payload of live "policy.allow" and "policy.deny" requests.
+// TargetArgs is the payload of live "policy.allow", "policy.deny" and
+// "policy.rm" requests.
 type TargetArgs struct {
 	Target string `json:"target"`
+	Once   bool   `json:"once,omitempty"`
+	Count  int    `json:"count,omitempty"`
+}
+
+// HoldAnswerArgs is the payload of live "hold.answer" and "policy.refuse" requests.
+type HoldAnswerArgs struct {
+	HoldID string `json:"hold_id"`
+	Action string `json:"action,omitempty"` // "once", "session" or "deny"
 }
 
 // ReloadArgs is the payload of a live "policy.reload" request.
@@ -214,6 +223,9 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 		Audit: func(ev AuditEvent) {
 			_ = w.WriteJSON(proto.TEvent, ev)
 		},
+		HoldSink: func(ev HoldStateEvent) {
+			_ = w.WriteJSON(proto.TEvent, ev)
+		},
 	}
 	if baseOpts != nil {
 		opts.Addrs = baseOpts.Addrs
@@ -224,6 +236,16 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 		opts.SNITimeout = baseOpts.SNITimeout
 		opts.NonproxyHandler = baseOpts.NonproxyHandler
 		opts.GatewayTLS = baseOpts.GatewayTLS
+		opts.HoldClock = baseOpts.HoldClock
+		opts.Holds = baseOpts.Holds
+		if baseOpts.HoldSink != nil {
+			prev := opts.HoldSink
+			ext := baseOpts.HoldSink
+			opts.HoldSink = func(ev HoldStateEvent) {
+				prev(ev)
+				ext(ev)
+			}
+		}
 		if len(opts.GatewayRoutes) == 0 {
 			opts.GatewayRoutes = baseOpts.GatewayRoutes
 		}
@@ -345,75 +367,5 @@ func serveCtlLoop(r *bufio.Reader, w *proto.Writer, srv *Server, id string) {
 }
 
 func handleCtlRequest(req proto.Request, srv *Server, id string) proto.Response {
-	switch req.Op {
-	case "policy.allow":
-		var a TargetArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass target"}}
-		}
-		if err := srv.Engine.Allow(a.Target); err != nil {
-			if errors.Is(err, ErrPolicyLocked) {
-				return proto.Response{ID: req.ID, Error: &proto.Error{Code: "policy_locked", Message: err.Error(), Hint: "remove any matching lock first"}}
-			}
-			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid host, host:port or CIDR"}}
-		}
-		return proto.Response{ID: req.ID, OK: true}
-	case "policy.deny":
-		var a TargetArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass target"}}
-		}
-		if err := srv.Engine.Deny(a.Target); err != nil {
-			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid host, host:port or CIDR"}}
-		}
-		return proto.Response{ID: req.ID, OK: true}
-	case "policy.reload":
-		var a ReloadArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass policy_toml"}}
-		}
-		cfg, err := ParsePolicy([]byte(a.PolicyTOML))
-		if err != nil {
-			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the policy TOML"}}
-		}
-		if err := srv.Engine.Reload(cfg); err != nil {
-			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the policy fields"}}
-		}
-		srv.UploadBudget.SetLimit(srv.Engine.UploadBudget())
-		return proto.Response{ID: req.ID, OK: true}
-	case "policy.allow_tools":
-		var a AllowToolsArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass host and tools"}}
-		}
-		if err := srv.Engine.AllowTools(a.Host, a.Tools); err != nil {
-			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid model host and tool grant names"}}
-		}
-		return proto.Response{ID: req.ID, OK: true}
-	case "secrets.arm":
-		var a ArmSecretsArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass secrets"}}
-		}
-		if err := srv.Secrets.Arm(a.Secrets); err != nil {
-			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_secret", Message: err.Error(), Hint: "check each bound credential"}}
-		}
-		srv.Redactor.Merge(srv.Secrets.RedactMap())
-		return proto.Response{ID: req.ID, OK: true}
-	case "usage":
-		res, _ := json.Marshal(srv.Usage.SnapshotWithBudget(srv.Engine.ModelBudget()))
-		return proto.Response{ID: req.ID, OK: true, Result: res}
-	case "ca.cert":
-		res, _ := json.Marshal(InitResult{CACertPEM: srv.CA.CertPEM()})
-		return proto.Response{ID: req.ID, OK: true, Result: res}
-	case "status":
-		d, _ := processDumpable()
-		res, _ := json.Marshal(StatusResult{Session: id, Dumpable: d})
-		return proto.Response{ID: req.ID, OK: true, Result: res}
-	default:
-		return proto.Response{
-			ID:    req.ID,
-			Error: &proto.Error{Code: "unknown_op", Message: fmt.Sprintf("unknown ctl op %q", req.Op), Hint: "use policy.allow, policy.deny, policy.reload, policy.allow_tools, secrets.arm, usage, ca.cert or status"},
-		}
-	}
+	return dispatchCtlRequest(req, srv, id)
 }

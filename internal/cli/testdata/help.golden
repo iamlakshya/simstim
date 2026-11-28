@@ -29,6 +29,9 @@ Sessions:
   prune       Remove stopped sessions with no unpulled commits
   events      Show or follow events from sessions and sandboxes
 
+Policy:
+  policy      Read and change sandbox policy at any layer
+
 Hosts:
   host        Add, create, list, test and remove hosts
 

@@ -198,6 +198,13 @@
   },
   {
     "v": 1,
+    "command": "session: policy",
+    "keys": [
+      "p"
+    ]
+  },
+  {
+    "v": 1,
     "command": "session: peek",
     "keys": [
       "space"

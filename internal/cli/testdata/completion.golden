@@ -284,6 +284,7 @@ otlp	OTLP/HTTP log record
 
 === alert events flag after comma ===
 failed,needs_input	Agent is waiting for input
+failed,egress_blocked	Sandbox reached a blocked or unknown host
 failed,turn_done	Agent finished a turn
 failed,exited	Agent exited
 failed,oom	Session hit its memory cap
@@ -301,6 +302,7 @@ failed,health_recovered	Host health recovered
 === alert test event flag ===
 test	Test alert
 needs_input	Agent is waiting for input
+egress_blocked	Sandbox reached a blocked or unknown host
 turn_done	Agent finished a turn
 exited	Agent exited
 failed	Agent failed

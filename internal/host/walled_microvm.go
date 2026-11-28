@@ -109,6 +109,10 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	env, term := processWalledEnv(a, id, extraPathDirs, agent, inline)
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
 
+	preset := string(egress.PresetBalanced)
+	if ws.preset != "" {
+		preset = ws.preset
+	}
 	now := time.Now().UTC()
 	m := &Manifest{
 		Schema: 1, ID: id, Name: name, CreatedAt: now, HostVersion: version.Version,
@@ -133,12 +137,12 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			Version:          chvVer,
 			Floor:            a.WallFloor,
 			DowngradedFrom:   a.DowngradedFrom,
-			Preset:           string(egress.PresetBalanced),
+			Preset:           preset,
 			WorkspaceGuest:   "/work",
 			StateDirs:        slices.Clone(agent.StateDirs),
 			CacheDirs:        cacheDirs,
 			At:               now,
-			PolicyTOML:       buildSessionPolicyTOML(string(egress.PresetBalanced), ws),
+			PolicyTOML:       buildSessionPolicyTOML(preset, ws),
 			PackageManagers:  ws.pkgLevel,
 			MinReleaseAge:    ws.minAge,
 			ModelBudget:      ws.modelBudget,
@@ -154,6 +158,11 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			Sudo:             a.Sudo,
 			Docker:           a.Docker,
 			ImageRef:         a.Image,
+			Unknown:          ws.unknown,
+			Hold:             ws.hold,
+			AskOpen:          ws.askOpen,
+			Profile:          strings.TrimSpace(a.Profile),
+			Repo:             strings.TrimSpace(a.Repo),
 		},
 		HostName:         a.HostName,
 		SandboxName:      name,

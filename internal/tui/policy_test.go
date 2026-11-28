@@ -1,0 +1,328 @@
+package tui
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+)
+
+func policyTestBackend() *fakeBackend {
+	be := labBackend()
+	st := be.state["atlas-dev"]
+	// Make auth-refactor (s4) a walled session holding a network request.
+	for i := range st.sessions {
+		if st.sessions[i].ID == "s4" {
+			st.sessions[i].State = api.StateNeedsInput
+			st.sessions[i].Source = api.NetworkSource
+			st.sessions[i].Reason = "wants api.example.com:443"
+			st.sessions[i].Wall = &api.WallInfo{Level: api.LevelProcess, Driver: api.LevelProcess}
+			st.sessions[i].Held = []string{"api.example.com:443"}
+		}
+	}
+	st.policySnap = map[string]api.PolicySnapshot{
+		"s4": {
+			Version:      api.PolicySnapshotVersion,
+			Revision:     1,
+			Session:      "atlas-dev/s4",
+			Level:        api.LevelProcess,
+			Preset:       api.DefaultSandboxPreset,
+			Unknown:      "ask",
+			Profile:      "web",
+			Repo:         "github.com/acme/app",
+			Hold:         "20s",
+			AskOpen:      "5m",
+			RefusalLimit: api.HoldRefusalLimit,
+			Held: []api.HeldRequest{
+				{
+					ID:          "h1",
+					Host:        "api.example.com",
+					Port:        443,
+					Waiting:     2,
+					OpenedAt:    now.Add(-10 * time.Second),
+					ExpiresAt:   now.Add(4*time.Minute + 50*time.Second),
+					Registrable: "example.com",
+				},
+				{
+					ID:          "h2",
+					Host:        "xn--mnchen-3ya.de",
+					Port:        443,
+					Waiting:     0,
+					OpenedAt:    now.Add(-30 * time.Second),
+					ExpiresAt:   now.Add(4*time.Minute + 30*time.Second),
+					Registrable: "xn--mnchen-3ya.de",
+					UnicodeHost: "münchen.de",
+				},
+			},
+			Rules: []api.PolicyRule{
+				{
+					ID:        "g111111",
+					Action:    "allow",
+					Door:      api.DefaultPolicyDoor,
+					Target:    "api.stripe.com",
+					Layer:     "session",
+					Removable: true,
+				},
+				{
+					ID:        "g222222",
+					Action:    "allow",
+					Door:      api.DefaultPolicyDoor,
+					Target:    "registry.npmjs.org",
+					Layer:     "preset:balanced",
+					Removable: false,
+				},
+			},
+		},
+	}
+	return be
+}
+
+func TestSessionDetailShowsHeldNetworkPromptAndPolicyHint(t *testing.T) {
+	hs := newHarness(t, policyTestBackend(), 100, 24)
+	hs.key("enter")
+	screen := plainScreen(hs.m)
+	if !strings.Contains(screen, "● wants api.example.com:443") {
+		t.Fatalf("detail line missing held host reason:\n%s", screen)
+	}
+	if !strings.Contains(screen, "p policy") {
+		t.Fatalf("detail line missing 'p policy' hint:\n%s", screen)
+	}
+}
+
+func TestPolicySheetRenderActionsAndGuards(t *testing.T) {
+	be := policyTestBackend()
+	hs := newHarness(t, be, 100, 24)
+	hs.key("enter")
+	hs.key("p")
+
+	screen := plainScreen(hs.m)
+	// Header shows level, preset, unknown, profile.
+	for _, want := range []string{
+		"Policy · auth-refactor",
+		"process · balanced · ask · web",
+		"Held requests",
+		"h1",
+		"api.example.com:443",
+		"2 waiting",
+		"h2",
+		"münchen.de (xn--mnchen-3ya.de:443)",
+		"waiting for retry",
+		"Rules · net",
+		"api.stripe.com",
+		"registry.npmjs.org",
+	} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("policy sheet missing %q:\n%s", want, screen)
+		}
+	}
+	// Held requests must appear before ordinary rules.
+	if strings.Index(screen, "api.example.com:443") > strings.Index(screen, "api.stripe.com") {
+		t.Errorf("held requests must render before ordinary rules:\n%s", screen)
+	}
+	// Sheet must never offer "all sessions".
+	if strings.Contains(strings.ToLower(screen), "all sessions") {
+		t.Errorf("policy sheet must never offer 'all sessions':\n%s", screen)
+	}
+
+	// Delete on a held row must NOT remove any ordinary rule (ux-spec 8).
+	hs.key("delete")
+	hs.key("backspace")
+	for _, c := range be.callList() {
+		if strings.HasPrefix(c, "policy.rm") {
+			t.Fatalf("delete on held row unexpectedly removed rule: %v", be.callList())
+		}
+	}
+
+	// 'o' allows h1 once.
+	hs.key("o")
+	if calls := be.callList(); !strings.Contains(strings.Join(calls, "\n"), "hold.answer atlas-dev s4 h1 once") {
+		t.Fatalf("expected hold.answer once for h1, got calls=%v", calls)
+	}
+
+	// Now h2 is selected; 'r' saves repository rule and allows session.
+	hs.key("r")
+	joined := strings.Join(be.callList(), "\n")
+	if !strings.Contains(joined, "policy-config repo:github.com/acme/app allow xn--mnchen-3ya.de") {
+		t.Fatalf("expected repo config rule save on 'r', got calls=%v", be.callList())
+	}
+	if !strings.Contains(joined, "hold.answer atlas-dev s4 h2 session") {
+		t.Fatalf("expected hold.answer session on 'r', got calls=%v", be.callList())
+	}
+
+	// Move to removable rule api.stripe.com and press delete to revoke it.
+	hs.key("delete")
+	joined = strings.Join(be.callList(), "\n")
+	if !strings.Contains(joined, "policy.rm atlas-dev s4 g111111") {
+		t.Fatalf("expected policy.rm for g111111 on delete, got calls=%v", be.callList())
+	}
+
+	// Esc closes the sheet.
+	hs.key("esc")
+	if hs.m.modal != nil {
+		t.Fatalf("esc did not close policy sheet: %T", hs.m.modal)
+	}
+}
+
+func TestPolicySheetProfileRefuseAndPauseBanner(t *testing.T) {
+	be := policyTestBackend()
+	st := be.state["atlas-dev"]
+	snap := st.policySnap["s4"]
+	snap.Refusals = 4
+	st.policySnap["s4"] = snap
+
+	hs := newHarness(t, be, 100, 24)
+	hs.key("enter", "p")
+
+	// 'f' allows h1 for the session's profile.
+	hs.key("f")
+	joined := strings.Join(be.callList(), "\n")
+	if !strings.Contains(joined, "policy-config profile:web allow api.example.com") {
+		t.Fatalf("expected profile config rule save on 'f', got %v", be.callList())
+	}
+
+	// 'x' refuses h2 (5th refusal -> AskPaused becomes true and banner shows).
+	hs.key("x")
+	screen := plainScreen(hs.m)
+	if !strings.Contains(screen, "Paused asking after 5 refusals in 10m") {
+		t.Fatalf("expected 5-refusal pause banner:\n%s", screen)
+	}
+}
+
+func TestPolicySheetSelectionFollowsOpaqueIDAndNeverMergesMatchingLabels(t *testing.T) {
+	be := policyTestBackend()
+	st := be.state["atlas-dev"]
+	st.policySnap["s4"] = api.PolicySnapshot{
+		Version:      api.PolicySnapshotVersion,
+		Revision:     2,
+		Session:      "atlas-dev/s4",
+		Level:        api.LevelProcess,
+		Preset:       api.DefaultSandboxPreset,
+		Unknown:      "ask",
+		RefusalLimit: api.HoldRefusalLimit,
+		Held: []api.HeldRequest{
+			{ID: "h10", Host: "same.example", Port: 443, Waiting: 1, ExpiresAt: now.Add(4 * time.Minute)},
+			{ID: "h11", Host: "same.example", Port: 443, Waiting: 0, ExpiresAt: now.Add(3 * time.Minute)},
+		},
+	}
+
+	hs := newHarness(t, be, 100, 24)
+	hs.key("enter", "p")
+
+	// Both rows with identical host:port must render separately with distinct opaque IDs.
+	screen := plainScreen(hs.m)
+	if !strings.Contains(screen, "h10") || !strings.Contains(screen, "h11") {
+		t.Fatalf("matching labels merged or dropped:\n%s", screen)
+	}
+
+	// Select h11, then reverse row order on refresh -> selection must stay on h11.
+	hs.key("down")
+	ps, ok := hs.m.modal.(*policySheet)
+	if !ok || ps.selID != "h11" {
+		t.Fatalf("selected ID before refresh = %q, want h11", ps.selID)
+	}
+
+	st.policySnap["s4"] = api.PolicySnapshot{
+		Version:      api.PolicySnapshotVersion,
+		Revision:     3,
+		Session:      "atlas-dev/s4",
+		Level:        api.LevelProcess,
+		Preset:       api.DefaultSandboxPreset,
+		Unknown:      "ask",
+		RefusalLimit: api.HoldRefusalLimit,
+		Held: []api.HeldRequest{
+			{ID: "h11", Host: "same.example", Port: 443, Waiting: 0, ExpiresAt: now.Add(3 * time.Minute)},
+			{ID: "h10", Host: "same.example", Port: 443, Waiting: 1, ExpiresAt: now.Add(4 * time.Minute)},
+		},
+	}
+	hs.key("ctrl+r")
+	if ps.sel != 0 || ps.selID != "h11" {
+		t.Fatalf("selection after reorder = idx=%d id=%q, want idx=0 id=h11", ps.sel, ps.selID)
+	}
+}
+
+func TestPolicySheetStaleRefreshBlocksMutationsAndCloseRetiresLateReply(t *testing.T) {
+	be := policyTestBackend()
+	st := be.state["atlas-dev"]
+	hs := newHarness(t, be, 100, 24)
+	hs.key("enter", "p")
+
+	ps := hs.m.modal.(*policySheet)
+	origToken := ps.token
+	origConn := ps.conn
+
+	// Stale/failed refresh retains visible state and blocks mutations.
+	st.policyErr = errors.New("temporary timeout")
+	hs.key("ctrl+r")
+	screen := plainScreen(hs.m)
+	if !strings.Contains(screen, "Stale view:") || !strings.Contains(screen, "api.example.com:443") {
+		t.Fatalf("failed refresh did not keep visible stale state:\n%s", screen)
+	}
+	beforeCalls := len(be.callList())
+	hs.key("enter")
+	hs.key("x")
+	if len(be.callList()) != beforeCalls {
+		t.Fatalf("stale view allowed mutation: %v", be.callList()[beforeCalls:])
+	}
+
+	// Recover with ctrl+r once error clears.
+	st.policyErr = nil
+	hs.key("ctrl+r")
+	if ps.staleErr != nil {
+		t.Fatalf("ctrl+r did not clear staleErr: %v", ps.staleErr)
+	}
+
+	// Close sheet and re-open: a late reply with the old token must NOT overwrite new sheet.
+	hs.key("esc")
+	hs.key("p")
+	ps2 := hs.m.modal.(*policySheet)
+	if ps2.token == origToken {
+		t.Fatal("reopened sheet reused old token")
+	}
+	hs.send(policyLoadedMsg{
+		token: origToken,
+		conn:  origConn,
+		snap: api.PolicySnapshot{
+			Version:  api.PolicySnapshotVersion,
+			Revision: 99,
+			Preset:   "evil-stale",
+		},
+	})
+	if ps2.snap != nil && ps2.snap.Preset == "evil-stale" {
+		t.Fatal("late reply from closed sheet overwrote new sheet state")
+	}
+
+	// Connection change invalidates old sheet replies.
+	oldSnapRev := ps2.snap.Revision
+	hc := hs.m.hostByName("atlas-dev")
+	otherConn := &fakeConn{be: be, name: "atlas-dev", done: make(chan struct{})}
+	hc.conn = otherConn
+	hs.send(policyLoadedMsg{
+		token: ps2.token,
+		conn:  ps2.conn,
+		snap: api.PolicySnapshot{
+			Version:  api.PolicySnapshotVersion,
+			Revision: oldSnapRev + 1,
+			Preset:   "should-be-dropped",
+		},
+	})
+	if ps2.snap.Preset == "should-be-dropped" || ps2.staleErr == nil {
+		t.Fatalf("connection change did not retire queued reply: preset=%q staleErr=%v", ps2.snap.Preset, ps2.staleErr)
+	}
+}
+
+func TestPolicySheetOlderHelperShowsErrorAndInventsNoList(t *testing.T) {
+	be := policyTestBackend()
+	be.state["atlas-dev"].policyOldHelper = true
+	hs := newHarness(t, be, 100, 24)
+	hs.key("enter", "p")
+
+	screen := plainScreen(hs.m)
+	if !strings.Contains(screen, "too old for policy commands") {
+		t.Fatalf("older helper did not show unsupported error:\n%s", screen)
+	}
+	if strings.Contains(screen, "Held requests") || strings.Contains(screen, "Rules · net") {
+		t.Fatalf("older helper invented a policy list:\n%s", screen)
+	}
+}

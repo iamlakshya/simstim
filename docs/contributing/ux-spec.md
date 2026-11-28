@@ -273,6 +273,7 @@ Every dialog is a sheet. It rises from the bottom of the screen over the dimmed 
 | New session | `n` with an effective default, `ctrl+f` in the quick start, or the palette | Agent (the chosen one lit while the row has focus), folder with completion from the host, name, worktree, wall and host. The Host row changes only this start; left and right choose a saved host. "other…" runs any command you type. |
 | Delete | `d` | Red rule and title: "Delete api-tests?", what stops and what stays. For an agent that has ended, only what it removes. `simstim rm` asks with the same lines (`client.DeleteLines`). |
 | Peek | `space` | The session's last screen, refreshed while the agent runs. ↑↓ move to the next session, and Enter attaches. For an agent that has ended, it shows no memory, and Enter keeps it open. |
+| Policy | `p` | The session's level, preset, unknown action and profile, then held network requests first in yellow (with opaque ID, bold registrable domain, `xn--` ASCII form for IDNs and waiting count or "waiting for retry") and ordinary rules by door. Keys: `o` once, `enter` session, `r` repository, `f` profile, `x` refuse, `del` remove rule, `ctrl+r` refresh, `esc` close. Never offers "all sessions". |
 | Commands | `ctrl+o` | The palette: a filter, then every command as plain words ("New session", "Peek at the screen") with its key in cyan. A command that cannot run says why, faint. |
 | Keys | `?` | Every key that works here, in two columns, built from the live registry. It leaves out `?` itself. |
 | Host details | `i` | The lines of `host show`, from one function in the client. First come the saved route, labels, machine, idle, provider script and secrets. Then come the system, the helper, the agents with their versions, and the limits. A list, such as the agents, wraps under its label when it does not fit. `t` test, `s` shell, `r` reconnect, `x` remove |
@@ -406,6 +407,9 @@ These keys work in the launcher. You can rebind any key in `config.toml`, and `s
 | `n` | Anywhere | New-session form on the effective default; quick start on the current usable host only when no default exists |
 | `/` | Anywhere | Search every host |
 | `space` | Sessions | Peek at the screen |
+| `p` | Sessions | Open the policy sheet (held requests and rules) |
+| `t` | Sessions | Open a shell in the session's sandbox |
+| `o`, `enter`, `r`, `f`, `x`, `del`, `ctrl+r` | Policy sheet | Allow once, session, repository or profile; refuse; remove selected rule; refresh |
 | `r`, `f2` | Sessions | Rename |
 | `d` | Sessions | Delete, with a confirm |
 | `u` | Sessions | Resume an agent that has ended, in the same session (2.4.1) |
@@ -734,8 +738,10 @@ ordinary rules, in yellow, with their opaque IDs. Matching masked labels never
 merge rows. Selection follows an unchanged ID across a refreshed row order.
 A zero-waiter request keeps its original deadline and says it waits for a retry.
 
-On a held row, `x` refuses the selected opaque request and `r` refreshes the
-complete snapshot. Delete cannot remove an ordinary rule through a held row.
-A failed or stale refresh retains visible stale state and blocks actions.
-Closing the sheet or changing its connection retires queued work; a late reply
-cannot replace another sheet's state. Older helpers supply no invented list.
+On a held row, `o` allows once, `enter` allows for this session, `r` allows for
+this repository, `f` allows for the session's profile, `x` refuses the selected
+opaque request and `ctrl+r` refreshes the complete snapshot. Delete cannot
+remove an ordinary rule through a held row. A failed or stale refresh retains
+visible stale state and blocks actions. Closing the sheet or changing its
+connection retires queued work; a late reply cannot replace another sheet's
+state. Older helpers supply no invented list.

@@ -7,7 +7,6 @@
     3 ○ notes         shell     ~                idle             1h  ⣀⣀⣀⣀⣀⣀⣀⣀
     4 ✓ docs-pass     opencode  ~/src/docs       exited 0         3h  ⣀⣀⣀⣀⣀⣀⣀⣀
 
-    ~/src/app · 6.1 of 8 GiB · s4
   ── Keys ────────────────────────────────────────────────────────────────────
 
     ↑↓ jk          move                 y              copy attach command
@@ -16,9 +15,10 @@
     n              new session          s              guided setup
     enter          attach               i              host details
     t              shell in sandbox     /              search every host
-    space          peek at the screen   alt+e          show ended
-    r f2           rename               q              quit
-    d              delete               ctrl+o         commands
-    u              resume               ctrl+c ctrl+c  quit
+    p              policy               alt+e          show ended
+    space          peek at the screen   q              quit
+    r f2           rename               ctrl+o         commands
+    d              delete               ctrl+c ctrl+c  quit
+    u              resume
 
     esc close

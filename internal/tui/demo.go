@@ -264,6 +264,39 @@ func (c *demoConn) Done() <-chan struct{} { return c.done }
 
 func (c *demoConn) Close() { c.once.Do(func() { close(c.done) }) }
 
+func (c *demoConn) PolicyList(_ context.Context, id string) (api.PolicySnapshot, error) {
+	return api.PolicySnapshot{
+		Version:      api.PolicySnapshotVersion,
+		Revision:     1,
+		Session:      c.host + "/" + id,
+		Level:        api.LevelProcess,
+		Preset:       api.DefaultSandboxPreset,
+		Unknown:      "ask",
+		RefusalLimit: api.HoldRefusalLimit,
+		Rules: []api.PolicyRule{
+			{ID: "gdemo01", Action: "allow", Door: api.DefaultPolicyDoor, Target: "api.anthropic.com", Layer: "agent:claude"},
+			{ID: "gdemo02", Action: "allow", Door: api.DefaultPolicyDoor, Target: "registry.npmjs.org", Layer: "preset:balanced"},
+		},
+	}, nil
+}
+
+func (c *demoConn) PolicyAdd(ctx context.Context, _ api.PolicyAddArgs) (api.PolicyRuleResult, error) {
+	snap, _ := c.PolicyList(ctx, "")
+	return api.PolicyRuleResult{Snapshot: snap}, nil
+}
+
+func (c *demoConn) PolicyRemove(ctx context.Context, id, _ string) (api.PolicySnapshot, error) {
+	return c.PolicyList(ctx, id)
+}
+
+func (c *demoConn) PolicyRefuse(ctx context.Context, id, _ string) (api.PolicySnapshot, error) {
+	return c.PolicyList(ctx, id)
+}
+
+func (c *demoConn) AnswerHold(ctx context.Context, id, _, _ string) (api.PolicySnapshot, error) {
+	return c.PolicyList(ctx, id)
+}
+
 // demoTraces gives the sample sessions some recent output, so their traces
 // show at once: steady bursts for the working ones, and for the one that
 // asked a question, the work before it went quiet.

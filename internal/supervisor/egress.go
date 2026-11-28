@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -21,6 +22,7 @@ import (
 func (s *Supervisor) initEgress() error {
 	if s.opt.Egress != nil {
 		s.egress = s.opt.Egress
+		s.egress.SetHoldSink(s.handleHoldState)
 		return nil
 	}
 	if s.opt.EgressStarter == nil && (s.opt.EgressExe == "" || s.m.Wall == nil || (s.m.Wall.Driver != "process" && s.m.Wall.Driver != "gvisor" && s.m.Wall.Driver != chv.DriverName) || s.m.Wall.ShareNet) {
@@ -66,6 +68,7 @@ func (s *Supervisor) initEgress() error {
 		return err
 	}
 	s.egress = client
+	s.egress.SetHoldSink(s.handleHoldState)
 	s.egressStop = stopFn
 	for _, extra := range s.m.Wall.ExtraAgents {
 		s.allowAgentEgress(ctx, extra)
@@ -254,12 +257,18 @@ func spliceLinkStreams(ctx context.Context, a, b *link.Stream) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(b, a)
+		if _, err := io.Copy(b, a); errors.Is(err, link.ErrRefused) {
+			_ = b.CloseRefused()
+			return
+		}
 		_ = b.CloseWrite()
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(a, b)
+		if _, err := io.Copy(a, b); errors.Is(err, link.ErrRefused) {
+			_ = a.CloseRefused()
+			return
+		}
 		_ = a.CloseWrite()
 	}()
 	wg.Wait()

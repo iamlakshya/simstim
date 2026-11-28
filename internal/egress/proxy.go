@@ -28,6 +28,9 @@ type ServerOptions struct {
 	GatewayRoutes   []GatewayRouteConfig
 	GatewayTLS      *tls.Config // optional test override; production uses verified system roots
 	Audit           AuditSink
+	HoldSink        HoldSink
+	HoldClock       HoldClock
+	Holds           *HoldManager
 	DNSMode         DNSMode
 	SNITimeout      time.Duration
 	NonproxyHandler http.Handler // optional override for relative-path requests; nil mounts Gateway
@@ -45,6 +48,7 @@ type Server struct {
 	Usage        *UsageTracker
 	UploadBudget *UploadBudget
 	CA           *SessionCA
+	Holds        *HoldManager
 	Gateway      *Gateway
 	DNS          *DNSHandler
 
@@ -100,6 +104,13 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			return nil, err
 		}
 	}
+	holds := opts.Holds
+	if holds == nil {
+		holds = NewHoldManager(opts.Engine, HoldOptions{
+			Clock:    opts.HoldClock,
+			OnChange: opts.HoldSink,
+		})
+	}
 	sniTimeout := opts.SNITimeout
 	if sniTimeout <= 0 {
 		sniTimeout = defaultSNITimeout
@@ -114,6 +125,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		Usage:        usage,
 		UploadBudget: uploadBudget,
 		CA:           ca,
+		Holds:        holds,
 		audit:        opts.Audit,
 		sniTimeout:   sniTimeout,
 	}
@@ -156,6 +168,9 @@ func NewServer(opts ServerOptions) (*Server, error) {
 func (s *Server) Close() {
 	if s == nil {
 		return
+	}
+	if s.Holds != nil {
+		s.Holds.Close()
 	}
 	if s.Secrets != nil {
 		s.Secrets.Close()
@@ -246,7 +261,16 @@ func (s *Server) handleConnect(host string, ctx *goproxy.ProxyCtx) (*goproxy.Con
 		return goproxy.RejectConnect, host
 	}
 
-	dec := s.Engine.Decide(Request{Host: normHost, Port: port, Method: http.MethodConnect})
+	dec := s.Engine.DecideForFlow(Request{Host: normHost, Port: port, Method: http.MethodConnect})
+	if dec.Action != ActionAllow && dec.Rule == "unknown:ask" && s.Holds != nil {
+		var body string
+		var ok bool
+		dec, body, ok = s.waitExplicitHold(ctx.Req.Context(), normHost, port, string(ModeSplice), http.MethodConnect, "")
+		if !ok {
+			ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, body+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+			return goproxy.RejectConnect, host
+		}
+	}
 	if dec.Action != ActionAllow {
 		body := s.denyBody(normHost, port, dec)
 		s.emitAudit(AuditEvent{

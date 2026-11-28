@@ -77,7 +77,7 @@ func (s *Supervisor) serveSessionConn(sessionID string, conn net.Conn) {
 		Protocol: version.Protocol,
 		Version:  version.Version,
 		Role:     "supervisor",
-		Features: []string{"put", "port.grant", "sftp", "ssh.exec", "arm", "spawn", "stop", "pull.bundle", "pulled"},
+		Features: []string{"put", "port.grant", "sftp", "ssh.exec", "arm", "spawn", "stop", "pull.bundle", "pulled", api.FeaturePolicy},
 	}); err != nil {
 		return
 	}
@@ -242,6 +242,16 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 		s.handleUsage(w, req)
 	case "policy.reload":
 		s.handlePolicyReload(w, req)
+	case "policy.ls":
+		s.handlePolicyList(w, req)
+	case "policy.add":
+		s.handlePolicyAdd(w, req)
+	case "policy.rm":
+		s.handlePolicyRemove(w, req)
+	case "policy.refuse":
+		s.handlePolicyRefuse(w, req)
+	case "hold.answer":
+		s.handleHoldAnswer(w, req)
 	case "pulled":
 		s.handlePulled(w, req)
 	case "peek", "send", "ports":

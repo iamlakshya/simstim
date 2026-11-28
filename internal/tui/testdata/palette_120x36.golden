@@ -13,7 +13,6 @@
 
 
 
-
   ── Commands ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
     ❯ ses
@@ -22,6 +21,7 @@
       Peek at the screen                                                                                       space
       Shell in sandbox                                                                                             t
       Attach session                                                                                           enter
+      Policy                                                                                                       p
       Rename session                                                                                               r
       Delete session                                                                                               d
       Resume session · the agent still runs                                                                        u

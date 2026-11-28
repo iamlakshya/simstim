@@ -108,6 +108,9 @@ type Manifest struct {
 	RemoveOnExit bool `json:"remove_on_exit,omitempty"`
 	// RemoveWaitAttach defers host-side auto-removal until a client has attached.
 	RemoveWaitAttach bool `json:"remove_wait_attach,omitempty"`
+	// Held lists network destinations ("host:port") currently waiting for user
+	// approval on this session's egress process (spec 7.2 and 10.6).
+	Held []string `json:"held,omitempty"`
 
 	extra map[string]json.RawMessage
 }
@@ -168,6 +171,11 @@ type WallRecord struct {
 	Keep             []string `json:"keep,omitempty"`
 	Shell            string   `json:"shell,omitempty"`
 	ExtraAgents      []string `json:"extra_agents,omitempty"`
+	Unknown          string   `json:"unknown,omitempty"`
+	Hold             string   `json:"hold,omitempty"`
+	AskOpen          string   `json:"ask_open,omitempty"`
+	Profile          string   `json:"profile,omitempty"`
+	Repo             string   `json:"repo,omitempty"`
 }
 
 // GuestMemClaim holds the guest's untrusted view of memory inside the wall
@@ -309,7 +317,7 @@ func (m *Manifest) UnmarshalJSON(b []byte) error {
 		"setup_hash": true, "secrets": true, "missing_secrets": true, "debug_until": true,
 		"wall": true, "guest": true, "image": true, "agents": true, "granted_ports": true, "usage": true,
 		"host_name": true, "sandbox_name": true, "copy_in": true, "copies_pending": true, "seed_repos": true,
-		"sandbox_of": true, "task": true, "seed_heads": true, "pulled": true, "remove_on_exit": true, "remove_wait_attach": true}
+		"sandbox_of": true, "task": true, "seed_heads": true, "pulled": true, "remove_on_exit": true, "remove_wait_attach": true, "held": true}
 	for k := range all {
 		if known[k] {
 			delete(all, k)

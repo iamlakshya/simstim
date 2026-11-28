@@ -42,9 +42,49 @@ network.deny = ["evil.example"]
   - `deny = ["DELETE api.example.com/v1/**"]`
   - Any host covered by a method or path rule is intercepted over HTTPS so the proxy enforces the rule on each canonical request.
 - **Wildcards.** `*.example.com` matches subdomains such as `api.example.com`, never the apex `example.com`. Broad wildcards on a public or shared suffix (such as `*.com`, `*.co.uk`, `*.vercel.app` or `*.github.io`) are refused in allow rules; name a specific host such as `app.vercel.app` instead.
-- **Unknown hosts.** With `unknown = "deny"` (the default), any unmatched host gets an HTTP 403 whose body names the grant command. With `unknown = "allow"`, unmatched public hosts pass and are logged as `allow-unknown`.
+- **Unknown hosts.** With `unknown = "deny"` (the default), any unmatched host gets an HTTP 403 whose body names the grant command. With `unknown = "ask"`, unmatched hosts open a held request and wait for your answer in the launcher or CLI (see [Held requests and approvals](#held-requests-and-approvals)). With `unknown = "allow"`, unmatched public hosts pass and are logged as `allow-unknown`.
 
-Live commands (`policy allow`, `policy deny` and `policy ls`) are wired on top of this engine in task P1.8.
+## Held requests and approvals
+
+Set `network.unknown = "ask"` in `config.toml` (or in a `[profiles.<name>]` or `[repos."<name>"]` table) when you are at the terminal and want to approve new hosts as an agent reaches for them:
+
+```toml
+[network]
+unknown = "ask"
+hold = "20s"
+ask_open = "5m"
+```
+
+- **Hold timers.** In explicit proxy mode, the egress process holds the connection before answering `CONNECT` (or before forwarding a plain HTTP request) for up to `network.hold` (`20s` by default). In transparent mode (microVMs), a flow waits at most `3s`, whatever `hold` says, because clients run a short connect or TLS timer there.
+- **Coalescing and `ask_open`.** Many flows to the same host and port join one held request. If `hold` ends before you answer, the flow receives an HTTP 403 whose body tells the agent to retry after you answer (`waits for an answer in <session>. Try: answer in the launcher (p), then run the command again`); in transparent mode on port 443 the proxy completes TLS with a leaf from the session CA before sending that 403, and on other ports it resets the stream with code 2. The held request stays open for `network.ask_open` (`5m` by default), keeping its original deadline so a later answer lets retries pass.
+- **Session state and alerts.** While any held request is open, the session's state becomes `needs_input` with source `network` and reason `wants <host>:<port>`, and the host raises `egress_blocked` (rate-limited to at most once a minute per session).
+- **In the launcher.** The line under the selected session shows `● wants api.example.com:443   p policy`. Press `p` to open the Policy sheet. Held requests appear first in yellow with their opaque ID, registrable domain in bold, ASCII `xn--` Punycode form for internationalised domains, and waiting count (or "waiting for retry"):
+  - `o` — allow once (lets every flow currently waiting on the held request through; if none waits, allows the next single flow; any later flow asks again)
+  - `enter` — allow for this session
+  - `r` — allow for this repository (writes `[repos."<name>"]` in `config.toml` and allows in this session)
+  - `f` — allow for the session's profile (writes `[profiles.<name>]` in `config.toml` and allows in this session)
+  - `x` — refuse the held request
+  - `del` / `backspace` — remove the selected session rule (never removes a rule through a held row)
+  - `ctrl+r` — refresh the policy snapshot
+  - `esc` — close the sheet
+  - The sheet never offers "all sessions": use `simstim policy allow <host> --all` for that.
+- **From the command line.** Inspect and change policy at any layer:
+
+```sh
+simstim policy ls --in my-vps/auth-fix
+simstim policy allow api.example.com --in my-vps/auth-fix
+simstim policy allow api.example.com --in my-vps/auth-fix --once
+simstim policy allow api.stripe.com --repo github.com/acme/api
+simstim policy allow docs.internal.example --profile web
+simstim policy allow registry.npmjs.org --all
+simstim policy deny paste.example.net --all
+simstim policy rm api.example.com --in my-vps/auth-fix
+simstim policy refuse h1 --in my-vps/auth-fix
+```
+
+Allow rules refuse wildcards over shared public or private suffixes such as `*.vercel.app` (`grant_wildcard`, exit code 5) and non-ASCII internationalised domains without `--idn` (`grant_idn`, exit code 5, showing the `xn--` ASCII form). Running `policy allow` on a running session wakes waiting flows immediately.
+
+- **Five-refusal stop.** Each refused held request (`x`, `policy refuse` or an `ask_open` expiry) counts as one refusal, regardless of how many flows waited on it. After 5 refusals in 10 minutes, `ask` pauses and refuses new unknown hosts immediately with `is not allowed`. Any `policy` command on the session resets the count.
 
 ## Interception, registries and splice-only hosts
 

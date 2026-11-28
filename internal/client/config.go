@@ -104,6 +104,12 @@ type Settings struct {
 		// than a host's floor is raised to the floor with a notice. Running at
 		// "none" or below a host's floor requires `new --downgrade`.
 		Wall string `toml:"wall"`
+		// Preset picks the default network allowlist for walled sessions:
+		// "locked", "balanced" (the default) or "open".
+		Preset string `toml:"preset"`
+		// Profile names a [profiles.<name>] table in config.toml that every
+		// new walled session uses unless --profile names another.
+		Profile string `toml:"profile"`
 		// Paste sets which file types image paste and drag-and-drop may upload
 		// into a walled session: "images-and-pdf" (PNG, JPEG, GIF, WebP and
 		// PDF only, the default) or "any". The paste guard still refuses
@@ -182,6 +188,22 @@ type Settings struct {
 	} `toml:"sandbox"`
 	// Network holds defaults for sandbox network policy.
 	Network struct {
+		// Allow lists extra network destinations that walled sessions may reach.
+		Allow []string `toml:"allow"`
+		// Deny lists network destinations that walled sessions may not reach.
+		// Deny wins over allow.
+		Deny []string `toml:"deny"`
+		// Unknown says what happens when a walled session reaches a host that
+		// no rule covers: "ask" (wait for an answer in the launcher or CLI),
+		// "deny" or "allow".
+		Unknown string `toml:"unknown"`
+		// Hold sets how long an explicit-proxy flow waits for an answer under
+		// network.unknown = "ask" (default "20s"). Transparent flows wait at
+		// most 3s.
+		Hold string `toml:"hold"`
+		// AskOpen sets how long a held network request stays open for an
+		// answer after its waiting flows end (default "5m").
+		AskOpen string `toml:"ask_open"`
 		// MinReleaseAge sets the minimum release age for package managers
 		// inside a sandbox, as a whole number of days from "0d" to "365d".
 		// "0d" turns the age check off.
@@ -193,6 +215,12 @@ type Settings struct {
 		// session to non-model hosts, such as "16M". "0" turns the cap off.
 		UploadBudget string `toml:"upload_budget"`
 	} `toml:"network"`
+	// Profiles holds named [profiles.<name>] tables with sandbox and network
+	// overrides picked by --profile or sandbox.profile.
+	Profiles map[string]PolicyLayer `toml:"profiles"`
+	// Repos holds per-repository [repos."<name>"] tables with sandbox and
+	// network overrides.
+	Repos map[string]PolicyLayer `toml:"repos"`
 	// Images holds how runtime files and images reach a host.
 	Images struct {
 		// Fetch sets how runtime files and images reach a host: "auto" (the
@@ -225,6 +253,7 @@ func DefaultSettings() Settings {
 	s.Attach.Scrollback = "keep"
 	s.Sessions.MemoryMax = "auto"
 	s.Sandbox.Wall = "auto"
+	s.Sandbox.Preset = api.DefaultSandboxPreset
 	s.Sandbox.Paste = "images-and-pdf"
 	s.Sandbox.PackageManagers = api.DefaultPackageManagers
 	s.Sandbox.KeepCaches = boolPtr(true)
@@ -232,6 +261,9 @@ func DefaultSettings() Settings {
 	s.Sandbox.SeedMax = "512M"
 	s.Sandbox.System = api.DefaultSandboxSystem
 	s.Sandbox.PullMax = api.DefaultPullMax
+	s.Network.Unknown = api.DefaultNetworkUnknown
+	s.Network.Hold = api.DefaultNetworkHold
+	s.Network.AskOpen = api.DefaultNetworkAskOpen
 	s.Network.MinReleaseAge = api.DefaultMinReleaseAge
 	s.Network.UploadBudget = api.DefaultUploadBudget
 	s.Images.Fetch = api.ImagesFetchAuto

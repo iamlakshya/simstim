@@ -30,10 +30,12 @@ simstim new my-vps --agent claude --detach --json
 | Flag | What it does |
 | --- | --- |
 | `-a`, `--agent <string>` | the agent: claude, codex, opencode, antigravity, gemini, amp, cursor, aider, goose or shell (default: `shell`) |
+| `--allow <strings>` | allow a network destination for this session (repeatable, or comma-separated) |
 | `--base <string>` | the commit or branch the worktree starts from (default: HEAD) |
 | `--copy <stringArray>` | copy a file or folder from this laptop into the session over SFTP: &lt;laptop&gt;[:&lt;guest&gt;] (repeatable) |
 | `--count <int>` | start this many sessions, named &lt;name&gt;-1 to &lt;name&gt;-&lt;n&gt; (default: `1`) |
 | `--cpus <int>` | cap the session's CPUs through systemd (default: sandbox.cpus in config.toml) |
+| `--deny <strings>` | deny a network destination for this session (repeatable, or comma-separated) |
 | `--detach` | start it without attaching |
 | `-C`, `--dir <string>` | the folder on the host (default: `~`) |
 | `--docker` | start the image's dockerd on first use inside a microvm (see sandbox.docker in config.toml) |
@@ -51,6 +53,8 @@ simstim new my-vps --agent claude --detach --json
 | `--mkdir` | make the folder on the host if it does not exist, without asking |
 | `-n`, `--name <string>` | a name for the session (default: the folder name) |
 | `--no-setup-script` | do not run the repository's setup script this time |
+| `--preset <string>` | network preset: locked, balanced or open (default: sandbox.preset in config.toml) |
+| `--profile <string>` | policy profile from [profiles.&lt;name&gt;] in config.toml |
 | `--rm` | remove the session when its program exits, unless commits are not pulled |
 | `--secret <strings>` | pass a secret from config.toml's [secrets] to the session (repeatable, or comma-separated) |
 | `--seed <stringArray>` | seed the session from a git repository on this laptop as a git bundle (repeatable) |

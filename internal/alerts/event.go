@@ -158,9 +158,13 @@ func summary(ev Event) string {
 	case DiskFull:
 		s = on + " ran out of disk space and was stopped"
 	case EgressBlocked:
-		s = on + " had a network request blocked"
-		if ev.Reason != "" {
-			s += " (" + ev.Reason + ")"
+		if ev.Usage != "" {
+			s = on + " wants " + ev.Usage
+		} else {
+			s = on + " had a network request blocked"
+			if ev.Reason != "" {
+				s += " (" + ev.Reason + ")"
+			}
 		}
 	case SandboxReady:
 		s = name + " sandbox is ready on " + ev.Host

@@ -4,13 +4,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/guest"
+	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -182,4 +187,77 @@ func (l *eventLimiter) Allow(now time.Time) bool {
 	}
 	l.tokens--
 	return true
+}
+
+// handleHoldState folds trusted held-request transitions from the egress
+// process into the session's trusted status, Held list and egress_blocked
+// alert stream (isolation spec 7.2, 9.4 and 10.8).
+func (s *Supervisor) handleHoldState(ev egress.HoldStateEvent) {
+	nowUTC := time.Now().UTC()
+	var alertEv *alerts.Event
+	var d *alerts.Dispatcher
+
+	s.mu.Lock()
+	if s.ended {
+		s.mu.Unlock()
+		return
+	}
+	s.held = slices.Clone(ev.Held)
+	s.askPaused = ev.AskPaused
+	if len(ev.Held) > 0 {
+		heldTargets := make([]string, 0, len(ev.Held))
+		for _, h := range ev.Held {
+			heldTargets = append(heldTargets, net.JoinHostPort(h.Host, strconv.Itoa(h.Port)))
+		}
+		s.m.Held = heldTargets
+		first := heldTargets[0]
+		s.m.Status = host.Status{
+			State:      host.StateNeedsInput,
+			Since:      nowUTC,
+			Source:     api.NetworkSource,
+			Reason:     "wants " + first,
+			FullScreen: s.m.Status.FullScreen,
+			OOM:        s.m.Status.OOM,
+			Claimed:    false,
+		}
+	} else {
+		s.m.Held = nil
+		if s.m.Status.Source == api.NetworkSource {
+			if s.m.Guest != nil && s.m.Guest.State != "" {
+				s.m.Status = host.Status{
+					State:      s.m.Guest.State,
+					Since:      s.m.Guest.Since,
+					Source:     s.m.Guest.Source,
+					Reason:     s.m.Guest.Reason,
+					FullScreen: s.m.Guest.FullScreen,
+					OOM:        s.m.Status.OOM,
+					Claimed:    true,
+				}
+			} else {
+				s.m.Status = host.Status{
+					State:      host.StateWorking,
+					Since:      nowUTC,
+					Source:     "start",
+					FullScreen: s.m.Status.FullScreen,
+					OOM:        s.m.Status.OOM,
+					Claimed:    false,
+				}
+			}
+		}
+	}
+	s.dirty = false
+	if ev.Opened && ev.OpenedHold != nil && s.alerts != nil {
+		d = s.alerts
+		ae := s.makeAlert(alerts.EgressBlocked)
+		ae.Usage = net.JoinHostPort(ev.OpenedHold.Host, strconv.Itoa(ev.OpenedHold.Port))
+		alertEv = &ae
+	}
+	s.mu.Unlock()
+
+	if err := s.save(false); err != nil && s.log != nil {
+		s.log.Warn("manifest hold state not saved", "err", err)
+	}
+	if d != nil && alertEv != nil {
+		d.Notify(*alertEv)
+	}
 }

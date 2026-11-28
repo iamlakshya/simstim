@@ -168,6 +168,23 @@ type NewArgs struct {
 	// client has attached and detached, preventing a fast-exiting command from
 	// racing interactive `new --rm` before its initial attach connects.
 	RemoveWaitAttach bool `json:"remove_wait_attach,omitempty"`
+	// Preset overrides the session's built-in network preset ("locked",
+	// "balanced" or "open") for walled sessions.
+	Preset string `json:"preset,omitempty"`
+	// Profile records the config profile name active for this session.
+	Profile string `json:"profile,omitempty"`
+	// Repo records the repository key associated with this session.
+	Repo string `json:"repo,omitempty"`
+	// NetworkUnknown sets the unknown-host action ("ask", "deny" or "allow").
+	NetworkUnknown string `json:"network_unknown,omitempty"`
+	// NetworkHold sets how long explicit flows wait under unknown="ask".
+	NetworkHold string `json:"network_hold,omitempty"`
+	// NetworkAskOpen sets how long a held request stays open for retry.
+	NetworkAskOpen string `json:"network_ask_open,omitempty"`
+	// NetworkAllow adds initial allow rules for this session.
+	NetworkAllow []string `json:"network_allow,omitempty"`
+	// NetworkDeny adds initial deny rules for this session.
+	NetworkDeny []string `json:"network_deny,omitempty"`
 }
 
 // WallInfo is a session's wall, in its row.
@@ -262,6 +279,16 @@ type SessionInfo struct {
 	MaxRunSeconds int64 `json:"max_run_seconds,omitempty"`
 	// RemoveOnExit reports whether the session was started with `new --rm`.
 	RemoveOnExit bool `json:"remove_on_exit,omitempty"`
+	// Held lists destinations ("host:port") currently waiting for an approval
+	// answer on a walled session (spec 7.2 and 10.6).
+	Held []string `json:"held,omitempty"`
+	// Unknown reports the session's network unknown-site action when set
+	// (such as "ask", "deny" or "allow", spec 10.6).
+	Unknown string `json:"unknown,omitempty"`
+	// Profile reports the config profile name active on this session, if any.
+	Profile string `json:"profile,omitempty"`
+	// Repo reports the repository key associated with this session, if any.
+	Repo string `json:"repo,omitempty"`
 }
 
 // ResumeArgs asks a host to start the agent of a session again, in the same

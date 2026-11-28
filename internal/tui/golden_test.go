@@ -201,6 +201,12 @@ func TestGolden(t *testing.T) {
 			hs.key("space")
 			return hs.m
 		}},
+		{"policy", func(t *testing.T, w, h int) *Model {
+			hs := newHarness(t, policyTestBackend(), w, h)
+			hs.m.motion = false
+			hs.key("enter", "p")
+			return hs.m
+		}},
 		{"details", func(t *testing.T, w, h int) *Model {
 			hs := home(t, w, h)
 			hs.key("i")

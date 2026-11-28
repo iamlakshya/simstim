@@ -74,6 +74,7 @@ func applySettingsDefaults(s *Settings, d Settings) {
 	fill(&s.Attach.ImagePasteKey, d.Attach.ImagePasteKey)
 	fill(&s.Attach.Scrollback, d.Attach.Scrollback)
 	fill(&s.Sessions.MemoryMax, d.Sessions.MemoryMax)
+	fill(&s.Sandbox.Preset, d.Sandbox.Preset)
 	fill(&s.Sandbox.Paste, d.Sandbox.Paste)
 	fill(&s.Sandbox.PackageManagers, d.Sandbox.PackageManagers)
 	if s.Sandbox.KeepCaches == nil {
@@ -83,6 +84,9 @@ func applySettingsDefaults(s *Settings, d Settings) {
 	fill(&s.Sandbox.SeedMax, d.Sandbox.SeedMax)
 	fill(&s.Sandbox.System, d.Sandbox.System)
 	fill(&s.Sandbox.PullMax, d.Sandbox.PullMax)
+	fill(&s.Network.Unknown, d.Network.Unknown)
+	fill(&s.Network.Hold, d.Network.Hold)
+	fill(&s.Network.AskOpen, d.Network.AskOpen)
 	fill(&s.Network.MinReleaseAge, d.Network.MinReleaseAge)
 	fill(&s.Network.UploadBudget, d.Network.UploadBudget)
 	fill(&s.Images.Fetch, d.Images.Fetch)

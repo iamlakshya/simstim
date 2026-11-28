@@ -89,10 +89,16 @@ func fillWallInfo(info *SessionInfo, m *Manifest) {
 		if len(m.Wall.ExposedSecrets) > 0 {
 			info.ExposedSecrets = slices.Clone(m.Wall.ExposedSecrets)
 		}
+		info.Unknown = m.Wall.Unknown
+		info.Profile = m.Wall.Profile
+		info.Repo = m.Wall.Repo
 	}
 	info.Claimed = m.Status.Claimed && info.Alive && info.State != StateLost
 	if info.Alive && len(m.GrantedPorts) > 0 {
 		info.Ports = slices.Clone(m.GrantedPorts)
+	}
+	if info.Alive && len(m.Held) > 0 {
+		info.Held = slices.Clone(m.Held)
 	}
 }
 

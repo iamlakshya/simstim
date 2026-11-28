@@ -11,10 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -115,6 +115,8 @@ type NetworkConfig struct {
 	Allow         []string            `toml:"allow"`
 	Deny          []string            `toml:"deny"`
 	Unknown       UnknownAction       `toml:"unknown"`
+	Hold          string              `toml:"hold"`
+	AskOpen       string              `toml:"ask_open"`
 	ModelTools    map[string][]string `toml:"model_tools"`
 	MinReleaseAge string              `toml:"min_release_age"`
 	ModelBudget   int64               `toml:"model_budget"`
@@ -145,30 +147,36 @@ func ParsePolicy(data []byte) (Config, error) {
 }
 
 type policySnapshot struct {
-	session      string
-	agent        string
-	preset       Preset
-	unknown      UnknownAction
-	locks        []rule
-	denies       []rule
-	allows       []rule
-	grants       []rule // live grants added at runtime
-	agentRules   []rule
-	presetList   []rule
-	spliceOnly   []rule
-	classes      []hostClass
-	gatewayHosts map[string]struct{}
-	modelTools   map[string]map[string]bool
-	modelBudget  int64
-	uploadBudget int64
+	session        string
+	agent          string
+	preset         Preset
+	unknown        UnknownAction
+	holdTimeout    time.Duration
+	holdRaw        string
+	askOpenTimeout time.Duration
+	askOpenRaw     string
+	locks          []rule
+	denies         []rule
+	allows         []rule
+	grants         []rule // live grants added at runtime
+	agentRules     []rule
+	presetList     []rule
+	spliceOnly     []rule
+	classes        []hostClass
+	gatewayHosts   map[string]struct{}
+	modelTools     map[string]map[string]bool
+	modelBudget    int64
+	uploadBudget   int64
 }
 
 // Engine evaluates network flows and DNS queries against a flat deny-wins
 // session policy. All methods are safe for concurrent use; live updates swap
 // the immutable policy snapshot atomically.
 type Engine struct {
-	mu   sync.Mutex // serializes live mutations (Allow, Deny, Reload)
-	snap atomic.Pointer[policySnapshot]
+	mu        sync.Mutex // serializes live mutations (Allow, Deny, Reload, onceRules)
+	snap      atomic.Pointer[policySnapshot]
+	onceSeq   uint64
+	onceRules []onceRule
 }
 
 // NewEngine compiles cfg into a policy Engine.
@@ -214,6 +222,14 @@ func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("egress: %w", err)
 	}
+	holdDur, holdRaw, err := api.ParseNetworkHold(cfg.Network.Hold)
+	if err != nil {
+		return nil, fmt.Errorf("egress: %w", err)
+	}
+	askOpenDur, askOpenRaw, err := api.ParseNetworkAskOpen(cfg.Network.AskOpen)
+	if err != nil {
+		return nil, fmt.Errorf("egress: %w", err)
+	}
 
 	presets, err := builtinPresets()
 	if err != nil {
@@ -251,22 +267,26 @@ func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 	}
 
 	return &policySnapshot{
-		session:      cfg.Session,
-		agent:        cfg.Agent,
-		preset:       preset,
-		unknown:      unknown,
-		locks:        locks,
-		denies:       denies,
-		allows:       allows,
-		grants:       append([]rule(nil), grants...),
-		agentRules:   agentRules,
-		presetList:   presets[preset],
-		spliceOnly:   ruleSets.spliceOnly,
-		classes:      ruleSets.classes,
-		gatewayHosts: gwHosts,
-		modelTools:   modelTools,
-		modelBudget:  cfg.Network.ModelBudget,
-		uploadBudget: uploadBudgetBytes,
+		session:        cfg.Session,
+		agent:          cfg.Agent,
+		preset:         preset,
+		unknown:        unknown,
+		holdTimeout:    holdDur,
+		holdRaw:        holdRaw,
+		askOpenTimeout: askOpenDur,
+		askOpenRaw:     askOpenRaw,
+		locks:          locks,
+		denies:         denies,
+		allows:         allows,
+		grants:         append([]rule(nil), grants...),
+		agentRules:     agentRules,
+		presetList:     presets[preset],
+		spliceOnly:     ruleSets.spliceOnly,
+		classes:        ruleSets.classes,
+		gatewayHosts:   gwHosts,
+		modelTools:     modelTools,
+		modelBudget:    cfg.Network.ModelBudget,
+		uploadBudget:   uploadBudgetBytes,
 	}, nil
 }
 
@@ -312,6 +332,7 @@ func (e *Engine) Reload(cfg Config) error {
 	for h := range cur.gatewayHosts {
 		s.gatewayHosts[h] = struct{}{}
 	}
+	e.onceRules = nil
 	e.snap.Store(s)
 	return nil
 }
@@ -455,29 +476,4 @@ func (e *Engine) DecideDNS(rawHost string) Decision {
 		return Decision{Action: ActionDeny, Rule: "unknown:ask", Why: "unknown host requires approval"}
 	}
 	return Decision{Action: ActionDeny, Rule: "unknown:deny", Why: "not allowed by policy"}
-}
-
-// AllowExplicitIP reports whether addr was explicitly granted by IP or CIDR in
-// the session policy (and is not denied by a lock or deny rule).
-func (e *Engine) AllowExplicitIP(addr netip.Addr, port int) bool {
-	if !addr.IsValid() {
-		return false
-	}
-	clean := addr.WithZone("").Unmap()
-	host := clean.String()
-	s := e.snap.Load()
-	if _, ok := matchWholeHostRule(s.locks, host, port); ok {
-		return false
-	}
-	if _, ok := matchWholeHostRule(s.denies, host, port); ok {
-		return false
-	}
-	for _, list := range [][]rule{s.allows, s.grants} {
-		for _, r := range list {
-			if r.explicitIP && r.matches(host, port) {
-				return true
-			}
-		}
-	}
-	return false
 }

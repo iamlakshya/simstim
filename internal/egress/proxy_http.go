@@ -58,9 +58,18 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 	r.Host = u.Host
 
 	redactedPath := s.Redactor.Path(canon.Path)
-	dec := s.Engine.DecideHTTP(Request{
+	dec := s.Engine.DecideHTTPForFlow(Request{
 		Host: normHost, Port: port, Method: canon.Method, Path: canon.Path, Header: r.Header,
 	})
+	if dec.Action != ActionAllow && dec.Rule == "unknown:ask" && s.Holds != nil {
+		var body string
+		var ok bool
+		dec, body, ok = s.waitExplicitHold(r.Context(), normHost, port, string(ModeHTTP), canon.Method, redactedPath)
+		if !ok {
+			drainSmallBody(r)
+			return r, textResponse(r, http.StatusForbidden, body+"\n")
+		}
+	}
 	if dec.Action != ActionAllow {
 		drainSmallBody(r)
 		body := dec.Why

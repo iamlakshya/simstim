@@ -36,7 +36,14 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		return
 	}
 
-	dec := s.Engine.Decide(Request{Host: normHost, Port: port})
+	dec := s.Engine.DecideForFlow(Request{Host: normHost, Port: port})
+	if dec.Action != ActionAllow && dec.Rule == "unknown:ask" && s.Holds != nil {
+		var ok bool
+		dec, ok = s.waitTransparentHold(ctx, clientConn, normHost, port)
+		if !ok {
+			return
+		}
+	}
 	if dec.Action != ActionAllow {
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: normHost, Port: port, Mode: string(ModeSplice),

@@ -1,0 +1,174 @@
+package egress
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Response {
+	switch req.Op {
+	case "policy.ls":
+		res, _ := json.Marshal(srv.Holds.Snapshot())
+		return proto.Response{ID: req.ID, OK: true, Result: res}
+	case "policy.allow":
+		return handleCtlAllow(req, srv)
+	case "policy.deny":
+		return handleCtlDeny(req, srv)
+	case "policy.rm":
+		return handleCtlRemove(req, srv)
+	case "hold.answer":
+		return handleCtlHoldAnswer(req, srv)
+	case "policy.refuse":
+		return handleCtlHoldRefuse(req, srv)
+	case "policy.reload":
+		return handleCtlReload(req, srv)
+	case "policy.allow_tools":
+		var a AllowToolsArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass host and tools"}}
+		}
+		if err := srv.Engine.AllowTools(a.Host, a.Tools); err != nil {
+			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid model host and tool grant names"}}
+		}
+		srv.Holds.ResetRefusals()
+		return proto.Response{ID: req.ID, OK: true}
+	case "secrets.arm":
+		var a ArmSecretsArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass secrets"}}
+		}
+		if err := srv.Secrets.Arm(a.Secrets); err != nil {
+			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_secret", Message: err.Error(), Hint: "check each bound credential"}}
+		}
+		srv.Redactor.Merge(srv.Secrets.RedactMap())
+		return proto.Response{ID: req.ID, OK: true}
+	case "usage":
+		res, _ := json.Marshal(srv.Usage.SnapshotWithBudget(srv.Engine.ModelBudget()))
+		return proto.Response{ID: req.ID, OK: true, Result: res}
+	case "ca.cert":
+		res, _ := json.Marshal(InitResult{CACertPEM: srv.CA.CertPEM()})
+		return proto.Response{ID: req.ID, OK: true, Result: res}
+	case "status":
+		d, _ := processDumpable()
+		res, _ := json.Marshal(StatusResult{Session: id, Dumpable: d})
+		return proto.Response{ID: req.ID, OK: true, Result: res}
+	default:
+		return proto.Response{
+			ID:    req.ID,
+			Error: &proto.Error{Code: "unknown_op", Message: fmt.Sprintf("unknown ctl op %q", req.Op), Hint: "use policy.ls, policy.allow, policy.deny, policy.rm, policy.refuse, hold.answer, policy.reload, policy.allow_tools, secrets.arm, usage, ca.cert or status"},
+		}
+	}
+}
+
+func handleCtlAllow(req proto.Request, srv *Server) proto.Response {
+	var a TargetArgs
+	if err := json.Unmarshal(req.Args, &a); err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass target"}}
+	}
+	var err error
+	if a.Once {
+		err = srv.Engine.AllowOnce(a.Target, a.Count)
+	} else {
+		err = srv.Engine.Allow(a.Target)
+	}
+	if err != nil {
+		if errors.Is(err, ErrPolicyLocked) {
+			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "policy_locked", Message: err.Error(), Hint: "remove any matching lock first"}}
+		}
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid host, host:port or CIDR"}}
+	}
+	srv.Holds.ReconcilePolicy(true)
+	res, _ := json.Marshal(srv.Holds.Snapshot())
+	return proto.Response{ID: req.ID, OK: true, Result: res}
+}
+
+func handleCtlDeny(req proto.Request, srv *Server) proto.Response {
+	var a TargetArgs
+	if err := json.Unmarshal(req.Args, &a); err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass target"}}
+	}
+	if err := srv.Engine.Deny(a.Target); err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid host, host:port or CIDR"}}
+	}
+	srv.Holds.ReconcilePolicy(true)
+	res, _ := json.Marshal(srv.Holds.Snapshot())
+	return proto.Response{ID: req.ID, OK: true, Result: res}
+}
+
+func handleCtlRemove(req proto.Request, srv *Server) proto.Response {
+	var a TargetArgs
+	if err := json.Unmarshal(req.Args, &a); err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass target or rule ID"}}
+	}
+	removed, err := srv.Engine.RemoveRule(a.Target)
+	if err != nil {
+		if errors.Is(err, ErrPolicyLocked) {
+			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "policy_locked", Message: err.Error(), Hint: "edit [lock] in config.toml"}}
+		}
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a rule ID or target from policy ls"}}
+	}
+	if !removed {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "not_found", Message: fmt.Sprintf("no removable session rule matches %q", a.Target), Hint: "List active rules with policy ls"}}
+	}
+	srv.Holds.ReconcilePolicy(true)
+	res, _ := json.Marshal(srv.Holds.Snapshot())
+	return proto.Response{ID: req.ID, OK: true, Result: res}
+}
+
+func handleCtlHoldAnswer(req proto.Request, srv *Server) proto.Response {
+	var a HoldAnswerArgs
+	if err := json.Unmarshal(req.Args, &a); err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass hold_id and action"}}
+	}
+	var err error
+	switch a.Action {
+	case "once":
+		err = srv.Holds.AnswerOnce(a.HoldID)
+	case "session":
+		err = srv.Holds.AnswerSession(a.HoldID)
+	case "deny":
+		err = srv.Holds.Refuse(a.HoldID)
+	default:
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: fmt.Sprintf("unknown hold action %q", a.Action), Hint: "use once, session or deny"}}
+	}
+	if err != nil {
+		if errors.Is(err, ErrPolicyLocked) {
+			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "policy_locked", Message: err.Error(), Hint: "remove any matching lock first"}}
+		}
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "not_found", Message: err.Error(), Hint: "List open held requests with policy ls"}}
+	}
+	res, _ := json.Marshal(srv.Holds.Snapshot())
+	return proto.Response{ID: req.ID, OK: true, Result: res}
+}
+
+func handleCtlHoldRefuse(req proto.Request, srv *Server) proto.Response {
+	var a HoldAnswerArgs
+	if err := json.Unmarshal(req.Args, &a); err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass hold_id"}}
+	}
+	if err := srv.Holds.Refuse(a.HoldID); err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "not_found", Message: err.Error(), Hint: "List open held requests with policy ls"}}
+	}
+	res, _ := json.Marshal(srv.Holds.Snapshot())
+	return proto.Response{ID: req.ID, OK: true, Result: res}
+}
+
+func handleCtlReload(req proto.Request, srv *Server) proto.Response {
+	var a ReloadArgs
+	if err := json.Unmarshal(req.Args, &a); err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass policy_toml"}}
+	}
+	cfg, err := ParsePolicy([]byte(a.PolicyTOML))
+	if err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the policy TOML"}}
+	}
+	if err := srv.Engine.Reload(cfg); err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the policy fields"}}
+	}
+	srv.UploadBudget.SetLimit(srv.Engine.UploadBudget())
+	srv.Holds.ReconcilePolicy(true)
+	return proto.Response{ID: req.ID, OK: true}
+}

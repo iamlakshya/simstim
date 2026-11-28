@@ -143,6 +143,7 @@ A destination flag without `--add` replaces the whole file. With no destination 
 | `failed` | The program ended with another code, or a signal |
 | `oom` | A process in the session hit its memory cap and was stopped. When that process was the program itself, `oom` is the session's end, in place of `failed`, and has `exit_code` and `signal`. A program that runs on does not also send `needs_input`. [Memory](memory.md) says how to raise the cap |
 | `memory` | The session is close to its memory cap, before the cap stops a process |
+| `egress_blocked` | A walled session reached a blocked or unknown host that is waiting for your approval |
 | `model_budget` | A walled session reached `network.model_budget`, and its egress process started refusing model requests |
 | `egress_blocked` | An outbound request was held for approval or refused by policy, at most once a minute per session |
 | `sandbox_ready` | A sandbox started and its guest init answered |

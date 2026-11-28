@@ -10,13 +10,14 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 // Client is the supervisor's handle to a running egress process over one end
 // of their socket pair. It sends init and live policy updates on ctl, receives
-// audit events, and opens egress and dns streams for guest flows.
+// audit and hold-state events, and opens egress and dns streams for guest flows.
 type Client struct {
 	sess      *link.Session
 	ctl       *link.Stream
@@ -24,12 +25,13 @@ type Client struct {
 	audit     AuditSink
 	caCertPEM string
 
-	nextID  atomic.Uint64
-	mu      sync.Mutex
-	pending map[uint64]chan proto.Response
-	closed  bool
-	readErr error
-	done    chan struct{}
+	nextID   atomic.Uint64
+	mu       sync.Mutex
+	holdSink HoldSink
+	pending  map[uint64]chan proto.Response
+	closed   bool
+	readErr  error
+	done     chan struct{}
 }
 
 // NewClient attaches to conn (the supervisor's end of the egress socket pair),
@@ -75,6 +77,17 @@ func (c *Client) CACertPEM() string {
 	return c.caCertPEM
 }
 
+// SetHoldSink registers a callback for held-request state transitions emitted
+// by the egress process on ctl.
+func (c *Client) SetHoldSink(fn HoldSink) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.holdSink = fn
+	c.mu.Unlock()
+}
+
 func (c *Client) readLoop(r *bufio.Reader) {
 	defer close(c.done)
 	for {
@@ -85,29 +98,52 @@ func (c *Client) readLoop(r *bufio.Reader) {
 		}
 		switch frame.Type {
 		case proto.TResponse:
-			var resp proto.Response
-			if err := json.Unmarshal(frame.Payload, &resp); err != nil {
-				continue
-			}
-			c.mu.Lock()
-			ch, ok := c.pending[resp.ID]
-			if ok {
-				delete(c.pending, resp.ID)
-			}
-			c.mu.Unlock()
-			if ok {
-				ch <- resp
-			}
+			c.handleResponse(frame.Payload)
 		case proto.TEvent:
-			if c.audit == nil {
-				continue
-			}
-			var ev AuditEvent
-			if err := json.Unmarshal(frame.Payload, &ev); err == nil {
-				c.audit(ev)
-			}
+			c.handleEvent(frame.Payload)
 		default:
 		}
+	}
+}
+
+func (c *Client) handleResponse(payload []byte) {
+	var resp proto.Response
+	if err := json.Unmarshal(payload, &resp); err != nil {
+		return
+	}
+	c.mu.Lock()
+	ch, ok := c.pending[resp.ID]
+	if ok {
+		delete(c.pending, resp.ID)
+	}
+	c.mu.Unlock()
+	if ok {
+		ch <- resp
+	}
+}
+
+func (c *Client) handleEvent(payload []byte) {
+	var kindHdr struct {
+		Kind string `json:"kind"`
+	}
+	if json.Unmarshal(payload, &kindHdr) == nil && kindHdr.Kind == "hold_state" {
+		c.mu.Lock()
+		hs := c.holdSink
+		c.mu.Unlock()
+		if hs != nil {
+			var ev HoldStateEvent
+			if json.Unmarshal(payload, &ev) == nil {
+				hs(ev)
+			}
+		}
+		return
+	}
+	if c.audit == nil {
+		return
+	}
+	var ev AuditEvent
+	if err := json.Unmarshal(payload, &ev); err == nil {
+		c.audit(ev)
 	}
 }
 
@@ -175,10 +211,77 @@ func (c *Client) Allow(ctx context.Context, target string) error {
 	return err
 }
 
+// AllowWithSnapshot adds a live allow rule (or --once rule when once is true)
+// and returns the resulting PolicySnapshot.
+func (c *Client) AllowWithSnapshot(ctx context.Context, target string, once bool, count int) (api.PolicySnapshot, error) {
+	raw, err := c.call(ctx, "policy.allow", TargetArgs{Target: target, Once: once, Count: count})
+	if err != nil {
+		return api.PolicySnapshot{}, err
+	}
+	return decodePolicySnapshot(raw)
+}
+
 // Deny adds a live deny rule on the running egress process.
 func (c *Client) Deny(ctx context.Context, target string) error {
 	_, err := c.call(ctx, "policy.deny", TargetArgs{Target: target})
 	return err
+}
+
+// DenyWithSnapshot adds a live deny rule and returns the resulting PolicySnapshot.
+func (c *Client) DenyWithSnapshot(ctx context.Context, target string) (api.PolicySnapshot, error) {
+	raw, err := c.call(ctx, "policy.deny", TargetArgs{Target: target})
+	if err != nil {
+		return api.PolicySnapshot{}, err
+	}
+	return decodePolicySnapshot(raw)
+}
+
+// RemoveRule removes a removable session rule by ID or target string.
+func (c *Client) RemoveRule(ctx context.Context, idOrTarget string) (api.PolicySnapshot, error) {
+	raw, err := c.call(ctx, "policy.rm", TargetArgs{Target: idOrTarget})
+	if err != nil {
+		return api.PolicySnapshot{}, err
+	}
+	return decodePolicySnapshot(raw)
+}
+
+// PolicySnapshot returns the session's active rules and currently open held requests.
+func (c *Client) PolicySnapshot(ctx context.Context) (api.PolicySnapshot, error) {
+	raw, err := c.call(ctx, "policy.ls", nil)
+	if err != nil {
+		return api.PolicySnapshot{}, err
+	}
+	return decodePolicySnapshot(raw)
+}
+
+// AnswerHold resolves an open held request by opaque ID with action ("once",
+// "session" or "deny").
+func (c *Client) AnswerHold(ctx context.Context, holdID, action string) (api.PolicySnapshot, error) {
+	raw, err := c.call(ctx, "hold.answer", HoldAnswerArgs{HoldID: holdID, Action: action})
+	if err != nil {
+		return api.PolicySnapshot{}, err
+	}
+	return decodePolicySnapshot(raw)
+}
+
+// RefuseHold refuses one held request by its opaque ID.
+func (c *Client) RefuseHold(ctx context.Context, holdID string) (api.PolicySnapshot, error) {
+	raw, err := c.call(ctx, "policy.refuse", HoldAnswerArgs{HoldID: holdID})
+	if err != nil {
+		return api.PolicySnapshot{}, err
+	}
+	return decodePolicySnapshot(raw)
+}
+
+func decodePolicySnapshot(raw json.RawMessage) (api.PolicySnapshot, error) {
+	var snap api.PolicySnapshot
+	if len(raw) == 0 {
+		return snap, nil
+	}
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return api.PolicySnapshot{}, fmt.Errorf("egress client: decode policy snapshot: %w", err)
+	}
+	return snap, nil
 }
 
 // Reload replaces the policy TOML on the running egress process atomically.

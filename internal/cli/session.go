@@ -30,11 +30,12 @@ func termSize() (int, int) {
 
 type newOpts struct {
 	agent, dir, name, base, wallLevel, image, in, task          string
+	preset, profile                                             string
 	detach, rm, worktree, inline, setup, noSetup, mkdir, asJSON bool
 	keepSystem, docker, downgrade                               bool
 	usedOldDir, usedOldSetup, usedOldNoSetup                    bool
 	count                                                       int
-	secrets, expose                                             []string
+	secrets, expose, allow, deny                                []string
 	p114                                                        newP114Opts
 }
 
@@ -91,6 +92,10 @@ func newCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&o.wallLevel, "wall", "", "sandbox wall level: auto, process, gvisor, microvm or none (default: sandbox.wall in config.toml)")
 	cmd.Flags().BoolVar(&o.downgrade, "downgrade", false, "allow starting below the host's wall floor or without a sandbox (records a downgrade)")
+	cmd.Flags().StringVar(&o.preset, "preset", "", "network preset: locked, balanced or open (default: sandbox.preset in config.toml)")
+	addProfile(cmd, &o.profile, "policy profile from [profiles.<name>] in config.toml")
+	cmd.Flags().StringSliceVar(&o.allow, "allow", nil, "allow a network destination for this session (repeatable, or comma-separated)")
+	cmd.Flags().StringSliceVar(&o.deny, "deny", nil, "deny a network destination for this session (repeatable, or comma-separated)")
 	cmd.Flags().StringVar(&o.image, "image", "", "microvm image reference or saved image name (default: sandbox.image in config.toml)")
 	cmd.Flags().BoolVar(&o.keepSystem, "keep-system", false, "keep microvm root filesystem changes across stops (default: reset)")
 	cmd.Flags().BoolVar(&o.docker, "docker", false, "start the image's dockerd on first use inside a microvm (see sandbox.docker in config.toml)")
