@@ -107,6 +107,8 @@ Start the agent inside the host's sandbox wall on a repository you cloned on the
 simstim new my-server --agent claude --dir ~/src/app --worktree --name first-task
 ```
 
+By default, the walled session has full outbound internet and LAN access through the host's egress process, while the host's own addresses, loopback, link-local, cloud metadata (`169.254.169.254`) and direct model API hosts stay refused. For untrusted repositories or a server on a private VPC, narrow access with `--preset balanced` or `--preset locked`, or set `network.lan = false` in `config.toml` ([network policy](../how-to/policy.md)).
+
 Give the agent a task. Then **press `Ctrl+\` to detach**. The agent keeps working.
 
 To hear when it needs you, send alerts to your phone. Install the [ntfy](https://ntfy.sh) app, subscribe to a topic name that only you know, and tell the host about it:

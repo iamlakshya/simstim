@@ -4,9 +4,15 @@
 
 ```sh
 simstim doctor
-simstim doctor terminal
 simstim host test my-server
 simstim host doctor my-server
+```
+
+To check your terminal's own capabilities (interactive terminal required):
+
+<!-- test: help (requires an interactive terminal) -->
+```sh
+simstim doctor terminal
 ```
 
 - `doctor` checks this computer: `ssh`, the config files, and the commands of your [secrets](secrets.md).
@@ -58,6 +64,10 @@ The doctor never uses sudo. When a fix needs root, for example linger on some ho
 | A session needs you: "close to its memory cap (2.7 of 2.9 GiB)" | The session's memory cap can soon stop a process, often the agent. Save your work first, then see [when a session comes close to its cap](memory.md#when-a-session-comes-close-to-its-cap). |
 | A session's agent `exited` or crashed | `simstim resume my-server/app`, or `u` in the launcher, starts it again in the same session. `simstim rm my-server/app`, or `d`, removes the session. |
 | "A process in this session ran out of memory and was stopped" | The cap stopped a process that the agent started, such as a build. The agent runs on, and usually reports the failed step itself. |
+| HTTP 403 to loopback, the host's own IP, link-local or cloud metadata (`169.254.169.254`) | These addresses are refused in every preset, including the default `open` preset, so a sandbox cannot reach host services or cloud metadata. Talk to services inside the same sandbox on `127.0.0.1`, or forward a sandbox port to your laptop with `simstim forward` ([ports](ports.md), [network policy](policy.md#refused-addresses-and-tls-checks)). |
+| HTTP 403 to a private LAN address (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `fc00::/7`) | LAN ranges are allowed under the default `open` preset when `network.lan = true`, and refused when `network.lan = false` or under `balanced` or `locked`. Add an explicit IP or CIDR allow rule (`simstim policy allow`), or use `preset = "open"` with `network.lan = true` ([network policy](policy.md)). |
+| HTTP 403 on direct connection to `api.anthropic.com`, `api.openai.com` or `chatgpt.com` | Direct `CONNECT` to model API hosts is refused in every preset, even `open`. Configure your API key or subscription through `[secrets]` or `agents login codex` so calls go through the model gateway ([pass secrets](secrets.md#bound-secrets-in-a-sandbox)). |
+| HTTP 403 on `npm publish`, PyPI upload, object-store write, `git push` or a GitHub mutation | Package registries and object stores allow `GET` and `HEAD` only by default, and git pushes and GitHub mutations obey service rules even under `open`. Grant a scoped method/path rule or push target ([network policy](policy.md#service-rules-git-pushes-and-minted-credentials)). |
 
 ## Logs
 

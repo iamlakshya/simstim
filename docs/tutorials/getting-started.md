@@ -87,6 +87,8 @@ simstim show first
 
 New sessions run inside a sandbox wall by default, at the floor `host add` pinned for the host (`process`, `gvisor` or `microvm`), with defensive package-manager settings and per-sandbox kept caches. On a host that can run only `none` (such as an experimental Docker container), or when you want an unwalled session on purpose, pass `--wall none --downgrade` — or confirm the downgrade in the launcher's red confirmation sheet ([sandboxes](../how-to/sandboxes.md)).
 
+By default, a walled session has full outbound network access through the host's egress process (`preset = "open"`, `network.lan = true`): it can reach the public internet and other machines on the host's LAN, while the host's own interfaces, loopback, link-local, cloud metadata and direct connections to model API hosts stay refused. Because an agent in a default session can reach public and LAN services (within upload and service limits), narrow untrusted repositories or sensitive networks with `--preset balanced`, `--preset locked`, or `sandbox.preset` and `network.lan = false` in `config.toml` ([network policy](../how-to/policy.md)).
+
 To start an installed agent in your terminal straight away:
 
 <!-- test: help (opens the session) -->

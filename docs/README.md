@@ -22,7 +22,7 @@ New here? [Install the client](how-to/install.md), then follow [getting started]
 | Run sessions on this Mac or a Mac on your network | [Use a Mac as a host](how-to/a-mac-as-a-host.md) |
 | Create a Lima VM, Docker test container or E2B sandbox | [Create a host](how-to/create-a-host.md) |
 | Choose walls (`process`, `gvisor`, `microvm`), sizes, seeds and kept caches | [Sandboxes](how-to/sandboxes.md) |
-| Control egress allowlists, DNS policy and token budgets | [Network policy](how-to/policy.md) |
+| Narrow network access, LAN rules, DNS policy and budgets | [Network policy](how-to/policy.md) |
 | Use Claude `setup-token`, Codex ChatGPT sign-in or bound API keys | [Pass secrets](how-to/secrets.md) · [Install agents](how-to/install-agents.md) |
 | Attach, stop, resume, delete, batch-run or prune sessions | [Work with sessions](how-to/sessions.md) |
 | Open a shell, run `exec` or start a second agent inside a sandbox | [Shells and commands](how-to/shells.md) |

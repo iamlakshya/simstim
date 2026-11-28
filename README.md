@@ -59,7 +59,7 @@ If a Linux host needs a one-time root step (such as installing `bubblewrap`, loa
 
 ## Your first walled session
 
-Every new session starts inside an isolation wall by default, at the host's pinned floor (`process`, `gvisor` or `microvm`), with defensive package-manager settings and an egress allowlist.
+Every new session starts inside an isolation wall by default, at the host's pinned floor (`process`, `gvisor` or `microvm`), with defensive package-manager settings and full network access through the host's egress process (`preset = "open"`, `network.lan = true`). The session can reach the public internet and your LAN, while the host's own interfaces, loopback, link-local, cloud metadata and direct connections to model API hosts stay refused. For untrusted repositories or shared LANs, narrow access with `sandbox.preset = "balanced"` or `"locked"`, or `network.lan = false` ([network policy](docs/how-to/policy.md)).
 
 ### 1. Install an agent on the host
 
@@ -120,8 +120,8 @@ The [getting-started tutorial](docs/tutorials/getting-started.md) walks through 
 
 | Capability | How it works |
 | --- | --- |
-| **Sandboxed by default** | New sessions run behind the host's wall floor: `process` (`bubblewrap`, Landlock and seccomp), `gvisor` (pinned upstream `runsc`), or `microvm` (pinned Cloud Hypervisor on KVM with `dm-verity` root images). Pass `--wall none --downgrade` for an unwalled session (recorded as a downgrade). |
-| **Egress allowlist and DNS policy** | Walled sessions have no direct outbound route. A per-session egress process enforces a deny-wins policy and DNS policy, refuses private, loopback, metadata and host addresses, blocks writes to package registries and object stores by default, and enforces model token and upload budgets. |
+| **Sandboxed by default** | New sessions run behind the host's wall floor: `process` (`bubblewrap`, Landlock and seccomp), `gvisor` (pinned upstream `runsc`), or `microvm` (pinned Cloud Hypervisor or Firecracker on KVM with `dm-verity` root images). Pass `--wall none --downgrade` for an unwalled session (recorded as a downgrade). |
+| **Egress proxy, network policy and DNS** | Walled sessions have no direct outbound route. A per-session egress process gives full internet and LAN access by default (`preset = "open"`, `network.lan = true`) while refusing the host's own interfaces, loopback, link-local, cloud metadata and direct model API hosts, keeping package registries and object stores read-only, enforcing git push and GitHub service rules, and capping tokens and uploads. Narrow any host, repository or session with `sandbox.preset = "balanced"` or `"locked"`, or `network.lan = false`. |
 | **Model gateway and bound secrets** | Model API keys, Claude `setup-token` tokens, Codex ChatGPT logins and custom `[secrets.NAME]` bindings stay in egress memory outside the sandbox. Unbound secrets fail closed unless passed with `--expose`. |
 | **The agent's real terminal** | Live output passes through unchanged: kitty keyboard sequences, truecolour, links, clipboard operations and notifications. No panes, prefix layer or replacement agent UI. |
 | **Sessions that outlive the connection** | A host-side holder owns each agent's terminal. The client reconnects after a dropped link and catches up by byte offset within its 8 MiB ring, or restores the screen from its Ghostty-based shadow terminal. |
@@ -133,9 +133,10 @@ The [getting-started tutorial](docs/tutorials/getting-started.md) walks through 
 ### Know the limits
 
 - **Trust the host.** Live escape sequences are not sanitised. Clipboard and link behaviour depends on your terminal's policy. There is no untrusted-host filter or read-only attach mode. See the [security model](docs/explanation/security.md).
+- **Sessions have full network access by default.** A default walled session can reach the public internet and other hosts on your LAN (not the host itself, loopback, cloud metadata or direct model hosts). A prompt-injected agent can send workspace files out (up to `network.upload_budget`, `16M` per host per hour) or reach LAN services. Keep credentials bound outside the wall, and narrow untrusted work with `sandbox.preset = "balanced"` or `"locked"` and `network.lan = false` ([network policy](docs/how-to/policy.md)).
 - **Replay is bounded.** Each holder keeps 8 MiB of raw output. Outside that window, the shadow terminal restores its screen and retained scrollback, not an unlimited transcript. Kitty graphics and sixel images are not restored. See the [fidelity contract](docs/explanation/fidelity.md).
 - **Scrollback depends on the agent.** A full-screen agent uses its own alternate screen. Use `new --inline` where the agent supports it to keep your terminal's native scrollback and search.
-- **Some isolation features are not built yet.** SSH keys served into sandboxes are still in progress; see [plan progress](docs/contributing/progress.md) for what is merged and what remains.
+- **Some isolation features are still in progress.** See [plan progress](docs/contributing/progress.md) and the [roadmap](docs/roadmap.md) for what is built and what remains.
 - **A reboot ends running processes.** Restore starts eligible sessions again with the agent's resume command where possible; idle microVMs stay stopped until you attach or run `host restore --all`, and sessions started with laptop-fetched secrets need those secrets again. See [restore after a reboot](docs/how-to/restore-after-reboot.md).
 - **Memory and CPU caps need systemd.** Without a systemd user manager (such as in experimental Docker hosts), holders run detached without systemd resource caps or boot-time restore. Multiple attached terminals can answer the same query; multi-device attach is not a read-only sharing feature.
 
@@ -165,7 +166,7 @@ simstim does not provide model access or bypass agent permissions. [Install and 
 | --- | --- |
 | Attach, describe, stop or delete a session | [Sessions](docs/how-to/sessions.md), `simstim attach coding`, `simstim show coding`, `simstim stop coding`, `simstim rm coding` |
 | Configure walls, floors, sizes, seeds and kept caches | [Sandboxes](docs/how-to/sandboxes.md), `simstim host set my-vps floor=process`, `simstim new my-vps --wall none --downgrade` |
-| Control egress rules, DNS policy and token budgets | [Network policy](docs/how-to/policy.md) |
+| Narrow network presets, LAN access, DNS policy and budgets | [Network policy](docs/how-to/policy.md) |
 | Bind API keys and subscription logins outside the sandbox | [Pass secrets](docs/how-to/secrets.md) |
 | Open a shell, run a command or join a second agent in a sandbox | [Shells and commands](docs/how-to/shells.md), `simstim shell coding`, `simstim exec coding -- git status`, `simstim new my-vps --in coding --agent codex` |
 | Copy files over SFTP or open a session in VS Code, Cursor or Zed | [Copy files](docs/how-to/copy-files.md), [Editors over SSH](docs/how-to/editors.md), `simstim cp`, `simstim ssh-config` |

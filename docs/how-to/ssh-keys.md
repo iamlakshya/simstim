@@ -15,9 +15,9 @@ on_hosts = ["my-server"]
 
 Use a deploy key scoped to one repository rather than a personal key. The egress process cannot inspect an SSH stream, so HTTP push-door branch limits do not apply over SSH.
 
-## Allow the SSH host in network policy
+## Allow the SSH host in narrowed network policies
 
-Git over SSH also needs a `[network]` allow rule for the server and port 22:
+Under the default `open` preset, every public host and port — including `github.com:22`, and private LAN hosts when `network.lan = true` — is already allowed outside the always-refused ranges, host interfaces, direct model API hosts and explicit denies ([network policy](policy.md)). If you narrow a session to `sandbox.preset = "balanced"` or `"locked"`, or set `network.lan = false` for a git server on your LAN, add a `[network]` allow rule for the server and port 22:
 
 ```toml
 [network]

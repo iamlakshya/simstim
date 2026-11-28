@@ -2,7 +2,7 @@
 
 In about ten minutes you will connect a Linux host, wire your Claude or ChatGPT subscription through the host's model gateway so credentials stay outside the sandbox, run an agent, copy files in and out with `cp`, stop the session, and remove it.
 
-Inside a walled session (`process`, `gvisor` or `microvm`), the agent runs as uid `1000` (`agent`) with a fresh `/home/agent` on every start, read-only agent binaries under `/opt/agents`, and no access to your host home folder or login files. Outbound model calls travel through the host's egress model gateway (`/gw/anthropic` or `/gw/chatgpt`), where the egress process holds your token in memory and injects the auth header over verified TLS. Direct `CONNECT` to model hosts is refused.
+Inside a walled session (`process`, `gvisor` or `microvm`), the agent runs as uid `1000` (`agent`) with a fresh `/home/agent` on every start, read-only agent binaries under `/opt/agents`, and no access to your host home folder or login files. Outbound traffic travels through the host's egress process with full internet and LAN access by default (`preset = "open"`, `network.lan = true`), while the host's own interfaces, loopback, link-local, cloud metadata and direct `CONNECT` to model API hosts stay refused. Because a default session can still reach public and LAN endpoints, keeping model credentials outside the sandbox on the model gateway (`/gw/anthropic` or `/gw/chatgpt`) ensures a prompt-injected agent cannot read or send your token. To restrict outbound hosts for untrusted repositories, set `sandbox.preset = "balanced"` or `"locked"`, or `network.lan = false` ([network policy](../how-to/policy.md)).
 
 You need:
 
@@ -137,7 +137,7 @@ simstim cp my-server/sub-demo:summary.md .
 
 Relative remote paths start in the session's workspace (`/work/...`). On walled sessions, SFTP runs inside the sandbox as `agent` over `internal/link`, never directly on the host. Private laptop files (such as `~/.ssh` or `.env`) are refused on upload, and files that can run code on your laptop (such as `.github/workflows/**` or `.envrc`) stop for review on download ([copy files](../how-to/copy-files.md)).
 
-To inspect the session's active network policy or allow an extra host while it runs:
+To inspect the session's active network policy or add a deny rule while it runs (or narrow a new session at start with `--preset balanced` or `--preset locked`):
 
 <!-- test: help (needs a running session) -->
 ```sh

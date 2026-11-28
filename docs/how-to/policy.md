@@ -14,6 +14,16 @@ New walled sessions start with full network access by default (`preset = "open"`
 | `balanced` | `locked`, plus common package registries (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `rubygems.org`) and code hosts (`github.com`, `api.github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com`, `codeload.github.com`, `gitlab.com`) on port 443; private LAN ranges refused unless granted | Narrowed daily work |
 | `locked` | Only the agent's own model API and login hosts from the agent table on port 443; private LAN ranges refused unless granted | Untrusted repositories and research |
 
+**Risk and how to narrow it:** under the default `open` preset with `network.lan = true`, a prompt-injected or misbehaving agent can reach public hosts and other machines on the host's LAN (such as internal services on `10/8`, `172.16/12`, `192.168/16`, `100.64/10` or `fc00::/7`) and send workspace data out up to `network.upload_budget` (`16M` per host per hour). Package registries and object stores stay read-only, git pushes and GitHub mutations obey service rules, and bound secrets never enter the sandbox. To narrow every new session (or one `[profiles.<name>]` or `[repos."<name>"]` table) in `config.toml`:
+
+```toml
+[sandbox]
+preset = "balanced" # or "locked"
+
+[network]
+lan = false         # refuse private LAN ranges under open
+```
+
 ## Policy format
 
 A session's network policy is plain TOML with flat deny-wins semantics ([decision 0053](../contributing/decisions/0053-rebuild-with-open-source-parts.md)):
@@ -43,7 +53,7 @@ network.deny = ["evil.example"]
   - `deny = ["DELETE api.example.com/v1/**"]`
   - Any host covered by a method or path rule is intercepted over HTTPS so the proxy enforces the rule on each canonical request.
 - **Wildcards.** `*.example.com` matches subdomains such as `api.example.com`, never the apex `example.com`. Broad wildcards on a public or shared suffix (such as `*.com`, `*.co.uk`, `*.vercel.app` or `*.github.io`) are refused in allow rules; name a specific host such as `app.vercel.app` instead.
-- **Unknown hosts.** With `unknown = "deny"` (the default), any unmatched host gets an HTTP 403 whose body names the grant command. With `unknown = "ask"`, unmatched hosts open a held request and wait for your answer in the launcher or CLI (see [Held requests and approvals](#held-requests-and-approvals)). With `unknown = "allow"`, unmatched public hosts pass and are logged as `allow-unknown`.
+- **Unknown hosts.** Applies to hosts not matched by the preset or an allow rule (for example under `balanced` or `locked`). With `unknown = "deny"` (the default), any unmatched host gets an HTTP 403 whose body names the grant command. With `unknown = "ask"`, unmatched hosts open a held request and wait for your answer in the launcher or CLI (see [Held requests and approvals](#held-requests-and-approvals)). With `unknown = "allow"`, unmatched public hosts pass and are logged as `allow-unknown`.
 
 You can override the preset, profile or rules for one session at start time:
 
@@ -55,7 +65,7 @@ simstim new my-vps --agent claude --profile web
 
 ## Held requests and approvals
 
-Set `network.unknown = "ask"` in `config.toml` (or in a `[profiles.<name>]` or `[repos."<name>"]` table) when you are at the terminal and want to approve new hosts as an agent reaches for them:
+When you narrow a session to `balanced` or `locked`, set `network.unknown = "ask"` in `config.toml` (or in a `[profiles.<name>]` or `[repos."<name>"]` table) to approve new hosts from the terminal as an agent reaches for them:
 
 ```toml
 [network]
@@ -143,7 +153,7 @@ Every sandbox DNS query crosses the private link to the egress process, which an
 The egress process sends one JSON line per connection, gateway request or DNS query back to the supervisor over its control stream:
 
 ```json
-{"v":1,"t":"2026-11-27T10:12:03Z","kind":"net","host":"registry.npmjs.org","port":443,"mode":"splice","method":"CONNECT","status":200,"up":512,"down":2048,"rule":"preset:balanced","decision":"allow"}
+{"v":1,"t":"2026-11-27T10:12:03Z","kind":"net","host":"example.com","port":443,"mode":"splice","method":"CONNECT","status":200,"up":512,"down":2048,"rule":"preset:open","decision":"allow"}
 ```
 
 Audit lines never include query strings, header values or bodies. Before writing a path, the egress process replaces every exposed or bound secret value with `[NAME]` and cuts the path to 256 bytes.

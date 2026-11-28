@@ -63,7 +63,7 @@ Some tools inside a sandbox need to read a token directly from an environment va
 simstim new my-server --agent claude --expose GITHUB_TOKEN
 ```
 
-Use `--expose` only when a bound `[secrets.NAME]` route will not work. Any process inside that sandbox can read an exposed variable, print it or write it to `/work` or `disk.img`. The egress process still redacts exposed values as `[NAME]` in `audit.jsonl`, and values never appear in manifests or host logs.
+Use `--expose` only when a bound `[secrets.NAME]` route will not work. Any process inside that sandbox can read an exposed variable, print it or write it to `/work` or `disk.img`. Because walled sessions have full internet and LAN access by default (`preset = "open"`, `network.lan = true`), a prompt-injected agent can send an exposed variable to any public or LAN host; when you must expose a secret, narrow the session's network access with `sandbox.preset = "balanced"` or `"locked"` and `network.lan = false` ([network policy](policy.md)). The egress process still redacts exposed values as `[NAME]` in `audit.jsonl`, and values never appear in manifests or host logs.
 
 ## Ask for secrets when you start a session
 
