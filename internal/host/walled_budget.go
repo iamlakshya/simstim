@@ -83,8 +83,8 @@ func checkWalledSettings(a NewArgs) (walledSettings, error) {
 }
 
 // checkMicroVMOnlyOptions refuses microvm-only options (sandbox.sudo, --docker,
-// --keep-system, --image) on weaker walls or unwalled sessions (spec 7.5, 9.1,
-// 17.10, question 98).
+// --keep-system) on weaker walls and --image on unwalled sessions (spec 7.5,
+// 9.1, 17.10, decision 0061).
 func checkMicroVMOnlyOptions(a NewArgs) error {
 	if a.Wall == "microvm" {
 		return nil
@@ -108,10 +108,10 @@ func checkMicroVMOnlyOptions(a NewArgs) error {
 			"--keep-system needs a microvm sandbox, and this session runs at "+wallName,
 			"Use a microvm sandbox, or omit --keep-system.")
 	}
-	if a.Image != "" {
+	if a.Image != "" && a.Wall != "gvisor" && a.Wall != "process" {
 		return UserError("image_wall",
-			"--image needs a microvm sandbox, and this session runs at "+wallName,
-			"Use a microvm sandbox, or omit --image.")
+			"--image needs a sandbox wall, and this session runs at "+wallName,
+			"Use --wall process, --wall gvisor or --wall microvm, or omit --image.")
 	}
 	return nil
 }

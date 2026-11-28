@@ -36,45 +36,117 @@ type ConvertResult struct {
 // the root hash if opts.ExpectedRootHash is set, and atomically writes outPath
 // with mode 0444.
 func ConvertImage(img v1.Image, ref, outPath string, opts ConvertOptions) (res ConvertResult, err error) {
+	res, _, err = ConvertAndExtractImage(img, ref, outPath, "", opts)
+	return res, err
+}
+
+type flattenExtractResult struct {
+	stats   FlattenStats
+	rf      RootfsRecord
+	flatErr error
+	convErr error
+	fsErr   error
+}
+
+func runFlattenAndConvert(img v1.Image, ref string, tmp *os.File, rfStage string, opts ConvertOptions) flattenExtractResult {
+	prExt4, pwExt4 := io.Pipe()
+	var (
+		prFS   *io.PipeReader
+		pwFS   *io.PipeWriter
+		fsDone chan struct {
+			rec RootfsRecord
+			err error
+		}
+		flatWriter io.Writer = pwExt4
+	)
+	if rfStage != "" {
+		prFS, pwFS = io.Pipe()
+		flatWriter = io.MultiWriter(pwExt4, pwFS)
+		fsDone = make(chan struct {
+			rec RootfsRecord
+			err error
+		}, 1)
+		go func() {
+			rec, rerr := ExtractRootfs(prFS, ref, rfStage, opts.Limits)
+			_ = prFS.Close()
+			fsDone <- struct {
+				rec RootfsRecord
+				err error
+			}{rec: rec, err: rerr}
+		}()
+	}
+
+	done := make(chan struct {
+		stats FlattenStats
+		err   error
+	}, 1)
+	go func() {
+		stats, ferr := Flatten(img, ref, opts.Limits, flatWriter)
+		_ = pwExt4.CloseWithError(ferr)
+		if pwFS != nil {
+			_ = pwFS.CloseWithError(ferr)
+		}
+		done <- struct {
+			stats FlattenStats
+			err   error
+		}{stats: stats, err: ferr}
+	}()
+
+	convErr := tar2ext4.Convert(prExt4, tmp, tar2ext4.AppendDMVerity)
+	if convErr == nil {
+		_, _ = io.Copy(io.Discard, prExt4)
+	}
+	_ = prExt4.Close()
+
+	flat := <-done
+	out := flattenExtractResult{stats: flat.stats, flatErr: flat.err, convErr: convErr}
+	if fsDone != nil {
+		fsRes := <-fsDone
+		out.rf, out.fsErr = fsRes.rec, fsRes.err
+	}
+	return out
+}
+
+// ConvertAndExtractImage flattens img once and writes both the read-only
+// ext4+dm-verity disk at outPath and (when rootfsOutDir is non-empty) the
+// sealed read-only unpacked rootfs at rootfsOutDir. Both are staged and only
+// installed after ExpectedRootHash passes.
+func ConvertAndExtractImage(img v1.Image, ref, outPath, rootfsOutDir string, opts ConvertOptions) (res ConvertResult, rf RootfsRecord, err error) {
 	dir := filepath.Dir(outPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return res, fmt.Errorf("create image directory: %w", err)
+		return res, rf, fmt.Errorf("create image directory: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, ".rootfs-*.tmp")
 	if err != nil {
-		return res, fmt.Errorf("create temporary image file: %w", err)
+		return res, rf, fmt.Errorf("create temporary image file: %w", err)
 	}
 	tmpPath := tmp.Name()
+	var rfStage string
+	if rootfsOutDir != "" {
+		rfStage = filepath.Join(filepath.Dir(rootfsOutDir), ".rootfs-install-"+filepath.Base(tmpPath))
+	}
 	cleanup := true
 	defer func() {
 		_ = tmp.Close()
 		if cleanup {
 			_ = os.Remove(tmpPath)
+			if rfStage != "" {
+				_ = RemoveTree(rfStage)
+			}
 		}
 	}()
 
-	pr, pw := io.Pipe()
-	type flatRes struct {
-		stats FlattenStats
-		err   error
+	run := runFlattenAndConvert(img, ref, tmp, rfStage, opts)
+	res.Stats = run.stats
+	rf = run.rf
+	if run.flatErr != nil {
+		return res, rf, run.flatErr
 	}
-	done := make(chan flatRes, 1)
-	go func() {
-		stats, ferr := Flatten(img, ref, opts.Limits, pw)
-		_ = pw.CloseWithError(ferr)
-		done <- flatRes{stats: stats, err: ferr}
-	}()
-
-	convErr := tar2ext4.Convert(pr, tmp, tar2ext4.AppendDMVerity)
-	_ = pr.Close()
-	flat := <-done
-	res.Stats = flat.stats
-
-	if flat.err != nil {
-		return res, flat.err
+	if run.convErr != nil {
+		return res, rf, badLayer(ref, fmt.Sprintf("convert to ext4: %v", run.convErr), run.convErr)
 	}
-	if convErr != nil {
-		return res, badLayer(ref, fmt.Sprintf("convert to ext4: %v", convErr), convErr)
+	if run.fsErr != nil {
+		return res, rf, run.fsErr
 	}
 
 	if res.Stats.DroppedDevices > 0 && opts.Logger != nil {
@@ -83,30 +155,45 @@ func ConvertImage(img v1.Image, ref, outPath string, opts ConvertOptions) (res C
 
 	rootHash, dataBlocks, size, err := InspectExt4Verity(tmp)
 	if err != nil {
-		return res, fmt.Errorf("inspect ext4 image: %w", err)
+		return res, rf, fmt.Errorf("inspect ext4 image: %w", err)
 	}
 	if opts.ExpectedRootHash != "" && !strings.EqualFold(rootHash, opts.ExpectedRootHash) {
-		return res, rootMismatch(ref, rootHash, opts.ExpectedRootHash)
+		return res, rf, rootMismatch(ref, rootHash, opts.ExpectedRootHash)
 	}
 
 	if err := tmp.Sync(); err != nil {
-		return res, fmt.Errorf("sync image file: %w", err)
+		return res, rf, fmt.Errorf("sync image file: %w", err)
 	}
 	if err := tmp.Chmod(0o444); err != nil {
-		return res, fmt.Errorf("set image mode: %w", err)
+		return res, rf, fmt.Errorf("set image mode: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return res, fmt.Errorf("close image file: %w", err)
+		return res, rf, fmt.Errorf("close image file: %w", err)
+	}
+	if rootfsOutDir != "" {
+		if _, serr := os.Lstat(rootfsOutDir); serr == nil {
+			if err := RemoveTree(rootfsOutDir); err != nil {
+				return res, rf, fmt.Errorf("replace rootfs directory: %w", err)
+			}
+		}
+		if err := os.Rename(rfStage, rootfsOutDir); err != nil {
+			return res, rf, fmt.Errorf("install rootfs directory: %w", err)
+		}
+		rfStage = ""
 	}
 	if err := os.Rename(tmpPath, outPath); err != nil {
-		return res, fmt.Errorf("install image file: %w", err)
+		if rootfsOutDir != "" {
+			_ = RemoveTree(rootfsOutDir)
+		}
+		return res, rf, fmt.Errorf("install image file: %w", err)
 	}
 	cleanup = false
 
 	res.RootHash = rootHash
 	res.DataBlocks = dataBlocks
 	res.Size = size
-	return res, nil
+	rf.RootHash = rootHash
+	return res, rf, nil
 }
 
 // ConvertTar converts a pre-flattened tar stream to an ext4 + dm-verity file in

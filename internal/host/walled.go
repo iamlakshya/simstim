@@ -67,6 +67,18 @@ func startSessionProc(m *Manifest) error {
 // fillWallInfo copies the trusted wall record and claimed flag onto a session row.
 func fillWallInfo(info *SessionInfo, m *Manifest) {
 	if m.Wall != nil {
+		imgRef := m.Wall.ImageRef
+		imgDigest := ""
+		if m.Image != nil {
+			if imgRef == "" {
+				imgRef = m.Image.Ref
+			}
+			if m.Image.PlatformDigest != "" {
+				imgDigest = m.Image.PlatformDigest
+			} else {
+				imgDigest = m.Image.Digest
+			}
+		}
 		info.Wall = &api.WallInfo{
 			Level:           m.Wall.Level,
 			Driver:          m.Wall.Driver,
@@ -76,7 +88,8 @@ func fillWallInfo(info *SessionInfo, m *Manifest) {
 			Preset:          m.Wall.Preset,
 			PackageManagers: m.Wall.PackageManagers,
 			MinReleaseAge:   m.Wall.MinReleaseAge,
-			Image:           m.Wall.ImageRef,
+			Image:           imgRef,
+			ImageDigest:     imgDigest,
 			System:          m.Wall.System,
 			Docker:          m.Wall.Docker,
 			Sudo:            m.Wall.Sudo,

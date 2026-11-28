@@ -73,7 +73,8 @@ type Manifest struct {
 	// Guest holds the latest claims reported by the guest inside the wall.
 	// Every string is cleaned with api.CleanText before it is kept.
 	Guest *GuestClaims `json:"guest,omitempty"`
-	// Image records the session's microvm image, when it boots from one.
+	// Image records the session's pinned image digest and root hash across
+	// process, gvisor and microvm walls (decision 0061).
 	Image *ManifestImage `json:"image,omitempty"`
 	// Agents is the SHA-256 digest of the agents disk this session uses.
 	Agents string `json:"agents,omitempty"`

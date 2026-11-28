@@ -256,7 +256,7 @@ func withPackageSettings(a NewArgs) (NewArgs, error) {
 	if !a.KeepSystem && sys == api.SandboxSystemKeep && a.Wall == "microvm" {
 		a.KeepSystem = true
 	}
-	if a.Image == "" && s.Sandbox.Image != "" && a.Wall == "microvm" {
+	if a.Image == "" && s.Sandbox.Image != "" && walled && a.Wall != "plain" {
 		a.Image = s.Sandbox.Image
 	}
 	if !a.Sudo && s.Sandbox.Sudo && walled {

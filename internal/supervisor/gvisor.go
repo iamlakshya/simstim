@@ -30,8 +30,13 @@ func (g *gvisorSandbox) Wait() Exit {
 	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
 }
 
-// NewGVisorSandbox builds an upstream-runsc gVisor-wall Sandbox from m.
+// NewGVisorSandbox builds an upstream-runsc gVisor-wall Sandbox from m backed
+// by the session's verified read-only unpacked image rootfs (decision 0061).
 func NewGVisorSandbox(id, helperExe string, m *host.Manifest) Sandbox {
+	rootfsDir, err := host.ResolveWallRootfs(m)
+	if err != nil {
+		return &failingSandbox{err: err}
+	}
 	wsHost := m.Cwd
 	wsGuest := process.WorkspaceGuestPath(wsHost)
 	var stateDirs, cacheDirs []string
@@ -57,6 +62,7 @@ func NewGVisorSandbox(id, helperExe string, m *host.Manifest) Sandbox {
 			SessionID:      id,
 			SessionDir:     paths.SessionDir(id),
 			HelperExe:      helperExe,
+			Rootfs:         rootfsDir,
 			WorkspaceHost:  wsHost,
 			WorkspaceGuest: wsGuest,
 			StateHost:      paths.SessionStateDir(id),

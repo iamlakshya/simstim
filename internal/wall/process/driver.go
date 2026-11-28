@@ -52,9 +52,14 @@ func prepareDriver(wspec wall.Spec) (wall.Sandbox, error) {
 			return nil, err
 		}
 	}
+	var rootfs string
+	if wspec.Image != nil {
+		rootfs = wspec.Image.Path
+	}
 	ps := Spec{
 		SessionID:      wspec.ID,
 		HelperExe:      wspec.Helper,
+		Rootfs:         rootfs,
 		WorkspaceHost:  wsHost,
 		WorkspaceGuest: wsGuest,
 		StateHost:      stateHost,

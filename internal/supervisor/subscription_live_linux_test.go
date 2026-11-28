@@ -189,6 +189,7 @@ print("DUMP_OK=1")'`
 		if err != nil {
 			t.Fatal(err)
 		}
+		img, _ := seedSupervisorTestImage(t, resolved)
 		guestBin := "/opt/agents/bin/claude"
 		realOAuth := randomHexSecret(t, "sk-ant-oat01-LIVEOAUTH-")
 
@@ -226,6 +227,7 @@ print("DUMP_OK=1")'`
 			Run:     host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 			Status:  host.Status{State: host.StateStarting, Since: now},
 			Secrets: []string{"CLAUDE_CODE_OAUTH_TOKEN"},
+			Image:   img,
 			Wall: &host.WallRecord{
 				Level:          "process",
 				Driver:         process.DriverName,
@@ -320,6 +322,7 @@ print("DUMP_OK=1")'`
 		if err != nil {
 			t.Fatal(err)
 		}
+		img, _ := seedSupervisorTestImage(t, resolved)
 		guestBin := "/opt/agents/bin/codex"
 
 		initAcct := "acct_live_host_v1"
@@ -434,6 +437,7 @@ except urllib.error.HTTPError as e:
 			Term:   host.TermInfo{Term: "xterm-256color", Cols: 120, Rows: 30},
 			Run:    host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 			Status: host.Status{State: host.StateStarting, Since: now},
+			Image:  img,
 			Wall: &host.WallRecord{
 				Level:            "process",
 				Driver:           process.DriverName,
@@ -591,6 +595,7 @@ func TestLiveHostACodexShellWithRealChatGPT(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))
 	t.Setenv(brand.EnvPrefix+"_UNIT_MODE", "direct")
+	img, _ := seedSupervisorTestImage(t, resolved)
 
 	wsHost := filepath.Join(subTmp, "repo")
 	if err := os.MkdirAll(wsHost, 0o700); err != nil {
@@ -660,6 +665,7 @@ func TestLiveHostACodexShellWithRealChatGPT(t *testing.T) {
 		Term:   host.TermInfo{Term: "xterm-256color", Cols: 120, Rows: 40},
 		Run:    host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 		Status: host.Status{State: host.StateStarting, Since: now},
+		Image:  img,
 		Wall: &host.WallRecord{
 			Level:            "process",
 			Driver:           process.DriverName,

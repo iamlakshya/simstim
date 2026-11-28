@@ -92,12 +92,33 @@ func TestHostRefusesMicroVMOptionsOnNonMicroVMWalls(t *testing.T) {
 				wantCode: "keep_system_wall",
 				wantKind: client.KindRefused,
 			},
-			{
+		}
+		if wall == "none" || wall == "plain" {
+			cases = append(cases, struct {
+				name     string
+				args     host.NewArgs
+				wantCode string
+				wantKind client.Kind
+			}{
 				name:     wall + "/image",
 				args:     host.NewArgs{Name: "t", Cwd: "~", Argv: []string{"true"}, Wall: wall, Image: "debian:trixie"},
 				wantCode: "image_wall",
 				wantKind: client.KindFailed,
-			},
+			})
+		} else {
+			// Process and gvisor walls accept --image; an unpulled custom image
+			// fails with image_missing rather than image_wall.
+			cases = append(cases, struct {
+				name     string
+				args     host.NewArgs
+				wantCode string
+				wantKind client.Kind
+			}{
+				name:     wall + "/image-unpulled",
+				args:     host.NewArgs{Name: "t", Cwd: "~", Argv: []string{"true"}, Wall: wall, Image: "debian:trixie"},
+				wantCode: "image_missing",
+				wantKind: client.KindFailed,
+			})
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -108,8 +129,8 @@ func TestHostRefusesMicroVMOptionsOnNonMicroVMWalls(t *testing.T) {
 				if !errors.As(err, &pe) {
 					t.Fatalf("host.New = %v, want *proto.Error", err)
 				}
-				if (wall == "process" || wall == "gvisor") && pe.Code == "wall_setup" {
-					t.Skipf("%s wall not set up on this host", wall)
+				if (wall == "process" || wall == "gvisor") && (pe.Code == "wall_setup" || pe.Code == "runtime_missing" || pe.Code == "wall_unavailable") {
+					t.Skipf("%s wall not set up on this host (%s)", wall, pe.Code)
 				}
 				if pe.Code != tc.wantCode || pe.Hint == "" {
 					t.Fatalf("host.New(%s) = code %q hint %q, want %q with hint", tc.name, pe.Code, pe.Hint, tc.wantCode)
@@ -136,12 +157,13 @@ func TestShowAndStateLabelMicroVMTags(t *testing.T) {
 		Cwd:   "/work",
 		State: "working",
 		Wall: &api.WallInfo{
-			Level:  "microvm",
-			Driver: "chv",
-			System: "keep",
-			Sudo:   true,
-			Docker: true,
-			Image:  "devtools",
+			Level:       "microvm",
+			Driver:      "chv",
+			System:      "keep",
+			Sudo:        true,
+			Docker:      true,
+			Image:       "devtools",
+			ImageDigest: "sha256:7a8e8efae1f279a4c1d84e902180379a9d76d8455794138a0275e9bc922bbdc2",
 		},
 	}
 	if got := stateLabel(s); got != "working [root, docker]" {
@@ -150,5 +172,8 @@ func TestShowAndStateLabelMicroVMTags(t *testing.T) {
 	desc := describeSession("box", s)
 	if !strings.Contains(desc, "Sandbox         microvm (root, docker, keep-system, image devtools)") {
 		t.Errorf("describeSession missing sandbox line:\n%s", desc)
+	}
+	if !strings.Contains(desc, "Image digest    sha256:7a8e8efae1f279a4c1d84e902180379a9d76d8455794138a0275e9bc922bbdc2") {
+		t.Errorf("describeSession missing image digest line:\n%s", desc)
 	}
 }

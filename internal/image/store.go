@@ -2,7 +2,6 @@ package image
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -214,6 +213,9 @@ func (s *Store) tryReuseStored(ref, digest, arch, expectedRoot string) (api.Imag
 	if _, serr := os.Stat(s.ImagePath(platHex)); serr != nil {
 		return api.ImageRecord{}, false, nil
 	}
+	if _, hasRF := s.HasRootfs(platHex); !hasRF {
+		return api.ImageRecord{}, false, nil
+	}
 	if cur.Arch != arch || (cur.Digest != digest && cur.PlatformDigest != digest) {
 		return api.ImageRecord{}, false, nil
 	}
@@ -253,12 +255,14 @@ func (s *Store) InstallImage(ref, digest, platformDigest, arch, expectedRootHash
 	// Re-check under the exclusive lock: a concurrent pull may have finished.
 	if rec, err := s.readRecord(platHex); err == nil {
 		if _, serr := os.Stat(s.ImagePath(platHex)); serr == nil {
-			if expectedRootHash != "" && !strings.EqualFold(rec.RootHash, expectedRootHash) {
-				return api.ImageRecord{}, rootMismatchStored(ref, rec.RootHash, expectedRootHash)
+			if _, hasRF := s.HasRootfs(platHex); hasRF {
+				if expectedRootHash != "" && !strings.EqualFold(rec.RootHash, expectedRootHash) {
+					return api.ImageRecord{}, rootMismatchStored(ref, rec.RootHash, expectedRootHash)
+				}
+				rec.UsedAt = s.now()
+				_ = s.writeRecord(platHex, rec)
+				return rec, nil
 			}
-			rec.UsedAt = s.now()
-			_ = s.writeRecord(platHex, rec)
-			return rec, nil
 		}
 	}
 
@@ -266,7 +270,7 @@ func (s *Store) InstallImage(ref, digest, platformDigest, arch, expectedRootHash
 	if err := os.MkdirAll(imgDir, 0o700); err != nil {
 		return api.ImageRecord{}, fmt.Errorf("create image folder: %w", err)
 	}
-	conv, err := ConvertImage(img, ref, s.ImagePath(platHex), ConvertOptions{
+	conv, rfRec, err := ConvertAndExtractImage(img, ref, s.ImagePath(platHex), s.RootfsPath(platHex), ConvertOptions{
 		Limits:           lim,
 		ExpectedRootHash: expectedRootHash,
 		Logger:           s.Logger,
@@ -277,6 +281,13 @@ func (s *Store) InstallImage(ref, digest, platformDigest, arch, expectedRootHash
 	}
 
 	now := s.now()
+	rfRec.PlatformDigest = platformDigest
+	rfRec.RootHash = conv.RootHash
+	rfRec.ExtractedAt = now
+	if err := s.writeRootfsRecord(platHex, rfRec); err != nil {
+		_ = RemoveTree(imgDir)
+		return api.ImageRecord{}, err
+	}
 	rec := api.ImageRecord{
 		Ref:            ref,
 		Digest:         digest,
@@ -289,7 +300,7 @@ func (s *Store) InstallImage(ref, digest, platformDigest, arch, expectedRootHash
 		UsedAt:         now,
 	}
 	if err := s.writeRecord(platHex, rec); err != nil {
-		_ = os.RemoveAll(imgDir)
+		_ = RemoveTree(imgDir)
 		return api.ImageRecord{}, err
 	}
 	return rec, nil
@@ -334,7 +345,7 @@ func (s *Store) Remove(query string, inUse func(rec api.ImageRecord) string) (ap
 			return api.ImageRecord{}, imageInUse(rec.PlatformDigest, sess)
 		}
 	}
-	if err := os.RemoveAll(filepath.Join(s.Dir, platHex)); err != nil {
+	if err := RemoveTree(filepath.Join(s.Dir, platHex)); err != nil {
 		return api.ImageRecord{}, fmt.Errorf("remove image %s: %w", platHex, err)
 	}
 	return rec, nil
@@ -378,7 +389,7 @@ func (s *Store) Prune(keep PruneKeep) ([]string, error) {
 		}
 		shouldDelete := s.canPruneLocked(hexName, pinned, now)
 		if shouldDelete {
-			if rerr := os.RemoveAll(filepath.Join(s.Dir, hexName)); rerr == nil {
+			if rerr := RemoveTree(filepath.Join(s.Dir, hexName)); rerr == nil {
 				removed = append(removed, "sha256:"+hexName)
 			}
 		}
@@ -438,62 +449,4 @@ func (s *Store) findStored(digest, arch string) (api.ImageRecord, bool, error) {
 		}
 	}
 	return api.ImageRecord{}, false, nil
-}
-
-func (s *Store) readRecord(hexDigest string) (api.ImageRecord, error) {
-	b, err := os.ReadFile(s.recordPath(hexDigest))
-	if err != nil {
-		return api.ImageRecord{}, fmt.Errorf("read image record: %w", err)
-	}
-	var rec api.ImageRecord
-	if err := json.Unmarshal(b, &rec); err != nil {
-		return api.ImageRecord{}, fmt.Errorf("decode image record: %w", err)
-	}
-	return rec, nil
-}
-
-func (s *Store) writeRecord(hexDigest string, rec api.ImageRecord) error {
-	b, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode image record: %w", err)
-	}
-	b = append(b, '\n')
-	dir := filepath.Join(s.Dir, hexDigest)
-	tmp, err := os.CreateTemp(dir, ".image-*.json")
-	if err != nil {
-		return fmt.Errorf("write image record: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write image record: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("sync image record: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close image record: %w", err)
-	}
-	if err := os.Rename(tmpPath, s.recordPath(hexDigest)); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("install image record: %w", err)
-	}
-	return nil
-}
-
-func isHex64(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }

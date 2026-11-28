@@ -140,8 +140,8 @@ type NewArgs struct {
 	// Caches adds relative cache paths under /home/agent, or drops one from
 	// the built-in list with a leading "!" (spec 17.5).
 	Caches []string `json:"caches,omitempty"`
-	// Image names the OCI image reference or saved image for a microvm
-	// session (--image / sandbox.image, isolation spec 9.1).
+	// Image names the OCI image reference or digest for a walled session
+	// (--image / sandbox.image, decision 0061).
 	Image string `json:"image,omitempty"`
 	// KeepSystem keeps microvm root filesystem changes on the session disk
 	// across stop and start (--keep-system / sandbox.system = "keep").
@@ -209,6 +209,7 @@ type WallInfo struct {
 	PackageManagers string `json:"package_managers,omitempty"`
 	MinReleaseAge   string `json:"min_release_age,omitempty"`
 	Image           string `json:"image,omitempty"`
+	ImageDigest     string `json:"image_digest,omitempty"`
 	System          string `json:"system,omitempty"`
 	Docker          bool   `json:"docker,omitempty"`
 	Sudo            bool   `json:"sudo,omitempty"`

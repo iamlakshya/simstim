@@ -85,9 +85,9 @@ func buildBundleSandbox(m *host.Manifest, tmpDir string) (Sandbox, error) {
 	}
 	switch m.Wall.Driver {
 	case "process":
-		return newBundleProcessSandbox(m, exe), nil
+		return newBundleProcessSandbox(m, exe)
 	case "gvisor":
-		return newBundleGVisorSandbox(m, exe, tmpDir), nil
+		return newBundleGVisorSandbox(m, exe, tmpDir)
 	case "plain":
 		return NewPlainSandbox(m.ID, exe, filepath.Join(tmpDir, "guest")), nil
 	default:
@@ -97,7 +97,11 @@ func buildBundleSandbox(m *host.Manifest, tmpDir string) (Sandbox, error) {
 	}
 }
 
-func newBundleProcessSandbox(m *host.Manifest, helperExe string) Sandbox {
+func newBundleProcessSandbox(m *host.Manifest, helperExe string) (Sandbox, error) {
+	rootfsDir, err := host.ResolveWallRootfs(m)
+	if err != nil {
+		return nil, err
+	}
 	wsHost := m.HostDir()
 	wsGuest := m.Cwd
 	if m.Wall != nil && m.Wall.WorkspaceGuest != "" {
@@ -116,6 +120,7 @@ func newBundleProcessSandbox(m *host.Manifest, helperExe string) Sandbox {
 		inner: process.NewSandbox(process.Spec{
 			SessionID:      m.ID,
 			HelperExe:      helperExe,
+			Rootfs:         rootfsDir,
 			WorkspaceHost:  wsHost,
 			WorkspaceGuest: wsGuest,
 			StateHost:      paths.SessionStateDir(m.ID),
@@ -125,10 +130,14 @@ func newBundleProcessSandbox(m *host.Manifest, helperExe string) Sandbox {
 			GuestPATH:      envPath(m.Env),
 			ShareNet:       false,
 		}),
-	}
+	}, nil
 }
 
-func newBundleGVisorSandbox(m *host.Manifest, helperExe, tmpDir string) Sandbox {
+func newBundleGVisorSandbox(m *host.Manifest, helperExe, tmpDir string) (Sandbox, error) {
+	rootfsDir, err := host.ResolveWallRootfs(m)
+	if err != nil {
+		return nil, err
+	}
 	wsHost := m.HostDir()
 	wsGuest := m.Cwd
 	if m.Wall != nil && m.Wall.WorkspaceGuest != "" {
@@ -148,6 +157,7 @@ func newBundleGVisorSandbox(m *host.Manifest, helperExe, tmpDir string) Sandbox 
 			SessionID:      m.ID,
 			SessionDir:     tmpDir,
 			HelperExe:      helperExe,
+			Rootfs:         rootfsDir,
 			WorkspaceHost:  wsHost,
 			WorkspaceGuest: wsGuest,
 			StateHost:      paths.SessionStateDir(m.ID),
@@ -156,5 +166,5 @@ func newBundleGVisorSandbox(m *host.Manifest, helperExe, tmpDir string) Sandbox 
 			ExtraRW:        extraRW,
 			GuestPATH:      envPath(m.Env),
 		}),
-	}
+	}, nil
 }

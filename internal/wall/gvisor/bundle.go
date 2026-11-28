@@ -29,6 +29,7 @@ type Spec struct {
 	SessionID      string   `json:"session_id"`
 	SessionDir     string   `json:"session_dir"`
 	HelperExe      string   `json:"helper_exe"`
+	Rootfs         string   `json:"rootfs"`
 	WorkspaceHost  string   `json:"workspace_host"`
 	WorkspaceGuest string   `json:"workspace_guest"`
 	StateHost      string   `json:"state_host"`
@@ -49,21 +50,17 @@ type Spec struct {
 }
 
 type bundleFS struct {
-	lstat    func(string) (fs.FileInfo, error)
-	stat     func(string) (fs.FileInfo, error)
-	readlink func(string) (string, error)
-	homeDir  func() (string, error)
-	getuid   func() int
-	getgid   func() int
+	stat    func(string) (fs.FileInfo, error)
+	homeDir func() (string, error)
+	getuid  func() int
+	getgid  func() int
 }
 
 var defaultBundleFS = bundleFS{
-	lstat:    os.Lstat,
-	stat:     os.Stat,
-	readlink: os.Readlink,
-	homeDir:  os.UserHomeDir,
-	getuid:   os.Getuid,
-	getgid:   os.Getgid,
+	stat:    os.Stat,
+	homeDir: os.UserHomeDir,
+	getuid:  os.Getuid,
+	getgid:  os.Getgid,
 }
 
 // refusedStateFiles matches internal/wall/process/mounts.go so startup/hook
@@ -79,11 +76,11 @@ var refusedStateFiles = map[string]bool{
 	".claude/settings.json": true,
 }
 
-// BundlePlan holds the generated OCI config, rootfs symlinks, synthetic /etc
-// files and host state paths for one gVisor sandbox.
+// BundlePlan holds the generated OCI config, synthetic /etc files and host
+// state paths for one gVisor sandbox backed by the session's read-only image
+// rootfs (decision 0061).
 type BundlePlan struct {
 	Config       ociSpec
-	RootSymlinks map[string]string // name under rootfs/ -> symlink target
 	SyntheticEtc map[string][]byte // filename under bundle/etc/ -> bytes
 	StatePaths   []string
 	CachePaths   []string
@@ -99,10 +96,6 @@ func BuildBundlePlan(bundleDir string, spec Spec) (*BundlePlan, error) {
 
 func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*BundlePlan, error) {
 	if err := validateSpec(spec, fsOps); err != nil {
-		return nil, err
-	}
-	etcList, err := process.EtcAllowlist()
-	if err != nil {
 		return nil, err
 	}
 	guestRun := process.GuestRunDir()
@@ -127,7 +120,7 @@ func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*Bundle
 
 	synthEtc := syntheticEtcFiles()
 	etcDir := filepath.Join(bundleDir, "etc")
-	mounts, rootLinks := buildSystemAndEtcMounts(etcList, synthEtc, etcDir, fsOps)
+	mounts := buildSystemAndEtcMounts(etcDir)
 	mounts = appendHelperAndExtraROMounts(mounts, spec, guestHelper, fsOps)
 	mounts, statePaths, cachePaths := appendWritableMounts(mounts, spec, guestRun)
 
@@ -148,7 +141,7 @@ func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*Bundle
 			},
 			NoNewPrivileges: true,
 		},
-		Root:     ociRoot{Path: "rootfs", ReadOnly: true},
+		Root:     ociRoot{Path: filepath.Clean(spec.Rootfs), ReadOnly: true},
 		Hostname: brand.Name,
 		Mounts:   mounts,
 		Linux: ociLinux{
@@ -190,7 +183,6 @@ func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*Bundle
 
 	return &BundlePlan{
 		Config:       cfg,
-		RootSymlinks: rootLinks,
 		SyntheticEtc: synthEtc,
 		StatePaths:   statePaths,
 		CachePaths:   cachePaths,
@@ -199,8 +191,8 @@ func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*Bundle
 	}, nil
 }
 
-// PrepareBundle writes bundleDir/rootfs, bundleDir/etc and bundleDir/config.json
-// for spec and ensures every host StateDir exists.
+// PrepareBundle writes bundleDir/etc and bundleDir/config.json referencing
+// spec.Rootfs read-only, and ensures every host StateDir and CacheDir exists.
 func PrepareBundle(bundleDir string, spec Spec) (*BundlePlan, error) {
 	plan, err := BuildBundlePlan(bundleDir, spec)
 	if err != nil {
@@ -216,18 +208,10 @@ func PrepareBundle(bundleDir string, spec Spec) (*BundlePlan, error) {
 			return nil, fmt.Errorf("prepare session cache folder %s: %w", dir, err)
 		}
 	}
-	rootfsDir := filepath.Join(bundleDir, "rootfs")
 	etcDir := filepath.Join(bundleDir, "etc")
-	for _, dir := range []string{bundleDir, rootfsDir, etcDir} {
+	for _, dir := range []string{bundleDir, etcDir} {
 		if err := paths.EnsurePrivateDir(dir); err != nil {
 			return nil, err
-		}
-	}
-	for name, target := range plan.RootSymlinks {
-		linkPath := filepath.Join(rootfsDir, name)
-		_ = os.Remove(linkPath)
-		if err := os.Symlink(target, linkPath); err != nil {
-			return nil, fmt.Errorf("create rootfs symlink %s -> %s: %w", name, target, err)
 		}
 	}
 	etcRoot, err := os.OpenRoot(etcDir)
@@ -263,6 +247,13 @@ func validateSpec(spec Spec, fsOps bundleFS) error {
 	if len(spec.Command) == 0 && !filepath.IsAbs(spec.HelperExe) {
 		return errors.New("gvisor wall: helper executable must be an absolute path. Try: check the host helper installation")
 	}
+	var hostHome string
+	if fsOps.homeDir != nil {
+		hostHome, _ = fsOps.homeDir()
+	}
+	if err := validateRootfs(spec.Rootfs, hostHome, fsOps); err != nil {
+		return err
+	}
 	if !filepath.IsAbs(spec.WorkspaceHost) {
 		return errors.New("gvisor wall: host workspace must be an absolute path. Try: pass --dir with a full path")
 	}
@@ -270,12 +261,10 @@ func validateSpec(spec Spec, fsOps bundleFS) error {
 	if cleanHost == "/" {
 		return errors.New("gvisor wall: refusing to mount / as the workspace. Try: choose a project directory with --dir")
 	}
-	if fsOps.homeDir != nil {
-		if home, err := fsOps.homeDir(); err == nil && home != "" && cleanHost == filepath.Clean(home) {
-			return errors.New("gvisor wall: refusing to mount the host home folder as the workspace. Try: choose a project directory with --dir")
-		}
+	if hostHome != "" && cleanHost == filepath.Clean(hostHome) {
+		return errors.New("gvisor wall: refusing to mount the host home folder as the workspace. Try: choose a project directory with --dir")
 	}
-	if !strings.HasPrefix(spec.WorkspaceGuest, "/work/") || strings.Contains(spec.WorkspaceGuest, "..") {
+	if strings.Contains(spec.WorkspaceGuest, "..") || (spec.WorkspaceGuest != "/work" && !strings.HasPrefix(spec.WorkspaceGuest, "/work/")) {
 		return fmt.Errorf("gvisor wall: invalid guest workspace %q. Try: use a path under /work/", spec.WorkspaceGuest)
 	}
 	for _, rel := range spec.StateDirs {
@@ -298,8 +287,38 @@ func validateSpec(spec Spec, fsOps bundleFS) error {
 		if !filepath.IsAbs(m.Source) || !filepath.IsAbs(m.Dest) {
 			return fmt.Errorf("gvisor wall: mount %q -> %q must use absolute paths. Try: use full paths", m.Source, m.Dest)
 		}
+		if isForbiddenHostSource(m.Source, hostHome) {
+			return fmt.Errorf("gvisor wall: refusing to mount host folder %q into the sandbox. Try: use the session image and session workspace only", m.Source)
+		}
 	}
 	return nil
+}
+
+func validateRootfs(rootfs, hostHome string, fsOps bundleFS) error {
+	if strings.TrimSpace(rootfs) == "" {
+		return errors.New("gvisor wall: missing session image root file system. Try: run " + brand.Name + " image pull default <host>")
+	}
+	if !filepath.IsAbs(rootfs) {
+		return fmt.Errorf("gvisor wall: session image root file system %q must be an absolute path. Try: re-pull the session image", rootfs)
+	}
+	clean := filepath.Clean(rootfs)
+	if isForbiddenHostSource(clean, hostHome) {
+		return fmt.Errorf("gvisor wall: refusing to use host directory %q as the session root file system. Try: pull a session image first", rootfs)
+	}
+	fi, err := fsOps.stat(clean)
+	if err != nil || !fi.IsDir() {
+		return fmt.Errorf("gvisor wall: session image root file system %q is missing. Try: run "+brand.Name+" image pull default <host>", rootfs)
+	}
+	return nil
+}
+
+func isForbiddenHostSource(src, hostHome string) bool {
+	c := filepath.Clean(src)
+	switch c {
+	case "/", "/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64":
+		return true
+	}
+	return hostHome != "" && c == filepath.Clean(hostHome)
 }
 
 func validateStateDir(rel string) error {
@@ -322,47 +341,15 @@ func syntheticEtcFiles() map[string][]byte {
 	}
 }
 
-func buildSystemAndEtcMounts(etcList []string, synthEtc map[string][]byte, etcDir string, fsOps bundleFS) ([]ociMount, map[string]string) {
-	mounts := []ociMount{
-		{Destination: "/proc", Type: "proc", Source: "proc"},
-		{Destination: "/dev", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "strictatime", "mode=755", "size=65536k"}},
-		{Destination: "/dev/pts", Type: "devpts", Source: "devpts", Options: []string{"nosuid", "noexec", "newinstance", "ptmxmode=0666", "mode=0620"}},
-		{Destination: "/dev/shm", Type: "tmpfs", Source: "shm", Options: []string{"nosuid", "noexec", "nodev", "mode=1777", "size=65536k"}},
-		{Destination: "/sys", Type: "sysfs", Source: "sysfs", Options: []string{"nosuid", "noexec", "nodev", "ro"}},
-	}
-	if _, err := fsOps.stat("/usr"); err == nil {
-		mounts = append(mounts, ociMount{Destination: "/usr", Type: "bind", Source: "/usr", Options: []string{"rbind", "ro"}})
-	}
-	rootLinks := map[string]string{}
-	for _, dir := range []string{"/bin", "/sbin", "/lib", "/lib64"} {
-		fi, err := fsOps.lstat(dir)
-		if err != nil {
-			continue
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			if target, rerr := fsOps.readlink(dir); rerr == nil && target != "" {
-				rootLinks[strings.TrimPrefix(dir, "/")] = target
-			}
-			continue
-		}
-		if fi.IsDir() {
-			mounts = append(mounts, ociMount{Destination: dir, Type: "bind", Source: dir, Options: []string{"rbind", "ro"}})
-		}
-	}
-
-	mounts = append(mounts, ociMount{Destination: "/etc", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=0755"}})
-	for _, entry := range etcList {
-		if entry == "" || strings.Contains(entry, "/") || entry == "." || entry == ".." {
-			continue
-		}
-		if _, isSynth := synthEtc[entry]; isSynth {
-			continue
-		}
-		p := "/etc/" + entry
-		if _, err := fsOps.stat(p); err == nil {
-			mounts = append(mounts, ociMount{Destination: p, Type: "bind", Source: p, Options: []string{"rbind", "ro"}})
-		}
-	}
+func buildSystemAndEtcMounts(etcDir string) []ociMount {
+	mounts := make([]ociMount, 0, 9)
+	mounts = append(mounts,
+		ociMount{Destination: "/proc", Type: "proc", Source: "proc"},
+		ociMount{Destination: "/dev", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "strictatime", "mode=755", "size=65536k"}},
+		ociMount{Destination: "/dev/pts", Type: "devpts", Source: "devpts", Options: []string{"nosuid", "noexec", "newinstance", "ptmxmode=0666", "mode=0620"}},
+		ociMount{Destination: "/dev/shm", Type: "tmpfs", Source: "shm", Options: []string{"nosuid", "noexec", "nodev", "mode=1777", "size=65536k"}},
+		ociMount{Destination: "/sys", Type: "sysfs", Source: "sysfs", Options: []string{"nosuid", "noexec", "nodev", "ro"}},
+	)
 	for _, name := range []string{"passwd", "group", "hosts", "resolv.conf"} {
 		mounts = append(mounts, ociMount{
 			Destination: "/etc/" + name,
@@ -371,7 +358,7 @@ func buildSystemAndEtcMounts(etcList []string, synthEtc map[string][]byte, etcDi
 			Options:     []string{"rbind", "ro"},
 		})
 	}
-	return mounts, rootLinks
+	return mounts
 }
 
 func appendHelperAndExtraROMounts(mounts []ociMount, spec Spec, guestHelper string, fsOps bundleFS) []ociMount {

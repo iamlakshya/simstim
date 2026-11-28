@@ -30,6 +30,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/image"
+	"github.com/iamlakshya/simstim/internal/image/imagetest"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supervisor"
 	"github.com/iamlakshya/simstim/internal/testhome"
@@ -59,6 +61,7 @@ func Main(m *testing.M) {
 		_ = os.Setenv("GOCOVERDIR", f.Value.String())
 	}
 	code := m.Run()
+	imagetest.Cleanup()
 	done()
 	os.Exit(ExitCode(code))
 }
@@ -158,6 +161,7 @@ func New(t testing.TB) *Host {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(h.Home, ".local", "share"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(h.Home, ".local", "state"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(h.Home, ".cache"))
+	t.Cleanup(func() { _ = image.RemoveTree(filepath.Join(h.Home, ".local", "share")) })
 	t.Setenv("XDG_RUNTIME_DIR", run)
 	// No systemd user manager can be reached from here, so holders start
 	// as detached processes.

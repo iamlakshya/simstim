@@ -49,11 +49,17 @@ func TestSupervisorProcessWallServiceRulesAndMintedSecretLive(t *testing.T) {
 	)
 
 	tmp := t.TempDir()
+	runDir, err := os.MkdirTemp("", "sr-run-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
 	t.Setenv("HOME", tmp)
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	img, _ := seedSupervisorTestImage(t)
 
 	helperBin := buildTestHelper(t, ctx, tmp)
 
@@ -225,6 +231,7 @@ func TestSupervisorProcessWallServiceRulesAndMintedSecretLive(t *testing.T) {
 		Term:   host.TermInfo{Term: "xterm-256color", Cols: 80, Rows: 24},
 		Run:    host.Runtime{Socket: paths.Socket(sessID), BootID: host.BootID()},
 		Status: host.Status{State: host.StateStarting, Since: now},
+		Image:  img,
 		Wall: &host.WallRecord{
 			Level:          "process",
 			Driver:         process.DriverName,

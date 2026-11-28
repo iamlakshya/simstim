@@ -176,6 +176,7 @@ func TestSupervisorProcessWallKeptCachesIsolationAndDelete(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	img, _ := seedSupervisorTestImage(t)
 
 	helperBin := buildTestHostHelper(t, ctx, tmp)
 	newManifest := func(id string, cacheDirs []string) *host.Manifest {
@@ -205,6 +206,7 @@ func TestSupervisorProcessWallKeptCachesIsolationAndDelete(t *testing.T) {
 			Term:   host.TermInfo{Term: "xterm-256color", Cols: 120, Rows: 40},
 			Run:    host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 			Status: host.Status{State: host.StateStarting, Since: now},
+			Image:  img,
 			Wall: &host.WallRecord{
 				Level:          "process",
 				Driver:         process.DriverName,
@@ -493,6 +495,7 @@ func TestSupervisorProcessWallNpmPnpmReinstallTiming(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	img, _ := seedSupervisorTestImage(t, realNode, realPNPM)
 
 	helperBin := buildTestHostHelper(t, ctx, tmp)
 	reg, fetches, pkgJSON := buildFixtureRegistry(t, 25)
@@ -535,6 +538,7 @@ func TestSupervisorProcessWallNpmPnpmReinstallTiming(t *testing.T) {
 		Term:   host.TermInfo{Term: "xterm-256color", Cols: 120, Rows: 40},
 		Run:    host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 		Status: host.Status{State: host.StateStarting, Since: now},
+		Image:  img,
 		Wall: &host.WallRecord{
 			Level:          "process",
 			Driver:         process.DriverName,

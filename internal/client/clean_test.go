@@ -30,12 +30,12 @@ const tidy = "]52;c;aGk=ok"
 func TestCleanSession(t *testing.T) {
 	inWall := &api.WallInfo{
 		Level: dirty, Driver: dirty, Version: dirty, Floor: dirty, DowngradedFrom: dirty,
-		Preset: dirty, PackageManagers: dirty, MinReleaseAge: dirty, Image: dirty, System: dirty,
+		Preset: dirty, PackageManagers: dirty, MinReleaseAge: dirty, Image: dirty, ImageDigest: dirty, System: dirty,
 		Docker: true, Sudo: true,
 	}
 	wantWall := &api.WallInfo{
 		Level: tidy, Driver: tidy, Version: tidy, Floor: tidy, DowngradedFrom: tidy,
-		Preset: tidy, PackageManagers: tidy, MinReleaseAge: tidy, Image: tidy, System: tidy,
+		Preset: tidy, PackageManagers: tidy, MinReleaseAge: tidy, Image: tidy, ImageDigest: tidy, System: tidy,
 		Docker: true, Sudo: true,
 	}
 	in := Session{ID: dirty, Name: dirty, SandboxOf: dirty, Task: dirty, Agent: dirty, Cwd: dirty, State: dirty, Source: dirty, Reason: dirty,

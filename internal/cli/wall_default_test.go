@@ -17,7 +17,9 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/image/imagetest"
 	"github.com/iamlakshya/simstim/internal/onboard"
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
@@ -246,6 +248,7 @@ func TestNewDefaultsToProcessWallOnLinux(t *testing.T) {
 	}
 
 	th := newTestHost(t)
+	seededImg, _ := imagetest.SeedStore(t, paths.ImagesDir(), []string{"sh", "sleep"})
 
 	// 1. Pinned wall_floor="process": default `new` starts a process-walled session without --wall.
 	saveBoxHost(t, th, func(h *client.Host) { h.WallFloor = api.LevelProcess })
@@ -263,9 +266,15 @@ func TestNewDefaultsToProcessWallOnLinux(t *testing.T) {
 	if s.Wall == nil || s.Wall.Level != api.LevelProcess || s.Wall.Driver != api.LevelProcess || s.Wall.Floor != api.LevelProcess || s.Wall.DowngradedFrom != "" {
 		t.Fatalf("default walled session = %+v", s.Wall)
 	}
+	if s.Wall.ImageDigest != seededImg.PlatformDigest || s.Wall.Image == "" {
+		t.Fatalf("default walled session image = (%q, %q), want digest %q", s.Wall.Image, s.Wall.ImageDigest, seededImg.PlatformDigest)
+	}
 	m, err := host.LoadManifest(s.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if m.Image == nil || m.Image.PlatformDigest != seededImg.PlatformDigest || m.Image.RootHash != seededImg.RootHash {
+		t.Fatalf("manifest image record = %+v, want platform digest %q", m.Image, seededImg.PlatformDigest)
 	}
 	if m.Wall == nil || m.Wall.PackageManagers != api.DefaultPackageManagers || m.Wall.MinReleaseAge != api.DefaultMinReleaseAge {
 		t.Fatalf("default package manager settings = %+v, want %s/%s", m.Wall, api.DefaultPackageManagers, api.DefaultMinReleaseAge)

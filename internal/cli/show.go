@@ -149,6 +149,9 @@ func sessionDetails(s client.Session) []detail {
 		add("SSH keys", "ssh-key: "+strings.Join(s.SSHKeys, ", "))
 	}
 	add("Sandbox", showSandbox(s.Wall))
+	if s.Wall != nil && s.Wall.ImageDigest != "" {
+		add("Image digest", s.Wall.ImageDigest)
+	}
 	add("Usage", showUsage(s.Usage))
 	add("Models", showUsageModels(s.Usage))
 	if s.DebugUntil != nil {

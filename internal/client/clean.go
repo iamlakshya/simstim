@@ -176,6 +176,7 @@ func cleanWallInfo(w *api.WallInfo) *api.WallInfo {
 	cp.PackageManagers = CleanLine(cp.PackageManagers)
 	cp.MinReleaseAge = CleanLine(cp.MinReleaseAge)
 	cp.Image = CleanLine(cp.Image)
+	cp.ImageDigest = CleanLine(cp.ImageDigest)
 	cp.System = CleanLine(cp.System)
 	return &cp
 }

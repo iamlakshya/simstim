@@ -18,8 +18,9 @@ func prepareDriver(wspec wall.Spec) (wall.Sandbox, error) {
 	if strings.TrimSpace(wspec.ID) == "" || strings.TrimSpace(wspec.SessionDir) == "" {
 		return nil, errors.New("gvisor wall: ID and SessionDir are required. Try: start sessions through the host helper")
 	}
+	var rootfs string
 	if wspec.Image != nil {
-		return nil, errors.New("gvisor wall: container root images are not supported yet (spec 21.4). Try: omit --image or use --wall microvm")
+		rootfs = wspec.Image.Path
 	}
 	if err := paths.EnsurePrivateDir(wspec.SessionDir); err != nil {
 		return nil, err
@@ -59,6 +60,7 @@ func prepareDriver(wspec wall.Spec) (wall.Sandbox, error) {
 		SessionID:      wspec.ID,
 		SessionDir:     wspec.SessionDir,
 		HelperExe:      wspec.Helper,
+		Rootfs:         rootfs,
 		WorkspaceHost:  wsHost,
 		WorkspaceGuest: wsGuest,
 		StateHost:      stateHost,

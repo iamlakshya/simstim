@@ -43,7 +43,7 @@ simstim new my-vps --agent claude --detach --json
 | `--env <stringArray>` | set a non-secret environment variable: K=V, or K to read from this laptop (repeatable) |
 | `--env-file <stringArray>` | read non-secret K=V or K environment variables from a file on this laptop (repeatable) |
 | `--expose <strings>` | expose a secret from config.toml's [secrets] directly in a walled session's environment (repeatable, or comma-separated) |
-| `--image <string>` | microvm image reference or saved image name (default: sandbox.image in config.toml) |
+| `--image <string>` | session image reference or digest (default: sandbox.image in config.toml) |
 | `--in <string>` | start this session inside an existing session's sandbox |
 | `--inline` | start the agent in its inline mode, so your terminal keeps its scrollback (see agents.inline in config.toml) |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |

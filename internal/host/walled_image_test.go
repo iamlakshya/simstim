@@ -1,0 +1,334 @@
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/image"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+func TestResolveWallRootfsVerifiesStoreAndFailsClosed(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Cleanup(func() { _ = image.RemoveTree(paths.ImagesDir()) })
+
+	// 1. Missing manifest or missing Image field fails closed.
+	if _, err := ResolveWallRootfs(nil); err == nil {
+		t.Fatal("ResolveWallRootfs(nil) succeeded, want error")
+	}
+	if _, err := ResolveWallRootfs(&Manifest{ID: "abcd2345"}); err == nil || !strings.Contains(err.Error(), "no pinned image") {
+		t.Fatalf("ResolveWallRootfs(no image) = %v, want missing pinned image error", err)
+	}
+
+	// 2. Seed a valid store entry with matching RootHash and rootfs/.
+	platHex := strings.Repeat("a", 64)
+	platDigest := "sha256:" + platHex
+	rootHash := strings.Repeat("b", 64)
+	imgDir := filepath.Join(paths.ImagesDir(), platHex)
+	rfDir := filepath.Join(imgDir, "rootfs")
+	if err := os.MkdirAll(filepath.Join(rfDir, "usr", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rfDir, "usr", "bin", "mytool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(imgDir, "rootfs.img"), []byte("ext4-stub"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	rec := api.ImageRecord{
+		Ref:            "example.test/dev:v1",
+		Digest:         "sha256:" + strings.Repeat("c", 64),
+		PlatformDigest: platDigest,
+		Arch:           runtime.GOARCH,
+		RootHash:       rootHash,
+		ConvertedAt:    now,
+		UsedAt:         now,
+	}
+	b, _ := json.Marshal(rec)
+	if err := os.WriteFile(filepath.Join(imgDir, "image.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rfRec := image.RootfsRecord{
+		PlatformDigest: platDigest,
+		RootHash:       rootHash,
+		TarSHA256:      strings.Repeat("d", 64),
+		Entries:        1,
+		Bytes:          10,
+		ExtractedAt:    now,
+	}
+	rb, _ := json.Marshal(rfRec)
+	if err := os.WriteFile(filepath.Join(imgDir, "rootfs.json"), rb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := &Manifest{
+		ID: "abcd2345",
+		Image: &ManifestImage{
+			Ref:            rec.Ref,
+			Digest:         rec.Digest,
+			PlatformDigest: platDigest,
+			RootHash:       rootHash,
+		},
+	}
+	got, err := ResolveWallRootfs(m)
+	if err != nil {
+		t.Fatalf("ResolveWallRootfs(valid) failed: %v", err)
+	}
+	if got != rfDir {
+		t.Fatalf("ResolveWallRootfs = %q, want %q", got, rfDir)
+	}
+
+	// 3. Tampered manifest RootHash fails closed.
+	bad := &Manifest{
+		ID: "abcd2345",
+		Image: &ManifestImage{
+			PlatformDigest: platDigest,
+			RootHash:       strings.Repeat("f", 64),
+		},
+	}
+	if _, err := ResolveWallRootfs(bad); err == nil || !strings.Contains(err.Error(), "root hash") {
+		t.Fatalf("ResolveWallRootfs(tampered hash) = %v, want root hash mismatch error", err)
+	}
+
+	// 3b. Empty root_hash in rootfs.json fails closed when an expected root hash is present.
+	emptyRF := rfRec
+	emptyRF.RootHash = ""
+	emptyRFBytes, _ := json.Marshal(emptyRF)
+	if err := os.WriteFile(filepath.Join(imgDir, "rootfs.json"), emptyRFBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveWallRootfs(m); err == nil || !strings.Contains(err.Error(), "root hash") {
+		t.Fatalf("ResolveWallRootfs(empty rootfs.json root_hash) = %v, want root hash mismatch error", err)
+	}
+	if _, _, err := ImageStore().EnsureRootfs(context.Background(), image.PullRequest{
+		Ref:              rec.Ref,
+		Arch:             runtime.GOARCH,
+		ExpectedRootHash: rootHash,
+	}); err == nil || !strings.Contains(err.Error(), "root hash") {
+		t.Fatalf("EnsureRootfs(empty rootfs.json root_hash) = %v, want root hash mismatch error", err)
+	}
+	// Restore valid rootfs.json and clear image.json root_hash; must also fail closed.
+	if err := os.WriteFile(filepath.Join(imgDir, "rootfs.json"), rb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emptyImg := rec
+	emptyImg.RootHash = ""
+	emptyImgBytes, _ := json.Marshal(emptyImg)
+	if err := os.WriteFile(filepath.Join(imgDir, "image.json"), emptyImgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveWallRootfs(m); err == nil || !strings.Contains(err.Error(), "root hash") {
+		t.Fatalf("ResolveWallRootfs(empty image.json root_hash) = %v, want root hash mismatch error", err)
+	}
+	if _, _, err := ImageStore().EnsureRootfs(context.Background(), image.PullRequest{
+		Ref:              rec.Ref,
+		Arch:             runtime.GOARCH,
+		ExpectedRootHash: rootHash,
+	}); err == nil || !strings.Contains(err.Error(), "root hash") {
+		t.Fatalf("EnsureRootfs(empty image.json root_hash) = %v, want root hash mismatch error", err)
+	}
+	if err := os.WriteFile(filepath.Join(imgDir, "image.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Missing rootfs/ fails closed.
+	if err := os.RemoveAll(rfDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveWallRootfs(m); err == nil {
+		t.Fatal("ResolveWallRootfs(removed rootfs) succeeded, want error")
+	}
+}
+
+func TestResolveInRootfsAndFillWallInfoDigest(t *testing.T) {
+	rf := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(rf, "usr", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("usr/bin", filepath.Join(rf, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rf, "usr", "bin", "sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rf, "usr", "bin", "notexec"), []byte("text\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, ok := resolveInRootfs(rf, "/bin/sh"); !ok || got != "/bin/sh" {
+		t.Fatalf("resolveInRootfs(/bin/sh) = (%q, %v), want (/bin/sh, true)", got, ok)
+	}
+	if got, ok := resolveInRootfs(rf, "sh"); !ok || got != "/usr/bin/sh" {
+		t.Fatalf("resolveInRootfs(sh) = (%q, %v), want (/usr/bin/sh, true)", got, ok)
+	}
+	if _, ok := resolveInRootfs(rf, "notexec"); ok {
+		t.Fatal("resolveInRootfs(notexec) matched non-executable file")
+	}
+	if _, ok := resolveInRootfs(rf, "ls"); ok {
+		t.Fatal("resolveInRootfs(ls) leaked host binary instead of checking rootfs only")
+	}
+	if got := resolveSandboxShell("", rf); got != "/bin/sh" {
+		t.Fatalf("resolveSandboxShell('', rf without bash) = %q, want /bin/sh", got)
+	}
+	if got := resolveSandboxShell("/bin/zsh", rf); got != "/bin/zsh" {
+		t.Fatalf("resolveSandboxShell(explicit /bin/zsh, rf) = %q, want /bin/zsh", got)
+	}
+	if err := os.WriteFile(filepath.Join(rf, "usr", "bin", "bash"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveSandboxShell("", rf); got != "/bin/bash" {
+		t.Fatalf("resolveSandboxShell('', rf with bash) = %q, want /bin/bash", got)
+	}
+
+	// fillWallInfo populates Image and ImageDigest from Manifest.Image.
+	m := &Manifest{
+		ID: "abcd2345",
+		Image: &ManifestImage{
+			Ref:            image.DefaultRef,
+			Digest:         image.DefaultDigest,
+			PlatformDigest: "sha256:" + strings.Repeat("1", 64),
+			RootHash:       strings.Repeat("2", 64),
+		},
+		Wall: &WallRecord{
+			Level:  "process",
+			Driver: "process",
+		},
+	}
+	info := infoFrom(m, false)
+	if info.Wall == nil || info.Wall.Image != image.DefaultRef || info.Wall.ImageDigest != m.Image.PlatformDigest {
+		t.Fatalf("infoFrom Wall = %+v, want Image=%q ImageDigest=%q", info.Wall, image.DefaultRef, m.Image.PlatformDigest)
+	}
+
+	// checkWalledSettings allows --image on process/gvisor/microvm and refuses it on none/plain.
+	for _, w := range []string{"process", "gvisor", "microvm"} {
+		if _, err := checkWalledSettings(NewArgs{Wall: w, Image: "debian:trixie"}); err != nil {
+			t.Errorf("checkWalledSettings(wall=%s, image) unexpected error: %v", w, err)
+		}
+	}
+	for _, w := range []string{"none", "plain"} {
+		_, err := checkWalledSettings(NewArgs{Wall: w, Image: "debian:trixie"})
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "image_wall" || pe.Hint == "" {
+			t.Errorf("checkWalledSettings(wall=%s, image) = %#v, want image_wall with hint", w, err)
+		}
+	}
+}
+
+func TestSandboxedShellUsesImageShellAndIgnoresHostLoginShell(t *testing.T) {
+	// Point host SHELL at a host-only shell that is not in the session image.
+	t.Setenv("SHELL", "/usr/bin/fish")
+
+	// 1. processAgentArgv never leaks host LoginShell(); uses a.Shell or /bin/sh.
+	shellAgent, ok := agents.Find("shell")
+	if !ok {
+		t.Fatal("shell agent not found")
+	}
+	gotDefault, _, _ := processAgentArgv([]string{"$SHELL"}, NewArgs{}, shellAgent, true, false, "/run/bin/hook")
+	if len(gotDefault) != 1 || gotDefault[0] != "/bin/sh" {
+		t.Fatalf("processAgentArgv($SHELL, no a.Shell) = %v, want [/bin/sh]", gotDefault)
+	}
+	gotPref, _, _ := processAgentArgv([]string{"$SHELL"}, NewArgs{Shell: "/bin/zsh"}, shellAgent, true, false, "/run/bin/hook")
+	if len(gotPref) != 1 || gotPref[0] != "/bin/zsh" {
+		t.Fatalf("processAgentArgv($SHELL, a.Shell=/bin/zsh) = %v, want [/bin/zsh]", gotPref)
+	}
+
+	// 2. newSandboxedWalled expands "$SHELL" against the session image rootfs
+	// (/bin/bash when present, /bin/sh otherwise, or explicit a.Shell).
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	t.Cleanup(func() { _ = image.RemoveTree(paths.ImagesDir()) })
+
+	rf := filepath.Join(tmp, "rootfs")
+	if err := os.MkdirAll(filepath.Join(rf, "usr", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("usr/bin", filepath.Join(rf, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rf, "usr", "bin", "sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rf, "usr", "bin", "bash"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rf, "usr", "bin", "zsh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origProbe := probeProcessWall
+	probeProcessWall = func(context.Context) (bool, string, string, string) {
+		return true, "0.12.0", "", ""
+	}
+	t.Cleanup(func() { probeProcessWall = origProbe })
+
+	origEnsure := ensureWallRootfs
+	ensureWallRootfs = func(context.Context, string) (api.ImageRecord, string, error) {
+		return api.ImageRecord{
+			Ref:            "example.test/dev:v1",
+			Digest:         "sha256:" + strings.Repeat("1", 64),
+			PlatformDigest: "sha256:" + strings.Repeat("2", 64),
+			Arch:           runtime.GOARCH,
+			RootHash:       strings.Repeat("3", 64),
+		}, rf, nil
+	}
+	t.Cleanup(func() { ensureWallRootfs = origEnsure })
+
+	// Default shell with /bin/bash in rootfs picks /bin/bash.
+	infoBash, err := New(NewArgs{Name: "sh-bash", Agent: "shell", Wall: "process", DeferStart: true})
+	if err != nil {
+		t.Fatalf("New(shell, bash rootfs): %v", err)
+	}
+	mBash, err := LoadManifest(infoBash.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mBash.Agent.Argv) == 0 || mBash.Agent.Argv[0] != "/bin/bash" {
+		t.Fatalf("newSandboxedWalled shell argv (bash present) = %v, want /bin/bash", mBash.Agent.Argv)
+	}
+
+	// Explicit a.Shell overrides /bin/bash.
+	infoZsh, err := New(NewArgs{Name: "sh-zsh", Agent: "shell", Wall: "process", Shell: "/bin/zsh", DeferStart: true})
+	if err != nil {
+		t.Fatalf("New(shell, a.Shell=/bin/zsh): %v", err)
+	}
+	mZsh, err := LoadManifest(infoZsh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mZsh.Agent.Argv) == 0 || mZsh.Agent.Argv[0] != "/bin/zsh" {
+		t.Fatalf("newSandboxedWalled shell argv (a.Shell=/bin/zsh) = %v, want /bin/zsh", mZsh.Agent.Argv)
+	}
+
+	// Without /bin/bash in rootfs, falls back to /bin/sh (never host /usr/bin/fish).
+	if err := os.Remove(filepath.Join(rf, "usr", "bin", "bash")); err != nil {
+		t.Fatal(err)
+	}
+	infoSh, err := New(NewArgs{Name: "sh-only", Agent: "shell", Wall: "process", DeferStart: true})
+	if err != nil {
+		t.Fatalf("New(shell, sh-only rootfs): %v", err)
+	}
+	mSh, err := LoadManifest(infoSh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mSh.Agent.Argv) == 0 || mSh.Agent.Argv[0] != "/bin/sh" {
+		t.Fatalf("newSandboxedWalled shell argv (sh-only) = %v, want /bin/sh", mSh.Agent.Argv)
+	}
+}

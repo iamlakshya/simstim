@@ -109,6 +109,7 @@ func TestStorePullDeterminismRootCheckAndConcurrency(t *testing.T) {
 
 	// Pull concurrently on store 1 (two goroutines racing on the same digest).
 	s1 := NewStore(filepath.Join(t.TempDir(), "images"))
+	t.Cleanup(func() { _ = RemoveTree(s1.Dir) })
 	var wg sync.WaitGroup
 	recs := make([]api.ImageRecord, 2)
 	errs := make([]error, 2)
@@ -139,6 +140,7 @@ func TestStorePullDeterminismRootCheckAndConcurrency(t *testing.T) {
 
 	// Second independent store converts the same digest to identical ext4 bytes and root hash.
 	s2 := NewStore(filepath.Join(t.TempDir(), "images2"))
+	t.Cleanup(func() { _ = RemoveTree(s2.Dir) })
 	rec2, err := s2.Pull(ctx, PullRequest{
 		Ref:              refStr,
 		Digest:           resolved.Digest,
@@ -224,6 +226,7 @@ func TestStorePullDeterminismRootCheckAndConcurrency(t *testing.T) {
 func TestStorePruneRules(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	s := NewStore(filepath.Join(t.TempDir(), "images"))
+	t.Cleanup(func() { _ = RemoveTree(s.Dir) })
 	s.Now = func() time.Time { return now }
 
 	installFake := func(tag string, convertedAt, usedAt, fileMod time.Time) api.ImageRecord {
@@ -454,6 +457,7 @@ func TestStorePullFastPathAndRemoveRace(t *testing.T) {
 	}
 
 	s := NewStore(filepath.Join(t.TempDir(), "images"))
+	t.Cleanup(func() { _ = RemoveTree(s.Dir) })
 	req := PullRequest{
 		Ref:         refStr,
 		Digest:      idxDigest.String(),

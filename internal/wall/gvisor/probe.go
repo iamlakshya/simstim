@@ -2,6 +2,7 @@ package gvisor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,7 +14,10 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/image"
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
 const (
@@ -260,7 +264,10 @@ func parseRunscVersion(out string) string {
 }
 
 // runSmokeTest executes a real runsc smoke container with the exact spec 21.4
-// flags and /bin/true, verifying it exits 0 within ctx's 10 s deadline.
+// flags and /bin/true, verifying it exits 0 within ctx's 10 s deadline. When
+// the pinned default image rootfs is already unpacked in the host cache, it
+// runs against that rootfs; otherwise it writes a minimal /bin/true smoke
+// bundle so host doctor still probes runsc before the first image pull.
 func runSmokeTest(ctx context.Context, runscPath string) error {
 	tmp, err := os.MkdirTemp("", brand.Name+"-gvisor-smoke-*")
 	if err != nil {
@@ -268,10 +275,6 @@ func runSmokeTest(ctx context.Context, runscPath string) error {
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	trueBin, err := exec.LookPath("true")
-	if err != nil || trueBin == "" {
-		trueBin = "/bin/true"
-	}
 	wsHost := filepath.Join(tmp, "work")
 	rootDir := filepath.Join(tmp, "runsc")
 	bundleDir := filepath.Join(tmp, "bundle")
@@ -281,14 +284,19 @@ func runSmokeTest(ctx context.Context, runscPath string) error {
 		}
 	}
 	cid := "smoke-" + strconv.Itoa(os.Getpid())
-	spec := Spec{
-		SessionID:      cid,
-		SessionDir:     tmp,
-		WorkspaceHost:  wsHost,
-		WorkspaceGuest: "/work/smoke",
-		Command:        []string{trueBin},
-	}
-	if _, err := PrepareBundle(bundleDir, spec); err != nil {
+	if rfDir := cachedDefaultRootfs(); rfDir != "" {
+		spec := Spec{
+			SessionID:      cid,
+			SessionDir:     tmp,
+			Rootfs:         rfDir,
+			WorkspaceHost:  wsHost,
+			WorkspaceGuest: "/work/smoke",
+			Command:        []string{"/usr/bin/true"},
+		}
+		if _, err := PrepareBundle(bundleDir, spec); err != nil {
+			return err
+		}
+	} else if err := writeMinimalSmokeBundle(bundleDir); err != nil {
 		return err
 	}
 	args := RunArgs(rootDir, bundleDir, cid, -1)
@@ -302,6 +310,106 @@ func runSmokeTest(ctx context.Context, runscPath string) error {
 			return fmt.Errorf("%s (%w)", msg, err)
 		}
 		return fmt.Errorf("runsc smoke test: %w", err)
+	}
+	return nil
+}
+
+func cachedDefaultRootfs() string {
+	dp, err := image.DefaultForArch(runtime.GOARCH)
+	if err != nil {
+		return ""
+	}
+	_, rfDir, err := image.NewStore(paths.ImagesDir()).VerifiedRootfs(dp.PlatformDigest, dp.RootHash)
+	if err != nil {
+		return ""
+	}
+	return rfDir
+}
+
+func writeMinimalSmokeBundle(bundleDir string) error {
+	trueBin, err := exec.LookPath("true")
+	if err != nil || trueBin == "" {
+		trueBin = "/bin/true"
+	}
+	rootfsDir := filepath.Join(bundleDir, "rootfs")
+	if err := os.MkdirAll(rootfsDir, 0o700); err != nil {
+		return fmt.Errorf("create smoke rootfs: %w", err)
+	}
+	mounts := []ociMount{
+		{Destination: "/proc", Type: "proc", Source: "proc"},
+		{Destination: "/dev", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "strictatime", "mode=755", "size=65536k"}},
+		{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777"}},
+	}
+	if _, err := os.Stat("/usr"); err == nil {
+		mounts = append(mounts, ociMount{Destination: "/usr", Type: "bind", Source: "/usr", Options: []string{"rbind", "ro"}})
+	}
+	for _, dir := range []string{"/bin", "/lib", "/lib64"} {
+		fi, lerr := os.Lstat(dir)
+		if lerr != nil {
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if target, rerr := os.Readlink(dir); rerr == nil && target != "" {
+				_ = os.Symlink(target, filepath.Join(rootfsDir, strings.TrimPrefix(dir, "/")))
+			}
+			continue
+		}
+		if fi.IsDir() {
+			mounts = append(mounts, ociMount{Destination: dir, Type: "bind", Source: dir, Options: []string{"rbind", "ro"}})
+		}
+	}
+	cfg := ociSpec{
+		OCIVersion: "1.0.2",
+		Process: ociProcess{
+			Terminal: false,
+			User:     ociUser{UID: process.GuestUID, GID: process.GuestGID},
+			Args:     []string{trueBin},
+			Env:      []string{"PATH=/usr/bin:/bin"},
+			Cwd:      "/tmp",
+			Capabilities: &ociCapabilities{
+				Bounding:    []string{},
+				Effective:   []string{},
+				Inheritable: []string{},
+				Permitted:   []string{},
+				Ambient:     []string{},
+			},
+			NoNewPrivileges: true,
+		},
+		Root:     ociRoot{Path: "rootfs", ReadOnly: true},
+		Hostname: brand.Name,
+		Mounts:   mounts,
+		Linux: ociLinux{
+			UIDMappings: []ociIDMapping{{
+				ContainerID: process.GuestUID,
+				HostID:      uint32(max(os.Getuid(), 0)), //nolint:gosec // G115: non-negative uid clamped via max
+				Size:        1,
+			}},
+			GIDMappings: []ociIDMapping{{
+				ContainerID: process.GuestGID,
+				HostID:      uint32(max(os.Getgid(), 0)), //nolint:gosec // G115: non-negative gid clamped via max
+				Size:        1,
+			}},
+			Namespaces: []ociNamespace{
+				{Type: "user"},
+				{Type: "pid"},
+				{Type: "ipc"},
+				{Type: "uts"},
+				{Type: "mount"},
+			},
+			Seccomp: buildOCISeccomp(),
+		},
+	}
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode smoke config.json: %w", err)
+	}
+	root, err := os.OpenRoot(bundleDir)
+	if err != nil {
+		return fmt.Errorf("open smoke bundle: %w", err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("config.json", append(b, '\n'), 0o600); err != nil {
+		return fmt.Errorf("write smoke config.json: %w", err)
 	}
 	return nil
 }

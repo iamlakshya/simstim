@@ -78,15 +78,33 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	}
 	subscriptionAuth := detectSubscriptionAuth(agent, known, boundSecrets, exposedSecrets)
 
+	imgCtx, imgCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	imgRec, rootfsDir, err := ensureWallRootfs(imgCtx, a.Image)
+	imgCancel()
+	if err != nil {
+		return nil, err
+	}
+
 	id := NewID()
 	inline := a.Inline && known && len(a.Argv) == 0 && agent.Inline.Has()
 	hookBin := guestHookHelperPath()
+	argv = expandSandboxShell(argv, a.Shell, rootfsDir)
 	argv, hooks, sessionUUID := processAgentArgv(argv, a, agent, known, inline, hookBin)
 
-	searchPath := processSearchPath(agent)
-	resolved, err := resolveAgentBinary(argv[0], searchPath, agent)
-	if err != nil {
-		return nil, UserError("agent_missing", argv[0]+" is not installed on this host", "Install it on the host, then try again.")
+	var (
+		guestArg0     string
+		extraRO       []WallMount
+		extraPathDirs []string
+	)
+	if inImg, ok := resolveInRootfs(rootfsDir, argv[0]); ok {
+		guestArg0 = inImg
+	} else {
+		searchPath := processSearchPath(agent)
+		resolved, rerr := resolveAgentBinary(argv[0], searchPath, agent)
+		if rerr != nil {
+			return nil, UserError("agent_missing", argv[0]+" is not installed on this host or in the session image", "Install it or use an image that includes it, then try again.")
+		}
+		guestArg0, extraRO, extraPathDirs = mapAllAgentMounts(resolved, searchPath, agent)
 	}
 
 	wsHost, wsGuest, gi, missing, err := prepareProcessWorkspace(a, id)
@@ -99,7 +117,6 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 		}
 	}()
 
-	guestArg0, extraRO, extraPathDirs := mapAllAgentMounts(resolved, searchPath, agent)
 	argv[0] = guestArg0
 	name := strings.TrimSpace(a.Name)
 	if name == "" {
@@ -128,6 +145,12 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 		Status:  Status{State: StateStarting, Since: now},
 		Restart: Restart{Policy: "resume", MaxAttempts: 3},
 		Task:    strings.TrimSpace(a.Task),
+		Image: &ManifestImage{
+			Ref:            imgRec.Ref,
+			Digest:         imgRec.Digest,
+			PlatformDigest: imgRec.PlatformDigest,
+			RootHash:       imgRec.RootHash,
+		},
 		Wall: &WallRecord{
 			Level:            level,
 			Driver:           driver,
@@ -152,6 +175,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			SSHKeys:          sshKeys,
 			SubscriptionAuth: subscriptionAuth,
 			IdleStop:         ws.idleStop,
+			ImageRef:         a.Image,
 			Keep:             keepFiles,
 			Shell:            strings.TrimSpace(a.Shell),
 			NetworkLAN:       ws.lan,
@@ -191,6 +215,16 @@ func guestHookHelperPath() string {
 	return process.GuestHelperDir() + "/" + base
 }
 
+func expandSandboxShell(argv []string, preferred, rootfs string) []string {
+	out := slices.Clone(argv)
+	for i, s := range out {
+		if s == "$SHELL" {
+			out[i] = resolveSandboxShell(preferred, rootfs)
+		}
+	}
+	return out
+}
+
 func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inline bool, hookBin string) (out, hooks []string, sessionUUID string) {
 	vars := map[string]string{"session_uuid": newUUID()}
 	if known && len(a.Argv) == 0 && len(a.AgentArgs) > 0 && agentArgsSelectSession(a.AgentArgs) {
@@ -199,11 +233,11 @@ func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inlin
 	argv = agents.Expand(argv, vars)
 	for i, s := range argv {
 		if s == "$SHELL" {
-			sh := LoginShell()
-			if !isSystemPath(sh) {
-				sh = "/bin/sh"
+			if sh := strings.TrimSpace(a.Shell); sh != "" {
+				argv[i] = sh
+			} else {
+				argv[i] = "/bin/sh"
 			}
-			argv[i] = sh
 		}
 	}
 	if strings.HasPrefix(argv[0], "~/") {

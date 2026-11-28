@@ -71,12 +71,12 @@ func TestBuildBundlePlanAndPrepareBundle(t *testing.T) {
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "repo")
 	state := filepath.Join(tmp, "state")
+	rootfs := filepath.Join(tmp, "img-rootfs")
 	helper := filepath.Join(tmp, "bin", brand.HostBinary)
-	if err := os.MkdirAll(ws, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(helper), 0o700); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{ws, rootfs, filepath.Dir(helper)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(helper, []byte("ELF"), 0o700); err != nil {
 		t.Fatal(err)
@@ -87,6 +87,7 @@ func TestBuildBundlePlanAndPrepareBundle(t *testing.T) {
 		SessionID:      "gv01test",
 		SessionDir:     tmp,
 		HelperExe:      helper,
+		Rootfs:         rootfs,
 		WorkspaceHost:  ws,
 		WorkspaceGuest: "/work/repo",
 		StateHost:      state,
@@ -114,8 +115,11 @@ func TestBuildBundlePlanAndPrepareBundle(t *testing.T) {
 	}
 
 	cfg := plan.Config
-	if !cfg.Root.ReadOnly || cfg.Root.Path != "rootfs" {
-		t.Errorf("root = %+v, want readonly rootfs", cfg.Root)
+	if !cfg.Root.ReadOnly || cfg.Root.Path != rootfs {
+		t.Errorf("root = %+v, want readonly %s", cfg.Root, rootfs)
+	}
+	if _, serr := os.Stat(filepath.Join(bundleDir, "rootfs")); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("PrepareBundle should not create bundleDir/rootfs when Root.Path points to image rootfs (err=%v)", serr)
 	}
 	if !cfg.Process.NoNewPrivileges || cfg.Process.User.UID != 1000 || cfg.Process.User.GID != 1000 {
 		t.Errorf("process = %+v, want uid/gid 1000 with NoNewPrivileges", cfg.Process)
@@ -145,9 +149,9 @@ func TestBuildBundlePlanAndPrepareBundle(t *testing.T) {
 			t.Errorf("missing expected OCI mount %q", wantDest)
 		}
 	}
-	for _, forbidden := range []string{"/etc/shadow", "/etc/sudoers", "/etc/environment", "/etc/ssh"} {
+	for _, forbidden := range []string{"/usr", "/bin", "/lib", "/lib64", "/etc", "/etc/shadow", "/etc/sudoers", "/etc/environment", "/etc/ssh"} {
 		if _, ok := mountByDest[forbidden]; ok {
-			t.Errorf("forbidden host /etc mount leaked into bundle: %q", forbidden)
+			t.Errorf("forbidden host mount leaked into bundle: %q", forbidden)
 		}
 	}
 	if !slices.Contains(mountByDest["/opt/agents/tool-0"].Options, "ro") {
@@ -166,9 +170,14 @@ func TestBuildBundlePlanAndPrepareBundle(t *testing.T) {
 func TestValidateSpecRejectsUnsafeInputs(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	rootfs := filepath.Join(home, "img-rootfs")
+	if err := os.MkdirAll(rootfs, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	base := Spec{
 		SessionID:      "s1",
 		HelperExe:      "/usr/local/bin/helper",
+		Rootfs:         rootfs,
 		WorkspaceHost:  filepath.Join(home, "proj"),
 		WorkspaceGuest: "/work/proj",
 		StateHost:      filepath.Join(home, "state"),
@@ -179,6 +188,12 @@ func TestValidateSpecRejectsUnsafeInputs(t *testing.T) {
 	}{
 		{"empty session id", func(s *Spec) { s.SessionID = "" }},
 		{"relative helper", func(s *Spec) { s.HelperExe = "helper" }},
+		{"missing rootfs", func(s *Spec) { s.Rootfs = "" }},
+		{"nonexistent rootfs", func(s *Spec) { s.Rootfs = filepath.Join(home, "missing") }},
+		{"host root as rootfs", func(s *Spec) { s.Rootfs = "/" }},
+		{"host usr as rootfs", func(s *Spec) { s.Rootfs = "/usr" }},
+		{"host usr in extra ro", func(s *Spec) { s.ExtraRO = []Mount{{Source: "/usr", Dest: "/usr", ReadOnly: true}} }},
+		{"host etc in extra ro", func(s *Spec) { s.ExtraRO = []Mount{{Source: "/etc", Dest: "/etc", ReadOnly: true}} }},
 		{"root workspace", func(s *Spec) { s.WorkspaceHost = "/" }},
 		{"host home workspace", func(s *Spec) { s.WorkspaceHost = home }},
 		{"escape guest workspace", func(s *Spec) { s.WorkspaceGuest = "/etc/foo" }},
@@ -199,9 +214,13 @@ func TestValidateSpecRejectsUnsafeInputs(t *testing.T) {
 	}
 }
 
-func TestDriverPrepareRejectsImageAndRoundTrips(t *testing.T) {
+func TestDriverPrepareRequiresImageAndRoundTrips(t *testing.T) {
 	tmp := t.TempDir()
 	helper := filepath.Join(tmp, "helper")
+	rootfs := filepath.Join(tmp, "rootfs")
+	if err := os.MkdirAll(rootfs, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(helper, []byte("ELF"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -211,12 +230,11 @@ func TestDriverPrepareRejectsImageAndRoundTrips(t *testing.T) {
 	}
 	_, err := drv.Prepare(context.Background(), wall.Spec{
 		ID:         "s1",
-		SessionDir: filepath.Join(tmp, "sess-img"),
+		SessionDir: filepath.Join(tmp, "sess-no-img"),
 		Helper:     helper,
-		Image:      &wall.ImageRef{Ref: "debian:trixie"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "Try:") {
-		t.Fatalf("Prepare with Image = %v, want error with Try: hint", err)
+		t.Fatalf("Prepare without Image = %v, want error with Try: hint", err)
 	}
 
 	sessDir := filepath.Join(tmp, "sess-ok")
@@ -224,6 +242,7 @@ func TestDriverPrepareRejectsImageAndRoundTrips(t *testing.T) {
 		ID:         "s2",
 		SessionDir: sessDir,
 		Helper:     helper,
+		Image:      &wall.ImageRef{Ref: "debian:trixie", Path: rootfs},
 		StateDirs:  []string{".claude/projects"},
 	})
 	if err != nil || sb == nil {
@@ -514,10 +533,15 @@ sys.exit(0)
 	}
 
 	sessDir := filepath.Join(tmp, "sess")
+	rootfs := filepath.Join(tmp, "rootfs")
+	if err := os.MkdirAll(rootfs, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	sb := NewSandbox(Spec{
 		SessionID:      "fake01",
 		SessionDir:     sessDir,
 		HelperExe:      helper,
+		Rootfs:         rootfs,
 		WorkspaceHost:  ws,
 		WorkspaceGuest: "/work/app",
 		StateHost:      state,
@@ -629,10 +653,15 @@ sys.exit(0)
 		t.Fatal(err)
 	}
 
+	rootfs := filepath.Join(tmp, "rootfs")
+	if err := os.MkdirAll(rootfs, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	sb := NewSandbox(Spec{
 		SessionID:      "delrace",
 		SessionDir:     filepath.Join(tmp, "sess"),
 		HelperExe:      helper,
+		Rootfs:         rootfs,
 		WorkspaceHost:  ws,
 		WorkspaceGuest: "/work/app",
 		StateHost:      state,

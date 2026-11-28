@@ -122,7 +122,7 @@ A **jail** (`internal/jail`) confines a single trusted-side command that handles
 | --- | --- | --- |
 | What runs inside | Guest init, holder, shadow terminal, agent and child shells | One trusted-side command (`vmm`, `converter`, `git` or `egress`; wired for `chv` VMM today) |
 | Lifetime and link | Whole sandbox, joined to the supervisor by `internal/link` | One command invocation, returning a normal `*exec.Cmd` |
-| Filesystem | Fresh `/home/agent`, filtered `/etc`, workspace under `/work/` and kept caches | Only system runtime paths and explicit files or folders the command needs; never `$HOME`, `$XDG_RUNTIME_DIR` or `/dev/vhost-*` |
+| Filesystem | Read-only pinned image root filesystem, fresh `/home/agent`, workspace under `/work/` and kept caches | Only system runtime paths and explicit files or folders the command needs; never `$HOME`, `$XDG_RUNTIME_DIR` or `/dev/vhost-*` |
 | Network | Always empty (or guest loopback proxy over `internal/link`) | `NetNone` (empty network namespace and `AF_INET`/`AF_INET6` blocked by seccomp) by default; `NetHost` for `egress` |
 | Mechanism on Linux | Process wall (bubblewrap + seccomp + Landlock), gVisor (`runsc`) or microVM (`cloud-hypervisor`) | Bubblewrap (`bwrap`) with a `go-seccomp-bpf` filter; falls back to `jail-exec` with `go-landlock` (ABI 3+) and `go-seccomp-bpf` when user namespaces are unavailable |
 | Groups | Maps uid/gid `1000` inside the wall (plus uid `900` for microVM holder) | Never calls `setgroups`, so a `vmm` jail keeps host supplementary groups such as `kvm` |

@@ -158,16 +158,18 @@ func findInstalledAgentBin(ag agents.Agent, searchPath string) string {
 }
 
 // resolveSandboxShell chooses the shell executable inside a sandbox:
-// preferred (from [sandbox] shell), else the host's login shell when it is a
-// system binary, else /bin/bash if present, else /bin/sh.
-func resolveSandboxShell(preferred string) string {
+// preferred (from [sandbox] shell), else /bin/bash if present in the session
+// image rootfs, else /bin/sh. Never inspects the host's login shell so the
+// sandbox does not depend on host-installed shells (decision 0061).
+func resolveSandboxShell(preferred, rootfs string) string {
 	if s := strings.TrimSpace(preferred); s != "" {
 		return s
 	}
-	if sh := LoginShell(); isSystemPath(sh) {
-		if fi, err := os.Stat(sh); err == nil && !fi.IsDir() {
+	if rootfs != "" {
+		if sh, ok := resolveInRootfs(rootfs, "/bin/bash"); ok {
 			return sh
 		}
+		return "/bin/sh"
 	}
 	if fi, err := os.Stat("/bin/bash"); err == nil && !fi.IsDir() {
 		return "/bin/bash"
@@ -191,7 +193,8 @@ func mapJoinedAgentArgv(primary *Manifest, a NewArgs) (argv []string, kind strin
 		if pref == "" && primary.Wall != nil {
 			pref = primary.Wall.Shell
 		}
-		argv = []string{resolveSandboxShell(pref)}
+		rootfs, _ := ResolveWallRootfs(primary)
+		argv = []string{resolveSandboxShell(pref, rootfs)}
 		return argv, kind, agent, known, nil, "", false, nil
 	}
 

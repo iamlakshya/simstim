@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/image/imagetest"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
@@ -31,6 +32,7 @@ func TestProcessWallPullBundleRunningAndStopped(t *testing.T) {
 
 	th := hosttest.New(t)
 	h, tr := th.ClientHost("box")
+	seededImg, _ := imagetest.SeedStore(t, paths.ImagesDir(), append(append([]string(nil), imagetest.CoreTools...), "git"))
 
 	// Set up a standalone git repo outside $HOME so process wall mounts it at /work/app.
 	repo := filepath.Join(th.Root, "app")
@@ -75,6 +77,9 @@ func TestProcessWallPullBundleRunningAndStopped(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("host.New(--wall process): %v", err)
+	}
+	if info.Wall == nil || info.Wall.ImageDigest != seededImg.PlatformDigest {
+		t.Fatalf("host.New(--wall process) wall = %+v, want ImageDigest %q", info.Wall, seededImg.PlatformDigest)
 	}
 	hosttest.WaitFor(t, 15*time.Second, "process wall session running", func() bool {
 		lm, err := host.LoadManifest(info.ID)

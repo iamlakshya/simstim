@@ -1,8 +1,6 @@
 package process
 
 import (
-	"bytes"
-	_ "embed"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,17 +10,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-
-	"github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/sandbox"
 )
-
-//go:embed etc.toml
-var etcTOML []byte
 
 // Guest paths inside every process-wall sandbox (isolation spec 7.1).
 const (
@@ -58,6 +50,7 @@ type BindData struct {
 type Spec struct {
 	SessionID      string
 	HelperExe      string
+	Rootfs         string
 	WorkspaceHost  string
 	WorkspaceGuest string
 	StateHost      string
@@ -87,34 +80,6 @@ type Plan struct {
 	GuestHelper string
 	StatePaths  []string
 	CachePaths  []string
-}
-
-type etcFile struct {
-	Entries []string `toml:"entries"`
-}
-
-var (
-	etcOnce    sync.Once
-	etcEntries []string
-	errEtcLoad error
-)
-
-// EtcAllowlist returns the sorted allowlist of /etc entries from etc.toml.
-func EtcAllowlist() ([]string, error) {
-	etcOnce.Do(func() {
-		var f etcFile
-		dec := toml.NewDecoder(bytes.NewReader(etcTOML))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&f); err != nil {
-			errEtcLoad = fmt.Errorf("parse etc.toml: %w", err)
-			return
-		}
-		etcEntries = slices.Clone(f.Entries)
-	})
-	if errEtcLoad != nil {
-		return nil, errEtcLoad
-	}
-	return slices.Clone(etcEntries), nil
 }
 
 // refusedStateFiles lists shell startup or hook files that must never be
@@ -147,7 +112,8 @@ var defaultPlanFS = planFS{
 }
 
 // BuildPlan validates spec and builds the bubblewrap argument list, synthetic
-// /etc files and Landlock path rules for a process-wall sandbox.
+// /etc files and Landlock path rules for a process-wall sandbox backed by the
+// session's read-only unpacked image rootfs (decision 0061).
 //
 // File descriptor slots reserved by Start():
 //   - fd 3: inherited internal/link socketpair (ExtraFiles[0])
@@ -174,10 +140,6 @@ func buildPlanWithFS(spec Spec, fsOps planFS) (*Plan, error) {
 		}
 		bwrapPath = p
 	}
-	etcList, err := EtcAllowlist()
-	if err != nil {
-		return nil, err
-	}
 
 	guestRun := GuestRunDir()
 	helperDir := filepath.Dir(spec.HelperExe)
@@ -189,18 +151,10 @@ func buildPlanWithFS(spec Spec, fsOps planFS) (*Plan, error) {
 		return nil, err
 	}
 
-	bindData := syntheticEtcFiles(spec.ShareNet, fsOps)
+	bindData := syntheticEtcFiles(spec.ShareNet)
 	args := namespaceArgs(spec)
-	args = appendSystemMounts(args, fsOps)
-	args = appendEtcMounts(args, etcList, bindData, fsOps)
-	args = append(args, "--dir", GuestHelperDir(), "--ro-bind", spec.HelperExe, guestHelper)
-	vtHost := filepath.Join(helperDir, brand.VTBinary)
-	if fi, serr := fsOps.stat(vtHost); serr == nil && !fi.IsDir() {
-		args = append(args, "--ro-bind", vtHost, GuestHelperDir()+"/"+brand.VTBinary)
-	}
-	for _, m := range spec.ExtraRO {
-		args = append(args, "--ro-bind", m.Source, m.Dest)
-	}
+	args = appendRootfsMounts(args, spec.Rootfs, bindData)
+	args = appendHelperAndExtraROMounts(args, spec, helperDir, guestHelper, fsOps)
 
 	args, statePaths, cachePaths := appendWritableMounts(args, spec, guestRun)
 	args = appendEnvArgs(args, spec, guestRun, llJSON)
@@ -226,6 +180,10 @@ func validateSpec(spec Spec, fsOps planFS) error {
 	if !filepath.IsAbs(spec.HelperExe) {
 		return errors.New("process wall: helper executable must be an absolute path. Try: check the host helper installation")
 	}
+	hostHome, _ := fsOps.homeDir()
+	if err := validateRootfs(spec.Rootfs, hostHome, fsOps); err != nil {
+		return err
+	}
 	if !filepath.IsAbs(spec.WorkspaceHost) {
 		return errors.New("process wall: host workspace must be an absolute path. Try: pass --dir with a full path")
 	}
@@ -233,10 +191,10 @@ func validateSpec(spec Spec, fsOps planFS) error {
 	if cleanHost == "/" {
 		return errors.New("process wall: refusing to mount / as the workspace. Try: choose a project directory with --dir")
 	}
-	if home, err := fsOps.homeDir(); err == nil && home != "" && cleanHost == filepath.Clean(home) {
+	if hostHome != "" && cleanHost == filepath.Clean(hostHome) {
 		return errors.New("process wall: refusing to mount the host home folder as the workspace. Try: choose a project directory with --dir")
 	}
-	if !strings.HasPrefix(spec.WorkspaceGuest, "/work/") || strings.Contains(spec.WorkspaceGuest, "..") {
+	if !validGuestWorkspace(spec.WorkspaceGuest) {
 		return fmt.Errorf("process wall: invalid guest workspace %q. Try: use a path under /work/", spec.WorkspaceGuest)
 	}
 	for _, rel := range spec.StateDirs {
@@ -267,8 +225,45 @@ func validateSpec(spec Spec, fsOps planFS) error {
 		if !filepath.IsAbs(m.Source) || !filepath.IsAbs(m.Dest) {
 			return fmt.Errorf("process wall: mount %q -> %q must use absolute paths. Try: use full paths", m.Source, m.Dest)
 		}
+		if isForbiddenHostSource(m.Source, hostHome) {
+			return fmt.Errorf("process wall: refusing to mount host folder %q into the sandbox. Try: use the session image and session workspace only", m.Source)
+		}
 	}
 	return nil
+}
+
+func validateRootfs(rootfs, hostHome string, fsOps planFS) error {
+	if strings.TrimSpace(rootfs) == "" {
+		return errors.New("process wall: missing session image root file system. Try: run " + brand.Name + " image pull default <host>")
+	}
+	if !filepath.IsAbs(rootfs) {
+		return fmt.Errorf("process wall: session image root file system %q must be an absolute path. Try: re-pull the session image", rootfs)
+	}
+	clean := filepath.Clean(rootfs)
+	if isForbiddenHostSource(clean, hostHome) {
+		return fmt.Errorf("process wall: refusing to use host directory %q as the session root file system. Try: pull a session image first", rootfs)
+	}
+	fi, err := fsOps.stat(clean)
+	if err != nil || !fi.IsDir() {
+		return fmt.Errorf("process wall: session image root file system %q is missing. Try: run "+brand.Name+" image pull default <host>", rootfs)
+	}
+	return nil
+}
+
+func isForbiddenHostSource(src, hostHome string) bool {
+	c := filepath.Clean(src)
+	switch c {
+	case "/", "/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64":
+		return true
+	}
+	return hostHome != "" && c == filepath.Clean(hostHome)
+}
+
+func validGuestWorkspace(guest string) bool {
+	if strings.Contains(guest, "..") {
+		return false
+	}
+	return guest == "/work" || strings.HasPrefix(guest, "/work/")
 }
 
 func validateStateDir(rel string) error {
@@ -307,188 +302,74 @@ func namespaceArgs(spec Spec) []string {
 	return args
 }
 
-func appendSystemMounts(args []string, fsOps planFS) []string {
-	args = append(args, "--proc", "/proc", "--dev", "/dev")
-	if _, err := fsOps.stat("/usr"); err == nil {
-		args = append(args, "--ro-bind", "/usr", "/usr")
-	}
-	for _, dir := range []string{"/bin", "/sbin", "/lib", "/lib64"} {
-		fi, err := fsOps.lstat(dir)
-		if err != nil {
-			continue
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			if target, rerr := fsOps.readlink(dir); rerr == nil && target != "" {
-				args = append(args, "--symlink", target, dir)
-			}
-			continue
-		}
-		if fi.IsDir() {
-			args = append(args, "--ro-bind", dir, dir)
-		}
-	}
-	return args
-}
-
-func appendEtcMounts(args, etcList []string, bindData []BindData, fsOps planFS) []string {
-	args = append(args, "--dir", "/etc")
-	for _, entry := range etcList {
-		if entry == "" || strings.Contains(entry, "/") || entry == "." || entry == ".." {
-			continue
-		}
-		p := "/etc/" + entry
-		if _, err := fsOps.stat(p); err == nil {
-			args = append(args, "--ro-bind", p, p)
-		}
-	}
+func appendRootfsMounts(args []string, rootfs string, bindData []BindData) []string {
+	args = append(args,
+		"--ro-bind", filepath.Clean(rootfs), "/",
+		"--proc", "/proc",
+		"--dev", "/dev",
+	)
 	for i, bd := range bindData {
 		args = append(args, "--perms", "0444", "--ro-bind-data", strconv.Itoa(firstBindDataF+i), bd.Dest)
 	}
 	return args
 }
 
-func syntheticEtcFiles(shareNet bool, fsOps planFS) []BindData {
-	resolv := []byte("# Direct DNS is disabled in this sandbox; use the HTTP proxy.\n")
-	if shareNet {
-		if b, err := os.ReadFile("/etc/resolv.conf"); err == nil && len(b) > 0 {
-			resolv = b
+func appendHelperAndExtraROMounts(args []string, spec Spec, helperDir, guestHelper string, fsOps planFS) []string {
+	optBrand := "/opt/" + brand.Name
+	var agentRO, otherOptRO, otherRO []Mount
+	for _, m := range spec.ExtraRO {
+		switch {
+		case m.Dest == "/opt/agents" || strings.HasPrefix(m.Dest, "/opt/agents/"):
+			agentRO = append(agentRO, m)
+		case strings.HasPrefix(m.Dest, "/opt/"):
+			otherOptRO = append(otherOptRO, m)
+		default:
+			otherRO = append(otherRO, m)
 		}
 	}
-	_ = fsOps
-	return []BindData{
-		{
-			Name: "etc-passwd",
-			Dest: "/etc/passwd",
-			Data: []byte("root:x:0:0:root:/root:/bin/sh\nagent:x:1000:1000:agent:/home/agent:/bin/sh\n"),
-		},
-		{
-			Name: "etc-group",
-			Dest: "/etc/group",
-			Data: []byte("root:x:0:\nagent:x:1000:\n"),
-		},
-		{
-			Name: "etc-hosts",
-			Dest: "/etc/hosts",
-			Data: []byte("127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"),
-		},
-		{
-			Name: "etc-resolv.conf",
-			Dest: "/etc/resolv.conf",
-			Data: resolv,
-		},
-	}
-}
 
-func appendWritableMounts(args []string, spec Spec, guestRun string) (outArgs, statePaths, cachePaths []string) {
-	args = append(args,
-		"--tmpfs", "/tmp",
-		"--tmpfs", "/var/tmp",
-		"--tmpfs", "/run",
-		"--perms", "0700", "--dir", guestRun,
-		"--perms", "0700", "--tmpfs", GuestHome,
-	)
-	mounted := map[string]bool{}
-	statePaths = make([]string, 0, len(spec.StateDirs))
-	for _, rel := range spec.StateDirs {
-		clean := filepath.Clean(rel)
-		slash := filepath.ToSlash(clean)
-		mounted[slash] = true
-		hostPath := filepath.Join(spec.StateHost, clean)
-		guestPath := GuestHome + "/" + slash
-		statePaths = append(statePaths, hostPath)
-		args = append(args, "--bind", hostPath, guestPath)
-	}
-	cachePaths = make([]string, 0, len(spec.CacheDirs))
-	for _, rel := range sandbox.SortMountOrder(spec.CacheDirs) {
-		clean := filepath.Clean(rel)
-		slash := filepath.ToSlash(clean)
-		if mounted[slash] {
-			continue
+	// Only overlay /opt with a remounted-RO tmpfs when a caller mounts an
+	// ExtraRO path under /opt outside /opt/<brand> and /opt/agents; otherwise
+	// keep /opt from the session image visible and mount /opt/<brand> and
+	// /opt/agents independently.
+	if len(otherOptRO) > 0 {
+		args = append(args, "--perms", "0755", "--tmpfs", "/opt")
+		args = appendHelperBinds(args, spec.HelperExe, helperDir, guestHelper, fsOps)
+		for _, m := range agentRO {
+			args = append(args, "--ro-bind", m.Source, m.Dest)
 		}
-		mounted[slash] = true
-		hostPath := filepath.Join(spec.CacheHost, clean)
-		guestPath := GuestHome + "/" + slash
-		cachePaths = append(cachePaths, hostPath)
-		args = append(args, "--bind", hostPath, guestPath)
-	}
-	if spec.KeepHost != "" && len(spec.KeepFiles) > 0 {
-		statePaths = append(statePaths, spec.KeepHost)
-		args = append(args, "--bind", spec.KeepHost, guestRun+"/keep")
-	}
-	args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
-	for _, m := range spec.ExtraRW {
-		args = append(args, "--bind", m.Source, m.Dest)
-	}
-	args = append(args, "--chdir", spec.WorkspaceGuest)
-	return args, statePaths, cachePaths
-}
-
-func appendEnvArgs(args []string, spec Spec, guestRun, llJSON string) []string {
-	guestPATH := spec.GuestPATH
-	if guestPATH == "" {
-		guestPATH = "/usr/local/bin:/usr/bin:/bin"
-	}
-	args = append(args,
-		"--clearenv",
-		"--setenv", "HOME", GuestHome,
-		"--setenv", "USER", "agent",
-		"--setenv", "LOGNAME", "agent",
-		"--setenv", "LANG", "C.UTF-8",
-		"--setenv", "PATH", guestPATH,
-		"--setenv", brand.Env("GUEST_RUN_DIR"), guestRun,
-		"--setenv", LandlockEnvVar(), llJSON,
-	)
-	for _, kv := range spec.ExtraEnv {
-		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
-			args = append(args, "--setenv", k, v)
+		for _, m := range otherOptRO {
+			args = append(args, "--ro-bind", m.Source, m.Dest)
 		}
+		args = append(args, "--remount-ro", "/opt")
+	} else {
+		args = append(args, "--perms", "0755", "--tmpfs", optBrand)
+		args = appendHelperBinds(args, spec.HelperExe, helperDir, guestHelper, fsOps)
+		args = append(args, "--remount-ro", optBrand)
+		if len(agentRO) == 1 && agentRO[0].Dest == "/opt/agents" {
+			args = append(args, "--ro-bind", agentRO[0].Source, "/opt/agents")
+		} else if len(agentRO) > 0 {
+			args = append(args, "--perms", "0755", "--tmpfs", "/opt/agents")
+			for _, m := range agentRO {
+				args = append(args, "--ro-bind", m.Source, m.Dest)
+			}
+			args = append(args, "--remount-ro", "/opt/agents")
+		}
+	}
+	for _, m := range otherRO {
+		args = append(args, "--ro-bind", m.Source, m.Dest)
 	}
 	return args
 }
 
-func buildLandlockConfig(spec Spec, guestRun string, fsOps planFS) LandlockConfig {
-	rwDirs := make([]string, 0, 5+len(spec.ExtraRW))
-	var rwFiles []string
-	rwDirs = append(rwDirs,
-		spec.WorkspaceGuest,
-		GuestHome,
-		"/tmp",
-		"/var/tmp",
-		guestRun,
+func appendHelperBinds(args []string, helperExe, helperDir, guestHelper string, fsOps planFS) []string {
+	args = append(args,
+		"--perms", "0755", "--dir", GuestHelperDir(),
+		"--ro-bind", helperExe, guestHelper,
 	)
-	for _, m := range spec.ExtraRW {
-		if fi, err := fsOps.stat(m.Source); err == nil && !fi.IsDir() {
-			rwFiles = append(rwFiles, m.Dest)
-			continue
-		}
-		rwDirs = append(rwDirs, m.Dest)
+	vtHost := filepath.Join(helperDir, brand.VTBinary)
+	if fi, serr := fsOps.stat(vtHost); serr == nil && !fi.IsDir() {
+		args = append(args, "--ro-bind", vtHost, GuestHelperDir()+"/"+brand.VTBinary)
 	}
-	return LandlockConfig{
-		// The mount namespace already hides host home, host runtime sockets,
-		// host /etc secrets and foreign sessions. Allowing read-only on "/"
-		// permits directory listings and reading the mounted system/agent trees
-		// while blocking every write outside rwDirs and /dev/{pts,shm,null,...}.
-		RODirs:  []string{"/"},
-		RWDirs:  rwDirs,
-		RWFiles: rwFiles,
-	}
-}
-
-// WorkspaceGuestPath returns the guest path under /work/ for a host workspace.
-func WorkspaceGuestPath(hostWorkspace string) string {
-	base := filepath.Base(filepath.Clean(hostWorkspace))
-	var sb strings.Builder
-	for _, r := range base {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
-			sb.WriteRune(r)
-		default:
-			sb.WriteRune('_')
-		}
-	}
-	clean := strings.TrimLeft(sb.String(), ".")
-	if clean == "" {
-		clean = "workspace"
-	}
-	return "/work/" + clean
+	return args
 }

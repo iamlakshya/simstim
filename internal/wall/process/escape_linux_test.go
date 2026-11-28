@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/image/imagetest"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
@@ -45,7 +46,11 @@ func TestDriverPrepareAndOpen(t *testing.T) {
 	tmp := t.TempDir()
 	sessDir := filepath.Join(tmp, "sess")
 	ws := filepath.Join(tmp, "repo")
+	rootfs := filepath.Join(tmp, "rootfs")
 	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rootfs, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	drv := Driver{}
@@ -54,6 +59,7 @@ func TestDriverPrepareAndOpen(t *testing.T) {
 		ID:         "s1234567",
 		SessionDir: sessDir,
 		Helper:     "/usr/local/bin/" + brand.HostBinary,
+		Image:      &wall.ImageRef{Path: rootfs},
 		Mounts:     []wall.Mount{{Host: ws, Guest: "/work/repo", Write: true}},
 		StateDirs:  []string{".claude/projects"},
 	})
@@ -110,9 +116,11 @@ func TestProcessWallEscapeSuite(t *testing.T) {
 	}
 
 	hostHome, _ := os.UserHomeDir()
+	rootfs := imagetest.BuildRootfs(t, []string{"sh", "python3", "ldconfig"}, testBin)
 	spec := Spec{
 		SessionID:      "esctest1",
 		HelperExe:      testBin,
+		Rootfs:         rootfs,
 		WorkspaceHost:  ws,
 		WorkspaceGuest: "/work/repo",
 		StateHost:      stateDir,

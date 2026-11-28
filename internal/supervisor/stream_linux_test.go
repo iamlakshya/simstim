@@ -18,6 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/image/imagetest"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supervisor"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -44,6 +45,7 @@ func TestProcessWallSFTPExecAndPullEndToEnd(t *testing.T) {
 
 	th := hosttest.New(t)
 	h, tr := th.ClientHost("box")
+	seededImg, _ := imagetest.SeedStore(t, paths.ImagesDir(), append(append([]string(nil), imagetest.CoreTools...), "git"))
 
 	wsHost := filepath.Join(th.Home, "m1")
 	if err := os.MkdirAll(wsHost, 0o700); err != nil {
@@ -93,6 +95,12 @@ func TestProcessWallSFTPExecAndPullEndToEnd(t *testing.T) {
 		Term:   host.TermInfo{Term: "xterm-256color", Cols: 80, Rows: 24},
 		Run:    host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 		Status: host.Status{State: host.StateStarting, Since: now},
+		Image: &host.ManifestImage{
+			Ref:            seededImg.Ref,
+			Digest:         seededImg.Digest,
+			PlatformDigest: seededImg.PlatformDigest,
+			RootHash:       seededImg.RootHash,
+		},
 		Wall: &host.WallRecord{
 			Level:          "process",
 			Driver:         process.DriverName,

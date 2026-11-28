@@ -97,7 +97,7 @@ func newCmd() *cobra.Command {
 	addProfile(cmd, &o.profile, "policy profile from [profiles.<name>] in config.toml")
 	cmd.Flags().StringSliceVar(&o.allow, "allow", nil, "allow a network destination for this session (repeatable, or comma-separated)")
 	cmd.Flags().StringSliceVar(&o.deny, "deny", nil, "deny a network destination for this session (repeatable, or comma-separated)")
-	cmd.Flags().StringVar(&o.image, "image", "", "microvm image reference or saved image name (default: sandbox.image in config.toml)")
+	cmd.Flags().StringVar(&o.image, "image", "", "session image reference or digest (default: sandbox.image in config.toml)")
 	cmd.Flags().BoolVar(&o.keepSystem, "keep-system", false, "keep microvm root filesystem changes across stops (default: reset)")
 	cmd.Flags().BoolVar(&o.docker, "docker", false, "start the image's dockerd on first use inside a microvm (see sandbox.docker in config.toml)")
 	addIn(cmd, &o.in, "start this session inside an existing session's sandbox")

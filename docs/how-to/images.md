@@ -1,17 +1,19 @@
 # Manage session images
 
-Microvm sandboxes boot from read-only ext4 disk images with a dm-verity Merkle tree, built from OCI images that your laptop pins by digest. The host never chooses which digest to trust, and no registry login ever leaves your laptop.
+Walled sessions (`process`, `gvisor` and `microvm`) run on read-only root filesystems built from OCI images that your laptop pins by digest. Each image in the host's content-addressed store keeps both an ext4 disk image with a dm-verity Merkle tree (for `microvm`) and a sealed read-only unpacked root filesystem directory (for `process` and `gvisor`), so no wall mounts the host's `/usr` or `/etc`. The host never chooses which digest to trust, and no registry login ever leaves your laptop.
 
 ## The default image
 
-The default session image is the official Debian `buildpack-deps:trixie-scm` image, which includes `git`, `curl` and CA certificates with no proprietary agents. simstim pins its OCI index digest and its per-architecture (`amd64` and `arm64`) dm-verity check values.
+The default session image is the official Debian `buildpack-deps:trixie-scm` image, which includes `git`, `curl`, `python3`, `ssh` and CA certificates with no proprietary agents. simstim pins its OCI index digest and its per-architecture (`amd64` and `arm64`) dm-verity check values.
 
-Pull it onto a host:
+On the first `process` or `gvisor` start, the host pulls and unpacks the default image automatically if it is not yet cached. You can also pull it onto a host ahead of time:
 
 <!-- test: help (needs a host and registry access) -->
 ```sh
 simstim image pull default my-server
 ```
+
+Every walled session records the pinned image digest in its manifest, and `simstim show` prints it as `Image digest`. To run a session on a different pinned image from the host store, pass `--image <ref>` to `new` or set `[sandbox] image` in `config.toml`.
 
 ## Pull and pin another OCI image
 

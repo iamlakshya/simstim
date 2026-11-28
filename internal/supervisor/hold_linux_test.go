@@ -49,6 +49,7 @@ func TestSupervisorProcessWallHoldAndApprovalLive(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	img, _ := seedSupervisorTestImage(t)
 
 	helperBin := buildTestHelper(t, ctx, tmp)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +132,7 @@ func TestSupervisorProcessWallHoldAndApprovalLive(t *testing.T) {
 			Term:   host.TermInfo{Term: "xterm-256color", Cols: 80, Rows: 24},
 			Run:    host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 			Status: host.Status{State: host.StateStarting, Since: now},
+			Image:  img,
 			Wall: &host.WallRecord{
 				Level:          "process",
 				Driver:         process.DriverName,

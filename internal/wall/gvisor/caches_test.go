@@ -6,19 +6,19 @@ import (
 )
 
 func TestBuildBundlePlanCacheMountsAndRefusals(t *testing.T) {
+	rootfs := t.TempDir()
 	fsOps := bundleFS{
-		homeDir:  func() (string, error) { return "/home/dev", nil },
-		getuid:   func() int { return 1000 },
-		getgid:   func() int { return 1000 },
-		stat:     defaultBundleFS.stat,
-		lstat:    defaultBundleFS.lstat,
-		readlink: defaultBundleFS.readlink,
+		homeDir: func() (string, error) { return "/home/dev", nil },
+		getuid:  func() int { return 1000 },
+		getgid:  func() int { return 1000 },
+		stat:    defaultBundleFS.stat,
 	}
 
 	plan, err := buildBundlePlanWithFS("/tmp/bundle", Spec{
 		SessionID:      "gvcache1",
 		SessionDir:     "/tmp/sess",
 		HelperExe:      "/usr/local/bin/helper",
+		Rootfs:         rootfs,
 		WorkspaceHost:  "/tmp/work",
 		WorkspaceGuest: "/work/app",
 		StateHost:      "/tmp/sess/state",
@@ -46,9 +46,9 @@ func TestBuildBundlePlanCacheMountsAndRefusals(t *testing.T) {
 	}
 
 	for _, bad := range []Spec{
-		{SessionID: "gv1", HelperExe: "/usr/bin/h", WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w", CacheHost: "/tmp/c", CacheDirs: []string{".cargo/bin"}},
-		{SessionID: "gv1", HelperExe: "/usr/bin/h", WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w", CacheHost: "/tmp/c", CacheDirs: []string{"../escape"}},
-		{SessionID: "gv1", HelperExe: "/usr/bin/h", WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w", CacheDirs: []string{".npm/_cacache"}},
+		{SessionID: "gv1", HelperExe: "/usr/bin/h", Rootfs: rootfs, WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w", CacheHost: "/tmp/c", CacheDirs: []string{".cargo/bin"}},
+		{SessionID: "gv1", HelperExe: "/usr/bin/h", Rootfs: rootfs, WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w", CacheHost: "/tmp/c", CacheDirs: []string{"../escape"}},
+		{SessionID: "gv1", HelperExe: "/usr/bin/h", Rootfs: rootfs, WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w", CacheDirs: []string{".npm/_cacache"}},
 	} {
 		if _, err := buildBundlePlanWithFS("/tmp/bundle", bad, fsOps); err == nil {
 			t.Errorf("buildBundlePlanWithFS(%+v) succeeded, want error", bad.CacheDirs)

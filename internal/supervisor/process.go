@@ -31,8 +31,26 @@ func (p *processSandbox) Wait() Exit {
 	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
 }
 
-// NewProcessSandbox builds a bubblewrap process-wall Sandbox from m.
+// failingSandbox fails closed on Start when a manifest's pinned image rootfs
+// cannot be resolved or verified.
+type failingSandbox struct {
+	err error
+}
+
+func (f *failingSandbox) Start(context.Context) (net.Conn, error) { return nil, f.err }
+func (*failingSandbox) Stop(context.Context, time.Duration) error { return nil }
+func (*failingSandbox) Kill() error                               { return nil }
+func (*failingSandbox) Destroy() error                            { return nil }
+func (*failingSandbox) Stderr() string                            { return "" }
+func (f *failingSandbox) Wait() Exit                              { return Exit{Code: 1, Err: f.err} }
+
+// NewProcessSandbox builds a bubblewrap process-wall Sandbox from m backed by
+// the session's verified read-only unpacked image rootfs (decision 0061).
 func NewProcessSandbox(id, helperExe string, m *host.Manifest) Sandbox {
+	rootfsDir, err := host.ResolveWallRootfs(m)
+	if err != nil {
+		return &failingSandbox{err: err}
+	}
 	wsHost := m.Cwd
 	wsGuest := process.WorkspaceGuestPath(wsHost)
 	var stateDirs, cacheDirs, keepFiles []string
@@ -68,6 +86,7 @@ func NewProcessSandbox(id, helperExe string, m *host.Manifest) Sandbox {
 		inner: process.NewSandbox(process.Spec{
 			SessionID:      id,
 			HelperExe:      helperExe,
+			Rootfs:         rootfsDir,
 			WorkspaceHost:  wsHost,
 			WorkspaceGuest: wsGuest,
 			StateHost:      paths.SessionStateDir(id),

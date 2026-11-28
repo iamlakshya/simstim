@@ -192,7 +192,7 @@ func pickAgent(a NewArgs) (argv []string, kind string, agent agents.Agent, known
 	default:
 		return nil, "", agent, known, UserError("unknown_agent", fmt.Sprintf("unknown agent %q", a.Agent), "Pick one of the listed agents, or pass a command.")
 	}
-	return argv, kind, agent, known, nil
+	return slices.Clone(argv), kind, agent, known, nil
 }
 
 // sessionEnv returns the agent's environment: the login environment, the

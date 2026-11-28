@@ -267,7 +267,8 @@ func resumeArgv(m *Manifest) ([]string, string, error) {
 				if m.Wall != nil {
 					pref = m.Wall.Shell
 				}
-				argv[i] = resolveSandboxShell(pref)
+				rootfs, _ := ResolveWallRootfs(m)
+				argv[i] = resolveSandboxShell(pref, rootfs)
 			} else {
 				argv[i] = LoginShell()
 			}

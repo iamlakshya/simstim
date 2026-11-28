@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -144,6 +145,7 @@ func TestSupervisorProcessWallInterceptionAndNoPrivateKeyOnDisk(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	img, rfDir := seedSupervisorTestImage(t)
 
 	helperBin := buildTestHelper(t, ctx, tmp)
 	mockReg, upTLS := startMockNPMRegistry(t)
@@ -158,8 +160,8 @@ func TestSupervisorProcessWallInterceptionAndNoPrivateKeyOnDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	useRealNPM := hasSandboxTool("npm")
-	useRealCurl := hasSandboxTool("curl")
+	useRealNPM := hasRootfsTool(rfDir, "npm")
+	useRealCurl := hasRootfsTool(rfDir, "curl")
 
 	makeEgressStarter := func() func(context.Context, string, egress.StartArgs, egress.AuditSink) (*egress.Client, func(), error) {
 		return func(initCtx context.Context, id string, args egress.StartArgs, sink egress.AuditSink) (*egress.Client, func(), error) {
@@ -228,6 +230,7 @@ func TestSupervisorProcessWallInterceptionAndNoPrivateKeyOnDisk(t *testing.T) {
 			Term:   host.TermInfo{Term: "xterm-256color", Cols: 80, Rows: 24},
 			Run:    host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 			Status: host.Status{State: host.StateStarting, Since: now},
+			Image:  img,
 			Wall: &host.WallRecord{
 				Level:          "process",
 				Driver:         process.DriverName,
@@ -276,13 +279,9 @@ func TestSupervisorProcessWallInterceptionAndNoPrivateKeyOnDisk(t *testing.T) {
 		}
 
 		// While the session is running, verify ZERO files on the host contain
-		// PRIVATE KEY under DataDir, StateDir, RuntimeDir or SessionDir.
-		assertNoSecretOnDisk(t, "PRIVATE KEY",
-			paths.DataDir(),
-			paths.StateDir(),
-			paths.RuntimeDir(),
-			paths.SessionDir(id),
-		)
+		// PRIVATE KEY under DataDir (outside the read-only OS image rootfs),
+		// StateDir, RuntimeDir or SessionDir.
+		assertNoPrivateKeyOnDisk(t, id)
 
 		w := proto.NewWriter(conn)
 		rd := bufio.NewReaderSize(conn, 64<<10)
@@ -344,12 +343,7 @@ func TestSupervisorProcessWallInterceptionAndNoPrivateKeyOnDisk(t *testing.T) {
 		_ = conn.Close()
 
 		// Scan again after intercepted requests completed.
-		assertNoSecretOnDisk(t, "PRIVATE KEY",
-			paths.DataDir(),
-			paths.StateDir(),
-			paths.RuntimeDir(),
-			paths.SessionDir(id),
-		)
+		assertNoPrivateKeyOnDisk(t, id)
 
 		if _, err := host.HolderRequest(id, "kill", nil, 5*time.Second); err != nil {
 			t.Fatalf("kill %s: %v", id, err)
@@ -430,6 +424,48 @@ except urllib.error.HTTPError as e:
 func hasSandboxTool(name string) bool {
 	for _, dir := range []string{"/usr/local/bin", "/usr/bin", "/bin"} {
 		fi, err := os.Stat(filepath.Join(dir, name))
+		if err == nil && !fi.IsDir() && fi.Mode().Perm()&0o111 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func assertNoPrivateKeyOnDisk(t *testing.T, id string) {
+	t.Helper()
+	needle := []byte("PRIVATE KEY")
+	imgPrefix := filepath.Clean(paths.ImagesDir()) + string(filepath.Separator)
+	for _, root := range []string{paths.DataDir(), paths.StateDir(), paths.RuntimeDir(), paths.SessionDir(id)} {
+		if root == "" {
+			continue
+		}
+		if _, err := os.Stat(root); os.IsNotExist(err) {
+			continue
+		}
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return filepath.SkipDir
+			}
+			// Skip read-only unpacked OS rootfs trees inside the image store
+			// (system libraries like libcrypto.so contain the literal string "PRIVATE KEY").
+			if d.IsDir() && d.Name() == "rootfs" && strings.HasPrefix(p, imgPrefix) {
+				return filepath.SkipDir
+			}
+			if d.IsDir() || !d.Type().IsRegular() {
+				return nil
+			}
+			b, rerr := os.ReadFile(p)
+			if rerr == nil && bytes.Contains(b, needle) {
+				t.Errorf("private key material leaked on disk in %s", p)
+			}
+			return nil
+		})
+	}
+}
+
+func hasRootfsTool(rootfs, name string) bool {
+	for _, dir := range []string{"usr/local/bin", "usr/bin", "bin"} {
+		fi, err := os.Stat(filepath.Join(rootfs, dir, name))
 		if err == nil && !fi.IsDir() && fi.Mode().Perm()&0o111 != 0 {
 			return true
 		}

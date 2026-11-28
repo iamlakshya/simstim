@@ -35,7 +35,7 @@ Your global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secre
 | `sandbox.copy_in` | array of string | — | Lists laptop paths (or laptop:guest pairs) copied into each new session at start over SFTP. Paths under your home land under /home/agent; other paths land under /mnt/<name>. `new --copy` adds more. |
 | `sandbox.copy_max` | string | `"64M"` | Caps the total bytes copied by copy_in and --copy at one start (default "64M"). |
 | `sandbox.seed_max` | string | `"512M"` | Caps the size of each git bundle created by --seed (default "512M"). |
-| `sandbox.image` | string | — | Names the OCI image reference or saved image for microvm sessions. `new --image` overrides it for one session. |
+| `sandbox.image` | string | — | Names the OCI image reference or saved image for walled sessions (`process`, `gvisor`, `microvm`). `new --image` overrides it. |
 | `sandbox.system` | string | `"reset"` | Says whether a microvm's root filesystem resets at each start ("reset", the default) or keeps its changes on the session disk ("keep"). `new --keep-system` sets "keep" for one session. |
 | `sandbox.sudo` | boolean | `false` | Lets the user `agent` run sudo without a password inside a microvm sandbox. Refused on process and gvisor walls with sudo_wall. |
 | `sandbox.docker` | boolean | `false` | Starts the image's dockerd on first use inside a microvm sandbox and adds `agent` to the docker group. `new --docker` turns it on for one session. Refused on process and gvisor walls with docker_wall. |

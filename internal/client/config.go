@@ -159,8 +159,8 @@ type Settings struct {
 		// SeedMax caps the size of each git bundle created by --seed (default
 		// "512M").
 		SeedMax string `toml:"seed_max"`
-		// Image names the OCI image reference or saved image for microvm
-		// sessions. `new --image` overrides it for one session.
+		// Image names the OCI image reference or saved image for walled
+		// sessions (`process`, `gvisor`, `microvm`). `new --image` overrides it.
 		Image string `toml:"image"`
 		// System says whether a microvm's root filesystem resets at each start
 		// ("reset", the default) or keeps its changes on the session disk

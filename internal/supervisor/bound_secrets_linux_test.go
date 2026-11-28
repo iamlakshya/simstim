@@ -345,6 +345,7 @@ func TestSupervisorProcessWallBoundSecretsEndToEnd(t *testing.T) {
 		t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))
+		img, _ := seedSupervisorTestImage(t)
 
 		wsHost := filepath.Join(subTmp, "repo")
 		if err := os.MkdirAll(wsHost, 0o700); err != nil {
@@ -417,6 +418,7 @@ print("CLAUDE_DONE")
 			Run:     host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 			Status:  host.Status{State: host.StateStarting, Since: now},
 			Secrets: []string{"ANTHROPIC_API_KEY"},
+			Image:   img,
 			Wall: &host.WallRecord{
 				Level:          "process",
 				Driver:         process.DriverName,
@@ -504,6 +506,7 @@ print("CLAUDE_DONE")
 		t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))
+		img, _ := seedSupervisorTestImage(t)
 
 		// Sentinel in host user's own ~/.codex/config.toml must NEVER be modified.
 		hostCodexCfg := filepath.Join(subTmp, ".codex", "config.toml")
@@ -566,6 +569,7 @@ print("CODEX_DONE")
 			Run:     host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 			Status:  host.Status{State: host.StateStarting, Since: now},
 			Secrets: []string{"OPENAI_API_KEY"},
+			Image:   img,
 			Wall: &host.WallRecord{
 				Level:          "process",
 				Driver:         process.DriverName,
@@ -652,6 +656,7 @@ print("CODEX_DONE")
 		t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))
+		img, _ := seedSupervisorTestImage(t)
 
 		wsHost := filepath.Join(subTmp, "repo")
 		if err := os.MkdirAll(wsHost, 0o700); err != nil {
@@ -685,6 +690,7 @@ print("CODEX_DONE")
 			Run:     host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 			Status:  host.Status{State: host.StateStarting, Since: now},
 			Secrets: []string{"ACME_KEY", "EXPOSED_VAR"},
+			Image:   img,
 			Wall: &host.WallRecord{
 				Level:          "process",
 				Driver:         process.DriverName,
@@ -829,6 +835,7 @@ func TestLiveHostABoundSecretsRealAgents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		img, _ := seedSupervisorTestImage(t, resolved)
 		guestBin := "/opt/agents/bin/" + filepath.Base(realBin)
 		realKey := randomHexSecret(t, secretPrefix)
 
@@ -881,6 +888,7 @@ print("DUMP_OK=1")'; echo "LIVE_AGENT_DONE"; sleep 30`,
 			Run:     host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
 			Status:  host.Status{State: host.StateStarting, Since: now},
 			Secrets: []string{secretName},
+			Image:   img,
 			Wall: &host.WallRecord{
 				Level:          "process",
 				Driver:         process.DriverName,
