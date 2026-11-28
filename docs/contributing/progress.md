@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 62 |
-| To do | 37 |
+| Done | 63 |
+| To do | 36 |
 | **All** | **99** |
 
 ## Current focus
@@ -78,7 +78,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | H16 | 4 | Day 1 | To do | Reach a host behind NAT |
 | H20 | 4 | Day 1 | To do | Machines that join |
 | H21 | 4 | Day 1 | Done | A Mac as a host |
-| C1 | cli | Day 1 | To do | The grammar record |
+| C1 | cli | Day 1 | Done | The grammar record |
 | C2 | cli | Day 1 | Done | Errors, suggestions and exit codes |
 | C4 | cli | Day 1 | Done | Prompts, pickers and machine output |
 | C3 | cli | Day 1 | Done | Help that teaches |
