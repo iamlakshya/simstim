@@ -26,6 +26,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 )
 
 // Options tunes supervisor intervals, mostly for fast tests. Zero fields use
@@ -129,9 +130,9 @@ type Supervisor struct {
 }
 
 // Run supervises session id using the wall driver recorded in its manifest
-// ("chv" via Cloud Hypervisor, "process" via bubblewrap, "gvisor" via upstream
-// runsc, or "plain" for the test driver). It returns when the sandbox has ended
-// and the session is stopped, ended or killed.
+// ("chv" via Cloud Hypervisor, "firecracker" via Firecracker, "process" via
+// bubblewrap, "gvisor" via upstream runsc, or "plain" for the test driver). It
+// returns when the sandbox has ended and the session is stopped, ended or killed.
 func Run(id string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -143,7 +144,7 @@ func Run(id string) error {
 	}
 	if m.Wall != nil {
 		switch m.Wall.Driver {
-		case chv.DriverName:
+		case chv.DriverName, firecracker.DriverName:
 			return runMicroVM(id, exe, m)
 		case "process":
 			sb := NewProcessSandbox(id, exe, m)
@@ -303,7 +304,7 @@ func (s *Supervisor) closeSocket() {
 
 func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error {
 	bootTimeout := 15 * time.Second
-	if s.m != nil && s.m.Wall != nil && s.m.Wall.Driver == chv.DriverName {
+	if s.m != nil && s.m.Wall != nil && isMicroVMDriver(s.m.Wall.Driver) {
 		bootTimeout = chv.DefaultBootTimeout
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bootTimeout)

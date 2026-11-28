@@ -18,6 +18,14 @@ watch = "github"
 tag = "v{version}"
 
 [[pin]]
+name = "firecracker"
+repo = "firecracker-microvm/firecracker"
+ref = "v1.18.0"
+commit = "eaf83bb718a559d324613d566eaf776b31a62340"
+watch = "github"
+tag = "v{version}"
+
+[[pin]]
 name = "kata-kernel"
 repo = "kata-containers/kata-containers"
 ref = "4.4.0"
@@ -49,3 +57,14 @@ arm64 = { url = "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/d
 remote_amd64 = { url = "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/ch-remote-static", sha256 = "2a77651c6a628a5a0edf9ec07b79a2996104577662489ec670ae65511f17ba69", size = 1135192 }
 remote_arm64 = { url = "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/ch-remote-static-aarch64", sha256 = "b637ca7ecba7e1cbe020926a1137504ad59ff7936f005fe593a9d0353e8583fb", size = 970744 }
 source = { url = "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-v55.0.tar.xz", sha256 = "20cdf2d0cc5ff73d35ee978dab352563ccac78f83d14c686e204c07497771208", size = 32738340 }
+
+[[vmm]]
+name = "firecracker"
+version = "1.18.0"
+advisory_floor = "1.17.0"
+licence = "Apache-2.0"
+host_kernel = "5.10,6.1,6.18"
+released = 2026-11-09
+amd64 = { url = "https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz", archive_sha256 = "1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd", archive_size = 7606252, archive_member = "release-v1.18.0-x86_64/firecracker-v1.18.0-x86_64", sha256 = "b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba", size = 3921872 }
+arm64 = { url = "https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-aarch64.tgz", archive_sha256 = "2a6130ff0338901ff9d7fbd73ce046c6b1c6123889dc84a34d678aa53bd0c0c2", archive_size = 7438383, archive_member = "release-v1.18.0-aarch64/firecracker-v1.18.0-aarch64", sha256 = "6f9e08df0a0072e3e7086c51ff434c034d705845e349175a01beb3f9cc025ce3", size = 3623592 }
+source = { url = "https://github.com/firecracker-microvm/firecracker/archive/refs/tags/v1.18.0.tar.gz", sha256 = "89f02fe6867edcf0a0154305d5533a611e48eaa99ba11d24aa2f076492bef615", size = 11631021 }

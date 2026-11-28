@@ -1,0 +1,527 @@
+package firecracker
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/jail"
+	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall/chv"
+)
+
+func shaHex(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+func TestPinsMatchSupplyLock(t *testing.T) {
+	lock, err := supply.LoadLock(filepath.Join("..", "..", "..", "guest", "supply.lock"))
+	if err != nil {
+		t.Fatalf("LoadLock: %v", err)
+	}
+	vmm, err := lock.FindVMM(DriverName)
+	if err != nil {
+		t.Fatalf("FindVMM(firecracker): %v", err)
+	}
+	if vmm.Version != PinnedVMMVersion {
+		t.Fatalf("lock firecracker version = %q, want %q", vmm.Version, PinnedVMMVersion)
+	}
+	if vmm.AdvisoryFloor != AdvisoryFloor {
+		t.Fatalf("lock advisory_floor = %q, want %q", vmm.AdvisoryFloor, AdvisoryFloor)
+	}
+	if vmm.HostKernel != HostKernels {
+		t.Fatalf("lock host_kernel = %q, want %q", vmm.HostKernel, HostKernels)
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		pin, err := PinsForArch(arch)
+		if err != nil {
+			t.Fatalf("PinsForArch(%s): %v", arch, err)
+		}
+		lockBin, lockRem, err := vmm.BinaryFor(arch)
+		if err != nil {
+			t.Fatalf("BinaryFor(%s): %v", arch, err)
+		}
+		if !lockRem.IsEmpty() {
+			t.Errorf("%s firecracker unexpectedly sets remote pin", arch)
+		}
+		if pin.VMM.URL != lockBin.URL || pin.VMM.SHA256 != lockBin.SHA256 || pin.VMM.Size != lockBin.Size ||
+			pin.VMM.ArchiveSHA256 != lockBin.ArchiveSHA256 || pin.VMM.ArchiveSize != lockBin.ArchiveSize ||
+			pin.VMM.ArchiveMember != lockBin.ArchiveMember {
+			t.Errorf("%s VMM pin disagrees with guest/supply.lock:\n got: %+v\nwant: %+v", arch, pin.VMM, lockBin)
+		}
+	}
+}
+
+func TestBuildVmmConfigAndArgvNeverEnablesPCIByDefault(t *testing.T) {
+	toolsHash := strings.Repeat("a", 64)
+	imgHash := strings.Repeat("b", 64)
+	cfg := VMConfig{
+		VMMPath:         "/opt/fc/firecracker",
+		ConfigPath:      "/tmp/sess/fc.json",
+		APISocket:       "/tmp/sess/vmm.sock",
+		VsockSocket:     "/tmp/sess/v.sock",
+		KernelPath:      "/opt/fc/vmlinux",
+		CPUs:            2,
+		MemoryBytes:     1 << 30,
+		Tools:           chv.DiskVerity{Path: "/opt/fc/tools.erofs", RootHash: toolsHash, DataBlocks: 100, FSType: "erofs"},
+		Image:           &chv.DiskVerity{Path: "/opt/fc/rootfs.img", RootHash: imgHash, DataBlocks: 2048, HasSuperblock: true},
+		AgentsDiskPath:  "/opt/fc/agents.erofs",
+		SessionDiskPath: "/tmp/sess/disk.img",
+		InitArgs:        []string{"wall-init", "--sudo"},
+	}
+
+	raw, err := MarshalVmmConfig(cfg)
+	if err != nil {
+		t.Fatalf("MarshalVmmConfig: %v", err)
+	}
+	if strings.Contains(string(raw), "network-interfaces") {
+		t.Fatalf("fc.json unexpectedly configures network interfaces:\n%s", raw)
+	}
+
+	var parsed VmmConfig
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal fc.json: %v", err)
+	}
+	if parsed.BootSource.KernelImagePath != cfg.KernelPath {
+		t.Errorf("kernel_image_path = %q, want %q", parsed.BootSource.KernelImagePath, cfg.KernelPath)
+	}
+	for _, want := range []string{
+		"reboot=k", "panic=1", "pci=off", "8250.nr_uarts=0",
+		"root=/dev/dm-0", "dm-mod.create=", "-- wall-init --sudo --poweroff-reboot --agents-dev=vdc --session-dev=vdd",
+	} {
+		if !strings.Contains(parsed.BootSource.BootArgs, want) {
+			t.Errorf("boot_args missing %q:\n%s", want, parsed.BootSource.BootArgs)
+		}
+	}
+	if len(parsed.Drives) != 4 {
+		t.Fatalf("drives len = %d, want 4", len(parsed.Drives))
+	}
+	wantDrives := []struct {
+		id    string
+		ro    bool
+		cache string
+	}{
+		{"tools", true, "Unsafe"},
+		{"image", true, "Unsafe"},
+		{"agents", true, "Unsafe"},
+		{"session", false, "Writeback"},
+	}
+	for i, w := range wantDrives {
+		d := parsed.Drives[i]
+		if d.DriveID != w.id || d.IsReadOnly != w.ro || d.IsRootDevice || d.CacheType != w.cache || d.IOEngine != "Sync" {
+			t.Errorf("drive[%d] = %+v, want id=%s ro=%v root=false cache=%s io=Sync", i, d, w.id, w.ro, w.cache)
+		}
+	}
+	if parsed.MachineConfig.VCPUCount != 2 || parsed.MachineConfig.MemSizeMiB != 1024 || parsed.MachineConfig.SMT {
+		t.Errorf("machine-config = %+v", parsed.MachineConfig)
+	}
+	if parsed.Vsock.GuestCID != chv.DefaultVsockCID || parsed.Vsock.UDSPath != cfg.VsockSocket {
+		t.Errorf("vsock = %+v", parsed.Vsock)
+	}
+	if parsed.Balloon == nil || !parsed.Balloon.FreePageReporting || !parsed.Balloon.DeflateOnOOM {
+		t.Errorf("balloon = %+v", parsed.Balloon)
+	}
+	if parsed.Entropy == nil {
+		t.Errorf("entropy device missing")
+	}
+
+	// Default MMIO argv must NEVER include --enable-pci (spec 21.5).
+	argv, err := BuildArgv(cfg)
+	if err != nil {
+		t.Fatalf("BuildArgv(MMIO): %v", err)
+	}
+	if slices.Contains(argv, "--enable-pci") {
+		t.Fatalf("MMIO BuildArgv unexpectedly passed --enable-pci: %v", argv)
+	}
+	wantMMIO := []string{"--config-file", cfg.ConfigPath, "--api-sock", cfg.APISocket}
+	if !slices.Equal(argv, wantMMIO) {
+		t.Fatalf("MMIO argv = %v, want %v", argv, wantMMIO)
+	}
+
+	// NewSandbox without AllowPCI forces MMIO even if TransportPCI was requested.
+	cfgPCI := cfg
+	cfgPCI.Transport = TransportPCI
+	sb := NewSandbox(SandboxOptions{Config: cfgPCI})
+	if sb.opts.Config.Transport != TransportMMIO {
+		t.Fatalf("firecracker Sandbox allowed PCI without AllowPCI: transport=%q", sb.opts.Config.Transport)
+	}
+
+	// Shared client/BuildArgv supports TransportPCI for P6.4 nitro.
+	pciArgv, err := BuildArgv(cfgPCI)
+	if err != nil {
+		t.Fatalf("BuildArgv(PCI): %v", err)
+	}
+	if !slices.Contains(pciArgv, "--enable-pci") {
+		t.Fatalf("PCI BuildArgv missing --enable-pci: %v", pciArgv)
+	}
+	pciCfg, err := BuildVmmConfig(cfgPCI)
+	if err != nil {
+		t.Fatalf("BuildVmmConfig(PCI): %v", err)
+	}
+	if strings.Contains(pciCfg.BootSource.BootArgs, "pci=off") {
+		t.Errorf("PCI boot_args must not include pci=off: %s", pciCfg.BootSource.BootArgs)
+	}
+
+	// Jail spec confines Firecracker directly in internal/jail (never Firecracker's jailer).
+	js := VMMJailSpec(cfg, cfg.VMMPath, argv)
+	if len(js.Argv) == 0 || js.Argv[0] != cfg.VMMPath || slices.Contains(js.Argv, "jailer") || slices.Contains(js.Argv, "--enable-pci") {
+		t.Fatalf("unexpected VMMJailSpec argv: %v", js.Argv)
+	}
+	bwrapArgs, err := jail.BuildBwrapArgs(js)
+	if err != nil {
+		t.Fatalf("jail.BuildBwrapArgs: %v", err)
+	}
+	joined := strings.Join(bwrapArgs, " ")
+	for _, want := range []string{"--unshare-net", "--ro-bind " + cfg.ConfigPath + " " + cfg.ConfigPath, "--dev-bind /dev/kvm /dev/kvm"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("bwrap jail args missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "--enable-pci") || strings.Contains(joined, "jailer") {
+		t.Errorf("bwrap jail args unexpectedly contain --enable-pci or jailer:\n%s", joined)
+	}
+}
+
+func TestVersionFloorAndManifestRefusal(t *testing.T) {
+	for _, okVer := range []string{"1.17.0", "1.17.1", "1.18.0", "v1.18.0", "2.0.0"} {
+		if err := CheckVersionFloor(okVer); err != nil {
+			t.Errorf("CheckVersionFloor(%q) unexpectedly failed: %v", okVer, err)
+		}
+	}
+	for _, badVer := range []string{"1.16.1", "1.16.0", "1.15.2", "0.25.0", "", "not-a-version"} {
+		if err := CheckVersionFloor(badVer); err == nil || !strings.Contains(err.Error(), "Try:") {
+			t.Errorf("CheckVersionFloor(%q) = %v, want refusal with Try:", badVer, err)
+		}
+	}
+	if err := ValidateManifestItem(supply.Item{Kind: "vmm", Name: "firecracker", Version: "1.16.1"}); err == nil {
+		t.Fatal("ValidateManifestItem accepted firecracker 1.16.1 (< 1.17.0)")
+	}
+	if err := ValidateManifestItem(supply.Item{Kind: "vmm", Name: "firecracker", Version: "1.18.0"}); err != nil {
+		t.Fatalf("ValidateManifestItem rejected firecracker 1.18.0: %v", err)
+	}
+	if err := ValidateManifestItem(supply.Item{Kind: "vmm", Name: "cloud-hypervisor", Version: "55.0"}); err != nil {
+		t.Fatalf("ValidateManifestItem rejected non-firecracker item: %v", err)
+	}
+}
+
+func TestProbeWithKernelsKVMAndVersionFloor(t *testing.T) {
+	dir := t.TempDir()
+	rp := RuntimePathsIn(dir)
+	for _, p := range []string{rp.VMM, rp.Kernel, rp.Tools, rp.Tools + ".json"} {
+		if err := os.WriteFile(p, []byte("stub"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeDeps := func(kernel, verOut string) ProbeDeps {
+		return ProbeDeps{
+			GOOS:          "linux",
+			GOARCH:        "amd64",
+			KernelRelease: func() string { return kernel },
+			Stat: func(p string) (os.FileInfo, error) {
+				if p == devKVMPath || p == "/sbin/mkfs.ext4" {
+					return os.Stat(rp.VMM)
+				}
+				return os.Stat(p)
+			},
+			CheckKVMRW:   func(string) error { return nil },
+			LookPath:     func(name string) (string, error) { return "/sbin/" + name, nil },
+			RuntimePaths: func() RuntimePaths { return rp },
+			VerifySHA256: func(string, string) error { return nil },
+			DetectVirt:   func(context.Context) string { return "kvm" },
+			CurrentUser:  func() string { return "dev" },
+			RunCmd: func(context.Context, string, ...string) ([]byte, error) {
+				return []byte(verOut), nil
+			},
+		}
+	}
+
+	ctx := context.Background()
+	for _, k := range []string{"5.10.220-1", "6.1.120+deb12-amd64", "6.18.62-generic"} {
+		p := ProbeWith(ctx, makeDeps(k, "Firecracker v1.18.0\n"))
+		if !p.OK || p.Driver != DriverName || p.Version != "1.18.0" || p.Facts["transport"] != "mmio" {
+			t.Errorf("ProbeWith(%s) = %+v, want OK 1.18.0 mmio", k, p)
+		}
+	}
+	for _, k := range []string{"5.15.0-1", "6.6.50-lts", "6.8.0-45-generic", "6.12.118+deb13-cloud-amd64"} {
+		p := ProbeWith(ctx, makeDeps(k, "Firecracker v1.18.0\n"))
+		if p.OK || p.Facts["kernel_supported"] != "false" {
+			t.Errorf("ProbeWith(%s) = %+v, want unsupported kernel failure", k, p)
+		}
+	}
+
+	// Refuse Firecracker below 1.17.0 (CVE-2026-122192).
+	pOld := ProbeWith(ctx, makeDeps("6.1.120", "Firecracker v1.16.1\n"))
+	if pOld.OK || !strings.Contains(pOld.Reason, "1.17.0") {
+		t.Fatalf("ProbeWith(1.16.1) = %+v, want refusal citing 1.17.0", pOld)
+	}
+
+	// Non-Linux rejected.
+	dDarwin := makeDeps("6.1.120", "Firecracker v1.18.0\n")
+	dDarwin.GOOS = "darwin"
+	if p := ProbeWith(ctx, dDarwin); p.OK {
+		t.Fatalf("darwin probe unexpectedly passed: %+v", p)
+	}
+
+	// Unusable /dev/kvm returns actionable fix.
+	dPerm := makeDeps("6.1.120", "Firecracker v1.18.0\n")
+	dPerm.CheckKVMRW = func(string) error { return errors.New("permission denied") }
+	if p := ProbeWith(ctx, dPerm); p.OK || !strings.Contains(p.Fix, "usermod -aG kvm") {
+		t.Fatalf("unusable KVM probe = %+v, want kvm fix", p)
+	}
+}
+
+func TestClientGetInstanceInfoAndSendCtrlAltDel(t *testing.T) {
+	// Short socket path under /tmp for macOS sun_path length compatibility.
+	tmp, err := os.MkdirTemp("/tmp", "fc-api-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	sock := filepath.Join(tmp, "fc.sock")
+
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cadCalls atomic.Int32
+	srv := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"id":"test","state":"Running","vmm_version":"1.18.0","app_name":"Firecracker"}`)
+			case r.Method == http.MethodPut && r.URL.Path == "/actions":
+				body, _ := io.ReadAll(r.Body)
+				if !strings.Contains(string(body), "SendCtrlAltDel") {
+					http.Error(w, "bad action", http.StatusBadRequest)
+					return
+				}
+				cadCalls.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cl := NewClient(sock, TransportMMIO)
+	info, err := cl.GetInstanceInfo(ctx)
+	if err != nil {
+		t.Fatalf("GetInstanceInfo: %v", err)
+	}
+	if info.State != "Running" || info.VMMVersion != "1.18.0" {
+		t.Fatalf("info = %+v", info)
+	}
+	if err := cl.SendCtrlAltDel(ctx); err != nil {
+		t.Fatalf("SendCtrlAltDel: %v", err)
+	}
+	if cadCalls.Load() != 1 {
+		t.Fatalf("SendCtrlAltDel calls = %d, want 1", cadCalls.Load())
+	}
+}
+
+func TestExtractVerifiedGzipTarMemberAndTamperRejection(t *testing.T) {
+	dir := t.TempDir()
+	binContent := []byte("#!/bin/sh\necho Firecracker v1.18.0\n")
+	member := "release-v1.18.0-x86_64/firecracker-v1.18.0-x86_64"
+
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     member,
+		Mode:     0o755,
+		Size:     int64(len(binContent)),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(binContent); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archiveBytes := buf.Bytes()
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(archiveBytes)
+	}))
+	defer srv.Close()
+
+	pin := ArchiveBinaryPin{
+		URL:           srv.URL + "/firecracker.tgz",
+		ArchiveSHA256: shaHex(archiveBytes),
+		ArchiveSize:   int64(len(archiveBytes)),
+		ArchiveMember: member,
+		SHA256:        shaHex(binContent),
+		Size:          int64(len(binContent)),
+	}
+	dst := filepath.Join(dir, "firecracker")
+	if err := ensurePinnedFirecracker(context.Background(), srv.Client(), dst, pin); err != nil {
+		t.Fatalf("ensurePinnedFirecracker: %v", err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || !bytes.Equal(got, binContent) {
+		t.Fatalf("extracted binary mismatch: err=%v", err)
+	}
+
+	// Wrong binary SHA-256 fails extraction cleanly without installing dst2.
+	badPin := pin
+	badPin.SHA256 = strings.Repeat("0", 64)
+	dst2 := filepath.Join(dir, "firecracker-bad")
+	if err := ensurePinnedFirecracker(context.Background(), srv.Client(), dst2, badPin); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("tampered pin err = %v, want SHA-256 failure", err)
+	}
+	if _, err := os.Stat(dst2); !os.IsNotExist(err) {
+		t.Fatalf("tampered binary should not exist at %s", dst2)
+	}
+}
+
+func TestSandboxFakeVMMLifecycle(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("fake POSIX shell VMM test runs on Linux")
+	}
+	tmp, err := os.MkdirTemp("/tmp", "fc-sb-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+
+	argsFile := filepath.Join(tmp, "vmm.args")
+	vsockPath := filepath.Join(tmp, "v.sock")
+	apiSockPath := filepath.Join(tmp, "fc.sock")
+	cfgPath := filepath.Join(tmp, "fc.json")
+	kernelPath := filepath.Join(tmp, "vmlinux")
+	toolsPath := filepath.Join(tmp, "tools.erofs")
+	if err := os.WriteFile(kernelPath, []byte("kern"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(toolsPath, []byte("tools"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Serve a mock hybrid vsock listener so Sandbox.Start completes CONNECT 1024.
+	vln, err := net.Listen("unix", vsockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Remove after listen? No: Sandbox.Start removes stale vsockPath first, so
+	// let the fake VMM script listen or have a goroutine wait until Start creates it.
+	_ = vln.Close()
+
+	// Fake VMM script records its argv and sleeps until SIGTERM/SIGKILL.
+	vmmScript := filepath.Join(tmp, "fake-fc.sh")
+	scriptBody := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argsFile + "\n" +
+		"trap 'exit 0' TERM INT\n" +
+		"while true; do sleep 1; done\n"
+	if err := os.WriteFile(vmmScript, []byte(scriptBody), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait for Start to clear vsockPath, then bind the mock vsock listener.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(argsFile); err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		ln, err := net.Listen("unix", vsockPath)
+		if err != nil {
+			return
+		}
+		defer ln.Close()
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		br := bufio.NewReader(conn)
+		line, err := br.ReadString('\n')
+		if err == nil && strings.TrimSpace(line) == "CONNECT 1024" {
+			_, _ = io.WriteString(conn, "OK 42000\n")
+			_, _ = io.Copy(io.Discard, br)
+		}
+	}()
+
+	sb := NewSandbox(SandboxOptions{
+		Config: VMConfig{
+			VMMPath:     vmmScript,
+			ConfigPath:  cfgPath,
+			APISocket:   apiSockPath,
+			VsockSocket: vsockPath,
+			KernelPath:  kernelPath,
+			CPUs:        2,
+			MemoryBytes: 512 << 20,
+			Tools:       chv.DiskVerity{Path: toolsPath, RootHash: strings.Repeat("c", 64), DataBlocks: 16, FSType: "erofs"},
+			Transport:   TransportPCI, // must be stripped because AllowPCI is false
+		},
+		DisableJail:   true,
+		BootTimeout:   5 * time.Second,
+		VsockInterval: 25 * time.Millisecond,
+	})
+
+	conn, err := sb.Start(ctx)
+	if err != nil {
+		t.Fatalf("Sandbox.Start: %v", err)
+	}
+	_ = conn.Close()
+
+	rawArgs, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read recorded VMM args: %v", err)
+	}
+	if strings.Contains(string(rawArgs), "--enable-pci") {
+		t.Fatalf("firecracker Sandbox passed --enable-pci: %q", string(rawArgs))
+	}
+	if !strings.Contains(string(rawArgs), cfgPath) || !strings.Contains(string(rawArgs), apiSockPath) {
+		t.Fatalf("recorded VMM args missing config or api sock: %q", string(rawArgs))
+	}
+
+	fi, err := os.Stat(cfgPath)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("fc.json stat = (%v, %v), want mode 0600", fi, err)
+	}
+	if err := sb.Stop(ctx, 2*time.Second); err != nil {
+		t.Fatalf("Sandbox.Stop: %v", err)
+	}
+	if err := sb.Destroy(); err != nil {
+		t.Fatalf("Sandbox.Destroy: %v", err)
+	}
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Errorf("fc.json still exists after Destroy")
+	}
+}

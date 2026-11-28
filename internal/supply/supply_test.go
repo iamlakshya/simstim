@@ -24,11 +24,22 @@ func TestRepoSupplyLockIsValid(t *testing.T) {
 	if lock.Kernel.Version != "6.18.62" || lock.Kernel.KataVersion != "4.4.0" {
 		t.Fatalf("unexpected kernel spec: %+v", lock.Kernel)
 	}
-	if len(lock.VMMs) != 1 || lock.VMMs[0].Name != "cloud-hypervisor" || lock.VMMs[0].Version != "55.0" {
-		t.Fatalf("unexpected VMM specs: %+v", lock.VMMs)
+	if len(lock.VMMs) != 2 {
+		t.Fatalf("VMM count = %d, want 2 (cloud-hypervisor and firecracker): %+v", len(lock.VMMs), lock.VMMs)
 	}
-	if lock.VMMs[0].EOLString() != "2027-02-11" || lock.VMMs[0].ReleasedString() != "2026-11-19" {
-		t.Fatalf("unexpected VMM dates: released=%q eol=%q", lock.VMMs[0].ReleasedString(), lock.VMMs[0].EOLString())
+	chvSpec, err := lock.FindVMM("cloud-hypervisor")
+	if err != nil || chvSpec.Version != "55.0" {
+		t.Fatalf("cloud-hypervisor VMM spec = (%+v, %v)", chvSpec, err)
+	}
+	if chvSpec.EOLString() != "2027-02-11" || chvSpec.ReleasedString() != "2026-11-19" {
+		t.Fatalf("unexpected CHV dates: released=%q eol=%q", chvSpec.ReleasedString(), chvSpec.EOLString())
+	}
+	fcSpec, err := lock.FindVMM("firecracker")
+	if err != nil || fcSpec.Version != "1.18.0" || fcSpec.AdvisoryFloor != "1.17.0" || fcSpec.HostKernel != "5.10,6.1,6.18" {
+		t.Fatalf("firecracker VMM spec = (%+v, %v)", fcSpec, err)
+	}
+	if !fcSpec.AMD64.IsArchive() || !fcSpec.ARM64.IsArchive() || !fcSpec.RemoteAMD64.IsEmpty() || !fcSpec.RemoteARM64.IsEmpty() {
+		t.Fatalf("unexpected firecracker archive/remote pins: %+v", fcSpec)
 	}
 }
 
@@ -57,9 +68,34 @@ func TestCheckLockRejectsMismatchedPinsAndBadFields(t *testing.T) {
 
 	t.Run("missing pin for vmm", func(t *testing.T) {
 		bad := base
-		bad.Pins = []Pin{base.Pins[0], base.Pins[2]} // drop cloud-hypervisor pin
+		var kept []Pin
+		for _, p := range base.Pins {
+			if p.Name != "cloud-hypervisor" {
+				kept = append(kept, p)
+			}
+		}
+		bad.Pins = kept
 		if err := CheckLock(bad); err == nil || !strings.Contains(err.Error(), "no matching [[pin]]") {
 			t.Fatalf("err = %v, want missing pin", err)
+		}
+	})
+
+	t.Run("vmm version below advisory_floor rejected", func(t *testing.T) {
+		bad := base
+		bad.Pins = append([]Pin(nil), base.Pins...)
+		bad.VMMs = append([]VMMSpec(nil), base.VMMs...)
+		for i := range bad.Pins {
+			if bad.Pins[i].Name == "firecracker" {
+				bad.Pins[i].Ref = "v1.16.1"
+			}
+		}
+		for i := range bad.VMMs {
+			if bad.VMMs[i].Name == "firecracker" {
+				bad.VMMs[i].Version = "1.16.1"
+			}
+		}
+		if err := CheckLock(bad); err == nil || !strings.Contains(err.Error(), "advisory_floor") || !strings.Contains(err.Error(), "Try:") {
+			t.Fatalf("err = %v, want advisory_floor rejection with Try:", err)
 		}
 	})
 
@@ -240,5 +276,25 @@ func TestBuildAndVerifyReleaseManifest(t *testing.T) {
 	writeAsset("vmlinux-amd64", kBad)
 	if err := VerifyReleaseManifest(loaded, dir); err == nil || !strings.Contains(err.Error(), "SHA-256") {
 		t.Fatalf("tampered kernel verify = %v, want SHA-256 failure", err)
+	}
+
+	// Restore kernel and verify a Firecracker manifest entry below 1.17.0 is refused (spec 21.5).
+	writeAsset("vmlinux-amd64", kAMD)
+	fcOld := []byte("fake-firecracker-1.16.1")
+	writeAsset("firecracker-1.16.1-linux-amd64", fcOld)
+	badManifest := loaded
+	badManifest.Items = append(append([]Item(nil), loaded.Items...), Item{
+		Kind:       "vmm",
+		Name:       "firecracker",
+		Version:    "1.16.1",
+		Arch:       "amd64",
+		Asset:      "firecracker-1.16.1-linux-amd64",
+		SHA256:     testSHA(fcOld),
+		Size:       int64(len(fcOld)),
+		URL:        "https://github.com/example/project/releases/download/v0.6.0/firecracker-1.16.1-linux-amd64",
+		HostKernel: "5.10,6.1,6.18",
+	})
+	if err := VerifyReleaseManifest(badManifest, dir); err == nil || !strings.Contains(err.Error(), "1.17.0") {
+		t.Fatalf("old firecracker manifest verify = %v, want 1.17.0 floor refusal", err)
 	}
 }

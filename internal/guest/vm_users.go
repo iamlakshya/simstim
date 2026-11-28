@@ -29,27 +29,44 @@ const (
 )
 
 type vmBootConfig struct {
-	SelfTest   bool
-	KeepSystem bool
-	Sudo       bool
-	Docker     bool
+	SelfTest       bool
+	KeepSystem     bool
+	Sudo           bool
+	Docker         bool
+	PowerOffReboot bool
+	AgentsDev      string
+	SessionDev     string
 }
 
 func parseMicroVMFlags(args []string) vmBootConfig {
 	var cfg vmBootConfig
 	for _, a := range args {
-		switch a {
-		case "--self-test":
+		switch {
+		case a == "--self-test":
 			cfg.SelfTest = true
-		case "--keep-system":
+		case a == "--keep-system":
 			cfg.KeepSystem = true
-		case "--sudo":
+		case a == "--sudo":
 			cfg.Sudo = true
-		case "--docker":
+		case a == "--docker":
 			cfg.Docker = true
+		case a == "--poweroff-reboot":
+			cfg.PowerOffReboot = true
+		case strings.HasPrefix(a, "--agents-dev="):
+			if dev := strings.TrimPrefix(a, "--agents-dev="); isSafeVirtioBlockName(dev) {
+				cfg.AgentsDev = dev
+			}
+		case strings.HasPrefix(a, "--session-dev="):
+			if dev := strings.TrimPrefix(a, "--session-dev="); isSafeVirtioBlockName(dev) {
+				cfg.SessionDev = dev
+			}
 		}
 	}
 	return cfg
+}
+
+func isSafeVirtioBlockName(name string) bool {
+	return len(name) == 3 && name[0] == 'v' && name[1] == 'd' && name[2] >= 'a' && name[2] <= 'z'
 }
 
 // allAgentStateDirs returns the sorted, deduplicated union of clean relative

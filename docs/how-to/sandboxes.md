@@ -11,7 +11,7 @@ Each host supports one or more wall levels, from weakest to strongest:
 | `none` | No wall | Any Linux host that runs sessions today |
 | `process` | [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), Landlock and seccomp | Linux 5.13 or later, `bwrap`, unprivileged user namespaces, Landlock ABI 1 or more, seccomp |
 | `gvisor` | Pinned upstream [gVisor](https://gvisor.dev/) `runsc` (systrap) | Linux 5.6 or later (`amd64` or `arm64`), pinned `runsc` runtime, unprivileged user namespaces |
-| `microvm` | Pinned [Cloud Hypervisor](https://www.cloudhypervisor.org/) on KVM | Linux 6.8 or later, `/dev/kvm` open to your user, `mkfs.ext4`, pinned runtime and root image |
+| `microvm` | Pinned [Cloud Hypervisor](https://www.cloudhypervisor.org/) or [Firecracker](https://firecracker-microvm.github.io/) on KVM | Linux 6.8 or later (Cloud Hypervisor) or Linux 5.10, 6.1 or 6.18 (Firecracker), `/dev/kvm` open to your user, `mkfs.ext4`, pinned runtime and root image |
 
 ## Check what a host supports
 
@@ -292,7 +292,10 @@ simstim pull my-vps/api --repo web
 
 ## Use the microvm wall (`--wall microvm`)
 
-The microvm wall boots each session in its own Cloud Hypervisor microVM on KVM with a pinned guest kernel and a `dm-verity`-verified tools image.
+The microvm wall boots each session in its own KVM microvm with the pinned Kata 6.18 guest kernel and a `dm-verity`-verified tools image:
+
+- **Cloud Hypervisor (`chv`):** used on hosts running Linux 6.8 or later (including 6.18, where `chv` wins over `firecracker`).
+- **Firecracker (`firecracker`):** used on hosts running Linux 5.10 or 6.1 (and also supported on 6.18). The `firecracker` driver pins Firecracker 1.18.0 (refusing versions below 1.17.0), uses the default MMIO transport without `--enable-pci` so the guest sees no PCI devices, and runs inside the same `vmm` jail without Firecracker's root jailer.
 
 1. On a Linux host with `/dev/kvm`, add your user to the `kvm` group (once, as root):
 
@@ -302,13 +305,13 @@ sudo usermod -aG kvm "$USER"
 
 Log out and start a fresh SSH login session (and restart your user systemd manager, `sudo systemctl restart "user@$(id -u)"`, if systemd is running) so the new group takes effect.
 
-2. Download and verify the pinned Cloud Hypervisor VMM, `ch-remote` and Kata guest kernel, and build the verified tools image on the host:
+2. Download and verify the pinned microvm runtime and guest kernel, and build the verified tools image on the host:
 
 ```sh
 simstim-host wall install microvm
 ```
 
-(`chv` works as an alias for `microvm`.) This downloads the pinned artefacts from `guest/supply.lock`, checks every SHA-256 digest before installing into `~/.local/share/simstim/artefacts/runtime/chv-v55.0-k6.18.62/`, and builds the `dm-verity`-verified tools image from your host helper (using `mkfs.erofs` when installed, or an automatic ext4 fallback otherwise).
+On Linux 6.8 or later this installs Cloud Hypervisor (`chv`); on Linux 5.10 or 6.1 it installs Firecracker (`firecracker`). You can also name a driver directly with `simstim-host wall install chv` or `simstim-host wall install firecracker`. Each command checks every SHA-256 digest from `guest/supply.lock` before installing into `~/.local/share/simstim/artefacts/runtime/`, and builds the `dm-verity`-verified tools image from your host helper (using `mkfs.erofs` when installed, or an automatic ext4 fallback otherwise).
 
 3. Confirm from your laptop that the host reaches the `microvm` level:
 

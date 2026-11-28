@@ -163,8 +163,13 @@ func printMicroVMLine(rows io.Writer, p api.CapProbe) {
 		if w.Level != api.LevelMicroVM || !w.OK {
 			continue
 		}
-		detail := "Cloud Hypervisor"
-		if w.Driver != "" && w.Driver != "chv" {
+		var detail string
+		switch w.Driver {
+		case "", "chv":
+			detail = "Cloud Hypervisor"
+		case "firecracker":
+			detail = "Firecracker"
+		default:
 			detail = w.Driver
 		}
 		if w.Version != "" {

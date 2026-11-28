@@ -21,9 +21,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
-	_ "github.com/iamlakshya/simstim/internal/wall/chv"     // register the Cloud Hypervisor microvm driver
-	_ "github.com/iamlakshya/simstim/internal/wall/gvisor"  // register the upstream runsc gVisor wall driver
-	_ "github.com/iamlakshya/simstim/internal/wall/process" // register the bubblewrap process wall driver
+	_ "github.com/iamlakshya/simstim/internal/wall/chv"         // register the Cloud Hypervisor microvm driver
+	_ "github.com/iamlakshya/simstim/internal/wall/firecracker" // register the Firecracker microvm driver
+	_ "github.com/iamlakshya/simstim/internal/wall/gvisor"      // register the upstream runsc gVisor wall driver
+	_ "github.com/iamlakshya/simstim/internal/wall/process"     // register the bubblewrap process wall driver
 )
 
 // CapabilityProbe answers sandbox.probe (isolation spec 14.3).

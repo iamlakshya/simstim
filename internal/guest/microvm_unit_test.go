@@ -395,3 +395,21 @@ func TestTransparentListenAddrAndLoopGuard(t *testing.T) {
 		t.Error("loop guard unexpectedly refused synthetic egress destination on port 3129")
 	}
 }
+
+func TestParseMicroVMFlagsFirecracker(t *testing.T) {
+	cfg := parseMicroVMFlags([]string{
+		"wall-init",
+		"--poweroff-reboot",
+		"--agents-dev=vdc",
+		"--session-dev=vdd",
+		"--keep-system",
+	})
+	if !cfg.PowerOffReboot || !cfg.KeepSystem || cfg.AgentsDev != "vdc" || cfg.SessionDev != "vdd" {
+		t.Fatalf("parseMicroVMFlags = %+v", cfg)
+	}
+	// Unsafe block device names must be ignored.
+	bad := parseMicroVMFlags([]string{"--agents-dev=../etc/passwd", "--session-dev=sda1"})
+	if bad.AgentsDev != "" || bad.SessionDev != "" {
+		t.Fatalf("unsafe dev flags accepted: %+v", bad)
+	}
+}

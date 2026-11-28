@@ -14,7 +14,9 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 )
 
 func TestSessionIdleDecideAndParseIdleStop(t *testing.T) {
@@ -153,8 +155,8 @@ func TestNewMicroVMWalledValidationAndManifest(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 
 	// 1. Failing probe returns wall_unavailable with Hint.
-	probeMicroVMWall = func(context.Context) (bool, string, string, string) {
-		return false, "", "no /dev/kvm", "use process wall"
+	probeMicroVMWall = func(context.Context, string) (string, string, string, string, bool) {
+		return "", "", "no /dev/kvm", "use process wall", false
 	}
 	_, err := New(NewArgs{Name: "vm1", Agent: "shell", Wall: "microvm"})
 	var pe *proto.Error
@@ -163,8 +165,8 @@ func TestNewMicroVMWalledValidationAndManifest(t *testing.T) {
 	}
 
 	// 2. Passing probe enforces minimum 16 MiB disk_max and checks stored image.
-	probeMicroVMWall = func(context.Context) (bool, string, string, string) {
-		return true, chv.PinnedVMMVersion, "", ""
+	probeMicroVMWall = func(context.Context, string) (string, string, string, string, bool) {
+		return chv.DriverName, chv.PinnedVMMVersion, "", "", true
 	}
 	_, err = New(NewArgs{Name: "vm1", Agent: "shell", Wall: "microvm", DiskMax: 4 << 20})
 	if !errors.As(err, &pe) || pe.Code != "bad_disk_max" {
@@ -302,5 +304,48 @@ func TestNewMicroVMWalledValidationAndManifest(t *testing.T) {
 	}
 	if len(deferredManifest.Wall.ExtraRW) != 0 {
 		t.Fatalf("StartDeferred microvm ExtraRW = %+v, want none", deferredManifest.Wall.ExtraRW)
+	}
+}
+
+func TestChooseMicroVMDriverAndUnsupportedKernelError(t *testing.T) {
+	// 1. On Linux 6.18 where both chv and firecracker pass, chv wins (spec 21.5).
+	chvOK := wall.Probe{Driver: chv.DriverName, Level: wall.MicroVM, OK: true, Version: chv.PinnedVMMVersion, Facts: map[string]string{"kernel": "6.18.62"}}
+	fcOK := wall.Probe{Driver: firecracker.DriverName, Level: wall.MicroVM, OK: true, Version: firecracker.PinnedVMMVersion, Facts: map[string]string{"kernel": "6.18.62"}}
+	drv, ver, _, _, ok := chooseMicroVMFromProbes(chvOK, fcOK, "devbox")
+	if !ok || drv != chv.DriverName || ver != chv.PinnedVMMVersion {
+		t.Fatalf("6.18 both OK = (%q, %q, ok=%v), want chv", drv, ver, ok)
+	}
+
+	// 2. On Linux 6.1 where chv fails kernel check and firecracker passes, firecracker wins.
+	chvOld := wall.Probe{Driver: chv.DriverName, Level: wall.MicroVM, OK: false, Reason: "older than 6.8", Facts: map[string]string{"kernel": "6.1.120-cloud-amd64"}}
+	fc61 := wall.Probe{Driver: firecracker.DriverName, Level: wall.MicroVM, OK: true, Version: firecracker.PinnedVMMVersion, Facts: map[string]string{"kernel": "6.1.120-cloud-amd64"}}
+	drv, ver, _, _, ok = chooseMicroVMFromProbes(chvOld, fc61, "devbox")
+	if !ok || drv != firecracker.DriverName || ver != firecracker.PinnedVMMVersion {
+		t.Fatalf("6.1 firecracker OK = (%q, %q, ok=%v), want firecracker", drv, ver, ok)
+	}
+
+	// 3. On Linux 6.6 where neither VMM supports the kernel, return spec 21.5 message + Try.
+	chv66 := wall.Probe{Driver: chv.DriverName, Level: wall.MicroVM, OK: false, Reason: "older than 6.8", Facts: map[string]string{"kernel": "6.6.50-lts"}}
+	fc66 := wall.Probe{Driver: firecracker.DriverName, Level: wall.MicroVM, OK: false, Reason: "unsupported", Facts: map[string]string{"kernel": "6.6.50-lts"}}
+	_, _, reason, fix, ok := chooseMicroVMFromProbes(chv66, fc66, "devbox")
+	if ok {
+		t.Fatal("6.6 unexpectedly succeeded")
+	}
+	wantReason := "devbox runs Linux 6.6, and neither Cloud Hypervisor (6.8 or later) nor Firecracker (5.10, 6.1 or 6.18) supports it"
+	if reason != wantReason {
+		t.Errorf("6.6 reason = %q, want %q", reason, wantReason)
+	}
+	if !strings.Contains(fix, "host show devbox (shows what this host can run)") {
+		t.Errorf("6.6 fix = %q, want host show devbox hint", fix)
+	}
+
+	// 4. Firecracker sessions receive the same microvm unit memory reserve.
+	const guestRAM = 1 << 30
+	mFC := &Manifest{
+		Limits: Limits{MemoryMax: guestRAM},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: firecracker.DriverName},
+	}
+	if got, want := unitMemoryLimit(mFC), chv.UnitMemoryMax(guestRAM); got != want {
+		t.Fatalf("firecracker unitMemoryLimit = %d, want %d", got, want)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,10 +36,26 @@ type Pin struct {
 }
 
 // AssetPin names one downloadable upstream file verified by SHA-256 and size.
+// When the upstream release ships a compressed archive containing the binary
+// (such as Firecracker's .tgz), ArchiveSHA256, ArchiveSize and ArchiveMember
+// pin the archive and member while SHA256 and Size pin the extracted binary.
 type AssetPin struct {
-	URL    string `toml:"url"`
-	SHA256 string `toml:"sha256"`
-	Size   int64  `toml:"size"`
+	URL           string `toml:"url"`
+	SHA256        string `toml:"sha256"`
+	Size          int64  `toml:"size"`
+	ArchiveSHA256 string `toml:"archive_sha256,omitempty"`
+	ArchiveSize   int64  `toml:"archive_size,omitempty"`
+	ArchiveMember string `toml:"archive_member,omitempty"`
+}
+
+// IsArchive reports whether a describes a binary extracted from an archive.
+func (a AssetPin) IsArchive() bool {
+	return a.ArchiveSHA256 != "" || a.ArchiveSize != 0 || a.ArchiveMember != ""
+}
+
+// IsEmpty reports whether a has no fields populated.
+func (a AssetPin) IsEmpty() bool {
+	return a.URL == "" && a.SHA256 == "" && a.Size == 0 && !a.IsArchive()
 }
 
 // KernelArch pins one architecture's prebuilt Kata substrate archive, extracted
@@ -235,15 +252,28 @@ func checkVMMSpec(v VMMSpec, pins map[string]Pin) error {
 	if stripLeadingNonDigits(pin.Ref) != stripLeadingNonDigits(v.Version) {
 		return fmt.Errorf("supply: [[vmm]] %q version (%s) disagrees with [[pin]] ref (%s). Try: update both together in guest/supply.lock", v.Name, v.Version, pin.Ref)
 	}
+	if v.AdvisoryFloor != "" {
+		if versionBelow(v.Version, v.AdvisoryFloor) {
+			return fmt.Errorf("supply: [[vmm]] %q version %s is below advisory_floor %s. Try: upgrade %s in guest/supply.lock", v.Name, v.Version, v.AdvisoryFloor, v.Name)
+		}
+	}
 	for label, a := range map[string]AssetPin{
-		v.Name + ".amd64":        v.AMD64,
-		v.Name + ".arm64":        v.ARM64,
-		v.Name + ".remote_amd64": v.RemoteAMD64,
-		v.Name + ".remote_arm64": v.RemoteARM64,
-		v.Name + ".source":       v.Source,
+		v.Name + ".amd64":  v.AMD64,
+		v.Name + ".arm64":  v.ARM64,
+		v.Name + ".source": v.Source,
 	} {
 		if err := checkAssetPin(label, a); err != nil {
 			return err
+		}
+	}
+	if !v.RemoteAMD64.IsEmpty() || !v.RemoteARM64.IsEmpty() {
+		for label, a := range map[string]AssetPin{
+			v.Name + ".remote_amd64": v.RemoteAMD64,
+			v.Name + ".remote_arm64": v.RemoteARM64,
+		} {
+			if err := checkAssetPin(label, a); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -258,6 +288,17 @@ func checkAssetPin(label string, a AssetPin) error {
 	}
 	if a.Size <= 0 {
 		return fmt.Errorf("supply: %s size must be positive. Try: set the exact byte size in guest/supply.lock", label)
+	}
+	if a.IsArchive() {
+		if !isSHA256Hex(a.ArchiveSHA256) {
+			return fmt.Errorf("supply: %s has invalid archive_sha256 %q. Try: use a 64-character lowercase SHA-256 hex digest", label, a.ArchiveSHA256)
+		}
+		if a.ArchiveSize <= 0 {
+			return fmt.Errorf("supply: %s archive_size must be positive. Try: set the exact archive byte size in guest/supply.lock", label)
+		}
+		if strings.TrimSpace(a.ArchiveMember) == "" {
+			return fmt.Errorf("supply: %s archive_member is empty. Try: set the archive path to extract in guest/supply.lock", label)
+		}
 	}
 	return nil
 }
@@ -291,4 +332,48 @@ func isLowerHex(s string) bool {
 		}
 	}
 	return len(s) > 0
+}
+
+// versionBelow reports whether ver is strictly lower than floor (or unparseable)
+// using dotted numeric version comparison (leading non-digits stripped).
+func versionBelow(ver, floor string) bool {
+	vmaj, vmin, vpat, vok := parseDottedVersion(ver)
+	fmaj, fmin, fpat, fok := parseDottedVersion(floor)
+	if !vok || !fok {
+		return true
+	}
+	if vmaj != fmaj {
+		return vmaj < fmaj
+	}
+	if vmin != fmin {
+		return vmin < fmin
+	}
+	return vpat < fpat
+}
+
+func parseDottedVersion(raw string) (major, minor, patch int, ok bool) {
+	s := stripLeadingNonDigits(strings.TrimSpace(raw))
+	if i := strings.IndexAny(s, "-+ \t"); i >= 0 {
+		s = s[:i]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, 0, 0, false
+	}
+	maj, err := strconv.Atoi(parts[0])
+	if err != nil || maj < 0 {
+		return 0, 0, 0, false
+	}
+	minVal, err := strconv.Atoi(parts[1])
+	if err != nil || minVal < 0 {
+		return 0, 0, 0, false
+	}
+	pat := 0
+	if len(parts) == 3 {
+		pat, err = strconv.Atoi(parts[2])
+		if err != nil || pat < 0 {
+			return 0, 0, 0, false
+		}
+	}
+	return maj, minVal, pat, true
 }

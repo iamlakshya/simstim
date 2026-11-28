@@ -35,7 +35,7 @@ func (s *Supervisor) checkDisk(now time.Time) {
 		return
 	}
 	diskMax := s.m.Limits.DiskMax
-	isMicroVM := s.m.Wall != nil && s.m.Wall.Driver == chv.DriverName
+	isMicroVM := s.m.Wall != nil && isMicroVMDriver(s.m.Wall.Driver)
 	s.mu.Unlock()
 
 	sessDir := paths.SessionDir(s.id)

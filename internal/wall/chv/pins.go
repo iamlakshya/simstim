@@ -177,6 +177,42 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// EnsureKernel verifies or downloads and extracts the pinned Kata 6.18 guest
+// kernel into dst for arch (defaulting to runtime.GOARCH). Other microvm
+// drivers such as Firecracker call this so all KVM microvms share the same
+// verified guest kernel pin.
+func EnsureKernel(ctx context.Context, dst, arch string, hc *http.Client) error {
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	pins, err := PinsForArch(arch)
+	if err != nil {
+		return err
+	}
+	if err := paths.EnsurePrivateDir(filepath.Dir(dst)); err != nil {
+		return fmt.Errorf("create kernel directory: %w", err)
+	}
+	if hc == nil {
+		hc = defaultRuntimeHTTPClient()
+	}
+	return ensurePinnedKernel(ctx, hc, dst, pins.Kernel)
+}
+
+func defaultRuntimeHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 5 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != "https" {
+				return fmt.Errorf("refusing non-HTTPS redirect to %s", req.URL)
+			}
+			if len(via) >= 10 {
+				return errors.New("too many redirects while downloading runtime")
+			}
+			return nil
+		},
+	}
+}
+
 // EnsureRuntime verifies or downloads the pinned cloud-hypervisor, ch-remote
 // and Kata 6.18 guest kernel into dir for arch (defaulting to runtime.GOARCH).
 // Every file is verified against its pinned SHA-256 before atomic install.
@@ -192,18 +228,7 @@ func EnsureRuntime(ctx context.Context, dir, arch string, hc *http.Client) (Runt
 		return RuntimePaths{}, fmt.Errorf("create runtime directory: %w", err)
 	}
 	if hc == nil {
-		hc = &http.Client{
-			Timeout: 5 * time.Minute,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if req.URL.Scheme != "https" {
-					return fmt.Errorf("refusing non-HTTPS redirect to %s", req.URL)
-				}
-				if len(via) >= 10 {
-					return errors.New("too many redirects while downloading runtime")
-				}
-				return nil
-			},
-		}
+		hc = defaultRuntimeHTTPClient()
 	}
 	rp := RuntimePathsIn(dir)
 	if err := ensurePinnedBinary(ctx, hc, rp.VMM, pins.VMM); err != nil {

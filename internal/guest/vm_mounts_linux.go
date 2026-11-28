@@ -42,7 +42,13 @@ func setupMicroVMRoot(cfg vmBootConfig) (vmMountState, error) {
 	}
 
 	serials := blockDisksBySerial()
-	sessMount, err := mountMicroVMSessionDisk(serials["session"])
+	sessionDev := serials["session"]
+	if sessionDev == "" && isSafeVirtioBlockName(cfg.SessionDev) {
+		if _, err := os.Stat("/dev/" + cfg.SessionDev); err == nil {
+			sessionDev = cfg.SessionDev
+		}
+	}
+	sessMount, err := mountMicroVMSessionDisk(sessionDev)
 	if err != nil {
 		return state, err
 	}
@@ -51,8 +57,14 @@ func setupMicroVMRoot(cfg vmBootConfig) (vmMountState, error) {
 	if err := mountOverlayAndTools(cfg.KeepSystem, sessMount); err != nil {
 		return state, err
 	}
-	if dev, ok := serials["agents"]; ok {
-		if err := mountAgentsDisk("/dev/"+dev, "/mnt/agents", "/mnt/root/opt/agents"); err != nil {
+	agentsDev := serials["agents"]
+	if agentsDev == "" && isSafeVirtioBlockName(cfg.AgentsDev) {
+		if _, err := os.Stat("/dev/" + cfg.AgentsDev); err == nil {
+			agentsDev = cfg.AgentsDev
+		}
+	}
+	if agentsDev != "" {
+		if err := mountAgentsDisk("/dev/"+agentsDev, "/mnt/agents", "/mnt/root/opt/agents"); err != nil {
 			return state, err
 		}
 	}

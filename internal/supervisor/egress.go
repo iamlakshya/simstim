@@ -16,7 +16,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/link"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
 func (s *Supervisor) initEgress() error {
@@ -25,7 +24,7 @@ func (s *Supervisor) initEgress() error {
 		s.egress.SetHoldSink(s.handleHoldState)
 		return nil
 	}
-	if s.opt.EgressStarter == nil && (s.opt.EgressExe == "" || s.m.Wall == nil || (s.m.Wall.Driver != "process" && s.m.Wall.Driver != "gvisor" && s.m.Wall.Driver != chv.DriverName) || s.m.Wall.ShareNet) {
+	if s.opt.EgressStarter == nil && (s.opt.EgressExe == "" || s.m.Wall == nil || (s.m.Wall.Driver != "process" && s.m.Wall.Driver != "gvisor" && !isMicroVMDriver(s.m.Wall.Driver)) || s.m.Wall.ShareNet) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -44,7 +43,7 @@ func (s *Supervisor) initEgress() error {
 	dnsMode := egress.DNSMode("")
 	if s.m.Wall != nil {
 		policyTOML = s.m.Wall.PolicyTOML
-		if s.m.Wall.Driver == "chv" {
+		if isMicroVMDriver(s.m.Wall.Driver) {
 			dnsMode = egress.DNSModeSynthetic
 		}
 	}

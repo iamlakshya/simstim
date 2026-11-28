@@ -71,3 +71,35 @@ func TestSupervisorCHVUsesSyntheticDNSAndProxy(t *testing.T) {
 		t.Errorf("chv StartReq.ProxyURL = %q, want %q", req.ProxyURL, process.GuestProxyURL)
 	}
 }
+
+func TestSupervisorFirecrackerUsesSyntheticDNSAndProxy(t *testing.T) {
+	var gotArgs egress.StartArgs
+	s := &Supervisor{
+		id: "fc1",
+		m: &host.Manifest{
+			ID:    "fc1",
+			Name:  "fc-session",
+			Agent: host.AgentInfo{Kind: "claude"},
+			Wall: &host.WallRecord{
+				Level:  "microvm",
+				Driver: "firecracker",
+			},
+		},
+		opt: Options{
+			EgressStarter: func(_ context.Context, _ string, args egress.StartArgs, _ egress.AuditSink) (*egress.Client, func(), error) {
+				gotArgs = args
+				return nil, func() {}, nil
+			},
+		},
+	}
+	if err := s.initEgress(); err != nil {
+		t.Fatalf("initEgress: %v", err)
+	}
+	if gotArgs.DNSMode != egress.DNSModeSynthetic {
+		t.Errorf("firecracker egress DNSMode = %q, want %q", gotArgs.DNSMode, egress.DNSModeSynthetic)
+	}
+	req := s.buildStartReq(nil, nil)
+	if req.ProxyURL != process.GuestProxyURL {
+		t.Errorf("firecracker StartReq.ProxyURL = %q, want %q", req.ProxyURL, process.GuestProxyURL)
+	}
+}

@@ -273,7 +273,7 @@ func bundleFromStoredLabel(rec api.StoredRuntimeLabel, arch string) (RuntimeBund
 			continue
 		}
 		switch {
-		case it.Kind == "vmm" || strings.HasPrefix(it.Name, "cloud-hypervisor"):
+		case (it.Kind == "vmm" && (it.Name == "" || strings.HasPrefix(it.Name, "cloud-hypervisor"))) || strings.HasPrefix(it.Name, "cloud-hypervisor"):
 			b.VMM = artPath
 			b.Files = append(b.Files, hexDigest)
 		case it.Kind == "ch-remote" || strings.HasPrefix(it.Name, "ch-remote"):

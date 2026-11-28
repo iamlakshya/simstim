@@ -12,16 +12,16 @@ import (
 
 // microVMShutdownConfig configures clean microvm teardown before reboot(2).
 type microVMShutdownConfig struct {
-	Docker       *dockerManager
-	SessionMount string
-	StateMounts  []string
-	Grace        time.Duration
+	Docker         *dockerManager
+	SessionMount   string
+	StateMounts    []string
+	Grace          time.Duration
+	PowerOffReboot bool // Firecracker x86_64 reboot=k exits cleanly on RESTART rather than POWER_OFF
 }
 
 // shutdownMicroVM stops optional guest daemons, terminates remaining non-PID-1
 // processes cleanly, unmounts/flushes the session disk, calls sync(2), and
-// powers off the microvm via reboot(LINUX_REBOOT_CMD_POWER_OFF) when running
-// as PID 1 (isolation spec 6.6, 20.3).
+// powers off the microvm via reboot(2) when running as PID 1 (spec 6.6, 20.3).
 func shutdownMicroVM(cfg microVMShutdownConfig) {
 	if cfg.Docker != nil {
 		cfg.Docker.Stop(3 * time.Second)
@@ -36,6 +36,9 @@ func shutdownMicroVM(cfg microVMShutdownConfig) {
 	terminateRemainingProcesses(grace)
 	unmountMicroVMFilesystems(cfg.SessionMount, cfg.StateMounts)
 	unix.Sync()
+	if cfg.PowerOffReboot {
+		_ = unix.Reboot(unix.LINUX_REBOOT_CMD_RESTART)
+	}
 	_ = unix.Reboot(unix.LINUX_REBOOT_CMD_POWER_OFF)
 }
 

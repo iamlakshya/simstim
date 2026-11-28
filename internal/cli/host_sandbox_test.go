@@ -643,3 +643,28 @@ func TestHostSandboxRefreshesStaleSSHControlMaster(t *testing.T) {
 		}
 	})
 }
+
+func TestPrintMicroVMLineFirecrackerAndPriority(t *testing.T) {
+	var buf bytes.Buffer
+	printMicroVMLine(&buf, api.CapProbe{
+		Walls: []api.WallProbe{
+			{Driver: "chv", Level: api.LevelMicroVM, OK: false, Reason: "kernel < 6.8"},
+			{Driver: "firecracker", Level: api.LevelMicroVM, Version: "1.18.0", OK: true},
+		},
+	})
+	if got := buf.String(); !strings.Contains(got, "✓ Firecracker 1.18.0") {
+		t.Fatalf("firecracker line = %q, want Firecracker 1.18.0", got)
+	}
+
+	// On 6.18 where both chv and firecracker pass, chv appears first and wins.
+	buf.Reset()
+	printMicroVMLine(&buf, api.CapProbe{
+		Walls: []api.WallProbe{
+			{Driver: "chv", Level: api.LevelMicroVM, Version: "55.0", OK: true},
+			{Driver: "firecracker", Level: api.LevelMicroVM, Version: "1.18.0", OK: true},
+		},
+	})
+	if got := buf.String(); !strings.Contains(got, "✓ Cloud Hypervisor 55.0") {
+		t.Fatalf("both-ok line = %q, want Cloud Hypervisor 55.0", got)
+	}
+}

@@ -254,26 +254,28 @@ func buildVMMItems(vmms []VMMSpec, arch, assetDir, baseURL string, require bool)
 			HostKernel: v.HostKernel,
 		})
 
-		remoteAsset := VMMRemoteAssetName(v.Version, arch)
-		remotePath := filepath.Join(assetDir, remoteAsset)
-		if _, statErr := os.Stat(remotePath); statErr == nil {
-			if err := verifyFileMatchesPin(remotePath, remotePin.SHA256, remotePin.Size); err != nil {
-				return nil, err
+		if !remotePin.IsEmpty() {
+			remoteAsset := VMMRemoteAssetName(v.Version, arch)
+			remotePath := filepath.Join(assetDir, remoteAsset)
+			if _, statErr := os.Stat(remotePath); statErr == nil {
+				if err := verifyFileMatchesPin(remotePath, remotePin.SHA256, remotePin.Size); err != nil {
+					return nil, err
+				}
+				out = append(out, Item{
+					Kind:    "vmm",
+					Name:    "ch-remote",
+					Version: v.Version,
+					Arch:    arch,
+					Asset:   remoteAsset,
+					SHA256:  remotePin.SHA256,
+					Size:    remotePin.Size,
+					URL:     baseURL + "/" + remoteAsset,
+					Licence: v.Licence,
+					EOL:     v.EOLString(),
+				})
+			} else if require {
+				return nil, fmt.Errorf("supply: missing mirrored ch-remote %s: %w. Try: run cmd/supply mirror-vmm first", remotePath, statErr)
 			}
-			out = append(out, Item{
-				Kind:    "vmm",
-				Name:    "ch-remote",
-				Version: v.Version,
-				Arch:    arch,
-				Asset:   remoteAsset,
-				SHA256:  remotePin.SHA256,
-				Size:    remotePin.Size,
-				URL:     baseURL + "/" + remoteAsset,
-				Licence: v.Licence,
-				EOL:     v.EOLString(),
-			})
-		} else if require {
-			return nil, fmt.Errorf("supply: missing mirrored ch-remote %s: %w. Try: run cmd/supply mirror-vmm first", remotePath, statErr)
 		}
 	}
 	return out, nil
@@ -295,6 +297,9 @@ func VerifyReleaseManifest(m ReleaseManifest, assetDir string) error {
 		}
 		if it.Kind == "kernel" && strings.TrimSpace(it.SourceURL) == "" {
 			return fmt.Errorf("supply: kernel item %s (%s) is missing source_url. Try: regenerate release-manifest.json", it.Name, it.Arch)
+		}
+		if it.Kind == "vmm" && strings.EqualFold(it.Name, "firecracker") && versionBelow(it.Version, "1.17.0") {
+			return fmt.Errorf("supply: firecracker manifest item version %q is below the 1.17.0 minimum (CVE-2026-122192). Try: pin Firecracker 1.18.0 or later in guest/supply.lock", it.Version)
 		}
 		assetName := it.Asset
 		if assetName == "" {

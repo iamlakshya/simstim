@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -153,9 +155,11 @@ func runMirrorVMM(ctx context.Context, args []string) error {
 			if err := ensureVerifiedAsset(ctx, hc, binPin, vmmDst, 0o555); err != nil {
 				return err
 			}
-			remDst := filepath.Join(*outDir, supply.VMMRemoteAssetName(v.Version, arch))
-			if err := ensureVerifiedAsset(ctx, hc, remPin, remDst, 0o555); err != nil {
-				return err
+			if !remPin.IsEmpty() {
+				remDst := filepath.Join(*outDir, supply.VMMRemoteAssetName(v.Version, arch))
+				if err := ensureVerifiedAsset(ctx, hc, remPin, remDst, 0o555); err != nil {
+					return err
+				}
 			}
 			fmt.Printf("supply: mirrored %s %s (%s)\n", v.Name, v.Version, arch)
 		}
@@ -193,6 +197,9 @@ func ensureVerifiedAsset(ctx context.Context, hc *http.Client, pin supply.AssetP
 	if assetPresentAndValid(dst, pin.SHA256, pin.Size) {
 		return nil
 	}
+	if pin.IsArchive() {
+		return ensureVerifiedArchiveMember(ctx, hc, pin, dst, mode)
+	}
 	tmp, err := downloadVerifiedToTemp(ctx, hc, filepath.Dir(dst), pin)
 	if err != nil {
 		return err
@@ -205,6 +212,90 @@ func ensureVerifiedAsset(ctx context.Context, hc *http.Client, pin supply.AssetP
 		_ = os.Remove(tmp)
 		return fmt.Errorf("supply: install %s: %w", dst, err)
 	}
+	return nil
+}
+
+func ensureVerifiedArchiveMember(ctx context.Context, hc *http.Client, pin supply.AssetPin, dst string, mode os.FileMode) error {
+	archivePin := supply.AssetPin{URL: pin.URL, SHA256: pin.ArchiveSHA256, Size: pin.ArchiveSize}
+	archiveTmp, err := downloadVerifiedToTemp(ctx, hc, filepath.Dir(dst), archivePin)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(archiveTmp)
+
+	f, err := os.Open(filepath.Clean(archiveTmp))
+	if err != nil {
+		return fmt.Errorf("supply: open archive %s: %w", filepath.Base(pin.URL), err)
+	}
+	defer f.Close()
+	gr, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("supply: open gzip archive %s: %w", filepath.Base(pin.URL), err)
+	}
+	defer gr.Close()
+
+	wantMember := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(pin.ArchiveMember)), "./")
+	tr := tar.NewReader(gr)
+	for {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("supply: extract %s cancelled: %w", pin.ArchiveMember, err)
+		}
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return fmt.Errorf("supply: archive %s did not contain %s. Try: check guest/supply.lock", filepath.Base(pin.URL), pin.ArchiveMember)
+		}
+		if err != nil {
+			return fmt.Errorf("supply: read archive %s: %w", filepath.Base(pin.URL), err)
+		}
+		if strings.TrimPrefix(filepath.ToSlash(filepath.Clean(hdr.Name)), "./") != wantMember {
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			return fmt.Errorf("supply: archive member %s is not a regular file", pin.ArchiveMember)
+		}
+		return writeExtractedBinary(tr, dst, pin.SHA256, pin.Size, mode)
+	}
+}
+
+func writeExtractedBinary(r io.Reader, dst, wantSHA string, wantSize int64, mode os.FileMode) error {
+	limit := wantSize
+	if limit <= 0 || limit > maxSupplyDownloadBytes {
+		limit = maxSupplyDownloadBytes
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".supply-extract-*")
+	if err != nil {
+		return fmt.Errorf("supply: create extracted temp file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r, limit+1))
+	closeErr := tmp.Close()
+	if copyErr != nil {
+		return fmt.Errorf("supply: extract %s: %w", filepath.Base(dst), copyErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("supply: close %s: %w", filepath.Base(dst), closeErr)
+	}
+	if wantSize > 0 && n != wantSize {
+		return fmt.Errorf("supply: extracted %s size is %d bytes, want %d bytes from guest/supply.lock. Try: download it again", filepath.Base(dst), n, wantSize)
+	}
+	gotHex := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(gotHex, wantSHA) {
+		return fmt.Errorf("supply: extracted %s does not match its SHA-256 in guest/supply.lock. Try: download it again", filepath.Base(dst))
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		return fmt.Errorf("supply: chmod %s: %w", dst, err)
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return fmt.Errorf("supply: install %s: %w", dst, err)
+	}
+	cleanup = false
 	return nil
 }
 

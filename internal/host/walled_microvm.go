@@ -16,20 +16,64 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/version"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
-// probeMicroVMWall checks whether this host can boot Cloud Hypervisor microvms.
+// probeMicroVMWall selects the best ready microvm driver for this host:
+// chv wins over firecracker when both pass (for example on Linux 6.18), and
+// firecracker serves Linux 5.10 and 6.1 (isolation spec 5.1, 21.5).
 // Tests replace it.
-var probeMicroVMWall = func(ctx context.Context) (ok bool, ver, reason, fix string) {
-	p := chv.Driver{}.Probe(ctx)
-	return p.OK, p.Version, p.Reason, p.Fix
+var probeMicroVMWall = func(ctx context.Context, hostName string) (driver, ver, reason, fix string, ok bool) {
+	chvP := chv.Driver{}.Probe(ctx)
+	if chvP.OK {
+		return chv.DriverName, chvP.Version, "", "", true
+	}
+	fcP := firecracker.Driver{}.Probe(ctx)
+	return chooseMicroVMFromProbes(chvP, fcP, hostName)
 }
 
-// isMicroVM reports whether m uses the Cloud Hypervisor microvm driver.
+// chooseMicroVMFromProbes implements spec 21.5 driver selection and error
+// reporting given probes from Cloud Hypervisor and Firecracker.
+func chooseMicroVMFromProbes(chvP, fcP wall.Probe, hostName string) (driver, ver, reason, fix string, ok bool) {
+	if chvP.OK {
+		return chv.DriverName, chvP.Version, "", "", true
+	}
+	if fcP.OK {
+		return firecracker.DriverName, fcP.Version, "", "", true
+	}
+	rel := strings.TrimSpace(chvP.Facts["kernel"])
+	if rel == "" {
+		rel = strings.TrimSpace(fcP.Facts["kernel"])
+	}
+	maj, minVal, hasKern := api.ParseKernelMajorMinor(rel)
+	chvKernOK := !hasKern || maj > 6 || (maj == 6 && minVal >= 8)
+	fcKernOK := hasKern && firecracker.IsSupportedHostKernel(rel)
+	if hasKern && !chvKernOK && !fcKernOK {
+		label := strings.TrimSpace(hostName)
+		if label == "" {
+			label = "this host"
+		}
+		showTarget := strings.TrimSpace(hostName)
+		if showTarget == "" {
+			showTarget = "<host>"
+		}
+		return "", "",
+			fmt.Sprintf("%s runs Linux %d.%d, and neither Cloud Hypervisor (6.8 or later) nor Firecracker (5.10, 6.1 or 6.18) supports it", label, maj, minVal),
+			fmt.Sprintf("%s host show %s (shows what this host can run)", brand.Name, showTarget),
+			false
+	}
+	if !chvKernOK && fcKernOK {
+		return "", "", fcP.Reason, fcP.Fix, false
+	}
+	return "", "", chvP.Reason, chvP.Fix, false
+}
+
+// isMicroVM reports whether m uses a KVM microvm driver (chv or firecracker).
 func isMicroVM(m *Manifest) bool {
-	return m != nil && m.Wall != nil && m.Wall.Driver == chv.DriverName
+	return m != nil && m.Wall != nil && (m.Wall.Driver == chv.DriverName || m.Wall.Driver == firecracker.DriverName)
 }
 
 // waitStartTimeout returns how long New or startAgain waits for the agent to
@@ -44,13 +88,16 @@ func waitStartTimeout(m *Manifest) time.Duration {
 
 func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	pctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	ok, chvVer, reason, fix := probeMicroVMWall(pctx)
+	driver, vmmVer, reason, fix, ok := probeMicroVMWall(pctx, a.HostName)
 	cancel()
 	if !ok {
 		if fix == "" {
 			fix = brand.Name + " host show <host>"
 		}
 		return nil, UserError("wall_unavailable", reason, fix)
+	}
+	if driver == "" {
+		driver = chv.DriverName
 	}
 	if err := checkNewSessionArgs(a); err != nil {
 		return nil, err
@@ -87,9 +134,22 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	bundle, err := chv.ResolveRuntimeBundle("")
-	if err != nil {
-		return nil, UserError("runtime_missing", err.Error(), brand.HostBinary+" wall install microvm")
+	var runtimeLabel string
+	var runtimeFiles []string
+	if driver == firecracker.DriverName {
+		fb, ferr := firecracker.ResolveRuntimeBundle("")
+		if ferr != nil {
+			return nil, UserError("runtime_missing", ferr.Error(), brand.HostBinary+" wall install firecracker")
+		}
+		runtimeLabel = fb.Label
+		runtimeFiles = slices.Clone(fb.Files)
+	} else {
+		cb, cerr := chv.ResolveRuntimeBundle("")
+		if cerr != nil {
+			return nil, UserError("runtime_missing", cerr.Error(), brand.HostBinary+" wall install microvm")
+		}
+		runtimeLabel = cb.Label
+		runtimeFiles = slices.Clone(cb.Files)
 	}
 
 	id := NewID()
@@ -133,8 +193,8 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 		Agents: agentsDigest,
 		Wall: &WallRecord{
 			Level:            api.LevelMicroVM,
-			Driver:           chv.DriverName,
-			Version:          chvVer,
+			Driver:           driver,
+			Version:          vmmVer,
 			Floor:            a.WallFloor,
 			DowngradedFrom:   a.DowngradedFrom,
 			Preset:           preset,
@@ -153,8 +213,8 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			SSHKeys:          sshKeys,
 			SubscriptionAuth: subscriptionAuth,
 			IdleStop:         ws.idleStop,
-			Runtime:          bundle.Label,
-			RuntimeFiles:     slices.Clone(bundle.Files),
+			Runtime:          runtimeLabel,
+			RuntimeFiles:     runtimeFiles,
 			System:           systemMode,
 			Sudo:             a.Sudo,
 			Docker:           a.Docker,

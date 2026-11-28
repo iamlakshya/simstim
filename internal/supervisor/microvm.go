@@ -14,7 +14,12 @@ import (
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 )
+
+func isMicroVMDriver(driver string) bool {
+	return driver == chv.DriverName || driver == firecracker.DriverName
+}
 
 // chvSandbox adapts *chv.Sandbox (which returns wall.Exit) to the supervisor's
 // Sandbox interface and exposes Cloud Hypervisor's captured stderr tail.
@@ -34,8 +39,26 @@ func (c *chvSandbox) Wait() Exit {
 	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
 }
 
+// firecrackerSandbox adapts *firecracker.Sandbox to the supervisor's Sandbox
+// interface and exposes Firecracker's captured stderr tail.
+type firecrackerSandbox struct {
+	inner *firecracker.Sandbox
+}
+
+func (f *firecrackerSandbox) Start(ctx context.Context) (net.Conn, error) { return f.inner.Start(ctx) }
+func (f *firecrackerSandbox) Stop(ctx context.Context, grace time.Duration) error {
+	return f.inner.Stop(ctx, grace)
+}
+func (f *firecrackerSandbox) Kill() error    { return f.inner.Kill() }
+func (f *firecrackerSandbox) Destroy() error { return f.inner.Destroy() }
+func (f *firecrackerSandbox) Stderr() string { return f.inner.Stderr() }
+func (f *firecrackerSandbox) Wait() Exit {
+	ex := f.inner.Wait()
+	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
+}
+
 // runMicroVM resolves the microvm runtime, rootfs image and optional agents
-// disk recorded on m and starts the supervisor over Cloud Hypervisor.
+// disk recorded on m and starts the supervisor over Cloud Hypervisor or Firecracker.
 func runMicroVM(id, exe string, m *host.Manifest) error {
 	sb, err := NewMicroVMSandbox(id, m)
 	if err != nil {
@@ -44,15 +67,15 @@ func runMicroVM(id, exe string, m *host.Manifest) error {
 	return RunWith(id, sb, Options{EgressExe: exe})
 }
 
-// NewMicroVMSandbox builds a Cloud Hypervisor microvm Sandbox from m.
+// NewMicroVMSandbox builds a Cloud Hypervisor or Firecracker microvm Sandbox from m.
 func NewMicroVMSandbox(id string, m *host.Manifest) (Sandbox, error) {
 	label := ""
+	driver := chv.DriverName
 	if m.Wall != nil {
 		label = m.Wall.Runtime
-	}
-	bundle, err := chv.ResolveRuntimeBundle(label)
-	if err != nil {
-		return nil, err
+		if m.Wall.Driver != "" {
+			driver = m.Wall.Driver
+		}
 	}
 	rootfs, err := resolveMicroVMRootfs(m)
 	if err != nil {
@@ -88,6 +111,39 @@ func NewMicroVMSandbox(id string, m *host.Manifest) (Sandbox, error) {
 		}
 	}
 
+	if driver == firecracker.DriverName {
+		bundle, err := firecracker.ResolveRuntimeBundle(label)
+		if err != nil {
+			return nil, err
+		}
+		return &firecrackerSandbox{
+			inner: firecracker.NewSandbox(firecracker.SandboxOptions{
+				Config: firecracker.VMConfig{
+					VMMPath:         bundle.VMM,
+					ConfigPath:      firecracker.ConfigPath(id),
+					APISocket:       paths.VMMSocket(id),
+					VsockSocket:     paths.VsockSocket(id),
+					KernelPath:      bundle.Kernel,
+					CPUs:            cpus,
+					MemoryBytes:     mem,
+					Tools:           bundle.Tools,
+					Image:           rootfs,
+					AgentsDiskPath:  agentsPath,
+					SessionDiskPath: paths.SessionDisk(id),
+					InitArgs:        initArgs,
+					Transport:       firecracker.TransportMMIO,
+				},
+				SessionDiskBytes: diskMax,
+				BwrapPath:        bwrapPath,
+				BootTimeout:      chv.DefaultBootTimeout,
+			}),
+		}, nil
+	}
+
+	bundle, err := chv.ResolveRuntimeBundle(label)
+	if err != nil {
+		return nil, err
+	}
 	return &chvSandbox{
 		inner: chv.NewSandbox(chv.SandboxOptions{
 			Config: chv.VMConfig{
