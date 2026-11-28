@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 66 |
-| To do | 33 |
+| Done | 68 |
+| To do | 31 |
 | **All** | **99** |
 
 ## Current focus
@@ -110,7 +110,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P3.6 | 3 | Later | Done | Lifecycle on a microvm |
 | P3.7 | 3 | Later | Done | The microvm probe, the kernel list and Lima |
 | P3.8 | 3 | Later | Done | Conformance, measurements and release |
-| P4.2 | 4 | Later | To do | Run verified bytes only |
+| P4.2 | 4 | Later | Done | Run verified bytes only |
 | P4.3 | 4 | Later | To do | Reproducible kernel and tools image |
 | P4.5 | 4 | Later | To do | Image policy |
 | P4.6 | 4 | Later | To do | Known-bad versions |
@@ -120,7 +120,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | H14 | 4 | Later | To do | Health, runtime upgrades and drain |
 | H19 | 4 | Later | To do | Host rules |
 | P5.1 | 5 | Later | To do | Fork |
-| P5.2 | 5 | Later | To do | Copy files in and out |
+| P5.2 | 5 | Later | Done | Copy files in and out |
 | P5.4 | 5 | Later | To do | Checkpoints |
 | P5.5 | 5 | Later | To do | Save an image |
 | P6.1 | 6 | Later | Done | The gvisor wall |
