@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -20,6 +21,9 @@ func TestInstallOverEnvd(t *testing.T) {
 	bin, ok := helpers.For("linux", "amd64")
 	if !ok {
 		t.Skip("this build embeds no helpers (run just helpers)")
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake envd reports this machine's platform, and helpers are embedded for Linux only")
 	}
 	if _, err := exec.LookPath("sha256sum"); err != nil {
 		t.Skip("no sha256sum on this machine")
