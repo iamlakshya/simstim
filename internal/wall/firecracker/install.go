@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
@@ -17,9 +18,10 @@ import (
 // `wall install microvm` on Linux 5.10 / 6.1 hosts.
 type InstallOptions struct {
 	Dir        string       // destination runtime directory; defaults to DefaultRuntimePaths().Dir
+	ToolsDir   string       // destination directory for content-addressed tools images; defaults to paths.ToolsImagesDir() when Dir is empty, or <Dir>/tools otherwise
 	Arch       string       // target arch ("amd64" or "arm64"); defaults to runtime.GOARCH
-	HelperBin  string       // static Linux host helper binary used as /init in tools.erofs
-	ShadowVT   string       // optional shadow-vt binary placed at /bin/<VTName> in tools.erofs
+	HelperBin  string       // static Linux host helper binary used as /init in tools-<sha256>.erofs
+	ShadowVT   string       // optional shadow-vt binary placed at /bin/<VTName> in tools-<sha256>.erofs
 	VTName     string       // basename under /bin/ when ShadowVT is set
 	MkfsErofs  string       // optional override for mkfs.erofs path (tests)
 	HTTPClient *http.Client // optional HTTP client (tests)
@@ -37,12 +39,19 @@ type InstallResult struct {
 
 // InstallRuntime downloads and SHA-256 verifies the pinned Firecracker binary
 // and Kata 6.18 guest kernel from guest/supply.lock, builds and verifies the
-// dm-verity tools image when opts.HelperBin is set, and writes a runtime
-// receipt JSON beside the runtime directory.
+// content-addressed dm-verity tools image keyed by opts.HelperBin's SHA-256
+// when opts.HelperBin is set, and writes a runtime receipt JSON beside the
+// runtime directory.
 func InstallRuntime(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 	dir := opts.Dir
+	toolsDir := opts.ToolsDir
 	if dir == "" {
 		dir = DefaultRuntimePaths().Dir
+		if toolsDir == "" {
+			toolsDir = paths.ToolsImagesDir()
+		}
+	} else if toolsDir == "" {
+		toolsDir = filepath.Join(filepath.Clean(dir), "tools")
 	}
 	arch := opts.Arch
 	if arch == "" {
@@ -58,7 +67,8 @@ func InstallRuntime(ctx context.Context, opts InstallOptions) (InstallResult, er
 	}
 	var toolsRec *chv.ToolsRecord
 	if opts.HelperBin != "" {
-		rec, err := chv.EnsureToolsImage(ctx, opts.HelperBin, rp.Tools, chv.ToolsBuildOptions{
+		rec, err := chv.EnsureToolsImageForHelper(ctx, opts.HelperBin, chv.ToolsBuildOptions{
+			Dir:               toolsDir,
 			MkfsErofs:         opts.MkfsErofs,
 			AllowExt4Fallback: true,
 			ShadowVT:          opts.ShadowVT,
@@ -68,6 +78,7 @@ func InstallRuntime(ctx context.Context, opts InstallOptions) (InstallResult, er
 			return InstallResult{}, err
 		}
 		toolsRec = &rec
+		rp.Tools = rec.Path
 	}
 	if err := writeRuntimeReceipt(dir, arch, pins, toolsRec); err != nil {
 		return InstallResult{}, err

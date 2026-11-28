@@ -66,6 +66,14 @@ func TestStartFailedMessageNeverEmpty(t *testing.T) {
 	if pe.Code != "start_failed" || pe.Message == "" || pe.Hint == "" {
 		t.Fatalf("startFailedError(\"\") = %+v, want non-empty message and hint", pe)
 	}
+	peTry := startFailedError(errors.New("build microvm tools image failed: no space left. Try: free disk space under /var/lib"))
+	if peTry.Code != "start_failed" || peTry.Message != "build microvm tools image failed: no space left" || peTry.Hint != "free disk space under /var/lib" {
+		t.Fatalf("startFailedError(Try:) = %+v, want split message and Try hint", peTry)
+	}
+	origPE := UserError("tools_build_failed", "cannot read helper", "reinstall helper")
+	if got := startFailedError(origPE); got != origPE {
+		t.Fatalf("startFailedError(*proto.Error) = %+v, want %+v", got, origPE)
+	}
 }
 
 func TestWaitSocketLogNeverReturnsEmptyErrorAndIgnoresStartedAgentExit(t *testing.T) {

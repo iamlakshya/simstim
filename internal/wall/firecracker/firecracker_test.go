@@ -23,7 +23,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/jail"
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
@@ -286,6 +288,74 @@ func TestProbeWithKernelsKVMAndVersionFloor(t *testing.T) {
 	dPerm.CheckKVMRW = func(string) error { return errors.New("permission denied") }
 	if p := ProbeWith(ctx, dPerm); p.OK || !strings.Contains(p.Fix, "usermod -aG kvm") {
 		t.Fatalf("unusable KVM probe = %+v, want kvm fix", p)
+	}
+
+	// Removing tools.erofs still passes probe with tools=auto (built on launch).
+	if err := os.Remove(rp.Tools); err != nil {
+		t.Fatal(err)
+	}
+	pAuto := ProbeWith(ctx, makeDeps("6.1.120", "Firecracker v1.18.0\n"))
+	if !pAuto.OK || pAuto.Facts["tools"] != "auto" {
+		t.Fatalf("probe without prebuilt tools = %+v, want OK with tools=auto", pAuto)
+	}
+
+	// Removing kernel fails probe with exact wall install firecracker fix.
+	if err := os.Remove(rp.Kernel); err != nil {
+		t.Fatal(err)
+	}
+	pNoKern := ProbeWith(ctx, makeDeps("6.1.120", "Firecracker v1.18.0\n"))
+	if pNoKern.OK || pNoKern.Fix != brand.HostBinary+" wall install firecracker" {
+		t.Fatalf("probe without kernel = %+v, want firecracker install fix", pNoKern)
+	}
+}
+
+func TestResolveRuntimeBundleForHelperMatchesUpgradedHelper(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	tmp := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	rp := DefaultRuntimePaths()
+	if err := os.MkdirAll(rp.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{rp.VMM, rp.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	helperA := filepath.Join(tmp, "helper-a")
+	helperB := filepath.Join(tmp, "helper-b")
+	if err := os.WriteFile(helperA, []byte("#!/bin/sh\necho fc-helper-A\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(helperB, []byte("#!/bin/sh\necho fc-helper-B\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	bA, err := ResolveRuntimeBundleForHelper(ctx, "", helperA)
+	if err != nil {
+		t.Fatalf("ResolveRuntimeBundleForHelper(A): %v", err)
+	}
+	shaA, _ := chv.FileSHA256(helperA)
+	if want := chv.ToolsImagePath(paths.ToolsImagesDir(), shaA); bA.Tools.Path != want {
+		t.Fatalf("bA.Tools.Path = %q, want %q", bA.Tools.Path, want)
+	}
+
+	bB, err := ResolveRuntimeBundleForHelper(ctx, "", helperB)
+	if err != nil {
+		t.Fatalf("ResolveRuntimeBundleForHelper(B): %v", err)
+	}
+	shaB, _ := chv.FileSHA256(helperB)
+	if want := chv.ToolsImagePath(paths.ToolsImagesDir(), shaB); bB.Tools.Path != want {
+		t.Fatalf("bB.Tools.Path = %q, want %q", bB.Tools.Path, want)
+	}
+	if bB.Tools.RootHash == bA.Tools.RootHash {
+		t.Fatalf("expected distinct Firecracker tools images after helper upgrade")
 	}
 }
 

@@ -41,9 +41,22 @@ func launchHolder(m *Manifest) error {
 }
 
 // launchSupervisor starts the supervisor for a walled session m and waits
-// until its session socket answers.
+// until its session socket answers. For microvm sessions, it first ensures the
+// content-addressed dm-verity tools image matching the running helper binary
+// exists (building it under a lock if missing) so build errors fail fast with
+// an actionable Try: hint.
 func launchSupervisor(m *Manifest) error {
 	if isMicroVM(m) {
+		exe, err := holderExecutable()
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), chv.DefaultBootTimeout)
+		_, err = chv.EnsureToolsImageForHelper(ctx, exe, chv.ToolsBuildOptions{AllowExt4Fallback: true})
+		cancel()
+		if err != nil {
+			return err
+		}
 		return launchSessionProcess(m, "supervise", paths.SupervisorLog(m.ID), 20, 4096, chv.DefaultBootTimeout)
 	}
 	return launchSessionProcess(m, "supervise", paths.SupervisorLog(m.ID), 30, 4096, 10*time.Second)

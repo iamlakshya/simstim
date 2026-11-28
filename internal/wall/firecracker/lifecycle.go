@@ -133,9 +133,11 @@ func ConfigPath(id string) string {
 	return filepath.Join(paths.SessionDir(id), "fc.json")
 }
 
-// ResolveRuntimeBundle locates the Firecracker binary, guest kernel and
-// verified dm-verity tools image on this host. It checks the default pinned
-// runtime folder first, then falls back to stored H9 runtime label manifests.
+// ResolveRuntimeBundle locates the Firecracker binary and guest kernel on this
+// host (plus any legacy tools.erofs sidecar when present). It checks the
+// default pinned runtime folder first, then falls back to stored H9 runtime
+// label manifests. Callers that boot a microvm should use
+// ResolveRuntimeBundleForHelper so the tools image matches the running helper.
 func ResolveRuntimeBundle(preferredLabel string) (RuntimeBundle, error) {
 	if b, ok := resolveDefaultRuntimeDir(preferredLabel); ok {
 		return b, nil
@@ -145,9 +147,27 @@ func ResolveRuntimeBundle(preferredLabel string) (RuntimeBundle, error) {
 	}
 	rp := DefaultRuntimePaths()
 	return RuntimeBundle{}, fmt.Errorf(
-		"firecracker runtime files (firecracker, vmlinux, tools.erofs) are not installed in %s. Try: run %s wall install firecracker",
+		"firecracker runtime files (firecracker, vmlinux) are not installed in %s. Try: run %s wall install firecracker",
 		rp.Dir, brand.HostBinary,
 	)
+}
+
+// ResolveRuntimeBundleForHelper locates the Firecracker binary and guest
+// kernel on this host and ensures the verified dm-verity tools image matching
+// helperBin (keyed by helperBin's SHA-256 and built under a lock when missing).
+func ResolveRuntimeBundleForHelper(ctx context.Context, preferredLabel, helperBin string) (RuntimeBundle, error) {
+	b, err := ResolveRuntimeBundle(preferredLabel)
+	if err != nil {
+		return RuntimeBundle{}, err
+	}
+	rec, err := chv.EnsureToolsImageForHelper(ctx, helperBin, chv.ToolsBuildOptions{
+		AllowExt4Fallback: true,
+	})
+	if err != nil {
+		return RuntimeBundle{}, err
+	}
+	b.Tools = rec.DiskVerity()
+	return b, nil
 }
 
 func resolveDefaultRuntimeDir(preferredLabel string) (RuntimeBundle, bool) {
@@ -161,16 +181,15 @@ func resolveDefaultRuntimeDir(preferredLabel string) (RuntimeBundle, bool) {
 			return RuntimeBundle{}, false
 		}
 	}
-	tools, ok := readToolsSidecar(rp.Tools)
-	if !ok {
-		return RuntimeBundle{}, false
-	}
-	return RuntimeBundle{
+	b := RuntimeBundle{
 		Label:  label,
 		VMM:    rp.VMM,
 		Kernel: rp.Kernel,
-		Tools:  tools,
-	}, true
+	}
+	if tools, ok := readToolsSidecar(rp.Tools); ok {
+		b.Tools = tools
+	}
+	return b, true
 }
 
 func readToolsSidecar(toolsPath string) (chv.DiskVerity, bool) {
@@ -261,13 +280,13 @@ func bundleFromStoredLabel(rec api.StoredRuntimeLabel, arch string) (RuntimeBund
 			b.Files = append(b.Files, hexDigest)
 		}
 	}
-	if b.VMM == "" || b.Kernel == "" || toolsPath == "" {
+	if b.VMM == "" || b.Kernel == "" {
 		return RuntimeBundle{}, false
 	}
-	tools, ok := readToolsSidecar(toolsPath)
-	if !ok {
-		return RuntimeBundle{}, false
+	if toolsPath != "" {
+		if tools, ok := readToolsSidecar(toolsPath); ok {
+			b.Tools = tools
+		}
 	}
-	b.Tools = tools
 	return b, true
 }

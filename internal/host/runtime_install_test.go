@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,8 +17,10 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
 func sha256HexBytes(b []byte) string {
@@ -535,5 +538,161 @@ func TestPruneRuntimeAndOldRuntimeFix(t *testing.T) {
 	removed, err := PruneRuntime()
 	if err != nil || len(removed) != 0 {
 		t.Fatalf("second PruneRuntime = (%v, %v), want empty", removed, err)
+	}
+}
+
+func TestPruneRuntimeRemovesOldToolsImagesAndKeepsActive(t *testing.T) {
+	useTempHostDirs(t)
+	// Use a short socket dir under /tmp so unix socket paths fit sun_path.
+	runDir, err := os.MkdirTemp("/tmp", "st-prune-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+
+	oldTime := time.Now().Add(-3 * pruneGrace)
+
+	// Install five distinct helper versions (v1..v5), oldest first.
+	// v3..v5 are kept by keepHelpers=3, v1 is kept by a live session's
+	// HolderBinary, and v2 is prunable.
+	vers := []string{"v1", "v2", "v3", "v4", "v5"}
+	shas := map[string]string{}
+	for i, v := range vers {
+		dir := filepath.Join(paths.BinDir(), v)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		bin := filepath.Join(dir, brand.HostBinary)
+		payload := []byte("#!/bin/sh\necho helper-" + v + "\n")
+		if err := os.WriteFile(bin, payload, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(time.Duration(i-len(vers)-1) * time.Hour)
+		if err := os.Chtimes(dir, at, at); err != nil {
+			t.Fatal(err)
+		}
+		shas[v] = sha256HexBytes(payload)
+	}
+	if err := os.Symlink("v5", filepath.Join(paths.BinDir(), "current")); err != nil {
+		t.Fatal(err)
+	}
+	origSelf := selfExe
+	selfExe = func() (string, error) { return filepath.Join(paths.BinDir(), "v5", brand.HostBinary), nil }
+	t.Cleanup(func() { selfExe = origSelf })
+
+	// Live session running v1.
+	liveID := NewID()
+	m := &Manifest{
+		Schema:       1,
+		ID:           liveID,
+		Name:         "live-vm",
+		HolderBinary: filepath.Join(paths.BinDir(), "v1", brand.HostBinary),
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := paths.EnsurePrivateDir(filepath.Dir(paths.Socket(liveID))); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", paths.Socket(liveID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+
+	// Populate tools images directory with kept, prunable, orphan-old,
+	// orphan-fresh and stale temp files.
+	if err := paths.EnsurePrivateDir(paths.ToolsImagesDir()); err != nil {
+		t.Fatal(err)
+	}
+	writeToolsGroup := func(hexDigest string, at time.Time) []string {
+		base := chv.ToolsImagePath(paths.ToolsImagesDir(), hexDigest)
+		files := []string{base, base + ".json", base + ".lock"}
+		for _, p := range files {
+			if err := os.WriteFile(p, []byte("tools"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return files
+	}
+	orphanOldHex := sha256HexBytes([]byte("removed-old-helper"))
+	orphanFreshHex := sha256HexBytes([]byte("removed-fresh-helper"))
+
+	keptGroups := [][]string{
+		writeToolsGroup(shas["v5"], oldTime),
+		writeToolsGroup(shas["v3"], oldTime),
+		writeToolsGroup(shas["v1"], oldTime),
+		writeToolsGroup(orphanFreshHex, time.Now()),
+	}
+	prunedGroups := [][]string{
+		writeToolsGroup(shas["v2"], oldTime),
+		writeToolsGroup(orphanOldHex, oldTime),
+	}
+	staleTmp := filepath.Join(paths.ToolsImagesDir(), ".tools-crashed.erofs")
+	if err := os.WriteFile(staleTmp, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(staleTmp, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Doctor's old-runtime fix must surface v2, orphanOld and staleTmp only.
+	var rtFix *api.Fix
+	for _, f := range Fixes(api.FixArgs{}) {
+		if f.ID == "old-runtime" {
+			cp := f
+			rtFix = &cp
+		}
+	}
+	if rtFix == nil {
+		t.Fatal("expected old-runtime fix for stale tools images")
+	}
+	for _, want := range []string{shas["v2"], orphanOldHex, ".tools-crashed.erofs"} {
+		if !strings.Contains(rtFix.Command, want) {
+			t.Errorf("old-runtime fix missing %s: %s", want, rtFix.Command)
+		}
+	}
+	for _, avoid := range []string{shas["v5"], shas["v3"], shas["v1"], orphanFreshHex} {
+		if strings.Contains(rtFix.Command, avoid) {
+			t.Errorf("old-runtime fix unexpectedly wants to remove kept tools image %s: %s", avoid, rtFix.Command)
+		}
+	}
+
+	removed, err := PruneRuntime()
+	if err != nil {
+		t.Fatalf("PruneRuntime: %v", err)
+	}
+	if len(removed) != 7 { // 3 for v2 + 3 for orphanOld + 1 stale temp
+		t.Fatalf("PruneRuntime removed %d files (%v), want 7", len(removed), removed)
+	}
+	for _, g := range keptGroups {
+		for _, p := range g {
+			if _, err := os.Stat(p); err != nil {
+				t.Errorf("expected kept tools file %s to remain: %v", p, err)
+			}
+		}
+	}
+	for _, g := range prunedGroups {
+		for _, p := range g {
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
+				t.Errorf("expected old tools file %s to be pruned, stat err=%v", p, err)
+			}
+		}
+	}
+	if _, err := os.Stat(staleTmp); !os.IsNotExist(err) {
+		t.Errorf("expected stale temp file %s to be pruned, stat err=%v", staleTmp, err)
 	}
 }

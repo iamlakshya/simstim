@@ -313,7 +313,7 @@ Without `setfacl`, run `sudo usermod -aG kvm "$USER"`, then start a fresh login 
 simstim-host wall install microvm
 ```
 
-On Linux 6.8 or later this installs Cloud Hypervisor (`chv`); on Linux 5.10 or 6.1 it installs Firecracker (`firecracker`). You can also name a driver directly with `simstim-host wall install chv` or `simstim-host wall install firecracker`. Each command checks every SHA-256 digest from `guest/supply.lock` before installing into `~/.local/share/simstim/artefacts/runtime/`, and builds the `dm-verity`-verified tools image from your host helper (using `mkfs.erofs` when installed, or an automatic ext4 fallback otherwise).
+On Linux 6.8 or later this installs Cloud Hypervisor (`chv`); on Linux 5.10 or 6.1 it installs Firecracker (`firecracker`). You can also name a driver directly with `simstim-host wall install chv` or `simstim-host wall install firecracker`. Each command checks every SHA-256 digest from `guest/supply.lock` before installing into `~/.local/share/simstim/artefacts/runtime/`, and builds the `dm-verity`-verified tools image keyed by your host helper's SHA-256 under `~/.local/share/simstim/artefacts/tools/` (using `mkfs.erofs` when installed, or an automatic ext4 fallback otherwise). After a helper upgrade (`host add` or `host upgrade`), the first microvm launch automatically builds the matching tools image under a lock so existing and new microvm sessions work immediately, and `prune` cleans up old unreferenced tools images.
 
 3. Confirm from your laptop that the host reaches the `microvm` level, and raise its pinned floor if you want `microvm` by default:
 

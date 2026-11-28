@@ -1,13 +1,24 @@
 package supervisor
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/image"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
@@ -101,5 +112,139 @@ func TestSupervisorFirecrackerUsesSyntheticDNSAndProxy(t *testing.T) {
 	req := s.buildStartReq(nil, nil)
 	if req.ProxyURL != process.GuestProxyURL {
 		t.Errorf("firecracker StartReq.ProxyURL = %q, want %q", req.ProxyURL, process.GuestProxyURL)
+	}
+}
+
+func TestNewMicroVMSandboxMatchesRunningHelperForCHVAndFirecracker(t *testing.T) {
+	// Hide mkfs.erofs so tools image builds use pure-Go ext4 fallback everywhere.
+	t.Setenv("PATH", t.TempDir())
+	root := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+
+	// Create a valid ext4 + dm-verity root image in the host image store.
+	platHex := strings.Repeat("a", 64)
+	imgDir := filepath.Join(paths.ImagesDir(), platHex)
+	if err := os.MkdirAll(imgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	if err := tw.WriteHeader(&tar.Header{Name: "bin", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rootfsPath := filepath.Join(imgDir, "rootfs.img")
+	rf, err := os.OpenFile(rootfsPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootHash, _, err := image.ConvertTar(&tarBuf, rf)
+	_ = rf.Close()
+	if err != nil {
+		t.Fatalf("ConvertTar: %v", err)
+	}
+	recBytes, _ := json.Marshal(api.ImageRecord{
+		Ref:            "docker.io/library/test:latest",
+		Digest:         "sha256:" + platHex,
+		PlatformDigest: "sha256:" + platHex,
+		Arch:           runtime.GOARCH,
+		RootHash:       rootHash,
+	})
+	if err := os.WriteFile(filepath.Join(imgDir, "image.json"), recBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stage Cloud Hypervisor and Firecracker runtime stubs without any legacy tools.erofs.
+	chvRP := chv.DefaultRuntimePaths()
+	if err := os.MkdirAll(chvRP.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{chvRP.VMM, chvRP.CHRemote, chvRP.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fcRP := firecracker.DefaultRuntimePaths()
+	if err := os.MkdirAll(fcRP.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{fcRP.VMM, fcRP.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	helperA := filepath.Join(root, "helper-a")
+	helperB := filepath.Join(root, "helper-b")
+	if err := os.WriteFile(helperA, []byte("#!/bin/sh\necho helper-A\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(helperB, []byte("#!/bin/sh\necho helper-B\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shaA, _ := chv.FileSHA256(helperA)
+	shaB, _ := chv.FileSHA256(helperB)
+	wantA := chv.ToolsImagePath(paths.ToolsImagesDir(), shaA)
+	wantB := chv.ToolsImagePath(paths.ToolsImagesDir(), shaB)
+
+	makeManifest := func(id, driver string) *host.Manifest {
+		return &host.Manifest{
+			Schema: 1,
+			ID:     id,
+			Name:   "sess-" + id,
+			Image: &host.ManifestImage{
+				Ref:            "docker.io/library/test:latest",
+				Digest:         "sha256:" + platHex,
+				PlatformDigest: "sha256:" + platHex,
+				RootHash:       rootHash,
+			},
+			Wall: &host.WallRecord{
+				Level:  api.LevelMicroVM,
+				Driver: driver,
+			},
+		}
+	}
+
+	// Cloud Hypervisor: helper A builds tools-<shaA>.erofs; helper B builds tools-<shaB>.erofs.
+	if _, err := NewMicroVMSandbox("vmchv1", helperA, makeManifest("vmchv1", chv.DriverName)); err != nil {
+		t.Fatalf("NewMicroVMSandbox(chv, A): %v", err)
+	}
+	if _, err := os.Stat(wantA); err != nil {
+		t.Fatalf("expected tools image for helper A at %s: %v", wantA, err)
+	}
+	if _, err := NewMicroVMSandbox("vmchv1", helperB, makeManifest("vmchv1", chv.DriverName)); err != nil {
+		t.Fatalf("NewMicroVMSandbox(chv, B): %v", err)
+	}
+	if _, err := os.Stat(wantB); err != nil {
+		t.Fatalf("expected tools image for helper B at %s: %v", wantB, err)
+	}
+
+	// Firecracker: both helper A and helper B resolve their matching content-addressed tools images.
+	if _, err := NewMicroVMSandbox("vmfc01", helperA, makeManifest("vmfc01", firecracker.DriverName)); err != nil {
+		t.Fatalf("NewMicroVMSandbox(firecracker, A): %v", err)
+	}
+	if _, err := NewMicroVMSandbox("vmfc01", helperB, makeManifest("vmfc01", firecracker.DriverName)); err != nil {
+		t.Fatalf("NewMicroVMSandbox(firecracker, B): %v", err)
+	}
+
+	// Missing helper fails with actionable error and records StateErrored on runMicroVM.
+	badManifest := makeManifest("vmbad1", chv.DriverName)
+	if err := badManifest.Save(); err != nil {
+		t.Fatal(err)
+	}
+	err = runMicroVM("vmbad1", filepath.Join(root, "no-such-helper"), badManifest)
+	if err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("runMicroVM(missing helper) = %v, want error with Try:", err)
+	}
+	reloaded, err := host.LoadManifest("vmbad1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Status.State != host.StateErrored || !strings.Contains(reloaded.Status.Reason, "Try:") {
+		t.Fatalf("reloaded failed manifest status = %+v, want StateErrored with Try:", reloaded.Status)
 	}
 }

@@ -308,7 +308,7 @@ The contract has its own page: [the fidelity contract](fidelity.md).
 | Path | Contents |
 | --- | --- |
 | `~/.local/share/simstim/bin/<version>/` and `current` | `simstim-host` and `simstim-vt` |
-| `~/.local/share/simstim/artefacts/sha256/` and `runtime/` | Verified content-addressed sandbox runtime files (`cloud-hypervisor`, `ch-remote`, Kata kernel, `tools.erofs`, `runsc` + `gvisor-bin/`) and runtime receipts |
+| `~/.local/share/simstim/artefacts/sha256/`, `runtime/` and `tools/` | Verified content-addressed sandbox runtime files (`cloud-hypervisor`, `ch-remote`, Kata kernel, `runsc` + `gvisor-bin/`), runtime receipts, and per-helper `dm-verity` microVM tools images (`tools-<helper-sha256>.erofs`, built on demand and cleaned up by `prune`) |
 | `~/.local/share/simstim/images/` | Converted `dm-verity` ext4 session root images and the read-only EROFS/ext4 `agents/` disk |
 | `~/.local/share/simstim/worktrees/<repo>/<slug>-<id>` | Worktrees per task |
 | `~/.local/state/simstim/sessions/<id>/` | `manifest.json`, `work/`, `stage/`, `state/` (kept `StateDirs`), `caches/` (private per-sandbox caches), `disk.img` (microVM sparse ext4 disk), `paste/` (0700), `holder.log`, `supervisor.log`, `audit.jsonl` (0600), and debug files when enabled |

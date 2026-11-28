@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -78,18 +79,46 @@ func (s *Supervisor) logBootTimings(t0, tSB, tCtl time.Time) {
 	s.log.Info("sandbox boot timings", attrs...)
 }
 
-// runMicroVM resolves the microvm runtime, rootfs image and optional agents
-// disk recorded on m and starts the supervisor over Cloud Hypervisor or Firecracker.
+// runMicroVM resolves the microvm runtime, matching helper tools image, rootfs
+// image and optional agents disk recorded on m and starts the supervisor over
+// Cloud Hypervisor or Firecracker.
 func runMicroVM(id, exe string, m *host.Manifest) error {
-	sb, err := NewMicroVMSandbox(id, m)
+	sb, err := NewMicroVMSandbox(id, exe, m)
 	if err != nil {
+		recordMicroVMStartError(id, m, err)
 		return err
 	}
 	return RunWith(id, sb, Options{EgressExe: exe})
 }
 
-// NewMicroVMSandbox builds a Cloud Hypervisor or Firecracker microvm Sandbox from m.
-func NewMicroVMSandbox(id string, m *host.Manifest) (Sandbox, error) {
+func recordMicroVMStartError(id string, m *host.Manifest, err error) {
+	if lf, lerr := host.OpenRotatingLog(paths.SupervisorLog(id)); lerr == nil {
+		host.NewSessionLogger(lf).Error("microvm sandbox setup failed", "err", err)
+		_ = lf.Close()
+	}
+	if m == nil {
+		return
+	}
+	code := 127
+	reason := api.CleanText(err.Error(), maxDetailRunes)
+	if reason == "" {
+		reason = "microvm sandbox failed to start"
+	}
+	m.Status = host.Status{State: host.StateErrored, Since: time.Now().UTC(), ExitCode: &code, Reason: reason}
+	_ = m.Save()
+}
+
+// NewMicroVMSandbox builds a Cloud Hypervisor or Firecracker microvm Sandbox
+// from m, ensuring the dm-verity tools image matches exe (defaulting to the
+// running helper binary when exe is empty).
+func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
+	if exe == "" {
+		var err error
+		exe, err = os.Executable()
+		if err != nil {
+			return nil, fmt.Errorf("locate host helper binary for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
+		}
+	}
 	label := ""
 	driver := chv.DriverName
 	if m.Wall != nil {
@@ -132,8 +161,11 @@ func NewMicroVMSandbox(id string, m *host.Manifest) (Sandbox, error) {
 		}
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), chv.DefaultBootTimeout)
+	defer cancel()
+
 	if driver == firecracker.DriverName {
-		bundle, err := firecracker.ResolveRuntimeBundle(label)
+		bundle, err := firecracker.ResolveRuntimeBundleForHelper(ctx, label, exe)
 		if err != nil {
 			return nil, err
 		}
@@ -161,7 +193,7 @@ func NewMicroVMSandbox(id string, m *host.Manifest) (Sandbox, error) {
 		}, nil
 	}
 
-	bundle, err := chv.ResolveRuntimeBundle(label)
+	bundle, err := chv.ResolveRuntimeBundleForHelper(ctx, label, exe)
 	if err != nil {
 		return nil, err
 	}

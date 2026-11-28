@@ -27,6 +27,8 @@ type ProbeDeps struct {
 	CheckKVMRW    func(string) error
 	LookPath      func(string) (string, error)
 	RuntimePaths  func() RuntimePaths
+	ToolsDir      func() string
+	HelperBin     func() (string, error)
 	ArtefactFile  func(sha256Hex string) string
 	VerifySHA256  func(path, wantHex string) error
 	DetectVirt    func(ctx context.Context) string
@@ -43,6 +45,8 @@ func defaultProbeDeps() ProbeDeps {
 		CheckKVMRW:    checkKVMRW,
 		LookPath:      exec.LookPath,
 		RuntimePaths:  DefaultRuntimePaths,
+		ToolsDir:      paths.ToolsImagesDir,
+		HelperBin:     os.Executable,
 		ArtefactFile:  paths.ArtefactFile,
 		VerifySHA256:  VerifyFileSHA256,
 		DetectVirt:    detectVirt,
@@ -214,21 +218,33 @@ func probeRuntimeFiles(p *wall.Probe, d ProbeDeps, pins ArchPins) (RuntimePaths,
 		p.Facts[item.key] = found
 		*item.dst = found
 	}
-	if rp.Tools != "" && resolved.VMM == rp.VMM {
-		for _, item := range []struct{ key, label, path string }{
-			{"tools", "tools image (tools.erofs)", rp.Tools},
-			{"tools_meta", "tools image metadata (tools.erofs.json)", rp.Tools + ".json"},
-		} {
-			if !pathExists(d.Stat, item.path) {
-				p.Facts[item.key] = "missing"
-				p.Reason = fmt.Sprintf("%s is not installed in %s", item.label, rp.Dir)
-				p.Fix = installCmd
-				return resolved, false
+	recordToolsFact(p, d, rp)
+	return resolved, true
+}
+
+func recordToolsFact(p *wall.Probe, d ProbeDeps, rp RuntimePaths) {
+	if d.HelperBin != nil {
+		if exe, err := d.HelperBin(); err == nil && exe != "" {
+			if sha, herr := fileSHA256(exe); herr == nil {
+				toolsDir := ""
+				if d.ToolsDir != nil {
+					toolsDir = d.ToolsDir()
+				}
+				cand := ToolsImagePath(toolsDir, sha)
+				if pathExists(d.Stat, cand) && pathExists(d.Stat, cand+".json") {
+					p.Facts["tools"] = cand
+					p.Facts["tools_meta"] = cand + ".json"
+					return
+				}
 			}
-			p.Facts[item.key] = item.path
 		}
 	}
-	return resolved, true
+	if rp.Tools != "" && pathExists(d.Stat, rp.Tools) && pathExists(d.Stat, rp.Tools+".json") {
+		p.Facts["tools"] = rp.Tools
+		p.Facts["tools_meta"] = rp.Tools + ".json"
+		return
+	}
+	p.Facts["tools"] = "auto"
 }
 
 func probeVMMVersion(ctx context.Context, d ProbeDeps, vmmPath string, facts map[string]string) string {

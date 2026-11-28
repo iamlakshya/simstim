@@ -170,6 +170,10 @@ func ArtefactFile(sha256Hex string) string { return filepath.Join(ArtefactsSHA25
 // (~/.local/share/<name>/artefacts/runtime/<label>.json, isolation spec 14.5).
 func ArtefactsRuntimeDir() string { return filepath.Join(ArtefactsDir(), "runtime") }
 
+// ToolsImagesDir holds content-addressed per-helper microvm tools images
+// (~/.local/share/<name>/artefacts/tools/tools-<helper-sha256>.erofs).
+func ToolsImagesDir() string { return filepath.Join(ArtefactsDir(), "tools") }
+
 // RuntimeLabelFile returns the manifest record path for one runtime label.
 func RuntimeLabelFile(label string) string {
 	return filepath.Join(ArtefactsRuntimeDir(), label+".json")

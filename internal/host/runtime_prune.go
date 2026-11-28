@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
 // keepRuntimeLabels is how many of the newest runtime labels the host cache
@@ -125,10 +127,13 @@ func writeStoredRuntimeLabel(label, release string, items []api.RuntimeAsset) er
 	return nil
 }
 
-// PruneRuntime removes unreferenced runtime artefacts, old runtime labels and
-// stale incoming part files according to isolation spec 14.9.4:
+// PruneRuntime removes unreferenced runtime artefacts, old runtime labels,
+// stale incoming part files and unreferenced per-helper microvm tools images
+// according to isolation spec 14.9.4:
 //   - Keep every file named by one of the two newest runtime labels.
 //   - Keep every file (or runtime label) named by a non-deleted session manifest.
+//   - Keep every tools image matching an installed kept helper, the running
+//     helper, the current helper link or any live session's holder binary.
 //   - Keep every file that arrived within the last hour (pruneGrace).
 func PruneRuntime() ([]string, error) {
 	old := oldRuntimeFiles()
@@ -157,6 +162,7 @@ func oldRuntimeFiles() []string {
 	}
 	old = append(old, oldArtefactFiles(keepDigests)...)
 	old = append(old, oldIncomingPartFiles()...)
+	old = append(old, oldToolsImageFiles()...)
 	sort.Strings(old)
 	return old
 }
@@ -239,6 +245,114 @@ func sessionRuntimeRefs() (digests, labels map[string]bool) {
 	return digests, labels
 }
 
+func oldToolsImageFiles() []string {
+	dir := paths.ToolsImagesDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	keep := keptHelperDigests()
+	type toolsGroup struct {
+		files  []string
+		newest time.Time
+	}
+	groups := map[string]*toolsGroup{}
+	var old []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		fi, err := os.Lstat(p)
+		if err != nil {
+			continue
+		}
+		if hexDigest, ok := parseToolsImageFile(e.Name()); ok {
+			g := groups[hexDigest]
+			if g == nil {
+				g = &toolsGroup{}
+				groups[hexDigest] = g
+			}
+			g.files = append(g.files, p)
+			if fi.ModTime().After(g.newest) {
+				g.newest = fi.ModTime()
+			}
+			continue
+		}
+		if time.Since(fi.ModTime()) >= pruneGrace {
+			old = append(old, p)
+		}
+	}
+	for digest, g := range groups {
+		if keep[digest] || time.Since(g.newest) < pruneGrace {
+			continue
+		}
+		old = append(old, g.files...)
+	}
+	return old
+}
+
+func parseToolsImageFile(name string) (string, bool) {
+	rest, ok := strings.CutPrefix(name, "tools-")
+	if !ok {
+		return "", false
+	}
+	for _, suffix := range []string{".erofs.json", ".erofs.lock", ".erofs"} {
+		if raw, trimmed := strings.CutSuffix(rest, suffix); trimmed {
+			hexDigest, valid := api.NormalizeSHA256Hex(raw)
+			if valid && hexDigest == raw {
+				return hexDigest, true
+			}
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func keptHelperDigests() map[string]bool {
+	keep := map[string]bool{}
+	seenPaths := map[string]bool{}
+	addPath := func(p string) {
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+			clean = resolved
+		}
+		if seenPaths[clean] {
+			return
+		}
+		seenPaths[clean] = true
+		if h, err := chv.FileSHA256(clean); err == nil {
+			keep[h] = true
+		}
+	}
+	if exe, err := selfExe(); err == nil {
+		addPath(exe)
+	}
+	bin := paths.BinDir()
+	addPath(filepath.Join(bin, "current", brand.HostBinary))
+
+	prunable := map[string]bool{}
+	for _, p := range oldHelpers() {
+		prunable[filepath.Base(p)] = true
+	}
+	for _, d := range helperDirs() {
+		if !prunable[d.Name()] {
+			addPath(filepath.Join(bin, d.Name(), brand.HostBinary))
+		}
+	}
+	if entries, err := os.ReadDir(paths.SessionsDir()); err == nil {
+		for _, e := range entries {
+			if m, err := LoadManifest(e.Name()); err == nil && alive(e.Name()) && m.HolderBinary != "" {
+				addPath(m.HolderBinary)
+			}
+		}
+	}
+	return keep
+}
+
 func oldRuntimeFix() []fixItem {
 	old := oldRuntimeFiles()
 	if len(old) == 0 {
@@ -253,7 +367,7 @@ func oldRuntimeFix() []fixItem {
 	return []fixItem{{Fix: api.Fix{
 		ID:      "old-runtime",
 		Problem: fmt.Sprintf("%s that nothing uses take %.1f MB", plural(len(old), "old runtime file", "old runtime files"), float64(size)/1e6),
-		Action:  fmt.Sprintf("remove them, and keep the newest %d runtime labels, any runtime used by a session, and files from the last hour", keepRuntimeLabels),
+		Action:  fmt.Sprintf("remove them, and keep the newest %d runtime labels, any runtime or tools image in use, and files from the last hour", keepRuntimeLabels),
 		Command: "rm " + strings.Join(old, " "),
 	}, run: func() error { return removeAll(old, os.Remove) }}}
 }

@@ -281,6 +281,8 @@ func TestInstallRuntimeAndProbeFixCommand(t *testing.T) {
 				return "", os.ErrNotExist
 			},
 			RuntimePaths: func() RuntimePaths { return RuntimePathsIn(runtimeDir) },
+			ToolsDir:     func() string { return filepath.Join(runtimeDir, "tools") },
+			HelperBin:    func() (string, error) { return helper, nil },
 			CurrentUser:  func() string { return "alice" },
 			RunCmd: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
 				return []byte("cloud-hypervisor v55.0\n"), nil
@@ -289,17 +291,30 @@ func TestInstallRuntimeAndProbeFixCommand(t *testing.T) {
 	}
 
 	p := ProbeWith(context.Background(), probeWithDir())
-	if !p.OK || p.Version != "55.0" || p.Facts["tools"] != res.Paths.Tools {
-		t.Fatalf("probe after InstallRuntime = %+v, want OK", p)
+	if !p.OK || p.Version != "55.0" || p.Facts["tools"] != res.Tools.Path {
+		t.Fatalf("probe after InstallRuntime = %+v, want OK with tools=%s", p, res.Tools.Path)
+	}
+	if !strings.HasPrefix(filepath.Base(res.Tools.Path), "tools-"+res.Tools.HelperSHA256) {
+		t.Fatalf("expected content-addressed tools path keyed by helper SHA-256, got %s", res.Tools.Path)
 	}
 
-	// Removing tools.erofs.json makes probe fail with exact `wall install microvm` fix command.
-	if err := os.Remove(res.Paths.Tools + ".json"); err != nil {
+	// Removing tools metadata (as after a helper upgrade before first launch)
+	// keeps probe passing because microvm launch builds tools-<sha>.erofs on demand.
+	if err := os.Remove(res.Tools.Path + ".json"); err != nil {
+		t.Fatal(err)
+	}
+	pAuto := ProbeWith(context.Background(), probeWithDir())
+	if !pAuto.OK || pAuto.Facts["tools"] != "auto" {
+		t.Fatalf("probe without prebuilt tools meta = %+v, want OK with tools=auto", pAuto)
+	}
+
+	// Removing the guest kernel makes probe fail with exact `wall install microvm` fix command.
+	if err := os.Remove(res.Paths.Kernel); err != nil {
 		t.Fatal(err)
 	}
 	pMiss := ProbeWith(context.Background(), probeWithDir())
 	wantFix := brand.HostBinary + " wall install microvm"
 	if pMiss.OK || pMiss.Fix != wantFix {
-		t.Fatalf("probe missing tools meta = %+v, want Fix=%q", pMiss, wantFix)
+		t.Fatalf("probe missing kernel = %+v, want Fix=%q", pMiss, wantFix)
 	}
 }

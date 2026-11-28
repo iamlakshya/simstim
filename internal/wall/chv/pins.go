@@ -164,6 +164,11 @@ func VerifyFileSHA256(path, wantHex string) error {
 	return nil
 }
 
+// FileSHA256 returns the lowercase hex SHA-256 digest of path.
+func FileSHA256(path string) (string, error) {
+	return fileSHA256(path)
+}
+
 func fileSHA256(path string) (string, error) {
 	f, err := os.Open(filepath.Clean(path))
 	if err != nil {

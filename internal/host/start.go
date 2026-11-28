@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -85,12 +86,19 @@ func startFailedMessage(m *Manifest, logPath string, from int64) string {
 }
 
 func startFailedError(err error) *proto.Error {
+	var pe *proto.Error
+	if errors.As(err, &pe) {
+		return pe
+	}
 	msg := ""
 	if err != nil {
 		msg = strings.TrimSpace(err.Error())
 	}
 	if msg == "" {
 		msg = "the session did not start"
+	}
+	if before, after, ok := strings.Cut(msg, ". Try: "); ok && before != "" && after != "" {
+		return UserError("start_failed", before, after)
 	}
 	return UserError("start_failed", msg, "Check the session log with the host doctor.")
 }
