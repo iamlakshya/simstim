@@ -318,10 +318,12 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 	s.mem.Init(s.id)
 	s.mu.Unlock()
 
+	t0 := time.Now()
 	conn, err := s.sb.Start(ctx)
 	if err != nil {
 		return err
 	}
+	tSB := time.Now()
 	s.link = link.New(conn, link.Supervisor, link.Options{})
 	ctl, err := s.link.Open(ctx, link.KindCtl, nil)
 	if err != nil {
@@ -333,6 +335,7 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 		}
 		return fmt.Errorf("open ctl stream: %w", err)
 	}
+	tCtl := time.Now()
 	s.ctl = ctl
 	s.ctlW = proto.NewWriter(ctl)
 	// Start the alert dispatcher before ctlReadLoop so fast agent exits never
@@ -365,6 +368,7 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 		return errors.New("guest start reply did not include an agent PID")
 	}
 	s.finishStart(sr, restored)
+	s.logBootTimings(t0, tSB, tCtl)
 	return nil
 }
 

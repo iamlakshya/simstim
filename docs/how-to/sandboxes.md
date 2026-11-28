@@ -234,7 +234,7 @@ A microvm sandbox (`--wall microvm`) uses Cloud Hypervisor with a sparse, unencr
 - **Stop uses no memory:** `simstim stop <host>/<session>` asks guest init to shut down, triggers an ACPI power-button event through `ch-remote`, and stops the session's systemd user unit. Once stopped, the unit is inactive and no VMM, supervisor or egress process runs for the session. Stop keeps no screen buffer and writes no memory snapshot.
 - **Wake on attach or resume:** `simstim attach` or `simstim resume` cold-boots a fresh microvm against the preserved `disk.img`, so `/work` and agent conversation state stay intact while `/home/agent` starts clean.
 - **Lazy restore after host reboot:** at host boot, explicitly stopped sessions stay stopped, and idle microvm sandboxes transition to `stopped` rather than cold-booting until you attach or run `host restore <host> --all`.
-- **Idle stop (`[sandbox] idle_stop`):** off by default (`"never"` or empty). Set `idle_stop` under `[sandbox]` in `config.toml` (or per host under `[host.sandbox]` in `hosts.toml`) to a duration of one minute or more, such as `"30m"` or `"2h"`, to stop idle sandboxes automatically when no client is attached and no agent is working:
+- **Idle stop (`[sandbox] idle_stop`):** off by default (`"never"` or empty) so sessions never stop unexpectedly on a daily host. Set `idle_stop` under `[sandbox]` in `config.toml` (or per host under `[host.sandbox]` in `hosts.toml`) to a duration of one minute or more, such as `"30m"` or `"2h"`, to stop idle microvm sandboxes automatically when no client is attached and no agent is working:
 
 ```toml
 [sandbox]
@@ -243,6 +243,7 @@ disk_max = "20G"
 ```
 
 - **Destroy:** `simstim rm <host>/<session>` stops the unit and deletes the session folder, including `disk.img`, leaving no unit, process or socket behind.
+- **Measured timings and memory:** on a nested-KVM `amd64` host (2 vCPU, 3.8 GiB RAM, cached image), a 1 GiB microvm boots its supervisor and guest holder in `0.57–0.62 s` (client start `p50 = 1.67 s`, cold wake `p50 = 1.55 s`, stop `p95 = 3.69 s`), uses `30–32 MiB` of host reserve above guest RAM and `44–45 MiB` of inside-guest overhead after 60 seconds idle, and runs two idle 1 GiB sessions concurrently. See [microvm conformance](../contributing/microvm-conformance.md) for the full figures and pending bare-metal and `arm64` coverage.
 
 ## Environment variables
 

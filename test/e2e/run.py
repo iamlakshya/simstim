@@ -122,6 +122,13 @@ if os.environ.get("E2E_ONLY") == "guided-setup":
     print("RESULT %d/%d passed" % (sum(results), len(results)))
     sys.exit(0 if all(results) else 1)
 
+# Microvm conformance and measurements (microvm.py). E2E_ONLY=microvm runs only these.
+import microvm as microvm_suite
+if os.environ.get("E2E_ONLY") == "microvm":
+    microvm_suite.run(microvm_suite.Ctx(cli=cli, HOST=HOST, NAME=NAME, env=env, ok=ok, host_ssh=host_ssh))
+    print("RESULT %d/%d passed" % (sum(results), len(results)))
+    sys.exit(0 if all(results) else 1)
+
 # Hosts you add (sandbox_hosts.py). E2E_ONLY=sandbox-hosts runs only these.
 import sandbox_hosts
 def sandbox_host_checks():

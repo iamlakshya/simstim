@@ -42,6 +42,7 @@ func (s *Supervisor) requestStopKind(kind stopKind, reason string, system bool) 
 // Destroy (keeping disk.img and state), and updates the trusted manifest.
 // Stop keeps no screen and makes no memory snapshot (questions 10 and 11).
 func (s *Supervisor) finishStopReq(sr stopRequest) {
+	stopStart := time.Now()
 	close(s.doneCh)
 	s.mu.Lock()
 	s.stopping = true
@@ -158,6 +159,7 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 	}
 	s.closeAlerts()
 	s.audit.Record(AuditEntry{Event: auditEvent, Session: s.id, Detail: sr.reason})
+	s.log.Info("sandbox stopped", "kind", auditEvent, "stop_ms", time.Since(stopStart).Milliseconds())
 	// Close the session sockets last so callers polling alive(id) (such as
 	// resume, stop or delete) wait until sb.Destroy and the final manifest saves finish.
 	s.closeChildSockets()

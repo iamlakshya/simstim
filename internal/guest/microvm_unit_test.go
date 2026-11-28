@@ -131,8 +131,30 @@ func TestReadGuestMem(t *testing.T) {
 	if !ok {
 		t.Fatal("readGuestMem returned !ok")
 	}
-	if got.Total != 1048576*1024 || got.Available != 524288*1024 || got.Used != 524288*1024 || got.OOMKills != 3 {
+	if got.Total != 1048576*1024 || got.Available != 524288*1024 || got.Used != 524288*1024 || got.Overhead != 524288*1024 || got.OOMKills != 3 {
 		t.Fatalf("readGuestMem = %+v", got)
+	}
+	// Spec 20.10: subtract agent cgroup process RSS from MemTotal - MemAvailable.
+	procDir := filepath.Join(dir, "proc")
+	for pid, rssKB := range map[string]string{"42": "102400", "43": "20480"} {
+		pdir := filepath.Join(procDir, pid)
+		if err := os.MkdirAll(pdir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pdir, "status"), []byte("Name:\tagent\nVmRSS:\t   "+rssKB+" kB\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte("42\n43\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got2, ok := readGuestMemAt(meminfo, dir, procDir)
+	if !ok {
+		t.Fatal("readGuestMemAt returned !ok")
+	}
+	wantAgentRSS := int64(102400+20480) * 1024
+	if got2.AgentRSS != wantAgentRSS || got2.Overhead != got2.Used-wantAgentRSS {
+		t.Fatalf("readGuestMemAt = %+v, want AgentRSS=%d Overhead=%d", got2, wantAgentRSS, got2.Used-wantAgentRSS)
 	}
 	if _, ok := readGuestMem(filepath.Join(dir, "missing"), dir); ok {
 		t.Fatal("expected missing meminfo to return !ok")

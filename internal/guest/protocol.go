@@ -163,5 +163,7 @@ type Event struct {
 	MemUsed      int64      `json:"mem_used,omitempty"`
 	MemTotal     int64      `json:"mem_total,omitempty"`
 	MemAvailable int64      `json:"mem_available,omitempty"`
+	MemAgentRSS  int64      `json:"mem_agent_rss,omitempty"`
+	MemOverhead  int64      `json:"mem_overhead,omitempty"`
 	OOMKills     int64      `json:"oom_kills,omitempty"`
 }

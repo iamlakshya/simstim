@@ -134,7 +134,7 @@ type Settings struct {
 		DiskMax string `toml:"disk_max"`
 		// IdleStop stops a walled session after this long with no client attached
 		// and no agent work (for example "30m" or "2h"), or "never". Off by
-		// default until microvm latency targets are verified.
+		// default; set "2h" to stop idle microvm sandboxes automatically.
 		IdleStop string `toml:"idle_stop"`
 		// Env sets non-secret environment variables for each new session,
 		// replacing guest init defaults for those names. A name listed in

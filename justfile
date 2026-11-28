@@ -109,6 +109,7 @@ test:
     python3 scripts/test-bench-pattern.py
     scripts/test-verify-tag.sh
     python3 test/e2e/test_host_git.py
+    python3 test/e2e/test_microvm_conformance.py
     python3 scripts/test-check-llms-txt.py
 
 # The unit tests' coverage of internal/ without the launcher, counted across packages (the bar is 70 %).

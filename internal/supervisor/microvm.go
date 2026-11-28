@@ -31,9 +31,10 @@ func (c *chvSandbox) Start(ctx context.Context) (net.Conn, error) { return c.inn
 func (c *chvSandbox) Stop(ctx context.Context, grace time.Duration) error {
 	return c.inner.Stop(ctx, grace)
 }
-func (c *chvSandbox) Kill() error    { return c.inner.Kill() }
-func (c *chvSandbox) Destroy() error { return c.inner.Destroy() }
-func (c *chvSandbox) Stderr() string { return c.inner.Stderr() }
+func (c *chvSandbox) Kill() error                  { return c.inner.Kill() }
+func (c *chvSandbox) Destroy() error               { return c.inner.Destroy() }
+func (c *chvSandbox) Stderr() string               { return c.inner.Stderr() }
+func (c *chvSandbox) BootTimings() chv.BootTimings { return c.inner.BootTimings() }
 func (c *chvSandbox) Wait() Exit {
 	ex := c.inner.Wait()
 	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
@@ -55,6 +56,26 @@ func (f *firecrackerSandbox) Stderr() string { return f.inner.Stderr() }
 func (f *firecrackerSandbox) Wait() Exit {
 	ex := f.inner.Wait()
 	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
+}
+
+// logBootTimings records per-phase start timings to the supervisor log
+// (isolation spec 12: VMM up, kernel/guest init, link ctl, holder).
+func (s *Supervisor) logBootTimings(t0, tSB, tCtl time.Time) {
+	tDone := time.Now()
+	attrs := []any{
+		"sandbox_start_ms", tSB.Sub(t0).Milliseconds(),
+		"link_ctl_ms", tCtl.Sub(tSB).Milliseconds(),
+		"holder_ms", tDone.Sub(tCtl).Milliseconds(),
+		"total_ms", tDone.Sub(t0).Milliseconds(),
+	}
+	if bt, ok := s.sb.(interface{ BootTimings() chv.BootTimings }); ok {
+		t := bt.BootTimings()
+		attrs = append(attrs,
+			"vmm_up_ms", t.VMMUp.Milliseconds(),
+			"guest_init_ms", t.GuestInit.Milliseconds(),
+		)
+	}
+	s.log.Info("sandbox boot timings", attrs...)
 }
 
 // runMicroVM resolves the microvm runtime, rootfs image and optional agents

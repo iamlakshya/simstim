@@ -355,6 +355,8 @@ func (r *runner) emitMemClaim() {
 		MemUsed:      sample.Used,
 		MemTotal:     sample.Total,
 		MemAvailable: sample.Available,
+		MemAgentRSS:  sample.AgentRSS,
+		MemOverhead:  sample.Overhead,
 		OOMKills:     sample.OOMKills,
 	})
 }

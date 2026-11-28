@@ -107,18 +107,26 @@ type SandboxOptions struct {
 // jailCommand builds a jailed *exec.Cmd for the VMM. Tests replace it.
 var jailCommand = jail.Command
 
+// BootTimings records per-phase start durations for a microvm boot (spec 12).
+type BootTimings struct {
+	VMMUp     time.Duration
+	GuestInit time.Duration
+	Total     time.Duration
+}
+
 // Sandbox manages one Cloud Hypervisor microvm process and its sockets.
 type Sandbox struct {
 	opts SandboxOptions
 
-	mu         sync.Mutex
-	started    bool
-	cmd        *exec.Cmd
-	stderr     *tailBuffer
-	vsockReply string
-	exited     chan struct{}
-	done       chan struct{}
-	exit       wall.Exit
+	mu          sync.Mutex
+	started     bool
+	cmd         *exec.Cmd
+	stderr      *tailBuffer
+	vsockReply  string
+	bootTimings BootTimings
+	exited      chan struct{}
+	done        chan struct{}
+	exit        wall.Exit
 }
 
 // NewSandbox builds a Cloud Hypervisor wall.Sandbox from opts.
@@ -194,6 +202,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
+	tStart := time.Now()
 	startErr := cmd.Start()
 	if jailed {
 		jail.CloseInternalFiles(cmd, 0)
@@ -201,10 +210,12 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	if startErr != nil {
 		return nil, fmt.Errorf("sandbox_boot: start Cloud Hypervisor: %w. Try: run host doctor to check /dev/kvm and the VMM binary", startErr)
 	}
+	tVMMUp := time.Now()
 
 	s.mu.Lock()
 	s.cmd = cmd
 	s.stderr = stderr
+	s.bootTimings = BootTimings{VMMUp: tVMMUp.Sub(tStart), Total: tVMMUp.Sub(tStart)}
 	s.mu.Unlock()
 	go s.reap(cmd)
 
@@ -226,8 +237,14 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		}
 		return nil, fmt.Errorf("sandbox_boot: %w. Try: run host doctor", err)
 	}
+	tReady := time.Now()
 	s.mu.Lock()
 	s.vsockReply = reply
+	s.bootTimings = BootTimings{
+		VMMUp:     tVMMUp.Sub(tStart),
+		GuestInit: tReady.Sub(tVMMUp),
+		Total:     tReady.Sub(tStart),
+	}
 	s.mu.Unlock()
 	return conn, nil
 }
@@ -353,6 +370,13 @@ func (s *Sandbox) VsockReply() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.vsockReply
+}
+
+// BootTimings returns the start durations recorded during Start (spec 12).
+func (s *Sandbox) BootTimings() BootTimings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bootTimings
 }
 
 func exitFrom(err error) wall.Exit {

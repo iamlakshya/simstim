@@ -273,6 +273,8 @@ On a disposable host, `test/e2e/agent_login.py` runs `agents login claude`, only
 
 `test/e2e/host_commands.py` checks the host commands. `host show` prints the host's details, and its JSON. `host upgrade` finds the helper that is there already, and changes nothing. `host set` refuses an unknown key, and saves `idle` on a container. `host rm --destroy` with input off fails with exit code 4. At a terminal, `host rm` says what the machine holds, and Enter keeps the machine. `host set` and `host rm` use a throwaway client config with a copy of `hosts.toml`. So they forget the host only in the copy, and never delete a machine. `host upgrade` runs only when this build's helper is on the host already, so the checks change nothing there. To run only these checks, set `E2E_ONLY=host-commands`.
 
+`test/e2e/microvm.py` runs the microvm conformance and measurement suite ([microvm conformance](microvm-conformance.md)): preflight probe, the full guest isolation suite (`test/e2e/escape.py --microvm`), byte-exact truecolour ANSI/UTF-8 output, PTY resize, detach/reconnect replay, the 128 MiB hard session-disk cap (`ENOSPC` and host allocated blocks), stop and cold-wake persistence, the 60-second idle memory split of spec 20.10, the two-session 1 GiB density check (never looping until failure), and the 1,000-key latency comparison across `none`, `process` and `microvm` using `--debug=attach`. `test/e2e/microvm_metrics.py` holds the pure parsers and budget evaluators, covered offline by `test/e2e/test_microvm_conformance.py` in `just test`. Set `E2E_ONLY=microvm` to run it from the E2E runner, or invoke `python3 test/e2e/microvm.py --host <name> --client <bin>` directly.
+
 The joined CLI checks use the same process boundary and ownership helpers. Set `E2E_ONLY` to `host-commands`, `host-git`, `sandbox-hosts`, `session-sockets` or `session-verbs` to select one. They run on a disposable host authenticated by the host marker and `E2E_DISPOSABLE_MARKER`. Setting `E2E_DISPOSABLE=1` alone grants no permission. The full suite on an owner host prints each skipped check with its local Go coverage. Selecting one of these suites on an owner host fails clearly.
 
 These checks keep their client config, keys and empty SSH agent under the run's physical laptop root. Starts record fresh IDs. Attaches and client deletes verify those IDs before use. Cleanup deletes by ID through the helper. A failed list or cleanup keeps the relevant fixture and lock for inspection. The trusted-script checks also verify the stored SHA-256 and ask again after a script changes.
@@ -307,13 +309,14 @@ The screen model is the slowest step, and it is slower when the output scrolls. 
 
 The tests of the link of a sandbox (`internal/link`) run over a socket pair. With `LINK_TEST_PIPE=1` they run over `net.Pipe` instead, as on Windows. That pipe has no buffer, so a test that needs one fails there. `just test` runs them both ways.
 
-The link has a benchmark of its own. `just bench` does not run it yet, because no session uses the link. It passes 1 GiB through one stream over a socket pair, for each window from 64 KiB to 1 MiB, on one core:
+The link and supervisor each have a 1 GiB single-core throughput benchmark passing 1 GiB through a Unix socket pair (`internal/link` `BenchmarkThroughput` for windows from 64 KiB to 1 MiB, and `internal/supervisor` `BenchmarkOutputThroughput` through `pumpGuestToBridge`):
 
 ```sh
-go test -tags="$(sh scripts/go-build-tags.sh)" ./internal/link -run '^$' -bench Throughput -benchtime 1024x -cpu 1
+go test ./internal/link -run '^$' -bench '^BenchmarkThroughput/window=64KiB$' -benchtime 1024x -count 3 -cpu 1
+go test ./internal/supervisor -run '^$' -bench '^BenchmarkOutputThroughput$' -benchtime 1024x -count 3 -cpu 1
 ```
 
-The target is 100 MiB/s or more ([isolation spec, 12](isolation-spec.md#12-performance-targets-and-how-to-measure-them)). Every window passed it by far, the default of 64 KiB too. The default comes from the supervisor's memory budget, not from the benchmark ([isolation spec, 5.2](isolation-spec.md#52-internallink)).
+The target is 100 MiB/s or more ([isolation spec, 12](isolation-spec.md#12-performance-targets-and-how-to-measure-them)). Both clear the target by a wide margin (over 1,750 MB/s on `internal/link` and 336–353 MB/s through `internal/supervisor`'s output relay on one core; see [microvm conformance](microvm-conformance.md)). The 64 KiB default window comes from the supervisor's memory budget, not from the benchmark ([isolation spec, 5.2](isolation-spec.md#52-internallink)).
 
 ## Vulnerabilities and dead code
 
@@ -323,12 +326,14 @@ The pins watch also runs govulncheck each day, so a new advisory shows up withou
 
 ## Time to first agent
 
-The [microvm conformance guide](microvm-conformance.md) gives the real
-macOS-to-Linux wall measurements, raw evidence, exact density count and
-release checks. Its measurements remain pending. It keeps the existing race,
-coverage, count, memory and performance gates.
+The [microvm conformance guide](microvm-conformance.md) records the measured
+nested-KVM `amd64` wall timings, memory split, density, escape, fidelity and
+throughput figures alongside the remaining bare-metal and `arm64` hardware gaps.
 
-`scripts/time-to-agent.sh <ssh target> [ssh config] [agent]` measures the path in [getting started](../tutorials/getting-started.md) on a host you can already reach: it builds a snapshot release, signs it with a throwaway key, serves it on localhost, and times `install.sh`, `host add` and `new --agent` in a throwaway config folder, until the agent's state is known.
+`scripts/time-to-agent.sh` supports two modes:
+
+- **Wall timing mode** (`--host <saved-host> --wall <none|process|microvm> [--runs 20] [--memory 1G] [--stop-first] [--shell] [--output <dir>]`): runs repeated cached start, stop, cold-wake (`--stop-first`) and `exec` shell (`--shell`) timings against a saved host and writes raw samples with p50 and p95 summaries to JSON.
+- **Getting-started snapshot mode** (`<ssh target> [ssh config] [agent]`): measures the path in [getting started](../tutorials/getting-started.md) on a host you can already reach: it builds a snapshot release, signs it with a throwaway key, serves it on localhost, and times `install.sh`, `host add` and `new --agent` in a throwaway config folder, until the agent's state is known.
 
 | Date | Client | Host | install | host add | agent running | Total |
 | --- | --- | --- | --- | --- | --- | --- |

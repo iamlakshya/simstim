@@ -348,6 +348,8 @@ func (s *Supervisor) applyGuestMem(ev guest.Event, nowUTC time.Time) {
 		Used:      ev.MemUsed,
 		Total:     ev.MemTotal,
 		Available: ev.MemAvailable,
+		AgentRSS:  ev.MemAgentRSS,
+		Overhead:  ev.MemOverhead,
 		OOMKills:  ev.OOMKills,
 	}
 	s.m.Guest.UpdatedAt = nowUTC

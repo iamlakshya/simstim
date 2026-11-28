@@ -27,7 +27,7 @@ Your preferences. Every key is optional; a missing key takes its default.
 | `sandbox.cpus` | integer | — | Caps the CPU quota of each new session through systemd (100% per CPU). 0 uses the agent's default on walled sessions and leaves unwalled sessions unbounded. `new --cpus` overrides it. |
 | `sandbox.memory` | string | — | Caps the memory of each new session, such as "4G" or "auto". `new --memory` overrides it. |
 | `sandbox.disk_max` | string | — | Sets the session disk cap for a walled session, such as "10G": a hard cap on microvm sandboxes, and a soft folder cap on process walls. The supervisor also stops a session when host free space falls below 5%. |
-| `sandbox.idle_stop` | string | — | Stops a walled session after this long with no client attached and no agent work (for example "30m" or "2h"), or "never". Off by default until microvm latency targets are verified. |
+| `sandbox.idle_stop` | string | — | Stops a walled session after this long with no client attached and no agent work (for example "30m" or "2h"), or "never". Off by default; set "2h" to stop idle microvm sandboxes automatically. |
 | `sandbox.env` | table | — | Sets non-secret environment variables for each new session, replacing guest init defaults for those names. A name listed in [secrets] is refused with env_is_secret. `new --env` and `--env-file` override it. |
 | `sandbox.keep_caches` | boolean | `true` | Keeps package and build caches across starts of a sandbox, inside that sandbox only. |
 | `sandbox.caches` | array of string | — | Adds relative paths under /home/agent, or drops one with "!". |

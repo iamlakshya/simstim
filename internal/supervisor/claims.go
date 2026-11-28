@@ -128,6 +128,8 @@ func ParseEvent(raw []byte) (guest.Event, error) {
 		ev.MemUsed = max(ev.MemUsed, 0)
 		ev.MemTotal = max(ev.MemTotal, 0)
 		ev.MemAvailable = max(ev.MemAvailable, 0)
+		ev.MemAgentRSS = max(ev.MemAgentRSS, 0)
+		ev.MemOverhead = max(ev.MemOverhead, 0)
 		ev.OOMKills = max(ev.OOMKills, 0)
 		return ev, nil
 

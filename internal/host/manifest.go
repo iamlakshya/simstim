@@ -188,6 +188,8 @@ type GuestMemClaim struct {
 	Used      int64 `json:"used,omitempty"`
 	Total     int64 `json:"total,omitempty"`
 	Available int64 `json:"available,omitempty"`
+	AgentRSS  int64 `json:"agent_rss,omitempty"`
+	Overhead  int64 `json:"overhead,omitempty"`
 	OOMKills  int64 `json:"oom_kills,omitempty"`
 }
 
