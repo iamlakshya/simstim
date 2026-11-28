@@ -135,6 +135,10 @@ type WallRecord struct {
 	At              time.Time         `json:"at,omitempty"`
 	WorkspaceHost   string            `json:"workspace_host,omitempty"`
 	WorkspaceGuest  string            `json:"workspace_guest,omitempty"`
+	GuestHome       string            `json:"guest_home,omitempty"`
+	GitUserName     string            `json:"git_user_name,omitempty"`
+	GitUserEmail    string            `json:"git_user_email,omitempty"`
+	MirrorCleanDirs []string          `json:"mirror_clean_dirs,omitempty"`
 	StateDirs       []string          `json:"state_dirs,omitempty"`
 	CacheDirs       []string          `json:"cache_dirs,omitempty"`
 	ExtraRO         []WallMount       `json:"extra_ro,omitempty"`
@@ -399,6 +403,14 @@ func (m *Manifest) HostDir() string {
 		return m.Wall.WorkspaceHost
 	}
 	return m.Cwd
+}
+
+// GuestHome returns the sandbox's HOME directory path, defaulting to /home/agent.
+func (m *Manifest) GuestHome() string {
+	if m != nil && m.Wall != nil && m.Wall.GuestHome != "" {
+		return m.Wall.GuestHome
+	}
+	return api.DefaultGuestHome
 }
 
 // SaveTo writes the manifest atomically to path.

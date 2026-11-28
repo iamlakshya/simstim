@@ -82,6 +82,7 @@ func applySettingsDefaults(s *Settings, d Settings) {
 		s.Sandbox.KeepCaches = d.Sandbox.KeepCaches
 	}
 	fill(&s.Sandbox.CopyMax, d.Sandbox.CopyMax)
+	fill(&s.Sandbox.CPMax, d.Sandbox.CPMax)
 	fill(&s.Sandbox.SeedMax, d.Sandbox.SeedMax)
 	fill(&s.Sandbox.System, d.Sandbox.System)
 	fill(&s.Sandbox.PullMax, d.Sandbox.PullMax)

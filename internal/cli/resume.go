@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
@@ -211,11 +214,40 @@ func resumeFound(ctx context.Context, cmd *cobra.Command, f found, a client.Resu
 		}
 	}
 	a.ID = f.s.ID
+	refreshMirroredResumeArgs(ctx, f, &a)
 	beforeResume(f)
 	// The host stops the old holder and its unit, then waits for the start.
 	rctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	return f.conn.Resume(rctx, a)
+}
+
+func refreshMirroredResumeArgs(ctx context.Context, f found, a *client.ResumeArgs) {
+	if f.s == nil || !api.IsWalled(f.s.Wall) || f.s.Wall.GuestHome == "" || !f.conn.HasFeature(api.FeatureMirror) {
+		a.RefreshMirror = false
+		a.HomeFiles = nil
+		a.HomeCleanDirs = nil
+		a.GitUserName = ""
+		a.GitUserEmail = ""
+		return
+	}
+	if a.RefreshMirror {
+		return
+	}
+	localDir := ""
+	if wd, werr := os.Getwd(); werr == nil && f.s.Wall.WorkspaceGuest != "" {
+		cleanWD := filepath.ToSlash(filepath.Clean(wd))
+		if cleanWD == f.s.Wall.WorkspaceGuest || strings.HasPrefix(cleanWD, f.s.Wall.WorkspaceGuest+"/") {
+			localDir = wd
+		}
+	}
+	if ref, rerr := client.PrepareMirrorRefresh(ctx, localDir, f.s.Agent); rerr == nil {
+		a.RefreshMirror = true
+		a.HomeFiles = ref.HomeFiles
+		a.HomeCleanDirs = ref.HomeCleanDirs
+		a.GitUserName = ref.GitUserName
+		a.GitUserEmail = ref.GitUserEmail
+	}
 }
 
 // resumeRunning is resume on a session whose agent still runs: it attaches,

@@ -4,21 +4,32 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/guest"
+	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
 func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 	var pkgLevel, minAge, proxyURL, caCertPEM, boundSecretEnv, subscriptionRoute string
-	var userEnv, boundPlaceholders, cacheDirs, keep []string
+	var gitUserName, gitUserEmail, workspaceGuest string
+	var userEnv, boundPlaceholders, cacheDirs, keep, homeCleanDirs []string
+	var homeFiles []api.HomeFile
 	if s.egress != nil {
 		caCertPEM = s.egress.CACertPEM()
+	}
+	if loaded, err := host.LoadMirrorHomeFiles(s.id); err == nil && len(loaded) > 0 {
+		homeFiles = loaded
 	}
 	if s.m.Wall != nil {
 		pkgLevel = s.m.Wall.PackageManagers
 		minAge = s.m.Wall.MinReleaseAge
 		cacheDirs = slices.Clone(s.m.Wall.CacheDirs)
 		keep = slices.Clone(s.m.Wall.Keep)
+		homeCleanDirs = slices.Clone(s.m.Wall.MirrorCleanDirs)
+		gitUserName = s.m.Wall.GitUserName
+		gitUserEmail = s.m.Wall.GitUserEmail
+		workspaceGuest = s.m.Wall.WorkspaceGuest
 		if len(s.m.Wall.SandboxEnv) > 0 {
 			keys := make([]string, 0, len(s.m.Wall.SandboxEnv))
 			for k := range s.m.Wall.SandboxEnv {
@@ -63,5 +74,10 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 		BoundPlaceholders: boundPlaceholders,
 		Keep:              keep,
 		SSHAgent:          s.hasSSHKeys(),
+		HomeFiles:         homeFiles,
+		HomeCleanDirs:     homeCleanDirs,
+		GitUserName:       gitUserName,
+		GitUserEmail:      gitUserEmail,
+		WorkspaceGuest:    workspaceGuest,
 	}
 }

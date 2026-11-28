@@ -17,7 +17,7 @@ import (
 // sessionOps are the bridge's requests that act on a session.
 var sessionOps = map[string]bool{
 	"delete": true, "resume": true, "restore": true, "stop": true, "send": true, "peek": true, "rename": true, "kill": true,
-	"port.grant": true, "port.revoke": true, "sftp": true, "ssh.exec": true, "session.start": true, "copy.apply": true, "spawn": true, "exec": true,
+	"port.grant": true, "port.revoke": true, "sftp": true, "ssh.exec": true, "session.start": true, "copy.apply": true, "mirror.refresh": true, "spawn": true, "exec": true,
 	"prune": true, "session.finish": true, "pulled": true, "events.watch": true,
 	"policy.ls": true, "policy.add": true, "policy.rm": true, "policy.refuse": true, "hold.answer": true,
 }

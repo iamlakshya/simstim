@@ -25,7 +25,7 @@ cp_max = "512M"
 ## Safety checks
 
 - **Laptop writes stay inside `os.Root`.** Symbolic links in the destination path or inside the session are never followed, `..` segments are refused, and files in `.git` folders are refused (`cp_git`).
-- **No tar extraction.** Every file streams directly over SFTP under both per-file and total byte caps (`sandbox.cp_max`).
+- **No tar extraction.** Every file streams directly over SFTP under a per-file cap and a total cap of `sandbox.cp_max` (`256M` by default), with at most 10,000 entries.
 - **Flagged files stop for review.** Files that can run code on your laptop or in CI (such as `.envrc`, `.githooks/**`, `.github/workflows/**`, or files with hidden Unicode characters) stop before landing unless you confirm at a terminal or pass `--allow-flagged`. A `.gitmodules` file with a carriage return is always refused.
 - **Private laptop files stay put.** Uploading files from private folders (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config`) or private names (`.env`, `*.pem`, `*.key`, `id_*`, `credentials*`) is refused.
 - **Modes do not cross.** Files copied out arrive with mode `0644` and folders with `0755`.

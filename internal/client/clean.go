@@ -178,6 +178,8 @@ func cleanWallInfo(w *api.WallInfo) *api.WallInfo {
 	cp.Image = CleanLine(cp.Image)
 	cp.ImageDigest = CleanLine(cp.ImageDigest)
 	cp.System = CleanLine(cp.System)
+	cp.GuestHome = CleanPath(cp.GuestHome)
+	cp.WorkspaceGuest = CleanPath(cp.WorkspaceGuest)
 	return &cp
 }
 

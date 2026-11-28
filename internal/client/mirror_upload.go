@@ -1,0 +1,409 @@
+package client
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/pkg/sftp"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
+)
+
+func validateMirrorCopyDir(localDir string, maxBytes int64, maxEntries int) (int64, []string, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultCPMaxBytes
+	}
+	if maxEntries <= 0 {
+		maxEntries = DefaultCPMaxEntries
+	}
+	root, err := os.OpenRoot(localDir)
+	if err != nil {
+		return 0, nil, fmt.Errorf("open %s: %w", CleanPath(localDir), err)
+	}
+	defer root.Close()
+
+	var entries []localEntry
+	var skipped []string
+	var totalBytes int64
+	if err := walkMirrorCopyDir(root, localDir, "", maxBytes, maxEntries, &entries, &skipped, &totalBytes); err != nil {
+		return 0, nil, err
+	}
+	return totalBytes, skipped, nil
+}
+
+func walkMirrorCopyDir(root *os.Root, baseDir, rel string, maxBytes int64, maxEntries int, entries *[]localEntry, skipped *[]string, totalBytes *int64) error {
+	dir := "."
+	if rel != "" {
+		dir = rel
+	}
+	list, err := fs.ReadDir(root.FS(), dir)
+	if err != nil {
+		return fmt.Errorf("list %s: %w", dir, err)
+	}
+	for _, d := range list {
+		name := d.Name()
+		if strings.EqualFold(name, ".git") {
+			*skipped = append(*skipped, name+" (unborn git metadata)")
+			continue
+		}
+		child := name
+		if rel != "" {
+			child = rel + "/" + name
+		}
+		fullLocal := filepath.Join(baseDir, filepath.FromSlash(child))
+		if why := CheckSensitiveLocalPath(fullLocal); why != "" {
+			return &UserError{
+				Msg:  fmt.Sprintf("refused to mirror %s: %s", CleanPath(fullLocal), why),
+				Hint: "Remove private files before starting the session, or pass secrets through [secrets].",
+				Code: "copy_sensitive",
+				Kind: KindRefused,
+			}
+		}
+		fi, err := root.Lstat(child)
+		if err != nil {
+			return fmt.Errorf("stat %s: %w", child, err)
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			*skipped = append(*skipped, child+" (symbolic link)")
+			continue
+		}
+		if !fi.IsDir() && !fi.Mode().IsRegular() {
+			*skipped = append(*skipped, child+" (special file)")
+			continue
+		}
+		if len(*entries)+1 > maxEntries {
+			return &UserError{
+				Msg:  fmt.Sprintf("folder holds more than %d entries", maxEntries),
+				Hint: "Initialize a git repository with .gitignore, or start in a smaller folder.",
+				Code: "cp_too_big",
+				Kind: KindRefused,
+			}
+		}
+		if fi.IsDir() {
+			*entries = append(*entries, localEntry{rootRel: child, remoteRel: child, isDir: true})
+			if err := walkMirrorCopyDir(root, baseDir, child, maxBytes, maxEntries, entries, skipped, totalBytes); err != nil {
+				return err
+			}
+			continue
+		}
+		*totalBytes += fi.Size()
+		if *totalBytes > maxBytes {
+			return &UserError{
+				Msg:  fmt.Sprintf("folder holds %s, above sandbox.cp_max (%s)", formatCopySize(*totalBytes), formatCopySize(maxBytes)),
+				Hint: "Raise [sandbox] cp_max in config.toml, or initialize git with .gitignore.",
+				Code: "cp_too_big",
+				Kind: KindRefused,
+			}
+		}
+		*entries = append(*entries, localEntry{rootRel: child, remoteRel: child, isDir: false, size: fi.Size()})
+	}
+	return nil
+}
+
+// UploadMirrorStage uploads a PreparedMirror's git bundle/patch/untracked files
+// or non-git folder tree into the session's staging SFTP folder.
+func UploadMirrorStage(sc *sftp.Client, m *PreparedMirror) ([]api.SeedRepoSpec, *api.WorkspaceCopySpec, error) {
+	if m == nil {
+		return nil, nil, nil
+	}
+	switch m.Mode {
+	case MirrorModeGit:
+		if m.Seed == nil {
+			return nil, nil, nil
+		}
+		spec, err := uploadMirrorGitSeed(sc, m.Seed, m.CopyMax)
+		if err != nil {
+			return nil, nil, err
+		}
+		return []api.SeedRepoSpec{spec}, nil, nil
+	case MirrorModeCopy:
+		if m.CopyDir == "" {
+			return nil, nil, nil
+		}
+		if err := uploadMirrorCopyTree(sc, m.CopyDir, "workspace", m.CopyMax, DefaultCPMaxEntries); err != nil {
+			return nil, nil, err
+		}
+		return nil, &api.WorkspaceCopySpec{StageRel: "workspace"}, nil
+	default:
+		return nil, nil, fmt.Errorf("unknown mirror mode %q", m.Mode)
+	}
+}
+
+func uploadMirrorGitSeed(sc *sftp.Client, s *PreparedMirrorSeed, cpMax int64) (api.SeedRepoSpec, error) {
+	if cpMax <= 0 {
+		cpMax = DefaultCPMaxBytes
+	}
+	if err := sc.MkdirAll("seeds"); err != nil {
+		return api.SeedRepoSpec{}, fmt.Errorf("create seeds staging folder: %w", err)
+	}
+	bundleRel := "seeds/0.bundle"
+	if err := uploadStageFile(sc, s.BundlePath, bundleRel); err != nil {
+		return api.SeedRepoSpec{}, fmt.Errorf("upload mirror bundle %s: %w", s.Name, err)
+	}
+	var patchRel string
+	if s.PatchPath != "" {
+		patchRel = "seeds/0.patch"
+		if err := uploadStageFile(sc, s.PatchPath, patchRel); err != nil {
+			return api.SeedRepoSpec{}, fmt.Errorf("upload mirror patch %s: %w", s.Name, err)
+		}
+	}
+	var untrackedRel string
+	if len(s.UntrackedFiles) > 0 {
+		untrackedRel = "untracked/0"
+		if err := sc.MkdirAll(untrackedRel); err != nil {
+			return api.SeedRepoSpec{}, fmt.Errorf("create untracked staging folder: %w", err)
+		}
+		root, err := os.OpenRoot(s.UntrackedTop)
+		if err != nil {
+			return api.SeedRepoSpec{}, fmt.Errorf("open repository %s: %w", s.UntrackedTop, err)
+		}
+		defer root.Close()
+		remaining := cpMax - s.PatchSize
+		if remaining < 0 {
+			remaining = 0
+		}
+		for _, rel := range s.UntrackedFiles {
+			fi, err := root.Lstat(rel)
+			if err != nil || fi.Mode()&fs.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+				continue
+			}
+			target := path.Join(untrackedRel, rel)
+			if err := sc.MkdirAll(path.Dir(target)); err != nil {
+				return api.SeedRepoSpec{}, fmt.Errorf("create staged folder for %s: %w", rel, err)
+			}
+			in, err := root.Open(rel)
+			if err != nil {
+				return api.SeedRepoSpec{}, fmt.Errorf("open untracked %s: %w", rel, err)
+			}
+			n, werr := writeRemoteFile(sc, target, in, remaining, true)
+			_ = in.Close()
+			if werr != nil {
+				return api.SeedRepoSpec{}, werr
+			}
+			remaining -= n
+			_ = sc.Chmod(target, fi.Mode().Perm())
+		}
+	}
+	// Leave UserName/UserEmail unset on SeedRepoSpec for mirrored sessions:
+	// git identity is written into $HOME/.gitconfig by applyStartMirrorHome so
+	// refreshes on start and resume take effect without repo-local .git/config
+	// shadowing them.
+	return api.SeedRepoSpec{
+		Name:         s.Name,
+		Branch:       s.Branch,
+		Detached:     s.Detached,
+		Origin:       s.Origin,
+		BundleRel:    bundleRel,
+		PatchRel:     patchRel,
+		UntrackedRel: untrackedRel,
+	}, nil
+}
+
+func uploadStageFile(sc *sftp.Client, localPath, remoteRel string) error {
+	in, err := os.Open(localPath)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", localPath, err)
+	}
+	defer in.Close()
+	out, err := sc.OpenFile(remoteRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return fmt.Errorf("create staged %s: %w", remoteRel, err)
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return fmt.Errorf("write staged %s: %w", remoteRel, copyErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close staged %s: %w", remoteRel, closeErr)
+	}
+	return nil
+}
+
+func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes int64, maxEntries int) error {
+	if maxBytes <= 0 {
+		maxBytes = DefaultCPMaxBytes
+	}
+	if maxEntries <= 0 {
+		maxEntries = DefaultCPMaxEntries
+	}
+	root, err := os.OpenRoot(localDir)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", CleanPath(localDir), err)
+	}
+	defer root.Close()
+
+	var entries []localEntry
+	var skipped []string
+	var totalBytes int64
+	if err := walkMirrorCopyDir(root, localDir, "", maxBytes, maxEntries, &entries, &skipped, &totalBytes); err != nil {
+		return err
+	}
+	if err := sc.MkdirAll(stageRel); err != nil {
+		return fmt.Errorf("create staging workspace: %w", err)
+	}
+	remaining := maxBytes
+	for _, e := range entries {
+		target := path.Join(stageRel, e.remoteRel)
+		if e.isDir {
+			if err := sc.MkdirAll(target); err != nil {
+				return fmt.Errorf("create staged folder %s: %w", e.remoteRel, err)
+			}
+			continue
+		}
+		if err := sc.MkdirAll(path.Dir(target)); err != nil {
+			return fmt.Errorf("create parent for %s: %w", e.remoteRel, err)
+		}
+		fi, err := root.Lstat(e.rootRel)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		in, err := root.Open(e.rootRel)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", e.rootRel, err)
+		}
+		n, werr := writeRemoteFile(sc, target, in, remaining, true)
+		_ = in.Close()
+		if werr != nil {
+			return werr
+		}
+		remaining -= n
+		_ = sc.Chmod(target, fi.Mode().Perm())
+	}
+	return nil
+}
+
+// ApplyMirrorNewArgs populates NewArgs fields for a deferred mirrored session.
+func ApplyMirrorNewArgs(a *NewArgs, m *PreparedMirror) {
+	if a == nil || m == nil {
+		return
+	}
+	a.SeedWorkspace = true
+	a.Cwd = ""
+	a.DeferStart = true
+	a.GuestHome = m.GuestHome
+	a.WorkspaceGuest = m.WorkspaceGuest
+	a.GuestCwd = m.GuestCwd
+	a.GitUserName = m.GitUserName
+	a.GitUserEmail = m.GitUserEmail
+	if a.Name == "" && m.DefaultName != "" {
+		a.Name = m.DefaultName
+	}
+	if a.Repo == "" && m.RepoOrigin != "" {
+		a.Repo = m.RepoOrigin
+	}
+}
+
+// StartMirroredSession creates a deferred mirrored session on conn, uploads the
+// prepared repository/folder over stage SFTP, and starts it with refreshed
+// non-secret agent settings and git identity (decision 0061).
+func StartMirroredSession(ctx context.Context, conn *Conn, h Host, a NewArgs, m *PreparedMirror) (*Session, error) {
+	if !conn.HasFeature(api.FeatureMirror) || !conn.HasFeature(api.FeatureSFTP) || !conn.HasFeature(api.FeatureSeed) {
+		return nil, &UserError{
+			Msg:  "the helper on " + h.Name + " is too old to mirror laptop folders",
+			Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
+			Code: "helper_old",
+		}
+	}
+	if err := conn.RequireSSHKeys(a); err != nil {
+		return nil, err
+	}
+	secrets := a.Secrets
+	secretBinds := a.SecretBinds
+	exposedSecrets := a.ExposedSecrets
+	sshKeys := a.SSHKeys
+	a.Secrets = nil
+	a.SecretBinds = nil
+	a.ExposedSecrets = nil
+	a.SSHKeys = nil
+	a.HostName = h.Name
+	if len(m.CopyItems) > 0 {
+		a.CopyIn = ToAPICopyInSpecs(m.CopyItems)
+	}
+	ApplyMirrorNewArgs(&a, m)
+
+	s, err := conn.NewSession(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	cleanupDeferred := func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		_, _ = conn.Delete(cctx, s.ID)
+	}
+
+	uctx, ucancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer ucancel()
+	sc, closer, err := OpenStageSFTP(uctx, h, s.ID)
+	if err != nil {
+		cleanupDeferred()
+		return nil, err
+	}
+	var copyFiles []api.CopyInFile
+	if len(m.CopyItems) > 0 {
+		copyFiles, err = UploadCopyIn(sc, m.CopyItems, m.CopyInMax, DefaultCopyInMaxEntries)
+		if err != nil {
+			_ = closer.Close()
+			cleanupDeferred()
+			return nil, err
+		}
+	}
+	seeds, wsCopy, err := UploadMirrorStage(sc, m)
+	closeErr := closer.Close()
+	if err != nil {
+		cleanupDeferred()
+		return nil, err
+	}
+	if closeErr != nil {
+		cleanupDeferred()
+		return nil, fmt.Errorf("close staging SFTP connection: %w", closeErr)
+	}
+
+	sctx, scancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer scancel()
+	started, err := conn.StartDeferred(sctx, api.SessionStartArgs{
+		ID:             s.ID,
+		CopyFiles:      copyFiles,
+		Seeds:          seeds,
+		WorkspaceCopy:  wsCopy,
+		HomeFiles:      m.HomeFiles,
+		HomeCleanDirs:  m.HomeCleanDirs,
+		GitUserName:    m.GitUserName,
+		GitUserEmail:   m.GitUserEmail,
+		Secrets:        secrets,
+		SecretBinds:    secretBinds,
+		ExposedSecrets: exposedSecrets,
+		SSHKeys:        sshKeys,
+	})
+	if err != nil {
+		cleanupDeferred()
+		return nil, err
+	}
+	return started, nil
+}
+
+// ResumeMirroredSession refreshes laptop agent settings and git identity before
+// resuming a mirrored session on conn (decision 0061).
+func ResumeMirroredSession(ctx context.Context, conn *Conn, sessionID, localDir, agentKind string, a ResumeArgs) (*ResumeResult, error) {
+	a.ID = sessionID
+	if conn.HasFeature(api.FeatureMirror) {
+		ref, err := PrepareMirrorRefresh(ctx, localDir, agentKind)
+		if err != nil {
+			return nil, err
+		}
+		a.RefreshMirror = true
+		a.HomeFiles = ref.HomeFiles
+		a.HomeCleanDirs = ref.HomeCleanDirs
+		a.GitUserName = ref.GitUserName
+		a.GitUserEmail = ref.GitUserEmail
+	}
+	return conn.Resume(ctx, a)
+}

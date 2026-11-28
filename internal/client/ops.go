@@ -158,6 +158,19 @@ func (c *Conn) ApplyCopyIn(ctx context.Context, a api.CopyApplyArgs) error {
 	return c.Call(ctx, "copy.apply", a, nil)
 }
 
+// RefreshMirror updates a mirrored session's stored laptop agent settings and
+// git identity on the host so the next start applies fresh copies (decision 0061).
+func (c *Conn) RefreshMirror(ctx context.Context, a api.MirrorRefreshArgs) error {
+	if !c.HasFeature(api.FeatureMirror) {
+		return &UserError{
+			Msg:  "the helper on " + c.Host.Name + " is too old to mirror laptop settings",
+			Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)",
+			Code: "helper_old",
+		}
+	}
+	return c.Call(ctx, "mirror.refresh", a, nil)
+}
+
 // needMakeFolder fails when a start asks the host's helper to make its folder,
 // and the helper is too old to do that. An older helper ignores the request.
 func (c *Conn) needMakeFolder(a NewArgs) error {

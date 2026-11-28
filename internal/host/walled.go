@@ -96,6 +96,8 @@ func fillWallInfo(info *SessionInfo, m *Manifest) {
 			System:          m.Wall.System,
 			Docker:          m.Wall.Docker,
 			Sudo:            m.Wall.Sudo,
+			GuestHome:       m.Wall.GuestHome,
+			WorkspaceGuest:  m.Wall.WorkspaceGuest,
 		}
 		if len(m.Wall.BoundSecrets) > 0 {
 			info.BoundSecrets = make([]string, 0, len(m.Wall.BoundSecrets))

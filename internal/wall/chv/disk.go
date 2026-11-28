@@ -47,6 +47,14 @@ func FindMkfsExt4(lookPath func(string) (string, error), stat func(string) (os.F
 // formats it with `mkfs.ext4 -q -F -E root_owner=1000:1000`, and renames it
 // atomically into place so a file at path is always complete.
 func EnsureSessionDisk(ctx context.Context, path string, sizeBytes int64, mkfsBin string) (created bool, err error) {
+	return EnsureSessionDiskFromDir(ctx, path, sizeBytes, "", mkfsBin)
+}
+
+// EnsureSessionDiskFromDir creates and formats an ext4 session disk at path
+// when absent, optionally pre-populating its filesystem root from sourceDir via
+// `mkfs.ext4 -d` without requiring root privileges (decision 0061).
+// If path already exists as a non-empty regular file, it is left untouched.
+func EnsureSessionDiskFromDir(ctx context.Context, path string, sizeBytes int64, sourceDir, mkfsBin string) (created bool, err error) {
 	if fi, statErr := os.Stat(path); statErr == nil {
 		if !fi.Mode().IsRegular() {
 			return false, fmt.Errorf("session disk %s is not a regular file. Try: remove the invalid path and recreate the session", path)
@@ -102,7 +110,12 @@ func EnsureSessionDisk(ctx context.Context, path string, sizeBytes int64, mkfsBi
 	}
 
 	// Format with root_owner=1000:1000 so /work and state folders belong to uid/gid 1000 (spec 20.3).
-	out, err := exec.CommandContext(ctx, mkfsBin, "-q", "-F", "-E", "root_owner=1000:1000", tmpPath).CombinedOutput()
+	mkfsArgs := []string{"-q", "-F", "-E", "root_owner=1000:1000"}
+	if sourceDir != "" {
+		mkfsArgs = append(mkfsArgs, "-d", sourceDir)
+	}
+	mkfsArgs = append(mkfsArgs, tmpPath)
+	out, err := exec.CommandContext(ctx, mkfsBin, mkfsArgs...).CombinedOutput()
 	if err != nil {
 		return false, fmt.Errorf("format session disk with mkfs.ext4 (%s): %w. Try: check e2fsprogs and disk space", strings.TrimSpace(string(out)), err)
 	}

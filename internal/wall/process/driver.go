@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
@@ -102,4 +103,22 @@ func openDriver(sessionDir string) (wall.Sandbox, error) {
 		return nil, fmt.Errorf("decode %s: %w. Try: start a new session", savedSpecName, err)
 	}
 	return NewSandbox(ps), nil
+}
+
+func (s Spec) guestHome() string {
+	if s.GuestHome != "" {
+		return s.GuestHome
+	}
+	return GuestHome
+}
+
+func validateGuestPaths(spec Spec) error {
+	home, err := api.CheckGuestHomePath(spec.GuestHome)
+	if err != nil {
+		return fmt.Errorf("process wall: %w", err)
+	}
+	if _, err := api.CheckGuestWorkspacePath(spec.WorkspaceGuest, home); err != nil {
+		return fmt.Errorf("process wall: %w", err)
+	}
+	return nil
 }

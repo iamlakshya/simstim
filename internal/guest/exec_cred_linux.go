@@ -26,16 +26,27 @@ func setAgentExecCredential(cmd *exec.Cmd, groups []uint32) {
 
 // chownPathForAgent recursively chowns created files under rootDir to
 // GuestAgentUID:GuestAgentGID when running as root inside a microvm before the
-// agent starts.
-func chownPathForAgent(rootDir string) {
+// agent starts. When skipDir is non-empty (for example a workspace mounted
+// inside a mirrored HOME directory), that subtree is skipped.
+func chownPathForAgent(rootDir, skipDir string) {
 	if os.Geteuid() != 0 || rootDir == "" {
 		return
 	}
-	_ = filepath.WalkDir(rootDir, func(p string, _ os.DirEntry, err error) error {
+	cleanSkip := ""
+	if skipDir != "" {
+		cleanSkip = filepath.Clean(skipDir)
+	}
+	_ = filepath.WalkDir(rootDir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		//nolint:gosec // G122: chowning guest tmpfs /home/agent as PID 1 before agent starts
+		if cleanSkip != "" && filepath.Clean(p) == cleanSkip {
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		//nolint:gosec // G122: chowning guest tmpfs home as PID 1 before agent starts
 		_ = os.Lchown(p, GuestAgentUID, GuestAgentGID)
 		return nil
 	})

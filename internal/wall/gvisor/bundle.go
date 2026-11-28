@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/sandbox"
@@ -32,6 +33,7 @@ type Spec struct {
 	Rootfs         string   `json:"rootfs"`
 	WorkspaceHost  string   `json:"workspace_host"`
 	WorkspaceGuest string   `json:"workspace_guest"`
+	GuestHome      string   `json:"guest_home,omitempty"`
 	StateHost      string   `json:"state_host"`
 	StateDirs      []string `json:"state_dirs,omitempty"`
 	CacheHost      string   `json:"cache_host,omitempty"`
@@ -118,11 +120,15 @@ func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*Bundle
 		hostGID = fsOps.getgid()
 	}
 
-	synthEtc := syntheticEtcFiles()
+	guestHome := spec.GuestHome
+	if guestHome == "" {
+		guestHome = process.GuestHome
+	}
+	synthEtc := syntheticEtcFiles(guestHome)
 	etcDir := filepath.Join(bundleDir, "etc")
 	mounts := buildSystemAndEtcMounts(etcDir)
 	mounts = appendHelperAndExtraROMounts(mounts, spec, guestHelper, fsOps)
-	mounts, statePaths, cachePaths := appendWritableMounts(mounts, spec, guestRun)
+	mounts, statePaths, cachePaths := appendWritableMounts(mounts, spec, guestRun, guestHome)
 
 	cfg := ociSpec{
 		OCIVersion: "1.0.2",
@@ -130,7 +136,7 @@ func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*Bundle
 			Terminal: false,
 			User:     ociUser{UID: process.GuestUID, GID: process.GuestGID},
 			Args:     slices.Clone(args),
-			Env:      buildEnv(spec, guestRun),
+			Env:      buildEnv(spec, guestRun, guestHome),
 			Cwd:      spec.WorkspaceGuest,
 			Capabilities: &ociCapabilities{
 				Bounding:    []string{},
@@ -264,8 +270,12 @@ func validateSpec(spec Spec, fsOps bundleFS) error {
 	if hostHome != "" && cleanHost == filepath.Clean(hostHome) {
 		return errors.New("gvisor wall: refusing to mount the host home folder as the workspace. Try: choose a project directory with --dir")
 	}
-	if strings.Contains(spec.WorkspaceGuest, "..") || (spec.WorkspaceGuest != "/work" && !strings.HasPrefix(spec.WorkspaceGuest, "/work/")) {
-		return fmt.Errorf("gvisor wall: invalid guest workspace %q. Try: use a path under /work/", spec.WorkspaceGuest)
+	guestHome, err := api.CheckGuestHomePath(spec.GuestHome)
+	if err != nil {
+		return fmt.Errorf("gvisor wall: %w", err)
+	}
+	if _, err := api.CheckGuestWorkspacePath(spec.WorkspaceGuest, guestHome); err != nil {
+		return fmt.Errorf("gvisor wall: %w", err)
 	}
 	for _, rel := range spec.StateDirs {
 		if err := validateStateDir(rel); err != nil {
@@ -332,9 +342,9 @@ func validateStateDir(rel string) error {
 	return nil
 }
 
-func syntheticEtcFiles() map[string][]byte {
+func syntheticEtcFiles(guestHome string) map[string][]byte {
 	return map[string][]byte{
-		"passwd":      []byte("root:x:0:0:root:/root:/bin/sh\nagent:x:1000:1000:agent:/home/agent:/bin/sh\n"),
+		"passwd":      []byte("root:x:0:0:root:/root:/bin/sh\nagent:x:1000:1000:agent:" + guestHome + ":/bin/sh\n"),
 		"group":       []byte("root:x:0:\nagent:x:1000:\n"),
 		"hosts":       []byte("127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"),
 		"resolv.conf": []byte("# Direct DNS is disabled in this sandbox; use the HTTP proxy.\n"),
@@ -390,7 +400,7 @@ func appendHelperAndExtraROMounts(mounts []ociMount, spec Spec, guestHelper stri
 	return mounts
 }
 
-func appendWritableMounts(mounts []ociMount, spec Spec, guestRun string) (outMounts []ociMount, statePaths, cachePaths []string) {
+func appendWritableMounts(mounts []ociMount, spec Spec, guestRun, guestHome string) (outMounts []ociMount, statePaths, cachePaths []string) {
 	uidOpt := "uid=" + strconv.Itoa(process.GuestUID)
 	gidOpt := "gid=" + strconv.Itoa(process.GuestGID)
 	mounts = append(mounts,
@@ -398,18 +408,21 @@ func appendWritableMounts(mounts []ociMount, spec Spec, guestRun string) (outMou
 		ociMount{Destination: "/var/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777"}},
 		ociMount{Destination: "/run", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=0700", uidOpt, gidOpt}},
 		ociMount{Destination: guestRun, Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=0700", uidOpt, gidOpt}},
-		ociMount{Destination: process.GuestHome, Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=0700", uidOpt, gidOpt}},
+		ociMount{Destination: guestHome, Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=0700", uidOpt, gidOpt}},
 	)
 	mounted := map[string]bool{}
 	statePaths = make([]string, 0, len(spec.StateDirs))
+	var subMounts []ociMount
+	var homeBindDests []string
 	for _, rel := range spec.StateDirs {
 		clean := filepath.Clean(rel)
 		slash := filepath.ToSlash(clean)
 		mounted[slash] = true
 		hostPath := filepath.Join(spec.StateHost, clean)
-		guestPath := process.GuestHome + "/" + slash
+		guestPath := guestHome + "/" + slash
 		statePaths = append(statePaths, hostPath)
-		mounts = append(mounts, ociMount{
+		homeBindDests = append(homeBindDests, guestPath)
+		subMounts = append(subMounts, ociMount{
 			Destination: guestPath,
 			Type:        "bind",
 			Source:      hostPath,
@@ -425,15 +438,22 @@ func appendWritableMounts(mounts []ociMount, spec Spec, guestRun string) (outMou
 		}
 		mounted[slash] = true
 		hostPath := filepath.Join(spec.CacheHost, clean)
-		guestPath := process.GuestHome + "/" + slash
+		guestPath := guestHome + "/" + slash
 		cachePaths = append(cachePaths, hostPath)
-		mounts = append(mounts, ociMount{
+		homeBindDests = append(homeBindDests, guestPath)
+		subMounts = append(subMounts, ociMount{
 			Destination: guestPath,
 			Type:        "bind",
 			Source:      hostPath,
 			Options:     []string{"rbind", "rw"},
 		})
 	}
+	homeBindDests = append(homeBindDests, spec.WorkspaceGuest)
+	for _, m := range spec.ExtraRW {
+		homeBindDests = append(homeBindDests, m.Dest)
+	}
+	mounts = appendHomeParentTmpfs(mounts, guestHome, homeBindDests, uidOpt, gidOpt)
+	mounts = append(mounts, subMounts...)
 	mounts = append(mounts, ociMount{
 		Destination: spec.WorkspaceGuest,
 		Type:        "bind",
@@ -451,13 +471,13 @@ func appendWritableMounts(mounts []ociMount, spec Spec, guestRun string) (outMou
 	return mounts, statePaths, cachePaths
 }
 
-func buildEnv(spec Spec, guestRun string) []string {
+func buildEnv(spec Spec, guestRun, guestHome string) []string {
 	guestPATH := spec.GuestPATH
 	if guestPATH == "" {
 		guestPATH = "/usr/local/bin:/usr/bin:/bin"
 	}
 	env := []string{
-		"HOME=" + process.GuestHome,
+		"HOME=" + guestHome,
 		"USER=agent",
 		"LOGNAME=agent",
 		"LANG=C.UTF-8",

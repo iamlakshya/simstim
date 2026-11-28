@@ -64,6 +64,10 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	if err != nil {
 		return nil, err
 	}
+	guestHome, err := resolveMirrorGuestHome(a.GuestHome)
+	if err != nil {
+		return nil, err
+	}
 	argv, kind, agent, known, err := pickAgent(a)
 	if err != nil {
 		return nil, err
@@ -107,7 +111,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 		guestArg0, extraRO, extraPathDirs = mapAllAgentMounts(resolved, searchPath, agent)
 	}
 
-	wsHost, wsGuest, gi, missing, err := prepareProcessWorkspace(a, id)
+	wsHost, wsGuest, gi, missing, err := prepareProcessWorkspace(a, id, guestHome)
 	if err != nil {
 		return nil, err
 	}
@@ -116,13 +120,17 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			removeFolders(missing)
 		}
 	}()
+	guestCwd, err := resolveMirrorGuestCwd(a.GuestCwd, wsGuest)
+	if err != nil {
+		return nil, err
+	}
 
 	argv[0] = guestArg0
 	name := strings.TrimSpace(a.Name)
 	if name == "" {
 		name = folderName(wsGuest)
 	}
-	env, term := processWalledEnv(a, id, extraPathDirs, agent, inline)
+	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline)
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
 
 	repoName := strings.TrimSpace(a.Repo)
@@ -137,7 +145,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	m := &Manifest{
 		Schema: 1, ID: id, Name: name, CreatedAt: now, HostVersion: version.Version,
 		Agent:   AgentInfo{Kind: kind, Argv: argv},
-		Cwd:     wsGuest,
+		Cwd:     guestCwd,
 		Env:     env,
 		Term:    TermInfo{Term: term, Cols: a.Cols, Rows: a.Rows},
 		Limits:  resolveSessionLimits(a.MemoryMax, a.CPUs, a.DiskMax, kind, true),
@@ -160,6 +168,9 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			Preset:           preset,
 			WorkspaceHost:    wsHost,
 			WorkspaceGuest:   wsGuest,
+			GuestHome:        storedGuestHome(a.GuestHome, guestHome),
+			GitUserName:      api.CleanGitIdentityValue(a.GitUserName),
+			GitUserEmail:     api.CleanGitIdentityValue(a.GitUserEmail),
 			StateDirs:        allAgentStateDirs(),
 			CacheDirs:        cacheDirs,
 			ExtraRO:          extraRO,
@@ -301,20 +312,27 @@ func resolveAgentBinary(name, searchPath string, agent agents.Agent) (string, er
 }
 
 // prepareProcessWorkspace resolves the host workspace directory and its guest
-// /work/... mount target. A default "~" (host home) or "/" is redirected to a
-// private per-session scratch folder so a process wall never mounts host $HOME.
-func prepareProcessWorkspace(a NewArgs, id string) (wsHost, wsGuest string, gi *GitInfo, missing []string, err error) {
+// mount target. A default "~" (host home), "/", or SeedWorkspace is redirected
+// to a private per-session folder so a process wall never mounts host $HOME.
+func prepareProcessWorkspace(a NewArgs, id, guestHome string) (wsHost, wsGuest string, gi *GitInfo, missing []string, err error) {
 	hostHome, _ := os.UserHomeDir()
 	raw := strings.TrimSpace(a.Cwd)
 	cwd := expandHome(raw)
 	cleanCwd := filepath.Clean(cwd)
-	isDefaultOrHome := raw == "" || raw == "~" || cleanCwd == "/" || (hostHome != "" && cleanCwd == filepath.Clean(hostHome))
+	isDefaultOrHome := a.SeedWorkspace || raw == "" || raw == "~" || cleanCwd == "/" || (hostHome != "" && cleanCwd == filepath.Clean(hostHome))
 	if isDefaultOrHome && !a.Worktree {
 		wsHost = paths.WorkDir(id)
 		if err := paths.EnsurePrivateDir(wsHost); err != nil {
 			return "", "", nil, nil, err
 		}
-		return wsHost, "/work/scratch", nil, nil, nil
+		wsGuest = "/work/scratch"
+		if strings.TrimSpace(a.WorkspaceGuest) != "" {
+			wsGuest, err = resolveMirrorWorkspaceGuest(a.WorkspaceGuest, guestHome)
+			if err != nil {
+				return "", "", nil, nil, err
+			}
+		}
+		return wsHost, wsGuest, nil, nil, nil
 	}
 	missing, err = checkFolder(cwd, a.Worktree)
 	if err != nil {
@@ -339,10 +357,20 @@ func prepareProcessWorkspace(a NewArgs, id string) (wsHost, wsGuest string, gi *
 		}
 		cwd = gi.Worktree
 	}
-	return cwd, process.WorkspaceGuestPath(cwd), gi, missing, nil
+	wsGuest = process.WorkspaceGuestPath(cwd)
+	if strings.TrimSpace(a.WorkspaceGuest) != "" {
+		wsGuest, err = resolveMirrorWorkspaceGuest(a.WorkspaceGuest, guestHome)
+		if err != nil {
+			return "", "", nil, missing, err
+		}
+	}
+	return cwd, wsGuest, gi, missing, nil
 }
 
-func processWalledEnv(a NewArgs, id string, extraPathDirs []string, agent agents.Agent, inline bool) (env []string, term string) {
+func processWalledEnv(a NewArgs, id, guestHome string, extraPathDirs []string, agent agents.Agent, inline bool) (env []string, term string) {
+	if guestHome == "" {
+		guestHome = process.GuestHome
+	}
 	term = a.Term
 	if !HasTerminfo(term) {
 		term = "xterm-256color"
@@ -356,7 +384,7 @@ func processWalledEnv(a NewArgs, id string, extraPathDirs []string, agent agents
 		pathDirs = appendUnique(pathDirs, d)
 	}
 	vars := map[string]string{
-		"HOME":                   process.GuestHome,
+		"HOME":                   guestHome,
 		"USER":                   "agent",
 		"LOGNAME":                "agent",
 		"LANG":                   "C.UTF-8",

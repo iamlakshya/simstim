@@ -87,6 +87,7 @@ func WriteGatewayConfig(homeDir string, env map[string]string, proxyURL string, 
 	}
 	rendered := strings.ReplaceAll(gw.ConfigTmpl, "{base_url}", baseURL)
 	rendered = strings.ReplaceAll(rendered, "{env_key}", envKey)
+	merged := mergeTOMLGatewayConfig(target, []byte(rendered))
 
 	dir := filepath.Clean(filepath.Dir(target))
 	base := filepath.Base(target)
@@ -102,7 +103,7 @@ func WriteGatewayConfig(homeDir string, env map[string]string, proxyURL string, 
 	}
 	defer func() { _ = root.Close() }()
 	tmpName := base + ".tmp"
-	if err := root.WriteFile(tmpName, []byte(rendered), 0o600); err != nil {
+	if err := root.WriteFile(tmpName, merged, 0o600); err != nil {
 		return "", fmt.Errorf("guest gateway: write %s: %w. Try: check sandbox home permissions", target, err)
 	}
 	if err := root.Rename(tmpName, base); err != nil {

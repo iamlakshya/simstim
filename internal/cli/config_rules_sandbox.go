@@ -48,6 +48,32 @@ func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLI
 			Suggestions: suggestFromStrings(sb.Paste, []string{"images-and-pdf", "any"}),
 		})
 	}
+	out = append(out, validateSandboxSizeFields(abbrev, s, ins)...)
+	out = append(out, validateSandboxEnv(abbrev, s, ins)...)
+	if len(sb.CopyIn) > 0 {
+		if _, err := client.ParseCopyInSpecs(sb.CopyIn, ""); err != nil {
+			addBad(ins.Pos("sandbox", "copy_in"), "sandbox.copy_in: "+err.Error())
+		}
+	}
+	if len(sb.SSHKeys) > 0 {
+		out = append(out, validateSSHKeyList(abbrev, ins.Pos("sandbox", "ssh_keys"), "sandbox.ssh_keys", sb.SSHKeys, s.Secrets, true)...)
+	}
+	return out
+}
+
+func validateSandboxSizeFields(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
+	var out []configFinding
+	addBad := func(pos client.ConfigPos, msg string) {
+		out = append(out, configFinding{
+			Path:     abbrev,
+			Line:     pos.Line,
+			Column:   pos.Column,
+			Severity: "error",
+			Code:     "bad_value",
+			Message:  msg,
+		})
+	}
+	sb := s.Sandbox
 	if sb.CPUs < 0 {
 		addBad(ins.Pos("sandbox", "cpus"), fmt.Sprintf("sandbox.cpus must be positive, not %d", sb.CPUs))
 	}
@@ -80,15 +106,6 @@ func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLI
 		if _, err := api.ParseRunDuration(sb.MaxRun); err != nil {
 			addBad(ins.Pos("sandbox", "max_run"), "sandbox.max_run: "+err.Error())
 		}
-	}
-	out = append(out, validateSandboxEnv(abbrev, s, ins)...)
-	if len(sb.CopyIn) > 0 {
-		if _, err := client.ParseCopyInSpecs(sb.CopyIn, ""); err != nil {
-			addBad(ins.Pos("sandbox", "copy_in"), "sandbox.copy_in: "+err.Error())
-		}
-	}
-	if len(sb.SSHKeys) > 0 {
-		out = append(out, validateSSHKeyList(abbrev, ins.Pos("sandbox", "ssh_keys"), "sandbox.ssh_keys", sb.SSHKeys, s.Secrets, true)...)
 	}
 	return out
 }

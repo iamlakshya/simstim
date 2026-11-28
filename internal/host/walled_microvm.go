@@ -126,6 +126,21 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
+	guestHome, err := resolveMirrorGuestHome(a.GuestHome)
+	if err != nil {
+		return nil, err
+	}
+	wsGuest := "/work"
+	if strings.TrimSpace(a.WorkspaceGuest) != "" {
+		wsGuest, err = resolveMirrorWorkspaceGuest(a.WorkspaceGuest, guestHome)
+		if err != nil {
+			return nil, err
+		}
+	}
+	guestCwd, err := resolveMirrorGuestCwd(a.GuestCwd, wsGuest)
+	if err != nil {
+		return nil, err
+	}
 
 	argv, kind, agent, known, err := pickAgent(a)
 	if err != nil {
@@ -169,7 +184,11 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	replaceGuestShell(argv)
 	argv, hooks, sessionUUID := processAgentArgv(argv, a, agent, known, inline, hookBin)
 
-	name := microVMSessionName(a.Name, a.Cwd, kind)
+	nameCwd := a.Cwd
+	if strings.TrimSpace(nameCwd) == "" {
+		nameCwd = a.WorkspaceGuest
+	}
+	name := microVMSessionName(a.Name, nameCwd, kind)
 	agentsDigest := resolveMicroVMAgentsDigest()
 	systemMode := "reset"
 	if a.KeepSystem {
@@ -177,7 +196,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	}
 
 	extraPathDirs := []string{"/opt/agents/bin"}
-	env, term := processWalledEnv(a, id, extraPathDirs, agent, inline)
+	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline)
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
 
 	preset := string(egress.PresetOpen)
@@ -188,7 +207,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	m := &Manifest{
 		Schema: 1, ID: id, Name: name, CreatedAt: now, HostVersion: version.Version,
 		Agent:   AgentInfo{Kind: kind, Argv: argv},
-		Cwd:     "/work",
+		Cwd:     guestCwd,
 		Env:     env,
 		Term:    TermInfo{Term: term, Cols: a.Cols, Rows: a.Rows},
 		Limits:  resolveSessionLimits(a.MemoryMax, a.CPUs, a.DiskMax, kind, true),
@@ -209,7 +228,10 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			Floor:            a.WallFloor,
 			DowngradedFrom:   a.DowngradedFrom,
 			Preset:           preset,
-			WorkspaceGuest:   "/work",
+			WorkspaceGuest:   wsGuest,
+			GuestHome:        storedGuestHome(a.GuestHome, guestHome),
+			GitUserName:      api.CleanGitIdentityValue(a.GitUserName),
+			GitUserEmail:     api.CleanGitIdentityValue(a.GitUserEmail),
 			StateDirs:        slices.Clone(agent.StateDirs),
 			CacheDirs:        cacheDirs,
 			At:               now,

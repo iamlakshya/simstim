@@ -64,8 +64,21 @@ func isSocketFD(fd int) bool {
 
 type vmMountState struct {
 	sessionMount string
+	homeMount    string
+	workMount    string
 	stateMounts  []string
 	hasUserRoot  bool
+}
+
+func (m vmMountState) shutdownCfg(docker *dockerManager, powerOffReboot bool) microVMShutdownConfig {
+	return microVMShutdownConfig{
+		Docker:         docker,
+		SessionMount:   m.sessionMount,
+		HomeMount:      m.homeMount,
+		WorkMount:      m.workMount,
+		StateMounts:    m.stateMounts,
+		PowerOffReboot: powerOffReboot,
+	}
 }
 
 func runMicroVMInit(cfg vmBootConfig) error {
@@ -87,16 +100,22 @@ func runMicroVMInit(cfg vmBootConfig) error {
 	mstate, err := setupMicroVMRoot(cfg)
 	if err != nil {
 		vmLog("setup root failed: %v", err)
-		shutdownMicroVM(microVMShutdownConfig{SessionMount: mstate.sessionMount, StateMounts: mstate.stateMounts, PowerOffReboot: cfg.PowerOffReboot})
+		shutdownMicroVM(mstate.shutdownCfg(nil, cfg.PowerOffReboot))
 		return err
 	}
+	_ = os.Setenv("HOME", cfg.guestHome())
 
 	var dockerGID int
 	if mstate.hasUserRoot {
 		dockerGID, err = configureGuestEtc("/", cfg)
 		if err != nil {
 			vmLog("configure /etc failed: %v", err)
-			shutdownMicroVM(microVMShutdownConfig{SessionMount: mstate.sessionMount, StateMounts: mstate.stateMounts, PowerOffReboot: cfg.PowerOffReboot})
+			shutdownMicroVM(mstate.shutdownCfg(nil, cfg.PowerOffReboot))
+			return err
+		}
+		if err := applyMicroVMSeedStage(mstate.sessionMount, cfg.workspaceGuest()); err != nil {
+			vmLog("apply guest seed stage failed: %v", err)
+			shutdownMicroVM(mstate.shutdownCfg(nil, cfg.PowerOffReboot))
 			return err
 		}
 	}
@@ -105,7 +124,7 @@ func runMicroVMInit(cfg vmBootConfig) error {
 	if err := setupMicroVMNetwork(DefaultTransparentPort, cfg.Docker); err != nil {
 		vmLog("setup network failed: %v", err)
 		if mstate.hasUserRoot {
-			shutdownMicroVM(microVMShutdownConfig{SessionMount: mstate.sessionMount, StateMounts: mstate.stateMounts, PowerOffReboot: cfg.PowerOffReboot})
+			shutdownMicroVM(mstate.shutdownCfg(nil, cfg.PowerOffReboot))
 			return err
 		}
 		_ = bringUpLoopback()
@@ -137,7 +156,7 @@ func runMicroVMInit(cfg vmBootConfig) error {
 	ln, err := listenVsock(vmVsockPort)
 	if err != nil {
 		vmLog("listen vsock %d failed: %v", vmVsockPort, err)
-		shutdownMicroVM(microVMShutdownConfig{Docker: dockerMgr, SessionMount: mstate.sessionMount, StateMounts: mstate.stateMounts, PowerOffReboot: cfg.PowerOffReboot})
+		shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))
 		return err
 	}
 	defer ln.Close()
@@ -173,7 +192,7 @@ func runMicroVMInit(cfg vmBootConfig) error {
 	close(accepted)
 	if err != nil {
 		vmLog("accept vsock failed: %v", err)
-		shutdownMicroVM(microVMShutdownConfig{Docker: dockerMgr, SessionMount: mstate.sessionMount, StateMounts: mstate.stateMounts, PowerOffReboot: cfg.PowerOffReboot})
+		shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))
 		return err
 	}
 
@@ -200,12 +219,7 @@ func runMicroVMInit(cfg vmBootConfig) error {
 		DockerGID:       dockerGID,
 	})
 	close(doneRun)
-	shutdownMicroVM(microVMShutdownConfig{
-		Docker:         dockerMgr,
-		SessionMount:   mstate.sessionMount,
-		StateMounts:    mstate.stateMounts,
-		PowerOffReboot: cfg.PowerOffReboot,
-	})
+	shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))
 	return err
 }
 

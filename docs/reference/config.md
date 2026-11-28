@@ -42,7 +42,7 @@ Your global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secre
 | `sandbox.shell` | string | — | Names the shell started by `shell` inside a sandbox, such as "/bin/bash" or "zsh". Leave empty to use the sandbox's login shell. |
 | `sandbox.keep` | array of string | — | Lists relative file paths under /home/agent to keep across sandbox restarts, such as [".bash_history"]. Startup and hook files such as .bashrc and .profile are refused (keep_refused). |
 | `sandbox.pull_max` | string | `"512M"` | Caps the size of a git bundle streamed by pull, such as "512M" or "1G". |
-| `sandbox.cp_max` | string | `"256M"` | Caps the total bytes copied by one `cp` command in either direction, such as "256M" or "1G". |
+| `sandbox.cp_max` | string | `"256M"` | Caps the total bytes copied by one `cp` command in either direction, and by mirroring a non-git folder or uncommitted files into a session, such as "256M" or "1G" (default "256M"). |
 | `sandbox.max_run` | string | — | Stops a sandbox this long after its start, such as "4h" or "1m", keeping its work and raising sandbox_stopped with reason "max_run". Empty turns the cap off. |
 | `sandbox.ssh_keys` | array of string | — | Names secrets from [secrets] with kind = "ssh-key" that a walled session's own SSH agent serves without placing the keys in the sandbox. A narrower layer drops an inherited key with "!NAME". |
 | `network.allow` | array of string | — | Lists extra hosts (and optional ports, such as "github.com:22") that walled sessions may reach beyond their preset. |

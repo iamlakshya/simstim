@@ -219,20 +219,21 @@ func resolveCopyTarget(m *Manifest, guestPath string) (string, error) {
 		return "", UserError("cp_path", fmt.Sprintf("invalid guest copy path %q", api.CleanText(guestPath, 120)),
 			"Use a file or folder path inside /home/agent, /work or /mnt.")
 	}
-	const guestHome = "/home/agent"
-	if rest, ok := trimGuestPrefix(clean, guestHome); ok {
-		if isWalled(m) {
-			return filepath.Join(paths.SessionDir(m.ID), "home", filepath.FromSlash(rest)), nil
-		}
-		h, err := os.UserHomeDir()
-		if err != nil || h == "" {
-			return "", fmt.Errorf("resolve host home directory: %w", err)
-		}
-		return filepath.Join(h, filepath.FromSlash(rest)), nil
-	}
 	if m.Wall != nil && m.Wall.WorkspaceHost != "" && m.Wall.WorkspaceGuest != "" {
 		if rest, ok := trimGuestPrefix(clean, m.Wall.WorkspaceGuest); ok {
 			return filepath.Join(m.Wall.WorkspaceHost, filepath.FromSlash(rest)), nil
+		}
+	}
+	for _, guestHome := range []string{m.GuestHome(), api.DefaultGuestHome} {
+		if rest, ok := trimGuestPrefix(clean, guestHome); ok {
+			if isWalled(m) {
+				return filepath.Join(paths.SessionDir(m.ID), "home", filepath.FromSlash(rest)), nil
+			}
+			h, err := os.UserHomeDir()
+			if err != nil || h == "" {
+				return "", fmt.Errorf("resolve host home directory: %w", err)
+			}
+			return filepath.Join(h, filepath.FromSlash(rest)), nil
 		}
 	}
 	if rest, ok := trimGuestPrefix(clean, "/work"); ok {

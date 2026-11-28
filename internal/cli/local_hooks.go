@@ -2,10 +2,12 @@ package cli
 
 import (
 	"context"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -68,15 +70,10 @@ type localAttachOutcome struct {
 type localSessionHooks struct {
 	// PrepareMirror prepares the laptop folder before starting a new session
 	// for `<brand> <agent>`.
-	// TODO(T0192): call client.PrepareMirrorFolder (git bundle+dirty or non-git
-	// copy, mirrored workspace/HOME, agent settings and git identity) and set
-	// plan.StartSession to call client.StartMirroredSession.
 	PrepareMirror func(ctx context.Context, cmd *cobra.Command, h client.Host, settings client.Settings, agent agents.Agent, laptopDir string) (*localMirrorPlan, error)
 
 	// PrepareResume populates resume arguments before waking or resuming an
 	// existing mapped session for `<brand> <agent>`.
-	// TODO(T0192): call client.PrepareMirrorRefresh so every resume refreshes
-	// agent settings and git identity in the session.
 	PrepareResume func(ctx context.Context, cmd *cobra.Command, h client.Host, agent agents.Agent, laptopDir string, args *client.ResumeArgs) error
 
 	// StartSync starts live two-way sync between laptopDir and the session
@@ -92,8 +89,13 @@ type localSessionHooks struct {
 }
 
 // activeLocalHooks holds the hooks used by `<brand> <agent>`. T0192, T0193 and
-// unit tests can replace individual fields cleanly.
-var activeLocalHooks = defaultLocalSessionHooks()
+// unit tests can replace individual fields cleanly. Initialized in init() to
+// avoid a package-variable initialization cycle through Root -> agent shortcuts.
+var activeLocalHooks localSessionHooks
+
+func init() {
+	activeLocalHooks = defaultLocalSessionHooks()
+}
 
 func defaultLocalSessionHooks() localSessionHooks {
 	return localSessionHooks{
@@ -104,18 +106,28 @@ func defaultLocalSessionHooks() localSessionHooks {
 	}
 }
 
-// defaultPrepareLocalResume is a placeholder until T0192 refreshes agent
-// settings and git identity on resume.
-func defaultPrepareLocalResume(_ context.Context, _ *cobra.Command, _ client.Host, _ agents.Agent, _ string, _ *client.ResumeArgs) error {
-	// TODO(T0192): populate ResumeArgs via client.PrepareMirrorRefresh.
+// defaultPrepareLocalResume refreshes the laptop's non-secret agent settings
+// and git identity before resuming a mapped session for `<brand> <agent>`.
+func defaultPrepareLocalResume(ctx context.Context, _ *cobra.Command, _ client.Host, agent agents.Agent, laptopDir string, args *client.ResumeArgs) error {
+	if args == nil {
+		return nil
+	}
+	ref, err := client.PrepareMirrorRefresh(ctx, laptopDir, agent.Kind)
+	if err != nil {
+		return err
+	}
+	args.RefreshMirror = true
+	args.HomeFiles = ref.HomeFiles
+	args.HomeCleanDirs = ref.HomeCleanDirs
+	args.GitUserName = ref.GitUserName
+	args.GitUserEmail = ref.GitUserEmail
 	return nil
 }
 
-// defaultPrepareLocalMirror applies host and config sandbox defaults until
-// T0192 wires laptop folder seeding, path mirroring, settings and git identity.
-func defaultPrepareLocalMirror(_ context.Context, cmd *cobra.Command, h client.Host, settings client.Settings, _ agents.Agent, _ string) (*localMirrorPlan, error) {
-	// TODO(T0192): replace with laptop folder mirror/seed, path mirroring,
-	// HOME alignment, agent settings copy-in and git identity propagation.
+// defaultPrepareLocalMirror applies host and config sandbox defaults and, for
+// walled sessions, mirrors the laptop folder, absolute paths, non-secret agent
+// settings and git identity into the sandbox (decision 0061).
+func defaultPrepareLocalMirror(_ context.Context, cmd *cobra.Command, h client.Host, settings client.Settings, agent agents.Agent, laptopDir string) (*localMirrorPlan, error) {
 	prep, err := prepareNewP114(cmd, h, settings, "~", false, newP114Opts{}) //nolint:contextcheck // prepareNewP114 reads cmd.Context()
 	if err != nil {
 		return nil, err
@@ -123,7 +135,52 @@ func defaultPrepareLocalMirror(_ context.Context, cmd *cobra.Command, h client.H
 	return &localMirrorPlan{
 		Cwd:  "~",
 		Prep: prep,
+		StartSession: func(startCtx context.Context, conn *client.Conn, host client.Host, a client.NewArgs) (*client.Session, error) {
+			if !supportsMirrorWall(a.Wall) {
+				return startNewWithP114(cmd, conn, host, a, prep) //nolint:contextcheck // startNewWithP114 reads cmd.Context()
+			}
+			applyPreparedP114Sizing(&a, prep)
+			pm, err := client.PrepareMirrorFolder(startCtx, laptopDir, agent.Kind, settings, host, cmd.ErrOrStderr())
+			if err != nil {
+				return nil, err
+			}
+			defer pm.Cleanup()
+			if prep != nil && len(prep.copyItems) > 0 {
+				pm.CopyItems = prep.copyItems
+				pm.CopyInMax = prep.copyMax
+			}
+			return client.StartMirroredSession(startCtx, conn, host, a, pm)
+		},
 	}, nil
+}
+
+func supportsMirrorWall(level string) bool {
+	switch level {
+	case api.LevelProcess, api.LevelGVisor, api.LevelMicroVM:
+		return true
+	default:
+		return false
+	}
+}
+
+func applyPreparedP114Sizing(a *client.NewArgs, prep *preparedNewP114) {
+	if a == nil || prep == nil {
+		return
+	}
+	a.CPUs = prep.cpus
+	a.DiskMax = prep.diskMax
+	a.IdleStop = prep.idleStop
+	a.Env = prep.env
+	if prep.memMax != 0 {
+		a.MemoryMax = prep.memMax
+	}
+	if prep.maxRun > 0 {
+		secs := int64(prep.maxRun / time.Second)
+		if secs < 1 {
+			secs = 1
+		}
+		a.MaxRunSeconds = secs
+	}
 }
 
 // defaultStartLocalSync is a placeholder until T0193 wires Mutagen live sync.

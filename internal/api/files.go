@@ -141,14 +141,17 @@ type CopyInFile struct {
 }
 
 // SeedRepoSpec describes one laptop git bundle uploaded into the session's SFTP
-// staging folder before start (spec 17.4).
+// staging folder before start (spec 17.4, decision 0061).
 type SeedRepoSpec struct {
-	Name      string `json:"name"`
-	Branch    string `json:"branch"`
-	Origin    string `json:"origin,omitempty"`
-	UserName  string `json:"user_name,omitempty"`
-	UserEmail string `json:"user_email,omitempty"`
-	BundleRel string `json:"bundle_rel"`
+	Name         string `json:"name"`
+	Branch       string `json:"branch"`
+	Origin       string `json:"origin,omitempty"`
+	UserName     string `json:"user_name,omitempty"`
+	UserEmail    string `json:"user_email,omitempty"`
+	BundleRel    string `json:"bundle_rel"`
+	PatchRel     string `json:"patch_rel,omitempty"`
+	UntrackedRel string `json:"untracked_rel,omitempty"`
+	Detached     bool   `json:"detached,omitempty"`
 }
 
 // SeedRepoRecord records one repository cloned into a session from a laptop
@@ -161,11 +164,16 @@ type SeedRepoRecord struct {
 }
 
 // SessionStartArgs finishes starting a deferred session after its copy-in files
-// and seed bundles have been uploaded over SFTP (spec 17.3, 17.4).
+// and seed bundles have been uploaded over SFTP (spec 17.3, 17.4, decision 0061).
 type SessionStartArgs struct {
 	ID             string                `json:"id"`
 	CopyFiles      []CopyInFile          `json:"copy_files,omitempty"`
 	Seeds          []SeedRepoSpec        `json:"seeds,omitempty"`
+	WorkspaceCopy  *WorkspaceCopySpec    `json:"workspace_copy,omitempty"`
+	HomeFiles      []HomeFile            `json:"home_files,omitempty"`
+	HomeCleanDirs  []string              `json:"home_clean_dirs,omitempty"`
+	GitUserName    string                `json:"git_user_name,omitempty"`
+	GitUserEmail   string                `json:"git_user_email,omitempty"`
 	Secrets        map[string]Secret     `json:"secrets,omitempty"`
 	SecretBinds    map[string]SecretBind `json:"secret_binds,omitempty"`
 	ExposedSecrets []string              `json:"exposed_secrets,omitempty"`

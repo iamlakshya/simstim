@@ -184,7 +184,8 @@ type Settings struct {
 		// "512M" or "1G".
 		PullMax string `toml:"pull_max"`
 		// CPMax caps the total bytes copied by one `cp` command in either
-		// direction, such as "256M" or "1G".
+		// direction, and by mirroring a non-git folder or uncommitted files
+		// into a session, such as "256M" or "1G" (default "256M").
 		CPMax string `toml:"cp_max"`
 		// MaxRun stops a sandbox this long after its start, such as "4h" or
 		// "1m", keeping its work and raising sandbox_stopped with reason
@@ -282,6 +283,7 @@ func DefaultSettings() Settings {
 	s.Sandbox.PackageManagers = api.DefaultPackageManagers
 	s.Sandbox.KeepCaches = boolPtr(true)
 	s.Sandbox.CopyMax = "64M"
+	s.Sandbox.CPMax = "256M"
 	s.Sandbox.SeedMax = "512M"
 	s.Sandbox.System = api.DefaultSandboxSystem
 	s.Sandbox.PullMax = api.DefaultPullMax

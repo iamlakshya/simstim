@@ -96,6 +96,18 @@ type Agent struct {
 	// and refreshes OAuth tokens while the sandbox sees only a placeholder
 	// (decision 0059, spec 7.3 and question 72).
 	SubscriptionGateway *SubscriptionGateway `json:"subscription_gateway,omitempty"`
+	// SettingsMirror lists non-secret user configuration files and folders under
+	// the laptop's home directory mirrored into a local-feel sandbox and
+	// refreshed on each start (decision 0061). Credentials are never listed.
+	SettingsMirror *SettingsMirror `json:"settings_mirror,omitempty"`
+}
+
+// SettingsMirror names non-secret user configuration files and folders under
+// the laptop's home directory that are copied into a sandbox and refreshed on
+// each start (decision 0061).
+type SettingsMirror struct {
+	Files []string `json:"files,omitempty"`
+	Dirs  []string `json:"dirs,omitempty"`
 }
 
 // GB is a gigabyte as agents' docs give memory: 10^9 bytes, a little less
@@ -208,6 +220,10 @@ var Table = []Agent{
 		SandboxEnv:   map[string]string{"DISABLE_AUTOUPDATER": "1"},
 		ModelGateway: claudeGateway,
 		ModelGuard:   claudeGuard,
+		SettingsMirror: &SettingsMirror{
+			Files: []string{".claude/settings.json", ".claude/CLAUDE.md"},
+			Dirs:  []string{".claude/commands", ".claude/agents"},
+		},
 	},
 	{
 		Kind: "codex", Title: "Codex", Binaries: []string{"codex"},
@@ -276,6 +292,9 @@ var Table = []Agent{
 		ModelGateway:        codexGateway,
 		ModelGuard:          codexGuard,
 		SubscriptionGateway: codexSubscriptionGateway,
+		SettingsMirror: &SettingsMirror{
+			Files: []string{".codex/config.toml"},
+		},
 	},
 	{
 		Kind: "opencode", Title: "opencode", Binaries: []string{"opencode"},

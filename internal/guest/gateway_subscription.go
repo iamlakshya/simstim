@@ -102,7 +102,8 @@ func WriteSubscriptionGatewayConfig(
 	cfgTarget := resolveAgentConfigTarget(homeDir, env, sub.ConfigEnv, sub.ConfigFile)
 	rendered := strings.ReplaceAll(sub.ConfigTmpl, "{base_url}", baseURL)
 	rendered = strings.ReplaceAll(rendered, "{root_url}", rootURL)
-	configPath, err = writePrivateGuestFile(cfgTarget, []byte(rendered), "subscription config")
+	merged := mergeTOMLGatewayConfig(cfgTarget, []byte(rendered))
+	configPath, err = writePrivateGuestFile(cfgTarget, merged, "subscription config")
 	if err != nil {
 		return "", "", err
 	}

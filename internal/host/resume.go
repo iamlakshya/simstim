@@ -120,6 +120,9 @@ func Resume(a api.ResumeArgs) (*ResumeResult, error) {
 			m.Wall.IdleStop = ""
 		}
 	}
+	if err := applyMirrorSettingsUpdate(m, a.HomeFiles, a.HomeCleanDirs, a.GitUserName, a.GitUserEmail, a.RefreshMirror); err != nil {
+		return nil, err
+	}
 	m.Run.RespawnCount = 0
 	_, why, err := startAgain(m, again{label: resumedLabel, reason: "started again by a resume", secrets: secrets})
 	var refused *proto.Error

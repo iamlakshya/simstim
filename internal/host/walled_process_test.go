@@ -102,7 +102,7 @@ func TestPrepareProcessWorkspaceRedirectsHomeAndRoot(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 
 	for _, raw := range []string{"", "~", tmp, "/"} {
-		wsHost, wsGuest, _, _, err := prepareProcessWorkspace(NewArgs{Cwd: raw}, "sess1234")
+		wsHost, wsGuest, _, _, err := prepareProcessWorkspace(NewArgs{Cwd: raw}, "sess1234", "")
 		if err != nil {
 			t.Fatalf("prepareProcessWorkspace(%q): %v", raw, err)
 		}
@@ -118,7 +118,7 @@ func TestPrepareProcessWorkspaceRedirectsHomeAndRoot(t *testing.T) {
 	if err := os.MkdirAll(proj, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	wsHost, wsGuest, _, _, err := prepareProcessWorkspace(NewArgs{Cwd: proj}, "sess1234")
+	wsHost, wsGuest, _, _, err := prepareProcessWorkspace(NewArgs{Cwd: proj}, "sess1234", "")
 	if err != nil {
 		t.Fatalf("prepareProcessWorkspace(proj): %v", err)
 	}
@@ -130,7 +130,7 @@ func TestPrepareProcessWorkspaceRedirectsHomeAndRoot(t *testing.T) {
 func TestProcessWalledEnvAndProbeFailure(t *testing.T) {
 	t.Setenv("SUPER_SECRET_HOST_VAR", "never-leak")
 	ag, _ := agents.Find("claude")
-	env, term := processWalledEnv(NewArgs{Term: "xterm-256color"}, "sess9999", []string{"/opt/agents/bin"}, ag, false)
+	env, term := processWalledEnv(NewArgs{Term: "xterm-256color"}, "sess9999", "", []string{"/opt/agents/bin"}, ag, false)
 	if term != "xterm-256color" {
 		t.Fatalf("term = %q", term)
 	}

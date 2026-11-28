@@ -31,12 +31,12 @@ func TestCleanSession(t *testing.T) {
 	inWall := &api.WallInfo{
 		Level: dirty, Driver: dirty, Version: dirty, Floor: dirty, DowngradedFrom: dirty,
 		Preset: dirty, PackageManagers: dirty, MinReleaseAge: dirty, Image: dirty, ImageDigest: dirty, System: dirty,
-		Docker: true, Sudo: true,
+		Docker: true, Sudo: true, GuestHome: dirty, WorkspaceGuest: dirty,
 	}
 	wantWall := &api.WallInfo{
 		Level: tidy, Driver: tidy, Version: tidy, Floor: tidy, DowngradedFrom: tidy,
 		Preset: tidy, PackageManagers: tidy, MinReleaseAge: tidy, Image: tidy, ImageDigest: tidy, System: tidy,
-		Docker: true, Sudo: true,
+		Docker: true, Sudo: true, GuestHome: tidy, WorkspaceGuest: tidy,
 	}
 	in := Session{ID: dirty, Name: dirty, SandboxOf: dirty, Task: dirty, Agent: dirty, Cwd: dirty, State: dirty, Source: dirty, Reason: dirty,
 		Signal: dirty, Unit: dirty, HostVersion: dirty, Unknown: dirty, Profile: dirty, Repo: dirty, Held: []string{dirty}, MissingSecrets: []string{dirty}, Secrets: []string{dirty}, SSHKeys: []string{dirty}, Wall: inWall}

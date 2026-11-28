@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"os"
@@ -23,6 +24,31 @@ import (
 
 func isMicroVMDriver(driver string) bool {
 	return driver == chv.DriverName || driver == firecracker.DriverName
+}
+
+func microVMInitArgs(w *host.WallRecord) []string {
+	args := []string{"wall-init"}
+	if w == nil {
+		return args
+	}
+	if w.System == "keep" {
+		args = append(args, "--keep-system")
+	}
+	if w.Sudo {
+		args = append(args, "--sudo")
+	}
+	if w.Docker {
+		args = append(args, "--docker")
+	}
+	// Pass flag values as separate tokens without '=' because the Linux kernel
+	// routes any cmdline token containing '=' into init's envp instead of argv.
+	if w.GuestHome != "" && w.GuestHome != api.DefaultGuestHome {
+		args = append(args, "--guest-home-b64", base64.RawURLEncoding.EncodeToString([]byte(w.GuestHome)))
+	}
+	if w.WorkspaceGuest != "" && w.WorkspaceGuest != "/work" {
+		args = append(args, "--workspace-b64", base64.RawURLEncoding.EncodeToString([]byte(w.WorkspaceGuest)))
+	}
+	return args
 }
 
 // chvSandbox adapts *chv.Sandbox (which returns wall.Exit) to the supervisor's
@@ -167,18 +193,7 @@ func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
 
 	bwrapPath, _ := exec.LookPath("bwrap")
 
-	initArgs := []string{"wall-init"}
-	if m.Wall != nil {
-		if m.Wall.System == "keep" {
-			initArgs = append(initArgs, "--keep-system")
-		}
-		if m.Wall.Sudo {
-			initArgs = append(initArgs, "--sudo")
-		}
-		if m.Wall.Docker {
-			initArgs = append(initArgs, "--docker")
-		}
-	}
+	initArgs := microVMInitArgs(m.Wall)
 
 	ctx, cancel := context.WithTimeout(context.Background(), chv.DefaultBootTimeout)
 	defer cancel()

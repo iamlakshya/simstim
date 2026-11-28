@@ -137,6 +137,9 @@ func (r *runner) prepareSessionEnv(ctx context.Context, a StartReq, first bool, 
 			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check sandbox.package_managers and network.min_release_age."}
 		}
 		agentEnv = applyStartCaches(a, agentEnv)
+		if err := applyStartMirrorHome(a, agentEnv); err != nil {
+			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check mirrored laptop settings and git identity."}
+		}
 		agentEnv, err = applyStartGateway(a, agentEnv)
 		if err != nil {
 			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the agent's model gateway configuration."}
@@ -161,6 +164,9 @@ func (r *runner) prepareSessionEnv(ctx context.Context, a StartReq, first bool, 
 		} else {
 			agentEnv = withoutEnvVar(agentEnv, "SSH_AUTH_SOCK")
 		}
+		if h := envLookup(agentEnv, "HOME"); h != "" {
+			_ = os.Setenv("HOME", h)
+		}
 		base := stripSessionEnv(agentEnv)
 		r.mu.Lock()
 		r.baseEnv = base
@@ -169,7 +175,7 @@ func (r *runner) prepareSessionEnv(ctx context.Context, a StartReq, first bool, 
 		r.mu.Unlock()
 		r.restoreKeepFiles()
 		if r.opts.MicroVM {
-			chownPathForAgent(envLookup(agentEnv, "HOME"))
+			chownPathForAgent(envLookup(agentEnv, "HOME"), a.WorkspaceGuest)
 		}
 		return agentEnv, nil
 	}

@@ -37,6 +37,7 @@ type SandboxSizes struct {
 	DiskMax  int64
 	IdleStop string
 	CopyMax  int64
+	CPMax    int64
 	SeedMax  int64
 	MaxRun   time.Duration
 }
@@ -93,6 +94,7 @@ func ResolveSandboxSizes(s Settings, h Host) (SandboxSizes, error) {
 	out := SandboxSizes{
 		CPUs:    raw.cpus,
 		CopyMax: DefaultCopyInMaxBytes,
+		CPMax:   DefaultCPMaxBytes,
 		SeedMax: DefaultSeedMaxBytes,
 	}
 	if raw.mem != "" {
@@ -125,6 +127,13 @@ func ResolveSandboxSizes(s Settings, h Host) (SandboxSizes, error) {
 			return out, &UserError{Msg: "sandbox.copy_max in config.toml: " + err.Error(), Hint: "Set [sandbox] copy_max to a size such as 64M.", Code: "bad_config", Kind: KindUsage}
 		}
 		out.CopyMax = n
+	}
+	if s.Sandbox.CPMax != "" {
+		n, _, err := CheckCPMax(s.Sandbox.CPMax)
+		if err != nil {
+			return out, err
+		}
+		out.CPMax = n
 	}
 	if s.Sandbox.SeedMax != "" {
 		n, err := api.ParseByteSize(s.Sandbox.SeedMax, 1<<20)

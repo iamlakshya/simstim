@@ -14,6 +14,8 @@ import (
 type microVMShutdownConfig struct {
 	Docker         *dockerManager
 	SessionMount   string
+	HomeMount      string
+	WorkMount      string
 	StateMounts    []string
 	Grace          time.Duration
 	PowerOffReboot bool // Firecracker x86_64 reboot=k exits cleanly on RESTART rather than POWER_OFF
@@ -34,7 +36,7 @@ func shutdownMicroVM(cfg microVMShutdownConfig) {
 		grace = 1500 * time.Millisecond
 	}
 	terminateRemainingProcesses(grace)
-	unmountMicroVMFilesystems(cfg.SessionMount, cfg.StateMounts)
+	unmountMicroVMFilesystems(cfg.SessionMount, cfg.HomeMount, cfg.WorkMount, cfg.StateMounts)
 	unix.Sync()
 	if cfg.PowerOffReboot {
 		_ = unix.Reboot(unix.LINUX_REBOOT_CMD_RESTART)
@@ -92,17 +94,24 @@ func hasOtherUserProcesses() bool {
 	return false
 }
 
-func unmountMicroVMFilesystems(sessionMount string, stateMounts []string) {
-	// Unmount state bind mounts and /home/agent first, then /work, then the
-	// underlying session ext4 mount (falling back to read-only remount if
-	// --keep-system's overlay root still pins its superblock).
+func unmountMicroVMFilesystems(sessionMount, homeMount, workMount string, stateMounts []string) {
+	// Unmount state bind mounts and workspace first (workspace may live inside
+	// homeMount), then homeMount, then the underlying session ext4 mount
+	// (falling back to read-only remount if --keep-system's overlay root still
+	// pins its superblock).
 	for i := len(stateMounts) - 1; i >= 0; i-- {
 		if stateMounts[i] != "" {
 			_ = unix.Unmount(stateMounts[i], 0)
 		}
 	}
-	_ = unix.Unmount("/home/agent", 0)
-	_ = unix.Unmount("/work", 0)
+	if workMount == "" {
+		workMount = "/work"
+	}
+	if homeMount == "" {
+		homeMount = "/home/agent"
+	}
+	_ = unix.Unmount(workMount, 0)
+	_ = unix.Unmount(homeMount, 0)
 	if sessionMount != "" {
 		if err := unix.Unmount(sessionMount, 0); err != nil {
 			// When --keep-system places overlay upperdir on the session disk,

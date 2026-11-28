@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 const (
@@ -36,37 +38,107 @@ type vmBootConfig struct {
 	PowerOffReboot bool
 	AgentsDev      string
 	SessionDev     string
+	GuestHome      string
+	WorkspaceGuest string
+}
+
+func (c vmBootConfig) guestHome() string {
+	if c.GuestHome != "" {
+		return c.GuestHome
+	}
+	return api.DefaultGuestHome
+}
+
+func (c vmBootConfig) workspaceGuest() string {
+	if c.WorkspaceGuest != "" {
+		return c.WorkspaceGuest
+	}
+	return "/work"
 }
 
 func parseMicroVMFlags(args []string) vmBootConfig {
 	var cfg vmBootConfig
-	for _, a := range args {
-		switch {
-		case a == "--self-test":
-			cfg.SelfTest = true
-		case a == "--keep-system":
-			cfg.KeepSystem = true
-		case a == "--sudo":
-			cfg.Sudo = true
-		case a == "--docker":
-			cfg.Docker = true
-		case a == "--poweroff-reboot":
-			cfg.PowerOffReboot = true
-		case strings.HasPrefix(a, "--agents-dev="):
-			if dev := strings.TrimPrefix(a, "--agents-dev="); isSafeVirtioBlockName(dev) {
-				cfg.AgentsDev = dev
-			}
-		case strings.HasPrefix(a, "--session-dev="):
-			if dev := strings.TrimPrefix(a, "--session-dev="); isSafeVirtioBlockName(dev) {
-				cfg.SessionDev = dev
-			}
+	for i := 0; i < len(args); i++ {
+		i = applyMicroVMFlag(&cfg, args, i)
+	}
+	if cfg.WorkspaceGuest != "" {
+		if clean, err := api.CheckGuestWorkspacePath(cfg.WorkspaceGuest, cfg.guestHome()); err == nil {
+			cfg.WorkspaceGuest = clean
+		} else {
+			cfg.WorkspaceGuest = ""
 		}
 	}
 	return cfg
 }
 
+func applyMicroVMFlag(cfg *vmBootConfig, args []string, i int) int {
+	a := args[i]
+	switch a {
+	case "--self-test":
+		cfg.SelfTest = true
+		return i
+	case "--keep-system":
+		cfg.KeepSystem = true
+		return i
+	case "--sudo":
+		cfg.Sudo = true
+		return i
+	case "--docker":
+		cfg.Docker = true
+		return i
+	case "--poweroff-reboot":
+		cfg.PowerOffReboot = true
+		return i
+	}
+	if name, val, hasEq := strings.Cut(a, "="); hasEq {
+		applyMicroVMValueFlag(cfg, name, val)
+		return i
+	}
+	if i+1 < len(args) && applyMicroVMValueFlag(cfg, a, args[i+1]) {
+		return i + 1
+	}
+	return i
+}
+
+func applyMicroVMValueFlag(cfg *vmBootConfig, name, val string) bool {
+	switch name {
+	case "--agents-dev":
+		if isSafeVirtioBlockName(val) {
+			cfg.AgentsDev = val
+		}
+	case "--session-dev":
+		if isSafeVirtioBlockName(val) {
+			cfg.SessionDev = val
+		}
+	case "--guest-home-b64":
+		if raw, ok := decodeB64Path(val); ok {
+			if clean, err := api.CheckGuestHomePath(raw); err == nil {
+				cfg.GuestHome = clean
+			}
+		}
+	case "--workspace-b64":
+		if raw, ok := decodeB64Path(val); ok {
+			cfg.WorkspaceGuest = raw
+		}
+	default:
+		return false
+	}
+	return true
+}
+
 func isSafeVirtioBlockName(name string) bool {
 	return len(name) == 3 && name[0] == 'v' && name[1] == 'd' && name[2] >= 'a' && name[2] <= 'z'
+}
+
+func decodeB64Path(enc string) (string, bool) {
+	if enc == "" || len(enc) > 1024 {
+		return "", false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(enc)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
 }
 
 // allAgentStateDirs returns the sorted, deduplicated union of clean relative
@@ -108,7 +180,7 @@ func configureGuestEtc(rootDir string, cfg vmBootConfig) (dockerGID int, err err
 
 	passwdPath := filepath.Join(etcDir, "passwd")
 	passwdRaw, _ := os.ReadFile(passwdPath)
-	passwdOut := ensurePasswdEntries(string(passwdRaw), shell)
+	passwdOut := ensurePasswdEntriesWithHome(string(passwdRaw), shell, cfg.guestHome())
 	//nolint:gosec // G306: /etc/passwd must be mode 0644
 	if err := os.WriteFile(passwdPath, []byte(passwdOut), 0o644); err != nil {
 		return 0, fmt.Errorf("write %s: %w", passwdPath, err)
@@ -184,9 +256,12 @@ func configureGuestSudoers(etcDir string, allowSudo bool) error {
 	return nil
 }
 
-func ensurePasswdEntries(content, agentShell string) string {
+func ensurePasswdEntriesWithHome(content, agentShell, agentHome string) string {
 	if agentShell == "" {
 		agentShell = "/bin/sh"
+	}
+	if agentHome == "" {
+		agentHome = api.DefaultGuestHome
 	}
 	var kept []string
 	hasRoot := false
@@ -213,7 +288,7 @@ func ensurePasswdEntries(content, agentShell string) string {
 	}
 	kept = append(kept,
 		fmt.Sprintf("holder:x:%d:%d:holder:/nonexistent:/usr/sbin/nologin", GuestHolderUID, GuestHolderGID),
-		fmt.Sprintf("agent:x:%d:%d:agent:/home/agent:%s", GuestAgentUID, GuestAgentGID, agentShell),
+		fmt.Sprintf("agent:x:%d:%d:agent:%s:%s", GuestAgentUID, GuestAgentGID, agentHome, agentShell),
 	)
 	return strings.Join(kept, "\n") + "\n"
 }

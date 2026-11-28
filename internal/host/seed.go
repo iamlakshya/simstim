@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/pkg/sftp"
 
-	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/process"
@@ -24,8 +22,10 @@ import (
 
 type seedCloneArgs struct {
 	BundlePath string `json:"bundle_path"`
+	PatchPath  string `json:"patch_path,omitempty"`
 	DestDir    string `json:"dest_dir"`
 	Branch     string `json:"branch"`
+	Detached   bool   `json:"detached,omitempty"`
 	Origin     string `json:"origin,omitempty"`
 	UserName   string `json:"user_name,omitempty"`
 	UserEmail  string `json:"user_email,omitempty"`
@@ -37,10 +37,10 @@ type seedCloneResult struct {
 
 // seedClone runs inside git-op (with gitSafe: hooks and fsmonitor off, version
 // gate, systemd scope and timeout) to clone one uploaded laptop git bundle into
-// DestDir, restore its origin URL, and configure user.name / user.email
-// (spec 17.4).
+// DestDir, optionally apply an uncommitted patch, restore its origin URL, and
+// configure user.name / user.email (spec 17.4, decision 0061).
 func seedClone(a *seedCloneArgs) (*seedCloneResult, error) {
-	if a == nil || a.BundlePath == "" || a.DestDir == "" || a.Branch == "" {
+	if a == nil || a.BundlePath == "" || a.DestDir == "" || (!a.Detached && a.Branch == "") {
 		return nil, UserError("bad_request", "seed.clone needs bundle_path, dest_dir and branch", "Update the client.")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
@@ -52,31 +52,69 @@ func seedClone(a *seedCloneArgs) (*seedCloneResult, error) {
 	if err := os.MkdirAll(filepath.Dir(a.DestDir), 0o700); err != nil {
 		return nil, fmt.Errorf("create seed parent: %w", err)
 	}
-	if _, err := git(filepath.Dir(a.DestDir), "clone", "--branch="+a.Branch, "--", a.BundlePath, a.DestDir); err != nil {
-		return nil, asUserError(err, "seed_failed", "Check that the local repository has commits on its current branch.")
+	if err := cloneSeedBundle(a); err != nil {
+		return nil, err
 	}
-	if a.Origin != "" {
-		if _, err := git(a.DestDir, "remote", "set-url", "--", "origin", a.Origin); err != nil {
-			return nil, asUserError(err, "seed_failed", "Check the origin remote URL of the local repository.")
-		}
-	} else {
-		_, _ = git(a.DestDir, "remote", "remove", "origin")
-	}
-	if a.UserName != "" {
-		if _, err := git(a.DestDir, "config", "--", "user.name", a.UserName); err != nil {
-			return nil, asUserError(err, "seed_failed", "Check git user.name on your laptop.")
-		}
-	}
-	if a.UserEmail != "" {
-		if _, err := git(a.DestDir, "config", "--", "user.email", a.UserEmail); err != nil {
-			return nil, asUserError(err, "seed_failed", "Check git user.email on your laptop.")
-		}
+	if err := configureSeedRepo(a); err != nil {
+		return nil, err
 	}
 	head, err := git(a.DestDir, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, asUserError(err, "seed_failed", "Check the seeded repository.")
 	}
 	return &seedCloneResult{Head: strings.TrimSpace(head)}, nil
+}
+
+func cloneSeedBundle(a *seedCloneArgs) error {
+	if a.Detached {
+		if _, err := git(filepath.Dir(a.DestDir), "init", "--quiet", "--", a.DestDir); err != nil {
+			return asUserError(err, "seed_failed", "Check that git can create folders on this host.")
+		}
+		if _, err := git(a.DestDir, "fetch", "--quiet", "--", a.BundlePath, "HEAD"); err != nil {
+			return asUserError(err, "seed_failed", "Check that the local repository has commits at HEAD.")
+		}
+		if _, err := git(a.DestDir, "checkout", "--quiet", "--detach", "FETCH_HEAD"); err != nil {
+			return asUserError(err, "seed_failed", "Check the seeded repository.")
+		}
+		if a.Origin != "" {
+			if _, err := git(a.DestDir, "remote", "add", "--", "origin", a.Origin); err != nil {
+				return asUserError(err, "seed_failed", "Check the origin remote URL of the local repository.")
+			}
+		}
+		return nil
+	}
+	if _, err := git(filepath.Dir(a.DestDir), "clone", "--branch="+a.Branch, "--", a.BundlePath, a.DestDir); err != nil {
+		return asUserError(err, "seed_failed", "Check that the local repository has commits on its current branch.")
+	}
+	if a.Origin != "" {
+		if _, err := git(a.DestDir, "remote", "set-url", "--", "origin", a.Origin); err != nil {
+			return asUserError(err, "seed_failed", "Check the origin remote URL of the local repository.")
+		}
+	} else {
+		_, _ = git(a.DestDir, "remote", "remove", "origin")
+	}
+	return nil
+}
+
+func configureSeedRepo(a *seedCloneArgs) error {
+	if a.UserName != "" {
+		if _, err := git(a.DestDir, "config", "--", "user.name", a.UserName); err != nil {
+			return asUserError(err, "seed_failed", "Check git user.name on your laptop.")
+		}
+	}
+	if a.UserEmail != "" {
+		if _, err := git(a.DestDir, "config", "--", "user.email", a.UserEmail); err != nil {
+			return asUserError(err, "seed_failed", "Check git user.email on your laptop.")
+		}
+	}
+	if a.PatchPath != "" {
+		if st, err := os.Stat(a.PatchPath); err == nil && st.Size() > 0 {
+			if _, err := git(a.DestDir, "apply", "--whitespace=nowarn", "--", a.PatchPath); err != nil {
+				return asUserError(err, "seed_failed", "Check the uncommitted changes in your local repository and try again.")
+			}
+		}
+	}
+	return nil
 }
 
 // RunStageSFTP serves SFTP over in and out rooted at the session's private
@@ -146,51 +184,71 @@ func StartDeferred(a api.SessionStartArgs) (*SessionInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	if isSandboxedWall(m) || isMicroVM(m) {
-		agent, known := agents.Find(m.Agent.Kind)
-		if len(secretNames) > 0 {
-			boundSecrets, exposedSecrets, sshKeys, err := resolveProcessSecrets(agent, known, secretNames, a.SecretBinds, a.ExposedSecrets, a.SSHKeys...)
-			if err != nil {
-				return nil, err
-			}
-			m.Wall.BoundSecrets = boundSecrets
-			m.Wall.ExposedSecrets = exposedSecrets
-			m.Wall.SSHKeys = sshKeys
-		} else {
-			m.Wall.BoundSecrets = nil
-			m.Wall.ExposedSecrets = nil
-			m.Wall.SSHKeys = nil
-		}
-		m.Wall.SubscriptionAuth = detectSubscriptionAuth(agent, known, m.Wall.BoundSecrets, m.Wall.ExposedSecrets)
-	} else if m.Wall != nil && len(a.SSHKeys) > 0 {
-		var sshKeys []string
-		for _, k := range a.SSHKeys {
-			k = strings.TrimSpace(k)
-			if k != "" && slices.Contains(secretNames, k) && !slices.Contains(sshKeys, k) {
-				sshKeys = append(sshKeys, k)
-			}
-		}
-		sort.Strings(sshKeys)
-		m.Wall.SSHKeys = sshKeys
+	if err := applyDeferredSecrets(m, secretNames, a); err != nil {
+		return nil, err
 	}
-
 	stageDir := paths.StageDir(a.ID)
 	defer os.RemoveAll(stageDir)
 
-	if len(a.Seeds) > 0 {
-		if err := applyStagedSeeds(m, stageDir, a.Seeds); err != nil {
-			return nil, err
-		}
+	if err := applyDeferredWorkspace(m, stageDir, a); err != nil {
+		return nil, err
 	}
-	if len(a.CopyFiles) > 0 {
-		if err := applyStagedCopies(m, stageDir, a.CopyFiles); err != nil {
-			return nil, err
-		}
+	if err := applyMirrorSettingsUpdate(m, a.HomeFiles, a.HomeCleanDirs, a.GitUserName, a.GitUserEmail, false); err != nil {
+		return nil, err
 	}
 	m.Secrets = secretNames
 	m.CopiesPending = false
 	m.Status = Status{State: StateStarting, Since: time.Now().UTC()}
 	return startDeferredSession(m, a.Secrets)
+}
+
+func cloneOneStagedSeed(stageRoot *os.Root, stageDir string, s api.SeedRepoSpec, destDir string) (string, error) {
+	rel, err := cleanStageRel(s.BundleRel)
+	if err != nil {
+		return "", err
+	}
+	st, err := stageRoot.Lstat(rel)
+	if err != nil || !st.Mode().IsRegular() {
+		return "", UserError("seed_failed", fmt.Sprintf("staged bundle %s is missing", s.Name), "Run the command again.")
+	}
+	bundlePath := filepath.Join(stageDir, filepath.FromSlash(rel))
+	var patchPath string
+	if s.PatchRel != "" {
+		prel, err := cleanStageRel(s.PatchRel)
+		if err != nil {
+			return "", err
+		}
+		pst, err := stageRoot.Lstat(prel)
+		if err != nil || !pst.Mode().IsRegular() {
+			return "", UserError("seed_failed", fmt.Sprintf("staged patch for %s is missing", s.Name), "Run the command again.")
+		}
+		patchPath = filepath.Join(stageDir, filepath.FromSlash(prel))
+	}
+	ans, err := gitOp(gitOpSeedClone, gitOpRequest{
+		Seed: &seedCloneArgs{
+			BundlePath: bundlePath,
+			PatchPath:  patchPath,
+			DestDir:    destDir,
+			Branch:     s.Branch,
+			Detached:   s.Detached,
+			Origin:     s.Origin,
+			UserName:   s.UserName,
+			UserEmail:  s.UserEmail,
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if s.UntrackedRel != "" {
+		if err := copyStagedUntrackedToRepo(stageRoot, s.UntrackedRel, destDir); err != nil {
+			return "", err
+		}
+	}
+	head := ""
+	if ans.Seed != nil {
+		head = ans.Seed.Head
+	}
+	return head, nil
 }
 
 func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) error {
@@ -215,32 +273,10 @@ func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) er
 				"Seed repositories with distinct folder names.")
 		}
 		seenNames[s.Name] = true
-		rel, err := cleanStageRel(s.BundleRel)
-		if err != nil {
-			return err
-		}
-		st, err := stageRoot.Lstat(rel)
-		if err != nil || !st.Mode().IsRegular() {
-			return UserError("seed_failed", fmt.Sprintf("staged bundle %s is missing", s.Name), "Run the command again.")
-		}
-		bundlePath := filepath.Join(stageDir, filepath.FromSlash(rel))
 		destDir := filepath.Join(workBase, s.Name)
-		ans, err := gitOp(gitOpSeedClone, gitOpRequest{
-			Seed: &seedCloneArgs{
-				BundlePath: bundlePath,
-				DestDir:    destDir,
-				Branch:     s.Branch,
-				Origin:     s.Origin,
-				UserName:   s.UserName,
-				UserEmail:  s.UserEmail,
-			},
-		})
+		head, err := cloneOneStagedSeed(stageRoot, stageDir, s, destDir)
 		if err != nil {
 			return err
-		}
-		head := ""
-		if ans.Seed != nil {
-			head = ans.Seed.Head
 		}
 		records = append(records, api.SeedRepoRecord{
 			Name:     s.Name,
@@ -251,6 +287,11 @@ func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) er
 	}
 	m.SeedRepos = records
 	attachSeedWorkspaces(m, workBase, records)
+	if len(records) == 1 && isMirroredWorkspace(m) {
+		if err := ensureGuestCwdSubdir(records[0].Dir, m); err != nil {
+			return err
+		}
+	}
 	recordSeedHeads(m, records)
 	return nil
 }
@@ -321,8 +362,10 @@ func attachSeedWorkspaces(m *Manifest, workBase string, records []api.SeedRepoRe
 	if isSandboxedWall(m) {
 		if m.Wall.WorkspaceHost == workBase {
 			m.Wall.WorkspaceHost = records[0].Dir
-			m.Wall.WorkspaceGuest = process.WorkspaceGuestPath(records[0].Dir)
-			m.Cwd = m.Wall.WorkspaceGuest
+			if !isMirroredWorkspace(m) {
+				m.Wall.WorkspaceGuest = process.WorkspaceGuestPath(records[0].Dir)
+				m.Cwd = m.Wall.WorkspaceGuest
+			}
 			for _, r := range records[1:] {
 				addProcessCopyMount(m, r.Dir, process.WorkspaceGuestPath(r.Dir))
 			}
@@ -383,7 +426,7 @@ func resolvePullRepoDir(m *Manifest, wantRepo string) (string, error) {
 	}
 	// If the session also started in a separate host --dir that is a git repo,
 	// include it alongside the seeded repositories (spec 17.4).
-	if hostCwd != "" && hostCwd != paths.WorkDir(m.ID) {
+	if !isMicroVM(m) && hostCwd != "" && hostCwd != paths.WorkDir(m.ID) {
 		already := false
 		for _, r := range m.SeedRepos {
 			if r.Dir == hostCwd {

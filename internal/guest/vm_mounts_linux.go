@@ -73,6 +73,8 @@ func setupMicroVMRoot(cfg vmBootConfig) (vmMountState, error) {
 		return state, err
 	}
 	state.stateMounts = stateMounts
+	state.homeMount = cfg.guestHome()
+	state.workMount = cfg.workspaceGuest()
 
 	if err := finishPivotRoot(); err != nil {
 		return state, err
@@ -151,20 +153,36 @@ func mountOverlayAndTools(keepSystem bool, sessMount string) error {
 }
 
 func mountGuestHomeAndWork(cfg vmBootConfig, sessMount string) ([]string, error) {
-	// Fresh tmpfs for /home/agent on every start (even under --keep-system)
+	// Move /tmp and mount /var/tmp BEFORE mounting guestHome and wsGuest so
+	// mirrored laptop paths under /tmp/... or /var/tmp/... are never hidden by
+	// a later mount over /tmp or /var/tmp.
+	if err := mkdirMount("/mnt/root/tmp"); err != nil {
+		return nil, err
+	}
+	if err := unix.Mount("/tmp", "/mnt/root/tmp", "", unix.MS_MOVE, ""); err != nil {
+		return nil, fmt.Errorf("move /tmp into new root: %w", err)
+	}
+	if err := mkdirMount("/mnt/root/var/tmp"); err == nil {
+		_ = unix.Mount("tmpfs", "/mnt/root/var/tmp", "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=1777")
+	}
+
+	// Fresh tmpfs for guest HOME on every start (even under --keep-system)
 	// so ~/.bashrc and login scripts never persist across stops (question 8).
-	homeTarget := "/mnt/root/home/agent"
+	guestHome := cfg.guestHome()
+	wsGuest := cfg.workspaceGuest()
+	homeTarget := filepath.Join("/mnt/root", filepath.FromSlash(strings.TrimPrefix(guestHome, "/")))
 	if err := mkdirMount(homeTarget); err != nil {
 		return nil, err
 	}
 	homeOpts := fmt.Sprintf("mode=0700,uid=%d,gid=%d", GuestAgentUID, GuestAgentGID)
 	if err := unix.Mount("tmpfs", homeTarget, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, homeOpts); err != nil {
-		return nil, fmt.Errorf("mount fresh /home/agent tmpfs: %w", err)
+		return nil, fmt.Errorf("mount fresh %s tmpfs: %w", guestHome, err)
 	}
 	var stateMounts []string
 	if sessMount != "" {
+		workTarget := filepath.Join("/mnt/root", filepath.FromSlash(strings.TrimPrefix(wsGuest, "/")))
 		var err error
-		if stateMounts, err = bindSessionPaths(sessMount, "/mnt/root/work", homeTarget); err != nil {
+		if stateMounts, err = bindSessionPaths(sessMount, workTarget, homeTarget, guestHome); err != nil {
 			return nil, err
 		}
 	}
@@ -173,9 +191,6 @@ func mountGuestHomeAndWork(cfg vmBootConfig, sessMount string) ([]string, error)
 			return nil, err
 		}
 		stateMounts = append(stateMounts, defaultDockerDataRoot)
-	}
-	if err := mkdirMount("/mnt/root/var/tmp"); err == nil {
-		_ = unix.Mount("tmpfs", "/mnt/root/var/tmp", "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=1777")
 	}
 	return stateMounts, nil
 }
@@ -203,7 +218,7 @@ func mountDockerDataRoot(sessMount, target string) error {
 }
 
 func finishPivotRoot() error {
-	for _, dir := range []string{"dev", "proc", "sys", "run", "tmp"} {
+	for _, dir := range []string{"dev", "proc", "sys", "run"} {
 		dst := filepath.Join("/mnt/root", dir)
 		_ = mkdirMount(dst)
 		if err := unix.Mount("/"+dir, dst, "", unix.MS_MOVE, ""); err != nil {
@@ -225,17 +240,24 @@ func finishPivotRoot() error {
 	return nil
 }
 
-func bindSessionPaths(sessMount, workTarget, homeTarget string) ([]string, error) {
+func bindSessionPaths(sessMount, workTarget, homeTarget, guestHome string) ([]string, error) {
 	workSrc := filepath.Join(sessMount, "work")
 	if err := mkdirMount(workSrc); err != nil {
 		return nil, err
 	}
+	if needWorkChown(workSrc) {
+		chownPathForAgent(workSrc, "")
+	}
 	_ = os.Chown(workSrc, GuestAgentUID, GuestAgentGID)
-	if err := mkdirMount(workTarget); err != nil {
+	if rel, ok := strings.CutPrefix(workTarget, homeTarget+"/"); ok {
+		if err := mkdirAllChowned(homeTarget, rel, GuestAgentUID, GuestAgentGID, 0o700); err != nil {
+			return nil, err
+		}
+	} else if err := mkdirMount(workTarget); err != nil {
 		return nil, err
 	}
 	if err := unix.Mount(workSrc, workTarget, "", unix.MS_BIND, ""); err != nil {
-		return nil, fmt.Errorf("bind session /work: %w", err)
+		return nil, fmt.Errorf("bind session workspace %s: %w", workTarget, err)
 	}
 
 	stateRoot := filepath.Join(sessMount, "state")
@@ -255,9 +277,31 @@ func bindSessionPaths(sessMount, workTarget, homeTarget string) ([]string, error
 		if err := unix.Mount(src, dst, "", unix.MS_BIND, ""); err != nil {
 			return mounted, fmt.Errorf("bind state dir %s: %w", rel, err)
 		}
-		mounted = append(mounted, filepath.Join("/home/agent", filepath.FromSlash(rel)))
+		mounted = append(mounted, filepath.Join(guestHome, filepath.FromSlash(rel)))
 	}
 	return mounted, nil
+}
+
+func needWorkChown(workSrc string) bool {
+	var st unix.Stat_t
+	if err := unix.Lstat(workSrc, &st); err != nil {
+		return false
+	}
+	if st.Uid != GuestAgentUID || st.Gid != GuestAgentGID {
+		return true
+	}
+	// Check immediate children in case mkfs.ext4 -d preserved a non-1000 host UID.
+	entries, err := os.ReadDir(workSrc)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		var cst unix.Stat_t
+		if unix.Lstat(filepath.Join(workSrc, e.Name()), &cst) == nil && (cst.Uid != GuestAgentUID || cst.Gid != GuestAgentGID) {
+			return true
+		}
+	}
+	return false
 }
 
 func mkdirAllChowned(base, rel string, uid, gid int, mode os.FileMode) error {

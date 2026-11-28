@@ -151,7 +151,7 @@ func TestWalledEnvDisablesAgentSelfUpdaters(t *testing.T) {
 	if !ok {
 		t.Fatal("claude not in agent table")
 	}
-	env, _ := processWalledEnv(NewArgs{}, "sess1", nil, claude, false)
+	env, _ := processWalledEnv(NewArgs{}, "sess1", "", nil, claude, false)
 	if !slices.Contains(env, "DISABLE_AUTOUPDATER=1") {
 		t.Errorf("claude processWalledEnv missing DISABLE_AUTOUPDATER=1: %v", env)
 	}
@@ -164,7 +164,7 @@ func TestWalledEnvDisablesAgentSelfUpdaters(t *testing.T) {
 	if !ok {
 		t.Fatal("codex not in agent table")
 	}
-	cenv, _ := processWalledEnv(NewArgs{}, "sess2", nil, codex, false)
+	cenv, _ := processWalledEnv(NewArgs{}, "sess2", "", nil, codex, false)
 	if !slices.Contains(cenv, "NO_UPDATE_NOTIFIER=1") {
 		t.Errorf("codex processWalledEnv missing NO_UPDATE_NOTIFIER=1: %v", cenv)
 	}

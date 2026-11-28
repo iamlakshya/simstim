@@ -9,7 +9,7 @@ import (
 )
 
 func setAgentExecCredential(*exec.Cmd, []uint32) {}
-func chownPathForAgent(string)                   {}
+func chownPathForAgent(string, string)           {}
 func chownFileForAgent(string)                   {}
 func killAgentGroup(int)                         {}
 

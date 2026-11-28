@@ -53,6 +53,7 @@ type Spec struct {
 	Rootfs         string
 	WorkspaceHost  string
 	WorkspaceGuest string
+	GuestHome      string
 	StateHost      string
 	StateDirs      []string
 	CacheHost      string
@@ -99,6 +100,7 @@ type planFS struct {
 	lstat    func(string) (fs.FileInfo, error)
 	stat     func(string) (fs.FileInfo, error)
 	readlink func(string) (string, error)
+	readDir  func(string) ([]os.DirEntry, error)
 	lookPath func(string) (string, error)
 	homeDir  func() (string, error)
 }
@@ -107,6 +109,7 @@ var defaultPlanFS = planFS{
 	lstat:    os.Lstat,
 	stat:     os.Stat,
 	readlink: os.Readlink,
+	readDir:  os.ReadDir,
 	lookPath: exec.LookPath,
 	homeDir:  os.UserHomeDir,
 }
@@ -142,22 +145,27 @@ func buildPlanWithFS(spec Spec, fsOps planFS) (*Plan, error) {
 	}
 
 	guestRun := GuestRunDir()
+	guestHome := spec.guestHome()
 	helperDir := filepath.Dir(spec.HelperExe)
 	guestHelper := GuestHelperDir() + "/" + filepath.Base(spec.HelperExe)
 
-	llCfg := buildLandlockConfig(spec, guestRun, fsOps)
+	llCfg := buildLandlockConfig(spec, guestRun, guestHome, fsOps)
 	llJSON, err := EncodeLandlockEnv(llCfg)
 	if err != nil {
 		return nil, err
 	}
 
-	bindData := syntheticEtcFiles(spec.ShareNet)
+	writableRoot := needsWritableRoot(spec, guestHome, fsOps)
+	bindData := syntheticEtcFiles(spec.ShareNet, guestHome)
 	args := namespaceArgs(spec)
-	args = appendRootfsMounts(args, spec.Rootfs, bindData)
+	args, err = appendRootfsMounts(args, spec.Rootfs, bindData, writableRoot, fsOps)
+	if err != nil {
+		return nil, err
+	}
 	args = appendHelperAndExtraROMounts(args, spec, helperDir, guestHelper, fsOps)
 
-	args, statePaths, cachePaths := appendWritableMounts(args, spec, guestRun)
-	args = appendEnvArgs(args, spec, guestRun, llJSON)
+	args, statePaths, cachePaths := appendWritableMounts(args, spec, guestRun, guestHome, writableRoot, fsOps)
+	args = appendEnvArgs(args, spec, guestRun, guestHome, llJSON)
 	args = append(args, "--seccomp", strconv.Itoa(seccompFD))
 	args = append(args, "--", guestHelper, "wall-init")
 
@@ -194,8 +202,8 @@ func validateSpec(spec Spec, fsOps planFS) error {
 	if hostHome != "" && cleanHost == filepath.Clean(hostHome) {
 		return errors.New("process wall: refusing to mount the host home folder as the workspace. Try: choose a project directory with --dir")
 	}
-	if !validGuestWorkspace(spec.WorkspaceGuest) {
-		return fmt.Errorf("process wall: invalid guest workspace %q. Try: use a path under /work/", spec.WorkspaceGuest)
+	if err := validateGuestPaths(spec); err != nil {
+		return err
 	}
 	for _, rel := range spec.StateDirs {
 		if err := validateStateDir(rel); err != nil {
@@ -259,13 +267,6 @@ func isForbiddenHostSource(src, hostHome string) bool {
 	return hostHome != "" && c == filepath.Clean(hostHome)
 }
 
-func validGuestWorkspace(guest string) bool {
-	if strings.Contains(guest, "..") {
-		return false
-	}
-	return guest == "/work" || strings.HasPrefix(guest, "/work/")
-}
-
 func validateStateDir(rel string) error {
 	clean := filepath.ToSlash(filepath.Clean(rel))
 	if clean == "." || clean == "" || strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
@@ -302,16 +303,47 @@ func namespaceArgs(spec Spec) []string {
 	return args
 }
 
-func appendRootfsMounts(args []string, rootfs string, bindData []BindData) []string {
-	args = append(args,
-		"--ro-bind", filepath.Clean(rootfs), "/",
-		"--proc", "/proc",
-		"--dev", "/dev",
-	)
+func appendRootfsMounts(args []string, rootfs string, bindData []BindData, writableRoot bool, fsOps planFS) ([]string, error) {
+	clean := filepath.Clean(rootfs)
+	if !writableRoot {
+		args = append(args,
+			"--ro-bind", clean, "/",
+			"--proc", "/proc",
+			"--dev", "/dev",
+		)
+	} else {
+		var entries []os.DirEntry
+		if fsOps.readDir != nil {
+			var err error
+			entries, err = fsOps.readDir(clean)
+			if err != nil {
+				return nil, fmt.Errorf("process wall: list session root file system %s: %w. Try: re-pull the session image", clean, err)
+			}
+		}
+		for _, e := range entries {
+			name := e.Name()
+			switch name {
+			case "proc", "dev", "tmp", "run":
+				continue
+			}
+			src := filepath.Join(clean, name)
+			dst := "/" + name
+			if e.Type()&os.ModeSymlink != 0 {
+				target, err := fsOps.readlink(src)
+				if err != nil {
+					return nil, fmt.Errorf("process wall: read symlink %s: %w. Try: re-pull the session image", src, err)
+				}
+				args = append(args, "--symlink", target, dst)
+				continue
+			}
+			args = append(args, "--ro-bind", src, dst)
+		}
+		args = append(args, "--proc", "/proc", "--dev", "/dev")
+	}
 	for i, bd := range bindData {
 		args = append(args, "--perms", "0444", "--ro-bind-data", strconv.Itoa(firstBindDataF+i), bd.Dest)
 	}
-	return args
+	return args, nil
 }
 
 func appendHelperAndExtraROMounts(args []string, spec Spec, helperDir, guestHelper string, fsOps planFS) []string {

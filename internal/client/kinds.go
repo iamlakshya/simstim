@@ -74,6 +74,7 @@ var hostKinds = map[string]Kind{
 	"bad_base":        KindFailed,
 	"bad_folder":      KindFailed,
 	"bad_name":        KindUsage,
+	"bad_path":        KindUsage,
 	"bad_port":        KindUsage,
 	"bad_request":     KindFailed,
 	"bad_secret":      KindUsage,

@@ -89,6 +89,7 @@ func NewProcessSandbox(id, helperExe string, m *host.Manifest) Sandbox {
 			Rootfs:         rootfsDir,
 			WorkspaceHost:  wsHost,
 			WorkspaceGuest: wsGuest,
+			GuestHome:      m.GuestHome(),
 			StateHost:      paths.SessionStateDir(id),
 			StateDirs:      stateDirs,
 			CacheHost:      paths.SessionCachesDir(id),

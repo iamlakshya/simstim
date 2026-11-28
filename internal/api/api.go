@@ -206,6 +206,14 @@ type NewArgs struct {
 	// fs-verity digest and byte size) so the microvm supervisor checks the VMM
 	// and guest kernel against the client's release manifest (spec 20.5).
 	RuntimeAssets []RuntimeAsset `json:"runtime_assets,omitempty"`
+	// GuestHome, WorkspaceGuest and GuestCwd mirror laptop paths into a walled
+	// session (decision 0061). Empty GuestHome defaults to /home/agent.
+	GuestHome      string `json:"guest_home,omitempty"`
+	WorkspaceGuest string `json:"workspace_guest,omitempty"`
+	GuestCwd       string `json:"guest_cwd,omitempty"`
+	// GitUserName and GitUserEmail mirror laptop git identity into ~/.gitconfig.
+	GitUserName  string `json:"git_user_name,omitempty"`
+	GitUserEmail string `json:"git_user_email,omitempty"`
 }
 
 // WallInfo is a session's wall, in its row.
@@ -223,6 +231,8 @@ type WallInfo struct {
 	System          string `json:"system,omitempty"`
 	Docker          bool   `json:"docker,omitempty"`
 	Sudo            bool   `json:"sudo,omitempty"`
+	GuestHome       string `json:"guest_home,omitempty"`
+	WorkspaceGuest  string `json:"workspace_guest,omitempty"`
 }
 
 // IsWalled reports whether w describes a session running inside a sandbox wall
@@ -335,6 +345,13 @@ type ResumeArgs struct {
 	// Secrets are the values of the session's secrets, which the client
 	// fetches again. The host writes none of them down (host/secrets.go).
 	Secrets map[string]Secret `json:"secrets,omitempty"`
+	// HomeFiles, HomeCleanDirs, GitUserName and GitUserEmail refresh mirrored
+	// non-secret laptop agent settings and git identity on resume (decision 0061).
+	RefreshMirror bool       `json:"refresh_mirror,omitempty"`
+	HomeFiles     []HomeFile `json:"home_files,omitempty"`
+	HomeCleanDirs []string   `json:"home_clean_dirs,omitempty"`
+	GitUserName   string     `json:"git_user_name,omitempty"`
+	GitUserEmail  string     `json:"git_user_email,omitempty"`
 }
 
 // ResumeResult is what a resume did: the session's new row, and how its
@@ -433,46 +450,6 @@ func (r RestoreResult) Text() string {
 		s += "    Try: " + r.Hint + "\n"
 	}
 	return s
-}
-
-// Port is a TCP port a session's processes listen on.
-type Port struct {
-	Port    int    `json:"port"`
-	Address string `json:"address"`
-	PID     int    `json:"pid"`
-	Process string `json:"process,omitempty"`
-	// Claimed is true when the port was reported by a guest inside a wall
-	// (spec 7.4).
-	Claimed bool `json:"claimed,omitempty"`
-	// Granted is true when the supervisor currently exposes this port on a
-	// private Unix socket on the host.
-	Granted bool `json:"granted,omitempty"`
-	// Socket is the host-side Unix socket path while Granted is true.
-	Socket string `json:"socket,omitempty"`
-}
-
-// PortGrantArgs asks the host to grant or revoke forwarding for one port of a
-// walled session ("port.grant" and "port.revoke").
-type PortGrantArgs struct {
-	ID   string `json:"id"`
-	Port int    `json:"port"`
-}
-
-// PortGrantResult is the answer to "port.grant": the host-side Unix socket
-// that ssh -L connects to for a walled session.
-type PortGrantResult struct {
-	Port           int    `json:"port"`
-	Socket         string `json:"socket"`
-	AlreadyGranted bool   `json:"already_granted,omitempty"`
-	// FirstForward is true on the first port grant of a walled session's run,
-	// so the client can display the browser localhost cookie notice once.
-	FirstForward bool `json:"first_forward,omitempty"`
-}
-
-// PortRevokeResult is the answer to "port.revoke".
-type PortRevokeResult struct {
-	Port    int  `json:"port"`
-	Revoked bool `json:"revoked"`
 }
 
 // DeleteResult says what deleting a session did.

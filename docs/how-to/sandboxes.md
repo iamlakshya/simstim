@@ -292,6 +292,14 @@ simstim new my-vps --agent claude --seed ../api --seed ../web
 simstim pull my-vps/api --repo web
 ```
 
+## Mirror a laptop folder
+
+A mirrored session starts from a folder on your laptop and makes the sandbox feel local in every wall (`process`, `gvisor` and `microvm`):
+
+- **Project seeding:** a git repository is bundled from its current `HEAD` (including a detached `HEAD`) with uncommitted tracked changes applied as a binary patch and non-ignored untracked files copied alongside, keeping your real `HEAD` without adding a fake commit. Any other folder (or a repository with no commits yet) is copied directly over SFTP within `[sandbox] cp_max` (`256M` by default). Private files matching the paste guard's rules are refused with `copy_sensitive`.
+- **Same paths inside the wall:** the workspace is mounted at the laptop folder's absolute path and `HOME` is set to your laptop's home path (including when the workspace sits inside `HOME`), so agent transcripts, project memory and file paths match your laptop. On `microvm` sandboxes, the host pre-populates `/work` on `disk.img` via `mkfs.ext4 -d` and binds it to the laptop path at boot; when a `microvm` host has no `git` installed, the host stages the bundle and files onto `disk.img` and `wall-init` extracts them inside the guest root image on first boot.
+- **Settings and git identity, never credentials:** non-secret agent settings declared in the agent table — Claude Code's `~/.claude/settings.json`, `~/.claude/CLAUDE.md`, `~/.claude/commands/` and `~/.claude/agents/`, and Codex's `~/.codex/config.toml` (merged under the gateway provider settings and `sandbox_mode = "danger-full-access"`, stripping any accidental inline API keys) — plus your git `user.name` and `user.email` are copied into the sandbox home and refreshed on every start and `resume`. Credential files such as `.codex/auth.json` and `.claude/.credentials.json`, private folders (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`), shell startup scripts and symbolic links are never mirrored.
+
 ## Use the microvm wall (`--wall microvm`)
 
 The microvm wall boots each session in its own KVM microvm with the pinned Kata 6.18 guest kernel and a `dm-verity`-verified tools image:

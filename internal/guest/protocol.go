@@ -60,31 +60,36 @@ type PutResp struct {
 
 // StartReq is the arguments object of the ctl "start" request.
 type StartReq struct {
-	Session           string   `json:"session"`
-	Name              string   `json:"name,omitempty"`
-	Agent             string   `json:"agent"`
-	Argv              []string `json:"argv"`
-	Env               []string `json:"env"`
-	Secrets           []string `json:"secrets,omitempty"`
-	Cwd               string   `json:"cwd"`
-	Term              string   `json:"term,omitempty"`
-	Cols              int      `json:"cols"`
-	Rows              int      `json:"rows"`
-	RunHook           string   `json:"run_hook,omitempty"`
-	Notes             []string `json:"notes,omitempty"`
-	AgentID           string   `json:"agent_session_id,omitempty"`
-	IDSource          string   `json:"id_source,omitempty"`
-	PackageManagers   string   `json:"package_managers,omitempty"`
-	MinReleaseAge     string   `json:"min_release_age,omitempty"`
-	UserEnv           []string `json:"user_env,omitempty"`
-	CacheDirs         []string `json:"cache_dirs,omitempty"`
-	ProxyURL          string   `json:"proxy_url,omitempty"`
-	CACertPEM         string   `json:"ca_cert_pem,omitempty"`
-	BoundSecretEnv    string   `json:"bound_secret_env,omitempty"`
-	BoundPlaceholders []string `json:"bound_placeholders,omitempty"`
-	SubscriptionRoute string   `json:"subscription_route,omitempty"`
-	Keep              []string `json:"keep,omitempty"`
-	SSHAgent          bool     `json:"ssh_agent,omitempty"`
+	Session           string         `json:"session"`
+	Name              string         `json:"name,omitempty"`
+	Agent             string         `json:"agent"`
+	Argv              []string       `json:"argv"`
+	Env               []string       `json:"env"`
+	Secrets           []string       `json:"secrets,omitempty"`
+	Cwd               string         `json:"cwd"`
+	Term              string         `json:"term,omitempty"`
+	Cols              int            `json:"cols"`
+	Rows              int            `json:"rows"`
+	RunHook           string         `json:"run_hook,omitempty"`
+	Notes             []string       `json:"notes,omitempty"`
+	AgentID           string         `json:"agent_session_id,omitempty"`
+	IDSource          string         `json:"id_source,omitempty"`
+	PackageManagers   string         `json:"package_managers,omitempty"`
+	MinReleaseAge     string         `json:"min_release_age,omitempty"`
+	UserEnv           []string       `json:"user_env,omitempty"`
+	CacheDirs         []string       `json:"cache_dirs,omitempty"`
+	ProxyURL          string         `json:"proxy_url,omitempty"`
+	CACertPEM         string         `json:"ca_cert_pem,omitempty"`
+	BoundSecretEnv    string         `json:"bound_secret_env,omitempty"`
+	BoundPlaceholders []string       `json:"bound_placeholders,omitempty"`
+	SubscriptionRoute string         `json:"subscription_route,omitempty"`
+	Keep              []string       `json:"keep,omitempty"`
+	SSHAgent          bool           `json:"ssh_agent,omitempty"`
+	HomeFiles         []api.HomeFile `json:"home_files,omitempty"`
+	HomeCleanDirs     []string       `json:"home_clean_dirs,omitempty"`
+	GitUserName       string         `json:"git_user_name,omitempty"`
+	GitUserEmail      string         `json:"git_user_email,omitempty"`
+	WorkspaceGuest    string         `json:"workspace_guest,omitempty"`
 }
 
 // SpawnReq is the arguments object of the ctl "spawn" request (spec 6.11, 10.3).

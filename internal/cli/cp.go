@@ -60,6 +60,9 @@ func cpCmd() *cobra.Command {
 			}
 			if srcRemote {
 				return runCP(cmd, srcHost+"/"+srcSess, func(ctx context.Context, h client.Host, s *client.Session) error {
+					if sizes, serr := client.ResolveSandboxSizes(client.LoadSettings(), h); serr == nil && sizes.CPMax > 0 {
+						opt.MaxBytes = sizes.CPMax
+					}
 					sc, closer, err := client.OpenSessionSFTP(ctx, h, s)
 					if err != nil {
 						return err
@@ -74,6 +77,9 @@ func cpCmd() *cobra.Command {
 				})
 			}
 			return runCP(cmd, dstHost+"/"+dstSess, func(ctx context.Context, h client.Host, s *client.Session) error {
+				if sizes, serr := client.ResolveSandboxSizes(client.LoadSettings(), h); serr == nil && sizes.CPMax > 0 {
+					opt.MaxBytes = sizes.CPMax
+				}
 				sc, closer, err := client.OpenSessionSFTP(ctx, h, s)
 				if err != nil {
 					return err
