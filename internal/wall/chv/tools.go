@@ -106,13 +106,13 @@ func BuildToolsImage(ctx context.Context, helperBin, outPath string, opts ToolsB
 	}
 	helperSHA, err := fileSHA256(helperBin)
 	if err != nil {
-		return ToolsRecord{}, fmt.Errorf("read host helper %s for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", helperBin, err)
+		return ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
 	}
 	var vtSHA string
 	if opts.ShadowVT != "" && opts.VTName != "" {
 		vtSHA, err = fileSHA256(opts.ShadowVT)
 		if err != nil {
-			return ToolsRecord{}, fmt.Errorf("read shadow terminal %s for microvm tools image: %w. Try: reinstall the host helper with host upgrade", opts.ShadowVT, err)
+			return ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
 		}
 	}
 	mkfsBin := opts.MkfsErofs
@@ -200,7 +200,7 @@ func EnsureToolsImageForHelper(ctx context.Context, helperBin string, opts Tools
 	}
 	helperSHA, err := fileSHA256(helperBin)
 	if err != nil {
-		return ToolsRecord{}, fmt.Errorf("read host helper %s for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", helperBin, err)
+		return ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
 	}
 	if opts.ShadowVT == "" && !opts.NoAutoShadowVT {
 		cand := filepath.Join(filepath.Dir(filepath.Clean(helperBin)), brand.VTBinary)
@@ -229,7 +229,7 @@ func EnsureToolsImage(ctx context.Context, helperBin, outPath string, opts Tools
 	}
 	helperSHA, err := fileSHA256(helperBin)
 	if err != nil {
-		return ToolsRecord{}, fmt.Errorf("read host helper %s for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", helperBin, err)
+		return ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
 	}
 	return ensureToolsImageWithSHA(ctx, helperBin, helperSHA, outPath, opts)
 }
@@ -240,7 +240,7 @@ func ensureToolsImageWithSHA(ctx context.Context, helperBin, helperSHA, outPath 
 		var err error
 		vtSHA, err = fileSHA256(opts.ShadowVT)
 		if err != nil {
-			return ToolsRecord{}, fmt.Errorf("read shadow terminal %s for microvm tools image: %w. Try: reinstall the host helper with host upgrade", opts.ShadowVT, err)
+			return ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
 		}
 	}
 	cleanOut := filepath.Clean(outPath)

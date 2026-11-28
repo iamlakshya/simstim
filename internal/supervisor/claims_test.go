@@ -206,3 +206,23 @@ func TestSupervisorHandleHoldStateIgnoresStaleRevision(t *testing.T) {
 		t.Fatalf("stale rev 2 reverted cleared hold state: held=%v manifest.Held=%v status=%+v", s.held, s.m.Held, s.m.Status)
 	}
 }
+
+func TestStartErrorReasonKeepsTheHint(t *testing.T) {
+	long := "read host helper for microvm tools image: open /" + strings.Repeat("deep/", 150) + "helper: no such file or directory. Try: reinstall the host helper with host upgrade"
+	got := startErrorReason(long)
+	if n := utf8.RuneCountInString(got); n > maxDetailRunes {
+		t.Fatalf("reason has %d runes, want at most %d", n, maxDetailRunes)
+	}
+	if !strings.HasSuffix(got, "Try: reinstall the host helper with host upgrade") {
+		t.Fatalf("reason lost its hint: %q", got)
+	}
+	if !strings.HasPrefix(got, "read host helper") {
+		t.Fatalf("reason lost its start: %q", got)
+	}
+	if short := "x failed. Try: y"; startErrorReason(short) != short {
+		t.Fatalf("short reason changed: %q", startErrorReason(short))
+	}
+	if noHint := strings.Repeat("z", 900); utf8.RuneCountInString(startErrorReason(noHint)) != maxDetailRunes {
+		t.Fatal("a long reason with no hint is not cut to the limit")
+	}
+}

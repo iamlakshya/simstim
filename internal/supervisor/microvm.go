@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/host"
@@ -100,12 +101,28 @@ func recordMicroVMStartError(id string, m *host.Manifest, err error) {
 		return
 	}
 	code := 127
-	reason := api.CleanText(err.Error(), maxDetailRunes)
+	reason := startErrorReason(err.Error())
 	if reason == "" {
 		reason = "microvm sandbox failed to start"
 	}
 	m.Status = host.Status{State: host.StateErrored, Since: time.Now().UTC(), ExitCode: &code, Reason: reason}
 	_ = m.Save()
+}
+
+// startErrorReason cleans a start error for the manifest's reason. A message
+// too long to keep whole is shortened before its last "Try:" hint, so the
+// hint survives a long path.
+func startErrorReason(s string) string {
+	i := strings.LastIndex(s, "Try:")
+	if i <= 0 || utf8.RuneCountInString(s) <= maxDetailRunes {
+		return api.CleanText(s, maxDetailRunes)
+	}
+	hint := api.CleanText(s[i:], maxReasonRunes)
+	msg := api.CleanText(strings.TrimSpace(s[:i]), maxDetailRunes-utf8.RuneCountInString(hint)-1)
+	if msg == "" {
+		return hint
+	}
+	return msg + " " + hint
 }
 
 // NewMicroVMSandbox builds a Cloud Hypervisor or Firecracker microvm Sandbox
