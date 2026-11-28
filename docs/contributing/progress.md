@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 58 |
-| To do | 41 |
+| Done | 61 |
+| To do | 38 |
 | **All** | **99** |
 
 ## Current focus
@@ -66,7 +66,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P2.1 | 2 | Day 1 | Done | DNS policy |
 | P2.3 | 2 | Day 1 | Done | Bound secrets |
 | P2.4 | 2 | Day 1 | Done | The model API guard |
-| P2.13 | 2 | Day 1 | To do | SSH keys |
+| P2.13 | 2 | Day 1 | Done | SSH keys |
 | P2.16 | 2 | Day 1 | Done | Model usage and budgets |
 | P2.8 | 2 | Day 1 | Done | Package managers in the guest |
 | P2.10 | 2 | Day 1 | Done | Walls by default |
@@ -108,7 +108,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P3.5 | 3 | Later | Done | The agents disk |
 | P3.6 | 3 | Later | Done | Lifecycle on a microvm |
 | P3.7 | 3 | Later | Done | The microvm probe, the kernel list and Lima |
-| P3.8 | 3 | Later | To do | Conformance, measurements and release |
+| P3.8 | 3 | Later | Done | Conformance, measurements and release |
 | P4.2 | 4 | Later | To do | Run verified bytes only |
 | P4.3 | 4 | Later | To do | Reproducible kernel and tools image |
 | P4.5 | 4 | Later | To do | Image policy |
@@ -123,7 +123,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P5.4 | 5 | Later | To do | Checkpoints |
 | P5.5 | 5 | Later | To do | Save an image |
 | P6.1 | 6 | Later | Done | The gvisor wall |
-| P6.2 | 6 | Later | To do | The Firecracker driver |
+| P6.2 | 6 | Later | Done | The Firecracker driver |
 | P6.4 | 6 | Later | To do | Nitro Sandboxes on EC2 |
 | P6.3 | 6 | Later | To do | Unwalled sessions on the supervisor's path |
 | P7.1 | 7 | Later | To do | Registry gates in the egress process |
