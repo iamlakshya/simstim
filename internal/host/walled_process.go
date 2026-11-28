@@ -193,6 +193,9 @@ func guestHookHelperPath() string {
 
 func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inline bool, hookBin string) (out, hooks []string, sessionUUID string) {
 	vars := map[string]string{"session_uuid": newUUID()}
+	if known && len(a.Argv) == 0 && len(a.AgentArgs) > 0 && agentArgsSelectSession(a.AgentArgs) {
+		argv = stripSessionIDFlag(argv)
+	}
 	argv = agents.Expand(argv, vars)
 	for i, s := range argv {
 		if s == "$SHELL" {
@@ -212,6 +215,9 @@ func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inlin
 	}
 	if inline {
 		argv = append(argv, agent.Inline.Args...)
+	}
+	if known && len(a.Argv) == 0 && len(a.AgentArgs) > 0 {
+		argv = append(argv, a.AgentArgs...)
 	}
 	return argv, hooks, vars["session_uuid"]
 }

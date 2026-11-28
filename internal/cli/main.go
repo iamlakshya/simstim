@@ -52,6 +52,14 @@ func Root() *cobra.Command {
 		RunE:          runRoot,
 	}
 	root.AddCommand(setupCmd(), hostCmd(), newCmd(), lsCmd(), showCmd(), agentsCmd(), imageCmd(), policyCmd(), attachCmd(), shellCmd(), execCmd(), resumeCmd(), stopCmd(), flipCmd(), sendCmd(), rmCmd(), killCmd(), renameCmd(), portsCmd(), forwardCmd(), pullCmd(), cpCmd(), pruneCmd(), eventsCmd(), doctorCmd(), debugCmd(), configCmd(), sshConfigCmd(), sshProxyCmd(), demoCmd(), versionCmd())
+	existing := make(map[string]bool, len(root.Commands()))
+	for _, c := range root.Commands() {
+		existing[c.Name()] = true
+		for _, al := range c.Aliases {
+			existing[al] = true
+		}
+	}
+	root.AddCommand(agentShortcutCmds(existing)...)
 	root.AddCommand(topics()...)
 	// Define --version without a short form so Cobra's InitDefaultVersionFlag
 	// never adds -v (cli-spec 10.1). -v stays as a hidden old form.

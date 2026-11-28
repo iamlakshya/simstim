@@ -197,6 +197,10 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 		})
 	}
 
+	if v := s.DefaultHost; v != "" && !client.ValidHostName(v) {
+		addBad(ins.Pos("default_host"),
+			fmt.Sprintf("default_host %q cannot name a host", v), nil)
+	}
 	if v := s.UI.Motion; v != "" && v != "auto" && v != "on" && v != "off" {
 		addBad(ins.Pos("ui", "motion"),
 			fmt.Sprintf(`ui.motion must be "auto", "on" or "off", not %q`, v),

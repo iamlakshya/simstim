@@ -57,8 +57,10 @@ The root holds only the words in this table. `TestTopLevel` in `internal/cli` wa
 | Hosts | `host` | today |
 | Policy | `policy` | P1.8 |
 | Images | `image` | P3 |
-| Agents | `agents` | today |
+| Agents | `agents`, and one top-level command per agent in `internal/agents.Table` that does not collide with an existing command (`claude`, `codex`, `opencode`, `antigravity`, `gemini`, `amp`, `cursor`, `aider`, `goose`; `shell` stays the sandbox shell command) | today, [0061](decisions/0061-one-command-local-feel-sessions.md) |
 | Setup and help | `setup`, `doctor`, `debug`, `config`, `demo`, `version`, `completion`, `help`, `ssh-config`, `ssh-proxy` | today, C10, P2.15 |
+
+Each top-level `<agent>` command ([0061](decisions/0061-one-command-local-feel-sessions.md)) takes its own flags before the agent's arguments (`--on <host>`, `--new`, `--wall <level>`, `--sync`), passes every later flag and argument unchanged to the agent, resolves the host via `--on`, `default_host` in `config.toml`, the sole saved host, or (on macOS) an offer to run `host add --local`, keeps one session per `(laptop folder, agent, host)`, auto-forwards listening TCP ports to the same `127.0.0.1` ports while attached, and exits with the agent's exit code when the agent exits.
 
 A hidden command that carries an old name ([section 3](#3-old-names-and-warnings-c5-c6-c7)) is not in the table, and the test skips it. So is a help topic of [section 8.3](#83-help-topics), which only prints itself.
 

@@ -2,6 +2,32 @@
 
 A session is one agent, or one shell, that runs on a host and keeps running when you leave. These commands find a session, attach to it, describe it and delete it. The launcher does the same with keys: run `simstim` with no arguments.
 
+## Run an agent directly
+
+Every agent in the agent table (except `shell`, which already opens a sandbox shell) is also a top-level command:
+
+<!-- test: help (starts a session) -->
+```sh
+simstim claude
+simstim codex --on my-server
+simstim claude --new --wall process
+```
+
+Flags for `simstim` (`--on`, `--new`, `--wall`, `--sync`) go before the agent's own arguments. Every flag and argument after them passes through to the agent unchanged, and the command exits with the agent's exit code when the agent exits:
+
+<!-- test: skip (agent flags stop simstim flag parsing) -->
+```sh
+simstim claude -p "explain this repository"
+simstim claude --resume
+simstim claude --on my-server -- --help
+```
+
+Each `(folder, agent, host)` keeps one session on your laptop (`~/.local/state/simstim/folder-sessions.json`). Running `simstim claude` again in the same folder re-attaches to that session (resuming it if it stopped or ended). Pass `--new` to start another session for that folder.
+
+The target host comes from `--on <host>`, then `default_host` in `config.toml`, then your only saved host. On macOS with no hosts saved yet, it offers to set up this Mac with `host add --local`.
+
+While attached, listening TCP ports in the session are forwarded to the same ports on `127.0.0.1` and torn down when you detach or exit.
+
 ## Name a session
 
 A command that acts on one session takes its address. An address has one of three forms:

@@ -99,8 +99,10 @@ func removeSession(cmd *cobra.Command, a address, yes bool) error {
 			return err
 		}
 		client.ForgetSession(f.host.Name, f.s.ID)
+		_ = client.ForgetFolderSessionsByID(f.host.Name, f.s.ID)
 		for _, cs := range res.Sessions {
 			client.ForgetSession(f.host.Name, cs.ID)
+			_ = client.ForgetFolderSessionsByID(f.host.Name, cs.ID)
 		}
 		if len(res.Sessions) > 1 {
 			say(cmd, "Deleted sandbox %s (%s) on %s and %d other session(s):\n", shown(f.s.Name), shown(f.s.ID), shown(f.host.Name), len(res.Sessions)-1)

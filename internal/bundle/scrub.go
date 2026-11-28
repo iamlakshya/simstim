@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/diag"
 )
@@ -115,6 +116,9 @@ var productWords = func() map[string]bool {
 		"terminal", "keymap", "path", "check", "install", "login", "log", "off", "set", "show", "completion", "help", "delete",
 		"bash", "zsh", "fish", "powershell", "concepts", "exit-codes"} {
 		words[strings.ToLower(w)] = true
+	}
+	for _, a := range agents.Table {
+		words[strings.ToLower(a.Kind)] = true
 	}
 	return words
 }()

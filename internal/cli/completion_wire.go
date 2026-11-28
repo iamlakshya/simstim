@@ -216,11 +216,14 @@ func argCompletionBindings() []argCompletionBinding {
 		argCompletionBinding{path: []string{"cp"}, fn: completeCPArgs},
 		argCompletionBinding{path: []string{"events"}, fn: completeEventsArg},
 	)
+	for _, kind := range agentShortcutKinds() {
+		out = append(out, argCompletionBinding{path: []string{kind}, fn: completeAgentShortcutArgs})
+	}
 	return out
 }
 
 func flagCompletionBindings() []flagCompletionBinding {
-	return []flagCompletionBinding{
+	base := []flagCompletionBinding{
 		{path: []string{"ls"}, flag: "host", fn: completeHosts},
 		{path: []string{"agents", "install"}, flag: "host", fn: completeHosts},
 		{path: []string{"agents", "login"}, flag: "host", fn: completeHosts},
@@ -253,6 +256,16 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"host", "alerts", "set"}, flag: "events", fn: completeAlertEvents},
 		{path: []string{"host", "alerts", "test"}, flag: "event", fn: completeAlertTestEvent},
 	}
+	kinds := agentShortcutKinds()
+	out := make([]flagCompletionBinding, 0, len(base)+2*len(kinds))
+	out = append(out, base...)
+	for _, kind := range kinds {
+		out = append(out,
+			flagCompletionBinding{path: []string{kind}, flag: "on", fn: completeHosts},
+			flagCompletionBinding{path: []string{kind}, flag: "wall", fn: completeFixed(wallItems)},
+		)
+	}
+	return out
 }
 
 // findPath walks subcommands by exact name without executing aliases or errors.

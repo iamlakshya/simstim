@@ -254,6 +254,9 @@ func TestTopLevel(t *testing.T) {
 			"setup doctor debug config demo version completion help ssh-config ssh-proxy") {
 		allowed[c] = true
 	}
+	for _, kind := range agentShortcutKinds() {
+		allowed[kind] = true
+	}
 	root := Root()
 	for _, c := range root.Commands() {
 		if !c.Hidden && !IsTopic(c) && !c.IsAdditionalHelpTopicCommand() && !allowed[c.Name()] {

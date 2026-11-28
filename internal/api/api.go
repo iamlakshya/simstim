@@ -29,7 +29,10 @@ type NewArgs struct {
 	Name  string   `json:"name,omitempty"`
 	Agent string   `json:"agent,omitempty"`
 	Argv  []string `json:"argv,omitempty"`
-	Cwd   string   `json:"cwd,omitempty"`
+	// AgentArgs holds extra arguments appended to the chosen agent's launch
+	// command while keeping its hooks and inline settings (decision 0061).
+	AgentArgs []string `json:"agent_args,omitempty"`
+	Cwd       string   `json:"cwd,omitempty"`
 	// MakeFolder makes Cwd, and any missing folders above it, when Cwd does
 	// not exist and is a full path. Without it, a missing Cwd is a
 	// CodeNoFolder error. A helper that can do it offers the feature "mkdir".

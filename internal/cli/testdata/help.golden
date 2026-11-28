@@ -6,6 +6,7 @@ Usage:
   <name> [command]
 
 Examples:
+  <name> claude                      # run Claude Code in this folder
   <name> setup                       # connect a host, step by step
   <name> new my-vps --agent claude   # start an agent, and attach to it
   <name> attach my-vps/auth-fix      # go back to a session
@@ -36,6 +37,15 @@ Hosts:
   host        Add, create, list, test and remove hosts
 
 Agents:
+  claude      Run Claude Code in a session for this folder
+  codex       Run Codex in a session for this folder
+  opencode    Run opencode in a session for this folder
+  antigravity Run Antigravity CLI in a session for this folder
+  gemini      Run Gemini CLI in a session for this folder
+  amp         Run Amp in a session for this folder
+  cursor      Run Cursor CLI in a session for this folder
+  aider       Run Aider in a session for this folder
+  goose       Run Goose in a session for this folder
   agents      List the agents, install one on a host, and log in to it
 
 Images:
