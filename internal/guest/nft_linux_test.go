@@ -3,11 +3,20 @@
 package guest
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
+	"io"
+	"net"
 	"net/netip"
+	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/link"
 )
 
 func TestParseSockaddrIn(t *testing.T) {
@@ -65,5 +74,81 @@ func TestNetlinkMessageBuilders(t *testing.T) {
 	}
 	if route[16] != unix.AF_INET || route[17] != 0 || route[20] != unix.RT_TABLE_MAIN {
 		t.Errorf("rtmsg header mismatch: family=%d dstlen=%d table=%d", route[16], route[17], route[20])
+	}
+}
+
+type testLinkOpener struct {
+	sess *link.Session
+}
+
+func (o testLinkOpener) OpenEgress(ctx context.Context, hdr egress.StreamHeader) (*link.Stream, error) {
+	return o.sess.Open(ctx, link.KindEgress, hdr)
+}
+
+func TestTransparentProxyCloseRefusedResetsClient(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	supConn, guestConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = supConn.Close()
+		_ = guestConn.Close()
+	})
+	supLink := link.New(supConn, link.Supervisor, link.Options{})
+	guestLink := link.New(guestConn, link.Guest, link.Options{})
+	t.Cleanup(func() {
+		_ = supLink.Close()
+		_ = guestLink.Close()
+	})
+
+	tp, err := listenTransparentWith(ctx, testLinkOpener{sess: guestLink}, "127.0.0.1:0", func(net.Conn) (netip.AddrPort, error) {
+		return netip.MustParseAddrPort("198.51.100.10:8443"), nil
+	})
+	if err != nil {
+		t.Fatalf("listenTransparentWith: %v", err)
+	}
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		tp.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		_ = tp.Close()
+		<-serveDone
+	})
+
+	// Accept one transparent egress stream and immediately refuse it (close code 2).
+	supErrCh := make(chan error, 1)
+	go func() {
+		st, aerr := supLink.Accept(ctx)
+		if aerr != nil {
+			supErrCh <- aerr
+			return
+		}
+		supErrCh <- st.CloseRefused()
+	}()
+
+	d := net.Dialer{Timeout: 3 * time.Second}
+	c, err := d.DialContext(ctx, "tcp4", tp.Addr().String())
+	if err != nil {
+		t.Fatalf("dial transparent proxy: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = c.Write([]byte("hello"))
+
+	buf := make([]byte, 32)
+	_, rerr := c.Read(buf)
+	if rerr == nil {
+		t.Fatal("expected TCP reset error from refused transparent stream, got nil")
+	}
+	if errors.Is(rerr, io.EOF) {
+		t.Fatalf("expected TCP RST (ECONNRESET), got clean EOF")
+	}
+	if !errors.Is(rerr, syscall.ECONNRESET) {
+		t.Fatalf("expected ECONNRESET on refused transparent flow, got %v", rerr)
+	}
+	if serr := <-supErrCh; serr != nil {
+		t.Fatalf("supervisor CloseRefused: %v", serr)
 	}
 }

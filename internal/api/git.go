@@ -42,6 +42,8 @@ type RepoInfo struct {
 	Main string `json:"main"`
 	// Branch is the branch checked out there, or "HEAD" when it is detached.
 	Branch string `json:"branch"`
+	// Origin is the normalized git origin remote ("host/owner/repo"), when set.
+	Origin string `json:"origin,omitempty"`
 	// Dirty counts the files with uncommitted changes, when Changes asked.
 	Dirty int `json:"dirty"`
 }

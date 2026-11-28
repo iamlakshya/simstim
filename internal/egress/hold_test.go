@@ -832,3 +832,170 @@ ask_open = "5m"
 	_ = srv.Holds.Refuse(held[0].ID)
 	<-done
 }
+
+func TestHoldManagerEmitsInMonotonicRevisionOrder(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "devbox/order",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownAsk, Hold: "5s", AskOpen: "5m"},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	var (
+		mu       sync.Mutex
+		revs     []uint64
+		outOrder bool
+	)
+	hm := NewHoldManager(eng, HoldOptions{
+		OnChange: func(ev HoldStateEvent) {
+			// Introduce tiny jitter to expose unlocked concurrent emit races.
+			time.Sleep(time.Millisecond)
+			mu.Lock()
+			if len(revs) > 0 && ev.Revision <= revs[len(revs)-1] {
+				outOrder = true
+			}
+			revs = append(revs, ev.Revision)
+			mu.Unlock()
+		},
+	})
+	t.Cleanup(hm.Close)
+
+	const flows = 8
+	var wg sync.WaitGroup
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for i := range flows {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			host := fmt.Sprintf("order-%d.example", idx%3)
+			_ = hm.Wait(ctx, host, 443, false)
+		}(i)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		snap := hm.Snapshot()
+		if len(snap.Held) == 0 {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		for _, h := range snap.Held {
+			_ = hm.AnswerSession(h.ID)
+		}
+		if len(hm.Snapshot().Held) == 0 {
+			break
+		}
+	}
+	cancel()
+	wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if outOrder {
+		t.Fatalf("HoldStateEvent emitted out of revision order: %v", revs)
+	}
+	if len(revs) == 0 {
+		t.Fatal("expected at least one emitted HoldStateEvent")
+	}
+}
+
+func TestHoldPolicyAllowOnceMultiWaiterAndZeroWaiter(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer up.Close()
+	upAddr := strings.TrimPrefix(up.URL, "http://")
+
+	toml := `
+session = "devbox/once-cli"
+[sandbox]
+preset = "locked"
+[network]
+unknown = "ask"
+hold = "5s"
+ask_open = "5m"
+`
+	srv, proxyAddr := newHoldTestServer(t, toml, upAddr)
+
+	// Part A: policy allow <host> --once with 4 coalesced waiters releases ALL 4
+	// waiters and closes the hold (matching AnswerOnce and --once help).
+	const n = 4
+	statuses := make(chan int, n)
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st, _, conn, err := doConnect(t, proxyAddr, "multi-once.example:8443", 4*time.Second)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			if err != nil {
+				statuses <- -1
+				return
+			}
+			statuses <- st
+		}()
+	}
+	held := waitForSingleHold(t, srv.Holds)
+	_ = waitForWaiters(t, srv.Holds, held[0].ID, n)
+
+	if err := srv.Holds.AllowOnceTarget("multi-once.example:8443", 0); err != nil {
+		t.Fatalf("AllowOnceTarget multi-waiter: %v", err)
+	}
+	wg.Wait()
+	close(statuses)
+	for st := range statuses {
+		if st != http.StatusOK {
+			t.Fatalf("multi-waiter flow got status %d, want 200", st)
+		}
+	}
+	if snap := srv.Holds.Snapshot(); len(snap.Held) != 0 {
+		t.Fatalf("hold still open after AllowOnceTarget multi-waiter: %+v", snap.Held)
+	}
+
+	// Next flow must open a NEW hold (no leftover once use).
+	setTestHoldTimeout(srv.Engine, 80*time.Millisecond)
+	st, _, conn, err := doConnect(t, proxyAddr, "multi-once.example:8443", 2*time.Second)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if err != nil || st != http.StatusForbidden {
+		t.Fatalf("5th flow after multi-waiter --once: status=%d err=%v, want 403", st, err)
+	}
+
+	// Part B: 0-waiter open hold (in ask_open) cleared by policy allow --once,
+	// leaving 1 --once use for retry and recording 0 refusals.
+	heldZero := waitForSingleHold(t, srv.Holds)
+	if heldZero[0].Waiting != 0 {
+		t.Fatalf("expected 0 waiters on ask_open hold, got %d", heldZero[0].Waiting)
+	}
+	if err := srv.Holds.AllowOnceTarget("multi-once.example:8443", 0); err != nil {
+		t.Fatalf("AllowOnceTarget zero-waiter: %v", err)
+	}
+	snap := srv.Holds.Snapshot()
+	if len(snap.Held) != 0 {
+		t.Fatalf("0-waiter hold remained open after AllowOnceTarget: %+v", snap.Held)
+	}
+	if snap.Refusals != 0 {
+		t.Fatalf("Refusals = %d, want 0", snap.Refusals)
+	}
+	// Retry succeeds once.
+	st, _, conn, err = doConnect(t, proxyAddr, "multi-once.example:8443", 2*time.Second)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if err != nil || st != http.StatusOK {
+		t.Fatalf("retry after zero-waiter AllowOnceTarget: status=%d err=%v, want 200", st, err)
+	}
+	// Following flow is held again.
+	st, _, conn, err = doConnect(t, proxyAddr, "multi-once.example:8443", 2*time.Second)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if err != nil || st != http.StatusForbidden {
+		t.Fatalf("second flow after retry: status=%d err=%v, want 403", st, err)
+	}
+}

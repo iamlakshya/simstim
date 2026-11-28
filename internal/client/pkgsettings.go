@@ -303,7 +303,7 @@ func hasWalledSettingsOverride(a NewArgs) bool {
 	return a.PackageManagers != "" || a.MinReleaseAge != "" ||
 		a.ModelBudget != 0 || a.UploadBudget != "" || len(a.SandboxEnv) > 0 ||
 		a.Image != "" || a.KeepSystem || a.Docker || a.Sudo ||
-		a.Preset != "" || a.Profile != "" || a.NetworkUnknown != "" ||
+		a.Preset != "" || a.Profile != "" || a.Repo != "" || a.NetworkUnknown != "" ||
 		a.NetworkHold != "" || a.NetworkAskOpen != "" ||
 		len(a.NetworkAllow) > 0 || len(a.NetworkDeny) > 0
 }

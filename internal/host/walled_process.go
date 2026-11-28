@@ -108,6 +108,10 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	env, term := processWalledEnv(a, id, extraPathDirs, agent, inline)
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
 
+	repoName := strings.TrimSpace(a.Repo)
+	if repoName == "" && wsHost != "" {
+		repoName = detectHostRepoOrigin(wsHost)
+	}
 	preset := string(egress.PresetBalanced)
 	if ws.preset != "" {
 		preset = ws.preset
@@ -153,7 +157,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			Hold:             ws.hold,
 			AskOpen:          ws.askOpen,
 			Profile:          strings.TrimSpace(a.Profile),
-			Repo:             strings.TrimSpace(a.Repo),
+			Repo:             repoName,
 		},
 		HostName:         a.HostName,
 		SandboxName:      name,

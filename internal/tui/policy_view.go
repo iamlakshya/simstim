@@ -201,19 +201,76 @@ func renderBoldRegistrableHost(h api.HeldRequest, avail int) string {
 			return b.String()
 		}
 		if rem := avail - cells(note); rem >= 4 {
-			return sWarning.Bold(true).Render(trunc(uniFull, rem)) + sWarning.Render(note)
+			return renderPrefixBold(prefix, bold, "", rem) + sWarning.Render(note)
 		}
 		return sWarning.Bold(true).Render(trunc(asciiFull, avail))
 	}
-	var b strings.Builder
-	if prefix != "" {
-		b.WriteString(sWarning.Render(prefix))
+	return renderPrefixBold(prefix, bold, portSuffix, avail)
+}
+
+// renderPrefixBold renders prefix + bold registrable domain + portSuffix within
+// avail cells, truncating prefix from the left so an attacker-controlled long
+// subdomain can never push the bold registrable domain off screen (spec 9.1).
+func renderPrefixBold(prefix, bold, portSuffix string, avail int) string {
+	if avail <= 0 {
+		return ""
 	}
-	b.WriteString(sWarning.Bold(true).Render(bold))
-	if portSuffix != "" {
-		b.WriteString(sWarning.Render(portSuffix))
+	regSuffix := bold + portSuffix
+	if cells(prefix)+cells(regSuffix) <= avail {
+		var b strings.Builder
+		if prefix != "" {
+			b.WriteString(sWarning.Render(prefix))
+		}
+		b.WriteString(sWarning.Bold(true).Render(bold))
+		if portSuffix != "" {
+			b.WriteString(sWarning.Render(portSuffix))
+		}
+		return b.String()
 	}
-	return trunc(b.String(), avail)
+	if remPrefix := avail - cells(regSuffix); remPrefix >= 1 {
+		var b strings.Builder
+		if prefix != "" {
+			b.WriteString(sWarning.Render(truncLeft(prefix, remPrefix)))
+		}
+		b.WriteString(sWarning.Bold(true).Render(bold))
+		if portSuffix != "" {
+			b.WriteString(sWarning.Render(portSuffix))
+		}
+		return b.String()
+	}
+	if cells(bold) <= avail {
+		var b strings.Builder
+		b.WriteString(sWarning.Bold(true).Render(bold))
+		if remPort := avail - cells(bold); remPort > 0 && portSuffix != "" {
+			b.WriteString(sWarning.Render(trunc(portSuffix, remPort)))
+		}
+		return b.String()
+	}
+	return sWarning.Bold(true).Render(truncLeft(bold, avail))
+}
+
+func truncLeft(s string, maxCells int) string {
+	if maxCells <= 0 {
+		return ""
+	}
+	if cells(s) <= maxCells {
+		return s
+	}
+	if maxCells == 1 {
+		return "…"
+	}
+	runes := []rune(s)
+	used := 1 // leading ellipsis
+	start := len(runes)
+	for i := len(runes) - 1; i >= 0; i-- {
+		w := cells(string(runes[i]))
+		if used+w > maxCells {
+			break
+		}
+		used += w
+		start = i
+	}
+	return "…" + string(runes[start:])
 }
 
 func (p *policySheet) renderRuleRow(r api.PolicyRule, selected bool, cw int) string {

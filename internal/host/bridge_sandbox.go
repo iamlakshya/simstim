@@ -76,6 +76,14 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 		}
 		v, err := SpawnInSandbox(a)
 		b.reply(req.ID, v, err)
+	case "repo.info":
+		var a api.RepoInfoArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			b.reply(req.ID, nil, UserError("bad_request", "the repo.info request is not valid JSON", "Update the client."))
+			return true
+		}
+		info, err := RepoInfoForDir(a.Dir, a.Changes)
+		b.reply(req.ID, info, err)
 	default:
 		return false
 	}

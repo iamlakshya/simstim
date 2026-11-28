@@ -245,30 +245,7 @@ func RepoOrigin(ctx context.Context, dir string) (string, error) {
 // NormalizeRepoOrigin strips scheme, userinfo, scp colon and .git suffix from a
 // git remote URL so it matches [repos."<name>"] keys in config.toml.
 func NormalizeRepoOrigin(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	for _, prefix := range []string{"https://", "http://", "ssh://", "git://"} {
-		if rest, ok := strings.CutPrefix(s, prefix); ok {
-			s = rest
-			if _, after, hasAt := strings.Cut(s, "@"); hasAt {
-				s = after
-			}
-			break
-		}
-	}
-	if !strings.Contains(s, "://") {
-		if _, after, hasAt := strings.Cut(s, "@"); hasAt {
-			s = after
-		}
-		if host, path, hasColon := strings.Cut(s, ":"); hasColon && !strings.Contains(host, "/") {
-			s = host + "/" + strings.TrimPrefix(path, "/")
-		}
-	}
-	s = strings.TrimSuffix(s, "/")
-	s = strings.TrimSuffix(s, ".git")
-	return strings.TrimSpace(s)
+	return api.NormalizeRepoOrigin(raw)
 }
 
 func lockConfigFile(ctx context.Context) (func(), error) {

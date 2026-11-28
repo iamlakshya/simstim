@@ -207,6 +207,9 @@ func repoInfo(dir string, changes bool) (*api.RepoInfo, error) {
 	if b, err := git(dir, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && b != "" {
 		r.Branch = b
 	}
+	if rawOrigin, err := git(dir, "remote", "get-url", "origin"); err == nil {
+		r.Origin = api.NormalizeRepoOrigin(rawOrigin)
+	}
 	if changes {
 		// git status can write the index, which fires a hook.
 		if err := gitVersionGate(); err != nil {
@@ -257,4 +260,32 @@ func asUserError(err error, code, hint string) *proto.Error {
 // asProtoError is err as the protocol's error, for the answer of git-op.
 func asProtoError(err error) *proto.Error {
 	return asUserError(err, "git", gitOpHint)
+}
+
+// RepoInfoForDir queries git metadata (including the normalized origin remote)
+// for dir through the scoped, hook-disabled git-op repo.info subprocess.
+func RepoInfoForDir(dir string, changes bool) (*api.RepoInfo, error) {
+	resolved := expandHome(strings.TrimSpace(dir))
+	if resolved == "" {
+		return nil, UserError("not_a_repo", "folder path is empty", "Pick a folder inside a git repository.")
+	}
+	ans, err := gitOp(gitOpRepoInfo, gitOpRequest{
+		RepoInfoArgs: api.RepoInfoArgs{Dir: resolved, Changes: changes},
+		DeadlineMS:   5000,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if ans.Repo == nil {
+		return nil, UserError("not_a_repo", resolved+" is not inside a git repository", "Pick a folder inside a git repository.")
+	}
+	return ans.Repo, nil
+}
+
+func detectHostRepoOrigin(dir string) string {
+	info, err := RepoInfoForDir(dir, false)
+	if err != nil || info == nil {
+		return ""
+	}
+	return strings.TrimSpace(info.Origin)
 }

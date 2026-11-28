@@ -130,15 +130,18 @@ type HoldManager struct {
 	refusalWindow time.Duration
 	maxOpen       int
 
-	mu       sync.Mutex
-	closed   bool
-	revision uint64
-	nextID   uint64
-	byKey    map[holdKey]*openHold
-	byID     map[string]*openHold
-	order    []string
-	refusals []time.Time
-	paused   bool
+	mu        sync.Mutex
+	closed    bool
+	revision  uint64
+	nextID    uint64
+	byKey     map[holdKey]*openHold
+	byID      map[string]*openHold
+	order     []string
+	refusals  []time.Time
+	paused    bool
+	emitQueue []HoldStateEvent
+
+	emitMu sync.Mutex
 }
 
 // NewHoldManager constructs a HoldManager bound to eng.
@@ -197,9 +200,9 @@ func (m *HoldManager) Wait(ctx context.Context, host string, port int, transpare
 		return HoldResult{Outcome: HoldRefused, Rule: "hold:closed"}
 	}
 	now := m.clock.Now()
-	if ev := m.pruneExpiredLocked(now); ev != nil {
+	if m.pruneExpiredLocked(now) {
 		m.mu.Unlock()
-		m.emit(*ev)
+		m.drainEmit()
 		m.mu.Lock()
 		if m.closed {
 			m.mu.Unlock()
@@ -261,7 +264,7 @@ func (m *HoldManager) Wait(ctx context.Context, host string, port int, transpare
 		r := h.record()
 		openedRec = &r
 	}
-	ev := m.stateEventLocked(opened, openedRec)
+	m.enqueueEmitLocked(m.stateEventLocked(opened, openedRec))
 
 	waitDur := m.engine.HoldTimeout()
 	if transparent && waitDur > api.MaxTransparentHoldDur {
@@ -275,7 +278,7 @@ func (m *HoldManager) Wait(ctx context.Context, host string, port int, transpare
 	}
 	m.mu.Unlock()
 
-	m.emit(ev)
+	m.drainEmit()
 
 	timeoutCh := make(chan struct{})
 	stopTimer := m.clock.AfterFunc(waitDur, func() { close(timeoutCh) })
@@ -319,9 +322,9 @@ func (m *HoldManager) detachWaiter(holdID string, ch chan holdAnswer) (holdAnswe
 		if w == ch {
 			h.waiters = append(h.waiters[:i], h.waiters[i+1:]...)
 			m.revision++
-			ev := m.stateEventLocked(false, nil)
+			m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 			m.mu.Unlock()
-			m.emit(ev)
+			m.drainEmit()
 			return holdAnswer{}, false
 		}
 	}

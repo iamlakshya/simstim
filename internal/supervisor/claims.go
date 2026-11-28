@@ -202,6 +202,13 @@ func (s *Supervisor) handleHoldState(ev egress.HoldStateEvent) {
 		s.mu.Unlock()
 		return
 	}
+	if ev.Revision > 0 {
+		if ev.Revision <= s.holdRev {
+			s.mu.Unlock()
+			return
+		}
+		s.holdRev = ev.Revision
+	}
 	s.held = slices.Clone(ev.Held)
 	s.askPaused = ev.AskPaused
 	if len(ev.Held) > 0 {

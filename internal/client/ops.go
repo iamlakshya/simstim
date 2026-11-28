@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -66,6 +67,12 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	if a.Repo == "" && a.In == "" && !a.SeedWorkspace && strings.TrimSpace(a.Cwd) != "" &&
+		!strings.EqualFold(strings.TrimSpace(a.Wall), "none") && c.HasFeature(api.FeaturePolicy) {
+		if repo := c.detectHostRepoOrigin(ctx, a.Cwd); repo != "" {
+			a.Repo = repo
+		}
+	}
 	a, err = withPackageSettings(a)
 	if err != nil {
 		return nil, err
@@ -88,6 +95,16 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 		return nil, err
 	}
 	return &s, nil
+}
+
+func (c *Conn) detectHostRepoOrigin(ctx context.Context, dir string) string {
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var info api.RepoInfo
+	if err := c.Call(rctx, "repo.info", api.RepoInfoArgs{Dir: dir, Changes: false}, &info); err != nil {
+		return ""
+	}
+	return api.NormalizeRepoOrigin(info.Origin)
 }
 
 // StartDeferred finishes starting a session that was created with DeferStart

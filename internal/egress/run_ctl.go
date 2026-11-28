@@ -70,9 +70,12 @@ func handleCtlAllow(req proto.Request, srv *Server) proto.Response {
 	}
 	var err error
 	if a.Once {
-		err = srv.Engine.AllowOnce(a.Target, a.Count)
+		err = srv.Holds.AllowOnceTarget(a.Target, a.Count)
 	} else {
 		err = srv.Engine.Allow(a.Target)
+		if err == nil {
+			srv.Holds.ReconcilePolicy(true)
+		}
 	}
 	if err != nil {
 		if errors.Is(err, ErrPolicyLocked) {
@@ -80,7 +83,6 @@ func handleCtlAllow(req proto.Request, srv *Server) proto.Response {
 		}
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid host, host:port or CIDR"}}
 	}
-	srv.Holds.ReconcilePolicy(true)
 	res, _ := json.Marshal(srv.Holds.Snapshot())
 	return proto.Response{ID: req.ID, OK: true, Result: res}
 }

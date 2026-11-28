@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
@@ -324,5 +326,82 @@ func TestPolicySheetOlderHelperShowsErrorAndInventsNoList(t *testing.T) {
 	}
 	if strings.Contains(screen, "Held requests") || strings.Contains(screen, "Rules · net") {
 		t.Fatalf("older helper invented a policy list:\n%s", screen)
+	}
+}
+
+func TestPolicySheetLongDeceptiveSubdomainKeepsBoldRegistrableVisible(t *testing.T) {
+	be := policyTestBackend()
+	st := be.state["atlas-dev"]
+	st.policySnap["s4"] = api.PolicySnapshot{
+		Version:      api.PolicySnapshotVersion,
+		Revision:     4,
+		Session:      "atlas-dev/s4",
+		Level:        api.LevelProcess,
+		Preset:       api.DefaultSandboxPreset,
+		Unknown:      "ask",
+		RefusalLimit: api.HoldRefusalLimit,
+		Held: []api.HeldRequest{
+			{
+				ID:          "h9",
+				Host:        "api.anthropic.com.padding-label.evil.example",
+				Port:        443,
+				Waiting:     1,
+				OpenedAt:    now.Add(-5 * time.Second),
+				ExpiresAt:   now.Add(4*time.Minute + 55*time.Second),
+				Registrable: "evil.example",
+			},
+		},
+	}
+
+	for _, dims := range [][2]int{{60, 20}, {80, 24}} {
+		hs := newHarness(t, be, dims[0], dims[1])
+		hs.key("enter", "p")
+		screen := plainScreen(hs.m)
+		if !strings.Contains(screen, "evil.example") {
+			t.Fatalf("%dx%d: registrable domain evil.example was truncated away:\n%s", dims[0], dims[1], screen)
+		}
+	}
+
+	// Direct check at very narrow width: prefix truncates from the left while
+	// preserving the bold registrable domain.
+	rendered := renderBoldRegistrableHost(api.HeldRequest{
+		Host: "api.anthropic.com.padding-label.evil.example",
+		Port: 443,
+	}, 22)
+	plain := ansi.Strip(rendered)
+	if !strings.Contains(plain, "evil.example:443") {
+		t.Fatalf("narrow render = %q, lost evil.example:443", plain)
+	}
+	if !strings.HasPrefix(plain, "…") {
+		t.Fatalf("narrow render = %q, want left-truncated prefix starting with …", plain)
+	}
+}
+
+func TestPolicySheetFailedAnswerHoldDoesNotMutateConfig(t *testing.T) {
+	be := policyTestBackend()
+	st := be.state["atlas-dev"]
+	st.policyActionErr = errors.New("policy_locked: host is locked")
+
+	hs := newHarness(t, be, 100, 24)
+	hs.key("enter", "p")
+
+	beforeCfg := len(be.policyRulesAdded)
+	hs.key("r")
+	if len(be.policyRulesAdded) != beforeCfg {
+		t.Fatalf("r mutated config.toml despite AnswerHold failure: %v", be.policyRulesAdded)
+	}
+	hs.key("f")
+	if len(be.policyRulesAdded) != beforeCfg {
+		t.Fatalf("f mutated config.toml despite AnswerHold failure: %v", be.policyRulesAdded)
+	}
+	sawErrToast := false
+	for _, ts := range hs.m.toasts.shown {
+		if ts.kind == toastError && strings.Contains(strings.ToLower(ts.text), "policy_locked") {
+			sawErrToast = true
+			break
+		}
+	}
+	if !sawErrToast {
+		t.Fatalf("expected error toast with policy_locked on failed AnswerHold, got toasts=%+v", hs.m.toasts.shown)
 	}
 }

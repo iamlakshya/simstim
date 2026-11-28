@@ -10,7 +10,9 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/guest"
+	"github.com/iamlakshya/simstim/internal/host"
 )
 
 func TestParseEventValidationAndCleaning(t *testing.T) {
@@ -147,4 +149,60 @@ func FuzzParseCtlEvent(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestSupervisorHandleHoldStateIgnoresStaleRevision(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_STATE_HOME", tmp)
+	t.Setenv("XDG_DATA_HOME", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", tmp)
+
+	now := time.Now().UTC()
+	m := &host.Manifest{
+		Schema:    1,
+		ID:        "rev23456",
+		Name:      "rev-test",
+		CreatedAt: now,
+		Status:    host.Status{State: host.StateWorking, Since: now, Source: "start"},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatalf("save manifest: %v", err)
+	}
+	s := &Supervisor{
+		id: m.ID,
+		m:  m,
+	}
+
+	// Rev 2 opens a hold -> status becomes needs_input (source=network).
+	s.handleHoldState(egress.HoldStateEvent{
+		Kind:     "hold_state",
+		Revision: 2,
+		Opened:   true,
+		Held:     []api.HeldRequest{{ID: "h1", Host: "a.example", Port: 443, Waiting: 1}},
+	})
+	if len(s.m.Held) != 1 || s.m.Status.State != host.StateNeedsInput || s.m.Status.Source != api.NetworkSource {
+		t.Fatalf("after rev 2: held=%v status=%+v", s.m.Held, s.m.Status)
+	}
+
+	// Rev 3 clears the hold -> status restores to working.
+	s.handleHoldState(egress.HoldStateEvent{
+		Kind:     "hold_state",
+		Revision: 3,
+		Held:     nil,
+	})
+	if len(s.m.Held) != 0 || s.m.Status.Source == api.NetworkSource {
+		t.Fatalf("after rev 3: held=%v status=%+v", s.m.Held, s.m.Status)
+	}
+
+	// Stale rev 2 arriving late must be ignored and must NOT revert status.
+	s.handleHoldState(egress.HoldStateEvent{
+		Kind:     "hold_state",
+		Revision: 2,
+		Opened:   true,
+		Held:     []api.HeldRequest{{ID: "h1", Host: "a.example", Port: 443, Waiting: 1}},
+	})
+	if len(s.held) != 0 || len(s.m.Held) != 0 || s.m.Status.State == host.StateNeedsInput || s.m.Status.Source == api.NetworkSource {
+		t.Fatalf("stale rev 2 reverted cleared hold state: held=%v manifest.Held=%v status=%+v", s.held, s.m.Held, s.m.Status)
+	}
 }

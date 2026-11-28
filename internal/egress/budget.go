@@ -315,6 +315,7 @@ func (s *Server) auditUploadBudget(host string, port int, mode, method, path str
 }
 
 type uploadBudgetReader struct {
+	mu       sync.Mutex
 	rc       io.ReadCloser
 	budget   *UploadBudget
 	host     string
@@ -324,19 +325,31 @@ type uploadBudgetReader struct {
 	limit    int64
 }
 
+func (r *uploadBudgetReader) snapshot() (uploaded, used, limit int64, exceeded bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.uploaded, r.used, r.limit, r.exceeded
+}
+
 func (r *uploadBudgetReader) Read(p []byte) (int, error) {
-	if r.exceeded {
+	r.mu.Lock()
+	exceeded := r.exceeded
+	r.mu.Unlock()
+	if exceeded {
 		return 0, errUploadBudgetExceeded
 	}
 	n, err := r.rc.Read(p)
 	if n > 0 {
 		allowed, hit, used, limit := r.budget.Consume(r.host, int64(n))
+		r.mu.Lock()
 		r.uploaded += allowed
 		r.used, r.limit = used, limit
 		if hit {
 			r.exceeded = true
+			r.mu.Unlock()
 			return int(allowed), errUploadBudgetExceeded
 		}
+		r.mu.Unlock()
 	}
 	return n, err //nolint:wrapcheck // preserve io.EOF and underlying transport errors
 }

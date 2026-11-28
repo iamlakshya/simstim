@@ -103,6 +103,7 @@ type Supervisor struct {
 	budgetAlertLimit int64
 	held             []api.HeldRequest
 	askPaused        bool
+	holdRev          uint64
 
 	saveMu        sync.Mutex
 	closed        bool

@@ -238,6 +238,9 @@ func startNewWithP114(cmd *cobra.Command, conn *client.Conn, h client.Host, a cl
 			a.Name = prep.defaultName
 		}
 	}
+	if a.Repo == "" && prep.seeds != nil && len(prep.seeds.Items) == 1 && prep.seeds.Items[0].Origin != "" {
+		a.Repo = client.NormalizeRepoOrigin(prep.seeds.Items[0].Origin)
+	}
 	s, err := startSession(cmd, conn, h, a)
 	if err != nil {
 		return nil, err

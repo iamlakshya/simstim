@@ -199,6 +199,11 @@ func (m *Model) onPolicyAction(msg policyActionMsg) tea.Cmd {
 	}
 	ps.busyOp = false
 	if msg.err != nil {
+		if msg.snap.Version != 0 {
+			if err := validatePolicySnapshot(msg.snap, ps.snap); err == nil {
+				ps.applySnapshot(msg.snap)
+			}
+		}
 		return m.toastErr(msg.err)
 	}
 	if err := validatePolicySnapshot(msg.snap, ps.snap); err != nil {
@@ -367,13 +372,16 @@ func (p *policySheet) runHoldAction(m *Model, pc policyConn, holdID, action, lay
 	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
 		cctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
+		snap, err := pc.AnswerHold(cctx, sid, holdID, action)
+		if err != nil {
+			return policyActionMsg{token: token, conn: conn, err: err}
+		}
 		if layerKind != "" && target != "" {
-			if err := savePolicyLayerRule(cctx, be, layerKind, layerName, "allow", target); err != nil {
-				return policyActionMsg{token: token, conn: conn, err: err}
+			if serr := savePolicyLayerRule(cctx, be, layerKind, layerName, "allow", target); serr != nil {
+				return policyActionMsg{token: token, conn: conn, snap: snap, err: serr}
 			}
 		}
-		snap, err := pc.AnswerHold(cctx, sid, holdID, action)
-		return policyActionMsg{token: token, conn: conn, snap: snap, notice: notice, err: err}
+		return policyActionMsg{token: token, conn: conn, snap: snap, notice: notice}
 	})
 }
 

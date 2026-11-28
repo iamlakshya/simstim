@@ -119,10 +119,13 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 		return resp
 	}
 	if resp == nil {
-		if meta.upReader != nil && (meta.upReader.exceeded || errors.Is(ctx.Error, errUploadBudgetExceeded)) {
-			body := uploadBudgetMessage(s.Engine.Session(), meta.host, meta.upReader.used, meta.upReader.limit)
-			s.auditUploadBudget(meta.host, meta.port, string(ModeHTTP), meta.method, meta.path, meta.upReader.uploaded, 0, meta.upReader.used, meta.upReader.limit)
-			return textResponse(ctx.Req, http.StatusForbidden, body+"\n")
+		if meta.upReader != nil {
+			uploaded, used, limit, exceeded := meta.upReader.snapshot()
+			if exceeded || errors.Is(ctx.Error, errUploadBudgetExceeded) {
+				body := uploadBudgetMessage(s.Engine.Session(), meta.host, used, limit)
+				s.auditUploadBudget(meta.host, meta.port, string(ModeHTTP), meta.method, meta.path, uploaded, 0, used, limit)
+				return textResponse(ctx.Req, http.StatusForbidden, body+"\n")
+			}
 		}
 		why := "upstream error"
 		if ctx.Error != nil {
@@ -139,17 +142,22 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 		})
 		return textResponse(ctx.Req, status, why+"\n")
 	}
-	var upBytes int64
-	if meta.upReader != nil && meta.upReader.uploaded > 0 {
-		upBytes = meta.upReader.uploaded
-	} else if ctx.Req != nil && ctx.Req.ContentLength > 0 {
-		upBytes = ctx.Req.ContentLength
+	upBytes := func() int64 {
+		if meta.upReader != nil {
+			if uploaded, _, _, _ := meta.upReader.snapshot(); uploaded > 0 {
+				return uploaded
+			}
+		}
+		if ctx.Req != nil && ctx.Req.ContentLength > 0 {
+			return ctx.Req.ContentLength
+		}
+		return 0
 	}
 	if resp.Body == nil {
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
 			Method: meta.method, Path: meta.path, Status: resp.StatusCode,
-			Up: upBytes, Rule: meta.rule, Decision: meta.decision,
+			Up: upBytes(), Rule: meta.rule, Decision: meta.decision,
 		})
 		return resp
 	}
@@ -159,7 +167,7 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 			s.emitAudit(AuditEvent{
 				Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
 				Method: meta.method, Path: meta.path, Status: resp.StatusCode,
-				Up: upBytes, Down: down, Rule: meta.rule, Decision: meta.decision,
+				Up: upBytes(), Down: down, Rule: meta.rule, Decision: meta.decision,
 			})
 		},
 	}

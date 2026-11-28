@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/link"
 )
 
 const (
@@ -143,7 +144,14 @@ func (p *TransparentProxy) forward(ctx context.Context, client net.Conn) {
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(client, st)
+		_, err := io.Copy(client, st)
+		if errors.Is(err, link.ErrRefused) {
+			if tc, ok := client.(*net.TCPConn); ok {
+				_ = tc.SetLinger(0)
+			}
+			_ = client.Close()
+			return
+		}
 		if cw, ok := client.(closeWriter); ok {
 			_ = cw.CloseWrite()
 		} else {

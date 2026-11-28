@@ -250,13 +250,15 @@ func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 	if !ok {
 		return nil
 	}
-	upBytes := state.reqBytes
-	if state.upReader != nil && state.upReader.uploaded > 0 {
-		upBytes = state.upReader.uploaded
-	}
 	emit := func(down int64) {
 		if state.audited.Swap(true) {
 			return
+		}
+		upBytes := state.reqBytes
+		if state.upReader != nil {
+			if uploaded, _, _, _ := state.upReader.snapshot(); uploaded > 0 {
+				upBytes = uploaded
+			}
 		}
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: state.host, Port: state.port, Mode: string(ModeIntercept),
@@ -282,13 +284,16 @@ func (s *Server) handleInterceptError(w http.ResponseWriter, r *http.Request, er
 		http.Error(w, "egress intercept error", http.StatusBadGateway)
 		return
 	}
-	if state.upReader != nil && (state.upReader.exceeded || errors.Is(err, errUploadBudgetExceeded)) {
-		body := uploadBudgetMessage(s.Engine.Session(), state.host, state.upReader.used, state.upReader.limit)
-		if !state.audited.Swap(true) {
-			s.auditUploadBudget(state.host, state.port, string(ModeIntercept), state.canon.Method, state.redactedPath, state.upReader.uploaded, 0, state.upReader.used, state.upReader.limit)
+	if state.upReader != nil {
+		uploaded, used, limit, exceeded := state.upReader.snapshot()
+		if exceeded || errors.Is(err, errUploadBudgetExceeded) {
+			body := uploadBudgetMessage(s.Engine.Session(), state.host, used, limit)
+			if !state.audited.Swap(true) {
+				s.auditUploadBudget(state.host, state.port, string(ModeIntercept), state.canon.Method, state.redactedPath, uploaded, 0, used, limit)
+			}
+			http.Error(w, body, http.StatusForbidden)
+			return
 		}
-		http.Error(w, body, http.StatusForbidden)
-		return
 	}
 	status, decision := errHTTPStatus(err)
 	if !state.audited.Swap(true) {
