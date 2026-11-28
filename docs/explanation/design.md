@@ -4,7 +4,7 @@ What the project is for, what it will not do, and the rules that settle trade-of
 
 ## In one paragraph
 
-simstim lets you run any coding agent in an isolated session on a host you own, on any provider or on your own Mac through Lima, and use it from your laptop as if it ran there. The agent can be Claude Code, Codex, opencode, Antigravity CLI or any other terminal program. Each new session runs behind a sandbox wall by default, with a closed network allowlist and bound secrets held outside the sandbox. Close the laptop, change networks or switch devices: the session keeps running on the host. When you come back, you flip straight back in. Your own terminal draws the agent's real screen, byte for byte, so keys, colours, scrollback, clipboard and notifications work as they do locally.
+simstim lets you run any coding agent in an isolated session on a host you own, on any provider or on your own Mac through Lima, and use it from your laptop as if it ran there. The agent can be Claude Code, Codex, opencode, Antigravity CLI or any other terminal program. Each new session runs behind a sandbox wall by default — keeping the session apart from the host and other sessions, with full network access by default (narrowable with `network.lan = false`, `balanced` or `locked`) and bound secrets held outside the sandbox. Close the laptop, change networks or switch devices: the session keeps running on the host. When you come back, you flip straight back in. Your own terminal draws the agent's real screen, byte for byte, so keys, colours, scrollback, clipboard and notifications work as they do locally.
 
 The name comes from William Gibson's *Neuromancer* (1984). Simstim lets Case flip into Molly's senses, live, from far away, as if he were there.
 
@@ -25,7 +25,7 @@ Research in October 2026 found no tool that meets the whole brief:
 
 [How simstim compares](comparison.md) goes through each kind of tool, and says when to choose one instead.
 
-The gap: **any agent, in its own sandbox with closed egress and bound secrets, on any host you own, with the agent's bytes passed through untouched, sessions that survive sleep, and image paste that works remotely.**
+The gap: **any agent, in its own sandbox with policy-enforced egress and bound secrets, on any host you own, with the agent's bytes passed through untouched, sessions that survive sleep, and image paste that works remotely.**
 
 ## Goals
 
@@ -48,7 +48,7 @@ Added along the way:
 12. One command attaches straight to a session, for scripts and terminal keybindings.
 13. One agent cannot take down the host: each session has a memory cap, and all sessions together leave a reserve free for the system.
 14. simstim's own screens feel calm, fast and keyboard first.
-15. New sessions run inside an isolation wall by default, at the strongest level the host supports (`process`, `gvisor` or `microvm`), with a closed network allowlist, bound secrets outside the sandbox, and an explicit recorded downgrade (`--downgrade`) whenever a session runs below the host's floor or without a sandbox.
+15. New sessions run inside an isolation wall by default, at the strongest level the host supports (`process`, `gvisor` or `microvm`), with the session as the boundary ([0060](../contributing/decisions/0060-full-network-by-default.md)): full network access by default while host interfaces, loopback, metadata and direct model APIs stay refused, bound secrets outside the sandbox, `network.lan = false` and `balanced`/`locked` presets one setting away, and an explicit recorded downgrade (`--downgrade`) whenever a session runs below the host's floor or without a sandbox.
 
 ## Non-goals
 
@@ -80,6 +80,7 @@ Ranked. Use them to settle trade-offs.
 | A terminal or agent update breaks fidelity | The fixture suite and `doctor keys` catch it. Pin and test before release. |
 | Kernel, gVisor or VMM vulnerabilities weaken a wall | Pin exact SHA-256 digests (`guest/supply.lock`), run a daily advisory watch (`pins-watch`), confine Cloud Hypervisor in `internal/jail`, and warn about known host kernel root bugs in `host doctor`. |
 | The egress process parses hostile traffic on the trusted side | Run one egress process per session with `PR_SET_DUMPABLE=0` and `RLIMIT_CORE=0`, keep model APIs on plain HTTP without TLS interception, enforce canonical anti-smuggling checks on intercepted hosts, and fuzz frame and protocol readers. |
+| Under default full network (`preset = "open"`, `network.lan = true`), a tricked agent can send workspace data out or reach other devices on your LAN | The host's own interfaces, loopback, link-local, cloud metadata and direct model APIs stay refused in every preset ([0060](../contributing/decisions/0060-full-network-by-default.md)). Narrow any layer or session with `network.lan = false`, `sandbox.preset = "balanced"` or `"locked"`, or `network.deny` ([network policy](../how-to/policy.md)). |
 | Provider tunnels drop sessions (IAP after 1 hour idle, EICE at 1 hour, Cloudflare on edge restart) | Auto-reconnect with replay. Warn about each recipe's limit in the host details view. |
 | Scope creep towards a multiplexer or an agent UI | Principles 1 and 4, and the non-goals. |
 | Clean-room and licence mistakes | No code or assets from closed tools, ever. Attribution in NOTICE for anything taken from open projects. A review before going public ([going public](../contributing/going-public.md)). |

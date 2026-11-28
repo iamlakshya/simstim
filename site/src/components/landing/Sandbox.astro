@@ -9,7 +9,7 @@
 <div
 	class="sandbox"
 	role="img"
-	aria-label="A sandbox wall (process, gVisor or microVM) holds the agent with workspace access only, no API keys and no direct connection to model hosts. Requests travel over a private link to the host egress gateway outside the wall, which holds Claude setup-token, Codex ChatGPT sign-in and API keys in memory, enforces the allowlist and budgets, and connects to upstream providers over verified TLS."
+	aria-label="A sandbox wall (process, gVisor or microVM) holds the agent with workspace access only, no API keys and no direct connection to model hosts. Requests travel over a private link to the host egress gateway outside the wall, which holds Claude setup-token, Codex ChatGPT sign-in and API keys in memory, allows public and LAN destinations by default while refusing the host's own interfaces, loopback, cloud metadata and direct model APIs (narrowable with network.lan = false, balanced or locked), and connects upstream over verified TLS."
 >
 	<svg class="wide" viewBox="0 0 900 276" aria-hidden="true" focusable="false">
 		{/* Sandbox wall */}
@@ -51,7 +51,7 @@
 		<text class="tx ink" x="400" y="149">API keys &amp; [secrets]</text>
 
 		<path class="subrule" d="M384 172H628"></path>
-		<text class="tx sm" x="384" y="198">allowlist · budgets · holds</text>
+		<text class="tx sm" x="384" y="198">open + LAN · no host or IMDS</text>
 		<text class="tx sm accent" x="384" y="222">credentials in memory only</text>
 
 		{/* Verified TLS to upstream */}
@@ -65,8 +65,8 @@
 		<text class="tx ink" x="726" y="71">[ upstream ]</text>
 		<text class="tx sm ink" x="726" y="115">api.anthropic.com</text>
 		<text class="tx sm ink" x="726" y="145">chatgpt.com</text>
-		<text class="tx sm" x="726" y="175">allowed registries</text>
-		<text class="tx sm" x="726" y="201">&amp; allowed hosts</text>
+		<text class="tx sm" x="726" y="175">public &amp; LAN hosts</text>
+		<text class="tx sm" x="726" y="201">narrowable policy</text>
 	</svg>
 
 	<svg class="tall" viewBox="0 0 380 572" aria-hidden="true" focusable="false">
@@ -108,7 +108,7 @@
 		<text class="tx ink" x="48" y="346">API keys &amp; [secrets]</text>
 
 		<path class="subrule" d="M32 362H348"></path>
-		<text class="tx sm" x="32" y="382">allowlist · budgets · holds</text>
+		<text class="tx sm" x="32" y="382">open + LAN · no host or IMDS</text>
 		<text class="tx sm accent" x="32" y="400">credentials in memory only</text>
 
 		{/* TLS wire */}
@@ -121,7 +121,7 @@
 		<path class="rule" d="M16 490H364"></path>
 		<text class="tx ink" x="32" y="479">[ upstream ]</text>
 		<text class="tx sm ink" x="32" y="515">api.anthropic.com · chatgpt.com</text>
-		<text class="tx sm" x="32" y="540">allowed registries &amp; allowed hosts</text>
+		<text class="tx sm" x="32" y="540">public &amp; LAN · narrowable policy</text>
 	</svg>
 </div>
 

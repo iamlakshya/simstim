@@ -8,7 +8,11 @@ No. The agent runs in a session on your host, not on your laptop. Close the lid,
 
 ## Do sessions run in a sandbox by default?
 
-Yes. New sessions run inside a sandbox wall at the host's pinned floor: `process` (bubblewrap, seccomp and Landlock), `gvisor` (pinned upstream `runsc`) or `microvm` (pinned Cloud Hypervisor on KVM). Each sandbox has its own `/work` folder, a fresh `/home/agent` on every start, no host logins and a closed network allowlist. Pass `--wall none --downgrade` when you want an unwalled session on purpose ([sandboxes](how-to/sandboxes.md), [security model](explanation/security.md)).
+Yes. New sessions run inside a sandbox wall at the host's pinned floor: `process` (bubblewrap, seccomp and Landlock), `gvisor` (pinned upstream `runsc`) or `microvm` (pinned Cloud Hypervisor or Firecracker on KVM). Each sandbox has its own `/work` folder, a fresh `/home/agent` on every start, no host logins and its own egress process outside the wall. Pass `--wall none --downgrade` when you want an unwalled session on purpose ([sandboxes](how-to/sandboxes.md), [security model](explanation/security.md)).
+
+## Can a sandbox reach the internet and my local network?
+
+Yes, by default. The session, not the network, is the boundary ([decision 0060](contributing/decisions/0060-full-network-by-default.md)): new walled sessions start with `sandbox.preset = "open"` and `network.lan = true`, allowing public hosts and private LAN ranges so ordinary work runs without per-host grants. Every connection still passes through the egress process, which always refuses the host's own interface addresses (refreshed on reloads and every 60 seconds), loopback, link-local, cloud metadata (`169.254/16`, `fe80::/10`, `fd00:ec2::254`) and direct model API hosts. Because a tricked agent can send workspace data to public hosts or reach other devices on your LAN under `open`, set `network.lan = false` in `config.toml` to refuse private LAN ranges, or set `sandbox.preset = "balanced"` or `"locked"` (or pass `--preset balanced`) to restrict destinations ([network policy](how-to/policy.md), [security model](explanation/security.md#egress-and-dns-policy)).
 
 ## Can a sandboxed agent read my API keys or host logins?
 
@@ -16,7 +20,7 @@ No. Your host home folder, `~/.ssh` and host login files are never mounted into 
 
 ## Is anything sent to you, or to anyone else?
 
-No. There is no account, no relay and no telemetry. The client talks only to your hosts, over your own SSH or your provider's exec API, and nothing new listens on a host. A sandbox's egress process connects straight to the public destinations your policy allows. When a host fetches pinned sandbox runtime files from GitHub or gVisor releases, it sends no identifier or user data, and setting `images.fetch = "laptop"` keeps every download on your laptop ([security model](explanation/security.md), [add a host](how-to/add-a-host.md#how-sandbox-runtime-files-reach-a-host)).
+No. There is no account, no relay and no telemetry. The client talks only to your hosts, over your own SSH or your provider's exec API, and nothing new listens on a host. A sandbox's egress process connects straight to the destinations your policy allows (public hosts and local-network peers by default, never the host's own interfaces or cloud metadata). When a host fetches pinned sandbox runtime files from GitHub or gVisor releases, it sends no identifier or user data, and setting `images.fetch = "laptop"` keeps every download on your laptop ([security model](explanation/security.md), [add a host](how-to/add-a-host.md#how-sandbox-runtime-files-reach-a-host)).
 
 ## Which agents work?
 

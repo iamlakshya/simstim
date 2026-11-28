@@ -8,7 +8,7 @@ simstim runs any terminal agent in an isolated session on a Linux host you own (
 
 1. **Any agent.** Claude Code, Codex, opencode, Antigravity CLI or any other terminal program. Agents are rows in a table, not code paths.
 2. **The real terminal UI.** No multiplexer or web page re-draws the screen, so the kitty keyboard protocol, truecolour, OSC 8 links, OSC 52 clipboard and desktop notifications work as they do locally.
-3. **Isolated by default.** Each new session runs behind a wall (`process` on bubblewrap, `gvisor` on pinned upstream `runsc`, or `microvm` on Cloud Hypervisor with KVM), with a deny-wins egress allowlist, DNS policy and bound API keys or subscription logins held outside the sandbox.
+3. **Isolated by default.** Each new session runs behind a wall (`process` on bubblewrap, `gvisor` on pinned upstream `runsc`, or `microvm` on Cloud Hypervisor or Firecracker with KVM), with a per-session egress proxy (full network by default while host interfaces, metadata and direct model APIs stay refused, narrowable to `balanced` or `locked`), DNS policy and bound API keys or subscription logins held outside the sandbox.
 4. **Sessions that last.** They survive sleep, a change of network and a host reboot, and you get back exactly the output you missed.
 5. **Your own machines.** Any host you can reach with `ssh`, or your own Mac through Lima. No account, no relay, and no new open port.
 
@@ -20,7 +20,7 @@ The classic way: start the agent inside tmux on a server, and reattach over SSH.
 
 - **They re-draw the screen.** A multiplexer keeps its own model of the terminal and draws that, not the agent's bytes. Its scrollback replaces your terminal's, so `Cmd+F` finds nothing. tmux 3.8 has no kitty keyboard protocol, so Shift+Enter arrives as Enter.
 - **Their prefix keys clash** with the agents' own keys.
-- **They know nothing about agents or sandboxes.** No status, no "needs input", no resume after a reboot, no egress allowlist and no credential isolation.
+- **They know nothing about agents or sandboxes.** No status, no "needs input", no resume after a reboot, no egress policy and no credential isolation.
 
 **Choose a multiplexer** if you want split panes on the host, or already live in tmux and do not miss the things above. simstim does not split panes; your terminal can.
 
@@ -68,7 +68,7 @@ simstim is young, and some things are missing on purpose or not yet built:
 - **No phone or web client.** You need a terminal. An alert can reach your phone ([alerts](../how-to/alerts.md)), but you answer from a terminal.
 - **No sharing.** A session belongs to one user's account on the host.
 - **You bring the host.** `host add --local` turns an Apple silicon Mac into a host with Lima, and `host create` can make a Lima VM, a Docker test container or an E2B sandbox ([create a host](../how-to/create-a-host.md)); for anything else you need a Linux host with SSH.
-- **Isolation strength depends on the host.** Sessions run in a sandbox by default (`process`, `gvisor` or `microvm`), with separate files, closed egress and bound secrets outside the wall. Hosts without KVM cannot run microVMs, and all supervisors on one host still run under your login user rather than separate OS accounts ([security model](security.md)).
+- **Isolation strength depends on the host.** Sessions run in a sandbox by default (`process`, `gvisor` or `microvm`), with separate files, policy-enforced egress and bound secrets outside the wall. Hosts without KVM cannot run microVMs, and all supervisors on one host still run under your login user rather than separate OS accounts ([security model](security.md)).
 - **Young.** The first release, 0.1.0, came out in October 2026.
 
 ## Summary

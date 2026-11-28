@@ -101,8 +101,10 @@ const steps = [
 
 			<section class="cell" aria-labelledby="sandbox-title">
 				<div class="cell-head">
-					<h2 id="sandbox-title">Sandboxed by default. Secrets stay outside.</h2>
-					<p>Every session starts behind a wall — process, gVisor or microVM — and reaches models through a local gateway.</p>
+					<h2 id="sandbox-title">The session is the boundary. Secrets stay outside.</h2>
+					<p>
+						Every session starts behind a wall — process, gVisor or microVM — with full network access by default, while your host, cloud metadata and keys stay out of reach. Narrow it any time with <code>network.lan = false</code> or <code>sandbox.preset = "balanced"</code>.
+					</p>
 					<a class="more" href={to('/explanation/security/')}>The security model</a>
 				</div>
 				<figure class="plate grid">
