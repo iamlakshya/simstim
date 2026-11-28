@@ -42,10 +42,22 @@ func showCmd() *cobra.Command {
 				if screen {
 					return showScreen(ctx, f, asJSON)
 				}
-				if asJSON {
-					return printJSON(sessionObject(f.host.Name, *f.s))
+				var snap *api.PolicySnapshot
+				if api.IsWalled(f.s.Wall) && !client.Ended(*f.s) && f.conn.HasFeature(api.FeaturePolicy) {
+					pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+					if got, perr := f.conn.PolicyList(pctx, f.s.ID); perr == nil {
+						snap = &got
+					}
+					cancel()
 				}
-				printf("%s", describeSession(f.host.Name, *f.s))
+				if asJSON {
+					obj := sessionObject(f.host.Name, *f.s)
+					if snap != nil {
+						obj["policy"] = snap
+					}
+					return printJSON(obj)
+				}
+				printf("%s", describeSessionWithPolicy(f.host.Name, *f.s, snap))
 				return nil
 			})
 			return stoppedHost(cmd.Context(), a.host, err)
@@ -95,10 +107,19 @@ type detail struct{ label, value string }
 // and why the agent ended, so a field that it says faithfully has no line
 // of its own. The size joins the columns and the rows.
 func describeSession(host string, s client.Session) string {
+	return describeSessionWithPolicy(host, s, nil)
+}
+
+func describeSessionWithPolicy(host string, s client.Session, snap *api.PolicySnapshot) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s on %s\n", shown(nameOf(s)), shown(host))
 	for _, d := range sessionDetails(s) {
 		fmt.Fprintf(&b, "  %-15s %s\n", d.label, shown(d.value))
+	}
+	if snap != nil {
+		for _, d := range policySnapshotDetails(*snap) {
+			fmt.Fprintf(&b, "  %-15s %s\n", d.label, shown(d.value))
+		}
 	}
 	fmt.Fprintf(&b, "  %-15s %s\n", "Attach", sessionCommand(host, s.ID, "attach"))
 	return b.String()
@@ -145,12 +166,25 @@ func sessionDetails(s client.Session) []detail {
 	}
 	add("Missing secrets", strings.Join(s.MissingSecrets, ", "))
 	add("Secrets", strings.Join(s.Secrets, ", "))
+	add("Bound secrets", strings.Join(s.BoundSecrets, ", "))
+	if len(s.ExposedSecrets) > 0 {
+		add("Exposed secrets", "exposed: "+strings.Join(s.ExposedSecrets, ", "))
+	}
 	if len(s.SSHKeys) > 0 {
 		add("SSH keys", "ssh-key: "+strings.Join(s.SSHKeys, ", "))
 	}
 	add("Sandbox", showSandbox(s.Wall))
+	if s.SandboxOf != "" {
+		add("Sandbox of", s.SandboxOf)
+	}
 	if s.Wall != nil && s.Wall.ImageDigest != "" {
 		add("Image digest", s.Wall.ImageDigest)
+	}
+	if api.IsWalled(s.Wall) {
+		add("Policy", showSessionPolicy(s))
+		if len(s.Held) > 0 {
+			add("Held requests", strings.Join(s.Held, ", "))
+		}
 	}
 	add("Usage", showUsage(s.Usage))
 	add("Models", showUsageModels(s.Usage))
@@ -219,6 +253,52 @@ func showSize(n int64) string {
 		return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
 	}
 	return sizeText(n)
+}
+
+func showSessionPolicy(s client.Session) string {
+	var parts []string
+	if s.Wall != nil && s.Wall.Preset != "" {
+		parts = append(parts, "preset "+s.Wall.Preset)
+	}
+	if s.Unknown != "" {
+		parts = append(parts, "unknown "+s.Unknown)
+	}
+	if s.Profile != "" {
+		parts = append(parts, "profile "+s.Profile)
+	}
+	if s.Repo != "" {
+		parts = append(parts, "repo "+s.Repo)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func policySnapshotDetails(snap api.PolicySnapshot) []detail {
+	var ds []detail
+	layerSet := map[string]bool{}
+	var layers []string
+	allowCount, denyCount := 0, 0
+	for _, r := range snap.Rules {
+		if r.Layer != "" && !layerSet[r.Layer] {
+			layerSet[r.Layer] = true
+			layers = append(layers, r.Layer)
+		}
+		if r.Action == "deny" {
+			denyCount++
+		} else {
+			allowCount++
+		}
+	}
+	if len(layers) > 0 {
+		ds = append(ds, detail{"Policy layers", strings.Join(layers, ", ")})
+	}
+	if len(snap.Rules) > 0 || len(snap.Held) > 0 {
+		counts := fmt.Sprintf("%d allow, %d deny", allowCount, denyCount)
+		if len(snap.Held) > 0 {
+			counts += fmt.Sprintf(", %d held", len(snap.Held))
+		}
+		ds = append(ds, detail{"Policy rules", counts})
+	}
+	return ds
 }
 
 func showSandbox(w *api.WallInfo) string {

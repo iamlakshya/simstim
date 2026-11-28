@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"os"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
@@ -433,11 +434,20 @@ func (s *Supervisor) notifyStarted(restored bool) {
 		dev.Usage = host.WallDowngradeDetail(s.m.Wall)
 		downgradeEv = &dev
 	}
+	var exposedEv *alerts.Event
+	if !restored && s.m.Wall != nil && len(s.m.Wall.ExposedSecrets) > 0 {
+		eev := s.makeAlert(alerts.SecretExposed)
+		eev.Usage = strings.Join(s.m.Wall.ExposedSecrets, ", ")
+		exposedEv = &eev
+	}
 	s.mu.Unlock()
 	if d != nil {
 		d.Notify(ev)
 		if downgradeEv != nil {
 			d.Notify(*downgradeEv)
+		}
+		if exposedEv != nil {
+			d.Notify(*exposedEv)
 		}
 	}
 }

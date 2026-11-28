@@ -13,6 +13,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/tui"
@@ -238,9 +239,13 @@ func printSessions(all []hostSessions) {
 	}
 	sort.Slice(results, func(i, j int) bool { return results[i].Host < results[j].Host })
 	stateW := 12
+	wallW := 0
 	for _, r := range results {
 		for _, s := range r.Sessions {
 			stateW = max(stateW, len([]rune(stateLabel(s))))
+			if wl := lsWallLabel(s.Wall); wl != "" {
+				wallW = max(wallW, len([]rune(wl)))
+			}
 		}
 	}
 	for _, r := range results {
@@ -253,14 +258,71 @@ func printSessions(all []hostSessions) {
 			fmt.Printf("%s  no sessions\n", host)
 			continue
 		}
-		for _, s := range r.Sessions {
+		ordered, indented := groupSessionsForLS(r.Sessions)
+		for i, s := range ordered {
+			name := shown(s.Name)
+			if indented[i] {
+				name = "  " + name
+			}
 			extra := ""
 			if s.CopiesPending {
 				extra = "  (copies not sent)"
 			}
-			fmt.Printf("%-14s %-10s %-20s %-9s %-*s %6s  %s%s\n", host, shown(s.ID), trunc(shown(s.Name), 20), shown(s.Agent), stateW, stateLabel(s), age(s.CreatedAt), shown(s.Cwd), extra)
+			if wallW > 0 {
+				wl := lsWallLabel(s.Wall)
+				if wl == "" {
+					wl = "-"
+				}
+				fmt.Printf("%-14s %-10s %-20s %-9s %-*s %-*s %6s  %s%s\n", host, shown(s.ID), trunc(name, 20), shown(s.Agent), wallW, wl, stateW, stateLabel(s), age(s.CreatedAt), shown(s.Cwd), extra)
+			} else {
+				fmt.Printf("%-14s %-10s %-20s %-9s %-*s %6s  %s%s\n", host, shown(s.ID), trunc(name, 20), shown(s.Agent), stateW, stateLabel(s), age(s.CreatedAt), shown(s.Cwd), extra)
+			}
 		}
 	}
+}
+
+func lsWallLabel(w *api.WallInfo) string {
+	if !api.IsWalled(w) {
+		return ""
+	}
+	lvl := shown(w.Level)
+	if lvl == "" {
+		return ""
+	}
+	if w.DowngradedFrom != "" {
+		return "! " + lvl
+	}
+	return lvl
+}
+
+func groupSessionsForLS(list []client.Session) (ordered []client.Session, indented []bool) {
+	byID := make(map[string]bool, len(list))
+	children := map[string][]client.Session{}
+	for _, s := range list {
+		byID[s.ID] = true
+	}
+	for _, s := range list {
+		if s.SandboxOf != "" && byID[s.SandboxOf] {
+			children[s.SandboxOf] = append(children[s.SandboxOf], s)
+		}
+	}
+	if len(children) == 0 {
+		return list, make([]bool, len(list))
+	}
+	ordered = make([]client.Session, 0, len(list))
+	indented = make([]bool, 0, len(list))
+	for _, s := range list {
+		if s.SandboxOf != "" && byID[s.SandboxOf] {
+			continue
+		}
+		ordered = append(ordered, s)
+		indented = append(indented, false)
+		for _, ch := range children[s.ID] {
+			ordered = append(ordered, ch)
+			indented = append(indented, true)
+		}
+	}
+	return ordered, indented
 }
 
 func lsCmd() *cobra.Command {

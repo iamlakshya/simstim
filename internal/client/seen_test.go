@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -213,6 +214,15 @@ func TestDeleteLines(t *testing.T) {
 	lines = DeleteLines(Session{Agent: "cl\x1bcaude\x07", State: "working"}, "box", "/srv/\u202eapp\x1b]52;c;aGk=\x07")
 	if s := strings.Join(lines, ""); strings.ContainsAny(s, "\x1b\x07\u202e") {
 		t.Errorf("the lines keep control characters: %q", lines)
+	}
+	// A walled session says what goes: the sandbox, workspace disk, state, audit log and unpulled work.
+	walled := DeleteLines(Session{Agent: "claude", State: "working", Wall: &api.WallInfo{Level: api.LevelMicroVM, Driver: "chv"}}, "box", "~/src/app")
+	if len(walled) != 2 || !strings.Contains(walled[0], "microvm sandbox") || !strings.Contains(walled[0], "audit log") || !strings.Contains(walled[1], "unpulled commits") {
+		t.Errorf("walled running: %q", walled)
+	}
+	walledChild := DeleteLines(Session{Agent: "shell", State: "working", SandboxOf: "p1", Wall: &api.WallInfo{Level: api.LevelProcess, Driver: "process"}}, "box", "~/src/app")
+	if len(walledChild) != 2 || !strings.Contains(walledChild[1], "sandbox and its other sessions stay") {
+		t.Errorf("walled child: %q", walledChild)
 	}
 }
 

@@ -106,9 +106,10 @@ Every list screen has the same parts, top to bottom:
 
 - **Each row:**
   - The state: `●` green online, the spinner while connecting, `◌` faint offline, `✕` red not ready.
-  - The name, then a faint summary, in which the count that needs you is yellow. When the summary does not fit, the session count goes, so that the count that needs you stays whole.
+  - The name, then a faint summary: session count, the count that needs you (yellow), the host's current wall level or pinned floor (yellow when `process` or `none`, or when the host fell below its pinned floor), and free disk room. On narrow screens it drops free disk room first, then the wall level, then the session count so the count that needs you stays whole.
   - The round trip, then the trace of all the host's sessions together. The round trip's column is as wide as its widest value, and at least six cells.
-- **The line under the list:** how the host is reached, and what it runs.
+- **The line under the list:** how the host is reached, whether it is trusted, its wall floor/level, and what it runs.
+- **Host details (`i`):** includes **Floor** and **Sandboxes** (the live wall level, yellow when `process` or below the floor) alongside route, trust, system, helper, agents and limits.
 - **Keys:** Enter (or `l`, `→`, or its number) opens the host's sessions. `n` starts a session there, `a` adds a host and `i` shows its details. With exactly one host, the launcher opens on its sessions.
 
 **The round trip** shows in the list, in the header of a host's sessions, and in the host's details. It tells you whether the network is why keys feel slow. Here the link to atlas-dev is uneven, and the one to gcp-dev is steady:
@@ -142,22 +143,23 @@ Every list screen has the same parts, top to bottom:
     ▸ ∴ Working (14s · esc to interrupt)                      ~/src/api · s3
 ```
 
-- **Each row:** the number, the state glyph, the name, the agent and folder (faint), the state in its colour, the time in that state, and the trace.
+- **Each row:** the number, the state glyph, an optional one-cell wall mark when walled or downgraded sessions are shown (`▣` microvm, `▤` gvisor, `□` process, space for `none`, yellow `!` when running below the host's floor), the name, the agent and folder (faint), the state in its colour, the time in that state, and the trace.
   - A working session's glyph is a tiny Game of Life in one braille cell.
   - The dot of a session that needs you breathes.
   - The state column fits the longest label, `out of memory`.
 - **Order:** needs input, working, idle, then ended.
 - **The live activity line** says what the selected session is doing now:
-  - If it waits for you, its question, in yellow.
+  - If it waits for you, its question (or `● wants <host>   p policy` for a held network request), in yellow.
   - Near its memory cap, the host's warning, such as "close to its memory cap (2.7 of 2.9 GiB)". The agent's question comes first.
   - Otherwise, the most telling line of its screen, after a cyan `▸`. That line is read from the session about every 1.5 s, and borders, prompts, tips and the hints an agent always shows are skipped. A tool's result under `⎿` stays, because it says what the agent did. The line decodes in when it changes.
-  - Its folder, memory and ID sit at the right.
-  - If the memory cap stopped another process in the session, "a process hit the cap" follows the memory, in yellow. The agent runs on, and the row keeps its live state. The note shows only when the left still fits whole, so it never cuts a question or an activity. When there is no room, the note goes before the folder is cut.
+  - Its folder, wall level (when walled), memory and ID sit at the right, with `net: deny`/`allow` and `(claimed)` when applicable.
+  - If the memory cap stopped another process in the session ("a process hit the cap"), if the session runs below its host's floor (`! <level>, below the floor <floor>`), or if it started with `--expose` (`exposed: NAME`), the warning note appears in yellow before the ID. The note shows only when the left still fits whole, so it never cuts a question or an activity. When there is no room, the note goes before the folder is cut.
 - **Keys:**
-  - Enter, or the row's number, attaches. On an empty list, Enter opens the quick start.
-  - `n` opens the quick start, `space` peeks at the screen, and `r` renames in place.
+  - Enter, or the row's number, attaches. On a stopped session, Enter wakes it ("Waking `<name>` on `<host>`…") and attaches. On an empty list, Enter opens the quick start.
+  - `n` opens the quick start, `space` peeks at the screen, `p` opens the policy sheet, `t` opens a shell in the sandbox, and `r` renames in place.
   - `u` resumes an agent that has ended (2.4.1).
-  - `d` deletes after a confirm, `y` copies the attach command, and `alt+e` (`opt+e` on a Mac) hides or shows ended sessions.
+  - `d` deletes after a confirm (for a walled session, listing the sandbox, workspace disk, state, audit log and unpulled work that will go), `y` copies the attach command, and `alt+e` (`opt+e` on a Mac) hides or shows ended sessions.
+  - `session: stop` and `session: policy log` are in the command palette (`ctrl+o`) with no default key.
   - Esc (or `h`, `←`) goes back to the hosts, on the same host.
 - **An agent that has ended:** a session's holder outlives its agent, so the launcher reads the agent's state, not only whether the holder answers.
 
@@ -403,7 +405,7 @@ These keys work in the launcher. You can rebind any key in `config.toml`, and `s
 | Click, wheel | Lists, palette | Select, open the selected row, move; run a palette command |
 | `enter`, `l`, `→` | Hosts | Open the host's sessions |
 | `esc`, `h`, `←` | Sessions | Back to the hosts |
-| `enter` | Sessions | Attach, or open the quick start on an empty list. On a session whose agent has ended, open its last screen. |
+| `enter` | Sessions | Attach, wake a stopped session and attach, or open the quick start on an empty list. On an ended session whose holder still runs, open its last screen. |
 | `n` | Anywhere | New-session form on the effective default; quick start on the current usable host only when no default exists |
 | `/` | Anywhere | Search every host |
 | `space` | Sessions | Peek at the screen |
@@ -427,7 +429,7 @@ These keys work in the launcher. You can rebind any key in `config.toml`, and `s
 | `ctrl+\` | Attached | Detach. Press it twice to send it to the agent. |
 | `ctrl+v` | Attached | Paste an image if the clipboard holds one; otherwise the key passes through |
 
-The palette's debug commands, `debug: start`, `debug: stop`, `debug: save` and `debug: bundle`, have no default key. A user can bind one under `[keymap]`. No key turns debug on while attached.
+The palette's debug commands (`debug: start`, `debug: stop`, `debug: save` and `debug: bundle`), `session: stop` and `session: policy log` have no default key. A user can bind one under `[keymap]`. No key turns debug on while attached.
 
 ## 4. Visual language
 
@@ -488,7 +490,9 @@ One fixed gradient, from deep teal to electric cyan, colours the welcome mark, t
 | `✕` red | Failed, an error, a host that is not ready |
 | `→` cyan | The step to try next |
 | `▸` cyan | What the selected session is doing now |
-| `◌` | Offline, lost |
+| `◌` | Offline, lost, stopped |
+| `▣` / `▤` / `□` | Sandbox wall mark: microvm / gvisor / process |
+| `!` yellow | Session running below its host's wall floor |
 | `❯` | The prompt |
 
 ### 4.5 Motion and sequences

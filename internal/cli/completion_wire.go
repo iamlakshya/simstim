@@ -70,8 +70,20 @@ var (
 		{"sandbox_ready", "Sandbox started and guest init answered"},
 		{"sandbox_stopped", "Sandbox stopped"},
 		{"sandbox_error", "Sandbox failed to start or wall failed"},
+		{"secret_exposed", "Walled session started with an exposed secret"},
 		{"health_degraded", "Host health degraded"},
 		{"health_recovered", "Host health recovered"},
+	}
+	policyDoorItems = []compItem{
+		{"net", "Network and egress policy decisions"},
+		{"push", "Git push door decisions"},
+		{"pull", "Git pull and copy-out decisions"},
+		{"port", "Port forwarding grants and revocations"},
+		{"ssh", "Sandbox SSH agent and tunnel decisions"},
+		{"exec", "Command execution and child session decisions"},
+		{"sftp", "File copy-in and SFTP decisions"},
+		{"secret", "Bound and exposed secret events"},
+		{"wall", "Sandbox start, stop and wall lifecycle events"},
 	}
 	presetItems = []compItem{
 		{"locked", "Only the agent's model API and login hosts"},
@@ -196,6 +208,7 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"policy", "deny"},
 		[]string{"policy", "rm"},
 		[]string{"policy", "refuse"},
+		[]string{"policy", "log"},
 		[]string{"doctor"},
 		[]string{"doctor", "terminal"},
 		[]string{"doctor", "keys"},
@@ -244,6 +257,8 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"policy", "deny"}, flag: "in", fn: completeSessions},
 		{path: []string{"policy", "rm"}, flag: "in", fn: completeSessions},
 		{path: []string{"policy", "refuse"}, flag: "in", fn: completeSessions},
+		{path: []string{"policy", "log"}, flag: "in", fn: completeSessions},
+		{path: []string{"policy", "log"}, flag: "door", fn: completeFixed(policyDoorItems)},
 		{path: []string{"new"}, flag: "secret", fn: completeSecrets},
 		{path: []string{"new"}, flag: "expose", fn: completeSecrets},
 		{path: []string{"new"}, flag: "ssh-key", fn: completeSSHKeys},

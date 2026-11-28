@@ -4,9 +4,9 @@
 
   ▍ 1 ● atlas-dev  1 needs you               9ms  ⣀⣀⣀⣀⣀⣀⣀⣼
     2 ◌ aws-gpu    offline                        ⣀⣀⣀⣀⣀⣀⣀⣀
-    3 ● gcp-dev    2 sessions               41ms  ⣀⣀⣀⣀⣀⣀⣀⣼
+    3 ● gcp-dev    2 sessions · process     41ms  ⣀⣀⣀⣀⣀⣀⣀⣼
 
-    ssh atlas-dev · untrusted · Debian 13 · 4 CPUs · clau…
+    ssh atlas-dev · untrusted · floor process · Debian 13…
 
 
   ── Start without its setup script? ─────────────────────

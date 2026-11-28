@@ -67,7 +67,7 @@ func otlpSeverity(kind string) (int, string) {
 	switch kind {
 	case Failed, OOM, DiskFull, SandboxError:
 		return 17, "ERROR"
-	case NeedsInput, Memory, LinkSilent, ModelBudget, EgressBlocked, SecretMinted, HealthDegraded:
+	case NeedsInput, Memory, LinkSilent, ModelBudget, EgressBlocked, SecretMinted, SecretExposed, HealthDegraded:
 		return 13, "WARN"
 	default:
 		return 9, "INFO"

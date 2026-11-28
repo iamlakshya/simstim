@@ -389,6 +389,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onShellOpened(msg)
 	case resumedMsg:
 		return m.onResumed(msg)
+	case stoppedMsg:
+		return m.onStopped(msg)
 	case attachDoneMsg:
 		return m.onAttachEnded(msg)
 	case hostSavedMsg:
@@ -405,6 +407,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onPolicyLoaded(msg)
 	case policyActionMsg:
 		return m.onPolicyAction(msg)
+	case policyLogLoadedMsg:
+		return m.onPolicyLogLoaded(msg)
 	}
 	switch d := m.modal.(type) {
 	case *wizard:

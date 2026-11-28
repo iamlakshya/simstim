@@ -17,9 +17,10 @@ func policyCmd() *cobra.Command {
 		Use:   "policy",
 		Short: "Read and change sandbox policy at any layer",
 		Example: "  " + brand.Name + " policy ls --in my-vps/auth-fix\n" +
-			"  " + brand.Name + " policy allow api.example.com --in my-vps/auth-fix",
+			"  " + brand.Name + " policy allow api.example.com --in my-vps/auth-fix\n" +
+			"  " + brand.Name + " policy log --in my-vps/auth-fix",
 	}
-	cmd.AddCommand(policyLsCmd(), policyAllowCmd(), policyDenyCmd(), policyRmCmd(), policyRefuseCmd())
+	cmd.AddCommand(policyLsCmd(), policyAllowCmd(), policyDenyCmd(), policyRmCmd(), policyRefuseCmd(), policyLogCmd())
 	return cmd
 }
 

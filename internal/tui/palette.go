@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -182,6 +183,15 @@ func registry() []*command {
 		}
 		return needSession(m)
 	}
+	needWalled := func(m *Model) string {
+		if r := needSession(m); r != "" {
+			return r
+		}
+		if s := m.selected(); s != nil && !api.IsWalled(s.Wall) {
+			return "only walled sessions have a policy log"
+		}
+		return ""
+	}
 	return append([]*command{
 		{noun: "session", verb: "new", short: "new session", cli: "new", keys: []binding{{"n", anywhere}},
 			why: func(m *Model) string {
@@ -211,7 +221,9 @@ func registry() []*command {
 			run: (*Model).attachSelected, instead: (*Model).enterEnded},
 		{noun: "session", verb: "shell", short: "shell in sandbox", cli: "shell", keys: []binding{{"t", onSessions}}, why: needAgent, run: (*Model).openSandboxShell},
 		{noun: "session", verb: "policy", short: "policy", cli: "policy ls", keys: []binding{{"p", onSessions}}, why: needAgent, run: (*Model).openPolicySheet},
+		{noun: "session", verb: "policy log", short: "policy log", cli: "policy log", why: needWalled, run: (*Model).openPolicyLogSheet},
 		{noun: "session", verb: "peek", short: "peek at the screen", cli: "show --screen", keys: []binding{{"space", onSessions}}, why: needScreen, run: (*Model).openPreview},
+		{noun: "session", verb: "stop", short: "stop session", cli: "stop", why: needAgent, run: (*Model).stopSelected},
 		{noun: "session", verb: "rename", cli: "rename", keys: []binding{{"r", onSessions}, {"f2", onSessions}}, why: needSession, run: (*Model).startRename},
 		{noun: "session", verb: "delete", cli: "rm", keys: []binding{{"d", onSessions}}, why: needSession, run: (*Model).confirmDelete},
 		{noun: "session", verb: "resume", cli: "resume", keys: []binding{{resumeKey, onSessions}}, why: needEnded, run: (*Model).resumeSelected},

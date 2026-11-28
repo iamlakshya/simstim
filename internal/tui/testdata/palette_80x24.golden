@@ -10,6 +10,7 @@
 
     ▍ New session                                                          n
       Peek at the screen                                               space
+      Stop session
       Shell in sandbox                                                     t
       Attach session                                                   enter
       Policy                                                               p
@@ -17,8 +18,7 @@
       Delete session                                                       d
       Resume session · the agent still runs                                u
       All sessions
+      Policy log · only walled sessions have a policy log
       Next waiting session                                                 w
-      New session, with the form
-      Copy attach command                                                  y
 
     enter run   ↑↓ move   esc close

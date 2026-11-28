@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -235,7 +236,8 @@ func (m *Model) sessionsView(cw int) listView {
 		}
 		return v
 	}
-	cols := sessCols(cw - 2)
+	hasWall := rowsHaveWall(rows)
+	cols := sessCols(cw-2, hasWall)
 	n := 0
 	for i := range m.sessTop {
 		if rows[i].kind == rowSession {
@@ -269,7 +271,7 @@ func (m *Model) searchView(cw int) listView {
 		v.rows = []string{"  " + sFaint.Render(trunc(fmt.Sprintf("Nothing matches '%s'.", p.in.value()), cw-2))}
 		return v
 	}
-	cols := sessCols(cw - 2)
+	cols := sessCols(cw-2, rowsHaveWall(rs))
 	room := m.listRoom()
 	top := max(0, p.sel-room+1)
 	v.listed, v.top, v.sel = true, top, p.sel
@@ -279,6 +281,8 @@ func (m *Model) searchView(cw int) listView {
 	if r := rs[p.sel]; true {
 		v.detail = "  " + m.sessionDetail(r.h, r.s, cw-2, cols.folder == 0)
 		switch {
+		case r.s.State == api.StateStopped:
+			v.hints[0] = hint{"enter", "wake"}
 		case ended(r.s) && r.s.Alive:
 			v.hints[0] = hint{"enter", "peek"} // the agent's last screen
 		case ended(r.s):
@@ -301,20 +305,57 @@ const (
 const minFolder = 8
 
 // sessColumns is the width of the columns that share the free space, and
-// of the whole row. A folder of 0 means the column is hidden.
+// of the whole row. A folder of 0 means the column is hidden. wallMark is
+// true when the list shows a one-cell wall mark between state glyph and name.
 type sessColumns struct {
 	name, folder, row int
+	wallMark          bool
 }
 
-func sessCols(cw int) sessColumns {
+func rowsHaveWall(rows []sessRow) bool {
+	for _, r := range rows {
+		if r.kind == rowSession && r.s.Wall != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func sessCols(cw int, wallMark ...bool) sessColumns {
+	wm := len(wallMark) > 0 && wallMark[0]
 	fixed := 4 + 2 + colAgent + 2 + colState + 2 + colAge + 2 + traceCells // all but the folder
-	rest := cw - fixed - 2                                                 // name and folder, after the folder's gap
-	c := sessColumns{name: min(max(rest*45/100, 10), 28), row: cw}
+	if wm {
+		fixed += 2 // one-cell wall mark + space
+	}
+	rest := cw - fixed - 2 // name and folder, after the folder's gap
+	c := sessColumns{name: min(max(rest*45/100, 10), 28), row: cw, wallMark: wm}
 	c.folder = rest - c.name
 	if c.folder < minFolder {
-		c = sessColumns{name: max(cw-fixed, 6), row: cw}
+		c = sessColumns{name: max(cw-fixed, 6), row: cw, wallMark: wm}
 	}
 	return c
+}
+
+// wallMarkSeg returns the one-cell wall mark between state glyph and name:
+// ▣ microvm, ▤ gvisor, □ process, space for none, and yellow ! when running
+// below the host's floor (isolation spec 9.4).
+func wallMarkSeg(w *api.WallInfo) seg {
+	if w == nil {
+		return seg{" ", sPlain}
+	}
+	if w.DowngradedFrom != "" {
+		return seg{"!", sWarning.Bold(true)}
+	}
+	switch w.Level {
+	case api.LevelMicroVM:
+		return seg{"▣", sFaint}
+	case api.LevelGVisor:
+		return seg{"▤", sFaint}
+	case api.LevelProcess:
+		return seg{"□", sFaint}
+	default:
+		return seg{" ", sPlain}
+	}
 }
 
 func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost bool) string {
@@ -348,7 +389,7 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 		name = append(name, seg{"  ", sPlain})
 		nameW = max(nameW-2, 4)
 	}
-	if s.Wall != nil && s.Wall.DowngradedFrom != "" {
+	if !c.wallMark && s.Wall != nil && s.Wall.DowngradedFrom != "" {
 		name = append(name, seg{"! ", sWarning.Bold(true)})
 		nameW = max(nameW-2, 4)
 	}
@@ -361,6 +402,13 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 		where = trunc(r.h.name()+":"+homePath(r.h, s.Cwd), c.folder)
 	}
 	segs := []seg{gutter(n), {" ", sPlain}, glyph, {" ", sPlain}}
+	if c.wallMark {
+		wm := wallMarkSeg(s.Wall)
+		if !r.h.loaded {
+			wm.st = sFaint
+		}
+		segs = append(segs, wm, seg{" ", sPlain})
+	}
 	segs = append(segs, name...)
 	segs = append(segs, seg{"  ", sPlain}, seg{fit(s.Agent, colAgent), sFaint}, seg{"  ", sPlain})
 	if c.folder > 0 {

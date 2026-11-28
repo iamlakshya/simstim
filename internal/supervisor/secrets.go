@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -213,14 +214,20 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 	}
 	s.lastHB = now
 	s.starting = false
-	wallLvl, wallDrv, downgradeDetail := "", "", ""
+	wallLvl, wallDrv, downgradeDetail, exposedDetail := "", "", "", ""
 	if s.m.Wall != nil {
 		wallLvl, wallDrv = s.m.Wall.Level, s.m.Wall.Driver
 		downgradeDetail = host.WallDowngradeDetail(s.m.Wall)
+		if len(s.m.Wall.ExposedSecrets) > 0 {
+			exposedDetail = strings.Join(s.m.Wall.ExposedSecrets, ", ")
+		}
 	}
 	s.audit.Record(AuditEntry{Event: "start", Session: s.id, Wall: wallLvl, Driver: wallDrv})
 	if !restored && downgradeDetail != "" {
 		s.audit.Record(AuditEntry{Event: "wall_downgraded", Session: s.id, Wall: wallLvl, Driver: wallDrv, Detail: downgradeDetail})
+	}
+	if !restored && exposedDetail != "" {
+		s.audit.Record(AuditEntry{Event: "secret_exposed", Session: s.id, Wall: wallLvl, Driver: wallDrv, Detail: exposedDetail})
 	}
 	queued := s.earlyEvents
 	s.earlyEvents = nil

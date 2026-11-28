@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -130,6 +131,18 @@ func (d *details) view(m *Model) string {
 		trusted = "yes"
 	}
 	body := []string{"", field("Route", route), field("Trusted", trusted)}
+	if det.WallFloor != "" {
+		body = append(body, field("Floor", det.WallFloor))
+	}
+	if now := hostWallNow(h); now != "" {
+		val := now
+		if det.WallFloor != "" && wallLevelRank(now) < wallLevelRank(det.WallFloor) {
+			val = sWarning.Render(now + " (below floor " + det.WallFloor + ")")
+		} else if wallLevelRank(now) <= wallLevelRank(api.LevelProcess) {
+			val = sWarning.Render(now)
+		}
+		body = append(body, field("Sandboxes", val))
+	}
 	if det.Reachable {
 		body = append(body,
 			field("System", det.System),

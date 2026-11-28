@@ -2,12 +2,11 @@
   ⢄⡠⠊ simstim  hosts                                                                             3 hosts · 1 needs you
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  ▍ 1 ● atlas-dev  4 sessions · 1 needs you                                                              9ms  ⣀⣀⣀⣀⣀⣀⣀⣼
+  ▍ 1 ● atlas-dev  4 sessions · 1 needs you · process · 61 GiB free                                      9ms  ⣀⣀⣀⣀⣀⣀⣀⣼
     2 ◌ aws-gpu    offline                                                                                    ⣀⣀⣀⣀⣀⣀⣀⣀
-    3 ● gcp-dev    2 sessions                                                                           41ms  ⣀⣀⣀⣀⣀⣀⣀⣼
+    3 ● gcp-dev    2 sessions · process                                                                 41ms  ⣀⣀⣀⣀⣀⣀⣀⣼
 
-    ssh atlas-dev · untrusted · Debian 13 · 4 CPUs · claude, codex, opencode, shell
-
+    ssh atlas-dev · untrusted · floor process · Debian 13 · 4 CPUs · claude, codex, opencode, shell
 
 
 
@@ -28,6 +27,7 @@
 
     Route      atlas-dev
     Trusted    no
+    Floor      process
     System     Debian 13 · amd64 · 4 CPUs · 8 GiB · 61 GiB free
     Helper     simstim-host 0.1.0
     Agents     claude 2.1.3 · codex 0.46.0 · opencode 1.0.12 · shell

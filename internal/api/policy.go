@@ -10,7 +10,8 @@ import (
 
 // Network policy and hold defaults (isolation spec 7.2 and 8.3).
 const (
-	FeaturePolicy = "policy"
+	FeaturePolicy    = "policy"
+	FeaturePolicyLog = "policy.log"
 
 	DefaultSandboxPreset  = "open"
 	DefaultNetworkLAN     = true
@@ -197,6 +198,87 @@ type HoldAnswerArgs struct {
 type PolicyRuleResult struct {
 	Rule     PolicyRule     `json:"rule"`
 	Snapshot PolicySnapshot `json:"snapshot"`
+}
+
+// PolicyLogDoors lists the valid --door filter words for policy log (spec 9.1).
+var PolicyLogDoors = []string{"net", "push", "pull", "port", "ssh", "exec", "sftp", "secret", "wall"}
+
+// PolicyLogEntry is one line from a walled session's trusted audit log
+// (isolation spec 9.1). It never carries secret values or terminal output.
+type PolicyLogEntry struct {
+	V        int    `json:"v,omitempty"`
+	Time     string `json:"time"`
+	Event    string `json:"event"`
+	Door     string `json:"door,omitempty"`
+	Session  string `json:"session"`
+	Wall     string `json:"wall,omitempty"`
+	Driver   string `json:"driver,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Signal   string `json:"signal,omitempty"`
+	OOM      bool   `json:"oom,omitempty"`
+}
+
+// PolicyLogArgs requests audit log entries for one session ("policy.log" or
+// "policy.log.watch").
+type PolicyLogArgs struct {
+	ID     string `json:"id"`
+	Door   string `json:"door,omitempty"`
+	Since  string `json:"since,omitempty"` // RFC3339 timestamp or Go duration (e.g. "1h")
+	Limit  int    `json:"limit,omitempty"`
+	Follow bool   `json:"follow,omitempty"`
+}
+
+// PolicyLogResult is returned by a non-streaming policy.log request.
+type PolicyLogResult struct {
+	Session string           `json:"session"`
+	Entries []PolicyLogEntry `json:"entries"`
+}
+
+// ValidPolicyLogDoor reports whether door is a known policy log door filter.
+func ValidPolicyLogDoor(door string) bool {
+	d := strings.ToLower(strings.TrimSpace(door))
+	for _, k := range PolicyLogDoors {
+		if k == d {
+			return true
+		}
+	}
+	return false
+}
+
+// AuditEventDoor maps a supervisor audit event name to its door category for
+// `policy log --door` filtering (isolation spec 9.1).
+func AuditEventDoor(event string) string {
+	e := strings.ToLower(strings.TrimSpace(event))
+	switch {
+	case strings.HasPrefix(e, "egress"),
+		strings.HasPrefix(e, "policy"),
+		strings.HasPrefix(e, "hold"),
+		strings.HasPrefix(e, "classifier"),
+		strings.HasPrefix(e, "service"),
+		strings.HasPrefix(e, "registry"),
+		strings.HasPrefix(e, "model"),
+		strings.HasPrefix(e, "dns"),
+		strings.HasPrefix(e, "net_"),
+		strings.HasPrefix(e, "lockdown"):
+		return "net"
+	case strings.HasPrefix(e, "push"), strings.HasPrefix(e, "git_push"):
+		return "push"
+	case strings.HasPrefix(e, "pull"), strings.HasPrefix(e, "copy_out"), strings.HasPrefix(e, "get"):
+		return "pull"
+	case strings.HasPrefix(e, "port"), strings.HasPrefix(e, "rport"):
+		return "port"
+	case strings.HasPrefix(e, "ssh"):
+		return "ssh"
+	case strings.HasPrefix(e, "exec"), strings.HasPrefix(e, "spawn"), e == "kill":
+		return "exec"
+	case strings.HasPrefix(e, "sftp"), strings.HasPrefix(e, "upload"), strings.HasPrefix(e, "copy_in"), strings.HasPrefix(e, "seed"):
+		return "sftp"
+	case strings.HasPrefix(e, "secret"), strings.HasPrefix(e, "bound_secret"):
+		return "secret"
+	default:
+		return "wall"
+	}
 }
 
 // PolicyRuleID returns the deterministic spec 8.2 rule identifier: "g" followed

@@ -39,7 +39,7 @@ The token is stored only on the host, in the alerts file, which only you can rea
 
 Alert tokens (`--token-command`) and destination URLs carrying credentials (such as Slack or Discord incoming webhooks, HTTP basic-auth userinfo or query-string tokens) are refused on untrusted hosts (`trusted = false`) before `--token-command` runs. Mark the host trusted first (`simstim host set <host> trusted=true`) if you control root on it.
 
-The alert's title names the host, and its text is the summary, such as "auth-fix on my-vps needs you". `needs_input`, `failed`, `oom`, `memory`, `link_silent`, `model_budget`, `disk_full`, `egress_blocked`, `secret_minted`, `sandbox_error` and `health_degraded` have high priority. The others have the default. Set `priority` in the file to change that.
+The alert's title names the host, and its text is the summary, such as "auth-fix on my-vps needs you". `needs_input`, `failed`, `oom`, `memory`, `link_silent`, `model_budget`, `disk_full`, `egress_blocked`, `secret_minted`, `secret_exposed`, `sandbox_error` and `health_degraded` have high priority. The others have the default. Set `priority` in the file to change that.
 
 ## Set up a webhook
 
@@ -155,6 +155,7 @@ A destination flag without `--add` replaces the whole file. With no destination 
 | `wall_downgraded` | A session started below its host's pinned `wall_floor` or with `--wall none --downgrade` |
 | `egress_blocked` | A held outbound request opened for approval, or the model guard or registry gate refused a request, at most once a minute per session |
 | `secret_minted` | The egress process replaced a newly minted credential in a response from a bound host with an in-memory sentinel |
+| `secret_exposed` | A walled session started with one or more exposed secrets via `--expose` |
 | `sandbox_ready` | A sandbox started and its guest init answered |
 | `sandbox_stopped` | A sandbox stopped via `stop`, idle stop or `sandbox.max_run` |
 | `sandbox_error` | A sandbox failed to start or its wall exited unexpectedly |

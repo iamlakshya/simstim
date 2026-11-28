@@ -119,22 +119,98 @@ func (m *Model) summaryText(h *hostConn) string {
 	return plural(len(h.sessions), "session", "sessions")
 }
 
-// hostSummary is the faint line about a host's sessions; the count that
-// needs the user stands out. When the two do not fit in w cells, the
-// session count goes, as in the header, so that the other stays whole.
+// hostSummary is the faint line about a host's sessions, wall level and free
+// disk room; the count that needs the user stands out. On narrow screens it
+// drops free disk room first, then the wall level, then the session count so
+// the waiting count stays whole (isolation spec 9.4, 14.2.6).
 func (m *Model) hostSummary(h *hostConn, w int) []seg {
 	if !h.loaded && len(h.sessions) == 0 {
 		return []seg{{"…", sFaint}}
 	}
 	out := []seg{{m.summaryText(h), sFaint}}
+	used := cells(out[0].s)
 	if need := needCount(h); need > 0 {
 		needs := seg{fmt.Sprintf("%d needs you", need), sWarning}
-		if cells(out[0].s+dot+needs.s) > w {
+		if used+cells(dot+needs.s) > w {
 			return []seg{needs}
 		}
 		out = append(out, seg{dot, sFaint}, needs)
+		used += cells(dot + needs.s)
+	}
+	if ws, ok := hostWallSeg(h); ok {
+		if used+cells(dot+ws.s) <= w {
+			out = append(out, seg{dot, sFaint}, ws)
+			used += cells(dot + ws.s)
+		}
+	}
+	if h.info != nil && h.info.DiskFree > 0 {
+		room := fmtSize(h.info.DiskFree) + " free"
+		if used+cells(dot+room) <= w {
+			out = append(out, seg{dot, sFaint}, seg{room, sFaint})
+		}
 	}
 	return out
+}
+
+// hostWallNow returns the strongest usable wall level reported by h's live
+// doctor info (or "" when the host has not answered or reported no probes).
+func hostWallNow(h *hostConn) string {
+	if h == nil || h.info == nil {
+		return ""
+	}
+	if h.info.Sandbox != nil {
+		now, _ := api.LevelsFor(*h.info.Sandbox, api.RuntimeStatus{})
+		return now
+	}
+	if len(h.info.Walls) == 0 {
+		return ""
+	}
+	best := api.LevelNone
+	for _, w := range h.info.Walls {
+		if w.OK && wallLevelRank(w.Level) > wallLevelRank(best) {
+			best = w.Level
+		}
+	}
+	return best
+}
+
+func wallLevelRank(level string) int {
+	switch level {
+	case api.LevelMicroVM:
+		return 3
+	case api.LevelGVisor:
+		return 2
+	case api.LevelProcess:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// hostWallSeg returns the host row's wall tag (current level or floor), styled
+// yellow when only process/none is available or when the host fell below its
+// saved wall floor (isolation spec 9.4, 14.2.6).
+func hostWallSeg(h *hostConn) (seg, bool) {
+	floor := api.CleanText(h.host.WallFloor, 20)
+	now := hostWallNow(h)
+	switch {
+	case now != "" && floor != "" && wallLevelRank(now) < wallLevelRank(floor):
+		return seg{now + " (<" + floor + ")", sWarning}, true
+	case now != "":
+		st := sFaint
+		if wallLevelRank(now) <= wallLevelRank(api.LevelProcess) {
+			st = sWarning
+		}
+		return seg{now, st}, true
+	case floor != "":
+		st := sFaint
+		if wallLevelRank(floor) <= wallLevelRank(api.LevelProcess) {
+			st = sWarning
+		}
+		return seg{floor, st}, true
+	default:
+		return seg{}, false
+	}
 }
 
 // needCount counts h's sessions that need the user.
@@ -202,6 +278,16 @@ func (m *Model) hostDetail(h *hostConn, cw int) string {
 		trust = "trusted"
 	}
 	parts := []string{route, trust}
+	floor := api.CleanText(h.host.WallFloor, 20)
+	now := hostWallNow(h)
+	switch {
+	case now != "" && floor != "" && now != floor:
+		parts = append(parts, now+" (floor "+floor+")")
+	case floor != "":
+		parts = append(parts, "floor "+floor)
+	case now != "":
+		parts = append(parts, now)
+	}
 	if i := h.info; i != nil {
 		for _, s := range []string{i.Distro, plural(i.CPUs, "CPU", "CPUs")} {
 			if s != "" && !strings.HasPrefix(s, "0 ") {

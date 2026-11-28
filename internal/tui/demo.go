@@ -297,6 +297,31 @@ func (c *demoConn) AnswerHold(ctx context.Context, id, _, _ string) (api.PolicyS
 	return c.PolicyList(ctx, id)
 }
 
+func (c *demoConn) Stop(_ context.Context, id string) (*client.StopResult, error) {
+	c.be.mu.Lock()
+	defer c.be.mu.Unlock()
+	for i, s := range c.be.sessions[c.host] {
+		if s.ID == id {
+			already := s.State == api.StateStopped
+			s.State, s.Alive, s.Reason = api.StateStopped, false, "stopped by request"
+			c.be.sessions[c.host][i] = s
+			return &client.StopResult{Session: s, AlreadyStopped: already}, nil
+		}
+	}
+	return nil, errors.New("no such session")
+}
+
+func (c *demoConn) PolicyLog(_ context.Context, a api.PolicyLogArgs) (api.PolicyLogResult, error) {
+	now := time.Now().UTC()
+	return api.PolicyLogResult{
+		Session: a.ID,
+		Entries: []api.PolicyLogEntry{
+			{Time: now.Add(-2 * time.Minute).Format(time.RFC3339), Event: "start", Door: "wall", Session: a.ID, Wall: api.LevelProcess, Driver: api.LevelProcess},
+			{Time: now.Add(-time.Minute).Format(time.RFC3339), Event: "egress_allowed", Door: "net", Session: a.ID, Detail: "api.anthropic.com:443"},
+		},
+	}, nil
+}
+
 // demoTraces gives the sample sessions some recent output, so their traces
 // show at once: steady bursts for the working ones, and for the one that
 // asked a question, the work before it went quiet.

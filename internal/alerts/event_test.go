@@ -34,6 +34,8 @@ func TestSummary(t *testing.T) {
 		{Event{Event: WallDowngraded, Session: s, Usage: "none, below process"}, "api-tests on box started below its wall floor (none, below process)"},
 		{Event{Event: WallDowngraded, Session: s}, "api-tests on box started below its wall floor"},
 		{Event{Event: SecretMinted, Session: s}, "api-tests on box received a newly minted credential (replaced with a sentinel)"},
+		{Event{Event: SecretExposed, Session: s, Usage: "OPENAI_API_KEY"}, "api-tests on box started with exposed secrets (OPENAI_API_KEY)"},
+		{Event{Event: SecretExposed, Session: s}, "api-tests on box started with exposed secrets"},
 	}
 	for _, c := range cases {
 		c.ev.Host = "box"

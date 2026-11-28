@@ -30,29 +30,48 @@ func (m *Model) sessionDetail(h *hostConn, s client.Session, cw int, withHost bo
 	if withHost {
 		where = h.name() + ":" + where
 	}
-	mem, note := "", ""
+	mem := ""
 	if !ended(s) {
 		// After the agent ends, what the session's unit holds is not the
 		// agent's: the holder, any process the agent left, and page cache.
 		mem = fmtMemory(s.MemoryCurrent, s.MemoryMax)
 	}
+	wallLvl := ""
+	if api.IsWalled(s.Wall) {
+		wallLvl = s.Wall.Level
+	}
+	var notes []string
 	if client.ChildStopped(s) {
 		// The cap stopped another process in the session, not the agent.
-		note = capNote
-	} else if s.Wall != nil && s.Wall.DowngradedFrom != "" {
+		notes = append(notes, capNote)
+	}
+	if s.Wall != nil && s.Wall.DowngradedFrom != "" {
 		lvl := s.Wall.Level
 		if lvl == "" {
 			lvl = api.LevelNone
 		}
 		if s.Wall.DowngradedFrom == "default" || s.Wall.DowngradedFrom == api.LevelNone {
-			note = "! " + lvl + ", downgraded"
+			notes = append(notes, "! "+lvl+", downgraded")
 		} else {
-			note = "! " + lvl + ", below the floor " + s.Wall.DowngradedFrom
+			notes = append(notes, "! "+lvl+", below the floor "+s.Wall.DowngradedFrom)
 		}
 	}
+	if len(s.ExposedSecrets) > 0 {
+		notes = append(notes, "exposed: "+strings.Join(s.ExposedSecrets, ", "))
+	}
+	note := strings.Join(notes, dot)
 	empty := func(p string) bool { return p == "" }
-	head := slices.DeleteFunc([]string{where, mem}, empty)
-	tail := slices.DeleteFunc([]string{s.ID}, empty)
+	head := slices.DeleteFunc([]string{where, wallLvl, mem}, empty)
+	var tail []string
+	if api.IsWalled(s.Wall) && s.Unknown != "" && s.Unknown != "ask" {
+		tail = append(tail, "net: "+s.Unknown)
+	}
+	if s.Claimed {
+		tail = append(tail, "(claimed)")
+	}
+	if s.ID != "" {
+		tail = append(tail, s.ID)
+	}
 	if !h.loaded {
 		tail = append(tail, "last seen before this run")
 	}

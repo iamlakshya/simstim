@@ -63,6 +63,9 @@ type fakeHost struct {
 	policyHook      func(context.Context, string) (api.PolicySnapshot, error)
 	policyActionErr error
 	policyOldHelper bool
+	policyLog       map[string][]api.PolicyLogEntry
+	policyLogErr    error
+	stopErr         error
 }
 
 // fakeBackend pretends to be SSH, the hosts and the terminal.
@@ -425,6 +428,25 @@ func (c *fakeConn) Resume(_ context.Context, a client.ResumeArgs) (*client.Resum
 	return nil, &client.UserError{Msg: "no session " + a.ID, Hint: "List sessions to find its ID."}
 }
 
+func (c *fakeConn) Stop(_ context.Context, id string) (*client.StopResult, error) {
+	c.be.record("stop %s %s", c.name, id)
+	c.be.mu.Lock()
+	defer c.be.mu.Unlock()
+	h := c.host()
+	if h.stopErr != nil {
+		return nil, h.stopErr
+	}
+	for i, s := range h.sessions {
+		if s.ID == id {
+			already := s.State == api.StateStopped
+			s.State, s.Alive, s.Reason = api.StateStopped, false, "stopped by request"
+			h.sessions[i] = s
+			return &client.StopResult{Session: s, AlreadyStopped: already}, nil
+		}
+	}
+	return nil, &client.UserError{Msg: "no session " + id, Hint: "List sessions to find its ID."}
+}
+
 func (c *fakeConn) Delete(_ context.Context, id string) (client.DeleteResult, error) {
 	return c.deleteNamed(id, nil)
 }
@@ -667,6 +689,25 @@ func (c *fakeConn) AnswerHold(_ context.Context, id, holdID, action string) (api
 	}
 	h.policySnap[id] = snap
 	return snap, nil
+}
+
+func (c *fakeConn) PolicyLog(_ context.Context, a api.PolicyLogArgs) (api.PolicyLogResult, error) {
+	c.be.record("policy.log %s %s", c.name, a.ID)
+	c.be.mu.Lock()
+	defer c.be.mu.Unlock()
+	h := c.host()
+	if h.policyOldHelper {
+		return api.PolicyLogResult{}, &client.UserError{
+			Msg:  "the helper on " + c.name + " is too old for policy log",
+			Hint: "upgrade host",
+			Code: "wall_helper_old",
+		}
+	}
+	if h.policyLogErr != nil {
+		return api.PolicyLogResult{}, h.policyLogErr
+	}
+	entries := append([]api.PolicyLogEntry(nil), h.policyLog[a.ID]...)
+	return api.PolicyLogResult{Session: a.ID, Entries: entries}, nil
 }
 
 // Done counts its callers as blocked, so the harness knows they wait.

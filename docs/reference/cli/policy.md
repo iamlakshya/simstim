@@ -15,6 +15,7 @@ simstim policy
 ```sh
 simstim policy ls --in my-vps/auth-fix
 simstim policy allow api.example.com --in my-vps/auth-fix
+simstim policy log --in my-vps/auth-fix
 ```
 
 ## Flags from the parent command
@@ -32,6 +33,7 @@ simstim policy allow api.example.com --in my-vps/auth-fix
 | --- | --- |
 | [`policy allow`](policy_allow.md) | Add an allow rule at one policy layer |
 | [`policy deny`](policy_deny.md) | Add a deny rule at one policy layer |
+| [`policy log`](policy_log.md) | Show policy decisions from a session's trusted audit log |
 | [`policy ls`](policy_ls.md) | Show the merged policy and each value's layer |
 | [`policy refuse`](policy_refuse.md) | Refuse one held network request by its opaque ID |
 | [`policy rm`](policy_rm.md) | Remove a rule from one policy layer |

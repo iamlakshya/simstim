@@ -66,7 +66,12 @@ simstim new my-vps --wall none --downgrade
 - **Shared hosts:** on a `shared` host (such as an E2B sandbox), `new` never picks `process` without `--downgrade`; the minimum automatic level is `gvisor`.
 - **Recording downgrades:** every downgraded start records `downgraded_from` in the session manifest, marks the row with `!` in `ls`, `show` and the launcher, and fires a `wall_downgraded` alert.
 - **Agent install and login:** `agents install` and `agents login` modify host binaries and login files outside any sandbox, so they continue to run at `none` without requiring `--downgrade`. Their sessions still record the downgrade, show `!` and fire `wall_downgraded`.
-- **Launcher:** the new-session form includes a **Wall** row (`auto (<floor>)`, `process`, `gvisor`, `microvm` and `none…`). Picking a level below the floor, or starting a session on a `none`-only host, opens a red confirmation sheet listing what the weaker level loses and requiring you to type the level's name before Enter starts the session.
+- **Launcher:**
+  - The hosts list shows each host's wall level or pinned floor (in yellow when only `process` or `none` is available, or when the host fell below its pinned floor) and free disk room, dropping free room then wall level on narrow terminals so waiting counts stay whole. Host details (`i`) show **Floor** and **Sandboxes** alongside system limits.
+  - The sessions list adds a one-cell wall mark between the state glyph and the name whenever walled or downgraded sessions are shown: `▣` microvm, `▤` gvisor, `□` process, a blank cell for `none`, and yellow `!` when running below the host's floor.
+  - The detail line under a selected session shows its wall level, any `exposed: NAME` secrets in yellow (which also raise a `secret_exposed` alert and audit entry on start), non-default network actions (`net: deny` / `net: allow`), `(claimed)` for guest-reported states, and held network requests (`● wants <host>   p policy`).
+  - The new-session form includes a **Wall** row (`auto (<floor>)`, `process`, `gvisor`, `microvm` and `none…`). Picking a level below the floor, or starting a session on a `none`-only host, opens a red confirmation sheet listing what the weaker level loses and requiring you to type the level's name before Enter starts the session.
+  - Pressing `enter` on a stopped session wakes it ("Waking `<name>` on `<host>`…") and attaches automatically. The command palette (`ctrl+o`) also includes `session: stop` (keeping the sandbox's work) and `session: policy log` (browsing the session's trusted audit log), and deleting a walled session (`d` or `rm`) lists the sandbox, workspace disk, state, audit log and unpulled work that will go.
 
 Inside a process wall:
 

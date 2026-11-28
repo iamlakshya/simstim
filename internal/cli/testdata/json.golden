@@ -205,10 +205,20 @@
   },
   {
     "v": 1,
+    "command": "session: policy log",
+    "keys": []
+  },
+  {
+    "v": 1,
     "command": "session: peek",
     "keys": [
       "space"
     ]
+  },
+  {
+    "v": 1,
+    "command": "session: stop",
+    "keys": []
   },
   {
     "v": 1,

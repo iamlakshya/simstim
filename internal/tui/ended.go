@@ -147,6 +147,8 @@ const resumeKey = "u"
 func endedSteps(h *hostConn, s client.Session) []hint {
 	resume, del := hint{resumeKey, "resume"}, hint{"d", "delete"}
 	switch {
+	case s.State == api.StateStopped:
+		return []hint{{"enter", "wake"}, del}
 	case s.State == api.StateLost:
 		// The resume acts on this session, with one key. It also fetches
 		// the session's secrets again, which a restore cannot, and it works
@@ -218,7 +220,7 @@ func (m *Model) openEnded(h *hostConn, s client.Session) tea.Cmd {
 		return m.openPreview()
 	}
 	if s.State == api.StateStopped {
-		return m.toastNext(toastWarning, fmt.Sprintf("%s on %s is stopped.", s.Name, h.name()), "Press "+resumeKey+" to resume it, or d to delete it.")
+		return m.wakeSelected()
 	}
 	text := fmt.Sprintf("%s on %s ended", s.Name, h.name())
 	if c := endCause(s); c != "" {

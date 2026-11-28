@@ -34,6 +34,7 @@ const (
 	WallDowngraded  = "wall_downgraded"  // the session started below its host's wall floor
 	EgressBlocked   = "egress_blocked"   // a held request opened, or the model guard / registry gate refused a request
 	SecretMinted    = "secret_minted"    // a bound host returned a new credential replaced by a sentinel
+	SecretExposed   = "secret_exposed"   // a walled session started with an exposed secret (--expose)
 	SandboxReady    = "sandbox_ready"    // a sandbox started and its guest init answered
 	SandboxStopped  = "sandbox_stopped"  // a sandbox stopped by stop, idle_stop or max_run
 	SandboxError    = "sandbox_error"    // a sandbox failed to start, or its wall failed while running
@@ -45,14 +46,14 @@ const (
 // Kinds lists the events a config may name.
 var Kinds = []string{
 	NeedsInput, TurnDone, Exited, Failed, OOM, Memory, Started, Restored,
-	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted,
+	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted, SecretExposed,
 	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered,
 }
 
 // DefaultEvents are sent when a config names none.
 var DefaultEvents = []string{
 	NeedsInput, TurnDone, Failed, OOM, Memory,
-	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted,
+	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted, SecretExposed,
 	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered,
 }
 
@@ -169,6 +170,11 @@ func summary(ev Event) string {
 		}
 	case SecretMinted:
 		s = on + " received a newly minted credential (replaced with a sentinel)"
+	case SecretExposed:
+		s = on + " started with exposed secrets"
+		if ev.Usage != "" {
+			s += " (" + ev.Usage + ")"
+		}
 	case SandboxReady:
 		s = name + " sandbox is ready on " + ev.Host
 	case SandboxStopped:
@@ -303,6 +309,8 @@ func TestEvent(kind, dir string) (Event, error) {
 		ev.Reason = "disk low"
 	case WallDowngraded:
 		ev.Usage = "none, below process"
+	case SecretExposed:
+		ev.Usage = "OPENAI_API_KEY"
 	}
 	return ev, nil
 }
