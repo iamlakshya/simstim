@@ -102,16 +102,9 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err := checkNewSessionArgs(a); err != nil {
 		return nil, err
 	}
-	var runtimeAssets []api.RuntimeAsset
-	if len(a.RuntimeAssets) > 0 {
-		runtimeAssets = make([]api.RuntimeAsset, 0, len(a.RuntimeAssets))
-		for _, raw := range a.RuntimeAssets {
-			it, verr := validateRuntimeAsset(raw, false)
-			if verr != nil {
-				return nil, verr
-			}
-			runtimeAssets = append(runtimeAssets, it)
-		}
+	runtimeAssets, err := validateRuntimeAssets(a.RuntimeAssets)
+	if err != nil {
+		return nil, err
 	}
 	if a.DiskMax > 0 && a.DiskMax < chv.MinSessionDiskBytes {
 		return nil, UserError("bad_disk_max",
@@ -126,18 +119,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	guestHome, err := resolveMirrorGuestHome(a.GuestHome)
-	if err != nil {
-		return nil, err
-	}
-	wsGuest := "/work"
-	if strings.TrimSpace(a.WorkspaceGuest) != "" {
-		wsGuest, err = resolveMirrorWorkspaceGuest(a.WorkspaceGuest, guestHome)
-		if err != nil {
-			return nil, err
-		}
-	}
-	guestCwd, err := resolveMirrorGuestCwd(a.GuestCwd, wsGuest)
+	guestHome, wsGuest, guestCwd, err := resolveMicroVMMirrorPaths(a)
 	if err != nil {
 		return nil, err
 	}
@@ -160,22 +142,9 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	var runtimeLabel string
-	var runtimeFiles []string
-	if driver == firecracker.DriverName {
-		fb, ferr := firecracker.ResolveRuntimeBundle("")
-		if ferr != nil {
-			return nil, UserError("runtime_missing", ferr.Error(), brand.HostBinary+" wall install firecracker")
-		}
-		runtimeLabel = fb.Label
-		runtimeFiles = slices.Clone(fb.Files)
-	} else {
-		cb, cerr := chv.ResolveRuntimeBundle("")
-		if cerr != nil {
-			return nil, UserError("runtime_missing", cerr.Error(), brand.HostBinary+" wall install microvm")
-		}
-		runtimeLabel = cb.Label
-		runtimeFiles = slices.Clone(cb.Files)
+	runtimeLabel, runtimeFiles, err := resolveMicroVMRuntime(driver)
+	if err != nil {
+		return nil, err
 	}
 
 	id := NewID()
@@ -369,4 +338,59 @@ func resolveMicroVMImage(query string) (api.ImageRecord, error) {
 		"no microvm root image is stored on this host",
 		brand.Name+" image pull default <host>",
 	)
+}
+
+// validateRuntimeAssets checks the client's runtime pins for a new microvm.
+func validateRuntimeAssets(raws []api.RuntimeAsset) ([]api.RuntimeAsset, error) {
+	if len(raws) == 0 {
+		return nil, nil
+	}
+	out := make([]api.RuntimeAsset, 0, len(raws))
+	for _, raw := range raws {
+		it, err := validateRuntimeAsset(raw, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+// resolveMicroVMMirrorPaths returns the sandbox's HOME, workspace and
+// working folder, which a mirrored session (decision 0061) sets to the
+// laptop's paths. The workspace defaults to /work.
+func resolveMicroVMMirrorPaths(a NewArgs) (guestHome, wsGuest, guestCwd string, err error) {
+	guestHome, err = resolveMirrorGuestHome(a.GuestHome)
+	if err != nil {
+		return "", "", "", err
+	}
+	wsGuest = "/work"
+	if strings.TrimSpace(a.WorkspaceGuest) != "" {
+		wsGuest, err = resolveMirrorWorkspaceGuest(a.WorkspaceGuest, guestHome)
+		if err != nil {
+			return "", "", "", err
+		}
+	}
+	guestCwd, err = resolveMirrorGuestCwd(a.GuestCwd, wsGuest)
+	if err != nil {
+		return "", "", "", err
+	}
+	return guestHome, wsGuest, guestCwd, nil
+}
+
+// resolveMicroVMRuntime finds the installed runtime for driver and returns
+// its label and stored files.
+func resolveMicroVMRuntime(driver string) (label string, files []string, err error) {
+	if driver == firecracker.DriverName {
+		fb, ferr := firecracker.ResolveRuntimeBundle("")
+		if ferr != nil {
+			return "", nil, UserError("runtime_missing", ferr.Error(), brand.HostBinary+" wall install firecracker")
+		}
+		return fb.Label, slices.Clone(fb.Files), nil
+	}
+	cb, cerr := chv.ResolveRuntimeBundle("")
+	if cerr != nil {
+		return "", nil, UserError("runtime_missing", cerr.Error(), brand.HostBinary+" wall install microvm")
+	}
+	return cb.Label, slices.Clone(cb.Files), nil
 }

@@ -11,7 +11,7 @@ simstim cp ./data.csv my-server/auth-fix:data.csv
 
 A relative path on the remote side starts in the session's workspace. Folders copy recursively by default (you may also pass `-r`). Use `-f` to replace existing files at the destination.
 
-On walled sessions, SFTP runs inside the sandbox as the user `agent` over a link stream through the supervisor, and the host helper refuses direct host SFTP for walled sessions. Inside a sandbox, `~/` expands to `/home/agent/`, and `cp` only reaches `/work`, `/home/agent`, `/tmp` and `/mnt` (plus the session's workspace). Paths outside those folders or containing `..` are refused with `cp_path`.
+On walled sessions, SFTP runs inside the sandbox as the user `agent` over a link stream through the supervisor, and the host helper refuses direct host SFTP for walled sessions. Inside a sandbox, `~/` expands to the sandbox's home folder, and `cp` only reaches `/work`, that home, `/tmp`, `/mnt` and the session's workspace. The home folder is `/home/agent/`, or your laptop's home path in a [mirrored session](sandboxes.md#mirror-a-laptop-folder). Paths outside those folders or containing `..` are refused with `cp_path`.
 
 ## Size cap
 

@@ -21,7 +21,8 @@ func cpCmd() *cobra.Command {
 		Short: "Copy files or folders into or out of a session over SFTP",
 		Long: "Copies a file or folder between this machine and a session's workspace over SFTP.\n" +
 			"Name the remote side as <host>/<session>:<path>. A relative path starts in the session's workspace;\n" +
-			"inside a sandbox, ~/ expands to /home/agent/ and cp reaches /work, /home/agent, /tmp and /mnt.\n" +
+			"inside a sandbox, ~/ expands to the sandbox's home (/home/agent/, or your laptop's home path in a\n" +
+			"mirrored session) and cp reaches /work, that home, /tmp, /mnt and the session's workspace.\n" +
 			"sandbox.cp_max in config.toml caps each copy (256 MiB by default). Writes on this machine stay\n" +
 			"inside os.Root without following symbolic links, and files that can run code are flagged for review.",
 		Example: "  " + brand.Name + " cp my-vps/auth-fix:notes.md .\n" +
@@ -60,9 +61,7 @@ func cpCmd() *cobra.Command {
 			}
 			if srcRemote {
 				return runCP(cmd, srcHost+"/"+srcSess, func(ctx context.Context, h client.Host, s *client.Session) error {
-					if sizes, serr := client.ResolveSandboxSizes(client.LoadSettings(), h); serr == nil && sizes.CPMax > 0 {
-						opt.MaxBytes = sizes.CPMax
-					}
+					opt.MaxBytes = cpMaxFor(h, opt.MaxBytes)
 					sc, closer, err := client.OpenSessionSFTP(ctx, h, s)
 					if err != nil {
 						return err
@@ -77,9 +76,7 @@ func cpCmd() *cobra.Command {
 				})
 			}
 			return runCP(cmd, dstHost+"/"+dstSess, func(ctx context.Context, h client.Host, s *client.Session) error {
-				if sizes, serr := client.ResolveSandboxSizes(client.LoadSettings(), h); serr == nil && sizes.CPMax > 0 {
-					opt.MaxBytes = sizes.CPMax
-				}
+				opt.MaxBytes = cpMaxFor(h, opt.MaxBytes)
 				sc, closer, err := client.OpenSessionSFTP(ctx, h, s)
 				if err != nil {
 					return err
@@ -100,10 +97,30 @@ func cpCmd() *cobra.Command {
 	return cmd
 }
 
+// cpMaxFor returns the cp cap for h: the host's own sandbox size when one is
+// set, otherwise base.
+func cpMaxFor(h client.Host, base int64) int64 {
+	if sizes, err := client.ResolveSandboxSizes(client.LoadSettings(), h); err == nil && sizes.CPMax > 0 {
+		return sizes.CPMax
+	}
+	return base
+}
+
+// sessionCopyOptions limits a walled session's cp to its folders. A mirrored
+// session (decision 0061) has its home and workspace at the laptop's paths,
+// so ~/ expands to that home and both folders are reachable.
 func sessionCopyOptions(base client.CopyOptions, s *client.Session) client.CopyOptions {
-	if s != nil && api.IsWalled(s.Wall) {
-		base.RemoteHome = client.GuestHomeDir
-		base.AllowedRemoteRoots = client.WalledCPRoots()
+	if s == nil || !api.IsWalled(s.Wall) {
+		return base
+	}
+	base.RemoteHome = client.GuestHomeDir
+	base.AllowedRemoteRoots = client.WalledCPRoots()
+	if s.Wall.GuestHome != "" {
+		base.RemoteHome = s.Wall.GuestHome
+		base.AllowedRemoteRoots = append(base.AllowedRemoteRoots, s.Wall.GuestHome)
+	}
+	if s.Wall.WorkspaceGuest != "" {
+		base.AllowedRemoteRoots = append(base.AllowedRemoteRoots, s.Wall.WorkspaceGuest)
 	}
 	return base
 }
