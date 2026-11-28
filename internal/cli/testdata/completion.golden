@@ -358,7 +358,7 @@ doctor	Check a host's setup, and with --fix fix what it can
 ls	List hosts
 rekey	Replace a host's pinned SSH host key
 restore	Start again the sessions that a host restart stopped
-rm	Forget a host, and optionally delete its created machine
+rm	Forget a host, purge it, or delete its created machine
 set	Change named settings of a host
 show	Show a host's settings, sandbox levels and status
 start	Start the host through its provider or provider script

@@ -8,6 +8,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -124,6 +125,7 @@ func Setup(a SetupArgs) SetupResult {
 			res.Steps = append(res.Steps, Check{Name: "linger", OK: true, Detail: "already on"})
 		} else {
 			u, _ := user.Current()
+			_ = RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
 			detail := "turned on"
 			err := exec.CommandContext(context.Background(), "loginctl", "enable-linger", u.Username).Run()
 			if err != nil {
@@ -148,7 +150,7 @@ func Setup(a SetupArgs) SetupResult {
 			res.Steps = append(res.Steps, Check{Name: "terminfo " + name, OK: true, Detail: "already installed"})
 			continue
 		}
-		err := installTerminfo(src)
+		err := installTerminfoNamed(name, src)
 		ok := err == nil && HasTerminfo(name)
 		d := "installed"
 		if !ok {
@@ -159,8 +161,9 @@ func Setup(a SetupArgs) SetupResult {
 	return res
 }
 
-// installTerminfo compiles a terminfo source into ~/.terminfo.
-func installTerminfo(src string) error {
+// installTerminfoNamed compiles a terminfo source into ~/.terminfo and records
+// the added entry in footprint.json before modifying disk.
+func installTerminfoNamed(name, src string) error {
 	f, err := os.CreateTemp("", "terminfo-*")
 	if err != nil {
 		return fmt.Errorf("write the terminfo source: %w", err)
@@ -169,9 +172,51 @@ func installTerminfo(src string) error {
 	f.Close()
 	defer os.Remove(f.Name())
 	home, _ := os.UserHomeDir()
-	out, err := exec.CommandContext(context.Background(), "tic", "-x", "-o", filepath.Join(home, ".terminfo"), f.Name()).CombinedOutput()
+	tiDir := filepath.Join(home, ".terminfo")
+	beforeState := "absent"
+	if !exists(tiDir) {
+		beforeState = "dir_absent"
+	}
+	beforeFiles := terminfoFilesUnder(tiDir)
+	beforeSet := make(map[string]bool, len(beforeFiles))
+	for _, p := range beforeFiles {
+		beforeSet[p] = true
+	}
+	if name != "" {
+		_ = RecordFootprint(FootprintEntry{
+			Kind:   FootprintTerminfo,
+			Target: name,
+			Path:   expectedTerminfoPath(tiDir, name),
+			Before: beforeState,
+		})
+	}
+	out, err := exec.CommandContext(context.Background(), "tic", "-x", "-o", tiDir, f.Name()).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("tic: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	for _, p := range terminfoFilesUnder(tiDir) {
+		if !beforeSet[p] {
+			target := name
+			if target == "" {
+				target = filepath.Base(p)
+			}
+			_ = RecordFootprint(FootprintEntry{
+				Kind:   FootprintTerminfo,
+				Target: target,
+				Path:   p,
+				Before: beforeState,
+			})
+		}
+	}
 	return nil
+}
+
+func expectedTerminfoPath(tiDir, name string) string {
+	if name == "" {
+		return tiDir
+	}
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(tiDir, strconv.FormatUint(uint64(name[0]), 16), name)
+	}
+	return filepath.Join(tiDir, name[:1], name)
 }

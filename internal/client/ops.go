@@ -374,3 +374,21 @@ func (c *Conn) Folders(ctx context.Context, prefix string) (FoldersResult, error
 	err := c.Call(ctx, "folders", map[string]any{"prefix": prefix, "limit": 12}, &r)
 	return r, err
 }
+
+// PurgeResult reports what host.purge removed and what remains on the host.
+type PurgeResult = api.PurgeResult
+
+// Purge removes everything the helper put on the host (isolation spec 14.12).
+// A helper without the "purge" feature fails with wall_helper_old.
+func (c *Conn) Purge(ctx context.Context, a api.PurgeArgs) (PurgeResult, error) {
+	if !c.HasFeature(api.FeaturePurge) {
+		return PurgeResult{}, &UserError{
+			Msg:  "the helper on " + c.Host.Name + " is too old for host rm --purge",
+			Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name),
+			Code: "wall_helper_old",
+		}
+	}
+	var res PurgeResult
+	err := c.Call(ctx, "host.purge", a, &res)
+	return res, err
+}

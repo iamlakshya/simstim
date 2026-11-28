@@ -71,7 +71,7 @@ simstim attach my-vps/auth-fix      # go back to a session
 | [`host ls`](host_ls.md) | List hosts |
 | [`host rekey`](host_rekey.md) | Replace a host's pinned SSH host key |
 | [`host restore`](host_restore.md) | Start again the sessions that a host restart stopped |
-| [`host rm`](host_rm.md) | Forget a host, and optionally delete its created machine |
+| [`host rm`](host_rm.md) | Forget a host, purge it, or delete its created machine |
 | [`host set`](host_set.md) | Change named settings of a host |
 | [`host show`](host_show.md) | Show a host's settings, sandbox levels and status |
 | [`host start`](host_start.md) | Start the host through its provider or provider script |

@@ -66,6 +66,9 @@ func expandHome(p string) string {
 
 // New starts a session and returns its row.
 func New(a NewArgs) (_ *SessionInfo, err error) {
+	if err := checkDrain(a.Wall != "" && a.Wall != "none"); err != nil {
+		return nil, err
+	}
 	if err := checkNewArgs(a); err != nil {
 		return nil, err
 	}

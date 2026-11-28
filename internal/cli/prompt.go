@@ -76,21 +76,24 @@ type question struct {
 // The questions that commands ask today. A task that adds a prompt adds its
 // row here, and to the spec's table.
 var (
-	qInstallHelper = &question{cmd: "host add", flag: "--yes"}
-	qHostKey       = &question{cmd: "host add", flag: "--host-key"}
-	qHostRekey     = &question{cmd: "host rekey", flag: "--confirm"}
-	qAddAgents     = &question{cmd: "host add", flag: "--yes", keep: true}
-	qMakeFolder    = &question{cmd: "new", flag: "--mkdir"}
-	qSetupScript   = &question{cmd: "new", flag: "--setup-script", keep: true}
-	qFix           = &question{cmd: "doctor", flag: "-y"}
-	qHostFix       = &question{cmd: "host doctor", flag: "-y"}
-	qDestroy       = &question{cmd: "host destroy", flag: "-y"}
-	qHostRmDestroy = &question{cmd: "host rm", flag: "--confirm"}
-	qHostSetTrust  = &question{cmd: "host set", flag: "--confirm"}
-	qSetup         = &question{cmd: "setup", flag: "--yes"}
-	qSSHConfig     = &question{cmd: "ssh-config", flag: "--yes", keep: true}
-	qCPFlagged     = &question{cmd: "cp", flag: "--allow-flagged"}
-	qPullFlagged   = &question{cmd: "pull", flag: "--allow-flagged"}
+	qInstallHelper      = &question{cmd: "host add", flag: "--yes"}
+	qHostKey            = &question{cmd: "host add", flag: "--host-key"}
+	qHostRekey          = &question{cmd: "host rekey", flag: "--confirm"}
+	qAddAgents          = &question{cmd: "host add", flag: "--yes", keep: true}
+	qMakeFolder         = &question{cmd: "new", flag: "--mkdir"}
+	qSetupScript        = &question{cmd: "new", flag: "--setup-script", keep: true}
+	qFix                = &question{cmd: "doctor", flag: "-y"}
+	qHostFix            = &question{cmd: "host doctor", flag: "-y"}
+	qDestroy            = &question{cmd: "host destroy", flag: "-y"}
+	qHostRmDestroy      = &question{cmd: "host rm", flag: "--confirm"}
+	qHostRmPurge        = &question{cmd: "host rm", flag: "--confirm"}
+	qHostRmDeleteLogins = &question{cmd: "host rm", flag: "--delete-logins", def: false, keep: true}
+	qHostRmRootStep     = &question{cmd: "host rm", flag: "--root-step"}
+	qHostSetTrust       = &question{cmd: "host set", flag: "--confirm"}
+	qSetup              = &question{cmd: "setup", flag: "--yes"}
+	qSSHConfig          = &question{cmd: "ssh-config", flag: "--yes", keep: true}
+	qCPFlagged          = &question{cmd: "cp", flag: "--allow-flagged"}
+	qPullFlagged        = &question{cmd: "pull", flag: "--allow-flagged"}
 	// qDelete fails with input off only after the end of its old form:
 	// until then rm deletes and warns (rm.go).
 	qDelete  = &question{cmd: "rm", flag: "-y"}
@@ -99,7 +102,7 @@ var (
 )
 
 // questions lists every row, for the tests.
-var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostSetTrust, qSetup, qSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRestart}
+var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRestart}
 
 // prompter asks a command's questions on stderr, and reads the answers from
 // stdin.

@@ -150,6 +150,11 @@ func addImages(cmd *cobra.Command, p *string, usage string) {
 	markSharedFlag(cmd.Flags().Lookup("images"))
 }
 
+func addRootStep(cmd *cobra.Command, p *string, usage string) {
+	cmd.Flags().StringVar(p, "root-step", "", usage)
+	markSharedFlag(cmd.Flags().Lookup("root-step"))
+}
+
 func addIn(cmd *cobra.Command, p *string, usage string) {
 	cmd.Flags().StringVar(p, "in", "", usage)
 	markSharedFlag(cmd.Flags().Lookup("in"))

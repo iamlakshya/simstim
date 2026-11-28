@@ -33,14 +33,19 @@ func RemovalRecordPath(name string) string {
 }
 
 // RemovalRecord records completed parts of a `host rm` run so a retry after a
-// failure knows what was already deleted (cli-spec 11.3, rule 10).
+// failure knows what was already deleted (cli-spec 11.3, rule 10; isolation spec 14.12).
 type RemovalRecord struct {
-	Host           string    `json:"host"`
-	Provider       string    `json:"provider,omitempty"`
-	MachineID      string    `json:"machine_id,omitempty"`
-	MachineCreated string    `json:"machine_created,omitempty"`
-	Destroyed      bool      `json:"destroyed,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	Host            string    `json:"host"`
+	Provider        string    `json:"provider,omitempty"`
+	MachineID       string    `json:"machine_id,omitempty"`
+	MachineCreated  string    `json:"machine_created,omitempty"`
+	Destroyed       bool      `json:"destroyed,omitempty"`
+	PurgeHostDone   bool      `json:"purge_host_done,omitempty"`
+	PurgeRootDone   bool      `json:"purge_root_done,omitempty"`
+	PurgeLoginsDone bool      `json:"purge_logins_done,omitempty"`
+	PurgeLoginFiles []string  `json:"purge_login_files,omitempty"`
+	PurgeRemoved    []string  `json:"purge_removed,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // LoadRemovalRecord reads a host's removal record. It returns (zero, false, nil)
@@ -334,5 +339,7 @@ func ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
 		return err
 	}
 	_ = DeleteRemovalRecord(prev.Name)
+	_ = DeleteBaseline(prev.Name)
+	_ = DeleteRootSteps(prev.Name)
 	return CleanupHostFiles(ctx, prev)
 }

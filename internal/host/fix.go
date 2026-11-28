@@ -85,6 +85,7 @@ func lingerFix() []fixItem {
 	return []fixItem{{Fix: api.Fix{ID: "linger", Problem: "linger is off, so sessions stop when your last login on the host ends",
 		Action: "turn on linger for " + u.Username + " with loginctl, without sudo; if the host needs root for it, the fix says so", Command: cmd},
 		run: func() error {
+			_ = RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
 			out, err := exec.CommandContext(context.Background(), "loginctl", "enable-linger", u.Username).CombinedOutput()
 			if err == nil && lingerOn() {
 				return nil
@@ -131,7 +132,7 @@ func terminfoFix(src string) []fixItem {
 	}
 	f.Action = "compile this computer's " + name + " entry into ~/.terminfo on the host"
 	f.Command = "tic -x -o ~/.terminfo <the entry>"
-	return []fixItem{{Fix: f, run: func() error { return installTerminfo(src) }}}
+	return []fixItem{{Fix: f, run: func() error { return installTerminfoNamed(name, src) }}}
 }
 
 // helperDirs lists the installed helper versions, newest first.

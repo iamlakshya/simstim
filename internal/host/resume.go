@@ -61,6 +61,9 @@ func Resume(a api.ResumeArgs) (*ResumeResult, error) {
 	if err := CheckCaller(); err != nil {
 		return nil, err
 	}
+	if err := checkDrain(false); err != nil {
+		return nil, err
+	}
 	// A second resume of the session, such as a key pressed twice, would
 	// stop the first's new holder, or save over its manifest.
 	unlock, err := lockSession(id)

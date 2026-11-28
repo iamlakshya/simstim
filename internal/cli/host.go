@@ -276,11 +276,11 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h cl
 	step := func(format string, a ...any) { fmt.Fprintf(w, "  "+format+"\n", a...) }
 	fmt.Fprintf(w, "Connecting to %s (%s)…\n", h.Name, h.Target())
 	start := time.Now()
-	pctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
 	saved := false
 	createdPin, err := pinBeforeConnect(pctx, pr, h, pinOpts, step)
 	if err != nil {
-		cancel()
+		pcancel()
 		return nil, err
 	}
 	if createdPin {
@@ -292,49 +292,27 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h cl
 	}
 	s, err := client.HostTransport(pctx, h, true)
 	if err != nil {
-		cancel()
+		pcancel()
 		return nil, err
 	}
 	p, err := client.Probe(pctx, s)
-	cancel()
+	pcancel()
 	if err != nil {
 		return nil, err
 	}
 	step("✓ connected in %s: %s/%s", time.Since(start).Round(time.Millisecond), p.OS, p.Arch)
+	var baseline client.HostBaseline
+	var hasBaseline bool
 	if !p.Installed {
-		if p.DigestMismatch {
-			step("✕ %s %s on %s does not match this client's digest; reinstalling", brand.HostBinary, client.HelperVersion(), h.Name)
-		}
-		bin, ok := helpers.For(p.OS, p.Arch)
-		if !ok {
-			return nil, &client.UserError{Msg: fmt.Sprintf("no helper for %s/%s in this build", p.OS, p.Arch), Hint: "Use a Linux host on amd64 or arm64.", Code: "no_helper"}
-		}
-		fmt.Fprintf(w, "\n%s needs a small helper on the host to keep sessions alive.\n", brand.DisplayName)
-		fmt.Fprintf(w, "    What   %s %s, %.1f MB, SHA-256 checked\n", brand.HostBinary, client.HelperVersion(), float64(len(bin))/1e6)
-		fmt.Fprintf(w, "    Where  ~/.local/share/%s/bin/%s/\n", brand.Name, client.HelperVersion())
-		fmt.Fprintf(w, "    Also   keep sessions running after you log out, and install this\n")
-		fmt.Fprintf(w, "           terminal's terminfo\n")
-		fmt.Fprintf(w, "  Nothing listens on the network. To remove it later, delete ~/.local/share/%s on the host.\n\n", brand.Name)
-		ok, err := consent("Install it?")
-		if err != nil {
+		if err := installHostHelper(ctx, w, s, h, p, consent, step, log, &baseline, &hasBaseline); err != nil {
 			return nil, err
 		}
-		if !ok {
-			return nil, &client.UserError{Msg: "cancelled; nothing was installed", Hint: brand.Name + " host add " + h.Name, Code: "cancelled", Kind: client.KindCancelled}
-		}
-		ictx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		err = client.Install(ictx, s, p)
-		cancel()
-		if err != nil {
-			return nil, err
-		}
-		step("✓ installed %s %s", brand.HostBinary, client.HelperVersion())
-		log.Add("installed the helper on %s", h.Name)
 	} else {
 		step("✓ %s %s is already installed", brand.HostBinary, client.HelperVersion())
+		baseline, hasBaseline = captureAddBaseline(ctx, s)
 	}
-	dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
+	dctx, dcancel := context.WithTimeout(ctx, 60*time.Second)
+	defer dcancel()
 	stopSSHMaster(dctx, h)
 	conn, err := client.Dial(dctx, h, true)
 	if err != nil {
@@ -368,9 +346,55 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h cl
 	if err := client.SaveHost(ctx, h); err != nil {
 		return nil, err
 	}
+	if hasBaseline {
+		_ = client.SaveBaseline(h.Name, baseline)
+	}
 	saved = true
 	log.Add("saved the host %s", h.Name)
 	return client.CleanAgentChecks(checks), nil
+}
+
+func captureAddBaseline(ctx context.Context, s client.Transport) (client.HostBaseline, bool) {
+	bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	b, err := client.CaptureBaseline(bctx, s)
+	if err != nil {
+		return client.HostBaseline{}, false
+	}
+	return b, true
+}
+
+func installHostHelper(ctx context.Context, w io.Writer, s client.Transport, h client.Host, p client.Platform, consent func(q string) (bool, error), step func(string, ...any), log *onboard.Log, baseline *client.HostBaseline, hasBaseline *bool) error {
+	if p.DigestMismatch {
+		step("✕ %s %s on %s does not match this client's digest; reinstalling", brand.HostBinary, client.HelperVersion(), h.Name)
+	}
+	bin, ok := helpers.For(p.OS, p.Arch)
+	if !ok {
+		return &client.UserError{Msg: fmt.Sprintf("no helper for %s/%s in this build", p.OS, p.Arch), Hint: "Use a Linux host on amd64 or arm64.", Code: "no_helper"}
+	}
+	fmt.Fprintf(w, "\n%s needs a small helper on the host to keep sessions alive.\n", brand.DisplayName)
+	fmt.Fprintf(w, "    What   %s %s, %.1f MB, SHA-256 checked\n", brand.HostBinary, client.HelperVersion(), float64(len(bin))/1e6)
+	fmt.Fprintf(w, "    Where  ~/.local/share/%s/bin/%s/\n", brand.Name, client.HelperVersion())
+	fmt.Fprintf(w, "    Also   keep sessions running after you log out, and install this\n")
+	fmt.Fprintf(w, "           terminal's terminfo\n")
+	fmt.Fprintf(w, "  Nothing listens on the network. To remove everything later, run `%s host rm %s --purge`.\n\n", brand.Name, client.ShellQuote(h.Name))
+	ok, err := consent("Install it?")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &client.UserError{Msg: "cancelled; nothing was installed", Hint: brand.Name + " host add " + h.Name, Code: "cancelled", Kind: client.KindCancelled}
+	}
+	*baseline, *hasBaseline = captureAddBaseline(ctx, s)
+	ictx, icancel := context.WithTimeout(ctx, 5*time.Minute)
+	err = client.Install(ictx, s, p)
+	icancel()
+	if err != nil {
+		return err
+	}
+	step("✓ installed %s %s", brand.HostBinary, client.HelperVersion())
+	log.Add("installed the helper on %s", h.Name)
+	return nil
 }
 
 func firstRuntimeURL(items []api.RuntimeAsset) string {

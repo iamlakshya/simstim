@@ -1,0 +1,162 @@
+package host
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+func TestFootprintRecordDeduplicatesAndPreservesInitialBefore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+
+	if entries, err := LoadFootprint(); err != nil || len(entries) != 0 {
+		t.Fatalf("empty LoadFootprint = %v, %v", entries, err)
+	}
+	if err := RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: "dev", Before: "off"}); err != nil {
+		t.Fatalf("RecordFootprint linger: %v", err)
+	}
+	// Recording the same kind+target+path again keeps the first Before value.
+	if err := RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: "dev", Before: "on"}); err != nil {
+		t.Fatalf("RecordFootprint duplicate: %v", err)
+	}
+	if err := RecordFootprint(FootprintEntry{Kind: FootprintSlice, Target: brand.Slice, Before: "none"}); err != nil {
+		t.Fatalf("RecordFootprint slice: %v", err)
+	}
+	entries, err := LoadFootprint()
+	if err != nil {
+		t.Fatalf("LoadFootprint: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries len = %d, want 2: %+v", len(entries), entries)
+	}
+	if entries[0].Kind != FootprintLinger || entries[0].Before != "off" || entries[0].At.IsZero() {
+		t.Errorf("entries[0] = %+v, want linger before=off with timestamp", entries[0])
+	}
+	if entries[1].Kind != FootprintSlice || entries[1].Before != "none" {
+		t.Errorf("entries[1] = %+v, want slice before=none", entries[1])
+	}
+}
+
+func TestDrainMarkBlocksStartsWhilePurgeRuns(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+
+	// Without drain.json, both walled and unwalled pass.
+	if err := checkDrain(false); err != nil {
+		t.Fatalf("checkDrain(false) without mark = %v", err)
+	}
+	if err := checkDrain(true); err != nil {
+		t.Fatalf("checkDrain(true) without mark = %v", err)
+	}
+
+	// Non-purge drain refuses walled starts, allows unwalled.
+	unlock, err := lockPlace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDrainMark("kernel update"); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+
+	if err := checkDrain(false); err != nil {
+		t.Errorf("non-purge drain refused unwalled start: %v", err)
+	}
+	var pe *proto.Error
+	if err := checkDrain(true); !errors.As(err, &pe) || pe.Code != "draining" {
+		t.Errorf("non-purge drain walled = %v, want draining", err)
+	}
+
+	// Purge drain refuses EVERY start (walled or unwalled), including host.New.
+	unlock, err = lockPlace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDrainMark(DrainReasonPurge); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+
+	for _, walled := range []bool{false, true} {
+		if err := checkDrain(walled); !errors.As(err, &pe) || pe.Code != "draining" {
+			t.Errorf("purge drain(walled=%v) = %v, want draining", walled, err)
+		}
+	}
+	if _, err := New(NewArgs{Wall: "none", Argv: []string{"/bin/sh", "-c", "true"}}); !errors.As(err, &pe) || pe.Code != "draining" {
+		t.Errorf("New(none) while purging = %v, want draining", err)
+	}
+	if _, err := New(NewArgs{Wall: "process", Argv: []string{"/bin/sh", "-c", "true"}}); !errors.As(err, &pe) || pe.Code != "draining" {
+		t.Errorf("New(process) while purging = %v, want draining", err)
+	}
+
+	// Clearing the mark restores starts.
+	unlock, err = lockPlace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clearDrainMark(); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	if err := checkDrain(false); err != nil {
+		t.Errorf("after clearDrainMark: %v", err)
+	}
+	if _, err := os.Stat(paths.DrainFile()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("drain.json still exists: %v", err)
+	}
+}
+
+func TestUndoFootprintNewestFirstAndSafeTerminfoRemoval(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+
+	// Create two terminfo entries and an unrelated file outside ~/.terminfo.
+	tiA := filepath.Join(home, ".terminfo", "x", "xterm-a")
+	tiB := filepath.Join(home, ".terminfo", "x", "xterm-b")
+	outside := filepath.Join(home, "keep-me.txt")
+	for _, p := range []string{tiA, tiB, outside} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	entries := []FootprintEntry{
+		{Kind: FootprintTerminfo, Target: "xterm-a", Path: tiA, Before: "dir_absent"},
+		{Kind: FootprintTerminfo, Target: "xterm-b", Path: tiB, Before: "absent"},
+		// Path outside ~/.terminfo must be ignored by undoFootprint.
+		{Kind: FootprintTerminfo, Target: "evil", Path: outside, Before: "absent"},
+		// Pre-existing terminfo entry must not be deleted.
+		{Kind: FootprintTerminfo, Target: "preexisting", Path: tiA, Before: "present"},
+	}
+	var res api.PurgeResult
+	undoFootprint(entries, &res)
+
+	// Newest-first order: xterm-b removed before xterm-a.
+	wantOrder := []string{"~/.terminfo/x/xterm-b", "~/.terminfo/x/xterm-a"}
+	if !slices.Equal(res.Removed, wantOrder) {
+		t.Errorf("undoFootprint removed = %v, want %v", res.Removed, wantOrder)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".terminfo")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("empty ~/.terminfo was not removed: %v", err)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Errorf("file outside ~/.terminfo was touched: %v", err)
+	}
+}

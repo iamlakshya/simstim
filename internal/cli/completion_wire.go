@@ -45,6 +45,11 @@ var (
 		{api.ImagesFetchHost, "Download runtime files on the host only"},
 		{api.ImagesFetchLaptop, "Download on the laptop and upload to the host"},
 	}
+	rootStepItems = []compItem{
+		{"run", "Run the recorded root undo script over sudo"},
+		{"print", "Write the root undo script to disk instead of running it"},
+		{"skip", "Leave recorded root changes in place"},
+	}
 	alertFormatItems = []compItem{
 		{"json", "Raw event JSON"},
 		{"slack", "Slack incoming webhook"},
@@ -230,6 +235,7 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"setup"}, flag: "host", fn: completeHosts},
 		{path: []string{"host", "set"}, flag: "confirm", fn: completeConfirmHost},
 		{path: []string{"host", "rm"}, flag: "confirm", fn: completeConfirmHost},
+		{path: []string{"host", "rm"}, flag: "root-step", fn: completeFixed(rootStepItems)},
 		{path: []string{"host", "rekey"}, flag: "confirm", fn: completeConfirmHost},
 		{path: []string{"new"}, flag: "agent", fn: completeAgents},
 		{path: []string{"new"}, flag: "in", fn: completeSessions},

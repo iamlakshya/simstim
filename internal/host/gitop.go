@@ -31,6 +31,7 @@ const (
 	gitOpWorktreeAdd     = "worktree.add"
 	gitOpWorktreeRemove  = "worktree.remove"
 	gitOpWorktreeDiscard = "worktree.discard"
+	gitOpWorktreeUnsaved = "worktree.unsaved"
 	gitOpRepoInfo        = api.GitOpRepoInfo
 	gitOpBundleCreate    = api.GitOpBundleCreate
 	gitOpSeedClone       = api.GitOpSeedClone
@@ -70,6 +71,13 @@ var gitOpKinds = []*gitOpKind{
 			return gitOpAnswer{}, err
 		}
 		return gitOpAnswer{}, discardWorktreeHere(r.Git)
+	}},
+	{gitOpWorktreeUnsaved, time.Minute, func(r gitOpRequest, _ func(*GitInfo)) (gitOpAnswer, error) {
+		if err := gitVersionGate(); err != nil {
+			return gitOpAnswer{}, err
+		}
+		detail, err := checkWorktreeUnsavedHere(r.WorktreeCheck)
+		return gitOpAnswer{Result: detail}, err
 	}},
 	{gitOpRepoInfo, time.Minute, func(r gitOpRequest, _ func(*GitInfo)) (a gitOpAnswer, err error) {
 		a.Repo, err = repoInfo(r.Dir, r.Changes)
@@ -125,6 +133,8 @@ type gitOpRequest struct {
 	Seed *seedCloneArgs `json:"seed,omitempty"`
 	// Unpulled is repo.unpulled's request.
 	Unpulled *unpulledArgs `json:"unpulled,omitempty"`
+	// WorktreeCheck is worktree.unsaved's request.
+	WorktreeCheck *worktreeCheckArgs `json:"worktree_check,omitempty"`
 	// DeadlineMS is the operation's deadline, in milliseconds, which the
 	// child keeps itself. It may only shorten the operation's own.
 	DeadlineMS int64 `json:"deadline_ms,omitempty"`

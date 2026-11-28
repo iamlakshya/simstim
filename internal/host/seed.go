@@ -118,6 +118,9 @@ func StartDeferred(a api.SessionStartArgs) (*SessionInfo, error) {
 	if err := CheckCaller(); err != nil {
 		return nil, err
 	}
+	if err := checkDrain(false); err != nil {
+		return nil, err
+	}
 	if !validID(a.ID) {
 		return nil, UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
 	}

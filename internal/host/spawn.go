@@ -68,6 +68,9 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 	if err := CheckCaller(); err != nil {
 		return nil, err
 	}
+	if err := checkDrain(true); err != nil {
+		return nil, err
+	}
 	if err := checkNewArgs(a); err != nil {
 		return nil, err
 	}

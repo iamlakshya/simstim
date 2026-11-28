@@ -185,7 +185,8 @@ func limitSessions(limit int64) error {
 	if limit <= 0 {
 		return nil
 	}
-	if have, ok := sliceBytes("memory.max"); ok && have == limit {
+	have, haveOK := sliceBytes("memory.max")
+	if haveOK && have == limit {
 		return nil
 	}
 	if !memoryDelegated() {
@@ -194,6 +195,11 @@ func limitSessions(limit int64) error {
 	if used, ok := sliceBytes("memory.current"); ok && used > limit {
 		return fmt.Errorf("the sessions use %s together, more than the new limit of %s, so a later start sets it", mibText(used), mibText(limit))
 	}
+	before := "none"
+	if haveOK && have > 0 {
+		before = strconv.FormatInt(have, 10)
+	}
+	_ = RecordFootprint(FootprintEntry{Kind: FootprintSlice, Target: brand.Slice, Before: before})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if out, err := systemctl(ctx, sliceLimitArgs(limit)...); err != nil {

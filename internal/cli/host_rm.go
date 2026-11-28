@@ -19,12 +19,17 @@ func hostRmCmd() *cobra.Command {
 	var opts hostRmOptions
 	cmd := &cobra.Command{
 		Use:   "rm <host>",
-		Short: "Forget a host, and optionally delete its created machine",
+		Short: "Forget a host, purge it, or delete its created machine",
 		Long: "Removes a host from hosts.toml and cleans up its generated SSH config and pinned\n" +
-			"host key. On a host made by `host create`, at a terminal it asks whether to delete\n" +
-			"the machine too. Pass --destroy to delete the machine (and --confirm <host> when\n" +
-			"input is off). Refuses to delete a machine while a session is working unless --force.",
+			"host key, listing any configured secrets to rotate. On a host made by `host create`,\n" +
+			"at a terminal it asks whether to delete the machine too.\n\n" +
+			"Pass --purge to remove everything " + brand.Name + " put on the host (sessions, units,\n" +
+			"footprint changes and helper folders), check the home folder against its baseline,\n" +
+			"and then forget the host. Pass --destroy to delete a created machine. Both ask for\n" +
+			"the typed host name (or --confirm <host> when input is off) and refuse while a\n" +
+			"session is working (or, for --purge, while unsaved work remains) unless --force.",
 		Example: "  " + brand.Name + " host rm my-vps\n" +
+			"  " + brand.Name + " host rm my-vps --purge --confirm my-vps\n" +
 			"  " + brand.Name + " host rm my-vps --destroy --confirm my-vps",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -32,8 +37,11 @@ func hostRmCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&opts.destroy, "destroy", false, "delete the machine that `host create` made, then forget the host")
-	addForce(cmd, &opts.force, "delete the machine even while a session is working (with --destroy)")
-	addConfirm(cmd, &opts.confirm, "type the host's name here instead of at the prompt (with --destroy)")
+	cmd.Flags().BoolVar(&opts.purge, "purge", false, "remove everything "+brand.Name+" put on the host, then forget it")
+	addForce(cmd, &opts.force, "continue even while a session is working or has unsaved work (with --destroy or --purge)")
+	addConfirm(cmd, &opts.confirm, "type the host's name here instead of at the prompt (with --destroy or --purge)")
+	cmd.Flags().BoolVar(&opts.deleteLogins, "delete-logins", false, "delete agent login files on the host without asking (with --purge)")
+	addRootStep(cmd, &opts.rootStep, "what to do with recorded root steps: run, print or skip (with --purge)")
 	return cmd
 }
 
@@ -58,10 +66,13 @@ func hostDestroyCmd() *cobra.Command {
 }
 
 type hostRmOptions struct {
-	destroy    bool
-	force      bool
-	confirm    string
-	viaDestroy bool
+	destroy      bool
+	purge        bool
+	force        bool
+	confirm      string
+	deleteLogins bool
+	rootStep     string
+	viaDestroy   bool
 }
 
 // destroyHost deletes the machine behind the host name and forgets the host.
@@ -94,9 +105,13 @@ func rmHost(ctx context.Context, p *prompter, name string, opts hostRmOptions) e
 	prev := cloneHost(h)
 
 	if opts.confirm != "" && opts.confirm != h.Name {
+		mode := "--destroy"
+		if opts.purge {
+			mode = "--purge"
+		}
 		return &client.UserError{
 			Msg:  fmt.Sprintf("--confirm %q does not match the host name %q", opts.confirm, h.Name),
-			Hint: fmt.Sprintf("%s host rm %s --destroy --confirm %s", brand.Name, client.ShellQuote(h.Name), client.ShellQuote(h.Name)),
+			Hint: fmt.Sprintf("%s host rm %s %s --confirm %s", brand.Name, client.ShellQuote(h.Name), mode, client.ShellQuote(h.Name)),
 			Code: "bad_value",
 			Kind: client.KindUsage,
 		}
@@ -108,6 +123,10 @@ func rmHost(ctx context.Context, p *prompter, name string, opts hostRmOptions) e
 			Code: "not_created",
 			Kind: client.KindUsage,
 		}
+	}
+
+	if opts.purge {
+		return rmPurge(ctx, p, prev, opts)
 	}
 
 	// Plain added host, or non-interactive forget of a created host without --destroy.
@@ -128,18 +147,44 @@ func rmHost(ctx context.Context, p *prompter, name string, opts hostRmOptions) e
 
 func checkRmFlags(name string, opts hostRmOptions) error {
 	q := client.ShellQuote(name)
-	if opts.confirm != "" && !opts.destroy {
+	if opts.confirm != "" && !opts.destroy && !opts.purge {
 		return &client.UserError{
-			Msg:  "--confirm needs --destroy",
+			Msg:  "--confirm needs --destroy or --purge",
 			Hint: fmt.Sprintf("%s host rm %s --destroy --confirm %s", brand.Name, q, q),
 			Code: "bad_value",
 			Kind: client.KindUsage,
 		}
 	}
-	if opts.force && !opts.destroy {
+	if opts.force && !opts.destroy && !opts.purge {
 		return &client.UserError{
-			Msg:  "--force needs --destroy",
+			Msg:  "--force needs --destroy or --purge",
 			Hint: fmt.Sprintf("%s host rm %s --destroy --force", brand.Name, q),
+			Code: "bad_value",
+			Kind: client.KindUsage,
+		}
+	}
+	if opts.deleteLogins && !opts.purge {
+		return &client.UserError{
+			Msg:  "--delete-logins needs --purge",
+			Hint: fmt.Sprintf("%s host rm %s --purge --delete-logins", brand.Name, q),
+			Code: "bad_value",
+			Kind: client.KindUsage,
+		}
+	}
+	if opts.rootStep != "" && !opts.purge {
+		return &client.UserError{
+			Msg:  "--root-step needs --purge",
+			Hint: fmt.Sprintf("%s host rm %s --purge --root-step %s", brand.Name, q, opts.rootStep),
+			Code: "bad_value",
+			Kind: client.KindUsage,
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(opts.rootStep)) {
+	case "", "run", "print", "skip":
+	default:
+		return &client.UserError{
+			Msg:  fmt.Sprintf("--root-step %q must be run, print or skip", opts.rootStep),
+			Hint: fmt.Sprintf("%s host rm %s --purge --root-step print", brand.Name, q),
 			Code: "bad_value",
 			Kind: client.KindUsage,
 		}
@@ -386,4 +431,11 @@ func refuseIfWorking(ctx context.Context, h client.Host, lc client.Lifecycle, vi
 		}
 	}
 	return insp.sessions, nil
+}
+
+func purgePlural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }

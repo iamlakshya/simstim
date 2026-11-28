@@ -174,6 +174,8 @@ func ForgetHost(ctx context.Context, name string) error {
 	}
 	unlock()
 	_ = DeleteRemovalRecord(name)
+	_ = DeleteBaseline(name)
+	_ = DeleteRootSteps(name)
 	return CleanupHostFiles(bg, *gone)
 }
 

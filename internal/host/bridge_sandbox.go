@@ -9,9 +9,9 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-// sandboxFeatures are the bridge features for sandboxes and runtime delivery
-// (isolation spec 10.5 and 14.9.3).
-var sandboxFeatures = []string{"sandbox", "arm", "runtime", "spawn"}
+// sandboxFeatures are the bridge features for sandboxes, runtime delivery and
+// host purge (isolation spec 10.5, 14.9.3 and 14.12).
+var sandboxFeatures = []string{"sandbox", "arm", "runtime", "spawn", api.FeaturePurge}
 
 func init() { Features = append(Features, sandboxFeatures...) }
 
@@ -84,6 +84,16 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 		}
 		info, err := RepoInfoForDir(a.Dir, a.Changes)
 		b.reply(req.ID, info, err)
+	case "host.purge":
+		var a api.PurgeArgs
+		if len(req.Args) > 0 {
+			if err := json.Unmarshal(req.Args, &a); err != nil {
+				b.reply(req.ID, nil, UserError("bad_request", "the host.purge request is not valid JSON", "Update the client."))
+				return true
+			}
+		}
+		res, err := Purge(a)
+		b.reply(req.ID, res, err)
 	default:
 		return false
 	}

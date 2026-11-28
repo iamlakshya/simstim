@@ -1,0 +1,252 @@
+package client
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/brand"
+)
+
+// RootStepRecord records root steps applied to a host so `host rm --purge`
+// can run, print or skip their undo script (isolation spec 14.4.5, 14.12).
+type RootStepRecord struct {
+	Host         string    `json:"host"`
+	User         string    `json:"user,omitempty"`
+	Steps        []string  `json:"steps,omitempty"`
+	UndoScript   string    `json:"undo_script,omitempty"`
+	UndoPath     string    `json:"undo_path,omitempty"`
+	ScriptSHA256 string    `json:"script_sha256,omitempty"`
+	Mode         string    `json:"mode,omitempty"`
+	AppliedAt    time.Time `json:"applied_at,omitempty"`
+}
+
+// RootStepsPath returns the laptop path of host's recorded root steps.
+func RootStepsPath(hostName string) string {
+	return filepath.Join(HostStateDir(hostName), "root-steps.json")
+}
+
+// LoadRootSteps reads host's recorded root steps. Returns (zero, false, nil)
+// when no record exists.
+func LoadRootSteps(hostName string) (RootStepRecord, bool, error) {
+	p := RootStepsPath(hostName)
+	b, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return RootStepRecord{}, false, nil
+	}
+	if err != nil {
+		return RootStepRecord{}, false, fmt.Errorf("read %s: %w", p, err)
+	}
+	var rec RootStepRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return RootStepRecord{}, false, fmt.Errorf("parse %s: %w", p, err)
+	}
+	return rec, true, nil
+}
+
+// SaveRootSteps atomically saves a host's root-step record with mode 0600.
+func SaveRootSteps(rec RootStepRecord) error {
+	if rec.AppliedAt.IsZero() {
+		rec.AppliedAt = time.Now().UTC()
+	}
+	b, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode root-steps record: %w", err)
+	}
+	b = append(b, '\n')
+	return writePrivateAtomic(RootStepsPath(rec.Host), b)
+}
+
+// DeleteRootSteps removes host's root-step record if present.
+func DeleteRootSteps(hostName string) error {
+	p := RootStepsPath(hostName)
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove %s: %w", p, err)
+	}
+	return nil
+}
+
+var safeUnixUserRE = regexp.MustCompile(`^[a-z_][a-z0-9._-]{0,31}$`)
+
+// RootUndoScript builds the POSIX shell undo script for rec, returning "" when
+// rec contains no actionable undo steps.
+func RootUndoScript(rec RootStepRecord) string {
+	if s := strings.TrimSpace(rec.UndoScript); s != "" {
+		if !strings.HasSuffix(s, "\n") {
+			s += "\n"
+		}
+		return s
+	}
+	if p := strings.TrimSpace(rec.UndoPath); p != "" {
+		return fmt.Sprintf("#!/bin/sh\nset -e\nsh %s\n", SingleQuotePOSIX(p))
+	}
+	if safeUnixUserRE.MatchString(rec.User) {
+		p := fmt.Sprintf("/var/lib/%s/root-steps/%s/undo.sh", brand.Name, rec.User)
+		return fmt.Sprintf("#!/bin/sh\nset -e\nsh %s\n", SingleQuotePOSIX(p))
+	}
+	return ""
+}
+
+// ScriptSHA256 returns the lowercase hex SHA-256 of script.
+func ScriptSHA256(script string) string {
+	sum := sha256.Sum256([]byte(script))
+	return hex.EncodeToString(sum[:])
+}
+
+// SingleQuotePOSIX wraps s in POSIX single quotes, escaping each embedded
+// single quote as '\” (isolation spec 14.4.4).
+func SingleQuotePOSIX(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// WriteRootUndoScript writes script into dir/<brand>-root-undo-<host>.sh with
+// mode 0600 and returns its path and SHA-256 hex digest.
+func WriteRootUndoScript(dir, hostName, script string) (path, sum string, err error) {
+	safe := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			return r
+		}
+		return '-'
+	}, hostName)
+	if safe == "" {
+		safe = "host"
+	}
+	path = filepath.Join(dir, fmt.Sprintf("%s-root-undo-%s.sh", brand.Name, safe))
+	if err := writePrivateAtomic(path, []byte(script)); err != nil {
+		return "", "", err
+	}
+	return path, ScriptSHA256(script), nil
+}
+
+// RunRootScript executes script via /usr/bin/sudo /bin/sh -c '<script>' on h.
+// For interactive SSH hosts it allocates a TTY (`ssh -t`) so sudo can prompt
+// for a password directly without passing the password through the client
+// (isolation spec 14.4.4).
+func RunRootScript(ctx context.Context, h Host, t Transport, script string, interactive bool) error {
+	remote := "/usr/bin/sudo /bin/sh -c " + SingleQuotePOSIX(script)
+	if s, ok := t.(*SSH); ok && interactive && InputAllowed(ctx) {
+		cmd, err := s.Command(ctx, remote, "-t")
+		if err != nil {
+			return err
+		}
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return &UserError{
+				Msg:  fmt.Sprintf("the root undo step failed on %s: %v", h.Name, err),
+				Hint: fmt.Sprintf("%s host rm %s --purge --root-step print", brand.Name, ShellQuote(h.Name)),
+				Code: "root_step_failed",
+			}
+		}
+		return nil
+	}
+	if _, err := t.Run(ctx, remote, nil); err != nil {
+		return &UserError{
+			Msg:  fmt.Sprintf("the root undo step failed on %s: %v", h.Name, err),
+			Hint: fmt.Sprintf("%s host rm %s --purge --root-step print", brand.Name, ShellQuote(h.Name)),
+			Code: "root_step_failed",
+		}
+	}
+	return nil
+}
+
+// AllowedAgentLoginFiles returns the sorted, deduplicated set of credential
+// file paths declared in agents.Table (all beginning with "~/").
+func AllowedAgentLoginFiles() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, a := range agents.Table {
+		if a.Setup == nil {
+			continue
+		}
+		for _, f := range a.Setup.LoginFiles {
+			if strings.HasPrefix(f, "~/") && !seen[f] {
+				seen[f] = true
+				out = append(out, f)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// ValidateAgentLoginFiles checks that every path in files is a known agent
+// login file from agents.Table, refusing anything outside that allowlist so a
+// compromised host can never direct deletion of arbitrary files.
+func ValidateAgentLoginFiles(files []string) ([]string, error) {
+	allowed := map[string]bool{}
+	for _, f := range AllowedAgentLoginFiles() {
+		allowed[f] = true
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range files {
+		if !allowed[f] {
+			return nil, fmt.Errorf("refused to delete unknown login file %q", f)
+		}
+		if !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// ProbeAgentLoginFiles checks which allowlisted agent login files exist on t.
+// Used when `host rm --purge` resumes after the helper has already been removed.
+func ProbeAgentLoginFiles(ctx context.Context, t Transport) ([]string, error) {
+	all := AllowedAgentLoginFiles()
+	if len(all) == 0 {
+		return nil, nil
+	}
+	var b strings.Builder
+	for _, f := range all {
+		rel := strings.TrimPrefix(f, "~/")
+		fmt.Fprintf(&b, `[ -f "$HOME/"%s ] && printf '%%s\n' %s; `, SingleQuotePOSIX(rel), SingleQuotePOSIX(f))
+	}
+	b.WriteString("true")
+	out, err := t.Run(ctx, b.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			found = append(found, line)
+		}
+	}
+	return ValidateAgentLoginFiles(found)
+}
+
+// DeleteAgentLoginFiles removes the validated agent login files from the host
+// over t.
+func DeleteAgentLoginFiles(ctx context.Context, t Transport, files []string) error {
+	valid, err := ValidateAgentLoginFiles(files)
+	if err != nil {
+		return err
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	args := make([]string, 0, len(valid))
+	for _, f := range valid {
+		rel := strings.TrimPrefix(f, "~/")
+		args = append(args, `"$HOME/"`+SingleQuotePOSIX(rel))
+	}
+	cmd := "rm -f -- " + strings.Join(args, " ")
+	if _, err := t.Run(ctx, cmd, nil); err != nil {
+		return fmt.Errorf("delete agent login files: %w", err)
+	}
+	return nil
+}

@@ -212,3 +212,71 @@ func atoi(s string) int {
 	}
 	return n
 }
+
+// worktreeCheckArgs asks git-op worktree.unsaved to check one worktree for
+// uncommitted changes or unpushed commits.
+type worktreeCheckArgs struct {
+	RepoRoot string `json:"repo_root,omitempty"`
+	Worktree string `json:"worktree"`
+	Branch   string `json:"branch,omitempty"`
+	BaseSHA  string `json:"base_sha,omitempty"`
+}
+
+func checkWorktreeUnsaved(a *worktreeCheckArgs) (string, error) {
+	ans, err := gitOp(gitOpWorktreeUnsaved, gitOpRequest{WorktreeCheck: a})
+	if err != nil {
+		return "", err
+	}
+	return ans.Result, nil
+}
+
+// checkWorktreeUnsavedHere runs inside git-op (hooks off, gitVersionGate
+// passed). It returns a non-empty summary when a.Worktree has uncommitted
+// changes or commits not pushed to any remote.
+func checkWorktreeUnsavedHere(a *worktreeCheckArgs) (string, error) {
+	if a == nil || a.Worktree == "" || !exists(a.Worktree) {
+		return "", nil
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		return "", UserError("no_git", "git is not installed on this host", "Install git on the host, or purge with --force.")
+	}
+	dirty, err := git(a.Worktree, "status", "--porcelain")
+	if err != nil {
+		return "", asUserError(err, "worktree", "Check the worktree on the host with git status.")
+	}
+	dirtyCount := countLines(dirty)
+
+	unpushed := 0
+	if a.RepoRoot != "" && a.BaseSHA != "" && a.Branch != "" {
+		out, err := git(a.RepoRoot, "rev-list", "--count", a.BaseSHA+".."+a.Branch, "--not", "--remotes")
+		if err != nil {
+			out, err = git(a.Worktree, "rev-list", "--count", "HEAD", "--not", "--remotes")
+			if err != nil {
+				return "", asUserError(err, "worktree", "Check the worktree on the host with git status.")
+			}
+		}
+		unpushed = atoi(strings.TrimSpace(out))
+	} else {
+		remotes, _ := git(a.Worktree, "remote")
+		if strings.TrimSpace(remotes) != "" {
+			if out, err := git(a.Worktree, "rev-list", "--count", "HEAD", "--not", "--remotes"); err == nil {
+				unpushed = atoi(strings.TrimSpace(out))
+			}
+		} else if dirtyCount == 0 {
+			if branch, err := git(a.Worktree, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && branch != "" {
+				if out, err := git(a.Worktree, "rev-list", "--count", branch, "--not", "--exclude=refs/heads/"+branch, "--branches"); err == nil {
+					unpushed = atoi(strings.TrimSpace(out))
+				}
+			}
+		}
+	}
+
+	var parts []string
+	if dirtyCount > 0 {
+		parts = append(parts, plural(dirtyCount, "changed file", "changed files"))
+	}
+	if unpushed > 0 {
+		parts = append(parts, plural(unpushed, "unpushed commit", "unpushed commits"))
+	}
+	return strings.Join(parts, " and "), nil
+}

@@ -183,6 +183,16 @@ func RuntimeLabelFile(label string) string {
 // (isolation spec 5.1).
 func WallProbes() string { return filepath.Join(StateDir(), "walls.json") }
 
+// PlaceLock is the host admission lock file (isolation spec 14.5).
+func PlaceLock() string { return filepath.Join(StateDir(), "place.lock") }
+
+// DrainFile is the host drain mark file (isolation spec 14.5, 14.11.3, 14.12).
+func DrainFile() string { return filepath.Join(StateDir(), "drain.json") }
+
+// FootprintFile is the host footprint ledger recording changes outside the
+// helper's own folders (isolation spec 14.5, 14.12).
+func FootprintFile() string { return filepath.Join(StateDir(), "footprint.json") }
+
 // EnsurePrivateDir makes dir (and parents) with mode 0700.
 func EnsurePrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
