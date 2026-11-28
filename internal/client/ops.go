@@ -90,6 +90,11 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 	if err := c.needMakeFolder(a); err != nil {
 		return nil, err
 	}
+	if len(a.RuntimeAssets) == 0 && !strings.EqualFold(strings.TrimSpace(a.Wall), "none") {
+		if rm := DefaultRuntimeManifest(); len(rm.Items) > 0 {
+			a.RuntimeAssets = append([]api.RuntimeAsset(nil), rm.Items...)
+		}
+	}
 	var s Session
 	if err := c.Call(ctx, "new", a, &s); err != nil {
 		return nil, err

@@ -187,6 +187,68 @@ func TestResolveRuntimeBundleStoredLabel(t *testing.T) {
 	}
 }
 
+func TestResolveRuntimeBundleStoredLabelInlineToolsAndFSVerity(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	if err := os.MkdirAll(paths.ArtefactsSHA256Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(paths.ArtefactsRuntimeDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeArt := func(name, kind, payload, fsv string) api.RuntimeAsset {
+		sum := sha256.Sum256([]byte(payload))
+		h := hex.EncodeToString(sum[:])
+		if err := os.WriteFile(paths.ArtefactFile(h), []byte(payload), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		return api.RuntimeAsset{
+			Kind:     kind,
+			Name:     name,
+			Arch:     runtime.GOARCH,
+			SHA256:   h,
+			FSVerity: fsv,
+			Size:     int64(len(payload)),
+		}
+	}
+
+	vmmFSV := strings.Repeat("1", 64)
+	kernFSV := strings.Repeat("2", 64)
+	vmm := writeArt("cloud-hypervisor", "vmm", "vmm-inline-bytes", vmmFSV)
+	rem := writeArt("ch-remote", "vmm", "rem-inline-bytes", "")
+	kern := writeArt("guest", "kernel", "kern-inline-bytes", kernFSV)
+	tools := writeArt("tools", "tools", "tools-inline-bytes", "")
+	tools.RootHash = strings.Repeat("c", 64)
+	tools.DataBlocks = 256
+	tools.Salt = ZeroSaltHex
+
+	rec := api.StoredRuntimeLabel{
+		Runtime: "2026.11.inline",
+		Items:   []api.RuntimeAsset{vmm, rem, kern, tools},
+	}
+	b, _ := json.Marshal(rec)
+	if err := os.WriteFile(paths.RuntimeLabelFile("2026.11.inline"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ResolveRuntimeBundle("2026.11.inline")
+	if err != nil {
+		t.Fatalf("ResolveRuntimeBundle(inline): %v", err)
+	}
+	if got.VMMVerify == nil || got.VMMVerify.FSVerity != vmmFSV || got.VMMVerify.SHA256 != vmm.SHA256 || got.VMMVerify.Size != vmm.Size {
+		t.Fatalf("VMMVerify = %+v", got.VMMVerify)
+	}
+	if got.KernelVerify == nil || got.KernelVerify.FSVerity != kernFSV || got.KernelVerify.SHA256 != kern.SHA256 || got.KernelVerify.Size != kern.Size {
+		t.Fatalf("KernelVerify = %+v", got.KernelVerify)
+	}
+	if got.Tools.RootHash != tools.RootHash || got.Tools.DataBlocks != 256 || got.Tools.Path != paths.ArtefactFile(tools.SHA256) {
+		t.Fatalf("Tools = %+v", got.Tools)
+	}
+}
+
 func TestVerifySessionDiskCapSparseAllocatedBytes(t *testing.T) {
 	mkfs, err := FindMkfsExt4(nil, nil)
 	if err != nil {

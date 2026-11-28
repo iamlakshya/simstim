@@ -15,18 +15,21 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // RuntimeBundle holds the resolved VMM, ch-remote, guest kernel and verified
 // dm-verity EROFS tools image needed to boot a Cloud Hypervisor microvm.
 type RuntimeBundle struct {
-	Label    string
-	VMM      string
-	CHRemote string
-	Kernel   string
-	Tools    DiskVerity
-	Files    []string // SHA-256 hex digests referenced from artefacts/sha256 when loaded via H9 cache
+	Label        string
+	VMM          string
+	CHRemote     string
+	Kernel       string
+	Tools        DiskVerity
+	VMMVerify    *supply.VerifiedSpec
+	KernelVerify *supply.VerifiedSpec
+	Files        []string // SHA-256 hex digests referenced from artefacts/sha256 when loaded via H9 cache
 }
 
 // OpenedSandbox represents a running Cloud Hypervisor microvm opened by
@@ -161,17 +164,17 @@ func VerifySessionDiskCap(path string, capBytes int64) (allocated, apparent int6
 }
 
 // ResolveRuntimeBundle locates the Cloud Hypervisor VMM, ch-remote and guest
-// kernel on this host (plus any legacy tools.erofs sidecar when present). It
-// checks the default pinned runtime folder first
-// (artefacts/runtime/<RuntimeLabel>/), then falls back to H9's stored runtime
-// label manifests under artefacts/runtime/<label>.json pointing into
-// artefacts/sha256/. Callers that boot a microvm should use
+// kernel on this host (plus any legacy tools.erofs sidecar when present), with
+// the digests to verify the VMM and kernel bytes against at each start. It
+// prefers H9's content-addressed store under artefacts/sha256/ (via
+// artefacts/runtime/<label>.json) and falls back to the pinned runtime folder
+// (artefacts/runtime/<RuntimeLabel>/). Callers that boot a microvm should use
 // ResolveRuntimeBundleForHelper so the tools image matches the running helper.
 func ResolveRuntimeBundle(preferredLabel string) (RuntimeBundle, error) {
-	if b, ok := resolveDefaultRuntimeDir(preferredLabel); ok {
+	if b, ok := resolveStoredRuntimeLabel(preferredLabel); ok {
 		return b, nil
 	}
-	if b, ok := resolveStoredRuntimeLabel(preferredLabel); ok {
+	if b, ok := resolveDefaultRuntimeDir(preferredLabel); ok {
 		return b, nil
 	}
 	rp := DefaultRuntimePaths()
@@ -211,11 +214,28 @@ func resolveDefaultRuntimeDir(preferredLabel string) (RuntimeBundle, bool) {
 			return RuntimeBundle{}, false
 		}
 	}
+	var vmmVerify, kernelVerify *supply.VerifiedSpec
+	if pins, err := PinsForArch(runtime.GOARCH); err == nil {
+		vmmVerify = &supply.VerifiedSpec{
+			Name:     "VMM",
+			SHA256:   pins.VMM.SHA256,
+			FSVerity: pins.VMM.FSVerity,
+			Size:     pins.VMM.Size,
+		}
+		kernelVerify = &supply.VerifiedSpec{
+			Name:     "guest kernel",
+			SHA256:   pins.Kernel.KernelSHA256,
+			FSVerity: pins.Kernel.KernelFSVerity,
+			Size:     pins.Kernel.KernelSize,
+		}
+	}
 	b := RuntimeBundle{
-		Label:    label,
-		VMM:      rp.VMM,
-		CHRemote: rp.CHRemote,
-		Kernel:   rp.Kernel,
+		Label:        label,
+		VMM:          rp.VMM,
+		CHRemote:     rp.CHRemote,
+		Kernel:       rp.Kernel,
+		VMMVerify:    vmmVerify,
+		KernelVerify: kernelVerify,
 	}
 	if tools, ok := readToolsSidecar(filepath.Join(rp.Dir, "tools.erofs")); ok {
 		b.Tools = tools
@@ -280,6 +300,7 @@ func resolveStoredRuntimeLabel(preferredLabel string) (RuntimeBundle, bool) {
 func bundleFromStoredLabel(rec api.StoredRuntimeLabel, arch string) (RuntimeBundle, bool) {
 	b := RuntimeBundle{Label: rec.Runtime}
 	var toolsPath string
+	var toolsAsset *api.RuntimeAsset
 	for _, it := range rec.Items {
 		if it.Arch != "" && it.Arch != arch {
 			continue
@@ -293,24 +314,50 @@ func bundleFromStoredLabel(rec api.StoredRuntimeLabel, arch string) (RuntimeBund
 			continue
 		}
 		switch {
-		case (it.Kind == "vmm" && (it.Name == "" || strings.HasPrefix(it.Name, "cloud-hypervisor"))) || strings.HasPrefix(it.Name, "cloud-hypervisor"):
-			b.VMM = artPath
-			b.Files = append(b.Files, hexDigest)
 		case it.Kind == "ch-remote" || strings.HasPrefix(it.Name, "ch-remote"):
 			b.CHRemote = artPath
 			b.Files = append(b.Files, hexDigest)
+		case (it.Kind == "vmm" && (it.Name == "" || strings.HasPrefix(it.Name, "cloud-hypervisor"))) || strings.HasPrefix(it.Name, "cloud-hypervisor"):
+			b.VMM = artPath
+			b.Files = append(b.Files, hexDigest)
+			if it.Size > 0 {
+				b.VMMVerify = &supply.VerifiedSpec{
+					Name:     "VMM",
+					SHA256:   hexDigest,
+					FSVerity: it.FSVerity,
+					Size:     it.Size,
+				}
+			}
 		case it.Kind == "kernel" || strings.HasPrefix(it.Name, "vmlinux"):
 			b.Kernel = artPath
 			b.Files = append(b.Files, hexDigest)
+			if it.Size > 0 {
+				b.KernelVerify = &supply.VerifiedSpec{
+					Name:     "guest kernel",
+					SHA256:   hexDigest,
+					FSVerity: it.FSVerity,
+					Size:     it.Size,
+				}
+			}
 		case it.Kind == "tools" || strings.HasPrefix(it.Name, "tools"):
 			toolsPath = artPath
+			cp := it
+			toolsAsset = &cp
 			b.Files = append(b.Files, hexDigest)
 		}
 	}
 	if b.VMM == "" || b.CHRemote == "" || b.Kernel == "" {
 		return RuntimeBundle{}, false
 	}
-	if toolsPath != "" {
+	if toolsAsset != nil && toolsAsset.RootHash != "" && toolsAsset.DataBlocks > 0 {
+		b.Tools = DiskVerity{
+			Path:          toolsPath,
+			RootHash:      toolsAsset.RootHash,
+			Salt:          toolsAsset.Salt,
+			DataBlocks:    toolsAsset.DataBlocks,
+			HasSuperblock: false,
+		}
+	} else if toolsPath != "" {
 		if tools, ok := readToolsSidecar(toolsPath); ok {
 			b.Tools = tools
 		}

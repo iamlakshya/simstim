@@ -202,6 +202,10 @@ type NewArgs struct {
 	// NetworkModelTools enables named model API server tools per host or
 	// provider for this session (isolation spec 7.2).
 	NetworkModelTools map[string][]string `json:"network_model_tools,omitempty"`
+	// RuntimeAssets carries the client's expected runtime digests (SHA-256,
+	// fs-verity digest and byte size) so the microvm supervisor checks the VMM
+	// and guest kernel against the client's release manifest (spec 20.5).
+	RuntimeAssets []RuntimeAsset `json:"runtime_assets,omitempty"`
 }
 
 // WallInfo is a session's wall, in its row.

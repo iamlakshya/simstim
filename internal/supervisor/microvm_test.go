@@ -17,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/process"
@@ -246,5 +247,43 @@ func TestNewMicroVMSandboxMatchesRunningHelperForCHVAndFirecracker(t *testing.T)
 	}
 	if reloaded.Status.State != host.StateErrored || !strings.Contains(reloaded.Status.Reason, "Try:") {
 		t.Fatalf("reloaded failed manifest status = %+v, want StateErrored with Try:", reloaded.Status)
+	}
+}
+
+func TestApplyStartRequestRuntimePinsOverridesBundle(t *testing.T) {
+	baseVMM := &supply.VerifiedSpec{
+		Name:     "VMM",
+		HostName: "box",
+		SHA256:   strings.Repeat("a", 64),
+		FSVerity: strings.Repeat("b", 64),
+		Size:     100,
+	}
+	baseKern := &supply.VerifiedSpec{
+		Name:     "guest kernel",
+		HostName: "box",
+		SHA256:   strings.Repeat("c", 64),
+		FSVerity: strings.Repeat("d", 64),
+		Size:     200,
+	}
+
+	wantVMMSHA := strings.Repeat("1", 64)
+	wantVMMFSV := strings.Repeat("2", 64)
+	wantKernSHA := strings.Repeat("3", 64)
+	wantKernFSV := strings.Repeat("4", 64)
+
+	assets := []api.RuntimeAsset{
+		{Kind: "vmm", Name: "ch-remote", Arch: "amd64", SHA256: strings.Repeat("9", 64), Size: 50},
+		{Kind: "vmm", Name: "cloud-hypervisor", Arch: "arm64", SHA256: strings.Repeat("8", 64), Size: 55},
+		{Kind: "vmm", Name: "cloud-hypervisor", Arch: "amd64", SHA256: wantVMMSHA, FSVerity: wantVMMFSV, Size: 7709448},
+		{Kind: "kernel", Name: "guest", Arch: "amd64", SHA256: wantKernSHA, FSVerity: wantKernFSV, Size: 40868128},
+		{Kind: "tools", Name: "tools", Arch: "amd64", SHA256: strings.Repeat("7", 64), Size: 999},
+	}
+
+	gotVMM, gotKern := applyStartRequestRuntimePins(assets, "amd64", "box", baseVMM, baseKern)
+	if gotVMM == nil || gotVMM.SHA256 != wantVMMSHA || gotVMM.FSVerity != wantVMMFSV || gotVMM.Size != 7709448 || gotVMM.HostName != "box" {
+		t.Fatalf("gotVMM = %+v, want client override", gotVMM)
+	}
+	if gotKern == nil || gotKern.SHA256 != wantKernSHA || gotKern.FSVerity != wantKernFSV || gotKern.Size != 40868128 || gotKern.HostName != "box" {
+		t.Fatalf("gotKern = %+v, want client override", gotKern)
 	}
 }

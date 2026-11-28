@@ -102,6 +102,17 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err := checkNewSessionArgs(a); err != nil {
 		return nil, err
 	}
+	var runtimeAssets []api.RuntimeAsset
+	if len(a.RuntimeAssets) > 0 {
+		runtimeAssets = make([]api.RuntimeAsset, 0, len(a.RuntimeAssets))
+		for _, raw := range a.RuntimeAssets {
+			it, verr := validateRuntimeAsset(raw, false)
+			if verr != nil {
+				return nil, verr
+			}
+			runtimeAssets = append(runtimeAssets, it)
+		}
+	}
 	if a.DiskMax > 0 && a.DiskMax < chv.MinSessionDiskBytes {
 		return nil, UserError("bad_disk_max",
 			fmt.Sprintf("microvm session disk cap %d bytes is below the 16 MiB minimum", a.DiskMax),
@@ -215,6 +226,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			IdleStop:         ws.idleStop,
 			Runtime:          runtimeLabel,
 			RuntimeFiles:     runtimeFiles,
+			RuntimeAssets:    runtimeAssets,
 			System:           systemMode,
 			Sudo:             a.Sudo,
 			Docker:           a.Docker,

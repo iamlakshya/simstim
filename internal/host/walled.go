@@ -55,11 +55,14 @@ func worktreeBaseName(name, cwd string) string {
 	return filepath.Base(cwd)
 }
 
+// startSupervisor is launchSupervisor. Tests replace it.
+var startSupervisor = launchSupervisor
+
 // startSessionProc starts either the supervisor (for walled sessions) or the
 // holder (for unwalled sessions).
 func startSessionProc(m *Manifest) error {
 	if isWalled(m) {
-		return launchSupervisor(m)
+		return startSupervisor(m)
 	}
 	return startHolder(m)
 }

@@ -27,6 +27,7 @@ type Item struct {
 	Arch       string `json:"arch,omitempty"`
 	Asset      string `json:"asset,omitempty"`
 	SHA256     string `json:"sha256"`
+	FSVerity   string `json:"fsverity,omitempty"`
 	Size       int64  `json:"size"`
 	URL        string `json:"url"`
 	RootHash   string `json:"root_hash,omitempty"`
@@ -172,7 +173,12 @@ func buildKernelItem(k KernelSpec, arch, assetDir, baseURL, srcURL string) (Item
 	if err != nil {
 		return Item{}, err
 	}
-	if err := verifyFileMatchesPin(filepath.Join(assetDir, assetName), ka.SHA256, ka.Size); err != nil {
+	kernelPath := filepath.Join(assetDir, assetName)
+	if err := verifyFileMatchesPin(kernelPath, ka.SHA256, ka.Size); err != nil {
+		return Item{}, err
+	}
+	fsv, _, err := FileFSVerityDigest(kernelPath)
+	if err != nil {
 		return Item{}, err
 	}
 	cfgName := ConfigAssetName(arch)
@@ -186,6 +192,7 @@ func buildKernelItem(k KernelSpec, arch, assetDir, baseURL, srcURL string) (Item
 		Arch:      arch,
 		Asset:     assetName,
 		SHA256:    ka.SHA256,
+		FSVerity:  fsv,
 		Size:      ka.Size,
 		URL:       baseURL + "/" + assetName,
 		Licence:   k.Licence,
@@ -204,7 +211,12 @@ func buildToolsItem(arch, assetDir, baseURL string) (Item, error) {
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return Item{}, fmt.Errorf("supply: decode %s: %w", metaPath, err)
 	}
-	verified, err := VerifyRawVerity(filepath.Join(assetDir, assetName), meta.DataBlocks, meta.RootHash)
+	toolsPath := filepath.Join(assetDir, assetName)
+	verified, err := VerifyRawVerity(toolsPath, meta.DataBlocks, meta.RootHash)
+	if err != nil {
+		return Item{}, err
+	}
+	fsv, _, err := FileFSVerityDigest(toolsPath)
 	if err != nil {
 		return Item{}, err
 	}
@@ -214,6 +226,7 @@ func buildToolsItem(arch, assetDir, baseURL string) (Item, error) {
 		Arch:       arch,
 		Asset:      assetName,
 		SHA256:     verified.SHA256,
+		FSVerity:   fsv,
 		Size:       verified.Size,
 		URL:        baseURL + "/" + assetName,
 		RootHash:   verified.RootHash,
@@ -240,6 +253,10 @@ func buildVMMItems(vmms []VMMSpec, arch, assetDir, baseURL string, require bool)
 		if err := verifyFileMatchesPin(vmmPath, binPin.SHA256, binPin.Size); err != nil {
 			return nil, err
 		}
+		vmmFSV, _, err := FileFSVerityDigest(vmmPath)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, Item{
 			Kind:       "vmm",
 			Name:       v.Name,
@@ -247,6 +264,7 @@ func buildVMMItems(vmms []VMMSpec, arch, assetDir, baseURL string, require bool)
 			Arch:       arch,
 			Asset:      vmmAsset,
 			SHA256:     binPin.SHA256,
+			FSVerity:   vmmFSV,
 			Size:       binPin.Size,
 			URL:        baseURL + "/" + vmmAsset,
 			Licence:    v.Licence,
@@ -261,17 +279,22 @@ func buildVMMItems(vmms []VMMSpec, arch, assetDir, baseURL string, require bool)
 				if err := verifyFileMatchesPin(remotePath, remotePin.SHA256, remotePin.Size); err != nil {
 					return nil, err
 				}
+				remFSV, _, err := FileFSVerityDigest(remotePath)
+				if err != nil {
+					return nil, err
+				}
 				out = append(out, Item{
-					Kind:    "vmm",
-					Name:    "ch-remote",
-					Version: v.Version,
-					Arch:    arch,
-					Asset:   remoteAsset,
-					SHA256:  remotePin.SHA256,
-					Size:    remotePin.Size,
-					URL:     baseURL + "/" + remoteAsset,
-					Licence: v.Licence,
-					EOL:     v.EOLString(),
+					Kind:     "vmm",
+					Name:     "ch-remote",
+					Version:  v.Version,
+					Arch:     arch,
+					Asset:    remoteAsset,
+					SHA256:   remotePin.SHA256,
+					FSVerity: remFSV,
+					Size:     remotePin.Size,
+					URL:      baseURL + "/" + remoteAsset,
+					Licence:  v.Licence,
+					EOL:      v.EOLString(),
 				})
 			} else if require {
 				return nil, fmt.Errorf("supply: missing mirrored ch-remote %s: %w. Try: run cmd/supply mirror-vmm first", remotePath, statErr)
@@ -289,37 +312,64 @@ func VerifyReleaseManifest(m ReleaseManifest, assetDir string) error {
 		return errors.New("supply: release manifest has no items. Try: rebuild the boot pair before generating release-manifest.json")
 	}
 	for _, it := range m.Items {
-		if err := checkHTTPSURL(it.Name, it.URL); err != nil {
+		if err := verifyManifestItem(it, assetDir); err != nil {
 			return err
 		}
-		if !isSHA256Hex(it.SHA256) || it.Size <= 0 {
-			return fmt.Errorf("supply: manifest item %s (%s) has invalid digest or size. Try: regenerate release-manifest.json", it.Name, it.Arch)
+	}
+	return nil
+}
+
+func verifyManifestItem(it Item, assetDir string) error {
+	if err := checkHTTPSURL(it.Name, it.URL); err != nil {
+		return err
+	}
+	if !isSHA256Hex(it.SHA256) || it.Size <= 0 {
+		return fmt.Errorf("supply: manifest item %s (%s) has invalid digest or size. Try: regenerate release-manifest.json", it.Name, it.Arch)
+	}
+	if it.Kind == "kernel" && strings.TrimSpace(it.SourceURL) == "" {
+		return fmt.Errorf("supply: kernel item %s (%s) is missing source_url. Try: regenerate release-manifest.json", it.Name, it.Arch)
+	}
+	if it.Kind == "vmm" && strings.EqualFold(it.Name, "firecracker") && versionBelow(it.Version, "1.17.0") {
+		return fmt.Errorf("supply: firecracker manifest item version %q is below the 1.17.0 minimum (CVE-2026-122192). Try: pin Firecracker 1.18.0 or later in guest/supply.lock", it.Version)
+	}
+	assetName := it.Asset
+	if assetName == "" {
+		assetName = filepath.Base(it.URL)
+	}
+	if filepath.Base(assetName) != assetName || assetName == "." || assetName == ".." {
+		return fmt.Errorf("supply: invalid asset filename %q in manifest. Try: regenerate release-manifest.json", assetName)
+	}
+	p := filepath.Join(assetDir, assetName)
+	if err := verifyFileMatchesPin(p, it.SHA256, it.Size); err != nil {
+		return err
+	}
+	if err := verifyManifestFSVerity(it, assetName, p); err != nil {
+		return err
+	}
+	if it.Kind == "tools" {
+		if it.Salt != ZeroSaltHex {
+			return fmt.Errorf("supply: tools item %s has salt %q, want %s", assetName, it.Salt, ZeroSaltHex)
 		}
-		if it.Kind == "kernel" && strings.TrimSpace(it.SourceURL) == "" {
-			return fmt.Errorf("supply: kernel item %s (%s) is missing source_url. Try: regenerate release-manifest.json", it.Name, it.Arch)
-		}
-		if it.Kind == "vmm" && strings.EqualFold(it.Name, "firecracker") && versionBelow(it.Version, "1.17.0") {
-			return fmt.Errorf("supply: firecracker manifest item version %q is below the 1.17.0 minimum (CVE-2026-122192). Try: pin Firecracker 1.18.0 or later in guest/supply.lock", it.Version)
-		}
-		assetName := it.Asset
-		if assetName == "" {
-			assetName = filepath.Base(it.URL)
-		}
-		if filepath.Base(assetName) != assetName || assetName == "." || assetName == ".." {
-			return fmt.Errorf("supply: invalid asset filename %q in manifest. Try: regenerate release-manifest.json", assetName)
-		}
-		p := filepath.Join(assetDir, assetName)
-		if err := verifyFileMatchesPin(p, it.SHA256, it.Size); err != nil {
+		if _, err := VerifyRawVerity(p, it.DataBlocks, it.RootHash); err != nil {
 			return err
 		}
-		if it.Kind == "tools" {
-			if it.Salt != ZeroSaltHex {
-				return fmt.Errorf("supply: tools item %s has salt %q, want %s", assetName, it.Salt, ZeroSaltHex)
-			}
-			if _, err := VerifyRawVerity(p, it.DataBlocks, it.RootHash); err != nil {
-				return err
-			}
-		}
+	}
+	return nil
+}
+
+func verifyManifestFSVerity(it Item, assetName, path string) error {
+	if it.FSVerity == "" {
+		return nil
+	}
+	if !isSHA256Hex(it.FSVerity) {
+		return fmt.Errorf("supply: manifest item %s (%s) has invalid fsverity digest. Try: regenerate release-manifest.json", it.Name, it.Arch)
+	}
+	gotFSV, _, err := FileFSVerityDigest(path)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(gotFSV, it.FSVerity) {
+		return fmt.Errorf("supply: %s fsverity digest %s differs from manifest %s. Try: regenerate release-manifest.json", assetName, gotFSV, it.FSVerity)
 	}
 	return nil
 }

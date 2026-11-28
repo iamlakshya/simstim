@@ -5102,7 +5102,7 @@ The supervisor also opens the tools image, the user's image and the agents disk,
 
 **The cost.** The sealed copies live in the session's unit. They are about 19 MiB for v54.0 and kernel 6.18, and the reserve counts them on every host (20.10). The VMM may keep the kernel open for a guest reboot, so the budget counts both copies for the session's whole run.
 
-**UNVERIFIED.** That Cloud Hypervisor's Landlock rules allow a path under `/proc/self/fd`. P4.2's first test checks it. If they do not, the supervisor adds `--landlock-rules path=/proc/self/fd/<n>,access=r` for each such path.
+**Verified (28 November 2026, Cloud Hypervisor v55.0 on Linux 6.12).** Cloud Hypervisor's `--landlock` allows `/proc/self/fd/<n>` when the descriptor backs a regular file-system inode (such as an `fs-verity` ext4 file or a read-only disk) with no extra `--landlock-rules`. When `--kernel /proc/self/fd/<k>` is a sealed `memfd`, Linux rejects `landlock_add_rule` on `MNT_INTERNAL` inodes with `EBADFD` (errno 77), causing Cloud Hypervisor's internal `--landlock` to fail during `vm_create` even with `--landlock-rules`. On the sealed-copy path, the supervisor omits Cloud Hypervisor's `--landlock` flag and layers Landlock, namespaces and seccomp in `internal/jail` (`jail-exec`), skipping `MNT_INTERNAL` memfd rules while keeping `/dev/kvm`, socket, session and non-memfd descriptor rules active.
 
 **Errors.** `digest_mismatch` (9.3), with the file's name: "The VMM on box does not match the digest in this client." Try: `simstim host upgrade box`.
 

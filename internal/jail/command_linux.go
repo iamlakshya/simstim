@@ -125,15 +125,16 @@ func commandBwrap(ctx context.Context, s Spec, bwrapPath string, d deps) (*exec.
 		}
 		targetPath := resolveTargetPath(s.Argv[0], d.fs)
 		cfgFile, cerr := stageExecConfig(execConfig{
-			TargetPath:  targetPath,
-			Argv:        slices.Clone(s.Argv),
-			Env:         buildEnvList(s.Env),
-			Net:         s.Net,
-			Binds:       slices.Clone(s.Binds),
-			Rules:       slices.Clone(s.Rules),
-			Profile:     s.Seccomp,
-			InMountNS:   true,
-			SkipSeccomp: true,
+			TargetPath:         targetPath,
+			Argv:               slices.Clone(s.Argv),
+			Env:                buildEnvList(s.Env),
+			Net:                s.Net,
+			Binds:              slices.Clone(s.Binds),
+			Rules:              slices.Clone(s.Rules),
+			Profile:            s.Seccomp,
+			InMountNS:          true,
+			SkipSeccomp:        true,
+			InheritedFileCount: len(s.Files),
 		})
 		if cerr != nil {
 			_ = secFile.Close()
@@ -144,7 +145,7 @@ func commandBwrap(ctx context.Context, s Spec, bwrapPath string, d deps) (*exec.
 
 		launchSpec = s
 		// Keep the original target binary visible inside bwrap alongside the helper.
-		if filepath.IsAbs(targetPath) && !isSystemPath(targetPath) {
+		if filepath.IsAbs(targetPath) && !isSystemPath(targetPath) && !isProcFDPath(targetPath) {
 			launchSpec.Binds = append(slices.Clone(s.Binds), Bind{Src: targetPath, Dest: targetPath, Mode: BindRO})
 		}
 		launchSpec.Argv = []string{helperExe, ExecSubcommand, "--config-fd", strconv.Itoa(cfgFD)}
@@ -183,15 +184,16 @@ func commandNoUserNS(ctx context.Context, s Spec, d deps) (*exec.Cmd, error) {
 
 	env := buildEnvList(s.Env)
 	cfgFile, err := stageExecConfig(execConfig{
-		TargetPath:  targetPath,
-		Argv:        slices.Clone(s.Argv),
-		Env:         env,
-		Net:         s.Net,
-		Binds:       slices.Clone(s.Binds),
-		Rules:       slices.Clone(s.Rules),
-		Profile:     s.Seccomp,
-		InMountNS:   false,
-		SkipSeccomp: false,
+		TargetPath:         targetPath,
+		Argv:               slices.Clone(s.Argv),
+		Env:                env,
+		Net:                s.Net,
+		Binds:              slices.Clone(s.Binds),
+		Rules:              slices.Clone(s.Rules),
+		Profile:            s.Seccomp,
+		InMountNS:          false,
+		SkipSeccomp:        false,
+		InheritedFileCount: len(s.Files),
 	})
 	if err != nil {
 		return nil, err

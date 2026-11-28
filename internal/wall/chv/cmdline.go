@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/jail"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 // ZeroSaltHex is the 32-zero-byte dm-verity salt shared by the tools image and
@@ -45,12 +46,16 @@ type VMConfig struct {
 	CPUs            int
 	MemoryBytes     int64
 	Tools           DiskVerity
-	Image           *DiskVerity // nil only for tools-only self-test boot (spec 20.1)
-	AgentsDiskPath  string      // optional read-only EROFS/ext4 agents disk (serial=agents)
-	SessionDiskPath string      // optional writable ext4 session disk (serial=session)
-	SessionDirect   bool        // direct=on on session disk (spec 20.3)
-	SerialConsole   bool        // false in normal sessions; true only for boot self-test (spec 20.1)
-	InitArgs        []string    // defaults to ["wall-init"]
+	Image           *DiskVerity          // nil only for tools-only self-test boot (spec 20.1)
+	AgentsDiskPath  string               // optional read-only EROFS/ext4 agents disk (serial=agents)
+	SessionDiskPath string               // optional writable ext4 session disk (serial=session)
+	SessionDirect   bool                 // direct=on on session disk (spec 20.3)
+	SerialConsole   bool                 // false in normal sessions; true only for boot self-test (spec 20.1)
+	InitArgs        []string             // defaults to ["wall-init"]
+	VMMVerify       *supply.VerifiedSpec // when set, verify VMM and exec via /proc/self/fd/N (spec 20.5)
+	KernelVerify    *supply.VerifiedSpec // when set, verify kernel and pass --kernel /proc/self/fd/K (spec 20.5)
+	PassDiskFDs     bool                 // open read-only disks as descriptors passed via /proc/self/fd/D (spec 20.5)
+	SkipCHVLandlock bool                 // omit --landlock when kernel is a sealed memfd (jail enforces Landlock)
 }
 
 // BuildKernelCmdline builds the guest kernel command line from cfg (spec 20.3).
@@ -213,8 +218,10 @@ func BuildArgv(cfg VMConfig) ([]string, error) {
 		"--serial", serialMode,
 		"--console", "off",
 		"--seccomp", "true",
-		"--landlock",
 	)
+	if !cfg.SkipCHVLandlock {
+		argv = append(argv, "--landlock")
+	}
 	return argv, nil
 }
 
@@ -242,7 +249,7 @@ func onOff(v bool) string {
 func VMMJailSpec(cfg VMConfig, vmmBin string, vmmArgv []string) jail.Spec {
 	roPaths := make([]string, 0, 5)
 	addRO := func(p string) {
-		if p != "" {
+		if p != "" && !isProcFD(p) {
 			roPaths = append(roPaths, p)
 		}
 	}

@@ -431,7 +431,7 @@ Checked on 10 November 2026. Kernel docs were read as rendered for Linux 7.4.0-r
 - `FS_IOC_ENABLE_VERITY` needs write access to the inode, not root. It must run on a read-only descriptor, and fails with `ETXTBSY` while any process has the file open for writing.
 - A verity file cannot be opened for writing or truncated, whatever its mode. Its flag cannot be cleared on ext4 or f2fs.
 - `FS_IOC_MEASURE_VERITY` returns the file's fs-verity digest in constant time. The digest is a hash of a descriptor that holds the Merkle tree's root hash and the file's size. It is not the SHA-256 of the file.
-- UNVERIFIED: whether Debian and Ubuntu make ext4 with `verity` by default. P4.2's probe tries the ioctl and does not assume.
+- Verified on 28 November 2026 on Debian 13 (`6.12.118+deb13-cloud-amd64`, `/dev/sda1` ext4): default Debian cloud ext4 does not enable the `verity` feature, so `FS_IOC_ENABLE_VERITY` returns `EOPNOTSUPP` (errno 95). P4.2 tries the ioctl at install without assuming support and falls back to the sealed `memfd` copy path at start. On the same kernel with Cloud Hypervisor v55.0, `--landlock` allows regular ext4 `/proc/self/fd/<n>` descriptors without extra `--landlock-rules`, whereas a `memfd` kernel descriptor fails `landlock_add_rule` with `EBADFD` (errno 77) on `MNT_INTERNAL` inodes, so the sealed-copy path uses `internal/jail`'s Landlock, namespaces and seccomp instead.
 
 ### 5.8 Reflinks
 

@@ -179,8 +179,12 @@ func isSystemPath(p string) bool {
 	return false
 }
 
+func isProcFDPath(p string) bool {
+	return strings.HasPrefix(p, "/proc/self/fd/")
+}
+
 func appendExeBind(args []string, exePath string, seen map[string]bool, fsOps jailFS) []string {
-	if !filepath.IsAbs(exePath) || isSystemPath(exePath) {
+	if !filepath.IsAbs(exePath) || isSystemPath(exePath) || isProcFDPath(exePath) {
 		return args
 	}
 	if !seen[exePath] {

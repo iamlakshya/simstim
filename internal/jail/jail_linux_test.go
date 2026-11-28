@@ -946,3 +946,124 @@ func TestJailGitBundleBothModes(t *testing.T) {
 		})
 	}
 }
+
+func TestJailProcSelfFDMemfdAndRenamedDisk(t *testing.T) {
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	catBin, err := exec.LookPath("cat")
+	if err != nil {
+		t.Skip("cat not on PATH")
+	}
+	catBytes, err := os.ReadFile(catBin)
+	if err != nil {
+		t.Fatalf("read cat binary: %v", err)
+	}
+
+	makeSealedMemfd := func(t *testing.T, name string, data []byte) *os.File {
+		t.Helper()
+		fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
+		if err != nil {
+			t.Fatalf("MemfdCreate: %v", err)
+		}
+		f := os.NewFile(uintptr(fd), name)
+		if _, err := f.Write(data); err != nil {
+			_ = f.Close()
+			t.Fatalf("write memfd: %v", err)
+		}
+		if _, err := f.Seek(0, 0); err != nil {
+			_ = f.Close()
+			t.Fatalf("seek memfd: %v", err)
+		}
+		if _, err := unix.FcntlInt(f.Fd(), unix.F_ADD_SEALS, unix.F_SEAL_SHRINK|unix.F_SEAL_GROW|unix.F_SEAL_WRITE|unix.F_SEAL_SEAL); err != nil {
+			_ = f.Close()
+			t.Fatalf("F_ADD_SEALS: %v", err)
+		}
+		return f
+	}
+
+	for _, tc := range []struct {
+		name   string
+		wantNS bool
+		rules  bool
+	}{
+		{"bwrap_with_landlock_rules", true, true},
+		{"no_userns_jail_exec", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+
+			d := defaultDeps()
+			d.selfExe = func() (string, error) { return selfExe, nil }
+			if tc.wantNS {
+				if !probeUserNS(ctx, "") {
+					t.Skip("user namespaces with tmpfs mount are unavailable on this host")
+				}
+			} else {
+				if abi := landlockKernelABI(); abi < MinNoUserNSLandlockABI {
+					t.Skipf("kernel Landlock ABI %d is below %d", abi, MinNoUserNSLandlockABI)
+				}
+				d.userns = func(context.Context, string) bool { return false }
+			}
+
+			// Prepare a sealed memfd executable (fd 3), a sealed memfd kernel (fd 4),
+			// and a regular disk file (fd 5) whose on-disk path is overwritten by rename
+			// before the jail starts.
+			binFD := makeSealedMemfd(t, "test-bin", catBytes)
+			defer binFD.Close()
+			kernFD := makeSealedMemfd(t, "test-kern", []byte("MEMFD_KERN_OK\n"))
+			defer kernFD.Close()
+
+			dir := t.TempDir()
+			diskPath := filepath.Join(dir, "tools.img")
+			if err := os.WriteFile(diskPath, []byte("DISK_ORIG_OK\n"), 0o444); err != nil {
+				t.Fatal(err)
+			}
+			diskFD, err := os.Open(diskPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer diskFD.Close()
+			swapPath := filepath.Join(dir, "tools.evil")
+			if err := os.WriteFile(swapPath, []byte("DISK_EVIL_SWAP\n"), 0o444); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(swapPath, diskPath); err != nil {
+				t.Fatal(err)
+			}
+
+			spec := Spec{
+				Argv:       []string{"/proc/self/fd/3", "/proc/self/fd/4", "/proc/self/fd/5"},
+				Net:        NetNone,
+				Seccomp:    ProfileVMM,
+				Files:      []*os.File{binFD, kernFD, diskFD},
+				ExecHelper: selfExe,
+			}
+			if tc.rules {
+				spec.Rules = []PathRule{{Path: "/dev/null", Write: true}}
+			}
+
+			cmd, err := commandWithDeps(ctx, spec, d)
+			if err != nil {
+				t.Fatalf("commandWithDeps: %v", err)
+			}
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			startErr := cmd.Start()
+			CloseInternalFiles(cmd, len(spec.Files))
+			if startErr != nil {
+				t.Fatalf("start jailed /proc/self/fd/3: %v", startErr)
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("jailed /proc/self/fd/3 failed: %v\nstderr: %s", err, stderr.String())
+			}
+			want := "MEMFD_KERN_OK\nDISK_ORIG_OK\n"
+			if stdout.String() != want {
+				t.Fatalf("stdout = %q, want %q (stderr=%q)", stdout.String(), want, stderr.String())
+			}
+		})
+	}
+}

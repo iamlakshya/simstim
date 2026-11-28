@@ -20,6 +20,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 // DriverName is the registered wall driver name for Cloud Hypervisor.
@@ -36,21 +37,23 @@ const (
 
 // FilePin describes one pinned downloadable artefact.
 type FilePin struct {
-	URL    string
-	SHA256 string
-	Size   int64
+	URL      string
+	SHA256   string
+	FSVerity string // optional SHA-256 / 4 KiB / no-salt fs-verity digest (spec 20.5)
+	Size     int64
 }
 
 // KernelPin describes the pinned prebuilt Kata 6.18 guest kernel archive and
 // extracted vmlinux image and config for one architecture.
 type KernelPin struct {
-	Archive       FilePin
-	ArchiveMember string
-	ConfigMember  string
-	KernelSHA256  string
-	KernelSize    int64
-	ConfigSHA256  string
-	ConfigSize    int64
+	Archive        FilePin
+	ArchiveMember  string
+	ConfigMember   string
+	KernelSHA256   string
+	KernelFSVerity string // optional SHA-256 / 4 KiB / no-salt fs-verity digest (spec 20.5)
+	KernelSize     int64
+	ConfigSHA256   string
+	ConfigSize     int64
 }
 
 // ArchPins holds all pinned microvm runtime artefacts for one architecture.
@@ -66,14 +69,16 @@ var Pins = map[string]ArchPins{
 	"amd64": {
 		Arch: "amd64",
 		VMM: FilePin{
-			URL:    "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static",
-			SHA256: "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59",
-			Size:   7709448,
+			URL:      "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static",
+			SHA256:   "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59",
+			FSVerity: "4ed874fde451e83c419b2752c856335faed0e837b67daa18d8785164af15e773",
+			Size:     7709448,
 		},
 		CHRemote: FilePin{
-			URL:    "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/ch-remote-static",
-			SHA256: "2a77651c6a628a5a0edf9ec07b79a2996104577662489ec670ae65511f17ba69",
-			Size:   1135192,
+			URL:      "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/ch-remote-static",
+			SHA256:   "2a77651c6a628a5a0edf9ec07b79a2996104577662489ec670ae65511f17ba69",
+			FSVerity: "60fde2bcf87933ad91ba727246c7524e5a1bcf651e5903b52d16b1dd59017ec0",
+			Size:     1135192,
 		},
 		Kernel: KernelPin{
 			Archive: FilePin{
@@ -81,12 +86,13 @@ var Pins = map[string]ArchPins{
 				SHA256: "9f2596cd3aecf524be06036b6edf4991a8978b41a071f8676b3efd2c23d078a7",
 				Size:   41962312,
 			},
-			ArchiveMember: "./opt/kata/share/kata-containers/vmlinux-6.18.62-211",
-			ConfigMember:  "./opt/kata/share/kata-containers/config-6.18.62-211",
-			KernelSHA256:  "011100a36d401b7eff9c4ab132bd570c9a4f9bd7a70550d32b0aaa6cb1455027",
-			KernelSize:    40868128,
-			ConfigSHA256:  "0127c096083a883f9701a44249cb343f1c33f137d05f6e6184d1b3b833f26de6",
-			ConfigSize:    97258,
+			ArchiveMember:  "./opt/kata/share/kata-containers/vmlinux-6.18.62-211",
+			ConfigMember:   "./opt/kata/share/kata-containers/config-6.18.62-211",
+			KernelSHA256:   "011100a36d401b7eff9c4ab132bd570c9a4f9bd7a70550d32b0aaa6cb1455027",
+			KernelFSVerity: "770d13ac07a2e7f5afe6e174fef2cf4f3af876bdb353d2ee2028cbe9a86c64d2",
+			KernelSize:     40868128,
+			ConfigSHA256:   "0127c096083a883f9701a44249cb343f1c33f137d05f6e6184d1b3b833f26de6",
+			ConfigSize:     97258,
 		},
 	},
 	"arm64": {
@@ -249,9 +255,17 @@ func EnsureRuntime(ctx context.Context, dir, arch string, hc *http.Client) (Runt
 	return rp, nil
 }
 
+func enableFSVerityIgnoreUnsupported(path string, mode os.FileMode) error {
+	_, err := supply.EnableFSVerity(path, mode)
+	if err != nil && !errors.Is(err, supply.ErrFSVerityUnsupported) {
+		return err
+	}
+	return nil
+}
+
 func ensurePinnedBinary(ctx context.Context, hc *http.Client, dst string, pin FilePin) error {
 	if VerifyFileSHA256(dst, pin.SHA256) == nil {
-		return nil
+		return enableFSVerityIgnoreUnsupported(dst, 0o555)
 	}
 	tmp, err := downloadVerified(ctx, hc, filepath.Dir(dst), pin)
 	if err != nil {
@@ -263,9 +277,8 @@ func ensurePinnedBinary(ctx context.Context, hc *http.Client, dst string, pin Fi
 			_ = os.Remove(tmp)
 		}
 	}()
-	//nolint:gosec // G302: executable runtime binary (cloud-hypervisor / ch-remote)
-	if err := os.Chmod(tmp, 0o755); err != nil {
-		return fmt.Errorf("chmod %s: %w", dst, err)
+	if err := enableFSVerityIgnoreUnsupported(tmp, 0o555); err != nil {
+		return fmt.Errorf("enable fs-verity / chmod %s: %w", dst, err)
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		return fmt.Errorf("install %s: %w", dst, err)
@@ -276,7 +289,7 @@ func ensurePinnedBinary(ctx context.Context, hc *http.Client, dst string, pin Fi
 
 func ensurePinnedKernel(ctx context.Context, hc *http.Client, dst string, pin KernelPin) error {
 	if VerifyFileSHA256(dst, pin.KernelSHA256) == nil {
-		return nil
+		return enableFSVerityIgnoreUnsupported(dst, 0o444)
 	}
 	dir := filepath.Dir(dst)
 	archiveTmp, err := downloadVerified(ctx, hc, dir, pin.Archive)
@@ -364,9 +377,8 @@ func writeVerifiedKernel(r io.Reader, dst string, pin KernelPin) error {
 	if !strings.EqualFold(got, pin.KernelSHA256) {
 		return fmt.Errorf("extracted guest kernel SHA-256 %s differs from pinned %s. Try: retry or check guest/supply.lock", got, pin.KernelSHA256)
 	}
-	//nolint:gosec // G302: read-only guest kernel image, mode 0444
-	if err := os.Chmod(tmpPath, 0o444); err != nil {
-		return fmt.Errorf("chmod kernel: %w", err)
+	if err := enableFSVerityIgnoreUnsupported(tmpPath, 0o444); err != nil {
+		return fmt.Errorf("enable fs-verity / chmod kernel: %w", err)
 	}
 	if err := os.Rename(tmpPath, dst); err != nil {
 		return fmt.Errorf("install kernel: %w", err)

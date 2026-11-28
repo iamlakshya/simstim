@@ -15,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
@@ -49,6 +50,16 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 		return nil, errors.New("chv prepare: missing session ID. Try: pass a valid wall.Spec")
 	}
 	rp := DefaultRuntimePaths()
+	var vmmVerify, kernelVerify *supply.VerifiedSpec
+	var tools DiskVerity
+	if b, err := ResolveRuntimeBundle(""); err == nil {
+		rp.VMM = b.VMM
+		rp.CHRemote = b.CHRemote
+		rp.Kernel = b.Kernel
+		tools = b.Tools
+		vmmVerify = b.VMMVerify
+		kernelVerify = b.KernelVerify
+	}
 	cpus := spec.CPUs
 	if cpus <= 0 {
 		cpus = 2
@@ -69,8 +80,12 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 		KernelPath:      rp.Kernel,
 		CPUs:            cpus,
 		MemoryBytes:     mem,
+		Tools:           tools,
 		SessionDiskPath: paths.SessionDisk(spec.ID),
 		SessionDirect:   true,
+		VMMVerify:       vmmVerify,
+		KernelVerify:    kernelVerify,
+		PassDiskFDs:     true,
 	}
 	if spec.Image != nil && spec.Image.Path != "" {
 		cfg.Image = &DiskVerity{
@@ -97,6 +112,7 @@ type SandboxOptions struct {
 	SessionDiskBytes int64
 	MkfsExt4Path     string
 	BwrapPath        string // optional bubblewrap path override (empty auto-detects or falls back via internal/jail)
+	ExecHelper       string // optional host helper path for jail-exec Landlock rules inside bwrap
 	DisableJail      bool   // disables internal/jail confinement (for unit tests with fake VMM scripts only)
 	BootTimeout      time.Duration
 	VsockInterval    time.Duration
@@ -124,6 +140,8 @@ type Sandbox struct {
 	stderr      *tailBuffer
 	vsockReply  string
 	bootTimings BootTimings
+	vmmMode     supply.VerifyMode
+	kernelMode  supply.VerifyMode
 	exited      chan struct{}
 	done        chan struct{}
 	exit        wall.Exit
@@ -178,7 +196,13 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		_ = os.Remove(sock)
 	}
 
-	vmmArgv, err := BuildArgv(cfg)
+	prep, err := prepareVerifiedLaunch(cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer prep.Close()
+
+	vmmArgv, err := BuildArgv(prep.cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -187,17 +211,17 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	var cmd *exec.Cmd
 	jailed := !s.opts.DisableJail
 	if jailed {
-		js := VMMJailSpec(cfg, cfg.VMMPath, vmmArgv)
-		js.BwrapPath = s.opts.BwrapPath
+		js := prep.buildJailSpec(vmmArgv, s.opts)
 		cmd, err = jailCommand(context.WithoutCancel(ctx), js)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox_boot: prepare VMM jail: %w", err)
 		}
 	} else {
-		cmd = exec.CommandContext(context.WithoutCancel(ctx), cfg.VMMPath, vmmArgv...)
+		cmd = exec.CommandContext(context.WithoutCancel(ctx), prep.vmmExecPath, vmmArgv...)
+		cmd.ExtraFiles = prep.files
 	}
 	cmd.Stderr = stderr
-	if cfg.SerialConsole {
+	if prep.cfg.SerialConsole {
 		cmd.Stdout = stderr
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -205,8 +229,9 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	tStart := time.Now()
 	startErr := cmd.Start()
 	if jailed {
-		jail.CloseInternalFiles(cmd, 0)
+		jail.CloseInternalFiles(cmd, len(prep.files))
 	}
+	prep.Close()
 	if startErr != nil {
 		return nil, fmt.Errorf("sandbox_boot: start Cloud Hypervisor: %w. Try: run host doctor to check /dev/kvm and the VMM binary", startErr)
 	}
@@ -216,6 +241,8 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	s.cmd = cmd
 	s.stderr = stderr
 	s.bootTimings = BootTimings{VMMUp: tVMMUp.Sub(tStart), Total: tVMMUp.Sub(tStart)}
+	s.vmmMode = prep.vmmMode
+	s.kernelMode = prep.kernelMode
 	s.mu.Unlock()
 	go s.reap(cmd)
 
@@ -377,6 +404,14 @@ func (s *Sandbox) BootTimings() BootTimings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.bootTimings
+}
+
+// VerifyModes reports which P4.2 verification modes backed the VMM and guest
+// kernel descriptors on the last Start (fsverity or memfd).
+func (s *Sandbox) VerifyModes() (vmmMode, kernelMode supply.VerifyMode) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.vmmMode, s.kernelMode
 }
 
 func exitFrom(err error) wall.Exit {

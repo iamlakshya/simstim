@@ -2,20 +2,16 @@ package host
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -46,52 +42,6 @@ var runtimeHTTPClient = func() *http.Client {
 
 // allowInsecureRuntimeURL lets unit tests serve runtime files over local HTTP.
 var allowInsecureRuntimeURL bool
-
-type activeRuntimeTransfer struct {
-	id     string
-	sha256 string
-	name   string
-	size   int64
-	bytes  atomic.Int64
-}
-
-var (
-	runtimeTransfersMu sync.Mutex
-	runtimeTransfers   = map[string]*activeRuntimeTransfer{}
-)
-
-func registerTransfer(shaHex, name string, size int64) *activeRuntimeTransfer {
-	t := &activeRuntimeTransfer{
-		id:     randomHex(8),
-		sha256: shaHex,
-		name:   name,
-		size:   size,
-	}
-	runtimeTransfersMu.Lock()
-	runtimeTransfers[t.id] = t
-	runtimeTransfersMu.Unlock()
-	return t
-}
-
-func unregisterTransfer(t *activeRuntimeTransfer) {
-	if t == nil {
-		return
-	}
-	runtimeTransfersMu.Lock()
-	delete(runtimeTransfers, t.id)
-	runtimeTransfersMu.Unlock()
-}
-
-type progressWriter struct {
-	t *activeRuntimeTransfer
-}
-
-func (w progressWriter) Write(p []byte) (int, error) {
-	if w.t != nil {
-		w.t.bytes.Add(int64(len(p)))
-	}
-	return len(p), nil
-}
 
 // RuntimeStatusReport returns the runtime labels installed on this host, the
 // content-addressed files present in artefacts/sha256/, and any live
@@ -215,53 +165,23 @@ func InstallRuntime(args api.RuntimeInstallArgs) (api.RuntimeInstallResult, erro
 	return res, nil
 }
 
-func ensureArtefactDirs() error {
-	for _, dir := range []string{
-		paths.ArtefactsDir(),
-		paths.ArtefactsIncomingDir(),
-		paths.ArtefactsSHA256Dir(),
-		paths.ArtefactsRuntimeDir(),
-	} {
-		if err := paths.EnsurePrivateDir(dir); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func validateRuntimeAsset(raw api.RuntimeAsset, needURL bool) (api.RuntimeAsset, error) {
-	normHex, ok := api.NormalizeSHA256Hex(raw.SHA256)
-	if !ok {
-		return api.RuntimeAsset{}, UserError("bad_request", fmt.Sprintf("invalid SHA-256 digest for runtime item %q", raw.Name), "Update the client.")
-	}
-	if raw.Size <= 0 || raw.Size > maxRuntimeAssetBytes {
-		return api.RuntimeAsset{}, UserError("bad_request", fmt.Sprintf("invalid size %d for runtime item %q", raw.Size, raw.Name), "Update the client.")
-	}
-	if needURL {
-		u, err := url.Parse(strings.TrimSpace(raw.URL))
-		if err != nil || u.Host == "" {
-			return api.RuntimeAsset{}, UserError("bad_request", fmt.Sprintf("invalid download URL for runtime item %q", raw.Name), "Update the client.")
-		}
-		if !allowInsecureRuntimeURL && !strings.EqualFold(u.Scheme, "https") {
-			return api.RuntimeAsset{}, UserError("bad_request", fmt.Sprintf("runtime download URL for %q must use HTTPS", raw.Name), "Use an HTTPS release URL or --images laptop.")
-		}
-	}
-	raw.SHA256 = normHex
-	return raw, nil
-}
-
 func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.RuntimeAsset) (api.RuntimeInstalledFile, error) {
 	dst := paths.ArtefactFile(item.SHA256)
 	mode := runtimeFileMode(item)
+	wantVerity := shouldEnableFSVerity(item)
 	if verifyExistingArtefact(dst, item.SHA256, item.Size) {
-		_ = os.Chmod(dst, mode)
+		fsvOn, err := finalizeRuntimeFile(dst, mode, wantVerity)
+		if err != nil {
+			return api.RuntimeInstalledFile{}, err
+		}
 		return api.RuntimeInstalledFile{
-			Kind:           item.Kind,
-			Name:           item.Name,
-			SHA256:         item.SHA256,
-			Size:           item.Size,
-			Path:           dst,
-			AlreadyPresent: true,
+			Kind:            item.Kind,
+			Name:            item.Name,
+			SHA256:          item.SHA256,
+			Size:            item.Size,
+			Path:            dst,
+			AlreadyPresent:  true,
+			FSVerityEnabled: fsvOn,
 		}, nil
 	}
 
@@ -318,17 +238,19 @@ func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.Runtime
 		return api.RuntimeInstalledFile{}, UserError("digest_mismatch", fmt.Sprintf("%s does not match its manifest SHA-256 (got %s, want %s)", item.Name, gotHex[:12], item.SHA256[:12]), "Retry with --images laptop or run host upgrade.")
 	}
 
-	if err := placeVerifiedArtefact(partPath, dst, item.SHA256, item.Size, mode); err != nil {
+	fsvOn, err := placeVerifiedArtefact(partPath, dst, item.SHA256, item.Size, mode, wantVerity)
+	if err != nil {
 		return api.RuntimeInstalledFile{}, err
 	}
 	cleanup = false
 	return api.RuntimeInstalledFile{
-		Kind:       item.Kind,
-		Name:       item.Name,
-		SHA256:     item.SHA256,
-		Size:       item.Size,
-		Path:       dst,
-		DurationMS: time.Since(start).Milliseconds(),
+		Kind:            item.Kind,
+		Name:            item.Name,
+		SHA256:          item.SHA256,
+		Size:            item.Size,
+		Path:            dst,
+		DurationMS:      time.Since(start).Milliseconds(),
+		FSVerityEnabled: fsvOn,
 	}, nil
 }
 
@@ -387,79 +309,18 @@ func installOneRuntimePart(item api.RuntimeAsset, partName string) (api.RuntimeI
 
 	partPath := filepath.Join(incomingDir, partName)
 	dst := paths.ArtefactFile(item.SHA256)
-	if err := placeVerifiedArtefact(partPath, dst, item.SHA256, item.Size, runtimeFileMode(item)); err != nil {
+	fsvOn, err := placeVerifiedArtefact(partPath, dst, item.SHA256, item.Size, runtimeFileMode(item), shouldEnableFSVerity(item))
+	if err != nil {
 		return api.RuntimeInstalledFile{}, err
 	}
 	cleanup = false
 	return api.RuntimeInstalledFile{
-		Kind:       item.Kind,
-		Name:       item.Name,
-		SHA256:     item.SHA256,
-		Size:       item.Size,
-		Path:       dst,
-		DurationMS: time.Since(start).Milliseconds(),
+		Kind:            item.Kind,
+		Name:            item.Name,
+		SHA256:          item.SHA256,
+		Size:            item.Size,
+		Path:            dst,
+		DurationMS:      time.Since(start).Milliseconds(),
+		FSVerityEnabled: fsvOn,
 	}, nil
-}
-
-// placeVerifiedArtefact sets mode on partPath and moves it into dst. Per spec
-// 14.9.3, when a valid file is already at dst, the existing file wins and the
-// part file is removed; if dst is missing or corrupt, partPath replaces it
-// atomically.
-func placeVerifiedArtefact(partPath, dst, wantHex string, wantSize int64, mode os.FileMode) error {
-	if err := os.Chmod(partPath, mode); err != nil {
-		return fmt.Errorf("chmod runtime file: %w", err)
-	}
-	if err := os.Link(partPath, dst); err == nil {
-		_ = os.Remove(partPath)
-		return nil
-	} else if errors.Is(err, os.ErrExist) {
-		if verifyExistingArtefact(dst, wantHex, wantSize) {
-			_ = os.Chmod(dst, mode)
-			_ = os.Remove(partPath)
-			return nil
-		}
-	}
-	if err := os.Rename(partPath, dst); err != nil {
-		return fmt.Errorf("install runtime artefact %s: %w", dst, err)
-	}
-	return nil
-}
-
-func verifyExistingArtefact(path, wantHex string, wantSize int64) bool {
-	root, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return false
-	}
-	defer func() { _ = root.Close() }()
-	name := filepath.Base(path)
-	fi, err := root.Lstat(name)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() != wantSize {
-		return false
-	}
-	f, err := root.Open(name)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, wantSize+1))
-	if err != nil || n != wantSize {
-		return false
-	}
-	return hex.EncodeToString(h.Sum(nil)) == wantHex
-}
-
-func runtimeFileMode(item api.RuntimeAsset) os.FileMode {
-	if item.Executable() {
-		return 0o555
-	}
-	return 0o444
-}
-
-func randomHex(nBytes int) string {
-	b := make([]byte, nBytes)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("%x", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(b)
 }

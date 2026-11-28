@@ -265,6 +265,17 @@ func normalizeRuntimeItems(items []api.RuntimeAsset) ([]api.RuntimeAsset, error)
 			}
 		}
 		it.SHA256 = normHex
+		if strings.TrimSpace(it.FSVerity) != "" {
+			fsvHex, ok := api.NormalizeSHA256Hex(it.FSVerity)
+			if !ok {
+				return nil, &UserError{
+					Msg:  fmt.Sprintf("invalid fs-verity digest in release manifest for %q", it.Name),
+					Hint: "Update the client.",
+					Code: "digest_mismatch",
+				}
+			}
+			it.FSVerity = fsvHex
+		}
 		norm = append(norm, it)
 	}
 	return norm, nil

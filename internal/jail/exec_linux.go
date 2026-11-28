@@ -12,21 +12,23 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/landlock-lsm/go-landlock/landlock"
 	"golang.org/x/sys/unix"
 )
 
 type execConfig struct {
-	TargetPath  string     `json:"target_path"`
-	Argv        []string   `json:"argv"`
-	Env         []string   `json:"env"`
-	Net         NetMode    `json:"net"`
-	Binds       []Bind     `json:"binds,omitempty"`
-	Rules       []PathRule `json:"rules,omitempty"`
-	Profile     Profile    `json:"profile,omitempty"`
-	InMountNS   bool       `json:"in_mount_ns,omitempty"`
-	SkipSeccomp bool       `json:"skip_seccomp,omitempty"`
+	TargetPath         string     `json:"target_path"`
+	Argv               []string   `json:"argv"`
+	Env                []string   `json:"env"`
+	Net                NetMode    `json:"net"`
+	Binds              []Bind     `json:"binds,omitempty"`
+	Rules              []PathRule `json:"rules,omitempty"`
+	Profile            Profile    `json:"profile,omitempty"`
+	InMountNS          bool       `json:"in_mount_ns,omitempty"`
+	SkipSeccomp        bool       `json:"skip_seccomp,omitempty"`
+	InheritedFileCount int        `json:"inherited_file_count,omitempty"`
 }
 
 // landlockKernelABI returns the running kernel's Landlock ABI version, or 0
@@ -124,9 +126,26 @@ func applyJailLandlock(cfg execConfig) error {
 	rules = append(rules, pathRulesForList(etcPaths, false, false, abi)...)
 
 	// The target binary itself (and its resolved symlink target if any).
-	rules = append(rules, landlock.ROFiles(cfg.TargetPath).IgnoreIfMissing())
-	if realTarget, err := filepath.EvalSymlinks(cfg.TargetPath); err == nil && realTarget != "" && realTarget != cfg.TargetPath {
-		rules = append(rules, landlock.ROFiles(realTarget).IgnoreIfMissing())
+	// Skip non-regular or MNT_INTERNAL /proc/self/fd/N descriptors (such as
+	// memfds, pipes or sockets) because Linux rejects landlock_add_rule on
+	// them with EBADFD while still allowing execve and direct fd reads.
+	if !isProcFDPath(cfg.TargetPath) {
+		rules = append(rules, landlock.ROFiles(cfg.TargetPath).IgnoreIfMissing())
+		if realTarget, err := filepath.EvalSymlinks(cfg.TargetPath); err == nil && realTarget != "" && realTarget != cfg.TargetPath {
+			rules = append(rules, landlock.ROFiles(realTarget).IgnoreIfMissing())
+		}
+	} else if isLandlockableProcFD(cfg.TargetPath) {
+		rules = append(rules, landlock.ROFiles(cfg.TargetPath).IgnoreIfMissing())
+	}
+
+	// Allow reading inherited regular-file descriptors via /proc/self/fd/N
+	// (such as verified fs-verity binaries, kernels and read-only disk images),
+	// skipping pipes, sockets and MNT_INTERNAL memfds.
+	for i := range cfg.InheritedFileCount {
+		fdPath := "/proc/self/fd/" + strconv.Itoa(3+i)
+		if isLandlockableProcFD(fdPath) {
+			rules = append(rules, landlock.ROFiles(fdPath).IgnoreIfMissing())
+		}
 	}
 
 	// Allow reading only /proc/self (never /proc/<supervisor>/mem).
@@ -181,10 +200,24 @@ func applyJailLandlock(cfg execConfig) error {
 	return nil
 }
 
+// isLandlockableProcFD reports whether p is a /proc/self/fd/N path backed by a
+// regular filesystem file rather than a pipe, socket or MNT_INTERNAL memfd.
+func isLandlockableProcFD(p string) bool {
+	if !isProcFDPath(p) {
+		return false
+	}
+	target, err := os.Readlink(p)
+	if err != nil || !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "/memfd:") {
+		return false
+	}
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
 func pathRulesForList(paths []string, write, ioctlDev bool, abi int) []landlock.Rule {
 	var out []landlock.Rule
 	for _, p := range paths {
-		if p == "" {
+		if p == "" || (isProcFDPath(p) && !isLandlockableProcFD(p)) {
 			continue
 		}
 		fi, err := os.Stat(p)

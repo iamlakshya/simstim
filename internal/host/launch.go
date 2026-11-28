@@ -170,7 +170,7 @@ func waitSocketLog(id, logPath string, from int64, timeout time.Duration) error 
 		// The holder or supervisor writes an errored status with AgentPID == 0
 		// if startup failed before the agent started.
 		if m, err := LoadManifest(id); err == nil && m.Status.State == StateErrored && m.Run.AgentPID == 0 {
-			return errors.New(startFailedMessage(m, logPath, from))
+			return erroredStartError(m, logPath, from)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 func TestWaitStartedWaitsForTheHolder(t *testing.T) {
@@ -116,5 +119,106 @@ func TestWaitSocketLogNeverReturnsEmptyErrorAndIgnoresStartedAgentExit(t *testin
 	}()
 	if err := waitSocketLog(id2, paths.SupervisorLog(id2), 0, 2*time.Second); err != nil {
 		t.Fatalf("waitSocketLog failed for started-then-exited agent: %v", err)
+	}
+}
+
+func TestDigestMismatchErrorPropagation(t *testing.T) {
+	alertHome(t)
+	runDir, err := os.MkdirTemp("", "dm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+
+	// 1. Fast supervisor exit before socket connects: waitSocketLog + startFailedError
+	// must keep Code == "digest_mismatch" and the host upgrade hint.
+	idFast := NewID()
+	mFast := &Manifest{
+		Schema:   1,
+		ID:       idFast,
+		HostName: "devbox",
+		Status: Status{
+			State:  StateErrored,
+			Source: "digest_mismatch",
+			Reason: "vmm cloud-hypervisor digest mismatch",
+		},
+	}
+	if err := mFast.Save(); err != nil {
+		t.Fatal(err)
+	}
+	wErr := waitSocketLog(idFast, paths.SupervisorLog(idFast), 0, time.Second)
+	pe := startFailedError(wErr)
+	wantHint := brand.Name + " host upgrade devbox"
+	if pe.Code != "digest_mismatch" || pe.Hint != wantHint || !strings.Contains(pe.Message, "digest mismatch") {
+		t.Fatalf("waitSocketLog/startFailedError = %+v, want code=digest_mismatch hint=%q", pe, wantHint)
+	}
+
+	// Unnamed host uses <host> placeholder; non-digest errors still return start_failed.
+	unnamed := erroredStartError(&Manifest{Status: Status{State: StateErrored, Source: "digest_mismatch", Reason: "bad kernel"}}, "", 0)
+	if unnamed.Code != "digest_mismatch" || unnamed.Hint != brand.Name+" host upgrade <host>" {
+		t.Fatalf("unnamed digest_mismatch = %+v", unnamed)
+	}
+	other := erroredStartError(&Manifest{Status: Status{State: StateErrored, Source: "start", Reason: "boom"}}, "", 0)
+	if other.Code != "start_failed" {
+		t.Fatalf("non-digest erroredStartError = %+v, want start_failed", other)
+	}
+
+	// 2. Resume on a stopped walled session must preserve digest_mismatch on both
+	// fast exit (via waitSocketLog) and post-socket exit (via waitStarted in startAgain).
+	for _, tc := range []struct {
+		name     string
+		fastExit bool
+	}{
+		{name: "resume-fast-exit", fastExit: true},
+		{name: "resume-post-socket-exit", fastExit: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cwd := t.TempDir()
+			id := NewID()
+			m := &Manifest{
+				Schema:   1,
+				ID:       id,
+				HostName: "mybox",
+				Cwd:      cwd,
+				Agent:    AgentInfo{Kind: "shell", Argv: []string{"/bin/sh", "-c", "true"}},
+				Wall:     &WallRecord{Level: api.LevelMicroVM, Driver: "chv", Preset: "open"},
+				Status:   Status{State: StateStopped, Since: time.Now().UTC()},
+			}
+			if err := m.Save(); err != nil {
+				t.Fatal(err)
+			}
+
+			oldSup := startSupervisor
+			t.Cleanup(func() { startSupervisor = oldSup })
+			startSupervisor = func(mm *Manifest) error {
+				cur, lerr := LoadManifest(mm.ID)
+				if lerr != nil {
+					return lerr
+				}
+				cur.Status = Status{
+					State:  StateErrored,
+					Source: "digest_mismatch",
+					Reason: "kernel vmlinux digest mismatch",
+				}
+				if serr := cur.Save(); serr != nil {
+					return serr
+				}
+				if tc.fastExit {
+					return waitSocketLog(mm.ID, paths.SupervisorLog(mm.ID), 0, time.Second)
+				}
+				return nil
+			}
+
+			_, rerr := Resume(api.ResumeArgs{ID: id})
+			var got *proto.Error
+			if !errors.As(rerr, &got) {
+				t.Fatalf("Resume error = %T (%v), want *proto.Error", rerr, rerr)
+			}
+			want := brand.Name + " host upgrade mybox"
+			if got.Code != "digest_mismatch" || got.Hint != want || !strings.Contains(got.Message, "kernel vmlinux digest mismatch") {
+				t.Fatalf("Resume = %+v, want code=digest_mismatch hint=%q", got, want)
+			}
+		})
 	}
 }

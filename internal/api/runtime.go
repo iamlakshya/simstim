@@ -78,6 +78,7 @@ type RuntimeAsset struct {
 	Version    string `json:"version,omitempty"`     // e.g. "55.0", "6.18.62"
 	Arch       string `json:"arch,omitempty"`        // "amd64", "arm64"
 	SHA256     string `json:"sha256"`                // 64-char lowercase hex
+	FSVerity   string `json:"fsverity,omitempty"`    // 64-char lowercase hex fs-verity digest (SHA-256, 4 KiB, no salt)
 	Size       int64  `json:"size"`                  // exact byte size (> 0)
 	URL        string `json:"url,omitempty"`         // HTTPS URL on the project's release
 	RootHash   string `json:"root_hash,omitempty"`   // dm-verity root hash (tools)
@@ -143,13 +144,14 @@ type RuntimeInstallArgs struct {
 
 // RuntimeInstalledFile describes one runtime file verified and stored on a host.
 type RuntimeInstalledFile struct {
-	Kind           string `json:"kind"`
-	Name           string `json:"name"`
-	SHA256         string `json:"sha256"`
-	Size           int64  `json:"size"`
-	Path           string `json:"path"`
-	DurationMS     int64  `json:"duration_ms,omitempty"`
-	AlreadyPresent bool   `json:"already_present,omitempty"`
+	Kind            string `json:"kind"`
+	Name            string `json:"name"`
+	SHA256          string `json:"sha256"`
+	Size            int64  `json:"size"`
+	Path            string `json:"path"`
+	DurationMS      int64  `json:"duration_ms,omitempty"`
+	AlreadyPresent  bool   `json:"already_present,omitempty"`
+	FSVerityEnabled bool   `json:"fsverity_enabled,omitempty"`
 }
 
 // RuntimeInstallResult is the response of runtime.fetch and runtime.install.

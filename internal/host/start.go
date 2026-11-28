@@ -85,9 +85,24 @@ func startFailedMessage(m *Manifest, logPath string, from int64) string {
 	return "the session did not start"
 }
 
+func hostUpgradeHint(m *Manifest) string {
+	if m != nil && m.HostName != "" {
+		return brand.Name + " host upgrade " + shellQuote(m.HostName)
+	}
+	return brand.Name + " host upgrade <host>"
+}
+
+func erroredStartError(m *Manifest, logPath string, from int64) *proto.Error {
+	msg := startFailedMessage(m, logPath, from)
+	if m != nil && m.Status.Source == "digest_mismatch" {
+		return UserError("digest_mismatch", msg, hostUpgradeHint(m))
+	}
+	return UserError("start_failed", msg, "Check the session log with the host doctor.")
+}
+
 func startFailedError(err error) *proto.Error {
 	var pe *proto.Error
-	if errors.As(err, &pe) {
+	if errors.As(err, &pe) && pe != nil {
 		return pe
 	}
 	msg := ""

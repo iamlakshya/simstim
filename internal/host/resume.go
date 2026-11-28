@@ -124,8 +124,8 @@ func Resume(a api.ResumeArgs) (*ResumeResult, error) {
 	_, why, err := startAgain(m, again{label: resumedLabel, reason: "started again by a resume", secrets: secrets})
 	var refused *proto.Error
 	switch {
-	case errors.As(err, &refused) && refused.Code == dangerRefused:
-		return nil, refused // resumeArgv refused the command, with its own hint
+	case errors.As(err, &refused) && (refused.Code == dangerRefused || refused.Code == "digest_mismatch"):
+		return nil, refused // resumeArgv or runtime verifier refused with its own hint
 	case err != nil:
 		return nil, startFailedError(err)
 	}

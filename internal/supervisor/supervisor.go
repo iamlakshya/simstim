@@ -23,6 +23,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
@@ -225,13 +226,15 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 
 	if err := s.bootSandbox(secretEnv, notes, restored); err != nil {
 		s.log.Error("sandbox start failed", "err", err)
-		code := 127
-		reason := api.CleanText(err.Error(), maxDetailRunes)
+		code, source, reason := 127, "", api.CleanText(err.Error(), maxDetailRunes)
+		if varDM := (*supply.DigestMismatchError)(nil); errors.As(err, &varDM) {
+			source, reason = supply.CodeDigestMismatch, api.CleanText(varDM.Msg, maxDetailRunes)
+		}
 		if reason == "" {
 			reason = "sandbox failed to start"
 		}
 		s.mu.Lock()
-		s.m.Status = host.Status{State: host.StateErrored, Since: time.Now().UTC(), ExitCode: &code, Reason: reason}
+		s.m.Status = host.Status{State: host.StateErrored, Since: time.Now().UTC(), Source: source, ExitCode: &code, Reason: reason}
 		s.mu.Unlock()
 		_ = s.save(true)
 		s.emitStartError(reason)

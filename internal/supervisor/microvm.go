@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 )
@@ -214,6 +216,20 @@ func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
 	if err != nil {
 		return nil, err
 	}
+	var vmmVerify, kernelVerify *supply.VerifiedSpec
+	if bundle.VMMVerify != nil {
+		v := *bundle.VMMVerify
+		v.HostName = m.HostName
+		vmmVerify = &v
+	}
+	if bundle.KernelVerify != nil {
+		k := *bundle.KernelVerify
+		k.HostName = m.HostName
+		kernelVerify = &k
+	}
+	if m.Wall != nil && len(m.Wall.RuntimeAssets) > 0 {
+		vmmVerify, kernelVerify = applyStartRequestRuntimePins(m.Wall.RuntimeAssets, runtime.GOARCH, m.HostName, vmmVerify, kernelVerify)
+	}
 	return &chvSandbox{
 		inner: chv.NewSandbox(chv.SandboxOptions{
 			Config: chv.VMConfig{
@@ -230,9 +246,13 @@ func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
 				SessionDiskPath: paths.SessionDisk(id),
 				SessionDirect:   true,
 				InitArgs:        initArgs,
+				VMMVerify:       vmmVerify,
+				KernelVerify:    kernelVerify,
+				PassDiskFDs:     true,
 			},
 			SessionDiskBytes: diskMax,
 			BwrapPath:        bwrapPath,
+			ExecHelper:       exe,
 			BootTimeout:      chv.DefaultBootTimeout,
 		}),
 	}, nil
@@ -286,4 +306,51 @@ func resolveMicroVMAgentsDisk(m *host.Manifest) string {
 		}
 	}
 	return ""
+}
+
+// applyStartRequestRuntimePins overrides the bundle's VMM and guest kernel
+// verification specs with any matching client-supplied runtime entries from
+// the start request (isolation spec 20.5).
+func applyStartRequestRuntimePins(
+	assets []api.RuntimeAsset,
+	arch, hostName string,
+	vmmVerify, kernelVerify *supply.VerifiedSpec,
+) (vmm, kernel *supply.VerifiedSpec) {
+	vmm, kernel = vmmVerify, kernelVerify
+	for _, it := range assets {
+		if it.Arch != "" && it.Arch != arch {
+			continue
+		}
+		hexDigest, ok := api.NormalizeSHA256Hex(it.SHA256)
+		if !ok || it.Size <= 0 {
+			continue
+		}
+		fsvHex := ""
+		if strings.TrimSpace(it.FSVerity) != "" {
+			if norm, ok := api.NormalizeSHA256Hex(it.FSVerity); ok {
+				fsvHex = norm
+			}
+		}
+		switch {
+		case it.Kind == "ch-remote" || strings.HasPrefix(it.Name, "ch-remote"):
+			continue
+		case (it.Kind == "vmm" && (it.Name == "" || strings.HasPrefix(it.Name, "cloud-hypervisor"))) || strings.HasPrefix(it.Name, "cloud-hypervisor"):
+			vmm = &supply.VerifiedSpec{
+				Name:     "VMM",
+				HostName: hostName,
+				SHA256:   hexDigest,
+				FSVerity: fsvHex,
+				Size:     it.Size,
+			}
+		case it.Kind == "kernel" || strings.HasPrefix(it.Name, "vmlinux"):
+			kernel = &supply.VerifiedSpec{
+				Name:     "guest kernel",
+				HostName: hostName,
+				SHA256:   hexDigest,
+				FSVerity: fsvHex,
+				Size:     it.Size,
+			}
+		}
+	}
+	return vmm, kernel
 }

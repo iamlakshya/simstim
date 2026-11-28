@@ -20,6 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
@@ -694,5 +695,100 @@ func TestPruneRuntimeRemovesOldToolsImagesAndKeepsActive(t *testing.T) {
 	}
 	if _, err := os.Stat(staleTmp); !os.IsNotExist(err) {
 		t.Errorf("expected stale temp file %s to be pruned, stat err=%v", staleTmp, err)
+	}
+}
+
+func TestFetchAndInstallRuntimeFSVerityPolicy(t *testing.T) {
+	useTempHostDirs(t)
+
+	vmmBytes := []byte("vmm-binary-bytes-for-fsverity")
+	kernBytes := []byte("kernel-image-bytes-for-fsverity")
+	toolsBytes := []byte("tools-disk-bytes-never-fsverity")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/vmm":
+			_, _ = w.Write(vmmBytes)
+		case "/kernel":
+			_, _ = w.Write(kernBytes)
+		case "/tools":
+			_, _ = w.Write(toolsBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	allowTestRuntimeHTTP(t, srv)
+
+	type call struct {
+		path string
+		mode os.FileMode
+	}
+	var mu sync.Mutex
+	var calls []call
+	origEnable := enableRuntimeFSVerity
+	enableRuntimeFSVerity = func(path string, finalMode os.FileMode) (bool, error) {
+		mu.Lock()
+		calls = append(calls, call{path: path, mode: finalMode})
+		mu.Unlock()
+		if err := os.Chmod(path, finalMode); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	t.Cleanup(func() { enableRuntimeFSVerity = origEnable })
+
+	items := []api.RuntimeAsset{
+		{Kind: "vmm", Name: "cloud-hypervisor", Arch: "amd64", SHA256: sha256HexBytes(vmmBytes), FSVerity: supply.FSVerityDigestBytes(vmmBytes), Size: int64(len(vmmBytes)), URL: srv.URL + "/vmm"},
+		{Kind: "kernel", Name: "guest", Arch: "amd64", SHA256: sha256HexBytes(kernBytes), FSVerity: supply.FSVerityDigestBytes(kernBytes), Size: int64(len(kernBytes)), URL: srv.URL + "/kernel"},
+		{Kind: "tools", Name: "tools", Arch: "amd64", SHA256: sha256HexBytes(toolsBytes), Size: int64(len(toolsBytes)), URL: srv.URL + "/tools"},
+	}
+
+	res, err := FetchRuntime(context.Background(), api.RuntimeFetchArgs{
+		Release: "0.9.0",
+		Runtime: "2026.11.0",
+		Items:   items,
+	})
+	if err != nil {
+		t.Fatalf("FetchRuntime: %v", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("enableRuntimeFSVerity calls = %+v, want 2 (vmm and kernel only, never tools)", calls)
+	}
+	if calls[0].mode != 0o555 || calls[1].mode != 0o444 {
+		t.Fatalf("enableRuntimeFSVerity modes = (%04o, %04o), want (0555, 0444)", calls[0].mode, calls[1].mode)
+	}
+	for _, rec := range res.Installed {
+		switch rec.Kind {
+		case "vmm", "kernel":
+			if !rec.FSVerityEnabled {
+				t.Errorf("%s should report FSVerityEnabled=true: %+v", rec.Kind, rec)
+			}
+		case "tools":
+			if rec.FSVerityEnabled {
+				t.Errorf("tools disk must NEVER enable fs-verity: %+v", rec)
+			}
+		}
+	}
+
+	// Unsupported filesystem leaves files intact with final modes and succeeds.
+	enableRuntimeFSVerity = func(path string, finalMode os.FileMode) (bool, error) {
+		if err := os.Chmod(path, finalMode); err != nil {
+			return false, err
+		}
+		return false, supply.ErrFSVerityUnsupported
+	}
+	res2, err := FetchRuntime(context.Background(), api.RuntimeFetchArgs{
+		Release: "0.9.0",
+		Runtime: "2026.11.0",
+		Items:   items,
+	})
+	if err != nil {
+		t.Fatalf("FetchRuntime on unsupported fs-verity FS: %v", err)
+	}
+	for _, rec := range res2.Installed {
+		if !rec.AlreadyPresent || rec.FSVerityEnabled {
+			t.Errorf("expected AlreadyPresent=true FSVerityEnabled=false on ENOTSUP FS: %+v", rec)
+		}
 	}
 }

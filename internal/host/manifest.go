@@ -157,9 +157,10 @@ type WallRecord struct {
 	IdleStop string `json:"idle_stop,omitempty"`
 	// SSHKeys names secrets with kind = "ssh-key" served by the supervisor's
 	// in-memory SSH agent over link.KindAgent (spec 7.9). Values are never stored here.
-	SSHKeys      []string `json:"ssh_keys,omitempty"`
-	Runtime      string   `json:"runtime,omitempty"`
-	RuntimeFiles []string `json:"runtime_files,omitempty"`
+	SSHKeys       []string           `json:"ssh_keys,omitempty"`
+	Runtime       string             `json:"runtime,omitempty"`
+	RuntimeFiles  []string           `json:"runtime_files,omitempty"`
+	RuntimeAssets []api.RuntimeAsset `json:"runtime_assets,omitempty"`
 	// System is the microvm root persistence mode ("reset" or "keep").
 	System string `json:"system,omitempty"`
 	// Sudo enables passwordless sudo for user agent inside a microvm sandbox.
