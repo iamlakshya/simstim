@@ -273,8 +273,8 @@ func TestScriptingDocsDescribeTerminalCheckFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"Without a terminal and without `--detach`, `new` fails with exit code 2 first",
-		"`new` and `resume` without `--detach` attach too, so they fail in the same way, before any lookup, and start or resume nothing.",
+		"Without a terminal and without `--detach`, `--count` or `-- <command>`, `new` fails with exit code 2 first",
+		"`new` (unless you pass `--detach`, `--count`, or `-- <command>`) and `resume` without `--detach` attach too, so they fail in the same way, before any lookup, and start or resume nothing.",
 	} {
 		if !strings.Contains(string(scripting), want) {
 			t.Errorf("docs/how-to/scripting.md missing %q", want)
