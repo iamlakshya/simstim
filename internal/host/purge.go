@@ -390,55 +390,6 @@ func purgeUnitsAndSlice(res *api.PurgeResult) {
 	}
 }
 
-func undoFootprint(entries []FootprintEntry, res *api.PurgeResult) {
-	home, _ := os.UserHomeDir()
-	tiDir := filepath.Join(home, ".terminfo")
-	for i := len(entries) - 1; i >= 0; i-- {
-		undoFootprintEntry(entries[i], home, tiDir, res)
-	}
-}
-
-func undoFootprintEntry(e FootprintEntry, home, tiDir string, res *api.PurgeResult) {
-	switch e.Kind {
-	case FootprintLinger:
-		if e.Before != "off" || !SystemdUser() {
-			return
-		}
-		if err := disableLingerFn(e.Target); err != nil {
-			res.Kept = append(res.Kept, err.Error())
-		} else {
-			res.Removed = append(res.Removed, "linger for "+e.Target)
-		}
-	case FootprintTerminfo:
-		if (e.Before != "absent" && e.Before != "dir_absent") || e.Path == "" || home == "" {
-			return
-		}
-		clean := filepath.Clean(e.Path)
-		if !strings.HasPrefix(clean, filepath.Clean(tiDir)+string(filepath.Separator)) {
-			return
-		}
-		removeFootprintPath(clean, home, res)
-	case FootprintUnit:
-		if e.Before != "absent" || e.Path == "" || home == "" {
-			return
-		}
-		removeFootprintPath(filepath.Clean(e.Path), home, res)
-	case FootprintSlice:
-		// Already reverted in purgeUnitsAndSlice.
-	}
-}
-
-func removeFootprintPath(clean, home string, res *api.PurgeResult) {
-	if exists(clean) {
-		if err := os.Remove(clean); err != nil && !errors.Is(err, os.ErrNotExist) {
-			res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(clean, home), err))
-		} else {
-			res.Removed = append(res.Removed, homeRel(clean, home))
-		}
-	}
-	removeEmptyParents(filepath.Dir(clean), home)
-}
-
 func purgeHostDirs(res *api.PurgeResult) {
 	home, _ := os.UserHomeDir()
 	// Remove helper subdirectories and state/config folders before DataDir

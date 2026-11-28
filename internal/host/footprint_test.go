@@ -128,7 +128,10 @@ func TestUndoFootprintNewestFirstAndSafeTerminfoRemoval(t *testing.T) {
 	tiA := filepath.Join(home, ".terminfo", "x", "xterm-a")
 	tiB := filepath.Join(home, ".terminfo", "x", "xterm-b")
 	outside := filepath.Join(home, "keep-me.txt")
-	for _, p := range []string{tiA, tiB, outside} {
+	unitDir := filepath.Join(home, ".config", "systemd", "user")
+	ownUnit := filepath.Join(unitDir, restoreUnit())
+	otherUnit := filepath.Join(unitDir, "someone-else.service")
+	for _, p := range []string{tiA, tiB, outside, ownUnit, otherUnit} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -138,6 +141,10 @@ func TestUndoFootprintNewestFirstAndSafeTerminfoRemoval(t *testing.T) {
 	}
 
 	entries := []FootprintEntry{
+		{Kind: FootprintUnit, Target: restoreUnit(), Path: ownUnit, Before: "absent"},
+		// A unit entry may name only the helper's own units in the unit folder.
+		{Kind: FootprintUnit, Target: "evil", Path: outside, Before: "absent"},
+		{Kind: FootprintUnit, Target: "other", Path: otherUnit, Before: "absent"},
 		{Kind: FootprintTerminfo, Target: "xterm-a", Path: tiA, Before: "dir_absent"},
 		{Kind: FootprintTerminfo, Target: "xterm-b", Path: tiB, Before: "absent"},
 		// Path outside ~/.terminfo must be ignored by undoFootprint.
@@ -149,14 +156,16 @@ func TestUndoFootprintNewestFirstAndSafeTerminfoRemoval(t *testing.T) {
 	undoFootprint(entries, &res)
 
 	// Newest-first order: xterm-b removed before xterm-a.
-	wantOrder := []string{"~/.terminfo/x/xterm-b", "~/.terminfo/x/xterm-a"}
+	wantOrder := []string{"~/.terminfo/x/xterm-b", "~/.terminfo/x/xterm-a", "~/.config/systemd/user/" + restoreUnit()}
 	if !slices.Equal(res.Removed, wantOrder) {
 		t.Errorf("undoFootprint removed = %v, want %v", res.Removed, wantOrder)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".terminfo")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("empty ~/.terminfo was not removed: %v", err)
 	}
-	if _, err := os.Stat(outside); err != nil {
-		t.Errorf("file outside ~/.terminfo was touched: %v", err)
+	for _, keep := range []string{outside, otherUnit} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Errorf("%s was touched: %v", keep, err)
+		}
 	}
 }
