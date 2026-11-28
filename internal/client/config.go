@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strings"
 
 	tomlv2 "github.com/pelletier/go-toml/v2"
 
@@ -201,6 +200,15 @@ type Settings struct {
 		// Deny lists network destinations that walled sessions may not reach.
 		// Deny wins over allow.
 		Deny []string `toml:"deny"`
+		// Push lists git repositories ("host/owner/repo") that walled sessions
+		// may push session branches to over HTTPS (git-receive-pack). Pushing
+		// is refused by default; allowed pushes still require the session's
+		// own branch prefix.
+		Push []string `toml:"push"`
+		// ModelTools enables optional provider-hosted model API tools per
+		// model host or provider (such as `network.model_tools."api.anthropic.com" = ["web_fetch"]`).
+		// Valid names are web_fetch, web_search, code_execution, mcp, url_content and files.
+		ModelTools map[string][]string `toml:"model_tools"`
 		// LAN allows walled sessions using the open preset to reach private
 		// ranges (10/8, 172.16/12, 192.168/16, 100.64/10 and fc00::/7), while
 		// still refusing loopback, link-local, metadata and host interfaces.
@@ -347,44 +355,6 @@ func LoadHosts() ([]Host, error) {
 		return nil, aliasError(hostsPath(), ins.Aliases[0])
 	}
 	return f.Hosts, nil
-}
-
-// tomlError turns a go-toml/v2 decode error into a KindUsage UserError with
-// file, line, column and a Try: hint pointing to config check.
-func tomlError(path string, err error) error {
-	msg, line, col := err.Error(), 0, 0
-	var de *tomlv2.DecodeError
-	if errors.As(err, &de) {
-		line, col = de.Position()
-		msg = strings.TrimPrefix(de.Error(), "toml: ")
-	}
-	where := path
-	if line > 0 {
-		where = fmt.Sprintf("%s, line %d, column %d", path, line, col)
-	}
-	return &UserError{
-		Msg:  where + ": " + strings.TrimPrefix(msg, "toml: "),
-		Hint: configCheckHint(),
-		Code: "bad_config",
-		Kind: KindUsage,
-	}
-}
-
-func aliasError(path string, a FieldAlias) error {
-	where := path
-	if a.Pos.Line > 0 {
-		where = fmt.Sprintf("%s, line %d, column %d", path, a.Pos.Line, a.Pos.Column)
-	}
-	scope := "top level"
-	if a.Table != "" {
-		scope = "[" + a.Table + "]"
-	}
-	return &UserError{
-		Msg:  fmt.Sprintf("%s: %q and %q both name %q in %s", where, a.First, a.Second, a.Canonical, scope),
-		Hint: configCheckHint(),
-		Code: "bad_config",
-		Kind: KindUsage,
-	}
 }
 
 // SaveHosts writes the saved hosts. It is the one function that writes

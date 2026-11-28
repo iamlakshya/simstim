@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -11,7 +10,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 func policyCmd() *cobra.Command {
@@ -42,6 +40,19 @@ func (l resolvedLayer) label() string {
 		return l.kind
 	}
 	return l.kind + ":" + l.name
+}
+
+func (l resolvedLayer) flagHint() string {
+	switch l.kind {
+	case "session":
+		return "--in " + l.name
+	case "repo":
+		return "--repo " + l.name
+	case "profile":
+		return "--profile " + l.name
+	default:
+		return "--all"
+	}
 }
 
 func resolvePolicyLayer(ctx context.Context, o policyLayerOpts, action, target string) (resolvedLayer, error) {
@@ -94,10 +105,10 @@ func parseDoorAndTarget(args []string) (door, target string, err error) {
 		return api.DefaultPolicyDoor, args[0], nil
 	}
 	door = strings.ToLower(strings.TrimSpace(args[0]))
-	if door != api.DefaultPolicyDoor {
+	if door != api.DefaultPolicyDoor && door != string(api.DoorPush) {
 		return "", "", &client.UserError{
 			Msg:  fmt.Sprintf("unsupported policy door %q", args[0]),
-			Hint: "Pass net <host>, or leave out the door for a network host.",
+			Hint: "Pass net <host> or push <host>/<owner>/<repo>, or leave out the door for a network host.",
 			Code: "bad_value",
 			Kind: client.KindUsage,
 		}
@@ -151,6 +162,7 @@ func policyAllowCmd() *cobra.Command {
 	return policyRuleCmd("allow", "Add an allow rule at one policy layer",
 		"  "+brand.Name+" policy allow api.example.com --in my-vps/auth-fix\n"+
 			"  "+brand.Name+" policy allow api.example.com --in my-vps/auth-fix --once\n"+
+			"  "+brand.Name+" policy allow push github.com/acme/api --in my-vps/auth-fix\n"+
 			"  "+brand.Name+" policy allow api.stripe.com --repo github.com/acme/api\n"+
 			"  "+brand.Name+" policy allow registry.npmjs.org --all")
 }
@@ -163,7 +175,8 @@ func policyDenyCmd() *cobra.Command {
 
 func policyRuleCmd(action, short, example string) *cobra.Command {
 	var layer policyLayerOpts
-	var once, idn, dryRun, asJSON bool
+	var once, public, idn, dryRun, asJSON bool
+	var tools []string
 	cmd := &cobra.Command{
 		Use:     action + " [<door>] <target>",
 		Short:   short,
@@ -174,10 +187,14 @@ func policyRuleCmd(action, short, example string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			norm, err := client.CheckGrantTarget(rawTarget, grant.CheckOptions{
-				AllowIDN: idn,
-				IsDeny:   action == "deny",
-			})
+			cleanTools, err := parseModelToolFlags(tools)
+			if err != nil {
+				return err
+			}
+			if err := checkPolicyFlagConflicts(door, once, public, len(cleanTools) > 0); err != nil {
+				return err
+			}
+			norm, err := checkPolicyRuleTarget(door, rawTarget, action == "deny", idn)
 			if err != nil {
 				return err
 			}
@@ -193,8 +210,21 @@ func policyRuleCmd(action, short, example string) *cobra.Command {
 					Kind: client.KindUsage,
 				}
 			}
+			if len(cleanTools) > 0 && chosen.kind != "session" {
+				return &client.UserError{
+					Msg:  "--tools applies only to a running session",
+					Hint: fmt.Sprintf("%s policy %s %s --tools %s --in my-vps/auth-fix", brand.Name, action, norm, strings.Join(cleanTools, ",")),
+					Code: "flags_conflict",
+					Kind: client.KindUsage,
+				}
+			}
+			if door == string(api.DoorPush) && action == "allow" {
+				if err := verifyPushGrantOnLaptop(cmd, norm, chosen, public); err != nil {
+					return err
+				}
+			}
 			if chosen.kind == "session" {
-				return runSessionPolicyRule(cmd, chosen.name, action, door, norm, once, dryRun, asJSON)
+				return runSessionPolicyRule(cmd, chosen.name, action, door, norm, once, cleanTools, dryRun, asJSON)
 			}
 			return runConfigPolicyRule(cmd, chosen, action, door, norm, dryRun, asJSON)
 		},
@@ -205,6 +235,8 @@ func policyRuleCmd(action, short, example string) *cobra.Command {
 	addAll(cmd, &layer.all, "save in [network] in config.toml for all sessions")
 	if action == "allow" {
 		cmd.Flags().BoolVar(&once, "once", false, "allow one connection only (or every flow currently waiting on a held request)")
+		cmd.Flags().BoolVar(&public, "public", false, "confirm pushing to a public or unverifiable repository (push door)")
+		cmd.Flags().StringSliceVar(&tools, "tools", nil, "open named model API tools for this host (web_fetch, web_search, code_execution, mcp, url_content, files)")
 	}
 	cmd.Flags().BoolVar(&idn, "idn", false, "confirm an internationalised domain name")
 	addDryRun(cmd, &dryRun, "show what would change without writing or sending it")
@@ -212,14 +244,19 @@ func policyRuleCmd(action, short, example string) *cobra.Command {
 	return cmd
 }
 
-func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string, once, dryRun, asJSON bool) error {
+func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string, once bool, tools []string, dryRun, asJSON bool) error {
 	if dryRun {
+		mode := ""
+		if len(tools) > 0 {
+			mode = "tools=" + strings.Join(tools, ",")
+		}
 		rule := api.PolicyRule{
-			ID:     api.PolicyRuleID("session", "", action, door, target, ""),
+			ID:     api.PolicyRuleID("session", "", action, door, target, mode),
 			Action: action,
 			Door:   door,
 			Target: target,
 			Layer:  "session",
+			Tools:  tools,
 		}
 		if once {
 			rule.Once = 1
@@ -227,7 +264,7 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 		if asJSON {
 			return printJSON(map[string]any{"v": 1, "dry_run": true, "rule": rule})
 		}
-		say(cmd, "Would %s %s (%s) in %s.\n", action, shown(target), rule.ID, shown(addr))
+		say(cmd, "Would %s %s (%s) in %s.\n", action, shown(formatDoorTarget(door, target, tools)), rule.ID, shown(addr))
 		return nil
 	}
 	return withSession(cmd, addr, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
@@ -237,6 +274,7 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 			Door:   door,
 			Target: target,
 			Once:   once,
+			Tools:  tools,
 		})
 		if err != nil {
 			return err
@@ -252,12 +290,20 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 		if action == "deny" {
 			verb = "Denied"
 		}
-		say(cmd, "%s %s (%s) on %s/%s %s.\n", verb, shown(res.Rule.Target), res.Rule.ID, shown(h.Name), shown(nameOf(*s)), scope)
+		say(cmd, "%s %s (%s) on %s/%s %s.\n", verb, shown(formatDoorTarget(door, res.Rule.Target, res.Rule.Tools)), res.Rule.ID, shown(h.Name), shown(nameOf(*s)), scope)
 		return nil
 	})
 }
 
 func runConfigPolicyRule(cmd *cobra.Command, chosen resolvedLayer, action, door, target string, dryRun, asJSON bool) error {
+	if door == string(api.DoorPush) && action != "allow" {
+		return &client.UserError{
+			Msg:  "push grants are refused by default in config layers",
+			Hint: fmt.Sprintf("Remove an existing push rule with %s policy rm %s %s.", brand.Name, target, chosen.flagHint()),
+			Code: "bad_value",
+			Kind: client.KindUsage,
+		}
+	}
 	if dryRun {
 		rule := api.PolicyRule{
 			ID:     api.PolicyRuleID(chosen.kind, chosen.name, action, door, target, ""),
@@ -269,10 +315,10 @@ func runConfigPolicyRule(cmd *cobra.Command, chosen resolvedLayer, action, door,
 		if asJSON {
 			return printJSON(map[string]any{"v": 1, "dry_run": true, "rule": rule})
 		}
-		say(cmd, "Would %s %s (%s) in %s.\n", action, shown(target), rule.ID, shown(chosen.label()))
+		say(cmd, "Would %s %s (%s) in %s.\n", action, shown(formatDoorTarget(door, target, nil)), rule.ID, shown(chosen.label()))
 		return nil
 	}
-	ruleID, _, err := client.AddConfigPolicyRule(cmd.Context(), chosen.kind, chosen.name, action, target)
+	ruleID, _, err := client.AddConfigPolicyDoorRule(cmd.Context(), chosen.kind, chosen.name, action, door, target)
 	if err != nil {
 		return err
 	}
@@ -290,8 +336,19 @@ func runConfigPolicyRule(cmd *cobra.Command, chosen resolvedLayer, action, door,
 	if action == "deny" {
 		verb = "Denied"
 	}
-	say(cmd, "%s %s (%s) in %s (config.toml).\n", verb, shown(target), ruleID, shown(chosen.label()))
+	say(cmd, "%s %s (%s) in %s (config.toml).\n", verb, shown(formatDoorTarget(door, target, nil)), ruleID, shown(chosen.label()))
 	return nil
+}
+
+func formatDoorTarget(door, target string, tools []string) string {
+	out := target
+	if door != "" && door != api.DefaultPolicyDoor {
+		out = door + " " + target
+	}
+	if len(tools) > 0 {
+		out += " [tools: " + strings.Join(tools, ",") + "]"
+	}
+	return out
 }
 
 func policyRmCmd() *cobra.Command {
@@ -375,89 +432,4 @@ func policyRefuseCmd() *cobra.Command {
 	addIn(cmd, &in, "the session that holds the request")
 	addJSON(cmd, &asJSON)
 	return cmd
-}
-
-func localPolicySnapshot(ctx context.Context, repo, profile string) (api.PolicySnapshot, error) {
-	s := client.LoadSettings()
-	if repo == "." {
-		origin, err := client.RepoOrigin(ctx, ".")
-		if err != nil {
-			return api.PolicySnapshot{}, err
-		}
-		repo = origin
-	}
-	snap := api.PolicySnapshot{
-		Version:      api.PolicySnapshotVersion,
-		Revision:     1,
-		Preset:       s.Sandbox.Preset,
-		Unknown:      s.Network.Unknown,
-		Profile:      s.Sandbox.Profile,
-		Repo:         repo,
-		Hold:         s.Network.Hold,
-		AskOpen:      s.Network.AskOpen,
-		RefusalLimit: api.HoldRefusalLimit,
-	}
-	var rules []api.PolicyRule
-	rules = appendPolicyRuleList(rules, "all", "", "deny", s.Network.Deny)
-	rules = appendPolicyRuleList(rules, "all", "", "allow", s.Network.Allow)
-	if rl, ok := s.Repos[repo]; repo != "" && ok {
-		applyLocalPolicyLayer(&snap, rl, true)
-		rules = appendPolicyRuleList(rules, "repo", repo, "deny", rl.Network.Deny)
-		rules = appendPolicyRuleList(rules, "repo", repo, "allow", rl.Network.Allow)
-	}
-	if profile != "" {
-		snap.Profile = profile
-	}
-	if pl, ok := s.Profiles[snap.Profile]; snap.Profile != "" && ok {
-		applyLocalPolicyLayer(&snap, pl, false)
-		rules = appendPolicyRuleList(rules, "profile", snap.Profile, "deny", pl.Network.Deny)
-		rules = appendPolicyRuleList(rules, "profile", snap.Profile, "allow", pl.Network.Allow)
-	}
-	slices.SortStableFunc(rules, func(a, b api.PolicyRule) int {
-		if a.Action != b.Action {
-			if a.Action == "deny" {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	snap.Rules = rules
-	return snap, nil
-}
-
-func appendPolicyRuleList(rules []api.PolicyRule, layerKind, layerName, action string, list []string) []api.PolicyRule {
-	layer := layerKind
-	if layerName != "" {
-		layer = layerKind + ":" + layerName
-	}
-	for _, target := range list {
-		rules = append(rules, api.PolicyRule{
-			ID:        api.PolicyRuleID(layerKind, layerName, action, api.DefaultPolicyDoor, target, ""),
-			Action:    action,
-			Door:      api.DefaultPolicyDoor,
-			Target:    target,
-			Layer:     layer,
-			Removable: true,
-		})
-	}
-	return rules
-}
-
-func applyLocalPolicyLayer(snap *api.PolicySnapshot, layer client.PolicyLayer, withProfile bool) {
-	if layer.Sandbox.Preset != "" {
-		snap.Preset = layer.Sandbox.Preset
-	}
-	if withProfile && layer.Sandbox.Profile != "" {
-		snap.Profile = layer.Sandbox.Profile
-	}
-	if layer.Network.Unknown != "" {
-		snap.Unknown = layer.Network.Unknown
-	}
-	if layer.Network.Hold != "" {
-		snap.Hold = layer.Network.Hold
-	}
-	if layer.Network.AskOpen != "" {
-		snap.AskOpen = layer.Network.AskOpen
-	}
 }

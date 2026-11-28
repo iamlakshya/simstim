@@ -404,3 +404,41 @@ func DecodeConfigLoose(path string, data []byte, dst any) (*TOMLInspection, erro
 	}
 	return ins, nil
 }
+
+// tomlError turns a go-toml/v2 decode error into a KindUsage UserError with
+// file, line, column and a Try: hint pointing to config check.
+func tomlError(path string, err error) error {
+	msg, line, col := err.Error(), 0, 0
+	var de *tomlv2.DecodeError
+	if errors.As(err, &de) {
+		line, col = de.Position()
+		msg = strings.TrimPrefix(de.Error(), "toml: ")
+	}
+	where := path
+	if line > 0 {
+		where = fmt.Sprintf("%s, line %d, column %d", path, line, col)
+	}
+	return &UserError{
+		Msg:  where + ": " + strings.TrimPrefix(msg, "toml: "),
+		Hint: configCheckHint(),
+		Code: "bad_config",
+		Kind: KindUsage,
+	}
+}
+
+func aliasError(path string, a FieldAlias) error {
+	where := path
+	if a.Pos.Line > 0 {
+		where = fmt.Sprintf("%s, line %d, column %d", path, a.Pos.Line, a.Pos.Column)
+	}
+	scope := "top level"
+	if a.Table != "" {
+		scope = "[" + a.Table + "]"
+	}
+	return &UserError{
+		Msg:  fmt.Sprintf("%s: %q and %q both name %q in %s", where, a.First, a.Second, a.Canonical, scope),
+		Hint: configCheckHint(),
+		Code: "bad_config",
+		Kind: KindUsage,
+	}
+}

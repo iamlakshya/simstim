@@ -126,13 +126,14 @@ type HeldRequest struct {
 
 // PolicyRule describes one effective policy rule returned by policy.ls.
 type PolicyRule struct {
-	ID        string `json:"id"`
-	Action    string `json:"action"` // "allow" or "deny"
-	Door      string `json:"door"`   // "net"
-	Target    string `json:"target"`
-	Layer     string `json:"layer"` // "lock", "session", "profile", "repo", "all", "agent", "preset"
-	Once      int    `json:"once,omitempty"`
-	Removable bool   `json:"removable,omitempty"`
+	ID        string   `json:"id"`
+	Action    string   `json:"action"` // "allow" or "deny"
+	Door      string   `json:"door"`   // "net" or "push"
+	Target    string   `json:"target"`
+	Layer     string   `json:"layer"` // "lock", "session", "profile", "repo", "all", "agent", "preset"
+	Once      int      `json:"once,omitempty"`
+	Tools     []string `json:"tools,omitempty"`
+	Removable bool     `json:"removable,omitempty"`
 }
 
 // PolicySnapshot is the complete bounded view of one session's network policy
@@ -162,13 +163,14 @@ type PolicyListArgs struct {
 
 // PolicyAddArgs adds a live allow or deny rule on a running session.
 type PolicyAddArgs struct {
-	ID     string `json:"id"`
-	Action string `json:"action"` // "allow" or "deny"
-	Door   string `json:"door,omitempty"`
-	Target string `json:"target"`
-	Once   bool   `json:"once,omitempty"`
-	Count  int    `json:"count,omitempty"`
-	HoldID string `json:"hold_id,omitempty"`
+	ID     string   `json:"id"`
+	Action string   `json:"action"` // "allow" or "deny"
+	Door   string   `json:"door,omitempty"`
+	Target string   `json:"target"`
+	Once   bool     `json:"once,omitempty"`
+	Count  int      `json:"count,omitempty"`
+	HoldID string   `json:"hold_id,omitempty"`
+	Tools  []string `json:"tools,omitempty"`
 }
 
 // PolicyRemoveArgs removes a session rule by ID or target string.

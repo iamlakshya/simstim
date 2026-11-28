@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -203,10 +204,63 @@ func (e *Engine) RemoveRule(idOrTarget string) (bool, error) {
 		next.denies, removed = removeMatchingRule(cur.denies, "session", "deny", key)
 	}
 	if !removed {
+		next.pushGrants, removed = removeMatchingPushGrant(cur.pushGrants, key)
+	}
+	if !removed {
+		next.modelTools, removed = removeMatchingModelTools(cur.modelTools, key)
+	}
+	if !removed {
 		return false, nil
 	}
 	e.snap.Store(&next)
 	return true, nil
+}
+
+func removeMatchingModelTools(cur map[string]map[string]bool, key string) (map[string]map[string]bool, bool) {
+	if len(cur) == 0 {
+		return cur, false
+	}
+	for host, set := range cur {
+		tools := sortedToolGrants(set)
+		if len(tools) == 0 {
+			continue
+		}
+		id := api.PolicyRuleID("session", "", "allow", api.DefaultPolicyDoor, host, "tools="+strings.Join(tools, ","))
+		if id == key {
+			next := cloneModelTools(cur)
+			delete(next, host)
+			return next, true
+		}
+	}
+	return cur, false
+}
+
+func sortedToolGrants(set map[string]bool) []string {
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for name, ok := range set {
+		if ok {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func removeMatchingPushGrant(list []pushGrant, key string) ([]pushGrant, bool) {
+	_, _, normKey, normErr := api.NormalizePushRepo(key)
+	for i, pg := range list {
+		id := api.PolicyRuleID("session", "", "allow", string(api.DoorPush), pg.canonical, "")
+		if id == key || strings.EqualFold(pg.canonical, key) || (normErr == nil && strings.EqualFold(pg.canonical, normKey)) {
+			out := make([]pushGrant, 0, len(list)-1)
+			out = append(out, list[:i]...)
+			out = append(out, list[i+1:]...)
+			return out, true
+		}
+	}
+	return list, false
 }
 
 func removeMatchingRule(list []rule, layer, action, key string) ([]rule, bool) {
@@ -260,6 +314,38 @@ func (e *Engine) SnapshotRules() []api.PolicyRule {
 	}
 	addList(s.grants, "allow", "session", true)
 	addList(s.allows, "allow", "session", true)
+	for _, pg := range s.pushGrants {
+		out = append(out, api.PolicyRule{
+			ID:        api.PolicyRuleID("session", "", "allow", string(api.DoorPush), pg.canonical, ""),
+			Action:    "allow",
+			Door:      string(api.DoorPush),
+			Target:    pg.canonical,
+			Layer:     "session",
+			Removable: true,
+		})
+	}
+	if len(s.modelTools) > 0 {
+		hosts := make([]string, 0, len(s.modelTools))
+		for h := range s.modelTools {
+			hosts = append(hosts, h)
+		}
+		slices.Sort(hosts)
+		for _, h := range hosts {
+			tools := sortedToolGrants(s.modelTools[h])
+			if len(tools) == 0 {
+				continue
+			}
+			out = append(out, api.PolicyRule{
+				ID:        api.PolicyRuleID("session", "", "allow", api.DefaultPolicyDoor, h, "tools="+strings.Join(tools, ",")),
+				Action:    "allow",
+				Door:      api.DefaultPolicyDoor,
+				Target:    h,
+				Layer:     "session",
+				Tools:     tools,
+				Removable: true,
+			})
+		}
+	}
 	if s.agent != "" {
 		addList(s.agentRules, "allow", "agent:"+s.agent, false)
 	}

@@ -121,6 +121,13 @@ func CheckGrantTarget(raw string, opts grant.CheckOptions) (string, error) {
 // AddConfigPolicyRule writes a network allow or deny target into config.toml
 // for layerKind ("all", "repo" or "profile") under an exclusive file lock.
 func AddConfigPolicyRule(ctx context.Context, layerKind, layerName, action, target string) (ruleID string, added bool, err error) {
+	return AddConfigPolicyDoorRule(ctx, layerKind, layerName, action, api.DefaultPolicyDoor, target)
+}
+
+// AddConfigPolicyDoorRule writes a policy rule for door ("net" or "push") into
+// config.toml for layerKind ("all", "repo" or "profile") under an exclusive
+// file lock.
+func AddConfigPolicyDoorRule(ctx context.Context, layerKind, layerName, action, door, target string) (ruleID string, added bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, stoppedBefore("save the policy", err)
 	}
@@ -128,6 +135,31 @@ func AddConfigPolicyRule(ctx context.Context, layerKind, layerName, action, targ
 		return "", false, &UserError{
 			Msg:  fmt.Sprintf("unsupported policy action %q", action),
 			Hint: "Use allow or deny.",
+			Code: "bad_value",
+			Kind: KindUsage,
+		}
+	}
+	if door == "" {
+		door = api.DefaultPolicyDoor
+	}
+	var key string
+	switch door {
+	case api.DefaultPolicyDoor:
+		key = action
+	case string(api.DoorPush):
+		if action != "allow" {
+			return "", false, &UserError{
+				Msg:  "push grants are refused by default in config layers",
+				Hint: fmt.Sprintf("Remove an existing push rule with %s policy rm %s.", brand.Name, target),
+				Code: "bad_value",
+				Kind: KindUsage,
+			}
+		}
+		key = "push"
+	default:
+		return "", false, &UserError{
+			Msg:  fmt.Sprintf("unsupported policy door %q", door),
+			Hint: "Use net or push.",
 			Code: "bad_value",
 			Kind: KindUsage,
 		}
@@ -146,20 +178,20 @@ func AddConfigPolicyRule(ctx context.Context, layerKind, layerName, action, targ
 	if err != nil {
 		return "", false, err
 	}
-	list := stringSliceFromAny(netTbl[action])
+	list := stringSliceFromAny(netTbl[key])
 	if !slices.Contains(list, target) {
 		list = append(list, target)
 		added = true
 	}
-	netTbl[action] = list
+	netTbl[key] = list
 	if err := saveConfigMap(ctx, doc); err != nil {
 		return "", false, err
 	}
-	return api.PolicyRuleID(layerKind, layerName, action, api.DefaultPolicyDoor, target, ""), added, nil
+	return api.PolicyRuleID(layerKind, layerName, action, door, target, ""), added, nil
 }
 
-// RemoveConfigPolicyRule removes a network rule matching idOrTarget from the
-// named config.toml layer ("all", "repo" or "profile").
+// RemoveConfigPolicyRule removes a network or push rule matching idOrTarget
+// from the named config.toml layer ("all", "repo" or "profile").
 func RemoveConfigPolicyRule(ctx context.Context, layerKind, layerName, idOrTarget string) (removedTarget string, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", stoppedBefore("save the policy", err)
@@ -184,12 +216,26 @@ func RemoveConfigPolicyRule(ctx context.Context, layerKind, layerName, idOrTarge
 		}
 	}
 	want := strings.TrimSpace(idOrTarget)
-	for _, action := range []string{"allow", "deny"} {
-		list := stringSliceFromAny(netTbl[action])
+	_, _, normPush, pushErr := api.NormalizePushRepo(want)
+	fields := []struct {
+		key, action, door string
+	}{
+		{"allow", "allow", api.DefaultPolicyDoor},
+		{"deny", "deny", api.DefaultPolicyDoor},
+		{"push", "allow", string(api.DoorPush)},
+	}
+	for _, f := range fields {
+		list := stringSliceFromAny(netTbl[f.key])
 		out := make([]string, 0, len(list))
 		for _, entry := range list {
-			id := api.PolicyRuleID(layerKind, layerName, action, api.DefaultPolicyDoor, entry, "")
-			if removedTarget == "" && (entry == want || strings.EqualFold(entry, want) || id == want) {
+			id := api.PolicyRuleID(layerKind, layerName, f.action, f.door, entry, "")
+			matched := entry == want || strings.EqualFold(entry, want) || id == want
+			if !matched && f.door == string(api.DoorPush) && pushErr == nil {
+				if _, _, canonEntry, cerr := api.NormalizePushRepo(entry); cerr == nil && strings.EqualFold(canonEntry, normPush) {
+					matched = true
+				}
+			}
+			if removedTarget == "" && matched {
 				removedTarget = entry
 				continue
 			}
@@ -197,9 +243,9 @@ func RemoveConfigPolicyRule(ctx context.Context, layerKind, layerName, idOrTarge
 		}
 		if removedTarget != "" {
 			if len(out) == 0 {
-				delete(netTbl, action)
+				delete(netTbl, f.key)
 			} else {
-				netTbl[action] = out
+				netTbl[f.key] = out
 			}
 			if err := saveConfigMap(ctx, doc); err != nil {
 				return "", err

@@ -58,13 +58,15 @@ type PolicySandbox struct {
 
 // PolicyNetwork holds network fields allowed in a profile or repository layer.
 type PolicyNetwork struct {
-	Allow         []string `toml:"allow,omitempty"`
-	Deny          []string `toml:"deny,omitempty"`
-	LAN           *bool    `toml:"lan,omitempty"`
-	Unknown       string   `toml:"unknown,omitempty"`
-	Hold          string   `toml:"hold,omitempty"`
-	AskOpen       string   `toml:"ask_open,omitempty"`
-	MinReleaseAge string   `toml:"min_release_age,omitempty"`
-	ModelBudget   int64    `toml:"model_budget,omitempty"`
-	UploadBudget  string   `toml:"upload_budget,omitempty"`
+	Allow         []string            `toml:"allow,omitempty"`
+	Deny          []string            `toml:"deny,omitempty"`
+	Push          []string            `toml:"push,omitempty"`
+	ModelTools    map[string][]string `toml:"model_tools,omitempty"`
+	LAN           *bool               `toml:"lan,omitempty"`
+	Unknown       string              `toml:"unknown,omitempty"`
+	Hold          string              `toml:"hold,omitempty"`
+	AskOpen       string              `toml:"ask_open,omitempty"`
+	MinReleaseAge string              `toml:"min_release_age,omitempty"`
+	ModelBudget   int64               `toml:"model_budget,omitempty"`
+	UploadBudget  string              `toml:"upload_budget,omitempty"`
 }

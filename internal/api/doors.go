@@ -3,9 +3,74 @@ package api
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 )
+
+// Model API server-tool grant names recognised by [network.model_tools] and
+// `policy allow <host> --tools <name>` (isolation spec 7.2).
+const (
+	ModelToolWebFetch      = "web_fetch"
+	ModelToolWebSearch     = "web_search"
+	ModelToolCodeExecution = "code_execution"
+	ModelToolMCP           = "mcp"
+	ModelToolURLContent    = "url_content"
+	ModelToolFiles         = "files"
+)
+
+// ModelToolGrantNames returns the six valid model API tool grant names.
+func ModelToolGrantNames() []string {
+	return []string{
+		ModelToolWebFetch,
+		ModelToolWebSearch,
+		ModelToolCodeExecution,
+		ModelToolMCP,
+		ModelToolURLContent,
+		ModelToolFiles,
+	}
+}
+
+// ValidModelToolGrant reports whether name is one of the six spec 7.2 model
+// tool grant names.
+func ValidModelToolGrant(name string) bool {
+	switch strings.TrimSpace(name) {
+	case ModelToolWebFetch, ModelToolWebSearch, ModelToolCodeExecution,
+		ModelToolMCP, ModelToolURLContent, ModelToolFiles:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeModelToolHost validates and lowercases a host or provider key in
+// [network.model_tools] (such as "api.anthropic.com" or "anthropic").
+func NormalizeModelToolHost(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		s = s[1 : len(s)-1]
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr.WithZone("").Unmap().String(), nil
+	}
+	s = strings.TrimSuffix(strings.ToLower(s), ".")
+	if s == "" || len(s) > 253 {
+		return "", fmt.Errorf("invalid model_tools host %q. Try: use a model host such as api.anthropic.com", raw)
+	}
+	for label := range strings.SplitSeq(s, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", fmt.Errorf("invalid model_tools host %q. Try: use a model host such as api.anthropic.com", raw)
+		}
+		for i := range len(label) {
+			c := label[i]
+			ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+			if !ok {
+				return "", fmt.Errorf("invalid model_tools host %q. Try: use a model host such as api.anthropic.com", raw)
+			}
+		}
+	}
+	return s, nil
+}
 
 // Door is one typed way across a sandbox wall (isolation spec 5.5).
 type Door string

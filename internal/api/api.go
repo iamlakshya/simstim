@@ -196,6 +196,12 @@ type NewArgs struct {
 	NetworkAllow []string `json:"network_allow,omitempty"`
 	// NetworkDeny adds initial deny rules for this session.
 	NetworkDeny []string `json:"network_deny,omitempty"`
+	// NetworkPush adds initial git push door grants ("host/owner/repo") for
+	// this session (isolation spec 7.2).
+	NetworkPush []string `json:"network_push,omitempty"`
+	// NetworkModelTools enables named model API server tools per host or
+	// provider for this session (isolation spec 7.2).
+	NetworkModelTools map[string][]string `json:"network_model_tools,omitempty"`
 }
 
 // WallInfo is a session's wall, in its row.

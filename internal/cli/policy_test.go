@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 )
@@ -144,6 +146,149 @@ allow = ["*.vercel.app"]
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("config check missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestPolicyPushDoorAndModelToolsCLI(t *testing.T) {
+	hosttest.New(t)
+	t.Setenv("NO_COLOR", "1")
+
+	origCheck := checkPushGrant
+	origTok := resolveForgeToken
+	t.Cleanup(func() {
+		checkPushGrant = origCheck
+		resolveForgeToken = origTok
+	})
+	resolveForgeToken = func(context.Context, client.Settings, string, bool) string { return "tok" }
+	checkPushGrant = func(_ context.Context, rawTarget string, opts client.PushCheckOptions) (client.PushCheckResult, error) {
+		pt, err := client.ParsePushTarget(rawTarget)
+		if err != nil {
+			return client.PushCheckResult{}, err
+		}
+		if strings.Contains(pt.Path, "public") && !opts.Public {
+			return client.PushCheckResult{}, &client.UserError{
+				Msg:  pt.Path + " is a public repository, so each push publishes",
+				Hint: brand.Name + " policy allow push " + pt.Canonical + " " + opts.ScopeHint + " --public",
+				Code: "grant_public",
+				Kind: client.KindRefused,
+			}
+		}
+		return client.PushCheckResult{Target: pt, Public: opts.Public, Verified: !opts.Public}, nil
+	}
+
+	// Flag conflicts fail with exit 2.
+	if got, code := lineErr(t, "policy", "allow", "api.example.com", "--all", "--public"); code != 2 || !strings.Contains(got, "--public applies only to the push door") {
+		t.Fatalf("policy allow net --public: code=%d out=%q", code, got)
+	}
+	if got, code := lineErr(t, "policy", "allow", "push", "github.com/acme/private", "--in", "box/s", "--once"); code != 2 || !strings.Contains(got, "--once applies only to plain net allow rules") {
+		t.Fatalf("policy allow push --once: code=%d out=%q", code, got)
+	}
+	if got, code := lineErr(t, "policy", "allow", "api.anthropic.com", "--tools", "web_fetch", "--all"); code != 2 || !strings.Contains(got, "--tools applies only to a running session") {
+		t.Fatalf("policy allow --tools --all: code=%d out=%q", code, got)
+	}
+	if got, code := lineErr(t, "policy", "allow", "api.anthropic.com", "--tools", "bogus", "--in", "box/s"); code != 2 || !strings.Contains(got, "unknown model tool grant") {
+		t.Fatalf("policy allow --tools bogus: code=%d out=%q", code, got)
+	}
+
+	// --tools dry-run works for a running session layer.
+	out, errOut, code := mainRun(t, "policy", "allow", "api.anthropic.com", "--tools", "web_fetch,web_search", "--in", "box/s", "--dry-run", "--json")
+	if code != 0 || errOut != "" || !strings.Contains(out, `"web_fetch"`) || !strings.Contains(out, `"web_search"`) {
+		t.Fatalf("policy allow --tools --dry-run: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Public repo fails with exit 5 (grant_public) and Try: --public hint.
+	if got, code := lineErr(t, "policy", "allow", "push", "github.com/acme/public", "--all"); code != 5 || !strings.Contains(got, "--all --public") {
+		t.Fatalf("policy allow push public without --public: code=%d out=%q", code, got)
+	}
+
+	// Confirming --public writes network.push to config.toml.
+	_, errOut, code = mainRun(t, "policy", "allow", "push", "github.com/acme/public", "--all", "--public")
+	if code != 0 || !strings.Contains(errOut, "Allowed push github.com/acme/public") {
+		t.Fatalf("policy allow push --public: code=%d err=%q", code, errOut)
+	}
+
+	// Private repo succeeds without --public and normalises URL form.
+	_, errOut, code = mainRun(t, "policy", "allow", "push", "https://github.com/acme/private.git", "--repo", "github.com/acme/private")
+	if code != 0 || !strings.Contains(errOut, "Allowed push github.com/acme/private") {
+		t.Fatalf("policy allow push private: code=%d err=%q", code, errOut)
+	}
+
+	// policy ls shows Rules (push): and JSON includes door="push".
+	lsOut, lsErr, lsCode := mainRun(t, "policy", "ls", "--repo", "github.com/acme/private")
+	if lsCode != 0 || lsErr != "" || !strings.Contains(lsOut, "Rules (push):") || !strings.Contains(lsOut, "github.com/acme/public") {
+		t.Fatalf("policy ls human: code=%d err=%q out:\n%s", lsCode, lsErr, lsOut)
+	}
+	jout, jerr, jcode := mainRun(t, "policy", "ls", "--repo", "github.com/acme/private", "--json")
+	if jcode != 0 || jerr != "" {
+		t.Fatalf("policy ls --json: code=%d err=%q", jcode, jerr)
+	}
+	var snap struct {
+		Rules []struct {
+			ID     string `json:"id"`
+			Door   string `json:"door"`
+			Target string `json:"target"`
+			Layer  string `json:"layer"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal([]byte(jout), &snap); err != nil {
+		t.Fatalf("decode policy ls json: %v\n%s", err, jout)
+	}
+	var pubID string
+	for _, r := range snap.Rules {
+		if r.Door == "push" && r.Target == "github.com/acme/public" {
+			pubID = r.ID
+		}
+	}
+	if pubID == "" {
+		t.Fatalf("missing push rule in policy ls JSON: %+v", snap.Rules)
+	}
+
+	// config check passes cleanly on generated push config.
+	if cout, cerr, ccode := mainRun(t, "config", "check"); ccode != 0 || cerr != "" {
+		t.Fatalf("config check failed after push writes: code=%d out=%q err=%q", ccode, cout, cerr)
+	}
+
+	// policy rm removes push rule by ID.
+	if _, rmErr, rmCode := mainRun(t, "policy", "rm", pubID, "--all"); rmCode != 0 || !strings.Contains(rmErr, "Removed github.com/acme/public") {
+		t.Fatalf("policy rm push by ID: code=%d err=%q", rmCode, rmErr)
+	}
+}
+
+func TestConfigCheckPushAndModelToolsValidation(t *testing.T) {
+	hosttest.New(t)
+	writeConfigFiles(t, `
+[network]
+push = ["github.com/acme/app", "https://gitlab.com/team/sub/repo.git"]
+
+[network.model_tools]
+"api.anthropic.com" = ["web_fetch", "web_search"]
+anthropic = ["files"]
+
+[profiles.dev.network]
+push = ["github.com/acme/dev-repo"]
+
+[profiles.dev.network.model_tools]
+"api.openai.com" = ["code_execution"]
+`, "")
+	if out, _, code := runConfigCheckMain(t, "config", "check"); code != 0 {
+		t.Fatalf("config check valid push+model_tools failed: code=%d out:\n%s", code, out)
+	}
+
+	writeConfigFiles(t, `
+[network]
+push = ["github.com/acme/*"]
+
+[network.model_tools]
+"api.anthropic.com" = ["web_ftch"]
+`, "")
+	out, _, code := runConfigCheckMain(t, "config", "check")
+	if code != 1 {
+		t.Fatalf("config check invalid push+model_tools = %d, want 1\n%s", code, out)
+	}
+	for _, want := range []string{`github.com/acme/*`, `unknown model tool grant "web_ftch"`, `Did you mean "web_fetch"?`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("config check output missing %q:\n%s", want, out)
 		}
 	}
 }

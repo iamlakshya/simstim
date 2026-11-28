@@ -1,8 +1,10 @@
 package client
 
 import (
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
@@ -305,13 +307,15 @@ func hasWalledSettingsOverride(a NewArgs) bool {
 		a.Image != "" || a.KeepSystem || a.Docker || a.Sudo ||
 		a.Preset != "" || a.Profile != "" || a.Repo != "" || a.NetworkLAN != nil || a.NetworkUnknown != "" ||
 		a.NetworkHold != "" || a.NetworkAskOpen != "" ||
-		len(a.NetworkAllow) > 0 || len(a.NetworkDeny) > 0
+		len(a.NetworkAllow) > 0 || len(a.NetworkDeny) > 0 ||
+		len(a.NetworkPush) > 0 || len(a.NetworkModelTools) > 0
 }
 
 type resolvedPolicy struct {
 	preset, profile, unknown, hold, askOpen string
 	lan                                     *bool
-	allow, deny                             []string
+	allow, deny, push                       []string
+	modelTools                              map[string][]string
 }
 
 func (p *resolvedPolicy) merge(l PolicyLayer) {
@@ -335,20 +339,44 @@ func (p *resolvedPolicy) merge(l PolicyLayer) {
 	}
 	p.allow = append(p.allow, l.Network.Allow...)
 	p.deny = append(p.deny, l.Network.Deny...)
+	p.push = append(p.push, l.Network.Push...)
+	p.modelTools = mergeModelToolsMap(p.modelTools, l.Network.ModelTools)
+}
+
+func mergeModelToolsMap(base, extra map[string][]string) map[string][]string {
+	if len(extra) == 0 {
+		return base
+	}
+	out := make(map[string][]string, len(base)+len(extra))
+	for k, vals := range base {
+		out[k] = slices.Clone(vals)
+	}
+	for k, vals := range extra {
+		cur := out[k]
+		for _, v := range vals {
+			if !slices.Contains(cur, v) {
+				cur = append(cur, v)
+			}
+		}
+		out[k] = cur
+	}
+	return out
 }
 
 // applyPolicyLayers resolves policy layers in spec 8.2 order:
 // all sessions -> repo -> profile -> session flags.
 func applyPolicyLayers(a NewArgs, s Settings) (NewArgs, error) {
 	p := resolvedPolicy{
-		preset:  s.Sandbox.Preset,
-		profile: s.Sandbox.Profile,
-		lan:     s.Network.LAN,
-		unknown: s.Network.Unknown,
-		hold:    s.Network.Hold,
-		askOpen: s.Network.AskOpen,
-		allow:   slices.Clone(s.Network.Allow),
-		deny:    slices.Clone(s.Network.Deny),
+		preset:     s.Sandbox.Preset,
+		profile:    s.Sandbox.Profile,
+		lan:        s.Network.LAN,
+		unknown:    s.Network.Unknown,
+		hold:       s.Network.Hold,
+		askOpen:    s.Network.AskOpen,
+		allow:      slices.Clone(s.Network.Allow),
+		deny:       slices.Clone(s.Network.Deny),
+		push:       slices.Clone(s.Network.Push),
+		modelTools: mergeModelToolsMap(nil, s.Network.ModelTools),
 	}
 	if rl, ok := s.Repos[a.Repo]; a.Repo != "" && ok {
 		p.merge(rl)
@@ -362,6 +390,8 @@ func applyPolicyLayers(a NewArgs, s Settings) (NewArgs, error) {
 	a.Profile = p.profile
 	a.NetworkAllow = append(p.allow, a.NetworkAllow...)
 	a.NetworkDeny = append(p.deny, a.NetworkDeny...)
+	a.NetworkPush = append(p.push, a.NetworkPush...)
+	a.NetworkModelTools = mergeModelToolsMap(p.modelTools, a.NetworkModelTools)
 	return checkResolvedPolicyArgs(a, p)
 }
 
@@ -409,5 +439,57 @@ func checkResolvedPolicyArgs(a NewArgs, p resolvedPolicy) (NewArgs, error) {
 		}
 		a.NetworkAskOpen = v
 	}
+	var err error
+	if a.NetworkPush, err = normalizeNetworkPush(a.NetworkPush); err != nil {
+		return a, err
+	}
+	if a.NetworkModelTools, err = normalizeNetworkModelTools(a.NetworkModelTools); err != nil {
+		return a, err
+	}
 	return a, nil
+}
+
+func normalizeNetworkPush(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		pt, err := ParsePushTarget(entry)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, pt.Canonical) {
+			out = append(out, pt.Canonical)
+		}
+	}
+	return out, nil
+}
+
+func normalizeNetworkModelTools(raw map[string][]string) (map[string][]string, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	out := make(map[string][]string, len(raw))
+	for host, tools := range raw {
+		nh, err := api.NormalizeModelToolHost(host)
+		if err != nil {
+			return nil, &UserError{Msg: err.Error(), Hint: configCheckHint(), Code: "model_tools_invalid", Kind: KindUsage}
+		}
+		for _, tool := range tools {
+			name := strings.TrimSpace(tool)
+			if !api.ValidModelToolGrant(name) {
+				return nil, &UserError{
+					Msg:  fmt.Sprintf("unknown model tool grant %q for %s", tool, nh),
+					Hint: "Use web_fetch, web_search, code_execution, mcp, url_content or files.",
+					Code: "model_tools_invalid",
+					Kind: KindUsage,
+				}
+			}
+			if !slices.Contains(out[nh], name) {
+				out[nh] = append(out[nh], name)
+			}
+		}
+	}
+	return out, nil
 }

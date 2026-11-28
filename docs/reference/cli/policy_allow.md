@@ -15,6 +15,7 @@ simstim policy allow [<door>] <target> [flags]
 ```sh
 simstim policy allow api.example.com --in my-vps/auth-fix
 simstim policy allow api.example.com --in my-vps/auth-fix --once
+simstim policy allow push github.com/acme/api --in my-vps/auth-fix
 simstim policy allow api.stripe.com --repo github.com/acme/api
 simstim policy allow registry.npmjs.org --all
 ```
@@ -30,7 +31,9 @@ simstim policy allow registry.npmjs.org --all
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--once` | allow one connection only (or every flow currently waiting on a held request) |
 | `--profile <string>` | save in [profiles.&lt;name&gt;] in config.toml |
+| `--public` | confirm pushing to a public or unverifiable repository (push door) |
 | `--repo <string>` | save in [repos."&lt;name&gt;"] in config.toml (use . for this repository) |
+| `--tools <strings>` | open named model API tools for this host (web_fetch, web_search, code_execution, mcp, url_content, files) |
 
 ## Flags from the parent command
 

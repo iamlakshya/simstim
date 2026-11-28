@@ -75,44 +75,79 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 	if action == "" {
 		action = "allow"
 	}
-	if a.Door != "" && a.Door != api.DefaultPolicyDoor {
-		fail("bad_request", fmt.Sprintf("unsupported policy door %q", a.Door), "Use the net door.")
+	door := strings.ToLower(strings.TrimSpace(a.Door))
+	if door == "" {
+		door = api.DefaultPolicyDoor
+	}
+	if door != api.DefaultPolicyDoor && door != string(api.DoorPush) {
+		fail("bad_request", fmt.Sprintf("unsupported policy door %q", a.Door), "Use the net or push door.")
+		return
+	}
+	if len(a.Tools) > 0 && (door != api.DefaultPolicyDoor || action != "allow") {
+		fail("bad_request", "--tools applies only to net allow rules", "Pass a model host with policy allow <host> --tools <name> --in <session>.")
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	var (
-		snap api.PolicySnapshot
-		err  error
-	)
-	switch action {
-	case "allow":
-		switch {
-		case a.HoldID != "" && a.Once:
-			snap, err = s.egress.AnswerHold(ctx, a.HoldID, "once")
-		case a.HoldID != "":
-			snap, err = s.egress.AnswerHold(ctx, a.HoldID, "session")
-		default:
-			snap, err = s.egress.AllowWithSnapshot(ctx, a.Target, a.Once, a.Count)
-		}
-	case "deny":
-		snap, err = s.egress.DenyWithSnapshot(ctx, a.Target)
-	default:
-		fail("bad_request", fmt.Sprintf("unknown policy action %q", a.Action), "Use allow or deny.")
-		return
-	}
+	snap, err := s.applySessionPolicyAdd(ctx, action, door, a)
 	if err != nil {
 		failPolicyError(w, req.ID, err)
 		return
 	}
 	snap = s.enrichPolicySnapshot(snap)
-	s.audit.Record(AuditEntry{Event: "policy_" + action, Session: s.id, Detail: api.CleanText(a.Target, 200)})
+	detail := api.CleanText(a.Target, 200)
+	if door != api.DefaultPolicyDoor {
+		detail = door + ":" + detail
+	}
+	s.audit.Record(AuditEntry{Event: "policy_" + action, Session: s.id, Detail: detail})
+	rule := findAddedRule(snap, action, door, a.Target, len(a.Tools) > 0)
+	if len(a.Tools) > 0 && len(rule.Tools) == 0 {
+		rule = api.PolicyRule{
+			ID:     api.PolicyRuleID("session", "", "allow", door, strings.ToLower(strings.TrimSpace(a.Target)), "tools="+strings.Join(a.Tools, ",")),
+			Action: "allow",
+			Door:   door,
+			Target: strings.TrimSpace(a.Target),
+			Layer:  "session",
+			Tools:  append([]string(nil), a.Tools...),
+		}
+	}
 	out := api.PolicyRuleResult{
-		Rule:     findAddedRule(snap, action, a.Target),
+		Rule:     rule,
 		Snapshot: snap,
 	}
 	res, _ := json.Marshal(out)
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+}
+
+func (s *Supervisor) applySessionPolicyAdd(ctx context.Context, action, door string, a api.PolicyAddArgs) (api.PolicySnapshot, error) {
+	if door == string(api.DoorPush) {
+		switch action {
+		case "allow":
+			return s.egress.AllowPushWithSnapshot(ctx, a.Target)
+		case "deny":
+			return s.egress.DenyPushWithSnapshot(ctx, a.Target)
+		default:
+			return api.PolicySnapshot{}, &proto.Error{Code: "bad_request", Message: fmt.Sprintf("unknown policy action %q", a.Action), Hint: "Use allow or deny."}
+		}
+	}
+	if len(a.Tools) > 0 {
+		return s.egress.AllowToolsWithSnapshot(ctx, a.Target, a.Tools)
+	}
+	switch action {
+	case "allow":
+		switch {
+		case a.HoldID != "" && a.Once:
+			return s.egress.AnswerHold(ctx, a.HoldID, "once")
+		case a.HoldID != "":
+			return s.egress.AnswerHold(ctx, a.HoldID, "session")
+		default:
+			return s.egress.AllowWithSnapshot(ctx, a.Target, a.Once, a.Count)
+		}
+	case "deny":
+		return s.egress.DenyWithSnapshot(ctx, a.Target)
+	default:
+		return api.PolicySnapshot{}, &proto.Error{Code: "bad_request", Message: fmt.Sprintf("unknown policy action %q", a.Action), Hint: "Use allow or deny."}
+	}
 }
 
 func (s *Supervisor) handlePolicyRemove(w *proto.Writer, req proto.Request) {
@@ -202,12 +237,22 @@ func failPolicyError(w *proto.Writer, id uint64, err error) {
 	})
 }
 
-func findAddedRule(snap api.PolicySnapshot, action, target string) api.PolicyRule {
+func findAddedRule(snap api.PolicySnapshot, action, door, target string, wantTools bool) api.PolicyRule {
+	want := strings.TrimSpace(target)
+	if door == string(api.DoorPush) {
+		if _, _, canon, err := api.NormalizePushRepo(want); err == nil {
+			want = canon
+		}
+	}
 	for i := len(snap.Rules) - 1; i >= 0; i-- {
 		r := snap.Rules[i]
-		if r.Action == action && r.Layer == "session" && strings.EqualFold(r.Target, strings.TrimSpace(target)) {
+		rDoor := r.Door
+		if rDoor == "" {
+			rDoor = api.DefaultPolicyDoor
+		}
+		if r.Action == action && rDoor == door && r.Layer == "session" && (len(r.Tools) > 0) == wantTools && strings.EqualFold(r.Target, want) {
 			return r
 		}
 	}
-	return api.PolicyRule{Action: action, Door: api.DefaultPolicyDoor, Target: strings.TrimSpace(target), Layer: "session"}
+	return api.PolicyRule{Action: action, Door: door, Target: want, Layer: "session"}
 }

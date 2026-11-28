@@ -174,7 +174,18 @@ For each gateway request, the egress process:
 3. Strips every guest credential header (`Authorization`, `X-Api-Key`, `Proxy-Authorization`, `Api-Key`), injects the real key held only in the egress process's memory ([decision 0032](../contributing/decisions/0032-secret-values-in-memory-only.md)), and dials the provider over verified TLS 1.2+ with no TLS interception.
 4. Counts token usage from streamed SSE and plain JSON responses (estimating `(request + response) / 4` when a stream ends without usage) and attaches the count to the audit event and the `usage` control query.
 
-In the egress process itself, per-session policy TOML supports `[network.model_tools]` (valid names: `web_fetch`, `web_search`, `code_execution`, `mcp`, `url_content`, `files`) and the `policy.allow_tools` control operation. Exposing those switches in `config.toml` and `simstim policy` is not wired yet.
+To open optional provider-hosted model API tools in `config.toml` (at top level, in `[profiles.<name>.network.model_tools]`, or in `[repos."<name>".network.model_tools]`), list the tool grant names under the model host (`web_fetch`, `web_search`, `code_execution`, `mcp`, `url_content`, `files`):
+
+```toml
+[network.model_tools]
+"api.anthropic.com" = ["web_fetch"]
+```
+
+You can also grant tools live on a running session without restarting it:
+
+```sh
+simstim policy allow api.anthropic.com --tools web_fetch --in my-vps/auth-fix
+```
 
 ## Model usage and budgets
 
@@ -211,8 +222,8 @@ For every non-model host, a walled session may upload up to `network.upload_budg
 
 On code hosts and package registries, the egress process enforces embedded service rules from `internal/egress/rules/` (`github.toml`, `npm.toml`, `pypi.toml`, `crates.toml` and `goproxy.toml`) inside intercepted TLS sessions:
 
-- **Git over HTTPS pushes (`*/git-receive-pack`):** pushing is refused by default until a per-repository push grant is present in the session's egress policy. When a push grant is active, the egress process reads the pkt-line ref update list before forwarding the packfile, allowing updates only under `refs/heads/<brand>/<id>/` and refusing default branches, tags, branch deletes (zero new object ID) and malformed framing; allowed pushes to granted repositories are exempt from `network.upload_budget`. (Wiring `network.push` in `config.toml` and `policy allow push … --public` in the CLI is not built yet; use [`simstim pull`](pull.md) to bring commits back to your laptop or [SSH deploy keys](ssh-keys.md) to push over SSH.)
-- **Public repository guard:** the client's push-grant helper (`internal/client/grant_push.go`) checks repository visibility on GitHub and GitLab from your laptop and fails closed with `grant_public` (exit code 5) for public or unverified repositories unless explicitly confirmed as public.
+- **Git over HTTPS pushes (`*/git-receive-pack`):** pushing is refused by default until you grant a repository with `network.push = ["github.com/owner/repo"]` in `config.toml` (top level, `[profiles.<name>.network]` or `[repos."<name>".network]`) or live on a running session with `simstim policy allow push github.com/owner/repo --in <host>/<session>`. When a push grant is active, the egress process reads the pkt-line ref update list before forwarding the packfile, allowing updates only under `refs/heads/<brand>/<id>/` and refusing default branches, tags, branch deletes (zero new object ID) and malformed framing; allowed pushes to granted repositories are exempt from `network.upload_budget`. You can also use [`simstim pull`](pull.md) to bring commits back to your laptop or [SSH deploy keys](ssh-keys.md) to push over SSH.
+- **Public repository guard:** `simstim policy allow push` checks repository visibility on GitHub and GitLab from your laptop (using `GITHUB_TOKEN` or `GITLAB_TOKEN` from `[secrets]` when configured) and fails closed with `grant_public` (exit code `5`) for public or unverifiable repositories unless you pass `--public`. Remove a push grant with `simstim policy rm <repo-or-id> <layer>` or `simstim policy deny push <repo> --in <host>/<session>`.
 - **GitHub REST and GraphQL:** even with a granted token, the egress process refuses creating or deleting repositories (`POST /user/repos`, `POST /orgs/*/repos`), changing repository visibility or `default_branch` (`PATCH /repos/*/*`), creating or editing gists (`POST /gists`), changing `.github/` files or workflows, registering self-hosted runners, changing collaborators, branch merges and renames, file writes outside the session branch prefix, and restricted GraphQL mutations parsed with `vektah/gqlparser` (`createRepository`, `mergeBranch`, `mergePullRequest`, `updateRepository` visibility, `createCommitOnBranch`, `createRef`, `updateRef`, `updateRefs` and `deleteRef`). Unparsable GraphQL bodies fail closed. An explicit scoped allow rule naming the method and path lifts a static service deny.
 - **Token-minting endpoints and response scanning:** known token-minting endpoints on GitHub, npm, PyPI and crates.io are refused by default. On any host with a bound secret, the egress process asks upstream for uncompressed responses (`Accept-Encoding: identity`), still decodes `gzip` or `deflate` if upstream sends compressed bytes, replaces echoes of known secrets with their sentinels, and replaces newly observed credential-shaped strings (`internal/egress/rules/secrets-patterns.toml`) with opaque in-memory sentinels (`snt_…`) bound to that host while raising a `secret_minted` audit event and alert. Sentinels never cross to other hosts or URLs and are zeroed in memory when the session stops.
 

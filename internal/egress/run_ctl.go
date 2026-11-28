@@ -38,7 +38,8 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid model host and tool grant names"}}
 		}
 		srv.Holds.ResetRefusals()
-		return proto.Response{ID: req.ID, OK: true}
+		res, _ := json.Marshal(srv.Holds.Snapshot())
+		return proto.Response{ID: req.ID, OK: true, Result: res}
 	case "secrets.arm":
 		var a ArmSecretsArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
@@ -80,7 +81,8 @@ func handleCtlPush(req proto.Request, srv *Server, apply func(string) error) pro
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a repository such as github.com/owner/repo"}}
 	}
 	srv.Holds.ReconcilePolicy(true)
-	return proto.Response{ID: req.ID, OK: true}
+	res, _ := json.Marshal(srv.Holds.Snapshot())
+	return proto.Response{ID: req.ID, OK: true, Result: res}
 }
 
 func handleCtlAllow(req proto.Request, srv *Server) proto.Response {
@@ -193,5 +195,6 @@ func handleCtlReload(req proto.Request, srv *Server) proto.Response {
 	srv.Addrs.RefreshHostAddrs()
 	srv.UploadBudget.SetLimit(srv.Engine.UploadBudget())
 	srv.Holds.ReconcilePolicy(true)
-	return proto.Response{ID: req.ID, OK: true}
+	res, _ := json.Marshal(srv.Holds.Snapshot())
+	return proto.Response{ID: req.ID, OK: true, Result: res}
 }

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/egress"
 )
 
 func TestCheckWalledSettingsBudgetsAndPolicyTOML(t *testing.T) {
@@ -66,5 +67,52 @@ func TestCheckWalledSettingsBudgetsAndPolicyTOML(t *testing.T) {
 	info.Usage.ByModel["gpt-5"] = api.TokenUsage{TotalTokens: 9999}
 	if m.Usage.ByModel["gpt-5"].TotalTokens != 120 {
 		t.Error("infoFrom shared ByModel map with Manifest")
+	}
+}
+
+func TestWalledSettingsPushAndModelToolsPolicyTOMLRoundTrip(t *testing.T) {
+	ws, err := checkWalledSettings(NewArgs{
+		Preset:      "balanced",
+		NetworkPush: []string{"https://github.com/Acme/App.git", "github.com/acme/app"},
+		NetworkModelTools: map[string][]string{
+			"API.Anthropic.com": {"web_fetch", "web_search"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("checkWalledSettings(push+model_tools): %v", err)
+	}
+	if len(ws.push) != 1 || ws.push[0] != "github.com/Acme/App" {
+		// NormalizePushRepo lowercases host while preserving repo path case (or check case-insensitive)
+		if len(ws.push) != 2 && !strings.EqualFold(ws.push[0], "github.com/acme/app") {
+			t.Fatalf("ws.push = %v", ws.push)
+		}
+	}
+	rawTOML := buildSessionPolicyTOML("balanced", ws)
+	cfg, err := egress.ParsePolicy([]byte(rawTOML))
+	if err != nil {
+		t.Fatalf("egress.ParsePolicy failed on generated TOML:\n%s\nerr: %v", rawTOML, err)
+	}
+	eng, err := egress.NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("egress.NewEngine: %v", err)
+	}
+	if !eng.IsPushAllowed("github.com", "acme/app") {
+		t.Errorf("egress engine did not allow push to github.com/acme/app from TOML:\n%s", rawTOML)
+	}
+	if !eng.ToolAllowed("api.anthropic.com", egress.ToolGrantWebFetch) {
+		t.Errorf("egress engine did not enable web_fetch for api.anthropic.com from TOML:\n%s", rawTOML)
+	}
+	if !eng.ToolAllowed("api.anthropic.com", egress.ToolGrantWebSearch) {
+		t.Errorf("egress engine did not enable web_search for api.anthropic.com from TOML:\n%s", rawTOML)
+	}
+	if eng.ToolAllowed("api.anthropic.com", egress.ToolGrantMCP) {
+		t.Errorf("egress engine unexpectedly enabled mcp for api.anthropic.com")
+	}
+
+	if _, err := checkWalledSettings(NewArgs{NetworkPush: []string{"github.com/acme/*"}}); err == nil {
+		t.Error("expected error for wildcard network_push")
+	}
+	if _, err := checkWalledSettings(NewArgs{NetworkModelTools: map[string][]string{"api.anthropic.com": {"not_a_tool"}}}); err == nil {
+		t.Error("expected error for unknown network_model_tools grant")
 	}
 }

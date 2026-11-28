@@ -2,6 +2,8 @@ package host
 
 import (
 	"fmt"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -21,6 +23,8 @@ type walledSettings struct {
 	askOpen      string
 	allow        []string
 	deny         []string
+	push         []string
+	modelTools   map[string][]string
 }
 
 func checkWalledSettings(a NewArgs) (walledSettings, error) {
@@ -66,6 +70,14 @@ func checkWalledSettings(a NewArgs) (walledSettings, error) {
 	if err != nil {
 		return walledSettings{}, UserError("network_ask_open_invalid", api.NetworkAskOpenMessage(a.NetworkAskOpen), api.NetworkAskOpenHint)
 	}
+	pushRepos, err := validateNetworkPushRepos(a.NetworkPush)
+	if err != nil {
+		return walledSettings{}, err
+	}
+	modelTools, err := validateNetworkModelTools(a.NetworkModelTools)
+	if err != nil {
+		return walledSettings{}, err
+	}
 	return walledSettings{
 		pkgLevel:     pkgLevel,
 		minAge:       minAge,
@@ -79,7 +91,61 @@ func checkWalledSettings(a NewArgs) (walledSettings, error) {
 		askOpen:      askOpen,
 		allow:        a.NetworkAllow,
 		deny:         a.NetworkDeny,
+		push:         pushRepos,
+		modelTools:   modelTools,
 	}, nil
+}
+
+func validateNetworkPushRepos(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		_, _, canon, err := api.NormalizePushRepo(entry)
+		if err != nil {
+			msg, hint := err.Error(), "Pass a repository such as github.com/owner/repo."
+			if before, after, ok := strings.Cut(msg, ". Try: "); ok {
+				msg, hint = before, after
+			}
+			return nil, UserError("network_push_invalid", msg, hint)
+		}
+		if !slices.Contains(out, canon) {
+			out = append(out, canon)
+		}
+	}
+	return out, nil
+}
+
+func validateNetworkModelTools(raw map[string][]string) (map[string][]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string][]string, len(raw))
+	for host, tools := range raw {
+		normHost, err := api.NormalizeModelToolHost(host)
+		if err != nil {
+			msg, hint := err.Error(), "Use a model host such as api.anthropic.com."
+			if before, after, ok := strings.Cut(msg, ". Try: "); ok {
+				msg, hint = before, after
+			}
+			return nil, UserError("model_tools_invalid", msg, hint)
+		}
+		for _, tool := range tools {
+			name := strings.TrimSpace(tool)
+			if !api.ValidModelToolGrant(name) {
+				return nil, UserError(
+					"model_tools_invalid",
+					fmt.Sprintf("unknown model tool grant %q for %s", tool, normHost),
+					"Use web_fetch, web_search, code_execution, mcp, url_content or files.",
+				)
+			}
+			if !slices.Contains(out[normHost], name) {
+				out[normHost] = append(out[normHost], name)
+			}
+		}
+	}
+	return out, nil
 }
 
 // checkMicroVMOnlyOptions refuses microvm-only options (sandbox.sudo, --docker,
@@ -147,6 +213,9 @@ func buildSessionPolicyTOML(preset string, ws walledSettings) string {
 	if len(ws.deny) > 0 {
 		writeTOMLStringArray(&b, "deny", ws.deny)
 	}
+	if len(ws.push) > 0 {
+		writeTOMLStringArray(&b, "push", ws.push)
+	}
 	if ws.minAge != "" {
 		fmt.Fprintf(&b, "min_release_age = %s\n", strconv.Quote(ws.minAge))
 	}
@@ -155,6 +224,21 @@ func buildSessionPolicyTOML(preset string, ws walledSettings) string {
 	}
 	if ws.uploadBudget != "" {
 		fmt.Fprintf(&b, "upload_budget = %s\n", strconv.Quote(ws.uploadBudget))
+	}
+	if len(ws.modelTools) > 0 {
+		hosts := make([]string, 0, len(ws.modelTools))
+		for h := range ws.modelTools {
+			if len(ws.modelTools[h]) > 0 {
+				hosts = append(hosts, h)
+			}
+		}
+		if len(hosts) > 0 {
+			sort.Strings(hosts)
+			b.WriteString("\n[network.model_tools]\n")
+			for _, h := range hosts {
+				writeTOMLStringArray(&b, strconv.Quote(h), ws.modelTools[h])
+			}
+		}
 	}
 	return b.String()
 }

@@ -239,15 +239,35 @@ func (c *Client) DenyWithSnapshot(ctx context.Context, target string) (api.Polic
 // AllowPush adds a live push grant for one repository on the running egress
 // process.
 func (c *Client) AllowPush(ctx context.Context, repo string) error {
-	_, err := c.call(ctx, "policy.allow_push", TargetArgs{Target: repo})
+	_, err := c.AllowPushWithSnapshot(ctx, repo)
 	return err
+}
+
+// AllowPushWithSnapshot adds a live push grant for one repository and returns
+// the resulting PolicySnapshot.
+func (c *Client) AllowPushWithSnapshot(ctx context.Context, repo string) (api.PolicySnapshot, error) {
+	raw, err := c.call(ctx, "policy.allow_push", TargetArgs{Target: repo})
+	if err != nil {
+		return api.PolicySnapshot{}, err
+	}
+	return decodePolicySnapshot(raw)
 }
 
 // DenyPush removes a live push grant for one repository on the running egress
 // process.
 func (c *Client) DenyPush(ctx context.Context, repo string) error {
-	_, err := c.call(ctx, "policy.deny_push", TargetArgs{Target: repo})
+	_, err := c.DenyPushWithSnapshot(ctx, repo)
 	return err
+}
+
+// DenyPushWithSnapshot removes a live push grant for one repository and
+// returns the resulting PolicySnapshot.
+func (c *Client) DenyPushWithSnapshot(ctx context.Context, repo string) (api.PolicySnapshot, error) {
+	raw, err := c.call(ctx, "policy.deny_push", TargetArgs{Target: repo})
+	if err != nil {
+		return api.PolicySnapshot{}, err
+	}
+	return decodePolicySnapshot(raw)
 }
 
 // RemoveRule removes a removable session rule by ID or target string.
@@ -307,8 +327,18 @@ func (c *Client) Reload(ctx context.Context, policyTOML string) error {
 // AllowTools grants model API tool names (such as web_fetch or mcp) for host
 // on the running egress process.
 func (c *Client) AllowTools(ctx context.Context, host string, tools []string) error {
-	_, err := c.call(ctx, "policy.allow_tools", AllowToolsArgs{Host: host, Tools: tools})
+	_, err := c.AllowToolsWithSnapshot(ctx, host, tools)
 	return err
+}
+
+// AllowToolsWithSnapshot grants model API tool names for host and returns the
+// resulting PolicySnapshot.
+func (c *Client) AllowToolsWithSnapshot(ctx context.Context, host string, tools []string) (api.PolicySnapshot, error) {
+	raw, err := c.call(ctx, "policy.allow_tools", AllowToolsArgs{Host: host, Tools: tools})
+	if err != nil {
+		return api.PolicySnapshot{}, err
+	}
+	return decodePolicySnapshot(raw)
 }
 
 // ArmSecrets installs or updates bound credentials in the egress process's

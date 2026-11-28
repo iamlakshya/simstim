@@ -239,6 +239,77 @@ func validatePolicyLayers(abbrev, section string, layers map[string]client.Polic
 		}
 		out = append(out, validateNetworkList(abbrev, l.Network.Allow, false, ins.Pos(section, name, "network", "allow"))...)
 		out = append(out, validateNetworkList(abbrev, l.Network.Deny, true, ins.Pos(section, name, "network", "deny"))...)
+		out = append(out, validatePushList(abbrev, l.Network.Push, ins.Pos(section, name, "network", "push"))...)
+		out = append(out, validateModelTools(abbrev, l.Network.ModelTools, func(host string) client.ConfigPos {
+			return ins.Pos(section, name, "network", "model_tools", host)
+		})...)
+	}
+	return out
+}
+
+func validatePushList(abbrev string, list []string, pos client.ConfigPos) []configFinding {
+	var out []configFinding
+	for _, raw := range list {
+		if _, _, _, err := api.NormalizePushRepo(raw); err != nil {
+			msg := strings.TrimSuffix(err.Error(), ".")
+			if before, _, ok := strings.Cut(msg, ". Try: "); ok {
+				msg = before
+			}
+			out = append(out, configFinding{
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "error",
+				Code:     "network_push_invalid",
+				Message:  msg,
+			})
+		}
+	}
+	return out
+}
+
+func validateModelTools(abbrev string, m map[string][]string, posFor func(host string) client.ConfigPos) []configFinding {
+	if len(m) == 0 {
+		return nil
+	}
+	hosts := make([]string, 0, len(m))
+	for h := range m {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	known := api.ModelToolGrantNames()
+	var out []configFinding
+	for _, host := range hosts {
+		pos := posFor(host)
+		if _, err := api.NormalizeModelToolHost(host); err != nil {
+			msg := strings.TrimSuffix(err.Error(), ".")
+			if before, _, ok := strings.Cut(msg, ". Try: "); ok {
+				msg = before
+			}
+			out = append(out, configFinding{
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "error",
+				Code:     "model_tools_invalid",
+				Message:  msg,
+			})
+			continue
+		}
+		for _, tool := range m[host] {
+			name := strings.TrimSpace(tool)
+			if !api.ValidModelToolGrant(name) {
+				out = append(out, configFinding{
+					Path:        abbrev,
+					Line:        pos.Line,
+					Column:      pos.Column,
+					Severity:    "error",
+					Code:        "model_tools_invalid",
+					Message:     fmt.Sprintf("unknown model tool grant %q in network.model_tools for %q", tool, host),
+					Suggestions: suggestFromStrings(name, known),
+				})
+			}
+		}
 	}
 	return out
 }
@@ -287,6 +358,10 @@ func validateNetworkPolicySettings(abbrev string, s client.Settings, ins *client
 	}
 	out = append(out, validateNetworkList(abbrev, s.Network.Allow, false, ins.Pos("network", "allow"))...)
 	out = append(out, validateNetworkList(abbrev, s.Network.Deny, true, ins.Pos("network", "deny"))...)
+	out = append(out, validatePushList(abbrev, s.Network.Push, ins.Pos("network", "push"))...)
+	out = append(out, validateModelTools(abbrev, s.Network.ModelTools, func(host string) client.ConfigPos {
+		return ins.Pos("network", "model_tools", host)
+	})...)
 	out = append(out, validatePolicyLayers(abbrev, "profiles", s.Profiles, ins)...)
 	out = append(out, validatePolicyLayers(abbrev, "repos", s.Repos, ins)...)
 	return out
