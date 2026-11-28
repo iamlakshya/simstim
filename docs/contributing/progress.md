@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 65 |
-| To do | 34 |
+| Done | 66 |
+| To do | 33 |
 | **All** | **99** |
 
 ## Current focus
@@ -74,7 +74,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P4.1 | 3 | Day 1 | Done | The release manifest and the check before the bridge |
 | H10 | 3 | Day 1 | To do | Prepare in `host add` |
 | P4.4 | 4 | Day 1 | Done | A signed-tag release gate |
-| H15 | 4 | Day 1 | To do | Leave and wipe |
+| H15 | 4 | Day 1 | Done | Leave and wipe |
 | H16 | 4 | Day 1 | To do | Reach a host behind NAT |
 | H20 | 4 | Day 1 | To do | Machines that join |
 | H21 | 4 | Day 1 | Done | A Mac as a host |
