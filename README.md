@@ -92,29 +92,34 @@ In a walled session, model credentials never enter the sandbox. The host's egres
 
 ### 3. Start, detach and come back
 
+From a project folder on your laptop, start Claude Code on your host with one command:
+
 ```sh
-simstim new my-vps --agent claude --name coding --dir ~/src/app
+cd ~/src/app
+simstim claude --on my-vps
 ```
 
-Replace `--agent claude` with `--agent codex`, omit `--agent` for a shell, or pass `--seed .` to bundle a git repository from your laptop into the sandbox.
+Set `default_host = "my-vps"` in `config.toml` (or keep a single saved host) and run `simstim claude` with no host flag. Replace `claude` with `codex`, `opencode` or any other agent in the agent table. Arguments after simstim's own flags (`--on`, `--new`, `--wall`) pass straight through to the agent along with its exit code, and listening TCP ports in the session forward automatically to the same ports on `127.0.0.1` while you are attached.
 
 **Press `Ctrl+\` to detach** (press it twice to send it to the agent). **`Ctrl+V`** uploads a clipboard image and pastes its guest path; without an image, the key passes through.
 
-Come back later, inspect the session, work inside the same sandbox, bring commits home, or clean up:
+Run `simstim claude` again in the same folder to re-attach (or resume if stopped), or pass `--new` to start another session for that folder. For explicit session names, host folders, `--seed .` or shell-only sessions, use `simstim new my-vps --agent claude --name coding --dir ~/src/app`.
+
+Inspect a session, work inside the same sandbox, bring commits home, or clean up:
 
 ```sh
-simstim attach coding                   # host optional when the name is unique
-simstim show coding                     # state, wall, token usage and attach command
-simstim shell coding                    # interactive shell inside the same sandbox
-simstim exec coding -- git status       # run one command without a terminal
-simstim pull my-vps/coding              # fetch the branch as a reviewed git bundle
-simstim stop coding                     # stop the sandbox and keep its work
-simstim rm coding                       # asks before deleting
+simstim attach app                      # host optional when the name is unique
+simstim show app                        # state, wall, token usage and attach command
+simstim shell app                       # interactive shell inside the same sandbox
+simstim exec app -- git status          # run one command without a terminal
+simstim pull my-vps/app                 # fetch the branch as a reviewed git bundle
+simstim stop app                        # stop the sandbox and keep its work
+simstim rm app                          # asks before deleting
 ```
 
 Run `simstim` with no arguments to open the launcher. **Enter** opens the selected row, **`n`** starts a session, **`t`** opens a shell inside a walled session, **`/`** searches across hosts, and **`?`** shows every key.
 
-The [getting-started tutorial](docs/tutorials/getting-started.md) walks through setup, your first agent and cleanup. [Your first cloud host](docs/tutorials/first-cloud-host.md) starts with renting a server.
+Follow [Run Claude Code on your host as if it were local](docs/tutorials/claude-as-local.md) for the step-by-step guide. The [getting-started tutorial](docs/tutorials/getting-started.md) walks through initial setup, [run a sandboxed agent](docs/tutorials/sandboxed-agent.md) covers Claude and Codex subscriptions, and [your first cloud host](docs/tutorials/first-cloud-host.md) starts with renting a server.
 
 ## What you get
 
@@ -164,7 +169,7 @@ simstim does not provide model access or bypass agent permissions. [Install and 
 
 | Task | Start here |
 | --- | --- |
-| Attach, describe, stop or delete a session | [Sessions](docs/how-to/sessions.md), `simstim attach coding`, `simstim show coding`, `simstim stop coding`, `simstim rm coding` |
+| Run an agent from a folder, or attach, stop and delete sessions | [Run Claude Code as if it were local](docs/tutorials/claude-as-local.md), [Sessions](docs/how-to/sessions.md), `simstim claude`, `simstim attach app`, `simstim show app`, `simstim stop app`, `simstim rm app` |
 | Configure walls, floors, sizes, seeds and kept caches | [Sandboxes](docs/how-to/sandboxes.md), `simstim host set my-vps floor=process`, `simstim new my-vps --wall none --downgrade` |
 | Narrow network presets, LAN access, DNS policy and budgets | [Network policy](docs/how-to/policy.md) |
 | Bind API keys and subscription logins outside the sandbox | [Pass secrets](docs/how-to/secrets.md) |

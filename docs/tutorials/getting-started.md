@@ -138,6 +138,7 @@ Leave out `-y` at a terminal so `rm` lists what stops and what stays and asks `D
 
 ## Next
 
+- [Run Claude Code on your host as if it were local](claude-as-local.md): start Claude from a project folder with `simstim claude`, re-attach automatically, pass flags through and reach dev servers on `127.0.0.1`.
 - [Run a sandboxed agent](sandboxed-agent.md): use Claude Code (`claude setup-token`) or Codex (ChatGPT sign-in) through the model gateway, copy files with `cp`, stop and clean up.
 - [Your first cloud host](first-cloud-host.md): rent a Linux server, set up sandboxes and alerts, and pull commits home.
 - [Use a Mac as a host](../how-to/a-mac-as-a-host.md): run sessions on this Mac or another Mac on your network.

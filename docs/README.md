@@ -8,7 +8,7 @@ New here? [Install the client](how-to/install.md), then follow [getting started]
 
 | Section | What it holds |
 | --- | --- |
-| [Get started](tutorials/README.md) | Install the client, then three tutorials: your first session, a sandboxed agent on your subscription, and your first cloud host |
+| [Get started](tutorials/README.md) | Install the client, then four tutorials: getting started, running `simstim claude` as if it were local, a sandboxed agent on your subscription, and your first cloud host |
 | [Guides](how-to/README.md) | One task per page: hosts, sandboxes, network policy, secrets, sessions, files, editors, images, ports, alerts and scripts |
 | [Concepts](explanation/README.md) | How it works, the architecture, the fidelity contract, the security model and how it compares |
 | [Help](how-to/troubleshoot.md) | [Troubleshoot](how-to/troubleshoot.md), [debug a session](how-to/debug-a-session.md), [common questions](faq.md) and [uninstall](how-to/uninstall.md) |

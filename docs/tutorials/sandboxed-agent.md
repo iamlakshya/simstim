@@ -165,6 +165,7 @@ Leave out `-y` at a terminal so `rm` says what stops and what stays and asks `De
 
 ## Next
 
+- [Run Claude Code on your host as if it were local](claude-as-local.md): run `simstim claude` directly from a project folder with automatic re-attach, argument pass-through and local `127.0.0.1` port forwarding.
 - [Pass secrets to a session](../how-to/secrets.md): custom `[secrets.NAME]` host bindings, `--expose` and password-manager commands.
 - [Control a sandbox's network access](../how-to/policy.md): presets, `policy allow`, `policy deny`, DNS policy and token budgets.
 - [Shells and commands in a sandbox](../how-to/shells.md): open an interactive shell (`shell`), run `exec` or join a second agent (`new --in`).

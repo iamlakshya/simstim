@@ -6,6 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- Added the tutorial [Run Claude Code on your host as if it were local](docs/tutorials/claude-as-local.md) covering `simstim claude`, `--on`, `default_host`, folder-mapped re-attach and `--new`, argument and exit-code pass-through, and automatic `127.0.0.1` port forwarding, and updated `README.md`'s first-session section to lead with `simstim claude`.
 - Simplified per-host trust (`trusted = true|false` in `hosts.toml`, [decision 0062](docs/contributing/decisions/0062-simple-host-trust.md)): `host add --local`, `host create lima` and `host create docker` now start trusted by default (`--trusted=false` overrides) while remote SSH and `e2b` hosts stay untrusted unless marked trusted, `host rekey` resets `trusted = false` when replacing a host's pinned key and says so, `host ls` and the launcher's hosts view and details sheet display trust, `setup` and the launcher's add-host wizard ask "Do you control root on this host?" interactively for new SSH hosts, and `IsSharedHost` drops the retired `tiers.toml` lookup ([add a host](docs/how-to/add-a-host.md#trusted-hosts)).
 
 - `--wall microvm` also runs on hosts with Linux 5.10, 6.1 or 6.18, with Firecracker ([sandboxes](docs/how-to/sandboxes.md#use-the-microvm-wall---wall-microvm)).
