@@ -7,9 +7,9 @@ One task per page. New here? Start with [getting started](../tutorials/getting-s
 | Guide | Task |
 | --- | --- |
 | [Add a host](add-a-host.md) | Connect any host you can reach with SSH, with the guided setup or by hand |
-| [Use a Mac as a host](a-mac-as-a-host.md) | Run sessions on this Mac in a pinned Lima VM started with `limactl autostart` |
+| [Use a Mac as a host](a-mac-as-a-host.md) | Run sessions on this Mac in a pinned Lima VM with `limactl autostart` |
 | [Create a host](create-a-host.md) | Make a host in one step: a local Lima VM, a Docker container for testing, or an E2B sandbox |
-| [Sandboxes](sandboxes.md) | Check which sandbox wall levels a host supports, install bubblewrap and set a host's floor |
+| [Sandboxes](sandboxes.md) | Choose wall levels, pin a host's floor, install gVisor or microVM runtimes, and set caches, sizes and seeds |
 | [Restore after a reboot](restore-after-reboot.md) | Bring sessions back after the host restarts |
 
 ## Agents
@@ -17,8 +17,8 @@ One task per page. New here? Start with [getting started](../tutorials/getting-s
 | Guide | Task |
 | --- | --- |
 | [Install agents](install-agents.md) | Pick agents from a checklist, or install one with its own installer, then log in |
-| [Manage session images](images.md) | Pin, pull, list and remove OCI session images and the read-only agents disk |
-| [Pass secrets](secrets.md) | Give a session an API key from your keychain or password manager, never stored |
+| [Manage session images](images.md) | Pin, pull, list and remove microVM root images and the read-only agents disk |
+| [Pass secrets](secrets.md) | Bind API keys or subscriptions outside a sandbox, or expose a secret with `--expose` |
 | [Use SSH keys in a sandbox](ssh-keys.md) | Give a walled session a named deploy key through its own SSH agent without placing the key inside |
 | [Use with coding agents](use-with-agents.md) | Tell a coding agent how your project uses the tool: a snippet for `AGENTS.md`, and the docs in Markdown |
 
@@ -34,10 +34,10 @@ One task per page. New here? Start with [getting started](../tutorials/getting-s
 | [Copy files in and out](copy-files.md) | Copy files and folders between your laptop and a session over SFTP |
 | [Open a session in an editor](editors.md) | Connect VS Code, Cursor, Zed, `scp`, `sftp`, `rsync` and `ssh` to a session |
 | [Ports](ports.md) | Open a web server that runs in a session |
-| [Network policy](policy.md) | Control which hosts and DNS names a walled session may reach |
+| [Network policy](policy.md) | Control outbound hosts, DNS, held requests, the model gateway and budgets |
 | [Paste images](image-paste.md) | Paste a screenshot into a remote agent |
 | [Keep your scrollback](scrollback.md) | Start agents inline, so your terminal keeps the conversation |
-| [Memory](memory.md) | Give a session more memory, and see what a host gives its sessions |
+| [Memory](memory.md) | Cap a session's memory and CPUs, and see what a host gives its sessions |
 | [Get alerts](alerts.md) | Hear from a session that needs you, with the laptop shut: ntfy, webhooks, commands |
 
 ## Your setup

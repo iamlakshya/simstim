@@ -45,6 +45,14 @@ network.deny = ["evil.example"]
 - **Wildcards.** `*.example.com` matches subdomains such as `api.example.com`, never the apex `example.com`. Broad wildcards on a public or shared suffix (such as `*.com`, `*.co.uk`, `*.vercel.app` or `*.github.io`) are refused in allow rules; name a specific host such as `app.vercel.app` instead.
 - **Unknown hosts.** With `unknown = "deny"` (the default), any unmatched host gets an HTTP 403 whose body names the grant command. With `unknown = "ask"`, unmatched hosts open a held request and wait for your answer in the launcher or CLI (see [Held requests and approvals](#held-requests-and-approvals)). With `unknown = "allow"`, unmatched public hosts pass and are logged as `allow-unknown`.
 
+You can override the preset, profile or rules for one session at start time:
+
+<!-- test: help (starts a session) -->
+```sh
+simstim new my-vps --agent claude --preset locked --allow api.stripe.com --deny pastebin.com
+simstim new my-vps --agent claude --profile web
+```
+
 ## Held requests and approvals
 
 Set `network.unknown = "ask"` in `config.toml` (or in a `[profiles.<name>]` or `[repos."<name>"]` table) when you are at the terminal and want to approve new hosts as an agent reaches for them:
@@ -71,6 +79,7 @@ ask_open = "5m"
   - The sheet never offers "all sessions": use `simstim policy allow <host> --all` for that.
 - **From the command line.** Inspect and change policy at any layer:
 
+<!-- test: help (needs a running walled session) -->
 ```sh
 simstim policy ls --in my-vps/auth-fix
 simstim policy allow api.example.com --in my-vps/auth-fix
@@ -122,7 +131,7 @@ On port 443, the egress process inspects the TLS ClientHello with Go's `crypto/t
 
 Every sandbox DNS query crosses the private link to the egress process, which answers with `golang.org/x/net/dns/dnsmessage` and never leaks disallowed names upstream:
 
-- **Process walls (bubblewrap):** direct DNS stays disabled (`/etc/resolv.conf` names no resolver and the sandbox has zero capabilities to bind port 53), so direct lookups such as `getent hosts example.com` fail closed and tools resolve names through the explicit loopback proxy on the trusted side.
+- **Process and gVisor walls:** direct DNS stays disabled (`/etc/resolv.conf` is a comment-only file with no `nameserver` lines, and the sandbox has zero capabilities to bind port 53), so direct lookups such as `getent hosts example.com` fail closed and tools resolve names through the explicit loopback proxy on the trusted side.
 - **Guest DNS stub (microVMs and walls with a bound stub):** `wall-init` listens on UDP and TCP loopback sockets (`127.0.0.53:53` by default) and forwards raw DNS wire messages over `dns` link streams to the egress process.
 - Disallowed, locked and denied names receive `NXDOMAIN` without querying any upstream resolver. Non-`IN` class queries receive `REFUSED`.
 - `HTTPS` and `SVCB` queries always receive empty `NOERROR` answers without reaching upstream, so clients do not learn ECH keys.
@@ -141,12 +150,12 @@ Audit lines never include query strings, header values or bodies. Before writing
 
 ## Model gateway and guard
 
-Model API hosts (such as `api.anthropic.com` and `api.openai.com`) are never allowed for direct `CONNECT`, forward-proxy HTTP, transparent splice or guest DNS, even under `preset = "open"` or an explicit allow rule ([decision 0057](../contributing/decisions/0057-model-gateway-route.md)). A key planted inside the sandbox cannot reach the model provider directly.
+Model API hosts (`api.anthropic.com`, `api.openai.com` and `chatgpt.com`) are never allowed for direct `CONNECT`, forward-proxy HTTP, transparent splice or guest DNS, even under `preset = "open"` or an explicit allow rule ([decision 0057](../contributing/decisions/0057-model-gateway-route.md)). A key planted inside the sandbox cannot reach the model provider directly.
 
 Instead, the agent speaks plain HTTP over its isolated loopback proxy and private link to a gateway route served by the egress process (`http://127.0.0.1:3128/gw/<route>`):
 
-- **Claude Code:** sets `ANTHROPIC_BASE_URL=http://127.0.0.1:3128/gw/anthropic` with a non-secret placeholder in its credential variable.
-- **Codex:** writes a `[model_providers.gateway]` block in `.codex/config.toml` pointing `base_url` at `http://127.0.0.1:3128/gw/openai/v1` with `wire_api = "responses"` and `supports_websockets = false`.
+- **Claude Code:** sets `ANTHROPIC_BASE_URL=http://127.0.0.1:3128/gw/anthropic` with a non-secret placeholder in its credential variable (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`).
+- **Codex:** writes a session-local `.codex/config.toml` pointing at `http://127.0.0.1:3128/gw/openai/v1` (API key) or `http://127.0.0.1:3128/gw/chatgpt` (ChatGPT sign-in) with `wire_api = "responses"`, `supports_websockets = false` and `sandbox_mode = "danger-full-access"` (so Codex runs inside simstim's wall without nesting its own bubblewrap sandbox; your host `~/.codex/config.toml` stays untouched).
 
 For each gateway request, the egress process:
 

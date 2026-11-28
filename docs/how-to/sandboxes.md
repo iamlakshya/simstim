@@ -23,7 +23,7 @@ simstim host show my-vps
 simstim host doctor my-vps
 ```
 
-The probe checks `bwrap` by running it in new user, mount, PID, network, IPC, UTS and cgroup namespaces, checks Landlock and seccomp in the kernel, and checks `/dev/kvm`, systemd and cgroup v2. For the Cloud Hypervisor `microvm` driver (`chv`), the probe checks Linux 6.8 or later, opens `/dev/kvm` read/write and verifies `KVM_GET_API_VERSION` returns `12`, records `systemd-detect-virt`, checks `mkfs.ext4`, and checks that the pinned `cloud-hypervisor`, `ch-remote` and guest kernel files are in the host's artefact store with a valid SHA-256 digest. When `/dev/kvm` is present but not open to your user, `host doctor` and `host doctor --fix` show the one-time `sudo` command to add your user to the `kvm` group (with `setfacl` as well when the `acl` package is installed), and `host show` names missing optional `acl` and `uidmap` packages. When anything is missing, the output names what is missing with a `Try:` hint. `host doctor` opens a fresh SSH login session without closing active sessions, so group changes such as joining `kvm` take effect on the next run; `host show` and `host set` also retry on a fresh SSH session when a probe detects stale `kvm` group membership.
+The probe checks `bwrap` by running it in new user, mount, PID, network, IPC, UTS and cgroup namespaces, checks Landlock and seccomp in the kernel, and checks `/dev/kvm`, systemd and cgroup v2. For the Cloud Hypervisor `microvm` driver (`chv`), the probe checks Linux 6.8 or later, opens `/dev/kvm` read/write and verifies `KVM_GET_API_VERSION` returns `12`, records `systemd-detect-virt`, checks `mkfs.ext4`, and checks that the pinned `cloud-hypervisor`, `ch-remote` and guest kernel files are in the host's artefact store with a valid SHA-256 digest. When `/dev/kvm` is present but not open to your user, `host doctor` and `host doctor --fix` show the one-time `sudo` command to add your user to the `kvm` group (with `setfacl` as well when the `acl` package is installed), and `host show` names missing optional `acl` and `uidmap` packages. When anything is missing, the output names what is missing with a `Try:` hint. `host doctor` retires any stale shared SSH connection (`ssh -O stop`) and opens a fresh SSH login session without closing active sessions, so group changes such as joining `kvm` take effect on the next run; `host show` and `host set` also retry on a fresh SSH session when a probe detects stale `kvm` group membership.
 
 `host doctor` also checks the host's Linux kernel against an embedded list of known local root vulnerabilities (starting with VsockDrop, `CVE-2026-53365`, and Vghost, `CVE-2026-74580`). On Debian and Ubuntu it compares the running kernel package version against the distribution's fixed package version using Debian version order; on other distributions it checks the upstream kernel version range and reports `maybe` so you can check your distribution's tracker. When an advisory names a mitigation (such as `vhost_vsock` not loaded for VsockDrop), `host doctor` reports the bug as mitigated. Kernel bug warnings never lower a host's wall floor or refuse a session start.
 
@@ -71,12 +71,11 @@ simstim new my-vps --wall none --downgrade
 Inside a process wall:
 
 - **Workspace:** your chosen directory is mounted writable at `/work/<name>`. If you pass no directory (or `~` or `/`), the host creates a private scratch directory at `/work/scratch` instead of mounting your host home folder.
-- **Private home:** `/home/agent` is a fresh mode-0700 tmpfs on every start, so startup files such as `~/.bashrc` never persist across restarts. Only the agent's conversation folders (`StateDirs`, such as `.claude/projects`, `.codex/sessions` and `.local/share/opencode`) and the sandbox's own [kept caches](#kept-caches) stay across `stop` and `resume`.
+- **Private home:** `/home/agent` is a fresh mode-0700 tmpfs on every start, so startup files such as `~/.bashrc` never persist across restarts. Only the agent's conversation folders (`StateDirs`, such as `.claude/projects`, `.codex/sessions` and `.local/share/opencode`), allowlisted data files listed under `[sandbox] keep` (refusing `.bashrc`, `.profile`, `.zshrc` and hook configs with `keep_refused`), and the sandbox's own [kept caches](#kept-caches) stay across `stop` and `resume`.
 - **System and agent files:** `/usr` and system library directories are mounted read-only, `/etc` is filtered through an allowlist (hiding `/etc/environment`, `/etc/shadow`, `/etc/sudoers` and `/etc/ssh`) with synthetic `passwd`, `group`, `hosts` and `resolv.conf`, and agent binaries outside `/usr` are mounted read-only under `/opt/agents/` without exposing your host home path.
 - **Kernel confinement:** the sandbox runs as uid 1000 with zero capabilities, `NoNewPrivs=1`, a seccomp-bpf filter blocking namespace creation, mount calls, `bpf`, `io_uring`, non-allowlisted socket families and foreign ABIs (i386 `int 0x80` and x32), and Landlock filesystem and IPC scoping applied by `wall-init` before reading from the link.
 - **Network:** the sandbox has an empty network namespace (loopback only). Direct outbound TCP and UDP fail closed. `HTTP_PROXY` and `HTTPS_PROXY` point at `http://127.0.0.1:3128`, where `wall-init` forwards flows over `internal/link` to the host's `egress` process. New walled sessions start with full network access (`preset = "open"` with private LAN ranges allowed; [decision 0060](../contributing/decisions/0060-full-network-by-default.md)), while loopback, link-local, cloud metadata, the host's own interface addresses and direct model API hosts stay refused. Set `sandbox.preset = "balanced"` or `"locked"`, or `network.lan = false`, in `config.toml` to narrow access ([network policy](policy.md)).
-
-- **Files, SSH and git:** `cp` and `ssh-proxy` open `sftp` and `exec` link streams through the supervisor so SFTP and shell commands run inside the sandbox as `agent` at `/work/<name>`, never on the host. `pull` builds a verified git bundle from the host workspace path through `git-op`.
+- **Files, SSH and git:** `cp` and `ssh-proxy` open `sftp` and `exec` link streams through the supervisor so SFTP and shell commands run inside the sandbox as `agent` at `/work/<name>`, never on the host. `pull` packs a verified git bundle strictly inside the sandbox over a `bundle` link stream (starting a short-lived bundle-only sandbox with no agent, network or secrets when the session is stopped); the host never runs git in a sandbox-writable folder ([pull](pull.md)).
 
 Use `stop`, `resume` and `rm` as with any other session: `stop` tears down the sandbox while keeping `/work`, `StateDirs` and kept caches, `resume` starts a fresh sandbox with those folders reattached, and `rm` removes the session, its state and its caches completely.
 
@@ -159,7 +158,7 @@ After installing `bubblewrap` or loading the AppArmor profile, run `simstim host
 
 ## Package managers
 
-By default, a sandbox points npm, pnpm, Yarn, Bun, pip, uv, cargo and Go at the session's egress proxy (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `NODE_USE_ENV_PROXY`, `npm_config_proxy`, `npm_config_https_proxy` and `CARGO_HTTP_PROXY`), and the default `balanced` network preset allows their registries (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`, `crates.io`, `index.crates.io` and `static.crates.io`) on port 443. No registry mirror runs on the host.
+By default, a sandbox points npm, pnpm, Yarn, Bun, pip, uv, cargo and Go at the session's egress proxy (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `NODE_USE_ENV_PROXY`, `npm_config_proxy`, `npm_config_https_proxy` and `CARGO_HTTP_PROXY`), and the `balanced` network preset allows their registries (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`, `crates.io`, `index.crates.io` and `static.crates.io`) on port 443. No registry mirror runs on the host.
 
 Guest init also applies defensive package-manager settings to reduce the risk of a fresh poisoned release or an install script running code during dependency resolution. These settings are defence in depth only: guest root and the agent itself can unset environment variables or edit files inside `/home/agent`.
 
@@ -201,14 +200,15 @@ The gVisor wall runs each session behind upstream gVisor's user-space kernel (th
 simstim-host wall install gvisor
 ```
 
-This downloads the pinned `release-20261123.1` archive, checks its SHA-256 digest and the digest of `runsc` and its required `gvisor-bin/` sidecars, and stores them under `~/.local/share/simstim/artefacts/runtime/`.
+This downloads the pinned `release-20261123.1` archive, checks its SHA-256 digest and the digest of `runsc` and its required `gvisor-bin/` sidecars, and stores them under `~/.local/share/simstim/artefacts/runtime/gvisor-release-20261123.1/`.
 
 2. On Debian 12 or 13, no root step is needed. On Ubuntu 24.04 or later (where `kernel.apparmor_restrict_unprivileged_userns = 1`), `runsc` needs its own AppArmor profile rather than `bwrap-userns-restrict`, because `bwrap-userns-restrict` denies capabilities that `runsc` uses inside its new user namespace. Run `simstim host doctor my-vps` to get the single `sudo` command that installs and loads `/etc/apparmor.d/simstim-runsc` for the pinned `runsc` binary.
 
-3. Start a session with `--wall gvisor`:
+3. Check that the host reaches `gvisor` with `simstim host doctor my-vps`, raise its pinned floor if you want `gvisor` by default, and start a session:
 
 <!-- test: help (needs a reachable host) -->
 ```sh
+simstim host set my-vps floor=gvisor
 simstim new my-vps --wall gvisor --dir /path/to/repo
 ```
 
@@ -216,7 +216,7 @@ Inside a gVisor wall, the session gets the same workspace, fresh `/home/agent`, 
 
 ## Session sizes
 
-Set CPU and memory limits with `--cpus` and `--memory`, or under `[sandbox]` in `config.toml` (and per host under `[host.sandbox]` in `hosts.toml`). `--memory` and `--memory-max` set the same memory limit and cannot be passed together.
+Set CPU and memory limits with `--cpus` and `--memory`, or under `[sandbox]` in `config.toml` (and per host under `[host.sandbox]` in `hosts.toml`). `--memory` and `--memory-max` set the same memory limit and cannot be passed together ([memory](memory.md)).
 
 <!-- test: help (needs a reachable host) -->
 ```sh
@@ -225,20 +225,21 @@ simstim resume my-vps/auth-fix --cpus 4 --memory 8G
 simstim attach my-vps/auth-fix --cpus 4 --memory 8G
 ```
 
-Limits are applied through systemd unit properties (`MemoryMax=` and `CPUQuota=`). On a microvm sandbox, `--memory` sets the guest's RAM and the systemd unit adds a host reserve (`128 MiB + guest RAM / 256`) for Cloud Hypervisor and its kernel page tables. A new size takes effect at the next start or wake; passing `--cpus` or `--memory` to `resume` or `attach` on a running session changes nothing and prints a notice on stderr. On process walls, `[sandbox] disk_max` adds a soft folder cap checked every minute; on microvm sandboxes, `[sandbox] disk_max` is a hard cap on the sparse ext4 session disk (`disk.img`), so filling `/work` gives `ENOSPC` and host disk usage (`du`) never passes `disk_max`. On every walled session, when host free space drops below 5%, the supervisor stops the sandbox with `disk_full`.
+Limits are applied through systemd unit properties (`MemoryMax=` and `CPUQuota=`). On a microvm sandbox, `--memory` sets the guest's RAM and the systemd unit adds a host reserve (`128 MiB + guest RAM / 256`) for the VMM and its kernel page tables. A new size takes effect at the next start or wake; passing `--cpus` or `--memory` to `resume` or `attach` on a running session changes nothing and prints a notice on stderr. On process walls, `[sandbox] disk_max` adds a soft folder cap checked every minute; on microvm sandboxes, `[sandbox] disk_max` is a hard cap on the sparse ext4 session disk (`disk.img`), so filling `/work` gives `ENOSPC` and host disk usage (`du`) never passes `disk_max`. On every walled session, when host free space drops below 5%, the supervisor stops the sandbox with `disk_full`.
 
 ## Microvm lifecycle
 
-A microvm sandbox (`--wall microvm`) uses Cloud Hypervisor with a sparse, unencrypted ext4 session disk (`disk.img`) and follows the same `stop`, `attach`, `resume` and `rm` workflow as other sessions:
+A microvm sandbox (`--wall microvm`) uses Cloud Hypervisor or Firecracker with a sparse, unencrypted ext4 session disk (`disk.img`) and follows the same `stop`, `attach`, `resume` and `rm` workflow as other sessions:
 
-- **Stop uses no memory:** `simstim stop <host>/<session>` asks guest init to shut down, triggers an ACPI power-button event through `ch-remote`, and stops the session's systemd user unit. Once stopped, the unit is inactive and no VMM, supervisor or egress process runs for the session. Stop keeps no screen buffer and writes no memory snapshot.
+- **Stop uses no memory:** `simstim stop <host>/<session>` asks guest init to shut down, triggers an ACPI power-button event through `ch-remote` on Cloud Hypervisor, and stops the session's systemd user unit. Once stopped, the unit is inactive and no VMM, supervisor or egress process runs for the session. Stop keeps no screen buffer and writes no memory snapshot.
 - **Wake on attach or resume:** `simstim attach` or `simstim resume` cold-boots a fresh microvm against the preserved `disk.img`, so `/work` and agent conversation state stay intact while `/home/agent` starts clean.
 - **Lazy restore after host reboot:** at host boot, explicitly stopped sessions stay stopped, and idle microvm sandboxes transition to `stopped` rather than cold-booting until you attach or run `host restore <host> --all`.
-- **Idle stop (`[sandbox] idle_stop`):** off by default (`"never"` or empty) so sessions never stop unexpectedly on a daily host. Set `idle_stop` under `[sandbox]` in `config.toml` (or per host under `[host.sandbox]` in `hosts.toml`) to a duration of one minute or more, such as `"30m"` or `"2h"`, to stop idle microvm sandboxes automatically when no client is attached and no agent is working:
+- **Idle stop and maximum run time (`idle_stop`, `max_run`):** both are off by default (`"never"` or empty) so sessions never stop unexpectedly on a daily host. Set `[sandbox] idle_stop` (such as `"30m"` or `"2h"`) in `config.toml` or `[host.sandbox]` in `hosts.toml` to stop idle sandboxes when no client is attached and no agent is working, or `[sandbox] max_run` (such as `"4h"`) to stop a sandbox after a fixed run time, keeping its work and raising `sandbox_stopped` (`reason = "max_run"`):
 
 ```toml
 [sandbox]
 idle_stop = "2h"
+max_run = "4h"
 disk_max = "20G"
 ```
 
@@ -298,13 +299,13 @@ The microvm wall boots each session in its own KVM microvm with the pinned Kata 
 - **Cloud Hypervisor (`chv`):** used on hosts running Linux 6.8 or later (including 6.18, where `chv` wins over `firecracker`).
 - **Firecracker (`firecracker`):** used on hosts running Linux 5.10 or 6.1 (and also supported on 6.18). The `firecracker` driver pins Firecracker 1.18.0 (refusing versions below 1.17.0), uses the default MMIO transport without `--enable-pci` so the guest sees no PCI devices, and runs inside the same `vmm` jail without Firecracker's root jailer.
 
-1. On a Linux host with `/dev/kvm`, add your user to the `kvm` group (once, as root):
+1. On a Linux host with `/dev/kvm`, add your user to the `kvm` group (once, as root). When the `acl` package (`setfacl`) is installed, `host doctor` gives a command that opens `/dev/kvm` immediately as well as adding the group:
 
 ```sh
-sudo usermod -aG kvm "$USER"
+sudo setfacl -m u:"$USER":rw /dev/kvm && sudo usermod -aG kvm "$USER"
 ```
 
-Log out and start a fresh SSH login session (and restart your user systemd manager, `sudo systemctl restart "user@$(id -u)"`, if systemd is running) so the new group takes effect.
+Without `setfacl`, run `sudo usermod -aG kvm "$USER"`, then start a fresh login session (and restart your user systemd manager, `sudo systemctl restart "user@$(id -u)"`, if systemd is running) so the new group takes effect. `simstim host doctor my-vps` retires any stale shared SSH connection automatically so the probe picks up the new group.
 
 2. Download and verify the pinned microvm runtime and guest kernel, and build the verified tools image on the host:
 
@@ -314,16 +315,17 @@ simstim-host wall install microvm
 
 On Linux 6.8 or later this installs Cloud Hypervisor (`chv`); on Linux 5.10 or 6.1 it installs Firecracker (`firecracker`). You can also name a driver directly with `simstim-host wall install chv` or `simstim-host wall install firecracker`. Each command checks every SHA-256 digest from `guest/supply.lock` before installing into `~/.local/share/simstim/artefacts/runtime/`, and builds the `dm-verity`-verified tools image from your host helper (using `mkfs.erofs` when installed, or an automatic ext4 fallback otherwise).
 
-3. Confirm from your laptop that the host reaches the `microvm` level:
+3. Confirm from your laptop that the host reaches the `microvm` level, and raise its pinned floor if you want `microvm` by default:
 
 <!-- test: help (needs a reachable host) -->
 ```sh
 simstim host doctor my-vps
+simstim host set my-vps floor=microvm
 ```
 
 Under `Sandboxes on my-vps:`, expect `Level now: microvm.`.
 
-4. Pull the default root image (see [manage session images](images.md)), then start a session with `--wall microvm`:
+4. Pull the default root image before your first microvm session (starting a microvm without a pulled image fails with `image_missing`; see [manage session images](images.md)), then start a session:
 
 <!-- test: help (needs a reachable host) -->
 ```sh
@@ -333,7 +335,7 @@ simstim new my-vps --wall microvm --dir /path/to/repo
 
 ## Inside a microvm sandbox
 
-Inside a Cloud Hypervisor microvm, `wall-init` boots as PID 1 from the `dm-verity`-verified tools image and prepares the guest before accepting `internal/link` over `virtio-vsock`:
+Inside a microvm (Cloud Hypervisor or Firecracker), `wall-init` boots as PID 1 from the `dm-verity`-verified tools image and prepares the guest before accepting `internal/link` over `virtio-vsock`:
 
 - **Overlay root and session disk:** the verified root image mounts read-only under an overlay filesystem. By default (`sandbox.system = "reset"`), the overlay upper layer lives in RAM and resets on every start. Pass `--keep-system` (or set `sandbox.system = "keep"` in `config.toml`) to keep root filesystem changes on the session disk across stops. The session disk's `/work` folder and each agent's conversation `StateDirs` (such as `.claude/projects`, `.codex/sessions` and `.local/share/opencode`) stay across restarts, while `/home/agent` is always a fresh mode-0700 tmpfs on every start so files such as `~/.bashrc` do not persist.
 - **Separate `holder` and `agent` users:** the guest holder drops privileges to uid `900` (`holder`) with `NoNewPrivs=1` and `PR_SET_DUMPABLE=0`, while the agent, shells and SFTP run as uid `1000` (`agent`). Without `sandbox.sudo = true`, the agent cannot `ptrace` the holder or inspect its socket. Setting `sandbox.sudo = true` in `config.toml` grants passwordless `sudo` to `agent` inside a microvm (and marks the session row with `root`); weaker walls refuse it with `sudo_wall`.

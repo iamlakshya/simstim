@@ -21,7 +21,7 @@ This project runs coding agents in simstim sessions on remote hosts.
 - Docs for agents: https://simstim.astrel.sh/llms.txt
 ```
 
-The commands in the snippet start, stop and delete no session. `host ls` reads only your own config, and connects to no host. `ls` connects to each host. It leaves a stopped host that `host create` made as it is. But a host that you added with a [provider script](../../examples/providers/README.md) and [`wake_on_attach`](../reference/config.md#hoststoml) set starts through its script when it does not answer, as it does when you attach. A cloud host costs money while it runs.
+The commands in the snippet start, stop and delete no session. `host ls` reads only your own config, and connects to no host (and `simstim config check` checks your config files locally). `ls` connects to each host. It leaves a stopped host made by `host create` or `host add --local` as it is. A host you added with a [provider script](../../examples/providers/README.md) and [`wake_on_attach`](../reference/config.md#hoststoml) set starts through its script when it does not answer, as it does when you attach. A cloud host costs money while it runs. To inspect a walled session's live network policy and held requests without changing anything, an agent can also run `simstim policy ls --in <host>/<session> --json`.
 
 ## Where each agent reads it
 

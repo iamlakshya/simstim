@@ -46,21 +46,28 @@ The warning does not stop a start. The agent still runs, but normal work can bri
 
 <!-- test: help (starts a session) -->
 ```sh
-simstim new my-server --agent claude --dir ~/src/app --memory-max 2G
+simstim new my-server --agent claude --dir ~/src/app --memory 2G --cpus 2
 ```
+
+`--memory` and `--memory-max` set the same memory cap and cannot be combined. `--cpus` caps CPU usage through systemd (`CPUQuota=`, 100% per CPU).
 
 ## For every session
 
-In `config.toml` (`simstim config path` says where it is):
+In `config.toml` (`simstim config path` says where it is), set defaults under `[sandbox]` (or `[sessions] memory_max`), and override them per host under `[host.sandbox]` in `hosts.toml`:
 
 ```toml
-[sessions]
-memory_max = "2G"
+[sandbox]
+memory = "2G"
+cpus = 2
 ```
 
-A size is a number and a unit, in powers of 1024: `512M`, `4G`, `4GiB` or `1.5G`. The smallest is `256M`. `auto` gives the host's default, and `--memory-max auto` gives it to one session whatever the config says. A size above what the host gives all its sessions is lowered to that. `max` and `infinity` are not sizes here: `auto` already lets a session use all that the host gives its sessions.
+A size is a number and a unit, in powers of 1024: `512M`, `4G`, `4GiB` or `1.5G`. The smallest is `256M`. `auto` gives the host's default, and `--memory auto` gives it to one session whatever the config says. A size above what the host gives all its sessions is lowered to that. `max` and `infinity` are not sizes here: `auto` already lets a session use all that the host gives its sessions.
 
 A running session keeps the cap it started with. A new cap applies to the sessions that start after the change, and to the sessions that `host restore` starts again.
+
+## Microvm sessions
+
+On a `microvm` sandbox, `--memory` (or `[sandbox] memory`) sets the **guest's RAM**. The session's systemd unit adds a host reserve of `128 MiB + guest RAM / 256` above that for the VMM and its kernel page tables ([decision 0040](../contributing/decisions/0040-memory-of-microvm-guests.md)). Inside the guest, `wall-init` sends periodic memory claims from `/proc/meminfo`, while the host cgroup cap remains authoritative.
 
 ## When the cap stops an agent
 
@@ -68,14 +75,16 @@ The launcher shows the session as `out of memory`, and `ls` shows `errored (out 
 
 <!-- test: help (resumes a session) -->
 ```sh
-simstim resume my-server/app --memory-max 4G
+simstim resume my-server/app --memory 4G
 ```
+
+You can also pass `--memory` and `--cpus` to `simstim attach` when waking a stopped session. Passing them to `resume` or `attach` on a running session changes nothing and prints a notice on stderr.
 
 In the launcher, select the session and press `u`. The launcher then attaches to it, as after a start. `u` gives the agent the same cap again, and its notice says which: only the command line gives another.
 
-A resume first stops what is left of the session: its old holder, and any process that the agent started, with the memory they hold. Then it starts the agent in the same folder, with its own resume command. Claude Code and Codex pick up the same conversation, but not a turn that was running. The session keeps its ID, name and worktree.
+A resume first stops what is left of the session: its old supervisor or holder, and any process that the agent started, with the memory they hold. Then it starts the agent in the same folder, with its own resume command. Claude Code and Codex pick up the same conversation, but not a turn that was running. The session keeps its ID, name and worktree.
 
-Without `--memory-max`, the session gets the cap it asked for before, and `--memory-max auto` gives it the host's default. The size you give stays with the session for later resumes and restores. A size above what the host gives all its sessions is lowered to that. So when a session already had the default, `--memory-max` cannot give it more: give the host more memory ([Swap](#swap)), or stop other sessions.
+Without `--memory` (or `--memory-max`), the session gets the cap it asked for before, and `--memory auto` gives it the host's default. The size you give stays with the session for later resumes and restores. A size above what the host gives all its sessions is lowered to that. So when a session already had the default, `--memory` cannot give it more: give the host more memory ([Swap](#swap)), or stop other sessions.
 
 ## After an update of the helper
 
@@ -100,7 +109,7 @@ The cap can then stop a process at any time, often the agent. So:
 2. Stop what the session does not need, such as a dev server or a watcher, and delete large files that it wrote in a tmpfs. Or end the session.
 3. If the session's cap is below what the host gives sessions, start the next session with a larger one ([for one session](#for-one-session)). Otherwise give the host more memory ([swap](#swap) says how).
 
-The mark stays until that memory falls below 80 % of the cap. Only then can the host warn again. To clear the mark before that, attach to the session and type. While you are attached, the session's screen is the agent's own, so it never shows the warning. So keys that you type while you stay attached keep the mark, also across a reconnect after a laptop sleep or a dropped link. [The architecture](../explanation/architecture.md#37-a-session-ends) explains the levels and their sources.
+The mark stays until that memory falls below 80 % of the cap. Only then can the host warn again. To clear the mark before that, attach to the session and type. While you are attached, the session's screen is the agent's own, so it never shows the warning. So keys that you type while you stay attached keep the mark, also across a reconnect after a laptop sleep or a dropped link. [The architecture](../explanation/architecture.md) explains the levels and their sources.
 
 The warning watches each session's own cap. When sessions share the host's limit, they can reach it before any one of them comes close to its own cap. Then no warning comes.
 

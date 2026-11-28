@@ -46,4 +46,4 @@ The client is `bin/simstim`. To run `just` and the other installed tools by name
 
 ## Update
 
-Run the installer again. The next time the client connects to a host, it installs the matching helper beside the old one; sessions that are running keep the helper they started with.
+Run the installer again. The next time the client connects to a host, it installs the matching helper beside the old one; running sessions keep the helper they started with. To update a host's helper and any missing sandbox runtime files right away, run `simstim host upgrade <host>`.

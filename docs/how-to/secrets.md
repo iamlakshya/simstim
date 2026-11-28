@@ -1,6 +1,6 @@
 # Pass secrets to a session
 
-An agent sometimes needs a key in its environment: an API key instead of a login, or a token for a tool it runs. simstim can fetch the key on your laptop when a session starts, from your keychain or password manager, and put it in that session's environment. simstim stores no secrets: it keeps only the names, and the command that fetches each value.
+An agent often needs an API key, a subscription token or a tool credential. simstim fetches each value on your laptop when a session starts, from your keychain or password manager, and stores no secrets: `config.toml` keeps only the names and the commands that fetch them. In walled sessions (the default), bound secrets stay outside the sandbox in the host's egress process and never enter the agent's environment. Pass `--expose` only when a program inside a sandbox must read a variable directly.
 
 ## Name each secret and its command
 
@@ -25,9 +25,9 @@ The command runs with `sh -c` on your laptop. What it prints is the value, less 
 
 ## Bound secrets in a sandbox
 
-In a walled session (`--wall process`), secrets do not enter the sandbox environment. The host's egress process holds bound secrets in memory only and injects them into outbound requests over verified TLS on its gateway route (`/gw/<route>`):
+In every walled session (`process`, `gvisor` and `microvm`), bound secrets do not enter the sandbox environment. The host's egress process holds them in memory only and injects them into outbound requests over verified TLS on its gateway route (`/gw/<route>`):
 
-- **Model API keys bind automatically.** For Claude Code (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`) and Codex (`OPENAI_API_KEY`, `CODEX_API_KEY`), define the secret under `[secrets]` in `config.toml`. When you run `simstim new my-server --wall process --agent claude` or `--agent codex`, the client fetches the matching secret automatically, the egress process injects the real key on `/gw/anthropic` or `/gw/openai`, and the sandbox receives only a non-secret placeholder plus `ANTHROPIC_BASE_URL` or a session-local `.codex/config.toml` (`supports_websockets = false`, `sandbox_mode = "danger-full-access"`). Setting `sandbox_mode = "danger-full-access"` inside the walled session lets Codex run commands directly inside simstim's wall instead of nesting its own bubblewrap sandbox, without changing Codex's approval policy or touching your own `~/.codex/config.toml` on the host.
+- **Model API keys bind automatically.** For Claude Code (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`) and Codex (`OPENAI_API_KEY`, `CODEX_API_KEY`), define the secret under `[secrets]` in `config.toml`. When you run `simstim new my-server --agent claude` or `--agent codex`, the client fetches the matching secret automatically, the egress process injects the real key on `/gw/anthropic` or `/gw/openai`, and the sandbox receives only a non-secret placeholder plus `ANTHROPIC_BASE_URL` or a session-local `.codex/config.toml` (`supports_websockets = false`, `sandbox_mode = "danger-full-access"`). Setting `sandbox_mode = "danger-full-access"` inside the walled session lets Codex run commands directly inside simstim's wall instead of nesting its own bubblewrap sandbox, without changing Codex's approval policy or touching your own `~/.codex/config.toml` on the host.
 - **Claude Code subscription token (`claude setup-token`).** To use a Claude Pro or Max subscription inside a walled session without an API key, run `claude setup-token` once on your laptop, store the resulting `sk-ant-oat01-...` token in your password manager, and configure `CLAUDE_CODE_OAUTH_TOKEN` under `[secrets]`:
 
   ```toml
@@ -51,7 +51,19 @@ format = "Bearer {value}"      # optional; also supports "{value}" and "basic:us
 route = "acme"                 # optional; defaults to a slug derived from the host
 ```
 
-- **Unbound secrets fail closed.** In a walled session, passing `--secret NAME` for a secret with no bound hosts fails with `secret_unbound`. Add `hosts` under `[secrets.NAME]`, or pass `--expose NAME` to place that secret in the sandbox environment explicitly.
+- **Unbound secrets fail closed.** In a walled session, passing `--secret NAME` for a secret with no bound hosts fails with `secret_unbound`. Add `hosts` under `[secrets.NAME]`, or use `--expose` below.
+- **SSH keys stay in the supervisor's SSH agent.** Entries with `kind = "ssh-key"` are passed with `--ssh-key` or `[sandbox] ssh_keys` and served over `/run/simstim/ssh-agent.sock`, never through `--secret` or `--expose` ([use SSH keys in a sandbox](ssh-keys.md)).
+
+## Expose a secret inside a sandbox
+
+Some tools inside a sandbox need to read a token directly from an environment variable rather than through an HTTP gateway route. Pass `--expose NAME` (repeatable, or comma-separated) to place a secret from `[secrets]` directly in the sandbox's environment:
+
+<!-- test: help (needs a host and a secret) -->
+```sh
+simstim new my-server --agent claude --expose GITHUB_TOKEN
+```
+
+Use `--expose` only when a bound `[secrets.NAME]` route will not work. Any process inside that sandbox can read an exposed variable, print it or write it to `/work` or `disk.img`. The egress process still redacts exposed values as `[NAME]` in `audit.jsonl`, and values never appear in manifests or host logs.
 
 ## Ask for secrets when you start a session
 
@@ -79,13 +91,13 @@ secrets = ["ANTHROPIC_API_KEY", "GITHUB_TOKEN"]
 
 ## Where a value goes, and where it never goes
 
-1. The client runs the command on your laptop, and sends the value in the request that starts the session, over the same SSH connection as everything else.
-2. On the host, the helper writes only the names into the session's record. It hands the values to the session's holder over the session's private socket, before the agent starts.
-3. The holder puts them in the agent's environment, and nowhere else. A setup script that runs in the session before the agent sees them too.
+1. The client runs the command on your laptop and sends the value in the request that starts the session, over the same SSH connection as everything else.
+2. **Bound secrets in a walled session (default):** the host writes only the names into the manifest. The supervisor arms the per-session egress process in memory over its private control channel and clears its own copy at once. Egress zeroes the byte slices on replacement or exit and never passes the value across the wall: the sandbox sees only a non-secret placeholder. The one narrow host-disk exception is host Codex sign-in (`simstim agents login codex`), which reads and atomically updates the host user's pre-existing `~/.codex/auth.json` (mode `0600`) under an advisory lock when tokens rotate ([decision 0059](../contributing/decisions/0059-codex-chatgpt-gateway.md)).
+3. **Exposed (`--expose`) and unwalled (`--wall none --downgrade`) secrets:** the host passes the values in memory over stdin or the private socket to guest init or the holder, which puts them in the session's environment (and any setup script that runs before the agent). The agent and the programs it starts can then read those values.
 
-The value is never written to a file on either side: not the session's record, a log, the `ls --json` list or an error message. It is never on a command line, so other users cannot see it in `ps`. Printing it by mistake in the code shows `[redacted]`.
+No secret value is ever written to a manifest, a log, `audit.jsonl`, `ls --json` or an error message, and it never appears on a command line in `ps`. Printing one by mistake in the code shows `[redacted]`.
 
-The agent, and the programs it starts, can read the value, as they can read any variable in their environment. So can anything running as your user on the host, in `/proc`. Pass a secret only to a host you trust with it.
+On the host, root — and anything running outside the wall as your login user that can trace processes — can still inspect process memory ([security model](../explanation/security.md#what-a-hosts-root-can-always-see)). Pass a secret only to a host you trust with it.
 
 ## After a resume
 

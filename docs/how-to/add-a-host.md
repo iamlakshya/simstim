@@ -111,9 +111,10 @@ simstim host add --local
 2. Checks that the host answers, and finds its system and CPU.
 3. Asks before it installs the helper, unless you pass `--yes`, then uploads it into `~/.local/share/simstim/bin/` and checks its SHA-256. In a script, or with `--no-input`, it cannot ask, so it fails with exit code 4 unless you pass `--yes` ([scripts](scripting.md)).
 4. Turns on systemd's linger for your user, so sessions keep running when you log out, and installs the unit that restores sessions after a reboot.
-5. Runs the sandbox probe and prints a **Sandboxes** block showing the kernel, systemd, cgroup v2, `/dev/kvm`, `bubblewrap`, Landlock, seccomp and user namespaces. It pins the host's wall floor (`wall_floor` in `hosts.toml`) to the strongest level that probes OK, unless you pass `--floor` with a lower level ([sandboxes](sandboxes.md)).
-6. Saves the host in `hosts.toml` ([configuration](../reference/config.md)).
-7. Lists the agents it finds. At a terminal, when a first-class or supported agent is missing, it shows the agent checklist: type the numbers of the agents to install ([install agents](install-agents.md)). `--yes` skips the checklist.
+5. Runs the sandbox probe and prints a **Sandboxes** block showing the kernel, systemd, cgroup v2, `/dev/kvm`, `bubblewrap`, Landlock, seccomp, user namespaces and known host kernel root bugs. It pins the host's wall floor (`wall_floor` in `hosts.toml`) to the strongest level that probes OK, unless you pass `--floor` with a lower level ([sandboxes](sandboxes.md)).
+6. Downloads any sandbox runtime files named by this release according to `[images] fetch` (or `--images`), checking every file's size and SHA-256.
+7. Saves the host in `hosts.toml` ([configuration](../reference/config.md)).
+8. Lists the agents it finds. At a terminal, when a first-class or supported agent is missing, it shows the agent checklist: type the numbers of the agents to install ([install agents](install-agents.md)). `--yes` skips the checklist.
 
 ## Check and update a host
 
@@ -124,7 +125,7 @@ simstim host doctor my-server
 simstim host upgrade my-server
 ```
 
-`host show` prints the host's saved settings, trust flag, sandbox floor, live system details and each wall driver's probe without waking the host or installing a helper. `host doctor` lists what the host has and what is missing: systemd, linger, sandboxes, the agents and the helper. `host doctor --fix` offers to fix what it can ([troubleshoot](troubleshoot.md#let-the-doctor-fix-it)), including removing unused old runtime files (`old-runtime`). `host upgrade` installs or reinstalls this client's matching helper without pruning helpers used by newer clients, and installs any sandbox runtime files that the release names and the host lacks.
+`host show` prints the host's saved settings, trust flag, sandbox floor, live system details and each wall driver's probe without waking the host or installing a helper. `host doctor` retires any stale shared SSH connection before checking systemd, linger, sandboxes, known host kernel bugs, agents and the helper, so group changes such as joining `kvm` take effect right away. `host doctor --fix` offers to fix what it can ([troubleshoot](troubleshoot.md#let-the-doctor-fix-it)), including removing unused old runtime files (`old-runtime`). `host upgrade` installs or reinstalls this client's matching helper without pruning helpers used by newer clients, and installs any sandbox runtime files that the release names and the host lacks. Use `host set` to change `trusted`, `floor`, `idle` or `label.<key>` later ([pin a host's floor](sandboxes.md#pin-a-hosts-floor)).
 
 ## How sandbox runtime files reach a host
 

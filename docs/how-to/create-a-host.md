@@ -23,18 +23,20 @@ Press Ctrl+C while Lima or Docker makes the machine, and the setup deletes the h
 
 ## A local VM with Lima
 
-[Lima](https://lima-vm.io) runs Linux VMs on macOS and Linux. It is free and needs no account.
+[Lima](https://lima-vm.io) runs Linux VMs on macOS and Linux. It is free and needs no account. On an Apple silicon Mac (macOS 15 or later), [`simstim host add --local`](a-mac-as-a-host.md) downloads a pinned Lima 2.3.0 binary and sets up `limactl autostart` for you; use `host create lima` when you manage Lima yourself on macOS or Linux.
 
-1. Install Lima 2.3.0 or later: see [its install guide](https://lima-vm.io/docs/installation/). `host create` checks the version with `limactl --version`, and refuses an older Lima.
-2. Create the host:
+Install Lima 2.3.0 or later first: see [its install guide](https://lima-vm.io/docs/installation/). `host create` checks the version with `limactl --version`, and refuses an older Lima. Then create the host:
 
-   ```sh
-   simstim host create lima dev
-   ```
+<!-- test: help (it creates a Lima VM) -->
+```sh
+simstim host create lima dev
+```
 
-   It makes the VM `simstim-dev` with 2 CPUs, 4 GiB of memory and a 40 GiB disk that grows as it fills. Change them with `--cpus`, `--memory` and `--disk`. The VM is made with Lima's `--plain`, so it cannot see your home folder, and its ports are not forwarded to your machine.
-3. It installs the helper, turns on linger, and sets up idle stop. The first time, with the image download, this took about a minute on an Apple silicon Mac.
-4. Install your agents in the VM, from a shell there (`limactl shell simstim-dev`), then start a session: `simstim new dev --agent claude`.
+What `host create lima dev` does:
+
+1. Makes the VM `simstim-dev` with 2 CPUs, 4 GiB of memory and a 40 GiB disk that grows as it fills. Change them with `--cpus`, `--memory` (such as `8G`) and `--disk` (such as `80G`; bare whole numbers still work as GiB and warn). The VM is made with Lima's `--plain`, so it cannot see your home folder, and its ports are not forwarded to your machine. At create time, a system provisioning script installs `bubblewrap`, loads Ubuntu's `bwrap-userns-restrict` AppArmor profile and adds the VM user to the `kvm` group, so `process` walls work out of the box (`wall_floor = "process"`).
+2. Installs the helper, turns on linger, pins the host's wall floor and sets up idle stop. The first time, with the image download, this took about a minute on an Apple silicon Mac.
+3. Ready for agents: install them with `simstim agents install claude dev` (or `simstim setup --host dev`), then start a walled session with `simstim new dev --agent claude`.
 
 simstim reaches the VM with the system `ssh` and Lima's generated `ssh.config`, which its own generated config includes. Your `~/.ssh/config` is never changed.
 
@@ -46,7 +48,7 @@ On a Mac, `host create lima` closes this path:
 
 - It makes the VM with Apple's Virtualization framework (Lima's `vz`), and sets Lima's `networkOpts.hostLoopback` to false. The VM then cannot connect to your Mac's loopback services.
 - Lima's `~/.lima/_config/override.yaml` wins over these settings. Before the VM first starts, `host create` checks them again. If the file keeps the path open, `host create` deletes the new VM and tells you which settings to remove from the file. It does the same when `default.yaml` or `override.yaml` gives every VM a `user-v2` network, which Lima cannot run with the path closed, and it names that network.
-- It also asks Lima for nested virtualisation, which `microvm` sandboxes need to run a VM inside the VM. macOS allows it on Apple M3 or later, with macOS 15 or later: inside that Lima VM, `/dev/kvm` is exposed and the `chv` driver probes `microvm` OK once your user has `kvm` group access and the pinned arm64 microvm runtime is stored on the host. On an older Mac or older macOS release, Lima refuses nested virtualisation when the VM starts. `host create` then turns it off, starts the VM again, and says that the host gets no microvm sandboxes (it still runs `process` sandboxes). If the VM still does not start, `host create` deletes it, because no host names it yet. If `override.yaml` sets `nestedVirtualization: true`, the change has no effect: `host create` deletes the VM and tells you to remove that setting from the file.
+- It also asks Lima for nested virtualisation, which `microvm` sandboxes need to run a VM inside the VM. macOS allows it on Apple M3 or later, with macOS 15 or later: inside that Lima VM, `/dev/kvm` is exposed and the VM user is already in the `kvm` group, so installing the pinned arm64 microvm runtime (`simstim-host wall install microvm`) and pulling the default root image (`simstim image pull default dev`) enables `microvm` walls ([sandboxes](sandboxes.md)). On an older Mac or older macOS release, Lima refuses nested virtualisation when the VM starts. `host create` then turns it off, starts the VM again, and says that the host gets no microvm sandboxes (it still runs `process` walls, or `gvisor` once installed). If the VM still does not start, `host create` deletes it, because no host names it yet. If `override.yaml` sets `nestedVirtualization: true`, the change has no effect: `host create` deletes the VM and tells you to remove that setting from the file.
 
 On Linux, Lima runs the VM with QEMU, which cannot close the path. `host create` and `host doctor` warn you about this. Run untrusted work on a remote host instead.
 
@@ -84,6 +86,7 @@ Two cases need another step, and `host doctor` names it in its Try line:
 
 The Docker provider is experimental. It proves the exec transport, and it runs in CI.
 
+<!-- test: help (it creates a Docker container) -->
 ```sh
 simstim host create docker test
 ```
@@ -94,7 +97,7 @@ What does not work in a container:
 
 - There is no systemd, so sessions run as detached processes, without memory caps, and they are not restored after a restart.
 - Without a unit for each session, a program in one session can still attach to, type into or stop another through its socket. `host doctor` reports the session sockets as weak ([security model](../explanation/security.md)).
-- Docker's default seccomp profile blocks bubblewrap, so agents' own sandboxes fail.
+- Docker's default seccomp profile blocks `bubblewrap` and user namespaces, so the host's wall floor is `none`. Starting a session on it requires `--wall none --downgrade` (otherwise `new` fails with exit code 5, `wall_floor`).
 - `forward` needs SSH, so it does not work.
 - There is no idle stop. Stop the container with `simstim host stop test`.
 
@@ -115,13 +118,15 @@ What does not work in a container:
    ```
 
    If the template is missing, `host create` says so and prints this command. Use another name with `--template`.
-3. **The host:**
 
-   ```sh
-   simstim host create e2b cloud
-   ```
+Then create the E2B host:
 
-   The sandbox pauses when its lease runs out, does not wake for stray traffic, and keeps its URLs private.
+<!-- test: help (it creates an E2B sandbox) -->
+```sh
+simstim host create e2b cloud
+```
+
+The sandbox pauses when its lease runs out, does not wake for stray traffic, and keeps its URLs private.
 
 ### The lease
 
@@ -138,6 +143,7 @@ What does not work in a container:
 
 ## Remove or destroy a host
 
+<!-- test: help (it deletes a host) -->
 ```sh
 simstim host rm dev --destroy
 ```

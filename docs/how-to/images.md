@@ -31,6 +31,13 @@ If a tag later moves to a new digest, `image pull` stops with `image_moved` so y
 simstim image pull ghcr.io/acme/dev:1 my-server --update
 ```
 
+Select a pulled image for one session with `new --image`, or set `[sandbox] image` in `config.toml` ([sandboxes](sandboxes.md)):
+
+<!-- test: help (starts a session) -->
+```sh
+simstim new my-server --wall microvm --image ghcr.io/acme/dev:1 --agent claude
+```
+
 ## List and remove stored images
 
 List the converted images on a host:
@@ -52,4 +59,8 @@ simstim image rm sha256:ab12cd34 my-server
 
 ## The agents disk
 
-When `erofs-utils` (`mkfs.erofs`) is installed on the host, `agents install` rebuilds a read-only EROFS disk containing the host's installed agents, owned by uid and gid 1000, under `~/.local/share/simstim/images/agents/`. Microvm sandboxes mount this disk read-only at `/opt/agents`, so agents cannot modify their own binaries.
+Microvm sandboxes get the host's installed agents from one read-only disk image owned by uid and gid 1000 under `~/.local/share/simstim/images/agents/`, mounted read-only at `/opt/agents` so agents cannot alter their own binaries.
+
+- When `mkfs.erofs` (`erofs-utils`) is installed on the host, the helper builds an EROFS image (`.erofs`). When `mkfs.erofs` is absent, it automatically writes an ext4 image (`.img`) in Go with no extra package needed.
+- `agents install` and guided `setup` rebuild the disk when an install finishes, and starting a microvm rebuilds it when installed host agents have changed.
+- `simstim-host prune` keeps the newest agents disk and any disk still named in a non-deleted session's manifest, and deletes older ones.

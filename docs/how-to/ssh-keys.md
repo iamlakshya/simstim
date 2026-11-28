@@ -49,12 +49,12 @@ You can name keys at three layers, from broadest to narrowest:
    ssh_keys = ["!DEPLOY_KEY", "SERVER_DEPLOY_KEY"]
    ```
 
-3. **One session** on the command line:
+Or pass a key for one session on the command line:
 
-   <!-- test: help (needs a host and a key) -->
-   ```sh
-   simstim new my-server --wall process --ssh-key DEPLOY_KEY --agent claude
-   ```
+<!-- test: help (needs a host and a key) -->
+```sh
+simstim new my-server --wall process --ssh-key DEPLOY_KEY --agent claude
+```
 
 `simstim show` lists active keys as `ssh-key: DEPLOY_KEY`.
 
