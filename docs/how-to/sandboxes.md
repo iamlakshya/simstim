@@ -330,7 +330,7 @@ Under `Sandboxes on my-vps:`, expect `Level now: microvm.`.
 <!-- test: help (needs a reachable host) -->
 ```sh
 simstim image pull default my-vps
-simstim new my-vps --wall microvm --dir /path/to/repo
+simstim new my-vps --wall microvm --seed .
 ```
 
 ## Inside a microvm sandbox
