@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -124,5 +125,37 @@ func TestHostAddLocalCreatesAndConnects(t *testing.T) {
 	}
 	if !strings.Contains(out, "Sandboxes on mac:") {
 		t.Errorf("stderr lacks Sandboxes block:\n%s", out)
+	}
+}
+
+func TestHostAddLocalRejectsLongLimaSocketPath(t *testing.T) {
+	newTestHost(t)
+
+	origCheck, origSizing, origPin := checkLocalMac, localMacSizing, ensurePinnedLima
+	t.Cleanup(func() {
+		checkLocalMac, localMacSizing, ensurePinnedLima = origCheck, origSizing, origPin
+	})
+	checkLocalMac = func(context.Context) error { return nil }
+	localMacSizing = func(context.Context) (int, int) { return 2, 4 }
+	ensurePinnedLima = func(context.Context, io.Writer) (string, error) {
+		t.Fatal("ensurePinnedLima should not be called when the Lima socket path is too long")
+		return "", nil
+	}
+
+	longLimaHome := filepath.Join(t.TempDir(), strings.Repeat("a", 90))
+	t.Setenv("LIMA_HOME", longLimaHome)
+
+	got, code := lineErr(t, "host", "add", "--local")
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1\n%s", code, got)
+	}
+	wantSock := filepath.Join(longLimaHome, provider.MachineName("mac"), "ssh.sock.1234567890123456")
+	for _, want := range []string{
+		wantSock,
+		"Set LIMA_HOME to a shorter folder, such as ~/.lima, and try again.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stderr missing %q:\n%s", want, got)
+		}
 	}
 }

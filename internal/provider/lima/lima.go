@@ -142,6 +142,9 @@ func (Provider) Create(ctx context.Context, req provider.Request) (client.Host, 
 		return client.Host{}, err
 	}
 	inst := provider.MachineName(req.Name)
+	if err := CheckSocketPath(inst); err != nil {
+		return client.Host{}, err
+	}
 	if in, err := find(ctx, inst); err != nil {
 		return client.Host{}, err
 	} else if in != nil {

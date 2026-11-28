@@ -106,6 +106,9 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 	if err := onboard.CheckCreate(p, req); err != nil {
 		return err
 	}
+	if err := lima.CheckSocketPath(provider.MachineName(req.Name)); err != nil {
+		return err
+	}
 	unlock, err := client.LockHost(ctx, req.Name, "host add")
 	if err != nil {
 		return err
