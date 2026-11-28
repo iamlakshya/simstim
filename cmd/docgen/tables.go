@@ -40,9 +40,9 @@ func keymapPage() []byte {
 func agentsPage() []byte {
 	var b strings.Builder
 	b.WriteString(header("Agents", "4"))
-	fmt.Fprintf(&b, "Any terminal program runs in a session (`%s new <host> -- <command>`). The agents below are rows in the agent table (`internal/agents`), so %s knows how to start them, how to resume them after a host restart, and how to tell when they need you.\n\n", brand.Name, brand.DisplayName)
+	fmt.Fprintf(&b, "Any terminal program runs in a session (`%s new <host> -- <command>`). The agents below are rows in the agent table (`internal/agents`), so %s knows how to start and resume them, tell when they need you, wire their model gateway routes and bound secrets, set default egress hosts and sandbox state folders, and flag agent project files during `pull`.\n\n", brand.Name, brand.DisplayName)
 	b.WriteString("| Support | Meaning |\n| --- | --- |\n")
-	b.WriteString("| first-class | Tested end to end on every release; status from the agent's own hooks; resumes after a reboot |\n")
+	b.WriteString("| first-class | Tested end to end on every release; status from the agent's own hooks; resumes after a reboot; wired for the model gateway |\n")
 	b.WriteString("| supported | Tested when the test host has it |\n")
 	b.WriteString("| best-effort | In the table; contributors keep it working |\n\n")
 	b.WriteString("| Agent | `--agent` | Support | Program | Starts with | Resumes with | Status from | Inline mode |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
@@ -117,7 +117,7 @@ func codeList(items []string) string {
 // installTable lists each agent's install command and how a host tells that
 // it is logged in.
 func installTable(b *strings.Builder) {
-	fmt.Fprintf(b, "\n## Install and log in\n\n`%s agents install <agent> [<host>]` runs the install command in a session on the host, and `%s agents login <agent> [<host>]` starts the agent's own login in a session. `host add` and `host doctor` check each first-class and supported agent, and any other installed one: is it installed, does a login shell find it, and is it logged in. You log in yourself, with the agent's own login in a session ([install agents](../how-to/install-agents.md)).\n\n", brand.Name, brand.Name)
+	fmt.Fprintf(b, "\n## Install and log in\n\n`%s agents install <agent> [<host>]` runs the install command in a session on the host (and rebuilds the read-only microVM agents disk when `erofs-utils` or the fallback converter runs), and `%s agents login <agent> [<host>]` starts the agent's own login in a session. Both change files on the host, so they run unwalled and are recorded as downgrades. `host add` and `host doctor` check each first-class and supported agent, and any other installed one: is it installed, does a login shell find it, and is it logged in. For walled sessions, keep model credentials outside the sandbox through the model gateway — Claude `setup-token`, Codex ChatGPT sign-in or bound API keys ([install agents](../how-to/install-agents.md), [pass secrets](../how-to/secrets.md#bound-secrets-in-a-sandbox)).\n\n", brand.Name, brand.Name)
 	b.WriteString("| Agent | Install command | Log in with | Logged in when |\n| --- | --- | --- | --- |\n")
 	for _, a := range agents.Installable() {
 		s := a.Setup
@@ -143,8 +143,7 @@ func installTable(b *strings.Builder) {
 }
 
 // exitCodesPage lists the exit codes, from the table that the client uses,
-// with the prose of help exit-codes. It holds the table of CLI spec 5.1
-// only: P1.13 adds that of 5.2, the codes of exec, with exec.
+// followed by the exit codes of exec, with the prose of help exit-codes.
 func exitCodesPage() []byte {
 	var b strings.Builder
 	b.WriteString(header("Exit codes", "5"))

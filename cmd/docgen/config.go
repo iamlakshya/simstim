@@ -48,10 +48,10 @@ func configPage(repo string) ([]byte, error) {
 
 	var b strings.Builder
 	b.WriteString(header("Configuration", "2"))
-	fmt.Fprintf(&b, "%s reads two files from `~/.config/%s/` (or `$XDG_CONFIG_HOME/%s/`). `%s config path` prints where they are, and `%s config check` checks both files for mistakes.\n\n", brand.DisplayName, brand.Name, brand.Name, brand.Name, brand.Name)
-	b.WriteString("## config.toml\n\nYour preferences. Every key is optional; a missing key takes its default.\n\n")
+	fmt.Fprintf(&b, "%s reads two strict TOML files from `~/.config/%s/` (or `$XDG_CONFIG_HOME/%s/`). `%s config path` prints where they are, and `%s config check` validates both files with line and column numbers for unknown keys or wrong types. Command-line flags override per-host, profile and repository settings, which override top-level defaults in `config.toml`; a weaker `sandbox.wall` setting never lowers a host's `wall_floor` without `--downgrade`.\n\n", brand.DisplayName, brand.Name, brand.Name, brand.Name, brand.Name)
+	b.WriteString("## config.toml\n\nYour global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secrets]`, `[images]`, `[attach]`, `[agents]`, `[sessions]`, `[ui]` and `[keymap]`. Every key is optional; a missing key takes its default. `[secrets]` stores commands that print values at session start, never secret values themselves ([pass secrets](../how-to/secrets.md)).\n\n")
 	table(&b, settings, true)
-	b.WriteString("\n## hosts.toml\n\nThe hosts you added. `host add` writes it, and you can edit it by hand. Each host is a `[[host]]` table.\n\n")
+	b.WriteString("\n## hosts.toml\n\nThe hosts you added. `host add` (including `host add --local` on Apple silicon Macs) and `host create` write entries, `host set` updates fields safely, and you can edit the file by hand. Each host is a `[[host]]` table.\n\n")
 	table(&b, hosts, false)
 	return []byte(b.String()), nil
 }

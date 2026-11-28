@@ -1,117 +1,101 @@
 # Roadmap
 
-**Status:** accepted at Gate 1, 15 October 2026. The isolation and CLI plans are tracked task by task in [progress](contributing/progress.md). It replaces the scope lists of the first plan, which is kept as [history](contributing/history.md).
+What is built and what is left, grouped by area. The task-by-task ledger of the isolation and CLI plans lives in [plan progress](contributing/progress.md), the reasoning for each choice lives in [the decision records](contributing/decisions/README.md), and the original scope is kept in [history](contributing/history.md).
 
-Every candidate feature is scored from the evidence in the research notes:
+Candidate features are grounded in the research notes: [developer needs](research/developer-needs.md), [competitors](research/competitors.md), [sandboxes and hosts](research/sandboxes.md), [isolated sessions](research/isolation.md), [the CLI study](research/cli-dx.md) and [reuse](research/reuse.md).
 
-- [Developer needs](research/developer-needs.md): 132 developer sources, coded by need and ranked by count and GitHub reactions.
-- [Competitors](research/competitors.md): what 28 tools offer, and which features they charge for.
-- [Sandboxes and hosts](research/sandboxes.md): how each provider could be a host.
+## Built and what is left, by area
 
-## How a feature is scored
+### Sandboxes and walls
 
-**Score = demand × impact ÷ effort.**
+- **Built:**
+  - Walls on by default (`sandbox.wall = "auto"`), using each host's pinned `wall_floor`; running weaker than the floor or at `--wall none` fails closed with exit code `5` unless `--downgrade` (or the launcher's red confirmation sheet) is used, recording `downgraded_from`, showing `!` and firing `wall_downgraded`.
+  - Three wall levels on Linux: `process` (`bubblewrap`, `go-seccomp-bpf` with host-ABI guard and `go-landlock`, [0056](contributing/decisions/0056-bubblewrap-process-wall.md)), `gvisor` (pinned upstream `runsc` with single-entry OCI user namespaces and SHA-256 checks, [0058](contributing/decisions/0058-upstream-runsc-gvisor-wall.md)), and `microvm` (pinned Cloud Hypervisor v55.0 or Firecracker for Linux 5.10, 6.1 and 6.18 confined in `internal/jail`, Kata Containers Linux 6.18.62 guest kernel, `dm-verity` tools and OCI root images, read-only agents disk, stop/wake lifecycle, `--keep-system`, `sandbox.sudo` and `--docker`, [0040](contributing/decisions/0040-memory-of-microvm-guests.md)).
+  - Microvm conformance, boot and stop timing, and memory measurements ([microvm conformance](contributing/microvm-conformance.md), measured on nested-KVM amd64; bare-metal amd64 and arm64 pending hardware).
+  - Host kernel advisory checks (`kernel_bugs.toml` in `host doctor`), per-sandbox kept package caches, `--cpus`, `--memory`, `disk_max`, `idle_stop`, `max_run`, `--env`/`--env-file`, `--copy`, `--seed`, throwaway (`new --rm`) and parallel (`new --count`) runs, `prune` and `events --follow`.
+- **What is left:**
+  - Self-contained sessions where `process` and `gvisor` walls boot from the session's own pinned image and pinned, SHA-256-verified agent releases instead of the host's `/usr` and home installs ([0061](contributing/decisions/0061-one-command-local-feel-sessions.md)).
+  - EC2 Nitro (`P6.4`) driver, unwalled sessions on the supervisor path (`P6.3`), session fork (`P5.1`), checkpoints (`P5.4`), saved images (`P5.5`), verified-bytes execution (`P4.2`), reproducible kernel and tools builds (`P4.3`), image policy (`P4.5`), known-bad version checks (`P4.6`), and optional root-owned launcher and slot accounts (`H17`, `H18`).
 
-| Part | Scale |
-| --- | --- |
-| **Demand** | 0 to 5, from the number of developer sources that raise the need: 30 or more is 5, 15 to 29 is 4, 8 to 14 is 3, 4 to 7 is 2, 1 to 3 is 1. Add 1 (up to 5) when the need's GitHub items carry 1,000 reactions or more. A feature that others only sell, with no voice in the sample, gets 1. |
-| **Impact** | 3: it changes who can use the tool, or keeps its core promise. 2: a clear gain for current users. 1: a polish. |
-| **Effort** | S (days) = 1, M (a week or two) = 2, L (a month or more) = 3. |
+### Network policy, secrets and the model gateway
 
-**Horizons.** **Now** is built in the current goal: every item the goal requires, plus every other feature that scores 4 or more. **Next** scores 2 to 4. **Later** scores under 2. The owner can also put an item in Now whatever its score: it goes under [Asked for by the owner](#asked-for-by-the-owner), with its score. Next and later items are GitHub issues with the labels `horizon: next` or `horizon: later`.
+- **Built:**
+  - Per-session trusted egress process (`PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0`, no host network listener) with flat deny-wins TOML policy (`open` default with private LAN ranges allowed via `network.lan = true`, or narrowed with `network.lan = false`, `balanced` or `locked`; [0060](contributing/decisions/0060-full-network-by-default.md)), single-lookup `SafeDialer` always refusing loopback, link-local, cloud metadata, synthetic DNS and the host's own refreshed interface addresses, SNI verification and ECH refusal, and `real` or `synthetic` DNS policy.
+  - Plain-HTTP `/gw/<route>` model gateway with `ModelGuard`, token usage and `model_budget`, non-model `upload_budget`, and direct `CONNECT` to model hosts always refused ([0057](contributing/decisions/0057-model-gateway-route.md)).
+  - Bound secrets held in egress memory only (`[secrets.NAME]`, API keys, Claude `setup-token` via `CLAUDE_CODE_OAUTH_TOKEN`, and Codex ChatGPT sign-in through `/gw/chatgpt`, [0032](contributing/decisions/0032-secret-values-in-memory-only.md), [0059](contributing/decisions/0059-codex-chatgpt-gateway.md)), plus memory-only sandbox SSH keys (`kind = "ssh-key"`) checked against host trust (`trusted = true` or `on_hosts`) and served by the supervisor over `internal/link` at `/run/simstim/ssh-agent.sock` with per-signature `ssh_sign` audit lines ([SSH keys](how-to/ssh-keys.md)).
+  - Selective TLS interception with an ephemeral per-session in-memory ECDSA P-256 CA for read-only package registries, object stores and explicit method/path rules, skipping `splice.toml` ([0038](contributing/decisions/0038-tls-interception-on-the-trusted-side.md)), plus defensive guest package-manager settings.
+  - Held unknown network requests and live approvals (`network.unknown = "ask"`, `policy ls|allow|deny|rm|refuse`, launcher `p` policy sheet, refusal pause and `egress_blocked` alerts).
+- **What is left:**
+  - Per-service rules (`P2.5`), repository policy files (`P2.9`), live policy reload across running sessions (`P2.14`), automatic destination classifiers and model judges (`P2.11`, `P2.12`), stricter budgets (`P2.7`), registry gates (`P7.1`), decoys (`P7.2`) and terminal output observation (`P7.3`).
 
-## Now
+### Hosts and providers
 
-### Required by the goal
+- **Built:**
+  - Three host kinds: Linux servers over your own OpenSSH config (`host add my-vps`), this Apple silicon Mac in a pinned Lima 2.3.0 `vz` VM (`host add --local` with `networkOpts.hostLoopback: false`, bubblewrap/AppArmor/`kvm` provisioning and `limactl autostart`), and another Mac on the network over SSH `ProxyJump` or Tailscale.
+  - Pinned per-host SSH keys (`host rekey`), SSH forwarding turned off on every connection, `host create` for Lima, Docker (experimental) and E2B, custom provider scripts, `host doctor` with manual `sudo` hints, verified runtime delivery (`--images auto|host|laptop`, `host upgrade`), `host show`, `host set`, `host test --reconnect`, `host restore` and `host rm`.
+- **What is left:**
+  - Host tiers and the client grant ledger (`H4`, `H5`), preparing sandbox runtimes inside `host add` (`H10`), host facts, admission, named placement and `new auto` (`H11` to `H13`), health/drain (`H14`), leave and wipe (`H15`), reaching hosts behind NAT (`H16`), host rules (`H19`), machines that join (`H20`) and a machine per session (`P7.4`).
 
-| # | Feature | Need (sources / reactions) | D | I | E | Score |
-| --- | --- | --- | --- | --- | --- | --- |
-| R1 | **Install in one command:** `curl … \| sh` that checks a signature and a checksum, `go install`, and a Homebrew cask ready for a tap. Clean Mac to a running agent in under 5 minutes, measured. | setup-time [12 / 389](research/developer-needs.md#needs-ranked); "not released" is the first place we are behind ([competitors](research/competitors.md#where-simstim-is-behind)) | 3 | 3 | M | 4.5 |
-| R2 | **`host create local` / `host destroy`:** a local VM made, bootstrapped and connected in one command, proven live | run-on-own-server [37 / 2,261](research/developer-needs.md#needs-ranked); Lima ranks first for a local host ([sandboxes](research/sandboxes.md#14-recommendation)) | 5 | 3 | L | 5.0 |
-| R3 | **Cloud providers**, E2B first, built from public API docs and tested against recorded responses | cost [21 / 2,318](research/developer-needs.md#needs-ranked); E2B fits over its process API ([sandboxes](research/sandboxes.md#2-e2b)) | 5 | 2 | L | 3.3 |
-| R4 | **Idle stop, wake on attach** for cloud hosts | cost 21 / 2,318; sold by Amp, Coder Premium, Ona ([competitors](research/competitors.md#paid-features-simstim-can-give-for-free)) | 5 | 2 | M | 5.0 |
-| R5 | **`agents install <agent>`** with the official installers, and agent checks at host setup: installed, on `PATH`, logged in | headless-login 5 / 245, setup-time 12 / 389 | 3 | 3 | M | 4.5 |
-| R6 | **Per-session secrets** from the laptop's keychain or a password manager CLI, optional and never stored | secrets 3 / 0 | 1 | 1 | M | 0.5 |
-| R7 | **`doctor` finds and fixes** the common problems | setup-time 12 / 389 | 3 | 2 | M | 3.0 |
+### Sessions, files, editors and agents
 
-R6 scores low: few developers ask for it, and simstim stores no secrets by design. It stays because the goal asks for it, and it is built as small as it can be: names in the config, values fetched at session start.
+- **Built:**
+  - Byte-exact attach and detach (`Ctrl+\`, `Ctrl+V` image paste with paste guard), 8 MiB ring replay, Ghostty-based shadow terminal (`simstim-vt`), worktrees and hash-trusted setup/resume/stop hooks.
+  - Interactive `shell`, one-shot `exec` and `new --in` inside running sandboxes, SFTP file copying (`cp`), verified git-bundle `pull` packed inside the sandbox with review checks, editors over client-side SSH (`ssh-config` and `ssh-proxy` for VS Code, Cursor, Zed, `scp`, `sftp` and `rsync`), `ports` and private-socket `forward`, host-side alerts (ntfy, webhooks, OTLP, commands) and debug mode (`debug bundle`).
+  - Built-in agent table with Claude Code and Codex first-class, opencode, Antigravity CLI and Shell supported, and Gemini CLI, Amp, Cursor CLI, Aider and Goose best-effort, plus `agents install` and `agents login`.
+- **What is left:**
+  - One-command local-feel sessions (`simstim <agent>` in a laptop folder: mirroring the folder at its laptop path with agent settings and git identity, forwarding ports while attached, offering `pull` on detach, and optional live two-way sync via `--sync`, accepted in [0061](contributing/decisions/0061-one-command-local-feel-sessions.md)).
+  - Additional editor and file-copy polish (`P2.15`, `P5.2`), more agent rows (`P2.17`), and launching the scaffolded phone SSH picker (`N4`, [0019](contributing/decisions/0019-alerts-and-hooks.md)).
 
-### Chosen by score
+### Command line, launcher and docs
 
-| # | Feature | Need (sources / reactions) | D | I | E | Score |
-| --- | --- | --- | --- | --- | --- | --- |
-| N1 | **Antigravity CLI in the agent table.** Google moved consumer Gemini CLI users to it on 18 June 2026. | lock-in/any-agent [16 / 1,470](research/developer-needs.md#needs-ranked) | 5 | 2 | S | 10.0 |
-| N2 | **Scrollback hints per agent:** the agent table records each agent's inline-mode flag (for example Codex `--no-alt-screen`), and `doctor` warns when an agent runs full screen and so keeps its own scrollback | scrollback 17 / 2,302 | 5 | 2 | S | 10.0 |
-| N3 | **"Who needs me" jump:** one key goes to the next session that waits for input, on any host | parallel-agents 18 / 283 | 4 | 2 | S | 8.0 |
-| N4 | **A phone path with no new app:** a small session picker in the host helper, so any phone SSH app (Termius, Blink, Termux) can pick a session and attach. No relay, no web UI. The owner agreed at Gate 1, then asked for it to be **scaffolded now and launched later**: a hidden, experimental command until then ([0019](contributing/decisions/0019-alerts-and-hooks.md)). | mobile-access 40 / 1,373, the top need | 5 | 3 | M | 7.5 |
-| N5 | **Alerts and event hooks on the host:** each session's holder sends `needs_input`, `turn_done`, `failed` and other events to the user's own destinations (a command, ntfy, a webhook), with the laptop shut and no simstim relay. The owner asked for the whole backend now ([0019](contributing/decisions/0019-alerts-and-hooks.md)). | notify-when-input-needed 13 / 225; sold by Cursor, Devin, Codex, Conductor at $20 to $50 a month | 3 | 2 | S | 6.0 |
-| N6 | **Repo setup hooks:** a repo's own setup script runs when a session or worktree starts, with its output in the session | setup-time 12 / 389; prebuilt environments are sold by Cursor, Coder, Devin, Codex | 3 | 2 | S | 6.0 |
-| N7 | **`pull <session>`:** bring a session's branch back to the laptop over the same SSH | worktrees 10 / 216; sold as Claude `--teleport`, `codex apply`, Terragon `terry pull` | 3 | 2 | S | 6.0 |
+- **Built:**
+  - Consistent verb-noun CLI (`policy`, `host`, `agents`, `image`, `config`), `--json` (`"v": 1`) and `--no-input` across commands, interactive pickers, stable exit codes (including `exec`), `config check` with strict TOML decoding, shell completion (`bash`, `zsh`, `fish`, PowerShell), Bubble Tea v2 launcher aligned with CLI commands, `llms.txt` and Markdown page copies on the docs site, and signed-tag releases (`install.sh` and `go install`).
+- **What is left:**
+  - Layered policy profiles and locks polish in the client and launcher (`P1.8`, `P1.12`), the CLI grammar record (`C1`), and publishing the Homebrew tap (`install.sh` and `go install` work today).
 
-### Asked for by the owner
+## Asked for by the owner
 
-| # | Feature | Need (sources / reactions) | D | I | E | Score |
-| --- | --- | --- | --- | --- | --- | --- |
-| O1 | **A debug mode** ([#44](https://github.com/iamlakshya/simstim/issues/44)): off by default. A user turns it on with a flag or in a running session, and shares one local bundle. The owner asked on 16 October 2026 for it to be built now. [0025](contributing/decisions/0025-debug-mode.md) has its design, and its two pull requests built it: the core ([#62](https://github.com/iamlakshya/simstim/pull/62)), then the bundle and the launcher's commands ([#66](https://github.com/iamlakshya/simstim/pull/66)). | No source asks for it. Claude Code and Consul ship one. | 1 | 2 | L | 0.7 |
-| O2 | **Isolated sessions** ([#100](https://github.com/iamlakshya/simstim/issues/100)): each session runs in its own sandbox, with no access to the host or to other sessions. A folder, a network host, a secret, the SSH agent and a port are each closed until the user opens it with a grant. Users add their own machines as hosts and open sandboxes on any of them. The owner asked for it on 9 November 2026. It widens X6. [0029](contributing/decisions/0029-a-sandbox-per-session.md) proposes the design, [the spec](contributing/isolation-spec.md) says what to build, and [the plan](contributing/isolation-plan.md) says in what order. On 10 November 2026 the owner also asked for one config for all sessions with overrides, one-off exceptions, shells beside the agent and automatic classifiers, and the design now has them. Nothing is built yet. | sandbox-isolation [15 / 0](research/developer-needs.md#needs-ranked); supply-chain attacks on developers and their AI coding tools ([isolation](research/isolation.md)) | 4 | 3 | L | 4.0 |
-| O3 | **A command line that is easy to guess** ([the CLI study](research/cli-dx.md)): one grammar, session verbs at the top and a noun and a verb for everything else, errors that end with a "Try:" line, exit codes by kind, prompts only at a terminal, `--json` on every command that prints data, help with examples, and safe renames with warned aliases. The owner asked for it on 10 November 2026. [0033](contributing/decisions/0033-one-command-grammar.md) proposes the grammar, and [the CLI plan](contributing/cli-plan.md) says in what order to build it. Nothing is built yet. | setup-time [12 / 389](research/developer-needs.md#needs-ranked); two people pick the same word for a command less than one time in five ([the CLI study](research/cli-dx.md#7-user-research)) | 2 | 2 | M | 2.0 |
+Work prioritised directly by the owner alongside the scored backlog:
 
-O1 scores 0.7, so by its score it would be in Later. It is in Now only because the owner asked for it. No source in the sample asks for a debug mode. It gets a demand of 1, as L1 and L2 do, because other tools have one. It collects the data to find the causes of two open bugs: a session stopped at its memory cap ([#40](https://github.com/iamlakshya/simstim/issues/40)), and typing lag ([#43](https://github.com/iamlakshya/simstim/issues/43)).
+| # | Work | Status | Notes |
+| --- | --- | --- | --- |
+| O1 | **Debug mode** ([#44](https://github.com/iamlakshya/simstim/issues/44)) | Built | `--debug`, `debug start\|stop\|save\|profile\|bundle`, flight recorder and redacted local archive ([0025](contributing/decisions/0025-debug-mode.md), [#50](https://github.com/iamlakshya/simstim/pull/50), [#62](https://github.com/iamlakshya/simstim/pull/62), [#66](https://github.com/iamlakshya/simstim/pull/66)). |
+| O2 | **Isolated sessions** ([#100](https://github.com/iamlakshya/simstim/issues/100)) | In progress | Widens X6 ([0029](contributing/decisions/0029-a-sandbox-per-session.md), [0053](contributing/decisions/0053-rebuild-with-open-source-parts.md), [spec](contributing/isolation-spec.md)). Walls by default, egress, model gateway, bound secrets, holds, SFTP, bundle pull, microVMs, gVisor and Lima Mac hosts are built; remaining tasks are tracked in [progress](contributing/progress.md). |
+| O3 | **Consistent command line** ([CLI study](research/cli-dx.md)) | Nearly done | Grammar, errors, exit codes, pickers, `--json`, `--no-input`, session and host verbs, `agents login`, `config check`, completion, launcher parity and `llms.txt` are built ([0033](contributing/decisions/0033-one-command-grammar.md)); `C1` remains in [progress](contributing/progress.md). |
+| O4 | **Full network by default and one-command local-feel sessions** | In progress | Full network by default is built ([0060](contributing/decisions/0060-full-network-by-default.md)); `simstim <agent>` on pinned self-contained images and agents is in progress ([0061](contributing/decisions/0061-one-command-local-feel-sessions.md)). |
 
-O2 scores 4.0, so its score alone would put it in Now. It is listed here because the owner asked for it. It widens X6, which scored 2.7 for a smaller feature: an optional isolation level on a shared host.
+## Next and later
 
-- **Demand 4.** The need is the same as X6's: 15 sources ask for sandbox isolation, with no GitHub items behind them ([developer needs](research/developer-needs.md#needs-ranked)).
-- **Impact 3, not 2.** A sandbox by default changes who can let an agent run without approvals. It also keeps a core promise: one agent cannot harm the host or the other sessions. [The research](research/isolation.md) records the supply-chain attacks of 2025 and 2026 that make this urgent.
-- **Effort L,** the top of the scale. [The plan](contributing/isolation-plan.md) has several phases, so the real effort is more than a month.
+Candidate features beyond the active isolation and CLI plans, scored by **demand × impact ÷ effort** (demand 0 to 5 from source counts and GitHub reactions; impact 1 to 3; effort S = 1, M = 2, L = 3) and tracked as GitHub issues with `horizon: next` or `horizon: later`:
 
-O3 scores 2.0, so by its score it would be in Next. It is in Now because the owner asked for it.
-
-- **Demand 2.** No source asks for a better command line by name. The nearest need is setup time, which 12 sources raise, and the CLI study found commands that refuse each other's states and errors with no hint.
-- **Impact 2.** Every user meets the command line every day, but it adds no new capability.
-- **Effort M.** [The CLI plan](contributing/cli-plan.md) has eleven tasks, most of them S or M.
-
-### Status
-
-On 15 October 2026 every item then in Now was built, with docs, tests and end-to-end checks: R1 to R7, and N1 to N3 and N5 to N7. N4, the phone path, is scaffolded and hidden until its launch. The owner asked for O1 on 16 October 2026. Its first part, a trace of typing lag, is built ([#50](https://github.com/iamlakshya/simstim/pull/50)). Two pull requests built the rest, as [0025](contributing/decisions/0025-debug-mode.md) plans: the core ([#62](https://github.com/iamlakshya/simstim/pull/62)), then the bundle and the launcher's commands ([#66](https://github.com/iamlakshya/simstim/pull/66)). The owner accepted 0025 on 17 October 2026.
-
-## Next
-
-| # | Feature | Need (sources / reactions) | D | I | E | Score | Issue |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| X1 | More agent rows: Pi, GitHub Copilot CLI (Cursor CLI and Goose are in the table already) | lock-in/any-agent 16 / 1,470 | 5 | 1 | S | 5.0 (small; left for contributors) | [#6](https://github.com/iamlakshya/simstim/issues/6), [#8](https://github.com/iamlakshya/simstim/issues/8) |
-| X2 | Continue when a usage limit resets: `send --at <time>` or "after the reset" | cost; [Claude Code #13354](https://github.com/anthropics/claude-code/issues/13354) and [Codex #21073](https://github.com/openai/codex/issues/21073), 291 reactions | 3 | 2 | M | 3.0 | [#9](https://github.com/iamlakshya/simstim/issues/9) |
-| X3 | Show the link state and the replayed bytes after a reconnect | reliable-reconnect 14 / 242 | 3 | 1 | S | 3.0 | [#10](https://github.com/iamlakshya/simstim/issues/10) |
-| X4 | Choose the worktree's base branch in the new-session form | worktrees 10 / 216; [Claude Code #23622](https://github.com/anthropics/claude-code/issues/23622), 87 reactions | 3 | 1 | S | 3.0 | [#11](https://github.com/iamlakshya/simstim/issues/11) |
-| X5 | Tests of OSC 52 copy in each agent's full-screen mode | clipboard 10 / 502 | 3 | 1 | S | 3.0 | [#12](https://github.com/iamlakshya/simstim/issues/12) |
-| X6 | Per-session isolation: a separate Unix user or systemd sandboxing, for agents run without approvals. Widened into [O2](#asked-for-by-the-owner) ([#100](https://github.com/iamlakshya/simstim/issues/100)). | sandbox-isolation 15 / 0 | 4 | 2 | L | 2.7 | [#13](https://github.com/iamlakshya/simstim/issues/13) |
-| X7 | Laptop and phone attached together, as a tested case | multi-device-attach 4 / 51 | 2 | 2 | M | 2.0 | [#14](https://github.com/iamlakshya/simstim/issues/14) |
-| X8 | Sessions inside the repo's devcontainer on the host | own-environment 7 / 1,235 | 3 | 2 | L | 2.0 | [#15](https://github.com/iamlakshya/simstim/issues/15) |
-| X9 | Background runs with a result: start an agent with a prompt, get its exit and summary when it ends | parallel-agents; scheduled runs are sold by Cursor and Amp | 2 | 2 | M | 2.0 | [#16](https://github.com/iamlakshya/simstim/issues/16) |
-| X10 | A cost hint per cloud host | cost 21 / 2,318 | 4 | 1 | M | 2.0 | [#17](https://github.com/iamlakshya/simstim/issues/17) |
-
-## Later
-
-| # | Feature | Need (sources / reactions) | D | I | E | Score | Issue |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| L1 | Read-only watch: an attach that drops input, for a second screen or a colleague with SSH access | sharing 0 sources; sold by Conductor ($50), Devin Teams | 1 | 2 | M | 1.0 | [#18](https://github.com/iamlakshya/simstim/issues/18) |
-| L2 | Opt-in recording of a session's output to a file, and replay | 0 sources; sold as Tailscale SSH recording | 1 | 1 | S | 1.0 | [#19](https://github.com/iamlakshya/simstim/issues/19) |
-| L3 | Port preview: notice a new listening port and offer to forward it | port-preview 5 / 14 (`ports` and `forward` exist) | 2 | 1 | M | 1.0 | [#20](https://github.com/iamlakshya/simstim/issues/20) |
-| L4 | Snapshots and hibernation: save a host and create from it | snapshots 1 source; providers' own pause covers idle hosts (R4) | 1 | 2 | L | 0.7 | [#21](https://github.com/iamlakshya/simstim/issues/21) |
+| # | Horizon | Feature | Need (sources / reactions) | Score | Issue |
+| --- | --- | --- | --- | --- | --- |
+| X1 | Next | More agent rows: Pi, GitHub Copilot CLI | lock-in/any-agent [16 / 1,470](research/developer-needs.md#needs-ranked) | 5.0 | [#6](https://github.com/iamlakshya/simstim/issues/6), [#8](https://github.com/iamlakshya/simstim/issues/8) |
+| X2 | Next | Continue when a usage limit resets: `send --at <time>` or "after the reset" | cost; [Claude Code #13354](https://github.com/anthropics/claude-code/issues/13354) and [Codex #21073](https://github.com/openai/codex/issues/21073) | 3.0 | [#9](https://github.com/iamlakshya/simstim/issues/9) |
+| X3 | Next | Show the link state and the replayed bytes after a reconnect | reliable-reconnect 14 / 242 | 3.0 | [#10](https://github.com/iamlakshya/simstim/issues/10) |
+| X4 | Next | Choose the worktree's base branch in the new-session form | worktrees 10 / 216; [Claude Code #23622](https://github.com/anthropics/claude-code/issues/23622) | 3.0 | [#11](https://github.com/iamlakshya/simstim/issues/11) |
+| X5 | Next | Tests of OSC 52 copy in each agent's full-screen mode | clipboard 10 / 502 | 3.0 | [#12](https://github.com/iamlakshya/simstim/issues/12) |
+| X7 | Next | Laptop and phone attached together, as a tested case | multi-device-attach 4 / 51 | 2.0 | [#14](https://github.com/iamlakshya/simstim/issues/14) |
+| X8 | Next | Sessions inside the repo's devcontainer on the host | own-environment 7 / 1,235 | 2.0 | [#15](https://github.com/iamlakshya/simstim/issues/15) |
+| X9 | Next | Background runs with a result: start an agent with a prompt, get its exit and summary when it ends | parallel-agents | 2.0 | [#16](https://github.com/iamlakshya/simstim/issues/16) |
+| X10 | Next | A cost hint per cloud host | cost 21 / 2,318 | 2.0 | [#17](https://github.com/iamlakshya/simstim/issues/17) |
+| L1 | Later | Read-only watch: an attach that drops input, for a second screen or a colleague with SSH access | sharing | 1.0 | [#18](https://github.com/iamlakshya/simstim/issues/18) |
+| L2 | Later | Opt-in recording of a session's output to a file, and replay | session recording | 1.0 | [#19](https://github.com/iamlakshya/simstim/issues/19) |
+| L3 | Later | Port preview: notice a new listening port and offer to forward it | port-preview 5 / 14 (`ports` and `forward` exist) | 1.0 | [#20](https://github.com/iamlakshya/simstim/issues/20) |
+| L4 | Later | Snapshots and hibernation: save a host and create from it | snapshots | 0.7 | [#21](https://github.com/iamlakshya/simstim/issues/21) |
 
 ## Not planned
 
 | Feature | Why |
 | --- | --- |
-| A web or phone UI | A [non-goal](explanation/design.md#non-goals). The evidence warns against it too: an unauthenticated remote code execution in another tool's server, and a phone app that changed a privacy setting ([needs](research/developer-needs.md#what-this-means-for-simstim)). N4 reaches phones through SSH apps instead. |
-| Managed secrets with redaction or a proxy | simstim stores no secrets. R6 fetches values from the user's own store at session start. |
+| A web or phone UI | A [non-goal](explanation/design.md#non-goals). The evidence warns against running a web server on the host too ([needs](research/developer-needs.md#what-this-means-for-simstim)). N4 reaches phones through SSH apps instead. |
+| Storing secrets on disk or a central secrets vault | simstim stores no secret values. Bound secrets are fetched from your own store at session start and held only in egress memory outside the sandbox ([0032](contributing/decisions/0032-secret-values-in-memory-only.md), [0057](contributing/decisions/0057-model-gateway-route.md)). |
 | A relay, accounts or telemetry | Project rule: nothing listens and nothing phones home. |
+| Hiding sessions from a host's root | Needs confidential VMs and is out of scope ([0061](contributing/decisions/0061-one-command-local-feel-sessions.md), [security model](explanation/security.md#what-a-hosts-root-can-always-see)). |
 
 ## Good first issues
 
-Small, well-bounded changes for new contributors, each a GitHub issue with the label [`good first issue`](https://github.com/iamlakshya/simstim/labels/good%20first%20issue): X1 (one issue per agent), X3, X4, X5, and these:
+Small, well-bounded open changes for new contributors, each a GitHub issue with the label [`good first issue`](https://github.com/iamlakshya/simstim/labels/good%20first%20issue): X1 (one issue per agent), X3, X4, X5, and these:
 
-- `ports --json`, like `ls --json` ([#22](https://github.com/iamlakshya/simstim/issues/22)).
-- Shell completion of host and session names ([#23](https://github.com/iamlakshya/simstim/issues/23)).
 - Recipes in the docs for scheduled runs with `new --detach` and `send` from cron or CI ([#24](https://github.com/iamlakshya/simstim/issues/24)).
 - A key in the launcher that copies the selected session's folder ([#25](https://github.com/iamlakshya/simstim/issues/25)).
-- The agent's version in host details ([#26](https://github.com/iamlakshya/simstim/issues/26)).

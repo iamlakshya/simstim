@@ -43,8 +43,9 @@ type Host struct {
 	// WallFloor is the weakest sandbox level that new sessions on this host
 	// may get: "none", "process", "gvisor" or "microvm".
 	WallFloor string `toml:"wall_floor,omitempty" json:"-"`
-	// Trusted marks a host where you control root. Untrusted hosts default to
-	// false and do not receive secrets unless explicitly allowed.
+	// Trusted marks a host where you control root (defaults to false;
+	// required for sandbox SSH keys unless `on_hosts` names the host,
+	// shown in `host show` and changed with `host set <host> trusted=true`).
 	Trusted bool `toml:"trusted,omitempty" json:"-"`
 	// Sandbox holds per-host defaults for session sizes, environment variables,
 	// laptop copies and kept caches. Host settings win over config.toml's

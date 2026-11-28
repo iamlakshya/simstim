@@ -34,7 +34,7 @@ type Concept struct {
 // that users meet adds its entry here, in the same change. C5 widens the
 // address as the session commands add their supported forms.
 var concepts = []Concept{
-	{"host", "The Linux machine, VM or container that runs sessions"},
+	{"host", "The Linux server, Lima VM on a Mac, or container that runs sessions"},
 	{"helper", "The program on each host that runs its sessions"},
 	{"session", "A terminal on a host, which keeps running when you leave"},
 	{"address", "<host>/<session>, a unique session name, or - for the last attached"},
@@ -44,13 +44,23 @@ var concepts = []Concept{
 	{"attach and detach", "Attach shows a session in this terminal. Ctrl+\\ detaches by default, " +
 		"and attach.detach_key can change it"},
 	{"worktree", "A session's own git worktree and branch (new --worktree)"},
-	{"secret", "A value from a command on this computer, such as a token"},
+	{"secret", "A value fetched from a command on your laptop, held in egress or " +
+		"supervisor memory outside the sandbox when bound"},
 	{"alert", "A message from a host when a session needs you or fails"},
 	{"provider script", "A script of yours that starts, stops and checks a host"},
 	{"sandbox", "An isolated environment on a host that contains an agent session"},
-	{"wall", "The isolation boundary around a sandbox, such as bubblewrap"},
+	{"wall", "The isolation boundary around a sandbox: bubblewrap (process), runsc " +
+		"(gvisor), or Cloud Hypervisor or Firecracker (microvm)"},
 	{"level", "A wall's strength: none, process, gvisor or microvm"},
 	{"floor", "The weakest wall level that a host allows for new sessions"},
+	{"egress", "The trusted per-session process outside a wall that enforces network " +
+		"policy, DNS rules and budgets"},
+	{"gateway", "The plain-HTTP route (/gw/<route>) in egress that sends model calls " +
+		"with bound keys or subscriptions kept outside the sandbox"},
+	{"policy", "The deny-wins network rules (open by default, or balanced and locked " +
+		"presets, plus allow, deny and lock rules) for a walled session"},
+	{"hold", "An unmatched outbound request paused under network.unknown = \"ask\" " +
+		"until you approve or refuse it"},
 }
 
 // Concepts returns the words of help concepts, for the reference docs.
@@ -59,10 +69,11 @@ func Concepts() []Concept { return concepts }
 // The prose of the topics, around their tables. The reference pages print
 // the same.
 const (
-	ConceptsIntro  = "The words that " + brand.DisplayName + " uses, and what each one means."
+	ConceptsIntro  = "The core terms that " + brand.DisplayName + " uses across commands, configuration and docs."
 	ExitCodesIntro = "Every command exits with one of these codes. The code comes from the kind of the error, " +
 		"never from its message, so a script can rely on it. The error goes to stderr: Error: and the message, " +
-		"then one Try: line with the next step. With --json, it is one JSON line on stderr instead."
+		"then one Try: line with the next step. With --json, it is one JSON line on stderr instead. " +
+		"The `exec` command uses its own table below."
 	ExitCodesOutro = "The shell gives 128 plus the number of the signal that ended a program, so Ctrl+C " +
 		"outside an attach gives 130. SIGTERM gives 130 too, because both cancel."
 	ExecExitCodesIntro = "`exec` exits with the code of the command that it ran, or one of these codes " +
