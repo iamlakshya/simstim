@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -469,6 +470,9 @@ except urllib.error.HTTPError as e:
 		if !strings.Contains(out, "AGENT_RC=0") || !strings.Contains(out, "hello from mock chatgpt subscription gateway") {
 			t.Fatalf("codex chatgpt failed:\n%s", out)
 		}
+		if strings.Contains(out, "Codex's Linux sandbox uses bubblewrap") || strings.Contains(out, "create user namespaces") {
+			t.Fatalf("codex emitted nested sandbox warning despite sandbox_mode = danger-full-access:\n%s", out)
+		}
 		if !strings.Contains(out, "MCP_STATUS=403") {
 			t.Fatalf("expected /backend-api/ps/mcp to return 403:\n%s", out)
 		}
@@ -529,4 +533,210 @@ except urllib.error.HTTPError as e:
 		_, _ = host.HolderRequest(id, "kill", nil, 3*time.Second)
 		<-supDone
 	})
+}
+
+// TestLiveHostACodexShellWithRealChatGPT proves T0168 on host-a using the real
+// ChatGPT sign-in (~/.codex/auth.json, never printed), the production process
+// wall (bwrap + Landlock + seccomp) and real egress gateway (/gw/chatgpt):
+// codex exec executes shell commands (ls /work/repo and git status -sb) inside
+// the wall with zero nested-bubblewrap sandbox warning and leaves the host
+// user's ~/.codex/config.toml untouched.
+func TestLiveHostACodexShellWithRealChatGPT(t *testing.T) {
+	if os.Getenv("CODEX_REAL_CHATGPT_LIVE") != "1" {
+		t.Skip("set CODEX_REAL_CHATGPT_LIVE=1 on a host with ~/.codex/auth.json to run the live Codex ChatGPT shell proof")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	probe := process.Driver{}.Probe(ctx)
+	if !probe.OK {
+		t.Skipf("process wall unavailable: %s", probe.Reason)
+	}
+	realHome := os.Getenv("LIVE_REAL_HOME")
+	if realHome == "" {
+		var err error
+		realHome, err = os.UserHomeDir()
+		if err != nil || realHome == "" {
+			t.Fatalf("UserHomeDir: %q %v", realHome, err)
+		}
+	}
+	hostAuthPath := filepath.Join(realHome, ".codex", "auth.json")
+	if _, err := os.Stat(hostAuthPath); err != nil {
+		t.Fatalf("host ~/.codex/auth.json missing: %v", err)
+	}
+	hostCfgPath := filepath.Join(realHome, ".codex", "config.toml")
+	beforeHostCfg, beforeHostCfgErr := os.ReadFile(hostCfgPath)
+
+	binDir := os.Getenv(brand.Env("LIVE_AGENT_BIN_DIR"))
+	if binDir == "" {
+		binDir = filepath.Join(realHome, ".local", "bin")
+	}
+	codexBin := filepath.Join(binDir, "codex")
+	resolved, err := filepath.EvalSymlinks(codexBin)
+	if err != nil {
+		t.Fatalf("resolve codex binary %s: %v", codexBin, err)
+	}
+	subTmp := t.TempDir()
+	helperBin := os.Getenv("LIVE_HELPER_BIN")
+	if helperBin == "" {
+		helperBin = buildTestHelper(t, ctx, subTmp)
+	}
+
+	// Point HOME at realHome so host sign-in reads ~/.codex/auth.json (hosttest.Main
+	// redirects HOME to a temp dir), while isolating all session state/runtime/config
+	// under subTmp.
+	t.Setenv("HOME", realHome)
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(subTmp, "run"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))
+	t.Setenv(brand.EnvPrefix+"_UNIT_MODE", "direct")
+
+	wsHost := filepath.Join(subTmp, "repo")
+	if err := os.MkdirAll(wsHost, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		markerFile    = "t0168-wall-marker.txt"
+		markerContent = "T0168_WALL_SHELL_CONTENT_9421"
+	)
+	if err := os.WriteFile(filepath.Join(wsHost, markerFile), []byte(markerContent+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, gitErr := exec.LookPath("git")
+	hasGit := gitErr == nil
+	if hasGit {
+		gitCtx, gitCancel := context.WithTimeout(ctx, 20*time.Second)
+		defer gitCancel()
+		for _, args := range [][]string{
+			{"init", "-b", "main"},
+			{"config", "user.name", "Test"},
+			{"config", "user.email", "test@example.invalid"},
+			{"add", markerFile},
+			{"commit", "-m", "init"},
+		} {
+			cmd := exec.CommandContext(gitCtx, "git", args...)
+			cmd.Dir = wsHost
+			if out, gerr := cmd.CombinedOutput(); gerr != nil {
+				t.Fatalf("git %v: %v\n%s", args, gerr, out)
+			}
+		}
+	}
+
+	codexRow, _ := agents.Find("codex")
+	guestBin := "/opt/agents/bin/codex"
+	id := "t0168cx1"
+	codexPrompt := `Run "ls -la /work/repo" and "cat /work/repo/t0168-wall-marker.txt" using your shell tool and print their exact output.`
+	codexFlags := "--strict-config --skip-git-repo-check"
+	if hasGit {
+		codexPrompt = `Run "ls -la /work/repo", "cat /work/repo/t0168-wall-marker.txt", and "git status -sb" using your shell tool and print their exact output.`
+		codexFlags = "--strict-config"
+	}
+	shellCmd := fmt.Sprintf(
+		`echo "===CFG_START==="; cat /home/agent/.codex/config.toml; echo "===CFG_END==="; `+
+			`%s exec %s '%s' </dev/null; `+
+			`rc=$?; echo "AGENT_RC=$rc"; echo "LIVE_T0168_DONE"; sleep 30`,
+		guestBin, codexFlags, codexPrompt,
+	)
+	now := time.Now().UTC()
+	m := &host.Manifest{
+		Schema:    1,
+		ID:        id,
+		Name:      "t0168-codex-shell",
+		CreatedAt: now,
+		Agent:     host.AgentInfo{Kind: "codex", Argv: []string{"/bin/sh", "-c", shellCmd}},
+		Cwd:       "/work/repo",
+		Env: []string{
+			"HOME=" + process.GuestHome,
+			"USER=agent",
+			"LOGNAME=agent",
+			"LANG=C.UTF-8",
+			"PATH=/opt/agents/bin:/usr/local/bin:/usr/bin:/bin",
+			"TERM=xterm-256color",
+			"HTTP_PROXY=" + process.GuestProxyURL,
+			"HTTPS_PROXY=" + process.GuestProxyURL,
+			"NO_PROXY=localhost,127.0.0.1,::1",
+		},
+		Term:   host.TermInfo{Term: "xterm-256color", Cols: 120, Rows: 40},
+		Run:    host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
+		Status: host.Status{State: host.StateStarting, Since: now},
+		Wall: &host.WallRecord{
+			Level:            "process",
+			Driver:           process.DriverName,
+			Version:          probe.Version,
+			Preset:           string(egress.PresetBalanced),
+			WorkspaceHost:    wsHost,
+			WorkspaceGuest:   "/work/repo",
+			StateDirs:        codexRow.StateDirs,
+			ExtraRO:          []host.WallMount{{Source: filepath.Dir(resolved), Dest: "/opt/agents/bin", ReadOnly: true}},
+			SubscriptionAuth: "host",
+			At:               now,
+		},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	sb := NewProcessSandbox(id, helperBin, m)
+	supDone := make(chan error, 1)
+	go func() {
+		supDone <- RunWith(id, sb, Options{
+			HeartbeatTimeout: 20 * time.Second,
+			TickInterval:     200 * time.Millisecond,
+			StopGrace:        3 * time.Second,
+			EgressExe:        helperBin,
+		})
+	}()
+	defer func() {
+		_, _ = host.HolderRequest(id, "kill", nil, 3*time.Second)
+		select {
+		case <-supDone:
+		case <-time.After(10 * time.Second):
+		}
+	}()
+
+	waitForSupervisorReady(t, id)
+	deadline := time.Now().Add(90 * time.Second)
+	var out string
+	for time.Now().Before(deadline) {
+		raw, perr := host.HolderRequest(id, "peek", map[string]int{"bytes": 131072}, 2*time.Second)
+		if perr == nil {
+			var res struct {
+				Data []byte `json:"data"`
+			}
+			if json.Unmarshal(raw, &res) == nil {
+				out = string(res.Data)
+				if strings.Contains(out, "LIVE_T0168_DONE") {
+					break
+				}
+			}
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Logf("t0168 live output:\n%s", out)
+
+	if !strings.Contains(out, "LIVE_T0168_DONE") {
+		t.Fatalf("timed out waiting for LIVE_T0168_DONE")
+	}
+	if !strings.Contains(out, "AGENT_RC=0") {
+		t.Fatalf("codex exec failed:\n%s", out)
+	}
+	if !strings.Contains(out, `sandbox_mode = "danger-full-access"`) {
+		t.Fatalf("guest .codex/config.toml missing sandbox_mode = danger-full-access:\n%s", out)
+	}
+	if strings.Contains(out, "Codex's Linux sandbox uses bubblewrap") || strings.Contains(out, "create user namespaces") {
+		t.Fatalf("codex emitted nested bubblewrap sandbox warning:\n%s", out)
+	}
+	if !strings.Contains(out, markerFile) || !strings.Contains(out, markerContent) {
+		t.Fatalf("codex shell output missing %q / %q from ls+cat /work/repo:\n%s", markerFile, markerContent, out)
+	}
+	if hasGit && !strings.Contains(out, "## main") {
+		t.Fatalf("codex shell output missing git status branch line (## main):\n%s", out)
+	}
+
+	// Host user's own ~/.codex/config.toml must remain untouched.
+	afterHostCfg, afterHostCfgErr := os.ReadFile(hostCfgPath)
+	if (beforeHostCfgErr == nil) != (afterHostCfgErr == nil) || !bytes.Equal(beforeHostCfg, afterHostCfg) {
+		t.Fatalf("host ~/.codex/config.toml changed! beforeErr=%v afterErr=%v", beforeHostCfgErr, afterHostCfgErr)
+	}
 }

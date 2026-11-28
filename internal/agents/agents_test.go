@@ -198,7 +198,9 @@ func TestFirstClassModelGatewayAndGuard(t *testing.T) {
 	codex, _ := Find("codex")
 	if codex.ModelGateway == nil || codex.ModelGateway.Route != "openai" ||
 		codex.ModelGateway.BaseURLPath != "/v1" ||
-		!strings.Contains(codex.ModelGateway.ConfigTmpl, "supports_websockets = false") {
+		!strings.Contains(codex.ModelGateway.ConfigTmpl, "supports_websockets = false") ||
+		!strings.Contains(codex.ModelGateway.ConfigTmpl, `sandbox_mode = "danger-full-access"`) ||
+		strings.Contains(codex.ModelGateway.ConfigTmpl, "approval_policy") {
 		t.Fatalf("codex.ModelGateway = %+v", codex.ModelGateway)
 	}
 	if codex.ModelGuard == nil || codex.ModelGuard.Wire != "openai-responses" {
@@ -208,6 +210,8 @@ func TestFirstClassModelGatewayAndGuard(t *testing.T) {
 		codex.SubscriptionGateway.UpstreamHost() != "chatgpt.com" ||
 		codex.SubscriptionGateway.SecretEnv != "CODEX_AUTH_JSON" ||
 		codex.SubscriptionGateway.AccountHeader != "Chatgpt-Account-Id" ||
+		!strings.Contains(codex.SubscriptionGateway.ConfigTmpl, `sandbox_mode = "danger-full-access"`) ||
+		strings.Contains(codex.SubscriptionGateway.ConfigTmpl, "approval_policy") ||
 		codex.SubscriptionGateway.Guard == nil ||
 		!slices.Contains(codex.SubscriptionGateway.Guard.Paths, "POST /backend-api/codex/responses") {
 		t.Fatalf("codex.SubscriptionGateway = %+v", codex.SubscriptionGateway)

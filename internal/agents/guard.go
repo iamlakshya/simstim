@@ -333,7 +333,14 @@ var codexSecrets = []SecretBinding{
 	},
 }
 
+// Inside a walled session, our wall is the sandbox and nested bubblewrap
+// (user namespaces) is blocked by seccomp. Setting sandbox_mode =
+// "danger-full-access" in the session-local .codex/config.toml runs Codex
+// commands directly inside our wall while leaving approval_policy at Codex's
+// own default (interactive OnRequest, non-interactive in codex exec) and never
+// touching the user's host ~/.codex/config.toml.
 const codexGatewayConfigTmpl = `model_provider = "gateway"
+sandbox_mode = "danger-full-access"
 
 [model_providers.gateway]
 name = "gateway"
@@ -346,6 +353,7 @@ supports_websockets = false
 const codexSubscriptionConfigTmpl = `cli_auth_credentials_store = "file"
 model_provider = "gateway"
 chatgpt_base_url = "{root_url}"
+sandbox_mode = "danger-full-access"
 
 [model_providers.gateway]
 name = "gateway"

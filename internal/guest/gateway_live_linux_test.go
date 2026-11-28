@@ -140,6 +140,9 @@ func runLiveGuestInsideBwrap() error {
 	if !strings.Contains(string(xOut), "hello from mock openai gateway") {
 		return fmt.Errorf("unexpected codex output: %q", string(xOut))
 	}
+	if strings.Contains(string(xOut), "Codex's Linux sandbox uses bubblewrap") || strings.Contains(string(xOut), "create user namespaces") {
+		return fmt.Errorf("codex emitted nested sandbox warning despite sandbox_mode = danger-full-access:\n%s", string(xOut))
+	}
 
 	// 3b. Verify a forbidden server tool (web_fetch / mcp) is refused from inside the sandbox with 403 and x-should-retry: false.
 	if err := assertForbiddenToolRefused(proxyURL+"/gw/anthropic/v1/messages", `{"tools":[{"type":"web_fetch_20260318","name":"wf"}]}`); err != nil {

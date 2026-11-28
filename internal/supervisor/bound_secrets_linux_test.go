@@ -532,6 +532,8 @@ print("CFG_HAS_URL=" + str('base_url = "http://127.0.0.1:3128/gw/openai/v1"' in 
 print("CFG_HAS_ENVKEY=" + str('env_key = "OPENAI_API_KEY"' in cfg))
 print("CFG_HAS_WIRE=" + str('wire_api = "responses"' in cfg))
 print("CFG_NO_WS=" + str('supports_websockets = false' in cfg))
+print("CFG_SANDBOX_OFF=" + str('sandbox_mode = "danger-full-access"' in cfg))
+print("CFG_NO_APPROVAL=" + str('approval_policy' not in cfg))
 req = urllib.request.Request(
     os.environ["OPENAI_BASE_URL"] + "/responses",
     data=json.dumps({"model": "gpt-5", "input": "hi"}).encode(),
@@ -611,6 +613,8 @@ print("CODEX_DONE")
 			"CFG_HAS_ENVKEY=True",
 			"CFG_HAS_WIRE=True",
 			"CFG_NO_WS=True",
+			"CFG_SANDBOX_OFF=True",
+			"CFG_NO_APPROVAL=True",
 			"GW_STATUS=200",
 			"GW_OK=True",
 		} {

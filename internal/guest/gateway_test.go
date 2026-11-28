@@ -65,6 +65,8 @@ func TestGatewayEnvAndConfigForClaudeAndCodex(t *testing.T) {
 	}
 	var parsed struct {
 		ModelProvider  string `toml:"model_provider"`
+		SandboxMode    string `toml:"sandbox_mode"`
+		ApprovalPolicy string `toml:"approval_policy"`
 		ModelProviders map[string]struct {
 			Name               string `toml:"name"`
 			BaseURL            string `toml:"base_url"`
@@ -77,7 +79,8 @@ func TestGatewayEnvAndConfigForClaudeAndCodex(t *testing.T) {
 		t.Fatalf("decode codex config.toml: %v\n%s", err, raw)
 	}
 	prov := parsed.ModelProviders[parsed.ModelProvider]
-	if parsed.ModelProvider != "gateway" || prov.BaseURL != "http://127.0.0.1:3128/gw/openai/v1" ||
+	if parsed.ModelProvider != "gateway" || parsed.SandboxMode != "danger-full-access" ||
+		parsed.ApprovalPolicy != "" || prov.BaseURL != "http://127.0.0.1:3128/gw/openai/v1" ||
 		prov.EnvKey != "OPENAI_API_KEY" || prov.WireAPI != "responses" || prov.SupportsWebSockets {
 		t.Fatalf("parsed codex config = %+v", parsed)
 	}
@@ -250,6 +253,8 @@ func TestSubscriptionGatewayConfigAndPlaceholderAuthJSON(t *testing.T) {
 		CredStore      string `toml:"cli_auth_credentials_store"`
 		ModelProvider  string `toml:"model_provider"`
 		ChatGPTBaseURL string `toml:"chatgpt_base_url"`
+		SandboxMode    string `toml:"sandbox_mode"`
+		ApprovalPolicy string `toml:"approval_policy"`
 		ModelProviders map[string]struct {
 			BaseURL            string `toml:"base_url"`
 			WireAPI            string `toml:"wire_api"`
@@ -263,6 +268,7 @@ func TestSubscriptionGatewayConfigAndPlaceholderAuthJSON(t *testing.T) {
 	prov := parsed.ModelProviders[parsed.ModelProvider]
 	if parsed.CredStore != "file" || parsed.ModelProvider != "gateway" ||
 		parsed.ChatGPTBaseURL != "http://127.0.0.1:3128/gw/chatgpt/backend-api" ||
+		parsed.SandboxMode != "danger-full-access" || parsed.ApprovalPolicy != "" ||
 		prov.BaseURL != "http://127.0.0.1:3128/gw/chatgpt/backend-api/codex" ||
 		prov.WireAPI != "responses" || !prov.RequiresOpenAIAuth || prov.SupportsWebSockets {
 		t.Fatalf("unexpected subscription config.toml: %+v", parsed)
