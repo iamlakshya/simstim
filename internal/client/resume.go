@@ -27,6 +27,11 @@ func (c *Conn) Resume(ctx context.Context, a ResumeArgs) (*ResumeResult, error) 
 	if !c.HasFeature("resume") {
 		return nil, c.tooOldToResume()
 	}
+	if len(a.Secrets) > 0 {
+		if err := CheckSecretGrant(LoadSettings(), c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+			return nil, err
+		}
+	}
 	var r ResumeResult
 	if err := c.Call(ctx, "resume", a, &r); err != nil {
 		return nil, c.resumeError(err)
@@ -106,9 +111,9 @@ func ResumeSecrets(h Host, s Session, passed []string) ([]string, error) {
 			if err := ValidateSSHKeyNames(settings, sshKeyNames); err != nil {
 				return nil, err
 			}
-			if err := CheckSSHKeyGrant(settings, h, sshKeyNames); err != nil {
-				return nil, err
-			}
+		}
+		if err := CheckSecretGrant(settings, h, names); err != nil {
+			return nil, err
 		}
 		return names, nil
 	}

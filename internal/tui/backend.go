@@ -43,7 +43,7 @@ type Backend interface {
 	Secrets(ctx context.Context, h client.Host) (map[string]api.Secret, error)
 	// SessionSecrets fetches the values of the named secrets again, for a
 	// resume of a session that started with them. It never prompts.
-	SessionSecrets(ctx context.Context, names []string) (map[string]api.Secret, error)
+	SessionSecrets(ctx context.Context, h client.Host, names []string) (map[string]api.Secret, error)
 	// SetupAnswers and RememberSetup read and keep the user's answers about
 	// repositories' setup scripts on a host. A yes keeps the setup hash of
 	// the question that it answers. RememberSetup's warning says that the
@@ -128,11 +128,23 @@ func (realBackend) RememberSetup(ctx context.Context, host, repo string, run boo
 }
 
 func (realBackend) Secrets(ctx context.Context, h client.Host) (map[string]api.Secret, error) {
-	return client.FetchSecrets(ctx, client.LoadSettings(), client.SecretNames(h, nil), false)
+	s := client.LoadSettings()
+	names := client.SecretNames(h, nil)
+	if err := client.CheckPlainSecretsNotSSHKeys(s, names); err != nil {
+		return nil, err
+	}
+	if err := client.CheckSecretGrant(s, h, names); err != nil {
+		return nil, err
+	}
+	return client.FetchSecrets(ctx, s, names, false)
 }
 
-func (realBackend) SessionSecrets(ctx context.Context, names []string) (map[string]api.Secret, error) {
-	return client.FetchSecrets(ctx, client.LoadSettings(), names, false)
+func (realBackend) SessionSecrets(ctx context.Context, h client.Host, names []string) (map[string]api.Secret, error) {
+	s := client.LoadSettings()
+	if err := client.CheckSecretGrant(s, h, names); err != nil {
+		return nil, err
+	}
+	return client.FetchSecrets(ctx, s, names, false)
 }
 
 func (realBackend) Dial(ctx context.Context, h client.Host) (Conn, error) {

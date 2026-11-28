@@ -32,7 +32,8 @@ func TestResumeNeedsANewHelper(t *testing.T) {
 // the host. The host's manifest names the others, so they need the user's
 // --secret.
 func TestResumeSecrets(t *testing.T) {
-	h := Host{Name: "box", Secrets: []string{"ANTHROPIC_API_KEY"}}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	h := Host{Name: "box", Trusted: true, Secrets: []string{"ANTHROPIC_API_KEY"}}
 	s := Session{ID: "a1", Name: "app", Secrets: []string{"ANTHROPIC_API_KEY", "GITHUB_TOKEN", "NPM_TOKEN"}}
 	_, err := ResumeSecrets(h, s, []string{"NPM_TOKEN"})
 	var ue *UserError

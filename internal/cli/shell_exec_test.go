@@ -32,7 +32,7 @@ func TestShellAndExecCLI(t *testing.T) {
 	}
 	_, tr := withFake(t, []client.Session{walled, stopped, unwalled})
 	tr.Features = append(tr.Features, "spawn")
-	if err := saveHost(t.Context(), client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}); err != nil {
+	if err := saveHost(t.Context(), client.Host{Name: "box", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -151,7 +151,7 @@ func TestNewInSkipsCopyInStagingAndKeepsSecrets(t *testing.T) {
 	}
 	_, tr := withFake(t, []client.Session{walled})
 	tr.Features = append(tr.Features, "spawn", "secrets", api.FeatureSFTP, api.FeatureSeed)
-	if err := saveHost(t.Context(), client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}); err != nil {
+	if err := saveHost(t.Context(), client.Host{Name: "box", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}); err != nil {
 		t.Fatal(err)
 	}
 

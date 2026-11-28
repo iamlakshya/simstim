@@ -1157,7 +1157,7 @@ A judge that sees only destinations cannot see data inside a path, a query or a 
 - **Opened by:** `ssh_keys = ["DEPLOY_KEY"]` in any layer, or `policy allow ssh-key DEPLOY_KEY --in <host>/<session>`. Each name is a secret in `[secrets]` with `kind = "ssh-key"`, whose command prints a private key. The client fetches it at the start, as it fetches any secret, and the grant gate checks its tier (14.8.2).
 - **How:** the supervisor keeps the key in memory only ([0032](decisions/0032-secret-values-in-memory-only.md)) and serves an SSH agent that holds only the named keys, over an `agent` stream. The guest init offers it at `/run/<name>/ssh-agent.sock` and sets `SSH_AUTH_SOCK`. The agent answers requests to list keys and to sign. It refuses requests to add, remove or lock keys, and every extension but `session-bind@openssh.com`, which it reads only to record the server's host key. Each signature writes an audit line with the key's fingerprint, and the server's host key when the client binds the agent connection to its session with the `session-bind@openssh.com` extension ([PROTOCOL.agent](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.agent)). Verified in P2.13's end-to-end `git push` test with OpenSSH 10.0p2 (`Debian-7+deb13u4`): `ssh` sends `session-bind@openssh.com` before signing, the supervisor verifies the host-key signature over the session ID, and the `ssh_sign` audit line records both the deploy key fingerprint and the server's `host_key` fingerprint (older OpenSSH clients that omit the extension still sign and log the deploy key fingerprint without `host_key`).
 - **Network:** git over SSH still needs a `net` rule for the server and port 22. The egress process cannot read an SSH stream, so the push door's limits on refs do not apply there. Use a deploy key that can write to one repository only. The row shows "ssh-key: DEPLOY_KEY".
-- **The laptop's own agent** never enters a sandbox. `new --ssh-agent` stays for one unwalled session on an `own` host (14.8.2). Its attach runs its own `ssh` with `-o ForwardAgent=yes` and `-o ControlMaster=no`, because a shared master that started without forwarding refuses it. The bridge of that connection points the link `<runtime dir>/agent-<id>.sock` at the connection's `SSH_AUTH_SOCK`. The session's own `SSH_AUTH_SOCK` names the link. So the agent works while a client is attached, also after `new` ends and after a new attach.
+- **The laptop's own agent** never enters a sandbox. Opt-in forwarding of the laptop's agent to one unwalled session on a trusted host (`new --ssh-agent`, 14.8.2) is deferred to a later release; sandboxes use the supervisor agent above. When built later, its attach will run its own `ssh` with `-o ForwardAgent=yes` and `-o ControlMaster=no`, because a shared master that started without forwarding refuses it. The bridge of that connection will point `<runtime dir>/agent-<id>.sock` at the connection's `SSH_AUTH_SOCK`, and the session's own `SSH_AUTH_SOCK` will name the link so the agent works while attached, after `new` ends and after a new attach.
 
 ### 7.10 Package managers in the guest (P2.8)
 
@@ -1719,7 +1719,7 @@ Every command follows [0033](decisions/0033-one-command-grammar.md): session ver
 | --- | --- | --- |
 | `simstim new [<host>\|auto] … [--wall auto\|none\|process\|gvisor\|microvm] [--downgrade] [--profile <p>] [--set <key>=<value>]… [--preset locked\|balanced\|open] [--allow <host>]… [--deny <host>]… [--mount <path>[:<guest>][:ro\|:rw]]… [--expose <NAME>]… [--include <path>]… [--task <text>]` | Starts a session in a new sandbox. The host comes from section 14.10.1. The other flags stay as today. `--task` is one line about the work, which the launcher shows and the judge reads (7.8). | P1, P1.12, P2, H12 |
 | `simstim new [<host>] --in <session> … [-y]` | Starts another agent in that session's sandbox. Any agent that the host has can join, with no restart (6.11). | P1.13 |
-| `simstim new [<host>\|auto] … [--untrusted] [--ssh-agent]` | `--untrusted` sets the request tier (14.8.4). `--ssh-agent` forwards the laptop's SSH agent to one unwalled session on an `own` host (14.8.2). | H5 |
+| `simstim new <host> … [--ssh-agent]` | Deferred (Later): forwards the laptop's SSH agent to one unwalled session on a trusted host (7.9, 14.8.2). `--untrusted` was retired by [decision 0062](decisions/0062-simple-host-trust.md). | Later |
 | `simstim new auto … [--need arch=…,tier=…,<feature>] [--dry-run] [--allow-wake]` | Places the session on a host from live facts, and explains the choice (14.10.5) | H13 |
 | `simstim new <host> … [--image <ref>] [--keep-system] [--docker]` | Microvm options | P3 |
 | `simstim new [<host>] … [--cpus <n>] [--memory <size>] [--env K[=V]]… [--env-file <file>] [--copy <laptop path>[:<guest path>]]… [--seed <laptop folder>] [--seed-dirty]` | Sizes, variables, files from the laptop and a seed from the laptop (17.1 to 17.4) | P1.14 |
@@ -2758,9 +2758,11 @@ The host never learns its `trusted` setting. The client enforces every rule in t
 
 | Grant | `trusted = true` | `trusted = false` |
 | --- | --- | --- |
-| A secret from `[secrets]` | Yes (unless `[secrets.NAME] on_hosts` excludes it) | Only when `[secrets.NAME] on_hosts` lists the host |
+| A secret from `[secrets]` (plain, bound or exposed) | Yes (unless `[secrets.NAME] on_hosts` excludes it) | Only when `[secrets.NAME] on_hosts` lists the host |
 | An SSH key (`kind = "ssh-key"`, 7.9) | Yes (unless `on_hosts` excludes it) | Only when `[secrets.NAME] on_hosts` lists the host |
-| The laptop's SSH agent (`new --ssh-agent`, level `none` only, 7.9) | Yes | No |
+| Alert token (`--token-command`) or credentialed webhook/ntfy URL | Yes | No |
+| The laptop's SSH agent (`new --ssh-agent`, level `none` only, 7.9 — **Later**) | Deferred | No |
+| Port forward on an unwalled session | Yes | Yes, with the `localhost` cookie notice |
 | Shared-host wall floor (`client.IsSharedHost`: provider `e2b` or label `tier=shared`) | `process` (or host floor) | `gvisor` without `--downgrade` |
 
 #### 14.8.3 The tier at each way in
@@ -2784,7 +2786,13 @@ Retired by [decision 0062](decisions/0062-simple-host-trust.md). Per-session sec
 
 #### 14.8.5 Where the client checks
 
-The client checks `h.Trusted` and `[secrets.NAME] on_hosts` before fetching or sending secrets and SSH keys (`internal/client/sshkeys.go` and H5 secret checks), so a refused secret never runs its command.
+The client checks `h.Trusted` and `[secrets.NAME] on_hosts` through `client.CheckSecretGrant` (`internal/client/grants.go`) before fetching or sending any secret or SSH key, so a refused secret never runs its command:
+
+1. `new`, `simstim <agent>` and `resume` (`internal/cli/grants.go`, `session_run.go`, `agent_session.go`, `resume.go`), before `FetchSecrets`. When stdin and stderr are a terminal (with input on) and refusal is solely because `h.Trusted` is false, the CLI asks once: `<host> is not marked trusted. It would hold <NAME> in memory, and its root could read it. Mark <host> trusted? [y/N]`. Answering yes runs the same pinned-key check and save path as `host set <host> trusted=true`. Without a terminal or with `--no-input`, it refuses with exit code 5 (`grant_refused`) and prints `Try: simstim host set <host> trusted=true`.
+2. `Conn.NewSession`, `Conn.StartDeferred` and `Conn.Resume` (`internal/client/secrets.go`, `ops.go`, `resume.go`) as a second outbound check before RPC.
+3. The launcher (`internal/tui/actions.go`, `backend.go`, `resume.go`), before `FetchSecrets` in both the model and `realBackend`.
+4. `host alerts set` and `Conn.SetAlerts` (`internal/cli/alerts.go`, `internal/client/alerts.go`), refusing `--token-command` (before it runs) and credentialed webhook/ntfy URLs on untrusted hosts (`client.CheckAlertGrant`).
+5. `forward` (`internal/cli/forward.go`), printing the `localhost` cookie notice on untrusted hosts for unwalled forwards as well as first walled forwards.
 
 `SSH.baseArgs` also turns off forwarding for every host, whether trusted or not:
 
@@ -2800,11 +2808,11 @@ Every connection but that of `forward` also adds `-o ClearAllForwardings=yes`: t
 
 An option on the command line wins only where ssh keeps the first value. List options, such as `SendEnv` and the forwards, add to a list in the order that ssh reads them. They need a clearing option, such as `ClearAllForwardings`, or a line at the end of the generated config ([0034](decisions/0034-ssh-options-on-the-command-line.md)).
 
-The user's config can also send the laptop's environment to the host's sshd, where the host's root can read it. For a host below `own`, the generated config ends with `SendEnv -*` and `SendEnv LANG LC_*`. These clear every `SendEnv` of the user's and the system's config. A `SetEnv` value can name a variable of the laptop. So the client refuses to connect to such a host while `ssh -G` shows a `setenv` line. H5 adds both.
+The user's config can also send the laptop's environment to the host's sshd, where the host's root can read it. For an untrusted host (`trusted = false`), the generated config ends with `SendEnv -*` and `SendEnv LANG LC_*`. These clear every `SendEnv` of the user's and the system's config. A `SetEnv` value can name a variable of the laptop, so the client refuses to connect to an untrusted host (`Start`, `Run`, `Shell`, `Forward` and `GitSSHCommand`) while `ssh -G` shows a `setenv` line or cannot be read completely (`internal/client/ssh_env.go`).
 
 #### 14.8.6 The grant ledger
 
-Retired by [decision 0062](decisions/0062-simple-host-trust.md). There is no `grants.json` ledger on disk. `host rm` can determine which secrets to rotate from the host's `secrets` list and `[secrets.NAME] on_hosts` in configuration.
+Retired by [decision 0062](decisions/0062-simple-host-trust.md). There is no `grants.json` ledger on disk. `host rm` (with or without `--destroy`) works out the rotate list (`client.RotateSecretsForHost`) from the host's `secrets`, its allowed SSH keys, `[secrets.NAME] on_hosts` entries naming it, and the secret names recorded in its session records, and prints `Rotate these secrets, which <host> got: …`.
 
 ### 14.9 Images and templates
 

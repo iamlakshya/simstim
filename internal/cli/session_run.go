@@ -107,7 +107,7 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 	if wallResolved {
 		// Fetch the secrets first: a password manager may want a touch,
 		// and a failing command should not cost a connection.
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, m.host, o, wallPlan.Level)
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, &m.host, nil, o, wallPlan.Level)
 		if err != nil {
 			return err
 		}
@@ -127,7 +127,7 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 			conn.Close()
 			return err
 		}
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, m.host, o, wallPlan.Level)
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, &m.host, conn, o, wallPlan.Level)
 		if err != nil {
 			cancel()
 			conn.Close()
@@ -184,15 +184,19 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 func resolveNewSecrets(
 	cmd *cobra.Command,
 	settings client.Settings,
-	h client.Host,
+	h *client.Host,
+	conn *client.Conn,
 	o newOpts,
 	wallLevel string,
 ) ([]string, map[string]api.Secret, map[string]api.SecretBind, error) {
-	secretNames := client.GatewaySecretNames(settings, h, o.agent, wallLevel, o.secrets, o.expose)
+	secretNames := client.GatewaySecretNames(settings, *h, o.agent, wallLevel, o.secrets, o.expose)
 	if err := client.CheckPlainSecretsNotSSHKeys(settings, secretNames); err != nil {
 		return nil, nil, nil, err
 	}
-	sshKeyNames, values, err := fetchNewSecretsAndSSHKeys(cmd, settings, h, wallLevel, o.in, secretNames, o.sshKeys)
+	if err := client.CheckSecretsDefined(settings, secretNames); err != nil {
+		return nil, nil, nil, err
+	}
+	sshKeyNames, values, err := fetchNewSecretsAndSSHKeys(cmd, settings, h, conn, wallLevel, o.in, secretNames, o.sshKeys)
 	if err != nil {
 		return nil, nil, nil, err
 	}

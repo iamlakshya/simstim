@@ -91,7 +91,10 @@ func (s *SSH) checkForward(ctx context.Context, opts []string) error {
 		return &UserError{Msg: fmt.Sprintf("forward cannot read all of what ssh -G prints for %s, so it cannot check it: %v", s.Host.Name, err),
 			Hint: "Look for a very long line in your SSH config for " + s.Host.SSH + " (ssh -G " + ShellWord(s.Host.SSH) + " prints it).", Code: "ssh_config_read"}
 	}
-	return forwardRisk(s.Host, vals)
+	if err := forwardRisk(s.Host, vals); err != nil {
+		return err
+	}
+	return setenvRisk(s.Host, vals)
 }
 
 // forwardRisk refuses the config lines, as `ssh -G` prints them, that would

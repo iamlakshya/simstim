@@ -25,6 +25,7 @@ func fakeSSH(t *testing.T) {
 	}
 	dir := t.TempDir()
 	script := `#!/bin/sh
+case " $* " in *" probe.invalid"*) exit 255;; *" -G "*) exit 0;; esac
 for a; do last=$a; done
 case "$*" in *unreachable*) echo "ssh: connect to host unreachable port 22: Connection refused" >&2; exit 255;; esac
 exec sh -c "$last"

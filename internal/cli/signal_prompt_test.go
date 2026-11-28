@@ -147,7 +147,7 @@ func TestSignalAtAQuestionRestoresTheTerminal(t *testing.T) {
 // exits with 130.
 func TestSignalAtThePickerRestoresTheTerminal(t *testing.T) {
 	h := hosttest.New(t)
-	h.Script("ssh", "exit 255\n")
+	h.Script("ssh", "case \" $* \" in *\" probe.invalid\"*) exit 255;; *\" -G \"*) exit 0;; esac\nexit 255\n")
 	t.Setenv("PATH", filepath.Join(h.Root, "bin")+":"+os.Getenv("PATH"))
 	if err := client.SaveHosts(context.Background(), []client.Host{{Name: "box", SSH: "box"}}); err != nil {
 		t.Fatal(err)

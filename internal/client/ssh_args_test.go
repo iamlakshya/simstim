@@ -444,9 +444,10 @@ func TestRunCommandsTurnOffForwarding(t *testing.T) {
 	_, _ = s.CheckMaster(ctx)
 
 	runs := loggedArgs(t, logPath)
-	// The fake ssh runs only where the client shares connections, so
-	// ExitMaster and StopMaster run too.
-	names := []string{"Start", "Run", "VerboseLog", "ConfigValues", "ExitMaster", "StopMaster", "CheckMaster"}
+	// An untrusted host checks ssh -G before Start and Run, and the fake ssh
+	// runs where the client shares connections, so ExitMaster and StopMaster
+	// run too.
+	names := []string{"Start-check", "Start", "Run-check", "Run", "VerboseLog", "ConfigValues", "ExitMaster", "StopMaster", "CheckMaster"}
 	if len(runs) != len(names) {
 		t.Fatalf("ssh ran %d times, want %d: %q", len(runs), len(names), runs)
 	}
@@ -500,6 +501,7 @@ func TestNoControlFolderMeansAConnectionOfItsOwn(t *testing.T) {
 			t.Errorf("%q, want a connection of its own", cmd.Args)
 		}
 	}
+	_ = os.Remove(logPath)
 	s.ExitMaster(ctx)
 	s.StopMaster(ctx)
 	if running, _ := s.CheckMaster(ctx); running {

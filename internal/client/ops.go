@@ -120,6 +120,11 @@ func (c *Conn) StartDeferred(ctx context.Context, a api.SessionStartArgs) (*Sess
 			Code: "helper_old",
 		}
 	}
+	if len(a.Secrets) > 0 {
+		if err := CheckSecretGrant(LoadSettings(), c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+			return nil, err
+		}
+	}
 	if len(a.SSHKeys) > 0 {
 		if err := c.RequireSSHKeys(NewArgs{SSHKeys: a.SSHKeys}); err != nil {
 			return nil, err

@@ -173,7 +173,7 @@ func TestListsWriteTheSessionCache(t *testing.T) {
 // runs, and a stopped machine stays stopped.
 func TestPickerRefreshNeverWakes(t *testing.T) {
 	h := hosttest.New(t)
-	h.Script("ssh", "echo \"ssh: connect to host cloud port 22: Connection refused\" >&2; exit 255\n")
+	h.Script("ssh", "case \" $* \" in *\" probe.invalid\"*) exit 255;; *\" -G \"*) exit 0;; esac\necho \"ssh: connect to host cloud port 22: Connection refused\" >&2; exit 255\n")
 	t.Setenv("PATH", filepath.Join(h.Root, "bin")+":"+os.Getenv("PATH"))
 	started := filepath.Join(h.Home, "started")
 	script := h.Script("provider", "[ \"$1\" = start ] && touch "+started+"; true\n")

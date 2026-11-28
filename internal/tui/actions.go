@@ -148,6 +148,14 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 		// One fetch of the secrets for each start. A question about the
 		// start keeps them for the start after the answer.
 		if r.args.Secrets == nil {
+			if names := client.SecretNames(host, nil); len(names) > 0 {
+				if err := client.CheckPlainSecretsNotSSHKeys(s, names); err != nil {
+					return startedMsg{startReq: r, err: err, warn: warn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
+				}
+				if err := client.CheckSecretGrant(s, host, names); err != nil {
+					return startedMsg{startReq: r, err: err, warn: warn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
+				}
+			}
 			secrets, err := be.Secrets(cctx, host)
 			if err != nil {
 				return startedMsg{startReq: r, err: err, warn: warn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}

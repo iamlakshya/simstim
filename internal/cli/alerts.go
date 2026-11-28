@@ -99,6 +99,13 @@ func alertsSetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			h, err := client.FindHost(args[0])
+			if err != nil {
+				return err
+			}
+			if err := client.CheckAlertGrant(h, cfg, f.tokenCmd != ""); err != nil {
+				return err
+			}
 			if f.tokenCmd != "" {
 				tok, err := client.SecretFromCommand(cmd.Context(), f.tokenCmd)
 				if err != nil {

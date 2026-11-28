@@ -134,9 +134,16 @@ func (l *limitWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// RequireSecrets fails when the host's helper cannot take secrets.
+// RequireSecrets enforces the host trust / on_hosts grant gate for outgoing
+// session secrets and verifies that the host's helper can accept them.
 func (c *Conn) RequireSecrets(a NewArgs) error {
-	if len(a.Secrets) == 0 || c.HasFeature("secrets") {
+	if len(a.Secrets) == 0 {
+		return nil
+	}
+	if err := CheckSecretGrant(LoadSettings(), c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+		return err
+	}
+	if c.HasFeature("secrets") {
 		return nil
 	}
 	return &UserError{Msg: "the helper on " + c.Host.Name + " is too old for secrets", Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)", Code: "helper_old"}

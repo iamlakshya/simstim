@@ -527,6 +527,8 @@ kind = "ssh-key"
 		}
 
 		term, done := inTerminal(t, "claude", "--wall", "plain")
+		term.WaitFor("Mark box trusted? [y/N]")
+		term.Type("\r")
 		err = wait(t, done)
 		var ue *client.UserError
 		if !errors.As(err, &ue) || ue.Code != "grant_refused" {

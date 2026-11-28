@@ -112,7 +112,7 @@ func resumeSession(cmd *cobra.Command, target string, a client.ResumeArgs, passe
 		if !client.Ended(*f.s) {
 			return nil
 		}
-		res, now, rerr := resumeRacing(ctx, f, a, passed, secretTerminal(cmd))
+		res, now, rerr := resumeRacing(ctx, cmd, f, a, passed, secretTerminal(cmd))
 		if now != nil {
 			r.s = *now
 			return nil
@@ -134,11 +134,11 @@ var beforeResume = func(found) {}
 // command goes on as on a running agent. When it shows the agent ended
 // again, the resume tries once more, and a second refusal of that kind is
 // the error of an ended agent.
-func resumeRacing(ctx context.Context, f found, a client.ResumeArgs, passed []string, terminal bool) (
+func resumeRacing(ctx context.Context, cmd *cobra.Command, f found, a client.ResumeArgs, passed []string, terminal bool) (
 	res *client.ResumeResult, running *client.Session, err error,
 ) {
 	for try := 0; ; try++ {
-		res, err = resumeFound(ctx, f, a, passed, terminal)
+		res, err = resumeFound(ctx, cmd, f, a, passed, terminal)
 		row, refused := refusedRow(ctx, f, err)
 		switch {
 		case !refused || row == nil:
@@ -173,13 +173,26 @@ func refusedRow(ctx context.Context, f found, err error) (*client.Session, bool)
 // It fetches the session's secrets again, as a start does: those that
 // hosts.toml gives the host, and those that the user passed. terminal lets
 // a secret's command ask on the terminal.
-func resumeFound(ctx context.Context, f found, a client.ResumeArgs, passed []string, terminal bool) (*client.ResumeResult, error) {
+func resumeFound(ctx context.Context, cmd *cobra.Command, f found, a client.ResumeArgs, passed []string, terminal bool) (*client.ResumeResult, error) {
+	settings := client.LoadSettings()
 	names, err := client.ResumeSecrets(f.host, *f.s, passed)
 	if err != nil {
-		return nil, err
+		var ue *client.UntrustedSecretError
+		if errors.As(err, &ue) {
+			if derr := client.CheckSecretsDefined(settings, ue.Secrets); derr != nil {
+				return nil, derr
+			}
+			if gerr := ensureSecretGrant(ctx, cmd, settings, &f.host, ue.Secrets, f.conn); gerr != nil {
+				return nil, gerr
+			}
+			names, err = client.ResumeSecrets(f.host, *f.s, passed)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	// A password manager may want a touch, so the secrets get their own time.
-	a.Secrets, err = client.FetchSecrets(ctx, client.LoadSettings(), names, terminal)
+	a.Secrets, err = client.FetchSecrets(ctx, settings, names, terminal)
 	if err != nil {
 		return nil, err
 	}

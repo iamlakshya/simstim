@@ -48,7 +48,7 @@ simstim host add box admin@203.0.113.7 --yes
 
 ## Trusted hosts
 
-A host is only infrastructure ([decision 0061](../contributing/decisions/0061-one-command-local-feel-sessions.md)), so the `trusted` flag in `hosts.toml` is only for gating which secrets a host may receive ([decision 0062](../contributing/decisions/0062-simple-host-trust.md)). Today, SSH keys (`kind = "ssh-key"`) refuse untrusted hosts unless `[secrets.NAME] on_hosts` lists them; enforcing `trusted` across every other secret is tracked in H5.
+A host is only infrastructure ([decision 0061](../contributing/decisions/0061-one-command-local-feel-sessions.md)), so the `trusted` flag in `hosts.toml` gates which secrets, SSH keys and alert credentials a host may receive ([decision 0062](../contributing/decisions/0062-simple-host-trust.md)). An untrusted host never receives a secret from `[secrets]` unless `[secrets.NAME] on_hosts` lists it, never receives alert tokens or credentialed alert URLs, clears `SendEnv` down to `LANG` and `LC_*` in its generated SSH config, and refuses connecting when your SSH config sets `SetEnv` for it ([secrets](secrets.md#where-a-value-goes-and-where-it-never-goes)).
 
 - Remote SSH hosts added with `host add` and hosted E2B sandboxes start untrusted (`trusted = false`). Pass `--trusted` only when you control root on the machine.
 - Local hosts created on your own computer (`host add --local`, `host create lima` and `host create docker`) start trusted (`trusted = true`). Pass `--trusted=false` to override.

@@ -112,7 +112,7 @@ func rmHost(ctx context.Context, p *prompter, name string, opts hostRmOptions) e
 
 	// Plain added host, or non-interactive forget of a created host without --destroy.
 	if !opts.destroy && (h.Machine == nil || !p.on) {
-		return forgetOnly(ctx, p, prev)
+		return forgetOnly(ctx, p, prev, nil)
 	}
 
 	lc, err := client.OpenMachine(h)
@@ -159,7 +159,8 @@ func findHostForRm(name string) (client.Host, error) {
 	return h, nil
 }
 
-func forgetOnly(ctx context.Context, p *prompter, h client.Host) error {
+func forgetOnly(ctx context.Context, p *prompter, h client.Host, liveSessions []client.Session) error {
+	rotate := rotateSecretsForRm(h, liveSessions)
 	if err := client.ForgetHostIfUnchanged(ctx, h); err != nil {
 		return err
 	}
@@ -168,6 +169,7 @@ func forgetOnly(ctx context.Context, p *prompter, h client.Host) error {
 		q := client.ShellQuote(h.Name)
 		fmt.Fprintf(p.out, "Its %s machine %s is kept. Pass `--destroy --confirm %s` to delete it next time; now delete it with %s's own tools.\n", m.Provider, m.ID, q, m.Provider)
 	}
+	printRotateSecrets(p.out, h.Name, rotate)
 	return nil
 }
 
@@ -195,20 +197,27 @@ func rmInteractiveCreated(ctx context.Context, p *prompter, prev client.Host, lc
 		return err
 	}
 	if !ok {
-		return forgetOnly(ctx, p, prev)
+		return forgetOnly(ctx, p, prev, insp.sessions)
 	}
 	if stopped(ctx) {
 		return errInterrupted
 	}
-	if err := recheckBeforeDestroy(ctx, prev, lc, false, false); err != nil {
+	liveSessions, err := recheckBeforeDestroy(ctx, prev, lc, false, false)
+	if err != nil {
 		return err
 	}
-	return destroyAndForget(ctx, p, prev, lc)
+	if len(liveSessions) == 0 {
+		liveSessions = insp.sessions
+	}
+	return destroyAndForget(ctx, p, prev, lc, liveSessions)
 }
 
 func rmDestroyCreated(ctx context.Context, p *prompter, prev client.Host, lc client.Lifecycle, opts hostRmOptions) error {
+	var liveSessions []client.Session
 	if !opts.force {
-		if err := refuseIfWorking(ctx, prev, lc, opts.viaDestroy); err != nil {
+		var err error
+		liveSessions, err = refuseIfWorking(ctx, prev, lc, opts.viaDestroy)
+		if err != nil {
 			return err
 		}
 	}
@@ -230,17 +239,21 @@ func rmDestroyCreated(ctx context.Context, p *prompter, prev client.Host, lc cli
 		if stopped(ctx) {
 			return errInterrupted
 		}
-		if err := recheckBeforeDestroy(ctx, prev, lc, opts.force, opts.viaDestroy); err != nil {
+		rechecked, err := recheckBeforeDestroy(ctx, prev, lc, opts.force, opts.viaDestroy)
+		if err != nil {
 			return err
 		}
+		if len(rechecked) > 0 {
+			liveSessions = rechecked
+		}
 	}
-	return destroyAndForget(ctx, p, prev, lc)
+	return destroyAndForget(ctx, p, prev, lc, liveSessions)
 }
 
-func recheckBeforeDestroy(ctx context.Context, prev client.Host, lc client.Lifecycle, force, viaDestroy bool) error {
+func recheckBeforeDestroy(ctx context.Context, prev client.Host, lc client.Lifecycle, force, viaDestroy bool) ([]client.Session, error) {
 	cur, err := client.FindHost(prev.Name)
 	if err != nil || !sameMachine(prev, cur) {
-		return &client.UserError{
+		return nil, &client.UserError{
 			Msg:  prev.Name + " changed while waiting for confirmation, so nothing was deleted",
 			Hint: brand.Name + " host show " + client.ShellQuote(prev.Name),
 			Code: "host_changed",
@@ -249,7 +262,7 @@ func recheckBeforeDestroy(ctx context.Context, prev client.Host, lc client.Lifec
 	if !force {
 		return refuseIfWorking(ctx, prev, lc, viaDestroy)
 	}
-	return nil
+	return nil, nil
 }
 
 func sameMachine(a, b client.Host) bool {
@@ -261,9 +274,10 @@ func sameMachine(a, b client.Host) bool {
 		a.Machine.Created == b.Machine.Created
 }
 
-func destroyAndForget(ctx context.Context, p *prompter, h client.Host, lc client.Lifecycle) error {
+func destroyAndForget(ctx context.Context, p *prompter, h client.Host, lc client.Lifecycle, liveSessions []client.Session) error {
 	m := h.Machine
 	what := fmt.Sprintf("the %s machine %s", m.Provider, m.ID)
+	rotate := rotateSecretsForRm(h, liveSessions)
 
 	rec, hasRec, _ := client.LoadRemovalRecord(h.Name)
 	sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
@@ -295,6 +309,7 @@ func destroyAndForget(ctx context.Context, p *prompter, h client.Host, lc client
 		return err
 	}
 	fmt.Fprintf(p.out, "Deleted %s and forgot %s.\n", what, h.Name)
+	printRotateSecrets(p.out, h.Name, rotate)
 	return nil
 }
 
@@ -303,6 +318,7 @@ type machineInspection struct {
 	statusErr   error
 	total       int
 	working     []string
+	sessions    []client.Session
 	sessionsErr error
 }
 
@@ -334,7 +350,7 @@ func inspectMachine(ctx context.Context, h client.Host, lc client.Lifecycle) mac
 		}
 	}
 	sort.Strings(working)
-	return machineInspection{status: st, total: len(sessions), working: working}
+	return machineInspection{status: st, total: len(sessions), working: working, sessions: sessions}
 }
 
 func forceHint(name string, viaDestroy bool) string {
@@ -345,29 +361,29 @@ func forceHint(name string, viaDestroy bool) string {
 	return brand.Name + " host rm " + q + " --destroy --force (stops them too)"
 }
 
-func refuseIfWorking(ctx context.Context, h client.Host, lc client.Lifecycle, viaDestroy bool) error {
+func refuseIfWorking(ctx context.Context, h client.Host, lc client.Lifecycle, viaDestroy bool) ([]client.Session, error) {
 	insp := inspectMachine(ctx, h, lc)
 	hint := forceHint(h.Name, viaDestroy)
 	if insp.statusErr != nil {
-		return &client.UserError{
+		return nil, &client.UserError{
 			Msg:  fmt.Sprintf("cannot check whether %s is running (%v), so a session may be working", h.Name, insp.statusErr),
 			Hint: hint,
 			Code: "sessions_working",
 		}
 	}
 	if insp.sessionsErr != nil {
-		return &client.UserError{
+		return nil, &client.UserError{
 			Msg:  fmt.Sprintf("cannot list sessions on running host %s (%v), so a session may be working", h.Name, insp.sessionsErr),
 			Hint: hint,
 			Code: "sessions_working",
 		}
 	}
 	if len(insp.working) > 0 {
-		return &client.UserError{
+		return nil, &client.UserError{
 			Msg:  fmt.Sprintf("%d session(s) on %s are working: %s", len(insp.working), h.Name, strings.Join(insp.working, ", ")),
 			Hint: hint,
 			Code: "sessions_working",
 		}
 	}
-	return nil
+	return insp.sessions, nil
 }

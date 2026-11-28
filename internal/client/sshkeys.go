@@ -107,13 +107,13 @@ func ValidateSSHKeyNames(s Settings, names []string) error {
 }
 
 // CheckSSHKeyGrant enforces the host trust / on_hosts grant gate for SSH keys
-// before any key is fetched or sent to host h (spec 7.9, 14.8.2, reuse.md 14).
+// before any key is fetched or sent to host h (spec 7.9, 14.8, reuse.md 5).
 // An untrusted host never receives an SSH key unless [secrets.NAME].on_hosts
 // explicitly names h.Name. If on_hosts is set, only listed hosts may receive
 // the key even when other hosts are marked trusted.
 func CheckSSHKeyGrant(s Settings, h Host, names []string) error {
 	for _, name := range names {
-		cfg, ok, err := s.SecretConfig(name)
+		_, ok, err := s.SecretConfig(name)
 		if err != nil {
 			return &UserError{Msg: err.Error(), Hint: configCheckHint(), Code: "bad_config", Kind: KindUsage}
 		}
@@ -125,27 +125,8 @@ func CheckSSHKeyGrant(s Settings, h Host, names []string) error {
 				Kind: KindNotFound,
 			}
 		}
-		if len(cfg.OnHosts) > 0 {
-			if !slices.Contains(cfg.OnHosts, h.Name) {
-				return &UserError{
-					Msg:  fmt.Sprintf("refusing to send SSH key %s to %s (allowed hosts: %s)", name, h.Name, strings.Join(cfg.OnHosts, ", ")),
-					Hint: fmt.Sprintf("Add %q to on_hosts in [secrets.%s] in config.toml, or omit %s on %s.", h.Name, name, name, h.Name),
-					Code: "grant_refused",
-					Kind: KindRefused,
-				}
-			}
-			continue
-		}
-		if !h.Trusted {
-			return &UserError{
-				Msg:  fmt.Sprintf("refusing to send SSH key %s to untrusted host %s", name, h.Name),
-				Hint: fmt.Sprintf("Mark %s trusted (%s host set %s trusted=true), or add on_hosts = [%q] to [secrets.%s] in config.toml.", h.Name, brand.Name, ShellQuote(h.Name), h.Name, name),
-				Code: "grant_refused",
-				Kind: KindRefused,
-			}
-		}
 	}
-	return nil
+	return CheckSecretGrant(s, h, names)
 }
 
 // CheckPlainSecretsNotSSHKeys refuses passing a secret with kind = "ssh-key"

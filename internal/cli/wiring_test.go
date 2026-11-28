@@ -33,6 +33,10 @@ import (
 // and at resume. With input off it gets no terminal.
 func TestSecretCommandsGetTheTerminal(t *testing.T) {
 	th := newTestHost(t)
+	th.ch.Trusted = true
+	if err := saveHost(t.Context(), th.ch); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv(noInputEnv, "")
 	where := filepath.Join(th.h.Home, "where")
 	writeSettings(t, "[secrets]\nTOK = \"if [ -t 0 ]; then echo tty >> '"+where+"'; else echo none >> '"+where+"'; fi; echo value\"\n")

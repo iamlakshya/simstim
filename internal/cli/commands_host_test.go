@@ -187,6 +187,10 @@ func TestHostRmAndDestroy(t *testing.T) {
 
 func TestAlertsCommands(t *testing.T) {
 	th := newTestHost(t)
+	th.ch.Trusted = true
+	if err := saveHost(context.Background(), th.ch); err != nil {
+		t.Fatal(err)
+	}
 	if out := ok(t, "host", "alerts", "box"); !strings.HasPrefix(out, "Alerts on box are off: there is no ~/.config/") {
 		t.Errorf("alerts = %q", out)
 	}

@@ -153,7 +153,7 @@ func pull(ctx context.Context, h client.Host, s *client.Session, into string, fo
 	if cur, _ := gitOut(ctx, "symbolic-ref", "--quiet", "--short", "HEAD"); cur == into {
 		return &client.UserError{Msg: client.CleanLine(into) + " is the branch you have checked out here", Hint: "Pull into another branch with --into, or switch branches first.", Code: "branch_checked_out"}
 	}
-	sshCmd, err := client.GitSSHCommand(h)
+	sshCmd, err := client.GitSSHCommandContext(ctx, h)
 	if err != nil {
 		return err
 	}

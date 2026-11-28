@@ -32,9 +32,9 @@ Candidate features are grounded in the research notes: [developer needs](researc
 
 - **Built:**
   - Three host kinds: Linux servers over your own OpenSSH config (`host add my-vps`), this Apple silicon Mac in a pinned Lima 2.3.0 `vz` VM (`host add --local` with `networkOpts.hostLoopback: false`, bubblewrap/AppArmor/`kvm` provisioning and `limactl autostart`), and another Mac on the network over SSH `ProxyJump` or Tailscale.
-  - Pinned per-host SSH keys (`host rekey`), SSH forwarding turned off on every connection, `host create` for Lima, Docker (experimental) and E2B, custom provider scripts, `host doctor` with manual `sudo` hints, verified runtime delivery (`--images auto|host|laptop`, `host upgrade`), `host show`, `host set`, `host test --reconnect`, `host restore` and `host rm`.
+  - Pinned per-host SSH keys (`host rekey`), SSH forwarding turned off on every connection, per-host trust (`trusted = true|false` in `hosts.toml`) with a unified client secret/alert grant gate (`on_hosts`, interactive trust prompt, untrusted SSH `SendEnv -*` / `SetEnv` refusal and config-based `host rm` rotate list; [0062](contributing/decisions/0062-simple-host-trust.md)), `host create` for Lima, Docker (experimental) and E2B, custom provider scripts, `host doctor` with manual `sudo` hints, verified runtime delivery (`--images auto|host|laptop`, `host upgrade`), `host show`, `host set`, `host test --reconnect`, `host restore` and `host rm`.
 - **What is left:**
-  - Host tiers and the client grant ledger (`H4`, `H5`), preparing sandbox runtimes inside `host add` (`H10`), host facts, admission, named placement and `new auto` (`H11` to `H13`), health/drain (`H14`), leave and wipe (`H15`), reaching hosts behind NAT (`H16`), host rules (`H19`), machines that join (`H20`) and a machine per session (`P7.4`).
+  - Opt-in laptop SSH agent forwarding for unwalled sessions on trusted hosts (`new --ssh-agent`; sandboxes use the supervisor's memory-only SSH agent), preparing sandbox runtimes inside `host add` (`H10`), host facts, admission, named placement and `new auto` (`H11` to `H13`), health/drain (`H14`), leave and wipe (`H15`), reaching hosts behind NAT (`H16`), host rules (`H19`), machines that join (`H20`) and a machine per session (`P7.4`).
 
 ### Sessions, files, editors and agents
 

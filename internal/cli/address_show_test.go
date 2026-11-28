@@ -61,7 +61,7 @@ func TestShowOnAStoppedProviderHost(t *testing.T) {
 		{"running", "cloud: Permission denied (publickey).",
 			"Permission denied (publickey)", "Try: ssh cloud"},
 	} {
-		h.Script("ssh", "echo \""+c.ssh+"\" >&2; exit 255\n")
+		h.Script("ssh", "case \" $* \" in *\" probe.invalid\"*) exit 255;; *\" -G \"*) exit 0;; esac\necho \""+c.ssh+"\" >&2; exit 255\n")
 		if err := client.SaveHosts(context.Background(), []client.Host{{Name: "cloud", SSH: "cloud", Provider: &client.Provider{Script: provider(c.state), WakeOnAttach: true}}}); err != nil {
 			t.Fatal(err)
 		}

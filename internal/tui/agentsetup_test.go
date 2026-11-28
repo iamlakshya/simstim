@@ -125,7 +125,7 @@ func (b *fakeBackend) Secrets(_ context.Context, h client.Host) (map[string]api.
 }
 
 // SessionSecrets fetches the named secrets from the same pretend config.
-func (b *fakeBackend) SessionSecrets(_ context.Context, names []string) (map[string]api.Secret, error) {
+func (b *fakeBackend) SessionSecrets(_ context.Context, _ client.Host, names []string) (map[string]api.Secret, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}

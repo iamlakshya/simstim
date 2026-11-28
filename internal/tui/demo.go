@@ -107,7 +107,7 @@ func (b *demoBackend) Secrets(context.Context, client.Host) (map[string]api.Secr
 	return nil, nil
 }
 
-func (b *demoBackend) SessionSecrets(context.Context, []string) (map[string]api.Secret, error) {
+func (b *demoBackend) SessionSecrets(context.Context, client.Host, []string) (map[string]api.Secret, error) {
 	return nil, nil
 }
 

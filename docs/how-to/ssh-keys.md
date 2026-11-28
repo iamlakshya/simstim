@@ -76,4 +76,4 @@ Inside the sandbox, `SSH_AUTH_SOCK` points to `/run/simstim/ssh-agent.sock`. The
 - Refuses requests to add, remove or lock keys (`ssh-add -D`, `ssh-add -x`) and refuses every agent extension other than `session-bind@openssh.com`.
 - Zeroes private key material in memory when the supervisor stops.
 
-Your laptop's own SSH agent is never forwarded to any host ([decision 0034](../contributing/decisions/0034-ssh-options-on-the-command-line.md)) and never enters a sandbox.
+Your laptop's own SSH agent is never forwarded to any host ([decision 0034](../contributing/decisions/0034-ssh-options-on-the-command-line.md)) and never enters a sandbox; opt-in agent forwarding for unwalled sessions (`new --ssh-agent`) is deferred to a later release.

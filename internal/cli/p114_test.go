@@ -268,6 +268,10 @@ API_KEY = "bad"
 
 func TestNewCopyInWithSecret(t *testing.T) {
 	th := newTestHost(t)
+	th.ch.Trusted = true
+	if err := saveHost(t.Context(), th.ch); err != nil {
+		t.Fatal(err)
+	}
 	writeSettings(t, "[secrets]\nDEFERRED_SECRET = \"echo secret-over-deferred\"\n")
 
 	src := filepath.Join(t.TempDir(), "note.txt")

@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 63 |
-| To do | 36 |
+| Done | 65 |
+| To do | 34 |
 | **All** | **99** |
 
 ## Current focus
@@ -45,8 +45,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P0.8 | 0 | Day 1 | Done | Lima VMs that cannot reach the laptop's loopback |
 | P0.9 | 0 | Day 1 | Done | Watch pins that no package ecosystem covers |
 | H3 | 0 | Day 1 | Done | Pinned host keys and `host rekey` |
-| H4 | 0 | Day 1 | To do | The host ID and the tiers file |
-| H5 | 0 | Day 1 | To do | The grant gate and the grant ledger |
+| H4 | 0 | Day 1 | Done | The host ID and the tiers file |
+| H5 | 0 | Day 1 | Done | The grant gate and the grant ledger |
 | P1.1 | 1 | Day 1 | Done | Wall levels, the sandbox probe and the floor |
 | H7 | 1 | Day 1 | Done | The root step |
 | P1.2 | 1 | Day 1 | Done | The link |

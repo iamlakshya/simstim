@@ -110,6 +110,7 @@ func TestResumeSecretsAndErrors(t *testing.T) {
 			}
 		}
 	}
+	h.host.Trusted = true
 	h.host.Secrets = []string{"TOKEN"}
 	hs.be.secrets = map[string]api.Secret{"TOKEN": "t0k", "OTHER": "x", "GITHUB_TOKEN": "gh"}
 	setSecrets("TOKEN", "GITHUB_TOKEN")

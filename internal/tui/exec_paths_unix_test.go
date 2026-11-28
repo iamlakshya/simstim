@@ -70,7 +70,7 @@ func TestExecEntryPointsStopWhenInputCannotResume(t *testing.T) {
 printf 'stdio-ok\n' > "$TEST_EXEC_RECORD"
 `
 			h.Script("fake-editor", script)
-			h.Script("ssh", script)
+			h.Script("ssh", "case \" $* \" in *\" probe.invalid\"*) exit 255;; *\" -G \"*) exit 0;; esac\n"+script)
 			h.Script("ssh-keygen", script)
 			t.Setenv("EDITOR", filepath.Join(h.Root, "bin", "fake-editor"))
 			t.Setenv("VISUAL", "")

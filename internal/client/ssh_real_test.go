@@ -292,3 +292,65 @@ func TestProxyJumpHopIsHardened(t *testing.T) {
 	// The hop reads only the generated config: forwarding is off there too.
 	checkOff(t, "the hop", sshValues(t, []string{"-F", wrapper}))
 }
+
+// On an untrusted host, real ssh -G clears every SendEnv from the user's
+// config down to LANG and LC_*, and any SetEnv line stops Start, Run, Shell,
+// Forward and GitSSHCommand with grant_refused. A trusted host keeps its
+// SendEnv and allows SetEnv (isolation spec 14.8.5).
+func TestUntrustedHostClearsSendEnvAndRefusesSetEnv(t *testing.T) {
+	userSSH := realSSH(t)
+	writeFile(t, filepath.Join(userSSH, "config"), "SendEnv AWS_* TOP_SECRET\nHost box.invalid\n    SendEnv MORE_SECRET\n")
+
+	untrusted := Host{Name: "box", SSH: "box.invalid", Trusted: false}
+	wUntrusted, err := writeWrapper(untrusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals := sshValues(t, []string{"-F", wUntrusted})
+	if !slices.Equal(vals["sendenv"], []string{"LANG", "LC_*"}) {
+		t.Errorf("untrusted sendenv = %q, want [LANG LC_*]", vals["sendenv"])
+	}
+
+	trusted := Host{Name: "own", SSH: "box.invalid", Trusted: true}
+	wTrusted, err := writeWrapper(trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tVals := sshValues(t, []string{"-F", wTrusted})
+	if !slices.Contains(tVals["sendenv"], "AWS_*") || !slices.Contains(tVals["sendenv"], "MORE_SECRET") {
+		t.Errorf("trusted sendenv lost user SendEnv: %q", tVals["sendenv"])
+	}
+
+	// SetEnv stops every SSH entry point on an untrusted host.
+	writeFile(t, filepath.Join(userSSH, "config"), "Host box.invalid\n    SetEnv SECRET_TOKEN=1\n")
+	sUntrusted := &SSH{Host: untrusted}
+	ctx := context.Background()
+	var ue *UserError
+	if _, err := sUntrusted.Start(ctx, "true"); !errors.As(err, &ue) || ue.Code != "grant_refused" || !strings.Contains(ue.Msg, "SetEnv SECRET_TOKEN=1") {
+		t.Errorf("Start with SetEnv on untrusted = %#v, want grant_refused", err)
+	}
+	if _, err := sUntrusted.Run(ctx, "true", nil); !errors.As(err, &ue) || ue.Code != "grant_refused" {
+		t.Errorf("Run with SetEnv on untrusted = %#v, want grant_refused", err)
+	}
+	if _, err := sUntrusted.Shell(ctx); !errors.As(err, &ue) || ue.Code != "grant_refused" {
+		t.Errorf("Shell with SetEnv on untrusted = %#v, want grant_refused", err)
+	}
+	if _, err := sUntrusted.Forward(ctx, []ForwardPair{{Local: 45678, RemoteHost: "127.0.0.1", Remote: 3000}}); !errors.As(err, &ue) || ue.Code != "grant_refused" {
+		t.Errorf("Forward with SetEnv on untrusted = %#v, want grant_refused", err)
+	}
+	if _, err := GitSSHCommand(untrusted); !errors.As(err, &ue) || ue.Code != "grant_refused" {
+		t.Errorf("GitSSHCommand with SetEnv on untrusted = %#v, want grant_refused", err)
+	}
+
+	// Trusted host allows SetEnv.
+	sTrusted := &SSH{Host: trusted}
+	if _, err := sTrusted.Shell(ctx); err != nil {
+		t.Errorf("Shell with SetEnv on trusted = %v, want nil", err)
+	}
+	if _, err := sTrusted.Forward(ctx, []ForwardPair{{Local: 45678, RemoteHost: "127.0.0.1", Remote: 3000}}); err != nil {
+		t.Errorf("Forward with SetEnv on trusted = %v, want nil", err)
+	}
+	if _, err := GitSSHCommand(trusted); err != nil {
+		t.Errorf("GitSSHCommand with SetEnv on trusted = %v, want nil", err)
+	}
+}

@@ -79,7 +79,7 @@ func TestInteractiveCommandsUseOuterTerminalHandoff(t *testing.T) {
 					script += "exit 7\n"
 				}
 				h.Script("fake-editor", script)
-				h.Script("ssh", script)
+				h.Script("ssh", "case \" $* \" in *\" probe.invalid\"*) exit 255;; *\" -G \"*) exit 0;; esac\n"+script)
 				h.Script("ssh-keygen", script)
 				t.Setenv("EDITOR", filepath.Join(h.Root, "bin", "fake-editor"))
 				t.Setenv("VISUAL", "")

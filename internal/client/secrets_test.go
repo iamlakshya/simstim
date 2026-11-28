@@ -83,7 +83,16 @@ func TestSecretNames(t *testing.T) {
 }
 
 func TestRequireSecrets(t *testing.T) {
-	c := &Conn{Host: Host{Name: "old"}}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Untrusted host refuses secrets even when the helper supports them.
+	untrusted := &Conn{Host: Host{Name: "untrusted"}, Features: []string{"secrets"}}
+	err := untrusted.RequireSecrets(NewArgs{Secrets: map[string]api.Secret{"A": "x"}})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "grant_refused" || ue.Kind != KindRefused {
+		t.Fatalf("untrusted RequireSecrets = %#v, want grant_refused", err)
+	}
+
+	c := &Conn{Host: Host{Name: "old", Trusted: true}}
 	if err := c.RequireSecrets(NewArgs{}); err != nil {
 		t.Fatal(err)
 	}

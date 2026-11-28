@@ -16,13 +16,22 @@ import (
 // a host the way the client does: through the client's own SSH config and
 // shared connection, with no forwarding.
 func GitSSHCommand(h Host) (string, error) {
+	return GitSSHCommandContext(context.Background(), h)
+}
+
+// GitSSHCommandContext is GitSSHCommand bounded by ctx.
+func GitSSHCommandContext(ctx context.Context, h Host) (string, error) {
 	s := &SSH{Host: h}
 	args, err := s.baseArgs()
 	if err != nil {
 		return "", err
 	}
+	args = append(args, NoPortForwards()...)
+	if err := s.checkUntrustedSetEnv(ctx, args); err != nil {
+		return "", err
+	}
 	parts := []string{"ssh"}
-	for _, a := range append(args, NoPortForwards()...) {
+	for _, a := range args {
 		parts = append(parts, shellWord(a))
 	}
 	return strings.Join(parts, " "), nil

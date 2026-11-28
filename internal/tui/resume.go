@@ -47,12 +47,12 @@ func (m *Model) resumeSelected() tea.Cmd {
 		m.resuming = map[sessKey]bool{}
 	}
 	m.resuming[key] = true
-	c, be := h.conn, m.be
+	c, be, host := h.conn, m.be, h.host
 	resume := m.bgCmd(func(ctx context.Context) tea.Msg {
 		// The host stops the old holder and its unit, then waits for the start.
 		cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
-		secrets, err := be.SessionSecrets(cctx, names)
+		secrets, err := be.SessionSecrets(cctx, host, names)
 		if err != nil {
 			return resumedMsg{key: key, err: err}
 		}

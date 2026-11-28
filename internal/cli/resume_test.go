@@ -115,6 +115,10 @@ func sessionState(t *testing.T, id string) string {
 // until then its command does not run.
 func TestResumeFetchesOnlyTheHostsSecrets(t *testing.T) {
 	th := newTestHost(t)
+	th.ch.Trusted = true
+	if err := saveHost(t.Context(), th.ch); err != nil {
+		t.Fatal(err)
+	}
 	fetched := filepath.Join(th.h.Home, "fetched")
 	writeSettings(t, "[secrets]\nGITHUB_TOKEN = \"touch '"+fetched+"'; echo gh\"\n")
 	id := newSession(t, "short", "sleep", "60")

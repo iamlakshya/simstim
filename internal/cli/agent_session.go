@@ -60,7 +60,7 @@ func tryReuseFolderSession(cmd *cobra.Command, h client.Host, a agents.Agent, la
 	}
 	say(cmd, "Resuming %s on %s…\n", shownShort(nameOf(*s)), shownShort(h.Name))
 	f := found{host: h, conn: conn, list: list, s: s}
-	res, now, err := resumeRacing(ctx, f, resumeArgs, nil, secretTerminal(cmd))
+	res, now, err := resumeRacing(ctx, cmd, f, resumeArgs, nil, secretTerminal(cmd))
 	if now != nil {
 		return now, nil
 	}
@@ -96,7 +96,7 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 	var values map[string]api.Secret
 	var secretBinds map[string]api.SecretBind
 	if wallResolved {
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, h, newOpts{agent: a.Kind}, wallPlan.Level)
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, &h, nil, newOpts{agent: a.Kind}, wallPlan.Level)
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +118,7 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 			cancel()
 			return nil, err
 		}
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, h, newOpts{agent: a.Kind}, wallPlan.Level)
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, &h, conn, newOpts{agent: a.Kind}, wallPlan.Level)
 		if err != nil {
 			cancel()
 			return nil, err

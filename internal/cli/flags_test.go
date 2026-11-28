@@ -307,6 +307,10 @@ func TestListFlagsAcceptRepeatedAndCommas(t *testing.T) {
 
 	t.Run("new --secret commas and repeated", func(t *testing.T) {
 		th := newTestHost(t)
+		th.ch.Trusted = true
+		if err := saveHost(t.Context(), th.ch); err != nil {
+			t.Fatal(err)
+		}
 		writeSettings(t, "[secrets]\nONE = \"echo v1\"\nTWO = \"echo v2\"\nTHREE = \"echo v3\"\n")
 		outFile := filepath.Join(th.h.Home, "secrets.out")
 		okSaid(t, "new", "box", "--detach", "--wall", "none", "--downgrade", "--secret", "ONE,TWO", "--secret", "THREE", "--", "/bin/sh", "-c", "printf '%s,%s,%s' \"$ONE\" \"$TWO\" \"$THREE\" > "+outFile+"; exec sleep 60")
@@ -471,7 +475,11 @@ func TestC6OldFormsWorkAndWarnOnce(t *testing.T) {
 	})
 
 	t.Run("host alerts set --token-cmd and host alerts log -n", func(t *testing.T) {
-		newTestHost(t)
+		th := newTestHost(t)
+		th.ch.Trusted = true
+		if err := saveHost(t.Context(), th.ch); err != nil {
+			t.Fatal(err)
+		}
 		t.Setenv("NO_COLOR", "1")
 		out, errOut, code := mainRun(t, "host", "alerts", "set", "box", "--ntfy", "https://ntfy.example.com/t", "--token-cmd", "echo tok")
 		if code != 0 || !strings.Contains(out, "(token set)") || strings.Count(errOut, "Warning: ") != 1 || !strings.Contains(errOut, `"--token-cmd" is now "--token-command"`) {

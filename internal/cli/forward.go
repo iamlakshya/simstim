@@ -345,7 +345,7 @@ func runForward(ctx context.Context, plan forwardPlan) error {
 	for _, p := range plan.pairs {
 		fmt.Fprintf(os.Stderr, "Forwarding http://localhost:%d → %s:%d\n", p.Local, plan.host.Name, p.Remote)
 	}
-	if plan.walled && plan.firstForward {
+	if (plan.walled && plan.firstForward) || (!plan.walled && !plan.host.Trusted) {
 		fmt.Fprintf(os.Stderr, "Note: localhost shares cookies with other local apps across ports. Use http://%s.localhost:%d for a separate origin.\n", plan.sessionID, plan.pairs[0].Local)
 	}
 	fmt.Fprintln(os.Stderr, "Press Ctrl+C to stop.")

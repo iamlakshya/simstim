@@ -37,6 +37,8 @@ simstim host alerts set my-vps --ntfy https://ntfy.example.com/agents \
 
 The token is stored only on the host, in the alerts file, which only you can read. To keep it in a file of its own instead, edit the alerts file by hand and set `token_file` (see [the alerts file](#the-alerts-file)). The token file must be mode 0600 too.
 
+Alert tokens (`--token-command`) and destination URLs carrying credentials (such as Slack or Discord incoming webhooks, HTTP basic-auth userinfo or query-string tokens) are refused on untrusted hosts (`trusted = false`) before `--token-command` runs. Mark the host trusted first (`simstim host set <host> trusted=true`) if you control root on it.
+
 The alert's title names the host, and its text is the summary, such as "auth-fix on my-vps needs you". `needs_input`, `failed`, `oom`, `memory`, `link_silent`, `model_budget`, `disk_full`, `egress_blocked`, `secret_minted`, `sandbox_error` and `health_degraded` have high priority. The others have the default. Set `priority` in the file to change that.
 
 ## Set up a webhook

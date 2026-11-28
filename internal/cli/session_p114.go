@@ -350,7 +350,8 @@ func resendPendingCopies(ctx context.Context, conn *client.Conn, h client.Host, 
 func fetchNewSecretsAndSSHKeys(
 	cmd *cobra.Command,
 	settings client.Settings,
-	h client.Host,
+	h *client.Host,
+	conn *client.Conn,
 	wl, inSession string,
 	secretNames, cliSSHKeys []string,
 ) ([]string, map[string]api.Secret, error) {
@@ -366,14 +367,24 @@ func fetchNewSecretsAndSSHKeys(
 			}
 		}
 		if walled {
+			var hostKeys []string
+			if h.Sandbox != nil {
+				hostKeys = h.Sandbox.SSHKeys
+			}
 			var err error
-			sshKeyNames, err = client.ResolveSSHKeys(settings, h, cliSSHKeys)
+			sshKeyNames, err = client.MergeSSHKeyLayers(settings.Sandbox.SSHKeys, hostKeys, cliSSHKeys)
 			if err != nil {
+				return nil, nil, err
+			}
+			if err := client.ValidateSSHKeyNames(settings, sshKeyNames); err != nil {
 				return nil, nil, err
 			}
 		}
 	}
 	fetchNames := append(append([]string(nil), secretNames...), sshKeyNames...)
+	if err := ensureSecretGrant(cmd.Context(), cmd, settings, h, fetchNames, conn); err != nil {
+		return nil, nil, err
+	}
 	values, err := client.FetchSecrets(cmd.Context(), settings, fetchNames, secretTerminal(cmd))
 	if err != nil {
 		return nil, nil, err
