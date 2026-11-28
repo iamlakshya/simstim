@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
-	"sync"
+	"strconv"
 	"sync/atomic"
 	"time"
 )
@@ -25,6 +25,8 @@ type interceptReqState struct {
 	redactedPath string
 	decRule      string
 	decAudit     string
+	secretName   string
+	boundHost    bool
 	upReader     *uploadBudgetReader
 	reqBytes     int64
 	audited      atomic.Bool
@@ -183,12 +185,19 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	if used, limit, ok := s.checkUploadBudget(target.host); !ok {
-		drainSmallBody(r)
-		body := uploadBudgetMessage(s.Engine.Session(), target.host, used, limit)
-		s.auditUploadBudget(target.host, target.port, string(ModeIntercept), canon.Method, redactedPath, 0, 0, used, limit)
-		http.Error(w, body, http.StatusForbidden)
+	inspectedBody, hasInspectedBody, sdec, ok := s.checkInterceptService(w, r, target, canon, redactedPath)
+	if !ok {
 		return
+	}
+
+	if !sdec.SkipUploadLimit {
+		if used, limit, ok := s.checkUploadBudget(target.host); !ok {
+			drainSmallBody(r)
+			body := uploadBudgetMessage(s.Engine.Session(), target.host, used, limit)
+			s.auditUploadBudget(target.host, target.port, string(ModeIntercept), canon.Method, redactedPath, 0, 0, used, limit)
+			http.Error(w, body, http.StatusForbidden)
+			return
+		}
 	}
 
 	addrs := initialAddrs
@@ -214,18 +223,89 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		redactedPath: redactedPath,
 		decRule:      dec.Rule,
 		decAudit:     auditDecision(dec),
+		boundHost:    s.Mint != nil && s.Mint.HasBoundHost(target.host),
 	}
 
 	reqCtx := withCheckedAddrs(r.Context(), addrs)
 	reqCtx = context.WithValue(reqCtx, interceptStateKey{}, state)
 	reqCopy := r.Clone(reqCtx)
-	if reqCopy.Body != nil && s.UploadBudget != nil && s.UploadBudget.Limit() > 0 {
+	if s.Mint != nil {
+		secName, serr := s.Mint.SwapRequestCredentials(target.host, reqCopy)
+		if serr != nil {
+			drainSmallBody(r)
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: target.host, Port: target.port, Mode: string(ModeIntercept),
+				Method: canon.Method, Path: redactedPath,
+				Status: http.StatusForbidden, Rule: "secret_misuse", Decision: string(ActionDeny), Why: serr.Error(),
+			})
+			http.Error(w, serr.Error(), http.StatusForbidden)
+			return
+		}
+		state.secretName = secName
+	}
+	if hasInspectedBody {
+		reqCopy.Body = io.NopCloser(bytes.NewReader(inspectedBody))
+		reqCopy.ContentLength = int64(len(inspectedBody))
+		reqCopy.TransferEncoding = nil
+		reqCopy.Header.Del("Content-Encoding")
+		reqCopy.Header.Set("Content-Length", strconv.Itoa(len(inspectedBody)))
+		state.reqBytes = int64(len(inspectedBody))
+	}
+	if !sdec.SkipUploadLimit && reqCopy.Body != nil && s.UploadBudget != nil && s.UploadBudget.Limit() > 0 {
 		state.upReader = &uploadBudgetReader{rc: reqCopy.Body, budget: s.UploadBudget, host: target.host}
 		reqCopy.Body = state.upReader
-	} else if reqCopy.ContentLength > 0 {
+	} else if !hasInspectedBody && reqCopy.ContentLength > 0 {
 		state.reqBytes = reqCopy.ContentLength
 	}
 	s.interceptProxy.ServeHTTP(w, reqCopy)
+}
+
+func (s *Server) checkInterceptService(
+	w http.ResponseWriter,
+	r *http.Request,
+	target interceptTarget,
+	canon CanonRequest,
+	redactedPath string,
+) ([]byte, bool, ServiceDecision, bool) {
+	var (
+		bodyBytes []byte
+		hasBody   bool
+	)
+	if s.Engine.NeedsServiceBody(target.host, canon.Method, canon.Path) {
+		var berr error
+		bodyBytes, berr = DecodeBoundedBody(r.Body, r.Header.Get("Content-Encoding"), MaxDecodedBodyBytes)
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		if berr != nil {
+			status := http.StatusBadRequest
+			if errors.Is(berr, ErrBodyTooLarge) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: target.host, Port: target.port, Mode: string(ModeIntercept),
+				Method: canon.Method, Path: redactedPath,
+				Status: status, Rule: "service:body", Decision: string(ActionDeny), Why: berr.Error(),
+			})
+			http.Error(w, berr.Error(), status)
+			return nil, false, ServiceDecision{}, false
+		}
+		hasBody = true
+	}
+	sdec := s.Engine.CheckServiceRequest(target.host, target.port, canon.Method, canon.Path, bodyBytes)
+	if !sdec.Allowed {
+		if !hasBody {
+			drainSmallBody(r)
+		}
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: target.host, Port: target.port, Mode: string(ModeIntercept),
+			Method: canon.Method, Path: redactedPath,
+			Status: http.StatusForbidden, Rule: sdec.Rule, Decision: string(ActionDeny), Why: sdec.Why,
+		})
+		http.Error(w, sdec.Why, http.StatusForbidden)
+		return nil, false, sdec, false
+	}
+	return bodyBytes, hasBody, sdec, true
 }
 
 func (s *Server) rewriteInterceptRequest(pr *httputil.ProxyRequest) {
@@ -243,12 +323,45 @@ func (s *Server) rewriteInterceptRequest(pr *httputil.ProxyRequest) {
 	out.RequestURI = ""
 	out.Header.Del("Proxy-Authorization")
 	out.Header.Del("Proxy-Connection")
+	if state.boundHost {
+		// Ask upstream for uncompressed responses so response scanning never
+		// needs to fight compression; modifyInterceptResponse still decodes
+		// gzip/deflate if upstream ignores Accept-Encoding (spec 7.2).
+		out.Header.Set("Accept-Encoding", "identity")
+	}
 }
 
 func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 	state, ok := resp.Request.Context().Value(interceptStateKey{}).(*interceptReqState)
 	if !ok {
 		return nil
+	}
+	mintedCount := 0
+	if state.boundHost && s.Mint != nil && resp.Body != nil && resp.Body != http.NoBody {
+		data, err := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
+		if err != nil {
+			return fmt.Errorf("decode bound host response: %w", err)
+		}
+		scanned, _, minted := s.Mint.ScanAndMintResponse(state.host, data)
+		resp.Body = io.NopCloser(bytes.NewReader(scanned))
+		resp.ContentLength = int64(len(scanned))
+		resp.Header.Del("Content-Encoding")
+		resp.Header.Set("Content-Length", strconv.Itoa(len(scanned)))
+		if len(minted) > 0 {
+			mintedCount = len(minted)
+			s.Redactor.Merge(s.Mint.RedactMap())
+			ids := make([]string, 0, len(minted))
+			for _, m := range minted {
+				ids = append(ids, m.PatternID)
+			}
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: state.host, Port: state.port, Mode: string(ModeIntercept),
+				Method: state.canon.Method, Path: state.redactedPath,
+				Status: resp.StatusCode, Rule: "secret_minted", Secret: state.secretName,
+				Decision: string(ActionAllow), Minted: mintedCount,
+				Why: fmt.Sprintf("replaced %d minted credential(s): %v", mintedCount, ids),
+			})
+		}
 	}
 	emit := func(down int64) {
 		if state.audited.Swap(true) {
@@ -264,7 +377,8 @@ func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 			Kind: "net", Host: state.host, Port: state.port, Mode: string(ModeIntercept),
 			Method: state.canon.Method, Path: state.redactedPath,
 			Status: resp.StatusCode, Up: upBytes, Down: down,
-			Rule: state.decRule, Decision: state.decAudit,
+			Rule: state.decRule, Secret: state.secretName, Decision: state.decAudit,
+			Minted: mintedCount,
 		})
 	}
 	if resp.Body == nil || resp.Body == http.NoBody {
@@ -318,76 +432,4 @@ func drainSmallBody(r *http.Request) {
 	if r.ContentLength > 0 && r.ContentLength <= maxDrainRejectBodyBytes {
 		_, _ = io.CopyN(io.Discard, r.Body, r.ContentLength)
 	}
-}
-
-// tlsCloseConn clears any expired write deadline before closing the underlying
-// connection. crypto/tls.Conn.closeNotify sets SetWriteDeadline(time.Now())
-// immediately before calling c.conn.Close() so subsequent writes fail, but on
-// link.Stream an expired write deadline makes Close skip its linger and reset
-// the stream, dropping already-queued HTTP response bytes and close_notify.
-type tlsCloseConn struct {
-	net.Conn
-	canceled func() bool
-}
-
-func (c *tlsCloseConn) Close() error {
-	if c.canceled == nil || !c.canceled() {
-		_ = c.SetWriteDeadline(time.Time{})
-	}
-	return c.Conn.Close() //nolint:wrapcheck // net.Conn.Close preserves underlying error directly
-}
-
-type replayConn struct {
-	net.Conn
-	buf io.Reader
-}
-
-func (c *replayConn) Read(p []byte) (int, error) {
-	if c.buf != nil {
-		n, err := c.buf.Read(p)
-		if errors.Is(err, io.EOF) {
-			c.buf = nil
-			if n > 0 {
-				return n, nil
-			}
-			return c.Conn.Read(p) //nolint:wrapcheck // net.Conn.Read preserves io.EOF and net errors
-		}
-		return n, err //nolint:wrapcheck // net.Conn.Read preserves io.EOF and net errors
-	}
-	return c.Conn.Read(p) //nolint:wrapcheck // net.Conn.Read preserves io.EOF and net errors
-}
-
-type singleConnListener struct {
-	mu     sync.Mutex
-	conn   net.Conn
-	closed chan struct{}
-	once   sync.Once
-}
-
-func newSingleConnListener(conn net.Conn) *singleConnListener {
-	return &singleConnListener{
-		conn:   conn,
-		closed: make(chan struct{}),
-	}
-}
-
-func (l *singleConnListener) Accept() (net.Conn, error) {
-	l.mu.Lock()
-	c := l.conn
-	l.conn = nil
-	l.mu.Unlock()
-	if c != nil {
-		return c, nil
-	}
-	<-l.closed
-	return nil, net.ErrClosed
-}
-
-func (l *singleConnListener) Close() error {
-	l.once.Do(func() { close(l.closed) })
-	return nil
-}
-
-func (l *singleConnListener) Addr() net.Addr {
-	return listenerAddr("intercept-tls")
 }

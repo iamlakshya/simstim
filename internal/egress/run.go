@@ -38,6 +38,7 @@ type StreamHeader struct {
 type StartArgs struct {
 	PolicyTOML     string               `json:"policy_toml,omitempty"`
 	Session        string               `json:"session,omitempty"`
+	SessionID      string               `json:"session_id,omitempty"`
 	Agent          string               `json:"agent,omitempty"`
 	DNSMode        DNSMode              `json:"dns_mode,omitempty"`
 	ExposedSecrets map[string]string    `json:"exposed_secrets,omitempty"`
@@ -164,26 +165,13 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 			return nil, fmt.Errorf("egress: decode init args: %w", err)
 		}
 	}
-	cfg := Config{Session: args.Session, Agent: args.Agent}
-	if args.PolicyTOML != "" {
-		parsed, err := ParsePolicy([]byte(args.PolicyTOML))
-		if err != nil {
-			_ = w.WriteJSON(proto.TResponse, proto.Response{
-				ID:    req.ID,
-				Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the session policy TOML"},
-			})
-			return nil, err
-		}
-		cfg = parsed
-		if cfg.Session == "" {
-			cfg.Session = args.Session
-		}
-		if cfg.Agent == "" {
-			cfg.Agent = args.Agent
-		}
-	}
-	if cfg.Session == "" {
-		cfg.Session = id
+	cfg, err := buildInitConfig(args, id)
+	if err != nil {
+		_ = w.WriteJSON(proto.TResponse, proto.Response{
+			ID:    req.ID,
+			Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the session policy TOML"},
+		})
+		return nil, err
 	}
 	eng, err := NewEngine(cfg)
 	if err != nil {
@@ -195,18 +183,29 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 	}
 
 	secrets := NewSecretStore()
+	mint, err := NewMintRegistry()
+	if err != nil {
+		secrets.Close()
+		_ = w.WriteJSON(proto.TResponse, proto.Response{
+			ID:    req.ID,
+			Error: &proto.Error{Code: "init_failed", Message: err.Error(), Hint: "check embedded secret patterns"},
+		})
+		return nil, err
+	}
 	if len(args.BoundSecrets) > 0 {
-		if err := secrets.Arm(args.BoundSecrets); err != nil {
+		if err := armCredentials(secrets, mint, eng, args.BoundSecrets); err != nil {
 			secrets.Close()
+			mint.Close()
 			_ = w.WriteJSON(proto.TResponse, proto.Response{
 				ID:    req.ID,
-				Error: &proto.Error{Code: "bad_secret", Message: err.Error(), Hint: "check the bound secret route, header and value"},
+				Error: &proto.Error{Code: "bad_secret", Message: err.Error(), Hint: "check the bound secret route, hosts, header and value"},
 			})
 			return nil, err
 		}
 	}
 	redactor := NewRedactor(args.ExposedSecrets)
 	redactor.Merge(secrets.RedactMap())
+	redactor.Merge(mint.RedactMap())
 
 	usage := NewUsageTracker()
 	if args.InitialUsage != nil {
@@ -217,6 +216,7 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 		Engine:        eng,
 		Redactor:      redactor,
 		Secrets:       secrets,
+		Mint:          mint,
 		Usage:         usage,
 		GatewayRoutes: args.GatewayRoutes,
 		DNSMode:       args.DNSMode,
@@ -227,35 +227,11 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 			_ = w.WriteJSON(proto.TEvent, ev)
 		},
 	}
-	if baseOpts != nil {
-		opts.Addrs = baseOpts.Addrs
-		opts.Dialer = baseOpts.Dialer
-		opts.UploadBudget = baseOpts.UploadBudget
-		opts.CA = baseOpts.CA
-		opts.UpstreamTLS = baseOpts.UpstreamTLS
-		opts.SNITimeout = baseOpts.SNITimeout
-		opts.NonproxyHandler = baseOpts.NonproxyHandler
-		opts.GatewayTLS = baseOpts.GatewayTLS
-		opts.HoldClock = baseOpts.HoldClock
-		opts.Holds = baseOpts.Holds
-		if baseOpts.HoldSink != nil {
-			prev := opts.HoldSink
-			ext := baseOpts.HoldSink
-			opts.HoldSink = func(ev HoldStateEvent) {
-				prev(ev)
-				ext(ev)
-			}
-		}
-		if len(opts.GatewayRoutes) == 0 {
-			opts.GatewayRoutes = baseOpts.GatewayRoutes
-		}
-		if baseOpts.Dialer != nil && baseOpts.Dialer.Engine == nil {
-			baseOpts.Dialer.Engine = eng
-		}
-	}
+	applyBaseServerOpts(&opts, baseOpts, eng, redactor, args.BoundSecrets)
 	srv, err := NewServer(opts)
 	if err != nil {
 		secrets.Close()
+		mint.Close()
 		_ = w.WriteJSON(proto.TResponse, proto.Response{
 			ID:    req.ID,
 			Error: &proto.Error{Code: "init_failed", Message: err.Error(), Hint: "check host network interfaces"},
@@ -384,4 +360,91 @@ func serveCtlLoop(r *bufio.Reader, w *proto.Writer, srv *Server, id string) {
 
 func handleCtlRequest(req proto.Request, srv *Server, id string) proto.Response {
 	return dispatchCtlRequest(req, srv, id)
+}
+
+func buildInitConfig(args StartArgs, id string) (Config, error) {
+	cfg := Config{Session: args.Session, SessionID: args.SessionID, Agent: args.Agent}
+	if args.PolicyTOML != "" {
+		parsed, err := ParsePolicy([]byte(args.PolicyTOML))
+		if err != nil {
+			return Config{}, err
+		}
+		cfg = parsed
+		if cfg.Session == "" {
+			cfg.Session = args.Session
+		}
+		if cfg.SessionID == "" {
+			cfg.SessionID = args.SessionID
+		}
+		if cfg.Agent == "" {
+			cfg.Agent = args.Agent
+		}
+	}
+	if cfg.Session == "" {
+		cfg.Session = id
+	}
+	if cfg.SessionID == "" {
+		cfg.SessionID = id
+	}
+	return cfg, nil
+}
+
+func applyBaseServerOpts(opts, base *ServerOptions, eng *Engine, redactor *Redactor, bound []BoundCredential) {
+	if base == nil {
+		return
+	}
+	opts.Addrs = base.Addrs
+	opts.Dialer = base.Dialer
+	opts.UploadBudget = base.UploadBudget
+	opts.CA = base.CA
+	opts.UpstreamTLS = base.UpstreamTLS
+	opts.SNITimeout = base.SNITimeout
+	opts.NonproxyHandler = base.NonproxyHandler
+	opts.GatewayTLS = base.GatewayTLS
+	opts.HoldClock = base.HoldClock
+	opts.Holds = base.Holds
+	if base.HoldSink != nil {
+		prev := opts.HoldSink
+		ext := base.HoldSink
+		opts.HoldSink = func(ev HoldStateEvent) {
+			prev(ev)
+			ext(ev)
+		}
+	}
+	if base.Mint != nil {
+		opts.Mint = base.Mint
+		if len(bound) > 0 {
+			_ = armCredentials(nil, base.Mint, eng, bound)
+		}
+		redactor.Merge(base.Mint.RedactMap())
+	}
+	if len(opts.GatewayRoutes) == 0 {
+		opts.GatewayRoutes = base.GatewayRoutes
+	}
+	if base.Dialer != nil && base.Dialer.Engine == nil {
+		base.Dialer.Engine = eng
+	}
+}
+
+func armCredentials(secrets *SecretStore, mint *MintRegistry, eng *Engine, creds []BoundCredential) error {
+	if secrets != nil {
+		if err := secrets.Arm(creds); err != nil {
+			return err
+		}
+	}
+	if mint == nil {
+		return nil
+	}
+	for _, c := range creds {
+		if len(c.Hosts) == 0 {
+			continue
+		}
+		if _, err := mint.RegisterBoundHostSentinel(c.Hosts, c.Name, c.Header, c.Format, string(c.Value), c.Sentinel); err != nil {
+			return err
+		}
+		if eng != nil {
+			eng.RegisterBoundHosts(c.Hosts)
+		}
+	}
+	return nil
 }

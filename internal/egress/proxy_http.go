@@ -1,21 +1,26 @@
 package egress
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/elazarl/goproxy"
 )
 
 type httpAuditMeta struct {
-	host     string
-	port     int
-	method   string
-	path     string
-	rule     string
-	decision string
-	upReader *uploadBudgetReader
+	host       string
+	port       int
+	method     string
+	path       string
+	rule       string
+	decision   string
+	secretName string
+	boundHost  bool
+	upReader   *uploadBudgetReader
 }
 
 func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -84,10 +89,17 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 		return r, textResponse(r, http.StatusForbidden, body+"\n")
 	}
 
-	if used, limit, ok := s.checkUploadBudget(normHost); !ok {
-		body := uploadBudgetMessage(s.Engine.Session(), normHost, used, limit)
-		s.auditUploadBudget(normHost, port, string(ModeHTTP), r.Method, redactedPath, 0, 0, used, limit)
-		return r, textResponse(r, http.StatusForbidden, body+"\n")
+	inspectedBody, hasInspectedBody, sdec, denyResp := s.checkHTTPService(r, normHost, port, canon, redactedPath)
+	if denyResp != nil {
+		return r, denyResp
+	}
+
+	if !sdec.SkipUploadLimit {
+		if used, limit, ok := s.checkUploadBudget(normHost); !ok {
+			body := uploadBudgetMessage(s.Engine.Session(), normHost, used, limit)
+			s.auditUploadBudget(normHost, port, string(ModeHTTP), r.Method, redactedPath, 0, 0, used, limit)
+			return r, textResponse(r, http.StatusForbidden, body+"\n")
+		}
 	}
 
 	addrs, err := s.Dialer.ResolveAndCheck(r.Context(), normHost, port)
@@ -100,17 +112,87 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 		return r, textResponse(r, status, err.Error()+"\n")
 	}
 
+	secName, boundHost, secResp := s.applyHTTPBoundSecrets(r, normHost, port, canon.Method, redactedPath)
+	if secResp != nil {
+		return r, secResp
+	}
+	if hasInspectedBody {
+		r.Body = io.NopCloser(bytes.NewReader(inspectedBody))
+		r.ContentLength = int64(len(inspectedBody))
+		r.TransferEncoding = nil
+		r.Header.Del("Content-Encoding")
+		r.Header.Set("Content-Length", strconv.Itoa(len(inspectedBody)))
+	}
+
 	var upReader *uploadBudgetReader
-	if r.Body != nil && s.UploadBudget != nil && s.UploadBudget.Limit() > 0 {
+	if !sdec.SkipUploadLimit && r.Body != nil && s.UploadBudget != nil && s.UploadBudget.Limit() > 0 {
 		upReader = &uploadBudgetReader{rc: r.Body, budget: s.UploadBudget, host: normHost}
 		r.Body = upReader
 	}
 	r = r.WithContext(withCheckedAddrs(r.Context(), addrs))
 	ctx.UserData = httpAuditMeta{
 		host: normHost, port: port, method: canon.Method, path: redactedPath,
-		rule: dec.Rule, decision: auditDecision(dec), upReader: upReader,
+		rule: dec.Rule, decision: auditDecision(dec), secretName: secName, boundHost: boundHost, upReader: upReader,
 	}
 	return r, nil
+}
+
+func (s *Server) checkHTTPService(r *http.Request, host string, port int, canon CanonRequest, redactedPath string) ([]byte, bool, ServiceDecision, *http.Response) {
+	var (
+		bodyBytes []byte
+		hasBody   bool
+	)
+	if s.Engine.NeedsServiceBody(host, canon.Method, canon.Path) {
+		var berr error
+		bodyBytes, berr = DecodeBoundedBody(r.Body, r.Header.Get("Content-Encoding"), MaxDecodedBodyBytes)
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		if berr != nil {
+			status := http.StatusBadRequest
+			if errors.Is(berr, ErrBodyTooLarge) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: host, Port: port, Mode: string(ModeHTTP), Method: canon.Method,
+				Path: redactedPath, Status: status, Rule: "service:body", Decision: string(ActionDeny), Why: berr.Error(),
+			})
+			return nil, false, ServiceDecision{}, textResponse(r, status, berr.Error()+"\n")
+		}
+		hasBody = true
+	}
+	sdec := s.Engine.CheckServiceRequest(host, port, canon.Method, canon.Path, bodyBytes)
+	if !sdec.Allowed {
+		if !hasBody {
+			drainSmallBody(r)
+		}
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: string(ModeHTTP), Method: canon.Method,
+			Path: redactedPath, Status: http.StatusForbidden, Rule: sdec.Rule, Decision: string(ActionDeny), Why: sdec.Why,
+		})
+		return nil, false, sdec, textResponse(r, http.StatusForbidden, sdec.Why+"\n")
+	}
+	return bodyBytes, hasBody, sdec, nil
+}
+
+func (s *Server) applyHTTPBoundSecrets(r *http.Request, host string, port int, method, redactedPath string) (string, bool, *http.Response) {
+	boundHost := s.Mint != nil && s.Mint.HasBoundHost(host)
+	secName := ""
+	if s.Mint != nil {
+		var serr error
+		secName, serr = s.Mint.SwapRequestCredentials(host, r)
+		if serr != nil {
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: host, Port: port, Mode: string(ModeHTTP), Method: method,
+				Path: redactedPath, Status: http.StatusForbidden, Rule: "secret_misuse", Decision: string(ActionDeny), Why: serr.Error(),
+			})
+			return "", boundHost, textResponse(r, http.StatusForbidden, serr.Error()+"\n")
+		}
+	}
+	if boundHost {
+		r.Header.Set("Accept-Encoding", "identity")
+	}
+	return secName, boundHost, nil
 }
 
 func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
@@ -142,6 +224,27 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 		})
 		return textResponse(ctx.Req, status, why+"\n")
 	}
+	mintedCount := 0
+	if meta.boundHost && s.Mint != nil && resp.Body != nil && resp.Body != http.NoBody {
+		data, derr := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
+		if derr != nil {
+			return textResponse(ctx.Req, http.StatusBadGateway, derr.Error()+"\n")
+		}
+		scanned, _, minted := s.Mint.ScanAndMintResponse(meta.host, data)
+		resp.Body = io.NopCloser(bytes.NewReader(scanned))
+		resp.ContentLength = int64(len(scanned))
+		resp.Header.Del("Content-Encoding")
+		resp.Header.Set("Content-Length", strconv.Itoa(len(scanned)))
+		if len(minted) > 0 {
+			mintedCount = len(minted)
+			s.Redactor.Merge(s.Mint.RedactMap())
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
+				Method: meta.method, Path: meta.path, Status: resp.StatusCode,
+				Rule: "secret_minted", Secret: meta.secretName, Decision: string(ActionAllow), Minted: mintedCount,
+			})
+		}
+	}
 	upBytes := func() int64 {
 		if meta.upReader != nil {
 			if uploaded, _, _, _ := meta.upReader.snapshot(); uploaded > 0 {
@@ -157,7 +260,7 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
 			Method: meta.method, Path: meta.path, Status: resp.StatusCode,
-			Up: upBytes(), Rule: meta.rule, Decision: meta.decision,
+			Up: upBytes(), Rule: meta.rule, Secret: meta.secretName, Decision: meta.decision, Minted: mintedCount,
 		})
 		return resp
 	}
@@ -167,7 +270,7 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 			s.emitAudit(AuditEvent{
 				Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
 				Method: meta.method, Path: meta.path, Status: resp.StatusCode,
-				Up: upBytes(), Down: down, Rule: meta.rule, Decision: meta.decision,
+				Up: upBytes(), Down: down, Rule: meta.rule, Secret: meta.secretName, Decision: meta.decision, Minted: mintedCount,
 			})
 		},
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -90,4 +91,27 @@ func formatPolicyTOMLError(err error) error {
 		return fmt.Errorf("egress: parse policy TOML: %s. Try: check the TOML syntax in the session policy", msg)
 	}
 	return fmt.Errorf("egress: parse policy TOML: %w. Try: check the TOML syntax in the session policy", err)
+}
+
+func compileAgentEgress(kind string) ([]rule, error) {
+	if kind == "" {
+		return nil, nil
+	}
+	a, ok := agents.Find(kind)
+	if !ok {
+		return nil, fmt.Errorf("egress: unknown agent %q. Try: check %s agents", kind, brand.Name)
+	}
+	out := make([]rule, 0, len(a.Egress))
+	for _, entry := range a.Egress {
+		host := entry
+		if i := strings.IndexByte(host, '/'); i >= 0 {
+			host = host[:i]
+		}
+		r, err := parseRule(host, false)
+		if err != nil {
+			return nil, fmt.Errorf("egress: agent %q host %q: %w", kind, entry, err)
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }

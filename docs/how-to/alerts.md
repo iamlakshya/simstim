@@ -35,7 +35,7 @@ simstim host alerts set my-vps --ntfy https://ntfy.example.com/agents \
 
 The token is stored only on the host, in the alerts file, which only you can read. To keep it in a file of its own instead, edit the alerts file by hand and set `token_file` (see [the alerts file](#the-alerts-file)). The token file must be mode 0600 too.
 
-The alert's title names the host, and its text is the summary, such as "auth-fix on my-vps needs you". `needs_input`, `failed`, `oom`, `memory` and `model_budget` have high priority. The others have the default. Set `priority` in the file to change that.
+The alert's title names the host, and its text is the summary, such as "auth-fix on my-vps needs you". `needs_input`, `failed`, `oom`, `memory`, `model_budget` and `secret_minted` have high priority. The others have the default. Set `priority` in the file to change that.
 
 ## Set up a webhook
 
@@ -146,6 +146,7 @@ A destination flag without `--add` replaces the whole file. With no destination 
 | `egress_blocked` | A walled session reached a blocked or unknown host that is waiting for your approval |
 | `model_budget` | A walled session reached `network.model_budget`, and its egress process started refusing model requests |
 | `egress_blocked` | An outbound request was held for approval or refused by policy, at most once a minute per session |
+| `secret_minted` | The egress process replaced a newly minted credential in a response from a bound host with an in-memory sentinel |
 | `sandbox_ready` | A sandbox started and its guest init answered |
 | `sandbox_stopped` | A sandbox stopped via `stop`, idle stop or `sandbox.max_run` |
 | `sandbox_error` | A sandbox failed to start or its wall exited unexpectedly |

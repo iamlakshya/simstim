@@ -33,6 +33,7 @@ func TestSummary(t *testing.T) {
 		{Event{Event: ModelBudget, Session: s}, "api-tests on box reached its model token budget"},
 		{Event{Event: WallDowngraded, Session: s, Usage: "none, below process"}, "api-tests on box started below its wall floor (none, below process)"},
 		{Event{Event: WallDowngraded, Session: s}, "api-tests on box started below its wall floor"},
+		{Event{Event: SecretMinted, Session: s}, "api-tests on box received a newly minted credential (replaced with a sentinel)"},
 	}
 	for _, c := range cases {
 		c.ev.Host = "box"

@@ -21,6 +21,7 @@ type ServerOptions struct {
 	Dialer          *SafeDialer
 	Redactor        *Redactor
 	Secrets         *SecretStore
+	Mint            *MintRegistry
 	Usage           *UsageTracker
 	UploadBudget    *UploadBudget
 	CA              *SessionCA  // optional override; nil generates a fresh per-session CA in memory
@@ -45,6 +46,7 @@ type Server struct {
 	Dialer       *SafeDialer
 	Redactor     *Redactor
 	Secrets      *SecretStore
+	Mint         *MintRegistry
 	Usage        *UsageTracker
 	UploadBudget *UploadBudget
 	CA           *SessionCA
@@ -88,6 +90,17 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	if secrets == nil {
 		secrets = NewSecretStore()
 	}
+	mint := opts.Mint
+	if mint == nil {
+		var err error
+		mint, err = NewMintRegistry()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if bh := mint.BoundHosts(); len(bh) > 0 {
+		opts.Engine.RegisterBoundHosts(bh)
+	}
 	usage := opts.Usage
 	if usage == nil {
 		usage = NewUsageTracker()
@@ -122,6 +135,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		Dialer:       dialer,
 		Redactor:     redactor,
 		Secrets:      secrets,
+		Mint:         mint,
 		Usage:        usage,
 		UploadBudget: uploadBudget,
 		CA:           ca,
@@ -146,6 +160,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			Engine:    opts.Engine,
 			Dialer:    dialer,
 			Secrets:   secrets,
+			Mint:      mint,
 			Usage:     usage,
 			Redactor:  redactor,
 			Audit:     opts.Audit,
@@ -174,6 +189,9 @@ func (s *Server) Close() {
 	}
 	if s.Secrets != nil {
 		s.Secrets.Close()
+	}
+	if s.Mint != nil {
+		s.Mint.Close()
 	}
 	if s.CA != nil {
 		s.CA.Close()
@@ -281,11 +299,13 @@ func (s *Server) handleConnect(host string, ctx *goproxy.ProxyCtx) (*goproxy.Con
 		return goproxy.RejectConnect, host
 	}
 
-	if used, limit, ok := s.checkUploadBudget(normHost); !ok {
-		body := uploadBudgetMessage(s.Engine.Session(), normHost, used, limit)
-		s.auditUploadBudget(normHost, port, string(ModeSplice), http.MethodConnect, "", 0, 0, used, limit)
-		ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, body+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
-		return goproxy.RejectConnect, host
+	if dec.Mode != ModeIntercept {
+		if used, limit, ok := s.checkUploadBudget(normHost); !ok {
+			body := uploadBudgetMessage(s.Engine.Session(), normHost, used, limit)
+			s.auditUploadBudget(normHost, port, string(ModeSplice), http.MethodConnect, "", 0, 0, used, limit)
+			ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, body+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+			return goproxy.RejectConnect, host
+		}
 	}
 
 	addrs, err := s.Dialer.ResolveAndCheck(ctx.Req.Context(), normHost, port)

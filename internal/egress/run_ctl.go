@@ -17,6 +17,10 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 		return handleCtlAllow(req, srv)
 	case "policy.deny":
 		return handleCtlDeny(req, srv)
+	case "policy.allow_push":
+		return handleCtlPush(req, srv, srv.Engine.AllowPush)
+	case "policy.deny_push":
+		return handleCtlPush(req, srv, srv.Engine.DenyPush)
 	case "policy.rm":
 		return handleCtlRemove(req, srv)
 	case "hold.answer":
@@ -40,10 +44,11 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass secrets"}}
 		}
-		if err := srv.Secrets.Arm(a.Secrets); err != nil {
+		if err := armCredentials(srv.Secrets, srv.Mint, srv.Engine, a.Secrets); err != nil {
 			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_secret", Message: err.Error(), Hint: "check each bound credential"}}
 		}
 		srv.Redactor.Merge(srv.Secrets.RedactMap())
+		srv.Redactor.Merge(srv.Mint.RedactMap())
 		return proto.Response{ID: req.ID, OK: true}
 	case "usage":
 		res, _ := json.Marshal(srv.Usage.SnapshotWithBudget(srv.Engine.ModelBudget()))
@@ -58,9 +63,24 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 	default:
 		return proto.Response{
 			ID:    req.ID,
-			Error: &proto.Error{Code: "unknown_op", Message: fmt.Sprintf("unknown ctl op %q", req.Op), Hint: "use policy.ls, policy.allow, policy.deny, policy.rm, policy.refuse, hold.answer, policy.reload, policy.allow_tools, secrets.arm, usage, ca.cert or status"},
+			Error: &proto.Error{Code: "unknown_op", Message: fmt.Sprintf("unknown ctl op %q", req.Op), Hint: "use policy.ls, policy.allow, policy.deny, policy.allow_push, policy.deny_push, policy.rm, policy.refuse, hold.answer, policy.reload, policy.allow_tools, secrets.arm, usage, ca.cert or status"},
 		}
 	}
+}
+
+func handleCtlPush(req proto.Request, srv *Server, apply func(string) error) proto.Response {
+	var a TargetArgs
+	if err := json.Unmarshal(req.Args, &a); err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass target"}}
+	}
+	if err := apply(a.Target); err != nil {
+		if errors.Is(err, ErrPolicyLocked) {
+			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "policy_locked", Message: err.Error(), Hint: "remove any matching lock first"}}
+		}
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a repository such as github.com/owner/repo"}}
+	}
+	srv.Holds.ReconcilePolicy(true)
+	return proto.Response{ID: req.ID, OK: true}
 }
 
 func handleCtlAllow(req proto.Request, srv *Server) proto.Response {

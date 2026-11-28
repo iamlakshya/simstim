@@ -44,6 +44,7 @@ type GatewayOptions struct {
 	Engine    *Engine
 	Dialer    *SafeDialer
 	Secrets   *SecretStore
+	Mint      *MintRegistry
 	Usage     *UsageTracker
 	Redactor  *Redactor
 	Audit     AuditSink
@@ -59,6 +60,7 @@ type Gateway struct {
 	engine      *Engine
 	dialer      *SafeDialer
 	secrets     *SecretStore
+	mint        *MintRegistry
 	usage       *UsageTracker
 	redactor    *Redactor
 	audit       AuditSink
@@ -124,6 +126,11 @@ func NewGateway(opts GatewayOptions) (*Gateway, error) {
 	if err := opts.Engine.RegisterGatewayHosts(hosts); err != nil {
 		return nil, err
 	}
+	if opts.Mint != nil {
+		for _, h := range hosts {
+			opts.Mint.MarkBoundHost(h)
+		}
+	}
 
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if opts.TLSConfig != nil {
@@ -149,6 +156,7 @@ func NewGateway(opts GatewayOptions) (*Gateway, error) {
 		engine:   opts.Engine,
 		dialer:   opts.Dialer,
 		secrets:  secrets,
+		mint:     opts.Mint,
 		usage:    usage,
 		redactor: redactor,
 		audit:    opts.Audit,
@@ -371,6 +379,37 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	}
 	if resp.Body == nil {
 		onDone(0, nil)
+		return nil
+	}
+	// For non-streaming responses from bound gateway hosts, scan for echoes and
+	// newly minted credential strings (decoding gzip/deflate if upstream sent it).
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if g.mint != nil && !strings.Contains(ct, "text/event-stream") && resp.Body != http.NoBody {
+		data, derr := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
+		if derr != nil {
+			return fmt.Errorf("decode gateway response: %w", derr)
+		}
+		scanned, _, minted := g.mint.ScanAndMintResponse(state.route.upstreamHost, data)
+		resp.Body = io.NopCloser(bytes.NewReader(scanned))
+		resp.ContentLength = int64(len(scanned))
+		resp.Header.Del("Content-Encoding")
+		resp.Header.Set("Content-Length", strconv.Itoa(len(scanned)))
+		if len(minted) > 0 {
+			g.redactor.Merge(g.mint.RedactMap())
+			g.emitAudit(AuditEvent{
+				Kind: "net", Host: state.route.upstreamHost, Port: state.route.upstreamPort,
+				Mode: string(ModeGateway), Method: state.method, Path: state.redactedPath,
+				Status: resp.StatusCode, Rule: "secret_minted", Secret: state.credName,
+				Decision: string(ActionAllow), Minted: len(minted),
+			})
+		}
+		var u *TokenUsage
+		if obs != nil {
+			obs.Write(scanned)
+			res := obs.Finish()
+			u = &res
+		}
+		onDone(int64(len(scanned)), u)
 		return nil
 	}
 	wrapped, decompressed := newUsageReadCloser(resp.Body, resp.Header.Get("Content-Encoding"), obs, onDone)

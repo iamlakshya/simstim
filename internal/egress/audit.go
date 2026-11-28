@@ -34,6 +34,7 @@ type AuditEvent struct {
 	UsageKind   string      `json:"usage,omitempty"` // "reported" or "estimate"
 	BudgetUsed  int64       `json:"budget_used,omitempty"`
 	BudgetLimit int64       `json:"budget_limit,omitempty"`
+	Minted      int         `json:"minted,omitempty"`
 }
 
 // AuditSink receives audit events produced by the egress server.

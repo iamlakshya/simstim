@@ -14,12 +14,14 @@ import (
 // for a model gateway route (decision 0032). The value never enters the sandbox
 // and is never written to disk or logged.
 type BoundCredential struct {
-	Route  string       `json:"route"`            // gateway route slug, e.g. "anthropic", "openai" or "chatgpt"
-	Name   string       `json:"name"`             // secret name for audit logs, e.g. "ANTHROPIC_API_KEY"
-	Header string       `json:"header"`           // outbound header name, e.g. "x-api-key" or "Authorization"
-	Format string       `json:"format,omitempty"` // value template, e.g. "{value}" or "Bearer {value}"
-	Value  api.Secret   `json:"value"`            // redacted by fmt; kept in memory only
-	OAuth  *OAuthConfig `json:"oauth,omitempty"`  // optional refreshable OAuth metadata (decision 0059)
+	Route    string       `json:"route,omitempty"`    // gateway route slug, e.g. "anthropic", "openai" or "chatgpt"
+	Hosts    []string     `json:"hosts,omitempty"`    // optional intercepted bound hosts, e.g. ["api.github.com", "github.com"]
+	Name     string       `json:"name"`               // secret name for audit logs, e.g. "ANTHROPIC_API_KEY"
+	Header   string       `json:"header"`             // outbound header name, e.g. "x-api-key" or "Authorization"
+	Format   string       `json:"format,omitempty"`   // value template, e.g. "{value}" or "Bearer {value}"
+	Sentinel string       `json:"sentinel,omitempty"` // optional caller-chosen placeholder sentinel for host-bound credentials
+	Value    api.Secret   `json:"value"`              // redacted by fmt; kept in memory only
+	OAuth    *OAuthConfig `json:"oauth,omitempty"`    // optional refreshable OAuth metadata (decision 0059)
 }
 
 type storedCredential struct {
@@ -79,10 +81,10 @@ func NewSecretStore() *SecretStore {
 func (s *SecretStore) Arm(creds []BoundCredential) error {
 	for _, c := range creds {
 		route := normalizeRouteSlug(c.Route)
-		if route == "" {
+		if route == "" && len(c.Hosts) == 0 {
 			return fmt.Errorf("egress: bound secret %q has an empty route. Try: name a gateway route such as anthropic or openai", c.Name)
 		}
-		if strings.TrimSpace(c.Header) == "" {
+		if route != "" && strings.TrimSpace(c.Header) == "" {
 			return fmt.Errorf("egress: bound secret %q for route %q has no header. Try: set a header such as x-api-key or Authorization", c.Name, route)
 		}
 		if len(c.Value) == 0 {
@@ -94,6 +96,9 @@ func (s *SecretStore) Arm(creds []BoundCredential) error {
 	defer s.mu.Unlock()
 	for _, c := range creds {
 		route := normalizeRouteSlug(c.Route)
+		if route == "" {
+			continue
+		}
 		if prev := s.creds[route]; prev != nil {
 			clear(prev.value)
 			clear(prev.refreshToken)

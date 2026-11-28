@@ -1,0 +1,14 @@
+# Go module proxy and checksum database service rules (isolation spec 7.2, 8.6).
+# Allows GET and HEAD only.
+
+name = "goproxy"
+hosts = ["proxy.golang.org", "sum.golang.org"]
+methods = ["GET", "HEAD"]
+
+[[entries]]
+host = "proxy.golang.org"
+source = "https://go.dev/ref/mod#goproxy-protocol"
+
+[[entries]]
+host = "sum.golang.org"
+source = "https://go.dev/ref/mod#checksum-database"

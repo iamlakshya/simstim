@@ -33,6 +33,7 @@ const (
 	DiskFull        = "disk_full"        // the session exceeded disk_max or the host fell below 5% free disk
 	WallDowngraded  = "wall_downgraded"  // the session started below its host's wall floor
 	EgressBlocked   = "egress_blocked"   // a held request opened, or the model guard / registry gate refused a request
+	SecretMinted    = "secret_minted"    // a bound host returned a new credential replaced by a sentinel
 	SandboxReady    = "sandbox_ready"    // a sandbox started and its guest init answered
 	SandboxStopped  = "sandbox_stopped"  // a sandbox stopped by stop, idle_stop or max_run
 	SandboxError    = "sandbox_error"    // a sandbox failed to start, or its wall failed while running
@@ -44,14 +45,14 @@ const (
 // Kinds lists the events a config may name.
 var Kinds = []string{
 	NeedsInput, TurnDone, Exited, Failed, OOM, Memory, Started, Restored,
-	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked,
+	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted,
 	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered,
 }
 
 // DefaultEvents are sent when a config names none.
 var DefaultEvents = []string{
 	NeedsInput, TurnDone, Failed, OOM, Memory,
-	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked,
+	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted,
 	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered,
 }
 
@@ -166,6 +167,8 @@ func summary(ev Event) string {
 				s += " (" + ev.Reason + ")"
 			}
 		}
+	case SecretMinted:
+		s = on + " received a newly minted credential (replaced with a sentinel)"
 	case SandboxReady:
 		s = name + " sandbox is ready on " + ev.Host
 	case SandboxStopped:

@@ -11,19 +11,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
 
-	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 )
 
-//go:embed rules/presets.toml rules/ranges.toml rules/splice.toml rules/registries.toml rules/object_stores.toml
+//go:embed rules/presets.toml rules/ranges.toml rules/splice.toml rules/registries.toml rules/object_stores.toml rules/github.toml rules/npm.toml rules/pypi.toml rules/crates.toml rules/goproxy.toml rules/secrets-patterns.toml
 var rulesFS embed.FS
 
 // Preset names the built-in network preset of a walled session.
@@ -98,11 +95,12 @@ type Decision struct {
 // Any deny rule beats any allow rule; locked denies cannot be overridden by
 // live session grants.
 type Config struct {
-	Session string        `toml:"session"`
-	Agent   string        `toml:"agent"`
-	Sandbox SandboxConfig `toml:"sandbox"`
-	Network NetworkConfig `toml:"network"`
-	Lock    LockConfig    `toml:"lock"`
+	Session   string        `toml:"session"`
+	SessionID string        `toml:"session_id"`
+	Agent     string        `toml:"agent"`
+	Sandbox   SandboxConfig `toml:"sandbox"`
+	Network   NetworkConfig `toml:"network"`
+	Lock      LockConfig    `toml:"lock"`
 }
 
 // SandboxConfig holds sandbox-level policy fields used by the egress process.
@@ -116,6 +114,7 @@ type NetworkConfig struct {
 	Allow         []string            `toml:"allow"`
 	Deny          []string            `toml:"deny"`
 	LAN           *bool               `toml:"lan"`
+	Push          []string            `toml:"push"`
 	Unknown       UnknownAction       `toml:"unknown"`
 	Hold          string              `toml:"hold"`
 	AskOpen       string              `toml:"ask_open"`
@@ -150,6 +149,7 @@ func ParsePolicy(data []byte) (Config, error) {
 
 type policySnapshot struct {
 	session        string
+	sessionID      string
 	agent          string
 	preset         Preset
 	lan            bool
@@ -162,10 +162,13 @@ type policySnapshot struct {
 	denies         []rule
 	allows         []rule
 	grants         []rule // live grants added at runtime
+	pushGrants     []pushGrant
 	agentRules     []rule
 	presetList     []rule
 	spliceOnly     []rule
 	classes        []hostClass
+	services       []compiledService
+	boundHosts     map[string]struct{}
 	gatewayHosts   map[string]struct{}
 	modelTools     map[string]map[string]bool
 	modelBudget    int64
@@ -246,6 +249,14 @@ func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	services, err := builtinServices()
+	if err != nil {
+		return nil, err
+	}
+	pushGrants, err := compilePushGrants(cfg.Network.Push)
+	if err != nil {
+		return nil, fmt.Errorf("egress: %w", err)
+	}
 
 	lockInputs := append(append([]string(nil), cfg.Lock.Deny...), cfg.Lock.Network.Deny...)
 	locks, err := parseRules(lockInputs, true)
@@ -275,6 +286,7 @@ func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 
 	return &policySnapshot{
 		session:        cfg.Session,
+		sessionID:      cfg.SessionID,
 		agent:          cfg.Agent,
 		preset:         preset,
 		lan:            lan,
@@ -287,38 +299,18 @@ func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 		denies:         denies,
 		allows:         allows,
 		grants:         append([]rule(nil), grants...),
+		pushGrants:     pushGrants,
 		agentRules:     agentRules,
 		presetList:     presets[preset],
 		spliceOnly:     ruleSets.spliceOnly,
 		classes:        ruleSets.classes,
+		services:       services,
+		boundHosts:     map[string]struct{}{},
 		gatewayHosts:   gwHosts,
 		modelTools:     modelTools,
 		modelBudget:    cfg.Network.ModelBudget,
 		uploadBudget:   uploadBudgetBytes,
 	}, nil
-}
-
-func compileAgentEgress(kind string) ([]rule, error) {
-	if kind == "" {
-		return nil, nil
-	}
-	a, ok := agents.Find(kind)
-	if !ok {
-		return nil, fmt.Errorf("egress: unknown agent %q. Try: check %s agents", kind, brand.Name)
-	}
-	out := make([]rule, 0, len(a.Egress))
-	for _, entry := range a.Egress {
-		host := entry
-		if i := strings.IndexByte(host, '/'); i >= 0 {
-			host = host[:i]
-		}
-		r, err := parseRule(host, false)
-		if err != nil {
-			return nil, fmt.Errorf("egress: agent %q host %q: %w", kind, entry, err)
-		}
-		out = append(out, r)
-	}
-	return out, nil
 }
 
 // Reload replaces the policy atomically while preserving existing locked denies
@@ -337,8 +329,14 @@ func (e *Engine) Reload(cfg Config) error {
 		merged = append(merged, s.locks...)
 		s.locks = merged
 	}
+	if s.sessionID == "" {
+		s.sessionID = cur.sessionID
+	}
 	for h := range cur.gatewayHosts {
 		s.gatewayHosts[h] = struct{}{}
+	}
+	for h := range cur.boundHosts {
+		s.boundHosts[h] = struct{}{}
 	}
 	e.onceRules = nil
 	e.snap.Store(s)
@@ -435,6 +433,11 @@ func (e *Engine) Decide(req Request) Decision {
 	if _, ok := matchRule(s.presetList, host, req.Port); ok {
 		return Decision{Action: ActionAllow, Mode: mode, Rule: "preset:" + string(s.preset)}
 	}
+	if req.Port == 443 {
+		if pg, ok := s.matchPushHost(host); ok {
+			return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "push:" + pg.canonical}
+		}
+	}
 	if s.unknown == UnknownAllow {
 		return Decision{Action: ActionAllow, Mode: mode, Rule: "unknown:allow", Why: "allowed by unknown=allow"}
 	}
@@ -476,6 +479,9 @@ func (e *Engine) DecideDNS(rawHost string) Decision {
 	}
 	if _, ok := matchAllowedHost(s, s.presetList, host); ok {
 		return Decision{Action: ActionAllow, Rule: "preset:" + string(s.preset)}
+	}
+	if pg, ok := s.matchPushHost(host); ok {
+		return Decision{Action: ActionAllow, Rule: "push:" + pg.canonical}
 	}
 	if s.unknown == UnknownAllow {
 		return Decision{Action: ActionAllow, Rule: "unknown:allow"}

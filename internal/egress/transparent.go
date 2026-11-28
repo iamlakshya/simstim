@@ -52,9 +52,11 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		return
 	}
 
-	if used, limit, ok := s.checkUploadBudget(normHost); !ok {
-		s.auditUploadBudget(normHost, port, string(ModeSplice), "", "", 0, 0, used, limit)
-		return
+	if dec.Mode != ModeIntercept {
+		if used, limit, ok := s.checkUploadBudget(normHost); !ok {
+			s.auditUploadBudget(normHost, port, string(ModeSplice), "", "", 0, 0, used, limit)
+			return
+		}
 	}
 
 	addrs, err := s.Dialer.ResolveAndCheck(ctx, normHost, port)

@@ -163,15 +163,25 @@ func (e *Engine) ShouldIntercept(rawHost string, port int) (bool, string) {
 	if hasScopedRuleForHost(s, host, port) {
 		return true, "rule"
 	}
+	if _, ok := s.boundHosts[host]; ok {
+		return true, "bound_secret"
+	}
+	if svc, ok := s.matchService(host); ok {
+		return true, "service:" + svc.name
+	}
+	if s.isPushHost(host) {
+		return true, "push"
+	}
 	if cls, ok := s.matchClass(host); ok {
 		return true, "class:" + cls.name
 	}
 	return false, ""
 }
 
-// HasPathRule reports whether any lock, deny, allow or live grant for
-// (rawHost, port) constrains the request path. When true, encoded slashes
-// (%2f) are refused in canonical path checks so path rules cannot be bypassed.
+// HasPathRule reports whether any lock, deny, allow, live grant or service
+// path rule for (rawHost, port) constrains the request path. When true,
+// encoded slashes (%2f) are refused in canonical path checks so path rules
+// cannot be bypassed.
 func (e *Engine) HasPathRule(rawHost string, port int) bool {
 	host, err := normalizeHost(rawHost)
 	if err != nil {
@@ -184,6 +194,12 @@ func (e *Engine) HasPathRule(rawHost string, port int) bool {
 				return true
 			}
 		}
+	}
+	if s.isPushHost(host) {
+		return true
+	}
+	if svc, ok := s.matchService(host); ok && svc.name == "github" {
+		return true
 	}
 	return false
 }
@@ -252,17 +268,49 @@ func (e *Engine) DecideHTTP(req Request) Decision {
 	// agent host, preset or unknown=allow.
 	hostRule, hostAllowed := matchUnscopedHostAllow(s, host, req.Port)
 	if !hostAllowed {
-		if hasScopedAllowForHost(s, host, req.Port) {
-			return Decision{
-				Action: ActionDeny,
-				Rule:   "method_path",
-				Why:    e.denyMethodHint(host, req.Port, method, canonPath, "method or path not allowed"),
+		return e.decideHTTPUnallowedHost(s, host, req.Port, method, canonPath)
+	}
+	if dec, denied := e.checkHTTPServiceAndClass(s, host, req.Port, method, canonPath); denied {
+		return dec
+	}
+
+	dec := Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: hostRule}
+	if hostRule == "unknown:allow" {
+		dec.Why = "allowed by unknown=allow"
+	}
+	return dec
+}
+
+func (e *Engine) decideHTTPUnallowedHost(s *policySnapshot, host string, port int, method, canonPath string) Decision {
+	if pg, ok := s.matchPushHTTPRequest(host, port, method, canonPath); ok {
+		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "push:" + pg.canonical}
+	}
+	if hasScopedAllowForHost(s, host, port) || s.hasPushHostGrant(host) {
+		return Decision{
+			Action: ActionDeny,
+			Rule:   "method_path",
+			Why:    e.denyMethodHint(host, port, method, canonPath, "method or path not allowed"),
+		}
+	}
+	if s.unknown == UnknownAsk {
+		return Decision{Action: ActionDeny, Rule: "unknown:ask", Why: e.DenyHint(host, port)}
+	}
+	return Decision{Action: ActionDeny, Rule: "unknown:deny", Why: e.DenyHint(host, port)}
+}
+
+func (e *Engine) checkHTTPServiceAndClass(s *policySnapshot, host string, port int, method, canonPath string) (Decision, bool) {
+	// Token-minting endpoint denies take precedence over generic read-only class
+	// rules so audit logs and hints cite service:mint specifically.
+	if svc, ok := s.matchService(host); ok {
+		for _, d := range svc.denies {
+			if d.isMint && (d.method == "" || d.method == method) && matchPathPattern(d.path, canonPath) {
+				return Decision{
+					Action: ActionDeny,
+					Rule:   "service:mint",
+					Why:    e.denyMethodHint(host, port, method, canonPath, d.reason),
+				}, true
 			}
 		}
-		if s.unknown == UnknownAsk {
-			return Decision{Action: ActionDeny, Rule: "unknown:ask", Why: e.DenyHint(host, req.Port)}
-		}
-		return Decision{Action: ActionDeny, Rule: "unknown:deny", Why: e.DenyHint(host, req.Port)}
 	}
 
 	// Built-in class rules restrict package registries and object stores to GET
@@ -271,15 +319,17 @@ func (e *Engine) DecideHTTP(req Request) Decision {
 		return Decision{
 			Action: ActionDeny,
 			Rule:   "class:" + cls.name,
-			Why:    e.denyClassHint(host, req.Port, method, canonPath, cls.name),
+			Why:    e.denyClassHint(host, port, method, canonPath, cls.name),
+		}, true
+	}
+	// Static service denies (GitHub REST, token-minting endpoints, registries)
+	// also run here so direct DecideHTTP callers see them immediately.
+	if !e.NeedsServiceBody(host, method, canonPath) {
+		if sdec := e.CheckServiceRequest(host, port, method, canonPath, nil); !sdec.Allowed {
+			return Decision{Action: ActionDeny, Rule: sdec.Rule, Why: sdec.Why}, true
 		}
 	}
-
-	dec := Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: hostRule}
-	if hostRule == "unknown:allow" {
-		dec.Why = "allowed by unknown=allow"
-	}
-	return dec
+	return Decision{}, false
 }
 
 func matchUnscopedHostAllow(s *policySnapshot, host string, port int) (string, bool) {

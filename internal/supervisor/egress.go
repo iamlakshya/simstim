@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/link"
@@ -58,6 +59,7 @@ func (s *Supervisor) initEgress() error {
 	s.mu.Unlock()
 	args := egress.StartArgs{
 		Session:       sessionLabel,
+		SessionID:     s.id,
 		Agent:         agentKind,
 		PolicyTOML:    policyTOML,
 		DNSMode:       dnsMode,
@@ -102,6 +104,11 @@ func (s *Supervisor) recordEgressAudit(ev egress.AuditEvent) {
 	})
 	s.handleEgressUsageAndBudget(ev)
 	s.emitEgressWatchEvent(ev)
+	if ev.Minted > 0 || ev.Rule == "secret_minted" {
+		s.mu.Lock()
+		s.alertEvent(alerts.SecretMinted)
+		s.mu.Unlock()
+	}
 }
 
 func startEgressProcess(ctx context.Context, id, exe string, args egress.StartArgs, sink egress.AuditSink) (*egress.Client, func(), error) {

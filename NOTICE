@@ -14,6 +14,11 @@ licence and the files it appears in.
   Copyright the Herdr authors, licensed under the Apache License, Version 2.0.
   The rule format and engine are our own; the patterns were simplified.
 
+- internal/egress/rules/secrets-patterns.toml: credential detection patterns
+  adapted from gitleaks (https://github.com/gitleaks/gitleaks,
+  config/gitleaks.toml), Copyright Zachary Rice and contributors, licensed
+  under the MIT License.
+
 - vt/src/snapshot.zig: the approach to serialising terminal state is adapted
   from zmx's serializeTerminalState (https://github.com/neurosnap/zmx,
   src/util.zig), Copyright (c) 2025 Eric Bower, licensed under the MIT License.

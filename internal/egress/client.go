@@ -236,6 +236,20 @@ func (c *Client) DenyWithSnapshot(ctx context.Context, target string) (api.Polic
 	return decodePolicySnapshot(raw)
 }
 
+// AllowPush adds a live push grant for one repository on the running egress
+// process.
+func (c *Client) AllowPush(ctx context.Context, repo string) error {
+	_, err := c.call(ctx, "policy.allow_push", TargetArgs{Target: repo})
+	return err
+}
+
+// DenyPush removes a live push grant for one repository on the running egress
+// process.
+func (c *Client) DenyPush(ctx context.Context, repo string) error {
+	_, err := c.call(ctx, "policy.deny_push", TargetArgs{Target: repo})
+	return err
+}
+
 // RemoveRule removes a removable session rule by ID or target string.
 func (c *Client) RemoveRule(ctx context.Context, idOrTarget string) (api.PolicySnapshot, error) {
 	raw, err := c.call(ctx, "policy.rm", TargetArgs{Target: idOrTarget})
