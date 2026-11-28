@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
+	"github.com/iamlakshya/simstim/internal/client/helpers"
 	"github.com/iamlakshya/simstim/internal/onboard"
 	"github.com/iamlakshya/simstim/internal/provider"
 )
@@ -149,6 +151,11 @@ func TestHostLsShowsTrust(t *testing.T) {
 }
 
 func TestSetupAsksRootControlForNewSSHHost(t *testing.T) {
+	// Setup installs the helper on the test host, whose platform is this
+	// one: a build with helpers, but none for this platform, cannot.
+	if _, ok := helpers.For(runtime.GOOS, runtime.GOARCH); helpers.Embedded() && (!ok || runtime.GOOS != "linux") {
+		t.Skip("this build has helpers, but none for this platform")
+	}
 	t.Run("interactive yes marks trusted", func(t *testing.T) {
 		newTestHost(t)
 		tr := &clienttest.Transport{}
