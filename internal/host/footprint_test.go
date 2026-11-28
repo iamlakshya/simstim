@@ -131,6 +131,10 @@ func TestUndoFootprintNewestFirstAndSafeTerminfoRemoval(t *testing.T) {
 	unitDir := filepath.Join(home, ".config", "systemd", "user")
 	ownUnit := filepath.Join(unitDir, restoreUnit())
 	otherUnit := filepath.Join(unitDir, "someone-else.service")
+	// set-property leaves this folder; the slice entry removes it once empty.
+	if err := os.MkdirAll(filepath.Join(home, ".config", "systemd", "user.control"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, p := range []string{tiA, tiB, outside, ownUnit, otherUnit} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
@@ -141,6 +145,7 @@ func TestUndoFootprintNewestFirstAndSafeTerminfoRemoval(t *testing.T) {
 	}
 
 	entries := []FootprintEntry{
+		{Kind: FootprintSlice, Target: "s.slice", Before: "none"},
 		{Kind: FootprintUnit, Target: restoreUnit(), Path: ownUnit, Before: "absent"},
 		// A unit entry may name only the helper's own units in the unit folder.
 		{Kind: FootprintUnit, Target: "evil", Path: outside, Before: "absent"},
@@ -167,5 +172,8 @@ func TestUndoFootprintNewestFirstAndSafeTerminfoRemoval(t *testing.T) {
 		if _, err := os.Stat(keep); err != nil {
 			t.Errorf("%s was touched: %v", keep, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user.control")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("empty user.control folder was not removed: %v", err)
 	}
 }

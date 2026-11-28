@@ -48,7 +48,12 @@ func undoFootprintEntry(e FootprintEntry, home, tiDir string, res *api.PurgeResu
 		}
 		removeFootprintPath(clean, home, res)
 	case FootprintSlice:
-		// Already reverted in purgeUnitsAndSlice.
+		// purgeUnitsAndSlice reverted the slice. The revert leaves the
+		// drop-in folder that set-property made, so remove it and its
+		// parents while they are empty.
+		if home != "" {
+			removeEmptyParents(filepath.Join(home, ".config", "systemd", "user.control"), home)
+		}
 	}
 }
 
