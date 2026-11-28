@@ -578,12 +578,7 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim agents install <agent> [<host>] [flags]` | Install an agent on a host with its official installer. [Reference](../reference/cli/agents_install.md) |
 | `simstim agents login <agent> [<host>] [flags]` | Start an agent's own login on a host, in a session you can answer. [Reference](../reference/cli/agents_login.md) |
 | `simstim agents ls [flags]` | List the agents in the agent table, with how each one installs. [Reference](../reference/cli/agents_ls.md) |
-| `simstim aider [<arg>…] [flags]` | Run Aider in a session for this folder. [Reference](../reference/cli/aider.md) |
-| `simstim amp [<arg>…] [flags]` | Run Amp in a session for this folder. [Reference](../reference/cli/amp.md) |
-| `simstim antigravity [<arg>…] [flags]` | Run Antigravity CLI in a session for this folder. [Reference](../reference/cli/antigravity.md) |
 | `simstim attach [<host>/<session>\|-] [flags]` | Attach to a session. [Reference](../reference/cli/attach.md) |
-| `simstim claude [<arg>…] [flags]` | Run Claude Code in a session for this folder. [Reference](../reference/cli/claude.md) |
-| `simstim codex [<arg>…] [flags]` | Run Codex in a session for this folder. [Reference](../reference/cli/codex.md) |
 | `simstim completion [flags]` | Print the shell completion script for bash, zsh, fish or PowerShell. [Reference](../reference/cli/completion.md) |
 | `simstim completion bash [flags]` | Print the completion script for bash. [Reference](../reference/cli/completion_bash.md) |
 | `simstim completion fish [flags]` | Print the completion script for fish. [Reference](../reference/cli/completion_fish.md) |
@@ -594,7 +589,6 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim config keymap [flags]` | Print the launcher's commands and their keys. [Reference](../reference/cli/config_keymap.md) |
 | `simstim config path [flags]` | Print where the configuration lives. [Reference](../reference/cli/config_path.md) |
 | `simstim cp <source> <destination> [flags]` | Copy files between this computer and a running sandbox. [Reference](../reference/cli/cp.md) |
-| `simstim cursor [<arg>…] [flags]` | Run Cursor CLI in a session for this folder. [Reference](../reference/cli/cursor.md) |
 | `simstim debug [flags]` | Record why a session goes wrong: debug files, profiles and traces. [Reference](../reference/cli/debug.md) |
 | `simstim debug bundle [<host>\|<host>/<session>] [flags]` | Write one archive of the debug files, with private values replaced. [Reference](../reference/cli/debug_bundle.md) |
 | `simstim debug profile <host>/<session> cpu\|heap\|goroutine [flags]` | Write a profile of the session's process, for go tool pprof. [Reference](../reference/cli/debug_profile.md) |
@@ -609,8 +603,6 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim events [<host>\|<host>/<session>] [flags]` | Read recent session events, or follow them as they happen. [Reference](../reference/cli/events.md) |
 | `simstim fork <host>/<session> [flags]` | Copy a sandbox into independent sessions. [Reference](../reference/cli/fork.md) |
 | `simstim forward <host>/<session> [<port>…] [flags]` | Forward chosen session ports, or one laptop port in reverse. [Reference](../reference/cli/forward.md) |
-| `simstim gemini [<arg>…] [flags]` | Run Gemini CLI in a session for this folder. [Reference](../reference/cli/gemini.md) |
-| `simstim goose [<arg>…] [flags]` | Run Goose in a session for this folder. [Reference](../reference/cli/goose.md) |
 | `simstim help [<command>] [flags]` | Show the help of a command or a topic. [Reference](../reference/cli/help.md) |
 | `simstim host [flags]` | Add, create, list, test and remove hosts. [Reference](../reference/cli/host.md) |
 | `simstim host add <name> [<ssh-target>] [flags]` | Connect a host: check it, install the helper, prepare it. [Reference](../reference/cli/host_add.md) |
@@ -644,7 +636,6 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim image save <host>/<session> <ref> [flags]` | Save a running microvm's system changes as an image on its host. [Reference](../reference/cli/image_save.md) |
 | `simstim ls [<host>] [flags]` | List sessions on every host, or on one. [Reference](../reference/cli/ls.md) |
 | `simstim new [<host>\|-] [-- <command>…] [flags]` | Start a session on a host, and attach to it. [Reference](../reference/cli/new.md) |
-| `simstim opencode [<arg>…] [flags]` | Run opencode in a session for this folder. [Reference](../reference/cli/opencode.md) |
 | `simstim policy [flags]` | Read and change sandbox policy at any layer. [Reference](../reference/cli/policy.md) |
 | `simstim policy allow [net] [<target>] [flags]` | Add an allow rule at one policy layer. [Reference](../reference/cli/policy_allow.md) |
 | `simstim policy apply [flags]` | Preview and apply current policy files to running sandboxes. [Reference](../reference/cli/policy_apply.md) |
@@ -664,6 +655,7 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim resume <host>/<session> [flags]` | Start a session's agent again after it ended, and attach to it. [Reference](../reference/cli/resume.md) |
 | `simstim rewind <host>/<session> [<n>] [flags]` | List disk checkpoints or return to one. [Reference](../reference/cli/rewind.md) |
 | `simstim rm [<host>/<session>\|-] [flags]` | Delete a session, after a question. [Reference](../reference/cli/rm.md) |
+| `simstim run [flags] <agent> [<argument>…]` | Run an agent on this folder in a session, and attach to it. [Reference](../reference/cli/run.md) |
 | `simstim send <host>/<session> <text> [flags]` | Type text into a session without attaching, then press Enter. [Reference](../reference/cli/send.md) |
 | `simstim setup [flags]` | Set up step by step: a host, its agents, and their logins. [Reference](../reference/cli/setup.md) |
 | `simstim shell [<host>/<session>\|-] [flags]` | Open a shell inside a session's sandbox. [Reference](../reference/cli/shell.md) |

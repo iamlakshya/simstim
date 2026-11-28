@@ -310,7 +310,6 @@ var synonyms = map[string]map[string]string{
 		"open":     "attach",
 		"ssh":      "shell",
 		"create":   "new",
-		"run":      "new",
 		"install":  "agents install",
 		"update":   "host upgrade",
 		"upgrade":  "host upgrade",

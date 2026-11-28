@@ -13,7 +13,7 @@ Your global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secre
 
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `default_host` | string | — | Names the saved host used when an agent command does not pass --on <host>. Leave empty to use the only saved host. |
+| `default_host` | string | — | Names the saved host that `run` uses when it is not passed --host <host>. Leave empty to use the only saved host. |
 | `ui.motion` | string | `"auto"` | Turns the launcher's animation on or off: "auto" (off inside SSH sessions, Emacs and JetBrains terminals, and with NO_COLOR or TERM=dumb), "on" or "off". |
 | `attach.detach_key` | string | `"ctrl+\"` | Leaves the session and keeps it running. Press it twice to send it to the agent. |
 | `attach.image_paste_key` | string | `"ctrl+v"` | Uploads the image on the clipboard to the host and pastes its path. Without an image, the key goes to the agent. |

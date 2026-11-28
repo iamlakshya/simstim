@@ -126,11 +126,23 @@ def run(cmd, env, binary, host, target, sshcfg):
     )
 
 
+def help_args(args):
+    """Puts --help where this tool reads it. `run` passes every word after the
+    agent's name to the agent, and `--` ends this tool's flags, so --help goes
+    right after `run`, or before `--`."""
+    if len(args) > 1 and args[1] == "run":
+        return args[:2] + ["--help"] + args[2:]
+    if "--" in args:
+        i = args.index("--")
+        return args[:i] + ["--help"] + args[i:]
+    return args + ["--help"]
+
+
 def check_help(cmd, env, binary):
     args = shlex.split(cmd)
     args[0] = binary
     return subprocess.run(
-        args + ["--help"],
+        help_args(args),
         env=env,
         stdin=subprocess.DEVNULL,
         capture_output=True,

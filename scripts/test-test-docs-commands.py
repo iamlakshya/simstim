@@ -401,5 +401,24 @@ class TestDocsCommandsCleanup(unittest.TestCase):
         self.assertFalse(removed_tmp.exists())
 
 
+class TestHelpArgs(unittest.TestCase):
+    """--help goes where the client reads it: right after `run`, whose words
+    after the agent's name are the agent's, or before `--`."""
+
+    def load(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("docs_commands", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_help_args(self):
+        help_args = self.load().help_args
+        self.assertEqual(help_args(["b", "ls", "--host", "box"]), ["b", "ls", "--host", "box", "--help"])
+        self.assertEqual(help_args(["b", "run", "--host", "box", "claude", "-p", "x"]),
+                         ["b", "run", "--help", "--host", "box", "claude", "-p", "x"])
+        self.assertEqual(help_args(["b", "new", "box", "--", "htop"]), ["b", "new", "box", "--help", "--", "htop"])
+
+
 if __name__ == "__main__":
     unittest.main()

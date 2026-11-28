@@ -24,27 +24,27 @@ import (
 	"github.com/iamlakshya/simstim/internal/provider/lima"
 )
 
-func TestAgentShortcutCommandsFromTableSkipShell(t *testing.T) {
+func TestRunTakesEveryAgentAndNoAgentIsACommand(t *testing.T) {
 	root := Root()
+	run := subcommand(root, "run")
+	if run == nil {
+		t.Fatal("run command missing")
+	}
+	if !run.DisableFlagParsing {
+		t.Error("run should disable Cobra flag parsing so the agent's arguments pass through")
+	}
+	for _, fl := range []string{"host", "new", "wall", "sync"} {
+		if run.Flags().Lookup(fl) == nil {
+			t.Errorf("run is missing --%s", fl)
+		}
+	}
 	for _, a := range agents.Table {
-		c := subcommand(root, a.Kind)
-		if c == nil {
-			t.Errorf("agent %q has no top-level command", a.Kind)
-			continue
+		if !slices.Contains(runAgentKinds(), a.Kind) {
+			t.Errorf("run does not take agent %q", a.Kind)
 		}
-		if a.Kind == "shell" {
-			if c.DisableFlagParsing {
-				t.Errorf("shell command was shadowed by agent shortcut")
-			}
-			continue
-		}
-		if !c.DisableFlagParsing {
-			t.Errorf("%s should disable Cobra flag parsing for agent arg pass-through", a.Kind)
-		}
-		for _, fl := range []string{"on", "new", "wall", "sync"} {
-			if c.Flags().Lookup(fl) == nil {
-				t.Errorf("%s missing --%s flag", a.Kind, fl)
-			}
+		// shell stays the sandbox shell command; no other agent is a command.
+		if c := subcommand(root, a.Kind); c != nil && a.Kind != "shell" {
+			t.Errorf("agent %q is a top-level command; decision 0063 makes it an argument of run", a.Kind)
 		}
 	}
 }
@@ -53,7 +53,7 @@ func TestParseAgentPrefixFlagsAndPassThrough(t *testing.T) {
 	cases := []struct {
 		name     string
 		args     []string
-		wantOn   string
+		wantHost string
 		wantNew  bool
 		wantWall string
 		wantSync bool
@@ -67,34 +67,34 @@ func TestParseAgentPrefixFlagsAndPassThrough(t *testing.T) {
 			wantRest: nil,
 		},
 		{
-			name:     "agent prompt flag stops prefix parsing",
-			args:     []string{"-p", "fix the tests", "--new"},
-			wantRest: []string{"-p", "fix the tests", "--new"},
+			name:     "the agent's flags pass through after its name",
+			args:     []string{"claude", "-p", "fix the tests", "--new"},
+			wantRest: []string{"claude", "-p", "fix the tests", "--new"},
 		},
 		{
 			name:     "agent resume passes straight through",
-			args:     []string{"--resume"},
-			wantRest: []string{"--resume"},
+			args:     []string{"claude", "--resume"},
+			wantRest: []string{"claude", "--resume"},
 		},
 		{
-			name:     "client flags before agent flags",
-			args:     []string{"--on", "my-vps", "--new", "--wall=process", "--sync", "-p", "hello", "--model", "opus"},
-			wantOn:   "my-vps",
+			name:     "this tool's flags before the agent",
+			args:     []string{"--host", "my-vps", "--new", "--wall=process", "--sync", "claude", "-p", "hello", "--model", "opus"},
+			wantHost: "my-vps",
 			wantNew:  true,
 			wantWall: "process",
 			wantSync: true,
-			wantRest: []string{"-p", "hello", "--model", "opus"},
+			wantRest: []string{"claude", "-p", "hello", "--model", "opus"},
 		},
 		{
-			name:     "double dash stops prefix parsing even for client flags",
-			args:     []string{"--on", "box", "--", "--help", "--on", "other"},
-			wantOn:   "box",
-			wantRest: []string{"--help", "--on", "other"},
+			name:     "double dash stops prefix parsing even for this tool's flags",
+			args:     []string{"--host", "box", "--", "claude", "--help", "--host", "other"},
+			wantHost: "box",
+			wantRest: []string{"claude", "--help", "--host", "other"},
 		},
 		{
 			name:     "leading help prints command help",
-			args:     []string{"--on", "box", "--help"},
-			wantOn:   "box",
+			args:     []string{"--host", "box", "--help"},
+			wantHost: "box",
 			wantHelp: true,
 		},
 		{
@@ -103,23 +103,23 @@ func TestParseAgentPrefixFlagsAndPassThrough(t *testing.T) {
 			wantHelp: true,
 		},
 		{
-			name:     "positional word stops prefix parsing",
-			args:     []string{"explain", "--on", "box"},
-			wantRest: []string{"explain", "--on", "box"},
+			name:     "words after the agent are the agent's",
+			args:     []string{"claude", "explain", "--host", "box"},
+			wantRest: []string{"claude", "explain", "--host", "box"},
 		},
 		{
-			name:    "missing --on value fails with usage error",
-			args:    []string{"--on"},
-			wantErr: "--on needs a value",
+			name:    "missing --host value fails with usage error",
+			args:    []string{"--host"},
+			wantErr: "--host needs a value",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := Root()
-			cmd := subcommand(root, "claude")
+			cmd := subcommand(root, "run")
 			if cmd == nil {
-				t.Fatal("claude command missing")
+				t.Fatal("run command missing")
 			}
 			rest, showHelp, err := parseAgentPrefix(cmd, tc.args)
 			if tc.wantErr != "" {
@@ -138,8 +138,8 @@ func TestParseAgentPrefixFlagsAndPassThrough(t *testing.T) {
 			if !slices.Equal(rest, tc.wantRest) {
 				t.Errorf("rest = %q, want %q", rest, tc.wantRest)
 			}
-			if got, _ := cmd.Flags().GetString("on"); got != tc.wantOn {
-				t.Errorf("--on = %q, want %q", got, tc.wantOn)
+			if got, _ := cmd.Flags().GetString("host"); got != tc.wantHost {
+				t.Errorf("--host = %q, want %q", got, tc.wantHost)
 			}
 			if got, _ := cmd.Flags().GetBool("new"); got != tc.wantNew {
 				t.Errorf("--new = %v, want %v", got, tc.wantNew)
@@ -169,7 +169,7 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 
 		h, err := resolveAgentHost(Root(), "claude", "beta", settings)
 		if err != nil || h.Name != "beta" {
-			t.Fatalf("--on beta = %+v, %v", h, err)
+			t.Fatalf("--host beta = %+v, %v", h, err)
 		}
 		h, err = resolveAgentHost(Root(), "claude", "", settings)
 		if err != nil || h.Name != "alpha" {
@@ -210,9 +210,9 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		got, code := lineErr(t, "claude")
-		if code != 2 || !strings.Contains(got, "claude needs a host: you have alpha, beta") ||
-			!strings.Contains(got, brand.Name+" claude --on alpha") || !strings.Contains(got, "default_host") {
+		got, code := lineErr(t, "run", "claude")
+		if code != 2 || !strings.Contains(got, "run needs a host: you have alpha, beta") ||
+			!strings.Contains(got, brand.Name+" run --host alpha claude") || !strings.Contains(got, "default_host") {
 			t.Fatalf("multi-host error: exit %d\n%s", code, got)
 		}
 	})
@@ -223,7 +223,7 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 		agentHostGOOS = func() string { return "linux" }
 		t.Cleanup(func() { agentHostGOOS = origGOOS })
 
-		got, code := lineErr(t, "claude")
+		got, code := lineErr(t, "run", "claude")
 		if code != 1 || !strings.Contains(got, "no hosts yet") || !strings.Contains(got, brand.Name+" setup") {
 			t.Fatalf("linux no hosts: exit %d\n%s", code, got)
 		}
@@ -235,7 +235,7 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 		agentHostGOOS = func() string { return "darwin" }
 		t.Cleanup(func() { agentHostGOOS = origGOOS })
 
-		got, code := lineErr(t, "claude", "--no-input")
+		got, code := lineErr(t, "run", "--no-input", "claude")
 		if code != 4 || !strings.Contains(got, "host add --local --yes") {
 			t.Fatalf("darwin --no-input: exit %d\n%s", code, got)
 		}
@@ -260,7 +260,7 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 		// Answer yes at a real terminal -> runs host add --local, then reaches
 		// Dial (which stops cleanly because lima-mac is not a real SSH target,
 		// proving the host resolved to lima.DefaultMacName).
-		term, done := inTerminal(t, "claude", "--wall", "plain")
+		term, done := inTerminal(t, "run", "--wall", "plain", "claude")
 		term.WaitFor("Set up this Mac as a local host now? [Y/n] ")
 		term.Type("y\r")
 		_ = wait(t, done)
@@ -272,14 +272,38 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 		}
 	})
 
-	t.Run("typo in --on suggests nearest saved host", func(t *testing.T) {
+	t.Run("an agent flag before the agent's name is a usage error", func(t *testing.T) {
+		hosttest.New(t)
+		got, code := lineErr(t, "run", "-p", "hi", "claude")
+		if code != 2 || !strings.Contains(got, "run has no flag -p") || !strings.Contains(got, brand.Name+" run claude -p hi") {
+			t.Fatalf("flag before agent: exit %d\n%s", code, got)
+		}
+	})
+
+	t.Run("no agent is a usage error that lists the agents", func(t *testing.T) {
+		hosttest.New(t)
+		got, code := lineErr(t, "run")
+		if code != 2 || !strings.Contains(got, "run needs an agent: ") || !strings.Contains(got, "claude") {
+			t.Fatalf("no agent: exit %d\n%s", code, got)
+		}
+	})
+
+	t.Run("an unknown agent suggests the nearest", func(t *testing.T) {
+		hosttest.New(t)
+		got, code := lineErr(t, "run", "claud")
+		if code != 3 || !strings.Contains(got, `there is no agent called "claud"`) || !strings.Contains(got, "claude") {
+			t.Fatalf("unknown agent: exit %d\n%s", code, got)
+		}
+	})
+
+	t.Run("typo in --host suggests nearest saved host", func(t *testing.T) {
 		hosttest.New(t)
 		if err := client.SaveHosts(context.Background(), []client.Host{{Name: "box", SSH: "dev@box"}}); err != nil {
 			t.Fatal(err)
 		}
-		got, code := lineErr(t, "claude", "--on", "boxe")
-		if code != 3 || !strings.Contains(got, `Did you mean "box"?`) || !strings.Contains(got, brand.Name+" claude --on box") {
-			t.Fatalf("--on typo: exit %d\n%s", code, got)
+		got, code := lineErr(t, "run", "--host", "boxe", "claude")
+		if code != 3 || !strings.Contains(got, `Did you mean "box"?`) || !strings.Contains(got, "--host box") {
+			t.Fatalf("--host typo: exit %d\n%s", code, got)
 		}
 	})
 }
@@ -307,36 +331,44 @@ func TestConfigCheckDefaultHost(t *testing.T) {
 	}
 }
 
-func TestAgentShortcutCompletion(t *testing.T) {
+func TestRunCompletion(t *testing.T) {
 	completionFixture(t)
-	out, errOut, err := runApart(t, cobra.ShellCompRequestCmd, "claude", "--on", "")
+	out, errOut, err := runApart(t, cobra.ShellCompRequestCmd, "run", "--host", "")
 	if err != nil || !isQuietCompStderr(errOut) {
-		t.Fatalf("__complete claude --on: err=%v stderr=%q", err, errOut)
+		t.Fatalf("__complete run --host: err=%v stderr=%q", err, errOut)
 	}
 	if !strings.Contains(out, "atlas\t") || !strings.Contains(out, "box\t") {
 		t.Errorf("expected saved hosts in completion:\n%s", out)
 	}
 
-	out, errOut, err = runApart(t, cobra.ShellCompRequestCmd, "codex", "--wall", "")
+	out, errOut, err = runApart(t, cobra.ShellCompRequestCmd, "run", "--wall", "")
 	if err != nil || !isQuietCompStderr(errOut) {
-		t.Fatalf("__complete codex --wall: err=%v stderr=%q", err, errOut)
+		t.Fatalf("__complete run --wall: err=%v stderr=%q", err, errOut)
 	}
 	if !strings.Contains(out, "process\t") || !strings.Contains(out, "microvm\t") {
 		t.Errorf("expected wall levels in completion:\n%s", out)
 	}
 
-	out, errOut, err = runApart(t, cobra.ShellCompRequestCmd, "claude", "--")
+	out, errOut, err = runApart(t, cobra.ShellCompRequestCmd, "run", "--")
 	if err != nil || !isQuietCompStderr(errOut) {
-		t.Fatalf("__complete claude --: err=%v stderr=%q", err, errOut)
+		t.Fatalf("__complete run --: err=%v stderr=%q", err, errOut)
 	}
-	for _, fl := range []string{"--on", "--new", "--wall", "--sync"} {
+	for _, fl := range []string{"--host", "--new", "--wall", "--sync"} {
 		if !strings.Contains(out, fl+"\t") {
 			t.Errorf("missing %s in completion:\n%s", fl, out)
 		}
 	}
+
+	out, errOut, err = runApart(t, cobra.ShellCompRequestCmd, "run", "--new", "")
+	if err != nil || !isQuietCompStderr(errOut) {
+		t.Fatalf("__complete run --new: err=%v stderr=%q", err, errOut)
+	}
+	if !strings.Contains(out, "claude\t") || !strings.Contains(out, "codex\t") {
+		t.Errorf("expected agent names in completion after this tool's flags:\n%s", out)
+	}
 }
 
-func TestAgentShortcutEndToEndReuseNewArgsAndExitCode(t *testing.T) {
+func TestRunEndToEndReuseNewArgsAndExitCode(t *testing.T) {
 	th := newTestHost(t)
 	t.Setenv(noInputEnv, "")
 
@@ -404,7 +436,7 @@ exec sleep 60
 
 	// 0. A one-shot agent-arg run in a fresh folder must NOT pin the exited
 	// session to folder-sessions.json.
-	term, done := inTerminal(t, "claude", "--wall", "plain", "--exit-code", "0")
+	term, done := inTerminal(t, "run", "--wall", "plain", "claude", "--exit-code", "0")
 	term.WaitFor("FAKE_CLAUDE_ARGS=")
 	if err := wait(t, done); err != nil {
 		t.Fatalf("one-shot claude run: %v\n%s", err, term.Output())
@@ -414,7 +446,7 @@ exec sleep 60
 	}
 
 	// 1. First interactive run in workDir starts a session, records folder mapping, attaches, and runs hooks.
-	term, done = inTerminal(t, "claude", "--wall", "plain", "--sync")
+	term, done = inTerminal(t, "run", "--wall", "plain", "--sync", "claude")
 	term.WaitFor("FAKE_CLAUDE_READY")
 	term.Type("\x1c") // Ctrl+\ to detach
 	if err := wait(t, done); err != nil {
@@ -429,7 +461,7 @@ exec sleep 60
 	}
 
 	// 2. Running again in the same folder re-attaches to the same session ID.
-	term, done = inTerminal(t, "claude")
+	term, done = inTerminal(t, "run", "claude")
 	term.WaitFor("FAKE_CLAUDE_READY")
 	term.Type("\x1c")
 	if err := wait(t, done); err != nil {
@@ -441,7 +473,7 @@ exec sleep 60
 	}
 
 	// 3. Passing --new starts a new session and updates the folder mapping.
-	term, done = inTerminal(t, "claude", "--new", "--wall", "plain")
+	term, done = inTerminal(t, "run", "--new", "--wall", "plain", "claude")
 	term.WaitFor("FAKE_CLAUDE_READY")
 	term.Type("\x1c")
 	if err := wait(t, done); err != nil {
@@ -453,7 +485,7 @@ exec sleep 60
 	}
 
 	// 4. Passing agent args passes them through unchanged and exits with the agent's exit code.
-	term, done = inTerminal(t, "claude", "--wall", "plain", "-p", "check-pass", "--exit-code", "42")
+	term, done = inTerminal(t, "run", "--wall", "plain", "claude", "-p", "check-pass", "--exit-code", "42")
 	term.WaitFor("FAKE_CLAUDE_ARGS=")
 	err := wait(t, done)
 	var se silentError
@@ -470,7 +502,7 @@ exec sleep 60
 
 	// 5. Stopping the mapped session and running `claude` again wakes/resumes it automatically.
 	okSaid(t, "stop", "box/"+rec3.SessionID)
-	term, done = inTerminal(t, "claude")
+	term, done = inTerminal(t, "run", "claude")
 	term.WaitFor("FAKE_CLAUDE_READY")
 	term.Type("\x1c")
 	if err := wait(t, done); err != nil {
@@ -493,7 +525,7 @@ exec sleep 60
 		SessionID: "dead2345",
 		Name:      "stale",
 	})
-	term, done = inTerminal(t, "claude", "--wall", "plain")
+	term, done = inTerminal(t, "run", "--wall", "plain", "claude")
 	term.WaitFor("FAKE_CLAUDE_READY")
 	term.Type("\x1c")
 	if err := wait(t, done); err != nil {
@@ -504,7 +536,7 @@ exec sleep 60
 	}
 }
 
-func TestAgentShortcutWiresConfiguredSSHKeys(t *testing.T) {
+func TestRunWiresConfiguredSSHKeys(t *testing.T) {
 	t.Run("untrusted host refuses configured sandbox.ssh_keys", func(t *testing.T) {
 		newTestHost(t)
 		t.Setenv(noInputEnv, "")
@@ -526,7 +558,7 @@ kind = "ssh-key"
 			t.Fatal(err)
 		}
 
-		term, done := inTerminal(t, "claude", "--wall", "plain")
+		term, done := inTerminal(t, "run", "--wall", "plain", "claude")
 		term.WaitFor("Mark box trusted? [y/N]")
 		term.Type("\r")
 		err = wait(t, done)
@@ -554,7 +586,7 @@ kind = "ssh-key"
 			t.Fatal(err)
 		}
 
-		term, done := inTerminal(t, "claude", "--wall", "plain")
+		term, done := inTerminal(t, "run", "--wall", "plain", "claude")
 		err = wait(t, done)
 		var ue *client.UserError
 		if !errors.As(err, &ue) || ue.Code != "ssh_key_kind" {
@@ -609,7 +641,7 @@ kind = "ssh-key"
 		}
 		t.Cleanup(func() { activeLocalHooks = origHooks })
 
-		term, done := inTerminal(t, "claude", "--wall", "plain")
+		term, done := inTerminal(t, "run", "--wall", "plain", "claude")
 		err = wait(t, done)
 		if !errors.Is(err, stopErr) {
 			t.Fatalf("err = %v, want %v\n%s", err, stopErr, term.Output())

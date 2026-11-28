@@ -1,11 +1,11 @@
 # Run Claude Code on your host as if it were local
 
-In about five minutes you will move into a project folder on your laptop, start Claude Code on your host with `simstim claude`, detach and come back to the same session, pass Claude's own flags and exit code through, and reach a development server on `127.0.0.1`.
+In about five minutes you will move into a project folder on your laptop, start Claude Code on your host with `simstim run claude`, detach and come back to the same session, pass Claude's own flags and exit code through, and reach a development server on `127.0.0.1`.
 
 You need:
 
 - the client installed (`simstim version` works; see [getting started](getting-started.md));
-- a Linux host reachable over SSH (this page calls it `my-server`; use your own name) — or an Apple silicon Mac (macOS 15 or later), where `simstim claude` can set up this Mac as a local Lima host on first use;
+- a Linux host reachable over SSH (this page calls it `my-server`; use your own name) — or an Apple silicon Mac (macOS 15 or later), where `simstim run claude` can set up this Mac as a local Lima host on first use;
 - Claude Code installed on the host (`simstim agents install claude my-server`) and your Claude subscription or API key configured in `[secrets]` in `config.toml` ([run a sandboxed agent](sandboxed-agent.md#3-wire-your-subscription-outside-the-sandbox)).
 
 ## 1. Connect your host and pick a default
@@ -19,14 +19,14 @@ simstim config path
 simstim config check
 ```
 
-When you run `simstim claude` without `--on`, it chooses a host in this order:
+When you run `simstim run claude` without `--host`, it chooses a host in this order:
 
-1. `--on <host>` on the command line;
+1. `--host <host>` on the command line;
 2. `default_host` at the top of `~/.config/simstim/config.toml`;
 3. your only saved host, when `hosts.toml` has one entry;
 4. on macOS with no hosts yet, an interactive prompt to run `simstim host add --local`.
 
-If you keep more than one host, set `default_host` at the top of `config.toml` (outside any `[section]` table) so you do not have to pass `--on` every time:
+If you keep more than one host, set `default_host` at the top of `config.toml` (outside any `[section]` table) so you do not have to pass `--host` every time:
 
 ```toml
 default_host = "my-server"
@@ -41,17 +41,17 @@ Move into a project folder on your laptop and start Claude Code:
 <!-- test: help (starts an interactive session) -->
 ```sh
 cd ~/src/my-app
-simstim claude
+simstim run claude
 ```
 
-If you have several hosts and no `default_host`, name the host with `--on`:
+If you have several hosts and no `default_host`, name the host with `--host`:
 
 <!-- test: help (starts an interactive session) -->
 ```sh
-simstim claude --on my-server
+simstim run --host my-server claude
 ```
 
-`simstim claude` starts a walled session on the host at its pinned sandbox floor (`process`, `gvisor` or `microvm`), names it after your current folder (`my-app`), and attaches at once. Every other agent in the [agent table](../reference/agents.md) except `shell` has the same shortcut, such as `simstim codex` or `simstim opencode`.
+`simstim run claude` starts a walled session on the host at its pinned sandbox floor (`process`, `gvisor` or `microvm`), names it after your current folder (`my-app`), and attaches at once. Name any other agent in the [agent table](../reference/agents.md) the same way, such as `simstim run codex` or `simstim run opencode`.
 
 Inside the sandbox:
 
@@ -69,17 +69,17 @@ Come back later from the same project folder:
 <!-- test: help (re-attaches to the remembered session) -->
 ```sh
 cd ~/src/my-app
-simstim claude
+simstim run claude
 ```
 
-Running `simstim claude` again in that folder re-attaches to its remembered session. If the session stopped or Claude exited, it wakes or resumes the same session before attaching.
+Running `simstim run claude` again in that folder re-attaches to its remembered session. If the session stopped or Claude exited, it wakes or resumes the same session before attaching.
 
 To start a separate fresh session for the same folder instead of re-attaching, pass `--new`. You can also choose a wall level for that new session with `--wall`:
 
 <!-- test: help (starts a new interactive session) -->
 ```sh
-simstim claude --new
-simstim claude --new --wall process
+simstim run --new claude
+simstim run --new --wall process claude
 ```
 
 `--new` updates the folder's mapping to the new session. Passing `--wall` when re-attaching leaves the running session's wall unchanged and prints a note that `--wall` applies only with `--new`.
@@ -95,24 +95,24 @@ simstim shell my-server/my-app
 
 ## 4. Pass Claude's flags and exit code through
 
-Flags for `simstim` (`--on`, `--new`, `--wall`, plus `--debug`, `--no-color` and `--no-input`) go **before** Claude's own arguments. The first non-flag word, `--`, or unknown flag stops `simstim` flag parsing and passes every later argument straight to Claude Code unchanged:
+Flags for `simstim` (`--host`, `--new`, `--wall`, plus `--debug`, `--no-color` and `--no-input`) go **before** the agent's name. Every word after `claude` passes straight to Claude Code unchanged:
 
-<!-- test: skip (agent flags stop simstim flag parsing) -->
+<!-- test: skip (the words after the agent's name are the agent's) -->
 ```sh
-simstim claude -p "explain this repository"
-simstim claude --resume
-simstim claude --on my-server -- --help
+simstim run claude -p "explain this repository"
+simstim run claude --resume
+simstim run --host my-server claude --help
 ```
 
-Pass `-- --help` when you want Claude Code's own `--help` output; `-h` or `--help` before agent arguments prints `simstim claude`'s help instead.
+So `simstim run claude --help` prints Claude Code's own help, and `simstim run --help` prints the help of `run`.
 
-When Claude exits, `simstim claude` exits with Claude's exit code. One-shot runs that pass extra agent arguments (such as `-p "…"` or `--version`) start a fresh invocation without overwriting an existing folder mapping. In a folder with no mapping yet, a one-shot run is remembered only if you detach while it is still running.
+When Claude exits, `simstim run claude` exits with Claude's exit code. One-shot runs that pass extra agent arguments (such as `-p "…"` or `--version`) start a fresh invocation without overwriting an existing folder mapping. In a folder with no mapping yet, a one-shot run is remembered only if you detach while it is still running.
 
-Because `simstim claude` attaches to your terminal, it needs an interactive terminal and exits with code 2 without one. For non-interactive scripts, use `simstim new my-server --agent claude --detach` or `simstim exec` ([use in scripts](../how-to/scripting.md)).
+Because `simstim run claude` attaches to your terminal, it needs an interactive terminal and exits with code 2 without one. For non-interactive scripts, use `simstim new my-server --agent claude --detach` or `simstim exec` ([use in scripts](../how-to/scripting.md)).
 
 ## 5. Reach development servers on `127.0.0.1`
 
-While you are attached through `simstim claude` on an SSH host, `simstim` watches for listening TCP ports inside the session and forwards each one automatically to the same port on `127.0.0.1` on your laptop, without writing anything to the agent's terminal.
+While you are attached through `simstim run claude` on an SSH host, `simstim` watches for listening TCP ports inside the session and forwards each one automatically to the same port on `127.0.0.1` on your laptop, without writing anything to the agent's terminal.
 
 If Claude starts a development server on port `3000` inside the sandbox, open `http://127.0.0.1:3000` on your laptop straight away. On walled sessions, `simstim` grants each port on a private host Unix socket and revokes it when the server stops listening or when you detach or exit. If that port is already in use on your laptop, `simstim` skips it quietly without interrupting your terminal.
 
@@ -120,7 +120,7 @@ To forward a port while detached, see [forward a port](../how-to/ports.md).
 
 ## 6. Stop and clean up
 
-Stop the session when you want to pause it while keeping `/work`, conversation history and kept caches on disk (your next `simstim claude` in the same folder wakes it again), or delete it when finished:
+Stop the session when you want to pause it while keeping `/work`, conversation history and kept caches on disk (your next `simstim run claude` in the same folder wakes it again), or delete it when finished:
 
 <!-- test: help (needs a saved session named my-app) -->
 ```sh
@@ -128,12 +128,12 @@ simstim stop my-server/my-app
 simstim rm my-server/my-app -y
 ```
 
-Deleting a session with `simstim rm` also removes its entry from `folder-sessions.json`, so the next `simstim claude` in that folder starts a fresh session. Leave out `-y` at a terminal to review what stops and what stays before confirming.
+Deleting a session with `simstim rm` also removes its entry from `folder-sessions.json`, so the next `simstim run claude` in that folder starts a fresh session. Leave out `-y` at a terminal to review what stops and what stays before confirming.
 
 ## Next
 
-- [Work with sessions](../how-to/sessions.md#run-an-agent-directly) and the [CLI reference for `simstim claude`](../reference/cli/claude.md).
+- [Work with sessions](../how-to/sessions.md#run-an-agent-directly) and the [CLI reference for `simstim run`](../reference/cli/run.md).
 - [Run a sandboxed agent on your own subscription](sandboxed-agent.md): wire `claude setup-token` or Codex ChatGPT sign-in through the model gateway and copy files with `cp`.
 - [Configure sandboxes](../how-to/sandboxes.md) and [bring a session's work to your laptop](../how-to/pull.md): seed a local git repository with `new --seed .` and pull commits back as a reviewed bundle.
-- [Use a Mac as a host](../how-to/a-mac-as-a-host.md): run `simstim claude` against a local Lima VM on Apple silicon.
+- [Use a Mac as a host](../how-to/a-mac-as-a-host.md): run `simstim run claude` against a local Lima VM on Apple silicon.
 - [Control a sandbox's network access](../how-to/policy.md): narrow the default open network policy for untrusted repositories.

@@ -52,15 +52,15 @@ The root holds only the words in this table. `TestTopLevel` in `internal/cli` wa
 
 | Group | Commands | Tasks |
 | --- | --- | --- |
-| Sessions | `new`, `attach`, `resume`, `ls`, `show`, `rm`, `rename`, `send`, `ports`, `forward`, `pull` | today, C5 |
+| Sessions | `run`, `new`, `attach`, `resume`, `ls`, `show`, `rm`, `rename`, `send`, `ports`, `forward`, `pull` | today, C5, [0063](decisions/0063-run-is-a-session-verb.md) |
 | Sessions, from the isolation plan | `stop`, `shell`, `exec`, `cp`, `fork`, `rewind`, `prune`, `events` | P1, P1.13, P1.16, P5 |
 | Hosts | `host` | today |
 | Policy | `policy` | P1.8 |
 | Images | `image` | P3 |
-| Agents | `agents`, and one top-level command per agent in `internal/agents.Table` that does not collide with an existing command (`claude`, `codex`, `opencode`, `antigravity`, `gemini`, `amp`, `cursor`, `aider`, `goose`; `shell` stays the sandbox shell command) | today, [0061](decisions/0061-one-command-local-feel-sessions.md) |
+| Agents | `agents` | today |
 | Setup and help | `setup`, `doctor`, `debug`, `config`, `demo`, `version`, `completion`, `help`, `ssh-config`, `ssh-proxy` | today, C10, P2.15 |
 
-Each top-level `<agent>` command ([0061](decisions/0061-one-command-local-feel-sessions.md)) takes its own flags before the agent's arguments (`--on <host>`, `--new`, `--wall <level>`, `--sync`), passes every later flag and argument unchanged to the agent, resolves the host via `--on`, `default_host` in `config.toml`, the sole saved host, or (on macOS) an offer to run `host add --local`, keeps one session per `(laptop folder, agent, host)`, auto-forwards listening TCP ports to the same `127.0.0.1` ports while attached, and exits with the agent's exit code when the agent exits.
+`run [flags] <agent> [<argument>…]` ([0061](decisions/0061-one-command-local-feel-sessions.md), [0063](decisions/0063-run-is-a-session-verb.md)) starts or re-attaches to the session of the current laptop folder. Its own flags go before the agent's name (`--host <host>`, `--new`, `--wall <level>`, `--sync`), and every word after the name passes to the agent unchanged. A flag before the name that `run` does not own fails with exit code 2. It picks the host as every new session does ([isolation spec 18.2](isolation-spec.md#182-picking-a-host-h19)); until H12, that is `--host`, `default_host` in `config.toml`, the only saved host, or on macOS an offer to run `host add --local`. It keeps one session per `(laptop folder, agent, host)`, forwards listening TCP ports to the same `127.0.0.1` ports while attached, and exits with the agent's exit code. No agent is a command at the top level.
 
 A hidden command that carries an old name ([section 3](#3-old-names-and-warnings-c5-c6-c7)) is not in the table, and the test skips it. So is a help topic of [section 8.3](#83-help-topics), which only prints itself.
 
@@ -187,7 +187,7 @@ C2 writes these rules into [the style guide](style.md):
 | `list` | `ls` | C2 |
 | `remove`, `del`, and `kill` after its end | `rm` | C2, C5 |
 | `connect`, `open`, and `flip` after its end | `attach` | C2, C5 |
-| `create`, `run` | `new` | C2 |
+| `create` | `new` | C2 (`run` is a command of its own, [0063](decisions/0063-run-is-a-session-verb.md)) |
 | `info`, `status`, `describe`, `inspect` | `show` | C5 |
 | `install` | `agents install` | C2 |
 | `login` | `agents login` | C8 |
@@ -248,7 +248,7 @@ Its kind is `KindFailed`, and its code is `internal`.
 
 - `TestEveryUserErrorHasHint` parses every Go file under `internal/` with `go/ast`, except tests, which build bare errors on purpose. It fails, with the file and line, on a `client.UserError` literal, under any name of the import, without a `Code` or with an empty `Hint`, also one made of constants, such as `"" + ""`. It also fails on `new(client.UserError)`, on a zero `UserError`, and on an empty constant set into a field named `Code` or `Hint`. A value that is empty only at run time cannot be read from the source: `TestDescribeAlwaysHasATry` checks that every error still gets a `Try:` line.
 - Golden tests of `printError` for each kind, with colour and without.
-- A table test of suggestions, with the whole list and the `Try:` line: `list` gives `ls`, `run` gives `new`, `at` gives `attach`, `ssh box` gives `ssh-config`, `foo box` gives none, `kil` gives `rm`, `LS` gives `ls`, `Attach` gives `attach`, and `x` and `d` give none. A test that the `Try:` line fixes the word where the parser found it, as in `--debug-file atach atach box/abcd2345`, and only the word of the unknown name, as in `new --dir bo/s bo` and `agents install --host cluade cluade`. Round-trip tests of the suggestions for `rn box/A -y`, `rm box/A --yse`, `kil`, `flip … --restrt` and an unknown host, with two sessions whose names clean to the same text: each `Try:` line names the session by `host/ID`, or lists the sessions.
+- A table test of suggestions, with the whole list and the `Try:` line: `list` gives `ls`, `create` gives `new`, `at` gives `attach`, `ssh box` gives `ssh-config`, `foo box` gives none, `kil` gives `rm`, `LS` gives `ls`, `Attach` gives `attach`, and `x` and `d` give none. A test that the `Try:` line fixes the word where the parser found it, as in `--debug-file atach atach box/abcd2345`, and only the word of the unknown name, as in `new --dir bo/s bo` and `agents install --host cluade cluade`. Round-trip tests of the suggestions for `rn box/A -y`, `rm box/A --yse`, `kil`, `flip … --restrt` and an unknown host, with two sessions whose names clean to the same text: each `Try:` line names the session by `host/ID`, or lists the sessions.
 - A test that every synonym target exists in `Root()`.
 - A test that `host ad` fails with exit code 2, and `host` alone prints help and exits with 0.
 - A test that `doctor termnal` fails with exit code 2 and suggests `terminal`, and that `doctor` alone runs its checks.

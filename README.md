@@ -96,14 +96,14 @@ From a project folder on your laptop, start Claude Code on your host with one co
 
 ```sh
 cd ~/src/app
-simstim claude --on my-vps
+simstim run --host my-vps claude
 ```
 
-Set `default_host = "my-vps"` in `config.toml` (or keep a single saved host) and run `simstim claude` with no host flag. Replace `claude` with `codex`, `opencode` or any other agent in the agent table. Arguments after simstim's own flags (`--on`, `--new`, `--wall`) pass straight through to the agent along with its exit code, and listening TCP ports in the session forward automatically to the same ports on `127.0.0.1` while you are attached.
+Set `default_host = "my-vps"` in `config.toml` (or keep a single saved host) and run `simstim run claude` with no host flag. Replace `claude` with `codex`, `opencode` or any other agent in the agent table. simstim's own flags (`--host`, `--new`, `--wall`) go before the agent's name, and every word after it passes straight to the agent, as does its exit code. Listening TCP ports in the session forward automatically to the same ports on `127.0.0.1` while you are attached.
 
 **Press `Ctrl+\` to detach** (press it twice to send it to the agent). **`Ctrl+V`** uploads a clipboard image and pastes its guest path; without an image, the key passes through.
 
-Run `simstim claude` again in the same folder to re-attach (or resume if stopped), or pass `--new` to start another session for that folder. For explicit session names, host folders, `--seed .` or shell-only sessions, use `simstim new my-vps --agent claude --name coding --dir ~/src/app`.
+Run `simstim run claude` again in the same folder to re-attach (or resume if stopped), or pass `--new` to start another session for that folder. For explicit session names, host folders, `--seed .` or shell-only sessions, use `simstim new my-vps --agent claude --name coding --dir ~/src/app`.
 
 Inspect a session, work inside the same sandbox, bring commits home, or clean up:
 
@@ -169,7 +169,7 @@ simstim does not provide model access or bypass agent permissions. [Install and 
 
 | Task | Start here |
 | --- | --- |
-| Run an agent from a folder, or attach, stop and delete sessions | [Run Claude Code as if it were local](docs/tutorials/claude-as-local.md), [Sessions](docs/how-to/sessions.md), `simstim claude`, `simstim attach app`, `simstim show app`, `simstim stop app`, `simstim rm app` |
+| Run an agent from a folder, or attach, stop and delete sessions | [Run Claude Code as if it were local](docs/tutorials/claude-as-local.md), [Sessions](docs/how-to/sessions.md), `simstim run claude`, `simstim attach app`, `simstim show app`, `simstim stop app`, `simstim rm app` |
 | Configure walls, floors, sizes, seeds and kept caches | [Sandboxes](docs/how-to/sandboxes.md), `simstim host set my-vps floor=process`, `simstim new my-vps --wall none --downgrade` |
 | Narrow network presets, LAN access, DNS policy and budgets | [Network policy](docs/how-to/policy.md) |
 | Bind API keys and subscription logins outside the sandbox | [Pass secrets](docs/how-to/secrets.md) |

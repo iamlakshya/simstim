@@ -27,10 +27,10 @@ type HelpGroup struct {
 // command adds it here. P1.8 adds Policy with its first command, because an
 // empty group would print its title.
 var helpGroups = []HelpGroup{
-	{ID: "sessions", Title: "Sessions", Commands: []string{"new", "attach", "shell", "exec", "resume", "stop", "ls", "show", "rm", "rename", "send", "ports", "forward", "pull", "cp", "prune", "events"}},
+	{ID: "sessions", Title: "Sessions", Commands: []string{"run", "new", "attach", "shell", "exec", "resume", "stop", "ls", "show", "rm", "rename", "send", "ports", "forward", "pull", "cp", "prune", "events"}},
 	{ID: "policy", Title: "Policy", Commands: []string{"policy"}},
 	{ID: "hosts", Title: "Hosts", Commands: []string{"host"}},
-	{ID: "agents", Title: "Agents", Commands: append(agentShortcutKinds(), "agents")},
+	{ID: "agents", Title: "Agents", Commands: []string{"agents"}},
 	{ID: "images", Title: "Images", Commands: []string{"image"}},
 	{ID: "setup", Title: "Setup and help", Commands: []string{"setup", "doctor", "debug", "config", "ssh-config", "demo", "version", "completion", "help"}},
 }
@@ -55,7 +55,7 @@ const rootLong = "With no command, " + brand.Name + " " + opensTheLauncher + ": 
 // usage: each command, with what it does in a comment.
 func rootExample() string {
 	lines := [][2]string{
-		{"claude", "run Claude Code in this folder"},
+		{"run claude", "run Claude Code here, in a session"},
 		{"setup", "connect a host, step by step"},
 		{"new my-vps --agent claude", "start an agent, and attach to it"},
 		{"attach my-vps/auth-fix", "go back to a session"},

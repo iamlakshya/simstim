@@ -4,27 +4,27 @@ A session is one agent, or one shell, that runs on a host and keeps running when
 
 ## Run an agent directly
 
-Every agent in the agent table (except `shell`, which already opens a sandbox shell) is also a top-level command:
+`run` starts an agent on the folder you are in, in a session on a host, and attaches to it. Name any agent from `simstim agents ls`:
 
 <!-- test: help (starts a session) -->
 ```sh
-simstim claude
-simstim codex --on my-server
-simstim claude --new --wall process
+simstim run claude
+simstim run --host my-server codex
+simstim run --new --wall process claude
 ```
 
-Flags for `simstim` (`--on`, `--new`, `--wall`, `--sync`) go before the agent's own arguments. Every flag and argument after them passes through to the agent unchanged, and the command exits with the agent's exit code when the agent exits:
+Flags for `simstim` (`--host`, `--new`, `--wall`, `--sync`) go before the agent's name. Every word after the name passes to the agent unchanged, and the command exits with the agent's exit code when the agent exits. So `simstim run --help` prints this command's help, and `simstim run claude --help` prints Claude Code's:
 
-<!-- test: skip (agent flags stop simstim flag parsing) -->
+<!-- test: skip (the words after the agent's name are the agent's) -->
 ```sh
-simstim claude -p "explain this repository"
-simstim claude --resume
-simstim claude --on my-server -- --help
+simstim run claude -p "explain this repository"
+simstim run claude --resume
+simstim run --host my-server claude --help
 ```
 
-Each `(folder, agent, host)` keeps one session on your laptop (`~/.local/state/simstim/folder-sessions.json`). Running `simstim claude` again in the same folder re-attaches to that session (resuming it if it stopped or ended). Pass `--new` to start another session for that folder.
+Each `(folder, agent, host)` keeps one session on your laptop (`~/.local/state/simstim/folder-sessions.json`). Running `simstim run claude` again in the same folder re-attaches to that session (resuming it if it stopped or ended). Pass `--new` to start another session for that folder.
 
-The target host comes from `--on <host>`, then `default_host` in `config.toml`, then your only saved host. On macOS with no hosts saved yet, it offers to set up this Mac with `host add --local`.
+The target host comes from `--host <host>`, then `default_host` in `config.toml`, then your only saved host. On macOS with no hosts saved yet, it offers to set up this Mac with `host add --local`.
 
 While attached, listening TCP ports in the session are forwarded to the same ports on `127.0.0.1` and torn down when you detach or exit.
 

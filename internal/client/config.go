@@ -55,8 +55,8 @@ type Host struct {
 // fields are the config reference: cmd/docgen turns them into
 // docs/reference/config.md.
 type Settings struct {
-	// DefaultHost names the saved host used when an agent command does not pass
-	// --on <host>. Leave empty to use the only saved host.
+	// DefaultHost names the saved host that `run` uses when it is not passed
+	// --host <host>. Leave empty to use the only saved host.
 	DefaultHost string `toml:"default_host"`
 	// UI holds the launcher's look and feel.
 	UI struct {

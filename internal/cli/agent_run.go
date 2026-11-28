@@ -15,78 +15,63 @@ import (
 	"github.com/iamlakshya/simstim/internal/provider/lima"
 )
 
-// One-command local-feel sessions (decision 0061): `<brand> <agent> [args...]`
-// registers one top-level command per agent in internal/agents.Table whose
-// name does not collide with an existing built-in command (skipping `shell`).
+// The session verb `run <agent>` (decision 0063, which replaces the command
+// of 0061): run in a laptop folder, it starts or re-attaches to that folder's
+// session on a host and runs the agent there. Flags for this tool go before
+// the agent's name; every word after it passes to the agent unchanged.
 
 type agentRunOpts struct {
-	onHost    string
+	host      string
 	fresh     bool
 	wallLevel string
 	sync      bool
 }
 
-// Test hooks for `<brand> <agent>`.
+// Test hooks for `<brand> run <agent>`.
 var (
 	agentHostGOOS = func() string { return runtime.GOOS }
 	agentGetwd    = os.Getwd
 	agentSetupMac func(*cobra.Command) error
 )
 
-// reservedTopCommands lists non-agent top-level commands that agent shortcuts
-// must never shadow (notably `shell`, which already opens a sandbox shell).
-var reservedTopCommands = map[string]bool{
-	"shell": true,
-}
-
-// agentShortcutKinds returns the agent kinds from agents.Table that become
-// top-level `<brand> <agent>` commands, in table order.
-func agentShortcutKinds() []string {
-	var kinds []string
+// runAgentKinds returns the agent kinds that `run` takes, in table order.
+func runAgentKinds() []string {
+	kinds := make([]string, 0, len(agents.Table))
 	for _, a := range agents.Table {
-		if a.Kind == "" || reservedTopCommands[a.Kind] {
-			continue
+		if a.Kind != "" {
+			kinds = append(kinds, a.Kind)
 		}
-		kinds = append(kinds, a.Kind)
 	}
 	return kinds
 }
 
-// agentShortcutCmds builds one top-level command per non-colliding agent in
-// agents.Table, skipping any kind that already exists on root.
-func agentShortcutCmds(existing map[string]bool) []*cobra.Command {
-	var cmds []*cobra.Command
-	for _, a := range agents.Table {
-		if a.Kind == "" || reservedTopCommands[a.Kind] || existing[a.Kind] {
-			continue
-		}
-		cmds = append(cmds, newAgentShortcutCmd(a))
-	}
-	return cmds
-}
-
-func newAgentShortcutCmd(a agents.Agent) *cobra.Command {
+func runCmd() *cobra.Command {
 	var o agentRunOpts
-	var agentArgs []string
+	var rest []string
 	var showHelp bool
 
 	cmd := &cobra.Command{
-		Use:   a.Kind + " [<arg>…]",
-		Short: "Run " + a.Title + " in a session for this folder",
-		Long: "Starts or re-attaches to a session for this folder on a host, runs " + a.Title + ", and\n" +
-			"passes its arguments and exit code through. Running it again in the same folder\n" +
-			"attaches to that session; pass --new to start another.\n\n" +
-			"Flags for " + brand.Name + " go before " + a.Title + "'s own arguments (or pass -- to stop\n" +
-			"flag parsing). While attached, listening TCP ports in the session are forwarded\n" +
-			"to the same ports on 127.0.0.1.",
-		Example: "  " + brand.Name + " " + a.Kind + "\n" +
-			"  " + brand.Name + " " + a.Kind + " --on my-vps\n" +
-			"  " + brand.Name + " " + a.Kind + " --new --wall process\n" +
-			"  " + brand.Name + " " + a.Kind + " -p \"explain this repository\"",
+		Use:   "run [<flag>…] <agent> [<argument>…]",
+		Short: "Run an agent on this folder in a session, and attach to it",
+		Long: "Runs an agent in a session for this folder on a host, as if it ran here. The\n" +
+			"session starts from this folder, at the same path, with the agent's settings and\n" +
+			"never its credentials. Running it again in the same folder attaches to that\n" +
+			"session; pass --new to start another.\n\n" +
+			"Flags for " + brand.Name + " go before the agent's name. Every word after it passes to\n" +
+			"the agent unchanged, and the command exits with the agent's exit code. While\n" +
+			"attached, listening TCP ports in the session are forwarded to the same ports on\n" +
+			"127.0.0.1.",
+		Example: "  " + brand.Name + " run claude\n" +
+			"  " + brand.Name + " run --host my-vps codex\n" +
+			"  " + brand.Name + " run --new --wall microvm claude\n" +
+			"  " + brand.Name + " run claude -p \"explain this repository\"",
 		DisableFlagParsing: true,
+		// The flags go before the agent's name, so Use places them, and
+		// Cobra must not add "[flags]" at the end.
+		DisableFlagsInUseLine: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			var err error
-			agentArgs, showHelp, err = parseAgentPrefix(cmd, args)
+			rest, showHelp, err = parseAgentPrefix(cmd, args)
 			if err != nil {
 				return err
 			}
@@ -94,7 +79,7 @@ func newAgentShortcutCmd(a agents.Agent) *cobra.Command {
 				return nil
 			}
 			if rootPre := cmd.Root().PersistentPreRunE; rootPre != nil {
-				return rootPre(cmd, agentArgs)
+				return rootPre(cmd, rest)
 			}
 			return nil
 		},
@@ -102,11 +87,33 @@ func newAgentShortcutCmd(a agents.Agent) *cobra.Command {
 			if showHelp {
 				return cmd.Help()
 			}
-			return runAgentShortcut(cmd, a, o, agentArgs)
+			if len(rest) == 0 {
+				unparsed(cmd)
+				return &client.UserError{
+					Msg:  "run needs an agent: " + strings.Join(runAgentKinds(), ", "),
+					Hint: brand.Name + " run claude",
+					Code: "agent_needed",
+					Kind: client.KindUsage,
+				}
+			}
+			if strings.HasPrefix(rest[0], "-") && rest[0] != "-" {
+				unparsed(cmd)
+				return &client.UserError{
+					Msg:  fmt.Sprintf("run has no flag %s, and the agent's own flags go after its name", rest[0]),
+					Hint: brand.Name + " run claude " + strings.Join(rest, " "),
+					Code: "unknown_flag",
+					Kind: client.KindUsage,
+				}
+			}
+			a, err := findAgent(rest[0], runAgentKinds())
+			if err != nil {
+				return err
+			}
+			return runAgentShortcut(cmd, a, o, rest[1:])
 		},
 	}
-	cmd.Flags().StringVar(&o.onHost, "on", "", "run on this saved `host` (default: default_host, sole host, or this Mac)")
-	cmd.Flags().BoolVar(&o.fresh, "new", false, "start a new session for this folder instead of re-attaching")
+	addHostFlag(cmd, &o.host, "run on this saved `host` (default: default_host, the only host, or this Mac)")
+	cmd.Flags().BoolVar(&o.fresh, "new", false, "start a new session for this folder instead of attaching to its session")
 	cmd.Flags().StringVar(&o.wallLevel, "wall", "", "sandbox wall `level`: auto, process, gvisor, microvm or none")
 	cmd.Flags().BoolVar(&o.sync, "sync", false, "keep this folder in live two-way sync while attached")
 	return cmd
@@ -184,13 +191,13 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 		return err
 	}
 	settings := client.LoadSettings()
-	h, err := resolveAgentHost(cmd, a.Kind, o.onHost, settings)
+	h, err := resolveAgentHost(cmd, a.Kind, o.host, settings)
 	if err != nil {
 		return err
 	}
 	if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
 		return &client.UserError{
-			Msg:  a.Kind + " attaches, so it needs a terminal",
+			Msg:  "run attaches, so it needs a terminal",
 			Hint: fmt.Sprintf("Run it from a terminal, or use %s new %s --agent %s --detach", brand.Name, shellWord(h.Name), a.Kind),
 			Code: "no_terminal",
 			Kind: client.KindUsage,
@@ -241,12 +248,12 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 }
 
 // resolveAgentHost picks the target host in decision 0061's order:
-// --on <host> -> default_host in config.toml -> sole saved host -> this Mac
+// --host <host> -> default_host in config.toml -> sole saved host -> this Mac
 // (offering `host add --local` on macOS).
-func resolveAgentHost(cmd *cobra.Command, agentKind, onHost string, settings client.Settings) (client.Host, error) {
-	if strings.TrimSpace(onHost) != "" {
-		h, err := client.FindHost(onHost)
-		return h, fromFlag(err, "on")
+func resolveAgentHost(cmd *cobra.Command, agentKind, host string, settings client.Settings) (client.Host, error) {
+	if strings.TrimSpace(host) != "" {
+		h, err := client.FindHost(host)
+		return h, fromFlag(err, "host")
 	}
 	if def := strings.TrimSpace(settings.DefaultHost); def != "" {
 		h, err := client.FindHost(def)
@@ -286,8 +293,8 @@ func resolveAgentHost(cmd *cobra.Command, agentKind, onHost string, settings cli
 			first = shellWord(hosts[0].Name)
 		}
 		return client.Host{}, &client.UserError{
-			Msg:  fmt.Sprintf("%s needs a host: you have %s", agentKind, strings.Join(names, ", ")),
-			Hint: fmt.Sprintf("%s %s --on %s (or set default_host in config.toml)", brand.Name, agentKind, first),
+			Msg:  "run needs a host: you have " + strings.Join(names, ", "),
+			Hint: fmt.Sprintf("%s run --host %s %s (or set default_host in config.toml)", brand.Name, first, agentKind),
 			Code: "no_default_host",
 			Kind: client.KindUsage,
 		}
@@ -299,7 +306,7 @@ func offerLocalMacHost(cmd *cobra.Command, agentKind string) (client.Host, error
 	if !p.on {
 		return client.Host{}, &client.UserError{
 			Msg:  "no hosts yet, and input is off to set up this Mac",
-			Hint: fmt.Sprintf("%s host add --local --yes, then run %s %s", brand.Name, brand.Name, agentKind),
+			Hint: fmt.Sprintf("%s host add --local --yes, then %s run %s", brand.Name, brand.Name, agentKind),
 			Code: "needs_answer",
 			Kind: client.KindNeedsAnswer,
 		}
@@ -327,48 +334,58 @@ func offerLocalMacHost(cmd *cobra.Command, agentKind string) (client.Host, error
 	return client.FindHost(lima.DefaultMacName)
 }
 
-// completeAgentShortcutArgs completes leading <brand> flags (--on, --wall,
-// --new, --sync) for `<brand> <agent>` commands whose DisableFlagParsing is
-// true, without dialling any host.
-func completeAgentShortcutArgs(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+// completeRunArgs completes `run`, whose DisableFlagParsing is true, without
+// dialling any host: this tool's flags and their values before the agent, the
+// agent's name, and nothing after it (those words belong to the agent).
+func completeRunArgs(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
-		prev := args[len(args)-1]
-		switch prev {
-		case "--on":
+		switch args[len(args)-1] {
+		case "--host":
 			return completeHosts(cmd, args, toComplete)
 		case "--wall":
 			return completeFixed(wallItems)(cmd, args, toComplete)
 		}
 	}
-	if val, ok := strings.CutPrefix(toComplete, "--on="); ok {
-		hosts, dir := completeHosts(cmd, args, val)
-		for i, h := range hosts {
-			hosts[i] = "--on=" + h
+	for _, f := range []struct {
+		prefix string
+		fn     cobra.CompletionFunc
+	}{{"--host=", completeHosts}, {"--wall=", completeFixed(wallItems)}} {
+		if val, ok := strings.CutPrefix(toComplete, f.prefix); ok {
+			items, dir := f.fn(cmd, args, val)
+			for i, it := range items {
+				items[i] = f.prefix + it
+			}
+			return items, dir
 		}
-		return hosts, dir
 	}
-	if val, ok := strings.CutPrefix(toComplete, "--wall="); ok {
-		items, dir := completeFixed(wallItems)(cmd, args, val)
-		for i, it := range items {
-			items[i] = "--wall=" + it
-		}
-		return items, dir
+	if !runArgsBeforeAgent(cmd, args) {
+		return nil, cobra.ShellCompDirectiveDefault
 	}
-	// If we are still before any agent argument, offer our own prefix flags.
-	inPrefix := true
+	if strings.HasPrefix(toComplete, "-") {
+		return completeFixed([]compItem{
+			{"--host", "Run on this saved host"},
+			{"--new", "Start a new session for this folder"},
+			{"--wall", "Sandbox wall level"},
+			{"--sync", "Keep this folder in live two-way sync while attached"},
+		})(cmd, args, toComplete)
+	}
+	return completeAgents(cmd, args, toComplete)
+}
+
+// runArgsBeforeAgent reports whether args hold only this tool's flags, so the
+// next word is the agent's name.
+func runArgsBeforeAgent(cmd *cobra.Command, args []string) bool {
 	fs := cmd.Flags()
 	for i := 0; i < len(args); i++ {
 		w := args[i]
 		if w == "--" || w == "-" || !strings.HasPrefix(w, "-") {
-			inPrefix = false
-			break
+			return false
 		}
 		if strings.HasPrefix(w, "--") {
 			name, _, hasEq := strings.Cut(w[2:], "=")
 			f := fs.Lookup(name)
 			if f == nil {
-				inPrefix = false
-				break
+				return false
 			}
 			if !hasEq && f.NoOptDefVal == "" {
 				i++
@@ -376,17 +393,8 @@ func completeAgentShortcutArgs(cmd *cobra.Command, args []string, toComplete str
 			continue
 		}
 		if w != "-h" {
-			inPrefix = false
-			break
+			return false
 		}
 	}
-	if inPrefix && strings.HasPrefix(toComplete, "-") {
-		return completeFixed([]compItem{
-			{"--on", "Run on this saved host"},
-			{"--new", "Start a new session for this folder"},
-			{"--wall", "Sandbox wall level"},
-			{"--sync", "Keep this folder in live two-way sync while attached"},
-		})(cmd, args, toComplete)
-	}
-	return nil, cobra.ShellCompDirectiveDefault
+	return true
 }

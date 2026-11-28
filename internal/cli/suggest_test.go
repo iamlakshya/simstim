@@ -25,8 +25,8 @@ func TestSuggestions(t *testing.T) {
 		try  string
 	}{
 		{[]string{"list"}, []string{"ls"}, brand.Name + " ls"},
-		{[]string{"run"}, []string{"new"}, help("new")},
-		{[]string{"run", "box"}, []string{"new"}, brand.Name + " new box"},
+		{[]string{"create"}, []string{"new"}, help("new")},
+		{[]string{"create", "box"}, []string{"new"}, brand.Name + " new box"},
 		{[]string{"at"}, []string{"attach"}, brand.Name + " attach"},
 		{[]string{"ssh", "box"}, []string{"shell"}, brand.Name + " ls"},
 		{[]string{"ssh", "box/abcd2345"}, []string{"shell"}, brand.Name + " shell box/abcd2345"},

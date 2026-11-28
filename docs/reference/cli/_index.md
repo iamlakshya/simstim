@@ -16,7 +16,7 @@ With no command, simstim opens the launcher: one screen of your hosts and their 
 ## Examples
 
 ```sh
-simstim claude                      # run Claude Code in this folder
+simstim run claude                  # run Claude Code here, in a session
 simstim setup                       # connect a host, step by step
 simstim new my-vps --agent claude   # start an agent, and attach to it
 simstim attach my-vps/auth-fix      # go back to a session
@@ -26,6 +26,7 @@ simstim attach my-vps/auth-fix      # go back to a session
 
 | Command | What it does |
 | --- | --- |
+| [`run`](run.md) | Run an agent on this folder in a session, and attach to it |
 | [`new`](new.md) | Start a session on a host, and attach to it |
 | [`attach`](attach.md) | Attach to a session |
 | [`shell`](shell.md) | Open a shell inside a session's sandbox |
@@ -84,15 +85,6 @@ simstim attach my-vps/auth-fix      # go back to a session
 
 | Command | What it does |
 | --- | --- |
-| [`claude`](claude.md) | Run Claude Code in a session for this folder |
-| [`codex`](codex.md) | Run Codex in a session for this folder |
-| [`opencode`](opencode.md) | Run opencode in a session for this folder |
-| [`antigravity`](antigravity.md) | Run Antigravity CLI in a session for this folder |
-| [`gemini`](gemini.md) | Run Gemini CLI in a session for this folder |
-| [`amp`](amp.md) | Run Amp in a session for this folder |
-| [`cursor`](cursor.md) | Run Cursor CLI in a session for this folder |
-| [`aider`](aider.md) | Run Aider in a session for this folder |
-| [`goose`](goose.md) | Run Goose in a session for this folder |
 | [`agents`](agents.md) | List the agents, install one on a host, and log in to it |
 | [`agents install`](agents_install.md) | Install an agent on a host with its official installer |
 | [`agents login`](agents_login.md) | Start an agent's own login on a host, in a session you can answer |

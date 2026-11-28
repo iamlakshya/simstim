@@ -248,14 +248,11 @@ func TestFlipWarns(t *testing.T) {
 func TestTopLevel(t *testing.T) {
 	allowed := map[string]bool{}
 	for _, c := range strings.Fields(
-		"new attach resume ls show rm rename send ports forward pull " + // sessions
+		"run new attach resume ls show rm rename send ports forward pull " + // sessions
 			"stop shell exec cp fork rewind prune events " + // sessions, from the isolation plan
 			"host policy image agents " +
 			"setup doctor debug config demo version completion help ssh-config ssh-proxy") {
 		allowed[c] = true
-	}
-	for _, kind := range agentShortcutKinds() {
-		allowed[kind] = true
 	}
 	root := Root()
 	for _, c := range root.Commands() {
