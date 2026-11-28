@@ -239,6 +239,7 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"policy", "refuse"}, flag: "in", fn: completeSessions},
 		{path: []string{"new"}, flag: "secret", fn: completeSecrets},
 		{path: []string{"new"}, flag: "expose", fn: completeSecrets},
+		{path: []string{"new"}, flag: "ssh-key", fn: completeSSHKeys},
 		{path: []string{"resume"}, flag: "secret", fn: completeSecrets},
 		{path: []string{"setup"}, flag: "create", fn: completeProviders},
 		{path: []string{"setup"}, flag: "agents", fn: completeAgentsList},

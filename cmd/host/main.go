@@ -82,10 +82,11 @@ var commands = map[string]func(args []string) error{
 	jail.ExecSubcommand: jail.RunExec,
 	// SFTP, exec/shell, loopback port dial and bundle pull for the client's
 	// files and editors path (spec 6.10, 17.7, 21.1). Not for people.
-	"sftp":        runSFTP,
-	"ssh-exec":    runSSHExec,
-	"dial-port":   func(args []string) error { return host.RunDialPort(args, os.Stdin, os.Stdout) },
-	"pull-bundle": runPullBundle,
+	"sftp":          runSFTP,
+	"ssh-exec":      runSSHExec,
+	"dial-port":     func(args []string) error { return host.RunDialPort(args, os.Stdin, os.Stdout) },
+	"proxy-connect": func(args []string) error { return guest.RunProxyConnect(args, os.Stdin, os.Stdout, os.Stderr) },
+	"pull-bundle":   runPullBundle,
 	// The phone path: experimental, and left out of the usage on purpose
 	// until it is launched (docs/contributing/phone-path.md).
 	"pick":      func([]string) error { return host.RunPick(os.Stdin, os.Stdout) },

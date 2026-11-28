@@ -84,6 +84,7 @@ type StartReq struct {
 	BoundPlaceholders []string `json:"bound_placeholders,omitempty"`
 	SubscriptionRoute string   `json:"subscription_route,omitempty"`
 	Keep              []string `json:"keep,omitempty"`
+	SSHAgent          bool     `json:"ssh_agent,omitempty"`
 }
 
 // SpawnReq is the arguments object of the ctl "spawn" request (spec 6.11, 10.3).

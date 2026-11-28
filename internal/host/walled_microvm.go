@@ -77,7 +77,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	boundSecrets, exposedSecrets, err := resolveProcessSecrets(agent, known, secrets, a.SecretBinds, a.ExposedSecrets)
+	boundSecrets, exposedSecrets, sshKeys, err := resolveProcessSecrets(agent, known, secrets, a.SecretBinds, a.ExposedSecrets, a.SSHKeys...)
 	if err != nil {
 		return nil, err
 	}
@@ -150,6 +150,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			SandboxEnv:       filterSandboxEnv(a.Env, a.SandboxEnv),
 			BoundSecrets:     boundSecrets,
 			ExposedSecrets:   exposedSecrets,
+			SSHKeys:          sshKeys,
 			SubscriptionAuth: subscriptionAuth,
 			IdleStop:         ws.idleStop,
 			Runtime:          bundle.Label,

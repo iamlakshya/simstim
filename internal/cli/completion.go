@@ -346,6 +346,25 @@ func completeSecrets(_ *cobra.Command, _ []string, toComplete string) ([]string,
 	return names, cobra.ShellCompDirectiveNoFileComp
 }
 
+func completeSSHKeys(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	s := client.LoadSettings()
+	if len(s.Secrets) == 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	names := make([]string, 0, len(s.Secrets))
+	for k := range s.Secrets {
+		cfg, ok, err := s.SecretConfig(k)
+		if err != nil || !ok || cfg.Kind != client.SecretKindSSHKey {
+			continue
+		}
+		if clean := cleanCompToken(k); clean != "" && strings.HasPrefix(clean, toComplete) {
+			names = append(names, clean)
+		}
+	}
+	sort.Strings(names)
+	return names, cobra.ShellCompDirectiveNoFileComp
+}
+
 func completeAlertEvents(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	prefix := toComplete[:strings.LastIndex(toComplete, ",")+1]
 	seen := map[string]bool{}

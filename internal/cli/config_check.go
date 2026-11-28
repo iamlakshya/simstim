@@ -77,12 +77,16 @@ func runConfigCheck() configReport {
 	}
 
 	sPath := client.SettingsPath()
-	sFile, sFindings := checkSettingsFile(sPath)
+	sFile, sFindings, decodedSettings := checkSettingsFileDecoded(sPath)
 	rep.Files = append(rep.Files, sFile)
 	rep.Findings = append(rep.Findings, sFindings...)
 
+	var secrets map[string]any
+	if decodedSettings != nil {
+		secrets = decodedSettings.Secrets
+	}
 	hPath := client.HostsPath()
-	hFile, hFindings := checkHostsFile(hPath)
+	hFile, hFindings := checkHostsFileWithSecrets(hPath, secrets)
 	rep.Files = append(rep.Files, hFile)
 	rep.Findings = append(rep.Findings, hFindings...)
 

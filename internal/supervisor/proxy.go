@@ -77,7 +77,7 @@ func (s *Supervisor) serveSessionConn(sessionID string, conn net.Conn) {
 		Protocol: version.Protocol,
 		Version:  version.Version,
 		Role:     "supervisor",
-		Features: []string{"put", "port.grant", "sftp", "ssh.exec", "arm", "spawn", "stop", "pull.bundle", "pulled", api.FeaturePolicy},
+		Features: []string{"put", "port.grant", "sftp", "ssh.exec", "arm", "spawn", "stop", "pull.bundle", "pulled", api.FeatureSSHKey, api.FeaturePolicy},
 	}); err != nil {
 		return
 	}

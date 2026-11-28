@@ -12,6 +12,7 @@ const (
 	FeaturePullBundle = "pull.bundle"
 	FeatureSeed       = "seed"
 	FeaturePulled     = "pulled"
+	FeatureSSHKey     = "ssh-key"
 )
 
 // Defaults and hints for sandbox.pull_max (isolation spec 6.10 and 8.1).
@@ -142,6 +143,7 @@ type SessionStartArgs struct {
 	Secrets        map[string]Secret     `json:"secrets,omitempty"`
 	SecretBinds    map[string]SecretBind `json:"secret_binds,omitempty"`
 	ExposedSecrets []string              `json:"exposed_secrets,omitempty"`
+	SSHKeys        []string              `json:"ssh_keys,omitempty"`
 }
 
 // CopyApplyArgs places staged copy-in files into an already-running session

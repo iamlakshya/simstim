@@ -101,18 +101,16 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 		}
 		defer prep.cleanup()
 	}
-	var secretNames []string
+	var sshKeyNames []string
 	var values map[string]api.Secret
 	var secretBinds map[string]api.SecretBind
 	if wallResolved {
 		// Fetch the secrets first: a password manager may want a touch,
 		// and a failing command should not cost a connection.
-		secretNames = client.GatewaySecretNames(settings, m.host, o.agent, wallPlan.Level, o.secrets, o.expose)
-		values, err = client.FetchSecrets(cmd.Context(), settings, secretNames, secretTerminal(cmd))
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, m.host, o, wallPlan.Level)
 		if err != nil {
 			return err
 		}
-		secretBinds = client.SecretBindsFor(settings, secretNames)
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
 	conn, err := client.Dial(ctx, m.host, true)
@@ -129,21 +127,19 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 			conn.Close()
 			return err
 		}
-		secretNames = client.GatewaySecretNames(settings, m.host, o.agent, wallPlan.Level, o.secrets, o.expose)
-		values, err = client.FetchSecrets(cmd.Context(), settings, secretNames, secretTerminal(cmd))
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, m.host, o, wallPlan.Level)
 		if err != nil {
 			cancel()
 			conn.Close()
 			return err
 		}
-		secretBinds = client.SecretBindsFor(settings, secretNames)
 	}
 	printWallNotices(cmd, wallPlan)
 	cols, rows := termSize()
 	a := client.TerminalArgs(client.NewArgs{
 		Agent: o.agent, Cwd: client.RemotePath(o.dir), MakeFolder: o.mkdir, Name: o.name,
 		Worktree: o.worktree, Base: o.base, Inline: o.inline,
-		Secrets: values, SecretBinds: secretBinds, ExposedSecrets: o.expose,
+		Secrets: values, SecretBinds: secretBinds, ExposedSecrets: o.expose, SSHKeys: sshKeyNames,
 		Wall: wallPlan.Level, Downgrade: wallPlan.Downgraded,
 		WallFloor: wallPlan.Floor, DowngradedFrom: wallPlan.DowngradedFrom,
 		Preset: o.preset, Profile: o.profile, NetworkAllow: o.allow, NetworkDeny: o.deny,
@@ -183,6 +179,24 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 	client.RememberSession(m.host.Name, *s)
 	conn.Close()
 	return finishNewSingle(cmd, m.host, s, o)
+}
+
+func resolveNewSecrets(
+	cmd *cobra.Command,
+	settings client.Settings,
+	h client.Host,
+	o newOpts,
+	wallLevel string,
+) ([]string, map[string]api.Secret, map[string]api.SecretBind, error) {
+	secretNames := client.GatewaySecretNames(settings, h, o.agent, wallLevel, o.secrets, o.expose)
+	if err := client.CheckPlainSecretsNotSSHKeys(settings, secretNames); err != nil {
+		return nil, nil, nil, err
+	}
+	sshKeyNames, values, err := fetchNewSecretsAndSSHKeys(cmd, settings, h, wallLevel, o.in, secretNames, o.sshKeys)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return sshKeyNames, values, client.SecretBindsFor(settings, secretNames), nil
 }
 
 func finishNewSingle(cmd *cobra.Command, h client.Host, s *client.Session, o newOpts) error {

@@ -145,6 +145,9 @@ func sessionDetails(s client.Session) []detail {
 	}
 	add("Missing secrets", strings.Join(s.MissingSecrets, ", "))
 	add("Secrets", strings.Join(s.Secrets, ", "))
+	if len(s.SSHKeys) > 0 {
+		add("SSH keys", "ssh-key: "+strings.Join(s.SSHKeys, ", "))
+	}
 	add("Sandbox", showSandbox(s.Wall))
 	add("Usage", showUsage(s.Usage))
 	add("Models", showUsageModels(s.Usage))

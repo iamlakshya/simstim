@@ -35,7 +35,7 @@ type newOpts struct {
 	keepSystem, docker, downgrade                               bool
 	usedOldDir, usedOldSetup, usedOldNoSetup                    bool
 	count                                                       int
-	secrets, expose, allow, deny                                []string
+	secrets, expose, allow, deny, sshKeys                       []string
 	p114                                                        newP114Opts
 }
 
@@ -82,6 +82,7 @@ func newCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&o.p114.seedDirty, "seed-dirty", false, "with --seed, include uncommitted changes and non-ignored untracked files as one commit")
 	addSecret(cmd, &o.secrets, "pass a secret from config.toml's [secrets] to the session (repeatable, or comma-separated)")
 	cmd.Flags().StringSliceVar(&o.expose, "expose", nil, "expose a secret from config.toml's [secrets] directly in a walled session's environment (repeatable, or comma-separated)")
+	cmd.Flags().StringSliceVar(&o.sshKeys, "ssh-key", nil, "serve an SSH key from config.toml's [secrets] (kind = \"ssh-key\") in the sandbox's SSH agent (repeatable, or comma-separated)")
 	cmd.Flags().BoolVar(&o.setup, "setup-script", false, "run the repository's setup script this time, whatever your answer for it")
 	cmd.Flags().BoolVar(&o.noSetup, "no-setup-script", false, "do not run the repository's setup script this time")
 	if oldNewSetup != nil {

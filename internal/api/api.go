@@ -88,6 +88,10 @@ type NewArgs struct {
 	// ExposedSecrets names secrets explicitly allowed into a walled session's
 	// environment (--expose NAME).
 	ExposedSecrets []string `json:"exposed_secrets,omitempty"`
+	// SSHKeys names secrets in Secrets with kind = "ssh-key" that the
+	// supervisor serves through the sandbox's own SSH agent (spec 7.9).
+	// Key values never enter the sandbox or manifest.
+	SSHKeys []string `json:"ssh_keys,omitempty"`
 	// Setup says whether the repository's setup script runs: SetupRun,
 	// SetupSkip, or "" to follow the user's answers for this host by
 	// repository (host/setup.go).
@@ -181,7 +185,8 @@ type NewArgs struct {
 	NetworkHold string `json:"network_hold,omitempty"`
 	// NetworkAskOpen sets how long a held request stays open for retry.
 	NetworkAskOpen string `json:"network_ask_open,omitempty"`
-	// NetworkAllow adds initial allow rules for this session.
+	// NetworkAllow adds initial allow rules for this session (such as
+	// "github.com:22" for SSH over the egress proxy).
 	NetworkAllow []string `json:"network_allow,omitempty"`
 	// NetworkDeny adds initial deny rules for this session.
 	NetworkDeny []string `json:"network_deny,omitempty"`
@@ -255,6 +260,8 @@ type SessionInfo struct {
 	// ExposedSecrets names the secrets explicitly placed in a walled session's
 	// environment (--expose).
 	ExposedSecrets []string `json:"exposed_secrets,omitempty"`
+	// SSHKeys names the SSH keys served by the sandbox's own SSH agent (spec 7.9).
+	SSHKeys []string `json:"ssh_keys,omitempty"`
 	// DebugUntil is when the session's debug stops by itself, while
 	// `debug start` has it on.
 	DebugUntil *time.Time `json:"debug_until,omitempty"`

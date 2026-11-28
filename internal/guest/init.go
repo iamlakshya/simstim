@@ -110,6 +110,7 @@ type runner struct {
 	baseEnv      []string
 	baseCwd      string
 	keepFiles    []string
+	sshAgent     *SSHAgentBridge
 	execs        map[string]*pendingExec
 	shutdownOnce sync.Once
 	shutdownDone chan struct{}
@@ -191,6 +192,7 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 	}
 	r.shutdown(3 * time.Second)
 	cancel()
+	r.closeSSHAgent()
 	svc.close()
 	_ = sess.Close()
 	wg.Wait()
@@ -364,7 +366,7 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check /run permissions inside the sandbox."}
 	}
 
-	agentEnv, perr := r.prepareSessionEnv(a, first)
+	agentEnv, perr := r.prepareSessionEnv(ctx, a, first, exe)
 	if perr != nil {
 		return nil, perr
 	}

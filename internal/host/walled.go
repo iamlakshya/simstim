@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -92,6 +93,9 @@ func fillWallInfo(info *SessionInfo, m *Manifest) {
 		info.Unknown = m.Wall.Unknown
 		info.Profile = m.Wall.Profile
 		info.Repo = m.Wall.Repo
+		if len(m.Wall.SSHKeys) > 0 {
+			info.SSHKeys = slices.Clone(m.Wall.SSHKeys)
+		}
 	}
 	info.Claimed = m.Status.Claimed && info.Alive && info.State != StateLost
 	if info.Alive && len(m.GrantedPorts) > 0 {
@@ -215,6 +219,10 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 	}
 	env, term := walledEnv(a, id, guestHome, resolved, agent, inline)
 	env = applyUserAndIdentityEnv(env, a.Env, id, a.HostName, kind, name, true)
+	sshKeys, err := resolvePlainSSHKeys(a.SSHKeys, secrets)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	m := &Manifest{
 		Schema: 1, ID: id, Name: name, CreatedAt: now, HostVersion: version.Version,
@@ -239,6 +247,7 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 			UploadBudget:    ws.uploadBudget,
 			SandboxEnv:      filterSandboxEnv(a.Env, a.SandboxEnv),
 			IdleStop:        ws.idleStop,
+			SSHKeys:         sshKeys,
 		},
 		HostName:         a.HostName,
 		SandboxName:      name,
@@ -262,6 +271,24 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 		return saveDeferredSession(m)
 	}
 	return startSession(m, a.Secrets)
+}
+
+func resolvePlainSSHKeys(requested, secrets []string) ([]string, error) {
+	var out []string
+	for _, k := range requested {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if !slices.Contains(secrets, k) {
+			return nil, UserError("bad_secret", "SSH key "+k+" was requested without its key material", "Update the client and try again.")
+		}
+		if !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // walledSearchPath returns only the PATH value used on the trusted side to

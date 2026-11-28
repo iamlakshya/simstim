@@ -42,7 +42,8 @@ Your preferences. Every key is optional; a missing key takes its default.
 | `sandbox.keep` | array of string | — | Lists relative file paths under /home/agent to keep across sandbox restarts, such as [".bash_history"]. Startup and hook files such as .bashrc and .profile are refused (keep_refused). |
 | `sandbox.pull_max` | string | `"512M"` | Caps the size of a git bundle streamed by pull, such as "512M" or "1G". |
 | `sandbox.max_run` | string | — | Stops a sandbox this long after its start, such as "4h" or "1m", keeping its work and raising sandbox_stopped with reason "max_run". Empty turns the cap off. |
-| `network.allow` | array of string | — | Lists extra network destinations that walled sessions may reach. |
+| `sandbox.ssh_keys` | array of string | — | Names secrets from [secrets] with kind = "ssh-key" that a walled session's own SSH agent serves without placing the keys in the sandbox. A narrower layer drops an inherited key with "!NAME". |
+| `network.allow` | array of string | — | Lists extra hosts (and optional ports, such as "github.com:22") that walled sessions may reach beyond their preset. |
 | `network.deny` | array of string | — | Lists network destinations that walled sessions may not reach. Deny wins over allow. |
 | `network.unknown` | string | `"deny"` | Says what happens when a walled session reaches a host that no rule covers: "ask" (wait for an answer in the launcher or CLI), "deny" or "allow". |
 | `network.hold` | string | `"20s"` | Sets how long an explicit-proxy flow waits for an answer under network.unknown = "ask" (default "20s"). Transparent flows wait at most 3s. |
@@ -95,3 +96,4 @@ The hosts you added. `host add` writes it, and you can edit it by hand. Each hos
 | `sandbox.keep_caches` | boolean | Overrides sandbox.keep_caches from config.toml for this host. |
 | `sandbox.caches` | array of string | Adds relative cache paths under /home/agent, or drops one with a leading "!", layered on top of sandbox.caches from config.toml. |
 | `sandbox.max_run` | string | Overrides sandbox.max_run from config.toml for this host. |
+| `sandbox.ssh_keys` | array of string | Adds SSH key names from [secrets] (with kind = "ssh-key"), or drops an inherited key with a leading "!", layered on top of sandbox.ssh_keys from config.toml. |

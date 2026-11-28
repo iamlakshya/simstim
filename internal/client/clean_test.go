@@ -39,14 +39,14 @@ func TestCleanSession(t *testing.T) {
 		Docker: true, Sudo: true,
 	}
 	in := Session{ID: dirty, Name: dirty, SandboxOf: dirty, Task: dirty, Agent: dirty, Cwd: dirty, State: dirty, Source: dirty, Reason: dirty,
-		Signal: dirty, Unit: dirty, HostVersion: dirty, Unknown: dirty, Profile: dirty, Repo: dirty, Held: []string{dirty}, MissingSecrets: []string{dirty}, Secrets: []string{dirty}, Wall: inWall}
+		Signal: dirty, Unit: dirty, HostVersion: dirty, Unknown: dirty, Profile: dirty, Repo: dirty, Held: []string{dirty}, MissingSecrets: []string{dirty}, Secrets: []string{dirty}, SSHKeys: []string{dirty}, Wall: inWall}
 	got := CleanSession(in)
 	want := Session{ID: tidy, Name: tidy, SandboxOf: tidy, Task: tidy, Agent: tidy, Cwd: tidy, State: tidy, Source: tidy, Reason: tidy,
-		Signal: tidy, Unit: tidy, HostVersion: tidy, Unknown: tidy, Profile: tidy, Repo: tidy, Held: []string{tidy}, MissingSecrets: []string{tidy}, Secrets: []string{tidy}, Wall: wantWall}
+		Signal: tidy, Unit: tidy, HostVersion: tidy, Unknown: tidy, Profile: tidy, Repo: tidy, Held: []string{tidy}, MissingSecrets: []string{tidy}, Secrets: []string{tidy}, SSHKeys: []string{tidy}, Wall: wantWall}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("CleanSession = %+v, want %+v", got, want)
 	}
-	if in.MissingSecrets[0] != dirty || in.Secrets[0] != dirty || in.Wall.Level != dirty || in.Wall.DowngradedFrom != dirty {
+	if in.Held[0] != dirty || in.MissingSecrets[0] != dirty || in.Secrets[0] != dirty || in.SSHKeys[0] != dirty || in.Wall.Level != dirty || in.Wall.DowngradedFrom != dirty {
 		t.Fatal("CleanSession changed the host's own row")
 	}
 	// Every string field on Session and WallInfo: a new one must be cleaned too.

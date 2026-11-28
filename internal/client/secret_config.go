@@ -9,6 +9,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
+// SecretKindSSHKey is the [secrets.NAME] kind for a private SSH key served
+// through a walled session's own SSH agent (isolation spec 7.9).
+const SecretKindSSHKey = "ssh-key"
+
 // SecretConfig is one parsed entry under [secrets] in config.toml. It supports
 // both the plain string form (`NAME = "command"`) and the table form
 // (`[secrets.NAME]` with `run`, `hosts`, `header`, `format`, `route`, `on_hosts`,
@@ -62,7 +66,7 @@ func parseSecretTable(name string, tbl map[string]any) (SecretConfig, error) {
 		case "on_hosts":
 			cfg.OnHosts, err = stringListField(name, k, val)
 		case "kind":
-			cfg.Kind, err = stringField(name, k, val)
+			cfg.Kind, err = parseKindField(name, val)
 		default:
 			return SecretConfig{}, fmt.Errorf("unknown key %q in [secrets.%s]", k, name)
 		}
@@ -75,6 +79,11 @@ func parseSecretTable(name string, tbl map[string]any) (SecretConfig, error) {
 	}
 	if cfg.Route != "" && len(cfg.Hosts) > 1 {
 		return SecretConfig{}, fmt.Errorf("[secrets.%s] cannot set route %q with multiple hosts; remove route or list one host", name, cfg.Route)
+	}
+	if cfg.Kind == SecretKindSSHKey {
+		if len(cfg.Hosts) > 0 || cfg.Header != "" || cfg.Format != "" || cfg.Route != "" {
+			return SecretConfig{}, fmt.Errorf("[secrets.%s] with kind = %q cannot set hosts, header, format or route; allow the SSH server in [network] allow instead", name, SecretKindSSHKey)
+		}
 	}
 	cfg.Run = strings.TrimSpace(runCmd)
 	if cfg.Run == "" {
@@ -148,6 +157,17 @@ func parseHeaderField(secret string, val any) (string, error) {
 		return "", fmt.Errorf("[secrets.%s] header %q is not a valid HTTP header name", secret, h)
 	}
 	return h, nil
+}
+
+func parseKindField(secret string, val any) (string, error) {
+	k, err := stringField(secret, "kind", val)
+	if err != nil {
+		return "", err
+	}
+	if k != "" && k != SecretKindSSHKey {
+		return "", fmt.Errorf("[secrets.%s] kind must be %q, not %q", secret, SecretKindSSHKey, k)
+	}
+	return k, nil
 }
 
 // SecretConfig returns the parsed secret definition for name, if present in s.

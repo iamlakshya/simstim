@@ -183,6 +183,20 @@ func resumeFound(ctx context.Context, f found, a client.ResumeArgs, passed []str
 	if err != nil {
 		return nil, err
 	}
+	if len(f.s.SSHKeys) > 0 {
+		for _, k := range f.s.SSHKeys {
+			val, ok := a.Secrets[k]
+			if !ok {
+				continue
+			}
+			if err := client.ValidateSSHKeyMaterial(k, val); err != nil {
+				for sk := range a.Secrets {
+					delete(a.Secrets, sk)
+				}
+				return nil, err
+			}
+		}
+	}
 	a.ID = f.s.ID
 	beforeResume(f)
 	// The host stops the old holder and its unit, then waits for the start.

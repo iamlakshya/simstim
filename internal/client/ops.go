@@ -84,6 +84,9 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 	if err := c.RequireSecrets(a); err != nil {
 		return nil, err
 	}
+	if err := c.RequireSSHKeys(a); err != nil {
+		return nil, err
+	}
 	if err := c.needMakeFolder(a); err != nil {
 		return nil, err
 	}
@@ -115,6 +118,11 @@ func (c *Conn) StartDeferred(ctx context.Context, a api.SessionStartArgs) (*Sess
 			Msg:  "the helper on " + c.Host.Name + " is too old for seed bundles and laptop copies",
 			Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)",
 			Code: "helper_old",
+		}
+	}
+	if len(a.SSHKeys) > 0 {
+		if err := c.RequireSSHKeys(NewArgs{SSHKeys: a.SSHKeys}); err != nil {
+			return nil, err
 		}
 	}
 	var s Session

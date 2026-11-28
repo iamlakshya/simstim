@@ -55,18 +55,25 @@ func (c *Conn) tooOldToResume() error {
 
 // ResumeSecrets picks the secrets that a resume of session s on host h
 // fetches. Those are the names that the session asks for and that h's own
-// secrets in hosts.toml list, and the names that the user passed. The
-// host's manifest names the secrets, so a host could ask for any of them.
-// A name that neither lists is an error, which says how to pass it. So is
-// a name that no secret could have. The error shows it quoted, since it
-// comes from the host and could hold escapes for the terminal.
+// secrets in hosts.toml list, configured sandbox SSH keys for h, and the names
+// that the user passed. The host's manifest names the secrets, so a host could
+// ask for any of them. A name that neither lists is an error, which says how
+// to pass it. So is a name that no secret could have. The error shows it
+// quoted, since it comes from the host and could hold escapes for the terminal.
 func ResumeSecrets(h Host, s Session, passed []string) ([]string, error) {
 	own := SecretNames(h, nil)
+	settings := LoadSettings()
+	var hostSSHKeys []string
+	if h.Sandbox != nil {
+		hostSSHKeys = h.Sandbox.SSHKeys
+	}
+	allowedSSHKeys, _ := MergeSSHKeyLayers(settings.Sandbox.SSHKeys, hostSSHKeys)
 	sessName := resumeOneLine(s.Name)
 	hostName := resumeOneLine(h.Name)
 	addr, addrOK := validResumeAddr(h.Name, s.ID)
-	var names, missing []string
+	var names, plainNames, sshKeyNames, missing []string
 	for _, n := range s.Secrets {
+		isSSHKey := slices.Contains(s.SSHKeys, n)
 		switch {
 		case !secretNameRE.MatchString(n):
 			hint := ""
@@ -79,13 +86,30 @@ func ResumeSecrets(h Host, s Session, passed []string) ([]string, error) {
 				Code: "bad_secret",
 				Kind: KindUsage,
 			}
-		case slices.Contains(own, n), slices.Contains(passed, n):
+		case isSSHKey && (slices.Contains(allowedSSHKeys, n) || slices.Contains(passed, n)):
 			names = append(names, n)
+			sshKeyNames = append(sshKeyNames, n)
+		case !isSSHKey && (slices.Contains(own, n) || slices.Contains(passed, n)):
+			names = append(names, n)
+			plainNames = append(plainNames, n)
 		default:
 			missing = append(missing, n)
 		}
 	}
 	if len(missing) == 0 {
+		if len(plainNames) > 0 {
+			if err := CheckPlainSecretsNotSSHKeys(settings, plainNames); err != nil {
+				return nil, err
+			}
+		}
+		if len(sshKeyNames) > 0 {
+			if err := ValidateSSHKeyNames(settings, sshKeyNames); err != nil {
+				return nil, err
+			}
+			if err := CheckSSHKeyGrant(settings, h, sshKeyNames); err != nil {
+				return nil, err
+			}
+		}
 		return names, nil
 	}
 	flags := "--secret " + strings.Join(missing, " --secret ")

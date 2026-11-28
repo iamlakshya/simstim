@@ -20,31 +20,31 @@ type hostsCheckDoc struct {
 	Hosts []client.Host `toml:"host"`
 }
 
-func checkSettingsFile(path string) (checkedFile, []configFinding) {
+func checkSettingsFileDecoded(path string) (checkedFile, []configFinding, *client.Settings) {
 	abbrev := client.AbbrevPath(path)
 	data, exists, err := client.ReadConfigFile(path)
 	if !exists {
-		return checkedFile{Path: abbrev, Exists: false}, nil
+		return checkedFile{Path: abbrev, Exists: false}, nil, nil
 	}
 	cf := checkedFile{Path: abbrev, Exists: true}
 	if err != nil {
-		return cf, []configFinding{readErrorFinding(abbrev, err)}
+		return cf, []configFinding{readErrorFinding(abbrev, err)}, nil
 	}
 
 	var s client.Settings
 	strictErr, ins, err := client.DecodeConfigStrict(path, data, &s)
 	if err != nil {
-		return cf, []configFinding{decodeErrorFinding(abbrev, err)}
+		return cf, []configFinding{decodeErrorFinding(abbrev, err)}, nil
 	}
 
 	findings := make([]configFinding, 0, len(ins.Aliases))
 	findings = append(findings, aliasFindings(abbrev, ins.Aliases)...)
 	findings = append(findings, strictMissingFindings(abbrev, reflect.TypeOf(s), strictErr)...)
 	findings = append(findings, validateSettings(abbrev, s, ins)...)
-	return cf, findings
+	return cf, findings, &s
 }
 
-func checkHostsFile(path string) (checkedFile, []configFinding) {
+func checkHostsFileWithSecrets(path string, secrets map[string]any) (checkedFile, []configFinding) {
 	abbrev := client.AbbrevPath(path)
 	data, exists, err := client.ReadConfigFile(path)
 	if !exists {
@@ -64,7 +64,7 @@ func checkHostsFile(path string) (checkedFile, []configFinding) {
 	findings := make([]configFinding, 0, len(ins.Aliases))
 	findings = append(findings, aliasFindings(abbrev, ins.Aliases)...)
 	findings = append(findings, strictMissingFindings(abbrev, reflect.TypeOf(doc), strictErr)...)
-	findings = append(findings, validateHosts(abbrev, doc.Hosts, ins)...)
+	findings = append(findings, validateHosts(abbrev, doc.Hosts, secrets, ins)...)
 	return cf, findings
 }
 
@@ -333,16 +333,16 @@ func validateKeymapValue(abbrev, name string, val any, pos client.ConfigPos) []c
 	return out
 }
 
-func validateHosts(abbrev string, hosts []client.Host, ins *client.TOMLInspection) []configFinding {
+func validateHosts(abbrev string, hosts []client.Host, secrets map[string]any, ins *client.TOMLInspection) []configFinding {
 	out := make([]configFinding, 0, len(hosts))
 	seenNames := map[string]bool{}
 	for i, h := range hosts {
-		out = append(out, validateHostEntry(abbrev, i, h, seenNames, ins)...)
+		out = append(out, validateHostEntry(abbrev, i, h, secrets, seenNames, ins)...)
 	}
 	return out
 }
 
-func validateHostEntry(abbrev string, idx int, h client.Host, seenNames map[string]bool, ins *client.TOMLInspection) []configFinding {
+func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string]any, seenNames map[string]bool, ins *client.TOMLInspection) []configFinding {
 	var out []configFinding
 	addPos := func(pos client.ConfigPos, code, msg string) {
 		out = append(out, configFinding{
@@ -377,7 +377,7 @@ func validateHostEntry(abbrev string, idx int, h client.Host, seenNames map[stri
 	if h.Machine != nil {
 		out = append(out, validateMachine(abbrev, idx, h, ins)...)
 	}
-	out = append(out, validateHostSandbox(abbrev, idx, h, ins)...)
+	out = append(out, validateHostSandbox(abbrev, idx, h, secrets, ins)...)
 	for _, sec := range h.Secrets {
 		if !client.ValidSecretName(sec) {
 			addPos(ins.HostPos(idx, "secrets"), "bad_value",

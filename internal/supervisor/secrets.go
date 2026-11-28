@@ -42,8 +42,9 @@ func (s *Supervisor) secretsBeforeStart(restored bool) (secretEnv, notes []strin
 	if err != nil {
 		s.log.Error("arm bound secrets failed", "err", err)
 		boundMap := s.boundSecretMap()
+		sshSet := s.sshKeySet()
 		for _, k := range want {
-			if _, ok := boundMap[k]; ok {
+			if _, ok := boundMap[k]; ok || sshSet[k] {
 				s.m.MissingSecrets = append(s.m.MissingSecrets, k)
 			}
 		}

@@ -223,12 +223,17 @@ func startNewWithP114(cmd *cobra.Command, conn *client.Conn, h client.Host, a cl
 			Code: "helper_old",
 		}
 	}
+	if err := conn.RequireSSHKeys(a); err != nil {
+		return nil, err
+	}
 	secrets := a.Secrets
 	secretBinds := a.SecretBinds
 	exposedSecrets := a.ExposedSecrets
+	sshKeys := a.SSHKeys
 	a.Secrets = nil
 	a.SecretBinds = nil
 	a.ExposedSecrets = nil
+	a.SSHKeys = nil
 	a.DeferStart = true
 	a.CopyIn = client.ToAPICopyInSpecs(prep.copyItems)
 	if prep.seedWorkspace {
@@ -284,6 +289,7 @@ func startNewWithP114(cmd *cobra.Command, conn *client.Conn, h client.Host, a cl
 		Secrets:        secrets,
 		SecretBinds:    secretBinds,
 		ExposedSecrets: exposedSecrets,
+		SSHKeys:        sshKeys,
 	})
 	if err != nil {
 		cleanupDeferred()
@@ -339,4 +345,44 @@ func resendPendingCopies(ctx context.Context, conn *client.Conn, h client.Host, 
 		return fmt.Errorf("close staging SFTP connection: %w", closeErr)
 	}
 	return conn.ApplyCopyIn(ctx, api.CopyApplyArgs{ID: s.ID, CopyFiles: copyFiles})
+}
+
+func fetchNewSecretsAndSSHKeys(
+	cmd *cobra.Command,
+	settings client.Settings,
+	h client.Host,
+	wl, inSession string,
+	secretNames, cliSSHKeys []string,
+) ([]string, map[string]api.Secret, error) {
+	var sshKeyNames []string
+	if inSession == "" {
+		walled := wl != "" && wl != "none"
+		if !walled && len(cliSSHKeys) > 0 {
+			return nil, nil, &client.UserError{
+				Msg:  "--ssh-key requires a walled session",
+				Hint: "Pass --wall process (or gvisor) to start a sandboxed session.",
+				Code: "ssh_key_wall",
+				Kind: client.KindUsage,
+			}
+		}
+		if walled {
+			var err error
+			sshKeyNames, err = client.ResolveSSHKeys(settings, h, cliSSHKeys)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	fetchNames := append(append([]string(nil), secretNames...), sshKeyNames...)
+	values, err := client.FetchSecrets(cmd.Context(), settings, fetchNames, secretTerminal(cmd))
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, k := range sshKeyNames {
+		if err := client.ValidateSSHKeyMaterial(k, values[k]); err != nil {
+			clear(values)
+			return nil, nil, err
+		}
+	}
+	return sshKeyNames, values, nil
 }

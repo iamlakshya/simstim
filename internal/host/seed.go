@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -145,17 +146,29 @@ func StartDeferred(a api.SessionStartArgs) (*SessionInfo, error) {
 	if isSandboxedWall(m) || isMicroVM(m) {
 		agent, known := agents.Find(m.Agent.Kind)
 		if len(secretNames) > 0 {
-			boundSecrets, exposedSecrets, err := resolveProcessSecrets(agent, known, secretNames, a.SecretBinds, a.ExposedSecrets)
+			boundSecrets, exposedSecrets, sshKeys, err := resolveProcessSecrets(agent, known, secretNames, a.SecretBinds, a.ExposedSecrets, a.SSHKeys...)
 			if err != nil {
 				return nil, err
 			}
 			m.Wall.BoundSecrets = boundSecrets
 			m.Wall.ExposedSecrets = exposedSecrets
+			m.Wall.SSHKeys = sshKeys
 		} else {
 			m.Wall.BoundSecrets = nil
 			m.Wall.ExposedSecrets = nil
+			m.Wall.SSHKeys = nil
 		}
 		m.Wall.SubscriptionAuth = detectSubscriptionAuth(agent, known, m.Wall.BoundSecrets, m.Wall.ExposedSecrets)
+	} else if m.Wall != nil && len(a.SSHKeys) > 0 {
+		var sshKeys []string
+		for _, k := range a.SSHKeys {
+			k = strings.TrimSpace(k)
+			if k != "" && slices.Contains(secretNames, k) && !slices.Contains(sshKeys, k) {
+				sshKeys = append(sshKeys, k)
+			}
+		}
+		sort.Strings(sshKeys)
+		m.Wall.SSHKeys = sshKeys
 	}
 
 	stageDir := paths.StageDir(a.ID)

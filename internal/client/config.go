@@ -185,10 +185,15 @@ type Settings struct {
 		// "1m", keeping its work and raising sandbox_stopped with reason
 		// "max_run". Empty turns the cap off.
 		MaxRun string `toml:"max_run"`
+		// SSHKeys names secrets from [secrets] with kind = "ssh-key" that a
+		// walled session's own SSH agent serves without placing the keys in
+		// the sandbox. A narrower layer drops an inherited key with "!NAME".
+		SSHKeys []string `toml:"ssh_keys"`
 	} `toml:"sandbox"`
 	// Network holds defaults for sandbox network policy.
 	Network struct {
-		// Allow lists extra network destinations that walled sessions may reach.
+		// Allow lists extra hosts (and optional ports, such as "github.com:22")
+		// that walled sessions may reach beyond their preset.
 		Allow []string `toml:"allow"`
 		// Deny lists network destinations that walled sessions may not reach.
 		// Deny wins over allow.

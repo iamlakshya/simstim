@@ -165,12 +165,38 @@ func clearBoundCredentials(creds []egress.BoundCredential) {
 	clear(creds)
 }
 
-// splitAndArmSecrets separates bound secrets (sent only to the egress process
-// in memory) from explicitly exposed secrets (passed to the guest holder's env).
-// Every bound secret value is cleared from supervisor memory before returning.
+// splitAndArmSecrets separates SSH keys (held in supervisor memory by
+// s.sshAgent), bound HTTP secrets (sent only to the egress process in memory),
+// and explicitly exposed secrets (passed to the guest holder's env).
+// Every bound secret and raw SSH key copy is cleared before returning.
 func (s *Supervisor) splitAndArmSecrets(want []string, received map[string]api.Secret) (exposedEnv []string, err error) {
 	defer clear(received)
-	creds, _, exposedEnv, err := s.buildBoundCredentials(s.boundSecretMap(), want, received)
+	sshSet := s.sshKeySet()
+	nonSSH := make([]string, 0, len(want))
+	for _, name := range want {
+		if sshSet[name] {
+			val, ok := received[name]
+			if !ok {
+				continue
+			}
+			if s.sshAgent == nil {
+				return nil, errors.New("supervisor SSH agent store is not initialized")
+			}
+			fp, aerr := s.sshAgent.Arm(name, []byte(val))
+			if aerr != nil {
+				return nil, aerr
+			}
+			s.audit.Record(AuditEntry{
+				Event:   "ssh_key_armed",
+				Session: s.id,
+				Detail:  fmt.Sprintf("key=%s fingerprint=%s", name, fp),
+			})
+			continue
+		}
+		nonSSH = append(nonSSH, name)
+	}
+
+	creds, _, exposedEnv, err := s.buildBoundCredentials(s.boundSecretMap(), nonSSH, received)
 	defer clearBoundCredentials(creds)
 	if err != nil {
 		clear(exposedEnv)
@@ -344,8 +370,8 @@ func (s *Supervisor) handleArm(w *proto.Writer, req proto.Request) {
 		}
 		_ = w.WriteJSON(proto.TResponse, resp)
 	}
-	if s.egress == nil {
-		reply(nil, &proto.Error{Code: "unsupported", Message: "this session has no egress gateway to arm", Hint: "Start the session with --wall process."})
+	if s.egress == nil && !s.hasSSHKeys() {
+		reply(nil, &proto.Error{Code: "unsupported", Message: "this session has no egress gateway or SSH agent to arm", Hint: "Start the session with --wall process."})
 		return
 	}
 	var msg host.SecretsPayload
@@ -356,50 +382,96 @@ func (s *Supervisor) handleArm(w *proto.Writer, req proto.Request) {
 	defer clear(msg.Env)
 
 	boundMap := s.boundSecretMap()
-	names := make([]string, 0, len(msg.Env))
+	sshSet := s.sshKeySet()
+	var names, sshNames []string
 	for k := range msg.Env {
+		if sshSet[k] {
+			sshNames = append(sshNames, k)
+			continue
+		}
 		if _, ok := boundMap[k]; ok {
 			names = append(names, k)
 		}
 	}
 	sort.Strings(names)
+	sort.Strings(sshNames)
 
-	creds, armed, _, err := s.buildBoundCredentials(boundMap, names, msg.Env)
+	var armed []string
+	sshArmed, perr := s.armSSHKeys(sshNames, msg.Env)
+	if perr != nil {
+		reply(nil, perr)
+		return
+	}
+	armed = append(armed, sshArmed...)
+
+	creds, boundArmed, _, err := s.buildBoundCredentials(boundMap, names, msg.Env)
 	defer clearBoundCredentials(creds)
 	if err != nil {
 		reply(nil, &proto.Error{Code: "bad_secret", Message: err.Error(), Hint: "Fix colliding bound secret routes in config.toml."})
 		return
 	}
-	if len(creds) == 0 {
+	if len(creds) > 0 {
+		if s.egress == nil {
+			reply(nil, &proto.Error{Code: "unsupported", Message: "this session has no egress gateway to arm", Hint: "Start the session with --wall process."})
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.egress.ArmSecrets(ctx, creds); err != nil {
+			reply(nil, &proto.Error{Code: "arm_failed", Message: err.Error(), Hint: "Retry arming the session."})
+			return
+		}
+		s.audit.Record(AuditEntry{Event: "secrets_armed", Session: s.id, Detail: fmt.Sprintf("routes=%d", len(creds))})
+		armed = append(armed, boundArmed...)
+	}
+	if len(armed) == 0 {
 		reply(map[string]any{"armed": []string{}}, nil)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.egress.ArmSecrets(ctx, creds); err != nil {
-		reply(nil, &proto.Error{Code: "arm_failed", Message: err.Error(), Hint: "Retry arming the session."})
+	sort.Strings(armed)
+	s.clearArmedMissingSecrets(armed)
+	_ = s.save(false)
+	reply(map[string]any{"armed": armed}, nil)
+}
+
+func (s *Supervisor) armSSHKeys(names []string, env map[string]api.Secret) ([]string, *proto.Error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	if s.sshAgent == nil {
+		return nil, &proto.Error{Code: "unsupported", Message: "supervisor SSH agent store is not initialized", Hint: "Restart the session."}
+	}
+	armed := make([]string, 0, len(names))
+	for _, k := range names {
+		fp, err := s.sshAgent.Arm(k, []byte(env[k]))
+		if err != nil {
+			return nil, &proto.Error{Code: "bad_ssh_key", Message: err.Error(), Hint: "Check the private key command in config.toml."}
+		}
+		s.audit.Record(AuditEntry{Event: "ssh_key_armed", Session: s.id, Detail: fmt.Sprintf("key=%s fingerprint=%s", k, fp)})
+		armed = append(armed, k)
+	}
+	return armed, nil
+}
+
+func (s *Supervisor) clearArmedMissingSecrets(armed []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.m.MissingSecrets) == 0 {
 		return
 	}
-	s.mu.Lock()
-	if len(s.m.MissingSecrets) > 0 {
-		armedSet := make(map[string]bool, len(armed))
-		for _, n := range armed {
-			armedSet[n] = true
-		}
-		kept := s.m.MissingSecrets[:0]
-		for _, n := range s.m.MissingSecrets {
-			if !armedSet[n] {
-				kept = append(kept, n)
-			}
-		}
-		if len(kept) == 0 {
-			s.m.MissingSecrets = nil
-		} else {
-			s.m.MissingSecrets = slices.Clone(kept)
+	armedSet := make(map[string]bool, len(armed))
+	for _, n := range armed {
+		armedSet[n] = true
+	}
+	kept := s.m.MissingSecrets[:0]
+	for _, n := range s.m.MissingSecrets {
+		if !armedSet[n] {
+			kept = append(kept, n)
 		}
 	}
-	s.mu.Unlock()
-	_ = s.save(false)
-	s.audit.Record(AuditEntry{Event: "secrets_armed", Session: s.id, Detail: fmt.Sprintf("routes=%d", len(creds))})
-	reply(map[string]any{"armed": armed}, nil)
+	if len(kept) == 0 {
+		s.m.MissingSecrets = nil
+		return
+	}
+	s.m.MissingSecrets = slices.Clone(kept)
 }

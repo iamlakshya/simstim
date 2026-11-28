@@ -58,28 +58,52 @@ func BoundSecretRoutes(b api.SecretBind) ([]BoundRouteTarget, error) {
 }
 
 // resolveProcessSecrets classifies every secret requested for a process-wall
-// session into bound secrets (held only by the egress gateway) or explicitly
-// exposed secrets (--expose NAME). Any secret with no bound hosts that was not
-// explicitly exposed fails closed with secret_unbound (isolation spec 7.3, 9.3),
-// and any gateway route collision fails closed with bad_secret.
+// session into bound secrets (held only by the egress gateway), SSH keys (held
+// only by the supervisor's SSH agent, spec 7.9), or explicitly exposed secrets
+// (--expose NAME). Any secret with no bound hosts that is neither an SSH key
+// nor explicitly exposed fails closed with secret_unbound (isolation spec 7.3,
+// 9.3), and any gateway route collision fails closed with bad_secret.
 func resolveProcessSecrets(
 	agent agents.Agent,
 	known bool,
 	secretNames []string,
 	userBinds map[string]api.SecretBind,
 	exposed []string,
-) (bound []api.SecretBind, exposedOut []string, err error) {
+	sshKeys ...string,
+) (bound []api.SecretBind, exposedOut []string, sshKeysOut []string, err error) {
+	sshSet := make(map[string]bool, len(sshKeys))
+	for _, n := range sshKeys {
+		trimmed := strings.TrimSpace(n)
+		if trimmed == "" {
+			continue
+		}
+		if !slices.Contains(secretNames, trimmed) {
+			return nil, nil, nil, UserError("bad_secret",
+				"SSH key "+trimmed+" was requested without its key material",
+				"Update the client and try again.")
+		}
+		sshSet[trimmed] = true
+	}
 	if len(secretNames) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	expSet := make(map[string]bool, len(exposed))
 	for _, n := range exposed {
 		if trimmed := strings.TrimSpace(n); trimmed != "" {
+			if sshSet[trimmed] {
+				return nil, nil, nil, UserError("ssh_key_kind",
+					trimmed+" is an SSH key and cannot be exposed in the sandbox environment",
+					"Remove --expose "+trimmed+"; the sandbox's SSH agent serves it without placing the key in the environment.")
+			}
 			expSet[trimmed] = true
 		}
 	}
 
 	for _, name := range secretNames {
+		if sshSet[name] {
+			sshKeysOut = append(sshKeysOut, name)
+			continue
+		}
 		if expSet[name] {
 			exposedOut = append(exposedOut, name)
 			continue
@@ -87,7 +111,7 @@ func resolveProcessSecrets(
 		if ub, ok := userBinds[name]; ok && len(ub.Hosts) > 0 {
 			b, berr := normalizeSecretBind(name, ub, agent, known)
 			if berr != nil {
-				return nil, nil, berr
+				return nil, nil, nil, berr
 			}
 			bound = append(bound, b)
 			continue
@@ -96,17 +120,18 @@ func resolveProcessSecrets(
 			bound = append(bound, b)
 			continue
 		}
-		return nil, nil, UserError(
+		return nil, nil, nil, UserError(
 			"secret_unbound",
 			name+" has no hosts, so it would enter the sandbox as a plain value",
 			fmt.Sprintf("Add hosts = [\"api.example.com\"] to [secrets.%s] in config.toml, or pass --expose %s.", name, name),
 		)
 	}
 	if err := checkBoundRouteCollisions(agent, bound); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	sort.Strings(exposedOut)
-	return bound, exposedOut, nil
+	sort.Strings(sshKeysOut)
+	return bound, exposedOut, sshKeysOut, nil
 }
 
 // checkBoundRouteCollisions rejects any route slug collision against built-in

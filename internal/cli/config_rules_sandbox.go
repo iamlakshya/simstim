@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -86,6 +87,9 @@ func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLI
 			addBad(ins.Pos("sandbox", "copy_in"), "sandbox.copy_in: "+err.Error())
 		}
 	}
+	if len(sb.SSHKeys) > 0 {
+		out = append(out, validateSSHKeyList(abbrev, ins.Pos("sandbox", "ssh_keys"), "sandbox.ssh_keys", sb.SSHKeys, s.Secrets, true)...)
+	}
 	return out
 }
 
@@ -100,22 +104,30 @@ func validateSandboxEnv(abbrev string, s client.Settings, ins *client.TOMLInspec
 		pos := ins.Pos("sandbox", "env", k)
 		if !client.ValidEnvName(k) {
 			out = append(out, configFinding{
-				Path: abbrev, Line: pos.Line, Column: pos.Column, Severity: "error", Code: "bad_value",
-				Message: fmt.Sprintf("%q is not a valid environment variable name in [sandbox.env]", k),
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "error",
+				Code:     "bad_value",
+				Message:  fmt.Sprintf("%q is not a valid environment variable name in [sandbox.env]", k),
 			})
 			continue
 		}
 		if _, isSecret := s.Secrets[k]; isSecret {
 			out = append(out, configFinding{
-				Path: abbrev, Line: pos.Line, Column: pos.Column, Severity: "error", Code: "bad_value",
-				Message: fmt.Sprintf("%q is in [secrets] and cannot be set in [sandbox.env]", k),
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "error",
+				Code:     "bad_value",
+				Message:  fmt.Sprintf("%q is in [secrets] and cannot be set in [sandbox.env]", k),
 			})
 		}
 	}
 	return out
 }
 
-func validateHostSandbox(abbrev string, idx int, h client.Host, ins *client.TOMLInspection) []configFinding {
+func validateHostSandbox(abbrev string, idx int, h client.Host, secrets map[string]any, ins *client.TOMLInspection) []configFinding {
 	if h.Sandbox == nil {
 		return nil
 	}
@@ -183,6 +195,62 @@ func validateHostSandbox(abbrev string, idx int, h client.Host, ins *client.TOML
 	if len(sb.CopyIn) > 0 {
 		if _, err := client.ParseCopyInSpecs(sb.CopyIn, ""); err != nil {
 			addBad(ins.HostPos(idx, "sandbox", "copy_in"), fmt.Sprintf("host %q sandbox.copy_in: %s", label, err.Error()))
+		}
+	}
+	if len(sb.SSHKeys) > 0 {
+		out = append(out, validateSSHKeyList(abbrev, ins.HostPos(idx, "sandbox", "ssh_keys"), fmt.Sprintf("host %q sandbox.ssh_keys", label), sb.SSHKeys, secrets, secrets != nil)...)
+	}
+	return out
+}
+
+func validateSSHKeyList(abbrev string, pos client.ConfigPos, label string, entries []string, secrets map[string]any, checkSecrets bool) []configFinding {
+	var out []configFinding
+	for _, raw := range entries {
+		s := strings.TrimSpace(raw)
+		drop := strings.HasPrefix(s, "!")
+		if drop {
+			s = strings.TrimSpace(strings.TrimPrefix(s, "!"))
+		}
+		if !client.ValidSecretName(s) {
+			out = append(out, configFinding{
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "error",
+				Code:     "bad_value",
+				Message:  fmt.Sprintf("%s has invalid SSH key name %q", label, raw),
+			})
+			continue
+		}
+		if drop || !checkSecrets {
+			continue
+		}
+		entry, ok := secrets[s]
+		if !ok {
+			out = append(out, configFinding{
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "error",
+				Code:     "bad_value",
+				Message:  fmt.Sprintf("%s names unknown secret %q", label, s),
+			})
+			continue
+		}
+		cfg, err := client.ParseSecretConfig(s, entry)
+		if err != nil {
+			// Already reported by validateSecrets.
+			continue
+		}
+		if cfg.Kind != client.SecretKindSSHKey {
+			out = append(out, configFinding{
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "error",
+				Code:     "ssh_key_kind",
+				Message:  s + " is not an SSH key secret",
+			})
 		}
 	}
 	return out

@@ -62,5 +62,6 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 		SubscriptionRoute: subscriptionRoute,
 		BoundPlaceholders: boundPlaceholders,
 		Keep:              keep,
+		SSHAgent:          s.hasSSHKeys(),
 	}
 }

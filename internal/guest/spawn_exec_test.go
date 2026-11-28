@@ -248,7 +248,7 @@ func TestPrepareSessionEnvSharesCachesAndBrowserWithExecAndChildren(t *testing.T
 	wantBrowser := BrowserHelperPath(runDir)
 	wantStore := filepath.Join(home, filepath.FromSlash(pnpmStoreCacheRel))
 
-	primaryEnv, perr := r.prepareSessionEnv(StartReq{
+	primaryEnv, perr := r.prepareSessionEnv(context.Background(), StartReq{
 		Session:   "prim1111",
 		Agent:     "claude",
 		Cwd:       "/work/app",
@@ -259,7 +259,7 @@ func TestPrepareSessionEnvSharesCachesAndBrowserWithExecAndChildren(t *testing.T
 			brand.Env("HOOK_SOCK") + "=/run/stale-hook.sock",
 			brand.Env("SESSION") + "=prim1111",
 		},
-	}, true)
+	}, true, "")
 	if perr != nil {
 		t.Fatalf("prepareSessionEnv(first): %+v", perr)
 	}
@@ -296,12 +296,12 @@ func TestPrepareSessionEnvSharesCachesAndBrowserWithExecAndChildren(t *testing.T
 		t.Error("exec unexpectedly inherited SESSION")
 	}
 
-	childEnv, perr := r.prepareSessionEnv(StartReq{
+	childEnv, perr := r.prepareSessionEnv(context.Background(), StartReq{
 		Session: "chld2222",
 		Agent:   "shell",
 		Cwd:     "/work/app",
 		Env:     []string{"TERM=xterm-256color", "BROWSER=/bin/spoofed"},
-	}, false)
+	}, false, "")
 	if perr != nil {
 		t.Fatalf("prepareSessionEnv(child): %+v", perr)
 	}

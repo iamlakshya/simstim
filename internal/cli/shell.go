@@ -176,7 +176,7 @@ func checkInFlags(cmd *cobra.Command) error {
 	for _, flag := range []string{
 		"wall", "downgrade", "preset", "profile", "allow", "deny", "dir", "old-dir", "mkdir", "worktree", "base",
 		"cpus", "memory", "memory-max", "copy", "seed", "seed-dirty",
-		"image", "keep-system", "docker",
+		"image", "keep-system", "docker", "ssh-key",
 		"setup-script", "no-setup-script", "setup", "no-setup",
 	} {
 		if cmd.Flags().Changed(flag) {

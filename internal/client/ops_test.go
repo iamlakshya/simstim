@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 func TestRemotePath(t *testing.T) {
@@ -65,5 +68,33 @@ func TestEmptyRenameStopsBeforeRequest(t *testing.T) {
 		if err := c.RenameSession(context.Background(), "abcd2345", name); !errors.As(err, &ue) || ue.Code != "bad_name" || ue.Kind != KindUsage || ue.Hint == "" {
 			t.Errorf("empty rename reached request path: %v", err)
 		}
+	}
+}
+
+func TestStartDeferredRequiresSSHKeysFeature(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	if err := os.MkdirAll(filepath.Dir(SettingsPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "[secrets.DEPLOY_KEY]\nrun = \"echo key\"\nkind = \"ssh-key\"\n"
+	if err := os.WriteFile(SettingsPath(), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &Conn{
+		Host:     Host{Name: "old", Trusted: true},
+		Features: []string{api.FeatureSeed},
+		err:      errors.New("unexpected request"),
+	}
+	_, err := c.StartDeferred(context.Background(), api.SessionStartArgs{
+		ID:      "abcd2345",
+		SSHKeys: []string{"DEPLOY_KEY"},
+		Secrets: map[string]api.Secret{"DEPLOY_KEY": "secret-key"},
+	})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "wall_helper_old" || ue.Hint == "" {
+		t.Fatalf("StartDeferred without ssh-key feature = %#v, want wall_helper_old", err)
 	}
 }

@@ -155,6 +155,7 @@ func CleanSession(s Session) Session {
 	s.Held = cleanLines(s.Held, CleanLine)
 	s.MissingSecrets = cleanLines(s.MissingSecrets, CleanLine)
 	s.Secrets = cleanLines(s.Secrets, CleanLine)
+	s.SSHKeys = cleanLines(s.SSHKeys, CleanLine)
 	if s.Usage != nil {
 		s.Usage = cleanSessionUsage(s.Usage)
 	}

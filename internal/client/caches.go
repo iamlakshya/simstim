@@ -34,6 +34,10 @@ type HostSandbox struct {
 	Caches []string `toml:"caches,omitempty"`
 	// MaxRun overrides sandbox.max_run from config.toml for this host.
 	MaxRun string `toml:"max_run,omitempty"`
+	// SSHKeys adds SSH key names from [secrets] (with kind = "ssh-key"), or
+	// drops an inherited key with a leading "!", layered on top of
+	// sandbox.ssh_keys from config.toml.
+	SSHKeys []string `toml:"ssh_keys,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }

@@ -81,6 +81,7 @@ type Supervisor struct {
 	egressMu   sync.Mutex
 	egress     *egress.Client
 	egressStop func()
+	sshAgent   *sshAgentStore
 
 	ctlMu   sync.Mutex
 	ctlNext atomic.Uint64
@@ -184,6 +185,7 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 		m:          m,
 		sessions:   map[string]*sandboxSession{id: {id: id, m: m}},
 		limiter:    newEventLimiter(MaxCtlEventsPerSec),
+		sshAgent:   newSSHAgentStore(),
 		pending:    map[uint64]chan proto.Response{},
 		conns:      map[net.Conn]struct{}{},
 		portGrants: map[int]*portGrant{},
@@ -216,6 +218,7 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 		return err
 	}
 	defer s.closeEgress()
+	defer s.closeSSHAgent()
 
 	restored := host.WasRestored(m)
 	secretEnv, notes := s.secretsBeforeStart(restored)

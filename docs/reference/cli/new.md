@@ -60,6 +60,7 @@ simstim new my-vps --agent claude --detach --json
 | `--seed <stringArray>` | seed the session from a git repository on this laptop as a git bundle (repeatable) |
 | `--seed-dirty` | with `--seed`, include uncommitted changes and non-ignored untracked files as one commit |
 | `--setup-script` | run the repository's setup script this time, whatever your answer for it |
+| `--ssh-key <strings>` | serve an SSH key from config.toml's [secrets] (kind = "ssh-key") in the sandbox's SSH agent (repeatable, or comma-separated) |
 | `--task <string>` | a short note describing the task for this session |
 | `--wall <string>` | sandbox wall level: auto, process, gvisor, microvm or none (default: sandbox.wall in config.toml) |
 | `-w`, `--worktree` | give the session its own git worktree and branch |

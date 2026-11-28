@@ -210,6 +210,12 @@ func (s *Supervisor) linkAcceptLoop() {
 				defer s.wg.Done()
 				s.bridgeDNSStream(ctx, stream)
 			}(st)
+		case link.KindAgent:
+			s.wg.Add(1)
+			go func(stream *link.Stream) {
+				defer s.wg.Done()
+				s.serveAgentStream(ctx, stream)
+			}(st)
 		default:
 			_ = st.Close()
 		}

@@ -122,7 +122,7 @@ func fetchPullReviewSecrets(ctx context.Context, settings client.Settings, s *cl
 	out := make(map[string]string, len(names))
 	for _, name := range names {
 		cfg, ok, err := settings.SecretConfig(name)
-		if err != nil || !ok || cfg.Run == "" {
+		if err != nil || !ok || cfg.Run == "" || cfg.Kind == client.SecretKindSSHKey {
 			continue
 		}
 		vals, err := client.FetchSecrets(ctx, settings, []string{name}, false)

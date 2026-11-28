@@ -130,7 +130,7 @@ func (r *runner) killHolder(a KillSessionReq) {
 	}
 }
 
-func (r *runner) prepareSessionEnv(a StartReq, first bool) ([]string, *proto.Error) {
+func (r *runner) prepareSessionEnv(ctx context.Context, a StartReq, first bool, helperExe string) ([]string, *proto.Error) {
 	if first {
 		agentEnv, err := applyStartPackageSettings(a, a.Env)
 		if err != nil {
@@ -149,6 +149,18 @@ func (r *runner) prepareSessionEnv(a StartReq, first bool) ([]string, *proto.Err
 			agentEnv = ensureAgentsPath(agentEnv, r.agentsBinDir())
 		}
 		agentEnv = withEnvVar(agentEnv, "BROWSER", BrowserHelperPath(r.runDir))
+		if a.SSHAgent {
+			sockPath, serr := r.ensureSSHAgent(ctx)
+			if serr != nil {
+				return nil, &proto.Error{Code: "start_failed", Message: serr.Error(), Hint: "Check /run permissions inside the sandbox."}
+			}
+			agentEnv = withEnvVar(agentEnv, "SSH_AUTH_SOCK", sockPath)
+			if a.ProxyURL != "" {
+				writeGuestSSHProxyConfig(envLookup(agentEnv, "HOME"), helperExe, r.opts.MicroVM)
+			}
+		} else {
+			agentEnv = withoutEnvVar(agentEnv, "SSH_AUTH_SOCK")
+		}
 		base := stripSessionEnv(agentEnv)
 		r.mu.Lock()
 		r.baseEnv = base
@@ -163,6 +175,11 @@ func (r *runner) prepareSessionEnv(a StartReq, first bool) ([]string, *proto.Err
 	}
 	r.mu.Lock()
 	base := append([]string(nil), r.baseEnv...)
+	hasAgent := r.sshAgent != nil
+	agentSock := ""
+	if hasAgent {
+		agentSock = r.sshAgent.Path()
+	}
 	r.mu.Unlock()
 	agentEnv := mergeEnvSlices(base, a.Env)
 	agentEnv = applyStartCaches(a, agentEnv)
@@ -178,6 +195,11 @@ func (r *runner) prepareSessionEnv(a StartReq, first bool) ([]string, *proto.Err
 		agentEnv = ensureAgentsPath(agentEnv, r.agentsBinDir())
 	}
 	agentEnv = withEnvVar(agentEnv, "BROWSER", BrowserHelperPath(r.runDir))
+	if hasAgent {
+		agentEnv = withEnvVar(agentEnv, "SSH_AUTH_SOCK", agentSock)
+	} else {
+		agentEnv = withoutEnvVar(agentEnv, "SSH_AUTH_SOCK")
+	}
 	return agentEnv, nil
 }
 
