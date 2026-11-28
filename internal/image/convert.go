@@ -180,6 +180,9 @@ func ConvertAndExtractImage(img v1.Image, ref, outPath, rootfsOutDir string, opt
 			return res, rf, fmt.Errorf("install rootfs directory: %w", err)
 		}
 		rfStage = ""
+		if err := sealRootfsTop(rootfsOutDir); err != nil {
+			return res, rf, err
+		}
 	}
 	if err := os.Rename(tmpPath, outPath); err != nil {
 		if rootfsOutDir != "" {

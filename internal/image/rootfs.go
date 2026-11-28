@@ -293,6 +293,10 @@ func (s *Store) unpackStoredImage(ctx context.Context, rec api.ImageRecord, expe
 	if extErr != nil {
 		return extErr
 	}
+	if err := sealRootfsTop(s.RootfsPath(platHex)); err != nil {
+		_ = RemoveTree(s.RootfsPath(platHex))
+		return err
+	}
 	rfRec.PlatformDigest = rec.PlatformDigest
 	rfRec.RootHash = wantRoot
 	rfRec.ExtractedAt = s.now()

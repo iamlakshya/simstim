@@ -26,8 +26,9 @@ func rootfsSkippedPath(cleanName string) bool {
 	return strings.HasPrefix(cleanName, "etc/sudoers.d/") || strings.HasPrefix(cleanName, "etc/ssh/")
 }
 
-// ExtractRootfs unpacks a FilterTar-normalised PAX tar stream into a sealed
-// read-only directory at destDir. Extraction stays strictly confined inside a
+// ExtractRootfs unpacks a FilterTar-normalised PAX tar stream into a
+// directory at destDir whose contents are sealed read-only. The caller seals
+// destDir itself with sealRootfsTop once it is in its final place. Extraction stays strictly confined inside a
 // sibling staging directory via os.OpenRoot before atomic rename into place.
 func ExtractRootfs(r io.Reader, ref, destDir string, lim Limits) (RootfsRecord, error) {
 	lim = lim.withDefaults()
@@ -325,7 +326,16 @@ func sealRootfsReadOnly(stage string) error {
 	if err := root.Close(); err != nil {
 		return fmt.Errorf("close rootfs stage: %w", err)
 	}
-	if err := os.Chmod(stage, 0o555); err != nil { //nolint:gosec // sealed read-only rootfs root requires 0555 for traversal
+	// The top folder stays writable until it is renamed into place: macOS
+	// refuses to move a folder that its owner cannot write, as the move
+	// changes its ".." entry. sealRootfsTop seals it after the rename.
+	return nil
+}
+
+// sealRootfsTop makes the installed rootfs folder itself read-only, after
+// sealRootfsReadOnly sealed everything inside it and the rename put it in place.
+func sealRootfsTop(dir string) error {
+	if err := os.Chmod(dir, 0o555); err != nil { //nolint:gosec // sealed read-only rootfs root requires 0555 for traversal
 		return fmt.Errorf("seal rootfs root read-only: %w", err)
 	}
 	return nil
