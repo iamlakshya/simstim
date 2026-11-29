@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 type flowKind uint8
@@ -175,25 +177,39 @@ func (s *Server) CloseDisallowedFlows() int {
 // reconciles open holds, and immediately closes any open flow refused or newly
 // intercepted by cfg.
 func (s *Server) ReloadPolicy(cfg Config) error {
-	nextCl, err := s.buildClassifierFor(cfg.Network.Unknown, cfg.Classifier, s.judgeOverride, s.judgeTLS, s.transJudgeWait)
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+	genCell := new(atomic.Uint64)
+	nextCl, err := s.buildClassifierFor(cfg.Network.Unknown, cfg.Classifier, s.judgeOverride, s.judgeTLS, s.transJudgeWait, genCell)
 	if err != nil {
 		return err
 	}
+	prevUnknown := s.Engine.Unknown()
+	prevCls := s.Engine.ClassifierConfig()
 	if err := s.Engine.Reload(cfg); err != nil {
 		if nextCl != nil {
 			nextCl.Close()
 		}
 		return err
 	}
+	newGen := s.Engine.ReloadGen()
+	genCell.Store(newGen)
+	s.clearClassifierGrants()
 	if s.Addrs != nil {
 		s.Addrs.RefreshHostAddrs()
 	}
 	if s.UploadBudget != nil {
 		s.UploadBudget.SetLimit(s.Engine.UploadBudget())
 	}
-	s.swapClassifier(nextCl)
+	var nextAC *activeClassifier
+	if nextCl != nil {
+		nextAC = &activeClassifier{cl: nextCl, gen: newGen}
+	}
+	s.swapClassifier(nextAC)
 	if s.Holds != nil {
-		s.Holds.ReconcilePolicy(true)
+		retireClassifyHolds := cfg.Network.Unknown == UnknownClassify &&
+			(prevUnknown != UnknownClassify || !classifierConfigEqual(prevCls, s.Engine.ClassifierConfig()))
+		s.Holds.ReconcileReload(retireClassifyHolds)
 	}
 	s.resetClassifierRefusals()
 	s.CloseDisallowedFlows()
@@ -250,7 +266,8 @@ func shouldEvictFlow(eng *Engine, f *activeFlow) bool {
 // connections are attached to flow and closed immediately on policy eviction.
 type flowHijackWriter struct {
 	http.ResponseWriter
-	flow *activeFlow
+	flow     *activeFlow
+	hijacked *atomic.Bool
 }
 
 func (w *flowHijackWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -270,6 +287,86 @@ func (w *flowHijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("hijack connection: %w", err)
 	}
+	if w.hijacked != nil {
+		w.hijacked.Store(true)
+	}
 	w.flow.addCloser(conn)
 	return conn, rw, nil
+}
+
+// ReloadGen returns the monotonic reload generation of the active snapshot.
+func (e *Engine) ReloadGen() uint64 {
+	return e.snap.Load().reloadGen
+}
+
+// AllowsHoldForUnknown reports whether dec is an unknown-destination decision
+// that may open or retain a held request (unknown="ask", or unknown="classify"
+// with classifier.unsure="ask").
+func (e *Engine) AllowsHoldForUnknown(dec Decision) bool {
+	if dec.Rule == "unknown:ask" {
+		return true
+	}
+	if dec.Rule == "unknown:classify" {
+		return e.ClassifierConfig().Unsure == api.ClassifierUnsureAsk
+	}
+	return false
+}
+
+// AllowIfGen installs a session allow rule only if Engine has not reloaded
+// since gen, still has unknown="classify", and does not deny or lock target.
+func (e *Engine) AllowIfGen(target string, gen uint64) (*policySnapshot, bool, error) {
+	r, err := parseRule(target, false)
+	if err != nil {
+		return nil, false, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur := e.snap.Load()
+	if e.reloadGen != gen || cur.unknown != UnknownClassify {
+		return nil, false, nil
+	}
+	if locked, pat := matchesAnyLock(cur.locks, r); locked {
+		return nil, false, fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
+	}
+	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
+		return nil, false, fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
+	}
+	if denied, _ := matchesAnyLock(cur.denies, r); denied {
+		return nil, false, nil
+	}
+	next := *cur
+	next.grants = append(append([]rule(nil), cur.grants...), r)
+	e.snap.Store(&next)
+	return &next, true, nil
+}
+
+// AllowOnceIfGen installs a one-shot allow rule only if Engine has not reloaded
+// since gen, still has unknown="classify", and does not deny or lock target.
+func (e *Engine) AllowOnceIfGen(target string, count int, gen uint64) (bool, error) {
+	if count <= 0 {
+		count = 1
+	}
+	r, err := parseRule(target, false)
+	if err != nil {
+		return false, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur := e.snap.Load()
+	if e.reloadGen != gen || cur.unknown != UnknownClassify {
+		return false, nil
+	}
+	if locked, pat := matchesAnyLock(cur.locks, r); locked {
+		return false, fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
+	}
+	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
+		return false, fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
+	}
+	if denied, _ := matchesAnyLock(cur.denies, r); denied {
+		return false, nil
+	}
+	e.onceSeq++
+	id := fmt.Sprintf("once-%d", e.onceSeq)
+	e.onceRules = append(e.onceRules, onceRule{id: id, rule: r, remaining: count})
+	return true, nil
 }

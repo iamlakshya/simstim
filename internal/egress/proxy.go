@@ -66,8 +66,9 @@ type Server struct {
 	Gateway      *Gateway
 	DNS          *DNSHandler
 
+	reloadMu          sync.Mutex
 	classifierMu      sync.Mutex
-	classifierPtr     atomic.Pointer[classify.Classifier]
+	classifierPtr     atomic.Pointer[activeClassifier]
 	audit             AuditSink
 	sniTimeout        time.Duration
 	proxy             *goproxy.ProxyHttpServer

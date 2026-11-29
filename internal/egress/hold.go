@@ -227,7 +227,7 @@ func (m *HoldManager) Wait(ctx context.Context, host string, port int, transpare
 			out = HoldAllowedOnce
 		}
 		return HoldResult{Outcome: out, Rule: dec.Rule, snap: dec.snap}
-	} else if dec.Rule != "unknown:ask" && dec.Rule != "unknown:classify" {
+	} else if !m.engine.AllowsHoldForUnknown(dec) {
 		m.mu.Unlock()
 		return HoldResult{Outcome: HoldRefused, Rule: dec.Rule}
 	}
@@ -367,7 +367,7 @@ func (m *HoldManager) OpenWithoutWaiting(host string, port int) HoldResult {
 			out = HoldAllowedOnce
 		}
 		return HoldResult{Outcome: out, Rule: dec.Rule, snap: dec.snap}
-	} else if dec.Rule != "unknown:ask" && dec.Rule != "unknown:classify" {
+	} else if !m.engine.AllowsHoldForUnknown(dec) {
 		m.mu.Unlock()
 		return HoldResult{Outcome: HoldRefused, Rule: dec.Rule}
 	}

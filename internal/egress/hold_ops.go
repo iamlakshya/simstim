@@ -79,8 +79,8 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 		if !ok || !r.Matches(h.host, h.port) {
 			continue
 		}
-		// Never bypass a deny or lock rule on this host/port.
-		if dec := m.engine.Decide(Request{Host: h.host, Port: h.port}); dec.Action != ActionAllow && dec.Rule != "unknown:ask" && dec.Rule != "unknown:classify" {
+		// Never bypass a deny, lock, or non-holdable policy on this host/port.
+		if dec := m.engine.Decide(Request{Host: h.host, Port: h.port}); dec.Action != ActionAllow && !m.engine.AllowsHoldForUnknown(dec) {
 			continue
 		}
 		matchedAny = true
@@ -198,6 +198,17 @@ func (m *HoldManager) ResetRefusals() {
 // resolves any open held requests that the updated policy now allows or
 // explicitly denies.
 func (m *HoldManager) ReconcilePolicy(resetRefusals bool) {
+	m.reconcilePolicy(resetRefusals, false)
+}
+
+// ReconcileReload reconciles open holds after a full policy reload, resetting
+// refusal counters and optionally retiring any open hold not statically allowed
+// (for example when switching into or reconfiguring unknown="classify").
+func (m *HoldManager) ReconcileReload(retireUnallowed bool) {
+	m.reconcilePolicy(true, retireUnallowed)
+}
+
+func (m *HoldManager) reconcilePolicy(resetRefusals, retireUnallowed bool) {
 	type wake struct {
 		waiters []chan holdAnswer
 		ans     holdAnswer
@@ -223,7 +234,7 @@ func (m *HoldManager) ReconcilePolicy(resetRefusals bool) {
 			changed = true
 			continue
 		}
-		if dec.Rule != "unknown:ask" && dec.Rule != "unknown:classify" {
+		if retireUnallowed || !m.engine.AllowsHoldForUnknown(dec) {
 			wakes = append(wakes, wake{waiters: h.waiters, ans: holdAnswer{outcome: HoldRefused, rule: dec.Rule}})
 			h.waiters = nil
 			m.removeHoldLocked(h)

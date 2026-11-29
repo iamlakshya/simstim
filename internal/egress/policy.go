@@ -183,6 +183,7 @@ type policySnapshot struct {
 	modelBudget       int64
 	uploadBudget      int64
 	classifier        api.ClassifierConfig
+	reloadGen         uint64
 }
 
 // Engine evaluates network flows and DNS queries against a flat deny-wins
@@ -192,6 +193,7 @@ type Engine struct {
 	mu        sync.Mutex // serializes live mutations (Allow, Deny, Reload, onceRules)
 	snap      atomic.Pointer[policySnapshot]
 	addrs     atomic.Pointer[AddressPolicy]
+	reloadGen uint64
 	onceSeq   uint64
 	onceRules []onceRule
 	nowFunc   func() time.Time
@@ -368,6 +370,8 @@ func (e *Engine) Reload(cfg Config) error {
 		s.boundHosts[h] = struct{}{}
 	}
 	e.onceRules = nil
+	e.reloadGen++
+	s.reloadGen = e.reloadGen
 	e.snap.Store(s)
 	return nil
 }

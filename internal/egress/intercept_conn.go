@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,7 +26,31 @@ type interceptReqState struct {
 	reqBytes     int64
 	audited      atomic.Bool
 	evicted      atomic.Bool
+	hijacked     atomic.Bool
 	flow         *activeFlow
+}
+
+func (s *Server) rewriteInterceptRequest(pr *httputil.ProxyRequest) {
+	state, ok := pr.In.Context().Value(interceptStateKey{}).(*interceptReqState)
+	if !ok {
+		return
+	}
+	out := pr.Out
+	out.Method = state.canon.Method
+	// Copy exact canonical URL fields directly so canonical Path, WireRawPath
+	// and RawQuery go upstream unchanged.
+	u := *state.canon.URL
+	out.URL = &u
+	out.Host = u.Host
+	out.RequestURI = ""
+	out.Header.Del("Proxy-Authorization")
+	out.Header.Del("Proxy-Connection")
+	if state.boundHost {
+		// Ask upstream for uncompressed responses so response scanning never
+		// needs to fight compression; modifyInterceptResponse still decodes
+		// gzip/deflate if upstream ignores Accept-Encoding (spec 7.2).
+		out.Header.Set("Accept-Encoding", "identity")
+	}
 }
 
 type interceptTarget struct {

@@ -6,11 +6,17 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress/classify"
 )
+
+type activeClassifier struct {
+	cl  *classify.Classifier
+	gen uint64
+}
 
 // ClassifierConfig returns the active [classifier] configuration.
 func (e *Engine) ClassifierConfig() api.ClassifierConfig {
@@ -44,32 +50,46 @@ func classifyHasPathRule(host string) bool {
 	return rs.HasPathRule(host)
 }
 
-func (s *Server) classifier() *classify.Classifier {
+func (s *Server) activeClassifier() *activeClassifier {
 	if s == nil {
 		return nil
 	}
 	return s.classifierPtr.Load()
 }
 
-func (s *Server) swapClassifier(next *classify.Classifier) {
+func (s *Server) classifier() *classify.Classifier {
+	if ac := s.activeClassifier(); ac != nil {
+		return ac.cl
+	}
+	return nil
+}
+
+func (s *Server) swapClassifier(next *activeClassifier) {
 	s.classifierMu.Lock()
 	old := s.classifierPtr.Swap(next)
 	s.classifierMu.Unlock()
-	if old != nil && old != next {
-		old.Close()
+	if old != nil && old.cl != nil && (next == nil || old.cl != next.cl) {
+		old.cl.Close()
 	}
 }
 
 func (s *Server) initClassifier(opts ServerOptions) error {
+	gen := s.Engine.ReloadGen()
 	if opts.Classifier != nil {
-		s.swapClassifier(opts.Classifier)
+		s.swapClassifier(&activeClassifier{cl: opts.Classifier, gen: gen})
 		return nil
 	}
-	cl, err := s.buildClassifierFor(s.Engine.Unknown(), s.Engine.ClassifierConfig(), opts.Judge, opts.JudgeTLS, opts.TransparentJudgeWait)
+	genCell := new(atomic.Uint64)
+	genCell.Store(gen)
+	cl, err := s.buildClassifierFor(s.Engine.Unknown(), s.Engine.ClassifierConfig(), opts.Judge, opts.JudgeTLS, opts.TransparentJudgeWait, genCell)
 	if err != nil {
 		return err
 	}
-	s.swapClassifier(cl)
+	if cl != nil {
+		s.swapClassifier(&activeClassifier{cl: cl, gen: gen})
+	} else {
+		s.swapClassifier(nil)
+	}
 	return nil
 }
 
@@ -79,6 +99,7 @@ func (s *Server) buildClassifierFor(
 	overrideJudge classify.Judge,
 	judgeTLS *tls.Config,
 	transparentWait time.Duration,
+	genCell *atomic.Uint64,
 ) (*classify.Classifier, error) {
 	if unknown != UnknownClassify {
 		return nil, nil
@@ -105,8 +126,10 @@ func (s *Server) buildClassifierFor(
 		Judge:           judge,
 		AllowedHosts:    s.Engine.AllowedHostsSnapshot,
 		TransparentWait: transparentWait,
-		OnLateAllow:     s.handleLateClassifierAllow,
-		OnUnavailable:   s.handleJudgeUnavailable,
+		OnLateAllow: func(ev classify.LateAllowEvent) {
+			s.handleLateClassifierAllow(genCell.Load(), ev)
+		},
+		OnUnavailable: s.handleJudgeUnavailable,
 	})
 }
 
@@ -122,18 +145,15 @@ func (s *Server) buildRDAPClient() *http.Client {
 	}
 }
 
-func (s *Server) handleLateClassifierAllow(ev classify.LateAllowEvent) {
+func (s *Server) handleLateClassifierAllow(gen uint64, ev classify.LateAllowEvent) {
 	target := formatHostPortTarget(ev.Host, ev.Port)
-	if _, err := s.Engine.CheckAllowable(target); err != nil {
-		return
-	}
 	if ev.Scope == api.ClassifierScopeSession {
-		if err := s.Engine.Allow(target); err != nil {
+		if _, applied, err := s.Engine.AllowIfGen(target, gen); err != nil || !applied {
 			return
 		}
 		s.markClassifierGranted(ev.Host)
 	} else {
-		if err := s.Engine.AllowOnce(target, 1); err != nil {
+		if applied, err := s.Engine.AllowOnceIfGen(target, 1, gen); err != nil || !applied {
 			return
 		}
 	}
@@ -153,34 +173,63 @@ func (s *Server) handleJudgeUnavailable(reason string) {
 	})
 }
 
+func (s *Server) finalizeClassifierAllow(
+	ac *activeClassifier,
+	host string,
+	port int,
+	res classify.Result,
+) (*policySnapshot, string, string, bool) {
+	if s.activeClassifier() != ac || s.Engine.ReloadGen() != ac.gen {
+		return nil, "policy_changed", s.Engine.DenyHint(host, port), false
+	}
+	target := formatHostPortTarget(host, port)
+	if res.Scope == api.ClassifierScopeSession {
+		snap, applied, err := s.Engine.AllowIfGen(target, ac.gen)
+		if err != nil {
+			return nil, "lock", err.Error(), false
+		}
+		if !applied {
+			return nil, "policy_changed", s.Engine.DenyHint(host, port), false
+		}
+		s.markClassifierGranted(host)
+		return snap, "", "", true
+	}
+	if _, err := s.Engine.CheckAllowable(target); err != nil {
+		return nil, "lock", err.Error(), false
+	}
+	cur := s.Engine.snap.Load()
+	if s.activeClassifier() != ac || cur.reloadGen != ac.gen || cur.unknown != UnknownClassify {
+		return nil, "policy_changed", s.Engine.DenyHint(host, port), false
+	}
+	if dec := s.Engine.Decide(Request{Host: host, Port: port}); dec.Action != ActionAllow && dec.Rule != "unknown:classify" {
+		return nil, dec.Rule, s.Engine.DenyHint(host, port), false
+	}
+	return cur, "", "", true
+}
+
 func (s *Server) classifyExplicit(
 	ctx context.Context,
 	host string,
 	port int,
 	mode, method, redactedPath string,
 ) (Decision, string, bool) {
-	cl := s.classifier()
-	if cl == nil {
+	ac := s.activeClassifier()
+	if ac == nil || ac.cl == nil || s.Engine.ReloadGen() != ac.gen {
 		body := s.Engine.DenyHint(host, port)
 		return Decision{Action: ActionDeny, Rule: "unknown:classify", Why: body}, body, false
 	}
-	res := cl.Classify(ctx, classify.Input{
+	res := ac.cl.Classify(ctx, classify.Input{
 		Host: host, Port: port, Method: method, Path: redactedPath, Transparent: false,
 	})
 	switch res.Decision {
 	case classify.DecisionAllow:
-		target := formatHostPortTarget(host, port)
-		if _, err := s.Engine.CheckAllowable(target); err != nil {
+		decSnap, denyRule, denyWhy, ok := s.finalizeClassifierAllow(ac, host, port, res)
+		if !ok {
 			s.emitAudit(AuditEvent{
 				Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
-				Status: http.StatusForbidden, Rule: "lock", Decision: string(ActionDeny), Why: err.Error(),
+				Status: http.StatusForbidden, Rule: denyRule, Decision: string(ActionDeny), Why: denyWhy,
 			})
-			return Decision{}, err.Error(), false
-		}
-		if res.Scope == api.ClassifierScopeSession {
-			if err := s.Engine.Allow(target); err == nil {
-				s.markClassifierGranted(host)
-			}
+			return Decision{}, denyWhy, false
 		}
 		outMode := Mode(mode)
 		if outMode != ModeHTTP {
@@ -189,8 +238,8 @@ func (s *Server) classifyExplicit(
 				outMode = ModeIntercept
 			}
 		}
-		cl.MarkReached(host)
-		return Decision{Action: ActionAllow, Mode: outMode, Rule: res.Rule, Why: res.Why, snap: s.Engine.snap.Load()}, "", true
+		ac.cl.MarkReached(host)
+		return Decision{Action: ActionAllow, Mode: outMode, Rule: res.Rule, Why: res.Why, snap: decSnap}, "", true
 
 	case classify.DecisionDeny:
 		body := s.Engine.DenyHint(host, port)
@@ -204,7 +253,7 @@ func (s *Server) classifyExplicit(
 		return Decision{}, body, false
 
 	default:
-		if cl.UnsureAction() == api.ClassifierUnsureAsk && s.Holds != nil {
+		if ac.cl.UnsureAction() == api.ClassifierUnsureAsk && s.Holds != nil {
 			return s.waitExplicitHold(ctx, host, port, mode, method, redactedPath)
 		}
 		body := s.Engine.DenyHint(host, port)
@@ -222,8 +271,8 @@ func (s *Server) classifyTransparent(
 	host string,
 	port int,
 ) (Decision, bool) {
-	cl := s.classifier()
-	if cl == nil {
+	ac := s.activeClassifier()
+	if ac == nil || ac.cl == nil || s.Engine.ReloadGen() != ac.gen {
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice),
 			Status: http.StatusForbidden, Rule: "unknown:classify", Decision: string(ActionDeny),
@@ -231,30 +280,26 @@ func (s *Server) classifyTransparent(
 		})
 		return Decision{}, false
 	}
-	res := cl.Classify(ctx, classify.Input{
+	res := ac.cl.Classify(ctx, classify.Input{
 		Host: host, Port: port, Transparent: true,
 	})
 	switch res.Decision {
 	case classify.DecisionAllow:
-		target := formatHostPortTarget(host, port)
-		if _, err := s.Engine.CheckAllowable(target); err != nil {
+		decSnap, denyRule, denyWhy, ok := s.finalizeClassifierAllow(ac, host, port, res)
+		if !ok {
 			s.emitAudit(AuditEvent{
 				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice),
-				Status: http.StatusForbidden, Rule: "lock", Decision: string(ActionDeny), Why: err.Error(),
+				Status: http.StatusForbidden, Rule: denyRule, Decision: string(ActionDeny), Why: denyWhy,
 			})
+			s.refuseTransparent(ctx, clientConn, host, port, denyWhy)
 			return Decision{}, false
-		}
-		if res.Scope == api.ClassifierScopeSession {
-			if err := s.Engine.Allow(target); err == nil {
-				s.markClassifierGranted(host)
-			}
 		}
 		mode := ModeSplice
 		if ic, _ := s.Engine.ShouldIntercept(host, port); ic {
 			mode = ModeIntercept
 		}
-		cl.MarkReached(host)
-		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule, Why: res.Why, snap: s.Engine.snap.Load()}, true
+		ac.cl.MarkReached(host)
+		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule, Why: res.Why, snap: decSnap}, true
 
 	case classify.DecisionDeny:
 		body := s.Engine.DenyHint(host, port)
@@ -269,7 +314,7 @@ func (s *Server) classifyTransparent(
 		return Decision{}, false
 
 	default:
-		if cl.UnsureAction() == api.ClassifierUnsureAsk && s.Holds != nil {
+		if ac.cl.UnsureAction() == api.ClassifierUnsureAsk && s.Holds != nil {
 			if res.WaitTimedOut {
 				return s.openTransparentHoldNoWait(ctx, clientConn, host, port)
 			}
@@ -328,6 +373,21 @@ func (s *Server) markClassifierGranted(host string) {
 	}
 	s.classifierGrants[strings.ToLower(strings.TrimSuffix(host, "."))] = true
 	s.classifierGrantMu.Unlock()
+}
+
+func (s *Server) clearClassifierGrants() {
+	s.classifierGrantMu.Lock()
+	s.classifierGrants = map[string]bool{}
+	s.classifierGrantMu.Unlock()
+}
+
+func classifierConfigEqual(a, b api.ClassifierConfig) bool {
+	if a.RDAPEnabled() != b.RDAPEnabled() {
+		return false
+	}
+	a.RDAP = nil
+	b.RDAP = nil
+	return a == b
 }
 
 func (s *Server) checkClassifierPath(host, method, path, decRule, tunnelRule string) (Decision, bool) {

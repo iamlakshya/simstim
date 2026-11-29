@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -74,7 +75,10 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 		allowSlash: !s.Engine.HasPathRule(host, port),
 		tunnelDec:  tunnelDec,
 	}
+	var handlerWG sync.WaitGroup
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlerWG.Add(1)
+		defer handlerWG.Done()
 		s.serveInterceptedRequest(w, r, target, initialAddrs, tlsConn)
 	})
 
@@ -125,9 +129,11 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 	}
 	stop := context.AfterFunc(connCtx, func() {
 		_ = httpSrv.Close()
+		_ = tlsConn.Close()
 	})
 	defer stop()
 	_ = httpSrv.Serve(lis)
+	handlerWG.Wait()
 }
 
 func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request, target interceptTarget, initialAddrs []netip.Addr, conn io.Closer) {
@@ -265,7 +271,7 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 	} else if !hasInspectedBody && reqCopy.ContentLength > 0 {
 		state.reqBytes = reqCopy.ContentLength
 	}
-	s.interceptProxy.ServeHTTP(&flowHijackWriter{ResponseWriter: w, flow: reqFlow}, reqCopy)
+	s.interceptProxy.ServeHTTP(&flowHijackWriter{ResponseWriter: w, flow: reqFlow, hijacked: &state.hijacked}, reqCopy)
 }
 
 func (s *Server) decideInterceptRequest(
@@ -354,29 +360,6 @@ func (s *Server) checkInterceptService(
 		return nil, false, sdec, false
 	}
 	return bodyBytes, hasBody, sdec, true
-}
-
-func (s *Server) rewriteInterceptRequest(pr *httputil.ProxyRequest) {
-	state, ok := pr.In.Context().Value(interceptStateKey{}).(*interceptReqState)
-	if !ok {
-		return
-	}
-	out := pr.Out
-	out.Method = state.canon.Method
-	// Copy exact canonical URL fields directly so canonical Path, WireRawPath
-	// and RawQuery go upstream unchanged.
-	u := *state.canon.URL
-	out.URL = &u
-	out.Host = u.Host
-	out.RequestURI = ""
-	out.Header.Del("Proxy-Authorization")
-	out.Header.Del("Proxy-Connection")
-	if state.boundHost {
-		// Ask upstream for uncompressed responses so response scanning never
-		// needs to fight compression; modifyInterceptResponse still decodes
-		// gzip/deflate if upstream ignores Accept-Encoding (spec 7.2).
-		out.Header.Set("Accept-Encoding", "identity")
-	}
 }
 
 func (s *Server) modifyInterceptResponse(resp *http.Response) error {
@@ -470,6 +453,9 @@ func (s *Server) handleInterceptError(w http.ResponseWriter, r *http.Request, er
 				Status: http.StatusForbidden, Rule: "policy_changed", Decision: string(ActionDeny), Why: "closed by policy update",
 			})
 		}
+		if state.hijacked.Load() {
+			return
+		}
 		panic(http.ErrAbortHandler)
 	}
 	if state.upReader != nil {
@@ -479,7 +465,9 @@ func (s *Server) handleInterceptError(w http.ResponseWriter, r *http.Request, er
 			if !state.audited.Swap(true) {
 				s.auditUploadBudget(state.host, state.port, string(ModeIntercept), state.canon.Method, state.redactedPath, uploaded, 0, used, limit)
 			}
-			http.Error(w, body, http.StatusForbidden)
+			if !state.hijacked.Load() {
+				http.Error(w, body, http.StatusForbidden)
+			}
 			return
 		}
 	}
@@ -490,6 +478,9 @@ func (s *Server) handleInterceptError(w http.ResponseWriter, r *http.Request, er
 			Method: state.canon.Method, Path: state.redactedPath,
 			Status: status, Rule: state.decRule, Decision: decision, Why: err.Error(),
 		})
+	}
+	if state.hijacked.Load() {
+		return
 	}
 	http.Error(w, fmt.Sprintf("egress: upstream request to %s failed: %v. Try: check upstream connectivity and TLS certificates", state.host, err), status)
 }
