@@ -151,6 +151,8 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	DebugLog().Debug("attached", diag.CatKey, diag.CatAttach, "mode", att.Mode, "from", att.From, "live", att.Live)
 	releaseAttach := RegisterLocalAttach(o.Host.Name, o.Session)
 	defer releaseAttach()
+	stopPorts := func() {}
+	defer func() { stopPorts() }()
 
 	original, err := xterm.GetState(a.fd)
 	if err != nil {
@@ -176,8 +178,10 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	// title is the agent's: the client draws nothing of its own.
 	a.write(ctx, []byte("\x1b[22;0t"))
 	a.begin(ctx, att, o.State, rows)
+	var portNotices <-chan string
+	portNotices, stopPorts = a.startPortForwarding(ctx)
 
-	runErr := a.loop(ctx)
+	runErr := a.loop(ctx, portNotices)
 
 	// Stop the reader before its files are closed, and before anything else
 	// reads the terminal. A read that could not be stopped stays open rather
@@ -283,7 +287,7 @@ func (a *attacher) output(ctx context.Context, off int64, data []byte) {
 	a.tracker.Feed(fresh)
 }
 
-func (a *attacher) loop(ctx context.Context) error {
+func (a *attacher) loop(ctx context.Context, portNotices <-chan string) error {
 	winch, stopWinch := watchResize(a.o.Out)
 	defer stopWinch()
 	heart := time.NewTicker(a.tr.pingEvery())
@@ -311,6 +315,8 @@ func (a *attacher) loop(ctx context.Context) error {
 			a.watchOthers(ctx, others)
 		case list := <-others:
 			a.notifyOthers(ctx, list)
+		case msg := <-portNotices:
+			a.notify(ctx, msg)
 		case f := <-a.conn.Stream():
 			if done, err := a.frame(ctx, f); done || err != nil {
 				return err

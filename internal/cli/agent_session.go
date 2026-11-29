@@ -263,9 +263,7 @@ func attachAgentSession(cmd *cobra.Command, h client.Host, s client.Session, a a
 		}
 	}
 
-	stopPorts := startAgentPortForwarder(cmd.Context(), h, s.ID, api.IsWalled(s.Wall))
 	res, err := attachResult(cmd.Context(), h, s.ID, s.Name)
-	stopPorts()
 	if err != nil {
 		return err
 	}

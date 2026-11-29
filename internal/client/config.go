@@ -113,6 +113,10 @@ type Settings struct {
 		// "cursor" (Cursor) or "zed" (Zed). Leave empty to pick the first one
 		// on your PATH. `open --editor` overrides it for one run.
 		Editor string `toml:"editor"`
+		// ForwardPorts sets whether listening TCP ports in a session are
+		// forwarded automatically to 127.0.0.1 while you are attached:
+		// "attached" (the default) or "off".
+		ForwardPorts string `toml:"forward_ports"`
 	} `toml:"sessions"`
 	// Sandbox holds defaults for walled sessions: wall level, paste types, sizes,
 	// environment variables, files copied from this laptop and repository seeds.
@@ -320,6 +324,7 @@ func DefaultSettings() Settings {
 	s.Attach.Scrollback = "keep"
 	s.Sessions.MemoryMax = "auto"
 	s.Sessions.Pull = api.PullModeAsk
+	s.Sessions.ForwardPorts = api.ForwardPortsAttached
 	s.Sandbox.Wall = "auto"
 	s.Sandbox.Preset = api.DefaultSandboxPreset
 	s.Sandbox.Paste = "images-and-pdf"

@@ -238,6 +238,13 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 				suggestFromStrings(v, client.SupportedEditors))
 		}
 	}
+	if v := s.Sessions.ForwardPorts; v != "" {
+		if _, err := api.ParseForwardPortsMode(v); err != nil {
+			addBad(ins.Pos("sessions", "forward_ports"),
+				fmt.Sprintf(`sessions.forward_ports must be "attached" or "off", not %q`, v),
+				suggestFromStrings(v, []string{api.ForwardPortsAttached, api.ForwardPortsOff}))
+		}
+	}
 	out = append(out, validatePackageSettings(abbrev, s, ins)...)
 	out = append(out, validateSandboxCaches(abbrev, s.Sandbox.Caches, ins.Pos("sandbox", "caches"), "sandbox.caches")...)
 	out = append(out, validateKeymap(abbrev, s.Keymap, ins)...)

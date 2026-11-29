@@ -66,8 +66,9 @@ func runCmd() *cobra.Command {
 			"conversation into a new session and carry on from it.\n\n" +
 			"Flags for " + brand.Name + " go before the agent's name. Every word after it passes to\n" +
 			"the agent unchanged, and the command exits with the agent's exit code. While\n" +
-			"attached, listening TCP ports in the session are forwarded to the same ports on\n" +
-			"127.0.0.1.",
+			"attached on an SSH host, listening TCP ports in the session are forwarded to\n" +
+			"127.0.0.1 automatically (picking a free local port if busy, with an OSC 777\n" +
+			"notification per new forward; set [sessions] forward_ports = \"off\" to disable).",
 		Example: "  " + brand.Name + " run claude\n" +
 			"  " + brand.Name + " run --continue claude\n" +
 			"  " + brand.Name + " run --host my-vps codex\n" +

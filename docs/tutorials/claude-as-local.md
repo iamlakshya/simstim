@@ -115,9 +115,9 @@ Because `simstim run claude` attaches to your terminal, it needs an interactive 
 
 ## 5. Reach development servers on `127.0.0.1`
 
-While you are attached through `simstim run claude` on an SSH host, `simstim` watches for listening TCP ports inside the session and forwards each one automatically to the same port on `127.0.0.1` on your laptop, without writing anything to the agent's terminal.
+While you are attached on an SSH host (through `simstim run`, `simstim attach` or the launcher's Enter), `simstim` watches for listening TCP ports inside the session and forwards each one automatically to `127.0.0.1` on your laptop, sending one OSC 777 desktop notification per new forward (such as `3000 → http://127.0.0.1:3000`) without drawing on the agent's terminal.
 
-If Claude starts a development server on port `3000` inside the sandbox, open `http://127.0.0.1:3000` on your laptop straight away. On walled sessions, `simstim` grants each port on a private host Unix socket and revokes it when the server stops listening or when you detach or exit. If that port is already in use on your laptop, `simstim` skips it quietly without interrupting your terminal.
+If Claude starts a development server on port `3000` inside the sandbox, open `http://127.0.0.1:3000` on your laptop straight away — or run `simstim ports my-server/my-app --open 3000` to open it in your browser at its own `http://<id>.localhost:<port>` origin. On walled sessions, `simstim` grants each port on a private host Unix socket and revokes it when the server stops listening or when you detach or exit. If port `3000` is already in use on your laptop, `simstim` picks a free local port instead and says which one in the notification. Set `[sessions] forward_ports = "off"` in `config.toml` to turn automatic forwarding off.
 
 To forward a port while detached, see [forward a port](../how-to/ports.md).
 

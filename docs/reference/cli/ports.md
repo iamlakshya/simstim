@@ -10,11 +10,14 @@ List the TCP ports a session's processes listen on.
 simstim ports <host>/<session> [flags]
 ```
 
+Lists the TCP ports a session's processes listen on. Pass `--open` &lt;port&gt; to open the port in your browser at `http://<id>.localhost:<local-port>`. If this laptop is already forwarding that port (from an active attach or forward command), ports `--open` reuses it and exits. Otherwise it forwards the port until you press Ctrl+C.
+
 ## Examples
 
 ```sh
 simstim ports my-vps/auth-fix
 simstim ports my-vps/auth-fix --json
+simstim ports my-vps/auth-fix --open 3000
 ```
 
 ## Flags
@@ -22,6 +25,7 @@ simstim ports my-vps/auth-fix --json
 | Flag | What it does |
 | --- | --- |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
+| `--open <port>` | open the forwarded URL for a port in your browser |
 
 ## Flags from the parent command
 

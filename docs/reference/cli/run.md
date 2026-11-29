@@ -12,7 +12,7 @@ simstim run [<flag>…] <agent> [<argument>…]
 
 Runs an agent in a session for this folder on a host, as if it ran here. The session starts from this folder, at the same path, with the agent's settings and never its credentials. Running it again in the same folder attaches to that session; pass `--new` to start another, or `--continue` to copy this folder's local conversation into a new session and carry on from it.
 
-Flags for simstim go before the agent's name. Every word after it passes to the agent unchanged, and the command exits with the agent's exit code. While attached, listening TCP ports in the session are forwarded to the same ports on 127.0.0.1.
+Flags for simstim go before the agent's name. Every word after it passes to the agent unchanged, and the command exits with the agent's exit code. While attached on an SSH host, listening TCP ports in the session are forwarded to 127.0.0.1 automatically (picking a free local port if busy, with an OSC 777 notification per new forward; set [sessions] forward_ports = "off" to disable).
 
 ## Examples
 

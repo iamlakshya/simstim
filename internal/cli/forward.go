@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -17,35 +16,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
-
-func portsCmd() *cobra.Command {
-	var asJSON bool
-	cmd := &cobra.Command{
-		Use:     "ports <host>/<session>",
-		Short:   "List the TCP ports a session's processes listen on",
-		Example: "  " + brand.Name + " ports my-vps/auth-fix\n  " + brand.Name + " ports my-vps/auth-fix --json",
-		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-				ports, err := conn.Ports(ctx, s.ID)
-				if err != nil {
-					return err
-				}
-				if asJSON {
-					return printJSON(mapPortsResult(h.Name, s.Name, s.ID, ports))
-				}
-				if len(ports) == 0 {
-					say(cmd, "%s on %s listens on no TCP ports.\n", shown(nameOf(*s)), shown(h.Name))
-					return nil
-				}
-				printPorts(os.Stdout, ports)
-				return nil
-			})
-		},
-	}
-	addJSON(cmd, &asJSON)
-	return cmd
-}
 
 type forwardPlan struct {
 	host         client.Host
@@ -351,41 +321,21 @@ func runForward(ctx context.Context, plan forwardPlan) error {
 	}
 	var errb bytes.Buffer
 	c.Stdout, c.Stderr = os.Stdout, io.MultiWriter(os.Stderr, &errb)
+	releases := make([]func(), 0, len(plan.pairs))
+	for _, p := range plan.pairs {
+		releases = append(releases, client.RegisterActiveForward(plan.host.Name, plan.sessionID, p.Remote, p.Local))
+	}
+	defer func() {
+		for _, rel := range releases {
+			rel()
+		}
+	}()
 	if err := c.Run(); err != nil && ctx.Err() == nil {
 		return client.ForwardError(plan.host, err, errb.String())
 	}
 	return nil
 }
 
-func remoteHost(addr string) string {
-	switch addr {
-	case "::", "::1":
-		return "[::1]"
-	case "", "0.0.0.0", "127.0.0.1":
-		return "127.0.0.1"
-	}
-	if strings.Contains(addr, ":") {
-		return "[" + addr + "]"
-	}
-	return addr
-}
-
-func free(ctx context.Context, port int) bool {
-	var lc net.ListenConfig
-	l, err := lc.Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		return false
-	}
-	l.Close()
-	return true
-}
-
-func freePort(ctx context.Context) int {
-	var lc net.ListenConfig
-	l, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
-}
+func remoteHost(addr string) string           { return client.ForwardRemoteHost(addr) }
+func free(ctx context.Context, port int) bool { return client.LocalPortFree(ctx, port) }
+func freePort(ctx context.Context) int        { return client.PickFreeLocalPort(ctx) }

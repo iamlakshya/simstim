@@ -78,8 +78,10 @@ func attachCmd() *cobra.Command {
 			"and a stopped session wakes on attach (with --cpus and --memory when given). When the session's\n" +
 			"agent has ended, attach asks to start it again, as resume does. --restart answers yes. Pass --next\n" +
 			"to attach to the session that has waited longest for input across your saved hosts (exits with\n" +
-			"code 3 when none waits, without waking stopped hosts). The host may be left out when no other host\n" +
-			"has a session of that name.",
+			"code 3 when none waits, without waking stopped hosts). While attached on an SSH host, listening TCP\n" +
+			"ports are forwarded to 127.0.0.1 automatically (picking a free local port if busy, with an OSC 777\n" +
+			"notification per new forward; set [sessions] forward_ports = \"off\" in config.toml to disable). The\n" +
+			"host may be left out when no other host has a session of that name.",
 		Example: "  " + brand.Name + " attach my-vps/auth-fix\n" +
 			"  " + brand.Name + " attach -          # the last session you attached to\n" +
 			"  " + brand.Name + " attach --next     # the session that has waited longest for input\n" +

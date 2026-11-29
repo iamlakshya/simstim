@@ -78,3 +78,49 @@ func SetEnsureHelpers(fn func(context.Context) error) func() {
 	ensureHelpers = fn
 	return func() { ensureHelpers = old }
 }
+
+// AttachPortHooks bundles test overrides for attachPortForwarder in external
+// client_test integration tests.
+type AttachPortHooks struct {
+	PollInterval time.Duration
+	InitialDelay time.Duration
+	IsFree       func(context.Context, int) bool
+	PickFree     func(context.Context) int
+	Dial         func(context.Context, Host) (*Conn, error)
+	Ports        func(context.Context, *Conn, string) ([]Port, error)
+	StartForward func(context.Context, Host, ForwardPair) (chan struct{}, error)
+}
+
+// SetAttachPortHooksForTest swaps attach port forwarding hooks and returns a
+// restore function for t.Cleanup.
+func SetAttachPortHooksForTest(h AttachPortHooks) func() {
+	origPoll, origDelay := attachPortPollInterval, attachPortInitialDelay
+	origFree, origPick := attachPortIsFree, attachPickFreePort
+	origDial, origPorts, origStart := attachDialForPorts, attachSessionPorts, attachStartForward
+
+	if h.PollInterval > 0 {
+		attachPortPollInterval = h.PollInterval
+	}
+	attachPortInitialDelay = h.InitialDelay
+	if h.IsFree != nil {
+		attachPortIsFree = h.IsFree
+	}
+	if h.PickFree != nil {
+		attachPickFreePort = h.PickFree
+	}
+	if h.Dial != nil {
+		attachDialForPorts = h.Dial
+	}
+	if h.Ports != nil {
+		attachSessionPorts = h.Ports
+	}
+	if h.StartForward != nil {
+		attachStartForward = h.StartForward
+	}
+
+	return func() {
+		attachPortPollInterval, attachPortInitialDelay = origPoll, origDelay
+		attachPortIsFree, attachPickFreePort = origFree, origPick
+		attachDialForPorts, attachSessionPorts, attachStartForward = origDial, origPorts, origStart
+	}
+}

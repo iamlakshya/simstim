@@ -148,6 +148,7 @@ func applySettingsDefaults(s *Settings, d Settings) {
 	fill(&s.Attach.Scrollback, d.Attach.Scrollback)
 	fill(&s.Sessions.MemoryMax, d.Sessions.MemoryMax)
 	fill(&s.Sessions.Pull, d.Sessions.Pull)
+	fill(&s.Sessions.ForwardPorts, d.Sessions.ForwardPorts)
 	fill(&s.Sandbox.Preset, d.Sandbox.Preset)
 	fill(&s.Sandbox.Paste, d.Sandbox.Paste)
 	fill(&s.Sandbox.PackageManagers, d.Sandbox.PackageManagers)

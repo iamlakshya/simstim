@@ -1,5 +1,30 @@
 package api
 
+import (
+	"fmt"
+	"strings"
+)
+
+// Auto port forwarding modes for `[sessions] forward_ports` (decision 0067).
+const (
+	ForwardPortsAttached = "attached"
+	ForwardPortsOff      = "off"
+)
+
+// ParseForwardPortsMode validates `[sessions] forward_ports`.
+// Empty defaults to ForwardPortsAttached.
+func ParseForwardPortsMode(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", ForwardPortsAttached:
+		return ForwardPortsAttached, nil
+	case ForwardPortsOff:
+		return ForwardPortsOff, nil
+	default:
+		return "", fmt.Errorf(`sessions.forward_ports must be "attached" or "off", not %q`, raw)
+	}
+}
+
 // Port is a TCP port a session's processes listen on.
 type Port struct {
 	Port    int    `json:"port"`

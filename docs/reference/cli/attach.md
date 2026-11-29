@@ -12,7 +12,7 @@ simstim attach [<host>/<session>|-] [flags]
 
 **Aliases:** `a`
 
-Attaches this terminal to a session. A stopped host that its provider script can start wakes first, and a stopped session wakes on attach (with `--cpus` and `--memory` when given). When the session's agent has ended, attach asks to start it again, as resume does. `--restart` answers yes. Pass `--next` to attach to the session that has waited longest for input across your saved hosts (exits with code 3 when none waits, without waking stopped hosts). The host may be left out when no other host has a session of that name.
+Attaches this terminal to a session. A stopped host that its provider script can start wakes first, and a stopped session wakes on attach (with `--cpus` and `--memory` when given). When the session's agent has ended, attach asks to start it again, as resume does. `--restart` answers yes. Pass `--next` to attach to the session that has waited longest for input across your saved hosts (exits with code 3 when none waits, without waking stopped hosts). While attached on an SSH host, listening TCP ports are forwarded to 127.0.0.1 automatically (picking a free local port if busy, with an OSC 777 notification per new forward; set [sessions] forward_ports = "off" in config.toml to disable). The host may be left out when no other host has a session of that name.
 
 ## Examples
 

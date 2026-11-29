@@ -29,7 +29,7 @@ Pass `--continue` to copy this folder's local conversation for a supported agent
 
 The target host comes from `--host <host>` (or `--host -` for the host of the last attached session, or `--host auto` for automatic placement), then `SIMSTIM_DEFAULT_HOST`, then the default host set with `simstim host default <host>` or `simstim host default auto` (`default` in `hosts.toml`), then your only saved non-shared host. `simstim new` without a host (as well as `simstim new auto` and `simstim new -`) and the launcher use the same order ([open a sandbox on any of your hosts](open-a-sandbox-on-any-host.md)). On macOS with no hosts saved yet, `run` offers to set up this Mac with `host add --local`.
 
-While attached, listening TCP ports in the session are forwarded to the same ports on `127.0.0.1` and torn down when you detach or exit.
+While attached on an SSH host, listening TCP ports in the session are forwarded automatically to `127.0.0.1` (picking a free local port if busy, with one OSC 777 notification per new forward) and torn down when you detach or exit. Set `[sessions] forward_ports = "off"` in `config.toml` to turn automatic forwarding off ([open a web server](ports.md)).
 
 When you detach or the agent exits (without `--sync`), `simstim` offers in one line (`y/N`) to pull the session's commits and uncommitted changes into branch `simstim/<name>` through reviewed `pull`, leaving your laptop working tree untouched until you merge. Use `--pull=auto`, `--pull=ask` or `--pull=never` (or `[sessions] pull` in `config.toml`). Pass `--sync` instead for live two-way sync over the session's SSH path using pinned Mutagen (checked by SHA-256); it warns once that writes land in your laptop folder at once and stops when the session stops ([bring a session's work to your laptop](pull.md#pull-on-detach-or-exit)).
 
@@ -73,7 +73,7 @@ simstim attach -
 simstim attach --next
 ```
 
-Press `Ctrl+\` to detach. The session keeps running. If another session on any of your saved hosts is waiting for input, `simstim` prints a line on stderr naming it and `simstim attach --next`.
+Press `Ctrl+\` to detach. The session keeps running. If another session on any of your saved hosts is waiting for input, `simstim` prints a line on stderr naming it and `simstim attach --next`. While attached on an SSH host, listening TCP ports in the session forward automatically to `127.0.0.1` with one OSC 777 notice per new forward (turn off with `[sessions] forward_ports = "off"`, or open one in your browser with `simstim ports <host>/<session> --open <port>`).
 
 `attach --next` attaches to the session that has waited longest for input across your saved hosts (without waking stopped hosts), or exits with code 3 when none waits.
 
