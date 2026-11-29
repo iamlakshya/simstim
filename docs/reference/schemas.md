@@ -296,6 +296,7 @@ One session or sandbox event returned in an array or JSON Lines stream.
 | `exit_code` | `integer` | no | Program exit code. |
 | `host` | `string` | no | Saved host name. |
 | `name` | `string` | no | Session name. |
+| `oom` | `boolean` | no | True when the memory cap stopped the process. |
 | `prev` | `string` | no | Previous session state. |
 | `reason` | `string` | no | Reason code or summary. |
 | `session` | `string` | no | Session identifier. |
@@ -303,6 +304,7 @@ One session or sandbox event returned in an array or JSON Lines stream.
 | `state` | `string` | no | New session state. |
 | `target` | `string` | no | Network or door target. |
 | `time` | `string (date-time)` | yes | UTC timestamp of the event. |
+| `turn_ms` | `integer` | no | Completed agent turn duration in milliseconds. |
 
 ## `session_log`
 

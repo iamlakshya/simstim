@@ -382,7 +382,7 @@ func (h *Holder) waitLoop() {
 	}
 	h.m.Status = st
 	h.alertEnded(ended)
-	h.recordHolderAlertEvent(api.EventEnded, "", &code, ended.Signal)
+	h.recordHolderAlertEvent(api.EventEnded, "", &code, ended.Signal, ended.OOM, 0)
 	b, _ := json.Marshal(ended)
 	attached := 0
 	for c := range h.clients {

@@ -227,7 +227,9 @@ simstim events my-server/app --follow
 simstim events --follow --json
 ```
 
-The stream carries session events (`state_changed`, `needs_input`, `turn_done`, `ended`), setup script events (`setup_done`, `setup_failed`), network events (`egress_held`, plus `classifier_allow` once classifiers are added) and sandbox lifecycle events (`sandbox_ready`, `sandbox_stopped`, `sandbox_error`). With `--follow --json`, each event prints as one compact JSON object per line.
+The stream carries session events (`state_changed`, `needs_input`, `turn_done`, `ended`, `oom`), setup script events (`setup_done`, `setup_failed`), network events (`egress_held`, plus `classifier_allow` once classifiers are added) and sandbox lifecycle events (`sandbox_ready`, `sandbox_stopped`, `sandbox_error`). With `--follow --json`, each event prints as one compact JSON object per line.
+
+Add `--notify` with `--follow` to show native desktop notifications (`osascript` on macOS, `notify-send` on Linux) for `needs_input`, `turn_done` (over `--min-turn`, default `1m`), `failed` and `oom` while skipping locally attached sessions and honouring a presence file. Pass `--install` or `--uninstall` with `--notify` to manage a login service (`launchd` on macOS, `systemd --user` on Linux; see [laptop notifications](alerts.md#laptop-notifications-without-an-attach)).
 
 ## Read a session's host-side logs
 

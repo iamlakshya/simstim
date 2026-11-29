@@ -353,6 +353,8 @@ func mapWatchEvent(ev api.WatchEvent) schema.Event {
 		Detail:   ev.Detail,
 		ExitCode: cloneIntPtr(ev.ExitCode),
 		Signal:   ev.Signal,
+		OOM:      ev.OOM,
+		TurnMS:   ev.TurnMS,
 		Target:   ev.Target,
 	}
 }

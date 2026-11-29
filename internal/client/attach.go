@@ -149,6 +149,8 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	}
 	a.walled = o.Walled || att.Walled
 	DebugLog().Debug("attached", diag.CatKey, diag.CatAttach, "mode", att.Mode, "from", att.From, "live", att.Live)
+	releaseAttach := RegisterLocalAttach(o.Host.Name, o.Session)
+	defer releaseAttach()
 
 	original, err := xterm.GetState(a.fd)
 	if err != nil {

@@ -123,7 +123,7 @@ func (h *Holder) alertState(prev, next string) {
 			h.emitGuestAlert(alerts.NeedsInput, detail, 0)
 			return
 		}
-		h.recordHolderAlertEvent(api.EventNeedsInput, api.CleanText(detail, 200), nil, "")
+		h.recordHolderAlertEvent(api.EventNeedsInput, api.CleanText(detail, 200), nil, "", false, 0)
 		ev := h.alertEvent(alerts.NeedsInput)
 		ev.Detail = detail
 		a.d.Notify(ev)
@@ -133,7 +133,7 @@ func (h *Holder) alertState(prev, next string) {
 			if h.isGuest() {
 				h.emitGuestAlert(alerts.TurnDone, "", a.worked)
 			} else {
-				h.recordHolderAlertEvent(api.EventTurnDone, "", nil, "")
+				h.recordHolderAlertEvent(api.EventTurnDone, "", nil, "", false, a.worked)
 				ev := h.alertEvent(alerts.TurnDone)
 				ev.Turn = a.worked
 				a.d.Notify(ev)
@@ -171,6 +171,7 @@ func (h *Holder) question() string {
 
 // alertOOM raises oom: the memory cap stopped a process. The caller holds h.mu.
 func (h *Holder) alertOOM() {
+	h.recordHolderAlertEvent(api.EventOOM, "", nil, "", true, 0)
 	if h.al.d != nil {
 		h.al.d.Notify(h.alertEvent(alerts.OOM))
 	}

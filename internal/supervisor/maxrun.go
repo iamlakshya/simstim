@@ -100,6 +100,7 @@ func (s *Supervisor) emitSandboxErrorLocked(reason string, code *int, sig string
 		Reason:   reason,
 		ExitCode: code,
 		Signal:   sig,
+		OOM:      reason == "oom",
 	})
 }
 

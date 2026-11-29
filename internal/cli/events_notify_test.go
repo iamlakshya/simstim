@@ -1,0 +1,277 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/host/hosttest"
+)
+
+type recordingNotifier struct {
+	mu   sync.Mutex
+	sent []client.DesktopNotification
+	ch   chan client.DesktopNotification
+}
+
+func (r *recordingNotifier) Send(_ context.Context, n client.DesktopNotification) error {
+	r.mu.Lock()
+	r.sent = append(r.sent, n)
+	r.mu.Unlock()
+	if r.ch != nil {
+		r.ch <- n
+	}
+	return nil
+}
+
+func TestEventsNotifyFlagValidation(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"events", "--notify"}, "--notify needs --follow"},
+		{[]string{"events", "--install"}, "--install needs --notify"},
+		{[]string{"events", "--uninstall"}, "--uninstall needs --notify"},
+		{[]string{"events", "--notify", "--install", "--uninstall"}, "--install and --uninstall cannot go together"},
+		{[]string{"events", "--min-turn", "30s"}, "--min-turn and --presence-file apply only with --notify"},
+		{[]string{"events", "--presence-file", "/tmp/x"}, "--min-turn and --presence-file apply only with --notify"},
+		{[]string{"events", "--follow", "--notify", "--min-turn", "-1s"}, "--min-turn cannot be negative"},
+		{[]string{"events", "--notify", "--install", "--json"}, "--json is not supported with --install or --uninstall"},
+	}
+	for _, tc := range cases {
+		got, code := lineErr(t, tc.args...)
+		if code != 2 || !strings.Contains(got, tc.want) || !strings.Contains(got, "Try: ") {
+			t.Errorf("%v -> code=%d out=%q, want code 2 containing %q and Try:", tc.args, code, got, tc.want)
+		}
+	}
+}
+
+func TestEventsFollowNotifyStreamsFiltersAndSuppresses(t *testing.T) {
+	th := newTestHost(t)
+	rec := &recordingNotifier{ch: make(chan client.DesktopNotification, 16)}
+	origFactory := eventsNotifierFactory
+	eventsNotifierFactory = func() (client.DesktopNotifier, error) { return rec, nil }
+	t.Cleanup(func() { eventsNotifierFactory = origFactory })
+
+	presencePath := filepath.Join(t.TempDir(), "present")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pr, pw := io.Pipe()
+	lines := make(chan string, 64)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+	}()
+	waitLine := func(substr string) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case l, ok := <-lines:
+				if !ok {
+					t.Fatalf("event stdout closed before %q", substr)
+				}
+				if strings.Contains(l, substr) {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for stdout line containing %q", substr)
+			}
+		}
+	}
+
+	before := len(th.tr.Remotes())
+	cmd := Root()
+	cmd.SetContext(ctx)
+	cmd.SetOut(pw)
+	cmd.SetArgs([]string{"events", "box", "--follow", "--notify", "--min-turn", "30s", "--presence-file", presencePath})
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Execute()
+		_ = pw.Close()
+		done <- err
+	}()
+
+	hosttest.WaitFor(t, 5*time.Second, "events.watch stream opened", func() bool {
+		return len(th.tr.Remotes()) > before
+	})
+
+	// Warm up until the bridge's follow subscription is live.
+	warmupDeadline := time.Now().Add(5 * time.Second)
+	for subscribed := false; !subscribed; {
+		if time.Now().After(warmupDeadline) {
+			t.Fatal("timed out waiting for events.watch subscription warmup")
+		}
+		host.RecordWatchEvent(api.WatchEvent{Event: api.EventSandboxReady, Session: "warm2345", Name: "warmup"})
+		select {
+		case l := <-lines:
+			if strings.Contains(l, "warmup") {
+				subscribed = true
+			}
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+
+	// Record an active local attach on att12345 so it is skipped.
+	relAttach := client.RegisterLocalAttach("box", "att12345")
+	defer relAttach()
+
+	// 1. Attached session needs_input (must be skipped).
+	host.RecordWatchEvent(api.WatchEvent{Event: api.EventNeedsInput, Session: "att12345", Name: "attached-s", Detail: "Should skip"})
+	// 2. Unattached session needs_input (must notify).
+	host.RecordWatchEvent(api.WatchEvent{Event: api.EventNeedsInput, Session: "oth23456", Name: "auth", Detail: "Proceed?"})
+	// 3. Short turn_done (below 30s, must be skipped) and long turn_done (above 30s, must notify).
+	host.RecordWatchEvent(api.WatchEvent{Event: api.EventTurnDone, Session: "oth23456", Name: "auth", TurnMS: 5_000})
+	host.RecordWatchEvent(api.WatchEvent{Event: api.EventTurnDone, Session: "oth23456", Name: "auth", TurnMS: 90_000})
+	// 4. Failed exit and OOM (both urgent).
+	failCode := 2
+	host.RecordWatchEvent(api.WatchEvent{Event: api.EventEnded, Session: "oth23456", Name: "auth", ExitCode: &failCode})
+	host.RecordWatchEvent(api.WatchEvent{Event: api.EventOOM, Session: "oth23456", Name: "auth", OOM: true})
+
+	var got []client.DesktopNotification
+	deadline := time.After(5 * time.Second)
+	for len(got) < 4 {
+		select {
+		case n := <-rec.ch:
+			got = append(got, n)
+		case <-deadline:
+			t.Fatalf("timed out waiting for 4 notifications, got %d: %+v", len(got), got)
+		}
+	}
+
+	// Verify presence file suppresses subsequent events until removed.
+	if err := os.WriteFile(presencePath, []byte("active\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host.RecordWatchEvent(api.WatchEvent{Event: api.EventNeedsInput, Session: "oth23456", Name: "auth", Detail: "Suppressed while present"})
+	waitLine("Suppressed while present")
+	select {
+	case extra := <-rec.ch:
+		t.Fatalf("unexpected notification while presence file active: %+v", extra)
+	default:
+	}
+
+	if err := os.Remove(presencePath); err != nil {
+		t.Fatal(err)
+	}
+	host.RecordWatchEvent(api.WatchEvent{Event: api.EventNeedsInput, Session: "oth23456", Name: "auth", Detail: "After presence cleared"})
+
+	select {
+	case n := <-rec.ch:
+		got = append(got, n)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for notification after presence file removed")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("events --follow --notify returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("events --follow --notify did not exit on cancel")
+	}
+
+	wantBodies := []string{
+		"auth needs you: Proceed?",
+		"auth finished a turn (1m 30s)",
+		"auth failed (exit 2)",
+		"auth ran out of memory",
+		"auth needs you: After presence cleared",
+	}
+	if len(got) != len(wantBodies) {
+		t.Fatalf("got %d notifications %+v, want %d", len(got), got, len(wantBodies))
+	}
+	for i, want := range wantBodies {
+		if got[i].Title != brand.DisplayName+" · box" || got[i].Body != want {
+			t.Errorf("notification[%d] = %+v, want title=%q body=%q", i, got[i], brand.DisplayName+" · box", want)
+		}
+	}
+	if !got[2].Urgent || !got[3].Urgent || got[0].Urgent || got[1].Urgent {
+		t.Errorf("unexpected urgency flags: %+v", got)
+	}
+}
+
+func TestEventsNotifyInstallAndUninstallCLI(t *testing.T) {
+	origFactory := eventsNotifierFactory
+	origInstall := eventsServiceInstall
+	origUninstall := eventsServiceUninstall
+	t.Cleanup(func() {
+		eventsNotifierFactory = origFactory
+		eventsServiceInstall = origInstall
+		eventsServiceUninstall = origUninstall
+	})
+
+	eventsNotifierFactory = func() (client.DesktopNotifier, error) { return &recordingNotifier{}, nil }
+	var captured client.NotifyServiceConfig
+	eventsServiceInstall = func(_ context.Context, cfg client.NotifyServiceConfig) (client.NotifyServiceResult, error) {
+		captured = cfg
+		return client.NotifyServiceResult{Manager: "systemd", Unit: brand.Name + "-notify.service", Path: "/tmp/unit"}, nil
+	}
+	eventsServiceUninstall = func(_ context.Context, _ client.NotifyServiceConfig) (client.NotifyServiceResult, error) {
+		return client.NotifyServiceResult{Manager: "systemd", Unit: brand.Name + "-notify.service", Path: "/tmp/unit", Removed: true}, nil
+	}
+
+	out, errOut, code := mainRun(t, "events", "my-vps", "--follow", "--notify", "--min-turn", "45s", "--presence-file", "/tmp/p", "--install")
+	if code != 0 || out != "" || !strings.Contains(errOut, "Installed systemd login notification service") {
+		t.Fatalf("install: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if captured.Target != "my-vps" || captured.MinTurn != 45*time.Second || !captured.MinTurnSet || captured.PresenceFile != "/tmp/p" {
+		t.Fatalf("captured config = %+v", captured)
+	}
+
+	out, errOut, code = mainRun(t, "events", "--notify", "--uninstall")
+	if code != 0 || out != "" || !strings.Contains(errOut, "Removed systemd login notification service") {
+		t.Fatalf("uninstall: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	helpOut, _, helpCode := mainRun(t, "events", "--help")
+	if helpCode != 0 || strings.Contains(helpOut, "--install[=") {
+		t.Fatalf("events --help rendered malformed --install flag:\n%s", helpOut)
+	}
+}
+
+func TestEventsNotifyStartsWithNoHostsAndWaitsForRefresh(t *testing.T) {
+	origFactory := eventsNotifierFactory
+	t.Cleanup(func() { eventsNotifierFactory = origFactory })
+	eventsNotifierFactory = func() (client.DesktopNotifier, error) { return &recordingNotifier{}, nil }
+
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := Root()
+	cmd.SetArgs([]string{"events", "--follow", "--notify"})
+	cmd.SetContext(ctx)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Execute() }()
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("events --follow --notify with empty hosts returned %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("events --follow --notify with empty hosts did not exit on cancel")
+	}
+}

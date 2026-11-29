@@ -21,6 +21,7 @@ const (
 	EventNeedsInput      = "needs_input"
 	EventTurnDone        = "turn_done"
 	EventEnded           = "ended"
+	EventOOM             = "oom"
 	EventEgressHeld      = "egress_held"
 	EventClassifierAllow = "classifier_allow"
 	EventSandboxReady    = "sandbox_ready"
@@ -36,6 +37,7 @@ var WatchEventKinds = []string{
 	EventNeedsInput,
 	EventTurnDone,
 	EventEnded,
+	EventOOM,
 	EventEgressHeld,
 	EventClassifierAllow,
 	EventSandboxReady,
@@ -61,6 +63,8 @@ type WatchEvent struct {
 	Detail   string    `json:"detail,omitempty"`
 	ExitCode *int      `json:"exit_code,omitempty"`
 	Signal   string    `json:"signal,omitempty"`
+	OOM      bool      `json:"oom,omitempty"`
+	TurnMS   int64     `json:"turn_ms,omitempty"`
 	Target   string    `json:"target,omitempty"`
 }
 

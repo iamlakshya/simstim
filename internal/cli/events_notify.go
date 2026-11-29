@@ -1,0 +1,179 @@
+package cli
+
+import (
+	"fmt"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
+)
+
+// Test hooks for `events --follow --notify` and `--install`/`--uninstall`.
+var (
+	eventsNotifierFactory = func() (client.DesktopNotifier, error) {
+		return client.NewSystemNotifier(runtime.GOOS, nil, nil)
+	}
+	eventsServiceInstall   = client.InstallNotifyService
+	eventsServiceUninstall = client.UninstallNotifyService
+)
+
+func validateEventsOpts(cmd *cobra.Command, o eventsOpts) error {
+	if o.install && o.uninstall {
+		return &client.UserError{
+			Msg:  "--install and --uninstall cannot go together",
+			Hint: brand.Name + " events --follow --notify --install",
+			Code: "flags_conflict",
+			Kind: client.KindUsage,
+		}
+	}
+	if (o.install || o.uninstall) && !o.notify {
+		flag := "--install"
+		if o.uninstall {
+			flag = "--uninstall"
+		}
+		return &client.UserError{
+			Msg:  flag + " needs --notify",
+			Hint: brand.Name + " events --follow --notify " + flag,
+			Code: "flags_conflict",
+			Kind: client.KindUsage,
+		}
+	}
+	if !o.notify && (o.minTurnSet || cmd.Flags().Changed("presence-file")) {
+		return &client.UserError{
+			Msg:  "--min-turn and --presence-file apply only with --notify",
+			Hint: brand.Name + " events --follow --notify",
+			Code: "flags_conflict",
+			Kind: client.KindUsage,
+		}
+	}
+	if o.notify && !o.follow && !o.install && !o.uninstall {
+		return &client.UserError{
+			Msg:  "--notify needs --follow",
+			Hint: brand.Name + " events --follow --notify",
+			Code: "flags_conflict",
+			Kind: client.KindUsage,
+		}
+	}
+	if o.minTurn < 0 {
+		return &client.UserError{
+			Msg:  "--min-turn cannot be negative",
+			Hint: brand.Name + " events --follow --notify --min-turn 1m",
+			Code: "bad_value",
+			Kind: client.KindUsage,
+		}
+	}
+	if (o.install || o.uninstall) && o.asJSON {
+		return &client.UserError{
+			Msg:  "--json is not supported with --install or --uninstall",
+			Hint: brand.Name + " events --follow --notify --install",
+			Code: "flags_conflict",
+			Kind: client.KindUsage,
+		}
+	}
+	return nil
+}
+
+func runEventsNotify(cmd *cobra.Command, hosts []client.Host, sessionID string, singleHost bool, o eventsOpts) error {
+	notifier, err := eventsNotifierFactory()
+	if err != nil {
+		return err
+	}
+	presencePath := strings.TrimSpace(o.presenceFile)
+	if presencePath == "" {
+		presencePath = client.DefaultPresenceFile()
+	}
+	filter := client.NewNotifyFilter(client.NotifyFilterOptions{
+		MinTurn:  o.minTurn,
+		Attached: client.IsLocallyAttached,
+		Present: func() bool {
+			return client.PresenceFileActive(presencePath)
+		},
+	})
+
+	var outMu sync.Mutex
+	var notifyWarned bool
+	ctx := cmd.Context()
+	outW := cmd.OutOrStdout()
+	errW := cmd.ErrOrStderr()
+
+	watchOpts := client.NotifyWatchOptions{
+		Hosts:      hosts,
+		SessionID:  sessionID,
+		SingleHost: singleHost,
+		OnEvent: func(ev api.WatchEvent) error {
+			if noteMsg, ok := filter.Evaluate(ev); ok {
+				if serr := notifier.Send(ctx, noteMsg); serr != nil {
+					outMu.Lock()
+					if !notifyWarned {
+						notifyWarned = true
+						fmt.Fprintf(errW, "Warning: could not show desktop notification: %s.\n", shown(serr.Error()))
+					}
+					outMu.Unlock()
+				}
+			}
+			outMu.Lock()
+			var werr error
+			if o.asJSON {
+				werr = writeEventJSONLine(outW, ev)
+			} else {
+				_, werr = fmt.Fprintln(outW, formatEventLine(ev, localTimeZone()))
+			}
+			outMu.Unlock()
+			if werr != nil {
+				return fmt.Errorf("write event line: %w", werr)
+			}
+			return nil
+		},
+		OnError: func(host string, err error) {
+			outMu.Lock()
+			defer outMu.Unlock()
+			fmt.Fprintf(errW, "Warning: event stream on %s dropped (%s); reconnecting.\n", shown(host), shown(err.Error()))
+		},
+	}
+	if !singleHost {
+		watchOpts.LoadHosts = client.LoadHosts
+	}
+	return client.WatchEventsReconnect(ctx, watchOpts)
+}
+
+func runEventsNotifyInstall(cmd *cobra.Command, args []string, o eventsOpts) error {
+	if _, err := eventsNotifierFactory(); err != nil {
+		return err
+	}
+	target := ""
+	if len(args) == 1 {
+		target = strings.TrimSpace(args[0])
+	}
+	res, err := eventsServiceInstall(cmd.Context(), client.NotifyServiceConfig{
+		Target:       target,
+		MinTurn:      o.minTurn,
+		MinTurnSet:   o.minTurnSet,
+		PresenceFile: strings.TrimSpace(o.presenceFile),
+	})
+	if err != nil {
+		return err
+	}
+	say(cmd, "Installed %s login notification service (%s) at %s.\n", res.Manager, res.Unit, res.Path)
+	return nil
+}
+
+func runEventsNotifyUninstall(cmd *cobra.Command) error {
+	res, err := eventsServiceUninstall(cmd.Context(), client.NotifyServiceConfig{})
+	if err != nil {
+		return err
+	}
+	if res.Removed {
+		say(cmd, "Removed %s login notification service (%s).\n", res.Manager, res.Unit)
+		return nil
+	}
+	say(cmd, "No %s login notification service was installed at %s.\n", res.Manager, res.Path)
+	return nil
+}
+
+func localTimeZone() *time.Location { return time.Local }

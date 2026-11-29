@@ -204,6 +204,12 @@ func WithoutWake(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noWakeKey{}, true)
 }
 
+// WakeAllowed reports whether ctx permits Dial to wake a stopped host
+// (false when ctx was wrapped with WithoutWake).
+func WakeAllowed(ctx context.Context) bool {
+	return wakeAllowed(ctx)
+}
+
 func wakeAllowed(ctx context.Context) bool {
 	v, _ := ctx.Value(noWakeKey{}).(bool)
 	return !v

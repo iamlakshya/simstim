@@ -51,6 +51,14 @@ func (s *Supervisor) step() {
 			s.m.Status.Reason = api.ReasonChildOOM
 		}
 		s.dirty = true
+		host.RecordWatchEvent(api.WatchEvent{
+			Event:   api.EventOOM,
+			Session: s.id,
+			Name:    s.m.Name,
+			Agent:   s.m.Agent.Kind,
+			Reason:  api.ReasonChildOOM,
+			OOM:     true,
+		})
 		s.alertEvent(alerts.OOM)
 	}
 	if !s.ended {
@@ -342,6 +350,7 @@ func (s *Supervisor) applyGuestAlert(sess *sandboxSession, ev guest.Event) {
 			Session: sess.id,
 			Name:    sess.m.Name,
 			Agent:   sess.m.Agent.Kind,
+			TurnMS:  time.Duration(ev.TurnNS).Milliseconds(),
 		})
 		if s.alerts != nil && ev.TurnNS > 0 {
 			ae := s.makeSessionAlert(sess.m, alerts.TurnDone)
@@ -437,6 +446,7 @@ func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUT
 		State:    state,
 		ExitCode: &code,
 		Signal:   ev.Signal,
+		OOM:      sess.m.Status.OOM,
 	})
 	if sess.id == s.id && s.m.RemoveOnExit && s.attached.Load() == 0 && (!s.m.RemoveWaitAttach || s.everAttached.Load()) {
 		go s.requestStopKind(stopKindRemoveOnExit, "remove_on_exit", false)

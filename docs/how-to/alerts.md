@@ -2,7 +2,32 @@
 
 A host can tell you when a session needs you, finishes a long turn or fails. It sends the alert itself, so it works with your laptop shut. It sends only to places you name: an [ntfy](https://ntfy.sh) topic, a webhook, or a command on the host. Until you name one, nothing leaves the host.
 
-[Decision 0019](../contributing/decisions/0019-alerts-and-hooks.md) explains the design.
+[Decision 0019](../contributing/decisions/0019-alerts-and-hooks.md) explains host alerts. For native notifications on your laptop while it is open (without setting up ntfy or a webhook), see [laptop notifications without an attach](#laptop-notifications-without-an-attach).
+
+## Laptop notifications without an attach
+
+Run `events --follow --notify` on your laptop to turn `needs_input`, `turn_done` (for turns longer than `--min-turn`, default `1m`), `failed` and `oom` events from all your saved hosts into native desktop notifications (`osascript` on macOS, `notify-send` on Linux):
+
+<!-- test: help (starts a long-running event stream) -->
+```sh
+simstim events --follow --notify
+simstim events my-vps --follow --notify --min-turn 30s
+```
+
+It uses the same outbound SSH `events.watch` stream as `events --follow`: nothing listens on your laptop or host, and no third party sits in the middle. It reconnects automatically after network drops or sleep, picks up hosts added or removed in `hosts.toml`, and never wakes a stopped host.
+
+To avoid duplicate alerts while you are already looking at a session:
+
+- **Attached sessions are skipped automatically.** Every live `attach` or `run` process on this laptop holds a private lock file under `~/.local/state/simstim/attached/` until it detaches or exits. Notifications for that session are suppressed while you are attached (while notices about other sessions still arrive through OSC 777).
+- **Presence file.** Pass `--presence-file /path/to/file`, or set `SIMSTIM_PRESENCE_FILE` or `CLAUDE_CLIENT_PRESENCE_FILE`. Whenever that file exists, desktop notifications are paused.
+
+To start laptop notifications automatically when you log in, install the user service (a `launchd` LaunchAgent on macOS, or a `systemd --user` unit on Linux):
+
+<!-- test: help (modifies login services) -->
+```sh
+simstim events --follow --notify --install
+simstim events --follow --notify --uninstall
+```
 
 ## Start in one minute
 

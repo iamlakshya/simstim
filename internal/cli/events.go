@@ -19,24 +19,49 @@ import (
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
+type eventsOpts struct {
+	follow       bool
+	asJSON       bool
+	notify       bool
+	minTurn      time.Duration
+	minTurnSet   bool
+	presenceFile string
+	install      bool
+	uninstall    bool
+}
+
 func eventsCmd() *cobra.Command {
-	var follow, asJSON bool
+	var o eventsOpts
 	cmd := &cobra.Command{
 		Use:   "events [<host>|<host>/<session>]",
 		Short: "Show or follow events from sessions and sandboxes",
 		Long: "Reads session and sandbox events from one host, one session or every saved host. With\n" +
 			"--follow, holds one stream open per host and prints new events as they happen, without\n" +
-			"polling. With --follow --json, prints one compact JSON object per line.",
+			"polling. With --follow --json, prints one compact JSON object per line.\n\n" +
+			"Add --notify with --follow to turn needs_input, turn_done (over --min-turn), failed and\n" +
+			"oom events into native desktop notifications on this laptop (osascript on macOS,\n" +
+			"notify-send on Linux). Sessions attached on this laptop are skipped, and a presence file\n" +
+			"(--presence-file, " + brand.Env("PRESENCE_FILE") + " or CLAUDE_CLIENT_PRESENCE_FILE)\n" +
+			"pauses notifications while it exists. Pass --install (or --uninstall) with --notify to\n" +
+			"manage a login service (launchd on macOS, systemd --user on Linux).",
 		Example: "  " + brand.Name + " events my-vps\n" +
 			"  " + brand.Name + " events my-vps/auth-fix --follow\n" +
-			"  " + brand.Name + " events --follow --json",
+			"  " + brand.Name + " events --follow --json\n" +
+			"  " + brand.Name + " events --follow --notify\n" +
+			"  " + brand.Name + " events --follow --notify --install",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runEvents(cmd, args, follow, asJSON)
+			o.minTurnSet = cmd.Flags().Changed("min-turn")
+			return runEvents(cmd, args, o)
 		},
 	}
-	addFollow(cmd, &follow, "keep watching and print new events as they happen")
-	addJSON(cmd, &asJSON)
+	addFollow(cmd, &o.follow, "keep watching and print new events as they happen")
+	addJSON(cmd, &o.asJSON)
+	cmd.Flags().BoolVar(&o.notify, "notify", false, "send native desktop notifications for needs_input, turn_done, failed and oom (with --follow)")
+	cmd.Flags().DurationVar(&o.minTurn, "min-turn", client.DefaultNotifyMinTurn, "the shortest turn that sends turn_done (with --notify)")
+	cmd.Flags().StringVar(&o.presenceFile, "presence-file", "", "skip desktop notifications while this file exists (default: "+brand.Env("PRESENCE_FILE")+" or CLAUDE_CLIENT_PRESENCE_FILE)")
+	cmd.Flags().BoolVar(&o.install, "install", false, "install and start a login service for events --follow --notify (launchd or systemd --user)")
+	cmd.Flags().BoolVar(&o.uninstall, "uninstall", false, "stop and remove the installed login notification service")
 	return cmd
 }
 
@@ -52,28 +77,40 @@ func completeEventsArg(cmd *cobra.Command, args []string, toComplete string) ([]
 	return append(hosts, sessions...), cobra.ShellCompDirectiveNoFileComp
 }
 
-func runEvents(cmd *cobra.Command, args []string, follow, asJSON bool) error {
-	hosts, sessionID, singleHost, err := resolveEventsTarget(cmd, args)
+func runEvents(cmd *cobra.Command, args []string, o eventsOpts) error {
+	if err := validateEventsOpts(cmd, o); err != nil {
+		return err
+	}
+	if o.install {
+		return runEventsNotifyInstall(cmd, args, o)
+	}
+	if o.uninstall {
+		return runEventsNotifyUninstall(cmd)
+	}
+	hosts, sessionID, singleHost, err := resolveEventsTarget(cmd, args, o.notify)
 	if err != nil {
 		return err
 	}
+	if o.notify {
+		return runEventsNotify(cmd, hosts, sessionID, singleHost, o)
+	}
 	req := api.EventsWatchArgs{
 		Session: sessionID,
-		Follow:  follow,
+		Follow:  o.follow,
 	}
-	if !follow {
-		return runEventsSnapshot(cmd.Context(), hosts, singleHost, req, asJSON)
+	if !o.follow {
+		return runEventsSnapshot(cmd.Context(), hosts, singleHost, req, o.asJSON)
 	}
-	return runEventsFollow(cmd.Context(), hosts, singleHost, req, asJSON)
+	return runEventsFollow(cmd.Context(), hosts, singleHost, req, o.asJSON)
 }
 
-func resolveEventsTarget(cmd *cobra.Command, args []string) (hosts []client.Host, sessionID string, singleHost bool, err error) {
+func resolveEventsTarget(cmd *cobra.Command, args []string, allowEmpty bool) (hosts []client.Host, sessionID string, singleHost bool, err error) {
 	if len(args) == 0 {
 		hosts, err = client.LoadHosts()
 		if err != nil {
 			return nil, "", false, err
 		}
-		if len(hosts) == 0 {
+		if len(hosts) == 0 && !allowEmpty {
 			return nil, "", false, &client.UserError{Msg: "no hosts yet", Hint: brand.Name + " host add <name>", Code: "no_hosts"}
 		}
 		return hosts, "", false, nil
@@ -287,6 +324,9 @@ func eventSummary(ev api.WatchEvent) string {
 		}
 		return "turn finished"
 	case api.EventEnded:
+		if ev.OOM || ev.Reason == "oom" {
+			return "ran out of memory"
+		}
 		if ev.Signal != "" {
 			return "ended by signal " + shown(ev.Signal)
 		}
@@ -297,6 +337,8 @@ func eventSummary(ev api.WatchEvent) string {
 			return r
 		}
 		return "ended"
+	case api.EventOOM:
+		return "ran out of memory"
 	case api.EventEgressHeld, api.EventClassifierAllow:
 		return egressEventSummary(ev)
 	case api.EventSandboxReady:

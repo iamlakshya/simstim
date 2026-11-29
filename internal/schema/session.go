@@ -277,6 +277,8 @@ type Event struct {
 	Detail   string    `json:"detail,omitempty" jsonschema:"Extra event detail."`
 	ExitCode *int      `json:"exit_code,omitempty" jsonschema:"Program exit code."`
 	Signal   string    `json:"signal,omitempty" jsonschema:"Terminating signal name."`
+	OOM      bool      `json:"oom,omitempty" jsonschema:"True when the memory cap stopped the process."`
+	TurnMS   int64     `json:"turn_ms,omitempty" jsonschema:"Completed agent turn duration in milliseconds."`
 	Target   string    `json:"target,omitempty" jsonschema:"Network or door target."`
 }
 

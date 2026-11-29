@@ -120,13 +120,13 @@ func (h *Holder) recordHolderStateEvent(prev, next, reason string) {
 	})
 }
 
-// recordHolderAlertEvent records needs_input, turn_done or ended for an
+// recordHolderAlertEvent records needs_input, turn_done, oom or ended for an
 // unwalled holder.
-func (h *Holder) recordHolderAlertEvent(kind, detail string, code *int, sig string) {
+func (h *Holder) recordHolderAlertEvent(kind, detail string, code *int, sig string, oom bool, turn time.Duration) {
 	if h.isGuest() {
 		return
 	}
-	RecordWatchEvent(api.WatchEvent{
+	ev := api.WatchEvent{
 		Event:    kind,
 		Session:  h.id,
 		Name:     h.m.Name,
@@ -134,7 +134,17 @@ func (h *Holder) recordHolderAlertEvent(kind, detail string, code *int, sig stri
 		Detail:   detail,
 		ExitCode: code,
 		Signal:   sig,
-	})
+		OOM:      oom,
+		TurnMS:   turn.Milliseconds(),
+	}
+	if oom {
+		if kind == api.EventOOM {
+			ev.Reason = oomChildReason
+		} else {
+			ev.Reason = "oom"
+		}
+	}
+	RecordWatchEvent(ev)
 }
 
 // agentState is the session's state from the agent's own signals, without
