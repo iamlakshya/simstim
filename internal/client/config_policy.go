@@ -46,6 +46,7 @@ type PolicySandbox struct {
 	CPUs            int               `toml:"cpus,omitempty"`
 	Memory          string            `toml:"memory,omitempty"`
 	DiskMax         string            `toml:"disk_max,omitempty"`
+	Checkpoints     *int              `toml:"checkpoints,omitempty"`
 	IdleStop        string            `toml:"idle_stop,omitempty"`
 	Env             map[string]string `toml:"env,omitempty"`
 	KeepCaches      *bool             `toml:"keep_caches,omitempty"`
@@ -153,6 +154,8 @@ type LockSandboxSettings struct {
 	Docker *bool `toml:"docker,omitempty"`
 	// Push locks sandbox.push.
 	Push *bool `toml:"push,omitempty"`
+	// Checkpoints locks sandbox.checkpoints.
+	Checkpoints *int `toml:"checkpoints,omitempty"`
 }
 
 // LockNetworkSettings holds network keys that [lock] or [host.lock] may lock.

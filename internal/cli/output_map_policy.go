@@ -57,6 +57,7 @@ func mapLayerSandbox(s *api.LayerSandbox) *schema.LayerSandbox {
 		System:          s.System,
 		Image:           s.Image,
 		DiskMax:         s.DiskMax,
+		Checkpoints:     cloneIntPtr(s.Checkpoints),
 		IdleStop:        s.IdleStop,
 		Paste:           s.Paste,
 		PullMax:         s.PullMax,

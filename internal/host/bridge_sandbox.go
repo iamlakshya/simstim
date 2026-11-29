@@ -11,7 +11,7 @@ import (
 // sandboxFeatures are the bridge features for sandboxes, runtime delivery,
 // registry feed updates, host purge and fork (isolation spec 6.5, 7.11, 10.5,
 // 14.3, 14.9.3 and 14.12).
-var sandboxFeatures = []string{"sandbox", api.FeaturePrepare, "arm", "runtime", "spawn", "feed", api.FeaturePurge, api.FeatureFork}
+var sandboxFeatures = []string{"sandbox", api.FeaturePrepare, "arm", "runtime", "spawn", "feed", api.FeaturePurge, api.FeatureFork, api.FeatureRewind}
 
 func init() { Features = append(Features, sandboxFeatures...) }
 
@@ -98,6 +98,21 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 		}
 		defer clear(a.Secrets)
 		res, err := Fork(a)
+		b.reply(req.ID, res, err)
+	case api.OpCheckpoints:
+		var a api.CheckpointsArgs
+		if !b.decodeArgs(req, &a) {
+			return true
+		}
+		res, err := ListCheckpoints(a)
+		b.reply(req.ID, res, err)
+	case api.OpRewind:
+		var a api.RewindArgs
+		if !b.decodeArgs(req, &a) {
+			return true
+		}
+		defer clear(a.Secrets)
+		res, err := Rewind(a)
 		b.reply(req.ID, res, err)
 	default:
 		return false

@@ -136,6 +136,22 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			}},
 			Failures: []schema.ForkFailure{},
 		},
+		"rewind_list": schema.RewindList{
+			V: schema.Version, Host: "my-vps", ID: "abcd2345",
+			Checkpoints: []schema.Checkpoint{{
+				Index: 1, Name: "20261129T100000.000Z", CreatedAt: now,
+				Refs: map[string]string{"main": "0123456789abcdef0123456789abcdef01234567"},
+			}},
+			CurrentRefs: map[string]string{"main": "fedcba9876543210fedcba9876543210fedcba98"},
+		},
+		"rewind": schema.RewindResult{
+			V: schema.Version, Host: "my-vps", ID: "abcd2345",
+			Checkpoint: "20261129T100000.000Z",
+			Session: schema.SessionItem{
+				Address: "my-vps/abcd2345", Host: "my-vps", ID: "abcd2345",
+				Name: "app", Alive: true, Cols: 80, Rows: 24,
+			},
+		},
 		"prune_host": []schema.PruneHostResult{{
 			V: schema.Version, Host: "my-vps", DryRun: true, Sessions: []schema.PruneSession{},
 		}},

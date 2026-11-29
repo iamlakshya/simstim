@@ -297,6 +297,11 @@ func lsSessionExtra(s client.Session) string {
 	if s.CopiesPending {
 		extras = append(extras, "copies not sent")
 	}
+	if s.Wall != nil && s.Wall.CheckpointsPaused != "" {
+		extras = append(extras, "checkpoints paused: "+shown(s.Wall.CheckpointsPaused))
+	} else if s.Wall != nil && s.Wall.Level == api.LevelMicroVM && s.Wall.CheckpointsOff != "" {
+		extras = append(extras, "checkpoints: off, "+shown(s.Wall.CheckpointsOff))
+	}
 	extra := ""
 	if len(extras) > 0 {
 		extra = "  (" + strings.Join(extras, ", ") + ")"

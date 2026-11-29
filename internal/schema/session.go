@@ -4,21 +4,24 @@ import "time"
 
 // Wall describes a session's sandbox wall.
 type Wall struct {
-	Level           string `json:"level" jsonschema:"Sandbox wall level: none, process, gvisor or microvm."`
-	Driver          string `json:"driver" jsonschema:"Wall driver name such as bwrap, runsc, chv, firecracker or none."`
-	Version         string `json:"version,omitempty" jsonschema:"Driver version string when known."`
-	Floor           string `json:"floor,omitempty" jsonschema:"Host wall floor in effect."`
-	DowngradedFrom  string `json:"downgraded_from,omitempty" jsonschema:"Original level or floor when started with --downgrade."`
-	Preset          string `json:"preset,omitempty" jsonschema:"Network preset: locked, balanced or open."`
-	PackageManagers string `json:"package_managers,omitempty" jsonschema:"Package manager guard mode: guarded, strict or off."`
-	MinReleaseAge   string `json:"min_release_age,omitempty" jsonschema:"Minimum package release age gate such as 7d."`
-	Image           string `json:"image,omitempty" jsonschema:"Session OCI image reference."`
-	ImageDigest     string `json:"image_digest,omitempty" jsonschema:"Pinned session image digest."`
-	System          string `json:"system,omitempty" jsonschema:"MicroVM root filesystem mode: reset or keep."`
-	Docker          bool   `json:"docker,omitempty" jsonschema:"Whether dockerd is enabled inside the microvm."`
-	Sudo            bool   `json:"sudo,omitempty" jsonschema:"Whether passwordless sudo is enabled inside the microvm."`
-	GuestHome       string `json:"guest_home,omitempty" jsonschema:"Home directory path inside the sandbox."`
-	WorkspaceGuest  string `json:"workspace_guest,omitempty" jsonschema:"Workspace mount path inside the sandbox."`
+	Level             string `json:"level" jsonschema:"Sandbox wall level: none, process, gvisor or microvm."`
+	Driver            string `json:"driver" jsonschema:"Wall driver name such as bwrap, runsc, chv, firecracker or none."`
+	Version           string `json:"version,omitempty" jsonschema:"Driver version string when known."`
+	Floor             string `json:"floor,omitempty" jsonschema:"Host wall floor in effect."`
+	DowngradedFrom    string `json:"downgraded_from,omitempty" jsonschema:"Original level or floor when started with --downgrade."`
+	Preset            string `json:"preset,omitempty" jsonschema:"Network preset: locked, balanced or open."`
+	PackageManagers   string `json:"package_managers,omitempty" jsonschema:"Package manager guard mode: guarded, strict or off."`
+	MinReleaseAge     string `json:"min_release_age,omitempty" jsonschema:"Minimum package release age gate such as 7d."`
+	Image             string `json:"image,omitempty" jsonschema:"Session OCI image reference."`
+	ImageDigest       string `json:"image_digest,omitempty" jsonschema:"Pinned session image digest."`
+	System            string `json:"system,omitempty" jsonschema:"MicroVM root filesystem mode: reset or keep."`
+	Docker            bool   `json:"docker,omitempty" jsonschema:"Whether dockerd is enabled inside the microvm."`
+	Sudo              bool   `json:"sudo,omitempty" jsonschema:"Whether passwordless sudo is enabled inside the microvm."`
+	GuestHome         string `json:"guest_home,omitempty" jsonschema:"Home directory path inside the sandbox."`
+	WorkspaceGuest    string `json:"workspace_guest,omitempty" jsonschema:"Workspace mount path inside the sandbox."`
+	Checkpoints       int    `json:"checkpoints,omitempty" jsonschema:"Maximum microvm disk checkpoints kept."`
+	CheckpointsPaused string `json:"checkpoints_paused,omitempty" jsonschema:"Reason checkpoints are paused, such as low disk."`
+	CheckpointsOff    string `json:"checkpoints_off,omitempty" jsonschema:"Reason checkpoints are off on this sandbox."`
 }
 
 // TokenUsage holds model token counts for one model or across a session.
@@ -298,4 +301,31 @@ type ForkResult struct {
 	Parent   string        `json:"parent" jsonschema:"Source session identifier."`
 	Children []SessionItem `json:"children" jsonschema:"Started child sessions."`
 	Failures []ForkFailure `json:"failures" jsonschema:"Per-child start failures."`
+}
+
+// Checkpoint describes one stored microvm disk checkpoint returned by `rewind --list --json`.
+type Checkpoint struct {
+	Index     int               `json:"index" jsonschema:"One-based checkpoint index, newest first."`
+	Name      string            `json:"name" jsonschema:"Immutable UTC checkpoint stamp."`
+	CreatedAt time.Time         `json:"created_at" jsonschema:"UTC timestamp when the checkpoint was taken."`
+	TurnNS    int64             `json:"turn_ns,omitempty" jsonschema:"Claimed turn duration in nanoseconds."`
+	Refs      map[string]string `json:"refs,omitempty" jsonschema:"Claimed git branch heads at checkpoint time."`
+}
+
+// RewindList is the output of `rewind --list --json` (cli-spec 7.2).
+type RewindList struct {
+	V           int               `json:"v" jsonschema:"Schema version number (1)."`
+	Host        string            `json:"host" jsonschema:"Saved host name."`
+	ID          string            `json:"id" jsonschema:"Session identifier."`
+	Checkpoints []Checkpoint      `json:"checkpoints" jsonschema:"Stored disk checkpoints ordered newest first."`
+	CurrentRefs map[string]string `json:"current_refs,omitempty" jsonschema:"Latest claimed git branch heads."`
+}
+
+// RewindResult is the output of `rewind <host>/<session> <n> -y --json` (cli-spec 7.2).
+type RewindResult struct {
+	V          int         `json:"v" jsonschema:"Schema version number (1)."`
+	Host       string      `json:"host" jsonschema:"Saved host name."`
+	ID         string      `json:"id" jsonschema:"Session identifier."`
+	Checkpoint string      `json:"checkpoint" jsonschema:"Immutable checkpoint name selected before confirmation."`
+	Session    SessionItem `json:"session" jsonschema:"Restarted session state after rewind."`
 }

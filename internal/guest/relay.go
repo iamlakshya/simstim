@@ -182,6 +182,11 @@ func (r *runner) readHolderEvents(ctx context.Context, sessionID string, evR *os
 		if !startOK {
 			continue
 		}
+		if ge.Type == "alert" && ge.Kind == "turn_done" {
+			if refs := r.collectRefs(ctx, ge.Session); len(refs) > 0 {
+				r.sendEvent(Event{Type: "refs", Session: ge.Session, Refs: refs})
+			}
+		}
 		r.sendEvent(Event{
 			Type:       ge.Type,
 			Session:    ge.Session,

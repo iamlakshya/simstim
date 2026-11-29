@@ -23,6 +23,7 @@ func printSandboxesBlock(rows, hints io.Writer, hostName string, p api.CapProbe,
 	printGVisorLine(rows, hints, p)
 	printProcessWallLines(rows, hints, p)
 	printDiskLine(rows, p)
+	printCheckpointsLine(rows, p)
 	now, afterRoot := api.LevelsFor(p, api.RuntimeStatus{})
 	levelLine := "  Level now: " + now
 	if floor != "" {
@@ -280,6 +281,17 @@ func printDiskLine(rows io.Writer, p api.CapProbe) {
 		}
 	}
 	fmt.Fprintf(rows, "  ✓ %s\n", detail)
+}
+
+func printCheckpointsLine(rows io.Writer, p api.CapProbe) {
+	if p.DiskFS == "" {
+		return
+	}
+	if p.Reflink {
+		fmt.Fprintf(rows, "  ✓ checkpoints: on (%s with reflink)\n", p.DiskFS)
+		return
+	}
+	fmt.Fprintf(rows, "  – checkpoints: off, %s cannot clone files (use XFS with reflinks or Btrfs)\n", p.DiskFS)
 }
 
 func printWallDrivers(rows, hints io.Writer, walls []api.WallProbe) {

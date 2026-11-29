@@ -18,6 +18,7 @@ func hostSandboxToAPI(sb *HostSandbox) *api.LayerSandbox {
 		System:          sb.System,
 		Image:           sb.Image,
 		DiskMax:         sb.DiskMax,
+		Checkpoints:     cloneIntPtr(sb.Checkpoints),
 		IdleStop:        sb.IdleStop,
 		Paste:           sb.Paste,
 		PullMax:         sb.PullMax,
@@ -60,6 +61,7 @@ func policySandboxToAPI(sb *PolicySandbox) *api.LayerSandbox {
 		System:          sb.System,
 		Image:           sb.Image,
 		DiskMax:         sb.DiskMax,
+		Checkpoints:     cloneIntPtr(sb.Checkpoints),
 		IdleStop:        sb.IdleStop,
 		Paste:           sb.Paste,
 		PullMax:         sb.PullMax,
@@ -162,6 +164,7 @@ func lockToAPI(lk *LockSettings) *api.Lock {
 			Sudo:            lk.Sandbox.Sudo,
 			Docker:          lk.Sandbox.Docker,
 			Push:            lk.Sandbox.Push,
+			Checkpoints:     cloneIntPtr(lk.Sandbox.Checkpoints),
 		}
 	}
 	if lk.Network != nil {
@@ -175,4 +178,12 @@ func lockToAPI(lk *LockSettings) *api.Lock {
 		}
 	}
 	return out
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }

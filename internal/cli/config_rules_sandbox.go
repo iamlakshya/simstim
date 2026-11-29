@@ -87,6 +87,11 @@ func validateSandboxSizeFields(abbrev string, s client.Settings, ins *client.TOM
 			addBad(ins.Pos("sandbox", "disk_max"), "sandbox.disk_max: "+err.Error())
 		}
 	}
+	if sb.Checkpoints != nil {
+		if err := api.CheckCheckpoints(*sb.Checkpoints); err != nil {
+			addBad(ins.Pos("sandbox", "checkpoints"), "sandbox.checkpoints: "+err.Error())
+		}
+	}
 	if sb.IdleStop != "" {
 		if err := client.CheckIdleStop(sb.IdleStop); err != nil {
 			addBad(ins.Pos("sandbox", "idle_stop"), "sandbox.idle_stop: "+err.Error())
@@ -186,6 +191,11 @@ func validateHostSandbox(abbrev string, idx int, h client.Host, secrets map[stri
 	if sb.DiskMax != "" {
 		if _, err := api.ParseByteSize(sb.DiskMax, 1<<20); err != nil {
 			addBad(ins.HostPos(idx, "sandbox", "disk_max"), fmt.Sprintf("host %q sandbox.disk_max: %s", label, err.Error()))
+		}
+	}
+	if sb.Checkpoints != nil {
+		if err := api.CheckCheckpoints(*sb.Checkpoints); err != nil {
+			addBad(ins.HostPos(idx, "sandbox", "checkpoints"), fmt.Sprintf("host %q sandbox.checkpoints: %s", label, err.Error()))
 		}
 	}
 	if sb.IdleStop != "" {

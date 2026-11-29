@@ -202,6 +202,7 @@ type HostMachine struct {
 // HostSandbox holds per-host [host.sandbox] overrides from hosts.toml.
 type HostSandbox struct {
 	Caches          []string          `json:"caches,omitempty" jsonschema:"Relative cache paths kept across starts."`
+	Checkpoints     *int              `json:"checkpoints,omitempty" jsonschema:"Maximum microvm disk checkpoints kept (0 turns checkpoints off)."`
 	CopyIn          []string          `json:"copy_in,omitempty" jsonschema:"Laptop paths copied into new sessions."`
 	CopyMax         string            `json:"copy_max,omitempty" jsonschema:"Upload size cap."`
 	CPMax           string            `json:"cp_max,omitempty" jsonschema:"Copy command size cap."`
@@ -265,6 +266,7 @@ type HostClassifier struct {
 
 // HostLockSandbox holds locked sandbox keys under [host.lock.sandbox].
 type HostLockSandbox struct {
+	Checkpoints     *int   `json:"checkpoints,omitempty" jsonschema:"Locked microvm disk checkpoints count."`
 	Docker          *bool  `json:"docker,omitempty" jsonschema:"Locked docker setting."`
 	PackageManagers string `json:"package_managers,omitempty" jsonschema:"Locked package manager mode."`
 	Paste           string `json:"paste,omitempty" jsonschema:"Locked paste mode."`

@@ -117,6 +117,11 @@ func validatePolicyLayerSandbox(abbrev, label string, sb client.PolicySandbox, i
 			out = append(out, badValueFinding(abbrev, posOf("disk_max"), label+".disk_max: "+err.Error(), nil))
 		}
 	}
+	if sb.Checkpoints != nil {
+		if err := api.CheckCheckpoints(*sb.Checkpoints); err != nil {
+			out = append(out, badValueFinding(abbrev, posOf("checkpoints"), label+".checkpoints: "+err.Error(), nil))
+		}
+	}
 	if v := sb.IdleStop; v != "" {
 		if err := client.CheckIdleStop(v); err != nil {
 			out = append(out, badValueFinding(abbrev, posOf("idle_stop"), label+".idle_stop: "+err.Error(), nil))
@@ -202,6 +207,12 @@ func validateHostLockSection(abbrev string, idx int, label string, lk *client.Lo
 				out = append(out, badValueFinding(abbrev, ins.HostPos(idx, "lock", "sandbox", "preset"),
 					fmt.Sprintf(`host %q lock.sandbox.preset must be "locked", "balanced" or "open", not %q`, label, v),
 					suggestFromStrings(v, []string{"locked", "balanced", "open"})))
+			}
+		}
+		if lk.Sandbox.Checkpoints != nil {
+			if err := api.CheckCheckpoints(*lk.Sandbox.Checkpoints); err != nil {
+				out = append(out, badValueFinding(abbrev, ins.HostPos(idx, "lock", "sandbox", "checkpoints"),
+					fmt.Sprintf("host %q lock.sandbox.checkpoints: %s", label, err.Error()), nil))
 			}
 		}
 	}
@@ -311,6 +322,12 @@ func validateLockSection(abbrev, label string, lk *client.LockSettings, ins *cli
 				out = append(out, badValueFinding(abbrev, posOf("sandbox", "preset"),
 					fmt.Sprintf(`%s.sandbox.preset must be "locked", "balanced" or "open", not %q`, label, v),
 					suggestFromStrings(v, []string{"locked", "balanced", "open"})))
+			}
+		}
+		if lk.Sandbox.Checkpoints != nil {
+			if err := api.CheckCheckpoints(*lk.Sandbox.Checkpoints); err != nil {
+				out = append(out, badValueFinding(abbrev, posOf("sandbox", "checkpoints"),
+					label+".sandbox.checkpoints: "+err.Error(), nil))
 			}
 		}
 	}

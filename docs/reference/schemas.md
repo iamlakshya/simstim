@@ -15,6 +15,8 @@ Every `--json` command prints a typed shape described by a Draft 2020-12 JSON Sc
 | [`host_sessions`](#host_sessions) | `v1` | `stable` | `array` | `ls` | One host's session list entry in the array returned by ls `--json`. |
 | [`count_error`](#count_error) | `v1` | `stable` | `array` | `new --count` | One failed session item in the array returned by new `--count` `--json`. |
 | [`fork`](#fork) | `v1` | `stable` | `object` | `fork --detach`, `fork --count` | Started child sessions and per-child failures returned by fork `--json`. |
+| [`rewind_list`](#rewind_list) | `v1` | `stable` | `object` | `rewind --list` | Stored microvm disk checkpoints and current branch heads returned by rewind `--list` `--json`. |
+| [`rewind`](#rewind) | `v1` | `stable` | `object` | `rewind` | Selected checkpoint name and restarted session returned by rewind `--json`. |
 | [`prune_host`](#prune_host) | `v1` | `stable` | `array` | `prune` | One host's pruned or kept stopped sessions in the array returned by prune `--json`. |
 | [`event`](#event) | `v1` | `stable` | `array\|stream` | `events`, `events --follow` | One session or sandbox event returned in an array or JSON Lines stream. |
 | [`ports`](#ports) | `v1` | `stable` | `object` | `ports` | TCP ports a session's processes listen on. |
@@ -189,6 +191,42 @@ Started child sessions and per-child failures returned by fork --json.
 | `failures` | `array<object>` | yes | Per-child start failures. |
 | `host` | `string` | yes | Saved host name. |
 | `parent` | `string` | yes | Source session identifier. |
+
+## `rewind_list`
+
+Stored microvm disk checkpoints and current branch heads returned by rewind --list --json.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/rewind_list.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `rewind --list`
+- **Inspect:** `simstim api schema rewind_list`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `checkpoints` | `array<object>` | yes | Stored disk checkpoints ordered newest first. |
+| `current_refs` | `map<string,string>` | no | Latest claimed git branch heads. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Session identifier. |
+
+## `rewind`
+
+Selected checkpoint name and restarted session returned by rewind --json.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/rewind.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `rewind`
+- **Inspect:** `simstim api schema rewind`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `checkpoint` | `string` | yes | Immutable checkpoint name selected before confirmation. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Session identifier. |
+| `session` | `object` | yes | Restarted session state after rewind. |
 
 ## `prune_host`
 

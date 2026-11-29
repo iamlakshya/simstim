@@ -61,6 +61,8 @@ const (
 	OpRepoInfo       = "repo.info"
 	OpHostPurge      = "host.purge"
 	OpFork           = "fork"
+	OpCheckpoints    = "checkpoints"
+	OpRewind         = "rewind"
 
 	// Debug mode and debug bundle operations (decision 0025).
 	OpDebugStart   = "debug.start"
@@ -152,6 +154,8 @@ var bridgeOps = []BridgeOpSpec{
 	{Op: OpRepoInfo, Feature: FeaturePolicy, Args: RepoInfoArgs{}, Result: RepoInfo{}},
 	{Op: OpHostPurge, Feature: FeaturePurge, Args: PurgeArgs{}, Result: PurgeResult{}},
 	{Op: OpFork, Feature: FeatureFork, SessionOp: true, Args: ForkArgs{}, Result: ForkResult{}},
+	{Op: OpCheckpoints, Feature: FeatureRewind, SessionOp: true, Args: CheckpointsArgs{}, Result: CheckpointsResult{}},
+	{Op: OpRewind, Feature: FeatureRewind, SessionOp: true, Args: RewindArgs{}, Result: RewindResult{}},
 
 	// Debug mode and bundle operations.
 	{Op: OpDebugStart, Feature: FeatureDebug, Args: DebugStartArgs{}, Result: DebugState{}},

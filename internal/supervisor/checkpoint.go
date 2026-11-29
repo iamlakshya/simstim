@@ -1,0 +1,356 @@
+package supervisor
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/guest"
+	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+const (
+	defaultCheckpointCooldown    = 30 * time.Second
+	defaultCheckpointFreezeMaxMS = 5000
+	checkpointCtlTimeout         = 10 * time.Second
+)
+
+func (s *Supervisor) now() time.Time {
+	if s.opt.Clock != nil {
+		return s.opt.Clock()
+	}
+	return time.Now()
+}
+
+// applyGuestRefs stores the guest's untrusted branch-head claim on the primary
+// manifest for checkpoint sidecars and `rewind --list`. Caller holds s.mu.
+func (s *Supervisor) applyGuestRefs(ev guest.Event, nowUTC time.Time) {
+	if s.ended {
+		return
+	}
+	if s.m.Guest == nil {
+		s.m.Guest = &host.GuestClaims{}
+	}
+	s.m.Guest.Refs = maps.Clone(ev.Refs)
+	s.m.LastRefs = maps.Clone(ev.Refs)
+	s.m.Guest.UpdatedAt = nowUTC
+	s.dirty = true
+}
+
+// shouldTriggerCheckpointLocked reports whether a turn_done alert should try
+// to take a microvm disk checkpoint (isolation spec 21.2). Caller holds s.mu.
+func (s *Supervisor) shouldTriggerCheckpointLocked() bool {
+	if s.ended || s.stopping || s.cpClosed || s.m == nil || s.m.Wall == nil {
+		return false
+	}
+	if !isMicroVMDriver(s.m.Wall.Driver) {
+		return false
+	}
+	if s.checkpointLimitLocked() <= 0 {
+		return false
+	}
+	if s.m.Wall.CheckpointsOff != "" && s.opt.ProbeReflinkFunc == nil {
+		return false
+	}
+	return true
+}
+
+func (s *Supervisor) checkpointLimitLocked() int {
+	if s.m == nil || s.m.Wall == nil {
+		return 0
+	}
+	if s.m.Wall.Checkpoints != nil {
+		return *s.m.Wall.Checkpoints
+	}
+	return api.DefaultCheckpoints
+}
+
+// runCheckpoint takes one reflinked microvm disk checkpoint following
+// isolation spec 21.2 steps 1–6. Serialised with fork via s.forkMu.
+func (s *Supervisor) runCheckpoint(turnNS int64) {
+	defer s.cpWG.Done()
+
+	s.forkMu.Lock()
+	defer s.forkMu.Unlock()
+
+	now := s.now()
+	keep, diskMax, wallLevel, driver, ok := s.prepareCheckpointMeta(now)
+	if !ok {
+		return
+	}
+	sessDir := paths.SessionDir(s.id)
+	if !s.ensureCheckpointReflink(sessDir) {
+		return
+	}
+	if !s.hasCheckpointDiskRoom(sessDir, diskMax) {
+		return
+	}
+	cpName, freezeDur, saved := s.freezeAndCloneCheckpoint(sessDir, now, turnNS)
+	if !saved {
+		return
+	}
+
+	s.mu.Lock()
+	s.lastCheckpoint = now
+	pausedCleared := s.m.Wall.CheckpointsPaused != ""
+	s.m.Wall.CheckpointsPaused = ""
+	s.mu.Unlock()
+	if pausedCleared {
+		_ = s.save(false)
+	}
+
+	s.log.Info("checkpoint saved", "name", cpName, "duration_ms", freezeDur.Milliseconds(), "turn_ms", turnNS/int64(time.Millisecond))
+
+	// Step 5: keep only the newest sandbox.checkpoints pairs.
+	if err := host.PruneCheckpoints(paths.CheckpointsDir(s.id), keep, cpName); err != nil {
+		s.log.Warn("checkpoint prune failed", "err", err)
+	}
+
+	// Step 6: write trusted audit entry.
+	s.audit.Record(AuditEntry{
+		Event:   "checkpoint",
+		Session: s.id,
+		Wall:    wallLevel,
+		Driver:  driver,
+		Detail:  fmt.Sprintf("name=%s turn_ms=%d duration_ms=%d", cpName, turnNS/int64(time.Millisecond), freezeDur.Milliseconds()),
+	})
+}
+
+func (s *Supervisor) prepareCheckpointMeta(now time.Time) (keep int, diskMax int64, wallLevel, driver string, ok bool) {
+	cooldown := s.opt.CheckpointCooldown
+	if cooldown <= 0 {
+		cooldown = defaultCheckpointCooldown
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.ended || s.stopping || s.cpClosed || s.m == nil || s.m.Wall == nil || !isMicroVMDriver(s.m.Wall.Driver) {
+		return 0, 0, "", "", false
+	}
+	keep = s.checkpointLimitLocked()
+	if keep <= 0 {
+		return 0, 0, "", "", false
+	}
+	// Step 1: at most one checkpoint in 30 seconds.
+	if !s.lastCheckpoint.IsZero() && now.Sub(s.lastCheckpoint) < cooldown {
+		return 0, 0, "", "", false
+	}
+	return keep, s.m.Limits.DiskMax, s.m.Wall.Level, s.m.Wall.Driver, true
+}
+
+func (s *Supervisor) ensureCheckpointReflink(sessDir string) bool {
+	s.mu.Lock()
+	checked, ok := s.reflinkChecked, s.reflinkOK
+	s.mu.Unlock()
+	if checked {
+		return ok
+	}
+	probeFn := s.opt.ProbeReflinkFunc
+	if probeFn == nil {
+		probeFn = host.ProbeDirReflink
+	}
+	probed, fsName := probeFn(sessDir)
+	s.mu.Lock()
+	s.reflinkChecked = true
+	s.reflinkOK = probed
+	if !probed {
+		s.m.Wall.CheckpointsOff = host.CheckpointsOffReason(fsName)
+		s.m.Wall.CheckpointsPaused = ""
+	}
+	s.mu.Unlock()
+	if !probed {
+		_ = s.save(false)
+		s.log.Info("checkpoints disabled: reflinks unsupported", "fs", fsName)
+	}
+	return probed
+}
+
+func (s *Supervisor) hasCheckpointDiskRoom(sessDir string, diskMax int64) bool {
+	if diskMax <= 0 {
+		diskMax = host.DefaultMicroVMDiskMax
+	}
+	diskFn := s.opt.DiskUsageFunc
+	if diskFn == nil {
+		diskFn = host.DiskUsage
+	}
+	if avail, _, ok := diskFn(sessDir); ok && avail < diskMax {
+		s.setCheckpointsPaused("low disk")
+		s.log.Warn("checkpoint skipped: low disk", "avail_bytes", avail, "disk_max_bytes", diskMax)
+		return false
+	}
+	return true
+}
+
+func (s *Supervisor) freezeAndCloneCheckpoint(sessDir string, now time.Time, turnNS int64) (string, time.Duration, bool) {
+	diskPath := paths.SessionDisk(s.id)
+	if _, err := os.Stat(diskPath); err != nil {
+		s.log.Warn("checkpoint skipped: session disk missing", "err", err)
+		return "", 0, false
+	}
+	cpDir := paths.CheckpointsDir(s.id)
+	if err := paths.EnsurePrivateDir(cpDir); err != nil {
+		s.log.Warn("checkpoint skipped: create checkpoints dir", "err", err)
+		return "", 0, false
+	}
+
+	freezeMaxMS := s.opt.CheckpointFreezeMaxMS
+	if freezeMaxMS <= 0 {
+		freezeMaxMS = defaultCheckpointFreezeMaxMS
+	}
+	freezeStart := s.now()
+	freezeCtx, freezeCancel := context.WithTimeout(context.Background(), checkpointCtlTimeout)
+	resp, err := s.ctlCall(freezeCtx, "freeze", guest.FreezeReq{MaxMS: freezeMaxMS})
+	freezeCancel()
+	if err != nil || !resp.OK {
+		s.log.Warn("checkpoint skipped: freeze failed", "err", err)
+		return "", 0, false
+	}
+	thawed := false
+	thaw := func() {
+		if thawed {
+			return
+		}
+		thawed = true
+		tctx, tcancel := context.WithTimeout(context.Background(), checkpointCtlTimeout)
+		_, _ = s.ctlCall(tctx, "thaw", map[string]any{})
+		tcancel()
+	}
+	defer thaw()
+
+	cpName, cpTime := host.NextCheckpointName(s.id, now)
+	tmpDisk := filepath.Join(cpDir, ".tmp-"+cpName+".disk")
+	cloneFn := s.opt.CloneFileFunc
+	if cloneFn == nil {
+		cloneFn = host.CloneFileStrict
+	}
+	cloned, cerr := cloneFn(tmpDisk, diskPath)
+	if cerr != nil {
+		_ = os.Remove(tmpDisk)
+		s.log.Warn("checkpoint failed: clone disk", "err", cerr)
+		return "", 0, false
+	}
+	if !cloned {
+		_ = os.Remove(tmpDisk)
+		s.disableCheckpointsAfterCloneRefusal(sessDir)
+		return "", 0, false
+	}
+	finalDisk := host.CheckpointDiskPath(s.id, cpName)
+	if err := os.Rename(tmpDisk, finalDisk); err != nil {
+		_ = os.Remove(tmpDisk)
+		s.log.Warn("checkpoint failed: commit disk", "err", err)
+		return "", 0, false
+	}
+	rec := s.buildCheckpointRecord(cpName, cpTime, turnNS)
+	if err := host.WriteCheckpointRecord(host.CheckpointJSONPath(s.id, cpName), rec); err != nil {
+		_ = os.Remove(finalDisk)
+		s.log.Warn("checkpoint failed: write metadata", "err", err)
+		return "", 0, false
+	}
+	thaw()
+	return cpName, s.now().Sub(freezeStart), true
+}
+
+func (s *Supervisor) disableCheckpointsAfterCloneRefusal(sessDir string) {
+	probeFn := s.opt.ProbeReflinkFunc
+	if probeFn == nil {
+		probeFn = host.ProbeDirReflink
+	}
+	_, fsName := probeFn(sessDir)
+	s.mu.Lock()
+	s.reflinkOK = false
+	s.m.Wall.CheckpointsOff = host.CheckpointsOffReason(fsName)
+	s.m.Wall.CheckpointsPaused = ""
+	s.mu.Unlock()
+	_ = s.save(false)
+	s.log.Info("checkpoints disabled: FICLONE refused", "fs", fsName)
+}
+
+func (s *Supervisor) setCheckpointsPaused(reason string) {
+	s.mu.Lock()
+	changed := s.m != nil && s.m.Wall != nil && s.m.Wall.CheckpointsPaused != reason
+	if changed {
+		s.m.Wall.CheckpointsPaused = reason
+	}
+	s.mu.Unlock()
+	if changed {
+		_ = s.save(false)
+	}
+}
+
+func (s *Supervisor) buildCheckpointRecord(name string, createdAt time.Time, turnNS int64) host.CheckpointRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var refs map[string]string
+	if s.m != nil && s.m.Guest != nil && len(s.m.Guest.Refs) > 0 {
+		refs = maps.Clone(s.m.Guest.Refs)
+	}
+	agents := make(map[string]host.CheckpointAgentState, len(s.sessions))
+	for id, sess := range s.sessions {
+		if sess == nil || sess.m == nil {
+			continue
+		}
+		agents[id] = host.CheckpointAgentState{
+			AgentSessionID: sess.m.Agent.AgentSessionID,
+			IDSource:       sess.m.Agent.IDSource,
+		}
+	}
+	if _, ok := agents[s.id]; !ok && s.m != nil {
+		agents[s.id] = host.CheckpointAgentState{
+			AgentSessionID: s.m.Agent.AgentSessionID,
+			IDSource:       s.m.Agent.IDSource,
+		}
+	}
+	return host.CheckpointRecord{
+		Name:          name,
+		CreatedAt:     createdAt,
+		TurnNS:        turnNS,
+		Refs:          refs,
+		AgentSessions: agents,
+	}
+}
+
+// handleRefs asks guest init for fresh workspace branch heads over ctl so
+// `rewind --list` and `rewind` confirmation see current commits immediately.
+func (s *Supervisor) handleRefs(w *proto.Writer, req proto.Request) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	var refs map[string]string
+	if resp, err := s.ctlCall(ctx, "refs", nil); err == nil && resp.OK && len(resp.Result) > 0 {
+		var rr guest.RefsResp
+		if json.Unmarshal(resp.Result, &rr) == nil {
+			refs = cleanRefs(rr.Refs)
+		}
+	}
+	if len(refs) > 0 {
+		nowUTC := time.Now().UTC()
+		s.mu.Lock()
+		if !s.ended {
+			if s.m.Guest == nil {
+				s.m.Guest = &host.GuestClaims{}
+			}
+			s.m.Guest.Refs = maps.Clone(refs)
+			s.m.LastRefs = maps.Clone(refs)
+			s.m.Guest.UpdatedAt = nowUTC
+		}
+		s.mu.Unlock()
+	} else {
+		s.mu.Lock()
+		if s.m != nil && s.m.Guest != nil && len(s.m.Guest.Refs) > 0 {
+			refs = maps.Clone(s.m.Guest.Refs)
+		} else if s.m != nil && len(s.m.LastRefs) > 0 {
+			refs = maps.Clone(s.m.LastRefs)
+		}
+		s.mu.Unlock()
+	}
+	res, _ := json.Marshal(guest.RefsResp{Refs: refs})
+	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+}

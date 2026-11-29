@@ -32,22 +32,27 @@ import (
 // Options tunes supervisor intervals, mostly for fast tests. Zero fields use
 // their spec defaults.
 type Options struct {
-	HeartbeatTimeout  time.Duration                              // spec 10.3: 15s
-	TickInterval      time.Duration                              // 1s
-	SecretsWait       time.Duration                              // 30s
-	StopGrace         time.Duration                              // 5s
-	MaxRun            time.Duration                              // optional override for sandbox.max_run (spec 17.6)
-	UploadTimeout     time.Duration                              // 15s
-	DiskCheckInterval time.Duration                              // 1m (spec 17.1)
-	DiskFreePercent   int                                        // 5% (spec 17.1)
-	DiskUsageFunc     func(string) (avail, total int64, ok bool) // optional override for tests
-	IdleStop          time.Duration                              // optional override for tests; 0 reads m.Wall.IdleStop
-	AlertsPath        string                                     // override alerts config path (optional)
-	Egress            *egress.Client
-	EgressStarter     func(ctx context.Context, id string, args egress.StartArgs, sink egress.AuditSink) (*egress.Client, func(), error)
-	EgressExe         string
-	ForkFreezeMaxMS   int                                                                        // optional override for microvm freeze renewal window (default 5000ms)
-	ForkCopyFunc      func(parent *host.Manifest, childID string, onProgress func() error) error // optional override for fork copy tests
+	HeartbeatTimeout      time.Duration                              // spec 10.3: 15s
+	TickInterval          time.Duration                              // 1s
+	SecretsWait           time.Duration                              // 30s
+	StopGrace             time.Duration                              // 5s
+	MaxRun                time.Duration                              // optional override for sandbox.max_run (spec 17.6)
+	UploadTimeout         time.Duration                              // 15s
+	DiskCheckInterval     time.Duration                              // 1m (spec 17.1)
+	DiskFreePercent       int                                        // 5% (spec 17.1)
+	DiskUsageFunc         func(string) (avail, total int64, ok bool) // optional override for tests
+	IdleStop              time.Duration                              // optional override for tests; 0 reads m.Wall.IdleStop
+	AlertsPath            string                                     // override alerts config path (optional)
+	Egress                *egress.Client
+	EgressStarter         func(ctx context.Context, id string, args egress.StartArgs, sink egress.AuditSink) (*egress.Client, func(), error)
+	EgressExe             string
+	ForkFreezeMaxMS       int                                                                        // optional override for microvm freeze renewal window (default 5000ms)
+	ForkCopyFunc          func(parent *host.Manifest, childID string, onProgress func() error) error // optional override for fork copy tests
+	CheckpointCooldown    time.Duration                                                              // spec 21.2: 30s between checkpoints
+	CheckpointFreezeMaxMS int                                                                        // optional override for checkpoint freeze watchdog (default 5000ms)
+	CloneFileFunc         func(dstPath, srcPath string) (cloned bool, err error)                     // optional override for checkpoint FICLONE tests
+	ProbeReflinkFunc      func(dir string) (ok bool, fsName string)                                  // optional override for checkpoint reflink probe tests
+	Clock                 func() time.Time                                                           // optional clock for deterministic checkpoint tests
 }
 
 func (o Options) withDefaults() Options {
@@ -109,12 +114,17 @@ type Supervisor struct {
 	askPaused        bool
 	holdRev          uint64
 
-	saveMu        sync.Mutex
-	forkMu        sync.Mutex
-	closed        bool
-	closeSockOnce sync.Once
-	attached      atomic.Int32
-	everAttached  atomic.Bool
+	saveMu         sync.Mutex
+	forkMu         sync.Mutex
+	cpWG           sync.WaitGroup
+	cpClosed       bool
+	lastCheckpoint time.Time
+	reflinkChecked bool
+	reflinkOK      bool
+	closed         bool
+	closeSockOnce  sync.Once
+	attached       atomic.Int32
+	everAttached   atomic.Bool
 
 	wg     sync.WaitGroup
 	connMu sync.Mutex

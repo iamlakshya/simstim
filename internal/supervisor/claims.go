@@ -24,18 +24,22 @@ const (
 	MaxCtlEventBytes = 64 << 10
 	// MaxClaimPorts caps the number of ports accepted in one guest claim (spec 10.3).
 	MaxClaimPorts = 64
+	// MaxClaimRefs caps the number of git branch heads accepted in one guest claim (spec 10.3, 21.2).
+	MaxClaimRefs = 128
 	// MaxCtlEventsPerSec caps the sustained rate of ctl events from the guest (spec 10.3).
 	MaxCtlEventsPerSec = 20
 
-	maxReasonRunes = 200
-	maxDetailRunes = 500
-	maxSignalRunes = 32
-	maxAgentIDLen  = 256
+	maxReasonRunes  = 200
+	maxDetailRunes  = 500
+	maxSignalRunes  = 32
+	maxAgentIDLen   = 256
+	maxRefNameRunes = 256
 )
 
 var (
 	sourcePattern    = regexp.MustCompile(`^[a-z0-9:._-]{1,64}$`)
 	errorCodePattern = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
+	gitOIDPattern    = regexp.MustCompile(`^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$`)
 )
 
 // cleanGuestError cleans an untrusted proto.Error returned by the guest so no
@@ -133,7 +137,11 @@ func ParseEvent(raw []byte) (guest.Event, error) {
 		ev.OOMKills = max(ev.OOMKills, 0)
 		return ev, nil
 
-	case "heartbeat", "activity", "refs":
+	case "refs":
+		ev.Refs = cleanRefs(ev.Refs)
+		return ev, nil
+
+	case "heartbeat", "activity":
 		return ev, nil
 
 	default:
@@ -159,6 +167,33 @@ func cleanPorts(in []api.Port) []api.Port {
 			PID:     max(p.PID, 0),
 			Process: api.CleanText(p.Process, 64),
 		})
+	}
+	return out
+}
+
+func cleanRefs(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(in))
+	for k := range in {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	out := make(map[string]string, min(len(keys), MaxClaimRefs))
+	for _, k := range keys {
+		if len(out) >= MaxClaimRefs {
+			break
+		}
+		ck := api.CleanText(k, maxRefNameRunes)
+		cv := api.CleanText(in[k], 64)
+		if ck == "" || !gitOIDPattern.MatchString(cv) {
+			continue
+		}
+		out[ck] = cv
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

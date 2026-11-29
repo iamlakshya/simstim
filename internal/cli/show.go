@@ -191,6 +191,16 @@ func sessionDetails(s client.Session) []detail {
 	if s.Wall != nil && s.Wall.ImageDigest != "" {
 		add("Image digest", s.Wall.ImageDigest)
 	}
+	if s.Wall != nil && s.Wall.Level == api.LevelMicroVM {
+		switch {
+		case s.Wall.CheckpointsOff != "":
+			add("Checkpoints", "off, "+s.Wall.CheckpointsOff)
+		case s.Wall.CheckpointsPaused != "":
+			add("Checkpoints", "paused: "+s.Wall.CheckpointsPaused)
+		case s.Wall.Checkpoints > 0:
+			add("Checkpoints", fmt.Sprintf("on (keep %d)", s.Wall.Checkpoints))
+		}
+	}
 	if api.IsWalled(s.Wall) {
 		add("Policy", showSessionPolicy(s))
 		if len(s.Held) > 0 {

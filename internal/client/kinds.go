@@ -195,6 +195,8 @@ var hostKinds = map[string]Kind{
 	"image_elsewhere":          KindRefused,
 	"cp_exists":                KindFailed,
 	"rewind_off":               KindFailed,
+	"checkpoints_failed":       KindFailed,
+	"rewind_failed":            KindFailed,
 	"image_exists":             KindFailed,
 	"machine_token":            KindFailed,
 	"machine_provider":         KindUsage,

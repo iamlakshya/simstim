@@ -28,6 +28,8 @@ type HostSandbox struct {
 	Memory string `toml:"memory,omitempty"`
 	// DiskMax sets the session disk cap for walled sessions on this host, such as "10G".
 	DiskMax string `toml:"disk_max,omitempty"`
+	// Checkpoints overrides sandbox.checkpoints for microvm sessions on this host (0 turns checkpoints off).
+	Checkpoints *int `toml:"checkpoints,omitempty"`
 	// IdleStop overrides sandbox.idle_stop from config.toml for this host.
 	IdleStop string `toml:"idle_stop,omitempty"`
 	// Env sets non-secret environment variables for new sessions on this host.
@@ -79,6 +81,7 @@ type HostSandbox struct {
 }
 
 func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
 
 // CheckCacheRules validates a layer's sandbox.caches rules and returns a
 // UserError with code "cache_path_invalid" when any rule is invalid or refused.

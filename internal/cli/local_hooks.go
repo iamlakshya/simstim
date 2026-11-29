@@ -169,6 +169,7 @@ func applyPreparedP114Sizing(a *client.NewArgs, prep *preparedNewP114) {
 	}
 	a.CPUs = prep.cpus
 	a.DiskMax = prep.diskMax
+	a.Checkpoints = cloneIntPtr(prep.checkpoints)
 	a.IdleStop = prep.idleStop
 	a.Env = prep.env
 	if prep.memMax != 0 {

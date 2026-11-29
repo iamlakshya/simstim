@@ -92,6 +92,7 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 		return LayerOrder(a.Kind) - LayerOrder(b.Kind)
 	})
 
+	defCheckpoints := api.DefaultCheckpoints
 	p := &api.Policy{
 		Sandbox: api.LayerSandbox{
 			Preset:          api.DefaultSandboxPreset,
@@ -101,6 +102,7 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 			PullMax:         api.DefaultPullMax,
 			CopyMax:         "64M",
 			SeedMax:         "512M",
+			Checkpoints:     &defCheckpoints,
 		},
 		Network: api.LayerNetwork{
 			Unknown:       api.DefaultNetworkUnknown,
@@ -112,6 +114,7 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 			"sandbox.paste":            "built-in",
 			"sandbox.package_managers": "built-in",
 			"sandbox.system":           "built-in",
+			"sandbox.checkpoints":      "built-in",
 			"network.unknown":          "built-in",
 			"network.min_release_age":  "built-in",
 			"network.upload_budget":    "built-in",
@@ -245,6 +248,9 @@ func collectLocks(origin string, kind api.LayerKind, name string, lk *api.Lock, 
 		if sb.Push != nil {
 			setLock("sandbox.push", strconv.FormatBool(*sb.Push))
 		}
+		if sb.Checkpoints != nil {
+			setLock("sandbox.checkpoints", strconv.Itoa(*sb.Checkpoints))
+		}
 	}
 	if lk.Network != nil {
 		nw := lk.Network
@@ -291,6 +297,10 @@ func applyLockedScalars(p *api.Policy, lockedVals map[string]string) {
 		case "sandbox.push":
 			b := v == "true"
 			p.Sandbox.Push = &b
+		case "sandbox.checkpoints":
+			if n, err := strconv.Atoi(v); err == nil {
+				p.Sandbox.Checkpoints = &n
+			}
 		case "network.unknown":
 			p.Network.Unknown = v
 		case "network.lan":
@@ -421,6 +431,14 @@ func (m *layerMerger) mergeSandbox(sb *api.LayerSandbox) error {
 		n := *sb.CPUs
 		m.p.Sandbox.CPUs = &n
 		m.p.ValueSources["sandbox.cpus"] = m.origin
+	}
+	if sb.Checkpoints != nil {
+		if err := m.checkScalar("sandbox.checkpoints", strconv.Itoa(*sb.Checkpoints)); err != nil {
+			return err
+		}
+		n := *sb.Checkpoints
+		m.p.Sandbox.Checkpoints = &n
+		m.p.ValueSources["sandbox.checkpoints"] = m.origin
 	}
 	if len(sb.Host) > 0 {
 		m.p.Sandbox.Host = slices.Clone(sb.Host)

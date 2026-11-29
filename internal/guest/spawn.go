@@ -74,6 +74,8 @@ func (r *runner) handleMoreCtl(ctx context.Context, reply func(any, *proto.Error
 			return
 		}
 		reply(map[string]bool{"thawed": true}, nil)
+	case "refs":
+		reply(RefsResp{Refs: r.collectRefs(ctx, "")}, nil)
 	default:
 		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown ctl op " + req.Op, Hint: "Update the host helper."})
 	}

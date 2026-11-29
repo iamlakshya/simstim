@@ -30,6 +30,7 @@ type preparedNewP114 struct {
 	cpus          int
 	memMax        int64
 	diskMax       int64
+	checkpoints   *int
 	idleStop      string
 	copyMax       int64
 	maxRun        time.Duration
@@ -119,12 +120,13 @@ func prepareNewP114(cmd *cobra.Command, h client.Host, settings client.Settings,
 		return nil, err
 	}
 	prep := &preparedNewP114{
-		cpus:     sizes.CPUs,
-		memMax:   sizes.Memory,
-		diskMax:  sizes.DiskMax,
-		idleStop: sizes.IdleStop,
-		copyMax:  sizes.CopyMax,
-		maxRun:   sizes.MaxRun,
+		cpus:        sizes.CPUs,
+		memMax:      sizes.Memory,
+		diskMax:     sizes.DiskMax,
+		checkpoints: cloneIntPtr(sizes.Checkpoints),
+		idleStop:    sizes.IdleStop,
+		copyMax:     sizes.CopyMax,
+		maxRun:      sizes.MaxRun,
 	}
 	if hasCPUsFlag {
 		prep.cpus = cpusFlag
@@ -203,6 +205,7 @@ func startNewWithP114(cmd *cobra.Command, conn *client.Conn, h client.Host, a cl
 	}
 	a.CPUs = prep.cpus
 	a.DiskMax = prep.diskMax
+	a.Checkpoints = cloneIntPtr(prep.checkpoints)
 	a.IdleStop = prep.idleStop
 	a.Env = prep.env
 	if prep.memMax != 0 {

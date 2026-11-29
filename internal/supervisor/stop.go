@@ -47,6 +47,7 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 	s.mu.Lock()
 	s.stopping = true
 	s.mu.Unlock()
+	s.cpWG.Wait()
 
 	deadline := time.Now().Add(s.opt.StopGrace)
 	ctlCtx, ctlCancel := context.WithDeadline(context.Background(), deadline)

@@ -11,3 +11,37 @@ type WallProbe struct {
 	Version string            `json:"version,omitempty"`
 	Facts   map[string]string `json:"facts,omitempty"`
 }
+
+// WallInfo is a session's wall, in its row.
+type WallInfo struct {
+	Level             string `json:"level"`
+	Driver            string `json:"driver"`
+	Version           string `json:"version,omitempty"`
+	Runtime           string `json:"runtime,omitempty"`
+	KernelVersion     string `json:"kernel_version,omitempty"`
+	Floor             string `json:"floor,omitempty"`
+	DowngradedFrom    string `json:"downgraded_from,omitempty"`
+	Preset            string `json:"preset,omitempty"`
+	PackageManagers   string `json:"package_managers,omitempty"`
+	MinReleaseAge     string `json:"min_release_age,omitempty"`
+	Image             string `json:"image,omitempty"`
+	ImageDigest       string `json:"image_digest,omitempty"`
+	System            string `json:"system,omitempty"`
+	Docker            bool   `json:"docker,omitempty"`
+	Sudo              bool   `json:"sudo,omitempty"`
+	GuestHome         string `json:"guest_home,omitempty"`
+	WorkspaceGuest    string `json:"workspace_guest,omitempty"`
+	Checkpoints       int    `json:"checkpoints,omitempty"`
+	CheckpointsPaused string `json:"checkpoints_paused,omitempty"`
+	CheckpointsOff    string `json:"checkpoints_off,omitempty"`
+}
+
+// IsWalled reports whether w describes a session running inside a sandbox wall
+// (under a supervisor and guest init), rather than an unwalled session whose
+// WallInfo only records a downgrade.
+func IsWalled(w *WallInfo) bool {
+	if w == nil || w.Driver == LevelNone {
+		return false
+	}
+	return w.Driver != "" || (w.Level != "" && w.Level != LevelNone)
+}

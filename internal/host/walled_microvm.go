@@ -186,6 +186,10 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 		return nil, err
 	}
 	preset := rpol.preset
+	cpKeep, cpOff, err := resolveMicroVMCheckpoints(id, a.Checkpoints)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	m := &Manifest{
 		Schema: 1, ID: id, Name: name, CreatedAt: now, HostVersion: version.Version,
@@ -245,6 +249,8 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			AskOpen:          rpol.askOpen,
 			Profile:          strings.TrimSpace(a.Profile),
 			Repo:             strings.TrimSpace(a.Repo),
+			Checkpoints:      &cpKeep,
+			CheckpointsOff:   cpOff,
 		},
 		HostName:         a.HostName,
 		SandboxName:      name,
@@ -264,6 +270,23 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 		return saveDeferredSession(m)
 	}
 	return startSession(m, a.Secrets)
+}
+
+func resolveMicroVMCheckpoints(id string, asked *int) (int, string, error) {
+	keep := api.DefaultCheckpoints
+	if asked != nil {
+		if err := api.CheckCheckpoints(*asked); err != nil {
+			return 0, "", UserError("bad_value", "sandbox.checkpoints: "+err.Error(), "Set sandbox.checkpoints to 0 (off) or a positive whole number such as 10.")
+		}
+		keep = *asked
+	}
+	if keep == 0 {
+		return 0, "turned off", nil
+	}
+	if ok, fsName := checkpointProbeReflink(existingAncestor(paths.SessionDir(id))); !ok {
+		return keep, CheckpointsOffReason(fsName), nil
+	}
+	return keep, "", nil
 }
 
 func resolveMicroVMCaches(keep *bool, extra []string) ([]string, error) {

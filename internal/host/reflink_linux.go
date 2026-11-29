@@ -9,7 +9,57 @@ import (
 	"os"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/iamlakshya/simstim/internal/wall"
 )
+
+// CloneFileStrict creates dstPath as an O(1) FICLONE copy-on-write clone of
+// srcPath (mode 0600). Unlike fork's sparse fallback, checkpoints require real
+// reflinks (isolation spec 21.2): when FICLONE is unsupported, dstPath is
+// removed and CloneFileStrict returns (false, nil).
+func CloneFileStrict(dstPath, srcPath string) (bool, error) {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return false, fmt.Errorf("open source disk: %w", err)
+	}
+	defer src.Close()
+
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false, fmt.Errorf("create checkpoint file: %w", err)
+	}
+	ok := false
+	defer func() {
+		_ = dst.Close()
+		if !ok {
+			_ = os.Remove(dstPath)
+		}
+	}()
+
+	cloned, err := reflinkFile(dst, src)
+	if err != nil {
+		return false, err
+	}
+	if !cloned {
+		return false, nil
+	}
+	if err := dst.Sync(); err != nil {
+		return false, fmt.Errorf("sync checkpoint file: %w", err)
+	}
+	if err := dst.Close(); err != nil {
+		return false, fmt.Errorf("close checkpoint file: %w", err)
+	}
+	ok = true
+	return true, nil
+}
+
+// ProbeDirReflink tests whether the filesystem holding dir supports FICLONE
+// reflinks, returning (ok, fsName). It tests FICLONE directly in dir rather
+// than guessing from the filesystem name (isolation spec 21.2).
+func ProbeDirReflink(dir string) (bool, string) {
+	fsName := probeDiskFS(dir)
+	return wall.ProbeReflink(dir), fsName
+}
 
 // reflinkFile attempts an O(1) FICLONE copy-on-write clone from src to dst.
 // It returns (true, nil) on success, (false, nil) when the filesystem does not

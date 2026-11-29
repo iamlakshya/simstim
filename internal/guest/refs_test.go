@@ -1,0 +1,139 @@
+package guest
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+func TestCollectRefsAndTurnDoneEmission(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.invalid",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	workDir := t.TempDir()
+	runGit(workDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(workDir, "f.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(workDir, "add", "f.txt")
+	runGit(workDir, "commit", "-m", "initial")
+	mainOID := runGit(workDir, "rev-parse", "refs/heads/main")
+
+	runGit(workDir, "checkout", "-b", "feature/cp")
+	if err := os.WriteFile(filepath.Join(workDir, "f.txt"), []byte("v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(workDir, "add", "f.txt")
+	runGit(workDir, "commit", "-m", "second")
+	featOID := runGit(workDir, "rev-parse", "refs/heads/feature/cp")
+
+	// Set up a runner with a ctl pipe and a holder pointing at workDir.
+	ctlR, ctlW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctlR.Close()
+	defer ctlW.Close()
+
+	r := &runner{
+		runDir:  t.TempDir(),
+		ctlW:    proto.NewWriter(ctlW),
+		managed: map[int]struct{}{},
+		holders: map[string]*managedHolder{
+			"abcd2345": {
+				id:             "abcd2345",
+				cwd:            workDir,
+				workspaceGuest: workDir,
+				env:            os.Environ(),
+			},
+		},
+		stopCh: make(chan struct{}),
+	}
+
+	got := r.collectRefs(context.Background(), "abcd2345")
+	if got["main"] != mainOID || got["feature/cp"] != featOID {
+		t.Fatalf("collectRefs = %v, want main=%s feature/cp=%s", got, mainOID, featOID)
+	}
+
+	// Verify readHolderEvents emits "refs" immediately before forwarding "turn_done".
+	evR, evW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan host.GuestEvent, 1)
+	startReplied := make(chan struct{})
+	close(startReplied)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.readHolderEvents(context.Background(), "abcd2345", evR, started, startReplied)
+	}()
+
+	writeGE := func(ge host.GuestEvent) {
+		b, _ := json.Marshal(ge)
+		if _, err := evW.Write(append(b, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeGE(host.GuestEvent{Type: "started", Session: "abcd2345", HolderPID: 10, AgentPID: 20, Cols: 80, Rows: 24})
+	<-started
+	writeGE(host.GuestEvent{Type: "alert", Session: "abcd2345", Kind: "turn_done", TurnNS: int64(2 * time.Second)})
+	_ = evW.Close()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("readHolderEvents did not finish")
+	}
+
+	rd := bufio.NewReader(ctlR)
+	f1, err := proto.Read(rd)
+	if err != nil {
+		t.Fatalf("read first ctl event: %v", err)
+	}
+	var ev1 Event
+	if err := json.Unmarshal(f1.Payload, &ev1); err != nil {
+		t.Fatal(err)
+	}
+	f2, err := proto.Read(rd)
+	if err != nil {
+		t.Fatalf("read second ctl event: %v", err)
+	}
+	var ev2 Event
+	if err := json.Unmarshal(f2.Payload, &ev2); err != nil {
+		t.Fatal(err)
+	}
+	if ev1.Type != "refs" || ev1.Refs["main"] != mainOID || ev1.Refs["feature/cp"] != featOID {
+		t.Fatalf("first event = %+v, want refs with main & feature/cp", ev1)
+	}
+	if ev2.Type != "alert" || ev2.Kind != "turn_done" {
+		t.Fatalf("second event = %+v, want turn_done alert", ev2)
+	}
+}

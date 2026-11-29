@@ -32,31 +32,34 @@ func ParseMemoryFlagNamed(flagName, v string) (int64, error) {
 
 // SandboxSizes holds resolved session size defaults from Settings and Host.
 type SandboxSizes struct {
-	CPUs     int
-	Memory   int64
-	DiskMax  int64
-	IdleStop string
-	CopyMax  int64
-	CPMax    int64
-	SeedMax  int64
-	MaxRun   time.Duration
+	CPUs        int
+	Memory      int64
+	DiskMax     int64
+	Checkpoints *int
+	IdleStop    string
+	CopyMax     int64
+	CPMax       int64
+	SeedMax     int64
+	MaxRun      time.Duration
 }
 
 type rawSandboxSizes struct {
-	cpus   int
-	mem    string
-	disk   string
-	idle   string
-	maxRun string
+	cpus        int
+	mem         string
+	disk        string
+	checkpoints *int
+	idle        string
+	maxRun      string
 }
 
 func mergeRawSandboxSizes(s Settings, h Host) (rawSandboxSizes, error) {
 	raw := rawSandboxSizes{
-		cpus:   s.Sandbox.CPUs,
-		mem:    s.Sandbox.Memory,
-		disk:   s.Sandbox.DiskMax,
-		idle:   s.Sandbox.IdleStop,
-		maxRun: s.Sandbox.MaxRun,
+		cpus:        s.Sandbox.CPUs,
+		mem:         s.Sandbox.Memory,
+		disk:        s.Sandbox.DiskMax,
+		checkpoints: cloneIntPtr(s.Sandbox.Checkpoints),
+		idle:        s.Sandbox.IdleStop,
+		maxRun:      s.Sandbox.MaxRun,
 	}
 	if h.Sandbox != nil {
 		if h.Sandbox.CPUs < 0 {
@@ -71,6 +74,9 @@ func mergeRawSandboxSizes(s Settings, h Host) (rawSandboxSizes, error) {
 		if h.Sandbox.DiskMax != "" {
 			raw.disk = h.Sandbox.DiskMax
 		}
+		if h.Sandbox.Checkpoints != nil {
+			raw.checkpoints = cloneIntPtr(h.Sandbox.Checkpoints)
+		}
 		if h.Sandbox.IdleStop != "" {
 			raw.idle = h.Sandbox.IdleStop
 		}
@@ -80,6 +86,11 @@ func mergeRawSandboxSizes(s Settings, h Host) (rawSandboxSizes, error) {
 	}
 	if raw.cpus < 0 {
 		return raw, &UserError{Msg: "sandbox.cpus in config must be positive", Hint: "Set sandbox.cpus to a positive whole number.", Code: "bad_config", Kind: KindUsage}
+	}
+	if raw.checkpoints != nil {
+		if err := api.CheckCheckpoints(*raw.checkpoints); err != nil {
+			return raw, &UserError{Msg: "sandbox.checkpoints in config: " + err.Error(), Hint: "Set sandbox.checkpoints to 0 (off) or a positive whole number such as 10.", Code: "bad_config", Kind: KindUsage}
+		}
 	}
 	return raw, nil
 }
@@ -92,10 +103,11 @@ func ResolveSandboxSizes(s Settings, h Host) (SandboxSizes, error) {
 		return SandboxSizes{}, err
 	}
 	out := SandboxSizes{
-		CPUs:    raw.cpus,
-		CopyMax: DefaultCopyInMaxBytes,
-		CPMax:   DefaultCPMaxBytes,
-		SeedMax: DefaultSeedMaxBytes,
+		CPUs:        raw.cpus,
+		Checkpoints: raw.checkpoints,
+		CopyMax:     DefaultCopyInMaxBytes,
+		CPMax:       DefaultCPMaxBytes,
+		SeedMax:     DefaultSeedMaxBytes,
 	}
 	if raw.mem != "" {
 		n, err := api.ParseMemoryMax(raw.mem)

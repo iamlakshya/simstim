@@ -127,6 +127,9 @@ type Manifest struct {
 	Policy *api.Policy `json:"policy,omitempty"`
 	// RepoSections records the [repos."<origin>"] sections matched at start.
 	RepoSections []string `json:"repo_sections,omitempty"`
+	// LastRefs caches the most recent claimed git branch heads so `rewind --list`
+	// and pre-rewind checkpoints still see branch heads after a sandbox stops.
+	LastRefs map[string]string `json:"last_refs,omitempty"`
 
 	extra map[string]json.RawMessage
 }
@@ -191,16 +194,19 @@ type WallRecord struct {
 	// SubscriptionAuth records how a subscription gateway (such as Codex
 	// ChatGPT sign-in) is armed: "host" (read from the host user's own login
 	// file) or "secret:<NAME>" (pushed from the client). Values are never stored here.
-	SubscriptionAuth string   `json:"subscription_auth,omitempty"`
-	Keep             []string `json:"keep,omitempty"`
-	Shell            string   `json:"shell,omitempty"`
-	ExtraAgents      []string `json:"extra_agents,omitempty"`
-	NetworkLAN       *bool    `json:"network_lan,omitempty"`
-	Unknown          string   `json:"unknown,omitempty"`
-	Hold             string   `json:"hold,omitempty"`
-	AskOpen          string   `json:"ask_open,omitempty"`
-	Profile          string   `json:"profile,omitempty"`
-	Repo             string   `json:"repo,omitempty"`
+	SubscriptionAuth  string   `json:"subscription_auth,omitempty"`
+	Keep              []string `json:"keep,omitempty"`
+	Shell             string   `json:"shell,omitempty"`
+	ExtraAgents       []string `json:"extra_agents,omitempty"`
+	NetworkLAN        *bool    `json:"network_lan,omitempty"`
+	Unknown           string   `json:"unknown,omitempty"`
+	Hold              string   `json:"hold,omitempty"`
+	AskOpen           string   `json:"ask_open,omitempty"`
+	Profile           string   `json:"profile,omitempty"`
+	Repo              string   `json:"repo,omitempty"`
+	Checkpoints       *int     `json:"checkpoints,omitempty"`
+	CheckpointsPaused string   `json:"checkpoints_paused,omitempty"`
+	CheckpointsOff    string   `json:"checkpoints_off,omitempty"`
 }
 
 // GuestMemClaim holds the guest's untrusted view of memory inside the wall
@@ -217,14 +223,15 @@ type GuestMemClaim struct {
 
 // GuestClaims holds the latest reports from the guest inside the wall.
 type GuestClaims struct {
-	State      string         `json:"state,omitempty"`
-	Source     string         `json:"source,omitempty"`
-	Reason     string         `json:"reason,omitempty"`
-	FullScreen bool           `json:"full_screen,omitempty"`
-	Since      time.Time      `json:"since,omitempty"`
-	Ports      []api.Port     `json:"ports,omitempty"`
-	Mem        *GuestMemClaim `json:"mem,omitempty"`
-	UpdatedAt  time.Time      `json:"updated_at,omitempty"`
+	State      string            `json:"state,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Reason     string            `json:"reason,omitempty"`
+	FullScreen bool              `json:"full_screen,omitempty"`
+	Since      time.Time         `json:"since,omitempty"`
+	Ports      []api.Port        `json:"ports,omitempty"`
+	Mem        *GuestMemClaim    `json:"mem,omitempty"`
+	Refs       map[string]string `json:"refs,omitempty"`
+	UpdatedAt  time.Time         `json:"updated_at,omitempty"`
 }
 
 // ManifestImage records the OCI image digest and dm-verity root hash used by a

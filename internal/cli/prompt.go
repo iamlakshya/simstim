@@ -99,11 +99,12 @@ var (
 	// until then rm deletes and warns (rm.go).
 	qDelete  = &question{cmd: "rm", flag: "-y"}
 	qPrune   = &question{cmd: "prune", flag: "-y"}
+	qRewind  = &question{cmd: "rewind", flag: "-y"}
 	qRestart = &question{cmd: "attach", flag: "--restart", def: true}
 )
 
 // questions lists every row, for the tests.
-var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qRepoGrants, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRestart}
+var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qRepoGrants, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRewind, qRestart}
 
 // prompter asks a command's questions on stderr, and reads the answers from
 // stdin.

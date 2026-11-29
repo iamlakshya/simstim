@@ -260,6 +260,12 @@ func applySetSandbox(layer *api.Layer, key, val string) error {
 			return &UserError{Msg: fmt.Sprintf("--set sandbox.cpus=%q: must be a positive integer", val), Hint: "Pass a positive whole number such as 2.", Code: "bad_value", Kind: KindUsage}
 		}
 		sb.CPUs = &n
+	case "sandbox.checkpoints":
+		n, err := strconv.Atoi(val)
+		if err != nil || api.CheckCheckpoints(n) != nil {
+			return &UserError{Msg: fmt.Sprintf("--set sandbox.checkpoints=%q: must be a whole number from 0 to %d", val, api.MaxCheckpoints), Hint: "Pass 0 to turn checkpoints off, or a positive number such as 10.", Code: "bad_value", Kind: KindUsage}
+		}
+		sb.Checkpoints = &n
 	case "sandbox.docker":
 		bp, err := parseSetBool(key, val)
 		if err != nil {
@@ -363,6 +369,7 @@ func settingsSandboxToAPI(s Settings) *api.LayerSandbox {
 		System:          sb.System,
 		Image:           sb.Image,
 		DiskMax:         sb.DiskMax,
+		Checkpoints:     cloneIntPtr(sb.Checkpoints),
 		IdleStop:        sb.IdleStop,
 		Paste:           sb.Paste,
 		PullMax:         sb.PullMax,

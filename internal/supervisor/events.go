@@ -203,6 +203,8 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 		s.applyGuestPorts(ev, nowUTC)
 	case "mem":
 		s.applyGuestMem(ev, nowUTC)
+	case "refs":
+		s.applyGuestRefs(ev, nowUTC)
 	case "ended":
 		if s.applyGuestEnded(sess, ev, nowUTC) {
 			if isPrimary {
@@ -244,12 +246,23 @@ func (s *Supervisor) applyGuestStatus(sess *sandboxSession, ev guest.Event, nowU
 		return
 	}
 	prevState := sess.m.Status.State
+	var prevPorts []api.Port
+	var prevMem *host.GuestMemClaim
+	var prevRefs map[string]string
+	if sess.m.Guest != nil {
+		prevPorts = sess.m.Guest.Ports
+		prevMem = sess.m.Guest.Mem
+		prevRefs = sess.m.Guest.Refs
+	}
 	sess.m.Guest = &host.GuestClaims{
 		State:      ev.State,
 		Source:     ev.Source,
 		Reason:     ev.Reason,
 		FullScreen: ev.FullScreen,
 		Since:      nowUTC,
+		Ports:      prevPorts,
+		Mem:        prevMem,
+		Refs:       prevRefs,
 		UpdatedAt:  nowUTC,
 	}
 	if s.alerts != nil {
@@ -323,6 +336,10 @@ func (s *Supervisor) applyGuestAlert(sess *sandboxSession, ev guest.Event) {
 			ae.Turn = time.Duration(ev.TurnNS)
 			s.alerts.Notify(ae)
 		}
+		if s.shouldTriggerCheckpointLocked() {
+			s.cpWG.Add(1)
+			go s.runCheckpoint(ev.TurnNS)
+		}
 	}
 }
 
@@ -370,10 +387,15 @@ func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUT
 	if code != 0 || ev.Signal != "" {
 		state = host.StateErrored
 	}
+	var prevRefs map[string]string
+	if sess.m.Guest != nil {
+		prevRefs = sess.m.Guest.Refs
+	}
 	sess.m.Guest = &host.GuestClaims{
 		State:     state,
 		Source:    "guest",
 		Since:     nowUTC,
+		Refs:      prevRefs,
 		UpdatedAt: nowUTC,
 	}
 	if sess.m.Status.Source != host.SrcMemory {

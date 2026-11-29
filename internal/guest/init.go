@@ -92,13 +92,14 @@ type RunOptions struct {
 }
 
 type managedHolder struct {
-	id       string
-	sock     string
-	cwd      string
-	env      []string
-	agentPID int
-	cmd      *exec.Cmd
-	done     chan struct{}
+	id             string
+	sock           string
+	cwd            string
+	workspaceGuest string
+	env            []string
+	agentPID       int
+	cmd            *exec.Cmd
+	done           chan struct{}
 }
 
 type runner struct {
@@ -437,7 +438,7 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the host helper binary."}
 	}
 
-	mh := &managedHolder{id: a.Session, sock: sockPath, cwd: a.Cwd, env: append([]string(nil), agentEnv...), cmd: cmd, done: make(chan struct{})}
+	mh := &managedHolder{id: a.Session, sock: sockPath, cwd: a.Cwd, workspaceGuest: a.WorkspaceGuest, env: append([]string(nil), agentEnv...), cmd: cmd, done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		r.mu.Lock()

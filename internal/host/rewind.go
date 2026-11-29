@@ -1,0 +1,272 @@
+package host
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+// Rewind restores one microvm session to a stored disk checkpoint following
+// isolation spec 21.2 steps 1–6:
+//  1. Resolve the chosen checkpoint before stopping or cloning.
+//  2. Stop the sandbox cleanly.
+//  3. Reflink the current disk as a new pre-rewind checkpoint (no prune yet).
+//  4. Reflink the chosen checkpoint over disk.img atomically, then prune.
+//  5. Restore each session's agent_session_id from the checkpoint sidecar
+//     (leaving Manifest.Pulled untouched) and cold-start with the resume command.
+//  6. Record a trusted "rewind" entry in audit.jsonl.
+func Rewind(a api.RewindArgs) (api.RewindResult, error) {
+	if !validID(a.ID) {
+		return api.RewindResult{}, UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
+	}
+	if err := CheckCaller(); err != nil {
+		return api.RewindResult{}, err
+	}
+	if err := checkDrain(false); err != nil {
+		return api.RewindResult{}, err
+	}
+	unlock, err := lockSession(a.ID)
+	if err != nil {
+		return api.RewindResult{}, err
+	}
+	defer unlock()
+
+	m, err := LoadManifest(a.ID)
+	if err != nil {
+		return api.RewindResult{}, UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
+	}
+	keep, err := checkCheckpointEligible(m)
+	if err != nil {
+		return api.RewindResult{}, err
+	}
+	secrets, err := resumeSecrets(m.Secrets, a.Secrets)
+	if err != nil {
+		return api.RewindResult{}, err
+	}
+	recs, err := LoadCheckpoints(m.ID)
+	if err != nil {
+		return api.RewindResult{}, UserError("rewind_failed", "cannot read checkpoints: "+err.Error(), "Check the session folder permissions.")
+	}
+	target, err := resolveCheckpointTarget(m, recs, a.Name, a.Index)
+	if err != nil {
+		return api.RewindResult{}, err
+	}
+	targetDisk := CheckpointDiskPath(m.ID, target.Name)
+	if _, err := os.Stat(targetDisk); err != nil {
+		return api.RewindResult{}, UserError("rewind_unknown",
+			fmt.Sprintf("%s checkpoint %s is missing on disk", m.Name, target.Name),
+			rewindListHint(m))
+	}
+
+	// Capture live branch heads before stopping the sandbox (best-effort).
+	preRefs := currentRefsForSession(m)
+
+	// Step 2: stop the sandbox cleanly.
+	if alive(m.ID) {
+		checkpointStopHolder(m.ID, m)
+		if reloaded, rerr := LoadManifest(m.ID); rerr == nil {
+			m = reloaded
+		}
+	}
+
+	// Step 3: save the current disk as a new pre-rewind checkpoint so
+	// `rewind <session> 1` undoes the rewind. Do NOT prune until step 4 ends.
+	preName, err := savePreRewindCheckpoint(m, preRefs)
+	if err != nil {
+		return api.RewindResult{}, UserError("rewind_failed", "save pre-rewind checkpoint: "+err.Error(), "Check free disk space and try again.")
+	}
+
+	// Step 4: reflink target checkpoint over disk.img atomically.
+	if err := restoreCheckpointDisk(m.ID, targetDisk); err != nil {
+		return api.RewindResult{}, UserError("rewind_failed", "restore checkpoint disk: "+err.Error(), "Check free disk space and try again.")
+	}
+	_ = PruneCheckpoints(paths.CheckpointsDir(m.ID), keep, preName)
+
+	// Step 5: restore agent_session_id in trusted manifest(s) without touching
+	// Manifest.Pulled, then cold-start with the agent's resume command.
+	applyCheckpointAgentState(m, target)
+	if err := m.Save(); err != nil {
+		return api.RewindResult{}, UserError("rewind_failed", "save restored manifest: "+err.Error(), "Check disk space and try again.")
+	}
+	restoreChildAgentStates(m.ID, target)
+
+	_, _, err = checkpointStartAgain(m, again{label: resumedLabel, reason: "started by rewind", secrets: secrets})
+	var refused *proto.Error
+	switch {
+	case errors.As(err, &refused) && (refused.Code == dangerRefused || refused.Code == "digest_mismatch"):
+		return api.RewindResult{}, refused
+	case err != nil:
+		return api.RewindResult{}, startFailedError(err)
+	}
+	if mm := waitStarted(m.ID, time.Second); mm != nil {
+		m = mm
+	}
+
+	// Step 6: write trusted rewind audit entry.
+	AppendAuditEntry(m.ID, "rewind", m.Wall.Level, m.Wall.Driver, fmt.Sprintf("target=%s pre_rewind=%s", target.Name, preName))
+	return api.RewindResult{
+		ID:         m.ID,
+		Checkpoint: target.Name,
+		PreRewind:  preName,
+		Session:    infoFrom(m, alive(m.ID)),
+	}, nil
+}
+
+func resolveCheckpointTarget(m *Manifest, recs []CheckpointRecord, name string, index int) (CheckpointRecord, error) {
+	if name != "" {
+		if !api.ValidCheckpointName(name) {
+			return CheckpointRecord{}, UserError("rewind_unknown",
+				fmt.Sprintf("%s has no checkpoint %s: it keeps %d", m.Name, name, len(recs)),
+				rewindListHint(m))
+		}
+		for _, r := range recs {
+			if r.Name == name {
+				return r, nil
+			}
+		}
+		return CheckpointRecord{}, UserError("rewind_unknown",
+			fmt.Sprintf("%s has no checkpoint %s: it keeps %d", m.Name, name, len(recs)),
+			rewindListHint(m))
+	}
+	if index < 1 || index > len(recs) {
+		return CheckpointRecord{}, UserError("rewind_unknown",
+			fmt.Sprintf("%s has no checkpoint %d: it keeps %d", m.Name, index, len(recs)),
+			rewindListHint(m))
+	}
+	return recs[index-1], nil
+}
+
+func rewindListHint(m *Manifest) string {
+	target := m.ID
+	if m.HostName != "" {
+		target = m.HostName + "/" + m.ID
+	}
+	return fmt.Sprintf("%s rewind %s --list", brand.Name, target)
+}
+
+func savePreRewindCheckpoint(m *Manifest, refs map[string]string) (string, error) {
+	diskPath := paths.SessionDisk(m.ID)
+	if _, err := os.Stat(diskPath); err != nil {
+		return "", fmt.Errorf("session disk missing: %w", err)
+	}
+	cpDir := paths.CheckpointsDir(m.ID)
+	if err := paths.EnsurePrivateDir(cpDir); err != nil {
+		return "", err
+	}
+	preName, preTime := NextCheckpointName(m.ID, checkpointClock())
+	tmpDisk := filepath.Join(cpDir, ".tmp-"+preName+".disk")
+	cloned, err := checkpointCloneFile(tmpDisk, diskPath)
+	if err != nil {
+		return "", err
+	}
+	if !cloned {
+		return "", errors.New("filesystem refused FICLONE reflink")
+	}
+	finalDisk := CheckpointDiskPath(m.ID, preName)
+	if err := os.Rename(tmpDisk, finalDisk); err != nil {
+		_ = os.Remove(tmpDisk)
+		return "", fmt.Errorf("commit pre-rewind disk: %w", err)
+	}
+	rec := CheckpointRecord{
+		Name:          preName,
+		CreatedAt:     preTime,
+		Refs:          maps.Clone(refs),
+		AgentSessions: snapshotSandboxAgentStates(m),
+	}
+	if err := WriteCheckpointRecord(CheckpointJSONPath(m.ID, preName), rec); err != nil {
+		_ = os.Remove(finalDisk)
+		return "", err
+	}
+	return preName, nil
+}
+
+func restoreCheckpointDisk(sessionID, targetDisk string) error {
+	sessDir := paths.SessionDir(sessionID)
+	tmpDisk := filepath.Join(sessDir, fmt.Sprintf(".disk.img.rewind-%d", checkpointClock().UnixNano()))
+	cloned, err := checkpointCloneFile(tmpDisk, targetDisk)
+	if err != nil {
+		return err
+	}
+	if !cloned {
+		return errors.New("filesystem refused FICLONE reflink")
+	}
+	if err := os.Rename(tmpDisk, paths.SessionDisk(sessionID)); err != nil {
+		_ = os.Remove(tmpDisk)
+		return fmt.Errorf("replace session disk: %w", err)
+	}
+	return nil
+}
+
+func snapshotSandboxAgentStates(primary *Manifest) map[string]CheckpointAgentState {
+	out := map[string]CheckpointAgentState{
+		primary.ID: {
+			AgentSessionID: primary.Agent.AgentSessionID,
+			IDSource:       primary.Agent.IDSource,
+		},
+	}
+	for _, ch := range childManifests(primary.ID) {
+		out[ch.ID] = CheckpointAgentState{
+			AgentSessionID: ch.Agent.AgentSessionID,
+			IDSource:       ch.Agent.IDSource,
+		}
+	}
+	return out
+}
+
+func childManifests(primaryID string) []*Manifest {
+	entries, err := os.ReadDir(paths.SessionsDir())
+	if err != nil {
+		return nil
+	}
+	var out []*Manifest
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == primaryID {
+			continue
+		}
+		cm, err := LoadManifest(e.Name())
+		if err != nil || cm.SandboxOf != primaryID {
+			continue
+		}
+		out = append(out, cm)
+	}
+	return out
+}
+
+func applyCheckpointAgentState(m *Manifest, target CheckpointRecord) {
+	if st, ok := target.AgentSessions[m.ID]; ok {
+		m.Agent.AgentSessionID = st.AgentSessionID
+		m.Agent.IDSource = st.IDSource
+	}
+	m.LastRefs = maps.Clone(target.Refs)
+	if m.Guest == nil && len(target.Refs) > 0 {
+		m.Guest = &GuestClaims{}
+	}
+	if m.Guest != nil {
+		m.Guest.Refs = maps.Clone(target.Refs)
+	}
+	if m.Wall != nil {
+		m.Wall.CheckpointsPaused = ""
+	}
+	m.Run.RespawnCount = 0
+}
+
+func restoreChildAgentStates(primaryID string, target CheckpointRecord) {
+	if len(target.AgentSessions) == 0 {
+		return
+	}
+	for _, cm := range childManifests(primaryID) {
+		if st, ok := target.AgentSessions[cm.ID]; ok {
+			cm.Agent.AgentSessionID = st.AgentSessionID
+			cm.Agent.IDSource = st.IDSource
+			_ = cm.Save()
+		}
+	}
+}

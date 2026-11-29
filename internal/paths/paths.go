@@ -135,6 +135,10 @@ func PortSocket(id string, port int) string {
 // (isolation spec 10.7, 20.3).
 func SessionDisk(id string) string { return filepath.Join(SessionDir(id), "disk.img") }
 
+// CheckpointsDir holds reflinked disk checkpoints and their JSON sidecars for
+// one microvm session (isolation spec 21.2).
+func CheckpointsDir(id string) string { return filepath.Join(SessionDir(id), "checkpoints") }
+
 // VsockSocket is the host-side Unix socket that bridges virtio-vsock for one
 // microvm session. Kept under RuntimeDir() so it fits the Unix socket path limit.
 func VsockSocket(id string) string { return filepath.Join(RuntimeDir(), "v", id+".vsock") }

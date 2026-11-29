@@ -55,6 +55,9 @@ type NewArgs struct {
 	// microvm sandboxes, and a soft directory cap on process walls (spec 17.1).
 	// 0 uses the host default (10 GiB on walled sessions).
 	DiskMax int64 `json:"disk_max,omitempty"`
+	// Checkpoints sets how many reflinked disk checkpoints a microvm sandbox
+	// keeps (0 turns checkpoints off; nil uses DefaultCheckpoints = 10, spec 21.2).
+	Checkpoints *int `json:"checkpoints,omitempty"`
 	// IdleStop sets how long a walled session may stay idle (no client attached
 	// and no agent work) before its supervisor stops it. Empty or "never"
 	// leaves idle stop off (spec 6.6, question 9).
@@ -231,37 +234,6 @@ type NewArgs struct {
 	// RepoSandboxFile carries .<name>/sandbox.toml read from the seeded or
 	// mirrored folder root on the laptop (spec 8.5, decision 0061).
 	RepoSandboxFile *RepoSandboxFile `json:"repo_sandbox_file,omitempty"`
-}
-
-// WallInfo is a session's wall, in its row.
-type WallInfo struct {
-	Level           string `json:"level"`
-	Driver          string `json:"driver"`
-	Version         string `json:"version,omitempty"`
-	Runtime         string `json:"runtime,omitempty"`
-	KernelVersion   string `json:"kernel_version,omitempty"`
-	Floor           string `json:"floor,omitempty"`
-	DowngradedFrom  string `json:"downgraded_from,omitempty"`
-	Preset          string `json:"preset,omitempty"`
-	PackageManagers string `json:"package_managers,omitempty"`
-	MinReleaseAge   string `json:"min_release_age,omitempty"`
-	Image           string `json:"image,omitempty"`
-	ImageDigest     string `json:"image_digest,omitempty"`
-	System          string `json:"system,omitempty"`
-	Docker          bool   `json:"docker,omitempty"`
-	Sudo            bool   `json:"sudo,omitempty"`
-	GuestHome       string `json:"guest_home,omitempty"`
-	WorkspaceGuest  string `json:"workspace_guest,omitempty"`
-}
-
-// IsWalled reports whether w describes a session running inside a sandbox wall
-// (under a supervisor and guest init), rather than an unwalled session whose
-// WallInfo only records a downgrade.
-func IsWalled(w *WallInfo) bool {
-	if w == nil || w.Driver == LevelNone {
-		return false
-	}
-	return w.Driver != "" || (w.Level != "" && w.Level != LevelNone)
 }
 
 // SessionInfo is one row of the session list.

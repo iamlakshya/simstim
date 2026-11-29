@@ -373,6 +373,17 @@ func applyMergedSandboxToPrep(cmd *cobra.Command, prep *preparedNewP114, sb api.
 		}
 		prep.diskMax = n
 	}
+	if sb.Checkpoints != nil {
+		if err := api.CheckCheckpoints(*sb.Checkpoints); err != nil {
+			return &client.UserError{
+				Msg:  "sandbox.checkpoints in policy: " + err.Error(),
+				Hint: "Set sandbox.checkpoints to 0 (off) or a positive whole number such as 10.",
+				Code: "bad_config",
+				Kind: client.KindUsage,
+			}
+		}
+		prep.checkpoints = cloneIntPtr(sb.Checkpoints)
+	}
 	if sb.IdleStop != "" {
 		if err := client.CheckIdleStop(sb.IdleStop); err != nil {
 			return &client.UserError{
