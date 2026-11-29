@@ -1,0 +1,195 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/client/sshserve"
+)
+
+func setupFakeOpenHooks(t *testing.T, editors ...string) (*string, *[]string) {
+	t.Helper()
+	oldLook := lookPath
+	oldLaunch := openEditorLauncher
+	t.Cleanup(func() {
+		lookPath = oldLook
+		openEditorLauncher = oldLaunch
+	})
+	lookPath = func(name string) (string, error) {
+		if slices.Contains(editors, name) {
+			return "/usr/local/bin/" + name, nil
+		}
+		return "", errors.New("not found")
+	}
+	var gotBin string
+	var gotArgs []string
+	openEditorLauncher = func(_ context.Context, bin string, args []string) error {
+		gotBin = bin
+		gotArgs = append([]string(nil), args...)
+		return nil
+	}
+	return &gotBin, &gotArgs
+}
+
+func configureFakeSSH(t *testing.T, home string) {
+	t.Helper()
+	key, err := sshserve.EnsureHostKey(client.StateDir())
+	if err != nil {
+		t.Fatalf("EnsureHostKey: %v", err)
+	}
+	if _, _, err := sshserve.WriteFiles(home, key, brand.Name); err != nil {
+		t.Fatalf("WriteFiles: %v", err)
+	}
+	if _, err := sshserve.EnsureInclude(home); err != nil {
+		t.Fatalf("EnsureInclude: %v", err)
+	}
+}
+
+func TestOpenEditorsAndOneTimeNotice(t *testing.T) {
+	th := newTestHost(t)
+	configureFakeSSH(t, th.h.Home)
+	id := newSession(t, "auth-fix", "sleep", "60")
+	gotBin, gotArgs := setupFakeOpenHooks(t, "code", "cursor", "zed")
+
+	// First run: auto-detects code, launches Remote-SSH, shows TrustNotice once.
+	errOut := okSaid(t, "open", "box/auth-fix")
+	if !strings.Contains(errOut, sshserve.TrustNotice) {
+		t.Errorf("first open missing TrustNotice:\n%s", errOut)
+	}
+	if !strings.Contains(errOut, "Opened auth-fix on box in code.") {
+		t.Errorf("first open missing confirmation:\n%s", errOut)
+	}
+	wantHost := id + ".box." + brand.Name
+	if *gotBin != "/usr/local/bin/code" || len(*gotArgs) != 3 || (*gotArgs)[0] != "--remote" || (*gotArgs)[1] != "ssh-remote+"+wantHost {
+		t.Errorf("code invocation = (%q, %v)", *gotBin, *gotArgs)
+	}
+
+	// Second run with config default [sessions] editor = "cursor": no duplicate TrustNotice.
+	writeConfigFiles(t, "[sessions]\neditor = \"cursor\"\n", "")
+	errOut = okSaid(t, "open", "box/auth-fix")
+	if strings.Contains(errOut, sshserve.TrustNotice) {
+		t.Errorf("second open printed TrustNotice again:\n%s", errOut)
+	}
+	if !strings.Contains(errOut, "Opened auth-fix on box in cursor.") {
+		t.Errorf("cursor open stderr = %q", errOut)
+	}
+	if *gotBin != "/usr/local/bin/cursor" || (*gotArgs)[1] != "ssh-remote+"+wantHost {
+		t.Errorf("cursor invocation = (%q, %v)", *gotBin, *gotArgs)
+	}
+
+	// --editor zed overrides config.toml and passes ssh://<target><workspace>.
+	errOut = okSaid(t, "open", "box/auth-fix", "--editor", "zed")
+	if !strings.Contains(errOut, "Opened auth-fix on box in zed.") {
+		t.Errorf("zed open stderr = %q", errOut)
+	}
+	if *gotBin != "/usr/local/bin/zed" || len(*gotArgs) != 1 || !strings.HasPrefix((*gotArgs)[0], "ssh://"+wantHost+"/") {
+		t.Errorf("zed invocation = (%q, %v)", *gotBin, *gotArgs)
+	}
+}
+
+func TestOpenMissingSSHConfigPromptsAndSetup(t *testing.T) {
+	th := newTestHost(t)
+	// Fake ssh that rejects CVE-2023-51385 probe hostname so CheckLocalOpenSSH passes.
+	th.h.Script("ssh", `case " $* " in *"probe\$x"*|*'probe$x'*) exit 255;; esac
+for a; do last=$a; done
+exec sh -c "$last"
+`)
+	id := newSession(t, "auth-fix", "sleep", "60")
+	gotBin, gotArgs := setupFakeOpenHooks(t, "code")
+
+	// With --no-input and no --yes, missing ssh-config fails with exit code 4 and names --yes.
+	got, code := lineErr(t, "open", "box/auth-fix", "--no-input")
+	if code != 4 || !strings.Contains(got, "open needs a yes to set up SSH configuration, and input is off") ||
+		!strings.Contains(got, "Try: "+brand.Name+" open box/"+id+" --no-input --yes") {
+		t.Fatalf("open --no-input without ssh-config: exit %d\n%s", code, got)
+	}
+	if sshserve.IsConfigured(th.h.Home) {
+		t.Fatal("open --no-input modified ~/.ssh")
+	}
+
+	// At a terminal, answering 'n' cancels without touching ~/.ssh.
+	t.Setenv(noInputEnv, "")
+	term, done := inTerminal(t, "open", "box/auth-fix")
+	term.WaitFor("Set up SSH configuration for *." + brand.Name + " in ~/.ssh/config? [y/N] ")
+	term.Type("n\r")
+	if err := wait(t, done); !isCancel(err) {
+		t.Fatalf("open cancel = %v, want cancel", err)
+	}
+	if sshserve.IsConfigured(th.h.Home) {
+		t.Fatal("answering no modified ~/.ssh")
+	}
+
+	// Answering 'y' at a terminal sets up SSH config and opens the editor.
+	term, done = inTerminal(t, "open", "box/auth-fix")
+	term.WaitFor("Set up SSH configuration for *." + brand.Name + " in ~/.ssh/config? [y/N] ")
+	term.Type("y\r")
+	if err := wait(t, done); err != nil {
+		t.Fatalf("open confirm yes: %v", err)
+	}
+	if !sshserve.IsConfigured(th.h.Home) {
+		t.Fatal("answering yes did not configure ~/.ssh")
+	}
+	if _, _, err := sshserve.Remove(th.h.Home); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+
+	// Passing --yes sets up SSH config and launches the editor.
+	errOut := okSaid(t, "open", "box/auth-fix", "--yes", "--no-input")
+	if !sshserve.IsConfigured(th.h.Home) {
+		t.Fatal("open --yes did not configure ~/.ssh")
+	}
+	if !strings.Contains(errOut, "Set up SSH configuration for *."+brand.Name+".") ||
+		!strings.Contains(errOut, "Opened auth-fix on box in code.") {
+		t.Errorf("open --yes stderr = %q", errOut)
+	}
+	if *gotBin != "/usr/local/bin/code" || (*gotArgs)[1] != "ssh-remote+"+id+".box."+brand.Name {
+		t.Errorf("open --yes launched (%q, %v)", *gotBin, *gotArgs)
+	}
+	if _, err := os.Stat(filepath.Join(th.h.Home, ".ssh", brand.Name, "config")); err != nil {
+		t.Errorf("missing generated ssh config: %v", err)
+	}
+}
+
+func TestOpenErrorsAndConfigCheck(t *testing.T) {
+	th := newTestHost(t)
+	configureFakeSSH(t, th.h.Home)
+	setupFakeOpenHooks(t, "code")
+
+	// Invalid --editor value fails with exit code 2.
+	got, code := lineErr(t, "open", "box/auth-fix", "--editor", "vim")
+	if code != 2 || !strings.Contains(got, `unknown editor "vim"`) {
+		t.Errorf("bad editor: exit %d\n%s", code, got)
+	}
+
+	// Missing session arg with --no-input fails with exit code 2.
+	got, code = lineErr(t, "open", "--no-input")
+	if code != 2 || !strings.Contains(got, "open needs a session") {
+		t.Errorf("open --no-input: exit %d\n%s", code, got)
+	}
+
+	// Stopped/ended session fails with a resume hint.
+	id := newSession(t, "stopped-one", "sleep", "60")
+	okSaid(t, "stop", "box/"+id)
+	got, code = lineErr(t, "open", "box/"+id)
+	if code != 1 || !strings.Contains(got, "is not running") || !strings.Contains(got, brand.Name+" resume box/"+id) {
+		t.Errorf("stopped session open: exit %d\n%s", code, got)
+	}
+
+	// config check validates [sessions] editor.
+	writeConfigFiles(t, "[sessions]\neditor = \"zed\"\n", "")
+	if out := ok(t, "config", "check"); !strings.Contains(out, "config.toml: no problems") {
+		t.Errorf("config check valid editor = %q", out)
+	}
+	writeConfigFiles(t, "[sessions]\neditor = \"vimm\"\n", "")
+	out, errOut, err := runApart(t, "config", "check")
+	if err == nil || !strings.Contains(out+errOut, `sessions.editor must be "code", "cursor" or "zed"`) {
+		t.Errorf("config check invalid editor: err=%v\nout=%s\nerr=%s", err, out, errOut)
+	}
+}

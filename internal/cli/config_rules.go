@@ -231,6 +231,13 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 				suggestFromStrings(v, []string{api.PullModeAsk, api.PullModeAuto, api.PullModeNever}))
 		}
 	}
+	if v := s.Sessions.Editor; v != "" {
+		if _, err := client.ParseEditor(v); err != nil {
+			addBad(ins.Pos("sessions", "editor"),
+				fmt.Sprintf(`sessions.editor must be "code", "cursor" or "zed", not %q`, v),
+				suggestFromStrings(v, client.SupportedEditors))
+		}
+	}
 	out = append(out, validatePackageSettings(abbrev, s, ins)...)
 	out = append(out, validateSandboxCaches(abbrev, s.Sandbox.Caches, ins.Pos("sandbox", "caches"), "sandbox.caches")...)
 	out = append(out, validateKeymap(abbrev, s.Keymap, ins)...)

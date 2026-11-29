@@ -20,6 +20,7 @@ The launcher's commands and their default keys. Every command is also in the com
 | session: new with the form | palette only |
 | session: attach | `enter` |
 | session: shell | `t` |
+| session: open in editor | `o` |
 | session: policy | `p` |
 | session: policy log | palette only |
 | session: peek | `space` |

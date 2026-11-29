@@ -30,6 +30,7 @@ simstim attach my-vps/auth-fix      # go back to a session
 | [`new`](new.md) | Start a session on a host, and attach to it |
 | [`attach`](attach.md) | Attach to a session |
 | [`shell`](shell.md) | Open a shell inside a session's sandbox |
+| [`open`](open.md) | Open a session in VS Code, Cursor or Zed |
 | [`exec`](exec.md) | Run one command inside a session's sandbox |
 | [`fork`](fork.md) | Copy a walled session into one or more new sessions |
 | [`rewind`](rewind.md) | Restore a microvm session to a stored disk checkpoint |

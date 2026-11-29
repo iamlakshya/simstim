@@ -390,6 +390,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onStarted(msg)
 	case shellOpenedMsg:
 		return m.onShellOpened(msg)
+	case sessionEditorOpenedMsg:
+		return m.onSessionEditorOpened(msg)
 	case resumedMsg:
 		return m.onResumed(msg)
 	case stoppedMsg:

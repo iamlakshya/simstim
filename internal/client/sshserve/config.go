@@ -60,6 +60,34 @@ func IncludeLine() string {
 	return "Include ~/.ssh/" + brand.Name + "/config"
 }
 
+// IsConfigured reports whether ~/.ssh/<name>/config, ~/.ssh/<name>/known_hosts
+// and the Include line in ~/.ssh/config are all in place.
+func IsConfigured(homeDir string) bool {
+	if homeDir == "" {
+		return false
+	}
+	_, cfgPath, khPath, userCfg := ConfigPaths(homeDir)
+	if !regularFileExists(cfgPath) || !regularFileExists(khPath) {
+		return false
+	}
+	existing, err := os.ReadFile(userCfg)
+	if err != nil {
+		return false
+	}
+	line := IncludeLine()
+	for _, l := range strings.Split(string(existing), "\n") {
+		if strings.TrimSpace(l) == line {
+			return true
+		}
+	}
+	return false
+}
+
+func regularFileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
 // ConfigBlock builds the SSH config block for *.<brand.Name> (spec 17.7).
 // proxyCmd is the binary invocation (for example brand.Name or an explicit
 // executable path when the binary is not on PATH).

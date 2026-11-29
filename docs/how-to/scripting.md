@@ -38,6 +38,7 @@ These are the questions, and the flag that answers each:
 | `host destroy` (old name) | Type the host's name to delete the machine? | `-y` | Fails with exit code 4 |
 | `setup` | Each question of the guided setup | `--yes`, with `--host` or `--create`, and `--agents` | Fails with exit code 4 |
 | `ssh-config` | Add `Include ~/.ssh/simstim/config` to `~/.ssh/config`? | `-y` or `--yes` | Fails with exit code 4 |
+| `open` | Set up SSH configuration for `*.simstim` when missing? | `-y` or `--yes` | Fails with exit code 4 |
 | `prune` | Remove stopped sessions with no unpulled commits? | `-y` or `--yes` | Fails with exit code 4 when stopped sessions would be removed |
 | `cp`, `pull` | Accept flagged files (such as `.github/workflows/**` or `.envrc`)? | `--allow-flagged` | Fails with exit code 4 (or leaves changes in the quarantine ref for `pull`) |
 | `rm` | Delete the session? | `-y` | Deletes, and warns, until v0.4.0 and 11 November 2027, whichever comes later. Then fails with exit code 4 |

@@ -27,7 +27,7 @@ type HelpGroup struct {
 // command adds it here. P1.8 adds Policy with its first command, because an
 // empty group would print its title.
 var helpGroups = []HelpGroup{
-	{ID: "sessions", Title: "Sessions", Commands: []string{"run", "new", "attach", "shell", "exec", "fork", "rewind", "resume", "stop", "ls", "show", "rm", "rename", "send", "ports", "forward", "pull", "cp", "prune", "events"}},
+	{ID: "sessions", Title: "Sessions", Commands: []string{"run", "new", "attach", "shell", "open", "exec", "fork", "rewind", "resume", "stop", "ls", "show", "rm", "rename", "send", "ports", "forward", "pull", "cp", "prune", "events"}},
 	{ID: "policy", Title: "Policy", Commands: []string{"policy"}},
 	{ID: "secrets", Title: "Secrets", Commands: []string{"secret"}},
 	{ID: "hosts", Title: "Hosts", Commands: []string{"host"}},

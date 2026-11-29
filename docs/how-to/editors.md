@@ -1,6 +1,35 @@
 # Open a session in an editor, scp, sftp or rsync
 
-Set up an SSH `ProxyCommand` block so editors and standard file tools can connect to any session as `<session>.<host>.simstim`:
+Open a running session in VS Code, Cursor or Zed with one command:
+
+<!-- test: help (needs a running session and editor) -->
+```sh
+simstim open my-server/auth-fix
+```
+
+Pass `--editor` to choose an editor for one run, or set a default in `config.toml`:
+
+<!-- test: help (needs a running session and editor) -->
+```sh
+simstim open my-server/auth-fix --editor cursor
+simstim open - --editor zed
+```
+
+```toml
+# ~/.config/simstim/config.toml
+[sessions]
+editor = "code"   # code | cursor | zed
+```
+
+Without `--editor` or `[sessions] editor`, `simstim open` picks the first installed launcher it finds on your `PATH` in the order `code`, `cursor`, `zed`. In the launcher, select a running session and press `o` (or run `session: open in editor` from `Ctrl+O`).
+
+If your SSH configuration for `*.simstim` is not set up yet, `simstim open` asks before running the `ssh-config` setup (pass `-y` or `--yes` to skip the question). The first time you run `open` on a laptop, it prints a one-time notice about remote editor extensions and untrusted repositories.
+
+For VS Code and Cursor, `open` runs `<editor> --remote ssh-remote+<id>.<host>.simstim <workspace>`. For Zed, it runs `zed ssh://<id>.<host>.simstim<workspace>`.
+
+## Set up SSH configuration directly
+
+You can also set up the SSH `ProxyCommand` block on its own so editors and standard file tools can connect to any session as `<session>.<host>.simstim`:
 
 <!-- test: help (edits ~/.ssh) -->
 ```sh
@@ -23,9 +52,7 @@ sftp auth-fix.my-server.simstim
 rsync -av ./dir/ auth-fix.my-server.simstim:dir/
 ```
 
-## VS Code, Cursor and Zed
-
-Open `<session>.<host>.simstim` as a Remote-SSH host:
+## Editor settings for walled sessions
 
 - **VS Code and Cursor:** set `"remote.SSH.localServerDownload": "always"` so the editor uploads its server over SFTP even when a session's network policy is narrowed (`balanced` or `locked`).
 - **Zed:** enable `upload_binary_over_ssh` in your Zed settings.

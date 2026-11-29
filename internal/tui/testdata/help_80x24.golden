@@ -9,16 +9,16 @@
 
   ── Keys ────────────────────────────────────────────────────────────────────
 
-    ↑↓ jk          move                 y              copy attach command
-    1–9            open that row        w              next waiting session
-    esc            back to hosts        a              add host
-    n              new session          s              guided setup
-    enter          attach               i              host details
-    t              shell in sandbox     /              search every host
+    ↑↓ jk          move                 u              resume
+    1–9            open that row        y              copy attach command
+    esc            back to hosts        w              next waiting session
+    n              new session          a              add host
+    enter          attach               s              guided setup
+    t              shell in sandbox     i              host details
+    o              open in editor       /              search every host
     p              policy               alt+e          show ended
     space          peek at the screen   q              quit
     r f2           rename               ctrl+o         commands
     d              delete               ctrl+c ctrl+c  quit
-    u              resume
 
     esc close

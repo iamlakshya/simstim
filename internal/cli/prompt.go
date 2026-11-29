@@ -93,6 +93,7 @@ var (
 	qHostSetTrust       = &question{cmd: "host set", flag: "--confirm"}
 	qSetup              = &question{cmd: "setup", flag: "--yes"}
 	qSSHConfig          = &question{cmd: "ssh-config", flag: "--yes", keep: true}
+	qOpenSSHConfig      = &question{cmd: "open", flag: "--yes"}
 	qCPFlagged          = &question{cmd: "cp", flag: "--allow-flagged"}
 	qPullFlagged        = &question{cmd: "pull", flag: "--allow-flagged"}
 	// qDelete fails with input off only after the end of its old form:
@@ -104,7 +105,7 @@ var (
 )
 
 // questions lists every row, for the tests.
-var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qRepoGrants, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRewind, qRestart}
+var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qRepoGrants, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qOpenSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRewind, qRestart}
 
 // prompter asks a command's questions on stderr, and reads the answers from
 // stdin.

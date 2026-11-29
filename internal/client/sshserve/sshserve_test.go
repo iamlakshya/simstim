@@ -38,11 +38,24 @@ func TestParseTarget(t *testing.T) {
 			t.Errorf("ParseTarget(%q) succeeded, want error", b)
 		}
 	}
+	got, err := TargetHost("abcd2345", "my-vps")
+	if err != nil || got != "abcd2345.my-vps."+brand.Name {
+		t.Fatalf("TargetHost = (%q, %v)", got, err)
+	}
+	if _, err := TargetHost("Bad_ID", "my-vps"); err == nil {
+		t.Error("TargetHost accepted invalid session label")
+	}
+	if _, err := TargetHost("abcd2345", "My_Box"); err == nil {
+		t.Error("TargetHost accepted invalid host label")
+	}
 }
 
 func TestHostKeyAndConfigLifecycle(t *testing.T) {
 	home := t.TempDir()
 	state := filepath.Join(home, "state")
+	if IsConfigured(home) {
+		t.Fatal("IsConfigured = true before setup")
+	}
 	key1, err := EnsureHostKey(state)
 	if err != nil {
 		t.Fatalf("EnsureHostKey: %v", err)
@@ -57,6 +70,9 @@ func TestHostKeyAndConfigLifecycle(t *testing.T) {
 	cfgPath, khPath, err := WriteFiles(home, key1, "")
 	if err != nil {
 		t.Fatalf("WriteFiles: %v", err)
+	}
+	if IsConfigured(home) {
+		t.Fatal("IsConfigured = true before Include line was added")
 	}
 	cfgBytes, _ := os.ReadFile(cfgPath)
 	if !strings.Contains(string(cfgBytes), "ProxyCommand "+brand.Name+" ssh-proxy %n") {
@@ -76,6 +92,9 @@ func TestHostKeyAndConfigLifecycle(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("EnsureInclude = %v, %v", changed, err)
 	}
+	if !IsConfigured(home) {
+		t.Fatal("IsConfigured = false after WriteFiles + EnsureInclude")
+	}
 	changed2, err := EnsureInclude(home)
 	if err != nil || changed2 {
 		t.Fatalf("second EnsureInclude = %v, %v", changed2, err)
@@ -89,6 +108,9 @@ func TestHostKeyAndConfigLifecycle(t *testing.T) {
 	remInc, remDir, err := Remove(home)
 	if err != nil || !remInc || !remDir {
 		t.Fatalf("Remove = (%v, %v, %v)", remInc, remDir, err)
+	}
+	if IsConfigured(home) {
+		t.Fatal("IsConfigured = true after Remove")
 	}
 	gotAfter, _ := os.ReadFile(userCfg)
 	if strings.Contains(string(gotAfter), IncludeLine()) || !strings.Contains(string(gotAfter), "Host other") {

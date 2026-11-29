@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/diag"
 )
 
@@ -101,6 +102,11 @@ var (
 		{diag.ProfileHeap, "Heap memory profile"},
 		{diag.ProfileGoroutine, "Goroutine stack profile"},
 	}
+	editorItems = []compItem{
+		{client.EditorCode, "Visual Studio Code"},
+		{client.EditorCursor, "Cursor"},
+		{client.EditorZed, "Zed"},
+	}
 )
 
 type argCompletionBinding struct {
@@ -188,6 +194,7 @@ func argCompletionBindings() []argCompletionBinding {
 	add(completeSessionAt(0),
 		[]string{"attach"},
 		[]string{"shell"},
+		[]string{"open"},
 		[]string{"exec"},
 		[]string{"fork"},
 		[]string{"rewind"},
@@ -312,6 +319,7 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"host", "alerts", "test"}, flag: "event", fn: completeAlertTestEvent},
 		{path: []string{"run"}, flag: "host", fn: completeHosts},
 		{path: []string{"run"}, flag: "wall", fn: completeFixed(wallItems)},
+		{path: []string{"open"}, flag: "editor", fn: completeFixed(editorItems)},
 	}
 	return base
 }

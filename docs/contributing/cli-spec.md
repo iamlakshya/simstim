@@ -52,7 +52,7 @@ The root holds only the words in this table. `TestTopLevel` in `internal/cli` wa
 
 | Group | Commands | Tasks |
 | --- | --- | --- |
-| Sessions | `run`, `new`, `attach`, `resume`, `ls`, `show`, `rm`, `rename`, `send`, `ports`, `forward`, `pull` | today, C5, [0063](decisions/0063-run-is-a-session-verb.md) |
+| Sessions | `run`, `new`, `attach`, `resume`, `ls`, `show`, `rm`, `rename`, `send`, `ports`, `forward`, `pull`, `open` | today, C5, [0063](decisions/0063-run-is-a-session-verb.md), [0067](decisions/0067-close-the-dx-gaps.md) |
 | Sessions, from the isolation plan | `stop`, `shell`, `exec`, `cp`, `fork`, `rewind`, `prune`, `events` | P1, P1.13, P1.16, P5 |
 | Hosts | `host` | today |
 | Policy | `policy` | P1.8 |
@@ -408,6 +408,7 @@ Try: simstim rm box/abcd2345 -y
 | `prune` | `Remove N stopped sessions?` after listing candidates and kept sessions | No | `-y` | Fail |
 | `attach` on an ended agent | `Start claude again in auth-fix on box? [Y/n]` | Yes | `--restart` | Fail |
 | `ssh-config` after preparing its generated files | `Add this Include to the top of your SSH config? [y/N]` | No | `--yes` | Keep: leave the generated files ready without changing the user's config |
+| `open`, when SSH configuration is missing | `Set up SSH configuration for *.simstim in ~/.ssh/config? [y/N]` | No | `--yes` | Fail |
 | `new`, missing folder | `Make it? [y/N]` | No | `--mkdir` | Fail |
 | `new`, a repository's setup script | `Run it? [y/N]` | No | `--setup-script`, `--no-setup-script` | Keep: skip it, with today's note |
 | `new`, a repository file's proposed grants | `Allow <host>? [y/N]` | No | `--allow` | Keep: skip them, with a note |

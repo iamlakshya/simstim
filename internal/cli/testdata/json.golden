@@ -206,6 +206,13 @@
   },
   {
     "v": 1,
+    "command": "session: open in editor",
+    "keys": [
+      "o"
+    ]
+  },
+  {
+    "v": 1,
     "command": "session: policy",
     "keys": [
       "p"

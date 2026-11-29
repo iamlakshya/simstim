@@ -220,6 +220,7 @@ func registry() []*command {
 			},
 			run: (*Model).attachSelected, instead: (*Model).enterEnded},
 		{noun: "session", verb: "shell", short: "shell in sandbox", cli: "shell", keys: []binding{{"t", onSessions}}, why: needAgent, run: (*Model).openSandboxShell},
+		{noun: "session", verb: "open in editor", short: "open in editor", cli: "open", keys: []binding{{"o", onSessions}}, why: needAgent, run: (*Model).openInEditor},
 		{noun: "session", verb: "policy", short: "policy", cli: "policy ls", keys: []binding{{"p", onSessions}}, why: needAgent, run: (*Model).openPolicySheet},
 		{noun: "session", verb: "policy log", short: "policy log", cli: "policy log", why: needWalled, run: (*Model).openPolicyLogSheet},
 		{noun: "session", verb: "peek", short: "peek at the screen", cli: "show --screen", keys: []binding{{"space", onSessions}}, why: needScreen, run: (*Model).openPreview},

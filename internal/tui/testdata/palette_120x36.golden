@@ -10,7 +10,6 @@
     ~/src/app · 6.1 of 8 GiB · s4
 
 
-
   ── Commands ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
     ❯ ses
@@ -27,6 +26,7 @@
       All sessions
       Policy log · only walled sessions have a policy log
       Next waiting session                                                                                         w
+      Open in editor                                                                                               o
       New session, with the form
       Copy attach command                                                                                          y
       Test host

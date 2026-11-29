@@ -6,6 +6,7 @@
     n              new session
     enter          attach
     t              shell in sandbox
+    o              open in editor
     p              policy
     space          peek at the screen
     r f2           rename
@@ -17,4 +18,3 @@
     s              guided setup
     i              host details
     /              search every host
-    alt+e          show ended

@@ -106,6 +106,10 @@ type Settings struct {
 		// the session branch) or "never". `run --pull` overrides it for one
 		// run.
 		Pull string `toml:"pull"`
+		// Editor sets the default editor for `open`: "code" (VS Code),
+		// "cursor" (Cursor) or "zed" (Zed). Leave empty to pick the first one
+		// on your PATH. `open --editor` overrides it for one run.
+		Editor string `toml:"editor"`
 	} `toml:"sessions"`
 	// Sandbox holds defaults for walled sessions: wall level, paste types, sizes,
 	// environment variables, files copied from this laptop and repository seeds.

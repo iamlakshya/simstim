@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -78,15 +77,7 @@ func removeSSHConfig(cmd *cobra.Command, home string) error {
 }
 
 func checkLocalOpenSSH(ctx context.Context) error {
-	err := sshserve.CheckOpenSSH(ctx, "ssh")
-	if errors.Is(err, sshserve.ErrOldOpenSSH) {
-		return &client.UserError{
-			Msg:  "This ssh passes shell characters in host names to ProxyCommand",
-			Hint: "Update OpenSSH to 9.6 or later.",
-			Code: "ssh_old",
-		}
-	}
-	return err
+	return client.CheckLocalOpenSSH(ctx)
 }
 
 func maybeAddSSHInclude(cmd *cobra.Command, home, cfgPath string, yes bool) error {
@@ -120,31 +111,11 @@ func maybeAddSSHInclude(cmd *cobra.Command, home, cfgPath string, yes bool) erro
 // and this executable's shell-quoted path otherwise. An older or other copy
 // earlier on PATH would serve the proxy with the wrong version.
 func proxyBinary() string {
-	exe, err := os.Executable()
-	if err != nil || exe == "" {
-		return brand.Name
-	}
-	if onPath, err := lookPath(brand.Name); err == nil && sameFile(onPath, exe) {
-		return brand.Name
-	}
-	return shellWord(exe)
+	return client.ProxyBinary(lookPath)
 }
 
 // lookPath finds a command on PATH. Tests replace it.
 var lookPath = exec.LookPath
-
-// sameFile reports whether a and b are the same file, after symbolic links.
-func sameFile(a, b string) bool {
-	ai, err := os.Stat(a)
-	if err != nil {
-		return false
-	}
-	bi, err := os.Stat(b)
-	if err != nil {
-		return false
-	}
-	return os.SameFile(ai, bi)
-}
 
 func sshProxyCmd() *cobra.Command {
 	return &cobra.Command{

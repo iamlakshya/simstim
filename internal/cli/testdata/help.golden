@@ -16,6 +16,7 @@ Sessions:
   new         Start a session on a host, and attach to it
   attach      Attach to a session
   shell       Open a shell inside a session's sandbox
+  open        Open a session in VS Code, Cursor or Zed
   exec        Run one command inside a session's sandbox
   fork        Copy a walled session into one or more new sessions
   rewind      Restore a microvm session to a stored disk checkpoint

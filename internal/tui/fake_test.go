@@ -127,6 +127,10 @@ type fakeBackend struct {
 	saveCtx           context.Context
 	policyRulesAdded  []string
 	policySaveErr     error
+	sshConfigMissing  bool
+	setupSSHErr       error
+	openEditorRes     client.OpenEditorResult
+	openEditorErr     error
 }
 
 func newFakeBackend() *fakeBackend {
