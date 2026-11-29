@@ -166,11 +166,13 @@ func TestBuildRootScriptIncrementalUndoAndApplied(t *testing.T) {
 		sc = strings.ReplaceAll(sc, "chown root:root ", "true ")
 		return sc
 	}
-	for name, sc := range map[string]string{"first": script1, "second": script2} {
+	// In order: the second run must find the first one's undo.sh. (A map
+	// would run them in a random order.)
+	for _, run := range []struct{ name, sc string }{{"first", script1}, {"second", script2}} {
 		cmd := exec.Command("sh")
-		cmd.Stdin = strings.NewReader(rewrite(sc))
+		cmd.Stdin = strings.NewReader(rewrite(run.sc))
 		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("run %s failed: %v\n%s", name, err, out)
+			t.Fatalf("run %s failed: %v\n%s", run.name, err, out)
 		}
 	}
 
