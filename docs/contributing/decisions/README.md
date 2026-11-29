@@ -63,5 +63,6 @@ Each record explains one choice: the context, the options and the outcome. Recor
 | [0061](0061-one-command-local-feel-sessions.md) | One command starts a self-contained session for the current laptop folder: its own pinned runtime and agent, the folder at the laptop's path, and the work brought home by a reviewed pull, or live sync with `--sync` (its command and its host choice replaced by 0063) | Accepted |
 | [0062](0062-simple-host-trust.md) | Keep one `trusted = true\|false` boolean per host in `hosts.toml`, use the pinned SSH host key as host identity, drop `tiers.toml` and `host-id`, and gate only secrets with `trusted` and `on_hosts` (replaces 0036; applies 0053 and 0061) | Proposed |
 | [0063](0063-run-is-a-session-verb.md) | `run <agent>` is a session verb: the agent is its argument, its flags (`--host`, `--new`, `--wall`, `--sync`) go before the agent's name, and it picks the host as every new session does (replaces the command and the host choice of 0061) | Accepted |
+| [0064](0064-code-design-rules.md) | Design rules for the code (packages with one purpose, files of one concern, short functions, small interfaces, one source of truth, bounds on growth), checked by linters and by adversarial review by two model families before the branch merges | Accepted |
 
 Write a new record from [the template](template.md).

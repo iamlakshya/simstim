@@ -8,7 +8,7 @@
 - **Errors say what to try next.** A user-facing error is a `client.UserError` with a message, a hint, a `Code` that names it, such as `host_not_found`, and a `Kind` that sets its exit code ([exit codes](../reference/exit-codes.md)). A test fails on a `UserError` without a `Code` or a hint. Wrap other errors with context: `fmt.Errorf("read %s: %w", path, err)`. The client prints those with the hint to make a debug bundle.
 - **A question reads through `answer`** (`internal/cli/answer.go`), so that a signal or the end of the context always ends it, and a cancel that comes with the answer wins. At a terminal, `answer` and the picker read through `keyread.For`, the terminal's one reader, so that a question never makes a reader of its own. A test fails on a direct read of `os.Stdin` anywhere else in `internal/cli`.
 - **Every exported name has a doc comment.**
-- **Small files and functions:** a file over 500 lines, or a function that is hard to follow, is split.
+- **Small files and functions:** a file over 500 lines, or a function that is hard to follow, is split by concern, never by line count. [Code design](code-design.md) holds the design rules.
 - **No new listening ports, relays or telemetry.**
 - `just lint` runs `go vet`, golangci-lint (`.golangci.yml`), and the name, private-detail and script checks.
 

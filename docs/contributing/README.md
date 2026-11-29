@@ -10,6 +10,7 @@ How the project is built, tested, documented and released. New here? Read [CONTR
 | [Tracing typing lag](debug-trace.md) | The debug trace: turn it on, copy the host's file, and read where a key waits |
 | [How the docs work](docs.md) | How the docs are organised, generated, checked and published |
 | [Style](style.md) | Rules for code and for writing |
+| [Code design](code-design.md) | How packages, files, functions and interfaces are shaped: SOLID, DRY and KISS in Go, and code that scales |
 | [Releasing](releasing.md) | Versions, what a release contains, and how to cut and check one |
 | [Build the default image](default-image-build.md) | Prepare the pinned Debian root, check OCI and verity artifacts, and publish through the signed-tag workflow |
 | [Sandbox preparation lifetime](sandbox-preparation-lifetime.md) | Retain the original test-boot owners until native cleanup has joined |
