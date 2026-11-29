@@ -415,11 +415,15 @@ func TestEnsureRuntimeHostModeSuccessAndStatusPolling(t *testing.T) {
 					st := api.RuntimeStatusResult{Files: map[string]int64{}}
 					select {
 					case <-fetchStarted:
-						polled.Add(1)
+						// The client polls again only after it has handled,
+						// and printed, the reply before, so the fetch may
+						// answer once a second poll arrives. Answering at
+						// the first would race its reply.
+						n := polled.Add(1)
 						st.Active = []api.RuntimeTransfer{{
 							SHA256: wantHex, Name: "cloud-hypervisor", Bytes: int64(len(payload) / 2), Size: int64(len(payload)),
 						}}
-						if closePollSeen.CompareAndSwap(false, true) {
+						if n >= 2 && closePollSeen.CompareAndSwap(false, true) {
 							close(pollSeen)
 						}
 					default:
@@ -476,8 +480,8 @@ func TestEnsureRuntimeHostModeSuccessAndStatusPolling(t *testing.T) {
 	if res.Mode != api.ImagesFetchHost || res.FellBack || len(res.Installed) != 1 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	if polled.Load() < 1 {
-		t.Errorf("expected at least 1 runtime.status poll during runtime.fetch, got %d", polled.Load())
+	if polled.Load() < 2 {
+		t.Errorf("expected at least 2 runtime.status polls during runtime.fetch, got %d", polled.Load())
 	}
 	if !strings.Contains(out.String(), "fetching cloud-hypervisor") || !strings.Contains(out.String(), "sha256 ok") {
 		t.Errorf("expected polling and completion lines:\n%s", out.String())
