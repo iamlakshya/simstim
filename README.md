@@ -73,14 +73,13 @@ Installers and logins change files on the host, so they run unwalled and are mar
 
 In a walled session, model credentials never enter the sandbox. The host's egress process holds them in memory and injects them on its local model gateway route (`/gw/<route>`), while direct `CONNECT` to model hosts is refused.
 
-- **Claude Code (Claude subscription):** run `claude setup-token` once on your laptop, store the token in your password manager, and configure `CLAUDE_CODE_OAUTH_TOKEN` in `~/.config/simstim/config.toml` (`simstim config path` prints the path):
+- **Claude Code (Claude subscription):** sign in once on your laptop in one step (runs `claude setup-token`, hides the token from your terminal, saves it in your OS keychain and wires `[secrets]` in `config.toml`):
 
-  ```toml
-  [secrets]
-  CLAUDE_CODE_OAUTH_TOKEN = "op read op://dev/claude/oauth-token"
+  ```sh
+  simstim agents login claude --token
   ```
 
-  Run `simstim config check` to check the file. API keys (`ANTHROPIC_API_KEY`) work the same way.
+  To store an API key or another secret in your OS keychain the same way, run `simstim secret set ANTHROPIC_API_KEY`. You can also configure any password manager command under `[secrets]` in `~/.config/simstim/config.toml` (`simstim config path` prints the path) and verify it with `simstim config check` ([pass secrets](docs/how-to/secrets.md#store-a-secret-in-your-os-keychain)).
 
 - **Codex (ChatGPT subscription):** sign in once on the host with Codex's device-code flow:
 

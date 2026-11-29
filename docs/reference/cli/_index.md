@@ -59,6 +59,13 @@ simstim attach my-vps/auth-fix      # go back to a session
 | [`policy refuse`](policy_refuse.md) | Refuse one held network request by its opaque ID |
 | [`policy rm`](policy_rm.md) | Remove a rule from one policy layer |
 
+## Secrets
+
+| Command | What it does |
+| --- | --- |
+| [`secret`](secret.md) | Store secrets in your OS keychain and wire them into config.toml |
+| [`secret set`](secret_set.md) | Store a secret in your OS keychain and configure [secrets] |
+
 ## Hosts
 
 | Command | What it does |
@@ -91,7 +98,7 @@ simstim attach my-vps/auth-fix      # go back to a session
 | --- | --- |
 | [`agents`](agents.md) | List the agents, install one on a host, and log in to it |
 | [`agents install`](agents_install.md) | Install an agent on a host with its official installer |
-| [`agents login`](agents_login.md) | Start an agent's own login on a host, in a session you can answer |
+| [`agents login`](agents_login.md) | Start an agent's login on a host, or store a subscription token |
 | [`agents ls`](agents_ls.md) | List the agents in the agent table, with how each one installs |
 
 ## Images

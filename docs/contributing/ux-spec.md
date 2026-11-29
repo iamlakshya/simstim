@@ -579,7 +579,7 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim [flags]` | Run any coding agent on any host, and use it as if it ran here. [Reference](../reference/cli/_index.md) |
 | `simstim agents [flags]` | List the agents, install one on a host, and log in to it. [Reference](../reference/cli/agents.md) |
 | `simstim agents install <agent> [<host>] [flags]` | Install an agent on a host with its official installer. [Reference](../reference/cli/agents_install.md) |
-| `simstim agents login <agent> [<host>] [flags]` | Start an agent's own login on a host, in a session you can answer. [Reference](../reference/cli/agents_login.md) |
+| `simstim agents login <agent> [<host>] [flags]` | Start an agent's login on a host, or store a subscription token with `--token`. [Reference](../reference/cli/agents_login.md) |
 | `simstim agents ls [flags]` | List the agents in the agent table, with how each one installs. [Reference](../reference/cli/agents_ls.md) |
 | `simstim api [flags]` | Inspect machine-readable output schemas. [Reference](../reference/cli/api.md) |
 | `simstim api schema [<schema>] [flags]` | Print JSON Schemas for machine-readable command output. [Reference](../reference/cli/api_schema.md) |
@@ -661,6 +661,8 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim rewind <host>/<session> [<n>] [flags]` | List disk checkpoints or return to one. [Reference](../reference/cli/rewind.md) |
 | `simstim rm [<host>/<session>\|-] [flags]` | Delete a session, after a question. [Reference](../reference/cli/rm.md) |
 | `simstim run [flags] <agent> [<argument>…]` | Run an agent on this folder in a session, and attach to it. [Reference](../reference/cli/run.md) |
+| `simstim secret [flags]` | Store secrets in your OS keychain and wire them into config.toml. [Reference](../reference/cli/secret.md) |
+| `simstim secret set <name> [flags]` | Store a secret in your OS keychain and configure `[secrets]`. [Reference](../reference/cli/secret_set.md) |
 | `simstim send <host>/<session> <text> [flags]` | Type text into a session without attaching, then press Enter. [Reference](../reference/cli/send.md) |
 | `simstim setup [flags]` | Set up step by step: a host, its agents, and their logins. [Reference](../reference/cli/setup.md) |
 | `simstim shell [<host>/<session>\|-] [flags]` | Open a shell inside a session's sandbox. [Reference](../reference/cli/shell.md) |

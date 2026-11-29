@@ -26,19 +26,27 @@ import (
 
 func agentsLoginCmd() *cobra.Command {
 	var hostName string
-	var asJSON bool
+	var asJSON, token bool
 	cmd := &cobra.Command{
 		Use:   "login <agent> [<host>]",
-		Short: "Start an agent's own login on a host, in a session you can answer",
+		Short: "Start an agent's login on a host, or store a subscription token",
 		Long: "Starts the agent's own login, such as `claude auth login`, in a session named\n" +
 			"`login-<agent>` on the host, and attaches to it. When that login already runs, it\n" +
 			"attaches to it instead. When you leave, it checks the login again. The login runs\n" +
 			"again also when the agent is logged in, for example to change the account. The\n" +
-			"agent keeps its login on the host. " + brand.DisplayName + " never sees it.",
-		Example: "  " + brand.Name + " agents login claude my-vps\n" +
+			"agent keeps its login on the host. " + brand.DisplayName + " never sees it.\n\n" +
+			"With --token (for supported agents such as claude), runs the agent's token\n" +
+			"command on this machine (such as `claude setup-token`), captures the token\n" +
+			"without showing it, stores it in your OS keychain, writes [secrets] in\n" +
+			"config.toml, and checks the configuration.",
+		Example: "  " + brand.Name + " agents login claude --token\n" +
+			"  " + brand.Name + " agents login claude my-vps\n" +
 			"  " + brand.Name + " agents login claude my-vps --json   # start it, and print the session",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if token {
+				return runAgentTokenLogin(cmd, args, hostName)
+			}
 			a, err := loginAgent(args[0], hostWord(args, hostName))
 			if err != nil {
 				return err
@@ -54,6 +62,7 @@ func agentsLoginCmd() *cobra.Command {
 		},
 	}
 	addHostFlag(cmd, &hostName, "the host, as the second argument names it")
+	cmd.Flags().BoolVar(&token, "token", false, "run the agent's subscription-token command on this machine and store it in your OS keychain")
 	addJSON(cmd, &asJSON)
 	return cmd
 }

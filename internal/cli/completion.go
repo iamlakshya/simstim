@@ -346,6 +346,15 @@ func completeSecrets(_ *cobra.Command, _ []string, toComplete string) ([]string,
 	return names, cobra.ShellCompDirectiveNoFileComp
 }
 
+func completeSecretAt(pos int) cobra.CompletionFunc {
+	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) != pos {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return completeSecrets(cmd, args, toComplete)
+	}
+}
+
 func completeSSHKeys(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	s := client.LoadSettings()
 	if len(s.Secrets) == 0 {

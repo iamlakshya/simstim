@@ -2,6 +2,31 @@
 
 An agent often needs an API key, a subscription token or a tool credential. simstim fetches each value on your laptop when a session starts, from your keychain or password manager, and stores no secrets: `config.toml` keeps only the names and the commands that fetch them. In walled sessions (the default), bound secrets stay outside the sandbox in the host's egress process and never enter the agent's environment. Pass `--expose` only when a program inside a sandbox must read a variable directly.
 
+## Store a secret in your OS keychain
+
+To store a secret in your laptop's own keychain and add its `[secrets]` command in one step, run:
+
+<!-- test: help (writes to the user's keychain and config.toml) -->
+```sh
+simstim secret set ANTHROPIC_API_KEY
+```
+
+`secret set` prompts without echoing (or reads from standard input when piped), stores the value in your OS keychain, writes the matching lookup command under `[secrets]` in `config.toml`, and checks the configuration with `config check`.
+
+- **macOS:** writes to your login Keychain through `security -i` (`add-generic-password -U -X` over standard input, never on a command line) and configures `security find-generic-password -s simstim -a <NAME> -w` (piped through `xxd -r -p` for multi-line secrets).
+- **Linux:** writes to your Secret Service keyring through `secret-tool store` (from `libsecret-tools`, over standard input) and configures `secret-tool lookup service simstim account <NAME>`.
+- **Existing `[secrets.<NAME>]` tables:** only `run` is updated; `hosts`, `header`, `format`, `route`, `on_hosts` and `kind` stay unchanged.
+- **No stored values:** simstim never writes the secret value to `config.toml`, `hosts.toml`, logs or any host ([decision 0067](../contributing/decisions/0067-close-the-dx-gaps.md)).
+
+For a Claude Pro or Max subscription, sign in on your laptop in one step:
+
+<!-- test: help (runs claude setup-token locally and writes to the user's keychain) -->
+```sh
+simstim agents login claude --token
+```
+
+This runs `claude setup-token` locally, relays the browser sign-in prompt, captures the `sk-ant-oat01-...` token without showing it on your terminal, stores it in your OS keychain, writes `CLAUDE_CODE_OAUTH_TOKEN` under `[secrets]`, and runs `config check`.
+
 ## Name each secret and its command
 
 In `config.toml` on your laptop (`simstim config path` prints where it is), add a `[secrets]` table. Each key is the variable's name; each value is a command that prints the secret:
@@ -28,7 +53,7 @@ The command runs with `sh -c` on your laptop. What it prints is the value, less 
 In every walled session (`process`, `gvisor` and `microvm`), bound secrets do not enter the sandbox environment. The host's egress process holds them in memory only and injects them into outbound requests over verified TLS on its gateway route (`/gw/<route>`):
 
 - **Model API keys bind automatically.** For Claude Code (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`) and Codex (`OPENAI_API_KEY`, `CODEX_API_KEY`), define the secret under `[secrets]` in `config.toml`. When you run `simstim new my-server --agent claude` or `--agent codex`, the client fetches the matching secret automatically, the egress process injects the real key on `/gw/anthropic` or `/gw/openai`, and the sandbox receives only a non-secret placeholder plus `ANTHROPIC_BASE_URL` or a session-local `.codex/config.toml` (`supports_websockets = false`, `sandbox_mode = "danger-full-access"`). Setting `sandbox_mode = "danger-full-access"` inside the walled session lets Codex run commands directly inside simstim's wall instead of nesting its own bubblewrap sandbox, without changing Codex's approval policy or touching your own `~/.codex/config.toml` on the host.
-- **Claude Code subscription token (`claude setup-token`).** To use a Claude Pro or Max subscription inside a walled session without an API key, run `claude setup-token` once on your laptop, store the resulting `sk-ant-oat01-...` token in your password manager, and configure `CLAUDE_CODE_OAUTH_TOKEN` under `[secrets]`:
+- **Claude Code subscription token (`claude setup-token`).** To use a Claude Pro or Max subscription inside a walled session without an API key, run `simstim agents login claude --token` on your laptop (or run `claude setup-token` yourself, store the resulting `sk-ant-oat01-...` token in your password manager, and configure `CLAUDE_CODE_OAUTH_TOKEN` under `[secrets]`):
 
   ```toml
   [secrets]

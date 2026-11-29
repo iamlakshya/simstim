@@ -219,6 +219,7 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"policy", "check"},
 		[]string{"policy", "refuse"},
 		[]string{"policy", "log"},
+		[]string{"secret"},
 		[]string{"doctor"},
 		[]string{"doctor", "terminal"},
 		[]string{"doctor", "keys"},
@@ -246,6 +247,7 @@ func argCompletionBindings() []argCompletionBinding {
 		argCompletionBinding{path: []string{"events"}, fn: completeEventsArg},
 	)
 	out = append(out, argCompletionBinding{path: []string{"run"}, fn: completeRunArgs})
+	out = append(out, argCompletionBinding{path: []string{"secret", "set"}, fn: completeSecretAt(0)})
 	return out
 }
 

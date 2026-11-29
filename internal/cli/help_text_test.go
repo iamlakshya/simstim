@@ -248,7 +248,7 @@ func TestHelpHasNoInternalWords(t *testing.T) {
 // brackets, and <name> appears only where a command names a new thing:
 // a new host, or a session's new name (docs/contributing/cli-spec.md 8.2).
 func TestUsePlaceholders(t *testing.T) {
-	newName := map[string]bool{"host add": true, "host create": true, "rename": true}
+	newName := map[string]bool{"host add": true, "host create": true, "rename": true, "secret set": true}
 	angleChoice := regexp.MustCompile(`<[^>]*\|[^>]*>`)
 	eachCommand(Root(), func(c *cobra.Command) {
 		if strings.Contains(c.Use, "<name>") && !newName[shortPath(c)] {

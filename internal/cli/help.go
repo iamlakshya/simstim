@@ -29,6 +29,7 @@ type HelpGroup struct {
 var helpGroups = []HelpGroup{
 	{ID: "sessions", Title: "Sessions", Commands: []string{"run", "new", "attach", "shell", "exec", "fork", "resume", "stop", "ls", "show", "rm", "rename", "send", "ports", "forward", "pull", "cp", "prune", "events"}},
 	{ID: "policy", Title: "Policy", Commands: []string{"policy"}},
+	{ID: "secrets", Title: "Secrets", Commands: []string{"secret"}},
 	{ID: "hosts", Title: "Hosts", Commands: []string{"host"}},
 	{ID: "agents", Title: "Agents", Commands: []string{"agents"}},
 	{ID: "images", Title: "Images", Commands: []string{"image"}},

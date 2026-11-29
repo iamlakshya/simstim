@@ -312,13 +312,17 @@ func NormalizeRepoOrigin(raw string) string {
 }
 
 func lockConfigFile(ctx context.Context) (func(), error) {
+	return lockConfigFileFor(ctx, "save the policy")
+}
+
+func lockConfigFileFor(ctx context.Context, what string) (func(), error) {
 	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
 		return nil, fmt.Errorf("make %s: %w", ConfigDir(), err)
 	}
 	unlock, err := lockPathContext(ctx, settingsPath()+".lock", 5*time.Second, true)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, stoppedBefore("save the policy", err)
+			return nil, stoppedBefore(what, err)
 		}
 		return nil, fmt.Errorf("lock config.toml: %w", err)
 	}
@@ -358,8 +362,12 @@ func loadConfigMapStrict() (map[string]any, error) {
 }
 
 func saveConfigMap(ctx context.Context, doc map[string]any) error {
+	return saveConfigMapFor(ctx, doc, "save the policy")
+}
+
+func saveConfigMapFor(ctx context.Context, doc map[string]any, what string) error {
 	if err := ctx.Err(); err != nil {
-		return stoppedBefore("save the policy", err)
+		return stoppedBefore(what, err)
 	}
 	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
 		return fmt.Errorf("make %s: %w", ConfigDir(), err)
@@ -387,7 +395,7 @@ func saveConfigMap(ctx context.Context, doc map[string]any) error {
 		return fmt.Errorf("save config.toml: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return stoppedBefore("save the policy", err)
+		return stoppedBefore(what, err)
 	}
 	if err := os.Rename(tmp, settingsPath()); err != nil {
 		return fmt.Errorf("save config.toml: %w", err)

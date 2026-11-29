@@ -211,6 +211,11 @@ var Table = []Agent{
 			LoginStatus: []string{"claude", "auth", "status"},
 			LoginFiles:  []string{"~/.claude/.credentials.json"},
 			LoginEnv:    []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"},
+			TokenLogin: &TokenLogin{ //nolint:gosec // public token prefix metadata, not a credential
+				Command:     []string{"claude", "setup-token"},
+				SecretEnv:   "CLAUDE_CODE_OAUTH_TOKEN",
+				TokenPrefix: "sk-ant-oat01-",
+			},
 		},
 		// https://code.claude.com/docs/en/network-config: downloads.claude.ai
 		// (updater) and mcp-proxy.anthropic.com (connectors) are left out on purpose.

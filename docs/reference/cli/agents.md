@@ -32,7 +32,7 @@ simstim agents login claude my-vps
 | Command | What it does |
 | --- | --- |
 | [`agents install`](agents_install.md) | Install an agent on a host with its official installer |
-| [`agents login`](agents_login.md) | Start an agent's own login on a host, in a session you can answer |
+| [`agents login`](agents_login.md) | Start an agent's login on a host, or store a subscription token |
 | [`agents ls`](agents_ls.md) | List the agents in the agent table, with how each one installs |
 
 See [all commands](_index.md).

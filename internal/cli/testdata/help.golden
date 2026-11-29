@@ -35,6 +35,9 @@ Sessions:
 Policy:
   policy      Read and change sandbox policy at any layer
 
+Secrets:
+  secret      Store secrets in your OS keychain and wire them into config.toml
+
 Hosts:
   host        Add, create, list, test and remove hosts
 

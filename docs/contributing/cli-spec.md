@@ -56,6 +56,7 @@ The root holds only the words in this table. `TestTopLevel` in `internal/cli` wa
 | Sessions, from the isolation plan | `stop`, `shell`, `exec`, `cp`, `fork`, `rewind`, `prune`, `events` | P1, P1.13, P1.16, P5 |
 | Hosts | `host` | today |
 | Policy | `policy` | P1.8 |
+| Secrets | `secret` | DX 10 ([0067](decisions/0067-close-the-dx-gaps.md)) |
 | Images | `image` | P3 |
 | Agents | `agents` | today |
 | Setup and help | `setup`, `doctor`, `debug`, `config`, `api`, `demo`, `version`, `completion`, `help`, `ssh-config`, `ssh-proxy` | today, C10, P2.15, API 4 |
@@ -489,6 +490,7 @@ Every command that prints data or makes something takes `--json` (G10). This tab
 | `host alerts log` | An array of events, each with `v` | today, C4 |
 | `agents ls` | An array of agent rows, each with `v` | today, C4 |
 | `agents login` | A session object, with `started`: `true` when the command started the login, `false` for a login that already ran. Its `address` is always `host/id`, and the host's text in it is cleaned. It never attaches ([section 12.3](#123-agents-login)) | C8 |
+| `secret set` | `{v, name, backend, service, account, command, config, config_ok}`. Never includes the secret value | DX 10 ([0067](decisions/0067-close-the-dx-gaps.md)) |
 | `config keymap` | An array of `{v, command, keys}` | today, C4 |
 | `config check` | The report of [section 13.5](#135-output-and-exit-codes) | C9 |
 | `api schema` | `{v, schemas}` catalogue with `--json`, one Draft 2020-12 JSON Schema for `<schema>`, or `{v, schemas}` map with `--all` | API 4 |
@@ -1015,6 +1017,7 @@ Their sessions change the host's own installs and login files, which no sandbox 
 11. Every address that the command prints uses the session's ID, never its name, because two logins that start at the same moment share the name. The client checks the ID that the host sent before it prints it: 1 to 64 letters, digits, `-` or `_`. Any other ID fails with exit code 1.
 12. `--json` starts the login without attaching, or finds the one that runs, and prints its session object ([section 7.1](#71-which-commands-print-json)), with `started`: `true` when the command started it. Its `address` uses the ID too. Unsafe runes are physically escaped in JSON. Its decoded keys and values stay exact, as section 7.4 requires.
 13. The login runs again also when the agent is logged in, for example to change the account.
+14. With `--token` (for agents whose table row sets `Setup.TokenLogin`, such as `claude`), the command takes no host and runs locally on the laptop in a terminal: it runs `claude setup-token` in a PTY, captures the token without printing it to the terminal, stores it in the user's OS keychain, writes `[secrets]` in `config.toml` and runs `config check` ([0067](decisions/0067-close-the-dx-gaps.md)).
 
 `onboard.LoginCommand` then returns `simstim agents login <agent> <host>`. The hints of `host doctor`, `agents install` and the guided setup use it.
 
