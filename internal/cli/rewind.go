@@ -103,7 +103,7 @@ func runRewind(cmd *cobra.Command, target string, o rewindOpts) error {
 			return decorateRewindOffError(err, f.host.Name)
 		}
 		if o.list {
-			return printRewindList(f.host.Name, *f.s, listRes, o.asJSON)
+			return printRewindList(cmd, f.host.Name, *f.s, listRes, o.asJSON)
 		}
 		return executeRewind(ctx, cmd, f, listRes, o)
 	})
@@ -173,8 +173,8 @@ func executeRewind(ctx context.Context, cmd *cobra.Command, f found, listRes api
 			Session:    mapSessionItem(f.host.Name, rw.Session),
 		})
 	}
-	printf("Rewound %s on %s to checkpoint %d (%s).\n", sessName, shown(f.host.Name), idx, showCheckpointTime(chosen.CreatedAt))
-	printf("Undo with: %s rewind %s 1\n", brand.Name, client.CommandTarget(f.host.Name, f.s.ID))
+	say(cmd, "Rewound %s on %s to checkpoint %d (%s).\n", sessName, shown(f.host.Name), idx, showCheckpointTime(chosen.CreatedAt))
+	say(cmd, "Undo with: %s rewind %s 1\n", brand.Name, client.CommandTarget(f.host.Name, f.s.ID))
 	return nil
 }
 
@@ -230,7 +230,7 @@ func confirmRewind(p *prompter, sessName string, idx int, chosen api.CheckpointM
 	return nil
 }
 
-func printRewindList(hostName string, s client.Session, res api.CheckpointsResult, asJSON bool) error {
+func printRewindList(cmd *cobra.Command, hostName string, s client.Session, res api.CheckpointsResult, asJSON bool) error {
 	if asJSON {
 		items := make([]schema.Checkpoint, len(res.Checkpoints))
 		for i, cp := range res.Checkpoints {
@@ -253,6 +253,13 @@ func printRewindList(hostName string, s client.Session, res api.CheckpointsResul
 			Checkpoints: items,
 			CurrentRefs: cloneStringMap(res.CurrentRefs),
 		})
+	}
+	if len(res.Checkpoints) == 0 {
+		say(cmd, "No checkpoints yet for %s on %s.\n", shown(nameOf(s)), shown(hostName))
+		if res.Paused != "" {
+			say(cmd, "Checkpoints paused: %s.\n", shown(res.Paused))
+		}
+		return nil
 	}
 	var b strings.Builder
 	writeCheckpointList(&b, hostName, s, res)

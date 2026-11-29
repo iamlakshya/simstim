@@ -107,6 +107,43 @@ func TestRewindCLIListConfirmExecuteAndErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("rewind -y prints confirmation to stderr and leaves stdout empty", func(t *testing.T) {
+		out, errOut, err := runApart(t, "rewind", "box/auth-fix", "2", "-y")
+		if err != nil {
+			t.Fatalf("rewind 2 -y: %v", err)
+		}
+		if out != "" {
+			t.Errorf("rewind 2 -y stdout = %q, want empty", out)
+		}
+		if !strings.Contains(errOut, "Rewound auth-fix on box to checkpoint 2") ||
+			!strings.Contains(errOut, "Undo with: "+brand.Name+" rewind box/"+sess.ID+" 1") {
+			t.Errorf("rewind 2 -y stderr =\n%s", errOut)
+		}
+	})
+
+	t.Run("empty checkpoint list prints notice to stderr and leaves stdout empty", func(t *testing.T) {
+		orig := tr.Answers[api.OpCheckpoints]
+		tr.Answers[api.OpCheckpoints] = api.CheckpointsResult{
+			ID:      sess.ID,
+			Name:    sess.Name,
+			MaxKeep: 10,
+			Paused:  "low disk",
+		}
+		t.Cleanup(func() { tr.Answers[api.OpCheckpoints] = orig })
+
+		out, errOut, err := runApart(t, "rewind", "box/auth-fix", "--list")
+		if err != nil {
+			t.Fatalf("rewind --list empty: %v", err)
+		}
+		if out != "" {
+			t.Errorf("rewind --list empty stdout = %q, want empty", out)
+		}
+		if !strings.Contains(errOut, "No checkpoints yet for auth-fix on box.") ||
+			!strings.Contains(errOut, "Checkpoints paused: low disk.") {
+			t.Errorf("rewind --list empty stderr =\n%s", errOut)
+		}
+	})
+
 	t.Run("rewind -y --json validates against schema", func(t *testing.T) {
 		rawJSON := okJSON(t, "rewind", "box/auth-fix", "2", "-y", "--json")
 		if err := schema.ValidateCLIOutput("rewind", []byte(rawJSON)); err != nil {
