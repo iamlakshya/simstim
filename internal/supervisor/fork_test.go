@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -421,6 +422,9 @@ func TestSupervisorForkMicroVMFreezeRenewalAndFailure(t *testing.T) {
 // running sandbox stops a writer running in a secondary shell session's own
 // process group during the copy, and resumes it after thaw (isolation plan P5.1).
 func TestSupervisorForkFreezesShellWriterInOwnProcessGroup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("freezing a process tree needs Linux cgroups")
+	}
 	h := hosttest.New(t)
 	home := h.Home
 	helperExe, err := os.Executable()
@@ -541,6 +545,9 @@ func TestSupervisorForkFreezesShellWriterInOwnProcessGroup(t *testing.T) {
 //   - renames refs/heads/<brand>/<parentID>/work -> refs/heads/<brand>/<childID>/work
 //   - each child's commit lands on refs/heads/<brand>/<childID>/work and `pull` fetches it.
 func TestSupervisorForkEndToEndTestAgentAndPull(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("freezing a process tree needs Linux cgroups")
+	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
