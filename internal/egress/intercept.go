@@ -358,6 +358,14 @@ func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 	if !ok {
 		return nil
 	}
+	if state.upReader != nil {
+		if _, _, _, exceeded := state.upReader.snapshot(); exceeded {
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			return errUploadBudgetExceeded
+		}
+	}
 	mintedCount := 0
 	if state.boundHost && s.Mint != nil && resp.Body != nil && resp.Body != http.NoBody {
 		data, err := WrapDecodedResponse(resp, MaxDecodedBodyBytes)

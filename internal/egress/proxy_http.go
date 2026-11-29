@@ -216,20 +216,31 @@ func (s *Server) applyHTTPBoundSecrets(r *http.Request, host string, port int, m
 	return secName, boundHost, nil
 }
 
+func (s *Server) httpUploadBudgetRefusal(resp *http.Response, ctx *goproxy.ProxyCtx, meta httpAuditMeta) *http.Response {
+	if meta.upReader == nil {
+		return nil
+	}
+	uploaded, used, limit, exceeded := meta.upReader.snapshot()
+	if !exceeded && (resp != nil || !errors.Is(ctx.Error, errUploadBudgetExceeded)) {
+		return nil
+	}
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	body := uploadBudgetMessage(s.Engine.Session(), meta.host, used, limit)
+	s.auditUploadBudget(meta.host, meta.port, string(ModeHTTP), meta.method, meta.path, uploaded, 0, used, limit)
+	return textResponse(ctx.Req, http.StatusForbidden, body+"\n")
+}
+
 func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
 	meta, ok := ctx.UserData.(httpAuditMeta)
 	if !ok {
 		return resp
 	}
+	if refusal := s.httpUploadBudgetRefusal(resp, ctx, meta); refusal != nil {
+		return refusal
+	}
 	if resp == nil {
-		if meta.upReader != nil {
-			uploaded, used, limit, exceeded := meta.upReader.snapshot()
-			if exceeded || errors.Is(ctx.Error, errUploadBudgetExceeded) {
-				body := uploadBudgetMessage(s.Engine.Session(), meta.host, used, limit)
-				s.auditUploadBudget(meta.host, meta.port, string(ModeHTTP), meta.method, meta.path, uploaded, 0, used, limit)
-				return textResponse(ctx.Req, http.StatusForbidden, body+"\n")
-			}
-		}
 		why := "upstream error"
 		if ctx.Error != nil {
 			why = ctx.Error.Error()

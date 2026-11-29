@@ -43,6 +43,11 @@ func newInterceptHarness(t *testing.T, cfg Config, trustUpstream bool) *intercep
 	t.Helper()
 	h := &interceptHarness{}
 	h.upstream = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				return
+			}
+		}
 		h.upstreamHits.Add(1)
 		w.Header().Set("X-Upstream-Proto", r.Proto)
 		w.WriteHeader(http.StatusOK)

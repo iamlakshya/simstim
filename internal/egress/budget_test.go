@@ -558,3 +558,70 @@ func TestUploadBudgetHTTPForwardProxy(t *testing.T) {
 		t.Errorf("4KiB POST = %d %q, want 403 with Try: hint", resp.StatusCode, body)
 	}
 }
+
+func TestUploadBudgetEarlyUpstreamResponseRefused(t *testing.T) {
+	// An upstream that writes 200 OK after reading only the permitted prefix
+	// (without waiting for EOF on the rest of the body) must not mask a tripped
+	// uploadBudgetReader behind HTTP 200.
+	var received atomic.Int64
+	upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := make([]byte, 1024)
+		n, _ := io.ReadFull(r.Body, buf)
+		received.Add(int64(n))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "early-ok")
+	}))
+	t.Cleanup(upSrv.Close)
+
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakePub := ip4(93, 184, 216, 34)
+	res := &countingResolver{ips: map[string][]netip.Addr{"early.example": {fakePub}}}
+	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, upSrv.Listener.Addr().String())
+	}
+	eng, err := NewEngine(Config{
+		Session: "devbox/http-early",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Allow: []string{"early.example:80"}, UploadBudget: "1K"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(ServerOptions{
+		Engine: eng,
+		Addrs:  ap,
+		Dialer: &SafeDialer{Addrs: ap, Resolver: res, Dial: dial},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxySrv := httptest.NewServer(srv)
+	t.Cleanup(proxySrv.Close)
+
+	proxyURL, err := url.Parse(proxySrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc := &http.Client{
+		Transport: &http.Transport{
+			Proxy:           http.ProxyURL(proxyURL),
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
+
+	resp, err := hc.Post("http://early.example/put", "application/octet-stream", bytes.NewReader(bytes.Repeat([]byte("z"), 2048)))
+	if err != nil {
+		t.Fatalf("early-reply POST: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "upload budget") {
+		t.Fatalf("early-reply POST = %d %q, want 403 upload budget", resp.StatusCode, string(body))
+	}
+	if got := received.Load(); got > 1024 {
+		t.Fatalf("upstream received %d bytes, want <= 1024", got)
+	}
+}
