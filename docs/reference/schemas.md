@@ -510,7 +510,11 @@ Connect and round-trip latency measurements for one host.
 | `v` | `const 1` | yes | Schema version number (1). |
 | `connect_ms` | `integer` | yes | Time to establish the connection in milliseconds. |
 | `host` | `string` | yes | Saved host name. |
+| `path` | `object` | no | Resolved SSH or machine transport path. |
 | `round_trip_ms` | `integer` | yes | Bridge round-trip time in milliseconds. |
+| `samples` | `object` | no | Multi-ping latency and loss summary when `--samples` is used. |
+| `upload` | `object` | no | Timed upload throughput when `--speed` is used. |
+| `verdict` | `object` | no | Prioritised link health verdict and optional next step. |
 
 ## `host_upgrade`
 

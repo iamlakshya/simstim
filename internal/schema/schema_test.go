@@ -264,6 +264,38 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		t.Errorf("policy_snapshot = %s (%v), want \"lan\":false", rawSnap, err)
 	}
 
+	// HostTestResult remains v1 and accepts both minimal and extended payloads.
+	extendedHostTest := schema.HostTestResult{
+		V:           schema.Version,
+		Host:        "my-vps",
+		ConnectMS:   12,
+		RoundTripMS: 3,
+		Path: &schema.LinkPath{
+			Kind:      "tailnet",
+			Summary:   "tailnet (relayed via fra)",
+			Hostname:  "my-vps.example-tailnet.ts.net",
+			Tailscale: &schema.TailscalePath{Mode: "relayed", Relay: "fra", Peer: "my-vps.example-tailnet.ts.net"},
+		},
+		Samples: &schema.LinkSamples{
+			Sent: 5, Received: 5, Lost: 0, LossPct: 0,
+			MinMS: 2, MedianMS: 3, P95MS: 5, MaxMS: 6, JitterMS: 2,
+		},
+		Upload: &schema.LinkSpeed{
+			Bytes: 4 << 20, DurationMS: 400, Mbps: 83.9, MiBPerSec: 10.0,
+		},
+		Verdict: &schema.LinkVerdict{
+			Status: "warn", Summary: "relayed via fra",
+			Try: "check that UDP is open so Tailscale can connect directly",
+		},
+	}
+	rawExtHostTest, err := json.Marshal(extendedHostTest)
+	if err != nil {
+		t.Fatalf("marshal extended host_test: %v", err)
+	}
+	if err := schema.ValidateCLIOutput("host_test", rawExtHostTest); err != nil {
+		t.Errorf("extended host_test failed validation: %v\n%s", err, rawExtHostTest)
+	}
+
 	// Extra unknown keys added in future releases must remain valid.
 	future := []byte(`{"v":1,"helper":"0.3.0","protocol":"1.0","version":"0.3.0","build_commit":"abc123"}`)
 	if err := schema.Validate("version", future); err != nil {
@@ -280,6 +312,7 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		{"version", `{"v":1,"helper":"0.2.0"}`},
 		{"ports", `{"v":1,"host":"box","id":"1","session":"app","ports":null}`},
 		{"session", `{"v":1,"host":"box","id":"1","alive":"yes","cols":80,"rows":24}`},
+		{"host_test", `{"v":1,"host":"box","connect_ms":10,"round_trip_ms":2,"samples":null}`},
 		{"host_doctor", `{"v":1,"hostname":"box","os":"linux","arch":"amd64","cpus":2,"mem_total":1,"disk_free":1,"version":"0.2.0","user":"dev","agents":{},"checks":[],"memory_max":1,"fixes":null}`},
 	}
 	for _, tc := range invalidCases {

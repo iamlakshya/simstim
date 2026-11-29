@@ -10,12 +10,14 @@ Check that a host answers, and how fast.
 simstim host test <host> [flags]
 ```
 
-Checks that a host answers and prints its connect and round-trip times. With `--reconnect`, closes the shared SSH connection first and tests a new one.
+Checks that a host answers, prints its connect and round-trip times, names the SSH path (direct, ProxyJump chain, ProxyCommand such as IAP or SSM, or Tailscale direct vs relayed when `tailscale` is installed) and prints a verdict. With `--samples`, sends multiple bridge pings and reports the median, 95th percentile, maximum and loss. With `--speed`, times an upload over the transport. With `--reconnect`, closes the shared SSH connection first and tests a new one.
 
 ## Examples
 
 ```sh
 simstim host test my-vps
+simstim host test my-vps --samples 50
+simstim host test my-vps --samples 50 --speed
 simstim host test my-vps --reconnect
 simstim host test my-vps --json
 ```
@@ -26,6 +28,8 @@ simstim host test my-vps --json
 | --- | --- |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--reconnect` | close the shared SSH connection first, then test a new one |
+| `--samples <int>` | number of bridge ping samples to measure (1 to 500) (default: `1`) |
+| `--speed` | time an upload over the host transport |
 
 ## Flags from the parent command
 

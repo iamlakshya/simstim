@@ -272,3 +272,78 @@ func mapHostPrepared(p *client.HostPrepared) *schema.HostPrepared {
 		Runtime:        p.Runtime,
 	}
 }
+
+func mapHostTestResult(r client.LinkReport) schema.HostTestResult {
+	return schema.HostTestResult{
+		V:           schema.Version,
+		ConnectMS:   r.ConnectMS,
+		Host:        r.Host,
+		RoundTripMS: r.RoundTripMS,
+		Path:        mapLinkPath(r.Path),
+		Samples:     mapLinkSamples(r.Samples),
+		Upload:      mapLinkSpeed(r.Upload),
+		Verdict:     mapLinkVerdict(r.Verdict),
+	}
+}
+
+func mapLinkPath(p *client.LinkPath) *schema.LinkPath {
+	if p == nil {
+		return nil
+	}
+	out := &schema.LinkPath{
+		Kind:      p.Kind,
+		Summary:   p.Summary,
+		Hostname:  p.Hostname,
+		ProxyJump: slices.Clone(p.ProxyJump),
+		ProxyTool: p.ProxyTool,
+		ProxyBin:  p.ProxyBin,
+	}
+	if p.Tailscale != nil {
+		out.Tailscale = &schema.TailscalePath{
+			Mode:  p.Tailscale.Mode,
+			Relay: p.Tailscale.Relay,
+			Peer:  p.Tailscale.Peer,
+		}
+	}
+	return out
+}
+
+func mapLinkSamples(s *client.LinkSamples) *schema.LinkSamples {
+	if s == nil {
+		return nil
+	}
+	return &schema.LinkSamples{
+		Sent:     s.Sent,
+		Received: s.Received,
+		Lost:     s.Lost,
+		LossPct:  s.LossPct,
+		MinMS:    s.MinMS,
+		MedianMS: s.MedianMS,
+		P95MS:    s.P95MS,
+		MaxMS:    s.MaxMS,
+		JitterMS: s.JitterMS,
+	}
+}
+
+func mapLinkSpeed(u *client.LinkSpeed) *schema.LinkSpeed {
+	if u == nil {
+		return nil
+	}
+	return &schema.LinkSpeed{
+		Bytes:      u.Bytes,
+		DurationMS: u.DurationMS,
+		Mbps:       u.Mbps,
+		MiBPerSec:  u.MiBPerSec,
+	}
+}
+
+func mapLinkVerdict(v client.LinkVerdict) *schema.LinkVerdict {
+	if v.Status == "" && v.Summary == "" && v.Try == "" {
+		return nil
+	}
+	return &schema.LinkVerdict{
+		Status:  v.Status,
+		Summary: v.Summary,
+		Try:     v.Try,
+	}
+}

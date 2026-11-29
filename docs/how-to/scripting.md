@@ -120,7 +120,7 @@ The other commands print these shapes. Each object at the top also has `"v": 1`:
 | `doctor` | `checks`, each with `name`, `ok`, `detail` and `fix`, and `fixes`, each with `id`, `problem`, `action` and `command` |
 | `host ls` | An array of hosts, with the keys of `hosts.toml`: `name`, `ssh`, `ssh_config`, `labels`, `provider`, `machine` and `secrets` |
 | `host show` | Host details: `reachable`, `trusted`, `wall_floor`, `session_count`, `info` (including `agent_versions`) and `sandbox` probe |
-| `host test` | `host`, `connect_ms` and `round_trip_ms` |
+| `host test` | `host`, `connect_ms`, `round_trip_ms`, `path`, `verdict`, plus `samples` (with `--samples`) and `upload` (with `--speed`) |
 | `host upgrade` | Helper and sandbox runtime install or verification status on the host |
 | `host restore` | `host`, and `results`: each with `id`, `name`, `action` and `why` |
 | `host status` | `host`, `state`, `provider` and `id` for a host that `host create` made, or `host` and `output` with a provider script's output |

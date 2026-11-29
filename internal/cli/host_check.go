@@ -22,55 +22,6 @@ import (
 // hostRouteFunc resolves a host's SSH route from `ssh -G`. Tests may replace it.
 var hostRouteFunc = client.HostRoute
 
-func hostTestCmd() *cobra.Command {
-	var asJSON, reconnect bool
-	cmd := &cobra.Command{
-		Use:   "test <host>",
-		Short: "Check that a host answers, and how fast",
-		Long: "Checks that a host answers and prints its connect and round-trip times.\n" +
-			"With --reconnect, closes the shared SSH connection first and tests a new one.",
-		Example: "  " + brand.Name + " host test my-vps\n" +
-			"  " + brand.Name + " host test my-vps --reconnect\n" +
-			"  " + brand.Name + " host test my-vps --json",
-		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			h, err := client.FindHost(args[0])
-			if err != nil {
-				return err
-			}
-			if reconnect {
-				(&client.SSH{Host: h}).ExitMaster(cmd.Context())
-			}
-			start := time.Now()
-			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
-			defer cancel()
-			conn, err := client.Dial(ctx, h, true)
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			connect := time.Since(start)
-			rt, err := conn.RoundTrip(ctx)
-			if err != nil {
-				return err
-			}
-			if asJSON {
-				return printJSON(schema.HostTestResult{
-					V:           schema.Version,
-					ConnectMS:   connect.Milliseconds(),
-					Host:        h.Name,
-					RoundTripMS: rt.Milliseconds(),
-				})
-			}
-			printf("%s answers: connect %s, round trip %s\n", h.Name, connect.Round(time.Millisecond), rt.Round(time.Millisecond))
-			return nil
-		},
-	}
-	addJSON(cmd, &asJSON)
-	cmd.Flags().BoolVar(&reconnect, "reconnect", false, "close the shared SSH connection first, then test a new one")
-	return cmd
-}
-
 func hostDoctorCmd() *cobra.Command {
 	var asJSON, fix, yes bool
 	cmd := &cobra.Command{

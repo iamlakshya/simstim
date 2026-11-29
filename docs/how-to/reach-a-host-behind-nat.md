@@ -168,3 +168,10 @@ Possible values:
 | `route: proxy command` | Connected through an OpenSSH `ProxyCommand` (such as GCP IAP or AWS SSM) |
 
 The launcher's host details line and host details sheet show the same route.
+
+To check the live link itself — jitter, loss, upload speed, the full `ProxyJump` chain, proxy tools such as GCP IAP or AWS SSM, and whether a Tailscale peer is direct or relayed when `tailscale` is installed — run `host test`:
+
+<!-- test: help (needs a saved host) -->
+```sh
+simstim host test office-box --samples 50 --speed
+```

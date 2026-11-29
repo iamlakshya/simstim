@@ -17,7 +17,7 @@ simstim doctor terminal
 
 - `doctor` checks this computer: `ssh`, the config files, and the commands of your [secrets](secrets.md).
 - `doctor terminal` asks your terminal what it supports: the keyboard protocol, colours, synchronized output.
-- `host test` says whether the host answers, and how fast.
+- `host test` says whether the host answers, how fast, and which SSH path it uses (direct, `ProxyJump` chain, `ProxyCommand` such as GCP IAP or AWS SSM, or Tailscale direct vs relayed when `tailscale` is installed), ending with a verdict and a `Try:` hint when something is wrong. Add `--samples 50` for median, 95th percentile, maximum and loss over the bridge's ping, and `--speed` to time an upload.
 - `host doctor` checks the host: the helper, systemd and linger, the session sockets, sandboxes (bubblewrap, unprivileged user namespaces, Landlock, seccomp, Ubuntu's AppArmor restriction and `/dev/kvm`), runtime pin ages and support dates, known-bad runtime advisories, the agents, and memory. It warns when the host has less memory than an agent's docs ask for ([memory](memory.md#check-that-the-host-fits-the-agent)). For a Lima VM, it also checks whether the VM can reach your computer's loopback services ([create a host](create-a-host.md#your-macs-loopback-services)). When Lima's `override.yaml` keeps that path open, its Try line names the file. When the VM's settings changed while it ran, the Try line asks you to stop and start the VM. With `--json`, the full sandbox probe appears under `sandbox`.
 
 ## Let the doctor fix it
@@ -53,7 +53,7 @@ The doctor never uses sudo. When a fix needs root, for example linger on some ho
 | `cannot reach my-server` | Run `ssh my-server true`. If that fails, the problem is in SSH, not here. |
 | Asked for a password every time | Load your key into an SSH agent, or use a key without a passphrase for this host. |
 | A key does nothing in the agent | `simstim doctor keys` shows what your terminal sends. Some terminals keep keys for themselves. |
-| Typing in a session lags now and then | Look at the round trip in the launcher. Two numbers with the second in yellow, such as `31/100ms`, mean an uneven link. Some keys then wait much longer than the first number says. That points to the network, such as Wi-Fi or a VPN. [Tracing typing lag](../contributing/debug-trace.md) shows where a key waits. |
+| Typing in a session lags now and then | Run `simstim host test my-server --samples 50 --speed` to see median, p95, max, loss, upload speed, the SSH or Tailscale path (direct vs relayed) and a verdict. In the launcher, two round-trip numbers with the second in yellow, such as `31/100ms`, also mean an uneven link. [Tracing typing lag](../contributing/debug-trace.md) shows where a key waits. |
 | An agent is "not installed" (unwalled host or `--wall none`) | `simstim agents install <agent> my-server` runs its installer in a session ([install agents](install-agents.md)). An agent installed by hand must be on your `PATH` in a login shell. Walled hosts run pinned releases automatically and never need `agents install`. |
 | An agent asks you to log in | Run its own login in a session; `host doctor` prints the command. |
 | Sessions stop when you log out | Linger is off: `host doctor` says so, and `host doctor --fix` turns it on. |

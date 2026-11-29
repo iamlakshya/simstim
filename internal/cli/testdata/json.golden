@@ -145,7 +145,15 @@
   "v": 1,
   "connect_ms": "<connect_ms>",
   "host": "box",
-  "round_trip_ms": "<round_trip_ms>"
+  "round_trip_ms": "<round_trip_ms>",
+  "path": {
+    "kind": "hosttest",
+    "summary": "hosttest"
+  },
+  "verdict": {
+    "status": "good",
+    "summary": "steady link"
+  }
 }
 == host restore box --json
 {

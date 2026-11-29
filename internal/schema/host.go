@@ -357,14 +357,6 @@ type HostDefaultResult struct {
 	Source      string `json:"source" jsonschema:"Where the default came from: env, config or empty."`
 }
 
-// HostTestResult is the output of `host test --json`.
-type HostTestResult struct {
-	V           int    `json:"v" jsonschema:"Schema version number (1)."`
-	ConnectMS   int64  `json:"connect_ms" jsonschema:"Time to establish the connection in milliseconds."`
-	Host        string `json:"host" jsonschema:"Saved host name."`
-	RoundTripMS int64  `json:"round_trip_ms" jsonschema:"Bridge round-trip time in milliseconds."`
-}
-
 // RuntimeInstalledFile describes one verified runtime file on a host.
 type RuntimeInstalledFile struct {
 	Kind            string `json:"kind" jsonschema:"Runtime artefact kind."`
