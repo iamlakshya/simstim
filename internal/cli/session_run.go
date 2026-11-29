@@ -215,6 +215,7 @@ func dialAndPrepareNew(cmd *cobra.Command, settings, rawSettings client.Settings
 	if err != nil {
 		return nil, err
 	}
+	client.DrainPendingPolicyForHost(ctx, m.host, conn, nil)
 	fail := func(err error) (*resolvedNewSession, error) {
 		conn.Close()
 		return nil, err

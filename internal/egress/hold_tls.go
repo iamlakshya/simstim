@@ -85,7 +85,7 @@ func (s *Server) waitExplicitHold(ctx context.Context, host string, port int, mo
 				outMode = ModeIntercept
 			}
 		}
-		return Decision{Action: ActionAllow, Mode: outMode, Rule: res.Rule}, "", true
+		return Decision{Action: ActionAllow, Mode: outMode, Rule: res.Rule, snap: res.snap}, "", true
 	case HoldTimedOut:
 		body := HoldWaitHint(s.Engine.Session(), host, port)
 		s.emitAudit(AuditEvent{
@@ -122,7 +122,7 @@ func (s *Server) waitTransparentHold(ctx context.Context, clientConn net.Conn, h
 		if ic, _ := s.Engine.ShouldIntercept(host, port); ic {
 			mode = ModeIntercept
 		}
-		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule}, true
+		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule, snap: res.snap}, true
 	case HoldTimedOut:
 		body := HoldWaitHint(s.Engine.Session(), host, port)
 		s.emitAudit(AuditEvent{

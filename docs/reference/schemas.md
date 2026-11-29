@@ -27,6 +27,9 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`policy_remove`](#policy_remove) | `v1` | `stable` | `object` | `policy rm` | Result of removing or previewing removal of a policy rule from config or host layers. |
 | [`policy_decision`](#policy_decision) | `v1` | `stable` | `object` | `policy check` | Deciding rule, layer and action for a target evaluated against merged policy. |
 | [`policy_log`](#policy_log) | `v1` | `stable` | `array\|stream` | `policy log`, `policy log --follow` | One trusted audit log entry from a walled session. |
+| [`policy_apply`](#policy_apply) | `v1` | `stable` | `object` | `policy apply` | Preview or live push of changed policy files to running sandboxes. |
+| [`policy_lockdown`](#policy_lockdown) | `v1` | `stable` | `object` | `policy lockdown` | Result of enabling or lifting host-wide sandbox lockdown. |
+| [`policy_learn`](#policy_learn) | `v1` | `stable` | `object` | `policy learn` | Proposed and written allow rules learned from a session's audit log. |
 | [`image`](#image) | `v1` | `stable` | `array\|object` | `image ls`, `image pull`, `image rm` | One converted OCI session image record stored on a host. |
 | [`doctor`](#doctor) | `v1` | `stable` | `object` | `doctor` | Checks and available or applied fixes on this computer. |
 | [`host`](#host) | `v1` | `stable` | `array` | `host ls` | Canonical snake_case representation of one saved host from hosts.toml. |
@@ -115,6 +118,7 @@ One session object with its host, immutable host/id address and active fields.
 | `last_activity_at` | `string (date-time)` | no | UTC timestamp of last terminal activity. |
 | `last_attached_at` | `string (date-time)` | no | UTC timestamp of last client attach. |
 | `layers_hash` | `string` | no | SHA-256 hash of merged policy layers. |
+| `lockdown` | `boolean` | no | Whether host-wide lockdown is active on this session. |
 | `max_run_seconds` | `integer` | no | Maximum unattended run duration in seconds. |
 | `memory_current` | `integer` | no | Current memory usage in bytes. |
 | `memory_max` | `integer` | no | Configured memory cap in bytes. |
@@ -130,6 +134,7 @@ One session object with its host, immutable host/id address and active fields.
 | `reason` | `string` | no | Reason for the current state. |
 | `remove_on_exit` | `boolean` | no | Whether the session was started with `--rm`. |
 | `repo` | `string` | no | Associated repository origin. |
+| `repo_sections` | `array<string>` | no | Matched repository policy section names. |
 | `rows` | `integer` | yes | Terminal height in rows. |
 | `sandbox_of` | `string` | no | Primary session ID when sharing another session's sandbox. |
 | `screen` | `array<string>` | no | Rendered plain-text screen lines (included by show `--screen`). |
@@ -388,6 +393,8 @@ Result of adding or previewing a policy allow or deny rule.
 | `dry_run` | `boolean` | no | Whether the command previewed without applying. |
 | `rule` | `object` | yes | Added or previewed policy rule. |
 | `snapshot` | `object` | no | Updated live session policy snapshot. |
+| `unreached` | `array<string>` | no | Hosts that could not be reached and queued for next contact. |
+| `updated` | `array<object>` | no | Running sandboxes updated immediately by policy.replace. |
 | `when` | `string` | no | When the rule takes effect: now or next_start. |
 
 ## `policy_remove`
@@ -407,7 +414,9 @@ Result of removing or previewing removal of a policy rule from config or host la
 | `layer` | `string` | yes | Policy layer label. |
 | `removed` | `string` | no | Rule target or ID removed. |
 | `target` | `string` | no | Requested target in dry-run previews. |
-| `when` | `string` | no | When the removal takes effect (next_start). |
+| `unreached` | `array<string>` | no | Hosts that could not be reached and queued for next contact. |
+| `updated` | `array<object>` | no | Running sandboxes updated immediately by policy.replace. |
+| `when` | `string` | no | When the removal takes effect: now or next_start. |
 
 ## `policy_decision`
 
@@ -506,6 +515,63 @@ Structured fields inside `policy_log.detail` by door. Unset fields are omitted.
 | `tokens` | `object` | no | Model API token counts for gateway requests. |
 | `up_bytes` | `integer` | no | Bytes sent upstream. |
 | `usage_kind` | `string` | no | How token counts were obtained: reported or estimate. |
+
+## `policy_apply`
+
+Preview or live push of changed policy files to running sandboxes.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/policy_apply.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `policy apply`
+- **Inspect:** `simstim api schema policy_apply`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `changes` | `array<object>` | yes | Running sandboxes whose local policy files differ. |
+| `dry_run` | `boolean` | no | Whether the command previewed without sending. |
+| `failed` | `array<object>` | no | Sandboxes whose policy.replace failed. |
+| `unreached` | `array<string>` | no | Hosts that could not be reached. |
+| `updated` | `array<object>` | no | Sandboxes updated by policy.replace. |
+
+## `policy_lockdown`
+
+Result of enabling or lifting host-wide sandbox lockdown.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/policy_lockdown.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `policy lockdown`
+- **Inspect:** `simstim api schema policy_lockdown`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `enabled` | `boolean` | yes | Whether lockdown is active after the command. |
+| `hosts` | `array<object>` | yes | Per-host lockdown outcomes. |
+| `unreached` | `array<string>` | no | Hosts that could not be reached. |
+
+## `policy_learn`
+
+Proposed and written allow rules learned from a session's audit log.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/policy_learn.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `policy learn`
+- **Inspect:** `simstim api schema policy_learn`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `dry_run` | `boolean` | no | Whether the command previewed without writing. |
+| `layer` | `string` | yes | Target policy layer label. |
+| `proposals` | `array<object>` | yes | Proposed rules extracted from the audit log. |
+| `session` | `string` | yes | Source session address in host/id form. |
+| `unreached` | `array<string>` | no | Hosts that could not be reached. |
+| `updated` | `array<object>` | no | Running sandboxes updated immediately. |
+| `written` | `array<object>` | no | Rules written to the target layer. |
 
 ## `image`
 

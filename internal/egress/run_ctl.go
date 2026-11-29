@@ -169,6 +169,7 @@ func handleCtlPush(req proto.Request, srv *Server, apply func(string) error) pro
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a repository such as github.com/owner/repo"}}
 	}
 	srv.Holds.ReconcilePolicy(true)
+	srv.CloseDisallowedFlows()
 	res, _ := json.Marshal(srv.Holds.Snapshot())
 	return proto.Response{ID: req.ID, OK: true, Result: res}
 }
@@ -186,11 +187,13 @@ func handleCtlAllow(req proto.Request, srv *Server) proto.Response {
 		err = srv.Engine.AllowFor(a.Target, *a.ExpiresAt)
 		if err == nil {
 			srv.Holds.ReconcilePolicy(true)
+			srv.CloseDisallowedFlows()
 		}
 	default:
 		err = srv.Engine.Allow(a.Target)
 		if err == nil {
 			srv.Holds.ReconcilePolicy(true)
+			srv.CloseDisallowedFlows()
 		}
 	}
 	if err != nil {
@@ -213,6 +216,7 @@ func handleCtlDeny(req proto.Request, srv *Server) proto.Response {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid host, host:port or CIDR"}}
 	}
 	srv.Holds.ReconcilePolicy(true)
+	srv.CloseDisallowedFlows()
 	res, _ := json.Marshal(srv.Holds.Snapshot())
 	return proto.Response{ID: req.ID, OK: true, Result: res}
 }
@@ -233,6 +237,7 @@ func handleCtlRemove(req proto.Request, srv *Server) proto.Response {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "not_found", Message: fmt.Sprintf("no removable session rule matches %q", a.Target), Hint: "List active rules with policy ls"}}
 	}
 	srv.Holds.ReconcilePolicy(true)
+	srv.CloseDisallowedFlows()
 	res, _ := json.Marshal(srv.Holds.Snapshot())
 	return proto.Response{ID: req.ID, OK: true, Result: res}
 }
@@ -284,21 +289,9 @@ func handleCtlReload(req proto.Request, srv *Server) proto.Response {
 	if err != nil {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the policy TOML"}}
 	}
-	nextCl, err := srv.buildClassifierFor(cfg.Network.Unknown, cfg.Classifier, srv.judgeOverride, srv.judgeTLS, srv.transJudgeWait)
-	if err != nil {
-		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the [classifier] fields"}}
-	}
-	if err := srv.Engine.Reload(cfg); err != nil {
-		if nextCl != nil {
-			nextCl.Close()
-		}
+	if err := srv.ReloadPolicy(cfg); err != nil {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the policy fields"}}
 	}
-	srv.Addrs.RefreshHostAddrs()
-	srv.UploadBudget.SetLimit(srv.Engine.UploadBudget())
-	srv.swapClassifier(nextCl)
-	srv.Holds.ReconcilePolicy(true)
-	srv.resetClassifierRefusals()
 	res, _ := json.Marshal(srv.Holds.Snapshot())
 	return proto.Response{ID: req.ID, OK: true, Result: res}
 }

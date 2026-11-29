@@ -12,32 +12,8 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"strconv"
-	"sync/atomic"
 	"time"
 )
-
-type interceptStateKey struct{}
-
-type interceptReqState struct {
-	host         string
-	port         int
-	canon        CanonRequest
-	redactedPath string
-	decRule      string
-	decAudit     string
-	secretName   string
-	boundHost    bool
-	upReader     *uploadBudgetReader
-	reqBytes     int64
-	audited      atomic.Bool
-}
-
-type interceptTarget struct {
-	host       string
-	port       int
-	allowSlash bool
-	tunnelDec  Decision
-}
 
 func (s *Server) buildInterceptProxy(tr *http.Transport) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
@@ -99,7 +75,7 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 		tunnelDec:  tunnelDec,
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.serveInterceptedRequest(w, r, target, initialAddrs)
+		s.serveInterceptedRequest(w, r, target, initialAddrs, tlsConn)
 	})
 
 	var serveConn net.Conn
@@ -120,13 +96,24 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 		serveConn = vconn
 	}
 
+	connCtx, connCancel := context.WithCancel(ctx)
+	defer connCancel()
+	unregisterConn, ok := s.registerFlow(&activeFlow{
+		kind: flowInterceptConn, host: host, port: port, oneShot: isOneShotDecision(tunnelDec),
+		decidedSnap: tunnelDec.snap, cancel: connCancel, closers: []io.Closer{tlsConn},
+	})
+	if !ok {
+		return
+	}
+	defer unregisterConn()
+
 	lis := newSingleConnListener(serveConn)
 	httpSrv := &http.Server{
 		Handler:           handler,
 		Protocols:         &protos,
 		IdleTimeout:       60 * time.Second,
 		ReadHeaderTimeout: 15 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		BaseContext:       func(net.Listener) context.Context { return connCtx },
 		ConnState: func(_ net.Conn, st http.ConnState) {
 			if st == http.StateHijacked && vconn != nil {
 				vconn.enablePassthrough()
@@ -136,14 +123,14 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 			}
 		},
 	}
-	stop := context.AfterFunc(ctx, func() {
+	stop := context.AfterFunc(connCtx, func() {
 		_ = httpSrv.Close()
 	})
 	defer stop()
 	_ = httpSrv.Serve(lis)
 }
 
-func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request, target interceptTarget, initialAddrs []netip.Addr) {
+func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request, target interceptTarget, initialAddrs []netip.Addr, conn io.Closer) {
 	allowSlash := !s.Engine.HasPathRule(target.host, target.port)
 	canon, err := CanonicalizeRequest(r, target.host, target.port, "https", allowSlash)
 	if err != nil {
@@ -165,34 +152,8 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 	}
 
 	redactedPath := s.Redactor.Path(canon.Path)
-	dec := s.Engine.DecideHTTP(Request{
-		Host:   target.host,
-		Port:   target.port,
-		Method: canon.Method,
-		Path:   canon.Path,
-		Header: r.Header,
-	})
-	if dec.Action != ActionAllow && (dec.Rule == "unknown:ask" || dec.Rule == "unknown:classify") && target.tunnelDec.Action == ActionAllow {
-		dec = target.tunnelDec
-		dec.Mode = ModeIntercept
-	}
-	if dec.Action == ActionAllow {
-		if denyDec, denied := s.checkClassifierPath(target.host, canon.Method, canon.Path, dec.Rule, target.tunnelDec.Rule); denied {
-			dec = denyDec
-		}
-	}
-	if dec.Action != ActionAllow {
-		drainSmallBody(r)
-		body := dec.Why
-		if body == "" {
-			body = s.denyBody(target.host, target.port, dec)
-		}
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: target.host, Port: target.port, Mode: string(ModeIntercept),
-			Method: canon.Method, Path: redactedPath,
-			Status: http.StatusForbidden, Rule: dec.Rule, Decision: string(ActionDeny), Why: dec.Why,
-		})
-		http.Error(w, body, http.StatusForbidden)
+	dec, ok := s.decideInterceptRequest(w, r, target, canon, redactedPath)
+	if !ok {
 		return
 	}
 
@@ -248,7 +209,32 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		boundHost:    s.Mint != nil && s.Mint.HasBoundHost(target.host),
 	}
 
-	reqCtx := withCheckedAddrs(r.Context(), addrs)
+	reqCtx, reqCancel := context.WithCancel(r.Context())
+	defer reqCancel()
+	reqFlow := &activeFlow{
+		kind:        flowInterceptReq,
+		host:        target.host,
+		port:        target.port,
+		method:      canon.Method,
+		path:        canon.Path,
+		oneShot:     isOneShotDecision(dec),
+		decidedSnap: dec.snap,
+		cancel:      reqCancel,
+		evicted:     &state.evicted,
+	}
+	if r.ProtoMajor == 1 && conn != nil {
+		// Closing the HTTP/1 TLS conn unblocks net/http's body mutex on eviction.
+		reqFlow.addCloser(conn)
+	}
+	state.flow = reqFlow
+	unregisterReq, ok := s.registerFlow(reqFlow)
+	if !ok {
+		http.Error(w, "denied by policy update", http.StatusForbidden)
+		return
+	}
+	defer unregisterReq()
+
+	reqCtx = withCheckedAddrs(reqCtx, addrs)
 	reqCtx = context.WithValue(reqCtx, interceptStateKey{}, state)
 	reqCopy := r.Clone(reqCtx)
 	if s.Mint != nil {
@@ -279,7 +265,47 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 	} else if !hasInspectedBody && reqCopy.ContentLength > 0 {
 		state.reqBytes = reqCopy.ContentLength
 	}
-	s.interceptProxy.ServeHTTP(w, reqCopy)
+	s.interceptProxy.ServeHTTP(&flowHijackWriter{ResponseWriter: w, flow: reqFlow}, reqCopy)
+}
+
+func (s *Server) decideInterceptRequest(
+	w http.ResponseWriter,
+	r *http.Request,
+	target interceptTarget,
+	canon CanonRequest,
+	redactedPath string,
+) (Decision, bool) {
+	dec := s.Engine.DecideHTTP(Request{
+		Host:   target.host,
+		Port:   target.port,
+		Method: canon.Method,
+		Path:   canon.Path,
+		Header: r.Header,
+	})
+	if dec.Action != ActionAllow && (dec.Rule == "unknown:ask" || dec.Rule == "unknown:classify") && target.tunnelDec.Action == ActionAllow {
+		dec = target.tunnelDec
+		dec.Mode = ModeIntercept
+	}
+	if dec.Action == ActionAllow {
+		if denyDec, denied := s.checkClassifierPath(target.host, canon.Method, canon.Path, dec.Rule, target.tunnelDec.Rule); denied {
+			dec = denyDec
+		}
+	}
+	if dec.Action != ActionAllow {
+		drainSmallBody(r)
+		body := dec.Why
+		if body == "" {
+			body = s.denyBody(target.host, target.port, dec)
+		}
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: target.host, Port: target.port, Mode: string(ModeIntercept),
+			Method: canon.Method, Path: redactedPath,
+			Status: http.StatusForbidden, Rule: dec.Rule, Decision: string(ActionDeny), Why: dec.Why,
+		})
+		http.Error(w, body, http.StatusForbidden)
+		return Decision{}, false
+	}
+	return dec, true
 }
 
 func (s *Server) checkInterceptService(
@@ -411,10 +437,18 @@ func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 			Minted: mintedCount,
 		})
 	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		// Preserve io.ReadWriteCloser on resp.Body so httputil.ReverseProxy can
+		// hijack and relay WebSocket frames, while registering it for eviction.
+		state.flow.addCloser(resp.Body)
+		emit(0)
+		return nil
+	}
 	if resp.Body == nil || resp.Body == http.NoBody {
 		emit(0)
 		return nil
 	}
+	state.flow.addCloser(resp.Body)
 	resp.Body = &auditReadCloser{
 		ReadCloser: resp.Body,
 		onDone:     emit,
@@ -427,6 +461,16 @@ func (s *Server) handleInterceptError(w http.ResponseWriter, r *http.Request, er
 	if !ok {
 		http.Error(w, "egress intercept error", http.StatusBadGateway)
 		return
+	}
+	if state.evicted.Load() {
+		if !state.audited.Swap(true) {
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: state.host, Port: state.port, Mode: string(ModeIntercept),
+				Method: state.canon.Method, Path: state.redactedPath,
+				Status: http.StatusForbidden, Rule: "policy_changed", Decision: string(ActionDeny), Why: "closed by policy update",
+			})
+		}
+		panic(http.ErrAbortHandler)
 	}
 	if state.upReader != nil {
 		uploaded, used, limit, exceeded := state.upReader.snapshot()
@@ -448,18 +492,4 @@ func (s *Server) handleInterceptError(w http.ResponseWriter, r *http.Request, er
 		})
 	}
 	http.Error(w, fmt.Sprintf("egress: upstream request to %s failed: %v. Try: check upstream connectivity and TLS certificates", state.host, err), status)
-}
-
-const maxDrainRejectBodyBytes = 64 << 10
-
-// drainSmallBody reads and discards a small known-length request body before
-// replying with 403/400 on HTTP/1.1 so closing the connection sends a clean
-// TCP FIN rather than a TCP RST that can hide the refusal from strict clients.
-func drainSmallBody(r *http.Request) {
-	if r == nil || r.Body == nil || r.Body == http.NoBody {
-		return
-	}
-	if r.ContentLength > 0 && r.ContentLength <= maxDrainRejectBodyBytes {
-		_, _ = io.CopyN(io.Discard, r.Body, r.ContentLength)
-	}
 }

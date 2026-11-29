@@ -34,13 +34,14 @@ func (m *HoldManager) AnswerOnce(holdID string) error {
 			return err
 		}
 	}
+	snap := m.engine.snap.Load()
 	m.removeHoldLocked(h)
 	m.revision++
 	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	m.mu.Unlock()
 
 	for _, ch := range waiters {
-		ch <- holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + target}
+		ch <- holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + target, snap: snap}
 	}
 	m.drainEmit()
 	return nil
@@ -94,7 +95,7 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 		} else {
 			wakes = append(wakes, wake{
 				waiters: waiters,
-				ans:     holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + r.Raw},
+				ans:     holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + r.Raw, snap: m.engine.snap.Load()},
 			})
 		}
 		m.removeHoldLocked(h)
@@ -232,13 +233,13 @@ func (m *HoldManager) ReconcilePolicy(resetRefusals bool) {
 		// If a --once rule was added via CLI policy allow --once while this
 		// hold has waiting flows, release one flow per available once use.
 		for len(h.waiters) > 0 {
-			raw, consumed := m.engine.consumeOnce(h.host, h.port)
+			raw, snap, consumed := m.engine.consumeOnce(h.host, h.port)
 			if !consumed {
 				break
 			}
 			w := h.waiters[0]
 			h.waiters = h.waiters[1:]
-			wakes = append(wakes, wake{waiters: []chan holdAnswer{w}, ans: holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + raw}})
+			wakes = append(wakes, wake{waiters: []chan holdAnswer{w}, ans: holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + raw, snap: snap}})
 			changed = true
 			if len(h.waiters) == 0 {
 				m.removeHoldLocked(h)

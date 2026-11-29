@@ -114,12 +114,12 @@ func (e *Engine) DecideForFlow(req Request) Decision {
 	if dec.Rule != "unknown:ask" && dec.Rule != "unknown:deny" && dec.Rule != "unknown:classify" {
 		return dec
 	}
-	if raw, ok := e.consumeOnce(host, req.Port); ok {
+	if raw, snap, ok := e.consumeOnce(host, req.Port); ok {
 		mode := ModeSplice
 		if intercept, _ := e.ShouldIntercept(host, req.Port); intercept {
 			mode = ModeIntercept
 		}
-		return Decision{Action: ActionAllow, Mode: mode, Rule: "once:" + raw}
+		return Decision{Action: ActionAllow, Mode: mode, Rule: "once:" + raw, snap: snap}
 	}
 	return dec
 }
@@ -141,13 +141,13 @@ func (e *Engine) DecideHTTPForFlow(req Request) Decision {
 	if dec.Rule != "unknown:ask" && dec.Rule != "unknown:deny" && dec.Rule != "unknown:classify" {
 		return dec
 	}
-	if raw, ok := e.consumeOnce(host, req.Port); ok {
-		return Decision{Action: ActionAllow, Mode: ModeHTTP, Rule: "once:" + raw}
+	if raw, snap, ok := e.consumeOnce(host, req.Port); ok {
+		return Decision{Action: ActionAllow, Mode: ModeHTTP, Rule: "once:" + raw, snap: snap}
 	}
 	return dec
 }
 
-func (e *Engine) consumeOnce(host string, port int) (string, bool) {
+func (e *Engine) consumeOnce(host string, port int) (string, *policySnapshot, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for i := range e.onceRules {
@@ -160,10 +160,10 @@ func (e *Engine) consumeOnce(host string, port int) (string, bool) {
 			if e.onceRules[i].remaining <= 0 {
 				e.onceRules = append(e.onceRules[:i], e.onceRules[i+1:]...)
 			}
-			return raw, true
+			return raw, e.snap.Load(), true
 		}
 	}
-	return "", false
+	return "", nil, false
 }
 
 // RemoveRule removes a session allow, live grant, session deny or --once rule

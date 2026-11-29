@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
@@ -105,16 +107,23 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 		return
 	}
 
+	// Serialize every policy mutation against policy.replace / policy.lockdown
+	// so manifest policy writes and egress reloads never interleave.
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+
 	// Validate and prepare manifest layer persistence (checks locks first).
 	s.mu.Lock()
 	cp := snapshotManifest(s.m)
 	hasLayers := len(cp.Layers) > 0 || s.egress == nil
 	s.mu.Unlock()
+	lockedDown := grant.HasLockdownLayer(cp.Layers)
 
 	var manifestRule api.PolicyRule
+	var tomlDoc string
 	if hasLayers && a.HoldID == "" {
 		var merr error
-		manifestRule, _, merr = host.ApplySessionRuleToManifest(&cp, a)
+		manifestRule, tomlDoc, merr = host.ApplySessionRuleToManifest(&cp, a)
 		if merr != nil {
 			failPolicyError(w, req.ID, merr)
 			return
@@ -127,14 +136,14 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 			return
 		}
 		s.commitManifestPolicy(&cp)
-		detail := api.CleanText(a.Target, 200)
-		if door != api.DefaultPolicyDoor {
-			detail = door + ":" + detail
+		s.audit.Record(AuditEntry{Event: "policy_" + action, Session: s.id, Detail: policyAuditDetail(door, a.Target)})
+		when := "now"
+		if lockedDown && action == "allow" {
+			when = "next_start"
 		}
-		s.audit.Record(AuditEntry{Event: "policy_" + action, Session: s.id, Detail: detail})
 		out := api.PolicyRuleResult{
 			Rule:     manifestRule,
-			When:     "now",
+			When:     when,
 			Snapshot: host.PolicySnapshotFromManifest(&cp),
 		}
 		res, _ := json.Marshal(out)
@@ -142,7 +151,7 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 		return
 	}
 
-	snap, err := s.applyEgressPolicyAdd(action, door, a)
+	snap, err := s.applyLockedOrLivePolicyAdd(lockedDown, action, door, tomlDoc, a)
 	if err != nil {
 		failPolicyError(w, req.ID, err)
 		return
@@ -151,11 +160,38 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 		s.commitManifestPolicy(&cp)
 	}
 	snap = s.enrichPolicySnapshot(snap)
-	detail := api.CleanText(a.Target, 200)
-	if door != api.DefaultPolicyDoor {
-		detail = door + ":" + detail
+	s.audit.Record(AuditEntry{Event: "policy_" + action, Session: s.id, Detail: policyAuditDetail(door, a.Target)})
+	out := api.PolicyRuleResult{
+		Rule:     buildAddedPolicyRule(snap, manifestRule, action, door, a),
+		When:     policyAddWhen(lockedDown, action, door),
+		Snapshot: snap,
 	}
-	s.audit.Record(AuditEntry{Event: "policy_" + action, Session: s.id, Detail: detail})
+	res, _ := json.Marshal(out)
+	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+}
+
+func (s *Supervisor) applyLockedOrLivePolicyAdd(lockedDown bool, action, door, tomlDoc string, a api.PolicyAddArgs) (api.PolicySnapshot, error) {
+	if !lockedDown || action != "allow" {
+		return s.applyEgressPolicyAdd(action, door, a)
+	}
+	if a.HoldID != "" {
+		return api.PolicySnapshot{}, &proto.Error{
+			Code:    "policy_locked",
+			Message: "lockdown is active; session allows are paused",
+			Hint:    brand.Name + " policy lockdown --off",
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if tomlDoc != "" {
+		if err := s.egress.Reload(ctx, tomlDoc); err != nil {
+			return api.PolicySnapshot{}, err
+		}
+	}
+	return s.egress.PolicySnapshot(ctx)
+}
+
+func buildAddedPolicyRule(snap api.PolicySnapshot, manifestRule api.PolicyRule, action, door string, a api.PolicyAddArgs) api.PolicyRule {
 	addedRule := findAddedRule(snap, action, door, a.Target, len(a.Tools) > 0)
 	if len(a.Tools) > 0 && len(addedRule.Tools) == 0 {
 		addedRule = api.PolicyRule{
@@ -175,17 +211,25 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 			addedRule.Tools = append([]string(nil), manifestRule.Tools...)
 		}
 	}
-	when := "now"
+	return addedRule
+}
+
+func policyAuditDetail(door, target string) string {
+	detail := api.CleanText(target, 200)
+	if door != api.DefaultPolicyDoor {
+		return door + ":" + detail
+	}
+	return detail
+}
+
+func policyAddWhen(lockedDown bool, action, door string) string {
+	if lockedDown && action == "allow" {
+		return "next_start"
+	}
 	if door != string(api.DoorNet) && door != string(api.DoorPush) && door != string(api.DoorPort) {
-		when = "next_start"
+		return "next_start"
 	}
-	out := api.PolicyRuleResult{
-		Rule:     addedRule,
-		When:     when,
-		Snapshot: snap,
-	}
-	res, _ := json.Marshal(out)
-	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+	return "now"
 }
 
 func (s *Supervisor) applyEgressPolicyAdd(action, door string, a api.PolicyAddArgs) (api.PolicySnapshot, error) {
@@ -239,6 +283,9 @@ func (s *Supervisor) handlePolicyRemove(w *proto.Writer, req proto.Request) {
 		return
 	}
 
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+
 	s.mu.Lock()
 	cp := snapshotManifest(s.m)
 	hasLayers := len(cp.Layers) > 0
@@ -268,14 +315,26 @@ func (s *Supervisor) handlePolicyRemove(w *proto.Writer, req proto.Request) {
 			tomlDoc = doc
 		}
 	}
+	lockedDown := grant.HasLockdownLayer(cp.Layers)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	snap, err := s.egress.RemoveRule(ctx, a.Target)
-	if err != nil && manifestRemoved && tomlDoc != "" {
-		// Rule came from the session layer persisted in manifest; reload egress.
-		if rerr := s.egress.Reload(ctx, tomlDoc); rerr == nil {
-			replayTimedSessionGrants(ctx, s.egress, cp.Layers)
+	var snap api.PolicySnapshot
+	var err error
+	if lockedDown && manifestRemoved && tomlDoc != "" {
+		err = s.egress.Reload(ctx, tomlDoc)
+		if err == nil {
 			snap, err = s.egress.PolicySnapshot(ctx)
+		}
+	} else {
+		snap, err = s.egress.RemoveRule(ctx, a.Target)
+		if err != nil && manifestRemoved && tomlDoc != "" {
+			// Rule came from the session layer persisted in manifest; reload egress.
+			if rerr := s.egress.Reload(ctx, tomlDoc); rerr == nil {
+				if !lockedDown {
+					replayTimedSessionGrants(ctx, s.egress, cp.Layers)
+				}
+				snap, err = s.egress.PolicySnapshot(ctx)
+			}
 		}
 	}
 	cancel()
@@ -304,6 +363,8 @@ func (s *Supervisor) handlePolicyRefuse(w *proto.Writer, req proto.Request) {
 		fail("bad_request", "a held request ID is required", "List held requests with policy ls.")
 		return
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	snap, err := s.egress.RefuseHold(ctx, a.HoldID)
 	cancel()
@@ -329,6 +390,15 @@ func (s *Supervisor) handleHoldAnswer(w *proto.Writer, req proto.Request) {
 		fail("bad_request", "hold_id and action are required", "List held requests with policy ls.")
 		return
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	s.mu.Lock()
+	lockedDown := grant.HasLockdownLayer(s.m.Layers)
+	s.mu.Unlock()
+	if lockedDown && !strings.EqualFold(strings.TrimSpace(a.Action), "refuse") {
+		fail("policy_locked", "lockdown is active; session allows are paused", brand.Name+" policy lockdown --off")
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	snap, err := s.egress.AnswerHold(ctx, a.HoldID, a.Action)
 	cancel()
@@ -346,6 +416,12 @@ func (s *Supervisor) commitManifestPolicy(cp *host.Manifest) {
 	s.m.Layers = cp.Layers
 	s.m.Policy = cp.Policy
 	s.m.Wall = cp.Wall
+	if len(cp.RepoSections) > 0 {
+		s.m.RepoSections = cp.RepoSections
+	}
+	if cp.Usage != nil {
+		s.m.Usage = cp.Usage
+	}
 	s.mu.Unlock()
 	_ = s.save(false)
 }

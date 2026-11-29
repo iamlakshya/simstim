@@ -498,6 +498,9 @@ Every command that prints data or makes something takes `--json` (G10). This tab
 | `config keymap` | An array of `{v, command, keys}` | today, C4 |
 | `config check` | The report of [section 13.5](#135-output-and-exit-codes) | C9 |
 | `api schema` | `{v, schemas}` catalogue with `--json`, one Draft 2020-12 JSON Schema for `<schema>`, or `{v, schemas}` map with `--all` | API 4 |
+| `policy apply` | `{v, dry_run, changes, updated, failed, unreached}`. Each entry in `changes` has `host`, `session_id`, `session`, `changed_layers`, `live_changes` and `next_start` | P2.14 |
+| `policy lockdown` | `{v, enabled, hosts, unreached}`. Each host entry has `host`, `updated`, `failed`, `unreached` and `error` | P2.14 |
+| `policy learn` | `{v, session, layer, dry_run, proposals, written, updated, unreached}`. Each proposal has `target`, `count` and `sources` | P2.14 |
 | `version` | `{v, version, protocol, helper}` | C4 |
 
 **A session object** holds `v`, `host`, `address` and every field of `api.SessionInfo` that has a value. P1.8 adds the fields of isolation spec 9.1.

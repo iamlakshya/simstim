@@ -95,6 +95,7 @@ type Decision struct {
 	Mode   Mode
 	Rule   string
 	Why    string
+	snap   *policySnapshot
 }
 
 // Config is the TOML policy document for one walled session.

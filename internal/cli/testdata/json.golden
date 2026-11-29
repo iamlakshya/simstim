@@ -316,6 +316,11 @@
   },
   {
     "v": 1,
+    "command": "policy: lockdown",
+    "keys": []
+  },
+  {
+    "v": 1,
     "command": "view: hosts",
     "keys": []
   },

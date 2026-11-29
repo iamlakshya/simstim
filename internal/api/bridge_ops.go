@@ -29,26 +29,28 @@ const (
 	OpAlertsOff  = "alerts.off"
 
 	// Host checks, session lifecycle, ports, policy and file staging operations.
-	OpAgentsCheck   = "agents.check"
-	OpDoctorFix     = "doctor.fix"
-	OpResume        = "resume"
-	OpStop          = "stop"
-	OpPortGrant     = "port.grant"
-	OpPortRevoke    = "port.revoke"
-	OpPolicyLs      = "policy.ls"
-	OpPolicyCheck   = "policy.check"
-	OpPolicyAdd     = "policy.add"
-	OpPolicyRm      = "policy.rm"
-	OpPolicyRefuse  = "policy.refuse"
-	OpHoldAnswer    = "hold.answer"
-	OpPolicyLog     = "policy.log"
-	OpLogs          = "logs"
-	OpSessionStart  = "session.start"
-	OpCopyApply     = "copy.apply"
-	OpMirrorRefresh = "mirror.refresh"
-	OpPrune         = "prune"
-	OpSessionFinish = "session.finish"
-	OpPulled        = "pulled"
+	OpAgentsCheck    = "agents.check"
+	OpDoctorFix      = "doctor.fix"
+	OpResume         = "resume"
+	OpStop           = "stop"
+	OpPortGrant      = "port.grant"
+	OpPortRevoke     = "port.revoke"
+	OpPolicyLs       = "policy.ls"
+	OpPolicyCheck    = "policy.check"
+	OpPolicyAdd      = "policy.add"
+	OpPolicyRm       = "policy.rm"
+	OpPolicyRefuse   = "policy.refuse"
+	OpPolicyReplace  = "policy.replace"
+	OpPolicyLockdown = "policy.lockdown"
+	OpHoldAnswer     = "hold.answer"
+	OpPolicyLog      = "policy.log"
+	OpLogs           = "logs"
+	OpSessionStart   = "session.start"
+	OpCopyApply      = "copy.apply"
+	OpMirrorRefresh  = "mirror.refresh"
+	OpPrune          = "prune"
+	OpSessionFinish  = "session.finish"
+	OpPulled         = "pulled"
 
 	// Sandbox probe, runtime delivery, feed, spawn, repository and purge operations.
 	OpSandboxProbe   = "sandbox.probe"
@@ -136,6 +138,8 @@ var bridgeOps = []BridgeOpSpec{
 	{Op: OpPolicyAdd, Feature: FeaturePolicy, SessionOp: true, Args: PolicyAddArgs{}, Result: PolicyRuleResult{}},
 	{Op: OpPolicyRm, Feature: FeaturePolicy, SessionOp: true, Args: PolicyRemoveArgs{}, Result: PolicySnapshot{}},
 	{Op: OpPolicyRefuse, Feature: FeaturePolicy, SessionOp: true, Args: PolicyRefuseArgs{}, Result: PolicySnapshot{}},
+	{Op: OpPolicyReplace, Feature: FeaturePolicyReplace, SessionOp: true, Args: PolicyReplaceArgs{}, Result: PolicyReplaceResult{}},
+	{Op: OpPolicyLockdown, Feature: FeaturePolicyReplace, SessionOp: true, Args: PolicyLockdownArgs{}, Result: PolicyLockdownResult{}},
 	{Op: OpHoldAnswer, Feature: FeaturePolicy, SessionOp: true, Args: HoldAnswerArgs{}, Result: PolicySnapshot{}},
 	{Op: OpPolicyLog, Feature: FeaturePolicyLog, SessionOp: true, Args: PolicyLogArgs{}, Result: PolicyLogResult{}},
 	{Op: OpLogs, Feature: FeatureLogs, SessionOp: true, Args: SessionLogsArgs{}, Result: SessionLogsResult{}},

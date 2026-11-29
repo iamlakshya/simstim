@@ -119,3 +119,25 @@ func routeWire(route *gatewayRoute) string {
 	}
 	return WireOpenAIResponses
 }
+
+func (g *Gateway) splitRoute(r *http.Request) (route *gatewayRoute, rawRest, escapedRest string, ok bool) {
+	trimmed := strings.TrimPrefix(r.URL.Path, GatewayPathPrefix)
+	slug, rest, hasRest := strings.Cut(trimmed, "/")
+	route = g.routes[normalizeRouteSlug(slug)]
+	if route == nil {
+		return nil, "", "", false
+	}
+	if !hasRest {
+		rawRest = "/"
+	} else {
+		rawRest = "/" + rest
+	}
+	escTrimmed := strings.TrimPrefix(r.URL.EscapedPath(), GatewayPathPrefix)
+	_, escRest, escHas := strings.Cut(escTrimmed, "/")
+	if !escHas {
+		escapedRest = "/"
+	} else {
+		escapedRest = "/" + escRest
+	}
+	return route, rawRest, escapedRest, true
+}

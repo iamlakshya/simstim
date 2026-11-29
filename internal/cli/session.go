@@ -13,7 +13,6 @@ import (
 	"golang.org/x/term"
 
 	"github.com/iamlakshya/simstim/internal/agents"
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/tui"
@@ -226,6 +225,11 @@ func listAll(ctx context.Context, hosts []client.Host) []hostSessions {
 			if err != nil {
 				results[i].Error, results[i].err = err.Error(), err
 			} else {
+				if upd, lck := client.DrainPendingPolicyForHost(ctx, h, conn, list); upd > 0 || lck != nil {
+					if refreshed, rerr := listSessions(ctx, conn); rerr == nil {
+						list = refreshed
+					}
+				}
 				results[i].at = time.Now()
 			}
 			results[i].Sessions = list
@@ -245,17 +249,31 @@ func listAll(ctx context.Context, hosts []client.Host) []hostSessions {
 // keeps the columns after it in line. What a host sent is cleaned first
 // (api.CleanText). The JSON keeps the host's own values.
 func printSessions(all []hostSessions) {
+	printSessionsWithDrift(all, nil, nil)
+}
+
+func printSessionsWithDrift(all []hostSessions, settings *client.Settings, hostMap map[string]client.Host) {
 	results := make([]hostSessions, len(all))
 	for i, r := range all {
 		results[i] = hostSessions{Host: r.Host, Sessions: client.CleanSessions(r.Sessions), Error: client.CleanLine(r.Error)}
 	}
 	sort.Slice(results, func(i, j int) bool { return results[i].Host < results[j].Host })
+	isDrifted := func(hostName string, s client.Session) bool {
+		if settings == nil {
+			return false
+		}
+		var hp *client.Host
+		if h, ok := hostMap[hostName]; ok {
+			hp = &h
+		}
+		return client.SessionPolicyDrifted(*settings, hp, s)
+	}
 	stateW := 12
 	wallW := 0
 	for _, r := range results {
 		for _, s := range r.Sessions {
 			stateW = max(stateW, len([]rune(stateLabel(s))))
-			if wl := lsWallLabel(s.Wall); wl != "" {
+			if wl := lsWallLabel(s.Wall, isDrifted(r.Host, s)); wl != "" {
 				wallW = max(wallW, len([]rune(wl)))
 			}
 		}
@@ -278,7 +296,7 @@ func printSessions(all []hostSessions) {
 			}
 			extra := lsSessionExtra(s)
 			if wallW > 0 {
-				wl := lsWallLabel(s.Wall)
+				wl := lsWallLabel(s.Wall, isDrifted(r.Host, s))
 				if wl == "" {
 					wl = "-"
 				}
@@ -288,47 +306,6 @@ func printSessions(all []hostSessions) {
 			}
 		}
 	}
-}
-
-func lsSessionExtra(s client.Session) string {
-	var extras []string
-	if s.ForkOf != "" {
-		parent := s.ForkOfName
-		if parent == "" {
-			parent = s.ForkOf
-		}
-		extras = append(extras, "forked from "+shown(parent))
-	}
-	if s.CopiesPending {
-		extras = append(extras, "copies not sent")
-	}
-	if s.Wall != nil && s.Wall.CheckpointsPaused != "" {
-		extras = append(extras, "checkpoints paused: "+shown(s.Wall.CheckpointsPaused))
-	} else if s.Wall != nil && s.Wall.Level == api.LevelMicroVM && s.Wall.CheckpointsOff != "" {
-		extras = append(extras, "checkpoints: off, "+shown(s.Wall.CheckpointsOff))
-	}
-	extra := ""
-	if len(extras) > 0 {
-		extra = "  (" + strings.Join(extras, ", ") + ")"
-	}
-	if advs := client.SessionAdvisories(s); len(advs) > 0 {
-		extra += "  exposed (" + client.AdvisoryIDs(advs) + ")"
-	}
-	return extra
-}
-
-func lsWallLabel(w *api.WallInfo) string {
-	if !api.IsWalled(w) {
-		return ""
-	}
-	lvl := shown(w.Level)
-	if lvl == "" {
-		return ""
-	}
-	if w.DowngradedFrom != "" {
-		return "! " + lvl
-	}
-	return lvl
 }
 
 func groupSessionsForLS(list []client.Session) (ordered []client.Session, indented []bool) {
@@ -389,7 +366,15 @@ func lsCmd() *cobra.Command {
 			if asJSON {
 				return printJSON(mapHostSessionsList(results))
 			}
-			printSessions(results)
+			var settingsPtr *client.Settings
+			if rawSettings, cerr := client.LoadSettingsRawStrict(); cerr == nil {
+				settingsPtr = &rawSettings
+			}
+			hostMap := make(map[string]client.Host, len(hosts))
+			for _, h := range hosts {
+				hostMap[h.Name] = h
+			}
+			printSessionsWithDrift(results, settingsPtr, hostMap)
 			return nil
 		},
 	}

@@ -26,7 +26,7 @@ func policyCmd() *cobra.Command {
 			"  " + brand.Name + " policy check api.stripe.com --host my-vps --profile untrusted\n" +
 			"  " + brand.Name + " policy log --in my-vps/auth-fix",
 	}
-	cmd.AddCommand(policyLsCmd(), policyAllowCmd(), policyDenyCmd(), policyRmCmd(), policyCheckCmd(), policyLogCmd(), policyRefuseCmd())
+	cmd.AddCommand(policyLsCmd(), policyAllowCmd(), policyDenyCmd(), policyRmCmd(), policyCheckCmd(), policyLogCmd(), policyRefuseCmd(), policyApplyCmd(), policyLockdownCmd(), policyLearnCmd(), policyEditCmd())
 	return cmd
 }
 
@@ -145,7 +145,8 @@ func policyLsCmd() *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(in) != "" {
-				return withSession(cmd, in, func(ctx context.Context, _ client.Host, conn *client.Conn, s *client.Session) error {
+				return withSession(cmd, in, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+					drainPolicyOnContact(ctx, h, conn)
 					snap, err := conn.PolicyList(ctx, s.ID)
 					if err != nil {
 						return err
@@ -350,6 +351,7 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 		return nil
 	}
 	return withSession(cmd, addr, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+		drainPolicyOnContact(ctx, h, conn)
 		if door == api.DefaultPolicyDoor && action == "allow" {
 			if gerr := grant.CheckHostGrantGate(hostChk, h.Trusted); gerr != nil {
 				return grantErrToUser(gerr)
@@ -384,36 +386,6 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 		say(cmd, "%s %s (%s) on %s/%s %s.\n", verb, shown(formatDoorTarget(door, res.Rule.Target, res.Rule.Tools)), res.Rule.ID, shown(h.Name), shown(nameOf(*s)), scope)
 		return nil
 	})
-}
-
-func runHostPolicyRule(cmd *cobra.Command, chosen resolvedLayer, action, door, target string, allowIDN, dryRun, asJSON bool) error {
-	ruleID, canon, _, err := client.AddHostPolicyRule(cmd.Context(), chosen.name, action, door, target, allowIDN, dryRun)
-	if err != nil {
-		return err
-	}
-	rule := api.PolicyRule{
-		ID:     ruleID,
-		Action: action,
-		Door:   door,
-		Target: canon,
-		Layer:  chosen.label(),
-	}
-	if dryRun {
-		if asJSON {
-			return printJSON(schema.PolicyRuleResult{V: schema.Version, DryRun: true, Rule: mapPolicyRule(rule)})
-		}
-		say(cmd, "Would %s %s (%s) in %s. No files written.\n", action, shown(formatDoorTarget(door, canon, nil)), ruleID, shown(chosen.label()))
-		return nil
-	}
-	if asJSON {
-		return printJSON(schema.PolicyRuleResult{V: schema.Version, Rule: mapPolicyRule(rule), When: "next_start"})
-	}
-	verb := "Allowed"
-	if action == "deny" {
-		verb = "Denied"
-	}
-	say(cmd, "%s %s (%s) in %s (hosts.toml). Applies to running sandboxes at their next start.\n", verb, shown(canon), ruleID, shown(chosen.label()))
-	return nil
 }
 
 func runConfigPolicyRule(cmd *cobra.Command, rawSettings client.Settings, chosen resolvedLayer, action, door, target string, dryRun, asJSON bool) error {
@@ -453,6 +425,11 @@ func runConfigPolicyRule(cmd *cobra.Command, rawSettings client.Settings, chosen
 		say(cmd, "Would %s %s (%s) in %s. No files written.\n", action, shown(formatDoorTarget(door, target, nil)), rule.ID, shown(chosen.label()))
 		return nil
 	}
+	unlock, err := client.LockPolicy(cmd.Context())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	ruleID, _, err := client.AddConfigPolicyDoorRule(cmd.Context(), chosen.kind, chosen.name, action, door, target)
 	if err != nil {
 		return err
@@ -464,24 +441,21 @@ func runConfigPolicyRule(cmd *cobra.Command, rawSettings client.Settings, chosen
 		Target: target,
 		Layer:  chosen.label(),
 	}
+	pushRes := pushPolicyAfterFileEdit(cmd.Context(), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
 	if asJSON {
-		return printJSON(schema.PolicyRuleResult{V: schema.Version, Rule: mapPolicyRule(rule), When: "next_start"})
+		return printJSON(schema.PolicyRuleResult{
+			V:         schema.Version,
+			Rule:      mapPolicyRule(rule),
+			When:      policyDoorWhen(door),
+			Updated:   mapPolicyPushUpdates(pushRes.Updated),
+			Unreached: pushRes.Unreached,
+		})
 	}
 	verb := "Allowed"
 	if action == "deny" {
 		verb = "Denied"
 	}
-	say(cmd, "%s %s (%s) in %s (config.toml). Applies to running sandboxes at their next start.\n", verb, shown(formatDoorTarget(door, target, nil)), ruleID, shown(chosen.label()))
+	say(cmd, "%s %s (%s) in %s (config.toml).\n", verb, shown(formatDoorTarget(door, target, nil)), ruleID, shown(chosen.label()))
+	reportPolicyPushResult(cmd, pushRes)
 	return nil
-}
-
-func formatDoorTarget(door, target string, tools []string) string {
-	out := target
-	if door != "" && door != api.DefaultPolicyDoor {
-		out = door + " " + target
-	}
-	if len(tools) > 0 {
-		out += " [tools: " + strings.Join(tools, ",") + "]"
-	}
-	return out
 }

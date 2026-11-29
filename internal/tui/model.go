@@ -418,6 +418,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onPolicyAction(msg)
 	case policyLogLoadedMsg:
 		return m.onPolicyLogLoaded(msg)
+	case lockdownDoneMsg:
+		return m.onLockdownDone(msg)
 	}
 	switch d := m.modal.(type) {
 	case *wizard:

@@ -51,6 +51,11 @@ func EventsLog() string { return filepath.Join(StateDir(), "events.jsonl") }
 // EventsLock guards concurrent appends and rotations of EventsLog.
 func EventsLock() string { return filepath.Join(StateDir(), "events.lock") }
 
+// LockdownFile records host-wide lockdown state (isolation spec 8.8 step 4).
+// While present, every new walled session started on this host receives the
+// lockdown policy layer, even if started from another laptop.
+func LockdownFile() string { return filepath.Join(StateDir(), "lockdown.json") }
+
 // SessionsDir holds one folder per session.
 func SessionsDir() string { return filepath.Join(StateDir(), "sessions") }
 

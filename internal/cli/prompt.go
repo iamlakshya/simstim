@@ -99,14 +99,16 @@ var (
 	qPullFlagged        = &question{cmd: "pull", flag: "--allow-flagged"}
 	// qDelete fails with input off only after the end of its old form:
 	// until then rm deletes and warns (rm.go).
-	qDelete  = &question{cmd: "rm", flag: "-y"}
-	qPrune   = &question{cmd: "prune", flag: "-y"}
-	qRewind  = &question{cmd: "rewind", flag: "-y"}
-	qRestart = &question{cmd: "attach", flag: "--restart", def: true}
+	qDelete      = &question{cmd: "rm", flag: "-y"}
+	qPrune       = &question{cmd: "prune", flag: "-y"}
+	qRewind      = &question{cmd: "rewind", flag: "-y"}
+	qRestart     = &question{cmd: "attach", flag: "--restart", def: true}
+	qPolicyApply = &question{cmd: "policy apply", flag: "-y"}
+	qPolicyLearn = &question{cmd: "policy learn", flag: "-y"}
 )
 
 // questions lists every row, for the tests.
-var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qRepoGrants, qAllowWake, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qOpenSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRewind, qRestart}
+var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qRepoGrants, qAllowWake, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qOpenSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRewind, qRestart, qPolicyApply, qPolicyLearn}
 
 // prompter asks a command's questions on stderr, and reads the answers from
 // stdin.

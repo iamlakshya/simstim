@@ -30,22 +30,22 @@ const tidy = "]52;c;aGk=ok"
 // cleaned row shares no list with the host's.
 func TestCleanSession(t *testing.T) {
 	inWall := &api.WallInfo{
-		Level: dirty, Driver: dirty, Version: dirty, Runtime: dirty, KernelVersion: dirty, Floor: dirty, DowngradedFrom: dirty,
+		Level: dirty, NextLevel: dirty, Driver: dirty, Version: dirty, Runtime: dirty, KernelVersion: dirty, Floor: dirty, DowngradedFrom: dirty,
 		Preset: dirty, PackageManagers: dirty, MinReleaseAge: dirty, Image: dirty, ImageDigest: dirty, System: dirty,
 		Docker: true, Sudo: true, GuestHome: dirty, WorkspaceGuest: dirty,
 		CheckpointsPaused: dirty, CheckpointsOff: dirty,
 	}
 	wantWall := &api.WallInfo{
-		Level: tidy, Driver: tidy, Version: tidy, Runtime: tidy, KernelVersion: tidy, Floor: tidy, DowngradedFrom: tidy,
+		Level: tidy, NextLevel: tidy, Driver: tidy, Version: tidy, Runtime: tidy, KernelVersion: tidy, Floor: tidy, DowngradedFrom: tidy,
 		Preset: tidy, PackageManagers: tidy, MinReleaseAge: tidy, Image: tidy, ImageDigest: tidy, System: tidy,
 		Docker: true, Sudo: true, GuestHome: tidy, WorkspaceGuest: tidy,
 		CheckpointsPaused: tidy, CheckpointsOff: tidy,
 	}
 	in := Session{ID: dirty, Name: dirty, SandboxOf: dirty, ForkOf: dirty, ForkOfName: dirty, Task: dirty, Agent: dirty, Cwd: dirty, State: dirty, Source: dirty, Reason: dirty,
-		Signal: dirty, Unit: dirty, HostVersion: dirty, Unknown: dirty, Profile: dirty, Repo: dirty, PlacedBy: dirty, PlaceReason: dirty, LayersHash: dirty, Held: []string{dirty}, MissingSecrets: []string{dirty}, Secrets: []string{dirty}, SSHKeys: []string{dirty}, Wall: inWall}
+		Signal: dirty, Unit: dirty, HostVersion: dirty, Unknown: dirty, Profile: dirty, Repo: dirty, RepoSections: []string{dirty}, PlacedBy: dirty, PlaceReason: dirty, LayersHash: dirty, Held: []string{dirty}, MissingSecrets: []string{dirty}, Secrets: []string{dirty}, SSHKeys: []string{dirty}, Wall: inWall}
 	got := CleanSession(in)
 	want := Session{ID: tidy, Name: tidy, SandboxOf: tidy, ForkOf: tidy, ForkOfName: tidy, Task: tidy, Agent: tidy, Cwd: tidy, State: tidy, Source: tidy, Reason: tidy,
-		Signal: tidy, Unit: tidy, HostVersion: tidy, Unknown: tidy, Profile: tidy, Repo: tidy, PlacedBy: tidy, PlaceReason: tidy, LayersHash: tidy, Held: []string{tidy}, MissingSecrets: []string{tidy}, Secrets: []string{tidy}, SSHKeys: []string{tidy}, Wall: wantWall}
+		Signal: tidy, Unit: tidy, HostVersion: tidy, Unknown: tidy, Profile: tidy, Repo: tidy, RepoSections: []string{tidy}, PlacedBy: tidy, PlaceReason: tidy, LayersHash: tidy, Held: []string{tidy}, MissingSecrets: []string{tidy}, Secrets: []string{tidy}, SSHKeys: []string{tidy}, Wall: wantWall}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("CleanSession = %+v, want %+v", got, want)
 	}

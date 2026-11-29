@@ -37,6 +37,7 @@ The launcher's commands and their default keys. Every command is also in the com
 | host: test | palette only |
 | host: reconnect | palette only |
 | host: remove | palette only |
+| policy: lockdown | palette only |
 | view: hosts | palette only |
 | view: all sessions | palette only |
 | view: search | `/` |

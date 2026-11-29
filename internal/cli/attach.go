@@ -118,6 +118,7 @@ func runAttachOpts(cmd *cobra.Command, args []string, restart bool, cpus int, me
 	}
 	var s client.Session
 	err = a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
+		client.DrainPendingPolicyForHost(ctx, f.host, f.conn, nil)
 		s = *f.s
 		if s.State == api.StateStopped {
 			r, err := restartAgent(ctx, cmd, f, true, wakeArgs)

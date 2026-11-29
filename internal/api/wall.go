@@ -15,6 +15,7 @@ type WallProbe struct {
 // WallInfo is a session's wall, in its row.
 type WallInfo struct {
 	Level             string `json:"level"`
+	NextLevel         string `json:"next_level,omitempty"`
 	Driver            string `json:"driver"`
 	Version           string `json:"version,omitempty"`
 	Runtime           string `json:"runtime,omitempty"`

@@ -4,9 +4,50 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+type interceptStateKey struct{}
+
+type interceptReqState struct {
+	host         string
+	port         int
+	canon        CanonRequest
+	redactedPath string
+	decRule      string
+	decAudit     string
+	secretName   string
+	boundHost    bool
+	upReader     *uploadBudgetReader
+	reqBytes     int64
+	audited      atomic.Bool
+	evicted      atomic.Bool
+	flow         *activeFlow
+}
+
+type interceptTarget struct {
+	host       string
+	port       int
+	allowSlash bool
+	tunnelDec  Decision
+}
+
+const maxDrainRejectBodyBytes = 64 << 10
+
+// drainSmallBody reads and discards a small known-length request body before
+// replying with 403/400 on HTTP/1.1 so closing the connection sends a clean
+// TCP FIN rather than a TCP RST that can hide the refusal from strict clients.
+func drainSmallBody(r *http.Request) {
+	if r == nil || r.Body == nil || r.Body == http.NoBody {
+		return
+	}
+	if r.ContentLength > 0 && r.ContentLength <= maxDrainRejectBodyBytes {
+		_, _ = io.CopyN(io.Discard, r.Body, r.ContentLength)
+	}
+}
 
 // tlsCloseConn clears any expired write deadline before closing the underlying
 // connection. crypto/tls.Conn.closeNotify sets SetWriteDeadline(time.Now())

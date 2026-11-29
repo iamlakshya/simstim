@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -46,7 +48,7 @@ func (m *Model) sessionDetail(h *hostConn, s client.Session, cw int, withHost bo
 	note := sessionDetailNotes(s)
 	empty := func(p string) bool { return p == "" }
 	head := slices.DeleteFunc([]string{where, wallLvl, mem, cpu}, empty)
-	tail := sessionDetailTail(h, s)
+	tail := m.sessionDetailTail(h, s)
 	if now == "" {
 		return factsLine(head, note, tail, cw)
 	}
@@ -81,8 +83,14 @@ func (m *Model) sessionDetail(h *hostConn, s client.Session, cw int, withHost bo
 	return now + strings.Repeat(" ", max(room-cells(now), 0)+3) + right
 }
 
-func sessionDetailTail(h *hostConn, s client.Session) []string {
+func (m *Model) sessionDetailTail(h *hostConn, s client.Session) []string {
 	var tail []string
+	if s.Lockdown {
+		tail = append(tail, "lockdown")
+	}
+	if m.sessionPolicyDrifted(h, s) {
+		tail = append(tail, "policy changed: apply")
+	}
 	if s.ForkOf != "" {
 		parent := s.ForkOfName
 		if parent == "" {
@@ -200,4 +208,38 @@ func factsLine(head []string, note string, tail []string, w int) string {
 		n += cells(dot + t)
 	}
 	return b.String()
+}
+
+// keyHint is the faint hint of an empty list: "n new session".
+func keyHint(key, desc string) string {
+	return sKey.Render(key) + sFaint.Render(" "+desc)
+}
+
+// hostError says why a host cannot be used, and what to try.
+func (m *Model) hostError(h *hostConn, cw int) []string {
+	msg, hint := errText(h.err)
+	if msg == "" {
+		msg = h.name() + " is offline"
+	}
+	if hint == "" {
+		hint = fmt.Sprintf("%s host test %s", brand.Name, h.name())
+	}
+	return append(errorBlock(msg, hint, cw), "", sFaint.Render("Retrying in the background."))
+}
+
+// errorBlock is an error and the step to try next, wrapped to w cells: a red
+// cross and the message, then an arrow and the step.
+func errorBlock(msg, hint string, w int) []string {
+	var out []string
+	for i, l := range wrap(sentence(msg), w-2) {
+		lead := sErrHead.Render(glyphFail) + " "
+		if i > 0 {
+			lead = "  "
+		}
+		out = append(out, lead+l)
+	}
+	if hint != "" {
+		out = append(out, nextLines(hint, w)...)
+	}
+	return out
 }

@@ -13,7 +13,7 @@ import (
 // of a session whose agent ended (resume.go), stopping a session while
 // keeping its state (stop.go), SFTP/SSH-exec/bundle-pull/seed file transfers,
 // and port grants for walled sessions (bridge_ports.go).
-var moreFeatures = []string{"agents.check", "doctor.fix", "secrets", "mkdir", "setup.trust", "resume", "stop", api.FeatureSFTP, api.FeatureSSHExec, api.FeaturePullBundle, api.FeatureSeed, api.FeaturePulled, api.FeatureEvents, api.FeatureSSHKey, "port.grant", api.FeaturePolicy, api.FeaturePolicyCheck, api.FeatureMirror, api.FeatureContinue, api.FeaturePolicyLog, api.FeatureLogs}
+var moreFeatures = []string{"agents.check", "doctor.fix", "secrets", "mkdir", "setup.trust", "resume", "stop", api.FeatureSFTP, api.FeatureSSHExec, api.FeaturePullBundle, api.FeatureSeed, api.FeaturePulled, api.FeatureEvents, api.FeatureSSHKey, "port.grant", api.FeaturePolicy, api.FeaturePolicyCheck, api.FeaturePolicyReplace, api.FeatureMirror, api.FeatureContinue, api.FeaturePolicyLog, api.FeatureLogs}
 
 func init() { Features = append(Features, moreFeatures...) }
 
@@ -50,8 +50,10 @@ func (b *bridge) handleMore(req proto.Request) bool {
 		b.reply(req.ID, v, err)
 	case api.OpPortGrant, api.OpPortRevoke:
 		b.handlePortGrant(req)
-	case api.OpPolicyLs, api.OpPolicyCheck, api.OpPolicyAdd, api.OpPolicyRm, api.OpPolicyRefuse, api.OpHoldAnswer:
+	case api.OpPolicyLs, api.OpPolicyCheck, api.OpPolicyAdd, api.OpPolicyRm, api.OpPolicyRefuse, api.OpPolicyReplace, api.OpHoldAnswer:
 		b.handlePolicy(req)
+	case api.OpPolicyLockdown:
+		b.handlePolicyLockdown(req)
 	case api.OpPolicyLog:
 		b.handlePolicyLog(req)
 	case api.OpLogs:

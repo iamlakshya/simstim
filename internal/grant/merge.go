@@ -49,31 +49,6 @@ type MergeOptions struct {
 	Now time.Time
 }
 
-// LayerOrder returns the canonical precedence rank of kind (spec 8.2):
-// builtin(1) < all(2) < host(3) < repo(4) < repo_file(5) < profile(6) < session(7) < lockdown(8).
-func LayerOrder(kind api.LayerKind) int {
-	switch kind {
-	case api.LayerBuiltin:
-		return 1
-	case api.LayerAll:
-		return 2
-	case api.LayerHost:
-		return 3
-	case api.LayerRepo:
-		return 4
-	case api.LayerRepoFile:
-		return 5
-	case api.LayerProfile:
-		return 6
-	case api.LayerSession:
-		return 7
-	case api.LayerLockdown:
-		return 8
-	default:
-		return 0
-	}
-}
-
 // Merge merges layers according to isolation spec 8.2 (with decision 0053
 // deny-wins semantics for network destinations):
 //   - Layer order: built-in, all, host, repository sections, repo file
@@ -171,6 +146,11 @@ func mergeOneLayer(p *api.Policy, l api.Layer, opts MergeOptions, lockedVals map
 	cp.Rules = NormalizeLayerRules(l)
 	p.Layers = append(p.Layers, cp)
 	origin := LayerLabel(l.Kind, l.Name)
+
+	if l.Kind == api.LayerLockdown {
+		applyLockdownLayer(p, allRules)
+		return nil
+	}
 
 	if l.Kind == api.LayerRepoFile {
 		if err := mergeRepoFile(p, cp, opts.AcceptedProposals, lockedVals, p.Locks, allRules); err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -97,7 +98,9 @@ func (s *Supervisor) initEgress() error {
 	s.egress = client
 	s.egress.SetHoldSink(s.handleHoldState)
 	s.egressStop = stopFn
-	replayTimedSessionGrants(ctx, s.egress, layersCopy)
+	if !grant.HasLockdownLayer(layersCopy) {
+		replayTimedSessionGrants(ctx, s.egress, layersCopy)
+	}
 	for _, extra := range s.m.Wall.ExtraAgents {
 		s.allowAgentEgress(ctx, extra)
 	}

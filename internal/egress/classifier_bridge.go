@@ -190,7 +190,7 @@ func (s *Server) classifyExplicit(
 			}
 		}
 		cl.MarkReached(host)
-		return Decision{Action: ActionAllow, Mode: outMode, Rule: res.Rule, Why: res.Why}, "", true
+		return Decision{Action: ActionAllow, Mode: outMode, Rule: res.Rule, Why: res.Why, snap: s.Engine.snap.Load()}, "", true
 
 	case classify.DecisionDeny:
 		body := s.Engine.DenyHint(host, port)
@@ -254,7 +254,7 @@ func (s *Server) classifyTransparent(
 			mode = ModeIntercept
 		}
 		cl.MarkReached(host)
-		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule, Why: res.Why}, true
+		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule, Why: res.Why, snap: s.Engine.snap.Load()}, true
 
 	case classify.DecisionDeny:
 		body := s.Engine.DenyHint(host, port)
@@ -293,7 +293,7 @@ func (s *Server) openTransparentHoldNoWait(ctx context.Context, clientConn net.C
 		if ic, _ := s.Engine.ShouldIntercept(host, port); ic {
 			mode = ModeIntercept
 		}
-		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule}, true
+		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule, snap: res.snap}, true
 	case HoldTimedOut:
 		body := HoldWaitHint(s.Engine.Session(), host, port)
 		s.emitAudit(AuditEvent{

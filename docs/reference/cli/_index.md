@@ -55,8 +55,12 @@ simstim attach my-vps/auth-fix      # go back to a session
 | --- | --- |
 | [`policy`](policy.md) | Read and change sandbox policy at any layer |
 | [`policy allow`](policy_allow.md) | Add an allow rule at one policy layer |
+| [`policy apply`](policy_apply.md) | Preview and apply current policy files to running sandboxes |
 | [`policy check`](policy_check.md) | Show which rule and layer decide a target |
 | [`policy deny`](policy_deny.md) | Add a deny rule at one policy layer |
+| [`policy edit`](policy_edit.md) | Edit one policy file, check it and preview its live changes |
+| [`policy learn`](policy_learn.md) | Turn selected observed network destinations into policy rules |
+| [`policy lockdown`](policy_lockdown.md) | Pause session allowances and refuse unknown network destinations |
 | [`policy log`](policy_log.md) | Show policy decisions from a session's trusted audit log |
 | [`policy ls`](policy_ls.md) | Show the merged policy and each value's layer |
 | [`policy refuse`](policy_refuse.md) | Refuse one held network request by its opaque ID |

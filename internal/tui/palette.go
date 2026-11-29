@@ -236,6 +236,8 @@ func registry() []*command {
 		{noun: "host", verb: "remove", cli: "host rm", why: needHost,
 			run: func(m *Model) tea.Cmd { m.modal = removeHostDialog(m.selectedHost().host); return nil }},
 
+		{noun: "policy", verb: "lockdown", short: "lockdown", cli: "policy lockdown", run: (*Model).triggerLockdown},
+
 		{noun: "view", verb: "hosts", short: "back to the hosts", launcherOnly: "changes the view", why: func(m *Model) string {
 			if m.screen == scrHosts {
 				return "the hosts are open"

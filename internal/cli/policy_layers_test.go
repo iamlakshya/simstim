@@ -57,13 +57,13 @@ func TestPolicyRepoDotAllowDryRunDeterministicIDAndRm(t *testing.T) {
 		t.Fatalf("dry-run unexpectedly created config.toml: err=%v", err)
 	}
 
-	// Real write adds [repos."github.com/acme/api"].network.allow and notes next start.
+	// Real write adds [repos."github.com/acme/api"].network.allow and pushes to matching sandboxes.
 	out, errOut, code = mainRun(t, "policy", "allow", "api.example.com", "--repo", ".")
 	if code != 0 || out != "" {
 		t.Fatalf("allow --repo .: code=%d stdout=%q stderr=%q", code, out, errOut)
 	}
-	if !strings.Contains(errOut, "Applies to running sandboxes at their next start.") {
-		t.Errorf("allow --repo . missing next-start notice: %q", errOut)
+	if !strings.Contains(errOut, "Allowed api.example.com") || !strings.Contains(errOut, "repo:github.com/acme/api") {
+		t.Errorf("allow --repo . missing confirmation: %q", errOut)
 	}
 	rawCfg, err := os.ReadFile(client.SettingsPath())
 	if err != nil {

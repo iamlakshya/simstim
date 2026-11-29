@@ -42,14 +42,8 @@ func showCmd() *cobra.Command {
 				if screen {
 					return showScreen(ctx, f, asJSON)
 				}
-				var snap *api.PolicySnapshot
-				if api.IsWalled(f.s.Wall) && !client.Ended(*f.s) && f.conn.HasFeature(api.FeaturePolicy) {
-					pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-					if got, perr := f.conn.PolicyList(pctx, f.s.ID); perr == nil {
-						snap = &got
-					}
-					cancel()
-				}
+				snap := fetchShowPolicySnapshot(ctx, f)
+				changedLayers := showChangedPolicyLayers(f.host, *f.s, snap)
 				if asJSON {
 					obj := sessionObject(f.host.Name, *f.s)
 					if snap != nil {
@@ -58,7 +52,7 @@ func showCmd() *cobra.Command {
 					}
 					return printJSON(obj)
 				}
-				printf("%s", describeSessionWithPolicy(f.host.Name, *f.s, snap))
+				printf("%s", describeSessionFull(f.host.Name, *f.s, snap, changedLayers))
 				return nil
 			})
 			return stoppedHost(cmd.Context(), a.host, err)
@@ -67,6 +61,34 @@ func showCmd() *cobra.Command {
 	addJSON(cmd, &asJSON)
 	cmd.Flags().BoolVar(&screen, "screen", false, "print the session's last screen as plain text (with --json, adds screen)")
 	return cmd
+}
+
+func fetchShowPolicySnapshot(ctx context.Context, f found) *api.PolicySnapshot {
+	if !api.IsWalled(f.s.Wall) || client.Ended(*f.s) || !f.conn.HasFeature(api.FeaturePolicy) {
+		return nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	got, err := f.conn.PolicyList(pctx, f.s.ID)
+	if err != nil {
+		return nil
+	}
+	return &got
+}
+
+func showChangedPolicyLayers(host client.Host, s client.Session, snap *api.PolicySnapshot) []string {
+	if snap == nil || !client.IsRunningWalledPrimary(s) {
+		return nil
+	}
+	rawSettings, err := client.LoadSettingsRawStrict()
+	if err != nil || !client.SessionPolicyDrifted(rawSettings, &host, s) {
+		return nil
+	}
+	localLayers, _, _, err := client.SessionConfigLayers(rawSettings, &host, s)
+	if err != nil {
+		return nil
+	}
+	return client.DiffSessionLayers(host.Name, s, localLayers, snap.Layers).ChangedLayers
 }
 
 // showScreen reads the session's last screen through the peek op and prints it
@@ -112,6 +134,10 @@ func describeSession(host string, s client.Session) string {
 }
 
 func describeSessionWithPolicy(host string, s client.Session, snap *api.PolicySnapshot) string {
+	return describeSessionFull(host, s, snap, nil)
+}
+
+func describeSessionFull(host string, s client.Session, snap *api.PolicySnapshot, changedLayers []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s on %s\n", shown(nameOf(s)), shown(host))
 	for _, d := range sessionDetails(s) {
@@ -121,6 +147,9 @@ func describeSessionWithPolicy(host string, s client.Session, snap *api.PolicySn
 		for _, d := range policySnapshotDetails(*snap) {
 			fmt.Fprintf(&b, "  %-15s %s\n", d.label, shown(d.value))
 		}
+	}
+	if len(changedLayers) > 0 {
+		fmt.Fprintf(&b, "  %-15s %s\n", "Policy changed", shown(strings.Join(changedLayers, ", ")+" (run "+brand.Name+" policy apply)"))
 	}
 	fmt.Fprintf(&b, "  %-15s %s\n", "Attach", sessionCommand(host, s.ID, "attach"))
 	return b.String()
@@ -300,6 +329,9 @@ func showSize(n int64) string {
 
 func showSessionPolicy(s client.Session) string {
 	var parts []string
+	if s.Lockdown {
+		parts = append(parts, "lockdown")
+	}
 	if s.Wall != nil && s.Wall.Preset != "" {
 		parts = append(parts, "preset "+s.Wall.Preset)
 	}
@@ -356,6 +388,9 @@ func showSandbox(w *api.WallInfo) string {
 			opts = append(opts, "! below the floor "+w.DowngradedFrom)
 		}
 	}
+	if w.NextLevel != "" && w.NextLevel != w.Level {
+		opts = append(opts, w.NextLevel+" at the next start")
+	}
 	if w.Sudo {
 		opts = append(opts, "root")
 	}
@@ -396,4 +431,48 @@ func stoppedHost(ctx context.Context, h client.Host, err error) error {
 		hint += " (an attach to one of its sessions starts it too)"
 	}
 	return &client.UserError{Msg: h.Name + " is stopped, and show does not start it", Hint: hint, Code: "host_stopped"}
+}
+
+func lsSessionExtra(s client.Session) string {
+	var extras []string
+	if s.ForkOf != "" {
+		parent := s.ForkOfName
+		if parent == "" {
+			parent = s.ForkOf
+		}
+		extras = append(extras, "forked from "+shown(parent))
+	}
+	if s.CopiesPending {
+		extras = append(extras, "copies not sent")
+	}
+	if s.Wall != nil && s.Wall.CheckpointsPaused != "" {
+		extras = append(extras, "checkpoints paused: "+shown(s.Wall.CheckpointsPaused))
+	} else if s.Wall != nil && s.Wall.Level == api.LevelMicroVM && s.Wall.CheckpointsOff != "" {
+		extras = append(extras, "checkpoints: off, "+shown(s.Wall.CheckpointsOff))
+	}
+	extra := ""
+	if len(extras) > 0 {
+		extra = "  (" + strings.Join(extras, ", ") + ")"
+	}
+	if advs := client.SessionAdvisories(s); len(advs) > 0 {
+		extra += "  exposed (" + client.AdvisoryIDs(advs) + ")"
+	}
+	return extra
+}
+
+func lsWallLabel(w *api.WallInfo, drifted bool) string {
+	if !api.IsWalled(w) {
+		return ""
+	}
+	lvl := shown(w.Level)
+	if lvl == "" {
+		return ""
+	}
+	if w.DowngradedFrom != "" {
+		lvl = "! " + lvl
+	}
+	if drifted {
+		lvl += " ~"
+	}
+	return lvl
 }

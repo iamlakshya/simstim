@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,8 @@ type httpAuditMeta struct {
 	secretName string
 	boundHost  bool
 	upReader   *uploadBudgetReader
+	flow       *activeFlow
+	unregFlow  func()
 }
 
 func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
@@ -150,10 +153,27 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 		upReader = &uploadBudgetReader{rc: r.Body, budget: s.UploadBudget, host: normHost}
 		r.Body = upReader
 	}
-	r = r.WithContext(withCheckedAddrs(r.Context(), addrs))
+	flowCtx, flowCancel := context.WithCancel(r.Context())
+	reqFlow := &activeFlow{
+		kind:        flowHTTP,
+		host:        normHost,
+		port:        port,
+		method:      canon.Method,
+		path:        canon.Path,
+		oneShot:     isOneShotDecision(dec),
+		decidedSnap: dec.snap,
+		cancel:      flowCancel,
+	}
+	unreg, ok := s.registerFlow(reqFlow)
+	if !ok {
+		flowCancel()
+		return r, textResponse(r, http.StatusForbidden, "denied by policy update\n")
+	}
+	r = r.WithContext(withCheckedAddrs(flowCtx, addrs))
 	ctx.UserData = httpAuditMeta{
 		host: normHost, port: port, method: canon.Method, path: redactedPath,
 		rule: dec.Rule, decision: auditDecision(dec), secretName: secName, boundHost: boundHost, upReader: upReader,
+		flow: reqFlow, unregFlow: func() { unreg(); flowCancel() },
 	}
 	return r, nil
 }
@@ -238,44 +258,20 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 		return resp
 	}
 	if refusal := s.httpUploadBudgetRefusal(resp, ctx, meta); refusal != nil {
+		if meta.unregFlow != nil {
+			meta.unregFlow()
+		}
 		return refusal
 	}
 	if resp == nil {
-		why := "upstream error"
-		if ctx.Error != nil {
-			why = ctx.Error.Error()
-		}
-		status, decision := http.StatusBadGateway, "error"
-		if ctx.Error != nil {
-			status, decision = errHTTPStatus(ctx.Error)
-		}
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
-			Method: meta.method, Path: meta.path, Status: status,
-			Rule: meta.rule, Decision: decision, Why: why,
-		})
-		return textResponse(ctx.Req, status, why+"\n")
+		return s.handleNilHTTPResponse(meta, ctx)
 	}
-	mintedCount := 0
-	if meta.boundHost && s.Mint != nil && resp.Body != nil && resp.Body != http.NoBody {
-		data, derr := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
-		if derr != nil {
-			return textResponse(ctx.Req, http.StatusBadGateway, derr.Error()+"\n")
+	mintedCount, errResp := s.scanMintHTTPResponse(meta, resp, ctx)
+	if errResp != nil {
+		if meta.unregFlow != nil {
+			meta.unregFlow()
 		}
-		scanned, _, minted := s.Mint.ScanAndMintResponse(meta.host, data)
-		resp.Body = io.NopCloser(bytes.NewReader(scanned))
-		resp.ContentLength = int64(len(scanned))
-		resp.Header.Del("Content-Encoding")
-		resp.Header.Set("Content-Length", strconv.Itoa(len(scanned)))
-		if len(minted) > 0 {
-			mintedCount = len(minted)
-			s.Redactor.Merge(s.Mint.RedactMap())
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
-				Method: meta.method, Path: meta.path, Status: resp.StatusCode,
-				Rule: "secret_minted", Secret: meta.secretName, Decision: string(ActionAllow), Minted: mintedCount,
-			})
-		}
+		return errResp
 	}
 	upBytes := func() int64 {
 		if meta.upReader != nil {
@@ -289,6 +285,9 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 		return 0
 	}
 	if resp.Body == nil {
+		if meta.unregFlow != nil {
+			meta.unregFlow()
+		}
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
 			Method: meta.method, Path: meta.path, Status: resp.StatusCode,
@@ -296,9 +295,13 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 		})
 		return resp
 	}
+	meta.flow.addCloser(resp.Body)
 	resp.Body = &auditReadCloser{
 		ReadCloser: resp.Body,
 		onDone: func(down int64) {
+			if meta.unregFlow != nil {
+				meta.unregFlow()
+			}
 			s.emitAudit(AuditEvent{
 				Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
 				Method: meta.method, Path: meta.path, Status: resp.StatusCode,
@@ -327,4 +330,47 @@ func (s *Server) checkHTTPClassifierPath(r *http.Request, host string, port int,
 		cl.MarkReached(host)
 	}
 	return nil
+}
+
+func (s *Server) handleNilHTTPResponse(meta httpAuditMeta, ctx *goproxy.ProxyCtx) *http.Response {
+	if meta.unregFlow != nil {
+		meta.unregFlow()
+	}
+	why := "upstream error"
+	status, decision := http.StatusBadGateway, "error"
+	if ctx.Error != nil {
+		why = ctx.Error.Error()
+		status, decision = errHTTPStatus(ctx.Error)
+	}
+	s.emitAudit(AuditEvent{
+		Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
+		Method: meta.method, Path: meta.path, Status: status,
+		Rule: meta.rule, Decision: decision, Why: why,
+	})
+	return textResponse(ctx.Req, status, why+"\n")
+}
+
+func (s *Server) scanMintHTTPResponse(meta httpAuditMeta, resp *http.Response, ctx *goproxy.ProxyCtx) (int, *http.Response) {
+	if !meta.boundHost || s.Mint == nil || resp.Body == nil || resp.Body == http.NoBody {
+		return 0, nil
+	}
+	data, derr := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
+	if derr != nil {
+		return 0, textResponse(ctx.Req, http.StatusBadGateway, derr.Error()+"\n")
+	}
+	scanned, _, minted := s.Mint.ScanAndMintResponse(meta.host, data)
+	resp.Body = io.NopCloser(bytes.NewReader(scanned))
+	resp.ContentLength = int64(len(scanned))
+	resp.Header.Del("Content-Encoding")
+	resp.Header.Set("Content-Length", strconv.Itoa(len(scanned)))
+	if len(minted) == 0 {
+		return 0, nil
+	}
+	s.Redactor.Merge(s.Mint.RedactMap())
+	s.emitAudit(AuditEvent{
+		Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
+		Method: meta.method, Path: meta.path, Status: resp.StatusCode,
+		Rule: "secret_minted", Secret: meta.secretName, Decision: string(ActionAllow), Minted: len(minted),
+	})
+	return len(minted), nil
 }

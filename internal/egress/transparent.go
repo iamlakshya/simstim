@@ -11,7 +11,40 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"time"
 )
+
+type noopLogger struct{}
+
+func (noopLogger) Printf(string, ...any) {}
+
+func (s *Server) emitAudit(ev AuditEvent) {
+	if s.audit == nil {
+		return
+	}
+	ev.V = 1
+	if ev.T.IsZero() {
+		ev.T = time.Now().UTC()
+	}
+	s.audit(ev)
+}
+
+func (s *Server) denyBody(host string, port int, dec Decision) string {
+	if dec.Why != "" && (dec.Rule == "range" || (len(dec.Rule) >= len("gateway:") && dec.Rule[:len("gateway:")] == "gateway:")) {
+		return dec.Why
+	}
+	return s.Engine.DenyHint(host, port)
+}
+
+func auditDecision(d Decision) string {
+	if d.Action != ActionAllow {
+		return string(ActionDeny)
+	}
+	if d.Rule == "unknown:allow" {
+		return "allow-unknown"
+	}
+	return string(ActionAllow)
+}
 
 // HandleTransparent handles a transparent TCP flow (for example from a microvm
 // guest) whose destination host (or synthetic DNS IP) and port come from the
@@ -90,6 +123,21 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		return
 	}
 	defer func() { _ = upstream.Close() }()
+	flowCtx, flowCancel := context.WithCancel(ctx)
+	defer flowCancel()
+	unregister, allowed := s.registerFlow(&activeFlow{
+		kind:        flowSplice,
+		host:        normHost,
+		port:        port,
+		oneShot:     isOneShotDecision(dec),
+		decidedSnap: dec.snap,
+		cancel:      flowCancel,
+		closers:     []io.Closer{clientConn, upstream},
+	})
+	if !allowed {
+		return
+	}
+	defer unregister()
 	if len(replay) > 0 {
 		if _, exceeded, used, limit := s.UploadBudget.Consume(normHost, int64(len(replay))); exceeded {
 			s.auditUploadBudget(normHost, port, string(ModeSplice), "", "", 0, 0, used, limit)
@@ -99,7 +147,7 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 			return
 		}
 	}
-	up, down, budgetHit := spliceConnsWithBudget(ctx, clientConn, upstream, normHost, s.UploadBudget)
+	up, down, budgetHit := spliceConnsWithBudget(flowCtx, clientConn, upstream, normHost, s.UploadBudget)
 	totalUp := int64(len(replay)) + up
 	if budgetHit {
 		_, used, limit, _ := s.UploadBudget.Remaining(normHost)

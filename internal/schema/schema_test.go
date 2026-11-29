@@ -261,6 +261,21 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		"version": schema.VersionResult{
 			V: schema.Version, Version: "0.2.0", Protocol: "1.0", Helper: "0.2.0",
 		},
+		"policy_apply": schema.PolicyApplyResult{
+			V: schema.Version, DryRun: true,
+			Changes: []schema.PolicyDiff{{
+				Host: "my-vps", SessionID: "abcd2345", Session: "auth-fix",
+				ChangedLayers: []string{"all"}, LiveChanges: []string{"deny bad.example"},
+			}},
+		},
+		"policy_lockdown": schema.PolicyLockdownResult{
+			V: schema.Version, Enabled: true,
+			Hosts: []schema.LockdownHostResult{{Host: "my-vps", Updated: []string{"abcd2345"}}},
+		},
+		"policy_learn": schema.PolicyLearnResult{
+			V: schema.Version, Session: "my-vps/abcd2345", Layer: "all", DryRun: true,
+			Proposals: []schema.LearnedRule{{Target: "api.example.com", Count: 3, Sources: []string{"allow-unknown"}}},
+		},
 		"schema_list": schema.Catalog(),
 		"provider_job": schema.ProviderJob{
 			V:      schema.Version,

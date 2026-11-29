@@ -96,9 +96,20 @@ func (b *bridge) handlePolicy(req proto.Request) {
 			return
 		}
 		b.reply(req.ID, PolicySnapshotFromManifest(m), nil)
+	case api.OpPolicyReplace:
+		b.reply(req.ID, nil, UserError("sandbox_stopped", "session "+m.ID+" is not running", "Policy files will apply when it starts again."))
 	default:
 		b.reply(req.ID, nil, err)
 	}
+}
+
+func (b *bridge) handlePolicyLockdown(req proto.Request) {
+	var a api.PolicyLockdownArgs
+	if !b.decodeArgs(req, &a) {
+		return
+	}
+	res, err := ApplyHostLockdown(a.Enable)
+	b.reply(req.ID, res, err)
 }
 
 func liveSessionPID(m *Manifest) bool {

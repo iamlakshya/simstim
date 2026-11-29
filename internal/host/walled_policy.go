@@ -1,7 +1,6 @@
 package host
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,7 +31,8 @@ type resolvedWalledPolicy struct {
 // produces the initial PolicyTOML for the egress process. When a.Layers is
 // empty (older callers/tests), it preserves the legacy buildSessionPolicyTOML path.
 func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSettings) (resolvedWalledPolicy, error) {
-	if len(a.Layers) == 0 {
+	lockedDown := HostLockdownEnabled()
+	if len(a.Layers) == 0 && !lockedDown {
 		preset := string(egress.PresetOpen)
 		if ws.preset != "" {
 			preset = ws.preset
@@ -51,14 +51,38 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 			policyTOML:    buildSessionPolicyTOML(preset, ws),
 		}, nil
 	}
-	pol, err := mergeHostLayers(a.Layers)
+	inLayers := cloneLayers(a.Layers)
+	if len(inLayers) == 0 {
+		preset := string(egress.PresetOpen)
+		if ws.preset != "" {
+			preset = ws.preset
+		}
+		inLayers = []api.Layer{{
+			Kind:    api.LayerAll,
+			Sandbox: &api.LayerSandbox{Preset: preset},
+			Network: &api.LayerNetwork{
+				Unknown:       ws.unknown,
+				LAN:           ws.lan,
+				Hold:          ws.hold,
+				AskOpen:       ws.askOpen,
+				UploadBudget:  ws.uploadBudget,
+				MinReleaseAge: ws.minAge,
+			},
+		}}
+	}
+	if lockedDown && !grant.HasLockdownLayer(inLayers) {
+		inLayers = append(inLayers, grant.LockdownLayer())
+	}
+	pol, err := mergeHostLayersWithFloor(inLayers, a.WallFloor, a.Downgrade)
 	if err != nil {
 		if ple, ok := grant.IsPolicyLocked(err); ok {
 			return resolvedWalledPolicy{}, UserError("policy_locked", ple.Message, ple.Hint)
 		}
 		return resolvedWalledPolicy{}, UserError("bad_policy", err.Error(), "Check config.toml and hosts.toml with config check.")
 	}
-	syncWalledSettingsIntoPolicy(pol, a, ws)
+	if !lockedDown {
+		syncWalledSettingsIntoPolicy(pol, a, ws)
+	}
 	preset := pol.Sandbox.Preset
 	if preset == "" {
 		preset = string(egress.PresetOpen)
@@ -155,19 +179,21 @@ func RebuildPolicyTOML(m *Manifest) string {
 	if len(m.Layers) == 0 {
 		return m.Wall.PolicyTOML
 	}
-	pol, err := mergeHostLayers(m.Layers)
+	pol, err := mergeHostLayersWithFloor(m.Layers, m.Wall.Floor, m.Wall.DowngradedFrom != "")
 	if err != nil {
 		return m.Wall.PolicyTOML
 	}
-	syncWalledSettingsIntoPolicy(pol, NewArgs{}, walledSettings{
-		pkgLevel:     m.Wall.PackageManagers,
-		minAge:       m.Wall.MinReleaseAge,
-		modelBudget:  m.Wall.ModelBudget,
-		uploadBudget: m.Wall.UploadBudget,
-		hold:         m.Wall.Hold,
-		askOpen:      m.Wall.AskOpen,
-		lan:          m.Wall.NetworkLAN,
-	})
+	if !grant.HasLockdownLayer(m.Layers) {
+		syncWalledSettingsIntoPolicy(pol, NewArgs{}, walledSettings{
+			pkgLevel:     m.Wall.PackageManagers,
+			minAge:       m.Wall.MinReleaseAge,
+			modelBudget:  m.Wall.ModelBudget,
+			uploadBudget: m.Wall.UploadBudget,
+			hold:         m.Wall.Hold,
+			askOpen:      m.Wall.AskOpen,
+			lan:          m.Wall.NetworkLAN,
+		})
+	}
 	sessionLabel := m.ID
 	if m.Name != "" {
 		sessionLabel = m.Name
@@ -468,21 +494,4 @@ func RemoveSessionRuleFromManifest(m *Manifest, idOrTarget string) (api.Rule, st
 		m.Wall = &wallCopy
 	}
 	return removedRule, tomlDoc, nil
-}
-
-func cloneLayers(in []api.Layer) []api.Layer {
-	if len(in) == 0 {
-		return nil
-	}
-	b, _ := json.Marshal(in)
-	var out []api.Layer
-	_ = json.Unmarshal(b, &out)
-	return out
-}
-
-func mergeHostLayers(layers []api.Layer) (*api.Policy, error) {
-	return grant.Merge(layers, grant.MergeOptions{
-		AcceptedProposals: approvedRepoFileAllows(layers),
-		Now:               time.Now(),
-	})
 }

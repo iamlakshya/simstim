@@ -395,6 +395,10 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 		name = append(name, seg{"! ", sWarning.Bold(true)})
 		nameW = max(nameW-2, 4)
 	}
+	if m.sessionPolicyDrifted(r.h, r.s) {
+		name = append(name, seg{"~ ", sFaint})
+		nameW = max(nameW-2, 4)
+	}
 	name = append(name, nameSegs(s.Name, nameW, sBold, q)...)
 	if m.rename != nil && m.rename.key == r.key() {
 		name = []seg{{fit(m.rename.in.view(c.name, true), c.name), sPlain}}
@@ -461,38 +465,4 @@ func (m *Model) emptyState(cw int) []string {
 	default:
 		return []string{sFaint.Render(trunc("No sessions on "+h.name()+" yet.", cw)), "", keyHint("n", "start one from a single line, like: claude ~/src/app")}
 	}
-}
-
-// keyHint is the faint hint of an empty list: "n new session".
-func keyHint(key, desc string) string {
-	return sKey.Render(key) + sFaint.Render(" "+desc)
-}
-
-// hostError says why a host cannot be used, and what to try.
-func (m *Model) hostError(h *hostConn, cw int) []string {
-	msg, hint := errText(h.err)
-	if msg == "" {
-		msg = h.name() + " is offline"
-	}
-	if hint == "" {
-		hint = fmt.Sprintf("%s host test %s", brand.Name, h.name())
-	}
-	return append(errorBlock(msg, hint, cw), "", sFaint.Render("Retrying in the background."))
-}
-
-// errorBlock is an error and the step to try next, wrapped to w cells: a red
-// cross and the message, then an arrow and the step.
-func errorBlock(msg, hint string, w int) []string {
-	var out []string
-	for i, l := range wrap(sentence(msg), w-2) {
-		lead := sErrHead.Render(glyphFail) + " "
-		if i > 0 {
-			lead = "  "
-		}
-		out = append(out, lead+l)
-	}
-	if hint != "" {
-		out = append(out, nextLines(hint, w)...)
-	}
-	return out
 }

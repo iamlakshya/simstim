@@ -67,6 +67,7 @@ type Gateway struct {
 	routes      map[string]*gatewayRoute
 	oauthClient *http.Client
 	proxy       *httputil.ReverseProxy
+	flows       *flowTracker
 }
 
 type gatewayStateKey struct{}
@@ -223,7 +224,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reqCtx := withCheckedAddrs(r.Context(), addrs)
+	flowCtx, flowCancel := context.WithCancel(r.Context())
+	defer flowCancel()
+	unregister, allowed := g.flows.registerIfAllowed(&activeFlow{
+		kind:   flowGateway,
+		host:   route.upstreamHost,
+		port:   route.upstreamPort,
+		cancel: flowCancel,
+	}, g.engine)
+	if !allowed {
+		writeProviderError(w, routeWire(route), http.StatusForbidden, providerForbiddenType(routeWire(route)), "denied by policy update")
+		return
+	}
+	defer unregister()
+	reqCtx := withCheckedAddrs(flowCtx, addrs)
 	reqCtx = context.WithValue(reqCtx, gatewayStateKey{}, state)
 	reqCopy := r.Clone(reqCtx)
 	reqCopy.Body = io.NopCloser(bytes.NewReader(bodyBytes))
@@ -455,28 +469,6 @@ func (g *Gateway) handleProxyError(w http.ResponseWriter, r *http.Request, err e
 	wire := routeWire(state.route)
 	msg := fmt.Sprintf("%s: upstream request to %s failed: %s. Try: check host network connectivity and TLS certificates", brand.Name, state.route.upstreamHost, err.Error())
 	writeProviderError(w, wire, status, "api_error", msg)
-}
-
-func (g *Gateway) splitRoute(r *http.Request) (route *gatewayRoute, rawRest, escapedRest string, ok bool) {
-	trimmed := strings.TrimPrefix(r.URL.Path, GatewayPathPrefix)
-	slug, rest, hasRest := strings.Cut(trimmed, "/")
-	route = g.routes[normalizeRouteSlug(slug)]
-	if route == nil {
-		return nil, "", "", false
-	}
-	if !hasRest {
-		rawRest = "/"
-	} else {
-		rawRest = "/" + rest
-	}
-	escTrimmed := strings.TrimPrefix(r.URL.EscapedPath(), GatewayPathPrefix)
-	_, escRest, escHas := strings.Cut(escTrimmed, "/")
-	if !escHas {
-		escapedRest = "/"
-	} else {
-		escapedRest = "/" + escRest
-	}
-	return route, rawRest, escapedRest, true
 }
 
 func (g *Gateway) emitAudit(ev AuditEvent) {

@@ -41,6 +41,7 @@ type HoldResult struct {
 	Outcome HoldOutcome
 	Rule    string
 	HoldID  string
+	snap    *policySnapshot
 }
 
 // HoldStateEvent is emitted whenever open held requests or the refusal-pause
@@ -91,6 +92,7 @@ type holdKey struct {
 type holdAnswer struct {
 	outcome HoldOutcome
 	rule    string
+	snap    *policySnapshot
 }
 
 type openHold struct {
@@ -224,7 +226,7 @@ func (m *HoldManager) Wait(ctx context.Context, host string, port int, transpare
 		if len(dec.Rule) >= 5 && dec.Rule[:5] == "once:" {
 			out = HoldAllowedOnce
 		}
-		return HoldResult{Outcome: out, Rule: dec.Rule}
+		return HoldResult{Outcome: out, Rule: dec.Rule, snap: dec.snap}
 	} else if dec.Rule != "unknown:ask" && dec.Rule != "unknown:classify" {
 		m.mu.Unlock()
 		return HoldResult{Outcome: HoldRefused, Rule: dec.Rule}
@@ -286,15 +288,15 @@ func (m *HoldManager) Wait(ctx context.Context, host string, port int, transpare
 
 	select {
 	case ans := <-ch:
-		return HoldResult{Outcome: ans.outcome, Rule: ans.rule, HoldID: holdID}
+		return HoldResult{Outcome: ans.outcome, Rule: ans.rule, HoldID: holdID, snap: ans.snap}
 	case <-timeoutCh:
 		if ans, ok := m.detachWaiter(holdID, ch); ok {
-			return HoldResult{Outcome: ans.outcome, Rule: ans.rule, HoldID: holdID}
+			return HoldResult{Outcome: ans.outcome, Rule: ans.rule, HoldID: holdID, snap: ans.snap}
 		}
 		return HoldResult{Outcome: HoldTimedOut, Rule: "unknown:ask", HoldID: holdID}
 	case <-ctx.Done():
 		if ans, ok := m.detachWaiter(holdID, ch); ok {
-			return HoldResult{Outcome: ans.outcome, Rule: ans.rule, HoldID: holdID}
+			return HoldResult{Outcome: ans.outcome, Rule: ans.rule, HoldID: holdID, snap: ans.snap}
 		}
 		return HoldResult{Outcome: HoldClientGone, Rule: "unknown:ask", HoldID: holdID}
 	}
@@ -364,7 +366,7 @@ func (m *HoldManager) OpenWithoutWaiting(host string, port int) HoldResult {
 		if len(dec.Rule) >= 5 && dec.Rule[:5] == "once:" {
 			out = HoldAllowedOnce
 		}
-		return HoldResult{Outcome: out, Rule: dec.Rule}
+		return HoldResult{Outcome: out, Rule: dec.Rule, snap: dec.snap}
 	} else if dec.Rule != "unknown:ask" && dec.Rule != "unknown:classify" {
 		m.mu.Unlock()
 		return HoldResult{Outcome: HoldRefused, Rule: dec.Rule}

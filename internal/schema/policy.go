@@ -172,22 +172,26 @@ type PolicySnapshot struct {
 
 // PolicyRuleResult is the output of `policy allow --json` and `policy deny --json`.
 type PolicyRuleResult struct {
-	V        int             `json:"v" jsonschema:"Schema version number (1)."`
-	DryRun   bool            `json:"dry_run,omitempty" jsonschema:"Whether the command previewed without applying."`
-	Rule     PolicyRule      `json:"rule" jsonschema:"Added or previewed policy rule."`
-	When     string          `json:"when,omitempty" jsonschema:"When the rule takes effect: now or next_start."`
-	Snapshot *PolicySnapshot `json:"snapshot,omitempty" jsonschema:"Updated live session policy snapshot."`
+	V         int                `json:"v" jsonschema:"Schema version number (1)."`
+	DryRun    bool               `json:"dry_run,omitempty" jsonschema:"Whether the command previewed without applying."`
+	Rule      PolicyRule         `json:"rule" jsonschema:"Added or previewed policy rule."`
+	When      string             `json:"when,omitempty" jsonschema:"When the rule takes effect: now or next_start."`
+	Snapshot  *PolicySnapshot    `json:"snapshot,omitempty" jsonschema:"Updated live session policy snapshot."`
+	Updated   []PolicyPushUpdate `json:"updated,omitempty" jsonschema:"Running sandboxes updated immediately by policy.replace."`
+	Unreached []string           `json:"unreached,omitempty" jsonschema:"Hosts that could not be reached and queued for next contact."`
 }
 
 // PolicyRemoveResult is the output of `policy rm --json` for config, host and
 // dry-run removals.
 type PolicyRemoveResult struct {
-	V       int    `json:"v" jsonschema:"Schema version number (1)."`
-	DryRun  bool   `json:"dry_run,omitempty" jsonschema:"Whether the command previewed without removing."`
-	Removed string `json:"removed,omitempty" jsonschema:"Rule target or ID removed."`
-	Target  string `json:"target,omitempty" jsonschema:"Requested target in dry-run previews."`
-	Layer   string `json:"layer" jsonschema:"Policy layer label."`
-	When    string `json:"when,omitempty" jsonschema:"When the removal takes effect (next_start)."`
+	V         int                `json:"v" jsonschema:"Schema version number (1)."`
+	DryRun    bool               `json:"dry_run,omitempty" jsonschema:"Whether the command previewed without removing."`
+	Removed   string             `json:"removed,omitempty" jsonschema:"Rule target or ID removed."`
+	Target    string             `json:"target,omitempty" jsonschema:"Requested target in dry-run previews."`
+	Layer     string             `json:"layer" jsonschema:"Policy layer label."`
+	When      string             `json:"when,omitempty" jsonschema:"When the removal takes effect: now or next_start."`
+	Updated   []PolicyPushUpdate `json:"updated,omitempty" jsonschema:"Running sandboxes updated immediately by policy.replace."`
+	Unreached []string           `json:"unreached,omitempty" jsonschema:"Hosts that could not be reached and queued for next contact."`
 }
 
 // PolicyDecision is the output of `policy check --json`.
@@ -203,4 +207,77 @@ type PolicyDecision struct {
 	Note      string `json:"note,omitempty" jsonschema:"Additional context note (for example offline IP checks)."`
 	Locked    bool   `json:"locked,omitempty" jsonschema:"Whether a policy lock forced this decision."`
 	IsUnknown bool   `json:"is_unknown,omitempty" jsonschema:"Whether the target fell through to the unknown-destination policy."`
+}
+
+// PolicyPushUpdate describes one running sandbox updated by policy.replace.
+type PolicyPushUpdate struct {
+	Host       string   `json:"host" jsonschema:"Saved host name."`
+	SessionID  string   `json:"session_id" jsonschema:"Immutable session identifier."`
+	Session    string   `json:"session" jsonschema:"Human-readable session name."`
+	LayersHash string   `json:"layers_hash" jsonschema:"New SHA-256 hash of merged config layers."`
+	NextStart  []string `json:"next_start,omitempty" jsonschema:"Settings that will take effect at the next start."`
+}
+
+// PolicyPushFailure describes one running sandbox whose live update failed.
+type PolicyPushFailure struct {
+	Host      string `json:"host" jsonschema:"Saved host name."`
+	SessionID string `json:"session_id" jsonschema:"Immutable session identifier."`
+	Session   string `json:"session" jsonschema:"Human-readable session name."`
+	Error     string `json:"error" jsonschema:"Failure message."`
+}
+
+// PolicyDiff describes how local policy files differ from one running sandbox.
+type PolicyDiff struct {
+	Host          string   `json:"host" jsonschema:"Saved host name."`
+	SessionID     string   `json:"session_id" jsonschema:"Immutable session identifier."`
+	Session       string   `json:"session" jsonschema:"Human-readable session name."`
+	ChangedLayers []string `json:"changed_layers,omitempty" jsonschema:"Policy layers whose settings changed."`
+	LiveChanges   []string `json:"live_changes,omitempty" jsonschema:"Changes that apply immediately."`
+	NextStart     []string `json:"next_start,omitempty" jsonschema:"Changes that wait for the next start."`
+}
+
+// PolicyApplyResult is the output of `policy apply --json`.
+type PolicyApplyResult struct {
+	V         int                 `json:"v" jsonschema:"Schema version number (1)."`
+	DryRun    bool                `json:"dry_run,omitempty" jsonschema:"Whether the command previewed without sending."`
+	Changes   []PolicyDiff        `json:"changes" jsonschema:"Running sandboxes whose local policy files differ."`
+	Updated   []PolicyPushUpdate  `json:"updated,omitempty" jsonschema:"Sandboxes updated by policy.replace."`
+	Failed    []PolicyPushFailure `json:"failed,omitempty" jsonschema:"Sandboxes whose policy.replace failed."`
+	Unreached []string            `json:"unreached,omitempty" jsonschema:"Hosts that could not be reached."`
+}
+
+// LockdownHostResult summarizes applying or lifting lockdown on one host.
+type LockdownHostResult struct {
+	Host      string   `json:"host" jsonschema:"Saved host name."`
+	Updated   []string `json:"updated,omitempty" jsonschema:"Session IDs updated on this host."`
+	Failed    []string `json:"failed,omitempty" jsonschema:"Session IDs that failed to update."`
+	Unreached bool     `json:"unreached,omitempty" jsonschema:"Whether the host could not be reached."`
+	Error     string   `json:"error,omitempty" jsonschema:"Reachability or update error message."`
+}
+
+// PolicyLockdownResult is the output of `policy lockdown --json`.
+type PolicyLockdownResult struct {
+	V         int                  `json:"v" jsonschema:"Schema version number (1)."`
+	Enabled   bool                 `json:"enabled" jsonschema:"Whether lockdown is active after the command."`
+	Hosts     []LockdownHostResult `json:"hosts" jsonschema:"Per-host lockdown outcomes."`
+	Unreached []string             `json:"unreached,omitempty" jsonschema:"Hosts that could not be reached."`
+}
+
+// LearnedRule is one destination proposed by `policy learn`.
+type LearnedRule struct {
+	Target  string   `json:"target" jsonschema:"Proposed destination host or host:port."`
+	Count   int      `json:"count" jsonschema:"Number of observed flows."`
+	Sources []string `json:"sources" jsonschema:"Decision sources such as allow-unknown, judge or hold."`
+}
+
+// PolicyLearnResult is the output of `policy learn --json`.
+type PolicyLearnResult struct {
+	V         int                `json:"v" jsonschema:"Schema version number (1)."`
+	Session   string             `json:"session" jsonschema:"Source session address in host/id form."`
+	Layer     string             `json:"layer" jsonschema:"Target policy layer label."`
+	DryRun    bool               `json:"dry_run,omitempty" jsonschema:"Whether the command previewed without writing."`
+	Proposals []LearnedRule      `json:"proposals" jsonschema:"Proposed rules extracted from the audit log."`
+	Written   []PolicyRule       `json:"written,omitempty" jsonschema:"Rules written to the target layer."`
+	Updated   []PolicyPushUpdate `json:"updated,omitempty" jsonschema:"Running sandboxes updated immediately."`
+	Unreached []string           `json:"unreached,omitempty" jsonschema:"Hosts that could not be reached."`
 }

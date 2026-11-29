@@ -155,6 +155,7 @@ func CleanSession(s Session) Session {
 	s.Unknown, s.Profile, s.Repo = CleanLine(s.Unknown), CleanLine(s.Profile), CleanLine(s.Repo)
 	s.PlacedBy, s.PlaceReason = CleanLine(s.PlacedBy), CleanLine(s.PlaceReason)
 	s.LayersHash = CleanLine(s.LayersHash)
+	s.RepoSections = cleanLines(s.RepoSections, CleanLine)
 	s.Held = cleanLines(s.Held, CleanLine)
 	s.MissingSecrets = cleanLines(s.MissingSecrets, CleanLine)
 	s.Secrets = cleanLines(s.Secrets, CleanLine)
@@ -181,6 +182,7 @@ func CleanSession(s Session) Session {
 func cleanWallInfo(w *api.WallInfo) *api.WallInfo {
 	cp := *w
 	cp.Level = CleanLine(cp.Level)
+	cp.NextLevel = CleanLine(cp.NextLevel)
 	cp.Driver = CleanLine(cp.Driver)
 	cp.Version = CleanLine(cp.Version)
 	cp.Runtime = CleanLine(cp.Runtime)

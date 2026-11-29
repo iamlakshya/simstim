@@ -153,7 +153,7 @@ Use `simstim policy` to inspect or change rules at any layer (run `simstim help 
   - Omit the door word for `net`, or name one explicitly (`net`, `push`, `mount`, `secret`, `ssh-key`, `port`, `paste`, `device`).
   - Pass `--dry-run` to check locks and preview the change without writing a file or sending a request.
   - `--once` (atomic single flow) and `--for <duration>` (time-limited grant) are only allowed with `policy allow --in <host>/<session>`.
-  - Rules written to a file layer (`--all`, `--host`, `--repo`, `--profile`) take effect for running sandboxes at their next start.
+  - Rules written to a file layer (`--all`, `--host`, `--repo`, `--profile`) are pushed at once to every matching running sandbox on every reachable host (see [Changing policy while sessions run](#changing-policy-while-sessions-run)). Settings that require a new sandbox — such as the wall level, image, sizes, mounts, secrets and SSH keys — apply at the next start.
   - Explicit RFC 1918 LAN targets (in `10/8`, `172.16/12` or `192.168/16`) are accepted only on trusted (`trusted = true`) hosts.
 
 - **Remove a rule:** every rule gets a deterministic ID (`g` plus six base32 characters) derived from its layer, action, door and target:
@@ -189,6 +189,44 @@ Use `simstim policy` to inspect or change rules at any layer (run `simstim help 
   ```sh
   simstim new my-vps --agent claude --wall process --profile untrusted --allow api.stripe.com --set network.unknown=deny
   ```
+
+## Changing policy while sessions run
+
+Every live policy change swaps atomically inside each sandbox's egress process so a connection meets either the old policy or the new one, never a mix. New flows, new requests and WebSocket messages use the new policy immediately, held requests resolve immediately when the new policy allows or refuses them, and open flows (including spliced streams, intercepted SSE responses, uploads in progress and idle WebSockets) close at once when a new deny or path rule refuses or intercepts them.
+
+- **Commands push live.** `policy allow`, `policy deny` and `policy rm` on a file layer (`--all`, `--host`, `--repo`, `--profile`) hold `~/.local/state/simstim/policy.lock` while updating the file and sending `policy.replace` in parallel to every matching running sandbox (waiting up to 5 seconds per host, retrying up to three times on hash mismatch). Network rules, push rules, `network.*`, `classifier.*`, `sandbox.preset` and `sandbox.push` change at once. Restart-only settings (such as `sandbox.wall`, `sandbox.image`, sizes, mounts, secrets and SSH keys) take effect at the next start; `ls` and `show` continue to show the running level and name a new wall level as `(… at the next start)`.
+- **Offline hosts catch up automatically.** Any host that could not be reached is recorded in `~/.local/state/simstim/policy-pending.json`. The next `attach`, `ls`, `new` or `policy` command that reaches that host delivers the updated layers and clears the record. A host that is not recorded is never pushed during `ls`, so hand edits wait until you apply them. If `config.toml` fails to parse, `ls` warns once and sends no config layers.
+- **Hand edits, `policy edit` and `policy apply`.** Editing `config.toml` or `hosts.toml` by hand does not change running sandboxes on its own. `ls` and the launcher mark affected running sandboxes with `~`, and `show` names the changed layers. Preview and push hand edits with `policy apply` (or edit a layer table directly with `policy edit`):
+
+  ```sh
+  simstim policy edit --repo .
+  simstim policy apply --dry-run
+  simstim policy apply
+  simstim policy apply -y --json
+  ```
+
+  `policy edit` opens the file at that layer's section in `$VISUAL` or `$EDITOR`, runs `config check`, and previews the result with `policy apply --dry-run`. Rules added with `--in <host>/<session>` change only that session's layer and never mark `~`.
+
+- **Emergency lockdown.** When something looks wrong, `policy lockdown` adds a lockdown layer to every running sandbox (`preset = "locked"`, `unknown = "deny"`, pausing session allow rules while keeping session denies in force), closes refused open flows immediately, and writes `lockdown.json` on your laptop and on each reached host so later starts stay locked down too:
+
+  ```sh
+  simstim policy lockdown
+  simstim policy lockdown --host my-vps
+  simstim policy lockdown --off
+  simstim policy lockdown --off --confirm=lockdown
+  ```
+
+  If a lockdown misses an unreachable host, it fails with `policy_unreached` naming that host and delivers the lockdown on the next contact. Lifting a lockdown with `--off` requires typing `lockdown` at a terminal or passing `--confirm=lockdown` (failing with `lockdown_confirm` otherwise). In the launcher, `policy: lockdown` is available from the command palette (`ctrl+o`) and stays unbound by default.
+
+- **Turn observed traffic into rules.** `policy learn` reads a session's trusted audit log and proposes allow rules (with flow counts) for hosts let through by `unknown = "allow"`, the classifier judge, or a held-request approval:
+
+  ```sh
+  simstim policy learn my-vps/auth-fix --repo . --dry-run
+  simstim policy learn my-vps/auth-fix --repo .
+  simstim policy learn my-vps/auth-fix --profile web -y --json
+  ```
+
+  Pick rule numbers interactively (or pass `-y` to write every proposed rule), and simstim writes them to the chosen layer and pushes them to matching running sandboxes.
 
 ## Held requests and approvals
 

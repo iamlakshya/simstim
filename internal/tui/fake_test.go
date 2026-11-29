@@ -133,6 +133,7 @@ type fakeBackend struct {
 	setupSSHErr          error
 	openEditorRes        client.OpenEditorResult
 	openEditorErr        error
+	customSettings       *client.Settings
 }
 
 func newFakeBackend() *fakeBackend {
@@ -240,6 +241,9 @@ func (b *fakeBackend) DefaultHost() string {
 }
 
 func (b *fakeBackend) Settings() client.Settings {
+	if b.customSettings != nil {
+		return *b.customSettings
+	}
 	var s client.Settings
 	s.UI.Motion = "off"
 	s.Attach.DetachKey = "ctrl+\\"

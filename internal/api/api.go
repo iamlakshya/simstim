@@ -299,6 +299,10 @@ type SessionInfo struct {
 	Wall *WallInfo `json:"wall,omitempty"`
 	// LayersHash is the SHA-256 of the session's config layers (spec 8.8).
 	LayersHash string `json:"layers_hash,omitempty"`
+	// Lockdown is true while the session carries an active lockdown layer (spec 8.8).
+	Lockdown bool `json:"lockdown,omitempty"`
+	// RepoSections lists the [repos."<origin>"] sections matched for this session.
+	RepoSections []string `json:"repo_sections,omitempty"`
 	// Claimed is true when State, Source and Reason come from the guest
 	// inside the wall rather than from the trusted side.
 	Claimed bool `json:"claimed,omitempty"`

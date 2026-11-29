@@ -1705,7 +1705,7 @@ The row shows `!` and "none, below the floor process", and a `wall_downgraded` a
 - `ls` shows `~` after a hand edit, until `policy apply`.
 - During a lockdown, a session's deny of a host that a broader layer allows still refuses it.
 - Two replaces that arrive out of order: the older one is refused, and the sandbox keeps the newer layers.
-- A session that allows `x` itself still reaches it after `policy deny x --all` (8.2, rule 2).
+- A session that allows `x` itself is refused after `policy deny x --all` (any matching deny beats any matching allow under flat deny-wins, 8.2 rule 2, decision 0053).
 - A replace that raises `sandbox.wall` changes no running level, and `show` names the new level as "at the next start".
 - With a `config.toml` that does not parse, `ls` sends no layers.
 

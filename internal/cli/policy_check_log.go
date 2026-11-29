@@ -84,7 +84,8 @@ func policyCheckCmd() *cobra.Command {
 }
 
 func runPolicyCheckSession(cmd *cobra.Command, in, door, target, agent string, asJSON bool) error {
-	return withSession(cmd, in, func(ctx context.Context, _ client.Host, conn *client.Conn, s *client.Session) error {
+	return withSession(cmd, in, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+		drainPolicyOnContact(ctx, h, conn)
 		dec, supported, err := conn.PolicyCheck(ctx, api.PolicyCheckArgs{
 			ID:     s.ID,
 			Door:   door,
@@ -294,6 +295,7 @@ func runPolicyRmSession(cmd *cobra.Command, chosen resolvedLayer, target string,
 		return nil
 	}
 	return withSession(cmd, chosen.name, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+		drainPolicyOnContact(ctx, h, conn)
 		snap, err := conn.PolicyRemove(ctx, s.ID, target)
 		if err != nil {
 			return err
@@ -307,6 +309,13 @@ func runPolicyRmSession(cmd *cobra.Command, chosen resolvedLayer, target string,
 }
 
 func runPolicyRmHost(cmd *cobra.Command, chosen resolvedLayer, target string, dryRun, asJSON bool) error {
+	if !dryRun {
+		unlock, err := client.LockPolicy(cmd.Context())
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	removed, err := client.RemoveHostPolicyRule(cmd.Context(), chosen.name, target, dryRun)
 	if err != nil {
 		return err
@@ -318,10 +327,19 @@ func runPolicyRmHost(cmd *cobra.Command, chosen resolvedLayer, target string, dr
 		say(cmd, "Would remove %s from %s (hosts.toml). No files written.\n", shown(removed), shown(chosen.label()))
 		return nil
 	}
+	pushRes := pushPolicyAfterFileEdit(cmd.Context(), client.PolicyScope{Kind: "host", Name: chosen.name})
 	if asJSON {
-		return printJSON(schema.PolicyRemoveResult{V: schema.Version, Removed: removed, Layer: chosen.label(), When: "next_start"})
+		return printJSON(schema.PolicyRemoveResult{
+			V:         schema.Version,
+			Removed:   removed,
+			Layer:     chosen.label(),
+			When:      "now",
+			Updated:   mapPolicyPushUpdates(pushRes.Updated),
+			Unreached: pushRes.Unreached,
+		})
 	}
-	say(cmd, "Removed %s from %s (hosts.toml). Applies to running sandboxes at their next start.\n", shown(removed), shown(chosen.label()))
+	say(cmd, "Removed %s from %s (hosts.toml).\n", shown(removed), shown(chosen.label()))
+	reportPolicyPushResult(cmd, pushRes)
 	return nil
 }
 
@@ -333,14 +351,28 @@ func runPolicyRmConfig(cmd *cobra.Command, chosen resolvedLayer, target string, 
 		say(cmd, "Would remove %s from %s (config.toml). No files written.\n", shown(target), shown(chosen.label()))
 		return nil
 	}
+	unlock, err := client.LockPolicy(cmd.Context())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	removed, err := client.RemoveConfigPolicyRule(cmd.Context(), chosen.kind, chosen.name, target)
 	if err != nil {
 		return err
 	}
+	pushRes := pushPolicyAfterFileEdit(cmd.Context(), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
 	if asJSON {
-		return printJSON(schema.PolicyRemoveResult{V: schema.Version, Removed: removed, Layer: chosen.label(), When: "next_start"})
+		return printJSON(schema.PolicyRemoveResult{
+			V:         schema.Version,
+			Removed:   removed,
+			Layer:     chosen.label(),
+			When:      "now",
+			Updated:   mapPolicyPushUpdates(pushRes.Updated),
+			Unreached: pushRes.Unreached,
+		})
 	}
-	say(cmd, "Removed %s from %s (config.toml). Applies to running sandboxes at their next start.\n", shown(removed), shown(chosen.label()))
+	say(cmd, "Removed %s from %s (config.toml).\n", shown(removed), shown(chosen.label()))
+	reportPolicyPushResult(cmd, pushRes)
 	return nil
 }
 
@@ -366,6 +398,7 @@ func policyRefuseCmd() *cobra.Command {
 				}
 			}
 			return withSession(cmd, in, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+				drainPolicyOnContact(ctx, h, conn)
 				snap, err := conn.PolicyRefuse(ctx, s.ID, args[0])
 				if err != nil {
 					return err

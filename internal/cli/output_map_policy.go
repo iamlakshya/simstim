@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
@@ -313,6 +314,80 @@ func mapPolicyLogDetail(d *api.PolicyLogDetail) *schema.PolicyLogDetail {
 	if d.Tokens != nil {
 		tok := mapTokenUsage(*d.Tokens)
 		out.Tokens = &tok
+	}
+	return out
+}
+
+func mapPolicyPushUpdates(in []client.PolicyPushUpdate) []schema.PolicyPushUpdate {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]schema.PolicyPushUpdate, len(in))
+	for i, u := range in {
+		out[i] = schema.PolicyPushUpdate{
+			Host:       u.Host,
+			SessionID:  u.SessionID,
+			Session:    u.Session,
+			LayersHash: u.LayersHash,
+			NextStart:  slices.Clone(u.NextStart),
+		}
+	}
+	return out
+}
+
+func mapPolicyPushFailures(in []client.PolicyPushFailure) []schema.PolicyPushFailure {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]schema.PolicyPushFailure, len(in))
+	for i, f := range in {
+		out[i] = schema.PolicyPushFailure{
+			Host:      f.Host,
+			SessionID: f.SessionID,
+			Session:   f.Session,
+			Error:     f.Error,
+		}
+	}
+	return out
+}
+
+func mapPolicyDiffs(in []client.SessionPolicyDiff) []schema.PolicyDiff {
+	out := make([]schema.PolicyDiff, len(in))
+	for i, d := range in {
+		out[i] = schema.PolicyDiff{
+			Host:          d.Host,
+			SessionID:     d.SessionID,
+			Session:       d.Session,
+			ChangedLayers: slices.Clone(d.ChangedLayers),
+			LiveChanges:   slices.Clone(d.LiveChanges),
+			NextStart:     slices.Clone(d.NextStart),
+		}
+	}
+	return out
+}
+
+func mapLockdownHostResults(in []client.LockdownHostResult) []schema.LockdownHostResult {
+	out := make([]schema.LockdownHostResult, len(in))
+	for i, hr := range in {
+		out[i] = schema.LockdownHostResult{
+			Host:      hr.Host,
+			Updated:   slices.Clone(hr.Updated),
+			Failed:    slices.Clone(hr.Failed),
+			Unreached: hr.Unreached,
+			Error:     hr.Error,
+		}
+	}
+	return out
+}
+
+func mapLearnedRules(in []learnedRule) []schema.LearnedRule {
+	out := make([]schema.LearnedRule, len(in))
+	for i, r := range in {
+		out[i] = schema.LearnedRule{
+			Target:  r.Target,
+			Count:   r.Count,
+			Sources: slices.Clone(r.Sources),
+		}
 	}
 	return out
 }

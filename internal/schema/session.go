@@ -5,6 +5,7 @@ import "time"
 // Wall describes a session's sandbox wall.
 type Wall struct {
 	Level             string `json:"level" jsonschema:"Sandbox wall level: none, process, gvisor or microvm."`
+	NextLevel         string `json:"next_level,omitempty" jsonschema:"Wall level that takes effect at the next start when changed live."`
 	Driver            string `json:"driver" jsonschema:"Wall driver name such as bwrap, runsc, chv, firecracker or none."`
 	Version           string `json:"version,omitempty" jsonschema:"Driver version string when known."`
 	Floor             string `json:"floor,omitempty" jsonschema:"Host wall floor in effect."`
@@ -77,6 +78,7 @@ type Session struct {
 	LastActivityAt *time.Time      `json:"last_activity_at,omitempty" jsonschema:"UTC timestamp of last terminal activity."`
 	LastAttachedAt *time.Time      `json:"last_attached_at,omitempty" jsonschema:"UTC timestamp of last client attach."`
 	LayersHash     string          `json:"layers_hash,omitempty" jsonschema:"SHA-256 hash of merged policy layers."`
+	Lockdown       bool            `json:"lockdown,omitempty" jsonschema:"Whether host-wide lockdown is active on this session."`
 	MaxRunSeconds  int64           `json:"max_run_seconds,omitempty" jsonschema:"Maximum unattended run duration in seconds."`
 	MemoryCurrent  int64           `json:"memory_current,omitempty" jsonschema:"Current memory usage in bytes."`
 	MemoryMax      int64           `json:"memory_max,omitempty" jsonschema:"Configured memory cap in bytes."`
@@ -92,6 +94,7 @@ type Session struct {
 	Reason         string          `json:"reason,omitempty" jsonschema:"Reason for the current state."`
 	RemoveOnExit   bool            `json:"remove_on_exit,omitempty" jsonschema:"Whether the session was started with --rm."`
 	Repo           string          `json:"repo,omitempty" jsonschema:"Associated repository origin."`
+	RepoSections   []string        `json:"repo_sections,omitempty" jsonschema:"Matched repository policy section names."`
 	Rows           int             `json:"rows" jsonschema:"Terminal height in rows."`
 	SandboxOf      string          `json:"sandbox_of,omitempty" jsonschema:"Primary session ID when sharing another session's sandbox."`
 	Screen         []string        `json:"screen,omitempty" jsonschema:"Rendered plain-text screen lines (included by show --screen)."`
@@ -140,6 +143,7 @@ type SessionItem struct {
 	LastActivityAt *time.Time    `json:"last_activity_at,omitempty" jsonschema:"UTC timestamp of last terminal activity."`
 	LastAttachedAt *time.Time    `json:"last_attached_at,omitempty" jsonschema:"UTC timestamp of last client attach."`
 	LayersHash     string        `json:"layers_hash,omitempty" jsonschema:"SHA-256 hash of merged policy layers."`
+	Lockdown       bool          `json:"lockdown,omitempty" jsonschema:"Whether host-wide lockdown is active on this session."`
 	MaxRunSeconds  int64         `json:"max_run_seconds,omitempty" jsonschema:"Maximum unattended run duration in seconds."`
 	MemoryCurrent  int64         `json:"memory_current,omitempty" jsonschema:"Current memory usage in bytes."`
 	MemoryMax      int64         `json:"memory_max,omitempty" jsonschema:"Configured memory cap in bytes."`
@@ -154,6 +158,7 @@ type SessionItem struct {
 	Reason         string        `json:"reason,omitempty" jsonschema:"Reason for the current state."`
 	RemoveOnExit   bool          `json:"remove_on_exit,omitempty" jsonschema:"Whether the session was started with --rm."`
 	Repo           string        `json:"repo,omitempty" jsonschema:"Associated repository origin."`
+	RepoSections   []string      `json:"repo_sections,omitempty" jsonschema:"Matched repository policy section names."`
 	Rows           int           `json:"rows" jsonschema:"Terminal height in rows."`
 	SandboxOf      string        `json:"sandbox_of,omitempty" jsonschema:"Primary session ID when sharing another session's sandbox."`
 	Secrets        []string      `json:"secrets,omitempty" jsonschema:"Secret names requested by this session."`
@@ -208,6 +213,7 @@ type SessionEntry struct {
 	DebugUntil     *time.Time    `json:"debug_until,omitempty" jsonschema:"UTC timestamp when debug ends."`
 	Wall           *Wall         `json:"wall,omitempty" jsonschema:"Sandbox wall metadata."`
 	LayersHash     string        `json:"layers_hash,omitempty" jsonschema:"Policy layers SHA-256."`
+	Lockdown       bool          `json:"lockdown,omitempty" jsonschema:"Whether host-wide lockdown is active on this session."`
 	Claimed        bool          `json:"claimed,omitempty" jsonschema:"Whether state came from inside the wall."`
 	Ports          []int         `json:"ports,omitempty" jsonschema:"Granted forwarding ports."`
 	Usage          *SessionUsage `json:"usage,omitempty" jsonschema:"Model token usage and budget."`
@@ -221,6 +227,7 @@ type SessionEntry struct {
 	Unknown        string        `json:"unknown,omitempty" jsonschema:"Network unknown-destination action."`
 	Profile        string        `json:"profile,omitempty" jsonschema:"Active policy profile."`
 	Repo           string        `json:"repo,omitempty" jsonschema:"Associated repository origin."`
+	RepoSections   []string      `json:"repo_sections,omitempty" jsonschema:"Matched repository policy section names."`
 	Notes          []string      `json:"notes,omitempty" jsonschema:"Start-time informational notes."`
 	PlacedBy       string        `json:"placed_by,omitempty" jsonschema:"How the host was chosen, such as auto."`
 	PlaceReason    string        `json:"place_reason,omitempty" jsonschema:"Why automatic placement chose this host."`

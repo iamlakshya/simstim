@@ -89,6 +89,7 @@ type Supervisor struct {
 	egressMu   sync.Mutex
 	egress     *egress.Client
 	egressStop func()
+	policyMu   sync.Mutex
 	sshAgent   *sshAgentStore
 
 	ctlMu   sync.Mutex

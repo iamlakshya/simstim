@@ -72,6 +72,7 @@ type Server struct {
 	sniTimeout        time.Duration
 	proxy             *goproxy.ProxyHttpServer
 	interceptProxy    *httputil.ReverseProxy
+	flows             *flowTracker
 	judgeKeys         *judgeKeyStore
 	classifierSession classify.SessionContext
 	judgeOverride     classify.Judge
@@ -80,10 +81,6 @@ type Server struct {
 	classifierGrantMu sync.RWMutex
 	classifierGrants  map[string]bool
 }
-
-type noopLogger struct{}
-
-func (noopLogger) Printf(string, ...any) {}
 
 // NewServer builds a Server backed by elazarl/goproxy, crypto/tls SNI checks,
 // safe single-lookup dialing and DNS policy enforcement.
@@ -164,6 +161,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		Holds:             holds,
 		audit:             opts.Audit,
 		sniTimeout:        sniTimeout,
+		flows:             newFlowTracker(),
 		judgeKeys:         &judgeKeyStore{},
 		classifierSession: opts.ClassifierSession,
 		judgeOverride:     opts.Judge,
@@ -199,6 +197,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			return nil, err
 		}
 		s.Gateway = gw
+		gw.flows = s.flows
 		nonproxy = gw
 	}
 	s.proxy = s.buildProxy(nonproxy, opts.UpstreamTLS)
@@ -235,6 +234,9 @@ func NewServer(opts ServerOptions) (*Server, error) {
 func (s *Server) Close() {
 	if s == nil {
 		return
+	}
+	if s.flows != nil {
+		s.flows.closeAll()
 	}
 	if s.Registry != nil {
 		s.Registry.Close()
@@ -297,34 +299,6 @@ func (s *Server) buildProxy(nonproxy http.Handler, upstreamTLS *tls.Config) *gop
 // ServeHTTP delegates explicit HTTP proxy and CONNECT requests to goproxy.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.proxy.ServeHTTP(w, r)
-}
-
-func (s *Server) emitAudit(ev AuditEvent) {
-	if s.audit == nil {
-		return
-	}
-	ev.V = 1
-	if ev.T.IsZero() {
-		ev.T = time.Now().UTC()
-	}
-	s.audit(ev)
-}
-
-func (s *Server) denyBody(host string, port int, dec Decision) string {
-	if dec.Why != "" && (dec.Rule == "range" || (len(dec.Rule) >= len("gateway:") && dec.Rule[:len("gateway:")] == "gateway:")) {
-		return dec.Why
-	}
-	return s.Engine.DenyHint(host, port)
-}
-
-func auditDecision(d Decision) string {
-	if d.Action != ActionAllow {
-		return string(ActionDeny)
-	}
-	if d.Rule == "unknown:allow" {
-		return "allow-unknown"
-	}
-	return string(ActionAllow)
 }
 
 func (s *Server) handleConnect(host string, ctx *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
@@ -437,6 +411,21 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 			s.auditUploadBudget(host, port, string(ModeSplice), http.MethodConnect, "", 0, 0, used, limit)
 			return
 		}
+		flowCtx, flowCancel := context.WithCancel(ctx)
+		defer flowCancel()
+		unregister, allowed := s.registerFlow(&activeFlow{
+			kind:        flowSplice,
+			host:        host,
+			port:        port,
+			oneShot:     isOneShotDecision(dec),
+			decidedSnap: dec.snap,
+			cancel:      flowCancel,
+			closers:     []io.Closer{clientConn, upstream},
+		})
+		if !allowed {
+			return
+		}
+		defer unregister()
 		if _, err := upstream.Write(replay); err != nil {
 			s.emitAudit(AuditEvent{
 				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
@@ -444,7 +433,7 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 			})
 			return
 		}
-		up, down, budgetHit := spliceConnsWithBudget(ctx, clientConn, upstream, host, s.UploadBudget)
+		up, down, budgetHit := spliceConnsWithBudget(flowCtx, clientConn, upstream, host, s.UploadBudget)
 		totalUp := int64(len(replay)) + up
 		if budgetHit {
 			_, used, limit, _ := s.UploadBudget.Remaining(host)
@@ -469,10 +458,25 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 		return
 	}
 	defer func() { _ = upstream.Close() }()
+	flowCtx, flowCancel := context.WithCancel(ctx)
+	defer flowCancel()
+	unregister, allowed := s.registerFlow(&activeFlow{
+		kind:        flowSplice,
+		host:        host,
+		port:        port,
+		oneShot:     isOneShotDecision(dec),
+		decidedSnap: dec.snap,
+		cancel:      flowCancel,
+		closers:     []io.Closer{clientConn, upstream},
+	})
+	if !allowed {
+		return
+	}
+	defer unregister()
 	if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		return
 	}
-	up, down, budgetHit := spliceConnsWithBudget(ctx, clientConn, upstream, host, s.UploadBudget)
+	up, down, budgetHit := spliceConnsWithBudget(flowCtx, clientConn, upstream, host, s.UploadBudget)
 	if budgetHit {
 		_, used, limit, _ := s.UploadBudget.Remaining(host)
 		s.auditUploadBudget(host, port, string(ModeSplice), http.MethodConnect, "", up, down, used, limit)

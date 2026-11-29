@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -136,6 +137,15 @@ func fillWallInfo(info *SessionInfo, m *Manifest) {
 	}
 	if m.Policy != nil {
 		info.LayersHash = m.Policy.LayersHash
+		if info.Wall != nil && m.Policy.Sandbox.Wall != "" && m.Policy.Sandbox.Wall != "auto" && m.Policy.Sandbox.Wall != info.Wall.Level {
+			info.Wall.NextLevel = m.Policy.Sandbox.Wall
+		}
+	}
+	if len(m.Layers) > 0 {
+		info.Lockdown = grant.HasLockdownLayer(m.Layers)
+	}
+	if len(m.RepoSections) > 0 {
+		info.RepoSections = slices.Clone(m.RepoSections)
 	}
 	info.Claimed = m.Status.Claimed && info.Alive && info.State != StateLost
 	if info.Alive && len(m.GrantedPorts) > 0 {

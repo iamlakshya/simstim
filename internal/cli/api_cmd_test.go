@@ -101,6 +101,7 @@ func TestCLIJSONOutputsValidateAgainstSchemas(t *testing.T) {
 		{"policy_decision", []string{"policy", "check", "pastebin.com", "--all", "--json"}},
 		{"policy_rule", []string{"policy", "allow", "api.example.com", "--all", "--dry-run", "--json"}},
 		{"policy_remove", []string{"policy", "rm", "api.example.com", "--all", "--dry-run", "--json"}},
+		{"policy_apply", []string{"policy", "apply", "--dry-run", "--json"}},
 		{"doctor", []string{"doctor", "--json"}},
 		{"host", []string{"host", "ls", "--json"}},
 		{"host_default", []string{"host", "default", "--json"}},

@@ -158,6 +158,11 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	delete(m.Labels, resumedLabel)
 	m.Labels = withLabel(m.Labels, a.label, now.Format(time.RFC3339Nano))
 	m.Status = Status{State: StateStarting, Since: now, Reason: a.reason + ": " + why}
+	if isWalled(m) && m.SandboxOf == "" {
+		if _, lerr := SyncManifestLockdown(m, HostLockdownEnabled()); lerr != nil {
+			return argv, why, lerr
+		}
+	}
 	if err := m.Save(); err != nil {
 		return argv, why, err
 	}

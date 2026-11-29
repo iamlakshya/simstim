@@ -38,6 +38,9 @@ func prepareNewLayers(cmd *cobra.Command, h client.Host, rawSettings client.Sett
 	if err != nil {
 		return nil, err
 	}
+	if client.LaptopLockdownEnabled(h.Name) && !grant.HasLockdownLayer(layers) {
+		layers = append(layers, grant.LockdownLayer())
+	}
 	floor := effectiveFloor
 	if floor == "" {
 		floor = h.WallFloor

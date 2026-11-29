@@ -24,6 +24,16 @@ type sessRow struct {
 
 func (r sessRow) key() sessKey { return sessKey{r.h.name(), r.s.ID} }
 
+// sessionPolicyDrifted reports whether a running walled primary session's
+// recorded LayersHash differs from the launcher's current good config.toml
+// and hosts.toml layers (isolation spec 8.8 step 2, 9.4).
+func (m *Model) sessionPolicyDrifted(h *hostConn, s client.Session) bool {
+	if h == nil || m.configWarn != "" {
+		return false
+	}
+	return client.SessionPolicyDrifted(m.settings, &h.host, s)
+}
+
 func (m *Model) sessionsOf(h *hostConn) []client.Session {
 	var out []client.Session
 	for _, s := range h.sessions {

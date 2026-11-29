@@ -169,6 +169,7 @@ var hostKinds = map[string]Kind{
 	"no_room":                  KindFailed,
 	"draining":                 KindRefused,
 	"policy_unreached":         KindFailed,
+	"hash_mismatch":            KindFailed,
 	"secret_store":             KindFailed,
 	"git_scope":                KindFailed,
 	"git_hooks":                KindFailed,

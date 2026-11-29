@@ -10,9 +10,10 @@ import (
 
 // Network policy and hold defaults (isolation spec 7.2 and 8.3).
 const (
-	FeaturePolicy      = "policy"
-	FeaturePolicyCheck = "policy.check"
-	FeaturePolicyLog   = "policy.log"
+	FeaturePolicy        = "policy"
+	FeaturePolicyCheck   = "policy.check"
+	FeaturePolicyLog     = "policy.log"
+	FeaturePolicyReplace = "policy.replace"
 
 	DefaultSandboxPreset  = "open"
 	DefaultNetworkLAN     = true
@@ -238,6 +239,41 @@ type PolicyRuleResult struct {
 	Rule     PolicyRule     `json:"rule"`
 	When     string         `json:"when,omitempty"` // "now" or "next_start"
 	Snapshot PolicySnapshot `json:"snapshot"`
+}
+
+// PolicyReplaceArgs replaces the config layers (all, host, repo, profile and
+// their locks) of a running sandbox while keeping its session, repo_file and
+// lockdown layers intact (isolation spec 8.8, 10.4).
+type PolicyReplaceArgs struct {
+	ID           string   `json:"id"`
+	ExpectedHash string   `json:"expected_hash,omitempty"`
+	Layers       []Layer  `json:"layers"`
+	RepoSections []string `json:"repo_sections,omitempty"`
+	Lockdown     *bool    `json:"lockdown,omitempty"`
+}
+
+// PolicyReplaceResult is returned by policy.replace after the egress process
+// swaps its policy snapshot and closes newly refused flows.
+type PolicyReplaceResult struct {
+	ID         string         `json:"id"`
+	LayersHash string         `json:"layers_hash"`
+	NextStart  []string       `json:"next_start,omitempty"`
+	Lockdown   bool           `json:"lockdown,omitempty"`
+	Snapshot   PolicySnapshot `json:"snapshot"`
+}
+
+// PolicyLockdownArgs enables or lifts host-wide lockdown on a host, writing or
+// removing StateDir()/lockdown.json and applying the change to every running
+// walled sandbox on that host (isolation spec 8.8 step 4).
+type PolicyLockdownArgs struct {
+	Enable bool `json:"enable"`
+}
+
+// PolicyLockdownResult reports the running sandboxes updated by policy.lockdown.
+type PolicyLockdownResult struct {
+	Enabled bool     `json:"enabled"`
+	Updated []string `json:"updated,omitempty"`
+	Failed  []string `json:"failed,omitempty"`
 }
 
 // PolicyLogDoors lists the valid --door filter words for policy log (spec 9.1).
