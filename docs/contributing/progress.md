@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 76 |
-| To do | 23 |
+| Done | 77 |
+| To do | 22 |
 | **All** | **99** |
 
 ## Current focus
@@ -119,7 +119,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | H13 | 4 | Later | To do | `new auto` |
 | H14 | 4 | Later | To do | Health, runtime upgrades and drain |
 | H19 | 4 | Later | To do | Host rules |
-| P5.1 | 5 | Later | To do | Fork |
+| P5.1 | 5 | Later | Done | Fork |
 | P5.2 | 5 | Later | Done | Copy files in and out |
 | P5.4 | 5 | Later | To do | Checkpoints |
 | P5.5 | 5 | Later | To do | Save an image |
