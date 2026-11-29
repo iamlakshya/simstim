@@ -10,7 +10,7 @@ Show policy decisions from a session's trusted audit log.
 simstim policy log [flags]
 ```
 
-Reads the trusted audit log of a walled session, whether running or stopped. Filter by door (`--door`) or time window (`--since`), or watch new entries live with `--follow`. With `--follow` `--json`, prints one compact JSON object per line.
+Reads the trusted audit log of a walled session, whether running or stopped, and prints one readable line per event by door. Filter by door (`--door`) or time window (`--since`), or watch new entries live with `--follow`. With `--json`, each entry's detail is a structured object (run 'simstim api schema policy_log' for its schema); `--follow` `--json` prints one compact JSON object per line.
 
 ## Examples
 
@@ -24,7 +24,7 @@ simstim policy log --in my-vps/auth-fix --follow --json
 
 | Flag | What it does |
 | --- | --- |
-| `--door <string>` | only entries for one door: net, push, pull, port, ssh, exec, sftp, secret, wall |
+| `--door <string>` | only entries for one door: net, model, push, pull, port, ssh, exec, sftp, secret, wall |
 | `--follow` | keep watching and print new audit entries as they happen |
 | `--in <string>` | the session whose audit log to read |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |

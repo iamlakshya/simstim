@@ -163,6 +163,27 @@ func TestBridgePolicyLogFiltersChildAndStoppedSession(t *testing.T) {
 	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_value" {
 		t.Fatalf("bad door = %+v, want bad_value", resp)
 	}
+
+	// Egress JSON entries classify into model, push, secret and net doors for --door filtering.
+	writeAuditFixture(t, primaryID, []api.PolicyLogEntry{
+		{Time: now.Add(-4 * time.Minute).Format(time.RFC3339), Event: "egress", Session: primaryID, Detail: `{"v":1,"kind":"net","host":"example.com","port":443,"mode":"splice","method":"CONNECT","decision":"allow","rule":"preset:open"}`},
+		{Time: now.Add(-3 * time.Minute).Format(time.RFC3339), Event: "egress", Session: primaryID, Detail: `{"v":1,"kind":"net","host":"api.anthropic.com","port":443,"mode":"gateway","method":"POST","path":"/v1/messages","decision":"allow","rule":"agent:claude"}`},
+		{Time: now.Add(-2 * time.Minute).Format(time.RFC3339), Event: "egress", Session: primaryID, Detail: `{"v":1,"kind":"net","host":"github.com","port":443,"mode":"intercept","method":"POST","path":"/acme/api.git/git-receive-pack","decision":"deny","rule":"service:receive_pack"}`},
+		{Time: now.Add(-1 * time.Minute).Format(time.RFC3339), Event: "egress", Session: primaryID, Detail: `{"v":1,"kind":"net","host":"api.github.com","port":443,"mode":"intercept","method":"POST","path":"/tokens","decision":"allow","rule":"secret_minted","minted":1}`},
+	})
+	for i, wantDoor := range []string{"net", "model", "push", "secret"} {
+		resp = call(uint64(10+i), api.PolicyLogArgs{ID: primaryID, Door: wantDoor})
+		if !resp.OK {
+			t.Fatalf("policy.log --door %s failed: %+v", wantDoor, resp.Error)
+		}
+		res = api.PolicyLogResult{}
+		if err := json.Unmarshal(resp.Result, &res); err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Entries) != 1 || res.Entries[0].Door != wantDoor {
+			t.Fatalf("--door %s returned %+v, want 1 entry with door=%q", wantDoor, res.Entries, wantDoor)
+		}
+	}
 }
 
 func TestBridgePolicyLogWatchFollowsAppends(t *testing.T) {

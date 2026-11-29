@@ -202,9 +202,7 @@ func decodePolicyLogLine(line []byte, door string, since time.Time) (api.PolicyL
 	if err := json.Unmarshal(line, &e); err != nil || e.Event == "" {
 		return api.PolicyLogEntry{}, false
 	}
-	if e.Door == "" {
-		e.Door = api.AuditEventDoor(e.Event)
-	}
+	e.Door = api.PolicyLogEntryDoor(e)
 	if door != "" && !strings.EqualFold(e.Door, door) {
 		return api.PolicyLogEntry{}, false
 	}

@@ -326,7 +326,8 @@ func (c *demoConn) PolicyLog(_ context.Context, a api.PolicyLogArgs) (api.Policy
 		Session: a.ID,
 		Entries: []api.PolicyLogEntry{
 			{Time: now.Add(-2 * time.Minute).Format(time.RFC3339), Event: "start", Door: "wall", Session: a.ID, Wall: api.LevelProcess, Driver: api.LevelProcess},
-			{Time: now.Add(-time.Minute).Format(time.RFC3339), Event: "egress_allowed", Door: "net", Session: a.ID, Detail: "api.anthropic.com:443"},
+			{Time: now.Add(-time.Minute).Format(time.RFC3339), Event: "egress", Door: "model", Session: a.ID, Detail: `{"v":1,"kind":"net","host":"api.anthropic.com","port":443,"mode":"gateway","method":"POST","path":"/v1/messages","status":200,"rule":"agent:claude","secret":"ANTHROPIC_API_KEY","decision":"allow"}`},
+			{Time: now.Add(-30 * time.Second).Format(time.RFC3339), Event: "egress", Door: "net", Session: a.ID, Detail: `{"v":1,"kind":"net","host":"169.254.169.254","port":80,"mode":"http","method":"GET","path":"/","status":403,"rule":"range","decision":"deny","why":"link-local and cloud metadata (RFC 3927)"}`},
 		},
 	}, nil
 }

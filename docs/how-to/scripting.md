@@ -116,6 +116,7 @@ The other commands print these shapes. Each object at the top also has `"v": 1`:
 | `events` | Array of recent events, or with `--follow`, one compact JSON event object per line |
 | `ports` | `host`, `session` (the name), `id`, and `ports`: each with `port`, `address`, `pid` and `process` |
 | `policy ls` | `session`, `level`, `preset`, `unknown`, `hold`, `ask_open`, `rules` and `held` |
+| `policy log` | Array of audit entries (or compact JSON lines with `--follow`), each with `time`, `event`, `door`, `session` and a structured `detail` object ([`policy_log`](../reference/schemas.md#policy_log)) |
 | `image ls` | An array of stored microVM OCI image records (`ref`, `digest`, `platform_digest`, `arch`, `root_hash`, `size`, `converted_at`, `used_at`) |
 | `doctor` | `checks`, each with `name`, `ok`, `detail` and `fix`, and `fixes`, each with `id`, `problem`, `action` and `command` |
 | `host ls` | An array of hosts, with the keys of `hosts.toml`: `name`, `ssh`, `ssh_config`, `labels`, `provider`, `machine` and `secrets` |

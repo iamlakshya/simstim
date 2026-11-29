@@ -182,8 +182,13 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			Layer: "all", Reason: "denied by rule", Note: "offline check",
 		},
 		"policy_log": []schema.PolicyLogEntry{{
-			V: schema.Version, Time: now.Format(time.RFC3339), Event: "egress_allow",
-			Door: "net", Session: "abcd2345", Detail: "api.example.com:443",
+			V: schema.Version, Time: now.Format(time.RFC3339), Event: "egress",
+			Door: "net", Session: "abcd2345",
+			Detail: &schema.PolicyLogDetail{
+				Decision: "allow", Kind: "net", Host: "api.example.com", Port: 443,
+				Mode: "splice", Method: "CONNECT", Status: 200, Rule: "preset:open",
+				UpBytes: 1877, DownBytes: 6467,
+			},
 		}},
 		"image": schema.ImageRecord{
 			V: schema.Version, Ref: "ghcr.io/acme/dev:1", Digest: "sha256:aaa",
@@ -356,6 +361,8 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		{"version", `{"v":1,"helper":"0.2.0"}`},
 		{"ports", `{"v":1,"host":"box","id":"1","session":"app","ports":null}`},
 		{"session", `{"v":1,"host":"box","id":"1","alive":"yes","cols":80,"rows":24}`},
+		{"policy_log", `{"v":1,"time":"2026-11-29T10:00:00Z","event":"egress","session":"abcd2345","detail":"raw string"}`},
+		{"policy_log", `{"v":1,"time":"2026-11-29T10:00:00Z","event":"egress","session":"abcd2345","detail":null}`},
 		{"host_test", `{"v":1,"host":"box","connect_ms":10,"round_trip_ms":2,"samples":null}`},
 		{"session", `{"v":1,"address":"box/1","host":"box","id":"1","alive":true,"cols":80,"rows":24,"cpu_percent":null}`},
 		{"host_doctor", `{"v":1,"hostname":"box","os":"linux","arch":"amd64","cpus":2,"mem_total":1,"disk_free":1,"version":"0.2.0","user":"dev","agents":{},"checks":[],"memory_max":1,"fixes":null}`},

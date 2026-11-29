@@ -403,7 +403,7 @@ One trusted audit log entry from a walled session.
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
 | `v` | `const 1` | yes | Schema version number (1). |
-| `detail` | `string` | no | Redacted event detail. |
+| `detail` | `object` | no | Structured, redacted event detail object. |
 | `door` | `string` | no | Policy door category. |
 | `driver` | `string` | no | Wall driver name. |
 | `event` | `string` | yes | Audit event name. |
@@ -413,6 +413,56 @@ One trusted audit log entry from a walled session.
 | `signal` | `string` | no | Terminating signal name. |
 | `time` | `string` | yes | RFC 3339 timestamp of the audit event. |
 | `wall` | `string` | no | Sandbox wall level. |
+
+### `policy_log.detail`
+
+Structured fields inside `policy_log.detail` by door. Unset fields are omitted.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `agent` | `string` | no | Child agent kind started by spawn. |
+| `algorithm` | `string` | no | SSH signature algorithm used by ssh_sign. |
+| `budget_limit_bytes` | `integer` | no | Configured upload budget cap in bytes. |
+| `budget_limit_tokens` | `integer` | no | Configured model token budget cap. |
+| `budget_used_bytes` | `integer` | no | Upload budget bytes used when the upload budget denied a request. |
+| `budget_used_tokens` | `integer` | no | Model token budget used when the model budget denied a request. |
+| `children` | `array<string>` | no | Child session IDs created by fork. |
+| `command` | `string` | no | Command or program run on exec or exec_open. |
+| `decision` | `string` | no | Outcome or policy decision such as allow, allow-unknown, deny, error, refuse, grant, revoke, held, armed, exposed or sign. |
+| `direction` | `string` | no | Stream direction of a refused protocol frame. |
+| `down_bytes` | `integer` | no | Bytes received downstream. |
+| `empty` | `boolean` | no | Whether a pulled git bundle contained no new commits. |
+| `file` | `string` | no | Uploaded file name recorded by upload. |
+| `fingerprint` | `string` | no | SHA-256 fingerprint of the SSH key. |
+| `frame_type` | `string` | no | Hex type byte of a refused protocol frame. |
+| `head` | `string` | no | Short git HEAD commit hash recorded for a pull. |
+| `hold_id` | `string` | no | Held request identifier for hold decisions and refusals. |
+| `host` | `string` | no | Destination hostname or IP address. |
+| `host_key` | `string` | no | Bound remote SSH host key fingerprint. |
+| `host_key_type` | `string` | no | Bound remote SSH host key type. |
+| `key` | `string` | no | SSH key name for ssh_key_armed or ssh_sign. |
+| `kind` | `string` | no | Traffic kind for network events: net or dns. |
+| `message` | `string` | no | Plain text fallback detail for unrecognised legacy entries. |
+| `method` | `string` | no | HTTP request method such as CONNECT, GET or POST. |
+| `minted` | `integer` | no | Number of minted credentials redacted from an upstream response. |
+| `mode` | `string` | no | Handling mode such as splice, intercept, http, gateway, dns, synthetic, real or stopped. |
+| `name` | `string` | no | New session name recorded by rename. |
+| `path` | `string` | no | Redacted HTTP request path with query strings stripped. |
+| `port` | `integer` | no | Destination or forwarded TCP port number. |
+| `reason` | `string` | no | Human-readable explanation for a denial, stop, downgrade or error. |
+| `repos` | `array<string>` | no | Repositories marked as pulled. |
+| `route` | `string` | no | Named gateway route for a host subscription. |
+| `routes` | `integer` | no | Number of armed bound-secret gateway routes. |
+| `rule` | `string` | no | Matching policy rule or gate such as preset:open, range, service:receive_pack, gate:age or model_budget. |
+| `secret` | `string` | no | Secret name associated with the request (never its value). |
+| `secrets` | `array<string>` | no | Secret names listed on an exposure event (never values). |
+| `size_bytes` | `integer` | no | Pulled git bundle size in bytes. |
+| `status` | `integer` | no | HTTP response status code. |
+| `subscription` | `string` | no | Subscription mode for an armed gateway route. |
+| `target` | `string` | no | Rule target or repository for policy mutation events. |
+| `tokens` | `object` | no | Model API token counts for gateway requests. |
+| `up_bytes` | `integer` | no | Bytes sent upstream. |
+| `usage_kind` | `string` | no | How token counts were obtained: reported or estimate. |
 
 ## `image`
 

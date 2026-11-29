@@ -53,6 +53,12 @@ func schemasPage() ([]byte, error) {
 			continue
 		}
 		writeSchemaProperties(&b, s)
+		if e.Name == "policy_log" {
+			if det := s.Properties["detail"]; det != nil && len(det.Properties) > 0 {
+				fmt.Fprintf(&b, "\n### `policy_log.detail`\n\nStructured fields inside `policy_log.detail` by door. Unset fields are omitted.\n\n")
+				writeSchemaProperties(&b, det)
+			}
+		}
 	}
 	return []byte(b.String()), nil
 }

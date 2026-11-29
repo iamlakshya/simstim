@@ -81,6 +81,7 @@ var (
 	}
 	policyDoorItems = []compItem{
 		{"net", "Network and egress policy decisions"},
+		{"model", "Model API gateway and token budget decisions"},
 		{"push", "Git push door decisions"},
 		{"pull", "Git pull and copy-out decisions"},
 		{"port", "Port forwarding grants and revocations"},

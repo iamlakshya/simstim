@@ -31,8 +31,237 @@
       "description": "Wall driver name."
     },
     "detail": {
-      "type": "string",
-      "description": "Redacted event detail."
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string",
+          "description": "Outcome or policy decision such as allow, allow-unknown, deny, error, refuse, grant, revoke, held, armed, exposed or sign."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Traffic kind for network events: net or dns."
+        },
+        "host": {
+          "type": "string",
+          "description": "Destination hostname or IP address."
+        },
+        "port": {
+          "type": "integer",
+          "description": "Destination or forwarded TCP port number."
+        },
+        "mode": {
+          "type": "string",
+          "description": "Handling mode such as splice, intercept, http, gateway, dns, synthetic, real or stopped."
+        },
+        "method": {
+          "type": "string",
+          "description": "HTTP request method such as CONNECT, GET or POST."
+        },
+        "path": {
+          "type": "string",
+          "description": "Redacted HTTP request path with query strings stripped."
+        },
+        "status": {
+          "type": "integer",
+          "description": "HTTP response status code."
+        },
+        "rule": {
+          "type": "string",
+          "description": "Matching policy rule or gate such as preset:open, range, service:receive_pack, gate:age or model_budget."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Human-readable explanation for a denial, stop, downgrade or error."
+        },
+        "target": {
+          "type": "string",
+          "description": "Rule target or repository for policy mutation events."
+        },
+        "hold_id": {
+          "type": "string",
+          "description": "Held request identifier for hold decisions and refusals."
+        },
+        "secret": {
+          "type": "string",
+          "description": "Secret name associated with the request (never its value)."
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Secret names listed on an exposure event (never values)."
+        },
+        "routes": {
+          "type": "integer",
+          "description": "Number of armed bound-secret gateway routes."
+        },
+        "route": {
+          "type": "string",
+          "description": "Named gateway route for a host subscription."
+        },
+        "subscription": {
+          "type": "string",
+          "description": "Subscription mode for an armed gateway route."
+        },
+        "minted": {
+          "type": "integer",
+          "description": "Number of minted credentials redacted from an upstream response."
+        },
+        "up_bytes": {
+          "type": "integer",
+          "description": "Bytes sent upstream."
+        },
+        "down_bytes": {
+          "type": "integer",
+          "description": "Bytes received downstream."
+        },
+        "tokens": {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": "string",
+              "description": "Model identifier."
+            },
+            "input_tokens": {
+              "type": "integer",
+              "description": "Prompt input tokens."
+            },
+            "cache_creation_input_tokens": {
+              "type": "integer",
+              "description": "Cache creation input tokens."
+            },
+            "cache_read_input_tokens": {
+              "type": "integer",
+              "description": "Cache read input tokens."
+            },
+            "output_tokens": {
+              "type": "integer",
+              "description": "Generated output tokens."
+            },
+            "reasoning_tokens": {
+              "type": "integer",
+              "description": "Reasoning tokens."
+            },
+            "total_tokens": {
+              "type": "integer",
+              "description": "Total tokens counted."
+            },
+            "web_search_requests": {
+              "type": "integer",
+              "description": "Model web search requests."
+            },
+            "estimated": {
+              "type": "boolean",
+              "description": "Whether token counts were estimated."
+            },
+            "requests": {
+              "type": "integer",
+              "description": "Number of model API requests."
+            },
+            "estimated_requests": {
+              "type": "integer",
+              "description": "Number of requests with estimated counts."
+            }
+          },
+          "description": "Model API token counts for gateway requests."
+        },
+        "usage_kind": {
+          "type": "string",
+          "description": "How token counts were obtained: reported or estimate."
+        },
+        "budget_used_bytes": {
+          "type": "integer",
+          "description": "Upload budget bytes used when the upload budget denied a request."
+        },
+        "budget_limit_bytes": {
+          "type": "integer",
+          "description": "Configured upload budget cap in bytes."
+        },
+        "budget_used_tokens": {
+          "type": "integer",
+          "description": "Model token budget used when the model budget denied a request."
+        },
+        "budget_limit_tokens": {
+          "type": "integer",
+          "description": "Configured model token budget cap."
+        },
+        "empty": {
+          "type": "boolean",
+          "description": "Whether a pulled git bundle contained no new commits."
+        },
+        "size_bytes": {
+          "type": "integer",
+          "description": "Pulled git bundle size in bytes."
+        },
+        "head": {
+          "type": "string",
+          "description": "Short git HEAD commit hash recorded for a pull."
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Repositories marked as pulled."
+        },
+        "key": {
+          "type": "string",
+          "description": "SSH key name for ssh_key_armed or ssh_sign."
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "SHA-256 fingerprint of the SSH key."
+        },
+        "algorithm": {
+          "type": "string",
+          "description": "SSH signature algorithm used by ssh_sign."
+        },
+        "host_key": {
+          "type": "string",
+          "description": "Bound remote SSH host key fingerprint."
+        },
+        "host_key_type": {
+          "type": "string",
+          "description": "Bound remote SSH host key type."
+        },
+        "command": {
+          "type": "string",
+          "description": "Command or program run on exec or exec_open."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Child agent kind started by spawn."
+        },
+        "file": {
+          "type": "string",
+          "description": "Uploaded file name recorded by upload."
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Child session IDs created by fork."
+        },
+        "name": {
+          "type": "string",
+          "description": "New session name recorded by rename."
+        },
+        "direction": {
+          "type": "string",
+          "description": "Stream direction of a refused protocol frame."
+        },
+        "frame_type": {
+          "type": "string",
+          "description": "Hex type byte of a refused protocol frame."
+        },
+        "message": {
+          "type": "string",
+          "description": "Plain text fallback detail for unrecognised legacy entries."
+        }
+      },
+      "description": "Structured, redacted event detail object."
     },
     "exit_code": {
       "type": "integer",

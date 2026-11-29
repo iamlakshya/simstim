@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -195,37 +194,18 @@ func (p *policyLogSheet) renderBody(m *Model, cw int) []string {
 }
 
 func renderPolicyLogRow(e api.PolicyLogEntry, cw int) string {
-	ts := "--:--:--"
-	if e.Time != "" {
-		if t, err := time.Parse(time.RFC3339Nano, e.Time); err == nil {
-			ts = t.Local().Format("15:04:05")
-		}
-	}
-	door := api.CleanText(e.Door, 12)
-	if door == "" {
-		door = api.AuditEventDoor(e.Event)
-	}
-	ev := api.CleanText(e.Event, 32)
-	detail := api.CleanText(e.Detail, 200)
+	ts := api.FormatPolicyLogTime(e.Time, time.Local)
+	p := api.FormatPolicyLog(e)
 	evSt := sBold
-	if isWarnPolicyEvent(ev) {
+	if p.Warn {
 		evSt = sWarning
 	}
-	prefix := ts + "  " + fit(door, 6) + "  "
+	prefix := ts + "  " + fit(p.Door, 6) + "  "
 	rest := max(cw-cells(prefix), 8)
-	if detail == "" || rest <= cells(ev)+2 {
-		return sFaint.Render(prefix) + evSt.Render(trunc(ev, rest))
+	if p.Summary == "" || rest <= cells(p.Action)+2 {
+		return sFaint.Render(prefix) + evSt.Render(trunc(p.Action, rest))
 	}
-	evW := min(max(cells(ev), 14), rest/2)
-	detW := max(rest-evW-2, 0)
-	return sFaint.Render(prefix) + evSt.Render(fit(ev, evW)) + "  " + sFaint.Render(trunc(detail, detW))
-}
-
-func isWarnPolicyEvent(ev string) bool {
-	switch ev {
-	case "egress_held", "egress_denied", "policy_refuse", "hold_deny", "secret_exposed", "wall_downgraded", "disk_full", "link_silent", "link_error", "port_refused":
-		return true
-	default:
-		return strings.Contains(ev, "denied") || strings.Contains(ev, "refused")
-	}
+	actW := min(max(cells(p.Action), 7), rest/2)
+	detW := max(rest-actW-2, 0)
+	return sFaint.Render(prefix) + evSt.Render(fit(p.Action, actW)) + "  " + sFaint.Render(trunc(p.Summary, detW))
 }

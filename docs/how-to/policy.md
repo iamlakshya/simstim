@@ -231,7 +231,15 @@ simstim policy log --in my-vps/auth-fix --door net --since 1h
 simstim policy log --in my-vps/auth-fix --follow
 ```
 
-`policy log` reads the session's trusted audit log (`audit.jsonl`) on the host, whether the session is running or stopped. Filter by door (`--door`: `net`, `push`, `pull`, `port`, `ssh`, `exec`, `sftp`, `secret` or `wall`) or time window (`--since`, such as `30m`, `1h` or an RFC 3339 timestamp), stream live entries with `--follow`, or format machine output with `--json` (compact JSON lines with `--follow --json`). In the launcher, run `session: policy log` from the command palette (`ctrl+o`) to browse recent decisions. `simstim show <host>/<session>` also summarises a walled session's level, policy layers, rule counts, held requests, bound secrets and any exposed secrets (`exposed: NAME`).
+`policy log` reads the session's trusted audit log (`audit.jsonl`) on the host, whether the session is running or stopped, and prints one readable line per event by door:
+
+```text
+00:00:24  net     allow    example.com:443  CONNECT  (preset:open)
+00:00:24  net     deny     169.254.169.254:80  GET /  link-local and cloud metadata (RFC 3927)
+00:00:25  model   allow    api.anthropic.com:443  POST /v1/messages  200  1250 tokens  secret=ANTHROPIC_API_KEY  (agent:claude)
+```
+
+Filter by door (`--door`: `net`, `model`, `push`, `pull`, `port`, `ssh`, `exec`, `sftp`, `secret` or `wall`) or time window (`--since`, such as `30m`, `1h` or an RFC 3339 timestamp), stream live entries with `--follow`, or format machine output with `--json` (compact JSON lines with `--follow --json`, where `detail` is a structured object documented in [the schemas reference](../reference/schemas.md#policy_log)). In the launcher, run `session: policy log` from the command palette (`ctrl+o`) to browse recent decisions in the same readable format. `simstim show <host>/<session>` also summarises a walled session's level, policy layers, rule counts, held requests, bound secrets and any exposed secrets (`exposed: NAME`).
 
 Allow rules refuse wildcards over shared public or private suffixes such as `*.vercel.app` (`grant_wildcard`, exit code 5) and non-ASCII internationalised domains without `--idn` (`grant_idn`, exit code 5, showing the `xn--` ASCII form). Running `policy allow` on a running session wakes waiting flows immediately.
 

@@ -22,9 +22,11 @@ func policyLogCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "log",
 		Short: "Show policy decisions from a session's trusted audit log",
-		Long: "Reads the trusted audit log of a walled session, whether running or stopped. Filter by\n" +
-			"door (--door) or time window (--since), or watch new entries live with --follow. With\n" +
-			"--follow --json, prints one compact JSON object per line.",
+		Long: "Reads the trusted audit log of a walled session, whether running or stopped, and prints\n" +
+			"one readable line per event by door. Filter by door (--door) or time window (--since),\n" +
+			"or watch new entries live with --follow. With --json, each entry's detail is a structured\n" +
+			"object (run '" + brand.Name + " api schema policy_log' for its schema); --follow --json\n" +
+			"prints one compact JSON object per line.",
 		Example: "  " + brand.Name + " policy log --in my-vps/auth-fix\n" +
 			"  " + brand.Name + " policy log --in my-vps/auth-fix --door net --since 1h\n" +
 			"  " + brand.Name + " policy log --in my-vps/auth-fix --follow --json",
@@ -166,47 +168,5 @@ func writePolicyLogJSONLine(w io.Writer, e api.PolicyLogEntry) error {
 }
 
 func formatPolicyLogLine(e api.PolicyLogEntry, loc *time.Location) string {
-	ts := "--:--:--"
-	if e.Time != "" {
-		if t, err := time.Parse(time.RFC3339Nano, e.Time); err == nil {
-			if loc == nil {
-				loc = time.UTC
-			}
-			ts = t.In(loc).Format("15:04:05")
-		}
-	}
-	door := shown(e.Door)
-	if door == "" {
-		door = api.AuditEventDoor(e.Event)
-	}
-	event := shown(e.Event)
-	detail := policyLogDetail(e)
-	if detail == "" {
-		return fmt.Sprintf("%s  %-6s  %s", ts, door, event)
-	}
-	return fmt.Sprintf("%s  %-6s  %-20s  %s", ts, door, event, detail)
-}
-
-func policyLogDetail(e api.PolicyLogEntry) string {
-	var parts []string
-	if e.Detail != "" {
-		parts = append(parts, shown(e.Detail))
-	}
-	if e.Wall != "" {
-		w := shown(e.Wall)
-		if e.Driver != "" && e.Driver != e.Wall {
-			w += " (" + shown(e.Driver) + ")"
-		}
-		parts = append(parts, w)
-	}
-	if e.Signal != "" {
-		parts = append(parts, "signal "+shown(e.Signal))
-	}
-	if e.ExitCode != nil {
-		parts = append(parts, fmt.Sprintf("exit %d", *e.ExitCode))
-	}
-	if e.OOM {
-		parts = append(parts, "oom")
-	}
-	return strings.Join(parts, "  ")
+	return api.FormatPolicyLogLine(e, loc)
 }

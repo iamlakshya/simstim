@@ -156,7 +156,8 @@ func TestEnterWakesStoppedSessionAndStopAndPolicyLogPaletteCommands(t *testing.T
 		policyLog: map[string][]api.PolicyLogEntry{
 			"s1": {
 				{Time: now.Add(-2 * time.Minute).Format(time.RFC3339), Event: "start", Door: "wall", Session: "s1", Wall: "process"},
-				{Time: now.Add(-time.Minute).Format(time.RFC3339), Event: "egress_denied", Door: "net", Session: "s1", Detail: "evil.example:443"},
+				{Time: now.Add(-90 * time.Second).Format(time.RFC3339), Event: "egress", Session: "s1", Detail: `{"v":1,"kind":"net","host":"example.com","port":443,"mode":"splice","method":"CONNECT","status":200,"rule":"preset:open","decision":"allow"}`},
+				{Time: now.Add(-time.Minute).Format(time.RFC3339), Event: "egress", Session: "s1", Detail: `{"v":1,"kind":"net","host":"169.254.169.254","port":80,"mode":"http","method":"GET","path":"/","status":403,"rule":"range","decision":"deny","why":"link-local and cloud metadata (RFC 3927)"}`},
 			},
 		},
 	}
@@ -171,10 +172,13 @@ func TestEnterWakesStoppedSessionAndStopAndPolicyLogPaletteCommands(t *testing.T
 		t.Fatalf("modal = %T, want *policyLogSheet", hs.m.modal)
 	}
 	logView := ansi.Strip(hs.m.View().Content)
-	for _, want := range []string{"Policy log · auth-fix", "2 entries", "egress_denied", "evil.example:443"} {
+	for _, want := range []string{"Policy log · auth-fix", "3 entries", "allow", "example.com:443", "CONNECT", "(preset:open)", "deny", "169.254.169.254:80", "GET /"} {
 		if !strings.Contains(logView, want) {
 			t.Errorf("policy log sheet missing %q:\n%s", want, logView)
 		}
+	}
+	if strings.Contains(logView, `"kind":"net"`) {
+		t.Errorf("policy log sheet leaked raw JSON:\n%s", logView)
 	}
 	hs.key("esc")
 

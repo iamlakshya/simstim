@@ -241,7 +241,7 @@ type PolicyRuleResult struct {
 }
 
 // PolicyLogDoors lists the valid --door filter words for policy log (spec 9.1).
-var PolicyLogDoors = []string{"net", "push", "pull", "port", "ssh", "exec", "sftp", "secret", "wall"}
+var PolicyLogDoors = []string{"net", "model", "push", "pull", "port", "ssh", "exec", "sftp", "secret", "wall"}
 
 // PolicyLogEntry is one line from a walled session's trusted audit log
 // (isolation spec 9.1). It never carries secret values or terminal output.
@@ -297,11 +297,12 @@ func AuditEventDoor(event string) string {
 		strings.HasPrefix(e, "classifier"),
 		strings.HasPrefix(e, "service"),
 		strings.HasPrefix(e, "registry"),
-		strings.HasPrefix(e, "model"),
 		strings.HasPrefix(e, "dns"),
 		strings.HasPrefix(e, "net_"),
 		strings.HasPrefix(e, "lockdown"):
 		return "net"
+	case strings.HasPrefix(e, "model"):
+		return "model"
 	case strings.HasPrefix(e, "push"), strings.HasPrefix(e, "git_push"):
 		return "push"
 	case strings.HasPrefix(e, "pull"), strings.HasPrefix(e, "copy_out"), strings.HasPrefix(e, "get"):

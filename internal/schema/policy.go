@@ -204,19 +204,3 @@ type PolicyDecision struct {
 	Locked    bool   `json:"locked,omitempty" jsonschema:"Whether a policy lock forced this decision."`
 	IsUnknown bool   `json:"is_unknown,omitempty" jsonschema:"Whether the target fell through to the unknown-destination policy."`
 }
-
-// PolicyLogEntry is one trusted audit log record returned by `policy log --json`
-// and `policy log --follow --json`.
-type PolicyLogEntry struct {
-	V        int    `json:"v" jsonschema:"Schema version number (1)."`
-	Time     string `json:"time" jsonschema:"RFC 3339 timestamp of the audit event."`
-	Event    string `json:"event" jsonschema:"Audit event name."`
-	Door     string `json:"door,omitempty" jsonschema:"Policy door category."`
-	Session  string `json:"session" jsonschema:"Session identifier."`
-	Wall     string `json:"wall,omitempty" jsonschema:"Sandbox wall level."`
-	Driver   string `json:"driver,omitempty" jsonschema:"Wall driver name."`
-	Detail   string `json:"detail,omitempty" jsonschema:"Redacted event detail."`
-	ExitCode *int   `json:"exit_code,omitempty" jsonschema:"Process exit code when applicable."`
-	Signal   string `json:"signal,omitempty" jsonschema:"Terminating signal name."`
-	OOM      bool   `json:"oom,omitempty" jsonschema:"Whether an OOM kill occurred."`
-}

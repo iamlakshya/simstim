@@ -251,13 +251,68 @@ func mapPolicyLogEntry(e api.PolicyLogEntry) schema.PolicyLogEntry {
 		V:        schema.Version,
 		Time:     e.Time,
 		Event:    e.Event,
-		Door:     e.Door,
+		Door:     api.PolicyLogEntryDoor(e),
 		Session:  e.Session,
 		Wall:     e.Wall,
 		Driver:   e.Driver,
-		Detail:   e.Detail,
+		Detail:   mapPolicyLogDetail(api.ParsePolicyLogDetail(e)),
 		ExitCode: cloneIntPtr(e.ExitCode),
 		Signal:   e.Signal,
 		OOM:      e.OOM,
 	}
+}
+
+func mapPolicyLogDetail(d *api.PolicyLogDetail) *schema.PolicyLogDetail {
+	if d == nil {
+		return nil
+	}
+	out := &schema.PolicyLogDetail{
+		Decision:          d.Decision,
+		Kind:              d.Kind,
+		Host:              d.Host,
+		Port:              d.Port,
+		Mode:              d.Mode,
+		Method:            d.Method,
+		Path:              d.Path,
+		Status:            d.Status,
+		Rule:              d.Rule,
+		Reason:            d.Reason,
+		Target:            d.Target,
+		HoldID:            d.HoldID,
+		Secret:            d.Secret,
+		Secrets:           slices.Clone(d.Secrets),
+		Routes:            d.Routes,
+		Route:             d.Route,
+		Subscription:      d.Subscription,
+		Minted:            d.Minted,
+		UpBytes:           d.UpBytes,
+		DownBytes:         d.DownBytes,
+		UsageKind:         d.UsageKind,
+		BudgetUsedBytes:   d.BudgetUsedBytes,
+		BudgetLimitBytes:  d.BudgetLimitBytes,
+		BudgetUsedTokens:  d.BudgetUsedTokens,
+		BudgetLimitTokens: d.BudgetLimitTokens,
+		Empty:             cloneBoolPtr(d.Empty),
+		SizeBytes:         d.SizeBytes,
+		Head:              d.Head,
+		Repos:             slices.Clone(d.Repos),
+		Key:               d.Key,
+		Fingerprint:       d.Fingerprint,
+		Algorithm:         d.Algorithm,
+		HostKey:           d.HostKey,
+		HostKeyType:       d.HostKeyType,
+		Command:           d.Command,
+		Agent:             d.Agent,
+		File:              d.File,
+		Children:          slices.Clone(d.Children),
+		Name:              d.Name,
+		Direction:         d.Direction,
+		FrameType:         d.FrameType,
+		Message:           d.Message,
+	}
+	if d.Tokens != nil {
+		tok := mapTokenUsage(*d.Tokens)
+		out.Tokens = &tok
+	}
+	return out
 }
