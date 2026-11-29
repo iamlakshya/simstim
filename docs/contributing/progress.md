@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 79 |
-| To do | 20 |
+| Done | 81 |
+| To do | 18 |
 | **All** | **99** |
 
 ## Current focus
@@ -94,8 +94,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P2.2 | 2 | Later | Done | Interception, and method and path rules |
 | P2.5 | 2 | Later | Done | Service rules |
 | P2.6 | 2 | Later | Done | Holds and approvals |
-| P2.11 | 2 | Later | To do | The unknown action and the classifier's fixed steps |
-| P2.12 | 2 | Later | To do | The judge |
+| P2.11 | 2 | Later | Done | The unknown action and the classifier's fixed steps |
+| P2.12 | 2 | Later | Done | The judge |
 | P2.14 | 2 | Later | To do | Change policy while sessions run |
 | P2.15 | 2 | Later | To do | Editors over SSH |
 | P2.17 | 2 | Later | To do | More agent rows |
