@@ -4,6 +4,7 @@ import "time"
 
 // Check is one diagnostic check line from `doctor` or `host doctor`.
 type Check struct {
+	ID     string `json:"id,omitempty" jsonschema:"Stable check identifier."`
 	Name   string `json:"name" jsonschema:"Short check name."`
 	OK     bool   `json:"ok" jsonschema:"Whether the check passed."`
 	Detail string `json:"detail,omitempty" jsonschema:"Diagnostic detail."`

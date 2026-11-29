@@ -110,7 +110,9 @@ func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 	return dial(ctx, h, r)
 }
 
-func dial(ctx context.Context, h Host, rt route) (*Conn, error) {
+func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
+	started := time.Now()
+	defer func() { recordDialFlight(h.Name, time.Since(started), err) }()
 	idleExit := 0
 	ka, _ := rt.t.(KeepAliver)
 	if ka != nil {
@@ -314,7 +316,9 @@ var requestStage = func(string) {}
 // for it has stopped, so the host must not act on it. It then returns
 // ctx's error, and writes nothing: also when ctx ends while the request
 // waits behind another frame (proto.Writer.WriteCtx).
-func (c *Conn) Call(ctx context.Context, op string, args any, out any) error {
+func (c *Conn) Call(ctx context.Context, op string, args any, out any) (err error) {
+	started := time.Now()
+	defer func() { recordCallFlight(op, time.Since(started), err) }()
 	id := c.nextID.Add(1)
 	req := proto.Request{ID: id, Op: op}
 	if args != nil {

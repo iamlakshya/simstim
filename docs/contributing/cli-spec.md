@@ -853,7 +853,7 @@ Each of these flags has one meaning on every command that takes it. Helper funct
 | `--no-color` | Turns colour off. | every command, from the root |
 | `--debug`, `--debug-file` | As today. | every command, from the root |
 | `-n`, `--name` | Names what the command makes: a session, a host or a shell session. | `new`, `setup`, `shell`, `fork` |
-| `--host <host>` | The host to act on. Under `policy`, the host layer. | `ls`, `agents install`, `agents login`, `setup`, `policy` |
+| `--host <host>` | The host to act on. Under `policy`, the host layer. | `ls`, `agents install`, `agents login`, `setup`, `policy`, `doctor` |
 | `-d`, `--detach` | Starts without attaching. | `new`, `resume`, `fork` |
 | `--memory-max <size>` | Caps the memory of one session. | `new`, `resume` |
 | `--memory <size>` | The memory that a machine or a sandbox gets. | `host create`, `host join`, `new`, `resume`, `attach` (P1.14), `fork` |

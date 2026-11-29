@@ -413,6 +413,7 @@ type StopResult struct {
 
 // Check is one line of the host doctor.
 type Check struct {
+	ID     string `json:"id,omitempty"`
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail,omitempty"`

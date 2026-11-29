@@ -24,6 +24,7 @@ var hostRouteFunc = client.HostRoute
 
 func hostDoctorCmd() *cobra.Command {
 	var asJSON, fix, yes bool
+	var format string
 	cmd := &cobra.Command{
 		Use:   "doctor <host>",
 		Short: "Check a host's setup, and with --fix fix what it can",
@@ -36,13 +37,24 @@ func hostDoctorCmd() *cobra.Command {
 			"program in one session could drive another through its socket. For a VM made by host\n" +
 			"create lima, it checks, on this computer, that the VM cannot reach services on this\n" +
 			"computer's loopback address.\n\n" +
+			"With --format markdown it prints one redacted Markdown block containing version, local doctor\n" +
+			"and this host's doctor report, ready to paste into a bug report. Nothing is uploaded.\n\n" +
 			"With --fix it offers to fix what it found: sessions that stop when you log out, the start-up\n" +
 			"entry and Ghostty's terminfo. It also fixes a broken current helper link, stale session sockets\n" +
 			"and old helper versions. Each fix is shown and explained before it runs. A fix that needs root,\n" +
 			"such as installing bubblewrap or Ubuntu's AppArmor profile, is printed for you.",
-		Example: "  " + brand.Name + " host doctor my-vps\n  " + brand.Name + " host doctor my-vps --fix\n  " + brand.Name + " host doctor my-vps --json",
-		Args:    cobra.ExactArgs(1),
+		Example: "  " + brand.Name + " host doctor my-vps\n" +
+			"  " + brand.Name + " host doctor my-vps --fix\n" +
+			"  " + brand.Name + " host doctor my-vps --json\n" +
+			"  " + brand.Name + " host doctor my-vps --format markdown",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateDoctorFormat(format, asJSON, fix, ""); err != nil {
+				return err
+			}
+			if format == doctorFormatMarkdown {
+				return runDoctorMarkdown(cmd, args[0])
+			}
 			if asJSON && fix && !yes {
 				// With --json nothing is asked, so -y must answer for each fix.
 				return prompts(cmd).needs(qHostFix, "a yes for each fix")
@@ -53,31 +65,11 @@ func hostDoctorCmd() *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
 			defer cancel()
-			stopSSHMaster(ctx, h)
-			conn, err := client.Dial(ctx, h, true)
+			d, conn, err := collectHostDoctor(ctx, h)
 			if err != nil {
 				return err
 			}
 			defer conn.Close()
-			d, err := conn.Doctor(ctx)
-			if err != nil {
-				return err
-			}
-			if route := hostRouteFunc(ctx, h); route != "" {
-				d.Route = route
-			}
-			appendLocalMachineChecks(ctx, h, &d)
-			if d.AgentChecks, err = conn.AgentChecks(ctx); err != nil {
-				return err
-			}
-			if perr := probeDoctorSandbox(ctx, conn, h, &d); perr != nil {
-				if errors.Is(perr, context.Canceled) || stopped(ctx) {
-					return perr
-				}
-				d.Checks = append(d.Checks, sandboxProbeFailCheck(h.Name, perr))
-			}
-			sessions := appendAdvisoryDoctorChecks(ctx, conn, h, &d)
-			appendHostHealthReport(ctx, conn, h, &d, sessions)
 			if asJSON && fix {
 				return hostFixesJSON(ctx, conn, h, d)
 			}
@@ -95,7 +87,39 @@ func hostDoctorCmd() *cobra.Command {
 	addJSON(cmd, &asJSON)
 	addFix(cmd, &fix, "offer to fix the problems found, one by one")
 	addYes(cmd, &yes, "with --fix, apply every fix without asking")
+	cmd.Flags().StringVar(&format, "format", doctorFormatText, "output format: text or markdown (redacted block ready to paste into a bug report)")
 	return cmd
+}
+
+func collectHostDoctor(ctx context.Context, h client.Host) (client.HostInfo, *client.Conn, error) {
+	stopSSHMaster(ctx, h)
+	conn, err := client.Dial(ctx, h, true)
+	if err != nil {
+		return client.HostInfo{}, nil, err
+	}
+	d, err := conn.Doctor(ctx)
+	if err != nil {
+		conn.Close()
+		return client.HostInfo{}, nil, err
+	}
+	if route := hostRouteFunc(ctx, h); route != "" {
+		d.Route = route
+	}
+	appendLocalMachineChecks(ctx, h, &d)
+	if d.AgentChecks, err = conn.AgentChecks(ctx); err != nil {
+		conn.Close()
+		return client.HostInfo{}, nil, err
+	}
+	if perr := probeDoctorSandbox(ctx, conn, h, &d); perr != nil {
+		if errors.Is(perr, context.Canceled) || stopped(ctx) {
+			conn.Close()
+			return client.HostInfo{}, nil, perr
+		}
+		d.Checks = append(d.Checks, sandboxProbeFailCheck(h.Name, perr))
+	}
+	sessions := appendAdvisoryDoctorChecks(ctx, conn, h, &d)
+	appendHostHealthReport(ctx, conn, h, &d, sessions)
+	return d, conn, nil
 }
 
 // stopSSHMaster retires any persisted SSH ControlMaster for h for new channels
@@ -196,6 +220,7 @@ func sandboxProbeFailCheck(hostName string, err error) api.Check {
 		try = brand.Name + " host doctor " + client.ShellQuote(hostName)
 	}
 	return api.Check{
+		ID:     "sandbox-probe",
 		Name:   "sandbox probe",
 		OK:     false,
 		Detail: r.msg,

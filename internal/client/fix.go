@@ -45,15 +45,15 @@ func (c *Conn) HostFixes(ctx context.Context, apply bool, ids []string) ([]Fix, 
 func LocalChecks() []Check {
 	var out []Check
 	if p, err := exec.LookPath("ssh"); err != nil {
-		out = append(out, Check{Name: "ssh", Detail: "ssh is not on PATH", Fix: "install OpenSSH"})
+		out = append(out, Check{ID: "ssh", Name: "ssh", Detail: "ssh is not on PATH", Fix: "install OpenSSH"})
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		v, _ := exec.CommandContext(ctx, p, "-V").CombinedOutput()
 		cancel()
-		out = append(out, Check{Name: "ssh", OK: true, Detail: strings.TrimSpace(string(v))})
+		out = append(out, Check{ID: "ssh", Name: "ssh", OK: true, Detail: strings.TrimSpace(string(v))})
 	}
-	out = append(out, fileCheck("config.toml", settingsPath(), &Settings{}))
-	out = append(out, fileCheck("hosts.toml", hostsPath(), &hostsFile{}))
+	out = append(out, fileCheck("config-toml", "config.toml", settingsPath(), &Settings{}))
+	out = append(out, fileCheck("hosts-toml", "hosts.toml", hostsPath(), &hostsFile{}))
 	s := LoadSettings()
 	names := make([]string, 0, len(s.Secrets))
 	for k := range s.Secrets {
@@ -61,22 +61,23 @@ func LocalChecks() []Check {
 	}
 	sort.Strings(names)
 	for _, k := range names {
+		id := "secret-" + api.CheckSlug(k)
 		cfg, _, err := s.SecretConfig(k)
 		if err != nil {
-			out = append(out, Check{Name: "secret " + k, Detail: err.Error(), Fix: configCheckHint()})
+			out = append(out, Check{ID: id, Name: "secret " + k, Detail: err.Error(), Fix: configCheckHint()})
 			continue
 		}
 		prog := strings.Fields(cfg.Run)
 		switch {
 		case len(prog) == 0:
-			out = append(out, Check{Name: "secret " + k, Detail: "it has no command", Fix: "give it a command in " + settingsPath()})
+			out = append(out, Check{ID: id, Name: "secret " + k, Detail: "it has no command", Fix: "give it a command in " + settingsPath()})
 		case strings.ContainsAny(prog[0], "=$`'\"(") || isShellWord(prog[0]):
-			out = append(out, Check{Name: "secret " + k, OK: true, Detail: "its command is a shell line: run it once yourself to check it"})
+			out = append(out, Check{ID: id, Name: "secret " + k, OK: true, Detail: "its command is a shell line: run it once yourself to check it"})
 		default:
 			if _, err := exec.LookPath(prog[0]); err != nil {
-				out = append(out, Check{Name: "secret " + k, Detail: prog[0] + " is not on PATH", Fix: "install " + prog[0] + ", or change the command in " + settingsPath()})
+				out = append(out, Check{ID: id, Name: "secret " + k, Detail: prog[0] + " is not on PATH", Fix: "install " + prog[0] + ", or change the command in " + settingsPath()})
 			} else {
-				out = append(out, Check{Name: "secret " + k, OK: true, Detail: "its command, " + prog[0] + ", is installed"})
+				out = append(out, Check{ID: id, Name: "secret " + k, OK: true, Detail: "its command, " + prog[0] + ", is installed"})
 			}
 		}
 	}
@@ -94,13 +95,13 @@ func isShellWord(w string) bool {
 // fileCheck reads a TOML file into v with go-toml/v2 strict decoding and
 // reports unknown keys or errors with a hint to run `config check`
 // (docs/contributing/cli-spec.md 13.4).
-func fileCheck(name, path string, v any) Check {
+func fileCheck(id, name, path string, v any) Check {
 	b, exists, err := ReadConfigFile(path)
 	if err != nil {
-		return Check{Name: name, Detail: err.Error(), Fix: configCheckHint()}
+		return Check{ID: id, Name: name, Detail: err.Error(), Fix: configCheckHint()}
 	}
 	if !exists {
-		return Check{Name: name, OK: true, Detail: "none yet, at " + path}
+		return Check{ID: id, Name: name, OK: true, Detail: "none yet, at " + path}
 	}
 	strictErr, ins, err := DecodeConfigStrict(path, b, v)
 	if err != nil {
@@ -110,20 +111,20 @@ func fileCheck(name, path string, v any) Check {
 			line, col := de.Position()
 			msg = fmt.Sprintf("line %d, column %d: %s", line, col, strings.TrimPrefix(de.Error(), "toml: "))
 		}
-		return Check{Name: name, Detail: msg, Fix: configCheckHint()}
+		return Check{ID: id, Name: name, Detail: msg, Fix: configCheckHint()}
 	}
 	if len(ins.Aliases) > 0 {
 		a := ins.Aliases[0]
-		return Check{Name: name, Detail: fmt.Sprintf("line %d: %q and %q both name %q", a.Pos.Line, a.First, a.Second, a.Canonical), Fix: configCheckHint()}
+		return Check{ID: id, Name: name, Detail: fmt.Sprintf("line %d: %q and %q both name %q", a.Pos.Line, a.First, a.Second, a.Canonical), Fix: configCheckHint()}
 	}
 	if strictErr != nil && len(strictErr.Errors) > 0 {
 		ks := make([]string, 0, len(strictErr.Errors))
 		for _, e := range strictErr.Errors {
 			ks = append(ks, strings.Join(e.Key(), "."))
 		}
-		return Check{Name: name, Detail: "unknown keys: " + strings.Join(ks, ", "), Fix: configCheckHint()}
+		return Check{ID: id, Name: name, Detail: "unknown keys: " + strings.Join(ks, ", "), Fix: configCheckHint()}
 	}
-	return Check{Name: name, OK: true, Detail: path}
+	return Check{ID: id, Name: name, OK: true, Detail: path}
 }
 
 // localFix is a fix on this computer and the function that applies it.

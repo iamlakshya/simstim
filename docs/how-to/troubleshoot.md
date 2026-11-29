@@ -15,7 +15,8 @@ To check your terminal's own capabilities (interactive terminal required):
 simstim doctor terminal
 ```
 
-- `doctor` checks this computer: `ssh`, the config files, and the commands of your [secrets](secrets.md).
+- `doctor` checks this computer: `ssh`, the config files, and the commands of your [secrets](secrets.md). Every check in `doctor --json` and `host doctor --json` carries a stable `id` (such as `ssh`, `config-toml`, `systemd-user-manager` or `runtime-pin-cloud-hypervisor`) so scripts and bug reports can match checks reliably.
+- `doctor --format markdown` runs `version`, `doctor` and (with `--host <host>`) `host doctor`, and prints one redacted Markdown block ready to paste into a bug report. `host doctor <host> --format markdown` prints the same block for that host. Private values (host names, user names, home folders, addresses, emails and SSH keys) are replaced with placeholders using the same scrubber as `debug bundle`. Nothing is uploaded.
 - `doctor terminal` asks your terminal what it supports: the keyboard protocol, colours, synchronized output.
 - `host test` says whether the host answers, how fast, and which SSH path it uses (direct, `ProxyJump` chain, `ProxyCommand` such as GCP IAP or AWS SSM, or Tailscale direct vs relayed when `tailscale` is installed), ending with a verdict and a `Try:` hint when something is wrong. Add `--samples 50` for median, 95th percentile, maximum and loss over the bridge's ping, and `--speed` to time an upload.
 - `host doctor` checks the host: the helper, systemd and linger, the session sockets, sandboxes (bubblewrap, unprivileged user namespaces, Landlock, seccomp, Ubuntu's AppArmor restriction and `/dev/kvm`), runtime pin ages and support dates, known-bad runtime advisories, the agents, and memory. It warns when the host has less memory than an agent's docs ask for ([memory](memory.md#check-that-the-host-fits-the-agent)). For a Lima VM, it also checks whether the VM can reach your computer's loopback services ([create a host](create-a-host.md#your-macs-loopback-services)). When Lima's `override.yaml` keeps that path open, its Try line names the file. When the VM's settings changed while it ran, the Try line asks you to stop and start the VM. With `--json`, the full sandbox probe appears under `sandbox`.
@@ -97,8 +98,16 @@ time=2026-10-15T09:12:03.512+00:00 level=WARN msg="snapshot failed, replaying th
 
 The logs never hold what the agent prints, or the value of a secret. They turn over at 1 MiB to `.1` (for example `holder.log.1`). At an out-of-memory kill, `holder.log` lists the session's largest processes by memory.
 
-For more, turn on the debug mode: `--debug` on any command, or `simstim debug start` in a running session ([debug a session](debug-a-session.md)).
+For more, turn on the debug mode: `--debug` on any command, or `simstim debug start` in a running session ([debug a session](debug-a-session.md)). Even when `--debug` is off, the client keeps a small ring of recent debug records in memory and prints the last few on unexpected (`failed`, exit code 1) errors.
 
 ## Still stuck
 
-Open an issue with the bug form, and include the output of the commands at the top (or a redacted [debug bundle](debug-a-session.md#collect-the-files-in-a-bundle)), with anything private removed.
+Generate a redacted Markdown report ready to paste into the bug form (nothing is uploaded):
+
+<!-- test: help (runs local doctor and optional host doctor) -->
+```sh
+simstim doctor --format markdown
+simstim doctor --format markdown --host my-server
+```
+
+Open an issue with the bug form and paste that block (or attach a redacted [debug bundle](debug-a-session.md#collect-the-files-in-a-bundle)), after checking that nothing private remains.

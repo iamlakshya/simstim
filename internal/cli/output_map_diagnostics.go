@@ -13,7 +13,7 @@ import (
 func mapChecks(in []api.Check) []schema.Check {
 	out := make([]schema.Check, len(in))
 	for i, c := range in {
-		out[i] = schema.Check{Name: c.Name, OK: c.OK, Detail: c.Detail, Fix: c.Fix}
+		out[i] = schema.Check{ID: api.DefaultCheckID(c), Name: c.Name, OK: c.OK, Detail: c.Detail, Fix: c.Fix}
 	}
 	return out
 }

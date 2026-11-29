@@ -73,15 +73,15 @@ func Doctor() HostInfo {
 	info.AgentVersions = AgentVersions(bins, login)
 	sd := SystemdUser()
 	linger := false
-	info.Checks = append(info.Checks, Check{Name: "systemd user manager", OK: sd,
+	info.Checks = append(info.Checks, Check{ID: "systemd-user-manager", Name: "systemd user manager", OK: sd,
 		Detail: map[bool]string{true: "sessions run as user services with memory caps", false: "sessions run as detached processes without memory caps"}[sd]})
 	if sd {
 		linger = lingerOn()
-		info.Checks = append(info.Checks, Check{Name: "linger", OK: linger,
+		info.Checks = append(info.Checks, Check{ID: "linger", Name: "linger", OK: linger,
 			Detail: map[bool]string{true: "sessions survive logout", false: "sessions stop when your last login ends"}[linger],
 			Fix:    "loginctl enable-linger $USER"})
 		mem := memoryDelegated()
-		info.Checks = append(info.Checks, Check{Name: "memory caps", OK: mem,
+		info.Checks = append(info.Checks, Check{ID: "memory-caps", Name: "memory caps", OK: mem,
 			Detail: map[bool]string{true: "cgroup v2 memory controller is delegated", false: "the memory controller is not delegated to the user manager"}[mem]})
 		if mem {
 			info.Checks = append(info.Checks, sessionsMemoryCheck())
@@ -91,10 +91,10 @@ func Doctor() HostInfo {
 	info.Checks = append(info.Checks, socketsCheck(sd, weakHolders()))
 	info.Checks = append(info.Checks, gitScopeCheck()...)
 	gt := HasTerminfo("xterm-ghostty")
-	info.Checks = append(info.Checks, Check{Name: "Ghostty terminfo", OK: gt,
+	info.Checks = append(info.Checks, Check{ID: "ghostty-terminfo", Name: "Ghostty terminfo", OK: gt,
 		Detail: map[bool]string{true: "xterm-ghostty is installed", false: "xterm-ghostty is missing; sessions fall back to xterm-256color"}[gt],
 		Fix:    "infocmp -x xterm-ghostty | ssh <host> tic -x -"})
-	info.Checks = append(info.Checks, Check{Name: "runtime folder", OK: true, Detail: paths.RuntimeDir()})
+	info.Checks = append(info.Checks, Check{ID: "runtime-folder", Name: "runtime folder", OK: true, Detail: paths.RuntimeDir()})
 	info.Checks = append(info.Checks, AgentsDiskCheck()...)
 	info.Checks = append(info.Checks, IdleDoctor()...)
 	kbChecks, kbResults := KernelBugChecks()
@@ -118,7 +118,11 @@ func RuntimePinChecks(now time.Time) []Check {
 		if !valid {
 			continue
 		}
-		out = append(out, Check{Name: "runtime pin", OK: ok, Detail: detail, Fix: fix})
+		slug := api.CheckSlug(pin.Name)
+		if slug == "" {
+			slug = api.CheckSlug(pin.Kind)
+		}
+		out = append(out, Check{ID: "runtime-pin-" + slug, Name: "runtime pin", OK: ok, Detail: detail, Fix: fix})
 	}
 	return out
 }
@@ -143,7 +147,7 @@ func Setup(a SetupArgs) SetupResult {
 	var res SetupResult
 	if a.Linger && SystemdUser() {
 		if lingerOn() {
-			res.Steps = append(res.Steps, Check{Name: "linger", OK: true, Detail: "already on"})
+			res.Steps = append(res.Steps, Check{ID: "linger", Name: "linger", OK: true, Detail: "already on"})
 		} else {
 			u, _ := user.Current()
 			_ = RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
@@ -159,7 +163,7 @@ func Setup(a SetupArgs) SetupResult {
 			if !ok {
 				detail = "could not turn it on"
 			}
-			res.Steps = append(res.Steps, Check{Name: "linger", OK: ok, Detail: detail,
+			res.Steps = append(res.Steps, Check{ID: "linger", Name: "linger", OK: ok, Detail: detail,
 				Fix: "sudo loginctl enable-linger " + u.Username})
 		}
 	}
@@ -167,8 +171,9 @@ func Setup(a SetupArgs) SetupResult {
 		res.Steps = append(res.Steps, InstallRestoreUnit())
 	}
 	for name, src := range a.Terminfo {
+		id := "terminfo-" + api.CheckSlug(name)
 		if HasTerminfo(name) {
-			res.Steps = append(res.Steps, Check{Name: "terminfo " + name, OK: true, Detail: "already installed"})
+			res.Steps = append(res.Steps, Check{ID: id, Name: "terminfo " + name, OK: true, Detail: "already installed"})
 			continue
 		}
 		err := installTerminfoNamed(name, src)
@@ -177,7 +182,7 @@ func Setup(a SetupArgs) SetupResult {
 		if !ok {
 			d = fmt.Sprintf("could not install: %v", err)
 		}
-		res.Steps = append(res.Steps, Check{Name: "terminfo " + name, OK: ok, Detail: d})
+		res.Steps = append(res.Steps, Check{ID: id, Name: "terminfo " + name, OK: ok, Detail: d})
 	}
 	return res
 }

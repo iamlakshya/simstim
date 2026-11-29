@@ -153,6 +153,7 @@ func EvaluateKernelBugs(list KernelBugList, env KernelBugEnv) ([]Check, []api.Ke
 			Detail:   msg,
 		}}
 		checks := []Check{{
+			ID:     "kernel-bugs",
 			Name:   "kernel bugs",
 			OK:     true,
 			Detail: msg,
@@ -198,6 +199,7 @@ func evaluateOneKernelBug(
 		}
 	}
 
+	checkID := "kernel-" + api.CheckSlug(bug.ID)
 	if (status == api.KernelBugAffected || status == api.KernelBugMaybe) && len(bug.MitigatedBy) > 0 {
 		if reasons, ok := checkBugMitigations(bug.MitigatedBy, env); ok {
 			detail := fmt.Sprintf("%s (%s): mitigated, %s.", bug.Name, bug.ID, strings.Join(reasons, ", "))
@@ -210,7 +212,7 @@ func evaluateOneKernelBug(
 				URL:          bug.URL,
 				FixedVersion: fixedPkg,
 			}
-			return res, Check{Name: "kernel " + bug.ID, OK: true, Detail: detail}, true
+			return res, Check{ID: checkID, Name: "kernel " + bug.ID, OK: true, Detail: detail}, true
 		}
 	}
 
@@ -228,7 +230,7 @@ func evaluateOneKernelBug(
 			URL:          bug.URL,
 			FixedVersion: fixedPkg,
 		}
-		return res, Check{Name: "kernel " + bug.ID, OK: false, Detail: detail, Fix: fix}, true
+		return res, Check{ID: checkID, Name: "kernel " + bug.ID, OK: false, Detail: detail, Fix: fix}, true
 	case api.KernelBugMaybe:
 		detail := fmt.Sprintf("Kernel %s is in the range of %s (%s). Your distribution may have fixed it: check its tracker.", upVer.String(), bug.Name, bug.ID)
 		fix := kernelBugFixHint(bug, "")
@@ -241,7 +243,7 @@ func evaluateOneKernelBug(
 			Fix:      fix,
 			URL:      bug.URL,
 		}
-		return res, Check{Name: "kernel " + bug.ID, OK: false, Detail: detail, Fix: fix}, true
+		return res, Check{ID: checkID, Name: "kernel " + bug.ID, OK: false, Detail: detail, Fix: fix}, true
 	default:
 		return api.KernelBugResult{
 			ID:           bug.ID,

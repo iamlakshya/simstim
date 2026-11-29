@@ -243,7 +243,7 @@ func warnSession(id, msg string, args ...any) {
 func sessionsMemoryCheck() Check {
 	total, want := MemTotal(), DefaultMemoryMax()
 	if want <= 0 {
-		return Check{Name: "memory for sessions", Detail: "the host's memory is not known, so sessions have no memory cap"}
+		return Check{ID: "memory-for-sessions", Name: "memory for sessions", Detail: "the host's memory is not known, so sessions have no memory cap"}
 	}
 	c := sliceMemoryCheck(total, want)
 	c.Detail += ". " + swapText(swapTotal())
@@ -262,7 +262,7 @@ func swapText(n int64) string {
 // sliceMemoryCheck compares the limit of the sessions' slice with want, the
 // limit that a host with total bytes of memory gives them.
 func sliceMemoryCheck(total, want int64) Check {
-	c := Check{Name: "memory for sessions", OK: true,
+	c := Check{ID: "memory-for-sessions", Name: "memory for sessions", OK: true,
 		Detail: fmt.Sprintf("sessions may use %s together, and %s is kept for the system", gibText(want), gibText(total-want))}
 	if !exists(sliceCgroup()) {
 		// The next start sets the limit, also after the host was resized.
@@ -302,7 +302,7 @@ func AgentMemoryChecks(installed map[string]string, total, limit int64) []Check 
 		if a.Memory <= 0 || installed[a.Kind] == "" {
 			continue
 		}
-		c := Check{Name: a.Title + " memory", OK: total >= a.Memory,
+		c := Check{ID: "agent-memory-" + a.Kind, Name: a.Title + " memory", OK: total >= a.Memory,
 			Detail: fmt.Sprintf("its docs ask for %s of RAM: this host has %s, and a session may use %s", gbText(a.Memory), gibText(total), gibText(limit))}
 		if !c.OK {
 			c.Detail = fmt.Sprintf("its docs ask for %s of RAM: this host has only %s, and a session may use %s", gbText(a.Memory), gibText(total), gibText(limit))

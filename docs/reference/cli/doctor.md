@@ -10,7 +10,7 @@ Check this machine and its terminal.
 simstim doctor [flags]
 ```
 
-Checks this computer: ssh, the config files and the secrets' commands. With `--fix` it offers to fix what it can: SSH configs it generated for hosts you removed, and ControlMaster sockets whose master died. Each fix is shown before it runs. `host doctor <host>` checks a host.
+Checks this computer: ssh, the config files and the secrets' commands. With `--fix` it offers to fix what it can: SSH configs it generated for hosts you removed, and ControlMaster sockets whose master died. Each fix is shown before it runs. With `--format` markdown it prints one redacted Markdown block ready to paste into a bug report (add `--host` &lt;host&gt; to include that host's doctor report). Nothing is uploaded. `host doctor <host>` checks a host.
 
 ## Examples
 
@@ -18,6 +18,8 @@ Checks this computer: ssh, the config files and the secrets' commands. With `--f
 simstim doctor
 simstim doctor --fix
 simstim doctor --json
+simstim doctor --format markdown
+simstim doctor --format markdown --host my-vps
 ```
 
 ## Flags
@@ -25,6 +27,8 @@ simstim doctor --json
 | Flag | What it does |
 | --- | --- |
 | `--fix` | offer to fix the problems found, one by one |
+| `--format <string>` | output format: text or markdown (redacted block ready to paste into a bug report) (default: `text`) |
+| `--host <string>` | include this host's doctor report (with `--format` markdown) |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `-y`, `--yes` | with `--fix`, apply every fix without asking |
 

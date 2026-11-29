@@ -337,7 +337,7 @@ func TestAgentMemoryChecks(t *testing.T) {
 	} {
 		// The memory comes from /proc/meminfo, as Doctor reads it.
 		fakeProc(t, map[string]string{"meminfo": meminfo(c.total)})
-		want := []Check{{Name: "Claude Code memory", OK: c.ok, Detail: c.detail}}
+		want := []Check{{ID: "agent-memory-claude", Name: "Claude Code memory", OK: c.ok, Detail: c.detail}}
 		if !c.ok {
 			want[0].Fix = hint
 		}

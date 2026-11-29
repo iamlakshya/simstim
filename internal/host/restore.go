@@ -379,7 +379,7 @@ WantedBy=default.target
 
 // InstallRestoreUnit writes and enables the boot-time restore unit.
 func InstallRestoreUnit() Check {
-	c := Check{Name: "restore after restart"}
+	c := Check{ID: "restore-after-restart", Name: "restore after restart"}
 	if !SystemdUser() {
 		c.Detail = "no systemd user manager; sessions are not restored after a restart"
 		return c

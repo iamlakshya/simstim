@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/diag"
 )
 
 // ExitCode is one row of the table of exit codes
@@ -102,6 +103,10 @@ type usageError struct {
 
 func (e *usageError) Unwrap() error { return e.UserError }
 
+// flightPrintLimit is the maximum number of recent in-memory debug records
+// printed when a command fails unexpectedly (KindFailed).
+const flightPrintLimit = 8
+
 // report is an error as printError shows it.
 type report struct {
 	msg, try       string
@@ -111,6 +116,8 @@ type report struct {
 	labels         []string
 	usage, example string
 	data           json.RawMessage
+	// debug holds recent in-memory flight recorder entries printed on KindFailed.
+	debug []diag.Record
 	// user is true for a user error, whose message is a sentence.
 	user bool
 	// bare is true for a cancel at a prompt, which prints its one line
@@ -228,6 +235,13 @@ func (r report) print(w io.Writer, colour bool) {
 			fmt.Fprintf(w, "Example: %s\n", shown(r.example))
 		}
 	}
+	if r.kind == client.KindFailed && len(r.debug) > 0 {
+		origin := r.debug[0].T
+		fmt.Fprintln(w, "\nRecent debug records:")
+		for _, rec := range r.debug {
+			fmt.Fprintf(w, "  %s\n", shown(diag.FormatRecord(rec, origin)))
+		}
+	}
 	fmt.Fprintf(w, "\n%sTry:%s %s\n", blue, reset, shown(r.try))
 }
 
@@ -235,7 +249,14 @@ func (r report) print(w io.Writer, colour bool) {
 // cmd is the command that failed, if any. signalled is true when a signal
 // ended the command, which makes it a cancel.
 func printError(w io.Writer, err error, cmd *cobra.Command, colour, signalled bool) int {
+	return printErrorWithDebug(w, err, cmd, colour, signalled, nil)
+}
+
+func printErrorWithDebug(w io.Writer, err error, cmd *cobra.Command, colour, signalled bool, recent []diag.Record) int {
 	r := failure(err, cmd, signalled)
+	if !signalled && r.kind == client.KindFailed && len(recent) > 0 {
+		r.debug = recent
+	}
 	r.print(w, colour)
 	return exitCode(r.kind)
 }
@@ -261,8 +282,9 @@ func failure(err error, cmd *cobra.Command, signalled bool) report {
 
 // finish ends a run: it prints err, if any, and returns the exit code. A
 // signal makes the run a cancel, also when the command returned no error.
-// With asJSON the error is one JSON line (cli-spec 7.4).
-func finish(w io.Writer, err error, cmd *cobra.Command, colour, signalled, asJSON bool) int {
+// With asJSON the error is one JSON line (cli-spec 7.4). Recent in-memory debug
+// records are printed on unexpected (KindFailed) errors in text mode.
+func finish(w io.Writer, err error, cmd *cobra.Command, colour, signalled, asJSON bool, recent []diag.Record) int {
 	if err == nil {
 		if !signalled {
 			return 0
@@ -279,7 +301,7 @@ func finish(w io.Writer, err error, cmd *cobra.Command, colour, signalled, asJSO
 	if asJSON {
 		code = printErrorJSON(w, err, cmd, signalled)
 	} else {
-		code = printError(w, err, cmd, colour, signalled)
+		code = printErrorWithDebug(w, err, cmd, colour, signalled, recent)
 	}
 	// Per cli-spec 5.2, any pre-command failure in `exec` exits with 125
 	// while still printing the Error: and Try: lines on stderr.

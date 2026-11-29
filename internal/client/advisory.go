@@ -276,6 +276,7 @@ func AdvisoryHealthCheck(sessions []Session, list []supply.Advisory) (api.Check,
 		return api.Check{}, false
 	}
 	return api.Check{
+		ID:     "session-advisory",
 		Name:   "advisory",
 		OK:     false,
 		Detail: "running sessions match known advisories: " + strings.Join(parts, "; "),
@@ -291,6 +292,7 @@ func ProbedWallAdvisoryCheck(hostName string, walls []api.WallProbe, list []supp
 			var ue *UserError
 			if errors.As(err, &ue) {
 				return api.Check{
+					ID:     "runtime-advisory",
 					Name:   "advisory",
 					OK:     false,
 					Detail: ue.Msg,
@@ -326,7 +328,11 @@ func RuntimePinChecksFromManifest(rm api.RuntimeManifest, now time.Time) []api.C
 		if !valid {
 			continue
 		}
-		out = append(out, api.Check{Name: "runtime pin", OK: ok, Detail: detail, Fix: fix})
+		slug := api.CheckSlug(it.Name)
+		if slug == "" {
+			slug = api.CheckSlug(it.Kind)
+		}
+		out = append(out, api.Check{ID: "runtime-pin-" + slug, Name: "runtime pin", OK: ok, Detail: detail, Fix: fix})
 	}
 	return out
 }

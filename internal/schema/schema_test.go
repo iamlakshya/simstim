@@ -211,7 +211,7 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			DataBlocks: 100, Size: 409600, ConvertedAt: now, UsedAt: now,
 		},
 		"doctor": schema.DoctorResult{
-			V: schema.Version, Checks: []schema.Check{{Name: "ssh", OK: true}}, Fixes: []schema.Fix{},
+			V: schema.Version, Checks: []schema.Check{{ID: "ssh", Name: "ssh", OK: true}}, Fixes: []schema.Fix{},
 		},
 		"host": []schema.Host{{
 			V: schema.Version, Name: "my-vps", SSH: "my-vps", WallFloor: "process",

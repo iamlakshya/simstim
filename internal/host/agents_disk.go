@@ -79,6 +79,7 @@ func AgentsDiskCheck() []Check {
 	}
 	if _, serr := os.Stat(rec.Path); serr != nil {
 		return []Check{{
+			ID:     "agents-disk",
 			Name:   "agents disk",
 			OK:     false,
 			Detail: fmt.Sprintf("latest record %s is missing its image file", shortAgentsDigest(rec.Digest)),
@@ -94,6 +95,7 @@ func AgentsDiskCheck() []Check {
 		agentsList = strings.Join(rec.Agents, ", ")
 	}
 	return []Check{{
+		ID:     "agents-disk",
 		Name:   "agents disk",
 		OK:     true,
 		Detail: fmt.Sprintf("%s (%s, %s)", shortAgentsDigest(rec.Digest), format, agentsList),

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,11 +25,19 @@ import (
 // --debug-file, or the variable diag.EnvFile, turn it on for the whole
 // process: its records, its debug lines and, with the runtime category, its
 // own profiles and flight recorder. Each connection it opens asks its
-// bridge to record too. With debug off, each hook costs one nil check, and
-// each debug line a call to a handler that discards it.
+// bridge to record too. Even with debug off, a bounded in-memory ring keeps
+// recent debug records so an unexpected failure (KindFailed) can print them.
 
 // debugRun is the process's debug run, or nil while debug is off.
 var debugRun atomic.Pointer[diag.Run]
+
+// flightRing holds the client's recent debug records in memory so unexpected
+// errors can print them without turning on file logging.
+var (
+	flightRing  = diag.NewRing(diag.DefaultRingCap)
+	clientLines = diag.NewLinesWithRing(flightRing)
+	clientLog   = slog.New(clientLines)
+)
 
 // debugFileMax is the size at which the client's debug file turns over.
 // Tests lower it.
@@ -66,6 +75,7 @@ func StartDebug(o DebugOptions) (string, error) {
 		Max:     debugFileMax,
 		Start:   diag.Record{Side: "client", Version: version.Version, Wall: now.UnixNano()},
 		Runtime: diag.RuntimeOptions{Dir: dir, Max: diag.FolderMax, Prefix: prefix + "-", CPU: true, Flight: true},
+		Lines:   clientLines,
 	})
 	if err != nil {
 		return "", &UserError{Msg: "cannot write the debug file: " + err.Error(),
@@ -109,13 +119,50 @@ func StopDebug(w io.Writer) {
 	}
 }
 
-// DebugLog is the logger of the client's debug lines. With debug off, it
-// discards them.
+// DebugLog is the logger of the client's debug lines. Lines always go to the
+// in-memory flight recorder ring, and also to the debug file while debug is on.
 func DebugLog() *slog.Logger {
 	if r := debugRun.Load(); r != nil {
 		return r.Log
 	}
-	return diag.Discard
+	return clientLog
+}
+
+// RecordFlight appends r to the client's in-memory flight recorder ring. It
+// never writes to disk and never blocks.
+func RecordFlight(r diag.Record) { flightRing.Add(r) }
+
+// FlightRecords returns up to limit recent records held in memory, oldest first.
+func FlightRecords(limit int) []diag.Record { return flightRing.Last(limit) }
+
+// ResetFlightRecorder clears all records from the client's in-memory ring.
+func ResetFlightRecorder() { flightRing.Reset() }
+
+func recordDialFlight(host string, dur time.Duration, err error) {
+	rec := diag.Record{Cat: diag.CatNet, Ev: "dial", Text: "host=" + host, Dur: int64(dur)}
+	if err != nil {
+		rec.Reason = flightErrReason(err)
+	}
+	flightRing.Add(rec)
+}
+
+func recordCallFlight(op string, dur time.Duration, err error) {
+	rec := diag.Record{Cat: diag.CatNet, Ev: "request", Op: op, Dur: int64(dur)}
+	if err != nil {
+		rec.Reason = flightErrReason(err)
+	}
+	flightRing.Add(rec)
+}
+
+func flightErrReason(err error) string {
+	var ue *UserError
+	if errors.As(err, &ue) {
+		if ue.Code != "" {
+			return ue.Code + ": " + ue.Msg
+		}
+		return ue.Msg
+	}
+	return err.Error()
 }
 
 // DebugOn reports whether the client records the category name.

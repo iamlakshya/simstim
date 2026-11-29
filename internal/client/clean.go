@@ -255,7 +255,7 @@ func CleanChecks(list []Check) []Check {
 	}
 	out := make([]Check, len(list))
 	for i, c := range list {
-		out[i] = Check{Name: CleanLine(c.Name), OK: c.OK, Detail: CleanLine(c.Detail), Fix: CleanLine(c.Fix)}
+		out[i] = Check{ID: CleanLine(c.ID), Name: CleanLine(c.Name), OK: c.OK, Detail: CleanLine(c.Detail), Fix: CleanLine(c.Fix)}
 	}
 	return out
 }

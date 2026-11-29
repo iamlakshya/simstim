@@ -172,10 +172,11 @@ func stopScope(unit string) {
 // systemd-run can make a scope under the sessions' slice, as each git
 // operation does. Without a systemd user manager there is no line.
 func gitScopeCheck() []Check {
+	const id = "git-scope"
 	const name = "git scope"
 	scoped, err := gitScopeWanted()
 	if err != nil {
-		return []Check{{Name: name, Detail: err.Error(), Fix: "systemctl --user status"}}
+		return []Check{{ID: id, Name: name, Detail: err.Error(), Fix: "systemctl --user status"}}
 	}
 	if !scoped {
 		return nil
@@ -189,10 +190,10 @@ func gitScopeCheck() []Check {
 		if why == "" {
 			why = err.Error()
 		}
-		return []Check{{Name: name, Detail: "systemd-run cannot make a scope under " + brand.Slice + ", so no git step can run: " + why,
+		return []Check{{ID: id, Name: name, Detail: "systemd-run cannot make a scope under " + brand.Slice + ", so no git step can run: " + why,
 			Fix: "systemd-run --user --scope --slice=" + brand.Slice + " true"}}
 	}
-	return []Check{{Name: name, OK: true, Detail: "the helper's git runs in a scope under " + brand.Slice}}
+	return []Check{{ID: id, Name: name, OK: true, Detail: "the helper's git runs in a scope under " + brand.Slice}}
 }
 
 // firstLine is the first line of s that is not empty, trimmed.

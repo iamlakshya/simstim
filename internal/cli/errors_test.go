@@ -61,23 +61,23 @@ func TestExitCodeIgnoresTheMessage(t *testing.T) {
 // A signal makes a run a cancel, also when the command returned nil.
 func TestFinish(t *testing.T) {
 	var b bytes.Buffer
-	if code := finish(&b, nil, nil, false, false, false); code != 0 || b.Len() != 0 {
+	if code := finish(&b, nil, nil, false, false, false, nil); code != 0 || b.Len() != 0 {
 		t.Errorf("a run without error = %d %q", code, b.String())
 	}
-	if code := finish(&b, nil, nil, false, true, false); code != 130 || !strings.Contains(b.String(), "Error: the command stopped, because it got a signal to end.") {
+	if code := finish(&b, nil, nil, false, true, false, nil); code != 130 || !strings.Contains(b.String(), "Error: the command stopped, because it got a signal to end.") {
 		t.Errorf("a signal after no error = %d %q", code, b.String())
 	}
 	b.Reset()
 	ue := &client.UserError{Msg: "setup stopped; nothing was changed", Hint: brand.Name + " setup", Code: "cancelled", Kind: client.KindCancelled}
-	if code := finish(&b, errors.New("context canceled"), nil, false, true, false); code != 130 || !strings.Contains(b.String(), "got a signal") {
+	if code := finish(&b, errors.New("context canceled"), nil, false, true, false, nil); code != 130 || !strings.Contains(b.String(), "got a signal") {
 		t.Errorf("a signal after a plain error = %d %q", code, b.String())
 	}
 	b.Reset()
-	if code := finish(&b, &client.UserError{Msg: "cannot reach box", Hint: "ssh box", Code: "unreachable"}, nil, false, true, false); code != 130 || !strings.Contains(b.String(), "cannot reach box.") {
+	if code := finish(&b, &client.UserError{Msg: "cannot reach box", Hint: "ssh box", Code: "unreachable"}, nil, false, true, false, nil); code != 130 || !strings.Contains(b.String(), "cannot reach box.") {
 		t.Errorf("a signal keeps a user error's words: %d %q", code, b.String())
 	}
 	b.Reset()
-	if code := finish(&b, ue, nil, false, false, false); code != 130 || !strings.Contains(b.String(), "setup stopped") {
+	if code := finish(&b, ue, nil, false, false, false, nil); code != 130 || !strings.Contains(b.String(), "setup stopped") {
 		t.Errorf("a cancel = %d %q", code, b.String())
 	}
 }

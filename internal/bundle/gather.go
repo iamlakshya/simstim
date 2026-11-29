@@ -53,40 +53,52 @@ func laptopValues() Values {
 // name, the jump hosts, the user and the identity files. That runs no
 // connection.
 func (b *builder) configValues(ctx context.Context) {
-	hosts, err := client.LoadHosts()
-	if err != nil {
-		return
-	}
-	for _, h := range hosts {
-		b.vals.Hosts = append(b.vals.Hosts, h.Name, h.SSH)
-		if h.Machine != nil && !strings.Contains(h.Machine.ID, "/") {
-			b.vals.Hosts = append(b.vals.Hosts, h.Machine.ID)
-		}
-		if h.Machine == nil && h.SSH != "" {
-			b.sshValues(ctx, h)
-		}
-	}
+	b.res.Notes = append(b.res.Notes, collectConfigValues(ctx, &b.vals)...)
 }
 
-// sshValues adds the values of `ssh -G` for a host. When ssh's answer
-// cannot be read to its end, it adds the values before that point, and a
-// note, as the values after it are not replaced.
 func (b *builder) sshValues(ctx context.Context, h client.Host) {
-	vals, err := (&client.SSH{Host: h}).ConfigValues(ctx)
-	if err != nil && vals == nil {
-		return
-	}
+	b.res.Notes = append(b.res.Notes, collectSSHValues(ctx, h, &b.vals)...)
+}
+
+func collectConfigValues(ctx context.Context, vals *Values) []string {
+	hosts, err := client.LoadHosts()
 	if err != nil {
-		b.res.Notes = append(b.res.Notes, "ssh -G for a host printed more than the bundle reads, so some of its values may not be replaced")
+		return nil
 	}
-	b.vals.Hosts = append(b.vals.Hosts, vals["hostname"]...)
-	b.vals.Users = append(b.vals.Users, vals["user"]...)
-	b.vals.Keys = append(b.vals.Keys, vals["identityfile"]...)
-	for _, j := range vals["proxyjump"] {
-		if j != "none" {
-			b.vals.Hosts = append(b.vals.Hosts, strings.Split(j, ",")...)
+	var notes []string
+	for _, h := range hosts {
+		vals.Hosts = append(vals.Hosts, h.Name, h.SSH)
+		if h.Machine != nil && !strings.Contains(h.Machine.ID, "/") {
+			vals.Hosts = append(vals.Hosts, h.Machine.ID)
+		}
+		if h.Machine == nil && h.SSH != "" {
+			notes = append(notes, collectSSHValues(ctx, h, vals)...)
 		}
 	}
+	return notes
+}
+
+// collectSSHValues adds the values of `ssh -G` for a host. When ssh's answer
+// cannot be read to its end, it adds the values before that point, and a
+// note, as the values after it are not replaced.
+func collectSSHValues(ctx context.Context, h client.Host, dst *Values) []string {
+	vals, err := (&client.SSH{Host: h}).ConfigValues(ctx)
+	if err != nil && vals == nil {
+		return nil
+	}
+	var notes []string
+	if err != nil {
+		notes = append(notes, "ssh -G for a host printed more than the bundle reads, so some of its values may not be replaced")
+	}
+	dst.Hosts = append(dst.Hosts, vals["hostname"]...)
+	dst.Users = append(dst.Users, vals["user"]...)
+	dst.Keys = append(dst.Keys, vals["identityfile"]...)
+	for _, j := range vals["proxyjump"] {
+		if j != "none" {
+			dst.Hosts = append(dst.Hosts, strings.Split(j, ",")...)
+		}
+	}
+	return notes
 }
 
 // hostFacts reads what the bundle needs from the host before it writes

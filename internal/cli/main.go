@@ -20,17 +20,19 @@ import (
 func Main() int {
 	ctx, stop := listen()
 	defer stop()
+	client.ResetFlightRecorder()
 	args := os.Args[1:]
 	cmd, err := Root().ExecuteContextC(withLine(ctx, args))
 	// ctx ends only at a signal.
 	signalled := ctx.Err() != nil
+	recent := client.FlightRecords(flightPrintLimit)
 	if err != nil {
 		client.DebugLog().Warn("the command failed", "err", err)
 	}
 	// The debug files are complete before the process ends.
 	asJSON := jsonAsked(cmd, args)
 	stopDebug(stderrFor(asJSON, "debug_incomplete"))
-	return finish(os.Stderr, err, cmd, colourAsked(cmd, args, os.Stderr), signalled, asJSON)
+	return finish(os.Stderr, err, cmd, colourAsked(cmd, args, os.Stderr), signalled, asJSON, recent)
 }
 
 // stopDebug ends the client's debug run, and writes any warning on its

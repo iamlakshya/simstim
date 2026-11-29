@@ -63,6 +63,10 @@ var (
 		{"discord", "Discord webhook"},
 		{"otlp", "OTLP/HTTP log record"},
 	}
+	doctorFormatItems = []compItem{
+		{doctorFormatText, "Plain terminal output (default)"},
+		{doctorFormatMarkdown, "Redacted Markdown block for bug reports"},
+	}
 	alertEventItems = []compItem{
 		{"needs_input", "Agent is waiting for input"},
 		{"egress_blocked", "Sandbox reached a blocked or unknown host"},
@@ -331,6 +335,9 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"host", "alerts", "set"}, flag: "format", fn: completeFixed(alertFormatItems)},
 		{path: []string{"host", "alerts", "set"}, flag: "events", fn: completeAlertEvents},
 		{path: []string{"host", "alerts", "test"}, flag: "event", fn: completeAlertTestEvent},
+		{path: []string{"doctor"}, flag: "format", fn: completeFixed(doctorFormatItems)},
+		{path: []string{"doctor"}, flag: "host", fn: completeHosts},
+		{path: []string{"host", "doctor"}, flag: "format", fn: completeFixed(doctorFormatItems)},
 		{path: []string{"run"}, flag: "host", fn: completeHostsWithAuto},
 		{path: []string{"run"}, flag: "wall", fn: completeFixed(wallItems)},
 		{path: []string{"open"}, flag: "editor", fn: completeFixed(editorItems)},

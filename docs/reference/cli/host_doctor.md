@@ -12,6 +12,8 @@ simstim host doctor <host> [flags]
 
 Checks the SSH route, systemd, terminfo, memory caps, swap, bubblewrap and the agents on a host. It prints the SSH route from ssh -G (direct, jump via &lt;alias&gt;, proxy command or tailnet). It checks that sessions keep running after you log out. It also checks the start-up entry that brings sessions back after a reboot. It checks that bubblewrap can start a sandbox and prints one sudo command when a host needs bubblewrap or Ubuntu's AppArmor profile. It warns when the host has less memory than an agent's docs ask for. It warns when a program in one session could drive another through its socket. For a VM made by host create lima, it checks, on this computer, that the VM cannot reach services on this computer's loopback address.
 
+With `--format` markdown it prints one redacted Markdown block containing version, local doctor and this host's doctor report, ready to paste into a bug report. Nothing is uploaded.
+
 With `--fix` it offers to fix what it found: sessions that stop when you log out, the start-up entry and Ghostty's terminfo. It also fixes a broken current helper link, stale session sockets and old helper versions. Each fix is shown and explained before it runs. A fix that needs root, such as installing bubblewrap or Ubuntu's AppArmor profile, is printed for you.
 
 ## Examples
@@ -20,6 +22,7 @@ With `--fix` it offers to fix what it found: sessions that stop when you log out
 simstim host doctor my-vps
 simstim host doctor my-vps --fix
 simstim host doctor my-vps --json
+simstim host doctor my-vps --format markdown
 ```
 
 ## Flags
@@ -27,6 +30,7 @@ simstim host doctor my-vps --json
 | Flag | What it does |
 | --- | --- |
 | `--fix` | offer to fix the problems found, one by one |
+| `--format <string>` | output format: text or markdown (redacted block ready to paste into a bug report) (default: `text`) |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `-y`, `--yes` | with `--fix`, apply every fix without asking |
 

@@ -18,16 +18,29 @@ import (
 
 func doctorCmd() *cobra.Command {
 	var fix, yes, asJSON bool
+	var format, hostName string
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Check this machine and its terminal",
 		Long: "Checks this computer: ssh, the config files and the secrets' commands. With --fix it\n" +
 			"offers to fix what it can: SSH configs it generated for hosts you removed, and\n" +
 			"ControlMaster sockets whose master died. Each fix is shown before it runs.\n" +
+			"With --format markdown it prints one redacted Markdown block ready to paste into a\n" +
+			"bug report (add --host <host> to include that host's doctor report). Nothing is uploaded.\n" +
 			"`host doctor <host>` checks a host.",
-		Example: "  " + brand.Name + " doctor\n  " + brand.Name + " doctor --fix\n  " + brand.Name + " doctor --json",
-		Args:    unknownCommand,
+		Example: "  " + brand.Name + " doctor\n" +
+			"  " + brand.Name + " doctor --fix\n" +
+			"  " + brand.Name + " doctor --json\n" +
+			"  " + brand.Name + " doctor --format markdown\n" +
+			"  " + brand.Name + " doctor --format markdown --host my-vps",
+		Args: unknownCommand,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := validateDoctorFormat(format, asJSON, fix, hostName); err != nil {
+				return err
+			}
+			if format == doctorFormatMarkdown {
+				return runDoctorMarkdown(cmd, hostName)
+			}
 			if asJSON && fix && !yes {
 				// With --json nothing is asked, so -y must answer for each fix.
 				return prompts(cmd).needs(qFix, "a yes for each fix")
@@ -68,6 +81,8 @@ func doctorCmd() *cobra.Command {
 	addJSON(cmd, &asJSON)
 	addFix(cmd, &fix, "offer to fix the problems found, one by one")
 	addYes(cmd, &yes, "with --fix, apply every fix without asking")
+	cmd.Flags().StringVar(&format, "format", doctorFormatText, "output format: text or markdown (redacted block ready to paste into a bug report)")
+	addHostFlag(cmd, &hostName, "include this host's doctor report (with --format markdown)")
 	cmd.AddCommand(&cobra.Command{
 		Use:     "terminal",
 		Short:   "Ask this terminal what it supports: keys, colours and more",

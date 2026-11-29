@@ -177,7 +177,7 @@ func AutostartCheck(_ context.Context, h client.Host) (api.Check, bool) {
 	}
 	bin := client.ShellQuote(limaCommand())
 	inst := client.ShellQuote(h.Machine.ID)
-	c := api.Check{Name: AutostartName}
+	c := api.Check{ID: "autostart", Name: AutostartName}
 	if want == AutostartOff {
 		c.Detail = fmt.Sprintf("%s still has %s autostart enabled", h.Name, state)
 		c.Fix = fmt.Sprintf("%s autostart disable %s", bin, inst)

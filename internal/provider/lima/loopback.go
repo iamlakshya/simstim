@@ -27,12 +27,12 @@ const LoopbackName = "laptop loopback"
 // the running VM started with.
 func LoopbackCheck(ctx context.Context, h client.Host) api.Check {
 	if h.Machine == nil {
-		return api.Check{Name: LoopbackName, Detail: h.Name + " was not made by host create lima", Fix: "limactl list"}
+		return api.Check{ID: "laptop-loopback", Name: LoopbackName, Detail: h.Name + " was not made by host create lima", Fix: "limactl list"}
 	}
 	inst := h.Machine.ID
 	in, err := find(ctx, inst)
 	if err != nil {
-		return api.Check{Name: LoopbackName, Detail: "could not read the VM from limactl: " + err.Error(), Fix: "limactl list --json"}
+		return api.Check{ID: "laptop-loopback", Name: LoopbackName, Detail: "could not read the VM from limactl: " + err.Error(), Fix: "limactl list --json"}
 	}
 	c := loopbackCheck(h.Name, inst, in)
 	if in == nil || in.VMType != "vz" {
@@ -120,7 +120,7 @@ func ownLoopbackClosed(dir string) bool {
 
 // loopbackCheck judges one instance of `limactl list --json`.
 func loopbackCheck(host, inst string, in *instance) api.Check {
-	c := api.Check{Name: LoopbackName}
+	c := api.Check{ID: "laptop-loopback", Name: LoopbackName}
 	switch {
 	case in == nil:
 		c.Detail, c.Fix = "Lima has no instance called "+inst, "limactl list"

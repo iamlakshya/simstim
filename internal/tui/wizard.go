@@ -403,7 +403,7 @@ func (w *wizard) setup(m *Model) tea.Cmd {
 			return setupMsg{owner: w, seq: seq, err: err}
 		}
 		if idle {
-			st := api.Check{Name: "idle stop", OK: true}
+			st := api.Check{ID: "idle-stop", Name: "idle stop", OK: true}
 			st.Detail, err = be.Local().SetIdle(cctx, h)
 			if err != nil {
 				st.OK, st.Detail = false, err.Error()

@@ -1,6 +1,6 @@
 # Debug a session
 
-The debug mode records why a session goes wrong, such as a lag while you type or an agent stopped at its memory cap. It writes files on the laptop and on the host. Nothing listens and nothing is uploaded. It is off by default. [Decision 0025](../contributing/decisions/0025-debug-mode.md) has its design.
+The debug mode records why a session goes wrong, such as a lag while you type or an agent stopped at its memory cap. It writes files on the laptop and on the host. Nothing listens and nothing is uploaded. File recording is off by default; even when it is off, the client keeps a small in-memory ring of recent debug records and prints the last few on unexpected (`failed`, exit code 1) errors. For a quick paste-ready bug report without writing an archive, run `simstim doctor --format markdown` (add `--host <host>` to include a host). [Decision 0025](../contributing/decisions/0025-debug-mode.md) has the debug mode's design.
 
 ## Turn it on for one command
 
