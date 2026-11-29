@@ -52,7 +52,7 @@ func (c *Conn) FeedInstall(ctx context.Context, args api.FeedInstallArgs) (api.F
 		}
 	}
 	var out api.FeedInstallResult
-	err := c.Call(ctx, "feed.install", args, &out)
+	err := c.Call(ctx, api.OpFeedInstall, args, &out)
 	return out, err
 }
 

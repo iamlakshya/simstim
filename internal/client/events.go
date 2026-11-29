@@ -25,7 +25,7 @@ func (c *Conn) Prune(ctx context.Context, a api.PruneArgs) (api.PruneResult, err
 		}
 	}
 	var out api.PruneResult
-	err := c.Call(ctx, "prune", a, &out)
+	err := c.Call(ctx, api.OpPrune, a, &out)
 	return out, err
 }
 
@@ -40,7 +40,7 @@ func (c *Conn) FinishSession(ctx context.Context, id string) (api.SessionFinishR
 		}
 	}
 	var out api.SessionFinishResult
-	err := c.Call(ctx, "session.finish", api.SessionFinishArgs{ID: id}, &out)
+	err := c.Call(ctx, api.OpSessionFinish, api.SessionFinishArgs{ID: id}, &out)
 	if err == nil && out.Action == "removed" {
 		ForgetCopyIn(c.Host.Name, id)
 	}
@@ -55,7 +55,7 @@ func WatchEvents(ctx context.Context, h Host, args api.EventsWatchArgs, emit fun
 	if err != nil {
 		return err
 	}
-	st, closer, err := openBridgeStream(ctx, t, h, "events.watch", args, link.KindEvents)
+	st, closer, err := openBridgeStream(ctx, t, h, api.OpEventsWatch, args, link.KindEvents)
 	if err != nil {
 		return err
 	}

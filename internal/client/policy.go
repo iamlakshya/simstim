@@ -35,7 +35,7 @@ func (c *Conn) PolicyList(ctx context.Context, id string) (api.PolicySnapshot, e
 		return api.PolicySnapshot{}, err
 	}
 	var out api.PolicySnapshot
-	if err := c.Call(ctx, "policy.ls", api.PolicyListArgs{ID: id}, &out); err != nil {
+	if err := c.Call(ctx, api.OpPolicyLs, api.PolicyListArgs{ID: id}, &out); err != nil {
 		return api.PolicySnapshot{}, err
 	}
 	return out, nil
@@ -47,7 +47,7 @@ func (c *Conn) PolicyAdd(ctx context.Context, a api.PolicyAddArgs) (api.PolicyRu
 		return api.PolicyRuleResult{}, err
 	}
 	var out api.PolicyRuleResult
-	if err := c.Call(ctx, "policy.add", a, &out); err != nil {
+	if err := c.Call(ctx, api.OpPolicyAdd, a, &out); err != nil {
 		return api.PolicyRuleResult{}, err
 	}
 	return out, nil
@@ -59,7 +59,7 @@ func (c *Conn) PolicyRemove(ctx context.Context, id, target string) (api.PolicyS
 		return api.PolicySnapshot{}, err
 	}
 	var out api.PolicySnapshot
-	if err := c.Call(ctx, "policy.rm", api.PolicyRemoveArgs{ID: id, Target: target}, &out); err != nil {
+	if err := c.Call(ctx, api.OpPolicyRm, api.PolicyRemoveArgs{ID: id, Target: target}, &out); err != nil {
 		return api.PolicySnapshot{}, err
 	}
 	return out, nil
@@ -71,7 +71,7 @@ func (c *Conn) PolicyRefuse(ctx context.Context, id, holdID string) (api.PolicyS
 		return api.PolicySnapshot{}, err
 	}
 	var out api.PolicySnapshot
-	if err := c.Call(ctx, "policy.refuse", api.PolicyRefuseArgs{ID: id, HoldID: holdID}, &out); err != nil {
+	if err := c.Call(ctx, api.OpPolicyRefuse, api.PolicyRefuseArgs{ID: id, HoldID: holdID}, &out); err != nil {
 		return api.PolicySnapshot{}, err
 	}
 	return out, nil
@@ -83,7 +83,7 @@ func (c *Conn) AnswerHold(ctx context.Context, id, holdID, action string) (api.P
 		return api.PolicySnapshot{}, err
 	}
 	var out api.PolicySnapshot
-	if err := c.Call(ctx, "hold.answer", api.HoldAnswerArgs{ID: id, HoldID: holdID, Action: action}, &out); err != nil {
+	if err := c.Call(ctx, api.OpHoldAnswer, api.HoldAnswerArgs{ID: id, HoldID: holdID, Action: action}, &out); err != nil {
 		return api.PolicySnapshot{}, err
 	}
 	return out, nil

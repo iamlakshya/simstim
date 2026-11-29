@@ -9,6 +9,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -17,12 +18,7 @@ import (
 // isStreamingOp reports whether op switches its dedicated bridge connection
 // into raw link-frame relay mode after its TResponse (isolation spec 10.5).
 func isStreamingOp(op string) bool {
-	switch op {
-	case "sftp", "ssh.exec", "exec", "events.watch", "policy.log.watch":
-		return true
-	default:
-		return false
-	}
+	return api.IsStreamingBridgeOp(op)
 }
 
 // serveStream handles a streaming op synchronously on the bridge connection.
@@ -31,14 +27,12 @@ func isStreamingOp(op string) bool {
 // true so RunBridge exits when the stream ends.
 func (b *bridge) serveStream(req proto.Request, r *bufio.Reader, out io.Writer) bool {
 	switch req.Op {
-	case "events.watch":
+	case api.OpEventsWatch:
 		return b.serveEventsWatch(req, r, out)
-	case "policy.log.watch":
+	case api.OpPolicyLogWatch:
 		return b.servePolicyLogWatch(req, r, out)
 	}
-	var target struct {
-		ID string `json:"id"`
-	}
+	var target api.SessionStreamArgs
 	if err := json.Unmarshal(req.Args, &target); err != nil || !validID(target.ID) {
 		b.reply(req.ID, nil, UserError("not_found", "no session "+target.ID, "List sessions with ls."))
 		return false
@@ -49,7 +43,7 @@ func (b *bridge) serveStream(req proto.Request, r *bufio.Reader, out io.Writer) 
 		return false
 	}
 	if !isWalled(m) {
-		if req.Op == "exec" {
+		if req.Op == api.OpExec {
 			b.reply(req.ID, nil, UserError("not_walled", m.Name+" has no sandbox wall", "Start a walled session with --wall process, or use ssh for an unwalled host."))
 			return false
 		}

@@ -17,23 +17,23 @@ import (
 // alertsRequest answers the bridge's alerts.* requests.
 func alertsRequest(op string, args json.RawMessage) (any, error) {
 	switch op {
-	case "alerts.get":
+	case api.OpAlertsGet:
 		return AlertsGet(), nil
-	case "alerts.set":
+	case api.OpAlertsSet:
 		var a api.AlertsSetArgs
 		if err := json.Unmarshal(args, &a); err != nil {
 			return nil, UserError("bad_request", "the alerts config did not arrive whole", "Try again.")
 		}
 		return AlertsSet(a)
-	case "alerts.test":
+	case api.OpAlertsTest:
 		var a api.AlertsTestArgs
 		_ = json.Unmarshal(args, &a)
 		return AlertsTest(a)
-	case "alerts.log":
+	case api.OpAlertsLog:
 		var a api.AlertsLogArgs
 		_ = json.Unmarshal(args, &a)
 		return AlertsLog(a)
-	case "alerts.off":
+	case api.OpAlertsOff:
 		return AlertsOff()
 	}
 	return nil, UserError("unknown_op", "unknown request "+op, "Update the host helper.")

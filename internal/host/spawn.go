@@ -130,7 +130,7 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 		return nil, err
 	}
 
-	raw, err := HolderRequest(primary.ID, "spawn", SpawnSocketRequest{
+	raw, err := HolderRequest(primary.ID, api.OpSpawn, SpawnSocketRequest{
 		Manifest:  *cm,
 		SecretEnv: secretEnv,
 	}, 20*time.Second)
@@ -352,7 +352,7 @@ func wakeSandboxChildren(primaryID string) {
 		child.Status = Status{State: StateStarting, Since: time.Now().UTC(), Reason: "woken with sandbox: " + why}
 		_ = child.Save()
 
-		if raw, err := HolderRequest(primaryID, "spawn", SpawnSocketRequest{Manifest: *child}, 15*time.Second); err != nil {
+		if raw, err := HolderRequest(primaryID, api.OpSpawn, SpawnSocketRequest{Manifest: *child}, 15*time.Second); err != nil {
 			warnSession(child.ID, "failed to wake child session in sandbox: "+err.Error())
 		} else {
 			var updated Manifest
@@ -421,7 +421,7 @@ func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*Resume
 		secretEnv = append(secretEnv, k+"="+string(v))
 	}
 	defer clear(secretEnv)
-	raw, err := HolderRequest(primaryID, "spawn", SpawnSocketRequest{
+	raw, err := HolderRequest(primaryID, api.OpSpawn, SpawnSocketRequest{
 		Manifest:  *child,
 		SecretEnv: secretEnv,
 	}, 20*time.Second)

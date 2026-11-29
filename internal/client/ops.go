@@ -53,7 +53,7 @@ func CheckSessionName(name string) error {
 // whose ID is not a session ID (ValidSessions).
 func (c *Conn) Sessions(ctx context.Context) ([]Session, error) {
 	var out []Session
-	err := c.Call(ctx, "ls", nil, &out)
+	err := c.Call(ctx, api.OpLs, nil, &out)
 	return ValidSessions(c.Host.Name, out), err
 }
 
@@ -96,7 +96,7 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 		}
 	}
 	var s Session
-	if err := c.Call(ctx, "new", a, &s); err != nil {
+	if err := c.Call(ctx, api.OpNew, a, &s); err != nil {
 		return nil, err
 	}
 	if err := checkSessionID(c.Host.Name, s.ID); err != nil {
@@ -109,7 +109,7 @@ func (c *Conn) detectHostRepoOrigin(ctx context.Context, dir string) string {
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var info api.RepoInfo
-	if err := c.Call(rctx, "repo.info", api.RepoInfoArgs{Dir: dir, Changes: false}, &info); err != nil {
+	if err := c.Call(rctx, api.OpRepoInfo, api.RepoInfoArgs{Dir: dir, Changes: false}, &info); err != nil {
 		return ""
 	}
 	return api.NormalizeRepoOrigin(info.Origin)
@@ -136,7 +136,7 @@ func (c *Conn) StartDeferred(ctx context.Context, a api.SessionStartArgs) (*Sess
 		}
 	}
 	var s Session
-	if err := c.Call(ctx, "session.start", a, &s); err != nil {
+	if err := c.Call(ctx, api.OpSessionStart, a, &s); err != nil {
 		return nil, err
 	}
 	if err := checkSessionID(c.Host.Name, s.ID); err != nil {
@@ -155,7 +155,7 @@ func (c *Conn) ApplyCopyIn(ctx context.Context, a api.CopyApplyArgs) error {
 			Code: "helper_old",
 		}
 	}
-	return c.Call(ctx, "copy.apply", a, nil)
+	return c.Call(ctx, api.OpCopyApply, a, nil)
 }
 
 // RefreshMirror updates a mirrored session's stored laptop agent settings and
@@ -168,7 +168,7 @@ func (c *Conn) RefreshMirror(ctx context.Context, a api.MirrorRefreshArgs) error
 			Code: "helper_old",
 		}
 	}
-	return c.Call(ctx, "mirror.refresh", a, nil)
+	return c.Call(ctx, api.OpMirrorRefresh, a, nil)
 }
 
 // needMakeFolder fails when a start asks the host's helper to make its folder,
@@ -193,7 +193,7 @@ func (c *Conn) DeleteSession(ctx context.Context, id string) error {
 // Delete stops and removes a session, and reports what happened to its worktree.
 func (c *Conn) Delete(ctx context.Context, id string) (DeleteResult, error) {
 	var r DeleteResult
-	err := c.Call(ctx, "delete", map[string]string{"id": id}, &r)
+	err := c.Call(ctx, api.OpDelete, api.DeleteArgs{ID: id}, &r)
 	if err == nil && r.Deleted {
 		ForgetCopyIn(c.Host.Name, id)
 	}
@@ -207,7 +207,7 @@ func (c *Conn) Delete(ctx context.Context, id string) (DeleteResult, error) {
 // from before this ignores the name, and deletes.
 func (c *Conn) DeleteNamed(ctx context.Context, id, name string) (DeleteResult, error) {
 	var r DeleteResult
-	err := c.Call(ctx, "delete", map[string]string{"id": id, "name": name}, &r)
+	err := c.Call(ctx, api.OpDelete, api.DeleteArgs{ID: id, Name: &name}, &r)
 	if err == nil && r.Deleted {
 		ForgetCopyIn(c.Host.Name, id)
 	}
@@ -284,7 +284,7 @@ type Port = api.Port
 // Ports lists the TCP ports a session's processes listen on.
 func (c *Conn) Ports(ctx context.Context, id string) ([]Port, error) {
 	var out []Port
-	err := c.Call(ctx, "ports", map[string]string{"id": id}, &out)
+	err := c.Call(ctx, api.OpPorts, api.PortsArgs{ID: id}, &out)
 	return out, err
 }
 
@@ -295,13 +295,13 @@ type PortGrantResult = api.PortGrantResult
 // private host Unix socket for ssh -L forwarding (spec 7.4).
 func (c *Conn) GrantPort(ctx context.Context, id string, port int) (PortGrantResult, error) {
 	var out PortGrantResult
-	err := c.Call(ctx, "port.grant", api.PortGrantArgs{ID: id, Port: port}, &out)
+	err := c.Call(ctx, api.OpPortGrant, api.PortGrantArgs{ID: id, Port: port}, &out)
 	return out, err
 }
 
 // RevokePort closes and removes a walled session's forwarded port Unix socket.
 func (c *Conn) RevokePort(ctx context.Context, id string, port int) error {
-	return c.Call(ctx, "port.revoke", api.PortGrantArgs{ID: id, Port: port}, nil)
+	return c.Call(ctx, api.OpPortRevoke, api.PortGrantArgs{ID: id, Port: port}, nil)
 }
 
 // RecordPulled records commit OIDs successfully pulled from session id in its
@@ -310,7 +310,7 @@ func (c *Conn) RecordPulled(ctx context.Context, id string, commits []string) er
 	if len(commits) == 0 || !c.HasFeature(api.FeaturePulled) {
 		return nil
 	}
-	return c.Call(ctx, api.FeaturePulled, api.PulledArgs{ID: id, Commits: commits}, nil)
+	return c.Call(ctx, api.OpPulled, api.PulledArgs{ID: id, Commits: commits}, nil)
 }
 
 // RenameSession renames a session.
@@ -322,13 +322,13 @@ func (c *Conn) RenameSession(ctx context.Context, id, name string) error {
 	if err := CheckSessionName(name); err != nil {
 		return err
 	}
-	return c.Call(ctx, "rename", map[string]string{"id": id, "name": name}, nil)
+	return c.Call(ctx, api.OpRename, api.RenameArgs{ID: id, Name: name}, nil)
 }
 
 // Doctor asks the host to check itself.
 func (c *Conn) Doctor(ctx context.Context) (HostInfo, error) {
 	var d HostInfo
-	err := c.Call(ctx, "doctor", nil, &d)
+	err := c.Call(ctx, api.OpDoctor, nil, &d)
 	return d, err
 }
 
@@ -344,10 +344,10 @@ func (c *Conn) CapProbe(ctx context.Context, releaseURL string) (api.CapProbe, e
 	}
 	var args any
 	if releaseURL != "" {
-		args = map[string]string{"release_url": releaseURL}
+		args = api.SandboxProbeArgs{ReleaseURL: releaseURL}
 	}
 	var out api.CapProbe
-	err := c.Call(ctx, "sandbox.probe", args, &out)
+	err := c.Call(ctx, api.OpSandboxProbe, args, &out)
 	return out, err
 }
 
@@ -364,18 +364,14 @@ func (c *Conn) Prepare(ctx context.Context, a api.PrepareArgs) (api.PrepareResul
 		}
 	}
 	var out api.PrepareResult
-	err := c.Call(ctx, "sandbox.prepare", a, &out)
+	err := c.Call(ctx, api.OpSandboxPrepare, a, &out)
 	return CleanPrepareResult(out), err
 }
 
 // Peek returns the newest output of a session, for a preview.
 func (c *Conn) Peek(ctx context.Context, id string, n int) (data []byte, cols, rows int, err error) {
-	var r struct {
-		Data []byte `json:"data"`
-		Cols int    `json:"cols"`
-		Rows int    `json:"rows"`
-	}
-	err = c.Call(ctx, "peek", map[string]any{"id": id, "bytes": n}, &r)
+	var r api.PeekResult
+	err = c.Call(ctx, api.OpPeek, api.PeekArgs{ID: id, Bytes: n}, &r)
 	return r.Data, r.Cols, r.Rows, err
 }
 
@@ -392,13 +388,13 @@ func (c *Conn) Setup(ctx context.Context) (SetupResult, error) {
 		}
 	}
 	var r SetupResult
-	err := c.Call(ctx, "setup", args, &r)
+	err := c.Call(ctx, api.OpSetup, args, &r)
 	return r, err
 }
 
 // SendText types text into a session without attaching.
 func (c *Conn) SendText(ctx context.Context, id, text string, enter bool) error {
-	return c.Call(ctx, "send", map[string]any{"id": id, "text": text, "enter": enter}, nil)
+	return c.Call(ctx, api.OpSend, api.SendArgs{ID: id, Text: text, Enter: enter}, nil)
 }
 
 // RestoreResult is one session that restore looked at.
@@ -407,7 +403,7 @@ type RestoreResult = api.RestoreResult
 // Restore asks the host to start again sessions a restart stopped.
 func (c *Conn) Restore(ctx context.Context, all bool) ([]RestoreResult, error) {
 	var out []RestoreResult
-	err := c.Call(ctx, "restore", map[string]bool{"all": all}, &out)
+	err := c.Call(ctx, api.OpRestore, api.RestoreArgs{All: all}, &out)
 	return out, err
 }
 
@@ -434,7 +430,7 @@ type FoldersResult = api.FoldersResult
 // Folders completes a folder path on the host and suggests recent folders and repositories.
 func (c *Conn) Folders(ctx context.Context, prefix string) (FoldersResult, error) {
 	var r FoldersResult
-	err := c.Call(ctx, "folders", map[string]any{"prefix": prefix, "limit": 12}, &r)
+	err := c.Call(ctx, api.OpFolders, api.FoldersArgs{Prefix: prefix, Limit: 12}, &r)
 	return r, err
 }
 
@@ -452,6 +448,6 @@ func (c *Conn) Purge(ctx context.Context, a api.PurgeArgs) (PurgeResult, error) 
 		}
 	}
 	var res PurgeResult
-	err := c.Call(ctx, "host.purge", a, &res)
+	err := c.Call(ctx, api.OpHostPurge, a, &res)
 	return res, err
 }

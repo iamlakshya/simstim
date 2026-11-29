@@ -178,7 +178,7 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 		m := snapshotManifest(sess.m)
 		s.mu.Unlock()
 		reply(m, nil)
-	case "rename":
+	case api.OpRename:
 		var args struct {
 			Name string `json:"name"`
 		}
@@ -207,7 +207,7 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 			_ = childCopy.Save()
 		}
 		s.audit.Record(AuditEntry{Event: "rename", Session: sessionID, Detail: api.CleanText(name, 100)})
-		reply(map[string]string{"name": name}, nil)
+		reply(api.RenameResult{Name: name}, nil)
 	case "sockets":
 		reply(host.SocketsState{PeerCheck: s.peerCheck, Version: version.Version}, nil)
 	case "hook":
@@ -216,9 +216,9 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 	case "secrets":
 		reply(nil, &proto.Error{Code: "forbidden", Message: "the session has already started", Hint: "Pass secrets when starting or resuming a session."})
 		return false
-	case "arm":
+	case api.OpArm:
 		s.handleArm(w, req)
-	case "stop":
+	case api.OpStop:
 		reply(map[string]bool{"stopped": true}, nil)
 		go s.requestStopKind(stopKindStop, "stopped by request", false)
 	case "kill":
@@ -229,32 +229,32 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 		}
 		reply(map[string]bool{"killed": true}, nil)
 		go s.requestStop("killed by request", false)
-	case "spawn":
+	case api.OpSpawn:
 		s.handleSpawn(w, req)
-	case "exec":
+	case api.OpExec:
 		s.handleExecConn(conn, r, w, req)
 		return false
-	case "port.grant":
+	case api.OpPortGrant:
 		s.handlePortGrant(w, req)
-	case "port.revoke":
+	case api.OpPortRevoke:
 		s.handlePortRevoke(w, req)
 	case "usage":
 		s.handleUsage(w, req)
 	case "policy.reload":
 		s.handlePolicyReload(w, req)
-	case "policy.ls":
+	case api.OpPolicyLs:
 		s.handlePolicyList(w, req)
-	case "policy.add":
+	case api.OpPolicyAdd:
 		s.handlePolicyAdd(w, req)
-	case "policy.rm":
+	case api.OpPolicyRm:
 		s.handlePolicyRemove(w, req)
-	case "policy.refuse":
+	case api.OpPolicyRefuse:
 		s.handlePolicyRefuse(w, req)
-	case "hold.answer":
+	case api.OpHoldAnswer:
 		s.handleHoldAnswer(w, req)
-	case "pulled":
+	case api.OpPulled:
 		s.handlePulled(w, req)
-	case "peek", "send", "ports":
+	case api.OpPeek, api.OpSend, api.OpPorts:
 		s.forwardHolderRequest(sessionID, w, req)
 	default:
 		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown request " + req.Op, Hint: "Update the host helper."})
@@ -292,7 +292,7 @@ func (s *Supervisor) forwardHolderRequest(sessionID string, w *proto.Writer, req
 	fail := func(code, msg, hint string) {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: &proto.Error{Code: code, Message: msg, Hint: hint}})
 	}
-	if req.Op == "send" {
+	if req.Op == api.OpSend {
 		var args struct {
 			Text  string `json:"text"`
 			Enter bool   `json:"enter"`
@@ -328,7 +328,7 @@ func (s *Supervisor) forwardHolderRequest(sessionID string, w *proto.Writer, req
 		fail("protocol", "unexpected frame from guest holder", "Stop and resume the session.")
 		return
 	}
-	if req.Op != "peek" && len(f.Payload) > maxGuestControlFrame {
+	if req.Op != api.OpPeek && len(f.Payload) > maxGuestControlFrame {
 		s.refuseFrame("guest", f.Type)
 		fail("protocol", "guest holder reply was too large", "Stop and resume the session.")
 		return
@@ -346,7 +346,7 @@ func (s *Supervisor) forwardHolderRequest(sessionID string, w *proto.Writer, req
 		return
 	}
 	switch req.Op {
-	case "ports":
+	case api.OpPorts:
 		var ports []api.Port
 		if json.Unmarshal(resp.Result, &ports) != nil {
 			fail("protocol", "invalid port list from guest holder", "Try again.")
@@ -355,7 +355,7 @@ func (s *Supervisor) forwardHolderRequest(sessionID string, w *proto.Writer, req
 		merged := s.mergePorts(cleanPorts(ports))
 		resp.Result, _ = json.Marshal(merged)
 		_ = w.WriteJSON(proto.TResponse, resp)
-	case "send":
+	case api.OpSend:
 		var res struct {
 			Sent int `json:"sent"`
 		}

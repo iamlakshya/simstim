@@ -413,7 +413,7 @@ func RecordPulled(a api.PulledArgs) error {
 		return UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
 	}
 	if isWalled(m) && alive(a.ID) {
-		_, err := HolderRequest(a.ID, api.FeaturePulled, map[string][]string{"commits": valid}, 5*time.Second)
+		_, err := HolderRequest(a.ID, api.OpPulled, map[string][]string{"commits": valid}, 5*time.Second)
 		return err
 	}
 	unlock, err := lockSessionWait(a.ID, renameWait)
@@ -426,7 +426,7 @@ func RecordPulled(a api.PulledArgs) error {
 		return UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
 	}
 	if isWalled(m) && alive(a.ID) {
-		_, err := HolderRequest(a.ID, api.FeaturePulled, map[string][]string{"commits": valid}, 5*time.Second)
+		_, err := HolderRequest(a.ID, api.OpPulled, map[string][]string{"commits": valid}, 5*time.Second)
 		return err
 	}
 	changed := false

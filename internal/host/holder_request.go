@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 )
@@ -23,7 +24,7 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 		m := *h.m
 		h.mu.Unlock()
 		reply(m, nil)
-	case "peek":
+	case api.OpPeek:
 		var args struct {
 			Bytes int `json:"bytes"`
 		}
@@ -35,8 +36,8 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 		data, start := h.ring.Tail(args.Bytes)
 		cols, rows := h.m.Term.Cols, h.m.Term.Rows
 		h.mu.Unlock()
-		reply(map[string]any{"data": data, "start": start, "cols": cols, "rows": rows}, nil)
-	case "rename":
+		reply(api.PeekResult{Data: data, Start: start, Cols: cols, Rows: rows}, nil)
+	case api.OpRename:
 		var args struct {
 			Name string `json:"name"`
 		}
@@ -57,7 +58,7 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 		var perr *proto.Error
 		switch err := h.rename(name); {
 		case err == nil:
-			reply(map[string]string{"name": name}, nil)
+			reply(api.RenameResult{Name: name}, nil)
 		case errors.Is(err, errEnding):
 			reply(nil, &proto.Error{Code: "exiting", Message: "the session is ending, so it was not renamed", Hint: "List the sessions to see it."})
 		case errors.As(err, &perr):
@@ -65,7 +66,7 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 		default:
 			reply(nil, &proto.Error{Code: "save", Message: "cannot save the new name: " + err.Error(), Hint: "Check the host's disk with the host doctor."})
 		}
-	case "ports":
+	case api.OpPorts:
 		h.mu.Lock()
 		unit, pid := h.m.Run.Unit != "", h.m.Run.AgentPID
 		h.mu.Unlock()
@@ -87,8 +88,8 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 			h.applyHook(ev)
 			h.mu.Unlock()
 		}
-		reply(map[string]bool{"ok": true}, nil)
-	case "send":
+		reply(api.OKResult{OK: true}, nil)
+	case api.OpSend:
 		var args struct {
 			Text  string `json:"text"`
 			Enter bool   `json:"enter"`
@@ -115,7 +116,7 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 			reply(nil, &proto.Error{Code: "write", Message: err.Error()})
 			return
 		}
-		reply(map[string]int{"bytes": len(data)}, nil)
+		reply(api.SendResult{Bytes: len(data)}, nil)
 	case "kill":
 		reply(map[string]bool{"killed": true}, nil)
 		go h.stop("killed by request", false)

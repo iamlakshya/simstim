@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/diag"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -174,10 +175,10 @@ func (b *bridge) reply(id uint64, v any, err error) {
 
 func (b *bridge) handle(req proto.Request) {
 	switch req.Op {
-	case "ls":
+	case api.OpLs:
 		v, err := List()
 		b.reply(req.ID, v, err)
-	case "new":
+	case api.OpNew:
 		var a NewArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			b.reply(req.ID, nil, err)
@@ -185,13 +186,8 @@ func (b *bridge) handle(req proto.Request) {
 		}
 		v, err := New(a)
 		b.reply(req.ID, v, err)
-	case "delete":
-		var a struct {
-			ID string `json:"id"`
-			// Name, when set, is the name the client expects ("" included):
-			// the host refuses the delete when the session was renamed.
-			Name *string `json:"name"`
-		}
+	case api.OpDelete:
+		var a api.DeleteArgs
 		_ = json.Unmarshal(req.Args, &a)
 		var res DeleteResult
 		var err error
@@ -201,81 +197,64 @@ func (b *bridge) handle(req proto.Request) {
 			res, err = Delete(a.ID)
 		}
 		b.reply(req.ID, res, err)
-	case "rename":
-		var a struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		}
+	case api.OpRename:
+		var a api.RenameArgs
 		_ = json.Unmarshal(req.Args, &a)
-		b.reply(req.ID, map[string]string{"name": a.Name}, Rename(a.ID, a.Name))
-	case "peek":
-		var a struct {
-			ID    string `json:"id"`
-			Bytes int    `json:"bytes"`
-		}
+		b.reply(req.ID, api.RenameResult{Name: a.Name}, Rename(a.ID, a.Name))
+	case api.OpPeek:
+		var a api.PeekArgs
 		_ = json.Unmarshal(req.Args, &a)
 		if !validID(a.ID) {
 			b.reply(req.ID, nil, UserError("not_found", "no session "+a.ID, ""))
 			return
 		}
-		res, err := HolderRequest(a.ID, "peek", map[string]int{"bytes": a.Bytes}, 3*time.Second)
+		res, err := HolderRequest(a.ID, api.OpPeek, map[string]int{"bytes": a.Bytes}, 3*time.Second)
 		if err != nil {
 			b.reply(req.ID, nil, err)
 			return
 		}
 		b.reply(req.ID, res, nil)
-	case "send":
-		var a struct {
-			ID    string `json:"id"`
-			Text  string `json:"text"`
-			Enter bool   `json:"enter"`
-		}
+	case api.OpSend:
+		var a api.SendArgs
 		_ = json.Unmarshal(req.Args, &a)
 		if !validID(a.ID) {
 			b.reply(req.ID, nil, UserError("not_found", "no session "+a.ID, ""))
 			return
 		}
-		res, err := HolderRequest(a.ID, "send", map[string]any{"text": a.Text, "enter": a.Enter}, 3*time.Second)
+		res, err := HolderRequest(a.ID, api.OpSend, map[string]any{"text": a.Text, "enter": a.Enter}, 3*time.Second)
 		if err != nil {
 			b.reply(req.ID, nil, err)
 			return
 		}
 		b.reply(req.ID, res, nil)
-	case "ports":
-		var a struct {
-			ID string `json:"id"`
-		}
+	case api.OpPorts:
+		var a api.PortsArgs
 		_ = json.Unmarshal(req.Args, &a)
 		if !validID(a.ID) {
 			b.reply(req.ID, nil, UserError("not_found", "no session "+a.ID, ""))
 			return
 		}
-		res, err := HolderRequest(a.ID, "ports", nil, 3*time.Second)
+		res, err := HolderRequest(a.ID, api.OpPorts, nil, 3*time.Second)
 		if err != nil {
 			b.reply(req.ID, nil, err)
 			return
 		}
 		b.reply(req.ID, res, nil)
-	case "folders":
-		var a struct {
-			Prefix string `json:"prefix"`
-			Limit  int    `json:"limit"`
-		}
+	case api.OpFolders:
+		var a api.FoldersArgs
 		_ = json.Unmarshal(req.Args, &a)
 		b.reply(req.ID, Folders(a.Prefix, a.Limit), nil)
-	case "restore":
-		var a struct {
-			All bool `json:"all"`
-		}
+	case api.OpRestore:
+		var a api.RestoreArgs
 		_ = json.Unmarshal(req.Args, &a)
 		b.reply(req.ID, Restore(a.All), nil)
-	case "doctor":
+	case api.OpDoctor:
 		b.reply(req.ID, Doctor(), nil)
-	case "setup":
+	case api.OpSetup:
 		var a SetupArgs
 		_ = json.Unmarshal(req.Args, &a)
 		b.reply(req.ID, Setup(a), nil)
-	case "alerts.get", "alerts.set", "alerts.test", "alerts.log", "alerts.off":
+	case api.OpAlertsGet, api.OpAlertsSet, api.OpAlertsTest, api.OpAlertsLog, api.OpAlertsOff:
 		v, err := alertsRequest(req.Op, req.Args)
 		b.reply(req.ID, v, err)
 	default:

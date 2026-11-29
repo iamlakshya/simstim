@@ -13,6 +13,6 @@ type AgentCheck = api.AgentCheck
 // finds them, and whether they are logged in.
 func (c *Conn) AgentChecks(ctx context.Context) ([]AgentCheck, error) {
 	var out []AgentCheck
-	err := c.Call(ctx, "agents.check", nil, &out)
+	err := c.Call(ctx, api.OpAgentsCheck, nil, &out)
 	return out, err
 }

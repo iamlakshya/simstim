@@ -66,7 +66,7 @@ func (c *Conn) callAlerts(ctx context.Context, op string, args, out any) error {
 // Alerts describes the host's alerts file.
 func (c *Conn) Alerts(ctx context.Context) (AlertsInfo, error) {
 	var r AlertsInfo
-	err := c.callAlerts(ctx, "alerts.get", nil, &r)
+	err := c.callAlerts(ctx, api.OpAlertsGet, nil, &r)
 	return r, err
 }
 
@@ -77,7 +77,7 @@ func (c *Conn) SetAlerts(ctx context.Context, cfg AlertsConfig, add bool) (Alert
 		return AlertsInfo{}, err
 	}
 	var r AlertsInfo
-	err := c.callAlerts(ctx, "alerts.set", api.AlertsSetArgs{Config: cfg, Add: add}, &r)
+	err := c.callAlerts(ctx, api.OpAlertsSet, api.AlertsSetArgs{Config: cfg, Add: add}, &r)
 	return r, err
 }
 
@@ -85,23 +85,21 @@ func (c *Conn) SetAlerts(ctx context.Context, cfg AlertsConfig, add bool) (Alert
 // each did. event is "test" or another kind, such as "needs_input".
 func (c *Conn) TestAlerts(ctx context.Context, event string) ([]AlertResult, error) {
 	var r []AlertResult
-	err := c.callAlerts(ctx, "alerts.test", api.AlertsTestArgs{Event: event}, &r)
+	err := c.callAlerts(ctx, api.OpAlertsTest, api.AlertsTestArgs{Event: event}, &r)
 	return r, err
 }
 
 // AlertsLog returns the newest n lines of the host's delivery log.
 func (c *Conn) AlertsLog(ctx context.Context, n int) ([]AlertLogEntry, error) {
 	var r []AlertLogEntry
-	err := c.callAlerts(ctx, "alerts.log", api.AlertsLogArgs{Lines: n}, &r)
+	err := c.callAlerts(ctx, api.OpAlertsLog, api.AlertsLogArgs{Lines: n}, &r)
 	return r, err
 }
 
 // AlertsOff removes the host's alerts file. removed is false if it had none.
 func (c *Conn) AlertsOff(ctx context.Context) (removed bool, err error) {
-	var r struct {
-		Removed bool `json:"removed"`
-	}
-	err = c.callAlerts(ctx, "alerts.off", nil, &r)
+	var r api.AlertsOffResult
+	err = c.callAlerts(ctx, api.OpAlertsOff, nil, &r)
 	return r.Removed, err
 }
 

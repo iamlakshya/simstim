@@ -140,7 +140,7 @@ var resolveRemoteRepoOrigin = func(ctx context.Context, conn *client.Conn, dir s
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var info api.RepoInfo
-	if err := conn.Call(rctx, "repo.info", api.RepoInfoArgs{Dir: dir, Changes: false}, &info); err != nil {
+	if err := conn.Call(rctx, api.OpRepoInfo, api.RepoInfoArgs{Dir: dir, Changes: false}, &info); err != nil {
 		return ""
 	}
 	return api.NormalizeRepoOrigin(info.Origin)

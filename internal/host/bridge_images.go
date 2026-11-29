@@ -17,10 +17,10 @@ func init() { Features = append(Features, "images") }
 
 func (b *bridge) handleImages(req proto.Request) bool {
 	switch req.Op {
-	case "image.ls":
+	case api.OpImageLs:
 		list, err := ListImages()
 		b.reply(req.ID, list, imageProtoError(err))
-	case "image.pull":
+	case api.OpImagePull:
 		var a api.ImagePullArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			b.reply(req.ID, nil, UserError("bad_request", "the image.pull request is not valid JSON", "Update the client."))
@@ -28,7 +28,7 @@ func (b *bridge) handleImages(req proto.Request) bool {
 		}
 		rec, err := PullImage(context.Background(), a)
 		b.reply(req.ID, rec, imageProtoError(err))
-	case "image.rm":
+	case api.OpImageRm:
 		var a api.ImageRemoveArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			b.reply(req.ID, nil, UserError("bad_request", "the image.rm request is not valid JSON", "Update the client."))
@@ -36,10 +36,10 @@ func (b *bridge) handleImages(req proto.Request) bool {
 		}
 		rec, err := RemoveImage(a.Digest)
 		b.reply(req.ID, rec, imageProtoError(err))
-	case "image.agents":
+	case api.OpImageAgents:
 		rec, err := BuildAgentsDisk(context.Background())
 		b.reply(req.ID, rec, imageProtoError(err))
-	case "image.agents.ensure":
+	case api.OpImageAgentsEnsure:
 		rec, _, err := EnsureAgentsDisk(context.Background())
 		b.reply(req.ID, rec, imageProtoError(err))
 	default:

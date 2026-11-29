@@ -21,9 +21,9 @@ func init() { Features = append(Features, moreFeatures...) }
 // session. It reports whether it knew the request.
 func (b *bridge) handleMore(req proto.Request) bool {
 	switch req.Op {
-	case "agents.check":
+	case api.OpAgentsCheck:
 		b.reply(req.ID, AgentChecks(), nil)
-	case "doctor.fix":
+	case api.OpDoctorFix:
 		var a api.FixArgs
 		if len(req.Args) > 0 {
 			if err := json.Unmarshal(req.Args, &a); err != nil {
@@ -32,7 +32,7 @@ func (b *bridge) handleMore(req proto.Request) bool {
 			}
 		}
 		b.reply(req.ID, Fixes(a), nil)
-	case "resume":
+	case api.OpResume:
 		var a api.ResumeArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			b.reply(req.ID, nil, UserError("bad_request", "the resume request is not valid JSON", "Update the client."))
@@ -40,7 +40,7 @@ func (b *bridge) handleMore(req proto.Request) bool {
 		}
 		v, err := Resume(a)
 		b.reply(req.ID, v, err)
-	case "stop":
+	case api.OpStop:
 		var a api.StopArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			b.reply(req.ID, nil, UserError("bad_request", "the stop request is not valid JSON", "Update the client."))
@@ -48,13 +48,13 @@ func (b *bridge) handleMore(req proto.Request) bool {
 		}
 		v, err := Stop(a)
 		b.reply(req.ID, v, err)
-	case "port.grant", "port.revoke":
+	case api.OpPortGrant, api.OpPortRevoke:
 		b.handlePortGrant(req)
-	case "policy.ls", "policy.add", "policy.rm", "policy.refuse", "hold.answer":
+	case api.OpPolicyLs, api.OpPolicyAdd, api.OpPolicyRm, api.OpPolicyRefuse, api.OpHoldAnswer:
 		b.handlePolicy(req)
-	case "policy.log":
+	case api.OpPolicyLog:
 		b.handlePolicyLog(req)
-	case "session.start":
+	case api.OpSessionStart:
 		var a api.SessionStartArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			b.reply(req.ID, nil, UserError("bad_request", "the session.start request is not valid JSON", "Update the client."))
@@ -62,23 +62,23 @@ func (b *bridge) handleMore(req proto.Request) bool {
 		}
 		v, err := StartDeferred(a)
 		b.reply(req.ID, v, err)
-	case "copy.apply":
+	case api.OpCopyApply:
 		var a api.CopyApplyArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			b.reply(req.ID, nil, UserError("bad_request", "the copy.apply request is not valid JSON", "Update the client."))
 			return true
 		}
 		err := ApplyCopyIn(a)
-		b.reply(req.ID, map[string]bool{"ok": true}, err)
-	case "mirror.refresh":
+		b.reply(req.ID, api.OKResult{OK: true}, err)
+	case api.OpMirrorRefresh:
 		var a api.MirrorRefreshArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			b.reply(req.ID, nil, UserError("bad_request", "the mirror.refresh request is not valid JSON", "Update the client."))
 			return true
 		}
 		err := RefreshMirror(a)
-		b.reply(req.ID, map[string]bool{"ok": true}, err)
-	case "prune":
+		b.reply(req.ID, api.OKResult{OK: true}, err)
+	case api.OpPrune:
 		var a api.PruneArgs
 		if len(req.Args) > 0 {
 			if err := json.Unmarshal(req.Args, &a); err != nil {
@@ -88,7 +88,7 @@ func (b *bridge) handleMore(req proto.Request) bool {
 		}
 		v, err := PruneSessions(a)
 		b.reply(req.ID, v, err)
-	case "session.finish":
+	case api.OpSessionFinish:
 		var a api.SessionFinishArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			b.reply(req.ID, nil, UserError("bad_request", "the session.finish request is not valid JSON", "Update the client."))
@@ -96,7 +96,7 @@ func (b *bridge) handleMore(req proto.Request) bool {
 		}
 		v, err := FinishSession(a.ID)
 		b.reply(req.ID, v, err)
-	case api.FeaturePulled:
+	case api.OpPulled:
 		var a api.PulledArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			b.reply(req.ID, nil, UserError("bad_request", "the pulled request is not valid JSON", "Update the client."))
@@ -107,7 +107,7 @@ func (b *bridge) handleMore(req proto.Request) bool {
 			b.reply(req.ID, nil, err)
 			return true
 		}
-		b.reply(req.ID, map[string]bool{"ok": true}, nil)
+		b.reply(req.ID, api.OKResult{OK: true}, nil)
 	default:
 		return false
 	}

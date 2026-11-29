@@ -36,7 +36,7 @@ func (c *Conn) HostFixes(ctx context.Context, apply bool, ids []string) ([]Fix, 
 		a.Terminfo = map[string]string{"xterm-ghostty": string(src)}
 	}
 	var out []Fix
-	err := c.Call(ctx, "doctor.fix", a, &out)
+	err := c.Call(ctx, api.OpDoctorFix, a, &out)
 	return out, err
 }
 

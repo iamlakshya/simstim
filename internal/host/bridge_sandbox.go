@@ -18,21 +18,16 @@ func init() { Features = append(Features, sandboxFeatures...) }
 // it knew the request.
 func (b *bridge) handleSandbox(req proto.Request) bool {
 	switch req.Op {
-	case "sandbox.probe":
-		var a struct {
-			ReleaseURL string `json:"release_url"`
-		}
+	case api.OpSandboxProbe:
+		var a api.SandboxProbeArgs
 		if !b.decodeOptionalArgs(req, &a) {
 			return true
 		}
 		b.reply(req.ID, CapabilityProbe(a.ReleaseURL), nil)
-	case "sandbox.prepare":
+	case api.OpSandboxPrepare:
 		b.handleSandboxPrepare(req)
-	case "arm":
-		var a struct {
-			ID      string                `json:"id"`
-			Secrets map[string]api.Secret `json:"secrets"`
-		}
+	case api.OpArm:
+		var a api.ArmArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
@@ -45,50 +40,50 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 			b.reply(req.ID, nil, err)
 			return true
 		}
-		res, err := HolderRequest(a.ID, "arm", secretsMsg{Env: a.Secrets}, 5*time.Second)
+		res, err := HolderRequest(a.ID, api.OpArm, secretsMsg{Env: a.Secrets}, 5*time.Second)
 		b.reply(req.ID, res, err)
-	case "runtime.status":
+	case api.OpRuntimeStatus:
 		var a api.RuntimeStatusArgs
 		if !b.decodeOptionalArgs(req, &a) {
 			return true
 		}
 		b.reply(req.ID, RuntimeStatusReportWith(a.Verify, a.Digests), nil)
-	case "runtime.fetch":
+	case api.OpRuntimeFetch:
 		var a api.RuntimeFetchArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		res, err := FetchRuntime(context.Background(), a)
 		b.reply(req.ID, res, err)
-	case "runtime.install":
+	case api.OpRuntimeInstall:
 		var a api.RuntimeInstallArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		res, err := InstallRuntime(a)
 		b.reply(req.ID, res, err)
-	case "feed.install":
+	case api.OpFeedInstall:
 		var a api.FeedInstallArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		res, err := InstallFeed(a)
 		b.reply(req.ID, res, err)
-	case "spawn":
+	case api.OpSpawn:
 		var a NewArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		v, err := SpawnInSandbox(a)
 		b.reply(req.ID, v, err)
-	case "repo.info":
+	case api.OpRepoInfo:
 		var a api.RepoInfoArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		info, err := RepoInfoForDir(a.Dir, a.Changes)
 		b.reply(req.ID, info, err)
-	case "host.purge":
+	case api.OpHostPurge:
 		var a api.PurgeArgs
 		if !b.decodeOptionalArgs(req, &a) {
 			return true

@@ -22,7 +22,7 @@ func (c *Conn) Stop(ctx context.Context, id string) (*StopResult, error) {
 		return nil, c.tooOldToStop()
 	}
 	var r StopResult
-	if err := c.Call(ctx, "stop", StopArgs{ID: id}, &r); err != nil {
+	if err := c.Call(ctx, api.OpStop, StopArgs{ID: id}, &r); err != nil {
 		return nil, c.stopError(err)
 	}
 	if err := checkSessionID(c.Host.Name, r.Session.ID); err != nil {

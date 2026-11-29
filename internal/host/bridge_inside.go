@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -14,13 +15,19 @@ import (
 // every attach (spec 10.4). Delete, Resume and Rename check again, as the
 // helper's other commands reach them too.
 
-// sessionOps are the bridge's requests that act on a session.
-var sessionOps = map[string]bool{
-	"delete": true, "resume": true, "restore": true, "stop": true, "send": true, "peek": true, "rename": true, "kill": true,
-	"port.grant": true, "port.revoke": true, "sftp": true, "ssh.exec": true, "session.start": true, "copy.apply": true, "mirror.refresh": true, "spawn": true, "exec": true,
-	"prune": true, "session.finish": true, "pulled": true, "events.watch": true, "sandbox.prepare": true,
-	"policy.ls": true, "policy.add": true, "policy.rm": true, "policy.refuse": true, "hold.answer": true,
-	"policy.log": true, "policy.log.watch": true,
+// sessionOps are the bridge's requests that act on a session, derived from the
+// bridge operation table in internal/api plus the holder-only "kill" op kept
+// defensively.
+var sessionOps = bridgeSessionOps()
+
+func bridgeSessionOps() map[string]bool {
+	ops := map[string]bool{"kill": true}
+	for _, spec := range api.BridgeOps() {
+		if spec.SessionOp {
+			ops[spec.Op] = true
+		}
+	}
+	return ops
 }
 
 // refuseInside answers a frame that a bridge inside a session (or another

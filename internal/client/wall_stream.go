@@ -86,7 +86,7 @@ func openSessionSFTPOn(ctx context.Context, t Transport, h Host, s *Session) (*s
 	if !api.IsWalled(s.Wall) {
 		return openSFTPOn(ctx, t, h, s.ID, false)
 	}
-	st, closer, err := openBridgeStream(ctx, t, h, "sftp", api.SessionStreamArgs{ID: s.ID}, link.KindSFTP)
+	st, closer, err := openBridgeStream(ctx, t, h, api.OpSFTP, api.SessionStreamArgs{ID: s.ID}, link.KindSFTP)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -110,7 +110,7 @@ func openSessionSFTPOn(ctx context.Context, t Transport, h Host, s *Session) (*s
 }
 
 func openWalledSFTPStream(ctx context.Context, t Transport, h Host, sessionID string) (io.ReadWriteCloser, error) {
-	st, closer, err := openBridgeStream(ctx, t, h, "sftp", api.SessionStreamArgs{ID: sessionID}, link.KindSFTP)
+	st, closer, err := openBridgeStream(ctx, t, h, api.OpSFTP, api.SessionStreamArgs{ID: sessionID}, link.KindSFTP)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func openWalledSFTPStream(ctx context.Context, t Transport, h Host, sessionID st
 }
 
 func startWalledExec(ctx context.Context, t Transport, h Host, sessionID string, args api.SSHExecArgs) (sshserve.ExecStream, error) {
-	st, closer, err := openBridgeStream(ctx, t, h, "ssh.exec", api.SSHExecStreamArgs{ID: sessionID, Exec: args}, link.KindExec)
+	st, closer, err := openBridgeStream(ctx, t, h, api.OpSSHExec, api.SSHExecStreamArgs{ID: sessionID, Exec: args}, link.KindExec)
 	if err != nil {
 		return nil, err
 	}

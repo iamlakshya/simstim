@@ -22,7 +22,7 @@ const (
 )
 
 func isStreamRequest(op string) bool {
-	return op == "sftp" || op == "ssh.exec" || op == "pull.bundle"
+	return op == api.OpSFTP || op == api.OpSSHExec || op == "pull.bundle"
 }
 
 // bufferedConn wraps a net.Conn with a bufio.Reader so bytes already read
@@ -66,11 +66,11 @@ func (s *Supervisor) handleStreamRequest(conn net.Conn, r *bufio.Reader, w *prot
 	var auditEvent, auditDetail string
 
 	switch req.Op {
-	case "sftp":
+	case api.OpSFTP:
 		kind = link.KindSFTP
 		guestHdr = guest.SFTPHeader{Session: s.id}
 		auditEvent = "sftp_open"
-	case "ssh.exec":
+	case api.OpSSHExec:
 		var a api.SSHExecStreamArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			return fail("bad_request", "the ssh.exec request is not valid JSON", "Update the client.")

@@ -33,7 +33,7 @@ func (c *Conn) Resume(ctx context.Context, a ResumeArgs) (*ResumeResult, error) 
 		}
 	}
 	var r ResumeResult
-	if err := c.Call(ctx, "resume", a, &r); err != nil {
+	if err := c.Call(ctx, api.OpResume, a, &r); err != nil {
 		return nil, c.resumeError(err)
 	}
 	if err := checkSessionID(c.Host.Name, r.Session.ID); err != nil {

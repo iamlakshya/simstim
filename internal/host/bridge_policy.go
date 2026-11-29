@@ -13,9 +13,7 @@ import (
 // walled session's supervisor (and directly against the trusted manifest when
 // a walled sandbox is stopped; isolation spec 7.2, 10.4, 10.5 and 10.7).
 func (b *bridge) handlePolicy(req proto.Request) {
-	var idObj struct {
-		ID string `json:"id"`
-	}
+	var idObj api.PolicyListArgs
 	if err := json.Unmarshal(req.Args, &idObj); err != nil {
 		b.reply(req.ID, nil, UserError("bad_request", "the "+req.Op+" request is not valid JSON", "Update the client."))
 		return
@@ -55,9 +53,9 @@ func (b *bridge) handlePolicy(req proto.Request) {
 	// Stopped walled sandbox: serve policy.ls, policy.add and policy.rm against
 	// the trusted manifest so edits apply on next start.
 	switch req.Op {
-	case "policy.ls":
+	case api.OpPolicyLs:
 		b.reply(req.ID, PolicySnapshotFromManifest(m), nil)
-	case "policy.add":
+	case api.OpPolicyAdd:
 		var a api.PolicyAddArgs
 		if uerr := json.Unmarshal(req.Args, &a); uerr != nil {
 			b.reply(req.ID, nil, UserError("bad_request", "invalid policy.add request", "Update the client."))
@@ -77,7 +75,7 @@ func (b *bridge) handlePolicy(req proto.Request) {
 			When:     "next_start",
 			Snapshot: PolicySnapshotFromManifest(m),
 		}, nil)
-	case "policy.rm":
+	case api.OpPolicyRm:
 		var a api.PolicyRemoveArgs
 		if uerr := json.Unmarshal(req.Args, &a); uerr != nil {
 			b.reply(req.ID, nil, UserError("bad_request", "invalid policy.rm request", "Update the client."))

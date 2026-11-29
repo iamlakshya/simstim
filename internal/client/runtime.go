@@ -63,7 +63,7 @@ func (c *Conn) runtimeStatusWith(ctx context.Context, args api.RuntimeStatusArgs
 		payload = args
 	}
 	var out api.RuntimeStatusResult
-	err := c.Call(ctx, "runtime.status", payload, &out)
+	err := c.Call(ctx, api.OpRuntimeStatus, payload, &out)
 	return out, err
 }
 
@@ -74,7 +74,7 @@ func (c *Conn) RuntimeFetch(ctx context.Context, args api.RuntimeFetchArgs) (api
 		return api.RuntimeInstallResult{}, err
 	}
 	var out api.RuntimeInstallResult
-	err := c.Call(ctx, "runtime.fetch", args, &out)
+	err := c.Call(ctx, api.OpRuntimeFetch, args, &out)
 	return out, err
 }
 
@@ -85,7 +85,7 @@ func (c *Conn) RuntimeInstall(ctx context.Context, args api.RuntimeInstallArgs) 
 		return api.RuntimeInstallResult{}, err
 	}
 	var out api.RuntimeInstallResult
-	err := c.Call(ctx, "runtime.install", args, &out)
+	err := c.Call(ctx, api.OpRuntimeInstall, args, &out)
 	return out, err
 }
 

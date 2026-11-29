@@ -37,7 +37,7 @@ func (c *Conn) Images(ctx context.Context) ([]api.ImageRecord, error) {
 		return nil, err
 	}
 	var out []api.ImageRecord
-	err := c.Call(ctx, "image.ls", nil, &out)
+	err := c.Call(ctx, api.OpImageLs, nil, &out)
 	return out, err
 }
 
@@ -47,7 +47,7 @@ func (c *Conn) PullImage(ctx context.Context, args api.ImagePullArgs) (api.Image
 		return api.ImageRecord{}, err
 	}
 	var out api.ImageRecord
-	err := c.Call(ctx, "image.pull", args, &out)
+	err := c.Call(ctx, api.OpImagePull, args, &out)
 	return out, err
 }
 
@@ -57,7 +57,7 @@ func (c *Conn) RemoveImage(ctx context.Context, digest string) (api.ImageRecord,
 		return api.ImageRecord{}, err
 	}
 	var out api.ImageRecord
-	err := c.Call(ctx, "image.rm", api.ImageRemoveArgs{Digest: digest}, &out)
+	err := c.Call(ctx, api.OpImageRm, api.ImageRemoveArgs{Digest: digest}, &out)
 	return out, err
 }
 
@@ -67,7 +67,7 @@ func (c *Conn) BuildAgentsDisk(ctx context.Context) (api.AgentsDiskRecord, error
 		return api.AgentsDiskRecord{}, err
 	}
 	var out api.AgentsDiskRecord
-	err := c.Call(ctx, "image.agents", nil, &out)
+	err := c.Call(ctx, api.OpImageAgents, nil, &out)
 	return out, err
 }
 
@@ -78,7 +78,7 @@ func (c *Conn) EnsureAgentsDisk(ctx context.Context) (api.AgentsDiskRecord, erro
 		return api.AgentsDiskRecord{}, err
 	}
 	var out api.AgentsDiskRecord
-	err := c.Call(ctx, "image.agents.ensure", nil, &out)
+	err := c.Call(ctx, api.OpImageAgentsEnsure, nil, &out)
 	return out, err
 }
 

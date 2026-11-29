@@ -37,7 +37,7 @@ Installed by the client into `~/.local/share/simstim/bin/<version>/`, with a `cu
 
 | Subcommand | Role | Lives for |
 | --- | --- | --- |
-| `bridge` | Speaks framed RPC on stdin and stdout to one client. Connects to session and supervisor sockets, runs host ops (`ls`, `new`, `stop`, `delete`, `doctor`, `image.*`, `runtime.*`, `sandbox.probe`, etc.), and switches dedicated connections into raw `internal/link` relay for `sftp`, `ssh.exec`, `exec` and `events.watch`. | One client channel |
+| `bridge` | Speaks framed RPC on stdin and stdout to one client. Connects to session and supervisor sockets, runs host ops from the typed operation table in `internal/api` (`api.BridgeOps`: `ls`, `new`, `stop`, `delete`, `doctor`, `image.*`, `runtime.*`, `sandbox.probe`, etc.), and switches dedicated connections into raw `internal/link` relay for streaming ops (`sftp`, `ssh.exec`, `exec`, `events.watch` and `policy.log.watch`). | One client channel |
 | `new` | Resolves the environment, writes the manifest, starts a supervisor (walled) or holder (unwalled) as a systemd user service | Seconds |
 | `stop`, `rm` | `stop` stops the session's systemd unit cleanly (via D-Bus `coreos/go-systemd/v22/dbus` or `systemctl --user`) while keeping its folder, caches and worktree for resume; `rm` stops the unit and removes the session, its state, caches and clean worktree | Seconds |
 | `supervise <id>` (internal) | Trusted supervisor of a walled session: owns the wall, the egress process, the trusted manifest, `audit.jsonl`, alerts, unit memory and disk checks, port sockets and session sockets, and relays checked frames over `internal/link` | The sandbox |

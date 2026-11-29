@@ -264,7 +264,7 @@ func OpenStreamOp(ctx context.Context, h Host, interactive bool, op, requiredFea
 func Exec(ctx context.Context, h Host, args api.ExecArgs, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	var resp api.ExecResponse
 	dialCtx, dialCancel := context.WithTimeout(ctx, 60*time.Second)
-	ls, cleanup, err := OpenStreamOp(dialCtx, h, false, "exec", "spawn", args, &resp)
+	ls, cleanup, err := OpenStreamOp(dialCtx, h, false, api.OpExec, "spawn", args, &resp)
 	dialCancel()
 	if err != nil {
 		return 125, err

@@ -23,7 +23,7 @@ func (c *Conn) PolicyLog(ctx context.Context, a api.PolicyLogArgs) (api.PolicyLo
 		}
 	}
 	var out api.PolicyLogResult
-	if err := c.Call(ctx, "policy.log", a, &out); err != nil {
+	if err := c.Call(ctx, api.OpPolicyLog, a, &out); err != nil {
 		return api.PolicyLogResult{}, err
 	}
 	if out.Entries == nil {
@@ -40,7 +40,7 @@ func WatchPolicyLog(ctx context.Context, h Host, args api.PolicyLogArgs, emit fu
 	if err != nil {
 		return err
 	}
-	st, closer, err := openBridgeStream(ctx, t, h, "policy.log.watch", args, link.KindEvents)
+	st, closer, err := openBridgeStream(ctx, t, h, api.OpPolicyLogWatch, args, link.KindEvents)
 	if err != nil {
 		return err
 	}
