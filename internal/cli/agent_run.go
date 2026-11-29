@@ -197,27 +197,37 @@ func splitAgentPrefixArgs(cmd *cobra.Command, fs *pflag.FlagSet, raw []string) (
 	return prefix, nil, nil
 }
 
-func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentArgs []string) error {
+// runFlagChecks checks run's own flags before any host is dialled, and
+// returns the setup-script mode ("" when neither flag was passed) and the
+// wall level.
+func runFlagChecks(a agents.Agent, o agentRunOpts) (setupMode, wallLevel string, err error) {
 	if o.setup && o.noSetup {
-		return &client.UserError{
+		return "", "", &client.UserError{
 			Msg:  "--setup-script and --no-setup-script cannot go together",
 			Hint: "Pass one of them.",
 			Code: "flags_conflict",
 			Kind: client.KindUsage,
 		}
 	}
-	setupMode := ""
 	if o.setup || o.noSetup {
 		setupMode = setupValue(o.setup)
 	}
-	wallLevel, err := parseWallFlag(o.wallLevel)
+	wallLevel, err = parseWallFlag(o.wallLevel)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	if o.continueConv {
 		if err := validateRunContinueFlags(a, wallLevel); err != nil {
-			return err
+			return "", "", err
 		}
+	}
+	return setupMode, wallLevel, nil
+}
+
+func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentArgs []string) error {
+	setupMode, wallLevel, err := runFlagChecks(a, o)
+	if err != nil {
+		return err
 	}
 	settings := client.LoadSettings()
 	rawPull := o.pullMode
