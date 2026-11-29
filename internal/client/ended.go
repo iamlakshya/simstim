@@ -34,12 +34,7 @@ func SessionEndHint(s Session, ref string) string {
 // failed, it was stopped, or its holder was lost. Alive says only that the
 // session's holder answers, and a holder outlives its agent.
 func Ended(s Session) bool {
-	switch s.State {
-	case api.StateExited, api.StateErrored, api.StateLost, api.StateStopped:
-		return true
-	default:
-		return false
-	}
+	return api.IsEndedState(s.State)
 }
 
 // CleanExit reports whether a session's agent exited by itself with code 0,

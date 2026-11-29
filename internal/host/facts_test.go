@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,10 +13,12 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
 func TestFactsSnapshotAndDrainAndBattery(t *testing.T) {
@@ -169,5 +173,284 @@ func TestBridgeHostFactsOp(t *testing.T) {
 	}
 	if facts.Level != api.LevelGVisor || facts.Arch != runtime.GOARCH {
 		t.Errorf("facts = %+v, want level=gvisor arch=%s", facts, runtime.GOARCH)
+	}
+}
+
+func listenFakeSessionSocket(t *testing.T, id string) {
+	t.Helper()
+	sock := paths.Socket(id)
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen %s: %v", sock, err)
+	}
+	t.Cleanup(func() {
+		_ = ln.Close()
+		_ = os.Remove(sock)
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+}
+
+func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
+	home := t.TempDir()
+	rtDir, err := os.MkdirTemp("", "ss-facts-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rtDir) })
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_RUNTIME_DIR", rtDir)
+
+	if err := wall.WriteCache(paths.WallProbes(), BootID(), version.Version, []wall.Probe{
+		{Driver: "cloud-hypervisor", Level: wall.MicroVM, OK: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const hostLimit int64 = 4 << 30
+	origLimit := admitMemoryLimit
+	admitMemoryLimit = func() int64 { return hostLimit }
+	t.Cleanup(func() { admitMemoryLimit = origLimit })
+
+	unitFor := func(id string) string { return brand.Name + "-s-" + id + ".service" }
+	liveUnits := map[string]bool{
+		unitFor("exitunit"): true,
+		unitFor("errunit1"): true,
+		unitFor("rununit1"): true,
+		unitFor("oldboot1"): true,
+	}
+	origUnitExists := unitCgroupExists
+	unitCgroupExists = func(unit string) bool { return liveUnits[unit] }
+	t.Cleanup(func() { unitCgroupExists = origUnitExists })
+
+	now := time.Now().UTC()
+	boot := BootID()
+	saveM := func(m *Manifest) {
+		t.Helper()
+		if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(paths.Manifest(m.ID), append(b, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Exited-but-open walled sessions (socket alive, or systemd unit still
+	// open for resume) must NOT reserve room or increment Sandboxes.
+	listenFakeSessionSocket(t, "exitsock")
+	saveM(&Manifest{
+		Schema: 1, ID: "exitsock", Name: "exited-sock", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 2 << 30},
+		Run:    Runtime{BootID: boot},
+		Status: Status{State: StateExited, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+	saveM(&Manifest{
+		Schema: 1, ID: "exitunit", Name: "exited-unit", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 2 << 30},
+		Run:    Runtime{BootID: boot, Unit: unitFor("exitunit")},
+		Status: Status{State: StateExited, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+
+	// Errored, stopped, and lost walled sessions must NOT reserve room.
+	saveM(&Manifest{
+		Schema: 1, ID: "errunit1", Name: "errored-unit", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 2 << 30},
+		Run:    Runtime{BootID: boot, Unit: unitFor("errunit1")},
+		Status: Status{State: StateErrored, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+	saveM(&Manifest{
+		Schema: 1, ID: "stopped1", Name: "stopped", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 2 << 30},
+		Run:    Runtime{BootID: boot},
+		Status: Status{State: StateStopped, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+	saveM(&Manifest{
+		Schema: 1, ID: "lostone1", Name: "lost", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 2 << 30},
+		Run:    Runtime{BootID: boot},
+		Status: Status{State: StateLost, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+
+	// Running walled session (live socket, no systemd unit): counts (+1 GiB).
+	listenFakeSessionSocket(t, "runsock1")
+	saveM(&Manifest{
+		Schema: 1, ID: "runsock1", Name: "running-sock", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 1 << 30},
+		Run:    Runtime{BootID: boot},
+		Status: Status{State: StateWorking, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+
+	// Running walled session (live systemd unit): counts (+512 MiB).
+	saveM(&Manifest{
+		Schema: 1, ID: "rununit1", Name: "running-unit", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 512 << 20},
+		Run:    Runtime{BootID: boot, Unit: unitFor("rununit1")},
+		Status: Status{State: StateIdle, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+
+	// Recently-starting walled session (no unit/socket yet): counts (+512 MiB).
+	saveM(&Manifest{
+		Schema: 1, ID: "startnew", Name: "starting-new", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 512 << 20, Declared: 512 << 20},
+		Run:    Runtime{BootID: boot},
+		Status: Status{State: StateStarting, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+
+	// Stale starting session (> 2m ago, no unit/socket): must NOT count.
+	stale := now.Add(-5 * time.Minute)
+	saveM(&Manifest{
+		Schema: 1, ID: "startold", Name: "starting-stale", CreatedAt: stale, UpdatedAt: stale,
+		Limits: Limits{MemoryMax: 2 << 30, Declared: 2 << 30},
+		Run:    Runtime{BootID: boot},
+		Status: Status{State: StateStarting, Since: stale},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+
+	// Child session sharing a sandbox (SandboxOf) must NOT count.
+	listenFakeSessionSocket(t, "childsb1")
+	saveM(&Manifest{
+		Schema: 1, ID: "childsb1", Name: "child", SandboxOf: "runsock1", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 2 << 30},
+		Run:    Runtime{BootID: boot},
+		Status: Status{State: StateWorking, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+
+	// Old-boot session must NOT count.
+	if boot != "" {
+		saveM(&Manifest{
+			Schema: 1, ID: "oldboot1", Name: "old-boot", CreatedAt: now, UpdatedAt: now,
+			Limits: Limits{MemoryMax: 2 << 30},
+			Run:    Runtime{BootID: "different-boot-id", Unit: unitFor("oldboot1")},
+			Status: Status{State: StateWorking, Since: now},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		})
+	}
+
+	const wantReserved int64 = (1 << 30) + (512 << 20) + (512 << 20) // 2 GiB
+	const wantRoom int64 = hostLimit - wantReserved                  // 2 GiB
+
+	f := Facts()
+	admitReserved, admitCount := reservedSandboxFootprint(boot, "", time.Now().UTC())
+	if f.MemReserved != wantReserved || admitReserved != wantReserved {
+		t.Fatalf("reserved: facts=%d admit=%d, want %d", f.MemReserved, admitReserved, wantReserved)
+	}
+	if f.Room != wantRoom || hostLimit-admitReserved != f.Room {
+		t.Fatalf("room: facts=%d admit=%d, want %d", f.Room, hostLimit-admitReserved, wantRoom)
+	}
+	if f.Sandboxes != 3 || admitCount != 3 {
+		t.Fatalf("sandboxes: facts=%d admit=%d, want 3", f.Sandboxes, admitCount)
+	}
+
+	// Admission agrees with Facts().Room: > Room fails with no_room; == Room fits.
+	tooBig := &Manifest{
+		Schema: 1, ID: "admitbig", Name: "too-big", CreatedAt: now,
+		Limits: Limits{MemoryMax: wantRoom + (1 << 20)},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	var pe *proto.Error
+	if err := admitSandbox(tooBig); !errors.As(err, &pe) || pe.Code != "no_room" {
+		t.Fatalf("admitSandbox(Room+1MiB) = %v, want no_room", err)
+	}
+
+	exactFit := &Manifest{
+		Schema: 1, ID: "admitfit", Name: "exact-fit", CreatedAt: now,
+		Limits: Limits{MemoryMax: wantRoom},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := admitSandbox(exactFit); err != nil {
+		t.Fatalf("admitSandbox(Room) = %v, want nil", err)
+	}
+
+	after := Facts()
+	if after.Room != 0 || after.Sandboxes != 4 {
+		t.Fatalf("after admitting exactFit: room=%d sandboxes=%d, want room=0 sandboxes=4", after.Room, after.Sandboxes)
+	}
+}
+
+func TestFactsWithOnlyExitedOpenWalledSessionHasFullRoom(t *testing.T) {
+	home := t.TempDir()
+	rtDir, err := os.MkdirTemp("", "ss-exited-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rtDir) })
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_RUNTIME_DIR", rtDir)
+
+	if err := wall.WriteCache(paths.WallProbes(), BootID(), version.Version, []wall.Probe{
+		{Driver: "cloud-hypervisor", Level: wall.MicroVM, OK: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reproduces host-a: 2.8 GiB session cap with one exited-but-open walled
+	// session holding a 2.8 GiB cap and a live unit/socket kept for resume.
+	const cap28GiB int64 = 2979004416
+	origLimit := admitMemoryLimit
+	admitMemoryLimit = func() int64 { return cap28GiB }
+	t.Cleanup(func() { admitMemoryLimit = origLimit })
+
+	keptUnit := brand.Name + "-s-kept0001.service"
+	origUnitExists := unitCgroupExists
+	unitCgroupExists = func(unit string) bool { return unit == keptUnit }
+	t.Cleanup(func() { unitCgroupExists = origUnitExists })
+
+	now := time.Now().UTC()
+	listenFakeSessionSocket(t, "kept0001")
+	m := &Manifest{
+		Schema: 1, ID: "kept0001", Name: "repo-ok", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: cap28GiB},
+		Run:    Runtime{BootID: BootID(), Unit: keptUnit},
+		Status: Status{State: StateExited, Since: now, Source: "guest", Claimed: true},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	f := Facts()
+	if f.MemReserved != 0 || f.Room != cap28GiB || f.Sandboxes != 0 {
+		t.Fatalf("facts with only exited session = (reserved=%d room=%d sandboxes=%d), want (0, %d, 0)",
+			f.MemReserved, f.Room, f.Sandboxes, cap28GiB)
+	}
+
+	// A 1 GiB microvm fits cleanly.
+	req := &Manifest{
+		Schema: 1, ID: "next0001", Name: "next-vm", CreatedAt: now,
+		Limits: Limits{MemoryMax: 1 << 30},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
+	}
+	if err := admitSandbox(req); err != nil {
+		t.Fatalf("admitSandbox(1GiB microvm) = %v, want nil", err)
 	}
 }

@@ -16,6 +16,18 @@ const (
 	StateStopped    = "stopped" // stopped by request; kept state stays for resume or restore
 )
 
+// IsEndedState reports whether state is a terminal session state where the
+// agent is no longer running (even when its holder or supervisor stays open
+// for screen inspection or resume).
+func IsEndedState(state string) bool {
+	switch state {
+	case StateExited, StateErrored, StateLost, StateStopped:
+		return true
+	default:
+		return false
+	}
+}
+
 // ReasonChildOOM is a session's reason after the memory cap stopped a
 // process that the agent started, not the agent itself. The client reads
 // it to tell that kill from how the agent ended.

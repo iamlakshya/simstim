@@ -235,7 +235,7 @@ func applyFallbackSessions(ctx context.Context, conn *Conn, f *api.HostFacts) {
 		return
 	}
 	for _, s := range list {
-		if s.Alive && s.SandboxOf == "" && api.IsWalled(s.Wall) {
+		if s.Alive && !Ended(s) && s.SandboxOf == "" && api.IsWalled(s.Wall) {
 			f.Sandboxes++
 			if s.MemoryMax > 0 {
 				f.MemReserved += s.MemoryMax

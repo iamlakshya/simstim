@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
@@ -15,6 +16,16 @@ const startingReservationWindow = 2 * time.Minute
 // admitMemoryLimit returns the host's total memory available for sessions.
 // Tests may override it to exercise no_room refusals deterministically.
 var admitMemoryLimit = DefaultMemoryMax
+
+// unitCgroupExists reports whether a systemd unit's cgroup directory currently
+// exists under the session slice. Tests may override it to exercise systemd
+// cgroup presence without a live user manager.
+var unitCgroupExists = func(unit string) bool {
+	if unit == "" {
+		return false
+	}
+	return exists(filepath.Join(sliceCgroup(), unit))
+}
 
 // sandboxDeclaredMemory returns the memory reservation a sandbox requires for
 // host admission, including the microvm VMM overhead (isolation spec 14.10.3,
@@ -27,20 +38,19 @@ func sandboxDeclaredMemory(m *Manifest) int64 {
 		return m.Limits.Declared
 	}
 	mem := m.Limits.MemoryMax
+	if mem <= 0 {
+		mem = m.Limits.MemoryAsked
+	}
 	if isMicroVM(m) {
 		if mem <= 0 {
 			mem = 1 << 30
 		}
 		return chv.UnitMemoryMax(mem)
 	}
-	return mem
-}
-
-func unitCgroupExists(unit string) bool {
-	if unit == "" {
-		return false
+	if mem < 0 {
+		return 0
 	}
-	return exists(filepath.Join(sliceCgroup(), unit))
+	return mem
 }
 
 func countsTowardAdmission(other *Manifest, boot string, now time.Time) bool {
@@ -48,6 +58,11 @@ func countsTowardAdmission(other *Manifest, boot string, now time.Time) bool {
 		return false
 	}
 	if boot != "" && other.Run.BootID != "" && other.Run.BootID != boot {
+		return false
+	}
+	// Exited, errored, stopped and lost sessions do not reserve room even when
+	// their holder or supervisor unit stays open for inspection or resume.
+	if api.IsEndedState(other.Status.State) {
 		return false
 	}
 	if other.Run.Unit != "" && unitCgroupExists(other.Run.Unit) {
@@ -62,26 +77,25 @@ func countsTowardAdmission(other *Manifest, boot string, now time.Time) bool {
 			return true
 		}
 	}
-	if other.Run.Unit == "" &&
-		other.Status.State != StateExited &&
-		other.Status.State != StateErrored &&
-		other.Status.State != StateStopped &&
-		other.Status.State != StateLost &&
-		alive(other.ID) {
+	if other.Run.Unit == "" && alive(other.ID) {
 		return true
 	}
 	return false
 }
 
-// reservedMemoryLocked sums the declared memory of active and recently-starting
-// sandboxes plus live memory usage of unwalled sessions for the current boot
-// (isolation spec 14.10.3 step 5). Callers must hold lockPlace.
-func reservedMemoryLocked(boot, excludeID string, now time.Time) int64 {
+// reservedSandboxFootprint sums the memory reserved by active and
+// recently-starting sessions (declared memory for walled sandboxes, live
+// memory usage for unwalled sessions) and counts those walled sandboxes for
+// the current boot (isolation spec 14.10.3 step 5).
+//
+// Admission callers (admitSandbox) must hold lockPlace so reservations are
+// serialised. Facts calls this without lockPlace for a fast, read-only
+// snapshot that agrees with admission on which sessions reserve room.
+func reservedSandboxFootprint(boot, excludeID string, now time.Time) (reserved int64, sandboxes int) {
 	entries, err := os.ReadDir(paths.SessionsDir())
 	if err != nil {
-		return 0
+		return 0, 0
 	}
-	var total int64
 	for _, e := range entries {
 		if !e.IsDir() || e.Name() == excludeID {
 			continue
@@ -91,12 +105,15 @@ func reservedMemoryLocked(boot, excludeID string, now time.Time) int64 {
 			continue
 		}
 		if isWalled(other) {
-			total += sandboxDeclaredMemory(other)
+			sandboxes++
+			if mem := sandboxDeclaredMemory(other); mem > 0 {
+				reserved += mem
+			}
 		} else {
-			total += memoryCurrent(other.Run.Unit)
+			reserved += memoryCurrent(other.Run.Unit)
 		}
 	}
-	return total
+	return reserved, sandboxes
 }
 
 // admitSandbox checks drain state and available session memory under place.lock
@@ -123,7 +140,7 @@ func admitSandbox(m *Manifest) error {
 	needed := sandboxDeclaredMemory(m)
 	limit := admitMemoryLimit()
 	if limit > 0 && needed > 0 {
-		reserved := reservedMemoryLocked(boot, m.ID, now)
+		reserved, _ := reservedSandboxFootprint(boot, m.ID, now)
 		room := limit - reserved
 		if needed > room {
 			avail := max(room, 0)

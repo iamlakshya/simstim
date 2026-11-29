@@ -220,7 +220,7 @@ func launcherHostFacts(ctx context.Context, h client.Host, c Conn, info *client.
 		f.Level = nowLvl
 	}
 	for _, s := range sessions {
-		if s.Alive && s.SandboxOf == "" && api.IsWalled(s.Wall) {
+		if s.Alive && !client.Ended(s) && s.SandboxOf == "" && api.IsWalled(s.Wall) {
 			f.Sandboxes++
 			f.MemReserved += s.MemoryMax
 		}

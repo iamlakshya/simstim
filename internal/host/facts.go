@@ -21,10 +21,13 @@ var powerSupplyRoot = "/sys/class/power_supply"
 // Facts answers host.facts: a fast, read-only snapshot of this host's wall
 // level, free room, pressure, cached images and health (isolation spec 14.10.2).
 func Facts() api.HostFacts {
+	now := time.Now().UTC()
 	memTotal := MemTotal()
-	memForSessions := memoryMaxFor(memTotal)
+	memForSessions := admitMemoryLimit()
 	memAvail := meminfoBytes("MemAvailable:")
-	reserved, sandboxes := liveSandboxFootprint()
+	// Facts reads without place.lock for a fast, read-only snapshot while
+	// using the same reservation and sandbox-count rules as admission.
+	reserved, sandboxes := reservedSandboxFootprint(BootID(), "", now)
 
 	room := memForSessions - reserved
 	if memForSessions <= 0 {
@@ -42,7 +45,7 @@ func Facts() api.HostFacts {
 
 	level, probes := factsWallLevel()
 	f := api.HostFacts{
-		At:             time.Now().UTC(),
+		At:             now,
 		OS:             runtime.GOOS,
 		Arch:           runtime.GOARCH,
 		Level:          level,
@@ -118,41 +121,6 @@ func factsWallLevel() (string, []wall.Probe) {
 	}
 	now, _ := api.LevelsFor(p, api.RuntimeStatus{})
 	return now, probes
-}
-
-func liveSandboxFootprint() (reserved int64, count int) {
-	entries, err := os.ReadDir(paths.SessionsDir())
-	if err != nil {
-		return 0, 0
-	}
-	boot := BootID()
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		m, err := LoadManifest(e.Name())
-		if err != nil || m == nil || m.SandboxOf != "" {
-			continue
-		}
-		if m.Wall == nil || m.Wall.Driver == "" || m.Wall.Driver == api.LevelNone {
-			continue
-		}
-		if boot != "" && m.Run.BootID != "" && m.Run.BootID != boot {
-			continue
-		}
-		if !alive(m.ID) {
-			continue
-		}
-		count++
-		mem := m.Limits.MemoryMax
-		if mem <= 0 {
-			mem = m.Limits.MemoryAsked
-		}
-		if mem > 0 {
-			reserved += mem
-		}
-	}
-	return reserved, count
 }
 
 func cachedImageKeys() []string {
