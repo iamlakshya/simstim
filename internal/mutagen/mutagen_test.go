@@ -20,6 +20,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func buildTestTarGz(t *testing.T, files map[string][]byte) []byte {
@@ -212,6 +213,20 @@ func TestDataDirRespectsUnixSocketLimit(t *testing.T) {
 	if len(sock) > maxDaemonSockBytes {
 		t.Fatalf("socket path %q (%d bytes) exceeds limit %d", sock, len(sock), maxDaemonSockBytes)
 	}
+	testhome.Check(t, d)
+
+	shortState := testhome.TempDir(t, "ms")
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	if got, want := DataDir(shortState), filepath.Join(shortState, "mutagen"); got != want {
+		t.Fatalf("DataDir(shortState) = %q, want %q", got, want)
+	}
+	fallback := DataDir(longState)
+	if filepath.Dir(fallback) != filepath.Clean(os.TempDir()) || !strings.HasPrefix(filepath.Base(fallback), brand.Name+"-m-") {
+		t.Fatalf("DataDir(longState) without XDG_RUNTIME_DIR = %q, want fallback in %s", fallback, os.TempDir())
+	}
+	if _, err := os.Stat(fallback); !os.IsNotExist(err) {
+		t.Fatalf("DataDir must not create fallback dir on disk: %v", err)
+	}
 }
 
 func TestStartAndStopForSessionLifecycle(t *testing.T) {
@@ -226,7 +241,10 @@ func TestStartAndStopForSessionLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stateDir := filepath.Join(tmp, "state")
+	stateDir := testhome.TempDir(t, "ms")
+	if got, want := DataDir(stateDir), filepath.Join(stateDir, "mutagen"); got != want {
+		t.Fatalf("DataDir(%q) = %q, want %q (must stay inside test state dir)", stateDir, got, want)
+	}
 	laptopDir := filepath.Join(tmp, "work")
 	if err := os.MkdirAll(laptopDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -335,7 +353,10 @@ exit 0
 		if err := os.WriteFile(mockBin, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		stateDir := filepath.Join(tmp, "state")
+		stateDir := testhome.TempDir(t, "ms")
+		if got, want := DataDir(stateDir), filepath.Join(stateDir, "mutagen"); got != want {
+			t.Fatalf("DataDir(%q) = %q, want %q (must stay inside test state dir)", stateDir, got, want)
+		}
 		laptopDir := filepath.Join(tmp, "work")
 		if err := os.MkdirAll(laptopDir, 0o700); err != nil {
 			t.Fatal(err)
@@ -379,7 +400,10 @@ exit 0
 		if err := os.WriteFile(mockBin, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		stateDir := filepath.Join(tmp, "state")
+		stateDir := testhome.TempDir(t, "ms")
+		if got, want := DataDir(stateDir), filepath.Join(stateDir, "mutagen"); got != want {
+			t.Fatalf("DataDir(%q) = %q, want %q (must stay inside test state dir)", stateDir, got, want)
+		}
 		laptopDir := filepath.Join(tmp, "work")
 		if err := os.MkdirAll(laptopDir, 0o700); err != nil {
 			t.Fatal(err)

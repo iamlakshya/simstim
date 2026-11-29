@@ -311,6 +311,7 @@ func TestTheRootFitsItsSockets(t *testing.T) {
 	for _, s := range []string{
 		filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), brand.Name, "cm", "nf-"+strings.Repeat("c", 40)+"."+strings.Repeat("t", 16)),
 		filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), brand.Name, "s", "abcdefgh.sock"),
+		filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), brand.Name+"-m-01234567", "daemon", "daemon.sock"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(s), 0o700); err != nil {
 			t.Fatal(err)

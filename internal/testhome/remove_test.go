@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 func TestRemoveAllRestoresWritePermissionsAndSkipsSymlinks(t *testing.T) {
@@ -119,6 +121,7 @@ func TestMainLeavesTempDirEmpty(t *testing.T) {
 		if !Active() {
 			t.Fatal("Active() = false inside testhome.Main child")
 		}
+		Check(t, os.Getenv("XDG_RUNTIME_DIR"))
 		d := TempDir(t, "td")
 		sub := filepath.Join(d, "ro")
 		if err := os.MkdirAll(sub, 0o700); err != nil {
@@ -156,7 +159,7 @@ func TestMainLeavesTempDirEmpty(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestMainLeavesTempDirEmpty$", "-test.v")
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if name != rootVar && name != "TMPDIR" && name != "TEMP" && name != "TMP" && name != "TESTHOME_EMPTY_CHILD" {
+		if name != rootVar && name != "XDG_RUNTIME_DIR" && name != "TMPDIR" && name != "TEMP" && name != "TMP" && name != "TESTHOME_EMPTY_CHILD" {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
@@ -228,5 +231,13 @@ func TestWithCleanTmpScriptDetectsLeaks(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "leaked-dir") || !strings.Contains(string(out), "Try:") {
 		t.Fatalf("leaking command output = %q, want leaked-dir and Try: hint", string(out))
+	}
+	fallback := brand.Name + "-m-501-deadbeef"
+	out, err = exec.Command(script, "sh", "-c", `mkdir -p "$TMPDIR/`+fallback+`" && : > "$TMPDIR/`+fallback+`/homes.json"`).CombinedOutput()
+	if err == nil {
+		t.Fatalf("mutagen fallback leak unexpectedly passed:\n%s", out)
+	}
+	if !strings.Contains(string(out), fallback) || !strings.Contains(string(out), "Try:") {
+		t.Fatalf("mutagen fallback leak output = %q, want %s and Try: hint", string(out), fallback)
 	}
 }
