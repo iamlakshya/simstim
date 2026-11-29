@@ -188,9 +188,16 @@ func TestClientBinaryDoesNotLinkWallDrivers(t *testing.T) {
 		"go-landlock",
 		"go-seccomp-bpf",
 	}
+	// The client may link the egress rule data, which policy check shares
+	// with the egress process (decision 0064: one source of truth), only
+	// while that package stays embedded data with no code of the host.
+	const rulesPkg = "/internal/egress/rules"
 	var bad []string
 	for _, dep := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		dep = strings.TrimSpace(dep)
+		if strings.HasSuffix(dep, rulesPkg) {
+			continue
+		}
 		for _, forb := range forbiddenSubstrings {
 			if strings.Contains(dep, forb) {
 				bad = append(bad, dep)
@@ -200,5 +207,17 @@ func TestClientBinaryDoesNotLinkWallDrivers(t *testing.T) {
 	}
 	if len(bad) > 0 {
 		t.Fatalf("client binary must not link host wall drivers or confinement packages; found:\n%s", strings.Join(bad, "\n"))
+	}
+
+	rules := exec.CommandContext(ctx, goBin, "list", "-f", "{{join .Imports \" \"}}", "./internal/egress/rules")
+	rules.Dir = rootDir
+	imps, err := rules.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list internal/egress/rules: %v\n%s", err, imps)
+	}
+	for _, imp := range strings.Fields(string(imps)) {
+		if imp != "embed" {
+			t.Errorf("internal/egress/rules imports %q; the client links it, so it must stay embedded data (embed only)", imp)
+		}
 	}
 }
