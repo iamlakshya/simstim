@@ -70,9 +70,12 @@ Every command that the client prints for you names a session by its host and its
 simstim attach my-server/app
 simstim attach app
 simstim attach -
+simstim attach --next
 ```
 
-Press `Ctrl+\` to detach. The session keeps running.
+Press `Ctrl+\` to detach. The session keeps running. If another session on any of your saved hosts is waiting for input, `simstim` prints a line on stderr naming it and `simstim attach --next`.
+
+`attach --next` attaches to the session that has waited longest for input across your saved hosts (without waking stopped hosts), or exits with code 3 when none waits.
 
 At a terminal, `attach` with no session opens a short list of your sessions. Type to filter it, then press Enter, or Esc to cancel. Type to the session after its screen appears: keys typed before that can be lost.
 

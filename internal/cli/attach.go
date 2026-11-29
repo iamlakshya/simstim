@@ -54,34 +54,46 @@ func attachResult(ctx context.Context, h client.Host, id, name string) (client.A
 		fmt.Fprint(os.Stderr, endMessage(name, h.Name, id, res.Ended))
 	} else {
 		fmt.Fprintf(os.Stderr, "\r\nDetached. %s keeps running on %s.\n", name, shown(h.Name))
+		if line := nextWaitingDetachLine(ctx, h.Name, id); line != "" {
+			fmt.Fprintln(os.Stderr, line)
+		}
 	}
 	return res, nil
 }
 
+type attachOpts struct {
+	restart bool
+	next    bool
+	cpus    int
+	memory  string
+}
+
 func attachCmd() *cobra.Command {
-	var restart bool
-	var cpus int
-	var memory string
+	var o attachOpts
 	cmd := &cobra.Command{
 		Use:     "attach [<host>/<session>|-]",
 		Aliases: []string{"a"},
 		Short:   "Attach to a session",
 		Long: "Attaches this terminal to a session. A stopped host that its provider script can start wakes first,\n" +
 			"and a stopped session wakes on attach (with --cpus and --memory when given). When the session's\n" +
-			"agent has ended, attach asks to start it again, as resume does. --restart answers yes. The host may\n" +
-			"be left out when no other host has a session of that name.",
+			"agent has ended, attach asks to start it again, as resume does. --restart answers yes. Pass --next\n" +
+			"to attach to the session that has waited longest for input across your saved hosts (exits with\n" +
+			"code 3 when none waits, without waking stopped hosts). The host may be left out when no other host\n" +
+			"has a session of that name.",
 		Example: "  " + brand.Name + " attach my-vps/auth-fix\n" +
 			"  " + brand.Name + " attach -          # the last session you attached to\n" +
+			"  " + brand.Name + " attach --next     # the session that has waited longest for input\n" +
 			"  " + brand.Name + " attach auth-fix   # the host is found when the name is unique\n" +
 			"  " + brand.Name + " attach            # pick one from a list",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runAttachOpts(cmd, args, restart, cpus, memory)
+			return runAttachOpts(cmd, args, o)
 		},
 	}
-	addRestart(cmd, &restart)
-	addCPUs(cmd, &cpus, 0, "when waking a stopped session, cap its CPUs through systemd")
-	addMemory(cmd, &memory, "", "when waking a stopped session, cap its memory: auto, or a `size` such as 4G")
+	addRestart(cmd, &o.restart)
+	cmd.Flags().BoolVar(&o.next, "next", false, "attach to the session that has waited longest for input across saved hosts")
+	addCPUs(cmd, &o.cpus, 0, "when waking a stopped session, cap its CPUs through systemd")
+	addMemory(cmd, &o.memory, "", "when waking a stopped session, cap its memory: auto, or a `size` such as 4G")
 	return cmd
 }
 
@@ -98,59 +110,94 @@ func addRestart(cmd *cobra.Command, p *bool) {
 // and no host wakes for nothing. On an ended agent it asks to start the
 // agent again, and then does what resume does.
 func runAttach(cmd *cobra.Command, args []string, restart bool) error {
-	return runAttachOpts(cmd, args, restart, 0, "")
+	return runAttachOpts(cmd, args, attachOpts{restart: restart})
 }
 
-func runAttachOpts(cmd *cobra.Command, args []string, restart bool, cpus int, memory string) error {
-	wakeArgs, err := parseAttachWakeArgs(cmd, cpus, memory)
+func runAttachOpts(cmd *cobra.Command, args []string, o attachOpts) error {
+	wakeArgs, err := parseAttachWakeArgs(cmd, o.cpus, o.memory)
 	if err != nil {
 		return err
 	}
-	if len(args) > 0 && (!isTerminal(os.Stdin) || !isTerminal(os.Stdout)) {
-		// No lookup comes first, so the hint repeats the address only when
-		// it means one session as it is.
-		return &client.UserError{Msg: "attach needs a terminal", Hint: brand.Name + " send " + typedAddress(args[0]) + " 'text'",
-			Code: "no_terminal", Kind: client.KindUsage}
-	}
-	a, err := sessionArg(cmd, args, false)
+	a, err := resolveAttachAddress(cmd, args, o.next)
 	if err != nil {
 		return err
 	}
 	var s client.Session
 	err = a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
-		client.DrainPendingPolicyForHost(ctx, f.host, f.conn, nil)
-		s = *f.s
-		if s.State == api.StateStopped {
-			r, err := restartAgent(ctx, cmd, f, true, wakeArgs)
-			if err == nil {
-				s = *r
-			}
-			return err
-		}
-		if !client.Ended(s) {
-			if s.CopiesPending {
-				if err := resendPendingCopies(ctx, f.conn, f.host, &s); err != nil {
-					return err
-				}
-			}
-			if restart {
-				say(cmd, "The agent of %s on %s runs, so attach did not restart it.\n", shown(nameOf(s)), shown(f.host.Name))
-			}
-			if wakeArgs.MemoryMax != 0 || wakeArgs.CPUs != 0 {
-				say(cmd, "%s on %s is already running; its size was not changed. Pass the size flags again at the next wake.\n", shown(nameOf(s)), shown(f.host.Name))
-			}
-			return nil
-		}
-		r, err := restartAgent(ctx, cmd, f, restart, wakeArgs)
-		if err == nil {
-			s = *r
-		}
-		return err
+		var perr error
+		s, perr = prepareAttachSession(ctx, cmd, f, o.restart, wakeArgs)
+		return perr
 	})
 	if err != nil {
 		return err
 	}
 	return attach(cmd.Context(), a.host, s.ID, s.Name)
+}
+
+func resolveAttachAddress(cmd *cobra.Command, args []string, next bool) (address, error) {
+	if next && len(args) > 0 {
+		return address{}, &client.UserError{
+			Msg:  "--next cannot be combined with a session address",
+			Hint: brand.Name + " attach --next",
+			Code: "flags_conflict",
+			Kind: client.KindUsage,
+		}
+	}
+	if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+		if next {
+			return address{}, &client.UserError{
+				Msg:  "attach needs a terminal",
+				Hint: "Run it from a terminal, not a pipe.",
+				Code: "no_terminal",
+				Kind: client.KindUsage,
+			}
+		}
+		if len(args) > 0 {
+			// No lookup comes first, so the hint repeats the address only when
+			// it means one session as it is.
+			return address{}, &client.UserError{
+				Msg:  "attach needs a terminal",
+				Hint: brand.Name + " send " + typedAddress(args[0]) + " 'text'",
+				Code: "no_terminal",
+				Kind: client.KindUsage,
+			}
+		}
+	}
+	if next {
+		return nextWaitingAddress(cmd.Context())
+	}
+	return sessionArg(cmd, args, false)
+}
+
+func prepareAttachSession(ctx context.Context, cmd *cobra.Command, f found, restart bool, wakeArgs client.ResumeArgs) (client.Session, error) {
+	client.DrainPendingPolicyForHost(ctx, f.host, f.conn, nil)
+	s := *f.s
+	if s.State == api.StateStopped {
+		r, err := restartAgent(ctx, cmd, f, true, wakeArgs)
+		if err != nil {
+			return s, err
+		}
+		return *r, nil
+	}
+	if client.Ended(s) {
+		r, err := restartAgent(ctx, cmd, f, restart, wakeArgs)
+		if err != nil {
+			return s, err
+		}
+		return *r, nil
+	}
+	if s.CopiesPending {
+		if err := resendPendingCopies(ctx, f.conn, f.host, &s); err != nil {
+			return s, err
+		}
+	}
+	if restart {
+		say(cmd, "The agent of %s on %s runs, so attach did not restart it.\n", shown(nameOf(s)), shown(f.host.Name))
+	}
+	if wakeArgs.MemoryMax != 0 || wakeArgs.CPUs != 0 {
+		say(cmd, "%s on %s is already running; its size was not changed. Pass the size flags again at the next wake.\n", shown(nameOf(s)), shown(f.host.Name))
+	}
+	return s, nil
 }
 
 func parseAttachWakeArgs(cmd *cobra.Command, cpus int, memory string) (client.ResumeArgs, error) {

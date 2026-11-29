@@ -12,13 +12,14 @@ simstim attach [<host>/<session>|-] [flags]
 
 **Aliases:** `a`
 
-Attaches this terminal to a session. A stopped host that its provider script can start wakes first, and a stopped session wakes on attach (with `--cpus` and `--memory` when given). When the session's agent has ended, attach asks to start it again, as resume does. `--restart` answers yes. The host may be left out when no other host has a session of that name.
+Attaches this terminal to a session. A stopped host that its provider script can start wakes first, and a stopped session wakes on attach (with `--cpus` and `--memory` when given). When the session's agent has ended, attach asks to start it again, as resume does. `--restart` answers yes. Pass `--next` to attach to the session that has waited longest for input across your saved hosts (exits with code 3 when none waits, without waking stopped hosts). The host may be left out when no other host has a session of that name.
 
 ## Examples
 
 ```sh
 simstim attach my-vps/auth-fix
 simstim attach -          # the last session you attached to
+simstim attach --next     # the session that has waited longest for input
 simstim attach auth-fix   # the host is found when the name is unique
 simstim attach            # pick one from a list
 ```
@@ -29,6 +30,7 @@ simstim attach            # pick one from a list
 | --- | --- |
 | `--cpus <int>` | when waking a stopped session, cap its CPUs through systemd |
 | `--memory <size>` | when waking a stopped session, cap its memory: auto, or a size such as 4G |
+| `--next` | attach to the session that has waited longest for input across saved hosts |
 | `--restart` | when the agent has ended, start it again without asking |
 
 ## Flags from the parent command
