@@ -1,0 +1,60 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "time": {
+      "type": "string",
+      "description": "RFC 3339 timestamp of the audit event."
+    },
+    "event": {
+      "type": "string",
+      "description": "Audit event name."
+    },
+    "door": {
+      "type": "string",
+      "description": "Policy door category."
+    },
+    "session": {
+      "type": "string",
+      "description": "Session identifier."
+    },
+    "wall": {
+      "type": "string",
+      "description": "Sandbox wall level."
+    },
+    "driver": {
+      "type": "string",
+      "description": "Wall driver name."
+    },
+    "detail": {
+      "type": "string",
+      "description": "Redacted event detail."
+    },
+    "exit_code": {
+      "type": "integer",
+      "description": "Process exit code when applicable."
+    },
+    "signal": {
+      "type": "string",
+      "description": "Terminating signal name."
+    },
+    "oom": {
+      "type": "boolean",
+      "description": "Whether an OOM kill occurred."
+    }
+  },
+  "$id": "urn:schema:v1:policy_log",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Policy audit log entry",
+  "description": "One trusted audit log entry from a walled session.",
+  "required": [
+    "v",
+    "time",
+    "event",
+    "session"
+  ]
+}

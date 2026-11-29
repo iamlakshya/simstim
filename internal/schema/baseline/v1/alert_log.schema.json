@@ -1,0 +1,65 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "time": {
+      "type": "string",
+      "description": "UTC timestamp of delivery attempt.",
+      "format": "date-time"
+    },
+    "event": {
+      "type": "string",
+      "description": "Event kind."
+    },
+    "session": {
+      "type": "string",
+      "description": "Session name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Session identifier."
+    },
+    "type": {
+      "type": "string",
+      "description": "Destination type."
+    },
+    "target": {
+      "type": "string",
+      "description": "Redacted destination target."
+    },
+    "ok": {
+      "type": "boolean",
+      "description": "Whether delivery succeeded."
+    },
+    "error": {
+      "type": "string",
+      "description": "Delivery error message."
+    },
+    "skipped": {
+      "type": "string",
+      "description": "Reason the alert was skipped."
+    },
+    "ms": {
+      "type": "integer",
+      "description": "Delivery latency in milliseconds."
+    },
+    "output": {
+      "type": "string",
+      "description": "Truncated command destination output."
+    }
+  },
+  "$id": "urn:schema:v1:alert_log",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Alert delivery log entry",
+  "description": "One delivery attempt or skip entry from a host's alerts log.",
+  "required": [
+    "v",
+    "time",
+    "event",
+    "ok"
+  ]
+}

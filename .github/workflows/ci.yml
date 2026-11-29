@@ -78,6 +78,8 @@ jobs:
         run: python3 scripts/test-check-llms-txt.py
       - name: No Go source file over 500 lines
         run: scripts/check-size.sh
+      - name: Schema compatibility gate
+        run: go run ./cmd/schemacheck
       - name: Generated docs are current
         run: |
           go run ./cmd/docgen
@@ -173,7 +175,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Unit tests of the portable packages
-        run: go test -count=1 ./internal/client/... ./internal/keys/... ./internal/keyread/... ./internal/term/... ./internal/ring/... ./internal/proto/... ./internal/agents/... ./internal/api/... ./internal/testhome/...
+        run: go test -count=1 ./internal/client/... ./internal/keys/... ./internal/keyread/... ./internal/term/... ./internal/ring/... ./internal/proto/... ./internal/agents/... ./internal/api/... ./internal/schema/... ./internal/testhome/... ./cmd/schemacheck/...
       - name: Build the client
         run: go build -o client.exe .
 

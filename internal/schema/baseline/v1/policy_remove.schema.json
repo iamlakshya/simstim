@@ -1,0 +1,38 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "dry_run": {
+      "type": "boolean",
+      "description": "Whether the command previewed without removing."
+    },
+    "removed": {
+      "type": "string",
+      "description": "Rule target or ID removed."
+    },
+    "target": {
+      "type": "string",
+      "description": "Requested target in dry-run previews."
+    },
+    "layer": {
+      "type": "string",
+      "description": "Policy layer label."
+    },
+    "when": {
+      "type": "string",
+      "description": "When the removal takes effect (next_start)."
+    }
+  },
+  "$id": "urn:schema:v1:policy_remove",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Policy rule removal",
+  "description": "Result of removing or previewing removal of a policy rule from config or host layers.",
+  "required": [
+    "v",
+    "layer"
+  ]
+}

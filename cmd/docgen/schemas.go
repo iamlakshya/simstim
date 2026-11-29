@@ -17,7 +17,7 @@ import (
 func schemasPage() ([]byte, error) {
 	var b strings.Builder
 	b.WriteString(header("Schemas", "7"))
-	fmt.Fprintf(&b, "Every `--json` command prints a typed shape described by a Draft 2020-12 JSON Schema. Run `%s api schema` to list them or `%s api schema <schema>` to print one JSON Schema document. [Scripting](../how-to/scripting.md) covers the stream and exit-code rules, and [decision 0068](../contributing/decisions/0068-api-stability-tiers.md) states the compatibility promise for each tier.\n\n", brand.Name, brand.Name)
+	fmt.Fprintf(&b, "Every `--json` command prints a typed shape described by a Draft 2020-12 JSON Schema. Run `%s api schema` to list them or `%s api schema <schema>` to print one JSON Schema document. [Scripting](../how-to/scripting.md) covers the stream and exit-code rules, [decision 0068](../contributing/decisions/0068-api-stability-tiers.md) states the compatibility promise for each tier, and `just check-schemas` checks every stable schema against the stored baseline in `internal/schema/baseline/`.\n\n", brand.Name, brand.Name)
 
 	b.WriteString("| Schema | Version | Tier | Shape | Commands | Summary |\n")
 	b.WriteString("| --- | --- | --- | --- | --- | --- |\n")

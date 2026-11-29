@@ -1,0 +1,97 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Short check name."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the check passed."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Diagnostic detail."
+          },
+          "fix": {
+            "type": "string",
+            "description": "Suggested command or step to resolve a failure."
+          }
+        },
+        "required": [
+          "name",
+          "ok"
+        ]
+      },
+      "description": "Diagnostic check results."
+    },
+    "fixes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable fix identifier."
+          },
+          "problem": {
+            "type": "string",
+            "description": "Description of the problem found."
+          },
+          "action": {
+            "type": "string",
+            "description": "What applying the fix does."
+          },
+          "command": {
+            "type": "string",
+            "description": "Command run by the fix or printed for manual execution."
+          },
+          "manual": {
+            "type": "boolean",
+            "description": "Whether the user must run the command manually."
+          },
+          "done": {
+            "type": "boolean",
+            "description": "Whether the fix succeeded."
+          },
+          "error": {
+            "type": "string",
+            "description": "Failure message when applying the fix failed."
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Individual changes completed by the fix."
+          }
+        },
+        "required": [
+          "id",
+          "problem",
+          "action"
+        ]
+      },
+      "description": "Available or applied local fixes."
+    }
+  },
+  "$id": "urn:schema:v1:doctor",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Local doctor report",
+  "description": "Checks and available or applied fixes on this computer.",
+  "required": [
+    "v",
+    "checks",
+    "fixes"
+  ]
+}

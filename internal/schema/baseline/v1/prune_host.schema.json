@@ -1,0 +1,90 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "dry_run": {
+      "type": "boolean",
+      "description": "Whether prune ran in preview mode."
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Session identifier."
+          },
+          "name": {
+            "type": "string",
+            "description": "Session name."
+          },
+          "agent": {
+            "type": "string",
+            "description": "Agent kind."
+          },
+          "state": {
+            "type": "string",
+            "description": "Session state."
+          },
+          "stopped_at": {
+            "type": "string",
+            "description": "UTC timestamp when the session stopped.",
+            "format": "date-time"
+          },
+          "unpulled_commits": {
+            "type": "integer",
+            "description": "Number of commits not yet pulled."
+          },
+          "action": {
+            "type": "string",
+            "description": "Prune outcome: removed, would_remove, kept or error."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Reason a session was kept."
+          },
+          "error": {
+            "type": "string",
+            "description": "Error removing the session."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "state",
+          "action"
+        ]
+      },
+      "description": "Evaluated stopped sessions."
+    },
+    "removed_images": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Digests of unused images removed."
+    },
+    "error": {
+      "type": "string",
+      "description": "Error reaching or pruning this host."
+    }
+  },
+  "$id": "urn:schema:v1:prune_host",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Prune host result",
+  "description": "One host's pruned or kept stopped sessions in the array returned by prune --json.",
+  "required": [
+    "v",
+    "host",
+    "sessions"
+  ]
+}

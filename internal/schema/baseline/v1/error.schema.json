@@ -1,0 +1,60 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Stable machine-readable error code."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Error category: failed, usage, not_found, needs_answer, refused or cancelled."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable error message without the Error: prefix."
+        },
+        "try": {
+          "type": "string",
+          "description": "Next command or step to try."
+        },
+        "exit": {
+          "type": "integer",
+          "description": "Process exit code corresponding to kind."
+        },
+        "suggestions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Closest valid names when an input was mistyped."
+        },
+        "data": {
+          "description": "Optional structured error data."
+        }
+      },
+      "description": "Structured error details.",
+      "required": [
+        "code",
+        "kind",
+        "message",
+        "exit"
+      ]
+    }
+  },
+  "$id": "urn:schema:v1:error",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Error line",
+  "description": "One JSON error line printed on stderr when a command fails with --json.",
+  "required": [
+    "v",
+    "error"
+  ]
+}

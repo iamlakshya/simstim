@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "connect_ms": {
+      "type": "integer",
+      "description": "Time to establish the connection in milliseconds."
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "round_trip_ms": {
+      "type": "integer",
+      "description": "Bridge round-trip time in milliseconds."
+    }
+  },
+  "$id": "urn:schema:v1:host_test",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host connection test",
+  "description": "Connect and round-trip latency measurements for one host.",
+  "required": [
+    "v",
+    "connect_ms",
+    "host",
+    "round_trip_ms"
+  ]
+}

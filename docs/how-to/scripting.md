@@ -71,7 +71,7 @@ simstim ports my-server/app --json
 simstim api schema session
 ```
 
-Run `simstim api schema` to list every output schema and its stability tier, or `simstim api schema <schema>` to print its Draft 2020-12 JSON Schema document. [Schemas](../reference/schemas.md) lists every shape and its properties, and [decision 0068](../contributing/decisions/0068-api-stability-tiers.md) states the compatibility tiers.
+Run `simstim api schema` to list every output schema and its stability tier, or `simstim api schema <schema>` to print its Draft 2020-12 JSON Schema document. [Schemas](../reference/schemas.md) lists every shape and its properties, and [decision 0068](../contributing/decisions/0068-api-stability-tiers.md) states the compatibility tiers. CI compares every stable schema against the last release's stored baseline so breaking changes fail before release.
 
 The JSON follows these rules, so a script keeps working from one release to the next:
 

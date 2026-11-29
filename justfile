@@ -128,7 +128,7 @@ fuzz time="30s":
     go test ./internal/link -run '^$' -fuzz FuzzReadFrames -fuzztime {{time}}
 
 # Static checks.
-lint: check-name check-private check-scripts check-size
+lint: check-name check-private check-scripts check-size check-schemas
     go mod tidy -diff
     go vet ./...
     golangci-lint run
@@ -157,6 +157,10 @@ check-scripts:
 # Fail if a Go source file is over 500 lines.
 check-size:
     scripts/check-size.sh
+
+# Fail if any stable JSON Schema breaks backwards compatibility with the stored release baseline.
+check-schemas:
+    go run ./cmd/schemacheck
 
 # Fail if a tracked file holds a personal path, a private address or an email.
 check-private:
