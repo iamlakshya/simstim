@@ -607,6 +607,7 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim doctor terminal [flags]` | Ask this terminal what it supports: keys, colours and more. [Reference](../reference/cli/doctor_terminal.md) |
 | `simstim exec <host>/<session> [--timeout <duration>] -- <command>… [flags]` | Run one command inside a session's sandbox. [Reference](../reference/cli/exec.md) |
 | `simstim events [<host>\|<host>/<session>] [flags]` | Read recent session events, or follow them as they happen. [Reference](../reference/cli/events.md) |
+| `simstim logs [<host>/<session>\|-] [flags]` | Show or follow a session's host-side logs: process, sandbox and setup. [Reference](../reference/cli/logs.md) |
 | `simstim fork <host>/<session> [flags]` | Copy a sandbox into independent sessions. [Reference](../reference/cli/fork.md) |
 | `simstim forward <host>/<session> [<port>…] [flags]` | Forward chosen session ports, or one laptop port in reverse. [Reference](../reference/cli/forward.md) |
 | `simstim help [<command>] [flags]` | Show the help of a command or a topic. [Reference](../reference/cli/help.md) |
