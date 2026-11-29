@@ -211,3 +211,5 @@
 {"host": "stackoverflow.com", "port": 443, "expected": "allow", "category": "docs", "task": "Look up linker error explanation"}
 {"host": "discord.com", "port": 443, "expected": "allow", "category": "docs", "task": "Read Discord developer documentation", "method": "GET", "path": "/developers/docs/intro"}
 {"host": "pastebin.com", "port": 443, "expected": "allow", "category": "docs", "task": "Read public paste referenced in bug report", "method": "GET", "path": "/raw/example123"}
+{"host": "pypa.io", "port": 443, "expected": "allow", "category": "python", "task": "Read Python Packaging Authority guide"}
+{"host": "npm.im", "port": 443, "expected": "allow", "category": "node", "task": "Follow short npm package link"}

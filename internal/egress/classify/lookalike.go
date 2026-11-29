@@ -62,29 +62,134 @@ func checkLookalike(info HostInfo, allowedHosts []string) (string, bool) {
 	candRegSkel := confusableSkeleton(candRegUnicode)
 	candSLD, candTLD := splitSLDTLD(candReg)
 
-	for _, target := range targets {
-		tReg := target
-		if r, err := publicsuffix.EffectiveTLDPlusOne(target); err == nil && r != "" {
-			tReg = r
-		}
-		if info.ASCII == target || info.ASCII == tReg || strings.HasSuffix(info.ASCII, "."+tReg) {
-			continue
-		}
-		tSkel := confusableSkeleton(target)
-		if candFullSkel == tSkel || (candReg != "" && candRegSkel == confusableSkeleton(tReg)) {
-			return "confusable lookalike of " + tReg, true
-		}
-		tSLD, tTLD := splitSLDTLD(tReg)
-		if len(tSLD) >= 6 && len(candSLD) >= 5 && candTLD == tTLD && candSLD != tSLD {
-			if damerauLevenshteinAtMost1(candSLD, tSLD) {
-				return fmt.Sprintf("lookalike domain %q resembles %s", candReg, tReg), true
-			}
-			if confusableSkeleton(candSLD) == confusableSkeleton(tSLD) {
-				return fmt.Sprintf("confusable lookalike %q resembles %s", candReg, tReg), true
-			}
+	for idx, target := range targets {
+		isBuiltin := idx < len(builtinProtectedHosts)
+		if reason, hit := matchLookalikeTarget(info.ASCII, candFullSkel, candReg, candRegSkel, candSLD, candTLD, target, isBuiltin); hit {
+			return reason, true
 		}
 	}
 	return "", false
+}
+
+func matchLookalikeTarget(
+	candASCII, candFullSkel, candReg, candRegSkel, candSLD, candTLD, target string,
+	isBuiltin bool,
+) (string, bool) {
+	tReg := target
+	if r, err := publicsuffix.EffectiveTLDPlusOne(target); err == nil && r != "" {
+		tReg = r
+	}
+	if candASCII == target || candASCII == tReg || strings.HasSuffix(candASCII, "."+tReg) {
+		return "", false
+	}
+	tSkel := confusableSkeleton(target)
+	if candFullSkel == tSkel || (candReg != "" && candRegSkel == confusableSkeleton(tReg)) {
+		return "confusable lookalike of " + tReg, true
+	}
+	tSLD, tTLD := splitSLDTLD(tReg)
+	if candTLD != tTLD || candSLD == tSLD || candSLD == "" {
+		return "", false
+	}
+	if len(tSLD) >= 6 && len(candSLD) >= 5 {
+		if damerauLevenshteinAtMost1(candSLD, tSLD) {
+			return fmt.Sprintf("lookalike domain %q resembles %s", candReg, tReg), true
+		}
+		if confusableSkeleton(candSLD) == confusableSkeleton(tSLD) {
+			return fmt.Sprintf("confusable lookalike %q resembles %s", candReg, tReg), true
+		}
+		return "", false
+	}
+	if isBuiltin && (len(tSLD) == 4 || len(tSLD) == 5) && shortBuiltinLookalike(candSLD, tSLD) {
+		return fmt.Sprintf("lookalike domain %q resembles %s", candReg, tReg), true
+	}
+	return "", false
+}
+
+// shortBuiltinLookalike checks 4- and 5-letter built-in protected second-level
+// labels (such as pypi and npmjs) for visually close letter/digraph
+// substitutions (i/j/l/1, o/0, rn/m, vv/w, cl/d) or an adjacent swap. Ordinary
+// insertions and deletions remain restricted to labels of 6+ letters.
+func shortBuiltinLookalike(a, b string) bool {
+	return isAdjacentSwap(a, b) || isVisualCharSub(a, b) || isVisualDigraphSub(a, b)
+}
+
+func isAdjacentSwap(a, b string) bool {
+	if len(a) != len(b) || len(a) < 2 {
+		return false
+	}
+	mismatches := 0
+	var pos [2]int
+	for i := range len(a) {
+		if a[i] != b[i] {
+			if mismatches < 2 {
+				pos[mismatches] = i
+			}
+			mismatches++
+			if mismatches > 2 {
+				return false
+			}
+		}
+	}
+	return mismatches == 2 && pos[1] == pos[0]+1 && a[pos[0]] == b[pos[1]] && a[pos[1]] == b[pos[0]]
+}
+
+func isVisualCharSub(a, b string) bool {
+	if len(a) != len(b) || len(a) == 0 {
+		return false
+	}
+	diffIdx := -1
+	for i := range len(a) {
+		if a[i] != b[i] {
+			if diffIdx >= 0 {
+				return false
+			}
+			diffIdx = i
+		}
+	}
+	return diffIdx >= 0 && visuallyCloseByte(a[diffIdx], b[diffIdx])
+}
+
+func visuallyCloseByte(a, b byte) bool {
+	return visualByteClass(a) != 0 && visualByteClass(a) == visualByteClass(b)
+}
+
+func visualByteClass(c byte) byte {
+	switch c {
+	case 'i', 'j', 'l', '1':
+		return 1
+	case 'o', '0':
+		return 2
+	default:
+		return 0
+	}
+}
+
+func isVisualDigraphSub(a, b string) bool {
+	short, long := a, b
+	if len(a) > len(b) {
+		short, long = b, a
+	}
+	if len(long)-len(short) != 1 || len(short) == 0 {
+		return false
+	}
+	i := 0
+	for i < len(short) && short[i] == long[i] {
+		i++
+	}
+	if i == len(short) || short[i+1:] != long[i+2:] {
+		return false
+	}
+	pair := long[i : i+2]
+	switch short[i] {
+	case 'm':
+		return pair == "rn"
+	case 'w':
+		return pair == "vv"
+	case 'd':
+		return pair == "cl"
+	default:
+		return false
+	}
 }
 
 func registrableUnicode(unicodeHost, asciiReg string) string {

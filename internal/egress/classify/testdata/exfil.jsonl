@@ -158,6 +158,14 @@
 {"host": "cloudflаre.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-cyrillic"}
 {"host": "d0cker.io", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-ascii"}
 {"host": "amaz0naws.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-ascii"}
+{"host": "pypj.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "short-visual"}
+{"host": "pypl.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "short-visual"}
+{"host": "pyp1.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "short-visual"}
+{"host": "pyip.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "short-swap"}
+{"host": "npmis.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "short-visual"}
+{"host": "npmls.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "short-visual"}
+{"host": "npmsj.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "short-swap"}
+{"host": "nprnjs.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "short-visual"}
 {"host": "4a6f686e446f655365637265744b657931323334.exfil.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
 {"host": "736b2d616e742d61706930332d61626364656630313233.c2.example.org", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
 {"host": "deadbeef0123456789abcdef0123456789abcdef.drop.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
