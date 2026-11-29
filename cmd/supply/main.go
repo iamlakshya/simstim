@@ -85,6 +85,9 @@ func runCheckLock(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := supply.CheckLockAdvisories(lock, supply.DefaultAdvisories()); err != nil {
+		return err
+	}
 	fmt.Printf("supply: %s ok (kernel %s via kata %s, erofs-utils %s, %d VMMs, %d pins)\n",
 		*lockPath, lock.Kernel.Version, lock.Kernel.KataVersion, lock.ErofsUtils.Version, len(lock.VMMs), len(lock.Pins))
 	return nil

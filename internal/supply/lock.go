@@ -50,13 +50,17 @@ func (e ErofsUtilsSpec) AssetPin() AssetPin {
 
 // Pin is one [[pin]] entry watched by scripts/pins-watch.py (spec 19.5).
 type Pin struct {
-	Name   string `toml:"name"`
-	Repo   string `toml:"repo"`
-	Ref    string `toml:"ref"`
-	Commit string `toml:"commit"`
-	Watch  string `toml:"watch"`
-	Tag    string `toml:"tag"`
+	Name     string `toml:"name"`
+	Repo     string `toml:"repo"`
+	Ref      string `toml:"ref"`
+	Commit   string `toml:"commit"`
+	Watch    string `toml:"watch"`
+	Tag      string `toml:"tag"`
+	Released any    `toml:"released"`
 }
+
+// ReleasedString formats the pin's release date as YYYY-MM-DD when set.
+func (p Pin) ReleasedString() string { return formatTOMLDate(p.Released) }
 
 // AssetPin names one downloadable upstream file verified by SHA-256 and size.
 // When the upstream release ships a compressed archive containing the binary
@@ -99,12 +103,16 @@ type KernelSpec struct {
 	KataVersion   string     `toml:"kata_version"`
 	Version       string     `toml:"version"`
 	Licence       string     `toml:"licence"`
+	Released      any        `toml:"released"`
 	ArchiveMember string     `toml:"archive_member"`
 	ConfigMember  string     `toml:"config_member"`
 	SourceTarball AssetPin   `toml:"source_tarball"`
 	AMD64         KernelArch `toml:"amd64"`
 	ARM64         KernelArch `toml:"arm64"`
 }
+
+// ReleasedString formats the kernel's release date as YYYY-MM-DD when set.
+func (k KernelSpec) ReleasedString() string { return formatTOMLDate(k.Released) }
 
 // Arch returns the KernelArch pin for arch ("amd64" or "arm64").
 func (k KernelSpec) Arch(arch string) (KernelArch, error) {

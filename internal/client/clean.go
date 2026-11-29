@@ -173,6 +173,8 @@ func cleanWallInfo(w *api.WallInfo) *api.WallInfo {
 	cp.Level = CleanLine(cp.Level)
 	cp.Driver = CleanLine(cp.Driver)
 	cp.Version = CleanLine(cp.Version)
+	cp.Runtime = CleanLine(cp.Runtime)
+	cp.KernelVersion = CleanLine(cp.KernelVersion)
 	cp.Floor = CleanLine(cp.Floor)
 	cp.DowngradedFrom = CleanLine(cp.DowngradedFrom)
 	cp.Preset = CleanLine(cp.Preset)

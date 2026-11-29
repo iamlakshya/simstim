@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
@@ -97,9 +98,46 @@ func buildDefaultRuntimeManifest() api.RuntimeManifest {
 			})
 		}
 	}
-	return api.RuntimeManifest{
-		Release: version.Version,
-		Runtime: defaultRuntimeLabel(),
-		Items:   items,
+	pinDates := runtimePinDateIndex()
+	for i := range items {
+		if d, ok := pinDates[items[i].Kind+":"+items[i].Name]; ok {
+			items[i].Released = d.Released
+			items[i].EOL = d.EOL
+		}
 	}
+	return api.RuntimeManifest{
+		Release:    version.Version,
+		Runtime:    defaultRuntimeLabel(),
+		Items:      items,
+		Advisories: apiAdvisoriesFromSupply(supply.DefaultAdvisories()),
+	}
+}
+
+func runtimePinDateIndex() map[string]supply.RuntimePinAge {
+	pins := supply.DefaultRuntimePins()
+	out := make(map[string]supply.RuntimePinAge, len(pins))
+	for _, p := range pins {
+		out[p.Kind+":"+p.Name] = p
+	}
+	return out
+}
+
+func apiAdvisoriesFromSupply(in []supply.Advisory) []api.RuntimeAdvisory {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]api.RuntimeAdvisory, 0, len(in))
+	for _, a := range in {
+		out = append(out, api.RuntimeAdvisory{
+			ID:        a.ID,
+			Kind:      a.Kind,
+			Name:      a.Name,
+			Before:    a.Before,
+			Severity:  a.Severity,
+			CVSS:      a.CVSS,
+			Published: a.Published,
+			URL:       a.URL,
+		})
+	}
+	return out
 }

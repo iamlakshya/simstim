@@ -107,6 +107,12 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	if err := checkAttachInput(o.In); err != nil {
 		return AttachResult{}, err
 	}
+	if o.Interactive {
+		CheckLaptopTerminal(ctx, o.In, o.Out, os.Stderr, ActiveAdvisories())
+		if err := checkAttachInput(o.In); err != nil {
+			return AttachResult{}, err
+		}
+	}
 	if o.State == nil {
 		o.State = &AttachState{}
 	}

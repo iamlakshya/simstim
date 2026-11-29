@@ -30,6 +30,14 @@ func DefaultRuntimeManifest() api.RuntimeManifest {
 	return defaultRuntimeManifest()
 }
 
+// OverrideRuntimeManifest replaces DefaultRuntimeManifest for tests and returns
+// a restore function.
+func OverrideRuntimeManifest(fn func() api.RuntimeManifest) func() {
+	prev := defaultRuntimeManifest
+	defaultRuntimeManifest = fn
+	return func() { defaultRuntimeManifest = prev }
+}
+
 func (c *Conn) needRuntime() error {
 	if c.HasFeature("runtime") {
 		return nil

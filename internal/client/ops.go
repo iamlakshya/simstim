@@ -95,6 +95,9 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 			a.RuntimeAssets = append([]api.RuntimeAsset(nil), rm.Items...)
 		}
 	}
+	if err := CheckStartAdvisories(ctx, c, a); err != nil {
+		return nil, err
+	}
 	var s Session
 	if err := c.Call(ctx, api.OpNew, a, &s); err != nil {
 		return nil, err

@@ -238,6 +238,8 @@ type WallInfo struct {
 	Level           string `json:"level"`
 	Driver          string `json:"driver"`
 	Version         string `json:"version,omitempty"`
+	Runtime         string `json:"runtime,omitempty"`
+	KernelVersion   string `json:"kernel_version,omitempty"`
 	Floor           string `json:"floor,omitempty"`
 	DowngradedFrom  string `json:"downgraded_from,omitempty"`
 	Preset          string `json:"preset,omitempty"`

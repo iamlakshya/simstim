@@ -119,6 +119,7 @@ func hostDoctorCmd() *cobra.Command {
 				}
 				d.Checks = append(d.Checks, sandboxProbeFailCheck(h.Name, perr))
 			}
+			appendAdvisoryDoctorChecks(ctx, conn, h, &d)
 			if asJSON && fix {
 				return hostFixesJSON(ctx, conn, h, d)
 			}
@@ -173,6 +174,34 @@ func probeDoctorSandbox(ctx context.Context, conn *client.Conn, _ client.Host, d
 	d.Sandbox = &p
 	d.Walls = p.Walls
 	return nil
+}
+
+func appendAdvisoryDoctorChecks(ctx context.Context, conn *client.Conn, h client.Host, d *client.HostInfo) {
+	rm := runtimeManifestFunc()
+	if pinChecks := client.RuntimePinChecksFromManifest(rm, time.Now()); len(pinChecks) > 0 {
+		filtered := make([]api.Check, 0, len(d.Checks)+len(pinChecks))
+		for _, c := range d.Checks {
+			if c.Name != "runtime pin" {
+				filtered = append(filtered, c)
+			}
+		}
+		filtered = append(filtered, pinChecks...)
+		d.Checks = filtered
+	}
+	advisories := client.AdvisoriesFromManifest(rm)
+	if len(advisories) == 0 {
+		return
+	}
+	if check, ok := client.ProbedWallAdvisoryCheck(h.Name, d.Walls, advisories); ok {
+		d.Checks = append(d.Checks, check)
+	}
+	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if sessions, err := conn.Sessions(sctx); err == nil {
+		if check, ok := client.AdvisoryHealthCheck(sessions, advisories); ok {
+			d.Checks = append(d.Checks, check)
+		}
+	}
 }
 
 func sandboxProbeFailCheck(hostName string, err error) api.Check {

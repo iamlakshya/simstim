@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -99,6 +100,8 @@ func fillWallInfo(info *SessionInfo, m *Manifest) {
 			Level:           m.Wall.Level,
 			Driver:          m.Wall.Driver,
 			Version:         m.Wall.Version,
+			Runtime:         m.Wall.Runtime,
+			KernelVersion:   wallKernelVersion(m.Wall),
 			Floor:           m.Wall.Floor,
 			DowngradedFrom:  m.Wall.DowngradedFrom,
 			Preset:          m.Wall.Preset,
@@ -138,6 +141,18 @@ func fillWallInfo(info *SessionInfo, m *Manifest) {
 	if info.Alive && len(m.Held) > 0 {
 		info.Held = slices.Clone(m.Held)
 	}
+}
+
+func wallKernelVersion(w *WallRecord) string {
+	if w == nil {
+		return ""
+	}
+	for _, asset := range w.RuntimeAssets {
+		if asset.Kind == "kernel" && strings.TrimSpace(asset.Version) != "" {
+			return strings.TrimSpace(asset.Version)
+		}
+	}
+	return supply.KernelVersionFromRuntime(w.Runtime)
 }
 
 func fillAgentManifest(m *Manifest, userArgv, argv []string, agent agents.Agent, known, inline bool, hooks []string, sessionUUID string) {

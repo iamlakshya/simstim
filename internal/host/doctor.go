@@ -15,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
@@ -98,8 +99,24 @@ func Doctor() HostInfo {
 	kbChecks, kbResults := KernelBugChecks()
 	info.Checks = append(info.Checks, kbChecks...)
 	info.KernelBugs = kbResults
+	info.Checks = append(info.Checks, RuntimePinChecks(time.Now())...)
 	info.Walls = wall.ToAPIProbes(wall.ProbeAll(context.Background()))
 	return info
+}
+
+// RuntimePinChecks returns host doctor checks showing the age and end-of-life
+// date of each pinned runtime (isolation spec 20.9 #5).
+func RuntimePinChecks(now time.Time) []Check {
+	pins := supply.DefaultRuntimePins()
+	out := make([]Check, 0, len(pins))
+	for _, pin := range pins {
+		detail, fix, ok, valid := supply.PinAgeCheck(pin, now)
+		if !valid {
+			continue
+		}
+		out = append(out, Check{Name: "runtime pin", OK: ok, Detail: detail, Fix: fix})
+	}
+	return out
 }
 
 func lingerOn() bool {

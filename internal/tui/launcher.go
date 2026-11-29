@@ -11,6 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
 )
 
 // The launcher (docs/contributing/ux-spec.md 2.2 and 2.3) is one list in one column, with no
@@ -389,7 +390,8 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 		name = append(name, seg{"  ", sPlain})
 		nameW = max(nameW-2, 4)
 	}
-	if !c.wallMark && s.Wall != nil && s.Wall.DowngradedFrom != "" {
+	exposedAdv := len(client.SessionAdvisories(r.s)) > 0
+	if !c.wallMark && (exposedAdv || (s.Wall != nil && s.Wall.DowngradedFrom != "")) {
 		name = append(name, seg{"! ", sWarning.Bold(true)})
 		nameW = max(nameW-2, 4)
 	}
@@ -404,6 +406,9 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 	segs := []seg{gutter(n), {" ", sPlain}, glyph, {" ", sPlain}}
 	if c.wallMark {
 		wm := wallMarkSeg(s.Wall)
+		if exposedAdv {
+			wm = seg{"!", sWarning.Bold(true)}
+		}
 		if !r.h.loaded {
 			wm.st = sFaint
 		}

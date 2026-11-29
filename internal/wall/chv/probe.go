@@ -217,6 +217,9 @@ func probeRuntimeFiles(p *wall.Probe, d ProbeDeps, pins ArchPins) (RuntimePaths,
 			p.Facts["vmm_sha256"] = item.sha
 		}
 		p.Facts[item.key] = found
+		if item.key == "kernel" {
+			p.Facts["kernel_version"] = PinnedKernelVersion
+		}
 		*item.dst = found
 	}
 	recordToolsFact(p, d, rp)

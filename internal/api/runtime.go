@@ -88,6 +88,8 @@ type RuntimeAsset struct {
 	RootHash      string `json:"root_hash,omitempty"`      // dm-verity root hash (tools)
 	Salt          string `json:"salt,omitempty"`           // dm-verity salt (tools)
 	DataBlocks    uint64 `json:"data_blocks,omitempty"`    // dm-verity data blocks (tools)
+	Released      string `json:"released,omitempty"`       // upstream release date (YYYY-MM-DD, spec 20.9)
+	EOL           string `json:"eol,omitempty"`            // upstream end-of-life date (YYYY-MM-DD, spec 20.9)
 	HostKernel    string `json:"host_kernel,omitempty"`    // host kernel constraint (e.g. ">=6.8")
 }
 
@@ -105,6 +107,19 @@ func (a RuntimeAsset) IsBundleArchive() bool {
 	return strings.TrimSpace(a.ArchiveMember) == "" && strings.TrimSpace(a.ArchiveFormat) != ""
 }
 
+// RuntimeAdvisory records a known-bad runtime or terminal version in a release
+// manifest (isolation spec 14.9.1 and 20.9).
+type RuntimeAdvisory struct {
+	ID        string  `json:"id"`
+	Kind      string  `json:"kind"`
+	Name      string  `json:"name"`
+	Before    string  `json:"before"`
+	Severity  string  `json:"severity"`
+	CVSS      float64 `json:"cvss,omitempty"`
+	Published string  `json:"published,omitempty"`
+	URL       string  `json:"url,omitempty"`
+}
+
 // Executable reports whether this runtime artefact must be stored with mode
 // 0555 rather than 0444 (isolation spec 14.5: VMM and runsc are 0555).
 func (a RuntimeAsset) Executable() bool {
@@ -114,9 +129,10 @@ func (a RuntimeAsset) Executable() bool {
 // RuntimeManifest describes the set of runtime artefacts shipped with one
 // release label (isolation spec 14.9.1).
 type RuntimeManifest struct {
-	Release string         `json:"release,omitempty"`
-	Runtime string         `json:"runtime"`
-	Items   []RuntimeAsset `json:"items,omitempty"`
+	Release    string            `json:"release,omitempty"`
+	Runtime    string            `json:"runtime"`
+	Items      []RuntimeAsset    `json:"items,omitempty"`
+	Advisories []RuntimeAdvisory `json:"advisories,omitempty"`
 }
 
 // ItemsForArch returns the runtime items in m matching arch (or items with an

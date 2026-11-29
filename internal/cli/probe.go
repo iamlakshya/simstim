@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/keyread"
 	"github.com/iamlakshya/simstim/internal/keys"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 // probeQueries asks the terminal about everything the pass-through relies on.
@@ -88,7 +89,11 @@ func terminalProbe(ctx context.Context) error {
 	}
 	var caps []capability
 	if m := regexp.MustCompile(`\x1bP>\|([^\x1b]*)\x1b\\`).FindStringSubmatch(r); m != nil {
-		caps = append(caps, capability{"terminal", m[1], true})
+		if _, _, advs := supply.MatchXTVersion(m[1], client.ActiveAdvisories()); len(advs) > 0 {
+			caps = append(caps, capability{"terminal", client.CleanLine(m[1]) + " (known advisory: " + client.AdvisoryIDs(advs) + "; update your terminal)", false})
+		} else {
+			caps = append(caps, capability{"terminal", m[1], true})
+		}
 	} else {
 		caps = append(caps, capability{"terminal", os.Getenv("TERM_PROGRAM") + " (no XTVERSION answer)", true})
 	}

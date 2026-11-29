@@ -158,6 +158,9 @@ func sessionDetails(s client.Session) []detail {
 	add("Memory cap", showSize(s.MemoryMax))
 	add("Memory used", showSize(s.MemoryCurrent))
 	add("Host helper", s.HostVersion)
+	if advs := client.SessionAdvisories(s); len(advs) > 0 {
+		add("Advisory", "exposed ("+client.AdvisoryIDs(advs)+"): end the session when it is idle and start a new one")
+	}
 	if s.Cols > 0 && s.Rows > 0 {
 		add("Size", fmt.Sprintf("%d×%d", s.Cols, s.Rows))
 	}

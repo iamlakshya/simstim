@@ -34,18 +34,22 @@ type Item struct {
 	Salt       string `json:"salt,omitempty"`
 	DataBlocks uint64 `json:"data_blocks,omitempty"`
 	Licence    string `json:"licence,omitempty"`
+	Released   string `json:"released,omitempty"`
 	EOL        string `json:"eol,omitempty"`
 	HostKernel string `json:"host_kernel,omitempty"`
 	SourceURL  string `json:"source_url,omitempty"`
 }
 
-// Advisory records a known-bad runtime version (spec 14.9.1 and 20.9).
+// Advisory records a known-bad runtime or terminal version (spec 14.9.1 and 20.9).
 type Advisory struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	Name     string `json:"name"`
-	Before   string `json:"before"`
-	Severity string `json:"severity"`
+	ID        string  `json:"id"`
+	Kind      string  `json:"kind"`
+	Name      string  `json:"name"`
+	Before    string  `json:"before"`
+	Severity  string  `json:"severity"`
+	CVSS      float64 `json:"cvss,omitempty"`
+	Published string  `json:"published,omitempty"`
+	URL       string  `json:"url,omitempty"`
 }
 
 // KernelAssetName returns the release asset filename for arch's guest kernel
@@ -85,11 +89,12 @@ type BuildManifestOptions struct {
 	Lock          Lock
 	Release       string
 	Runtime       string
-	BaseURL       string   // e.g. https://github.com/owner/repo/releases/download/v0.6.0
-	AssetDir      string   // directory containing built boot pair + optional mirrored VMM assets
-	Arches        []string // defaults to ["amd64", "arm64"]
-	RequireVMM    bool     // fail if mirrored VMM binaries are missing from AssetDir
-	RequireSource bool     // fail if mirrored kernel source tarball is missing from AssetDir
+	BaseURL       string     // e.g. https://github.com/owner/repo/releases/download/v0.6.0
+	AssetDir      string     // directory containing built boot pair + optional mirrored VMM assets
+	Arches        []string   // defaults to ["amd64", "arm64"]
+	RequireVMM    bool       // fail if mirrored VMM binaries are missing from AssetDir
+	RequireSource bool       // fail if mirrored kernel source tarball is missing from AssetDir
+	Advisories    []Advisory // nil defaults to DefaultAdvisories()
 }
 
 // BuildReleaseManifest inspects the built boot-pair assets in opts.AssetDir,
@@ -153,10 +158,15 @@ func BuildReleaseManifest(opts BuildManifestOptions) (ReleaseManifest, error) {
 		return items[i].Arch < items[j].Arch
 	})
 
+	advisories := opts.Advisories
+	if advisories == nil {
+		advisories = DefaultAdvisories()
+	}
 	m := ReleaseManifest{
-		Release: opts.Release,
-		Runtime: opts.Runtime,
-		Items:   items,
+		Release:    opts.Release,
+		Runtime:    opts.Runtime,
+		Items:      items,
+		Advisories: advisories,
 	}
 	if err := VerifyReleaseManifest(m, opts.AssetDir); err != nil {
 		return ReleaseManifest{}, err
@@ -196,6 +206,7 @@ func buildKernelItem(k KernelSpec, arch, assetDir, baseURL, srcURL string) (Item
 		Size:      ka.Size,
 		URL:       baseURL + "/" + assetName,
 		Licence:   k.Licence,
+		Released:  k.ReleasedString(),
 		SourceURL: srcURL,
 	}, nil
 }
@@ -268,6 +279,7 @@ func buildVMMItems(vmms []VMMSpec, arch, assetDir, baseURL string, require bool)
 			Size:       binPin.Size,
 			URL:        baseURL + "/" + vmmAsset,
 			Licence:    v.Licence,
+			Released:   v.ReleasedString(),
 			EOL:        v.EOLString(),
 			HostKernel: v.HostKernel,
 		})
@@ -294,6 +306,7 @@ func buildVMMItems(vmms []VMMSpec, arch, assetDir, baseURL string, require bool)
 					Size:     remotePin.Size,
 					URL:      baseURL + "/" + remoteAsset,
 					Licence:  v.Licence,
+					Released: v.ReleasedString(),
 					EOL:      v.EOLString(),
 				})
 			} else if require {
@@ -316,7 +329,7 @@ func VerifyReleaseManifest(m ReleaseManifest, assetDir string) error {
 			return err
 		}
 	}
-	return nil
+	return CheckManifestAdvisories(m)
 }
 
 func verifyManifestItem(it Item, assetDir string) error {

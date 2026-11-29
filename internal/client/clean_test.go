@@ -29,12 +29,12 @@ const tidy = "]52;c;aGk=ok"
 // cleaned row shares no list with the host's.
 func TestCleanSession(t *testing.T) {
 	inWall := &api.WallInfo{
-		Level: dirty, Driver: dirty, Version: dirty, Floor: dirty, DowngradedFrom: dirty,
+		Level: dirty, Driver: dirty, Version: dirty, Runtime: dirty, KernelVersion: dirty, Floor: dirty, DowngradedFrom: dirty,
 		Preset: dirty, PackageManagers: dirty, MinReleaseAge: dirty, Image: dirty, ImageDigest: dirty, System: dirty,
 		Docker: true, Sudo: true, GuestHome: dirty, WorkspaceGuest: dirty,
 	}
 	wantWall := &api.WallInfo{
-		Level: tidy, Driver: tidy, Version: tidy, Floor: tidy, DowngradedFrom: tidy,
+		Level: tidy, Driver: tidy, Version: tidy, Runtime: tidy, KernelVersion: tidy, Floor: tidy, DowngradedFrom: tidy,
 		Preset: tidy, PackageManagers: tidy, MinReleaseAge: tidy, Image: tidy, ImageDigest: tidy, System: tidy,
 		Docker: true, Sudo: true, GuestHome: tidy, WorkspaceGuest: tidy,
 	}

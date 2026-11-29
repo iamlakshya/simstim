@@ -297,10 +297,14 @@ func lsSessionExtra(s client.Session) string {
 	if s.CopiesPending {
 		extras = append(extras, "copies not sent")
 	}
-	if len(extras) == 0 {
-		return ""
+	extra := ""
+	if len(extras) > 0 {
+		extra = "  (" + strings.Join(extras, ", ") + ")"
 	}
-	return "  (" + strings.Join(extras, ", ") + ")"
+	if advs := client.SessionAdvisories(s); len(advs) > 0 {
+		extra += "  exposed (" + client.AdvisoryIDs(advs) + ")"
+	}
+	return extra
 }
 
 func lsWallLabel(w *api.WallInfo) string {

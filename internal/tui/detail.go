@@ -40,26 +40,7 @@ func (m *Model) sessionDetail(h *hostConn, s client.Session, cw int, withHost bo
 	if api.IsWalled(s.Wall) {
 		wallLvl = s.Wall.Level
 	}
-	var notes []string
-	if client.ChildStopped(s) {
-		// The cap stopped another process in the session, not the agent.
-		notes = append(notes, capNote)
-	}
-	if s.Wall != nil && s.Wall.DowngradedFrom != "" {
-		lvl := s.Wall.Level
-		if lvl == "" {
-			lvl = api.LevelNone
-		}
-		if s.Wall.DowngradedFrom == "default" || s.Wall.DowngradedFrom == api.LevelNone {
-			notes = append(notes, "! "+lvl+", downgraded")
-		} else {
-			notes = append(notes, "! "+lvl+", below the floor "+s.Wall.DowngradedFrom)
-		}
-	}
-	if len(s.ExposedSecrets) > 0 {
-		notes = append(notes, "exposed: "+strings.Join(s.ExposedSecrets, ", "))
-	}
-	note := strings.Join(notes, dot)
+	note := sessionDetailNotes(s)
 	empty := func(p string) bool { return p == "" }
 	head := slices.DeleteFunc([]string{where, wallLvl, mem}, empty)
 	tail := sessionDetailTail(h, s)
@@ -119,6 +100,33 @@ func sessionDetailTail(h *hostConn, s client.Session) []string {
 		tail = append(tail, "last seen before this run")
 	}
 	return tail
+}
+
+// sessionDetailNotes collects warning notes for the selected session.
+func sessionDetailNotes(s client.Session) string {
+	var notes []string
+	if client.ChildStopped(s) {
+		// The cap stopped another process in the session, not the agent.
+		notes = append(notes, capNote)
+	}
+	if s.Wall != nil && s.Wall.DowngradedFrom != "" {
+		lvl := s.Wall.Level
+		if lvl == "" {
+			lvl = api.LevelNone
+		}
+		if s.Wall.DowngradedFrom == "default" || s.Wall.DowngradedFrom == api.LevelNone {
+			notes = append(notes, "! "+lvl+", downgraded")
+		} else {
+			notes = append(notes, "! "+lvl+", below the floor "+s.Wall.DowngradedFrom)
+		}
+	}
+	if len(s.ExposedSecrets) > 0 {
+		notes = append(notes, "exposed: "+strings.Join(s.ExposedSecrets, ", "))
+	}
+	if advs := client.SessionAdvisories(s); len(advs) > 0 {
+		notes = append(notes, "exposed ("+client.AdvisoryIDs(advs)+")")
+	}
+	return strings.Join(notes, dot)
 }
 
 // sessionNow is the left of the line under the sessions, and the next steps
