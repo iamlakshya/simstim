@@ -252,3 +252,40 @@ func TestAgentsDiskDirsAndSandboxEnv(t *testing.T) {
 		t.Errorf("opencode.InstallDirs = %q, want .opencode", opencode.InstallDirs)
 	}
 }
+
+func TestConversationMirrorAndSlug(t *testing.T) {
+	if got, want := ConversationKinds(), []string{"claude", "codex"}; !slices.Equal(got, want) {
+		t.Fatalf("ConversationKinds() = %q, want %q", got, want)
+	}
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"/Users/me/work/app", "-Users-me-work-app"},
+		{"/home/dev/my_project.v2", "-home-dev-my-project-v2"},
+		{"/home/dev/with space/app/", "-home-dev-with-space-app"},
+		{`C:\Users\me\repo`, "C--Users-me-repo"},
+		{"", ""},
+		{".", ""},
+	} {
+		if got := ConversationSlug(tc.in); got != tc.want {
+			t.Errorf("ConversationSlug(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	for _, a := range Table {
+		if a.Conversations == nil {
+			if a.SupportsContinueConversation() {
+				t.Errorf("%s: SupportsContinueConversation() = true without Conversations spec", a.Kind)
+			}
+			continue
+		}
+		if !a.SupportsContinueConversation() {
+			t.Errorf("%s: has Conversations %+v but SupportsContinueConversation() = false", a.Kind, a.Conversations)
+		}
+		if !slices.Contains(a.StateDirs, a.Conversations.Dir) {
+			t.Errorf("%s: Conversations.Dir %q must be listed in StateDirs %q", a.Kind, a.Conversations.Dir, a.StateDirs)
+		}
+		if len(a.Continue) == 0 {
+			t.Errorf("%s: Conversations requires a Continue command", a.Kind)
+		}
+	}
+}

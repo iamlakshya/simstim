@@ -270,6 +270,9 @@ func bindSessionPaths(sessMount, workTarget, homeTarget, guestHome string) ([]st
 		if err := mkdirAllChowned(stateRoot, rel, GuestAgentUID, GuestAgentGID, 0o700); err != nil {
 			return mounted, fmt.Errorf("create state dir %s: %w", rel, err)
 		}
+		if needWorkChown(src) {
+			chownPathForAgent(src, "")
+		}
 		dst := filepath.Join(homeTarget, filepath.FromSlash(rel))
 		if err := mkdirAllChowned(homeTarget, rel, GuestAgentUID, GuestAgentGID, 0o700); err != nil {
 			return mounted, fmt.Errorf("create home state dir %s: %w", rel, err)

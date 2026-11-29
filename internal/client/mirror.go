@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -71,6 +69,13 @@ type PreparedMirror struct {
 	GitUserEmail   string
 	SandboxFile    *api.RepoSandboxFile
 	SetupScripts   *api.RepoSetupScripts
+	Conversations  *PreparedConversation
+}
+
+// MirrorOptions controls optional local inputs carried into a mirrored session.
+type MirrorOptions struct {
+	Continue bool
+	Secrets  map[string]string
 }
 
 // Cleanup removes temporary bundle and patch files created by PrepareMirrorFolder.
@@ -85,6 +90,13 @@ func (p *PreparedMirror) Cleanup() {
 // or any other folder by copy within cp_max, alongside the agent's non-secret
 // laptop settings and git identity (decision 0061).
 func PrepareMirrorFolder(ctx context.Context, localDir, agentKind string, settings Settings, h Host, out io.Writer) (*PreparedMirror, error) {
+	return PrepareMirrorFolderWithOptions(ctx, localDir, agentKind, settings, h, MirrorOptions{}, out)
+}
+
+// PrepareMirrorFolderWithOptions is PrepareMirrorFolder with optional
+// MirrorOptions, such as carrying the project's local conversation for
+// `run --continue` (decision 0067).
+func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind string, settings Settings, h Host, opts MirrorOptions, out io.Writer) (*PreparedMirror, error) {
 	if out == nil {
 		out = io.Discard
 	}
@@ -153,51 +165,71 @@ func PrepareMirrorFolder(ctx context.Context, localDir, agentKind string, settin
 	}()
 
 	if top, hasHead := detectMirrorGitRepo(ctx, absDir); hasHead {
-		wsLocal, relSub := logicalWorkspaceRoot(top, absDir)
-		guestHome, wsGuest, guestCwd, perr := resolveMirrorGuestPaths(homeDir, wsLocal, relSub)
-		if perr != nil {
-			return nil, perr
+		if err := populateMirrorGit(ctx, pm, homeDir, absDir, top, sizes, out); err != nil {
+			return nil, err
 		}
-		sf, sfErr := readLaptopSandboxFile(wsLocal, top)
-		if sfErr != nil {
-			return nil, sfErr
+	} else {
+		if err := populateMirrorCopy(pm, homeDir, absDir, sizes); err != nil {
+			return nil, err
 		}
-		seed, serr := prepareMirrorGitSeed(ctx, top, tmpDir, sizes.SeedMax, sizes.CPMax, gitName, gitEmail, out)
-		if serr != nil {
-			return nil, serr
-		}
-		pm.Mode = MirrorModeGit
-		pm.GuestHome = guestHome
-		pm.WorkspaceGuest = wsGuest
-		pm.GuestCwd = guestCwd
-		pm.DefaultName = seed.Name
-		if seed.Origin != "" {
-			pm.RepoOrigin = api.NormalizeRepoOrigin(seed.Origin)
-		}
-		pm.Seed = seed
-		pm.SandboxFile = sf
-		pm.SetupScripts = sandbox.InspectSetupScripts(wsLocal, top)
-		if seed.UserName != "" {
-			pm.GitUserName = seed.UserName
-		}
-		if seed.UserEmail != "" {
-			pm.GitUserEmail = seed.UserEmail
-		}
-		ok = true
-		return pm, nil
 	}
+	if opts.Continue {
+		conv, cerr := CollectProjectConversations(homeDir, absDir, pm.GuestCwd, agentKind, sizes.CPMax, opts.Secrets)
+		if cerr != nil {
+			return nil, cerr
+		}
+		pm.Conversations = conv
+	}
+	ok = true
+	return pm, nil
+}
 
-	guestHome, wsGuest, guestCwd, perr := resolveMirrorGuestPaths(homeDir, absDir, "")
-	if perr != nil {
-		return nil, perr
+func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir, top string, sizes SandboxSizes, out io.Writer) error {
+	wsLocal, relSub := logicalWorkspaceRoot(top, absDir)
+	guestHome, wsGuest, guestCwd, err := resolveMirrorGuestPaths(homeDir, wsLocal, relSub)
+	if err != nil {
+		return err
 	}
-	sf, sfErr := readLaptopSandboxFile(absDir, absDir)
-	if sfErr != nil {
-		return nil, sfErr
+	sf, err := readLaptopSandboxFile(wsLocal, top)
+	if err != nil {
+		return err
 	}
-	totalBytes, skipped, cerr := validateMirrorCopyDir(absDir, sizes.CPMax, DefaultCPMaxEntries)
-	if cerr != nil {
-		return nil, cerr
+	seed, err := prepareMirrorGitSeed(ctx, top, pm.dir, sizes.SeedMax, sizes.CPMax, pm.GitUserName, pm.GitUserEmail, out)
+	if err != nil {
+		return err
+	}
+	pm.Mode = MirrorModeGit
+	pm.GuestHome = guestHome
+	pm.WorkspaceGuest = wsGuest
+	pm.GuestCwd = guestCwd
+	pm.DefaultName = seed.Name
+	if seed.Origin != "" {
+		pm.RepoOrigin = api.NormalizeRepoOrigin(seed.Origin)
+	}
+	pm.Seed = seed
+	pm.SandboxFile = sf
+	pm.SetupScripts = sandbox.InspectSetupScripts(wsLocal, top)
+	if seed.UserName != "" {
+		pm.GitUserName = seed.UserName
+	}
+	if seed.UserEmail != "" {
+		pm.GitUserEmail = seed.UserEmail
+	}
+	return nil
+}
+
+func populateMirrorCopy(pm *PreparedMirror, homeDir, absDir string, sizes SandboxSizes) error {
+	guestHome, wsGuest, guestCwd, err := resolveMirrorGuestPaths(homeDir, absDir, "")
+	if err != nil {
+		return err
+	}
+	sf, err := readLaptopSandboxFile(absDir, absDir)
+	if err != nil {
+		return err
+	}
+	totalBytes, skipped, err := validateMirrorCopyDir(absDir, sizes.CPMax, DefaultCPMaxEntries)
+	if err != nil {
+		return err
 	}
 	pm.Mode = MirrorModeCopy
 	pm.GuestHome = guestHome
@@ -209,8 +241,7 @@ func PrepareMirrorFolder(ctx context.Context, localDir, agentKind string, settin
 	pm.CopySkipped = skipped
 	pm.SandboxFile = sf
 	pm.SetupScripts = sandbox.InspectSetupScripts(absDir, absDir)
-	ok = true
-	return pm, nil
+	return nil
 }
 
 func detectMirrorGitRepo(ctx context.Context, absDir string) (top string, hasHead bool) {
@@ -300,178 +331,4 @@ func mirrorClientPathErr(err error) error {
 		msg, hint = before, after
 	}
 	return &UserError{Msg: msg, Hint: hint, Code: "bad_path", Kind: KindUsage}
-}
-
-func prepareMirrorGitSeed(ctx context.Context, top, tmpDir string, seedMax, cpMax int64, fallbackName, fallbackEmail string, out io.Writer) (*PreparedMirrorSeed, error) {
-	if seedMax <= 0 {
-		seedMax = DefaultSeedMaxBytes
-	}
-	if cpMax <= 0 {
-		cpMax = DefaultCPMaxBytes
-	}
-	name := filepath.Base(top)
-	branch, detached := "HEAD", true
-	bundleRef := "HEAD"
-	if b, err := seedGitOut(ctx, top, nil, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && strings.TrimSpace(b) != "" {
-		branch = strings.TrimSpace(b)
-		detached = false
-		bundleRef = "refs/heads/" + branch
-	}
-
-	origin, _ := seedGitOut(ctx, top, nil, "remote", "get-url", "origin")
-	userName, _ := seedGitOut(ctx, top, nil, "config", "user.name")
-	userEmail, _ := seedGitOut(ctx, top, nil, "config", "user.email")
-	userName = api.CleanGitIdentityValue(userName)
-	userEmail = api.CleanGitIdentityValue(userEmail)
-	if userName == "" {
-		userName = fallbackName
-	}
-	if userEmail == "" {
-		userEmail = fallbackEmail
-	}
-
-	bundlePath := filepath.Join(tmpDir, "mirror.bundle")
-	if _, err := seedGitOut(ctx, top, nil, "bundle", "create", bundlePath, bundleRef); err != nil {
-		return nil, &UserError{
-			Msg:  fmt.Sprintf("could not bundle %s: %v", CleanPath(top), CleanLine(err.Error())),
-			Hint: "Check the repository with git status and try again.",
-			Code: "seed_failed",
-		}
-	}
-	bst, err := os.Stat(bundlePath)
-	if err != nil {
-		return nil, fmt.Errorf("stat mirror bundle: %w", err)
-	}
-	if bst.Size() > seedMax {
-		return nil, &UserError{
-			Msg:  fmt.Sprintf("seed bundle for %s is %s, above the %s limit", name, formatCopySize(bst.Size()), formatCopySize(seedMax)),
-			Hint: "Raise [sandbox] seed_max in config.toml, or clone the repository directly on the host.",
-			Code: "seed_too_big",
-			Kind: KindRefused,
-		}
-	}
-
-	// Refuse newly staged sensitive files (such as `git add .env`).
-	if addedRaw, err := seedGitBytes(ctx, top, nil, "diff", "--name-only", "-z", "--diff-filter=A", "HEAD"); err == nil {
-		for _, rel := range splitNULPaths(addedRaw) {
-			full := filepath.Join(top, filepath.FromSlash(rel))
-			if why := CheckSensitiveLocalPath(full); why != "" {
-				return nil, &UserError{
-					Msg:  fmt.Sprintf("refused to mirror staged file %s: %s", CleanPath(rel), why),
-					Hint: "Unstage private files or pass secrets through [secrets] instead.",
-					Code: "copy_sensitive",
-					Kind: KindRefused,
-				}
-			}
-		}
-	}
-
-	// Capture uncommitted tracked changes (staged and unstaged) as a binary patch
-	// so the sandbox starts on the real HEAD without creating a fake WIP commit.
-	patchBytes, err := seedGitBytes(ctx, top, nil, "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false", "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD")
-	if err != nil {
-		return nil, &UserError{
-			Msg:  fmt.Sprintf("could not diff uncommitted changes in %s: %v", CleanPath(top), CleanLine(err.Error())),
-			Hint: "Check the repository with git status and try again.",
-			Code: "seed_failed",
-		}
-	}
-	var patchPath string
-	patchSize := int64(len(patchBytes))
-	if patchSize > cpMax {
-		return nil, mirrorDirtyTooBigError(patchSize, cpMax)
-	}
-	if patchSize > 0 {
-		patchPath = filepath.Join(tmpDir, "uncommitted.patch")
-		if err := os.WriteFile(patchPath, patchBytes, 0o600); err != nil {
-			return nil, fmt.Errorf("write mirror patch: %w", err)
-		}
-	}
-
-	untrackedFiles, skipped, untrackedBytes, err := collectMirrorUntracked(ctx, top, patchSize, cpMax)
-	if err != nil {
-		return nil, err
-	}
-	if len(untrackedFiles) > 0 {
-		fmt.Fprintf(out, "Sending %d untracked file(s) from %s.\n", len(untrackedFiles), name)
-	}
-
-	return &PreparedMirrorSeed{
-		Name:           name,
-		Branch:         branch,
-		Detached:       detached,
-		Origin:         strings.TrimSpace(origin),
-		UserName:       userName,
-		UserEmail:      userEmail,
-		BundlePath:     bundlePath,
-		BundleSize:     bst.Size(),
-		PatchPath:      patchPath,
-		PatchSize:      patchSize,
-		UntrackedTop:   top,
-		UntrackedFiles: untrackedFiles,
-		UntrackedBytes: untrackedBytes,
-		Skipped:        skipped,
-	}, nil
-}
-
-func collectMirrorUntracked(ctx context.Context, top string, patchSize, cpMax int64) (files, skipped []string, totalBytes int64, err error) {
-	untrackedRaw, err := seedGitBytes(ctx, top, nil, "ls-files", "-z", "--others", "--exclude-standard")
-	if err != nil {
-		return nil, nil, 0, fmt.Errorf("list untracked files in %s: %w", top, err)
-	}
-	candidates := splitNULPaths(untrackedRaw)
-	sort.Strings(candidates)
-
-	repoRoot, err := os.OpenRoot(top)
-	if err != nil {
-		return nil, nil, 0, fmt.Errorf("open repository %s: %w", top, err)
-	}
-	defer repoRoot.Close()
-
-	for _, rel := range candidates {
-		full := filepath.Join(top, filepath.FromSlash(rel))
-		if why := CheckSensitiveLocalPath(full); why != "" {
-			return nil, nil, 0, &UserError{
-				Msg:  fmt.Sprintf("refused to mirror untracked file %s: %s", CleanPath(rel), why),
-				Hint: "Add private files to .gitignore or remove them before starting the session.",
-				Code: "copy_sensitive",
-				Kind: KindRefused,
-			}
-		}
-		fi, serr := repoRoot.Lstat(rel)
-		if serr != nil {
-			continue
-		}
-		if fi.Mode()&fs.ModeSymlink != 0 {
-			skipped = append(skipped, rel+" (symbolic link)")
-			continue
-		}
-		if !fi.Mode().IsRegular() {
-			skipped = append(skipped, rel+" (special file)")
-			continue
-		}
-		if len(files)+1 > DefaultCPMaxEntries {
-			return nil, nil, 0, &UserError{
-				Msg:  fmt.Sprintf("untracked files exceed the %d-file limit", DefaultCPMaxEntries),
-				Hint: "Commit or ignore build artefacts before starting the session.",
-				Code: "cp_too_big",
-				Kind: KindRefused,
-			}
-		}
-		totalBytes += fi.Size()
-		if patchSize+totalBytes > cpMax {
-			return nil, nil, 0, mirrorDirtyTooBigError(patchSize+totalBytes, cpMax)
-		}
-		files = append(files, rel)
-	}
-	return files, skipped, totalBytes, nil
-}
-
-func mirrorDirtyTooBigError(size, maxBytes int64) error {
-	return &UserError{
-		Msg:  fmt.Sprintf("uncommitted and untracked changes hold %s, above sandbox.cp_max (%s)", formatCopySize(size), formatCopySize(maxBytes)),
-		Hint: "Commit or ignore large files, or raise [sandbox] cp_max in config.toml.",
-		Code: "cp_too_big",
-		Kind: KindRefused,
-	}
 }

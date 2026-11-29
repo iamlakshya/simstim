@@ -107,6 +107,14 @@ type AgentSettingsMirror struct {
 	Dirs  []string `json:"dirs,omitempty" jsonschema:"Mirrored relative directory paths."`
 }
 
+// AgentConversationMirror describes where per-project conversation files live
+// under the user's home directory for `run --continue` and `pull`.
+type AgentConversationMirror struct {
+	Dir        string `json:"dir" jsonschema:"Home-relative directory holding conversation state."`
+	Layout     string `json:"layout" jsonschema:"Per-project selection layout: slug_dir or jsonl_cwd."`
+	FileSuffix string `json:"file_suffix,omitempty" jsonschema:"Optional filename suffix filter."`
+}
+
 // Agent is one entry in the array returned by `agents ls --json`.
 type Agent struct {
 	V                   int                       `json:"v" jsonschema:"Schema version number (1)."`
@@ -137,6 +145,7 @@ type Agent struct {
 	ModelGuard          *AgentModelGuard          `json:"model_guard,omitempty" jsonschema:"Model API guard rules."`
 	SubscriptionGateway *AgentSubscriptionGateway `json:"subscription_gateway,omitempty" jsonschema:"Subscription OAuth gateway configuration."`
 	SettingsMirror      *AgentSettingsMirror      `json:"settings_mirror,omitempty" jsonschema:"Non-secret laptop settings mirrored into sandboxes."`
+	Conversations       *AgentConversationMirror  `json:"conversations,omitempty" jsonschema:"Per-project conversation storage carried by run --continue and pull."`
 }
 
 // KeymapEntry is one entry in the array returned by `config keymap --json`.

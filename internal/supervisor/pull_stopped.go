@@ -124,6 +124,15 @@ func newBundleProcessSandbox(m *host.Manifest, helperExe string) (Sandbox, error
 			extraRW = append(extraRW, process.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: false})
 		}
 	}
+	stateHost := paths.SessionStateDir(m.ID)
+	var stateDirs []string
+	if m.Wall != nil {
+		for _, rel := range m.Wall.StateDirs {
+			if st, err := os.Stat(filepath.Join(stateHost, filepath.FromSlash(rel))); err == nil && st.IsDir() {
+				stateDirs = append(stateDirs, rel)
+			}
+		}
+	}
 	return &processSandbox{
 		inner: process.NewSandbox(process.Spec{
 			SessionID:      m.ID,
@@ -132,7 +141,8 @@ func newBundleProcessSandbox(m *host.Manifest, helperExe string) (Sandbox, error
 			WorkspaceHost:  wsHost,
 			WorkspaceGuest: wsGuest,
 			GuestHome:      m.GuestHome(),
-			StateHost:      paths.SessionStateDir(m.ID),
+			StateHost:      stateHost,
+			StateDirs:      stateDirs,
 			CacheHost:      paths.SessionCachesDir(m.ID),
 			ExtraRO:        extraRO,
 			ExtraRW:        extraRW,
@@ -161,6 +171,15 @@ func newBundleGVisorSandbox(m *host.Manifest, helperExe, tmpDir string) (Sandbox
 			extraRW = append(extraRW, gvisor.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: false})
 		}
 	}
+	stateHost := paths.SessionStateDir(m.ID)
+	var stateDirs []string
+	if m.Wall != nil {
+		for _, rel := range m.Wall.StateDirs {
+			if st, err := os.Stat(filepath.Join(stateHost, filepath.FromSlash(rel))); err == nil && st.IsDir() {
+				stateDirs = append(stateDirs, rel)
+			}
+		}
+	}
 	return &gvisorSandbox{
 		inner: gvisor.NewSandbox(gvisor.Spec{
 			SessionID:      m.ID,
@@ -170,7 +189,8 @@ func newBundleGVisorSandbox(m *host.Manifest, helperExe, tmpDir string) (Sandbox
 			WorkspaceHost:  wsHost,
 			WorkspaceGuest: wsGuest,
 			GuestHome:      m.GuestHome(),
-			StateHost:      paths.SessionStateDir(m.ID),
+			StateHost:      stateHost,
+			StateDirs:      stateDirs,
 			CacheHost:      paths.SessionCachesDir(m.ID),
 			ExtraRO:        extraRO,
 			ExtraRW:        extraRW,

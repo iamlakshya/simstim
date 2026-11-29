@@ -29,7 +29,10 @@ type NewArgs struct {
 	// AgentArgs holds extra arguments appended to the chosen agent's launch
 	// command while keeping its hooks and inline settings (decision 0061).
 	AgentArgs []string `json:"agent_args,omitempty"`
-	Cwd       string   `json:"cwd,omitempty"`
+	// Continue starts the chosen agent with its table Continue command instead
+	// of Launch so it resumes a carried local conversation (decision 0067).
+	Continue bool   `json:"continue,omitempty"`
+	Cwd      string `json:"cwd,omitempty"`
 	// MakeFolder makes Cwd, and any missing folders above it, when Cwd does
 	// not exist and is a full path. Without it, a missing Cwd is a
 	// CodeNoFolder error. A helper that can do it offers the feature "mkdir".

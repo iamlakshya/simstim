@@ -79,6 +79,9 @@ func (r *runner) serveSFTP(ctx context.Context, st *link.Stream) {
 	_ = st.Header(&hdr)
 
 	workDir, _ := r.sessionContext(hdr.Session)
+	if workDir == "" && hdr.WorkDir != "" {
+		workDir = hdr.WorkDir
+	}
 	if workDir == "" {
 		workDir, _ = os.Getwd()
 	}

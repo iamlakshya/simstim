@@ -55,8 +55,8 @@ func applyDeferredWorkspace(m *Manifest, stageDir string, a api.SessionStartArgs
 		return UserError("bad_request", "cannot combine git seeds and a non-git workspace copy", "Update the client.")
 	}
 	if isMicroVM(m) {
-		if len(a.Seeds) > 0 || a.WorkspaceCopy != nil {
-			if err := seedMicroVMDisk(m, stageDir, a.Seeds, a.WorkspaceCopy); err != nil {
+		if len(a.Seeds) > 0 || a.WorkspaceCopy != nil || a.ConversationCopy != nil {
+			if err := seedMicroVMDisk(m, stageDir, a.Seeds, a.WorkspaceCopy, a.ConversationCopy); err != nil {
 				return err
 			}
 		}
@@ -68,6 +68,11 @@ func applyDeferredWorkspace(m *Manifest, stageDir string, a api.SessionStartArgs
 		}
 		if a.WorkspaceCopy != nil {
 			if err := applyMirrorWorkspaceCopy(m, stageDir, a.WorkspaceCopy); err != nil {
+				return err
+			}
+		}
+		if a.ConversationCopy != nil {
+			if err := applyMirrorConversationCopy(m, stageDir, a.ConversationCopy); err != nil {
 				return err
 			}
 		}
@@ -90,7 +95,7 @@ var ensureMicroVMDiskFromDir = func(ctx context.Context, diskPath string, sizeBy
 // host staging.
 var microVMHostHasGit = func() bool { return haveGit() && gitVersionGate() == nil }
 
-func seedMicroVMDisk(m *Manifest, stageDir string, seeds []api.SeedRepoSpec, ws *api.WorkspaceCopySpec) error {
+func seedMicroVMDisk(m *Manifest, stageDir string, seeds []api.SeedRepoSpec, ws *api.WorkspaceCopySpec, conv *api.ConversationCopySpec) error {
 	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
 		return err
 	}
@@ -107,6 +112,11 @@ func seedMicroVMDisk(m *Manifest, stageDir string, seeds []api.SeedRepoSpec, ws 
 		}
 	} else if ws != nil {
 		if err := seedMicroVMWorkspaceCopy(m, stageDir, workDir, ws); err != nil {
+			return err
+		}
+	}
+	if conv != nil {
+		if err := seedMicroVMConversationCopy(m, stageDir, filepath.Join(diskRoot, "state"), conv); err != nil {
 			return err
 		}
 	}

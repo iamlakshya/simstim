@@ -244,4 +244,7 @@ var hostKinds = map[string]Kind{
 	"fork_failed":              KindFailed,
 	"freeze_failed":            KindFailed,
 	"danger_refused":           KindRefused,
+	"continue_unsupported":     KindUsage,
+	"continue_wall":            KindRefused,
+	"conversation_not_found":   KindNotFound,
 }

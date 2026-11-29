@@ -105,6 +105,30 @@ type Agent struct {
 	// the laptop's home directory mirrored into a local-feel sandbox and
 	// refreshed on each start (decision 0061). Credentials are never listed.
 	SettingsMirror *SettingsMirror `json:"settings_mirror,omitempty"`
+	// Conversations describes where per-project conversation files live under
+	// the user's home directory so `run --continue` can carry a local
+	// conversation into a session and `pull` can bring it back (decision 0067).
+	Conversations *ConversationMirror `json:"conversations,omitempty"`
+}
+
+// Conversation layout identifiers for ConversationMirror.Layout.
+const (
+	// ConversationLayoutSlugDir stores per-project transcripts under a single
+	// subdirectory of Dir named by ConversationSlug(projectDir) (Claude Code).
+	ConversationLayoutSlugDir = "slug_dir"
+	// ConversationLayoutJSONLCWD stores JSONL transcripts beneath Dir whose
+	// header JSON object records payload.cwd (or cwd) matching the project path
+	// (Codex).
+	ConversationLayoutJSONLCWD = "jsonl_cwd"
+)
+
+// ConversationMirror describes how an agent stores per-project conversation
+// files under the user's home directory (decision 0067). Dir must be within
+// the agent's StateDirs so carried transcripts persist across stops.
+type ConversationMirror struct {
+	Dir        string `json:"dir"`
+	Layout     string `json:"layout"`
+	FileSuffix string `json:"file_suffix,omitempty"`
 }
 
 // SettingsMirror names non-secret user configuration files and folders under
@@ -235,6 +259,10 @@ var Table = []Agent{
 			Files: []string{".claude/settings.json", ".claude/CLAUDE.md"},
 			Dirs:  []string{".claude/commands", ".claude/agents"},
 		},
+		Conversations: &ConversationMirror{
+			Dir:    ".claude/projects",
+			Layout: ConversationLayoutSlugDir,
+		},
 	},
 	{
 		Kind: "codex", Title: "Codex", Binaries: []string{"codex"},
@@ -306,6 +334,11 @@ var Table = []Agent{
 		SubscriptionGateway: codexSubscriptionGateway,
 		SettingsMirror: &SettingsMirror{
 			Files: []string{".codex/config.toml"},
+		},
+		Conversations: &ConversationMirror{
+			Dir:        ".codex/sessions",
+			Layout:     ConversationLayoutJSONLCWD,
+			FileSuffix: ".jsonl",
 		},
 	},
 	{

@@ -776,6 +776,7 @@ One built-in agent definition from the agent table.
 | `binaries` | `array<string>` | yes | Executable names looked up on PATH. |
 | `ca_env` | `array<string>` | no | Environment variables pointing at the session CA. |
 | `continue` | `array<string>` | no | Continue argv template. |
+| `conversations` | `object` | no | Per-project conversation storage carried by run `--continue` and pull. |
 | `danger_flags` | `array<string>` | no | Flags that disable the agent's own approvals. |
 | `danger_text` | `array<string>` | no | Argument text rules for approval-disabling settings. |
 | `egress` | `array<string>` | no | Required upstream hostnames. |

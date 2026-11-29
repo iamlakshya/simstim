@@ -91,6 +91,11 @@ type SSHExecArgs struct {
 // (such as "sftp", spec 10.5).
 type SessionStreamArgs struct {
 	ID string `json:"id"`
+	// AllowStopped lets a streaming SFTP request boot a short-lived
+	// stopped-sandbox helper (no agent, no network, no secrets) when the
+	// session is stopped or exited, so pull can read persisted conversation
+	// files from StateDirs (decision 0067).
+	AllowStopped bool `json:"allow_stopped,omitempty"`
 }
 
 // SSHExecStreamArgs starts an ssh-proxy exec or shell stream inside a walled
@@ -196,18 +201,19 @@ type SeedRepoRecord struct {
 // SessionStartArgs finishes starting a deferred session after its copy-in files
 // and seed bundles have been uploaded over SFTP (spec 17.3, 17.4, decision 0061).
 type SessionStartArgs struct {
-	ID             string                `json:"id"`
-	CopyFiles      []CopyInFile          `json:"copy_files,omitempty"`
-	Seeds          []SeedRepoSpec        `json:"seeds,omitempty"`
-	WorkspaceCopy  *WorkspaceCopySpec    `json:"workspace_copy,omitempty"`
-	HomeFiles      []HomeFile            `json:"home_files,omitempty"`
-	HomeCleanDirs  []string              `json:"home_clean_dirs,omitempty"`
-	GitUserName    string                `json:"git_user_name,omitempty"`
-	GitUserEmail   string                `json:"git_user_email,omitempty"`
-	Secrets        map[string]Secret     `json:"secrets,omitempty"`
-	SecretBinds    map[string]SecretBind `json:"secret_binds,omitempty"`
-	ExposedSecrets []string              `json:"exposed_secrets,omitempty"`
-	SSHKeys        []string              `json:"ssh_keys,omitempty"`
+	ID               string                `json:"id"`
+	CopyFiles        []CopyInFile          `json:"copy_files,omitempty"`
+	Seeds            []SeedRepoSpec        `json:"seeds,omitempty"`
+	WorkspaceCopy    *WorkspaceCopySpec    `json:"workspace_copy,omitempty"`
+	ConversationCopy *ConversationCopySpec `json:"conversation_copy,omitempty"`
+	HomeFiles        []HomeFile            `json:"home_files,omitempty"`
+	HomeCleanDirs    []string              `json:"home_clean_dirs,omitempty"`
+	GitUserName      string                `json:"git_user_name,omitempty"`
+	GitUserEmail     string                `json:"git_user_email,omitempty"`
+	Secrets          map[string]Secret     `json:"secrets,omitempty"`
+	SecretBinds      map[string]SecretBind `json:"secret_binds,omitempty"`
+	ExposedSecrets   []string              `json:"exposed_secrets,omitempty"`
+	SSHKeys          []string              `json:"ssh_keys,omitempty"`
 }
 
 // CopyApplyArgs places staged copy-in files into an already-running session

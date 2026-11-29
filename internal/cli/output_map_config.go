@@ -70,6 +70,13 @@ func mapAgent(a agents.Agent) schema.Agent {
 			Dirs:  slices.Clone(a.SettingsMirror.Dirs),
 		}
 	}
+	if a.Conversations != nil {
+		out.Conversations = &schema.AgentConversationMirror{
+			Dir:        a.Conversations.Dir,
+			Layout:     a.Conversations.Layout,
+			FileSuffix: a.Conversations.FileSuffix,
+		}
+	}
 	return out
 }
 

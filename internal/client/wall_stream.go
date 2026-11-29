@@ -72,6 +72,17 @@ func (s *streamRWC) Close() error {
 // sessions it opens an SFTP link stream through the supervisor (spec 10.5,
 // 21.1); for unwalled sessions it runs `<helper> sftp <id>`.
 func OpenSessionSFTP(ctx context.Context, h Host, s *Session) (*sftp.Client, io.Closer, error) {
+	return openSessionSFTP(ctx, h, s, false)
+}
+
+// OpenSessionSFTPForRead opens a pkg/sftp client to session s on host h,
+// allowing stopped or exited walled sessions to serve persisted StateDirs over
+// a short-lived temporary sandbox (no agent, no network, no secrets; decision 0067).
+func OpenSessionSFTPForRead(ctx context.Context, h Host, s *Session) (*sftp.Client, io.Closer, error) {
+	return openSessionSFTP(ctx, h, s, true)
+}
+
+func openSessionSFTP(ctx context.Context, h Host, s *Session, allowStopped bool) (*sftp.Client, io.Closer, error) {
 	if s == nil {
 		return nil, nil, errors.New("missing session")
 	}
@@ -79,14 +90,14 @@ func OpenSessionSFTP(ctx context.Context, h Host, s *Session) (*sftp.Client, io.
 	if err != nil {
 		return nil, nil, err
 	}
-	return openSessionSFTPOn(ctx, t, h, s)
+	return openSessionSFTPOnOpts(ctx, t, h, s, allowStopped)
 }
 
-func openSessionSFTPOn(ctx context.Context, t Transport, h Host, s *Session) (*sftp.Client, io.Closer, error) {
+func openSessionSFTPOnOpts(ctx context.Context, t Transport, h Host, s *Session, allowStopped bool) (*sftp.Client, io.Closer, error) {
 	if !api.IsWalled(s.Wall) {
 		return openSFTPOn(ctx, t, h, s.ID, false)
 	}
-	st, closer, err := openBridgeStream(ctx, t, h, api.OpSFTP, api.SessionStreamArgs{ID: s.ID}, link.KindSFTP)
+	st, closer, err := openBridgeStream(ctx, t, h, api.OpSFTP, api.SessionStreamArgs{ID: s.ID, AllowStopped: allowStopped}, link.KindSFTP)
 	if err != nil {
 		return nil, nil, err
 	}

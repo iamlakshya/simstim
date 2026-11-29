@@ -10,7 +10,7 @@ Run an agent on this folder in a session, and attach to it.
 simstim run [<flag>…] <agent> [<argument>…]
 ```
 
-Runs an agent in a session for this folder on a host, as if it ran here. The session starts from this folder, at the same path, with the agent's settings and never its credentials. Running it again in the same folder attaches to that session; pass `--new` to start another.
+Runs an agent in a session for this folder on a host, as if it ran here. The session starts from this folder, at the same path, with the agent's settings and never its credentials. Running it again in the same folder attaches to that session; pass `--new` to start another, or `--continue` to copy this folder's local conversation into a new session and carry on from it.
 
 Flags for simstim go before the agent's name. Every word after it passes to the agent unchanged, and the command exits with the agent's exit code. While attached, listening TCP ports in the session are forwarded to the same ports on 127.0.0.1.
 
@@ -18,6 +18,7 @@ Flags for simstim go before the agent's name. Every word after it passes to the 
 
 ```sh
 simstim run claude
+simstim run --continue claude
 simstim run --host my-vps codex
 simstim run --new --wall microvm claude
 simstim run claude -p "explain this repository"
@@ -27,6 +28,7 @@ simstim run claude -p "explain this repository"
 
 | Flag | What it does |
 | --- | --- |
+| `--continue` | copy this folder's local conversation into a new session and continue it |
 | `--host <host>` | run on this saved host, - for the last session's host, or auto to pick from live room (default: SIMSTIM_DEFAULT_HOST, host default, the only non-shared host, or this Mac) |
 | `--new` | start a new session for this folder instead of attaching to its session |
 | `--no-setup-script` | do not run the repository's setup script this time |

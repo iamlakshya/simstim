@@ -177,7 +177,16 @@ func pickAgent(a NewArgs) (argv []string, kind string, agent agents.Agent, known
 			kind = "custom"
 		}
 	case known:
-		argv = agent.Launch
+		if a.Continue {
+			if !agent.SupportsContinueConversation() {
+				return nil, "", agent, known, UserError("continue_unsupported",
+					agent.Title+" does not support carrying local conversations with --continue",
+					"Start a fresh session without --continue.")
+			}
+			argv = agent.Continue
+		} else {
+			argv = agent.Launch
+		}
 	case a.Agent == "":
 		agent, _ = agents.Find("shell")
 		argv, kind = agent.Launch, "shell"

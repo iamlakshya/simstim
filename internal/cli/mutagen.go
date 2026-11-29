@@ -115,9 +115,6 @@ var (
 )
 
 func offerPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAttachOutcome) error {
-	if out.SyncEnabled {
-		return nil
-	}
 	settings := client.LoadSettings()
 	mode := out.PullMode
 	if mode == "" {
@@ -129,17 +126,23 @@ func offerPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAttachO
 	if mode == api.PullModeNever {
 		return nil
 	}
-	if !isLocalGitRepo(ctx, out.LaptopDir) {
-		return nil
+	if !out.SyncEnabled && isLocalGitRepo(ctx, out.LaptopDir) {
+		if err := offerGitPullOnDetach(ctx, cmd, out, settings, mode); err != nil {
+			return err
+		}
 	}
+	return offerPullConversation(ctx, cmd, out.Host, nil, &out.Session, out.LaptopDir, pullConversationOpts{
+		Mode: mode,
+	})
+}
 
+func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAttachOutcome, settings client.Settings, mode string) error {
 	maxBytes, _, err := client.CheckPullMax(settings.Sandbox.PullMax)
 	if err != nil {
 		return err
 	}
 	secrets := fetchPullReviewSecrets(ctx, settings, &out.Session)
 	defer clear(secrets)
-
 	branch := client.DefaultPullBranch(out.Session.Name, out.Session.ID)
 	pullOpt := client.PullBundleOptions{
 		LocalRepo:                  out.LaptopDir,

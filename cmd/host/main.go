@@ -95,6 +95,7 @@ var commands = map[string]func(args []string) error{
 
 func init() {
 	host.WalledPullBundle = supervisor.PullBundle
+	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTP
 }
 
 func main() {

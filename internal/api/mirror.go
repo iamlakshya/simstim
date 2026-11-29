@@ -17,6 +17,11 @@ import (
 // (decision 0061).
 const FeatureMirror = "mirror"
 
+// FeatureContinue is advertised by helpers that support carrying local agent
+// conversations into a session with NewArgs.Continue and ConversationCopy, and
+// reading persisted StateDirs over stopped-sandbox SFTP (decision 0067).
+const FeatureContinue = "continue"
+
 // DefaultGuestHome is the default home directory inside walled sessions when
 // GuestHome is not set.
 const DefaultGuestHome = "/home/agent"
@@ -43,6 +48,13 @@ type HomeFile struct {
 // into the session's workspace within cp_max (decision 0061).
 type WorkspaceCopySpec struct {
 	StageRel string `json:"stage_rel"`
+}
+
+// ConversationCopySpec names staged local agent conversation files uploaded
+// over SFTP into the session's persisted StateDirs before start (decision 0067).
+type ConversationCopySpec struct {
+	StageRel string `json:"stage_rel"`
+	MaxBytes int64  `json:"max_bytes,omitempty"`
 }
 
 // GuestSeedItem describes one staged git repository packed for guest-side

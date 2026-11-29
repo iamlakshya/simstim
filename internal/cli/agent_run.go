@@ -23,13 +23,14 @@ import (
 // the agent's name; every word after it passes to the agent unchanged.
 
 type agentRunOpts struct {
-	host      string
-	fresh     bool
-	wallLevel string
-	pullMode  string
-	sync      bool
-	setup     bool
-	noSetup   bool
+	host         string
+	fresh        bool
+	continueConv bool
+	wallLevel    string
+	pullMode     string
+	sync         bool
+	setup        bool
+	noSetup      bool
 }
 
 // Test hooks for `<brand> run <agent>`.
@@ -61,12 +62,14 @@ func runCmd() *cobra.Command {
 		Long: "Runs an agent in a session for this folder on a host, as if it ran here. The\n" +
 			"session starts from this folder, at the same path, with the agent's settings and\n" +
 			"never its credentials. Running it again in the same folder attaches to that\n" +
-			"session; pass --new to start another.\n\n" +
+			"session; pass --new to start another, or --continue to copy this folder's local\n" +
+			"conversation into a new session and carry on from it.\n\n" +
 			"Flags for " + brand.Name + " go before the agent's name. Every word after it passes to\n" +
 			"the agent unchanged, and the command exits with the agent's exit code. While\n" +
 			"attached, listening TCP ports in the session are forwarded to the same ports on\n" +
 			"127.0.0.1.",
 		Example: "  " + brand.Name + " run claude\n" +
+			"  " + brand.Name + " run --continue claude\n" +
 			"  " + brand.Name + " run --host my-vps codex\n" +
 			"  " + brand.Name + " run --new --wall microvm claude\n" +
 			"  " + brand.Name + " run claude -p \"explain this repository\"",
@@ -119,6 +122,7 @@ func runCmd() *cobra.Command {
 	}
 	addHostFlag(cmd, &o.host, "run on this saved `host`, - for the last session's host, or auto to pick from live room (default: "+client.DefaultHostEnv()+", host default, the only non-shared host, or this Mac)")
 	cmd.Flags().BoolVar(&o.fresh, "new", false, "start a new session for this folder instead of attaching to its session")
+	cmd.Flags().BoolVar(&o.continueConv, "continue", false, "copy this folder's local conversation into a new session and continue it")
 	cmd.Flags().StringVar(&o.wallLevel, "wall", "", "sandbox wall `level`: auto, process, gvisor, microvm or none")
 	cmd.Flags().StringVar(&o.pullMode, "pull", "", "pull changes into "+brand.Name+"/<name> on detach or exit (`mode`: ask, auto or never)")
 	cmd.Flags().BoolVar(&o.sync, "sync", false, "keep this folder in live two-way sync while attached")
@@ -210,6 +214,11 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	if err != nil {
 		return err
 	}
+	if o.continueConv {
+		if err := validateRunContinueFlags(a, wallLevel); err != nil {
+			return err
+		}
+	}
 	settings := client.LoadSettings()
 	rawPull := o.pullMode
 	if strings.TrimSpace(rawPull) == "" {
@@ -240,6 +249,11 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 		return fmt.Errorf("read the current folder: %w", err)
 	}
 	laptopDir := client.CanonicalFolder(cwd)
+	if o.continueConv {
+		if err := checkRunContinueConversations(settings, h, laptopDir, a.Kind); err != nil {
+			return err
+		}
+	}
 	h, sess, reused, hasExisting, err := resolveOrReuseAgentSession(cmd, a, o, settings, h, isAuto, laptopDir, wallLevel, setupMode, agentArgs)
 	if err != nil {
 		return err
@@ -248,13 +262,13 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	rememberOnDetach := false
 	if !reused {
 		if sess == nil {
-			started, err := startAgentFolderSession(cmd, h, settings, a, laptopDir, wallLevel, setupMode, agentArgs, "", "")
+			started, err := startAgentFolderSession(cmd, h, settings, a, laptopDir, wallLevel, setupMode, o.continueConv, agentArgs, "", "")
 			if err != nil {
 				return err
 			}
 			sess = started
 		}
-		if o.fresh || len(agentArgs) == 0 {
+		if o.fresh || o.continueConv || len(agentArgs) == 0 {
 			_ = client.RememberFolderSession(client.FolderSession{
 				Folder:    laptopDir,
 				Agent:     a.Kind,
@@ -291,7 +305,7 @@ func resolveOrReuseAgentSession(
 		if err != nil {
 			return client.Host{}, nil, false, false, err
 		}
-		if !o.fresh && len(agentArgs) == 0 {
+		if !o.fresh && !o.continueConv && len(agentArgs) == 0 {
 			if rec, recHost, ok := client.LookupFolderSessionAnyHost(laptopDir, a.Kind, hosts); ok {
 				existingRec, target, hasExisting = rec, recHost, true
 			}
@@ -299,7 +313,7 @@ func resolveOrReuseAgentSession(
 	} else {
 		existingRec, hasExisting = client.LookupFolderSession(laptopDir, a.Kind, target.Name)
 	}
-	if !o.fresh && len(agentArgs) == 0 && hasExisting {
+	if !o.fresh && !o.continueConv && len(agentArgs) == 0 && hasExisting {
 		sess, err = tryReuseFolderSession(cmd, target, a, laptopDir, existingRec, wallLevel, setupMode)
 		if err != nil {
 			return client.Host{}, nil, false, false, err
@@ -309,7 +323,7 @@ func resolveOrReuseAgentSession(
 		}
 	}
 	if isAuto {
-		chosen, started, perr := startAgentAutoSession(cmd, a, settings, hosts, laptopDir, wallLevel, setupMode, agentArgs)
+		chosen, started, perr := startAgentAutoSessionOpts(cmd, a, settings, hosts, laptopDir, wallLevel, setupMode, o.continueConv, agentArgs)
 		if perr != nil {
 			return client.Host{}, nil, false, hasExisting, perr
 		}
@@ -438,6 +452,7 @@ func completeRunArgs(cmd *cobra.Command, args []string, toComplete string) ([]st
 		return completeFixed([]compItem{
 			{"--host", "Run on this saved host"},
 			{"--new", "Start a new session for this folder"},
+			{"--continue", "Carry this folder's local conversation into a new session"},
 			{"--wall", "Sandbox wall level"},
 			{"--pull", "Pull changes on detach or exit (ask, auto, never)"},
 			{"--sync", "Keep this folder in live two-way sync while attached"},

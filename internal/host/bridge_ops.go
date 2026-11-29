@@ -13,7 +13,7 @@ import (
 // of a session whose agent ended (resume.go), stopping a session while
 // keeping its state (stop.go), SFTP/SSH-exec/bundle-pull/seed file transfers,
 // and port grants for walled sessions (bridge_ports.go).
-var moreFeatures = []string{"agents.check", "doctor.fix", "secrets", "mkdir", "setup.trust", "resume", "stop", api.FeatureSFTP, api.FeatureSSHExec, api.FeaturePullBundle, api.FeatureSeed, api.FeaturePulled, api.FeatureEvents, api.FeatureSSHKey, "port.grant", api.FeaturePolicy, api.FeaturePolicyCheck, api.FeatureMirror, api.FeaturePolicyLog}
+var moreFeatures = []string{"agents.check", "doctor.fix", "secrets", "mkdir", "setup.trust", "resume", "stop", api.FeatureSFTP, api.FeatureSSHExec, api.FeaturePullBundle, api.FeatureSeed, api.FeaturePulled, api.FeatureEvents, api.FeatureSSHKey, "port.grant", api.FeaturePolicy, api.FeaturePolicyCheck, api.FeatureMirror, api.FeatureContinue, api.FeaturePolicyLog}
 
 func init() { Features = append(Features, moreFeatures...) }
 

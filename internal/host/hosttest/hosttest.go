@@ -38,6 +38,7 @@ import (
 
 func init() {
 	host.WalledPullBundle = supervisor.PullBundle
+	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTP
 }
 
 // Main runs the tests, or acts as the host helper when the binary was

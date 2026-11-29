@@ -85,8 +85,8 @@ type agentStartAutoOpts struct {
 	baseNeed  api.Need
 }
 
-func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, agentArgs []string, placedBy, placeReason string) (*client.Session, error) {
-	return startAgentFolderSessionOpts(cmd, h, settings, a, laptopDir, wallLevel, setupMode, agentArgs, placedBy, placeReason, nil)
+func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, continueConv bool, agentArgs []string, placedBy, placeReason string) (*client.Session, error) {
+	return startAgentFolderSessionOpts(cmd, h, settings, a, laptopDir, wallLevel, setupMode, continueConv, agentArgs, placedBy, placeReason, nil)
 }
 
 type agentStartResolved struct {
@@ -169,7 +169,7 @@ func agentAutoNeedPtr(autoOpts *agentStartAutoOpts) *api.Need {
 	return &need
 }
 
-func startAgentFolderSessionOpts(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, agentArgs []string, placedBy, placeReason string, autoOpts *agentStartAutoOpts) (*client.Session, error) {
+func startAgentFolderSessionOpts(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, continueConv bool, agentArgs []string, placedBy, placeReason string, autoOpts *agentStartAutoOpts) (*client.Session, error) {
 	hooks := activeLocalHooks
 	if hooks.PrepareMirror == nil {
 		hooks.PrepareMirror = defaultPrepareLocalMirror
@@ -200,6 +200,7 @@ func startAgentFolderSessionOpts(cmd *cobra.Command, h client.Host, settings cli
 	newArgs := client.TerminalArgs(client.NewArgs{
 		Agent:          a.Kind,
 		AgentArgs:      agentArgs,
+		Continue:       continueConv,
 		Cwd:            cwd,
 		Name:           name,
 		Inline:         settings.Agents.Inline,
@@ -419,6 +420,18 @@ func startAgentAutoSession(
 	laptopDir, wallLevel, setupMode string,
 	agentArgs []string,
 ) (client.Host, *client.Session, error) {
+	return startAgentAutoSessionOpts(cmd, a, settings, hosts, laptopDir, wallLevel, setupMode, false, agentArgs)
+}
+
+func startAgentAutoSessionOpts(
+	cmd *cobra.Command,
+	a agents.Agent,
+	settings client.Settings,
+	hosts []client.Host,
+	laptopDir, wallLevel, setupMode string,
+	continueConv bool,
+	agentArgs []string,
+) (client.Host, *client.Session, error) {
 	req, err := buildAgentAutoPlaceRequest(a.Kind, wallLevel, settings)
 	if err != nil {
 		return client.Host{}, nil, err
@@ -428,7 +441,7 @@ func startAgentAutoSession(
 		ctx = context.Background()
 	}
 	out, err := client.Place(ctx, hosts, req, agentAutoPlaceHooks(cmd, func(_ context.Context, c client.Candidate) (*client.Session, error) {
-		return startAgentFolderSessionOpts(cmd, c.Host, settings, a, laptopDir, wallLevel, setupMode, agentArgs, client.HostAuto, c.Reason, &agentStartAutoOpts{ //nolint:contextcheck // startAgentFolderSessionOpts reads cmd.Context(), matching Place
+		return startAgentFolderSessionOpts(cmd, c.Host, settings, a, laptopDir, wallLevel, setupMode, continueConv, agentArgs, client.HostAuto, c.Reason, &agentStartAutoOpts{ //nolint:contextcheck // startAgentFolderSessionOpts reads cmd.Context(), matching Place
 			candidate: c,
 			baseNeed:  req.Need,
 		})

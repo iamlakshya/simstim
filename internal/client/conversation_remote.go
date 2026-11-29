@@ -1,0 +1,264 @@
+package client
+
+import (
+	"fmt"
+	"io/fs"
+	"path"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/pkg/sftp"
+
+	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
+)
+
+type remoteConvFile struct {
+	remotePath string
+	destRel    string // relative under laptop homeDir
+	size       int64
+	modTime    time.Time
+}
+
+func listRemoteConversationFiles(sc *sftp.Client, s *Session, agent agents.Agent, localProjectDir string, maxBytes int64, maxEntries int) ([]remoteConvFile, string, []string, error) {
+	spec := agent.Conversations
+	baseDir, err := api.CheckMirrorHomeRelPath(spec.Dir)
+	if err != nil {
+		return nil, "", nil, nil //nolint:nilerr // invalid table dir yields no remote files
+	}
+	remoteHome := remoteConversationHome(s)
+	if remoteHome == "" {
+		return nil, "", nil, nil
+	}
+	remoteBase := path.Join(remoteHome, baseDir)
+	opt := CopyOptions{
+		MaxBytes:           maxBytes,
+		MaxEntries:         maxEntries,
+		RemoteHome:         remoteHome,
+		AllowedRemoteRoots: []string{remoteHome},
+	}
+	if err := checkNoRemoteSymlinkAncestors(sc, remoteBase, "", opt, true); err != nil {
+		return nil, "", nil, err
+	}
+
+	localCwd := CanonicalFolder(localProjectDir)
+	remoteCwd := remoteConversationCwd(s, localCwd)
+	switch spec.Layout {
+	case agents.ConversationLayoutSlugDir:
+		return listRemoteSlugDir(sc, baseDir, remoteBase, remoteCwd, localCwd, s, opt)
+	case agents.ConversationLayoutJSONLCWD:
+		return listRemoteJSONLCWD(sc, baseDir, remoteBase, remoteCwd, localCwd, s, spec.FileSuffix, opt)
+	default:
+		return nil, "", nil, nil
+	}
+}
+
+func listRemoteSlugDir(sc *sftp.Client, baseDir, remoteBase, remoteCwd, localCwd string, s *Session, opt CopyOptions) ([]remoteConvFile, string, []string, error) {
+	localSlug := agents.ConversationSlug(localCwd)
+	if localSlug == "" {
+		return nil, "", nil, nil
+	}
+	targetDir := path.Join(baseDir, localSlug)
+	var srcDir string
+	for _, cand := range remoteCandidateDirs(s, remoteCwd, localCwd) {
+		slug := agents.ConversationSlug(cand)
+		if slug == "" {
+			continue
+		}
+		p := path.Join(remoteBase, slug)
+		st, err := sc.Lstat(p)
+		if err == nil && st.Mode()&fs.ModeSymlink == 0 && st.IsDir() {
+			srcDir = p
+			break
+		}
+	}
+	if srcDir == "" {
+		return nil, targetDir, nil, nil
+	}
+	if err := checkNoRemoteSymlinkAncestors(sc, srcDir, "", opt, true); err != nil {
+		return nil, targetDir, nil, err
+	}
+	var out []remoteConvFile
+	var skipped []string
+	var total int64
+	if err := walkRemoteConvDir(sc, srcDir, targetDir, opt, &out, &skipped, &total); err != nil {
+		return nil, targetDir, nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].destRel < out[j].destRel })
+	return out, targetDir, skipped, nil
+}
+
+func walkRemoteConvDir(sc *sftp.Client, remoteDir, destPrefix string, opt CopyOptions, out *[]remoteConvFile, skipped *[]string, total *int64) error {
+	entries, err := sc.ReadDir(remoteDir)
+	if err != nil {
+		return fmt.Errorf("list %s in session: %w", remoteDir, err)
+	}
+	for _, fi := range entries {
+		name := fi.Name()
+		childRemote := path.Join(remoteDir, name)
+		childDest := path.Join(destPrefix, name)
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			*skipped = append(*skipped, childDest+" (symbolic link)")
+			continue
+		}
+		if !fi.IsDir() && !fi.Mode().IsRegular() {
+			*skipped = append(*skipped, childDest+" (special file)")
+			continue
+		}
+		if err := validateRelEntry(childDest); err != nil {
+			return err
+		}
+		if fi.IsDir() {
+			if err := walkRemoteConvDir(sc, childRemote, childDest, opt, out, skipped, total); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := appendRemoteConvFile(childRemote, childDest, fi, opt, out, skipped, total); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func listRemoteJSONLCWD(sc *sftp.Client, baseDir, remoteBase, remoteCwd, localCwd string, s *Session, suffix string, opt CopyOptions) ([]remoteConvFile, string, []string, error) {
+	st, err := sc.Lstat(remoteBase)
+	if err != nil || st.Mode()&fs.ModeSymlink != 0 || !st.IsDir() {
+		return nil, baseDir, nil, nil //nolint:nilerr // missing remote conversation folder means no conversations yet
+	}
+	want := map[string]bool{}
+	for _, cand := range remoteCandidateDirs(s, remoteCwd, localCwd) {
+		want[cand] = true
+	}
+	var out []remoteConvFile
+	var skipped []string
+	var total int64
+	if err := walkRemoteJSONLDir(sc, remoteBase, baseDir, suffix, want, opt, &out, &skipped, &total); err != nil {
+		return nil, baseDir, nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].destRel < out[j].destRel })
+	return out, baseDir, skipped, nil
+}
+
+func walkRemoteJSONLDir(sc *sftp.Client, remoteDir, destPrefix, suffix string, want map[string]bool, opt CopyOptions, out *[]remoteConvFile, skipped *[]string, total *int64) error {
+	entries, err := sc.ReadDir(remoteDir)
+	if err != nil {
+		return fmt.Errorf("list %s in session: %w", remoteDir, err)
+	}
+	for _, fi := range entries {
+		name := fi.Name()
+		childRemote := path.Join(remoteDir, name)
+		childDest := path.Join(destPrefix, name)
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			*skipped = append(*skipped, childDest+" (symbolic link)")
+			continue
+		}
+		if err := validateRelEntry(childDest); err != nil {
+			return err
+		}
+		if fi.IsDir() {
+			if err := walkRemoteJSONLDir(sc, childRemote, childDest, suffix, want, opt, out, skipped, total); err != nil {
+				return err
+			}
+			continue
+		}
+		if !fi.Mode().IsRegular() {
+			continue
+		}
+		if suffix != "" && !strings.HasSuffix(strings.ToLower(name), strings.ToLower(suffix)) {
+			continue
+		}
+		if !remoteJSONLMatchesCWD(sc, childRemote, want) {
+			continue
+		}
+		if err := appendRemoteConvFile(childRemote, childDest, fi, opt, out, skipped, total); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func appendRemoteConvFile(remotePath, destRel string, fi fs.FileInfo, opt CopyOptions, out *[]remoteConvFile, skipped *[]string, total *int64) error {
+	cleanDest, perr := api.CheckMirrorHomeRelPath(destRel)
+	if perr != nil {
+		*skipped = append(*skipped, destRel+" (skipped private name)")
+		return nil //nolint:nilerr // private names are intentionally skipped rather than failing the copy
+	}
+	if len(*out)+1 > opt.MaxEntries {
+		return &UserError{
+			Msg:  fmt.Sprintf("session conversation holds more than %d files", opt.MaxEntries),
+			Hint: "Copy specific files with cp instead.",
+			Code: "cp_too_big",
+			Kind: KindRefused,
+		}
+	}
+	*total += fi.Size()
+	if *total > opt.MaxBytes {
+		return copyTooBigError(*total, opt.MaxBytes)
+	}
+	*out = append(*out, remoteConvFile{
+		remotePath: remotePath,
+		destRel:    cleanDest,
+		size:       fi.Size(),
+		modTime:    fi.ModTime(),
+	})
+	return nil
+}
+
+func remoteJSONLMatchesCWD(sc *sftp.Client, remotePath string, want map[string]bool) bool {
+	rf, err := sc.Open(remotePath)
+	if err != nil {
+		return false
+	}
+	defer rf.Close()
+	cwd, ok := readJSONLCWD(rf)
+	return ok && want[cwd]
+}
+
+func remoteConversationHome(s *Session) string {
+	if s == nil {
+		return ""
+	}
+	if api.IsWalled(s.Wall) {
+		if s.Wall.GuestHome != "" {
+			return s.Wall.GuestHome
+		}
+		return GuestHomeDir
+	}
+	return ""
+}
+
+func remoteConversationCwd(s *Session, fallback string) string {
+	if s != nil {
+		if strings.HasPrefix(s.Cwd, "/") {
+			return s.Cwd
+		}
+		if s.Wall != nil && strings.HasPrefix(s.Wall.WorkspaceGuest, "/") {
+			return s.Wall.WorkspaceGuest
+		}
+	}
+	return fallback
+}
+
+func remoteCandidateDirs(s *Session, remoteCwd, localCwd string) []string {
+	var out []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		c := filepath.ToSlash(filepath.Clean(p))
+		if c != "" && c != "." && !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	add(remoteCwd)
+	if s != nil && s.Wall != nil {
+		add(s.Wall.WorkspaceGuest)
+	}
+	add(localCwd)
+	return out
+}

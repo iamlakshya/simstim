@@ -18,7 +18,7 @@ import (
 
 func pullCmd() *cobra.Command {
 	var into, repo string
-	var force, allowFlagged, includeDirty, apply bool
+	var force, allowFlagged, includeDirty, apply, conversation bool
 	cmd := &cobra.Command{
 		Use:   "pull <host>/<session>",
 		Short: "Bring a session's branch into the git repository you are in",
@@ -26,45 +26,33 @@ func pullCmd() *cobra.Command {
 			"reviews flagged files, and updates a branch of the current repository: the same name, or --into.\n" +
 			"Pass --apply to apply the reviewed changes directly to your working tree as uncommitted changes with a\n" +
 			"three-way merge instead of updating a branch. Works over any host transport. Use --repo when a session\n" +
-			"holds more than one repository, and --include-dirty to snapshot uncommitted files on top.",
-		Example: "  " + brand.Name + " pull my-vps/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --into review/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --apply\n  " + brand.Name + " pull my-vps/auth-fix --include-dirty --apply\n  " + brand.Name + " pull my-vps/auth-fix --include-dirty --into " + brand.Name + "/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --repo api",
+			"holds more than one repository, --include-dirty to snapshot uncommitted files on top, and --conversation\n" +
+			"to bring the session's agent conversation back without asking (interactively, pull offers when\n" +
+			"the session has new conversation files for this folder). Alone, --conversation brings back only\n" +
+			"the conversation; combine it with --into, --repo, --include-dirty or --apply to pull both.",
+		Example: "  " + brand.Name + " pull my-vps/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --into review/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --apply\n  " + brand.Name + " pull my-vps/auth-fix --include-dirty --apply\n  " + brand.Name + " pull my-vps/auth-fix --include-dirty --into " + brand.Name + "/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --conversation\n  " + brand.Name + " pull my-vps/auth-fix --repo api",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if apply && into != "" {
-				return &client.UserError{
-					Msg:  "--apply and --into cannot be used together",
-					Hint: "Drop --into to apply to the working tree, or drop --apply to update a branch.",
-					Code: "usage",
-					Kind: client.KindUsage,
-				}
+			if err := checkPullFlags(into, force, apply); err != nil {
+				return err
 			}
-			if apply && force {
-				return &client.UserError{
-					Msg:  "--apply and --force cannot be used together",
-					Hint: "Drop --force when applying to the working tree.",
-					Code: "usage",
-					Kind: client.KindUsage,
-				}
-			}
-			if err := gitHere(cmd.Context(), "rev-parse", "--show-toplevel"); err != nil {
+			wantGit := !conversation || into != "" || repo != "" || includeDirty || apply
+			inRepo := gitHere(cmd.Context(), "rev-parse", "--show-toplevel") == nil
+			if wantGit && !inRepo {
 				return &client.UserError{Msg: "this folder is not in a git repository", Hint: "Run pull again in your clone of the repository.", Code: "not_a_repo"}
 			}
 			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-				if conn.HasFeature(api.FeaturePullBundle) {
-					return pullBundle(cmd, ctx, h, conn, s, into, repo, force, allowFlagged, includeDirty, apply)
-				}
-				if includeDirty || apply {
-					flag := "--include-dirty"
-					if apply {
-						flag = "--apply"
-					}
-					return &client.UserError{
-						Msg:  "the helper on " + h.Name + " is too old for " + flag,
-						Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
-						Code: "helper_old",
+				if wantGit {
+					if err := pullGitFromSession(cmd, ctx, h, conn, s, into, repo, force, allowFlagged, includeDirty, apply); err != nil {
+						return err
 					}
 				}
-				return pull(ctx, h, s, into, force)
+				return offerPullConversation(ctx, cmd, h, conn, s, "", pullConversationOpts{
+					Mode:         api.PullModeAsk,
+					Explicit:     conversation,
+					Force:        force,
+					AllowFlagged: allowFlagged,
+				})
 			})
 		},
 	}
@@ -74,7 +62,46 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&apply, "apply", false, "apply the session's changes to the working tree as uncommitted changes with a three-way merge instead of updating a branch")
 	cmd.Flags().BoolVar(&allowFlagged, "allow-flagged", false, "update the branch or working tree even when the diff touches flagged files")
 	cmd.Flags().BoolVar(&includeDirty, "include-dirty", false, "include uncommitted and untracked files as a snapshot commit on top of the session's HEAD")
+	cmd.Flags().BoolVar(&conversation, "conversation", false, "bring the session's agent conversation back to this laptop without asking (conversation only unless combined with --into, --repo, --include-dirty or --apply)")
 	return cmd
+}
+
+func checkPullFlags(into string, force, apply bool) error {
+	if apply && into != "" {
+		return &client.UserError{
+			Msg:  "--apply and --into cannot be used together",
+			Hint: "Drop --into to apply to the working tree, or drop --apply to update a branch.",
+			Code: "usage",
+			Kind: client.KindUsage,
+		}
+	}
+	if apply && force {
+		return &client.UserError{
+			Msg:  "--apply and --force cannot be used together",
+			Hint: "Drop --force when applying to the working tree.",
+			Code: "usage",
+			Kind: client.KindUsage,
+		}
+	}
+	return nil
+}
+
+func pullGitFromSession(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply bool) error {
+	if conn.HasFeature(api.FeaturePullBundle) {
+		return pullBundle(cmd, ctx, h, conn, s, into, repo, force, allowFlagged, includeDirty, apply)
+	}
+	if includeDirty || apply {
+		flag := "--include-dirty"
+		if apply {
+			flag = "--apply"
+		}
+		return &client.UserError{
+			Msg:  "the helper on " + h.Name + " is too old for " + flag,
+			Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
+			Code: "helper_old",
+		}
+	}
+	return pull(ctx, h, s, into, force)
 }
 
 func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply bool) error {

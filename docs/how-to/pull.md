@@ -17,8 +17,9 @@ Before moving your local branch or touching your working tree, `pull` reviews th
 - `--into review/auth-fix` updates another branch name.
 - `--apply` applies the reviewed changes directly to your laptop's working tree as uncommitted changes using a three-way merge instead of updating a branch. It works even when the session is on the same branch you have checked out, and leaves `HEAD` unchanged. On a conflict, `pull --apply` stops with exit code 1 and lists the conflicted files while keeping the fetched changes in the quarantine ref. `--apply` cannot be combined with `--into` or `--force`.
 - `--include-dirty` snapshots uncommitted tracked edits and non-ignored untracked files onto a temporary commit above the session's `HEAD` without touching the session's index or working tree, so they pass through the same bundle verification and flagged-file review. Combine it with `--apply` to bring uncommitted edits straight into your working tree.
-- `--allow-flagged` updates the branch or working tree after you have inspected flagged changes in the quarantine ref.
-- Without `--apply`, `pull` stops if the local branch has commits that the session's branch does not (`--force` replaces it), and it will not update the branch you have checked out.
+- `--conversation` brings the session's agent conversation files for this folder back to your laptop without asking. Used alone, it pulls only the conversation (even outside a git repository or when the session is on your checked-out branch); combine it with `--into`, `--repo`, `--include-dirty` or `--apply` to pull both code and conversation.
+- `--allow-flagged` updates the branch or working tree (and writes flagged conversation files) after you have inspected flagged changes in the quarantine ref.
+- Without `--apply`, `pull` stops if the local branch has commits that the session's branch does not (`--force` replaces it, and replaces diverged local conversation transcripts when pulling conversations), and it will not update the branch you have checked out.
 - Because `pull` uses git bundles over the host transport, it works over SSH as well as Docker, Lima and E2B hosts.
 - Without `--include-dirty`, uncommitted changes in the session stay on the host; `pull` says how many there are. Commit them in the session, pass `--include-dirty`, or copy individual files with [`cp`](copy-files.md).
 
@@ -33,6 +34,17 @@ simstim pull my-server/auth-fix --include-dirty --apply
 ```
 
 `pull --apply` runs the exact same bundle verification, quarantine fetch and flagged-file review before touching any file in your working tree. It then applies the diff from the merge-base with `HEAD` using `git apply --3way`, so non-overlapping local changes merge cleanly. If any file conflicts, `pull --apply` exits with code 1 and lists every conflicted file.
+
+## Bring a conversation back
+
+When a walled session runs an agent with a conversation layout in the agent table (`claude` or `codex`), `pull` — and the detach or exit offer from `simstim run` — checks whether the session has new or updated conversation files for this folder. Interactively, it asks once (`y/N`) before copying them back into your laptop's agent folder (`~/.claude/projects/<slug>/` or `~/.codex/sessions/`). Pass `--conversation` to bring them back without the question, including in folders that are not git repositories:
+
+<!-- test: help (needs a walled session) -->
+```sh
+simstim pull my-server/auth-fix --conversation
+```
+
+Conversation files come back over the session's SFTP stream (starting a short-lived no-agent, no-network sandbox when the session is stopped, leaving it stopped and logging `sftp_stopped` in `audit.jsonl`). Every file is staged inside `os.Root` without following symbolic links, written with mode `0600`, scanned for leaked session secrets and gateway sentinels, and skipped rather than overwritten when a local `.jsonl` transcript has diverged unless you pass `--force`.
 
 ## Pull on detach or exit
 

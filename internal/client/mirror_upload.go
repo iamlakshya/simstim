@@ -330,6 +330,13 @@ func StartMirroredSessionWith(
 			Code: "helper_old",
 		}
 	}
+	if (a.Continue || (m != nil && m.Conversations != nil)) && !conn.HasFeature(api.FeatureContinue) {
+		return nil, &UserError{
+			Msg:  "the helper on " + h.Name + " is too old for --continue",
+			Hint: brand.Name + " host upgrade " + ShellQuote(h.Name),
+			Code: "helper_old",
+		}
+	}
 	if err := conn.RequireSSHKeys(a); err != nil {
 		return nil, err
 	}
@@ -377,6 +384,10 @@ func StartMirroredSessionWith(
 		}
 	}
 	seeds, wsCopy, err := UploadMirrorStage(sc, m)
+	var convCopy *api.ConversationCopySpec
+	if err == nil && m != nil && m.Conversations != nil {
+		convCopy, err = UploadConversationStage(sc, m.Conversations, m.CopyMax)
+	}
 	closeErr := closer.Close()
 	if err != nil {
 		cleanupDeferred()
@@ -390,18 +401,19 @@ func StartMirroredSessionWith(
 	sctx, scancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer scancel()
 	started, err := conn.StartDeferred(sctx, api.SessionStartArgs{
-		ID:             s.ID,
-		CopyFiles:      copyFiles,
-		Seeds:          seeds,
-		WorkspaceCopy:  wsCopy,
-		HomeFiles:      m.HomeFiles,
-		HomeCleanDirs:  m.HomeCleanDirs,
-		GitUserName:    m.GitUserName,
-		GitUserEmail:   m.GitUserEmail,
-		Secrets:        secrets,
-		SecretBinds:    secretBinds,
-		ExposedSecrets: exposedSecrets,
-		SSHKeys:        sshKeys,
+		ID:               s.ID,
+		CopyFiles:        copyFiles,
+		Seeds:            seeds,
+		WorkspaceCopy:    wsCopy,
+		ConversationCopy: convCopy,
+		HomeFiles:        m.HomeFiles,
+		HomeCleanDirs:    m.HomeCleanDirs,
+		GitUserName:      m.GitUserName,
+		GitUserEmail:     m.GitUserEmail,
+		Secrets:          secrets,
+		SecretBinds:      secretBinds,
+		ExposedSecrets:   exposedSecrets,
+		SSHKeys:          sshKeys,
 	})
 	if err != nil {
 		cleanupDeferred()

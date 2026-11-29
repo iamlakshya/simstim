@@ -15,6 +15,12 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
+// WalledStoppedSFTP serves one SFTP link stream inside a short-lived sandbox
+// for a stopped or exited walled session (no agent, no network, no secrets).
+// cmd/host and hosttest assign supervisor.ServeStoppedSFTP here to keep
+// internal/host free of an import cycle with internal/supervisor.
+var WalledStoppedSFTP func(m *Manifest, reqID uint64, r *bufio.Reader, out io.Writer, writeResp func(proto.Response) error) bool
+
 // isStreamingOp reports whether op switches its dedicated bridge connection
 // into raw link-frame relay mode after its TResponse (isolation spec 10.5).
 func isStreamingOp(op string) bool {
@@ -55,6 +61,20 @@ func (b *bridge) serveStream(req proto.Request, r *bufio.Reader, out io.Writer) 
 	d := net.Dialer{Timeout: 3 * time.Second}
 	supConn, err := d.DialContext(context.Background(), "unix", paths.Socket(rootID))
 	if err != nil {
+		if req.Op == api.OpSFTP && target.AllowStopped && WalledStoppedSFTP != nil {
+			stoppedM := m
+			if rootID != m.ID {
+				rootM, rerr := LoadManifest(rootID)
+				if rerr != nil {
+					b.reply(req.ID, nil, UserError("not_found", "no session "+rootID, "List sessions with ls."))
+					return false
+				}
+				stoppedM = rootM
+			}
+			return WalledStoppedSFTP(stoppedM, req.ID, r, out, func(resp proto.Response) error {
+				return b.w.WriteJSON(proto.TResponse, resp)
+			})
+		}
 		b.reply(req.ID, nil, UserError("sandbox_stopped",
 			fmt.Sprintf("session %s is not running", m.Name),
 			"Start or resume the session first."))

@@ -23,6 +23,7 @@ type PortHeader struct {
 // SFTPHeader is the JSON header of a link.KindSFTP stream (supervisor -> guest).
 type SFTPHeader struct {
 	Session string `json:"session,omitempty"`
+	WorkDir string `json:"work_dir,omitempty"`
 }
 
 // ExecHeader is the JSON header of a link.KindExec stream (supervisor -> guest).

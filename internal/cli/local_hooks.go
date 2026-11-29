@@ -2,12 +2,14 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -134,15 +136,33 @@ func defaultPrepareLocalMirror(_ context.Context, cmd *cobra.Command, h client.H
 		Cwd:  "~",
 		Prep: prep,
 		StartSession: func(startCtx context.Context, conn *client.Conn, host client.Host, a client.NewArgs) (*client.Session, error) {
+			if a.Continue && !supportsMirrorWall(a.Wall) {
+				return nil, &client.UserError{
+					Msg:  "--continue needs a walled session so paths match your laptop",
+					Hint: fmt.Sprintf("Run without --wall %s, such as %s run --continue %s.", a.Wall, brand.Name, agent.Kind),
+					Code: "continue_wall",
+					Kind: client.KindRefused,
+				}
+			}
 			if !supportsMirrorWall(a.Wall) {
 				return startNewWithP114(cmd, conn, host, a, prep) //nolint:contextcheck // startNewWithP114 reads cmd.Context()
 			}
 			applyPreparedP114Sizing(&a, prep)
-			pm, err := client.PrepareMirrorFolder(startCtx, laptopDir, agent.Kind, settings, host, cmd.ErrOrStderr())
+			scanSecrets := apiSecretsToStrings(a.Secrets)
+			defer clear(scanSecrets)
+			pm, err := client.PrepareMirrorFolderWithOptions(startCtx, laptopDir, agent.Kind, settings, host, client.MirrorOptions{
+				Continue: a.Continue,
+				Secrets:  scanSecrets,
+			}, cmd.ErrOrStderr())
 			if err != nil {
 				return nil, err
 			}
 			defer pm.Cleanup()
+			if pm.Conversations != nil {
+				if err := confirmAndNoteCarriedConversation(cmd, host.Name, pm.Conversations); err != nil {
+					return nil, err
+				}
+			}
 			if prep != nil && len(prep.copyItems) > 0 {
 				pm.CopyItems = prep.copyItems
 				pm.CopyInMax = prep.copyMax

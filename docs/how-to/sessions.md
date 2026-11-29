@@ -9,11 +9,12 @@ A session is one agent, or one shell, that runs on a host and keeps running when
 <!-- test: help (starts a session) -->
 ```sh
 simstim run claude
+simstim run --continue claude
 simstim run --host my-server codex
 simstim run --new --wall process claude
 ```
 
-Flags for `simstim` (`--host`, `--new`, `--wall`, `--pull`, `--sync`) go before the agent's name. Every word after the name passes to the agent unchanged, and the command exits with the agent's exit code when the agent exits. So `simstim run --help` prints this command's help, and `simstim run claude --help` prints Claude Code's:
+Flags for `simstim` (`--host`, `--new`, `--continue`, `--wall`, `--pull`, `--sync`) go before the agent's name. Every word after the name passes to the agent unchanged, and the command exits with the agent's exit code when the agent exits. So `simstim run --help` prints this command's help, and `simstim run claude --help` prints Claude Code's:
 
 <!-- test: skip (the words after the agent's name are the agent's) -->
 ```sh
@@ -23,6 +24,8 @@ simstim run --host my-server claude --help
 ```
 
 Each `(folder, agent, host)` keeps one session on your laptop (`~/.local/state/simstim/folder-sessions.json`). Running `simstim run claude` again in the same folder re-attaches to that session (resuming it if it stopped or ended). Pass `--new` to start another session for that folder.
+
+Pass `--continue` to copy this folder's local conversation for a supported agent (`claude` or `codex`, from the agent table) into a new walled session and carry on from it with the agent's continue command. Because a mirrored session keeps your laptop's paths, the agent picks up the local thread automatically. Before uploading, `simstim` checks conversation files with the paste guard's rules (refusing private files and skipping symbolic links), scans transcripts for pasted secrets and asks before sending if any match, and prints a note that transcripts stay on the host as session data. When you detach or exit — or run `simstim pull` — `simstim` offers to bring the updated conversation back to your laptop ([bring conversations back](pull.md#bring-a-conversation-back)).
 
 The target host comes from `--host <host>` (or `--host -` for the host of the last attached session, or `--host auto` for automatic placement), then `SIMSTIM_DEFAULT_HOST`, then the default host set with `simstim host default <host>` or `simstim host default auto` (`default` in `hosts.toml`), then your only saved non-shared host. `simstim new` without a host (as well as `simstim new auto` and `simstim new -`) and the launcher use the same order ([open a sandbox on any of your hosts](open-a-sandbox-on-any-host.md)). On macOS with no hosts saved yet, `run` offers to set up this Mac with `host add --local`.
 
