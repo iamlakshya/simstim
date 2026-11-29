@@ -115,16 +115,35 @@ func maybeAddSSHInclude(cmd *cobra.Command, home, cfgPath string, yes bool) erro
 	return nil
 }
 
-// proxyBinary returns brand.Name when it is on PATH, or the current
-// executable's shell-quoted path otherwise so ProxyCommand always resolves it.
+// proxyBinary is the client that ProxyCommand runs: brand.Name when the copy
+// on PATH is this very executable, so the line survives upgrades in place,
+// and this executable's shell-quoted path otherwise. An older or other copy
+// earlier on PATH would serve the proxy with the wrong version.
 func proxyBinary() string {
-	if _, err := exec.LookPath(brand.Name); err == nil {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
 		return brand.Name
 	}
-	if exe, err := os.Executable(); err == nil && exe != "" {
-		return shellWord(exe)
+	if onPath, err := lookPath(brand.Name); err == nil && sameFile(onPath, exe) {
+		return brand.Name
 	}
-	return brand.Name
+	return shellWord(exe)
+}
+
+// lookPath finds a command on PATH. Tests replace it.
+var lookPath = exec.LookPath
+
+// sameFile reports whether a and b are the same file, after symbolic links.
+func sameFile(a, b string) bool {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ai, bi)
 }
 
 func sshProxyCmd() *cobra.Command {
