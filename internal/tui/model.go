@@ -109,6 +109,7 @@ type Model struct {
 	// attach is kept for the whole run, so attaching to the same session
 	// again continues from the byte the terminal already shows.
 	attach        *client.AttachState
+	defaultHost   string
 	lastAgent     map[string]string
 	unpinnedNoted map[string]bool  // hosts whose "no wall floor yet" notice already showed (spec 8.4)
 	resuming      map[sessKey]bool // the sessions whose resume runs (resume.go)
@@ -172,6 +173,7 @@ func New(ctx context.Context, be Backend, o Options) *Model {
 	commands = withKeymap(registry(), m.settings.Keymap)
 	hosts, err := be.LoadHosts(ctx)
 	m.loadErr = err
+	m.defaultHost = be.DefaultHost()
 	sort.SliceStable(hosts, func(i, j int) bool { return hosts[i].Name < hosts[j].Name })
 	for _, h := range hosts {
 		m.hosts = append(m.hosts, &hostConn{host: h})

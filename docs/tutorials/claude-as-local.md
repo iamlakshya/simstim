@@ -19,20 +19,23 @@ simstim config path
 simstim config check
 ```
 
-When you run `simstim run claude` without `--host`, it chooses a host in this order:
+When you run `simstim run claude` without `--host`, it chooses a host in the same order as `simstim new`:
 
-1. `--host <host>` on the command line;
-2. `default_host` at the top of `~/.config/simstim/config.toml`;
-3. your only saved host, when `hosts.toml` has one entry;
-4. on macOS with no hosts yet, an interactive prompt to run `simstim host add --local`.
+1. `--host <host>` (or `--host -` for the host of the last attached session) on the command line;
+2. `SIMSTIM_DEFAULT_HOST` in your environment;
+3. the saved `default` host in `~/.config/simstim/hosts.toml`, set with `simstim host default`;
+4. your only saved non-shared host;
+5. on macOS with no hosts yet, an interactive prompt to run `simstim host add --local`.
 
-If you keep more than one host, set `default_host` at the top of `config.toml` (outside any `[section]` table) so you do not have to pass `--host` every time:
+If you keep more than one host, save a default host in `hosts.toml` so you do not have to pass `--host` every time:
 
-```toml
-default_host = "my-server"
+<!-- test: help (changes local config) -->
+```sh
+simstim host default my-server
+simstim host default
 ```
 
-Run `simstim config check` after editing `config.toml` to confirm the file is valid.
+Shared hosts cannot be the default. Pass `--clear` (`simstim host default --clear`) to unset it, or set `SIMSTIM_DEFAULT_HOST=my-server` for one shell.
 
 ## 2. Start Claude Code from your project folder
 
@@ -44,7 +47,7 @@ cd ~/src/my-app
 simstim run claude
 ```
 
-If you have several hosts and no `default_host`, name the host with `--host`:
+If you have several hosts and no default host, name the host with `--host`:
 
 <!-- test: help (starts an interactive session) -->
 ```sh

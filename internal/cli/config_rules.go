@@ -17,7 +17,8 @@ import (
 )
 
 type hostsCheckDoc struct {
-	Hosts []client.Host `toml:"host"`
+	Default string        `toml:"default"`
+	Hosts   []client.Host `toml:"host"`
 }
 
 func checkSettingsFileDecoded(path string) (checkedFile, []configFinding, *client.Settings) {
@@ -65,6 +66,7 @@ func checkHostsFileWithSecrets(path string, secrets map[string]any) (checkedFile
 	findings = append(findings, aliasFindings(abbrev, ins.Aliases)...)
 	findings = append(findings, strictMissingFindings(abbrev, reflect.TypeOf(doc), strictErr)...)
 	findings = append(findings, validateHosts(abbrev, doc.Hosts, secrets, ins)...)
+	findings = append(findings, validateHostsDefault(abbrev, doc.Default, doc.Hosts, ins)...)
 	return cf, findings
 }
 
@@ -197,10 +199,6 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 		})
 	}
 
-	if v := s.DefaultHost; v != "" && !client.ValidHostName(v) {
-		addBad(ins.Pos("default_host"),
-			fmt.Sprintf("default_host %q cannot name a host", v), nil)
-	}
 	if v := s.UI.Motion; v != "" && v != "auto" && v != "on" && v != "off" {
 		addBad(ins.Pos("ui", "motion"),
 			fmt.Sprintf(`ui.motion must be "auto", "on" or "off", not %q`, v),

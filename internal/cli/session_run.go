@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
@@ -55,9 +56,29 @@ func validateNewRequest(cmd *cobra.Command, args []string, o *newOpts) (parsedNe
 	if m.wallLevel, err = validateNewOpts(cmd, o); err != nil {
 		return m, err
 	}
-	if m.host, err = client.FindHost(args[0]); err != nil {
+	var hostArg string
+	before := len(args)
+	if dash := cmd.ArgsLenAtDash(); dash >= 0 {
+		before = dash
+	}
+	if before == 1 {
+		hostArg = args[0]
+	}
+	resolved, err := client.ResolveHost(client.ResolveHostOptions{
+		Arg:     hostArg,
+		Command: "new",
+	})
+	if err != nil {
 		return m, err
 	}
+	if resolved.Auto {
+		return m, &client.UserError{
+			Msg:  "automatic host placement (auto) is not available yet",
+			Hint: fmt.Sprintf("Name a host: %s host ls", brand.Name),
+			Code: "not_implemented",
+		}
+	}
+	m.host = resolved.Host
 	return m, nil
 }
 

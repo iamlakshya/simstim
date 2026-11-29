@@ -5,7 +5,6 @@
   ▍ 1 ● atlas-dev  1 needs you               9ms  ⣀⣀⣀⣀⣀⣀⣀⣼
     2 ◌ aws-gpu    offline                        ⣀⣀⣀⣀⣀⣀⣀⣀
     3 ● gcp-dev    2 sessions · process     41ms  ⣀⣀⣀⣀⣀⣀⣀⣼
-
   ── New session on atlas-dev ────────────────────────────
 
     Agent      claude  codex  opencode  shell  other…
@@ -16,5 +15,6 @@
 
     Worktree   ● this folder   ○ new worktree
     Wall       auto (process)  process  gvisor  microvm…
+    Host       atlas-dev  aws-gpu  gcp-dev
 
     enter start   tab next   esc cancel

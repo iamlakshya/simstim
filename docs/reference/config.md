@@ -13,7 +13,6 @@ Your global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secre
 
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `default_host` | string | — | Names the saved host that `run` uses when it is not passed --host <host>. Leave empty to use the only saved host. |
 | `ui.motion` | string | `"auto"` | Turns the launcher's animation on or off: "auto" (off inside SSH sessions, Emacs and JetBrains terminals, and with NO_COLOR or TERM=dumb), "on" or "off". |
 | `attach.detach_key` | string | `"ctrl+\"` | Leaves the session and keeps it running. Press it twice to send it to the agent. |
 | `attach.image_paste_key` | string | `"ctrl+v"` | Uploads the image on the clipboard to the host and pastes its path. Without an image, the key goes to the agent. |
@@ -111,10 +110,11 @@ Your global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secre
 
 ## hosts.toml
 
-The hosts you added. `host add` (including `host add --local` on Apple silicon Macs) and `host create` write entries, `host set` updates fields safely, and you can edit the file by hand. Each host is a `[[host]]` table.
+The hosts you added, plus an optional top-level `default` host name (set with `simstim host default <host>`, cleared with `simstim host default --clear`, and overridden by `SIMSTIM_DEFAULT_HOST`). `host add` (including `host add --local` on Apple silicon Macs) and `host create` write entries, `host set` updates fields safely, and you can edit the file by hand. Each host is a `[[host]]` table.
 
 | Key | Type | What it does |
 | --- | --- | --- |
+| `default` | string | Names the saved host used by `new`, `run` and the launcher when no host is given (set with `host default <host>`, cleared with `host default --clear`, overridden by the default-host environment variable). A shared host cannot be the default. |
 | `name` | string | Names the host in commands, as in `attach <name>/<session>`. |
 | `ssh` | string | Says how to reach the host: a Host alias from your SSH config, or user@host[:port]. |
 | `ssh_config` | string | Adds an SSH config file to read as well, for example a repo's own. |

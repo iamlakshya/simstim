@@ -37,8 +37,9 @@ func offlineErr(h *hostConn) error {
 	return &client.UserError{Msg: h.name() + " is offline", Hint: fmt.Sprintf("%s host test %s", brand.Name, h.name()), Code: "offline"}
 }
 
-// newSessionHost picks the host for "session: new": the host in play, or
-// on the list of every host, the selected session's host.
+// newSessionHost picks the host for "session: new": the host in play, the
+// selected session's host on the all-sessions list, or the shared local
+// resolver (DefaultHostEnv(), hosts.toml `default`, sole non-shared host).
 func (m *Model) newSessionHost() *hostConn {
 	if h := m.selectedHost(); h != nil {
 		return h
@@ -46,10 +47,19 @@ func (m *Model) newSessionHost() *hostConn {
 	if h, _ := m.selectedPair(); h != nil {
 		return h
 	}
-	if len(m.hosts) == 1 {
-		return m.hosts[0]
+	hosts := make([]client.Host, len(m.hosts))
+	for i, hc := range m.hosts {
+		hosts[i] = hc.host
 	}
-	return nil
+	res, err := client.ResolveHost(client.ResolveHostOptions{
+		Hosts:       hosts,
+		HostsLoaded: true,
+		Default:     m.defaultHost,
+	})
+	if err != nil || res.Auto {
+		return nil
+	}
+	return m.hostByName(res.Host.Name)
 }
 
 func (m *Model) openNewSession() tea.Cmd {

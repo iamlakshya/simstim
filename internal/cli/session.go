@@ -44,9 +44,15 @@ type newOpts struct {
 func newCmd() *cobra.Command {
 	var o newOpts
 	cmd := &cobra.Command{
-		Use:   "new <host> [-- <command>…]",
+		Use:   "new [<host>|-] [-- <command>…]",
 		Short: "Start a session on a host, and attach to it",
-		Example: "  " + brand.Name + " new my-vps --agent claude --dir ~/src/app\n" +
+		Long: "Starts a session on a host and attaches to it. Pass a host name, - for the host\n" +
+			"of the last attached session, or leave it out to use " + client.DefaultHostEnv() + ",\n" +
+			"the default set with `host default`, or your only non-shared host. Put any\n" +
+			"command to run after --.",
+		Example: "  " + brand.Name + " new --agent claude --dir ~/src/app\n" +
+			"  " + brand.Name + " new my-vps --agent claude --dir ~/src/app\n" +
+			"  " + brand.Name + " new - --agent claude\n" +
 			"  " + brand.Name + " new my-vps --agent claude --wall process --dir ~/src/app\n" +
 			"  " + brand.Name + " new my-vps --agent claude --dir ~/src/new-app --mkdir\n" +
 			"  " + brand.Name + " new my-vps --agent claude --secret ANTHROPIC_API_KEY\n" +
@@ -111,19 +117,16 @@ func newCmd() *cobra.Command {
 	return cmd
 }
 
-// newArgs checks the positional words of new: exactly one host before any "--"
-// (cli-spec 10.4, isolation-spec 14.14).
+// newArgs checks the positional words of new: at most one host (or "-") before
+// any "--" (cli-spec 10.4, isolation-spec 14.10.1 and 14.14).
 func newArgs(cmd *cobra.Command, args []string) error {
 	before := len(args)
 	if dash := cmd.ArgsLenAtDash(); dash >= 0 {
 		before = dash
 	}
-	if before == 0 {
-		return missingArgument(cmd, "<host>")
-	}
 	if before > 1 {
 		hint := helpOf(cmd)
-		if client.ValidHostName(args[0]) {
+		if client.ValidHostName(args[0]) || args[0] == "-" {
 			cand := brand.Name + " new " + shellWord(args[0]) + " -- " + joinWords(args[1:])
 			if whole(cand) {
 				hint = cand

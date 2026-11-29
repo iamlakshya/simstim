@@ -25,7 +25,7 @@ func hostCmd() *cobra.Command {
 		Example: "  " + brand.Name + " host add my-vps\n" +
 			"  " + brand.Name + " host ls",
 	}
-	cmd.AddCommand(hostAddCmd(), hostLsCmd(), hostShowCmd(), hostSetCmd(), hostUpgradeCmd(), hostRmCmd(), hostRekeyCmd(), hostTestCmd(), hostDoctorCmd(), hostRestoreCmd(), hostAlertsCmd(),
+	cmd.AddCommand(hostAddCmd(), hostDefaultCmd(), hostLsCmd(), hostShowCmd(), hostSetCmd(), hostUpgradeCmd(), hostRmCmd(), hostRekeyCmd(), hostTestCmd(), hostDoctorCmd(), hostRestoreCmd(), hostAlertsCmd(),
 		hostCreateCmd(), hostDestroyCmd(), hostIdleCmd(),
 		hostProviderCmd("start", "Start the host through its provider or provider script", ""),
 		hostProviderCmd("stop", "Stop the host through its provider or provider script",
@@ -98,7 +98,11 @@ func hostAddCmd() *cobra.Command {
 				h.SSH = args[1]
 			}
 			if !client.ValidHostName(h.Name) {
-				return &client.UserError{Msg: fmt.Sprintf("%q cannot name a host", h.Name), Hint: "Use letters, digits, dots, dashes and underscores.", Code: "bad_name", Kind: client.KindUsage}
+				hint := "Use letters, digits, dots, dashes and underscores."
+				if strings.EqualFold(h.Name, client.HostAuto) || strings.HasPrefix(h.Name, "-") {
+					hint = "Pick another name."
+				}
+				return &client.UserError{Msg: fmt.Sprintf("%q cannot name a host", h.Name), Hint: hint, Code: "bad_name", Kind: client.KindUsage}
 			}
 			return addHostWithOptions(cmd.Context(), prompts(cmd), h, hostAddOpts{
 				hostKey:      hostKey,

@@ -155,8 +155,9 @@ func TestParseAgentPrefixFlagsAndPassThrough(t *testing.T) {
 }
 
 func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
-	t.Run("on flag wins over default_host and sole host", func(t *testing.T) {
+	t.Run("host flag wins over env, hosts.toml default and sole host", func(t *testing.T) {
 		hosttest.New(t)
+		t.Setenv(client.DefaultHostEnv(), "")
 		hosts := []client.Host{
 			{Name: "alpha", SSH: "dev@alpha"},
 			{Name: "beta", SSH: "dev@beta"},
@@ -164,46 +165,51 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 		if err := client.SaveHosts(context.Background(), hosts); err != nil {
 			t.Fatal(err)
 		}
-		settings := client.DefaultSettings()
-		settings.DefaultHost = "alpha"
+		if err := client.SaveDefaultHost(context.Background(), "alpha"); err != nil {
+			t.Fatal(err)
+		}
 
-		h, err := resolveAgentHost(Root(), "claude", "beta", settings)
+		h, err := resolveAgentHost(Root(), "claude", "beta")
 		if err != nil || h.Name != "beta" {
 			t.Fatalf("--host beta = %+v, %v", h, err)
 		}
-		h, err = resolveAgentHost(Root(), "claude", "", settings)
+		h, err = resolveAgentHost(Root(), "claude", "")
 		if err != nil || h.Name != "alpha" {
-			t.Fatalf("default_host alpha = %+v, %v", h, err)
+			t.Fatalf("hosts.toml default alpha = %+v, %v", h, err)
+		}
+		t.Setenv(client.DefaultHostEnv(), "beta")
+		h, err = resolveAgentHost(Root(), "codex", "")
+		if err != nil || h.Name != "beta" {
+			t.Fatalf("env default beta = %+v, %v", h, err)
 		}
 	})
 
-	t.Run("missing default_host reports clear error", func(t *testing.T) {
+	t.Run("missing default in hosts.toml reports clear error", func(t *testing.T) {
 		hosttest.New(t)
-		if err := client.SaveHosts(context.Background(), []client.Host{{Name: "alpha", SSH: "dev@alpha"}}); err != nil {
-			t.Fatal(err)
-		}
-		settings := client.DefaultSettings()
-		settings.DefaultHost = "ghost"
-		_, err := resolveAgentHost(Root(), "claude", "", settings)
+		t.Setenv(client.DefaultHostEnv(), "")
+		writeConfigFiles(t, "", "default = \"ghost\"\n[[host]]\nname = \"alpha\"\nssh = \"dev@alpha\"\n")
+		_, err := resolveAgentHost(Root(), "claude", "")
 		var ue *client.UserError
-		if !errors.As(err, &ue) || ue.Kind != client.KindNotFound || !strings.Contains(ue.Msg, `default_host "ghost"`) {
-			t.Fatalf("err = %+v, want KindNotFound for default_host", err)
+		if !errors.As(err, &ue) || ue.Kind != client.KindNotFound || !strings.Contains(ue.Msg, `default host "ghost"`) {
+			t.Fatalf("err = %+v, want KindNotFound for missing default", err)
 		}
 	})
 
-	t.Run("sole saved host picked automatically", func(t *testing.T) {
+	t.Run("sole saved non-shared host picked automatically", func(t *testing.T) {
 		hosttest.New(t)
+		t.Setenv(client.DefaultHostEnv(), "")
 		if err := client.SaveHosts(context.Background(), []client.Host{{Name: "solo", SSH: "dev@solo"}}); err != nil {
 			t.Fatal(err)
 		}
-		h, err := resolveAgentHost(Root(), "claude", "", client.DefaultSettings())
+		h, err := resolveAgentHost(Root(), "claude", "")
 		if err != nil || h.Name != "solo" {
 			t.Fatalf("sole host = %+v, %v", h, err)
 		}
 	})
 
-	t.Run("multiple hosts without default_host fails with usage", func(t *testing.T) {
+	t.Run("multiple hosts without default fails with usage", func(t *testing.T) {
 		hosttest.New(t)
+		t.Setenv(client.DefaultHostEnv(), "")
 		if err := client.SaveHosts(context.Background(), []client.Host{
 			{Name: "alpha", SSH: "dev@alpha"},
 			{Name: "beta", SSH: "dev@beta"},
@@ -211,8 +217,8 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, code := lineErr(t, "run", "claude")
-		if code != 2 || !strings.Contains(got, "run needs a host: you have alpha, beta") ||
-			!strings.Contains(got, brand.Name+" run --host alpha claude") || !strings.Contains(got, "default_host") {
+		if code != 2 || !strings.Contains(got, "name a host: you have 2 hosts and no default") ||
+			!strings.Contains(got, brand.Name+" run --host alpha claude") || !strings.Contains(got, brand.Name+" host default alpha") {
 			t.Fatalf("multi-host error: exit %d\n%s", code, got)
 		}
 	})
@@ -308,25 +314,48 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 	})
 }
 
-func TestConfigCheckDefaultHost(t *testing.T) {
+func TestConfigCheckHostsDefault(t *testing.T) {
 	hosttest.New(t)
-	writeConfigFiles(t, "default_host = \"box\"\n", "[[host]]\nname = \"box\"\nssh = \"dev@box\"\n")
+	writeConfigFiles(t, "", "default = \"box\"\n[[host]]\nname = \"box\"\nssh = \"dev@box\"\n")
 	out, errOut, code := runConfigCheckMain(t, "config", "check")
-	if code != 0 || errOut != "" || strings.Count(out, "no problems") != 2 {
-		t.Fatalf("valid default_host: code=%d out=%q err=%q", code, out, errOut)
+	if code != 0 || errOut != "" || !strings.Contains(out, "hosts.toml: no problems") {
+		t.Fatalf("valid hosts.toml default: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	writeConfigFiles(t, "default_host = \"bad name\"\n", "")
+	// Retired default_host in config.toml is rejected as an unknown key.
+	writeConfigFiles(t, "default_host = \"box\"\n", "[[host]]\nname = \"box\"\nssh = \"dev@box\"\n")
 	jout, _, code := runConfigCheckMain(t, "config", "check", "--json")
 	if code != 1 {
-		t.Fatalf("invalid default_host code=%d, want 1\n%s", code, jout)
+		t.Fatalf("removed default_host code=%d, want 1\n%s", code, jout)
+	}
+
+	// Shared host as default in hosts.toml is rejected.
+	writeConfigFiles(t, "\n", "default = \"lab\"\n[[host]]\nname = \"lab\"\nssh = \"dev@lab\"\n[host.labels]\ntier = \"shared\"\n")
+	jout, _, code = runConfigCheckMain(t, "config", "check", "--json")
+	if code != 1 {
+		t.Fatalf("shared default code=%d, want 1\n%s", code, jout)
 	}
 	var rep configReport
 	if err := json.Unmarshal([]byte(jout), &rep); err != nil {
 		t.Fatal(err)
 	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Code != "bad_value" ||
+		!strings.Contains(rep.Findings[0].Message, `default host "lab" is a shared host`) {
+		t.Fatalf("unexpected shared default findings: %+v", rep.Findings)
+	}
+
+	// Reserved name as default in hosts.toml is rejected.
+	writeConfigFiles(t, "\n", "default = \"auto\"\n")
+	jout, _, code = runConfigCheckMain(t, "config", "check", "--json")
+	if code != 1 {
+		t.Fatalf("invalid default code=%d, want 1\n%s", code, jout)
+	}
+	rep = configReport{}
+	if err := json.Unmarshal([]byte(jout), &rep); err != nil {
+		t.Fatal(err)
+	}
 	if len(rep.Findings) != 1 || rep.Findings[0].Code != "bad_value" || rep.Findings[0].Line != 1 ||
-		!strings.Contains(rep.Findings[0].Message, `default_host "bad name"`) {
+		!strings.Contains(rep.Findings[0].Message, `default "auto" cannot name a host`) {
 		t.Fatalf("unexpected findings: %+v", rep.Findings)
 	}
 }

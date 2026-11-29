@@ -24,6 +24,7 @@ type Backend interface {
 	// cancel came before writes nothing (client.SaveHosts).
 	LoadHosts(ctx context.Context) ([]client.Host, error)
 	SaveHosts(ctx context.Context, hosts []client.Host) error
+	DefaultHost() string
 	Settings() client.Settings
 	// Dial opens a background connection. It never prompts.
 	Dial(ctx context.Context, h client.Host) (Conn, error)
@@ -118,6 +119,10 @@ func (realBackend) SaveHosts(ctx context.Context, h []client.Host) error {
 		}
 	}
 	return nil
+}
+func (realBackend) DefaultHost() string {
+	d, _ := client.LoadDefaultHost()
+	return d
 }
 func (realBackend) Settings() client.Settings                 { return client.LoadSettings() }
 func (realBackend) LoadSettings() (client.Settings, string)   { return client.LoadSettingsChecked() }

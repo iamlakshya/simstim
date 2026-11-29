@@ -323,10 +323,11 @@ func ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
 		return err
 	}
 	defer unlock()
-	hosts, err := LoadHosts()
+	hf, err := loadHostsFile()
 	if err != nil {
 		return err
 	}
+	hosts := hf.Hosts
 	idx := -1
 	for i := range hosts {
 		if hosts[i].Name == prev.Name {
@@ -344,8 +345,9 @@ func ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
 	if err := RemoveWrapperConfig(prev); err != nil {
 		return err
 	}
-	hosts = append(hosts[:idx], hosts[idx+1:]...)
-	if err := lockedSaveHosts(ctx, hosts); err != nil {
+	hf.Hosts = append(hf.Hosts[:idx], hf.Hosts[idx+1:]...)
+	hf.Default = preservedDefaultHost(hf.Default, hf.Hosts)
+	if err := lockedSaveHostsFile(ctx, hf); err != nil {
 		return err
 	}
 	_ = DeleteRemovalRecord(prev.Name)

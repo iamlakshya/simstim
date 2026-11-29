@@ -37,22 +37,24 @@ type agentChoice struct {
 }
 
 type newSession struct {
-	host     string
-	choices  []agentChoice
-	ai       int
-	field    int // 0 agent, 1 folder, 2 name, 3 worktree, 4 command (only for "other"), 5 wall
-	command  input
-	folder   input
-	name     input
-	worktree bool
-	wi       int      // index into formWallChoices
-	floor    string   // host's pinned floor for auto (<floor>) display
-	suggest  []string // folder completions for the current folder text
-	hints    bool     // suggest holds recent folders and repositories, not completions
-	si       int      // the next suggestion Tab takes
-	finding  bool     // the host's agents are not known yet
-	starting bool
-	err      error
+	host        string
+	hostChoices []string
+	hi          int
+	choices     []agentChoice
+	ai          int
+	field       int // 0 agent, 1 folder, 2 name, 3 worktree, 4 command (only for "other"), 5 wall, 6 host
+	command     input
+	folder      input
+	name        input
+	worktree    bool
+	wi          int      // index into formWallChoices
+	floor       string   // host's pinned floor for auto (<floor>) display
+	suggest     []string // folder completions for the current folder text
+	hints       bool     // suggest holds recent folders and repositories, not completions
+	si          int      // the next suggestion Tab takes
+	finding     bool     // the host's agents are not known yet
+	starting    bool
+	err         error
 }
 
 const labelW = 11
@@ -100,6 +102,7 @@ func newSessionDialog(m *Model, h *hostConn) *newSession {
 			d.ai = i
 		}
 	}
+	d.hostChoices, d.hi = hostChoicesFor(m, h.name())
 	return d
 }
 
@@ -123,12 +126,19 @@ func (d *newSession) paste(s string) {
 	}
 }
 
-// order is the sequence Tab moves through; the command field exists only for "other".
+// order is the sequence Tab moves through; the command field exists only for
+// "other", and the host row exists when more than one host is saved.
 func (d *newSession) order() []int {
+	var o []int
 	if d.agent() == otherAgent {
-		return []int{0, 4, 1, 2, 3, 5}
+		o = []int{0, 4, 1, 2, 3, 5}
+	} else {
+		o = []int{0, 1, 2, 3, 5}
 	}
-	return []int{0, 1, 2, 3, 5}
+	if len(d.hostChoices) > 1 {
+		o = append(o, 6)
+	}
+	return o
 }
 
 func (d *newSession) step(n int) {
@@ -197,6 +207,9 @@ func (d *newSession) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "shift+tab", "up":
 		d.step(-1)
+		if d.field == 1 {
+			return m.fetchFolders(d)
+		}
 		return nil
 	case "enter", "ctrl+enter", "alt+enter", "ctrl+j":
 		return d.submit(m, ks == "enter")
@@ -223,6 +236,8 @@ func (d *newSession) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		}
 	case 5:
 		d.wallKey(ks)
+	case 6:
+		d.hostKey(m, ks)
 	}
 	return nil
 }
@@ -281,7 +296,7 @@ func (d *newSession) view(m *Model) string {
 	fw := cw - labelW
 	label := func(i int, s string) string {
 		w := labelW
-		if i == 0 || i == 5 {
+		if i == 0 || i == 5 || i == 6 {
 			w-- // chips have a space on each side, so they start a cell early
 		}
 		if d.field == i {
@@ -301,8 +316,11 @@ func (d *newSession) view(m *Model) string {
 		"",
 		label(3, "Worktree")+d.worktreeRow(),
 		label(5, "Wall")+d.wallRow(fw+1),
-		"",
 	)
+	if len(d.hostChoices) > 1 {
+		body = append(body, label(6, "Host")+d.hostRow(fw+1))
+	}
+	body = append(body, "")
 	switch {
 	case d.starting:
 		body = append(body, sKey.Render(m.spinner())+" "+sFaint.Render(fmt.Sprintf("Starting %s on %s…", d.agent(), d.host)), "")

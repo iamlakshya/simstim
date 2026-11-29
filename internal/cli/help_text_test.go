@@ -156,8 +156,13 @@ func exampleParses(args []string) string {
 		return "a host example must use my-vps"
 	}
 	words := c.Flags().Args()
+	beforeDash := len(words)
+	if dash := c.Flags().ArgsLenAtDash(); dash >= 0 {
+		beforeDash = dash
+	}
 	for i, use := range strings.Fields(c.Use)[1:] {
-		if strings.Trim(use, "[]") != "<host>" || i >= len(words) || words[i] == "my-vps" {
+		slot := strings.Trim(use, "[]")
+		if (slot != "<host>" && slot != "<host>|-") || i >= beforeDash || words[i] == "my-vps" || (slot == "<host>|-" && words[i] == "-") {
 			continue
 		}
 		// These commands need a created host. Its default name is the

@@ -605,17 +605,32 @@ func (p *funcProvider) Create(_ context.Context, req provider.Request) (client.H
 
 func (p *funcProvider) Open(client.Host) (client.Lifecycle, error) { return p.m, nil }
 
-// new rejects two words before "--", and takes a missing host before "--" as a
-// missing argument (docs/contributing/cli-spec.md 10.4 and isolation-spec 14.14).
+// new rejects two words before "--", and allows "--" first to resolve the
+// default or sole non-shared host (docs/contributing/cli-spec.md 10.4 and
+// isolation-spec 14.10.1, 14.14).
 func TestNewTwoWordsBeforeDash(t *testing.T) {
 	newTestHost(t)
+	t.Setenv(client.DefaultHostEnv(), "")
 	got, code := lineErr(t, "new", "box", "htop")
 	if code != 2 || !strings.Contains(got, "new takes one host. A command goes after --.") || !strings.Contains(got, "Try: "+brand.Name+" new box -- htop\n") {
 		t.Errorf("new box htop = exit %d:\n%s", code, got)
 	}
+	// With 2 hosts and no default, "--" first fails with exit code 2.
+	if err := client.SaveHost(context.Background(), client.Host{Name: "other", SSH: "dev@other"}); err != nil {
+		t.Fatal(err)
+	}
 	got, code = lineErr(t, "new", "--", "htop")
-	if code != 2 || !strings.Contains(got, "new needs <host>") {
-		t.Errorf("new -- htop = exit %d:\n%s", code, got)
+	if code != 2 || !strings.Contains(got, "name a host: you have 2 hosts and no default") {
+		t.Errorf("new -- htop (no default) = exit %d:\n%s", code, got)
+	}
+	// With a default host set, "--" first uses that host.
+	if err := client.SaveDefaultHost(context.Background(), "box"); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := mainRun(t, "new", "--wall", "none", "--downgrade", "--detach", "--json", "--", "sleep", "60")
+	var s client.Session
+	if code != 0 || errOut != "" || json.Unmarshal([]byte(out), &s) != nil || s.ID == "" {
+		t.Errorf("new -- sleep 60 (with default) = exit %d, out=%q, err=%q", code, out, errOut)
 	}
 }
 

@@ -99,7 +99,7 @@ cd ~/src/app
 simstim run --host my-vps claude
 ```
 
-Set `default_host = "my-vps"` in `config.toml` (or keep a single saved host) and run `simstim run claude` with no host flag. Replace `claude` with `codex`, `opencode` or any other agent in the agent table. simstim's own flags (`--host`, `--new`, `--wall`) go before the agent's name, and every word after it passes straight to the agent, as does its exit code. Listening TCP ports in the session forward automatically to the same ports on `127.0.0.1` while you are attached.
+Set a default host with `simstim host default my-vps` (or keep a single non-shared saved host) and run `simstim run claude` with no host flag. Replace `claude` with `codex`, `opencode` or any other agent in the agent table. simstim's own flags (`--host`, `--new`, `--wall`) go before the agent's name, and every word after it passes straight to the agent, as does its exit code. Listening TCP ports in the session forward automatically to the same ports on `127.0.0.1` while you are attached.
 
 **Press `Ctrl+\` to detach** (press it twice to send it to the agent). **`Ctrl+V`** uploads a clipboard image and pastes its guest path; without an image, the key passes through.
 

@@ -69,9 +69,6 @@ type Host struct {
 // fields are the config reference: cmd/docgen turns them into
 // docs/reference/config.md.
 type Settings struct {
-	// DefaultHost names the saved host that `run` uses when it is not passed
-	// --host <host>. Leave empty to use the only saved host.
-	DefaultHost string `toml:"default_host"`
 	// UI holds the launcher's look and feel.
 	UI struct {
 		// Motion turns the launcher's animation on or off: "auto" (off inside
@@ -338,7 +335,12 @@ func DefaultSettings() Settings {
 }
 
 type hostsFile struct {
-	Hosts []Host `toml:"host"`
+	// Default names the saved host used by `new`, `run` and the launcher when
+	// no host is given (set with `host default <host>`, cleared with
+	// `host default --clear`, overridden by the default-host environment
+	// variable). A shared host cannot be the default.
+	Default string `toml:"default,omitempty"`
+	Hosts   []Host `toml:"host"`
 }
 
 // ConfigDir is $XDG_CONFIG_HOME/<name>, or ~/.config/<name> (on macOS too).
@@ -371,35 +373,62 @@ func StateDir() string {
 func hostsPath() string    { return filepath.Join(ConfigDir(), "hosts.toml") }
 func settingsPath() string { return filepath.Join(ConfigDir(), "config.toml") }
 
-// LoadHosts reads the saved hosts. A file that cannot be read, is not a
-// regular file, or is larger than 1 MiB fails with KindFailed. A file that
-// does not decode or defines two case-folded spellings of one field fails
-// with KindUsage and points to `config check` (cli-spec 13.4).
-func LoadHosts() ([]Host, error) {
+func loadHostsFile() (hostsFile, error) {
 	b, exists, err := ReadConfigFile(hostsPath())
 	if err != nil {
 		var re *ConfigReadError
 		if errors.As(err, &re) {
-			return nil, readErrToUser(re)
+			return hostsFile{}, readErrToUser(re)
 		}
-		return nil, fmt.Errorf("read %s: %w", hostsPath(), err)
+		return hostsFile{}, fmt.Errorf("read %s: %w", hostsPath(), err)
 	}
 	if !exists {
-		return nil, nil
+		return hostsFile{}, nil
 	}
 	var f hostsFile
 	ins, err := DecodeConfigLoose(hostsPath(), b, &f)
 	if err != nil {
 		var re *ConfigReadError
 		if errors.As(err, &re) {
-			return nil, readErrToUser(re)
+			return hostsFile{}, readErrToUser(re)
 		}
-		return nil, tomlError(hostsPath(), err)
+		return hostsFile{}, tomlError(hostsPath(), err)
 	}
 	if len(ins.Aliases) > 0 {
-		return nil, aliasError(hostsPath(), ins.Aliases[0])
+		return hostsFile{}, aliasError(hostsPath(), ins.Aliases[0])
+	}
+	return f, nil
+}
+
+// LoadHosts reads the saved hosts. A file that cannot be read, is not a
+// regular file, or is larger than 1 MiB fails with KindFailed. A file that
+// does not decode or defines two case-folded spellings of one field fails
+// with KindUsage and points to `config check` (cli-spec 13.4).
+func LoadHosts() ([]Host, error) {
+	f, err := loadHostsFile()
+	if err != nil {
+		return nil, err
 	}
 	return f.Hosts, nil
+}
+
+// LoadHostsWithDefault reads the saved hosts and the top-level `default` key
+// from hosts.toml in a single read.
+func LoadHostsWithDefault() ([]Host, string, error) {
+	f, err := loadHostsFile()
+	if err != nil {
+		return nil, "", err
+	}
+	return f.Hosts, f.Default, nil
+}
+
+// LoadDefaultHost reads the top-level `default` key from hosts.toml.
+func LoadDefaultHost() (string, error) {
+	f, err := loadHostsFile()
+	if err != nil {
+		return "", err
+	}
+	return f.Default, nil
 }
 
 // SaveHosts writes the saved hosts. It is the one function that writes
@@ -418,12 +447,21 @@ func SaveHosts(ctx context.Context, hosts []Host) error {
 }
 
 func lockedSaveHosts(ctx context.Context, hosts []Host) error {
+	var def string
+	if existing, err := loadHostsFile(); err == nil {
+		def = preservedDefaultHost(existing.Default, hosts)
+	}
+	return lockedSaveHostsFile(ctx, hostsFile{Default: def, Hosts: hosts})
+}
+
+func lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("save the hosts", err)
 	}
-	cp := make([]Host, len(hosts))
-	copy(cp, hosts)
+	cp := make([]Host, len(hf.Hosts))
+	copy(cp, hf.Hosts)
 	sort.Slice(cp, func(i, j int) bool { return cp[i].Name < cp[j].Name })
+	hf.Hosts = cp
 	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
 		return fmt.Errorf("make %s: %w", ConfigDir(), err)
 	}
@@ -443,7 +481,7 @@ func lockedSaveHosts(ctx context.Context, hosts []Host) error {
 		return fmt.Errorf("save the hosts: %w", err)
 	}
 	fmt.Fprintf(f, "# Hosts for %s. Edit with `%s host`.\n\n", brand.DisplayName, brand.Name)
-	if err := tomlv2.NewEncoder(f).Encode(hostsFile{Hosts: cp}); err != nil {
+	if err := tomlv2.NewEncoder(f).Encode(hf); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("save the hosts: %w", err)
 	}

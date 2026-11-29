@@ -163,6 +163,7 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"new"},
 		[]string{"ls"},
 		[]string{"prune"},
+		[]string{"host", "default"},
 		[]string{"host", "show"},
 		[]string{"host", "upgrade"},
 		[]string{"host", "rm"},

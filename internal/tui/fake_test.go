@@ -76,29 +76,30 @@ type fakeHost struct {
 
 // fakeBackend pretends to be SSH, the hosts and the terminal.
 type fakeBackend struct {
-	mu         sync.Mutex
-	hosts      []client.Host
-	state      map[string]*fakeHost
-	conns      []*fakeConn
-	dials      map[string]int
-	calls      []string
-	saved      [][]client.Host
-	known      []string
-	probe      client.Platform
-	probeErr   error
-	installed  bool
-	attach     client.AttachResult
-	attachErr  error
-	attached   []client.AttachOptions
-	blocked    *atomic.Int64 // goroutines waiting in Done
-	mem        memory        // what the launcher remembers between runs
-	saves      int
-	secrets    map[string]api.Secret // a host's own secrets, for every start
-	secretErr  error
-	trust      map[string]client.SetupAnswers // answers about setup scripts, by host
-	trustWarn  *client.UserError              // the answers' file did not parse
-	grantTrust map[string]client.GrantAnswers // answers about repository grants, by host
-	grantWarn  *client.UserError              // grant-trust.json did not parse
+	mu          sync.Mutex
+	hosts       []client.Host
+	defaultHost string
+	state       map[string]*fakeHost
+	conns       []*fakeConn
+	dials       map[string]int
+	calls       []string
+	saved       [][]client.Host
+	known       []string
+	probe       client.Platform
+	probeErr    error
+	installed   bool
+	attach      client.AttachResult
+	attachErr   error
+	attached    []client.AttachOptions
+	blocked     *atomic.Int64 // goroutines waiting in Done
+	mem         memory        // what the launcher remembers between runs
+	saves       int
+	secrets     map[string]api.Secret // a host's own secrets, for every start
+	secretErr   error
+	trust       map[string]client.SetupAnswers // answers about setup scripts, by host
+	trustWarn   *client.UserError              // the answers' file did not parse
+	grantTrust  map[string]client.GrantAnswers // answers about repository grants, by host
+	grantWarn   *client.UserError              // grant-trust.json did not parse
 	// rememberWarn is the warning of the next answer: the file did not
 	// parse when the answer was kept.
 	rememberWarn *client.UserError
@@ -175,8 +176,26 @@ func (b *fakeBackend) SaveHosts(ctx context.Context, h []client.Host) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.hosts = append([]client.Host(nil), h...)
+	if b.defaultHost != "" && !strings.EqualFold(b.defaultHost, client.HostAuto) {
+		found := false
+		for _, host := range b.hosts {
+			if host.Name == b.defaultHost {
+				found = true
+				break
+			}
+		}
+		if !found {
+			b.defaultHost = ""
+		}
+	}
 	b.saved = append(b.saved, b.hosts)
 	return nil
+}
+
+func (b *fakeBackend) DefaultHost() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.defaultHost
 }
 
 func (b *fakeBackend) Settings() client.Settings {

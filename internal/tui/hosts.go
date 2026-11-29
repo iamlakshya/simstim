@@ -301,6 +301,9 @@ func (m *Model) removeHost(name string) tea.Cmd {
 		}
 		m.hosts = append(m.hosts[:i], m.hosts[i+1:]...)
 		h.gen++
+		if m.defaultHost == name {
+			m.defaultHost = ""
+		}
 		if m.cur == name {
 			m.screen, m.cur = scrHosts, ""
 		}

@@ -79,6 +79,8 @@ func (b *demoBackend) SaveHosts(ctx context.Context, h []client.Host) error {
 	return nil
 }
 
+func (b *demoBackend) DefaultHost() string { return "" }
+
 func (b *demoBackend) Settings() client.Settings {
 	s, _ := b.LoadSettings()
 	return s

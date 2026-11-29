@@ -25,7 +25,7 @@ func TestSuggestions(t *testing.T) {
 		try  string
 	}{
 		{[]string{"list"}, []string{"ls"}, brand.Name + " ls"},
-		{[]string{"create"}, []string{"new"}, help("new")},
+		{[]string{"create"}, []string{"new"}, brand.Name + " new"},
 		{[]string{"create", "box"}, []string{"new"}, brand.Name + " new box"},
 		{[]string{"at"}, []string{"attach"}, brand.Name + " attach"},
 		{[]string{"ssh", "box"}, []string{"shell"}, brand.Name + " ls"},

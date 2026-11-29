@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -113,7 +114,7 @@ func runCmd() *cobra.Command {
 			return runAgentShortcut(cmd, a, o, rest[1:])
 		},
 	}
-	addHostFlag(cmd, &o.host, "run on this saved `host` (default: default_host, the only host, or this Mac)")
+	addHostFlag(cmd, &o.host, "run on this saved `host` (default: "+client.DefaultHostEnv()+", host default, the only non-shared host, or this Mac)")
 	cmd.Flags().BoolVar(&o.fresh, "new", false, "start a new session for this folder instead of attaching to its session")
 	cmd.Flags().StringVar(&o.wallLevel, "wall", "", "sandbox wall `level`: auto, process, gvisor, microvm or none")
 	cmd.Flags().StringVar(&o.pullMode, "pull", "", "pull changes into "+brand.Name+"/<name> on detach or exit (`mode`: ask, auto or never)")
@@ -201,7 +202,7 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	if err != nil {
 		return fromFlag(err, "pull")
 	}
-	h, err := resolveAgentHost(cmd, a.Kind, o.host, settings)
+	h, err := resolveAgentHost(cmd, a.Kind, o.host)
 	if err != nil {
 		return err
 	}
@@ -257,58 +258,35 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	return attachAgentSession(cmd, h, *sess, a, laptopDir, pullMode, o.sync, rememberOnDetach)
 }
 
-// resolveAgentHost picks the target host in decision 0061's order:
-// --host <host> -> default_host in config.toml -> sole saved host -> this Mac
-// (offering `host add --local` on macOS).
-func resolveAgentHost(cmd *cobra.Command, agentKind, host string, settings client.Settings) (client.Host, error) {
-	if strings.TrimSpace(host) != "" {
-		h, err := client.FindHost(host)
-		return h, fromFlag(err, "host")
-	}
-	if def := strings.TrimSpace(settings.DefaultHost); def != "" {
-		h, err := client.FindHost(def)
-		if err != nil {
-			return client.Host{}, &client.UserError{
-				Msg:  fmt.Sprintf("default_host %q in config.toml is not a saved host", def),
-				Hint: brand.Name + " host ls, or fix default_host in config.toml",
-				Code: "host_not_found",
-				Kind: client.KindNotFound,
-			}
-		}
-		return h, nil
-	}
-	hosts, err := client.LoadHosts()
+// resolveAgentHost picks the target host through client.ResolveHost (decision
+// 0063, isolation spec 14.10.1 and 18.2): --host, then DefaultHostEnv(), then
+// hosts.toml's `default` (set by `host default`), then the sole non-shared
+// host, and on macOS with no hosts yet, an offer to run `host add --local`.
+func resolveAgentHost(cmd *cobra.Command, agentKind, host string) (client.Host, error) {
+	trimmed := strings.TrimSpace(host)
+	res, err := client.ResolveHost(client.ResolveHostOptions{
+		Arg:     trimmed,
+		Command: "run",
+		Agent:   agentKind,
+	})
 	if err != nil {
-		return client.Host{}, err
-	}
-	switch len(hosts) {
-	case 1:
-		return hosts[0], nil
-	case 0:
-		if agentHostGOOS() == "darwin" {
+		if trimmed != "" {
+			return client.Host{}, fromFlag(err, "host")
+		}
+		var ue *client.UserError
+		if errors.As(err, &ue) && ue.Code == "no_hosts" && agentHostGOOS() == "darwin" {
 			return offerLocalMacHost(cmd, agentKind)
 		}
+		return client.Host{}, err
+	}
+	if res.Auto {
 		return client.Host{}, &client.UserError{
-			Msg:  "no hosts yet",
-			Hint: brand.Name + " setup, or " + brand.Name + " host add <name> <user@host>",
-			Code: "no_hosts",
-		}
-	default:
-		names := make([]string, len(hosts))
-		for i, h := range hosts {
-			names[i] = h.Name
-		}
-		first := "<host>"
-		if client.ValidHostName(hosts[0].Name) {
-			first = shellWord(hosts[0].Name)
-		}
-		return client.Host{}, &client.UserError{
-			Msg:  "run needs a host: you have " + strings.Join(names, ", "),
-			Hint: fmt.Sprintf("%s run --host %s %s (or set default_host in config.toml)", brand.Name, first, agentKind),
-			Code: "no_default_host",
-			Kind: client.KindUsage,
+			Msg:  "automatic host placement (auto) is not available yet",
+			Hint: fmt.Sprintf("Name a host with %s run --host <host> %s, or check %s host ls", brand.Name, agentKind, brand.Name),
+			Code: "not_implemented",
 		}
 	}
+	return res.Host, nil
 }
 
 func offerLocalMacHost(cmd *cobra.Command, agentKind string) (client.Host, error) {

@@ -356,6 +356,7 @@ zsh	Generate the autocompletion script for zsh
 add	Connect a host: check it, install the helper, prepare it
 alerts	Show where a host sends alerts, and the last deliveries
 create	Make a host with lima, docker or e2b, and connect it
+default	Show or choose the default host for new sessions
 doctor	Check a host's setup, and with --fix fix what it can
 ls	List hosts
 rekey	Replace a host's pinned SSH host key

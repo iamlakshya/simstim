@@ -9,7 +9,6 @@
     ssh atlas-dev · untrusted · floor process · Debian 13 · 4 CPUs · claude, …
 
 
-
   ── New session on atlas-dev ────────────────────────────────────────────────
 
     Agent      claude  codex  opencode  shell  other…   not installed: anti…
@@ -20,5 +19,6 @@
 
     Worktree   ● this folder   ○ new worktree
     Wall       auto (process)  process  gvisor  microvm  none…
+    Host       atlas-dev  aws-gpu  gcp-dev
 
     enter start   tab next   ctrl+enter start detached   esc cancel

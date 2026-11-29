@@ -7,13 +7,17 @@ title: "simstim new"
 Start a session on a host, and attach to it.
 
 ```text
-simstim new <host> [-- <command>…] [flags]
+simstim new [<host>|-] [-- <command>…] [flags]
 ```
+
+Starts a session on a host and attaches to it. Pass a host name, - for the host of the last attached session, or leave it out to use SIMSTIM_DEFAULT_HOST, the default set with `host default`, or your only non-shared host. Put any command to run after --.
 
 ## Examples
 
 ```sh
+simstim new --agent claude --dir ~/src/app
 simstim new my-vps --agent claude --dir ~/src/app
+simstim new - --agent claude
 simstim new my-vps --agent claude --wall process --dir ~/src/app
 simstim new my-vps --agent claude --dir ~/src/new-app --mkdir
 simstim new my-vps --agent claude --secret ANTHROPIC_API_KEY

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -38,6 +39,10 @@ func FindHost(name string) (Host, error) {
 	if err != nil {
 		return Host{}, err
 	}
+	return findHostIn(hosts, name)
+}
+
+func findHostIn(hosts []Host, name string) (Host, error) {
 	for _, h := range hosts {
 		if h.Name == name {
 			return h, nil
@@ -61,5 +66,11 @@ func FindHost(name string) (Host, error) {
 
 var hostNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
-// ValidHostName reports whether n can name a host.
-func ValidHostName(n string) bool { return hostNameRE.MatchString(n) }
+// ValidHostName reports whether n can name a host. "auto" and any name that
+// starts with "-" are reserved and refused (isolation spec 14.10.1).
+func ValidHostName(n string) bool {
+	if strings.EqualFold(n, HostAuto) {
+		return false
+	}
+	return hostNameRE.MatchString(n)
+}
