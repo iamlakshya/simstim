@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // Event kinds.
@@ -59,9 +60,9 @@ var DefaultEvents = []string{
 	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered, SetupDone, SetupFailed,
 }
 
-// Version is the version of the event's JSON. It changes only when a field
-// changes meaning or goes away; new fields may appear at any time.
-const Version = 1
+// Version is the version of the event's JSON (schema: alert_event). It changes
+// only when a field changes meaning or goes away; new fields may appear at any time.
+const Version = schema.Version
 
 // Session identifies the session an event is about.
 type Session struct {

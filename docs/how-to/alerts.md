@@ -190,7 +190,7 @@ An event looks like this:
 }
 ```
 
-`exit_code` and `signal` appear only when the program ended. `detail` appears only when you turn it on. New fields may appear; `v` changes only if a field changes its meaning or goes away.
+`exit_code` and `signal` appear only when the program ended. `detail` appears only when you turn it on (`detail_from` is `"guest"` when it came from inside a walled sandbox), and `reason` appears when set on sandbox or health events. New fields may appear; `v` changes only if a field changes its meaning or goes away. Run `simstim api schema alert_event` to print the Draft 2020-12 JSON Schema ([schemas reference](../reference/schemas.md#alert_event)).
 
 ## Privacy
 

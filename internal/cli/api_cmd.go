@@ -28,7 +28,8 @@ func apiSchemaCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "schema [<schema>]",
 		Short: "Print JSON Schemas for machine-readable command output",
-		Long: "Lists every registered output schema, or prints the Draft 2020-12 JSON Schema for one\n" +
+		Long: "Lists every registered schema (for --json command output and exec contracts such as\n" +
+			"provider scripts and alert events), or prints the Draft 2020-12 JSON Schema for one\n" +
 			"named shape. With --json and no schema name, prints the versioned schema catalogue.\n" +
 			"With --all, prints every JSON Schema document keyed by name.",
 		Example: "  " + brand.Name + " api schema\n" +

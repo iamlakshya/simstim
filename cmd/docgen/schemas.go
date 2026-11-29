@@ -17,7 +17,7 @@ import (
 func schemasPage() ([]byte, error) {
 	var b strings.Builder
 	b.WriteString(header("Schemas", "7"))
-	fmt.Fprintf(&b, "Every `--json` command prints a typed shape described by a Draft 2020-12 JSON Schema. Run `%s api schema` to list them or `%s api schema <schema>` to print one JSON Schema document. [Scripting](../how-to/scripting.md) covers the stream and exit-code rules, [decision 0068](../contributing/decisions/0068-api-stability-tiers.md) states the compatibility promise for each tier, and `just check-schemas` checks every stable schema against the stored baseline in `internal/schema/baseline/`.\n\n", brand.Name, brand.Name)
+	fmt.Fprintf(&b, "Every `--json` command and JSON exec contract (provider-script jobs and alert events) uses a typed shape described by a Draft 2020-12 JSON Schema. Run `%s api schema` to list them or `%s api schema <schema>` to print one JSON Schema document. [Scripting](../how-to/scripting.md) covers the stream and exit-code rules, [decision 0068](../contributing/decisions/0068-api-stability-tiers.md) states the compatibility promise for each tier, and `just check-schemas` checks every stable schema against the stored baseline in `internal/schema/baseline/`.\n\n", brand.Name, brand.Name)
 
 	b.WriteString("| Schema | Version | Tier | Shape | Commands | Summary |\n")
 	b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
@@ -53,10 +53,21 @@ func schemasPage() ([]byte, error) {
 			continue
 		}
 		writeSchemaProperties(&b, s)
-		if e.Name == "policy_log" {
+		switch e.Name {
+		case "policy_log":
 			if det := s.Properties["detail"]; det != nil && len(det.Properties) > 0 {
 				fmt.Fprintf(&b, "\n### `policy_log.detail`\n\nStructured fields inside `policy_log.detail` by door. Unset fields are omitted.\n\n")
 				writeSchemaProperties(&b, det)
+			}
+		case "provider_job":
+			if host := s.Properties["host"]; host != nil && len(host.Properties) > 0 {
+				fmt.Fprintf(&b, "\n### `provider_job.host`\n\nTarget host fields passed inside `provider_job.host`. `labels` is omitted when empty.\n\n")
+				writeSchemaProperties(&b, host)
+			}
+		case "alert_event":
+			if sess := s.Properties["session"]; sess != nil && len(sess.Properties) > 0 {
+				fmt.Fprintf(&b, "\n### `alert_event.session`\n\nSession fields nested inside `alert_event.session`.\n\n")
+				writeSchemaProperties(&b, sess)
 			}
 		}
 	}

@@ -31,21 +31,24 @@ func TestAPISchemaCommand(t *testing.T) {
 		t.Errorf("api schema --json failed schema validation: %v", err)
 	}
 
-	// Single schema prints a Draft 2020-12 JSON Schema document.
-	sessOut, errOut, err := runApart(t, "api", "schema", "session")
-	if err != nil || errOut != "" {
-		t.Fatalf("api schema session: %v\nstderr: %q", err, errOut)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal([]byte(sessOut), &doc); err != nil {
-		t.Fatalf("decode session schema: %v", err)
-	}
-	if doc["$schema"] != schema.Draft202012 {
-		t.Errorf("$schema = %v, want %s", doc["$schema"], schema.Draft202012)
-	}
-	wantID := schema.SchemaID("session", schema.Version)
-	if doc["$id"] != wantID {
-		t.Errorf("$id = %v, want %s", doc["$id"], wantID)
+	// Single schema prints a Draft 2020-12 JSON Schema document, including
+	// versioned exec contracts (provider_job and alert_event).
+	for _, name := range []string{"session", "provider_job", "alert_event"} {
+		sessOut, errOut, err := runApart(t, "api", "schema", name)
+		if err != nil || errOut != "" {
+			t.Fatalf("api schema %s: %v\nstderr: %q", name, err, errOut)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(sessOut), &doc); err != nil {
+			t.Fatalf("decode %s schema: %v", name, err)
+		}
+		if doc["$schema"] != schema.Draft202012 {
+			t.Errorf("%s $schema = %v, want %s", name, doc["$schema"], schema.Draft202012)
+		}
+		wantID := schema.SchemaID(name, schema.Version)
+		if doc["$id"] != wantID {
+			t.Errorf("%s $id = %v, want %s", name, doc["$id"], wantID)
+		}
 	}
 
 	// --all --json prints every schema keyed by name.

@@ -10,7 +10,7 @@ Print JSON Schemas for machine-readable command output.
 simstim api schema [<schema>] [flags]
 ```
 
-Lists every registered output schema, or prints the Draft 2020-12 JSON Schema for one named shape. With `--json` and no schema name, prints the versioned schema catalogue. With `--all`, prints every JSON Schema document keyed by name.
+Lists every registered schema (for `--json` command output and exec contracts such as provider scripts and alert events), or prints the Draft 2020-12 JSON Schema for one named shape. With `--json` and no schema name, prints the versioned schema catalogue. With `--all`, prints every JSON Schema document keyed by name.
 
 ## Examples
 

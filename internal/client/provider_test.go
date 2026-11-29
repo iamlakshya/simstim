@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func TestRunProvider(t *testing.T) {
@@ -28,17 +30,38 @@ func TestRunProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got struct {
-		Action string `json:"action"`
-		Job    struct {
-			Action string         `json:"action"`
-			Host   map[string]any `json:"host"`
-		} `json:"job"`
+		Action string          `json:"action"`
+		Job    json.RawMessage `json:"job"`
 	}
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("bad output %q: %v", out, err)
 	}
-	if got.Action != "status" || got.Job.Action != "status" || got.Job.Host["name"] != "box" {
-		t.Fatalf("got %+v", got)
+	if err := schema.Validate("provider_job", got.Job); err != nil {
+		t.Fatalf("provider job failed schema validation: %v\n%s", err, got.Job)
+	}
+	var job schema.ProviderJob
+	if err := json.Unmarshal(got.Job, &job); err != nil {
+		t.Fatalf("decode job: %v", err)
+	}
+	if got.Action != "status" || job.V != schema.Version || job.Action != "status" || job.Host.Name != "box" || job.Host.SSH != "box.example" || job.Host.Labels["provider"] != "test" {
+		t.Fatalf("got action=%q job=%+v", got.Action, job)
+	}
+
+	// Without labels, the job still carries "v": 1, omits "labels" instead of
+	// writing null, and validates against provider_job.
+	noLabels := Host{Name: "bare", SSH: "bare.example", Provider: &Provider{Script: script}}
+	out, err = RunProvider(context.Background(), noLabels, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("bad output without labels %q: %v", out, err)
+	}
+	if strings.Contains(string(got.Job), `"labels"`) {
+		t.Errorf("provider job without labels should omit labels, got %s", got.Job)
+	}
+	if err := schema.Validate("provider_job", got.Job); err != nil {
+		t.Errorf("provider job without labels failed schema validation: %v\n%s", err, got.Job)
 	}
 
 	failing := filepath.Join(dir, "my fail.sh")

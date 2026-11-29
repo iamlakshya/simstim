@@ -12,14 +12,16 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // Provider lets a host be started and stopped by a script the user writes, so
 // cloud VMs can sleep when idle without tying the tool to any provider.
 //
-// The script is called as `script <action>`, with a JSON job on stdin:
+// The script is called as `script <action>`, with a versioned JSON job on stdin
+// (schema: provider_job):
 //
-//	{"action": "start", "host": {"name": "...", "ssh": "...", "labels": {...}}}
+//	{"v": 1, "action": "start", "host": {"name": "...", "ssh": "...", "labels": {...}}}
 //
 // Actions: start, stop, status. status prints {"state": "running"} or
 // {"state": "stopped"}. A non-zero exit is an error; stderr is shown to the user.
@@ -43,7 +45,10 @@ func RunProvider(ctx context.Context, h Host, action string) ([]byte, error) {
 	if h.Provider == nil || h.Provider.Script == "" {
 		return nil, &UserError{Msg: h.Name + " has no provider script", Hint: brand.Name + " host add " + h.Name + " --provider-script <path>", Code: "no_provider_script"}
 	}
-	job, _ := json.Marshal(map[string]any{"action": action, "host": map[string]any{"name": h.Name, "ssh": h.SSH, "labels": h.Labels}})
+	job, err := json.Marshal(providerJob(h, action))
+	if err != nil {
+		return nil, fmt.Errorf("encode provider job: %w", err)
+	}
 	cmd := exec.CommandContext(ctx, expand(h.Provider.Script), action)
 	cmd.Stdin = bytes.NewReader(job)
 	cmd.Env = append(os.Environ(), brand.Env("HOST")+"="+h.Name, brand.Env("ACTION")+"="+action)
@@ -57,6 +62,18 @@ func RunProvider(ctx context.Context, h Host, action string) ([]byte, error) {
 		return nil, &UserError{Msg: fmt.Sprintf("the provider script could not %s %s: %s", action, h.Name, msg), Hint: "Run " + pathWord(h.Provider.Script) + " " + action + " by hand to see what fails.", Code: "provider_script"}
 	}
 	return out.Bytes(), nil
+}
+
+func providerJob(h Host, action string) schema.ProviderJob {
+	return schema.ProviderJob{
+		V:      schema.Version,
+		Action: action,
+		Host: schema.ProviderJobHost{
+			Name:   h.Name,
+			SSH:    h.SSH,
+			Labels: h.Labels,
+		},
+	}
 }
 
 // wake starts a stopped host through its provider, then waits until SSH works.

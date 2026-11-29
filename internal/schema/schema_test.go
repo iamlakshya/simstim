@@ -247,6 +247,28 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			V: schema.Version, Version: "0.2.0", Protocol: "1.0", Helper: "0.2.0",
 		},
 		"schema_list": schema.Catalog(),
+		"provider_job": schema.ProviderJob{
+			V:      schema.Version,
+			Action: "start",
+			Host: schema.ProviderJobHost{
+				Name:   "my-vps",
+				SSH:    "my-vps",
+				Labels: map[string]string{"zone": "europe-west2-b"},
+			},
+		},
+		"alert_event": schema.AlertEvent{
+			V:     schema.Version,
+			Event: "failed",
+			Host:  "my-vps",
+			Session: schema.AlertEventSession{
+				ID: "q3k7mz2a", Name: "api-tests", Agent: "codex", Dir: "/home/me/src/api",
+			},
+			Time:       now,
+			Detail:     "Proceed?",
+			DetailFrom: "guest",
+			Reason:     "max_run",
+			Summary:    "api-tests on my-vps failed (exit 2)",
+		},
 	}
 	for _, entry := range schema.Registry() {
 		if _, ok := validFixtures[entry.Name]; !ok {
@@ -366,6 +388,14 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		{"host_test", `{"v":1,"host":"box","connect_ms":10,"round_trip_ms":2,"samples":null}`},
 		{"session", `{"v":1,"address":"box/1","host":"box","id":"1","alive":true,"cols":80,"rows":24,"cpu_percent":null}`},
 		{"host_doctor", `{"v":1,"hostname":"box","os":"linux","arch":"amd64","cpus":2,"mem_total":1,"disk_free":1,"version":"0.2.0","user":"dev","agents":{},"checks":[],"memory_max":1,"fixes":null}`},
+		{"provider_job", `{"action":"start","host":{"name":"box","ssh":"box"}}`},
+		{"provider_job", `{"v":2,"action":"start","host":{"name":"box","ssh":"box"}}`},
+		{"provider_job", `{"v":1,"action":"start","host":{"name":"box","ssh":"box","labels":null}}`},
+		{"provider_job", `{"v":1,"action":"start"}`},
+		{"alert_event", `{"event":"failed","host":"box","session":{"id":"1","name":"a","agent":"claude","dir":"/w"},"time":"2026-11-29T10:00:00Z","summary":"s"}`},
+		{"alert_event", `{"v":2,"event":"failed","host":"box","session":{"id":"1","name":"a","agent":"claude","dir":"/w"},"time":"2026-11-29T10:00:00Z","summary":"s"}`},
+		{"alert_event", `{"v":1,"event":"failed","host":"box","session":{"id":"1","name":"a","agent":"claude","dir":"/w"},"time":"2026-11-29T10:00:00Z","exit_code":null,"summary":"s"}`},
+		{"alert_event", `{"v":1,"event":"failed","host":"box","time":"2026-11-29T10:00:00Z","summary":"s"}`},
 	}
 	for _, tc := range invalidCases {
 		if err := schema.Validate(tc.name, []byte(tc.raw)); err == nil {

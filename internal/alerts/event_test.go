@@ -1,12 +1,20 @@
 package alerts
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func TestSummary(t *testing.T) {
@@ -96,4 +104,88 @@ func TestEventDetailFrom(t *testing.T) {
 	if env := strings.Join(walled.env(), "\n"); !strings.Contains(env, brand.Env("DETAIL_FROM")+"=guest") {
 		t.Errorf("walled env lacks DETAIL_FROM=guest:\n%s", env)
 	}
+}
+
+func TestAlertEventMatchesSchema(t *testing.T) {
+	if Version != schema.Version {
+		t.Fatalf("alerts.Version = %d, want schema.Version = %d", Version, schema.Version)
+	}
+	// Keep alerts.Event / alerts.Session JSON fields in lockstep with
+	// schema.AlertEvent / schema.AlertEventSession so drift fails immediately.
+	if got, want := jsonFieldNames(reflect.TypeFor[Event]()), jsonFieldNames(reflect.TypeFor[schema.AlertEvent]()); !slices.Equal(got, want) {
+		t.Errorf("Event JSON fields = %v, schema.AlertEvent fields = %v", got, want)
+	}
+	if got, want := jsonFieldNames(reflect.TypeFor[Session]()), jsonFieldNames(reflect.TypeFor[schema.AlertEventSession]()); !slices.Equal(got, want) {
+		t.Errorf("Session JSON fields = %v, schema.AlertEventSession fields = %v", got, want)
+	}
+
+	at := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	allKinds := append([]string{Test}, Kinds...)
+	for _, kind := range allKinds {
+		for _, withDetail := range []bool{false, true} {
+			ev, err := TestEvent(kind, "/work/repo")
+			if err != nil {
+				t.Fatalf("TestEvent(%q): %v", kind, err)
+			}
+			ev.at = at
+			if kind == NeedsInput && withDetail {
+				ev.DetailFrom = "guest"
+			}
+			if kind == Failed {
+				ev.Signal = "killed"
+			}
+			ev = prepare(ev, "my-vps", &Settings{Detail: withDetail})
+			raw := ev.JSON()
+			if err := schema.Validate("alert_event", raw); err != nil {
+				t.Errorf("%s (detail=%v) failed alert_event validation: %v\n%s", kind, withDetail, err, raw)
+			}
+		}
+	}
+
+	// JSON webhook delivery sends a payload matching alert_event.
+	var webhookBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webhookBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	ws := &webhookSink{d: api.AlertDestination{Type: "webhook", URL: srv.URL, Format: "json"}, client: srv.Client()}
+	code := 2
+	ev := prepare(Event{
+		Event: Failed, Session: Session{ID: "q3k7mz2a", Name: "api-tests", Agent: "codex", Dir: "/work"},
+		ExitCode: &code, Detail: "Proceed?", DetailFrom: "guest", Reason: "stop", at: at,
+	}, "my-vps", &Settings{Detail: true})
+	if _, err := ws.send(context.Background(), ev); err != nil {
+		t.Fatalf("webhookSink.send: %v", err)
+	}
+	if err := schema.Validate("alert_event", webhookBody); err != nil {
+		t.Errorf("webhook JSON body failed alert_event validation: %v\n%s", err, webhookBody)
+	}
+
+	// Command delivery writes one JSON line on stdin matching alert_event.
+	cs := &commandSink{run: "cat", dir: t.TempDir()}
+	out, err := cs.send(context.Background(), ev)
+	if err != nil {
+		t.Fatalf("commandSink.send: %v", err)
+	}
+	if err := schema.Validate("alert_event", []byte(out)); err != nil {
+		t.Errorf("command stdin failed alert_event validation: %v\n%s", err, out)
+	}
+}
+
+func jsonFieldNames(t reflect.Type) []string {
+	var names []string
+	for f := range t.Fields() {
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }

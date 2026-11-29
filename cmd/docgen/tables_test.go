@@ -38,4 +38,9 @@ func TestSchemasPageListsEverySchema(t *testing.T) {
 			t.Errorf("schemas page missing $id %q for %q", entry.ID(), entry.Name)
 		}
 	}
+	for _, want := range []string{"### `provider_job.host`", "### `alert_event.session`"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("schemas page missing nested section %q", want)
+		}
+	}
 }

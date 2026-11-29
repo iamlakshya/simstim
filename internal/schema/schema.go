@@ -167,7 +167,13 @@ var entries = []Entry{
 		"Client version, bridge protocol version and embedded helper version."),
 	entryFor[SchemaCatalog]("schema_list", "Schema catalogue", ShapeObject,
 		[]string{"api schema"},
-		"Index of all registered machine-readable output schemas."),
+		"Index of all registered machine-readable output and exec-contract schemas."),
+	entryFor[ProviderJob]("provider_job", "Provider script job", ShapeObject,
+		[]string{"provider script (stdin)"},
+		"JSON job written to a host provider script's stdin for start, stop or status."),
+	entryFor[AlertEvent]("alert_event", "Alert event", ShapeObject,
+		[]string{"alert command (stdin)", "alert webhook (json)"},
+		"JSON event sent to an alert command on stdin or a JSON webhook by HTTP POST."),
 }
 
 func entryFor[T any](name, title, topLevel string, commands []string, summary string) Entry {
