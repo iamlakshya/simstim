@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 // How the bundle matches (decision 0025). A plain search and replace would
@@ -107,10 +109,19 @@ func tokenEnd(b []byte, end int) bool {
 
 // Scrub replaces the values that s knows in b, the text of one file.
 func (s *Scrubber) Scrub(b []byte) []byte {
-	for _, pass := range []func([]byte) []byte{s.replaceKeys, s.replaceFingerprints, s.replaceEmails, s.replaceHomes,
+	for _, pass := range []func([]byte) []byte{s.replaceSecrets, s.replaceKeys, s.replaceFingerprints, s.replaceEmails, s.replaceHomes,
 		s.replaceFolders, s.replaceTSNet, s.replaceAddrs, s.replacePhrases, s.replaceTokens} {
 		b = pass(b)
 	}
+	return b
+}
+
+// replaceSecrets replaces literal known secret values and well-known credential
+// token shapes from secrets-patterns.toml using the same shared redact
+// functions as `logs`.
+func (s *Scrubber) replaceSecrets(b []byte) []byte {
+	b, n := redact.Text(b, s.secrets)
+	s.counts[KindSecret] += n
 	return b
 }
 

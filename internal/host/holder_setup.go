@@ -17,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 const (
@@ -28,17 +29,18 @@ const (
 	maxGuestSetupLines         = 1000
 	maxGuestSetupBytes         = 256 << 10
 	guestSetupFlushInterval    = 60 * time.Millisecond
-	setupOutputDrainGrace      = 250 * time.Millisecond
+	setupOutputDrainGrace      = time.Second
 )
 
 // holderSetup holds the status and output pipe state for a setup or resume
 // hook running before the agent in startArgvWithPipes.
 type holderSetup struct {
-	statusR *os.File
-	outR    *os.File
-	hook    string
-	kind    string
-	done    chan struct{}
+	statusR     *os.File
+	outR        *os.File
+	hook        string
+	kind        string
+	done        chan struct{}
+	secretRules []redact.Rule
 }
 
 // prepareStartCommand builds the command argv and optional status (fd 3) and
@@ -85,11 +87,27 @@ func holderHookVars(m *Manifest, g *guestConfig) (kind string, vars []string) {
 	return kind, hookVars(m, resuming)
 }
 
+func (h *Holder) captureSetupSecrets() {
+	if h.setup.outR == nil || len(h.secretEnv) == 0 {
+		return
+	}
+	vals := make([]string, 0, len(h.secretEnv))
+	for _, kv := range h.secretEnv {
+		if _, v, ok := strings.Cut(kv, "="); ok && v != "" {
+			vals = append(vals, v)
+		}
+	}
+	h.setup.secretRules = redact.BuildRules(vals, redact.Placeholder)
+	clear(vals)
+}
+
 func (h *Holder) closeSetupReaders() {
 	closeFile(h.setup.statusR)
 	closeFile(h.setup.outR)
 	h.setup.statusR = nil
 	h.setup.outR = nil
+	redact.ClearRules(h.setup.secretRules)
+	h.setup.secretRules = nil
 }
 
 func (h *Holder) abortSetupPipes(statusW, outW *os.File) {
@@ -121,14 +139,17 @@ func closeFile(f *os.File) {
 // before startup.
 func (h *Holder) startSetupWatch() {
 	sr, or := h.setup.statusR, h.setup.outR
+	rules := h.setup.secretRules
+	h.setup.secretRules = nil
 	if sr == nil && or == nil {
+		redact.ClearRules(rules)
 		return
 	}
 	hook, kind := h.setup.hook, h.setup.kind
 	h.setup.statusR, h.setup.outR = nil, nil
 	done := make(chan struct{})
 	h.setup.done = done
-	go h.watchSetup(sr, or, hook, kind, done)
+	go h.watchSetup(sr, or, hook, kind, rules, done)
 }
 
 // waitSetupWatch waits for the setup goroutines to finish draining setup
@@ -143,9 +164,10 @@ func (h *Holder) waitSetupWatch() {
 	}
 }
 
-func (h *Holder) watchSetup(statusR, outR *os.File, hook, kind string, done chan struct{}) {
+func (h *Holder) watchSetup(statusR, outR *os.File, hook, kind string, secretRules []redact.Rule, done chan struct{}) {
 	defer close(done)
 	defer closeFile(statusR)
+	defer redact.ClearRules(secretRules)
 
 	var outDone chan struct{}
 	var closeOutOnce sync.Once
@@ -157,7 +179,7 @@ func (h *Holder) watchSetup(statusR, outR *os.File, hook, kind string, done chan
 		go func() {
 			defer close(outDone)
 			defer closeOut()
-			h.watchSetupOutput(outR)
+			h.watchSetupOutput(outR, secretRules)
 		}()
 	}
 
@@ -201,8 +223,8 @@ func readSetupExitCode(r *os.File) (int, bool) {
 	return code, true
 }
 
-func (h *Holder) watchSetupOutput(r *os.File) {
-	sink := h.newSetupLogSink()
+func (h *Holder) watchSetupOutput(r *os.File, secretRules []redact.Rule) {
+	sink := h.newSetupLogSink(secretRules)
 	defer sink.close()
 
 	buf := make([]byte, 4096)
@@ -235,10 +257,11 @@ func appendSetupCRLF(in []byte, prevCR *bool) []byte {
 }
 
 type setupLogSink struct {
-	h        *Holder
-	guest    bool
-	partial  []byte
-	maxBytes int64
+	h           *Holder
+	guest       bool
+	partial     []byte
+	maxBytes    int64
+	secretRules []redact.Rule
 
 	mu         sync.Mutex
 	file       *holderLog
@@ -252,8 +275,8 @@ type setupLogSink struct {
 	closed     bool
 }
 
-func (h *Holder) newSetupLogSink() *setupLogSink {
-	s := &setupLogSink{h: h, guest: h.isGuest(), maxBytes: holderLogMax}
+func (h *Holder) newSetupLogSink(secretRules []redact.Rule) *setupLogSink {
+	s := &setupLogSink{h: h, guest: h.isGuest(), maxBytes: holderLogMax, secretRules: secretRules}
 	if s.guest {
 		s.maxBytes = maxGuestSetupBytes
 		return s
@@ -301,6 +324,8 @@ func (s *setupLogSink) recordLine(raw string) {
 	if strings.TrimSpace(cleaned) == "" {
 		return
 	}
+	redacted, _ := redact.Text([]byte(cleaned), s.secretRules)
+	cleaned = string(redacted)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.truncated {

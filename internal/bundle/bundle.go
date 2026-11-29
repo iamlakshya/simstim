@@ -172,6 +172,9 @@ func (b *builder) write(ctx context.Context) (*Result, error) {
 		}
 	}()
 	b.a, b.s = a, NewScrubber(b.vals)
+	clear(b.vals.Secrets)
+	b.vals.Secrets = nil
+	defer b.s.Clear()
 	if err := b.fill(ctx, now); err != nil {
 		return nil, err
 	}

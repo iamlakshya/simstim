@@ -19,3 +19,10 @@ var PresetsTOML []byte
 //
 //go:embed classify.toml
 var ClassifyTOML []byte
+
+// SecretPatternsTOML holds the embedded credential token shapes table
+// (secrets-patterns.toml), shared by egress, session logs and debug bundles
+// (decision 0064: one source of truth).
+//
+//go:embed secrets-patterns.toml
+var SecretPatternsTOML []byte

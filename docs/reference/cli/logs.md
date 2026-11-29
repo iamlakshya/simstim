@@ -10,7 +10,7 @@ Show or follow a session's host-side logs.
 simstim logs [<host>/<session>|-] [flags]
 ```
 
-Merges a session's host-side process, sandbox and setup logs, redacted as in a debug bundle, without showing the agent's own output. Works on running, stopped and ended sessions. Filter by time window with `--since`, watch new lines live with `--follow`, or format machine output with `--json` (`--follow` `--json` prints one compact JSON object per line). Without a session, and at a terminal, it lets you pick one from a list. It does not wake a stopped host.
+Merges a session's host-side process, sandbox and setup logs without showing the agent's own output. Redacts alert destination credentials, session and host secret values (raw, JSON-escaped and URL-escaped), and well-known token shapes (such as GitHub, Anthropic, OpenAI, AWS, Stripe, Slack and PEM keys) using the same rules as debug bundles. Works on running, stopped and ended sessions. Filter by time window with `--since`, watch new lines live with `--follow`, or format machine output with `--json` (`--follow` `--json` prints one compact JSON object per line). Without a session, and at a terminal, it lets you pick one from a list. It does not wake a stopped host.
 
 ## Examples
 

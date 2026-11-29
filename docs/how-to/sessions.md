@@ -245,7 +245,7 @@ Add `--notify` with `--follow` to show native desktop notifications (`osascript`
 
 ## Read a session's host-side logs
 
-`logs` merges a session's `holder.log`, `supervisor.log` and `setup.log` (when present) from the host without an SSH login, redacted as in a debug bundle. It works on running, stopped and ended sessions, and it never shows the agent's own output:
+`logs` merges a session's `holder.log`, `supervisor.log` and `setup.log` (when present) from the host without an SSH login. It works on running, stopped and ended sessions, and it never shows the agent's own output:
 
 <!-- test: help (needs a host) -->
 ```sh
@@ -255,6 +255,12 @@ simstim logs my-server/app --follow --json
 ```
 
 Use `--since` with a duration (such as `30m` or `1h`) or an RFC 3339 timestamp. With `--follow --json`, each log entry prints as one compact JSON object per line ([`session_log`](../reference/schemas.md#session_log)).
+
+Both the host and the client redact logs before printing (in plain text, `--json` and `--follow`):
+
+- **Alert destination credentials** and HTTP error bodies from the host's `alerts.toml` become `(hidden)` (alert URLs keep only their scheme and host).
+- **Session and host secret values** given to the session (exposed or bound, host-held subscription logins, and any `[secrets]` values resolved for that host on your laptop) become `<secret>` in raw, JSON-escaped and URL-escaped forms. Setup script output is redacted before it is written to `setup.log`.
+- **Well-known token shapes** (GitHub, GitLab, npm, PyPI, crates.io, Anthropic, OpenAI, Stripe, AWS, Slack and PEM private keys) become `<secret:<type>>`, such as `<secret:github-pat>`, using the same shared rules as [debug bundles](debug-a-session.md#what-the-bundle-replaces).
 
 ## Old names
 

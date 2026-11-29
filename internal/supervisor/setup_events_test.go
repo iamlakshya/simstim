@@ -1,10 +1,12 @@
 package supervisor
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"net"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 func TestApplyGuestSetupOutputWritesSetupLogAndRejectsPostSetupForge(t *testing.T) {
@@ -250,5 +253,108 @@ func TestCtlReadLoopSetupBurstDoesNotDropSetupOrEnded(t *testing.T) {
 	}
 	if strings.Contains(text, "POST_SETUP_FORGED_LINE") {
 		t.Errorf("setup.log accepted post-setup forged line after burst")
+	}
+}
+
+func TestSupervisorRedactsSetupOutputAndHandleRedact(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_STATE_HOME", tmp)
+	t.Setenv("XDG_DATA_HOME", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", tmp)
+
+	id := "suo56789"
+	const exposedVal = "dummy-secret-4242"
+	const escapedVal = `Tok+1/2=A&b<"C"`
+	ghp := "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+	ant := "sk-ant-" + "api03-" + strings.Repeat("Ab12_cd34-", 8) + "Ab12_cd34X"
+
+	m := &host.Manifest{Schema: 1, ID: id, Name: "sec-sup", Agent: host.AgentInfo{Kind: "shell"}}
+	sess := &sandboxSession{id: id, m: m, setupPending: true}
+	s := &Supervisor{
+		id:       id,
+		m:        m,
+		sessions: map[string]*sandboxSession{id: sess},
+	}
+	s.rememberSecretMap(map[string]api.Secret{
+		"LOGCHK_DUMMY": exposedVal,
+		"ESCAPED":      escapedVal,
+	})
+	defer s.clearSecretRules()
+
+	jsonEsc, _ := json.Marshal(escapedVal)
+	urlEsc := url.QueryEscape(escapedVal)
+	now := time.Date(2026, 11, 29, 17, 30, 0, 0, time.UTC)
+
+	s.mu.Lock()
+	s.applyGuestSetupOutput(sess, guest.Event{
+		Type:    "setup_output",
+		Session: id,
+		Lines: []string{
+			"env value: " + exposedVal,
+			"json=" + string(jsonEsc) + " url=" + urlEsc,
+			"token " + ghp,
+			"key " + ant,
+		},
+	}, now)
+	sess.closeSetupLog()
+	s.mu.Unlock()
+
+	rawLog, err := os.ReadFile(paths.SetupLog(id))
+	if err != nil {
+		t.Fatalf("read setup.log: %v", err)
+	}
+	logText := string(rawLog)
+	for _, leak := range []string{exposedVal, escapedVal, urlEsc, ghp, ant} {
+		if strings.Contains(logText, leak) {
+			t.Errorf("supervisor setup.log leaked %q:\n%s", leak, logText)
+		}
+	}
+	for _, want := range []string{
+		redact.Placeholder,
+		redact.PlaceholderForPattern("github-pat"),
+		redact.PlaceholderForPattern("anthropic-api-key"),
+	} {
+		if !strings.Contains(logText, want) {
+			t.Errorf("supervisor setup.log missing %q:\n%s", want, logText)
+		}
+	}
+
+	// Verify the fullPeer-only "redact" socket handler redacts lines without
+	// returning any raw secret value.
+	var respBuf bytes.Buffer
+	argsBytes, _ := json.Marshal(host.RedactRequest{
+		Lines: []string{
+			"msg with " + exposedVal + " and " + urlEsc,
+			"tok " + ghp + " " + ant,
+		},
+	})
+	s.handleRedact(proto.NewWriter(&respBuf), proto.Request{ID: 7, Op: "redact", Args: argsBytes})
+	f, err := proto.Read(bufio.NewReader(&respBuf))
+	if err != nil {
+		t.Fatalf("read redact response: %v", err)
+	}
+	var resp proto.Response
+	if err := json.Unmarshal(f.Payload, &resp); err != nil || !resp.OK {
+		t.Fatalf("handleRedact response = %+v err=%v", resp, err)
+	}
+	var rep host.RedactReply
+	if err := json.Unmarshal(resp.Result, &rep); err != nil || len(rep.Lines) != 2 {
+		t.Fatalf("handleRedact decoded = %+v err=%v", rep, err)
+	}
+	joined := strings.Join(rep.Lines, "\n")
+	for _, leak := range []string{exposedVal, escapedVal, urlEsc, ghp, ant} {
+		if strings.Contains(joined, leak) {
+			t.Errorf("handleRedact leaked %q:\n%s", leak, joined)
+		}
+	}
+	for _, want := range []string{
+		redact.Placeholder,
+		redact.PlaceholderForPattern("github-pat"),
+		redact.PlaceholderForPattern("anthropic-api-key"),
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("handleRedact missing %q:\n%s", want, joined)
+		}
 	}
 }

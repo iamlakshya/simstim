@@ -23,6 +23,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/redact"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
@@ -105,6 +106,7 @@ type Supervisor struct {
 	earlyEvents          []guest.Event
 	setupOutputEvents    int
 	lifecycleExemptCount int
+	secretRules          []redact.Rule
 	dirty                bool
 	ended                bool
 	stopping             bool

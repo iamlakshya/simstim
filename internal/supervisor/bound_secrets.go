@@ -293,6 +293,7 @@ func (s *Supervisor) armHostSubscription() string {
 		s.log.Warn("host subscription login unavailable", "err", err)
 		return fmt.Sprintf("ChatGPT sign-in could not be loaded on the host (%s). Try: run %s agents login codex <host> or configure CODEX_AUTH_JSON.", err.Error(), brand.Name)
 	}
+	s.rememberBoundCredential(cred)
 	if s.egress == nil {
 		return ""
 	}
@@ -392,6 +393,7 @@ func (s *Supervisor) handleArm(w *proto.Writer, req proto.Request) {
 		return
 	}
 	defer clear(msg.Env)
+	s.rememberSecretMap(msg.Env)
 
 	boundMap := s.boundSecretMap()
 	sshSet := s.sshKeySet()

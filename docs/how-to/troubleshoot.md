@@ -88,7 +88,7 @@ simstim logs my-server/app --follow
 simstim logs my-server/app --follow --json
 ```
 
-`logs` merges the session's `holder.log`, `supervisor.log` and `setup.log` (when present) in time order, redacted with the same alert-secret rules as a debug bundle. It works on running, stopped and ended sessions, and it never shows the agent's own output.
+`logs` merges the session's `holder.log`, `supervisor.log` and `setup.log` (when present) in time order. It works on running, stopped and ended sessions, and it never shows the agent's own output. Before printing (in plain text, `--json` and `--follow`), the host and the client redact alert destination credentials as `(hidden)`, session and host `[secrets]` values (raw, JSON-escaped and URL-escaped) as `<secret>`, and well-known token shapes (such as GitHub, Anthropic, OpenAI, AWS, Stripe, Slack and PEM private keys) as `<secret:<type>>`, sharing the same rules as [debug bundles](debug-a-session.md#what-the-bundle-replaces).
 
 On the host itself, those logs live in `~/.local/state/simstim/sessions/<id>/` (`holder.log`, `supervisor.log` for walled sessions, and `setup.log` when a setup or resume script runs). Each line of `holder.log` and `supervisor.log` is one event: the time, a level (`INFO`, `WARN` or `ERROR`), a short message, and its details as `key=value` pairs:
 

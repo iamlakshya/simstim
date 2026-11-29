@@ -91,6 +91,18 @@ func MissingSecretsNote(names []string, restored bool) string {
 // SecretsPayload is the JSON payload of the "secrets" request on a session socket.
 type SecretsPayload = secretsMsg
 
+// RedactRequest is the JSON payload of the fullPeer-only "redact" request sent
+// by the host bridge to a running supervisor so session logs redact any
+// in-memory session secrets without exposing raw secret values over the socket.
+type RedactRequest struct {
+	Lines []string `json:"lines"`
+}
+
+// RedactReply is the reply to a "redact" request on a session socket.
+type RedactReply struct {
+	Lines []string `json:"lines"`
+}
+
 // SocketsState is the reply to the "sockets" op that host doctor sends.
 type SocketsState = socketsState
 

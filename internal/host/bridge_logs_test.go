@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 func TestBridgeSessionLogsMergesRedactsAndFilters(t *testing.T) {
@@ -303,5 +305,127 @@ func appendLine(t *testing.T, path, line string) {
 	defer f.Close()
 	if _, err := f.WriteString(line); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSetupLogSinkAndBridgeLogsRedactSecretsAndTokenShapes(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_STATE_HOME", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", tmp)
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("XDG_DATA_HOME", tmp)
+
+	id := api.NewSessionID()
+	const exposedVal = "dummy-secret-4242"
+	const escapedVal = `Tok+1/2=A&b<"C"`
+	ghp := "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+	ant := "sk-ant-" + "api03-" + strings.Repeat("Ab12_cd34-", 8) + "Ab12_cd34X"
+
+	// 1. Setup log sink redacts exposed secrets (raw/JSON/URL) and token shapes
+	// before writing a single byte to setup.log on disk.
+	h := &Holder{
+		id:        id,
+		secretEnv: []string{"LOGCHK_DUMMY=" + exposedVal, "ESC=" + escapedVal},
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.setup.outR = outR
+	h.captureSetupSecrets()
+	rules := h.setup.secretRules
+	h.setup.secretRules = nil
+	_ = outR.Close()
+	_ = outW.Close()
+
+	sink := h.newSetupLogSink(rules)
+	jsonEsc, _ := json.Marshal(escapedVal)
+	urlEsc := url.QueryEscape(escapedVal)
+	sink.write([]byte("env value: " + exposedVal + "\n"))
+	sink.write([]byte("json=" + string(jsonEsc) + " url=" + urlEsc + "\n"))
+	sink.write([]byte("token " + ghp + "\n"))
+	sink.write([]byte("key " + ant + "\n"))
+	sink.close()
+	redact.ClearRules(rules)
+
+	onDisk, err := os.ReadFile(paths.SetupLog(id))
+	if err != nil {
+		t.Fatalf("read setup.log: %v", err)
+	}
+	diskStr := string(onDisk)
+	for _, leak := range []string{exposedVal, escapedVal, urlEsc, ghp, ant} {
+		if strings.Contains(diskStr, leak) {
+			t.Errorf("setup.log on disk leaked %q:\n%s", leak, diskStr)
+		}
+	}
+	for _, want := range []string{
+		redact.Placeholder,
+		redact.PlaceholderForPattern("github-pat"),
+		redact.PlaceholderForPattern("anthropic-api-key"),
+	} {
+		if !strings.Contains(diskStr, want) {
+			t.Errorf("setup.log missing %q:\n%s", want, diskStr)
+		}
+	}
+
+	// 2. Host-side bridge logs also redacts token shapes and host-held Codex
+	// subscription tokens even in older or externally written log files.
+	const subAccess = "codex-host-access-secret-9999"
+	codexDir := filepath.Join(tmp, ".codex")
+	if err := os.MkdirAll(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"tokens":{"access_token":"`+subAccess+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manifest{
+		Schema: 1, ID: id, Name: "codex-sec", Agent: AgentInfo{Kind: "codex"}, Cwd: "/work",
+		CreatedAt: time.Now().UTC(),
+		Status:    Status{State: StateStopped, Since: time.Now().UTC()},
+		Wall:      &WallRecord{Level: api.LevelProcess, Driver: "process", SubscriptionAuth: "host"},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	writeSessionLogFixture(t, paths.HolderLog(id),
+		"time="+time.Now().UTC().Format(time.RFC3339)+" level=WARN msg=\"leaked "+subAccess+" and "+ghp+" and "+ant+"\"\n")
+
+	_, br, bw := startBridgePipe(t)
+	rawArgs, _ := json.Marshal(api.SessionLogsArgs{ID: id})
+	if err := bw.WriteJSON(proto.TRequest, proto.Request{ID: 1, Op: api.OpLogs, Args: rawArgs}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := proto.Read(br)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp proto.Response
+	if err := json.Unmarshal(f.Payload, &resp); err != nil || !resp.OK {
+		t.Fatalf("logs resp = %+v err=%v", resp, err)
+	}
+	var gotLogs api.SessionLogsResult
+	if err := json.Unmarshal(resp.Result, &gotLogs); err != nil {
+		t.Fatalf("unmarshal SessionLogsResult: %v", err)
+	}
+	var msgBuf strings.Builder
+	for _, e := range gotLogs.Entries {
+		msgBuf.WriteString(e.Message)
+		msgBuf.WriteByte('\n')
+	}
+	body := msgBuf.String()
+	for _, leak := range []string{subAccess, ghp, ant} {
+		if strings.Contains(body, leak) {
+			t.Errorf("bridge logs leaked %q:\n%s", leak, body)
+		}
+	}
+	for _, want := range []string{
+		redact.Placeholder,
+		redact.PlaceholderForPattern("github-pat"),
+		redact.PlaceholderForPattern("anthropic-api-key"),
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("bridge logs missing %q:\n%s", want, body)
+		}
 	}
 }

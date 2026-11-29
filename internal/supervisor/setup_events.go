@@ -107,6 +107,7 @@ func (s *Supervisor) applyGuestSetupOutput(sess *sandboxSession, ev guest.Event,
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
+		line = s.redactSetupLineLocked(line)
 		entry := ts + " " + line + "\n"
 		if sess.setupLogLines >= maxSupervisorSetupLogLines || sess.setupLogBytes+int64(len(entry)) > maxSupervisorSetupLogBytes {
 			sess.setupLogTruncated = true

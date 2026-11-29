@@ -240,6 +240,8 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 		s.handlePortRevoke(w, req)
 	case "usage":
 		s.handleUsage(w, req)
+	case "redact":
+		s.handleRedact(w, req)
 	case "policy.reload":
 		s.handlePolicyReload(w, req)
 	case api.OpPolicyLs:

@@ -11,6 +11,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -18,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 const (
@@ -50,12 +52,14 @@ func (b *bridge) handleSessionLogs(req proto.Request) {
 		return
 	}
 	sources := sessionLogSources(m)
-	secrets := alertSecrets()
+	secrets := sessionHostSecrets(m)
+	defer redact.ClearRules(secrets)
 	entries, _, err := readSessionLogEntries(sources, secrets, since, args.Limit)
 	if err != nil {
 		b.reply(req.ID, nil, err)
 		return
 	}
+	redactEntriesWithSupervisor(m, entries)
 	b.reply(req.ID, api.SessionLogsResult{Session: m.ID, Entries: entries}, nil)
 }
 
@@ -73,12 +77,14 @@ func (b *bridge) serveSessionLogsWatch(req proto.Request, r *bufio.Reader, out i
 		return false
 	}
 	sources := sessionLogSources(m)
-	secrets := alertSecrets()
+	secrets := sessionHostSecrets(m)
+	defer redact.ClearRules(secrets)
 	entries, states, err := readSessionLogEntries(sources, secrets, since, args.Limit)
 	if err != nil {
 		b.reply(req.ID, nil, err)
 		return false
 	}
+	redactEntriesWithSupervisor(m, entries)
 	if err := b.w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true}); err != nil {
 		return true
 	}
@@ -116,7 +122,7 @@ func (b *bridge) serveSessionLogsWatch(req proto.Request, r *bufio.Reader, out i
 		_ = paths.EnsurePrivateDir(dir)
 		dirs = append(dirs, dir)
 	}
-	b.streamSessionLogsFollow(cliLink, st, states, dirs, secrets, since)
+	b.streamSessionLogsFollow(cliLink, st, m, states, dirs, secrets, since)
 	return true
 }
 
@@ -158,7 +164,7 @@ type sessionLogTailState struct {
 	partial  []byte
 }
 
-func readSessionLogEntries(sources []sessionLogSource, secrets []alertValue, since time.Time, limit int) ([]api.SessionLogEntry, []*sessionLogTailState, error) {
+func readSessionLogEntries(sources []sessionLogSource, secrets []redact.Rule, since time.Time, limit int) ([]api.SessionLogEntry, []*sessionLogTailState, error) {
 	if limit <= 0 || limit > maxSessionLogEntries {
 		limit = maxSessionLogEntries
 	}
@@ -197,7 +203,7 @@ func readSessionLogEntries(sources []sessionLogSource, secrets []alertValue, sin
 	return entries, states, nil
 }
 
-func readSessionLogFile(path string, src sessionLogSource, secrets []alertValue, since, lastTime time.Time, seq *int) (recs []mergedLogRecord, outTime time.Time, offset int64, inode uint64, err error) {
+func readSessionLogFile(path string, src sessionLogSource, secrets []redact.Rule, since, lastTime time.Time, seq *int) (recs []mergedLogRecord, outTime time.Time, offset int64, inode uint64, err error) {
 	f, err := diag.OpenPlain(path)
 	if err != nil {
 		// Missing or non-regular files (such as supervisor.log on an unwalled
@@ -239,7 +245,7 @@ func readSessionLogFile(path string, src sessionLogSource, secrets []alertValue,
 	return recs, outTime, offset, inode, nil
 }
 
-func decodeSessionLogLine(raw []byte, src sessionLogSource, secrets []alertValue, since, lastTime, fallbackTime time.Time, seq *int) (mergedLogRecord, time.Time, bool) {
+func decodeSessionLogLine(raw []byte, src sessionLogSource, secrets []redact.Rule, since, lastTime, fallbackTime time.Time, seq *int) (mergedLogRecord, time.Time, bool) {
 	if len(raw) > maxSessionLogLineBytes {
 		raw = raw[:maxSessionLogLineBytes]
 	}
@@ -284,7 +290,7 @@ func sortMergedLogRecords(recs []mergedLogRecord) {
 	})
 }
 
-func (b *bridge) streamSessionLogsFollow(cliLink *link.Session, st *link.Stream, states []*sessionLogTailState, dirs []string, secrets []alertValue, since time.Time) {
+func (b *bridge) streamSessionLogsFollow(cliLink *link.Session, st *link.Stream, m *Manifest, states []*sessionLogTailState, dirs []string, secrets []redact.Rule, since time.Time) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -309,8 +315,13 @@ func (b *bridge) streamSessionLogsFollow(cliLink *link.Session, st *link.Stream,
 			return nil
 		}
 		sortMergedLogRecords(batch)
-		for _, rec := range batch {
-			if err := writeSessionLogFrame(st, rec.entry); err != nil {
+		entries := make([]api.SessionLogEntry, len(batch))
+		for i, rec := range batch {
+			entries[i] = rec.entry
+		}
+		redactEntriesWithSupervisor(m, entries)
+		for _, e := range entries {
+			if err := writeSessionLogFrame(st, e); err != nil {
 				return err
 			}
 		}
@@ -319,7 +330,7 @@ func (b *bridge) streamSessionLogsFollow(cliLink *link.Session, st *link.Stream,
 	_ = watchLogDirs(ctx, dirs, drainAll)
 }
 
-func (s *sessionLogTailState) drain(secrets []alertValue, since time.Time) []mergedLogRecord {
+func (s *sessionLogTailState) drain(secrets []redact.Rule, since time.Time) []mergedLogRecord {
 	f, err := diag.OpenPlain(s.src.path)
 	if err != nil {
 		return nil
@@ -380,4 +391,93 @@ func writeSessionLogFrame(st *link.Stream, e api.SessionLogEntry) error {
 		return fmt.Errorf("write session log frame: %w", err)
 	}
 	return nil
+}
+
+type logFieldSlot struct {
+	entry int
+	key   string
+}
+
+// redactEntriesWithSupervisor asks a running walled session's supervisor to
+// redact entries against its in-memory session secrets without exposing raw
+// secret values over the socket.
+func redactEntriesWithSupervisor(m *Manifest, entries []api.SessionLogEntry) {
+	if m == nil || !isWalled(m) || len(entries) == 0 {
+		return
+	}
+	supID := m.ID
+	if m.SandboxOf != "" && validID(m.SandboxOf) {
+		supID = m.SandboxOf
+	}
+	if !alive(supID) {
+		return
+	}
+	lines, slots := collectLogRedactionSlots(entries)
+	const maxBatchLines = 256
+	const maxBatchBytes = 256 << 10
+	for start := 0; start < len(lines); {
+		end := nextLogRedactBatchEnd(lines, start, maxBatchLines, maxBatchBytes)
+		if !applySupervisorRedactionBatch(supID, entries, lines[start:end], slots[start:end]) {
+			return
+		}
+		start = end
+	}
+}
+
+func collectLogRedactionSlots(entries []api.SessionLogEntry) ([]string, []logFieldSlot) {
+	var lines []string
+	var slots []logFieldSlot
+	for i := range entries {
+		if entries[i].Message != "" {
+			lines = append(lines, entries[i].Message)
+			slots = append(slots, logFieldSlot{entry: i})
+		}
+		if len(entries[i].Fields) == 0 {
+			continue
+		}
+		keys := make([]string, 0, len(entries[i].Fields))
+		for k := range entries[i].Fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if v := entries[i].Fields[k]; v != "" {
+				lines = append(lines, v)
+				slots = append(slots, logFieldSlot{entry: i, key: k})
+			}
+		}
+	}
+	return lines, slots
+}
+
+func nextLogRedactBatchEnd(lines []string, start, maxLines, maxBytes int) int {
+	end, batchBytes := start, 0
+	for end < len(lines) && end-start < maxLines {
+		if end > start && batchBytes+len(lines[end]) > maxBytes {
+			break
+		}
+		batchBytes += len(lines[end])
+		end++
+	}
+	return end
+}
+
+func applySupervisorRedactionBatch(supID string, entries []api.SessionLogEntry, lines []string, slots []logFieldSlot) bool {
+	raw, err := HolderRequest(supID, "redact", RedactRequest{Lines: lines}, 2*time.Second)
+	if err != nil {
+		return false
+	}
+	var rep RedactReply
+	if json.Unmarshal(raw, &rep) != nil || len(rep.Lines) != len(slots) {
+		return false
+	}
+	for i, redacted := range rep.Lines {
+		slot := slots[i]
+		if slot.key == "" {
+			entries[slot.entry].Message = redacted
+		} else {
+			entries[slot.entry].Fields[slot.key] = redacted
+		}
+	}
+	return true
 }

@@ -102,6 +102,7 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 			s.closeChildSockets()
 			s.closeSocket()
 			<-s.acceptDone
+			s.clearSecretRules()
 			return
 		}
 		if stopReason != "" {
@@ -120,6 +121,7 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 			s.closeChildSockets()
 			s.closeSocket()
 			<-s.acceptDone
+			s.clearSecretRules()
 			return
 		}
 	}
@@ -167,6 +169,7 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 	s.closeChildSockets()
 	s.closeSocket()
 	<-s.acceptDone
+	s.clearSecretRules()
 }
 
 // applyStopToManifest updates a primary or child session manifest according to

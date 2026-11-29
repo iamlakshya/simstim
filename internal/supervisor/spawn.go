@@ -57,6 +57,7 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 		return
 	}
 	defer clear(payload.SecretEnv)
+	s.rememberSecretEnv(payload.SecretEnv)
 
 	cm := payload.Manifest
 	if cm.ID == "" || len(cm.Agent.Argv) == 0 {

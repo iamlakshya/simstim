@@ -39,6 +39,7 @@ func (s *Supervisor) secretsBeforeStart(restored bool) (secretEnv, notes []strin
 		notes = append(notes, host.MissingSecretsNote(want, restored))
 		return nil, notes
 	}
+	s.rememberSecretMap(received)
 	exposedEnv, err := s.splitAndArmSecrets(want, received)
 	if err != nil {
 		s.log.Error("arm bound secrets failed", "err", err)
@@ -180,6 +181,7 @@ func (s *Supervisor) finishSandboxExit(ex Exit) {
 	s.closeChildSockets()
 	s.closeSocket()
 	<-s.acceptDone
+	s.clearSecretRules()
 }
 
 func (s *Supervisor) finishLinkClosed() {

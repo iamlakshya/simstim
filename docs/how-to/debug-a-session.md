@@ -170,8 +170,10 @@ Before a file goes into the archive, the bundle replaces the private values that
 | Email addresses | `<email>` |
 | SSH keys: fingerprints, identity files, and the names that `ssh -v` gives keys | `<fingerprint>`, `<key-1>` |
 | The tokens, addresses, header values and commands of the host's alerts file, and the body of each HTTP error that an alert met | `(hidden)` |
+| Session and host `[secrets]` values resolved on this laptop, in raw, JSON-escaped and URL-escaped forms | `<secret>` |
+| Well-known credential token shapes (GitHub, GitLab, npm, PyPI, crates.io, Anthropic, OpenAI, Stripe, AWS, Slack and PEM private keys) | `<secret:<type>>` |
 
-The host replaces the values of its alerts file itself, so they never leave it. The client replaces the rest. In the `ssh -v` log, the bundle leaves out each line that can hold an environment variable's value or a proxy's command. It also replaces the path of each SSH config file and each `known_hosts` file, but the usual ones in `~/.ssh` and `/etc/ssh`, and the client's own. A file kept in a project's folder names the project.
+The host replaces the values of its alerts file and well-known token shapes before files leave the host. The client replaces the rest, and checks again that no known secret value or token shape remains. `simstim logs` uses the same secret-value and token-shape redaction rules. In the `ssh -v` log, the bundle leaves out each line that can hold an environment variable's value or a proxy's command. It also replaces the path of each SSH config file and each `known_hosts` file, but the usual ones in `~/.ssh` and `/etc/ssh`, and the client's own. A file kept in a project's folder names the project.
 
 The bundle matches whole names and whole paths. So a session called `api` changes `session=api`, but not `internal/api`. A host's, a user's or the laptop's name is replaced inside a longer name too, as in `prod-my-vps` or `my-vps.internal`. A session's folder, or a key's path, is replaced where it starts a longer name, as in `~/src/app-old` or `~/.ssh/work-cert`.
 

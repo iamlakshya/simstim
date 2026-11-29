@@ -22,12 +22,15 @@ func logsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "logs [<host>/<session>|-]",
 		Short: "Show or follow a session's host-side logs",
-		Long: "Merges a session's host-side process, sandbox and setup logs, redacted as in a debug\n" +
-			"bundle, without showing the agent's own output. Works on running, stopped and ended\n" +
-			"sessions. Filter by time window with --since, watch new lines live with --follow, or\n" +
-			"format machine output with --json (--follow --json prints one compact JSON object per\n" +
-			"line). Without a session, and at a terminal, it lets you pick one from a list. It does\n" +
-			"not wake a stopped host.",
+		Long: "Merges a session's host-side process, sandbox and setup logs without showing the\n" +
+			"agent's own output. Redacts alert destination credentials, session and host secret\n" +
+			"values (raw, JSON-escaped and URL-escaped), and well-known token shapes (such as\n" +
+			"GitHub, Anthropic, OpenAI, AWS, Stripe, Slack and PEM keys) using the same rules\n" +
+			"as debug bundles. Works on running, stopped and ended sessions. Filter by time\n" +
+			"window with --since, watch new lines live with --follow, or format machine output\n" +
+			"with --json (--follow --json prints one compact JSON object per line). Without a\n" +
+			"session, and at a terminal, it lets you pick one from a list. It does not wake a\n" +
+			"stopped host.",
 		Example: "  " + brand.Name + " logs my-vps/auth-fix\n" +
 			"  " + brand.Name + " logs my-vps/auth-fix --since 1h\n" +
 			"  " + brand.Name + " logs my-vps/auth-fix --follow --json",
@@ -80,6 +83,11 @@ func runLogsSnapshot(cmd *cobra.Command, a address, since string, asJSON bool) e
 		if err != nil {
 			return err
 		}
+		redactor := client.NewHostLogRedactor(ctx, f.host, f.s.Secrets)
+		defer redactor.Clear()
+		for i, e := range res.Entries {
+			res.Entries[i] = redactor.RedactEntry(e)
+		}
 		if asJSON {
 			entries := make([]schema.SessionLogEntry, len(res.Entries))
 			for i, e := range res.Entries {
@@ -101,6 +109,7 @@ func runLogsSnapshot(cmd *cobra.Command, a address, since string, asJSON bool) e
 func runLogsFollow(cmd *cobra.Command, a address, since string, asJSON bool) error {
 	var targetHost client.Host
 	var targetID string
+	var targetSecrets []string
 	err := a.open(client.WithoutWake(cmd.Context()), cmd, func(_ context.Context, f found) error {
 		if !f.conn.HasFeature(api.FeatureLogs) {
 			return &client.UserError{
@@ -111,11 +120,14 @@ func runLogsFollow(cmd *cobra.Command, a address, since string, asJSON bool) err
 		}
 		targetHost = f.host
 		targetID = f.s.ID
+		targetSecrets = append([]string(nil), f.s.Secrets...)
 		return nil
 	})
 	if err != nil {
 		return err
 	}
+	redactor := client.NewHostLogRedactor(cmd.Context(), targetHost, targetSecrets)
+	defer redactor.Clear()
 	out := cmd.OutOrStdout()
 	req := api.SessionLogsArgs{
 		ID:     targetID,
@@ -123,6 +135,7 @@ func runLogsFollow(cmd *cobra.Command, a address, since string, asJSON bool) err
 		Follow: true,
 	}
 	err = client.WatchSessionLogs(cmd.Context(), targetHost, req, func(e api.SessionLogEntry) error {
+		e = redactor.RedactEntry(e)
 		if asJSON {
 			return writeSessionLogJSONLine(out, e)
 		}

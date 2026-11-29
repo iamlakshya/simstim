@@ -15,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/diag"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 // The kinds of values that a bundle replaces.
@@ -29,10 +30,11 @@ const (
 	KindEmail   = "email"
 	KindKey     = "key"
 	KindAlert   = "alert"
+	KindSecret  = "secret"
 )
 
 // kinds is the order in which replaced.txt lists the kinds.
-var kinds = []string{KindHost, KindLaptop, KindAddr, KindUser, KindHome, KindSession, KindFolder, KindEmail, KindKey, KindAlert}
+var kinds = []string{KindHost, KindLaptop, KindAddr, KindUser, KindHome, KindSession, KindFolder, KindEmail, KindKey, KindAlert, KindSecret}
 
 // kindText names a kind of value in words: one, with an article, and more.
 var kindText = map[string]struct{ one, a, many string }{
@@ -46,6 +48,7 @@ var kindText = map[string]struct{ one, a, many string }{
 	KindEmail:   {"email address", "an email address", "email addresses"},
 	KindKey:     {"SSH key", "an SSH key", "SSH keys"},
 	KindAlert:   {"value of the alerts file", "a value of the alerts file", "values of the alerts file"},
+	KindSecret:  {"secret or token", "a secret or token", "secrets and tokens"},
 }
 
 // Values are the private values that a bundle knows, and replaces.
@@ -64,6 +67,9 @@ type Values struct {
 	// Keys are the names of SSH keys: identity files, and the text before
 	// a key's type where ssh -v names a key.
 	Keys []string
+	// Secrets are literal secret values resolved on this laptop that must
+	// never appear in the bundle.
+	Secrets []string
 }
 
 // genericNames name nobody, so they stay: the users that
@@ -145,6 +151,7 @@ type placed struct {
 // Scrubber replaces the private values in the files of one bundle. One
 // value gets the same placeholder in every file.
 type Scrubber struct {
+	secrets  []redact.Rule     // literal secret values, longest first
 	homes    [][]byte          // home folders, longest first
 	homesEsc []*regexp.Regexp  // the same, in a URL's escapes, in any case
 	folders  []placed          // session folders as paths from ~, longest first
@@ -159,7 +166,12 @@ type Scrubber struct {
 
 // NewScrubber prepares the replacements of v.
 func NewScrubber(v Values) *Scrubber {
-	s := &Scrubber{names: map[string]placed{}, addrs: map[string]string{}, counts: map[string]int{}}
+	s := &Scrubber{
+		secrets: redact.BuildRules(v.Secrets, redact.Placeholder),
+		names:   map[string]placed{},
+		addrs:   map[string]string{},
+		counts:  map[string]int{},
+	}
 	for _, h := range v.Homes {
 		if h = filepath.Clean(h); h != "/" && h != "." {
 			s.homes = append(s.homes, []byte(h))
@@ -329,6 +341,15 @@ func (s *Scrubber) addKeys(keys []string) {
 		}
 	}
 	sort.SliceStable(s.keys, func(i, j int) bool { return len(s.keys[i].value) > len(s.keys[j].value) })
+}
+
+// Clear wipes literal secret needles held by the scrubber.
+func (s *Scrubber) Clear() {
+	if s == nil {
+		return
+	}
+	redact.ClearRules(s.secrets)
+	s.secrets = nil
 }
 
 // Counts are the replacements so far, by kind, in the order of

@@ -215,14 +215,15 @@ func (h *Holder) start() error {
 	cmd := exec.CommandContext(context.Background(), bin, argv[1:]...)
 	cmd.Args[0] = argv[0]
 	attachSetupPipes(cmd, statusW, outW)
-	// Secrets go into the agent's environment and nowhere else.
+	// Secrets go into the agent's environment (and transiently into setup log redaction).
 	cmd.Env = append(append([]string(nil), m.Env...), h.secretEnv...)
 	cmd.Dir = m.Cwd
 	cols, rows := h.startSize()
 	ptmx, err := startAgentPTY(cmd, &pty.Winsize{Cols: clampCols(cols), Rows: clampRows(rows)}, h.guest)
 	closeFile(statusW)
 	closeFile(outW)
-	cmd.Env, h.secretEnv = nil, nil // the agent has its copy; the holder keeps none
+	h.captureSetupSecrets()
+	cmd.Env, h.secretEnv = nil, nil
 	if err != nil {
 		h.closeSetupReaders()
 		return fmt.Errorf("start %s in a terminal: %w", argv[0], err)

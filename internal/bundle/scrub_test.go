@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/bundle"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 // The home folders of the tests, built at run time, so that no tracked
@@ -170,5 +171,35 @@ func TestASavedWindowWithAHomeFolder(t *testing.T) {
 	}
 	if s.HoldsHome([]byte("\x00/home/runner/work/x\x00runtime/proc.go")) {
 		t.Error("a generic home folder counted")
+	}
+}
+
+func TestScrubberUsesSharedTokenShapeRedaction(t *testing.T) {
+	ghp := "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+	ant := "sk-ant-" + "api03-" + strings.Repeat("Ab12_cd34-", 8) + "Ab12_cd34X"
+	secretVal := `Tok+1/2=A&b<"C"`
+	in := []byte("token " + ghp + "\nkey " + ant + "\nraw " + secretVal + "\n")
+
+	wantTokens, wantCount := redact.TokenShapes([]byte("token " + ghp + "\nkey " + ant + "\n"))
+	if wantCount != 2 {
+		t.Fatalf("redact.TokenShapes count = %d, want 2", wantCount)
+	}
+
+	s := bundle.NewScrubber(bundle.Values{Secrets: []string{secretVal}})
+	got := s.Scrub(in)
+	if !strings.HasPrefix(string(got), string(wantTokens)) {
+		t.Fatalf("bundle Scrubber diverged from redact.TokenShapes:\ngot:  %q\nwant prefix: %q", got, wantTokens)
+	}
+	if strings.Contains(string(got), secretVal) || !strings.Contains(string(got), redact.Placeholder) {
+		t.Fatalf("bundle Scrubber missed literal secret: %q", got)
+	}
+	if k := s.Check(got); k != "" {
+		t.Fatalf("bundle Check failed after Scrub: %q on %q", k, got)
+	}
+	if k := s.Check([]byte("unredacted " + ghp)); k != bundle.KindSecret {
+		t.Fatalf("bundle Check on raw token = %q, want %q", k, bundle.KindSecret)
+	}
+	if k := s.Check([]byte("unredacted " + secretVal)); k != bundle.KindSecret {
+		t.Fatalf("bundle Check on raw secret = %q, want %q", k, bundle.KindSecret)
 	}
 }

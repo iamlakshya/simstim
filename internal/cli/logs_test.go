@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/redact"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -202,4 +204,159 @@ func TestLogsFollowStreamsNDJSONAndValidatesSchema(t *testing.T) {
 	if err := <-errCh; err != nil {
 		t.Fatalf("logs --follow --json: %v", err)
 	}
+}
+
+func TestLogsRedactsSessionSecretsEscapedFormsTokenShapesAndFollow(t *testing.T) {
+	th := newTestHost(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv(noInputEnv, "1")
+
+	const exposedVal = "dummy-secret-4242"
+	const escapedVal = `Tok+1/2=A&b<"C"`
+	ghp := "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+	ant := "sk-ant-" + "api03-" + strings.Repeat("Ab12_cd34-", 8) + "Ab12_cd34X"
+
+	// Configure client-side [secrets] in config.toml so defence-in-depth redaction runs.
+	cfgDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), brand.Name)
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgToml := "[secrets]\n" +
+		"LOGCHK_DUMMY = \"printf '%s' 'dummy-secret-4242'\"\n" +
+		"ESCAPED_SECRET = \"printf '%s' 'Tok+1/2=A&b<\\\"C\\\"'\"\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfgToml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	id := newSession(t, "sec-test", "/bin/sh")
+	sessDir := filepath.Join(th.h.Home, ".local", "state", brand.Name, "sessions", id)
+	now := time.Now().UTC()
+
+	jsonWrapped, _ := json.Marshal(escapedVal)
+	urlEsc := url.QueryEscape(escapedVal)
+	setupContent := strings.Join([]string{
+		now.Format(time.RFC3339) + " env value: " + exposedVal,
+		now.Add(time.Second).Format(time.RFC3339) + " json=" + string(jsonWrapped) + " url=https://example.invalid/?k=" + urlEsc,
+		now.Add(2*time.Second).Format(time.RFC3339) + " token " + ghp,
+		now.Add(3*time.Second).Format(time.RFC3339) + " anthropic " + ant,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(sessDir, "setup.log"), []byte(setupContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	leaks := []string{exposedVal, escapedVal, urlEsc, "Tok+1/2", ghp, ant}
+	assertClean := func(label, text string) {
+		t.Helper()
+		for _, bad := range leaks {
+			if strings.Contains(text, bad) {
+				t.Errorf("%s leaked %q:\n%s", label, bad, text)
+			}
+		}
+		for _, want := range []string{
+			redact.Placeholder,
+			redact.PlaceholderForPattern("github-pat"),
+			redact.PlaceholderForPattern("anthropic-api-key"),
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s missing placeholder %q:\n%s", label, want, text)
+			}
+		}
+	}
+
+	// 1. Plain-text snapshot.
+	assertClean("logs", ok(t, "logs", "box/sec-test"))
+
+	// 2. JSON snapshot (validates against session_log schema).
+	rawJSON := okJSON(t, "logs", "box/sec-test", "--json")
+	if err := schema.ValidateCLIOutput("session_log", []byte(rawJSON)); err != nil {
+		t.Fatalf("logs --json failed schema: %v\n%s", err, rawJSON)
+	}
+	for _, bad := range leaks {
+		if strings.Contains(rawJSON, bad) {
+			t.Errorf("logs --json raw leaked %q:\n%s", bad, rawJSON)
+		}
+	}
+	var jsonItems []schema.SessionLogEntry
+	if err := json.Unmarshal([]byte(rawJSON), &jsonItems); err != nil {
+		t.Fatalf("decode logs --json: %v", err)
+	}
+	var decodedJSON strings.Builder
+	for _, it := range jsonItems {
+		decodedJSON.WriteString(it.Message)
+		decodedJSON.WriteByte('\n')
+	}
+	assertClean("logs --json", decodedJSON.String())
+
+	// 3. Follow mode (--follow --json): live appended secrets and tokens are redacted too.
+	pr, pw := io.Pipe()
+	cmd := Root()
+	cmd.SetOut(pw)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"logs", "box/sec-test", "--follow", "--json"})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		err := cmd.ExecuteContext(ctx)
+		_ = pw.Close()
+		errCh <- err
+	}()
+	lineCh := make(chan string, 32)
+	go func() {
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			lineCh <- sc.Text()
+		}
+		close(lineCh)
+	}()
+
+	var seenRaw, seenDecoded strings.Builder
+	waitSub := func(substr string) {
+		t.Helper()
+		for {
+			select {
+			case line, ok := <-lineCh:
+				if !ok {
+					t.Fatalf("follow stream closed before %q; saw:\n%s", substr, seenDecoded.String())
+				}
+				if err := schema.Validate("session_log", []byte(line)); err != nil {
+					t.Errorf("follow NDJSON failed schema: %v\n%s", err, line)
+				}
+				var it schema.SessionLogEntry
+				if err := json.Unmarshal([]byte(line), &it); err != nil {
+					t.Fatalf("decode follow NDJSON: %v\n%s", err, line)
+				}
+				seenRaw.WriteString(line + "\n")
+				seenDecoded.WriteString(it.Message + "\n")
+				if strings.Contains(it.Message, substr) {
+					return
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("timed out waiting for %q in follow stream; saw:\n%s", substr, seenDecoded.String())
+			}
+		}
+	}
+
+	// Wait for initial snapshot entries, then append live lines containing secrets and tokens.
+	waitSub(redact.PlaceholderForPattern("anthropic-api-key"))
+	f, err := os.OpenFile(filepath.Join(sessDir, "setup.log"), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(now.Add(4*time.Second).Format(time.RFC3339) + " live_follow " + exposedVal + " " + urlEsc + " " + ghp + " " + ant + "\n")
+	_ = f.Close()
+
+	waitSub("live_follow")
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("logs --follow --json: %v", err)
+	}
+	for _, bad := range leaks {
+		if strings.Contains(seenRaw.String(), bad) {
+			t.Errorf("logs --follow --json raw leaked %q:\n%s", bad, seenRaw.String())
+		}
+	}
+	assertClean("logs --follow --json", seenDecoded.String())
 }

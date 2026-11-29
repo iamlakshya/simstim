@@ -119,9 +119,14 @@ func (b *builder) hostFacts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var sessionSecrets []string
 	for _, s := range sessions {
 		b.vals.Sessions = append(b.vals.Sessions, s.Name)
 		b.vals.Folders = append(b.vals.Folders, s.Cwd)
+		sessionSecrets = append(sessionSecrets, s.Secrets...)
+	}
+	if b.o.Host != nil {
+		b.vals.Secrets = append(b.vals.Secrets, client.ResolveHostSecretValues(ctx, client.LoadSettings(), *b.o.Host, sessionSecrets)...)
 	}
 	var ids []string
 	if b.o.Session != "" {

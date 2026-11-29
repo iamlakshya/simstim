@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/diag"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 // The bridge's part of the bundle (decision 0025). debug.collect gathers
@@ -39,7 +40,7 @@ type collected struct {
 type bundleFiles struct {
 	mu      sync.Mutex
 	files   map[string]collected
-	secrets []alertValue
+	secrets []redact.Rule
 }
 
 // handleBundle serves debug.collect and debug.read.
