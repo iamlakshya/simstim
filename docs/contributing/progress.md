@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 73 |
-| To do | 26 |
+| Done | 74 |
+| To do | 25 |
 | **All** | **99** |
 
 ## Current focus
@@ -100,7 +100,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P2.15 | 2 | Later | To do | Editors over SSH |
 | P2.17 | 2 | Later | To do | More agent rows |
 | P2.7 | 2 | Later | To do | Budgets and stricter targets |
-| P2.9 | 2 | Later | To do | A repository's own file |
+| P2.9 | 2 | Later | Done | A repository's own file |
 | P3.1 | 3 | Later | Done | The boot pair |
 | H9 | 3 | Later | Done | Runtime delivery and the host cache |
 | P3.2 | 3 | Later | Done | Images |
