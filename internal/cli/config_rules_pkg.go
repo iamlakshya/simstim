@@ -57,43 +57,9 @@ func validatePackageSettings(abbrev string, s client.Settings, ins *client.TOMLI
 	}
 	out = append(out, validateSandboxLimits(abbrev, s, ins)...)
 	out = append(out, validateNetworkPolicySettings(abbrev, s, ins)...)
-	if v := s.Network.MinReleaseAge; v != "" {
-		if _, _, err := api.ParseMinReleaseAge(v); err != nil {
-			pos := ins.Pos("network", "min_release_age")
-			out = append(out, configFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "release_age_invalid",
-				Message:  strings.TrimSuffix(api.ReleaseAgeMessage(v), "."),
-			})
-		}
-	}
-	if s.Network.ModelBudget < 0 {
-		pos := ins.Pos("network", "model_budget")
-		out = append(out, configFinding{
-			Path:     abbrev,
-			Line:     pos.Line,
-			Column:   pos.Column,
-			Severity: "error",
-			Code:     "model_budget_invalid",
-			Message:  strings.TrimSuffix(api.ModelBudgetMessage(s.Network.ModelBudget), "."),
-		})
-	}
-	if v := s.Network.UploadBudget; v != "" {
-		if _, _, err := api.ParseUploadBudget(v); err != nil {
-			pos := ins.Pos("network", "upload_budget")
-			out = append(out, configFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "upload_budget_invalid",
-				Message:  strings.TrimSuffix(api.UploadBudgetMessage(v), "."),
-			})
-		}
-	}
+	out = append(out, validateNetworkBudgetsAndAge(abbrev, s.Network.MinReleaseAge, s.Network.ModelBudget, s.Network.UploadBudget, func(key string) client.ConfigPos {
+		return ins.Pos("network", key)
+	})...)
 	if v := s.Images.Fetch; v != "" {
 		if _, err := api.ParseImagesFetch(v); err != nil {
 			pos := ins.Pos("images", "fetch")
@@ -225,6 +191,9 @@ func validatePolicyLayers(abbrev, section string, layers map[string]client.Polic
 				})
 			}
 		}
+		out = append(out, validateNetworkBudgetsAndAge(abbrev, l.Network.MinReleaseAge, l.Network.ModelBudget, l.Network.UploadBudget, func(key string) client.ConfigPos {
+			return ins.Pos(section, name, "network", key)
+		})...)
 		out = append(out, validateNetworkList(abbrev, l.Network.Allow, false, ins.Pos(section, name, "network", "allow"))...)
 		out = append(out, validateNetworkList(abbrev, l.Network.Deny, true, ins.Pos(section, name, "network", "deny"))...)
 		out = append(out, validatePushList(abbrev, l.Network.Push, ins.Pos(section, name, "network", "push"))...)
@@ -238,6 +207,48 @@ func validatePolicyLayers(abbrev, section string, layers map[string]client.Polic
 		out = append(out, validateClassifierSettings(abbrev, baseCls, client.ClassifierSettingsToAPI(l.Classifier), effUnknown, func(key string) client.ConfigPos {
 			return ins.Pos(section, name, "classifier", key)
 		})...)
+	}
+	return out
+}
+
+func validateNetworkBudgetsAndAge(abbrev, minAge string, modelBudget int64, uploadBudget string, posFor func(string) client.ConfigPos) []configFinding {
+	var out []configFinding
+	if minAge != "" {
+		if _, _, err := api.ParseMinReleaseAge(minAge); err != nil {
+			pos := posFor("min_release_age")
+			out = append(out, configFinding{
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "error",
+				Code:     "release_age_invalid",
+				Message:  strings.TrimSuffix(api.ReleaseAgeMessage(minAge), "."),
+			})
+		}
+	}
+	if modelBudget < 0 {
+		pos := posFor("model_budget")
+		out = append(out, configFinding{
+			Path:     abbrev,
+			Line:     pos.Line,
+			Column:   pos.Column,
+			Severity: "error",
+			Code:     "model_budget_invalid",
+			Message:  strings.TrimSuffix(api.ModelBudgetMessage(modelBudget), "."),
+		})
+	}
+	if uploadBudget != "" {
+		if _, _, err := api.ParseUploadBudget(uploadBudget); err != nil {
+			pos := posFor("upload_budget")
+			out = append(out, configFinding{
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "error",
+				Code:     "upload_budget_invalid",
+				Message:  strings.TrimSuffix(api.UploadBudgetMessage(uploadBudget), "."),
+			})
+		}
 	}
 	return out
 }

@@ -223,6 +223,13 @@ func validateHostLockSection(abbrev string, idx int, label string, lk *client.Lo
 					fmt.Sprintf("host %q lock.network.deny: %s", label, err.Error()), nil))
 			}
 		}
+		var mb int64
+		if lk.Network.ModelBudget != nil {
+			mb = *lk.Network.ModelBudget
+		}
+		out = append(out, validateNetworkBudgetsAndAge(abbrev, lk.Network.MinReleaseAge, mb, lk.Network.UploadBudget, func(key string) client.ConfigPos {
+			return ins.HostPos(idx, "lock", "network", key)
+		})...)
 	}
 	return out
 }
@@ -246,8 +253,15 @@ func validateHostNetworkRules(abbrev string, idx int, label, tbl string, nw *cli
 				fmt.Sprintf("host %q %s.ask_open: %s", label, tbl, strings.TrimSuffix(api.NetworkAskOpenMessage(v), ".")), nil))
 		}
 	}
+	out = append(out, validateNetworkBudgetsAndAge(abbrev, nw.MinReleaseAge, nw.ModelBudget, nw.UploadBudget, func(key string) client.ConfigPos {
+		return ins.HostPos(idx, tbl, key)
+	})...)
 	out = append(out, validateNetworkList(abbrev, nw.Allow, false, ins.HostPos(idx, tbl, "allow"))...)
 	out = append(out, validateNetworkList(abbrev, nw.Deny, true, ins.HostPos(idx, tbl, "deny"))...)
+	out = append(out, validatePushList(abbrev, nw.Push, ins.HostPos(idx, tbl, "push"))...)
+	out = append(out, validateModelTools(abbrev, nw.ModelTools, func(host string) client.ConfigPos {
+		return ins.HostPos(idx, tbl, "model_tools", host)
+	})...)
 	return out
 }
 
@@ -337,6 +351,13 @@ func validateLockSection(abbrev, label string, lk *client.LockSettings, ins *cli
 				out = append(out, badValueFinding(abbrev, posOf("network", "deny"), label+".network.deny: "+err.Error(), nil))
 			}
 		}
+		var mb int64
+		if lk.Network.ModelBudget != nil {
+			mb = *lk.Network.ModelBudget
+		}
+		out = append(out, validateNetworkBudgetsAndAge(abbrev, lk.Network.MinReleaseAge, mb, lk.Network.UploadBudget, func(key string) client.ConfigPos {
+			return posOf("network", key)
+		})...)
 	}
 	if lk.Classifier != nil {
 		out = append(out, validateClassifierLayerValues(abbrev, label+".classifier", lk.Classifier, ins, append(append([]string(nil), path...), "classifier"))...)

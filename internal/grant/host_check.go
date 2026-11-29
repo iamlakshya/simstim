@@ -139,7 +139,7 @@ func CheckHost(raw string, isDeny, allowIDN bool) (HostCheckResult, error) {
 				Hint:    "Use a CIDR prefix instead, such as 203.0.113.0/24.",
 			}
 		}
-		if !isDeny && isPublicSuffix(norm) {
+		if !isDeny && IsSharedSuffix(norm) {
 			return HostCheckResult{}, &TargetError{
 				Code:    "grant_wildcard",
 				Message: "*." + norm + " covers sites of many owners",
@@ -391,31 +391,11 @@ func parseCIDRPrefix(s string) (netip.Prefix, error) {
 	return pfx, nil
 }
 
-var privatePrefixes = []netip.Prefix{
-	netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 0, 0, 0}), 8),
-	netip.PrefixFrom(netip.AddrFrom4([4]byte{172, 16, 0, 0}), 12),
-	netip.PrefixFrom(netip.AddrFrom4([4]byte{192, 168, 0, 0}), 16),
-	netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64, 0, 0}), 10),
-	netip.PrefixFrom(netip.AddrFrom4([4]byte{127, 0, 0, 0}), 8),
-	netip.PrefixFrom(netip.AddrFrom4([4]byte{169, 254, 0, 0}), 16),
-	netip.MustParsePrefix("::1/128"),
-	netip.MustParsePrefix("fc00::/7"),
-	netip.MustParsePrefix("fe80::/10"),
-}
-
 func isPrivatePrefix(pfx netip.Prefix) bool {
-	addr := pfx.Addr().Unmap()
-	norm := netip.PrefixFrom(addr, pfx.Bits())
-	for _, priv := range privatePrefixes {
-		if priv.Overlaps(norm) {
-			return true
-		}
+	if ap, err := BuiltinAddressPolicy(); err == nil {
+		return ap.CheckPrefixPolicy(pfx, false, nil) != nil
 	}
 	return false
-}
-
-func isPublicSuffix(domain string) bool {
-	return IsSharedSuffix(domain)
 }
 
 func normalizeHostName(raw string) (string, error) {

@@ -87,7 +87,11 @@ func (u *UsageTracker) SnapshotWithBudget(budget int64) UsageSummary {
 	return UsageSummary{Total: u.total, ByModel: byModel, Budget: budget}
 }
 
-const uploadBudgetWindow = time.Hour
+const (
+	uploadBudgetWindow         = time.Hour
+	uploadBudgetPruneThreshold = 256
+	uploadBudgetPruneInterval  = 5 * time.Minute
+)
 
 // errUploadBudgetExceeded signals that a host hit its hourly upload cap.
 var errUploadBudgetExceeded = errors.New("upload budget exceeded")
@@ -145,10 +149,11 @@ type uploadSample struct {
 // UploadBudget enforces a rolling per-host hourly byte cap for uploads to
 // non-model hosts (isolation spec 7.2, plan P2.7). A limit of 0 disables the cap.
 type UploadBudget struct {
-	mu    sync.Mutex
-	limit int64
-	now   func() time.Time
-	hosts map[string][]uploadSample
+	mu        sync.Mutex
+	limit     int64
+	now       func() time.Time
+	lastPrune time.Time
+	hosts     map[string][]uploadSample
 }
 
 // NewUploadBudget creates a per-host hourly upload budget capped at limit bytes
@@ -258,6 +263,9 @@ func (b *UploadBudget) recordLocked(host string, now time.Time, n int64) {
 	if n <= 0 {
 		return
 	}
+	if len(b.hosts) >= uploadBudgetPruneThreshold && (b.lastPrune.IsZero() || now.Sub(b.lastPrune) >= uploadBudgetPruneInterval) {
+		b.pruneStaleHostsLocked(now)
+	}
 	sec := now.Unix()
 	samples := b.hosts[host]
 	if last := len(samples) - 1; last >= 0 && samples[last].at == sec {
@@ -266,6 +274,13 @@ func (b *UploadBudget) recordLocked(host string, now time.Time, n int64) {
 		return
 	}
 	b.hosts[host] = append(samples, uploadSample{at: sec, n: n})
+}
+
+func (b *UploadBudget) pruneStaleHostsLocked(now time.Time) {
+	b.lastPrune = now
+	for h := range b.hosts {
+		b.usedLocked(h, now)
+	}
 }
 
 func uploadBudgetMessage(session, host string, used, limit int64) string {

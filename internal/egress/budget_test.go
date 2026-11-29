@@ -282,6 +282,10 @@ func TestStricterWildcardPublicAndPrivateSuffixes(t *testing.T) {
 		"*.s3.amazonaws.com",
 		"*.pages.dev",
 		"*.netlify.app",
+		"*.run.app",
+		"*.compute.amazonaws.com",
+		"*.r.appspot.com",
+		"GET *.vercel.app/v1/*",
 		"*.co.uk",
 		"*.com",
 	}
@@ -343,6 +347,20 @@ func TestUploadBudgetRollingWindow(t *testing.T) {
 	now = now.Add(31 * time.Minute)
 	if rem, used2, _, _ := b.Remaining("paste.example"); rem != 10<<20 || used2 != 6<<20 {
 		t.Fatalf("after 1h expiry: rem=%d used=%d, want 10MiB/6MiB", rem, used2)
+	}
+
+	// Stale hosts are pruned once the map reaches the prune threshold so
+	// long-running sessions under preset=open stay bounded in memory.
+	for i := range uploadBudgetPruneThreshold + 10 {
+		b.Consume(fmt.Sprintf("host-%d.example", i), 1024)
+	}
+	now = now.Add(65 * time.Minute)
+	b.Consume("fresh.example", 1024)
+	b.mu.Lock()
+	hostCount := len(b.hosts)
+	b.mu.Unlock()
+	if hostCount != 1 {
+		t.Fatalf("host map len after stale prune = %d, want 1", hostCount)
 	}
 }
 
@@ -598,6 +616,7 @@ func TestUploadBudgetEarlyUpstreamResponseRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(srv.Close)
 	proxySrv := httptest.NewServer(srv)
 	t.Cleanup(proxySrv.Close)
 
@@ -623,5 +642,155 @@ func TestUploadBudgetEarlyUpstreamResponseRefused(t *testing.T) {
 	}
 	if got := received.Load(); got > 1024 {
 		t.Fatalf("upstream received %d bytes, want <= 1024", got)
+	}
+}
+
+func TestUploadBudgetInterceptedHTTPSAndTransparent(t *testing.T) {
+	// 1. Intercepted HTTPS: POST body exceeding upload_budget stops mid-stream
+	// with HTTP 403, Try: hint and upload_budget audit line; raising budget allows retries.
+	upCA, err := NewSessionCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	upSrv.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return upCA.LeafForHost(chi.ServerName)
+		},
+	}
+	upSrv.StartTLS()
+	t.Cleanup(upSrv.Close)
+
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakePub := ip4(93, 184, 216, 34)
+	res := &countingResolver{ips: map[string][]netip.Addr{"paste.example": {fakePub}}}
+	rec := &auditRecorder{}
+	eng, err := NewEngine(Config{
+		Session: "devbox/intercept-up",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Allow: []string{"POST paste.example/upload"}, UploadBudget: "4K"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(ServerOptions{
+		Engine: eng,
+		Addrs:  ap,
+		Dialer: &SafeDialer{
+			Addrs:    ap,
+			Resolver: res,
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, upSrv.Listener.Addr().String())
+			},
+		},
+		UpstreamTLS: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: upCA.CertPool()},
+		Audit:       rec.add,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	proxySrv := httptest.NewServer(srv)
+	t.Cleanup(proxySrv.Close)
+	proxyURL, _ := url.Parse(proxySrv.URL)
+	hc := &http.Client{
+		Transport: &http.Transport{
+			Proxy:           http.ProxyURL(proxyURL),
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: srv.CA.CertPool()},
+		},
+	}
+
+	resp, err := hc.Post("https://paste.example/upload", "application/octet-stream", bytes.NewReader(bytes.Repeat([]byte("a"), 2048)))
+	if err != nil {
+		t.Fatalf("2KiB intercepted POST: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("2KiB intercepted POST status = %d, want 200", resp.StatusCode)
+	}
+
+	resp, err = hc.Post("https://paste.example/upload", "application/octet-stream", bytes.NewReader(bytes.Repeat([]byte("b"), 4096)))
+	if err != nil {
+		t.Fatalf("4KiB intercepted POST: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "Try:") {
+		t.Fatalf("4KiB intercepted POST = %d %q, want 403 with Try: hint", resp.StatusCode, body)
+	}
+	rec.waitFor(t, func(e AuditEvent) bool {
+		return e.Rule == "upload_budget" && e.Mode == string(ModeIntercept) && e.Decision == string(ActionDeny)
+	})
+
+	// 2. Transparent splice (microVM path): upload stops at budget and emits upload_budget audit.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var gotBytes atomic.Int64
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				n, _ := io.Copy(io.Discard, conn)
+				gotBytes.Add(n)
+			}(c)
+		}
+	}()
+
+	tRec := &auditRecorder{}
+	tEng, err := NewEngine(Config{
+		Session: "devbox/trans-up",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Allow: []string{"paste.example:8080"}, UploadBudget: "4K"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tSrv, err := NewServer(ServerOptions{
+		Engine: tEng,
+		Addrs:  ap,
+		Dialer: &SafeDialer{
+			Addrs:    ap,
+			Resolver: res,
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
+			},
+		},
+		Audit: tRec.add,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tSrv.Close)
+
+	c1, c2 := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tSrv.HandleTransparent(context.Background(), c2, "paste.example", 8080)
+	}()
+	_ = c1.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	_, _ = c1.Write(bytes.Repeat([]byte("z"), 64<<10))
+	_ = c1.Close()
+	<-done
+
+	tRec.waitFor(t, func(e AuditEvent) bool {
+		return e.Rule == "upload_budget" && e.Host == "paste.example" && e.Decision == string(ActionDeny)
+	})
+	if got := gotBytes.Load(); got > 4<<10 {
+		t.Errorf("transparent upstream received %d bytes, exceeds 4 KiB cap", got)
 	}
 }

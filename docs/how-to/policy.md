@@ -52,7 +52,7 @@ network.deny = ["evil.example"]
   - `allow = ["GET api.example.com/v1/*", "POST api.example.com/v1/items"]`
   - `deny = ["DELETE api.example.com/v1/**"]`
   - Any host covered by a method or path rule is intercepted over HTTPS so the proxy enforces the rule on each canonical request.
-- **Wildcards.** `*.example.com` matches subdomains such as `api.example.com`, never the apex `example.com`. Broad wildcards on a public or shared suffix (such as `*.com`, `*.co.uk`, `*.vercel.app` or `*.github.io`) are refused in allow rules; name a specific host such as `app.vercel.app` instead.
+- **Wildcards.** `*.example.com` matches subdomains such as `api.example.com`, never the apex `example.com`. Broad wildcards over public suffixes, private shared suffixes, or wildcard entries of the Public Suffix List (such as `*.com`, `*.co.uk`, `*.vercel.app`, `*.github.io`, `*.run.app`, `*.compute.amazonaws.com` or `*.r.appspot.com`) are refused in allow rules (including method/path rules such as `GET *.vercel.app/v1/*`); name a specific host such as `app.vercel.app` or `my-svc.a.run.app` instead.
 - **Unknown hosts.** Applies to hosts not matched by the preset or an allow rule (for example under `balanced` or `locked`). With `unknown = "deny"` (the default), any unmatched host gets an HTTP 403 whose body names the grant command. With `unknown = "ask"`, unmatched hosts open a held request and wait for your answer in the launcher or CLI (see [Held requests and approvals](#held-requests-and-approvals)). With `unknown = "classify"`, unmatched hosts pass through the five-step destination classifier and optional judge before falling back to `ask` or `deny` (see [Automatic classifier and judge](#automatic-classifier-and-judge)). With `unknown = "allow"`, unmatched public hosts pass and are logged as `allow-unknown`.
 
 You can override the preset, profile or rules for one session at start time:
@@ -410,7 +410,7 @@ Before each billable model request, the egress process compares the session's cu
 
 ## Upload budgets
 
-For every non-model host, a walled session may upload up to `network.upload_budget` per host in each rolling hour (`16M` by default; set `"0"` to disable). If an upload over `CONNECT` or plain HTTP reaches the cap, the egress process stops forwarding further upload bytes, logs an `upload_budget` audit event, and refuses later flows to that host with HTTP `403` and a `Try:` hint until the hour rolls over or `network.upload_budget` is raised.
+For every non-model host (and excluding allowed `git-receive-pack` pushes to granted push remotes), a walled session may upload up to `network.upload_budget` per host in each rolling hour (`16M` by default; set `"0"` to disable). The cap applies across spliced `CONNECT` tunnels, microVM transparent connections, plain HTTP proxy requests and intercepted HTTPS uploads, and can be set or locked in any policy layer (`config.toml`, `hosts.toml`, profiles, repositories, `[lock]` or `new --set network.upload_budget=...`). If an upload reaches the cap, the egress process stops forwarding further upload bytes, logs an `upload_budget` audit event (raising `egress_blocked`), and refuses later flows to that host with HTTP `403` and a `Try:` hint until the hour rolls over or `network.upload_budget` is raised.
 
 ## Service rules, git pushes and minted credentials
 

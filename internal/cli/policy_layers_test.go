@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -705,4 +706,41 @@ ssh = "dev@ha"
 			t.Fatalf("policy check --in fallback: code=%d stdout=%q stderr=%q", code, out, errOut)
 		}
 	})
+}
+
+func TestPolicyAllowMethodPathAndStricterTargets(t *testing.T) {
+	hosttest.New(t)
+
+	// Shared public, private, wildcard PSL, and method/path shared suffixes fail with exit 5 (grant_wildcard).
+	for _, bad := range []string{"*.vercel.app", "*.run.app", "*.compute.amazonaws.com", "GET *.vercel.app/v1/*"} {
+		_, errOut, code := mainRun(t, "policy", "allow", bad, "--all")
+		if code != 5 || !strings.Contains(errOut, "Try:") {
+			t.Errorf("policy allow %q --all: code=%d stderr=%q, want exit 5 with Try: hint", bad, code, errOut)
+		}
+	}
+
+	// Specific shared-suffix hosts and method/path rules pass and write to config.toml.
+	for _, good := range []string{"app.vercel.app", "my-svc.a.run.app", "GET api.example.com/v1/*"} {
+		_, errOut, code := mainRun(t, "policy", "allow", good, "--all")
+		if code != 0 {
+			t.Fatalf("policy allow %q --all: code=%d stderr=%q", good, code, errOut)
+		}
+	}
+
+	// --set network.upload_budget validates budget sizes with upload_budget_invalid.
+	layer := &api.Layer{Kind: api.LayerSession}
+	if err := client.ApplySetOverride(layer, "network.upload_budget=8M"); err != nil {
+		t.Fatalf("ApplySetOverride valid upload_budget: %v", err)
+	}
+	if layer.Network == nil || layer.Network.UploadBudget != "8M" {
+		t.Fatalf("ApplySetOverride network = %+v, want UploadBudget=8M", layer.Network)
+	}
+	if err := client.ApplySetOverride(layer, "network.upload_budget=bogus"); err == nil {
+		t.Fatal("ApplySetOverride bogus upload_budget succeeded, want error")
+	} else {
+		var ue *client.UserError
+		if !errors.As(err, &ue) || ue.Code != "upload_budget_invalid" || ue.Hint == "" {
+			t.Errorf("ApplySetOverride bogus upload_budget = %#v, want UserError code upload_budget_invalid with hint", err)
+		}
+	}
 }

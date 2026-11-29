@@ -136,8 +136,8 @@ func FormatDisplayParts(host string, port int) (prefix, bold, portSuffix, asciiN
 }
 
 // CheckTarget validates a user-supplied network rule target (host, host:port,
-// *.domain[:port], IP[:port] or CIDR[:port]) and returns its canonical ASCII
-// rule string.
+// *.domain[:port], IP[:port], CIDR[:port], or "METHOD host[:port]/path") and
+// returns its canonical ASCII rule string.
 //
 // In allow mode it refuses:
 //   - wildcards over public or shared suffixes (grant_wildcard, spec 7.2 & 9.3),
@@ -152,12 +152,16 @@ func CheckTarget(raw string, opts CheckOptions) (string, *CheckError) {
 			Hint: "Pass a host such as api.example.com or api.example.com:8443",
 		}
 	}
-	hostPart, portStr, hasPort, err := splitHostPort(s)
-	if err != nil {
-		return "", err
+	method, targetPart, pathPart, ce := splitTargetMethodPath(s)
+	if ce != nil {
+		return "", ce
+	}
+	hostPart, portStr, hasPort, ce := splitHostPort(targetPart)
+	if ce != nil {
+		return "", ce
 	}
 	if strings.Contains(hostPart, "/") {
-		pfx, perr := netip.ParsePrefix(hostPart)
+		pfx, perr := ParseCIDR(hostPart)
 		if perr != nil {
 			return "", &CheckError{
 				Code: CodeInvalid,
@@ -165,20 +169,64 @@ func CheckTarget(raw string, opts CheckOptions) (string, *CheckError) {
 				Hint: "Pass a CIDR prefix such as 203.0.113.0/24",
 			}
 		}
-		canon := pfx.Masked().String()
-		if hasPort {
-			return canon + ":" + portStr, nil
-		}
-		return canon, nil
+		return formatCheckedTarget(method, pfx.Masked().String(), portStr, hasPort, pathPart), nil
 	}
 	if addr, aerr := netip.ParseAddr(hostPart); aerr == nil {
-		clean := addr.WithZone("").Unmap()
-		if hasPort {
-			return net.JoinHostPort(clean.String(), portStr), nil
+		clean := addr.WithZone("").Unmap().String()
+		if hasPort && strings.Contains(clean, ":") {
+			clean = "[" + clean + "]"
 		}
-		return clean.String(), nil
+		return formatCheckedTarget(method, clean, portStr, hasPort, pathPart), nil
 	}
+	asciiHost, ce := checkTargetHostName(raw, hostPart, opts)
+	if ce != nil {
+		return "", ce
+	}
+	return formatCheckedTarget(method, asciiHost, portStr, hasPort, pathPart), nil
+}
 
+func splitTargetMethodPath(s string) (method, targetPart, pathPart string, ce *CheckError) {
+	m, rest, err := splitMethod(s)
+	if err != nil {
+		return "", "", "", targetErrToCheckErr(err)
+	}
+	if strings.Contains(rest, "://") {
+		return "", "", "", &CheckError{
+			Code: CodeInvalid,
+			Msg:  fmt.Sprintf("%q must be a host name, not a URL with a scheme", s),
+			Hint: "Drop the scheme and pass a host such as api.example.com or GET api.example.com/v1/*",
+		}
+	}
+	tp, pp, err := splitPath(rest)
+	if err != nil {
+		return "", "", "", targetErrToCheckErr(err)
+	}
+	return m, tp, pp, nil
+}
+
+func targetErrToCheckErr(err error) *CheckError {
+	if te, ok := IsTargetError(err); ok {
+		return &CheckError{Code: CodeInvalid, Msg: te.Message, Hint: strings.TrimSuffix(te.Hint, ".")}
+	}
+	return &CheckError{Code: CodeInvalid, Msg: err.Error(), Hint: "Pass a host such as api.example.com"}
+}
+
+func formatCheckedTarget(method, host, portStr string, hasPort bool, pathPart string) string {
+	var b strings.Builder
+	if method != "" {
+		b.WriteString(method)
+		b.WriteByte(' ')
+	}
+	b.WriteString(host)
+	if hasPort {
+		b.WriteByte(':')
+		b.WriteString(portStr)
+	}
+	b.WriteString(pathPart)
+	return b.String()
+}
+
+func checkTargetHostName(raw, hostPart string, opts CheckOptions) (string, *CheckError) {
 	wildcard := false
 	checkHost := hostPart
 	if strings.HasPrefix(checkHost, "*.") {
@@ -193,7 +241,6 @@ func CheckTarget(raw string, opts CheckOptions) (string, *CheckError) {
 			Hint: "Pass a host such as api.example.com",
 		}
 	}
-
 	nonASCII := hasNonASCII(trimmed)
 	asciiHost, aerr := toASCIIHost(trimmed)
 	if aerr != nil {
@@ -231,22 +278,52 @@ func CheckTarget(raw string, opts CheckOptions) (string, *CheckError) {
 		}
 		asciiHost = "*." + asciiHost
 	}
-	if hasPort {
-		return asciiHost + ":" + portStr, nil
-	}
 	return asciiHost, nil
 }
 
+// Private reports whether target is an IP literal or CIDR range overlapping
+// any refused or private LAN range of isolation spec 7.2. The grant gate
+// allows explicit private LAN grants on trusted hosts only, so CheckTarget
+// and CheckHost do not refuse them directly (isolation spec 5.5).
+func Private(target string) bool {
+	s := strings.TrimSpace(target)
+	if s == "" {
+		return false
+	}
+	if _, rest, err := splitMethod(s); err == nil {
+		s = rest
+	}
+	if targetPart, _, err := splitPath(s); err == nil {
+		s = targetPart
+	}
+	hostPart, _, _, ce := splitHostPort(s)
+	if ce != nil {
+		return false
+	}
+	pfx, ok, err := parseIPOrCIDR(hostPart)
+	if err != nil || !ok {
+		return false
+	}
+	return isPrivatePrefix(pfx)
+}
+
 // IsSharedSuffix reports whether domain is itself a public or private shared
-// suffix on the Public Suffix List (such as "com", "co.uk", "vercel.app" or
-// "github.io").
+// suffix on the Public Suffix List (such as "com", "co.uk", "vercel.app",
+// "github.io") or the base of a wildcard PSL suffix rule (such as "run.app",
+// "compute.amazonaws.com", "r.appspot.com" or "ck").
 func IsSharedSuffix(domain string) bool {
 	clean := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
 	if clean == "" {
 		return true
 	}
-	suffix, _ := publicsuffix.PublicSuffix(clean)
-	return suffix == clean
+	if suffix, _ := publicsuffix.PublicSuffix(clean); suffix == clean {
+		return true
+	}
+	probe := "psl-probe-0." + clean
+	if subSuffix, _ := publicsuffix.PublicSuffix(probe); subSuffix == probe {
+		return true
+	}
+	return false
 }
 
 func splitHostPort(s string) (host, portStr string, hasPort bool, ce *CheckError) {

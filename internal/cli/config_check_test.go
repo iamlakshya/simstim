@@ -463,3 +463,97 @@ func TestConfigCheckPackageManagerSettings(t *testing.T) {
 		t.Fatalf("budget findings = %+v, want pull_max_invalid (line 2), cp_max_invalid (line 3), model_budget_invalid (line 6) and upload_budget_invalid (line 7)", budgetRep.Findings)
 	}
 }
+
+func TestConfigCheckBudgetAndStricterTargetLayers(t *testing.T) {
+	hosttest.New(t)
+	// Valid method/path rules and shared-suffix specific hosts pass across all layers.
+	validCfg := `
+[network]
+allow = ["app.vercel.app", "my-svc.a.run.app", "GET api.example.com/v1/*"]
+upload_budget = "16M"
+
+[profiles.web.network]
+allow = ["POST app.vercel.app:8443/api/**"]
+upload_budget = "8M"
+model_budget = 100000
+min_release_age = "7d"
+
+[repos."github.com/acme/api".network]
+allow = ["GET api.stripe.com/v1/*"]
+upload_budget = "0"
+
+[lock.network]
+upload_budget = "16M"
+min_release_age = "7d"
+`
+	validHosts := `
+[[host]]
+name = "box"
+ssh = "box"
+
+[host.network]
+allow = ["GET api.example.com/v1/*"]
+upload_budget = "32M"
+min_release_age = "14d"
+
+[host.lock.network]
+upload_budget = "16M"
+`
+	writeConfigFiles(t, validCfg, validHosts)
+	if out, _, code := runConfigCheckMain(t, "config", "check", "--json"); code != 0 {
+		t.Fatalf("valid layered budget/target config failed: code=%d\n%s", code, out)
+	}
+
+	// PSL wildcard rules and invalid layered budgets fail with specific error codes.
+	badCfg := `
+[network]
+allow = ["*.run.app", "GET *.vercel.app/v1/*"]
+
+[profiles.web.network]
+upload_budget = "bogus"
+model_budget = -1
+
+[repos."github.com/acme/api".network]
+upload_budget = "nope"
+min_release_age = "90m"
+
+[lock.network]
+upload_budget = "bad"
+`
+	badHosts := `
+[[host]]
+name = "box"
+ssh = "box"
+
+[host.network]
+upload_budget = "bad"
+
+[host.lock.network]
+upload_budget = "bad"
+`
+	writeConfigFiles(t, badCfg, badHosts)
+	out, _, code := runConfigCheckMain(t, "config", "check", "--json")
+	if code != 1 {
+		t.Fatalf("invalid layered budget/target config code = %d, want 1\n%s", code, out)
+	}
+	var rep configReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("decode report: %v\n%s", err, out)
+	}
+	counts := map[string]int{}
+	for _, f := range rep.Findings {
+		counts[f.Code]++
+	}
+	if counts["grant_wildcard"] != 2 {
+		t.Errorf("grant_wildcard count = %d, want 2 (findings=%+v)", counts["grant_wildcard"], rep.Findings)
+	}
+	if counts["upload_budget_invalid"] != 5 {
+		t.Errorf("upload_budget_invalid count = %d, want 5 (findings=%+v)", counts["upload_budget_invalid"], rep.Findings)
+	}
+	if counts["model_budget_invalid"] != 1 {
+		t.Errorf("model_budget_invalid count = %d, want 1 (findings=%+v)", counts["model_budget_invalid"], rep.Findings)
+	}
+	if counts["release_age_invalid"] != 1 {
+		t.Errorf("release_age_invalid count = %d, want 1 (findings=%+v)", counts["release_age_invalid"], rep.Findings)
+	}
+}

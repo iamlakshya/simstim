@@ -315,7 +315,11 @@ func applySetNetwork(layer *api.Layer, key, val string) error {
 	case "network.ask_open":
 		nw.AskOpen = val
 	case "network.upload_budget":
-		nw.UploadBudget = val
+		_, canon, err := CheckUploadBudget(val)
+		if err != nil {
+			return err
+		}
+		nw.UploadBudget = canon
 	case "network.min_release_age":
 		nw.MinReleaseAge = val
 	case "network.model_budget":

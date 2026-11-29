@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/net/publicsuffix"
 )
 
 // NetRuleKind identifies how a compiled NetRule matches destinations.
@@ -185,7 +183,7 @@ func parseWildcardNetRule(raw, trimmed, rawSuffix string, port int, method, path
 	if _, ipErr := netip.ParseAddr(suffix); ipErr == nil {
 		return NetRule{}, fmt.Errorf("wildcard %q cannot match an IP address. Try: use a CIDR prefix instead", raw)
 	}
-	if !isDeny && isNetPublicSuffix(suffix) {
+	if !isDeny && IsSharedSuffix(suffix) {
 		return NetRule{}, fmt.Errorf("wildcard %q is too broad (public or shared suffix). Try: name a more specific domain", raw)
 	}
 	return NetRule{Raw: trimmed, Kind: NetRuleWildcardHost, Host: suffix, Port: port, Method: method, Path: pathPart}, nil
@@ -384,11 +382,6 @@ func parseNetIPOrCIDR(s string) (netip.Prefix, bool, error) {
 		return netip.PrefixFrom(clean, clean.BitLen()), true, nil
 	}
 	return netip.Prefix{}, false, nil
-}
-
-func isNetPublicSuffix(domain string) bool {
-	suffix, _ := publicsuffix.PublicSuffix(domain)
-	return suffix == domain
 }
 
 // NormalizeNetHost normalizes a DNS hostname or IP literal (unwrapping
