@@ -204,3 +204,87 @@ func TestDescribe(t *testing.T) {
 		}
 	}
 }
+
+func TestIsWalledFloor(t *testing.T) {
+	for _, tc := range []struct {
+		floor string
+		want  bool
+	}{
+		{"", false},
+		{"none", false},
+		{" NONE ", false},
+		{"process", true},
+		{"gvisor", true},
+		{"microvm", true},
+		{" GVisor ", true},
+		{"bogus", false},
+	} {
+		if got := IsWalledFloor(tc.floor); got != tc.want {
+			t.Errorf("IsWalledFloor(%q) = %v, want %v", tc.floor, got, tc.want)
+		}
+	}
+}
+
+func TestHostAgentsWalledAndUnwalled(t *testing.T) {
+	claude, _ := agents.Find("claude")
+	codex, _ := agents.Find("codex")
+	gemini, _ := agents.Find("gemini")
+
+	// Walled floors report every pinned release from releases.toml as ready,
+	// cached or fetched on first use, with zero agents install Try hints.
+	for _, floor := range []string{api.LevelProcess, api.LevelGVisor, api.LevelMicroVM} {
+		rep := HostAgents("hb", floor, "amd64", []api.AgentCheck{
+			{Kind: "claude", Title: "Claude Code", Installed: false, PinnedVersion: claude.Release.Version, PinnedCached: true},
+			{Kind: "codex", Title: "Codex", Installed: false, PinnedVersion: codex.Release.Version + "\x1b[2J", PinnedCached: false},
+			{Kind: "gemini", Title: "Gemini CLI", Installed: false, PinnedVersion: gemini.Release.Version, PinnedCached: true},
+		})
+		if !rep.Walled || rep.Floor != floor {
+			t.Fatalf("%s: report = Walled:%v Floor:%q", floor, rep.Walled, rep.Floor)
+		}
+		if len(rep.Lines) != 6 {
+			t.Fatalf("%s: got %d pinned lines, want 6: %+v", floor, len(rep.Lines), rep.Lines)
+		}
+		byKind := map[string]Line{}
+		for _, l := range rep.Lines {
+			byKind[l.Kind] = l
+			if l.Mark != "✓" || l.Try != "" {
+				t.Errorf("%s/%s: unexpected line %+v (want ✓ and empty Try)", floor, l.Kind, l)
+			}
+			if strings.ContainsAny(l.State, "\x1b\x07") {
+				t.Errorf("%s/%s: uncleaned state %q", floor, l.Kind, l.State)
+			}
+		}
+		if byKind["claude"].State != claude.Release.Version+", cached" {
+			t.Errorf("%s claude = %q", floor, byKind["claude"].State)
+		}
+		if byKind["gemini"].State != gemini.Release.Version+", cached" {
+			t.Errorf("%s gemini = %q", floor, byKind["gemini"].State)
+		}
+		if byKind["opencode"].State == "" || !strings.HasSuffix(byKind["opencode"].State, ", fetched on first use") {
+			t.Errorf("%s opencode (older helper fallback) = %q", floor, byKind["opencode"].State)
+		}
+		if got := rep.FirstSession("hb"); got != brand.Name+" new hb --agent claude" {
+			t.Errorf("%s FirstSession = %q", floor, got)
+		}
+	}
+
+	// Unsupported arch reports no pinned agents for that arch.
+	if rep := HostAgents("hb", api.LevelGVisor, "riscv64", nil); !rep.Walled || len(rep.Lines) != 0 {
+		t.Errorf("riscv64 pinned report = %+v, want walled with 0 lines", rep)
+	}
+
+	// Unwalled floors keep host-install checks and Try hints, and omit
+	// best-effort agents that were only cached for walled sessions.
+	for _, floor := range []string{"", api.LevelNone} {
+		rep := HostAgents("box", floor, "amd64", []api.AgentCheck{
+			{Kind: "claude", Title: "Claude Code", Installed: false, PinnedVersion: claude.Release.Version, PinnedCached: false},
+			{Kind: "gemini", Title: "Gemini CLI", Installed: false, PinnedVersion: gemini.Release.Version, PinnedCached: true},
+		})
+		if rep.Walled {
+			t.Fatalf("%q: unexpectedly walled", floor)
+		}
+		if len(rep.Lines) != 1 || rep.Lines[0].Kind != "claude" || rep.Lines[0].Mark != "✕" || !strings.Contains(rep.Lines[0].Try, "agents install claude box") {
+			t.Fatalf("%q: lines = %+v", floor, rep.Lines)
+		}
+	}
+}

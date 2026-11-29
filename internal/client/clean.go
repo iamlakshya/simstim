@@ -253,6 +253,7 @@ func CleanAgentChecks(list []AgentCheck) []AgentCheck {
 	for i, c := range list {
 		c.Kind, c.Title, c.Support = CleanLine(c.Kind), CleanLine(c.Title), CleanLine(c.Support)
 		c.Path, c.Login, c.LoginHow = CleanPath(c.Path), CleanLine(c.Login), CleanLine(c.LoginHow)
+		c.PinnedVersion = CleanLine(c.PinnedVersion)
 		out[i] = c
 	}
 	return out

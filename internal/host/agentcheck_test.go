@@ -102,3 +102,44 @@ func TestCheckAgentPath(t *testing.T) {
 		t.Fatalf("installed off PATH: %+v", c)
 	}
 }
+
+func TestAgentChecksPinnedCache(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("PATH", "/usr/bin:/bin")
+
+	oldCached := cachedPinnedAgents
+	cachedPinnedAgents = func(string) []PinnedAgent {
+		return []PinnedAgent{
+			{Kind: "claude", Version: "2.1.326"},
+			{Kind: "gemini", Version: "0.71.1"},
+		}
+	}
+	t.Cleanup(func() { cachedPinnedAgents = oldCached })
+
+	checks := AgentChecks()
+	byKind := map[string]api.AgentCheck{}
+	for _, c := range checks {
+		byKind[c.Kind] = c
+	}
+
+	claude, _ := agents.Find("claude")
+	codex, _ := agents.Find("codex")
+	gemini, _ := agents.Find("gemini")
+
+	if c, ok := byKind["claude"]; !ok || c.PinnedVersion != claude.Release.Version || !c.PinnedCached {
+		t.Errorf("claude check = %+v (ok=%v), want PinnedVersion=%q PinnedCached=true", c, ok, claude.Release.Version)
+	}
+	if c, ok := byKind["codex"]; !ok || c.PinnedVersion != codex.Release.Version || c.PinnedCached {
+		t.Errorf("codex check = %+v (ok=%v), want PinnedVersion=%q PinnedCached=false", c, ok, codex.Release.Version)
+	}
+	if c, ok := byKind["antigravity"]; !ok || c.PinnedVersion != "" || c.PinnedCached {
+		t.Errorf("antigravity check = %+v (ok=%v), want unpinned", c, ok)
+	}
+	if c, ok := byKind["gemini"]; !ok || c.PinnedVersion != gemini.Release.Version || !c.PinnedCached {
+		t.Errorf("cached best-effort gemini = %+v (ok=%v), want PinnedVersion=%q PinnedCached=true", c, ok, gemini.Release.Version)
+	}
+	if _, ok := byKind["amp"]; ok {
+		t.Errorf("uncached, uninstalled best-effort amp should not be returned by AgentChecks")
+	}
+}

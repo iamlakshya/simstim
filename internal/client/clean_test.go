@@ -81,14 +81,14 @@ func TestCleanHostInfo(t *testing.T) {
 		Agents:        map[string]string{"claude" + dirty: dirty},
 		AgentVersions: map[string]string{"claude": dirty},
 		Checks:        []api.Check{{Name: dirty, OK: true, Detail: dirty, Fix: dirty}},
-		AgentChecks:   []api.AgentCheck{{Kind: dirty, Title: dirty, Support: dirty, Path: dirty, Login: dirty, LoginHow: dirty, Installed: true}},
+		AgentChecks:   []api.AgentCheck{{Kind: dirty, Title: dirty, Support: dirty, Path: dirty, Login: dirty, LoginHow: dirty, Installed: true, PinnedVersion: dirty, PinnedCached: true}},
 	}
 	got := CleanHostInfo(in)
 	want := HostInfo{Hostname: tidy, OS: tidy, Arch: tidy, Kernel: tidy, Distro: tidy, Version: tidy, User: tidy,
 		Agents:        map[string]string{"claude" + tidy: tidy},
 		AgentVersions: map[string]string{"claude": tidy},
 		Checks:        []api.Check{{Name: tidy, OK: true, Detail: tidy, Fix: tidy}},
-		AgentChecks:   []api.AgentCheck{{Kind: tidy, Title: tidy, Support: tidy, Path: tidy, Login: tidy, LoginHow: tidy, Installed: true}},
+		AgentChecks:   []api.AgentCheck{{Kind: tidy, Title: tidy, Support: tidy, Path: tidy, Login: tidy, LoginHow: tidy, Installed: true, PinnedVersion: tidy, PinnedCached: true}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("CleanHostInfo = %+v, want %+v", got, want)

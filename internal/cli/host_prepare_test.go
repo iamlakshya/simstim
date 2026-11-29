@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,11 +53,18 @@ func TestHostAddPrepareMicroVMAndNonKVM(t *testing.T) {
 		for _, want := range []string{
 			"Sandboxes on kvmbox:",
 			"microvm walls ready: a test sandbox booted in 900ms and was deleted",
+			"Agents:",
+			"✓ Claude Code      ",
+			", fetched on first use",
 			"kvmbox is ready. Floor: microvm, room for 13 sandboxes of 4 GiB.",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q:\n%s", want, out)
 			}
+		}
+		_, agentsOut, _ := strings.Cut(out, "\nAgents:\n")
+		if strings.Contains(agentsOut, "not installed") || strings.Contains(out, "agents install") {
+			t.Errorf("walled host add unexpectedly printed host-install warning:\n%s", out)
 		}
 
 		saved, err := client.FindHost("kvmbox")
@@ -110,6 +118,58 @@ func TestHostAddPrepareMicroVMAndNonKVM(t *testing.T) {
 		saved, err := client.FindHost("vps")
 		if err != nil || saved.WallFloor != api.LevelProcess || saved.Prepared == nil || saved.Prepared.Level != api.LevelProcess {
 			t.Fatalf("saved = %+v, err=%v", saved, err)
+		}
+	})
+
+	t.Run("interactive host add on walled host skips host-install checklist and reports cached pinned agents", func(t *testing.T) {
+		_, tr := withFake(t, nil)
+		tr.Features = []string{"sandbox", api.FeaturePrepare}
+		tr.Answers = map[string]any{
+			"sandbox.probe": api.CapProbe{
+				OS: "linux", Arch: "amd64", Kernel: "6.12.0",
+				User: "me", UserManager: true, Linger: true,
+				MemTotal: 8 << 30, MemForSessions: 6 << 30,
+				Walls: []api.WallProbe{
+					{Driver: "gvisor", Level: api.LevelGVisor, Version: "release-20261123.1", OK: true},
+				},
+			},
+			"sandbox.prepare": api.PrepareResult{
+				Level: api.LevelGVisor, Driver: "gvisor", BootMS: 250,
+				Arch: "amd64", MemTotal: 8 << 30,
+			},
+			"agents.check": []api.AgentCheck{
+				{Kind: "claude", Title: "Claude Code", Installed: false, PinnedVersion: "2.1.326", PinnedCached: true},
+				{Kind: "codex", Title: "Codex", Installed: false, PinnedVersion: "0.172.0", PinnedCached: false},
+			},
+		}
+
+		ctx := context.Background()
+		var promptOut bytes.Buffer
+		p := testPrompts("", &promptOut) // interactive terminal, empty stdin (would fail if checklist asked)
+		h := client.Host{Name: "hb", Machine: &client.Machine{Provider: "fake", ID: "fake-hb"}}
+		out, err := said(t, func() error {
+			return addHostWithOptions(ctx, p, h, hostAddOpts{installYes: true, skipAgents: false})
+		})
+		if err != nil {
+			t.Fatalf("interactive walled host add: %v\n%s", err, out)
+		}
+		for _, want := range []string{
+			"✓ Claude Code      2.1.326, cached",
+			"✓ Codex            0.172.0, fetched on first use",
+			"hb is ready. Floor: gvisor",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q:\n%s", want, out)
+			}
+		}
+		_, agentsOut, _ := strings.Cut(out, "\nAgents:\n")
+		if strings.Contains(agentsOut, "not installed") {
+			t.Errorf("interactive walled host add unexpectedly printed not installed in Agents:\n%s", agentsOut)
+		}
+		for _, bad := range []string{"agents install", "Type the numbers"} {
+			if strings.Contains(out, bad) || strings.Contains(promptOut.String(), bad) {
+				t.Errorf("interactive walled host add unexpectedly contained %q:\n%s\n%s", bad, out, promptOut.String())
+			}
 		}
 	})
 }
@@ -366,7 +426,7 @@ func TestHostAddPrepareRootStepPrintAndRun(t *testing.T) {
 		var gotChecks []api.AgentCheck
 		out, err := said(t, func() error {
 			var cerr error
-			gotChecks, _, cerr = connectHostWithOptions(ctx, os.Stderr, quietPrompts(ctx), h, client.PinOptions{AcceptFirstUse: true}, hostAddOpts{rootStepMode: "run", installYes: true, skipAgents: true}, func(string) (bool, error) { return true, nil }, nil)
+			gotChecks, _, cerr = connectHostWithOptions(ctx, os.Stderr, quietPrompts(ctx), &h, client.PinOptions{AcceptFirstUse: true}, hostAddOpts{rootStepMode: "run", installYes: true, skipAgents: true}, func(string) (bool, error) { return true, nil }, nil)
 			return cerr
 		})
 		if err != nil {

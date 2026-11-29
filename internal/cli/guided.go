@@ -139,7 +139,7 @@ func (g *guide) all() error {
 		AcceptFirstUse: g.o.yes || made,
 		Interactive:    g.tty,
 	}
-	checks, err := connectHostWithPin(g.ctx, g.out, g.p, h, pinOpts, consent, g.log)
+	checks, prepOut, err := connectHostWithPin(g.ctx, g.out, g.p, &h, pinOpts, consent, g.log)
 	if err != nil {
 		return err
 	}
@@ -149,6 +149,11 @@ func (g *guide) all() error {
 		} else {
 			fmt.Fprintf(g.out, "  ✓ idle stop: %s\n", client.CleanLine(out))
 		}
+	}
+	report := onboard.HostAgents(h.Name, h.WallFloor, hostReportArch(h, prepOut), checks)
+	if report.Walled {
+		g.walledAgents(h, report)
+		return nil
 	}
 	f := onboard.NewFlow(h.Name, checks, g.log)
 	f.NoLogin = g.o.noLogin || !g.tty

@@ -315,10 +315,23 @@ func findCheck(checks []api.AgentCheck, kind string) (api.AgentCheck, bool) {
 	return api.AgentCheck{}, false
 }
 
-// printAgentChecks prints one line for each agent, and what to do next.
+// printAgentChecks prints one unwalled host-install line for each agent, and
+// what to do next.
 func printAgentChecks(w io.Writer, host string, checks []api.AgentCheck) {
-	for _, c := range client.CleanAgentChecks(checks) {
-		printLine(w, onboard.Describe(host, c))
+	printHostAgents(w, host, api.LevelNone, "", checks)
+}
+
+// printHostAgents reports a host's agents using onboard.HostAgents: pinned
+// releases on walled floors, or host-install checks on unwalled floors.
+func printHostAgents(w io.Writer, host, floor, arch string, checks []api.AgentCheck) {
+	report := onboard.HostAgents(host, floor, arch, client.CleanAgentChecks(checks))
+	printAgentLines(w, report.Lines)
+}
+
+// printAgentLines prints every line of an onboard agent report.
+func printAgentLines(w io.Writer, lines []onboard.Line) {
+	for _, l := range lines {
+		printLine(w, l)
 	}
 }
 

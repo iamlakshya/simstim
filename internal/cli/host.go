@@ -193,18 +193,19 @@ func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, opts ho
 	}
 	// connectHostWithOptions records each change in p's log as it makes it, so a
 	// cancel at any point after it says so.
-	checks, prepOut, err := connectHostWithOptions(ctx, os.Stderr, p, h, pinOpts, opts, consent, p.changes())
+	checks, prepOut, err := connectHostWithOptions(ctx, os.Stderr, p, &h, pinOpts, opts, consent, p.changes())
 	if err != nil {
 		if isCancel(err) || ctx.Err() != nil {
 			return p.cancelOf(err)
 		}
 		return err
 	}
-	if checks != nil {
+	report := onboard.HostAgents(h.Name, h.WallFloor, hostReportArch(h, prepOut), checks)
+	if report.Walled || checks != nil {
 		fmt.Fprintln(os.Stderr, "\nAgents:")
-		printAgentChecks(os.Stderr, h.Name, checks)
+		printAgentLines(os.Stderr, report.Lines)
 	}
-	if !opts.skipAgents && p.asks(qAddAgents) {
+	if !report.Walled && !opts.skipAgents && p.asks(qAddAgents) {
 		// The flow records each install in p's log as it makes it.
 		f := onboard.NewFlow(h.Name, checks, p.changes())
 		f.NoLogin = true
@@ -224,6 +225,13 @@ func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, opts ho
 	}
 	printHostAddReadySummary(os.Stderr, h, prepOut)
 	return nil
+}
+
+func hostReportArch(h client.Host, out prepareOutcome) string {
+	if h.Prepared != nil && strings.TrimSpace(h.Prepared.Arch) != "" {
+		return strings.TrimSpace(h.Prepared.Arch)
+	}
+	return strings.TrimSpace(out.arch)
 }
 
 // installConsent is host add's question before it installs the helper on
@@ -274,19 +282,19 @@ func pinBeforeConnect(ctx context.Context, pr *prompter, h client.Host, opts cli
 }
 
 // connectHostWithPin pins an SSH host's key, probes it, installs the helper
-// after consent says yes, prepares the host, and saves it.
-func connectHostWithPin(ctx context.Context, w io.Writer, pr *prompter, h client.Host, pinOpts client.PinOptions, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, error) {
-	checks, _, err := connectHostWithOptions(ctx, w, pr, h, pinOpts, hostAddOpts{}, consent, log)
-	return checks, err
+// after consent says yes, prepares the host, and saves it. It updates *h with
+// the saved floor and prepared record.
+func connectHostWithPin(ctx context.Context, w io.Writer, pr *prompter, h *client.Host, pinOpts client.PinOptions, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, prepareOutcome, error) {
+	return connectHostWithOptions(ctx, w, pr, h, pinOpts, hostAddOpts{}, consent, log)
 }
 
-func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h client.Host, pinOpts client.PinOptions, opts hostAddOpts, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, prepareOutcome, error) {
+func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *client.Host, pinOpts client.PinOptions, opts hostAddOpts, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, prepareOutcome, error) {
 	step := func(format string, a ...any) { fmt.Fprintf(w, "  "+format+"\n", a...) }
 	fmt.Fprintf(w, "Connecting to %s (%s)…\n", h.Name, h.Target())
 	start := time.Now()
 	pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
 	saved := false
-	createdPin, err := pinBeforeConnect(pctx, pr, h, pinOpts, step)
+	createdPin, err := pinBeforeConnect(pctx, pr, *h, pinOpts, step)
 	if err != nil {
 		pcancel()
 		return nil, prepareOutcome{}, err
@@ -298,7 +306,7 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h cl
 			}
 		}()
 	}
-	s, err := client.HostTransport(pctx, h, true)
+	s, err := client.HostTransport(pctx, *h, true)
 	if err != nil {
 		pcancel()
 		return nil, prepareOutcome{}, err
@@ -312,7 +320,7 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h cl
 	var baseline client.HostBaseline
 	var hasBaseline bool
 	if !p.Installed {
-		if err := installHostHelper(ctx, w, s, h, p, consent, step, log, &baseline, &hasBaseline); err != nil {
+		if err := installHostHelper(ctx, w, s, *h, p, consent, step, log, &baseline, &hasBaseline); err != nil {
 			return nil, prepareOutcome{}, err
 		}
 	} else {
@@ -321,8 +329,8 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h cl
 	}
 	dctx, dcancel := context.WithTimeout(ctx, hostAddInitTimeout)
 	defer dcancel()
-	stopSSHMaster(dctx, h)
-	conn, err := client.Dial(dctx, h, true)
+	stopSSHMaster(dctx, *h)
+	conn, err := client.Dial(dctx, *h, true)
 	if err != nil {
 		return nil, prepareOutcome{}, err
 	}
@@ -351,15 +359,16 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h cl
 	}
 	dcancel()
 	step("✓ %s, %d CPUs, %.1f GiB, %.1f GiB of it for sessions", client.CleanLine(d.Distro), d.CPUs, float64(d.MemTotal)/(1<<30), float64(d.MemoryMax)/(1<<30))
-	prepOut, err := prepareHostSandboxes(ctx, w, pr, s, &conn, &h, p.OS, p.Arch, opts, log)
+	prepOut, err := prepareHostSandboxes(ctx, w, pr, s, &conn, h, p.OS, p.Arch, opts, log)
 	if err != nil {
 		return nil, prepOut, err
 	}
+	prepOut.arch = firstNonEmpty(prepOut.arch, p.Arch, d.Arch)
 	actx, acancel := context.WithTimeout(ctx, hostAddRPCTimeout)
 	checks, _ := conn.AgentChecks(actx)
 	acancel()
 	// A cancel that came during the checks saves nothing (SaveHost).
-	if err := client.SaveHost(ctx, h); err != nil {
+	if err := client.SaveHost(ctx, *h); err != nil {
 		return nil, prepOut, err
 	}
 	if hasBaseline {

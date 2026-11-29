@@ -27,6 +27,7 @@ type prepareOutcome struct {
 	attempted      bool
 	floor          string
 	level          string
+	arch           string
 	memForSessions int64
 	bootFailed     bool
 }
@@ -246,6 +247,7 @@ func resolveAddWallFloor(hostName, requestedFloor string, capProbe api.CapProbe,
 func runAddTestBoot(ctx context.Context, w io.Writer, conn *client.Conn, h *client.Host, capProbe api.CapProbe, manifest api.RuntimeManifest, arch, targetLevel, nowLevel, afterRoot string, out prepareOutcome) prepareOutcome {
 	rtLabel := latestRuntimeLabel(capProbe, manifest)
 	hostArch := firstNonEmpty(capProbe.Arch, arch)
+	out.arch = hostArch
 	if targetLevel == api.LevelNone || !conn.HasFeature(api.FeaturePrepare) {
 		lvl := targetLevel
 		if targetLevel == api.LevelNone {

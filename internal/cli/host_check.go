@@ -202,7 +202,7 @@ func printHostDoctorReport(h client.Host, d client.HostInfo) {
 		printSandboxesBlock(os.Stdout, os.Stderr, h.Name, *d.Sandbox, h.WallFloor)
 	}
 	printf("Agents:\n")
-	printAgentChecks(os.Stdout, h.Name, d.AgentChecks)
+	printHostAgents(os.Stdout, h.Name, h.WallFloor, d.Arch, d.AgentChecks)
 }
 
 // hostFixesJSON applies every fix of h, as host doctor --fix -y --json

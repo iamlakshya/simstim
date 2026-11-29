@@ -185,10 +185,20 @@ func (w *wizard) readyView(m *Model, cw int) []string {
 	}
 	i := w.info
 	var names []string
-	for k := range i.Agents {
-		names = append(names, k)
+	arch := i.Arch
+	if arch == "" && w.host.Prepared != nil {
+		arch = w.host.Prepared.Arch
 	}
-	sort.Strings(names)
+	if rep := onboard.HostAgents(w.host.Name, w.host.WallFloor, arch, nil); rep.Walled {
+		for _, l := range rep.Lines {
+			names = append(names, l.Kind)
+		}
+	} else {
+		for k := range i.Agents {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+	}
 	field := func(k, v string) string { return "  " + sFaint.Render(fit(k, 8)) + trunc(v, cw-10) }
 	sys := []string{}
 	for _, s := range []string{i.Distro, i.Arch, plural(i.CPUs, "CPU", "CPUs"), fmtSize(i.MemTotal)} {

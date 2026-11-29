@@ -48,9 +48,13 @@ type (
 	}
 )
 
-// wantsAgents reports whether the checklist follows "ready": always in the
-// guided setup, and otherwise when an agent is missing or not logged in.
+// wantsAgents reports whether the checklist follows "ready": never on a walled
+// host (which runs pinned releases automatically), otherwise always in the
+// guided setup, and when an agent is missing or not logged in.
 func (w *wizard) wantsAgents() bool {
+	if onboard.IsWalledFloor(w.host.WallFloor) {
+		return false
+	}
 	f := w.flow
 	if f == nil {
 		return false

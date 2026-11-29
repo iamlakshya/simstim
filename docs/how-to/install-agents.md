@@ -6,7 +6,9 @@ For unwalled sessions (`--wall none`) or host-side sign-in (`agents login`), sim
 
 ## Pick them from a checklist
 
-`simstim setup` ends with a checklist of every agent it can install. First-class and supported agents come first; best-effort ones follow, marked as such. The agents the host has are ticked already, with their state: installed, logged in, or not.
+On hosts with a walled floor (`process`, `gvisor` or `microvm`), `simstim setup` and `host add` skip the host-install checklist and list the pinned releases ready to run (`cached` or `fetched on first use`).
+
+For unwalled hosts (`--floor none` or `--no-sandbox`), `simstim setup` ends with a checklist of every agent it can install. First-class and supported agents come first; best-effort ones follow, marked as such. The agents the host has are ticked already, with their state: installed, logged in, or not.
 
 ```text
    1  [x] Claude Code      installed, logged in
@@ -68,12 +70,27 @@ Without a terminal, or with `--no-input`, the command starts the login and does 
 
 ## Check the agents
 
-`host add` and `host doctor` check each first-class and supported agent, and any other agent that is installed:
+`host add`, `host doctor` and `setup` share one rule for reporting agents:
+
+- **Walled hosts (`process`, `gvisor` or `microvm` floor):** each agent in the pinned release table (`internal/agents/releases.toml`) is reported as ready (`✓`) with its pinned version and whether it is `cached` on the host or `fetched on first use`. Host installs are not checked and no `agents install` hint is printed.
+- **Unwalled hosts (`floor = none` or `--no-sandbox`):** the host checks each first-class and supported agent, and any other installed one, and prints `Try: simstim agents install …` when an agent is missing:
 
 <!-- test: help (needs a host) -->
 ```sh
 simstim host doctor my-server
 ```
+
+```text
+Agents:
+  ✓ Claude Code      2.1.326, cached
+  ✓ Codex            0.172.0, fetched on first use
+  ✓ opencode         1.19.6, fetched on first use
+  ✓ Gemini CLI       0.71.1, fetched on first use
+  ✓ Amp              0.0.1795881634-gdb9f00, fetched on first use
+  ✓ Goose            1.61.1, fetched on first use
+```
+
+On an unwalled host (`floor = none`), the same block shows host paths, login status and `Try:` hints instead:
 
 ```text
 Agents:
@@ -88,10 +105,10 @@ Agents:
 
 | Mark | Meaning |
 | --- | --- |
-| ✓ | Installed, found by a login shell, and logged in |
-| ! | Installed, but not logged in |
-| ? | Installed; the host cannot tell whether it is logged in |
-| ✕ | Not installed, or not on `PATH` in a login shell |
+| ✓ | Ready: pinned release on a walled host, or installed, on `PATH` and logged in on an unwalled host |
+| ! | Installed on an unwalled host, but not logged in |
+| ? | Installed on an unwalled host; the host cannot tell whether it is logged in |
+| ✕ | Not installed on an unwalled host, or not on `PATH` in a login shell |
 
 Sessions find agents through your login shell, the way `ssh my-server` does. An agent the installer put in a folder that is not on `PATH` there, such as `~/.local/bin` on some systems, is installed but cannot start: add the folder to `PATH` in `~/.profile` on the host.
 

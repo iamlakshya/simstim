@@ -226,3 +226,65 @@ func TestAfterInstallDoesNotPackHostInstallsIntoAgentsDisk(t *testing.T) {
 		t.Fatalf("agents install unexpectedly built an agents disk from ~/.local: %+v", rec)
 	}
 }
+
+func TestHostDoctorReportsPinnedAgentsOnWalledHost(t *testing.T) {
+	_, tr := withFake(t, nil)
+	claude, _ := agents.Find("claude")
+	codex, _ := agents.Find("codex")
+	goose, _ := agents.Find("goose")
+	tr.Answers = map[string]any{
+		"doctor": api.HostInfo{Distro: "Debian 13", OS: "linux", Arch: "amd64", CPUs: 4, MemTotal: 8 << 30, DiskFree: 40 << 30, Version: "dev"},
+		"agents.check": []api.AgentCheck{
+			{Kind: "claude", Title: "Claude Code", Installed: false, PinnedVersion: claude.Release.Version, PinnedCached: true},
+			{Kind: "codex", Title: "Codex", Installed: false, PinnedVersion: codex.Release.Version, PinnedCached: false},
+			{Kind: "opencode", Title: "opencode", Installed: false},
+			{Kind: "antigravity", Title: "Antigravity CLI", Installed: false},
+		},
+	}
+
+	// Walled floor reports pinned releases as ready, never host install Try hints.
+	if err := client.SaveHosts(t.Context(), []client.Host{{
+		Name:      "hb",
+		WallFloor: api.LevelGVisor,
+		Machine:   &client.Machine{Provider: "fake", ID: "fake-hb"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	out, hints, err := runApart(t, "host", "doctor", "hb")
+	if err != nil {
+		t.Fatalf("host doctor hb: %v\n%s", err, hints)
+	}
+	for _, want := range []string{
+		"Agents:",
+		"✓ Claude Code      " + claude.Release.Version + ", cached",
+		"✓ Codex            " + codex.Release.Version + ", fetched on first use",
+		"✓ Goose            " + goose.Release.Version + ", fetched on first use",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("walled host doctor lacks %q:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"not installed", "agents install", "Antigravity"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("walled host doctor unexpectedly contained %q:\n%s", bad, out)
+		}
+	}
+
+	// Unwalled floor keeps host-install checks and Try hints.
+	if err := client.SaveHosts(t.Context(), []client.Host{{
+		Name:      "hb",
+		WallFloor: api.LevelNone,
+		Machine:   &client.Machine{Provider: "fake", ID: "fake-hb"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = runApart(t, "host", "doctor", "hb")
+	if err != nil {
+		t.Fatalf("unwalled host doctor hb: %v", err)
+	}
+	for _, want := range []string{"✕ Claude Code      not installed", "Try: " + brand.Name + " agents install claude hb"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("unwalled host doctor lacks %q:\n%s", want, out)
+		}
+	}
+}

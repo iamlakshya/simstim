@@ -15,6 +15,20 @@ import (
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
+// walledAgents prints the pinned agent releases available on a walled host and
+// finishes setup without offering unwalled host installers.
+func (g *guide) walledAgents(h client.Host, report onboard.HostAgentsReport) {
+	g.heading("Agents on " + h.Name)
+	fmt.Fprintf(g.out, "Walled sessions (floor: %s) run pinned releases automatically; no host install is needed.\n", report.Floor)
+	if g.o.agentsSet {
+		fmt.Fprintf(g.out, "Note: --agents installs host binaries only for unwalled (--wall none) sessions; use `%s agents install <agent> %s` if you need one.\n", brand.Name, shellWord(h.Name))
+	}
+	fmt.Fprintln(g.out)
+	printAgentLines(g.out, report.Lines)
+	fmt.Fprintf(g.out, "\nDone. %s is ready. Floor: %s.\n", h.Name, report.Floor)
+	fmt.Fprintf(g.out, "\nStart your first session:\n\n    %s\n\nOr run `%s` to open the launcher.\n", report.FirstSession(h.Name), brand.Name)
+}
+
 // agents shows the checklist, installs the ticked agents one after
 // another, then offers each login, unless the flow leaves logins out.
 func (g *guide) agents(h client.Host, f *onboard.Flow) error {

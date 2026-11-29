@@ -145,8 +145,11 @@ func TestWizardSandboxesAutoBootAndSavesPrepared(t *testing.T) {
 		t.Fatalf("host.Prepared = %+v", wz.host.Prepared)
 	}
 	screen := plainScreen(hs.m)
-	if !strings.Contains(screen, "kvmbox is ready.") || !strings.Contains(screen, "microvm") {
-		t.Errorf("ready screen missing floor or ready headline:\n%s", screen)
+	if !strings.Contains(screen, "kvmbox is ready.") || !strings.Contains(screen, "microvm") || !strings.Contains(screen, "claude") {
+		t.Errorf("ready screen missing floor, pinned agents or ready headline:\n%s", screen)
+	}
+	if wz.wantsAgents() || strings.Contains(screen, "choose agents") {
+		t.Errorf("walled wizard should not offer unwalled host-install checklist (wantsAgents=%v):\n%s", wz.wantsAgents(), screen)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -19,17 +20,21 @@ import (
 const loginStatusTimeout = 10 * time.Second
 
 // AgentChecks reports, for each agent the host checks at setup, whether it is
-// installed, whether a login shell finds it, and whether it is logged in. An
-// agent that is not checked by default is reported when it is installed.
+// installed, whether a login shell finds it, whether it is logged in, and
+// whether its pinned release for walled sessions is cached in the host
+// artefact store. An agent that is not checked by default is reported when it
+// is installed on the host or cached as a pinned release.
 func AgentChecks() []api.AgentCheck {
 	login, err := LoginEnv(15 * time.Second)
 	if err != nil {
 		login = os.Environ()
 	}
 	home, _ := os.UserHomeDir()
+	arch := runtime.GOARCH
+	cachedPinned := cachedPinnedByKind(arch)
 	var list []agents.Agent
 	for _, a := range agents.Table {
-		if a.Setup != nil {
+		if a.Setup != nil || a.Release != nil {
 			list = append(list, a)
 		}
 	}
@@ -39,22 +44,50 @@ func AgentChecks() []api.AgentCheck {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i] = checkAgent(a, login, home)
+			c := checkAgent(a, login, home)
+			applyPinnedCheck(&c, a, arch, cachedPinned)
+			out[i] = c
 		}()
 	}
 	wg.Wait()
 	kept := out[:0]
 	for i, c := range out {
-		if list[i].Checked() || c.Installed {
+		if list[i].Checked() || c.Installed || c.PinnedCached {
 			kept = append(kept, c)
 		}
 	}
 	return kept
 }
 
+func cachedPinnedByKind(arch string) map[string]bool {
+	cached := CachedPinnedAgents(arch)
+	if len(cached) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(cached))
+	for _, pa := range cached {
+		out[pa.Kind] = true
+	}
+	return out
+}
+
+func applyPinnedCheck(c *api.AgentCheck, a agents.Agent, arch string, cached map[string]bool) {
+	if a.Release == nil {
+		return
+	}
+	if _, ok := a.Release.AssetFor("linux", arch); !ok {
+		return
+	}
+	c.PinnedVersion = a.Release.Version
+	c.PinnedCached = cached[a.Kind]
+}
+
 // checkAgent checks one agent against the login shell's environment.
 func checkAgent(a agents.Agent, login []string, home string) api.AgentCheck {
 	c := api.AgentCheck{Kind: a.Kind, Title: a.Title, Support: string(a.Support), Login: api.LoginUnknown}
+	if a.Setup == nil {
+		return c
+	}
 	path := envValue(login, "PATH")
 	for _, b := range a.Binaries {
 		if p, err := lookPath(b, path); err == nil {

@@ -41,7 +41,7 @@ It asks one thing at a time:
 
 1. **Where will agents run?** Pick a host in your SSH config, a local VM with Lima, a Docker container for testing, an E2B sandbox, or "a server I will rent". Each option says whether this computer can use it now. If not, it shows the steps to make it ready and checks again when you press Enter.
 2. **Connect.** It pins the host's SSH key, checks that the host answers, asks before installing a small helper (`simstim-host`) in your home folder, turns on systemd linger and restore, and probes which sandbox walls the host supports. Nothing listens on the network. A host it makes for you, such as a Lima VM, counts as your yes.
-3. **Agents.** A checklist of the agents it can install. Installed ones are ticked already. Type the numbers of the ones you want, such as `1 2`. Each runs its vendor's own installer in a session you watch. Installers and logins change host files outside any sandbox, so they run unwalled without `--downgrade` and show `!` as recorded downgrades.
+3. **Agents.** On a host with a walled floor (`process`, `gvisor` or `microvm`), it lists the pinned agent releases ready to run automatically (`cached` or `fetched on first use`) with no host install needed. On an unwalled host (`floor = none`), it shows a checklist of the agents it can install: type the numbers of the ones you want, such as `1 2`, and each runs its vendor's own installer in an unwalled session (`!` in `ls`).
 4. **Log in.** For each agent that is not logged in, it offers the agent's own login in a session. For walled Claude Code or Codex sessions on your own subscription, see [run a sandboxed agent](sandboxed-agent.md).
 5. **Done.** A summary of each agent and the command that starts a session.
 

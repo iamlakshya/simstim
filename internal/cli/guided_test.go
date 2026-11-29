@@ -313,3 +313,80 @@ func TestSetupRentWalkThrough(t *testing.T) {
 		t.Fatalf("added %q, checks %v\n%s", l2.added, l2.sshCalls, out2)
 	}
 }
+
+func TestSetupOnWalledHostReportsPinnedReleases(t *testing.T) {
+	t.Run("fresh host pinned to gvisor skips checklist and prints pinned agents", func(t *testing.T) {
+		_, tr := withFake(t, nil)
+		tr.Features = []string{"sandbox", api.FeaturePrepare}
+		tr.Answers = map[string]any{
+			"sandbox.probe": api.CapProbe{
+				OS: "linux", Arch: "amd64", Kernel: "6.12.0",
+				User: "me", UserManager: true, Linger: true,
+				MemTotal: 8 << 30, MemForSessions: 6 << 30,
+				Walls: []api.WallProbe{
+					{Driver: "gvisor", Level: api.LevelGVisor, Version: "release-20261123.1", OK: true},
+				},
+			},
+			"sandbox.prepare": api.PrepareResult{
+				Level: api.LevelGVisor, Driver: "gvisor", BootMS: 200,
+				Arch: "amd64", MemTotal: 8 << 30,
+			},
+			"agents.check": []api.AgentCheck{
+				{Kind: "claude", Title: "Claude Code", Installed: false, PinnedVersion: "2.1.326", PinnedCached: true},
+				{Kind: "codex", Title: "Codex", Installed: false, PinnedVersion: "0.172.0", PinnedCached: false},
+			},
+		}
+		o := guideOpts{create: "fake", name: "hb", yes: true}
+		// tty=true with empty input proves setup does not prompt for host installs.
+		g, out, ran := testGuide(t, context.Background(), o, onboard.System{Providers: providers}, tr, "", true)
+		if err := g.run(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if len(*ran) != 0 {
+			t.Fatalf("walled setup ran unwalled sessions: %v", *ran)
+		}
+		for _, want := range []string{
+			"Agents on hb",
+			"Walled sessions (floor: gvisor) run pinned releases automatically",
+			"✓ Claude Code      2.1.326, cached",
+			"✓ Codex            0.172.0, fetched on first use",
+			"Done. hb is ready. Floor: gvisor.",
+			brand.Name + " new hb --agent claude",
+		} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("missing %q in:\n%s", want, out)
+			}
+		}
+		_, agentsOut, _ := strings.Cut(out.String(), "Agents on hb")
+		if strings.Contains(agentsOut, "not installed") {
+			t.Errorf("walled setup unexpectedly contained not installed in Agents section:\n%s", agentsOut)
+		}
+		for _, bad := range []string{"Type the numbers", "agents install"} {
+			if strings.Contains(out.String(), bad) {
+				t.Errorf("walled setup unexpectedly contained %q:\n%s", bad, out)
+			}
+		}
+	})
+
+	t.Run("saved walled host with --agents skips host install and notes unwalled use", func(t *testing.T) {
+		_, tr := withFake(t, nil)
+		if err := client.SaveHosts(t.Context(), []client.Host{{
+			Name:      "wb",
+			WallFloor: api.LevelProcess,
+			Machine:   &client.Machine{Provider: "fake", ID: "fake-wb"},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		o := guideOpts{host: "wb", agents: []string{"claude"}, agentsSet: true, yes: true}
+		g, out, ran := testGuide(t, context.Background(), o, onboard.System{Providers: providers}, tr, "", false)
+		if err := g.run(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if len(*ran) != 0 {
+			t.Fatalf("walled setup with --agents ran sessions: %v", *ran)
+		}
+		if !strings.Contains(out.String(), "Note: --agents installs host binaries only for unwalled (--wall none) sessions") {
+			t.Errorf("missing --agents walled note in:\n%s", out)
+		}
+	})
+}
