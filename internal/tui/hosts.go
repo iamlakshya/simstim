@@ -318,12 +318,16 @@ func (m *Model) removeHost(name string) tea.Cmd {
 
 // Session order and looks.
 
-// rank orders sessions: needs input, then working, idle, exited.
+// rank orders sessions: needs input, then active (working, starting, live
+// errored), idle, and ended.
 func rank(s client.Session) int {
+	if ended(s) {
+		return 3
+	}
 	switch s.State {
 	case api.StateNeedsInput:
 		return 0
-	case api.StateWorking, api.StateStarting:
+	case api.StateWorking, api.StateStarting, api.StateErrored:
 		return 1
 	case api.StateIdle:
 		return 2
@@ -359,6 +363,8 @@ func (m *Model) look(s client.Session) (glyph, label seg) {
 		return seg{m.working(s.ID), sKey}, seg{"working", sKey}
 	case api.StateStarting:
 		return seg{m.spinner(), sKey}, seg{"starting", sFaint}
+	case api.StateErrored:
+		return seg{glyphFail, sDanger}, seg{"errored", sDanger}
 	case api.StateIdle:
 		return seg{glyphIdle, sFaint}, seg{"idle", sFaint}
 	}
@@ -366,13 +372,18 @@ func (m *Model) look(s client.Session) (glyph, label seg) {
 }
 
 // traceStyle colours a session's trace like its state: cyan for working,
-// yellow for needs input, faint otherwise.
+// yellow for needs input, red for a live error, faint otherwise.
 func traceStyle(s client.Session) lipgloss.Style {
 	switch s.State {
 	case api.StateWorking:
 		return sKey
 	case api.StateNeedsInput:
 		return sWarning
+	case api.StateErrored:
+		if !ended(s) {
+			return sDanger
+		}
+		return sFaint
 	default:
 		return sFaint
 	}

@@ -52,6 +52,89 @@ func TestStatusFromOutput(t *testing.T) {
 	}
 }
 
+func TestStatusFromStandardSequences(t *testing.T) {
+	h := hosttest.New(t)
+	events := filepath.Join(h.Home, "events")
+	if _, err := host.AlertsSet(api.AlertsSetArgs{Config: api.AlertsConfig{
+		Events:       []string{"needs_input"},
+		Delay:        "0s",
+		Detail:       ptr(true),
+		Destinations: []api.AlertDestination{{Type: "command", Run: "cat >> " + events + "; echo >> " + events}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	s := start(t, "seq-status", "/bin/sh")
+
+	// OSC 7501 blocked maps to needs_input with decoded kind + msg and fires an alert.
+	// Base64("Run deploy?") = "UnVuIGRlcGxveT8=".
+	send(t, s.ID, `printf '\033]7501;state=blocked:kind=permission:msg=UnVuIGRlcGxveT8=\033\\'`)
+	m := waitStatus(t, s.ID, host.StateNeedsInput, api.SourceOSC7501)
+	if m.Status.Reason != "permission: Run deploy?" {
+		t.Fatalf("blocked reason = %q, want %q", m.Status.Reason, "permission: Run deploy?")
+	}
+	hosttest.WaitFor(t, 10*time.Second, "osc7501 needs_input alert", func() bool {
+		b, _ := os.ReadFile(events)
+		return strings.Contains(string(b), "permission: Run deploy?")
+	})
+
+	// OSC 7501 done maps directly to idle without waiting 3 s of quiet.
+	send(t, s.ID, `printf '\033]7501;state=done\033\\'`)
+	waitStatus(t, s.ID, host.StateIdle, api.SourceOSC7501)
+
+	// OSC 7501 error maps to errored while the session stays running: resume
+	// must still see the agent running, and the raw OSC bytes remain in the ring.
+	send(t, s.ID, `printf '\033]7501;state=error:msg=YnVpbGQgZmFpbGVk\033\\'`)
+	m = waitStatus(t, s.ID, host.StateErrored, api.SourceOSC7501)
+	if m.Status.Reason != "build failed" {
+		t.Fatalf("error reason = %q, want %q", m.Status.Reason, "build failed")
+	}
+	if _, err := host.Resume(api.ResumeArgs{ID: s.ID}); err == nil || !strings.Contains(err.Error(), "still runs") {
+		t.Fatalf("Resume on live osc7501 errored session = %v, want agent_running error", err)
+	}
+	if !strings.Contains(peek(t, s.ID), "\x1b]7501;state=error:msg=YnVpbGQgZmFpbGVk\x1b\\") {
+		t.Fatalf("OSC 7501 bytes were not preserved byte-for-byte in output ring")
+	}
+
+	// OSC 133 C marks a running command working; D;2 followed immediately by
+	// A and B (the normal shell prompt cycle) preserves errored until input.
+	send(t, s.ID, `printf '\033]133;C\007'`)
+	waitStatus(t, s.ID, host.StateWorking, api.SourceOSC133)
+	send(t, s.ID, `printf '\033]133;D;2\007\033]133;A\007$ \033]133;B\007'`)
+	m = waitStatus(t, s.ID, host.StateErrored, api.SourceOSC133)
+	if m.Status.Reason != "command exited with code 2" {
+		t.Fatalf("osc133 error reason = %q, want %q", m.Status.Reason, "command exited with code 2")
+	}
+
+	// OSC 133 D;0 + A + B marks clean completion as idle right away.
+	send(t, s.ID, `printf '\033]133;C\007\033]133;D;0\007\033]133;A\007$ \033]133;B\007'`)
+	waitStatus(t, s.ID, host.StateIdle, api.SourceOSC133)
+
+	// OSC 7501 inside a running 133;C command takes precedence over OSC 133,
+	// and 133;D clears stale OSC 7501 state when the command finishes.
+	send(t, s.ID, `printf '\033]133;C\007\033]7501;state=blocked:kind=question\033\\'`)
+	m = waitStatus(t, s.ID, host.StateNeedsInput, api.SourceOSC7501)
+	if m.Status.Reason != "question" {
+		t.Fatalf("osc7501 over osc133 reason = %q, want %q", m.Status.Reason, "question")
+	}
+	send(t, s.ID, `printf '\033]133;D;0\007'`)
+	waitStatus(t, s.ID, host.StateIdle, api.SourceOSC133)
+
+	// Hooks sit above both OSC 7501 and OSC 133.
+	t.Setenv(brand.Env("HOOK_SOCK"), paths.HookSocket(s.ID))
+	send(t, s.ID, `printf '\033]7501;state=working\033\\'`)
+	waitStatus(t, s.ID, host.StateWorking, api.SourceOSC7501)
+	host.RunHook("stop", nil)
+	waitStatus(t, s.ID, host.StateIdle, "hook")
+	host.RunHook("prompt", nil)
+	waitStatus(t, s.ID, host.StateWorking, "hook")
+	send(t, s.ID, `printf '\033]7501;state=idle\033\\'`)
+	// Hook busy must still win over OSC 7501 idle.
+	time.Sleep(1200 * time.Millisecond)
+	if cur := manifest(t, s.ID); cur.Status.State != host.StateWorking || cur.Status.Source != "hook" {
+		t.Fatalf("status after osc7501 idle under busy hook = %+v, want working from hook", cur.Status)
+	}
+}
+
 // fakeClaude installs a fake claude in ~/bin, which the user's login profile
 // puts on PATH, as many people's do. It records its arguments, then runs
 // body. The helper is installed too, so that claude's hooks can run.

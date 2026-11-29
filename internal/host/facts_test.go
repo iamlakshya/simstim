@@ -454,3 +454,95 @@ func TestFactsWithOnlyExitedOpenWalledSessionHasFullRoom(t *testing.T) {
 		t.Fatalf("admitSandbox(1GiB microvm) = %v, want nil", err)
 	}
 }
+
+func TestFactsAndAdmissionCountLiveStatusSequenceErroredSandbox(t *testing.T) {
+	home := t.TempDir()
+	rtDir, err := os.MkdirTemp("", "ss-oscerr-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rtDir) })
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_RUNTIME_DIR", rtDir)
+
+	if err := wall.WriteCache(paths.WallProbes(), BootID(), version.Version, []wall.Probe{
+		{Driver: "process", Level: wall.Process, OK: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const hostLimit int64 = 4 << 30
+	origLimit := admitMemoryLimit
+	admitMemoryLimit = func() int64 { return hostLimit }
+	t.Cleanup(func() { admitMemoryLimit = origLimit })
+
+	unit133 := brand.Name + "-s-osc133u1.service"
+	unitDead := brand.Name + "-s-deaderr1.service"
+	origUnitExists := unitCgroupExists
+	unitCgroupExists = func(unit string) bool { return unit == unit133 || unit == unitDead }
+	t.Cleanup(func() { unitCgroupExists = origUnitExists })
+
+	now := time.Now().UTC()
+	boot := BootID()
+	saveM := func(m *Manifest) {
+		t.Helper()
+		if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Live sandbox with OSC 133 error on a systemd unit: counts (+1 GiB).
+	saveM(&Manifest{
+		Schema: 1, ID: "osc133u1", Name: "shell-err", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 1 << 30},
+		Run:    Runtime{BootID: boot, Unit: unit133},
+		Status: Status{State: StateErrored, Source: api.SourceOSC133, Reason: "exit 1", Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+
+	// Live sandbox with OSC 7501 error on a non-systemd live socket: counts (+1 GiB).
+	listenFakeSessionSocket(t, "osc7501s")
+	saveM(&Manifest{
+		Schema: 1, ID: "osc7501s", Name: "prog-err", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 1 << 30},
+		Run:    Runtime{BootID: boot},
+		Status: Status{State: StateErrored, Source: api.SourceOSC7501, Reason: "build failed", Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+
+	// Actually ended sandbox (process exit error): must NOT reserve room.
+	saveM(&Manifest{
+		Schema: 1, ID: "deaderr1", Name: "ended-err", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 2 << 30},
+		Run:    Runtime{BootID: boot, Unit: unitDead},
+		Status: Status{State: StateErrored, Source: "process", Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+
+	const wantReserved int64 = 2 << 30
+	const wantRoom int64 = hostLimit - wantReserved
+
+	f := Facts()
+	admitReserved, admitCount := reservedSandboxFootprint(boot, "", time.Now().UTC())
+	if f.MemReserved != wantReserved || admitReserved != wantReserved {
+		t.Fatalf("reserved: facts=%d admit=%d, want %d", f.MemReserved, admitReserved, wantReserved)
+	}
+	if f.Room != wantRoom || f.Sandboxes != 2 || admitCount != 2 {
+		t.Fatalf("room/sandboxes: facts=(%d,%d) admitCount=%d, want (%d,2)", f.Room, f.Sandboxes, admitCount, wantRoom)
+	}
+
+	tooBig := &Manifest{
+		Schema: 1, ID: "overcom1", Name: "overcommit", CreatedAt: now,
+		Limits: Limits{MemoryMax: wantRoom + (1 << 20)},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	var pe *proto.Error
+	if err := admitSandbox(tooBig); !errors.As(err, &pe) || pe.Code != "no_room" {
+		t.Fatalf("admitSandbox(Room+1MiB) = %v, want no_room", err)
+	}
+}

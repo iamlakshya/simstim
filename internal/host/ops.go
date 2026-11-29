@@ -299,7 +299,7 @@ func startSession(m *Manifest, secrets map[string]api.Secret) (*SessionInfo, err
 
 func infoFrom(m *Manifest, alive bool) SessionInfo {
 	st := m.Status
-	if !alive && st.State != StateExited && st.State != StateErrored && st.State != StateStopped {
+	if !alive && !api.StatusEnded(st.State, st.Source) {
 		st.State = StateLost
 		if m.Run.BootID != "" && m.Run.BootID != BootID() {
 			st.Reason = "the host restarted"
@@ -313,7 +313,7 @@ func infoFrom(m *Manifest, alive bool) SessionInfo {
 			seedRepos = append(seedRepos, r.Name)
 		}
 	}
-	memCur, cpuPct := sessionResources(m, st.State, alive)
+	memCur, cpuPct := sessionResources(m, st.State, st.Source, alive)
 	info := SessionInfo{
 		ID: m.ID, Name: m.Name, Agent: m.Agent.Kind, Cwd: m.Cwd,
 		State: st.State, Source: st.Source, Since: st.Since, Reason: st.Reason, ExitCode: st.ExitCode, Signal: st.Signal, OOM: st.OOM,

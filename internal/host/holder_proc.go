@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -55,7 +56,7 @@ func (h *Holder) stop(reason string, system bool) {
 	switch {
 	case system:
 		h.m.Status.Reason, h.m.Status.Source = reason, "system"
-	case h.m.Status.State != StateExited && h.m.Status.State != StateErrored:
+	case !api.StatusEnded(h.m.Status.State, h.m.Status.Source):
 		h.m.Status = Status{State: StateExited, Since: time.Now().UTC(), Reason: reason}
 	}
 	m := *h.m

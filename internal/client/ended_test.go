@@ -27,6 +27,8 @@ func TestCapStopped(t *testing.T) {
 		{Session{State: api.StateStopped, Reason: "stopped by request"}, true, false, false},
 		{Session{State: api.StateWorking, OOM: true, Signal: "killed", Alive: true}, false, false, true},
 		{Session{State: api.StateNeedsInput, OOM: true, Alive: true}, false, false, true},
+		{Session{State: api.StateErrored, Source: api.SourceOSC7501, Reason: "build failed", Alive: true}, false, false, false},
+		{Session{State: api.StateErrored, Source: api.SourceOSC133, Reason: "command exited with code 2", OOM: true, Alive: true}, false, false, true},
 		{Session{State: api.StateIdle, Alive: false}, false, false, false},
 	}
 	for _, c := range cases {

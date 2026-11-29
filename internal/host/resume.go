@@ -78,7 +78,7 @@ func Resume(a api.ResumeArgs) (*ResumeResult, error) {
 	if m.SandboxOf != "" {
 		return resumeChildInSandbox(id, m, a)
 	}
-	if alive(id) && m.Status.State != StateExited && m.Status.State != StateErrored {
+	if alive(id) && !api.StatusEnded(m.Status.State, m.Status.Source) {
 		return nil, UserError("agent_running", "the agent of "+m.Name+" still runs",
 			"Attach to it. To start it again, quit the agent first, then resume the session.")
 	}

@@ -115,6 +115,26 @@ func TestLookSaysHowTheAgentEnded(t *testing.T) {
 			t.Errorf("%s with a stopped process looks like %q", state, label.s)
 		}
 	}
+	for _, src := range []string{api.SourceOSC7501, api.SourceOSC133} {
+		s := client.Session{State: api.StateErrored, Source: src, Reason: "build failed", Alive: true}
+		if ended(s) {
+			t.Errorf("live %s errored session counts as ended", src)
+		}
+		if rank(s) != 1 {
+			t.Errorf("rank(live %s errored) = %d, want 1", src, rank(s))
+		}
+		glyph, label := m.look(s)
+		if glyph.s != glyphFail || label.s != "errored" {
+			t.Errorf("look(live %s errored) = %q %q, want %q %q", src, glyph.s, label.s, glyphFail, "errored")
+		}
+		if got := traceStyle(s); got.GetForeground() != sDanger.GetForeground() {
+			t.Errorf("traceStyle(live %s errored) was not sDanger", src)
+		}
+		nowLine, steps := m.sessionNow(&hostConn{}, s)
+		if !strings.Contains(nowLine, "build failed") || len(steps) != 0 {
+			t.Errorf("sessionNow(live %s errored) = (%q, %v), want reason with no ended steps", src, nowLine, steps)
+		}
+	}
 }
 
 // The trace is coloured like the state: cyan for working, yellow for needs

@@ -81,15 +81,19 @@ func ParseEvent(raw []byte) (guest.Event, error) {
 	ev.Session = api.CleanText(ev.Session, 64)
 	switch ev.Type {
 	case "status":
-		switch ev.State {
-		case api.StateWorking, api.StateIdle, api.StateNeedsInput:
-		default:
-			return guest.Event{}, fmt.Errorf("invalid claimed status state %q", api.CleanText(ev.State, 32))
-		}
 		if ev.Source == "" {
 			ev.Source = "guest"
 		} else if !sourcePattern.MatchString(ev.Source) {
 			return guest.Event{}, fmt.Errorf("invalid claimed status source %q", api.CleanText(ev.Source, 64))
+		}
+		switch ev.State {
+		case api.StateWorking, api.StateIdle, api.StateNeedsInput:
+		case api.StateErrored:
+			if !api.IsStatusSequenceSource(ev.Source) {
+				return guest.Event{}, fmt.Errorf("invalid claimed status state %q", api.CleanText(ev.State, 32))
+			}
+		default:
+			return guest.Event{}, fmt.Errorf("invalid claimed status state %q", api.CleanText(ev.State, 32))
 		}
 		ev.Reason = api.CleanText(ev.Reason, maxReasonRunes)
 		return ev, nil

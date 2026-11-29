@@ -158,6 +158,8 @@ func (m *Model) sessionNow(h *hostConn, s client.Session) (string, []hint) {
 		}
 	case s.State == api.StateNeedsInput && s.Reason != "":
 		return sWarning.Render("● " + s.Reason), nil
+	case s.State == api.StateErrored && s.Reason != "":
+		return sDanger.Render(glyphFail + " " + s.Reason), nil
 	case len(s.MissingSecrets) > 0:
 		// After a host restart the agent runs without the secrets it had.
 		return sWarning.Render("● started without its secrets: " + strings.Join(s.MissingSecrets, ", ")), nil

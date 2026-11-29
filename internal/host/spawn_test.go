@@ -142,3 +142,55 @@ func TestStartDeferredRefusesChildSession(t *testing.T) {
 		t.Fatalf("StartDeferred(child) = %v, want *proto.Error{Code: bad_request} with Hint", err)
 	}
 }
+
+func TestResumeChildInSandboxRefusesLiveStatusSequenceError(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	now := time.Now().UTC()
+	pID := "sbprm666"
+	pm := &Manifest{
+		Schema: 1, ID: pID, Name: "app", CreatedAt: now,
+		Agent:  AgentInfo{Kind: "claude", Argv: []string{"claude"}},
+		Cwd:    "/work/app",
+		Status: Status{State: StateWorking, Since: now},
+		Wall:   &WallRecord{Level: "process", Driver: "process"},
+	}
+	if err := pm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	listenFakeSessionSocket(t, pID)
+
+	for _, tc := range []struct {
+		id     string
+		source string
+	}{
+		{id: "sbchd722", source: api.SourceOSC133},
+		{id: "sbchd733", source: api.SourceOSC7501},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			child := &Manifest{
+				Schema: 1, ID: tc.id, Name: "child-" + tc.source, SandboxOf: pID, CreatedAt: now,
+				Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+				Cwd:    "/work/app",
+				Status: Status{State: StateErrored, Source: tc.source, Reason: "exit 1", Since: now},
+				Wall:   &WallRecord{Level: "process", Driver: "process"},
+			}
+			if err := child.Save(); err != nil {
+				t.Fatal(err)
+			}
+			listenFakeSessionSocket(t, tc.id)
+
+			_, err := Resume(api.ResumeArgs{ID: tc.id})
+			var pe *proto.Error
+			if !errors.As(err, &pe) || pe.Code != "agent_running" {
+				t.Fatalf("Resume(%s) = %v, want *proto.Error{Code: agent_running}", tc.source, err)
+			}
+			if !alive(tc.id) {
+				t.Fatalf("live child socket %s was stopped despite agent_running", tc.id)
+			}
+		})
+	}
+}

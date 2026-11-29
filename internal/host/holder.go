@@ -77,6 +77,8 @@ type Holder struct {
 	leader       *hclient
 	everAttached bool
 	scan         scanner
+	osc7501      oscStatus
+	osc133       oscStatus
 	lastOut      time.Time
 	needInput    bool
 	busy         bool
@@ -316,21 +318,7 @@ func (h *Holder) output(data []byte) {
 	fed := lt.now()
 	h.scr.feed(data)
 	feed := lt.since(fed)
-	h.scan.feed(data, func(s outSignal) {
-		switch s {
-		case sigTitle:
-			if h.scr != nil {
-				h.scr.title = h.scan.title
-				h.scr.dirty = true
-			}
-		case sigBell, sigNotify:
-			h.needInput = true
-		case sigProgressBusy:
-			h.busy = true
-		case sigProgressDone:
-			h.busy = false
-		}
-	})
+	h.scan.feed(data, h.applyScanSignal)
 	h.dirty = true
 	h.mu.Unlock()
 	h.guestActivity()
@@ -463,32 +451,37 @@ func (h *Holder) updateStatus() {
 			h.dirty = true
 		}
 	}
-	state, src := h.agentState()
+	state, src, reason := h.agentState()
 	agentPrev := h.al.agent
 	h.al.agent = state
 	if h.mem.mark && state != StateNeedsInput {
 		// Close to the memory cap (holder_mem.go), after the agent's own wait.
-		state, src = StateNeedsInput, srcMemory
+		state, src, reason = StateNeedsInput, srcMemory, h.mem.reason()
 	}
 	// The wait can also pass between the agent and the memory warning.
 	handover := state == StateNeedsInput && (src == srcMemory) != (h.m.Status.Source == srcMemory)
+	nextReason := statusReason(state, src, reason, h.m.Status.OOM)
 	if state != h.m.Status.State || handover {
 		prevState := h.m.Status.State
 		oom := h.m.Status.OOM
-		h.m.Status = Status{State: state, Since: time.Now().UTC(), Source: src, FullScreen: h.m.Status.FullScreen, OOM: oom}
-		switch {
-		case src == srcMemory:
-			h.m.Status.Reason = h.mem.reason()
+		h.m.Status = Status{
+			State:      state,
+			Since:      time.Now().UTC(),
+			Source:     src,
+			Reason:     nextReason,
+			FullScreen: h.m.Status.FullScreen,
+			OOM:        oom,
+		}
+		if src == srcMemory {
 			h.mem.shown = time.Now()
-		case state == StateNeedsInput:
-			// The agent's question, if its hook gave one.
-			h.m.Status.Reason = h.notifyMsg
-		case oom:
-			// The memory cap stopped a process that the agent started.
-			h.m.Status.Reason = oomChildReason
 		}
 		h.dirty = true
 		h.recordHolderStateEvent(prevState, state, h.m.Status.Reason)
+	} else if (api.IsStatusSequenceSource(src) || api.IsStatusSequenceSource(h.m.Status.Source) || nextReason != h.m.Status.Reason) &&
+		(src != h.m.Status.Source || nextReason != h.m.Status.Reason) {
+		h.m.Status.Source = src
+		h.m.Status.Reason = nextReason
+		h.dirty = true
 	}
 	h.emitGuestStatus()
 	if h.al.agent != agentPrev {

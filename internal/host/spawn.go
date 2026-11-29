@@ -392,7 +392,7 @@ func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*Resume
 		}
 		return &ResumeResult{Session: infoFrom(reloaded, alive(id)), Why: "woke with its sandbox"}, nil
 	}
-	if alive(id) && child.Status.State != StateExited && child.Status.State != StateErrored {
+	if alive(id) && !api.StatusEnded(child.Status.State, child.Status.Source) {
 		return nil, UserError("agent_running", "the agent of "+child.Name+" still runs",
 			"Attach to it. To start it again, quit the agent first, then resume the session.")
 	}

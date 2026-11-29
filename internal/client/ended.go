@@ -32,9 +32,10 @@ func SessionEndHint(s Session, ref string) string {
 
 // Ended reports whether a session's agent is not running: it exited, it
 // failed, it was stopped, or its holder was lost. Alive says only that the
-// session's holder answers, and a holder outlives its agent.
+// session's holder answers, and a holder outlives its agent. A live error
+// reported by OSC 7501 or OSC 133 keeps the session running.
 func Ended(s Session) bool {
-	return api.IsEndedState(s.State)
+	return api.StatusEnded(s.State, s.Source)
 }
 
 // CleanExit reports whether a session's agent exited by itself with code 0,

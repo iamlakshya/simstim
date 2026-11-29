@@ -145,8 +145,10 @@ func (h *Holder) applyHook(ev HookEvent) {
 		}
 	case "prompt":
 		h.hookBusy, h.needInput, h.notifyMsg = true, false, ""
+		h.osc7501, h.osc133 = oscStatus{}, oscStatus{}
 	case "stop":
 		h.hookBusy, h.needInput = false, false
+		h.osc7501, h.osc133 = oscStatus{}, oscStatus{}
 		h.lastTurnEnd = now
 	case "notification":
 		h.needInput = true
@@ -154,6 +156,7 @@ func (h *Holder) applyHook(ev HookEvent) {
 	case "codex-notify":
 		if p.Type == "agent-turn-complete" {
 			h.hookBusy = false
+			h.osc7501, h.osc133 = oscStatus{}, oscStatus{}
 			h.lastTurnEnd = now
 		}
 	}

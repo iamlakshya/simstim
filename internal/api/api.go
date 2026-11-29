@@ -18,7 +18,8 @@ const (
 
 // IsEndedState reports whether state is a terminal session state where the
 // agent is no longer running (even when its holder or supervisor stays open
-// for screen inspection or resume).
+// for screen inspection or resume). Callers that also have the status source
+// should use StatusEnded so live OSC 7501 and OSC 133 errors stay running.
 func IsEndedState(state string) bool {
 	switch state {
 	case StateExited, StateErrored, StateLost, StateStopped:

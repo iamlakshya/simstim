@@ -146,6 +146,15 @@ app on my-server
 
 The state says where the client learnt it, and why an agent ended, such as `errored (exit code 3, from process)`. A detail that the state does not say has its own line, such as live `Memory` and `CPU` usage on hosts with systemd cgroups, the reason of a start that failed, the `Sandbox` wall level and preset (with `!` when downgraded), `Secrets`, `SSH keys` (`ssh-key: …`), and model `Usage` when present. With `--screen`, `show` prints the session's last screen as plain text, one line per row, with no escape sequences. With `--json`, `show` prints the session as one object, with `host`, `address` and every field that has a value (and a `screen` array when combined with `--screen`). [Use in scripts](scripting.md) has its keys. Without a session, at a terminal, `show` opens the list of sessions. It never starts a stopped host. When a provider script says that the host is stopped, `show` says so, and names `simstim host start`.
 
+## Report status from shells and custom programs
+
+Programs that are not in the agent table, and interactive shells with shell integration, can report live session status through standard terminal escape sequences. The holder observes these sequences passively while passing every byte to your terminal unchanged. Agent hooks and screen rules still take priority when present.
+
+- **Program status (`OSC 7501`, source `osc7501`):** emit `ESC ] 7501 ; state=<state>[:kind=<kind>][:msg=<base64>] ST` (or BEL). `working` marks the session working, `idle` and `done` mark it idle right away, `blocked` (with optional `kind=permission|question|auth` and a message) maps to `needs_input`, `error` maps to `errored` while the session keeps running, and `clear` resets the sequence state. Capability queries (`OSC 7501 ; ?`) are ignored.
+- **Shell prompt marks (`OSC 133`, source `osc133`):** `133;C` marks a running command `working`, `133;D;0` (or `133;A`/`133;B` at a prompt) marks it `idle`, and a non-zero `133;D;<code>` marks the running session `errored` with the exit code until you type or run the next command.
+
+A live `errored` state from `osc7501` or `osc133` does not end the session: `attach` still connects straight to it, `show` keeps reporting live CPU and memory usage, and the launcher draws `errored` in red with its reason.
+
 ## List sessions
 
 ```sh

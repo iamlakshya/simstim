@@ -59,16 +59,18 @@ The process exit sets the ended state (and `stop` sets `stopped`). While the age
 
 | Priority | Source | State |
 | --- | --- | --- |
-| 1 | Screen rule asking for input | `needs_input` |
-| 2 | Hook or terminal notification asking for input | `needs_input` |
-| 3 | Screen rule showing work | `working` |
-| 4 | Busy hook | `working` |
-| 5 | Terminal progress | `working` |
-| 6 | An idle hook, within three seconds of the turn ending | `idle` |
-| 7 | Output within the last three seconds | `working` |
-| 8 | No match | `idle` (quiet) |
+| 1 | Screen rule asking for input | `needs_input` (`screen:<rule>`) |
+| 2 | Hook or terminal notification asking for input | `needs_input` (`notify`) |
+| 3 | Screen rule showing work | `working` (`screen:<rule>`) |
+| 4 | Busy hook | `working` (`hook`) |
+| 5 | An idle hook, within three seconds of the turn ending | `idle` (`hook`) |
+| 6 | Program status sequence (`OSC 7501`) | `needs_input`, `working`, `idle` or `errored` (`osc7501`) |
+| 7 | Shell prompt mark (`OSC 133`) | `working`, `idle` or `errored` (`osc133`) |
+| 8 | Terminal progress (`OSC 9;4`) | `working` (`progress`) |
+| 9 | Output within the last three seconds | `working` (`output`) |
+| 10 | No match | `idle` (`quiet`) |
 
-Screen rules are data in `internal/agents/rules/*.toml`, read from an x/vt copy of the screen. Each session row says which source set its state. On walled sessions, guest-reported states, ports and guest memory readings are stored as claims (`claimed: true`), while the trusted supervisor decides exit, out-of-memory kills, disk caps and wall levels.
+Screen rules are data in `internal/agents/rules/*.toml`, read from an x/vt copy of the screen. The holder's passive output reader observes `OSC 7501` (`state=idle|working|done|blocked|error|clear`, with `kind=permission|question|auth` and optional `msg`/`title`) and `OSC 133` (`A`, `B`, `C`, `D;<exit>`) without altering any byte sent to the terminal: `blocked` maps to `needs_input`, `done` maps to `idle`, and `error` or a non-zero `133;D` exit code maps to `errored` while the session keeps running (`api.StatusEnded` treats `osc7501` and `osc133` errors as live). Each session row says which source set its state. On walled sessions, guest-reported states (including `osc7501` and `osc133`), ports and guest memory readings are stored as claims (`claimed: true`), while the trusted supervisor decides exit, out-of-memory kills, disk caps and wall levels.
 
 Two more sources can mark a session as needing you: held egress requests (`source: "network"`, firing an `egress_blocked` alert under `network.unknown = "ask"`) and the warning before the memory cap (`source: "memory"`, 3.7). The agent's own wait comes first.
 

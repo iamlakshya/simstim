@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
@@ -216,7 +217,7 @@ func RemoveResourceStats(id string) {
 // sessionResources returns the live memory usage and CPU percentage for m,
 // combining the direct cgroup memory read with the fresh 1-second snapshot
 // written by the holder or supervisor.
-func sessionResources(m *Manifest, state string, alive bool) (memCur int64, cpuPct *float64) {
+func sessionResources(m *Manifest, state, source string, alive bool) (memCur int64, cpuPct *float64) {
 	memCur = memoryCurrent(m.Run.Unit)
 	if !alive {
 		return memCur, nil
@@ -232,18 +233,9 @@ func sessionResources(m *Manifest, state string, alive bool) (memCur int64, cpuP
 	if memCur <= 0 && snap.MemoryCurrent > 0 {
 		memCur = snap.MemoryCurrent
 	}
-	if snap.CPUPercent != nil && !endedSessionState(state) {
+	if snap.CPUPercent != nil && !api.StatusEnded(state, source) {
 		v := *snap.CPUPercent
 		cpuPct = &v
 	}
 	return memCur, cpuPct
-}
-
-func endedSessionState(state string) bool {
-	switch state {
-	case StateExited, StateErrored, StateStopped, StateLost:
-		return true
-	default:
-		return false
-	}
 }

@@ -293,6 +293,39 @@ func TestWalledPlainHooksStatusAndAlerts(t *testing.T) {
 	waitStatus(t, s.ID, host.StateIdle, "hook")
 }
 
+func TestWalledPlainStandardStatusSequences(t *testing.T) {
+	hosttest.New(t)
+	s := startWalled(t, "seq-walled", "/bin/sh")
+
+	// OSC 7501 blocked propagates as claimed needs_input through the supervisor.
+	send(t, s.ID, `printf '\033]7501;state=blocked:kind=auth:msg=U2lnbiBpbg==\033\\'`)
+	m := waitStatus(t, s.ID, host.StateNeedsInput, api.SourceOSC7501)
+	if !m.Status.Claimed || m.Status.Reason != "auth: Sign in" {
+		t.Fatalf("walled osc7501 blocked status = %+v, want claimed auth: Sign in", m.Status)
+	}
+
+	// OSC 7501 error propagates as claimed live errored without ending the session.
+	send(t, s.ID, `printf '\033]7501;state=error:msg=bGludCBmYWlsZWQ=\033\\'`)
+	m = waitStatus(t, s.ID, host.StateErrored, api.SourceOSC7501)
+	if !m.Status.Claimed || m.Status.Reason != "lint failed" || m.Status.ExitCode != nil {
+		t.Fatalf("walled osc7501 error status = %+v, want claimed live errored", m.Status)
+	}
+
+	// OSC 133 D;3 + A + B propagates as claimed live errored with exit code reason.
+	send(t, s.ID, `printf '\033]133;C\007\033]133;D;3\007\033]133;A\007$ \033]133;B\007'`)
+	m = waitStatus(t, s.ID, host.StateErrored, api.SourceOSC133)
+	if !m.Status.Claimed || m.Status.Reason != "command exited with code 3" || m.Status.ExitCode != nil {
+		t.Fatalf("walled osc133 error status = %+v, want claimed live errored", m.Status)
+	}
+
+	// A clean command clears it back to idle.
+	send(t, s.ID, `printf '\033]133;C\007\033]133;D;0\007\033]133;A\007$ \033]133;B\007'`)
+	m = waitStatus(t, s.ID, host.StateIdle, api.SourceOSC133)
+	if !m.Status.Claimed {
+		t.Fatalf("walled osc133 idle status = %+v, want claimed idle", m.Status)
+	}
+}
+
 func TestWalledPlainImagePasteUpload(t *testing.T) {
 	h := hosttest.New(t)
 	s := startWalled(t, "paste", "sleep", "60")

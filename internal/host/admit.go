@@ -60,9 +60,10 @@ func countsTowardAdmission(other *Manifest, boot string, now time.Time) bool {
 	if boot != "" && other.Run.BootID != "" && other.Run.BootID != boot {
 		return false
 	}
-	// Exited, errored, stopped and lost sessions do not reserve room even when
-	// their holder or supervisor unit stays open for inspection or resume.
-	if api.IsEndedState(other.Status.State) {
+	// Ended sessions do not reserve room even when their holder or supervisor
+	// unit stays open for inspection or resume. A live error reported through
+	// OSC 7501 or OSC 133 keeps the session running and still reserves room.
+	if api.StatusEnded(other.Status.State, other.Status.Source) {
 		return false
 	}
 	if other.Run.Unit != "" && unitCgroupExists(other.Run.Unit) {

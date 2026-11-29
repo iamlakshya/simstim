@@ -140,33 +140,39 @@ func (h *Holder) alertState(prev, next string) {
 			}
 		}
 		a.worked = 0
+	case StateErrored:
+		a.worked = 0
 	}
 }
 
 // question is the detail of needs_input: the agent's message from its hook,
-// or else the bottom of the screen that a rule matched. The dispatcher drops
-// it unless the user turned detail on. The caller holds h.mu.
+// or the bottom of the screen that a rule matched, or a message from OSC 7501.
+// The dispatcher drops it unless the user turned detail on. The caller holds
+// h.mu.
 func (h *Holder) question() string {
 	if h.notifyMsg != "" {
 		return h.notifyMsg
 	}
-	if h.ruleState != StateNeedsInput || h.scr == nil {
-		return ""
-	}
-	var lines []string
-	for _, l := range h.scr.screen().Lines {
-		if l = strings.TrimRight(l, " "); strings.TrimSpace(l) != "" {
-			lines = append(lines, l)
+	if h.ruleState == StateNeedsInput && h.scr != nil {
+		var lines []string
+		for _, l := range h.scr.screen().Lines {
+			if l = strings.TrimRight(l, " "); strings.TrimSpace(l) != "" {
+				lines = append(lines, l)
+			}
 		}
+		if len(lines) > 8 {
+			lines = lines[len(lines)-8:]
+		}
+		s := strings.Join(lines, "\n")
+		if len(s) > 1000 {
+			s = s[len(s)-1000:]
+		}
+		return s
 	}
-	if len(lines) > 8 {
-		lines = lines[len(lines)-8:]
+	if h.osc7501.state == StateNeedsInput {
+		return h.osc7501.reason
 	}
-	s := strings.Join(lines, "\n")
-	if len(s) > 1000 {
-		s = s[len(s)-1000:]
-	}
-	return s
+	return ""
 }
 
 // alertOOM raises oom: the memory cap stopped a process. The caller holds h.mu.

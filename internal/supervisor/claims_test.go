@@ -37,6 +37,21 @@ func TestParseEventValidationAndCleaning(t *testing.T) {
 				t.Errorf("ParseEvent accepted status state %q", bad)
 			}
 		}
+		// Status sequence sources (osc7501, osc133) may report live errored
+		// state with a cleaned reason, while non-sequence sources may not.
+		for _, src := range []string{api.SourceOSC7501, api.SourceOSC133} {
+			raw := []byte(`{"type":"status","state":"errored","source":"` + src + `","reason":"bad\u001b[31m\nexit"}`)
+			ev, err := ParseEvent(raw)
+			if err != nil {
+				t.Fatalf("ParseEvent(%s errored): %v", src, err)
+			}
+			if ev.State != api.StateErrored || ev.Source != src || strings.ContainsAny(ev.Reason, "\x1b\n") {
+				t.Fatalf("unexpected %s errored event: %+v", src, ev)
+			}
+		}
+		if _, err := ParseEvent([]byte(`{"type":"status","state":"errored","source":"process"}`)); err == nil {
+			t.Error("ParseEvent accepted forged process errored status")
+		}
 	})
 
 	t.Run("rejects bad source format", func(t *testing.T) {
@@ -176,8 +191,9 @@ func FuzzParseCtlEvent(f *testing.F) {
 			t.Fatalf("too many ports: %d", len(ev.Ports))
 		}
 		if ev.Type == "status" {
-			if ev.State != api.StateWorking && ev.State != api.StateIdle && ev.State != api.StateNeedsInput {
-				t.Fatalf("unexpected status state %q", ev.State)
+			validLiveErr := ev.State == api.StateErrored && api.IsStatusSequenceSource(ev.Source)
+			if ev.State != api.StateWorking && ev.State != api.StateIdle && ev.State != api.StateNeedsInput && !validLiveErr {
+				t.Fatalf("unexpected status state %q (source %q)", ev.State, ev.Source)
 			}
 			if !sourcePattern.MatchString(ev.Source) {
 				t.Fatalf("unexpected status source %q", ev.Source)

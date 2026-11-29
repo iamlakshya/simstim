@@ -218,6 +218,9 @@ func (h *Holder) input(c *hclient, p []byte) {
 	h.leader = c
 	h.needInput = false
 	h.notifyMsg = ""
+	if personTyped(p) {
+		h.clearStatusOnInput(p)
+	}
 	d := h.al.d
 	h.mu.Unlock()
 	noteTyping(d, p)

@@ -39,7 +39,7 @@ simstim host alerts set my-vps --ntfy https://ntfy.sh/<your-topic>
 simstim host alerts test my-vps
 ```
 
-Your phone shows "Test alert from my-vps". From now on, every session on `my-vps` sends an alert when it needs you, finishes a turn of more than a minute, or fails. It also sends one when it comes close to its memory cap, and when it runs out of memory. Running sessions pick up the change at their next event. A session started before your helper had alerts keeps its old helper, and sends nothing: start it again to get alerts from it.
+Your phone shows "Test alert from my-vps". From now on, every session on `my-vps` sends an alert when it needs you, finishes a turn of more than a minute, or fails. Programs that emit standard `OSC 7501` (`blocked`, `working`, `done`/`idle`) or `OSC 133` shell marks trigger `needs_input` and `turn_done` alerts in the same way, even without a row in the agent table. It also sends one when it comes close to its memory cap, and when it runs out of memory. Running sessions pick up the change at their next event. A session started before your helper had alerts keeps its old helper, and sends nothing: start it again to get alerts from it.
 
 `simstim host alerts my-vps` shows the settings and the last deliveries.
 

@@ -1,14 +1,35 @@
 package host
 
-import "strings"
+import (
+	"encoding/base64"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/iamlakshya/simstim/internal/api"
+)
+
+// oscStatus is a session status reported passively by a terminal sequence
+// (OSC 7501 or OSC 133).
+type oscStatus struct {
+	state  string
+	reason string
+	clear  bool
+}
 
 // scanner watches a session's output for signals, without changing it.
-// It finds the bell, desktop notifications (OSC 9 and OSC 777) and progress
-// reports (OSC 9;4). It keeps its state across chunks.
+// It finds the bell, desktop notifications (OSC 9, OSC 99 and OSC 777),
+// progress reports (OSC 9;4), program status sequences (OSC 7501) and shell
+// prompt marks (OSC 133). It keeps its state across chunks.
 type scanner struct {
-	state int
-	osc   []byte
-	title string // the last window title (OSC 0 or 2)
+	state          int
+	osc            []byte
+	oscTrunc       bool
+	title          string // the last window title (OSC 0 or 2)
+	status7501     oscStatus
+	cmdExitCode    int
+	hasCmdExitCode bool
 }
 
 const (
@@ -28,11 +49,21 @@ const (
 	sigProgressBusy
 	sigProgressDone
 	sigTitle
+	sigStatus7501
+	sigPromptStart
+	sigPromptEnd
+	sigCmdStart
+	sigCmdDone
 )
 
-const maxOSC = 512
+const (
+	maxOSC             = 512
+	maxStatusReasonLen = 200
+)
 
-// feed scans p and calls fn for each signal. After sigTitle, s.title holds the new title.
+// feed scans p and calls fn for each signal. After sigTitle, s.title holds the
+// new title; after sigStatus7501, s.status7501 holds the parsed status; after
+// sigCmdDone, s.cmdExitCode and s.hasCmdExitCode hold the command exit code.
 func (s *scanner) feed(p []byte, fn func(outSignal)) {
 	for _, c := range p {
 		switch s.state {
@@ -48,6 +79,7 @@ func (s *scanner) feed(p []byte, fn func(outSignal)) {
 			case ']':
 				s.state = sOSC
 				s.osc = s.osc[:0]
+				s.oscTrunc = false
 			case '[', 'P', '_', '^', 'X':
 				s.state = sOther
 			default:
@@ -69,6 +101,8 @@ func (s *scanner) feed(p []byte, fn func(outSignal)) {
 			default:
 				if len(s.osc) < maxOSC {
 					s.osc = append(s.osc, c)
+				} else {
+					s.oscTrunc = true
 				}
 			}
 		case sOSCEsc:
@@ -110,6 +144,199 @@ func (s *scanner) endOSC(fn func(outSignal)) {
 		if !strings.Contains(meta, "p=?") {
 			fn(sigNotify)
 		}
+	case hasPrefix(o, "7501;"):
+		if st, ok := parseOSC7501(o[5:], s.oscTrunc); ok {
+			s.status7501 = st
+			fn(sigStatus7501)
+		}
+	case hasPrefix(o, "133;"):
+		s.parseOSC133(o[4:], fn)
+	}
+}
+
+// parseOSC7501 parses an OSC 7501 Program Status Protocol payload:
+// key=value pairs separated by ':' (or ';'), with state=idle|working|done|
+// blocked|error|clear and optional kind=permission|question|auth and msg/title.
+// A capability query ("?") is ignored.
+func parseOSC7501(raw []byte, truncated bool) (oscStatus, bool) {
+	body := strings.TrimSpace(string(raw))
+	if body == "" || body == "?" {
+		return oscStatus{}, false
+	}
+	pairs := splitOSC7501Pairs(body)
+	var rawState, kind, msg, title, id string
+	for i, part := range pairs {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		k = strings.ToLower(strings.TrimSpace(k))
+		v = strings.TrimSpace(v)
+		lastTrunc := truncated && i == len(pairs)-1
+		switch k {
+		case "state":
+			rawState = strings.ToLower(v)
+		case "kind":
+			kind = strings.ToLower(v)
+		case "msg":
+			if !lastTrunc {
+				msg = v
+			}
+		case "title":
+			if !lastTrunc {
+				title = v
+			}
+		case "id":
+			id = v
+		}
+	}
+	// Scoped subtask updates (id=<subtask>) do not replace the session-level
+	// root status; ignore set and clear uniformly so a subtask never overwrites
+	// or stalls the session state.
+	if id != "" {
+		return oscStatus{}, false
+	}
+	state, clearState, ok := mapOSC7501State(rawState)
+	if !ok {
+		return oscStatus{}, false
+	}
+	if clearState {
+		return oscStatus{clear: true}, true
+	}
+	text := decodeOSC7501Text(msg)
+	if text == "" {
+		text = decodeOSC7501Text(title)
+	}
+	return oscStatus{
+		state:  state,
+		reason: formatOSC7501Reason(state, kind, text),
+	}, true
+}
+
+func splitOSC7501Pairs(body string) []string {
+	colon := strings.IndexByte(body, ':')
+	semi := strings.IndexByte(body, ';')
+	switch {
+	case colon >= 0 && (semi < 0 || colon < semi):
+		return strings.Split(body, ":")
+	case semi >= 0:
+		return strings.Split(body, ";")
+	default:
+		return []string{body}
+	}
+}
+
+func mapOSC7501State(raw string) (state string, clearState, ok bool) {
+	switch raw {
+	case "working":
+		return StateWorking, false, true
+	case "idle", "done":
+		return StateIdle, false, true
+	case "blocked":
+		return StateNeedsInput, false, true
+	case "error":
+		return StateErrored, false, true
+	case "clear":
+		return "", true, true
+	default:
+		return "", false, false
+	}
+}
+
+func formatOSC7501Reason(state, kind, text string) string {
+	switch state {
+	case StateNeedsInput:
+		k := api.CleanText(kind, 32)
+		switch {
+		case k != "" && text != "":
+			return api.CleanText(k+": "+text, maxStatusReasonLen)
+		case k != "":
+			return k
+		default:
+			return text
+		}
+	case StateErrored:
+		return text
+	default:
+		return ""
+	}
+}
+
+// decodeOSC7501Text decodes a base64-encoded UTF-8 OSC 7501 msg or title field,
+// falling back to plain text when the value is not valid printable base64, and
+// cleans the result for safe display.
+func decodeOSC7501Text(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if decoded, ok := tryDecodeBase64Text(raw); ok {
+		return api.CleanText(decoded, maxStatusReasonLen)
+	}
+	return api.CleanText(raw, maxStatusReasonLen)
+}
+
+func tryDecodeBase64Text(raw string) (string, bool) {
+	if len(raw) < 4 || len(raw)%4 == 1 {
+		return "", false
+	}
+	urlSafe, padded := false, false
+	for i := range len(raw) {
+		c := raw[i]
+		switch {
+		case (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/':
+		case c == '-' || c == '_':
+			urlSafe = true
+		case c == '=':
+			padded = true
+		default:
+			return "", false
+		}
+	}
+	enc := base64.RawStdEncoding
+	switch {
+	case urlSafe && padded:
+		enc = base64.URLEncoding
+	case urlSafe:
+		enc = base64.RawURLEncoding
+	case padded:
+		enc = base64.StdEncoding
+	}
+	b, err := enc.DecodeString(raw)
+	if err != nil || len(b) == 0 || !utf8.Valid(b) {
+		return "", false
+	}
+	s := string(b)
+	for _, r := range s {
+		if !unicode.IsPrint(r) && (!padded || (r != '\n' && r != '\r' && r != '\t')) {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+// parseOSC133 parses FinalTerm shell integration prompt marks (A, B, C, D[;exit]).
+func (s *scanner) parseOSC133(raw []byte, fn func(outSignal)) {
+	mark, args, _ := strings.Cut(string(raw), ";")
+	switch strings.TrimSpace(mark) {
+	case "A":
+		fn(sigPromptStart)
+	case "B":
+		fn(sigPromptEnd)
+	case "C":
+		fn(sigCmdStart)
+	case "D":
+		codeStr, _, _ := strings.Cut(args, ";")
+		codeStr = strings.TrimSpace(codeStr)
+		s.cmdExitCode = 0
+		s.hasCmdExitCode = false
+		if codeStr != "" {
+			if n, err := strconv.Atoi(codeStr); err == nil {
+				s.cmdExitCode = n
+				s.hasCmdExitCode = true
+			}
+		}
+		fn(sigCmdDone)
 	}
 }
 

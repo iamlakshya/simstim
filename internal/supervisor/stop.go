@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 )
@@ -205,7 +206,7 @@ func applyStopToManifest(m *host.Manifest, sr stopRequest, now time.Time) {
 		switch {
 		case sr.system:
 			m.Status.Reason, m.Status.Source, m.Status.Claimed = sr.reason, "system", false
-		case m.Status.State != host.StateExited && m.Status.State != host.StateErrored:
+		case !api.StatusEnded(m.Status.State, m.Status.Source):
 			m.Status = host.Status{State: host.StateExited, Since: now, Reason: sr.reason, Claimed: false}
 		default:
 			m.Status.Claimed = false

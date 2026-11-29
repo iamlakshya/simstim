@@ -40,11 +40,18 @@ func TestStateLabelSaysWhyTheAgentEnded(t *testing.T) {
 		// The memory cap stopped another process: the agent runs on.
 		{client.Session{State: api.StateWorking, OOM: true, Alive: true}, "working"},
 		{client.Session{State: api.StateNeedsInput, Reason: "Run the tests?", Alive: true}, "needs input"},
+		// Live error from OSC 7501 / OSC 133: the session keeps running.
+		{client.Session{State: api.StateErrored, Source: api.SourceOSC7501, Reason: "build failed", Alive: true}, "errored"},
+		{client.Session{State: api.StateErrored, Source: api.SourceOSC133, Reason: "command exited with code 2", Alive: true}, "errored"},
 	}
 	for _, c := range cases {
 		if got := stateLabel(c.s); got != c.want {
 			t.Errorf("stateLabel(%+v) = %q, want %q", c.s, got, c.want)
 		}
+	}
+	liveErr := client.Session{State: api.StateErrored, Source: api.SourceOSC133, Reason: "command exited with code 2", Alive: true}
+	if got := showState(liveErr); got != "errored (from osc133)" {
+		t.Errorf("showState(live osc133 errored) = %q, want %q", got, "errored (from osc133)")
 	}
 }
 

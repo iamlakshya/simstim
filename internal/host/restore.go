@@ -68,7 +68,7 @@ func restoreOne(id, boot string, all bool) (RestoreResult, bool) {
 	switch {
 	case alive(id):
 		return r, false
-	case m.Status.State == StateExited || m.Status.State == StateErrored:
+	case m.Status.State == StateExited || (m.Status.State == StateErrored && !api.IsStatusSequenceSource(m.Status.Source)):
 		r.Action, r.Why = "skipped", "the agent had ended"
 	case m.Status.State == StateStopped && !all:
 		r.Action, r.Why = "skipped", "the session was stopped (use --all or resume)"

@@ -90,33 +90,12 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 		}
 		reply(api.OKResult{OK: true}, nil)
 	case api.OpSend:
-		var args struct {
-			Text  string `json:"text"`
-			Enter bool   `json:"enter"`
-		}
-		if json.Unmarshal(req.Args, &args) != nil {
-			reply(nil, &proto.Error{Code: "bad_request", Message: "text is needed"})
+		n, perr := h.handleSendRequest(req.Args)
+		if perr != nil {
+			reply(nil, perr)
 			return
 		}
-		h.mu.Lock()
-		exited := h.exited
-		h.needInput = false
-		d := h.al.d
-		h.mu.Unlock()
-		if exited {
-			reply(nil, &proto.Error{Code: "exited", Message: "the session has ended"})
-			return
-		}
-		data := []byte(args.Text)
-		if args.Enter {
-			data = append(data, '\r')
-		}
-		noteTyping(d, data)
-		if _, err := h.ptmx.Write(data); err != nil {
-			reply(nil, &proto.Error{Code: "write", Message: err.Error()})
-			return
-		}
-		reply(api.SendResult{Bytes: len(data)}, nil)
+		reply(api.SendResult{Bytes: n}, nil)
 	case "kill":
 		reply(map[string]bool{"killed": true}, nil)
 		go h.stop("killed by request", false)
@@ -127,4 +106,35 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 		}
 		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown request " + req.Op})
 	}
+}
+
+func (h *Holder) handleSendRequest(raw json.RawMessage) (int, *proto.Error) {
+	var args struct {
+		Text  string `json:"text"`
+		Enter bool   `json:"enter"`
+	}
+	if json.Unmarshal(raw, &args) != nil {
+		return 0, &proto.Error{Code: "bad_request", Message: "text is needed"}
+	}
+	data := []byte(args.Text)
+	if args.Enter {
+		data = append(data, '\r')
+	}
+	h.mu.Lock()
+	exited := h.exited
+	h.needInput = false
+	h.notifyMsg = ""
+	if personTyped(data) {
+		h.clearStatusOnInput(data)
+	}
+	d := h.al.d
+	h.mu.Unlock()
+	if exited {
+		return 0, &proto.Error{Code: "exited", Message: "the session has ended"}
+	}
+	noteTyping(d, data)
+	if _, err := h.ptmx.Write(data); err != nil {
+		return 0, &proto.Error{Code: "write", Message: err.Error()}
+	}
+	return len(data), nil
 }
