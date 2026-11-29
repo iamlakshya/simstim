@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,7 +16,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -217,17 +215,17 @@ func extractLearnedRules(entries []api.PolicyLogEntry) []learnedRule {
 		if entry.Event != "egress" || entry.Detail == "" {
 			continue
 		}
-		var ev egress.AuditEvent
-		if json.Unmarshal([]byte(entry.Detail), &ev) != nil || ev.Kind != "net" || ev.Host == "" {
+		d := api.ParsePolicyLogDetail(entry)
+		if d == nil || d.Kind != "net" || d.Host == "" {
 			continue
 		}
-		src := learnedSource(ev)
+		src := learnedSource(d)
 		if src == "" {
 			continue
 		}
-		target := strings.ToLower(strings.TrimSpace(ev.Host))
-		if ev.Port > 0 && ev.Port != 443 {
-			target = fmt.Sprintf("%s:%d", target, ev.Port)
+		target := strings.ToLower(strings.TrimSpace(d.Host))
+		if d.Port > 0 && d.Port != 443 {
+			target = fmt.Sprintf("%s:%d", target, d.Port)
 		}
 		a := byTarget[target]
 		if a == nil {
@@ -255,13 +253,13 @@ func extractLearnedRules(entries []api.PolicyLogEntry) []learnedRule {
 	return out
 }
 
-func learnedSource(ev egress.AuditEvent) string {
+func learnedSource(d *api.PolicyLogDetail) string {
 	switch {
-	case ev.Decision == "allow-unknown" || ev.Rule == "unknown:allow":
+	case d.Decision == "allow-unknown" || d.Rule == "unknown:allow":
 		return "allow-unknown"
-	case ev.Decision == "allow" && (strings.HasPrefix(ev.Rule, "classifier:") || strings.HasPrefix(ev.Rule, "judge:")):
+	case d.Decision == "allow" && (strings.HasPrefix(d.Rule, "classify:") || strings.HasPrefix(d.Rule, "classifier:") || strings.HasPrefix(d.Rule, "judge:")):
 		return "judge"
-	case ev.Decision == "allow" && (strings.HasPrefix(ev.Rule, "grant:") || strings.HasPrefix(ev.Rule, "once:") || strings.HasPrefix(ev.Rule, "hold:")):
+	case d.Decision == "allow" && (strings.HasPrefix(d.Rule, "grant:") || strings.HasPrefix(d.Rule, "once:") || strings.HasPrefix(d.Rule, "hold:")):
 		return "hold"
 	default:
 		return ""

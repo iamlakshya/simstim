@@ -713,7 +713,7 @@ func TestPolicyLearnSelectionDryRunNoInputAndPolicyEdit(t *testing.T) {
 		mkEv(egress.AuditEvent{Kind: "net", Host: "api.first.example", Port: 443, Decision: "allow-unknown", Rule: "unknown:allow"}),
 		mkEv(egress.AuditEvent{Kind: "net", Host: "api.first.example", Port: 443, Decision: "allow-unknown", Rule: "unknown:allow"}),
 		mkEv(egress.AuditEvent{Kind: "net", Host: "api.first.example", Port: 443, Decision: "allow-unknown", Rule: "unknown:allow"}),
-		mkEv(egress.AuditEvent{Kind: "net", Host: "judge.second.example", Port: 443, Decision: "allow", Rule: "classifier:model"}),
+		mkEv(egress.AuditEvent{Kind: "net", Host: "judge.second.example", Port: 443, Decision: "allow", Rule: "classify:judge"}),
 		mkEv(egress.AuditEvent{Kind: "net", Host: "judge.second.example", Port: 443, Decision: "allow", Rule: "classifier:model"}),
 		mkEv(egress.AuditEvent{Kind: "net", Host: "held.third.example", Port: 8443, Decision: "allow", Rule: "grant:held.third.example:8443"}),
 		mkEv(egress.AuditEvent{Kind: "net", Host: "ignored.preset.example", Port: 443, Decision: "allow", Rule: "preset:balanced"}),
