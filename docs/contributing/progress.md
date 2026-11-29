@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 74 |
-| To do | 25 |
+| Done | 75 |
+| To do | 24 |
 | **All** | **99** |
 
 ## Current focus
@@ -72,7 +72,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P2.8 | 2 | Day 1 | Done | Package managers in the guest |
 | P2.10 | 2 | Day 1 | Done | Walls by default |
 | P4.1 | 3 | Day 1 | Done | The release manifest and the check before the bridge |
-| H10 | 3 | Day 1 | To do | Prepare in `host add` |
+| H10 | 3 | Day 1 | Done | Prepare in `host add` |
 | P4.4 | 4 | Day 1 | Done | A signed-tag release gate |
 | H15 | 4 | Day 1 | Done | Leave and wipe |
 | H16 | 4 | Day 1 | Done | Reach a host behind NAT |
