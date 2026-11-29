@@ -1,6 +1,6 @@
 # Progress of the isolation and CLI plans
 
-Updated 2026-11-28. This page tracks the tasks of the [isolation plan](isolation-plan.md) and the [CLI plan](cli-plan.md) on the feature branch `docs/isolated-sessions`. Nothing reaches `main` until every task is done.
+Updated 2026-11-29. This page tracks the tasks of the [isolation plan](isolation-plan.md) and the [CLI plan](cli-plan.md) on the feature branch `docs/isolated-sessions`. Nothing reaches `main` until every task is done.
 
 States:
 
@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 68 |
-| To do | 31 |
+| Done | 69 |
+| To do | 30 |
 | **All** | **99** |
 
 ## Current focus
@@ -55,7 +55,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P1.5 | 1 | Day 1 | Done | The process wall |
 | P1.6 | 1 | Day 1 | Done | The files door |
 | P1.7 | 1 | Day 1 | Done | The egress process, first version |
-| P1.8 | 1 | Day 1 | To do | The client and the launcher |
+| P1.8 | 1 | Day 1 | Done | The client and the launcher |
 | P1.12 | 1 | Day 1 | To do | Layers, profiles and locks |
 | P1.13 | 1 | Day 1 | Done | Shells and commands in a sandbox |
 | P1.14 | 1 | Day 1 | Done | Sizes, variables, files and seeds from the laptop |
