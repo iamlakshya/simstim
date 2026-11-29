@@ -59,8 +59,9 @@ func BoundSecretRoutes(b api.SecretBind) ([]BoundRouteTarget, error) {
 
 // resolveProcessSecrets classifies every secret requested for a process-wall
 // session into bound secrets (held only by the egress gateway), SSH keys (held
-// only by the supervisor's SSH agent, spec 7.9), or explicitly exposed secrets
-// (--expose NAME). Any secret with no bound hosts that is neither an SSH key
+// only by the supervisor's SSH agent, spec 7.9), the egress-only classifier
+// judge key (spec 7.8), or explicitly exposed secrets (--expose NAME). Any
+// secret with no bound hosts that is neither an SSH key, the classifier key,
 // nor explicitly exposed fails closed with secret_unbound (isolation spec 7.3,
 // 9.3), and any gateway route collision fails closed with bad_secret.
 func resolveProcessSecrets(
@@ -69,6 +70,7 @@ func resolveProcessSecrets(
 	secretNames []string,
 	userBinds map[string]api.SecretBind,
 	exposed []string,
+	classifierKey string,
 	sshKeys ...string,
 ) (bound []api.SecretBind, exposedOut []string, sshKeysOut []string, err error) {
 	sshSet := make(map[string]bool, len(sshKeys))
@@ -118,6 +120,10 @@ func resolveProcessSecrets(
 		}
 		if b, ok := agentSecretBind(name, agent, known); ok {
 			bound = append(bound, b)
+			continue
+		}
+		if classifierKey != "" && name == classifierKey {
+			// Held strictly in egress memory for the classifier model judge; never enters the sandbox.
 			continue
 		}
 		return nil, nil, nil, UserError(

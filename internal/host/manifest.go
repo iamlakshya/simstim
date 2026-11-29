@@ -207,6 +207,7 @@ type WallRecord struct {
 	Checkpoints       *int     `json:"checkpoints,omitempty"`
 	CheckpointsPaused string   `json:"checkpoints_paused,omitempty"`
 	CheckpointsOff    string   `json:"checkpoints_off,omitempty"`
+	ClassifierKey     string   `json:"classifier_key,omitempty"`
 }
 
 // GuestMemClaim holds the guest's untrusted view of memory inside the wall

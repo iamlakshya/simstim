@@ -9,34 +9,43 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/elazarl/goproxy"
+
+	"github.com/iamlakshya/simstim/internal/egress/classify"
 )
 
 // ServerOptions configures an egress Server.
 type ServerOptions struct {
-	Engine           *Engine
-	Addrs            *AddressPolicy
-	Dialer           *SafeDialer
-	Redactor         *Redactor
-	Secrets          *SecretStore
-	Mint             *MintRegistry
-	Usage            *UsageTracker
-	UploadBudget     *UploadBudget
-	CA               *SessionCA  // optional override; nil generates a fresh per-session CA in memory
-	UpstreamTLS      *tls.Config // optional test override; production uses verified system roots
-	GatewayRoutes    []GatewayRouteConfig
-	GatewayTLS       *tls.Config          // optional test override; production uses verified system roots
-	RegistryGate     *RegistryGate        // optional pre-built registry gate override
-	RegistryGateOpts *RegistryGateOptions // optional registry gate configuration override
-	Audit            AuditSink
-	HoldSink         HoldSink
-	HoldClock        HoldClock
-	Holds            *HoldManager
-	DNSMode          DNSMode
-	SNITimeout       time.Duration
-	NonproxyHandler  http.Handler // optional override for relative-path requests; nil mounts Gateway
+	Engine               *Engine
+	Addrs                *AddressPolicy
+	Dialer               *SafeDialer
+	Redactor             *Redactor
+	Secrets              *SecretStore
+	Mint                 *MintRegistry
+	Usage                *UsageTracker
+	UploadBudget         *UploadBudget
+	CA                   *SessionCA  // optional override; nil generates a fresh per-session CA in memory
+	UpstreamTLS          *tls.Config // optional test override; production uses verified system roots
+	GatewayRoutes        []GatewayRouteConfig
+	GatewayTLS           *tls.Config          // optional test override; production uses verified system roots
+	RegistryGate         *RegistryGate        // optional pre-built registry gate override
+	RegistryGateOpts     *RegistryGateOptions // optional registry gate configuration override
+	Audit                AuditSink
+	HoldSink             HoldSink
+	HoldClock            HoldClock
+	Holds                *HoldManager
+	DNSMode              DNSMode
+	SNITimeout           time.Duration
+	NonproxyHandler      http.Handler // optional override for relative-path requests; nil mounts Gateway
+	Classifier           *classify.Classifier
+	ClassifierSession    classify.SessionContext
+	Judge                classify.Judge // optional test override for classifier step 4
+	JudgeTLS             *tls.Config    // optional test override for judge model HTTPS calls
+	TransparentJudgeWait time.Duration  // optional test override for transparent 3s judge wait cap
 }
 
 // Server is the egress HTTP CONNECT proxy, plain HTTP forward proxy, model
@@ -57,10 +66,19 @@ type Server struct {
 	Gateway      *Gateway
 	DNS          *DNSHandler
 
-	audit          AuditSink
-	sniTimeout     time.Duration
-	proxy          *goproxy.ProxyHttpServer
-	interceptProxy *httputil.ReverseProxy
+	classifierMu      sync.Mutex
+	classifierPtr     atomic.Pointer[classify.Classifier]
+	audit             AuditSink
+	sniTimeout        time.Duration
+	proxy             *goproxy.ProxyHttpServer
+	interceptProxy    *httputil.ReverseProxy
+	judgeKeys         *judgeKeyStore
+	classifierSession classify.SessionContext
+	judgeOverride     classify.Judge
+	judgeTLS          *tls.Config
+	transJudgeWait    time.Duration
+	classifierGrantMu sync.RWMutex
+	classifierGrants  map[string]bool
 }
 
 type noopLogger struct{}
@@ -134,18 +152,24 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 
 	s := &Server{
-		Engine:       opts.Engine,
-		Addrs:        addrs,
-		Dialer:       dialer,
-		Redactor:     redactor,
-		Secrets:      secrets,
-		Mint:         mint,
-		Usage:        usage,
-		UploadBudget: uploadBudget,
-		CA:           ca,
-		Holds:        holds,
-		audit:        opts.Audit,
-		sniTimeout:   sniTimeout,
+		Engine:            opts.Engine,
+		Addrs:             addrs,
+		Dialer:            dialer,
+		Redactor:          redactor,
+		Secrets:           secrets,
+		Mint:              mint,
+		Usage:             usage,
+		UploadBudget:      uploadBudget,
+		CA:                ca,
+		Holds:             holds,
+		audit:             opts.Audit,
+		sniTimeout:        sniTimeout,
+		judgeKeys:         &judgeKeyStore{},
+		classifierSession: opts.ClassifierSession,
+		judgeOverride:     opts.Judge,
+		judgeTLS:          opts.JudgeTLS,
+		transJudgeWait:    opts.TransparentJudgeWait,
+		classifierGrants:  map[string]bool{},
 	}
 	s.DNS = NewDNSHandler(DNSOptions{
 		Engine: opts.Engine,
@@ -194,9 +218,14 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		}
 		rg, err := NewRegistryGate(rgOpts)
 		if err != nil {
+			s.Close()
 			return nil, err
 		}
 		s.Registry = rg
+	}
+	if err := s.initClassifier(opts); err != nil {
+		s.Close()
+		return nil, err
 	}
 	return s, nil
 }
@@ -209,6 +238,10 @@ func (s *Server) Close() {
 	}
 	if s.Registry != nil {
 		s.Registry.Close()
+	}
+	s.swapClassifier(nil)
+	if s.judgeKeys != nil {
+		s.judgeKeys.Close()
 	}
 	if s.Holds != nil {
 		s.Holds.Close()
@@ -306,7 +339,15 @@ func (s *Server) handleConnect(host string, ctx *goproxy.ProxyCtx) (*goproxy.Con
 	}
 
 	dec := s.Engine.DecideForFlow(Request{Host: normHost, Port: port, Method: http.MethodConnect})
-	if dec.Action != ActionAllow && dec.Rule == "unknown:ask" && s.Holds != nil {
+	if dec.Action != ActionAllow && dec.Rule == "unknown:classify" {
+		var body string
+		var ok bool
+		dec, body, ok = s.classifyExplicit(ctx.Req.Context(), normHost, port, string(ModeSplice), http.MethodConnect, "")
+		if !ok {
+			ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, body+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+			return goproxy.RejectConnect, host
+		}
+	} else if dec.Action != ActionAllow && dec.Rule == "unknown:ask" && s.Holds != nil {
 		var body string
 		var ok bool
 		dec, body, ok = s.waitExplicitHold(ctx.Req.Context(), normHost, port, string(ModeSplice), http.MethodConnect, "")
@@ -323,6 +364,9 @@ func (s *Server) handleConnect(host string, ctx *goproxy.ProxyCtx) (*goproxy.Con
 		})
 		ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, body+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
 		return goproxy.RejectConnect, host
+	}
+	if cl := s.classifier(); cl != nil {
+		cl.MarkReached(normHost)
 	}
 
 	if dec.Mode != ModeIntercept {
@@ -349,7 +393,7 @@ func (s *Server) handleConnect(host string, ctx *goproxy.ProxyCtx) (*goproxy.Con
 		return &goproxy.ConnectAction{
 			Action: goproxy.ConnectHijack,
 			Hijack: func(req *http.Request, clientConn net.Conn, _ *goproxy.ProxyCtx) {
-				s.hijackInterceptConnect(req.Context(), clientConn, normHost, port, addrs)
+				s.hijackInterceptConnect(req.Context(), clientConn, normHost, port, dec, addrs)
 			},
 		}, host
 	}

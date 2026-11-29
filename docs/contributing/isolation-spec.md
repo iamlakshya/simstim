@@ -1151,6 +1151,8 @@ The judge's own requests leave from the trusted side, never from the guest. They
 
 A judge that sees only destinations cannot see data inside a path, a query or a body sent to an allowed host. It cannot see a write to another account on an allowed host either. The service rules, the identity pin, the upload budget and the push door cover those.
 
+**Evaluation status:** `internal/egress/classify/testdata/` holds the curated dataset (`allowed.jsonl` and `exfil.jsonl`, over 200 entries each) and the `JUDGE_EVAL=1` harness measures the fixed-steps baseline and scripted mock judges; a live real-model evaluation against a real model account (`JUDGE_EVAL_ENDPOINT`, `JUDGE_EVAL_MODEL`, `JUDGE_EVAL_KEY`) is still to run before claiming model error rates.
+
 ### 7.9 SSH keys (P2.13)
 
 - **Closed:** no sandbox gets an SSH agent unless a layer names a key.

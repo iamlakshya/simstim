@@ -25,7 +25,7 @@ func applyDeferredSecrets(m *Manifest, secretNames []string, a api.SessionStartA
 	if isSandboxedWall(m) || isMicroVM(m) {
 		agent, known := agents.Find(m.Agent.Kind)
 		if len(secretNames) > 0 {
-			bound, exposed, sshKeys, err := resolveProcessSecrets(agent, known, secretNames, a.SecretBinds, a.ExposedSecrets, a.SSHKeys...)
+			bound, exposed, sshKeys, err := resolveProcessSecrets(agent, known, secretNames, a.SecretBinds, a.ExposedSecrets, m.Wall.ClassifierKey, a.SSHKeys...)
 			if err != nil {
 				return err
 			}

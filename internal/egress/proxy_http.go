@@ -66,7 +66,15 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 	dec := s.Engine.DecideHTTPForFlow(Request{
 		Host: normHost, Port: port, Method: canon.Method, Path: canon.Path, Header: r.Header,
 	})
-	if dec.Action != ActionAllow && dec.Rule == "unknown:ask" && s.Holds != nil {
+	if dec.Action != ActionAllow && dec.Rule == "unknown:classify" {
+		var body string
+		var ok bool
+		dec, body, ok = s.classifyExplicit(r.Context(), normHost, port, string(ModeHTTP), canon.Method, redactedPath)
+		if !ok {
+			drainSmallBody(r)
+			return r, textResponse(r, http.StatusForbidden, body+"\n")
+		}
+	} else if dec.Action != ActionAllow && dec.Rule == "unknown:ask" && s.Holds != nil {
 		var body string
 		var ok bool
 		dec, body, ok = s.waitExplicitHold(r.Context(), normHost, port, string(ModeHTTP), canon.Method, redactedPath)
@@ -87,6 +95,9 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 			Decision: string(ActionDeny), Why: dec.Why,
 		})
 		return r, textResponse(r, http.StatusForbidden, body+"\n")
+	}
+	if denyResp := s.checkHTTPClassifierPath(r, normHost, port, canon, redactedPath, dec.Rule); denyResp != nil {
+		return r, denyResp
 	}
 
 	inspectedBody, hasInspectedBody, sdec, denyResp := s.checkHTTPService(r, normHost, port, canon, redactedPath)
@@ -285,4 +296,24 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 		},
 	}
 	return resp
+}
+
+func (s *Server) checkHTTPClassifierPath(r *http.Request, host string, port int, canon CanonRequest, redactedPath, decRule string) *http.Response {
+	if denyDec, denied := s.checkClassifierPath(host, canon.Method, canon.Path, decRule, ""); denied {
+		drainSmallBody(r)
+		body := s.Engine.DenyHint(host, port)
+		if denyDec.Why != "" {
+			body = denyDec.Why + ". " + body
+		}
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: string(ModeHTTP), Method: canon.Method,
+			Path: redactedPath, Status: http.StatusForbidden, Rule: denyDec.Rule,
+			Decision: string(ActionDeny), Why: denyDec.Why,
+		})
+		return textResponse(r, http.StatusForbidden, body+"\n")
+	}
+	if cl := s.classifier(); cl != nil {
+		cl.MarkReached(host)
+	}
+	return nil
 }

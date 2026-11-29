@@ -150,7 +150,7 @@ func parseSandboxFileBytes(rel string, raw []byte) (*repoSandboxFile, error) {
 	if v := strings.TrimSpace(doc.Network.Unknown); v != "" {
 		u, err := api.ParseNetworkUnknown(v)
 		if err != nil {
-			return nil, sandboxFileErr(fmt.Sprintf("%s has invalid network.unknown %q", rel, doc.Network.Unknown), `Use "deny", "ask" or "allow" in network.unknown.`)
+			return nil, sandboxFileErr(fmt.Sprintf("%s has invalid network.unknown %q", rel, doc.Network.Unknown), `Use "deny", "ask", "allow" or "classify" in network.unknown.`)
 		}
 		sf.Unknown = u
 	}

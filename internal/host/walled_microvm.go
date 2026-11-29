@@ -135,7 +135,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	boundSecrets, exposedSecrets, sshKeys, err := resolveProcessSecrets(agent, known, secrets, a.SecretBinds, a.ExposedSecrets, a.SSHKeys...)
+	boundSecrets, exposedSecrets, sshKeys, err := resolveProcessSecrets(agent, known, secrets, a.SecretBinds, a.ExposedSecrets, ws.classifierKey(), a.SSHKeys...)
 	if err != nil {
 		return nil, err
 	}
@@ -201,6 +201,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 		Run:          Runtime{Socket: paths.Socket(id), BootID: BootID()},
 		Status:       Status{State: StateStarting, Since: now},
 		Restart:      Restart{Policy: "resume", MaxAttempts: 3},
+		Task:         strings.TrimSpace(a.Task),
 		Layers:       rpol.layers,
 		Policy:       rpol.policy,
 		RepoSections: slices.Clone(a.RepoSections),
@@ -251,6 +252,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			Repo:             strings.TrimSpace(a.Repo),
 			Checkpoints:      &cpKeep,
 			CheckpointsOff:   cpOff,
+			ClassifierKey:    rpol.classifierKey,
 		},
 		HostName:         a.HostName,
 		SandboxName:      name,

@@ -248,7 +248,7 @@ type Settings struct {
 		LAN *bool `toml:"lan"`
 		// Unknown says what happens when a walled session reaches a host that
 		// no rule covers: "ask" (wait for an answer in the launcher or CLI),
-		// "deny" or "allow".
+		// "deny", "allow" or "classify" (fixed checks plus optional judge).
 		Unknown string `toml:"unknown"`
 		// Hold sets how long an explicit-proxy flow waits for an answer under
 		// network.unknown = "ask" (default "20s"). Transparent flows wait at
@@ -268,7 +268,7 @@ type Settings struct {
 		// session to non-model hosts, such as "16M". "0" turns the cap off.
 		UploadBudget string `toml:"upload_budget"`
 	} `toml:"network"`
-	// Classifier holds defaults for automated destination classification.
+	// Classifier holds defaults for network.unknown = "classify".
 	Classifier ClassifierSettings `toml:"classifier"`
 	// Lock holds locked values and denies ([lock]) that no narrower layer may
 	// override; attempts fail with policy_locked.
@@ -318,7 +318,6 @@ func DefaultSettings() Settings {
 	s.Sandbox.KeepCaches = boolPtr(true)
 	s.Sandbox.Checkpoints = intPtr(api.DefaultCheckpoints)
 	s.Sandbox.CopyMax = "64M"
-	s.Sandbox.CPMax = "256M"
 	s.Sandbox.SeedMax = "512M"
 	s.Sandbox.System = api.DefaultSandboxSystem
 	s.Sandbox.PullMax = api.DefaultPullMax
@@ -329,6 +328,13 @@ func DefaultSettings() Settings {
 	s.Network.AskOpen = api.DefaultNetworkAskOpen
 	s.Network.MinReleaseAge = api.DefaultMinReleaseAge
 	s.Network.UploadBudget = api.DefaultUploadBudget
+	s.Classifier.Judge = api.DefaultClassifierJudge
+	s.Classifier.Unsure = api.DefaultClassifierUnsure
+	s.Classifier.MaxScope = api.DefaultClassifierMaxScope
+	s.Classifier.Timeout = api.DefaultClassifierTimeout
+	defaultRate := api.DefaultClassifierRate
+	s.Classifier.Rate = &defaultRate
+	s.Classifier.RDAP = boolPtr(false)
 	s.Images.Fetch = api.ImagesFetchAuto
 	return s
 }

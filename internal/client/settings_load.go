@@ -168,6 +168,16 @@ func applySettingsDefaults(s *Settings, d Settings) {
 	fill(&s.Network.AskOpen, d.Network.AskOpen)
 	fill(&s.Network.MinReleaseAge, d.Network.MinReleaseAge)
 	fill(&s.Network.UploadBudget, d.Network.UploadBudget)
+	fill(&s.Classifier.Judge, d.Classifier.Judge)
+	fill(&s.Classifier.Unsure, d.Classifier.Unsure)
+	fill(&s.Classifier.MaxScope, d.Classifier.MaxScope)
+	fill(&s.Classifier.Timeout, d.Classifier.Timeout)
+	if s.Classifier.Rate == nil {
+		s.Classifier.Rate = d.Classifier.Rate
+	}
+	if s.Classifier.RDAP == nil {
+		s.Classifier.RDAP = d.Classifier.RDAP
+	}
 	fill(&s.Images.Fetch, d.Images.Fetch)
 }
 

@@ -177,6 +177,9 @@ func (e *Engine) ShouldIntercept(rawHost string, port int) (bool, string) {
 	if cls, ok := s.matchClass(host); ok {
 		return true, "class:" + cls.name
 	}
+	if s.unknown == UnknownClassify && classifyHasPathRule(host) {
+		return true, "classify_path"
+	}
 	return false, ""
 }
 
@@ -201,6 +204,9 @@ func (e *Engine) HasPathRule(rawHost string, port int) bool {
 		return true
 	}
 	if svc, ok := s.matchService(host); ok && svc.name == "github" {
+		return true
+	}
+	if s.unknown == UnknownClassify && classifyHasPathRule(host) {
 		return true
 	}
 	return false
@@ -332,6 +338,9 @@ func (e *Engine) decideHTTPUnallowedHost(s *policySnapshot, host string, port in
 	}
 	if s.unknown == UnknownAsk {
 		return Decision{Action: ActionDeny, Rule: "unknown:ask", Why: e.DenyHint(host, port)}
+	}
+	if s.unknown == UnknownClassify {
+		return Decision{Action: ActionDeny, Rule: "unknown:classify", Why: e.DenyHint(host, port)}
 	}
 	return Decision{Action: ActionDeny, Rule: "unknown:deny", Why: e.DenyHint(host, port)}
 }

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/egress/classify"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
@@ -40,6 +41,10 @@ type StartArgs struct {
 	Session        string               `json:"session,omitempty"`
 	SessionID      string               `json:"session_id,omitempty"`
 	Agent          string               `json:"agent,omitempty"`
+	Profile        string               `json:"profile,omitempty"`
+	Repo           string               `json:"repo,omitempty"`
+	Ecosystems     []string             `json:"ecosystems,omitempty"`
+	Task           string               `json:"task,omitempty"`
 	DNSMode        DNSMode              `json:"dns_mode,omitempty"`
 	ExposedSecrets map[string]string    `json:"exposed_secrets,omitempty"`
 	GatewayRoutes  []GatewayRouteConfig `json:"gateway_routes,omitempty"`
@@ -225,6 +230,13 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 		GatewayRoutes:    args.GatewayRoutes,
 		RegistryGateOpts: rgOpts,
 		DNSMode:          args.DNSMode,
+		ClassifierSession: classify.SessionContext{
+			Agent:      args.Agent,
+			Profile:    args.Profile,
+			Repo:       args.Repo,
+			Ecosystems: args.Ecosystems,
+			Task:       args.Task,
+		},
 		Audit: func(ev AuditEvent) {
 			_ = w.WriteJSON(proto.TEvent, ev)
 		},
@@ -417,6 +429,13 @@ func applyBaseServerOpts(opts, base *ServerOptions, eng *Engine, redactor *Redac
 			merged.Feed = rgOpts.Feed
 		}
 		opts.RegistryGateOpts = &merged
+	}
+	opts.Classifier = base.Classifier
+	opts.Judge = base.Judge
+	opts.JudgeTLS = base.JudgeTLS
+	opts.TransparentJudgeWait = base.TransparentJudgeWait
+	if opts.ClassifierSession.Agent == "" && opts.ClassifierSession.Task == "" && opts.ClassifierSession.Repo == "" && opts.ClassifierSession.Profile == "" {
+		opts.ClassifierSession = base.ClassifierSession
 	}
 	if base.HoldSink != nil {
 		prev := opts.HoldSink

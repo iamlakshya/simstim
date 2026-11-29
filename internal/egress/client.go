@@ -378,6 +378,13 @@ func (c *Client) ArmSecrets(ctx context.Context, creds []BoundCredential) error 
 	return err
 }
 
+// ArmJudgeKey installs or replaces the classifier model judge's secret key in
+// the egress process's memory only (decision 0032).
+func (c *Client) ArmJudgeKey(ctx context.Context, name string, value api.Secret) error {
+	_, err := c.call(ctx, "judge.arm_key", JudgeKeyArgs{Name: name, Value: value})
+	return err
+}
+
 // Usage queries the running egress process for cumulative model token usage.
 func (c *Client) Usage(ctx context.Context) (UsageSummary, error) {
 	raw, err := c.call(ctx, "usage", nil)

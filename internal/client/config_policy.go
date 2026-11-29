@@ -79,7 +79,7 @@ type PolicyNetwork struct {
 	Deny []string `toml:"deny,omitempty"`
 	// Push lists git repositories ("host/owner/repo") allowed for session branch pushes.
 	Push []string `toml:"push,omitempty"`
-	// Unknown sets the unknown-host action ("ask", "deny" or "allow").
+	// Unknown sets the unknown-host action ("ask", "deny", "allow" or "classify").
 	Unknown string `toml:"unknown,omitempty"`
 	// LAN controls whether private LAN ranges are allowed under open access.
 	LAN *bool `toml:"lan,omitempty"`
@@ -162,7 +162,7 @@ type LockSandboxSettings struct {
 type LockNetworkSettings struct {
 	// Deny locks network destinations so no narrower layer or live grant may allow them.
 	Deny []string `toml:"deny,omitempty"`
-	// Unknown locks network.unknown ("ask", "deny" or "allow").
+	// Unknown locks network.unknown ("ask", "deny", "allow" or "classify").
 	Unknown string `toml:"unknown,omitempty"`
 	// LAN locks network.lan.
 	LAN *bool `toml:"lan,omitempty"`

@@ -27,7 +27,7 @@ const (
 	MaxOpenHeldRequests   = 128
 	HoldRefusalLimit      = 5
 	HoldRefusalWindow     = 10 * time.Minute
-	NetworkUnknownHint    = `Set network.unknown = "ask", "deny" or "allow" in config.toml`
+	NetworkUnknownHint    = `Set network.unknown = "ask", "deny", "allow" or "classify" in config.toml`
 	NetworkHoldHint       = `Set network.hold = "20s" in config.toml (1s to 5m)`
 	NetworkAskOpenHint    = `Set network.ask_open = "5m" in config.toml (1s to 24h)`
 	SandboxPresetHint     = `Set sandbox.preset = "locked", "balanced" or "open" in config.toml`
@@ -38,7 +38,7 @@ const (
 
 // NetworkUnknownMessage formats the validation error message for network.unknown.
 func NetworkUnknownMessage(raw string) string {
-	return fmt.Sprintf("network.unknown is %q, and it must be ask, deny or allow.", raw)
+	return fmt.Sprintf("network.unknown is %q, and it must be ask, deny, allow or classify.", raw)
 }
 
 // NetworkHoldMessage formats the validation error message for network.hold.
@@ -64,7 +64,7 @@ func ParseNetworkUnknown(raw string) (string, error) {
 		return "", nil
 	}
 	switch s {
-	case "ask", "deny", "allow":
+	case "ask", "deny", "allow", "classify":
 		return s, nil
 	default:
 		return "", fmt.Errorf("%s Try: %s", NetworkUnknownMessage(raw), NetworkUnknownHint)

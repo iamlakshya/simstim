@@ -13,3 +13,9 @@ var RangesTOML []byte
 //
 //go:embed presets.toml
 var PresetsTOML []byte
+
+// ClassifyTOML holds the embedded fixed-deny rule table for
+// network.unknown = "classify" (isolation spec 7.8).
+//
+//go:embed classify.toml
+var ClassifyTOML []byte

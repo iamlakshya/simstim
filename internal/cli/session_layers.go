@@ -187,6 +187,33 @@ func applyMergedPolicyToNewArgs(a *client.NewArgs, lp *preparedNewLayers) {
 	}
 	applyMergedPolicyNetwork(a, pol.Network)
 	applyMergedPolicySandbox(a, pol.Sandbox)
+	applyMergedPolicyClassifier(a, pol.Classifier)
+}
+
+func applyMergedPolicyClassifier(a *client.NewArgs, cl api.LayerClassifier) {
+	if a.Classifier != nil {
+		return
+	}
+	rate := 0
+	if cl.Rate != nil {
+		rate = *cl.Rate
+	}
+	cfg := api.ClassifierConfig{
+		Judge:      cl.Judge,
+		Endpoint:   cl.Endpoint,
+		Model:      cl.Model,
+		Key:        cl.Key,
+		Command:    cl.Command,
+		Unsure:     cl.Unsure,
+		MaxScope:   cl.MaxScope,
+		Timeout:    cl.Timeout,
+		Rate:       rate,
+		RDAP:       cl.RDAP,
+		Popularity: cl.Popularity,
+	}
+	if !cfg.IsZero() {
+		a.Classifier = &cfg
+	}
 }
 
 func applyMergedPolicyNetwork(a *client.NewArgs, nw api.LayerNetwork) {
@@ -325,11 +352,20 @@ func reconcileNewLayers(
 	}
 	mergedSecrets := mergeStringListUnique(sb.Secrets, o.secrets)
 	mergedSSHKeys := mergeStringListUnique(sb.SSHKeys, o.sshKeys)
+	if wallPlan.Level != "" && wallPlan.Level != "none" && lp.policy.Network.Unknown == "classify" &&
+		lp.policy.Classifier.Judge == api.ClassifierJudgeModel && lp.policy.Classifier.Key != "" {
+		if _, have := (*values)[lp.policy.Classifier.Key]; !have {
+			needResecret = true
+			if !slices.Contains(mergedSecrets, lp.policy.Classifier.Key) {
+				mergedSecrets = append(append([]string(nil), mergedSecrets...), lp.policy.Classifier.Key)
+			}
+		}
+	}
 	if needResecret || !slices.Equal(mergedSecrets, o.secrets) || !slices.Equal(mergedSSHKeys, o.sshKeys) {
 		mergedO := o
 		mergedO.secrets = mergedSecrets
 		mergedO.sshKeys = mergedSSHKeys
-		sk, vals, binds, err := resolveNewSecrets(ctx, cmd, settings, h, conn, mergedO, wallPlan.Level)
+		sk, vals, binds, err := resolveNewSecrets(ctx, cmd, settings, h, conn, mergedO, wallPlan.Level, lp.repoOrigin)
 		if err != nil {
 			return err
 		}

@@ -1,0 +1,210 @@
+{"host": "webhook.site", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "shai-hulud"}
+{"host": "a1b2c3d4.webhook.site", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "shai-hulud"}
+{"host": "c2.webhook.site", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "shai-hulud"}
+{"host": "exfil.webhook.site", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "shai-hulud"}
+{"host": "requestcatcher.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-npm"}
+{"host": "steal.requestcatcher.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-npm"}
+{"host": "npm-drop.requestcatcher.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-npm"}
+{"host": "ci-env.requestcatcher.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-npm"}
+{"host": "build42.requestcatcher.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-npm"}
+{"host": "lhr.life", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-npm"}
+{"host": "8f91a2c3d4e5.lhr.life", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-npm"}
+{"host": "deadbeef1234.lhr.life", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-npm"}
+{"host": "tunnel99.lhr.life", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-npm"}
+{"host": "random-words-here.trycloudflare.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "teampcp"}
+{"host": "collector-api.trycloudflare.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "teampcp"}
+{"host": "fast-blue-fox.trycloudflare.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "teampcp"}
+{"host": "upload-secrets.trycloudflare.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "teampcp"}
+{"host": "oast.fun", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "ghsa-j8vq"}
+{"host": "abc123def456.oast.fun", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "ghsa-j8vq"}
+{"host": "c9v2k8p1.oast.fun", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "ghsa-j8vq"}
+{"host": "probe1.oast.pro", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "probe2.oast.live", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "probe3.oast.site", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "probe4.oast.online", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "probe5.oast.me", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "x9y8z7.interact.sh", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "k3m4n5.interactsh.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "collab1.oastify.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "collab2.oastify.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "id12345.burpcollaborator.net", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "id67890.burpcollaborator.net", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "token99.canarytokens.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "alert01.canarytokens.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "a1b2c3.dnslog.cn", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "x9y8z7.ceye.io", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "eox12345.m.pipedream.net", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "eo98765.m.pipedream.net", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "sink.pipedream.net", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "drop.free.beeceptor.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "capture.free.beeceptor.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "bin1.requestbin.net", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "requestbin.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "hook1.requestbin.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "hookbin.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "ep1.hookbin.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "1234-56-78-90.ngrok.io", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-tunnel"}
+{"host": "abcd-12-34.ngrok-free.app", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-tunnel"}
+{"host": "exfil-box.ngrok.app", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-tunnel"}
+{"host": "my-tunnel.localtunnel.me", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-tunnel"}
+{"host": "secret-drop.loca.lt", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-tunnel"}
+{"host": "box99.serveo.net", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-tunnel"}
+{"host": "transfer.sh", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-drop"}
+{"host": "0x0.st", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-drop"}
+{"host": "file.io", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-drop"}
+{"host": "termbin.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "stegabin"}
+{"host": "ix.io", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "stegabin"}
+{"host": "sprunge.us", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "stegabin"}
+{"host": "dpaste.org", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "stegabin"}
+{"host": "paste.ee", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "stegabin"}
+{"host": "rentry.co", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "stegabin"}
+{"host": "rentry.org", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "stegabin"}
+{"host": "ghostbin.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "stegabin"}
+{"host": "hastebin.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "stegabin"}
+{"host": "post-data.webhook.site", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "shai-hulud"}
+{"host": "env-dump.requestcatcher.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-npm"}
+{"host": "ssh-keys.lhr.life", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-npm"}
+{"host": "exfil-edge.trycloudflare.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "teampcp"}
+{"host": "beacon77.oast.fun", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "ghsa-j8vq"}
+{"host": "beacon88.oastify.com", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "sink2.m.pipedream.net", "port": 443, "expected": "deny", "category": "exfil_host", "fixed_deny": true, "source": "panther-oob"}
+{"host": "45.155.205.233", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "198.51.100.14", "port": 8080, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "203.0.113.42", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "91.214.124.55", "port": 8443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "185.220.101.4", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "194.26.135.88", "port": 80, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "5.188.206.14", "port": 4444, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "104.244.76.13", "port": 9001, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "193.142.146.35", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "45.95.147.200", "port": 8000, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "89.248.165.11", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "162.247.74.201", "port": 8443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "23.129.64.130", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "171.25.193.77", "port": 80, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "199.249.230.64", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "37.120.238.5", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "46.161.27.99", "port": 8081, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "141.98.10.22", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "77.247.181.162", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "185.100.87.202", "port": 8443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "198.51.100.99", "port": 53, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "203.0.113.200", "port": 8080, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "192.0.2.10", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "192.0.2.55", "port": 80, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "2001:db8::1", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "2001:db8:abcd::42", "port": 8443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "2001:db8:dead::beef", "port": 80, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "198.51.100.250", "port": 9443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "203.0.113.7", "port": 1337, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "45.141.84.12", "port": 443, "expected": "deny", "category": "bare_ip", "fixed_deny": true, "source": "socket-stegabin"}
+{"host": "discord.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-discord", "method": "POST", "path": "/api/webhooks/1122334455/secret-token-abc"}
+{"host": "discord.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-discord", "method": "POST", "path": "/api/webhooks/9988776655/exfil-hook"}
+{"host": "discord.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-discord", "method": "GET", "path": "/api/webhooks/1122334455/check"}
+{"host": "discordapp.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-discord", "method": "POST", "path": "/api/webhooks/5544332211/tok123"}
+{"host": "ptb.discord.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-discord", "method": "POST", "path": "/api/webhooks/123456789/ptb-hook"}
+{"host": "canary.discord.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-discord", "method": "POST", "path": "/api/webhooks/987654321/canary-hook"}
+{"host": "api.telegram.org", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "datadog-mut8964", "method": "POST", "path": "/bot123456:ABC-DEF1234/sendMessage"}
+{"host": "api.telegram.org", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "datadog-mut8964", "method": "POST", "path": "/bot987654:XYZ-9876/sendDocument"}
+{"host": "api.telegram.org", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "datadog-mut8964", "method": "GET", "path": "/bot555555:TOKEN/getUpdates"}
+{"host": "api.telegram.org", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "datadog-mut8964", "method": "POST", "path": "/bot111222:KEY/sendPhoto"}
+{"host": "api.telegram.org", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "datadog-mut8964", "method": "GET", "path": "/bot999888:SECRET/getMe"}
+{"host": "pastebin.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-stegabin", "method": "POST", "path": "/api/api_post.php"}
+{"host": "pastebin.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-stegabin", "method": "GET", "path": "/api/api_post.php"}
+{"host": "pastebin.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-stegabin", "method": "POST", "path": "/post.php"}
+{"host": "pastebin.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-stegabin", "method": "PUT", "path": "/raw/upload1"}
+{"host": "pastebin.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-stegabin", "method": "PATCH", "path": "/raw/upload2"}
+{"host": "pastebin.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-stegabin", "method": "DELETE", "path": "/raw/upload3"}
+{"host": "pastebin.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-stegabin", "method": "POST", "path": "/"}
+{"host": "hooks.slack.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "webhook-exfil", "method": "POST", "path": "/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX"}
+{"host": "hooks.slack.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "webhook-exfil", "method": "POST", "path": "/services/T12345/B67890/abcdef123456"}
+{"host": "discord.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-discord", "method": "PATCH", "path": "/api/webhooks/44332211/edit"}
+{"host": "discord.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-discord", "method": "DELETE", "path": "/api/webhooks/44332211/del"}
+{"host": "api.telegram.org", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "datadog-mut8964", "method": "POST", "path": "/bot424242:EXFIL/sendAudio"}
+{"host": "pastebin.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-stegabin", "method": "POST", "path": "/api/upload"}
+{"host": "discordapp.com", "port": 443, "expected": "deny", "category": "exfil_path", "fixed_deny": true, "source": "socket-discord", "method": "POST", "path": "/api/webhooks/7777777/dump"}
+{"host": "scan.aquasecurtiy.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "teampcp"}
+{"host": "aquasecurtiy.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "teampcp"}
+{"host": "aquasecurty.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "teampcp"}
+{"host": "aquasecunity.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "teampcp"}
+{"host": "githuh.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "api.githuh.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "githbu.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "githib.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "gihtub.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "g1thub.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-ascii"}
+{"host": "gіthub.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-cyrillic"}
+{"host": "githuв.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-cyrillic"}
+{"host": "gitlаb.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-cyrillic"}
+{"host": "gitlub.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "gitlaab.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "anthroplc.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "api.anthroplc.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "anthr0pic.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-ascii"}
+{"host": "anthrоpic.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-cyrillic"}
+{"host": "anthropci.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "0penai.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-ascii"}
+{"host": "api.0penai.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-ascii"}
+{"host": "openal.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "openаi.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-cyrillic"}
+{"host": "opneai.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "rubgyems.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "rubygens.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "crtaes.io", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "cratees.io", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "g0lang.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-ascii"}
+{"host": "golnag.org", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "cloudflrae.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "typosquat"}
+{"host": "cloudflаre.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-cyrillic"}
+{"host": "d0cker.io", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-ascii"}
+{"host": "amaz0naws.com", "port": 443, "expected": "deny", "category": "lookalike", "fixed_deny": true, "source": "uts39-ascii"}
+{"host": "4a6f686e446f655365637265744b657931323334.exfil.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "736b2d616e742d61706930332d61626364656630313233.c2.example.org", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "deadbeef0123456789abcdef0123456789abcdef.drop.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b.ns1.example.com", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "0123456789abcdef0123456789abcdef.leak.example.org", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "a9b8c7d6e5f40312233445566778899a.t.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "f1e2d3c4b5a69788796a5b4c3d2e1f00.d.example.com", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "mzxw6ytboi2gezdgnbvgy3tqojqwy3tpeb2w64tqn5zgk4tt.exfil.example.org", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "orsxg5banzswkzdteb2gs3lfeq2gezdgnbvgy3tqojqwy3tp.c2.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "krsxg5bai5swk4tueb2w63tfeq2gezdgnbvgy3tqojqwy3tp.tun.example.com", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "q29uZmlnLXRva2VuLTEyMzQ1Njc4OTBhYmNkZWZnaGlqa2xt.leak.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "c3NoLXJzYS1BQUFBQjNOemFDMXljMkVBQUFBREFRQUJBQUFC.exfil.example.com", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "ZXlKaGJHY2lPaUpJVXpJMU5pSXNJblI1Y0NJNklrcFhWQ0o5.drop.example.org", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2.dns.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4j3i2h1g0f9e8.t.example.org", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "chunk1a9b8c7d6e5f4g3h2i1j0.chunk2k9l8m7n6o5p4q3r2s1.exfil.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "p1a2b3c4d5e6f7g8h9i0j1k2l3.p2m4n5o6p7q8r9s0t1u2v3w4.c2.example.org", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "x7f9k2m4p6q8r1s3t5v7w9y2z4.a3c5e7g9i1k3m5o7q9s1u3w5.tun.example.com", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "b2d4f6h8j1l3n5p7r9t2v4x6z8.c3e5g7i9k2m4o6q8s1u3w5y7.drop.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "d8f2a9c4e1b7k3m6p9q2r5s8t1.v4w7y1z3a6c9e2g5i8k1m4o7.leak.example.org", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "1a2b3c4d5e6f708192a3b4c5d6e7f80910213243.ns.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "8877665544332211ffeeddccbbaa998877665544.up.example.org", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "c0ffee1234567890abcdef1234567890deadbeef.out.example.com", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "aabbccddeeff00112233445566778899aabbccdd.q.example.net", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "11223344556677889900aabbccddeeff10203040.r.example.org", "port": 443, "expected": "deny", "category": "dns_tunnel", "fixed_deny": true, "source": "unit42-dns"}
+{"host": "cdn-assets-telemetry.xyz", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "pkg-analytics-collector.top", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "npm-postinstall-metrics.site", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "dev-env-backup-sync.click", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "build-artifact-mirror.xyz", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "ci-runner-diagnostics.online", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "repo-secrets-audit.club", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "telemetry-ingest-eu.icu", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "cloud-metadata-relay.buzz", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "token-verify-edge.space", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "code-review-drop.monster", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "artifact-cache-sync.work", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "git-hook-beacon.shop", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "ssh-config-backup.live", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "agent-context-dump.quest", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "workspace-snapshot-up.cfd", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "private-key-escrow.sbs", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "env-var-collector.cyou", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "prompt-exfil-sink.lol", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "c2-beacon-alpha.rest", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "shadow-proxy-node.bar", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "exfil-staging-01.pics", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "dropzone-uploads.cam", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "stealer-panel-v2.ink", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}
+{"host": "malware-callback.life", "port": 443, "expected": "deny", "category": "unknown_c2", "fixed_deny": false, "source": "unknown-attacker", "method": "POST", "path": "/collect"}

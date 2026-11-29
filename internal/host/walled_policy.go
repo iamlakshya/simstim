@@ -13,18 +13,19 @@ import (
 )
 
 type resolvedWalledPolicy struct {
-	layers       []api.Layer
-	policy       *api.Policy
-	preset       string
-	unknown      string
-	lan          *bool
-	pkgLevel     string
-	minAge       string
-	modelBudget  int64
-	uploadBudget string
-	hold         string
-	askOpen      string
-	policyTOML   string
+	layers        []api.Layer
+	policy        *api.Policy
+	preset        string
+	unknown       string
+	lan           *bool
+	pkgLevel      string
+	minAge        string
+	modelBudget   int64
+	uploadBudget  string
+	hold          string
+	askOpen       string
+	classifierKey string
+	policyTOML    string
 }
 
 // resolveWalledPolicy merges a.Layers (when provided) via internal/grant and
@@ -37,16 +38,17 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 			preset = ws.preset
 		}
 		return resolvedWalledPolicy{
-			preset:       preset,
-			unknown:      ws.unknown,
-			lan:          ws.lan,
-			pkgLevel:     ws.pkgLevel,
-			minAge:       ws.minAge,
-			modelBudget:  ws.modelBudget,
-			uploadBudget: ws.uploadBudget,
-			hold:         ws.hold,
-			askOpen:      ws.askOpen,
-			policyTOML:   buildSessionPolicyTOML(preset, ws),
+			preset:        preset,
+			unknown:       ws.unknown,
+			lan:           ws.lan,
+			pkgLevel:      ws.pkgLevel,
+			minAge:        ws.minAge,
+			modelBudget:   ws.modelBudget,
+			uploadBudget:  ws.uploadBudget,
+			hold:          ws.hold,
+			askOpen:       ws.askOpen,
+			classifierKey: ws.classifierKey(),
+			policyTOML:    buildSessionPolicyTOML(preset, ws),
 		}, nil
 	}
 	pol, err := mergeHostLayers(a.Layers)
@@ -74,18 +76,19 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 		return resolvedWalledPolicy{}, UserError("bad_policy", perr.Error(), "Check the network allow and deny rules in config.toml.")
 	}
 	return resolvedWalledPolicy{
-		layers:       pol.Layers,
-		policy:       pol,
-		preset:       preset,
-		unknown:      pol.Network.Unknown,
-		lan:          lan,
-		pkgLevel:     fallbackString(pol.Sandbox.PackageManagers, ws.pkgLevel),
-		minAge:       fallbackString(pol.Network.MinReleaseAge, ws.minAge),
-		modelBudget:  modelBudget,
-		uploadBudget: fallbackString(pol.Network.UploadBudget, ws.uploadBudget),
-		hold:         fallbackString(pol.Network.Hold, ws.hold),
-		askOpen:      fallbackString(pol.Network.AskOpen, ws.askOpen),
-		policyTOML:   tomlDoc,
+		layers:        pol.Layers,
+		policy:        pol,
+		preset:        preset,
+		unknown:       pol.Network.Unknown,
+		lan:           lan,
+		pkgLevel:      fallbackString(pol.Sandbox.PackageManagers, ws.pkgLevel),
+		minAge:        fallbackString(pol.Network.MinReleaseAge, ws.minAge),
+		modelBudget:   modelBudget,
+		uploadBudget:  fallbackString(pol.Network.UploadBudget, ws.uploadBudget),
+		hold:          fallbackString(pol.Network.Hold, ws.hold),
+		askOpen:       fallbackString(pol.Network.AskOpen, ws.askOpen),
+		classifierKey: fallbackString(pol.Classifier.Key, ws.classifierKey()),
+		policyTOML:    tomlDoc,
 	}, nil
 }
 
@@ -109,6 +112,9 @@ func syncWalledSettingsIntoPolicy(pol *api.Policy, a NewArgs, ws walledSettings)
 	if ws.lan != nil && (a.NetworkLAN != nil || pol.Network.LAN == nil) {
 		v := *ws.lan
 		pol.Network.LAN = &v
+	}
+	if ws.classifier != nil {
+		syncWalledClassifier(&pol.Classifier, *ws.classifier)
 	}
 	syncWalledPushAndTools(pol, ws)
 }

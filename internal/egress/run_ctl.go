@@ -108,6 +108,7 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid model host and tool grant names"}}
 		}
 		srv.Holds.ResetRefusals()
+		srv.resetClassifierRefusals()
 		res, _ := json.Marshal(srv.Holds.Snapshot())
 		return proto.Response{ID: req.ID, OK: true, Result: res}
 	case "secrets.arm":
@@ -120,6 +121,14 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 		}
 		srv.Redactor.Merge(srv.Secrets.RedactMap())
 		srv.Redactor.Merge(srv.Mint.RedactMap())
+		return proto.Response{ID: req.ID, OK: true}
+	case "judge.arm_key":
+		var a JudgeKeyArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass judge key name and value"}}
+		}
+		srv.judgeKeys.Set(a.Name, a.Value)
+		srv.Redactor.Merge(srv.judgeKeys.RedactMap())
 		return proto.Response{ID: req.ID, OK: true}
 	case "usage":
 		res, _ := json.Marshal(srv.Usage.SnapshotWithBudget(srv.Engine.ModelBudget()))
@@ -190,6 +199,7 @@ func handleCtlAllow(req proto.Request, srv *Server) proto.Response {
 		}
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid host, host:port or CIDR"}}
 	}
+	srv.resetClassifierRefusals()
 	res, _ := json.Marshal(srv.Holds.Snapshot())
 	return proto.Response{ID: req.ID, OK: true, Result: res}
 }
@@ -274,12 +284,21 @@ func handleCtlReload(req proto.Request, srv *Server) proto.Response {
 	if err != nil {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the policy TOML"}}
 	}
+	nextCl, err := srv.buildClassifierFor(cfg.Network.Unknown, cfg.Classifier, srv.judgeOverride, srv.judgeTLS, srv.transJudgeWait)
+	if err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the [classifier] fields"}}
+	}
 	if err := srv.Engine.Reload(cfg); err != nil {
+		if nextCl != nil {
+			nextCl.Close()
+		}
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the policy fields"}}
 	}
 	srv.Addrs.RefreshHostAddrs()
 	srv.UploadBudget.SetLimit(srv.Engine.UploadBudget())
+	srv.swapClassifier(nextCl)
 	srv.Holds.ReconcilePolicy(true)
+	srv.resetClassifierRefusals()
 	res, _ := json.Marshal(srv.Holds.Snapshot())
 	return proto.Response{ID: req.ID, OK: true, Result: res}
 }

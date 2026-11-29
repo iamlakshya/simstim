@@ -36,6 +36,7 @@ type interceptTarget struct {
 	host       string
 	port       int
 	allowSlash bool
+	tunnelDec  Decision
 }
 
 func (s *Server) buildInterceptProxy(tr *http.Transport) *httputil.ReverseProxy {
@@ -48,7 +49,7 @@ func (s *Server) buildInterceptProxy(tr *http.Transport) *httputil.ReverseProxy 
 	}
 }
 
-func (s *Server) hijackInterceptConnect(ctx context.Context, clientConn net.Conn, host string, port int, addrs []netip.Addr) {
+func (s *Server) hijackInterceptConnect(ctx context.Context, clientConn net.Conn, host string, port int, dec Decision, addrs []netip.Addr) {
 	defer func() { _ = clientConn.Close() }()
 
 	if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
@@ -65,14 +66,14 @@ func (s *Server) hijackInterceptConnect(ctx context.Context, clientConn net.Conn
 		})
 		return
 	}
-	s.serveInterceptTLS(ctx, &replayConn{Conn: clientConn, buf: bytes.NewReader(replay)}, host, port, addrs)
+	s.serveInterceptTLS(ctx, &replayConn{Conn: clientConn, buf: bytes.NewReader(replay)}, host, port, dec, addrs)
 }
 
-func (s *Server) serveInterceptTransparent(ctx context.Context, clientConn net.Conn, replay []byte, host string, port int, addrs []netip.Addr) {
-	s.serveInterceptTLS(ctx, &replayConn{Conn: clientConn, buf: bytes.NewReader(replay)}, host, port, addrs)
+func (s *Server) serveInterceptTransparent(ctx context.Context, clientConn net.Conn, replay []byte, host string, port int, dec Decision, addrs []netip.Addr) {
+	s.serveInterceptTLS(ctx, &replayConn{Conn: clientConn, buf: bytes.NewReader(replay)}, host, port, dec, addrs)
 }
 
-func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host string, port int, initialAddrs []netip.Addr) {
+func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host string, port int, tunnelDec Decision, initialAddrs []netip.Addr) {
 	tlsCfg := s.CA.TLSConfigForHost(host, true)
 	tlsConn := tls.Server(&tlsCloseConn{
 		Conn:     rawConn,
@@ -95,6 +96,7 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 		host:       host,
 		port:       port,
 		allowSlash: !s.Engine.HasPathRule(host, port),
+		tunnelDec:  tunnelDec,
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.serveInterceptedRequest(w, r, target, initialAddrs)
@@ -170,6 +172,15 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		Path:   canon.Path,
 		Header: r.Header,
 	})
+	if dec.Action != ActionAllow && (dec.Rule == "unknown:ask" || dec.Rule == "unknown:classify") && target.tunnelDec.Action == ActionAllow {
+		dec = target.tunnelDec
+		dec.Mode = ModeIntercept
+	}
+	if dec.Action == ActionAllow {
+		if denyDec, denied := s.checkClassifierPath(target.host, canon.Method, canon.Path, dec.Rule, target.tunnelDec.Rule); denied {
+			dec = denyDec
+		}
+	}
 	if dec.Action != ActionAllow {
 		drainSmallBody(r)
 		body := dec.Why

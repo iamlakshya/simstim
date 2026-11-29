@@ -230,10 +230,14 @@ func presetStrictness(p string) int {
 
 func unknownStrictness(u string) int {
 	switch u {
-	case "ask":
+	case "allow":
 		return 1
-	case "deny":
+	case "classify":
 		return 2
+	case "ask":
+		return 3
+	case "deny":
+		return 4
 	default:
 		return 0
 	}

@@ -144,6 +144,7 @@ var hostKinds = map[string]Kind{
 	"network_ask_open_invalid": KindUsage,
 	"network_push_invalid":     KindUsage,
 	"model_tools_invalid":      KindUsage,
+	"classifier_invalid":       KindUsage,
 	"rule_not_found":           KindNotFound,
 	"hold_not_found":           KindNotFound,
 	"secret_unbound":           KindRefused,

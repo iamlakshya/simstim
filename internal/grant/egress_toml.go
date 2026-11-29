@@ -178,8 +178,7 @@ func BuildEgressTOML(p *api.Policy, session, agent string) string {
 		fmt.Fprintf(&b, "lan = %t\n", *p.Network.LAN)
 	}
 	unknown := p.Network.Unknown
-	if unknown == "" || unknown == "classify" {
-		// v1 egress handles deny, ask and allow; classify falls back to deny until P2.12.
+	if unknown == "" {
 		unknown = "deny"
 	}
 	fmt.Fprintf(&b, "unknown = %s\n", strconv.Quote(unknown))
@@ -206,6 +205,8 @@ func BuildEgressTOML(p *api.Policy, session, agent string) string {
 		}
 	}
 
+	writeLayerClassifierTOML(&b, p.Classifier, unknown == "classify")
+
 	if len(p.Locks) > 0 {
 		lockDenies := make([]string, 0, len(p.Locks))
 		for _, lr := range p.Locks {
@@ -219,6 +220,36 @@ func BuildEgressTOML(p *api.Policy, session, agent string) string {
 		}
 	}
 	return b.String()
+}
+
+func writeLayerClassifierTOML(b *strings.Builder, c api.LayerClassifier, force bool) {
+	hasAny := c.Judge != "" || c.Endpoint != "" || c.Model != "" || c.Key != "" ||
+		c.Command != "" || c.Unsure != "" || c.MaxScope != "" || c.Timeout != "" ||
+		(c.Rate != nil && *c.Rate > 0) || c.RDAP != nil || c.Popularity != ""
+	if !hasAny && !force {
+		return
+	}
+	b.WriteString("\n[classifier]\n")
+	writeOpt := func(key, val string) {
+		if val != "" {
+			fmt.Fprintf(b, "%s = %s\n", key, strconv.Quote(val))
+		}
+	}
+	writeOpt("judge", c.Judge)
+	writeOpt("endpoint", c.Endpoint)
+	writeOpt("model", c.Model)
+	writeOpt("key", c.Key)
+	writeOpt("command", c.Command)
+	writeOpt("unsure", c.Unsure)
+	writeOpt("max_scope", c.MaxScope)
+	writeOpt("timeout", c.Timeout)
+	if c.Rate != nil && *c.Rate > 0 {
+		fmt.Fprintf(b, "rate = %d\n", *c.Rate)
+	}
+	if c.RDAP != nil {
+		fmt.Fprintf(b, "rdap = %t\n", *c.RDAP)
+	}
+	writeOpt("popularity", c.Popularity)
 }
 
 func writeTOMLStringList(b *strings.Builder, key string, items []string) {

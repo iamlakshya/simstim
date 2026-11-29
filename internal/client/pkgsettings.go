@@ -1,10 +1,8 @@
 package client
 
 import (
-	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
@@ -190,6 +188,9 @@ func ValidatePackageSettings(s Settings) error {
 	if _, _, err := CheckUploadBudget(s.Network.UploadBudget); err != nil {
 		return err
 	}
+	if _, err := CheckClassifierConfig(SettingsClassifier(s), s.Network.Unknown == "classify"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -311,7 +312,7 @@ func hasWalledSettingsOverride(a NewArgs) bool {
 		a.Preset != "" || a.Profile != "" || a.Repo != "" || a.NetworkLAN != nil || a.NetworkUnknown != "" ||
 		a.NetworkHold != "" || a.NetworkAskOpen != "" ||
 		len(a.NetworkAllow) > 0 || len(a.NetworkDeny) > 0 ||
-		len(a.NetworkPush) > 0 || len(a.NetworkModelTools) > 0
+		len(a.NetworkPush) > 0 || len(a.NetworkModelTools) > 0 || a.Classifier != nil
 }
 
 type resolvedPolicy struct {
@@ -319,6 +320,7 @@ type resolvedPolicy struct {
 	lan                                     *bool
 	allow, deny, push                       []string
 	modelTools                              map[string][]string
+	classifier                              api.ClassifierConfig
 }
 
 func (p *resolvedPolicy) merge(l PolicyLayer) {
@@ -344,6 +346,7 @@ func (p *resolvedPolicy) merge(l PolicyLayer) {
 	p.deny = append(p.deny, l.Network.Deny...)
 	p.push = append(p.push, l.Network.Push...)
 	p.modelTools = mergeModelToolsMap(p.modelTools, l.Network.ModelTools)
+	p.classifier = MergeClassifierConfig(p.classifier, ClassifierSettingsToAPI(l.Classifier))
 }
 
 func mergeModelToolsMap(base, extra map[string][]string) map[string][]string {
@@ -380,6 +383,7 @@ func applyPolicyLayers(a NewArgs, s Settings) (NewArgs, error) {
 		deny:       slices.Clone(s.Network.Deny),
 		push:       slices.Clone(s.Network.Push),
 		modelTools: mergeModelToolsMap(nil, s.Network.ModelTools),
+		classifier: SettingsClassifier(s),
 	}
 	if a.Repo != "" {
 		for _, pat := range MatchRepoSections(a.Repo, s.Repos) {
@@ -451,50 +455,18 @@ func checkResolvedPolicyArgs(a NewArgs, p resolvedPolicy) (NewArgs, error) {
 	if a.NetworkModelTools, err = normalizeNetworkModelTools(a.NetworkModelTools); err != nil {
 		return a, err
 	}
+	cls := p.classifier
+	if a.Classifier != nil {
+		cls = MergeClassifierConfig(cls, *a.Classifier)
+	}
+	if a.NetworkUnknown == "classify" || !cls.IsZero() {
+		validCls, cerr := CheckClassifierConfig(cls, a.NetworkUnknown == "classify")
+		if cerr != nil {
+			return a, cerr
+		}
+		if a.NetworkUnknown == "classify" || a.Classifier != nil {
+			a.Classifier = &validCls
+		}
+	}
 	return a, nil
-}
-
-func normalizeNetworkPush(raw []string) ([]string, error) {
-	if len(raw) == 0 {
-		return raw, nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, entry := range raw {
-		pt, err := ParsePushTarget(entry)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(out, pt.Canonical) {
-			out = append(out, pt.Canonical)
-		}
-	}
-	return out, nil
-}
-
-func normalizeNetworkModelTools(raw map[string][]string) (map[string][]string, error) {
-	if len(raw) == 0 {
-		return raw, nil
-	}
-	out := make(map[string][]string, len(raw))
-	for host, tools := range raw {
-		nh, err := api.NormalizeModelToolHost(host)
-		if err != nil {
-			return nil, &UserError{Msg: err.Error(), Hint: configCheckHint(), Code: "model_tools_invalid", Kind: KindUsage}
-		}
-		for _, tool := range tools {
-			name := strings.TrimSpace(tool)
-			if !api.ValidModelToolGrant(name) {
-				return nil, &UserError{
-					Msg:  fmt.Sprintf("unknown model tool grant %q for %s", tool, nh),
-					Hint: "Use web_fetch, web_search, code_execution, mcp, url_content or files.",
-					Code: "model_tools_invalid",
-					Kind: KindUsage,
-				}
-			}
-			if !slices.Contains(out[nh], name) {
-				out[nh] = append(out[nh], name)
-			}
-		}
-	}
-	return out, nil
 }

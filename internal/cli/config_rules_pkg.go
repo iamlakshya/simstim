@@ -159,7 +159,7 @@ func validateNetworkList(abbrev string, list []string, isDeny bool, pos client.C
 	return out
 }
 
-func validatePolicyLayers(abbrev, section string, layers map[string]client.PolicyLayer, ins *client.TOMLInspection) []configFinding {
+func validatePolicyLayers(abbrev, section string, layers map[string]client.PolicyLayer, baseUnknown string, baseCls api.ClassifierConfig, ins *client.TOMLInspection) []configFinding {
 	if len(layers) == 0 {
 		return nil
 	}
@@ -195,7 +195,7 @@ func validatePolicyLayers(abbrev, section string, layers map[string]client.Polic
 					Severity:    "error",
 					Code:        "network_unknown_invalid",
 					Message:     strings.TrimSuffix(api.NetworkUnknownMessage(v), "."),
-					Suggestions: suggestFromStrings(v, []string{"ask", "deny", "allow"}),
+					Suggestions: suggestFromStrings(v, []string{"ask", "deny", "allow", "classify"}),
 				})
 			}
 		}
@@ -230,6 +230,13 @@ func validatePolicyLayers(abbrev, section string, layers map[string]client.Polic
 		out = append(out, validatePushList(abbrev, l.Network.Push, ins.Pos(section, name, "network", "push"))...)
 		out = append(out, validateModelTools(abbrev, l.Network.ModelTools, func(host string) client.ConfigPos {
 			return ins.Pos(section, name, "network", "model_tools", host)
+		})...)
+		effUnknown := l.Network.Unknown
+		if effUnknown == "" {
+			effUnknown = baseUnknown
+		}
+		out = append(out, validateClassifierSettings(abbrev, baseCls, client.ClassifierSettingsToAPI(l.Classifier), effUnknown, func(key string) client.ConfigPos {
+			return ins.Pos(section, name, "classifier", key)
 		})...)
 	}
 	return out
@@ -345,7 +352,7 @@ func validateNetworkPolicySettings(abbrev string, s client.Settings, ins *client
 				Severity:    "error",
 				Code:        "network_unknown_invalid",
 				Message:     strings.TrimSuffix(api.NetworkUnknownMessage(v), "."),
-				Suggestions: suggestFromStrings(v, []string{"ask", "deny", "allow"}),
+				Suggestions: suggestFromStrings(v, []string{"ask", "deny", "allow", "classify"}),
 			})
 		}
 	}
@@ -381,7 +388,11 @@ func validateNetworkPolicySettings(abbrev string, s client.Settings, ins *client
 	out = append(out, validateModelTools(abbrev, s.Network.ModelTools, func(host string) client.ConfigPos {
 		return ins.Pos("network", "model_tools", host)
 	})...)
-	out = append(out, validatePolicyLayers(abbrev, "profiles", s.Profiles, ins)...)
-	out = append(out, validatePolicyLayers(abbrev, "repos", s.Repos, ins)...)
+	baseCls := client.SettingsClassifier(s)
+	out = append(out, validateClassifierSettings(abbrev, api.ClassifierConfig{}, baseCls, s.Network.Unknown, func(key string) client.ConfigPos {
+		return ins.Pos("classifier", key)
+	})...)
+	out = append(out, validatePolicyLayers(abbrev, "profiles", s.Profiles, s.Network.Unknown, baseCls, ins)...)
+	out = append(out, validatePolicyLayers(abbrev, "repos", s.Repos, s.Network.Unknown, baseCls, ins)...)
 	return out
 }

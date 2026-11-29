@@ -75,6 +75,9 @@ const (
 	UnknownAsk UnknownAction = "ask"
 	// UnknownAllow permits unmatched flows and logs them as "allow-unknown".
 	UnknownAllow UnknownAction = "allow"
+	// UnknownClassify evaluates unmatched flows through the five-step
+	// destination classifier and optional judge (isolation spec 7.8).
+	UnknownClassify UnknownAction = "classify"
 )
 
 // Request is one network flow or HTTP request for the policy engine to decide.
@@ -98,12 +101,13 @@ type Decision struct {
 // Any deny rule beats any allow rule; locked denies cannot be overridden by
 // live session grants.
 type Config struct {
-	Session   string        `toml:"session"`
-	SessionID string        `toml:"session_id"`
-	Agent     string        `toml:"agent"`
-	Sandbox   SandboxConfig `toml:"sandbox"`
-	Network   NetworkConfig `toml:"network"`
-	Lock      LockConfig    `toml:"lock"`
+	Session    string               `toml:"session"`
+	SessionID  string               `toml:"session_id"`
+	Agent      string               `toml:"agent"`
+	Sandbox    SandboxConfig        `toml:"sandbox"`
+	Network    NetworkConfig        `toml:"network"`
+	Classifier api.ClassifierConfig `toml:"classifier"`
+	Lock       LockConfig           `toml:"lock"`
 }
 
 // SandboxConfig holds sandbox-level policy fields used by the egress process.
@@ -177,6 +181,7 @@ type policySnapshot struct {
 	minReleaseAgeDays int
 	modelBudget       int64
 	uploadBudget      int64
+	classifier        api.ClassifierConfig
 }
 
 // Engine evaluates network flows and DNS queries against a flat deny-wins
@@ -231,9 +236,13 @@ func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 		unknown = UnknownDeny
 	}
 	switch unknown {
-	case UnknownDeny, UnknownAsk, UnknownAllow:
+	case UnknownDeny, UnknownAsk, UnknownAllow, UnknownClassify:
 	default:
-		return nil, fmt.Errorf("egress: unknown network.unknown action %q. Try: use deny, ask or allow", unknown)
+		return nil, fmt.Errorf("egress: unknown network.unknown action %q. Try: use deny, ask, allow or classify", unknown)
+	}
+	classifierCfg, err := api.ValidateClassifierConfig(cfg.Classifier, unknown == UnknownClassify)
+	if err != nil {
+		return nil, fmt.Errorf("egress: %w", err)
 	}
 	if _, err := api.ParsePackageManagers(cfg.Sandbox.PackageManagers); err != nil {
 		return nil, fmt.Errorf("egress: %w", err)
@@ -328,6 +337,7 @@ func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 		minReleaseAgeDays: minAgeDays,
 		modelBudget:       cfg.Network.ModelBudget,
 		uploadBudget:      uploadBudgetBytes,
+		classifier:        classifierCfg,
 	}, nil
 }
 
@@ -445,7 +455,7 @@ func (e *Engine) Decide(req Request) Decision {
 	}
 	why := res.Decision.Reason
 	switch res.EgressRule {
-	case "unknown:ask", "unknown:deny":
+	case "unknown:ask", "unknown:deny", "unknown:classify":
 		if norm, err := normalizeHost(req.Host); err == nil {
 			why = e.DenyHint(norm, req.Port)
 		}

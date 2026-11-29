@@ -25,6 +25,14 @@ type walledSettings struct {
 	deny         []string
 	push         []string
 	modelTools   map[string][]string
+	classifier   *api.ClassifierConfig
+}
+
+func (w walledSettings) classifierKey() string {
+	if w.classifier == nil {
+		return ""
+	}
+	return w.classifier.Key
 }
 
 func checkWalledSettings(a NewArgs) (walledSettings, error) {
@@ -78,6 +86,22 @@ func checkWalledSettings(a NewArgs) (walledSettings, error) {
 	if err != nil {
 		return walledSettings{}, err
 	}
+	var classifierCfg *api.ClassifierConfig
+	if unknown == "classify" || a.Classifier != nil {
+		rawCls := api.ClassifierConfig{}
+		if a.Classifier != nil {
+			rawCls = *a.Classifier
+		}
+		validCls, cerr := api.ValidateClassifierConfig(rawCls, unknown == "classify")
+		if cerr != nil {
+			msg, hint := cerr.Error(), api.ClassifierJudgeHint
+			if before, after, ok := strings.Cut(msg, ". Try: "); ok {
+				msg, hint = before, after
+			}
+			return walledSettings{}, UserError("classifier_invalid", msg, hint)
+		}
+		classifierCfg = &validCls
+	}
 	return walledSettings{
 		pkgLevel:     pkgLevel,
 		minAge:       minAge,
@@ -93,6 +117,7 @@ func checkWalledSettings(a NewArgs) (walledSettings, error) {
 		deny:         a.NetworkDeny,
 		push:         pushRepos,
 		modelTools:   modelTools,
+		classifier:   classifierCfg,
 	}, nil
 }
 
@@ -240,7 +265,36 @@ func buildSessionPolicyTOML(preset string, ws walledSettings) string {
 			}
 		}
 	}
+	writeClassifierPolicyTOML(&b, ws.classifier)
 	return b.String()
+}
+
+func writeClassifierPolicyTOML(b *strings.Builder, cfg *api.ClassifierConfig) {
+	if cfg == nil {
+		return
+	}
+	c := *cfg
+	b.WriteString("\n[classifier]\n")
+	writeOpt := func(key, val string) {
+		if val != "" {
+			fmt.Fprintf(b, "%s = %s\n", key, strconv.Quote(val))
+		}
+	}
+	writeOpt("judge", c.Judge)
+	writeOpt("endpoint", c.Endpoint)
+	writeOpt("model", c.Model)
+	writeOpt("key", c.Key)
+	writeOpt("command", c.Command)
+	writeOpt("unsure", c.Unsure)
+	writeOpt("max_scope", c.MaxScope)
+	writeOpt("timeout", c.Timeout)
+	if c.Rate > 0 {
+		fmt.Fprintf(b, "rate = %d\n", c.Rate)
+	}
+	if c.RDAP != nil {
+		fmt.Fprintf(b, "rdap = %t\n", *c.RDAP)
+	}
+	writeOpt("popularity", c.Popularity)
 }
 
 func writeTOMLStringArray(b *strings.Builder, key string, vals []string) {
@@ -253,4 +307,24 @@ func writeTOMLStringArray(b *strings.Builder, key string, vals []string) {
 		b.WriteString(strconv.Quote(v))
 	}
 	b.WriteString("]\n")
+}
+
+func syncWalledClassifier(dst *api.LayerClassifier, src api.ClassifierConfig) {
+	syncWalledString(&dst.Judge, "", src.Judge)
+	syncWalledString(&dst.Endpoint, "", src.Endpoint)
+	syncWalledString(&dst.Model, "", src.Model)
+	syncWalledString(&dst.Key, "", src.Key)
+	syncWalledString(&dst.Command, "", src.Command)
+	syncWalledString(&dst.Unsure, "", src.Unsure)
+	syncWalledString(&dst.MaxScope, "", src.MaxScope)
+	syncWalledString(&dst.Timeout, "", src.Timeout)
+	syncWalledString(&dst.Popularity, "", src.Popularity)
+	if dst.Rate == nil && src.Rate > 0 {
+		r := src.Rate
+		dst.Rate = &r
+	}
+	if dst.RDAP == nil && src.RDAP != nil {
+		b := *src.RDAP
+		dst.RDAP = &b
+	}
 }

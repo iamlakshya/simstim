@@ -36,20 +36,12 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		return
 	}
 
-	dec := s.Engine.DecideForFlow(Request{Host: normHost, Port: port})
-	if dec.Action != ActionAllow && dec.Rule == "unknown:ask" && s.Holds != nil {
-		var ok bool
-		dec, ok = s.waitTransparentHold(ctx, clientConn, normHost, port)
-		if !ok {
-			return
-		}
-	}
-	if dec.Action != ActionAllow {
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: normHost, Port: port, Mode: string(ModeSplice),
-			Status: http.StatusForbidden, Rule: dec.Rule, Decision: string(ActionDeny), Why: dec.Why,
-		})
+	dec, ok := s.resolveTransparentDecision(ctx, clientConn, normHost, port)
+	if !ok {
 		return
+	}
+	if cl := s.classifier(); cl != nil {
+		cl.MarkReached(normHost)
 	}
 
 	if dec.Mode != ModeIntercept {
@@ -84,7 +76,7 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		}
 		replay = b
 		if dec.Mode == ModeIntercept {
-			s.serveInterceptTransparent(ctx, clientConn, replay, normHost, port, addrs)
+			s.serveInterceptTransparent(ctx, clientConn, replay, normHost, port, dec, addrs)
 			return
 		}
 	}
@@ -119,6 +111,24 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		Status: http.StatusOK, Up: totalUp, Down: down,
 		Rule: dec.Rule, Decision: auditDecision(dec),
 	})
+}
+
+func (s *Server) resolveTransparentDecision(ctx context.Context, clientConn net.Conn, normHost string, port int) (Decision, bool) {
+	dec := s.Engine.DecideForFlow(Request{Host: normHost, Port: port})
+	if dec.Action != ActionAllow && dec.Rule == "unknown:classify" {
+		return s.classifyTransparent(ctx, clientConn, normHost, port)
+	}
+	if dec.Action != ActionAllow && dec.Rule == "unknown:ask" && s.Holds != nil {
+		return s.waitTransparentHold(ctx, clientConn, normHost, port)
+	}
+	if dec.Action != ActionAllow {
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: normHost, Port: port, Mode: string(ModeSplice),
+			Status: http.StatusForbidden, Rule: dec.Rule, Decision: string(ActionDeny), Why: dec.Why,
+		})
+		return Decision{}, false
+	}
+	return dec, true
 }
 
 type auditReadCloser struct {

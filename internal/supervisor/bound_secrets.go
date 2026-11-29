@@ -172,6 +172,11 @@ func clearBoundCredentials(creds []egress.BoundCredential) {
 func (s *Supervisor) splitAndArmSecrets(want []string, received map[string]api.Secret) (exposedEnv []string, err error) {
 	defer clear(received)
 	sshSet := s.sshKeySet()
+	boundMap := s.boundSecretMap()
+	clsKey := s.classifierKeyName()
+	if _, jerr := s.armClassifierJudgeKey(received); jerr != nil {
+		return nil, jerr
+	}
 	nonSSH := make([]string, 0, len(want))
 	for _, name := range want {
 		if sshSet[name] {
@@ -193,10 +198,17 @@ func (s *Supervisor) splitAndArmSecrets(want []string, received map[string]api.S
 			})
 			continue
 		}
+		// A classifier-only key stays strictly in egress memory unless it is
+		// also bound to a gateway route or explicitly exposed.
+		if clsKey != "" && name == clsKey {
+			if _, isBound := boundMap[name]; !isBound && !s.isExposedSecret(name) {
+				continue
+			}
+		}
 		nonSSH = append(nonSSH, name)
 	}
 
-	creds, _, exposedEnv, err := s.buildBoundCredentials(s.boundSecretMap(), nonSSH, received)
+	creds, _, exposedEnv, err := s.buildBoundCredentials(boundMap, nonSSH, received)
 	defer clearBoundCredentials(creds)
 	if err != nil {
 		clear(exposedEnv)
@@ -403,6 +415,12 @@ func (s *Supervisor) handleArm(w *proto.Writer, req proto.Request) {
 		return
 	}
 	armed = append(armed, sshArmed...)
+	if jName, jerr := s.armClassifierJudgeKey(msg.Env); jerr != nil {
+		reply(nil, &proto.Error{Code: "arm_failed", Message: jerr.Error(), Hint: "Retry arming the session."})
+		return
+	} else if jName != "" && !slices.Contains(armed, jName) {
+		armed = append(armed, jName)
+	}
 
 	creds, boundArmed, _, err := s.buildBoundCredentials(boundMap, names, msg.Env)
 	defer clearBoundCredentials(creds)

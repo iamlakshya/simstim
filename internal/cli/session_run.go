@@ -2,10 +2,9 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
-	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -194,11 +193,15 @@ func dialAndPrepareNew(cmd *cobra.Command, settings, rawSettings client.Settings
 	var sshKeyNames []string
 	var values map[string]api.Secret
 	var secretBinds map[string]api.SecretBind
+	earlyRepoOrigin := ""
+	if prep != nil && prep.seeds != nil && len(prep.seeds.Items) == 1 && prep.seeds.Items[0].Origin != "" {
+		earlyRepoOrigin = api.NormalizeRepoOrigin(prep.seeds.Items[0].Origin)
+	}
 	if wallResolved {
 		// Fetch the secrets first: a password manager may want a touch,
 		// and a failing command should not cost a connection.
 		var err error
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd.Context(), cmd, settings, &m.host, nil, o, wallPlan.Level)
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd.Context(), cmd, settings, &m.host, nil, o, wallPlan.Level, earlyRepoOrigin)
 		if err != nil {
 			return nil, err
 		}
@@ -220,7 +223,7 @@ func dialAndPrepareNew(cmd *cobra.Command, settings, rawSettings client.Settings
 		if err != nil {
 			return fail(err)
 		}
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(ctx, cmd, settings, &m.host, conn, o, wallPlan.Level)
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(ctx, cmd, settings, &m.host, conn, o, wallPlan.Level, earlyRepoOrigin)
 		if err != nil {
 			return fail(err)
 		}
@@ -267,9 +270,15 @@ func resolveNewSecrets(
 	h *client.Host,
 	conn *client.Conn,
 	o newOpts,
-	wallLevel string,
+	wallLevel, repoOrigin string,
 ) ([]string, map[string]api.Secret, map[string]api.SecretBind, error) {
 	secretNames := client.GatewaySecretNames(settings, *h, o.agent, wallLevel, o.secrets, o.expose)
+	if wallLevel != "" && wallLevel != "none" {
+		if effUnknown, effCls := client.ResolveEffectiveClassifier(settings, o.profile, repoOrigin); effUnknown == "classify" &&
+			effCls.Judge == api.ClassifierJudgeModel && effCls.Key != "" && !slices.Contains(secretNames, effCls.Key) {
+			secretNames = append(secretNames, effCls.Key)
+		}
+	}
 	if err := client.CheckPlainSecretsNotSSHKeys(settings, secretNames); err != nil {
 		return nil, nil, nil, err
 	}
@@ -452,44 +461,4 @@ func finishThrowaway(cmd *cobra.Command, h client.Host, id string) error {
 		say(cmd, "%s.\n", shown(res.Message))
 	}
 	return nil
-}
-
-func defaultCountBase(dir, agent string) string {
-	d := strings.TrimSpace(dir)
-	if d != "" && d != "~" && d != "." && d != "/" {
-		base := path.Base(strings.ReplaceAll(d, "\\", "/"))
-		if base != "" && base != "." && base != "/" && client.CheckSessionName(base) == nil {
-			return base
-		}
-	}
-	if agent != "" && client.CheckSessionName(agent) == nil {
-		return agent
-	}
-	return "session"
-}
-
-func joinShellCommand(argv []string) string {
-	quoted := make([]string, len(argv))
-	for i, w := range argv {
-		quoted[i] = "'" + strings.ReplaceAll(w, "'", "'\\''") + "'"
-	}
-	return strings.Join(quoted, " ")
-}
-
-func reportErrorJSON(err error, cmd *cobra.Command) errorJSON {
-	r := describe(err, cmd)
-	code := exitCode(r.kind)
-	var data json.RawMessage
-	if json.Valid(r.data) {
-		data = r.data
-	}
-	return errorJSON{
-		Code:        r.code,
-		Kind:        r.kind.String(),
-		Message:     r.msg,
-		Try:         r.try,
-		Exit:        code,
-		Suggestions: r.suggestions,
-		Data:        data,
-	}
 }

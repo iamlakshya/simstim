@@ -76,7 +76,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	if err != nil {
 		return nil, err
 	}
-	boundSecrets, exposedSecrets, sshKeys, err := resolveProcessSecrets(agent, known, secrets, a.SecretBinds, a.ExposedSecrets, a.SSHKeys...)
+	boundSecrets, exposedSecrets, sshKeys, err := resolveProcessSecrets(agent, known, secrets, a.SecretBinds, a.ExposedSecrets, ws.classifierKey(), a.SSHKeys...)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +188,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			AskOpen:          rpol.askOpen,
 			Profile:          strings.TrimSpace(a.Profile),
 			Repo:             repoName,
+			ClassifierKey:    rpol.classifierKey,
 		},
 		HostName:         a.HostName,
 		SandboxName:      name,

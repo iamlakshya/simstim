@@ -128,7 +128,7 @@ func (h *DNSHandler) Handle(ctx context.Context, raw []byte) ([]byte, error) {
 
 	dec := h.engine.DecideDNS(name)
 	if dec.Action != ActionAllow {
-		if h.mode == DNSModeSynthetic && dec.Rule == "unknown:ask" {
+		if h.mode == DNSModeSynthetic && (dec.Rule == "unknown:ask" || dec.Rule == "unknown:classify") {
 			return h.answerSynthetic(hdr, q, name, dec)
 		}
 		h.emitAudit(name, dec.Rule, string(ActionDeny), dec.Why)

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -42,9 +43,14 @@ func (s *Supervisor) initEgress() error {
 		sessionLabel = s.m.Name
 	}
 	agentKind := s.m.Agent.Kind
+	taskLine := s.m.Task
+	profileName, repoName, wsHost := "", "", ""
 	policyTOML := ""
 	dnsMode := egress.DNSMode("")
 	if s.m.Wall != nil {
+		profileName = s.m.Wall.Profile
+		repoName = s.m.Wall.Repo
+		wsHost = s.m.Wall.WorkspaceHost
 		if len(s.m.Layers) > 0 {
 			policyTOML = host.RebuildPolicyTOML(s.m)
 		} else {
@@ -68,6 +74,10 @@ func (s *Supervisor) initEgress() error {
 		Session:       sessionLabel,
 		SessionID:     s.id,
 		Agent:         agentKind,
+		Profile:       profileName,
+		Repo:          repoName,
+		Ecosystems:    detectWorkspaceEcosystems(wsHost),
+		Task:          taskLine,
 		PolicyTOML:    policyTOML,
 		DNSMode:       dnsMode,
 		GatewayRoutes: s.gatewayRoutes(),
@@ -323,4 +333,46 @@ func spliceLinkStreams(ctx context.Context, a, b *link.Stream) {
 		_ = a.CloseWrite()
 	}()
 	wg.Wait()
+}
+
+// detectWorkspaceEcosystems inspects only top-level manifest filenames in dir
+// on the trusted host (never reading file contents) so the classifier judge can
+// see which ecosystems the repository uses (isolation spec 7.8).
+func detectWorkspaceEcosystems(dir string) []string {
+	if dir == "" {
+		return nil
+	}
+	type probe struct {
+		file string
+		eco  string
+	}
+	probes := []probe{
+		{"go.mod", "go"},
+		{"package.json", "node"},
+		{"pyproject.toml", "python"},
+		{"requirements.txt", "python"},
+		{"setup.py", "python"},
+		{"Pipfile", "python"},
+		{"Cargo.toml", "rust"},
+		{"Gemfile", "ruby"},
+		{"pom.xml", "java"},
+		{"build.gradle", "java"},
+		{"build.gradle.kts", "java"},
+		{"composer.json", "php"},
+		{"mix.exs", "elixir"},
+		{"Package.swift", "swift"},
+		{"Dockerfile", "docker"},
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range probes {
+		if seen[p.eco] {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(dir, p.file)); err == nil && !fi.IsDir() {
+			seen[p.eco] = true
+			out = append(out, p.eco)
+		}
+	}
+	return out
 }

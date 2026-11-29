@@ -111,7 +111,7 @@ func (e *Engine) DecideForFlow(req Request) Decision {
 	}
 	// Only unknown flows may consume a --once rule; locks, denies and gateway
 	// hosts always win.
-	if dec.Rule != "unknown:ask" && dec.Rule != "unknown:deny" {
+	if dec.Rule != "unknown:ask" && dec.Rule != "unknown:deny" && dec.Rule != "unknown:classify" {
 		return dec
 	}
 	if raw, ok := e.consumeOnce(host, req.Port); ok {
@@ -138,7 +138,7 @@ func (e *Engine) DecideHTTPForFlow(req Request) Decision {
 	if dec.Action == ActionAllow {
 		return dec
 	}
-	if dec.Rule != "unknown:ask" && dec.Rule != "unknown:deny" {
+	if dec.Rule != "unknown:ask" && dec.Rule != "unknown:deny" && dec.Rule != "unknown:classify" {
 		return dec
 	}
 	if raw, ok := e.consumeOnce(host, req.Port); ok {

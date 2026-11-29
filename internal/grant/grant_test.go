@@ -415,3 +415,47 @@ func TestMergeTopLevelLockDenyAndConflictingHostLock(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildEgressTOMLPreservesClassifyAndClassifierTable(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	pol, err := Merge([]api.Layer{
+		{
+			Kind:    api.LayerAll,
+			Network: &api.LayerNetwork{Unknown: "classify"},
+			Classifier: &api.LayerClassifier{
+				Judge:      "model",
+				Endpoint:   "http://127.0.0.1:11434/v1",
+				Model:      "qwen2.5:3b",
+				Key:        "JUDGE_KEY",
+				Unsure:     "deny",
+				MaxScope:   "once",
+				Timeout:    "6s",
+				Rate:       intP(12),
+				RDAP:       boolP(true),
+				Popularity: "off",
+			},
+		},
+	}, MergeOptions{Now: now})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	out := BuildEgressTOML(pol, "s1", "claude")
+	for _, want := range []string{
+		`unknown = "classify"`,
+		"[classifier]",
+		`judge = "model"`,
+		`endpoint = "http://127.0.0.1:11434/v1"`,
+		`model = "qwen2.5:3b"`,
+		`key = "JUDGE_KEY"`,
+		`unsure = "deny"`,
+		`max_scope = "once"`,
+		`timeout = "6s"`,
+		`rate = 12`,
+		`rdap = true`,
+		`popularity = "off"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("BuildEgressTOML missing %q:\n%s", want, out)
+		}
+	}
+}

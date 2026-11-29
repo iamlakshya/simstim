@@ -92,11 +92,12 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 		wallResolved = true
 	}
 
+	repoOrigin := agentFolderRepoOrigin(plan)
 	var sshKeyNames []string
 	var values map[string]api.Secret
 	var secretBinds map[string]api.SecretBind
 	if wallResolved {
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd.Context(), cmd, settings, &h, nil, newOpts{agent: a.Kind}, wallPlan.Level)
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd.Context(), cmd, settings, &h, nil, newOpts{agent: a.Kind}, wallPlan.Level, repoOrigin)
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +119,7 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 			cancel()
 			return nil, err
 		}
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(ctx, cmd, settings, &h, conn, newOpts{agent: a.Kind}, wallPlan.Level)
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(ctx, cmd, settings, &h, conn, newOpts{agent: a.Kind}, wallPlan.Level, repoOrigin)
 		if err != nil {
 			cancel()
 			return nil, err
@@ -138,6 +139,7 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 			name = plan.DefaultName
 		}
 	}
+	effUnknown, clsCfg := resolveAgentFolderClassifier(settings, repoOrigin)
 	newArgs := client.TerminalArgs(client.NewArgs{
 		Agent:          a.Kind,
 		AgentArgs:      agentArgs,
@@ -151,6 +153,8 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 		Downgrade:      wallPlan.Downgraded,
 		WallFloor:      wallPlan.Floor,
 		DowngradedFrom: wallPlan.DowngradedFrom,
+		NetworkUnknown: effUnknown,
+		Classifier:     clsCfg,
 	}, cols, rows)
 	if plan != nil && plan.PrepareArgs != nil {
 		plan.PrepareArgs(&newArgs)
@@ -262,4 +266,20 @@ func endedExitCode(e *proto.Ended) int {
 		return 1
 	}
 	return 0
+}
+
+func agentFolderRepoOrigin(plan *localMirrorPlan) string {
+	if plan != nil && plan.Prep != nil && plan.Prep.seeds != nil && len(plan.Prep.seeds.Items) == 1 {
+		return api.NormalizeRepoOrigin(plan.Prep.seeds.Items[0].Origin)
+	}
+	return ""
+}
+
+func resolveAgentFolderClassifier(settings client.Settings, repoOrigin string) (string, *api.ClassifierConfig) {
+	effUnknown, effCls := client.ResolveEffectiveClassifier(settings, "", repoOrigin)
+	if effUnknown == "classify" || effCls.Judge != "" || effCls.Endpoint != "" || effCls.Command != "" {
+		cp := effCls
+		return effUnknown, &cp
+	}
+	return effUnknown, nil
 }

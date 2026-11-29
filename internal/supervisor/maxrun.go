@@ -3,6 +3,7 @@ package supervisor
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/alerts"
@@ -165,11 +166,13 @@ func (s *Supervisor) emitEgressWatchEvent(ev egress.AuditEvent) {
 			s.alerts.Notify(ae)
 		}
 		s.mu.Unlock()
-	case ev.Decision == string(egress.ActionAllow) && ev.Rule == "classifier":
+	case ev.Decision == string(egress.ActionAllow) && (ev.Rule == "classifier" || strings.HasPrefix(ev.Rule, "classify:")):
 		s.recordWatchEvent(api.WatchEvent{
 			Event:  api.EventClassifierAllow,
 			Target: target,
 			Reason: ev.Why,
 		})
+	case ev.Rule == "judge_unavailable":
+		s.log.Warn("classifier judge unavailable", "reason", ev.Why)
 	}
 }

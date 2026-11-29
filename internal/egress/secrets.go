@@ -147,6 +147,23 @@ func (s *SecretStore) Lookup(route string) (name, header, headerVal string, ok b
 	return rc.name, rc.header, rc.headerVal, true
 }
 
+// LookupByName returns the raw in-memory secret value for a bound credential
+// registered under name (for example when the classifier's judge shares a
+// bound key such as ANTHROPIC_API_KEY).
+func (s *SecretStore) LookupByName(name string) (string, bool) {
+	if s == nil || strings.TrimSpace(name) == "" {
+		return "", false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, sc := range s.creds {
+		if sc != nil && sc.name == name && len(sc.value) > 0 {
+			return string(sc.value), true
+		}
+	}
+	return "", false
+}
+
 func (s *SecretStore) lookupResolved(route string) (resolvedCred, bool) {
 	if s == nil {
 		return resolvedCred{}, false

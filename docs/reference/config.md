@@ -9,7 +9,7 @@ simstim reads two strict TOML files from `~/.config/simstim/` (or `$XDG_CONFIG_H
 
 ## config.toml
 
-Your global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secrets]`, `[images]`, `[attach]`, `[agents]`, `[sessions]`, `[ui]` and `[keymap]`. Every key is optional; a missing key takes its default. `[secrets]` stores commands that print values at session start, never secret values themselves ([pass secrets](../how-to/secrets.md)).
+Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[repos]`, `[secrets]`, `[images]`, `[attach]`, `[agents]`, `[sessions]`, `[ui]` and `[keymap]`. Every key is optional; a missing key takes its default. `[secrets]` stores commands that print values at session start, never secret values themselves ([pass secrets](../how-to/secrets.md)).
 
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
@@ -28,7 +28,7 @@ Your global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secre
 | `sandbox.cpus` | integer | — | Caps the CPU quota of each new session through systemd (100% per CPU). 0 uses the agent's default on walled sessions and leaves unwalled sessions unbounded. `new --cpus` overrides it. |
 | `sandbox.memory` | string | — | Caps the memory of each new session, such as "4G" or "auto". `new --memory` overrides it. |
 | `sandbox.disk_max` | string | — | Sets the session disk cap for a walled session, such as "10G": a hard cap on microvm sandboxes, and a soft folder cap on process walls. The supervisor also stops a session when host free space falls below 5%. |
-| `sandbox.checkpoints` | integer | — | Sets how many reflinked disk checkpoints a microvm sandbox keeps after completed turns when the filesystem supports reflinks (default 10). Set to 0 to turn checkpoints off. |
+| `sandbox.checkpoints` | integer | `10` | Sets how many reflinked disk checkpoints a microvm sandbox keeps after completed turns when the filesystem supports reflinks (default 10). Set to 0 to turn checkpoints off. |
 | `sandbox.idle_stop` | string | — | Stops a walled session after this long with no client attached and no agent work (for example "30m" or "2h"), or "never". Off by default; set "2h" to stop idle microvm sandboxes automatically. |
 | `sandbox.env` | table | — | Sets non-secret environment variables for each new session, replacing guest init defaults for those names. A name listed in [secrets] is refused with env_is_secret. `new --env` and `--env-file` override it. |
 | `sandbox.keep_caches` | boolean | `true` | Keeps package and build caches across starts of a sandbox, inside that sandbox only. |
@@ -56,22 +56,22 @@ Your global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secre
 | `network.push` | array of string | — | Lists git repositories ("host/owner/repo") that walled sessions may push session branches to over HTTPS (git-receive-pack). Pushing is refused by default; allowed pushes still require the session's own branch prefix. |
 | `network.model_tools` | table | — | Enables optional provider-hosted model API tools per model host or provider (such as `network.model_tools."api.anthropic.com" = ["web_fetch"]`). Valid names are web_fetch, web_search, code_execution, mcp, url_content and files. |
 | `network.lan` | boolean | `true` | Allows walled sessions using the open preset to reach private ranges (10/8, 172.16/12, 192.168/16, 100.64/10 and fc00::/7), while still refusing loopback, link-local, metadata and host interfaces. Defaults to true; locked and balanced still refuse private ranges. |
-| `network.unknown` | string | `"deny"` | Says what happens when a walled session reaches a host that no rule covers: "ask" (wait for an answer in the launcher or CLI), "deny" or "allow". |
+| `network.unknown` | string | `"deny"` | Says what happens when a walled session reaches a host that no rule covers: "ask" (wait for an answer in the launcher or CLI), "deny", "allow" or "classify" (fixed checks plus optional judge). |
 | `network.hold` | string | `"20s"` | Sets how long an explicit-proxy flow waits for an answer under network.unknown = "ask" (default "20s"). Transparent flows wait at most 3s. |
 | `network.ask_open` | string | `"5m"` | Sets how long a held network request stays open for an answer after its waiting flows end (default "5m"). |
 | `network.min_release_age` | string | `"7d"` | Sets the minimum release age for package managers inside a sandbox, as a whole number of days from "0d" to "365d". "0d" turns the age check off. |
 | `network.model_budget` | integer | — | Caps the total model tokens a walled session may use across gateway requests. 0 turns the cap off. |
 | `network.upload_budget` | string | `"16M"` | Caps bytes uploaded per host per hour from a walled session to non-model hosts, such as "16M". "0" turns the cap off. |
-| `classifier.judge` | string | — | Chooses the destination classifier: "none" (default), "model" or "command". |
+| `classifier.judge` | string | `"none"` | Chooses the destination classifier: "none" (default), "model" or "command". |
 | `classifier.endpoint` | string | — | Is the base URL of a model judge, such as `http://127.0.0.1:11434/v1`. |
 | `classifier.model` | string | — | Names the judge model on Endpoint. |
 | `classifier.key` | string | — | Names a secret from [secrets] sent to Endpoint. |
 | `classifier.command` | string | — | Is the command run when judge = "command". |
-| `classifier.unsure` | string | — | Chooses what happens when the judge is unsure: "ask" or "deny". |
-| `classifier.max_scope` | string | — | Caps the scope a judge may grant: "once" or "session". |
-| `classifier.timeout` | string | — | Caps how long one judge decision may take, such as "8s". |
-| `classifier.rate` | integer | — | Caps judge decisions per minute per session. |
-| `classifier.rdap` | boolean | — | Toggles RDAP domain-age lookups by the classifier. |
+| `classifier.unsure` | string | `"ask"` | Chooses what happens when the judge is unsure: "ask" or "deny". |
+| `classifier.max_scope` | string | `"session"` | Caps the scope a judge may grant: "once" or "session". |
+| `classifier.timeout` | string | `"5s"` | Caps how long one judge decision may take, such as "8s". |
+| `classifier.rate` | integer | `20` | Caps judge decisions per minute per session. |
+| `classifier.rdap` | boolean | `false` | Toggles RDAP domain-age lookups by the classifier. |
 | `classifier.popularity` | string | — | Sets the popularity signal mode for the classifier. |
 | `[lock]` | table | — | Holds locked values and denies ([lock]) that no narrower layer may override; attempts fail with policy_locked. |
 | `lock.deny` | array of string | — | Locks network destinations at the top level of [lock]. |
@@ -87,7 +87,7 @@ Your global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secre
 | `lock.sandbox.checkpoints` | integer | — | Locks sandbox.checkpoints. |
 | `[lock.network]` | table | — | Locks network settings and denies so no narrower layer may open them. |
 | `lock.network.deny` | array of string | — | Locks network destinations so no narrower layer or live grant may allow them. |
-| `lock.network.unknown` | string | — | Locks network.unknown ("ask", "deny" or "allow"). |
+| `lock.network.unknown` | string | — | Locks network.unknown ("ask", "deny", "allow" or "classify"). |
 | `lock.network.lan` | boolean | — | Locks network.lan. |
 | `lock.network.min_release_age` | string | — | Locks network.min_release_age. |
 | `lock.network.upload_budget` | string | — | Locks network.upload_budget. |
@@ -176,7 +176,7 @@ The hosts you added, plus an optional top-level `default` host name (set with `s
 | `network.allow` | array of string | Lists extra network destinations allowed by this layer. |
 | `network.deny` | array of string | Lists network destinations refused by this layer (deny wins). |
 | `network.push` | array of string | Lists git repositories ("host/owner/repo") allowed for session branch pushes. |
-| `network.unknown` | string | Sets the unknown-host action ("ask", "deny" or "allow"). |
+| `network.unknown` | string | Sets the unknown-host action ("ask", "deny", "allow" or "classify"). |
 | `network.lan` | boolean | Controls whether private LAN ranges are allowed under open access. |
 | `network.hold` | string | Sets how long explicit flows wait under network.unknown = "ask". |
 | `network.ask_open` | string | Sets how long a held request stays open after waiting flows end. |
@@ -210,7 +210,7 @@ The hosts you added, plus an optional top-level `default` host name (set with `s
 | `lock.sandbox.checkpoints` | integer | Locks sandbox.checkpoints. |
 | `[lock.network]` | table | Locks network settings and denies so no narrower layer may open them. |
 | `lock.network.deny` | array of string | Locks network destinations so no narrower layer or live grant may allow them. |
-| `lock.network.unknown` | string | Locks network.unknown ("ask", "deny" or "allow"). |
+| `lock.network.unknown` | string | Locks network.unknown ("ask", "deny", "allow" or "classify"). |
 | `lock.network.lan` | boolean | Locks network.lan. |
 | `lock.network.min_release_age` | string | Locks network.min_release_age. |
 | `lock.network.upload_budget` | string | Locks network.upload_budget. |

@@ -123,5 +123,8 @@ func (e *Engine) DecideDNS(rawHost string) Decision {
 	if s.unknown == UnknownAsk {
 		return Decision{Action: ActionDeny, Rule: "unknown:ask", Why: "unknown host requires approval"}
 	}
+	if s.unknown == UnknownClassify {
+		return Decision{Action: ActionDeny, Rule: "unknown:classify", Why: "unknown host requires classification"}
+	}
 	return Decision{Action: ActionDeny, Rule: "unknown:deny", Why: "not allowed by policy"}
 }

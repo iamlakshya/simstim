@@ -155,7 +155,7 @@ func TestApplyRepoSandboxFileRejectsDisallowedTablesKeysAndRules(t *testing.T) {
 		{"case alias key", "[sandbox]\npreset = \"locked\"\nPreset = \"open\"\n", "Preset"},
 		{"invalid wall", "[sandbox]\nwall = \"auto\"\n", "invalid sandbox.wall"},
 		{"invalid preset", "[sandbox]\npreset = \"wide\"\n", "invalid sandbox.preset"},
-		{"invalid unknown", "[network]\nunknown = \"classify\"\n", "invalid network.unknown"},
+		{"invalid unknown", "[network]\nunknown = \"block\"\n", "invalid network.unknown"},
 		{"broad allow wildcard", "[network]\nallow = [\"*.vercel.app\"]\n", "invalid network.allow"},
 		{"bad toml", "[sandbox\nwall = \"microvm\"\n", "TOML"},
 	}

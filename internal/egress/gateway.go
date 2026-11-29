@@ -179,6 +179,21 @@ func NewGateway(opts GatewayOptions) (*Gateway, error) {
 	return g, nil
 }
 
+// RouteForHost returns the gateway route slug whose upstream host matches
+// rawHost, if any.
+func (g *Gateway) RouteForHost(rawHost string) (string, bool) {
+	if g == nil {
+		return "", false
+	}
+	want := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+	for slug, r := range g.routes {
+		if r.upstreamHost == want {
+			return slug, true
+		}
+	}
+	return "", false
+}
+
 // ServeHTTP handles relative-path requests sent to the egress proxy. Requests
 // under /gw/<route>/... are checked, armed with the host's real secret and
 // proxied over verified TLS; any other relative request is refused.

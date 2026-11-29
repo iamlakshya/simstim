@@ -24,7 +24,6 @@ func validatePolicyLayerRules(abbrev string, s client.Settings, ins *client.TOML
 			`sandbox.host is only allowed inside [repos."<origin>"] sections`))
 	}
 	out = append(out, validateProfileRef(abbrev, "sandbox", s.Sandbox.Profile, ins.Pos("sandbox", "profile"), s.Profiles)...)
-	out = append(out, validateClassifierLayerValues(abbrev, "classifier", &s.Classifier, ins, []string{"classifier"})...)
 	if s.Lock != nil {
 		out = append(out, validateLockSection(abbrev, "lock", s.Lock, ins, []string{"lock"})...)
 	}
@@ -69,10 +68,6 @@ func validateNamedPolicyLayers(abbrev, section string, layers, profiles map[stri
 		}
 		sbPath := append(append([]string(nil), prefix...), "sandbox")
 		out = append(out, validatePolicyLayerSandbox(abbrev, label+".sandbox", l.Sandbox, ins, sbPath)...)
-		if l.Classifier != nil {
-			clPath := append(append([]string(nil), prefix...), "classifier")
-			out = append(out, validateClassifierLayerValues(abbrev, label+".classifier", l.Classifier, ins, clPath)...)
-		}
 	}
 	return out
 }

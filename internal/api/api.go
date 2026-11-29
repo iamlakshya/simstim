@@ -234,6 +234,9 @@ type NewArgs struct {
 	// RepoSandboxFile carries .<name>/sandbox.toml read from the seeded or
 	// mirrored folder root on the laptop (spec 8.5, decision 0061).
 	RepoSandboxFile *RepoSandboxFile `json:"repo_sandbox_file,omitempty"`
+	// Classifier holds the [classifier] configuration used when
+	// NetworkUnknown is "classify" (isolation spec 7.8 and 8.3).
+	Classifier *ClassifierConfig `json:"classifier,omitempty"`
 }
 
 // SessionInfo is one row of the session list.

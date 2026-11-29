@@ -79,7 +79,7 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 			continue
 		}
 		// Never bypass a deny or lock rule on this host/port.
-		if dec := m.engine.Decide(Request{Host: h.host, Port: h.port}); dec.Action != ActionAllow && dec.Rule != "unknown:ask" {
+		if dec := m.engine.Decide(Request{Host: h.host, Port: h.port}); dec.Action != ActionAllow && dec.Rule != "unknown:ask" && dec.Rule != "unknown:classify" {
 			continue
 		}
 		matchedAny = true
@@ -222,7 +222,7 @@ func (m *HoldManager) ReconcilePolicy(resetRefusals bool) {
 			changed = true
 			continue
 		}
-		if dec.Rule != "unknown:ask" {
+		if dec.Rule != "unknown:ask" && dec.Rule != "unknown:classify" {
 			wakes = append(wakes, wake{waiters: h.waiters, ans: holdAnswer{outcome: HoldRefused, rule: dec.Rule}})
 			h.waiters = nil
 			m.removeHoldLocked(h)

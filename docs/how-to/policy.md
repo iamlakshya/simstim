@@ -53,7 +53,7 @@ network.deny = ["evil.example"]
   - `deny = ["DELETE api.example.com/v1/**"]`
   - Any host covered by a method or path rule is intercepted over HTTPS so the proxy enforces the rule on each canonical request.
 - **Wildcards.** `*.example.com` matches subdomains such as `api.example.com`, never the apex `example.com`. Broad wildcards on a public or shared suffix (such as `*.com`, `*.co.uk`, `*.vercel.app` or `*.github.io`) are refused in allow rules; name a specific host such as `app.vercel.app` instead.
-- **Unknown hosts.** Applies to hosts not matched by the preset or an allow rule (for example under `balanced` or `locked`). With `unknown = "deny"` (the default), any unmatched host gets an HTTP 403 whose body names the grant command. With `unknown = "ask"`, unmatched hosts open a held request and wait for your answer in the launcher or CLI (see [Held requests and approvals](#held-requests-and-approvals)). With `unknown = "allow"`, unmatched public hosts pass and are logged as `allow-unknown`.
+- **Unknown hosts.** Applies to hosts not matched by the preset or an allow rule (for example under `balanced` or `locked`). With `unknown = "deny"` (the default), any unmatched host gets an HTTP 403 whose body names the grant command. With `unknown = "ask"`, unmatched hosts open a held request and wait for your answer in the launcher or CLI (see [Held requests and approvals](#held-requests-and-approvals)). With `unknown = "classify"`, unmatched hosts pass through the five-step destination classifier and optional judge before falling back to `ask` or `deny` (see [Automatic classifier and judge](#automatic-classifier-and-judge)). With `unknown = "allow"`, unmatched public hosts pass and are logged as `allow-unknown`.
 
 You can override the preset, profile or rules for one session at start time:
 
@@ -237,6 +237,45 @@ Allow rules refuse wildcards over shared public or private suffixes such as `*.v
 
 - **Five-refusal stop.** Each refused held request (`x`, `policy refuse` or an `ask_open` expiry) counts as one refusal, regardless of how many flows waited on it. After 5 refusals in 10 minutes, `ask` pauses and refuses new unknown hosts immediately with `is not allowed`. Any `policy` command on the session resets the count.
 
+## Automatic classifier and judge
+
+When running many sessions under `balanced` or `locked`, set `network.unknown = "classify"` in `config.toml` (or in a `[profiles.<name>]` or `[repos."<name>"]` table) so unmatched destinations pass through fixed checks and an optional judge before asking you or denying:
+
+```toml
+[sandbox]
+preset = "locked"
+
+[network]
+unknown = "classify"
+
+[classifier]
+judge     = "model"                    # "none" (default), "model" or "command"
+endpoint  = "http://127.0.0.1:11434/v1" # local Ollama, or https://api.anthropic.com
+model     = "qwen2.5:7b"
+unsure    = "ask"                      # "ask" (default) or "deny"
+max_scope = "session"                  # "once" or "session" (default)
+timeout   = "5s"
+rate      = 20
+rdap      = false
+```
+
+Give each session a short task line with `simstim new <host> --task "..."` so the judge knows what the session is working on.
+
+The classifier runs five steps in order and writes `"rule": "classify:<step>"` to `audit.jsonl`:
+
+1. **Normalise:** lower-cases the host, converts non-ASCII names to IDNA `xn--` A-labels, strips one trailing dot, and refuses NUL bytes, empty labels and names over 253 bytes.
+2. **Fixed denies (`internal/egress/rules/classify.toml`):** runs with zero network calls and no judge sees a denied flow. Refuses bare IP addresses not named by a rule, known exfiltration, webhook-capture, tunnel and out-of-band test hosts (`webhook.site`, `*.requestcatcher.com`, `*.lhr.life`, `*.trycloudflare.com`, `oast.fun` and other Interactsh/Burp/tunnel hosts), webhook and anonymous paste paths (`discord.com/api/webhooks/*`, `api.telegram.org/bot*`, writes to `pastebin.com`, `hooks.slack.com/services/*`, enforced inside intercepted TLS and plain HTTP even after a host allow unless a scoped path rule grants them), UTS #39 confusable lookalikes and single-edit typos of allowed or high-value hosts, and long high-entropy DNS-tunnelling labels.
+3. **Facts:** computes the Public Suffix List registrable domain and whether the session has already reached it. Optional RDAP domain age (`<= 32` days tagged `"new"`, cached 24 hours with safe outbound dialling) runs only when `classifier.rdap = true` and a judge call is about to run; optional popularity ranking runs only when `classifier.popularity` points to a local CSV file on the host.
+4. **Optional judge:**
+   - `judge = "none"` (default): leaves remaining sites `unsure` with no model or external process.
+   - `judge = "model"`: calls an Anthropic Messages API or OpenAI-compatible Chat Completions endpoint (including local Ollama on loopback). Remote endpoints require `https://` with verified TLS; when the endpoint matches an armed model gateway route and does not use a separate `classifier.key`, the call travels through the gateway using your bound `[secrets]` key in egress memory only — and a separate `classifier.key` is sent directly over verified TLS from egress memory only. No key ever enters the sandbox.
+   - `judge = "command"`: runs a host program directly (no shell), piping one JSON request on stdin and reading one JSON answer (`{"decision":"allow"|"deny"|"unsure","reason":"...","scope":"once"|"session"}`) on stdout.
+   - **Structured fields only:** the judge receives only the host, port, registrable domain, Step 3 facts, intercepted HTTP method and path (stripped of query strings and cut to 256 bytes), and trusted-side metadata (repository remote, detected ecosystems, agent, profile and `--task` line). It never receives query strings, headers, request or response bodies, agent prose or file contents.
+   - **Bounds and fallbacks:** a judge allow is clamped to `classifier.max_scope` (never wider than `session`), never lifts a deny or lock, and never opens a wildcard or push grant. Calls time out at `classifier.timeout` (`5s` default; transparent microVM flows wait at most `3s` while a late answer still installs its clamped rule for retries), are rate-capped at `classifier.rate` per minute (`20` default), stop after 5 distinct refused hosts in 10 minutes (denying further unknown hosts immediately until reset by any `policy` command), and record `judge_unavailable` once if the judge times out, errors or refuses its key.
+5. **Unsure:** hands remaining flows to `ask` (held request) or denies immediately when `classifier.unsure = "deny"`.
+
+The classifier reduces approval prompts; it is not a security wall. Real guarantees stay in the sandbox wall, closed DNS, bound secrets, service rules, push grants and upload budgets.
+
 ## Interception, registries and splice-only hosts
 
 Most allowed hosts are spliced as raw TCP bytes after the port-443 TLS SNI check. The egress process terminates TLS only for hosts that need HTTP-level enforcement ([decision 0038](../contributing/decisions/0038-tls-interception-on-the-trusted-side.md)):
@@ -293,7 +332,7 @@ Every sandbox DNS query crosses the private link to the egress process, which an
 - Disallowed, locked and denied names receive `NXDOMAIN` without querying any upstream resolver. Non-`IN` class queries receive `REFUSED`.
 - `HTTPS` and `SVCB` queries always receive empty `NOERROR` answers without reaching upstream, so clients do not learn ECH keys.
 - In `real` mode, only `A` and `AAAA` records for allowed names are resolved, unknown names under `deny` or `ask` receive `NXDOMAIN` without reaching upstream, and any name resolving to a refused IP receives `NXDOMAIN`.
-- In `synthetic` mode (used by microVMs for transparent routing), allowed names — and unknown names when `unknown = "ask"` or `unknown = "allow"` — receive unique addresses from `198.18.0.0/15` without querying upstream; the egress process maps the address back to the name and applies policy when a connection reaches it. Under `unknown = "deny"`, unknown names receive `NXDOMAIN`.
+- In `synthetic` mode (used by microVMs for transparent routing), allowed names — and unknown names when `unknown = "ask"`, `unknown = "classify"` or `unknown = "allow"` — receive unique addresses from `198.18.0.0/15` without querying upstream; the egress process maps the address back to the name and applies policy when a connection reaches it. Under `unknown = "deny"`, unknown names receive `NXDOMAIN`.
 
 ## Audit log
 
