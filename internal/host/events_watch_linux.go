@@ -29,13 +29,6 @@ func lockEventsFile(lockPath string) func() {
 	}
 }
 
-func fileInode(fi os.FileInfo) uint64 {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st != nil {
-		return st.Ino
-	}
-	return 0
-}
-
 // watchEventsFile watches logPath's directory via Linux inotify so newly
 // appended events wake onChange within milliseconds with zero polling
 // (isolation spec 12, 17.6).
