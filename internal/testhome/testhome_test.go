@@ -2,6 +2,7 @@ package testhome
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -295,10 +296,11 @@ func TestTrusted(t *testing.T) {
 	}
 }
 
-// The root is short, so the longest socket that a test makes in it fits:
-// a shared SSH connection's, in the cache folder, and a session's, in the
-// runtime folder. The root's length counts with its symlinks resolved: a
-// short path that resolves to a long one makes way for the short folder.
+// The root is short, so the longest sockets that a test makes in it fit:
+// a shared SSH connection's in the runtime folder (including OpenSSH's
+// 17-byte temporary listener suffix), and a session's in the runtime folder.
+// The root's length counts with its symlinks resolved: a short path that
+// resolves to a long one makes way for the short folder.
 func TestTheRootFitsItsSockets(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no such limit")
@@ -307,7 +309,7 @@ func TestTheRootFitsItsSockets(t *testing.T) {
 		t.Errorf("the root %s has %d bytes, more than %d", Root(), len(Root()), maxRoot)
 	}
 	for _, s := range []string{
-		filepath.Join(os.Getenv("XDG_CACHE_HOME"), brand.Name, "cm", "nf-"+strings.Repeat("c", 40)),
+		filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), brand.Name, "cm", "nf-"+strings.Repeat("c", 40)+"."+strings.Repeat("t", 16)),
 		filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), brand.Name, "s", "abcdefgh.sock"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(s), 0o700); err != nil {
@@ -325,7 +327,7 @@ func TestTheRootFitsItsSockets(t *testing.T) {
 	if err := os.MkdirAll(long, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	links, err := os.MkdirTemp("/tmp", "l")
+	links, err := compactTemp("/tmp", "", compactSuffix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +336,7 @@ func TestTheRootFitsItsSockets(t *testing.T) {
 	if err := os.Symlink(long, link); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(link) + len("/th") + 10; n > maxRoot {
+	if n := len(link) + len("/th") + compactSuffixLen; n > maxRoot {
 		t.Fatalf("the link %s is not short: a folder in it has up to %d bytes", link, n)
 	}
 	shortBase, err := filepath.EvalSymlinks("/tmp")
@@ -351,15 +353,18 @@ func TestTheRootFitsItsSockets(t *testing.T) {
 	}
 }
 
-// A medium-length temporary base fits the first root but not a second root
-// nested within it. Exercise the socket fixture in that environment too.
+// A medium-length temporary base fits one compact root but is too long for
+// os.MkdirTemp's 10-digit suffix and for a second root nested within it.
+// Exercise the socket fixture in that environment too.
 func TestTheSocketFixtureWorksWithAMediumTempDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no such socket path limit")
 	}
+	minMedium := maxRoot - len("/th") - 10 + 1
+	maxMedium := maxRoot - len("/th") - compactSuffixLen
 	if os.Getenv("TESTHOME_SOCKET_CHILD") == "1" {
-		if n := len(os.TempDir()); n < 14 || n > 26 {
-			t.Fatalf("the temporary base has %d bytes, want 14 to 26", n)
+		if n := len(os.TempDir()); n < minMedium || n > maxMedium {
+			t.Fatalf("the temporary base has %d bytes, want %d to %d", n, minMedium, maxMedium)
 		}
 		if filepath.Dir(Root()) != os.TempDir() {
 			t.Fatalf("root %s is not in the selected temporary base %s", Root(), os.TempDir())
@@ -371,28 +376,31 @@ func TestTheSocketFixtureWorksWithAMediumTempDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// An already private short temporary base can hold the same 26-byte
-	// fixture. This also keeps its sockets inside a caller's owned test root.
+	// Prefer a child inside an already-private short temporary base so the
+	// fixture stays inside a caller's owned test TMPDIR when there is room.
+	// Otherwise place it directly in shortBase (on macOS, /private/tmp/
+	// already takes 13 bytes, leaving room for a short random name there).
 	outer, err := filepath.EvalSymlinks(os.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	st, statErr := os.Stat(outer)
 	private := statErr == nil && st.IsDir() && st.Mode().Perm() == 0o700 && filepath.Dir(Root()) == outer
-	if !private || len(outer) < 14 || len(outer) > 24 {
-		outer, err = makeTemp(shortBase, strings.Repeat("m", max(0, 12-len(shortBase))))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(outer) })
+	parent := shortBase
+	if private && len(outer) <= maxMedium-2 {
+		parent = outer
 	}
-	medium := filepath.Join(outer, strings.Repeat("m", 25-len(outer)))
-	if err := os.Mkdir(medium, 0o700); err != nil {
+	nameLen := maxMedium - len(parent) - 1
+	if nameLen < 1 {
+		t.Fatalf("temporary base %s (%d bytes) leaves no room for a %d-byte medium fixture", parent, len(parent), maxMedium)
+	}
+	medium, err := makeExactTemp(parent, nameLen)
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(medium) })
-	if len(medium) != 26 {
-		t.Fatalf("the temporary fixture has %d bytes, want 26", len(medium))
+	if len(medium) != maxMedium {
+		t.Fatalf("the temporary fixture has %d bytes, want %d", len(medium), maxMedium)
 	}
 	quiet, ok := goQuiet()
 	if !ok {
@@ -412,6 +420,25 @@ func TestTheSocketFixtureWorksWithAMediumTempDir(t *testing.T) {
 	if err != nil || !strings.Contains(string(out), "--- PASS: TestTheSocketFixtureWorksWithAMediumTempDir") {
 		t.Errorf("the medium-TMPDIR child: %v\n%s", err, out)
 	}
+}
+
+func makeExactTemp(base string, nameLen int) (string, error) {
+	for range 10000 {
+		var b strings.Builder
+		b.Grow(nameLen)
+		for b.Len() < nameLen {
+			b.WriteString(rand.Text())
+		}
+		dir := filepath.Join(base, b.String()[:nameLen])
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return "", fmt.Errorf("make exact temporary folder: %w", err)
+		}
+		return dir, nil
+	}
+	return "", &os.PathError{Op: "mkdir", Path: base, Err: os.ErrExist}
 }
 
 func TestUnder(t *testing.T) {

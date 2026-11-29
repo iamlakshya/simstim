@@ -29,11 +29,15 @@ const rootVar = "TESTHOME_ROOT"
 const marker = ".testhome"
 
 // maxRoot is the longest root whose sockets fit in the 103 bytes that a
-// socket path has on macOS. The longest that a test makes in it is the one
-// of a shared SSH connection, in the cache folder: the root,
-// "/home/.cache/<name>/cm/nf-", and the 40 characters of OpenSSH's %C. A
-// session's socket in the runtime folder is shorter.
-var maxRoot = 103 - len("/home/.cache/") - len(brand.Name) - len("/cm/nf-") - 40
+// socket path has on macOS. The longest that must fit in a test home is the
+// socket of a shared SSH connection in the runtime folder, including the
+// 17-byte ".<16 random characters>" temporary listener name OpenSSH creates
+// before renaming it: the root, "/run/<name>/cm/nf-", the 40 characters of
+// OpenSSH's %C, and 17. The cache folder's "/home/.cache/..." path cannot fit
+// in a test home under this limit, so client.ControlDir falls back to the
+// runtime folder inside the test home. A session's own socket in the runtime
+// folder is shorter.
+var maxRoot = 103 - len("/run/") - len(brand.Name) - len("/cm/nf-") - 40 - 17
 
 // Main runs the tests in a home of their own, removes it, and exits with
 // the tests' code. Call it from TestMain.
