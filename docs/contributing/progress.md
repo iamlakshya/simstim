@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 72 |
-| To do | 27 |
+| Done | 73 |
+| To do | 26 |
 | **All** | **99** |
 
 ## Current focus
@@ -111,7 +111,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P3.7 | 3 | Later | Done | The microvm probe, the kernel list and Lima |
 | P3.8 | 3 | Later | Done | Conformance, measurements and release |
 | P4.2 | 4 | Later | Done | Run verified bytes only |
-| P4.3 | 4 | Later | To do | Reproducible kernel and tools image |
+| P4.3 | 4 | Later | Done | Reproducible kernel and tools image |
 | P4.5 | 4 | Later | To do | Image policy |
 | P4.6 | 4 | Later | To do | Known-bad versions |
 | H11 | 4 | Later | To do | Facts and admission |
