@@ -177,6 +177,13 @@ func sessionDetails(s client.Session) []detail {
 	if s.SandboxOf != "" {
 		add("Sandbox of", s.SandboxOf)
 	}
+	if s.ForkOf != "" {
+		parent := s.ForkOfName
+		if parent == "" {
+			parent = s.ForkOf
+		}
+		add("Forked from", parent)
+	}
 	if s.Wall != nil && s.Wall.ImageDigest != "" {
 		add("Image digest", s.Wall.ImageDigest)
 	}

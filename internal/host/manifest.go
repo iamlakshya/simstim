@@ -98,6 +98,13 @@ type Manifest struct {
 	// SandboxOf names the first (primary) session ID when this session runs
 	// inside another session's sandbox (spec 6.11).
 	SandboxOf string `json:"sandbox_of,omitempty"`
+	// ForkOf records the source session ID when this session was forked (spec 6.5, 10.7).
+	ForkOf string `json:"fork_of,omitempty"`
+	// ForkOfName records the source session's display name at fork time.
+	ForkOfName string `json:"fork_of_name,omitempty"`
+	// ForkPending is true until the child's first guest start renames branches
+	// from refs/heads/<brand>/<parent>/ to refs/heads/<brand>/<child>/.
+	ForkPending bool `json:"fork_pending,omitempty"`
 	// Task is the short task description given at session start, if any.
 	Task string `json:"task,omitempty"`
 	// SeedHeads records the trusted base commit OID of each seeded workspace
@@ -241,6 +248,7 @@ type AgentInfo struct {
 	// older manifest has none.
 	Command        []string  `json:"command,omitempty"`
 	ResumeArgv     []string  `json:"resume_argv,omitempty"`
+	ForkArgv       []string  `json:"fork_argv,omitempty"`
 	ContinueArgv   []string  `json:"continue_argv,omitempty"`
 	AgentSessionID string    `json:"agent_session_id,omitempty"`
 	IDSource       string    `json:"id_source,omitempty"`
@@ -283,6 +291,9 @@ type Limits struct {
 	CPUsAsked int `json:"cpus_asked,omitempty"`
 	// DiskMax is the soft disk cap for a walled session's folder, in bytes.
 	DiskMax int64 `json:"disk_max,omitempty"`
+	// Declared is the memory reserved by host admission for this sandbox,
+	// including VMM overhead on microvm walls (isolation spec 10.7, 14.10.3).
+	Declared int64 `json:"declared,omitempty"`
 	// MaxRunSeconds is the sandbox.max_run cap in seconds (0 = no limit).
 	MaxRunSeconds int64 `json:"max_run_seconds,omitempty"`
 }
@@ -337,7 +348,8 @@ func (m *Manifest) UnmarshalJSON(b []byte) error {
 		"setup_hash": true, "secrets": true, "missing_secrets": true, "debug_until": true,
 		"wall": true, "guest": true, "image": true, "agents": true, "granted_ports": true, "usage": true,
 		"host_name": true, "sandbox_name": true, "copy_in": true, "copies_pending": true, "seed_repos": true,
-		"sandbox_of": true, "task": true, "seed_heads": true, "pulled": true, "remove_on_exit": true, "remove_wait_attach": true, "held": true,
+		"sandbox_of": true, "fork_of": true, "fork_of_name": true, "fork_pending": true,
+		"task": true, "seed_heads": true, "pulled": true, "remove_on_exit": true, "remove_wait_attach": true, "held": true,
 		"layers": true, "policy": true, "repo_sections": true}
 	for k := range all {
 		if known[k] {

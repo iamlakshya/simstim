@@ -58,6 +58,22 @@ func (r *runner) handleMoreCtl(ctx context.Context, reply func(any, *proto.Error
 			return
 		}
 		reply(map[string]any{}, nil)
+	case "freeze":
+		var a FreezeReq
+		if len(req.Args) > 0 {
+			if err := json.Unmarshal(req.Args, &a); err != nil {
+				reply(nil, &proto.Error{Code: "bad_request", Message: "invalid freeze request", Hint: "Update the host helper."})
+				return
+			}
+		}
+		res, perr := r.freezer.freeze(a.MaxMS, a.Renew)
+		reply(res, perr)
+	case "thaw":
+		if perr := r.freezer.thaw(); perr != nil {
+			reply(nil, perr)
+			return
+		}
+		reply(map[string]bool{"thawed": true}, nil)
 	default:
 		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown ctl op " + req.Op, Hint: "Update the host helper."})
 	}
@@ -225,6 +241,11 @@ func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperE
 	r.keepFiles = append([]string(nil), a.Keep...)
 	r.mu.Unlock()
 	r.restoreKeepFiles()
+	if a.ForkFromID != "" {
+		if err := r.renameForkBranches(ctx, a, agentEnv); err != nil {
+			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the git repository inside the forked workspace."}
+		}
+	}
 	if r.opts.MicroVM {
 		chownPathForAgent(envLookup(agentEnv, "HOME"), a.WorkspaceGuest)
 	}

@@ -46,6 +46,8 @@ type Options struct {
 	Egress            *egress.Client
 	EgressStarter     func(ctx context.Context, id string, args egress.StartArgs, sink egress.AuditSink) (*egress.Client, func(), error)
 	EgressExe         string
+	ForkFreezeMaxMS   int                                                                        // optional override for microvm freeze renewal window (default 5000ms)
+	ForkCopyFunc      func(parent *host.Manifest, childID string, onProgress func() error) error // optional override for fork copy tests
 }
 
 func (o Options) withDefaults() Options {
@@ -108,6 +110,7 @@ type Supervisor struct {
 	holdRev          uint64
 
 	saveMu        sync.Mutex
+	forkMu        sync.Mutex
 	closed        bool
 	closeSockOnce sync.Once
 	attached      atomic.Int32

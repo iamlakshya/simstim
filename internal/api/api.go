@@ -326,6 +326,10 @@ type SessionInfo struct {
 	// SandboxOf names the first session of this session's sandbox when this
 	// session runs inside another session's sandbox (spec 6.11).
 	SandboxOf string `json:"sandbox_of,omitempty"`
+	// ForkOf is the source session ID when this session was created by fork (spec 6.5).
+	ForkOf string `json:"fork_of,omitempty"`
+	// ForkOfName is the source session's display name at fork time (spec 6.5).
+	ForkOfName string `json:"fork_of_name,omitempty"`
 	// Task is the short task description given at session start, if any.
 	Task string `json:"task,omitempty"`
 	// MaxRunSeconds is the sandbox.max_run cap in seconds when set (spec 17.6).

@@ -18,6 +18,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // Exit describes how a sandbox process ended.
@@ -51,11 +52,12 @@ type plainSandbox struct {
 	helperExe string
 	runDir    string
 
-	mu      sync.Mutex
-	started bool
-	cmd     *exec.Cmd
-	done    chan struct{}
-	exit    Exit
+	mu          sync.Mutex
+	started     bool
+	cmd         *exec.Cmd
+	stoppedPIDs []int
+	done        chan struct{}
+	exit        Exit
 }
 
 // NewPlainSandbox builds a test-only plain driver for session id.
@@ -186,6 +188,35 @@ func (p *plainSandbox) Destroy() error {
 		return fmt.Errorf("remove guest runtime folder: %w", err)
 	}
 	return nil
+}
+
+func (p *plainSandbox) Freeze(ctx context.Context) error {
+	p.mu.Lock()
+	var pid int
+	if p.cmd != nil && p.cmd.Process != nil {
+		pid = p.cmd.Process.Pid
+	}
+	p.mu.Unlock()
+	stopped, err := wall.FreezeProcessTree(ctx, pid)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.stoppedPIDs = stopped
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *plainSandbox) Thaw() error {
+	p.mu.Lock()
+	stopped := p.stoppedPIDs
+	p.stoppedPIDs = nil
+	var pid int
+	if p.cmd != nil && p.cmd.Process != nil {
+		pid = p.cmd.Process.Pid
+	}
+	p.mu.Unlock()
+	return wall.ThawProcessTree(pid, stopped)
 }
 
 func plainGuestEnv(runDir string) []string {

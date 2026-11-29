@@ -271,10 +271,7 @@ func printSessions(all []hostSessions) {
 			if indented[i] {
 				name = "  " + name
 			}
-			extra := ""
-			if s.CopiesPending {
-				extra = "  (copies not sent)"
-			}
+			extra := lsSessionExtra(s)
 			if wallW > 0 {
 				wl := lsWallLabel(s.Wall)
 				if wl == "" {
@@ -286,6 +283,24 @@ func printSessions(all []hostSessions) {
 			}
 		}
 	}
+}
+
+func lsSessionExtra(s client.Session) string {
+	var extras []string
+	if s.ForkOf != "" {
+		parent := s.ForkOfName
+		if parent == "" {
+			parent = s.ForkOf
+		}
+		extras = append(extras, "forked from "+shown(parent))
+	}
+	if s.CopiesPending {
+		extras = append(extras, "copies not sent")
+	}
+	if len(extras) == 0 {
+		return ""
+	}
+	return "  (" + strings.Join(extras, ", ") + ")"
 }
 
 func lsWallLabel(w *api.WallInfo) string {

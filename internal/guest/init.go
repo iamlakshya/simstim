@@ -86,6 +86,9 @@ type RunOptions struct {
 	Docker             bool
 	DockerGID          int
 	DockerdPaths       []string
+	SessionMount       string
+	FreezeFS           func(path string) (any, error)
+	ThawFS             func(handle any) error
 }
 
 type managedHolder struct {
@@ -112,6 +115,7 @@ type runner struct {
 	keepFiles    []string
 	sshAgent     *SSHAgentBridge
 	execs        map[string]*pendingExec
+	freezer      *fsFreezer
 	shutdownOnce sync.Once
 	shutdownDone chan struct{}
 
@@ -146,6 +150,7 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 		holders:      map[string]*managedHolder{},
 		managed:      map[int]struct{}{},
 		execs:        map[string]*pendingExec{},
+		freezer:      newFSFreezer(opts),
 		shutdownDone: make(chan struct{}),
 		stopCh:       make(chan struct{}),
 	}

@@ -149,6 +149,13 @@ type Sandbox interface {
 	Abilities() Abilities
 }
 
+// Freezer is an optional Sandbox capability that freezes and thaws every
+// process inside the sandbox from outside the wall (isolation spec 6.5).
+type Freezer interface {
+	Freeze(ctx context.Context) error
+	Thaw() error
+}
+
 // Driver builds walls of one level on this host.
 type Driver interface {
 	Name() string

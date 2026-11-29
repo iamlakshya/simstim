@@ -11,11 +11,13 @@ type Agent struct {
 	Binaries []string `json:"binaries"`
 	// Launch is the argv to start a new session. {session_uuid} is replaced.
 	Launch []string `json:"launch"`
-	// Resume and Continue are used to respawn after a host reboot (v2).
-	// {agent_session_id} is replaced. Where the agent takes the ID as a
-	// positional argument and accepts "--" before it, Resume has "--" there.
-	// The hooks' and the inline mode's arguments then go before the "--".
+	// Resume, Fork and Continue are used to respawn after a host reboot or to
+	// fork a session's conversation. {agent_session_id} is replaced. Where the
+	// agent takes the ID as a positional argument and accepts "--" before it,
+	// Resume and Fork have "--" there. The hooks' and the inline mode's
+	// arguments then go before the "--".
 	Resume   []string `json:"resume,omitempty"`
+	Fork     []string `json:"fork,omitempty"`
 	Continue []string `json:"continue,omitempty"`
 	// IDCapture says how we learn the agent's own session ID:
 	// "choose" (we pass it), "hook", "scan" or "none".
@@ -163,6 +165,7 @@ var Table = []Agent{
 		Kind: "claude", Title: "Claude Code", Binaries: []string{"claude"},
 		Launch:    []string{"claude", "--session-id", "{session_uuid}"},
 		Resume:    []string{"claude", "--resume", "{agent_session_id}"},
+		Fork:      []string{"claude", "--resume", "{agent_session_id}", "--fork-session"},
 		Continue:  []string{"claude", "--continue"},
 		IDCapture: "choose",
 		Hooks:     []string{"--settings", claudeHooks},
@@ -235,6 +238,7 @@ var Table = []Agent{
 		// SESSION_ID is a plain positional argument for clap, so "--" ends
 		// the options before it (ResumeCommand in codex-rs/cli/src/main.rs).
 		Resume:    []string{"codex", "--no-daemon", "resume", "--", "{agent_session_id}"},
+		Fork:      []string{"codex", "--no-daemon", "fork", "--", "{agent_session_id}"},
 		Continue:  []string{"codex", "--no-daemon", "resume", "--last"},
 		IDCapture: "hook",
 		// Codex runs the notify program after each turn, with a JSON argument.
@@ -303,6 +307,7 @@ var Table = []Agent{
 		Kind: "opencode", Title: "opencode", Binaries: []string{"opencode"},
 		Launch:       []string{"opencode"},
 		Resume:       []string{"opencode", "-s", "{agent_session_id}"},
+		Fork:         []string{"opencode", "-s", "{agent_session_id}", "--fork"},
 		Continue:     []string{"opencode", "-c"},
 		IDCapture:    "scan",
 		Support:      Supported,

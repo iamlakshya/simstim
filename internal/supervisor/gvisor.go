@@ -25,6 +25,10 @@ func (g *gvisorSandbox) Stop(ctx context.Context, grace time.Duration) error {
 func (g *gvisorSandbox) Kill() error    { return g.inner.Kill() }
 func (g *gvisorSandbox) Destroy() error { return g.inner.Destroy() }
 func (g *gvisorSandbox) Stderr() string { return g.inner.Stderr() }
+func (g *gvisorSandbox) Freeze(ctx context.Context) error {
+	return g.inner.Freeze(ctx)
+}
+func (g *gvisorSandbox) Thaw() error { return g.inner.Thaw() }
 func (g *gvisorSandbox) Wait() Exit {
 	ex := g.inner.Wait()
 	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}

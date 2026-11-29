@@ -237,4 +237,8 @@ var hostKinds = map[string]Kind{
 	"code_check":               KindUsage,
 	"code_version":             KindFailed,
 	"host_rule_layer":          KindUsage,
+	"fork_unwalled":            KindFailed,
+	"fork_failed":              KindFailed,
+	"freeze_failed":            KindFailed,
+	"danger_refused":           KindRefused,
 }

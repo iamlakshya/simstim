@@ -39,6 +39,14 @@ func (*Sandbox) Destroy() error { return nil }
 // Abilities reports optional sandbox abilities for the process wall.
 func (*Sandbox) Abilities() wall.Abilities { return wall.Abilities{} }
 
+// Freeze returns an error on non-Linux hosts.
+func (*Sandbox) Freeze(context.Context) error {
+	return errors.New("the process wall requires Linux")
+}
+
+// Thaw is a no-op on non-Linux hosts.
+func (*Sandbox) Thaw() error { return nil }
+
 // Stderr returns empty text on non-Linux hosts.
 func (*Sandbox) Stderr() string { return "" }
 

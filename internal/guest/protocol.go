@@ -92,6 +92,7 @@ type StartReq struct {
 	GitUserName       string         `json:"git_user_name,omitempty"`
 	GitUserEmail      string         `json:"git_user_email,omitempty"`
 	WorkspaceGuest    string         `json:"workspace_guest,omitempty"`
+	ForkFromID        string         `json:"fork_from_id,omitempty"`
 }
 
 // SpawnReq is the arguments object of the ctl "spawn" request (spec 6.11, 10.3).
@@ -147,6 +148,19 @@ type StartResp struct {
 // StopReq is the arguments object of the ctl "stop" request.
 type StopReq struct {
 	GraceMS int `json:"grace_ms"`
+}
+
+// FreezeReq is the arguments object of the ctl "freeze" request (spec 6.5, 10.3).
+type FreezeReq struct {
+	MaxMS int  `json:"max_ms"`
+	Renew bool `json:"renew,omitempty"`
+}
+
+// FreezeResp is the result object of the ctl "freeze" request.
+type FreezeResp struct {
+	Frozen  bool `json:"frozen"`
+	MaxMS   int  `json:"max_ms"`
+	Renewed bool `json:"renewed,omitempty"`
 }
 
 // Event is one ctl TEvent sent from the guest init to the supervisor.

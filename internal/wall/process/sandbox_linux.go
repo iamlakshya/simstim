@@ -27,12 +27,14 @@ import (
 type Sandbox struct {
 	spec Spec
 
-	mu      sync.Mutex
-	started bool
-	cmd     *exec.Cmd
-	done    chan struct{}
-	exit    wall.Exit
-	stderr  lockedBuf
+	mu          sync.Mutex
+	started     bool
+	cmd         *exec.Cmd
+	cgroup      *wall.ChildCgroup
+	stoppedPIDs []int
+	done        chan struct{}
+	exit        wall.Exit
+	stderr      lockedBuf
 }
 
 // NewSandbox creates an unstarted bubblewrap process-wall sandbox for spec.
@@ -121,17 +123,12 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, fmt.Errorf("open /dev/null: %w", err)
 	}
 
-	cmd := exec.CommandContext(context.WithoutCancel(ctx), plan.BwrapPath, plan.Args...)
-	cmd.Stdin = devnull
-	cmd.Stdout = devnull
-	cmd.Stderr = &s.stderr
-	cmd.ExtraFiles = extraFiles
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-
-	startErr := cmd.Start()
+	cg, _ := wall.PrepareChildCgroup(sandboxCgroupName(spec.SessionID))
+	cmd, cg, startErr := s.startBwrapProcess(ctx, plan, devnull, extraFiles, cg)
 	_ = devnull.Close()
 	closeExtras()
 	if startErr != nil {
+		_ = cg.Remove()
 		_ = hostFile.Close()
 		return nil, fmt.Errorf("start bubblewrap: %w. Try: install bubblewrap and run host doctor", startErr)
 	}
@@ -141,11 +138,13 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
+		_ = cg.Remove()
 		return nil, fmt.Errorf("wrap link socket: %w", err)
 	}
 
 	s.started = true
 	s.cmd = cmd
+	s.cgroup = cg
 	go s.reap(cmd)
 	return conn, nil
 }
@@ -208,12 +207,78 @@ func (s *Sandbox) Wait() wall.Exit {
 }
 
 // Abilities reports optional sandbox abilities for the process wall.
-func (*Sandbox) Abilities() wall.Abilities { return wall.Abilities{} }
+func (s *Sandbox) Abilities() wall.Abilities {
+	return wall.Abilities{
+		Freeze:  true,
+		Reflink: wall.ProbeReflink(s.spec.StateHost),
+	}
+}
+
+// Freeze pauses every process inside the sandbox regardless of process group,
+// using the sandbox's delegated child cgroup (cgroup.freeze) when available or
+// recursive SIGSTOP on the sandbox process tree otherwise (isolation spec 6.5).
+func (s *Sandbox) Freeze(ctx context.Context) error {
+	s.mu.Lock()
+	cg := s.cgroup
+	var pid int
+	if s.cmd != nil && s.cmd.Process != nil {
+		pid = s.cmd.Process.Pid
+	}
+	s.mu.Unlock()
+	if cg != nil {
+		return cg.Freeze(ctx)
+	}
+	stopped, err := wall.FreezeProcessTree(ctx, pid)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.stoppedPIDs = stopped
+	s.mu.Unlock()
+	return nil
+}
+
+// Thaw resumes all sandbox processes previously paused by Freeze.
+func (s *Sandbox) Thaw() error {
+	s.mu.Lock()
+	cg := s.cgroup
+	stopped := s.stoppedPIDs
+	s.stoppedPIDs = nil
+	var pid int
+	if s.cmd != nil && s.cmd.Process != nil {
+		pid = s.cmd.Process.Pid
+	}
+	s.mu.Unlock()
+	if cg != nil {
+		return cg.Thaw()
+	}
+	return wall.ThawProcessTree(pid, stopped)
+}
 
 // Destroy releases any temporary sandbox resources after Wait returns.
 // Session workspace and kept StateDirs belong to the session folder and stay
 // across stops until session deletion.
-func (s *Sandbox) Destroy() error { return nil }
+func (s *Sandbox) Destroy() error {
+	s.mu.Lock()
+	cg := s.cgroup
+	s.cgroup = nil
+	s.mu.Unlock()
+	return cg.Remove()
+}
+
+func sandboxCgroupName(id string) string {
+	var b strings.Builder
+	b.WriteString("sandbox-")
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == len("sandbox-") {
+		b.WriteString("session")
+	}
+	return b.String()
+}
 
 // BwrapVersion returns the installed bubblewrap version string (for example
 // "0.12.0"), or "" if bwrap is missing or could not be queried.
@@ -322,4 +387,42 @@ func (l *lockedBuf) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
+}
+
+func (s *Sandbox) startBwrapProcess(ctx context.Context, plan *Plan, devnull *os.File, extraFiles []*os.File, cg *wall.ChildCgroup) (*exec.Cmd, *wall.ChildCgroup, error) {
+	newCmd := func(useCgroup bool) *exec.Cmd {
+		cmd := exec.CommandContext(context.WithoutCancel(ctx), plan.BwrapPath, plan.Args...)
+		cmd.Stdin = devnull
+		cmd.Stdout = devnull
+		cmd.Stderr = &s.stderr
+		cmd.ExtraFiles = extraFiles
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if useCgroup && cg != nil && cg.FD() >= 0 {
+			cmd.SysProcAttr.UseCgroupFD = true
+			cmd.SysProcAttr.CgroupFD = cg.FD()
+		}
+		return cmd
+	}
+
+	cmd := newCmd(true)
+	err := cmd.Start()
+	if err != nil && cg != nil && cmd.SysProcAttr.UseCgroupFD {
+		// Fall back if the kernel rejects CLONE_INTO_CGROUP.
+		cg.CloseFD()
+		cmd = newCmd(false)
+		err = cmd.Start()
+		if err == nil {
+			if addErr := cg.AddPID(cmd.Process.Pid); addErr != nil {
+				_ = cg.Remove()
+				cg = nil
+			}
+		}
+	}
+	if cg != nil {
+		cg.CloseFD()
+	}
+	if err != nil {
+		return nil, cg, fmt.Errorf("start bwrap: %w", err)
+	}
+	return cmd, cg, nil
 }

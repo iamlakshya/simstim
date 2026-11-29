@@ -33,6 +33,8 @@ type Sandbox struct {
 	bundleDir   string
 	containerID string
 	cmd         *exec.Cmd
+	cgroup      *wall.ChildCgroup
+	stoppedPIDs []int
 	exited      chan struct{}
 	done        chan struct{}
 	exit        wall.Exit
@@ -100,6 +102,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, fmt.Errorf("open /dev/null: %w", err)
 	}
 
+	cg, _ := wall.PrepareChildCgroup("sandbox-" + containerIDFor(s.spec.SessionID))
 	runCtx := context.WithoutCancel(ctx)
 	cmd := exec.CommandContext(runCtx, runscPath, args...)
 	cmd.Stdin = devnull
@@ -107,11 +110,35 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	cmd.Stderr = &s.stderr
 	cmd.ExtraFiles = []*os.File{guestFile}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if cg != nil && cg.FD() >= 0 {
+		cmd.SysProcAttr.UseCgroupFD = true
+		cmd.SysProcAttr.CgroupFD = cg.FD()
+	}
 
 	startErr := cmd.Start()
+	if startErr != nil && cg != nil && cmd.SysProcAttr.UseCgroupFD {
+		cg.CloseFD()
+		cmd = exec.CommandContext(runCtx, runscPath, args...)
+		cmd.Stdin = devnull
+		cmd.Stdout = devnull
+		cmd.Stderr = &s.stderr
+		cmd.ExtraFiles = []*os.File{guestFile}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		startErr = cmd.Start()
+		if startErr == nil {
+			if err := cg.AddPID(cmd.Process.Pid); err != nil {
+				_ = cg.Remove()
+				cg = nil
+			}
+		}
+	}
+	if cg != nil {
+		cg.CloseFD()
+	}
 	_ = devnull.Close()
 	_ = guestFile.Close()
 	if startErr != nil {
+		_ = cg.Remove()
 		_ = hostFile.Close()
 		return nil, fmt.Errorf("start runsc: %w. Try: verify the pinned gVisor runtime and run host doctor", startErr)
 	}
@@ -121,6 +148,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
+		_ = cg.Remove()
 		return nil, fmt.Errorf("wrap link socket: %w", err)
 	}
 
@@ -130,6 +158,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	s.bundleDir = bundleDir
 	s.containerID = cid
 	s.cmd = cmd
+	s.cgroup = cg
 	go s.reap(runCtx, cmd, runscPath, rootDir, cid)
 	return conn, nil
 }
@@ -253,7 +282,52 @@ func (s *Sandbox) Wait() wall.Exit {
 }
 
 // Abilities reports optional sandbox abilities for the gVisor wall.
-func (*Sandbox) Abilities() wall.Abilities { return wall.Abilities{} }
+func (s *Sandbox) Abilities() wall.Abilities {
+	return wall.Abilities{
+		Freeze:  true,
+		Reflink: wall.ProbeReflink(s.spec.StateHost),
+	}
+}
+
+// Freeze pauses every process inside the gVisor sandbox via its delegated child
+// cgroup (or process-tree SIGSTOP fallback).
+func (s *Sandbox) Freeze(ctx context.Context) error {
+	s.mu.Lock()
+	cg := s.cgroup
+	var pid int
+	if s.cmd != nil && s.cmd.Process != nil {
+		pid = s.cmd.Process.Pid
+	}
+	s.mu.Unlock()
+	if cg != nil {
+		return cg.Freeze(ctx)
+	}
+	stopped, err := wall.FreezeProcessTree(ctx, pid)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.stoppedPIDs = stopped
+	s.mu.Unlock()
+	return nil
+}
+
+// Thaw resumes all gVisor sandbox processes previously paused by Freeze.
+func (s *Sandbox) Thaw() error {
+	s.mu.Lock()
+	cg := s.cgroup
+	stopped := s.stoppedPIDs
+	s.stoppedPIDs = nil
+	var pid int
+	if s.cmd != nil && s.cmd.Process != nil {
+		pid = s.cmd.Process.Pid
+	}
+	s.mu.Unlock()
+	if cg != nil {
+		return cg.Thaw()
+	}
+	return wall.ThawProcessTree(pid, stopped)
+}
 
 // Destroy cleans up the transient runsc root and OCI bundle directories in the
 // session folder while keeping /work and kept StateDirs intact across stops.
@@ -261,7 +335,10 @@ func (s *Sandbox) Destroy() error {
 	s.mu.Lock()
 	rootDir := s.rootDir
 	bundleDir := s.bundleDir
+	cg := s.cgroup
+	s.cgroup = nil
 	s.mu.Unlock()
+	_ = cg.Remove()
 	if rootDir == "" && s.spec.SessionDir != "" {
 		rootDir = filepath.Join(s.spec.SessionDir, "runsc")
 	}

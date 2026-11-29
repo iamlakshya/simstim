@@ -1,0 +1,13 @@
+//go:build !linux
+
+package host
+
+import "os"
+
+func reflinkFile(_, _ *os.File) (bool, error) {
+	return false, nil
+}
+
+func copySparseExtents(_, _ *os.File, _ int64, _ func() error) (bool, error) {
+	return false, nil
+}

@@ -48,6 +48,10 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 			boundPlaceholders = s.boundPlaceholders(boundSecretEnv)
 		}
 	}
+	var forkFromID string
+	if s.m.ForkPending && s.m.ForkOf != "" {
+		forkFromID = s.m.ForkOf
+	}
 	return guest.StartReq{
 		Session:           s.id,
 		Name:              s.m.Name,
@@ -79,5 +83,6 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 		GitUserName:       gitUserName,
 		GitUserEmail:      gitUserEmail,
 		WorkspaceGuest:    workspaceGuest,
+		ForkFromID:        forkFromID,
 	}
 }

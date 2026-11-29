@@ -77,6 +77,17 @@ func (a Agent) ResumeTemplate(stored []string) []string {
 	return stored
 }
 
+// ForkTemplate returns the fork command to expand for a session that saved
+// stored, a copy of Fork from when it started, upgrading a template saved
+// without its "--" separator so the session ID stays a positional argument.
+func (a Agent) ForkTemplate(stored []string) []string {
+	older := slices.DeleteFunc(slices.Clone(a.Fork), func(s string) bool { return s == "--" })
+	if len(older) < len(a.Fork) && slices.Equal(stored, older) {
+		return slices.Clone(a.Fork)
+	}
+	return stored
+}
+
 // Expand replaces placeholders in argv.
 func Expand(argv []string, vars map[string]string) []string {
 	out := make([]string, len(argv))

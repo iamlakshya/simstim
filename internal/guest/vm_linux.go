@@ -217,6 +217,7 @@ func runMicroVMInit(cfg vmBootConfig) error {
 		Sudo:            cfg.Sudo,
 		Docker:          cfg.Docker,
 		DockerGID:       dockerGID,
+		SessionMount:    mstate.sessionMount,
 	})
 	close(doneRun)
 	shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))

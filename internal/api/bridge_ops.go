@@ -60,6 +60,7 @@ const (
 	OpSpawn          = "spawn"
 	OpRepoInfo       = "repo.info"
 	OpHostPurge      = "host.purge"
+	OpFork           = "fork"
 
 	// Debug mode and debug bundle operations (decision 0025).
 	OpDebugStart   = "debug.start"
@@ -150,6 +151,7 @@ var bridgeOps = []BridgeOpSpec{
 	{Op: OpSpawn, Feature: "spawn", SessionOp: true, Args: NewArgs{}, Result: SessionInfo{}},
 	{Op: OpRepoInfo, Feature: FeaturePolicy, Args: RepoInfoArgs{}, Result: RepoInfo{}},
 	{Op: OpHostPurge, Feature: FeaturePurge, Args: PurgeArgs{}, Result: PurgeResult{}},
+	{Op: OpFork, Feature: FeatureFork, SessionOp: true, Args: ForkArgs{}, Result: ForkResult{}},
 
 	// Debug mode and bundle operations.
 	{Op: OpDebugStart, Feature: FeatureDebug, Args: DebugStartArgs{}, Result: DebugState{}},

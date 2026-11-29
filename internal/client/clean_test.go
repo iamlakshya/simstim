@@ -38,10 +38,10 @@ func TestCleanSession(t *testing.T) {
 		Preset: tidy, PackageManagers: tidy, MinReleaseAge: tidy, Image: tidy, ImageDigest: tidy, System: tidy,
 		Docker: true, Sudo: true, GuestHome: tidy, WorkspaceGuest: tidy,
 	}
-	in := Session{ID: dirty, Name: dirty, SandboxOf: dirty, Task: dirty, Agent: dirty, Cwd: dirty, State: dirty, Source: dirty, Reason: dirty,
+	in := Session{ID: dirty, Name: dirty, SandboxOf: dirty, ForkOf: dirty, ForkOfName: dirty, Task: dirty, Agent: dirty, Cwd: dirty, State: dirty, Source: dirty, Reason: dirty,
 		Signal: dirty, Unit: dirty, HostVersion: dirty, Unknown: dirty, Profile: dirty, Repo: dirty, LayersHash: dirty, Held: []string{dirty}, MissingSecrets: []string{dirty}, Secrets: []string{dirty}, SSHKeys: []string{dirty}, Wall: inWall}
 	got := CleanSession(in)
-	want := Session{ID: tidy, Name: tidy, SandboxOf: tidy, Task: tidy, Agent: tidy, Cwd: tidy, State: tidy, Source: tidy, Reason: tidy,
+	want := Session{ID: tidy, Name: tidy, SandboxOf: tidy, ForkOf: tidy, ForkOfName: tidy, Task: tidy, Agent: tidy, Cwd: tidy, State: tidy, Source: tidy, Reason: tidy,
 		Signal: tidy, Unit: tidy, HostVersion: tidy, Unknown: tidy, Profile: tidy, Repo: tidy, LayersHash: tidy, Held: []string{tidy}, MissingSecrets: []string{tidy}, Secrets: []string{tidy}, SSHKeys: []string{tidy}, Wall: wantWall}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("CleanSession = %+v, want %+v", got, want)

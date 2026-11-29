@@ -150,6 +150,7 @@ func fillAgentManifest(m *Manifest, userArgv, argv []string, agent agents.Agent,
 		return
 	}
 	m.Agent.ResumeArgv = agent.Resume
+	m.Agent.ForkArgv = agent.Fork
 	m.Agent.ContinueArgv = agent.Continue
 	m.Agent.Hooks = hooks
 	if inline {

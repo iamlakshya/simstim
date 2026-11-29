@@ -16,6 +16,7 @@ func (r *runner) beginShutdown(grace time.Duration) {
 	r.shutdownOnce.Do(func() {
 		go func() {
 			defer close(r.shutdownDone)
+			_ = r.freezer.thawNow()
 			r.stopHolders(grace)
 			r.saveKeepFiles()
 			r.signalStop()

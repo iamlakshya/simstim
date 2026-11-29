@@ -45,7 +45,7 @@ func agentsPage() []byte {
 	b.WriteString("| first-class | Tested end to end on every release; status from the agent's own hooks; resumes after a reboot; wired for the model gateway |\n")
 	b.WriteString("| supported | Tested when the test host has it |\n")
 	b.WriteString("| best-effort | In the table; contributors keep it working |\n\n")
-	b.WriteString("| Agent | `--agent` | Support | Program | Starts with | Resumes with | Status from | Inline mode |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Agent | `--agent` | Support | Program | Starts with | Resumes with | Forks with | Status from | Inline mode |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	rules, _ := agents.LoadRules()
 	for _, a := range agents.Table {
 		var from []string
@@ -65,6 +65,12 @@ func agentsPage() []byte {
 		} else if len(a.Continue) > 0 {
 			resume = "`" + strings.Join(a.Continue, " ") + "`"
 		}
+		forkCmd := "—"
+		if len(a.Fork) > 0 {
+			forkCmd = "`" + strings.Join(a.Fork, " ") + "`"
+		} else if len(a.Continue) > 0 {
+			forkCmd = "`" + strings.Join(a.Continue, " ") + "`"
+		}
 		inline := "—"
 		if a.Inline.Has() {
 			parts := make([]string, 0, len(a.Inline.Env)+len(a.Inline.Args))
@@ -74,7 +80,7 @@ func agentsPage() []byte {
 			parts = append(parts, a.Inline.Args...)
 			inline = "`" + strings.Join(parts, " ") + "`"
 		}
-		fmt.Fprintf(&b, "| %s | `%s` | %s | `%s` | `%s` | %s | %s | %s |\n", a.Title, a.Kind, a.Support, strings.Join(a.Binaries, "`, `"), strings.Join(a.Launch, " "), resume, status, inline)
+		fmt.Fprintf(&b, "| %s | `%s` | %s | `%s` | `%s` | %s | %s | %s | %s |\n", a.Title, a.Kind, a.Support, strings.Join(a.Binaries, "`, `"), strings.Join(a.Launch, " "), resume, forkCmd, status, inline)
 	}
 	b.WriteString("\n**Inline mode** is how an agent draws in the terminal's normal screen, so your terminal keeps its scrollback. `new --inline`, or `agents.inline` in [the configuration](config.md), starts agents that have one this way; see [keep your scrollback](../how-to/scrollback.md).\n")
 	approvalsTable(&b)

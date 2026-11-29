@@ -194,6 +194,7 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 	nowUTC := now.UTC()
 	s.mu.Lock()
 	s.m.RunHook = ""
+	s.m.ForkPending = false
 	if u := host.OwnUnit(s.id); u != "" {
 		s.m.Run.Unit = u
 	}

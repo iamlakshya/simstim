@@ -62,19 +62,7 @@ func (m *Model) sessionDetail(h *hostConn, s client.Session, cw int, withHost bo
 	note := strings.Join(notes, dot)
 	empty := func(p string) bool { return p == "" }
 	head := slices.DeleteFunc([]string{where, wallLvl, mem}, empty)
-	var tail []string
-	if api.IsWalled(s.Wall) && s.Unknown != "" && s.Unknown != "ask" {
-		tail = append(tail, "net: "+s.Unknown)
-	}
-	if s.Claimed {
-		tail = append(tail, "(claimed)")
-	}
-	if s.ID != "" {
-		tail = append(tail, s.ID)
-	}
-	if !h.loaded {
-		tail = append(tail, "last seen before this run")
-	}
+	tail := sessionDetailTail(h, s)
 	if now == "" {
 		return factsLine(head, note, tail, cw)
 	}
@@ -107,6 +95,30 @@ func (m *Model) sessionDetail(h *hostConn, s client.Session, cw int, withHost bo
 	room := cw - cells(right) - 3
 	now = trunc(now, room)
 	return now + strings.Repeat(" ", max(room-cells(now), 0)+3) + right
+}
+
+func sessionDetailTail(h *hostConn, s client.Session) []string {
+	var tail []string
+	if s.ForkOf != "" {
+		parent := s.ForkOfName
+		if parent == "" {
+			parent = s.ForkOf
+		}
+		tail = append(tail, "forked from "+parent)
+	}
+	if api.IsWalled(s.Wall) && s.Unknown != "" && s.Unknown != "ask" {
+		tail = append(tail, "net: "+s.Unknown)
+	}
+	if s.Claimed {
+		tail = append(tail, "(claimed)")
+	}
+	if s.ID != "" {
+		tail = append(tail, s.ID)
+	}
+	if !h.loaded {
+		tail = append(tail, "last seen before this run")
+	}
+	return tail
 }
 
 // sessionNow is the left of the line under the sessions, and the next steps

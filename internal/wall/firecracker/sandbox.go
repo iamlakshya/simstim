@@ -357,7 +357,12 @@ func (s *Sandbox) Destroy() error {
 }
 
 // Abilities reports optional capabilities of a Firecracker sandbox.
-func (s *Sandbox) Abilities() wall.Abilities { return wall.Abilities{} }
+func (s *Sandbox) Abilities() wall.Abilities {
+	return wall.Abilities{
+		Freeze:  true,
+		Reflink: wall.ProbeReflink(filepath.Dir(s.opts.Config.SessionDiskPath)),
+	}
+}
 
 // Stderr returns the capped (64 KiB) VMM stderr tail captured during the run.
 func (s *Sandbox) Stderr() string {

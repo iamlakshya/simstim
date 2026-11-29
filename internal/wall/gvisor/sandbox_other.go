@@ -38,6 +38,14 @@ func (*Sandbox) Wait() wall.Exit {
 // Abilities reports no optional abilities on non-Linux hosts.
 func (*Sandbox) Abilities() wall.Abilities { return wall.Abilities{} }
 
+// Freeze returns an error on non-Linux hosts.
+func (*Sandbox) Freeze(context.Context) error {
+	return errors.New("gVisor walls require Linux")
+}
+
+// Thaw is a no-op on non-Linux hosts.
+func (*Sandbox) Thaw() error { return nil }
+
 // Destroy is a no-op on non-Linux hosts.
 func (*Sandbox) Destroy() error { return nil }
 

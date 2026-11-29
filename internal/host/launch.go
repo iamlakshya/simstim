@@ -108,6 +108,9 @@ func launchSessionProcessContext(ctx context.Context, m *Manifest, subcmd, logPa
 			"-p", fmt.Sprintf("TimeoutStopSec=%d", stopSec),
 			"-p", "OOMPolicy=continue",
 		}
+		if subcmd == "supervise" {
+			args = append(args, "-p", "Delegate=yes")
+		}
 		if tasksMax > 0 {
 			args = append(args, "-p", fmt.Sprintf("TasksMax=%d", tasksMax))
 		}

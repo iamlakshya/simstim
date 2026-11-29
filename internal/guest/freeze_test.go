@@ -1,0 +1,343 @@
+package guest
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/link"
+	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+func ctlCallTest(t *testing.T, ctl *link.Stream, id uint64, op string, args any) proto.Response {
+	t.Helper()
+	w := proto.NewWriter(ctl)
+	req := proto.Request{ID: id, Op: op}
+	if args != nil {
+		b, err := json.Marshal(args)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", op, err)
+		}
+		req.Args = b
+	}
+	if err := w.WriteJSON(proto.TRequest, req); err != nil {
+		t.Fatalf("write ctl %s: %v", op, err)
+	}
+	r := bufio.NewReader(ctl)
+	for {
+		_ = ctl.SetReadDeadline(time.Now().Add(5 * time.Second))
+		f, err := proto.Read(r)
+		if err != nil {
+			t.Fatalf("read ctl reply for %s: %v", op, err)
+		}
+		if f.Type != proto.TResponse {
+			continue
+		}
+		var resp proto.Response
+		if err := json.Unmarshal(f.Payload, &resp); err != nil {
+			t.Fatalf("unmarshal ctl reply: %v", err)
+		}
+		if resp.ID == id {
+			return resp
+		}
+	}
+}
+
+func startFreezeTestRunner(t *testing.T, opts RunOptions) (*link.Stream, func()) {
+	t.Helper()
+	supConn, guestConn := net.Pipe()
+	runDir := t.TempDir()
+	done := make(chan error, 1)
+	go func() {
+		done <- RunConnWithOptions(guestConn, runDir, opts)
+	}()
+	sess := link.New(supConn, link.Supervisor, link.Options{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctl, err := sess.Open(ctx, link.KindCtl, nil)
+	if err != nil {
+		_ = sess.Close()
+		t.Fatalf("open ctl: %v", err)
+	}
+	cleanup := func() {
+		_ = ctl.Close()
+		_ = sess.Close()
+		_ = supConn.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("guest runner did not exit")
+		}
+	}
+	return ctl, cleanup
+}
+
+func TestGuestFreezeAutoThaw(t *testing.T) {
+	var freezes, thaws atomic.Int32
+	thawedCh := make(chan struct{}, 2)
+
+	ctl, cleanup := startFreezeTestRunner(t, RunOptions{
+		SessionMount: "/fake/session",
+		FreezeFS: func(path string) (any, error) {
+			if path != "/fake/session" {
+				t.Errorf("freeze path = %q, want /fake/session", path)
+			}
+			freezes.Add(1)
+			return "handle-1", nil
+		},
+		ThawFS: func(handle any) error {
+			if handle != "handle-1" {
+				t.Errorf("thaw handle = %v, want handle-1", handle)
+			}
+			thaws.Add(1)
+			thawedCh <- struct{}{}
+			return nil
+		},
+	})
+	defer cleanup()
+
+	resp := ctlCallTest(t, ctl, 1, "freeze", FreezeReq{MaxMS: 60})
+	if !resp.OK {
+		t.Fatalf("freeze failed: %+v", resp.Error)
+	}
+	var fr FreezeResp
+	if err := json.Unmarshal(resp.Result, &fr); err != nil {
+		t.Fatalf("decode freeze resp: %v", err)
+	}
+	if !fr.Frozen || fr.Renewed || fr.MaxMS != 60 {
+		t.Fatalf("unexpected freeze resp: %+v", fr)
+	}
+	if freezes.Load() != 1 {
+		t.Fatalf("freezes = %d, want 1", freezes.Load())
+	}
+
+	select {
+	case <-thawedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("auto-thaw watchdog did not fire after max_ms")
+	}
+	if thaws.Load() != 1 {
+		t.Fatalf("thaws = %d, want 1", thaws.Load())
+	}
+
+	// Idempotent thaw after auto-thaw succeeds without calling ThawFS again.
+	tResp := ctlCallTest(t, ctl, 2, "thaw", map[string]any{})
+	if !tResp.OK {
+		t.Fatalf("idempotent thaw failed: %+v", tResp.Error)
+	}
+	if thaws.Load() != 1 {
+		t.Fatalf("thaws after idempotent thaw = %d, want 1", thaws.Load())
+	}
+}
+
+func TestGuestFreezeRenewalExtendsWatchdog(t *testing.T) {
+	var freezes, thaws atomic.Int32
+	var mu sync.Mutex
+	var events []string
+	record := func(e string) {
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+	}
+
+	ctl, cleanup := startFreezeTestRunner(t, RunOptions{
+		SessionMount: "/fake/session",
+		FreezeFS: func(string) (any, error) {
+			freezes.Add(1)
+			record("freeze")
+			return "h", nil
+		},
+		ThawFS: func(any) error {
+			thaws.Add(1)
+			record("thaw")
+			return nil
+		},
+	})
+	defer cleanup()
+
+	r1 := ctlCallTest(t, ctl, 1, "freeze", FreezeReq{MaxMS: 120})
+	if !r1.OK {
+		t.Fatalf("initial freeze failed: %+v", r1.Error)
+	}
+	time.Sleep(70 * time.Millisecond)
+
+	// Renew before 120ms expires: must reset timer without thawing or re-freezing.
+	r2 := ctlCallTest(t, ctl, 2, "freeze", FreezeReq{MaxMS: 200, Renew: true})
+	if !r2.OK {
+		t.Fatalf("renew freeze failed: %+v", r2.Error)
+	}
+	var fr FreezeResp
+	if err := json.Unmarshal(r2.Result, &fr); err != nil {
+		t.Fatalf("decode renew resp: %v", err)
+	}
+	if !fr.Frozen || !fr.Renewed || fr.MaxMS != 200 {
+		t.Fatalf("renew resp = %+v, want frozen=true renewed=true max_ms=200", fr)
+	}
+
+	// Sleep past original 120ms deadline (now ~160ms since initial freeze, 90ms since renewal).
+	time.Sleep(90 * time.Millisecond)
+	if thaws.Load() != 0 {
+		t.Fatalf("unexpected early thaw during renewal window: thaws=%d", thaws.Load())
+	}
+	if freezes.Load() != 1 {
+		t.Fatalf("freezes = %d, want 1 (renewal must not re-run FIFREEZE)", freezes.Load())
+	}
+
+	// Explicit thaw now releases cleanly and cancels the watchdog timer.
+	r3 := ctlCallTest(t, ctl, 3, "thaw", map[string]any{})
+	if !r3.OK {
+		t.Fatalf("explicit thaw failed: %+v", r3.Error)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if thaws.Load() != 1 {
+		t.Fatalf("thaws = %d, want 1", thaws.Load())
+	}
+	mu.Lock()
+	gotEvents := append([]string(nil), events...)
+	mu.Unlock()
+	if strings.Join(gotEvents, ",") != "freeze,thaw" {
+		t.Fatalf("events = %v, want [freeze thaw]", gotEvents)
+	}
+}
+
+func TestGuestFreezeWithoutMountFails(t *testing.T) {
+	ctl, cleanup := startFreezeTestRunner(t, RunOptions{})
+	defer cleanup()
+
+	resp := ctlCallTest(t, ctl, 1, "freeze", FreezeReq{MaxMS: 500})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "freeze_failed" {
+		t.Fatalf("freeze without SessionMount = %+v, want freeze_failed", resp)
+	}
+}
+
+func TestGuestFreezeRenewalAfterAutoThawFailsWithoutRefreezing(t *testing.T) {
+	var freezes, thaws atomic.Int32
+	thawedCh := make(chan struct{}, 2)
+
+	ctl, cleanup := startFreezeTestRunner(t, RunOptions{
+		SessionMount: "/fake/session",
+		FreezeFS: func(string) (any, error) {
+			freezes.Add(1)
+			return "h", nil
+		},
+		ThawFS: func(any) error {
+			thaws.Add(1)
+			thawedCh <- struct{}{}
+			return nil
+		},
+	})
+	defer cleanup()
+
+	r1 := ctlCallTest(t, ctl, 1, "freeze", FreezeReq{MaxMS: 50})
+	if !r1.OK {
+		t.Fatalf("initial freeze failed: %+v", r1.Error)
+	}
+	select {
+	case <-thawedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("auto-thaw did not fire")
+	}
+
+	// Late renewal must fail with freeze_failed without calling FreezeFS again.
+	r2 := ctlCallTest(t, ctl, 2, "freeze", FreezeReq{MaxMS: 200, Renew: true})
+	if r2.OK || r2.Error == nil || r2.Error.Code != "freeze_failed" {
+		t.Fatalf("late renewal = %+v, want freeze_failed", r2)
+	}
+	if freezes.Load() != 1 {
+		t.Fatalf("freezes = %d, want 1 (must not silently re-freeze)", freezes.Load())
+	}
+	if thaws.Load() != 1 {
+		t.Fatalf("thaws = %d, want 1", thaws.Load())
+	}
+}
+
+func TestGuestRenameForkBranches(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.invalid",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	workDir := t.TempDir()
+	parentID := "abcd2345"
+	childID := "efgh6723"
+	parentMain := brand.Name + "/" + parentID + "/work"
+	parentExtra := brand.Name + "/" + parentID + "/side"
+
+	// Create main repo directly in workDir.
+	runGit(workDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(workDir, "a.txt"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(workDir, "add", "a.txt")
+	runGit(workDir, "commit", "-m", "initial")
+	runGit(workDir, "checkout", "-b", parentExtra)
+	runGit(workDir, "checkout", "-b", parentMain)
+
+	r := &runner{
+		runDir:  t.TempDir(),
+		managed: map[int]struct{}{},
+	}
+	err := r.renameForkBranches(context.Background(), StartReq{
+		Session:        childID,
+		ForkFromID:     parentID,
+		WorkspaceGuest: workDir,
+		Cwd:            workDir,
+	}, os.Environ())
+	if err != nil {
+		t.Fatalf("renameForkBranches failed: %v", err)
+	}
+
+	wantHead := brand.Name + "/" + childID + "/work"
+	if got := runGit(workDir, "rev-parse", "--abbrev-ref", "HEAD"); got != wantHead {
+		t.Fatalf("HEAD branch = %q, want %q", got, wantHead)
+	}
+	branches := runGit(workDir, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
+	if !strings.Contains(branches, wantHead) {
+		t.Errorf("missing renamed branch %q in %q", wantHead, branches)
+	}
+	wantExtra := brand.Name + "/" + childID + "/side"
+	if !strings.Contains(branches, wantExtra) {
+		t.Errorf("missing renamed extra branch %q in %q", wantExtra, branches)
+	}
+	if strings.Contains(branches, brand.Name+"/"+parentID+"/") {
+		t.Errorf("parent prefix branches still exist: %q", branches)
+	}
+	if !strings.Contains(branches, "main") {
+		t.Errorf("main branch should remain untouched: %q", branches)
+	}
+
+	// Verify a subsequent commit lands on refs/heads/<brand>/<childID>/work.
+	if err := os.WriteFile(filepath.Join(workDir, "child.txt"), []byte("from child\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(workDir, "add", "child.txt")
+	runGit(workDir, "commit", "-m", "child commit")
+	if got := runGit(workDir, "symbolic-ref", "HEAD"); got != "refs/heads/"+wantHead {
+		t.Fatalf("commit landed on %q, want refs/heads/%s", got, wantHead)
+	}
+}

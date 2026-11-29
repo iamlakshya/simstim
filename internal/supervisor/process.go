@@ -26,6 +26,10 @@ func (p *processSandbox) Stop(ctx context.Context, g time.Duration) error {
 func (p *processSandbox) Kill() error    { return p.inner.Kill() }
 func (p *processSandbox) Destroy() error { return p.inner.Destroy() }
 func (p *processSandbox) Stderr() string { return p.inner.Stderr() }
+func (p *processSandbox) Freeze(ctx context.Context) error {
+	return p.inner.Freeze(ctx)
+}
+func (p *processSandbox) Thaw() error { return p.inner.Thaw() }
 func (p *processSandbox) Wait() Exit {
 	ex := p.inner.Wait()
 	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
