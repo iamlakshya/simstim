@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 77 |
-| To do | 22 |
+| Done | 78 |
+| To do | 21 |
 | **All** | **99** |
 
 ## Current focus
@@ -113,7 +113,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P4.2 | 4 | Later | Done | Run verified bytes only |
 | P4.3 | 4 | Later | Done | Reproducible kernel and tools image |
 | P4.5 | 4 | Later | To do | Image policy |
-| P4.6 | 4 | Later | To do | Known-bad versions |
+| P4.6 | 4 | Later | Done | Known-bad versions |
 | H11 | 4 | Later | To do | Facts and admission |
 | H12 | 4 | Later | Done | Named placement |
 | H13 | 4 | Later | To do | `new auto` |
