@@ -303,7 +303,7 @@ func normalizeOSVVersions(raw []string) []string {
 }
 
 func uploadFeedPart(ctx context.Context, tr Transport, data []byte, shaHex string) (string, error) {
-	partName := "feed-" + shaHex[:16] + "." + randomRuntimeHex(8) + ".part"
+	partName := "feed-" + shaHex[:16] + "." + randomRuntimeHex() + ".part"
 	steps := []string{
 		"set -e",
 		"umask 077",

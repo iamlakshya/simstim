@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -23,11 +22,8 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 		var a struct {
 			ReleaseURL string `json:"release_url"`
 		}
-		if len(req.Args) > 0 {
-			if err := json.Unmarshal(req.Args, &a); err != nil {
-				b.reply(req.ID, nil, UserError("bad_request", "the sandbox.probe request is not valid JSON", "Update the client."))
-				return true
-			}
+		if !b.decodeOptionalArgs(req, &a) {
+			return true
 		}
 		b.reply(req.ID, CapabilityProbe(a.ReleaseURL), nil)
 	case "arm":
@@ -35,8 +31,7 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 			ID      string                `json:"id"`
 			Secrets map[string]api.Secret `json:"secrets"`
 		}
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			b.reply(req.ID, nil, UserError("bad_request", "the arm request is not valid JSON", "Update the client."))
+		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		defer clear(a.Secrets)
@@ -52,60 +47,49 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 		b.reply(req.ID, res, err)
 	case "runtime.status":
 		var a api.RuntimeStatusArgs
-		if len(req.Args) > 0 {
-			if err := json.Unmarshal(req.Args, &a); err != nil {
-				b.reply(req.ID, nil, UserError("bad_request", "the runtime.status request is not valid JSON", "Update the client."))
-				return true
-			}
+		if !b.decodeOptionalArgs(req, &a) {
+			return true
 		}
 		b.reply(req.ID, RuntimeStatusReportWith(a.Verify, a.Digests), nil)
 	case "runtime.fetch":
 		var a api.RuntimeFetchArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			b.reply(req.ID, nil, UserError("bad_request", "the runtime.fetch request is not valid JSON", "Update the client."))
+		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		res, err := FetchRuntime(context.Background(), a)
 		b.reply(req.ID, res, err)
 	case "runtime.install":
 		var a api.RuntimeInstallArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			b.reply(req.ID, nil, UserError("bad_request", "the runtime.install request is not valid JSON", "Update the client."))
+		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		res, err := InstallRuntime(a)
 		b.reply(req.ID, res, err)
 	case "feed.install":
 		var a api.FeedInstallArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			b.reply(req.ID, nil, UserError("bad_request", "the feed.install request is not valid JSON", "Update the client."))
+		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		res, err := InstallFeed(a)
 		b.reply(req.ID, res, err)
 	case "spawn":
 		var a NewArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			b.reply(req.ID, nil, UserError("bad_request", "the spawn request is not valid JSON", "Update the client."))
+		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		v, err := SpawnInSandbox(a)
 		b.reply(req.ID, v, err)
 	case "repo.info":
 		var a api.RepoInfoArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			b.reply(req.ID, nil, UserError("bad_request", "the repo.info request is not valid JSON", "Update the client."))
+		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		info, err := RepoInfoForDir(a.Dir, a.Changes)
 		b.reply(req.ID, info, err)
 	case "host.purge":
 		var a api.PurgeArgs
-		if len(req.Args) > 0 {
-			if err := json.Unmarshal(req.Args, &a); err != nil {
-				b.reply(req.ID, nil, UserError("bad_request", "the host.purge request is not valid JSON", "Update the client."))
-				return true
-			}
+		if !b.decodeOptionalArgs(req, &a) {
+			return true
 		}
 		res, err := Purge(a)
 		b.reply(req.ID, res, err)

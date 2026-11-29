@@ -145,7 +145,7 @@ func ensureLaptopCachedRuntimeFile(ctx context.Context, hc *http.Client, cacheDi
 	partPath := dlPath
 	if item.IsMemberArchive() {
 		defer func() { _ = os.Remove(dlPath) }()
-		extracted := filepath.Join(cacheDir, item.SHA256+"."+randomRuntimeHex(8)+".part")
+		extracted := filepath.Join(cacheDir, item.SHA256+"."+randomRuntimeHex()+".part")
 		if err := supply.ExtractVerifiedTarMember(ctx, dlPath, item.ArchiveFormat, item.ArchiveMember, extracted, item.Size, item.SHA256); err != nil {
 			_ = os.Remove(extracted)
 			return "", &UserError{
@@ -210,7 +210,7 @@ func downloadLaptopRuntimeURL(ctx context.Context, hc *http.Client, cacheDir, na
 		}
 	}
 
-	partName := wantSHA + "." + randomRuntimeHex(8) + ".part"
+	partName := wantSHA + "." + randomRuntimeHex() + ".part"
 	partPath := filepath.Join(cacheDir, partName)
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -292,7 +292,7 @@ func uploadRuntimePart(ctx context.Context, tr Transport, localPath string, item
 	}
 	defer f.Close()
 
-	partName := item.SHA256 + "." + randomRuntimeHex(8) + ".part"
+	partName := item.SHA256 + "." + randomRuntimeHex() + ".part"
 	steps := []string{
 		"set -e",
 		"umask 077",
@@ -337,8 +337,9 @@ func formatRuntimeBytes(n int64) string {
 	}
 }
 
-func randomRuntimeHex(nBytes int) string {
-	b := make([]byte, nBytes)
+// randomRuntimeHex is 8 random bytes in hex, for a unique temporary file name.
+func randomRuntimeHex() string {
+	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return fmt.Sprintf("%x", time.Now().UnixNano())
 	}
