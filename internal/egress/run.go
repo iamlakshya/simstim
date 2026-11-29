@@ -272,11 +272,11 @@ func serveLink(ctx context.Context, sess *link.Session, ctl *link.Stream, ctlRea
 		defer cancel()
 		serveCtlLoop(ctlReader, ctlWriter, srv, id)
 	}()
-	if srv.Addrs != nil && srv.Addrs.canRefresh() {
+	if srv.Addrs != nil && srv.Addrs.CanRefresh() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			t := time.NewTicker(srv.Addrs.refreshPeriod())
+			t := time.NewTicker(srv.Addrs.RefreshPeriod())
 			defer t.Stop()
 			for {
 				select {

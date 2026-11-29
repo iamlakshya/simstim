@@ -44,8 +44,12 @@ func policyCheckCmd() *cobra.Command {
 		Short: "Show which rule and layer decide a target",
 		Long: "Evaluates a destination or door target against a session (--in) or a merged\n" +
 			"set of config layers (--host, --repo, --profile, --all) and prints the deciding\n" +
-			"rule and layer, or the unknown action when no rule matches.",
+			"rule and layer, including refused address ranges and gateway-only model hosts,\n" +
+			"or the unknown action when no rule matches. Pass --in <host>/<session> to ask\n" +
+			"the session's egress process directly, including checks against the host's own\n" +
+			"interface addresses.",
 		Example: "  " + brand.Name + " policy check api.stripe.com --in my-vps/auth-fix\n" +
+			"  " + brand.Name + " policy check 169.254.169.254 --host my-vps\n" +
 			"  " + brand.Name + " policy check api.stripe.com --host my-vps --profile untrusted\n" +
 			"  " + brand.Name + " policy check pastebin.com --all --json",
 		Args: cobra.RangeArgs(1, 2),
@@ -59,34 +63,13 @@ func policyCheckCmd() *cobra.Command {
 			}
 			_ = all
 			if strings.TrimSpace(in) != "" {
-				return withSession(cmd, in, func(ctx context.Context, _ client.Host, conn *client.Conn, s *client.Session) error {
-					snap, err := conn.PolicyList(ctx, s.ID)
-					if err != nil {
-						return err
-					}
-					pol := policyFromSnapshot(snap)
-					ag := agent
-					if ag == "" {
-						ag = snap.Agent
-					}
-					dec := grant.Decide(pol, door, target, ag, time.Now())
-					if asJSON {
-						return printJSON(dec)
-					}
-					printPolicyCheck(cmd.OutOrStdout(), dec)
-					return nil
-				})
+				return runPolicyCheckSession(cmd, in, door, target, agent, asJSON)
 			}
 			snap, err := localPolicyMergedSnapshot(cmd.Context(), hostName, repo, profile)
 			if err != nil {
 				return err
 			}
-			dec := grant.Decide(policyFromSnapshot(snap), door, target, agent, time.Now())
-			if asJSON {
-				return printJSON(dec)
-			}
-			printPolicyCheck(cmd.OutOrStdout(), dec)
-			return nil
+			return emitPolicyCheckDecision(cmd, grant.Decide(policyFromSnapshot(snap), door, target, agent, time.Now()), asJSON)
 		},
 	}
 	addIn(cmd, &in, "check against this session (<host>/<session>)")
@@ -97,6 +80,40 @@ func policyCheckCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&agent, "agent", "a", "", "agent name for built-in agent egress rules (when checking offline)")
 	addJSON(cmd, &asJSON)
 	return cmd
+}
+
+func runPolicyCheckSession(cmd *cobra.Command, in, door, target, agent string, asJSON bool) error {
+	return withSession(cmd, in, func(ctx context.Context, _ client.Host, conn *client.Conn, s *client.Session) error {
+		dec, supported, err := conn.PolicyCheck(ctx, api.PolicyCheckArgs{
+			ID:     s.ID,
+			Door:   door,
+			Target: target,
+			Agent:  agent,
+		})
+		if err != nil {
+			return err
+		}
+		if !supported {
+			snap, lerr := conn.PolicyList(ctx, s.ID)
+			if lerr != nil {
+				return lerr
+			}
+			ag := agent
+			if ag == "" {
+				ag = snap.Agent
+			}
+			dec = grant.Decide(policyFromSnapshot(snap), door, target, ag, time.Now())
+		}
+		return emitPolicyCheckDecision(cmd, dec, asJSON)
+	})
+}
+
+func emitPolicyCheckDecision(cmd *cobra.Command, dec grant.Decision, asJSON bool) error {
+	if asJSON {
+		return printJSON(dec)
+	}
+	printPolicyCheck(cmd.OutOrStdout(), dec)
+	return nil
 }
 
 func localPolicyMergedSnapshot(ctx context.Context, hostName, repo, profile string) (api.PolicySnapshot, error) {
@@ -137,6 +154,7 @@ func localPolicyMergedSnapshot(ctx context.Context, hostName, repo, profile stri
 		Revision:     1,
 		Level:        pol.Sandbox.Wall,
 		Preset:       pol.Sandbox.Preset,
+		LAN:          pol.Network.LAN,
 		Unknown:      pol.Network.Unknown,
 		Profile:      activeProfile,
 		Repo:         repo,
@@ -199,7 +217,7 @@ func policyFromSnapshot(snap api.PolicySnapshot) *api.Policy {
 	}
 	pol := &api.Policy{
 		Sandbox:      api.LayerSandbox{Wall: snap.Level, Preset: snap.Preset, Profile: snap.Profile},
-		Network:      api.LayerNetwork{Unknown: snap.Unknown, Hold: snap.Hold, AskOpen: snap.AskOpen},
+		Network:      api.LayerNetwork{Unknown: snap.Unknown, LAN: snap.LAN, Hold: snap.Hold, AskOpen: snap.AskOpen},
 		Locks:        snap.Locks,
 		ValueSources: snap.ValueSources,
 		LockedKeys:   snap.LockedKeys,
@@ -210,7 +228,7 @@ func policyFromSnapshot(snap api.PolicySnapshot) *api.Policy {
 			pol.Locks = append(pol.Locks, api.Rule{ID: r.ID, Action: r.Action, Door: r.Door, Target: r.Target, Layer: api.LayerAll, Locked: true})
 			continue
 		}
-		if strings.HasPrefix(r.Layer, "agent:") || strings.HasPrefix(r.Layer, "preset:") {
+		if strings.HasPrefix(r.Layer, "agent:") || strings.HasPrefix(r.Layer, "preset:") || strings.HasPrefix(r.Layer, "built-in:") {
 			continue
 		}
 		kind, name, _ := strings.Cut(r.Layer, ":")

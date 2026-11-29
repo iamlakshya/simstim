@@ -1,7 +1,6 @@
 package grant
 
 import (
-	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -11,52 +10,30 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
-// PresetHosts returns the built-in allowed hosts for preset ("locked",
-// "balanced", "open"). Kept in sync with internal/egress/rules/presets.toml
-// and verified by internal/egress tests.
-func PresetHosts(preset string) []string {
-	if strings.ToLower(strings.TrimSpace(preset)) != "balanced" {
-		return nil
-	}
-	return []string{
-		"registry.npmjs.org",
-		"pypi.org",
-		"files.pythonhosted.org",
-		"proxy.golang.org",
-		"sum.golang.org",
-		"crates.io",
-		"index.crates.io",
-		"static.crates.io",
-		"rubygems.org",
-		"github.com",
-		"api.github.com",
-		"objects.githubusercontent.com",
-		"raw.githubusercontent.com",
-		"codeload.github.com",
-		"gitlab.com",
-	}
-}
-
 // Decision is the result of evaluating a target against a merged Policy
-// (used by `policy check` and tests; mirrors egress flat deny-wins semantics).
-type Decision struct {
-	Action    string `json:"action"` // "allow", "deny", "ask", "classify"
-	Door      string `json:"door"`
-	Target    string `json:"target"`
-	RuleID    string `json:"rule_id,omitempty"`
-	Rule      string `json:"rule,omitempty"`
-	Layer     string `json:"layer"`
-	Reason    string `json:"reason"`
-	Locked    bool   `json:"locked,omitempty"`
-	IsUnknown bool   `json:"is_unknown,omitempty"`
+// (shared by `policy check`, the egress process and tests).
+type Decision = api.PolicyDecision
+
+// DecideOptions customizes Decide (for example supplying a live AddressPolicy
+// with the host's own interface addresses on the host side).
+type DecideOptions struct {
+	Now   time.Time
+	Addrs *AddressPolicy
 }
 
 // Decide evaluates target on door against policy, naming the deciding rule and
-// its layer (isolation spec 8.2, 9.1).
+// its layer (isolation spec 8.2, 9.1). For the net door it runs the exact same
+// EvaluateNet decision code used by the egress process.
 func Decide(p *api.Policy, door, target, agentKind string, now time.Time) Decision {
+	return DecideWithOptions(p, door, target, agentKind, DecideOptions{Now: now})
+}
+
+// DecideWithOptions evaluates target on door against policy using opts.
+func DecideWithOptions(p *api.Policy, door, target, agentKind string, opts DecideOptions) Decision {
 	if door == "" {
 		door = string(api.DoorNet)
 	}
+	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -71,145 +48,144 @@ func Decide(p *api.Policy, door, target, agentKind string, now time.Time) Decisi
 		}
 	}
 	if door == string(api.DoorNet) {
-		return decideNet(p, target, agentKind, now)
+		return decideNet(p, target, agentKind, now, opts.Addrs)
 	}
 	return decideOtherDoor(p, door, target, now)
 }
 
-func decideNet(p *api.Policy, target, agentKind string, now time.Time) Decision {
+func decideNet(p *api.Policy, target, agentKind string, now time.Time, addrs *AddressPolicy) Decision {
 	cand, err := CheckHost(target, false, true)
 	if err != nil {
 		return Decision{
 			Action: "deny",
 			Door:   string(api.DoorNet),
 			Target: target,
+			Rule:   "invalid",
 			Layer:  "built-in",
 			Reason: err.Error(),
 		}
 	}
-
-	// 1. Locks always win over every layer (spec 8.2 rule 4).
-	if lr, ok := findMatchingNetRule(p.Locks, cand, true, now); ok {
-		return Decision{
-			Action: "deny",
-			Door:   string(api.DoorNet),
-			Target: cand.Canonical,
-			RuleID: lr.ID,
-			Rule:   lr.Target,
-			Layer:  "lock:" + LayerLabel(lr.Layer, lr.LayerName),
-			Reason: "denied by lock",
-			Locked: true,
-		}
+	netPol := buildNetPolicyFromMerged(p, agentKind, now)
+	opts := NetEvalOptions{
+		Host:   cand.Host,
+		Port:   cand.Port,
+		Target: cand.Canonical,
+		Method: cand.Method,
+		Path:   cand.Path,
+		Now:    now,
+		Addrs:  addrs,
 	}
-
-	// 2. Any deny rule beats any allow rule across the merged policy (spec 8.2 rule 2, decision 0053).
-	if dr, ok := findBestNetRule(p.Rules, "deny", cand, now); ok {
-		return Decision{
-			Action: "deny",
-			Door:   string(api.DoorNet),
-			Target: cand.Canonical,
-			RuleID: dr.ID,
-			Rule:   dr.Target,
-			Layer:  LayerLabel(dr.Layer, dr.LayerName),
-			Reason: "denied by rule",
-		}
+	if cand.IsIP {
+		opts.Prefix = cand.Prefix
 	}
+	return EvaluateNet(netPol, opts).Decision
+}
 
-	// 3. Explicit allow rules (preferring narrowest layer if multiple match).
-	if ar, ok := findBestNetRule(p.Rules, "allow", cand, now); ok {
-		return Decision{
-			Action: "allow",
-			Door:   string(api.DoorNet),
-			Target: cand.Canonical,
-			RuleID: ar.ID,
-			Rule:   ar.Target,
-			Layer:  LayerLabel(ar.Layer, ar.LayerName),
-			Reason: "allowed by rule",
-		}
-	}
-
-	// 4. Built-in agent egress hosts.
-	if agentKind != "" {
-		if a, ok := agents.Find(agentKind); ok {
-			for _, entry := range a.Egress {
-				host := entry
-				if i := strings.IndexByte(host, '/'); i >= 0 {
-					host = host[:i]
-				}
-				if targetMatchesPattern(host, false, cand) {
-					return Decision{
-						Action: "allow",
-						Door:   string(api.DoorNet),
-						Target: cand.Canonical,
-						Rule:   entry,
-						Layer:  "built-in:agent:" + agentKind,
-						Reason: "allowed by agent table",
-					}
-				}
-			}
-		}
-	}
-
-	// 5. Built-in preset (locked, balanced, open).
+func buildNetPolicyFromMerged(p *api.Policy, agentKind string, now time.Time) NetPolicy {
 	preset := p.Sandbox.Preset
 	if preset == "" {
 		preset = api.DefaultSandboxPreset
 	}
-	presetLayer := p.ValueSources["sandbox.preset"]
-	if presetLayer == "" {
-		presetLayer = "built-in"
+	lan := api.DefaultNetworkLAN
+	if p.Network.LAN != nil {
+		lan = *p.Network.LAN
 	}
-	if preset == "open" {
-		if cand.Private && p.Network.LAN != nil && !*p.Network.LAN {
-			return Decision{
-				Action: "deny",
-				Door:   string(api.DoorNet),
-				Target: cand.Canonical,
-				Rule:   "private-range",
-				Layer:  "built-in",
-				Reason: "private LAN addresses are refused because network.lan is false",
-			}
-		}
-		return Decision{
-			Action: "allow",
-			Door:   string(api.DoorNet),
-			Target: cand.Canonical,
-			Rule:   "preset:open",
-			Layer:  "built-in:preset:open (" + presetLayer + ")",
-			Reason: "allowed by preset open",
-		}
-	}
-	for _, ph := range PresetHosts(preset) {
-		if targetMatchesPattern(ph, false, cand) {
-			return Decision{
-				Action: "allow",
-				Door:   string(api.DoorNet),
-				Target: cand.Canonical,
-				Rule:   ph,
-				Layer:  fmt.Sprintf("built-in:preset:%s (%s)", preset, presetLayer),
-				Reason: "allowed by preset " + preset,
-			}
-		}
-	}
+	gwHosts, _ := DefaultGatewayHosts()
+	presetMap, _ := PresetNetRules()
 
-	// 6. Unknown action when no rule matches.
-	unk := p.Network.Unknown
-	if unk == "" {
-		unk = "deny"
+	locks := compilePolicyNetRules(p.Locks, "", true, now)
+	denies := compilePolicyNetRules(p.Rules, "deny", true, now)
+	allows := compilePolicyNetRules(p.Rules, "allow", false, now)
+	pushHosts := compilePolicyPushHosts(p)
+
+	return NetPolicy{
+		Agent:         agentKind,
+		Preset:        preset,
+		PresetSource:  p.ValueSources["sandbox.preset"],
+		LAN:           lan,
+		Unknown:       p.Network.Unknown,
+		UnknownSource: p.ValueSources["network.unknown"],
+		Locks:         locks,
+		Denies:        denies,
+		Allows:        allows,
+		AgentRules:    compileAgentNetRules(agentKind),
+		PresetRules:   presetMap[preset],
+		PushHosts:     pushHosts,
+		GatewayHosts:  gwHosts,
 	}
-	unkLayer := p.ValueSources["network.unknown"]
-	if unkLayer == "" {
-		unkLayer = "built-in"
+}
+
+func compilePolicyNetRules(rules []api.Rule, wantAction string, isDeny bool, now time.Time) []NetRule {
+	out := make([]NetRule, 0, len(rules))
+	for _, r := range rules {
+		if r.Door != string(api.DoorNet) {
+			continue
+		}
+		if wantAction != "" && r.Action != wantAction {
+			continue
+		}
+		if !now.IsZero() && r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
+			continue
+		}
+		nr, err := ParseNetRule(r.Target, isDeny)
+		if err != nil {
+			continue
+		}
+		nr.ID = r.ID
+		nr.LayerRank = LayerOrder(r.Layer)
+		if wantAction == "" {
+			nr.Layer = "lock:" + LayerLabel(r.Layer, r.LayerName)
+		} else {
+			nr.Layer = LayerLabel(r.Layer, r.LayerName)
+		}
+		if r.ExpiresAt != nil {
+			nr.ExpiresAt = *r.ExpiresAt
+		}
+		out = append(out, nr)
 	}
-	return Decision{
-		Action:    unk,
-		Door:      string(api.DoorNet),
-		Target:    cand.Canonical,
-		Rule:      "unknown:" + unk,
-		Layer:     unkLayer,
-		Reason:    "no rule matched; network.unknown is " + unk,
-		IsUnknown: true,
+	// Prefer narrowest layer first when multiple rules match (spec 8.2).
+	slices.SortStableFunc(out, func(a, b NetRule) int {
+		return b.LayerRank - a.LayerRank
+	})
+	return out
+}
+
+func compileAgentNetRules(agentKind string) []NetRule {
+	if agentKind == "" {
+		return nil
 	}
+	a, ok := agents.Find(agentKind)
+	if !ok {
+		return nil
+	}
+	out := make([]NetRule, 0, len(a.Egress))
+	for _, entry := range a.Egress {
+		host := entry
+		if i := strings.IndexByte(host, '/'); i >= 0 {
+			host = host[:i]
+		}
+		nr, err := ParseNetRule(host, false)
+		if err != nil {
+			continue
+		}
+		nr.Raw = entry
+		out = append(out, nr)
+	}
+	return out
+}
+
+func compilePolicyPushHosts(p *api.Policy) map[string]string {
+	if len(p.Network.Push) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(p.Network.Push))
+	for _, item := range p.Network.Push {
+		host, _, canon, err := api.NormalizePushRepo(item)
+		if err == nil && host != "" {
+			out[host] = canon
+		}
+	}
+	return out
 }
 
 func decideOtherDoor(p *api.Policy, door, target string, now time.Time) Decision {
@@ -298,6 +274,13 @@ func decideOtherDoorMergedList(p *api.Policy, door, target string) (Decision, bo
 			return Decision{Action: "allow", Door: door, Target: target, Rule: target, Layer: "merged:sandbox.mounts", Reason: "listed in sandbox.mounts"}, true
 		}
 	case string(api.DoorPush):
+		if _, _, canon, err := api.NormalizePushRepo(target); err == nil {
+			for _, item := range p.Network.Push {
+				if _, _, itemCanon, ierr := api.NormalizePushRepo(item); ierr == nil && strings.EqualFold(itemCanon, canon) {
+					return Decision{Action: "allow", Door: door, Target: canon, Rule: itemCanon, Layer: "merged:network.push", Reason: "listed in network.push"}, true
+				}
+			}
+		}
 		if p.Sandbox.Push != nil && *p.Sandbox.Push {
 			return Decision{Action: "allow", Door: door, Target: target, Rule: "sandbox.push=true", Layer: p.ValueSources["sandbox.push"], Reason: "sandbox.push is enabled"}, true
 		}
@@ -310,101 +293,23 @@ func decideOtherDoorMergedList(p *api.Policy, door, target string) (Decision, bo
 }
 
 func findBlockingLock(locks []api.Rule, candidateTarget string) (api.Rule, bool) {
-	cand, err := CheckHost(candidateTarget, false, true)
+	cand, err := ParseNetRule(candidateTarget, false)
 	if err != nil {
 		return api.Rule{}, false
 	}
-	return findMatchingNetRule(locks, cand, true, time.Time{})
-}
-
-func findMatchingNetRule(rules []api.Rule, cand HostCheckResult, isDeny bool, now time.Time) (api.Rule, bool) {
-	for _, r := range rules {
+	for _, r := range locks {
 		if r.Door != string(api.DoorNet) {
 			continue
 		}
-		if !now.IsZero() && r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
+		lr, err := ParseNetRule(r.Target, true)
+		if err != nil {
 			continue
 		}
-		if targetMatchesPattern(r.Target, isDeny, cand) {
+		if locked, _ := MatchesAnyNetLock([]NetRule{lr}, cand); locked {
 			return r, true
 		}
 	}
 	return api.Rule{}, false
-}
-
-func findBestNetRule(rules []api.Rule, action string, cand HostCheckResult, now time.Time) (api.Rule, bool) {
-	isDeny := action == "deny"
-	var best api.Rule
-	found := false
-	for _, r := range rules {
-		if r.Door != string(api.DoorNet) || r.Action != action {
-			continue
-		}
-		if r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
-			continue
-		}
-		if !targetMatchesPattern(r.Target, isDeny, cand) {
-			continue
-		}
-		if !found || LayerOrder(r.Layer) >= LayerOrder(best.Layer) {
-			best = r
-			found = true
-		}
-	}
-	return best, found
-}
-
-// targetMatchesPattern reports whether cand (a host, host:port, wildcard, CIDR
-// or HTTP-scoped target) is covered by rulePattern.
-func targetMatchesPattern(rulePattern string, isDeny bool, cand HostCheckResult) bool {
-	pat, err := CheckHost(rulePattern, isDeny, true)
-	if err != nil {
-		return false
-	}
-	if pat.Port != 0 && cand.Port != 0 && pat.Port != cand.Port {
-		return false
-	}
-	if pat.Method != "" && cand.Method != "" && !strings.EqualFold(pat.Method, cand.Method) {
-		return false
-	}
-	if pat.Method != "" && cand.Method == "" {
-		return false
-	}
-	if pat.Path != "" && cand.Path == "" {
-		return false
-	}
-	if pat.Path != "" && cand.Path != "" && pat.Path != cand.Path {
-		if !strings.HasSuffix(pat.Path, "/") || !strings.HasPrefix(cand.Path, pat.Path) {
-			return false
-		}
-	}
-	return hostsMatch(pat, cand)
-}
-
-func hostsMatch(pat, cand HostCheckResult) bool {
-	if pat.IsIP {
-		if !cand.IsIP {
-			return false
-		}
-		return pat.Prefix.Overlaps(cand.Prefix)
-	}
-	if cand.IsIP {
-		return false
-	}
-	if !pat.Wildcard && !cand.Wildcard {
-		return pat.Host == cand.Host
-	}
-	if pat.Wildcard {
-		suffix := strings.TrimPrefix(pat.Host, "*.")
-		if cand.Wildcard {
-			candSuffix := strings.TrimPrefix(cand.Host, "*.")
-			return candSuffix == suffix || strings.HasSuffix(candSuffix, "."+suffix)
-		}
-		return len(cand.Host) > len(suffix)+1 &&
-			strings.HasSuffix(cand.Host, suffix) &&
-			cand.Host[len(cand.Host)-len(suffix)-1] == '.'
-	}
-	return false
 }
 
 // IsPrivateAddr reports whether raw IP string is inside an RFC 1918 / private range.

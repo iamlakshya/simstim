@@ -278,7 +278,7 @@ func (e *Engine) AllowPush(rawRepo string) error {
 	defer e.mu.Unlock()
 	cur := e.snap.Load()
 	if r, locked := matchWholeHostRule(cur.locks, host, 443); locked {
-		return fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing pushes", ErrPolicyLocked, canon, r.raw)
+		return fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing pushes", ErrPolicyLocked, canon, r.Raw)
 	}
 	for _, existing := range cur.pushGrants {
 		if existing.canonical == canon {

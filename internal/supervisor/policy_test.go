@@ -181,4 +181,37 @@ func TestSupervisorPolicyPersistenceAcrossRestart(t *testing.T) {
 			t.Fatalf("removed rule %s still present after policy.rm", addRes.Rule.ID)
 		}
 	}
+
+	// policy.check queries the supervisor (with manifest layer enrichment) and
+	// applies refused ranges and gateway-only model host rules.
+	checkCases := []struct {
+		target     string
+		wantAction string
+		wantRule   string
+		wantLayer  string
+	}{
+		{"169.254.169.254", "deny", "range", "built-in"},
+		{"127.0.0.1", "deny", "range", "built-in"},
+		{"api.anthropic.com", "deny", "gateway:api.anthropic.com", "built-in"},
+		{"evil.example", "deny", "evil.example", "lock:all"},
+		{"api.acme.example", "allow", "api.acme.example", "repo:github.com/acme/api"},
+	}
+	for _, tc := range checkCases {
+		rawChk, err := host.HolderRequest(id, "policy.check", api.PolicyCheckArgs{
+			ID:     id,
+			Door:   string(api.DoorNet),
+			Target: tc.target,
+		}, 5*time.Second)
+		if err != nil {
+			t.Fatalf("policy.check(%s): %v", tc.target, err)
+		}
+		var dec api.PolicyDecision
+		if err := json.Unmarshal(rawChk, &dec); err != nil {
+			t.Fatalf("unmarshal policy.check(%s): %v", tc.target, err)
+		}
+		if dec.Action != tc.wantAction || dec.Rule != tc.wantRule || dec.Layer != tc.wantLayer {
+			t.Errorf("policy.check(%s) = {action=%q rule=%q layer=%q}, want {action=%q rule=%q layer=%q}",
+				tc.target, dec.Action, dec.Rule, dec.Layer, tc.wantAction, tc.wantRule, tc.wantLayer)
+		}
+	}
 }

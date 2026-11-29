@@ -81,6 +81,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			return nil, err
 		}
 	}
+	opts.Engine.SetAddressPolicy(addrs)
 	dialer := opts.Dialer
 	if dialer == nil {
 		dialer = NewSafeDialer(addrs, opts.Engine)
@@ -277,7 +278,7 @@ func (s *Server) emitAudit(ev AuditEvent) {
 }
 
 func (s *Server) denyBody(host string, port int, dec Decision) string {
-	if dec.Why != "" && len(dec.Rule) >= len("gateway:") && dec.Rule[:len("gateway:")] == "gateway:" {
+	if dec.Why != "" && (dec.Rule == "range" || (len(dec.Rule) >= len("gateway:") && dec.Rule[:len("gateway:")] == "gateway:")) {
 		return dec.Why
 	}
 	return s.Engine.DenyHint(host, port)

@@ -267,18 +267,30 @@ func formatPolicyHeaderVal(name, val, src string) string {
 }
 
 func printPolicyCheck(w io.Writer, dec grant.Decision) {
-	if dec.RuleID != "" {
+	switch {
+	case dec.RuleID != "":
 		fmt.Fprintf(w, "%s  %s %s  rule=%s (%s)  layer=%s\n",
 			dec.Action, dec.Door, client.CleanLine(dec.Target), dec.RuleID, client.CleanLine(dec.Rule), dec.Layer)
-		return
-	}
-	if dec.Rule != "" {
+	case dec.Rule != "" && showPolicyCheckReason(dec):
+		fmt.Fprintf(w, "%s  %s %s  rule=%s  layer=%s  (%s)\n",
+			dec.Action, dec.Door, client.CleanLine(dec.Target), client.CleanLine(dec.Rule), dec.Layer, client.CleanLine(dec.Reason))
+	case dec.Rule != "":
 		fmt.Fprintf(w, "%s  %s %s  rule=%s  layer=%s\n",
 			dec.Action, dec.Door, client.CleanLine(dec.Target), client.CleanLine(dec.Rule), dec.Layer)
-		return
+	default:
+		fmt.Fprintf(w, "%s  %s %s  layer=%s  (%s)\n",
+			dec.Action, dec.Door, client.CleanLine(dec.Target), dec.Layer, client.CleanLine(dec.Reason))
 	}
-	fmt.Fprintf(w, "%s  %s %s  layer=%s  (%s)\n",
-		dec.Action, dec.Door, client.CleanLine(dec.Target), dec.Layer, client.CleanLine(dec.Reason))
+	if dec.Note != "" {
+		fmt.Fprintf(w, "note: %s\n", client.CleanLine(dec.Note))
+	}
+}
+
+func showPolicyCheckReason(dec grant.Decision) bool {
+	if dec.Reason == "" {
+		return false
+	}
+	return dec.Rule == "range" || dec.Rule == "invalid" || strings.HasPrefix(dec.Rule, "gateway:")
 }
 
 func formatHeldHostPort(host string, port int) string {

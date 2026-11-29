@@ -1,86 +1,33 @@
 package egress
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
-)
-
-// The built-in network presets, read once from the embedded rules/presets.toml.
-
-type presetsFile struct {
-	Presets map[string]presetEntry `toml:"presets"`
-}
-
-type presetEntry struct {
-	Description    string       `toml:"description"`
-	AllowAllPublic bool         `toml:"allow_all_public"`
-	Entries        []presetHost `toml:"entries"`
-}
-
-type presetHost struct {
-	Host   string `toml:"host"`
-	Source string `toml:"source"`
-}
-
-var (
-	loadPresetsOnce sync.Once
-	loadedPresets   map[Preset][]rule
-	errLoadPresets  error
+	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 func builtinPresets() (map[Preset][]rule, error) {
-	loadPresetsOnce.Do(func() {
-		raw, err := rulesFS.ReadFile("rules/presets.toml")
-		if err != nil {
-			errLoadPresets = fmt.Errorf("egress: read embedded presets: %w", err)
-			return
-		}
-		var pf presetsFile
-		dec := toml.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&pf); err != nil {
-			errLoadPresets = fmt.Errorf("egress: decode embedded presets: %w", err)
-			return
-		}
-		out := make(map[Preset][]rule, len(pf.Presets))
-		for name, pe := range pf.Presets {
-			rules := make([]rule, 0, len(pe.Entries))
-			for _, e := range pe.Entries {
-				r, err := parseRule(e.Host, false)
-				if err != nil {
-					errLoadPresets = fmt.Errorf("egress: preset %q entry %q: %w", name, e.Host, err)
-					return
-				}
-				rules = append(rules, r)
-			}
-			out[Preset(name)] = rules
-		}
-		loadedPresets = out
-	})
-	return loadedPresets, errLoadPresets
+	rmap, err := grant.PresetNetRules()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[Preset][]rule, len(rmap))
+	for name, rules := range rmap {
+		out[Preset(name)] = rules
+	}
+	return out, nil
 }
 
-// PresetHosts returns the built-in allowed hosts for preset p (used by
-// internal/grant.Decide to match policy check against egress enforcement).
+// PresetHosts returns the built-in allowed hosts for preset p from the shared
+// presets.toml table in internal/grant.
 func PresetHosts(p Preset) []string {
-	presets, err := builtinPresets()
-	if err != nil {
-		return nil
-	}
-	rules := presets[p]
-	out := make([]string, 0, len(rules))
-	for _, r := range rules {
-		out = append(out, r.raw)
-	}
-	return out
+	return grant.PresetHosts(string(p))
 }
 
 func formatPolicyTOMLError(err error) error {

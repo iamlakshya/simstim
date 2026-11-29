@@ -10,18 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 func compileGatewayHosts(extra []string) (map[string]struct{}, error) {
-	out := map[string]struct{}{}
-	for _, h := range agents.ModelHosts() {
-		norm, err := normalizeHost(h)
-		if err != nil {
-			return nil, fmt.Errorf("egress: model host %q: %w", h, err)
-		}
-		out[norm] = struct{}{}
+	out, err := grant.DefaultGatewayHosts()
+	if err != nil {
+		return nil, err
 	}
 	for _, h := range extra {
 		norm, err := normalizeHost(h)
@@ -117,10 +113,10 @@ func (e *Engine) DecideGateway(rawHost string, port int) Decision {
 	}
 	s := e.snap.Load()
 	if r, ok := matchRule(s.locks, host, port); ok {
-		return Decision{Action: ActionDeny, Rule: "lock:" + r.raw, Why: "denied by lock"}
+		return Decision{Action: ActionDeny, Rule: "lock:" + r.Raw, Why: "denied by lock"}
 	}
 	if r, ok := matchRule(s.denies, host, port); ok {
-		return Decision{Action: ActionDeny, Rule: "deny:" + r.raw, Why: "denied by policy"}
+		return Decision{Action: ActionDeny, Rule: "deny:" + r.Raw, Why: "denied by policy"}
 	}
 	return Decision{Action: ActionAllow, Mode: ModeGateway, Rule: "gateway:" + host}
 }
@@ -204,7 +200,7 @@ func (e *Engine) AllowTools(rawHost string, tools []string) error {
 }
 
 func gatewayDirectDenyHint(host string) string {
-	return fmt.Sprintf("%s: direct CONNECT to model host %s is not allowed; use the model gateway route. Try: send model requests through the sandbox's gateway base URL instead of direct CONNECT", brand.Name, host)
+	return grant.GatewayDirectDenyHint(host)
 }
 
 // DenyHint formats the single-line 403 refusal message with its grant command.

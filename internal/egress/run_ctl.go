@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -80,6 +81,8 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 	case "policy.ls":
 		res, _ := json.Marshal(srv.Holds.Snapshot())
 		return proto.Response{ID: req.ID, OK: true, Result: res}
+	case "policy.check":
+		return handleCtlPolicyCheck(req, srv)
 	case "policy.allow":
 		return handleCtlAllow(req, srv)
 	case "policy.deny":
@@ -131,9 +134,18 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 	default:
 		return proto.Response{
 			ID:    req.ID,
-			Error: &proto.Error{Code: "unknown_op", Message: fmt.Sprintf("unknown ctl op %q", req.Op), Hint: "use policy.ls, policy.allow, policy.deny, policy.allow_push, policy.deny_push, policy.rm, policy.refuse, hold.answer, policy.reload, policy.allow_tools, secrets.arm, usage, ca.cert or status"},
+			Error: &proto.Error{Code: "unknown_op", Message: fmt.Sprintf("unknown ctl op %q", req.Op), Hint: "use policy.ls, policy.check, policy.allow, policy.deny, policy.allow_push, policy.deny_push, policy.rm, policy.refuse, hold.answer, policy.reload, policy.allow_tools, secrets.arm, usage, ca.cert or status"},
 		}
 	}
+}
+
+func handleCtlPolicyCheck(req proto.Request, srv *Server) proto.Response {
+	var a api.PolicyCheckArgs
+	if err := json.Unmarshal(req.Args, &a); err != nil {
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass door and target"}}
+	}
+	res, _ := json.Marshal(srv.CheckPolicy(a.Door, a.Target, a.Agent))
+	return proto.Response{ID: req.ID, OK: true, Result: res}
 }
 
 func handleCtlPush(req proto.Request, srv *Server, apply func(string) error) proto.Response {

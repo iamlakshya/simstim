@@ -63,10 +63,10 @@ func (e *Engine) CheckAllowable(target string) (string, error) {
 	if locked, pat := matchesAnyLock(cur.locks, r); locked {
 		return "", fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
 	}
-	if r.kind == ruleExactHost && cur.isGatewayHost(r.host) {
-		return "", fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.host))
+	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
+		return "", fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
 	}
-	return r.raw, nil
+	return r.Raw, nil
 }
 
 // AllowOnce adds a one-shot session allow rule with count remaining uses
@@ -86,8 +86,8 @@ func (e *Engine) AllowOnce(target string, count int) error {
 	if locked, pat := matchesAnyLock(cur.locks, r); locked {
 		return fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
 	}
-	if r.kind == ruleExactHost && cur.isGatewayHost(r.host) {
-		return fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.host))
+	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
+		return fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
 	}
 	e.onceSeq++
 	id := fmt.Sprintf("once-%d", e.onceSeq)
@@ -154,8 +154,8 @@ func (e *Engine) consumeOnce(host string, port int) (string, bool) {
 		if e.onceRules[i].remaining <= 0 {
 			continue
 		}
-		if e.onceRules[i].rule.matches(host, port) {
-			raw := e.onceRules[i].rule.raw
+		if e.onceRules[i].rule.Matches(host, port) {
+			raw := e.onceRules[i].rule.Raw
 			e.onceRules[i].remaining--
 			if e.onceRules[i].remaining <= 0 {
 				e.onceRules = append(e.onceRules[:i], e.onceRules[i+1:]...)
@@ -180,14 +180,14 @@ func (e *Engine) RemoveRule(idOrTarget string) (bool, error) {
 
 	// Check locks first so removing a lock gives a clear policy_locked error.
 	for _, r := range cur.locks {
-		if ruleID("lock", "deny", r.raw) == key || strings.EqualFold(r.raw, key) {
-			return false, fmt.Errorf("egress: %w: %q is a lock and cannot be removed from a session. Try: edit [lock] in config.toml", ErrPolicyLocked, r.raw)
+		if ruleID("lock", "deny", r.Raw) == key || strings.EqualFold(r.Raw, key) {
+			return false, fmt.Errorf("egress: %w: %q is a lock and cannot be removed from a session. Try: edit [lock] in config.toml", ErrPolicyLocked, r.Raw)
 		}
 	}
 
 	// Check --once rules.
 	for i, or := range e.onceRules {
-		if or.id == key || strings.EqualFold(or.rule.raw, key) {
+		if or.id == key || strings.EqualFold(or.rule.Raw, key) {
 			e.onceRules = append(e.onceRules[:i], e.onceRules[i+1:]...)
 			return true, nil
 		}
@@ -264,7 +264,7 @@ func removeMatchingPushGrant(list []pushGrant, key string) ([]pushGrant, bool) {
 
 func removeMatchingRule(list []rule, layer, action, key string) ([]rule, bool) {
 	for i, r := range list {
-		if ruleID(layer, action, r.raw) == key || strings.EqualFold(r.raw, key) || strings.EqualFold(canonicalRuleTarget(r), key) {
+		if ruleID(layer, action, r.Raw) == key || strings.EqualFold(r.Raw, key) || strings.EqualFold(canonicalRuleTarget(r), key) {
 			out := make([]rule, 0, len(list)-1)
 			out = append(out, list[:i]...)
 			out = append(out, list[i+1:]...)
@@ -282,23 +282,23 @@ func (e *Engine) SnapshotRules() []api.PolicyRule {
 	onceCopy := append([]onceRule(nil), e.onceRules...)
 	e.mu.Unlock()
 
-	out := make([]api.PolicyRule, 0, len(s.locks)+len(s.denies)+len(s.allows)+len(s.grants)+len(onceCopy)+len(s.agentRules)+len(s.presetList))
+	out := make([]api.PolicyRule, 0, len(s.locks)+len(s.denies)+len(s.gatewayHosts)+len(s.allows)+len(s.grants)+len(onceCopy)+len(s.agentRules)+len(s.presetList))
 	now := e.now()
 	addList := func(list []rule, action, layer string, removable bool) {
 		for _, r := range list {
-			if !r.isActive(now) {
+			if !r.IsActive(now) {
 				continue
 			}
 			var exp *time.Time
-			if !r.expiresAt.IsZero() {
-				t := r.expiresAt
+			if !r.ExpiresAt.IsZero() {
+				t := r.ExpiresAt
 				exp = &t
 			}
 			out = append(out, api.PolicyRule{
-				ID:        ruleID(layer, action, r.raw),
+				ID:        ruleID(layer, action, r.Raw),
 				Action:    action,
 				Door:      api.DefaultPolicyDoor,
-				Target:    r.raw,
+				Target:    r.Raw,
 				Layer:     layer,
 				ExpiresAt: exp,
 				Removable: removable,
@@ -307,6 +307,7 @@ func (e *Engine) SnapshotRules() []api.PolicyRule {
 	}
 	addList(s.locks, "deny", "lock", false)
 	addList(s.denies, "deny", "session", true)
+	out = appendGatewaySnapshotRules(out, s.gatewayHosts)
 	for _, or := range onceCopy {
 		if or.remaining <= 0 {
 			continue
@@ -315,7 +316,7 @@ func (e *Engine) SnapshotRules() []api.PolicyRule {
 			ID:        or.id,
 			Action:    "allow",
 			Door:      api.DefaultPolicyDoor,
-			Target:    or.rule.raw,
+			Target:    or.rule.Raw,
 			Layer:     "session",
 			Once:      or.remaining,
 			Removable: true,
@@ -333,32 +334,71 @@ func (e *Engine) SnapshotRules() []api.PolicyRule {
 			Removable: true,
 		})
 	}
-	if len(s.modelTools) > 0 {
-		hosts := make([]string, 0, len(s.modelTools))
-		for h := range s.modelTools {
-			hosts = append(hosts, h)
-		}
-		slices.Sort(hosts)
-		for _, h := range hosts {
-			tools := sortedToolGrants(s.modelTools[h])
-			if len(tools) == 0 {
-				continue
-			}
-			out = append(out, api.PolicyRule{
-				ID:        api.PolicyRuleID("session", "", "allow", api.DefaultPolicyDoor, h, "tools="+strings.Join(tools, ",")),
-				Action:    "allow",
-				Door:      api.DefaultPolicyDoor,
-				Target:    h,
-				Layer:     "session",
-				Tools:     tools,
-				Removable: true,
-			})
-		}
-	}
+	out = appendModelToolSnapshotRules(out, s.modelTools)
 	if s.agent != "" {
-		addList(s.agentRules, "allow", "agent:"+s.agent, false)
+		addList(directAgentRules(s), "allow", "agent:"+s.agent, false)
 	}
 	addList(s.presetList, "allow", "preset:"+string(s.preset), false)
+	return out
+}
+
+func appendGatewaySnapshotRules(out []api.PolicyRule, hosts map[string]struct{}) []api.PolicyRule {
+	if len(hosts) == 0 {
+		return out
+	}
+	gw := make([]string, 0, len(hosts))
+	for h := range hosts {
+		gw = append(gw, h)
+	}
+	slices.Sort(gw)
+	for _, h := range gw {
+		out = append(out, api.PolicyRule{
+			ID:        ruleID("built-in:gateway", "deny", h),
+			Action:    "deny",
+			Door:      api.DefaultPolicyDoor,
+			Target:    h,
+			Layer:     "built-in:gateway",
+			Removable: false,
+		})
+	}
+	return out
+}
+
+func appendModelToolSnapshotRules(out []api.PolicyRule, modelTools map[string]map[string]bool) []api.PolicyRule {
+	if len(modelTools) == 0 {
+		return out
+	}
+	hosts := make([]string, 0, len(modelTools))
+	for h := range modelTools {
+		hosts = append(hosts, h)
+	}
+	slices.Sort(hosts)
+	for _, h := range hosts {
+		tools := sortedToolGrants(modelTools[h])
+		if len(tools) == 0 {
+			continue
+		}
+		out = append(out, api.PolicyRule{
+			ID:        api.PolicyRuleID("session", "", "allow", api.DefaultPolicyDoor, h, "tools="+strings.Join(tools, ",")),
+			Action:    "allow",
+			Door:      api.DefaultPolicyDoor,
+			Target:    h,
+			Layer:     "session",
+			Tools:     tools,
+			Removable: true,
+		})
+	}
+	return out
+}
+
+func directAgentRules(s *policySnapshot) []rule {
+	out := make([]rule, 0, len(s.agentRules))
+	for _, r := range s.agentRules {
+		if r.Kind == ruleExactHost && s.isGatewayHost(r.Host) {
+			continue
+		}
+		out = append(out, r)
+	}
 	return out
 }
 
@@ -369,13 +409,13 @@ func ruleID(layer, action, target string) string {
 }
 
 func canonicalRuleTarget(r rule) string {
-	if r.kind == ruleExactHost && r.port == 443 {
-		return r.host
+	if r.Kind == ruleExactHost && r.Port == 443 {
+		return r.Host
 	}
-	if r.kind == ruleExactHost && r.port > 0 {
-		return net.JoinHostPort(r.host, strconv.Itoa(r.port))
+	if r.Kind == ruleExactHost && r.Port > 0 {
+		return net.JoinHostPort(r.Host, strconv.Itoa(r.Port))
 	}
-	return r.raw
+	return r.Raw
 }
 
 func formatHostPortTarget(host string, port int) string {

@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 //go:embed rules/presets.toml rules/ranges.toml rules/splice.toml rules/registries.toml rules/object_stores.toml rules/code_hosts.toml rules/feed/malicious.json rules/github.toml rules/npm.toml rules/pypi.toml rules/crates.toml rules/goproxy.toml rules/secrets-patterns.toml
@@ -182,6 +185,7 @@ type policySnapshot struct {
 type Engine struct {
 	mu        sync.Mutex // serializes live mutations (Allow, Deny, Reload, onceRules)
 	snap      atomic.Pointer[policySnapshot]
+	addrs     atomic.Pointer[AddressPolicy]
 	onceSeq   uint64
 	onceRules []onceRule
 	nowFunc   func() time.Time
@@ -202,6 +206,9 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 	e := &Engine{}
 	e.snap.Store(s)
+	if ap, aerr := grant.BuiltinAddressPolicy(); aerr == nil {
+		e.addrs.Store(ap)
+	}
 	return e, nil
 }
 
@@ -371,15 +378,15 @@ func (e *Engine) AllowFor(target string, expiresAt time.Time) error {
 	if err != nil {
 		return err
 	}
-	r.expiresAt = expiresAt
+	r.ExpiresAt = expiresAt
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	cur := e.snap.Load()
 	if locked, pat := matchesAnyLock(cur.locks, r); locked {
 		return fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
 	}
-	if r.kind == ruleExactHost && cur.isGatewayHost(r.host) {
-		return fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.host))
+	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
+		return fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
 	}
 	next := *cur
 	next.grants = append(append([]rule(nil), cur.grants...), r)
@@ -413,54 +420,39 @@ func (e *Engine) Unknown() UnknownAction {
 	return e.snap.Load().unknown
 }
 
-// Decide evaluates req under flat deny-wins policy semantics.
+// Decide evaluates req under flat deny-wins policy semantics using the shared
+// grant.EvaluateNet evaluator (decision 0064: one source of truth).
 func (e *Engine) Decide(req Request) Decision {
-	host, err := normalizeHost(req.Host)
-	if err != nil {
-		return Decision{Action: ActionDeny, Rule: "invalid", Why: err.Error()}
-	}
-	if req.Port < 1 || req.Port > 65535 {
-		return Decision{Action: ActionDeny, Rule: "invalid", Why: fmt.Sprintf("invalid port %d", req.Port)}
-	}
 	s := e.snap.Load()
-	if r, ok := matchWholeHostRule(s.locks, host, req.Port); ok {
-		return Decision{Action: ActionDeny, Rule: "lock:" + r.raw, Why: "denied by lock"}
+	res := grant.EvaluateNet(s.netPolicy(nil, false), grant.NetEvalOptions{
+		Host:  req.Host,
+		Port:  req.Port,
+		Now:   e.now(),
+		Addrs: e.addressPolicy(),
+	})
+	if res.Decision.Action == "allow" {
+		mode := ModeSplice
+		if strings.HasPrefix(res.EgressRule, "push:") {
+			mode = ModeIntercept
+		} else if intercept, _ := e.ShouldIntercept(req.Host, req.Port); intercept {
+			mode = ModeIntercept
+		}
+		why := ""
+		if res.EgressRule == "unknown:allow" {
+			why = "allowed by unknown=allow"
+		}
+		return Decision{Action: ActionAllow, Mode: mode, Rule: res.EgressRule, Why: why}
 	}
-	if r, ok := matchWholeHostRule(s.denies, host, req.Port); ok {
-		return Decision{Action: ActionDeny, Rule: "deny:" + r.raw, Why: "denied by policy"}
-	}
-	if s.isGatewayHost(host) {
-		return Decision{Action: ActionDeny, Rule: "gateway:" + host, Why: gatewayDirectDenyHint(host)}
-	}
-	mode := ModeSplice
-	if intercept, _ := e.ShouldIntercept(host, req.Port); intercept {
-		mode = ModeIntercept
-	}
-	if r, ok := matchRule(s.allows, host, req.Port); ok {
-		return Decision{Action: ActionAllow, Mode: mode, Rule: "allow:" + r.raw}
-	}
-	if r, ok := matchActiveRule(s.grants, host, req.Port, e.now()); ok {
-		return Decision{Action: ActionAllow, Mode: mode, Rule: "grant:" + r.raw}
-	}
-	if _, ok := matchRule(s.agentRules, host, req.Port); ok {
-		return Decision{Action: ActionAllow, Mode: mode, Rule: "agent:" + s.agent}
-	}
-	if s.preset == PresetOpen {
-		return Decision{Action: ActionAllow, Mode: mode, Rule: "preset:open"}
-	}
-	if _, ok := matchRule(s.presetList, host, req.Port); ok {
-		return Decision{Action: ActionAllow, Mode: mode, Rule: "preset:" + string(s.preset)}
-	}
-	if req.Port == 443 {
-		if pg, ok := s.matchPushHost(host); ok {
-			return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "push:" + pg.canonical}
+	why := res.Decision.Reason
+	switch res.EgressRule {
+	case "unknown:ask", "unknown:deny":
+		if norm, err := normalizeHost(req.Host); err == nil {
+			why = e.DenyHint(norm, req.Port)
+		}
+	case "range":
+		if addr, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(req.Host), "[]")); err == nil {
+			why = (&RefusedAddrError{Addr: addr.WithZone("").Unmap(), Reason: res.Decision.Reason}).Error()
 		}
 	}
-	if s.unknown == UnknownAllow {
-		return Decision{Action: ActionAllow, Mode: mode, Rule: "unknown:allow", Why: "allowed by unknown=allow"}
-	}
-	if s.unknown == UnknownAsk {
-		return Decision{Action: ActionDeny, Rule: "unknown:ask", Why: e.DenyHint(host, req.Port)}
-	}
-	return Decision{Action: ActionDeny, Rule: "unknown:deny", Why: e.DenyHint(host, req.Port)}
+	return Decision{Action: ActionDeny, Rule: res.EgressRule, Why: why}
 }

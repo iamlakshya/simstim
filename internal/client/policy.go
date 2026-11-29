@@ -41,6 +41,23 @@ func (c *Conn) PolicyList(ctx context.Context, id string) (api.PolicySnapshot, e
 	return out, nil
 }
 
+// PolicyCheck asks the session's egress process on the host which rule and
+// layer decide a target (including the host's own interface addresses).
+// On older helpers without policy.check it returns supported=false so the
+// caller can fall back to PolicyList.
+func (c *Conn) PolicyCheck(ctx context.Context, a api.PolicyCheckArgs) (dec api.PolicyDecision, supported bool, err error) {
+	if err := c.needPolicy(); err != nil {
+		return api.PolicyDecision{}, false, err
+	}
+	if !c.HasFeature(api.FeaturePolicyCheck) {
+		return api.PolicyDecision{}, false, nil
+	}
+	if err := c.Call(ctx, api.OpPolicyCheck, a, &dec); err != nil {
+		return api.PolicyDecision{}, true, err
+	}
+	return dec, true, nil
+}
+
 // PolicyAdd adds a live allow or deny rule to a running session.
 func (c *Conn) PolicyAdd(ctx context.Context, a api.PolicyAddArgs) (api.PolicyRuleResult, error) {
 	if err := c.needPolicy(); err != nil {

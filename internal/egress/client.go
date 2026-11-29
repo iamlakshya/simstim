@@ -304,6 +304,20 @@ func (c *Client) PolicySnapshot(ctx context.Context) (api.PolicySnapshot, error)
 	return decodePolicySnapshot(raw)
 }
 
+// PolicyCheck asks the running egress process to evaluate a policy target
+// against its live policy and the host's own network interface addresses.
+func (c *Client) PolicyCheck(ctx context.Context, args api.PolicyCheckArgs) (api.PolicyDecision, error) {
+	raw, err := c.call(ctx, "policy.check", args)
+	if err != nil {
+		return api.PolicyDecision{}, err
+	}
+	var dec api.PolicyDecision
+	if err := json.Unmarshal(raw, &dec); err != nil {
+		return api.PolicyDecision{}, fmt.Errorf("egress client: decode policy check: %w", err)
+	}
+	return dec, nil
+}
+
 // AnswerHold resolves an open held request by opaque ID with action ("once",
 // "session" or "deny").
 func (c *Client) AnswerHold(ctx context.Context, holdID, action string) (api.PolicySnapshot, error) {

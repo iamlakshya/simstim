@@ -75,7 +75,7 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 	ids := append([]string(nil), m.order...)
 	for _, id := range ids {
 		h, ok := m.byID[id]
-		if !ok || !r.matches(h.host, h.port) {
+		if !ok || !r.Matches(h.host, h.port) {
 			continue
 		}
 		// Never bypass a deny or lock rule on this host/port.
@@ -94,7 +94,7 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 		} else {
 			wakes = append(wakes, wake{
 				waiters: waiters,
-				ans:     holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + r.raw},
+				ans:     holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + r.Raw},
 			})
 		}
 		m.removeHoldLocked(h)
@@ -261,6 +261,18 @@ func (m *HoldManager) ReconcilePolicy(resetRefusals bool) {
 	}
 }
 
+// IsPaused reports whether asking is currently paused after hitting the
+// refusal limit in the sliding window.
+func (m *HoldManager) IsPaused() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pruneRefusalsLocked(m.clock.Now())
+	return m.paused
+}
+
 // Snapshot builds the complete bounded PolicySnapshot (v=1, nonzero revision,
 // at most 128 held requests, plus effective rules).
 func (m *HoldManager) Snapshot() api.PolicySnapshot {
@@ -268,11 +280,13 @@ func (m *HoldManager) Snapshot() api.PolicySnapshot {
 	now := m.clock.Now()
 	expired := m.pruneExpiredLocked(now)
 	m.pruneRefusalsLocked(now)
+	lan := m.engine.LAN()
 	snap := api.PolicySnapshot{
 		Version:      api.PolicySnapshotVersion,
 		Revision:     m.revision,
 		Session:      m.engine.Session(),
 		Preset:       string(m.engine.Preset()),
+		LAN:          &lan,
 		Unknown:      string(m.engine.Unknown()),
 		Hold:         m.engine.HoldString(),
 		AskOpen:      m.engine.AskOpenString(),

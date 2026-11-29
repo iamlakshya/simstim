@@ -55,6 +55,12 @@ func (b *bridge) handlePolicy(req proto.Request) {
 	switch req.Op {
 	case api.OpPolicyLs:
 		b.reply(req.ID, PolicySnapshotFromManifest(m), nil)
+	case api.OpPolicyCheck:
+		var a api.PolicyCheckArgs
+		if !b.decodeArgs(req, &a) {
+			return
+		}
+		b.reply(req.ID, CheckPolicyManifest(m, a), nil)
 	case api.OpPolicyAdd:
 		var a api.PolicyAddArgs
 		if uerr := json.Unmarshal(req.Args, &a); uerr != nil {

@@ -49,6 +49,40 @@ func (s *Supervisor) handlePolicyList(w *proto.Writer, req proto.Request) {
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
 }
 
+func (s *Supervisor) handlePolicyCheck(w *proto.Writer, req proto.Request) {
+	var a api.PolicyCheckArgs
+	if err := json.Unmarshal(req.Args, &a); err != nil {
+		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: &proto.Error{
+			Code: "bad_request", Message: "invalid policy.check request", Hint: "Update the client.",
+		}})
+		return
+	}
+	door := strings.ToLower(strings.TrimSpace(a.Door))
+	if door == "" {
+		door = api.DefaultPolicyDoor
+	}
+	s.mu.Lock()
+	cp := snapshotManifest(s.m)
+	s.mu.Unlock()
+
+	if s.egress == nil || (door != api.DefaultPolicyDoor && door != string(api.DoorPush)) {
+		dec := host.CheckPolicyManifest(&cp, a)
+		res, _ := json.Marshal(dec)
+		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	dec, err := s.egress.PolicyCheck(ctx, a)
+	cancel()
+	if err != nil {
+		failPolicyError(w, req.ID, err)
+		return
+	}
+	dec = host.EnrichPolicyDecision(dec, &cp)
+	res, _ := json.Marshal(dec)
+	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+}
+
 func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 	fail := func(code, msg, hint string) {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: &proto.Error{Code: code, Message: msg, Hint: hint}})

@@ -36,6 +36,7 @@ const (
 	OpPortGrant     = "port.grant"
 	OpPortRevoke    = "port.revoke"
 	OpPolicyLs      = "policy.ls"
+	OpPolicyCheck   = "policy.check"
 	OpPolicyAdd     = "policy.add"
 	OpPolicyRm      = "policy.rm"
 	OpPolicyRefuse  = "policy.refuse"
@@ -125,6 +126,7 @@ var bridgeOps = []BridgeOpSpec{
 	{Op: OpPortGrant, Feature: "port.grant", SessionOp: true, Args: PortGrantArgs{}, Result: PortGrantResult{}},
 	{Op: OpPortRevoke, Feature: "port.grant", SessionOp: true, Args: PortGrantArgs{}, Result: PortRevokeResult{}},
 	{Op: OpPolicyLs, Feature: FeaturePolicy, SessionOp: true, Args: PolicyListArgs{}, Result: PolicySnapshot{}},
+	{Op: OpPolicyCheck, Feature: FeaturePolicyCheck, SessionOp: true, Args: PolicyCheckArgs{}, Result: PolicyDecision{}},
 	{Op: OpPolicyAdd, Feature: FeaturePolicy, SessionOp: true, Args: PolicyAddArgs{}, Result: PolicyRuleResult{}},
 	{Op: OpPolicyRm, Feature: FeaturePolicy, SessionOp: true, Args: PolicyRemoveArgs{}, Result: PolicySnapshot{}},
 	{Op: OpPolicyRefuse, Feature: FeaturePolicy, SessionOp: true, Args: PolicyRefuseArgs{}, Result: PolicySnapshot{}},

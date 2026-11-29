@@ -1,0 +1,15 @@
+// Package rules embeds shared network policy rule tables used by both
+// internal/grant and internal/egress (decision 0064: one source of truth).
+package rules
+
+import _ "embed"
+
+// RangesTOML holds the embedded refused IP ranges table (ranges.toml).
+//
+//go:embed ranges.toml
+var RangesTOML []byte
+
+// PresetsTOML holds the embedded built-in network presets table (presets.toml).
+//
+//go:embed presets.toml
+var PresetsTOML []byte

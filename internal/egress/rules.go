@@ -3,6 +3,7 @@ package egress
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -191,7 +192,7 @@ func (e *Engine) HasPathRule(rawHost string, port int) bool {
 	s := e.snap.Load()
 	for _, list := range [][]rule{s.locks, s.denies, s.allows, s.grants} {
 		for _, r := range list {
-			if r.path != "" && r.matches(host, port) {
+			if r.Path != "" && r.Matches(host, port) {
 				return true
 			}
 		}
@@ -208,13 +209,13 @@ func (e *Engine) HasPathRule(rawHost string, port int) bool {
 func hasScopedRuleForHost(s *policySnapshot, host string, port int, now time.Time) bool {
 	for _, list := range [][]rule{s.locks, s.denies, s.allows} {
 		for _, r := range list {
-			if r.isHTTPScoped() && r.matches(host, port) {
+			if r.IsHTTPScoped() && r.Matches(host, port) {
 				return true
 			}
 		}
 	}
 	for _, r := range s.grants {
-		if r.isActive(now) && r.isHTTPScoped() && r.matches(host, port) {
+		if r.IsActive(now) && r.IsHTTPScoped() && r.Matches(host, port) {
 			return true
 		}
 	}
@@ -223,7 +224,7 @@ func hasScopedRuleForHost(s *policySnapshot, host string, port int, now time.Tim
 
 func matchWholeHostRuleAt(rules []rule, host string, port int, now time.Time) (rule, bool) {
 	for _, r := range rules {
-		if r.isActive(now) && !r.isHTTPScoped() && r.matches(host, port) {
+		if r.IsActive(now) && !r.IsHTTPScoped() && r.Matches(host, port) {
 			return r, true
 		}
 	}
@@ -232,7 +233,7 @@ func matchWholeHostRuleAt(rules []rule, host string, port int, now time.Time) (r
 
 func matchScopedHTTPRuleAt(rules []rule, host string, port int, method, canonPath string, now time.Time) (rule, bool) {
 	for _, r := range rules {
-		if r.isActive(now) && r.isHTTPScoped() && r.matchesHTTP(host, port, method, canonPath) {
+		if r.IsActive(now) && r.IsHTTPScoped() && r.MatchesHTTP(host, port, method, canonPath) {
 			return r, true
 		}
 	}
@@ -265,35 +266,47 @@ func (e *Engine) DecideHTTP(req Request) Decision {
 	if r, ok := matchHTTPRule(s.locks, host, req.Port, method, canonPath); ok {
 		return Decision{
 			Action: ActionDeny,
-			Rule:   "lock:" + r.raw,
+			Rule:   "lock:" + r.Raw,
 			Why:    e.denyMethodHint(host, req.Port, method, canonPath, "denied by lock"),
 		}
 	}
 	if r, ok := matchHTTPRule(s.denies, host, req.Port, method, canonPath); ok {
 		return Decision{
 			Action: ActionDeny,
-			Rule:   "deny:" + r.raw,
+			Rule:   "deny:" + r.Raw,
 			Why:    e.denyMethodHint(host, req.Port, method, canonPath, "denied by policy"),
 		}
 	}
 	if s.isGatewayHost(host) {
 		return Decision{Action: ActionDeny, Rule: "gateway:" + host, Why: gatewayDirectDenyHint(host)}
 	}
+	addrs := e.addressPolicy()
+	if why, refused := checkLiteralIPRange(addrs, host, true, nil); refused {
+		return Decision{Action: ActionDeny, Rule: "range", Why: why}
+	}
 
 	// Explicit scoped allow or grant (naming a method or path) matches directly
 	// and can deliberately grant writes to a class-restricted host.
 	if r, ok := matchScopedHTTPRule(s.allows, host, req.Port, method, canonPath); ok {
-		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "allow:" + r.raw}
+		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "allow:" + r.Raw}
 	}
 	if r, ok := matchScopedHTTPRuleAt(s.grants, host, req.Port, method, canonPath, now); ok {
-		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "grant:" + r.raw}
+		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "grant:" + r.Raw}
 	}
 
 	// Otherwise check whether the host itself is permitted by an unscoped rule,
 	// agent host, preset or unknown=allow.
-	hostRule, hostAllowed := matchUnscopedHostAllow(s, host, req.Port, now)
+	hostRule, explicitIP, hostAllowed := matchUnscopedHostAllow(s, host, req.Port, now)
 	if !hostAllowed {
 		return e.decideHTTPUnallowedHost(s, host, req.Port, method, canonPath, now)
+	}
+	allowLAN := s.preset == PresetOpen && s.lan
+	var allowExp func(netip.Addr) bool
+	if explicitIP {
+		allowExp = func(netip.Addr) bool { return true }
+	}
+	if why, refused := checkLiteralIPRange(addrs, host, allowLAN, allowExp); refused {
+		return Decision{Action: ActionDeny, Rule: "range", Why: why}
 	}
 	if dec, denied := e.checkHTTPServiceAndClass(s, host, req.Port, method, canonPath); denied {
 		return dec
@@ -359,36 +372,36 @@ func (e *Engine) checkHTTPServiceAndClass(s *policySnapshot, host string, port i
 	return Decision{}, false
 }
 
-func matchUnscopedHostAllow(s *policySnapshot, host string, port int, now time.Time) (string, bool) {
+func matchUnscopedHostAllow(s *policySnapshot, host string, port int, now time.Time) (ruleName string, explicitIP, allowed bool) {
 	if r, ok := matchWholeHostRule(s.allows, host, port); ok {
-		return "allow:" + r.raw, true
+		return "allow:" + r.Raw, r.ExplicitIP, true
 	}
 	if r, ok := matchWholeHostRuleAt(s.grants, host, port, now); ok {
-		return "grant:" + r.raw, true
+		return "grant:" + r.Raw, r.ExplicitIP, true
 	}
 	if _, ok := matchWholeHostRule(s.agentRules, host, port); ok {
-		return "agent:" + s.agent, true
+		return "agent:" + s.agent, false, true
 	}
 	if s.preset == PresetOpen {
-		return "preset:open", true
+		return "preset:open", false, true
 	}
 	if _, ok := matchWholeHostRule(s.presetList, host, port); ok {
-		return "preset:" + string(s.preset), true
+		return "preset:" + string(s.preset), false, true
 	}
 	if s.unknown == UnknownAllow {
-		return "unknown:allow", true
+		return "unknown:allow", false, true
 	}
-	return "", false
+	return "", false, false
 }
 
 func hasScopedAllowForHost(s *policySnapshot, host string, port int, now time.Time) bool {
 	for _, r := range s.allows {
-		if r.isHTTPScoped() && r.matches(host, port) {
+		if r.IsHTTPScoped() && r.Matches(host, port) {
 			return true
 		}
 	}
 	for _, r := range s.grants {
-		if r.isActive(now) && r.isHTTPScoped() && r.matches(host, port) {
+		if r.IsActive(now) && r.IsHTTPScoped() && r.Matches(host, port) {
 			return true
 		}
 	}

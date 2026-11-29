@@ -170,10 +170,11 @@ Use `simstim policy` to inspect or change rules at any layer (run `simstim help 
   simstim policy ls --host my-vps --repo . --profile untrusted
   ```
 
-- **Check which rule decides a destination:**
+- **Check which rule decides a destination:** `policy check` runs the same decision code as the egress process, including layer-1 refused address ranges (printing `rule=range`, the reason such as `IPv4 link-local and cloud metadata (RFC 3927)` and `layer=built-in`) and direct gateway-only model API hosts (`rule=gateway:<host>`). Offline checks (`--host`, `--repo`, `--profile`, `--all`) note when an IP address still depends on the host's own network interfaces; pass `--in <host>/<session>` to ask the session's egress process directly:
 
   ```sh
   simstim policy check api.stripe.com --in my-vps/auth-fix
+  simstim policy check 169.254.169.254 --host my-vps
   simstim policy check api.stripe.com --host my-vps --repo . --profile untrusted
   ```
 

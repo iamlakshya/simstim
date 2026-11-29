@@ -605,3 +605,104 @@ sandbox.wall = "microvm"
 		t.Fatalf("locked sandbox.wall override: code=%d stderr=%q, want exit 5 policy_locked", code, errOut)
 	}
 }
+
+func TestPolicyCheckRefusedRangesGatewayAndLiveInSession(t *testing.T) {
+	t.Run("offline refused ranges, gateway hosts and host-interface note", func(t *testing.T) {
+		hosttest.New(t)
+		writeConfigFiles(t, "", `
+[[host]]
+name = "ha"
+ssh = "dev@ha"
+`)
+		// Cloud metadata refused under default open preset with rule=range, layer=built-in and reason.
+		out, errOut, code := mainRun(t, "policy", "check", "169.254.169.254", "--host", "ha")
+		if code != 0 || errOut != "" {
+			t.Fatalf("policy check metadata: code=%d stdout=%q stderr=%q", code, out, errOut)
+		}
+		for _, want := range []string{"deny", "169.254.169.254", "rule=range", "layer=built-in", "IPv4 link-local and cloud metadata (RFC 3927)"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("policy check metadata missing %q:\n%s", want, out)
+			}
+		}
+
+		// Loopback refused with RFC 1122 reason.
+		out, errOut, code = mainRun(t, "policy", "check", "127.0.0.1", "--host", "ha")
+		if code != 0 || errOut != "" || !strings.Contains(out, "rule=range") || !strings.Contains(out, "IPv4 loopback (RFC 1122)") || !strings.Contains(out, "layer=built-in") {
+			t.Fatalf("policy check 127.0.0.1: code=%d stdout=%q stderr=%q", code, out, errOut)
+		}
+
+		// Direct model API host refused as gateway-only even with --agent claude under open.
+		out, errOut, code = mainRun(t, "policy", "check", "api.anthropic.com", "--host", "ha", "--agent", "claude")
+		if code != 0 || errOut != "" || !strings.Contains(out, "deny") || !strings.Contains(out, "rule=gateway:api.anthropic.com") || !strings.Contains(out, "layer=built-in") {
+			t.Fatalf("policy check api.anthropic.com: code=%d stdout=%q stderr=%q", code, out, errOut)
+		}
+
+		// Allowed IP offline notes that --in <host>/<session> checks the host's own interface addresses.
+		lanIP := netip.AddrFrom4([4]byte{10, 128, 0, 5}).String()
+		out, errOut, code = mainRun(t, "policy", "check", lanIP, "--host", "ha")
+		if code != 0 || errOut != "" || !strings.Contains(out, "allow") || !strings.Contains(out, "--in <host>/<session>") {
+			t.Fatalf("policy check offline LAN IP: code=%d stdout=%q stderr=%q", code, out, errOut)
+		}
+	})
+
+	t.Run("--in asks the session egress process via policy.check", func(t *testing.T) {
+		lanIP := netip.AddrFrom4([4]byte{10, 128, 0, 5}).String()
+		walled := client.Session{
+			ID: "abcdefgh", Name: "auth-fix", Agent: "claude", Cwd: "/work/app",
+			State: api.StateWorking, Alive: true,
+			Wall: &api.WallInfo{Level: "process", Driver: "process"},
+		}
+		_, tr := withFake(t, []client.Session{walled})
+		tr.Features = append(tr.Features, api.FeaturePolicy, api.FeaturePolicyCheck)
+		if err := saveHost(t.Context(), client.Host{Name: "box", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}); err != nil {
+			t.Fatal(err)
+		}
+		tr.Answers = map[string]any{
+			"policy.check": api.PolicyDecision{
+				Action: "deny",
+				Door:   "net",
+				Target: lanIP,
+				Rule:   "range",
+				Layer:  "built-in",
+				Reason: "host's own address",
+			},
+		}
+		out, errOut, code := mainRun(t, "policy", "check", lanIP, "--in", "box/auth-fix")
+		if code != 0 || errOut != "" {
+			t.Fatalf("policy check --in: code=%d stdout=%q stderr=%q", code, out, errOut)
+		}
+		for _, want := range []string{"deny", lanIP, "rule=range", "layer=built-in", "host's own address"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("policy check --in missing %q:\n%s", want, out)
+			}
+		}
+		if strings.Contains(out, "note:") {
+			t.Errorf("live --in check should not print offline note:\n%s", out)
+		}
+	})
+
+	t.Run("--in falls back cleanly when helper lacks policy.check", func(t *testing.T) {
+		walled := client.Session{
+			ID: "abcdefgh", Name: "auth-fix", Agent: "claude", Cwd: "/work/app",
+			State: api.StateWorking, Alive: true,
+			Wall: &api.WallInfo{Level: "process", Driver: "process"},
+		}
+		_, tr := withFake(t, []client.Session{walled})
+		tr.Features = append(tr.Features, api.FeaturePolicy)
+		if err := saveHost(t.Context(), client.Host{Name: "box", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}); err != nil {
+			t.Fatal(err)
+		}
+		tr.Answers = map[string]any{
+			"policy.ls": api.PolicySnapshot{
+				Version: api.PolicySnapshotVersion,
+				Agent:   "claude",
+				Preset:  "open",
+				Unknown: "deny",
+			},
+		}
+		out, errOut, code := mainRun(t, "policy", "check", "169.254.169.254", "--in", "box/auth-fix")
+		if code != 0 || errOut != "" || !strings.Contains(out, "rule=range") || !strings.Contains(out, "RFC 3927") {
+			t.Fatalf("policy check --in fallback: code=%d stdout=%q stderr=%q", code, out, errOut)
+		}
+	})
+}

@@ -380,30 +380,7 @@ func parseIPOrCIDR(s string) (netip.Prefix, bool, error) {
 }
 
 func parseCIDRPrefix(s string) (netip.Prefix, error) {
-	if pfx, err := netip.ParsePrefix(s); err == nil {
-		return pfx.Masked(), nil
-	}
-	// Accept short IPv4 CIDR forms such as "10/8" or "192.168/16".
-	ipPart, bitsStr, ok := strings.Cut(s, "/")
-	if !ok || strings.Contains(ipPart, ":") {
-		return netip.Prefix{}, &TargetError{
-			Code:    "bad_rule",
-			Message: fmt.Sprintf("invalid CIDR prefix %q", s),
-			Hint:    "Use CIDR notation such as 203.0.113.0/24.",
-		}
-	}
-	octets := strings.Split(ipPart, ".")
-	if len(octets) < 1 || len(octets) > 4 {
-		return netip.Prefix{}, &TargetError{
-			Code:    "bad_rule",
-			Message: fmt.Sprintf("invalid CIDR prefix %q", s),
-			Hint:    "Use CIDR notation such as 203.0.113.0/24.",
-		}
-	}
-	for len(octets) < 4 {
-		octets = append(octets, "0")
-	}
-	pfx, err := netip.ParsePrefix(strings.Join(octets, ".") + "/" + bitsStr)
+	pfx, err := ParseCIDR(s)
 	if err != nil {
 		return netip.Prefix{}, &TargetError{
 			Code:    "bad_rule",
@@ -411,7 +388,7 @@ func parseCIDRPrefix(s string) (netip.Prefix, error) {
 			Hint:    "Use CIDR notation such as 203.0.113.0/24.",
 		}
 	}
-	return pfx.Masked(), nil
+	return pfx, nil
 }
 
 var privatePrefixes = []netip.Prefix{

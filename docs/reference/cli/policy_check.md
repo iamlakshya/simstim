@@ -10,12 +10,13 @@ Show which rule and layer decide a target.
 simstim policy check [<door>] <target> [flags]
 ```
 
-Evaluates a destination or door target against a session (`--in`) or a merged set of config layers (`--host`, `--repo`, `--profile`, `--all`) and prints the deciding rule and layer, or the unknown action when no rule matches.
+Evaluates a destination or door target against a session (`--in`) or a merged set of config layers (`--host`, `--repo`, `--profile`, `--all`) and prints the deciding rule and layer, including refused address ranges and gateway-only model hosts, or the unknown action when no rule matches. Pass `--in` &lt;host&gt;/&lt;session&gt; to ask the session's egress process directly, including checks against the host's own interface addresses.
 
 ## Examples
 
 ```sh
 simstim policy check api.stripe.com --in my-vps/auth-fix
+simstim policy check 169.254.169.254 --host my-vps
 simstim policy check api.stripe.com --host my-vps --profile untrusted
 simstim policy check pastebin.com --all --json
 ```

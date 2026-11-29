@@ -10,8 +10,9 @@ import (
 
 // Network policy and hold defaults (isolation spec 7.2 and 8.3).
 const (
-	FeaturePolicy    = "policy"
-	FeaturePolicyLog = "policy.log"
+	FeaturePolicy      = "policy"
+	FeaturePolicyCheck = "policy.check"
+	FeaturePolicyLog   = "policy.log"
 
 	DefaultSandboxPreset  = "open"
 	DefaultNetworkLAN     = true
@@ -147,6 +148,7 @@ type PolicySnapshot struct {
 	Agent        string            `json:"agent,omitempty"`
 	Level        string            `json:"level,omitempty"`
 	Preset       string            `json:"preset,omitempty"`
+	LAN          *bool             `json:"lan,omitempty"`
 	Unknown      string            `json:"unknown,omitempty"`
 	Profile      string            `json:"profile,omitempty"`
 	Repo         string            `json:"repo,omitempty"`
@@ -168,6 +170,30 @@ type PolicySnapshot struct {
 // PolicyListArgs requests a session's merged policy and held requests.
 type PolicyListArgs struct {
 	ID string `json:"id"`
+}
+
+// PolicyCheckArgs asks a session's egress process (or host manifest when
+// stopped) which rule and layer decide a target.
+type PolicyCheckArgs struct {
+	ID     string `json:"id"`
+	Door   string `json:"door,omitempty"`
+	Target string `json:"target"`
+	Agent  string `json:"agent,omitempty"`
+}
+
+// PolicyDecision is the result of evaluating a target against a policy.
+// Both policy check and the egress process return this shape.
+type PolicyDecision struct {
+	Action    string `json:"action"` // "allow", "deny", "ask", "classify"
+	Door      string `json:"door"`
+	Target    string `json:"target"`
+	RuleID    string `json:"rule_id,omitempty"`
+	Rule      string `json:"rule,omitempty"`
+	Layer     string `json:"layer"`
+	Reason    string `json:"reason"`
+	Note      string `json:"note,omitempty"`
+	Locked    bool   `json:"locked,omitempty"`
+	IsUnknown bool   `json:"is_unknown,omitempty"`
 }
 
 // PolicyAddArgs adds a live allow or deny rule on a running session.

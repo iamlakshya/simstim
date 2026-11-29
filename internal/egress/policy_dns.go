@@ -23,7 +23,7 @@ func (e *Engine) AllowExplicitIP(addr netip.Addr, port int) bool {
 	now := e.now()
 	for _, list := range [][]rule{s.allows, s.grants} {
 		for _, r := range list {
-			if r.explicitIP && r.isActive(now) && r.matches(host, port) {
+			if r.ExplicitIP && r.IsActive(now) && r.Matches(host, port) {
 				return true
 			}
 		}
@@ -61,21 +61,12 @@ func (e *Engine) DenyResolvedIP(addr netip.Addr, port int) bool {
 	return false
 }
 
-func matchActiveRule(list []rule, host string, port int, now time.Time) (rule, bool) {
-	for _, r := range list {
-		if r.isActive(now) && r.matches(host, port) {
-			return r, true
-		}
-	}
-	return rule{}, false
-}
-
 func matchActiveAllowedHost(s *policySnapshot, list []rule, host string, now time.Time) (rule, bool) {
 	for _, r := range list {
-		if !r.isActive(now) || !r.matchesHost(host) {
+		if !r.IsActive(now) || !r.MatchesHost(host) {
 			continue
 		}
-		port := r.port
+		port := r.Port
 		if port == 0 {
 			port = 443
 		}
@@ -100,19 +91,19 @@ func (e *Engine) DecideDNS(rawHost string) Decision {
 	}
 	s := e.snap.Load()
 	if r, ok := matchHostOnlyDeny(s.locks, host); ok {
-		return Decision{Action: ActionDeny, Rule: "lock:" + r.raw, Why: "denied by lock"}
+		return Decision{Action: ActionDeny, Rule: "lock:" + r.Raw, Why: "denied by lock"}
 	}
 	if r, ok := matchHostOnlyDeny(s.denies, host); ok {
-		return Decision{Action: ActionDeny, Rule: "deny:" + r.raw, Why: "denied by policy"}
+		return Decision{Action: ActionDeny, Rule: "deny:" + r.Raw, Why: "denied by policy"}
 	}
 	if s.isGatewayHost(host) {
 		return Decision{Action: ActionDeny, Rule: "gateway:" + host, Why: "model host uses gateway route"}
 	}
 	if r, ok := matchAllowedHost(s, s.allows, host); ok {
-		return Decision{Action: ActionAllow, Rule: "allow:" + r.raw}
+		return Decision{Action: ActionAllow, Rule: "allow:" + r.Raw}
 	}
 	if r, ok := matchActiveAllowedHost(s, s.grants, host, e.now()); ok {
-		return Decision{Action: ActionAllow, Rule: "grant:" + r.raw}
+		return Decision{Action: ActionAllow, Rule: "grant:" + r.Raw}
 	}
 	if _, ok := matchAllowedHost(s, s.agentRules, host); ok {
 		return Decision{Action: ActionAllow, Rule: "agent:" + s.agent}
