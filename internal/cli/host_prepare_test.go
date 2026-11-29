@@ -56,7 +56,7 @@ func TestHostAddPrepareMicroVMAndNonKVM(t *testing.T) {
 			"Agents:",
 			"✓ Claude Code      ",
 			", fetched on first use",
-			"kvmbox is ready. Floor: microvm, room for 13 sandboxes of 4 GiB.",
+			"kvmbox is ready. Floor: microvm, room for 13 sandboxes of 4 GiB. Start a session with `" + brand.Name + " run --host kvmbox claude`, or run `" + brand.Name + "`.",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q:\n%s", want, out)
@@ -484,5 +484,46 @@ func TestHostAddRootStepFlagCompletion(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("__complete host add --root-step missing %q in:\n%s", want, out)
 		}
+	}
+}
+
+func TestHostAddReadySummaryNamesRunHost(t *testing.T) {
+	cases := []struct {
+		name string
+		host string
+		out  prepareOutcome
+		want string
+	}{
+		{
+			name: "with floor and room",
+			host: "kvmbox",
+			out:  prepareOutcome{attempted: true, floor: api.LevelMicroVM, memForSessions: 12 << 30},
+			want: "Start a session with `" + brand.Name + " run --host kvmbox claude`, or run `" + brand.Name + "`.",
+		},
+		{
+			name: "with floor and no room",
+			host: "hb",
+			out:  prepareOutcome{attempted: true, floor: api.LevelGVisor},
+			want: "Start a session with `" + brand.Name + " run --host hb claude`, or run `" + brand.Name + "`.",
+		},
+		{
+			name: "without floor quotes host name",
+			host: "my box",
+			out:  prepareOutcome{},
+			want: "Start a session with `" + brand.Name + " run --host 'my box' claude`, or run `" + brand.Name + "`.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var b bytes.Buffer
+			printHostAddReadySummary(&b, client.Host{Name: tc.host}, tc.out)
+			got := b.String()
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("ready summary = %q, want substring %q", got, tc.want)
+			}
+			if strings.Contains(got, "new "+tc.host+" --agent") {
+				t.Errorf("ready summary still mentions old new --agent form: %q", got)
+			}
+		})
 	}
 }

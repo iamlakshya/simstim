@@ -86,10 +86,10 @@ func loginAgent(kind, host string) (agents.Agent, error) {
 		return a, err
 	}
 	if a.Setup == nil || len(a.Setup.LoginEnv) == 0 {
-		hint := brand.Name + " new <host> --agent " + a.Kind
+		hint := brand.Name + " run --host <host> " + a.Kind
 		switch {
 		case client.ValidHostName(host):
-			hint = brand.Name + " new " + shellWord(host) + " --agent " + a.Kind
+			hint = brand.Name + " run --host " + shellWord(host) + " " + a.Kind
 		case host != "":
 			hint = brand.Name + " host ls"
 		}

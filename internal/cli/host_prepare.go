@@ -332,6 +332,7 @@ func printHostAddReadySummary(w io.Writer, h client.Host, out prepareOutcome) {
 			h.Name, brand.Name, client.ShellQuote(h.Name), brand.Name)
 		return
 	}
+	hostArg := shellWord(h.Name)
 	if out.attempted && out.floor != "" {
 		room := out.memForSessions / (4 << 30)
 		if room > 0 {
@@ -339,14 +340,14 @@ func printHostAddReadySummary(w io.Writer, h client.Host, out prepareOutcome) {
 			if room == 1 {
 				unit = "sandbox"
 			}
-			fmt.Fprintf(w, "\n%s is ready. Floor: %s, room for %d %s of 4 GiB. Start a session with `%s new %s --agent claude`, or run `%s`.\n",
-				h.Name, out.floor, room, unit, brand.Name, h.Name, brand.Name)
+			fmt.Fprintf(w, "\n%s is ready. Floor: %s, room for %d %s of 4 GiB. Start a session with `%s run --host %s claude`, or run `%s`.\n",
+				h.Name, out.floor, room, unit, brand.Name, hostArg, brand.Name)
 			return
 		}
-		fmt.Fprintf(w, "\n%s is ready. Floor: %s. Start a session with `%s new %s --agent claude`, or run `%s`.\n",
-			h.Name, out.floor, brand.Name, h.Name, brand.Name)
+		fmt.Fprintf(w, "\n%s is ready. Floor: %s. Start a session with `%s run --host %s claude`, or run `%s`.\n",
+			h.Name, out.floor, brand.Name, hostArg, brand.Name)
 		return
 	}
-	fmt.Fprintf(w, "\n%s is ready. Start a session with `%s new %s --agent claude`, or run `%s`.\n",
-		h.Name, brand.Name, h.Name, brand.Name)
+	fmt.Fprintf(w, "\n%s is ready. Start a session with `%s run --host %s claude`, or run `%s`.\n",
+		h.Name, brand.Name, hostArg, brand.Name)
 }

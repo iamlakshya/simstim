@@ -39,7 +39,7 @@ simstim reaches the VM through the system `ssh` and Lima's own generated `ssh.co
 <!-- test: help (requires a created Mac host) -->
 ```sh
 simstim agents install claude mac
-simstim new mac --agent claude
+simstim run --host mac claude
 ```
 
 Configure a Claude token (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` or `ANTHROPIC_API_KEY`) under `[secrets]` in `config.toml`, or sign Codex in on the host with `simstim agents login codex mac` ([pass secrets](secrets.md#bound-secrets-in-a-sandbox)). Press `Ctrl+\` to detach and leave the session running inside the VM, then attach again with `simstim attach`.

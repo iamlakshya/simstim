@@ -50,9 +50,9 @@ func (r HostAgentsReport) FirstAgent() string {
 // FirstSession returns the suggested command to start the first session on host.
 func (r HostAgentsReport) FirstSession(host string) string {
 	if a := r.FirstAgent(); a != "" {
-		return fmt.Sprintf("%s new %s --agent %s", brand.Name, host, a)
+		return fmt.Sprintf("%s run --host %s %s", brand.Name, client.ShellWord(host), a)
 	}
-	return fmt.Sprintf("%s new %s", brand.Name, host)
+	return fmt.Sprintf("%s new %s", brand.Name, client.ShellWord(host))
 }
 
 // IsWalledFloor reports whether floor names a sandbox wall above none

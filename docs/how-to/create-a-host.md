@@ -36,7 +36,7 @@ What `host create lima dev` does:
 
 1. Makes the VM `simstim-dev` with 2 CPUs, 4 GiB of memory and a 40 GiB disk that grows as it fills. Change them with `--cpus`, `--memory` (such as `8G`) and `--disk` (such as `80G`; bare whole numbers still work as GiB and warn). The VM is made with Lima's `--plain`, so it cannot see your home folder, and its ports are not forwarded to your machine. At create time, a system provisioning script installs `bubblewrap`, loads Ubuntu's `bwrap-userns-restrict` AppArmor profile and adds the VM user to the `kvm` group, so `process` walls work out of the box (`wall_floor = "process"`).
 2. Installs the helper, turns on linger, pins the host's wall floor and sets up idle stop. The first time, with the image download, this took about a minute on an Apple silicon Mac.
-3. Ready for agents: install them with `simstim agents install claude dev` (or `simstim setup --host dev`), then start a walled session with `simstim new dev --agent claude`.
+3. Ready for agents: install them with `simstim agents install claude dev` (or `simstim setup --host dev`), then start a walled session with `simstim run --host dev claude`.
 
 simstim reaches the VM with the system `ssh` and Lima's generated `ssh.config`, which its own generated config includes. Your `~/.ssh/config` is never changed.
 

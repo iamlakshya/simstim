@@ -126,7 +126,7 @@ func TestGuideFromTheWelcome(t *testing.T) {
 		t.Fatalf("after the login: %v %+v", w.step, w.act)
 	}
 	out := plainScreen(hs.m)
-	if !strings.Contains(out, "vm is set up") || !strings.Contains(out, brand.Name+" new vm --agent codex") {
+	if !strings.Contains(out, "vm is set up") || !strings.Contains(out, brand.Name+" run --host vm codex") {
 		t.Fatalf("summary:\n%s", out)
 	}
 	hs.key("enter")

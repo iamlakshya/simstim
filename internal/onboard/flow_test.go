@@ -111,7 +111,7 @@ func TestFlowInstallsThenLogins(t *testing.T) {
 	if got := log.Lines(); !slices.Equal(got, want) {
 		t.Fatalf("log = %q, want %q", got, want)
 	}
-	if got := f.FirstSession(); got != brand.Name+" new box --agent claude" {
+	if got := f.FirstSession(); got != brand.Name+" run --host box claude" {
 		t.Fatalf("first session = %q", got)
 	}
 	var shown []string
@@ -144,7 +144,7 @@ func TestFlowSkipStopAndNoLogin(t *testing.T) {
 	if a := g.Next(); a.Kind != ActDone {
 		t.Fatalf("NoLogin offered %+v", a)
 	}
-	if got := g.FirstSession(); got != brand.Name+" new box --agent claude" {
+	if got := g.FirstSession(); got != brand.Name+" run --host box claude" {
 		t.Fatalf("first session = %q", got)
 	}
 	if got := NewFlow("box", nil, nil).FirstSession(); got != brand.Name+" new box" {
@@ -263,8 +263,11 @@ func TestHostAgentsWalledAndUnwalled(t *testing.T) {
 		if byKind["opencode"].State == "" || !strings.HasSuffix(byKind["opencode"].State, ", fetched on first use") {
 			t.Errorf("%s opencode (older helper fallback) = %q", floor, byKind["opencode"].State)
 		}
-		if got := rep.FirstSession("hb"); got != brand.Name+" new hb --agent claude" {
+		if got := rep.FirstSession("hb"); got != brand.Name+" run --host hb claude" {
 			t.Errorf("%s FirstSession = %q", floor, got)
+		}
+		if got := rep.FirstSession("my box"); got != brand.Name+" run --host 'my box' claude" {
+			t.Errorf("%s FirstSession quoted = %q", floor, got)
 		}
 	}
 

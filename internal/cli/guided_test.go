@@ -143,7 +143,7 @@ func TestSetupWithFlags(t *testing.T) {
 		"[x] Claude Code", "[x] Codex", "To install: Codex.",
 		"Codex (1 of 1), with its vendor's installer",
 		"Done. box is ready.", "! Codex", "Try: " + brand.Name + " agents login codex box",
-		brand.Name + " new box --agent claude",
+		brand.Name + " run --host box claude",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, out)
@@ -351,7 +351,7 @@ func TestSetupOnWalledHostReportsPinnedReleases(t *testing.T) {
 			"✓ Claude Code      2.1.326, cached",
 			"✓ Codex            0.172.0, fetched on first use",
 			"Done. hb is ready. Floor: gvisor.",
-			brand.Name + " new hb --agent claude",
+			brand.Name + " run --host hb claude",
 		} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("missing %q in:\n%s", want, out)

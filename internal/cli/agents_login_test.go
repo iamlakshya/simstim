@@ -76,8 +76,8 @@ func TestAgentsLoginAgentErrors(t *testing.T) {
 	}{
 		{[]string{"agents", "login", "cluade", "box"}, 3, []string{`there is no agent called "cluade"`, `Did you mean "claude"?`, "Try: " + brand.Name + " agents login claude box\n"}},
 		{[]string{"agents", "login", "aider", "box"}, 2, []string{"aider has no login of its own. It reads ANTHROPIC_API_KEY or OPENAI_API_KEY.", "Try: Add the key under [secrets] in config.toml, and pass it with --secret.\n"}},
-		{[]string{"agents", "login", "shell", "box"}, 2, []string{"shell has no login of its own, and needs none.", "Try: " + brand.Name + " new box --agent shell\n"}},
-		{[]string{"agents", "login", "shell"}, 2, []string{"shell has no login of its own, and needs none.", "Try: " + brand.Name + " new <host> --agent shell\n"}},
+		{[]string{"agents", "login", "shell", "box"}, 2, []string{"shell has no login of its own, and needs none.", "Try: " + brand.Name + " run --host box shell\n"}},
+		{[]string{"agents", "login", "shell"}, 2, []string{"shell has no login of its own, and needs none.", "Try: " + brand.Name + " run --host <host> shell\n"}},
 		{[]string{"agents", "login", "shell", "bad host"}, 2, []string{"shell has no login of its own, and needs none.", "Try: " + brand.Name + " host ls\n"}},
 	} {
 		got, code := lineErr(t, c.args...)

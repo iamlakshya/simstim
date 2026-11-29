@@ -31,6 +31,6 @@
       → simstim agents install antigravity pi
 
     Start your first session:
-      simstim new pi --agent claude
+      simstim run --host pi claude
 
     enter start a session   esc close

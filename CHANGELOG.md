@@ -82,6 +82,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- Updated start-a-session hints in `host add`, `setup`, `agents login`, the launcher's add-host wizard and the host-creation guides to suggest `simstim run --host <host> <agent>` instead of `simstim new <host> --agent <agent>` ([decision 0063](docs/contributing/decisions/0063-run-is-a-session-verb.md)).
 - Defined every client-to-host bridge operation name, feature gate, streaming flag, session scope and wire type in one typed table in `internal/api` (`BridgeOps`), driving both the client callers and the host bridge handlers, streaming dispatch and in-session guard ([decision 0066](docs/contributing/decisions/0066-one-core-thin-adapters.md), [architecture](docs/explanation/architecture.md#22-host-simstim-host-and-simstim-vt)).
 - `just repro` now also builds the guest kernel and the tools image twice, and checks that the two builds match ([releasing](docs/contributing/releasing.md), [testing](docs/contributing/testing.md)).
 - Moved the compiled-in Cloud Hypervisor, Firecracker, Kata guest kernel and gVisor runtime pins, together with Ubuntu's bubblewrap AppArmor setup command and provisioning script, into a pure standard-library leaf package (`internal/wallpins`), so the client binary no longer links host wall drivers or `internal/jail` ([architecture](docs/explanation/architecture.md#25-walled-sessions-supervisor-walls-egress-and-guest-init), [decision 0066](docs/contributing/decisions/0066-one-core-thin-adapters.md)).

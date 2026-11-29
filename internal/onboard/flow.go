@@ -332,9 +332,9 @@ func (f *Flow) FirstAgent() string {
 // with FirstAgent.
 func (f *Flow) FirstSession() string {
 	if a := f.FirstAgent(); a != "" {
-		return fmt.Sprintf("%s new %s --agent %s", brand.Name, f.Host, a)
+		return fmt.Sprintf("%s run --host %s %s", brand.Name, client.ShellWord(f.Host), a)
 	}
-	return fmt.Sprintf("%s new %s", brand.Name, f.Host)
+	return fmt.Sprintf("%s new %s", brand.Name, client.ShellWord(f.Host))
 }
 
 // InstallArgs start an agent's official installer in a session named
