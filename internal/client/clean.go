@@ -330,7 +330,7 @@ func CleanKernelBugs(list []api.KernelBugResult) []api.KernelBugResult {
 // CleanHostInfo cleans every string of a host's doctor report, to draw.
 func CleanHostInfo(i HostInfo) HostInfo {
 	i.Hostname, i.OS, i.Arch = CleanLine(i.Hostname), CleanLine(i.OS), CleanLine(i.Arch)
-	i.Kernel, i.Distro, i.Version, i.User = CleanLine(i.Kernel), CleanLine(i.Distro), CleanLine(i.Version), CleanLine(i.User)
+	i.Kernel, i.Distro, i.Version, i.User, i.Route = CleanLine(i.Kernel), CleanLine(i.Distro), CleanLine(i.Version), CleanLine(i.User), CleanLine(i.Route)
 	i.Agents = cleanMap(i.Agents, CleanPath)
 	i.AgentVersions = cleanMap(i.AgentVersions, CleanLine)
 	i.Checks = CleanChecks(i.Checks)

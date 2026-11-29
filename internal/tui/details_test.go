@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -48,6 +50,99 @@ func TestDetailsSheetUsesSharedHostDetails(t *testing.T) {
 	hostsText := ansi.Strip(hs.m.hostDetail(hs.m.hostByName("box"), 120))
 	if !strings.Contains(hostsText, "trusted") {
 		t.Errorf("launcher host detail lacks trust status: %q", hostsText)
+	}
+}
+
+func TestHostDetailAndSheetShowRoute(t *testing.T) {
+	for _, route := range []string{"direct", "jump via jump-box", "proxy command", "tailnet"} {
+		t.Run(route, func(t *testing.T) {
+			h := client.Host{Name: "box", SSH: "box", Trusted: true}
+			info := client.HostInfo{
+				Distro: "Debian GNU/Linux 13",
+				OS:     "linux",
+				Arch:   "amd64",
+				CPUs:   4,
+				Route:  route,
+			}
+			be := newFakeBackend()
+			be.hosts = []client.Host{h}
+			be.state["box"] = &fakeHost{info: info}
+			hs := newHarness(t, be, 120, 40)
+
+			hostsLine := ansi.Strip(hs.m.hostDetail(hs.m.hostByName("box"), 120))
+			if !strings.Contains(hostsLine, route) {
+				t.Errorf("hostDetail(%q) = %q, want route word", route, hostsLine)
+			}
+
+			sheetText := ansi.Strip((&details{host: "box"}).view(hs.m))
+			if !strings.Contains(sheetText, "("+route+")") {
+				t.Errorf("details sheet for %q missing route:\n%s", route, sheetText)
+			}
+
+			// routeMsg updates the host's route via Model.Update even before doctor completes.
+			hc := hs.m.hostByName("box")
+			hc.info = nil
+			hs.m.Update(routeMsg{name: "box", gen: hc.gen, route: route})
+			offlineLine := ansi.Strip(hs.m.hostDetail(hc, 120))
+			if !strings.Contains(offlineLine, route) {
+				t.Errorf("offline hostDetail(%q) = %q, want route word", route, offlineLine)
+			}
+		})
+	}
+}
+
+type routeFakeBackend struct {
+	*fakeBackend
+	routes map[string]string
+}
+
+func (b *routeFakeBackend) HostRoute(_ context.Context, h client.Host) string {
+	return b.routes[h.Name]
+}
+
+// Verify the full Bubble Tea dispatch path: a Backend implementing routeResolver
+// produces routeMsg during Init/dial, Model.Update routes it to onConn, and both
+// the host detail line and host details sheet display the resolved route even
+// when doctor leaves HostInfo.Route empty.
+func TestRouteResolverEndToEndThroughUpdate(t *testing.T) {
+	base := newFakeBackend()
+	h := client.Host{Name: "natbox", SSH: "natbox", Trusted: true}
+	base.hosts = []client.Host{h}
+	base.state["natbox"] = &fakeHost{
+		info: client.HostInfo{
+			Distro: "Debian GNU/Linux 13",
+			OS:     "linux",
+			Arch:   "amd64",
+			CPUs:   4,
+			// Intentionally empty Route: the remote helper's doctor RPC does not set it.
+		},
+	}
+	be := &routeFakeBackend{
+		fakeBackend: base,
+		routes:      map[string]string{"natbox": "jump via jump-box"},
+	}
+
+	hs := &harness{t: t, be: base, clock: now, results: make(chan tea.Msg, 4096)}
+	m := New(context.Background(), be, Options{Now: func() time.Time { return hs.clock }})
+	m.after = func(d time.Duration, msg tea.Msg) tea.Cmd {
+		return func() tea.Msg { return timerMsg{d, msg} }
+	}
+	hs.m = m
+	t.Cleanup(m.Close)
+	hs.send(tea.WindowSizeMsg{Width: 120, Height: 40})
+	hs.do(m.Init())
+
+	hc := hs.m.hostByName("natbox")
+	if hc == nil || hc.route != "jump via jump-box" {
+		t.Fatalf("resolved route on hostConn = %+v, want %q", hc, "jump via jump-box")
+	}
+	hostsLine := ansi.Strip(hs.m.hostDetail(hc, 120))
+	if !strings.Contains(hostsLine, "jump via jump-box") {
+		t.Errorf("hostDetail missing resolved route: %q", hostsLine)
+	}
+	sheetText := ansi.Strip((&details{host: "natbox"}).view(hs.m))
+	if !strings.Contains(sheetText, "(jump via jump-box)") {
+		t.Errorf("details sheet missing resolved route:\n%s", sheetText)
 	}
 }
 

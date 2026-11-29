@@ -26,6 +26,11 @@ func (m *Model) onConn(msg tea.Msg) tea.Cmd {
 		return m.onLatency(msg)
 	case doctorMsg:
 		return m.onDoctor(msg)
+	case routeMsg:
+		if h := m.hostByName(msg.name); h != nil && h.gen == msg.gen {
+			h.route = msg.route
+		}
+		return nil
 	case refreshTickMsg:
 		return m.onRefreshTick()
 	case latencyTickMsg:

@@ -7,6 +7,7 @@ One task per page. New here? Start with [getting started](../tutorials/getting-s
 | Guide | Task |
 | --- | --- |
 | [Add a host](add-a-host.md) | Connect any host you can reach with SSH, with the guided setup or by hand |
+| [Reach a host behind NAT](reach-a-host-behind-nat.md) | Reach office, home or borrowed machines with Tailscale, `ProxyJump` or a hardened reverse tunnel |
 | [Use a Mac as a host](a-mac-as-a-host.md) | Run sessions on this Mac in a pinned Lima VM with `limactl autostart` |
 | [Create a host](create-a-host.md) | Make a host in one step: a local Lima VM, a Docker container for testing, or an E2B sandbox |
 | [Sandboxes](sandboxes.md) | Choose wall levels, pin a host's floor, install gVisor or microVM runtimes, and set caches, sizes and seeds |

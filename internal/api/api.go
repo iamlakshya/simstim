@@ -419,6 +419,7 @@ type HostInfo struct {
 	DiskFree  int64             `json:"disk_free"`
 	Version   string            `json:"version"`
 	User      string            `json:"user"`
+	Route     string            `json:"route,omitempty"` // SSH route from `ssh -G` (spec 14.13)
 	Agents    map[string]string `json:"agents"`
 	Checks    []Check           `json:"checks"`
 	MemoryMax int64             `json:"memory_max"`

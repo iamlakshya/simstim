@@ -38,6 +38,7 @@ type hostConn struct {
 	seenAt    time.Time
 	rtts      rttWindow // the round trips of the last minute (rtt.go)
 	rtt       rttSpread // their spread, as the launcher shows it
+	route     string    // resolved SSH route from `ssh -G` (spec 14.13)
 	info      *client.HostInfo
 	backoff   time.Duration
 	listing   bool
@@ -51,6 +52,18 @@ type hostConn struct {
 func (h *hostConn) name() string { return h.host.Name }
 
 func (h *hostConn) online() bool { return h.status == stOnline && h.conn != nil }
+
+// routeText returns the host's cleaned SSH route label for the launcher's
+// details line ("direct", "jump via <alias>", "proxy command" or "tailnet").
+func (h *hostConn) routeText() string {
+	if h.route != "" {
+		return api.CleanText(h.route, 200)
+	}
+	if h.info != nil && h.info.Route != "" {
+		return api.CleanText(h.info.Route, 200)
+	}
+	return ""
+}
 
 // Messages from the connection commands.
 type (
@@ -86,6 +99,11 @@ type (
 		info client.HostInfo
 		err  error
 	}
+	routeMsg struct {
+		name  string
+		gen   int
+		route string
+	}
 	refreshTickMsg struct{}
 	latencyTickMsg struct{}
 )
@@ -106,7 +124,7 @@ func (m *Model) dial(h *hostConn) tea.Cmd {
 	h.listing, h.pinging, h.doctoring = false, false, false
 	h.rtts, h.rtt = nil, rttSpread{} // a new connection starts its own round trips
 	gen, host, be, set := h.gen, h.host, m.be, m.conns
-	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
+	dialCmd := m.bgCmd(func(bgCtx context.Context) tea.Msg {
 		dctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
 		defer cancel()
 		c, err := dialClean(dctx, be, host)
@@ -117,6 +135,23 @@ func (m *Model) dial(h *hostConn) tea.Cmd {
 			}
 		}
 		return dialledMsg{name: host.Name, gen: gen, conn: c, err: err}
+	})
+	if routeCmd := m.resolveRoute(h); routeCmd != nil {
+		return tea.Batch(dialCmd, routeCmd)
+	}
+	return dialCmd
+}
+
+func (m *Model) resolveRoute(h *hostConn) tea.Cmd {
+	rr, ok := m.be.(routeResolver)
+	if !ok || h.host.SSH == "" || (h.host.Machine != nil && h.host.Machine.Provider != "lima") {
+		return nil
+	}
+	gen, host := h.gen, h.host
+	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
+		rctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
+		defer cancel()
+		return routeMsg{name: host.Name, gen: gen, route: rr.HostRoute(rctx, host)}
 	})
 }
 
@@ -245,9 +280,13 @@ func (m *Model) addHost(host client.Host, conn Conn, info *client.HostInfo) tea.
 	}
 	h.gen++
 	h.conn, h.status, h.err, h.backoff, h.info = conn, stOnline, nil, 0, info
+	h.route = ""
 	h.listing, h.pinging, h.doctoring = false, false, false
 	h.rtts, h.rtt = nil, rttSpread{} // the host may be reached another way now
 	cmds = append(cmds, m.listSessions(h), m.ping(h), m.waitDone(h.name(), h.gen, conn))
+	if routeCmd := m.resolveRoute(h); routeCmd != nil {
+		cmds = append(cmds, routeCmd)
+	}
 	if info == nil {
 		cmds = append(cmds, m.doctor(h))
 	}

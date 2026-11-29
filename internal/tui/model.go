@@ -363,7 +363,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onToastTick()
 	case debugTickMsg, debugDoneMsg:
 		return m.onDebugMsg(msg)
-	case dialledMsg, connDoneMsg, redialMsg, sessionsMsg, latencyMsg, doctorMsg, refreshTickMsg, latencyTickMsg:
+	case dialledMsg, connDoneMsg, redialMsg, sessionsMsg, latencyMsg, doctorMsg, routeMsg, refreshTickMsg, latencyTickMsg:
 		return m.onConn(msg)
 	case previewTickMsg:
 		if msg.seq == m.preview.seq {

@@ -123,6 +123,9 @@ func (d *details) view(m *Model) string {
 	field := func(k, v string) string { return sFaint.Render(fit(k, labelW)) + trunc(v, cw-labelW) }
 	det := client.BuildHostDetails(h.host, h.info, len(h.sessions))
 	route := det.Target
+	if r := h.routeText(); r != "" {
+		route += sFaint.Render(" (" + r + ")")
+	}
 	if det.SSHConfig != "" {
 		route += sFaint.Render("  with " + det.SSHConfig)
 	}

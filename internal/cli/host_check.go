@@ -18,6 +18,9 @@ import (
 // The host commands that check a host or report on it: test, doctor,
 // restore, and the provider's start, stop and status.
 
+// hostRouteFunc resolves a host's SSH route from `ssh -G`. Tests may replace it.
+var hostRouteFunc = client.HostRoute
+
 func hostTestCmd() *cobra.Command {
 	var asJSON, reconnect bool
 	cmd := &cobra.Command{
@@ -67,7 +70,8 @@ func hostDoctorCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "doctor <host>",
 		Short: "Check a host's setup, and with --fix fix what it can",
-		Long: "Checks systemd, terminfo, memory caps, swap, bubblewrap and the agents on a host.\n" +
+		Long: "Checks the SSH route, systemd, terminfo, memory caps, swap, bubblewrap and the agents on a host.\n" +
+			"It prints the SSH route from ssh -G (direct, jump via <alias>, proxy command or tailnet).\n" +
 			"It checks that sessions keep running after you log out. It also checks the start-up entry\n" +
 			"that brings sessions back after a reboot. It checks that bubblewrap can start a sandbox\n" +
 			"and prints one sudo command when a host needs bubblewrap or Ubuntu's AppArmor profile.\n" +
@@ -101,6 +105,9 @@ func hostDoctorCmd() *cobra.Command {
 			d, err := conn.Doctor(ctx)
 			if err != nil {
 				return err
+			}
+			if route := hostRouteFunc(ctx, h); route != "" {
+				d.Route = route
 			}
 			appendLocalMachineChecks(ctx, h, &d)
 			if d.AgentChecks, err = conn.AgentChecks(ctx); err != nil {
@@ -186,6 +193,9 @@ func printHostDoctorReport(h client.Host, d client.HostInfo) {
 	d = client.CleanHostInfo(d) // only the human view is cleaned
 	printf("%s: %s (%s/%s), %d CPUs, %.1f GiB, %.1f GiB free disk, helper %s\n", h.Name, d.Distro, d.OS, d.Arch, d.CPUs,
 		float64(d.MemTotal)/(1<<30), float64(d.DiskFree)/(1<<30), d.Version)
+	if d.Route != "" {
+		printf("route: %s\n", d.Route)
+	}
 	printChecks(os.Stdout, os.Stderr, d.Checks)
 	if d.Sandbox != nil {
 		printf("\n")

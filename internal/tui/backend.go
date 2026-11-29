@@ -214,6 +214,17 @@ func (realBackend) HelperSize(p client.Platform) (int, bool) {
 
 func (realBackend) SSHConfigHosts() []string { return client.SSHConfigHosts() }
 
+// routeResolver is optionally implemented by a Backend to report a host's
+// resolved SSH route ("direct", "jump via <alias>", "proxy command" or
+// "tailnet") from `ssh -G` without making a network connection (spec 14.13).
+type routeResolver interface {
+	HostRoute(ctx context.Context, h client.Host) string
+}
+
+func (realBackend) HostRoute(ctx context.Context, h client.Host) string {
+	return client.HostRoute(ctx, h)
+}
+
 func (realBackend) Attach(ctx context.Context, o client.AttachOptions) (client.AttachResult, error) {
 	return client.Attach(ctx, o)
 }

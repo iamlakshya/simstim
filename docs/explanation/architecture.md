@@ -353,7 +353,7 @@ Each provider is a package under `internal/provider` (`lima`, `docker`, `e2b`). 
 
 ### 8.3 SSH recipes
 
-For a host you add yourself, if OpenSSH can reach it, simstim can. [The connectivity note](../research/connectivity-and-providers.md#4-provider-recipes) has a ready `ssh_config` block for each recipe.
+For a host you add yourself, if OpenSSH can reach it, simstim can. simstim runs no tunnel and no relay ([0031](../contributing/decisions/0031-the-egress-process-is-not-a-relay.md)). [Reach a host behind NAT](../how-to/reach-a-host-behind-nat.md) covers the four supported paths — direct with a firewall, Tailscale or Headscale, `ProxyJump`, and a hardened reverse SSH tunnel on a machine you own — and [the connectivity note](../research/connectivity-and-providers.md#4-provider-recipes) has cloud provider recipes. `host doctor` and the launcher's details line show the resolved SSH route (`direct`, `jump via <alias>`, `proxy command` or `tailnet`) read from `ssh -G`.
 
 | Recipe | Notes |
 | --- | --- |
