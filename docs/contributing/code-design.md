@@ -2,7 +2,7 @@
 
 How the Go code is structured, so that it stays easy to change as it grows. [Style](style.md) holds the project's rules; this page holds the design rules that reviews check, and why. [Decision 0064](decisions/0064-code-design-rules.md) adopts it.
 
-The rules follow the Go team's own guidance first: [Effective Go](https://go.dev/doc/effective_go), [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments), the [Google Go style guide and its best practices](https://google.github.io/styleguide/go/best-practices), and the [Uber Go style guide](https://github.com/uber-go/guide/blob/master/style.md). Where a principle such as SOLID comes from another language, this page says what it means in Go ([SOLID Go Design](https://dave.cheney.net/2016/08/20/solid-go-design)).
+The rules follow the Go team's own guidance first: [Effective Go](https://go.dev/doc/effective_go), [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments), the [Google Go style guide and its best practices](https://google.github.io/styleguide/go/best-practices), and the [Uber Go style guide](https://github.com/uber-go/guide/blob/master/style.md). Where a principle such as SOLID comes from another language, this page says what it means in Go ([SOLID Go Design](https://dave.cheney.net/2016/08/20/solid-go-design)). [How well-run Go repositories are laid out](../research/go-project-structure.md) studies thirteen of them, and [an API that other tools can wrap](../research/api-architecture.md) finds the coupling in ours; [decision 0066](decisions/0066-one-core-thin-adapters.md) sets the layers.
 
 ## Packages
 
