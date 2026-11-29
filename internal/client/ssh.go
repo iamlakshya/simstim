@@ -157,6 +157,12 @@ const maxSocketPath = 103
 // (decision 0034).
 const controlPrefix = "nf-"
 
+// controlSocketName is the longest socket name that a shared connection
+// needs: controlPrefix, OpenSSH's 40-character %C, and the ".<16 random
+// characters>" that OpenSSH adds to the name it listens on before it
+// renames the socket into place.
+const controlSocketName = len(controlPrefix) + 40 + 17
+
 // ControlDir is the folder of the sockets of shared SSH connections, or ""
 // when the client shares none (controlDir).
 func ControlDir() string {
@@ -171,8 +177,8 @@ func ControlDir() string {
 var tmpControlDir = func() string { return filepath.Join("/tmp", fmt.Sprintf("%s-%d", brand.Name, os.Getuid())) }
 
 // controlDir is the folder for the shared connections' sockets. It is the
-// cache folder when a socket path there fits in maxSocketPath (OpenSSH's %C
-// is 40 characters, after controlPrefix). Otherwise it is "cm" in the runtime folder
+// cache folder when a socket path there fits in maxSocketPath (see
+// controlSocketName). Otherwise it is "cm" in the runtime folder
 // (paths.RuntimeDir: $XDG_RUNTIME_DIR/<name>, or <name>-<uid> in the
 // temporary folder without it), when that folder is safe (ownedDir: the
 // user's, not a link, and nobody else may write it), and else a private
@@ -182,7 +188,7 @@ var tmpControlDir = func() string { return filepath.Join("/tmp", fmt.Sprintf("%s
 // slower but works.
 func controlDir() string {
 	d := filepath.Join(CacheDir(), "cm")
-	if len(d)+1+len(controlPrefix)+40 <= maxSocketPath {
+	if len(d)+1+controlSocketName <= maxSocketPath {
 		if os.MkdirAll(d, 0o700) != nil {
 			return ""
 		}
@@ -192,7 +198,7 @@ func controlDir() string {
 		{paths.RuntimeDir(), filepath.Join(paths.RuntimeDir(), "cm")},
 		{"", tmpControlDir()},
 	} {
-		if len(c.dir)+1+len(controlPrefix)+40 > maxSocketPath {
+		if len(c.dir)+1+controlSocketName > maxSocketPath {
 			continue
 		}
 		if c.parent != "" {

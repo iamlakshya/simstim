@@ -17,8 +17,21 @@ import (
 // fits there. Otherwise they go in the runtime folder, which the tests'
 // home has (testhome): no test uses the shared folder in /tmp. The folder
 // is private, and its socket paths fit.
+// shortTempDir makes a folder right under /tmp, so that a socket path inside
+// it stays within maxSocketPath with room for controlSocketName: the test
+// home's own root is too long for that. It is removed when the test ends.
+func shortTempDir(t *testing.T, prefix string) (string, error) {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", prefix)
+	if err != nil {
+		return "", err
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	return d, nil
+}
+
 func TestControlDirFitsASocketPath(t *testing.T) {
-	short, err := os.MkdirTemp(testhome.Root(), "c")
+	short, err := shortTempDir(t, "c")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,8 +46,23 @@ func TestControlDirFitsASocketPath(t *testing.T) {
 	if d != filepath.Join(paths.RuntimeDir(), "cm") || !strings.HasPrefix(d, testhome.Root()+"/") {
 		t.Errorf("a long cache: %q, want cm in the runtime folder %s", d, paths.RuntimeDir())
 	}
-	if len(d)+1+len(controlPrefix)+40 > maxSocketPath {
+	if len(d)+1+controlSocketName > maxSocketPath {
 		t.Errorf("%q is too long for a socket path", d)
+	}
+
+	// A cache folder that fits the socket's final name but not the
+	// temporary one OpenSSH listens on first must not be used: OpenSSH
+	// fails with "too long for Unix domain socket" there.
+	mid := filepath.Join(short, "m")
+	for len(filepath.Join(mid, brand.Name, "cm")) < maxSocketPath-1-controlSocketName+5 {
+		mid += "m"
+	}
+	if got := len(filepath.Join(mid, brand.Name, "cm")) + 1 + len(controlPrefix) + 40; got > maxSocketPath {
+		t.Fatalf("test folder too long for the case: %d", got)
+	}
+	t.Setenv("XDG_CACHE_HOME", mid)
+	if d := controlDir(); d == filepath.Join(mid, brand.Name, "cm") {
+		t.Errorf("a cache folder without room for OpenSSH's temporary socket name was used: %q", d)
 	}
 	if !privateDir(d) {
 		t.Errorf("%q is not private", d)
@@ -46,7 +74,7 @@ func TestControlDirFitsASocketPath(t *testing.T) {
 // sockets go in the next place, never under a folder that someone else
 // controls.
 func TestControlDirWantsASafeRuntimeFolder(t *testing.T) {
-	root, err := os.MkdirTemp(testhome.Root(), "r")
+	root, err := shortTempDir(t, "r")
 	if err != nil {
 		t.Fatal(err)
 	}
