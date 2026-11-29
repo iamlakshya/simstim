@@ -44,6 +44,12 @@ type fakeHost struct {
 	// setupErr is the code of a start whose script cannot run, such as
 	// setup_outside: every start fails with it, unless it skips the scripts.
 	setupErr string
+	// grantRepo, grantHash and grantAllow simulate a repository's
+	// .<name>/sandbox.toml proposing network grants.
+	grantRepo  string
+	grantHash  string
+	grantAllow []string
+	grantNotes []string
 	// missing is a folder that does not exist: a start there asks, unless
 	// it says to make the folder.
 	missing string
@@ -70,27 +76,29 @@ type fakeHost struct {
 
 // fakeBackend pretends to be SSH, the hosts and the terminal.
 type fakeBackend struct {
-	mu        sync.Mutex
-	hosts     []client.Host
-	state     map[string]*fakeHost
-	conns     []*fakeConn
-	dials     map[string]int
-	calls     []string
-	saved     [][]client.Host
-	known     []string
-	probe     client.Platform
-	probeErr  error
-	installed bool
-	attach    client.AttachResult
-	attachErr error
-	attached  []client.AttachOptions
-	blocked   *atomic.Int64 // goroutines waiting in Done
-	mem       memory        // what the launcher remembers between runs
-	saves     int
-	secrets   map[string]api.Secret // a host's own secrets, for every start
-	secretErr error
-	trust     map[string]client.SetupAnswers // answers about setup scripts, by host
-	trustWarn *client.UserError              // the answers' file did not parse
+	mu         sync.Mutex
+	hosts      []client.Host
+	state      map[string]*fakeHost
+	conns      []*fakeConn
+	dials      map[string]int
+	calls      []string
+	saved      [][]client.Host
+	known      []string
+	probe      client.Platform
+	probeErr   error
+	installed  bool
+	attach     client.AttachResult
+	attachErr  error
+	attached   []client.AttachOptions
+	blocked    *atomic.Int64 // goroutines waiting in Done
+	mem        memory        // what the launcher remembers between runs
+	saves      int
+	secrets    map[string]api.Secret // a host's own secrets, for every start
+	secretErr  error
+	trust      map[string]client.SetupAnswers // answers about setup scripts, by host
+	trustWarn  *client.UserError              // the answers' file did not parse
+	grantTrust map[string]client.GrantAnswers // answers about repository grants, by host
+	grantWarn  *client.UserError              // grant-trust.json did not parse
 	// rememberWarn is the warning of the next answer: the file did not
 	// parse when the answer was kept.
 	rememberWarn *client.UserError
@@ -365,6 +373,9 @@ func (c *fakeConn) NewSession(_ context.Context, a client.NewArgs) (*client.Sess
 	if len(a.SetupHashes) > 0 {
 		c.be.record("new %s setup_hashes=%v", c.name, a.SetupHashes)
 	}
+	if a.GrantHash != "" {
+		c.be.record("new %s grant_hash=%s grant_answers=%v", c.name, a.GrantHash, a.GrantAnswers)
+	}
 	if a.MakeFolder {
 		c.be.record("new %s mkdir %s", c.name, a.Cwd)
 	}
@@ -377,6 +388,37 @@ func (c *fakeConn) NewSession(_ context.Context, a client.NewArgs) (*client.Sess
 	if h.missing != "" && a.Cwd == h.missing && !a.MakeFolder {
 		data, _ := json.Marshal(client.FolderQuestion{Folder: "/home/dev/" + strings.TrimPrefix(h.missing, "~/")})
 		return nil, &client.UserError{Msg: "the folder does not exist", Code: api.CodeNoFolder, Data: data}
+	}
+	if h.grantRepo != "" && len(h.grantAllow) > 0 {
+		matched := false
+		if a.GrantHash != "" {
+			if a.GrantHash == h.grantHash && len(a.GrantAnswers) >= len(h.grantAllow) {
+				matched = true
+				for _, target := range h.grantAllow {
+					if _, ok := a.GrantAnswers[target]; !ok {
+						matched = false
+						break
+					}
+				}
+			}
+		} else if rec, ok := a.GrantTrust[h.grantRepo]; ok && rec.Hash == h.grantHash {
+			matched = true
+			for _, target := range h.grantAllow {
+				if _, ok := rec.Answers[target]; !ok {
+					matched = false
+					break
+				}
+			}
+		}
+		if !matched {
+			data, _ := json.Marshal(client.GrantQuestion{
+				Repo:  h.grantRepo,
+				File:  ".x/sandbox.toml",
+				Hash:  h.grantHash,
+				Allow: append([]string(nil), h.grantAllow...),
+			})
+			return nil, &client.UserError{Msg: "the repository proposes network grants", Code: api.CodeGrantQuestion, Data: data}
+		}
 	}
 	// The order of the host: the override, a refusal, the trusted hash.
 	run, known := a.SetupTrust[h.setupRepo]
@@ -394,7 +436,7 @@ func (c *fakeConn) NewSession(_ context.Context, a client.NewArgs) (*client.Sess
 		name = "app"
 	}
 	s := client.Session{ID: fmt.Sprintf("n%03d", len(h.sessions)+1), Name: name, Agent: a.Agent, Cwd: a.Cwd,
-		State: api.StateStarting, Since: now, CreatedAt: now, Alive: true}
+		State: api.StateStarting, Since: now, CreatedAt: now, Alive: true, Notes: append([]string(nil), h.grantNotes...)}
 	if a.Wall != "" || a.Downgrade || a.WallFloor != "" || a.DowngradedFrom != "" {
 		s.Wall = &api.WallInfo{
 			Level:          a.Wall,

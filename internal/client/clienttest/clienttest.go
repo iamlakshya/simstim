@@ -216,6 +216,11 @@ func (t *Transport) serve(in io.Reader, out io.Writer) {
 }
 
 func (t *Transport) answer(req proto.Request) proto.Response {
+	if req.Op == "new" && t.OnNew != nil {
+		var a api.NewArgs
+		_ = json.Unmarshal(req.Args, &a)
+		t.OnNew(a)
+	}
 	t.mu.Lock()
 	fail := t.fail[req.Op]
 	t.mu.Unlock()
@@ -257,9 +262,6 @@ func (t *Transport) answer(req proto.Request) proto.Response {
 		// A session that runs nothing: the fake only says that it started.
 		var a api.NewArgs
 		_ = json.Unmarshal(req.Args, &a)
-		if t.OnNew != nil {
-			t.OnNew(a)
-		}
 		t.mu.Lock()
 		id := "fake2"
 		switch {

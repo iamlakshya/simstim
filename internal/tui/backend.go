@@ -51,6 +51,10 @@ type Backend interface {
 	// keeps the stored answers as they were.
 	SetupAnswers(host string) client.SetupAnswers
 	RememberSetup(ctx context.Context, host, repo string, run bool, hash string) (*client.UserError, error)
+	// GrantAnswers and RememberGrants read and keep the user's hash-bound
+	// answers to proposed network grants in a repository's .<name>/sandbox.toml.
+	GrantAnswers(host string) client.GrantAnswers
+	RememberGrants(ctx context.Context, host, repo, hash string, answers map[string]bool) (*client.UserError, error)
 	// Local is what the guided setup reads and changes on this computer:
 	// where agents can run, SSH keys and config, and making hosts.
 	Local() onboard.Local
@@ -125,6 +129,14 @@ func (realBackend) SetupAnswers(host string) client.SetupAnswers {
 
 func (realBackend) RememberSetup(ctx context.Context, host, repo string, run bool, hash string) (*client.UserError, error) {
 	return client.RememberSetupContext(ctx, host, repo, run, hash)
+}
+
+func (realBackend) GrantAnswers(host string) client.GrantAnswers {
+	return client.LoadGrantAnswers(host)
+}
+
+func (realBackend) RememberGrants(ctx context.Context, host, repo, hash string, answers map[string]bool) (*client.UserError, error) {
+	return client.RememberGrantsContext(ctx, host, repo, hash, answers)
 }
 
 func (realBackend) Secrets(ctx context.Context, h client.Host) (map[string]api.Secret, error) {

@@ -1,9 +1,11 @@
 package host
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -11,6 +13,26 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
+
+func newUUID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func expandHome(p string) string {
+	if p == "" || p == "~" {
+		h, _ := os.UserHomeDir()
+		return h
+	}
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		h, _ := os.UserHomeDir()
+		return filepath.Join(h, rest)
+	}
+	return p
+}
 
 // startArgv wraps an agent's argv in a short sh script when something must
 // show in the session's terminal before the agent: notes, then a hook, which

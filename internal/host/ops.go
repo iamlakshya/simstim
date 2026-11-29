@@ -3,13 +3,11 @@ package host
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -44,26 +42,6 @@ type NewArgs = api.NewArgs
 // SessionInfo is one row of the session list.
 type SessionInfo = api.SessionInfo
 
-func newUUID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
-func expandHome(p string) string {
-	if p == "" || p == "~" {
-		h, _ := os.UserHomeDir()
-		return h
-	}
-	if rest, ok := strings.CutPrefix(p, "~/"); ok {
-		h, _ := os.UserHomeDir()
-		return filepath.Join(h, rest)
-	}
-	return p
-}
-
 // New starts a session and returns its row.
 func New(a NewArgs) (_ *SessionInfo, err error) {
 	if err := checkDrain(a.Wall != "" && a.Wall != "none"); err != nil {
@@ -75,8 +53,16 @@ func New(a NewArgs) (_ *SessionInfo, err error) {
 	if strings.TrimSpace(a.In) != "" {
 		return SpawnInSandbox(a)
 	}
+	a, repoNotes, err := applyRepoSandboxFile(a)
+	if err != nil {
+		return nil, err
+	}
 	if a.Wall != "" && a.Wall != "none" {
-		return newWalled(a)
+		if err := checkDrain(true); err != nil {
+			return nil, err
+		}
+		info, err := newWalled(a)
+		return attachSessionNotes(info, repoNotes), err
 	}
 	if err := checkMicroVMOnlyOptions(a); err != nil {
 		return nil, err
@@ -136,9 +122,11 @@ func New(a NewArgs) (_ *SessionInfo, err error) {
 	}
 	m := buildManifest(a, id, cwd, kind, argv, env, term, secrets, gi, sessHooks, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
-		return saveDeferredSession(m)
+		info, err := saveDeferredSession(m)
+		return attachSessionNotes(info, repoNotes), err
 	}
-	return startSession(m, a.Secrets)
+	info, err := startSession(m, a.Secrets)
+	return attachSessionNotes(info, repoNotes), err
 }
 
 func checkNewArgs(a NewArgs) error {

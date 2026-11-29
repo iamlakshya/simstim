@@ -82,6 +82,7 @@ var (
 	qAddAgents          = &question{cmd: "host add", flag: "--yes", keep: true}
 	qMakeFolder         = &question{cmd: "new", flag: "--mkdir"}
 	qSetupScript        = &question{cmd: "new", flag: "--setup-script", keep: true}
+	qRepoGrants         = &question{cmd: "new", flag: "--allow", keep: true}
 	qFix                = &question{cmd: "doctor", flag: "-y"}
 	qHostFix            = &question{cmd: "host doctor", flag: "-y"}
 	qDestroy            = &question{cmd: "host destroy", flag: "-y"}
@@ -102,7 +103,7 @@ var (
 )
 
 // questions lists every row, for the tests.
-var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRestart}
+var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qRepoGrants, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRestart}
 
 // prompter asks a command's questions on stderr, and reads the answers from
 // stdin.

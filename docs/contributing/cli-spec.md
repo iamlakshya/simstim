@@ -409,6 +409,7 @@ Try: simstim rm box/abcd2345 -y
 | `ssh-config` after preparing its generated files | `Add this Include to the top of your SSH config? [y/N]` | No | `--yes` | Keep: leave the generated files ready without changing the user's config |
 | `new`, missing folder | `Make it? [y/N]` | No | `--mkdir` | Fail |
 | `new`, a repository's setup script | `Run it? [y/N]` | No | `--setup-script`, `--no-setup-script` | Keep: skip it, with today's note |
+| `new`, a repository file's proposed grants | `Allow <host>? [y/N]` | No | `--allow` | Keep: skip them, with a note |
 | `host add` | Install the helper | No | `--yes` | Fail |
 | `host add`, when the host lacks an agent | The setup's checklist of agents, and their logins | None | `--yes`, which offers none | Keep: install nothing. Each agent's line says how to install it |
 | `host add`, a host key that the user's SSH settings do not trust (H3) | ssh's own question, with the key's fingerprint (isolation spec 14.7.1) | No | `--host-key SHA256:…`, or `--yes`, which pins the key on first use | Fail |

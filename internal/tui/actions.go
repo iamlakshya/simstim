@@ -139,26 +139,21 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 				return startedMsg{startReq: r, err: werr}
 			}
 		}
-		var warn *client.UserError
-		if r.args.Setup == "" && !r.answered {
-			answers := be.SetupAnswers(r.host)
-			answers.Apply(&r.args)
-			r.answered, r.answers, warn = true, answers, answers.Warning
-		}
+		warn, grantWarn := applyStartTrust(be, &r)
 		// One fetch of the secrets for each start. A question about the
 		// start keeps them for the start after the answer.
 		if r.args.Secrets == nil {
 			if names := client.SecretNames(host, nil); len(names) > 0 {
 				if err := client.CheckPlainSecretsNotSSHKeys(s, names); err != nil {
-					return startedMsg{startReq: r, err: err, warn: warn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
+					return startedMsg{startReq: r, err: err, warn: warn, grantWarn: grantWarn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
 				}
 				if err := client.CheckSecretGrant(s, host, names); err != nil {
-					return startedMsg{startReq: r, err: err, warn: warn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
+					return startedMsg{startReq: r, err: err, warn: warn, grantWarn: grantWarn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
 				}
 			}
 			secrets, err := be.Secrets(cctx, host)
 			if err != nil {
-				return startedMsg{startReq: r, err: err, warn: warn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
+				return startedMsg{startReq: r, err: err, warn: warn, grantWarn: grantWarn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
 			}
 			r.args.Secrets = secrets
 		}
@@ -167,7 +162,7 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 		startCtx, startCancel := context.WithTimeout(ctx, newSessionTimeout(r.args.Wall))
 		defer startCancel()
 		sess, err := c.NewSession(startCtx, r.args)
-		return startedMsg{startReq: r, s: sess, err: err, warn: warn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
+		return startedMsg{startReq: r, s: sess, err: err, warn: warn, grantWarn: grantWarn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
 	}))
 }
 
@@ -199,6 +194,14 @@ func (m *Model) onStarted(msg startedMsg) tea.Cmd {
 	if w := msg.warn; w != nil {
 		cmds = append(cmds, m.toastSetupWarn(w))
 	}
+	if w := msg.grantWarn; w != nil {
+		cmds = append(cmds, m.toastSetupWarn(w))
+	}
+	if msg.err == nil && msg.s != nil {
+		for _, n := range msg.s.Notes {
+			cmds = append(cmds, m.toast(toastInfo, client.CleanLine(n)))
+		}
+	}
 	if cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -212,34 +215,8 @@ func (m *Model) onStarted(msg startedMsg) tea.Cmd {
 func (m *Model) showStarted(msg startedMsg) tea.Cmd {
 	d, p := m.waiting(msg.startReq)
 	waited := d != nil || p != nil
-	if msg.downgradePrompt != nil {
-		if waited {
-			cleanup := m.disposeModal()
-			m.modal = newDowngradeAsk(msg.startReq, *msg.downgradePrompt)
-			return cleanup
-		}
-		return nil
-	}
-	if q, ok := client.FolderQuestionOf(msg.err); ok && !msg.args.MakeFolder {
-		if waited {
-			cleanup := m.disposeModal()
-			m.modal = &makeFolderAsk{startReq: msg.startReq, q: q}
-			return cleanup
-		}
-		return nil
-	}
-	if q, ok := client.SetupQuestionOf(msg.err); ok {
-		if waited {
-			cleanup := m.disposeModal()
-			m.modal = &setupAsk{startReq: msg.startReq, q: q}
-			return cleanup
-		}
-		return nil
-	}
-	if ue, ok := setupCannotRun(msg.err); ok && msg.args.Setup != api.SetupSkip && waited {
-		cleanup := m.disposeModal()
-		m.modal = &setupSkipAsk{startReq: msg.startReq, err: ue}
-		return cleanup
+	if handled, cmd := m.openStartQuestion(msg, waited); handled {
+		return cmd
 	}
 	if msg.err != nil {
 		if d != nil {

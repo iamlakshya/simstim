@@ -263,6 +263,7 @@ type (
 		s               *client.Session
 		err             error
 		warn            *client.UserError // the answers about setup scripts did not parse
+		grantWarn       *client.UserError // the answers about repository grants did not parse
 		wallNotice      string            // unpinned host or raised-config notice
 		unpinnedHost    string            // host name when wallNotice is an unpinned notice
 		downgradePrompt *downgradeInfo    // non-nil when confirmation is required to downgrade

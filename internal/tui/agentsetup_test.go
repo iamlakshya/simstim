@@ -117,6 +117,45 @@ func (b *fakeBackend) RememberSetup(ctx context.Context, host, repo string, run 
 	return warn, nil
 }
 
+func (b *fakeBackend) GrantAnswers(host string) client.GrantAnswers {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	g := b.grantTrust[host]
+	out := client.GrantAnswers{Warning: b.grantWarn}
+	b.grantWarn = nil
+	if len(g.Records) > 0 {
+		out.Records = make(map[string]client.GrantRecord, len(g.Records))
+		for repo, rec := range g.Records {
+			out.Records[repo] = client.GrantRecord{Hash: rec.Hash, Answers: maps.Clone(rec.Answers)}
+		}
+	}
+	return out
+}
+
+func (b *fakeBackend) RememberGrants(ctx context.Context, host, repo, hash string, answers map[string]bool) (*client.UserError, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	b.record("remember-grants %s %s hash=%s answers=%v", host, repo, hash, answers)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if b.grantTrust == nil {
+		b.grantTrust = map[string]client.GrantAnswers{}
+	}
+	g := b.grantTrust[host]
+	if g.Records == nil {
+		g.Records = map[string]client.GrantRecord{}
+	}
+	g.Records[repo] = client.GrantRecord{Hash: hash, Answers: maps.Clone(answers)}
+	b.grantTrust[host] = g
+	warn := b.rememberWarn
+	b.rememberWarn = nil
+	return warn, nil
+}
+
 func (b *fakeBackend) Secrets(_ context.Context, h client.Host) (map[string]api.Secret, error) {
 	b.record("secrets %s", h.Name)
 	b.mu.Lock()

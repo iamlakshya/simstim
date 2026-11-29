@@ -20,6 +20,9 @@ func lifecycleQuestion(t *testing.T, m *Model, h *hostConn, kind string) started
 	if kind == "setup-question" {
 		question, code = client.SetupQuestion{Repo: "/work/app", Script: "/work/app/.setup"}, api.CodeSetupTrust
 	}
+	if kind == "grant-question" {
+		question, code = client.GrantQuestion{Repo: "/work/app", File: ".x/sandbox.toml", Hash: "abcdef0123456789", Allow: []string{"api.stripe.com"}}, api.CodeGrantQuestion
+	}
 	if kind == "setup-skip" {
 		question, code = nil, api.CodeSetupOutside
 	}
@@ -46,13 +49,19 @@ func lifecycleIsQuestion(t *testing.T, m *Model, kind string) {
 		}
 		return
 	}
+	if kind == "grant-question" {
+		if _, ok := m.modal.(*grantAsk); !ok {
+			t.Fatalf("the grant question was lost: %T", m.modal)
+		}
+		return
+	}
 	if _, ok := m.modal.(*makeFolderAsk); !ok {
 		t.Fatalf("the folder question was lost: %T", m.modal)
 	}
 }
 
 func TestStartQuestionJoinsAndDisposesTheActiveGuide(t *testing.T) {
-	for _, kind := range []string{"folder-question", "setup-question", "setup-skip"} {
+	for _, kind := range []string{"folder-question", "setup-question", "grant-question", "setup-skip"} {
 		t.Run(kind, func(t *testing.T) {
 			m, h, _, be, _ := newHandoffCommandModel(t)
 			entered, cleanup, exited := make(chan context.Context, 1), make(chan struct{}), make(chan struct{})

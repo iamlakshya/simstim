@@ -4,17 +4,21 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 // startSession asks through the command's input policy while preserving the
-// content-bound setup answers. A changed script asks again. With input off,
-// a missing folder needs --mkdir and an untrusted script is skipped.
+// content-bound setup and repository-grant answers. A changed script or
+// sandbox.toml asks again. With input off, a missing folder needs --mkdir,
+// an untrusted script is skipped, and unapproved repository grant proposals
+// are declined with a note.
 func startSession(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs) (*client.Session, error) {
 	var answers client.SetupAnswers
 	warnings := stderrFor(jsonOn(cmd), "setup_answers")
@@ -29,50 +33,189 @@ func startSession(cmd *cobra.Command, conn *client.Conn, h client.Host, a client
 		// release artefact into the host cache before starting the sandbox.
 		timeout = 5 * time.Minute
 	}
+	grantWarnings := stderrFor(jsonOn(cmd), "grant_answers")
+	grantAnswers := client.LoadGrantAnswers(h.Name)
+	printWarning(grantWarnings, grantAnswers.Warning)
+	grantAnswers.Apply(&a)
+
 	p := prompts(cmd)
+	grantSkips := 0
 	for {
 		cctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 		s, err := conn.NewSession(cctx, a)
 		cancel()
+		if err == nil {
+			emitSessionNotes(cmd, s)
+			return s, nil
+		}
 		if q, ok := client.FolderQuestionOf(err); ok && !a.MakeFolder {
-			yes, err := askMakeFolder(p, h.Name, q)
-			if err != nil {
+			if err := handleFolderQuestion(p, h.Name, q, &a); err != nil {
 				return nil, err
 			}
-			if !yes {
-				return nil, p.cancel()
+			continue
+		}
+		if q, ok := client.GrantQuestionOf(err); ok {
+			if err := handleGrantQuestion(cmd, p, grantWarnings, h.Name, q, &a, &grantAnswers, &grantSkips, err); err != nil {
+				return nil, err
 			}
-			if stopped(p.ctx) {
-				return nil, errInterrupted
-			}
-			a.MakeFolder = true
 			continue
 		}
 		q, ok := client.SetupQuestionOf(err)
 		if !ok || a.Setup != "" {
 			return s, err
 		}
-		past := answers.Past(q)
-		if q.Kept != "" {
-			note(cmd, "worktree_kept", fmt.Sprintf("On %s: %s", h.Name, client.CleanPath(q.Kept)))
+		if err := handleSetupQuestion(cmd, p, warnings, h.Name, q, &a, &answers); err != nil {
+			return nil, err
 		}
-		if !p.on {
-			note(cmd, "setup_skipped", skipNote(h.Name, q, past))
-			a.Setup = api.SetupSkip
-			continue
+	}
+}
+
+func emitSessionNotes(cmd *cobra.Command, s *client.Session) {
+	if s == nil {
+		return
+	}
+	for _, n := range s.Notes {
+		note(cmd, "sandbox_file", n)
+	}
+}
+
+func handleFolderQuestion(p *prompter, host string, q client.FolderQuestion, a *client.NewArgs) error {
+	yes, err := askMakeFolder(p, host, q)
+	if err != nil {
+		return err
+	}
+	if !yes {
+		return p.cancel()
+	}
+	if stopped(p.ctx) {
+		return errInterrupted
+	}
+	a.MakeFolder = true
+	return nil
+}
+
+func handleGrantQuestion(cmd *cobra.Command, p *prompter, warnings io.Writer, host string, q client.GrantQuestion, a *client.NewArgs, grantAnswers *client.GrantAnswers, skips *int, origErr error) error {
+	past := grantAnswers.Past(q)
+	if q.Kept != "" {
+		note(cmd, "worktree_kept", fmt.Sprintf("On %s: %s", host, client.CleanPath(q.Kept)))
+	}
+	if !p.on {
+		if *skips >= 2 {
+			return origErr
 		}
-		run, err := askSetup(p, h.Name, q, past)
+		*skips++
+		note(cmd, "grants_skipped", grantSkipNote(host, q, past))
+		*a = client.AnswerGrants(*a, q, denyAllGrants(q.Allow))
+		return nil
+	}
+	ans, err := askGrants(p, host, q, past)
+	if err != nil {
+		return err
+	}
+	if stopped(p.ctx) {
+		return errInterrupted
+	}
+	if err := rememberGrantAnswers(p.ctx, warnings, host, q, ans); err != nil {
+		return err
+	}
+	*a = client.AnswerGrants(*a, q, ans)
+	*grantAnswers = grantAnswers.Answered(q, ans)
+	return nil
+}
+
+func handleSetupQuestion(cmd *cobra.Command, p *prompter, warnings io.Writer, host string, q client.SetupQuestion, a *client.NewArgs, answers *client.SetupAnswers) error {
+	past := answers.Past(q)
+	if q.Kept != "" {
+		note(cmd, "worktree_kept", fmt.Sprintf("On %s: %s", host, client.CleanPath(q.Kept)))
+	}
+	if !p.on {
+		note(cmd, "setup_skipped", skipNote(host, q, past))
+		a.Setup = api.SetupSkip
+		return nil
+	}
+	run, err := askSetup(p, host, q, past)
+	if err != nil {
+		return err
+	}
+	if stopped(p.ctx) {
+		return errInterrupted
+	}
+	if err := rememberAnswer(p.ctx, warnings, host, q, run); err != nil {
+		return err
+	}
+	*a = client.AnswerSetup(*a, q, run)
+	*answers = answers.Answered(q, run)
+	return nil
+}
+
+// rememberGrantAnswers keeps the hash-bound answers to a repository file's
+// proposed grants and reports any recovery warning.
+func rememberGrantAnswers(ctx context.Context, w io.Writer, host string, q client.GrantQuestion, ans map[string]bool) error {
+	sctx, cancel := stopping(ctx)
+	defer cancel()
+	warn, err := client.RememberGrantsContext(sctx, host, q.Repo, q.Hash, ans)
+	printWarning(w, warn)
+	return err
+}
+
+func denyAllGrants(allow []string) map[string]bool {
+	out := make(map[string]bool, len(allow))
+	for _, target := range allow {
+		out[target] = false
+	}
+	return out
+}
+
+func formatGrantTarget(raw string) string {
+	clean := client.CleanLine(raw)
+	dh := grant.FormatHost(clean)
+	if dh.IsIDN && dh.Unicode != "" && dh.Unicode != dh.ASCII {
+		return fmt.Sprintf("%s (%s)", dh.Unicode, dh.ASCII)
+	}
+	return clean
+}
+
+func grantSkipNote(host string, q client.GrantQuestion, past client.GrantPast) string {
+	host = shownShort(host)
+	short := client.ShortGrantHash(q.Hash)
+	shown := make([]string, len(q.Allow))
+	for i, target := range q.Allow {
+		shown[i] = formatGrantTarget(target)
+	}
+	why := "you have not answered for this version on " + host
+	if past == client.GrantChanged {
+		why = "the file changed after you answered on " + host
+	}
+	return fmt.Sprintf("Skipping proposed network grants from %s (%s) in %s: %s (%s). Pass --allow to grant a host, or run in a terminal to answer.",
+		client.ShowPath(q.File), short, client.ShowPath(q.Repo), strings.Join(shown, ", "), why)
+}
+
+func askGrants(p *prompter, host string, q client.GrantQuestion, past client.GrantPast) (map[string]bool, error) {
+	repo := client.ShowPath(q.Repo)
+	file := client.ShowPath(q.File)
+	short := client.ShortGrantHash(q.Hash)
+	host = shownShort(host)
+	if p.on {
+		if past == client.GrantChanged {
+			fmt.Fprintf(p.out, "%s in %s on %s changed after you answered for it (%s):\n\n", file, repo, host, short)
+		} else {
+			fmt.Fprintf(p.out, "The repository %s on %s proposes network grants in %s (%s):\n\n", repo, host, file, short)
+		}
+		for _, target := range q.Allow {
+			fmt.Fprintf(p.out, "    %s\n", formatGrantTarget(target))
+		}
+		fmt.Fprintf(p.out, "\nSay yes only for hosts this session should reach. The answer is kept for this\nversion of %s on %s; any change to the file asks again.\n\n", file, host)
+	}
+	out := make(map[string]bool, len(q.Allow))
+	for _, target := range q.Allow {
+		label := formatGrantTarget(target)
+		yes, err := p.confirm(qRepoGrants, "Allow "+label+"?", "an answer for the proposed network grants of "+repo)
 		if err != nil {
 			return nil, err
 		}
-		if stopped(p.ctx) {
-			return nil, errInterrupted
-		}
-		if err := rememberAnswer(p.ctx, warnings, h.Name, q, run); err != nil {
-			return nil, err
-		}
-		a, answers = client.AnswerSetup(a, q, run), answers.Answered(q, run)
+		out[target] = yes
 	}
+	return out, nil
 }
 
 // rememberAnswer keeps the hash that the user answered for, and reports a

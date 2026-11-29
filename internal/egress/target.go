@@ -179,6 +179,13 @@ func matchesAnyLock(locks []rule, candidate rule) (bool, string) {
 	return false, ""
 }
 
+// ValidateRule checks whether raw is a valid allow (isDeny == false) or deny
+// (isDeny == true) network rule under the egress policy engine's target rules.
+func ValidateRule(raw string, isDeny bool) error {
+	_, err := parseRule(raw, isDeny)
+	return err
+}
+
 func parseRules(raw []string, isDeny bool) ([]rule, error) {
 	out := make([]rule, 0, len(raw))
 	for _, item := range raw {

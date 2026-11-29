@@ -63,6 +63,30 @@ simstim new my-vps --agent claude --preset locked --allow api.stripe.com --deny 
 simstim new my-vps --agent claude --profile web
 ```
 
+## A repository's own file
+
+A repository can ship `.simstim/sandbox.toml` at its root to narrow a session's wall or network policy and propose hosts it needs:
+
+```toml
+# .simstim/sandbox.toml, committed in the repository. Untrusted.
+[sandbox]
+wall = "microvm"      # may raise the level, never lower it
+preset = "locked"     # may tighten the preset, never loosen it
+
+[network]
+allow = ["api.stripe.com"]  # proposals: you answer once for each version of this file
+deny = ["*.example.net"]    # applied at once
+unknown = "deny"            # may make the unknown action stricter: allow, ask, deny
+lan = false                 # may turn LAN access off, never on
+```
+
+The host reads `.simstim/sandbox.toml` from the repository's working tree on the host before any sandbox starts, never from inside the sandbox. Because the repository's authors control the file, it is untrusted:
+
+- **Narrowing rules apply at once.** A stronger `sandbox.wall` (towards `microvm`), a tighter `sandbox.preset` (`open` to `balanced` to `locked`), a stricter `network.unknown` (`allow` to `ask` to `deny`), `network.lan = false`, and every `network.deny` entry take effect immediately.
+- **Loosening requests are ignored with a note.** Asking for `sandbox.preset = "open"`, `sandbox.wall = "none"`, `network.unknown = "allow"`, `network.lan = true`, or any value looser than the session's current setting does nothing and prints a note when the session starts.
+- **Other settings are refused.** `.simstim/sandbox.toml` cannot hold `[classifier]`, `[lock]`, or any host, profile, mount, secret or SSH key setting. A symlink leaving the repository, a non-regular file, a file over 1 MiB, invalid TOML, unknown keys or invalid targets stop the start with `sandbox_file_invalid`.
+- **Proposed `network.allow` entries ask once per file hash.** Before starting, the host returns the proposals with the file's SHA-256 hash. In a terminal or the launcher, simstim shows the proposed hosts and the file's short hash, lets you allow or refuse each host, and keeps your answer in `~/.local/state/simstim/grant-trust.json` by host, repository and SHA-256. Any change to `.simstim/sandbox.toml` changes its hash and asks again; answers sent with an older hash apply to nothing and the host asks again. With input off (`--no-input`, `--json` or no terminal), simstim declines unapproved proposals for that start with a note and still applies the file's narrowing rules.
+
 ## Held requests and approvals
 
 When you narrow a session to `balanced` or `locked`, set `network.unknown = "ask"` in `config.toml` (or in a `[profiles.<name>]` or `[repos."<name>"]` table) to approve new hosts from the terminal as an agent reaches for them:

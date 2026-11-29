@@ -173,6 +173,8 @@ var hostKinds = map[string]Kind{
 	"lockdown_confirm":         KindNeedsAnswer,
 	"setup_outside":            KindRefused,
 	"setup_unreadable":         KindFailed,
+	"grant_question":           KindNeedsAnswer,
+	"sandbox_file_invalid":     KindRefused,
 	"image_bad_layer":          KindFailed,
 	"image_root_mismatch":      KindFailed,
 	"image_in_use":             KindFailed,

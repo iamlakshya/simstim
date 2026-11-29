@@ -103,6 +103,13 @@ func (b *demoBackend) RememberSetup(ctx context.Context, _, _ string, _ bool, _ 
 	}
 	return nil, nil
 }
+func (b *demoBackend) GrantAnswers(string) client.GrantAnswers { return client.GrantAnswers{} }
+func (b *demoBackend) RememberGrants(ctx context.Context, _, _, _ string, _ map[string]bool) (*client.UserError, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
 func (b *demoBackend) Secrets(context.Context, client.Host) (map[string]api.Secret, error) {
 	return nil, nil
 }

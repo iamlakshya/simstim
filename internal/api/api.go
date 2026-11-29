@@ -214,6 +214,15 @@ type NewArgs struct {
 	// GitUserName and GitUserEmail mirror laptop git identity into ~/.gitconfig.
 	GitUserName  string `json:"git_user_name,omitempty"`
 	GitUserEmail string `json:"git_user_email,omitempty"`
+	// GrantAnswers holds yes/no answers to proposed grants in a repository's
+	// .<name>/sandbox.toml, bound to GrantHash (spec 8.5, 10.6).
+	GrantAnswers map[string]bool `json:"grant_answers,omitempty"`
+	// GrantHash is the hex SHA-256 of the repository file that GrantAnswers
+	// answer; the host applies them only on an exact hash match (spec 8.5).
+	GrantHash string `json:"grant_hash,omitempty"`
+	// GrantTrust holds remembered per-repository grant answers for this host
+	// keyed by host repository path, consulted when GrantHash is empty.
+	GrantTrust map[string]GrantRecord `json:"grant_trust,omitempty"`
 }
 
 // WallInfo is a session's wall, in its row.
@@ -323,6 +332,9 @@ type SessionInfo struct {
 	Profile string `json:"profile,omitempty"`
 	// Repo reports the repository key associated with this session, if any.
 	Repo string `json:"repo,omitempty"`
+	// Notes holds informational notes from starting the session, such as
+	// ignored loosening settings in a repository's .<name>/sandbox.toml.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // ResumeArgs asks a host to start the agent of a session again, in the same
@@ -464,11 +476,4 @@ type DeleteResult struct {
 	// Sessions lists every session removed when deleting the primary session
 	// of a multi-session sandbox (spec 6.11).
 	Sessions []SessionInfo `json:"sessions,omitempty"`
-}
-
-// FoldersResult is what the new-session dialog completes folders from.
-type FoldersResult struct {
-	Matches []string `json:"matches"`
-	Recent  []string `json:"recent"`
-	Repos   []string `json:"repos"`
 }
