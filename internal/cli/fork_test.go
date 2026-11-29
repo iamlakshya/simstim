@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -276,6 +277,12 @@ func TestForkTextPartialPrintsTryHint(t *testing.T) {
 }
 
 func TestForkMemoryAndCPUsForwardOverBridge(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		// Admission reads the host's memory from /proc/meminfo; elsewhere it
+		// has no limit and fork goes on to the image check instead. The
+		// host package tests cover the no_room hint on every system.
+		t.Skip("fork admission needs /proc/meminfo")
+	}
 	newTestHost(t)
 	t.Setenv("NO_COLOR", "1")
 
