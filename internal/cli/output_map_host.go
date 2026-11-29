@@ -45,6 +45,7 @@ type legacyHostListEntry struct {
 	Machine     *schema.HostMachine    `json:"machine,omitempty"`
 	Name        string                 `json:"name,omitempty"`
 	Network     *schema.HostNetwork    `json:"network,omitempty"`
+	Place       *schema.HostPlace      `json:"place,omitempty"`
 	Prepared    *schema.HostPrepared   `json:"prepared,omitempty"`
 	Provider    *schema.HostProvider   `json:"provider,omitempty"`
 	Repos       string                 `json:"repos,omitempty"`
@@ -71,6 +72,7 @@ func hostObject(h client.Host) legacyHostListEntry {
 		Machine:    canon.Machine,
 		Name:       canon.Name,
 		Network:    canon.Network,
+		Place:      canon.Place,
 		Prepared:   canon.Prepared,
 		Provider:   canon.Provider,
 		Repos:      canon.Repos,
@@ -112,6 +114,7 @@ func mapHost(h client.Host) schema.Host {
 		Machine:    mapHostMachine(h.Machine),
 		Name:       h.Name,
 		Network:    mapHostNetwork(h.Network),
+		Place:      mapHostPlace(h.Place),
 		Prepared:   mapHostPrepared(h.Prepared),
 		Provider:   mapHostProvider(h.Provider),
 		Repos:      h.Repos,
@@ -128,7 +131,20 @@ func mapHostProvider(p *client.Provider) *schema.HostProvider {
 	if p == nil {
 		return nil
 	}
-	return &schema.HostProvider{Script: p.Script, WakeOnAttach: p.WakeOnAttach}
+	return &schema.HostProvider{Cost: p.Cost, Script: p.Script, WakeOnAttach: p.WakeOnAttach}
+}
+
+func mapHostPlace(p *client.HostPlace) *schema.HostPlace {
+	if p == nil {
+		return nil
+	}
+	return &schema.HostPlace{
+		Cost:         p.Cost,
+		Features:     slices.Clone(p.Features),
+		Mandatory:    slices.Clone(p.Mandatory),
+		MaxSandboxes: p.MaxSandboxes,
+		Pool:         cloneBoolPtr(p.Pool),
+	}
 }
 
 func mapHostMachine(m *client.Machine) *schema.HostMachine {

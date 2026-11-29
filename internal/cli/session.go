@@ -33,10 +33,10 @@ type newOpts struct {
 	agent, dir, name, base, wallLevel, image, in, task          string
 	preset, profile                                             string
 	detach, rm, worktree, inline, setup, noSetup, mkdir, asJSON bool
-	keepSystem, docker, downgrade                               bool
+	keepSystem, docker, downgrade, dryRun, allowWake            bool
 	usedOldDir, usedOldSetup, usedOldNoSetup                    bool
 	count                                                       int
-	secrets, expose, allow, deny, sshKeys                       []string
+	secrets, expose, allow, deny, sshKeys, need                 []string
 	sets, mounts, includes                                      []string
 	p114                                                        newP114Opts
 }
@@ -44,13 +44,15 @@ type newOpts struct {
 func newCmd() *cobra.Command {
 	var o newOpts
 	cmd := &cobra.Command{
-		Use:   "new [<host>|-] [-- <command>…]",
+		Use:   "new [<host>|auto|-] [-- <command>…]",
 		Short: "Start a session on a host, and attach to it",
-		Long: "Starts a session on a host and attaches to it. Pass a host name, - for the host\n" +
-			"of the last attached session, or leave it out to use " + client.DefaultHostEnv() + ",\n" +
-			"the default set with `host default`, or your only non-shared host. Put any\n" +
-			"command to run after --.",
+		Long: "Starts a session on a host and attaches to it. Pass a host name, auto to pick\n" +
+			"the best host from live room, - for the host of the last attached session, or\n" +
+			"leave it out to use " + client.DefaultHostEnv() + ", the default set with `host default`,\n" +
+			"or your only non-shared host. Put any command to run after --.",
 		Example: "  " + brand.Name + " new --agent claude --dir ~/src/app\n" +
+			"  " + brand.Name + " new auto --agent claude --dry-run\n" +
+			"  " + brand.Name + " new auto --need arch=arm64,gpu --agent claude\n" +
 			"  " + brand.Name + " new my-vps --agent claude --dir ~/src/app\n" +
 			"  " + brand.Name + " new - --agent claude\n" +
 			"  " + brand.Name + " new my-vps --agent claude --wall process --dir ~/src/app\n" +
@@ -113,12 +115,15 @@ func newCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&o.docker, "docker", false, "start the image's dockerd on first use inside a microvm (see sandbox.docker in config.toml)")
 	addIn(cmd, &o.in, "start this session inside an existing session's sandbox")
 	cmd.Flags().StringVar(&o.task, "task", "", "a short note describing the task for this session")
+	cmd.Flags().StringArrayVar(&o.need, "need", nil, "placement requirement for new auto: feature name, arch=<arch> or tier=shared (repeatable or comma-separated)")
+	addDryRun(cmd, &o.dryRun, "with new auto, show which host would be chosen and why without starting anything")
+	cmd.Flags().BoolVar(&o.allowWake, "allow-wake", false, "with new auto, allow waking a stopped paid host without asking")
 	addJSON(cmd, &o.asJSON)
 	return cmd
 }
 
-// newArgs checks the positional words of new: at most one host (or "-") before
-// any "--" (cli-spec 10.4, isolation-spec 14.10.1 and 14.14).
+// newArgs checks the positional words of new: at most one host (or "auto" or "-")
+// before any "--" (cli-spec 10.4, isolation-spec 14.10.1 and 14.14).
 func newArgs(cmd *cobra.Command, args []string) error {
 	before := len(args)
 	if dash := cmd.ArgsLenAtDash(); dash >= 0 {
@@ -126,7 +131,7 @@ func newArgs(cmd *cobra.Command, args []string) error {
 	}
 	if before > 1 {
 		hint := helpOf(cmd)
-		if client.ValidHostName(args[0]) || args[0] == "-" {
+		if client.ValidHostName(args[0]) || args[0] == "-" || strings.EqualFold(args[0], client.HostAuto) {
 			cand := brand.Name + " new " + shellWord(args[0]) + " -- " + joinWords(args[1:])
 			if whole(cand) {
 				hint = cand

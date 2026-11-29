@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -116,7 +117,7 @@ func runCmd() *cobra.Command {
 			return runAgentShortcut(cmd, a, o, rest[1:])
 		},
 	}
-	addHostFlag(cmd, &o.host, "run on this saved `host` (default: "+client.DefaultHostEnv()+", host default, the only non-shared host, or this Mac)")
+	addHostFlag(cmd, &o.host, "run on this saved `host`, - for the last session's host, or auto to pick from live room (default: "+client.DefaultHostEnv()+", host default, the only non-shared host, or this Mac)")
 	cmd.Flags().BoolVar(&o.fresh, "new", false, "start a new session for this folder instead of attaching to its session")
 	cmd.Flags().StringVar(&o.wallLevel, "wall", "", "sandbox wall `level`: auto, process, gvisor, microvm or none")
 	cmd.Flags().StringVar(&o.pullMode, "pull", "", "pull changes into "+brand.Name+"/<name> on detach or exit (`mode`: ask, auto or never)")
@@ -218,14 +219,18 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	if err != nil {
 		return fromFlag(err, "pull")
 	}
-	h, err := resolveAgentHost(cmd, a.Kind, o.host)
+	h, isAuto, err := resolveAgentTarget(cmd, a.Kind, o.host)
 	if err != nil {
 		return err
 	}
 	if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+		target := h.Name
+		if isAuto || target == "" {
+			target = client.HostAuto
+		}
 		return &client.UserError{
 			Msg:  "run attaches, so it needs a terminal",
-			Hint: fmt.Sprintf("Run it from a terminal, or use %s new %s --agent %s --detach", brand.Name, shellWord(h.Name), a.Kind),
+			Hint: fmt.Sprintf("Run it from a terminal, or use %s new %s --agent %s --detach", brand.Name, shellWord(target), a.Kind),
 			Code: "no_terminal",
 			Kind: client.KindUsage,
 		}
@@ -235,26 +240,20 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 		return fmt.Errorf("read the current folder: %w", err)
 	}
 	laptopDir := client.CanonicalFolder(cwd)
-
-	// Re-attach to the remembered session for (folder, agent, host) unless
-	// --new was passed or the caller supplied extra agent arguments.
-	existingRec, hasExisting := client.LookupFolderSession(laptopDir, a.Kind, h.Name)
-	var sess *client.Session
-	if !o.fresh && len(agentArgs) == 0 && hasExisting {
-		reused, err := tryReuseFolderSession(cmd, h, a, laptopDir, existingRec, wallLevel, setupMode)
-		if err != nil {
-			return err
-		}
-		sess = reused
+	h, sess, reused, hasExisting, err := resolveOrReuseAgentSession(cmd, a, o, settings, h, isAuto, laptopDir, wallLevel, setupMode, agentArgs)
+	if err != nil {
+		return err
 	}
 
 	rememberOnDetach := false
-	if sess == nil {
-		started, err := startAgentFolderSession(cmd, h, settings, a, laptopDir, wallLevel, setupMode, agentArgs)
-		if err != nil {
-			return err
+	if !reused {
+		if sess == nil {
+			started, err := startAgentFolderSession(cmd, h, settings, a, laptopDir, wallLevel, setupMode, agentArgs, "", "")
+			if err != nil {
+				return err
+			}
+			sess = started
 		}
-		sess = started
 		if o.fresh || len(agentArgs) == 0 {
 			_ = client.RememberFolderSession(client.FolderSession{
 				Folder:    laptopDir,
@@ -274,11 +273,56 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	return attachAgentSession(cmd, h, *sess, a, laptopDir, pullMode, o.sync, rememberOnDetach)
 }
 
-// resolveAgentHost picks the target host through client.ResolveHost (decision
+func resolveOrReuseAgentSession(
+	cmd *cobra.Command,
+	a agents.Agent,
+	o agentRunOpts,
+	settings client.Settings,
+	h client.Host,
+	isAuto bool,
+	laptopDir, wallLevel, setupMode string,
+	agentArgs []string,
+) (target client.Host, sess *client.Session, reused, hasExisting bool, err error) {
+	var existingRec client.FolderSession
+	var hosts []client.Host
+	target = h
+	if isAuto {
+		hosts, err = client.LoadHosts()
+		if err != nil {
+			return client.Host{}, nil, false, false, err
+		}
+		if !o.fresh && len(agentArgs) == 0 {
+			if rec, recHost, ok := client.LookupFolderSessionAnyHost(laptopDir, a.Kind, hosts); ok {
+				existingRec, target, hasExisting = rec, recHost, true
+			}
+		}
+	} else {
+		existingRec, hasExisting = client.LookupFolderSession(laptopDir, a.Kind, target.Name)
+	}
+	if !o.fresh && len(agentArgs) == 0 && hasExisting {
+		sess, err = tryReuseFolderSession(cmd, target, a, laptopDir, existingRec, wallLevel, setupMode)
+		if err != nil {
+			return client.Host{}, nil, false, false, err
+		}
+		if sess != nil {
+			return target, sess, true, true, nil
+		}
+	}
+	if isAuto {
+		chosen, started, perr := startAgentAutoSession(cmd, a, settings, hosts, laptopDir, wallLevel, setupMode, agentArgs)
+		if perr != nil {
+			return client.Host{}, nil, false, hasExisting, perr
+		}
+		return chosen, started, false, hasExisting, nil
+	}
+	return target, nil, false, hasExisting, nil
+}
+
+// resolveAgentTarget picks the target host through client.ResolveHost (decision
 // 0063, isolation spec 14.10.1 and 18.2): --host, then DefaultHostEnv(), then
 // hosts.toml's `default` (set by `host default`), then the sole non-shared
 // host, and on macOS with no hosts yet, an offer to run `host add --local`.
-func resolveAgentHost(cmd *cobra.Command, agentKind, host string) (client.Host, error) {
+func resolveAgentTarget(cmd *cobra.Command, agentKind, host string) (client.Host, bool, error) {
 	trimmed := strings.TrimSpace(host)
 	res, err := client.ResolveHost(client.ResolveHostOptions{
 		Arg:     trimmed,
@@ -287,22 +331,39 @@ func resolveAgentHost(cmd *cobra.Command, agentKind, host string) (client.Host, 
 	})
 	if err != nil {
 		if trimmed != "" {
-			return client.Host{}, fromFlag(err, "host")
+			return client.Host{}, false, fromFlag(err, "host")
 		}
 		var ue *client.UserError
 		if errors.As(err, &ue) && ue.Code == "no_hosts" && agentHostGOOS() == "darwin" {
-			return offerLocalMacHost(cmd, agentKind)
+			h, merr := offerLocalMacHost(cmd, agentKind)
+			return h, false, merr
 		}
-		return client.Host{}, err
+		return client.Host{}, false, err
 	}
 	if res.Auto {
-		return client.Host{}, &client.UserError{
-			Msg:  "automatic host placement (auto) is not available yet",
-			Hint: fmt.Sprintf("Name a host with %s run --host <host> %s, or check %s host ls", brand.Name, agentKind, brand.Name),
-			Code: "not_implemented",
-		}
+		return client.Host{}, true, nil
 	}
-	return res.Host, nil
+	return res.Host, false, nil
+}
+
+func resolveAgentHost(cmd *cobra.Command, agentKind, host string) (client.Host, error) {
+	h, isAuto, err := resolveAgentTarget(cmd, agentKind, host)
+	if err != nil || !isAuto {
+		return h, err
+	}
+	hosts, err := client.LoadHosts()
+	if err != nil {
+		return client.Host{}, err
+	}
+	chosen, _, resID, err := resolveAgentAutoHost(cmd, agentKind, "", client.LoadSettings(), hosts)
+	if err == nil {
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		_ = client.CancelPlacement(context.WithoutCancel(ctx), resID)
+	}
+	return chosen, err
 }
 
 func offerLocalMacHost(cmd *cobra.Command, agentKind string) (client.Host, error) {
@@ -351,7 +412,7 @@ func completeRunArgs(cmd *cobra.Command, args []string, toComplete string) ([]st
 	if len(args) > 0 {
 		switch args[len(args)-1] {
 		case "--host":
-			return completeHosts(cmd, args, toComplete)
+			return completeHostsWithAuto(cmd, args, toComplete)
 		case "--wall":
 			return completeFixed(wallItems)(cmd, args, toComplete)
 		case "--pull":
@@ -361,7 +422,7 @@ func completeRunArgs(cmd *cobra.Command, args []string, toComplete string) ([]st
 	for _, f := range []struct {
 		prefix string
 		fn     cobra.CompletionFunc
-	}{{"--host=", completeHosts}, {"--wall=", completeFixed(wallItems)}, {"--pull=", completeFixed(pullModeItems)}} {
+	}{{"--host=", completeHostsWithAuto}, {"--wall=", completeFixed(wallItems)}, {"--pull=", completeFixed(pullModeItems)}} {
 		if val, ok := strings.CutPrefix(toComplete, f.prefix); ok {
 			items, dir := f.fn(cmd, args, val)
 			for i, it := range items {

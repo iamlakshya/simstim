@@ -84,6 +84,8 @@ type Session struct {
 	Name           string          `json:"name,omitempty" jsonschema:"Human-readable session name."`
 	Notes          []string        `json:"notes,omitempty" jsonschema:"Informational notes recorded at session start."`
 	OOM            bool            `json:"oom_killed,omitempty" jsonschema:"Whether the session was terminated by the memory cap."`
+	PlaceReason    string          `json:"place_reason,omitempty" jsonschema:"Why automatic placement chose this host."`
+	PlacedBy       string          `json:"placed_by,omitempty" jsonschema:"How the host was chosen, such as auto."`
 	Policy         *PolicySnapshot `json:"policy,omitempty" jsonschema:"Live network policy snapshot (included by show on running walled sessions)."`
 	Ports          []int           `json:"ports,omitempty" jsonschema:"Guest ports granted for forwarding."`
 	Profile        string          `json:"profile,omitempty" jsonschema:"Active policy profile name."`
@@ -145,6 +147,8 @@ type SessionItem struct {
 	Name           string        `json:"name,omitempty" jsonschema:"Human-readable session name."`
 	Notes          []string      `json:"notes,omitempty" jsonschema:"Informational notes recorded at session start."`
 	OOM            bool          `json:"oom_killed,omitempty" jsonschema:"Whether the session was terminated by the memory cap."`
+	PlaceReason    string        `json:"place_reason,omitempty" jsonschema:"Why automatic placement chose this host."`
+	PlacedBy       string        `json:"placed_by,omitempty" jsonschema:"How the host was chosen, such as auto."`
 	Ports          []int         `json:"ports,omitempty" jsonschema:"Guest ports granted for forwarding."`
 	Profile        string        `json:"profile,omitempty" jsonschema:"Active policy profile name."`
 	Reason         string        `json:"reason,omitempty" jsonschema:"Reason for the current state."`
@@ -218,6 +222,8 @@ type SessionEntry struct {
 	Profile        string        `json:"profile,omitempty" jsonschema:"Active policy profile."`
 	Repo           string        `json:"repo,omitempty" jsonschema:"Associated repository origin."`
 	Notes          []string      `json:"notes,omitempty" jsonschema:"Start-time informational notes."`
+	PlacedBy       string        `json:"placed_by,omitempty" jsonschema:"How the host was chosen, such as auto."`
+	PlaceReason    string        `json:"place_reason,omitempty" jsonschema:"Why automatic placement chose this host."`
 }
 
 // HostSessions is one host's entry in the array returned by `ls --json`.

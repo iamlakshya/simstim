@@ -71,6 +71,16 @@ func TestHostDefaultCommand(t *testing.T) {
 		t.Fatalf("host default --clear alpha: code=%d\n%s", code, got)
 	}
 
+	// Set auto default.
+	out, errOut, code = mainRun(t, "host", "default", "auto")
+	if code != 0 || out != "" || !strings.Contains(errOut, "Default host set to auto.") {
+		t.Fatalf("host default auto: code=%d out=%q err=%q", code, out, errOut)
+	}
+	out, errOut, code = mainRun(t, "host", "default")
+	if code != 0 || errOut != "" || strings.TrimSpace(out) != "auto" {
+		t.Fatalf("host default (show auto): code=%d out=%q err=%q", code, out, errOut)
+	}
+
 	// --clear unsets default.
 	out, errOut, code = mainRun(t, "host", "default", "--clear")
 	if code != 0 || out != "" || !strings.Contains(errOut, "Cleared the default host.") {
@@ -147,9 +157,9 @@ func TestNewNamedPlacementGrammar(t *testing.T) {
 		t.Fatalf("new - htop = exit %d\n%s", code, got)
 	}
 
-	// 8. `new auto` reports clean not-yet-available error before H13.
-	got, code = lineErr(t, "new", "auto", "--detach")
-	if code != 1 || !strings.Contains(got, "automatic host placement (auto)") {
-		t.Fatalf("new auto = exit %d\n%s", code, got)
+	// 8. `new auto` refuses wall levels weaker than gvisor (question 5).
+	got, code = lineErr(t, "new", "auto", "--wall", "process", "--detach")
+	if code != 5 || !strings.Contains(got, "gvisor is the weakest level auto accepts") {
+		t.Fatalf("new auto --wall process = exit %d\n%s", code, got)
 	}
 }

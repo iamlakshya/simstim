@@ -14,6 +14,7 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`session`](#session) | `v1` | `stable` | `object` | `show`, `new --detach`, `resume --detach`, `stop`, `shell --detach`, `agents login` | One session object with its host, immutable host/id address and active fields. |
 | [`host_sessions`](#host_sessions) | `v1` | `stable` | `array` | `ls` | One host's session list entry in the array returned by ls `--json`. |
 | [`count_error`](#count_error) | `v1` | `stable` | `array` | `new --count` | One failed session item in the array returned by new `--count` `--json`. |
+| [`place_dry_run`](#place_dry_run) | `v1` | `stable` | `object` | `new auto --dry-run` | Ranked and rejected pool hosts evaluated by new auto `--dry-run` `--json`. |
 | [`fork`](#fork) | `v1` | `stable` | `object` | `fork --detach`, `fork --count` | Started child sessions and per-child failures returned by fork `--json`. |
 | [`rewind_list`](#rewind_list) | `v1` | `stable` | `object` | `rewind --list` | Stored microvm disk checkpoints and current branch heads returned by rewind `--list` `--json`. |
 | [`rewind`](#rewind) | `v1` | `stable` | `object` | `rewind` | Selected checkpoint name and restarted session returned by rewind `--json`. |
@@ -120,6 +121,8 @@ One session object with its host, immutable host/id address and active fields.
 | `name` | `string` | no | Human-readable session name. |
 | `notes` | `array<string>` | no | Informational notes recorded at session start. |
 | `oom_killed` | `boolean` | no | Whether the session was terminated by the memory cap. |
+| `place_reason` | `string` | no | Why automatic placement chose this host. |
+| `placed_by` | `string` | no | How the host was chosen, such as auto. |
 | `policy` | `object` | no | Live network policy snapshot (included by show on running walled sessions). |
 | `ports` | `array<integer>` | no | Guest ports granted for forwarding. |
 | `profile` | `string` | no | Active policy profile name. |
@@ -176,6 +179,24 @@ One failed session item in the array returned by new --count --json.
 | `v` | `const 1` | yes | Schema version number (1). |
 | `error` | `object` | yes | Structured error explaining why the session did not start. |
 | `name` | `string` | yes | Session name that failed to start. |
+
+## `place_dry_run`
+
+Ranked and rejected pool hosts evaluated by new auto --dry-run --json.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/place_dry_run.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `new auto --dry-run`
+- **Inspect:** `simstim api schema place_dry_run`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `candidates` | `array<object>` | yes | Evaluated hosts in ranked order followed by skipped or rejected hosts. |
+| `chosen` | `string` | no | Host name that would be selected, or empty when no host fits. |
+| `need` | `object` | yes | Requirements evaluated against the host pool. |
+| `reason` | `string` | no | Why the chosen host ranked first. |
 
 ## `fork`
 
@@ -524,6 +545,7 @@ Canonical snake_case representation of one saved host from hosts.toml.
 | `machine` | `object` | no | Managed machine details for host create hosts. |
 | `name` | `string` | yes | Saved host name. |
 | `network` | `object` | no | Per-host network policy overrides. |
+| `place` | `object` | no | Per-host automatic placement overrides. |
 | `prepared` | `object` | no | Cached sandbox prepare metadata. |
 | `provider` | `object` | no | Provider script configuration. |
 | `repos` | `string` | no | Default repository folder on the host. |
@@ -555,6 +577,7 @@ Saved host settings combined with live reachability, system info and sandbox pro
 | `machine` | `object` | no | Managed machine details. |
 | `name` | `string` | yes | Saved host name. |
 | `network` | `object` | no | Per-host network overrides. |
+| `place` | `object` | no | Per-host automatic placement overrides. |
 | `prepared` | `object` | no | Cached sandbox prepare metadata. |
 | `provider` | `object` | no | Provider script configuration. |
 | `reachable` | `boolean` | yes | Whether the host answered without waking. |

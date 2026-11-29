@@ -153,6 +153,7 @@ func CleanSession(s Session) Session {
 	s.State, s.Source, s.Reason = CleanLine(s.State), CleanLine(s.Source), CleanLine(s.Reason)
 	s.Signal, s.Unit, s.HostVersion = CleanLine(s.Signal), CleanLine(s.Unit), CleanLine(s.HostVersion)
 	s.Unknown, s.Profile, s.Repo = CleanLine(s.Unknown), CleanLine(s.Profile), CleanLine(s.Repo)
+	s.PlacedBy, s.PlaceReason = CleanLine(s.PlacedBy), CleanLine(s.PlaceReason)
 	s.LayersHash = CleanLine(s.LayersHash)
 	s.Held = cleanLines(s.Held, CleanLine)
 	s.MissingSecrets = cleanLines(s.MissingSecrets, CleanLine)
@@ -339,6 +340,31 @@ func CleanKernelBugs(list []api.KernelBugResult) []api.KernelBugResult {
 		}
 	}
 	return out
+}
+
+// CleanHostFacts cleans every untrusted string returned by host.facts before
+// caching or drawing it (isolation spec 14.10.2).
+func CleanHostFacts(f api.HostFacts) api.HostFacts {
+	f.OS = CleanLine(f.OS)
+	f.Arch = CleanLine(f.Arch)
+	f.Level = CleanLine(f.Level)
+	f.Draining = CleanLine(f.Draining)
+	f.Images = cleanLines(f.Images, CleanLine)
+	f.Runtimes = cleanLines(f.Runtimes, CleanLine)
+	if f.Health != nil {
+		out := make([]api.Health, len(f.Health))
+		for i, h := range f.Health {
+			out[i] = api.Health{
+				ID:       CleanLine(h.ID),
+				Severity: CleanLine(h.Severity),
+				Text:     CleanLine(h.Text),
+				Try:      CleanLine(h.Try),
+				Level:    CleanLine(h.Level),
+			}
+		}
+		f.Health = out
+	}
+	return f
 }
 
 // CleanHostInfo cleans every string of a host's doctor report, to draw.

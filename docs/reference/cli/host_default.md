@@ -7,16 +7,17 @@ title: "simstim host default"
 Show or choose the default host for new sessions.
 
 ```text
-simstim host default [<host>] [flags]
+simstim host default [<host>|auto] [flags]
 ```
 
-Shows or sets the default host in hosts.toml for `new`, `run` and the launcher. Pass a saved non-shared host name, or `--clear` to unset it. SIMSTIM_DEFAULT_HOST overrides the saved default for a single command or shell. A shared host cannot be the default.
+Shows or sets the default host in hosts.toml for `new`, `run` and the launcher. Pass a saved non-shared host name, `auto` to pick a host from live room, or `--clear` to unset it. SIMSTIM_DEFAULT_HOST overrides the saved default for a single command or shell. A shared host cannot be the default.
 
 ## Examples
 
 ```sh
 simstim host default
 simstim host default my-vps
+simstim host default auto
 simstim host default --clear
 ```
 

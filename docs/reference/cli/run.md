@@ -27,7 +27,7 @@ simstim run claude -p "explain this repository"
 
 | Flag | What it does |
 | --- | --- |
-| `--host <host>` | run on this saved host (default: SIMSTIM_DEFAULT_HOST, host default, the only non-shared host, or this Mac) |
+| `--host <host>` | run on this saved host, - for the last session's host, or auto to pick from live room (default: SIMSTIM_DEFAULT_HOST, host default, the only non-shared host, or this Mac) |
 | `--new` | start a new session for this folder instead of attaching to its session |
 | `--no-setup-script` | do not run the repository's setup script this time |
 | `--pull <mode>` | pull changes into simstim/&lt;name&gt; on detach or exit (mode: ask, auto or never) |

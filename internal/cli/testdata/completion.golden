@@ -1,10 +1,12 @@
 === host positional (new) ===
+auto	Pick the best host from live room
 atlas	dev@atlas.example.com
 box	box-ssh
 lima	lima simstim-lima
 :4
 
 === host positional prefix (new a) ===
+auto	Pick the best host from live room
 atlas	dev@atlas.example.com
 :4
 

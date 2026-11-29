@@ -263,6 +263,8 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 		CopyIn:           a.CopyIn,
 		RemoveOnExit:     a.RemoveOnExit,
 		RemoveWaitAttach: a.RemoveWaitAttach,
+		PlacedBy:         strings.TrimSpace(a.PlacedBy),
+		PlaceReason:      strings.TrimSpace(a.PlaceReason),
 	}
 	if a.MaxRunSeconds > 0 {
 		m.Limits.MaxRunSeconds = a.MaxRunSeconds

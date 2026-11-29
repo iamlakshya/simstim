@@ -24,7 +24,7 @@ simstim run --host my-server claude --help
 
 Each `(folder, agent, host)` keeps one session on your laptop (`~/.local/state/simstim/folder-sessions.json`). Running `simstim run claude` again in the same folder re-attaches to that session (resuming it if it stopped or ended). Pass `--new` to start another session for that folder.
 
-The target host comes from `--host <host>` (or `--host -` for the host of the last attached session), then `SIMSTIM_DEFAULT_HOST`, then the default host set with `simstim host default <host>` (`default` in `hosts.toml`), then your only saved non-shared host. `simstim new` without a host (and `simstim new -`) and the launcher use the same order. On macOS with no hosts saved yet, `run` offers to set up this Mac with `host add --local`.
+The target host comes from `--host <host>` (or `--host -` for the host of the last attached session, or `--host auto` for automatic placement), then `SIMSTIM_DEFAULT_HOST`, then the default host set with `simstim host default <host>` or `simstim host default auto` (`default` in `hosts.toml`), then your only saved non-shared host. `simstim new` without a host (as well as `simstim new auto` and `simstim new -`) and the launcher use the same order ([open a sandbox on any of your hosts](open-a-sandbox-on-any-host.md)). On macOS with no hosts saved yet, `run` offers to set up this Mac with `host add --local`.
 
 While attached, listening TCP ports in the session are forwarded to the same ports on `127.0.0.1` and torn down when you detach or exit.
 

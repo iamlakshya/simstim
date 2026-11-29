@@ -37,15 +37,16 @@ func offlineErr(h *hostConn) error {
 	return &client.UserError{Msg: h.name() + " is offline", Hint: fmt.Sprintf("%s host test %s", brand.Name, h.name()), Code: "offline"}
 }
 
-// newSessionHost picks the host for "session: new": the host in play, the
-// selected session's host on the all-sessions list, or the shared local
-// resolver (DefaultHostEnv(), hosts.toml `default`, sole non-shared host).
-func (m *Model) newSessionHost() *hostConn {
+// newSessionTarget picks the host (or automatic placement) for "session: new":
+// the host in play, the selected session's host on the all-sessions list, or
+// the shared local resolver (DefaultHostEnv(), hosts.toml `default`, sole
+// non-shared host).
+func (m *Model) newSessionTarget() (h *hostConn, auto bool) {
 	if h := m.selectedHost(); h != nil {
-		return h
+		return h, false
 	}
 	if h, _ := m.selectedPair(); h != nil {
-		return h
+		return h, false
 	}
 	hosts := make([]client.Host, len(m.hosts))
 	for i, hc := range m.hosts {
@@ -56,14 +57,26 @@ func (m *Model) newSessionHost() *hostConn {
 		HostsLoaded: true,
 		Default:     m.defaultHost,
 	})
-	if err != nil || res.Auto {
-		return nil
+	if err != nil {
+		return nil, false
 	}
-	return m.hostByName(res.Host.Name)
+	if res.Auto {
+		return nil, len(m.hosts) > 0
+	}
+	return m.hostByName(res.Host.Name), false
+}
+
+func (m *Model) newSessionHost() *hostConn {
+	h, _ := m.newSessionTarget()
+	return h
 }
 
 func (m *Model) openNewSession() tea.Cmd {
-	h := m.newSessionHost()
+	h, auto := m.newSessionTarget()
+	if auto {
+		m.modal = newSessionDialogAuto(m)
+		return nil
+	}
 	if h == nil {
 		m.backToHosts()
 		return m.toast(toastInfo, "Choose a host, then press n.")
@@ -229,6 +242,9 @@ func (m *Model) showStarted(msg startedMsg) tea.Cmd {
 		return cmd
 	}
 	if msg.err != nil {
+		if handled, cmd := m.handleAutoStartError(msg, waited); handled {
+			return cmd
+		}
 		if d != nil {
 			d.starting, d.err = false, msg.err
 			return nil
@@ -247,6 +263,7 @@ func (m *Model) showStarted(msg startedMsg) tea.Cmd {
 	}
 	h := m.hostByName(msg.host)
 	if h == nil || msg.s == nil {
+		m.cancelPlacement(msg.resID)
 		return nil
 	}
 	h.sessions = append(h.sessions, *msg.s)

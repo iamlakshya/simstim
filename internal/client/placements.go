@@ -1,0 +1,188 @@
+package client
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+const (
+	// PlacementInFlightWindow is how long a local auto placement reserves room
+	// for parallel starts on this laptop (isolation spec 14.10.5).
+	PlacementInFlightWindow = 60 * time.Second
+	// PlacementPenaltyWindow is how long recent auto placements count toward
+	// the imbalance penalty (>50% of >=4 placements in 10 min, spec 14.10.5).
+	PlacementPenaltyWindow = 10 * time.Minute
+)
+
+// Placement is one auto-placement entry recorded in ~/.cache/<name>/placements.json.
+type Placement struct {
+	ID     string    `json:"id"`
+	Host   string    `json:"host"`
+	Memory int64     `json:"memory"`
+	At     time.Time `json:"at"`
+}
+
+type placementsDoc struct {
+	Version int         `json:"v"`
+	Entries []Placement `json:"entries"`
+}
+
+var placeNow = time.Now
+
+func placementsPath() string     { return filepath.Join(CacheDir(), "placements.json") }
+func placementsLockPath() string { return filepath.Join(CacheDir(), "placements.lock") }
+
+// LoadPlacements reads non-expired auto placements (within PlacementPenaltyWindow)
+// under the placements lock.
+func LoadPlacements(ctx context.Context) ([]Placement, error) {
+	var out []Placement
+	err := withPlacementsLocked(ctx, func(entries []Placement, _ time.Time) ([]Placement, bool, error) {
+		out = append([]Placement(nil), entries...)
+		return entries, false, nil
+	})
+	return out, err
+}
+
+// ReservePlacement appends one placement entry to placements.json under the
+// file lock before calling `new` on host (isolation spec 14.10.5).
+func ReservePlacement(ctx context.Context, host string, memory int64) (Placement, error) {
+	var p Placement
+	err := withPlacementsLocked(ctx, func(entries []Placement, now time.Time) ([]Placement, bool, error) {
+		p = Placement{
+			ID:     newPlacementID(),
+			Host:   host,
+			Memory: max(memory, 0),
+			At:     now.UTC(),
+		}
+		return append(entries, p), true, nil
+	})
+	return p, err
+}
+
+// CancelPlacement removes placement id from placements.json under the file lock
+// when admission refuses or starting fails.
+func CancelPlacement(ctx context.Context, id string) error {
+	if id == "" {
+		return nil
+	}
+	return withPlacementsLocked(ctx, func(entries []Placement, _ time.Time) ([]Placement, bool, error) {
+		out := make([]Placement, 0, len(entries))
+		removed := false
+		for _, e := range entries {
+			if e.ID == id {
+				removed = true
+				continue
+			}
+			out = append(out, e)
+		}
+		return out, removed, nil
+	})
+}
+
+func withPlacementsLocked(ctx context.Context, fn func(entries []Placement, now time.Time) (next []Placement, save bool, err error)) error {
+	if err := os.MkdirAll(CacheDir(), 0o700); err != nil {
+		return fmt.Errorf("make %s: %w", CacheDir(), err)
+	}
+	unlock, err := lockPathContext(ctx, placementsLockPath(), 5*time.Second, true)
+	if err != nil {
+		return fmt.Errorf("lock placements: %w", err)
+	}
+	defer unlock()
+
+	now := placeNow()
+	entries := prunePlacements(readPlacementsUnlocked(), now)
+	next, save, err := fn(entries, now)
+	if err != nil {
+		return err
+	}
+	if !save {
+		return nil
+	}
+	return writePlacementsUnlocked(prunePlacements(next, now))
+}
+
+func readPlacementsUnlocked() []Placement {
+	b, err := os.ReadFile(placementsPath())
+	if err != nil {
+		return nil
+	}
+	var doc placementsDoc
+	if json.Unmarshal(b, &doc) != nil {
+		return nil
+	}
+	return doc.Entries
+}
+
+func writePlacementsUnlocked(entries []Placement) error {
+	if entries == nil {
+		entries = []Placement{}
+	}
+	b, err := json.MarshalIndent(placementsDoc{Version: 1, Entries: entries}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode placements: %w", err)
+	}
+	b = append(b, '\n')
+	tmp, err := writeTemp(placementsPath(), b)
+	if err != nil {
+		return fmt.Errorf("write placements: %w", err)
+	}
+	if err := os.Rename(tmp, placementsPath()); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("replace placements: %w", err)
+	}
+	return nil
+}
+
+func prunePlacements(entries []Placement, now time.Time) []Placement {
+	if len(entries) == 0 {
+		return nil
+	}
+	cutoff := now.Add(-PlacementPenaltyWindow)
+	out := make([]Placement, 0, len(entries))
+	for _, e := range entries {
+		if e.Host == "" || e.At.Before(cutoff) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func inFlightByHost(entries []Placement, now time.Time) (mem map[string]int64, count map[string]int) {
+	mem = map[string]int64{}
+	count = map[string]int{}
+	cutoff := now.Add(-PlacementInFlightWindow)
+	for _, e := range entries {
+		if e.At.Before(cutoff) {
+			continue
+		}
+		mem[e.Host] += max(e.Memory, 0)
+		count[e.Host]++
+	}
+	return mem, count
+}
+
+func recentWindowCounts(entries []Placement, now time.Time) (counts map[string]int, total int) {
+	counts = map[string]int{}
+	cutoff := now.Add(-PlacementPenaltyWindow)
+	for _, e := range entries {
+		if e.At.Before(cutoff) {
+			continue
+		}
+		counts[e.Host]++
+		total++
+	}
+	return counts, total
+}
+
+func newPlacementID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}

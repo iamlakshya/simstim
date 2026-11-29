@@ -83,6 +83,7 @@ var (
 	qMakeFolder         = &question{cmd: "new", flag: "--mkdir"}
 	qSetupScript        = &question{cmd: "new", flag: "--setup-script", keep: true}
 	qRepoGrants         = &question{cmd: "new", flag: "--allow", keep: true}
+	qAllowWake          = &question{cmd: "new", flag: "--allow-wake"}
 	qFix                = &question{cmd: "doctor", flag: "-y"}
 	qHostFix            = &question{cmd: "host doctor", flag: "-y"}
 	qDestroy            = &question{cmd: "host destroy", flag: "-y"}
@@ -105,7 +106,7 @@ var (
 )
 
 // questions lists every row, for the tests.
-var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qRepoGrants, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qOpenSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRewind, qRestart}
+var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qRepoGrants, qAllowWake, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qOpenSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRewind, qRestart}
 
 // prompter asks a command's questions on stderr, and reads the answers from
 // stdin.

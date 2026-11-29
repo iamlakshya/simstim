@@ -412,6 +412,7 @@ Try: simstim rm box/abcd2345 -y
 | `new`, missing folder | `Make it? [y/N]` | No | `--mkdir` | Fail |
 | `new`, a repository's setup script | `Run it? [y/N]` | No | `--setup-script`, `--no-setup-script` | Keep: skip it, with today's note |
 | `new`, a repository file's proposed grants | `Allow <host>? [y/N]` | No | `--allow` | Keep: skip them, with a note |
+| `new auto`, paid host wake (H13) | `No awake host can take it. Wake <host> (<cost>, billed while it runs)? [y/N]` | No | `--allow-wake` | Fail |
 | `host add` | Install the helper | No | `--yes` | Fail |
 | `host add`, when the host lacks an agent | The setup's checklist of agents, and their logins | None | `--yes`, which offers none | Keep: install nothing. Each agent's line says how to install it |
 | `host add`, a host key that the user's SSH settings do not trust (H3) | ssh's own question, with the key's fingerprint (isolation spec 14.7.1) | No | `--host-key SHA256:…`, or `--yes`, which pins the key on first use | Fail |
@@ -471,6 +472,7 @@ Every command that prints data or makes something takes `--json` (G10). This tab
 | `ls` | An array of `{v, host, sessions, error}`, as today, with `v` | today, C4 |
 | `show` | A session object | C5 |
 | `new --detach`, `resume --detach` | A session object | C4 |
+| `new auto --dry-run` | `{v, need, chosen, reason, candidates}` listing each host's live facts, wake class, verdict and reason | H13 |
 | `new --count <n>` | An array: a session object for each session that started, and `{v, name, error}` for each that did not | P1.16 |
 | `prune` | An array of `{v, host, dry_run, sessions, removed_images, error}` | P1.16 |
 | `events` | An array of event objects (each with `v`), or one compact JSON object per line with `--follow` | P1.16 |
@@ -480,7 +482,7 @@ Every command that prints data or makes something takes `--json` (G10). This tab
 | `ports` | `{v, host, session, id, ports}`: `session` is the name and `id` the ID. Each port has `port`, `address`, `pid` and `process` (`api.Port`) | C4 |
 | `doctor` | `{v, checks, fixes}`, each fix with `id` and `problem`. With `--fix -y`, each fix also has `done` or `error`, and a local fix has `changed`: each change it made, such as each file it removed. `--fix` without `-y` fails with exit code 4, because `--json` asks nothing | C4 |
 | `host ls` | An array of host objects, each with `v` (and `trusted` when true) | today, C4, C7 |
-| `host default` | `{v, default_host, source, env}` showing the current default host (and `env` when set by `SIMSTIM_DEFAULT_HOST`) | H12 |
+| `host default` | `{v, default_host, source, env}` showing the current default host or `auto` (and `env` when set by `SIMSTIM_DEFAULT_HOST`) | H12, H13 |
 | `host show` | A host object, with `trusted`, `reachable`, `error`, `try`, `info`, `session_count` and `sandbox` ([section 11.2](#112-host-show)) | C7, P1 |
 | `host test` | `{v, host, connect_ms, round_trip_ms}` | C4 |
 | `host upgrade` | `{v, host, helper, outcome}`. `helper` is this client's helper version, and `outcome` is `unchanged`, `installed` or `reinstalled` ([section 11.4](#114-host-upgrade)) | C7, isolation P4.1 |

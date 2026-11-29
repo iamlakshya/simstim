@@ -152,6 +152,7 @@ func buildManifest(a NewArgs, id, cwd, kind string, argv, env []string, term str
 		Run: Runtime{Socket: paths.Socket(id), BootID: BootID()}, Status: Status{State: StateStarting, Since: now},
 		Restart: Restart{Policy: "resume", MaxAttempts: 3}, HostName: a.HostName, SandboxName: name, CopyIn: a.CopyIn,
 		Task: strings.TrimSpace(a.Task), RemoveOnExit: a.RemoveOnExit, RemoveWaitAttach: a.RemoveWaitAttach,
+		PlacedBy: strings.TrimSpace(a.PlacedBy), PlaceReason: strings.TrimSpace(a.PlaceReason),
 	}
 	m.Limits.MaxRunSeconds = a.MaxRunSeconds
 	m.Git = gi
@@ -315,6 +316,7 @@ func infoFrom(m *Manifest, alive bool) SessionInfo {
 		DebugUntil: debugUntil(m, alive), Usage: m.Usage.Clone(),
 		SandboxOf: m.SandboxOf, ForkOf: m.ForkOf, ForkOfName: m.ForkOfName,
 		Task: m.Task, MaxRunSeconds: m.Limits.MaxRunSeconds, RemoveOnExit: m.RemoveOnExit,
+		PlacedBy: m.PlacedBy, PlaceReason: m.PlaceReason,
 	}
 	fillWallInfo(&info, m)
 	return info

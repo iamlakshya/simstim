@@ -9,7 +9,7 @@ simstim reads two strict TOML files from `~/.config/simstim/` (or `$XDG_CONFIG_H
 
 ## config.toml
 
-Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[repos]`, `[secrets]`, `[images]`, `[attach]`, `[agents]`, `[sessions]`, `[ui]` and `[keymap]`. Every key is optional; a missing key takes its default. `[secrets]` stores commands that print values at session start, never secret values themselves ([pass secrets](../how-to/secrets.md)).
+Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[repos]`, `[secrets]`, `[images]`, `[placement]`, `[attach]`, `[agents]`, `[sessions]`, `[ui]` and `[keymap]`. Every key is optional; a missing key takes its default. `[secrets]` stores commands that print values at session start, never secret values themselves ([pass secrets](../how-to/secrets.md)).
 
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
@@ -108,16 +108,19 @@ Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[
 | `profiles` | table | — | Holds named [profiles.<name>] tables with sandbox and network overrides picked by --profile or sandbox.profile. |
 | `repos` | table | — | Holds per-repository [repos."<name>"] tables with sandbox and network overrides. |
 | `images.fetch` | string | `"auto"` | Sets how runtime files and images reach a host: "auto" (the host downloads from the release when reachable, falling back to a copy from this laptop), "host" (host downloads only) or "laptop" (always copied from this laptop). |
+| `placement.strategy` | string | `"spread"` | Chooses how `new auto` orders hosts with equal wake class, penalty, preference, image cache and locality: "spread" (most free room first, the default) or "pack" (tightest fit first). |
+| `placement.wake` | string | `"ask"` | Sets whether `new auto` may wake stopped hosts when no awake host fits: "ask" (free wakes run automatically; paid wakes ask, the default), "always" (wake paid hosts without asking) or "never" (fail instead). |
+| `placement.prefer` | array of string | — | Lists saved host names in preference order for `new auto`. Named hosts rank ahead of unnamed hosts in the same wake and penalty band. |
 | `keymap` | table | — | Rebinds launcher commands by name ("session: delete"). A value is a key, a list of keys, or "" to unbind. `config keymap` lists the names. |
 | `secrets` | table | — | Names secrets for sessions, each as a command string or a [secrets.NAME] table with run (the command that prints the value) and optional hosts, header, format and route bindings. In a walled session, secrets whose hosts come from [secrets.NAME] or the agent table stay in the egress process and never enter the sandbox. Values are never stored. |
 
 ## hosts.toml
 
-The hosts you added, plus an optional top-level `default` host name (set with `simstim host default <host>`, cleared with `simstim host default --clear`, and overridden by `SIMSTIM_DEFAULT_HOST`). `host add` (including `host add --local` on Apple silicon Macs) and `host create` write entries, `host set` updates fields safely, and you can edit the file by hand. Each host is a `[[host]]` table.
+The hosts you added, plus an optional top-level `default` host name or `"auto"` (set with `simstim host default <host>` or `simstim host default auto`, cleared with `simstim host default --clear`, and overridden by `SIMSTIM_DEFAULT_HOST`). `host add` (including `host add --local` on Apple silicon Macs) and `host create` write entries, `host set` updates fields safely, and you can edit the file by hand. Each host is a `[[host]]` table.
 
 | Key | Type | What it does |
 | --- | --- | --- |
-| `default` | string | Names the saved host used by `new`, `run` and the launcher when no host is given (set with `host default <host>`, cleared with `host default --clear`, overridden by the default-host environment variable). A shared host cannot be the default. |
+| `default` | string | Names the saved host (or "auto") used by `new`, `run` and the launcher when no host is given (set with `host default <host>` or `host default auto`, cleared with `host default --clear`, overridden by the default-host environment variable). A shared host cannot be the default. |
 | `name` | string | Names the host in commands, as in `attach <name>/<session>`. |
 | `ssh` | string | Says how to reach the host: a Host alias from your SSH config, or user@host[:port]. |
 | `ssh_config` | string | Adds an SSH config file to read as well, for example a repo's own. |
@@ -125,6 +128,7 @@ The hosts you added, plus an optional top-level `default` host name (set with `s
 | `[provider]` | table | Names a script that starts and stops the host. Optional. |
 | `provider.script` | string | Names a program that starts, stops and reports on the host. It gets the action as its argument and a JSON job on stdin (see examples/providers). |
 | `provider.wake_on_attach` | boolean | Starts the host through the script when it does not answer and you attach or start a session. |
+| `provider.cost` | string | Sets the wake cost class for `new auto`: "free" (local VM or host with no per-hour charge) or "paid" (cloud VM, the default). |
 | `[machine]` | table | Records the VM, container or sandbox that `host create` made for this host. Hosts you added yourself have none. |
 | `machine.provider` | string | Names the provider that made the machine: "lima", "docker" or "e2b". |
 | `machine.id` | string | Names the machine as the provider knows it: the Lima instance, the Docker container, or the E2B sandbox ID. |
@@ -235,3 +239,9 @@ The hosts you added, plus an optional top-level `default` host name (set with `s
 | `prepared.arch` | string | Names the host CPU architecture ("amd64" or "arm64"). |
 | `prepared.mem_total` | integer | Records the host's total memory in bytes at prepare time. |
 | `prepared.prepared_at` | RFC 3339 time | Records the UTC timestamp of the last sandbox prepare. |
+| `[place]` | table | Configures how `new auto` treats this host: pool membership, advertised and mandatory features, wake cost and sandbox cap ([host.place]). |
+| `place.pool` | boolean | Says whether `new auto` may pick this host. Defaults to true for non-shared hosts and false for shared hosts (E2B or label tier=shared). |
+| `place.features` | array of string | Lists capabilities this host offers for `new auto --need`, such as ["gpu", "large-disk"]. |
+| `place.mandatory` | array of string | Lists features a request must name with `--need` before `new auto` will pick this host (for example ["gpu"] to reserve a GPU machine for GPU work). |
+| `place.cost` | string | Overrides the wake cost class for this host: "free" (local VM or container) or "paid" (cloud VM or billed sandbox). |
+| `place.max_sandboxes` | integer | Caps how many sandboxes `new auto` may place on this host at once. 0 means no cap. |

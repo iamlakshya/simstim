@@ -154,6 +154,9 @@ func (d *newSession) step(n int) {
 
 // refresh picks up the host's agents once the doctor has answered.
 func (d *newSession) refresh(m *Model) {
+	if d.isAuto() {
+		return
+	}
 	h := m.hostByName(d.host)
 	if !d.finding || h == nil || h.info == nil {
 		return
@@ -245,11 +248,6 @@ func (d *newSession) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 // submit starts the session the form describes; attach is false for a
 // start in the background.
 func (d *newSession) submit(m *Model, attach bool) tea.Cmd {
-	h := m.hostByName(d.host)
-	if h == nil {
-		m.modal = nil
-		return nil
-	}
 	folder := strings.TrimSpace(d.folder.value())
 	if folder == "" {
 		folder = "~"
@@ -263,6 +261,15 @@ func (d *newSession) submit(m *Model, attach bool) tea.Cmd {
 		}
 		// exec replaces the shell, so the command is the session's process.
 		a.Agent, a.Argv = "", []string{"/bin/sh", "-c", "exec " + c}
+	}
+	if d.isAuto() {
+		d.starting, d.err = true, nil
+		return m.startAutoSession(startReq{args: a, attach: attach, form: d})
+	}
+	h := m.hostByName(d.host)
+	if h == nil {
+		m.modal = nil
+		return nil
 	}
 	d.starting, d.err = true, nil
 	return m.startSession(h, startReq{args: a, attach: attach, form: d})
@@ -322,13 +329,19 @@ func (d *newSession) view(m *Model) string {
 	}
 	body = append(body, "")
 	switch {
+	case d.starting && d.isAuto():
+		body = append(body, sKey.Render(m.spinner())+" "+sFaint.Render(fmt.Sprintf("Choosing a host and starting %s…", d.agent())), "")
 	case d.starting:
 		body = append(body, sKey.Render(m.spinner())+" "+sFaint.Render(fmt.Sprintf("Starting %s on %s…", d.agent(), d.host)), "")
 	case d.err != nil:
 		body = append(append(body, errorLines(d.err, cw)...), "")
 	}
 	hints := []hint{{"enter", "start"}, {"tab", "next"}, {"ctrl+enter", "start detached"}, {"esc", "cancel"}}
-	return sheet(w, "New session on "+d.host, "", hints, trimBlank(body), toneNormal)
+	title := "New session on " + d.host
+	if d.isAuto() {
+		title = "New session (auto)"
+	}
+	return sheet(w, title, "", hints, trimBlank(body), toneNormal)
 }
 
 // worktreeRow is a choice of two: the folder itself, or a new git worktree.

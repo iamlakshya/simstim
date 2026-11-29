@@ -496,7 +496,8 @@ func (c *fakeConn) NewSession(_ context.Context, a client.NewArgs) (*client.Sess
 		name = "app"
 	}
 	s := client.Session{ID: fmt.Sprintf("n%03d", len(h.sessions)+1), Name: name, Agent: a.Agent, Cwd: a.Cwd,
-		State: api.StateStarting, Since: now, CreatedAt: now, Alive: true, Notes: append([]string(nil), h.grantNotes...)}
+		State: api.StateStarting, Since: now, CreatedAt: now, Alive: true,
+		PlacedBy: a.PlacedBy, PlaceReason: a.PlaceReason, Notes: append([]string(nil), h.grantNotes...)}
 	if a.Wall != "" || a.Downgrade || a.WallFloor != "" || a.DowngradedFrom != "" {
 		s.Wall = &api.WallInfo{
 			Level:          a.Wall,

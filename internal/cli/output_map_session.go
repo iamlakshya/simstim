@@ -153,6 +153,8 @@ func sessionObject(host string, s client.Session) schema.Session {
 		Name:           s.Name,
 		Notes:          slices.Clone(s.Notes),
 		OOM:            s.OOM,
+		PlaceReason:    s.PlaceReason,
+		PlacedBy:       s.PlacedBy,
 		Ports:          slices.Clone(s.Ports),
 		Profile:        s.Profile,
 		Reason:         s.Reason,
@@ -210,6 +212,8 @@ func mapSessionItem(host string, s client.Session) schema.SessionItem {
 		Name:           full.Name,
 		Notes:          full.Notes,
 		OOM:            full.OOM,
+		PlaceReason:    full.PlaceReason,
+		PlacedBy:       full.PlacedBy,
 		Ports:          full.Ports,
 		Profile:        full.Profile,
 		Reason:         full.Reason,
@@ -283,6 +287,8 @@ func mapSessionEntry(s client.Session) schema.SessionEntry {
 		Profile:        s.Profile,
 		Repo:           s.Repo,
 		Notes:          slices.Clone(s.Notes),
+		PlacedBy:       s.PlacedBy,
+		PlaceReason:    s.PlaceReason,
 	}
 }
 

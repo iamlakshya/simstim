@@ -335,6 +335,13 @@ func (c *Conn) Doctor(ctx context.Context) (HostInfo, error) {
 	return d, err
 }
 
+// Facts asks the host for its read-only placement facts (isolation spec 14.10.2).
+func (c *Conn) Facts(ctx context.Context) (api.HostFacts, error) {
+	var out api.HostFacts
+	err := c.Call(ctx, api.OpHostFacts, nil, &out)
+	return out, err
+}
+
 // CapProbe runs the host's read-only sandbox probe (isolation spec 14.3).
 // A helper without the "sandbox" feature fails with wall_helper_old.
 func (c *Conn) CapProbe(ctx context.Context, releaseURL string) (api.CapProbe, error) {

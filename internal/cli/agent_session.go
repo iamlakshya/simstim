@@ -10,7 +10,9 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
@@ -78,7 +80,96 @@ func tryReuseFolderSession(cmd *cobra.Command, h client.Host, a agents.Agent, la
 	return &res.Session, nil
 }
 
-func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, agentArgs []string) (*client.Session, error) {
+type agentStartAutoOpts struct {
+	candidate client.Candidate
+	baseNeed  api.Need
+}
+
+func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, agentArgs []string, placedBy, placeReason string) (*client.Session, error) {
+	return startAgentFolderSessionOpts(cmd, h, settings, a, laptopDir, wallLevel, setupMode, agentArgs, placedBy, placeReason, nil)
+}
+
+type agentStartResolved struct {
+	wallPlan    client.WallPlan
+	sshKeyNames []string
+	values      map[string]api.Secret
+	secretBinds map[string]api.SecretBind
+}
+
+func dialAndResolveAgentStart(
+	cmd *cobra.Command,
+	h client.Host,
+	settings client.Settings,
+	agentKind, wallLevel, repoOrigin string,
+	autoOpts *agentStartAutoOpts,
+) (*client.Conn, agentStartResolved, error) {
+	if autoOpts != nil {
+		wallLevel = client.ResolveAutoStartWall(autoOpts.candidate, autoOpts.baseNeed)
+	}
+	deferWallForRuntime := autoOpts != nil && autoOpts.candidate.NeedsRuntime
+
+	baseCtx := cmd.Context()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	var res agentStartResolved
+	var err error
+	wallResolved := false
+	if !deferWallForRuntime && (wallLevel == "plain" || strings.TrimSpace(h.WallFloor) != "") {
+		res.wallPlan, err = client.ResolveWall(h, settings, wallLevel, false, nil)
+		if err != nil {
+			return nil, res, err
+		}
+		res.sshKeyNames, res.values, res.secretBinds, err = resolveNewSecrets(baseCtx, cmd, settings, &h, nil, newOpts{agent: agentKind}, res.wallPlan.Level, repoOrigin)
+		if err != nil {
+			return nil, res, err
+		}
+		wallResolved = true
+	}
+
+	ctx, cancel := context.WithTimeout(baseCtx, 60*time.Second)
+	defer cancel()
+	conn, err := client.Dial(ctx, h, true)
+	if err != nil {
+		return nil, res, err
+	}
+
+	if deferWallForRuntime && conn.HasFeature("runtime") {
+		if rerr := ensureCandidateRuntime(baseCtx, ctx, cmd, conn, h, autoOpts.candidate); rerr != nil {
+			conn.Close()
+			return nil, res, rerr
+		}
+	}
+
+	if !wallResolved {
+		res.wallPlan, err = client.ResolveWall(h, settings, wallLevel, false, func() (wall.Level, error) {
+			return probeConnWallFloor(ctx, conn)
+		})
+		if err != nil {
+			conn.Close()
+			return nil, res, err
+		}
+		res.sshKeyNames, res.values, res.secretBinds, err = resolveNewSecrets(ctx, cmd, settings, &h, conn, newOpts{agent: agentKind}, res.wallPlan.Level, repoOrigin)
+		if err != nil {
+			conn.Close()
+			return nil, res, err
+		}
+	}
+	return conn, res, nil
+}
+
+func agentAutoNeedPtr(autoOpts *agentStartAutoOpts) *api.Need {
+	if autoOpts == nil {
+		return nil
+	}
+	need := autoOpts.candidate.Need
+	if need.Memory == 0 && need.MinLevel == "" {
+		need = autoOpts.baseNeed
+	}
+	return &need
+}
+
+func startAgentFolderSessionOpts(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, agentArgs []string, placedBy, placeReason string, autoOpts *agentStartAutoOpts) (*client.Session, error) {
 	hooks := activeLocalHooks
 	if hooks.PrepareMirror == nil {
 		hooks.PrepareMirror = defaultPrepareLocalMirror
@@ -89,62 +180,21 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 	}
 	defer plan.cleanup()
 
-	var wallPlan client.WallPlan
-	wallResolved := false
-	if wallLevel == "plain" || strings.TrimSpace(h.WallFloor) != "" {
-		wallPlan, err = client.ResolveWall(h, settings, wallLevel, false, nil)
-		if err != nil {
-			return nil, err
-		}
-		wallResolved = true
-	}
-
 	repoOrigin := agentFolderRepoOrigin(plan)
-	var sshKeyNames []string
-	var values map[string]api.Secret
-	var secretBinds map[string]api.SecretBind
-	if wallResolved {
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd.Context(), cmd, settings, &h, nil, newOpts{agent: a.Kind}, wallPlan.Level, repoOrigin)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
-	conn, err := client.Dial(ctx, h, true)
+	conn, res, err := dialAndResolveAgentStart(cmd, h, settings, a.Kind, wallLevel, repoOrigin, autoOpts)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 	defer conn.Close()
 
-	if !wallResolved {
-		wallPlan, err = client.ResolveWall(h, settings, wallLevel, false, func() (wall.Level, error) {
-			return probeConnWallFloor(ctx, conn)
-		})
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(ctx, cmd, settings, &h, conn, newOpts{agent: a.Kind}, wallPlan.Level, repoOrigin)
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-	}
-	cancel()
-
-	printWallNotices(cmd, wallPlan)
+	printWallNotices(cmd, res.wallPlan)
 	cols, rows := termSize()
-	cwd := "~"
-	name := defaultCountBase(laptopDir, a.Kind)
-	if plan != nil {
-		if plan.Cwd != "" {
-			cwd = plan.Cwd
-		}
-		if plan.DefaultName != "" {
-			name = plan.DefaultName
-		}
+	cwd, name := "~", defaultCountBase(laptopDir, a.Kind)
+	if plan != nil && plan.Cwd != "" {
+		cwd = plan.Cwd
+	}
+	if plan != nil && plan.DefaultName != "" {
+		name = plan.DefaultName
 	}
 	effUnknown, clsCfg := resolveAgentFolderClassifier(settings, repoOrigin)
 	newArgs := client.TerminalArgs(client.NewArgs{
@@ -154,15 +204,18 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 		Name:           name,
 		Inline:         settings.Agents.Inline,
 		Setup:          setupMode,
-		Secrets:        values,
-		SecretBinds:    secretBinds,
-		SSHKeys:        sshKeyNames,
-		Wall:           wallPlan.Level,
-		Downgrade:      wallPlan.Downgraded,
-		WallFloor:      wallPlan.Floor,
-		DowngradedFrom: wallPlan.DowngradedFrom,
+		Secrets:        res.values,
+		SecretBinds:    res.secretBinds,
+		SSHKeys:        res.sshKeyNames,
+		Wall:           res.wallPlan.Level,
+		Downgrade:      res.wallPlan.Downgraded,
+		WallFloor:      res.wallPlan.Floor,
+		DowngradedFrom: res.wallPlan.DowngradedFrom,
 		NetworkUnknown: effUnknown,
 		Classifier:     clsCfg,
+		Need:           agentAutoNeedPtr(autoOpts),
+		PlacedBy:       placedBy,
+		PlaceReason:    placeReason,
 	}, cols, rows)
 	if plan != nil && plan.PrepareArgs != nil {
 		plan.PrepareArgs(&newArgs)
@@ -290,4 +343,138 @@ func resolveAgentFolderClassifier(settings client.Settings, repoOrigin string) (
 		return effUnknown, &cp
 	}
 	return effUnknown, nil
+}
+
+func buildAgentAutoPlaceRequest(agentKind, wallLevel string, settings client.Settings) (client.PlaceRequest, error) {
+	minLevel, err := client.ResolveAutoMinLevel(settings, wallLevel)
+	if err != nil {
+		return client.PlaceRequest{}, err
+	}
+	sizes, err := client.ResolveSandboxSizes(settings, client.Host{})
+	if err != nil {
+		return client.PlaceRequest{}, err
+	}
+	defCPUs, defMem := agents.DefaultSize(agentKind)
+	mem := sizes.Memory
+	if mem <= 0 {
+		if sm, serr := client.SettingsMemoryMax(settings); serr == nil && sm > 0 {
+			mem = sm
+		} else {
+			mem = defMem
+		}
+	}
+	cpus := sizes.CPUs
+	if cpus <= 0 {
+		cpus = defCPUs
+	}
+	img := strings.TrimSpace(settings.Sandbox.Image)
+	if img == "" {
+		img = image.DefaultRef + "@" + image.DefaultDigest
+	}
+	secretNames := client.GatewaySecretNames(settings, client.Host{}, agentKind, minLevel, settings.Sandbox.Secrets, nil)
+	sshKeys, err := client.MergeSSHKeyLayers(settings.Sandbox.SSHKeys, nil, nil)
+	if err != nil {
+		return client.PlaceRequest{}, err
+	}
+	return client.PlaceRequest{
+		Settings: settings,
+		Need: api.Need{
+			Memory:   mem,
+			CPUs:     cpus,
+			Disk:     sizes.DiskMax,
+			MinLevel: minLevel,
+			Image:    img,
+		},
+		Secrets: append(append([]string(nil), secretNames...), sshKeys...),
+	}, nil
+}
+
+func agentAutoPlaceHooks(cmd *cobra.Command, startFn func(context.Context, client.Candidate) (*client.Session, error)) client.PlaceHooks {
+	return client.PlaceHooks{
+		FetchFacts: autoFetchFacts,
+		FetchFresh: autoFetchFresh,
+		OnWarning: func(msg string) {
+			note(cmd, "prepared_drift", msg)
+		},
+		ConfirmPaidWake: func(h client.Host) (bool, error) {
+			p := prompts(cmd)
+			q := fmt.Sprintf("No awake host can take it. Wake %s (%s, billed while it runs)?", h.Name, h.WakeDescription())
+			return p.confirm(qAllowWake, q, "a yes to wake "+h.Name)
+		},
+		Wake: func(ctx context.Context, h client.Host) error {
+			say(cmd, "Waking %s…\n", shown(h.Name))
+			return autoWakeHost(ctx, h)
+		},
+		Start: startFn,
+	}
+}
+
+// startAgentAutoSession places and starts a `run --host auto` session with
+// retry on no_room/busy/draining, runtime delivery and Need propagation.
+func startAgentAutoSession(
+	cmd *cobra.Command,
+	a agents.Agent,
+	settings client.Settings,
+	hosts []client.Host,
+	laptopDir, wallLevel, setupMode string,
+	agentArgs []string,
+) (client.Host, *client.Session, error) {
+	req, err := buildAgentAutoPlaceRequest(a.Kind, wallLevel, settings)
+	if err != nil {
+		return client.Host{}, nil, err
+	}
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	out, err := client.Place(ctx, hosts, req, agentAutoPlaceHooks(cmd, func(_ context.Context, c client.Candidate) (*client.Session, error) {
+		return startAgentFolderSessionOpts(cmd, c.Host, settings, a, laptopDir, wallLevel, setupMode, agentArgs, client.HostAuto, c.Reason, &agentStartAutoOpts{ //nolint:contextcheck // startAgentFolderSessionOpts reads cmd.Context(), matching Place
+			candidate: c,
+			baseNeed:  req.Need,
+		})
+	}))
+	if err != nil {
+		return client.Host{}, nil, err
+	}
+	return out.Chosen.Host, out.Session, nil
+}
+
+// resolveAgentAutoHost picks a host via `new auto` placement for `run` when
+// `--host auto`, DefaultHostEnv()=auto, or `host default auto` is active.
+func resolveAgentAutoHost(cmd *cobra.Command, agentKind, wallLevel string, settings client.Settings, hosts []client.Host) (client.Host, string, string, error) {
+	req, err := buildAgentAutoPlaceRequest(agentKind, wallLevel, settings)
+	if err != nil {
+		return client.Host{}, "", "", err
+	}
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	out, err := client.Place(ctx, hosts, req, agentAutoPlaceHooks(cmd, nil))
+	if err != nil {
+		return client.Host{}, "", "", err
+	}
+	return out.Chosen.Host, out.Chosen.Reason, out.ReservationID, nil
+}
+
+func defaultAutoWakeHost(ctx context.Context, h client.Host) error {
+	wctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	if h.Machine != nil {
+		_, err := client.HostTransport(wctx, h, false)
+		return err
+	}
+	if h.Provider != nil && strings.TrimSpace(h.Provider.Script) != "" {
+		conn, err := client.Dial(wctx, h, false)
+		if err != nil {
+			return err
+		}
+		conn.Close()
+		return nil
+	}
+	return &client.UserError{
+		Msg:  h.Name + " cannot be woken automatically",
+		Hint: brand.Name + " host status " + client.ShellQuote(h.Name),
+		Code: "no_wake",
+	}
 }

@@ -194,23 +194,11 @@ func registry() []*command {
 	}
 	return append([]*command{
 		{noun: "session", verb: "new", short: "new session", cli: "new", keys: []binding{{"n", anywhere}},
-			why: func(m *Model) string {
-				h := m.newSessionHost()
-				switch {
-				case h == nil:
-					return "choose a host first"
-				case h.status == stOffline || h.status == stFailed:
-					return h.name() + " is offline"
-				}
-				return ""
-			},
+			why: newSessionReason,
 			run: (*Model).openQuickStart},
-		{noun: "session", verb: "new with the form", short: "new session, with the form", cli: "new", why: func(m *Model) string {
-			if m.newSessionHost() == nil {
-				return "choose a host first"
-			}
-			return ""
-		}, run: (*Model).openNewSession},
+		{noun: "session", verb: "new with the form", short: "new session, with the form", cli: "new",
+			why: newSessionFormReason,
+			run: (*Model).openNewSession},
 		{noun: "session", verb: "attach", cli: "attach", keys: []binding{{"enter", onSessions}},
 			why: func(m *Model) string {
 				if m.screen == scrSessions && m.selected() == nil && sessionRows(m.rows()) == 0 {

@@ -57,6 +57,9 @@ type Host struct {
 	// measured at the last `host add` or `host prepare`. The client probes again
 	// when it is missing.
 	Prepared *HostPrepared `toml:"prepared,omitempty" json:"-"`
+	// Place configures how `new auto` treats this host: pool membership,
+	// advertised and mandatory features, wake cost and sandbox cap ([host.place]).
+	Place *HostPlace `toml:"place,omitempty" json:"-"`
 }
 
 // Settings are the user's preferences, from config.toml. The comments on its
@@ -291,6 +294,8 @@ type Settings struct {
 		// (always copied from this laptop).
 		Fetch string `toml:"fetch"`
 	} `toml:"images"`
+	// Placement configures how `new auto` ranks and wakes hosts ([placement]).
+	Placement PlacementSettings `toml:"placement"`
 	// Keymap rebinds launcher commands by name ("session: delete"). A value is
 	// a key, a list of keys, or "" to unbind. `config keymap` lists the names.
 	Keymap map[string]any `toml:"keymap"`
@@ -340,14 +345,16 @@ func DefaultSettings() Settings {
 	s.Classifier.Rate = &defaultRate
 	s.Classifier.RDAP = boolPtr(false)
 	s.Images.Fetch = api.ImagesFetchAuto
+	s.Placement.Strategy = StrategySpread
+	s.Placement.Wake = WakeAsk
 	return s
 }
 
 type hostsFile struct {
-	// Default names the saved host used by `new`, `run` and the launcher when
-	// no host is given (set with `host default <host>`, cleared with
-	// `host default --clear`, overridden by the default-host environment
-	// variable). A shared host cannot be the default.
+	// Default names the saved host (or "auto") used by `new`, `run` and the
+	// launcher when no host is given (set with `host default <host>` or
+	// `host default auto`, cleared with `host default --clear`, overridden by
+	// the default-host environment variable). A shared host cannot be the default.
 	Default string `toml:"default,omitempty"`
 	Hosts   []Host `toml:"host"`
 }

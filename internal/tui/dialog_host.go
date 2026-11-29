@@ -1,8 +1,29 @@
 package tui
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/iamlakshya/simstim/internal/client"
+)
+
+func (d *newSession) isAuto() bool { return d.host == client.HostAuto }
+
+func newSessionDialogAuto(m *Model) *newSession {
+	d := &newSession{
+		host:    client.HostAuto,
+		choices: autoAgentChoices(m),
+		command: newInput("", "a command, for example aider --model sonnet"),
+		folder:  newInput("~", "~"),
+		name:    newInput("", "the folder name"),
+	}
+	d.hostChoices, d.hi = hostChoicesFor(m, client.HostAuto)
+	return d
+}
 
 func hostChoicesFor(m *Model, initial string) (choices []string, idx int) {
+	if len(m.hosts) > 1 || initial == client.HostAuto {
+		choices = append(choices, client.HostAuto)
+	}
 	for _, hc := range m.hosts {
 		choices = append(choices, hc.name())
 	}
@@ -42,6 +63,13 @@ func (d *newSession) applyHostChoice(m *Model) {
 	d.host = d.hostChoices[d.hi]
 	d.err = nil
 	d.suggest, d.hints, d.si = nil, false, 0
+	if d.isAuto() {
+		d.floor = ""
+		d.choices = autoAgentChoices(m)
+		d.finding = false
+		d.ai = 0
+		return
+	}
 	if h := m.hostByName(d.host); h != nil {
 		d.floor = strings.TrimSpace(h.host.WallFloor)
 		d.choices = agentChoices(h.info)

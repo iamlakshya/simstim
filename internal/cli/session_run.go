@@ -11,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/schema"
 	"github.com/iamlakshya/simstim/internal/wall"
@@ -26,6 +25,7 @@ type countErrorItem = schema.CountError
 type parsedNewMode struct {
 	countMode  bool
 	nonTTYExec bool
+	auto       bool
 	userArgv   []string
 	wallLevel  string
 	host       client.Host
@@ -69,11 +69,8 @@ func validateNewRequest(cmd *cobra.Command, args []string, o *newOpts) (parsedNe
 		return m, err
 	}
 	if resolved.Auto {
-		return m, &client.UserError{
-			Msg:  "automatic host placement (auto) is not available yet",
-			Hint: fmt.Sprintf("Name a host: %s host ls", brand.Name),
-			Code: "not_implemented",
-		}
+		m.auto = true
+		return m, nil
 	}
 	m.host = resolved.Host
 	return m, nil
@@ -94,7 +91,7 @@ func resolveNewSessionLayers(ctx context.Context, cmd *cobra.Command, conn *clie
 }
 
 func checkNewAttachMode(cmd *cobra.Command, o *newOpts, m *parsedNewMode) error {
-	if m.countMode || o.detach {
+	if m.countMode || o.detach || o.dryRun {
 		return nil
 	}
 	if o.asJSON {
@@ -138,6 +135,12 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 	}
 	m, err := validateNewRequest(cmd, args, &o)
 	if err != nil {
+		return err
+	}
+	if m.auto {
+		return runNewAuto(cmd, m, o, settings, rawSettings)
+	}
+	if err := checkNonAutoPlaceFlags(o); err != nil {
 		return err
 	}
 	var prep *preparedNewP114

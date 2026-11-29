@@ -120,6 +120,7 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			V: schema.Version, Address: "my-vps/abcd2345", Host: "my-vps", ID: "abcd2345",
 			Name: "app", Agent: "claude", Alive: true, Cols: 120, Rows: 36,
 			CreatedAt: &now, Since: &now, State: "working", ForkOf: "src12345", ForkOfName: "main",
+			PlacedBy: "auto", PlaceReason: "awake, most room",
 		},
 		"host_sessions": []schema.HostSessions{{
 			V: schema.Version, Host: "my-vps", Sessions: []schema.SessionEntry{},
@@ -128,6 +129,16 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			V: schema.Version, Name: "app-2",
 			Error: schema.Error{Code: "no_room", Kind: "failed", Message: "out of room", Exit: 1},
 		}},
+		"place_dry_run": schema.PlaceDryRun{
+			V:      schema.Version,
+			Need:   schema.PlaceNeed{Memory: 4 << 30, CPUs: 2, MinLevel: "microvm"},
+			Chosen: "my-vps",
+			Reason: "awake, most room",
+			Candidates: []schema.PlaceCandidate{{
+				Host: "my-vps", Level: "microvm", RoomBytes: 16 << 30, RTTMs: 12,
+				Wake: "awake", Verdict: "fit", Reason: "awake, most room",
+			}},
+		},
 		"fork": schema.ForkResult{
 			V: schema.Version, Host: "my-vps", Parent: "src12345",
 			Children: []schema.SessionItem{{

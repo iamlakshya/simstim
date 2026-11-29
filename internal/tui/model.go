@@ -388,6 +388,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onFolders(msg)
 	case startedMsg:
 		return m.onStarted(msg)
+	case autoPlacedMsg:
+		return m.onAutoPlaced(msg)
 	case shellOpenedMsg:
 		return m.onShellOpened(msg)
 	case sessionEditorOpenedMsg:

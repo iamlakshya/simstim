@@ -130,6 +130,9 @@ type Manifest struct {
 	// LastRefs caches the most recent claimed git branch heads so `rewind --list`
 	// and pre-rewind checkpoints still see branch heads after a sandbox stops.
 	LastRefs map[string]string `json:"last_refs,omitempty"`
+	// PlacedBy and PlaceReason record how placement chose this host (spec 14.10.5).
+	PlacedBy    string `json:"placed_by,omitempty"`
+	PlaceReason string `json:"place_reason,omitempty"`
 
 	extra map[string]json.RawMessage
 }
@@ -364,7 +367,7 @@ func (m *Manifest) UnmarshalJSON(b []byte) error {
 		"host_name": true, "sandbox_name": true, "copy_in": true, "copies_pending": true, "seed_repos": true,
 		"sandbox_of": true, "fork_of": true, "fork_of_name": true, "fork_pending": true,
 		"task": true, "seed_heads": true, "pulled": true, "remove_on_exit": true, "remove_wait_attach": true, "held": true,
-		"layers": true, "policy": true, "repo_sections": true}
+		"layers": true, "policy": true, "repo_sections": true, "placed_by": true, "place_reason": true}
 	for k := range all {
 		if known[k] {
 			delete(all, k)

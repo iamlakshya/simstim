@@ -33,6 +33,9 @@ type Provider struct {
 	// WakeOnAttach starts the host through the script when it does not answer
 	// and you attach or start a session.
 	WakeOnAttach bool `toml:"wake_on_attach,omitempty"`
+	// Cost sets the wake cost class for `new auto`: "free" (local VM or host
+	// with no per-hour charge) or "paid" (cloud VM, the default).
+	Cost string `toml:"cost,omitempty"`
 }
 
 // ProviderStatus is the answer to the status action.

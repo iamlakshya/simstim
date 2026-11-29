@@ -56,6 +56,10 @@ func SaveDefaultHost(ctx context.Context, name string) error {
 		hf.Default = ""
 		return lockedSaveHostsFile(ctx, hf)
 	}
+	if strings.EqualFold(want, HostAuto) {
+		hf.Default = HostAuto
+		return lockedSaveHostsFile(ctx, hf)
+	}
 	h, err := findHostIn(hf.Hosts, want)
 	if err != nil {
 		return err

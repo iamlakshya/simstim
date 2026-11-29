@@ -59,6 +59,36 @@ func LookupFolderSession(folder, agent, host string) (FolderSession, bool) {
 	return FolderSession{}, false
 }
 
+// LookupFolderSessionAnyHost returns the most recently updated remembered
+// session for (folder, agent) on any host in hosts.
+func LookupFolderSessionAnyHost(folder, agent string, hosts []Host) (FolderSession, Host, bool) {
+	key := CanonicalFolder(folder)
+	if key == "" || agent == "" || len(hosts) == 0 {
+		return FolderSession{}, Host{}, false
+	}
+	byName := make(map[string]Host, len(hosts))
+	for _, h := range hosts {
+		byName[h.Name] = h
+	}
+	doc := loadFolderSessions()
+	var best FolderSession
+	var bestHost Host
+	found := false
+	for _, e := range doc.Entries {
+		if e.Folder != key || e.Agent != agent || e.SessionID == "" {
+			continue
+		}
+		h, ok := byName[e.Host]
+		if !ok {
+			continue
+		}
+		if !found || e.UpdatedAt.After(best.UpdatedAt) {
+			best, bestHost, found = e, h, true
+		}
+	}
+	return best, bestHost, found
+}
+
 // RememberFolderSession saves or updates the mapping for (entry.Folder,
 // entry.Agent, entry.Host) atomically in the client's state folder.
 func RememberFolderSession(entry FolderSession) error {

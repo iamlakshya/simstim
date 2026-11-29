@@ -199,6 +199,8 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 		CopyIn:           a.CopyIn,
 		RemoveOnExit:     a.RemoveOnExit,
 		RemoveWaitAttach: a.RemoveWaitAttach,
+		PlacedBy:         strings.TrimSpace(a.PlacedBy),
+		PlaceReason:      strings.TrimSpace(a.PlaceReason),
 	}
 	m.Limits.MaxRunSeconds = a.MaxRunSeconds
 	if rpol.modelBudget > 0 {

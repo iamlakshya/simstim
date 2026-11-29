@@ -244,6 +244,7 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 	out = append(out, validateSecrets(abbrev, s.Secrets, ins)...)
 	out = append(out, validateSandboxSettings(abbrev, s, ins)...)
 	out = append(out, validatePolicyLayerRules(abbrev, s, ins)...)
+	out = append(out, validatePlacementSettings(abbrev, s, ins)...)
 	return out
 }
 
@@ -420,6 +421,7 @@ func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string
 	if h.Prepared != nil {
 		out = append(out, validateHostPrepared(abbrev, idx, h, ins)...)
 	}
+	out = append(out, validateHostPlace(abbrev, idx, h, ins)...)
 	return out
 }
 

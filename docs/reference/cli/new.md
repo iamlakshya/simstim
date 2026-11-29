@@ -7,15 +7,17 @@ title: "simstim new"
 Start a session on a host, and attach to it.
 
 ```text
-simstim new [<host>|-] [-- <command>…] [flags]
+simstim new [<host>|auto|-] [-- <command>…] [flags]
 ```
 
-Starts a session on a host and attaches to it. Pass a host name, - for the host of the last attached session, or leave it out to use SIMSTIM_DEFAULT_HOST, the default set with `host default`, or your only non-shared host. Put any command to run after --.
+Starts a session on a host and attaches to it. Pass a host name, auto to pick the best host from live room, - for the host of the last attached session, or leave it out to use SIMSTIM_DEFAULT_HOST, the default set with `host default`, or your only non-shared host. Put any command to run after --.
 
 ## Examples
 
 ```sh
 simstim new --agent claude --dir ~/src/app
+simstim new auto --agent claude --dry-run
+simstim new auto --need arch=arm64,gpu --agent claude
 simstim new my-vps --agent claude --dir ~/src/app
 simstim new - --agent claude
 simstim new my-vps --agent claude --wall process --dir ~/src/app
@@ -35,6 +37,7 @@ simstim new my-vps --agent claude --detach --json
 | --- | --- |
 | `-a`, `--agent <string>` | the agent: claude, codex, opencode, antigravity, gemini, amp, cursor, aider, goose or shell (default: `shell`) |
 | `--allow <strings>` | allow a network destination for this session (repeatable, or comma-separated) |
+| `--allow-wake` | with new auto, allow waking a stopped paid host without asking |
 | `--base <string>` | the commit or branch the worktree starts from (default: HEAD) |
 | `--copy <stringArray>` | copy a file or folder from this laptop into the session over SFTP: &lt;laptop&gt;[:&lt;guest&gt;] (repeatable) |
 | `--count <int>` | start this many sessions, named &lt;name&gt;-1 to &lt;name&gt;-&lt;n&gt; (default: `1`) |
@@ -44,6 +47,7 @@ simstim new my-vps --agent claude --detach --json
 | `-C`, `--dir <string>` | the folder on the host (default: `~`) |
 | `--docker` | start the image's dockerd on first use inside a microvm (see sandbox.docker in config.toml) |
 | `--downgrade` | allow starting below the host's wall floor or without a sandbox (records a downgrade) |
+| `--dry-run` | with new auto, show which host would be chosen and why without starting anything |
 | `--env <stringArray>` | set a non-secret environment variable: K=V, or K to read from this laptop (repeatable) |
 | `--env-file <stringArray>` | read non-secret K=V or K environment variables from a file on this laptop (repeatable) |
 | `--expose <strings>` | expose a secret from config.toml's [secrets] directly in a walled session's environment (repeatable, or comma-separated) |
@@ -58,6 +62,7 @@ simstim new my-vps --agent claude --detach --json
 | `--mkdir` | make the folder on the host if it does not exist, without asking |
 | `--mount <stringArray>` | extra host folder mount for this session, as host:guest:ro or host:guest:rw (repeatable) |
 | `-n`, `--name <string>` | a name for the session (default: the folder name) |
+| `--need <stringArray>` | placement requirement for new auto: feature name, arch=&lt;arch&gt; or tier=shared (repeatable or comma-separated) |
 | `--no-setup-script` | do not run the repository's setup script this time |
 | `--preset <string>` | network preset: locked, balanced or open (default: sandbox.preset in config.toml) |
 | `--profile <string>` | policy profile from [profiles.&lt;name&gt;] in config.toml |

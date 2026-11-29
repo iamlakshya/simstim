@@ -162,7 +162,10 @@ func exampleParses(args []string) string {
 	}
 	for i, use := range strings.Fields(c.Use)[1:] {
 		slot := strings.Trim(use, "[]")
-		if (slot != "<host>" && slot != "<host>|-") || i >= beforeDash || words[i] == "my-vps" || (slot == "<host>|-" && words[i] == "-") {
+		isHostSlot := slot == "<host>" || slot == "<host>|-" || slot == "<host>|auto" || slot == "<host>|auto|-"
+		if !isHostSlot || i >= beforeDash || words[i] == "my-vps" ||
+			(strings.HasSuffix(slot, "|-") && words[i] == "-") ||
+			(strings.Contains(slot, "|auto") && words[i] == "auto") {
 			continue
 		}
 		// These commands need a created host. Its default name is the

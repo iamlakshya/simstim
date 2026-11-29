@@ -42,7 +42,11 @@ func (m *Model) openSearch() tea.Cmd {
 }
 
 func (m *Model) openQuickStart() tea.Cmd {
-	h := m.newSessionHost()
+	h, auto := m.newSessionTarget()
+	if auto {
+		m.modal = newSessionDialogAuto(m)
+		return nil
+	}
 	if h == nil {
 		m.backToHosts()
 		return m.toast(toastInfo, "Choose a host, then press n.")

@@ -1,0 +1,289 @@
+package tui
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
+)
+
+func TestNewSessionFormHostRowSupportsAuto(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	be := labBackend()
+	for i := range be.hosts {
+		if be.hosts[i].Name == "atlas-dev" || be.hosts[i].Name == "gcp-dev" {
+			be.hosts[i].WallFloor = api.LevelMicroVM
+		}
+	}
+	be.state["atlas-dev"].info.MemoryMax = 8 << 30
+	be.state["atlas-dev"].latency = 5 * time.Millisecond
+	be.state["gcp-dev"].info.MemoryMax = 32 << 30
+	be.state["gcp-dev"].latency = 5 * time.Millisecond
+
+	hs := newHarness(t, be, 80, 24)
+	hs.m.motion = false
+	hs.key("n")
+	hs.key("ctrl+f")
+
+	d, ok := hs.m.modal.(*newSession)
+	if !ok {
+		t.Fatalf("expected *newSession modal, got %T", hs.m.modal)
+	}
+	if len(d.hostChoices) < 2 || d.hostChoices[0] != client.HostAuto {
+		t.Fatalf("hostChoices = %v, want auto first", d.hostChoices)
+	}
+	if d.host != "atlas-dev" {
+		t.Fatalf("initial host = %q, want atlas-dev", d.host)
+	}
+
+	// Tab to Host row (0 agent -> 1 folder -> 2 name -> 3 worktree -> 5 wall -> 6 host).
+	for d.field != 6 {
+		hs.key("tab")
+	}
+	hs.key("left")
+	if d.host != client.HostAuto {
+		t.Fatalf("after left on Host row: host = %q, want auto", d.host)
+	}
+	screen := plainScreen(hs.m)
+	if !strings.Contains(screen, "New session (auto)") {
+		t.Fatalf("expected auto title in screen:\n%s", screen)
+	}
+
+	// Submit detached (ctrl+enter) -> picks gcp-dev (32 GiB > 8 GiB) and records placed_by="auto".
+	hs.key("ctrl+enter")
+	gcp := hs.m.hostByName("gcp-dev")
+	if gcp == nil {
+		t.Fatal("missing gcp-dev host")
+	}
+	found := false
+	for _, s := range gcp.sessions {
+		if s.PlacedBy == client.HostAuto && s.PlaceReason != "" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected auto-placed session on gcp-dev, got sessions=%+v", gcp.sessions)
+	}
+}
+
+func TestOpenNewSessionWithDefaultAuto(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv(client.DefaultHostEnv(), "")
+	be := labBackend()
+
+	hs := newHarness(t, be, 80, 24)
+	hs.m.motion = false
+	hs.m.defaultHost = client.HostAuto
+	hs.m.openHost(nil) // all sessions view
+	hs.m.sel = sessKey{}
+	for _, hc := range hs.m.hosts {
+		hc.sessions = nil
+	}
+	hs.key("n")
+
+	d, ok := hs.m.modal.(*newSession)
+	if !ok {
+		t.Fatalf("expected *newSession modal when default=auto, got %T", hs.m.modal)
+	}
+	if d.host != client.HostAuto {
+		t.Fatalf("dialog host = %q, want auto", d.host)
+	}
+}
+
+type settingsOverrideBackend struct {
+	*fakeBackend
+	settings client.Settings
+}
+
+func (b *settingsOverrideBackend) Settings() client.Settings { return b.settings }
+
+func openAutoDialog(hs *harness) *newSession {
+	hs.m.motion = false
+	hs.key("n")
+	hs.key("ctrl+f")
+	d, ok := hs.m.modal.(*newSession)
+	if !ok {
+		hs.t.Fatalf("expected *newSession modal, got %T", hs.m.modal)
+	}
+	for d.field != 6 {
+		hs.key("tab")
+	}
+	for d.host != client.HostAuto {
+		hs.key("left")
+	}
+	return d
+}
+
+func TestLauncherAutoSecretsFallbackWallAndReservationCancel(t *testing.T) {
+	t.Run("untrusted host is excluded when secrets are configured", func(t *testing.T) {
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		base := labBackend()
+		for i := range base.hosts {
+			switch base.hosts[i].Name {
+			case "atlas-dev":
+				base.hosts[i].WallFloor = api.LevelMicroVM
+				base.hosts[i].Trusted = true
+			case "gcp-dev":
+				base.hosts[i].WallFloor = api.LevelMicroVM
+				base.hosts[i].Trusted = false
+			}
+		}
+		base.state["atlas-dev"].info.MemoryMax = 8 << 30
+		base.state["atlas-dev"].latency = 5 * time.Millisecond
+		base.state["gcp-dev"].info.MemoryMax = 64 << 30 // more room, but untrusted
+		base.state["gcp-dev"].latency = 5 * time.Millisecond
+
+		s := client.DefaultSettings()
+		s.UI.Motion = "off"
+		s.Attach.DetachKey = "ctrl+\\"
+		s.Secrets = map[string]any{"ANTHROPIC_API_KEY": "echo sk-test"}
+		s.Sandbox.Secrets = []string{"ANTHROPIC_API_KEY"}
+		be := &settingsOverrideBackend{fakeBackend: base, settings: s}
+
+		hs := &harness{t: t, be: base, clock: now, results: make(chan tea.Msg, 4096)}
+		m := New(context.Background(), be, Options{Now: func() time.Time { return hs.clock }})
+		m.after = func(d time.Duration, msg tea.Msg) tea.Cmd { return func() tea.Msg { return timerMsg{d, msg} } }
+		m.exec = func(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd { return func() tea.Msg { return fn(c.Run()) } }
+		hs.m = m
+		t.Cleanup(m.Close)
+		hs.send(tea.WindowSizeMsg{Width: 80, Height: 24})
+		hs.do(m.Init())
+
+		openAutoDialog(hs)
+		hs.key("ctrl+enter")
+
+		atlas := hs.m.hostByName("atlas-dev")
+		gcp := hs.m.hostByName("gcp-dev")
+		placedAtlas := false
+		for _, sess := range atlas.sessions {
+			if sess.PlacedBy == client.HostAuto {
+				placedAtlas = true
+			}
+		}
+		if !placedAtlas {
+			t.Fatalf("expected trusted atlas-dev to be chosen when secrets configured; atlas=%+v gcp=%+v modal=%T", atlas.sessions, gcp.sessions, hs.m.modal)
+		}
+		for _, sess := range gcp.sessions {
+			if sess.PlacedBy == client.HostAuto {
+				t.Fatalf("untrusted gcp-dev should not be chosen when secrets are configured")
+			}
+		}
+	})
+
+	t.Run("unpinned host without FeatureFacts does not fabricate microvm", func(t *testing.T) {
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		be := labBackend()
+		for i := range be.hosts {
+			be.hosts[i].WallFloor = ""
+			be.state[be.hosts[i].Name].info.Walls = nil
+		}
+		hs := newHarness(t, be, 80, 24)
+		d := openAutoDialog(hs)
+		hs.key("ctrl+enter")
+
+		if d.starting {
+			t.Fatalf("expected start to finish with error on unpinned hosts without facts")
+		}
+		if d.err == nil {
+			t.Fatalf("unpinned host without FeatureFacts falsely qualified as microvm and succeeded")
+		}
+	})
+
+	t.Run("Host auto with Wall gvisor on microvm floor starts without downgrade prompt", func(t *testing.T) {
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		be := labBackend()
+		for i := range be.hosts {
+			if be.hosts[i].Name == "atlas-dev" || be.hosts[i].Name == "gcp-dev" {
+				be.hosts[i].WallFloor = api.LevelMicroVM
+			}
+		}
+		be.state["atlas-dev"].info.MemoryMax = 8 << 30
+		be.state["atlas-dev"].latency = 5 * time.Millisecond
+		be.state["gcp-dev"].info.MemoryMax = 32 << 30
+		be.state["gcp-dev"].latency = 5 * time.Millisecond
+
+		hs := newHarness(t, be, 80, 24)
+		d := openAutoDialog(hs)
+		// Move to Wall field (field 5) and pick gvisor.
+		for d.field != 5 {
+			hs.key("tab")
+		}
+		for formWallChoices[d.wi] != api.LevelGVisor {
+			hs.key("right")
+		}
+		hs.key("ctrl+enter")
+
+		if _, isDown := hs.m.modal.(*downgradeAsk); isDown {
+			t.Fatalf("Host: auto + Wall: gvisor on microvm floor unexpectedly opened downgradeAsk")
+		}
+		gcp := hs.m.hostByName("gcp-dev")
+		found := false
+		for _, sess := range gcp.sessions {
+			if sess.PlacedBy == client.HostAuto {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected auto session on gcp-dev with Wall=gvisor on microvm floor; modal=%T", hs.m.modal)
+		}
+	})
+
+	t.Run("reservation is cancelled on start failure and retried on no_room", func(t *testing.T) {
+		// Non-retryable start error cancels the placements.json reservation.
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		be := labBackend()
+		for i := range be.hosts {
+			if be.hosts[i].Name == "atlas-dev" || be.hosts[i].Name == "gcp-dev" {
+				be.hosts[i].WallFloor = api.LevelMicroVM
+			}
+		}
+		be.state["atlas-dev"].info.MemoryMax = 8 << 30
+		be.state["atlas-dev"].latency = 5 * time.Millisecond
+		be.state["gcp-dev"].info.MemoryMax = 32 << 30
+		be.state["gcp-dev"].latency = 5 * time.Millisecond
+		be.state["gcp-dev"].newErr = &client.UserError{Msg: "disk broken", Hint: "check host", Code: "start_failed"}
+
+		hs := newHarness(t, be, 80, 24)
+		d := openAutoDialog(hs)
+		hs.key("ctrl+enter")
+
+		if d.err == nil {
+			t.Fatalf("expected start error on gcp-dev")
+		}
+		entries, err := client.LoadPlacements(context.Background())
+		if err != nil {
+			t.Fatalf("LoadPlacements: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("leaked reservations in placements.json after start error: %+v", entries)
+		}
+
+		// Retryable no_room cancels gcp-dev reservation and lands on atlas-dev.
+		be.state["gcp-dev"].newErr = &client.UserError{Msg: "no room on gcp-dev", Hint: "try another host", Code: api.CodeNoRoom}
+		hs.key("ctrl+enter")
+
+		atlas := hs.m.hostByName("atlas-dev")
+		foundAtlas := false
+		for _, sess := range atlas.sessions {
+			if sess.PlacedBy == client.HostAuto {
+				foundAtlas = true
+			}
+		}
+		if !foundAtlas {
+			t.Fatalf("expected no_room retry to succeed on atlas-dev; err=%v modal=%T", d.err, hs.m.modal)
+		}
+		entries, err = client.LoadPlacements(context.Background())
+		if err != nil {
+			t.Fatalf("LoadPlacements after retry: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Host != "atlas-dev" {
+			t.Fatalf("placements after no_room retry = %+v, want only atlas-dev", entries)
+		}
+	})
+}

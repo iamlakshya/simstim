@@ -184,6 +184,7 @@ func showHostJSON(h client.Host, reachable bool, dialErr error, info *client.Hos
 		Machine:    base.Machine,
 		Name:       base.Name,
 		Network:    base.Network,
+		Place:      base.Place,
 		Prepared:   base.Prepared,
 		Provider:   base.Provider,
 		Reachable:  reachable,

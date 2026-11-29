@@ -15,6 +15,6 @@
 
     Worktree   ● this folder   ○ new worktree
     Wall       auto (process)  process  gvisor  microvm…
-    Host       atlas-dev  aws-gpu  gcp-dev
+    Host       auto  atlas-dev  aws-gpu  gcp-dev
 
     enter start   tab next   esc cancel

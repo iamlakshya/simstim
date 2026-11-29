@@ -1,0 +1,10 @@
+Need: 4 GiB, 2 CPUs, microvm, agent-base@1a2b3c4d
+
+  Host  Level        Room   RTT  Wake   Verdict  Why
+  box   microvm  53.3 GiB   2ms  awake  chosen   awake, image cached, near, most room
+  nuc   microvm     9 GiB  11ms  awake  fits     image not cached
+  mac   microvm     6 GiB   1ms  awake  fits     on battery
+  gpu   —               —     —  paid   skipped  requires --need gpu
+  vps   gvisor     12 GiB  42ms  awake  skipped  only gvisor, need microvm
+
+Would start on box. Nothing was started.

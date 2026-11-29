@@ -179,6 +179,8 @@ func applySettingsDefaults(s *Settings, d Settings) {
 		s.Classifier.RDAP = d.Classifier.RDAP
 	}
 	fill(&s.Images.Fetch, d.Images.Fetch)
+	fill(&s.Placement.Strategy, d.Placement.Strategy)
+	fill(&s.Placement.Wake, d.Placement.Wake)
 }
 
 // UserError is an error with a suggested next step: the message, and the

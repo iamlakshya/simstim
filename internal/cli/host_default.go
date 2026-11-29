@@ -14,14 +14,15 @@ import (
 func hostDefaultCmd() *cobra.Command {
 	var clearDefault, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "default [<host>]",
+		Use:   "default [<host>|auto]",
 		Short: "Show or choose the default host for new sessions",
 		Long: "Shows or sets the default host in hosts.toml for `new`, `run` and the launcher.\n" +
-			"Pass a saved non-shared host name, or --clear to unset it. " + client.DefaultHostEnv() + "\n" +
-			"overrides the saved default for a single command or shell. A shared host cannot\n" +
-			"be the default.",
+			"Pass a saved non-shared host name, `auto` to pick a host from live room, or\n" +
+			"--clear to unset it. " + client.DefaultHostEnv() + " overrides the saved default for a\n" +
+			"single command or shell. A shared host cannot be the default.",
 		Example: "  " + brand.Name + " host default\n" +
 			"  " + brand.Name + " host default my-vps\n" +
+			"  " + brand.Name + " host default auto\n" +
 			"  " + brand.Name + " host default --clear",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -90,6 +91,9 @@ func showHostDefault(asJSON bool) error {
 }
 
 func setHostDefault(cmd *cobra.Command, want string, asJSON bool) error {
+	if strings.EqualFold(want, client.HostAuto) {
+		want = client.HostAuto
+	}
 	if err := client.SaveDefaultHost(cmd.Context(), want); err != nil {
 		return err
 	}
@@ -106,7 +110,7 @@ func setHostDefault(cmd *cobra.Command, want string, asJSON bool) error {
 
 func validateHostsDefault(abbrev, def string, hosts []client.Host, ins *client.TOMLInspection) []configFinding {
 	v := strings.TrimSpace(def)
-	if v == "" {
+	if v == "" || strings.EqualFold(v, client.HostAuto) {
 		return nil
 	}
 	pos := ins.Pos("default")

@@ -247,6 +247,24 @@ func cloneHost(h client.Host) client.Host {
 		m := *h.Machine
 		cp.Machine = &m
 	}
+	if h.Place != nil {
+		pl := *h.Place
+		if h.Place.Pool != nil {
+			b := *h.Place.Pool
+			pl.Pool = &b
+		}
+		if h.Place.Features != nil {
+			pl.Features = append([]string(nil), h.Place.Features...)
+		}
+		if h.Place.Mandatory != nil {
+			pl.Mandatory = append([]string(nil), h.Place.Mandatory...)
+		}
+		cp.Place = &pl
+	}
+	if h.Prepared != nil {
+		pr := *h.Prepared
+		cp.Prepared = &pr
+	}
 	return cp
 }
 

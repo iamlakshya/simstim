@@ -33,6 +33,10 @@ type startReq struct {
 	grantAnswers  client.GrantAnswers
 	wallResolved  bool
 	attach        bool
+	resID         string          // placements.json reservation ID for auto-placed starts
+	autoWall      string          // original wall selection before per-host resolution
+	autoTried     map[string]bool // hosts already rejected on retryable start errors
+	autoAttempt   int
 	form          *newSession  // the form that started it, or nil
 	line          *promptState // the quick-start line that started it, or nil
 }
@@ -84,6 +88,7 @@ func (m *Model) startAgain(r startReq) tea.Cmd {
 // cancelStart closes a question about a start, and brings back what started
 // it, ready to start again: the new-session form, or the quick-start line.
 func (m *Model) cancelStart(r startReq) {
+	m.cancelPlacement(r.resID)
 	m.modal = nil
 	if r.form != nil {
 		r.form.starting = false
@@ -99,6 +104,7 @@ func (m *Model) cancelStart(r startReq) {
 func (m *Model) openStartQuestion(msg startedMsg, waited bool) (bool, tea.Cmd) {
 	open := func(modal modal) (bool, tea.Cmd) {
 		if !waited {
+			m.cancelPlacement(msg.resID)
 			return true, nil
 		}
 		cleanup := m.disposeModal()

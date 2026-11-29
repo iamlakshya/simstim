@@ -344,8 +344,15 @@ func TestConfigCheckHostsDefault(t *testing.T) {
 		t.Fatalf("unexpected shared default findings: %+v", rep.Findings)
 	}
 
-	// Reserved name as default in hosts.toml is rejected.
+	// `default = "auto"` in hosts.toml is valid (H13).
 	writeConfigFiles(t, "\n", "default = \"auto\"\n")
+	jout, _, code = runConfigCheckMain(t, "config", "check", "--json")
+	if code != 0 {
+		t.Fatalf("auto default code=%d, want 0\n%s", code, jout)
+	}
+
+	// Invalid host name as default in hosts.toml is rejected.
+	writeConfigFiles(t, "\n", "default = \"-bad\"\n")
 	jout, _, code = runConfigCheckMain(t, "config", "check", "--json")
 	if code != 1 {
 		t.Fatalf("invalid default code=%d, want 1\n%s", code, jout)
@@ -355,7 +362,7 @@ func TestConfigCheckHostsDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(rep.Findings) != 1 || rep.Findings[0].Code != "bad_value" || rep.Findings[0].Line != 1 ||
-		!strings.Contains(rep.Findings[0].Message, `default "auto" cannot name a host`) {
+		!strings.Contains(rep.Findings[0].Message, `default "-bad" cannot name a host`) {
 		t.Fatalf("unexpected findings: %+v", rep.Findings)
 	}
 }

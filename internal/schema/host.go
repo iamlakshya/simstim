@@ -180,6 +180,7 @@ type HostDoctorResult struct {
 
 // HostProvider describes a saved host's provider script settings.
 type HostProvider struct {
+	Cost         string `json:"cost,omitempty" jsonschema:"Wake cost class for new auto: free or paid."`
 	Script       string `json:"script" jsonschema:"Path to the provider script."`
 	WakeOnAttach bool   `json:"wake_on_attach,omitempty" jsonschema:"Whether attaching automatically starts the host."`
 }
@@ -314,6 +315,7 @@ type Host struct {
 	Machine    *HostMachine      `json:"machine,omitempty" jsonschema:"Managed machine details for host create hosts."`
 	Name       string            `json:"name" jsonschema:"Saved host name."`
 	Network    *HostNetwork      `json:"network,omitempty" jsonschema:"Per-host network policy overrides."`
+	Place      *HostPlace        `json:"place,omitempty" jsonschema:"Per-host automatic placement overrides."`
 	Prepared   *HostPrepared     `json:"prepared,omitempty" jsonschema:"Cached sandbox prepare metadata."`
 	Provider   *HostProvider     `json:"provider,omitempty" jsonschema:"Provider script configuration."`
 	Repos      string            `json:"repos,omitempty" jsonschema:"Default repository folder on the host."`
@@ -336,6 +338,7 @@ type HostShow struct {
 	Machine      *HostMachine      `json:"machine,omitempty" jsonschema:"Managed machine details."`
 	Name         string            `json:"name" jsonschema:"Saved host name."`
 	Network      *HostNetwork      `json:"network,omitempty" jsonschema:"Per-host network overrides."`
+	Place        *HostPlace        `json:"place,omitempty" jsonschema:"Per-host automatic placement overrides."`
 	Prepared     *HostPrepared     `json:"prepared,omitempty" jsonschema:"Cached sandbox prepare metadata."`
 	Provider     *HostProvider     `json:"provider,omitempty" jsonschema:"Provider script configuration."`
 	Reachable    bool              `json:"reachable" jsonschema:"Whether the host answered without waking."`

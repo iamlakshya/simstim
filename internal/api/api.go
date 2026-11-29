@@ -2,10 +2,7 @@
 // It has no dependencies, so the client stays small and portable.
 package api
 
-import (
-	"fmt"
-	"time"
-)
+import "time"
 
 // Session states.
 const (
@@ -240,6 +237,10 @@ type NewArgs struct {
 	// RepoSetup carries the SHA-256 metadata of .<name>/setup, resume and stop
 	// read from a seeded or mirrored folder root on the laptop (decision 0067).
 	RepoSetup *RepoSetupScripts `json:"repo_setup,omitempty"`
+	// Need, PlacedBy and PlaceReason record placement inputs and provenance (spec 14.10.5).
+	Need        *Need  `json:"need,omitempty"`
+	PlacedBy    string `json:"placed_by,omitempty"`
+	PlaceReason string `json:"place_reason,omitempty"`
 }
 
 // SessionInfo is one row of the session list.
@@ -330,6 +331,9 @@ type SessionInfo struct {
 	// Notes holds informational notes from starting the session, such as
 	// ignored loosening settings in a repository's .<name>/sandbox.toml.
 	Notes []string `json:"notes,omitempty"`
+	// PlacedBy and PlaceReason record how placement chose this host (spec 14.10.5).
+	PlacedBy    string `json:"placed_by,omitempty"`
+	PlaceReason string `json:"place_reason,omitempty"`
 }
 
 // ResumeArgs asks a host to start the agent of a session again, in the same
@@ -437,27 +441,6 @@ type SetupArgs struct {
 // SetupResult reports what setup did.
 type SetupResult struct {
 	Steps []Check `json:"steps"`
-}
-
-// RestoreResult is one session that restore looked at.
-type RestoreResult struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Action string `json:"action"` // restored, skipped, failed
-	Why    string `json:"why,omitempty"`
-	// Hint is what to try next, after a failure that has one.
-	Hint string   `json:"hint,omitempty"`
-	Argv []string `json:"argv,omitempty"`
-}
-
-// Text is the result as `host restore` and the boot-time restore print
-// it: one line, and the hint on a line of its own.
-func (r RestoreResult) Text() string {
-	s := fmt.Sprintf("%-10s %-20s %-9s %s\n", r.ID, r.Name, r.Action, r.Why)
-	if r.Hint != "" {
-		s += "    Try: " + r.Hint + "\n"
-	}
-	return s
 }
 
 // DeleteResult says what deleting a session did.

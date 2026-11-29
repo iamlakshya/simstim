@@ -63,6 +63,7 @@ const (
 	OpFork           = "fork"
 	OpCheckpoints    = "checkpoints"
 	OpRewind         = "rewind"
+	OpHostFacts      = "host.facts"
 
 	// Debug mode and debug bundle operations (decision 0025).
 	OpDebugStart   = "debug.start"
@@ -156,6 +157,7 @@ var bridgeOps = []BridgeOpSpec{
 	{Op: OpFork, Feature: FeatureFork, SessionOp: true, Args: ForkArgs{}, Result: ForkResult{}},
 	{Op: OpCheckpoints, Feature: FeatureRewind, SessionOp: true, Args: CheckpointsArgs{}, Result: CheckpointsResult{}},
 	{Op: OpRewind, Feature: FeatureRewind, SessionOp: true, Args: RewindArgs{}, Result: RewindResult{}},
+	{Op: OpHostFacts, Feature: FeatureFacts, Result: HostFacts{}},
 
 	// Debug mode and bundle operations.
 	{Op: OpDebugStart, Feature: FeatureDebug, Args: DebugStartArgs{}, Result: DebugState{}},

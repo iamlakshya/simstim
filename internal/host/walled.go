@@ -307,6 +307,8 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 		CopyIn:           a.CopyIn,
 		RemoveOnExit:     a.RemoveOnExit,
 		RemoveWaitAttach: a.RemoveWaitAttach,
+		PlacedBy:         strings.TrimSpace(a.PlacedBy),
+		PlaceReason:      strings.TrimSpace(a.PlaceReason),
 	}
 	m.Limits.MaxRunSeconds = a.MaxRunSeconds
 	if ws.modelBudget > 0 {

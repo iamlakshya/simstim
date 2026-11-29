@@ -169,10 +169,8 @@ func argCompletionBindings() []argCompletionBinding {
 	add(completeSchemas, []string{"api", "schema"})
 
 	add(completeHostAt(0),
-		[]string{"new"},
 		[]string{"ls"},
 		[]string{"prune"},
-		[]string{"host", "default"},
 		[]string{"host", "show"},
 		[]string{"host", "upgrade"},
 		[]string{"host", "rm"},
@@ -190,6 +188,9 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"host", "status"},
 		[]string{"image", "ls"},
 	)
+
+	add(completeNewHostArg, []string{"new"})
+	add(completeHostDefaultArg, []string{"host", "default"})
 
 	add(completeSessionAt(0),
 		[]string{"attach"},
@@ -302,6 +303,7 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"new"}, flag: "secret", fn: completeSecrets},
 		{path: []string{"new"}, flag: "expose", fn: completeSecrets},
 		{path: []string{"new"}, flag: "ssh-key", fn: completeSSHKeys},
+		{path: []string{"new"}, flag: "need", fn: completeNeedFlag},
 		{path: []string{"resume"}, flag: "secret", fn: completeSecrets},
 		{path: []string{"fork"}, flag: "secret", fn: completeSecrets},
 		{path: []string{"rewind"}, flag: "secret", fn: completeSecrets},
@@ -317,11 +319,65 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"host", "alerts", "set"}, flag: "format", fn: completeFixed(alertFormatItems)},
 		{path: []string{"host", "alerts", "set"}, flag: "events", fn: completeAlertEvents},
 		{path: []string{"host", "alerts", "test"}, flag: "event", fn: completeAlertTestEvent},
-		{path: []string{"run"}, flag: "host", fn: completeHosts},
+		{path: []string{"run"}, flag: "host", fn: completeHostsWithAuto},
 		{path: []string{"run"}, flag: "wall", fn: completeFixed(wallItems)},
 		{path: []string{"open"}, flag: "editor", fn: completeFixed(editorItems)},
 	}
 	return base
+}
+
+func completeNewHostArg(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) != 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	return completeHostsWithAuto(cmd, args, toComplete)
+}
+
+func completeHostDefaultArg(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) != 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	return completeHostsWithAuto(cmd, args, toComplete)
+}
+
+func completeHostsWithAuto(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	saved, err := client.LoadHosts()
+	if err != nil || len(saved) == 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	hosts, dir := completeHosts(cmd, args, toComplete)
+	auto := matchItems([]compItem{{val: client.HostAuto, desc: "Pick the best host from live room"}}, toComplete)
+	return append(auto, hosts...), dir
+}
+
+func completeNeedFlag(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	prefix := toComplete[:strings.LastIndex(toComplete, ",")+1]
+	seen := map[string]bool{}
+	for _, part := range strings.Split(prefix, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			seen[p] = true
+		}
+	}
+	items := []compItem{
+		{val: "arch=amd64", desc: "Require an amd64 host"},
+		{val: "arch=arm64", desc: "Require an arm64 host"},
+		{val: "tier=shared", desc: "Include shared hosts in the pool"},
+	}
+	if hosts, err := client.LoadHosts(); err == nil {
+		featSeen := map[string]bool{}
+		for _, h := range hosts {
+			if h.Place == nil {
+				continue
+			}
+			for _, f := range h.Place.Features {
+				if clean := cleanCompToken(f); clean != "" && !featSeen[clean] {
+					featSeen[clean] = true
+					items = append(items, compItem{val: clean, desc: "Host placement feature"})
+				}
+			}
+		}
+	}
+	return completeCommaItems(items, prefix, seen, toComplete), cobra.ShellCompDirectiveNoFileComp | cobra.ShellCompDirectiveNoSpace
 }
 
 // findPath walks subcommands by exact name without executing aliases or errors.
