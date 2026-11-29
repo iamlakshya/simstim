@@ -223,3 +223,10 @@ The hosts you added. `host add` (including `host add --local` on Apple silicon M
 | `lock.classifier.rate` | integer | Caps judge decisions per minute per session. |
 | `lock.classifier.rdap` | boolean | Toggles RDAP domain-age lookups by the classifier. |
 | `lock.classifier.popularity` | string | Sets the popularity signal mode for the classifier. |
+| `[prepared]` | table | Caches the wall level, runtime label, architecture and memory measured at the last `host add` or `host prepare`. The client probes again when it is missing. |
+| `prepared.level` | string | Records the wall level proven at the last prepare ("none", "process", "gvisor" or "microvm"). |
+| `prepared.level_after_root` | string | Records the wall level reachable after the host's root step. |
+| `prepared.runtime` | string | Names the installed runtime label, such as "2026.11.0". |
+| `prepared.arch` | string | Names the host CPU architecture ("amd64" or "arm64"). |
+| `prepared.mem_total` | integer | Records the host's total memory in bytes at prepare time. |
+| `prepared.prepared_at` | RFC 3339 time | Records the UTC timestamp of the last sandbox prepare. |

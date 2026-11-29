@@ -23,7 +23,7 @@ type field struct {
 func configPage(repo string) ([]byte, error) {
 	fset := token.NewFileSet()
 	types := map[string]*ast.StructType{}
-	for _, f := range []string{"config.go", "config_policy.go", "caches.go", "provider.go", "machine.go"} {
+	for _, f := range []string{"config.go", "config_policy.go", "caches.go", "provider.go", "machine.go", "prepared.go"} {
 		file, err := parser.ParseFile(fset, filepath.Join(repo, "internal", "client", f), nil, parser.ParseComments)
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", f, err)
@@ -113,6 +113,11 @@ func typeName(e ast.Expr) string {
 			return "integer"
 		}
 		return t.Name
+	case *ast.SelectorExpr:
+		if id, ok := t.X.(*ast.Ident); ok && id.Name == "time" && t.Sel.Name == "Time" {
+			return "RFC 3339 time"
+		}
+		return "value"
 	case *ast.MapType:
 		return "table"
 	case *ast.ArrayType:

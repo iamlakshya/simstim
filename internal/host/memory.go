@@ -182,6 +182,10 @@ func sliceLimitArgs(limit int64) []string {
 // sessions use together, since the kernel would then stop one of them. It
 // says so instead, and a later start sets the limit once they use less.
 func limitSessions(limit int64) error {
+	return limitSessionsContext(context.Background(), limit)
+}
+
+func limitSessionsContext(ctx context.Context, limit int64) error {
 	if limit <= 0 {
 		return nil
 	}
@@ -200,9 +204,9 @@ func limitSessions(limit int64) error {
 		before = strconv.FormatInt(have, 10)
 	}
 	_ = RecordFootprint(FootprintEntry{Kind: FootprintSlice, Target: brand.Slice, Before: before})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if out, err := systemctl(ctx, sliceLimitArgs(limit)...); err != nil {
+	if out, err := systemctl(sctx, sliceLimitArgs(limit)...); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil

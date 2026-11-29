@@ -454,7 +454,7 @@ func TestHostAddChecklistNoInputCommand(t *testing.T) {
 		}
 	}
 	t.Setenv(noInputEnv, "")
-	term, done := inTerminal(t, "host", "add", "added", "box", "--no-input")
+	term, done := inTerminal(t, "host", "add", "added", "box", "--no-sandbox", "--no-input")
 	term.WaitFor("Agents:")
 	// An Enter would answer the checklist, if the command asked it.
 	term.Type("\r")

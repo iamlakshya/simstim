@@ -1,0 +1,36 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                ⣀⡠⠤⢄⡀   ⣀⣀⣀    ⢀⠤⠒⠊⠉⠉⠉⠑⠢⠤⡀
+                                            ⢀⡠⠒⠉    ⠈⢑⢔⠉   ⠑⢄⡠⠒⠁       ⣀⢤⣚⣓⣦⣤⣀
+                                      ⠶⠶⠶⢶⡒⠪⢅⡀     ⢀⠔⠁ ⠑⢄  ⡠⠊⠑⡄     ⢀⠔⡩⠊⠁   ⠈⠉⠛⠓⠶⠶
+                                          ⠈⠑⠢⢌⡑⠢⠤⠤⠒⠁    ⢈⠦⡊   ⠈⠢⢄ ⢀⣔⠕⠊
+                                              ⠈⠒⠢⢄⣀⣀⣀⡠⠤⠒⠁ ⠈⠢⢄⡀ ⣀⡠⠝⠉
+                                                             ⠈⠉
+
+                                                     s i m s t i m
+                                                  jack in to any host
+
+                                 enter set up   a add a host   ctrl+o commands   ? keys
+  ── Root step on box ───────────────────────────────────────────────────────────────────────────────── step 5 of 8 ──
+
+    One step needs root on box. It does only this:
+
+      1 kvm-acl     setfacl -m u:me:rw /dev/kvm
+                    open /dev/kvm now · undo: setfacl -x u:me /dev/kvm
+      2 kvm-group   usermod -aG kvm me
+                    keep access after a reboot · undo: gpasswd -d me kvm
+
+    SHA-256 5196dc6b1699. You type your password into sudo, not into simstim.
+
+    enter run with sudo   p print for the owner   s skip   esc back

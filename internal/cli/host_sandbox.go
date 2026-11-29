@@ -1,114 +1,15 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/onboard"
-	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
-
-func firstRuntimeURL(items []api.RuntimeAsset) string {
-	if len(items) == 0 {
-		return ""
-	}
-	return items[0].URL
-}
-
-func prepareHostSandboxes(ctx, dctx context.Context, w io.Writer, pr *prompter, s client.Transport, conn *client.Conn, h *client.Host, osName, arch, imagesMode string, log *onboard.Log) error {
-	manifest := runtimeManifestFunc()
-	var runtimeItems []api.RuntimeAsset
-	if osName == "" || osName == "linux" {
-		runtimeItems = manifest.ItemsForArch(arch)
-	}
-	if !conn.HasFeature("sandbox") {
-		if len(runtimeItems) == 0 || !conn.HasFeature("runtime") {
-			return nil
-		}
-		_, err := ensureHostRuntime(ctx, w, pr, s, conn, h, arch, imagesMode, manifest, nil, log)
-		return err
-	}
-	releaseURL := firstRuntimeURL(runtimeItems)
-	capProbe, err := conn.CapProbe(dctx, releaseURL)
-	if err != nil {
-		return err
-	}
-	if len(runtimeItems) > 0 && conn.HasFeature("runtime") {
-		installed, err := ensureHostRuntime(ctx, w, pr, s, conn, h, arch, imagesMode, manifest, &capProbe, log)
-		if err != nil {
-			return err
-		}
-		if installed > 0 {
-			if reprobe, rerr := conn.CapProbe(dctx, releaseURL); rerr == nil {
-				capProbe = reprobe
-			}
-		}
-	}
-	return pinHostFloorFromProbe(w, h, capProbe)
-}
-
-func ensureHostRuntime(ctx context.Context, w io.Writer, pr *prompter, s client.Transport, conn *client.Conn, h *client.Host, arch, imagesMode string, manifest api.RuntimeManifest, probe *api.CapProbe, log *onboard.Log) (int, error) {
-	rctx, rcancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer rcancel()
-	rtRes, err := client.EnsureRuntime(rctx, conn, client.EnsureRuntimeOptions{
-		Mode:        imagesMode,
-		Manifest:    manifest,
-		Arch:        arch,
-		Probe:       probe,
-		Transport:   s,
-		Interactive: pr != nil && pr.on,
-		Out:         w,
-	})
-	if err != nil {
-		return 0, err
-	}
-	if len(rtRes.Installed) > 0 {
-		log.Add("installed runtime files on %s", h.Name)
-	}
-	return len(rtRes.Installed), nil
-}
-
-// pinHostFloorFromProbe prints the Sandboxes block to w and pins h.WallFloor
-// to the strongest level reported by p unless h.WallFloor requested a lower
-// level.
-func pinHostFloorFromProbe(w io.Writer, h *client.Host, p api.CapProbe) error {
-	nowName, _ := api.LevelsFor(p, api.RuntimeStatus{})
-	best, _ := wall.ParseLevel(nowName)
-	if h.WallFloor != "" {
-		want, perr := wall.ParseLevel(h.WallFloor)
-		if perr != nil {
-			return &client.UserError{
-				Msg:  fmt.Sprintf("--floor: %v", perr),
-				Hint: "Pass none, process, gvisor or microvm.",
-				Code: "bad_value",
-				Kind: client.KindUsage,
-			}
-		}
-		if want > best {
-			fmt.Fprintln(w)
-			printSandboxesBlock(w, w, h.Name, p, "")
-			return &client.UserError{
-				Msg:  fmt.Sprintf("%s can run up to %s, so --floor cannot be %s", h.Name, best, want),
-				Hint: fmt.Sprintf("Pass --floor %s, or omit --floor to pin %s.", best, best),
-				Code: "wall_floor",
-				Kind: client.KindRefused,
-			}
-		}
-		h.WallFloor = want.String()
-	} else {
-		h.WallFloor = best.String()
-	}
-	fmt.Fprintln(w)
-	printSandboxesBlock(w, w, h.Name, p, h.WallFloor)
-	return nil
-}
 
 // printSandboxesBlock prints the "Sandboxes on <host>" summary of isolation
 // spec 14.2.1. Status rows go to rows (stdout in doctor/show, stderr in add),

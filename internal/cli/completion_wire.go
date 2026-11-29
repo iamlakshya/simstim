@@ -50,6 +50,11 @@ var (
 		{"print", "Write the root undo script to disk instead of running it"},
 		{"skip", "Leave recorded root changes in place"},
 	}
+	prepareRootStepItems = []compItem{
+		{"run", "Run the root setup script over sudo"},
+		{"print", "Write the root setup script to disk instead of running it"},
+		{"skip", "Skip optional root setup and keep the current level"},
+	}
 	alertFormatItems = []compItem{
 		{"json", "Raw event JSON"},
 		{"slack", "Slack incoming webhook"},
@@ -287,6 +292,7 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"host", "add"}, flag: "floor", fn: completeFixed(floorItems)},
 		{path: []string{"host", "add"}, flag: "autostart", fn: completeFixed(autostartItems)},
 		{path: []string{"host", "add"}, flag: "images", fn: completeFixed(imagesItems)},
+		{path: []string{"host", "add"}, flag: "root-step", fn: completeFixed(prepareRootStepItems)},
 		{path: []string{"host", "upgrade"}, flag: "images", fn: completeFixed(imagesItems)},
 		{path: []string{"host", "create"}, flag: "floor", fn: completeFixed(floorItems)},
 		{path: []string{"host", "create"}, flag: "autostart", fn: completeFixed(autostartItems)},

@@ -23,6 +23,14 @@ func (w *wizard) onMsg(m *Model, msg tea.Msg) tea.Cmd {
 		return w.onActStarted(m, msg)
 	case hostSavedMsg:
 		return w.onSaved(m, msg)
+	case sandboxProbeMsg:
+		return w.onSandboxProbe(m, msg)
+	case sandboxBootMsg:
+		return w.onSandboxBoot(m, msg)
+	case sandboxRootDoneMsg:
+		return w.onSandboxRootDone(m, msg)
+	case sandboxSavedMsg:
+		return w.onSandboxSaved(m, msg)
 	}
 	return nil
 }
@@ -135,6 +143,9 @@ func (w *wizard) onSaved(m *Model, msg hostSavedMsg) tea.Cmd {
 	cmd := m.addHost(w.host, conn, w.info)
 	if h := m.hostByName(w.host.Name); h != nil {
 		m.openHost(h)
+	}
+	if w.canPrepareSandboxes(conn) {
+		return tea.Batch(cmd, w.startSandboxes(m))
 	}
 	return tea.Batch(cmd, w.loadAgents(m))
 }

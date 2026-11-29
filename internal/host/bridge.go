@@ -26,7 +26,8 @@ import (
 var Features = []string{"attach.replay", "upload", "put", "peek", "setup", "rename", "send", "hooks", "restore", "ports", "worktree", "folders", "alerts", "trace"}
 
 type bridge struct {
-	w *proto.Writer
+	ctx context.Context
+	w   *proto.Writer
 	// log takes the bridge's debug lines, while its debug is on
 	// (bridge_debug.go).
 	log *slog.Logger
@@ -74,7 +75,9 @@ func RunBridge(in io.Reader, out io.Writer) error {
 		return err
 	}
 	lines := diag.NewLines()
-	b := &bridge{w: w, log: slog.New(lines), dbg: bridgeDebug{lines: lines}, uploads: map[uint64]*upload{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := &bridge{ctx: ctx, w: w, log: slog.New(lines), dbg: bridgeDebug{lines: lines}, uploads: map[uint64]*upload{}}
 	liveBridges.Store(b, true)
 	defer liveBridges.Delete(b)
 	// An upload that never got its end, as one that its client gave up at

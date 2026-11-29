@@ -67,6 +67,82 @@ func SaveRootSteps(rec RootStepRecord) error {
 	return writePrivateAtomic(RootStepsPath(rec.Host), b)
 }
 
+// RecordRootSteps merges rec into any earlier RootStepRecord for rec.Host
+// (preserving earlier step IDs and placing new undo lines before earlier undo
+// lines) and writes the result atomically with mode 0600 (spec 14.4.3, 14.4.5).
+func RecordRootSteps(rec RootStepRecord) error {
+	prev, ok, err := LoadRootSteps(rec.Host)
+	if err == nil && ok && (prev.User == "" || rec.User == "" || prev.User == rec.User) {
+		rec = mergeRootStepRecords(prev, rec)
+	}
+	return SaveRootSteps(rec)
+}
+
+func mergeRootStepRecords(prev, next RootStepRecord) RootStepRecord {
+	merged := next
+	if merged.User == "" {
+		merged.User = prev.User
+	}
+	if merged.UndoPath == "" {
+		merged.UndoPath = prev.UndoPath
+	}
+	steps := make([]string, 0, len(prev.Steps)+len(next.Steps))
+	seen := make(map[string]bool, len(prev.Steps)+len(next.Steps))
+	for _, s := range append(append([]string{}, prev.Steps...), next.Steps...) {
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		steps = append(steps, s)
+	}
+	merged.Steps = steps
+	merged.UndoScript = MergeRootUndoScripts(prev.UndoScript, next.UndoScript)
+	return merged
+}
+
+// MergeRootUndoScripts places undo lines from next before earlier undo lines
+// from prev, keeping one header and one footer (isolation spec 14.4.3).
+func MergeRootUndoScripts(prev, next string) string {
+	if strings.TrimSpace(prev) == "" {
+		return next
+	}
+	if strings.TrimSpace(next) == "" {
+		return prev
+	}
+	header, nextBody, footer := splitRootUndoScript(next)
+	_, prevBody, _ := splitRootUndoScript(prev)
+	lines := make([]string, 0, len(header)+len(nextBody)+len(prevBody)+len(footer))
+	lines = append(lines, header...)
+	lines = append(lines, nextBody...)
+	lines = append(lines, prevBody...)
+	lines = append(lines, footer...)
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func splitRootUndoScript(script string) (header, body, footer []string) {
+	raw := strings.Split(strings.TrimRight(script, "\n"), "\n")
+	start := 0
+	for start < len(raw) && isRootUndoHeader(raw[start]) {
+		header = append(header, raw[start])
+		start++
+	}
+	end := len(raw)
+	for end > start && isRootUndoFooter(raw[end-1]) {
+		end--
+	}
+	body = raw[start:end]
+	footer = raw[end:]
+	return header, body, footer
+}
+
+func isRootUndoHeader(line string) bool {
+	return line == "#!/bin/sh" || strings.HasPrefix(line, "# Undoes the root step")
+}
+
+func isRootUndoFooter(line string) bool {
+	return strings.HasPrefix(line, "rm -rf -- ") || strings.HasPrefix(line, "rmdir ") || line == "exit 0"
+}
+
 // DeleteRootSteps removes host's root-step record if present.
 func DeleteRootSteps(hostName string) error {
 	p := RootStepsPath(hostName)

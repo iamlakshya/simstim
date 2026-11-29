@@ -3,6 +3,9 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -227,6 +230,58 @@ func (realBackend) HostRoute(ctx context.Context, h client.Host) string {
 
 func (realBackend) Attach(ctx context.Context, o client.AttachOptions) (client.AttachResult, error) {
 	return client.Attach(ctx, o)
+}
+
+func (realBackend) EnsureSandboxRuntime(ctx context.Context, h client.Host, c Conn, arch string, probe *api.CapProbe) (api.RuntimeStatus, string, error) {
+	manifest := client.DefaultRuntimeManifest()
+	rtStatus := client.RuntimeStatusFromManifest(manifest, arch)
+	cc, ok := unclean(c).(*client.Conn)
+	if !ok || !cc.HasFeature("runtime") || len(manifest.ItemsForArch(arch)) == 0 {
+		return rtStatus, strings.TrimSpace(manifest.Runtime), nil
+	}
+	t, err := client.HostTransport(ctx, h, false)
+	if err != nil {
+		return rtStatus, strings.TrimSpace(manifest.Runtime), err
+	}
+	res, err := client.EnsureRuntime(ctx, cc, client.EnsureRuntimeOptions{
+		Manifest:    manifest,
+		Arch:        arch,
+		Probe:       probe,
+		Transport:   t,
+		Interactive: false,
+	})
+	if err != nil {
+		return rtStatus, strings.TrimSpace(manifest.Runtime), err
+	}
+	if len(res.Installed) > 0 && probe != nil {
+		if refreshed, perr := cc.CapProbe(ctx, ""); perr == nil {
+			*probe = refreshed
+		}
+	}
+	return rtStatus, strings.TrimSpace(manifest.Runtime), nil
+}
+
+func (realBackend) RootApplyCmd(ctx context.Context, h client.Host, script string) (*exec.Cmd, error) {
+	return client.RootApplyCommand(ctx, h, script)
+}
+
+func (realBackend) SaveRootStep(rec client.RootStepRecord) error {
+	return client.RecordRootSteps(rec)
+}
+
+func (realBackend) WriteRootScript(hostName, script string) (path, sha string, err error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		dir = os.TempDir()
+	}
+	return client.WriteRootStepScript(dir, hostName, script)
+}
+
+func (realBackend) RefreshSSHMaster(ctx context.Context, h client.Host) {
+	if h.SSH == "" || (h.Machine != nil && h.Machine.Provider != "lima") {
+		return
+	}
+	(&client.SSH{Host: h}).StopMaster(ctx)
 }
 
 // connSet tracks every open connection, so quitting closes them all, even

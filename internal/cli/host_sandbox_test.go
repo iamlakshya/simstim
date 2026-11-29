@@ -131,6 +131,12 @@ func TestHostAddPinsBestFloor(t *testing.T) {
 	t.Setenv("PATH", filepath.Join(th.h.Root, "bin")+":"+os.Getenv("PATH"))
 	th.h.Install(client.HelperVersion(), "")
 
+	oldBoot := prepareSandboxBoot
+	prepareSandboxBoot = func(_ context.Context, _ *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
+		return api.PrepareResult{Level: a.Level, Driver: "process", BootMS: 42, Arch: runtime.GOARCH}, nil
+	}
+	t.Cleanup(func() { prepareSandboxBoot = oldBoot })
+
 	added := th.ch
 	added.Name = "pinned"
 	added.WallFloor = ""
@@ -139,12 +145,12 @@ func TestHostAddPinsBestFloor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("addHost: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "Sandboxes on pinned:") || !strings.Contains(out, "Level now: process (floor: process).") {
+	if !strings.Contains(out, "Sandboxes on pinned:") || !strings.Contains(out, "process walls ready:") || !strings.Contains(out, "Floor: process") {
 		t.Errorf("addHost output:\n%s", out)
 	}
 	h, err := client.FindHost("pinned")
-	if err != nil || h.WallFloor != "process" {
-		t.Errorf("pinned floor = %q, %v", h.WallFloor, err)
+	if err != nil || h.WallFloor != "process" || h.Prepared == nil || h.Prepared.Level != "process" {
+		t.Errorf("pinned floor = %q, prepared = %+v, err = %v", h.WallFloor, h.Prepared, err)
 	}
 
 	// Lower floor named by user is kept.

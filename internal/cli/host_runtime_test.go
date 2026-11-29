@@ -145,6 +145,12 @@ func TestHostUpgradeInstallsMissingRuntimeFiles(t *testing.T) {
 	})
 	t.Cleanup(func() { providers = oldProviders })
 
+	oldPrep := prepareSandboxBoot
+	prepareSandboxBoot = func(_ context.Context, _ *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
+		return api.PrepareResult{Level: a.Level, BootMS: 50}, nil
+	}
+	t.Cleanup(func() { prepareSandboxBoot = oldPrep })
+
 	ctx := context.Background()
 	h := client.Host{Name: "rtbox", Machine: &client.Machine{Provider: "rtsh", ID: "rt-1"}}
 	if err := saveHost(ctx, h); err != nil {
@@ -308,10 +314,20 @@ func TestHostAddInstallsRuntimeFilesIntoStore(t *testing.T) {
 	})
 	t.Cleanup(func() { providers = oldProviders })
 
+	oldPrep := prepareSandboxBoot
+	prepareSandboxBoot = func(_ context.Context, _ *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
+		return api.PrepareResult{Level: a.Level, BootMS: 50}, nil
+	}
+	t.Cleanup(func() { prepareSandboxBoot = oldPrep })
+
 	ctx := context.Background()
 	h := client.Host{Name: "addbox", Machine: &client.Machine{Provider: "rtaddsh", ID: "add-1"}}
 	out, err := said(t, func() error {
-		return addHostWithOptions(ctx, quietPrompts(ctx), h, "", api.ImagesFetchLaptop, true, true)
+		return addHostWithOptions(ctx, quietPrompts(ctx), h, hostAddOpts{
+			imagesMode: api.ImagesFetchLaptop,
+			installYes: true,
+			skipAgents: true,
+		})
 	})
 	if err != nil {
 		t.Fatalf("host add with runtime: %v\n%s", err, out)

@@ -115,10 +115,15 @@ simstim host add --local
 2. Checks that the host answers, and finds its system and CPU.
 3. Asks before it installs the helper, unless you pass `--yes`, then uploads it into `~/.local/share/simstim/bin/` and checks its SHA-256. In a script, or with `--no-input`, it cannot ask, so it fails with exit code 4 unless you pass `--yes` ([scripts](scripting.md)).
 4. Turns on systemd's linger for your user, so sessions keep running when you log out, and installs the unit that restores sessions after a reboot.
-5. Runs the sandbox probe and prints a **Sandboxes** block showing the kernel, systemd, cgroup v2, `/dev/kvm`, `bubblewrap`, Landlock, seccomp, user namespaces and known host kernel root bugs.
-6. Delivers the sandbox runtime files pinned in this client (`cloud-hypervisor`, `ch-remote`, `firecracker`, the Kata guest kernel and gVisor `runsc`) into `~/.local/share/simstim/artefacts/sha256/` according to `[images] fetch` (or `--images`), checking every file's size and SHA-256. When runtime files are installed, it probes again and pins the host's wall floor (`wall_floor` in `hosts.toml`) to the strongest level that probes OK, unless you pass `--floor` with a lower level ([sandboxes](sandboxes.md)).
-7. Saves the host in `hosts.toml` ([configuration](../reference/config.md)).
-8. Lists the agents it finds. At a terminal, when a first-class or supported agent is missing, it shows the agent checklist: type the numbers of the agents to install ([install agents](install-agents.md)). `--yes` skips the checklist.
+5. Prepares the host for sandboxes in order (pass `--no-sandbox` to skip this step and keep the pre-sandbox flow):
+   - Runs the sandbox probe and prints a **Sandboxes** block showing the kernel, systemd, cgroup v2, `/dev/kvm`, `bubblewrap`, Landlock, seccomp, user namespaces and known host kernel root bugs.
+   - Delivers the sandbox runtime files pinned in this client (`cloud-hypervisor`, `ch-remote`, `firecracker`, the Kata guest kernel and gVisor `runsc`) into `~/.local/share/simstim/artefacts/sha256/` according to `[images] fetch` (or `--images`), checking every file's size and SHA-256.
+   - Offers an optional one-time root step when root access can unlock a stronger wall (such as opening `/dev/kvm` or loading Ubuntu's `bubblewrap` AppArmor profile). The client shows every command, why it is needed, its undo command and the script's SHA-256 before anything runs. Pass `--root-step run`, `--root-step print` or `--root-step skip` to choose non-interactively. On an untrusted host, the default is `print` (writing `./simstim-root-<host>.sh` with mode `0600` for the machine's owner), and `--root-step run` asks you to type the host's name at a terminal (refusing when input is off). On a trusted host with `--yes`, `--root-step run` runs only when `sudo` needs no password.
+   - Boots a short test sandbox (`512 MiB`, `1 CPU`, locked egress, running `true`) at the host's ready wall level and deletes it at once, also after a failure, a 60-second timeout or a lost connection. On a KVM host, it ends with `microvm walls ready` and the boot time. On a host without KVM, it names the level the host can run now. If the test boot succeeds, `host add` pins `wall_floor` (unless `--floor` asks for a lower level) and writes the `[host.prepared]` cache in `hosts.toml` ([sandboxes](sandboxes.md)). If the test boot fails, it prints the error and saves the host without a wall floor so you can check it with `host doctor`.
+6. Saves the host in `hosts.toml` ([configuration](../reference/config.md)).
+7. Lists the agents it finds. At a terminal, when a first-class or supported agent is missing, it shows the agent checklist: type the numbers of the agents to install ([install agents](install-agents.md)). `--yes` skips the checklist.
+
+The launcher's add-host sheet (`a`) follows the same flow, adding **Sandboxes** and **Root step** steps after installing the helper.
 
 ## Check and update a host
 

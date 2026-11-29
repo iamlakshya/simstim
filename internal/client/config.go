@@ -59,6 +59,10 @@ type Host struct {
 	// Lock holds host-level locked values and denies ([host.lock]) that no
 	// narrower layer may override.
 	Lock *LockSettings `toml:"lock,omitempty" json:"-"`
+	// Prepared caches the wall level, runtime label, architecture and memory
+	// measured at the last `host add` or `host prepare`. The client probes again
+	// when it is missing.
+	Prepared *HostPrepared `toml:"prepared,omitempty" json:"-"`
 }
 
 // Settings are the user's preferences, from config.toml. The comments on its

@@ -398,6 +398,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onHostSaved(msg)
 	case setupMsg:
 		return m.onSetup(msg)
+	case sandboxProbeMsg:
+		return m.onSandboxProbe(msg)
 	case editorDoneMsg:
 		return m.onEditorDone(msg)
 	case settingsMsg:

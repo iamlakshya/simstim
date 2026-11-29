@@ -9,8 +9,8 @@ import (
 )
 
 // sandboxFeatures are the bridge features for sandboxes, runtime delivery,
-// registry feed updates and host purge (isolation spec 7.11, 10.5, 14.9.3 and 14.12).
-var sandboxFeatures = []string{"sandbox", "arm", "runtime", "spawn", "feed", api.FeaturePurge}
+// registry feed updates and host purge (isolation spec 7.11, 10.5, 14.3, 14.9.3 and 14.12).
+var sandboxFeatures = []string{"sandbox", api.FeaturePrepare, "arm", "runtime", "spawn", "feed", api.FeaturePurge}
 
 func init() { Features = append(Features, sandboxFeatures...) }
 
@@ -26,6 +26,8 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 			return true
 		}
 		b.reply(req.ID, CapabilityProbe(a.ReleaseURL), nil)
+	case "sandbox.prepare":
+		b.handleSandboxPrepare(req)
 	case "arm":
 		var a struct {
 			ID      string                `json:"id"`
@@ -97,4 +99,17 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 		return false
 	}
 	return true
+}
+
+func (b *bridge) handleSandboxPrepare(req proto.Request) {
+	var a api.PrepareArgs
+	if !b.decodeOptionalArgs(req, &a) {
+		return
+	}
+	ctx := b.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := PrepareSandbox(ctx, a)
+	b.reply(req.ID, res, err)
 }

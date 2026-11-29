@@ -18,7 +18,7 @@ import (
 var sessionOps = map[string]bool{
 	"delete": true, "resume": true, "restore": true, "stop": true, "send": true, "peek": true, "rename": true, "kill": true,
 	"port.grant": true, "port.revoke": true, "sftp": true, "ssh.exec": true, "session.start": true, "copy.apply": true, "mirror.refresh": true, "spawn": true, "exec": true,
-	"prune": true, "session.finish": true, "pulled": true, "events.watch": true,
+	"prune": true, "session.finish": true, "pulled": true, "events.watch": true, "sandbox.prepare": true,
 	"policy.ls": true, "policy.add": true, "policy.rm": true, "policy.refuse": true, "hold.answer": true,
 	"policy.log": true, "policy.log.watch": true,
 }

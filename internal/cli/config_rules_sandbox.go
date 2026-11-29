@@ -272,3 +272,55 @@ func validateSSHKeyList(abbrev string, pos client.ConfigPos, label string, entri
 	}
 	return out
 }
+
+func validateHostPrepared(abbrev string, idx int, h client.Host, ins *client.TOMLInspection) []configFinding {
+	if h.Prepared == nil {
+		return nil
+	}
+	var out []configFinding
+	label := hostLabel(h, idx)
+	validLevel := func(v string) bool {
+		switch v {
+		case "", "none", "process", "gvisor", "microvm":
+			return true
+		default:
+			return false
+		}
+	}
+	if v := h.Prepared.Level; !validLevel(v) {
+		pos := ins.HostPos(idx, "prepared", "level")
+		out = append(out, configFinding{
+			Path:        abbrev,
+			Line:        pos.Line,
+			Column:      pos.Column,
+			Severity:    "error",
+			Code:        "bad_value",
+			Message:     fmt.Sprintf(`host %q prepared.level must be "none", "process", "gvisor" or "microvm", not %q`, label, v),
+			Suggestions: suggestFromStrings(v, []string{"none", "process", "gvisor", "microvm"}),
+		})
+	}
+	if v := h.Prepared.LevelAfterRoot; !validLevel(v) {
+		pos := ins.HostPos(idx, "prepared", "level_after_root")
+		out = append(out, configFinding{
+			Path:        abbrev,
+			Line:        pos.Line,
+			Column:      pos.Column,
+			Severity:    "error",
+			Code:        "bad_value",
+			Message:     fmt.Sprintf(`host %q prepared.level_after_root must be "none", "process", "gvisor" or "microvm", not %q`, label, v),
+			Suggestions: suggestFromStrings(v, []string{"none", "process", "gvisor", "microvm"}),
+		})
+	}
+	if h.Prepared.MemTotal < 0 {
+		pos := ins.HostPos(idx, "prepared", "mem_total")
+		out = append(out, configFinding{
+			Path:     abbrev,
+			Line:     pos.Line,
+			Column:   pos.Column,
+			Severity: "error",
+			Code:     "bad_value",
+			Message:  fmt.Sprintf("host %q prepared.mem_total must not be negative", label),
+		})
+	}
+	return out
+}

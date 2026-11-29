@@ -255,6 +255,16 @@ func HostsEqual(a, b Host) bool {
 	if len(b.Secrets) == 0 {
 		b.Secrets = nil
 	}
+	if a.Prepared != nil {
+		cp := *a.Prepared
+		cp.PreparedAt = cp.PreparedAt.UTC().Truncate(0)
+		a.Prepared = &cp
+	}
+	if b.Prepared != nil {
+		cp := *b.Prepared
+		cp.PreparedAt = cp.PreparedAt.UTC().Truncate(0)
+		b.Prepared = &cp
+	}
 	return reflect.DeepEqual(a, b)
 }
 

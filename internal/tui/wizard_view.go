@@ -29,6 +29,11 @@ func (w *wizard) view(m *Model) string {
 		title = fmt.Sprintf("Install %s on %s?", brand.HostBinary, w.host.Name)
 		body = w.installView(m, cw)
 		hints = []hint{{"enter", "install"}, {"esc", "back"}}
+	case wzSandboxes:
+		body, hints = w.sandboxesView(m, cw)
+	case wzRootStep:
+		title = "Root step on " + w.host.Name
+		body, hints = w.rootStepView(cw)
 	case wzReady:
 		body = w.readyView(m, cw)
 		hints = []hint{{"enter", "start a session"}, {"esc", "close"}}
@@ -191,12 +196,20 @@ func (w *wizard) readyView(m *Model, cw int) []string {
 			sys = append(sys, s)
 		}
 	}
-	return append(body,
+	headline := sSuccess.Render(glyphOK) + " " + sBold.Render(w.host.Name+" is ready.")
+	if w.sandboxAttempted && !w.sandboxVerified {
+		headline = sWarning.Render("!") + " " + sBold.Render(w.host.Name+" is saved (sandbox wall not ready yet).")
+	}
+	body = append(body,
 		"",
-		sSuccess.Render(glyphOK)+" "+sBold.Render(w.host.Name+" is ready."),
+		headline,
 		"",
 		field("Agents", strings.Join(names, dot)),
 		field("System", strings.Join(sys, dot)),
 		field("Limits", fmtSize(i.MemoryMax)+" for sessions"),
 	)
+	if w.host.WallFloor != "" {
+		body = append(body, field("Floor", w.host.WallFloor))
+	}
+	return body
 }

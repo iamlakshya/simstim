@@ -351,6 +351,23 @@ func (c *Conn) CapProbe(ctx context.Context, releaseURL string) (api.CapProbe, e
 	return out, err
 }
 
+// Prepare runs the host's sandbox.prepare test boot at the host's best ready
+// wall level (or a.Level when set) and returns its boot time (isolation spec
+// 14.3). A helper without the "sandbox.prepare" feature fails with
+// wall_helper_old.
+func (c *Conn) Prepare(ctx context.Context, a api.PrepareArgs) (api.PrepareResult, error) {
+	if !c.HasFeature(api.FeaturePrepare) {
+		return api.PrepareResult{}, &UserError{
+			Msg:  "the helper on " + c.Host.Name + " is too old for sandbox test boots",
+			Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name),
+			Code: "wall_helper_old",
+		}
+	}
+	var out api.PrepareResult
+	err := c.Call(ctx, "sandbox.prepare", a, &out)
+	return CleanPrepareResult(out), err
+}
+
 // Peek returns the newest output of a session, for a preview.
 func (c *Conn) Peek(ctx context.Context, id string, n int) (data []byte, cols, rows int, err error) {
 	var r struct {

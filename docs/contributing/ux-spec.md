@@ -316,17 +316,16 @@ The agent owns the whole terminal: every row and every column. There is no borde
 
 `a`, from any screen: a sheet with one step per screen, the step count at the right of its rule. Esc goes back one step. A reply to a closed setup step cannot advance a later setup. A check that times out shows its error and can be tried again.
 
-1. **Where.** A target from `~/.ssh/config` (↑↓ pick, and typing filters), a name, and an optional extra SSH config file.
+1. **Where.** A target from `~/.ssh/config` (↑↓ pick, and typing filters), a name, an optional extra SSH config file, and a `Control root` toggle (`no (untrusted)` by default, [decision 0062](decisions/0062-simple-host-trust.md)).
 2. **Test.** Each check shows the spinner, then `✓` or `✕` with the time it took. A failure shows the error and its next step. The first check is the host key, which the wizard pins as `host add` does, before it connects (isolation spec 14.7.1). When your settings do not name the key, the step shows its fingerprint and the command that prints it on the host, with `enter pin this key` and `esc back`.
-3. **Tier.** Who else has root on the host (`Only me`, `Someone else`, `A machine for one task`), setting `own`, `shared` or `throwaway`.
-4. **Install the helper.** This is the consent screen when the helper is not installed yet. It says what is installed and where, what else changes (linger, terminfo), and that nothing listens on the network.
-5. **Sandboxes.** After the host is saved with its pin, separate saved-host requests probe the sandbox drivers and verify the pinned runtime and images. When no optional root step is needed, the wizard runs the short sandbox test boot at once and advances on success. When optional root setup can unlock a stronger wall, the sheet pauses (`enter root step   s skip   esc close`). If the test boot fails, the floor stays unchanged (`enter try again   s continue   esc close`).
-6. **Root step.** Shows each privileged step, its command and the script's SHA-256 before anything runs. On an `own` or `throwaway` host, Enter runs with `sudo` in the terminal; on a `shared` host, Enter prints the script for the owner, and `r` asks for the exact host name before running `sudo`. `p` prints, `s` skips, and Esc goes back to Sandboxes.
-7. **Ready.** Shows `connect`, `linger`, `terminfo`, the agents found, the system, the memory for sessions, and the sandbox `Floor`. If no sandbox wall was verified yet, the headline says the host is saved and its sandbox wall is not ready yet, rather than claiming it is ready. When a first-class or supported agent is missing or not logged in, Enter goes on to the agents. Otherwise it starts a session.
-8. **Agents.** The checklist: every agent with an installer, first-class and supported ones first. An installed agent has a green `✓`, a ticked one a cyan `●`, the rest a faint `○`, each with its state. The best-effort agents wait under a fold, `▸ 5 more agents, best effort`, which Enter or Space opens. Space ticks, and Enter installs what is ticked.
+3. **Install the helper.** This is the consent screen when the helper is not installed yet. It says what is installed and where, what else changes (linger, terminfo), and that nothing listens on the network.
+4. **Sandboxes.** After the host is saved with its pin, separate saved-host requests probe the sandbox drivers and verify the pinned runtime and images. When no optional root step unlocks a stronger wall, the wizard runs the short sandbox test boot at once and advances on success, saving `wall_floor` and `[host.prepared]`. When optional root setup can unlock a stronger wall, the sheet pauses (`enter root step   s skip   esc close`). If the test boot fails, the floor stays unchanged (`enter try again   s continue   esc close`).
+5. **Root step.** Shows each privileged step, its command, why, undo and the script's SHA-256 before anything runs. On a trusted host, Enter runs with `sudo` in the terminal; on an untrusted host, Enter prints the script for the owner, and `r` asks for the exact host name before running `sudo`. `p` prints, `s` skips, and Esc goes back to Sandboxes.
+6. **Ready.** Shows `connect`, `linger`, `terminfo`, the agents found, the system, the memory for sessions, and the sandbox `Floor`. If no sandbox wall was verified yet, the headline says the host is saved and its sandbox wall is not ready yet, rather than claiming it is ready. When a first-class or supported agent is missing or not logged in, Enter goes on to the agents. Otherwise it starts a session.
+7. **Agents.** The checklist: every agent with an installer, first-class and supported ones first. An installed agent has a green `✓`, a ticked one a cyan `●`, the rest a faint `○`, each with its state. The best-effort agents wait under a fold, `▸ 5 more agents, best effort`, which Enter or Space opens. Space ticks, and Enter installs what is ticked.
 
    ```text
-     ── Agents on pi ──────────────────────────────────────────── step 8 of 10 ──
+     ── Agents on pi ───────────────────────────────────────────── step 7 of 8 ──
 
        Tick the agents to install on pi. Each one installs with its vendor's
        own installer, in a session you watch.
@@ -340,8 +339,8 @@ The agent owns the whole terminal: every row and every column. There is no borde
        space tick   enter install 1 agent   esc back
    ```
 
-9. **Install, then log in.** One sheet for each install (step 9 of 10), then one for each agent that is installed but not logged in (step 10 of 10). Each shows the command, where it comes from, and the session it runs in (`install-codex`, `login-codex`). Enter starts the session and attaches; the user answers the installer or the login there. When they detach, or the session ends, the sheet checks the host again, and the next sheet shows how it went. `s` skips one, and Esc stops the rest.
-10. **Done.** Each agent with its mark (`✓` ready, `!` not logged in, `?` login unknown, `✕` missing) and the step to try, then the command for the first session. Enter opens the new-session form with that agent chosen.
+8. **Install, then log in.** One sheet for each install (step 7 of 8), then one for each agent that is installed but not logged in (step 8 of 8). Each shows the command, where it comes from, and the session it runs in (`install-codex`, `login-codex`). Enter starts the session and attaches; the user answers the installer or the login there. When they detach, or the session ends, the sheet checks the host again, and the next sheet shows how it went. `s` skips one, and Esc stops the rest.
+9. **Done.** Each agent with its mark (`✓` ready, `!` not logged in, `?` login unknown, `✕` missing) and the step to try, then the command for the first session. Enter opens the new-session form with that agent chosen.
 
 ### 2.11 Fast paths
 

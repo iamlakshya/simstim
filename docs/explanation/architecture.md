@@ -140,12 +140,16 @@ When unprivileged user namespaces are unavailable (for example on Ubuntu 24.04 b
 3. It retires any stale persisted ControlMaster (`ssh -O stop`), probes `uname -sm` and checks whether the matching helper is installed with the right SHA-256.
 4. If there is no helper, or the digest or version differs, it asks first (unless `--yes`), then uploads the static helper and `simstim-vt` over an exec channel, checks the SHA-256 and installs into a versioned folder.
 5. A `hello` handshake exchanges the protocol version and features.
-6. `simstim-host doctor` and `sandbox.probe` run:
+6. `simstim-host doctor` runs:
    - Turn on linger, or warn that sessions die at logout, and install the boot restore unit.
    - Install Ghostty's terminfo (`infocmp -x xterm-ghostty | tic -x -`).
    - Find installed agents and their versions through the login shell.
-   - Check cgroup delegation, wall drivers (`process`, `gvisor`, `chv`) and host kernel root bugs (`kernel_bugs.toml`).
-7. The client pins the strongest working wall level as `wall_floor` in `hosts.toml` (unless `--floor` names a lower one), fetches any needed release runtime files according to `[images] fetch` (`auto`, `host` or `laptop`, [0039](../contributing/decisions/0039-runtime-delivery.md)), and offers the agent install checklist at a terminal.
+7. Unless `--no-sandbox` is passed, `host add` prepares sandboxes in order:
+   - **`sandbox.probe`** checks cgroup delegation, wall drivers (`process`, `gvisor`, `chv`, `firecracker`) and host kernel root bugs (`kernel_bugs.toml`).
+   - **Runtime delivery** fetches any needed release runtime files according to `[images] fetch` (`auto`, `host` or `laptop`, [0039](../contributing/decisions/0039-runtime-delivery.md)) and re-probes when new files land.
+   - **Optional root step** (`--root-step run|print|skip`): built strictly on the client from probe booleans and the checked username. The helper never runs `sudo` for it. In `run` mode, the client prints every step, its undo command and the script's SHA-256, runs `ssh -t … /usr/bin/sudo /bin/sh -c '<script>'` so the user types their password straight into `sudo`, writes `root-steps.json` on the laptop, retires the SSH ControlMaster and re-probes. In `print` mode (the default on untrusted hosts), the client writes `./simstim-root-<host>.sh` with mode `0600`.
+   - **Test boot (`sandbox.prepare`)** starts one 512 MiB, 1-CPU sandbox with the `locked` preset, no secrets and no seed running `true`, measures its boot time, and destroys the sandbox and its folder on exit, failure, 60-second timeout or lost client without incrementing `sandboxes-started`. On success, `host add` pins `wall_floor` (unless `--floor` asks for a lower level) and writes `[host.prepared]` in `hosts.toml`. On failure, it prints the error (`sandbox_boot`) and saves the host without a wall floor.
+8. At a terminal, `host add` offers the agent install checklist.
 
 ### 3.2 Start a session
 
@@ -292,7 +296,7 @@ The contract has its own page: [the fidelity contract](fidelity.md).
 | Path | Contents |
 | --- | --- |
 | `~/.config/simstim/config.toml` | Settings, `[sandbox]`, `[network]`, `[images]`, `[secrets]` and `[keymap]` overrides |
-| `~/.config/simstim/hosts.toml` | Saved hosts: name, SSH target, `wall_floor`, `trusted`, labels, `[sandbox]`, optional `[provider]` or `[machine]` |
+| `~/.config/simstim/hosts.toml` | Saved hosts: name, SSH target, `wall_floor`, `trusted`, labels, `[sandbox]`, `[host.prepared]` cache, optional `[provider]` or `[machine]` |
 | `~/.config/simstim/images.lock` | Pinned OCI image digests and per-architecture `dm-verity` root hashes |
 | `~/.config/simstim/ssh/config-<host>` | Generated per-host SSH wrapper configs with hardening at the top (`default` for unadded targets) |
 | `~/.config/simstim/ssh/known_hosts-<host>` | Pinned SSH host keys (0600) under alias `simstim-<host>` |
@@ -302,6 +306,7 @@ The contract has its own page: [the fidelity contract](fidelity.md).
 | `~/.cache/simstim/runtime/sha256/` | Verified sandbox runtime files cached on the laptop for `--images laptop` delivery |
 | `~/.local/share/simstim/lima/2.3.0/` | Pinned SHA-256-verified Lima binary installed by `host add --local` on macOS |
 | `~/.local/state/simstim/` | `launcher.json`, `last.json`, `paste-guard.json` (0600), `ssh-host-key` (0600, per-laptop Ed25519 host key for `ssh-proxy`), `setup-trust.json`, `copy-in.json`, logs and byte offsets |
+| `~/.local/state/simstim/hosts/<name>/root-steps.json` | Recorded root steps and undo scripts written by `host add` for `host rm --purge` (0600) |
 | `~/.local/state/simstim/debug/` | Client debug files while `--debug` is on (0700; [debug a session](../how-to/debug-a-session.md)) |
 | `./simstim-debug-<time>.tar.gz` | Redacted archive written by `debug bundle` (0600) |
 
@@ -321,6 +326,7 @@ The contract has its own page: [the fidelity contract](fidelity.md).
 | `$XDG_RUNTIME_DIR/simstim/p/<id>/<port>.sock` | Private host Unix sockets for walled session `forward` port grants (0600) |
 | `$XDG_RUNTIME_DIR/simstim/v/<id>.vsock`, `<id>.vmm` | MicroVM `virtio-vsock` and Cloud Hypervisor API Unix sockets (0600) |
 | `~/.config/simstim/alerts.toml` | Alert destinations and settings (0600; [alerts](../how-to/alerts.md)) |
+| `/var/lib/simstim/root-steps/<user>/` | Root-owned `applied.json` (0644) and `undo.sh` (0700) written when an optional root step runs |
 
 ## 7. Security model
 

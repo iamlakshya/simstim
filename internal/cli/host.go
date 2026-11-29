@@ -16,7 +16,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/helpers"
 	"github.com/iamlakshya/simstim/internal/onboard"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 func hostCmd() *cobra.Command {
@@ -36,20 +35,22 @@ func hostCmd() *cobra.Command {
 }
 
 func hostAddCmd() *cobra.Command {
-	var sshConfig, providerScript, hostKey, floor, imagesMode string
+	var sshConfig, providerScript, hostKey, floor, imagesMode, rootStepMode string
 	var label []string
-	var yes, wake, trusted bool
+	var yes, wake, trusted, noSandbox bool
 	var loc localMacOpts
 	cmd := &cobra.Command{
 		Use:   "add [<name>] [<ssh-target>]",
 		Short: "Connect a host: check it, install the helper, prepare it",
-		Long: "Connect a host, pin its SSH host key and install the helper. The ssh target is a Host\n" +
-			"from your SSH config, or user@host. It defaults to the name. --ssh-config adds an extra\n" +
-			"SSH config file, for example a repo's own. --host-key pins the host key with the given\n" +
-			"SHA256 fingerprint instead of asking OpenSSH. --trusted marks the host as trusted (you\n" +
-			"control root on it); SSH hosts default to untrusted, while --local defaults to trusted\n" +
-			"(--trusted=false overrides). --images chooses how sandbox runtime files reach the host:\n" +
-			"auto (default), host or laptop.\n\n" +
+		Long: "Connect a host, pin its SSH host key, install the helper and prepare it for sandboxes.\n" +
+			"The ssh target is a Host from your SSH config, or user@host. It defaults to the name.\n" +
+			"--ssh-config adds an extra SSH config file, for example a repo's own. --host-key pins\n" +
+			"the host key with the given SHA256 fingerprint instead of asking OpenSSH. --trusted\n" +
+			"marks the host as trusted (you control root on it); SSH hosts default to untrusted,\n" +
+			"while --local defaults to trusted (--trusted=false overrides). --images chooses how\n" +
+			"sandbox runtime files reach the host: auto (default), host or laptop. --root-step\n" +
+			"chooses what to do with optional root setup: run, print or skip. --no-sandbox keeps\n" +
+			"the pre-sandbox flow.\n\n" +
 			"On a Mac, --local sets up this Mac as a host in a pinned Lima VM under your own account,\n" +
 			"started automatically with limactl autostart.",
 		Example: "  " + brand.Name + " host add my-vps\n" +
@@ -59,21 +60,14 @@ func hostAddCmd() *cobra.Command {
 		Args: cobra.RangeArgs(0, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			labels := parseLabels(label)
-			if floor != "" {
-				lvl, err := wall.ParseLevel(floor)
-				if err != nil {
-					return &client.UserError{Msg: fmt.Sprintf("--floor: %v", err), Hint: "Pass none, process, gvisor or microvm.", Code: "bad_value", Kind: client.KindUsage}
-				}
-				floor = lvl.String()
-			}
-			if imagesMode != "" {
-				parsed, err := api.ParseImagesFetch(imagesMode)
-				if err != nil {
-					return &client.UserError{Msg: fmt.Sprintf("--images: %v", err), Hint: "Pass auto, host or laptop.", Code: "bad_value", Kind: client.KindUsage}
-				}
-				imagesMode = parsed
+			var err error
+			floor, imagesMode, rootStepMode, err = validateHostAddFlags(floor, imagesMode, rootStepMode, noSandbox)
+			if err != nil {
+				return err
 			}
 			loc.imagesMode = imagesMode
+			loc.rootStepMode = rootStepMode
+			loc.noSandbox = noSandbox
 			if loc.local {
 				if sshConfig != "" || hostKey != "" || providerScript != "" || wake {
 					return &client.UserError{
@@ -106,7 +100,14 @@ func hostAddCmd() *cobra.Command {
 			if !client.ValidHostName(h.Name) {
 				return &client.UserError{Msg: fmt.Sprintf("%q cannot name a host", h.Name), Hint: "Use letters, digits, dots, dashes and underscores.", Code: "bad_name", Kind: client.KindUsage}
 			}
-			return addHostWithOptions(cmd.Context(), prompts(cmd), h, hostKey, imagesMode, yes, yes)
+			return addHostWithOptions(cmd.Context(), prompts(cmd), h, hostAddOpts{
+				hostKey:      hostKey,
+				imagesMode:   imagesMode,
+				rootStepMode: rootStepMode,
+				noSandbox:    noSandbox,
+				installYes:   yes,
+				skipAgents:   yes,
+			})
 		},
 	}
 	f := cmd.Flags()
@@ -118,6 +119,8 @@ func hostAddCmd() *cobra.Command {
 	f.BoolVar(&wake, "wake", false, "start the host through its provider script when it does not answer")
 	f.StringVar(&floor, "floor", "", "weakest sandbox level to pin: none, process, gvisor or microvm")
 	addImages(cmd, &imagesMode, "how runtime files reach the host: auto, host or laptop")
+	addRootStep(cmd, &rootStepMode, "what to do with optional root steps: run, print or skip")
+	f.BoolVar(&noSandbox, "no-sandbox", false, "keep the pre-sandbox flow without sandbox prepare")
 	f.BoolVar(&trusted, "trusted", false, "mark the host as trusted (default false for SSH, true for --local; pass --trusted=false to override)")
 	f.BoolVar(&loc.local, "local", false, "set up this Mac as a host in a pinned Lima VM")
 	addCPUs(cmd, &loc.cpus, 0, "--local: VM CPUs (default: under half of this Mac)")
@@ -174,19 +177,19 @@ var runtimeManifestFunc = client.DefaultRuntimeManifest
 // it asks p before it installs the helper, and with input on it offers the
 // agents that the host lacks, as setup does.
 func addHost(ctx context.Context, p *prompter, h client.Host, yes bool) error {
-	return addHostWithOptions(ctx, p, h, "", "", yes, yes)
+	return addHostWithOptions(ctx, p, h, hostAddOpts{installYes: yes, skipAgents: yes})
 }
 
-func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, hostKey, imagesMode string, installYes, skipAgents bool) error {
-	consent := installConsent(ctx, p, h, installYes)
+func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, opts hostAddOpts) error {
+	consent := installConsent(ctx, p, h, opts.installYes)
 	pinOpts := client.PinOptions{
-		HostKey:        hostKey,
-		AcceptFirstUse: installYes || (h.Machine != nil && h.Machine.Provider == "lima"),
+		HostKey:        opts.hostKey,
+		AcceptFirstUse: opts.installYes || (h.Machine != nil && h.Machine.Provider == "lima"),
 		Interactive:    p.on,
 	}
 	// connectHostWithOptions records each change in p's log as it makes it, so a
 	// cancel at any point after it says so.
-	checks, err := connectHostWithOptions(ctx, os.Stderr, p, h, pinOpts, imagesMode, consent, p.changes())
+	checks, prepOut, err := connectHostWithOptions(ctx, os.Stderr, p, h, pinOpts, opts, consent, p.changes())
 	if err != nil {
 		if isCancel(err) || ctx.Err() != nil {
 			return p.cancelOf(err)
@@ -197,7 +200,7 @@ func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, hostKey
 		fmt.Fprintln(os.Stderr, "\nAgents:")
 		printAgentChecks(os.Stderr, h.Name, checks)
 	}
-	if !skipAgents && p.asks(qAddAgents) {
+	if !opts.skipAgents && p.asks(qAddAgents) {
 		// The flow records each install in p's log as it makes it.
 		f := onboard.NewFlow(h.Name, checks, p.changes())
 		f.NoLogin = true
@@ -215,7 +218,7 @@ func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, hostKey
 			}
 		}
 	}
-	fmt.Fprintf(os.Stderr, "\n%s is ready. Start a session with `%s new %s --agent claude`, or run `%s`.\n", h.Name, brand.Name, h.Name, brand.Name)
+	printHostAddReadySummary(os.Stderr, h, prepOut)
 	return nil
 }
 
@@ -269,10 +272,11 @@ func pinBeforeConnect(ctx context.Context, pr *prompter, h client.Host, opts cli
 // connectHostWithPin pins an SSH host's key, probes it, installs the helper
 // after consent says yes, prepares the host, and saves it.
 func connectHostWithPin(ctx context.Context, w io.Writer, pr *prompter, h client.Host, pinOpts client.PinOptions, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, error) {
-	return connectHostWithOptions(ctx, w, pr, h, pinOpts, "", consent, log)
+	checks, _, err := connectHostWithOptions(ctx, w, pr, h, pinOpts, hostAddOpts{}, consent, log)
+	return checks, err
 }
 
-func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h client.Host, pinOpts client.PinOptions, imagesMode string, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, error) {
+func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h client.Host, pinOpts client.PinOptions, opts hostAddOpts, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, prepareOutcome, error) {
 	step := func(format string, a ...any) { fmt.Fprintf(w, "  "+format+"\n", a...) }
 	fmt.Fprintf(w, "Connecting to %s (%s)…\n", h.Name, h.Target())
 	start := time.Now()
@@ -281,7 +285,7 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h cl
 	createdPin, err := pinBeforeConnect(pctx, pr, h, pinOpts, step)
 	if err != nil {
 		pcancel()
-		return nil, err
+		return nil, prepareOutcome{}, err
 	}
 	if createdPin {
 		defer func() {
@@ -293,35 +297,39 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h cl
 	s, err := client.HostTransport(pctx, h, true)
 	if err != nil {
 		pcancel()
-		return nil, err
+		return nil, prepareOutcome{}, err
 	}
 	p, err := client.Probe(pctx, s)
 	pcancel()
 	if err != nil {
-		return nil, err
+		return nil, prepareOutcome{}, err
 	}
 	step("✓ connected in %s: %s/%s", time.Since(start).Round(time.Millisecond), p.OS, p.Arch)
 	var baseline client.HostBaseline
 	var hasBaseline bool
 	if !p.Installed {
 		if err := installHostHelper(ctx, w, s, h, p, consent, step, log, &baseline, &hasBaseline); err != nil {
-			return nil, err
+			return nil, prepareOutcome{}, err
 		}
 	} else {
 		step("✓ %s %s is already installed", brand.HostBinary, client.HelperVersion())
 		baseline, hasBaseline = captureAddBaseline(ctx, s)
 	}
-	dctx, dcancel := context.WithTimeout(ctx, 60*time.Second)
+	dctx, dcancel := context.WithTimeout(ctx, hostAddInitTimeout)
 	defer dcancel()
 	stopSSHMaster(dctx, h)
 	conn, err := client.Dial(dctx, h, true)
 	if err != nil {
-		return nil, err
+		return nil, prepareOutcome{}, err
 	}
-	defer conn.Close()
+	defer func() {
+		if conn != nil {
+			conn.Close()
+		}
+	}()
 	res, err := conn.Setup(dctx)
 	if err != nil {
-		return nil, err
+		return nil, prepareOutcome{}, err
 	}
 	for _, s := range client.CleanChecks(res.Steps) {
 		mark := "✓"
@@ -335,23 +343,27 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h cl
 	}
 	d, err := conn.Doctor(dctx)
 	if err != nil {
-		return nil, err
+		return nil, prepareOutcome{}, err
 	}
+	dcancel()
 	step("✓ %s, %d CPUs, %.1f GiB, %.1f GiB of it for sessions", client.CleanLine(d.Distro), d.CPUs, float64(d.MemTotal)/(1<<30), float64(d.MemoryMax)/(1<<30))
-	if err := prepareHostSandboxes(ctx, dctx, w, pr, s, conn, &h, p.OS, p.Arch, imagesMode, log); err != nil {
-		return nil, err
+	prepOut, err := prepareHostSandboxes(ctx, w, pr, s, &conn, &h, p.OS, p.Arch, opts, log)
+	if err != nil {
+		return nil, prepOut, err
 	}
-	checks, _ := conn.AgentChecks(dctx)
+	actx, acancel := context.WithTimeout(ctx, hostAddRPCTimeout)
+	checks, _ := conn.AgentChecks(actx)
+	acancel()
 	// A cancel that came during the checks saves nothing (SaveHost).
 	if err := client.SaveHost(ctx, h); err != nil {
-		return nil, err
+		return nil, prepOut, err
 	}
 	if hasBaseline {
 		_ = client.SaveBaseline(h.Name, baseline)
 	}
 	saved = true
 	log.Add("saved the host %s", h.Name)
-	return client.CleanAgentChecks(checks), nil
+	return client.CleanAgentChecks(checks), prepOut, nil
 }
 
 func captureAddBaseline(ctx context.Context, s client.Transport) (client.HostBaseline, bool) {

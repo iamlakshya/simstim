@@ -23,13 +23,15 @@ const (
 	wzWhere wizStep = iota
 	wzTest
 	wzInstall
+	wzSandboxes // sandbox probe, runtime delivery and test boot
+	wzRootStep  // optional privileged root step
 	wzReady
 	wzAgents // the checklist
 	wzRun    // one install or login, in a session the user watches
 	wzDone   // the summary, and the first session
 )
 
-const wizSteps = 6
+const wizSteps = 8
 
 type checkState int
 
@@ -78,6 +80,7 @@ type wizard struct {
 	prev   modal
 
 	agentPart
+	sandboxPart
 }
 
 // Wizard results.
@@ -125,6 +128,8 @@ func (w *wizard) paste(s string) {
 	if w.step == wzWhere && w.field < len(w.in) {
 		w.in[w.field].insert(s)
 		w.follow()
+	} else if w.step == wzRootStep && w.rootConfirm {
+		w.rootIn.insert(s)
 	}
 }
 
@@ -180,6 +185,10 @@ func (w *wizard) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		if ks == "enter" && !w.run {
 			return w.install(m)
 		}
+	case wzSandboxes:
+		return w.sandboxesKey(m, k)
+	case wzRootStep:
+		return w.rootStepKey(m, k)
 	case wzReady:
 		if ks == "enter" && !w.run && !w.checking {
 			if w.err != nil {
@@ -203,6 +212,16 @@ func (w *wizard) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 // host the setup made is kept, and joins the list, even when the wizard
 // closes before it is ready.
 func (w *wizard) back(m *Model) tea.Cmd {
+	if w.saved && w.step == wzRootStep {
+		if w.rootConfirm {
+			w.rootConfirm = false
+			w.err = nil
+			return nil
+		}
+		w.stop()
+		w.step, w.err = wzSandboxes, nil
+		return nil
+	}
 	if w.saved && w.step >= wzAgents {
 		return w.agentBack(m)
 	}

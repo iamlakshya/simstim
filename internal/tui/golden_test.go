@@ -269,6 +269,55 @@ func TestGolden(t *testing.T) {
 			hs.key("enter", "enter", "enter")
 			return hs.m
 		}},
+		{"wizard_sandboxes", func(t *testing.T, w, h int) *Model {
+			hs := newHarness(t, newFakeBackend(), w, h)
+			wz := newWizard()
+			wz.host = client.Host{Name: "box", SSH: "me@box", Trusted: true}
+			wz.saved = true
+			wz.step = wzSandboxes
+			wz.sandboxAttempted = true
+			probe := api.CapProbe{
+				OS: "linux", Arch: "amd64", Kernel: "6.12.0", User: "me",
+				UserManager: true, Linger: true, HasSetfacl: true, Sudo: true,
+				KVM:   api.KVM{Present: true, Usable: false, Mode: "crw-rw----", Group: "kvm"},
+				Bwrap: true, BwrapVersion: "0.11.0", LandlockABI: 6, Seccomp: true, UserNS: true,
+				Walls: []api.WallProbe{
+					{Driver: "chv", Level: api.LevelMicroVM, OK: false, Facts: map[string]string{"kvm": "present", "kvm_usable": "false"}},
+					{Driver: "process", Level: api.LevelProcess, Version: "0.11.0", OK: true},
+				},
+			}
+			rt := api.RuntimeStatus{Items: []api.RuntimeItem{{Kind: "vmm", Name: "cloud-hypervisor", Arch: "amd64"}}}
+			wz.sandboxProbe = &probe
+			wz.sandboxRT = rt
+			wz.rootPlan = client.PlanRootSteps(probe, rt)
+			wz.checks = sandboxProbeChecks(probe, wz.rootPlan, 140*time.Millisecond)
+			hs.m.modal = wz
+			return hs.m
+		}},
+		{"wizard_root_step", func(t *testing.T, w, h int) *Model {
+			hs := newHarness(t, newFakeBackend(), w, h)
+			wz := newWizard()
+			wz.host = client.Host{Name: "box", SSH: "me@box", Trusted: true}
+			wz.saved = true
+			wz.step = wzRootStep
+			wz.sandboxAttempted = true
+			probe := api.CapProbe{
+				OS: "linux", Arch: "amd64", Kernel: "6.12.0", User: "me",
+				UserManager: true, Linger: true, HasSetfacl: true, Sudo: true,
+				KVM:   api.KVM{Present: true, Usable: false, Mode: "crw-rw----", Group: "kvm"},
+				Bwrap: true, BwrapVersion: "0.11.0", LandlockABI: 6, Seccomp: true, UserNS: true,
+				Walls: []api.WallProbe{
+					{Driver: "chv", Level: api.LevelMicroVM, OK: false, Facts: map[string]string{"kvm": "present", "kvm_usable": "false"}},
+					{Driver: "process", Level: api.LevelProcess, Version: "0.11.0", OK: true},
+				},
+			}
+			rt := api.RuntimeStatus{Items: []api.RuntimeItem{{Kind: "vmm", Name: "cloud-hypervisor", Arch: "amd64"}}}
+			wz.sandboxProbe = &probe
+			wz.sandboxRT = rt
+			wz.rootPlan = client.PlanRootSteps(probe, rt)
+			hs.m.modal = wz
+			return hs.m
+		}},
 	}
 	for _, v := range views {
 		for _, s := range sizes {

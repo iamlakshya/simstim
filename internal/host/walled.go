@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,7 +57,10 @@ func worktreeBaseName(name, cwd string) string {
 }
 
 // startSupervisor is launchSupervisor. Tests replace it.
-var startSupervisor = launchSupervisor
+var (
+	startSupervisor        = launchSupervisor
+	startSupervisorContext = launchSupervisorContext
+)
 
 // startSessionProc starts either the supervisor (for walled sessions) or the
 // holder (for unwalled sessions).
@@ -65,6 +69,15 @@ func startSessionProc(m *Manifest) error {
 		return startSupervisor(m)
 	}
 	return startHolder(m)
+}
+
+// startSessionProcContext starts either the supervisor or the holder while
+// honouring ctx cancellation during launch and socket wait.
+func startSessionProcContext(ctx context.Context, m *Manifest) error {
+	if isWalled(m) {
+		return startSupervisorContext(ctx, m)
+	}
+	return launchHolderContext(ctx, m)
 }
 
 // fillWallInfo copies the trusted wall record and claimed flag onto a session row.

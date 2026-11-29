@@ -17,13 +17,15 @@ import (
 )
 
 type localMacOpts struct {
-	local      bool
-	cpus       int
-	memory     string
-	disk       string
-	autostart  string
-	idleStop   string
-	imagesMode string
+	local        bool
+	cpus         int
+	memory       string
+	disk         string
+	autostart    string
+	idleStop     string
+	imagesMode   string
+	rootStepMode string
+	noSandbox    bool
 }
 
 // Test hooks for `host add --local`.
@@ -131,7 +133,13 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 	h.WallFloor = floor
 	fmt.Fprintf(os.Stderr, "  ✓ created %s %s in %s\n\n", h.Machine.Provider, h.Machine.ID, time.Since(start).Round(time.Second))
 	// Setting up this Mac's VM counts as consent to install the helper inside it.
-	if err := addHostWithOptions(ctx, prompts(cmd), h, "", opts.imagesMode, true, yes); err != nil {
+	if err := addHostWithOptions(ctx, prompts(cmd), h, hostAddOpts{
+		imagesMode:   opts.imagesMode,
+		rootStepMode: opts.rootStepMode,
+		noSandbox:    opts.noSandbox,
+		installYes:   true,
+		skipAgents:   yes,
+	}); err != nil {
 		if isCancel(err) || ctx.Err() != nil {
 			return err
 		}

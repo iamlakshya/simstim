@@ -412,6 +412,9 @@ func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string
 		out = append(out, validateSandboxCaches(abbrev, h.Sandbox.Caches, ins.HostPos(idx, "sandbox", "caches"), fmt.Sprintf("host %q sandbox.caches", hostLabel(h, idx)))...)
 	}
 	out = append(out, validateHostPolicyLayers(abbrev, idx, h, ins)...)
+	if h.Prepared != nil {
+		out = append(out, validateHostPrepared(abbrev, idx, h, ins)...)
+	}
 	return out
 }
 

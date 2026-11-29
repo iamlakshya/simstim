@@ -19,7 +19,11 @@ import (
 
 // SystemdUser reports whether a systemd user manager is running for this user.
 func SystemdUser() bool {
-	out, err := exec.CommandContext(context.Background(), "systemctl", "--user", "is-system-running").Output()
+	return systemdUserContext(context.Background())
+}
+
+func systemdUserContext(ctx context.Context) bool {
+	out, err := exec.CommandContext(ctx, "systemctl", "--user", "is-system-running").Output()
 	s := strings.TrimSpace(string(out))
 	if err != nil && s == "" {
 		return false
@@ -37,7 +41,11 @@ var holderExecutable = os.Executable
 
 // launchHolder starts the holder for m and waits until its socket answers.
 func launchHolder(m *Manifest) error {
-	return launchSessionProcess(m, "holder", paths.HolderLog(m.ID), 15, 0, 5*time.Second)
+	return launchHolderContext(context.Background(), m)
+}
+
+func launchHolderContext(ctx context.Context, m *Manifest) error {
+	return launchSessionProcessContext(ctx, m, "holder", paths.HolderLog(m.ID), 15, 0, 5*time.Second)
 }
 
 // launchSupervisor starts the supervisor for a walled session m and waits
@@ -46,26 +54,33 @@ func launchHolder(m *Manifest) error {
 // exists (building it under a lock if missing) so build errors fail fast with
 // an actionable Try: hint.
 func launchSupervisor(m *Manifest) error {
+	return launchSupervisorContext(context.Background(), m)
+}
+
+func launchSupervisorContext(ctx context.Context, m *Manifest) error {
 	if isMicroVM(m) {
 		exe, err := holderExecutable()
 		if err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), chv.DefaultBootTimeout)
-		_, err = chv.EnsureToolsImageForHelper(ctx, exe, chv.ToolsBuildOptions{AllowExt4Fallback: true})
+		tctx, cancel := context.WithTimeout(ctx, chv.DefaultBootTimeout)
+		_, err = chv.EnsureToolsImageForHelper(tctx, exe, chv.ToolsBuildOptions{AllowExt4Fallback: true})
 		cancel()
 		if err != nil {
 			return err
 		}
-		return launchSessionProcess(m, "supervise", paths.SupervisorLog(m.ID), 20, 4096, chv.DefaultBootTimeout)
+		return launchSessionProcessContext(ctx, m, "supervise", paths.SupervisorLog(m.ID), 20, 4096, chv.DefaultBootTimeout)
 	}
-	return launchSessionProcess(m, "supervise", paths.SupervisorLog(m.ID), 30, 4096, 10*time.Second)
+	return launchSessionProcessContext(ctx, m, "supervise", paths.SupervisorLog(m.ID), 30, 4096, 10*time.Second)
 }
 
-// launchSessionProcess starts subcmd ("holder" or "supervise") for m in a
-// systemd user unit (or detached when no user manager runs) and waits until
-// paths.Socket(m.ID) answers.
-func launchSessionProcess(m *Manifest, subcmd, logPath string, stopSec, tasksMax int, timeout time.Duration) error {
+// launchSessionProcessContext starts subcmd ("holder" or "supervise") for m in
+// a systemd user unit (or detached when no user manager runs) and waits until
+// paths.Socket(m.ID) answers or ctx ends.
+func launchSessionProcessContext(ctx context.Context, m *Manifest, subcmd, logPath string, stopSec, tasksMax int, timeout time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	exe, err := holderExecutable()
 	if err != nil {
 		return err
@@ -74,12 +89,15 @@ func launchSessionProcess(m *Manifest, subcmd, logPath string, stopSec, tasksMax
 	// process opens it, so that the log has one writer while it runs. The
 	// report of a failed start reads only what came after them.
 	var from int64
-	if SystemdUser() {
+	if systemdUserContext(ctx) {
 		// All sessions together stay below the host's memory minus the
 		// reserve. Without that limit the session still starts, under its
 		// own cap.
-		if err := limitSessions(DefaultMemoryMax()); err != nil {
+		if err := limitSessionsContext(ctx, DefaultMemoryMax()); err != nil {
 			warnSession(m.ID, "could not limit the memory of all sessions", "err", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		unit := UnitName(m.ID)
 		args := []string{"--user", "--quiet", "--collect",
@@ -103,19 +121,25 @@ func launchSessionProcess(m *Manifest, subcmd, logPath string, stopSec, tasksMax
 		}
 		args = append(args, exe, subcmd, m.ID)
 		from = logFileSize(logPath)
-		out, err := exec.CommandContext(context.Background(), "systemd-run", args...).CombinedOutput()
+		out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput()
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 		m.Run.Unit = unit
 	} else {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// No systemd user manager: start the process in its own session, detached.
 		devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 		if err != nil {
 			return fmt.Errorf("start the %s: %w", subcmd, err)
 		}
 		defer devnull.Close()
-		cmd := exec.CommandContext(context.Background(), exe, subcmd, m.ID)
+		cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, subcmd, m.ID)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, devnull
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		from = logFileSize(logPath)
@@ -124,7 +148,7 @@ func launchSessionProcess(m *Manifest, subcmd, logPath string, stopSec, tasksMax
 		}
 		_ = cmd.Process.Release()
 	}
-	return waitSocketLog(m.ID, logPath, from, timeout)
+	return waitSocketLogContext(ctx, m.ID, logPath, from, timeout)
 }
 
 // unitMemoryLimit returns the systemd unit MemoryMax for m. On a microvm,
@@ -160,10 +184,17 @@ func logFileSize(path string) int64 {
 }
 
 func waitSocketLog(id, logPath string, from int64, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	return waitSocketLogContext(context.Background(), id, logPath, from, timeout)
+}
+
+func waitSocketLogContext(ctx context.Context, id, logPath string, from int64, timeout time.Duration) error {
+	wctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
 		d := net.Dialer{Timeout: 200 * time.Millisecond}
-		if c, err := d.DialContext(context.Background(), "unix", paths.Socket(id)); err == nil {
+		if c, err := d.DialContext(wctx, "unix", paths.Socket(id)); err == nil {
 			c.Close()
 			return nil
 		}
@@ -172,17 +203,23 @@ func waitSocketLog(id, logPath string, from int64, timeout time.Duration) error 
 		if m, err := LoadManifest(id); err == nil && m.Status.State == StateErrored && m.Run.AgentPID == 0 {
 			return erroredStartError(m, logPath, from)
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-wctx.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			b, _ := os.ReadFile(logPath)
+			if int64(len(b)) >= from { // a log that turned over since starts again at 0
+				b = b[from:]
+			}
+			if len(strings.TrimSpace(string(b))) > 0 {
+				lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+				return fmt.Errorf("the session did not start: %s", logText(lines[len(lines)-1]))
+			}
+			return errors.New("the session did not start in time")
+		case <-ticker.C:
+		}
 	}
-	b, _ := os.ReadFile(logPath)
-	if int64(len(b)) >= from { // a log that turned over since starts again at 0
-		b = b[from:]
-	}
-	if len(strings.TrimSpace(string(b))) > 0 {
-		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-		return fmt.Errorf("the session did not start: %s", logText(lines[len(lines)-1]))
-	}
-	return errors.New("the session did not start in time")
 }
 
 // logText turns a line of a holder's log into text for the user: its message
