@@ -195,7 +195,10 @@ func TestPrepareSandboxFailureAndTimeoutCleanup(t *testing.T) {
 			}
 			oldCleanup(id)
 		}
-		prepareBootTimeout = 25 * time.Millisecond
+		// Long enough that the steps before the start (real disk writes,
+		// slow under -race) never use it up, so the deadline always passes
+		// inside the blocked start, which is what this test checks.
+		prepareBootTimeout = 500 * time.Millisecond
 
 		_, err := PrepareSandbox(context.Background(), api.PrepareArgs{Level: api.LevelProcess})
 		var pe *proto.Error
