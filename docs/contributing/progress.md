@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 71 |
-| To do | 28 |
+| Done | 72 |
+| To do | 27 |
 | **All** | **99** |
 
 ## Current focus
@@ -127,7 +127,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P6.2 | 6 | Later | Done | The Firecracker driver |
 | P6.4 | 6 | Later | To do | Nitro Sandboxes on EC2 |
 | P6.3 | 6 | Later | To do | Unwalled sessions on the supervisor's path |
-| P7.1 | 7 | Later | To do | Registry gates in the egress process |
+| P7.1 | 7 | Later | Done | Registry gates in the egress process |
 | P7.2 | 7 | Later | To do | Decoys |
 | P7.3 | 7 | Later | To do | Observe terminal output |
 | P7.4 | 7 | Later | To do | A machine for each session |
