@@ -90,6 +90,13 @@ func TestCPCommandEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	fails(t, "sandbox.cp_max", "cp", "box/work:hello.txt", localDir)
+
+	// Another sandbox size that does not parse stops cp too: the cap never
+	// falls back to a default without a word.
+	if err := os.WriteFile(cfgPath, []byte("[sandbox]\ncopy_max = \"bogus\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, "sandbox.copy_max", "cp", "box/work:hello.txt", localDir)
 }
 
 func TestCPPackagesNeverImportTar(t *testing.T) {

@@ -61,7 +61,10 @@ func cpCmd() *cobra.Command {
 			}
 			if srcRemote {
 				return runCP(cmd, srcHost+"/"+srcSess, func(ctx context.Context, h client.Host, s *client.Session) error {
-					opt.MaxBytes = cpMaxFor(h, opt.MaxBytes)
+					var err error
+					if opt.MaxBytes, err = cpMaxFor(h, opt.MaxBytes); err != nil {
+						return err
+					}
 					sc, closer, err := client.OpenSessionSFTP(ctx, h, s)
 					if err != nil {
 						return err
@@ -76,7 +79,10 @@ func cpCmd() *cobra.Command {
 				})
 			}
 			return runCP(cmd, dstHost+"/"+dstSess, func(ctx context.Context, h client.Host, s *client.Session) error {
-				opt.MaxBytes = cpMaxFor(h, opt.MaxBytes)
+				var err error
+				if opt.MaxBytes, err = cpMaxFor(h, opt.MaxBytes); err != nil {
+					return err
+				}
 				sc, closer, err := client.OpenSessionSFTP(ctx, h, s)
 				if err != nil {
 					return err
@@ -98,12 +104,17 @@ func cpCmd() *cobra.Command {
 }
 
 // cpMaxFor returns the cp cap for h: the host's own sandbox size when one is
-// set, otherwise base.
-func cpMaxFor(h client.Host, base int64) int64 {
-	if sizes, err := client.ResolveSandboxSizes(client.LoadSettings(), h); err == nil && sizes.CPMax > 0 {
-		return sizes.CPMax
+// set, otherwise base. A size that does not parse is an error, so a broken
+// setting is never replaced by a default without a word.
+func cpMaxFor(h client.Host, base int64) (int64, error) {
+	sizes, err := client.ResolveSandboxSizes(client.LoadSettings(), h)
+	if err != nil {
+		return 0, err
 	}
-	return base
+	if sizes.CPMax > 0 {
+		return sizes.CPMax, nil
+	}
+	return base, nil
 }
 
 // sessionCopyOptions limits a walled session's cp to its folders. A mirrored
