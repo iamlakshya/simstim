@@ -12,7 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/onboard"
 	"github.com/iamlakshya/simstim/internal/wall"
-	"github.com/iamlakshya/simstim/internal/wall/process"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 func firstRuntimeURL(items []api.RuntimeAsset) string {
@@ -342,7 +342,7 @@ func printUserNSLine(rows, hints io.Writer, p api.CapProbe, proc *api.WallProbe)
 			if procFailedOnUserNS(p, proc) && proc.Fix != "" {
 				fmt.Fprintf(hints, "    Try: %s\n", proc.Fix)
 			} else if p.Bwrap {
-				fmt.Fprintf(hints, "    Try: %s\n", process.AppArmorFallbackCmd())
+				fmt.Fprintf(hints, "    Try: %s\n", wallpins.AppArmorFallbackCmd())
 			}
 			return
 		}

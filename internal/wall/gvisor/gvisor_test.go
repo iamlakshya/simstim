@@ -16,6 +16,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 func TestRunArgsInvariants(t *testing.T) {
@@ -263,7 +264,7 @@ func TestPinVerificationAndTamperRefusal(t *testing.T) {
 		if len(pin.TarballSHA256) != 64 || !strings.HasPrefix(pin.TarballURL, "https://storage.googleapis.com/gvisor/releases/release/") {
 			t.Errorf("bad pin for %s: %+v", arch, pin)
 		}
-		for _, bin := range requiredBinaries {
+		for _, bin := range wallpins.GVisorRequiredBinaries() {
 			if len(pin.Binaries[bin]) != 64 {
 				t.Errorf("pin %s missing SHA-256 for %s", arch, bin)
 			}

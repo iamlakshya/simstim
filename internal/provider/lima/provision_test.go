@@ -9,13 +9,13 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/provider"
-	"github.com/iamlakshya/simstim/internal/wall/process"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 func TestProvisionScriptReusesH7AndValidShell(t *testing.T) {
 	script := ProvisionScript()
-	if !strings.HasPrefix(script, process.UbuntuProvisionScript()) {
-		t.Fatalf("ProvisionScript must start with process.UbuntuProvisionScript():\n%s", script)
+	if !strings.HasPrefix(script, wallpins.UbuntuProvisionScript()) {
+		t.Fatalf("ProvisionScript must start with wallpins.UbuntuProvisionScript():\n%s", script)
 	}
 	if strings.Contains(script, "LIMA_CIDATA") {
 		t.Errorf("ProvisionScript must not reference LIMA_CIDATA variables (Lima warns):\n%s", script)

@@ -18,9 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
-	"github.com/iamlakshya/simstim/internal/wall/firecracker"
-	"github.com/iamlakshya/simstim/internal/wall/gvisor"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 func TestDefaultRuntimeManifestDerivedFromPins(t *testing.T) {
@@ -42,15 +40,15 @@ func TestDefaultRuntimeManifestDerivedFromPins(t *testing.T) {
 			byName[it.Name] = it
 		}
 
-		cp, err := chv.PinsForArch(arch)
+		cp, err := wallpins.CHVForArch(arch)
 		if err != nil {
 			t.Fatal(err)
 		}
-		fp, err := firecracker.PinsForArch(arch)
+		fp, err := wallpins.FirecrackerForArch(arch)
 		if err != nil {
 			t.Fatal(err)
 		}
-		gp, err := gvisor.PinForArch(arch)
+		gp, err := wallpins.GVisorForArch(arch)
 		if err != nil {
 			t.Fatal(err)
 		}

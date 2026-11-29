@@ -5,9 +5,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/version"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
-	"github.com/iamlakshya/simstim/internal/wall/firecracker"
-	"github.com/iamlakshya/simstim/internal/wall/gvisor"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 var embeddedRuntimeArches = []string{"amd64", "arm64"}
@@ -17,10 +15,10 @@ var embeddedRuntimeArches = []string{"amd64", "arm64"}
 // with the legacy per-driver `wall install` receipts.
 func defaultRuntimeLabel() string {
 	return fmt.Sprintf("chv%s-fc%s-k%s-gv%s",
-		chv.PinnedVMMVersion,
-		firecracker.PinnedVMMVersion,
-		chv.PinnedKernelVersion,
-		gvisor.PinnedVersion,
+		wallpins.CHVVersion,
+		wallpins.FirecrackerVersion,
+		wallpins.CHVKernelVersion,
+		wallpins.GVisorVersion,
 	)
 }
 
@@ -30,34 +28,34 @@ func defaultRuntimeLabel() string {
 func buildDefaultRuntimeManifest() api.RuntimeManifest {
 	items := make([]api.RuntimeAsset, 0, len(embeddedRuntimeArches)*5)
 	for _, arch := range embeddedRuntimeArches {
-		if cp, err := chv.PinsForArch(arch); err == nil {
+		if cp, err := wallpins.CHVForArch(arch); err == nil {
 			items = append(items,
 				api.RuntimeAsset{
 					Kind:       "vmm",
 					Name:       "cloud-hypervisor",
-					Version:    chv.PinnedVMMVersion,
+					Version:    wallpins.CHVVersion,
 					Arch:       arch,
 					SHA256:     cp.VMM.SHA256,
 					FSVerity:   cp.VMM.FSVerity,
 					Size:       cp.VMM.Size,
 					URL:        cp.VMM.URL,
-					HostKernel: ">=6.8",
+					HostKernel: wallpins.CHVHostKernel,
 				},
 				api.RuntimeAsset{
 					Kind:       "vmm",
 					Name:       "ch-remote",
-					Version:    chv.PinnedVMMVersion,
+					Version:    wallpins.CHVVersion,
 					Arch:       arch,
 					SHA256:     cp.CHRemote.SHA256,
 					FSVerity:   cp.CHRemote.FSVerity,
 					Size:       cp.CHRemote.Size,
 					URL:        cp.CHRemote.URL,
-					HostKernel: ">=6.8",
+					HostKernel: wallpins.CHVHostKernel,
 				},
 				api.RuntimeAsset{
 					Kind:          "kernel",
 					Name:          "guest",
-					Version:       chv.PinnedKernelVersion,
+					Version:       wallpins.CHVKernelVersion,
 					Arch:          arch,
 					SHA256:        cp.Kernel.KernelSHA256,
 					FSVerity:      cp.Kernel.KernelFSVerity,
@@ -70,11 +68,11 @@ func buildDefaultRuntimeManifest() api.RuntimeManifest {
 				},
 			)
 		}
-		if fp, err := firecracker.PinsForArch(arch); err == nil {
+		if fp, err := wallpins.FirecrackerForArch(arch); err == nil {
 			items = append(items, api.RuntimeAsset{
 				Kind:          "vmm",
 				Name:          "firecracker",
-				Version:       firecracker.PinnedVMMVersion,
+				Version:       wallpins.FirecrackerVersion,
 				Arch:          arch,
 				SHA256:        fp.VMM.SHA256,
 				Size:          fp.VMM.Size,
@@ -83,14 +81,14 @@ func buildDefaultRuntimeManifest() api.RuntimeManifest {
 				ArchiveMember: fp.VMM.ArchiveMember,
 				ArchiveSHA256: fp.VMM.ArchiveSHA256,
 				ArchiveSize:   fp.VMM.ArchiveSize,
-				HostKernel:    firecracker.HostKernels,
+				HostKernel:    wallpins.FirecrackerHostKernels,
 			})
 		}
-		if gp, err := gvisor.PinForArch(arch); err == nil && gp.TarballSize > 0 {
+		if gp, err := wallpins.GVisorForArch(arch); err == nil && gp.TarballSize > 0 {
 			items = append(items, api.RuntimeAsset{
 				Kind:          "gvisor",
 				Name:          "runsc",
-				Version:       gvisor.PinnedVersion,
+				Version:       wallpins.GVisorVersion,
 				Arch:          arch,
 				SHA256:        gp.TarballSHA256,
 				Size:          gp.TarballSize,

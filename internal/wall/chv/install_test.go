@@ -196,29 +196,31 @@ func TestInstallRuntimeAndProbeFixCommand(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	origPin := Pins["amd64"]
-	t.Cleanup(func() { Pins["amd64"] = origPin })
-	Pins["amd64"] = ArchPins{
-		Arch: "amd64",
-		VMM: FilePin{
-			URL:    srv.URL + "/vmm",
-			SHA256: sha256HexBytes(vmmBytes),
-			Size:   int64(len(vmmBytes)),
-		},
-		CHRemote: FilePin{
-			URL:    srv.URL + "/ch-remote",
-			SHA256: sha256HexBytes(remoteBytes),
-			Size:   int64(len(remoteBytes)),
-		},
-		Kernel: KernelPin{
-			Archive: FilePin{
-				URL:    srv.URL + "/kata.tar.zst",
-				SHA256: sha256HexBytes(archiveBytes),
-				Size:   int64(len(archiveBytes)),
+	prevOverride := pinsOverrideForTest
+	t.Cleanup(func() { pinsOverrideForTest = prevOverride })
+	pinsOverrideForTest = map[string]ArchPins{
+		"amd64": {
+			Arch: "amd64",
+			VMM: FilePin{
+				URL:    srv.URL + "/vmm",
+				SHA256: sha256HexBytes(vmmBytes),
+				Size:   int64(len(vmmBytes)),
 			},
-			ArchiveMember: member,
-			KernelSHA256:  sha256HexBytes(kernelBytes),
-			KernelSize:    int64(len(kernelBytes)),
+			CHRemote: FilePin{
+				URL:    srv.URL + "/ch-remote",
+				SHA256: sha256HexBytes(remoteBytes),
+				Size:   int64(len(remoteBytes)),
+			},
+			Kernel: KernelPin{
+				Archive: FilePin{
+					URL:    srv.URL + "/kata.tar.zst",
+					SHA256: sha256HexBytes(archiveBytes),
+					Size:   int64(len(archiveBytes)),
+				},
+				ArchiveMember: member,
+				KernelSHA256:  sha256HexBytes(kernelBytes),
+				KernelSize:    int64(len(kernelBytes)),
+			},
 		},
 	}
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 const (
@@ -25,9 +26,9 @@ const (
 	procAppArmorUserNS     = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
 	procAppArmorUnconfined = "/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined"
 	etcOSRelease           = "/etc/os-release"
-	appArmorBwrapRestrict  = "/etc/apparmor.d/bwrap-userns-restrict"
-	appArmorBwrapPlain     = "/etc/apparmor.d/bwrap"
-	appArmorBwrapExtra     = "/usr/share/apparmor/extra-profiles/bwrap-userns-restrict"
+	appArmorBwrapRestrict  = wallpins.AppArmorBwrapRestrict
+	appArmorBwrapPlain     = wallpins.AppArmorBwrapPlain
+	appArmorBwrapExtra     = wallpins.AppArmorBwrapExtra
 )
 
 func init() {
