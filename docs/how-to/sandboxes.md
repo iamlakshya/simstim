@@ -199,13 +199,13 @@ GOPRIVATE = "corp.example/*"
 
 The gVisor wall runs each session behind upstream gVisor's user-space kernel (the Sentry on the `systrap` platform) without requiring `/dev/kvm`.
 
-1. Download and verify the pinned upstream `runsc` runtime on the host:
+1. Install and verify the pinned upstream `runsc` runtime on the host. `simstim host add my-vps` and `simstim host upgrade my-vps` deliver the client's embedded pinned runtime files into `~/.local/share/simstim/artefacts/sha256/` and unpack `runsc` and its required `gvisor-bin/` sidecars under `~/.local/share/simstim/artefacts/runtime/gvisor-release-20261123.1/` automatically (use `--images laptop` when the host has no direct HTTPS access). You can also install it directly on the host:
 
 ```sh
 simstim-host wall install gvisor
 ```
 
-This downloads the pinned `release-20261123.1` archive, checks its SHA-256 digest and the digest of `runsc` and its required `gvisor-bin/` sidecars, and stores them under `~/.local/share/simstim/artefacts/runtime/gvisor-release-20261123.1/`.
+Both paths verify the pinned `release-20261123.1` archive's SHA-256 digest and the digests of `runsc` and `gvisor-bin/`.
 
 2. On Debian 12 or 13, no root step is needed. On Ubuntu 24.04 or later (where `kernel.apparmor_restrict_unprivileged_userns = 1`), `runsc` needs its own AppArmor profile rather than `bwrap-userns-restrict`, because `bwrap-userns-restrict` denies capabilities that `runsc` uses inside its new user namespace. Run `simstim host doctor my-vps` to get the single `sudo` command that installs and loads `/etc/apparmor.d/simstim-runsc` for the pinned `runsc` binary.
 
@@ -320,13 +320,13 @@ sudo setfacl -m u:"$USER":rw /dev/kvm && sudo usermod -aG kvm "$USER"
 
 Without `setfacl`, run `sudo usermod -aG kvm "$USER"`, then start a fresh login session (and restart your user systemd manager, `sudo systemctl restart "user@$(id -u)"`, if systemd is running) so the new group takes effect. `simstim host doctor my-vps` retires any stale shared SSH connection automatically so the probe picks up the new group.
 
-2. Download and verify the pinned microvm runtime and guest kernel, and build the verified tools image on the host:
+2. Deliver and verify the pinned microvm runtime and guest kernel. `simstim host add my-vps` and `simstim host upgrade my-vps` deliver the client's embedded pinned Cloud Hypervisor, `ch-remote`, Firecracker and Kata 6.18 guest kernel files into `~/.local/share/simstim/artefacts/sha256/`, checking each file's SHA-256 and replacing any missing or altered file (for example, after a `digest_mismatch` error; pass `--images laptop` when the host has no direct HTTPS access). You can also install the runtime and pre-build the verified tools image directly on the host:
 
 ```sh
 simstim-host wall install microvm
 ```
 
-On Linux 6.8 or later this installs Cloud Hypervisor (`chv`); on Linux 5.10 or 6.1 it installs Firecracker (`firecracker`). You can also name a driver directly with `simstim-host wall install chv` or `simstim-host wall install firecracker`. Each command checks every SHA-256 digest from `guest/supply.lock` before installing into `~/.local/share/simstim/artefacts/runtime/`, and builds the `dm-verity`-verified tools image keyed by your host helper's SHA-256 under `~/.local/share/simstim/artefacts/tools/` (using `mkfs.erofs` when installed, or an automatic ext4 fallback otherwise). After a helper upgrade (`host add` or `host upgrade`), the first microvm launch automatically builds the matching tools image under a lock so existing and new microvm sessions work immediately, and `prune` cleans up old unreferenced tools images.
+On Linux 6.8 or later `wall install microvm` installs Cloud Hypervisor (`chv`); on Linux 5.10 or 6.1 it installs Firecracker (`firecracker`). You can also name a driver directly with `simstim-host wall install chv` or `simstim-host wall install firecracker`. Both delivery paths verify every SHA-256 digest from `guest/supply.lock`, and the first microvm launch after `host add` or `host upgrade` automatically builds the `dm-verity`-verified tools image keyed by your host helper's SHA-256 under `~/.local/share/simstim/artefacts/tools/` (using `mkfs.erofs` when installed, or an automatic ext4 fallback otherwise). `prune` cleans up old unreferenced tools images.
 
 3. Confirm from your laptop that the host reaches the `microvm` level, and raise its pinned floor if you want `microvm` by default:
 

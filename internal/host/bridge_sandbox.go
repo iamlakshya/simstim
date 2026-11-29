@@ -51,7 +51,14 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 		res, err := HolderRequest(a.ID, "arm", secretsMsg{Env: a.Secrets}, 5*time.Second)
 		b.reply(req.ID, res, err)
 	case "runtime.status":
-		b.reply(req.ID, RuntimeStatusReport(), nil)
+		var a api.RuntimeStatusArgs
+		if len(req.Args) > 0 {
+			if err := json.Unmarshal(req.Args, &a); err != nil {
+				b.reply(req.ID, nil, UserError("bad_request", "the runtime.status request is not valid JSON", "Update the client."))
+				return true
+			}
+		}
+		b.reply(req.ID, RuntimeStatusReportWith(a.Verify, a.Digests), nil)
 	case "runtime.fetch":
 		var a api.RuntimeFetchArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {

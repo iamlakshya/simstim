@@ -20,12 +20,10 @@ const (
 	defaultRuntimePollInterval = time.Second
 )
 
-// defaultRuntimeManifest returns the embedded release manifest for this client.
-// Until non-embedded runtime items (VMM, kernel, tools image, runsc) ship in a
-// release, it is empty. Tests replace it to verify delivery paths.
-var defaultRuntimeManifest = func() api.RuntimeManifest {
-	return api.RuntimeManifest{}
-}
+// defaultRuntimeManifest returns the embedded release manifest derived from
+// the client's compiled-in wall runtime pins. Tests replace it to verify
+// delivery paths hermetically.
+var defaultRuntimeManifest = buildDefaultRuntimeManifest
 
 // DefaultRuntimeManifest returns the runtime manifest embedded in this client.
 func DefaultRuntimeManifest() api.RuntimeManifest {
@@ -46,11 +44,26 @@ func (c *Conn) needRuntime() error {
 // RuntimeStatus asks the host for its installed runtime labels, cached runtime
 // files and active runtime.fetch downloads (isolation spec 14.9.3).
 func (c *Conn) RuntimeStatus(ctx context.Context) (api.RuntimeStatusResult, error) {
+	return c.runtimeStatusWith(ctx, api.RuntimeStatusArgs{})
+}
+
+// RuntimeStatusVerified asks the host for runtime status while verifying the
+// SHA-256 digests of digests (or all stored artefacts when empty) so tampered
+// or corrupted files are reported as missing and repaired.
+func (c *Conn) RuntimeStatusVerified(ctx context.Context, digests []string) (api.RuntimeStatusResult, error) {
+	return c.runtimeStatusWith(ctx, api.RuntimeStatusArgs{Verify: true, Digests: digests})
+}
+
+func (c *Conn) runtimeStatusWith(ctx context.Context, args api.RuntimeStatusArgs) (api.RuntimeStatusResult, error) {
 	if err := c.needRuntime(); err != nil {
 		return api.RuntimeStatusResult{}, err
 	}
+	var payload any
+	if args.Verify || len(args.Digests) > 0 {
+		payload = args
+	}
 	var out api.RuntimeStatusResult
-	err := c.Call(ctx, "runtime.status", nil, &out)
+	err := c.Call(ctx, "runtime.status", payload, &out)
 	return out, err
 }
 
@@ -186,7 +199,11 @@ func EnsureRuntime(ctx context.Context, conn *Conn, opts EnsureRuntimeOptions) (
 }
 
 func findMissingRuntimeAssets(ctx context.Context, conn *Conn, manifest api.RuntimeManifest, normItems []api.RuntimeAsset) ([]api.RuntimeAsset, int, error) {
-	status, err := conn.RuntimeStatus(ctx)
+	digests := make([]string, 0, len(normItems))
+	for _, it := range normItems {
+		digests = append(digests, it.SHA256)
+	}
+	status, err := conn.RuntimeStatusVerified(ctx, digests)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -275,6 +292,24 @@ func normalizeRuntimeItems(items []api.RuntimeAsset) ([]api.RuntimeAsset, error)
 				}
 			}
 			it.FSVerity = fsvHex
+		}
+		if it.IsMemberArchive() {
+			archHex, ok := api.NormalizeSHA256Hex(it.ArchiveSHA256)
+			if !ok {
+				return nil, &UserError{
+					Msg:  fmt.Sprintf("invalid archive SHA-256 digest in release manifest for %q", it.Name),
+					Hint: "Update the client.",
+					Code: "digest_mismatch",
+				}
+			}
+			if it.ArchiveSize <= 0 || it.ArchiveSize > maxClientRuntimeAssetBytes {
+				return nil, &UserError{
+					Msg:  fmt.Sprintf("invalid archive size %d in release manifest for %q", it.ArchiveSize, it.Name),
+					Hint: "Update the client.",
+					Code: "runtime_too_big",
+				}
+			}
+			it.ArchiveSHA256 = archHex
 		}
 		norm = append(norm, it)
 	}

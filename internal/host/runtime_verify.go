@@ -110,6 +110,16 @@ func validateRuntimeAsset(raw api.RuntimeAsset, needURL bool) (api.RuntimeAsset,
 		}
 		raw.FSVerity = fsvHex
 	}
+	if raw.IsMemberArchive() {
+		archHex, ok := api.NormalizeSHA256Hex(raw.ArchiveSHA256)
+		if !ok {
+			return api.RuntimeAsset{}, UserError("bad_request", fmt.Sprintf("invalid archive SHA-256 digest for runtime item %q", raw.Name), "Update the client.")
+		}
+		if raw.ArchiveSize <= 0 || raw.ArchiveSize > maxRuntimeAssetBytes {
+			return api.RuntimeAsset{}, UserError("bad_request", fmt.Sprintf("invalid archive size %d for runtime item %q", raw.ArchiveSize, raw.Name), "Update the client.")
+		}
+		raw.ArchiveSHA256 = archHex
+	}
 	return raw, nil
 }
 

@@ -10,12 +10,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall/gvisor"
 )
 
 const (
@@ -43,34 +46,107 @@ var runtimeHTTPClient = func() *http.Client {
 // allowInsecureRuntimeURL lets unit tests serve runtime files over local HTTP.
 var allowInsecureRuntimeURL bool
 
+// SetRuntimeHTTPForTest swaps the HTTP client used by runtime.fetch and
+// optionally allows plain HTTP URLs in tests, returning a restore function.
+func SetRuntimeHTTPForTest(c *http.Client, allowHTTP bool) func() {
+	oldClient := runtimeHTTPClient
+	oldAllow := allowInsecureRuntimeURL
+	if c != nil {
+		runtimeHTTPClient = func() *http.Client { return c }
+	}
+	allowInsecureRuntimeURL = allowHTTP
+	return func() {
+		runtimeHTTPClient = oldClient
+		allowInsecureRuntimeURL = oldAllow
+	}
+}
+
 // RuntimeStatusReport returns the runtime labels installed on this host, the
 // content-addressed files present in artefacts/sha256/, and any live
 // runtime.fetch downloads in progress (isolation spec 14.9.3).
 func RuntimeStatusReport() api.RuntimeStatusResult {
+	return RuntimeStatusReportWith(false, nil)
+}
+
+// RuntimeStatusReportWith returns runtime status and, when verify is true,
+// hashes stored artefacts (restricted to digests when non-empty) so files
+// whose bytes no longer match their digest are omitted and repaired by
+// host upgrade.
+func RuntimeStatusReportWith(verify bool, digests []string) api.RuntimeStatusResult {
 	labels := readStoredRuntimeLabels()
 	runtimes := make([]string, 0, len(labels))
 	for _, l := range labels {
 		runtimes = append(runtimes, l.Runtime)
 	}
+	checkSet := normalizeDigestCheckSet(verify, digests)
+	files := scanStoredRuntimeFiles(verify, checkSet)
+	if verify {
+		dropUnextractedGVisor(files, checkSet)
+	}
+	return api.RuntimeStatusResult{
+		Runtimes: runtimes,
+		Files:    files,
+		Active:   snapshotActiveRuntimeTransfers(),
+	}
+}
 
-	files := map[string]int64{}
-	if entries, err := os.ReadDir(paths.ArtefactsSHA256Dir()); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			hexDigest, ok := api.NormalizeSHA256Hex(e.Name())
-			if !ok || hexDigest != e.Name() {
-				continue
-			}
-			fi, err := os.Lstat(paths.ArtefactFile(hexDigest))
-			if err != nil || !fi.Mode().IsRegular() {
-				continue
-			}
-			files[hexDigest] = fi.Size()
+func normalizeDigestCheckSet(verify bool, digests []string) map[string]bool {
+	if !verify || len(digests) == 0 {
+		return nil
+	}
+	checkSet := make(map[string]bool, len(digests))
+	for _, d := range digests {
+		if norm, ok := api.NormalizeSHA256Hex(d); ok {
+			checkSet[norm] = true
 		}
 	}
+	return checkSet
+}
 
+func scanStoredRuntimeFiles(verify bool, checkSet map[string]bool) map[string]int64 {
+	files := map[string]int64{}
+	entries, err := os.ReadDir(paths.ArtefactsSHA256Dir())
+	if err != nil {
+		return files
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		hexDigest, ok := api.NormalizeSHA256Hex(e.Name())
+		if !ok || hexDigest != e.Name() {
+			continue
+		}
+		p := paths.ArtefactFile(hexDigest)
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if verify && (checkSet == nil || checkSet[hexDigest]) && !verifyExistingArtefact(p, hexDigest, fi.Size()) {
+			continue
+		}
+		files[hexDigest] = fi.Size()
+	}
+	return files
+}
+
+func dropUnextractedGVisor(files map[string]int64, checkSet map[string]bool) {
+	gp, err := gvisor.PinForArch(runtime.GOARCH)
+	if err != nil {
+		return
+	}
+	if _, ok := files[gp.TarballSHA256]; !ok {
+		return
+	}
+	if checkSet != nil && !checkSet[gp.TarballSHA256] {
+		return
+	}
+	if _, rerr := gvisor.FindPinnedRunsc(runtime.GOARCH); rerr != nil {
+		delete(files, gp.TarballSHA256)
+	}
+}
+
+func snapshotActiveRuntimeTransfers() []api.RuntimeTransfer {
 	runtimeTransfersMu.Lock()
 	active := make([]api.RuntimeTransfer, 0, len(runtimeTransfers))
 	for _, tr := range runtimeTransfers {
@@ -83,12 +159,7 @@ func RuntimeStatusReport() api.RuntimeStatusResult {
 	}
 	runtimeTransfersMu.Unlock()
 	sort.Slice(active, func(i, j int) bool { return active[i].SHA256 < active[j].SHA256 })
-
-	return api.RuntimeStatusResult{
-		Runtimes: runtimes,
-		Files:    files,
-		Active:   active,
-	}
+	return active
 }
 
 // FetchRuntime downloads each missing runtime asset from its HTTPS URL into a
@@ -174,6 +245,9 @@ func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.Runtime
 		if err != nil {
 			return api.RuntimeInstalledFile{}, err
 		}
+		if err := ensureGVisorFromArtefact(dst, item); err != nil {
+			return api.RuntimeInstalledFile{}, err
+		}
 		return api.RuntimeInstalledFile{
 			Kind:            item.Kind,
 			Name:            item.Name,
@@ -186,30 +260,25 @@ func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.Runtime
 	}
 
 	start := time.Now()
-	tr := registerTransfer(item.SHA256, item.Name, item.Size)
-	defer unregisterTransfer(tr)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, item.URL, nil)
+	wantSize := item.Size
+	wantSHA := item.SHA256
+	if item.IsMemberArchive() {
+		wantSize = item.ArchiveSize
+		wantSHA = item.ArchiveSHA256
+	}
+	dlPath, err := downloadRuntimeToIncoming(ctx, hc, item.Name, item.URL, wantSHA, wantSize)
 	if err != nil {
-		return api.RuntimeInstalledFile{}, UserError("runtime_fetch_failed", fmt.Sprintf("could not download %s: %v", item.Name, err), "Check the release URL or retry with --images laptop.")
+		return api.RuntimeInstalledFile{}, err
 	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return api.RuntimeInstalledFile{}, UserError("runtime_fetch_failed", fmt.Sprintf("could not download %s: %v", item.Name, err), "Check host network access or retry with --images laptop.")
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return api.RuntimeInstalledFile{}, UserError("runtime_fetch_failed", fmt.Sprintf("could not download %s: HTTP %d", item.Name, resp.StatusCode), "Check host network access or retry with --images laptop.")
-	}
-	if resp.ContentLength > item.Size {
-		return api.RuntimeInstalledFile{}, UserError("runtime_too_big", fmt.Sprintf("%s is larger than its manifest size (%d > %d bytes)", item.Name, resp.ContentLength, item.Size), "Retry with --images laptop or check the release manifest.")
-	}
-
-	partPath := filepath.Join(paths.ArtefactsIncomingDir(), item.SHA256+"."+randomHex(8)+".part")
-	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return api.RuntimeInstalledFile{}, fmt.Errorf("create incoming part file: %w", err)
+	partPath := dlPath
+	if item.IsMemberArchive() {
+		defer func() { _ = os.Remove(dlPath) }()
+		extracted := filepath.Join(paths.ArtefactsIncomingDir(), item.SHA256+"."+randomHex(8)+".part")
+		if err := supply.ExtractVerifiedTarMember(ctx, dlPath, item.ArchiveFormat, item.ArchiveMember, extracted, item.Size, item.SHA256); err != nil {
+			_ = os.Remove(extracted)
+			return api.RuntimeInstalledFile{}, UserError("digest_mismatch", fmt.Sprintf("could not extract %s: %v", item.Name, err), "Retry with --images laptop or run host upgrade.")
+		}
+		partPath = extracted
 	}
 	cleanup := true
 	defer func() {
@@ -218,31 +287,14 @@ func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.Runtime
 		}
 	}()
 
-	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(f, h, progressWriter{t: tr}), io.LimitReader(resp.Body, item.Size+1))
-	closeErr := f.Close()
-	if copyErr != nil {
-		return api.RuntimeInstalledFile{}, UserError("runtime_fetch_failed", fmt.Sprintf("download of %s stopped: %v", item.Name, copyErr), "Retry or pass --images laptop.")
-	}
-	if closeErr != nil {
-		return api.RuntimeInstalledFile{}, fmt.Errorf("close part file: %w", closeErr)
-	}
-	if n > item.Size {
-		return api.RuntimeInstalledFile{}, UserError("runtime_too_big", fmt.Sprintf("%s exceeded its manifest size of %d bytes", item.Name, item.Size), "Retry with --images laptop or check the release manifest.")
-	}
-	if n != item.Size {
-		return api.RuntimeInstalledFile{}, UserError("digest_mismatch", fmt.Sprintf("%s download was cut short (%d of %d bytes)", item.Name, n, item.Size), "Retry the download or pass --images laptop.")
-	}
-	gotHex := hex.EncodeToString(h.Sum(nil))
-	if gotHex != item.SHA256 {
-		return api.RuntimeInstalledFile{}, UserError("digest_mismatch", fmt.Sprintf("%s does not match its manifest SHA-256 (got %s, want %s)", item.Name, gotHex[:12], item.SHA256[:12]), "Retry with --images laptop or run host upgrade.")
-	}
-
 	fsvOn, err := placeVerifiedArtefact(partPath, dst, item.SHA256, item.Size, mode, wantVerity)
 	if err != nil {
 		return api.RuntimeInstalledFile{}, err
 	}
 	cleanup = false
+	if err := ensureGVisorFromArtefact(dst, item); err != nil {
+		return api.RuntimeInstalledFile{}, err
+	}
 	return api.RuntimeInstalledFile{
 		Kind:            item.Kind,
 		Name:            item.Name,
@@ -252,6 +304,76 @@ func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.Runtime
 		DurationMS:      time.Since(start).Milliseconds(),
 		FSVerityEnabled: fsvOn,
 	}, nil
+}
+
+func downloadRuntimeToIncoming(ctx context.Context, hc *http.Client, name, rawURL, wantSHA string, wantSize int64) (string, error) {
+	tr := registerTransfer(wantSHA, name, wantSize)
+	defer unregisterTransfer(tr)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", UserError("runtime_fetch_failed", fmt.Sprintf("could not download %s: %v", name, err), "Check the release URL or retry with --images laptop.")
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", UserError("runtime_fetch_failed", fmt.Sprintf("could not download %s: %v", name, err), "Check host network access or retry with --images laptop.")
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", UserError("runtime_fetch_failed", fmt.Sprintf("could not download %s: HTTP %d", name, resp.StatusCode), "Check host network access or retry with --images laptop.")
+	}
+	if resp.ContentLength > wantSize {
+		return "", UserError("runtime_too_big", fmt.Sprintf("%s is larger than its manifest size (%d > %d bytes)", name, resp.ContentLength, wantSize), "Retry with --images laptop or check the release manifest.")
+	}
+
+	partPath := filepath.Join(paths.ArtefactsIncomingDir(), wantSHA+"."+randomHex(8)+".part")
+	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("create incoming part file: %w", err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(partPath)
+		}
+	}()
+
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(f, h, progressWriter{t: tr}), io.LimitReader(resp.Body, wantSize+1))
+	closeErr := f.Close()
+	if copyErr != nil {
+		return "", UserError("runtime_fetch_failed", fmt.Sprintf("download of %s stopped: %v", name, copyErr), "Retry or pass --images laptop.")
+	}
+	if closeErr != nil {
+		return "", fmt.Errorf("close part file: %w", closeErr)
+	}
+	if n > wantSize {
+		return "", UserError("runtime_too_big", fmt.Sprintf("%s exceeded its manifest size of %d bytes", name, wantSize), "Retry with --images laptop or check the release manifest.")
+	}
+	if n != wantSize {
+		return "", UserError("digest_mismatch", fmt.Sprintf("%s download was cut short (%d of %d bytes)", name, n, wantSize), "Retry the download or pass --images laptop.")
+	}
+	gotHex := hex.EncodeToString(h.Sum(nil))
+	if gotHex != wantSHA {
+		return "", UserError("digest_mismatch", fmt.Sprintf("%s does not match its manifest SHA-256 (got %s, want %s)", name, gotHex[:12], wantSHA[:12]), "Retry with --images laptop or run host upgrade.")
+	}
+	cleanup = false
+	return partPath, nil
+}
+
+func ensureGVisorFromArtefact(dst string, item api.RuntimeAsset) error {
+	if item.Kind != "gvisor" || !item.IsBundleArchive() {
+		return nil
+	}
+	arch := item.Arch
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	if arch != runtime.GOARCH {
+		return nil
+	}
+	return gvisor.InstallFromArtefact(dst, arch)
 }
 
 func installOneRuntimePart(item api.RuntimeAsset, partName string) (api.RuntimeInstalledFile, error) {
@@ -314,6 +436,9 @@ func installOneRuntimePart(item api.RuntimeAsset, partName string) (api.RuntimeI
 		return api.RuntimeInstalledFile{}, err
 	}
 	cleanup = false
+	if err := ensureGVisorFromArtefact(dst, item); err != nil {
+		return api.RuntimeInstalledFile{}, err
+	}
 	return api.RuntimeInstalledFile{
 		Kind:            item.Kind,
 		Name:            item.Name,

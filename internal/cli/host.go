@@ -338,7 +338,7 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h cl
 		return nil, err
 	}
 	step("✓ %s, %d CPUs, %.1f GiB, %.1f GiB of it for sessions", client.CleanLine(d.Distro), d.CPUs, float64(d.MemTotal)/(1<<30), float64(d.MemoryMax)/(1<<30))
-	if err := prepareHostSandboxes(ctx, dctx, w, pr, s, conn, &h, p.Arch, imagesMode, log); err != nil {
+	if err := prepareHostSandboxes(ctx, dctx, w, pr, s, conn, &h, p.OS, p.Arch, imagesMode, log); err != nil {
 		return nil, err
 	}
 	checks, _ := conn.AgentChecks(dctx)
@@ -394,43 +394,6 @@ func installHostHelper(ctx context.Context, w io.Writer, s client.Transport, h c
 	}
 	step("✓ installed %s %s", brand.HostBinary, client.HelperVersion())
 	log.Add("installed the helper on %s", h.Name)
-	return nil
-}
-
-func firstRuntimeURL(items []api.RuntimeAsset) string {
-	if len(items) == 0 {
-		return ""
-	}
-	return items[0].URL
-}
-
-func prepareHostSandboxes(ctx, dctx context.Context, w io.Writer, pr *prompter, s client.Transport, conn *client.Conn, h *client.Host, arch, imagesMode string, log *onboard.Log) error {
-	manifest := runtimeManifestFunc()
-	runtimeItems := manifest.ItemsForArch(arch)
-	capProbe, err := pinHostFloorWithProbe(dctx, w, conn, h, firstRuntimeURL(runtimeItems))
-	if err != nil {
-		return err
-	}
-	if len(runtimeItems) == 0 || !conn.HasFeature("runtime") {
-		return nil
-	}
-	rctx, rcancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer rcancel()
-	rtRes, err := client.EnsureRuntime(rctx, conn, client.EnsureRuntimeOptions{
-		Mode:        imagesMode,
-		Manifest:    manifest,
-		Arch:        arch,
-		Probe:       &capProbe,
-		Transport:   s,
-		Interactive: pr != nil && pr.on,
-		Out:         w,
-	})
-	if err != nil {
-		return err
-	}
-	if len(rtRes.Installed) > 0 {
-		log.Add("installed runtime files on %s", h.Name)
-	}
 	return nil
 }
 

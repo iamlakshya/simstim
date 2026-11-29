@@ -34,6 +34,9 @@ type testHost struct {
 
 func newTestHost(t *testing.T) *testHost {
 	t.Helper()
+	oldManifest := runtimeManifestFunc
+	runtimeManifestFunc = func() api.RuntimeManifest { return api.RuntimeManifest{} }
+	t.Cleanup(func() { runtimeManifestFunc = oldManifest })
 	h := hosttest.New(t)
 	ch, tr := h.ClientHost("box")
 	ch.SSH = "box"

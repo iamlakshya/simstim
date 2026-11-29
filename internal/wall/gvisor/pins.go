@@ -45,6 +45,7 @@ type RuntimePin struct {
 	Release       string
 	TarballURL    string
 	TarballSHA256 string
+	TarballSize   int64
 	Binaries      map[string]string // clean tar path -> lowercase SHA-256 hex
 }
 
@@ -65,6 +66,7 @@ var runtimePins = map[string]RuntimePin{
 		Release:       PinnedRelease,
 		TarballURL:    "https://storage.googleapis.com/gvisor/releases/release/" + PinnedVersion + "/x86_64/gvisor.tar.bz2",
 		TarballSHA256: "95c23cd8eda66eab351717e5ee2b1a5703f848bb73ac855a7b281e1c6cd178e8",
+		TarballSize:   84944091,
 		Binaries: map[string]string{
 			"runsc":                              "540c5824b3df0786a7a12ce06c9c9b0e05447a4543bcd859dd6b34bf67b218fb",
 			"gvisor-bin/gvisor_sentry":           "572209d25162a1643bc7f1212201dccead4bbd1a8e59b69ba227c8afa5353df4",
@@ -79,6 +81,7 @@ var runtimePins = map[string]RuntimePin{
 		Release:       PinnedRelease,
 		TarballURL:    "https://storage.googleapis.com/gvisor/releases/release/" + PinnedVersion + "/aarch64/gvisor.tar.bz2",
 		TarballSHA256: "0088b9c58959f58118c27375a1941db31fd9f3c62e484c4ed2094f25dda693bf",
+		TarballSize:   77920389,
 		Binaries: map[string]string{
 			"runsc":                              "67efdf157c23e8410dc68601b7dcc048f2a30bf123dacb00e107228a174e076f",
 			"gvisor-bin/gvisor_sentry":           "2206f534b6b567602c9d542ab654e44e6ef0138bb14dd6931361d4550af560aa",
@@ -174,6 +177,26 @@ func EnsureRuntime(ctx context.Context, arch string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(RuntimeDir(), "runsc"), nil
+}
+
+// InstallFromArtefact ensures RuntimeDir() holds the verified runsc binary and
+// gvisor-bin sidecars extracted from a verified gvisor.tar.bz2 in H9's artefact
+// store, writing the runtime receipt beside RuntimeDir().
+func InstallFromArtefact(tarballPath, arch string) error {
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	if _, err := FindPinnedRunsc(arch); err == nil {
+		return nil
+	}
+	pin, err := PinForArch(arch)
+	if err != nil {
+		return err
+	}
+	if err := InstallFromTarball(tarballPath, RuntimeDir(), arch); err != nil {
+		return err
+	}
+	return writeRuntimeReceipt(filepath.Dir(RuntimeDir()), pin)
 }
 
 // InstallFromTarball verifies tarballPath against arch's pinned SHA-256 digest,

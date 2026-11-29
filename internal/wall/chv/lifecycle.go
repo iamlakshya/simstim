@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -265,36 +266,68 @@ func readToolsSidecar(toolsPath string) (DiskVerity, bool) {
 }
 
 func resolveStoredRuntimeLabel(preferredLabel string) (RuntimeBundle, bool) {
-	var candidates []string
-	if preferredLabel != "" {
-		candidates = append(candidates, paths.RuntimeLabelFile(preferredLabel))
-	}
-	if entries, err := os.ReadDir(paths.ArtefactsRuntimeDir()); err == nil {
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
-				continue
-			}
-			p := filepath.Join(paths.ArtefactsRuntimeDir(), e.Name())
-			if preferredLabel == "" || p != paths.RuntimeLabelFile(preferredLabel) {
-				candidates = append(candidates, p)
-			}
-		}
-	}
 	arch := runtime.GOARCH
-	for _, p := range candidates {
-		b, err := os.ReadFile(p)
-		if err != nil {
+	if preferredLabel != "" {
+		if rec, ok := readStoredLabelJSON(paths.RuntimeLabelFile(preferredLabel)); ok {
+			if bundle, ok := bundleFromStoredLabel(rec, arch); ok {
+				return bundle, true
+			}
+		}
+	}
+	entries, err := os.ReadDir(paths.ArtefactsRuntimeDir())
+	if err != nil {
+		return RuntimeBundle{}, false
+	}
+	type labelCandidate struct {
+		rec     api.StoredRuntimeLabel
+		modTime time.Time
+	}
+	var cands []labelCandidate
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		var rec api.StoredRuntimeLabel
-		if json.Unmarshal(b, &rec) != nil {
+		p := filepath.Join(paths.ArtefactsRuntimeDir(), e.Name())
+		if preferredLabel != "" && p == paths.RuntimeLabelFile(preferredLabel) {
 			continue
 		}
-		if bundle, ok := bundleFromStoredLabel(rec, arch); ok {
+		rec, ok := readStoredLabelJSON(p)
+		if !ok || len(rec.Items) == 0 {
+			continue
+		}
+		var mod time.Time
+		if fi, serr := e.Info(); serr == nil {
+			mod = fi.ModTime()
+		}
+		cands = append(cands, labelCandidate{rec: rec, modTime: mod})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if !cands[i].rec.RecordedAt.Equal(cands[j].rec.RecordedAt) {
+			return cands[i].rec.RecordedAt.After(cands[j].rec.RecordedAt)
+		}
+		if !cands[i].modTime.Equal(cands[j].modTime) {
+			return cands[i].modTime.After(cands[j].modTime)
+		}
+		return cands[i].rec.Runtime > cands[j].rec.Runtime
+	})
+	for _, c := range cands {
+		if bundle, ok := bundleFromStoredLabel(c.rec, arch); ok {
 			return bundle, true
 		}
 	}
 	return RuntimeBundle{}, false
+}
+
+func readStoredLabelJSON(path string) (api.StoredRuntimeLabel, bool) {
+	b, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return api.StoredRuntimeLabel{}, false
+	}
+	var rec api.StoredRuntimeLabel
+	if json.Unmarshal(b, &rec) != nil {
+		return api.StoredRuntimeLabel{}, false
+	}
+	return rec, true
 }
 
 func bundleFromStoredLabel(rec api.StoredRuntimeLabel, arch string) (RuntimeBundle, bool) {

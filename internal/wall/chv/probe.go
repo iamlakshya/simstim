@@ -193,12 +193,13 @@ func probeRuntimeFiles(p *wall.Probe, d ProbeDeps, pins ArchPins) (RuntimePaths,
 		{"kernel", "guest kernel (vmlinux)", rp.Kernel, pins.Kernel.KernelSHA256, &resolved.Kernel},
 	} {
 		found := ""
-		if item.path != "" && pathExists(d.Stat, item.path) {
-			found = item.path
-		} else if d.ArtefactFile != nil && item.sha != "" {
+		if d.ArtefactFile != nil && item.sha != "" {
 			if cand := d.ArtefactFile(item.sha); cand != "" && pathExists(d.Stat, cand) {
 				found = cand
 			}
+		}
+		if found == "" && item.path != "" && pathExists(d.Stat, item.path) {
+			found = item.path
 		}
 		if found == "" {
 			p.Facts[item.key] = "missing"

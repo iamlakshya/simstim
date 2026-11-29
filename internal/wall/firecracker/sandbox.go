@@ -209,7 +209,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	if cfg.SerialConsole {
 		cmd.Stdout = stderr
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcessGroup(cmd)
 
 	startErr := cmd.Start()
 	if jailed {
@@ -327,7 +327,7 @@ func (s *Sandbox) Kill() error {
 	select {
 	case <-s.exited:
 	default:
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		killProcessGroup(cmd.Process)
 	}
 	<-s.done
 	return nil

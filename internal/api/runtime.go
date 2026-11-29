@@ -73,24 +73,42 @@ func ValidRuntimeLabel(label string) bool {
 // RuntimeAsset describes one trusted runtime artefact named in a release
 // manifest (isolation spec 14.9.1 and 14.9.3).
 type RuntimeAsset struct {
-	Kind       string `json:"kind"`                  // "vmm", "kernel", "tools", "gvisor", "launch"
-	Name       string `json:"name"`                  // e.g. "cloud-hypervisor", "guest", "tools", "runsc"
-	Version    string `json:"version,omitempty"`     // e.g. "55.0", "6.18.62"
-	Arch       string `json:"arch,omitempty"`        // "amd64", "arm64"
-	SHA256     string `json:"sha256"`                // 64-char lowercase hex
-	FSVerity   string `json:"fsverity,omitempty"`    // 64-char lowercase hex fs-verity digest (SHA-256, 4 KiB, no salt)
-	Size       int64  `json:"size"`                  // exact byte size (> 0)
-	URL        string `json:"url,omitempty"`         // HTTPS URL on the project's release
-	RootHash   string `json:"root_hash,omitempty"`   // dm-verity root hash (tools)
-	Salt       string `json:"salt,omitempty"`        // dm-verity salt (tools)
-	DataBlocks uint64 `json:"data_blocks,omitempty"` // dm-verity data blocks (tools)
-	HostKernel string `json:"host_kernel,omitempty"` // host kernel constraint (e.g. ">=6.8")
+	Kind          string `json:"kind"`                     // "vmm", "kernel", "tools", "gvisor", "launch"
+	Name          string `json:"name"`                     // e.g. "cloud-hypervisor", "guest", "tools", "runsc"
+	Version       string `json:"version,omitempty"`        // e.g. "55.0", "6.18.62"
+	Arch          string `json:"arch,omitempty"`           // "amd64", "arm64"
+	SHA256        string `json:"sha256"`                   // 64-char lowercase hex
+	FSVerity      string `json:"fsverity,omitempty"`       // 64-char lowercase hex fs-verity digest (SHA-256, 4 KiB, no salt)
+	Size          int64  `json:"size"`                     // exact byte size (> 0)
+	URL           string `json:"url,omitempty"`            // HTTPS URL on the project's release or upstream pin
+	ArchiveFormat string `json:"archive_format,omitempty"` // "", "tar.zst", "tar.gz", "tar.bz2"
+	ArchiveMember string `json:"archive_member,omitempty"` // tar member path extracted into artefacts/sha256/<sha256>
+	ArchiveSHA256 string `json:"archive_sha256,omitempty"` // 64-char lowercase hex of the downloaded archive
+	ArchiveSize   int64  `json:"archive_size,omitempty"`   // exact byte size of the downloaded archive
+	RootHash      string `json:"root_hash,omitempty"`      // dm-verity root hash (tools)
+	Salt          string `json:"salt,omitempty"`           // dm-verity salt (tools)
+	DataBlocks    uint64 `json:"data_blocks,omitempty"`    // dm-verity data blocks (tools)
+	HostKernel    string `json:"host_kernel,omitempty"`    // host kernel constraint (e.g. ">=6.8")
+}
+
+// IsMemberArchive reports whether a is downloaded as a compressed tar archive
+// and a single member (ArchiveMember) is extracted and verified into
+// artefacts/sha256/<SHA256>.
+func (a RuntimeAsset) IsMemberArchive() bool {
+	return strings.TrimSpace(a.ArchiveMember) != ""
+}
+
+// IsBundleArchive reports whether a is stored as a compressed archive in
+// artefacts/sha256/<SHA256> and unpacked into a runtime folder on the host
+// (such as gvisor.tar.bz2).
+func (a RuntimeAsset) IsBundleArchive() bool {
+	return strings.TrimSpace(a.ArchiveMember) == "" && strings.TrimSpace(a.ArchiveFormat) != ""
 }
 
 // Executable reports whether this runtime artefact must be stored with mode
 // 0555 rather than 0444 (isolation spec 14.5: VMM and runsc are 0555).
 func (a RuntimeAsset) Executable() bool {
-	return a.Kind == "vmm" || a.Kind == "gvisor"
+	return a.Kind == "vmm" || (a.Kind == "gvisor" && !a.IsBundleArchive())
 }
 
 // RuntimeManifest describes the set of runtime artefacts shipped with one
@@ -166,6 +184,15 @@ type RuntimeTransfer struct {
 	Name   string `json:"name"`
 	Bytes  int64  `json:"bytes"`
 	Size   int64  `json:"size"`
+}
+
+// RuntimeStatusArgs is the optional request payload for runtime.status.
+// When Verify is true, the host hashes stored artefacts in artefacts/sha256/
+// (restricted to Digests when non-empty) and omits files whose bytes do not
+// match their digest so host upgrade detects and repairs corrupted files.
+type RuntimeStatusArgs struct {
+	Verify  bool     `json:"verify,omitempty"`
+	Digests []string `json:"digests,omitempty"`
 }
 
 // RuntimeStatusResult is the response of runtime.status (spec 14.9.3).

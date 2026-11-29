@@ -202,6 +202,131 @@ func TestHostUpgradeInstallsMissingRuntimeFiles(t *testing.T) {
 	if !strings.Contains(errOut3, "installed 1 runtime file.") || strings.Contains(errOut3, "1 runtime files") {
 		t.Errorf("third host upgrade stderr = %q, want singular 'installed 1 runtime file.'", errOut3)
 	}
+
+	// Tampering with a stored runtime file (1 byte appended, then 1 byte flipped
+	// in place) is detected and repaired by host upgrade.
+	kHostPath := filepath.Join(artDir, kHex)
+	if err := os.Chmod(kHostPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kHostPath, append(append([]byte(nil), kernelBytes...), 'Z'), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut4, err := runApart(t, "host", "upgrade", "rtbox", "--images", "laptop")
+	if err != nil {
+		t.Fatalf("host upgrade repair appended byte: %v\nstderr: %s", err, errOut4)
+	}
+	if !strings.Contains(errOut4, "installed 1 runtime file.") {
+		t.Errorf("repair appended byte stderr = %q", errOut4)
+	}
+	if got, err := os.ReadFile(kHostPath); err != nil || !bytes.Equal(got, kernelBytes) {
+		t.Fatalf("repaired kernel bytes after append mismatch: len=%d err=%v", len(got), err)
+	}
+
+	flipped := append([]byte(nil), vmmBytes...)
+	flipped[0] ^= 0xff
+	vHostPath := filepath.Join(artDir, vHex)
+	if err := os.Chmod(vHostPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vHostPath, flipped, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut5, err := runApart(t, "host", "upgrade", "rtbox", "--images", "laptop")
+	if err != nil {
+		t.Fatalf("host upgrade repair in-place flip: %v\nstderr: %s", err, errOut5)
+	}
+	if !strings.Contains(errOut5, "installed 1 runtime file.") {
+		t.Errorf("repair in-place flip stderr = %q", errOut5)
+	}
+	if got, err := os.ReadFile(vHostPath); err != nil || !bytes.Equal(got, vmmBytes) {
+		t.Fatalf("repaired vmm bytes after in-place flip mismatch: len=%d err=%v", len(got), err)
+	}
+}
+
+func TestDefaultRuntimeManifestWiredToCLI(t *testing.T) {
+	m := runtimeManifestFunc()
+	if m.Runtime == "" {
+		t.Fatal("default runtimeManifestFunc returned empty runtime label")
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		if items := m.ItemsForArch(arch); len(items) < 4 {
+			t.Fatalf("default runtimeManifestFunc ItemsForArch(%s) = %d items, want >= 4", arch, len(items))
+		}
+	}
+}
+
+func TestHostAddInstallsRuntimeFilesIntoStore(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("embedded linux helper test requires Linux")
+	}
+	bin, ok := helpers.For("linux", runtime.GOARCH)
+	if !ok || len(bin) == 0 {
+		t.Skip("this build has no embedded helper for linux/" + runtime.GOARCH)
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	kernelBytes := bytes.Repeat([]byte("K"), 2048)
+	vmmBytes := bytes.Repeat([]byte("V"), 1024)
+	kSum := sha256.Sum256(kernelBytes)
+	vSum := sha256.Sum256(vmmBytes)
+	kHex := hex.EncodeToString(kSum[:])
+	vHex := hex.EncodeToString(vSum[:])
+
+	if err := os.MkdirAll(client.RuntimeCacheDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(client.RuntimeCacheDir(), kHex), kernelBytes, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(client.RuntimeCacheDir(), vHex), vmmBytes, 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+
+	oldManifest := runtimeManifestFunc
+	runtimeManifestFunc = func() api.RuntimeManifest {
+		return api.RuntimeManifest{
+			Release: "0.9.0",
+			Runtime: "2026.11.add",
+			Items: []api.RuntimeAsset{
+				{Kind: "kernel", Name: "guest", Arch: runtime.GOARCH, SHA256: kHex, Size: int64(len(kernelBytes)), URL: srv.URL + "/guest"},
+				{Kind: "vmm", Name: "cloud-hypervisor", Arch: runtime.GOARCH, SHA256: vHex, Size: int64(len(vmmBytes)), URL: srv.URL + "/vmm"},
+			},
+		}
+	}
+	t.Cleanup(func() { runtimeManifestFunc = oldManifest })
+
+	home := t.TempDir()
+	oldProviders := providers
+	client.RegisterProvider("rtaddsh", func(client.Host) (client.Lifecycle, error) {
+		return &isolatedShellLifecycle{home: home}, nil
+	})
+	t.Cleanup(func() { providers = oldProviders })
+
+	ctx := context.Background()
+	h := client.Host{Name: "addbox", Machine: &client.Machine{Provider: "rtaddsh", ID: "add-1"}}
+	out, err := said(t, func() error {
+		return addHostWithOptions(ctx, quietPrompts(ctx), h, "", api.ImagesFetchLaptop, true, true)
+	})
+	if err != nil {
+		t.Fatalf("host add with runtime: %v\n%s", err, out)
+	}
+	artDir := filepath.Join(home, ".local", "share", brand.Name, "artefacts", "sha256")
+	if fi, err := os.Stat(filepath.Join(artDir, kHex)); err != nil || fi.Mode().Perm() != 0o444 {
+		t.Fatalf("kernel on added host = %v, err=%v", fi, err)
+	}
+	if fi, err := os.Stat(filepath.Join(artDir, vHex)); err != nil || fi.Mode().Perm() != 0o555 {
+		t.Fatalf("vmm on added host = %v, err=%v", fi, err)
+	}
+	labelFile := filepath.Join(home, ".local", "share", brand.Name, "artefacts", "runtime", "2026.11.add.json")
+	if _, err := os.Stat(labelFile); err != nil {
+		t.Fatalf("runtime label on added host missing: %v", err)
+	}
 }
 
 type isolatedShellLifecycle struct{ home string }

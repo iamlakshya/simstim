@@ -17,6 +17,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 // allowInsecureClientRuntimeURL lets unit tests serve runtime files over local
@@ -131,10 +132,55 @@ func ensureLaptopCachedRuntimeFile(ctx context.Context, hc *http.Client, cacheDi
 		}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, item.URL, nil)
+	wantSize := item.Size
+	wantSHA := item.SHA256
+	if item.IsMemberArchive() {
+		wantSize = item.ArchiveSize
+		wantSHA = item.ArchiveSHA256
+	}
+	dlPath, err := downloadLaptopRuntimeURL(ctx, hc, cacheDir, item.Name, item.URL, wantSHA, wantSize)
+	if err != nil {
+		return "", err
+	}
+	partPath := dlPath
+	if item.IsMemberArchive() {
+		defer func() { _ = os.Remove(dlPath) }()
+		extracted := filepath.Join(cacheDir, item.SHA256+"."+randomRuntimeHex(8)+".part")
+		if err := supply.ExtractVerifiedTarMember(ctx, dlPath, item.ArchiveFormat, item.ArchiveMember, extracted, item.Size, item.SHA256); err != nil {
+			_ = os.Remove(extracted)
+			return "", &UserError{
+				Msg:  fmt.Sprintf("could not extract %s: %v", item.Name, err),
+				Hint: "Retry the download or check the release mirror.",
+				Code: "digest_mismatch",
+			}
+		}
+		partPath = extracted
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(partPath)
+		}
+	}()
+	if err := os.Chmod(partPath, 0o400); err != nil {
+		return "", fmt.Errorf("chmod cached runtime file: %w", err)
+	}
+	if err := os.Link(partPath, dst); err == nil {
+		_ = os.Remove(partPath)
+	} else if errors.Is(err, os.ErrExist) && verifyLocalRuntimeFile(cacheDir, item.SHA256, item.Size) {
+		_ = os.Remove(partPath)
+	} else if err := os.Rename(partPath, dst); err != nil {
+		return "", fmt.Errorf("store cached runtime file: %w", err)
+	}
+	cleanup = false
+	return dst, nil
+}
+
+func downloadLaptopRuntimeURL(ctx context.Context, hc *http.Client, cacheDir, name, rawURL, wantSHA string, wantSize int64) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", &UserError{
-			Msg:  fmt.Sprintf("could not download %s: %v", item.Name, err),
+			Msg:  fmt.Sprintf("could not download %s: %v", name, err),
 			Hint: "Check your network connection and retry.",
 			Code: "runtime_fetch_failed",
 		}
@@ -142,7 +188,7 @@ func ensureLaptopCachedRuntimeFile(ctx context.Context, hc *http.Client, cacheDi
 	resp, err := hc.Do(req)
 	if err != nil {
 		return "", &UserError{
-			Msg:  fmt.Sprintf("could not download %s: %v", item.Name, err),
+			Msg:  fmt.Sprintf("could not download %s: %v", name, err),
 			Hint: "Check your network connection and retry.",
 			Code: "runtime_fetch_failed",
 		}
@@ -151,20 +197,20 @@ func ensureLaptopCachedRuntimeFile(ctx context.Context, hc *http.Client, cacheDi
 
 	if resp.StatusCode != http.StatusOK {
 		return "", &UserError{
-			Msg:  fmt.Sprintf("could not download %s: HTTP %d", item.Name, resp.StatusCode),
+			Msg:  fmt.Sprintf("could not download %s: HTTP %d", name, resp.StatusCode),
 			Hint: "Check your network connection and retry.",
 			Code: "runtime_fetch_failed",
 		}
 	}
-	if resp.ContentLength > item.Size {
+	if resp.ContentLength > wantSize {
 		return "", &UserError{
-			Msg:  fmt.Sprintf("%s is larger than its manifest size (%d > %d bytes)", item.Name, resp.ContentLength, item.Size),
+			Msg:  fmt.Sprintf("%s is larger than its manifest size (%d > %d bytes)", name, resp.ContentLength, wantSize),
 			Hint: "Check the release mirror or update the client.",
 			Code: "runtime_too_big",
 		}
 	}
 
-	partName := item.SHA256 + "." + randomRuntimeHex(8) + ".part"
+	partName := wantSHA + "." + randomRuntimeHex(8) + ".part"
 	partPath := filepath.Join(cacheDir, partName)
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -178,11 +224,11 @@ func ensureLaptopCachedRuntimeFile(ctx context.Context, hc *http.Client, cacheDi
 	}()
 
 	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, item.Size+1))
+	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, wantSize+1))
 	closeErr := f.Close()
 	if copyErr != nil {
 		return "", &UserError{
-			Msg:  fmt.Sprintf("download of %s stopped: %v", item.Name, copyErr),
+			Msg:  fmt.Sprintf("download of %s stopped: %v", name, copyErr),
 			Hint: "Check your network connection and retry.",
 			Code: "runtime_fetch_failed",
 		}
@@ -190,40 +236,30 @@ func ensureLaptopCachedRuntimeFile(ctx context.Context, hc *http.Client, cacheDi
 	if closeErr != nil {
 		return "", fmt.Errorf("close cached runtime part: %w", closeErr)
 	}
-	if n > item.Size {
+	if n > wantSize {
 		return "", &UserError{
-			Msg:  fmt.Sprintf("%s exceeded its manifest size of %d bytes", item.Name, item.Size),
+			Msg:  fmt.Sprintf("%s exceeded its manifest size of %d bytes", name, wantSize),
 			Hint: "Check the release mirror or update the client.",
 			Code: "runtime_too_big",
 		}
 	}
-	if n != item.Size {
+	if n != wantSize {
 		return "", &UserError{
-			Msg:  fmt.Sprintf("%s download was cut short (%d of %d bytes)", item.Name, n, item.Size),
+			Msg:  fmt.Sprintf("%s download was cut short (%d of %d bytes)", name, n, wantSize),
 			Hint: "Retry the download.",
 			Code: "digest_mismatch",
 		}
 	}
 	gotHex := hex.EncodeToString(h.Sum(nil))
-	if gotHex != item.SHA256 {
+	if gotHex != wantSHA {
 		return "", &UserError{
-			Msg:  fmt.Sprintf("%s does not match its manifest SHA-256 (got %s, want %s)", item.Name, gotHex[:12], item.SHA256[:12]),
+			Msg:  fmt.Sprintf("%s does not match its manifest SHA-256 (got %s, want %s)", name, gotHex[:12], wantSHA[:12]),
 			Hint: "Check the release mirror or update the client.",
 			Code: "digest_mismatch",
 		}
 	}
-	if err := os.Chmod(partPath, 0o400); err != nil {
-		return "", fmt.Errorf("chmod cached runtime file: %w", err)
-	}
-	if err := os.Link(partPath, dst); err == nil {
-		_ = os.Remove(partPath)
-	} else if errors.Is(err, os.ErrExist) && verifyLocalRuntimeFile(cacheDir, item.SHA256, item.Size) {
-		_ = os.Remove(partPath)
-	} else if err := os.Rename(partPath, dst); err != nil {
-		return "", fmt.Errorf("store cached runtime file: %w", err)
-	}
 	cleanup = false
-	return dst, nil
+	return partPath, nil
 }
 
 func verifyLocalRuntimeFile(cacheDir, wantHex string, wantSize int64) bool {

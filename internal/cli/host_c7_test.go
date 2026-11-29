@@ -358,6 +358,9 @@ func TestHostUpgradeReinstallsOnDigestMismatchWithoutPrune(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("embedded linux helper test requires Linux")
 	}
+	oldManifest := runtimeManifestFunc
+	runtimeManifestFunc = func() api.RuntimeManifest { return api.RuntimeManifest{} }
+	t.Cleanup(func() { runtimeManifestFunc = oldManifest })
 	bin, ok := helpers.For("linux", runtime.GOARCH)
 	if !ok || len(bin) == 0 {
 		t.Skip("this build has no embedded helper for linux/" + runtime.GOARCH)
