@@ -228,6 +228,9 @@ type NewArgs struct {
 	Layers []Layer `json:"layers,omitempty"`
 	// RepoSections names the [repos."<origin>"] sections matched at session start.
 	RepoSections []string `json:"repo_sections,omitempty"`
+	// RepoSandboxFile carries .<name>/sandbox.toml read from the seeded or
+	// mirrored folder root on the laptop (spec 8.5, decision 0061).
+	RepoSandboxFile *RepoSandboxFile `json:"repo_sandbox_file,omitempty"`
 }
 
 // WallInfo is a session's wall, in its row.

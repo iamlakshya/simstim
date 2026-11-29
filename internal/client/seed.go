@@ -24,14 +24,16 @@ const DefaultSeedMaxBytes int64 = 512 << 20
 
 // PreparedSeed holds one temporary git bundle ready to upload over SFTP.
 type PreparedSeed struct {
-	Name       string
-	Branch     string
-	Origin     string
-	UserName   string
-	UserEmail  string
-	BundlePath string
-	Size       int64
-	Untracked  []string
+	Name        string
+	Top         string
+	Branch      string
+	Origin      string
+	UserName    string
+	UserEmail   string
+	BundlePath  string
+	Size        int64
+	Untracked   []string
+	SandboxFile *api.RepoSandboxFile
 }
 
 // PreparedSeeds holds temporary bundles for one `new --seed` invocation.
@@ -119,6 +121,11 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 	}
 	seenNames[name] = top
 
+	sandboxFile, err := readLaptopSandboxFile(top, top)
+	if err != nil {
+		return PreparedSeed{}, err
+	}
+
 	branch, err := seedGitOut(ctx, top, nil, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil || strings.TrimSpace(branch) == "" {
 		return PreparedSeed{}, &UserError{
@@ -169,14 +176,16 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 		}
 	}
 	return PreparedSeed{
-		Name:       name,
-		Branch:     branch,
-		Origin:     strings.TrimSpace(origin),
-		UserName:   strings.TrimSpace(userName),
-		UserEmail:  strings.TrimSpace(userEmail),
-		BundlePath: bundlePath,
-		Size:       st.Size(),
-		Untracked:  untracked,
+		Name:        name,
+		Top:         top,
+		Branch:      branch,
+		Origin:      strings.TrimSpace(origin),
+		UserName:    strings.TrimSpace(userName),
+		UserEmail:   strings.TrimSpace(userEmail),
+		BundlePath:  bundlePath,
+		Size:        st.Size(),
+		Untracked:   untracked,
+		SandboxFile: sandboxFile,
 	}, nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -294,6 +295,7 @@ func ApplyMirrorNewArgs(a *NewArgs, m *PreparedMirror) {
 	a.GuestCwd = m.GuestCwd
 	a.GitUserName = m.GitUserName
 	a.GitUserEmail = m.GitUserEmail
+	a.RepoSandboxFile = m.SandboxFile
 	if a.Name == "" && m.DefaultName != "" {
 		a.Name = m.DefaultName
 	}
@@ -306,6 +308,20 @@ func ApplyMirrorNewArgs(a *NewArgs, m *PreparedMirror) {
 // prepared repository/folder over stage SFTP, and starts it with refreshed
 // non-secret agent settings and git identity (decision 0061).
 func StartMirroredSession(ctx context.Context, conn *Conn, h Host, a NewArgs, m *PreparedMirror) (*Session, error) {
+	return StartMirroredSessionWith(ctx, conn, h, a, m, conn.NewSession)
+}
+
+// StartMirroredSessionWith is StartMirroredSession using createSession (such as
+// the CLI's interactive startSession loop) to create the deferred session, ask
+// hash-bound repository grant questions, and emit start notes before uploading.
+func StartMirroredSessionWith(
+	ctx context.Context,
+	conn *Conn,
+	h Host,
+	a NewArgs,
+	m *PreparedMirror,
+	createSession func(context.Context, NewArgs) (*Session, error),
+) (*Session, error) {
 	if !conn.HasFeature(api.FeatureMirror) || !conn.HasFeature(api.FeatureSFTP) || !conn.HasFeature(api.FeatureSeed) {
 		return nil, &UserError{
 			Msg:  "the helper on " + h.Name + " is too old to mirror laptop folders",
@@ -330,7 +346,10 @@ func StartMirroredSession(ctx context.Context, conn *Conn, h Host, a NewArgs, m 
 	}
 	ApplyMirrorNewArgs(&a, m)
 
-	s, err := conn.NewSession(ctx, a)
+	if createSession == nil {
+		createSession = conn.NewSession
+	}
+	s, err := createSession(ctx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -386,6 +405,9 @@ func StartMirroredSession(ctx context.Context, conn *Conn, h Host, a NewArgs, m 
 	if err != nil {
 		cleanupDeferred()
 		return nil, err
+	}
+	if len(s.Notes) > 0 {
+		started.Notes = append(slices.Clone(s.Notes), started.Notes...)
 	}
 	return started, nil
 }

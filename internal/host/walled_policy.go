@@ -49,7 +49,7 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 			policyTOML:   buildSessionPolicyTOML(preset, ws),
 		}, nil
 	}
-	pol, err := grant.Merge(a.Layers, grant.MergeOptions{Now: time.Now()})
+	pol, err := mergeHostLayers(a.Layers)
 	if err != nil {
 		if ple, ok := grant.IsPolicyLocked(err); ok {
 			return resolvedWalledPolicy{}, UserError("policy_locked", ple.Message, ple.Hint)
@@ -149,7 +149,7 @@ func RebuildPolicyTOML(m *Manifest) string {
 	if len(m.Layers) == 0 {
 		return m.Wall.PolicyTOML
 	}
-	pol, err := grant.Merge(m.Layers, grant.MergeOptions{Now: time.Now()})
+	pol, err := mergeHostLayers(m.Layers)
 	if err != nil {
 		return m.Wall.PolicyTOML
 	}
@@ -238,7 +238,7 @@ func EnrichPolicySnapshot(snap api.PolicySnapshot, m *Manifest) api.PolicySnapsh
 
 func mergedPolicyForManifest(m *Manifest) *api.Policy {
 	if len(m.Layers) > 0 {
-		if pol, err := grant.Merge(m.Layers, grant.MergeOptions{Now: time.Now()}); err == nil {
+		if pol, err := mergeHostLayers(m.Layers); err == nil {
 			return pol
 		}
 	}
@@ -378,7 +378,7 @@ func ApplySessionRuleToManifest(m *Manifest, a api.PolicyAddArgs) (api.PolicyRul
 	}
 	layers[sessIdx].Rules = append(layers[sessIdx].Rules, rule)
 
-	pol, err := grant.Merge(layers, grant.MergeOptions{Now: time.Now()})
+	pol, err := mergeHostLayers(layers)
 	if err != nil {
 		if ple, ok := grant.IsPolicyLocked(err); ok {
 			return api.PolicyRule{}, "", UserError("policy_locked", ple.Message, ple.Hint)
@@ -449,7 +449,7 @@ func RemoveSessionRuleFromManifest(m *Manifest, idOrTarget string) (api.Rule, st
 	if removed == 0 {
 		return api.Rule{}, "", UserError("not_found", fmt.Sprintf("no rule matching %q in session %s", key, m.ID), "List rules with policy ls --in <host>/<session>.")
 	}
-	pol, err := grant.Merge(layers, grant.MergeOptions{Now: time.Now()})
+	pol, err := mergeHostLayers(layers)
 	if err != nil {
 		return api.Rule{}, "", UserError("bad_policy", err.Error(), "Check the session layers.")
 	}
@@ -472,4 +472,11 @@ func cloneLayers(in []api.Layer) []api.Layer {
 	var out []api.Layer
 	_ = json.Unmarshal(b, &out)
 	return out
+}
+
+func mergeHostLayers(layers []api.Layer) (*api.Policy, error) {
+	return grant.Merge(layers, grant.MergeOptions{
+		AcceptedProposals: approvedRepoFileAllows(layers),
+		Now:               time.Now(),
+	})
 }

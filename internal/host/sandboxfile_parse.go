@@ -6,23 +6,19 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	tomlv2 "github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
-const maxSandboxFileBytes = 1 << 20 // 1 MiB, matching cli-spec 13.1
+const maxSandboxFileBytes = sandbox.MaxRepoFileBytes
 
 type sandboxFileDoc struct {
 	Sandbox sandboxFileSandbox `toml:"sandbox"`
@@ -57,7 +53,7 @@ type repoSandboxFile struct {
 }
 
 func repoSandboxRel() string {
-	return filepath.Join("."+brand.Name, "sandbox.toml")
+	return sandbox.RepoFileRel()
 }
 
 func sandboxFileErr(msg, hint string) error {
@@ -65,57 +61,56 @@ func sandboxFileErr(msg, hint string) error {
 }
 
 func readSandboxFile(repo, top string) (*repoSandboxFile, error) {
+	rawFile, err := sandbox.ReadRepoFile(repo, top)
+	if err != nil {
+		var rfe *sandbox.RepoFileError
+		if errors.As(err, &rfe) {
+			return nil, sandboxFileErr(rfe.Msg, rfe.Hint)
+		}
+		return nil, sandboxFileErr(err.Error(), "Make "+repoSandboxRel()+" a readable regular file inside the repository.")
+	}
+	if rawFile == nil {
+		return nil, nil
+	}
 	rel := repoSandboxRel()
-	full := filepath.Join(top, rel)
-	root, err := os.OpenRoot(top)
-	if err != nil {
-		return nil, sandboxFileErr(
-			fmt.Sprintf("could not read the folder %s to check %s: %v", top, rel, reason(err)),
-			fmt.Sprintf("Let your user on the host read %s, then try again.", top))
-	}
-	defer root.Close()
-
-	// Non-blocking open inside os.Root prevents symlink escapes and FIFO stalls.
-	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			if st, lerr := os.Lstat(full); lerr == nil && st.Mode()&os.ModeSymlink != 0 {
-				return nil, sandboxFileErr(rel+" is a broken or escaping symlink", "Make "+rel+" a regular file inside the repository.")
-			}
-			return nil, nil
-		}
-		if _, lerr := os.Lstat(full); lerr == nil {
-			return nil, sandboxFileErr(
-				fmt.Sprintf("%s points outside the repository or cannot be read: %v", rel, reason(err)),
-				"Make "+rel+" a readable regular file inside the repository.")
-		}
-		return nil, sandboxFileErr(
-			fmt.Sprintf("could not read %s: %v", rel, reason(err)),
-			"Make "+rel+" a readable regular file inside the repository.")
-	}
-	defer f.Close()
-
-	st, err := f.Stat()
-	if err != nil {
-		return nil, sandboxFileErr(fmt.Sprintf("could not stat %s: %v", rel, reason(err)), "Check "+rel+" in the repository, then try again.")
-	}
-	if !st.Mode().IsRegular() {
-		return nil, sandboxFileErr(rel+" is not a regular file", "Replace "+rel+" with a regular TOML file.")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxSandboxFileBytes+1))
-	if err != nil {
-		return nil, sandboxFileErr(fmt.Sprintf("could not read %s: %v", rel, reason(err)), "Check "+rel+" in the repository, then try again.")
-	}
-	if len(raw) > maxSandboxFileBytes {
-		return nil, sandboxFileErr(rel+" is larger than 1 MiB", "Keep "+rel+" under 1 MiB.")
-	}
-	sum := sha256.Sum256(raw)
-
-	sf, err := parseSandboxFileBytes(rel, raw)
+	sf, err := parseSandboxFileBytes(rel, rawFile.Bytes)
 	if err != nil {
 		return nil, err
 	}
-	sf.Repo, sf.Rel, sf.Path, sf.Hash = repo, rel, full, hex.EncodeToString(sum[:])
+	sf.Repo, sf.Rel, sf.Path, sf.Hash = repo, rel, filepath.Join(top, rel), rawFile.SHA256
+	return sf, nil
+}
+
+func parseProvidedSandboxFile(a NewArgs) (*repoSandboxFile, error) {
+	p := a.RepoSandboxFile
+	if p == nil {
+		return nil, nil
+	}
+	rel := repoSandboxRel()
+	if len(p.Bytes) > maxSandboxFileBytes {
+		return nil, sandboxFileErr(rel+" is larger than 1 MiB", "Keep "+rel+" under 1 MiB.")
+	}
+	sum := sha256.Sum256(p.Bytes)
+	gotHash := hex.EncodeToString(sum[:])
+	want := strings.TrimSpace(p.SHA256)
+	if want == "" || !strings.EqualFold(want, gotHash) {
+		return nil, sandboxFileErr(rel+" SHA-256 did not match its bytes", "Start the session again from the repository.")
+	}
+	sf, err := parseSandboxFileBytes(rel, p.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	repo := strings.TrimSpace(p.Repo)
+	if repo == "" {
+		repo = strings.TrimSpace(a.Repo)
+	}
+	if repo == "" {
+		repo = strings.TrimSpace(a.Name)
+	}
+	if repo == "" {
+		repo = "repository"
+	}
+	sf.Repo, sf.Rel, sf.Path, sf.Hash = repo, rel, rel, gotHash
 	return sf, nil
 }
 

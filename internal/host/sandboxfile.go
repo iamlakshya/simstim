@@ -22,37 +22,59 @@ import (
 //   - Its network.allow entries are proposals returned as CodeGrantQuestion
 //     bound to the file's SHA-256 until matching answers arrive in NewArgs.
 
-// applyRepoSandboxFile reads .<name>/sandbox.toml from the repository of a.Cwd
-// (when a.Cwd names an existing host directory outside scratch/home), applies
-// immediate narrowing rules, records informational notes for ignored loosening
-// requests, and returns CodeGrantQuestion when proposed network.allow entries
-// lack matching answers for the file's SHA-256.
+// applyRepoSandboxFile reads .<name>/sandbox.toml from the repository (either
+// the laptop-read bytes sent for a seeded/mirrored start, or the host's
+// working tree at a.Cwd — never both), applies immediate narrowing rules,
+// records informational notes for ignored loosening requests, and returns
+// CodeGrantQuestion when proposed network.allow entries lack matching answers
+// for the file's SHA-256.
 func applyRepoSandboxFile(a NewArgs) (NewArgs, []string, error) {
+	// Never trust a client-supplied repo_file layer; only the host creates one
+	// after validating .<name>/sandbox.toml and hash-bound grant answers.
+	a.Layers = stripRepoFileLayers(a.Layers)
 	if a.SeedWorkspace {
-		return a, nil, nil
+		sf, err := parseProvidedSandboxFile(a)
+		if err != nil || sf == nil {
+			return a, nil, err
+		}
+		return applySandboxFileRules(a, sf)
 	}
-	raw := strings.TrimSpace(a.Cwd)
+	hostSF, err := readHostRepoSandboxFile(a.Cwd)
+	if err != nil {
+		return a, nil, err
+	}
+	if hostSF != nil {
+		return applySandboxFileRules(a, hostSF)
+	}
+	if a.RepoSandboxFile != nil {
+		sf, err := parseProvidedSandboxFile(a)
+		if err != nil || sf == nil {
+			return a, nil, err
+		}
+		return applySandboxFileRules(a, sf)
+	}
+	return a, nil, nil
+}
+
+func readHostRepoSandboxFile(rawCwd string) (*repoSandboxFile, error) {
+	raw := strings.TrimSpace(rawCwd)
 	if raw == "" || raw == "~" {
-		return a, nil, nil
+		return nil, nil
 	}
 	cwd := expandHome(raw)
 	clean := filepath.Clean(cwd)
 	hostHome, _ := os.UserHomeDir()
 	if clean == "/" || (hostHome != "" && clean == filepath.Clean(hostHome)) {
-		return a, nil, nil
+		return nil, nil
 	}
 	if !isExistingDir(cwd) {
-		return a, nil, nil
+		return nil, nil
 	}
 	repo, top, err := repoOf(cwd)
 	if err != nil {
-		return a, nil, err
+		return nil, err
 	}
-	sf, err := readSandboxFile(repo, top)
-	if err != nil || sf == nil {
-		return a, nil, err
-	}
-	return applySandboxFileRules(a, sf)
+	return readSandboxFile(repo, top)
 }
 
 func applySandboxFileRules(a NewArgs, sf *repoSandboxFile) (NewArgs, []string, error) {
@@ -69,6 +91,7 @@ func applySandboxFileRules(a NewArgs, sf *repoSandboxFile) (NewArgs, []string, e
 		return a, notes, nil
 	}
 	a, notes = applySandboxFileNarrowing(a, sf, notes)
+	var approved []string
 	if len(sf.Allow) > 0 {
 		answers, matched, changed := resolveGrantAnswers(a, sf.Repo, sf.Hash, sf.Allow)
 		if !matched {
@@ -76,11 +99,15 @@ func applySandboxFileRules(a NewArgs, sf *repoSandboxFile) (NewArgs, []string, e
 		}
 		a.NetworkAllow = slices.Clone(a.NetworkAllow)
 		for _, target := range sf.Allow {
-			if answers[target] && !slices.Contains(a.NetworkAllow, target) {
-				a.NetworkAllow = append(a.NetworkAllow, target)
+			if answers[target] {
+				approved = append(approved, target)
+				if !slices.Contains(a.NetworkAllow, target) {
+					a.NetworkAllow = append(a.NetworkAllow, target)
+				}
 			}
 		}
 	}
+	a = appendRepoFileLayer(a, sf, approved)
 	return a, notes, nil
 }
 
@@ -276,4 +303,71 @@ func attachSessionNotes(info *SessionInfo, notes []string) *SessionInfo {
 func isExistingDir(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && fi.IsDir()
+}
+
+const repoFileApprovedPrefix = "repo_file_approved:"
+
+func stripRepoFileLayers(layers []api.Layer) []api.Layer {
+	if len(layers) == 0 {
+		return layers
+	}
+	out := make([]api.Layer, 0, len(layers))
+	for _, l := range layers {
+		if l.Kind != api.LayerRepoFile {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func appendRepoFileLayer(a NewArgs, sf *repoSandboxFile, approved []string) NewArgs {
+	if len(a.Layers) == 0 {
+		return a
+	}
+	layer := api.Layer{Kind: api.LayerRepoFile, Name: sf.Rel}
+	if sf.Wall != "" || sf.Preset != "" {
+		layer.Sandbox = &api.LayerSandbox{Wall: sf.Wall, Preset: sf.Preset}
+	}
+	var lan *bool
+	if sf.LAN != nil && !*sf.LAN {
+		f := false
+		lan = &f
+	}
+	if sf.Unknown != "" || lan != nil || len(sf.Deny) > 0 {
+		layer.Network = &api.LayerNetwork{
+			Deny:    slices.Clone(sf.Deny),
+			Unknown: sf.Unknown,
+			LAN:     lan,
+		}
+	}
+	for _, target := range approved {
+		layer.Rules = append(layer.Rules, api.Rule{
+			Action:    "allow",
+			Door:      string(api.DoorNet),
+			Target:    target,
+			Layer:     api.LayerRepoFile,
+			LayerName: sf.Rel,
+			Source:    repoFileApprovedPrefix + sf.Hash,
+		})
+	}
+	a.Layers = append(slices.Clone(a.Layers), layer)
+	return a
+}
+
+func approvedRepoFileAllows(layers []api.Layer) map[string]bool {
+	var out map[string]bool
+	for _, l := range layers {
+		if l.Kind != api.LayerRepoFile {
+			continue
+		}
+		for _, r := range l.Rules {
+			if r.Action == "allow" && strings.HasPrefix(r.Source, repoFileApprovedPrefix) {
+				if out == nil {
+					out = make(map[string]bool)
+				}
+				out[r.Target] = true
+			}
+		}
+	}
+	return out
 }

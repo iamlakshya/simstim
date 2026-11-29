@@ -51,6 +51,11 @@ func mergeRepoFileScalars(p *api.Policy, l api.Layer, origin string, lockedVals 
 			p.Network.Unknown = nw.Unknown
 			p.ValueSources["network.unknown"] = origin
 		}
+		if nw.LAN != nil && !*nw.LAN && canSet("network.lan", "false") {
+			f := false
+			p.Network.LAN = &f
+			p.ValueSources["network.lan"] = origin
+		}
 	}
 }
 

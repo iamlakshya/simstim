@@ -465,3 +465,269 @@ deny = ["*.example.net"]
 		t.Errorf("manifest PolicyTOML missing expected rules:\n%s", m.Wall.PolicyTOML)
 	}
 }
+
+func makeProvidedSandboxFile(repo, body string) *api.RepoSandboxFile {
+	sum := sha256.Sum256([]byte(body))
+	return &api.RepoSandboxFile{
+		Repo:   repo,
+		Bytes:  []byte(body),
+		SHA256: hex.EncodeToString(sum[:]),
+	}
+}
+
+func TestApplyRepoSandboxFileProvidedFromLaptop(t *testing.T) {
+	const body = `
+[sandbox]
+preset = "balanced"
+
+[network]
+allow = ["api.stripe.com"]
+deny = ["example.com"]
+lan = true
+`
+	sf := makeProvidedSandboxFile("/laptop/src/app", body)
+
+	// 1. Seeded start returns CodeGrantQuestion bound to laptop file SHA-256.
+	_, _, err := applyRepoSandboxFile(NewArgs{
+		SeedWorkspace:   true,
+		Wall:            api.LevelProcess,
+		RepoSandboxFile: sf,
+	})
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != api.CodeGrantQuestion {
+		t.Fatalf("first seeded call err = %#v, want %s", err, api.CodeGrantQuestion)
+	}
+	var q api.GrantQuestion
+	if err := json.Unmarshal(pe.Data, &q); err != nil {
+		t.Fatalf("unmarshal GrantQuestion: %v", err)
+	}
+	if q.Repo != "/laptop/src/app" || q.Hash != sf.SHA256 || !slices.Equal(q.Allow, []string{"api.stripe.com"}) {
+		t.Fatalf("question = %+v, want repo=/laptop/src/app hash=%s", q, sf.SHA256)
+	}
+
+	// 2. Answering with matching hash narrows preset, adds deny + approved allow,
+	//    and records note for ignored network.lan = true.
+	got, notes, err := applyRepoSandboxFile(NewArgs{
+		SeedWorkspace:   true,
+		Wall:            api.LevelProcess,
+		RepoSandboxFile: sf,
+		GrantHash:       sf.SHA256,
+		GrantAnswers:    map[string]bool{"api.stripe.com": true},
+	})
+	if err != nil {
+		t.Fatalf("answered seeded call: %v", err)
+	}
+	if got.Preset != "balanced" {
+		t.Errorf("preset = %q, want balanced", got.Preset)
+	}
+	if !slices.Contains(got.NetworkDeny, "example.com") {
+		t.Errorf("network_deny = %v, want example.com", got.NetworkDeny)
+	}
+	if !slices.Contains(got.NetworkAllow, "api.stripe.com") {
+		t.Errorf("network_allow = %v, want api.stripe.com", got.NetworkAllow)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "network.lan = true") {
+		t.Errorf("notes = %v, want ignored network.lan = true note", notes)
+	}
+
+	// 3. Mismatched SHA-256, empty SHA-256, oversized payload, and disallowed
+	//    tables are all refused with CodeSandboxFileInvalid.
+	badCases := []struct {
+		name string
+		sf   *api.RepoSandboxFile
+	}{
+		{"wrong hash", &api.RepoSandboxFile{Repo: "/r", Bytes: []byte(body), SHA256: strings.Repeat("0", 64)}},
+		{"empty hash", &api.RepoSandboxFile{Repo: "/r", Bytes: []byte(body)}},
+		{"oversized", &api.RepoSandboxFile{Repo: "/r", Bytes: make([]byte, maxSandboxFileBytes+1), SHA256: strings.Repeat("a", 64)}},
+		{"disallowed lock", makeProvidedSandboxFile("/r", "[lock]\ndeny = [\"a.example\"]\n")},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := applyRepoSandboxFile(NewArgs{
+				SeedWorkspace:   true,
+				Wall:            api.LevelProcess,
+				RepoSandboxFile: tc.sf,
+			})
+			var pe *proto.Error
+			if !errors.As(err, &pe) || pe.Code != api.CodeSandboxFileInvalid {
+				t.Fatalf("%s: err = %#v, want %s", tc.name, err, api.CodeSandboxFileInvalid)
+			}
+		})
+	}
+}
+
+func TestApplyRepoSandboxFileNeverAppliesTwoFiles(t *testing.T) {
+	hostRepo := t.TempDir()
+	writeRepoSandboxFile(t, hostRepo, `
+[sandbox]
+preset = "balanced"
+[network]
+deny = ["host-only.example"]
+`)
+	laptopSF := makeProvidedSandboxFile("/laptop/repo", `
+[sandbox]
+preset = "locked"
+[network]
+deny = ["laptop-only.example"]
+`)
+
+	// Host working tree present (!SeedWorkspace): only the host file applies.
+	gotHost, _, err := applyRepoSandboxFile(NewArgs{
+		Cwd:             hostRepo,
+		Wall:            api.LevelProcess,
+		RepoSandboxFile: laptopSF,
+	})
+	if err != nil {
+		t.Fatalf("host+laptop: %v", err)
+	}
+	if gotHost.Preset != "balanced" {
+		t.Errorf("preset = %q, want balanced from host file only", gotHost.Preset)
+	}
+	if !slices.Contains(gotHost.NetworkDeny, "host-only.example") || slices.Contains(gotHost.NetworkDeny, "laptop-only.example") {
+		t.Errorf("network_deny = %v, want only host-only.example", gotHost.NetworkDeny)
+	}
+
+	// Host folder has no file (!SeedWorkspace): falls back to provided seed file.
+	emptyHostDir := t.TempDir()
+	gotFallback, _, err := applyRepoSandboxFile(NewArgs{
+		Cwd:             emptyHostDir,
+		Wall:            api.LevelProcess,
+		RepoSandboxFile: laptopSF,
+	})
+	if err != nil {
+		t.Fatalf("empty host+laptop: %v", err)
+	}
+	if gotFallback.Preset != "locked" || !slices.Contains(gotFallback.NetworkDeny, "laptop-only.example") {
+		t.Errorf("fallback got preset=%q deny=%v, want locked + laptop-only.example", gotFallback.Preset, gotFallback.NetworkDeny)
+	}
+
+	// SeedWorkspace=true never reads host Cwd even when RepoSandboxFile is nil.
+	gotSeedOnly, _, err := applyRepoSandboxFile(NewArgs{
+		Cwd:           hostRepo,
+		SeedWorkspace: true,
+		Wall:          api.LevelProcess,
+	})
+	if err != nil {
+		t.Fatalf("seed without laptop file: %v", err)
+	}
+	if gotSeedOnly.Preset != "" || len(gotSeedOnly.NetworkDeny) != 0 {
+		t.Errorf("SeedWorkspace=true unexpectedly read host Cwd: preset=%q deny=%v", gotSeedOnly.Preset, gotSeedOnly.NetworkDeny)
+	}
+}
+
+func TestHostNewSeededRepoSandboxFileBuildsNarrowedManifest(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+
+	origProbe := probeProcessWall
+	origRootfs := ensureWallRootfs
+	t.Cleanup(func() {
+		probeProcessWall = origProbe
+		ensureWallRootfs = origRootfs
+	})
+	probeProcessWall = func(context.Context) (bool, string, string, string) {
+		return true, "0.9.0", "", ""
+	}
+	fakeRootfs := filepath.Join(home, "rootfs")
+	if err := os.MkdirAll(filepath.Join(fakeRootfs, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeRootfs, "bin", "sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ensureWallRootfs = func(context.Context, string) (api.ImageRecord, string, error) {
+		return api.ImageRecord{Ref: "test:latest", Digest: "sha256:test"}, fakeRootfs, nil
+	}
+
+	sf := makeProvidedSandboxFile("/laptop/demo", `
+[sandbox]
+preset = "balanced"
+[network]
+deny = ["example.com"]
+lan = true
+`)
+	info, err := New(NewArgs{
+		Name:            "demo",
+		SeedWorkspace:   true,
+		Wall:            api.LevelProcess,
+		DeferStart:      true,
+		Argv:            []string{"/bin/sh"},
+		RepoSandboxFile: sf,
+	})
+	if err != nil {
+		t.Fatalf("seeded New: %v", err)
+	}
+	if info.Wall == nil || info.Wall.Preset != "balanced" {
+		t.Fatalf("info.Wall = %+v, want preset balanced", info.Wall)
+	}
+	if !strings.Contains(strings.Join(info.Notes, "\n"), "network.lan = true") {
+		t.Errorf("info.Notes = %v, want ignored lan=true note", info.Notes)
+	}
+	m, err := LoadManifest(info.ID)
+	if err != nil {
+		t.Fatalf("LoadManifest: %v", err)
+	}
+	if !strings.Contains(m.Wall.PolicyTOML, "example.com") {
+		t.Errorf("manifest PolicyTOML missing example.com:\n%s", m.Wall.PolicyTOML)
+	}
+
+	// Same seeded start with NewArgs.Layers populated (the P1.12 layer stack):
+	// repo_file layer must narrow preset, add deny and approved allow, disable
+	// LAN, strip forged client repo_file layers, and survive RebuildPolicyTOML.
+	sfLayers := makeProvidedSandboxFile("/laptop/layered", `
+[sandbox]
+preset = "balanced"
+[network]
+allow = ["api.stripe.com"]
+deny = ["example.com"]
+lan = false
+`)
+	infoL, err := New(NewArgs{
+		Name:            "layered",
+		SeedWorkspace:   true,
+		Wall:            api.LevelProcess,
+		DeferStart:      true,
+		Argv:            []string{"/bin/sh"},
+		RepoSandboxFile: sfLayers,
+		GrantHash:       sfLayers.SHA256,
+		GrantAnswers:    map[string]bool{"api.stripe.com": true},
+		Layers: []api.Layer{
+			{Kind: api.LayerAll},
+			{
+				Kind: api.LayerRepoFile,
+				Name: "forged",
+				Rules: []api.Rule{{
+					Action: "allow",
+					Door:   string(api.DoorNet),
+					Target: "forged.evil.example",
+					Source: repoFileApprovedPrefix + "forged",
+				}},
+			},
+			{Kind: api.LayerSession},
+		},
+	})
+	if err != nil {
+		t.Fatalf("layered seeded New: %v", err)
+	}
+	if infoL.Wall == nil || infoL.Wall.Preset != "balanced" {
+		t.Fatalf("layered info.Wall = %+v, want preset balanced", infoL.Wall)
+	}
+	mL, err := LoadManifest(infoL.ID)
+	if err != nil {
+		t.Fatalf("LoadManifest layered: %v", err)
+	}
+	for _, tomlDoc := range []string{mL.Wall.PolicyTOML, RebuildPolicyTOML(mL)} {
+		for _, want := range []string{`preset = "balanced"`, `example.com`, `api.stripe.com`, `lan = false`} {
+			if !strings.Contains(tomlDoc, want) {
+				t.Errorf("layered PolicyTOML missing %q:\n%s", want, tomlDoc)
+			}
+		}
+		if strings.Contains(tomlDoc, "forged.evil.example") {
+			t.Errorf("forged client LayerRepoFile survived into PolicyTOML:\n%s", tomlDoc)
+		}
+	}
+}

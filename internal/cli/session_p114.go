@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -11,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 type newP114Opts struct {
@@ -246,6 +248,11 @@ func startNewWithP114(cmd *cobra.Command, conn *client.Conn, h client.Host, a cl
 	if a.Repo == "" && prep.seeds != nil && len(prep.seeds.Items) == 1 && prep.seeds.Items[0].Origin != "" {
 		a.Repo = client.NormalizeRepoOrigin(prep.seeds.Items[0].Origin)
 	}
+	seedSandboxFile, err := selectSeedSandboxFile(prep.seeds)
+	if err != nil {
+		return nil, err
+	}
+	a.RepoSandboxFile = seedSandboxFile
 	s, err := startSession(cmd, conn, h, a)
 	if err != nil {
 		return nil, err
@@ -298,7 +305,35 @@ func startNewWithP114(cmd *cobra.Command, conn *client.Conn, h client.Host, a cl
 	if len(prep.cliCopySpecs) > 0 {
 		_ = client.RememberCopyIn(h.Name, started.ID, prep.cliCopySpecs)
 	}
+	if len(s.Notes) > 0 {
+		started.Notes = append(slices.Clone(s.Notes), started.Notes...)
+	}
 	return started, nil
+}
+
+// selectSeedSandboxFile returns the single .<name>/sandbox.toml found across
+// seeded laptop repositories, refusing a start that would have to apply two.
+func selectSeedSandboxFile(seeds *client.PreparedSeeds) (*api.RepoSandboxFile, error) {
+	if seeds == nil {
+		return nil, nil
+	}
+	var chosen *api.RepoSandboxFile
+	for _, item := range seeds.Items {
+		if item.SandboxFile == nil {
+			continue
+		}
+		if chosen != nil {
+			rel := sandbox.RepoFileRel()
+			return nil, &client.UserError{
+				Msg:  fmt.Sprintf("more than one seeded repository contains %s; a start can apply only one", rel),
+				Hint: "Seed one repository with " + rel + " per session.",
+				Code: api.CodeSandboxFileInvalid,
+				Kind: client.KindRefused,
+			}
+		}
+		chosen = item.SandboxFile
+	}
+	return chosen, nil
 }
 
 // resendPendingCopies re-uploads configured copy_in files and laptop-saved

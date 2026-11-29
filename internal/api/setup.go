@@ -75,3 +75,13 @@ type GrantRecord struct {
 	Hash    string          `json:"hash"`
 	Answers map[string]bool `json:"answers"`
 }
+
+// RepoSandboxFile carries the raw bytes and SHA-256 of .<name>/sandbox.toml
+// read from a seeded or mirrored repository root on the laptop (spec 8.5,
+// decision 0061). The host re-hashes, validates and narrows from these bytes
+// with the same code used for a host working tree.
+type RepoSandboxFile struct {
+	Repo   string `json:"repo,omitempty"`
+	Bytes  []byte `json:"bytes,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+}

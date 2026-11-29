@@ -3,12 +3,17 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -227,4 +232,119 @@ func TestStartSessionHandlesGrantQuestionNoInputAndInteractive(t *testing.T) {
 			t.Fatalf("updated grant-trust = %+v, want h2=false", saved)
 		}
 	})
+}
+
+func TestSelectSeedSandboxFileRefusesTwoFiles(t *testing.T) {
+	sf1 := &api.RepoSandboxFile{Repo: "/a", Bytes: []byte("[sandbox]\npreset = \"balanced\"\n"), SHA256: "aaa"}
+	sf2 := &api.RepoSandboxFile{Repo: "/b", Bytes: []byte("[sandbox]\npreset = \"locked\"\n"), SHA256: "bbb"}
+
+	if got, err := selectSeedSandboxFile(nil); err != nil || got != nil {
+		t.Fatalf("nil seeds = (%+v, %v), want (nil, nil)", got, err)
+	}
+	got, err := selectSeedSandboxFile(&client.PreparedSeeds{Items: []client.PreparedSeed{{Name: "a", SandboxFile: sf1}, {Name: "b"}}})
+	if err != nil || got != sf1 {
+		t.Fatalf("one file = (%+v, %v), want sf1", got, err)
+	}
+	_, err = selectSeedSandboxFile(&client.PreparedSeeds{Items: []client.PreparedSeed{{Name: "a", SandboxFile: sf1}, {Name: "b", SandboxFile: sf2}}})
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != api.CodeSandboxFileInvalid || ue.Kind != client.KindRefused {
+		t.Fatalf("two files err = %#v, want %s", err, api.CodeSandboxFileInvalid)
+	}
+}
+
+func TestDefaultPrepareLocalMirrorSendsRepoSandboxFileAndPrintsNotes(t *testing.T) {
+	hosttest.New(t)
+	_, tr := withFake(t, nil)
+	tr.Features = append(tr.Features, api.FeatureMirror, api.FeatureSFTP, api.FeatureSeed)
+	if err := client.SaveHosts(context.Background(), []client.Host{{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(home, "demo")
+	if err := os.MkdirAll(filepath.Join(proj, "."+brand.Name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const body = "[sandbox]\npreset = \"balanced\"\n[network]\nallow = [\"api.stripe.com\"]\nlan = true\n"
+	if err := os.WriteFile(filepath.Join(proj, "."+brand.Name, "sandbox.toml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(body))
+	wantHash := hex.EncodeToString(sum[:])
+
+	qData, _ := json.Marshal(api.GrantQuestion{
+		Repo:  proj,
+		File:  "." + brand.Name + "/sandbox.toml",
+		Hash:  wantHash,
+		Allow: []string{"api.stripe.com"},
+	})
+	tr.Fail("new", &proto.Error{Code: api.CodeGrantQuestion, Message: "needs grant answer", Hint: "Answer.", Data: qData})
+	var seen []api.NewArgs
+	tr.OnNew = func(a api.NewArgs) {
+		seen = append(seen, a)
+		if a.GrantHash == wantHash && !a.GrantAnswers["api.stripe.com"] {
+			tr.Fail("new", nil)
+			tr.Answers = map[string]any{
+				"new": api.SessionInfo{
+					ID:    "abcd2345",
+					Name:  "demo",
+					Agent: "claude",
+					State: api.StateStarting,
+					Notes: []string{"." + brand.Name + "/sandbox.toml asked for network.lan = true; a repository file can only narrow network access, so it was ignored"},
+				},
+			}
+		}
+	}
+
+	h, err := client.FindHost("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := client.Dial(context.Background(), h, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	t.Setenv(noInputEnv, "1")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := sessionCmd(ctx)
+	plan, err := defaultPrepareLocalMirror(ctx, cmd, h, client.DefaultSettings(), agents.Agent{Kind: "claude"}, proj)
+	if err != nil {
+		t.Fatalf("defaultPrepareLocalMirror: %v", err)
+	}
+	defer plan.cleanup()
+
+	_, stderr := captureOutput(t, func() {
+		// OpenStageSFTP fails after startSession on a fake host without SSH,
+		// which is fine: we verify the start RPC payload, grant prompt loop,
+		// and stderr loosening note emitted during mirrored start.
+		_, _ = plan.StartSession(ctx, conn, h, client.NewArgs{
+			Agent: "claude",
+			Wall:  api.LevelProcess,
+		})
+	})
+
+	if len(seen) != 2 {
+		t.Fatalf("new RPC count = %d, want 2 (question + retry)", len(seen))
+	}
+	if seen[0].RepoSandboxFile == nil || seen[0].RepoSandboxFile.SHA256 != wantHash || string(seen[0].RepoSandboxFile.Bytes) != body {
+		t.Fatalf("first new RepoSandboxFile = %+v, want hash %s", seen[0].RepoSandboxFile, wantHash)
+	}
+	if !seen[0].SeedWorkspace {
+		t.Errorf("expected SeedWorkspace=true on mirrored start")
+	}
+	if seen[1].GrantHash != wantHash || seen[1].GrantAnswers["api.stripe.com"] {
+		t.Fatalf("retry grant answers = (%q, %v)", seen[1].GrantHash, seen[1].GrantAnswers)
+	}
+	if !strings.Contains(stderr, "Skipping proposed network grants") {
+		t.Errorf("missing grant skip note on stderr:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "network.lan = true") {
+		t.Errorf("missing loosening note on stderr for mirrored run start:\n%s", stderr)
+	}
 }

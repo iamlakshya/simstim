@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 // MirrorMode describes how a laptop folder is mirrored into a session's disk.
@@ -68,6 +70,7 @@ type PreparedMirror struct {
 	HomeCleanDirs  []string
 	GitUserName    string
 	GitUserEmail   string
+	SandboxFile    *api.RepoSandboxFile
 }
 
 // Cleanup removes temporary bundle and patch files created by PrepareMirrorFolder.
@@ -155,6 +158,10 @@ func PrepareMirrorFolder(ctx context.Context, localDir, agentKind string, settin
 		if perr != nil {
 			return nil, perr
 		}
+		sf, sfErr := readLaptopSandboxFile(wsLocal, top)
+		if sfErr != nil {
+			return nil, sfErr
+		}
 		seed, serr := prepareMirrorGitSeed(ctx, top, tmpDir, sizes.SeedMax, sizes.CPMax, gitName, gitEmail, out)
 		if serr != nil {
 			return nil, serr
@@ -168,6 +175,7 @@ func PrepareMirrorFolder(ctx context.Context, localDir, agentKind string, settin
 			pm.RepoOrigin = api.NormalizeRepoOrigin(seed.Origin)
 		}
 		pm.Seed = seed
+		pm.SandboxFile = sf
 		if seed.UserName != "" {
 			pm.GitUserName = seed.UserName
 		}
@@ -182,6 +190,10 @@ func PrepareMirrorFolder(ctx context.Context, localDir, agentKind string, settin
 	if perr != nil {
 		return nil, perr
 	}
+	sf, sfErr := readLaptopSandboxFile(absDir, absDir)
+	if sfErr != nil {
+		return nil, sfErr
+	}
 	totalBytes, skipped, cerr := validateMirrorCopyDir(absDir, sizes.CPMax, DefaultCPMaxEntries)
 	if cerr != nil {
 		return nil, cerr
@@ -194,8 +206,33 @@ func PrepareMirrorFolder(ctx context.Context, localDir, agentKind string, settin
 	pm.CopyDir = absDir
 	pm.CopyBytes = totalBytes
 	pm.CopySkipped = skipped
+	pm.SandboxFile = sf
 	ok = true
 	return pm, nil
+}
+
+// readLaptopSandboxFile reads .<name>/sandbox.toml from top on the laptop with
+// the same root-confined regular-file and 1 MiB checks used by the host.
+func readLaptopSandboxFile(repo, top string) (*api.RepoSandboxFile, error) {
+	sf, err := sandbox.ReadRepoFile(repo, top)
+	if err == nil {
+		return sf, nil
+	}
+	var rfe *sandbox.RepoFileError
+	if errors.As(err, &rfe) {
+		return nil, &UserError{
+			Msg:  rfe.Msg,
+			Hint: rfe.Hint,
+			Code: api.CodeSandboxFileInvalid,
+			Kind: KindRefused,
+		}
+	}
+	return nil, &UserError{
+		Msg:  err.Error(),
+		Hint: "Make " + sandbox.RepoFileRel() + " a readable regular file inside the repository.",
+		Code: api.CodeSandboxFileInvalid,
+		Kind: KindRefused,
+	}
 }
 
 func detectMirrorGitRepo(ctx context.Context, absDir string) (top string, hasHead bool) {

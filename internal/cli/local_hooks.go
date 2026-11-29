@@ -147,7 +147,9 @@ func defaultPrepareLocalMirror(_ context.Context, cmd *cobra.Command, h client.H
 				pm.CopyItems = prep.copyItems
 				pm.CopyInMax = prep.copyMax
 			}
-			return client.StartMirroredSession(startCtx, conn, host, a, pm)
+			return client.StartMirroredSessionWith(startCtx, conn, host, a, pm, func(_ context.Context, args client.NewArgs) (*client.Session, error) {
+				return startSession(cmd, conn, host, args) //nolint:contextcheck // startSession reads cmd.Context()
+			})
 		},
 	}, nil
 }

@@ -238,6 +238,29 @@ func TestMergeAndDecideSpec82Rules(t *testing.T) {
 		if d := Decide(pol, string(api.DoorNet), "approved.example.com", "", now); d.Action != "allow" || !strings.HasPrefix(d.Layer, "repo_file") {
 			t.Errorf("Decide(accepted proposal) = %+v, want allow from repo_file", d)
 		}
+
+		// repo_file can disable LAN access (lan = false), never enable it (lan = true).
+		lanFalse, lanTrue := false, true
+		polOff, err := Merge([]api.Layer{
+			{Kind: api.LayerAll, Network: &api.LayerNetwork{LAN: &lanTrue}},
+			{Kind: api.LayerRepoFile, Name: "." + brand.Name + "/sandbox.toml", Network: &api.LayerNetwork{LAN: &lanFalse}},
+		}, MergeOptions{Now: now})
+		if err != nil {
+			t.Fatalf("Merge lan=false: %v", err)
+		}
+		if polOff.Network.LAN == nil || *polOff.Network.LAN {
+			t.Errorf("repo_file lan=false did not narrow LAN: %v", polOff.Network.LAN)
+		}
+		polKeepOff, err := Merge([]api.Layer{
+			{Kind: api.LayerAll, Network: &api.LayerNetwork{LAN: &lanFalse}},
+			{Kind: api.LayerRepoFile, Name: "." + brand.Name + "/sandbox.toml", Network: &api.LayerNetwork{LAN: &lanTrue}},
+		}, MergeOptions{Now: now})
+		if err != nil {
+			t.Fatalf("Merge lan=true: %v", err)
+		}
+		if polKeepOff.Network.LAN == nil || *polKeepOff.Network.LAN {
+			t.Errorf("repo_file lan=true unexpectedly loosened LAN: %v", polKeepOff.Network.LAN)
+		}
 	})
 
 	t.Run("config wall below host floor raises to floor with Q90 notice", func(t *testing.T) {
