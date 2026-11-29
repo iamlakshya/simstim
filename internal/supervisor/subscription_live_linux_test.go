@@ -35,6 +35,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
@@ -176,7 +177,7 @@ print("DUMP_OK=1")'`
 	t.Run("real_claude_oauth", func(t *testing.T) {
 		subTmp := t.TempDir()
 		t.Setenv("HOME", subTmp)
-		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(subTmp, "run"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 		t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))
@@ -309,7 +310,7 @@ print("DUMP_OK=1")'`
 	t.Run("real_codex_chatgpt_host_signin_and_refresh", func(t *testing.T) {
 		subTmp := t.TempDir()
 		t.Setenv("HOME", subTmp)
-		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(subTmp, "run"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 		t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))
@@ -590,7 +591,7 @@ func TestLiveHostACodexShellWithRealChatGPT(t *testing.T) {
 	// redirects HOME to a temp dir), while isolating all session state/runtime/config
 	// under subTmp.
 	t.Setenv("HOME", realHome)
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(subTmp, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))

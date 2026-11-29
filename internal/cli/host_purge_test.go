@@ -18,6 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func walkRelative(t *testing.T, root string) []string {
@@ -276,11 +277,7 @@ func TestHostRmPurgeRealHelperHomeExactAndUnsavedWorktree(t *testing.T) {
 	remoteHome := t.TempDir()
 	// Keep XDG_RUNTIME_DIR short so Unix session socket paths stay well under
 	// the 108-byte sun_path limit regardless of test name or TMPDIR length.
-	remoteRun, err := os.MkdirTemp("", "hp-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(remoteRun) })
+	remoteRun := testhome.TempDir(t, "hp")
 	bashrc := filepath.Join(remoteHome, ".bashrc")
 	if err := os.WriteFile(bashrc, []byte("# clean\n"), 0o600); err != nil {
 		t.Fatal(err)

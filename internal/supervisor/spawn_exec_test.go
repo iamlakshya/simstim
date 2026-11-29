@@ -20,6 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -29,7 +30,7 @@ import (
 func TestSupervisorMultiSessionEventsIsolation(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 
 	now := time.Now().UTC()
@@ -121,13 +122,9 @@ func TestSupervisorExecOverBridgeLinkStream(t *testing.T) {
 
 	// A short folder: the session's socket lives under it, and macOS allows
 	// only 104 bytes in a Unix socket's path, which t.TempDir() exceeds.
-	tmp, err := os.MkdirTemp("/tmp", "sup-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	tmp := testhome.TempDir(t, "sup")
 	t.Setenv("HOME", tmp)
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 
 	helperBin := filepath.Join(tmp, "bin", brand.HostBinary)
@@ -158,13 +155,29 @@ func TestSupervisorExecOverBridgeLinkStream(t *testing.T) {
 
 	sb := NewPlainSandbox(id, helperBin, filepath.Join(tmp, "guest-run"))
 	supDone := make(chan error, 1)
+	supClosed := make(chan struct{})
 	go func() {
+		defer close(supClosed)
 		supDone <- RunWith(id, sb, Options{
 			HeartbeatTimeout: 10 * time.Second,
 			TickInterval:     100 * time.Millisecond,
 			StopGrace:        2 * time.Second,
 		})
 	}()
+	t.Cleanup(func() {
+		select {
+		case <-supClosed:
+			return
+		default:
+		}
+		_, _ = host.HolderRequest(id, "stop", nil, 2*time.Second)
+		select {
+		case <-supClosed:
+		case <-time.After(5 * time.Second):
+			_ = sb.Kill()
+			<-supClosed
+		}
+	})
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {

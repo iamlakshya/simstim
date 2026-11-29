@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/link"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 type funcAgentOpener func(ctx context.Context) (*link.Stream, error)
@@ -25,11 +26,7 @@ func TestSSHAgentBridgeRelaysBytesAndCleansUp(t *testing.T) {
 	defer cancel()
 
 	// Short path for Unix socket compatibility on Darwin.
-	tmp, err := os.MkdirTemp("/tmp", "gssh-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	tmp := testhome.TempDir(t, "gs")
 
 	c1, c2 := net.Pipe()
 	_ = c1.SetDeadline(time.Now().Add(10 * time.Second))

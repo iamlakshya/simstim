@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 // The session's unit stops, and the new holder waits until systemd has let
@@ -29,11 +30,7 @@ func TestStopUnitWaitsForSystemd(t *testing.T) {
 // its last save and its removal of the socket cannot follow a new start.
 func TestStopHolderWaitsForAStuckHolder(t *testing.T) {
 	alertHome(t)
-	run, err := os.MkdirTemp("", "rs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(run) })
+	run := testhome.TempDir(t, "rs")
 	t.Setenv("XDG_RUNTIME_DIR", run)
 	old := stopWait
 	stopWait = 300 * time.Millisecond

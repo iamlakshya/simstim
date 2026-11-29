@@ -18,6 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/process"
@@ -122,7 +123,7 @@ func TestNewMicroVMSandboxMatchesRunningHelperForCHVAndFirecracker(t *testing.T)
 	root := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	// Create a valid ext4 + dm-verity root image in the host image store.
 	platHex := strings.Repeat("a", 64)

@@ -9,6 +9,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 // A test host's folders are its own, the sockets of shared SSH
@@ -24,7 +25,7 @@ func TestATestHostsSocketFits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = os.RemoveAll(links) })
+			t.Cleanup(func() { _ = testhome.RemoveAll(links) })
 			link := filepath.Join(links, "t")
 			if err := os.MkdirAll(long, 0o700); err != nil {
 				t.Fatal(err)

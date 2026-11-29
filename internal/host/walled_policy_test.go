@@ -10,13 +10,14 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestManifestLayersPersistenceAndPolicyOps(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	now := time.Now().UTC()
 	m := &Manifest{

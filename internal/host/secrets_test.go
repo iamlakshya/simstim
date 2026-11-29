@@ -24,11 +24,7 @@ const secretValue = "fake-secret-for-tests-0123456789"
 func secretHome(t *testing.T) {
 	t.Helper()
 	alertHome(t)
-	rt, err := testhome.ShortTempDir("sec")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(rt) })
+	rt := testhome.TempDir(t, "sec")
 	t.Setenv("XDG_RUNTIME_DIR", rt)
 }
 

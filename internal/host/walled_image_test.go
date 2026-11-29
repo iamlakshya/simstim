@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestResolveWallRootfsVerifiesStoreAndFailsClosed(t *testing.T) {
@@ -252,7 +253,7 @@ func TestSandboxedShellUsesImageShellAndIgnoresHostLoginShell(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	t.Cleanup(func() { _ = image.RemoveTree(paths.ImagesDir()) })
 
 	rf := filepath.Join(tmp, "rootfs")

@@ -24,6 +24,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func setupArtefactTestEnv(t *testing.T) string {
@@ -33,7 +34,7 @@ func setupArtefactTestEnv(t *testing.T) string {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	origAllow := allowInsecureRuntimeURL
 	allowInsecureRuntimeURL = true
 	t.Cleanup(func() { allowInsecureRuntimeURL = origAllow })

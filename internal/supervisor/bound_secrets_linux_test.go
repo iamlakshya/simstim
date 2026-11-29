@@ -36,6 +36,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
@@ -341,7 +342,7 @@ func TestSupervisorProcessWallBoundSecretsEndToEnd(t *testing.T) {
 	t.Run("claude_gateway_and_bound_secret", func(t *testing.T) {
 		subTmp := t.TempDir()
 		t.Setenv("HOME", subTmp)
-		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(subTmp, "run"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 		t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))
@@ -502,7 +503,7 @@ print("CLAUDE_DONE")
 	t.Run("codex_gateway_config_and_bound_secret", func(t *testing.T) {
 		subTmp := t.TempDir()
 		t.Setenv("HOME", subTmp)
-		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(subTmp, "run"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 		t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))
@@ -652,7 +653,7 @@ print("CODEX_DONE")
 	t.Run("custom_bound_secret_exposed_secret_and_live_arm", func(t *testing.T) {
 		subTmp := t.TempDir()
 		t.Setenv("HOME", subTmp)
-		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(subTmp, "run"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 		t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))
@@ -822,7 +823,7 @@ func TestLiveHostABoundSecretsRealAgents(t *testing.T) {
 		t.Helper()
 		subTmp := t.TempDir()
 		t.Setenv("HOME", subTmp)
-		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(subTmp, "run"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 		t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))

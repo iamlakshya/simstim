@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
@@ -507,11 +508,7 @@ func TestHostSandboxRefreshesStaleSSHControlMaster(t *testing.T) {
 	}
 	_, tr := withFake(t, nil)
 	// Keep XDG_CACHE_HOME short enough for client.ControlDir() on macOS and Linux.
-	cacheDir, err := os.MkdirTemp("/tmp", "stcm-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(cacheDir) })
+	cacheDir := testhome.TempDir(t, "cm")
 	t.Setenv("XDG_CACHE_HOME", cacheDir)
 	if client.ControlDir() == "" {
 		t.Fatalf("ControlDir is empty for cacheDir %q", cacheDir)

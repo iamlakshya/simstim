@@ -23,6 +23,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/helpers"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestConfigCheckImagesFetchSetting(t *testing.T) {
@@ -138,6 +139,7 @@ func TestHostUpgradeInstallsMissingRuntimeFiles(t *testing.T) {
 	t.Cleanup(func() { runtimeManifestFunc = oldManifest })
 
 	home := t.TempDir()
+	t.Cleanup(func() { _ = testhome.RemoveAll(home) })
 	// Ensure host helper doesn't share the test process's XDG_DATA_HOME/XDG_STATE_HOME.
 	oldProviders := providers
 	client.RegisterProvider("rtsh", func(client.Host) (client.Lifecycle, error) {
@@ -308,6 +310,7 @@ func TestHostAddInstallsRuntimeFilesIntoStore(t *testing.T) {
 	t.Cleanup(func() { runtimeManifestFunc = oldManifest })
 
 	home := t.TempDir()
+	t.Cleanup(func() { _ = testhome.RemoveAll(home) })
 	oldProviders := providers
 	client.RegisterProvider("rtaddsh", func(client.Host) (client.Lifecycle, error) {
 		return &isolatedShellLifecycle{home: home}, nil
@@ -375,6 +378,7 @@ func TestHostUpgradeFeedFlagOnlyFetchesWhenRequested(t *testing.T) {
 	t.Cleanup(func() { syncFeedFunc = oldSync })
 
 	home := t.TempDir()
+	t.Cleanup(func() { _ = testhome.RemoveAll(home) })
 	oldProviders := providers
 	client.RegisterProvider("feedsh", func(client.Host) (client.Lifecycle, error) {
 		return &isolatedShellLifecycle{home: home}, nil

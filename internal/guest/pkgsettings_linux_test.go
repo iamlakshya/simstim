@@ -264,9 +264,18 @@ func TestGuestInitAppliesPackageSettingsEndToEnd(t *testing.T) {
 		t.Fatalf("start wall-init: %v", err)
 	}
 	_ = guestFile.Close()
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
 	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		// Let wall-init stop and reap its guest holder so the holder cannot
+		// recreate runDir after t.TempDir() cleans up.
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-waitDone:
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			<-waitDone
+		}
 	}()
 
 	conn, err := net.FileConn(supFile)

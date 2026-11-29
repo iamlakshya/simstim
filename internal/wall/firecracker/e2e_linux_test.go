@@ -21,6 +21,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
@@ -67,11 +68,7 @@ func TestFirecrackerLiveBootIsolationAndFidelity(t *testing.T) {
 		HasSuperblock: true,
 	}
 
-	tmp, err := os.MkdirTemp("/tmp", "fc-e2e-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	tmp := testhome.TempDir(t, "fc")
 	diskPath := filepath.Join(tmp, "disk.img")
 	bwrapPath, _ := exec.LookPath("bwrap")
 

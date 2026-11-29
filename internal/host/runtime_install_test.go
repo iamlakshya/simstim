@@ -21,6 +21,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
@@ -544,12 +545,8 @@ func TestPruneRuntimeAndOldRuntimeFix(t *testing.T) {
 
 func TestPruneRuntimeRemovesOldToolsImagesAndKeepsActive(t *testing.T) {
 	useTempHostDirs(t)
-	// Use a short socket dir under /tmp so unix socket paths fit sun_path.
-	runDir, err := os.MkdirTemp("/tmp", "st-prune-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
+	// Use a short socket dir so unix socket paths fit sun_path.
+	runDir := testhome.TempDir(t, "pr")
 	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
 	oldTime := time.Now().Add(-3 * pruneGrace)

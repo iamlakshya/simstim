@@ -12,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestWaitStartedWaitsForTheHolder(t *testing.T) {
@@ -124,11 +125,7 @@ func TestWaitSocketLogNeverReturnsEmptyErrorAndIgnoresStartedAgentExit(t *testin
 
 func TestDigestMismatchErrorPropagation(t *testing.T) {
 	alertHome(t)
-	runDir, err := os.MkdirTemp("", "dm")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
+	runDir := testhome.TempDir(t, "dm")
 	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
 	// 1. Fast supervisor exit before socket connects: waitSocketLog + startFailedError

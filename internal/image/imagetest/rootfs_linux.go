@@ -19,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/image"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 // CoreTools is the minimal tool set used by supervisor integration tests.
@@ -48,10 +49,16 @@ func Cleanup() {
 
 // SharedRootfs returns a process-cached, sealed read-only Linux rootfs
 // containing tools (plus any extra ELF binaries whose shared libraries should
-// be copied into the rootfs). Callers that do not invoke Cleanup via TestMain
-// should use BuildRootfs instead.
+// be copied into the rootfs). When TestMain has isolated the test binary via
+// testhome (or hosttest.Main), the cache base is registered with
+// testhome.OnExit so it is always removed when the binary exits; otherwise
+// SharedRootfs falls back to BuildRootfs inside t.TempDir() so no test binary
+// can leak a process-wide cache folder.
 func SharedRootfs(t testing.TB, tools []string, extraELFs ...string) string {
 	t.Helper()
+	if !testhome.Active() {
+		return BuildRootfs(t, tools, extraELFs...)
+	}
 	key := cacheKey(tools, extraELFs)
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
@@ -66,6 +73,7 @@ func SharedRootfs(t testing.TB, tools []string, extraELFs ...string) string {
 			t.Fatalf("imagetest: create cache base: %v", err)
 		}
 		cacheBase = base
+		testhome.OnExit(Cleanup)
 	}
 	dir := filepath.Join(cacheBase, "r-"+shortKey(key))
 	if err := buildRootfsInto(dir, tools, extraELFs); err != nil {

@@ -29,6 +29,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
@@ -49,11 +50,7 @@ func TestSupervisorProcessWallServiceRulesAndMintedSecretLive(t *testing.T) {
 	)
 
 	tmp := t.TempDir()
-	runDir, err := os.MkdirTemp("", "sr-run-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
+	runDir := testhome.TempDir(t, "sr")
 	t.Setenv("HOME", tmp)
 	t.Setenv("XDG_RUNTIME_DIR", runDir)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
@@ -248,7 +245,9 @@ func TestSupervisorProcessWallServiceRulesAndMintedSecretLive(t *testing.T) {
 
 	sb := NewProcessSandbox(sessID, helperBin, m)
 	supDone := make(chan error, 1)
+	supClosed := make(chan struct{})
 	go func() {
+		defer close(supClosed)
 		supDone <- RunWith(sessID, sb, Options{
 			HeartbeatTimeout: 10 * time.Second,
 			TickInterval:     200 * time.Millisecond,
@@ -257,6 +256,20 @@ func TestSupervisorProcessWallServiceRulesAndMintedSecretLive(t *testing.T) {
 			EgressStarter:    egressStarter,
 		})
 	}()
+	t.Cleanup(func() {
+		select {
+		case <-supClosed:
+			return
+		default:
+		}
+		_, _ = host.HolderRequest(sessID, "kill", nil, 3*time.Second)
+		select {
+		case <-supClosed:
+		case <-time.After(6 * time.Second):
+			_ = sb.Kill()
+			<-supClosed
+		}
+	})
 
 	var conn net.Conn
 	deadline := time.Now().Add(15 * time.Second)

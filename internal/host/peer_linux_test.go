@@ -20,11 +20,7 @@ import (
 // with its path.
 func peerListener(t *testing.T) (net.Listener, string) {
 	t.Helper()
-	dir, err := testhome.ShortTempDir("peer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testhome.TempDir(t, "peer")
 	sock := filepath.Join(dir, "s.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

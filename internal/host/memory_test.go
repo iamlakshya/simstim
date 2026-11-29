@@ -15,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 // meminfo is a /proc/meminfo for a host with total bytes of memory and no
@@ -167,11 +168,7 @@ func TestLimitSessions(t *testing.T) {
 // slice's. Once the holder runs, the start writes nothing to its log.
 func TestHolderStarted(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	run, err := os.MkdirTemp("", "rt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(run) })
+	run := testhome.TempDir(t, "rt")
 	t.Setenv("XDG_RUNTIME_DIR", run)
 	// warned writes the slice's warning, as the start does before the
 	// holder, and returns the offset from which the holder writes.

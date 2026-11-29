@@ -242,11 +242,7 @@ func TestTheHookSocketFitsWhereTheSessionSocketFits(t *testing.T) {
 	alertHome(t)
 	most := len(syscall.RawSockaddrUnix{}.Path) - 1 // 107 on Linux, 103 on macOS
 	id := NewID()
-	base, err := testhome.ShortTempDir("sl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := testhome.TempDir(t, "sl")
 	tail := len("/" + brand.Name + "/s/" + id + ".sock")
 	runtime := filepath.Join(base, strings.Repeat("r", most-tail-len(base)-1))
 	if err := os.Mkdir(runtime, 0o700); err != nil {
@@ -514,11 +510,7 @@ func TestCgroupNamespacesEACCESFallback(t *testing.T) {
 	t.Cleanup(func() { selfCgroupRequired = oldReq })
 
 	// Stand-in for /run/user/<uid>/systemd/private.
-	sockDir, err := testhome.ShortTempDir("mgr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockDir := testhome.TempDir(t, "mgr")
 	sockPath := filepath.Join(sockDir, "private")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {

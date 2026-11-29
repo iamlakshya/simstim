@@ -22,6 +22,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
@@ -42,11 +43,7 @@ func TestProcessWallShellExecMultiSessionAndKeep(t *testing.T) {
 	}
 
 	tmp := t.TempDir()
-	runDir, err := os.MkdirTemp("", "sp-run-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
+	runDir := testhome.TempDir(t, "sp")
 	t.Setenv("HOME", tmp)
 	t.Setenv("XDG_RUNTIME_DIR", runDir)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
@@ -118,7 +115,9 @@ func TestProcessWallShellExecMultiSessionAndKeep(t *testing.T) {
 		}
 		sb := NewProcessSandbox(primaryID, helperBin, m)
 		done := make(chan error, 1)
+		closed := make(chan struct{})
 		go func() {
+			defer close(closed)
 			done <- RunWith(primaryID, sb, Options{
 				HeartbeatTimeout: 10 * time.Second,
 				TickInterval:     200 * time.Millisecond,
@@ -128,15 +127,16 @@ func TestProcessWallShellExecMultiSessionAndKeep(t *testing.T) {
 		}()
 		t.Cleanup(func() {
 			select {
-			case <-done:
+			case <-closed:
 				return
 			default:
 			}
 			_, _ = host.HolderRequest(primaryID, "stop", nil, 2*time.Second)
 			select {
-			case <-done:
+			case <-closed:
 			case <-time.After(6 * time.Second):
 				_ = sb.Kill()
+				<-closed
 			}
 		})
 		deadline := time.Now().Add(15 * time.Second)

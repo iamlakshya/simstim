@@ -12,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestAllAgentStateDirsAndKeepValidation(t *testing.T) {
@@ -35,7 +36,7 @@ func TestAllAgentStateDirsAndKeepValidation(t *testing.T) {
 func TestSandboxStopDeleteAndResumeArgvCommand(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 
 	now := time.Now().UTC()
@@ -120,7 +121,7 @@ func TestSandboxStopDeleteAndResumeArgvCommand(t *testing.T) {
 func TestStartDeferredRefusesChildSession(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 
 	now := time.Now().UTC()

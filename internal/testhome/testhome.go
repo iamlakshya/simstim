@@ -72,14 +72,14 @@ func Isolate() (func(), error) {
 		return nil, fmt.Errorf("make a home for the tests: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(root, marker), nil, 0o600); err != nil {
-		_ = os.RemoveAll(root)
+		_ = RemoveAll(root)
 		return nil, fmt.Errorf("make a home for the tests: %w", err)
 	}
 	// The runtime folder is made now: it counts only when it is there.
 	home, run := filepath.Join(root, "home"), filepath.Join(root, "run")
 	for _, d := range []string{home, run} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
-			_ = os.RemoveAll(root)
+			_ = RemoveAll(root)
 			return nil, fmt.Errorf("make a home for the tests: %w", err)
 		}
 	}
@@ -96,15 +96,19 @@ func Isolate() (func(), error) {
 	maps.Copy(set, keep)
 	for k, v := range set {
 		if err := os.Setenv(k, v); err != nil {
-			_ = os.RemoveAll(root)
+			_ = RemoveAll(root)
 			return nil, fmt.Errorf("make a home for the tests: %w", err)
 		}
 	}
 	if err := isolateSearchPaths(root); err != nil {
-		_ = os.RemoveAll(root)
+		_ = RemoveAll(root)
 		return nil, err
 	}
-	return func() { _ = os.RemoveAll(root) }, nil
+	setActive(true)
+	return func() {
+		runExitHooks()
+		_ = RemoveAll(root)
+	}, nil
 }
 
 func isolateSearchPaths(root string) error {
@@ -224,10 +228,13 @@ func goFolders() map[string]string {
 // way for /tmp. Windows has no such limit.
 func tempDir() (string, error) { return tempDirIn("", "/tmp", "th") }
 
-// ShortTempDir makes a new temporary folder, named prefix and a number,
+// ShortTempDir makes a new temporary folder, named prefix and a random suffix,
 // with a path short enough for the sockets that a test makes in it, as the
-// tests' home has (maxRoot). The caller removes it.
-func ShortTempDir(prefix string) (string, error) { return tempDirIn("", "/tmp", prefix) }
+// tests' home has (maxRoot). Prefer TempDir in tests so cleanup restores
+// write permissions before removing the folder.
+func ShortTempDir(prefix string) (string, error) {
+	return tempDirIn("", "/tmp", strings.TrimSuffix(prefix, "*"))
+}
 
 // tempDirIn makes the folder in base, or else in short. It measures the
 // path with its symlinks resolved, as it returns it: /tmp on macOS is

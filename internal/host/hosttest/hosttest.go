@@ -30,7 +30,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
-	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/image/imagetest"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supervisor"
@@ -161,7 +160,6 @@ func New(t testing.TB) *Host {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(h.Home, ".local", "share"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(h.Home, ".local", "state"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(h.Home, ".cache"))
-	t.Cleanup(func() { _ = image.RemoveTree(filepath.Join(h.Home, ".local", "share")) })
 	t.Setenv("XDG_RUNTIME_DIR", run)
 	// No systemd user manager can be reached from here, so holders start
 	// as detached processes.
@@ -237,12 +235,7 @@ func systemPath() string {
 // must fit in about 100 bytes, and t.TempDir's names are long.
 func shortTempDir(t testing.TB) string {
 	t.Helper()
-	dir, err := testhome.ShortTempDir("ht")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return testhome.TempDir(t, "ht")
 }
 
 // Install puts a copy of the test binary where the client installs the

@@ -190,10 +190,5 @@ func TestLocalChecks(t *testing.T) {
 // shortDir is a folder with a path short enough for sockets on macOS.
 func shortDir(t *testing.T) string {
 	t.Helper()
-	dir, err := testhome.ShortTempDir("fx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return testhome.TempDir(t, "fx")
 }

@@ -97,22 +97,22 @@ mirror-vmm arch="all":
 
 # Unit tests with the race detector.
 test:
-    go test -race -count=1 ./...
-    LINK_TEST_PIPE=1 go test -race -count=1 ./internal/link
-    guest/kernel/test-check-config.sh
-    go run ./cmd/supply check-lock --lock guest/supply.lock
-    scripts/test-repro.sh
-    python3 scripts/test-scorecard-check.py
-    python3 test/e2e/test_sandbox_hosts.py
-    python3 test/e2e/test_session_sockets.py
-    python3 scripts/test-pins-watch.py
-    python3 scripts/test-setup.py
-    python3 scripts/test-bench-pattern.py
-    scripts/test-verify-tag.sh
-    python3 test/e2e/test_host_git.py
-    python3 test/e2e/test_microvm_conformance.py
-    python3 scripts/test-check-llms-txt.py
-    python3 scripts/test-test-docs-commands.py
+    scripts/with-clean-tmp.sh go test -race -count=1 ./...
+    LINK_TEST_PIPE=1 scripts/with-clean-tmp.sh go test -race -count=1 ./internal/link
+    scripts/with-clean-tmp.sh guest/kernel/test-check-config.sh
+    scripts/with-clean-tmp.sh go run ./cmd/supply check-lock --lock guest/supply.lock
+    scripts/with-clean-tmp.sh scripts/test-repro.sh
+    scripts/with-clean-tmp.sh python3 scripts/test-scorecard-check.py
+    scripts/with-clean-tmp.sh python3 test/e2e/test_sandbox_hosts.py
+    scripts/with-clean-tmp.sh python3 test/e2e/test_session_sockets.py
+    scripts/with-clean-tmp.sh python3 scripts/test-pins-watch.py
+    scripts/with-clean-tmp.sh python3 scripts/test-setup.py
+    scripts/with-clean-tmp.sh python3 scripts/test-bench-pattern.py
+    scripts/with-clean-tmp.sh scripts/test-verify-tag.sh
+    scripts/with-clean-tmp.sh python3 test/e2e/test_host_git.py
+    scripts/with-clean-tmp.sh python3 test/e2e/test_microvm_conformance.py
+    scripts/with-clean-tmp.sh python3 scripts/test-check-llms-txt.py
+    scripts/with-clean-tmp.sh python3 scripts/test-test-docs-commands.py
 
 # The unit tests' coverage of internal/ without the launcher, counted across packages (the bar is 70 %).
 cover:

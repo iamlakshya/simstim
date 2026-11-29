@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
@@ -241,16 +242,11 @@ func TestBuildToolsImageDeterministic(t *testing.T) {
 	}
 }
 
-// shortSockDir creates a short temporary directory under /tmp so Unix domain
-// socket paths stay well below macOS's 104-byte sun_path limit.
+// shortSockDir creates a short temporary directory so Unix domain socket paths
+// stay well below macOS's 104-byte sun_path limit.
 func shortSockDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "chv-*")
-	if err != nil {
-		t.Fatalf("create short socket dir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return testhome.TempDir(t, "chv")
 }
 
 func TestDialVsockHandshakeAndRetry(t *testing.T) {

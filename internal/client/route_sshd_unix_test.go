@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 // TestReverseTunnelRecipeRejectsCommandAndUnixSocket exercises the hardened
@@ -40,12 +42,8 @@ func TestReverseTunnelRecipeRejectsCommandAndUnixSocket(t *testing.T) {
 		t.Skipf("cannot resolve current user: %v", err)
 	}
 
-	// Use a short directory under /tmp so Unix socket paths fit sun_path.
-	dir, err := os.MkdirTemp("", "rtun-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	// Use a short directory so Unix socket paths fit sun_path.
+	dir := testhome.TempDir(t, "rtun")
 
 	hostKey := filepath.Join(dir, "host_ed25519")
 	clientKey := filepath.Join(dir, "client_ed25519")

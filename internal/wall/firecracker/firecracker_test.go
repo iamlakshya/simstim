@@ -27,6 +27,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
@@ -360,12 +361,8 @@ func TestResolveRuntimeBundleForHelperMatchesUpgradedHelper(t *testing.T) {
 }
 
 func TestClientGetInstanceInfoAndSendCtrlAltDel(t *testing.T) {
-	// Short socket path under /tmp for macOS sun_path length compatibility.
-	tmp, err := os.MkdirTemp("/tmp", "fc-api-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	// Short socket path for macOS sun_path length compatibility.
+	tmp := testhome.TempDir(t, "fc")
 	sock := filepath.Join(tmp, "fc.sock")
 
 	ln, err := net.Listen("unix", sock)
@@ -480,11 +477,7 @@ func TestSandboxFakeVMMLifecycle(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("fake POSIX shell VMM test runs on Linux")
 	}
-	tmp, err := os.MkdirTemp("/tmp", "fc-sb-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	tmp := testhome.TempDir(t, "fc")
 
 	argsFile := filepath.Join(tmp, "vmm.args")
 	vsockPath := filepath.Join(tmp, "v.sock")

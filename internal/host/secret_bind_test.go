@@ -12,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestResolveProcessSecrets(t *testing.T) {
@@ -258,7 +259,7 @@ func TestStartDeferredRecomputesSubscriptionAuth(t *testing.T) {
 			tmpHome := t.TempDir()
 			t.Setenv("HOME", tmpHome)
 			t.Setenv("XDG_STATE_HOME", filepath.Join(tmpHome, "state"))
-			t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmpHome, "run"))
+			t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 			if hostAuth {
 				codexDir := filepath.Join(tmpHome, ".codex")
 				if err := os.MkdirAll(codexDir, 0o700); err != nil {

@@ -29,6 +29,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -574,13 +575,9 @@ func TestSupervisorSSHKeyEndToEndGitPush(t *testing.T) {
 	t.Logf("OpenSSH version: %s", sshVer)
 
 	// Short path for Unix sockets (macOS 104-byte sun_path limit).
-	tmp, err := os.MkdirTemp("/tmp", "sshk-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	tmp := testhome.TempDir(t, "sk")
 	t.Setenv("HOME", tmp)
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 
 	helperBin := filepath.Join(tmp, "bin", brand.HostBinary)
