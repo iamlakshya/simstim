@@ -384,7 +384,7 @@ func (e *Engine) CheckServiceRequest(host string, port int, method, canonPath st
 	if _, lifted := matchScopedHTTPRule(s.allows, normHost, port, m, canonPath); lifted {
 		return ServiceDecision{Allowed: true}
 	}
-	if _, lifted := matchScopedHTTPRule(s.grants, normHost, port, m, canonPath); lifted {
+	if _, lifted := matchScopedHTTPRuleAt(s.grants, normHost, port, m, canonPath, e.now()); lifted {
 		return ServiceDecision{Allowed: true}
 	}
 

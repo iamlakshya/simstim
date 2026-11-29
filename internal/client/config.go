@@ -45,10 +45,20 @@ type Host struct {
 	// required for sandbox SSH keys unless `on_hosts` names the host,
 	// shown in `host show` and changed with `host set <host> trusted=true`).
 	Trusted bool `toml:"trusted,omitempty" json:"-"`
+	// Repos sets the default folder on this host where repositories live, such
+	// as "~/src".
+	Repos string `toml:"repos,omitempty" json:"-"`
 	// Sandbox holds per-host defaults for session sizes, environment variables,
 	// laptop copies and kept caches. Host settings win over config.toml's
 	// [sandbox] table, and command-line flags win over both.
 	Sandbox *HostSandbox `toml:"sandbox,omitempty" json:"-"`
+	// Network holds per-host network policy overrides ([host.network]).
+	Network *PolicyNetwork `toml:"network,omitempty" json:"-"`
+	// Classifier holds per-host classifier overrides ([host.classifier]).
+	Classifier *ClassifierSettings `toml:"classifier,omitempty" json:"-"`
+	// Lock holds host-level locked values and denies ([host.lock]) that no
+	// narrower layer may override.
+	Lock *LockSettings `toml:"lock,omitempty" json:"-"`
 }
 
 // Settings are the user's preferences, from config.toml. The comments on its
@@ -200,6 +210,20 @@ type Settings struct {
 		// walled session's own SSH agent serves without placing the keys in
 		// the sandbox. A narrower layer drops an inherited key with "!NAME".
 		SSHKeys []string `toml:"ssh_keys"`
+		// Push allows walled sessions to push to their own branches on origin.
+		Push bool `toml:"push"`
+		// Mounts lists extra host folders mounted into sandboxes (additive
+		// across layers; prefix "!" to drop an inherited mount).
+		Mounts []string `toml:"mounts"`
+		// Secrets lists secret names from [secrets] passed to sessions
+		// (additive across layers; prefix "!" to drop).
+		Secrets []string `toml:"secrets"`
+		// Include lists repository files copied into a clone at seed time
+		// (additive across layers; prefix "!" to drop).
+		Include []string `toml:"include"`
+		// Host is only allowed inside [repos."<origin>"] sections; setting it
+		// at the top level is rejected by config check with layer_key.
+		Host []string `toml:"host"`
 	} `toml:"sandbox"`
 	// Network holds defaults for sandbox network policy.
 	Network struct {
@@ -245,6 +269,11 @@ type Settings struct {
 		// session to non-model hosts, such as "16M". "0" turns the cap off.
 		UploadBudget string `toml:"upload_budget"`
 	} `toml:"network"`
+	// Classifier holds defaults for automated destination classification.
+	Classifier ClassifierSettings `toml:"classifier"`
+	// Lock holds locked values and denies ([lock]) that no narrower layer may
+	// override; attempts fail with policy_locked.
+	Lock *LockSettings `toml:"lock"`
 	// Profiles holds named [profiles.<name>] tables with sandbox and network
 	// overrides picked by --profile or sandbox.profile.
 	Profiles map[string]PolicyLayer `toml:"profiles"`
@@ -425,28 +454,4 @@ func lockedSaveHosts(ctx context.Context, hosts []Host) error {
 	}
 	cleanup = false
 	return nil
-}
-
-// SaveHost adds h to the saved hosts, or replaces the host of the same
-// name, through lockedSaveHosts: nothing once ctx has ended.
-func SaveHost(ctx context.Context, h Host) error {
-	if err := ctx.Err(); err != nil {
-		return stoppedBefore("save the hosts", err)
-	}
-	unlock, err := lockHostsFile(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	hosts, err := LoadHosts()
-	if err != nil {
-		return err
-	}
-	for i := range hosts {
-		if hosts[i].Name == h.Name {
-			hosts[i] = h
-			return lockedSaveHosts(ctx, hosts)
-		}
-	}
-	return lockedSaveHosts(ctx, append(hosts, h))
 }

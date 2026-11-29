@@ -14,7 +14,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -127,10 +126,11 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	if repoName == "" && wsHost != "" {
 		repoName = detectHostRepoOrigin(wsHost)
 	}
-	preset := string(egress.PresetOpen)
-	if ws.preset != "" {
-		preset = ws.preset
+	rpol, err := resolveWalledPolicy(a, name, kind, ws)
+	if err != nil {
+		return nil, err
 	}
+	preset := rpol.preset
 	now := time.Now().UTC()
 	m := &Manifest{
 		Schema: 1, ID: id, Name: name, CreatedAt: now, HostVersion: version.Version,
@@ -149,6 +149,9 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			PlatformDigest: imgRec.PlatformDigest,
 			RootHash:       imgRec.RootHash,
 		},
+		Layers:       rpol.layers,
+		Policy:       rpol.policy,
+		RepoSections: slices.Clone(a.RepoSections),
 		Wall: &WallRecord{
 			Level:            level,
 			Driver:           driver,
@@ -165,11 +168,11 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			CacheDirs:        cacheDirs,
 			ExtraRO:          extraRO,
 			At:               now,
-			PolicyTOML:       buildSessionPolicyTOML(preset, ws),
-			PackageManagers:  ws.pkgLevel,
-			MinReleaseAge:    ws.minAge,
-			ModelBudget:      ws.modelBudget,
-			UploadBudget:     ws.uploadBudget,
+			PolicyTOML:       rpol.policyTOML,
+			PackageManagers:  rpol.pkgLevel,
+			MinReleaseAge:    rpol.minAge,
+			ModelBudget:      rpol.modelBudget,
+			UploadBudget:     rpol.uploadBudget,
 			SandboxEnv:       filterSandboxEnv(a.Env, a.SandboxEnv),
 			BoundSecrets:     boundSecrets,
 			ExposedSecrets:   exposedSecrets,
@@ -179,10 +182,10 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			ImageRef:         a.Image,
 			Keep:             keepFiles,
 			Shell:            strings.TrimSpace(a.Shell),
-			NetworkLAN:       ws.lan,
-			Unknown:          ws.unknown,
-			Hold:             ws.hold,
-			AskOpen:          ws.askOpen,
+			NetworkLAN:       rpol.lan,
+			Unknown:          rpol.unknown,
+			Hold:             rpol.hold,
+			AskOpen:          rpol.askOpen,
 			Profile:          strings.TrimSpace(a.Profile),
 			Repo:             repoName,
 		},
@@ -193,8 +196,8 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 		RemoveWaitAttach: a.RemoveWaitAttach,
 	}
 	m.Limits.MaxRunSeconds = a.MaxRunSeconds
-	if ws.modelBudget > 0 {
-		m.Usage = &api.SessionUsage{Budget: ws.modelBudget}
+	if rpol.modelBudget > 0 {
+		m.Usage = &api.SessionUsage{Budget: rpol.modelBudget}
 	}
 	m.Git = gi
 	if gi != nil && gi.BaseSHA != "" {

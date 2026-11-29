@@ -23,6 +23,8 @@ simstim policy rm paste.example.net --all
 | Flag | What it does |
 | --- | --- |
 | `--all` | remove from [network] in config.toml |
+| `--dry-run` | show what would be removed without writing or sending it |
+| `--host <string>` | remove from [host.network] in hosts.toml |
 | `--in <string>` | remove from this running session |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--profile <string>` | remove from [profiles.&lt;name&gt;] in config.toml |

@@ -1,0 +1,65 @@
+package client
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+
+	"github.com/iamlakshya/simstim/internal/brand"
+)
+
+// SaveHost adds h to the saved hosts, or replaces the host of the same
+// name, through lockedSaveHosts: nothing once ctx has ended.
+func SaveHost(ctx context.Context, h Host) error {
+	if err := ctx.Err(); err != nil {
+		return stoppedBefore("save the hosts", err)
+	}
+	unlock, err := lockHostsFile(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	hosts, err := LoadHosts()
+	if err != nil {
+		return err
+	}
+	for i := range hosts {
+		if hosts[i].Name == h.Name {
+			hosts[i] = h
+			return lockedSaveHosts(ctx, hosts)
+		}
+	}
+	return lockedSaveHosts(ctx, append(hosts, h))
+}
+
+// FindHost returns the saved host with the given name.
+func FindHost(name string) (Host, error) {
+	hosts, err := LoadHosts()
+	if err != nil {
+		return Host{}, err
+	}
+	for _, h := range hosts {
+		if h.Name == name {
+			return h, nil
+		}
+	}
+	names := make([]string, len(hosts))
+	for i, h := range hosts {
+		names[i] = h.Name
+	}
+	// A name that can name a host is safe to repeat in a command. Another
+	// one, with a space, a ; or a leading dash, is not.
+	hint := fmt.Sprintf("%s host add %s", brand.Name, name)
+	if !ValidHostName(name) {
+		hint = fmt.Sprintf("Name one of the hosts that %s host ls lists.", brand.Name)
+	}
+	return Host{}, &UnknownNameError{
+		UserError: &UserError{Msg: fmt.Sprintf("no host named %q", name), Hint: hint, Code: "host_not_found", Kind: KindNotFound},
+		Name:      name, Known: names,
+	}
+}
+
+var hostNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+
+// ValidHostName reports whether n can name a host.
+func ValidHostName(n string) bool { return hostNameRE.MatchString(n) }

@@ -51,6 +51,7 @@ simstim attach my-vps/auth-fix      # go back to a session
 | --- | --- |
 | [`policy`](policy.md) | Read and change sandbox policy at any layer |
 | [`policy allow`](policy_allow.md) | Add an allow rule at one policy layer |
+| [`policy check`](policy_check.md) | Show which rule and layer decide a target |
 | [`policy deny`](policy_deny.md) | Add a deny rule at one policy layer |
 | [`policy log`](policy_log.md) | Show policy decisions from a session's trusted audit log |
 | [`policy ls`](policy_ls.md) | Show the merged policy and each value's layer |

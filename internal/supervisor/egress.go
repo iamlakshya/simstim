@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
@@ -43,19 +44,24 @@ func (s *Supervisor) initEgress() error {
 	policyTOML := ""
 	dnsMode := egress.DNSMode("")
 	if s.m.Wall != nil {
-		policyTOML = s.m.Wall.PolicyTOML
-		if policyTOML == "" && (s.m.Wall.Preset != "" || s.m.Wall.NetworkLAN != nil) {
-			if s.m.Wall.Preset != "" {
-				policyTOML += fmt.Sprintf("[sandbox]\npreset = %q\n", s.m.Wall.Preset)
-			}
-			if s.m.Wall.NetworkLAN != nil {
-				policyTOML += fmt.Sprintf("[network]\nlan = %t\n", *s.m.Wall.NetworkLAN)
+		if len(s.m.Layers) > 0 {
+			policyTOML = host.RebuildPolicyTOML(s.m)
+		} else {
+			policyTOML = s.m.Wall.PolicyTOML
+			if policyTOML == "" && (s.m.Wall.Preset != "" || s.m.Wall.NetworkLAN != nil) {
+				if s.m.Wall.Preset != "" {
+					policyTOML += fmt.Sprintf("[sandbox]\npreset = %q\n", s.m.Wall.Preset)
+				}
+				if s.m.Wall.NetworkLAN != nil {
+					policyTOML += fmt.Sprintf("[network]\nlan = %t\n", *s.m.Wall.NetworkLAN)
+				}
 			}
 		}
 		if isMicroVMDriver(s.m.Wall.Driver) {
 			dnsMode = egress.DNSModeSynthetic
 		}
 	}
+	layersCopy := s.m.Layers
 	s.mu.Unlock()
 	args := egress.StartArgs{
 		Session:       sessionLabel,
@@ -79,6 +85,7 @@ func (s *Supervisor) initEgress() error {
 	s.egress = client
 	s.egress.SetHoldSink(s.handleHoldState)
 	s.egressStop = stopFn
+	replayTimedSessionGrants(ctx, s.egress, layersCopy)
 	for _, extra := range s.m.Wall.ExtraAgents {
 		s.allowAgentEgress(ctx, extra)
 	}

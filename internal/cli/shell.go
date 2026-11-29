@@ -174,7 +174,7 @@ func parseGrantFlagList(flag string, raw []string, hint string, opts grant.Check
 // with `new --in` (isolation spec 6.11).
 func checkInFlags(cmd *cobra.Command) error {
 	for _, flag := range []string{
-		"wall", "downgrade", "preset", "profile", "allow", "deny", "dir", "old-dir", "mkdir", "worktree", "base",
+		"wall", "downgrade", "preset", "profile", "allow", "deny", "set", "mount", "include", "dir", "old-dir", "mkdir", "worktree", "base",
 		"cpus", "memory", "memory-max", "copy", "seed", "seed-dirty",
 		"image", "keep-system", "docker", "ssh-key",
 		"setup-script", "no-setup-script", "setup", "no-setup",

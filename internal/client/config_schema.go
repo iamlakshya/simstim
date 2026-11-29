@@ -58,6 +58,14 @@ func KnownStructKeys(rootType reflect.Type, tablePath []string) []string {
 		if t.Kind() == reflect.Slice {
 			t = derefType(t.Elem())
 		}
+		if t.Kind() == reflect.Map {
+			elem := derefType(t.Elem())
+			if elem == nil || elem.Kind() != reflect.Struct {
+				return nil
+			}
+			t = elem
+			continue
+		}
 		if t.Kind() != reflect.Struct {
 			return nil
 		}

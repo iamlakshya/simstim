@@ -112,6 +112,14 @@ type Manifest struct {
 	// Held lists network destinations ("host:port") currently waiting for user
 	// approval on this session's egress process (spec 7.2 and 10.6).
 	Held []string `json:"held,omitempty"`
+	// Layers persists the ordered policy layer stack for this walled session
+	// (isolation spec 8.2, 10.7) so supervisor restarts and resume rebuild
+	// identical policy rules with their originating layers.
+	Layers []api.Layer `json:"layers,omitempty"`
+	// Policy stores the merged effective policy computed from Layers.
+	Policy *api.Policy `json:"policy,omitempty"`
+	// RepoSections records the [repos."<origin>"] sections matched at start.
+	RepoSections []string `json:"repo_sections,omitempty"`
 
 	extra map[string]json.RawMessage
 }
@@ -329,7 +337,8 @@ func (m *Manifest) UnmarshalJSON(b []byte) error {
 		"setup_hash": true, "secrets": true, "missing_secrets": true, "debug_until": true,
 		"wall": true, "guest": true, "image": true, "agents": true, "granted_ports": true, "usage": true,
 		"host_name": true, "sandbox_name": true, "copy_in": true, "copies_pending": true, "seed_repos": true,
-		"sandbox_of": true, "task": true, "seed_heads": true, "pulled": true, "remove_on_exit": true, "remove_wait_attach": true, "held": true}
+		"sandbox_of": true, "task": true, "seed_heads": true, "pulled": true, "remove_on_exit": true, "remove_wait_attach": true, "held": true,
+		"layers": true, "policy": true, "repo_sections": true}
 	for k := range all {
 		if known[k] {
 			delete(all, k)

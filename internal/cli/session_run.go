@@ -61,6 +61,20 @@ func validateNewRequest(cmd *cobra.Command, args []string, o *newOpts) (parsedNe
 	return m, nil
 }
 
+func resolveNewSessionLayers(ctx context.Context, cmd *cobra.Command, conn *client.Conn, h client.Host, rawSettings client.Settings, o newOpts, prep *preparedNewP114, effectiveFloor string) (*preparedNewLayers, error) {
+	if o.in != "" {
+		return nil, nil
+	}
+	repoOrigin := ""
+	if prep != nil && prep.seeds != nil && len(prep.seeds.Items) == 1 && prep.seeds.Items[0].Origin != "" {
+		repoOrigin = api.NormalizeRepoOrigin(prep.seeds.Items[0].Origin)
+	}
+	if repoOrigin == "" && len(rawSettings.Repos) > 0 && strings.TrimSpace(o.dir) != "" {
+		repoOrigin = resolveRemoteRepoOrigin(ctx, conn, client.RemotePath(o.dir))
+	}
+	return prepareNewLayers(cmd, h, rawSettings, o, repoOrigin, effectiveFloor)
+}
+
 func checkNewAttachMode(cmd *cobra.Command, o *newOpts, m *parsedNewMode) error {
 	if m.countMode || o.detach {
 		return nil
@@ -78,20 +92,35 @@ func checkNewAttachMode(cmd *cobra.Command, o *newOpts, m *parsedNewMode) error 
 	return attachNeedsATerminal(cmd)
 }
 
+func loadStrictSettingsPair() (client.Settings, client.Settings, error) {
+	settings, err := client.LoadSettingsStrict()
+	if err != nil {
+		return client.Settings{}, client.Settings{}, err
+	}
+	rawSettings, err := client.LoadSettingsRawStrict()
+	if err != nil {
+		return client.Settings{}, client.Settings{}, err
+	}
+	return settings, rawSettings, nil
+}
+
+type resolvedNewSession struct {
+	conn      *client.Conn
+	args      client.NewArgs
+	wallPlan  client.WallPlan
+	layerPrep *preparedNewLayers
+}
+
 func runNew(cmd *cobra.Command, args []string, o newOpts) error {
-	m, err := validateNewRequest(cmd, args, &o)
+	// A broken config.toml may hide a lock, so stop before resolving layers or
+	// secrets (isolation spec 8.2 rule 4, cli-spec 13.4).
+	settings, rawSettings, err := loadStrictSettingsPair()
 	if err != nil {
 		return err
 	}
-	settings := client.LoadSettings()
-	var wallPlan client.WallPlan
-	wallResolved := o.in != ""
-	if !wallResolved && (m.wallLevel == "plain" || strings.TrimSpace(m.host.WallFloor) != "") {
-		wallPlan, err = client.ResolveWall(m.host, settings, m.wallLevel, o.downgrade, nil)
-		if err != nil {
-			return err
-		}
-		wallResolved = true
+	m, err := validateNewRequest(cmd, args, &o)
+	if err != nil {
+		return err
 	}
 	var prep *preparedNewP114
 	if o.in == "" {
@@ -101,66 +130,11 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 		}
 		defer prep.cleanup()
 	}
-	var sshKeyNames []string
-	var values map[string]api.Secret
-	var secretBinds map[string]api.SecretBind
-	if wallResolved {
-		// Fetch the secrets first: a password manager may want a touch,
-		// and a failing command should not cost a connection.
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, &m.host, nil, o, wallPlan.Level)
-		if err != nil {
-			return err
-		}
-	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
-	conn, err := client.Dial(ctx, m.host, true)
+	res, err := dialAndPrepareNew(cmd, settings, rawSettings, &m, o, prep)
 	if err != nil {
-		cancel()
 		return err
 	}
-	if !wallResolved {
-		wallPlan, err = client.ResolveWall(m.host, settings, m.wallLevel, o.downgrade, func() (wall.Level, error) {
-			return probeConnWallFloor(ctx, conn)
-		})
-		if err != nil {
-			cancel()
-			conn.Close()
-			return err
-		}
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, &m.host, conn, o, wallPlan.Level)
-		if err != nil {
-			cancel()
-			conn.Close()
-			return err
-		}
-	}
-	printWallNotices(cmd, wallPlan)
-	cols, rows := termSize()
-	a := client.TerminalArgs(client.NewArgs{
-		Agent: o.agent, Cwd: client.RemotePath(o.dir), MakeFolder: o.mkdir, Name: o.name,
-		Worktree: o.worktree, Base: o.base, Inline: o.inline,
-		Secrets: values, SecretBinds: secretBinds, ExposedSecrets: o.expose, SSHKeys: sshKeyNames,
-		Wall: wallPlan.Level, Downgrade: wallPlan.Downgraded,
-		WallFloor: wallPlan.Floor, DowngradedFrom: wallPlan.DowngradedFrom,
-		Preset: o.preset, Profile: o.profile, NetworkAllow: o.allow, NetworkDeny: o.deny,
-		Image: o.image, KeepSystem: o.keepSystem, Docker: o.docker, Task: o.task,
-		RemoveOnExit:     o.rm,
-		RemoveWaitAttach: o.rm && !o.detach && !m.countMode && !m.nonTTYExec,
-	}, cols, rows)
-	if len(m.userArgv) > 0 {
-		a.Argv = m.userArgv
-	}
-	if o.in != "" {
-		if ierr := applyNewIn(ctx, cmd, conn, m.host.Name, o.in, &a); ierr != nil {
-			cancel()
-			conn.Close()
-			return ierr
-		}
-	}
-	if o.setup || o.noSetup {
-		a.Setup = setupValue(o.setup)
-	}
-	cancel()
+	conn, a := res.conn, res.args
 
 	if m.countMode {
 		defer conn.Close()
@@ -181,7 +155,94 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 	return finishNewSingle(cmd, m.host, s, o)
 }
 
+func dialAndPrepareNew(cmd *cobra.Command, settings, rawSettings client.Settings, m *parsedNewMode, o newOpts, prep *preparedNewP114) (*resolvedNewSession, error) {
+	askedWall := m.wallLevel
+	if earlyWall, ewErr := earlyWallFromLayers(m.host, rawSettings, o, prep); ewErr != nil {
+		return nil, ewErr
+	} else if askedWall == "" && earlyWall != "" {
+		askedWall = earlyWall
+	}
+	var wallPlan client.WallPlan
+	wallResolved := o.in != ""
+	if !wallResolved && (askedWall == "plain" || strings.TrimSpace(m.host.WallFloor) != "") {
+		var err error
+		wallPlan, err = client.ResolveWall(m.host, settings, askedWall, o.downgrade, nil)
+		if err != nil {
+			return nil, err
+		}
+		wallResolved = true
+	}
+	var sshKeyNames []string
+	var values map[string]api.Secret
+	var secretBinds map[string]api.SecretBind
+	if wallResolved {
+		// Fetch the secrets first: a password manager may want a touch,
+		// and a failing command should not cost a connection.
+		var err error
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd.Context(), cmd, settings, &m.host, nil, o, wallPlan.Level)
+		if err != nil {
+			return nil, err
+		}
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+	defer cancel()
+	conn, err := client.Dial(ctx, m.host, true)
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (*resolvedNewSession, error) {
+		conn.Close()
+		return nil, err
+	}
+	if !wallResolved {
+		wallPlan, err = client.ResolveWall(m.host, settings, askedWall, o.downgrade, func() (wall.Level, error) {
+			return probeConnWallFloor(ctx, conn)
+		})
+		if err != nil {
+			return fail(err)
+		}
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(ctx, cmd, settings, &m.host, conn, o, wallPlan.Level)
+		if err != nil {
+			return fail(err)
+		}
+	}
+	printWallNotices(cmd, wallPlan)
+	layerPrep, err := resolveNewSessionLayers(ctx, cmd, conn, m.host, rawSettings, o, prep, wallPlan.Floor)
+	if err != nil {
+		return fail(err)
+	}
+	if err := reconcileNewLayers(ctx, cmd, conn, &m.host, settings, o, &wallPlan, prep, layerPrep, &sshKeyNames, &values, &secretBinds); err != nil {
+		return fail(err)
+	}
+	cols, rows := termSize()
+	a := client.TerminalArgs(client.NewArgs{
+		Agent: o.agent, Cwd: client.RemotePath(o.dir), MakeFolder: o.mkdir, Name: o.name,
+		Worktree: o.worktree, Base: o.base, Inline: o.inline,
+		Secrets: values, SecretBinds: secretBinds, ExposedSecrets: o.expose, SSHKeys: sshKeyNames,
+		Wall: wallPlan.Level, Downgrade: wallPlan.Downgraded,
+		WallFloor: wallPlan.Floor, DowngradedFrom: wallPlan.DowngradedFrom,
+		Preset: o.preset, Profile: o.profile, NetworkAllow: o.allow, NetworkDeny: o.deny,
+		Image: o.image, KeepSystem: o.keepSystem, Docker: o.docker, Task: o.task,
+		RemoveOnExit:     o.rm,
+		RemoveWaitAttach: o.rm && !o.detach && !m.countMode && !m.nonTTYExec,
+	}, cols, rows)
+	applyMergedPolicyToNewArgs(&a, layerPrep)
+	if len(m.userArgv) > 0 {
+		a.Argv = m.userArgv
+	}
+	if o.in != "" {
+		if ierr := applyNewIn(ctx, cmd, conn, m.host.Name, o.in, &a); ierr != nil {
+			return fail(ierr)
+		}
+	}
+	if o.setup || o.noSetup {
+		a.Setup = setupValue(o.setup)
+	}
+	return &resolvedNewSession{conn: conn, args: a, wallPlan: wallPlan, layerPrep: layerPrep}, nil
+}
+
 func resolveNewSecrets(
+	ctx context.Context,
 	cmd *cobra.Command,
 	settings client.Settings,
 	h *client.Host,
@@ -196,7 +257,7 @@ func resolveNewSecrets(
 	if err := client.CheckSecretsDefined(settings, secretNames); err != nil {
 		return nil, nil, nil, err
 	}
-	sshKeyNames, values, err := fetchNewSecretsAndSSHKeys(cmd, settings, h, conn, wallLevel, o.in, secretNames, o.sshKeys)
+	sshKeyNames, values, err := fetchNewSecretsAndSSHKeys(ctx, cmd, settings, h, conn, wallLevel, o.in, secretNames, o.sshKeys)
 	if err != nil {
 		return nil, nil, nil, err
 	}

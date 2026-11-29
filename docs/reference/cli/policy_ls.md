@@ -15,13 +15,15 @@ simstim policy ls [flags]
 ```sh
 simstim policy ls --in my-vps/auth-fix
 simstim policy ls --in my-vps/auth-fix --json
-simstim policy ls --profile untrusted
+simstim policy ls --host my-vps --repo . --profile untrusted
 ```
 
 ## Flags
 
 | Flag | What it does |
 | --- | --- |
+| `--all` | show the top-level config.toml layer |
+| `--host <string>` | include a host layer from hosts.toml |
 | `--in <string>` | show the live policy and held requests of this session |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--profile <string>` | include a [profiles.&lt;name&gt;] layer from config.toml |

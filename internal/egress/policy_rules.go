@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -284,14 +283,24 @@ func (e *Engine) SnapshotRules() []api.PolicyRule {
 	e.mu.Unlock()
 
 	out := make([]api.PolicyRule, 0, len(s.locks)+len(s.denies)+len(s.allows)+len(s.grants)+len(onceCopy)+len(s.agentRules)+len(s.presetList))
+	now := e.now()
 	addList := func(list []rule, action, layer string, removable bool) {
 		for _, r := range list {
+			if !r.isActive(now) {
+				continue
+			}
+			var exp *time.Time
+			if !r.expiresAt.IsZero() {
+				t := r.expiresAt
+				exp = &t
+			}
 			out = append(out, api.PolicyRule{
 				ID:        ruleID(layer, action, r.raw),
 				Action:    action,
 				Door:      api.DefaultPolicyDoor,
 				Target:    r.raw,
 				Layer:     layer,
+				ExpiresAt: exp,
 				Removable: removable,
 			})
 		}
@@ -374,59 +383,4 @@ func formatHostPortTarget(host string, port int) string {
 		return host
 	}
 	return net.JoinHostPort(host, strconv.Itoa(port))
-}
-
-// AllowExplicitIP reports whether addr was explicitly granted by IP or CIDR in
-// the session policy (and is not denied by a lock or deny rule).
-func (e *Engine) AllowExplicitIP(addr netip.Addr, port int) bool {
-	if !addr.IsValid() {
-		return false
-	}
-	clean := addr.WithZone("").Unmap()
-	host := clean.String()
-	s := e.snap.Load()
-	if _, ok := matchWholeHostRule(s.locks, host, port); ok {
-		return false
-	}
-	if _, ok := matchWholeHostRule(s.denies, host, port); ok {
-		return false
-	}
-	for _, list := range [][]rule{s.allows, s.grants} {
-		for _, r := range list {
-			if r.explicitIP && r.matches(host, port) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// LAN reports the configured network.lan boolean (default true).
-func (e *Engine) LAN() bool {
-	return e.snap.Load().lan
-}
-
-// AllowsLAN reports whether private LAN ranges (10/8, 172.16/12, 192.168/16,
-// 100.64/10 and fc00::/7) are permitted by the active policy (decision 0060):
-// true only under preset = "open" when network.lan is true.
-func (e *Engine) AllowsLAN() bool {
-	s := e.snap.Load()
-	return s.preset == PresetOpen && s.lan
-}
-
-// DenyResolvedIP reports whether a resolved IP address matches any locked or
-// explicit deny rule in the session policy.
-func (e *Engine) DenyResolvedIP(addr netip.Addr, port int) bool {
-	if !addr.IsValid() {
-		return false
-	}
-	host := addr.WithZone("").Unmap().String()
-	s := e.snap.Load()
-	if _, ok := matchWholeHostRule(s.locks, host, port); ok {
-		return true
-	}
-	if _, ok := matchWholeHostRule(s.denies, host, port); ok {
-		return true
-	}
-	return false
 }

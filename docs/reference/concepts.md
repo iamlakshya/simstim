@@ -29,3 +29,6 @@ The core terms that simstim uses across commands, configuration and docs. `simst
 | gateway | The plain-HTTP route (/gw/&lt;route&gt;) in egress that sends model calls with bound keys or subscriptions kept outside the sandbox. |
 | policy | The deny-wins network rules (open by default, or balanced and locked presets, plus allow, deny and lock rules) for a walled session. |
 | hold | An unmatched outbound request paused under network.unknown = "ask" until you approve or refuse it. |
+| layer | One source of policy rules (built-in, all, host, repository, profile or session); narrower layers override broader ones and any deny wins. |
+| profile | A named set of sandbox and network settings under [profiles.&lt;name&gt;] in config.toml. |
+| lock | A setting or deny in [lock] or [host.lock] that narrower layers cannot override. |

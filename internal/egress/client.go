@@ -214,7 +214,13 @@ func (c *Client) Allow(ctx context.Context, target string) error {
 // AllowWithSnapshot adds a live allow rule (or --once rule when once is true)
 // and returns the resulting PolicySnapshot.
 func (c *Client) AllowWithSnapshot(ctx context.Context, target string, once bool, count int) (api.PolicySnapshot, error) {
-	raw, err := c.call(ctx, "policy.allow", TargetArgs{Target: target, Once: once, Count: count})
+	return c.AllowWithOptions(ctx, TargetArgs{Target: target, Once: once, Count: count})
+}
+
+// AllowWithOptions adds a live allow rule (permanent, --once, or --for via
+// ExpiresAt) and returns the resulting PolicySnapshot.
+func (c *Client) AllowWithOptions(ctx context.Context, args TargetArgs) (api.PolicySnapshot, error) {
+	raw, err := c.call(ctx, "policy.allow", args)
 	if err != nil {
 		return api.PolicySnapshot{}, err
 	}

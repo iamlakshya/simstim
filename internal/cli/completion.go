@@ -365,6 +365,38 @@ func completeSSHKeys(_ *cobra.Command, _ []string, toComplete string) ([]string,
 	return names, cobra.ShellCompDirectiveNoFileComp
 }
 
+func completeProfiles(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	s := client.LoadSettings()
+	if len(s.Profiles) == 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	names := make([]string, 0, len(s.Profiles))
+	for k := range s.Profiles {
+		if clean := cleanCompToken(k); clean != "" && strings.HasPrefix(clean, toComplete) {
+			names = append(names, clean)
+		}
+	}
+	sort.Strings(names)
+	return names, cobra.ShellCompDirectiveNoFileComp
+}
+
+func completeRepos(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	s := client.LoadSettings()
+	names := make([]string, 0, len(s.Repos)+1)
+	if toComplete == "" || toComplete == "." {
+		names = append(names, compEntry(".", "This repository"))
+	}
+	keys := make([]string, 0, len(s.Repos))
+	for k := range s.Repos {
+		if clean := cleanCompToken(k); clean != "" && strings.HasPrefix(clean, toComplete) {
+			keys = append(keys, clean)
+		}
+	}
+	sort.Strings(keys)
+	names = append(names, keys...)
+	return names, cobra.ShellCompDirectiveNoFileComp
+}
+
 func completeAlertEvents(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	prefix := toComplete[:strings.LastIndex(toComplete, ",")+1]
 	seen := map[string]bool{}

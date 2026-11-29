@@ -115,6 +115,9 @@ func fillWallInfo(info *SessionInfo, m *Manifest) {
 			info.SSHKeys = slices.Clone(m.Wall.SSHKeys)
 		}
 	}
+	if m.Policy != nil {
+		info.LayersHash = m.Policy.LayersHash
+	}
 	info.Claimed = m.Status.Claimed && info.Alive && info.State != StateLost
 	if info.Alive && len(m.GrantedPorts) > 0 {
 		info.Ports = slices.Clone(m.GrantedPorts)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/sandbox"
@@ -182,21 +181,25 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline)
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
 
-	preset := string(egress.PresetOpen)
-	if ws.preset != "" {
-		preset = ws.preset
+	rpol, err := resolveWalledPolicy(a, name, kind, ws)
+	if err != nil {
+		return nil, err
 	}
+	preset := rpol.preset
 	now := time.Now().UTC()
 	m := &Manifest{
 		Schema: 1, ID: id, Name: name, CreatedAt: now, HostVersion: version.Version,
-		Agent:   AgentInfo{Kind: kind, Argv: argv},
-		Cwd:     guestCwd,
-		Env:     env,
-		Term:    TermInfo{Term: term, Cols: a.Cols, Rows: a.Rows},
-		Limits:  resolveSessionLimits(a.MemoryMax, a.CPUs, a.DiskMax, kind, true),
-		Run:     Runtime{Socket: paths.Socket(id), BootID: BootID()},
-		Status:  Status{State: StateStarting, Since: now},
-		Restart: Restart{Policy: "resume", MaxAttempts: 3},
+		Agent:        AgentInfo{Kind: kind, Argv: argv},
+		Cwd:          guestCwd,
+		Env:          env,
+		Term:         TermInfo{Term: term, Cols: a.Cols, Rows: a.Rows},
+		Limits:       resolveSessionLimits(a.MemoryMax, a.CPUs, a.DiskMax, kind, true),
+		Run:          Runtime{Socket: paths.Socket(id), BootID: BootID()},
+		Status:       Status{State: StateStarting, Since: now},
+		Restart:      Restart{Policy: "resume", MaxAttempts: 3},
+		Layers:       rpol.layers,
+		Policy:       rpol.policy,
+		RepoSections: slices.Clone(a.RepoSections),
 		Image: &ManifestImage{
 			Ref:            imgRec.Ref,
 			Digest:         imgRec.Digest,
@@ -218,11 +221,11 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			StateDirs:        slices.Clone(agent.StateDirs),
 			CacheDirs:        cacheDirs,
 			At:               now,
-			PolicyTOML:       buildSessionPolicyTOML(preset, ws),
-			PackageManagers:  ws.pkgLevel,
-			MinReleaseAge:    ws.minAge,
-			ModelBudget:      ws.modelBudget,
-			UploadBudget:     ws.uploadBudget,
+			PolicyTOML:       rpol.policyTOML,
+			PackageManagers:  rpol.pkgLevel,
+			MinReleaseAge:    rpol.minAge,
+			ModelBudget:      rpol.modelBudget,
+			UploadBudget:     rpol.uploadBudget,
 			SandboxEnv:       filterSandboxEnv(a.Env, a.SandboxEnv),
 			BoundSecrets:     boundSecrets,
 			ExposedSecrets:   exposedSecrets,
@@ -236,10 +239,10 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			Sudo:             a.Sudo,
 			Docker:           a.Docker,
 			ImageRef:         a.Image,
-			NetworkLAN:       ws.lan,
-			Unknown:          ws.unknown,
-			Hold:             ws.hold,
-			AskOpen:          ws.askOpen,
+			NetworkLAN:       rpol.lan,
+			Unknown:          rpol.unknown,
+			Hold:             rpol.hold,
+			AskOpen:          rpol.askOpen,
 			Profile:          strings.TrimSpace(a.Profile),
 			Repo:             strings.TrimSpace(a.Repo),
 		},
@@ -252,8 +255,8 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if a.MaxRunSeconds > 0 {
 		m.Limits.MaxRunSeconds = a.MaxRunSeconds
 	}
-	if ws.modelBudget > 0 {
-		m.Usage = &api.SessionUsage{Budget: ws.modelBudget}
+	if rpol.modelBudget > 0 {
+		m.Usage = &api.SessionUsage{Budget: rpol.modelBudget}
 	}
 	m.Secrets = secrets
 	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)

@@ -45,12 +45,14 @@ simstim new my-vps --agent claude --detach --json
 | `--expose <strings>` | expose a secret from config.toml's [secrets] directly in a walled session's environment (repeatable, or comma-separated) |
 | `--image <string>` | session image reference or digest (default: sandbox.image in config.toml) |
 | `--in <string>` | start this session inside an existing session's sandbox |
+| `--include <stringArray>` | repository file to copy into a clone at seed time (repeatable) |
 | `--inline` | start the agent in its inline mode, so your terminal keeps its scrollback (see agents.inline in config.toml) |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--keep-system` | keep microvm root filesystem changes across stops (default: reset) |
 | `--memory <size>` | cap the session's memory: auto, or a size such as 4G (default: sandbox.memory or sessions.memory_max in config.toml) |
 | `--memory-max <size>` | cap the session's memory: auto, or a size such as 4G (default: sessions.memory_max in config.toml) |
 | `--mkdir` | make the folder on the host if it does not exist, without asking |
+| `--mount <stringArray>` | extra host folder mount for this session, as host:guest:ro or host:guest:rw (repeatable) |
 | `-n`, `--name <string>` | a name for the session (default: the folder name) |
 | `--no-setup-script` | do not run the repository's setup script this time |
 | `--preset <string>` | network preset: locked, balanced or open (default: sandbox.preset in config.toml) |
@@ -59,6 +61,7 @@ simstim new my-vps --agent claude --detach --json
 | `--secret <strings>` | pass a secret from config.toml's [secrets] to the session (repeatable, or comma-separated) |
 | `--seed <stringArray>` | seed the session from a git repository on this laptop as a git bundle (repeatable) |
 | `--seed-dirty` | with `--seed`, include uncommitted changes and non-ignored untracked files as one commit |
+| `--set <stringArray>` | override any layer setting for this session, such as network.unknown=deny (repeatable) |
 | `--setup-script` | run the repository's setup script this time, whatever your answer for it |
 | `--ssh-key <strings>` | serve an SSH key from config.toml's [secrets] (kind = "ssh-key") in the sandbox's SSH agent (repeatable, or comma-separated) |
 | `--task <string>` | a short note describing the task for this session |

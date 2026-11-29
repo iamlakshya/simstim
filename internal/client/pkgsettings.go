@@ -381,8 +381,10 @@ func applyPolicyLayers(a NewArgs, s Settings) (NewArgs, error) {
 		push:       slices.Clone(s.Network.Push),
 		modelTools: mergeModelToolsMap(nil, s.Network.ModelTools),
 	}
-	if rl, ok := s.Repos[a.Repo]; a.Repo != "" && ok {
-		p.merge(rl)
+	if a.Repo != "" {
+		for _, pat := range MatchRepoSections(a.Repo, s.Repos) {
+			p.merge(s.Repos[pat])
+		}
 	}
 	if a.Profile != "" {
 		p.profile = a.Profile

@@ -87,6 +87,102 @@ The host reads `.simstim/sandbox.toml` from the repository's working tree on the
 - **Other settings are refused.** `.simstim/sandbox.toml` cannot hold `[classifier]`, `[lock]`, or any host, profile, mount, secret or SSH key setting. A symlink leaving the repository, a non-regular file, a file over 1 MiB, invalid TOML, unknown keys or invalid targets stop the start with `sandbox_file_invalid`.
 - **Proposed `network.allow` entries ask once per file hash.** Before starting, the host returns the proposals with the file's SHA-256 hash. In a terminal or the launcher, simstim shows the proposed hosts and the file's short hash, lets you allow or refuse each host, and keeps your answer in `~/.local/state/simstim/grant-trust.json` by host, repository and SHA-256. Any change to `.simstim/sandbox.toml` changes its hash and asks again; answers sent with an older hash apply to nothing and the host asks again. With input off (`--no-input`, `--json` or no terminal), simstim declines unapproved proposals for that start with a note and still applies the file's narrowing rules.
 
+## Policy layers, profiles and locks
+
+Every sandbox policy is built by merging six layers, broadest first:
+
+| # | Layer | Where it lives | Flag |
+| --- | --- | --- | --- |
+| 1 | `built-in` | Presets, the agent table and refused address ranges | — |
+| 2 | `all` | Top-level `[sandbox]`, `[network]`, `[classifier]` and `[lock]` in `config.toml` | `--all` |
+| 3 | `host` | `[host.sandbox]`, `[host.network]`, `[host.classifier]` and `[host.lock]` in `hosts.toml` | `--host <host>` |
+| 4 | `repository` | Matching `[repos."<origin>"]` sections in `config.toml` (wildcards such as `github.com/acme/*` before exact matches), then any narrowing rules in `.simstim/sandbox.toml` | `--repo <origin>\|.` |
+| 5 | `profile` | Named `[profiles.<name>]` in `config.toml`, selected by `sandbox.profile` or `new --profile <name>` | `--profile <name>` |
+| 6 | `session` | Flags of `new` (`--preset`, `--set`, `--allow`, `--deny`, `--mount`, `--include`) and live rules for one sandbox | `--in <host>/<session>` |
+
+Rules of precedence:
+
+- **Narrower layers override broader ones** for single values such as `sandbox.preset`, `network.unknown` or `sandbox.memory`. A profile comes after the repository so you can tighten or loosen a repository for one run.
+- **Any deny beats any allow** across the merged policy ([decision 0053](../contributing/decisions/0053-rebuild-with-open-source-parts.md)).
+- **Lists add up** (`mounts`, `secrets`, `ssh_keys`, `include`, `keep`, `copy_in` and `caches`). Prefix an item with `!` in a narrower layer to drop an inherited item, such as `secrets = ["!GITHUB_TOKEN"]`. `sandbox.env` merges by key name.
+- **Locks win over every narrower layer.** Settings and denies in `[lock]` (`config.toml`) or `[host.lock]` (`hosts.toml`) refuse conflicting overrides with `policy_locked`. Because a broken `config.toml` could hide a lock, `new`, `resume`, `image pull` and `policy` stop with exit code 2 (`Try: simstim config check`) whenever `config.toml` fails to parse, while `ls` still runs with one warning.
+- **Host wall floor.** A config layer asking for a wall weaker than the host's `wall_floor` is raised to the floor with a note.
+- **Repository matching on `new`.** When `new <host> --dir <folder>` starts in a git repository on the host, the client reads its normalised `origin` remote once and applies matching `[repos."<origin>"]` sections. The host stores the merged layers and matched section names in the session's trusted manifest so `resume` and supervisor restarts keep the same policy.
+
+```toml
+# ~/.config/simstim/config.toml
+[sandbox]
+preset = "balanced"
+
+[network]
+deny = ["pastebin.com"]
+
+[lock]
+network.deny = ["evil.example"]
+
+[repos."github.com/acme/*".network]
+allow = ["artifacts.acme.example"]
+
+[profiles.untrusted.sandbox]
+preset = "locked"
+
+[profiles.untrusted.network]
+unknown = "deny"
+```
+
+## Managing rules from the command line
+
+Use `simstim policy` to inspect or change rules at any layer (run `simstim help policy` for a quick summary):
+
+- **Allow or deny a target:**
+
+  ```sh
+  simstim policy allow api.stripe.com --in my-vps/auth-fix --for 1h
+  simstim policy allow 203.0.113.7:5432 --in my-vps/auth-fix --once
+  simstim policy allow api.example.com --repo .
+  simstim policy allow docs.internal.example --host my-vps
+  simstim policy deny pastebin.com --all
+  ```
+
+  - Omit the door word for `net`, or name one explicitly (`net`, `push`, `mount`, `secret`, `ssh-key`, `port`, `paste`, `device`).
+  - Pass `--dry-run` to check locks and preview the change without writing a file or sending a request.
+  - `--once` (atomic single flow) and `--for <duration>` (time-limited grant) are only allowed with `policy allow --in <host>/<session>`.
+  - Rules written to a file layer (`--all`, `--host`, `--repo`, `--profile`) take effect for running sandboxes at their next start.
+  - Explicit RFC 1918 LAN targets (in `10/8`, `172.16/12` or `192.168/16`) are accepted only on trusted (`trusted = true`) hosts.
+
+- **Remove a rule:** every rule gets a deterministic ID (`g` plus six base32 characters) derived from its layer, action, door and target:
+
+  ```sh
+  simstim policy rm g7k2m4q --repo .
+  simstim policy rm api.stripe.com --in my-vps/auth-fix
+  ```
+
+- **Inspect the merged policy:** list every effective value, lock and rule with its source layer:
+
+  ```sh
+  simstim policy ls --in my-vps/auth-fix
+  simstim policy ls --host my-vps --repo . --profile untrusted
+  ```
+
+- **Check which rule decides a destination:**
+
+  ```sh
+  simstim policy check api.stripe.com --in my-vps/auth-fix
+  simstim policy check api.stripe.com --host my-vps --repo . --profile untrusted
+  ```
+
+- **Read a session's decision log:**
+
+  ```sh
+  simstim policy log --in my-vps/auth-fix --door net --since 1h
+  ```
+
+- **Start a session with a profile or one-off overrides:**
+
+  ```sh
+  simstim new my-vps --agent claude --wall process --profile untrusted --allow api.stripe.com --set network.unknown=deny
+  ```
+
 ## Held requests and approvals
 
 When you narrow a session to `balanced` or `locked`, set `network.unknown = "ask"` in `config.toml` (or in a `[profiles.<name>]` or `[repos."<name>"]` table) to approve new hosts from the terminal as an agent reaches for them:

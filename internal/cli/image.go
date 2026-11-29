@@ -81,6 +81,9 @@ func imagePullCmd() *cobra.Command {
 			"  " + brand.Name + " image pull ghcr.io/acme/dev:1 my-vps",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, err := client.LoadSettingsStrict(); err != nil {
+				return err
+			}
 			ref, hostName := args[0], args[1]
 			h, err := client.FindHost(hostName)
 			if err != nil {

@@ -238,6 +238,7 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 	out = append(out, validateKeymap(abbrev, s.Keymap, ins)...)
 	out = append(out, validateSecrets(abbrev, s.Secrets, ins)...)
 	out = append(out, validateSandboxSettings(abbrev, s, ins)...)
+	out = append(out, validatePolicyLayerRules(abbrev, s, ins)...)
 	return out
 }
 
@@ -410,6 +411,7 @@ func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string
 	if h.Sandbox != nil {
 		out = append(out, validateSandboxCaches(abbrev, h.Sandbox.Caches, ins.HostPos(idx, "sandbox", "caches"), fmt.Sprintf("host %q sandbox.caches", hostLabel(h, idx)))...)
 	}
+	out = append(out, validateHostPolicyLayers(abbrev, idx, h, ins)...)
 	return out
 }
 

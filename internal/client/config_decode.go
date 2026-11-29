@@ -269,6 +269,16 @@ func (w *tomlWalker) tooLarge(msg string, pos ConfigPos) error {
 	}
 }
 
+func (w *tomlWalker) recordAlias(scopeHost int, canon []string, tag, part string, pos ConfigPos) {
+	sc := aliasScope{hostIdx: scopeHost, table: strings.Join(canon, "."), canon: tag}
+	if w.seen[sc] == nil {
+		w.seen[sc] = map[string]ConfigPos{}
+	}
+	if _, exists := w.seen[sc][part]; !exists {
+		w.seen[sc][part] = pos
+	}
+}
+
 // recordChain walks rootType along parts, recording canonical positions and
 // detecting case-folding aliases on known struct fields without folding free
 // maps.
@@ -286,7 +296,14 @@ func (w *tomlWalker) recordChain(parts []string, pos ConfigPos, isArrayTable boo
 			t = derefType(t.Elem())
 		}
 		if t.Kind() == reflect.Map {
-			// Free maps keep exact keys; never fold or alias-check their entries.
+			// Free maps keep exact keys; descend when the map value is a struct
+			// (such as [profiles.<name>] and [repos."<origin>"]) so nested fields
+			// keep exact line/column positions.
+			if elem := derefType(t.Elem()); elem != nil && elem.Kind() == reflect.Struct {
+				canon = append(canon, part)
+				t = elem
+				continue
+			}
 			canon = append(canon, parts[i:]...)
 			break
 		}
@@ -301,15 +318,7 @@ func (w *tomlWalker) recordChain(parts []string, pos ConfigPos, isArrayTable boo
 			t = nil
 			continue
 		}
-		// Record spelling for case-folding alias checks.
-		tableName := strings.Join(canon, ".")
-		sc := aliasScope{hostIdx: scopeHost, table: tableName, canon: tag}
-		if w.seen[sc] == nil {
-			w.seen[sc] = map[string]ConfigPos{}
-		}
-		if _, exists := w.seen[sc][part]; !exists {
-			w.seen[sc][part] = pos
-		}
+		w.recordAlias(scopeHost, canon, tag, part, pos)
 		canon = append(canon, tag)
 		if i == 0 && tag == "host" && w.hostIdx >= 0 {
 			scopeHost = w.hostIdx

@@ -1,11 +1,11 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -61,7 +61,7 @@ func parseModelToolFlags(raw []string) ([]string, error) {
 	return out, nil
 }
 
-func checkPolicyFlagConflicts(door string, once, public, hasTools bool) error {
+func checkPolicyFlagConflicts(door string, once, hasFor, public, hasTools bool) error {
 	if public && door != string(api.DoorPush) {
 		return &client.UserError{
 			Msg:  "--public applies only to the push door",
@@ -86,21 +86,15 @@ func checkPolicyFlagConflicts(door string, once, public, hasTools bool) error {
 			Kind: client.KindUsage,
 		}
 	}
-	return nil
-}
-
-func checkPolicyRuleTarget(door, rawTarget string, isDeny, idn bool) (string, error) {
-	if door == string(api.DoorPush) {
-		pt, err := client.ParsePushTarget(rawTarget)
-		if err != nil {
-			return "", err
+	if hasFor && (door != api.DefaultPolicyDoor || hasTools) {
+		return &client.UserError{
+			Msg:  "--for applies only to plain net allow rules",
+			Hint: "Leave out --for for push or --tools grants.",
+			Code: "flags_conflict",
+			Kind: client.KindUsage,
 		}
-		return pt.Canonical, nil
 	}
-	return client.CheckGrantTarget(rawTarget, grant.CheckOptions{
-		AllowIDN: idn,
-		IsDeny:   isDeny,
-	})
+	return nil
 }
 
 func verifyPushGrantOnLaptop(cmd *cobra.Command, normRepo string, chosen resolvedLayer, public bool) error {
@@ -119,25 +113,8 @@ func verifyPushGrantOnLaptop(cmd *cobra.Command, normRepo string, chosen resolve
 }
 
 func printPolicySnapshot(w io.Writer, snap api.PolicySnapshot) {
-	var hdr []string
-	if snap.Level != "" {
-		hdr = append(hdr, "wall: "+snap.Level)
-	}
-	if snap.Preset != "" {
-		hdr = append(hdr, "preset: "+snap.Preset)
-	}
-	if snap.Unknown != "" {
-		hdr = append(hdr, "unknown: "+snap.Unknown)
-	}
-	if snap.Profile != "" {
-		hdr = append(hdr, "profile: "+snap.Profile)
-	}
-	if snap.Repo != "" {
-		hdr = append(hdr, "repo: "+snap.Repo)
-	}
-	if len(hdr) > 0 {
-		fmt.Fprintln(w, strings.Join(hdr, "  "))
-	}
+	printPolicyHeader(w, snap)
+	printPolicyLockedKeys(w, snap.LockedKeys)
 	if snap.AskPaused {
 		limit := snap.RefusalLimit
 		if limit <= 0 {
@@ -145,115 +122,109 @@ func printPolicySnapshot(w io.Writer, snap api.PolicySnapshot) {
 		}
 		fmt.Fprintf(w, "Paused asking after %d refusals in 10m; new unknown hosts are refused.\n", limit)
 	}
-	if len(snap.Held) > 0 {
-		fmt.Fprintln(w, "\nHeld requests:")
-		now := time.Now()
-		for _, h := range snap.Held {
-			addr := formatHeldHostPort(h.Host, h.Port)
-			if h.UnicodeHost != "" && !strings.EqualFold(h.UnicodeHost, h.Host) {
-				addr = fmt.Sprintf("%s (%s)", h.UnicodeHost, addr)
-			}
-			wait := "waiting for retry"
-			if h.Waiting > 0 {
-				wait = fmt.Sprintf("%d waiting", h.Waiting)
-			}
-			rem := formatRemaining(h.ExpiresAt.Sub(now))
-			fmt.Fprintf(w, "  %-8s %-36s %-18s expires in %s\n", shown(h.ID), shown(addr), wait, rem)
-		}
+	printPolicyHeld(w, snap.Held)
+	printPolicyRules(w, snap.Rules, len(snap.Held) == 0)
+}
+
+func printPolicyHeader(w io.Writer, snap api.PolicySnapshot) {
+	var hdr []string
+	if snap.Level != "" {
+		hdr = append(hdr, formatPolicyHeaderVal("wall", snap.Level, snap.ValueSources["sandbox.wall"]))
 	}
-	if len(snap.Rules) == 0 {
-		if len(snap.Held) == 0 {
+	if snap.Preset != "" {
+		hdr = append(hdr, formatPolicyHeaderVal("preset", snap.Preset, snap.ValueSources["sandbox.preset"]))
+	}
+	if snap.Unknown != "" {
+		hdr = append(hdr, formatPolicyHeaderVal("unknown", snap.Unknown, snap.ValueSources["network.unknown"]))
+	}
+	if snap.Profile != "" {
+		hdr = append(hdr, "profile: "+snap.Profile)
+	}
+	if len(snap.RepoSections) > 0 {
+		hdr = append(hdr, "repos: "+strings.Join(snap.RepoSections, ", "))
+	} else if snap.Repo != "" {
+		hdr = append(hdr, "repo: "+snap.Repo)
+	}
+	if len(hdr) > 0 {
+		fmt.Fprintln(w, strings.Join(hdr, "  "))
+	}
+}
+
+func printPolicyLockedKeys(w io.Writer, locked map[string]string) {
+	if len(locked) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(locked))
+	for k := range locked {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	fmt.Fprintln(w, "\nLocked values:")
+	for _, k := range keys {
+		fmt.Fprintf(w, "  %-24s lock:%s\n", k, locked[k])
+	}
+}
+
+func printPolicyHeld(w io.Writer, held []api.HeldRequest) {
+	if len(held) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nHeld requests:")
+	now := time.Now()
+	for _, h := range held {
+		addr := formatHeldHostPort(h.Host, h.Port)
+		if h.UnicodeHost != "" && !strings.EqualFold(h.UnicodeHost, h.Host) {
+			addr = fmt.Sprintf("%s (%s)", h.UnicodeHost, addr)
+		}
+		wait := "waiting for retry"
+		if h.Waiting > 0 {
+			wait = fmt.Sprintf("%d waiting", h.Waiting)
+		}
+		rem := formatRemaining(h.ExpiresAt.Sub(now))
+		fmt.Fprintf(w, "  %-8s %-36s %-18s expires in %s\n", shown(h.ID), shown(addr), wait, rem)
+	}
+}
+
+func printPolicyRules(w io.Writer, rules []api.PolicyRule, noHeld bool) {
+	if len(rules) == 0 {
+		if noHeld {
 			fmt.Fprintln(w, "No rules.")
 		}
 		return
 	}
 	var netRules, pushRules []api.PolicyRule
-	for _, r := range snap.Rules {
+	for _, r := range rules {
 		if r.Door == string(api.DoorPush) {
 			pushRules = append(pushRules, r)
 		} else {
 			netRules = append(netRules, r)
 		}
 	}
+	now := time.Now()
 	if len(netRules) > 0 {
 		fmt.Fprintln(w, "\nRules (net):")
-		printPolicyRuleRows(w, netRules)
+		printPolicyRuleRows(w, netRules, now)
 	}
 	if len(pushRules) > 0 {
 		fmt.Fprintln(w, "\nRules (push):")
-		printPolicyRuleRows(w, pushRules)
+		printPolicyRuleRows(w, pushRules, now)
 	}
 }
 
-func printPolicyRuleRows(w io.Writer, rules []api.PolicyRule) {
+func printPolicyRuleRows(w io.Writer, rules []api.PolicyRule, now time.Time) {
 	for _, r := range rules {
 		extra := ""
 		if r.Once > 0 {
 			extra += fmt.Sprintf("  (once:%d)", r.Once)
+		} else if r.ExpiresAt != nil {
+			rem := formatRemaining(r.ExpiresAt.Sub(now))
+			extra += "  (for:" + rem + ")"
 		}
 		if len(r.Tools) > 0 {
 			extra += fmt.Sprintf("  (tools:%s)", strings.Join(r.Tools, ","))
 		}
 		fmt.Fprintf(w, "  %-8s %-6s %-32s %s%s\n", shown(r.ID), shown(r.Action), shown(r.Target), shown(r.Layer), extra)
 	}
-}
-
-func localPolicySnapshot(ctx context.Context, repo, profile string) (api.PolicySnapshot, error) {
-	s := client.LoadSettings()
-	if repo == "." {
-		origin, err := client.RepoOrigin(ctx, ".")
-		if err != nil {
-			return api.PolicySnapshot{}, err
-		}
-		repo = origin
-	}
-	snap := api.PolicySnapshot{
-		Version:      api.PolicySnapshotVersion,
-		Revision:     1,
-		Preset:       s.Sandbox.Preset,
-		Unknown:      s.Network.Unknown,
-		Profile:      s.Sandbox.Profile,
-		Repo:         repo,
-		Hold:         s.Network.Hold,
-		AskOpen:      s.Network.AskOpen,
-		RefusalLimit: api.HoldRefusalLimit,
-	}
-	var rules []api.PolicyRule
-	rules = appendPolicyRuleList(rules, "all", "", "deny", api.DefaultPolicyDoor, s.Network.Deny)
-	rules = appendPolicyRuleList(rules, "all", "", "allow", api.DefaultPolicyDoor, s.Network.Allow)
-	rules = appendPolicyRuleList(rules, "all", "", "allow", string(api.DoorPush), s.Network.Push)
-	rules = appendModelToolRuleList(rules, "all", "", s.Network.ModelTools)
-	if rl, ok := s.Repos[repo]; repo != "" && ok {
-		applyLocalPolicyLayer(&snap, rl, true)
-		rules = appendPolicyRuleList(rules, "repo", repo, "deny", api.DefaultPolicyDoor, rl.Network.Deny)
-		rules = appendPolicyRuleList(rules, "repo", repo, "allow", api.DefaultPolicyDoor, rl.Network.Allow)
-		rules = appendPolicyRuleList(rules, "repo", repo, "allow", string(api.DoorPush), rl.Network.Push)
-		rules = appendModelToolRuleList(rules, "repo", repo, rl.Network.ModelTools)
-	}
-	if profile != "" {
-		snap.Profile = profile
-	}
-	if pl, ok := s.Profiles[snap.Profile]; snap.Profile != "" && ok {
-		applyLocalPolicyLayer(&snap, pl, false)
-		rules = appendPolicyRuleList(rules, "profile", snap.Profile, "deny", api.DefaultPolicyDoor, pl.Network.Deny)
-		rules = appendPolicyRuleList(rules, "profile", snap.Profile, "allow", api.DefaultPolicyDoor, pl.Network.Allow)
-		rules = appendPolicyRuleList(rules, "profile", snap.Profile, "allow", string(api.DoorPush), pl.Network.Push)
-		rules = appendModelToolRuleList(rules, "profile", snap.Profile, pl.Network.ModelTools)
-	}
-	slices.SortStableFunc(rules, func(a, b api.PolicyRule) int {
-		if a.Door != b.Door {
-			return strings.Compare(a.Door, b.Door)
-		}
-		if a.Action != b.Action {
-			if a.Action == "deny" {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	snap.Rules = rules
-	return snap, nil
 }
 
 func appendModelToolRuleList(rules []api.PolicyRule, layerKind, layerName string, m map[string][]string) []api.PolicyRule {
@@ -288,40 +259,26 @@ func appendModelToolRuleList(rules []api.PolicyRule, layerKind, layerName string
 	return rules
 }
 
-func appendPolicyRuleList(rules []api.PolicyRule, layerKind, layerName, action, door string, list []string) []api.PolicyRule {
-	layer := layerKind
-	if layerName != "" {
-		layer = layerKind + ":" + layerName
+func formatPolicyHeaderVal(name, val, src string) string {
+	if src != "" {
+		return fmt.Sprintf("%s: %s (%s)", name, val, src)
 	}
-	for _, target := range list {
-		rules = append(rules, api.PolicyRule{
-			ID:        api.PolicyRuleID(layerKind, layerName, action, door, target, ""),
-			Action:    action,
-			Door:      door,
-			Target:    target,
-			Layer:     layer,
-			Removable: true,
-		})
-	}
-	return rules
+	return name + ": " + val
 }
 
-func applyLocalPolicyLayer(snap *api.PolicySnapshot, layer client.PolicyLayer, withProfile bool) {
-	if layer.Sandbox.Preset != "" {
-		snap.Preset = layer.Sandbox.Preset
+func printPolicyCheck(w io.Writer, dec grant.Decision) {
+	if dec.RuleID != "" {
+		fmt.Fprintf(w, "%s  %s %s  rule=%s (%s)  layer=%s\n",
+			dec.Action, dec.Door, client.CleanLine(dec.Target), dec.RuleID, client.CleanLine(dec.Rule), dec.Layer)
+		return
 	}
-	if withProfile && layer.Sandbox.Profile != "" {
-		snap.Profile = layer.Sandbox.Profile
+	if dec.Rule != "" {
+		fmt.Fprintf(w, "%s  %s %s  rule=%s  layer=%s\n",
+			dec.Action, dec.Door, client.CleanLine(dec.Target), client.CleanLine(dec.Rule), dec.Layer)
+		return
 	}
-	if layer.Network.Unknown != "" {
-		snap.Unknown = layer.Network.Unknown
-	}
-	if layer.Network.Hold != "" {
-		snap.Hold = layer.Network.Hold
-	}
-	if layer.Network.AskOpen != "" {
-		snap.AskOpen = layer.Network.AskOpen
-	}
+	fmt.Fprintf(w, "%s  %s %s  layer=%s  (%s)\n",
+		dec.Action, dec.Door, client.CleanLine(dec.Target), dec.Layer, client.CleanLine(dec.Reason))
 }
 
 func formatHeldHostPort(host string, port int) string {
@@ -329,6 +286,33 @@ func formatHeldHostPort(host string, port int) string {
 		return host
 	}
 	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func normalizePolicyRuleTarget(door, rawTarget string, isDeny, allowIDN bool) (string, grant.HostCheckResult, error) {
+	switch door {
+	case api.DefaultPolicyDoor:
+		norm, err := client.CheckGrantTarget(rawTarget, grant.CheckOptions{
+			AllowIDN: allowIDN,
+			IsDeny:   isDeny,
+		})
+		if err != nil {
+			return "", grant.HostCheckResult{}, err
+		}
+		hostChk, _ := grant.CheckHost(norm, isDeny, true)
+		return norm, hostChk, nil
+	case string(api.DoorPush):
+		pt, err := client.ParsePushTarget(rawTarget)
+		if err != nil {
+			return "", grant.HostCheckResult{}, err
+		}
+		return pt.Canonical, grant.HostCheckResult{}, nil
+	default:
+		chk, err := grant.CheckDoorTarget(door, rawTarget, isDeny, allowIDN)
+		if err != nil {
+			return "", grant.HostCheckResult{}, grantErrToUser(err)
+		}
+		return chk.Canonical, grant.HostCheckResult{}, nil
+	}
 }
 
 func formatRemaining(d time.Duration) string {

@@ -348,6 +348,7 @@ func resendPendingCopies(ctx context.Context, conn *client.Conn, h client.Host, 
 }
 
 func fetchNewSecretsAndSSHKeys(
+	ctx context.Context,
 	cmd *cobra.Command,
 	settings client.Settings,
 	h *client.Host,
@@ -382,10 +383,10 @@ func fetchNewSecretsAndSSHKeys(
 		}
 	}
 	fetchNames := append(append([]string(nil), secretNames...), sshKeyNames...)
-	if err := ensureSecretGrant(cmd.Context(), cmd, settings, h, fetchNames, conn); err != nil {
+	if err := ensureSecretGrant(ctx, cmd, settings, h, fetchNames, conn); err != nil {
 		return nil, nil, err
 	}
-	values, err := client.FetchSecrets(cmd.Context(), settings, fetchNames, secretTerminal(cmd))
+	values, err := client.FetchSecrets(ctx, settings, fetchNames, secretTerminal(cmd))
 	if err != nil {
 		return nil, nil, err
 	}

@@ -127,34 +127,42 @@ type HeldRequest struct {
 
 // PolicyRule describes one effective policy rule returned by policy.ls.
 type PolicyRule struct {
-	ID        string   `json:"id"`
-	Action    string   `json:"action"` // "allow" or "deny"
-	Door      string   `json:"door"`   // "net" or "push"
-	Target    string   `json:"target"`
-	Layer     string   `json:"layer"` // "lock", "session", "profile", "repo", "all", "agent", "preset"
-	Once      int      `json:"once,omitempty"`
-	Tools     []string `json:"tools,omitempty"`
-	Removable bool     `json:"removable,omitempty"`
+	ID        string     `json:"id"`
+	Action    string     `json:"action"` // "allow" or "deny"
+	Door      string     `json:"door"`   // "net" or "push"
+	Target    string     `json:"target"`
+	Layer     string     `json:"layer"` // "lock", "session", "profile", "repo", "all", "agent", "preset"
+	Once      int        `json:"once,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Tools     []string   `json:"tools,omitempty"`
+	Removable bool       `json:"removable,omitempty"`
 }
 
 // PolicySnapshot is the complete bounded view of one session's network policy
 // and currently open held requests returned by policy.ls and policy mutations.
 type PolicySnapshot struct {
-	Version      int           `json:"v"`
-	Revision     uint64        `json:"revision"`
-	Session      string        `json:"session,omitempty"`
-	Level        string        `json:"level,omitempty"`
-	Preset       string        `json:"preset,omitempty"`
-	Unknown      string        `json:"unknown,omitempty"`
-	Profile      string        `json:"profile,omitempty"`
-	Repo         string        `json:"repo,omitempty"`
-	Hold         string        `json:"hold,omitempty"`
-	AskOpen      string        `json:"ask_open,omitempty"`
-	AskPaused    bool          `json:"ask_paused,omitempty"`
-	Refusals     int           `json:"refusals,omitempty"`
-	RefusalLimit int           `json:"refusal_limit,omitempty"`
-	Held         []HeldRequest `json:"held,omitempty"`
-	Rules        []PolicyRule  `json:"rules,omitempty"`
+	Version      int               `json:"v"`
+	Revision     uint64            `json:"revision"`
+	Session      string            `json:"session,omitempty"`
+	Agent        string            `json:"agent,omitempty"`
+	Level        string            `json:"level,omitempty"`
+	Preset       string            `json:"preset,omitempty"`
+	Unknown      string            `json:"unknown,omitempty"`
+	Profile      string            `json:"profile,omitempty"`
+	Repo         string            `json:"repo,omitempty"`
+	RepoSections []string          `json:"repo_sections,omitempty"`
+	Hold         string            `json:"hold,omitempty"`
+	AskOpen      string            `json:"ask_open,omitempty"`
+	AskPaused    bool              `json:"ask_paused,omitempty"`
+	Refusals     int               `json:"refusals,omitempty"`
+	RefusalLimit int               `json:"refusal_limit,omitempty"`
+	Held         []HeldRequest     `json:"held,omitempty"`
+	Rules        []PolicyRule      `json:"rules,omitempty"`
+	Locks        []Rule            `json:"locks,omitempty"`
+	ValueSources map[string]string `json:"value_sources,omitempty"`
+	LockedKeys   map[string]string `json:"locked_keys,omitempty"`
+	Layers       []Layer           `json:"layers,omitempty"`
+	Policy       *Policy           `json:"policy,omitempty"`
 }
 
 // PolicyListArgs requests a session's merged policy and held requests.
@@ -164,14 +172,19 @@ type PolicyListArgs struct {
 
 // PolicyAddArgs adds a live allow or deny rule on a running session.
 type PolicyAddArgs struct {
-	ID     string   `json:"id"`
-	Action string   `json:"action"` // "allow" or "deny"
-	Door   string   `json:"door,omitempty"`
-	Target string   `json:"target"`
-	Once   bool     `json:"once,omitempty"`
-	Count  int      `json:"count,omitempty"`
-	HoldID string   `json:"hold_id,omitempty"`
-	Tools  []string `json:"tools,omitempty"`
+	ID         string     `json:"id"`
+	Action     string     `json:"action"` // "allow" or "deny"
+	Door       string     `json:"door,omitempty"`
+	Target     string     `json:"target"`
+	Mode       string     `json:"mode,omitempty"`
+	Once       bool       `json:"once,omitempty"`
+	Count      int        `json:"count,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	HoldID     string     `json:"hold_id,omitempty"`
+	Source     string     `json:"source,omitempty"`
+	Tools      []string   `json:"tools,omitempty"`
+	AllowIDN   bool       `json:"allow_idn,omitempty"`
+	PublicPush bool       `json:"public_push,omitempty"`
 }
 
 // PolicyRemoveArgs removes a session rule by ID or target string.
@@ -197,6 +210,7 @@ type HoldAnswerArgs struct {
 // PolicyRuleResult is returned by policy.add.
 type PolicyRuleResult struct {
 	Rule     PolicyRule     `json:"rule"`
+	When     string         `json:"when,omitempty"` // "now" or "next_start"
 	Snapshot PolicySnapshot `json:"snapshot"`
 }
 

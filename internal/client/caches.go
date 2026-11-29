@@ -14,6 +14,14 @@ type HostSandbox struct {
 	// "auto", "process", "gvisor", "microvm" or "none". Cannot lower the host's
 	// wall_floor.
 	Wall string `toml:"wall,omitempty"`
+	// Preset overrides sandbox.preset for sessions on this host.
+	Preset string `toml:"preset,omitempty"`
+	// Profile names a [profiles.<name>] table for sessions on this host.
+	Profile string `toml:"profile,omitempty"`
+	// Paste overrides sandbox.paste for sessions on this host.
+	Paste string `toml:"paste,omitempty"`
+	// PackageManagers overrides sandbox.package_managers for sessions on this host.
+	PackageManagers string `toml:"package_managers,omitempty"`
 	// CPUs caps the CPU quota of new sessions on this host.
 	CPUs int `toml:"cpus,omitempty"`
 	// Memory caps the memory of new sessions on this host, such as "4G".
@@ -27,17 +35,47 @@ type HostSandbox struct {
 	// CopyIn lists laptop paths (or laptop:guest pairs) copied into new
 	// sessions on this host at start.
 	CopyIn []string `toml:"copy_in,omitempty"`
+	// CopyMax overrides sandbox.copy_max for this host.
+	CopyMax string `toml:"copy_max,omitempty"`
+	// SeedMax overrides sandbox.seed_max for this host.
+	SeedMax string `toml:"seed_max,omitempty"`
 	// KeepCaches overrides sandbox.keep_caches from config.toml for this host.
 	KeepCaches *bool `toml:"keep_caches,omitempty"`
 	// Caches adds relative cache paths under /home/agent, or drops one with
 	// a leading "!", layered on top of sandbox.caches from config.toml.
 	Caches []string `toml:"caches,omitempty"`
+	// Image overrides sandbox.image for microvm sessions on this host.
+	Image string `toml:"image,omitempty"`
+	// System overrides sandbox.system ("reset" or "keep") for microvm sessions on this host.
+	System string `toml:"system,omitempty"`
+	// Sudo enables passwordless sudo inside microvm sessions on this host.
+	Sudo *bool `toml:"sudo,omitempty"`
+	// Docker enables dockerd inside microvm sessions on this host.
+	Docker *bool `toml:"docker,omitempty"`
+	// Push enables git push inside sessions on this host.
+	Push *bool `toml:"push,omitempty"`
+	// Shell overrides sandbox.shell for sessions on this host.
+	Shell string `toml:"shell,omitempty"`
+	// Keep adds relative home files to keep across starts on this host.
+	Keep []string `toml:"keep,omitempty"`
+	// PullMax overrides sandbox.pull_max for sessions on this host.
+	PullMax string `toml:"pull_max,omitempty"`
+	// CPMax overrides sandbox.cp_max for sessions on this host.
+	CPMax string `toml:"cp_max,omitempty"`
 	// MaxRun overrides sandbox.max_run from config.toml for this host.
 	MaxRun string `toml:"max_run,omitempty"`
 	// SSHKeys adds SSH key names from [secrets] (with kind = "ssh-key"), or
 	// drops an inherited key with a leading "!", layered on top of
 	// sandbox.ssh_keys from config.toml.
 	SSHKeys []string `toml:"ssh_keys,omitempty"`
+	// Mounts adds extra host folders mounted into sandboxes on this host.
+	Mounts []string `toml:"mounts,omitempty"`
+	// Secrets adds secret names from [secrets] for sessions on this host.
+	Secrets []string `toml:"secrets,omitempty"`
+	// Include adds repository files copied into clones on this host.
+	Include []string `toml:"include,omitempty"`
+	// Host is invalid in [host.sandbox] and caught by config check with layer_key.
+	Host []string `toml:"host,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }

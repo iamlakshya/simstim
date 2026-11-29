@@ -96,7 +96,7 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 	var values map[string]api.Secret
 	var secretBinds map[string]api.SecretBind
 	if wallResolved {
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, &h, nil, newOpts{agent: a.Kind}, wallPlan.Level)
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd.Context(), cmd, settings, &h, nil, newOpts{agent: a.Kind}, wallPlan.Level)
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +118,7 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 			cancel()
 			return nil, err
 		}
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd, settings, &h, conn, newOpts{agent: a.Kind}, wallPlan.Level)
+		sshKeyNames, values, secretBinds, err = resolveNewSecrets(ctx, cmd, settings, &h, conn, newOpts{agent: a.Kind}, wallPlan.Level)
 		if err != nil {
 			cancel()
 			return nil, err

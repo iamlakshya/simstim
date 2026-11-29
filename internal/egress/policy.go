@@ -183,6 +183,14 @@ type Engine struct {
 	snap      atomic.Pointer[policySnapshot]
 	onceSeq   uint64
 	onceRules []onceRule
+	nowFunc   func() time.Time
+}
+
+func (e *Engine) now() time.Time {
+	if e != nil && e.nowFunc != nil {
+		return e.nowFunc()
+	}
+	return time.Now()
 }
 
 // NewEngine compiles cfg into a policy Engine.
@@ -350,10 +358,17 @@ var ErrPolicyLocked = errors.New("policy locked")
 // Allow adds a live session allow rule atomically. It refuses targets covered
 // by a locked deny or registered model gateway hosts.
 func (e *Engine) Allow(target string) error {
+	return e.AllowFor(target, time.Time{})
+}
+
+// AllowFor adds a live session allow rule that expires at expiresAt (zero means
+// valid for the rest of the session; isolation spec 9.1 --for).
+func (e *Engine) AllowFor(target string, expiresAt time.Time) error {
 	r, err := parseRule(target, false)
 	if err != nil {
 		return err
 	}
+	r.expiresAt = expiresAt
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	cur := e.snap.Load()
@@ -421,7 +436,7 @@ func (e *Engine) Decide(req Request) Decision {
 	if r, ok := matchRule(s.allows, host, req.Port); ok {
 		return Decision{Action: ActionAllow, Mode: mode, Rule: "allow:" + r.raw}
 	}
-	if r, ok := matchRule(s.grants, host, req.Port); ok {
+	if r, ok := matchActiveRule(s.grants, host, req.Port, e.now()); ok {
 		return Decision{Action: ActionAllow, Mode: mode, Rule: "grant:" + r.raw}
 	}
 	if _, ok := matchRule(s.agentRules, host, req.Port); ok {
@@ -445,49 +460,4 @@ func (e *Engine) Decide(req Request) Decision {
 		return Decision{Action: ActionDeny, Rule: "unknown:ask", Why: e.DenyHint(host, req.Port)}
 	}
 	return Decision{Action: ActionDeny, Rule: "unknown:deny", Why: e.DenyHint(host, req.Port)}
-}
-
-// DecideDNS reports whether DNS resolution is permitted for host.
-// Denied and unknown (when unknown=deny) names return ActionDeny so no query
-// leaves the host.
-func (e *Engine) DecideDNS(rawHost string) Decision {
-	host, err := normalizeHost(rawHost)
-	if err != nil {
-		return Decision{Action: ActionDeny, Rule: "invalid", Why: err.Error()}
-	}
-	s := e.snap.Load()
-	if r, ok := matchHostOnlyDeny(s.locks, host); ok {
-		return Decision{Action: ActionDeny, Rule: "lock:" + r.raw, Why: "denied by lock"}
-	}
-	if r, ok := matchHostOnlyDeny(s.denies, host); ok {
-		return Decision{Action: ActionDeny, Rule: "deny:" + r.raw, Why: "denied by policy"}
-	}
-	if s.isGatewayHost(host) {
-		return Decision{Action: ActionDeny, Rule: "gateway:" + host, Why: "model host uses gateway route"}
-	}
-	if r, ok := matchAllowedHost(s, s.allows, host); ok {
-		return Decision{Action: ActionAllow, Rule: "allow:" + r.raw}
-	}
-	if r, ok := matchAllowedHost(s, s.grants, host); ok {
-		return Decision{Action: ActionAllow, Rule: "grant:" + r.raw}
-	}
-	if _, ok := matchAllowedHost(s, s.agentRules, host); ok {
-		return Decision{Action: ActionAllow, Rule: "agent:" + s.agent}
-	}
-	if s.preset == PresetOpen {
-		return Decision{Action: ActionAllow, Rule: "preset:open"}
-	}
-	if _, ok := matchAllowedHost(s, s.presetList, host); ok {
-		return Decision{Action: ActionAllow, Rule: "preset:" + string(s.preset)}
-	}
-	if pg, ok := s.matchPushHost(host); ok {
-		return Decision{Action: ActionAllow, Rule: "push:" + pg.canonical}
-	}
-	if s.unknown == UnknownAllow {
-		return Decision{Action: ActionAllow, Rule: "unknown:allow"}
-	}
-	if s.unknown == UnknownAsk {
-		return Decision{Action: ActionDeny, Rule: "unknown:ask", Why: "unknown host requires approval"}
-	}
-	return Decision{Action: ActionDeny, Rule: "unknown:deny", Why: "not allowed by policy"}
 }

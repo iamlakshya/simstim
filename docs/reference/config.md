@@ -46,6 +46,11 @@ Your global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secre
 | `sandbox.cp_max` | string | `"256M"` | Caps the total bytes copied by one `cp` command in either direction, and by mirroring a non-git folder or uncommitted files into a session, such as "256M" or "1G" (default "256M"). |
 | `sandbox.max_run` | string | — | Stops a sandbox this long after its start, such as "4h" or "1m", keeping its work and raising sandbox_stopped with reason "max_run". Empty turns the cap off. |
 | `sandbox.ssh_keys` | array of string | — | Names secrets from [secrets] with kind = "ssh-key" that a walled session's own SSH agent serves without placing the keys in the sandbox. A narrower layer drops an inherited key with "!NAME". |
+| `sandbox.push` | boolean | `false` | Allows walled sessions to push to their own branches on origin. |
+| `sandbox.mounts` | array of string | — | Lists extra host folders mounted into sandboxes (additive across layers; prefix "!" to drop an inherited mount). |
+| `sandbox.secrets` | array of string | — | Lists secret names from [secrets] passed to sessions (additive across layers; prefix "!" to drop). |
+| `sandbox.include` | array of string | — | Lists repository files copied into a clone at seed time (additive across layers; prefix "!" to drop). |
+| `sandbox.host` | array of string | — | Is only allowed inside [repos."<origin>"] sections; setting it at the top level is rejected by config check with layer_key. |
 | `network.allow` | array of string | — | Lists extra hosts (and optional ports, such as "github.com:22") that walled sessions may reach beyond their preset. |
 | `network.deny` | array of string | — | Lists network destinations that walled sessions may not reach. Deny wins over allow. |
 | `network.push` | array of string | — | Lists git repositories ("host/owner/repo") that walled sessions may push session branches to over HTTPS (git-receive-pack). Pushing is refused by default; allowed pushes still require the session's own branch prefix. |
@@ -57,6 +62,47 @@ Your global defaults: `[sandbox]`, `[network]`, `[profiles]`, `[repos]`, `[secre
 | `network.min_release_age` | string | `"7d"` | Sets the minimum release age for package managers inside a sandbox, as a whole number of days from "0d" to "365d". "0d" turns the age check off. |
 | `network.model_budget` | integer | — | Caps the total model tokens a walled session may use across gateway requests. 0 turns the cap off. |
 | `network.upload_budget` | string | `"16M"` | Caps bytes uploaded per host per hour from a walled session to non-model hosts, such as "16M". "0" turns the cap off. |
+| `classifier.judge` | string | — | Chooses the destination classifier: "none" (default), "model" or "command". |
+| `classifier.endpoint` | string | — | Is the base URL of a model judge, such as `http://127.0.0.1:11434/v1`. |
+| `classifier.model` | string | — | Names the judge model on Endpoint. |
+| `classifier.key` | string | — | Names a secret from [secrets] sent to Endpoint. |
+| `classifier.command` | string | — | Is the command run when judge = "command". |
+| `classifier.unsure` | string | — | Chooses what happens when the judge is unsure: "ask" or "deny". |
+| `classifier.max_scope` | string | — | Caps the scope a judge may grant: "once" or "session". |
+| `classifier.timeout` | string | — | Caps how long one judge decision may take, such as "8s". |
+| `classifier.rate` | integer | — | Caps judge decisions per minute per session. |
+| `classifier.rdap` | boolean | — | Toggles RDAP domain-age lookups by the classifier. |
+| `classifier.popularity` | string | — | Sets the popularity signal mode for the classifier. |
+| `[lock]` | table | — | Holds locked values and denies ([lock]) that no narrower layer may override; attempts fail with policy_locked. |
+| `lock.deny` | array of string | — | Locks network destinations at the top level of [lock]. |
+| `[lock.sandbox]` | table | — | Locks sandbox settings so no narrower layer may change them. |
+| `lock.sandbox.wall` | string | — | Locks sandbox.wall to a fixed level. |
+| `lock.sandbox.preset` | string | — | Locks sandbox.preset ("locked", "balanced" or "open"). |
+| `lock.sandbox.system` | string | — | Locks sandbox.system ("reset" or "keep"). |
+| `lock.sandbox.paste` | string | — | Locks sandbox.paste ("images-and-pdf" or "any"). |
+| `lock.sandbox.package_managers` | string | — | Locks sandbox.package_managers ("guarded", "strict" or "off"). |
+| `lock.sandbox.sudo` | boolean | — | Locks sandbox.sudo. |
+| `lock.sandbox.docker` | boolean | — | Locks sandbox.docker. |
+| `lock.sandbox.push` | boolean | — | Locks sandbox.push. |
+| `[lock.network]` | table | — | Locks network settings and denies so no narrower layer may open them. |
+| `lock.network.deny` | array of string | — | Locks network destinations so no narrower layer or live grant may allow them. |
+| `lock.network.unknown` | string | — | Locks network.unknown ("ask", "deny" or "allow"). |
+| `lock.network.lan` | boolean | — | Locks network.lan. |
+| `lock.network.min_release_age` | string | — | Locks network.min_release_age. |
+| `lock.network.upload_budget` | string | — | Locks network.upload_budget. |
+| `lock.network.model_budget` | integer | — | Locks network.model_budget. |
+| `[lock.classifier]` | table | — | Locks classifier settings so no narrower layer may change them. |
+| `lock.classifier.judge` | string | — | Chooses the destination classifier: "none" (default), "model" or "command". |
+| `lock.classifier.endpoint` | string | — | Is the base URL of a model judge, such as `http://127.0.0.1:11434/v1`. |
+| `lock.classifier.model` | string | — | Names the judge model on Endpoint. |
+| `lock.classifier.key` | string | — | Names a secret from [secrets] sent to Endpoint. |
+| `lock.classifier.command` | string | — | Is the command run when judge = "command". |
+| `lock.classifier.unsure` | string | — | Chooses what happens when the judge is unsure: "ask" or "deny". |
+| `lock.classifier.max_scope` | string | — | Caps the scope a judge may grant: "once" or "session". |
+| `lock.classifier.timeout` | string | — | Caps how long one judge decision may take, such as "8s". |
+| `lock.classifier.rate` | integer | — | Caps judge decisions per minute per session. |
+| `lock.classifier.rdap` | boolean | — | Toggles RDAP domain-age lookups by the classifier. |
+| `lock.classifier.popularity` | string | — | Sets the popularity signal mode for the classifier. |
 | `profiles` | table | — | Holds named [profiles.<name>] tables with sandbox and network overrides picked by --profile or sandbox.profile. |
 | `repos` | table | — | Holds per-repository [repos."<name>"] tables with sandbox and network overrides. |
 | `images.fetch` | string | `"auto"` | Sets how runtime files and images reach a host: "auto" (the host downloads from the release when reachable, falling back to a copy from this laptop), "host" (host downloads only) or "laptop" (always copied from this laptop). |
@@ -91,15 +137,89 @@ The hosts you added. `host add` (including `host add --local` on Apple silicon M
 | `secrets` | array of string | Lists secrets from config.toml that every new session on this host gets, for example ["ANTHROPIC_API_KEY"]. `new --secret` adds more. |
 | `wall_floor` | string | Is the weakest sandbox level that new sessions on this host may get: "none", "process", "gvisor" or "microvm". |
 | `trusted` | boolean | Marks a host where you control root (defaults to false; required for sandbox SSH keys unless `on_hosts` names the host, shown in `host show` and changed with `host set <host> trusted=true`). |
+| `repos` | string | Sets the default folder on this host where repositories live, such as "~/src". |
 | `[sandbox]` | table | Holds per-host defaults for session sizes, environment variables, laptop copies and kept caches. Host settings win over config.toml's [sandbox] table, and command-line flags win over both. |
 | `sandbox.wall` | string | Overrides sandbox.wall from config.toml for sessions on this host: "auto", "process", "gvisor", "microvm" or "none". Cannot lower the host's wall_floor. |
+| `sandbox.preset` | string | Overrides sandbox.preset for sessions on this host. |
+| `sandbox.profile` | string | Names a [profiles.<name>] table for sessions on this host. |
+| `sandbox.paste` | string | Overrides sandbox.paste for sessions on this host. |
+| `sandbox.package_managers` | string | Overrides sandbox.package_managers for sessions on this host. |
 | `sandbox.cpus` | integer | Caps the CPU quota of new sessions on this host. |
 | `sandbox.memory` | string | Caps the memory of new sessions on this host, such as "4G". |
 | `sandbox.disk_max` | string | Sets the session disk cap for walled sessions on this host, such as "10G". |
 | `sandbox.idle_stop` | string | Overrides sandbox.idle_stop from config.toml for this host. |
 | `sandbox.env` | table | Sets non-secret environment variables for new sessions on this host. |
 | `sandbox.copy_in` | array of string | Lists laptop paths (or laptop:guest pairs) copied into new sessions on this host at start. |
+| `sandbox.copy_max` | string | Overrides sandbox.copy_max for this host. |
+| `sandbox.seed_max` | string | Overrides sandbox.seed_max for this host. |
 | `sandbox.keep_caches` | boolean | Overrides sandbox.keep_caches from config.toml for this host. |
 | `sandbox.caches` | array of string | Adds relative cache paths under /home/agent, or drops one with a leading "!", layered on top of sandbox.caches from config.toml. |
+| `sandbox.image` | string | Overrides sandbox.image for microvm sessions on this host. |
+| `sandbox.system` | string | Overrides sandbox.system ("reset" or "keep") for microvm sessions on this host. |
+| `sandbox.sudo` | boolean | Enables passwordless sudo inside microvm sessions on this host. |
+| `sandbox.docker` | boolean | Enables dockerd inside microvm sessions on this host. |
+| `sandbox.push` | boolean | Enables git push inside sessions on this host. |
+| `sandbox.shell` | string | Overrides sandbox.shell for sessions on this host. |
+| `sandbox.keep` | array of string | Adds relative home files to keep across starts on this host. |
+| `sandbox.pull_max` | string | Overrides sandbox.pull_max for sessions on this host. |
+| `sandbox.cp_max` | string | Overrides sandbox.cp_max for sessions on this host. |
 | `sandbox.max_run` | string | Overrides sandbox.max_run from config.toml for this host. |
 | `sandbox.ssh_keys` | array of string | Adds SSH key names from [secrets] (with kind = "ssh-key"), or drops an inherited key with a leading "!", layered on top of sandbox.ssh_keys from config.toml. |
+| `sandbox.mounts` | array of string | Adds extra host folders mounted into sandboxes on this host. |
+| `sandbox.secrets` | array of string | Adds secret names from [secrets] for sessions on this host. |
+| `sandbox.include` | array of string | Adds repository files copied into clones on this host. |
+| `sandbox.host` | array of string | Is invalid in [host.sandbox] and caught by config check with layer_key. |
+| `[network]` | table | Holds per-host network policy overrides ([host.network]). |
+| `network.allow` | array of string | Lists extra network destinations allowed by this layer. |
+| `network.deny` | array of string | Lists network destinations refused by this layer (deny wins). |
+| `network.push` | array of string | Lists git repositories ("host/owner/repo") allowed for session branch pushes. |
+| `network.unknown` | string | Sets the unknown-host action ("ask", "deny" or "allow"). |
+| `network.lan` | boolean | Controls whether private LAN ranges are allowed under open access. |
+| `network.hold` | string | Sets how long explicit flows wait under network.unknown = "ask". |
+| `network.ask_open` | string | Sets how long a held request stays open after waiting flows end. |
+| `network.min_release_age` | string | Sets the minimum package release age ("0d" to "365d"). |
+| `network.model_budget` | integer | Caps total model tokens for sessions in this layer. |
+| `network.upload_budget` | string | Caps bytes uploaded per host per hour ("0" disables). |
+| `network.model_tools` | table | Grants extra server-side tools per model provider host. |
+| `[classifier]` | table | Holds per-host classifier overrides ([host.classifier]). |
+| `classifier.judge` | string | Chooses the destination classifier: "none" (default), "model" or "command". |
+| `classifier.endpoint` | string | Is the base URL of a model judge, such as `http://127.0.0.1:11434/v1`. |
+| `classifier.model` | string | Names the judge model on Endpoint. |
+| `classifier.key` | string | Names a secret from [secrets] sent to Endpoint. |
+| `classifier.command` | string | Is the command run when judge = "command". |
+| `classifier.unsure` | string | Chooses what happens when the judge is unsure: "ask" or "deny". |
+| `classifier.max_scope` | string | Caps the scope a judge may grant: "once" or "session". |
+| `classifier.timeout` | string | Caps how long one judge decision may take, such as "8s". |
+| `classifier.rate` | integer | Caps judge decisions per minute per session. |
+| `classifier.rdap` | boolean | Toggles RDAP domain-age lookups by the classifier. |
+| `classifier.popularity` | string | Sets the popularity signal mode for the classifier. |
+| `[lock]` | table | Holds host-level locked values and denies ([host.lock]) that no narrower layer may override. |
+| `lock.deny` | array of string | Locks network destinations at the top level of [lock]. |
+| `[lock.sandbox]` | table | Locks sandbox settings so no narrower layer may change them. |
+| `lock.sandbox.wall` | string | Locks sandbox.wall to a fixed level. |
+| `lock.sandbox.preset` | string | Locks sandbox.preset ("locked", "balanced" or "open"). |
+| `lock.sandbox.system` | string | Locks sandbox.system ("reset" or "keep"). |
+| `lock.sandbox.paste` | string | Locks sandbox.paste ("images-and-pdf" or "any"). |
+| `lock.sandbox.package_managers` | string | Locks sandbox.package_managers ("guarded", "strict" or "off"). |
+| `lock.sandbox.sudo` | boolean | Locks sandbox.sudo. |
+| `lock.sandbox.docker` | boolean | Locks sandbox.docker. |
+| `lock.sandbox.push` | boolean | Locks sandbox.push. |
+| `[lock.network]` | table | Locks network settings and denies so no narrower layer may open them. |
+| `lock.network.deny` | array of string | Locks network destinations so no narrower layer or live grant may allow them. |
+| `lock.network.unknown` | string | Locks network.unknown ("ask", "deny" or "allow"). |
+| `lock.network.lan` | boolean | Locks network.lan. |
+| `lock.network.min_release_age` | string | Locks network.min_release_age. |
+| `lock.network.upload_budget` | string | Locks network.upload_budget. |
+| `lock.network.model_budget` | integer | Locks network.model_budget. |
+| `[lock.classifier]` | table | Locks classifier settings so no narrower layer may change them. |
+| `lock.classifier.judge` | string | Chooses the destination classifier: "none" (default), "model" or "command". |
+| `lock.classifier.endpoint` | string | Is the base URL of a model judge, such as `http://127.0.0.1:11434/v1`. |
+| `lock.classifier.model` | string | Names the judge model on Endpoint. |
+| `lock.classifier.key` | string | Names a secret from [secrets] sent to Endpoint. |
+| `lock.classifier.command` | string | Is the command run when judge = "command". |
+| `lock.classifier.unsure` | string | Chooses what happens when the judge is unsure: "ask" or "deny". |
+| `lock.classifier.max_scope` | string | Caps the scope a judge may grant: "once" or "session". |
+| `lock.classifier.timeout` | string | Caps how long one judge decision may take, such as "8s". |
+| `lock.classifier.rate` | integer | Caps judge decisions per minute per session. |
+| `lock.classifier.rdap` | boolean | Toggles RDAP domain-age lookups by the classifier. |
+| `lock.classifier.popularity` | string | Sets the popularity signal mode for the classifier. |

@@ -152,6 +152,7 @@ func CleanSession(s Session) Session {
 	s.State, s.Source, s.Reason = CleanLine(s.State), CleanLine(s.Source), CleanLine(s.Reason)
 	s.Signal, s.Unit, s.HostVersion = CleanLine(s.Signal), CleanLine(s.Unit), CleanLine(s.HostVersion)
 	s.Unknown, s.Profile, s.Repo = CleanLine(s.Unknown), CleanLine(s.Profile), CleanLine(s.Repo)
+	s.LayersHash = CleanLine(s.LayersHash)
 	s.Held = cleanLines(s.Held, CleanLine)
 	s.MissingSecrets = cleanLines(s.MissingSecrets, CleanLine)
 	s.Secrets = cleanLines(s.Secrets, CleanLine)

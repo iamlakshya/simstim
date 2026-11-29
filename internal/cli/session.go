@@ -37,6 +37,7 @@ type newOpts struct {
 	usedOldDir, usedOldSetup, usedOldNoSetup                    bool
 	count                                                       int
 	secrets, expose, allow, deny, sshKeys                       []string
+	sets, mounts, includes                                      []string
 	p114                                                        newP114Opts
 }
 
@@ -98,6 +99,9 @@ func newCmd() *cobra.Command {
 	addProfile(cmd, &o.profile, "policy profile from [profiles.<name>] in config.toml")
 	cmd.Flags().StringSliceVar(&o.allow, "allow", nil, "allow a network destination for this session (repeatable, or comma-separated)")
 	cmd.Flags().StringSliceVar(&o.deny, "deny", nil, "deny a network destination for this session (repeatable, or comma-separated)")
+	cmd.Flags().StringArrayVar(&o.sets, "set", nil, "override any layer setting for this session, such as network.unknown=deny (repeatable)")
+	cmd.Flags().StringArrayVar(&o.mounts, "mount", nil, "extra host folder mount for this session, as host:guest:ro or host:guest:rw (repeatable)")
+	cmd.Flags().StringArrayVar(&o.includes, "include", nil, "repository file to copy into a clone at seed time (repeatable)")
 	cmd.Flags().StringVar(&o.image, "image", "", "session image reference or digest (default: sandbox.image in config.toml)")
 	cmd.Flags().BoolVar(&o.keepSystem, "keep-system", false, "keep microvm root filesystem changes across stops (default: reset)")
 	cmd.Flags().BoolVar(&o.docker, "docker", false, "start the image's dockerd on first use inside a microvm (see sandbox.docker in config.toml)")

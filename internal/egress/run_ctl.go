@@ -91,9 +91,15 @@ func handleCtlAllow(req proto.Request, srv *Server) proto.Response {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass target"}}
 	}
 	var err error
-	if a.Once {
+	switch {
+	case a.Once:
 		err = srv.Holds.AllowOnceTarget(a.Target, a.Count)
-	} else {
+	case a.ExpiresAt != nil:
+		err = srv.Engine.AllowFor(a.Target, *a.ExpiresAt)
+		if err == nil {
+			srv.Holds.ReconcilePolicy(true)
+		}
+	default:
 		err = srv.Engine.Allow(a.Target)
 		if err == nil {
 			srv.Holds.ReconcilePolicy(true)

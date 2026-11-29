@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/net/publicsuffix"
 )
@@ -28,6 +29,11 @@ type rule struct {
 	method     string       // empty means any HTTP method; uppercase when set
 	path       string       // empty means any path; starts with "/" when set
 	explicitIP bool         // true when target named an IP or CIDR explicitly
+	expiresAt  time.Time    // non-zero for live --for timed grants
+}
+
+func (r rule) isActive(now time.Time) bool {
+	return r.expiresAt.IsZero() || now.Before(r.expiresAt)
 }
 
 func (r rule) isHTTPScoped() bool {

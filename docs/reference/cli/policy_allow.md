@@ -14,6 +14,7 @@ simstim policy allow [<door>] <target> [flags]
 
 ```sh
 simstim policy allow api.example.com --in my-vps/auth-fix
+simstim policy allow api.example.com --in my-vps/auth-fix --for 1h
 simstim policy allow api.example.com --in my-vps/auth-fix --once
 simstim policy allow push github.com/acme/api --in my-vps/auth-fix
 simstim policy allow api.stripe.com --repo github.com/acme/api
@@ -26,6 +27,8 @@ simstim policy allow registry.npmjs.org --all
 | --- | --- |
 | `--all` | save in [network] in config.toml for all sessions |
 | `--dry-run` | show what would change without writing or sending it |
+| `--for <duration>` | allow for this duration, such as 1h or 15m (requires `--in`) |
+| `--host <string>` | save in [host.network] in hosts.toml |
 | `--idn` | confirm an internationalised domain name |
 | `--in <string>` | apply to this running session |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |

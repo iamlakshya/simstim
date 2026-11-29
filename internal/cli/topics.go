@@ -61,6 +61,9 @@ var concepts = []Concept{
 		"presets, plus allow, deny and lock rules) for a walled session"},
 	{"hold", "An unmatched outbound request paused under network.unknown = \"ask\" " +
 		"until you approve or refuse it"},
+	{"layer", "One source of policy rules (built-in, all, host, repository, profile or session); narrower layers override broader ones and any deny wins"},
+	{"profile", "A named set of sandbox and network settings under [profiles.<name>] in config.toml"},
+	{"lock", "A setting or deny in [lock] or [host.lock] that narrower layers cannot override"},
 }
 
 // Concepts returns the words of help concepts, for the reference docs.

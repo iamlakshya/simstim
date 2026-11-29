@@ -38,6 +38,9 @@ func resumeCmd() *cobra.Command {
 			"  " + brand.Name + " resume my-vps/auth-fix --detach --json",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, err := client.LoadSettingsStrict(); err != nil {
+				return err
+			}
 			if err := beforeAttach(cmd, asJSON, detach); err != nil {
 				return err
 			}

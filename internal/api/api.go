@@ -223,6 +223,11 @@ type NewArgs struct {
 	// GrantTrust holds remembered per-repository grant answers for this host
 	// keyed by host repository path, consulted when GrantHash is empty.
 	GrantTrust map[string]GrantRecord `json:"grant_trust,omitempty"`
+	// Layers carries the ordered policy layer stack for walled sessions
+	// (isolation spec 8.2, 10.7).
+	Layers []Layer `json:"layers,omitempty"`
+	// RepoSections names the [repos."<origin>"] sections matched at session start.
+	RepoSections []string `json:"repo_sections,omitempty"`
 }
 
 // WallInfo is a session's wall, in its row.
@@ -304,6 +309,8 @@ type SessionInfo struct {
 	// Wall describes the sandbox wall of a walled session, or nil for an
 	// unwalled session.
 	Wall *WallInfo `json:"wall,omitempty"`
+	// LayersHash is the SHA-256 of the session's config layers (spec 8.8).
+	LayersHash string `json:"layers_hash,omitempty"`
 	// Claimed is true when State, Source and Reason come from the guest
 	// inside the wall rather than from the trusted side.
 	Claimed bool `json:"claimed,omitempty"`

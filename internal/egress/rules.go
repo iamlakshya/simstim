@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -160,7 +161,7 @@ func (e *Engine) ShouldIntercept(rawHost string, port int) (bool, string) {
 	if s.isGatewayHost(host) {
 		return false, "gateway"
 	}
-	if hasScopedRuleForHost(s, host, port) {
+	if hasScopedRuleForHost(s, host, port, e.now()) {
 		return true, "rule"
 	}
 	if _, ok := s.boundHosts[host]; ok {
@@ -204,15 +205,38 @@ func (e *Engine) HasPathRule(rawHost string, port int) bool {
 	return false
 }
 
-func hasScopedRuleForHost(s *policySnapshot, host string, port int) bool {
-	for _, list := range [][]rule{s.locks, s.denies, s.allows, s.grants} {
+func hasScopedRuleForHost(s *policySnapshot, host string, port int, now time.Time) bool {
+	for _, list := range [][]rule{s.locks, s.denies, s.allows} {
 		for _, r := range list {
 			if r.isHTTPScoped() && r.matches(host, port) {
 				return true
 			}
 		}
 	}
+	for _, r := range s.grants {
+		if r.isActive(now) && r.isHTTPScoped() && r.matches(host, port) {
+			return true
+		}
+	}
 	return false
+}
+
+func matchWholeHostRuleAt(rules []rule, host string, port int, now time.Time) (rule, bool) {
+	for _, r := range rules {
+		if r.isActive(now) && !r.isHTTPScoped() && r.matches(host, port) {
+			return r, true
+		}
+	}
+	return rule{}, false
+}
+
+func matchScopedHTTPRuleAt(rules []rule, host string, port int, method, canonPath string, now time.Time) (rule, bool) {
+	for _, r := range rules {
+		if r.isActive(now) && r.isHTTPScoped() && r.matchesHTTP(host, port, method, canonPath) {
+			return r, true
+		}
+	}
+	return rule{}, false
 }
 
 // DecideHTTP evaluates one canonicalized HTTP request (either inside an
@@ -237,6 +261,7 @@ func (e *Engine) DecideHTTP(req Request) Decision {
 	}
 
 	s := e.snap.Load()
+	now := e.now()
 	if r, ok := matchHTTPRule(s.locks, host, req.Port, method, canonPath); ok {
 		return Decision{
 			Action: ActionDeny,
@@ -260,15 +285,15 @@ func (e *Engine) DecideHTTP(req Request) Decision {
 	if r, ok := matchScopedHTTPRule(s.allows, host, req.Port, method, canonPath); ok {
 		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "allow:" + r.raw}
 	}
-	if r, ok := matchScopedHTTPRule(s.grants, host, req.Port, method, canonPath); ok {
+	if r, ok := matchScopedHTTPRuleAt(s.grants, host, req.Port, method, canonPath, now); ok {
 		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "grant:" + r.raw}
 	}
 
 	// Otherwise check whether the host itself is permitted by an unscoped rule,
 	// agent host, preset or unknown=allow.
-	hostRule, hostAllowed := matchUnscopedHostAllow(s, host, req.Port)
+	hostRule, hostAllowed := matchUnscopedHostAllow(s, host, req.Port, now)
 	if !hostAllowed {
-		return e.decideHTTPUnallowedHost(s, host, req.Port, method, canonPath)
+		return e.decideHTTPUnallowedHost(s, host, req.Port, method, canonPath, now)
 	}
 	if dec, denied := e.checkHTTPServiceAndClass(s, host, req.Port, method, canonPath); denied {
 		return dec
@@ -281,11 +306,11 @@ func (e *Engine) DecideHTTP(req Request) Decision {
 	return dec
 }
 
-func (e *Engine) decideHTTPUnallowedHost(s *policySnapshot, host string, port int, method, canonPath string) Decision {
+func (e *Engine) decideHTTPUnallowedHost(s *policySnapshot, host string, port int, method, canonPath string, now time.Time) Decision {
 	if pg, ok := s.matchPushHTTPRequest(host, port, method, canonPath); ok {
 		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "push:" + pg.canonical}
 	}
-	if hasScopedAllowForHost(s, host, port) || s.hasPushHostGrant(host) {
+	if hasScopedAllowForHost(s, host, port, now) || s.hasPushHostGrant(host) {
 		return Decision{
 			Action: ActionDeny,
 			Rule:   "method_path",
@@ -332,11 +357,11 @@ func (e *Engine) checkHTTPServiceAndClass(s *policySnapshot, host string, port i
 	return Decision{}, false
 }
 
-func matchUnscopedHostAllow(s *policySnapshot, host string, port int) (string, bool) {
+func matchUnscopedHostAllow(s *policySnapshot, host string, port int, now time.Time) (string, bool) {
 	if r, ok := matchWholeHostRule(s.allows, host, port); ok {
 		return "allow:" + r.raw, true
 	}
-	if r, ok := matchWholeHostRule(s.grants, host, port); ok {
+	if r, ok := matchWholeHostRuleAt(s.grants, host, port, now); ok {
 		return "grant:" + r.raw, true
 	}
 	if _, ok := matchWholeHostRule(s.agentRules, host, port); ok {
@@ -354,12 +379,15 @@ func matchUnscopedHostAllow(s *policySnapshot, host string, port int) (string, b
 	return "", false
 }
 
-func hasScopedAllowForHost(s *policySnapshot, host string, port int) bool {
-	for _, list := range [][]rule{s.allows, s.grants} {
-		for _, r := range list {
-			if r.isHTTPScoped() && r.matches(host, port) {
-				return true
-			}
+func hasScopedAllowForHost(s *policySnapshot, host string, port int, now time.Time) bool {
+	for _, r := range s.allows {
+		if r.isHTTPScoped() && r.matches(host, port) {
+			return true
+		}
+	}
+	for _, r := range s.grants {
+		if r.isActive(now) && r.isHTTPScoped() && r.matches(host, port) {
+			return true
 		}
 	}
 	return false

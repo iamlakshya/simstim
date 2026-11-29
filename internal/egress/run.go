@@ -50,9 +50,10 @@ type StartArgs struct {
 // TargetArgs is the payload of live "policy.allow", "policy.deny" and
 // "policy.rm" requests.
 type TargetArgs struct {
-	Target string `json:"target"`
-	Once   bool   `json:"once,omitempty"`
-	Count  int    `json:"count,omitempty"`
+	Target    string     `json:"target"`
+	Once      bool       `json:"once,omitempty"`
+	Count     int        `json:"count,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 // HoldAnswerArgs is the payload of live "hold.answer" and "policy.refuse" requests.

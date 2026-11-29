@@ -2,13 +2,16 @@ package host
 
 import (
 	"encoding/json"
+	"syscall"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-// handlePolicy forwards policy and held-request operations from the bridge to
-// a walled session's supervisor (isolation spec 7.2, 10.4 and 10.5).
+// handlePolicy serves policy and held-request operations from the bridge to a
+// walled session's supervisor (and directly against the trusted manifest when
+// a walled sandbox is stopped; isolation spec 7.2, 10.4, 10.5 and 10.7).
 func (b *bridge) handlePolicy(req proto.Request) {
 	var idObj struct {
 		ID string `json:"id"`
@@ -37,14 +40,63 @@ func (b *bridge) handlePolicy(req proto.Request) {
 		targetID = primary.ID
 	}
 	if !isWalled(m) {
-		b.reply(req.ID, nil, UserError("bad_request", "network policy applies only to walled sessions", "Start a walled session with --wall process or --wall gvisor."))
+		b.reply(req.ID, nil, UserError("not_walled", "network policy applies only to walled sessions", "Start a walled session with --wall process or --wall gvisor."))
 		return
 	}
-	payload := req.Args
-	res, err := HolderRequest(targetID, req.Op, payload, 5*time.Second)
-	if err != nil {
+	res, err := HolderRequest(targetID, req.Op, req.Args, 5*time.Second)
+	if err == nil {
+		b.reply(req.ID, res, nil)
+		return
+	}
+	if liveSessionPID(m) {
 		b.reply(req.ID, nil, err)
 		return
 	}
-	b.reply(req.ID, res, nil)
+	// Stopped walled sandbox: serve policy.ls, policy.add and policy.rm against
+	// the trusted manifest so edits apply on next start.
+	switch req.Op {
+	case "policy.ls":
+		b.reply(req.ID, PolicySnapshotFromManifest(m), nil)
+	case "policy.add":
+		var a api.PolicyAddArgs
+		if uerr := json.Unmarshal(req.Args, &a); uerr != nil {
+			b.reply(req.ID, nil, UserError("bad_request", "invalid policy.add request", "Update the client."))
+			return
+		}
+		rule, _, aerr := ApplySessionRuleToManifest(m, a)
+		if aerr != nil {
+			b.reply(req.ID, nil, aerr)
+			return
+		}
+		if serr := m.Save(); serr != nil {
+			b.reply(req.ID, nil, serr)
+			return
+		}
+		b.reply(req.ID, api.PolicyRuleResult{
+			Rule:     rule,
+			When:     "next_start",
+			Snapshot: PolicySnapshotFromManifest(m),
+		}, nil)
+	case "policy.rm":
+		var a api.PolicyRemoveArgs
+		if uerr := json.Unmarshal(req.Args, &a); uerr != nil {
+			b.reply(req.ID, nil, UserError("bad_request", "invalid policy.rm request", "Update the client."))
+			return
+		}
+		if _, _, rerr := RemoveSessionRuleFromManifest(m, a.Target); rerr != nil {
+			b.reply(req.ID, nil, rerr)
+			return
+		}
+		if serr := m.Save(); serr != nil {
+			b.reply(req.ID, nil, serr)
+			return
+		}
+		b.reply(req.ID, PolicySnapshotFromManifest(m), nil)
+	default:
+		b.reply(req.ID, nil, err)
+	}
+}
+
+func liveSessionPID(m *Manifest) bool {
+	return m != nil && m.Run.HolderPID > 0 && syscall.Kill(m.Run.HolderPID, 0) == nil
 }

@@ -23,6 +23,7 @@ simstim policy deny paste.example.net --all
 | --- | --- |
 | `--all` | save in [network] in config.toml for all sessions |
 | `--dry-run` | show what would change without writing or sending it |
+| `--host <string>` | save in [host.network] in hosts.toml |
 | `--idn` | confirm an internationalised domain name |
 | `--in <string>` | apply to this running session |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |

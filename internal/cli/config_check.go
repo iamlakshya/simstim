@@ -96,6 +96,9 @@ func runConfigCheck() configReport {
 			break
 		}
 	}
+	if rep.OK {
+		rep.Layers = currentDirConfigLayers()
+	}
 	return rep
 }
 
@@ -133,6 +136,9 @@ func printConfigCheck(cmd *cobra.Command, rep configReport) {
 		}
 	}
 
+	if errCount == 0 && len(rep.Layers) > 0 {
+		printf("Layers for this folder: %s\n", strings.Join(rep.Layers, " -> "))
+	}
 	if errCount > 0 || warnCount > 0 {
 		printf("%s\n", configSummary(errCount, warnCount, len(rep.Files)))
 	}

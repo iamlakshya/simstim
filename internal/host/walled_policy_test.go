@@ -1,0 +1,178 @@
+package host
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+func TestManifestLayersPersistenceAndPolicyOps(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+
+	now := time.Now().UTC()
+	m := &Manifest{
+		Schema:       1,
+		ID:           "p112test",
+		Name:         "api-work",
+		CreatedAt:    now,
+		Agent:        AgentInfo{Kind: "claude", Argv: []string{"/bin/sh"}},
+		Cwd:          t.TempDir(),
+		RepoSections: []string{"github.com/acme/*", "github.com/acme/api"},
+		Wall: &WallRecord{
+			Level: "process", Driver: "process", Preset: "balanced",
+			Profile: "review", Repo: "github.com/acme/api", At: now,
+		},
+		Layers: []api.Layer{
+			{
+				Kind:    api.LayerAll,
+				Sandbox: &api.LayerSandbox{Preset: "balanced"},
+				Network: &api.LayerNetwork{Deny: []string{"pastebin.com"}},
+				Lock:    &api.Lock{Network: &api.LayerNetwork{Deny: []string{"evil.example"}}},
+			},
+			{
+				Kind:    api.LayerRepo,
+				Name:    "github.com/acme/api",
+				Network: &api.LayerNetwork{Allow: []string{"api.acme.example"}},
+			},
+			{
+				Kind:    api.LayerProfile,
+				Name:    "review",
+				Sandbox: &api.LayerSandbox{Preset: "locked"},
+			},
+		},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	loaded, err := LoadManifest(m.ID)
+	if err != nil {
+		t.Fatalf("LoadManifest: %v", err)
+	}
+	if loaded.Wall.Profile != "review" || loaded.Wall.Repo != "github.com/acme/api" || len(loaded.RepoSections) != 2 || len(loaded.Layers) != 3 {
+		t.Fatalf("reloaded manifest lost layer metadata: %+v", loaded)
+	}
+
+	// Applying a session rule against a locked host fails with policy_locked.
+	if _, _, err := ApplySessionRuleToManifest(loaded, api.PolicyAddArgs{
+		ID:     loaded.ID,
+		Action: "allow",
+		Door:   string(api.DoorNet),
+		Target: "evil.example",
+	}); err == nil {
+		t.Fatal("expected policy_locked for evil.example")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "policy_locked" {
+			t.Fatalf("err = %T %v, want *proto.Error{Code: policy_locked}", err, err)
+		}
+	}
+
+	// Applying a normal session allow updates Layers, Policy and PolicyTOML.
+	rule, tomlDoc, err := ApplySessionRuleToManifest(loaded, api.PolicyAddArgs{
+		ID:     loaded.ID,
+		Action: "allow",
+		Door:   string(api.DoorNet),
+		Target: "api.stripe.com",
+	})
+	if err != nil {
+		t.Fatalf("ApplySessionRuleToManifest: %v", err)
+	}
+	if !strings.HasPrefix(rule.ID, "g") || len(rule.ID) != 7 {
+		t.Fatalf("unexpected rule: %+v", rule)
+	}
+	if !strings.Contains(tomlDoc, "api.stripe.com") || !strings.Contains(tomlDoc, "evil.example") {
+		t.Fatalf("PolicyTOML missing expected targets:\n%s", tomlDoc)
+	}
+	if _, err := egress.ParsePolicy([]byte(tomlDoc)); err != nil {
+		t.Fatalf("generated PolicyTOML failed egress.ParsePolicy: %v\n%s", err, tomlDoc)
+	}
+
+	// Removing by deterministic ID drops the session rule and preserves repo/all rules.
+	rmRule, tomlAfter, err := RemoveSessionRuleFromManifest(loaded, rule.ID)
+	if err != nil {
+		t.Fatalf("RemoveSessionRuleFromManifest: %v", err)
+	}
+	if rmRule.ID != rule.ID || strings.Contains(tomlAfter, "api.stripe.com") || !strings.Contains(tomlAfter, "api.acme.example") {
+		t.Fatalf("unexpected removal state: rule=%+v toml=\n%s", rmRule, tomlAfter)
+	}
+
+	// Timed --for rules are excluded from static PolicyTOML (replayed live with deadline).
+	future := time.Now().UTC().Add(1 * time.Hour)
+	if _, tomlTimed, err := ApplySessionRuleToManifest(loaded, api.PolicyAddArgs{
+		ID:        loaded.ID,
+		Action:    "allow",
+		Door:      string(api.DoorNet),
+		Target:    "temp.example.com",
+		ExpiresAt: &future,
+	}); err != nil {
+		t.Fatalf("ApplySessionRuleToManifest(--for): %v", err)
+	} else if strings.Contains(tomlTimed, "temp.example.com") {
+		t.Fatalf("--for rule leaked into static PolicyTOML:\n%s", tomlTimed)
+	}
+
+	// RebuildPolicyTOML and PolicySnapshotFromManifest work across reloads.
+	if err := loaded.Save(); err != nil {
+		t.Fatalf("Save after rules: %v", err)
+	}
+	reloaded, err := LoadManifest(loaded.ID)
+	if err != nil {
+		t.Fatalf("LoadManifest 2: %v", err)
+	}
+	rebuilt := RebuildPolicyTOML(reloaded)
+	if _, err := egress.ParsePolicy([]byte(rebuilt)); err != nil {
+		t.Fatalf("RebuildPolicyTOML invalid: %v\n%s", err, rebuilt)
+	}
+	snap := PolicySnapshotFromManifest(reloaded)
+	if snap.Profile != "review" || snap.Preset != "locked" || snap.Policy == nil {
+		t.Fatalf("PolicySnapshotFromManifest = %+v", snap)
+	}
+}
+
+func TestResolveWalledPolicyPreservesLayerSettingsOverDefaults(t *testing.T) {
+	budget := int64(50000)
+	a := NewArgs{
+		Wall: "process",
+		Layers: []api.Layer{
+			{
+				Kind: api.LayerProfile,
+				Name: "tight",
+				Sandbox: &api.LayerSandbox{
+					Preset:          "locked",
+					PackageManagers: "strict",
+				},
+				Network: &api.LayerNetwork{
+					MinReleaseAge: "14d",
+					UploadBudget:  "32M",
+					ModelBudget:   &budget,
+				},
+			},
+		},
+	}
+	ws, err := checkWalledSettings(a)
+	if err != nil {
+		t.Fatalf("checkWalledSettings: %v", err)
+	}
+	rpol, err := resolveWalledPolicy(a, "tight-sess", "claude", ws)
+	if err != nil {
+		t.Fatalf("resolveWalledPolicy: %v", err)
+	}
+	if rpol.pkgLevel != "strict" || rpol.minAge != "14d" || rpol.uploadBudget != "32M" || rpol.modelBudget != 50000 {
+		t.Fatalf("resolved settings overwritten by defaults: pkg=%q minAge=%q upload=%q modelBudget=%d",
+			rpol.pkgLevel, rpol.minAge, rpol.uploadBudget, rpol.modelBudget)
+	}
+	for _, want := range []string{`package_managers = "strict"`, `min_release_age = "14d"`, `upload_budget = "32M"`, `model_budget = 50000`} {
+		if !strings.Contains(rpol.policyTOML, want) {
+			t.Errorf("PolicyTOML missing %s:\n%s", want, rpol.policyTOML)
+		}
+	}
+}

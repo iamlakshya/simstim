@@ -10,11 +10,21 @@ Read and change sandbox policy at any layer.
 simstim policy
 ```
 
+Inspect and edit sandbox policy rules across all six policy layers.
+
+Layers (broadest first): 1. built-in Presets, the agent table and refused address ranges 2. all Top level of config.toml (`--all`) 3. host Host entry in hosts.toml (`--host` &lt;host&gt;) 4. repository [repos."&lt;origin&gt;"] in config.toml (`--repo` &lt;origin&gt;|.) 5. profile [profiles.&lt;name&gt;] in config.toml (`--profile` &lt;name&gt;) 6. session Flags of new and live rules (`--in` &lt;host&gt;/&lt;session&gt;)
+
+Rules of precedence: - Narrower layers override broader ones for values (preset, unknown). - Any matching deny beats any matching allow across the policy. - Lists add up across layers; prefix ! to drop an inherited item. - Locks in [lock] and [host.lock] win over narrower layers.
+
+Examples: simstim policy allow api.stripe.com `--in` my-vps/auth-fix `--for` 1h simstim policy allow api.example.com `--repo` . simstim policy deny pastebin.com `--all` simstim policy check api.stripe.com `--host` my-vps `--profile` untrusted
+
 ## Examples
 
 ```sh
 simstim policy ls --in my-vps/auth-fix
-simstim policy allow api.example.com --in my-vps/auth-fix
+simstim policy allow api.example.com --in my-vps/auth-fix --for 1h
+simstim policy allow api.example.com --repo .
+simstim policy check api.stripe.com --host my-vps --profile untrusted
 simstim policy log --in my-vps/auth-fix
 ```
 
@@ -32,6 +42,7 @@ simstim policy log --in my-vps/auth-fix
 | Command | What it does |
 | --- | --- |
 | [`policy allow`](policy_allow.md) | Add an allow rule at one policy layer |
+| [`policy check`](policy_check.md) | Show which rule and layer decide a target |
 | [`policy deny`](policy_deny.md) | Add a deny rule at one policy layer |
 | [`policy log`](policy_log.md) | Show policy decisions from a session's trusted audit log |
 | [`policy ls`](policy_ls.md) | Show the merged policy and each value's layer |

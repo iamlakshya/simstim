@@ -68,6 +68,21 @@ func builtinPresets() (map[Preset][]rule, error) {
 	return loadedPresets, errLoadPresets
 }
 
+// PresetHosts returns the built-in allowed hosts for preset p (used by
+// internal/grant.Decide to match policy check against egress enforcement).
+func PresetHosts(p Preset) []string {
+	presets, err := builtinPresets()
+	if err != nil {
+		return nil
+	}
+	rules := presets[p]
+	out := make([]string, 0, len(rules))
+	for _, r := range rules {
+		out = append(out, r.raw)
+	}
+	return out
+}
+
 func formatPolicyTOMLError(err error) error {
 	var sme *toml.StrictMissingError
 	if errors.As(err, &sme) {
