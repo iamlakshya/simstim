@@ -12,7 +12,6 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"strconv"
-	"sync"
 	"time"
 )
 
@@ -75,10 +74,12 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 		allowSlash: !s.Engine.HasPathRule(host, port),
 		tunnelDec:  tunnelDec,
 	}
-	var handlerWG sync.WaitGroup
+	var handlers interceptHandlerGate
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handlerWG.Add(1)
-		defer handlerWG.Done()
+		if !handlers.enter() {
+			return
+		}
+		defer handlers.leave()
 		s.serveInterceptedRequest(w, r, target, initialAddrs, tlsConn)
 	})
 
@@ -133,7 +134,7 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 	})
 	defer stop()
 	_ = httpSrv.Serve(lis)
-	handlerWG.Wait()
+	handlers.closeAndWait()
 }
 
 func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request, target interceptTarget, initialAddrs []netip.Addr, conn io.Closer) {

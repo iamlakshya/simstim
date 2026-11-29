@@ -145,3 +145,34 @@ func (l *singleConnListener) Close() error {
 func (l *singleConnListener) Addr() net.Addr {
 	return listenerAddr("intercept-tls")
 }
+
+// interceptHandlerGate guards WaitGroup.Add against concurrent WaitGroup.Wait
+// when connCtx cancels abruptly and http.Server.Serve returns while net/http
+// is still dispatching a newly arrived request on the same connection.
+type interceptHandlerGate struct {
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+}
+
+func (g *interceptHandlerGate) enter() bool {
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return false
+	}
+	g.wg.Add(1)
+	g.mu.Unlock()
+	return true
+}
+
+func (g *interceptHandlerGate) leave() {
+	g.wg.Done()
+}
+
+func (g *interceptHandlerGate) closeAndWait() {
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
+	g.wg.Wait()
+}
