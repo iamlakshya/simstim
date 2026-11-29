@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 69 |
-| To do | 30 |
+| Done | 71 |
+| To do | 28 |
 | **All** | **99** |
 
 ## Current focus
@@ -56,7 +56,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P1.6 | 1 | Day 1 | Done | The files door |
 | P1.7 | 1 | Day 1 | Done | The egress process, first version |
 | P1.8 | 1 | Day 1 | Done | The client and the launcher |
-| P1.12 | 1 | Day 1 | To do | Layers, profiles and locks |
+| P1.12 | 1 | Day 1 | Done | Layers, profiles and locks |
 | P1.13 | 1 | Day 1 | Done | Shells and commands in a sandbox |
 | P1.14 | 1 | Day 1 | Done | Sizes, variables, files and seeds from the laptop |
 | P1.15 | 1 | Day 1 | Done | Kept caches |
@@ -75,7 +75,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | H10 | 3 | Day 1 | To do | Prepare in `host add` |
 | P4.4 | 4 | Day 1 | Done | A signed-tag release gate |
 | H15 | 4 | Day 1 | Done | Leave and wipe |
-| H16 | 4 | Day 1 | To do | Reach a host behind NAT |
+| H16 | 4 | Day 1 | Done | Reach a host behind NAT |
 | H20 | 4 | Day 1 | To do | Machines that join |
 | H21 | 4 | Day 1 | Done | A Mac as a host |
 | C1 | cli | Day 1 | Done | The grammar record |
