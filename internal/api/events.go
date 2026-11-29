@@ -26,6 +26,8 @@ const (
 	EventSandboxReady    = "sandbox_ready"
 	EventSandboxStopped  = "sandbox_stopped"
 	EventSandboxError    = "sandbox_error"
+	EventSetupDone       = "setup_done"
+	EventSetupFailed     = "setup_failed"
 )
 
 // WatchEventKinds lists every event kind emitted by `events.watch` in spec order.
@@ -39,6 +41,8 @@ var WatchEventKinds = []string{
 	EventSandboxReady,
 	EventSandboxStopped,
 	EventSandboxError,
+	EventSetupDone,
+	EventSetupFailed,
 }
 
 // WatchEvent is one session or sandbox event streamed by `events.watch`

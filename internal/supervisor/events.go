@@ -204,6 +204,10 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 		s.applyGuestStatus(sess, ev, nowUTC)
 	case "alert":
 		s.applyGuestAlert(sess, ev)
+	case "setup":
+		s.applyGuestSetup(sess, ev)
+	case "setup_skipped":
+		s.applyGuestSetupSkipped(sess, ev)
 	case "ports":
 		s.applyGuestPorts(ev, nowUTC)
 	case "mem":

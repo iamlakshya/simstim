@@ -185,7 +185,7 @@ var ntfyTags = map[string]string{
 	OOM: "warning", Memory: "chart_with_upwards_trend", Started: "arrow_forward", Restored: "arrows_counterclockwise",
 	LinkSilent: "warning", ModelBudget: "octagonal_sign", DiskFull: "floppy_disk", EgressBlocked: "no_entry_sign",
 	SecretMinted: "key", SecretExposed: "warning", SandboxReady: "rocket", SandboxStopped: "stop_sign", SandboxError: "rotating_light",
-	HealthDegraded: "warning", HealthRecovered: "white_check_mark", Test: "test_tube",
+	HealthDegraded: "warning", HealthRecovered: "white_check_mark", SetupDone: "wrench", SetupFailed: "x", Test: "test_tube",
 }
 
 func (n *ntfySink) send(ctx context.Context, ev Event) (string, error) {
@@ -219,7 +219,7 @@ func (n *ntfySink) priority(kind string) string {
 		return strings.ToLower(n.d.Priority)
 	}
 	switch kind {
-	case NeedsInput, Failed, OOM, Memory, LinkSilent, ModelBudget, DiskFull, EgressBlocked, SecretMinted, SecretExposed, SandboxError, HealthDegraded:
+	case NeedsInput, Failed, OOM, Memory, LinkSilent, ModelBudget, DiskFull, EgressBlocked, SecretMinted, SecretExposed, SandboxError, HealthDegraded, SetupFailed:
 		return "high"
 	}
 	return "default"

@@ -29,6 +29,8 @@ type GuestStartConfig struct {
 	HolderGID   int      `json:"holder_gid,omitempty"`
 	HookGID     int      `json:"hook_gid,omitempty"`
 	AgentCgroup string   `json:"agent_cgroup,omitempty"`
+	RunHookKind string   `json:"run_hook_kind,omitempty"`
+	WorktreeNew bool     `json:"worktree_new,omitempty"`
 }
 
 // GuestEvent is one event written by a guest-mode holder on fd 3 for guest
@@ -69,6 +71,8 @@ type guestConfig struct {
 	holderGID    int
 	hookGID      int
 	agentCgroup  string
+	runHookKind  string
+	worktreeNew  bool
 
 	evMu     sync.Mutex
 	events   *os.File
@@ -125,6 +129,8 @@ func loadHolderManifest(id string) (*guestConfig, *Manifest, error) {
 		g.holderGID = cfg.HolderGID
 		g.hookGID = cfg.HookGID
 		g.agentCgroup = cfg.AgentCgroup
+		g.runHookKind = cfg.RunHookKind
+		g.worktreeNew = cfg.WorktreeNew
 		m := cfg.Manifest
 		if m.ID == "" {
 			m.ID = id
@@ -252,6 +258,13 @@ func (h *Holder) emitGuestEnded(ended proto.Ended) {
 		return
 	}
 	h.emitGuest(GuestEvent{Type: "ended", ExitCode: ended.ExitCode, Signal: ended.Signal})
+}
+
+func (h *Holder) emitGuestSetup(code int, hook, kind string) {
+	if !h.isGuest() {
+		return
+	}
+	h.emitGuest(GuestEvent{Type: "setup", ExitCode: code, Detail: hook, Reason: kind})
 }
 
 func (h *Holder) emitGuestResize(cols, rows int) {

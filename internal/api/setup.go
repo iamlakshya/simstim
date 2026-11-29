@@ -46,6 +46,9 @@ type SetupQuestion struct {
 	// Kept says where a worktree that this start made, and could not
 	// remove before it asked, stays on the host, and how to remove it.
 	Kept string `json:"kept,omitempty"`
+	// Walled is true when the setup script will run inside the session's
+	// sandbox wall as user agent under the session's egress policy.
+	Walled bool `json:"walled,omitempty"`
 }
 
 // GrantQuestion asks the user whether proposed network grants from a
@@ -67,6 +70,9 @@ type GrantQuestion struct {
 	// Kept says where a worktree that this start made, and could not
 	// remove before it asked, stays on the host, and how to remove it.
 	Kept string `json:"kept,omitempty"`
+	// Walled is true when the setup script will run inside the session's
+	// sandbox wall as user agent under the session's egress policy.
+	Walled bool `json:"walled,omitempty"`
 }
 
 // GrantRecord holds a user's remembered answers for one repository's
@@ -84,4 +90,23 @@ type RepoSandboxFile struct {
 	Repo   string `json:"repo,omitempty"`
 	Bytes  []byte `json:"bytes,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
+}
+
+// RepoSetupScripts describes a repository's .<name>/setup, resume and stop
+// scripts inspected safely under os.OpenRoot for a seeded or mirrored walled
+// session (spec 19.2, decision 0067). ErrorCode, ErrorScript and ErrorMessage
+// carry any lazy setup_outside or setup_unreadable finding so --no-setup-script
+// and remembered refusals still decide before failing the start.
+type RepoSetupScripts struct {
+	Repo         string `json:"repo,omitempty"`
+	SeedName     string `json:"seed_name,omitempty"`
+	Hash         string `json:"hash,omitempty"`
+	HasSetup     bool   `json:"has_setup,omitempty"`
+	HasResume    bool   `json:"has_resume,omitempty"`
+	HasStop      bool   `json:"has_stop,omitempty"`
+	SetupSHA256  string `json:"setup_sha256,omitempty"`
+	ResumeSHA256 string `json:"resume_sha256,omitempty"`
+	ErrorCode    string `json:"error_code,omitempty"`
+	ErrorScript  string `json:"error_script,omitempty"`
+	ErrorMessage string `json:"error_message,omitempty"`
 }

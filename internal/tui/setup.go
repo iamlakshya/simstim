@@ -84,9 +84,13 @@ func (s *setupAsk) view(m *Model) string {
 		first = "The repository " + repo + " on " + s.host + " has a setup script, " + script + "."
 	}
 	body := make([]string, 1, 14) // a blank line first
+	where := "It runs in the session before the agent, as you, with the session's environment and secrets. Say yes only for a repository you trust."
+	if s.q.Walled {
+		where = "It runs inside the sandbox before the agent, as user agent, under the session's network policy. Say yes only for a repository you trust."
+	}
 	lines := []string{
 		first,
-		"It runs in the session before the agent, as you, with the session's environment and secrets. Say yes only for a repository you trust.",
+		where,
 		"The answer is kept for this repository on " + s.host + " until the script changes.",
 	}
 	// Where a worktree that the start could not remove stays (host text).

@@ -268,7 +268,11 @@ func askSetup(p *prompter, host string, q client.SetupQuestion, past client.Setu
 		case client.SetupNotTrusted:
 			fmt.Fprintf(p.out, "The repository %s on %s has a setup script:\n\n    %s\n\n", repo, host, script)
 		}
-		fmt.Fprintf(p.out, "It runs in the session before the agent, as you, with the session's environment and\nsecrets. Say yes only for a repository you trust. The answer is kept for this\nrepository on %s until the script changes; --setup-script and --no-setup-script override it.\n\n", host)
+		if q.Walled {
+			fmt.Fprintf(p.out, "It runs inside the sandbox before the agent, as user agent, under the session's\nnetwork policy. Say yes only for a repository you trust. The answer is kept for\nthis repository on %s until the script changes; --setup-script and\n--no-setup-script override it.\n\n", host)
+		} else {
+			fmt.Fprintf(p.out, "It runs in the session before the agent, as you, with the session's environment and\nsecrets. Say yes only for a repository you trust. The answer is kept for this\nrepository on %s until the script changes; --setup-script and --no-setup-script override it.\n\n", host)
+		}
 	}
 	return p.confirm(qSetupScript, "Run it?", "an answer for the setup script of "+repo)
 }

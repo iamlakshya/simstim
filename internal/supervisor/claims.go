@@ -141,6 +141,19 @@ func ParseEvent(raw []byte) (guest.Event, error) {
 		ev.Refs = cleanRefs(ev.Refs)
 		return ev, nil
 
+	case "setup":
+		ev.Detail = api.CleanText(ev.Detail, maxDetailRunes)
+		ev.Reason = api.CleanText(ev.Reason, maxReasonRunes)
+		if ev.ExitCode < 0 || ev.ExitCode > 255 {
+			return guest.Event{}, fmt.Errorf("invalid setup exit code %d", ev.ExitCode)
+		}
+		return ev, nil
+
+	case "setup_skipped":
+		ev.Detail = api.CleanText(ev.Detail, maxDetailRunes)
+		ev.Reason = api.CleanText(ev.Reason, maxReasonRunes)
+		return ev, nil
+
 	case "heartbeat", "activity":
 		return ev, nil
 

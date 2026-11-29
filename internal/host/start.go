@@ -40,6 +40,15 @@ func expandHome(p string) string {
 // failing hook is reported with its exit code, and the agent starts anyway.
 // The script then execs the agent, so the agent is the session's process.
 func startArgv(argv []string, hook string, vars, notes []string) []string {
+	return startArgvWithStatus(argv, hook, vars, notes, false)
+}
+
+// startArgvWithStatus is startArgv with an optional status pipe on fd 3. When
+// statusFD is true and hook is non-empty, fd 3 is closed for the hook child
+// itself so untrusted script code cannot write to or retain it; once the hook
+// exits, the wrapper writes its numeric exit code to fd 3 and closes fd 3
+// before execing the agent.
+func startArgvWithStatus(argv []string, hook string, vars, notes []string, statusFD bool) []string {
 	if hook == "" && len(notes) == 0 {
 		return argv
 	}
@@ -54,7 +63,12 @@ func startArgv(argv []string, hook string, vars, notes []string) []string {
 		if len(vars) > 0 {
 			b.WriteString(quoteVars(vars) + " ")
 		}
-		fmt.Fprintf(&b, `"$0"; s=$?; [ $s -eq 0 ] || printf '\n[%%s: %%s exited with %%s; the agent starts anyway]\n\n' %s "$0" $s; `, name)
+		if statusFD {
+			b.WriteString(`"$0" 3>&-; s=$?; printf '%s\n' "$s" >&3; exec 3>&-; `)
+		} else {
+			b.WriteString(`"$0"; s=$?; `)
+		}
+		fmt.Fprintf(&b, `[ $s -eq 0 ] || printf '\n[%%s: %%s exited with %%s; the agent starts anyway]\n\n' %s "$0" $s; `, name)
 		label = hook
 	}
 	b.WriteString(`exec "$@"`)
@@ -169,4 +183,20 @@ func lastErrorLogLine(logPath string, from int64) string {
 		}
 	}
 	return ""
+}
+
+// BootID identifies the current boot, so a respawn can tell that a reboot happened.
+func BootID() string {
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return string(trimNL(b))
+}
+
+func trimNL(b []byte) []byte {
+	for len(b) > 0 && (b[len(b)-1] == '\n' || b[len(b)-1] == '\r') {
+		b = b[:len(b)-1]
+	}
+	return b
 }

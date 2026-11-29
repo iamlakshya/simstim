@@ -73,6 +73,10 @@ type StartReq struct {
 	Cols              int            `json:"cols"`
 	Rows              int            `json:"rows"`
 	RunHook           string         `json:"run_hook,omitempty"`
+	RunHookKind       string         `json:"run_hook_kind,omitempty"`
+	RunHookRoot       string         `json:"run_hook_root,omitempty"`
+	RunHookSHA256     string         `json:"run_hook_sha256,omitempty"`
+	WorktreeNew       bool           `json:"worktree_new,omitempty"`
 	Notes             []string       `json:"notes,omitempty"`
 	AgentID           string         `json:"agent_session_id,omitempty"`
 	IDSource          string         `json:"id_source,omitempty"`

@@ -3,7 +3,7 @@
 A repository can prepare each new session itself: install dependencies, start a database, write a config file. Put an executable script at `.simstim/setup` in the repository. When a session starts in the repository, or in a new worktree of it, the script runs in the session's terminal before the agent, so you see its output when you attach.
 
 > [!NOTE]
-> Repository hooks (`.simstim/setup`, `.simstim/resume`, `.simstim/stop`) and host hooks (`~/.config/simstim/hooks/*`) currently run on unwalled sessions (`--wall none --downgrade`). Walled sessions (`process`, `gvisor` and `microvm`) do not run these hooks today; prepare walled sessions with `--copy`, `--seed`, `sandbox.env` or a custom microVM image (`--image`) instead ([sandboxes](sandboxes.md), [session images](images.md)).
+> On walled sessions (`process`, `gvisor` and `microvm`), `.simstim/setup` runs inside the sandbox as the user `agent`, under the session's network policy, after the workspace is ready and before the agent starts. Host hooks (`~/.config/simstim/hooks/*`) and `.simstim/stop` run only on unwalled sessions (`--wall none --downgrade`). A repository whose setup needs tools outside the default microVM image should name an image with `--image` or `sandbox.image` ([session images](images.md)).
 
 ## Write the script
 
@@ -22,7 +22,9 @@ chmod +x .simstim/setup
 git add .simstim/setup
 ```
 
-It must be executable, in the repository's top folder: a session that starts in a subfolder finds it there too. It runs in the session's folder. Commit it, so new worktrees have it.
+It must be executable, in the repository's top folder: a session that starts in a subfolder finds it there too. It runs in the session's folder. Commit it, so new worktrees and seeded sandboxes have it.
+
+Write an idempotent script — one that is safe and fast to run again. On walled sessions, `resume` and `restore` run `.simstim/setup` again when the repository has no separate `.simstim/resume` script, with `SIMSTIM_HOOK=resume`. Kept package caches make repeat runs fast ([kept caches](sandboxes.md#kept-caches)).
 
 The script must be a file in the repository. It can be a relative symlink to another file in the repository. A symlink to an executable file outside the repository, or an absolute symlink to one, stops the start with this error:
 
@@ -38,18 +40,18 @@ An executable script that your user on the host cannot read stops the start too,
 
 For an executable script outside the repository, and for a script or folder that cannot be read, the launcher offers to start the session without the repository's scripts.
 
-The script gets the session's environment, including any [secrets](secrets.md), and these variables:
+The script gets the session's environment (on unwalled sessions, including any [secrets](secrets.md); on walled sessions, bound secrets stay in egress memory outside the wall) and these variables:
 
 | Variable | Value |
 | --- | --- |
-| `SIMSTIM_HOOK` | `setup` for a new session, `resume` after a host restart or a `resume`, `stop` when stopping a session |
+| `SIMSTIM_HOOK` | `setup` for a new session, `resume` after a host restart or a `resume`, `stop` when stopping an unwalled session |
 | `SIMSTIM_SESSION` | The session's ID |
 | `SIMSTIM_SESSION_NAME` | The session's name |
 | `SIMSTIM_SESSION_DIR` | The session's folder |
 | `SIMSTIM_WORKTREE_NEW` | `1` when the session got a new worktree, else `0` |
-| `SIMSTIM_REPO` | For a worktree session, the repository's main folder |
+| `SIMSTIM_REPO` | For an unwalled worktree session, the repository's main folder |
 
-If the script fails, the terminal shows its exit code, and the agent starts anyway:
+When the script finishes, the session raises a `setup_done` event on exit code 0, or `setup_failed` (with `exit_code`) on a non-zero code, on both `events` and [host alerts](alerts.md). If the script fails, the terminal shows its exit code, and the agent starts anyway:
 
 ```text
 [simstim: running /home/me/src/app/.simstim/setup]
@@ -78,12 +80,14 @@ Run it? [y/N]
 
 The launcher asks the same in a dialog, from the quick start and from the form. The answer is kept on your laptop, in `~/.local/state/simstim/setup-trust.json`, and every worktree of the repository shares it. To change an answer, edit or delete that file.
 
-For one session, `--setup-script` runs the script and `--no-setup-script` skips it, whatever the answer:
+For one session, `--setup-script` runs the script and `--no-setup-script` skips it, whatever the answer, on both `new` and `run`:
 
 <!-- test: help (needs a host and a repository) -->
 ```sh
 simstim new my-server --agent claude --dir ~/src/app --worktree --setup-script
 simstim new my-server --agent claude --dir ~/src/app --no-setup-script
+simstim run --setup-script claude
+simstim run --no-setup-script claude
 ```
 
 Without a terminal to ask on, for example in a script, with its output in a pipe or with `--no-input`, `new` skips a script you have not answered for, or one that changed after your yes, and says so on stderr. `--no-setup-script` and a no read no script, so they also start a session whose script cannot run.
@@ -102,7 +106,7 @@ A yes keeps the new hash. Without a terminal to ask on, `new` skips the changed 
 
 The hash covers only the bytes of these three files. A file that a script runs or reads can change with no question. For example, `npm ci` runs the install scripts of the packages that it installs, and the hash does not cover them.
 
-Before a restore after a host restart, or a `resume`, the host reads the scripts again. If they changed after the session started, the host skips the repository's `resume` script, and runs your own resume hook instead, if you have one. The session's log, `~/.local/state/simstim/sessions/<id>/holder.log` on the host, gets a line that says so.
+Before a restore after a host restart, or a `resume`, the host (and guest init inside a walled session) checks the script's SHA-256 hash again. If it changed after the session started, the session skips the repository's script (on unwalled sessions, running your own resume hook instead if you have one). The session's log on the host gets a line that says so, and a walled session prints a note in its terminal before starting the agent.
 
 A session that started before this version kept no hash, so it skips the repository's `resume` script at each restore or resume. Start a new session to run the script again.
 

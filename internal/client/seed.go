@@ -16,6 +16,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 // DefaultSeedMaxBytes caps one laptop git bundle created by --seed
@@ -24,16 +25,17 @@ const DefaultSeedMaxBytes int64 = 512 << 20
 
 // PreparedSeed holds one temporary git bundle ready to upload over SFTP.
 type PreparedSeed struct {
-	Name        string
-	Top         string
-	Branch      string
-	Origin      string
-	UserName    string
-	UserEmail   string
-	BundlePath  string
-	Size        int64
-	Untracked   []string
-	SandboxFile *api.RepoSandboxFile
+	Name         string
+	Top          string
+	Branch       string
+	Origin       string
+	UserName     string
+	UserEmail    string
+	BundlePath   string
+	Size         int64
+	Untracked    []string
+	SandboxFile  *api.RepoSandboxFile
+	SetupScripts *api.RepoSetupScripts
 }
 
 // PreparedSeeds holds temporary bundles for one `new --seed` invocation.
@@ -125,6 +127,12 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 	if err != nil {
 		return PreparedSeed{}, err
 	}
+	var setupScripts *api.RepoSetupScripts
+	if dirty {
+		setupScripts = sandbox.InspectSetupScripts(top, top)
+	} else {
+		setupScripts = inspectGitHeadSetupScripts(ctx, top)
+	}
 
 	branch, err := seedGitOut(ctx, top, nil, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil || strings.TrimSpace(branch) == "" {
@@ -176,16 +184,17 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 		}
 	}
 	return PreparedSeed{
-		Name:        name,
-		Top:         top,
-		Branch:      branch,
-		Origin:      strings.TrimSpace(origin),
-		UserName:    strings.TrimSpace(userName),
-		UserEmail:   strings.TrimSpace(userEmail),
-		BundlePath:  bundlePath,
-		Size:        st.Size(),
-		Untracked:   untracked,
-		SandboxFile: sandboxFile,
+		Name:         name,
+		Top:          top,
+		Branch:       branch,
+		Origin:       strings.TrimSpace(origin),
+		UserName:     strings.TrimSpace(userName),
+		UserEmail:    strings.TrimSpace(userEmail),
+		BundlePath:   bundlePath,
+		Size:         st.Size(),
+		Untracked:    untracked,
+		SandboxFile:  sandboxFile,
+		SetupScripts: setupScripts,
 	}, nil
 }
 

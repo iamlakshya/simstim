@@ -126,6 +126,10 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
+	sessSetup, err := resolveProvidedWalledSetupHooks(a, wsGuest)
+	if err != nil {
+		return nil, err
+	}
 
 	argv, kind, agent, known, err := pickAgent(a)
 	if err != nil {
@@ -267,6 +271,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 		m.Usage = &api.SessionUsage{Budget: rpol.modelBudget}
 	}
 	m.Secrets = secrets
+	applyWalledSetupHooks(m, sessSetup)
 	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
 		return saveDeferredSession(m)

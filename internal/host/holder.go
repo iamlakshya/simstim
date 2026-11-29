@@ -124,6 +124,7 @@ type Holder struct {
 	dbg holderDebug
 	// guest is non-nil when the holder runs inside a wall under guest init.
 	guest *guestConfig
+	setup holderSetup
 }
 
 // RunHolder runs the holder for session id until the session is killed.
@@ -179,6 +180,7 @@ func RunHolder(id string) error {
 	go h.acceptLoop(h.ln, false)
 	go h.acceptLoop(h.hookLn, true)
 	h.emitGuestStart(nil)
+	h.startSetupWatch()
 	go h.readLoop()
 	go h.waitLoop()
 	go h.tick()
@@ -202,21 +204,24 @@ func (h *Holder) start() error {
 	// The setup (or resume) hook and any notes show in the session's
 	// terminal before the agent (start.go). After a restore or a resume, the
 	// hook is the resume hook.
-	argv := startArgv(m.Agent.Argv, m.RunHook, hookVars(m, wasRestored(m) || wasResumed(m)), h.notes)
-	m.RunHook = ""
+	argv, statusW := h.prepareStartCommand(m)
 	bin, err := lookPath(argv[0], envValue(m.Env, "PATH"))
 	if err != nil {
+		h.abortSetupStatusPipe(statusW)
 		return err
 	}
 	cmd := exec.CommandContext(context.Background(), bin, argv[1:]...)
 	cmd.Args[0] = argv[0]
+	attachSetupStatusPipe(cmd, statusW)
 	// Secrets go into the agent's environment and nowhere else.
 	cmd.Env = append(append([]string(nil), m.Env...), h.secretEnv...)
 	cmd.Dir = m.Cwd
 	cols, rows := h.startSize()
 	ptmx, err := startAgentPTY(cmd, &pty.Winsize{Cols: clampCols(cols), Rows: clampRows(rows)}, h.guest)
+	closeFile(statusW)
 	cmd.Env, h.secretEnv = nil, nil // the agent has its copy; the holder keeps none
 	if err != nil {
+		h.closeSetupStatusReader()
 		return fmt.Errorf("start %s in a terminal: %w", argv[0], err)
 	}
 	placeGuestAgentInCgroup(cmd.Process.Pid, h.guest)
@@ -343,6 +348,7 @@ func (h *Holder) waitLoop() {
 	case <-h.readDone:
 	case <-time.After(time.Second):
 	}
+	h.waitSetupWatch()
 	ended, killed := endOf(err)
 	// New kills and a SIGKILL: the cap stopped the agent. New kills without
 	// one: it stopped other processes, which no tick has claimed yet.

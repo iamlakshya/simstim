@@ -192,6 +192,9 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 // host's own hook runs, as for a repository that is not trusted. A line in
 // the session's log says so.
 func resumeHook(m *Manifest) string {
+	if isSandboxedWall(m) || isMicroVM(m) {
+		return walledResumeHook(m)
+	}
 	hook := m.ResumeHook
 	// The repository's script is <top>/.<name>/resume. Any other hook is
 	// the host's own, which is the user's: it is never checked. The path of

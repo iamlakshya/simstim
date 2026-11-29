@@ -164,6 +164,8 @@ A destination flag without `--add` replaces the whole file. With no destination 
 | `sandbox_error` | A sandbox failed to start or its wall exited unexpectedly |
 | `health_degraded` | A host gained a new health problem |
 | `health_recovered` | A host's last health problem cleared |
+| `setup_done` | A repository setup or resume script finished with code 0 |
+| `setup_failed` | A repository setup or resume script exited with a non-zero code (`exit_code` holds the script's exit code; the agent still starts) |
 | `started` | The session started, or `resume` started its agent again |
 | `restored` | The session was started again after a host restart |
 | `test` | `host alerts test` |

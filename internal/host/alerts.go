@@ -83,6 +83,9 @@ func wasRestored(m *Manifest) bool { return labelSinceStart(m, restoredLabel) }
 // started alert and gets its secrets from the client, as at a new start.
 func wasResumed(m *Manifest) bool { return labelSinceStart(m, resumedLabel) }
 
+// WasResuming reports whether m is starting again from a restore or a resume.
+func WasResuming(m *Manifest) bool { return wasRestored(m) || wasResumed(m) }
+
 // labelSinceStart reports whether the time in the label k comes after the
 // session's last start: startAgain labels a session after the start before.
 func labelSinceStart(m *Manifest, k string) bool {

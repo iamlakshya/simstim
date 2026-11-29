@@ -84,6 +84,15 @@ func TestParseEventValidationAndCleaning(t *testing.T) {
 		if _, err := ParseEvent([]byte(`{"type":"alert","kind":"` + alerts.NeedsInput + `","detail":"ok"}`)); err != nil {
 			t.Errorf("rejected valid alert: %v", err)
 		}
+		if _, err := ParseEvent([]byte(`{"type":"setup","exit_code":0,"detail":"/work/app/setup","reason":"setup"}`)); err != nil {
+			t.Errorf("rejected valid setup event: %v", err)
+		}
+		if _, err := ParseEvent([]byte(`{"type":"setup","exit_code":999,"detail":"/work/app/setup","reason":"setup"}`)); err == nil {
+			t.Error("accepted out-of-range setup exit code")
+		}
+		if _, err := ParseEvent([]byte(`{"type":"setup_skipped","detail":"/work/app/setup","reason":"changed"}`)); err != nil {
+			t.Errorf("rejected valid setup_skipped event: %v", err)
+		}
 	})
 }
 
@@ -113,6 +122,8 @@ func FuzzParseCtlEvent(f *testing.F) {
 		`{"type":"alert","session":"abcd2345","kind":"needs_input","detail":"Proceed?"}`,
 		`{"type":"agent_id","session":"abcd2345","id":"3f2b8c1e-9d4a-4e6b-8f7c-1a2b3c4d5e6f","id_source":"clear"}`,
 		`{"type":"ended","session":"abcd2345","exit_code":0,"signal":""}`,
+		`{"type":"setup","session":"abcd2345","exit_code":7,"detail":"/work/app/setup","reason":"setup"}`,
+		`{"type":"setup_skipped","session":"abcd2345","detail":"/work/app/setup","reason":"changed after start"}`,
 		`{"type":"ports","ports":[{"port":8080,"address":"127.0.0.1","pid":12,"process":"srv"}]}`,
 		`{"type":"resize","cols":120,"rows":40}`,
 		`not json`,

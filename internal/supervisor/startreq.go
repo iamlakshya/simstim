@@ -13,8 +13,16 @@ import (
 func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 	var pkgLevel, minAge, proxyURL, caCertPEM, boundSecretEnv, subscriptionRoute string
 	var gitUserName, gitUserEmail, workspaceGuest string
+	var runHookKind, runHookRoot, runHookSHA string
 	var userEnv, boundPlaceholders, cacheDirs, keep, homeCleanDirs []string
 	var homeFiles []api.HomeFile
+	resuming := host.WasResuming(s.m)
+	if s.m.RunHook != "" {
+		runHookKind = "setup"
+		if resuming {
+			runHookKind = "resume"
+		}
+	}
 	if s.egress != nil {
 		caCertPEM = s.egress.CACertPEM()
 	}
@@ -30,6 +38,12 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 		gitUserName = s.m.Wall.GitUserName
 		gitUserEmail = s.m.Wall.GitUserEmail
 		workspaceGuest = s.m.Wall.WorkspaceGuest
+		runHookRoot = s.m.Wall.SetupRootGuest
+		if resuming {
+			runHookSHA = s.m.Wall.ResumeScriptSHA256
+		} else {
+			runHookSHA = s.m.Wall.SetupScriptSHA256
+		}
 		if len(s.m.Wall.SandboxEnv) > 0 {
 			keys := make([]string, 0, len(s.m.Wall.SandboxEnv))
 			for k := range s.m.Wall.SandboxEnv {
@@ -64,6 +78,10 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 		Cols:              s.m.Term.Cols,
 		Rows:              s.m.Term.Rows,
 		RunHook:           s.m.RunHook,
+		RunHookKind:       runHookKind,
+		RunHookRoot:       runHookRoot,
+		RunHookSHA256:     runHookSHA,
+		WorktreeNew:       s.m.Git != nil && s.m.Git.CreatedBy && !resuming,
 		Notes:             notes,
 		AgentID:           s.m.Agent.AgentSessionID,
 		IDSource:          s.m.Agent.IDSource,

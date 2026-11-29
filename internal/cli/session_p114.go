@@ -256,6 +256,13 @@ func startNewWithP114(cmd *cobra.Command, conn *client.Conn, h client.Host, a cl
 		return nil, err
 	}
 	a.RepoSandboxFile = seedSandboxFile
+	if a.Setup != api.SetupSkip {
+		seedSetup, err := selectSeedSetupScripts(prep.seeds)
+		if err != nil {
+			return nil, err
+		}
+		a.RepoSetup = seedSetup
+	}
 	s, err := startSession(cmd, conn, h, a)
 	if err != nil {
 		return nil, err
@@ -335,6 +342,38 @@ func selectSeedSandboxFile(seeds *client.PreparedSeeds) (*api.RepoSandboxFile, e
 			}
 		}
 		chosen = item.SandboxFile
+	}
+	return chosen, nil
+}
+
+// selectSeedSetupScripts returns the single repository's setup scripts found
+// across seeded laptop repositories, refusing a start when more than one
+// seeded repository defines executable setup scripts.
+func selectSeedSetupScripts(seeds *client.PreparedSeeds) (*api.RepoSetupScripts, error) {
+	if seeds == nil {
+		return nil, nil
+	}
+	var chosen *api.RepoSetupScripts
+	for _, item := range seeds.Items {
+		if item.SetupScripts == nil {
+			continue
+		}
+		if !item.SetupScripts.HasSetup && !item.SetupScripts.HasResume && item.SetupScripts.ErrorCode == "" {
+			continue
+		}
+		if chosen != nil {
+			return nil, &client.UserError{
+				Msg:  fmt.Sprintf("more than one seeded repository contains .%s/setup; a start can run only one", brand.Name),
+				Hint: "Seed one repository with a setup script per session, or pass --no-setup-script.",
+				Code: "setup_ambiguous",
+				Kind: client.KindRefused,
+			}
+		}
+		cp := *item.SetupScripts
+		if len(seeds.Items) > 1 {
+			cp.SeedName = item.Name
+		}
+		chosen = &cp
 	}
 	return chosen, nil
 }

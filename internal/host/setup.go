@@ -17,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 // Repository setup hooks (roadmap N6). A repository can keep an executable
@@ -33,6 +34,7 @@ import (
 type sessionHooks struct {
 	setup, resume, stop string
 	hash                string
+	setupSHA, resumeSHA string
 }
 
 // any says whether the repository has a script.
@@ -189,9 +191,8 @@ func setupHash(top string) (sessionHooks, error) {
 		return sessionHooks{}, &scriptError{top: top, err: err}
 	}
 	defer root.Close()
-	var text strings.Builder
-	text.WriteString("v2\n")
-	for _, kind := range []string{"setup", "resume", "stop"} {
+	var sums [3]string
+	for i, kind := range []string{"setup", "resume", "stop"} {
 		rel := filepath.Join("."+brand.Name, kind)
 		path := filepath.Join(top, rel)
 		sum, err := scriptSum(root, rel)
@@ -203,18 +204,19 @@ func setupHash(top string) (sessionHooks, error) {
 			// The root refused a script that the plain path finds.
 			return sessionHooks{}, &scriptError{script: rel, outside: true}
 		case err != nil || sum == "":
-			sum = "none"
+			sum = ""
 		case kind == "setup":
 			s.setup = path
+			s.setupSHA = sum
 		case kind == "resume":
 			s.resume = path
+			s.resumeSHA = sum
 		default:
 			s.stop = path
 		}
-		text.WriteString(kind + " " + sum + "\n")
+		sums[i] = sum
 	}
-	h := sha256.Sum256([]byte(text.String()))
-	s.hash = hex.EncodeToString(h[:])
+	s.hash = sandbox.ComputeSetupHashV2(sums[0], sums[1], sums[2])
 	return s, nil
 }
 

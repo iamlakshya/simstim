@@ -27,6 +27,8 @@ type agentRunOpts struct {
 	wallLevel string
 	pullMode  string
 	sync      bool
+	setup     bool
+	noSetup   bool
 }
 
 // Test hooks for `<brand> run <agent>`.
@@ -119,6 +121,8 @@ func runCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.wallLevel, "wall", "", "sandbox wall `level`: auto, process, gvisor, microvm or none")
 	cmd.Flags().StringVar(&o.pullMode, "pull", "", "pull changes into "+brand.Name+"/<name> on detach or exit (`mode`: ask, auto or never)")
 	cmd.Flags().BoolVar(&o.sync, "sync", false, "keep this folder in live two-way sync while attached")
+	cmd.Flags().BoolVar(&o.setup, "setup-script", false, "run the repository's setup script this time, whatever your answer for it")
+	cmd.Flags().BoolVar(&o.noSetup, "no-setup-script", false, "do not run the repository's setup script this time")
 	return cmd
 }
 
@@ -189,6 +193,18 @@ func splitAgentPrefixArgs(cmd *cobra.Command, fs *pflag.FlagSet, raw []string) (
 }
 
 func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentArgs []string) error {
+	if o.setup && o.noSetup {
+		return &client.UserError{
+			Msg:  "--setup-script and --no-setup-script cannot go together",
+			Hint: "Pass one of them.",
+			Code: "flags_conflict",
+			Kind: client.KindUsage,
+		}
+	}
+	setupMode := ""
+	if o.setup || o.noSetup {
+		setupMode = setupValue(o.setup)
+	}
 	wallLevel, err := parseWallFlag(o.wallLevel)
 	if err != nil {
 		return err
@@ -225,7 +241,7 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	existingRec, hasExisting := client.LookupFolderSession(laptopDir, a.Kind, h.Name)
 	var sess *client.Session
 	if !o.fresh && len(agentArgs) == 0 && hasExisting {
-		reused, err := tryReuseFolderSession(cmd, h, a, laptopDir, existingRec, wallLevel)
+		reused, err := tryReuseFolderSession(cmd, h, a, laptopDir, existingRec, wallLevel, setupMode)
 		if err != nil {
 			return err
 		}
@@ -234,7 +250,7 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 
 	rememberOnDetach := false
 	if sess == nil {
-		started, err := startAgentFolderSession(cmd, h, settings, a, laptopDir, wallLevel, agentArgs)
+		started, err := startAgentFolderSession(cmd, h, settings, a, laptopDir, wallLevel, setupMode, agentArgs)
 		if err != nil {
 			return err
 		}

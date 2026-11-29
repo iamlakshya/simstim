@@ -40,6 +40,8 @@ const (
 	SandboxError    = "sandbox_error"    // a sandbox failed to start, or its wall failed while running
 	HealthDegraded  = "health_degraded"  // a host gained a health problem it did not have
 	HealthRecovered = "health_recovered" // a host's last health problem cleared
+	SetupDone       = "setup_done"       // a repository setup script finished with code 0
+	SetupFailed     = "setup_failed"     // a repository setup script exited with a non-zero code
 	Test            = "test"             // sent by the test command only
 )
 
@@ -47,14 +49,14 @@ const (
 var Kinds = []string{
 	NeedsInput, TurnDone, Exited, Failed, OOM, Memory, Started, Restored,
 	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted, SecretExposed,
-	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered,
+	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered, SetupDone, SetupFailed,
 }
 
 // DefaultEvents are sent when a config names none.
 var DefaultEvents = []string{
 	NeedsInput, TurnDone, Failed, OOM, Memory,
 	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted, SecretExposed,
-	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered,
+	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered, SetupDone, SetupFailed,
 }
 
 // Version is the version of the event's JSON. It changes only when a field
@@ -101,8 +103,11 @@ type Event struct {
 }
 
 // ends reports whether the event is the session's end: exited, failed, or an
-// oom that stopped the program itself. Only an end carries an exit code.
-func (ev Event) ends() bool { return ev.ExitCode != nil }
+// oom that stopped the program itself. Only an end carries a session-end exit
+// code (setup_failed carries the script's exit code and does not end the session).
+func (ev Event) ends() bool {
+	return ev.ExitCode != nil && (ev.Event == Exited || ev.Event == Failed || ev.Event == OOM)
+}
 
 // JSON returns the event as destinations get it.
 func (ev Event) JSON() []byte {
@@ -194,6 +199,10 @@ func summary(ev Event) string {
 		}
 	case HealthRecovered:
 		s = ev.Host + " health recovered"
+	case SetupDone:
+		s = on + " finished setup"
+	case SetupFailed:
+		s = on + " setup failed (" + exitText(ev) + ")"
 	case WallDowngraded:
 		s = on + " started below its wall floor"
 		if ev.Usage != "" {
@@ -311,6 +320,12 @@ func TestEvent(kind, dir string) (Event, error) {
 		ev.Usage = "none, below process"
 	case SecretExposed:
 		ev.Usage = "OPENAI_API_KEY"
+	case SetupDone:
+		code := 0
+		ev.ExitCode = &code
+	case SetupFailed:
+		code := 1
+		ev.ExitCode = &code
 	}
 	return ev, nil
 }

@@ -304,6 +304,7 @@ func recordMicroVMSeeds(m *Manifest, records []api.SeedRepoRecord) {
 		}
 		m.SeedHeads[r.Dir] = r.SeedHead
 	}
+	rebindSeededSetupHooks(m)
 }
 
 // parseGitBundleHeadFromRoot parses the plain-text v2/v3 git bundle header in

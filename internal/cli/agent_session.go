@@ -18,7 +18,7 @@ import (
 // tryReuseFolderSession dials h and returns the remembered session ready to
 // attach (waking or resuming it when stopped or ended), or nil if the session
 // no longer exists on h.
-func tryReuseFolderSession(cmd *cobra.Command, h client.Host, a agents.Agent, laptopDir string, rec client.FolderSession, wallLevel string) (*client.Session, error) {
+func tryReuseFolderSession(cmd *cobra.Command, h client.Host, a agents.Agent, laptopDir string, rec client.FolderSession, wallLevel, setupMode string) (*client.Session, error) {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
 	defer cancel()
 	conn, err := client.Dial(ctx, h, true)
@@ -40,6 +40,13 @@ func tryReuseFolderSession(cmd *cobra.Command, h client.Host, a agents.Agent, la
 	}
 	if wallLevel != "" {
 		note(cmd, "flags_unused", fmt.Sprintf("Re-attaching to %s on %s; --wall applies only with --new.", shownShort(nameOf(*s)), shownShort(h.Name)))
+	}
+	if setupMode != "" {
+		flagName := "--no-setup-script"
+		if setupMode == api.SetupRun {
+			flagName = "--setup-script"
+		}
+		note(cmd, "flags_unused", fmt.Sprintf("Re-attaching to %s on %s; %s applies only with --new.", shownShort(nameOf(*s)), shownShort(h.Name), flagName))
 	}
 	if !client.Ended(*s) {
 		if s.CopiesPending {
@@ -71,7 +78,7 @@ func tryReuseFolderSession(cmd *cobra.Command, h client.Host, a agents.Agent, la
 	return &res.Session, nil
 }
 
-func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel string, agentArgs []string) (*client.Session, error) {
+func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, agentArgs []string) (*client.Session, error) {
 	hooks := activeLocalHooks
 	if hooks.PrepareMirror == nil {
 		hooks.PrepareMirror = defaultPrepareLocalMirror
@@ -146,6 +153,7 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 		Cwd:            cwd,
 		Name:           name,
 		Inline:         settings.Agents.Inline,
+		Setup:          setupMode,
 		Secrets:        values,
 		SecretBinds:    secretBinds,
 		SSHKeys:        sshKeyNames,

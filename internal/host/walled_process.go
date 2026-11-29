@@ -109,6 +109,10 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			removeFolders(missing)
 		}
 	}()
+	sessSetup, err := resolveSandboxedSetupHooks(a, wsHost, wsGuest, wsHost == paths.WorkDir(id), gi)
+	if err != nil {
+		return nil, err
+	}
 	guestCwd, err := resolveMirrorGuestCwd(a.GuestCwd, wsGuest)
 	if err != nil {
 		return nil, err
@@ -205,6 +209,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 		m.SeedHeads = map[string]string{m.Cwd: gi.BaseSHA}
 	}
 	m.Secrets = secrets
+	applyWalledSetupHooks(m, sessSetup)
 	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
 		return saveDeferredSession(m)

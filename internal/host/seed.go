@@ -363,6 +363,7 @@ func attachSeedWorkspaces(m *Manifest, workBase string, records []api.SeedRepoRe
 		return
 	}
 	if isSandboxedWall(m) {
+		defer rebindSeededSetupHooks(m)
 		if m.Wall.WorkspaceHost == workBase {
 			m.Wall.WorkspaceHost = records[0].Dir
 			if !isMirroredWorkspace(m) {

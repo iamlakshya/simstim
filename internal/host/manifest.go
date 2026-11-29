@@ -194,20 +194,26 @@ type WallRecord struct {
 	// SubscriptionAuth records how a subscription gateway (such as Codex
 	// ChatGPT sign-in) is armed: "host" (read from the host user's own login
 	// file) or "secret:<NAME>" (pushed from the client). Values are never stored here.
-	SubscriptionAuth  string   `json:"subscription_auth,omitempty"`
-	Keep              []string `json:"keep,omitempty"`
-	Shell             string   `json:"shell,omitempty"`
-	ExtraAgents       []string `json:"extra_agents,omitempty"`
-	NetworkLAN        *bool    `json:"network_lan,omitempty"`
-	Unknown           string   `json:"unknown,omitempty"`
-	Hold              string   `json:"hold,omitempty"`
-	AskOpen           string   `json:"ask_open,omitempty"`
-	Profile           string   `json:"profile,omitempty"`
-	Repo              string   `json:"repo,omitempty"`
-	Checkpoints       *int     `json:"checkpoints,omitempty"`
-	CheckpointsPaused string   `json:"checkpoints_paused,omitempty"`
-	CheckpointsOff    string   `json:"checkpoints_off,omitempty"`
-	ClassifierKey     string   `json:"classifier_key,omitempty"`
+	SubscriptionAuth   string   `json:"subscription_auth,omitempty"`
+	Keep               []string `json:"keep,omitempty"`
+	Shell              string   `json:"shell,omitempty"`
+	ExtraAgents        []string `json:"extra_agents,omitempty"`
+	NetworkLAN         *bool    `json:"network_lan,omitempty"`
+	Unknown            string   `json:"unknown,omitempty"`
+	Hold               string   `json:"hold,omitempty"`
+	AskOpen            string   `json:"ask_open,omitempty"`
+	Profile            string   `json:"profile,omitempty"`
+	Repo               string   `json:"repo,omitempty"`
+	Checkpoints        *int     `json:"checkpoints,omitempty"`
+	CheckpointsPaused  string   `json:"checkpoints_paused,omitempty"`
+	CheckpointsOff     string   `json:"checkpoints_off,omitempty"`
+	ClassifierKey      string   `json:"classifier_key,omitempty"`
+	SetupRootGuest     string   `json:"setup_root_guest,omitempty"`
+	SetupScriptSHA256  string   `json:"setup_script_sha256,omitempty"`
+	ResumeScriptSHA256 string   `json:"resume_script_sha256,omitempty"`
+	SetupSeedName      string   `json:"setup_seed_name,omitempty"`
+	SetupHookRel       string   `json:"setup_hook_rel,omitempty"`
+	ResumeHookRel      string   `json:"resume_hook_rel,omitempty"`
 }
 
 // GuestMemClaim holds the guest's untrusted view of memory inside the wall
@@ -477,20 +483,4 @@ func (m *Manifest) SaveTo(path string) error {
 		d.Close()
 	}
 	return nil
-}
-
-// BootID identifies the current boot, so a respawn can tell that a reboot happened.
-func BootID() string {
-	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		return ""
-	}
-	return string(trimNL(b))
-}
-
-func trimNL(b []byte) []byte {
-	for len(b) > 0 && (b[len(b)-1] == '\n' || b[len(b)-1] == '\r') {
-		b = b[:len(b)-1]
-	}
-	return b
 }

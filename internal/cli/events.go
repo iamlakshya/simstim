@@ -298,18 +298,7 @@ func eventSummary(ev api.WatchEvent) string {
 		}
 		return "ended"
 	case api.EventEgressHeld, api.EventClassifierAllow:
-		target := shown(ev.Target)
-		detail := shown(ev.Detail)
-		if detail == "" {
-			detail = shown(ev.Reason)
-		}
-		if target != "" && detail != "" {
-			return target + "  " + detail
-		}
-		if target != "" {
-			return target
-		}
-		return detail
+		return egressEventSummary(ev)
 	case api.EventSandboxReady:
 		if d := shown(ev.Detail); d != "" {
 			return d
@@ -328,10 +317,45 @@ func eventSummary(ev api.WatchEvent) string {
 			return r
 		}
 		return "sandbox error"
+	case api.EventSetupDone, api.EventSetupFailed:
+		return setupEventSummary(ev)
 	default:
 		if d := shown(ev.Detail); d != "" {
 			return d
 		}
 		return shown(ev.Reason)
 	}
+}
+
+func egressEventSummary(ev api.WatchEvent) string {
+	target := shown(ev.Target)
+	detail := shown(ev.Detail)
+	if detail == "" {
+		detail = shown(ev.Reason)
+	}
+	if target != "" && detail != "" {
+		return target + "  " + detail
+	}
+	if target != "" {
+		return target
+	}
+	return detail
+}
+
+func setupEventSummary(ev api.WatchEvent) string {
+	detail := shown(ev.Detail)
+	if ev.Event == api.EventSetupDone {
+		if detail != "" {
+			return detail + " finished"
+		}
+		return "setup script finished"
+	}
+	var suffix string
+	if ev.ExitCode != nil {
+		suffix = fmt.Sprintf(" (code %d)", *ev.ExitCode)
+	}
+	if detail != "" {
+		return detail + " failed" + suffix
+	}
+	return "setup script failed" + suffix
 }

@@ -237,6 +237,9 @@ type NewArgs struct {
 	// Classifier holds the [classifier] configuration used when
 	// NetworkUnknown is "classify" (isolation spec 7.8 and 8.3).
 	Classifier *ClassifierConfig `json:"classifier,omitempty"`
+	// RepoSetup carries the SHA-256 metadata of .<name>/setup, resume and stop
+	// read from a seeded or mirrored folder root on the laptop (decision 0067).
+	RepoSetup *RepoSetupScripts `json:"repo_setup,omitempty"`
 }
 
 // SessionInfo is one row of the session list.

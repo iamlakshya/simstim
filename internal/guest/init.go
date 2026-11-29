@@ -379,6 +379,12 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 	agentEnv = withEnvVar(agentEnv, brand.Env("HOOK_SOCK"), hookPath)
 	agentEnv = withEnvVar(agentEnv, brand.Env("SESSION"), a.Session)
 
+	runHook, runHookKind, skipNote := verifyGuestRunHook(a)
+	notes := append([]string(nil), a.Notes...)
+	if skipNote != "" {
+		notes = append(notes, skipNote)
+	}
+
 	m := host.Manifest{
 		Schema:  1,
 		ID:      a.Session,
@@ -387,12 +393,14 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 		Cwd:     a.Cwd,
 		Env:     agentEnv,
 		Term:    host.TermInfo{Term: a.Term, Cols: a.Cols, Rows: a.Rows},
-		RunHook: a.RunHook,
+		RunHook: runHook,
 	}
 	startCfg := host.GuestStartConfig{
-		Manifest:  m,
-		SecretEnv: a.Secrets,
-		Notes:     a.Notes,
+		Manifest:    m,
+		SecretEnv:   a.Secrets,
+		Notes:       notes,
+		RunHookKind: runHookKind,
+		WorktreeNew: a.WorktreeNew,
 	}
 	if r.opts.MicroVM && os.Geteuid() == 0 {
 		startCfg.AgentUID = GuestAgentUID
@@ -466,6 +474,9 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 		mh.agentPID = ev.AgentPID
 		r.holders[a.Session] = mh
 		r.mu.Unlock()
+		if skipNote != "" {
+			r.emitAfterStart(ctx, startReplied, Event{Type: "setup_skipped", Session: a.Session, Detail: a.RunHook, Reason: skipNote})
+		}
 		return &StartResp{HolderPID: ev.HolderPID, AgentPID: ev.AgentPID, Cols: ev.Cols, Rows: ev.Rows}, nil
 	case <-ctx.Done():
 		_ = cmd.Process.Kill()

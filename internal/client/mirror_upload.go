@@ -296,6 +296,7 @@ func ApplyMirrorNewArgs(a *NewArgs, m *PreparedMirror) {
 	a.GitUserName = m.GitUserName
 	a.GitUserEmail = m.GitUserEmail
 	a.RepoSandboxFile = m.SandboxFile
+	a.RepoSetup = m.SetupScripts
 	if a.Name == "" && m.DefaultName != "" {
 		a.Name = m.DefaultName
 	}

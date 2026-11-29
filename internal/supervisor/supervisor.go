@@ -370,6 +370,13 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 	go s.linkAcceptLoop()
 
 	startReq := s.buildStartReq(secretEnv, notes)
+	if startReq.RunHook != "" {
+		s.mu.Lock()
+		if primary := s.sessions[s.id]; primary != nil {
+			primary.setupPending = true
+		}
+		s.mu.Unlock()
+	}
 	resp, err := s.ctlCall(ctx, "start", startReq)
 	// Clear in-memory secret copies as soon as start has been sent.
 	clear(secretEnv)

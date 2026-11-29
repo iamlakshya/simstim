@@ -224,7 +224,7 @@ simstim events my-server/app --follow
 simstim events --follow --json
 ```
 
-The stream carries session events (`state_changed`, `needs_input`, `turn_done`, `ended`), network events (`egress_held`, plus `classifier_allow` once classifiers are added) and sandbox lifecycle events (`sandbox_ready`, `sandbox_stopped`, `sandbox_error`). With `--follow --json`, each event prints as one compact JSON object per line.
+The stream carries session events (`state_changed`, `needs_input`, `turn_done`, `ended`), setup script events (`setup_done`, `setup_failed`), network events (`egress_held`, plus `classifier_allow` once classifiers are added) and sandbox lifecycle events (`sandbox_ready`, `sandbox_stopped`, `sandbox_error`). With `--follow --json`, each event prints as one compact JSON object per line.
 
 ## Old names
 

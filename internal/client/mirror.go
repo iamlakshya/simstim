@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -71,6 +70,7 @@ type PreparedMirror struct {
 	GitUserName    string
 	GitUserEmail   string
 	SandboxFile    *api.RepoSandboxFile
+	SetupScripts   *api.RepoSetupScripts
 }
 
 // Cleanup removes temporary bundle and patch files created by PrepareMirrorFolder.
@@ -176,6 +176,7 @@ func PrepareMirrorFolder(ctx context.Context, localDir, agentKind string, settin
 		}
 		pm.Seed = seed
 		pm.SandboxFile = sf
+		pm.SetupScripts = sandbox.InspectSetupScripts(wsLocal, top)
 		if seed.UserName != "" {
 			pm.GitUserName = seed.UserName
 		}
@@ -207,32 +208,9 @@ func PrepareMirrorFolder(ctx context.Context, localDir, agentKind string, settin
 	pm.CopyBytes = totalBytes
 	pm.CopySkipped = skipped
 	pm.SandboxFile = sf
+	pm.SetupScripts = sandbox.InspectSetupScripts(absDir, absDir)
 	ok = true
 	return pm, nil
-}
-
-// readLaptopSandboxFile reads .<name>/sandbox.toml from top on the laptop with
-// the same root-confined regular-file and 1 MiB checks used by the host.
-func readLaptopSandboxFile(repo, top string) (*api.RepoSandboxFile, error) {
-	sf, err := sandbox.ReadRepoFile(repo, top)
-	if err == nil {
-		return sf, nil
-	}
-	var rfe *sandbox.RepoFileError
-	if errors.As(err, &rfe) {
-		return nil, &UserError{
-			Msg:  rfe.Msg,
-			Hint: rfe.Hint,
-			Code: api.CodeSandboxFileInvalid,
-			Kind: KindRefused,
-		}
-	}
-	return nil, &UserError{
-		Msg:  err.Error(),
-		Hint: "Make " + sandbox.RepoFileRel() + " a readable regular file inside the repository.",
-		Code: api.CodeSandboxFileInvalid,
-		Kind: KindRefused,
-	}
 }
 
 func detectMirrorGitRepo(ctx context.Context, absDir string) (top string, hasHead bool) {

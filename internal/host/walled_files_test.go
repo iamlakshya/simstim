@@ -240,14 +240,23 @@ func TestPullBundleAndFoldersUseHostDirForWalledSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	guestResume := "/work/myrepo/." + brand.Name + "/resume"
 	m.StopHook = stopScript
-	m.ResumeHook = resumeScript
+	m.ResumeHook = guestResume
 	m.SetupHash = sc.hash
+	m.Wall.SetupRootGuest = "/work/myrepo"
+	m.Wall.ResumeScriptSHA256 = sc.resumeSHA
 	if got := stopHook(m); got != stopScript {
 		t.Errorf("stopHook(walled) = %q, want %q", got, stopScript)
 	}
-	if got := resumeHook(m); got != resumeScript {
-		t.Errorf("resumeHook(walled) = %q, want %q", got, resumeScript)
+	if got := resumeHook(m); got != guestResume {
+		t.Errorf("resumeHook(walled) = %q, want %q", got, guestResume)
+	}
+	if err := os.WriteFile(resumeScript, []byte("#!/bin/sh\necho tampered\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := resumeHook(m); got != "" {
+		t.Errorf("resumeHook(walled, tampered) = %q, want empty", got)
 	}
 
 	// 4. List() keeps Cwd as the guest path "/work/myrepo".

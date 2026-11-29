@@ -1,0 +1,126 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/sandbox"
+)
+
+// readLaptopSandboxFile reads .<name>/sandbox.toml from top on the laptop with
+// the same root-confined regular-file and 1 MiB checks used by the host.
+func readLaptopSandboxFile(repo, top string) (*api.RepoSandboxFile, error) {
+	sf, err := sandbox.ReadRepoFile(repo, top)
+	if err == nil {
+		return sf, nil
+	}
+	var rfe *sandbox.RepoFileError
+	if errors.As(err, &rfe) {
+		return nil, &UserError{
+			Msg:  rfe.Msg,
+			Hint: rfe.Hint,
+			Code: api.CodeSandboxFileInvalid,
+			Kind: KindRefused,
+		}
+	}
+	return nil, &UserError{
+		Msg:  err.Error(),
+		Hint: "Make " + sandbox.RepoFileRel() + " a readable regular file inside the repository.",
+		Code: api.CodeSandboxFileInvalid,
+		Kind: KindRefused,
+	}
+}
+
+// inspectGitHeadSetupScripts reads .<name>/setup, resume and stop from the
+// committed HEAD tree of top so clean --seed bundles (without --seed-dirty)
+// hash the exact bytes that git bundle will extract inside the sandbox.
+func inspectGitHeadSetupScripts(ctx context.Context, top string) *api.RepoSetupScripts {
+	var sums [3]string
+	kinds := [3]string{"setup", "resume", "stop"}
+	for i, kind := range kinds {
+		rel := "." + brand.Name + "/" + kind
+		sum, errCode, errMsg := inspectGitHeadOneScript(ctx, top, rel)
+		if errCode != "" {
+			return &api.RepoSetupScripts{
+				Repo:         top,
+				ErrorCode:    errCode,
+				ErrorScript:  rel,
+				ErrorMessage: errMsg,
+			}
+		}
+		sums[i] = sum
+	}
+	if sums[0] == "" && sums[1] == "" && sums[2] == "" {
+		return nil
+	}
+	return &api.RepoSetupScripts{
+		Repo:         top,
+		Hash:         sandbox.ComputeSetupHashV2(sums[0], sums[1], sums[2]),
+		HasSetup:     sums[0] != "",
+		HasResume:    sums[1] != "",
+		HasStop:      sums[2] != "",
+		SetupSHA256:  sums[0],
+		ResumeSHA256: sums[1],
+	}
+}
+
+func inspectGitHeadOneScript(ctx context.Context, top, rel string) (sum, errCode, errMsg string) {
+	cur := rel
+	for range 8 {
+		mode, objType, oid, ok := lookupGitHeadEntry(ctx, top, cur)
+		if !ok {
+			return "", "", ""
+		}
+		switch {
+		case mode == "100755" && objType == "blob":
+			raw, err := seedGitBytes(ctx, top, nil, "cat-file", "blob", oid)
+			if err != nil {
+				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
+			}
+			h := sha256.Sum256(raw)
+			return hex.EncodeToString(h[:]), "", ""
+		case mode == "120000" && objType == "blob":
+			raw, err := seedGitBytes(ctx, top, nil, "cat-file", "blob", oid)
+			if err != nil {
+				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
+			}
+			target := strings.TrimSpace(string(raw))
+			if target == "" || strings.HasPrefix(target, "/") {
+				return "", api.CodeSetupOutside, fmt.Sprintf("the setup script of %s, %s, points outside the repository, so it cannot run", top, rel)
+			}
+			next := path.Clean(path.Join(path.Dir(cur), target))
+			if next == "." || next == ".." || strings.HasPrefix(next, "../") {
+				return "", api.CodeSetupOutside, fmt.Sprintf("the setup script of %s, %s, points outside the repository, so it cannot run", top, rel)
+			}
+			cur = next
+		default:
+			return "", "", ""
+		}
+	}
+	return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: too many symlink levels", top, rel)
+}
+
+func lookupGitHeadEntry(ctx context.Context, top, rel string) (mode, objType, oid string, ok bool) {
+	out, err := seedGitBytes(ctx, top, nil, "ls-tree", "-z", "HEAD", "--", rel)
+	if err != nil || len(out) == 0 {
+		return "", "", "", false
+	}
+	entry, _, _ := bytes.Cut(out, []byte{0})
+	meta, _, hasTab := bytes.Cut(entry, []byte{'\t'})
+	if !hasTab {
+		return "", "", "", false
+	}
+	fields := strings.Fields(string(meta))
+	if len(fields) != 3 {
+		return "", "", "", false
+	}
+	return fields[0], fields[1], fields[2], true
+}

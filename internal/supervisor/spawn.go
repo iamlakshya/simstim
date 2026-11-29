@@ -18,12 +18,13 @@ import (
 )
 
 type sandboxSession struct {
-	id         string
-	m          *host.Manifest
-	ln         net.Listener
-	dirty      bool
-	ended      bool
-	acceptDone chan struct{}
+	id           string
+	m            *host.Manifest
+	ln           net.Listener
+	dirty        bool
+	ended        bool
+	setupPending bool
+	acceptDone   chan struct{}
 }
 
 // SpawnPayload aliases host.SpawnSocketRequest so the bridge and supervisor
@@ -158,10 +159,11 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	cm.Status = host.Status{State: host.StateWorking, Since: now, Source: "spawn"}
 
 	child := &sandboxSession{
-		id:         cm.ID,
-		m:          &cm,
-		ln:         ln,
-		acceptDone: make(chan struct{}),
+		id:           cm.ID,
+		m:            &cm,
+		ln:           ln,
+		setupPending: spawnReq.RunHook != "",
+		acceptDone:   make(chan struct{}),
 	}
 
 	s.mu.Lock()
