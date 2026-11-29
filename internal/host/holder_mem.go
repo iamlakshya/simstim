@@ -121,11 +121,12 @@ type memWatch struct {
 // memRead is what one tick reads of the unit's memory files. Sizes are in
 // bytes.
 type memRead struct {
-	limit  int64   // memory.max, or 0 for no cap
-	pinned int64   // the memory that the kernel cannot reclaim, or memory.current when that is below memLow of the cap
-	hits   int64   // the "max" count of memory.events
-	kills  int64   // the "oom_kill" count of memory.events
-	stall  float64 // "some avg10" of memory.pressure, in %, read only at memHigh
+	current int64   // memory.current, regardless of whether memory.max is set
+	limit   int64   // memory.max, or 0 for no cap
+	pinned  int64   // the memory that the kernel cannot reclaim, or memory.current when that is below memLow of the cap
+	hits    int64   // the "max" count of memory.events
+	kills   int64   // the "oom_kill" count of memory.events
+	stall   float64 // "some avg10" of memory.pressure, in %, read only at memHigh
 }
 
 // startMemory finds the unit's cgroup folder and its "max" count, when
@@ -137,6 +138,7 @@ func (h *Holder) startMemory() {
 	h.mem.dir = unitCgroupDir(h.id)
 	if h.mem.dir != "" {
 		h.mem.hits = readKeyed(filepath.Join(h.mem.dir, "memory.events"))["max"]
+		h.res.Prime(h.mem.dir, time.Now())
 	}
 }
 
@@ -159,13 +161,17 @@ func (h *Holder) readMem() memRead {
 // memory.pressure only when the pinned memory is at memHigh.
 func readUnitMemory(dir string) memRead {
 	ev := readKeyed(filepath.Join(dir, "memory.events"))
-	r := memRead{hits: ev["max"], kills: ev["oom_kill"]}
+	r := memRead{
+		current: readInt(filepath.Join(dir, "memory.current")),
+		hits:    ev["max"],
+		kills:   ev["oom_kill"],
+	}
 	// "max" means no cap, and reads as 0.
 	if r.limit = readInt(filepath.Join(dir, "memory.max")); r.limit <= 0 {
 		return r
 	}
 	// The pinned memory is part of memory.current.
-	if r.pinned = readInt(filepath.Join(dir, "memory.current")); share(r.pinned, r.limit) < memLow {
+	if r.pinned = r.current; share(r.pinned, r.limit) < memLow {
 		return r
 	}
 	r.pinned = pinned(r.pinned, readKeyed(filepath.Join(dir, "memory.stat")))

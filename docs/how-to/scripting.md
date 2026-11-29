@@ -104,7 +104,7 @@ A session that `new --detach --json` starts prints as one object, with its `host
 }
 ```
 
-The `address` is always the host and the session's ID, never its name. A name can change, or come to mean another session, before your script uses it. An ID cannot. Walled sessions also carry a `wall` object (`level`, `driver`, `version`, `floor`, `preset`, `package_managers`, `min_release_age`, and `downgraded_from` when downgraded) plus `ssh_keys`, `bound_secrets`, `exposed_secrets`, `profile`, `repo` and `unknown` when set.
+The `address` is always the host and the session's ID, never its name. A name can change, or come to mean another session, before your script uses it. An ID cannot. Live sessions on hosts with systemd cgroups also include `memory_current`, `memory_max` and `cpu_percent` in `ls --json` and `show --json`. Walled sessions also carry a `wall` object (`level`, `driver`, `version`, `floor`, `preset`, `package_managers`, `min_release_age`, and `downgraded_from` when downgraded) plus `ssh_keys`, `bound_secrets`, `exposed_secrets`, `profile`, `repo` and `unknown` when set.
 
 The other commands print these shapes. Each object at the top also has `"v": 1`:
 

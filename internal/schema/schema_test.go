@@ -312,6 +312,34 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		t.Errorf("extended host_test failed validation: %v\n%s", err, rawExtHostTest)
 	}
 
+	// Session and HostSessions accept both non-zero and explicit zero cpu_percent.
+	cpuZero := 0.0
+	cpuBusy := 42.5
+	sessWithCPU := validFixtures["session"].(schema.Session)
+	sessWithCPU.CPUPercent = &cpuZero
+	rawSessZero, err := json.Marshal(sessWithCPU)
+	if err != nil || !strings.Contains(string(rawSessZero), `"cpu_percent":0`) {
+		t.Errorf("session with zero cpu_percent = %s (%v), want \"cpu_percent\":0", rawSessZero, err)
+	}
+	if err := schema.ValidateCLIOutput("session", rawSessZero); err != nil {
+		t.Errorf("session with zero cpu_percent failed validation: %v", err)
+	}
+	lsWithCPU := []schema.HostSessions{{
+		V:    schema.Version,
+		Host: "my-vps",
+		Sessions: []schema.SessionEntry{
+			{ID: "a1", Name: "busy", Agent: "claude", Alive: true, Cols: 80, Rows: 24, CPUPercent: &cpuBusy},
+			{ID: "a2", Name: "idle", Agent: "claude", Alive: true, Cols: 80, Rows: 24, CPUPercent: &cpuZero},
+		},
+	}}
+	rawLSCPU, err := json.Marshal(lsWithCPU)
+	if err != nil {
+		t.Fatalf("marshal host_sessions with cpu_percent: %v", err)
+	}
+	if err := schema.ValidateCLIOutput("host_sessions", rawLSCPU); err != nil {
+		t.Errorf("host_sessions with cpu_percent failed validation: %v\n%s", err, rawLSCPU)
+	}
+
 	// Extra unknown keys added in future releases must remain valid.
 	future := []byte(`{"v":1,"helper":"0.3.0","protocol":"1.0","version":"0.3.0","build_commit":"abc123"}`)
 	if err := schema.Validate("version", future); err != nil {
@@ -329,6 +357,7 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		{"ports", `{"v":1,"host":"box","id":"1","session":"app","ports":null}`},
 		{"session", `{"v":1,"host":"box","id":"1","alive":"yes","cols":80,"rows":24}`},
 		{"host_test", `{"v":1,"host":"box","connect_ms":10,"round_trip_ms":2,"samples":null}`},
+		{"session", `{"v":1,"address":"box/1","host":"box","id":"1","alive":true,"cols":80,"rows":24,"cpu_percent":null}`},
 		{"host_doctor", `{"v":1,"hostname":"box","os":"linux","arch":"amd64","cpus":2,"mem_total":1,"disk_free":1,"version":"0.2.0","user":"dev","agents":{},"checks":[],"memory_max":1,"fixes":null}`},
 	}
 	for _, tc := range invalidCases {

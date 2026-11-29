@@ -118,6 +118,12 @@ func Socket(id string) string { return filepath.Join(RuntimeDir(), "s", id+".soc
 // socket fits: Linux allows 107 bytes, macOS 103.
 func HookSocket(id string) string { return filepath.Join(RuntimeDir(), "h", id+".sock") }
 
+// ResourceStats is the runtime JSON snapshot of a running session's live memory
+// and CPU usage, written under RuntimeDir() (tmpfs on Linux) by the holder or
+// supervisor's 1-second tick so `sessions.list` reads it without extra RPCs or
+// manifest churn.
+func ResourceStats(id string) string { return filepath.Join(RuntimeDir(), "r", id+".json") }
+
 // GuestRuntimeDir is the short private folder where an unwalled test driver
 // places a guest's local sockets, so they fit inside the Unix socket path limit.
 func GuestRuntimeDir(id string) string { return filepath.Join(RuntimeDir(), "g", id) }

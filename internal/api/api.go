@@ -256,6 +256,7 @@ type SessionInfo struct {
 	Unit           string    `json:"unit,omitempty"`
 	MemoryMax      int64     `json:"memory_max,omitempty"`
 	MemoryCurrent  int64     `json:"memory_current,omitempty"`
+	CPUPercent     *float64  `json:"cpu_percent,omitempty"`
 	CPUs           int       `json:"cpus,omitempty"`
 	DiskMax        int64     `json:"disk_max,omitempty"`
 	SeedRepos      []string  `json:"seed_repos,omitempty"`

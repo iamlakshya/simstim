@@ -30,11 +30,14 @@ func (m *Model) sessionDetail(h *hostConn, s client.Session, cw int, withHost bo
 	if withHost {
 		where = h.name() + ":" + where
 	}
-	mem := ""
+	mem, cpu := "", ""
 	if !ended(s) {
 		// After the agent ends, what the session's unit holds is not the
 		// agent's: the holder, any process the agent left, and page cache.
 		mem = fmtMemory(s.MemoryCurrent, s.MemoryMax)
+		if c := api.FormatCPUPercent(s.CPUPercent); c != "" {
+			cpu = "CPU " + c
+		}
 	}
 	wallLvl := ""
 	if api.IsWalled(s.Wall) {
@@ -42,7 +45,7 @@ func (m *Model) sessionDetail(h *hostConn, s client.Session, cw int, withHost bo
 	}
 	note := sessionDetailNotes(s)
 	empty := func(p string) bool { return p == "" }
-	head := slices.DeleteFunc([]string{where, wallLvl, mem}, empty)
+	head := slices.DeleteFunc([]string{where, wallLvl, mem, cpu}, empty)
 	tail := sessionDetailTail(h, s)
 	if now == "" {
 		return factsLine(head, note, tail, cw)

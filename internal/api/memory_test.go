@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -89,6 +90,46 @@ func TestParseSize(t *testing.T) {
 	} {
 		if got, err := ParseSize(in); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("ParseSize(%q) = %d, %v, want an error that it %s", in, got, err, why)
+		}
+	}
+}
+
+func TestFormatMemoryUsageAndCPUPercent(t *testing.T) {
+	const mib, gib = int64(1 << 20), int64(1 << 30)
+	for _, tc := range []struct {
+		cur, max int64
+		want     string
+	}{
+		{0, 0, ""},
+		{0, 4 * gib, ""},
+		{612 * mib, 0, "612 MiB"},
+		{2254857830, 3113851290, "2.1 of 2.9 GiB"},
+		{6549825126, 8 * gib, "6.1 of 8 GiB"},
+		{942 * mib, 3113851290, "942 MiB of 2.9 GiB"},
+		{250 * mib, 512 * mib, "250 of 512 MiB"},
+		{512 << 10, 0, "512 KiB"},
+	} {
+		if got := FormatMemoryUsage(tc.cur, tc.max); got != tc.want {
+			t.Errorf("FormatMemoryUsage(%d, %d) = %q, want %q", tc.cur, tc.max, got, tc.want)
+		}
+	}
+
+	ptr := func(v float64) *float64 { return &v }
+	for _, tc := range []struct {
+		in   *float64
+		want string
+	}{
+		{nil, ""},
+		{ptr(-1), ""},
+		{ptr(math.NaN()), ""},
+		{ptr(math.Inf(1)), ""},
+		{ptr(0), "0%"},
+		{ptr(40.0), "40%"},
+		{ptr(39.6), "40%"},
+		{ptr(142.3), "142%"},
+	} {
+		if got := FormatCPUPercent(tc.in); got != tc.want {
+			t.Errorf("FormatCPUPercent(%v) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

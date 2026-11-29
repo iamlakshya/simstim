@@ -82,14 +82,19 @@ func (p *previewModal) view(m *Model) string {
 	cw := w - 4
 	_, label := m.look(s)
 	hints := []hint{{"enter", "attach"}, {"↑↓", "next"}, {"esc", "close"}}
-	mem := fmtMemory(s.MemoryCurrent, s.MemoryMax)
+	mem, cpu := "", ""
 	if ended(s) {
 		// The last screen of an agent that has ended: nothing to attach to,
-		// and the memory is no longer the agent's.
-		hints, mem = hints[1:], ""
+		// and the memory and CPU are no longer the agent's.
+		hints = hints[1:]
+	} else {
+		mem = fmtMemory(s.MemoryCurrent, s.MemoryMax)
+		if c := api.FormatCPUPercent(s.CPUPercent); c != "" {
+			cpu = "CPU " + c
+		}
 	}
 	var facts []string
-	for _, f := range []string{s.Agent, truncPath(homePath(hc, s.Cwd), max(cw/3, 16)), mem} {
+	for _, f := range []string{s.Agent, truncPath(homePath(hc, s.Cwd), max(cw/3, 16)), mem, cpu} {
 		if f != "" {
 			facts = append(facts, f)
 		}

@@ -35,7 +35,7 @@ func TestVersioned(t *testing.T) {
 
 // volatile are the keys whose values change from run to run, or from
 // machine to machine: a golden file shows them as <key>.
-var volatile = regexp.MustCompile(`(?m)^(\s*)"(id|ID|cwd|created_at|since|last_activity_at|last_attached_at|host_version|helper|connect_ms|round_trip_ms|detail|state|source|memory_max|memory_current|unit|version)": ("[^"]*"|[0-9.]+)(,?)$`)
+var volatile = regexp.MustCompile(`(?m)^(\s*)"(id|ID|cwd|created_at|since|last_activity_at|last_attached_at|host_version|helper|connect_ms|round_trip_ms|detail|state|source|memory_max|memory_current|cpu_percent|unit|version)": ("[^"]*"|[0-9.]+)(,?)$`)
 
 // addressKey is the key of an address: host/ID, whose ID is volatile.
 var addressKey = regexp.MustCompile(`(?m)^(\s*"address": "[^"/]*/)[^"]*"`)

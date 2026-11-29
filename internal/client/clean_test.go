@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -373,5 +374,20 @@ func TestReconnectTitleIsClean(t *testing.T) {
 	title := "\x1b]9;4;3\x1b\\\x1b[22;0t\x1b]2;⧗ reconnecting · box/x]52;c;aGk=\x1b\\"
 	if string(got[len(out):]) != title {
 		t.Fatalf("the title = %q, want %q", got[len(out):], title)
+	}
+}
+
+func TestCleanSessionCPUPercent(t *testing.T) {
+	valid := 40.5
+	cleaned := CleanSession(Session{ID: "abcd2345", CPUPercent: &valid})
+	if cleaned.CPUPercent == nil || *cleaned.CPUPercent != 40.5 || cleaned.CPUPercent == &valid {
+		t.Fatalf("CleanSession(valid CPU) = %v, want cloned 40.5", cleaned.CPUPercent)
+	}
+	for _, bad := range []float64{-1, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		v := bad
+		got := CleanSession(Session{ID: "abcd2345", CPUPercent: &v})
+		if got.CPUPercent != nil {
+			t.Errorf("CleanSession(%v) = %v, want nil", bad, *got.CPUPercent)
+		}
 	}
 }

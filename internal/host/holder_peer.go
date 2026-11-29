@@ -206,4 +206,5 @@ func (h *Holder) closeSockets() {
 	}
 	os.Remove(h.socketPath())
 	os.Remove(h.hookSocketPath())
+	RemoveResourceStats(h.id)
 }

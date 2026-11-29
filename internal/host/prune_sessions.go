@@ -292,5 +292,6 @@ func FinishDetachedWalledOnExit(id string) (removed bool, stopReason string) {
 	_ = removeSessionDir(paths.SessionDir(id))
 	_ = os.RemoveAll(paths.GuestRuntimeDir(id))
 	_ = os.RemoveAll(paths.PortDir(id))
+	RemoveResourceStats(id)
 	return true, ""
 }

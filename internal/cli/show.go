@@ -156,8 +156,15 @@ func sessionDetails(s client.Session) []detail {
 		add("Session", "still open: resume starts the agent again, and rm removes it")
 	}
 	add("Unit", s.Unit)
-	add("Memory cap", showSize(s.MemoryMax))
-	add("Memory used", showSize(s.MemoryCurrent))
+	switch {
+	case !client.Ended(s) && s.MemoryCurrent > 0:
+		add("Memory", api.FormatMemoryUsage(s.MemoryCurrent, s.MemoryMax))
+	case s.MemoryMax > 0:
+		add("Memory cap", showSize(s.MemoryMax))
+	}
+	if !client.Ended(s) && s.CPUPercent != nil {
+		add("CPU", api.FormatCPUPercent(s.CPUPercent))
+	}
 	add("Host helper", s.HostVersion)
 	if advs := client.SessionAdvisories(s); len(advs) > 0 {
 		add("Advisory", "exposed ("+client.AdvisoryIDs(advs)+"): end the session when it is idle and start a new one")

@@ -131,12 +131,14 @@ app on my-server
   State           working (from hooks)
   Since           11 Nov 2026 10:40
   Created         11 Nov 2026 10:40
+  Memory          2.1 of 2.9 GiB
+  CPU             40%
   Host helper     0.2.0
   Size            120×36
   Attach          simstim attach my-server/abcd2345
 ```
 
-The state says where the client learnt it, and why an agent ended, such as `errored (exit code 3, from process)`. A detail that the state does not say has its own line, such as the reason of a start that failed, the `Sandbox` wall level and preset (with `!` when downgraded), `Secrets`, `SSH keys` (`ssh-key: …`), and model `Usage` when present. With `--screen`, `show` prints the session's last screen as plain text, one line per row, with no escape sequences. With `--json`, `show` prints the session as one object, with `host`, `address` and every field that has a value (and a `screen` array when combined with `--screen`). [Use in scripts](scripting.md) has its keys. Without a session, at a terminal, `show` opens the list of sessions. It never starts a stopped host. When a provider script says that the host is stopped, `show` says so, and names `simstim host start`.
+The state says where the client learnt it, and why an agent ended, such as `errored (exit code 3, from process)`. A detail that the state does not say has its own line, such as live `Memory` and `CPU` usage on hosts with systemd cgroups, the reason of a start that failed, the `Sandbox` wall level and preset (with `!` when downgraded), `Secrets`, `SSH keys` (`ssh-key: …`), and model `Usage` when present. With `--screen`, `show` prints the session's last screen as plain text, one line per row, with no escape sequences. With `--json`, `show` prints the session as one object, with `host`, `address` and every field that has a value (and a `screen` array when combined with `--screen`). [Use in scripts](scripting.md) has its keys. Without a session, at a terminal, `show` opens the list of sessions. It never starts a stopped host. When a provider script says that the host is stopped, `show` says so, and names `simstim host start`.
 
 ## List sessions
 

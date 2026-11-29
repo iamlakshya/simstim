@@ -90,6 +90,8 @@ type Holder struct {
 	reaped   bool
 	// The warning before the memory cap (holder_mem.go).
 	mem memWatch
+	// Live memory and CPU sampler owned by tick() (resource.go).
+	res ResourceSampler
 	// oomSnapped is the kill count of the last snapshot of the unit's
 	// processes (holder_oomsnap.go).
 	oomSnapped int64
@@ -424,12 +426,16 @@ func (h *Holder) step() {
 	}
 	dirty := h.dirty
 	h.dirty = false
+	reaped := h.reaped
 	var snapshot Manifest
 	if dirty {
 		snapshot = *h.m
 	}
 	h.mu.Unlock()
 	lt.tick()
+	if !reaped && !h.isGuest() && h.mem.dir != "" && h.id != "" {
+		h.res.Record(h.id, h.mem.dir, mem.current, time.Now())
+	}
 	if dirty {
 		if err := h.save(&snapshot, false); err != nil {
 			h.log.Warn("manifest not saved", "err", err)

@@ -33,7 +33,8 @@ func (s *Supervisor) tickLoop() {
 
 func (s *Supervisor) step() {
 	var sample host.MemSample
-	if dir := s.mem.Dir(); dir != "" {
+	dir := s.mem.Dir()
+	if dir != "" {
 		sample = host.ReadUnitMemSample(dir)
 	}
 	now := time.Now()
@@ -65,6 +66,7 @@ func (s *Supervisor) step() {
 	}
 	dirty := s.dirty
 	s.dirty = false
+	ended := s.ended
 	var childSnaps []*host.Manifest
 	for id, sess := range s.sessions {
 		if id == s.id || !sess.dirty {
@@ -75,6 +77,9 @@ func (s *Supervisor) step() {
 		childSnaps = append(childSnaps, &cp)
 	}
 	s.mu.Unlock()
+	if !ended && dir != "" {
+		s.res.Record(s.id, dir, sample.Current, now)
+	}
 	if dirty {
 		if err := s.save(false); err != nil {
 			s.log.Warn("manifest not saved", "err", err)

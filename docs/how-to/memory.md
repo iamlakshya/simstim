@@ -20,7 +20,7 @@ By default, one session may use all of it, and so may all sessions together. A V
 simstim host doctor my-server
 ```
 
-The launcher shows what a session uses under the list, such as `942 MiB of 2.9 GiB`.
+The launcher shows what a session uses under the list, such as `2.1 of 2.9 GiB · CPU 40%` (and in its peek sheet). `simstim show <host>/<session>` prints the same `Memory` and `CPU` lines, and `simstim ls --json` and `simstim show --json` include `memory_current`, `memory_max` and `cpu_percent` from the supervisor's and holder's 1-second cgroup readings.
 
 ## Check that the host fits the agent
 

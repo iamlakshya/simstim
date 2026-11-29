@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -148,19 +149,13 @@ func fmtSize(b int64) string {
 
 // fmtMemory is the memory line of a session: "6.1 of 8 GiB".
 func fmtMemory(cur, limit int64) string {
-	switch {
-	case cur <= 0 && limit <= 0:
-		return ""
-	case limit <= 0:
-		return fmtSize(cur)
-	case cur <= 0:
+	if cur > 0 {
+		return api.FormatMemoryUsage(cur, limit)
+	}
+	if limit > 0 {
 		return "limit " + fmtSize(limit)
 	}
-	c, l := fmtSize(cur), fmtSize(limit)
-	if strings.HasSuffix(c, " GiB") && strings.HasSuffix(l, " GiB") {
-		return strings.TrimSuffix(c, " GiB") + " of " + l
-	}
-	return c + " of " + l
+	return ""
 }
 
 func trimZero(s string) string { return strings.TrimSuffix(s, ".0") }

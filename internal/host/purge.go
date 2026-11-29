@@ -329,6 +329,7 @@ func purgeOneSession(id string, force bool, res *api.PurgeResult) {
 	}
 	_ = os.Remove(paths.Socket(id))
 	_ = os.Remove(paths.HookSocket(id))
+	RemoveResourceStats(id)
 }
 
 func stopRemainingSessionUnits(res *api.PurgeResult) {

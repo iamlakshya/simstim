@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,6 +160,14 @@ func CleanSession(s Session) Session {
 	s.BoundSecrets = cleanLines(s.BoundSecrets, CleanLine)
 	s.ExposedSecrets = cleanLines(s.ExposedSecrets, CleanLine)
 	s.SSHKeys = cleanLines(s.SSHKeys, CleanLine)
+	if s.CPUPercent != nil {
+		v := *s.CPUPercent
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			s.CPUPercent = nil
+		} else {
+			s.CPUPercent = &v
+		}
+	}
 	if s.Usage != nil {
 		s.Usage = cleanSessionUsage(s.Usage)
 	}

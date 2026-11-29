@@ -93,6 +93,7 @@ One session object with its host, immutable host/id address and active fields.
 | `claimed` | `boolean` | no | Whether state, source and reason were reported from inside the wall. |
 | `cols` | `integer` | yes | Terminal width in columns. |
 | `copies_pending` | `boolean` | no | Whether initial laptop copies have not been sent yet. |
+| `cpu_percent` | `number` | no | Live CPU usage percentage from the session's cgroup. |
 | `cpus` | `integer` | no | Configured CPU quota cap. |
 | `created_at` | `string (date-time)` | no | UTC timestamp when the session was created. |
 | `cwd` | `string` | no | Working folder path. |

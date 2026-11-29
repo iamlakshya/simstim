@@ -181,3 +181,45 @@ func TestWizardRootControlField(t *testing.T) {
 		t.Fatalf("submitted host = %+v, want Trusted=true", w.host)
 	}
 }
+
+func TestSessionDetailAndPeekShowMemoryAndCPU(t *testing.T) {
+	cpu40 := 40.0
+	live := client.Session{
+		ID:            "abcd2345",
+		Name:          "api",
+		Agent:         "claude",
+		Cwd:           "/home/dev/src/app",
+		State:         "working",
+		Alive:         true,
+		MemoryCurrent: 2254857830,
+		MemoryMax:     3113851290,
+		CPUPercent:    &cpu40,
+	}
+	be := newFakeBackend()
+	be.hosts = []client.Host{{Name: "box", SSH: "dev@box"}}
+	be.state["box"] = &fakeHost{
+		info:     client.HostInfo{OS: "linux", Arch: "amd64"},
+		sessions: []client.Session{live},
+	}
+	hs := newHarness(t, be, 120, 40)
+	hc := hs.m.hostByName("box")
+
+	line := ansi.Strip(hs.m.sessionDetail(hc, live, 120, false))
+	if !strings.Contains(line, "2.1 of 2.9 GiB") || !strings.Contains(line, "CPU 40%") {
+		t.Errorf("sessionDetail(live) = %q, want memory and CPU 40%%", line)
+	}
+
+	hs.m.sel = sessKey{host: "box", id: "abcd2345"}
+	peekText := ansi.Strip((&previewModal{}).view(hs.m))
+	if !strings.Contains(peekText, "2.1 of 2.9 GiB") || !strings.Contains(peekText, "CPU 40%") {
+		t.Errorf("previewModal(live) missing memory or CPU 40%%:\n%s", peekText)
+	}
+
+	// Ended session omits both live memory and CPU from detail line and peek header.
+	endedSess := live
+	endedSess.State = "exited"
+	endedLine := ansi.Strip(hs.m.sessionDetail(hc, endedSess, 120, false))
+	if strings.Contains(endedLine, "2.1 of 2.9 GiB") || strings.Contains(endedLine, "CPU 40%") {
+		t.Errorf("sessionDetail(ended) should omit live memory/CPU: %q", endedLine)
+	}
+}

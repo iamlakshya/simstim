@@ -99,6 +99,7 @@ type Supervisor struct {
 	m                *host.Manifest
 	sessions         map[string]*sandboxSession
 	mem              host.MemTracker
+	res              host.ResourceSampler
 	starting         bool
 	earlyEvents      []guest.Event
 	dirty            bool
@@ -314,6 +315,7 @@ func (s *Supervisor) closeSocket() {
 			_ = s.ln.Close()
 		}
 		_ = os.Remove(paths.Socket(s.id))
+		host.RemoveResourceStats(s.id)
 	})
 }
 
@@ -334,7 +336,11 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 	s.mu.Lock()
 	s.starting = true
 	s.mem.Init(s.id)
+	cgroupDir := s.mem.Dir()
 	s.mu.Unlock()
+	if cgroupDir != "" {
+		s.res.Prime(cgroupDir, time.Now())
+	}
 
 	t0 := time.Now()
 	conn, err := s.sb.Start(ctx)

@@ -99,11 +99,12 @@ const SrcMemory = srcMemory
 
 // MemSample is one tick's reading of a session unit's cgroup memory files.
 type MemSample struct {
-	Limit  int64
-	Pinned int64
-	Hits   int64
-	Kills  int64
-	Stall  float64
+	Current int64
+	Limit   int64
+	Pinned  int64
+	Hits    int64
+	Kills   int64
+	Stall   float64
 }
 
 // ReadUnitMemSample reads the cgroup memory files in dir.
@@ -112,7 +113,7 @@ func ReadUnitMemSample(dir string) MemSample {
 		return MemSample{}
 	}
 	r := readUnitMemory(dir)
-	return MemSample{Limit: r.limit, Pinned: r.pinned, Hits: r.hits, Kills: r.kills, Stall: r.stall}
+	return MemSample{Current: r.current, Limit: r.limit, Pinned: r.pinned, Hits: r.hits, Kills: r.kills, Stall: r.stall}
 }
 
 // MemTracker tracks memory warnings and child OOM kills for a supervised

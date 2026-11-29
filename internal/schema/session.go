@@ -59,6 +59,7 @@ type Session struct {
 	Claimed        bool            `json:"claimed,omitempty" jsonschema:"Whether state, source and reason were reported from inside the wall."`
 	Cols           int             `json:"cols" jsonschema:"Terminal width in columns."`
 	CopiesPending  bool            `json:"copies_pending,omitempty" jsonschema:"Whether initial laptop copies have not been sent yet."`
+	CPUPercent     *float64        `json:"cpu_percent,omitempty" jsonschema:"Live CPU usage percentage from the session's cgroup."`
 	CPUs           int             `json:"cpus,omitempty" jsonschema:"Configured CPU quota cap."`
 	CreatedAt      *time.Time      `json:"created_at,omitempty" jsonschema:"UTC timestamp when the session was created."`
 	Cwd            string          `json:"cwd,omitempty" jsonschema:"Working folder path."`
@@ -119,6 +120,7 @@ type SessionItem struct {
 	Claimed        bool          `json:"claimed,omitempty" jsonschema:"Whether state, source and reason were reported from inside the wall."`
 	Cols           int           `json:"cols" jsonschema:"Terminal width in columns."`
 	CopiesPending  bool          `json:"copies_pending,omitempty" jsonschema:"Whether initial laptop copies have not been sent yet."`
+	CPUPercent     *float64      `json:"cpu_percent,omitempty" jsonschema:"Live CPU usage percentage from the session's cgroup."`
 	CPUs           int           `json:"cpus,omitempty" jsonschema:"Configured CPU quota cap."`
 	CreatedAt      *time.Time    `json:"created_at,omitempty" jsonschema:"UTC timestamp when the session was created."`
 	Cwd            string        `json:"cwd,omitempty" jsonschema:"Working folder path."`
@@ -185,6 +187,7 @@ type SessionEntry struct {
 	Unit           string        `json:"unit,omitempty" jsonschema:"Systemd user unit name."`
 	MemoryMax      int64         `json:"memory_max,omitempty" jsonschema:"Configured memory cap in bytes."`
 	MemoryCurrent  int64         `json:"memory_current,omitempty" jsonschema:"Current memory usage in bytes."`
+	CPUPercent     *float64      `json:"cpu_percent,omitempty" jsonschema:"Live CPU usage percentage from the session's cgroup."`
 	CPUs           int           `json:"cpus,omitempty" jsonschema:"Configured CPU quota cap."`
 	DiskMax        int64         `json:"disk_max,omitempty" jsonschema:"Configured disk cap in bytes."`
 	SeedRepos      []string      `json:"seed_repos,omitempty" jsonschema:"Seeded repository names."`

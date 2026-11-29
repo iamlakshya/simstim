@@ -41,6 +41,14 @@ func cloneInt64Ptr(p *int64) *int64 {
 	return &cp
 }
 
+func cloneFloat64Ptr(p *float64) *float64 {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
 func cloneBoolPtr(p *bool) *bool {
 	if p == nil {
 		return nil
@@ -120,6 +128,7 @@ func sessionObject(host string, s client.Session) schema.Session {
 		Claimed:        s.Claimed,
 		Cols:           s.Cols,
 		CopiesPending:  s.CopiesPending,
+		CPUPercent:     cloneFloat64Ptr(s.CPUPercent),
 		CPUs:           s.CPUs,
 		CreatedAt:      optTime(s.CreatedAt),
 		Cwd:            s.Cwd,
@@ -176,6 +185,7 @@ func mapSessionItem(host string, s client.Session) schema.SessionItem {
 		Claimed:        full.Claimed,
 		Cols:           full.Cols,
 		CopiesPending:  full.CopiesPending,
+		CPUPercent:     full.CPUPercent,
 		CPUs:           full.CPUs,
 		CreatedAt:      full.CreatedAt,
 		Cwd:            full.Cwd,
@@ -242,6 +252,7 @@ func mapSessionEntry(s client.Session) schema.SessionEntry {
 		Unit:           s.Unit,
 		MemoryMax:      s.MemoryMax,
 		MemoryCurrent:  s.MemoryCurrent,
+		CPUPercent:     cloneFloat64Ptr(s.CPUPercent),
 		CPUs:           s.CPUs,
 		DiskMax:        s.DiskMax,
 		SeedRepos:      slices.Clone(s.SeedRepos),

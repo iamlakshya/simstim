@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func TestAttachChecksTheTerminalFirst(t *testing.T) {
@@ -158,5 +159,94 @@ func TestDescribeSession(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"usage"`) || !strings.Contains(string(raw), `"total_tokens":190`) || !strings.Contains(string(raw), `"budget":2000000`) {
 		t.Errorf("sessionObject JSON missing usage: %s", raw)
+	}
+
+	// Live session with memory and CPU readings shows "Memory 2.1 of 2.9 GiB"
+	// and "CPU 40%", and exposes memory_current, memory_max and cpu_percent in JSON.
+	cpu40 := 40.0
+	withRes := client.Session{
+		ID: "r8", Name: "heavy", Agent: "claude", State: "working", Alive: true,
+		MemoryCurrent: 2254857830, MemoryMax: 3113851290, CPUPercent: &cpu40,
+	}
+	got = describeSession("box", withRes)
+	if !strings.Contains(got, "  Memory          2.1 of 2.9 GiB\n") || !strings.Contains(got, "  CPU             40%\n") {
+		t.Errorf("show live memory/CPU lines wrong:\n%s", got)
+	}
+	if strings.Contains(got, "Memory cap") || strings.Contains(got, "Memory used") {
+		t.Errorf("live show should combine Memory cap/used into Memory:\n%s", got)
+	}
+	resRaw, err := json.Marshal(sessionObject("box", withRes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"memory_current":2254857830`, `"memory_max":3113851290`, `"cpu_percent":40`} {
+		if !strings.Contains(string(resRaw), key) {
+			t.Errorf("sessionObject JSON missing %s: %s", key, resRaw)
+		}
+	}
+	if err := schema.ValidateCLIOutput("session", resRaw); err != nil {
+		t.Errorf("sessionObject JSON with cpu_percent failed schema validation: %v\n%s", err, resRaw)
+	}
+
+	// Idle live session with 0% CPU still prints CPU 0% and keeps cpu_percent:0 in JSON.
+	cpu0 := 0.0
+	idleRes := client.Session{
+		ID: "r9", Name: "quiet", Agent: "claude", State: "idle", Alive: true,
+		MemoryCurrent: 612 << 20, CPUPercent: &cpu0,
+	}
+	got = describeSession("box", idleRes)
+	if !strings.Contains(got, "  Memory          612 MiB\n") || !strings.Contains(got, "  CPU             0%\n") {
+		t.Errorf("show idle memory/CPU lines wrong:\n%s", got)
+	}
+	idleRaw, err := json.Marshal(sessionObject("box", idleRes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(idleRaw), `"cpu_percent":0`) {
+		t.Errorf("idle sessionObject JSON missing cpu_percent:0: %s", idleRaw)
+	}
+	if err := schema.ValidateCLIOutput("session", idleRaw); err != nil {
+		t.Errorf("idle sessionObject JSON failed schema validation: %v\n%s", err, idleRaw)
+	}
+
+	// ls --json (mapHostSessionsList / mapSessionEntry) and mapSessionItem preserve
+	// non-zero and 0 cpu_percent, omit nil cpu_percent, and validate against schemas.
+	noCPU := client.Session{ID: "r10", Name: "nocpu", Agent: "claude", State: "idle", Alive: true}
+	lsRaw, err := json.Marshal(mapHostSessionsList([]hostSessions{{
+		Host:     "box",
+		Sessions: []client.Session{withRes, idleRes, noCPU},
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.ValidateCLIOutput("host_sessions", lsRaw); err != nil {
+		t.Errorf("ls --json with cpu_percent failed host_sessions schema validation: %v\n%s", err, lsRaw)
+	}
+	var lsDecoded []schema.HostSessions
+	if err := json.Unmarshal(lsRaw, &lsDecoded); err != nil {
+		t.Fatalf("unmarshal ls --json: %v", err)
+	}
+	if len(lsDecoded) != 1 || len(lsDecoded[0].Sessions) != 3 {
+		t.Fatalf("unexpected ls --json shape: %+v", lsDecoded)
+	}
+	if got := lsDecoded[0].Sessions[0].CPUPercent; got == nil || *got != 40 {
+		t.Errorf("ls busy cpu_percent = %v, want 40", got)
+	}
+	if got := lsDecoded[0].Sessions[1].CPUPercent; got == nil || *got != 0 {
+		t.Errorf("ls idle cpu_percent = %v, want 0", got)
+	}
+	if got := lsDecoded[0].Sessions[2].CPUPercent; got != nil {
+		t.Errorf("ls nil cpu_percent = %v, want nil", *got)
+	}
+	if item := mapSessionItem("box", idleRes); item.CPUPercent == nil || *item.CPUPercent != 0 {
+		t.Errorf("mapSessionItem idle cpu_percent = %v, want 0", item.CPUPercent)
+	}
+
+	// Ended session falls back to Memory cap and omits CPU.
+	endedRes := withRes
+	endedRes.State = "exited"
+	got = describeSession("box", endedRes)
+	if !strings.Contains(got, "  Memory cap      2.9 GiB\n") || strings.Contains(got, "  CPU ") {
+		t.Errorf("ended show should show Memory cap and omit CPU:\n%s", got)
 	}
 }
