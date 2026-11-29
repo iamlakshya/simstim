@@ -15,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/client/review"
 	"github.com/iamlakshya/simstim/internal/mutagen"
 )
 
@@ -70,45 +71,47 @@ func TestOfferPullOnDetachModesAndPrompt(t *testing.T) {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
 
-	origProbe := probeLocalPullBundle
-	origPull := runLocalPullBundle
+	origStage := stageLocalPullBundle
+	origApply := applyStagedLocalPullBundle
 	t.Cleanup(func() {
-		probeLocalPullBundle = origProbe
-		runLocalPullBundle = origPull
+		stageLocalPullBundle = origStage
+		applyStagedLocalPullBundle = origApply
 	})
 
-	probeCalls := 0
-	pullCalls := 0
-	var lastPullOpt client.PullBundleOptions
-	probeLocalPullBundle = func(_ context.Context, _ client.Host, _ *client.Session, opt client.PullBundleOptions) (client.PullBundleResult, error) {
-		probeCalls++
-		return client.PullBundleResult{
-			Branch:   "main",
-			Into:     opt.Into,
-			Commits:  1,
-			Dirty:    2,
-			HasDirty: true,
-		}, nil
+	stageCalls := 0
+	applyCalls := 0
+	var lastApplyOpt client.PullBundleOptions
+	stagedRes := client.PullBundleResult{
+		Branch:        "main",
+		Commits:       3,
+		Stat:          client.PullDiffStat{Files: 12, Insertions: 240, Deletions: 31},
+		QuarantineRef: "refs/" + brand.Name + "/sessions/box/abcd2345/main",
+		Review: review.Result{
+			Findings: []review.Finding{{Path: ".envrc", Category: "env"}},
+		},
 	}
-	runLocalPullBundle = func(_ context.Context, _ client.Host, _ *client.Session, opt client.PullBundleOptions) (client.PullBundleResult, error) {
-		pullCalls++
-		lastPullOpt = opt
-		return client.PullBundleResult{
-			Branch:   "main",
-			Into:     opt.Into,
-			Commits:  1,
-			Dirty:    2,
-			HasDirty: true,
-		}, nil
+	stageLocalPullBundle = func(_ context.Context, _ client.Host, _ *client.Session, opt client.PullBundleOptions) (client.PullBundleResult, error) {
+		stageCalls++
+		res := stagedRes
+		res.Into = opt.Into
+		return res, nil
+	}
+	applyStagedLocalPullBundle = func(_ context.Context, _ client.Host, _ *client.Session, staged client.PullBundleResult, opt client.PullBundleOptions) (client.PullBundleResult, error) {
+		applyCalls++
+		lastApplyOpt = opt
+		if opt.Into != "" {
+			staged.Into = opt.Into
+		}
+		return staged, nil
 	}
 
 	baseOut := localAttachOutcome{
 		Host:      client.Host{Name: "box"},
-		Session:   client.Session{ID: "abcd2345", Name: "my-app"},
+		Session:   client.Session{ID: "abcd2345", Name: "auth-fix"},
 		LaptopDir: repo,
 		Detached:  true,
 	}
-	wantBranch := brand.Name + "/my-app"
+	wantBranch := brand.Name + "/auth-fix"
 
 	// 1. --sync enabled skips pull completely.
 	var stderr bytes.Buffer
@@ -120,8 +123,8 @@ func TestOfferPullOnDetachModesAndPrompt(t *testing.T) {
 	if err := offerPullOnDetach(context.Background(), c, outSync); err != nil {
 		t.Fatal(err)
 	}
-	if probeCalls != 0 || pullCalls != 0 {
-		t.Fatalf("--sync should skip pull, got probe=%d pull=%d", probeCalls, pullCalls)
+	if stageCalls != 0 || applyCalls != 0 {
+		t.Fatalf("--sync should skip pull, got stage=%d apply=%d", stageCalls, applyCalls)
 	}
 
 	// 2. --pull=never skips pull completely.
@@ -130,28 +133,30 @@ func TestOfferPullOnDetachModesAndPrompt(t *testing.T) {
 	if err := offerPullOnDetach(context.Background(), c, outNever); err != nil {
 		t.Fatal(err)
 	}
-	if probeCalls != 0 || pullCalls != 0 {
-		t.Fatalf("--pull=never should skip pull, got probe=%d pull=%d", probeCalls, pullCalls)
+	if stageCalls != 0 || applyCalls != 0 {
+		t.Fatalf("--pull=never should skip pull, got stage=%d apply=%d", stageCalls, applyCalls)
 	}
 
-	// 3. --pull=auto pulls immediately into <brand>/my-app with IncludeDirty and prints one-line summary.
+	// 3. --pull=auto stages and applies immediately into <brand>/auth-fix, printing
+	//    diffstat and next step `git diff HEAD...<branch>`.
 	stderr.Reset()
 	outAuto := baseOut
 	outAuto.PullMode = api.PullModeAuto
 	if err := offerPullOnDetach(context.Background(), c, outAuto); err != nil {
 		t.Fatal(err)
 	}
-	if probeCalls != 1 || pullCalls != 1 {
-		t.Fatalf("--pull=auto got probe=%d pull=%d, want 1/1", probeCalls, pullCalls)
+	if stageCalls != 1 || applyCalls != 1 {
+		t.Fatalf("--pull=auto got stage=%d apply=%d, want 1/1", stageCalls, applyCalls)
 	}
-	if lastPullOpt.Into != wantBranch || !lastPullOpt.IncludeDirty || !lastPullOpt.AllowForceIfLastQuarantine {
-		t.Fatalf("unexpected PullBundleOptions: %+v", lastPullOpt)
+	if lastApplyOpt.Into != wantBranch || !lastApplyOpt.IncludeDirty || !lastApplyOpt.AllowForceIfLastQuarantine {
+		t.Fatalf("unexpected PullBundleOptions: %+v", lastApplyOpt)
 	}
-	if got := stderr.String(); !strings.Contains(got, "Pulled 1 commit and 2 uncommitted files into "+wantBranch) || !strings.Contains(got, "working tree unchanged") {
+	if got := stderr.String(); !strings.Contains(got, "Pulled 3 commits, 12 files, +240 -31, 1 flagged into "+wantBranch) ||
+		!strings.Contains(got, "Next: git diff HEAD..."+wantBranch) {
 		t.Fatalf("--pull=auto summary = %q", got)
 	}
 
-	// 4. --pull=ask with input off prints one-line hint without pulling.
+	// 4. --pull=ask with input off prints diffstat + flagged summary and pull command without applying.
 	stderr.Reset()
 	t.Setenv(noInputEnv, "1")
 	outAsk := baseOut
@@ -159,14 +164,36 @@ func TestOfferPullOnDetachModesAndPrompt(t *testing.T) {
 	if err := offerPullOnDetach(context.Background(), c, outAsk); err != nil {
 		t.Fatal(err)
 	}
-	if pullCalls != 1 {
-		t.Fatalf("--pull=ask with no-input should not pull, got pullCalls=%d", pullCalls)
+	if applyCalls != 1 {
+		t.Fatalf("--pull=ask with no-input should not apply, got applyCalls=%d", applyCalls)
 	}
-	if got := stderr.String(); !strings.Contains(got, "1 commit and 2 uncommitted files") || !strings.Contains(got, "--include-dirty --into "+wantBranch) {
+	if got := stderr.String(); !strings.Contains(got, "auth-fix: 3 commits, 12 files, +240 -31, 1 flagged. Pull with:") ||
+		!strings.Contains(got, "--include-dirty --into "+wantBranch) {
 		t.Fatalf("--pull=ask no-input hint = %q", got)
 	}
 
-	// 5. Interactive terminal y/N prompt: default Enter declines; 'y' pulls.
+	// 5. Hard-blocked finding refuses immediately without prompting.
+	origRes := stagedRes
+	stagedRes.Review = review.Result{
+		Findings: []review.Finding{{Path: ".gitmodules", Category: "gitmodules_cr", Detail: "carriage return", HardStop: true}},
+	}
+	applyStagedLocalPullBundle = func(_ context.Context, _ client.Host, _ *client.Session, _ client.PullBundleResult, _ client.PullBundleOptions) (client.PullBundleResult, error) {
+		return client.PullBundleResult{}, &client.UserError{Code: "pull_flagged", Kind: client.KindRefused, Msg: "refused .gitmodules"}
+	}
+	if err := offerPullOnDetach(context.Background(), c, outAsk); err == nil || !strings.Contains(err.Error(), "refused .gitmodules") {
+		t.Fatalf("hard-blocked detach pull = %v, want refused .gitmodules", err)
+	}
+	stagedRes = origRes
+	applyStagedLocalPullBundle = func(_ context.Context, _ client.Host, _ *client.Session, staged client.PullBundleResult, opt client.PullBundleOptions) (client.PullBundleResult, error) {
+		applyCalls++
+		lastApplyOpt = opt
+		if opt.Into != "" {
+			staged.Into = opt.Into
+		}
+		return staged, nil
+	}
+
+	// 6. Interactive terminal y/N prompt shows diffstat + flagged count; Enter declines; 'y' pulls and prints next step.
 	t.Setenv(noInputEnv, "")
 	origHooks := activeLocalHooks
 	t.Cleanup(func() { activeLocalHooks = origHooks })
@@ -183,21 +210,21 @@ func TestOfferPullOnDetachModesAndPrompt(t *testing.T) {
 	t.Cleanup(func() { agentGetwd = origGetwd })
 	activeLocalHooks = defaultLocalSessionHooks()
 
-	// Answer Enter (default N) -> does not pull.
+	// Answer Enter (default N) -> does not apply.
 	term, done := inTerminal(t, "run", "--wall", "plain", "--pull", "ask", "claude")
 	term.WaitFor("READY")
 	term.Type("\x1c")
-	term.WaitFor("Pull 1 commit and 2 uncommitted files from ")
+	term.WaitFor("3 commits, 12 files, +240 -31, 1 flagged. Pull into " + brand.Name + "/")
 	term.WaitFor("[y/N]")
 	term.Type("\r")
 	if err := wait(t, done); err != nil {
 		t.Fatalf("interactive decline pull: %v\n%s", err, term.Output())
 	}
-	if pullCalls != 1 {
-		t.Fatalf("Enter at y/N should not pull, got pullCalls=%d", pullCalls)
+	if applyCalls != 1 {
+		t.Fatalf("Enter at y/N should not apply, got applyCalls=%d", applyCalls)
 	}
 
-	// Answer y -> pulls into <brand>/<name>.
+	// Answer y -> applies into <brand>/<name> and prints git diff HEAD...<brand>/<name>.
 	term, done = inTerminal(t, "run", "--wall", "plain", "--pull", "ask", "claude")
 	term.WaitFor("READY")
 	term.Type("\x1c")
@@ -206,9 +233,10 @@ func TestOfferPullOnDetachModesAndPrompt(t *testing.T) {
 	if err := wait(t, done); err != nil {
 		t.Fatalf("interactive accept pull: %v\n%s", err, term.Output())
 	}
-	if pullCalls != 2 {
-		t.Fatalf("answering y should pull, got pullCalls=%d", pullCalls)
+	if applyCalls != 2 {
+		t.Fatalf("answering y should apply, got applyCalls=%d", applyCalls)
 	}
+	term.WaitFor("Next: git diff HEAD..." + brand.Name + "/")
 }
 
 func TestStopAndRmTerminateActiveMutagenSync(t *testing.T) {

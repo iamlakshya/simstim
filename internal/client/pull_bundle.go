@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -28,6 +29,7 @@ type PullBundleOptions struct {
 	Into                       string
 	Repo                       string
 	Force                      bool
+	Apply                      bool
 	AllowForceIfLastQuarantine bool
 	IncludeDirty               bool
 	AllowFlagged               bool
@@ -43,19 +45,25 @@ type PullBundleResult struct {
 	Head          string
 	CommitHead    string
 	QuarantineRef string
+	ReviewBase    string
 	Dirty         int
 	Commits       int
 	HasDirty      bool
 	Ahead         string
 	NothingNew    bool
+	Applied       bool
+	Stat          PullDiffStat
 	Review        review.Result
+
+	prevQuarantineSHAs map[string]bool
 }
 
 // PullBundle brings session s's checked-out branch on host h into the local git
 // repository using a git bundle streamed over the host's Transport, verified
 // with `git bundle verify`, fetched into a quarantine ref with fsck enabled and
-// no tags, reviewed against flags.toml, and only then applied to `Into`
-// (spec 6.10, decision 0061).
+// no tags, reviewed against flags.toml, and only then applied to `Into` or, when
+// opt.Apply is set, to the working tree via a three-way merge (spec 6.10,
+// decisions 0061 and 0067).
 func PullBundle(ctx context.Context, h Host, s *Session, opt PullBundleOptions) (PullBundleResult, error) {
 	t, err := HostTransport(ctx, h, true)
 	if err != nil {
@@ -67,89 +75,11 @@ func PullBundle(ctx context.Context, h Host, s *Session, opt PullBundleOptions) 
 // PullBundleOn runs PullBundle over an explicit Transport (used directly by
 // tests and by PullBundle).
 func PullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt PullBundleOptions) (PullBundleResult, error) {
-	if opt.MaxBytes <= 0 {
-		opt.MaxBytes = DefaultPullMaxBytes
+	staged, err := StagePullBundleOn(ctx, t, h, s, opt)
+	if err != nil || staged.NothingNew {
+		return staged, err
 	}
-	if opt.LocalRepo == "" {
-		opt.LocalRepo = "."
-	}
-	base, _ := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", "HEAD")
-
-	hdr, tmpPath, err := fetchBundleStream(ctx, t, h, s, api.PullBundleArgs{
-		Base:         base,
-		MaxBytes:     opt.MaxBytes,
-		Repo:         opt.Repo,
-		IncludeDirty: opt.IncludeDirty,
-	})
-	if err != nil {
-		return PullBundleResult{}, err
-	}
-	defer func() {
-		if tmpPath != "" {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	into, _, _, err := validatePullHeader(ctx, opt, h, &hdr)
-	if err != nil {
-		return PullBundleResult{}, err
-	}
-	if hdr.Empty {
-		return emptyPullResult(hdr, into), nil
-	}
-
-	hdr, tmpPath, err = verifyOrRetryBundle(ctx, t, h, s, opt, hdr, tmpPath)
-	if err != nil {
-		return PullBundleResult{}, err
-	}
-	var srcRef, qTail string
-	into, srcRef, qTail, err = validatePullHeader(ctx, opt, h, &hdr)
-	if err != nil {
-		return PullBundleResult{}, err
-	}
-	if hdr.Empty {
-		return emptyPullResult(hdr, into), nil
-	}
-
-	qRef := fmt.Sprintf("refs/%s/sessions/%s/%s/%s", brand.Name, h.Name, s.ID, qTail)
-	prevQSHAs := sessionQuarantineSHAs(ctx, opt.LocalRepo, h.Name, s.ID)
-
-	refspec := "+" + srcRef + ":" + qRef
-	if err := localGitRun(ctx, opt.LocalRepo,
-		"-c", "transfer.fsckObjects=true",
-		"-c", "fetch.fsckObjects=true",
-		"fetch", "--no-tags", tmpPath, refspec,
-	); err != nil {
-		return PullBundleResult{}, &UserError{
-			Msg:  "git fetch from bundle failed: " + CleanLine(err.Error()),
-			Hint: "Check the repository on " + h.Name + ".",
-			Code: "fetch_failed",
-		}
-	}
-
-	rev, err := reviewQuarantinedBundle(ctx, opt, h, s, base, qRef)
-	if err != nil {
-		return PullBundleResult{}, err
-	}
-	qSHA, ahead, err := applyPulledBranch(ctx, opt, h, hdr.Repo.Branch, into, qRef, prevQSHAs)
-	if err != nil {
-		return PullBundleResult{}, err
-	}
-	commitHead := hdr.CommitHead
-	if commitHead == "" && !hdr.HasDirty {
-		commitHead = qSHA
-	}
-	return PullBundleResult{
-		Branch:        hdr.Repo.Branch,
-		Into:          into,
-		Head:          qSHA,
-		CommitHead:    commitHead,
-		QuarantineRef: qRef,
-		Dirty:         hdr.Repo.Dirty,
-		Commits:       hdr.Commits,
-		HasDirty:      hdr.HasDirty,
-		Ahead:         ahead,
-		Review:        rev,
-	}, nil
+	return ApplyStagedPullBundle(ctx, h, s, staged, opt)
 }
 
 func emptyPullResult(hdr api.PullBundleHeader, into string) PullBundleResult {
@@ -196,6 +126,10 @@ func validatePullHeader(ctx context.Context, opt PullBundleOptions, h Host, hdr 
 		}
 		srcRef = "refs/heads/" + hdr.Repo.Branch
 		qTail = hdr.Repo.Branch
+	}
+
+	if opt.Apply {
+		return "", srcRef, qTail, nil
 	}
 
 	into = opt.Into
@@ -288,21 +222,9 @@ func verifyOrRetryBundle(ctx context.Context, t Transport, h Host, s *Session, o
 	return hdr, newPath, nil
 }
 
-func reviewQuarantinedBundle(ctx context.Context, opt PullBundleOptions, h Host, s *Session, base, qRef string) (review.Result, error) {
-	reviewBase := ""
-	if base != "" {
-		if mb, err := localGitOut(ctx, opt.LocalRepo, "merge-base", base, qRef); err == nil && mb != "" {
-			reviewBase = mb
-		}
-	}
-	rev, err := review.ReviewGitDiffWithOptions(ctx, opt.LocalRepo, reviewBase, qRef, review.Options{
-		Secrets: opt.Secrets,
-	})
-	if err != nil {
-		return review.Result{}, fmt.Errorf("review pulled changes: %w", err)
-	}
+func enforcePullReview(h Host, s *Session, reviewBase, qRef string, rev review.Result, opt PullBundleOptions) error {
 	if hard, ok := rev.HardBlocked(); ok {
-		return review.Result{}, &UserError{
+		return &UserError{
 			Msg:  fmt.Sprintf("refused %s: %s", CleanPath(hard.Path), hard.Detail),
 			Hint: "Fix the file in the session before pulling.",
 			Code: "pull_flagged",
@@ -312,22 +234,29 @@ func reviewQuarantinedBundle(ctx context.Context, opt PullBundleOptions, h Host,
 	if rev.Flagged() && !opt.AllowFlagged {
 		approved, cerr := confirmPullFlagged(rev, opt)
 		if cerr != nil {
-			return review.Result{}, cerr
+			return cerr
 		}
 		if !approved {
 			diffCmd := "git diff " + qRef
 			if reviewBase != "" {
 				diffCmd = "git diff " + reviewBase + " " + qRef
 			}
-			return review.Result{}, &UserError{
+			extra := ""
+			if opt.IncludeDirty {
+				extra += " --include-dirty"
+			}
+			if opt.Apply {
+				extra += " --apply"
+			}
+			return &UserError{
 				Msg:  "the pull holds flagged files: " + CleanLine(rev.Summary()),
-				Hint: fmt.Sprintf("Run %s to inspect, then %s pull %s/%s --allow-flagged.", diffCmd, brand.Name, h.Name, s.ID),
+				Hint: fmt.Sprintf("Run %s to inspect, then %s pull %s/%s%s --allow-flagged.", diffCmd, brand.Name, h.Name, s.ID, extra),
 				Code: "pull_flagged",
 				Kind: KindRefused,
 			}
 		}
 	}
-	return rev, nil
+	return nil
 }
 
 func confirmPullFlagged(rev review.Result, opt PullBundleOptions) (bool, error) {
@@ -337,7 +266,7 @@ func confirmPullFlagged(rev review.Result, opt PullBundleOptions) (bool, error) 
 	return opt.ConfirmFlagged(rev)
 }
 
-func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, remoteBranch, into, qRef string, prevQSHAs map[string]bool) (qSHA, ahead string, err error) {
+func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, sessionID, remoteBranch, into, qRef string, prevQSHAs map[string]bool) (qSHA, ahead string, err error) {
 	targetRef := "refs/heads/" + into
 	if oldSHA, err := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", targetRef); err == nil && oldSHA != "" {
 		allowReplace := opt.Force || (opt.AllowForceIfLastQuarantine && prevQSHAs[oldSHA])
@@ -361,6 +290,10 @@ func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, remot
 			Hint: "Pull into another branch with --into.",
 			Code: "fetch_failed",
 		}
+	}
+	if h.Name != "" && sessionID != "" {
+		pulledRef := fmt.Sprintf("refs/%s/pulled/%s/%s/%s", brand.Name, h.Name, sessionID, into)
+		_ = localGitRun(ctx, opt.LocalRepo, "update-ref", pulledRef, qSHA)
 	}
 	ahead, _ = localGitOut(ctx, opt.LocalRepo, "rev-list", "--count", targetRef, "^HEAD", "--")
 	return qSHA, ahead, nil
@@ -468,8 +401,17 @@ func pullBundleHostError(h Host, dir, code, msg, hint string) error {
 }
 
 func localGitOut(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := localGitRawOut(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func localGitRawOut(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	full := append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.WaitDelay = 2 * time.Second
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -478,9 +420,9 @@ func localGitOut(ctx context.Context, dir string, args ...string) (string, error
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", errors.New(msg)
+		return nil, errors.New(msg)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return out, nil
 }
 
 func localGitRun(ctx context.Context, dir string, args ...string) error {

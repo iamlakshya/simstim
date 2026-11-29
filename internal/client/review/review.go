@@ -130,6 +130,19 @@ func (r Result) Summary() string {
 	return strings.Join(parts, ", ")
 }
 
+// FlaggedCount returns the number of distinct flagged paths in Findings.
+func (r Result) FlaggedCount() int {
+	seen := make(map[string]bool, len(r.Findings))
+	for _, f := range r.Findings {
+		key := f.Path
+		if key == "" {
+			key = f.Category + ":" + f.Detail
+		}
+		seen[key] = true
+	}
+	return len(seen)
+}
+
 // CheckPath reports whether relPath matches a flagged path pattern from
 // flags.toml, returning its category. Matching is case-insensitive so
 // case-insensitive file systems cannot slip past a rule.

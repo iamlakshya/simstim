@@ -110,8 +110,8 @@ func stopSessionSync(ctx context.Context, hostName, sessionID string) {
 
 // Test hooks for offerPullOnDetach.
 var (
-	probeLocalPullBundle = client.ProbePullBundle
-	runLocalPullBundle   = client.PullBundle
+	stageLocalPullBundle       = client.StagePullBundle
+	applyStagedLocalPullBundle = client.ApplyStagedPullBundle
 )
 
 func offerPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAttachOutcome) error {
@@ -133,14 +133,26 @@ func offerPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAttachO
 		return nil
 	}
 
+	maxBytes, _, err := client.CheckPullMax(settings.Sandbox.PullMax)
+	if err != nil {
+		return err
+	}
+	secrets := fetchPullReviewSecrets(ctx, settings, &out.Session)
+	defer clear(secrets)
+
 	branch := client.DefaultPullBranch(out.Session.Name, out.Session.ID)
-	pctx, pcancel := context.WithTimeout(ctx, 45*time.Second)
-	probe, err := probeLocalPullBundle(pctx, out.Host, &out.Session, client.PullBundleOptions{
-		LocalRepo:    out.LaptopDir,
-		Into:         branch,
-		IncludeDirty: true,
-	})
-	pcancel()
+	pullOpt := client.PullBundleOptions{
+		LocalRepo:                  out.LaptopDir,
+		Into:                       branch,
+		IncludeDirty:               true,
+		AllowForceIfLastQuarantine: true,
+		MaxBytes:                   maxBytes,
+		Secrets:                    secrets,
+	}
+
+	stageCtx, stageCancel := context.WithTimeout(ctx, 2*time.Minute)
+	staged, err := stageLocalPullBundle(stageCtx, out.Host, &out.Session, pullOpt)
+	stageCancel()
 	if err != nil {
 		if ignorablePullProbeError(err) {
 			return nil
@@ -149,19 +161,36 @@ func offerPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAttachO
 			shownShort(nameOf(out.Session)), shownShort(out.Host.Name), client.CleanLine(err.Error()))
 		return nil
 	}
-	if probe.NothingNew || (probe.Commits == 0 && !probe.HasDirty) {
+	if staged.NothingNew || (staged.Commits == 0 && !staged.HasDirty && staged.Stat.Files == 0) {
 		return nil
 	}
 
-	summary := formatPullChangesSummary(probe.Commits, probe.Dirty, probe.HasDirty)
 	p := prompts(cmd)
+	pullOpt.ConfirmFlagged = func(res review.Result) (bool, error) {
+		if !p.on {
+			return false, nil
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "Flagged changes: %s\n", client.CleanLine(res.Summary()))
+		return p.yesNo("Update "+client.CleanLine(branch)+" with these flagged changes?", false)
+	}
+
+	// Refuse hard-blocked findings (such as .gitmodules with CR) immediately
+	// without offering to pull them.
+	if _, hard := staged.Review.HardBlocked(); hard {
+		applyCtx, applyCancel := context.WithTimeout(ctx, 30*time.Second)
+		defer applyCancel()
+		_, err := applyStagedLocalPullBundle(applyCtx, out.Host, &out.Session, staged, pullOpt)
+		return err
+	}
+
+	summary := formatDetachPullSummary(staged)
 	if mode == api.PullModeAsk {
 		if !p.on {
-			fmt.Fprintf(cmd.ErrOrStderr(), "%s has %s ready. Pull with: %s pull %s --include-dirty --into %s\n",
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s. Pull with: %s pull %s --include-dirty --into %s\n",
 				shownShort(nameOf(out.Session)), summary, brand.Name, client.CommandTarget(out.Host.Name, out.Session.ID), client.ShellQuote(branch))
 			return nil
 		}
-		question := fmt.Sprintf("Pull %s from %s into branch %s?", summary, shownShort(nameOf(out.Session)), client.CleanLine(branch))
+		question := fmt.Sprintf("%s: %s. Pull into %s?", shownShort(nameOf(out.Session)), summary, client.CleanLine(branch))
 		ok, perr := p.yesNo(question, false)
 		if perr != nil {
 			return perr
@@ -171,42 +200,20 @@ func offerPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAttachO
 		}
 	}
 
-	maxBytes, _, err := client.CheckPullMax(settings.Sandbox.PullMax)
-	if err != nil {
-		return err
-	}
-	secrets := fetchPullReviewSecrets(ctx, settings, &out.Session)
-	defer clear(secrets)
-
-	confirm := func(res review.Result) (bool, error) {
-		if !p.on {
-			return false, nil
-		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "Flagged changes: %s\n", client.CleanLine(res.Summary()))
-		return p.yesNo("Update "+client.CleanLine(branch)+" with these flagged changes?", false)
-	}
-	pullCtx, pullCancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer pullCancel()
-	res, err := runLocalPullBundle(pullCtx, out.Host, &out.Session, client.PullBundleOptions{
-		LocalRepo:                  out.LaptopDir,
-		Into:                       branch,
-		IncludeDirty:               true,
-		AllowForceIfLastQuarantine: true,
-		MaxBytes:                   maxBytes,
-		Secrets:                    secrets,
-		ConfirmFlagged:             confirm,
-	})
+	applyCtx, applyCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer applyCancel()
+	res, err := applyStagedLocalPullBundle(applyCtx, out.Host, &out.Session, staged, pullOpt)
 	if err != nil {
 		return err
 	}
 	if res.NothingNew {
 		return nil
 	}
-	pulledSummary := formatPullChangesSummary(res.Commits, res.Dirty, res.HasDirty)
+	pulledSummary := formatDetachPullSummary(res)
 	if pulledSummary == "" {
 		pulledSummary = summary
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Pulled %s into %s (working tree unchanged; merge with: git merge %s).\n",
+	fmt.Fprintf(cmd.ErrOrStderr(), "Pulled %s into %s (working tree unchanged).\nNext: git diff HEAD...%s\n",
 		pulledSummary, client.CleanLine(res.Into), client.ShellQuote(res.Into))
 	return nil
 }
@@ -234,17 +241,28 @@ func ignorablePullProbeError(err error) bool {
 	}
 }
 
-func formatPullChangesSummary(commits, dirty int, hasDirty bool) string {
+func formatDetachPullSummary(res client.PullBundleResult) string {
 	var parts []string
-	if commits > 0 {
-		parts = append(parts, fmt.Sprintf("%d %s", commits, plural(commits, "commit", "commits")))
-	}
-	if hasDirty {
-		if dirty > 0 {
-			parts = append(parts, fmt.Sprintf("%d uncommitted %s", dirty, plural(dirty, "file", "files")))
-		} else {
+	switch {
+	case res.Commits > 0 && res.HasDirty:
+		parts = append(parts, fmt.Sprintf("%d %s (plus uncommitted)", res.Commits, plural(res.Commits, "commit", "commits")))
+	case res.Commits > 0:
+		parts = append(parts, fmt.Sprintf("%d %s", res.Commits, plural(res.Commits, "commit", "commits")))
+	case res.HasDirty:
+		switch {
+		case res.Stat.Files > 0:
+			parts = append(parts, "uncommitted")
+		case res.Dirty > 0:
+			parts = append(parts, fmt.Sprintf("%d uncommitted %s", res.Dirty, plural(res.Dirty, "file", "files")))
+		default:
 			parts = append(parts, "uncommitted changes")
 		}
 	}
-	return strings.Join(parts, " and ")
+	if stat := formatPullDiffStat(res.Stat); stat != "" {
+		parts = append(parts, stat)
+	}
+	if flagged := res.Review.FlaggedCount(); flagged > 0 {
+		parts = append(parts, fmt.Sprintf("%d flagged", flagged))
+	}
+	return strings.Join(parts, ", ")
 }

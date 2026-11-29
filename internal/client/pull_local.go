@@ -108,12 +108,14 @@ func ProbePullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt
 }
 
 // sessionQuarantineSHAs returns all commit OIDs currently pointed to by
-// quarantine refs for (hostName, sessionID) in localRepo so AllowForceIfLastQuarantine
-// still recognises the session's previous pull even if the session switched
-// branches or detached HEAD between pulls.
+// quarantine refs or last-applied branch refs for (hostName, sessionID) in
+// localRepo so AllowForceIfLastQuarantine still recognises the session's
+// previous pull even after a declined stage-only detach, a pull --apply, or
+// a branch switch.
 func sessionQuarantineSHAs(ctx context.Context, localRepo, hostName, sessionID string) map[string]bool {
-	prefix := fmt.Sprintf("refs/%s/sessions/%s/%s", brand.Name, hostName, sessionID)
-	out, err := localGitOut(ctx, localRepo, "for-each-ref", "--format=%(objectname)", prefix)
+	sessionsPrefix := fmt.Sprintf("refs/%s/sessions/%s/%s", brand.Name, hostName, sessionID)
+	pulledPrefix := fmt.Sprintf("refs/%s/pulled/%s/%s", brand.Name, hostName, sessionID)
+	out, err := localGitOut(ctx, localRepo, "for-each-ref", "--format=%(objectname)", sessionsPrefix, pulledPrefix)
 	if err != nil || out == "" {
 		return nil
 	}
