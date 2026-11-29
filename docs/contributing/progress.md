@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 83 |
-| To do | 16 |
+| Done | 84 |
+| To do | 15 |
 | **All** | **99** |
 
 ## Current focus
@@ -96,7 +96,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P2.6 | 2 | Later | Done | Holds and approvals |
 | P2.11 | 2 | Later | Done | The unknown action and the classifier's fixed steps |
 | P2.12 | 2 | Later | Done | The judge |
-| P2.14 | 2 | Later | To do | Change policy while sessions run |
+| P2.14 | 2 | Later | Done | Change policy while sessions run |
 | P2.15 | 2 | Later | To do | Editors over SSH |
 | P2.17 | 2 | Later | To do | More agent rows |
 | P2.7 | 2 | Later | Done | Budgets and stricter targets |
