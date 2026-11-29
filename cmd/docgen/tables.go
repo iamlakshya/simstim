@@ -78,9 +78,25 @@ func agentsPage() []byte {
 	}
 	b.WriteString("\n**Inline mode** is how an agent draws in the terminal's normal screen, so your terminal keeps its scrollback. `new --inline`, or `agents.inline` in [the configuration](config.md), starts agents that have one this way; see [keep your scrollback](../how-to/scrollback.md).\n")
 	approvalsTable(&b)
+	pinnedReleasesTable(&b)
 	installTable(&b)
 	b.WriteString("\nTo add an agent, add a row to the table and, if it has them, screen rules in `internal/agents/rules/`. See [the contributing guide](../../CONTRIBUTING.md).\n")
 	return []byte(b.String())
+}
+
+// pinnedReleasesTable lists the verified upstream releases pinned in
+// internal/agents/releases.toml for walled sessions (decision 0061).
+func pinnedReleasesTable(b *strings.Builder) {
+	b.WriteString("\n## Pinned releases for walled sessions\n\n")
+	b.WriteString("Walled sessions (`process`, `gvisor` and `microvm`) never run agent binaries from `~/.local` or the host `PATH`. Instead, the host downloads each pinned release from `internal/agents/releases.toml`, checks its exact byte size and SHA-256 (plus SRI `sha512` integrity for npm tarballs) into `~/.local/share/" + brand.Name + "/artefacts/sha256/`, and mounts it read-only under `/opt/agents/`. `scripts/pins-watch.py` checks these pins daily.\n\n")
+	b.WriteString("| Agent | Version | Format | Platforms |\n| --- | --- | --- | --- |\n")
+	for _, a := range agents.Table {
+		if a.Release == nil {
+			continue
+		}
+		plats := a.Release.SupportedPlatforms()
+		fmt.Fprintf(b, "| %s | `%s` | `%s` | %s |\n", a.Title, a.Release.Version, a.Release.Format, codeList(plats))
+	}
 }
 
 // approvalsTable lists the form of each agent's session IDs, and the
@@ -117,7 +133,7 @@ func codeList(items []string) string {
 // installTable lists each agent's install command and how a host tells that
 // it is logged in.
 func installTable(b *strings.Builder) {
-	fmt.Fprintf(b, "\n## Install and log in\n\n`%s agents install <agent> [<host>]` runs the install command in a session on the host (and rebuilds the read-only microVM agents disk when `erofs-utils` or the fallback converter runs), and `%s agents login <agent> [<host>]` starts the agent's own login in a session. Both change files on the host, so they run unwalled and are recorded as downgrades. `host add` and `host doctor` check each first-class and supported agent, and any other installed one: is it installed, does a login shell find it, and is it logged in. For walled sessions, keep model credentials outside the sandbox through the model gateway — Claude `setup-token`, Codex ChatGPT sign-in or bound API keys ([install agents](../how-to/install-agents.md), [pass secrets](../how-to/secrets.md#bound-secrets-in-a-sandbox)).\n\n", brand.Name, brand.Name)
+	fmt.Fprintf(b, "\n## Install and log in\n\n`%s agents install <agent> [<host>]` runs the vendor's install command in an unwalled session on the host for unwalled sessions (`--wall none`), and `%s agents login <agent> [<host>]` starts the agent's own login in a session. Both change files on the host, so they run unwalled and are recorded as downgrades. Walled sessions ignore host installs and run the pinned releases above instead. `host add` and `host doctor` check each first-class and supported agent, and any other installed one: is it installed, does a login shell find it, and is it logged in. For walled sessions, keep model credentials outside the sandbox through the model gateway — Claude `setup-token`, Codex ChatGPT sign-in or bound API keys ([install agents](../how-to/install-agents.md), [pass secrets](../how-to/secrets.md#bound-secrets-in-a-sandbox)).\n\n", brand.Name, brand.Name)
 	b.WriteString("| Agent | Install command | Log in with | Logged in when |\n| --- | --- | --- | --- |\n")
 	for _, a := range agents.Installable() {
 		s := a.Setup

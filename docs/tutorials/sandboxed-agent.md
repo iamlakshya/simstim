@@ -24,9 +24,11 @@ simstim host doctor my-server
 
 Check the **Sandboxes** block in `host doctor`. If `bubblewrap` is missing, Ubuntu's AppArmor profile is not loaded, or your user is not in the `kvm` group, `host doctor` prints the one-time `sudo` command to run on the host. Run that command yourself, then run `simstim host doctor my-server` again (if `host add` pinned `none` earlier, raise the floor with `simstim host set my-server floor=process`). For gVisor or Cloud Hypervisor microVMs, see [sandboxes](../how-to/sandboxes.md).
 
-## 2. Install Claude Code or Codex on the host
+## 2. Agent binaries come from pinned releases
 
-Install the agent you plan to use with its vendor's own installer:
+Walled sessions (`process`, `gvisor` and `microvm`) download and verify each agent's pinned release into `~/.local/share/simstim/artefacts/sha256/` automatically on first use and mount it read-only under `/opt/agents/`, so you do not need to install Claude Code or Codex on the host first.
+
+If you also want to run unwalled sessions (`--wall none`) or sign in with Codex on the host (`agents login codex`), install the agent with its vendor's installer:
 
 <!-- test: help (runs the vendor's installer on the host) -->
 ```sh
@@ -34,7 +36,7 @@ simstim agents install claude my-server
 simstim agents install codex my-server
 ```
 
-Installers write binaries on the host, so they run unwalled without `--downgrade` and are marked with `!` as recorded downgrades. On microVM hosts, finishing an install also updates the read-only agents disk mounted at `/opt/agents`.
+Installers write binaries on the host for unwalled sessions, so they run unwalled without `--downgrade` and are marked with `!` as recorded downgrades.
 
 ## 3. Wire your subscription outside the sandbox
 

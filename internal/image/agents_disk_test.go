@@ -207,3 +207,52 @@ func TestBuildAgentsDiskErrorsAndCaps(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildPinnedAgentsDiskContainsNoHostPaths(t *testing.T) {
+	root := t.TempDir()
+	claudeBin := filepath.Join(root, "artefacts", "sha256", strings.Repeat("a", 64))
+	geminiPkg := filepath.Join(root, "artefacts", "agents", "gemini", strings.Repeat("b", 64), "package")
+	geminiWrap := filepath.Join(root, "artefacts", "agents", "gemini", strings.Repeat("b", 64), "bin", "gemini")
+	for _, d := range []string{filepath.Dir(claudeBin), filepath.Join(geminiPkg, "bundle"), filepath.Dir(geminiWrap)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(claudeBin, []byte("#!/bin/sh\necho claude\n"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(geminiPkg, "bundle", "gemini.js"), []byte("#!/usr/bin/env node\n"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(geminiWrap, []byte("#!/bin/sh\nexec /opt/agents/pkg/gemini/bundle/gemini.js \"$@\"\n"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, kinds, err := collectAgentsPlan([]AgentSource{
+		{Kind: "claude", BinaryName: "claude", BinaryPath: claudeBin, Pinned: true},
+		{Kind: "gemini", BinaryName: "gemini", BinaryPath: geminiWrap, PackageDir: geminiPkg, Pinned: true},
+	}, MaxAgentsDiskBytes, MaxAgentsDiskEntries)
+	if err != nil {
+		t.Fatalf("collectAgentsPlan: %v", err)
+	}
+	defer plan.close()
+
+	if len(kinds) != 2 || kinds[0] != "claude" || kinds[1] != "gemini" {
+		t.Fatalf("kinds = %v, want [claude gemini]", kinds)
+	}
+	for name := range plan.entries {
+		if strings.HasPrefix(name, "root/") || strings.Contains(name, filepath.Base(root)) {
+			t.Fatalf("pinned agents plan leaked host path: %q", name)
+		}
+	}
+	for _, want := range []string{
+		"bin/claude",
+		"pkg/claude/claude",
+		"bin/gemini",
+		"pkg/gemini/bundle/gemini.js",
+	} {
+		if _, ok := plan.entries[want]; !ok {
+			t.Errorf("pinned agents plan missing %q", want)
+		}
+	}
+}

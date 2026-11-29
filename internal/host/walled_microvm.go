@@ -158,7 +158,17 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 		nameCwd = a.WorkspaceGuest
 	}
 	name := microVMSessionName(a.Name, nameCwd, kind)
-	agentsDigest := resolveMicroVMAgentsDigest()
+	needAgent := ""
+	if len(a.Argv) == 0 && known && kind != "shell" {
+		needAgent = agent.Kind
+	}
+	agentsDigest, err := resolveMicroVMAgentsDigest(needAgent)
+	if err != nil {
+		return nil, err
+	}
+	if needAgent != "" && agent.Release != nil {
+		argv[0] = "/opt/agents/bin/" + agent.Release.BinaryName(argv[0])
+	}
 	systemMode := "reset"
 	if a.KeepSystem {
 		systemMode = "keep"
@@ -291,22 +301,33 @@ func microVMSessionName(rawName, rawCwd, kind string) string {
 }
 
 // resolveMicroVMAgentsDigest builds or reuses the host's read-only agents disk
-// when agents are installed on the host, falling back to any already-stored
-// agents disk. Tests replace it to stay hermetic against host PATH.
+// strictly from verified pinned agent releases in the host artefact cache
+// (decision 0061). When agentKind is non-empty, that agent is downloaded and
+// verified if not yet cached and errors fail closed. When agentKind is empty
+// (shell or custom command), any already-cached pinned agents are attached
+// without forcing a network download. Tests replace it to stay hermetic.
 var resolveMicroVMAgentsDigest = defaultResolveMicroVMAgentsDigest
 
-func defaultResolveMicroVMAgentsDigest() string {
+func defaultResolveMicroVMAgentsDigest(agentKind string) (string, error) {
+	if agentKind != "" {
+		actx, acancel := context.WithTimeout(context.Background(), pinnedAgentFetchTimeout)
+		defer acancel()
+		rec, _, err := EnsureAgentsDiskFor(actx, agentKind)
+		if err != nil {
+			return "", err
+		}
+		return rec.Digest, nil
+	}
 	actx, acancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer acancel()
-	if sources := InstalledAgentSources(actx); len(sources) > 0 {
+	if sources, err := PinnedAgentSources(actx, runtime.GOARCH); err == nil && len(sources) > 0 {
 		if rec, _, err := ImageStore().EnsureAgentsDisk(actx, sources, hostAgentsDiskOptions()); err == nil && rec.Digest != "" {
-			return rec.Digest
+			return rec.Digest, nil
 		}
 	}
-	if rec, err := ImageStore().LatestAgentsDisk(); err == nil && rec.Digest != "" {
-		return rec.Digest
-	}
-	return ""
+	// Never fall back to LatestAgentsDisk(): an upgraded host may still carry
+	// a legacy pre-0061 host-installed disk in images/agents/latest.json.
+	return "", nil
 }
 
 func resolveMicroVMImage(query string) (api.ImageRecord, error) {
@@ -333,11 +354,7 @@ func resolveMicroVMImage(query string) (api.ImageRecord, error) {
 			return rec, nil
 		}
 	}
-	return api.ImageRecord{}, UserError(
-		"image_missing",
-		"no microvm root image is stored on this host",
-		brand.Name+" image pull default <host>",
-	)
+	return api.ImageRecord{}, UserError("image_missing", "no microvm root image is stored on this host", brand.Name+" image pull default <host>")
 }
 
 // validateRuntimeAssets checks the client's runtime pins for a new microvm.

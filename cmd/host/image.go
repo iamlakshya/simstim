@@ -107,18 +107,38 @@ func runImageRm(args []string) error {
 
 func runImageAgents(args []string) error {
 	var (
-		rec api.AgentsDiskRecord
-		err error
+		rec    api.AgentsDiskRecord
+		err    error
+		ensure bool
+		asJSON bool
+		kinds  []string
 	)
-	if hasFlag(args, "--ensure") {
-		rec, _, err = host.EnsureAgentsDisk(context.Background())
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--ensure":
+			ensure = true
+		case "--json":
+			asJSON = true
+		case "--agent":
+			i++
+			if a := arg(args, i); a != "" {
+				kinds = append(kinds, a)
+			}
+		default:
+			if strings.HasPrefix(args[i], "-") {
+				return fmt.Errorf("unknown flag %q", args[i])
+			}
+		}
+	}
+	if ensure {
+		rec, _, err = host.EnsureAgentsDiskFor(context.Background(), kinds...)
 	} else {
-		rec, err = host.BuildAgentsDisk(context.Background())
+		rec, err = host.BuildAgentsDiskFor(context.Background(), kinds...)
 	}
 	if err != nil {
 		return err
 	}
-	if hasFlag(args, "--json") {
+	if asJSON {
 		return printJSON(rec)
 	}
 	fmt.Printf("%s %d bytes (%s)\n", rec.Digest, rec.Size, strings.Join(rec.Agents, ", "))

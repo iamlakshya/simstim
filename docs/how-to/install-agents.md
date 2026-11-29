@@ -1,6 +1,8 @@
 # Install an agent on a host
 
-simstim installs an agent with its vendor's own installer, in a session on the host, so you see the installer's output and can answer its questions. Then you log in with the agent's own login, in a session. simstim never logs in for you and stores no credentials of its own.
+Walled sessions (`process`, `gvisor` and `microvm`) do **not** need `agents install`: they download and verify each agent's pinned release straight into the host's content-addressed artefact store and mount it read-only under `/opt/agents/` ([agents in walled sandboxes](#agents-in-walled-sandboxes)).
+
+For unwalled sessions (`--wall none`) or host-side sign-in (`agents login`), simstim installs an agent with its vendor's own installer in a session on the host, so you see the installer's output and can answer its questions. Then you log in with the agent's own login, in a session. simstim never logs in for you and stores no credentials of its own.
 
 ## Pick them from a checklist
 
@@ -34,7 +36,7 @@ The client:
 1. Checks the host. If the agent is already installed, it says where and stops. `--reinstall` runs the installer again, for example to update the agent (`--force` still works for now, and warns).
 2. Prints the install command and the vendor page it comes from.
 3. Starts a session named `install-claude` that runs the command directly on the host (`--wall none`, without needing `--downgrade`, since it installs host binaries; the session still records `!` in `ls`), and attaches to it. Answer the installer's questions there. Detach with `ctrl+\` at any time (or the key set in `attach.detach_key`); the installer keeps running, and `simstim attach my-server/install-claude` brings you back.
-4. When the installer ends, checks the host again, updates the host's agents disk when supported, and prints the command to log in: `Next, log in: simstim agents login claude my-server`.
+4. When the installer ends, checks the host again and prints the command to log in: `Next, log in: simstim agents login claude my-server`.
 
 With one host, you can leave out the host. With more than one, the command names them and fails. `--host my-server` works too, in place of the second word. `simstim agents ls` lists every agent and its install command, and [the agent reference](../reference/agents.md#install-and-log-in) lists each command's source.
 
@@ -95,11 +97,11 @@ Sessions find agents through your login shell, the way `ssh my-server` does. An 
 
 The host decides "logged in" from the agent's own signs, kept as data in the agent table: a variable such as `ANTHROPIC_API_KEY` set in the login shell, the agent's own status command (`claude auth status`, `codex login status`), or its credentials file. It reads no file's content and shows no command's output.
 
-## Agents in microvm sandboxes
+## Agents in walled sandboxes
 
-Microvm sandboxes get every agent installed on the host from one read-only disk image mounted at `/opt/agents`, with `/opt/agents/bin` first on `PATH`.
+Every walled session (`process`, `gvisor` and `microvm`) runs agents from verified, pinned upstream releases listed in `internal/agents/releases.toml`, never from `~/.local` or the host `PATH` ([the agent reference](../reference/agents.md#pinned-releases-for-walled-sessions)):
 
-- **When the disk updates:** `agents install` and guided `setup` rebuild the disk when an install finishes. Before a microvm starts, the host also checks whether installed agents changed and rebuilds the disk when needed.
-- **Format:** when `mkfs.erofs` (`erofs-utils`) is installed on the host, the helper writes an EROFS image (`images/agents/<sha256>.erofs`). When `mkfs.erofs` is absent, it writes an ext4 image (`images/agents/<sha256>.img`) in Go with no extra tool needed.
-- **No self-updates inside a sandbox:** `/opt/agents` is mounted read-only (`EROFS` on any write), walled sessions disable agent self-updaters (`DISABLE_AUTOUPDATER=1` for Claude Code and `NO_UPDATE_NOTIFIER=1` for Codex), and under `balanced` or `locked` presets updater hosts such as `downloads.claude.ai` stay blocked. To update an agent, run `simstim agents install <agent> <host> --reinstall` on the host; running sandboxes keep their current disk until their next start.
-- **Cleanup:** `prune` keeps the newest agents disk and any disk still named in a non-deleted session's manifest, and deletes older ones.
+- **Verified cache:** on first use, the host downloads the pinned release into `~/.local/share/simstim/artefacts/sha256/<sha256>`, checks its exact byte size and SHA-256 (plus SRI `sha512` integrity for npm tarballs), and re-verifies before every mount. Tampered downloads or files fail closed with `digest_mismatch`.
+- **Read-only mounts:** process and gVisor walls bind-mount the verified cached binary or extracted package read-only under `/opt/agents/` (with `/opt/agents/bin` first on `PATH`). Microvm sandboxes pack cached pinned agents into one read-only disk image (`images/agents/<sha256>.erofs` with `mkfs.erofs`, or a pure-Go `.img` ext4 fallback when `erofs-utils` is absent) mounted at `/opt/agents`.
+- **No self-updates inside a sandbox:** `/opt/agents` is mounted read-only (`EROFS` on any write), walled sessions disable agent self-updaters (`DISABLE_AUTOUPDATER=1` for Claude Code and `NO_UPDATE_NOTIFIER=1` for Codex), and under `balanced` or `locked` presets updater hosts such as `downloads.claude.ai` stay blocked. Agent pins are checked daily by `scripts/pins-watch.py` and updated with helper releases; running sandboxes keep their current binary or disk until their next start.
+- **Cleanup:** `prune` retains active pinned agent artefacts, the newest agents disk and any disk still named in a non-deleted session's manifest, and deletes older unused ones.

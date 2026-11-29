@@ -114,6 +114,9 @@ func collectAgentsPlan(sources []AgentSource, maxBytes int64, maxEntries int) (*
 }
 
 func (p *agentsPlan) addSource(src AgentSource) error {
+	if src.Pinned {
+		return p.addPinnedSource(src)
+	}
 	if src.BinaryPath == "" {
 		return agentsDiskError(
 			src.Kind+" is in the agent table, but its binary is missing",
@@ -204,14 +207,87 @@ func (p *agentsPlan) addSource(src AgentSource) error {
 	}, src.Kind)
 }
 
+func (p *agentsPlan) addPinnedSource(src AgentSource) error {
+	if src.BinaryPath == "" {
+		return agentsDiskError(src.Kind+" has no verified binary in the artefact cache", "Start a walled session with "+src.Kind+" to fetch and verify its pinned release.", nil)
+	}
+	resolved, err := filepath.Abs(src.BinaryPath)
+	if err != nil {
+		return agentsDiskError(fmt.Sprintf("resolve %s binary: %v", src.Kind, err), "", err)
+	}
+	binName := src.BinaryName
+	if binName == "" {
+		binName = filepath.Base(resolved)
+	}
+
+	if src.PackageDir != "" {
+		absPkg, err := filepath.Abs(src.PackageDir)
+		if err != nil {
+			return agentsDiskError(fmt.Sprintf("resolve %s package dir: %v", src.Kind, err), "", err)
+		}
+		if err := p.collectDirAt(absPkg, "pkg/"+src.Kind, src.Kind); err != nil {
+			return err
+		}
+		// Place the verified launcher wrapper directly at bin/<binName>.
+		return p.addRegularFile(resolved, "bin/"+binName, 0o555, src.Kind)
+	}
+
+	binTarPath := "pkg/" + src.Kind + "/" + binName
+	if err := p.addRegularFile(resolved, binTarPath, 0o555, src.Kind); err != nil {
+		return err
+	}
+	linkPath := "bin/" + binName
+	if err := p.ensureParents(linkPath, src.Kind); err != nil {
+		return err
+	}
+	return p.add(agentTarEntry{
+		name:     linkPath,
+		typeflag: tar.TypeSymlink,
+		mode:     0o777,
+		linkname: "../" + binTarPath,
+	}, src.Kind)
+}
+
+func (p *agentsPlan) addRegularFile(hostPath, tarPath string, mode int64, kind string) error {
+	binDir := filepath.Dir(hostPath)
+	binBase := filepath.Base(hostPath)
+	r, err := os.OpenRoot(binDir)
+	if err != nil {
+		return agentsDiskError(fmt.Sprintf("open %s binary folder: %v", kind, err), "", err)
+	}
+	p.roots = append(p.roots, r)
+	fi, err := r.Lstat(binBase)
+	if err != nil || !fi.Mode().IsRegular() {
+		return agentsDiskError(fmt.Sprintf("%s binary %s is missing or not a regular file", kind, hostPath), "", err)
+	}
+	if err := p.ensureParents(tarPath, kind); err != nil {
+		return err
+	}
+	ctimeNS, ino := statIdentity(fi)
+	return p.add(agentTarEntry{
+		name:     tarPath,
+		typeflag: tar.TypeReg,
+		mode:     mode,
+		size:     fi.Size(),
+		modTime:  fi.ModTime().UTC(),
+		ctimeNS:  ctimeNS,
+		ino:      ino,
+		root:     r,
+		relPath:  binBase,
+	}, kind)
+}
+
 func (p *agentsPlan) collectDir(absDir, kind string) error {
+	return p.collectDirAt(absDir, hostToRootTarPath(absDir), kind)
+}
+
+func (p *agentsPlan) collectDirAt(absDir, baseTar, kind string) error {
 	r, err := os.OpenRoot(absDir)
 	if err != nil {
 		return agentsDiskError(fmt.Sprintf("open %s folder %s: %v", kind, absDir, err), "", err)
 	}
 	p.roots = append(p.roots, r)
 
-	baseTar := hostToRootTarPath(absDir)
 	if err := p.ensureParents(baseTar, kind); err != nil {
 		return err
 	}

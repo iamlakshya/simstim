@@ -300,7 +300,6 @@ func afterInstall(ctx context.Context, h client.Host, a agents.Agent, interactiv
 	}
 	fmt.Fprintln(os.Stderr)
 	printLine(os.Stderr, l)
-	rebuildAgentsDisk(ctx, conn)
 	if next != "" {
 		fmt.Fprintf(os.Stderr, "\nNext, log in: %s\n", next)
 	}

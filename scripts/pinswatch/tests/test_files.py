@@ -88,4 +88,7 @@ class FileTests(Case):
         """The live files parse. This holds after P0.1 moves the pin, and with real pins and verdicts."""
         self.assertTrue(files.HEX40.fullmatch(files.ghostty_pin(REPOSITORY).commit))
         self.assertEqual(files.lock_pins(REPOSITORY)[1], [])
+        agent_list, agent_problems = files.agent_pins(REPOSITORY)
+        self.assertEqual(agent_problems, [])
+        self.assertGreaterEqual(len(agent_list), 6)
         self.assertEqual(files.load_verdicts(REPOSITORY)[1], [])

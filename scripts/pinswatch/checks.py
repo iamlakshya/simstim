@@ -3,7 +3,8 @@ import re
 import urllib.parse
 
 from pinswatch import files, ranges
-from pinswatch.transport import RETRY, ApiError, Problem, Unknown, clean, items, obj, osv_query, parse_json
+from pinswatch.transport import (RETRY, ApiError, Problem, Unknown, clean, items, obj, osv_package_query,
+                                 osv_query, parse_json, send)
 
 GHSA = re.compile(r"GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}")
 ADVISORY_ID = re.compile(r"[A-Za-z][A-Za-z0-9._:-]{2,63}")
@@ -25,7 +26,7 @@ class Report:
 
     def silenced(self, pin, ids):
         for advisory in ids:
-            verdict = self.verdicts.get((advisory.upper(), pin.name, pin.commit))
+            verdict = self.verdicts.get((advisory.upper(), pin.name, pin.verdict_key))
             if verdict:
                 print(f"{pin.name} ({pin.short}): {advisory} has the verdict {verdict[0]}: {verdict[1]}")
                 return True
@@ -38,7 +39,7 @@ class Report:
         if self.silenced(pin, ids):
             return
         self.problems.append((kind, message, hint))
-        self.issues.append(dict(details, kind=kind, pin=pin.name, advisory=ids[0], commit=pin.commit,
+        self.issues.append(dict(details, kind=kind, pin=pin.name, advisory=ids[0], commit=pin.verdict_key,
                                 source=pin.source, next=hint))
 
 
@@ -105,7 +106,7 @@ class Checker:
         status, _, body = self.github.request("GET", f"/repos/{pin.repo}/commits/{pin.commit}")
         if status in (404, 422):
             where = (f"the URL of the ghostty dependency in {files.ZON}" if pin.source == files.ZON
-                     else f"the commit of the pin in {files.LOCK}")
+                     else f"the commit of the pin in {pin.source}")
             raise Problem(f"{pin.name}: the commit {pin.short} is not in {pin.repo}.", f"Check {where}")
         if status != 200 or obj(parse_json(body)).get("sha") != pin.commit:
             raise ApiError(f"HTTP {status}" if status != 200 else "an answer for another commit")
@@ -113,10 +114,10 @@ class Checker:
             try:
                 commit = self.tag_commit(pin, pin.ref)
             except Unknown as error:
-                raise Problem(f'{files.LOCK}: the ref "{clean(pin.ref, 60)}" of the pin "{pin.name}" does not name a commit: {error}.',
+                raise Problem(f'{pin.source}: the ref "{clean(pin.ref, 60)}" of the pin "{pin.name}" does not name a commit: {error}.',
                               "Set ref to the tag of the pin's commit") from None
             if commit != pin.commit:
-                raise Problem(f'{files.LOCK}: the ref "{clean(pin.ref, 60)}" of the pin "{pin.name}" is the commit {commit[:8]}, not {pin.short}.',
+                raise Problem(f'{pin.source}: the ref "{clean(pin.ref, 60)}" of the pin "{pin.name}" is the commit {commit[:8]}, not {pin.short}.',
                               "Set commit to the commit of its ref, or fix the ref")
 
     def github_pin(self, pin):
@@ -275,6 +276,31 @@ class Checker:
         return len(vulns)
 
 
+    def osv_npm_pin(self, pin):
+        """Ask OSV about an npm package at its pinned version, and return how many entries it lists."""
+        try:
+            vulns = osv_package_query("npm", pin.package, pin.version)
+        except ApiError as error:
+            self.report.error(f"Could not query OSV for {pin.name} ({pin.version}): {error}.", "Run the job again later.")
+            return 0
+        for vuln in vulns:
+            vid = vuln.get("id") if isinstance(vuln, dict) else None
+            if not isinstance(vid, str) or not ADVISORY_ID.fullmatch(vid):
+                self.report.error(f"Could not query OSV for {pin.name} ({pin.version}): an entry has no ID.", "Run the job again later.")
+                continue
+            aliases = [a for a in items(vuln.get("aliases")) if isinstance(a, str) and ADVISORY_ID.fullmatch(a)]
+            if any((pin.name, advisory.upper()) in self.report.found for advisory in [vid] + aliases):
+                continue
+            vectors = [s["score"] for s in items(vuln.get("severity"))
+                       if isinstance(obj(s).get("score"), str) and CVSS_VECTOR.fullmatch(s["score"])]
+            details = {"link": f"https://osv.dev/vulnerability/{vid}", "severity": ", ".join(vectors) or "unknown",
+                       "ranges": [osv_events(vuln)], "by": "OSV"}
+            self.report.add("finding", pin, [vid] + aliases,
+                            f"{pin.name} ({pin.version}) is in {vid}: OSV lists {pin.package} {pin.version} as affected.",
+                            f"{pin.move('the fix that ' + vid + ' names')}, or record a verdict in {files.REVIEWED}", details)
+        return len(vulns)
+
+
 def check(root, github):
     """Check every pin, and return the report."""
     report = Report({})
@@ -283,6 +309,7 @@ def check(root, github):
     except Problem as problem:
         problems = [problem]
     pins = []
+    taken = {"ghostty"}
     try:
         pins.append(files.ghostty_pin(root))
     except Problem as problem:
@@ -290,6 +317,13 @@ def check(root, github):
     try:
         more, bad = files.lock_pins(root)
         pins += more
+        taken.update(pin.name for pin in more)
+        problems += bad
+    except Problem as problem:
+        problems.append(problem)
+    try:
+        agent_list, bad = files.agent_pins(root, taken=taken)
+        pins += agent_list
         problems += bad
     except Problem as problem:
         problems.append(problem)
@@ -300,5 +334,57 @@ def check(root, github):
         line = f"{pin.name} ({pin.short}), from {pin.source}:"
         if pin.watch == "github":
             line += f" {checker.github_pin(pin)} advisories in {pin.repo},"
-        print(f"{line} {checker.osv_pin(pin)} entries in OSV.")
+        if pin.commit:
+            line += f" {checker.osv_pin(pin)} entries in OSV"
+            if pin.package:
+                line += f", {checker.osv_npm_pin(pin)} npm entries in OSV"
+            print(f"{line}.")
+        elif pin.package:
+            print(f"{line} {checker.osv_npm_pin(pin)} npm entries in OSV.")
     return report
+
+
+def latest_agent_version(pin, github):
+    """Return the latest upstream release string for an agent pin."""
+    if pin.upstream_url:
+        status, _, body = send("GET", pin.upstream_url, None, {"User-Agent": "pins-watch"})
+        if status != 200:
+            raise ApiError(f"HTTP {status}")
+        return clean(body.decode("utf-8", errors="replace").strip(), 80)
+    if pin.watch == "github" and pin.repo:
+        status, _, body = github.request("GET", f"/repos/{pin.repo}/releases/latest")
+        if status != 200:
+            raise ApiError(f"HTTP {status}")
+        tag = obj(parse_json(body)).get("tag_name")
+        if not isinstance(tag, str) or not tag.strip():
+            raise ApiError("latest release has no tag_name")
+        return clean(tag.strip(), 80)
+    if pin.package:
+        quoted = urllib.parse.quote(pin.package, safe="@/")
+        status, _, body = send("GET", f"https://registry.npmjs.org/{quoted}/latest", None, {"User-Agent": "pins-watch"})
+        if status != 200:
+            raise ApiError(f"HTTP {status}")
+        ver = obj(parse_json(body)).get("version")
+        if not isinstance(ver, str) or not ver.strip():
+            raise ApiError("npm latest has no version")
+        return clean(ver.strip(), 80)
+    raise ApiError("no upstream source configured")
+
+
+def check_updates(root, github):
+    """Check each pinned agent release in internal/agents/releases.toml against upstream."""
+    pins, problems = files.agent_pins(root)
+    updates = []
+    for pin in pins:
+        try:
+            latest = latest_agent_version(pin, github)
+        except ApiError as error:
+            problems.append(Problem(f"Could not check latest release for {pin.name}: {error}.", RETRY))
+            continue
+        pinned = pin.ref or pin.version
+        if latest != pinned and latest != pin.version:
+            print(f"{pin.name}: pinned {pinned}, upstream latest {latest} (update available)")
+            updates.append((pin.name, pinned, latest))
+        else:
+            print(f"{pin.name}: pinned {pinned} (up to date)")
+    return updates, problems

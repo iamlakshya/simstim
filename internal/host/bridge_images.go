@@ -100,10 +100,27 @@ func RemoveImage(digest string) (api.ImageRecord, error) {
 }
 
 // BuildAgentsDisk builds the read-only agents disk (EROFS via mkfs.erofs, or
-// pure-Go ext4 via tar2ext4 when erofs-utils is absent) from the agents
-// currently installed on this host.
+// pure-Go ext4 via tar2ext4 when erofs-utils is absent) from the verified
+// pinned agent releases cached in the host artefact store (decision 0061).
 func BuildAgentsDisk(ctx context.Context) (api.AgentsDiskRecord, error) {
-	sources := InstalledAgentSources(ctx)
+	return BuildAgentsDiskFor(ctx)
+}
+
+// BuildAgentsDiskFor ensures each named pinned agent is verified in the
+// artefact store and rebuilds the read-only agents disk from all cached pinned
+// agents for this architecture.
+func BuildAgentsDiskFor(ctx context.Context, ensureKinds ...string) (api.AgentsDiskRecord, error) {
+	sources, err := PinnedAgentSources(ctx, runtime.GOARCH, ensureKinds...)
+	if err != nil {
+		return api.AgentsDiskRecord{}, err
+	}
+	if len(sources) == 0 {
+		return api.AgentsDiskRecord{}, UserError(
+			"no_agents",
+			"no pinned agent releases are cached on this host yet",
+			"Start a walled session with a pinned agent (such as claude or codex) to fetch and verify it first.",
+		)
+	}
 	rec, err := ImageStore().BuildAgentsDisk(ctx, sources, hostAgentsDiskOptions())
 	return rec, imageProtoError(err)
 }

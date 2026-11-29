@@ -23,9 +23,15 @@ func startSession(cmd *cobra.Command, conn *client.Conn, h client.Host, a client
 		printWarning(warnings, answers.Warning)
 		answers.Apply(&a)
 	}
+	timeout := 60 * time.Second
+	if a.Wall != "" && a.Wall != "none" && a.Wall != "plain" {
+		// First walled start for a pinned agent may download and verify a large
+		// release artefact into the host cache before starting the sandbox.
+		timeout = 5 * time.Minute
+	}
 	p := prompts(cmd)
 	for {
-		cctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+		cctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 		s, err := conn.NewSession(cctx, a)
 		cancel()
 		if q, ok := client.FolderQuestionOf(err); ok && !a.MakeFolder {

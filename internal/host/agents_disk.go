@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -16,11 +17,28 @@ func hostAgentsDiskOptions() image.AgentsDiskOptions {
 	}
 }
 
-// EnsureAgentsDisk returns the host's newest read-only agents disk, reusing
-// the stored disk when the installed agents have not changed and rebuilding it
-// when an agent was installed, updated, replaced or removed (spec 20.4).
+// EnsureAgentsDisk returns the host's newest read-only agents disk built from
+// verified pinned agent releases cached in the artefact store (decision 0061,
+// spec 20.4). Nothing is read from ~/.local or host PATH.
 func EnsureAgentsDisk(ctx context.Context) (rec api.AgentsDiskRecord, rebuilt bool, err error) {
-	sources := InstalledAgentSources(ctx)
+	return EnsureAgentsDiskFor(ctx)
+}
+
+// EnsureAgentsDiskFor ensures each named agent kind (when non-empty) is
+// downloaded and verified in the artefact store, includes all other cached
+// pinned agents for this architecture, and returns the read-only agents disk.
+func EnsureAgentsDiskFor(ctx context.Context, ensureKinds ...string) (rec api.AgentsDiskRecord, rebuilt bool, err error) {
+	sources, err := PinnedAgentSources(ctx, runtime.GOARCH, ensureKinds...)
+	if err != nil {
+		return api.AgentsDiskRecord{}, false, err
+	}
+	if len(sources) == 0 {
+		return api.AgentsDiskRecord{}, false, UserError(
+			"no_agents",
+			"no pinned agent releases are cached on this host yet",
+			"Start a walled session with a pinned agent (such as claude or codex) to fetch and verify it first.",
+		)
+	}
 	rec, rebuilt, err = ImageStore().EnsureAgentsDisk(ctx, sources, hostAgentsDiskOptions())
 	return rec, rebuilt, imageProtoError(err)
 }
@@ -30,7 +48,11 @@ func EnsureAgentsDisk(ctx context.Context) (rec api.AgentsDiskRecord, rebuilt bo
 // and returns the host path to pass read-only to the VMM (spec 20.4).
 // Running sandboxes keep their recorded digest until their next start.
 func AttachAgentsDisk(ctx context.Context, m *Manifest) (string, error) {
-	rec, _, err := EnsureAgentsDisk(ctx)
+	kind := ""
+	if m != nil && m.Agent.Kind != "" && m.Agent.Kind != "shell" && m.Agent.Kind != "custom" {
+		kind = m.Agent.Kind
+	}
+	rec, _, err := EnsureAgentsDiskFor(ctx, kind)
 	if err != nil {
 		return "", err
 	}
@@ -60,7 +82,7 @@ func AgentsDiskCheck() []Check {
 			Name:   "agents disk",
 			OK:     false,
 			Detail: fmt.Sprintf("latest record %s is missing its image file", shortAgentsDigest(rec.Digest)),
-			Fix:    "Run agents install or rebuild the agents disk on this host.",
+			Fix:    "Start a walled session with a pinned agent or rebuild the agents disk on this host.",
 		}}
 	}
 	format := rec.Format

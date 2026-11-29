@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,66 +11,71 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-func TestAttachAgentsDiskRefreshPruneAndDoctorCheck(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+func TestAttachAgentsDiskUsesPinnedArtefactCacheAndIgnoresHostHome(t *testing.T) {
+	home := setupArtefactTestEnv(t)
 
-	// Create fake claude (symlink into ~/.local/share/claude/versions/) and
-	// fake codex (symlink into ~/.codex/packages/standalone/...).
-	claudeVerDir := filepath.Join(home, ".local", "share", "claude", "versions")
-	codexBinDir := filepath.Join(home, ".codex", "packages", "standalone", "releases", "0.172.0", "bin")
+	// Plant host-home installs under ~/.local/bin and ~/.local/share/claude;
+	// walled agents disks must NEVER read them (decision 0061).
 	localBin := filepath.Join(home, ".local", "bin")
-	for _, d := range []string{claudeVerDir, codexBinDir, localBin} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	claudeBin := filepath.Join(claudeVerDir, "2.1.332")
-	if err := os.WriteFile(claudeBin, []byte("#!/bin/sh\necho claude-v1\n"), 0o755); err != nil {
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(claudeBin, filepath.Join(localBin, "claude")); err != nil {
+	if err := os.WriteFile(filepath.Join(localBin, "claude"), []byte("#!/bin/sh\necho HOST-CLAUDE\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	codexBin := filepath.Join(codexBinDir, "codex")
-	if err := os.WriteFile(codexBin, []byte("#!/bin/sh\necho codex-v1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(codexBin, filepath.Join(localBin, "codex")); err != nil {
-		t.Fatal(err)
-	}
-
-	// Put localBin on PATH (and keep system PATH so mkfs.erofs or ext4 fallback works).
 	t.Setenv("PATH", localBin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	// Avoid spawning login shell in test by pointing SHELL at /bin/sh with our PATH.
-	t.Setenv("SHELL", "/bin/sh")
 
-	// Verify InstalledAgentSourcesFromEnv finds both claude and codex with their InstallDirs.
-	sources := InstalledAgentSourcesFromEnv([]string{"PATH=" + localBin}, home)
-	var kinds []string
-	var codexDirs []string
-	for _, s := range sources {
-		kinds = append(kinds, s.Kind)
-		if s.Kind == "codex" {
-			codexDirs = s.InstallDirs
+	origEnsure := ensurePinnedAgent
+	origCached := cachedPinnedAgents
+	t.Cleanup(func() {
+		ensurePinnedAgent = origEnsure
+		cachedPinnedAgents = origCached
+	})
+
+	// With zero pinned agents cached (even though ~/.local/bin/claude exists),
+	// EnsureAgentsDisk fails closed with no_agents rather than reading ~/.local.
+	cachedPinnedAgents = func(string) []PinnedAgent { return nil }
+	_, _, err := EnsureAgentsDisk(context.Background())
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "no_agents" {
+		t.Fatalf("EnsureAgentsDisk with empty cache = %#v, want no_agents", err)
+	}
+
+	// Populate verified pinned binaries in the content-addressed artefact cache.
+	if err := ensureArtefactDirs(); err != nil {
+		t.Fatal(err)
+	}
+	claudeV1 := paths.ArtefactFile(strings.Repeat("1", 64))
+	codexV1 := filepath.Join(paths.ArtefactAgentDir("codex", strings.Repeat("2", 64)), "codex")
+	if err := os.MkdirAll(filepath.Dir(codexV1), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claudeV1, []byte("#!/bin/sh\necho pinned-claude-v1\n"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codexV1, []byte("#!/bin/sh\necho pinned-codex-v1\n"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	pinned := []PinnedAgent{
+		{Kind: "claude", Version: "2.1.326", Format: agents.ReleaseBinary, BinaryName: "claude", SHA256: strings.Repeat("1", 64), BinaryPath: claudeV1},
+		{Kind: "codex", Version: "0.172.0", Format: agents.ReleaseTarGz, BinaryName: "codex", SHA256: strings.Repeat("2", 64), BinaryPath: codexV1},
+	}
+	cachedPinnedAgents = func(string) []PinnedAgent { return pinned }
+	ensurePinnedAgent = func(_ context.Context, ag agents.Agent, _ string) (PinnedAgent, error) {
+		for _, pa := range pinned {
+			if pa.Kind == ag.Kind {
+				return pa, nil
+			}
 		}
-	}
-	if !slices.Contains(kinds, "claude") || !slices.Contains(kinds, "codex") {
-		t.Fatalf("InstalledAgentSourcesFromEnv kinds = %v, want claude and codex", kinds)
-	}
-	if !slices.Contains(codexDirs, filepath.Join(home, ".codex", "packages")) {
-		t.Fatalf("codex InstallDirs = %v, want ~/.codex/packages", codexDirs)
+		return PinnedAgent{}, UserError("agent_unpinned", ag.Kind+" unpinned", "pin it")
 	}
 
 	ctx := context.Background()
-	// First session attaches the initial agents disk and records m1.Agents.
-	m1 := &Manifest{Schema: 1, ID: "sess1234", Name: "vm1"}
+	m1 := &Manifest{Schema: 1, ID: "sess1234", Name: "vm1", Agent: AgentInfo{Kind: "claude"}}
 	if err := paths.EnsurePrivateDir(paths.SessionDir(m1.ID)); err != nil {
 		t.Fatal(err)
 	}
@@ -85,38 +91,35 @@ func TestAttachAgentsDiskRefreshPruneAndDoctorCheck(t *testing.T) {
 	}
 	disk1Digest := m1.Agents
 
-	// Doctor check now reports the built agents disk.
+	// Doctor check reports the built agents disk with claude and codex.
 	checks := AgentsDiskCheck()
 	if len(checks) != 1 || !checks[0].OK || checks[0].Name != "agents disk" || !strings.Contains(checks[0].Detail, "claude") || !strings.Contains(checks[0].Detail, "codex") {
 		t.Fatalf("AgentsDiskCheck() = %+v", checks)
 	}
 
-	// Second EnsureAgentsDisk without changes reuses disk1 without rebuilding.
+	// Rebuilding without changes reuses disk1.
 	recReuse, rebuilt, err := EnsureAgentsDisk(ctx)
 	if err != nil || rebuilt || recReuse.Digest != disk1Digest {
 		t.Fatalf("EnsureAgentsDisk reuse = (%+v, rebuilt=%v, err=%v), want reuse of %s", recReuse, rebuilt, err, disk1Digest)
 	}
 
-	// Simulate `agents install` upgrading claude on the host.
-	claudeBinV2 := filepath.Join(claudeVerDir, "2.1.333")
-	if err := os.WriteFile(claudeBinV2, []byte("#!/bin/sh\necho claude-v2\n"), 0o755); err != nil {
+	// Updating a pinned agent release produces a new digest; PruneImages keeps
+	// disk1 while m1 still references it, then prunes disk1 once m1 moves on.
+	claudeV2 := paths.ArtefactFile(strings.Repeat("3", 64))
+	if err := os.WriteFile(claudeV2, []byte("#!/bin/sh\necho pinned-claude-v2\n"), 0o555); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Remove(filepath.Join(localBin, "claude"))
-	if err := os.Symlink(claudeBinV2, filepath.Join(localBin, "claude")); err != nil {
-		t.Fatal(err)
-	}
+	pinned[0].SHA256 = strings.Repeat("3", 64)
+	pinned[0].BinaryPath = claudeV2
 
 	rec2, err := BuildAgentsDisk(ctx)
 	if err != nil {
 		t.Fatalf("BuildAgentsDisk v2: %v", err)
 	}
 	if rec2.Digest == disk1Digest {
-		t.Fatalf("BuildAgentsDisk after agent upgrade kept old digest %s", disk1Digest)
+		t.Fatalf("BuildAgentsDisk after pinned update kept old digest %s", disk1Digest)
 	}
 
-	// While session m1 still names disk1Digest, PruneImages keeps disk1 AND disk2,
-	// and AgentsDiskPath still resolves m1's pinned disk.
 	if _, err := PruneImages(); err != nil {
 		t.Fatalf("PruneImages while session references disk1: %v", err)
 	}
@@ -124,7 +127,6 @@ func TestAttachAgentsDiskRefreshPruneAndDoctorCheck(t *testing.T) {
 		t.Fatalf("AgentsDiskPath(disk1) = (%q, %v), want %q", got, err, disk1Path)
 	}
 
-	// On m1's next start, AttachAgentsDisk moves m1.Agents to disk2; now PruneImages removes disk1.
 	disk2Path, err := AttachAgentsDisk(ctx, m1)
 	if err != nil {
 		t.Fatalf("AttachAgentsDisk next start: %v", err)

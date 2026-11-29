@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 
-from pinswatch.checks import check
+from pinswatch.checks import check, check_updates
 from pinswatch.issues import open_issues
 from pinswatch.transport import GitHub, Problem, clean
 
@@ -32,12 +32,19 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, default=ROOT, help="the checkout to read (default: this one)")
     parser.add_argument("--open-issues", action="store_true",
                         help="then open an issue for each problem that has none (needs GITHUB_REPOSITORY and GITHUB_TOKEN)")
+    parser.add_argument("--check-updates", action="store_true",
+                        help="also check whether newer upstream releases are available for pinned agents")
     args = parser.parse_args(argv)
     github = GitHub(os.environ.get("GITHUB_TOKEN") or None)
     report = check(args.root, github)
     order = {"error": 0, "finding": 1, "unread": 2}
     problems = [Problem(message, hint) for _, message, hint in sorted(report.problems, key=lambda p: order[p[0]])]
     failed = bool(problems)
+    if args.check_updates:
+        _, update_problems = check_updates(args.root, github)
+        problems += update_problems
+        if update_problems:
+            failed = True
     if args.open_issues:
         issue_problems = open_issues(github, report.issues)
         problems += issue_problems

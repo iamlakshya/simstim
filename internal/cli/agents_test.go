@@ -194,7 +194,7 @@ func TestInstallableAgentsHaveALoginCommand(t *testing.T) {
 	}
 }
 
-func TestAfterInstallRebuildsAgentsDisk(t *testing.T) {
+func TestAfterInstallDoesNotPackHostInstallsIntoAgentsDisk(t *testing.T) {
 	th := newTestHost(t)
 	t.Setenv("SHELL", "/bin/sh")
 	home := os.Getenv("HOME")
@@ -218,33 +218,11 @@ func TestAfterInstallRebuildsAgentsDisk(t *testing.T) {
 		t.Fatal("claude missing")
 	}
 	if _, err := said(t, func() error { return afterInstall(t.Context(), th.ch, a, false) }); err != nil {
-		t.Fatalf("afterInstall 1: %v", err)
+		t.Fatalf("afterInstall: %v", err)
 	}
-	rec1, err := host.ImageStore().LatestAgentsDisk()
-	if err != nil {
-		t.Fatalf("LatestAgentsDisk after install 1: %v", err)
-	}
-	if rec1.Digest == "" {
-		t.Fatalf("empty digest after install 1: %+v", rec1)
-	}
-
-	// Simulate reinstalling a newer version of claude on the host.
-	v2 := filepath.Join(verDir, "2.0")
-	if err := os.WriteFile(v2, []byte("#!/bin/sh\necho claude-v2\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Remove(claudeLink)
-	if err := os.Symlink(v2, claudeLink); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := said(t, func() error { return afterInstall(t.Context(), th.ch, a, false) }); err != nil {
-		t.Fatalf("afterInstall 2: %v", err)
-	}
-	rec2, err := host.ImageStore().LatestAgentsDisk()
-	if err != nil {
-		t.Fatalf("LatestAgentsDisk after install 2: %v", err)
-	}
-	if rec2.Digest == rec1.Digest {
-		t.Fatalf("expected new agents disk digest after reinstall, still %s", rec1.Digest)
+	// agents install is for unwalled sessions only; walled sessions use pinned
+	// releases from the artefact cache, never host ~/.local binaries (0061).
+	if rec, err := host.ImageStore().LatestAgentsDisk(); err == nil && rec.Digest != "" {
+		t.Fatalf("agents install unexpectedly built an agents disk from ~/.local: %+v", rec)
 	}
 }

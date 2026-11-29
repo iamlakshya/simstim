@@ -17,6 +17,7 @@ on:
     paths:
       - vt/build.zig.zon
       - guest/supply.lock
+      - internal/agents/releases.toml
       - scripts/pins-watch.py
       - scripts/pinswatch/**
       - scripts/test-pins-watch.py

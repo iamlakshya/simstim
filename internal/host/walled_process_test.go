@@ -5,95 +5,182 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
-func TestMapAgentMountsClaudeSymlinkAlias(t *testing.T) {
+func TestMapPinnedAgentMountsNeverTouchesHostHomeOrPath(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 
-	// Replicate Claude Code's native installer layout:
-	// ~/.local/bin/claude -> ~/.local/share/claude/versions/2.1.332
-	verDir := filepath.Join(home, ".local", "share", "claude", "versions")
-	binDir := filepath.Join(home, ".local", "bin")
-	if err := os.MkdirAll(verDir, 0o700); err != nil {
+	// Plant hostile binaries in ~/.local/bin and ~/.local/share/claude on host PATH.
+	localBin := filepath.Join(home, ".local", "bin")
+	shareDir := filepath.Join(home, ".local", "share", "claude", "versions")
+	for _, d := range []string{localBin, shareDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hostFake := filepath.Join(localBin, "claude")
+	if err := os.WriteFile(hostFake, []byte("#!/bin/sh\necho HOSTILE-LOCAL-CLAUDE\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(binDir, 0o700); err != nil {
-		t.Fatal(err)
+	t.Setenv("PATH", localBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Verified pinned artefacts live strictly under XDG_DATA_HOME/.../artefacts/.
+	artBin := paths.ArtefactFile(strings.Repeat("1", 64))
+	npmDir := filepath.Join(paths.ArtefactAgentDir("gemini", strings.Repeat("2", 64)), "package")
+	npmWrap := filepath.Join(paths.ArtefactAgentDir("gemini", strings.Repeat("2", 64)), "bin", "gemini")
+
+	primary := PinnedAgent{
+		Kind:       "claude",
+		Version:    "2.1.326",
+		Format:     agents.ReleaseBinary,
+		BinaryName: "claude",
+		SHA256:     strings.Repeat("1", 64),
+		BinaryPath: artBin,
 	}
-	realBin := filepath.Join(verDir, "2.1.332")
-	if err := os.WriteFile(realBin, []byte("#!/bin/sh\necho 2.1.332\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	linkBin := filepath.Join(binDir, "claude")
-	if err := os.Symlink(realBin, linkBin); err != nil {
-		t.Fatal(err)
+	cached := []PinnedAgent{
+		primary,
+		{
+			Kind:       "gemini",
+			Version:    "0.71.1",
+			Format:     agents.ReleaseNPM,
+			BinaryName: "gemini",
+			SHA256:     strings.Repeat("2", 64),
+			BinaryPath: npmWrap,
+			PackageDir: npmDir,
+			EntryRel:   "bundle/gemini.js",
+		},
 	}
 
-	ag, ok := agents.Find("claude")
-	if !ok {
-		t.Fatal("claude missing from agents table")
-	}
-	guestArg0, mounts, pathDirs := mapAgentMounts(linkBin, binDir, ag)
+	guestArg0, mounts, pathDirs := mapPinnedAgentMounts(primary, cached)
 	if guestArg0 != "/opt/agents/bin/claude" {
 		t.Fatalf("guestArg0 = %q, want /opt/agents/bin/claude", guestArg0)
 	}
-	if !slices.Contains(pathDirs, "/opt/agents/bin") {
-		t.Fatalf("pathDirs = %v, want /opt/agents/bin", pathDirs)
+	if !slices.Equal(pathDirs, []string{"/opt/agents/bin"}) {
+		t.Fatalf("pathDirs = %v, want [/opt/agents/bin]", pathDirs)
 	}
-	var sawInstall, sawAlias bool
+	var sawClaude, sawGeminiPkg, sawGeminiBin bool
 	for _, m := range mounts {
-		if m.Dest == "/opt/agents/install-0" && m.Source == resolved(t, filepath.Join(home, ".local", "share", "claude")) && m.ReadOnly {
-			sawInstall = true
+		if !m.ReadOnly {
+			t.Errorf("mount %+v is not read-only", m)
 		}
-		if m.Dest == "/opt/agents/bin/claude" && m.Source == resolved(t, realBin) && m.ReadOnly {
-			sawAlias = true
+		if strings.Contains(m.Source, ".local/bin") || strings.Contains(m.Source, ".local/share/claude") {
+			t.Fatalf("walled mount leaked host install path: %+v", m)
 		}
-		if m.Source == home || m.Source == resolved(t, home) || m.Dest == home {
-			t.Fatalf("mount leaked host home: %+v", m)
+		switch m.Dest {
+		case "/opt/agents/bin/claude":
+			sawClaude = m.Source == filepath.Clean(artBin)
+		case "/opt/agents/pkg/gemini":
+			sawGeminiPkg = m.Source == filepath.Clean(npmDir)
+		case "/opt/agents/bin/gemini":
+			sawGeminiBin = m.Source == filepath.Clean(npmWrap)
 		}
 	}
-	if !sawInstall || !sawAlias {
-		t.Fatalf("mounts = %+v, want install-0 and /opt/agents/bin/claude alias", mounts)
+	if !sawClaude || !sawGeminiPkg || !sawGeminiBin {
+		t.Fatalf("mounts = %+v, want claude bin, gemini pkg and gemini bin", mounts)
 	}
 }
 
-func TestMapAgentMountsToolchainAndShebang(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+func TestResolveWalledCommandIgnoresHostLocalBinAndUsesPinnedCache(t *testing.T) {
+	home := setupArtefactTestEnv(t)
 
-	// Simulate an npm/nvm CLI script using #!/usr/bin/env node.
-	nodeRoot := filepath.Join(home, ".nvm", "versions", "node", "v22")
-	nodeBinDir := filepath.Join(nodeRoot, "bin")
-	if err := os.MkdirAll(nodeBinDir, 0o700); err != nil {
+	// Put a fake hostile claude in ~/.local/bin on PATH.
+	localBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	nodeBin := filepath.Join(nodeBinDir, "node")
-	if err := os.WriteFile(nodeBin, []byte("ELF"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(localBin, "claude"), []byte("#!/bin/sh\necho HOSTILE\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	scriptBin := filepath.Join(nodeBinDir, "codex")
-	if err := os.WriteFile(scriptBin, []byte("#!/usr/bin/env node\nconsole.log('ok')\n"), 0o755); err != nil {
+	t.Setenv("PATH", localBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	origEnsure := ensurePinnedAgent
+	origCached := cachedPinnedAgents
+	t.Cleanup(func() {
+		ensurePinnedAgent = origEnsure
+		cachedPinnedAgents = origCached
+	})
+
+	fakeCachedBin := filepath.Join(paths.ArtefactsSHA256Dir(), strings.Repeat("a", 64))
+	ensurePinnedAgent = func(_ context.Context, ag agents.Agent, _ string) (PinnedAgent, error) {
+		return PinnedAgent{
+			Kind:       ag.Kind,
+			Version:    "test",
+			Format:     agents.ReleaseBinary,
+			BinaryName: "claude",
+			SHA256:     strings.Repeat("a", 64),
+			BinaryPath: fakeCachedBin,
+		}, nil
+	}
+	cachedPinnedAgents = func(string) []PinnedAgent { return nil }
+
+	// Build a minimal image rootfs containing only /usr/bin/in-image-tool (not host binaries).
+	rootfsDir := filepath.Join(home, "rootfs")
+	if err := os.MkdirAll(filepath.Join(rootfsDir, "usr", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootfsDir, "usr", "bin", "in-image-tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	guestArg0, mounts, pathDirs := mapAgentMounts(scriptBin, nodeBinDir, agents.Agent{})
-	if !strings.HasPrefix(guestArg0, "/opt/agents/tool-") || !strings.HasSuffix(guestArg0, "/bin/codex") {
-		t.Fatalf("guestArg0 = %q, want /opt/agents/tool-*/bin/codex", guestArg0)
+	claude, ok := agents.Find("claude")
+	if !ok {
+		t.Fatal("claude missing")
 	}
-	if len(mounts) != 1 || mounts[0].Source != resolved(t, nodeRoot) || !mounts[0].ReadOnly {
-		t.Fatalf("mounts = %+v, want single RO mount of toolchain root %s", mounts, nodeRoot)
+	g0, mounts, pathDirs, err := resolveWalledCommand(NewArgs{Agent: "claude"}, "claude", claude, true, "claude", rootfsDir)
+	if err != nil {
+		t.Fatalf("resolveWalledCommand(claude): %v", err)
 	}
-	if len(pathDirs) != 1 || !strings.HasSuffix(pathDirs[0], "/bin") {
-		t.Fatalf("pathDirs = %v, want single toolchain bin dir", pathDirs)
+	if g0 != "/opt/agents/bin/claude" || !slices.Equal(pathDirs, []string{"/opt/agents/bin"}) {
+		t.Fatalf("got (%q, %v), want (/opt/agents/bin/claude, [/opt/agents/bin])", g0, pathDirs)
 	}
+	if len(mounts) != 1 || mounts[0].Source != fakeCachedBin || !mounts[0].ReadOnly {
+		t.Fatalf("mounts = %+v, want only verified cached binary %s", mounts, fakeCachedBin)
+	}
+
+	// Custom command in the session image resolves inside rootfs.
+	if imgBin, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"in-image-tool"}}, "custom", agents.Agent{}, false, "in-image-tool", rootfsDir); err != nil || imgBin != "/usr/bin/in-image-tool" {
+		t.Fatalf("resolveWalledCommand(in-image-tool) = (%q, %v), want (/usr/bin/in-image-tool, nil)", imgBin, err)
+	}
+	// Custom command pointing into ~/.local/bin must be refused (never mounted).
+	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{filepath.Join(localBin, "claude")}}, "custom", agents.Agent{}, false, filepath.Join(localBin, "claude"), rootfsDir); err == nil {
+		t.Fatal("custom command under ~/.local/bin unexpectedly succeeded")
+	}
+	// Custom command by name found ONLY in ~/.local/bin or host /usr/bin must be refused.
+	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"host-only-tool-xyz"}}, "custom", agents.Agent{}, false, "host-only-tool-xyz", rootfsDir); err == nil {
+		t.Fatal("host-only custom command unexpectedly succeeded")
+	}
+
+	// Joining a running sandbox resolves mounted pinned agents and refuses unmounted ones.
+	primary := &Manifest{
+		ID:   "prim1111",
+		Name: "app",
+		Wall: &WallRecord{
+			Level:   "process",
+			Driver:  "process",
+			ExtraRO: mounts,
+		},
+	}
+	argv, _, _, _, _, _, _, err := mapJoinedAgentArgv(primary, NewArgs{Agent: "claude"})
+	if err != nil || argv[0] != "/opt/agents/bin/claude" {
+		t.Fatalf("mapJoinedAgentArgv(mounted claude) = (%v, %v)", argv, err)
+	}
+	_, _, _, _, _, _, _, err = mapJoinedAgentArgv(primary, NewArgs{Agent: "codex"})
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "agent_not_in_sandbox" {
+		t.Fatalf("mapJoinedAgentArgv(unmounted codex) = %#v, want agent_not_in_sandbox", err)
+	}
+	_ = runtime.GOARCH
 }
 
 func TestPrepareProcessWorkspaceRedirectsHomeAndRoot(t *testing.T) {
@@ -169,15 +256,4 @@ func TestProcessWalledEnvAndProbeFailure(t *testing.T) {
 	if !errors.As(err, &pe) || pe.Code != "wall_setup" || pe.Hint == "" {
 		t.Fatalf("err = %#v, want proto.Error{Code:wall_setup, Hint:...}", err)
 	}
-}
-
-// resolved is path with its symlinks resolved, as mapAgentMounts mounts it.
-// On macOS the test's temporary folder is under /var, a link to /private/var.
-func resolved(t *testing.T, path string) string {
-	t.Helper()
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return real
 }

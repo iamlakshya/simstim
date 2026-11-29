@@ -8,6 +8,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 // allAgentStateDirs returns the deduplicated union of StateDirs across every
@@ -45,116 +46,46 @@ func validateKeepFiles(keep []string) ([]string, error) {
 	return out, nil
 }
 
-type agentMountBuilder struct {
-	home     string
-	mounted  map[string]string
-	aliases  map[string]bool
-	mounts   []WallMount
-	pathDirs []string
-	idx      int
-}
-
-func (b *agentMountBuilder) addMount(src, dest string) string {
-	src = filepath.Clean(src)
-	if existing, ok := b.mounted[src]; ok {
-		return existing
-	}
-	b.mounted[src] = dest
-	b.mounts = append(b.mounts, WallMount{Source: src, Dest: dest, ReadOnly: true})
-	return dest
-}
-
-func (b *agentMountBuilder) addAlias(realBin, name string) string {
-	const aliasDir = "/opt/agents/bin"
-	aliasPath := aliasDir + "/" + name
-	if !b.aliases[name] {
-		b.aliases[name] = true
-		b.mounts = append(b.mounts, WallMount{Source: filepath.Clean(realBin), Dest: aliasPath, ReadOnly: true})
-		b.pathDirs = appendUnique(b.pathDirs, aliasDir)
-	}
-	return aliasPath
-}
-
-func (b *agentMountBuilder) mountBinary(realBin string) string {
-	if mapped, ok := mapInsideExisting(realBin, b.mounted); ok {
-		b.pathDirs = appendUnique(b.pathDirs, filepath.Dir(mapped))
-		return mapped
-	}
-	dest, binDir := mountNonSystemBinary(realBin, b.home, &b.idx, b.addMount)
-	b.pathDirs = appendUnique(b.pathDirs, binDir)
-	return dest
-}
-
-func (b *agentMountBuilder) mountOne(resolvedBin, searchPath string, ag agents.Agent) string {
-	if b.home != "" {
-		mountInstallDirs(b.home, ag.InstallDirs, &b.idx, b.addMount)
-	}
-	if resolvedBin == "" {
-		return ""
-	}
-	realBin, err := filepath.EvalSymlinks(resolvedBin)
-	if err != nil {
-		realBin = resolvedBin
-	}
-	guestPath := realBin
-	if !isSystemPath(realBin) {
-		guestPath = b.mountBinary(realBin)
-		origBase := filepath.Base(resolvedBin)
-		if origBase != "" && origBase != "." && origBase != filepath.Base(guestPath) {
-			guestPath = b.addAlias(realBin, origBase)
+// mapPinnedAgentMounts builds read-only mounts under /opt/agents/ strictly from
+// verified pinned agent releases in the host's content-addressed artefact store
+// (decision 0061). Nothing comes from ~/.local or host PATH.
+func mapPinnedAgentMounts(primary PinnedAgent, cached []PinnedAgent) (guestArg0 string, mounts []WallMount, pathDirs []string) {
+	seen := map[string]bool{}
+	add := func(pa PinnedAgent) string {
+		if pa.BinaryPath == "" || pa.BinaryName == "" || seen[pa.Kind] {
+			return ""
 		}
-	}
-	b.mountInterpreter(realBin, searchPath)
-	return guestPath
-}
-
-func (b *agentMountBuilder) mountInterpreter(realBin, searchPath string) {
-	interp := shebangInterpreter(realBin, searchPath)
-	if interp == "" || isSystemPath(interp) {
-		return
-	}
-	if realInterp, err := filepath.EvalSymlinks(interp); err == nil {
-		interp = realInterp
-	}
-	if !isSystemPath(interp) {
-		_ = b.mountBinary(interp)
-	}
-}
-
-// mapAllAgentMounts computes read-only mounts under /opt/agents/ for the
-// primary session's agent AND every other installed agent in agents.Table so
-// `new --in <s> --agent <other>` works without restarting the sandbox (spec 6.11).
-func mapAllAgentMounts(primaryResolved, primarySearch string, primary agents.Agent) (guestArg0 string, mounts []WallMount, pathDirs []string) {
-	home, _ := os.UserHomeDir()
-	if real, rerr := filepath.EvalSymlinks(home); home != "" && rerr == nil {
-		home = real
-	}
-	b := &agentMountBuilder{
-		home:    filepath.Clean(home),
-		mounted: map[string]string{},
-		aliases: map[string]bool{},
-	}
-	if home == "" {
-		b.home = ""
-	}
-	guestArg0 = b.mountOne(primaryResolved, primarySearch, primary)
-	for _, other := range agents.Table {
-		if other.Kind == "shell" || other.Kind == primary.Kind {
-			continue
+		seen[pa.Kind] = true
+		if pa.PackageDir != "" {
+			mounts = append(mounts, WallMount{
+				Source:   filepath.Clean(pa.PackageDir),
+				Dest:     "/opt/agents/pkg/" + pa.Kind,
+				ReadOnly: true,
+			})
 		}
-		otherSearch := processSearchPath(other)
-		b.mountOne(findInstalledAgentBin(other, otherSearch), otherSearch, other)
+		dest := "/opt/agents/bin/" + pa.BinaryName
+		mounts = append(mounts, WallMount{
+			Source:   filepath.Clean(pa.BinaryPath),
+			Dest:     dest,
+			ReadOnly: true,
+		})
+		return dest
 	}
-	return guestArg0, b.mounts, b.pathDirs
+	guestArg0 = add(primary)
+	for _, other := range cached {
+		add(other)
+	}
+	if len(mounts) > 0 {
+		pathDirs = []string{"/opt/agents/bin"}
+	}
+	return guestArg0, mounts, pathDirs
 }
 
-func findInstalledAgentBin(ag agents.Agent, searchPath string) string {
-	for _, binName := range ag.Binaries {
-		if p, err := resolveAgentBinary(binName, searchPath, ag); err == nil {
-			return p
-		}
-	}
-	return ""
+// mapCachedAgentMounts mounts every already-cached verified pinned agent
+// read-only under /opt/agents/ for shell and custom-command walled sessions.
+func mapCachedAgentMounts(cached []PinnedAgent) (mounts []WallMount, pathDirs []string) {
+	_, mounts, pathDirs = mapPinnedAgentMounts(PinnedAgent{}, cached)
+	return mounts, pathDirs
 }
 
 // resolveSandboxShell chooses the shell executable inside a sandbox:
@@ -178,8 +109,9 @@ func resolveSandboxShell(preferred, rootfs string) string {
 }
 
 // mapJoinedAgentArgv resolves the command for a new session joining an
-// existing sandbox (primary manifest m), mapping any host agent binary through
-// m.Wall.ExtraRO into the guest path.
+// existing walled sandbox (primary manifest m), using only verified pinned
+// releases mounted under /opt/agents/ or system paths — never host ~/.local or
+// host PATH.
 func mapJoinedAgentArgv(primary *Manifest, a NewArgs) (argv []string, kind string, agent agents.Agent, known bool, hooks []string, sessionUUID string, inline bool, err error) {
 	argv, kind, agent, known, err = pickAgent(a)
 	if err != nil {
@@ -187,59 +119,59 @@ func mapJoinedAgentArgv(primary *Manifest, a NewArgs) (argv []string, kind strin
 	}
 	inline = a.Inline && known && len(a.Argv) == 0 && agent.Inline.Has()
 	hookBin := guestHookHelperPath()
+	if isMicroVM(primary) {
+		hookBin = filepath.Join("/run", brand.Name, "tools", "init")
+		replaceGuestShell(argv)
+	}
 
 	if len(a.Argv) == 0 && kind == "shell" {
 		pref := strings.TrimSpace(a.Shell)
 		if pref == "" && primary.Wall != nil {
 			pref = primary.Wall.Shell
 		}
-		rootfs, _ := ResolveWallRootfs(primary)
-		argv = []string{resolveSandboxShell(pref, rootfs)}
+		if isMicroVM(primary) {
+			if pref == "" {
+				pref = "/bin/sh"
+			}
+			argv = []string{pref}
+		} else {
+			rootfs, _ := ResolveWallRootfs(primary)
+			argv = []string{resolveSandboxShell(pref, rootfs)}
+		}
 		return argv, kind, agent, known, nil, "", false, nil
 	}
 
 	argv, hooks, sessionUUID = processAgentArgv(argv, a, agent, known, inline, hookBin)
 
-	// Custom commands (-- <cmd>) run inside the guest using the guest's PATH
-	// unless argv[0] matches a host binary already mounted into the sandbox.
+	// Custom commands (-- <cmd>) run inside the guest using the guest's PATH.
 	if len(a.Argv) > 0 {
 		return argv, kind, agent, known, hooks, sessionUUID, inline, nil
 	}
 
-	// Known agent joining an existing sandbox: map its binary onto the guest's
-	// already-mounted /opt/agents/ path or system path.
-	searchPath := processSearchPath(agent)
-	resolved, rerr := resolveAgentBinary(argv[0], searchPath, agent)
-	if rerr != nil {
-		return nil, "", agents.Agent{}, false, nil, "", false, UserError("agent_missing", argv[0]+" is not installed on this host", "Install it on the host, then try again.")
+	if agent.Release == nil {
+		return nil, "", agents.Agent{}, false, nil, "", false, UserError(
+			"agent_unpinned",
+			agent.Title+" has no pinned release for walled sessions",
+			"Use a pinned agent (claude, codex, opencode, gemini, amp or goose), or run unwalled with --wall none --downgrade.",
+		)
 	}
-	realBin, serr := filepath.EvalSymlinks(resolved)
-	if serr != nil {
-		realBin = resolved
-	}
-	if isSystemPath(realBin) {
-		argv[0] = realBin
+	binName := agent.Release.BinaryName(argv[0])
+	guestBin := "/opt/agents/bin/" + binName
+	if isMicroVM(primary) {
+		argv[0] = guestBin
 		return argv, kind, agent, known, hooks, sessionUUID, inline, nil
 	}
 	if primary.Wall != nil {
-		mounted := make(map[string]string, len(primary.Wall.ExtraRO))
 		for _, wm := range primary.Wall.ExtraRO {
-			mounted[filepath.Clean(wm.Source)] = wm.Dest
-		}
-		// Prefer /opt/agents/bin/<origBase> alias when present.
-		origBase := filepath.Base(resolved)
-		for _, wm := range primary.Wall.ExtraRO {
-			if wm.Dest == "/opt/agents/bin/"+origBase {
+			if wm.Dest == guestBin {
 				argv[0] = wm.Dest
 				return argv, kind, agent, known, hooks, sessionUUID, inline, nil
 			}
 		}
-		if mapped, ok := mapInsideExisting(realBin, mounted); ok {
-			argv[0] = mapped
-			return argv, kind, agent, known, hooks, sessionUUID, inline, nil
-		}
 	}
-	// Fallback: rely on guest PATH lookup by command name.
-	argv[0] = filepath.Base(resolved)
-	return argv, kind, agent, known, hooks, sessionUUID, inline, nil
+	return nil, "", agents.Agent{}, false, nil, "", false, UserError(
+		"agent_not_in_sandbox",
+		agent.Title+" is not mounted in running sandbox "+primary.Name,
+		"Start a new session with --agent "+agent.Kind+" so its pinned release is cached, then start a fresh sandbox.",
+	)
 }

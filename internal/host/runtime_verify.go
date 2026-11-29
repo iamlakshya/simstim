@@ -76,6 +76,7 @@ func ensureArtefactDirs() error {
 		paths.ArtefactsIncomingDir(),
 		paths.ArtefactsSHA256Dir(),
 		paths.ArtefactsRuntimeDir(),
+		paths.ArtefactsAgentsDir(),
 	} {
 		if err := paths.EnsurePrivateDir(dir); err != nil {
 			return err

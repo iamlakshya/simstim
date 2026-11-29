@@ -1,0 +1,138 @@
+# Pinned agent releases for walled sessions (decision 0061).
+#
+# Every walled session (process, gvisor, microvm) fetches the release below
+# into the host's content-addressed artefact store, verifies its exact byte
+# size and SHA-256 (and SRI sha512 integrity for npm tarballs), and mounts it
+# read-only under /opt/agents. Nothing comes from ~/.local or the host PATH.
+#
+# Checked daily by scripts/pins-watch.py (spec 19.5).
+version = 1
+
+[[agent]]
+kind = "claude"
+version = "2.1.326"
+format = "binary"
+binary = "claude"
+watch = "npm"
+package = "@anthropic-ai/claude-code"
+upstream_url = "https://downloads.claude.ai/claude-code-releases/stable"
+
+[agent.platforms."linux/amd64"]
+url = "https://downloads.claude.ai/claude-code-releases/2.1.326/linux-x64/claude"
+sha256 = "b6b3647d981130dc44fc670846ae97b6cde531ffb667cf9c4d17cfcafb38cb37"
+size = 371429904
+
+[agent.platforms."linux/arm64"]
+url = "https://downloads.claude.ai/claude-code-releases/2.1.326/linux-arm64/claude"
+sha256 = "98d56f6ffe53469767a74864a38eaf359d62ef557a8de1b1ad524d61a66ec119"
+size = 370271672
+
+[[agent]]
+kind = "codex"
+version = "0.172.0"
+format = "tar.gz"
+binary = "codex"
+watch = "github"
+repo = "openai/codex"
+ref = "rust-v0.172.0"
+commit = "3d86e43b075adeba2193ec5c22ac92f55afd82e6"
+tag = "rust-v{version}"
+
+[agent.platforms."linux/amd64"]
+url = "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-x86_64-unknown-linux-musl.tar.gz"
+sha256 = "a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392"
+size = 125369335
+archive_member = "codex-x86_64-unknown-linux-musl"
+
+[agent.platforms."linux/arm64"]
+url = "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-aarch64-unknown-linux-musl.tar.gz"
+sha256 = "0b99526c185a4425fe96a2214fb7b6a6a7f7c1471883b7afbebe97e15e83e79e"
+size = 127043934
+archive_member = "codex-aarch64-unknown-linux-musl"
+
+[[agent]]
+kind = "opencode"
+version = "1.19.6"
+format = "tar.gz"
+binary = "opencode"
+watch = "github"
+repo = "anomalyco/opencode"
+ref = "v1.19.6"
+commit = "f4e363c8295fa90a03dddc451882fffe8fbce357"
+tag = "v{version}"
+
+[agent.platforms."linux/amd64"]
+url = "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz"
+sha256 = "47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057"
+size = 79862500
+archive_member = "opencode"
+
+[agent.platforms."linux/arm64"]
+url = "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-arm64.tar.gz"
+sha256 = "5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac"
+size = 78729407
+archive_member = "opencode"
+
+[[agent]]
+kind = "gemini"
+version = "0.71.1"
+format = "npm"
+binary = "gemini"
+watch = "github"
+repo = "google-gemini/gemini-cli"
+ref = "v0.71.1"
+commit = "7059de513d5987eba0f3a89932ff5cb8d66aa8f0"
+tag = "v{version}"
+package = "@google/gemini-cli"
+
+[agent.tarball]
+url = "https://registry.npmjs.org/@google/gemini-cli/-/gemini-cli-0.71.1.tgz"
+sha256 = "3381cebd8a58b43ab161fd9302d5b1f097ab2eb010278176e8afd3533d1c98bc"
+integrity = "sha512-FYDTjU+9BFPYKBcFS3vCjJol8pFyV0iHVigUNr2wZqk4vYNFgacGB5ubyrySFGM5jWxCK+1EFdcDJiEQjNomaw=="
+size = 25000409
+entrypoint = "package/bundle/gemini.js"
+
+[[agent]]
+kind = "amp"
+version = "0.0.1795881634-gdb9f00"
+format = "tar.gz"
+binary = "amp"
+watch = "npm"
+package = "@ampcode/cli"
+
+[agent.platforms."linux/amd64"]
+url = "https://registry.npmjs.org/@ampcode/cli-linux-x64/-/cli-linux-x64-0.0.1795881634-gdb9f00.tgz"
+sha256 = "b55a38b497f269817fa7479cfe52f600dc86154a613b6043d8cae108fc97a9d0"
+integrity = "sha512-mNvMEzXJ34G1jw+bxBgq8m6boEo956Y6xw+eDAnmImwmjazOUrspbnKTMMHXAOI0btepClmqH25vFnoeaV5JVA=="
+size = 70282831
+archive_member = "package/amp"
+
+[agent.platforms."linux/arm64"]
+url = "https://registry.npmjs.org/@ampcode/cli-linux-arm64/-/cli-linux-arm64-0.0.1795881634-gdb9f00.tgz"
+sha256 = "021ef3df2bdd552820ee41f0054b8debf393092d59f308f86f68990d1368fb80"
+integrity = "sha512-JmAD+3xOjZGKc9t2mFvSb9YTWy2zEgsFyaKuxAKB5Ds7xhRMmDxF+UtNKRqY+7HfWrKwW5fW+3TeALhJaY96Cw=="
+size = 70837906
+archive_member = "package/amp"
+
+[[agent]]
+kind = "goose"
+version = "1.61.1"
+format = "tar.gz"
+binary = "goose"
+watch = "github"
+repo = "aaif-goose/goose"
+ref = "v1.61.1"
+commit = "66a0e6ce7c1cbe7da735779adcbf2035144f2906"
+tag = "v{version}"
+
+[agent.platforms."linux/amd64"]
+url = "https://github.com/aaif-goose/goose/releases/download/v1.61.1/goose-x86_64-unknown-linux-musl.tar.gz"
+sha256 = "d7e11ce10a3b0ff51ae4d5aacd9e5dd9f874f9cafddee651374b20ed310c7c00"
+size = 52123688
+archive_member = "./goose"
+
+[agent.platforms."linux/arm64"]
+url = "https://github.com/aaif-goose/goose/releases/download/v1.61.1/goose-aarch64-unknown-linux-musl.tar.gz"
+sha256 = "fdfe76b53d8aae72753328fe83fef6431b7b1e5847f18e796c989758f7883355"
+size = 50674677
+archive_member = "./goose"

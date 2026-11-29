@@ -77,6 +77,9 @@ class FakeNet:
         self.tags = dict(REFS["tags"])  # the annotated tags, by their SHA
         self.commits = dict(REFS["commits"])
         self.osv = dict(OSV)
+        self.osv_pkg = {}  # (ecosystem, package, version): answer
+        self.releases = {}  # repo: {"tag_name": "..."} or status
+        self.raw = {}  # url: (status, bytes)
         self.fail = {}  # "METHOD URL prefix": an HTTP status, or an exception to raise
         self.page_size = 0
         self.issues, self.created, self.requests = [], [], []
@@ -89,8 +92,19 @@ class FakeNet:
                     raise failure
                 return failure, {}, b'{"message": "a recorded failure"}'
         if method == "POST" and url == transport.OSV_QUERY:
-            return 200, {}, json.dumps(self.osv.get(json.loads(body)["commit"], {})).encode()
+            req = json.loads(body)
+            if "commit" in req:
+                return 200, {}, json.dumps(self.osv.get(req["commit"], {})).encode()
+            pkg = req.get("package", {})
+            key = (pkg.get("ecosystem"), pkg.get("name"), req.get("version"))
+            return 200, {}, json.dumps(self.osv_pkg.get(key, {})).encode()
+        if method == "GET" and url in self.raw:
+            status, payload = self.raw[url]
+            return status, {}, payload
         path, repo = url.removeprefix(transport.GITHUB_API), r"/repos/([\w.-]+/[\w.-]+)"
+        match = re.fullmatch(repo + r"/releases/latest", path)
+        if method == "GET" and match and match.group(1) in self.releases:
+            return answer(self.releases[match.group(1)])
         match = re.fullmatch(repo + r"/security-advisories\?state=published&per_page=100(?:&page=(\d+))?", path)
         if method == "GET" and match:
             found, page = self.advisories.get(match.group(1), []), int(match.group(2) or 1)
@@ -123,16 +137,17 @@ class FakeNet:
 
 
 class Checkout:
-    """A throwaway checkout, from the fixtures, with the three files that the watch reads."""
+    """A throwaway checkout, from the fixtures, with the files that the watch reads."""
 
-    def __init__(self, test, ghostty=OLD, lock="", reviewed=""):
+    def __init__(self, test, ghostty=OLD, lock="", reviewed="", agents=""):
         temp = tempfile.TemporaryDirectory()
         test.addCleanup(temp.cleanup)
         self.root, self.net = Path(temp.name), FakeNet()
-        for folder in ("vt", "guest", "scripts"):
-            (self.root / folder).mkdir()
+        for folder in ("vt", "guest", "scripts", "internal/agents"):
+            (self.root / folder).mkdir(parents=True)
         self.write(files.ZON, (DATA / "build.zig.zon").read_text().replace(PLACEHOLDER, ghostty))
         self.write(files.LOCK, (DATA / "supply.lock").read_text() + lock)
+        self.write(files.AGENTS, (DATA / "releases.toml").read_text() + agents)
         self.write(files.REVIEWED, (DATA / "reviewed.toml").read_text() + reviewed)
 
     def write(self, name, text):

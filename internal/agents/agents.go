@@ -69,8 +69,11 @@ type Agent struct {
 	// ProjectFiles lists repository-relative file or folder patterns that can
 	// direct this agent when opened on the laptop (isolation spec 7.1).
 	ProjectFiles []string `json:"project_files,omitempty"`
-	// Setup is how to install the agent and log in (setup.go).
+	// Setup is how to install the agent and log in for unwalled sessions (setup.go).
 	Setup *Setup `json:"setup,omitempty"`
+	// Release pins the agent's verified upstream release (version, URLs, SHA-256
+	// and optional SRI integrity) for walled sessions (decision 0061, releases.toml).
+	Release *Release `json:"release,omitempty"`
 	// Egress lists the hosts the agent needs: its model API and its login.
 	// The locked preset allows these on port 443 and nothing else. Model API
 	// hosts listed in ModelGuard are served only through the model gateway.

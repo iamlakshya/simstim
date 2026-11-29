@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -144,12 +145,25 @@ func PruneRuntime() ([]string, error) {
 	for i, p := range old {
 		names[i] = filepath.Base(p)
 	}
-	return names, removeAll(old, os.Remove)
+	return names, removeAll(old, removeArtefactEntry)
+}
+
+func removeArtefactEntry(p string) error {
+	if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
+		return removeReadOnlyTree(p)
+	}
+	if err := os.Remove(p); err != nil {
+		return fmt.Errorf("remove %s: %w", p, err)
+	}
+	return nil
 }
 
 func oldRuntimeFiles() []string {
 	labels := readStoredRuntimeLabels()
 	keepDigests, keepLabels := sessionRuntimeRefs()
+	for _, hexDigest := range agents.PinnedSHA256Hexes() {
+		keepDigests[hexDigest] = true
+	}
 
 	var old []string
 	for i, l := range labels {
@@ -161,9 +175,40 @@ func oldRuntimeFiles() []string {
 		old = append(old, l.path)
 	}
 	old = append(old, oldArtefactFiles(keepDigests)...)
+	old = append(old, oldExtractedAgentDirs(keepDigests)...)
 	old = append(old, oldIncomingPartFiles()...)
 	old = append(old, oldToolsImageFiles()...)
 	sort.Strings(old)
+	return old
+}
+
+func oldExtractedAgentDirs(keepDigests map[string]bool) []string {
+	kinds, err := os.ReadDir(paths.ArtefactsAgentsDir())
+	if err != nil {
+		return nil
+	}
+	var old []string
+	for _, k := range kinds {
+		if !k.IsDir() {
+			continue
+		}
+		kindDir := filepath.Join(paths.ArtefactsAgentsDir(), k.Name())
+		entries, err := os.ReadDir(kindDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			p := filepath.Join(kindDir, e.Name())
+			fi, err := os.Lstat(p)
+			if err != nil || time.Since(fi.ModTime()) < pruneGrace {
+				continue
+			}
+			if hexDigest, ok := api.NormalizeSHA256Hex(e.Name()); ok && keepDigests[hexDigest] {
+				continue
+			}
+			old = append(old, p)
+		}
+	}
 	return old
 }
 
@@ -368,6 +413,6 @@ func oldRuntimeFix() []fixItem {
 		ID:      "old-runtime",
 		Problem: fmt.Sprintf("%s that nothing uses take %.1f MB", plural(len(old), "old runtime file", "old runtime files"), float64(size)/1e6),
 		Action:  fmt.Sprintf("remove them, and keep the newest %d runtime labels, any runtime or tools image in use, and files from the last hour", keepRuntimeLabels),
-		Command: "rm " + strings.Join(old, " "),
-	}, run: func() error { return removeAll(old, os.Remove) }}}
+		Command: "rm -rf " + strings.Join(old, " "),
+	}, run: func() error { return removeAll(old, removeArtefactEntry) }}}
 }

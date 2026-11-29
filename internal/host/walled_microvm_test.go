@@ -150,7 +150,7 @@ func TestNewMicroVMWalledValidationAndManifest(t *testing.T) {
 	origProbe := probeMicroVMWall
 	defer func() { probeMicroVMWall = origProbe }()
 	origAgentsDigest := resolveMicroVMAgentsDigest
-	resolveMicroVMAgentsDigest = func() string { return "" }
+	resolveMicroVMAgentsDigest = func(string) (string, error) { return "", nil }
 	defer func() { resolveMicroVMAgentsDigest = origAgentsDigest }()
 	t.Setenv("SHELL", "/bin/sh")
 
@@ -347,5 +347,46 @@ func TestChooseMicroVMDriverAndUnsupportedKernelError(t *testing.T) {
 	}
 	if got, want := unitMemoryLimit(mFC), chv.UnitMemoryMax(guestRAM); got != want {
 		t.Fatalf("firecracker unitMemoryLimit = %d, want %d", got, want)
+	}
+}
+
+func TestResolveMicroVMAgentsDigestIgnoresLegacyLatestDisk(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	// Seed a legacy pre-0061 host-installed agents disk in images/agents/latest.json
+	// with no verified pinned agents in the artefact cache.
+	agentsDir := ImageStore().AgentsDir()
+	if err := os.MkdirAll(agentsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyHex := strings.Repeat("c", 64)
+	legacyPath := filepath.Join(agentsDir, legacyHex+".img")
+	if err := os.WriteFile(legacyPath, []byte("legacy-host-agents-disk"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	rec := api.AgentsDiskRecord{
+		Digest: "sha256:" + legacyHex,
+		Path:   legacyPath,
+		Format: "ext4",
+		Size:   23,
+		Agents: []string{"claude"},
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsDir, "latest.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := defaultResolveMicroVMAgentsDigest("")
+	if err != nil {
+		t.Fatalf("defaultResolveMicroVMAgentsDigest(\"\"): %v", err)
+	}
+	if got != "" {
+		t.Fatalf("defaultResolveMicroVMAgentsDigest(\"\") = %q, want empty (must never mount legacy latest.json disk)", got)
 	}
 }

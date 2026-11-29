@@ -42,9 +42,22 @@ A restore or a resume also refuses a command that turns the agent's own approval
 | Claude Code | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` | `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode!=default\|manual\|plan`, `--allowedTools=...`, `--allowed-tools=...`, `--add-dir=...`, `--plugin-dir=*`, `--plugin-url=*`, `--settings!={}` | `bypassPermissions`, `defaultMode!=default\|manual\|plan`, `permissionMode!=default\|manual\|plan`, `permissions.allow`, `additionalDirectories`, `PermissionRequest`, `PreToolUse`, `autoAllowBashIfSandboxed!=false`, `sandbox.enabled!=false` |
 | Codex | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` | `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--dangerously-bypass-hook-trust`, `--approve-for-me`, `--not-so-yolo`, `--profile=*`, `-p=*`, `-a=never`, `--ask-for-approval=never`, `--add-dir=*`, `--search`, `--enable=web_search\|web_search_request` | `danger-full-access`, `approval_policy`, `sandbox_mode`, `approvals_reviewer`, `default_permissions`, `permissions=*`, `permissions.`, `profile=*`, `sandbox_workspace_write`, `web_search!=disabled\|cached\|false`, `web_search_request!=false`, `hooks.state` |
 
+## Pinned releases for walled sessions
+
+Walled sessions (`process`, `gvisor` and `microvm`) never run agent binaries from `~/.local` or the host `PATH`. Instead, the host downloads each pinned release from `internal/agents/releases.toml`, checks its exact byte size and SHA-256 (plus SRI `sha512` integrity for npm tarballs) into `~/.local/share/simstim/artefacts/sha256/`, and mounts it read-only under `/opt/agents/`. `scripts/pins-watch.py` checks these pins daily.
+
+| Agent | Version | Format | Platforms |
+| --- | --- | --- | --- |
+| Claude Code | `2.1.326` | `binary` | `linux/amd64`, `linux/arm64` |
+| Codex | `0.172.0` | `tar.gz` | `linux/amd64`, `linux/arm64` |
+| opencode | `1.19.6` | `tar.gz` | `linux/amd64`, `linux/arm64` |
+| Gemini CLI | `0.71.1` | `npm` | `linux/amd64`, `linux/arm64` |
+| Amp | `0.0.1795881634-gdb9f00` | `tar.gz` | `linux/amd64`, `linux/arm64` |
+| Goose | `1.61.1` | `tar.gz` | `linux/amd64`, `linux/arm64` |
+
 ## Install and log in
 
-`simstim agents install <agent> [<host>]` runs the install command in a session on the host (and rebuilds the read-only microVM agents disk when `erofs-utils` or the fallback converter runs), and `simstim agents login <agent> [<host>]` starts the agent's own login in a session. Both change files on the host, so they run unwalled and are recorded as downgrades. `host add` and `host doctor` check each first-class and supported agent, and any other installed one: is it installed, does a login shell find it, and is it logged in. For walled sessions, keep model credentials outside the sandbox through the model gateway — Claude `setup-token`, Codex ChatGPT sign-in or bound API keys ([install agents](../how-to/install-agents.md), [pass secrets](../how-to/secrets.md#bound-secrets-in-a-sandbox)).
+`simstim agents install <agent> [<host>]` runs the vendor's install command in an unwalled session on the host for unwalled sessions (`--wall none`), and `simstim agents login <agent> [<host>]` starts the agent's own login in a session. Both change files on the host, so they run unwalled and are recorded as downgrades. Walled sessions ignore host installs and run the pinned releases above instead. `host add` and `host doctor` check each first-class and supported agent, and any other installed one: is it installed, does a login shell find it, and is it logged in. For walled sessions, keep model credentials outside the sandbox through the model gateway — Claude `setup-token`, Codex ChatGPT sign-in or bound API keys ([install agents](../how-to/install-agents.md), [pass secrets](../how-to/secrets.md#bound-secrets-in-a-sandbox)).
 
 | Agent | Install command | Log in with | Logged in when |
 | --- | --- | --- | --- |

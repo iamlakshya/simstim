@@ -162,9 +162,20 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 			}
 			r.args.Secrets = secrets
 		}
-		sess, err := c.NewSession(cctx, r.args)
+		// Walled starts may download and verify a pinned agent release on first
+		// use (decision 0061), so give NewSession a 5-minute budget matching CLI.
+		startCtx, startCancel := context.WithTimeout(ctx, newSessionTimeout(r.args.Wall))
+		defer startCancel()
+		sess, err := c.NewSession(startCtx, r.args)
 		return startedMsg{startReq: r, s: sess, err: err, warn: warn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
 	}))
+}
+
+func newSessionTimeout(wallLevel string) time.Duration {
+	if wallLevel != "" && wallLevel != "none" && wallLevel != "plain" {
+		return 5 * time.Minute
+	}
+	return 60 * time.Second
 }
 
 // onStarted shows how a start went, and a warning about the user's answers

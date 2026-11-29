@@ -138,9 +138,18 @@ class GitHub:
 
 def osv_query(commit):
     """Every OSV entry that lists the commit as affected."""
+    return _osv_post({"commit": commit})
+
+
+def osv_package_query(ecosystem, package, version):
+    """Every OSV entry that lists ecosystem/package at version as affected."""
+    return _osv_post({"package": {"name": package, "ecosystem": ecosystem}, "version": version})
+
+
+def _osv_post(base_payload):
     vulns, token = [], None
     for _ in range(MAX_PAGES):
-        payload = {"commit": commit, **({"page_token": token} if token else {})}
+        payload = {**base_payload, **({"page_token": token} if token else {})}
         status, _, body = send("POST", OSV_QUERY, json.dumps(payload).encode(),
                                {"Content-Type": "application/json", "User-Agent": "pins-watch"})
         if status != 200:

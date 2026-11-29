@@ -310,14 +310,12 @@ func resolveMicroVMRootfs(m *host.Manifest) (*chv.DiskVerity, error) {
 }
 
 func resolveMicroVMAgentsDisk(m *host.Manifest) string {
+	// Only attach the verified pinned agents disk recorded on the session
+	// manifest; never fall back to LatestAgentsDisk(), which on an upgraded
+	// host could point at a legacy host-installed disk (decision 0061).
 	if m.Agents != "" {
 		if p, err := host.AgentsDiskPath(m.Agents); err == nil {
 			return p
-		}
-	}
-	if rec, err := host.ImageStore().LatestAgentsDisk(); err == nil && rec.Path != "" {
-		if fi, serr := os.Stat(rec.Path); serr == nil && fi.Mode().IsRegular() {
-			return rec.Path
 		}
 	}
 	return ""

@@ -26,13 +26,17 @@ const (
 	agentsGID                  = 1000
 )
 
-// AgentSource describes one installed agent on the host to copy into the
-// read-only agents disk.
+// AgentSource describes one agent to copy into the read-only agents disk.
+// When Pinned is true, BinaryPath (and optional PackageDir) come from the
+// host's verified content-addressed artefact store and are placed under
+// pkg/<Kind>/ and bin/<BinaryName> without mirroring any host filesystem path.
 type AgentSource struct {
 	Kind        string
 	BinaryName  string
 	BinaryPath  string
 	InstallDirs []string
+	PackageDir  string
+	Pinned      bool
 }
 
 // AgentsDiskOptions configures BuildAgentsDisk and EnsureAgentsDisk. Zero

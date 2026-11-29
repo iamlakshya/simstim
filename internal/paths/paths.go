@@ -174,6 +174,16 @@ func ArtefactsRuntimeDir() string { return filepath.Join(ArtefactsDir(), "runtim
 // (~/.local/share/<name>/artefacts/tools/tools-<helper-sha256>.erofs).
 func ToolsImagesDir() string { return filepath.Join(ArtefactsDir(), "tools") }
 
+// ArtefactsAgentsDir holds verified, content-addressed extracted agent release
+// trees (~/.local/share/<name>/artefacts/agents/<kind>/<sha256>, decision 0061).
+func ArtefactsAgentsDir() string { return filepath.Join(ArtefactsDir(), "agents") }
+
+// ArtefactAgentDir returns the content-addressed folder for one verified
+// extracted agent release.
+func ArtefactAgentDir(kind, sha256Hex string) string {
+	return filepath.Join(ArtefactsAgentsDir(), kind, sha256Hex)
+}
+
 // RuntimeLabelFile returns the manifest record path for one runtime label.
 func RuntimeLabelFile(label string) string {
 	return filepath.Join(ArtefactsRuntimeDir(), label+".json")

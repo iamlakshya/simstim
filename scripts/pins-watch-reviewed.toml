@@ -53,3 +53,10 @@ pin = "kata-kernel"
 commit = "f9cbda4d235b345340bf461e4aaba8c89e841d8d"
 verdict = "fixed"
 why = "Affects <= v0.15.0 and <= v3.20.0 (fixed in v3.21.0); the pin is 4.4.0 and only the prebuilt kernel is used."
+
+[[verdict]]
+advisory = "GHSA-w5fx-fh39-j5rw"
+pin = "codex"
+commit = "3d86e43b075adeba2193ec5c22ac92f55afd82e6"
+verdict = "fixed"
+why = "Affects @openai/codex 0.2.0 to 0.38.0 (fixed in 0.39.0) and Codex IDE Extension <= 0.4.11; the pin is rust-v0.172.0."

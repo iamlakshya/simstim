@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -95,20 +96,9 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	argv = expandSandboxShell(argv, a.Shell, rootfsDir)
 	argv, hooks, sessionUUID := processAgentArgv(argv, a, agent, known, inline, hookBin)
 
-	var (
-		guestArg0     string
-		extraRO       []WallMount
-		extraPathDirs []string
-	)
-	if inImg, ok := resolveInRootfs(rootfsDir, argv[0]); ok {
-		guestArg0 = inImg
-	} else {
-		searchPath := processSearchPath(agent)
-		resolved, rerr := resolveAgentBinary(argv[0], searchPath, agent)
-		if rerr != nil {
-			return nil, UserError("agent_missing", argv[0]+" is not installed on this host or in the session image", "Install it or use an image that includes it, then try again.")
-		}
-		guestArg0, extraRO, extraPathDirs = mapAllAgentMounts(resolved, searchPath, agent)
+	guestArg0, extraRO, extraPathDirs, err := resolveWalledCommand(a, kind, agent, known, argv[0], rootfsDir)
+	if err != nil {
+		return nil, err
 	}
 
 	wsHost, wsGuest, gi, missing, err := prepareProcessWorkspace(a, id, guestHome)
@@ -267,48 +257,46 @@ func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inlin
 	return argv, hooks, vars["session_uuid"]
 }
 
-// processSearchPath returns PATH from the login shell plus common user agent
-// bin folders (such as ~/.local/bin) used only on the trusted side to find the
-// agent binary; never passed into the sandbox.
-func processSearchPath(agent agents.Agent) string {
-	base := walledSearchPath()
-	home, _ := os.UserHomeDir()
-	var extras []string
-	if home != "" {
-		extras = append(extras, filepath.Join(home, ".local", "bin"))
-		if agent.Setup != nil {
-			for _, p := range agent.Setup.Paths {
-				dir := filepath.Dir(expandHome(p))
-				if dir != "" && dir != "." && !slices.Contains(extras, dir) {
-					extras = append(extras, dir)
-				}
-			}
+// resolveWalledCommand resolves the command to run inside a process or gVisor
+// wall. Known agents always come from their pinned, SHA-256-verified release in
+// the host's content-addressed artefact cache — never from ~/.local or host
+// PATH (decision 0061). Shells and custom commands resolve strictly against the
+// session's pinned image rootfs or guest paths.
+func resolveWalledCommand(a NewArgs, kind string, agent agents.Agent, known bool, arg0, rootfsDir string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
+	if len(a.Argv) == 0 && kind == "shell" {
+		mounts, pathDirs := mapCachedAgentMounts(CachedPinnedAgents(runtime.GOARCH))
+		return resolveSandboxShell(a.Shell, rootfsDir), mounts, pathDirs, nil
+	}
+	if len(a.Argv) == 0 && known {
+		actx, acancel := context.WithTimeout(context.Background(), pinnedAgentFetchTimeout)
+		pa, perr := EnsurePinnedAgent(actx, agent, runtime.GOARCH)
+		acancel()
+		if perr != nil {
+			return "", nil, nil, perr
 		}
+		g0, mounts, pathDirs := mapPinnedAgentMounts(pa, CachedPinnedAgents(runtime.GOARCH))
+		return g0, mounts, pathDirs, nil
 	}
-	if len(extras) == 0 {
-		return base
+	resolved, rerr := resolveWalledCustomCommand(arg0, rootfsDir)
+	if rerr != nil {
+		return "", nil, nil, rerr
 	}
-	if base == "" {
-		return strings.Join(extras, string(os.PathListSeparator))
-	}
-	return base + string(os.PathListSeparator) + strings.Join(extras, string(os.PathListSeparator))
+	mounts, pathDirs := mapCachedAgentMounts(CachedPinnedAgents(runtime.GOARCH))
+	return resolved, mounts, pathDirs, nil
 }
 
-func resolveAgentBinary(name, searchPath string, agent agents.Agent) (string, error) {
-	if p, err := lookPath(name, searchPath); err == nil {
-		return p, nil
+// resolveWalledCustomCommand resolves a user-supplied custom command (-- <cmd>)
+// strictly against the session's pinned image rootfs or explicit guest paths
+// (/work/..., /opt/agents/..., relative ./...). Host ~/.local, host /usr and
+// user PATH directories are never consulted (decision 0061).
+func resolveWalledCustomCommand(name, rootfsDir string) (string, error) {
+	if strings.HasPrefix(name, "./") || strings.HasPrefix(name, "/work/") || strings.HasPrefix(name, "/opt/agents/") {
+		return name, nil
 	}
-	if !strings.Contains(name, "/") && agent.Setup != nil {
-		for _, p := range agent.Setup.Paths {
-			cand := expandHome(p)
-			if filepath.Base(cand) == name {
-				if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
-					return cand, nil
-				}
-			}
-		}
+	if inImg, ok := resolveInRootfs(rootfsDir, name); ok {
+		return inImg, nil
 	}
-	return "", os.ErrNotExist
+	return "", UserError("agent_missing", name+" was not found in the session image", "Use a command in the session image, a path under /work, or a pinned --agent.")
 }
 
 // prepareProcessWorkspace resolves the host workspace directory and its guest
