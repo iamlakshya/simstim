@@ -151,6 +151,7 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 		hooks := newAutoPlaceHooks(cmd, oneMode, oneOpts, settings, rawSettings, req)
 		out, err := client.Place(cmd.Context(), hosts, req, hooks)
 		if err != nil {
+			err = adjustNewCountNoRoomHint(err, o.count, started, req.Need.MinLevel == api.LevelMicroVM || req.Need.MinLevel == "")
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -188,7 +189,11 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 		say(cmd, "Started %s/%s (%s, %s).\n", shown(r.host), shown(r.session.ID), shown(r.session.Name), shown(r.session.Agent))
 	}
 	if firstErr != nil {
-		return silentError{code: exitCode(describe(firstErr, cmd).kind)}
+		r := describe(firstErr, cmd)
+		if r.try != "" {
+			fmt.Fprintf(os.Stderr, "\nTry: %s\n", shown(r.try))
+		}
+		return silentError{code: exitCode(r.kind)}
 	}
 	return nil
 }

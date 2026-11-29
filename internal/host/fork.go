@@ -63,6 +63,12 @@ func Fork(a api.ForkArgs) (*api.ForkResult, error) {
 			return nil, err
 		}
 	}
+	if err := checkMemoryMax(a.MemoryMax); err != nil {
+		return nil, err
+	}
+	if err := checkCPUs(a.CPUs); err != nil {
+		return nil, err
+	}
 
 	unlock, err := lockSession(a.ID)
 	if err != nil {
@@ -97,7 +103,7 @@ func Fork(a api.ForkArgs) (*api.ForkResult, error) {
 	}
 
 	names := forkChildNames(parent.Name, strings.TrimSpace(a.Name), count)
-	items, admitted, firstAdmitErr := admitForkChildren(parent, names, childArgv, why)
+	items, admitted, firstAdmitErr := admitForkChildren(parent, names, childArgv, why, a.MemoryMax, a.CPUs)
 	if len(admitted) == 0 {
 		return nil, firstAdmitErr
 	}
@@ -127,21 +133,32 @@ type plannedForkChild struct {
 	manifest *Manifest
 }
 
-func admitForkChildren(parent *Manifest, names, childArgv []string, why string) ([]api.ForkItem, []plannedForkChild, error) {
+func admitForkChildren(parent *Manifest, names, childArgv []string, why string, memMax int64, cpus int) ([]api.ForkItem, []plannedForkChild, error) {
 	items := make([]api.ForkItem, len(names))
 	var admitted []plannedForkChild
 	var firstErr error
 	now := time.Now().UTC()
+	var sourceReclaimable int64
+	if countsTowardAdmission(parent, BootID(), now) {
+		sourceReclaimable = sandboxDeclaredMemory(parent)
+	}
 	for i, name := range names {
 		items[i] = api.ForkItem{Name: name}
 		child := cloneManifestForFork(parent, unusedID(), name, childArgv, why, now)
-		if aerr := admitSandbox(child); aerr != nil {
+		applyForkLimits(child, parent, memMax, cpus)
+		opts := admitOptions{
+			Verb:              "fork",
+			Count:             len(names),
+			Admitted:          len(admitted),
+			SourceReclaimable: sourceReclaimable,
+		}
+		if aerr := admitSandboxWith(child, opts); aerr != nil {
 			if firstErr == nil {
 				firstErr = aerr
 			}
 			items[i].Error = forkErrorFrom(aerr)
 			var pe *proto.Error
-			if errors.As(aerr, &pe) && pe.Code == "draining" {
+			if errors.As(aerr, &pe) && (pe.Code == "draining" || (pe.Code == api.CodeNoRoom && len(admitted) == 0)) {
 				for j := i + 1; j < len(names); j++ {
 					items[j] = api.ForkItem{Name: names[j], Error: forkErrorFrom(aerr)}
 				}

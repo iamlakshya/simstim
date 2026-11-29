@@ -1,6 +1,7 @@
 package host
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -118,10 +119,21 @@ func reservedSandboxFootprint(boot, excludeID string, now time.Time) (reserved i
 	return reserved, sandboxes
 }
 
+type admitOptions struct {
+	Verb              string
+	Count             int
+	Admitted          int
+	SourceReclaimable int64
+}
+
 // admitSandbox checks drain state and available session memory under place.lock
 // and writes m's manifest with limits.declared and state=starting as its
 // reservation before releasing the lock (isolation spec 14.10.3).
 func admitSandbox(m *Manifest) error {
+	return admitSandboxWith(m, admitOptions{Verb: "new", Count: 1})
+}
+
+func admitSandboxWith(m *Manifest, opts admitOptions) error {
 	unlock, err := lockPlace()
 	if err != nil {
 		return err
@@ -146,9 +158,25 @@ func admitSandbox(m *Manifest) error {
 		room := limit - reserved
 		if needed > room {
 			avail := max(room, 0)
-			return UserError("no_room",
+			microVM := isMicroVM(m)
+			hint := api.NoRoomHint(api.NoRoomHintOptions{
+				Verb:              opts.Verb,
+				Count:             opts.Count,
+				Started:           opts.Admitted,
+				Avail:             avail,
+				Needed:            needed,
+				MicroVM:           microVM,
+				SourceReclaimable: opts.SourceReclaimable,
+			})
+			e := UserError(api.CodeNoRoom,
 				fmt.Sprintf("this host has %s of room left for sessions, and %s needs %s", gibText(avail), m.Name, gibText(needed)),
-				"Stop a session you do not need, or fork with fewer copies.")
+				hint)
+			e.Data, _ = json.Marshal(api.NoRoomData{
+				Avail:   avail,
+				Needed:  needed,
+				MicroVM: microVM,
+			})
+			return e
 		}
 	}
 

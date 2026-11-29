@@ -2,11 +2,13 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"path"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -48,4 +50,79 @@ func reportErrorJSON(err error, cmd *cobra.Command) errorJSON {
 		Suggestions: r.suggestions,
 		Data:        data,
 	}
+}
+
+// adjustNewCountNoRoomHint applies the shared no_room Try: hint rules to a
+// `new --count` failure: when at least one session in the batch already
+// started, fewer copies is the fix; when zero sessions fit, fewer copies alone
+// cannot help, so suggest `--memory <what fits>` or stopping a session.
+func adjustNewCountNoRoomHint(err error, count, started int, microVM bool) error {
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != api.CodeNoRoom {
+		return err
+	}
+	avail, needed, isVM, hasAvail := extractNoRoomRoom(err, ue.Data, microVM)
+	if started > 0 && count > 1 {
+		cp := *ue
+		cp.Hint = api.NoRoomHint(api.NoRoomHintOptions{
+			Verb:    "new",
+			Count:   count,
+			Started: started,
+			Avail:   avail,
+			Needed:  needed,
+			MicroVM: isVM,
+		})
+		return &cp
+	}
+	if !hasAvail {
+		if strings.Contains(strings.ToLower(ue.Hint), "fewer copies") {
+			cp := *ue
+			cp.Hint = api.NoRoomHint(api.NoRoomHintOptions{
+				Verb:    "new",
+				Count:   count,
+				Started: 0,
+				Avail:   0,
+				MicroVM: isVM,
+			})
+			return &cp
+		}
+		return err
+	}
+	cp := *ue
+	cp.Hint = api.NoRoomHint(api.NoRoomHintOptions{
+		Verb:    "new",
+		Count:   count,
+		Started: 0,
+		Avail:   avail,
+		Needed:  needed,
+		MicroVM: isVM,
+	})
+	return &cp
+}
+
+func extractNoRoomRoom(err error, data json.RawMessage, defaultMicroVM bool) (avail, needed int64, microVM, hasAvail bool) {
+	if len(data) > 0 {
+		var raw struct {
+			Avail   *int64         `json:"avail"`
+			Needed  int64          `json:"needed"`
+			MicroVM *bool          `json:"microvm"`
+			Facts   *api.HostFacts `json:"facts"`
+		}
+		if json.Unmarshal(data, &raw) == nil {
+			isVM := defaultMicroVM
+			if raw.MicroVM != nil {
+				isVM = *raw.MicroVM
+			}
+			if raw.Avail != nil {
+				return *raw.Avail, raw.Needed, isVM, true
+			}
+			if raw.Facts != nil {
+				return raw.Facts.Room, raw.Needed, isVM || raw.Facts.Level == api.LevelMicroVM, true
+			}
+		}
+	}
+	if f, ok := client.ParseNoRoomFacts(err); ok {
+		return f.Room, 0, defaultMicroVM || f.Level == api.LevelMicroVM, true
+	}
+	return 0, 0, defaultMicroVM, false
 }

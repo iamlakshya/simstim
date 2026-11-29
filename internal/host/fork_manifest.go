@@ -73,6 +73,31 @@ func cloneManifestForFork(parent *Manifest, childID, childName string, childArgv
 	return m
 }
 
+// applyForkLimits applies optional --memory and --cpus overrides onto a forked
+// child manifest while defaulting omitted dimensions to the source session's
+// limits. An explicit positive memory override keeps the requested size so
+// admission refuses sizes that do not fit rather than shrinking them.
+func applyForkLimits(child, parent *Manifest, memMax int64, cpus int) {
+	child.Limits = parent.Limits
+	child.Limits.Declared = 0 // filled by admitSandbox
+	switch {
+	case memMax > 0:
+		child.Limits.MemoryAsked = memMax
+		child.Limits.MemoryMax = memMax
+	case memMax < 0:
+		child.Limits.MemoryAsked = 0
+		child.Limits.MemoryMax = resolveSessionLimits(0, 0, parent.Limits.DiskMax, parent.Agent.Kind, true).MemoryMax
+	}
+	switch {
+	case cpus > 0:
+		child.Limits.CPUsAsked = cpus
+		child.Limits.CPUs = cpus
+	case cpus < 0:
+		child.Limits.CPUsAsked = 0
+		child.Limits.CPUs = resolveSessionLimits(0, 0, parent.Limits.DiskMax, parent.Agent.Kind, true).CPUs
+	}
+}
+
 func cloneWallForFork(parent *Manifest, childID string, m *Manifest, now time.Time) {
 	w := cloneWallRecord(parent.Wall)
 	w.At = now

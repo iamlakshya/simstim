@@ -523,3 +523,58 @@ func TestRunAutoRetriesNoRoomPassesNeedAndWallGVisorOnMicroVMFloor(t *testing.T)
 		t.Errorf("run --host auto did not pass Need on NewArgs: %+v", got.Need)
 	}
 }
+
+func TestNewAutoCountNoRoomHintLogic(t *testing.T) {
+	const gib = int64(1 << 30)
+	_, tr := withFake(t, nil)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	h := client.Host{
+		Name:      "small",
+		WallFloor: api.LevelGVisor,
+		Machine:   &client.Machine{Provider: "fake", ID: "fake-small"},
+	}
+	if err := client.SaveHosts(context.Background(), []client.Host{h}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: Host has 1.5 GiB free, requesting 2 x 2 GiB (gvisor) -> zero fit,
+	// hint must suggest `new with --memory 768M` and NOT "fewer copies".
+	origFetch := autoFetchFacts
+	roomBytes := int64(1536 << 20)
+	autoFetchFacts = func(_ context.Context, pool []client.Host, _ time.Duration) map[string]client.FactsResult {
+		return map[string]client.FactsResult{
+			"small": {
+				Host: h, Awake: true, RTT: 2 * time.Millisecond,
+				Facts: &api.HostFacts{Arch: "amd64", Level: api.LevelGVisor, MemTotal: 4 * gib, Room: roomBytes, DiskFree: 40 * gib},
+			},
+		}
+	}
+	t.Cleanup(func() { autoFetchFacts = origFetch })
+
+	_, errOut, code := mainRun(t, "new", "auto", "--wall", "gvisor", "--memory", "2G", "--count", "2", "--", "sleep", "60")
+	if code == 0 {
+		t.Fatal("expected new auto --count 2 to fail with no_room when host has 1.5 GiB")
+	}
+	if !strings.Contains(errOut, "new with --memory 768M") || strings.Contains(strings.ToLower(errOut), "fewer copies") {
+		t.Fatalf("new auto --count 2 zero-fit stderr = %q, want 'new with --memory 768M' without 'fewer copies'", errOut)
+	}
+
+	// Case 2: Host fits 1 x 2 GiB (room = 2.5 GiB), second copy fails with
+	// no_room (in-flight placement consumed 2 GiB leaving 0.5 GiB) -> only
+	// count is the problem, hint must say "new with fewer copies".
+	roomBytes = 2560 << 20
+	tr.NewID = "auto2345"
+	tr.OnNew = nil
+	out, errOut, code := mainRun(t, "new", "auto", "--wall", "gvisor", "--memory", "2G", "--count", "2", "--", "sleep", "60")
+	if code == 0 {
+		t.Fatalf("expected partial failure on 2nd copy: out=%q err=%q", out, errOut)
+	}
+	if !strings.Contains(errOut, "Started small/auto2345") {
+		t.Errorf("partial stderr = %q, want Started small/auto2345", errOut)
+	}
+	if !strings.Contains(errOut, "Try: Stop a session you do not need, or new with fewer copies.") {
+		t.Errorf("partial stderr = %q, want 'Try: Stop a session you do not need, or new with fewer copies.'", errOut)
+	}
+}

@@ -856,8 +856,8 @@ Each of these flags has one meaning on every command that takes it. Helper funct
 | `--host <host>` | The host to act on. Under `policy`, the host layer. | `ls`, `agents install`, `agents login`, `setup`, `policy` |
 | `-d`, `--detach` | Starts without attaching. | `new`, `resume`, `fork` |
 | `--memory-max <size>` | Caps the memory of one session. | `new`, `resume` |
-| `--memory <size>` | The memory that a machine or a sandbox gets. | `host create`, `host join`, `new`, `resume`, `attach` (P1.14) |
-| `--cpus <n>` | The CPUs that a machine or a sandbox gets. | `host create`, `host join`, `new`, `resume`, `attach` (P1.14) |
+| `--memory <size>` | The memory that a machine or a sandbox gets. | `host create`, `host join`, `new`, `resume`, `attach` (P1.14), `fork` |
+| `--cpus <n>` | The CPUs that a machine or a sandbox gets. | `host create`, `host join`, `new`, `resume`, `attach` (P1.14), `fork` |
 | `--secret <NAME>` | Passes a secret from `[secrets]`. | `new`, `resume` |
 | `--for <time>` | How long it lasts. | `debug start`, `debug profile`, `policy allow` |
 | `--all` | Widens the command to every session. | `host restore`, `policy` |

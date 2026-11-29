@@ -6,10 +6,13 @@ Copy a walled session's workspace, agent state and conversation into one or more
 ```sh
 simstim fork my-server/auth-fix
 simstim fork my-server/auth-fix --name auth-alt --detach
+simstim fork my-server/auth-fix --memory 1G --cpus 2 --detach
 simstim fork my-server/auth-fix --count 3 --detach --json
 ```
 
 Without `--count`, `fork` attaches to the new session unless you pass `--detach`. With `--count <n>`, it starts `<n>` copies named `<name>-1` to `<name>-<n>` without attaching. Each forked session shows `forked from <parent>` in `ls`, `show` and the launcher.
+
+Children inherit the source session's memory and CPU limits by default. Pass `--memory <size>` (or `auto`) and `--cpus <n>` to give each forked child a different cap—for example, `--memory 1G` when forking on a smaller host.
 
 ## What is copied
 
@@ -36,6 +39,6 @@ Each child starts with the agent's `Fork` command from the [agent table](../refe
 
 ## Admission and secrets
 
-Every forked child goes through host memory admission under `place.lock`. If a child does not fit in the host's remaining memory for sessions, it fails with `no_room` rather than shrinking the sandbox. With `--count`, children that fit start while any remaining copies report `no_room`.
+Every forked child goes through host memory admission under `place.lock`. If a child does not fit in the host's remaining memory for sessions, it fails with `no_room` rather than shrinking the sandbox. When even one child does not fit, the `Try:` hint suggests `--memory` with the largest size that fits (or stopping a session when no room remains); when some copies fit and only `--count` is too high, it suggests fewer copies. With `--count`, children that fit start while any remaining copies report `no_room`.
 
 If the source session started with secrets that `hosts.toml` does not grant automatically to the host, pass `--secret <NAME>` to `fork` just as you would for [`resume`](restore-after-reboot.md).

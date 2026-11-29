@@ -10,13 +10,14 @@ Copy a walled session into one or more new sessions.
 simstim fork <host>/<session> [flags]
 ```
 
-Copies a walled session's files and agent state into one or more new independent sessions. While a running sandbox is copied, its writes pause briefly (cgroup freeze on process and gVisor walls, filesystem freeze on microvms) and resume once the copy finishes. Each child gets a new ID, a fresh CA and sentinels, an empty screen, its own git branch prefix and a forked agent conversation. Each child goes through host admission and fails with no_room if it does not fit. Without `--count`, fork attaches unless `--detach` is passed.
+Copies a walled session's files and agent state into one or more new independent sessions. While a running sandbox is copied, its writes pause briefly (cgroup freeze on process and gVisor walls, filesystem freeze on microvms) and resume once the copy finishes. Each child gets a new ID, a fresh CA and sentinels, an empty screen, its own git branch prefix and a forked agent conversation. Children inherit the source session's memory and CPU limits unless `--memory` or `--cpus` is passed. Each child goes through host admission and fails with no_room if it does not fit. Without `--count`, fork attaches unless `--detach` is passed.
 
 ## Examples
 
 ```sh
 simstim fork my-vps/auth-fix
 simstim fork my-vps/auth-fix --name auth-alt --detach
+simstim fork my-vps/auth-fix --memory 1G --cpus 2 --detach
 simstim fork my-vps/auth-fix --count 3 --detach --json
 ```
 
@@ -25,8 +26,10 @@ simstim fork my-vps/auth-fix --count 3 --detach --json
 | Flag | What it does |
 | --- | --- |
 | `--count <int>` | start this many forked copies, named &lt;name&gt;-1 to &lt;name&gt;-&lt;n&gt; (default: `1`) |
+| `--cpus <int>` | cap each forked session's CPUs (default: the source's limit) |
 | `--detach` | fork without attaching |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
+| `--memory <size>` | cap each forked session's memory: auto, or a size such as 1G (default: the source's limit) |
 | `-n`, `--name <string>` | a name (or base name with `--count`) for the forked session |
 | `--secret <strings>` | pass again a secret that the source session started with and that hosts.toml does not give its host (repeatable, or comma-separated) |
 

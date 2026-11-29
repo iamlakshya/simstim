@@ -350,6 +350,7 @@ func runNewCount(cmd *cobra.Command, conn *client.Conn, h client.Host, baseArgs 
 		a.Name = sessName
 		s, err := startFn(cmd, conn, h, a, prep)
 		if err != nil {
+			err = adjustNewCountNoRoomHint(err, o.count, started, a.Wall == api.LevelMicroVM)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -388,7 +389,11 @@ func runNewCount(cmd *cobra.Command, conn *client.Conn, h client.Host, baseArgs 
 		say(cmd, "Started %s/%s (%s, %s).\n", shown(h.Name), shown(r.session.ID), shown(r.session.Name), shown(r.session.Agent))
 	}
 	if firstErr != nil {
-		return silentError{code: exitCode(describe(firstErr, cmd).kind)}
+		r := describe(firstErr, cmd)
+		if r.try != "" {
+			fmt.Fprintf(os.Stderr, "\nTry: %s\n", shown(r.try))
+		}
+		return silentError{code: exitCode(r.kind)}
 	}
 	return nil
 }

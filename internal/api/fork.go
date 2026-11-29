@@ -11,6 +11,12 @@ type ForkArgs struct {
 	Count   int               `json:"count,omitempty"`
 	Name    string            `json:"name,omitempty"`
 	Secrets map[string]Secret `json:"secrets,omitempty"`
+	// MemoryMax caps each child's memory in bytes. 0 inherits the source
+	// session's limit; MemoryAuto (< 0) resets to the host/agent auto default.
+	MemoryMax int64 `json:"memory_max,omitempty"`
+	// CPUs caps each child's CPUs. 0 inherits the source session's limit;
+	// CPUsAuto (< 0) resets to the agent default.
+	CPUs int `json:"cpus,omitempty"`
 }
 
 // ForkError describes a per-child refusal or start failure during a multi-copy

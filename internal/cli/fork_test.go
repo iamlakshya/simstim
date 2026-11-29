@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/paths"
 )
 
 func captureStdoutFork(t *testing.T, fn func()) string {
@@ -78,6 +82,34 @@ func TestForkFlagValidation(t *testing.T) {
 		r := describe(err, root)
 		if r.kind != client.KindUsage {
 			t.Fatalf("got kind=%v (%q), want KindUsage", r.kind, r.msg)
+		}
+	})
+
+	t.Run("bad_memory_and_cpus_usage_errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			args []string
+		}{
+			{"memory_too_small", []string{"fork", "box/auth-fix", "--memory", "128M", "--detach"}},
+			{"memory_bad_unit", []string{"fork", "box/auth-fix", "--memory", "4", "--detach"}},
+			{"cpus_zero", []string{"fork", "box/auth-fix", "--cpus", "0", "--detach"}},
+			{"cpus_negative", []string{"fork", "box/auth-fix", "--cpus", "-1", "--detach"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := Root()
+				var out, errBuf bytes.Buffer
+				root.SetOut(&out)
+				root.SetErr(&errBuf)
+				root.SetArgs(tc.args)
+				err := root.Execute()
+				if err == nil {
+					t.Fatalf("expected error for %v", tc.args)
+				}
+				r := describe(err, root)
+				if r.kind != client.KindUsage {
+					t.Fatalf("args %v: got code=%q kind=%v (%q), want KindUsage", tc.args, r.code, r.kind, r.msg)
+				}
+			})
 		}
 	})
 }
@@ -201,5 +233,92 @@ func TestForkedFromShownInShowAndLS(t *testing.T) {
 	desc := describeSession("box", s)
 	if !strings.Contains(desc, "Forked from") || !strings.Contains(desc, "auth-fix") {
 		t.Fatalf("describeSession missing Forked from:\n%s", desc)
+	}
+}
+
+func TestForkTextPartialPrintsTryHint(t *testing.T) {
+	h := client.Host{Name: "box"}
+	now := time.Now().UTC()
+	s1 := client.Session{
+		ID: "abcd2345", Name: "auth-1", Agent: "shell", Cwd: "/work",
+		State: api.StateWorking, CreatedAt: now, Since: now, Alive: true,
+		ForkOf: "src12345", ForkOfName: "auth-fix",
+		Wall: &api.WallInfo{Level: api.LevelProcess, Driver: "process"},
+	}
+	res := &client.ForkResult{
+		Source: "src12345", SourceName: "auth-fix",
+		Children: []client.ForkItem{
+			{Name: "auth-1", Session: &s1},
+			{Name: "auth-2", Error: &client.ForkError{
+				Code:    api.CodeNoRoom,
+				Message: "this host has 0.0 GiB of room left for sessions, and auth-2 needs 2.8 GiB",
+				Hint:    "Stop a session you do not need, or fork with fewer copies.",
+			}},
+		},
+	}
+	cmd := forkCmd()
+	var runErr error
+	out, errOut := captureOutput(t, func() {
+		runErr = finishFork(cmd, h, res, forkOpts{count: 2, countMode: true, detach: true, asJSON: false})
+	})
+	if runErr == nil {
+		t.Fatal("expected non-zero exit error on partial fork failure")
+	}
+	if !strings.Contains(errOut, "Forked box/abcd2345") {
+		t.Errorf("stderr = %q, want Forked line", errOut)
+	}
+	if out != "" {
+		t.Errorf("stdout = %q, want empty", out)
+	}
+	if !strings.Contains(errOut, "Failed auth-2 on box:") || !strings.Contains(errOut, "Try: Stop a session you do not need, or fork with fewer copies.") {
+		t.Errorf("stderr = %q, want Failed line and Try: hint", errOut)
+	}
+}
+
+func TestForkMemoryAndCPUsForwardOverBridge(t *testing.T) {
+	newTestHost(t)
+	t.Setenv("NO_COLOR", "1")
+
+	now := time.Now().UTC()
+	parentID := "fsrc2345"
+	parentWork := paths.WorkDir(parentID)
+	if err := paths.EnsurePrivateDir(parentWork); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parentWork, "hello.txt"), []byte("hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Use a stopped walled session whose default limit is huge (64 GiB) so we
+	// can verify --memory 512M --cpus 1 overrides it on the host and persists
+	// into the child manifest (even when the test host doesn't run a real
+	// supervisor, fork's admission check executes before supervisor launch).
+	parent := &host.Manifest{
+		Schema: 1, ID: parentID, Name: "big-src", CreatedAt: now, UpdatedAt: now,
+		Cwd:    "/work",
+		Env:    []string{brand.Env("SESSION") + "=" + parentID, brand.Env("SANDBOX") + "=big-src"},
+		Limits: host.Limits{MemoryMax: 64 << 30, CPUs: 8},
+		Status: host.Status{State: host.StateStopped, Since: now},
+		Agent:  host.AgentInfo{Kind: "shell", Argv: []string{"/bin/sh", "-c", "sleep 60"}},
+		Wall: &host.WallRecord{
+			Level:          api.LevelProcess,
+			Driver:         "process",
+			WorkspaceHost:  parentWork,
+			WorkspaceGuest: "/work",
+			Preset:         "balanced",
+		},
+	}
+	if err := parent.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Forking with 1024 TiB must fail at admission with no_room and a
+	// `fork with --memory <what fits>` hint (never "fewer copies"), proving
+	// --memory reached host.Fork over the bridge and was not shrunk.
+	_, errOut, code := mainRun(t, "fork", "box/big-src", "--memory", "1024T", "--cpus", "2", "--detach")
+	if code == 0 {
+		t.Fatal("expected fork --memory 1024T to fail admission with no_room")
+	}
+	if !strings.Contains(errOut, "fork with --memory ") || strings.Contains(strings.ToLower(errOut), "fewer copies") {
+		t.Fatalf("fork --memory 1024T stderr = %q, want 'fork with --memory <fit>' without 'fewer copies'", errOut)
 	}
 }

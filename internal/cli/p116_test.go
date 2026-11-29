@@ -224,10 +224,83 @@ func TestNewCountJSONAndPartialRefusal(t *testing.T) {
 	if !ok || errEntry["name"] != "batch-3" || errObj["code"] != "no_room" || errObj["exit"] != float64(5) {
 		t.Fatalf("partial[2] = %v, want name=batch-3 with error.code=no_room exit=5", errEntry)
 	}
+	if tryStr, _ := errObj["try"].(string); !strings.Contains(tryStr, "new with fewer copies") {
+		t.Errorf("partial[2].error.try = %q, want 'new with fewer copies'", tryStr)
+	}
 	for _, idx := range []int{0, 1, 3} {
 		if partial[idx]["id"] == "" || partial[idx]["error"] != nil {
 			t.Errorf("partial[%d] = %v, want started session", idx, partial[idx])
 		}
+	}
+
+	// Zero sessions fit with NoRoomData{Avail: 1.5 GiB}: --count 2 suggests
+	// `new with --memory 768M` and must NOT suggest "fewer copies".
+	const mib int64 = 1 << 20
+	noRoom15, _ := json.Marshal(api.NoRoomData{Avail: 1536 * mib, Needed: 2048 * mib})
+	startCountSession = func(_ *cobra.Command, _ *client.Conn, _ client.Host, a client.NewArgs, _ *preparedNewP114) (*client.Session, error) {
+		return nil, &client.UserError{
+			Msg:  "this host has 1.5 GiB of room left for sessions, and " + a.Name + " needs 2.0 GiB",
+			Hint: "Stop a session you do not need, or fork with fewer copies.",
+			Code: api.CodeNoRoom,
+			Kind: client.KindFailed,
+			Data: noRoom15,
+		}
+	}
+	out, errOut, code = mainRun(t, "new", "box", "--wall", "none", "--downgrade", "--name", "zero", "--count", "2", "--", "sleep", "60")
+	if code == 0 || !strings.Contains(errOut, "new with --memory 768M") || strings.Contains(strings.ToLower(errOut), "fewer copies") {
+		t.Fatalf("zero-fit 1.5G --count 2: code=%d out=%q err=%q, want 'new with --memory 768M' without 'fewer copies'", code, out, errOut)
+	}
+
+	// Zero sessions fit with NoRoomData{Avail: 400 MiB}: --count 2 suggests
+	// `new with --memory 400M and fewer copies`.
+	noRoom400, _ := json.Marshal(api.NoRoomData{Avail: 400 * mib, Needed: 2048 * mib})
+	startCountSession = func(_ *cobra.Command, _ *client.Conn, _ client.Host, a client.NewArgs, _ *preparedNewP114) (*client.Session, error) {
+		return nil, &client.UserError{
+			Msg:  "this host has 0.4 GiB of room left for sessions, and " + a.Name + " needs 2.0 GiB",
+			Hint: "Stop a session you do not need.",
+			Code: api.CodeNoRoom,
+			Kind: client.KindFailed,
+			Data: noRoom400,
+		}
+	}
+	out, errOut, code = mainRun(t, "new", "box", "--wall", "none", "--downgrade", "--name", "small", "--count", "2", "--", "sleep", "60")
+	if code == 0 || !strings.Contains(errOut, "new with --memory 400M and fewer copies") {
+		t.Fatalf("zero-fit 400M --count 2: code=%d out=%q err=%q, want 'new with --memory 400M and fewer copies'", code, out, errOut)
+	}
+
+	// Zero sessions fit with NoRoomData{Avail: 0}: must NOT suggest "fewer copies".
+	noRoomZero, _ := json.Marshal(api.NoRoomData{Avail: 0, Needed: 2048 * mib})
+	startCountSession = func(_ *cobra.Command, _ *client.Conn, _ client.Host, a client.NewArgs, _ *preparedNewP114) (*client.Session, error) {
+		return nil, &client.UserError{
+			Msg:  "this host has 0.0 GiB of room left for sessions, and " + a.Name + " needs 2.0 GiB",
+			Hint: "Stop a session you do not need, or fork with fewer copies.",
+			Code: api.CodeNoRoom,
+			Kind: client.KindFailed,
+			Data: noRoomZero,
+		}
+	}
+	out, errOut, code = mainRun(t, "new", "box", "--wall", "none", "--downgrade", "--name", "full", "--count", "2", "--", "sleep", "60")
+	if code == 0 || !strings.Contains(errOut, "Stop a session you do not need.") || strings.Contains(strings.ToLower(errOut), "fewer copies") {
+		t.Fatalf("zero-fit 0G --count 2: code=%d out=%q err=%q, want stop hint without 'fewer copies'", code, out, errOut)
+	}
+
+	// Partial text output also prints the Try: hint to stderr.
+	var textCalls atomic.Int32
+	startCountSession = func(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs, prep *preparedNewP114) (*client.Session, error) {
+		if textCalls.Add(1) == 2 {
+			return nil, &client.UserError{
+				Msg:  "this host has 0.0 GiB of room left for sessions, and " + a.Name + " needs 2.0 GiB",
+				Hint: "Stop a session you do not need.",
+				Code: api.CodeNoRoom,
+				Kind: client.KindFailed,
+				Data: noRoomZero,
+			}
+		}
+		return startNewWithP114(cmd, conn, h, a, prep)
+	}
+	out, errOut, code = mainRun(t, "new", "box", "--wall", "none", "--downgrade", "--name", "part", "--count", "2", "--", "sleep", "60")
+	if code == 0 || !strings.Contains(errOut, "Started box/") || !strings.Contains(errOut, "Try: Stop a session you do not need, or new with fewer copies.") {
+		t.Fatalf("partial text --count 2: code=%d out=%q err=%q, want Started + Try: fewer copies", code, out, errOut)
 	}
 
 	// Invalid --count fails with exit code 2.

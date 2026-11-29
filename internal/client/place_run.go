@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -363,10 +364,28 @@ func noPoolHostError(need api.Need, rejected []Candidate, s Settings, allowWake 
 	if need.Memory > 0 {
 		sizePart = FormatGiBCompact(need.Memory) + " "
 	}
-	return &UserError{
+	ue := &UserError{
 		Msg:  fmt.Sprintf("no host in the pool can take a %s%s sandbox", sizePart, lvl),
 		Hint: brand.Name + " new auto --dry-run",
 		Code: api.CodeNoRoom,
 		Kind: KindFailed,
 	}
+	var maxRoom int64
+	sawRoomReject := false
+	for _, r := range rejected {
+		if strings.HasPrefix(r.Reason, "only ") && strings.Contains(r.Reason, " free, need ") && !strings.Contains(r.Reason, "disk free") {
+			sawRoomReject = true
+			if r.EffectiveRoom > maxRoom {
+				maxRoom = r.EffectiveRoom
+			}
+		}
+	}
+	if sawRoomReject {
+		ue.Data, _ = json.Marshal(api.NoRoomData{
+			Avail:   maxRoom,
+			Needed:  need.Memory,
+			MicroVM: lvl == api.LevelMicroVM,
+		})
+	}
+	return ue
 }

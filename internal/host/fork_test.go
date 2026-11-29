@@ -749,3 +749,204 @@ func TestForkClonesPolicyLayersExcludesOnceAndExpired(t *testing.T) {
 		t.Fatalf("child session layer lost active timed grant future.timed.example: %+v", child.Layers)
 	}
 }
+
+func TestForkMemoryCPUsOverridesAndNoRoomHints(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(t.TempDir(), "data"))
+
+	const (
+		mib      int64 = 1 << 20
+		gib      int64 = 1 << 30
+		hostACap int64 = 2979004416 // ~2.774 GiB session cap on host-a
+	)
+
+	origLimit := admitMemoryLimit
+	admitMemoryLimit = func() int64 { return hostACap }
+	t.Cleanup(func() { admitMemoryLimit = origLimit })
+
+	origSup := startSupervisor
+	startSupervisor = func(m *Manifest) error {
+		m.Run.HolderPID = os.Getpid()
+		m.Run.AgentPID = os.Getpid()
+		m.Status = Status{State: StateWorking, Since: time.Now().UTC(), Source: "start"}
+		return m.Save()
+	}
+	t.Cleanup(func() { startSupervisor = origSup })
+
+	now := time.Now().UTC()
+	boot := BootID()
+	makeParent := func(id, name string, memMax int64, cpus int, state string) *Manifest {
+		t.Helper()
+		work := paths.WorkDir(id)
+		if err := paths.EnsurePrivateDir(work); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(work, "work.txt"), []byte("from-"+name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m := &Manifest{
+			Schema: 1, ID: id, Name: name, CreatedAt: now, UpdatedAt: now,
+			Cwd:    "/work",
+			Env:    []string{brand.Env("SESSION") + "=" + id, brand.Env("SANDBOX") + "=" + name},
+			Limits: Limits{MemoryMax: memMax, CPUs: cpus},
+			Run:    Runtime{BootID: boot},
+			Status: Status{State: state, Since: now},
+			Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh", "-c", "sleep 60"}},
+			Wall: &WallRecord{
+				Level:          api.LevelProcess,
+				Driver:         "process",
+				WorkspaceHost:  work,
+				WorkspaceGuest: "/work",
+				Preset:         "balanced",
+			},
+		}
+		if state == StateWorking {
+			m.Run.Unit = UnitName(id)
+		}
+		if err := m.Save(); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	// 1. Validation rejects memory < 256M and CPUs < -1.
+	parentStopped := makeParent("stpa2345", "default-src", hostACap, 2, StateStopped)
+	if _, err := Fork(api.ForkArgs{ID: parentStopped.ID, MemoryMax: 128 * mib}); err == nil {
+		t.Fatal("expected error for MemoryMax < 256M")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "memory_max" {
+			t.Fatalf("small MemoryMax err = %v, want memory_max", err)
+		}
+	}
+	if _, err := Fork(api.ForkArgs{ID: parentStopped.ID, CPUs: -2}); err == nil {
+		t.Fatal("expected error for CPUs < -1")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "bad_cpus" {
+			t.Fatalf("bad CPUs err = %v, want bad_cpus", err)
+		}
+	}
+
+	// 2. Oversized --memory is refused with no_room (never silently shrunk),
+	//    and suggests --memory <what fits> rather than fewer copies.
+	if _, err := Fork(api.ForkArgs{ID: parentStopped.ID, MemoryMax: 4 * gib}); err == nil {
+		t.Fatal("expected no_room for 4G fork on 2.8 GiB host")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
+			t.Fatalf("oversized fork err = %v, want no_room", err)
+		}
+		if !strings.Contains(pe.Hint, "fork with --memory 2.7G") || strings.Contains(strings.ToLower(pe.Hint), "fewer copies") {
+			t.Errorf("oversized fork hint = %q, want 'fork with --memory 2.7G' without 'fewer copies'", pe.Hint)
+		}
+	}
+
+	// 3. Stopped default-limit session (2.8 GiB, 2 CPUs) forked with --count 2
+	//    and --memory 1G --cpus 1 fits BOTH children with overridden limits.
+	res, err := Fork(api.ForkArgs{ID: parentStopped.ID, Count: 2, Name: "fit", MemoryMax: 1 * gib, CPUs: 1})
+	if err != nil {
+		t.Fatalf("Fork(--count 2 --memory 1G --cpus 1): %v", err)
+	}
+	if len(res.Children) != 2 || res.Children[0].Session == nil || res.Children[1].Session == nil {
+		t.Fatalf("unexpected children: %+v", res.Children)
+	}
+	for i, ch := range res.Children {
+		cm, err := LoadManifest(ch.Session.ID)
+		if err != nil {
+			t.Fatalf("load child %d: %v", i, err)
+		}
+		if cm.Limits.MemoryMax != 1*gib || cm.Limits.MemoryAsked != 1*gib || cm.Limits.Declared != 1*gib {
+			t.Errorf("child %d memory limits = %+v, want 1 GiB", i, cm.Limits)
+		}
+		if cm.Limits.CPUs != 1 || cm.Limits.CPUsAsked != 1 {
+			t.Errorf("child %d CPU limits = %+v, want 1", i, cm.Limits)
+		}
+		// Clean up admitted children so later subcases start with an empty host.
+		_ = removeSessionDir(paths.SessionDir(ch.Session.ID))
+	}
+
+	// 4. Stopped default-limit session forked with --count 2 (no --memory)
+	//    inherits 2.8 GiB: child 1 fits, child 2 fails with no_room and says
+	//    "fewer copies" because only the count is the problem.
+	origUnitExists := unitCgroupExists
+	activeUnits := map[string]bool{}
+	unitCgroupExists = func(u string) bool { return activeUnits[u] }
+	t.Cleanup(func() { unitCgroupExists = origUnitExists })
+
+	res2, err := Fork(api.ForkArgs{ID: parentStopped.ID, Count: 2, Name: "def"})
+	if err != nil {
+		t.Fatalf("Fork(--count 2 default): %v", err)
+	}
+	if res2.Children[0].Session == nil || res2.Children[1].Error == nil || res2.Children[1].Error.Code != api.CodeNoRoom {
+		t.Fatalf("default --count 2 = %+v, want child 0 started and child 1 no_room", res2.Children)
+	}
+	if !strings.Contains(res2.Children[1].Error.Hint, "fork with fewer copies") {
+		t.Errorf("partial no_room hint = %q, want 'fork with fewer copies'", res2.Children[1].Error.Hint)
+	}
+	if cm, err := LoadManifest(res2.Children[0].Session.ID); err != nil || cm.Limits.MemoryMax != hostACap || cm.Limits.CPUs != 2 {
+		t.Errorf("default child did not inherit source limits: manifest=%+v err=%v", cm, err)
+	}
+	_ = removeSessionDir(paths.SessionDir(res2.Children[0].Session.ID))
+
+	// 5. Running default-limit session reserves all 2.8 GiB (0.0 GiB left):
+	//    fork --count 2 fails on child 1 and must NOT suggest "fewer copies".
+	runDef := makeParent("rund2345", "forksrc", hostACap, 2, StateWorking)
+	activeUnits[runDef.Run.Unit] = true
+	if _, err := Fork(api.ForkArgs{ID: runDef.ID, Count: 2}); err == nil {
+		t.Fatal("expected no_room when running default-limit session fills host")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
+			t.Fatalf("running default fork err = %v, want no_room", err)
+		}
+		if strings.Contains(strings.ToLower(pe.Hint), "fewer copies") {
+			t.Errorf("0-room fork hint must not mention fewer copies: %q", pe.Hint)
+		}
+		if !strings.Contains(pe.Hint, "fork with --memory 1.3G") {
+			t.Errorf("0-room running default fork hint = %q, want 'fork with --memory 1.3G'", pe.Hint)
+		}
+	}
+	delete(activeUnits, runDef.Run.Unit)
+	_ = removeSessionDir(paths.SessionDir(runDef.ID))
+
+	// 6. Running 1.5 GiB session leaves ~1.274 GiB: default fork fails on child 1
+	//    with `fork with --memory 1.2G` (no "fewer copies"), and --memory 1G fits!
+	run15 := makeParent("runf2345", "medsrc", 1536*mib, 2, StateWorking)
+	activeUnits[run15.Run.Unit] = true
+	if _, err := Fork(api.ForkArgs{ID: run15.ID, Count: 1}); err == nil {
+		t.Fatal("expected no_room when 1.5G child exceeds 1.274G room")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
+			t.Fatalf("1.5G fork err = %v, want no_room", err)
+		}
+		if !strings.Contains(pe.Hint, "fork with --memory 1.2G") || strings.Contains(strings.ToLower(pe.Hint), "fewer copies") {
+			t.Errorf("1.5G fork hint = %q, want 'fork with --memory 1.2G' without 'fewer copies'", pe.Hint)
+		}
+	}
+	res3, err := Fork(api.ForkArgs{ID: run15.ID, Count: 1, Name: "smaller", MemoryMax: 1 * gib, CPUs: 1})
+	if err != nil {
+		t.Fatalf("Fork(running 1.5G with --memory 1G): %v", err)
+	}
+	if len(res3.Children) != 1 || res3.Children[0].Session == nil {
+		t.Fatalf("smaller fork children = %+v, want 1 started child", res3.Children)
+	}
+	if cm, err := LoadManifest(res3.Children[0].Session.ID); err != nil || cm.Limits.MemoryMax != 1*gib || cm.Limits.CPUs != 1 {
+		t.Errorf("smaller child limits = %+v err=%v, want 1 GiB / 1 CPU", cm, err)
+	}
+	_ = removeSessionDir(paths.SessionDir(res3.Children[0].Session.ID))
+	delete(activeUnits, run15.Run.Unit)
+	_ = removeSessionDir(paths.SessionDir(run15.ID))
+
+	// 7. applyForkLimits with MemoryAuto resets MemoryAsked and uses auto default.
+	autoParent := makeParent("auto2345", "custom-src", 1*gib, 1, StateStopped)
+	autoParent.Limits.MemoryAsked = 1 * gib
+	autoParent.Limits.CPUsAsked = 1
+	childAuto := cloneManifestForFork(autoParent, "autc2345", "auto-child", []string{"/bin/sh"}, "test", now)
+	applyForkLimits(childAuto, autoParent, api.MemoryAuto, api.CPUsAuto)
+	if childAuto.Limits.MemoryAsked != 0 || childAuto.Limits.CPUsAsked != 0 || childAuto.Limits.CPUs != 2 {
+		t.Errorf("MemoryAuto/CPUsAuto child limits = %+v, want asked=0 and default CPUs=2", childAuto.Limits)
+	}
+}
