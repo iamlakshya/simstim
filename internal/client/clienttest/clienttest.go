@@ -67,6 +67,8 @@ type Transport struct {
 	OnRequest func(op string)
 	// OnNew, if set, gets each decoded "new" request before the bridge answers it.
 	OnNew func(api.NewArgs)
+	// OnDrain, if set, gets each decoded "host.drain" request before the bridge answers it.
+	OnDrain func(api.DrainArgs)
 	// Fixes is what doctor.fix lists, and applies as done.
 	Fixes []api.Fix
 	// NewID, if set, is the session ID that "new" returns instead of "fake2".
@@ -221,6 +223,11 @@ func (t *Transport) answer(req proto.Request) proto.Response {
 		_ = json.Unmarshal(req.Args, &a)
 		t.OnNew(a)
 	}
+	if req.Op == api.OpHostDrain && t.OnDrain != nil {
+		var a api.DrainArgs
+		_ = json.Unmarshal(req.Args, &a)
+		t.OnDrain(a)
+	}
 	t.mu.Lock()
 	fail := t.fail[req.Op]
 	t.mu.Unlock()
@@ -258,6 +265,15 @@ func (t *Transport) answer(req proto.Request) proto.Response {
 			fixes[i].Done = a.Apply
 		}
 		v = fixes
+	case api.OpHostDrain:
+		var a api.DrainArgs
+		_ = json.Unmarshal(req.Args, &a)
+		res := api.DrainResult{Draining: a.On, Reason: a.Reason}
+		if a.On {
+			now := time.Now().UTC()
+			res.Since = &now
+		}
+		v = res
 	case "new":
 		// A session that runs nothing: the fake only says that it started.
 		var a api.NewArgs

@@ -27,6 +27,7 @@ var (
 		{api.LevelMicroVM, "Hardware-virtualised microVM wall"},
 	}
 	hostSetKeys = []compItem{
+		{"drain=", "Drain the host (drain=<reason> or drain=off)"},
 		{"floor=", "Weakest sandbox level for new sessions"},
 		{"idle=", "Idle stop time for a created host"},
 		{"label.", "Host label (label.<key>=<value>)"},

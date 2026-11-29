@@ -132,6 +132,7 @@ func TestGoldenCompletion(t *testing.T) {
 		{"setup --agents after comma", []string{"setup", "--agents", "claude,"}},
 		{"host set keys", []string{"host", "set", "atlas", ""}},
 		{"host set key prefix", []string{"host", "set", "atlas", "f"}},
+		{"host set drain value", []string{"host", "set", "atlas", "drain="}},
 		{"host set idle value", []string{"host", "set", "atlas", "idle="}},
 		{"host set floor value", []string{"host", "set", "atlas", "floor="}},
 		{"host set trusted value", []string{"host", "set", "atlas", "trusted="}},

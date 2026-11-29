@@ -224,6 +224,10 @@ func PlaceLock() string { return filepath.Join(StateDir(), "place.lock") }
 // DrainFile is the host drain mark file (isolation spec 14.5, 14.11.3, 14.12).
 func DrainFile() string { return filepath.Join(StateDir(), "drain.json") }
 
+// DrainLog records every host drain and undrain transition as JSON lines
+// (isolation spec 14.11.3, 14.16).
+func DrainLog() string { return filepath.Join(StateDir(), "drain.log") }
+
 // FootprintFile is the host footprint ledger recording changes outside the
 // helper's own folders (isolation spec 14.5, 14.12).
 func FootprintFile() string { return filepath.Join(StateDir(), "footprint.json") }

@@ -72,10 +72,11 @@ func Doctor() HostInfo {
 	}
 	info.AgentVersions = AgentVersions(bins, login)
 	sd := SystemdUser()
+	linger := false
 	info.Checks = append(info.Checks, Check{Name: "systemd user manager", OK: sd,
 		Detail: map[bool]string{true: "sessions run as user services with memory caps", false: "sessions run as detached processes without memory caps"}[sd]})
 	if sd {
-		linger := lingerOn()
+		linger = lingerOn()
 		info.Checks = append(info.Checks, Check{Name: "linger", OK: linger,
 			Detail: map[bool]string{true: "sessions survive logout", false: "sessions stop when your last login ends"}[linger],
 			Fix:    "loginctl enable-linger $USER"})
@@ -101,6 +102,9 @@ func Doctor() HostInfo {
 	info.KernelBugs = kbResults
 	info.Checks = append(info.Checks, RuntimePinChecks(time.Now())...)
 	info.Walls = wall.ToAPIProbes(wall.ProbeAll(context.Background()))
+	info.HostTime = time.Now().UTC()
+	info.Drain = CurrentDrain()
+	info.Health = CollectHealthWith(sd, linger)
 	return info
 }
 

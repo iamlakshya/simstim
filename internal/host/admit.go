@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
@@ -133,7 +134,7 @@ func admitSandbox(m *Manifest) error {
 				"Wait for the purge to finish.")
 		}
 		return UserError("draining", fmt.Sprintf("this host is draining (%s), so it takes no new sandboxes", dm.Reason),
-			"Undrain the host or pick another host.")
+			brand.Name+" host set <host> drain=off, or pick another host")
 	}
 
 	now := time.Now().UTC()

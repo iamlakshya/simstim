@@ -25,6 +25,7 @@ class Ctx:
 
 def run(c):
     forwarding(c)
+    drain(c)
 
 
 def ssh_version():
@@ -268,3 +269,96 @@ def cleanup(c, h, tmp, envx, name, sid, agent, tried):
     which = "%s/%s" % (c.HOST, sid) if sid else "%s/<its ID from: %s ls --host %s>" % (c.HOST, c.cli, c.HOST)
     print("  %s may still be on %s. Check, and delete it with: %s kill %s. The throwaway config is kept in %s."
           % (name, c.HOST, c.cli, which, tmp))
+
+
+def parse_drain_log(text):
+    """Parses JSON lines from drain.log, ignoring blank or malformed lines."""
+    entries = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            entries.append(obj)
+    return entries
+
+
+def drain(c):
+    """End-to-end check of host drain (isolation spec 14.11.3, 14.16 test 6):
+    while drained, a new walled start gets draining; undraining clears the
+    mark; the host's drain log records both changes."""
+    envx = dict(os.environ, **c.env)
+    reason = "e2e-drain-" + secrets.token_hex(4)
+    name = "e2e-drained-" + secrets.token_hex(4)
+    sid = None
+    drained = False
+    try:
+        try:
+            code, out, err = run_cmd([c.cli, "host", "set", c.HOST, "drain=" + reason], envx, 60)
+        except subprocess.TimeoutExpired:
+            c.ok(False, "drain: host set drain=%s took more than 60 s" % reason)
+            return
+        combined = (out + err).strip()
+        if code != 0 and "too old for host drain" in combined:
+            print("SKIP drain: helper on %s does not support host.drain yet" % c.HOST)
+            return
+        if not c.ok(code == 0, "drain: host set %s drain=%s (%s)" % (c.HOST, reason, last_line(combined))):
+            return
+        drained = True
+
+        # While drained, a new walled sandbox start must fail with "draining".
+        try:
+            code, out, err = run_cmd([c.cli, "new", c.HOST, "--wall", "process", "--name", name, "--detach",
+                                      "--", "/bin/sh", "-c", "sleep 60"], envx, 60)
+        except subprocess.TimeoutExpired:
+            c.ok(False, "drain: new while drained took more than 60 s")
+            return
+        new_out = (out + err).strip()
+        m = re.search(r"Started [^/]+/(\w+)", out)
+        if m:
+            sid = m.group(1)
+        c.ok(code != 0 and "draining" in new_out.lower(),
+             "drain: new walled start fails with draining while drained (exit %d: %s)" % (code, last_line(new_out)))
+
+        # host doctor --json reports the drain health item as blocks_new.
+        try:
+            dcode, dout, derr = run_cmd([c.cli, "host", "doctor", c.HOST, "--json"], envx, 60)
+        except subprocess.TimeoutExpired:
+            c.ok(False, "drain: host doctor --json took more than 60 s")
+            return
+        has_drain_health = False
+        if dcode == 0:
+            try:
+                doc = json.loads(dout)
+                has_drain_health = any(
+                    isinstance(it, dict) and it.get("id") == "drain" and it.get("severity") == "blocks_new"
+                    for it in (doc.get("health") or [])
+                )
+            except ValueError:
+                has_drain_health = False
+        c.ok(dcode == 0 and has_drain_health,
+             "drain: host doctor --json reports drain blocks_new health item (exit %d: %s)" % (dcode, last_line(derr)))
+    finally:
+        if sid:
+            delete_session(c, envx, name, sid)
+        if drained:
+            try:
+                ucode, uout, uerr = run_cmd([c.cli, "host", "set", c.HOST, "drain=off"], envx, 60)
+            except subprocess.TimeoutExpired:
+                c.ok(False, "drain: host set drain=off took more than 60 s")
+                return
+            c.ok(ucode == 0, "drain: host set %s drain=off clears the drain mark (%s)" % (c.HOST, last_line(uout + uerr)))
+            try:
+                log_raw = c.host_ssh("cat ~/.local/state/%s/drain.log" % c.NAME).stdout.decode(errors="replace")
+            except subprocess.CalledProcessError as e:
+                c.ok(False, "drain: could not read drain.log on %s (%s)" % (c.HOST, e))
+                return
+            entries = parse_drain_log(log_raw)
+            saw_drain = any(e.get("action") == "drain" and e.get("reason") == reason for e in entries)
+            saw_undrain = any(e.get("action") == "undrain" and e.get("previous_reason") == reason for e in entries)
+            c.ok(saw_drain and saw_undrain,
+                 "drain: drain.log records both drain and undrain for %s (drain=%s undrain=%s)" % (reason, saw_drain, saw_undrain))

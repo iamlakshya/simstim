@@ -101,7 +101,45 @@ func recordRuntimeLabel(label, release string, installed, labelItems []api.Runti
 			items = append(items, it)
 		}
 	}
+	items = mergeExistingRuntimeLabelItems(label, items)
 	return writeStoredRuntimeLabel(label, release, items)
+}
+
+// mergeExistingRuntimeLabelItems preserves any valid, still-present artefacts
+// from an existing receipt for label so a single-wall update cannot drop the
+// other wall's digests from the shared runtime label receipt.
+func mergeExistingRuntimeLabelItems(label string, incoming []api.RuntimeAsset) []api.RuntimeAsset {
+	seen := make(map[string]bool, len(incoming))
+	out := make([]api.RuntimeAsset, 0, len(incoming))
+	for _, it := range incoming {
+		sha := strings.ToLower(strings.TrimSpace(it.SHA256))
+		if sha == "" || seen[sha] {
+			continue
+		}
+		seen[sha] = true
+		out = append(out, it)
+	}
+	raw, err := os.ReadFile(paths.RuntimeLabelFile(label))
+	if err != nil {
+		return out
+	}
+	var prev api.StoredRuntimeLabel
+	if json.Unmarshal(raw, &prev) != nil {
+		return out
+	}
+	for _, rawIt := range prev.Items {
+		it, err := validateRuntimeAsset(rawIt, false)
+		if err != nil || seen[it.SHA256] {
+			continue
+		}
+		fi, err := os.Lstat(paths.ArtefactFile(it.SHA256))
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() != it.Size {
+			continue
+		}
+		seen[it.SHA256] = true
+		out = append(out, it)
+	}
+	return out
 }
 
 func writeStoredRuntimeLabel(label, release string, items []api.RuntimeAsset) error {

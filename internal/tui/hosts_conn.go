@@ -115,6 +115,14 @@ func (m *Model) onSessions(msg sessionsMsg) tea.Cmd {
 	cmd := m.alertNew(h, msg.list)
 	m.noteActivity(h, msg.list)
 	h.sessions, h.loaded, h.seenAt = msg.list, true, m.now()
+	if h.info != nil {
+		h.info.Health = client.EvaluateHostHealth(client.HostHealthInput{
+			Host:     h.host,
+			Info:     h.info,
+			Probe:    h.info.Sandbox,
+			Sessions: h.sessions,
+		})
+	}
 	m.syncSel()
 	if m.want.host == h.name() {
 		m.want = sessKey{} // it is gone: the first live list did not have it
@@ -150,6 +158,12 @@ func (m *Model) onDoctor(msg doctorMsg) tea.Cmd {
 		return nil
 	}
 	info := msg.info
+	info.Health = client.EvaluateHostHealth(client.HostHealthInput{
+		Host:     h.host,
+		Info:     &info,
+		Probe:    info.Sandbox,
+		Sessions: h.sessions,
+	})
 	h.info = &info
 	if d, ok := m.modal.(*newSession); ok {
 		d.refresh(m)

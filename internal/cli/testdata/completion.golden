@@ -201,6 +201,7 @@ claude,goose	Goose
 :6
 
 === host set keys ===
+drain=	Drain the host (drain=<reason> or drain=off)
 floor=	Weakest sandbox level for new sessions
 idle=	Idle stop time for a created host
 label.	Host label (label.<key>=<value>)
@@ -210,6 +211,10 @@ trusted=	Whether you control root on this host
 === host set key prefix ===
 floor=	Weakest sandbox level for new sessions
 :6
+
+=== host set drain value ===
+drain=off	Accept new sandboxes on this host again
+:4
 
 === host set idle value ===
 idle=never	Never stop when idle

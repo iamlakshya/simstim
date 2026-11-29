@@ -63,6 +63,7 @@ const (
 	OpSpawn          = "spawn"
 	OpRepoInfo       = "repo.info"
 	OpHostPurge      = "host.purge"
+	OpHostDrain      = "host.drain"
 	OpFork           = "fork"
 	OpCheckpoints    = "checkpoints"
 	OpRewind         = "rewind"
@@ -161,6 +162,7 @@ var bridgeOps = []BridgeOpSpec{
 	{Op: OpSpawn, Feature: "spawn", SessionOp: true, Args: NewArgs{}, Result: SessionInfo{}},
 	{Op: OpRepoInfo, Feature: FeaturePolicy, Args: RepoInfoArgs{}, Result: RepoInfo{}},
 	{Op: OpHostPurge, Feature: FeaturePurge, Args: PurgeArgs{}, Result: PurgeResult{}},
+	{Op: OpHostDrain, Feature: FeatureDrain, SessionOp: true, Args: DrainArgs{}, Result: DrainResult{}},
 	{Op: OpFork, Feature: FeatureFork, SessionOp: true, Args: ForkArgs{}, Result: ForkResult{}},
 	{Op: OpCheckpoints, Feature: FeatureRewind, SessionOp: true, Args: CheckpointsArgs{}, Result: CheckpointsResult{}},
 	{Op: OpRewind, Feature: FeatureRewind, SessionOp: true, Args: RewindArgs{}, Result: RewindResult{}},

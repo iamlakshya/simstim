@@ -25,11 +25,14 @@ func hostSetCmd() *cobra.Command {
 			"  idle=<duration>|never                idle stop for a created host\n" +
 			"  trusted=<true|false>                 whether you control root on this host\n" +
 			"  floor=<none|process|gvisor|microvm>  weakest sandbox level for new sessions\n" +
+			"  drain=<reason>|off                   stop new sandboxes (off resumes)\n" +
 			"  label.<key>=<value>                  set a label (empty value removes it)\n\n" +
 			"Marking an untrusted host trusted checks its pinned SSH key and asks you to type\n" +
 			"the host's name, or takes --confirm <host>.",
 		Example: "  " + brand.Name + " host set my-vps idle=2h\n" +
 			"  " + brand.Name + " host set my-vps floor=process\n" +
+			"  " + brand.Name + " host set my-vps drain=reboot\n" +
+			"  " + brand.Name + " host set my-vps drain=off\n" +
 			"  " + brand.Name + " host set my-vps trusted=true --confirm my-vps",
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -78,6 +81,7 @@ type parsedHostSettings struct {
 	wantFloor   *wall.Level
 	wantIdle    *string
 	wantTrusted *bool
+	wantDrain   *string
 }
 
 func runHostSet(ctx context.Context, cmd *cobra.Command, p *prompter, name string, pairs []string, confirm string) error {
@@ -112,11 +116,16 @@ func runHostSet(ctx context.Context, cmd *cobra.Command, p *prompter, name strin
 	}
 
 	oldFloor, oldIdle, oldTrusted, oldLabels := snapshotHostSettings(h)
-	applyHostSettingsLocally(&h, parsed.items)
-	if err := client.SaveHostIfUnchanged(ctx, &prev, h); err != nil {
-		return err
+	if hasLocalHostSettings(parsed.items) {
+		applyHostSettingsLocally(&h, parsed.items)
+		if err := client.SaveHostIfUnchanged(ctx, &prev, h); err != nil {
+			return err
+		}
 	}
 	if err := applyRemoteIdle(ctx, h, parsed); err != nil {
+		return err
+	}
+	if err := applyRemoteDrain(ctx, h, parsed, p.on); err != nil {
 		return err
 	}
 	printHostSetChanges(cmd, h.Name, parsed.items, oldFloor, oldIdle, oldTrusted, oldLabels)
@@ -299,6 +308,12 @@ func printHostSetChanges(cmd *cobra.Command, hostName string, items []hostSettin
 		case s.key == "trusted":
 			say(cmd, "%s: trusted %t → %s.\n", hostName, curTrusted, s.val)
 			curTrusted = s.val == "true"
+		case s.key == "drain":
+			if strings.EqualFold(s.val, "off") {
+				say(cmd, "%s: drain off.\n", hostName)
+			} else {
+				say(cmd, "%s: draining (%s).\n", hostName, s.val)
+			}
 		case s.labelKey != "":
 			oldVal, existed := curLabels[s.labelKey]
 			switch {
@@ -388,6 +403,13 @@ func parseHostSettings(h client.Host, pairs []string) (parsedHostSettings, error
 			b := v == "true"
 			out.wantTrusted = &b
 			out.items = append(out.items, hostSetting{key: k, val: v})
+		case k == "drain":
+			val, derr := parseDrainHostSetting(h.Name, v)
+			if derr != nil {
+				return parsedHostSettings{}, derr
+			}
+			out.wantDrain = &val
+			out.items = append(out.items, hostSetting{key: k, val: val})
 		case strings.HasPrefix(k, "label."):
 			lk := strings.TrimPrefix(k, "label.")
 			if lk == "" || strings.ContainsAny(lk, " \t\r\n=") {
@@ -445,6 +467,7 @@ func probeHostForFloor(ctx context.Context, h client.Host) (api.CapProbe, error)
 
 func unknownHostSetKey(hostName, key string) error {
 	known := []named{
+		{name: "drain", answers: []string{"drain"}},
 		{name: "floor", answers: []string{"floor"}},
 		{name: "idle", answers: []string{"idle"}},
 		{name: "trusted", answers: []string{"trusted"}},

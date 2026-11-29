@@ -137,6 +137,9 @@ func sessionDetailNotes(s client.Session) string {
 	if advs := client.SessionAdvisories(s); len(advs) > 0 {
 		notes = append(notes, "exposed ("+client.AdvisoryIDs(advs)+")")
 	}
+	if client.SessionRuntimeOutdated(s) {
+		notes = append(notes, "outdated")
+	}
 	return strings.Join(notes, dot)
 }
 

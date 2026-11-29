@@ -166,5 +166,78 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(os.path.exists(self.tmp))
 
 
+class Drain(unittest.TestCase):
+    def run_drain(self, *answers, drain_log_lines=None):
+        c = Ctx()
+        c.env = {}
+        fake = Fake(*answers)
+        logs = []
+
+        def fake_host_ssh(cmd):
+            logs.append(cmd)
+            body = "\n".join(json.dumps(x) for x in (drain_log_lines or [])) + "\n"
+            return subprocess.CompletedProcess(cmd, 0, body.encode(), b"")
+
+        c.host_ssh = fake_host_ssh
+        old_run, old_hex = sh.run_cmd, sh.secrets.token_hex
+        sh.run_cmd = fake
+        sh.secrets.token_hex = lambda n: "deadbeef"
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                sh.drain(c)
+        finally:
+            sh.run_cmd = old_run
+            sh.secrets.token_hex = old_hex
+        return c.results, fake.calls, logs
+
+    def test_drain_refuses_new_and_logs_both_changes(self):
+        reason = "e2e-drain-deadbeef"
+        doc_json = json.dumps({"health": [{"id": "drain", "severity": "blocks_new", "text": "draining (" + reason + ")"}]})
+        results, calls, _ = self.run_drain(
+            (0, "", "box: draining (" + reason + ").\n"),
+            (1, "", "Error: box is draining (" + reason + "), so it takes no new sandboxes.\n"),
+            (0, doc_json, ""),
+            (0, "", "box: drain off.\n"),
+            drain_log_lines=[
+                {"at": "2026-11-29T12:00:00Z", "action": "drain", "reason": reason},
+                {"at": "2026-11-29T12:00:05Z", "action": "undrain", "previous_reason": reason},
+            ],
+        )
+        self.assertEqual([r[0] for r in results], [True, True, True, True, True], results)
+        self.assertEqual(calls[0], ["client", "host", "set", "box", "drain=" + reason])
+        self.assertEqual(calls[-1], ["client", "host", "set", "box", "drain=off"])
+
+    def test_drain_fails_if_new_starts_and_still_clears_drain(self):
+        reason = "e2e-drain-deadbeef"
+        doc_json = json.dumps({"health": [{"id": "drain", "severity": "blocks_new"}]})
+        results, calls, _ = self.run_drain(
+            (0, "", ""),
+            (0, "Started box/abc12345\n", ""),  # unexpected start!
+            (0, doc_json, ""),
+            (0, "", ""),  # kill unexpected session
+            ls(),         # confirm deleted
+            (0, "", ""),  # drain=off in finally
+            drain_log_lines=[
+                {"action": "drain", "reason": reason},
+                {"action": "undrain", "previous_reason": reason},
+            ],
+        )
+        self.assertFalse(results[1][0], results)
+        self.assertIn(["client", "kill", "box/abc12345"], calls)
+        self.assertEqual(calls[-1], ["client", "host", "set", "box", "drain=off"])
+
+    def test_drain_fails_when_log_misses_undrain(self):
+        reason = "e2e-drain-deadbeef"
+        doc_json = json.dumps({"health": [{"id": "drain", "severity": "blocks_new"}]})
+        results, _, _ = self.run_drain(
+            (0, "", ""),
+            (1, "", "draining"),
+            (0, doc_json, ""),
+            (0, "", ""),
+            drain_log_lines=[{"action": "drain", "reason": reason}],
+        )
+        self.assertFalse(results[-1][0], results)
+
+
 if __name__ == "__main__":
     unittest.main()

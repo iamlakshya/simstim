@@ -245,6 +245,8 @@ Triggers: the detach key, closing the tab, `simstim rm` or `simstim stop` from e
 - The client and helper upgrade independently. New sessions use the new helper; running holders and supervisors keep their own binary until stopped or resumed.
 - Before starting every bridge, a client with embedded or verified-cache helpers checks the host helper's SHA-256 (`sha256sum -c` / `shasum -a 256 -c`) and refuses with `digest_mismatch` if it differs ([0055](../contributing/decisions/0055-lean-release-signing.md)).
 - `host upgrade` installs the client's matching helper and any missing runtime files without pruning helpers used by newer clients.
+- Small sandbox runtime files (`microvm` VMM/kernel and `gvisor` `runsc`) also upgrade on use when a host lacks a file named by the client's embedded release manifest: on own and throwaway hosts the client installs missing files with one progress line, and on shared hosts it asks first (failing with `needs_answer` when input is off). The check looks only for missing or mismatched files—never a minimum version or expiry—and keeps newer clients' files alongside older ones in `artefacts/sha256/` so two laptops on different releases share a host without fighting.
+- Running sandboxes keep their runtime until stopped or restarted. `ls`, `show` and the launcher mark them `outdated` when behind the client's manifest, and `exposed` when the older runtime matches a known advisory.
 - A crashed vt child restarts from the ring, using the same executable path beside its holder. There is no live vt upgrade or holder re-exec.
 
 ### 3.9 Host reboot and respawn
@@ -272,7 +274,7 @@ Triggers: the detach key, closing the tab, `simstim rm` or `simstim stop` from e
 - **Compatibility:** message types are append-only. A peer ignores unknown types. A missing feature degrades with a clear message.
 - **Bridge to client:**
   - `hello`, `ping`/`pong` (timed pong carries the host's monotonic clock);
-  - `ls`, `new`, `stop`, `delete`, `resume`, `rename`, `peek`, `send`, `ports`, `folders`, `restore`, `prune`, `doctor`, `doctor.fix`, `setup`, `agents.check`, `alerts.*`, `image.*`, `sandbox.probe`, `arm`, `runtime.status`, `runtime.fetch`, `runtime.install`, `spawn`, `port.grant`, `port.revoke`, `policy.ls`, `policy.add`, `policy.rm`, `policy.refuse`, `hold.answer`, `repo.info`, `pulled`, `session.start`, `session.finish`, `copy.apply`;
+  - `ls`, `new`, `stop`, `delete`, `resume`, `rename`, `peek`, `send`, `ports`, `folders`, `restore`, `prune`, `doctor`, `doctor.fix`, `setup`, `agents.check`, `alerts.*`, `image.*`, `sandbox.probe`, `arm`, `runtime.status`, `runtime.fetch`, `runtime.install`, `spawn`, `port.grant`, `port.revoke`, `policy.ls`, `policy.add`, `policy.rm`, `policy.refuse`, `hold.answer`, `repo.info`, `host.drain`, `host.purge`, `pulled`, `session.start`, `session.finish`, `copy.apply`;
   - `upload.begin`/`upload.chunk`/`upload.end`;
   - `attach`, `detach`, `input`, `resize`, `output{offset}`, `snapshot` (VT bytes that redraw the screen; output from `Attached.From` follows);
   - Streaming ops (`sftp`, `ssh.exec`, `exec`, `events.watch`): after an OK `TResponse`, the dedicated bridge connection switches into raw `internal/link` frame relay between client and supervisor (or host event log).

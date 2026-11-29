@@ -10,7 +10,7 @@ Change named settings of a host.
 simstim host set <host> <key>=<value>… [flags]
 ```
 
-Changes one or more settings of a saved host. Supported keys: idle=&lt;duration&gt;|never idle stop for a created host trusted=&lt;true|false&gt; whether you control root on this host floor=&lt;none|process|gvisor|microvm&gt; weakest sandbox level for new sessions label.&lt;key&gt;=&lt;value&gt; set a label (empty value removes it)
+Changes one or more settings of a saved host. Supported keys: idle=&lt;duration&gt;|never idle stop for a created host trusted=&lt;true|false&gt; whether you control root on this host floor=&lt;none|process|gvisor|microvm&gt; weakest sandbox level for new sessions drain=&lt;reason&gt;|off stop new sandboxes (off resumes) label.&lt;key&gt;=&lt;value&gt; set a label (empty value removes it)
 
 Marking an untrusted host trusted checks its pinned SSH key and asks you to type the host's name, or takes `--confirm` &lt;host&gt;.
 
@@ -19,6 +19,8 @@ Marking an untrusted host trusted checks its pinned SSH key and asks you to type
 ```sh
 simstim host set my-vps idle=2h
 simstim host set my-vps floor=process
+simstim host set my-vps drain=reboot
+simstim host set my-vps drain=off
 simstim host set my-vps trusted=true --confirm my-vps
 ```
 

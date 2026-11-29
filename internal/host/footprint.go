@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
@@ -142,7 +143,7 @@ func checkDrain(walled bool) error {
 	}
 	if walled {
 		return UserError("draining", fmt.Sprintf("this host is draining (%s), so it takes no new sandboxes", m.Reason),
-			"Undrain the host or pick another host.")
+			brand.Name+" host set <host> drain=off, or pick another host")
 	}
 	return nil
 }

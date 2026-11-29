@@ -450,6 +450,14 @@ type HostInfo struct {
 	// KernelBugs holds host kernel advisory check results from the embedded
 	// list of known local root bugs (isolation spec 20.11).
 	KernelBugs []KernelBugResult `json:"kernel_bugs,omitempty"`
+	// HostTime is the host's UTC clock when the report was generated, used by
+	// the client to detect clock skew (isolation spec 14.11.1).
+	HostTime time.Time `json:"host_time,omitempty"`
+	// Drain reports the host's active drain mark when draining
+	// (isolation spec 14.11.3).
+	Drain *DrainResult `json:"drain,omitempty"`
+	// Health holds the host's structured health items (isolation spec 14.11.1).
+	Health []Health `json:"health,omitempty"`
 }
 
 // SetupArgs asks the host to prepare itself.

@@ -3,6 +3,7 @@ package cli
 import (
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -167,6 +168,38 @@ func mapKernelBugs(in []api.KernelBugResult) []schema.KernelBug {
 	return out
 }
 
+func mapHealthItems(in []api.Health) []schema.Health {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]schema.Health, len(in))
+	for i, h := range in {
+		out[i] = schema.Health{
+			ID:       h.ID,
+			Severity: h.Severity,
+			Text:     h.Text,
+			Try:      h.Try,
+			Level:    h.Level,
+		}
+	}
+	return out
+}
+
+func mapDrainState(d *api.DrainResult) *schema.DrainState {
+	if d == nil {
+		return nil
+	}
+	out := &schema.DrainState{
+		Draining: d.Draining,
+		Reason:   d.Reason,
+	}
+	if d.Since != nil {
+		t := *d.Since
+		out.Since = &t
+	}
+	return out
+}
+
 func mapHostInfo(d *client.HostInfo) *schema.HostInfo {
 	if d == nil {
 		return nil
@@ -174,6 +207,11 @@ func mapHostInfo(d *client.HostInfo) *schema.HostInfo {
 	agentsMap := map[string]string{}
 	if len(d.Agents) > 0 {
 		agentsMap = maps.Clone(d.Agents)
+	}
+	var hostTime *time.Time
+	if !d.HostTime.IsZero() {
+		t := d.HostTime
+		hostTime = &t
 	}
 	return &schema.HostInfo{
 		Hostname:      d.Hostname,
@@ -195,6 +233,9 @@ func mapHostInfo(d *client.HostInfo) *schema.HostInfo {
 		Walls:         mapWallProbes(d.Walls),
 		Sandbox:       mapSandboxProbe(d.Sandbox),
 		KernelBugs:    mapKernelBugs(d.KernelBugs),
+		HostTime:      hostTime,
+		Drain:         mapDrainState(d.Drain),
+		Health:        mapHealthItems(d.Health),
 	}
 }
 
@@ -221,6 +262,9 @@ func mapHostDoctor(d client.HostInfo, fixes []api.Fix, includeFixes bool) schema
 		Walls:         info.Walls,
 		Sandbox:       info.Sandbox,
 		KernelBugs:    info.KernelBugs,
+		HostTime:      info.HostTime,
+		Drain:         info.Drain,
+		Health:        info.Health,
 	}
 	if includeFixes {
 		mapped := mapFixes(fixes)

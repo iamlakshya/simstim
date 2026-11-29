@@ -244,6 +244,9 @@ func completeHostSet(cmd *cobra.Command, args []string, toComplete string) ([]st
 		return matchItems(hostSetKeys, toComplete), cobra.ShellCompDirectiveNoFileComp | cobra.ShellCompDirectiveNoSpace
 	}
 	switch key {
+	case "drain":
+		items := []compItem{{val: "drain=off", desc: "Accept new sandboxes on this host again"}}
+		return matchItems(items, toComplete), cobra.ShellCompDirectiveNoFileComp
 	case "idle":
 		items := []compItem{{val: "idle=never", desc: "Never stop when idle"}}
 		return matchItems(items, toComplete), cobra.ShellCompDirectiveNoFileComp

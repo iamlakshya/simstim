@@ -759,7 +759,10 @@ System info, checks, sandbox probe, agent checks and optional fixes for one host
 | `cpus` | `integer` | yes | Host CPU count. |
 | `disk_free` | `integer` | yes | Free disk bytes. |
 | `distro` | `string` | no | Host distribution description. |
+| `drain` | `object` | no | Host drain state when draining. |
 | `fixes` | `array<object>` | no | Applied or manual fixes (present with `--fix` -y). |
+| `health` | `array<object>` | no | Structured host health items. |
+| `host_time` | `string (date-time)` | no | Host UTC clock when the report was generated. |
 | `hostname` | `string` | yes | Host system hostname. |
 | `kernel` | `string` | no | Host kernel release. |
 | `kernel_bugs` | `array<object>` | no | Host kernel advisory evaluations. |

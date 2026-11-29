@@ -9,9 +9,9 @@ import (
 )
 
 // sandboxFeatures are the bridge features for sandboxes, runtime delivery,
-// registry feed updates, host purge, fork, rewind and host facts (isolation
-// spec 6.5, 7.11, 10.5, 14.3, 14.9.3, 14.10 and 14.12).
-var sandboxFeatures = []string{"sandbox", api.FeaturePrepare, "arm", "runtime", "spawn", "feed", api.FeaturePurge, api.FeatureFork, api.FeatureRewind, api.FeatureFacts}
+// registry feed updates, host purge, drain, fork, rewind and host facts
+// (isolation spec 6.5, 7.11, 10.5, 14.3, 14.9.3, 14.10, 14.11.3 and 14.12).
+var sandboxFeatures = []string{"sandbox", api.FeaturePrepare, "arm", "runtime", "spawn", "feed", api.FeaturePurge, api.FeatureDrain, api.FeatureFork, api.FeatureRewind, api.FeatureFacts}
 
 func init() { Features = append(Features, sandboxFeatures...) }
 
@@ -85,12 +85,9 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 		info, err := RepoInfoForDir(a.Dir, a.Changes)
 		b.reply(req.ID, info, err)
 	case api.OpHostPurge:
-		var a api.PurgeArgs
-		if !b.decodeOptionalArgs(req, &a) {
-			return true
-		}
-		res, err := Purge(a)
-		b.reply(req.ID, res, err)
+		b.handleHostPurge(req)
+	case api.OpHostDrain:
+		b.handleHostDrain(req)
 	case api.OpFork:
 		var a api.ForkArgs
 		if !b.decodeArgs(req, &a) {
@@ -132,5 +129,23 @@ func (b *bridge) handleSandboxPrepare(req proto.Request) {
 		ctx = context.Background()
 	}
 	res, err := PrepareSandbox(ctx, a)
+	b.reply(req.ID, res, err)
+}
+
+func (b *bridge) handleHostPurge(req proto.Request) {
+	var a api.PurgeArgs
+	if !b.decodeOptionalArgs(req, &a) {
+		return
+	}
+	res, err := Purge(a)
+	b.reply(req.ID, res, err)
+}
+
+func (b *bridge) handleHostDrain(req proto.Request) {
+	var a api.DrainArgs
+	if !b.decodeArgs(req, &a) {
+		return
+	}
+	res, err := SetDrain(a.On, a.Reason)
 	b.reply(req.ID, res, err)
 }

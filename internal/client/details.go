@@ -29,6 +29,8 @@ type HostDetails struct {
 	Agents       []string
 	Limits       string
 	SessionCount int
+	Draining     string
+	Health       []api.Health
 }
 
 // BuildHostDetails builds the shared host details from a saved host, its live
@@ -90,6 +92,10 @@ func BuildHostDetails(h Host, info *HostInfo, sessionCount int) HostDetails {
 		d.Agents = names
 	}
 	d.Limits = formatBinarySize(clean.MemoryMax) + " for sessions" + detailsDot + pluralCount(sessionCount, "session", "sessions")
+	if clean.Drain != nil && clean.Drain.Draining {
+		d.Draining = api.CleanText(clean.Drain.Reason, 200)
+	}
+	d.Health = clean.Health
 	return d
 }
 

@@ -150,6 +150,9 @@ type HostInfo struct {
 	Walls         []WallProbe       `json:"walls,omitempty" jsonschema:"Wall driver probe results."`
 	Sandbox       *SandboxProbe     `json:"sandbox,omitempty" jsonschema:"Full sandbox capability probe."`
 	KernelBugs    []KernelBug       `json:"kernel_bugs,omitempty" jsonschema:"Host kernel advisory evaluations."`
+	HostTime      *time.Time        `json:"host_time,omitempty" jsonschema:"Host UTC clock when the report was generated."`
+	Drain         *DrainState       `json:"drain,omitempty" jsonschema:"Host drain state when draining."`
+	Health        []Health          `json:"health,omitempty" jsonschema:"Structured host health items."`
 }
 
 // HostDoctorResult is the output of `host doctor --json` and
@@ -175,6 +178,9 @@ type HostDoctorResult struct {
 	Walls         []WallProbe       `json:"walls,omitempty" jsonschema:"Wall driver probe results."`
 	Sandbox       *SandboxProbe     `json:"sandbox,omitempty" jsonschema:"Full sandbox capability probe."`
 	KernelBugs    []KernelBug       `json:"kernel_bugs,omitempty" jsonschema:"Host kernel advisory evaluations."`
+	HostTime      *time.Time        `json:"host_time,omitempty" jsonschema:"Host UTC clock when the report was generated."`
+	Drain         *DrainState       `json:"drain,omitempty" jsonschema:"Host drain state when draining."`
+	Health        []Health          `json:"health,omitempty" jsonschema:"Structured host health items."`
 	Fixes         *[]Fix            `json:"fixes,omitempty" jsonschema:"Applied or manual fixes (present with --fix -y)."`
 }
 

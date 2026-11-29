@@ -39,6 +39,9 @@ func startSession(cmd *cobra.Command, conn *client.Conn, h client.Host, a client
 	grantAnswers.Apply(&a)
 
 	p := prompts(cmd)
+	if err := upgradeRuntimeOnStart(cmd, p, conn, h, a); err != nil {
+		return nil, err
+	}
 	grantSkips := 0
 	for {
 		cctx, cancel := context.WithTimeout(cmd.Context(), timeout)

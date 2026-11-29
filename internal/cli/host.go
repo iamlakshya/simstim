@@ -448,6 +448,7 @@ func hostLsCmd() *cobra.Command {
 				say(cmd, "No hosts yet. Add one with `%s host add <name>`.\n", brand.Name)
 				return nil
 			}
+			healthCache := client.LoadHealthCache()
 			for _, h := range hosts {
 				trust := "untrusted"
 				if h.Trusted {
@@ -456,6 +457,11 @@ func hostLsCmd() *cobra.Command {
 				extra := ""
 				if h.SSHConfig != "" {
 					extra = "  (+ " + h.SSHConfig + ")"
+				}
+				if ch, ok := healthCache[h.Name]; ok {
+					if summary := client.FormatHealthSummary(ch.Health); summary != "" {
+						extra += "  [" + shown(summary) + "]"
+					}
 				}
 				fmt.Printf("%-16s %-24s %s%s\n", h.Name, h.Target(), trust, extra)
 			}

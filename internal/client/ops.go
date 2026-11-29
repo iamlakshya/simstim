@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -100,12 +101,23 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 	}
 	var s Session
 	if err := c.Call(ctx, api.OpNew, a, &s); err != nil {
-		return nil, err
+		return nil, c.enrichDrainError(err)
 	}
 	if err := checkSessionID(c.Host.Name, s.ID); err != nil {
 		return nil, err
 	}
 	return &s, nil
+}
+
+func (c *Conn) enrichDrainError(err error) error {
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "draining" || c.Host.Name == "" {
+		return err
+	}
+	cp := *ue
+	cp.Msg = strings.Replace(cp.Msg, "this host is draining (", c.Host.Name+" is draining (", 1)
+	cp.Hint = strings.ReplaceAll(cp.Hint, "<host>", ShellQuote(c.Host.Name))
+	return &cp
 }
 
 func (c *Conn) detectHostRepoOrigin(ctx context.Context, dir string) string {
@@ -339,6 +351,21 @@ func (c *Conn) Doctor(ctx context.Context) (HostInfo, error) {
 func (c *Conn) Facts(ctx context.Context) (api.HostFacts, error) {
 	var out api.HostFacts
 	err := c.Call(ctx, api.OpHostFacts, nil, &out)
+	return out, err
+}
+
+// Drain turns host draining on with reason, or off when on is false
+// (isolation spec 14.11.3).
+func (c *Conn) Drain(ctx context.Context, on bool, reason string) (api.DrainResult, error) {
+	if !c.HasFeature(api.FeatureDrain) {
+		return api.DrainResult{}, &UserError{
+			Msg:  "the helper on " + c.Host.Name + " is too old for host drain",
+			Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name),
+			Code: "helper_old",
+		}
+	}
+	var out api.DrainResult
+	err := c.Call(ctx, api.OpHostDrain, api.DrainArgs{On: on, Reason: reason}, &out)
 	return out, err
 }
 

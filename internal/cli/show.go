@@ -193,6 +193,9 @@ func sessionDetails(s client.Session) []detail {
 	if advs := client.SessionAdvisories(s); len(advs) > 0 {
 		add("Advisory", "exposed ("+client.AdvisoryIDs(advs)+"): end the session when it is idle and start a new one")
 	}
+	if client.SessionRuntimeOutdated(s) {
+		add("Runtime", "outdated: end the session when it is idle and start a new one")
+	}
 	if s.Cols > 0 && s.Rows > 0 {
 		add("Size", fmt.Sprintf("%d×%d", s.Cols, s.Rows))
 	}
@@ -456,6 +459,9 @@ func lsSessionExtra(s client.Session) string {
 	}
 	if advs := client.SessionAdvisories(s); len(advs) > 0 {
 		extra += "  exposed (" + client.AdvisoryIDs(advs) + ")"
+	}
+	if client.SessionRuntimeOutdated(s) {
+		extra += "  outdated"
 	}
 	return extra
 }

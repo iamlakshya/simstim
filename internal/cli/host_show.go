@@ -89,7 +89,9 @@ func fetchHostShowOnce(ctx, dctx context.Context, h client.Host) (hostShowState,
 		d.AgentChecks = nil
 		st.info = &d
 	}
+	var sessions []client.Session
 	if list, err := conn.Sessions(dctx); err == nil {
+		sessions = list
 		st.sessionCount = len(list)
 	}
 	st.hasSandbox = conn.HasFeature("sandbox")
@@ -103,6 +105,28 @@ func fetchHostShowOnce(ctx, dctx context.Context, h client.Host) (hostShowState,
 		default:
 			st.sandboxErr = err
 		}
+	}
+	if st.info != nil {
+		var rtStatus *api.RuntimeStatusResult
+		if conn.HasFeature("runtime") {
+			rctx, cancel := context.WithTimeout(dctx, 5*time.Second)
+			if rt, err := conn.RuntimeStatus(rctx); err == nil {
+				rtStatus = &rt
+			}
+			cancel()
+		}
+		macBatt, macSleep := client.LocalMacHostPowerHealth(dctx, h)
+		st.info.Health = client.EvaluateHostHealth(client.HostHealthInput{
+			Host:          h,
+			Info:          st.info,
+			Probe:         st.sandbox,
+			RuntimeStatus: rtStatus,
+			Sessions:      sessions,
+			Manifest:      runtimeManifestFunc(),
+			MacBattery:    macBatt,
+			MacSleepOn:    macSleep,
+		})
+		client.SaveHostHealth(h.Name, st.info.Drain, st.info.Health)
 	}
 	return st, nil
 }
@@ -122,6 +146,9 @@ func renderHostShow(h client.Host, st hostShowState, asJSON bool) error {
 		}
 		fmt.Fprintf(os.Stderr, "Try: %s\n", try)
 		return nil
+	}
+	if st.info != nil {
+		printHostHealthSection(os.Stdout, os.Stderr, h.Name, st.info.Health)
 	}
 	printHostSandboxSection(os.Stdout, os.Stderr, h, st.hasSandbox, st.sandbox, st.sandboxErr)
 	return nil
@@ -261,5 +288,8 @@ func printHostDetails(w io.Writer, d client.HostDetails) {
 	}
 	if d.Limits != "" {
 		fmt.Fprintf(w, "  Limits      %s\n", d.Limits)
+	}
+	if d.Draining != "" {
+		fmt.Fprintf(w, "  Drain       draining (%s)\n", d.Draining)
 	}
 }

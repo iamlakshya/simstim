@@ -383,7 +383,36 @@ func CleanHostInfo(i HostInfo) HostInfo {
 		clean := CleanCapProbe(*i.Sandbox)
 		i.Sandbox = &clean
 	}
+	if i.Drain != nil {
+		clean := CleanDrain(*i.Drain)
+		i.Drain = &clean
+	}
+	i.Health = CleanHealth(i.Health)
 	return i
+}
+
+// CleanDrain cleans a host's drain status strings.
+func CleanDrain(d api.DrainResult) api.DrainResult {
+	d.Reason = CleanLine(d.Reason)
+	return d
+}
+
+// CleanHealth cleans every string in a slice of host health items.
+func CleanHealth(items []api.Health) []api.Health {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]api.Health, len(items))
+	for i, h := range items {
+		out[i] = api.Health{
+			ID:       CleanLine(h.ID),
+			Severity: CleanLine(h.Severity),
+			Text:     CleanLine(h.Text),
+			Try:      CleanLine(h.Try),
+			Level:    CleanLine(h.Level),
+		}
+	}
+	return out
 }
 
 // OfferFolders keeps the folders that a host suggests that cleaning leaves

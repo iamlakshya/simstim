@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
 )
 
 // Hosts.
@@ -137,6 +138,12 @@ func (m *Model) hostSummary(h *hostConn, w int) []seg {
 		out = append(out, seg{dot, sFaint}, needs)
 		used += cells(dot + needs.s)
 	}
+	if hs, ok := hostHealthSeg(h); ok {
+		if used+cells(dot+hs.s) <= w {
+			out = append(out, seg{dot, sFaint}, hs)
+			used += cells(dot + hs.s)
+		}
+	}
 	if ws, ok := hostWallSeg(h); ok {
 		if used+cells(dot+ws.s) <= w {
 			out = append(out, seg{dot, sFaint}, ws)
@@ -185,6 +192,24 @@ func wallLevelRank(level string) int {
 	default:
 		return 0
 	}
+}
+
+func hostHealthSeg(h *hostConn) (seg, bool) {
+	if h == nil || h.info == nil || len(h.info.Health) == 0 {
+		return seg{}, false
+	}
+	summary := client.FormatHealthSummary(h.info.Health)
+	if summary == "" {
+		return seg{}, false
+	}
+	st := sWarning
+	for _, it := range h.info.Health {
+		if it.Severity == api.HealthBlocksNew {
+			st = sDanger
+			break
+		}
+	}
+	return seg{summary, st}, true
 }
 
 // hostWallSeg returns the host row's wall tag (current level or floor), styled
@@ -293,6 +318,9 @@ func (m *Model) hostDetail(h *hostConn, cw int) string {
 		parts = append(parts, now)
 	}
 	if i := h.info; i != nil {
+		if summary := client.FormatHealthSummary(i.Health); summary != "" {
+			parts = append(parts, summary)
+		}
 		for _, s := range []string{i.Distro, plural(i.CPUs, "CPU", "CPUs")} {
 			if s != "" && !strings.HasPrefix(s, "0 ") {
 				parts = append(parts, s)

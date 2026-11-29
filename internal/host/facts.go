@@ -11,6 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
@@ -63,31 +64,33 @@ func Facts() api.HostFacts {
 		Runtimes:       listInstalledRuntimes(filepath.Join(paths.ArtefactsDir(), "runtime")),
 		OnBattery:      onBattery,
 	}
-	f.Draining, f.Health = factsHealth(memPSI, onBattery, probes)
+	f.Draining, f.Health = factsHealth(diskDir, memPSI, onBattery, probes)
 	return f
 }
 
-func factsHealth(memPSI float64, onBattery bool, probes []wall.Probe) (draining string, health []api.Health) {
+func factsHealth(diskDir string, memPSI float64, onBattery bool, probes []wall.Probe) (draining string, health []api.Health) {
+	now := healthNow().UTC()
+	var drain *DrainMark
 	if mark, ok := readDrainMark(); ok {
 		draining = mark.Reason
-		health = append(health, api.Health{
-			ID:       "drain",
-			Severity: "blocks_new",
-			Text:     "host is draining (" + mark.Reason + ")",
-			Try:      "undrain the host or pick another host",
-		})
+		drain = &mark
 	}
-	if memPSI >= 10 {
-		health = append(health, api.Health{
-			ID:       "memory-pressure",
-			Severity: "warn",
-			Text:     "memory pressure is elevated",
-		})
-	}
+	avail, total, _ := healthDiskUsage(diskDir)
+	health = EvaluateHealth(HealthInput{
+		Now:             now,
+		Drain:           drain,
+		RebootRequired:  exists(rebootRequiredPath),
+		DiskAvail:       avail,
+		DiskTotal:       total,
+		LargestImage:    largestStoredImageBytes(),
+		MemPSI:          memPSI,
+		RecentVMCrashes: recentVMCrashes(now),
+		RuntimePins:     supply.DefaultRuntimePins(),
+	})
 	if onBattery {
 		health = append(health, api.Health{
 			ID:       "on-battery",
-			Severity: "warn",
+			Severity: api.HealthWarn,
 			Text:     "host is running on battery",
 		})
 	}
@@ -95,7 +98,7 @@ func factsHealth(memPSI float64, onBattery bool, probes []wall.Probe) (draining 
 		if wp.Level == wall.MicroVM && !wp.OK && strings.Contains(wp.Reason, "not installed in the artefact store") {
 			health = append(health, api.Health{
 				ID:       "runtime-missing",
-				Severity: "blocks_new",
+				Severity: api.HealthBlocksNew,
 				Level:    api.LevelMicroVM,
 				Text:     wp.Reason,
 				Try:      wp.Fix,
@@ -103,6 +106,7 @@ func factsHealth(memPSI float64, onBattery bool, probes []wall.Probe) (draining 
 			break
 		}
 	}
+	sortHealth(health)
 	return draining, health
 }
 
