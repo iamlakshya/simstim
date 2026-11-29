@@ -94,6 +94,179 @@ lan = true
 	}
 }
 
+func TestApplyRepoSandboxFileIgnoredLooseningNotePerKey(t *testing.T) {
+	rel := repoSandboxRel()
+	lanFalse := false
+	const suffix = "; a repository file can only narrow policy, so it was ignored"
+
+	cases := []struct {
+		name      string
+		body      string
+		args      NewArgs
+		wantNotes []string
+		check     func(t *testing.T, got NewArgs)
+	}{
+		{
+			name:      "wall lower than current",
+			body:      "[sandbox]\nwall = \"process\"\n",
+			args:      NewArgs{Wall: api.LevelGVisor},
+			wantNotes: []string{rel + ` asked for sandbox.wall = "process" (current gvisor)` + suffix},
+			check: func(t *testing.T, got NewArgs) {
+				if got.Wall != api.LevelGVisor {
+					t.Errorf("wall = %q, want %q", got.Wall, api.LevelGVisor)
+				}
+			},
+		},
+		{
+			name:      "wall none on walled session",
+			body:      "[sandbox]\nwall = \"none\"\n",
+			args:      NewArgs{Wall: api.LevelProcess},
+			wantNotes: []string{rel + ` asked for sandbox.wall = "none" (current process)` + suffix},
+			check: func(t *testing.T, got NewArgs) {
+				if got.Wall != api.LevelProcess {
+					t.Errorf("wall = %q, want %q", got.Wall, api.LevelProcess)
+				}
+			},
+		},
+		{
+			name:      "wall none on unwalled session",
+			body:      "[sandbox]\nwall = \"none\"\n",
+			args:      NewArgs{Wall: api.LevelNone},
+			wantNotes: []string{rel + ` asked for sandbox.wall = "none"` + suffix},
+			check: func(t *testing.T, got NewArgs) {
+				if got.Wall != api.LevelNone {
+					t.Errorf("wall = %q, want %q", got.Wall, api.LevelNone)
+				}
+			},
+		},
+		{
+			name:      "preset open on balanced",
+			body:      "[sandbox]\npreset = \"open\"\n",
+			args:      NewArgs{Wall: api.LevelProcess, Preset: "balanced"},
+			wantNotes: []string{rel + ` asked for sandbox.preset = "open" (current balanced)` + suffix},
+			check: func(t *testing.T, got NewArgs) {
+				if got.Preset != "balanced" {
+					t.Errorf("preset = %q, want balanced", got.Preset)
+				}
+			},
+		},
+		{
+			name:      "preset open on default open",
+			body:      "[sandbox]\npreset = \"open\"\n",
+			args:      NewArgs{Wall: api.LevelProcess},
+			wantNotes: []string{rel + ` asked for sandbox.preset = "open"` + suffix},
+			check: func(t *testing.T, got NewArgs) {
+				if got.Preset != "" {
+					t.Errorf("preset = %q, want empty", got.Preset)
+				}
+			},
+		},
+		{
+			name:      "preset balanced on locked",
+			body:      "[sandbox]\npreset = \"balanced\"\n",
+			args:      NewArgs{Wall: api.LevelProcess, Preset: "locked"},
+			wantNotes: []string{rel + ` asked for sandbox.preset = "balanced" (current locked)` + suffix},
+			check: func(t *testing.T, got NewArgs) {
+				if got.Preset != "locked" {
+					t.Errorf("preset = %q, want locked", got.Preset)
+				}
+			},
+		},
+		{
+			name:      "unknown allow on default deny",
+			body:      "[network]\nunknown = \"allow\"\n",
+			args:      NewArgs{Wall: api.LevelProcess, Preset: "balanced"},
+			wantNotes: []string{rel + ` asked for network.unknown = "allow" (current deny)` + suffix},
+			check: func(t *testing.T, got NewArgs) {
+				if got.NetworkUnknown != "" {
+					t.Errorf("unknown = %q, want empty (default deny)", got.NetworkUnknown)
+				}
+			},
+		},
+		{
+			name:      "unknown allow on allow",
+			body:      "[network]\nunknown = \"allow\"\n",
+			args:      NewArgs{Wall: api.LevelProcess, NetworkUnknown: "allow"},
+			wantNotes: []string{rel + ` asked for network.unknown = "allow"` + suffix},
+			check: func(t *testing.T, got NewArgs) {
+				if got.NetworkUnknown != "allow" {
+					t.Errorf("unknown = %q, want allow", got.NetworkUnknown)
+				}
+			},
+		},
+		{
+			name:      "unknown ask on deny",
+			body:      "[network]\nunknown = \"ask\"\n",
+			args:      NewArgs{Wall: api.LevelProcess, NetworkUnknown: "deny"},
+			wantNotes: []string{rel + ` asked for network.unknown = "ask" (current deny)` + suffix},
+			check: func(t *testing.T, got NewArgs) {
+				if got.NetworkUnknown != "deny" {
+					t.Errorf("unknown = %q, want deny", got.NetworkUnknown)
+				}
+			},
+		},
+		{
+			name:      "lan true on default lan",
+			body:      "[network]\nlan = true\n",
+			args:      NewArgs{Wall: api.LevelProcess, Preset: "balanced"},
+			wantNotes: []string{rel + ` asked for network.lan = true` + suffix},
+			check: func(t *testing.T, got NewArgs) {
+				if got.NetworkLAN != nil {
+					t.Errorf("network_lan = %v, want nil", *got.NetworkLAN)
+				}
+			},
+		},
+		{
+			name:      "lan true on lan false",
+			body:      "[network]\nlan = true\n",
+			args:      NewArgs{Wall: api.LevelProcess, NetworkLAN: &lanFalse},
+			wantNotes: []string{rel + ` asked for network.lan = true (current false)` + suffix},
+			check: func(t *testing.T, got NewArgs) {
+				if got.NetworkLAN == nil || *got.NetworkLAN {
+					t.Errorf("network_lan = %v, want false", got.NetworkLAN)
+				}
+			},
+		},
+		{
+			name: "unknown allow and lan true under balanced both noted",
+			body: "[network]\nlan = true\nunknown = \"allow\"\n",
+			args: NewArgs{Wall: api.LevelProcess, Preset: "balanced"},
+			wantNotes: []string{
+				rel + ` asked for network.unknown = "allow" (current deny)` + suffix,
+				rel + ` asked for network.lan = true` + suffix,
+			},
+			check: func(t *testing.T, got NewArgs) {
+				if got.Preset != "balanced" {
+					t.Errorf("preset = %q, want balanced", got.Preset)
+				}
+				if got.NetworkUnknown != "" {
+					t.Errorf("unknown = %q, want empty (default deny)", got.NetworkUnknown)
+				}
+				if got.NetworkLAN != nil {
+					t.Errorf("network_lan = %v, want nil", *got.NetworkLAN)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			writeRepoSandboxFile(t, repoDir, tc.body)
+			a := tc.args
+			a.Cwd = repoDir
+			got, notes, err := applyRepoSandboxFile(a)
+			if err != nil {
+				t.Fatalf("applyRepoSandboxFile: %v", err)
+			}
+			if !slices.Equal(notes, tc.wantNotes) {
+				t.Errorf("notes =\n%q\nwant:\n%q", notes, tc.wantNotes)
+			}
+			tc.check(t, got)
+		})
+	}
+}
+
 func TestApplyRepoSandboxFileTightensImmediately(t *testing.T) {
 	repoDir := t.TempDir()
 	writeRepoSandboxFile(t, repoDir, `

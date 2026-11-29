@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -111,80 +112,80 @@ func applySandboxFileRules(a NewArgs, sf *repoSandboxFile) (NewArgs, []string, e
 	return a, notes, nil
 }
 
+type repoScalarCheck struct {
+	key     string
+	req     string
+	cur     string
+	reqRank int
+	curRank int
+	loosest string
+	quote   bool
+}
+
+// narrowRepoScalar decides whether a repository sandbox file scalar (wall,
+// preset, unknown or lan) narrows the current value or must be ignored with a
+// note. All four keys share this single check and wording.
+func narrowRepoScalar(rel string, c repoScalarCheck) (apply bool, note string) {
+	if c.req == "" {
+		return false, ""
+	}
+	val := c.req
+	if c.quote {
+		val = fmt.Sprintf("%q", c.req)
+	}
+	if c.req == c.loosest {
+		cur := ""
+		if c.cur != "" && c.cur != c.loosest && c.reqRank < c.curRank {
+			cur = c.cur
+		}
+		return false, ignoredLooseningNote(rel, c.key, val, cur)
+	}
+	if c.reqRank < c.curRank {
+		return false, ignoredLooseningNote(rel, c.key, val, c.cur)
+	}
+	return c.reqRank > c.curRank, ""
+}
+
+func ignoredLooseningNote(rel, key, value, current string) string {
+	if current != "" {
+		return fmt.Sprintf("%s asked for %s = %s (current %s); a repository file can only narrow policy, so it was ignored", rel, key, value, current)
+	}
+	return fmt.Sprintf("%s asked for %s = %s; a repository file can only narrow policy, so it was ignored", rel, key, value)
+}
+
 func applySandboxFileWall(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string) {
-	if sf.Wall == "" {
+	curWall := effectiveWallLevel(a.Wall)
+	reqWall := effectiveWallLevel(sf.Wall)
+	apply, note := narrowRepoScalar(sf.Rel, repoScalarCheck{
+		key: "sandbox.wall", req: sf.Wall, cur: curWall.String(),
+		reqRank: int(reqWall), curRank: int(curWall),
+		loosest: api.LevelNone, quote: true,
+	})
+	if note != "" {
+		return a, append(notes, note)
+	}
+	if !apply {
 		return a, notes
 	}
-	curWall := effectiveWallLevel(a.Wall)
-	reqWall, _ := wall.ParseLevel(sf.Wall)
-	switch {
-	case reqWall == wall.None:
-		notes = append(notes, fmt.Sprintf("%s asked for sandbox.wall = %q; a repository file can only raise the wall level, so it was ignored", sf.Rel, sf.Wall))
-	case reqWall > curWall:
-		prev := a.Wall
-		if prev == "" {
-			prev = api.LevelNone
-		}
-		a.Wall = reqWall.String()
-		if a.Downgrade {
-			if a.WallFloor == "" {
-				a.Downgrade, a.DowngradedFrom = false, ""
-			} else if fl, err := wall.ParseLevel(a.WallFloor); err == nil && reqWall >= fl {
-				a.Downgrade, a.DowngradedFrom = false, ""
-			}
-		}
-		notes = append(notes, fmt.Sprintf("%s raised wall from %s to %s", sf.Rel, prev, a.Wall))
-	case reqWall < curWall:
-		notes = append(notes, fmt.Sprintf("%s asked for sandbox.wall = %q, which would lower %s; ignored", sf.Rel, sf.Wall, curWall.String()))
+	prev := a.Wall
+	if prev == "" {
+		prev = api.LevelNone
 	}
-	return a, notes
+	a.Wall = reqWall.String()
+	if a.Downgrade {
+		if a.WallFloor == "" {
+			a.Downgrade, a.DowngradedFrom = false, ""
+		} else if fl, err := wall.ParseLevel(a.WallFloor); err == nil && reqWall >= fl {
+			a.Downgrade, a.DowngradedFrom = false, ""
+		}
+	}
+	return a, append(notes, fmt.Sprintf("%s raised wall from %s to %s", sf.Rel, prev, a.Wall))
 }
 
 func applySandboxFileNarrowing(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string) {
-	if sf.Preset != "" {
-		curPreset := a.Preset
-		if curPreset == "" {
-			curPreset = api.DefaultSandboxPreset
-		}
-		switch {
-		case sf.Preset == "open":
-			if curPreset != "open" {
-				notes = append(notes, fmt.Sprintf("%s asked for sandbox.preset = %q, which would loosen %s; ignored", sf.Rel, sf.Preset, curPreset))
-			} else {
-				notes = append(notes, fmt.Sprintf("%s asked for sandbox.preset = %q; a repository file can only tighten the preset, so it was ignored", sf.Rel, sf.Preset))
-			}
-		case presetStrictness(sf.Preset) > presetStrictness(curPreset):
-			a.Preset = sf.Preset
-		case presetStrictness(sf.Preset) < presetStrictness(curPreset):
-			notes = append(notes, fmt.Sprintf("%s asked for sandbox.preset = %q, which would loosen %s; ignored", sf.Rel, sf.Preset, curPreset))
-		}
-	}
-	if sf.Unknown != "" {
-		curUnknown := a.NetworkUnknown
-		if curUnknown == "" {
-			curUnknown = api.DefaultNetworkUnknown
-		}
-		switch {
-		case sf.Unknown == "allow":
-			if curUnknown != "allow" {
-				notes = append(notes, fmt.Sprintf("%s asked for network.unknown = %q, which would loosen %s; ignored", sf.Rel, sf.Unknown, curUnknown))
-			} else {
-				notes = append(notes, fmt.Sprintf("%s asked for network.unknown = %q; a repository file can only make unknown stricter, so it was ignored", sf.Rel, sf.Unknown))
-			}
-		case unknownStrictness(sf.Unknown) > unknownStrictness(curUnknown):
-			a.NetworkUnknown = sf.Unknown
-		case unknownStrictness(sf.Unknown) < unknownStrictness(curUnknown):
-			notes = append(notes, fmt.Sprintf("%s asked for network.unknown = %q, which would loosen %s; ignored", sf.Rel, sf.Unknown, curUnknown))
-		}
-	}
-	if sf.LAN != nil {
-		if *sf.LAN {
-			notes = append(notes, sf.Rel+" asked for network.lan = true; a repository file can only narrow network access, so it was ignored")
-		} else {
-			f := false
-			a.NetworkLAN = &f
-		}
-	}
+	a, notes = applySandboxFilePreset(a, sf, notes)
+	a, notes = applySandboxFileUnknown(a, sf, notes)
+	a, notes = applySandboxFileLAN(a, sf, notes)
 	if len(sf.Deny) > 0 {
 		a.NetworkDeny = slices.Clone(a.NetworkDeny)
 		for _, d := range sf.Deny {
@@ -194,6 +195,74 @@ func applySandboxFileNarrowing(a NewArgs, sf *repoSandboxFile, notes []string) (
 		}
 	}
 	return a, notes
+}
+
+func applySandboxFilePreset(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string) {
+	cur := a.Preset
+	if cur == "" {
+		cur = api.DefaultSandboxPreset
+	}
+	apply, note := narrowRepoScalar(sf.Rel, repoScalarCheck{
+		key: "sandbox.preset", req: sf.Preset, cur: cur,
+		reqRank: presetStrictness(sf.Preset), curRank: presetStrictness(cur),
+		loosest: "open", quote: true,
+	})
+	if note != "" {
+		return a, append(notes, note)
+	}
+	if apply {
+		a.Preset = sf.Preset
+	}
+	return a, notes
+}
+
+func applySandboxFileUnknown(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string) {
+	cur := a.NetworkUnknown
+	if cur == "" {
+		cur = api.DefaultNetworkUnknown
+	}
+	apply, note := narrowRepoScalar(sf.Rel, repoScalarCheck{
+		key: "network.unknown", req: sf.Unknown, cur: cur,
+		reqRank: unknownStrictness(sf.Unknown), curRank: unknownStrictness(cur),
+		loosest: "allow", quote: true,
+	})
+	if note != "" {
+		return a, append(notes, note)
+	}
+	if apply {
+		a.NetworkUnknown = sf.Unknown
+	}
+	return a, notes
+}
+
+func applySandboxFileLAN(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string) {
+	if sf.LAN == nil {
+		return a, notes
+	}
+	cur := "true"
+	if a.NetworkLAN != nil && !*a.NetworkLAN {
+		cur = "false"
+	}
+	apply, note := narrowRepoScalar(sf.Rel, repoScalarCheck{
+		key: "network.lan", req: strconv.FormatBool(*sf.LAN), cur: cur,
+		reqRank: lanStrictness(sf.LAN), curRank: lanStrictness(a.NetworkLAN),
+		loosest: "true",
+	})
+	if note != "" {
+		return a, append(notes, note)
+	}
+	if apply || !*sf.LAN {
+		f := false
+		a.NetworkLAN = &f
+	}
+	return a, notes
+}
+
+func lanStrictness(v *bool) int {
+	if v != nil && !*v {
+		return 1
+	}
+	return 0
 }
 
 func effectiveWallLevel(w string) wall.Level {
