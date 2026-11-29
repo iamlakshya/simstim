@@ -20,7 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
-//go:embed rules/presets.toml rules/ranges.toml rules/splice.toml rules/registries.toml rules/object_stores.toml rules/github.toml rules/npm.toml rules/pypi.toml rules/crates.toml rules/goproxy.toml rules/secrets-patterns.toml
+//go:embed rules/presets.toml rules/ranges.toml rules/splice.toml rules/registries.toml rules/object_stores.toml rules/code_hosts.toml rules/feed/malicious.json rules/github.toml rules/npm.toml rules/pypi.toml rules/crates.toml rules/goproxy.toml rules/secrets-patterns.toml
 var rulesFS embed.FS
 
 // Preset names the built-in network preset of a walled session.
@@ -148,31 +148,32 @@ func ParsePolicy(data []byte) (Config, error) {
 }
 
 type policySnapshot struct {
-	session        string
-	sessionID      string
-	agent          string
-	preset         Preset
-	lan            bool
-	unknown        UnknownAction
-	holdTimeout    time.Duration
-	holdRaw        string
-	askOpenTimeout time.Duration
-	askOpenRaw     string
-	locks          []rule
-	denies         []rule
-	allows         []rule
-	grants         []rule // live grants added at runtime
-	pushGrants     []pushGrant
-	agentRules     []rule
-	presetList     []rule
-	spliceOnly     []rule
-	classes        []hostClass
-	services       []compiledService
-	boundHosts     map[string]struct{}
-	gatewayHosts   map[string]struct{}
-	modelTools     map[string]map[string]bool
-	modelBudget    int64
-	uploadBudget   int64
+	session           string
+	sessionID         string
+	agent             string
+	preset            Preset
+	lan               bool
+	unknown           UnknownAction
+	holdTimeout       time.Duration
+	holdRaw           string
+	askOpenTimeout    time.Duration
+	askOpenRaw        string
+	locks             []rule
+	denies            []rule
+	allows            []rule
+	grants            []rule // live grants added at runtime
+	pushGrants        []pushGrant
+	agentRules        []rule
+	presetList        []rule
+	spliceOnly        []rule
+	classes           []hostClass
+	services          []compiledService
+	boundHosts        map[string]struct{}
+	gatewayHosts      map[string]struct{}
+	modelTools        map[string]map[string]bool
+	minReleaseAgeDays int
+	modelBudget       int64
+	uploadBudget      int64
 }
 
 // Engine evaluates network flows and DNS queries against a flat deny-wins
@@ -230,7 +231,8 @@ func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 	if _, err := api.ParsePackageManagers(cfg.Sandbox.PackageManagers); err != nil {
 		return nil, fmt.Errorf("egress: %w", err)
 	}
-	if _, _, err := api.ParseMinReleaseAge(cfg.Network.MinReleaseAge); err != nil {
+	minAgeDays, _, err := api.ParseMinReleaseAge(cfg.Network.MinReleaseAge)
+	if err != nil {
 		return nil, fmt.Errorf("egress: %w", err)
 	}
 	if err := api.CheckModelBudget(cfg.Network.ModelBudget); err != nil {
@@ -293,31 +295,32 @@ func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 	}
 
 	return &policySnapshot{
-		session:        cfg.Session,
-		sessionID:      cfg.SessionID,
-		agent:          cfg.Agent,
-		preset:         preset,
-		lan:            lan,
-		unknown:        unknown,
-		holdTimeout:    holdDur,
-		holdRaw:        holdRaw,
-		askOpenTimeout: askOpenDur,
-		askOpenRaw:     askOpenRaw,
-		locks:          locks,
-		denies:         denies,
-		allows:         allows,
-		grants:         append([]rule(nil), grants...),
-		pushGrants:     pushGrants,
-		agentRules:     agentRules,
-		presetList:     presets[preset],
-		spliceOnly:     ruleSets.spliceOnly,
-		classes:        ruleSets.classes,
-		services:       services,
-		boundHosts:     map[string]struct{}{},
-		gatewayHosts:   gwHosts,
-		modelTools:     modelTools,
-		modelBudget:    cfg.Network.ModelBudget,
-		uploadBudget:   uploadBudgetBytes,
+		session:           cfg.Session,
+		sessionID:         cfg.SessionID,
+		agent:             cfg.Agent,
+		preset:            preset,
+		lan:               lan,
+		unknown:           unknown,
+		holdTimeout:       holdDur,
+		holdRaw:           holdRaw,
+		askOpenTimeout:    askOpenDur,
+		askOpenRaw:        askOpenRaw,
+		locks:             locks,
+		denies:            denies,
+		allows:            allows,
+		grants:            append([]rule(nil), grants...),
+		pushGrants:        pushGrants,
+		agentRules:        agentRules,
+		presetList:        presets[preset],
+		spliceOnly:        ruleSets.spliceOnly,
+		classes:           ruleSets.classes,
+		services:          services,
+		boundHosts:        map[string]struct{}{},
+		gatewayHosts:      gwHosts,
+		modelTools:        modelTools,
+		minReleaseAgeDays: minAgeDays,
+		modelBudget:       cfg.Network.ModelBudget,
+		uploadBudget:      uploadBudgetBytes,
 	}, nil
 }
 

@@ -9,9 +9,9 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-// sandboxFeatures are the bridge features for sandboxes, runtime delivery and
-// host purge (isolation spec 10.5, 14.9.3 and 14.12).
-var sandboxFeatures = []string{"sandbox", "arm", "runtime", "spawn", api.FeaturePurge}
+// sandboxFeatures are the bridge features for sandboxes, runtime delivery,
+// registry feed updates and host purge (isolation spec 7.11, 10.5, 14.9.3 and 14.12).
+var sandboxFeatures = []string{"sandbox", "arm", "runtime", "spawn", "feed", api.FeaturePurge}
 
 func init() { Features = append(Features, sandboxFeatures...) }
 
@@ -74,6 +74,14 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 			return true
 		}
 		res, err := InstallRuntime(a)
+		b.reply(req.ID, res, err)
+	case "feed.install":
+		var a api.FeedInstallArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			b.reply(req.ID, nil, UserError("bad_request", "the feed.install request is not valid JSON", "Update the client."))
+			return true
+		}
+		res, err := InstallFeed(a)
 		b.reply(req.ID, res, err)
 	case "spawn":
 		var a NewArgs

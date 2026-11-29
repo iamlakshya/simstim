@@ -61,7 +61,7 @@ func builtinRules() (builtinRuleSets, error) {
 		}
 		out.spliceOnly = spliceRules
 
-		for _, file := range []string{"rules/registries.toml", "rules/object_stores.toml"} {
+		for _, file := range []string{"rules/registries.toml", "rules/object_stores.toml", "rules/code_hosts.toml"} {
 			cls, err := loadClassFile(file)
 			if err != nil {
 				errLoadRuleSets = err
@@ -340,7 +340,9 @@ func (e *Engine) checkHTTPServiceAndClass(s *policySnapshot, host string, port i
 
 	// Built-in class rules restrict package registries and object stores to GET
 	// and HEAD unless an explicit scoped allow rule above granted the method.
-	if cls, ok := s.matchClass(host); ok && !cls.methods[method] {
+	// Classes with an empty method list (such as code_host) intercept without
+	// restricting HTTP methods.
+	if cls, ok := s.matchClass(host); ok && len(cls.methods) > 0 && !cls.methods[method] {
 		return Decision{
 			Action: ActionDeny,
 			Rule:   "class:" + cls.name,

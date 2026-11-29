@@ -190,6 +190,17 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	if gdec := s.Registry.CheckRequest(r.Context(), target.host, canon.Method, canon.Path, canon.WireRawPath, r.Header.Get("User-Agent")); !gdec.Allowed {
+		drainSmallBody(r)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: target.host, Port: target.port, Mode: string(ModeIntercept),
+			Method: canon.Method, Path: redactedPath,
+			Status: http.StatusForbidden, Rule: gdec.Rule, Decision: string(ActionDeny), Why: gdec.Why,
+		})
+		http.Error(w, gdec.Why, http.StatusForbidden)
+		return
+	}
+
 	if !sdec.SkipUploadLimit {
 		if used, limit, ok := s.checkUploadBudget(target.host); !ok {
 			drainSmallBody(r)

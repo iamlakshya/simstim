@@ -189,6 +189,13 @@ func RuntimeLabelFile(label string) string {
 	return filepath.Join(ArtefactsRuntimeDir(), label+".json")
 }
 
+// FeedDir holds the host's synced OSV malicious-package feed (spec 7.11).
+func FeedDir() string { return filepath.Join(ArtefactsDir(), "feed") }
+
+// FeedFile returns the path of the host's synced gzipped malicious-package
+// feed installed by `host upgrade --feed` (spec 7.11).
+func FeedFile() string { return filepath.Join(FeedDir(), "malicious.json.gz") }
+
 // WallProbes is the cached wall driver probe results file on a host
 // (isolation spec 5.1).
 func WallProbes() string { return filepath.Join(StateDir(), "walls.json") }

@@ -18,6 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
+	"github.com/iamlakshya/simstim/internal/paths"
 )
 
 func (s *Supervisor) initEgress() error {
@@ -71,6 +72,7 @@ func (s *Supervisor) initEgress() error {
 		DNSMode:       dnsMode,
 		GatewayRoutes: s.gatewayRoutes(),
 		InitialUsage:  initUsage,
+		FeedData:      loadHostFeedBytes(),
 	}
 	starter := s.opt.EgressStarter
 	if starter == nil {
@@ -100,6 +102,28 @@ func (s *Supervisor) closeEgress() {
 	if stopFn != nil {
 		stopFn()
 	}
+}
+
+const maxHostFeedFileBytes = 32 << 20
+
+// loadHostFeedBytes reads the host's installed malicious-package feed file
+// (if present and within the size cap) so the egress process can load it into
+// memory before dropping filesystem access. Missing or unreadable files fall
+// back to the feed compiled into the binary.
+func loadHostFeedBytes() []byte {
+	p := paths.FeedFile()
+	if p == "" {
+		return nil
+	}
+	fi, err := os.Stat(p)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > maxHostFeedFileBytes {
+		return nil
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 func (s *Supervisor) recordEgressAudit(ev egress.AuditEvent) {

@@ -94,6 +94,16 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 		return r, denyResp
 	}
 
+	if gdec := s.Registry.CheckRequest(r.Context(), normHost, canon.Method, canon.Path, canon.WireRawPath, r.Header.Get("User-Agent")); !gdec.Allowed {
+		drainSmallBody(r)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: normHost, Port: port, Mode: string(ModeHTTP), Method: canon.Method,
+			Path: redactedPath, Status: http.StatusForbidden, Rule: gdec.Rule,
+			Decision: string(ActionDeny), Why: gdec.Why,
+		})
+		return r, textResponse(r, http.StatusForbidden, gdec.Why+"\n")
+	}
+
 	if !sdec.SkipUploadLimit {
 		if used, limit, ok := s.checkUploadBudget(normHost); !ok {
 			body := uploadBudgetMessage(s.Engine.Session(), normHost, used, limit)

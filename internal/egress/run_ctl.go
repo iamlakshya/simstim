@@ -1,12 +1,79 @@
 package egress
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/iamlakshya/simstim/internal/proto"
 )
+
+const (
+	// egressFeedChunkBytes is the raw chunk size used to stream a host
+	// malicious-package feed before "init". At 1 MiB raw (~1.34 MiB base64 JSON),
+	// each frame stays well under proto.MaxFrame (4 MiB) even for 32 MiB feeds.
+	egressFeedChunkBytes = 1 << 20
+	maxEgressFeedBytes   = 32 << 20
+)
+
+// FeedChunkArgs carries one chunk of raw host malicious-package feed bytes
+// streamed on the ctl stream before the "init" request.
+type FeedChunkArgs struct {
+	Data []byte `json:"data"`
+}
+
+// readInitWithFeed reads zero or more "feed.chunk" ctl requests followed by
+// the mandatory "init" request, returning the init request and staged feed bytes.
+func readInitWithFeed(r *bufio.Reader, w *proto.Writer) (proto.Request, []byte, error) {
+	var staged []byte
+	for {
+		frame, err := proto.Read(r)
+		if err != nil {
+			return proto.Request{}, nil, fmt.Errorf("egress: read init frame: %w. Try: send an init request on the ctl stream", err)
+		}
+		if frame.Type != proto.TRequest {
+			return proto.Request{}, nil, fmt.Errorf("egress: unexpected frame type 0x%x before init. Try: send a TRequest with op \"init\"", frame.Type)
+		}
+		var req proto.Request
+		if err := json.Unmarshal(frame.Payload, &req); err != nil {
+			_ = w.WriteJSON(proto.TResponse, proto.Response{
+				Error: &proto.Error{Code: "bad_init", Message: "invalid ctl request before init", Hint: "send an init request first"},
+			})
+			return proto.Request{}, nil, fmt.Errorf("egress: decode pre-init request: %w", err)
+		}
+		switch req.Op {
+		case "feed.chunk":
+			var chunk FeedChunkArgs
+			if err := json.Unmarshal(req.Args, &chunk); err != nil {
+				_ = w.WriteJSON(proto.TResponse, proto.Response{
+					ID:    req.ID,
+					Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "send valid feed.chunk JSON"},
+				})
+				return proto.Request{}, nil, fmt.Errorf("egress: decode feed.chunk: %w", err)
+			}
+			if len(staged)+len(chunk.Data) > maxEgressFeedBytes {
+				_ = w.WriteJSON(proto.TResponse, proto.Response{
+					ID:    req.ID,
+					Error: &proto.Error{Code: "feed_too_big", Message: fmt.Sprintf("host feed exceeds %d bytes", maxEgressFeedBytes), Hint: "run host upgrade --feed to refresh the malicious-package feed"},
+				})
+				return proto.Request{}, nil, fmt.Errorf("egress: host feed exceeds %d bytes", maxEgressFeedBytes)
+			}
+			staged = append(staged, chunk.Data...)
+			if err := w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true}); err != nil {
+				return proto.Request{}, nil, fmt.Errorf("egress: ack feed.chunk: %w", err)
+			}
+		case "init":
+			return req, staged, nil
+		default:
+			_ = w.WriteJSON(proto.TResponse, proto.Response{
+				ID:    req.ID,
+				Error: &proto.Error{Code: "bad_init", Message: "first ctl op must be init", Hint: "send an init request first"},
+			})
+			return proto.Request{}, nil, errors.New("egress: first ctl op was not init. Try: send init first")
+		}
+	}
+}
 
 func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Response {
 	switch req.Op {

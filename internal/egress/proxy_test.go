@@ -150,7 +150,7 @@ func proxyClientOverEgress(cli *Client, pool *x509.CertPool) *http.Client {
 }
 
 func TestEndToEndConnectAndHTTPThroughLink(t *testing.T) {
-	tlsSrv, pool := selfSignedTLSServer(t, "raw.githubusercontent.com", "live.example")
+	tlsSrv, pool := selfSignedTLSServer(t, "spliced.example", "live.example")
 	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("plain:" + r.URL.Path))
 	}))
@@ -159,11 +159,11 @@ func TestEndToEndConnectAndHTTPThroughLink(t *testing.T) {
 	fakePub := ip4(93, 184, 216, 34)
 	hostOwn := ip4(203, 0, 113, 9)
 	res := &countingResolver{ips: map[string][]netip.Addr{
-		"raw.githubusercontent.com": {fakePub},
-		"live.example":              {fakePub},
-		"plain.example":             {fakePub},
-		"imds.example":              {ip4(169, 254, 169, 254)},
-		"hostown.example":           {hostOwn},
+		"spliced.example": {fakePub},
+		"live.example":    {fakePub},
+		"plain.example":   {fakePub},
+		"imds.example":    {ip4(169, 254, 169, 254)},
+		"hostown.example": {hostOwn},
 	}}
 	var upstreamDials atomic.Int32
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -186,7 +186,7 @@ agent = "claude"
 preset = "balanced"
 
 [network]
-allow = ["plain.example:80", "imds.example", "hostown.example"]
+allow = ["spliced.example", "plain.example:80", "imds.example", "hostown.example"]
 
 [lock]
 deny = ["locked.example"]
@@ -198,10 +198,10 @@ deny = ["locked.example"]
 
 	hc := proxyClientOverEgress(cli, pool)
 
-	// 1. Balanced preset allows spliced HTTPS CONNECT to raw.githubusercontent.com with SNI check.
-	resp, err := hc.Get("https://raw.githubusercontent.com/left-pad")
+	// 1. Explicit allow permits spliced HTTPS CONNECT to spliced.example with SNI check.
+	resp, err := hc.Get("https://spliced.example/left-pad")
 	if err != nil {
-		t.Fatalf("GET https://raw.githubusercontent.com: %v", err)
+		t.Fatalf("GET https://spliced.example: %v", err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
@@ -210,9 +210,9 @@ deny = ["locked.example"]
 	}
 	hc.CloseIdleConnections()
 	ev := rec.waitFor(t, func(e AuditEvent) bool {
-		return e.Host == "raw.githubusercontent.com" && e.Decision == "allow"
+		return e.Host == "spliced.example" && e.Decision == "allow"
 	})
-	if ev.Mode != "splice" || ev.Up == 0 || ev.Down == 0 || ev.Rule != "preset:balanced" {
+	if ev.Mode != "splice" || ev.Up == 0 || ev.Down == 0 || ev.Rule != "allow:spliced.example" {
 		t.Errorf("audit event for splice = %+v", ev)
 	}
 
@@ -262,7 +262,7 @@ deny = ["locked.example"]
 		raw  []byte
 	}{
 		{"mismatched SNI", buildTestClientHello(t, "evil.example", 0, nil)},
-		{"ECH ClientHello", buildTestClientHello(t, "raw.githubusercontent.com", extEncryptedClientHello, []byte{0, 0, 1, 0, 1, 0, 0, 0, 0, 0})},
+		{"ECH ClientHello", buildTestClientHello(t, "spliced.example", extEncryptedClientHello, []byte{0, 0, 1, 0, 1, 0, 0, 0, 0, 0})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := upstreamDials.Load()
@@ -270,7 +270,7 @@ deny = ["locked.example"]
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _ = io.WriteString(s, "CONNECT raw.githubusercontent.com:443 HTTP/1.1\r\nHost: raw.githubusercontent.com:443\r\n\r\n")
+			_, _ = io.WriteString(s, "CONNECT spliced.example:443 HTTP/1.1\r\nHost: spliced.example:443\r\n\r\n")
 			br := bufio.NewReader(s)
 			r, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 			if err != nil {
@@ -343,24 +343,24 @@ deny = ["locked.example"]
 }
 
 func TestTransparentFlowWithSyntheticDNS(t *testing.T) {
-	tlsSrv, pool := selfSignedTLSServer(t, "raw.githubusercontent.com")
+	tlsSrv, pool := selfSignedTLSServer(t, "spliced.example")
 	fakePub := ip4(93, 184, 216, 34)
-	res := &countingResolver{ips: map[string][]netip.Addr{"raw.githubusercontent.com": {fakePub}}}
+	res := &countingResolver{ips: map[string][]netip.Addr{"spliced.example": {fakePub}}}
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, tlsSrv.Listener.Addr().String())
 	}
 
 	cli, _ := startInMemoryEgress(t, StartArgs{
-		PolicyTOML: "[sandbox]\npreset = \"balanced\"\n",
+		PolicyTOML: "[sandbox]\npreset = \"balanced\"\n[network]\nallow = [\"spliced.example\"]\n",
 		DNSMode:    DNSModeSynthetic,
 	}, res, dial, nil)
 
-	// Resolve raw.githubusercontent.com over a KindDNS stream to get its synthetic IP.
+	// Resolve spliced.example over a KindDNS stream to get its synthetic IP.
 	dnsStream, err := cli.OpenDNS(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := buildTestDNSQuery(t, 42, "raw.githubusercontent.com.", 1 /* TypeA */)
+	q := buildTestDNSQuery(t, 42, "spliced.example.", 1 /* TypeA */)
 	hdr := []byte{byte(len(q) >> 8), byte(len(q))}
 	_, _ = dnsStream.Write(hdr)
 	_, _ = dnsStream.Write(q)
@@ -386,11 +386,11 @@ func TestTransparentFlowWithSyntheticDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	tlsConn := tls.Client(st, &tls.Config{ServerName: "raw.githubusercontent.com", RootCAs: pool})
+	tlsConn := tls.Client(st, &tls.Config{ServerName: "spliced.example", RootCAs: pool})
 	if err := tlsConn.Handshake(); err != nil {
 		t.Fatalf("transparent TLS handshake: %v", err)
 	}
-	_, _ = io.WriteString(tlsConn, "GET /synth HTTP/1.1\r\nHost: raw.githubusercontent.com\r\nConnection: close\r\n\r\n")
+	_, _ = io.WriteString(tlsConn, "GET /synth HTTP/1.1\r\nHost: spliced.example\r\nConnection: close\r\n\r\n")
 	resp, err := http.ReadResponse(bufio.NewReader(tlsConn), nil)
 	if err != nil {
 		t.Fatalf("read transparent HTTP response: %v", err)

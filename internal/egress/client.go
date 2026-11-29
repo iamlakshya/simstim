@@ -54,6 +54,16 @@ func NewClient(ctx context.Context, conn net.Conn, args StartArgs, auditSink Aud
 	}
 	go c.readLoop(bufio.NewReader(ctl))
 
+	feedData := args.FeedData
+	args.FeedData = nil
+	for off := 0; off < len(feedData); off += egressFeedChunkBytes {
+		end := min(off+egressFeedChunkBytes, len(feedData))
+		if _, err := c.call(ctx, "feed.chunk", FeedChunkArgs{Data: feedData[off:end]}); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+	}
+
 	raw, err := c.call(ctx, "init", args)
 	if err != nil {
 		_ = c.Close()

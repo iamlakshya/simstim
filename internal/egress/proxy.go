@@ -16,25 +16,27 @@ import (
 
 // ServerOptions configures an egress Server.
 type ServerOptions struct {
-	Engine          *Engine
-	Addrs           *AddressPolicy
-	Dialer          *SafeDialer
-	Redactor        *Redactor
-	Secrets         *SecretStore
-	Mint            *MintRegistry
-	Usage           *UsageTracker
-	UploadBudget    *UploadBudget
-	CA              *SessionCA  // optional override; nil generates a fresh per-session CA in memory
-	UpstreamTLS     *tls.Config // optional test override; production uses verified system roots
-	GatewayRoutes   []GatewayRouteConfig
-	GatewayTLS      *tls.Config // optional test override; production uses verified system roots
-	Audit           AuditSink
-	HoldSink        HoldSink
-	HoldClock       HoldClock
-	Holds           *HoldManager
-	DNSMode         DNSMode
-	SNITimeout      time.Duration
-	NonproxyHandler http.Handler // optional override for relative-path requests; nil mounts Gateway
+	Engine           *Engine
+	Addrs            *AddressPolicy
+	Dialer           *SafeDialer
+	Redactor         *Redactor
+	Secrets          *SecretStore
+	Mint             *MintRegistry
+	Usage            *UsageTracker
+	UploadBudget     *UploadBudget
+	CA               *SessionCA  // optional override; nil generates a fresh per-session CA in memory
+	UpstreamTLS      *tls.Config // optional test override; production uses verified system roots
+	GatewayRoutes    []GatewayRouteConfig
+	GatewayTLS       *tls.Config          // optional test override; production uses verified system roots
+	RegistryGate     *RegistryGate        // optional pre-built registry gate override
+	RegistryGateOpts *RegistryGateOptions // optional registry gate configuration override
+	Audit            AuditSink
+	HoldSink         HoldSink
+	HoldClock        HoldClock
+	Holds            *HoldManager
+	DNSMode          DNSMode
+	SNITimeout       time.Duration
+	NonproxyHandler  http.Handler // optional override for relative-path requests; nil mounts Gateway
 }
 
 // Server is the egress HTTP CONNECT proxy, plain HTTP forward proxy, model
@@ -51,6 +53,7 @@ type Server struct {
 	UploadBudget *UploadBudget
 	CA           *SessionCA
 	Holds        *HoldManager
+	Registry     *RegistryGate
 	Gateway      *Gateway
 	DNS          *DNSHandler
 
@@ -175,6 +178,25 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	s.proxy = s.buildProxy(nonproxy, opts.UpstreamTLS)
 	s.interceptProxy = s.buildInterceptProxy(s.proxy.Tr)
+	if opts.RegistryGate != nil {
+		s.Registry = opts.RegistryGate
+	} else {
+		var rgOpts RegistryGateOptions
+		if opts.RegistryGateOpts != nil {
+			rgOpts = *opts.RegistryGateOpts
+		}
+		if rgOpts.Engine == nil {
+			rgOpts.Engine = opts.Engine
+		}
+		if rgOpts.Transport == nil {
+			rgOpts.Transport = s.proxy.Tr
+		}
+		rg, err := NewRegistryGate(rgOpts)
+		if err != nil {
+			return nil, err
+		}
+		s.Registry = rg
+	}
 	return s, nil
 }
 
@@ -183,6 +205,9 @@ func NewServer(opts ServerOptions) (*Server, error) {
 func (s *Server) Close() {
 	if s == nil {
 		return
+	}
+	if s.Registry != nil {
+		s.Registry.Close()
 	}
 	if s.Holds != nil {
 		s.Holds.Close()

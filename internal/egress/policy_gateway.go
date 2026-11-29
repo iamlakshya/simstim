@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -90,6 +91,17 @@ func (e *Engine) ModelBudget() int64 {
 // UploadBudget returns the configured per-host hourly upload byte cap (0 for no limit).
 func (e *Engine) UploadBudget() int64 {
 	return e.snap.Load().uploadBudget
+}
+
+// MinReleaseAgeDays returns the configured network.min_release_age in whole
+// days (0 disables the release-age gate, spec 7.11).
+func (e *Engine) MinReleaseAgeDays() int {
+	return e.snap.Load().minReleaseAgeDays
+}
+
+// MinReleaseAge returns network.min_release_age as a duration (0 if disabled).
+func (e *Engine) MinReleaseAge() time.Duration {
+	return time.Duration(e.MinReleaseAgeDays()) * 24 * time.Hour
 }
 
 // DecideGateway checks whether a model gateway route is permitted to dial its

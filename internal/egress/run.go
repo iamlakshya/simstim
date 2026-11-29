@@ -45,6 +45,7 @@ type StartArgs struct {
 	GatewayRoutes  []GatewayRouteConfig `json:"gateway_routes,omitempty"`
 	BoundSecrets   []BoundCredential    `json:"bound_secrets,omitempty"`
 	InitialUsage   *UsageSummary        `json:"initial_usage,omitempty"`
+	FeedData       []byte               `json:"feed_data,omitempty"`
 }
 
 // TargetArgs is the payload of live "policy.allow", "policy.deny" and
@@ -141,20 +142,9 @@ func RunOnConn(ctx context.Context, id string, conn net.Conn, baseOpts *ServerOp
 }
 
 func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOptions) (*Server, error) {
-	frame, err := proto.Read(r)
+	req, stagedFeed, err := readInitWithFeed(r, w)
 	if err != nil {
-		return nil, fmt.Errorf("egress: read init frame: %w. Try: send an init request on the ctl stream", err)
-	}
-	if frame.Type != proto.TRequest {
-		return nil, fmt.Errorf("egress: unexpected frame type 0x%x before init. Try: send a TRequest with op \"init\"", frame.Type)
-	}
-	var req proto.Request
-	if err := json.Unmarshal(frame.Payload, &req); err != nil || req.Op != "init" {
-		_ = w.WriteJSON(proto.TResponse, proto.Response{
-			ID:    req.ID,
-			Error: &proto.Error{Code: "bad_init", Message: "first ctl op must be init", Hint: "send an init request first"},
-		})
-		return nil, errors.New("egress: first ctl op was not init. Try: send init first")
+		return nil, err
 	}
 	var args StartArgs
 	if len(req.Args) > 0 {
@@ -178,7 +168,7 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 	if err != nil {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{
 			ID:    req.ID,
-			Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "check the policy fields"},
+			Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the session policy TOML"},
 		})
 		return nil, err
 	}
@@ -213,14 +203,28 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 		usage.Seed(*args.InitialUsage)
 	}
 
+	feedRaw := stagedFeed
+	if len(feedRaw) == 0 {
+		feedRaw = args.FeedData
+	}
+	var rgOpts *RegistryGateOptions
+	if len(feedRaw) > 0 {
+		// Unreadable or corrupt host feed bytes fall back cleanly to the
+		// built-in feed compiled into the binary rather than blocking startup.
+		if feedIdx, ferr := LoadFeedIndex(feedRaw); ferr == nil {
+			rgOpts = &RegistryGateOptions{Feed: feedIdx}
+		}
+	}
+
 	opts := ServerOptions{
-		Engine:        eng,
-		Redactor:      redactor,
-		Secrets:       secrets,
-		Mint:          mint,
-		Usage:         usage,
-		GatewayRoutes: args.GatewayRoutes,
-		DNSMode:       args.DNSMode,
+		Engine:           eng,
+		Redactor:         redactor,
+		Secrets:          secrets,
+		Mint:             mint,
+		Usage:            usage,
+		GatewayRoutes:    args.GatewayRoutes,
+		RegistryGateOpts: rgOpts,
+		DNSMode:          args.DNSMode,
 		Audit: func(ev AuditEvent) {
 			_ = w.WriteJSON(proto.TEvent, ev)
 		},
@@ -228,7 +232,7 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 			_ = w.WriteJSON(proto.TEvent, ev)
 		},
 	}
-	applyBaseServerOpts(&opts, baseOpts, eng, redactor, args.BoundSecrets)
+	applyBaseServerOpts(&opts, baseOpts, eng, redactor, args.BoundSecrets, rgOpts)
 	srv, err := NewServer(opts)
 	if err != nil {
 		secrets.Close()
@@ -390,7 +394,7 @@ func buildInitConfig(args StartArgs, id string) (Config, error) {
 	return cfg, nil
 }
 
-func applyBaseServerOpts(opts, base *ServerOptions, eng *Engine, redactor *Redactor, bound []BoundCredential) {
+func applyBaseServerOpts(opts, base *ServerOptions, eng *Engine, redactor *Redactor, bound []BoundCredential, rgOpts *RegistryGateOptions) {
 	if base == nil {
 		return
 	}
@@ -404,6 +408,16 @@ func applyBaseServerOpts(opts, base *ServerOptions, eng *Engine, redactor *Redac
 	opts.GatewayTLS = base.GatewayTLS
 	opts.HoldClock = base.HoldClock
 	opts.Holds = base.Holds
+	if base.RegistryGate != nil {
+		opts.RegistryGate = base.RegistryGate
+	}
+	if base.RegistryGateOpts != nil {
+		merged := *base.RegistryGateOpts
+		if rgOpts != nil && merged.Feed == nil {
+			merged.Feed = rgOpts.Feed
+		}
+		opts.RegistryGateOpts = &merged
+	}
 	if base.HoldSink != nil {
 		prev := opts.HoldSink
 		ext := base.HoldSink

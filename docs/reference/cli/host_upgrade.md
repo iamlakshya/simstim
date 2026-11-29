@@ -10,12 +10,13 @@ Install or update this client's helper and runtime files on a host.
 simstim host upgrade <host> [flags]
 ```
 
-Checks the helper on a host without starting the bridge first, and installs or reinstalls this client's matching helper when it is missing or its SHA-256 digest does not match. Newer helpers from other clients stay, and running sessions keep their own process. It also verifies the client's pinned sandbox runtime files in the host's artefact store and installs or repairs any that are missing or altered.
+Checks the helper on a host without starting the bridge first, and installs or reinstalls this client's matching helper when it is missing or its SHA-256 digest does not match. Newer helpers from other clients stay, and running sessions keep their own process. It also verifies the client's pinned sandbox runtime files in the host's artefact store and installs or repairs any that are missing or altered. With `--feed`, it also downloads the latest OSV malicious-package feed on this laptop and copies it to the host.
 
 ## Examples
 
 ```sh
 simstim host upgrade my-vps
+simstim host upgrade my-vps --feed
 simstim host upgrade my-vps --images laptop
 simstim host upgrade my-vps --json
 ```
@@ -24,6 +25,7 @@ simstim host upgrade my-vps --json
 
 | Flag | What it does |
 | --- | --- |
+| `--feed` | also download the malicious-package feed on this laptop and copy it to the host |
 | `--images <string>` | how runtime files reach the host: auto, host or laptop |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 

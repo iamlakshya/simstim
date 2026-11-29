@@ -31,6 +31,11 @@ licence and the files it appears in.
   and go-seccomp-bpf (https://github.com/elastic/go-seccomp-bpf), licensed under
   the Apache License, Version 2.0.
 
+- internal/egress/rules/feed/malicious.json: malicious-package records (`MAL-*`)
+  from the OpenSSF Malicious Packages dataset
+  (https://github.com/ossf/malicious-packages) via OSV, licensed under the
+  Apache License, Version 2.0.
+
 The docs site (site/) ships these, unchanged or cut down by scripts/site-vendor.sh:
 - site/assets/vendor/three/: three.js 0.186.1 (https://threejs.org),
   Copyright 2010-2026 three.js authors, licensed under the MIT License.

@@ -329,6 +329,80 @@ func TestHostAddInstallsRuntimeFilesIntoStore(t *testing.T) {
 	}
 }
 
+func TestHostUpgradeFeedFlagOnlyFetchesWhenRequested(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("embedded linux helper test requires Linux")
+	}
+	bin, ok := helpers.For("linux", runtime.GOARCH)
+	if !ok || len(bin) == 0 {
+		t.Skip("this build has no embedded helper for linux/" + runtime.GOARCH)
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	oldManifest := runtimeManifestFunc
+	runtimeManifestFunc = func() api.RuntimeManifest { return api.RuntimeManifest{} }
+	t.Cleanup(func() { runtimeManifestFunc = oldManifest })
+
+	feedCalls := 0
+	oldSync := syncFeedFunc
+	syncFeedFunc = func(ctx context.Context, conn *client.Conn, opts client.SyncFeedOptions) (api.FeedInstallResult, error) {
+		feedCalls++
+		return api.FeedInstallResult{
+			SHA256: strings.Repeat("a", 64),
+			Size:   1234,
+			Count:  42,
+			Path:   "/tmp/malicious.json.gz",
+		}, nil
+	}
+	t.Cleanup(func() { syncFeedFunc = oldSync })
+
+	home := t.TempDir()
+	oldProviders := providers
+	client.RegisterProvider("feedsh", func(client.Host) (client.Lifecycle, error) {
+		return &isolatedShellLifecycle{home: home}, nil
+	})
+	t.Cleanup(func() { providers = oldProviders })
+
+	ctx := context.Background()
+	if err := saveHost(ctx, client.Host{Name: "feedbox", Machine: &client.Machine{Provider: "feedsh", ID: "feed-1"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Plain `host upgrade` must never fetch the feed automatically.
+	_, errOut, err := runApart(t, "host", "upgrade", "feedbox")
+	if err != nil {
+		t.Fatalf("host upgrade without --feed: %v\nstderr: %s", err, errOut)
+	}
+	if feedCalls != 0 {
+		t.Fatalf("host upgrade without --feed invoked syncFeedFunc %d times, want 0", feedCalls)
+	}
+
+	// `host upgrade --feed --json` fetches the feed once and returns structured feed metadata.
+	out, errOut, err := runApart(t, "host", "upgrade", "feedbox", "--feed", "--json")
+	if err != nil {
+		t.Fatalf("host upgrade --feed --json: %v\nstderr: %s", err, errOut)
+	}
+	if errOut != "" {
+		t.Errorf("host upgrade --feed --json stderr = %q", errOut)
+	}
+	checkJSON(t, "host upgrade --feed --json", out, false)
+	if feedCalls != 1 {
+		t.Fatalf("host upgrade --feed invoked syncFeedFunc %d times, want 1", feedCalls)
+	}
+	var res struct {
+		Host string                 `json:"host"`
+		Feed *api.FeedInstallResult `json:"feed"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Feed == nil || res.Feed.Count != 42 {
+		t.Fatalf("host upgrade --feed --json = %+v", res)
+	}
+}
+
 type isolatedShellLifecycle struct{ home string }
 
 func (isolatedShellLifecycle) Status(context.Context) (string, error) {

@@ -1,0 +1,30 @@
+# Code hosts from the balanced preset intercepted so registry gates refuse
+# non-registry tarball downloads fetched by package managers (spec 7.2, 7.11).
+# Empty methods allows all HTTP methods so git clone and API traffic still work.
+
+name = "code_host"
+methods = []
+
+[[entries]]
+host = "github.com"
+source = "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-githubs-ip-addresses"
+
+[[entries]]
+host = "api.github.com"
+source = "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-githubs-ip-addresses"
+
+[[entries]]
+host = "objects.githubusercontent.com"
+source = "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-githubs-ip-addresses"
+
+[[entries]]
+host = "raw.githubusercontent.com"
+source = "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-githubs-ip-addresses"
+
+[[entries]]
+host = "codeload.github.com"
+source = "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-githubs-ip-addresses"
+
+[[entries]]
+host = "gitlab.com"
+source = "https://docs.gitlab.com/user/gitlab_com/"
