@@ -156,12 +156,7 @@ func sessionDetails(s client.Session) []detail {
 		add("Session", "still open: resume starts the agent again, and rm removes it")
 	}
 	add("Unit", s.Unit)
-	switch {
-	case !client.Ended(s) && s.MemoryCurrent > 0:
-		add("Memory", api.FormatMemoryUsage(s.MemoryCurrent, s.MemoryMax))
-	case s.MemoryMax > 0:
-		add("Memory cap", showSize(s.MemoryMax))
-	}
+	add(memoryDetail(s))
 	if !client.Ended(s) && s.CPUPercent != nil {
 		add("CPU", api.FormatCPUPercent(s.CPUPercent))
 	}
@@ -198,16 +193,7 @@ func sessionDetails(s client.Session) []detail {
 	if s.Wall != nil && s.Wall.ImageDigest != "" {
 		add("Image digest", s.Wall.ImageDigest)
 	}
-	if s.Wall != nil && s.Wall.Level == api.LevelMicroVM {
-		switch {
-		case s.Wall.CheckpointsOff != "":
-			add("Checkpoints", "off, "+s.Wall.CheckpointsOff)
-		case s.Wall.CheckpointsPaused != "":
-			add("Checkpoints", "paused: "+s.Wall.CheckpointsPaused)
-		case s.Wall.Checkpoints > 0:
-			add("Checkpoints", fmt.Sprintf("on (keep %d)", s.Wall.Checkpoints))
-		}
-	}
+	add("Checkpoints", showCheckpoints(s.Wall))
 	if api.IsWalled(s.Wall) {
 		add("Policy", showSessionPolicy(s))
 		if len(s.Held) > 0 {
@@ -220,6 +206,35 @@ func sessionDetails(s client.Session) []detail {
 		add("Debug until", showTime(*s.DebugUntil))
 	}
 	return ds
+}
+
+// memoryDetail is the memory line of show: the use against the cap while the
+// session runs, else the cap alone, or nothing.
+func memoryDetail(s client.Session) (label, value string) {
+	switch {
+	case !client.Ended(s) && s.MemoryCurrent > 0:
+		return "Memory", api.FormatMemoryUsage(s.MemoryCurrent, s.MemoryMax)
+	case s.MemoryMax > 0:
+		return "Memory cap", showSize(s.MemoryMax)
+	}
+	return "", ""
+}
+
+// showCheckpoints is the checkpoints line of a microvm session, or "" for
+// any other sandbox.
+func showCheckpoints(w *api.WallInfo) string {
+	if w == nil || w.Level != api.LevelMicroVM {
+		return ""
+	}
+	switch {
+	case w.CheckpointsOff != "":
+		return "off, " + w.CheckpointsOff
+	case w.CheckpointsPaused != "":
+		return "paused: " + w.CheckpointsPaused
+	case w.Checkpoints > 0:
+		return fmt.Sprintf("on (keep %d)", w.Checkpoints)
+	}
+	return ""
 }
 
 // saidAs maps a reason that the host sends as a code to the words of the
