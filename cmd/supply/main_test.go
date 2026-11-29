@@ -102,6 +102,7 @@ func TestFetchKernelMirrorVMMBuildToolsAndManifest(t *testing.T) {
 	remBytes := []byte("#!/bin/sh\necho ch-remote\n")
 	srcBytes := []byte("kernel-source-tarball")
 	vmmSrcBytes := []byte("vmm-source-tarball")
+	erofsBytes := []byte("erofs-utils-1.9.4-tarball")
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -109,6 +110,8 @@ func TestFetchKernelMirrorVMMBuildToolsAndManifest(t *testing.T) {
 			_, _ = w.Write(archiveBytes)
 		case "/linux-6.18.62.tar.xz":
 			_, _ = w.Write(srcBytes)
+		case "/erofs-utils-1.9.4.tar.gz":
+			_, _ = w.Write(erofsBytes)
 		case "/chv":
 			_, _ = w.Write(vmmBytes)
 		case "/ch-remote":
@@ -144,6 +147,24 @@ commit = "%s"
 watch = "github"
 tag = "{version}"
 
+[[pin]]
+name = "erofs-utils"
+repo = "erofs/erofs-utils"
+ref = "v1.9.4"
+commit = "%s"
+watch = "github"
+tag = "v{version}"
+
+[builder]
+image = "docker.io/library/debian@sha256:%s"
+
+[erofs_utils]
+version = "1.9.4"
+licence = "MIT"
+url = "%s/erofs-utils-1.9.4.tar.gz"
+sha256 = "%s"
+size = %d
+
 [kernel]
 source = "kata-containers"
 kata_version = "4.4.0"
@@ -168,7 +189,9 @@ remote_amd64 = { url = "%s/ch-remote", sha256 = "%s", size = %d }
 remote_arm64 = { url = "%s/ch-remote", sha256 = "%s", size = %d }
 source = { url = "%s/chv-src.tar.xz", sha256 = "%s", size = %d }
 `,
-		strings.Repeat("a", 40), strings.Repeat("b", 40),
+		strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("d", 40),
+		strings.Repeat("e", 64),
+		srv.URL, shaHex(erofsBytes), len(erofsBytes),
 		srv.URL, shaHex(srcBytes), len(srcBytes),
 		srv.URL, shaHex(archiveBytes), len(archiveBytes), shaHex(kernBytes), len(kernBytes), shaHex(cfgBytes), len(cfgBytes),
 		srv.URL, shaHex(archiveBytes), len(archiveBytes), shaHex(kernBytes), len(kernBytes), shaHex(cfgBytes), len(cfgBytes),
@@ -186,6 +209,18 @@ source = { url = "%s/chv-src.tar.xz", sha256 = "%s", size = %d }
 	checkScript := filepath.Join("..", "..", "guest", "kernel", "check-config.sh")
 	ctx := context.Background()
 
+	if err := run(ctx, []string{"fetch-erofs", "--lock", lockPath, "--out", outDir}); err != nil {
+		t.Fatalf("fetch-erofs: %v", err)
+	}
+	if err := run(ctx, []string{"builder-image", "--lock", lockPath}); err != nil {
+		t.Fatalf("builder-image: %v", err)
+	}
+	if err := run(ctx, []string{"check-erofs", "--version", "1.9.4"}); err != nil {
+		t.Fatalf("check-erofs 1.9.4: %v", err)
+	}
+	if err := run(ctx, []string{"check-erofs", "--version", "1.8.6"}); err == nil || !strings.Contains(err.Error(), "1.9.3 or later") {
+		t.Fatalf("check-erofs 1.8.6 err = %v, want >= 1.9.3 refusal", err)
+	}
 	if err := run(ctx, []string{"fetch-kernel", "--lock", lockPath, "--arch", "amd64", "--out", outDir, "--check-config", checkScript, "--mirror-source"}); err != nil {
 		t.Fatalf("fetch-kernel: %v", err)
 	}
@@ -303,6 +338,24 @@ commit = "%s"
 watch = "github"
 tag = "{version}"
 
+[[pin]]
+name = "erofs-utils"
+repo = "erofs/erofs-utils"
+ref = "v1.9.4"
+commit = "%s"
+watch = "github"
+tag = "v{version}"
+
+[builder]
+image = "docker.io/library/debian@sha256:%s"
+
+[erofs_utils]
+version = "1.9.4"
+licence = "MIT"
+url = "https://example.invalid/erofs-utils-1.9.4.tar.gz"
+sha256 = "%s"
+size = 5
+
 [kernel]
 source = "kata-containers"
 kata_version = "4.4.0"
@@ -335,7 +388,8 @@ remote_amd64 = { url = "https://example.invalid/ch-remote", sha256 = "%s", size 
 remote_arm64 = { url = "https://example.invalid/ch-remote", sha256 = "%s", size = %d }
 source = { url = "https://example.invalid/chv-src", sha256 = "%s", size = 5 }
 `,
-			strings.Repeat("c", 40), strings.Repeat("a", 40), strings.Repeat("b", 40),
+			strings.Repeat("c", 40), strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("d", 40),
+			dummyHash, dummyHash,
 			dummyHash,
 			dummyHash, shaHex(kernelBytes), len(kernelBytes), dummyHash,
 			dummyHash, shaHex(kernelBytes), len(kernelBytes), dummyHash,

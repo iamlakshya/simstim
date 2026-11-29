@@ -37,6 +37,28 @@ var supplyHTTPClient = func() *http.Client {
 	}
 }
 
+func runFetchErofs(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("fetch-erofs", flag.ContinueOnError)
+	lockPath := fs.String("lock", "guest/supply.lock", "path to guest/supply.lock")
+	outDir := fs.String("out", "build/guest", "output directory")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("supply: parse fetch-erofs flags: %w", err)
+	}
+	lock, err := supply.LoadLock(*lockPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*outDir, 0o700); err != nil {
+		return fmt.Errorf("supply: create %s: %w", *outDir, err)
+	}
+	dst := filepath.Join(*outDir, fmt.Sprintf("erofs-utils-%s.tar.gz", lock.ErofsUtils.Version))
+	if err := ensureVerifiedAsset(ctx, supplyHTTPClient(), lock.ErofsUtils.AssetPin(), dst, 0o444); err != nil {
+		return err
+	}
+	fmt.Println(dst)
+	return nil
+}
+
 func runFetchKernel(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("fetch-kernel", flag.ContinueOnError)
 	lockPath := fs.String("lock", "guest/supply.lock", "path to guest/supply.lock")

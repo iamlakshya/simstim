@@ -19,10 +19,33 @@ import (
 
 // Lock is the parsed contents of guest/supply.lock (isolation spec 20.1).
 type Lock struct {
-	Version int        `toml:"version"`
-	Pins    []Pin      `toml:"pin"`
-	Kernel  KernelSpec `toml:"kernel"`
-	VMMs    []VMMSpec  `toml:"vmm"`
+	Version    int            `toml:"version"`
+	Pins       []Pin          `toml:"pin"`
+	Builder    BuilderSpec    `toml:"builder"`
+	ErofsUtils ErofsUtilsSpec `toml:"erofs_utils"`
+	Kernel     KernelSpec     `toml:"kernel"`
+	VMMs       []VMMSpec      `toml:"vmm"`
+}
+
+// BuilderSpec is the [builder] table of guest/supply.lock naming the digest-
+// pinned build container used for reproducible guest builds (spec 20.1, 20.6).
+type BuilderSpec struct {
+	Image string `toml:"image"`
+}
+
+// ErofsUtilsSpec is the [erofs_utils] table of guest/supply.lock pinning the
+// reproducible erofs-utils (>= 1.9.3) source archive (spec 20.1, 20.6).
+type ErofsUtilsSpec struct {
+	Version string `toml:"version"`
+	Licence string `toml:"licence"`
+	URL     string `toml:"url"`
+	SHA256  string `toml:"sha256"`
+	Size    int64  `toml:"size"`
+}
+
+// AssetPin returns the downloadable source archive pin for e.
+func (e ErofsUtilsSpec) AssetPin() AssetPin {
+	return AssetPin{URL: e.URL, SHA256: e.SHA256, Size: e.Size}
 }
 
 // Pin is one [[pin]] entry watched by scripts/pins-watch.py (spec 19.5).
@@ -193,6 +216,12 @@ func CheckLock(l Lock) error {
 		}
 		pinsByName[p.Name] = p
 	}
+	if err := checkBuilderSpec(l.Builder); err != nil {
+		return err
+	}
+	if err := checkErofsUtilsSpec(l.ErofsUtils, pinsByName); err != nil {
+		return err
+	}
 	if err := checkKernelSpec(l.Kernel, pinsByName); err != nil {
 		return err
 	}
@@ -205,6 +234,39 @@ func CheckLock(l Lock) error {
 		}
 	}
 	return nil
+}
+
+func checkBuilderSpec(b BuilderSpec) error {
+	img := strings.TrimSpace(b.Image)
+	if img == "" {
+		return errors.New("supply: [builder] must set image pinned by @sha256 digest in guest/supply.lock. Try: set image = \"docker.io/library/debian@sha256:...\" under [builder]")
+	}
+	if strings.ContainsAny(img, " \t\r\n") {
+		return fmt.Errorf("supply: [builder].image %q contains whitespace. Try: pin one digest-qualified image reference", img)
+	}
+	repo, digest, ok := strings.Cut(img, "@sha256:")
+	if !ok || strings.TrimSpace(repo) == "" || !isSHA256Hex(digest) {
+		return fmt.Errorf("supply: [builder].image %q must be pinned by @sha256:<64-hex> digest. Try: use <registry>/<repo>@sha256:<digest> under [builder]", img)
+	}
+	return nil
+}
+
+func checkErofsUtilsSpec(e ErofsUtilsSpec, pins map[string]Pin) error {
+	if e.Version == "" {
+		return errors.New("supply: [erofs_utils] must set version in guest/supply.lock. Try: pin erofs-utils 1.9.3 or later under [erofs_utils]")
+	}
+	if versionBelow(e.Version, MinReproducibleErofsVersion) {
+		return fmt.Errorf("repro: mkfs.erofs is %s, and a reproducible tools image needs %s or later. Try: bump erofs-utils in guest/supply.lock",
+			e.Version, MinReproducibleErofsVersion)
+	}
+	pin, ok := pins["erofs-utils"]
+	if !ok {
+		return errors.New("supply: [erofs_utils] has no matching [[pin]] named \"erofs-utils\". Try: add [[pin]] name = \"erofs-utils\" to guest/supply.lock")
+	}
+	if stripLeadingNonDigits(pin.Ref) != stripLeadingNonDigits(e.Version) {
+		return fmt.Errorf("supply: [erofs_utils].version (%s) disagrees with [[pin]] erofs-utils ref (%s). Try: update both together in guest/supply.lock", e.Version, pin.Ref)
+	}
+	return checkAssetPin("erofs_utils", e.AssetPin())
 }
 
 func checkKernelSpec(k KernelSpec, pins map[string]Pin) error {

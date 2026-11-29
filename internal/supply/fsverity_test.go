@@ -122,6 +122,12 @@ func TestReleaseManifestIncludesAndVerifiesFSVerity(t *testing.T) {
 		Pins: []Pin{
 			{Name: "kata-kernel", Repo: "kata-containers/kata-containers", Ref: "4.4.0", Commit: strings.Repeat("a", 40), Watch: "github", Tag: "{version}"},
 			{Name: "cloud-hypervisor", Repo: "cloud-hypervisor/cloud-hypervisor", Ref: "v55.0", Commit: strings.Repeat("b", 40), Watch: "github", Tag: "v{version}"},
+			{Name: "erofs-utils", Repo: "erofs/erofs-utils", Ref: "v1.9.4", Commit: strings.Repeat("d", 40), Watch: "github", Tag: "v{version}"},
+		},
+		Builder: BuilderSpec{Image: "docker.io/library/debian@sha256:" + strings.Repeat("e", 64)},
+		ErofsUtils: ErofsUtilsSpec{
+			Version: "1.9.4", Licence: "MIT",
+			URL: "https://example.invalid/erofs-utils-1.9.4.tar.gz", SHA256: strings.Repeat("f", 64), Size: 100,
 		},
 		Kernel: KernelSpec{
 			Source:        "kata-containers",

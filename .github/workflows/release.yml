@@ -82,9 +82,12 @@ jobs:
           GUEST_MIRROR_SOURCE: "1"
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq erofs-utils zstd
+          sudo apt-get install -y -qq autoconf automake libtool pkg-config zstd
+          mkfs_bin="$(guest/build-erofs.sh "$RUNNER_TEMP/erofs-bin")"
           ver="${TAG#v}"
-          GUEST_RELEASE_VERSION="$ver" \
+          GUEST_MKFS_EROFS="$mkfs_bin" \
+            GUEST_REQUIRE_REPRO_EROFS=1 \
+            GUEST_RELEASE_VERSION="$ver" \
             GUEST_RELEASE_BASE_URL="https://${MODULE}/releases/download/${TAG}" \
             guest/build.sh all
           (cd build/guest && sha256sum \

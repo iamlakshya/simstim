@@ -23,6 +23,9 @@ const usageText = `Usage: go run ./cmd/supply <command> [flags]
 
 Commands:
   check-lock       validate guest/supply.lock and pin consistency
+  check-erofs      check mkfs.erofs is at least 1.9.3 for reproducible tools images
+  builder-image    print the digest-pinned [builder] container image from guest/supply.lock
+  fetch-erofs      fetch and verify the pinned erofs-utils source tarball
   fetch-kernel     fetch and verify Kata 6.18 guest kernel(s) and config(s)
   build-tools      build a deterministic dm-verity EROFS tools image
   mirror-vmm       fetch and verify pinned VMM binaries and source archives
@@ -46,6 +49,12 @@ func run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "check-lock":
 		return runCheckLock(args[1:])
+	case "check-erofs":
+		return runCheckErofs(ctx, args[1:])
+	case "builder-image":
+		return runBuilderImage(args[1:])
+	case "fetch-erofs":
+		return runFetchErofs(ctx, args[1:])
 	case "fetch-kernel":
 		return runFetchKernel(ctx, args[1:])
 	case "build-tools":
@@ -76,8 +85,44 @@ func runCheckLock(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("supply: %s ok (kernel %s via kata %s, %d VMMs, %d pins)\n",
-		*lockPath, lock.Kernel.Version, lock.Kernel.KataVersion, len(lock.VMMs), len(lock.Pins))
+	fmt.Printf("supply: %s ok (kernel %s via kata %s, erofs-utils %s, %d VMMs, %d pins)\n",
+		*lockPath, lock.Kernel.Version, lock.Kernel.KataVersion, lock.ErofsUtils.Version, len(lock.VMMs), len(lock.Pins))
+	return nil
+}
+
+func runCheckErofs(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("check-erofs", flag.ContinueOnError)
+	mkfsPath := fs.String("mkfs-erofs", "", "path to mkfs.erofs binary (defaults to PATH lookup)")
+	verOverride := fs.String("version", "", "explicit version string to check instead of running mkfs.erofs")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("supply: parse check-erofs flags: %w", err)
+	}
+	if strings.TrimSpace(*verOverride) != "" {
+		if err := supply.CheckMkfsErofsVersion(*verOverride); err != nil {
+			return err
+		}
+		fmt.Printf("repro: mkfs.erofs %s ok (>= %s)\n", strings.TrimSpace(*verOverride), supply.MinReproducibleErofsVersion)
+		return nil
+	}
+	ver, err := supply.CheckMkfsErofsBinary(ctx, *mkfsPath)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("repro: mkfs.erofs %s ok (>= %s)\n", ver, supply.MinReproducibleErofsVersion)
+	return nil
+}
+
+func runBuilderImage(args []string) error {
+	fs := flag.NewFlagSet("builder-image", flag.ContinueOnError)
+	lockPath := fs.String("lock", "guest/supply.lock", "path to guest/supply.lock")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("supply: parse builder-image flags: %w", err)
+	}
+	lock, err := supply.LoadLock(*lockPath)
+	if err != nil {
+		return err
+	}
+	fmt.Println(lock.Builder.Image)
 	return nil
 }
 
@@ -87,6 +132,8 @@ func runBuildTools(ctx context.Context, args []string) error {
 	helper := fs.String("helper", "", "path to static Linux host helper binary")
 	vt := fs.String("vt", "", "optional path to shadow terminal binary")
 	outDir := fs.String("out", "build/guest", "output directory")
+	mkfsErofs := fs.String("mkfs-erofs", "", "optional explicit path to mkfs.erofs binary")
+	requireRepro := fs.Bool("require-repro", false, "require mkfs.erofs >= 1.9.3 for reproducible builds (spec 20.6)")
 	epochStr := fs.String("epoch", os.Getenv("SOURCE_DATE_EPOCH"), "unix timestamp for deterministic EROFS metadata")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("supply: parse flags: %w", err)
@@ -96,6 +143,11 @@ func runBuildTools(ctx context.Context, args []string) error {
 	}
 	if *helper == "" {
 		return errors.New("supply: --helper is required. Try: build host helpers with `just helpers` first")
+	}
+	if *requireRepro {
+		if _, err := supply.CheckMkfsErofsBinary(ctx, *mkfsErofs); err != nil {
+			return err
+		}
 	}
 	var epoch int64
 	if strings.TrimSpace(*epochStr) != "" {
@@ -107,7 +159,7 @@ func runBuildTools(ctx context.Context, args []string) error {
 	}
 
 	outPath := filepath.Join(*outDir, supply.ToolsAssetName(*arch))
-	opts := chv.ToolsBuildOptions{Epoch: epoch}
+	opts := chv.ToolsBuildOptions{Epoch: epoch, MkfsErofs: *mkfsErofs}
 	if *vt != "" {
 		opts.ShadowVT = *vt
 		opts.VTName = brand.VTBinary

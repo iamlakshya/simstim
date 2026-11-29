@@ -101,6 +101,7 @@ test:
     LINK_TEST_PIPE=1 go test -race -count=1 ./internal/link
     guest/kernel/test-check-config.sh
     go run ./cmd/supply check-lock --lock guest/supply.lock
+    scripts/test-repro.sh
     python3 scripts/test-scorecard-check.py
     python3 test/e2e/test_sandbox_hosts.py
     python3 test/e2e/test_session_sockets.py
@@ -181,7 +182,7 @@ snapshot:
 rename new:
     scripts/rename.sh {{new}}
 
-# Build every release binary twice from empty caches and fail if any differs.
+# Build every release binary, the guest kernel and the tools image twice from empty caches and fail if any differs.
 repro:
     scripts/repro.sh
 

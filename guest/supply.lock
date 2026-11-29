@@ -41,6 +41,24 @@ commit = "a225ae50aee3d7ebb59139203cb84e8a6a3ff4bf"
 watch = "github"
 tag = "v{version}"
 
+[[pin]]
+name = "erofs-utils"
+repo = "erofs/erofs-utils"
+ref = "v1.9.4"
+commit = "f36cadb5c563995ab3aa8572a60ed6b721b9557d"
+watch = "github"
+tag = "v{version}"
+
+[builder]
+image = "docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
+
+[erofs_utils]
+version = "1.9.4"
+licence = "MIT"
+url = "https://github.com/erofs/erofs-utils/archive/refs/tags/v1.9.4.tar.gz"
+sha256 = "7d135aa2550326a5acf20f53c518aea5a8900015ce50700044e40f818c31dd80"
+size = 273489
+
 [kernel]
 source = "kata-containers"
 kata_version = "4.4.0"

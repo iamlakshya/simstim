@@ -69,14 +69,14 @@ test, lint, coverage, fuzz and benchmark commands and their counts remain.
 
 | Command | What it runs | Where |
 | --- | --- | --- |
-| `just test` | Go unit tests with the race detector, then the tests of `internal/link` again over a pipe with no buffer (`LINK_TEST_PIPE=1`), plus offline tests of the public-readiness checker, of the end-to-end cleanup, of the end-to-end probe of the session sockets and of the pins watch, of setup's toolchain selection and test diagnostics, of the release's signed-tag gate in a temporary repository (`scripts/test-verify-tag.sh`), of the cleanup of `test/e2e/host_git.py`, of `scripts/test-docs-commands.py` cleanup, and of the `llms.txt` check | Needs Python 3.11 or later. The gate's test skips without git 2.34 and OpenSSH 8.8, except in CI |
+| `just test` | Go unit tests with the race detector, then the tests of `internal/link` again over a pipe with no buffer (`LINK_TEST_PIPE=1`), plus offline tests of the guest kernel config and supply lock checks, of the reproducible-build version and diff checks (`scripts/test-repro.sh`), of the public-readiness checker, of the end-to-end cleanup, of the end-to-end probe of the session sockets and of the pins watch, of setup's toolchain selection and test diagnostics, of the release's signed-tag gate in a temporary repository (`scripts/test-verify-tag.sh`), of the cleanup of `test/e2e/host_git.py`, of `scripts/test-docs-commands.py` cleanup, and of the `llms.txt` check | Needs Python 3.11 or later. The gate's test skips without git 2.34 and OpenSSH 8.8, except in CI |
 | `just cover` | The unit tests' coverage, which must stay at 70 % or more | Anywhere |
 | `go test -tags="$(sh scripts/go-build-tags.sh)" ./internal/tui -run TestGolden -update` | Rewrites the golden screens after an intended change; review the diff | Anywhere |
 | `just fuzz` | Fuzzes the input filter, the frame reader, the holder's hook handler, the text cleaner, the paste guard's reader and the link's frame reader for 30 s each (`just fuzz 5m` for longer) | Anywhere |
 | `just lint` | `go vet`, the strict golangci-lint set, and the name, private-detail, script and file-size checks | Anywhere |
 | `just e2e` | The end-to-end suite against a real host | Needs a test host |
 | `just screenshots` | The README images, drawn from `demo` | Anywhere |
-| `just repro` | Two release builds from empty caches; every binary must match | Needs GoReleaser and Zig |
+| `just repro` | Two builds from empty caches of every release binary, the guest kernel and the dm-verity tools image; every artefact must match byte for byte (`REPRO_GUEST_ONLY=1` checks helpers, kernels and tools images without GoReleaser or Zig) | Needs GoReleaser, Zig and `mkfs.erofs` 1.9.3+ (built via `guest/build-erofs.sh`) |
 | `just test-install` | `install.sh` against a local, signed snapshot release | Needs GoReleaser and Zig |
 
 ## Quality bars

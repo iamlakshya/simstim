@@ -5137,7 +5137,9 @@ The supervisor also opens the tools image, the user's image and the agents disk,
 | Two builds differ | `repro: tools-amd64.erofs differs between the two builds.` | Compare the two files with `diffoscope`, and fix the input that changed |
 | An old erofs-utils | `repro: mkfs.erofs is 1.8.6, and a reproducible tools image needs 1.9.3 or later.` | Bump erofs-utils in `guest/supply.lock` |
 
-**Tests.** `just repro` in CI. A unit test of the script's version check of `mkfs.erofs`.
+**Tests.** `just repro` in CI. A unit test of the script's version check of `mkfs.erofs` (`scripts/test-repro.sh` and `internal/supply/erofs_test.go`).
+
+**Decision 0053 alignment.** By default `guest/build.sh` fetches and SHA-256-verifies Kata Containers 4.4.0's prebuilt Linux 6.18.62 kernels and configs ([spec 20.1](#201-the-boot-pair-p31)), while `GUEST_KERNEL_BUILD=source` (optionally with `GUEST_CONTAINER=1` for the digest-pinned `[builder]` image in `guest/supply.lock`) runs `guest/build-kernel.sh` from the pinned kernel tarball at `/build/linux` with `SOURCE_DATE_EPOCH` and the three `KBUILD_BUILD_*` values. `guest/supply.lock` also pins `erofs-utils` 1.9.4 and `[builder]`, and `guest/build-erofs.sh` builds a verified `mkfs.erofs` 1.9.4 binary for CI and releases.
 
 ### 20.7 A signed-tag release gate (P4.4)
 
