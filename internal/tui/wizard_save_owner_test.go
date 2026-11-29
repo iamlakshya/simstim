@@ -13,25 +13,16 @@ import (
 
 type ownerSaveBackend struct {
 	Backend
-	load         func(context.Context) ([]client.Host, error)
-	save         func(context.Context, []client.Host) error
-	loads, saves atomic.Int32
+	save  func(context.Context, client.Host) error
+	saves atomic.Int32
 }
 
-func (b *ownerSaveBackend) LoadHosts(ctx context.Context) ([]client.Host, error) {
-	b.loads.Add(1)
-	if b.load != nil {
-		return b.load(ctx)
-	}
-	return b.Backend.LoadHosts(ctx)
-}
-
-func (b *ownerSaveBackend) SaveHosts(ctx context.Context, hosts []client.Host) error {
+func (b *ownerSaveBackend) SaveHost(ctx context.Context, host client.Host) error {
 	b.saves.Add(1)
 	if b.save != nil {
-		return b.save(ctx, hosts)
+		return b.save(ctx, host)
 	}
-	return b.Backend.SaveHosts(ctx, hosts)
+	return b.Backend.SaveHost(ctx, host)
 }
 
 func ownerPreparedHost(t *testing.T, m *Model, w *wizard) setupMsg {
@@ -50,12 +41,12 @@ func TestWizardEscDisposesConnectionAndPreventsLateSave(t *testing.T) {
 	entered, release := make(chan context.Context, 1), make(chan struct{})
 	defer close(release)
 	backend := &ownerSaveBackend{Backend: be}
-	backend.load = func(ctx context.Context) ([]client.Host, error) {
+	backend.save = func(ctx context.Context, _ client.Host) error {
 		entered <- ctx
 		<-release
-		// Deliberately return success after cancellation. The wizard must
-		// check its owner context before issuing a save to any backend.
-		return []client.Host{{Name: "box", SSH: "box"}}, nil
+		// Deliberately return success after cancellation so we also check that
+		// the cancelled wizard discards the late reply.
+		return nil
 	}
 	m.be = backend
 	cmd := m.onSetup(setup)
@@ -77,13 +68,10 @@ func TestWizardEscDisposesConnectionAndPreventsLateSave(t *testing.T) {
 	// Release without double-closing the deferred cleanup channel.
 	release <- struct{}{}
 	msg := <-reply
-	if backend.saves.Load() != 0 {
-		t.Fatal("cancelled wizard issued SaveHosts after LoadHosts returned")
-	}
 	before := len(m.toasts.shown)
 	_ = m.onHostSaved(msg.(hostSavedMsg))
-	if len(m.toasts.shown) != before {
-		t.Fatal("discarded save reported an error after Esc")
+	if m.hostByName("new") != nil || len(m.toasts.shown) != before {
+		t.Fatal("discarded save added the host or reported an error after Esc")
 	}
 }
 
@@ -94,8 +82,8 @@ func TestWizardDeferredSaveDoesNothingAfterEsc(t *testing.T) {
 	m.be = backend
 	cmd := m.onSetup(setup)
 	executeHandoffCommand(w.back(m))
-	if result := ownerResult(t, cmd); result != nil || backend.loads.Load() != 0 || backend.saves.Load() != 0 {
-		t.Fatalf("deferred cancelled save ran: result=%#v loads=%d saves=%d", result, backend.loads.Load(), backend.saves.Load())
+	if result := ownerResult(t, cmd); result != nil || backend.saves.Load() != 0 {
+		t.Fatalf("deferred cancelled save ran: result=%#v saves=%d", result, backend.saves.Load())
 	}
 	if w.conn != nil || !unclean(setup.conn).(*handoffConn).isClosed() {
 		t.Fatal("deferred cancelled save kept the prepared connection")
@@ -107,11 +95,11 @@ func TestWizardFailedSaveDropsConnectionBeforeRetry(t *testing.T) {
 	first := ownerPreparedHost(t, m, w)
 	failure := errors.New("saved-host write failed")
 	backend := &ownerSaveBackend{Backend: be}
-	backend.save = func(ctx context.Context, hosts []client.Host) error {
+	backend.save = func(ctx context.Context, host client.Host) error {
 		if backend.saves.Load() == 1 {
 			return failure
 		}
-		return be.SaveHosts(ctx, hosts)
+		return be.SaveHost(ctx, host)
 	}
 	m.be = backend
 	msg := ownerResult(t, m.onSetup(first)).(hostSavedMsg)

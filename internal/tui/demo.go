@@ -69,13 +69,35 @@ func (b *demoBackend) LoadHosts(context.Context) ([]client.Host, error) {
 	return append([]client.Host(nil), b.hosts...), nil
 }
 
-func (b *demoBackend) SaveHosts(ctx context.Context, h []client.Host) error {
+func (b *demoBackend) SaveHost(ctx context.Context, h client.Host) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.hosts = append([]client.Host(nil), h...)
+	for i := range b.hosts {
+		if b.hosts[i].Name == h.Name {
+			b.hosts[i] = h
+			return nil
+		}
+	}
+	b.hosts = append(b.hosts, h)
+	return nil
+}
+
+func (b *demoBackend) RemoveHost(ctx context.Context, h client.Host) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]client.Host, 0, len(b.hosts))
+	for _, x := range b.hosts {
+		if x.Name != h.Name {
+			out = append(out, x)
+		}
+	}
+	b.hosts = out
 	return nil
 }
 

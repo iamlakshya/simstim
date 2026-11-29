@@ -313,7 +313,8 @@ func SaveHostIfUnchanged(ctx context.Context, prev *Host, next Host) error {
 }
 
 // ForgetHostIfUnchanged removes prev from hosts.toml only while the saved
-// entry still matches prev, removing its generated SSH config first.
+// entry still matches prev, removing its generated SSH config first, then
+// cleans up all local state and helper files and reports every error.
 func ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("forget "+prev.Name, err)
@@ -322,9 +323,9 @@ func ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
 	if err != nil {
 		return err
 	}
-	defer unlock()
 	hf, err := loadHostsFile()
 	if err != nil {
+		unlock()
 		return err
 	}
 	hosts := hf.Hosts
@@ -336,6 +337,7 @@ func ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
 		}
 	}
 	if idx < 0 || !HostsEqual(prev, hosts[idx]) {
+		unlock()
 		return &UserError{
 			Msg:  prev.Name + " changed while the command ran, so it was not forgotten",
 			Hint: brand.Name + " host show " + ShellQuote(prev.Name) + " (then run the command again)",
@@ -343,15 +345,127 @@ func ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
 		}
 	}
 	if err := RemoveWrapperConfig(prev); err != nil {
+		unlock()
 		return err
 	}
 	hf.Hosts = append(hf.Hosts[:idx], hf.Hosts[idx+1:]...)
 	hf.Default = preservedDefaultHost(hf.Default, hf.Hosts)
 	if err := lockedSaveHostsFile(ctx, hf); err != nil {
+		unlock()
 		return err
 	}
-	_ = DeleteRemovalRecord(prev.Name)
-	_ = DeleteBaseline(prev.Name)
-	_ = DeleteRootSteps(prev.Name)
-	return CleanupHostFiles(ctx, prev)
+	unlock()
+	return cleanupForgottenHost(ctx, prev)
+}
+
+// CleanupError reports that a host was removed from hosts.toml, but cleaning
+// up one or more of its local state or helper files failed.
+type CleanupError struct {
+	*UserError
+}
+
+// Unwrap exposes the underlying UserError for errors.As.
+func (e *CleanupError) Unwrap() error { return e.UserError }
+
+// IsCleanupError reports whether err is a post-save host cleanup failure.
+func IsCleanupError(err error) bool {
+	var ce *CleanupError
+	return errors.As(err, &ce)
+}
+
+func findHostForForget(name string) (Host, error) {
+	h, err := FindHost(name)
+	if err != nil {
+		var un *UnknownNameError
+		if errors.As(err, &un) {
+			un.Hint = brand.Name + " host ls"
+		}
+		return Host{}, err
+	}
+	return h, nil
+}
+
+// RemoveHost locks name for op, re-reads it from hosts.toml, removes that one
+// host, and cleans up its local state and SSH helper files, reporting every
+// error. It is the single removal path shared by `host rm` and the launcher.
+func RemoveHost(ctx context.Context, name, op string) (Host, error) {
+	if err := ctx.Err(); err != nil {
+		return Host{}, stoppedBefore("forget "+name, err)
+	}
+	if _, err := findHostForForget(name); err != nil {
+		return Host{}, err
+	}
+	unlock, err := LockHost(ctx, name, op)
+	if err != nil {
+		return Host{}, err
+	}
+	defer unlock()
+	h, err := findHostForForget(name)
+	if err != nil {
+		return Host{}, err
+	}
+	if err := ForgetHostIfUnchanged(ctx, h); err != nil {
+		return Host{}, err
+	}
+	return h, nil
+}
+
+// cleanupForgottenHost removes all local state and helper files left behind
+// after h was removed from hosts.toml. It attempts every step so one failure
+// never skips another, and returns a CleanupError with a "Try:" hint if any
+// step fails.
+func cleanupForgottenHost(ctx context.Context, h Host) error {
+	var errs []error
+	for _, err := range []error{
+		DeleteRemovalRecord(h.Name),
+		DeleteBaseline(h.Name),
+		DeleteRootSteps(h.Name),
+		CleanupHostFiles(ctx, h),
+	} {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	msgs := make([]string, 0, len(errs))
+	var hint, code string
+	for _, err := range errs {
+		appendCleanupErr(&msgs, &hint, &code, err)
+	}
+	if len(errs) > 1 || code == "" {
+		code = "cleanup_failed"
+	}
+	if hint == "" {
+		hint = fmt.Sprintf("Remove leftover files for %s and try again.", h.Name)
+	}
+	return &CleanupError{
+		UserError: &UserError{
+			Msg:  fmt.Sprintf("forgot %s, but cleanup failed: %s", h.Name, strings.Join(msgs, "; ")),
+			Hint: hint,
+			Code: code,
+		},
+	}
+}
+
+func appendCleanupErr(msgs *[]string, hint, code *string, err error) {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, sub := range j.Unwrap() {
+			appendCleanupErr(msgs, hint, code, sub)
+		}
+		return
+	}
+	var ue *UserError
+	if errors.As(err, &ue) {
+		*msgs = append(*msgs, ue.Msg)
+		if *hint == "" && ue.Hint != "" {
+			*hint = ue.Hint
+		}
+		if *code == "" && ue.Code != "" {
+			*code = ue.Code
+		}
+		return
+	}
+	*msgs = append(*msgs, err.Error())
 }

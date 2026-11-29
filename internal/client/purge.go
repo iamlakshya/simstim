@@ -147,7 +147,11 @@ func isRootUndoFooter(line string) bool {
 func DeleteRootSteps(hostName string) error {
 	p := RootStepsPath(hostName)
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove %s: %w", p, err)
+		return &UserError{
+			Msg:  fmt.Sprintf("cannot remove root-step record %s: %v", p, err),
+			Hint: fmt.Sprintf("Remove %s and try again.", p),
+			Code: "cleanup_failed",
+		}
 	}
 	return nil
 }

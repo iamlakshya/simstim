@@ -168,7 +168,16 @@ func (System) SSHWorks(ctx context.Context, target string) error {
 func (s System) Create(ctx context.Context, kind, name string, out io.Writer) (client.Host, error) {
 	for _, p := range s.Providers {
 		if p.Name() == kind {
-			return Create(ctx, p, provider.Request{Name: name, Out: out})
+			req := provider.Request{Name: name, Out: out}
+			if err := CheckCreate(p, req); err != nil {
+				return client.Host{}, err
+			}
+			unlock, err := client.LockHost(ctx, name, "host create")
+			if err != nil {
+				return client.Host{}, err
+			}
+			defer unlock()
+			return Create(ctx, p, req)
 		}
 	}
 	return client.Host{}, &client.UserError{Msg: fmt.Sprintf("this build cannot make %s hosts", kind), Hint: "Pick another place.", Code: "unknown_provider"}

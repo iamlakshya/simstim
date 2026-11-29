@@ -19,11 +19,13 @@ import (
 // SSH, the host helper and attach. The real one wraps package client. Tests
 // use a fake, so every screen can be checked without SSH.
 type Backend interface {
-	// LoadHosts and SaveHosts read and write the saved hosts. Neither does
-	// anything once ctx has ended, the command's own context: a save that a
-	// cancel came before writes nothing (client.SaveHosts).
+	// LoadHosts reads the saved hosts. SaveHost and RemoveHost update or
+	// remove a single host under its per-host lock and the hosts.toml file
+	// lock, never writing back a list loaded earlier. None of them does
+	// anything once ctx has ended.
 	LoadHosts(ctx context.Context) ([]client.Host, error)
-	SaveHosts(ctx context.Context, hosts []client.Host) error
+	SaveHost(ctx context.Context, host client.Host) error
+	RemoveHost(ctx context.Context, host client.Host) error
 	DefaultHost() string
 	Settings() client.Settings
 	// Dial opens a background connection. It never prompts.
@@ -103,22 +105,13 @@ func (realBackend) LoadHosts(ctx context.Context) ([]client.Host, error) {
 	return client.LoadHosts()
 }
 
-func (realBackend) SaveHosts(ctx context.Context, h []client.Host) error {
-	old, _ := client.LoadHosts()
-	if err := client.SaveHosts(ctx, h); err != nil {
-		return err
-	}
-	kept := map[string]bool{}
-	for _, x := range h {
-		kept[x.Name] = true
-	}
-	for _, x := range old {
-		if !kept[x.Name] {
-			_ = client.DeleteRemovalRecord(x.Name)
-			_ = client.CleanupHostFiles(ctx, x)
-		}
-	}
-	return nil
+func (realBackend) SaveHost(ctx context.Context, h client.Host) error {
+	return client.SaveHostLocked(ctx, h, "launcher")
+}
+
+func (realBackend) RemoveHost(ctx context.Context, h client.Host) error {
+	_, err := client.RemoveHost(ctx, h.Name, "launcher")
+	return err
 }
 func (realBackend) DefaultHost() string {
 	d, _ := client.LoadDefaultHost()

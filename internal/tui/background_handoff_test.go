@@ -46,18 +46,18 @@ func (b *handoffBackend) gate(ctx context.Context, method string) error {
 	return nil
 }
 
-func (b *handoffBackend) LoadHosts(ctx context.Context) ([]client.Host, error) {
-	if err := b.gate(ctx, "save-load"); err != nil {
-		return nil, err
-	}
-	return b.fakeBackend.LoadHosts(ctx)
-}
-
-func (b *handoffBackend) SaveHosts(ctx context.Context, hosts []client.Host) error {
-	if err := b.gate(ctx, "save-write"); err != nil {
+func (b *handoffBackend) SaveHost(ctx context.Context, host client.Host) error {
+	if err := b.gate(ctx, "save-host"); err != nil {
 		return err
 	}
-	return b.fakeBackend.SaveHosts(ctx, hosts)
+	return b.fakeBackend.SaveHost(ctx, host)
+}
+
+func (b *handoffBackend) RemoveHost(ctx context.Context, host client.Host) error {
+	if err := b.gate(ctx, "remove-host"); err != nil {
+		return err
+	}
+	return b.fakeBackend.RemoveHost(ctx, host)
 }
 
 func (b *handoffBackend) Probe(ctx context.Context, h client.Host) (client.Platform, error) {
@@ -249,11 +249,11 @@ func handoffCommandCases() []handoffCommandCase {
 		{"delete session", "delete", func(m *Model, h *hostConn, _ *wizard) tea.Cmd {
 			return m.deleteSession(h.name(), h.sessions[0])
 		}},
-		{"load saved hosts", "save-load", func(m *Model, h *hostConn, _ *wizard) tea.Cmd {
+		{"save host", "save-host", func(m *Model, h *hostConn, _ *wizard) tea.Cmd {
 			return m.saveHosts(h.host, false)
 		}},
-		{"write saved hosts", "save-write", func(m *Model, h *hostConn, _ *wizard) tea.Cmd {
-			return m.saveHosts(h.host, false)
+		{"remove host", "remove-host", func(m *Model, h *hostConn, _ *wizard) tea.Cmd {
+			return m.saveHosts(h.host, true)
 		}},
 		{"test host", "ping", func(m *Model, h *hostConn, _ *wizard) tea.Cmd { return m.testHost(h) }},
 		{"quick folders", "folders", func(m *Model, h *hostConn, _ *wizard) tea.Cmd {

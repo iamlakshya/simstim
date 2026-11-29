@@ -89,8 +89,20 @@ func rmHost(ctx context.Context, p *prompter, name string, opts hostRmOptions) e
 	if err := checkRmFlags(name, opts); err != nil {
 		return err
 	}
-	if _, err := findHostForRm(name); err != nil {
+	pre, err := findHostForRm(name)
+	if err != nil {
 		return err
+	}
+	// Plain added host, or non-interactive forget of a created host without
+	// --destroy or --purge: go through the single locked client.RemoveHost path
+	// shared with the launcher (decision 0064).
+	if !opts.destroy && !opts.purge && opts.confirm == "" && (pre.Machine == nil || !p.on) {
+		h, err := client.RemoveHost(ctx, name, "host rm")
+		if err != nil {
+			return err
+		}
+		printForgotHost(p, h, nil)
+		return nil
 	}
 	unlock, err := client.LockHost(ctx, name, "host rm")
 	if err != nil {
@@ -205,17 +217,21 @@ func findHostForRm(name string) (client.Host, error) {
 }
 
 func forgetOnly(ctx context.Context, p *prompter, h client.Host, liveSessions []client.Session) error {
-	rotate := rotateSecretsForRm(h, liveSessions)
 	if err := client.ForgetHostIfUnchanged(ctx, h); err != nil {
 		return err
 	}
+	printForgotHost(p, h, liveSessions)
+	return nil
+}
+
+func printForgotHost(p *prompter, h client.Host, liveSessions []client.Session) {
+	rotate := rotateSecretsForRm(h, liveSessions)
 	fmt.Fprintf(p.out, "Forgot %s. Its sessions and the helper stay on the host.\n", h.Name)
 	if m := h.Machine; m != nil {
 		q := client.ShellQuote(h.Name)
 		fmt.Fprintf(p.out, "Its %s machine %s is kept. Pass `--destroy --confirm %s` to delete it next time; now delete it with %s's own tools.\n", m.Provider, m.ID, q, m.Provider)
 	}
 	printRotateSecrets(p.out, h.Name, rotate)
-	return nil
 }
 
 func rmInteractiveCreated(ctx context.Context, p *prompter, prev client.Host, lc client.Lifecycle) error {

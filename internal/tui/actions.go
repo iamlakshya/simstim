@@ -428,17 +428,19 @@ func (m *Model) deleteSession(host string, s client.Session) tea.Cmd {
 	})
 }
 
-// saveHosts writes the host list with one host added, replaced or removed,
-// unless the launcher's context ends first: then it writes nothing.
+// saveHosts adds, replaces or removes a single host under its per-host lock
+// and the hosts.toml file lock, unless the launcher's context ends first: then
+// it writes nothing.
 func (m *Model) saveHosts(host client.Host, remove bool) tea.Cmd {
 	be := m.be
 	return m.bgCmd(func(ctx context.Context) tea.Msg {
-		hosts, err := be.LoadHosts(ctx)
-		if err != nil {
-			return m.completeHostSave(hostSavedMsg{host: host, remove: remove, err: err})
+		var err error
+		if remove {
+			err = be.RemoveHost(ctx, host)
+		} else {
+			err = be.SaveHost(ctx, host)
 		}
-		out := changedHosts(hosts, host, remove)
-		return m.completeHostSave(hostSavedMsg{host: host, remove: remove, err: be.SaveHosts(ctx, out)})
+		return m.completeHostSave(hostSavedMsg{host: host, remove: remove, err: err})
 	})
 }
 

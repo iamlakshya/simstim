@@ -159,7 +159,11 @@ func LoadBaseline(hostName string) (HostBaseline, bool, error) {
 func DeleteBaseline(hostName string) error {
 	p := BaselinePath(hostName)
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove %s: %w", p, err)
+		return &UserError{
+			Msg:  fmt.Sprintf("cannot remove baseline %s: %v", p, err),
+			Hint: fmt.Sprintf("Remove %s and try again.", p),
+			Code: "cleanup_failed",
+		}
 	}
 	return nil
 }

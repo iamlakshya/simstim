@@ -9,6 +9,21 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
+// SaveHostLocked takes the per-host lock for h.Name under op, then adds h or
+// replaces only the entry named h.Name in hosts.toml under the file lock.
+// Nothing is written once ctx has ended.
+func SaveHostLocked(ctx context.Context, h Host, op string) error {
+	if err := ctx.Err(); err != nil {
+		return stoppedBefore("save the hosts", err)
+	}
+	unlock, err := LockHost(ctx, h.Name, op)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return SaveHost(ctx, h)
+}
+
 // SaveHost adds h to the saved hosts, or replaces the host of the same
 // name, through lockedSaveHosts: nothing once ctx has ended.
 func SaveHost(ctx context.Context, h Host) error {

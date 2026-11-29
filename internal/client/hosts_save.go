@@ -102,11 +102,11 @@ func lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 	sort.Slice(cp, func(i, j int) bool { return cp[i].Name < cp[j].Name })
 	hf.Hosts = cp
 	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", ConfigDir(), err)
+		return saveHostsError(ConfigDir(), err)
 	}
 	f, err := os.CreateTemp(ConfigDir(), "hosts.toml.tmp-*")
 	if err != nil {
-		return fmt.Errorf("save the hosts: %w", err)
+		return saveHostsError(ConfigDir(), err)
 	}
 	tmp := f.Name()
 	cleanup := true
@@ -117,22 +117,30 @@ func lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 	}()
 	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("save the hosts: %w", err)
+		return saveHostsError(ConfigDir(), err)
 	}
 	fmt.Fprintf(f, "# Hosts for %s. Edit with `%s host`.\n\n", brand.DisplayName, brand.Name)
 	if err := tomlv2.NewEncoder(f).Encode(hf); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("save the hosts: %w", err)
+		return saveHostsError(ConfigDir(), err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("save the hosts: %w", err)
+		return saveHostsError(ConfigDir(), err)
 	}
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("save the hosts", err)
 	}
 	if err := os.Rename(tmp, hostsPath()); err != nil {
-		return fmt.Errorf("save the hosts: %w", err)
+		return saveHostsError(ConfigDir(), err)
 	}
 	cleanup = false
 	return nil
+}
+
+func saveHostsError(dir string, err error) error {
+	return &UserError{
+		Msg:  fmt.Sprintf("cannot save hosts.toml: %v", err),
+		Hint: fmt.Sprintf("Make %s writable, then try again.", dir),
+		Code: "hosts_write",
+	}
 }

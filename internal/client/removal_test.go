@@ -206,3 +206,110 @@ func TestForgetHostSerializesWithConcurrentSaveHost(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoveHostLocksReReadsAndReportsAllCleanupErrors(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	ctx := context.Background()
+
+	if err := client.SaveHosts(ctx, []client.Host{
+		{Name: "alpha", SSH: "me@alpha"},
+		{Name: "beta", SSH: "me@beta"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Lock contention fails fast with host_busy naming the lock holder and a hint.
+	unlock, err := client.LockHost(ctx, "alpha", "host set")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.RemoveHost(ctx, "alpha", "launcher")
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "host_busy" || !strings.Contains(ue.Msg, "host set") || ue.Hint == "" {
+		t.Fatalf("locked RemoveHost = %v, want host_busy with hint", err)
+	}
+	unlock()
+
+	// Add gamma concurrently before removing alpha.
+	if err := client.SaveHost(ctx, client.Host{Name: "gamma", SSH: "me@gamma"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Block all four post-save cleanup paths with non-empty directories so every
+	// cleanup error is exercised without relying on chmod under root.
+	pinPath, err := client.PinPath("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		client.RemovalRecordPath("alpha"),
+		client.BaselinePath("alpha"),
+		client.RootStepsPath("alpha"),
+		pinPath,
+	} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "blocker"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, err = client.RemoveHost(ctx, "alpha", "launcher")
+	if !client.IsCleanupError(err) || !errors.As(err, &ue) || ue.Hint == "" {
+		t.Fatalf("RemoveHost with cleanup blockers = %v, want CleanupError with hint", err)
+	}
+	for _, want := range []string{"removal record", "baseline", "root-step record", "pinned host key"} {
+		if !strings.Contains(ue.Msg, want) {
+			t.Errorf("cleanup error %q omitted %q", ue.Msg, want)
+		}
+	}
+	got, err := client.LoadHosts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Name != "beta" || got[1].Name != "gamma" {
+		t.Fatalf("hosts after RemoveHost = %+v, want [beta gamma]", got)
+	}
+}
+
+func TestSaveHostLockedRespectsLockAndConcurrentHosts(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	ctx := context.Background()
+
+	if err := client.SaveHost(ctx, client.Host{Name: "alpha", SSH: "me@alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := client.LockHost(ctx, "beta", "host rm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = client.SaveHostLocked(ctx, client.Host{Name: "beta", SSH: "me@beta"}, "launcher")
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "host_busy" || ue.Hint == "" {
+		t.Fatalf("locked SaveHostLocked = %v, want host_busy with hint", err)
+	}
+	unlock()
+
+	if err := client.SaveHostLocked(ctx, client.Host{Name: "beta", SSH: "me@beta"}, "launcher"); err != nil {
+		t.Fatalf("SaveHostLocked: %v", err)
+	}
+	got, err := client.LoadHosts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Name != "alpha" || got[1].Name != "beta" {
+		t.Fatalf("hosts after SaveHostLocked = %+v, want [alpha beta]", got)
+	}
+
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := client.SaveHostLocked(cctx, client.Host{Name: "gamma", SSH: "me@gamma"}, "launcher"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled SaveHostLocked = %v, want context.Canceled", err)
+	}
+	if _, err := client.FindHost("gamma"); err == nil {
+		t.Fatal("cancelled SaveHostLocked wrote gamma")
+	}
+}

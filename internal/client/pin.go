@@ -109,7 +109,11 @@ func RemovePin(ctx context.Context, name string) error {
 		defer unlock()
 	}
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the pinned host key %s: %w", p, err)
+		return &UserError{
+			Msg:  fmt.Sprintf("cannot remove pinned host key %s: %v", p, err),
+			Hint: fmt.Sprintf("Remove %s and try again.", p),
+			Code: "cleanup_failed",
+		}
 	}
 	return nil
 }

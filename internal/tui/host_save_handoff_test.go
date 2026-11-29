@@ -19,8 +19,10 @@ type hostSaveTestBackend struct {
 	holdCancel  bool
 	loadErr     error
 	saveErr     error
+	removeErr   error
 	loadCalls   atomic.Int32
 	saveCalls   atomic.Int32
+	removeCalls atomic.Int32
 	connections map[string]*hostSaveTestConn
 }
 
@@ -32,14 +34,29 @@ func (b *hostSaveTestBackend) LoadHosts(ctx context.Context) ([]client.Host, err
 	return b.fakeBackend.LoadHosts(ctx)
 }
 
-func (b *hostSaveTestBackend) SaveHosts(ctx context.Context, hosts []client.Host) error {
+func (b *hostSaveTestBackend) SaveHost(ctx context.Context, host client.Host) error {
 	b.saveCalls.Add(1)
 	if b.saveErr != nil {
 		return b.saveErr
 	}
-	if err := b.fakeBackend.SaveHosts(ctx, hosts); err != nil {
+	if err := b.fakeBackend.SaveHost(ctx, host); err != nil {
 		return err
 	}
+	return b.afterHostMutation(ctx)
+}
+
+func (b *hostSaveTestBackend) RemoveHost(ctx context.Context, host client.Host) error {
+	b.removeCalls.Add(1)
+	if b.removeErr != nil {
+		return b.removeErr
+	}
+	if err := b.fakeBackend.RemoveHost(ctx, host); err != nil {
+		return err
+	}
+	return b.afterHostMutation(ctx)
+}
+
+func (b *hostSaveTestBackend) afterHostMutation(ctx context.Context) error {
 	if b.committed != nil {
 		b.committed <- ctx
 	}
@@ -242,16 +259,17 @@ func TestDeliveredCommonHostSaveIsAcknowledged(t *testing.T) {
 }
 
 func TestCommonHostSaveErrorsReplayOnceWithoutRemoval(t *testing.T) {
-	for _, failing := range []string{"load", "save"} {
+	for _, failing := range []string{"save", "remove"} {
 		t.Run(failing, func(t *testing.T) {
 			m, be, h := hostSaveFixture(t)
 			failure := errors.New("host save failed")
-			if failing == "load" {
-				be.loadErr = failure
+			remove := failing == "remove"
+			if remove {
+				be.removeErr = failure
 			} else {
 				be.saveErr = failure
 			}
-			saved := hostSaveReply(t, m.saveHosts(h.host, true)())
+			saved := hostSaveReply(t, m.saveHosts(h.host, remove)())
 			if !errors.Is(saved.err, failure) {
 				t.Fatalf("save error = %v", saved.err)
 			}

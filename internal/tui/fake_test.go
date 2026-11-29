@@ -120,17 +120,19 @@ type fakeBackend struct {
 	// loadGate, when set, holds LoadHosts until it closes, and loading
 	// closes when LoadHosts waits there. loadCtx is the context that the
 	// last LoadHosts got. saveGate, saving and saveCtx do the same for
-	// SaveHosts.
-	loadGate, loading chan struct{}
-	loadCtx           context.Context
-	saveGate, saving  chan struct{}
-	saveCtx           context.Context
-	policyRulesAdded  []string
-	policySaveErr     error
-	sshConfigMissing  bool
-	setupSSHErr       error
-	openEditorRes     client.OpenEditorResult
-	openEditorErr     error
+	// SaveHost; removeGate, removing and removeCtx do the same for RemoveHost.
+	loadGate, loading    chan struct{}
+	loadCtx              context.Context
+	saveGate, saving     chan struct{}
+	saveCtx              context.Context
+	removeGate, removing chan struct{}
+	removeCtx            context.Context
+	policyRulesAdded     []string
+	policySaveErr        error
+	sshConfigMissing     bool
+	setupSSHErr          error
+	openEditorRes        client.OpenEditorResult
+	openEditorErr        error
 }
 
 func newFakeBackend() *fakeBackend {
@@ -165,8 +167,8 @@ func (b *fakeBackend) LoadHosts(ctx context.Context) ([]client.Host, error) {
 	return append([]client.Host(nil), b.hosts...), nil
 }
 
-// SaveHosts saves as the real one does: nothing once ctx has ended.
-func (b *fakeBackend) SaveHosts(ctx context.Context, h []client.Host) error {
+// SaveHost saves one host as the real backend does: nothing once ctx has ended.
+func (b *fakeBackend) SaveHost(ctx context.Context, h client.Host) error {
 	b.mu.Lock()
 	b.saveCtx = ctx
 	b.mu.Unlock()
@@ -179,7 +181,42 @@ func (b *fakeBackend) SaveHosts(ctx context.Context, h []client.Host) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.hosts = append([]client.Host(nil), h...)
+	replaced := false
+	for i := range b.hosts {
+		if b.hosts[i].Name == h.Name {
+			b.hosts[i] = h
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		b.hosts = append(b.hosts, h)
+	}
+	b.saved = append(b.saved, append([]client.Host(nil), b.hosts...))
+	return nil
+}
+
+// RemoveHost removes one host as the real backend does: nothing once ctx has ended.
+func (b *fakeBackend) RemoveHost(ctx context.Context, h client.Host) error {
+	b.mu.Lock()
+	b.removeCtx = ctx
+	b.mu.Unlock()
+	if b.removeGate != nil {
+		close(b.removing)
+		<-b.removeGate
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]client.Host, 0, len(b.hosts))
+	for _, x := range b.hosts {
+		if x.Name != h.Name {
+			out = append(out, x)
+		}
+	}
+	b.hosts = out
 	if b.defaultHost != "" && !strings.EqualFold(b.defaultHost, client.HostAuto) {
 		found := false
 		for _, host := range b.hosts {
@@ -192,7 +229,7 @@ func (b *fakeBackend) SaveHosts(ctx context.Context, h []client.Host) error {
 			b.defaultHost = ""
 		}
 	}
-	b.saved = append(b.saved, b.hosts)
+	b.saved = append(b.saved, append([]client.Host(nil), b.hosts...))
 	return nil
 }
 

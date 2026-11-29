@@ -20,14 +20,14 @@ func TestCommonHostSaveRetiresNormalAcknowledgements(t *testing.T) {
 
 func TestUninvokedCommonHostSaveRetainsNoOperation(t *testing.T) {
 	m, be, h := hostSaveFixture(t)
-	loads, saves := be.loadCalls.Load(), be.saveCalls.Load()
+	loads, saves, removes := be.loadCalls.Load(), be.saveCalls.Load(), be.removeCalls.Load()
 	cmd := m.saveHosts(h.host, true)
 	m.pauseBg()
 	m.Close()
 	if msg := cmd(); msg != nil {
 		t.Fatalf("an uninvoked command ran after Close: %#v", msg)
 	}
-	if be.loadCalls.Load() != loads || be.saveCalls.Load() != saves || len(m.hostSaves.snapshot()) != 0 {
+	if be.loadCalls.Load() != loads || be.saveCalls.Load() != saves || be.removeCalls.Load() != removes || len(m.hostSaves.snapshot()) != 0 {
 		t.Fatal("uninvoked save did backend work or retained a completion")
 	}
 }

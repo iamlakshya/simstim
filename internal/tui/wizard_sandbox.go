@@ -377,14 +377,7 @@ func (w *wizard) saveSandboxHost(m *Model) tea.Cmd {
 		if err := cctx.Err(); err != nil {
 			return sandboxSavedMsg{owner: w, seq: seq, host: hostCfg, err: err}
 		}
-		hosts, err := be.LoadHosts(cctx)
-		if err != nil {
-			return sandboxSavedMsg{owner: w, seq: seq, host: hostCfg, err: err}
-		}
-		if err := cctx.Err(); err != nil {
-			return sandboxSavedMsg{owner: w, seq: seq, host: hostCfg, err: err}
-		}
-		err = be.SaveHosts(cctx, changedHosts(hosts, hostCfg, false))
+		err := be.SaveHost(cctx, hostCfg)
 		return sandboxSavedMsg{owner: w, seq: seq, host: hostCfg, err: err}
 	})
 }

@@ -117,22 +117,32 @@ func OpenMachine(h Host) (Lifecycle, error) {
 
 // RemoveWrapperConfig removes the generated SSH config for h.
 func RemoveWrapperConfig(h Host) error {
-	if err := os.Remove(wrapperPath(h)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the generated SSH config: %w", err)
+	p := wrapperPath(h)
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return &UserError{
+			Msg:  fmt.Sprintf("cannot remove generated SSH config %s: %v", p, err),
+			Hint: fmt.Sprintf("Remove %s and try again.", p),
+			Code: "cleanup_failed",
+		}
 	}
 	return nil
 }
 
 // CleanupHostFiles stops the host's shared SSH connection and removes its
-// private known_hosts pin and generated SSH config.
+// private known_hosts pin and generated SSH config, running every step and
+// reporting every error.
 func CleanupHostFiles(ctx context.Context, h Host) error {
 	if h.SSH != "" {
 		(&SSH{Host: h}).ExitMaster(ctx)
 	}
+	var errs []error
 	if err := RemovePin(ctx, h.Name); err != nil {
-		return err
+		errs = append(errs, err)
 	}
-	return RemoveWrapperConfig(h)
+	if err := RemoveWrapperConfig(h); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // ForgetHost removes a host from hosts.toml, stops its shared connection,
@@ -173,10 +183,7 @@ func ForgetHost(ctx context.Context, name string) error {
 		return err
 	}
 	unlock()
-	_ = DeleteRemovalRecord(name)
-	_ = DeleteBaseline(name)
-	_ = DeleteRootSteps(name)
-	return CleanupHostFiles(bg, *gone)
+	return cleanupForgottenHost(bg, *gone)
 }
 
 // Target says how h is reached, for messages: its SSH target, or its
