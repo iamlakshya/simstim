@@ -1,0 +1,171 @@
+# Import-layer and core-package I/O lint report (decision 0066,
+# docs/research/api-architecture.md section 4.2, and decision 0064).
+#
+# Run with `just lint-layers` (report mode, exit 0) or
+# `scripts/lint-layers.sh --strict` (gate mode, exit 1 on any finding).
+# Rules start as reports to measure the remaining decoupling work, and
+# move into .golangci.yml as gates once the codebase reaches zero findings.
+version: "2"
+
+run:
+  timeout: 10m
+  # Layer rules apply to production code only; skipping test compilation also
+  # keeps cross-OS runs fast and clean on Windows.
+  tests: false
+  # Paths in rules and exclusions below are relative to the module root.
+  relative-path-mode: gomod
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - forbidigo
+  settings:
+    depguard:
+      rules:
+        # Rule 1 (api-architecture 4.2): core, contract and mechanism packages
+        # must not import CLI, TUI or adapter frameworks/packages.
+        layer-no-adapters:
+          files:
+            - "**/internal/engine/**"
+            - "**/internal/schema/**"
+            - "**/internal/client/**"
+            - "**/internal/onboard/**"
+            - "**/internal/provider/**"
+            - "!$test"
+          deny:
+            - pkg: "github.com/spf13/cobra"
+              desc: "core, schema, client, onboard and provider packages must not import cobra"
+            - pkg: "github.com/spf13/pflag"
+              desc: "core, schema, client, onboard and provider packages must not import pflag"
+            - pkg: "charm.land/"
+              desc: "core, schema, client, onboard and provider packages must not import Charm / Bubble Tea"
+            - pkg: "github.com/iamlakshya/simstim/internal/cli$"
+              desc: "core, schema, client, onboard and provider packages must not import internal/cli"
+            - pkg: "github.com/iamlakshya/simstim/internal/cli/"
+              desc: "core, schema, client, onboard and provider packages must not import internal/cli"
+            - pkg: "github.com/iamlakshya/simstim/internal/tui$"
+              desc: "core, schema, client, onboard and provider packages must not import internal/tui"
+            - pkg: "github.com/iamlakshya/simstim/internal/tui/"
+              desc: "core, schema, client, onboard and provider packages must not import internal/tui"
+            - pkg: "github.com/iamlakshya/simstim/internal/stdioapi$"
+              desc: "core, schema, client, onboard and provider packages must not import internal/stdioapi"
+            - pkg: "github.com/iamlakshya/simstim/internal/stdioapi/"
+              desc: "core, schema, client, onboard and provider packages must not import internal/stdioapi"
+            - pkg: "github.com/iamlakshya/simstim/internal/mcp$"
+              desc: "core, schema, client, onboard and provider packages must not import internal/mcp"
+            - pkg: "github.com/iamlakshya/simstim/internal/mcp/"
+              desc: "core, schema, client, onboard and provider packages must not import internal/mcp"
+
+        # Rule 2 (api-architecture 4.2): internal/engine, internal/schema and
+        # internal/client outside the attach pump must not import golang.org/x/term.
+        layer-no-term:
+          files:
+            - "**/internal/engine/**"
+            - "**/internal/schema/**"
+            - "**/internal/client/**"
+            - "!**/internal/client/attach.go"
+            - "!**/internal/client/attach_*.go"
+            - "!**/internal/client/term_*.go"
+            - "!$test"
+          deny:
+            - pkg: "golang.org/x/term"
+              desc: "only the attach pump in internal/client may import golang.org/x/term"
+
+        # Rule 3 (api-architecture 4.2): client-side packages and adapters must
+        # not import host-side wall, host, egress or supervisor packages.
+        layer-no-host-packages:
+          files:
+            - "**/internal/engine/**"
+            - "**/internal/client/**"
+            - "**/internal/onboard/**"
+            - "**/internal/provider/**"
+            - "**/internal/cli/**"
+            - "**/internal/tui/**"
+            - "**/internal/stdioapi/**"
+            - "**/internal/mcp/**"
+            - "!$test"
+          deny:
+            - pkg: "github.com/iamlakshya/simstim/internal/wall/"
+              desc: "client and adapters must not import host wall drivers under internal/wall/..."
+            - pkg: "github.com/iamlakshya/simstim/internal/wall$"
+              desc: "client and adapters must not import host-side internal/wall"
+            - pkg: "github.com/iamlakshya/simstim/internal/host$"
+              desc: "client and adapters must not import internal/host"
+            - pkg: "github.com/iamlakshya/simstim/internal/host/"
+              desc: "client and adapters must not import internal/host"
+            - pkg: "github.com/iamlakshya/simstim/internal/egress$"
+              desc: "client and adapters must not import internal/egress"
+            - pkg: "github.com/iamlakshya/simstim/internal/egress/"
+              desc: "client and adapters must not import internal/egress"
+            - pkg: "github.com/iamlakshya/simstim/internal/supervisor$"
+              desc: "client and adapters must not import internal/supervisor"
+            - pkg: "github.com/iamlakshya/simstim/internal/supervisor/"
+              desc: "client and adapters must not import internal/supervisor"
+
+        # Rule 4a (api-architecture 4.2): internal/schema imports nothing of
+        # ours apart from internal/brand.
+        layer-schema-leaf:
+          list-mode: strict
+          files:
+            - "**/internal/schema/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - "github.com/google/jsonschema-go"
+            - "github.com/iamlakshya/simstim/internal/brand$"
+
+        # Rule 4b (api-architecture 4.2): internal/api stays a leaf.
+        layer-api-leaf:
+          files:
+            - "**/internal/api/**"
+            - "!$test"
+          deny:
+            - pkg: "github.com/iamlakshya/simstim/"
+              desc: "internal/api must stay a leaf package and import no other repository packages"
+
+        # Rule 4c (api-architecture 4.2): internal/proto stays a leaf
+        # (stdlib and internal/brand only).
+        layer-proto-leaf:
+          list-mode: strict
+          files:
+            - "**/internal/proto/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - "github.com/iamlakshya/simstim/internal/brand$"
+
+    forbidigo:
+      # Rule 5 (api-architecture 4.2): internal/engine and internal/client
+      # (outside the attach pump) must not use process stdio, fmt.Print* or
+      # os.Getenv directly.
+      forbid:
+        - pattern: '^os\.(Stdout|Stderr|Stdin)$'
+          msg: "pass I/O streams explicitly instead of reading or writing os.Std* in core/client packages"
+        - pattern: '^fmt\.Print(f|ln)?$'
+          msg: "return structured results or use an observer instead of fmt.Print* in core/client packages"
+        - pattern: '^os\.Getenv$'
+          msg: "read environment values once in the composition root or Store instead of calling os.Getenv directly"
+
+  exclusions:
+    rules:
+      # Rule 5 applies only to internal/engine and internal/client (outside
+      # the attach pump and tests).
+      - path-except: '^internal/(engine|client)/'
+        linters:
+          - forbidigo
+      - path: '_test\.go$'
+        linters:
+          - forbidigo
+      - path: '^internal/client/clienttest/'
+        linters:
+          - forbidigo
+      - path: '^internal/client/(attach(_.*)?|term_.*)\.go$'
+        linters:
+          - forbidigo
+
+issues:
+  # Reports show every finding so counts accurately measure remaining work.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false

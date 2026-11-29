@@ -109,6 +109,7 @@ test:
     scripts/with-clean-tmp.sh python3 scripts/test-setup.py
     scripts/with-clean-tmp.sh python3 scripts/test-bench-pattern.py
     scripts/with-clean-tmp.sh scripts/test-verify-tag.sh
+    scripts/with-clean-tmp.sh scripts/test-lint-layers.sh
     scripts/with-clean-tmp.sh python3 test/e2e/test_host_git.py
     scripts/with-clean-tmp.sh python3 test/e2e/test_microvm_conformance.py
     scripts/with-clean-tmp.sh python3 scripts/test-check-llms-txt.py
@@ -132,6 +133,10 @@ lint: check-name check-private check-scripts check-size check-schemas
     go mod tidy -diff
     go vet ./...
     golangci-lint run
+
+# Report import-layer and core-package I/O findings without failing (decision 0066).
+lint-layers:
+    scripts/lint-layers.sh
 
 # Compare the attach pump's benchmarks with a base commit (default origin/main), on this machine.
 bench base="origin/main":

@@ -8,7 +8,7 @@ The rules follow the Go team's own guidance first: [Effective Go](https://go.dev
 
 - **One purpose for each package.** A package is a unit of change: describe it in one sentence, in its package comment. This is the single responsibility principle in Go.
 - **Name it for what it provides.** No `util`, `common`, `helpers`, `misc` or `types` packages.
-- **Keep the import graph wide and flat.** Low-level packages, such as `internal/api`, `internal/proto` and `internal/paths`, import nothing of ours that is above them. Decision 0064 writes these layers into `depguard` rules in `.golangci.yml`. A cycle that "needs" an import is a sign that the code is in the wrong package.
+- **Keep the import graph wide and flat.** Low-level packages, such as `internal/api`, `internal/proto` and `internal/paths`, import nothing of ours that is above them. Decisions 0064 and 0066 write these layers into `depguard` and `forbidigo` rules (`.golangci-layers.yml`, run as a report with `just lint-layers`, graduating into `.golangci.yml` as gates once the migration clears them). A cycle that "needs" an import is a sign that the code is in the wrong package.
 - **Split a package when users need only part of it**, and merge two packages when every user imports both.
 
 ## Files
