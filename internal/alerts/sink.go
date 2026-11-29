@@ -205,6 +205,9 @@ func (n *ntfySink) send(ctx context.Context, ev Event) (string, error) {
 	req.Header.Set("Priority", n.priority(ev.Event))
 	req.Header.Set("Tags", ntfyTags[ev.Event])
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	if n.d.Click != "" {
+		req.Header.Set("Click", n.d.Click)
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

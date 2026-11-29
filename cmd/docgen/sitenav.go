@@ -101,7 +101,7 @@ func sidebar(docs string, pages map[string]string) ([]tab, error) {
 		return !strings.HasPrefix(l.target, "decisions") && !strings.HasPrefix(l.target, "../")
 	})
 	contribute := append([]item{at("CONTRIBUTING.md", "How to contribute"), at("docs/contributing/README.md", "Contributor guide")}, guideItems...)
-	contribSeen := map[string]bool{"docs/contributing/README.md": true, "docs/contributing/phone-path.md": true}
+	contribSeen := map[string]bool{"docs/contributing/README.md": true}
 	for _, it := range guideItems {
 		contribSeen["docs/"+it.Slug+".md"] = true
 	}
@@ -130,9 +130,7 @@ func sidebar(docs string, pages map[string]string) ([]tab, error) {
 }
 
 // hiddenPages lists scaffolded pages intentionally left out of the sidebar.
-var hiddenPages = map[string]bool{
-	"/contributing/phone-path/": true, // scaffolded, hidden until launched (decision 0019)
-}
+var hiddenPages = map[string]bool{}
 
 // checkSidebar fails when an item names a page the site does not have, or when
 // a hosted page is missing from every tab's sidebar (apart from the landing

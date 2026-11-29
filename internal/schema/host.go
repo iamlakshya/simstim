@@ -426,6 +426,7 @@ type AlertDestination struct {
 	Token     string            `json:"token,omitempty" jsonschema:"Redacted token marker when configured."`
 	TokenFile string            `json:"token_file,omitempty" jsonschema:"Token file path on the host."`
 	Priority  string            `json:"priority,omitempty" jsonschema:"ntfy priority level."`
+	Click     string            `json:"click,omitempty" jsonschema:"Optional URI opened when tapping an ntfy alert."`
 	Format    string            `json:"format,omitempty" jsonschema:"Webhook format: json, slack, discord or otlp."`
 	Headers   map[string]string `json:"headers,omitempty" jsonschema:"Extra webhook HTTP headers."`
 }

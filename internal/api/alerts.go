@@ -38,6 +38,9 @@ type AlertDestination struct {
 	TokenFile string `json:"token_file,omitempty" toml:"token_file,omitempty"`
 	// Priority is the ntfy priority: 1 to 5, or min, low, default, high, urgent.
 	Priority string `json:"priority,omitempty" toml:"priority,omitempty"`
+	// Click is an optional link opened when a user taps an ntfy alert,
+	// such as "ssh://me@my-vps.example.com" to open a phone SSH app.
+	Click string `json:"click,omitempty" toml:"click,omitempty"`
 	// Format is the webhook's body: "json" (the event), "slack" or "discord".
 	Format string `json:"format,omitempty" toml:"format,omitempty"`
 	// Headers are extra HTTP headers for a webhook.

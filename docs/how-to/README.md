@@ -42,6 +42,7 @@ One task per page. New here? Start with [getting started](../tutorials/getting-s
 | [Keep your scrollback](scrollback.md) | Start agents inline, so your terminal keeps the conversation |
 | [Memory](memory.md) | Cap a session's memory and CPUs, and see what a host gives its sessions |
 | [Get alerts](alerts.md) | Hear from a session that needs you, with the laptop shut: ntfy, webhooks, commands |
+| [Answer from your phone](phone.md) | Answer any running session from a phone SSH app, and jump in from ntfy alerts |
 
 ## Your setup
 

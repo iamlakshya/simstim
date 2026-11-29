@@ -72,11 +72,15 @@ func withHost(ctx context.Context, name string, fn func(context.Context, client.
 	return fn(ctx, h, conn)
 }
 
+// hostSSHClickURLFunc resolves an ssh:// click link for an ntfy alert on a
+// host. Tests may replace it.
+var hostSSHClickURLFunc = client.SSHClickURL
+
 type alertsSetFlags struct {
-	ntfy, webhook, format, command, tokenCmd string
-	events                                   []string
-	delay, minTurn                           time.Duration
-	detail, add, usedOldTokenCmd             bool
+	ntfy, webhook, format, command, tokenCmd, click string
+	events                                          []string
+	delay, minTurn                                  time.Duration
+	detail, add, usedOldTokenCmd                    bool
 }
 
 func alertsSetCmd() *cobra.Command {
@@ -108,6 +112,9 @@ func alertsSetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := applyNtfyClickFlag(cmd, h, f.click, &cfg); err != nil {
+				return err
+			}
 			if err := client.CheckAlertGrant(h, cfg, f.tokenCmd != ""); err != nil {
 				return err
 			}
@@ -131,6 +138,7 @@ func alertsSetCmd() *cobra.Command {
 	}
 	fl := cmd.Flags()
 	fl.StringVar(&f.ntfy, "ntfy", "", "send to this ntfy topic (https://ntfy.sh/<topic> or your own server)")
+	fl.StringVar(&f.click, "click", "", `link opened when you tap an ntfy alert (such as ssh://user@host, "auto" to build ssh:// from SSH config, or "off" to omit)`)
 	fl.StringVar(&f.webhook, "webhook", "", "POST to this web address")
 	fl.StringVar(&f.format, "format", "", "the webhook's body: json (the event), slack, discord or otlp")
 	fl.StringVar(&f.command, "command", "", "run this command line on the host, with the event on stdin and in the environment")
@@ -153,6 +161,9 @@ func (f *alertsSetFlags) config(cmd *cobra.Command) (client.AlertsConfig, bool, 
 	fl := cmd.Flags()
 	if f.tokenCmd != "" && f.ntfy == "" {
 		return c, false, &client.UserError{Msg: "--token-command needs --ntfy", Hint: "Give the ntfy topic with --ntfy.", Code: "missing_flag", Kind: client.KindUsage}
+	}
+	if fl.Changed("click") && f.ntfy == "" {
+		return c, false, &client.UserError{Msg: "--click needs --ntfy", Hint: "Give the ntfy topic with --ntfy.", Code: "missing_flag", Kind: client.KindUsage}
 	}
 	if f.format != "" && f.webhook == "" {
 		return c, false, &client.UserError{Msg: "--format needs --webhook", Hint: "Give the address with --webhook.", Code: "missing_flag", Kind: client.KindUsage}
@@ -337,6 +348,9 @@ func destinationNotes(d client.AlertDestination) string {
 	if d.Priority != "" {
 		notes = append(notes, "priority "+d.Priority)
 	}
+	if d.Click != "" {
+		notes = append(notes, "click "+d.Click)
+	}
 	if len(d.Headers) > 0 {
 		notes = append(notes, fmt.Sprintf("%d headers", len(d.Headers)))
 	}
@@ -373,5 +387,40 @@ func printAlertLog(log []client.AlertLogEntry) {
 			name = "-"
 		}
 		fmt.Printf("  %s  %-11s %-16s %s\n", e.Time.Local().Format("Jan 02 15:04:05"), client.CleanLine(e.Event), trunc(name, 16), client.CleanLine(result))
+	}
+}
+
+// applyNtfyClickFlag resolves the optional Click URI on an ntfy destination.
+// When --click is omitted, SSH hosts get an automatic ssh:// link built from
+// `ssh -G` (skipping loopback addresses). Pass --click off to omit it.
+func applyNtfyClickFlag(cmd *cobra.Command, h client.Host, raw string, cfg *client.AlertsConfig) error {
+	if len(cfg.Destinations) == 0 || cfg.Destinations[0].Type != "ntfy" {
+		return nil
+	}
+	changed := cmd.Flags().Changed("click")
+	val := strings.TrimSpace(raw)
+	if !changed {
+		cfg.Destinations[0].Click = hostSSHClickURLFunc(cmd.Context(), h)
+		return nil
+	}
+	switch strings.ToLower(val) {
+	case "", "off", "none":
+		cfg.Destinations[0].Click = ""
+		return nil
+	case "auto":
+		link := hostSSHClickURLFunc(cmd.Context(), h)
+		if link == "" {
+			return &client.UserError{
+				Msg:  fmt.Sprintf("cannot build an ssh:// link for %s from SSH config", h.Name),
+				Hint: fmt.Sprintf("Pass --click ssh://user@host with the address your phone uses to reach %s.", h.Name),
+				Code: "no_ssh_link",
+				Kind: client.KindUsage,
+			}
+		}
+		cfg.Destinations[0].Click = link
+		return nil
+	default:
+		cfg.Destinations[0].Click = val
+		return nil
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,21 +18,104 @@ import (
 	"github.com/muesli/cancelreader"
 	xterm "golang.org/x/term"
 
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/keys"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
-// The phone path (decision 0019) is a hidden, experimental helper command,
-// `pick`, that a person runs from any SSH app: `ssh -t host <helper> pick`.
-// It shows the user's sessions as a plain numbered menu, then attaches the
-// terminal to the one picked until Ctrl+\ detaches. It is not in the help or
-// the user docs until the owner launches it; docs/contributing/phone-path.md
-// describes it.
+// The phone path (decision 0019, launched under decision 0067 DX 4) is the
+// host helper command `pick`, run from any SSH app:
+// `ssh -t host ~/.local/share/<brand>/bin/current/<host-binary> pick`.
+// It shows the user's running sessions as a plain numbered menu (putting
+// sessions waiting for input first), then attaches the terminal to the one
+// picked until the detach key (Ctrl+\ by default; double-tap sends the key).
+
+// PickOptions configures RunPickOptions.
+type PickOptions struct {
+	DetachKey    keys.Key
+	HasDetachKey bool
+	Session      string
+}
+
+const pickUsage = `Usage: %[1]s pick [session] [--detach-key key]
+
+Shows running sessions as a plain numbered menu that fits a 40-column phone
+screen, with sessions waiting for input first. Type a number, name or ID to
+attach (or pass [session] to attach straight away). Press Ctrl+\ (or the key
+given to --detach-key) to detach back to the menu, or press it twice to send
+the key itself to the session. Type q to quit.
+`
+
+// ParsePickArgs parses arguments for `<host-binary> pick`.
+func ParsePickArgs(args []string) (opts PickOptions, showHelp bool, err error) {
+	endFlags := false
+	for len(args) > 0 {
+		arg := args[0]
+		args = args[1:]
+		if !endFlags && arg == "--" {
+			endFlags = true
+			continue
+		}
+		if !endFlags && (arg == "-h" || arg == "--help") {
+			return PickOptions{}, true, nil
+		}
+		if !endFlags && (arg == "--detach-key" || strings.HasPrefix(arg, "--detach-key=")) {
+			val, hasEq := strings.CutPrefix(arg, "--detach-key=")
+			if !hasEq {
+				if len(args) == 0 {
+					return PickOptions{}, false, UserError("usage", "--detach-key needs a value", `Pass a key such as --detach-key 'ctrl+]'.`)
+				}
+				val = args[0]
+				args = args[1:]
+			}
+			k, perr := keys.Parse(val)
+			if perr != nil {
+				return PickOptions{}, false, UserError("usage", fmt.Sprintf("invalid --detach-key %q: %v", val, perr), `Use a key such as ctrl+\ or ctrl+].`)
+			}
+			opts.DetachKey = k
+			opts.HasDetachKey = true
+			continue
+		}
+		if !endFlags && strings.HasPrefix(arg, "-") {
+			return PickOptions{}, false, UserError("usage", fmt.Sprintf("pick has no flag %q", arg), "Run "+brand.HostBinary+" pick --help.")
+		}
+		if opts.Session != "" {
+			return PickOptions{}, false, UserError("usage", fmt.Sprintf("pick takes at most one session, got %q", arg), "Run "+brand.HostBinary+" pick --help.")
+		}
+		opts.Session = arg
+	}
+	return opts, false, nil
+}
+
+// RunPickArgs parses args and runs the phone session picker on in and out.
+func RunPickArgs(args []string, in, out *os.File) error {
+	opts, showHelp, err := ParsePickArgs(args)
+	if err != nil {
+		return err
+	}
+	if showHelp {
+		fmt.Fprintf(out, pickUsage, brand.HostBinary)
+		return nil
+	}
+	return RunPickOptions(in, out, opts)
+}
 
 // RunPick runs the menu on in and out until the user quits.
 func RunPick(in, out *os.File) error {
+	return RunPickOptions(in, out, PickOptions{})
+}
+
+// RunPickOptions runs the menu on in and out with custom detach key or initial session.
+func RunPickOptions(in, out *os.File, opts PickOptions) error {
 	signal.Ignore(syscall.SIGQUIT) // Ctrl+\ at the menu must not stop the program
+	detach := pickDetach
+	if opts.HasDetachKey {
+		detach = opts.DetachKey
+	}
+	detachLabel := formatPickDetachKey(detach)
 	r := bufio.NewReader(in)
 	host, _ := os.Hostname()
+	initial := strings.TrimSpace(opts.Session)
 	for {
 		list, err := List()
 		if err != nil {
@@ -42,15 +126,30 @@ func RunPick(in, out *os.File) error {
 			fmt.Fprintf(out, "No sessions are running on %s.\n", host)
 			return nil
 		}
-		cols, _ := ttySize(out)
-		fmt.Fprint(out, menu(host, sessions, time.Now(), cols))
-		i, ok := readChoice(r, out, sessions)
-		if !ok {
-			return nil
+		var i int
+		if initial != "" {
+			idx, quit, perr := parseChoice(initial, sessions)
+			if perr != nil || quit {
+				msg := fmt.Sprintf("no running session %q on %s", initial, host)
+				if perr != nil {
+					msg = perr.Error()
+				}
+				return UserError("not_found", msg, "Run "+brand.HostBinary+" pick to see the running sessions.")
+			}
+			i = idx
+			initial = ""
+		} else {
+			cols, _ := ttySize(out)
+			fmt.Fprint(out, menu(host, sessions, time.Now(), cols))
+			var ok bool
+			i, ok = readChoice(r, out, sessions)
+			if !ok {
+				return nil
+			}
 		}
 		s := sessions[i]
-		fmt.Fprintf(out, "Attaching to %s. Ctrl+\\ detaches.\n", s.Name)
-		end, err := attachTerminal(r, in, out, s.ID)
+		fmt.Fprintf(out, "Attaching to %s. %s detaches.\n", s.Name, detachLabel)
+		end, err := attachTerminal(r, in, out, s.ID, detach)
 		switch {
 		case err != nil:
 			fmt.Fprintf(out, "\r\nCould not attach to %s: %v\n\n", s.Name, err)
@@ -62,7 +161,18 @@ func RunPick(in, out *os.File) error {
 	}
 }
 
-// pickable keeps the sessions whose holder runs, so they can be attached.
+func formatPickDetachKey(k keys.Key) string {
+	parts := strings.Split(k.String(), "+")
+	for i := range len(parts) - 1 {
+		if len(parts[i]) > 0 {
+			parts[i] = strings.ToUpper(parts[i][:1]) + parts[i][1:]
+		}
+	}
+	return strings.Join(parts, "+")
+}
+
+// pickable keeps the sessions whose holder runs, putting sessions waiting for
+// input first so answering an alert from a phone is pick 1.
 func pickable(list []SessionInfo) []SessionInfo {
 	var out []SessionInfo
 	for _, s := range list {
@@ -70,6 +180,18 @@ func pickable(list []SessionInfo) []SessionInfo {
 			out = append(out, s)
 		}
 	}
+	slices.SortStableFunc(out, func(a, b SessionInfo) int {
+		aw := a.State == StateNeedsInput
+		bw := b.State == StateNeedsInput
+		switch {
+		case aw && !bw:
+			return -1
+		case !aw && bw:
+			return 1
+		default:
+			return 0
+		}
+	})
 	return out
 }
 
@@ -182,7 +304,7 @@ func parseChoice(line string, sessions []SessionInfo) (i int, quit bool, err err
 
 // attachTerminal attaches this terminal to session id, in raw mode, until the
 // user detaches or the session ends. r holds anything typed after the choice.
-func attachTerminal(r *bufio.Reader, in, out *os.File, id string) (pickEnd, error) {
+func attachTerminal(r *bufio.Reader, in, out *os.File, id string, detach keys.Key) (pickEnd, error) {
 	d := net.Dialer{Timeout: 3 * time.Second}
 	conn, err := d.DialContext(context.Background(), "unix", paths.Socket(id))
 	if err != nil {
@@ -224,7 +346,7 @@ func attachTerminal(r *bufio.Reader, in, out *os.File, id string) (pickEnd, erro
 	winch := make(chan os.Signal, 1)
 	signal.Notify(winch, syscall.SIGWINCH)
 	defer signal.Stop(winch)
-	p := &pickPump{conn: conn, out: out, winch: winch, size: func() (int, int) { return ttySize(out) }}
+	p := &pickPump{conn: conn, out: out, winch: winch, detach: detach, size: func() (int, int) { return ttySize(out) }}
 	return p.run(id, input)
 }
 

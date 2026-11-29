@@ -40,11 +40,11 @@ Candidate features are grounded in the research notes: [developer needs](researc
 
 - **Built:**
   - Byte-exact attach and detach (`Ctrl+\`, `Ctrl+V` image paste with paste guard), 8 MiB ring replay, Ghostty-based shadow terminal (`simstim-vt`), worktrees and hash-trusted setup/resume/stop hooks.
-  - Interactive `shell`, one-shot `exec` and `new --in` inside running sandboxes, SFTP file copying (`cp`), verified git-bundle `pull` packed inside the sandbox with review checks, editors over client-side SSH (`ssh-config` and `ssh-proxy` for VS Code, Cursor, Zed, `scp`, `sftp` and `rsync`), `ports` and private-socket `forward`, host-side alerts (ntfy, webhooks, OTLP, commands) and debug mode (`debug bundle`).
+  - Interactive `shell`, one-shot `exec` and `new --in` inside running sandboxes, SFTP file copying (`cp`), verified git-bundle `pull` packed inside the sandbox with review checks, editors over client-side SSH (`ssh-config` and `ssh-proxy` for VS Code, Cursor, Zed, `scp`, `sftp` and `rsync`), `ports` and private-socket `forward`, host-side alerts (ntfy with `ssh://` `Click` links, webhooks, OTLP, commands), the phone SSH session picker (`simstim-host pick`, `N4`, [phone](how-to/phone.md)) and debug mode (`debug bundle`).
   - Built-in agent table with Claude Code and Codex first-class, opencode, Antigravity CLI and Shell supported, and Gemini CLI, Amp, Cursor CLI, Aider and Goose best-effort, plus `agents install` and `agents login`.
 - **What is left:**
   - One-command local-feel sessions (`simstim <agent>` in a laptop folder: mirroring the folder at its laptop path with agent settings and git identity, forwarding ports while attached, offering `pull` on detach, and optional live two-way sync via `--sync`, accepted in [0061](contributing/decisions/0061-one-command-local-feel-sessions.md)).
-  - Additional editor and file-copy polish (`P2.15`, `P5.2`), more agent rows (`P2.17`), and launching the scaffolded phone SSH picker (`N4`, [0019](contributing/decisions/0019-alerts-and-hooks.md)).
+  - Additional editor and file-copy polish (`P2.15`, `P5.2`) and more agent rows (`P2.17`).
 
 ### Command line, launcher and docs
 

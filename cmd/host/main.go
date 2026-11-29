@@ -35,6 +35,7 @@ Usage:
   %[1]s doctor [--json]     check this host
   %[1]s wall probe [--json]                     probe which sandbox walls this host supports
   %[1]s wall install <gvisor|microvm|firecracker>  download and verify a pinned sandbox runtime
+  %[1]s pick [session] [--detach-key key]          pick a running session and attach from any terminal or phone SSH app
   %[1]s keytest             print every key the terminal sends
   %[1]s restore [--all]     start again sessions a restart (or, with --all, a stop or crash) stopped
   %[1]s idle setup <30m|never>   power this VM off when idle (a user timer runs "idle check")
@@ -83,9 +84,8 @@ var commands = map[string]func(args []string) error{
 	"dial-port":     func(args []string) error { return host.RunDialPort(args, os.Stdin, os.Stdout) },
 	"proxy-connect": func(args []string) error { return guest.RunProxyConnect(args, os.Stdin, os.Stdout, os.Stderr) },
 	"pull-bundle":   runPullBundle,
-	// The phone path: experimental, and left out of the usage on purpose
-	// until it is launched (docs/contributing/phone-path.md).
-	"pick":      func([]string) error { return host.RunPick(os.Stdin, os.Stdout) },
+	// The phone SSH session picker (decision 0019, decision 0067 DX 4).
+	"pick":      func(args []string) error { return host.RunPickArgs(args, os.Stdin, os.Stdout) },
 	"version":   printVersion,
 	"--version": printVersion,
 	"help":      printUsage,

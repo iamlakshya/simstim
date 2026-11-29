@@ -163,6 +163,9 @@ func Redact(c api.AlertsConfig) api.AlertsConfig {
 		if d.URL != "" {
 			d.URL = RedactURL(d.URL)
 		}
+		if d.Click != "" {
+			d.Click = RedactClickURL(d.Click)
+		}
 		if len(d.Headers) > 0 {
 			h := make(map[string]string, len(d.Headers))
 			for k := range d.Headers {
@@ -186,6 +189,30 @@ func RedactURL(raw string) string {
 		s += "/…"
 	}
 	return s
+}
+
+// RedactClickURL keeps an SSH click link's user and host visible while hiding
+// path and query parts on other schemes.
+func RedactClickURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || (u.Host == "" && u.Opaque == "") {
+		return Hidden
+	}
+	if strings.EqualFold(u.Scheme, "ssh") && u.Host != "" {
+		s := "ssh://"
+		if u.User != nil && u.User.Username() != "" {
+			s += u.User.Username() + "@"
+		}
+		s += u.Host
+		if (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+			s += "/…"
+		}
+		return s
+	}
+	if u.Host == "" {
+		return u.Scheme + ":…"
+	}
+	return RedactURL(raw)
 }
 
 // WithDefaults fills in each setting c leaves out, so a reader sees what is

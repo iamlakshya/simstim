@@ -169,7 +169,7 @@ func checkDestination(i int, d api.AlertDestination) error {
 		return err
 	}
 	set := map[string]bool{"run": d.Run != "", "url": d.URL != "", "token": d.Token != "", "token_file": d.TokenFile != "",
-		"priority": d.Priority != "", "format": d.Format != "", "headers": len(d.Headers) > 0}
+		"priority": d.Priority != "", "click": d.Click != "", "format": d.Format != "", "headers": len(d.Headers) > 0}
 	var allowed []string
 	var err error
 	switch d.Type {
@@ -177,7 +177,7 @@ func checkDestination(i int, d api.AlertDestination) error {
 		allowed = []string{"run"}
 		err = checkRun(d.Run, where)
 	case "ntfy":
-		allowed = []string{"url", "token", "token_file", "priority"}
+		allowed = []string{"url", "token", "token_file", "priority", "click"}
 		err = checkNtfy(d, where)
 	case "webhook":
 		allowed = []string{"url", "format", "headers"}
@@ -224,11 +224,59 @@ func checkNtfy(d api.AlertDestination, where string) error {
 	if d.TokenFile != "" && !filepath.IsAbs(expandHome(d.TokenFile)) {
 		return &Error{Msg: where + ": token_file must be a full path", Hint: "Write it as ~/… or /…."}
 	}
+	if err := CheckClickURL(d.Click, where); err != nil {
+		return err
+	}
 	switch strings.ToLower(d.Priority) {
 	case "", "1", "2", "3", "4", "5", "min", "low", "default", "high", "max", "urgent":
 		return nil
 	}
 	return &Error{Msg: fmt.Sprintf("%s: unknown priority %q", where, d.Priority), Hint: "Use 1 to 5, or min, low, default, high or urgent."}
+}
+
+// CheckClickURL validates an optional ntfy Click URI, such as ssh://user@host
+// or a mobile SSH app scheme. Embedded passwords and unsafe schemes are refused.
+func CheckClickURL(raw, where string) error {
+	if raw == "" {
+		return nil
+	}
+	hint := "Use a link such as ssh://user@my-vps or https://example.com, with no password or spaces."
+	if len(raw) > maxURL || strings.ContainsAny(raw, "\r\n\x00 \t") {
+		return &Error{Msg: where + ": click link is not valid", Hint: hint}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !validURIScheme(u.Scheme) || (u.Host == "" && u.Opaque == "") {
+		return &Error{Msg: where + ": click link is not a valid URI", Hint: hint}
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "javascript", "data", "file":
+		return &Error{Msg: fmt.Sprintf("%s: click scheme %q is not allowed", where, u.Scheme), Hint: hint}
+	}
+	if u.User != nil {
+		if _, hasPass := u.User.Password(); hasPass {
+			return &Error{Msg: where + ": click link must not hold a password", Hint: "Remove the password from click; authenticate with SSH keys on your phone."}
+		}
+	}
+	return nil
+}
+
+func validURIScheme(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for i, r := range s {
+		alpha := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		if i == 0 {
+			if !alpha {
+				return false
+			}
+			continue
+		}
+		if !alpha && (r < '0' || r > '9') && r != '+' && r != '-' && r != '.' {
+			return false
+		}
+	}
+	return true
 }
 
 func checkWebhook(d api.AlertDestination, where string) error {

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/iamlakshya/simstim/internal/keys"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 )
@@ -275,5 +276,144 @@ func TestReadInputSendsBufferedKeysFirst(t *testing.T) {
 	<-done
 	if string(all) != "abcd" {
 		t.Errorf("input = %q", all)
+	}
+}
+
+func TestParsePickArgs(t *testing.T) {
+	opts, help, err := ParsePickArgs(nil)
+	if err != nil || help || opts.HasDetachKey || opts.Session != "" {
+		t.Fatalf("nil args = (%+v, %v, %v)", opts, help, err)
+	}
+	for _, h := range []string{"-h", "--help"} {
+		if _, help, err := ParsePickArgs([]string{h}); err != nil || !help {
+			t.Errorf("ParsePickArgs(%q) = help=%v err=%v", h, help, err)
+		}
+	}
+	wantKey := keys.Key{Code: ']', Mods: keys.ModCtrl}
+	for _, args := range [][]string{
+		{"--detach-key", "ctrl+]"},
+		{"--detach-key=ctrl+]"},
+		{"auth-fix", "--detach-key", "ctrl+]"},
+	} {
+		opts, help, err := ParsePickArgs(args)
+		if err != nil || help || !opts.HasDetachKey || opts.DetachKey != wantKey {
+			t.Errorf("ParsePickArgs(%v) = (%+v, %v, %v)", args, opts, help, err)
+		}
+	}
+	opts, _, err = ParsePickArgs([]string{"--", "-weird"})
+	if err != nil || opts.Session != "-weird" {
+		t.Errorf("after -- = (%+v, %v)", opts, err)
+	}
+	for _, bad := range [][]string{
+		{"--detach-key"},
+		{"--detach-key", "not-a-key"},
+		{"--bogus"},
+		{"one", "two"},
+	} {
+		if _, _, err := ParsePickArgs(bad); err == nil {
+			t.Errorf("ParsePickArgs(%v) succeeded, want error", bad)
+		}
+	}
+}
+
+func TestPickableSortsNeedsInputFirst(t *testing.T) {
+	list := []SessionInfo{
+		{ID: "1", Name: "work-a", State: StateWorking, Alive: true},
+		{ID: "2", Name: "idle-a", State: StateIdle, Alive: true},
+		{ID: "3", Name: "ask-a", State: StateNeedsInput, Alive: true},
+		{ID: "4", Name: "dead", State: StateNeedsInput, Alive: false},
+		{ID: "5", Name: "work-b", State: StateWorking, Alive: true},
+		{ID: "6", Name: "ask-b", State: StateNeedsInput, Alive: true},
+	}
+	got := pickable(list)
+	want := []string{"ask-a", "ask-b", "work-a", "idle-a", "work-b"}
+	if len(got) != len(want) {
+		t.Fatalf("len(pickable) = %d, want %d", len(got), len(want))
+	}
+	for i, name := range want {
+		if got[i].Name != name {
+			t.Errorf("pickable[%d] = %q, want %q", i, got[i].Name, name)
+		}
+	}
+}
+
+func TestPickPumpDoubleTapSendsKey(t *testing.T) {
+	holder, conn := net.Pipe()
+	defer holder.Close()
+	defer conn.Close()
+	got, _ := fakeHolder(t, holder, proto.Attached{Session: "s1", Mode: "full"})
+
+	p := &pickPump{
+		conn:      conn,
+		out:       &syncBuffer{},
+		size:      func() (int, int) { return 80, 24 },
+		doubleTap: 120 * time.Millisecond,
+	}
+	input := make(chan []byte, 8)
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.run("s1", input)
+		done <- err
+	}()
+
+	// Double-tap Ctrl+\ sends a literal 0x1c to the session and stays attached.
+	input <- []byte("\x1c")
+	time.Sleep(15 * time.Millisecond)
+	input <- []byte("\x1c")
+	if f := expectFrame(t, got, proto.TInput); string(f.Payload) != "\x1c" {
+		t.Fatalf("double-tap payload = %q, want \\x1c", f.Payload)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("double-tap detached prematurely: %v", err)
+	case <-time.After(160 * time.Millisecond):
+	}
+
+	// A single Ctrl+\ then detaches cleanly.
+	input <- []byte("\x1c")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("single detach err = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("single detach timed out")
+	}
+}
+
+func TestPickPumpCustomDetachKey(t *testing.T) {
+	holder, conn := net.Pipe()
+	defer holder.Close()
+	defer conn.Close()
+	got, _ := fakeHolder(t, holder, proto.Attached{Session: "s1", Mode: "full"})
+
+	p := &pickPump{
+		conn:      conn,
+		out:       &syncBuffer{},
+		size:      func() (int, int) { return 80, 24 },
+		detach:    keys.Key{Code: ']', Mods: keys.ModCtrl},
+		doubleTap: 25 * time.Millisecond,
+	}
+	input := make(chan []byte, 8)
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.run("s1", input)
+		done <- err
+	}()
+
+	// Default Ctrl+\ now passes straight to the session.
+	input <- []byte("\x1c")
+	if f := expectFrame(t, got, proto.TInput); string(f.Payload) != "\x1c" {
+		t.Fatalf("non-detach ctrl+\\ = %q", f.Payload)
+	}
+	// Custom Ctrl+] detaches cleanly.
+	input <- []byte("\x1d")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("custom detach err = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("custom detach timed out")
 	}
 }

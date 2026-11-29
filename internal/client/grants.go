@@ -154,7 +154,7 @@ func CheckAlertGrant(h Host, cfg AlertsConfig, hasTokenCmd bool) error {
 		if d.Token != "" {
 			return untrustedAlertTokenErr(h)
 		}
-		if AlertURLHasCredential(d.URL) || alertHeadersHaveCredential(d.Headers) {
+		if AlertURLHasCredential(d.URL) || clickURLHasCredential(d.Click) || alertHeadersHaveCredential(d.Headers) {
 			return &UserError{
 				Msg:  "refusing to send an alert destination with credentials to untrusted host " + h.Name,
 				Hint: fmt.Sprintf("Mark %s trusted (%s host set %s trusted=true), or use a destination without credentials.", h.Name, brand.Name, ShellQuote(h.Name)),
@@ -198,6 +198,29 @@ func AlertURLHasCredential(rawURL string) bool {
 		}
 	case "discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com":
 		if strings.HasPrefix(u.Path, "/api/webhooks/") {
+			return true
+		}
+	}
+	for k := range u.Query() {
+		switch strings.ToLower(k) {
+		case "token", "auth", "key", "api_key", "apikey", "secret", "password", "passwd", "access_token", "sig", "signature":
+			return true
+		}
+	}
+	return false
+}
+
+func clickURLHasCredential(rawURL string) bool {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if u.User != nil {
+		if _, hasPass := u.User.Password(); hasPass {
 			return true
 		}
 	}

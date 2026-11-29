@@ -306,6 +306,7 @@ func mapAlertsInfo(info client.AlertsInfo) schema.AlertsInfo {
 				Token:     d.Token,
 				TokenFile: d.TokenFile,
 				Priority:  d.Priority,
+				Click:     d.Click,
 				Format:    d.Format,
 				Headers:   cloneStringMap(d.Headers),
 			}

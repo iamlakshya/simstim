@@ -20,21 +20,29 @@ import (
 // sequence before it goes to the session as it is. A lone ESC never waits.
 const pickEscFlush = 15 * time.Millisecond
 
-// pickDetach is the key that detaches. Phones send it as the legacy byte.
+// pickDoubleTap is how long a single detach-key press waits for a second press
+// (which sends the key itself to the session) before detaching, matching the
+// laptop client's attach pump.
+const pickDoubleTap = 400 * time.Millisecond
+
+// pickDetach is the default key that detaches. Phones send it as the legacy byte.
 var pickDetach = keys.Key{Code: '\\', Mods: keys.ModCtrl}
 
 // pickPump carries one attach between a terminal and a holder's socket. The
-// session's bytes reach the terminal unchanged; only Ctrl+\ is kept back.
+// session's bytes reach the terminal unchanged; only the detach key is kept back.
 type pickPump struct {
-	conn  io.ReadWriter
-	out   io.Writer
-	size  func() (cols, rows int)
-	winch <-chan os.Signal
+	conn      io.ReadWriter
+	out       io.Writer
+	size      func() (cols, rows int)
+	winch     <-chan os.Signal
+	detach    keys.Key
+	doubleTap time.Duration
 
 	w       *proto.Writer
 	filter  *keys.Filter
 	tracker *term.Tracker
 	cu      term.Catchup
+	swallow bool
 }
 
 // pickEnd says how an attach ended: the user detached, or the program ended.
@@ -48,7 +56,15 @@ type pickEnd struct {
 func (p *pickPump) run(id string, input <-chan []byte) (pickEnd, error) {
 	r := bufio.NewReaderSize(p.conn, 64<<10)
 	p.w = proto.NewWriter(p.conn)
-	p.filter = keys.New(pickDetach)
+	dk := p.detach
+	if dk == (keys.Key{}) {
+		dk = pickDetach
+	}
+	dt := p.doubleTap
+	if dt <= 0 {
+		dt = pickDoubleTap
+	}
+	p.filter = keys.New(dk)
 	p.tracker = term.NewTracker()
 	defer func() { _, _ = p.out.Write(p.tracker.M.ResetSequence()) }()
 	if err := p.hello(r); err != nil {
@@ -58,9 +74,44 @@ func (p *pickPump) run(id string, input <-chan []byte) (pickEnd, error) {
 	if err := p.w.WriteJSON(proto.TAttach, proto.Attach{Session: id, Cols: cols, Rows: rows, Client: brand.Name + "-pick", LastOffset: -1}); err != nil {
 		return pickEnd{}, fmt.Errorf("attach: %w", err)
 	}
-	frames := make(chan proto.Frame, 64)
 	quit := make(chan struct{})
 	defer close(quit)
+	frames := readPickFrames(r, quit)
+	var flush, detachTimer <-chan time.Time
+	for {
+		select {
+		case f, ok := <-frames:
+			if !ok {
+				return pickEnd{}, errors.New("the session's holder went away")
+			}
+			if end, done, err := p.frame(f); done || err != nil {
+				return end, err
+			}
+		case b, ok := <-input:
+			if !ok {
+				return pickEnd{}, nil
+			}
+			p.keys(b, dt, &detachTimer)
+			flush = nil
+			if p.filter.Pending() {
+				flush = time.After(pickEscFlush)
+			}
+		case <-detachTimer:
+			return pickEnd{}, nil
+		case <-flush:
+			flush = nil
+			if b := p.filter.Flush(); len(b) > 0 {
+				_ = p.w.Write(proto.TInput, b)
+			}
+		case <-p.winch:
+			c, r := p.size()
+			_ = p.w.WriteJSON(proto.TResize, proto.Resize{Cols: c, Rows: r})
+		}
+	}
+}
+
+func readPickFrames(r *bufio.Reader, quit <-chan struct{}) <-chan proto.Frame {
+	frames := make(chan proto.Frame, 64)
 	go func() {
 		defer close(frames)
 		for {
@@ -75,34 +126,7 @@ func (p *pickPump) run(id string, input <-chan []byte) (pickEnd, error) {
 			}
 		}
 	}()
-	var flush <-chan time.Time
-	for {
-		select {
-		case f, ok := <-frames:
-			if !ok {
-				return pickEnd{}, errors.New("the session's holder went away")
-			}
-			if end, done, err := p.frame(f); done || err != nil {
-				return end, err
-			}
-		case b, ok := <-input:
-			if !ok || p.keys(b) {
-				return pickEnd{}, nil
-			}
-			flush = nil
-			if p.filter.Pending() {
-				flush = time.After(pickEscFlush)
-			}
-		case <-flush:
-			flush = nil
-			if b := p.filter.Flush(); len(b) > 0 {
-				_ = p.w.Write(proto.TInput, b)
-			}
-		case <-p.winch:
-			c, r := p.size()
-			_ = p.w.WriteJSON(proto.TResize, proto.Resize{Cols: c, Rows: r})
-		}
-	}
+	return frames
 }
 
 func (p *pickPump) hello(r *bufio.Reader) error {
@@ -154,19 +178,34 @@ func (p *pickPump) frame(f proto.Frame) (end pickEnd, done bool, err error) {
 	return end, false, nil
 }
 
-// keys sends typed bytes to the session, and reports true on the detach key.
-func (p *pickPump) keys(b []byte) (detach bool) {
+// keys sends typed bytes to the session, arming detachTimer on a single detach
+// key press and sending the key itself on a double tap within dt.
+func (p *pickPump) keys(b []byte, dt time.Duration, detachTimer *<-chan time.Time) {
 	for _, pc := range p.filter.Feed(b) {
-		switch {
-		case pc.Kind == keys.Match && !pc.Release && !pc.Repeat:
-			return true
-		case pc.Kind == keys.Match:
-			// The release of the detach key: it belongs to us, not the session.
-		default:
+		if pc.Kind == keys.Match {
+			p.handleDetachKey(pc, dt, detachTimer)
+			continue
+		}
+		_ = p.w.Write(proto.TInput, pc.Raw)
+	}
+}
+
+func (p *pickPump) handleDetachKey(pc keys.Piece, dt time.Duration, detachTimer *<-chan time.Time) {
+	if pc.Release || pc.Repeat {
+		if !p.swallow {
 			_ = p.w.Write(proto.TInput, pc.Raw)
 		}
+		return
 	}
-	return false
+	if *detachTimer != nil {
+		// Second press within dt: send the key itself to the session.
+		*detachTimer = nil
+		p.swallow = false
+		_ = p.w.Write(proto.TInput, pc.Raw)
+		return
+	}
+	p.swallow = true
+	*detachTimer = time.After(dt)
 }
 
 func (p *pickPump) write(b []byte) {

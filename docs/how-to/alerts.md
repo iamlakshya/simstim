@@ -41,6 +41,8 @@ Alert tokens (`--token-command`) and destination URLs carrying credentials (such
 
 The alert's title names the host, and its text is the summary, such as "auth-fix on my-vps needs you". `needs_input`, `failed`, `oom`, `memory`, `link_silent`, `model_budget`, `disk_full`, `egress_blocked`, `secret_minted`, `secret_exposed`, `sandbox_error` and `health_degraded` have high priority. The others have the default. Set `priority` in the file to change that.
 
+For SSH hosts whose `ssh -G` address is not loopback, `host alerts set --ntfy` also adds a `click` link (such as `ssh://me@my-vps`) so tapping the alert on your phone opens your SSH app. Override it with `--click ssh://me@my-vps:2222`, or pass `--click off` to leave it out. [Answer from your phone](phone.md) explains the phone picker and SSH app setup.
+
 ## Set up a webhook
 
 A webhook gets an HTTP POST of the event as JSON (see [what is sent](#what-is-sent)). For Slack, Discord or an OpenTelemetry (OTLP/HTTP) log collector, choose the matching format:
@@ -110,6 +112,7 @@ type = "ntfy"
 url = "https://ntfy.example.com/agents"
 token_file = "~/.config/ntfy-token"    # or token = "…"; not both
 priority = "high"                      # 1 to 5, or min, low, default, high, urgent
+click = "ssh://me@my-vps"              # optional URI opened when tapping the alert
 
 [[destination]]
 type = "webhook"
@@ -129,7 +132,7 @@ These `host alerts set` flags write the same keys:
 
 | Flag | Key |
 | --- | --- |
-| `--ntfy URL`, `--token-command CMD` | an ntfy destination, with `token` |
+| `--ntfy URL`, `--token-command CMD`, `--click URI\|auto\|off` | an ntfy destination, with `token` and optional `click` link |
 | `--webhook URL`, `--format F` | a webhook destination |
 | `--command CMD` | a command destination |
 | `--events a,b` | `events` |
@@ -192,7 +195,7 @@ An event looks like this:
 - **Nothing is sent until you name a destination.** There is no default, no relay and no service of ours in the middle.
 - **The agent's question stays on the host** unless you turn on `detail`. It can hold code, file names or secrets from your screen. With `detail` on, `needs_input` carries the agent's own message, or the last lines of its screen.
 - **Tokens and webhook addresses stay on the host**, in a file only you can read. `host alerts` shows them hidden, and the delivery log shows only the start of each address.
-- **ntfy.sh is a public server.** Anyone who knows your topic can read it. Use a long random topic, or your own server with a token.
+- **ntfy.sh is a public server.** Anyone who knows your topic can read it. Use a long random topic, or your own server with a token. Pass `--click off` if you do not want your host address or SSH username sent in the `Click` header.
 
 ## Keep the noise down
 

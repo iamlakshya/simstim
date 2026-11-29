@@ -72,7 +72,7 @@ func cleanAlertsInfo(info client.AlertsInfo) client.AlertsInfo {
 	for i, d := range c.Destinations {
 		d.Type, d.Events = client.CleanLine(d.Type), cleanList(d.Events)
 		d.Run, d.URL, d.TokenFile = client.CleanLine(d.Run), client.CleanLine(d.URL), client.CleanPath(d.TokenFile)
-		d.Priority, d.Format = client.CleanLine(d.Priority), client.CleanLine(d.Format)
+		d.Priority, d.Click, d.Format = client.CleanLine(d.Priority), client.CleanLine(d.Click), client.CleanLine(d.Format)
 		dests[i] = d
 	}
 	c.Destinations = dests

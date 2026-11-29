@@ -30,6 +30,7 @@ simstim host alerts set my-vps --delay 30s --min-turn 5m
 | Flag | What it does |
 | --- | --- |
 | `--add` | keep the host's destinations, and add this one |
+| `--click <string>` | link opened when you tap an ntfy alert (such as ssh://user@host, "auto" to build ssh:// from SSH config, or "off" to omit) |
 | `--command <string>` | run this command line on the host, with the event on stdin and in the environment |
 | `--delay <duration>` | how long needs_input waits before it is sent (default 10s) |
 | `--detail` | add the agent's question to needs_input (it can hold code) |

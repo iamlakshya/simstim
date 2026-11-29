@@ -165,6 +165,10 @@ func TestCheckRejects(t *testing.T) {
 		"bad header":             {api.AlertsConfig{Destinations: []api.AlertDestination{{Type: "webhook", URL: "https://x.example", Headers: map[string]string{"X-A": "a\r\nB: c"}}}}, "header"},
 		"token on webhook":       {api.AlertsConfig{Destinations: []api.AlertDestination{{Type: "webhook", URL: "https://x.example", Token: "tk_test"}}}, "token does not apply"},
 		"reserved header":        {api.AlertsConfig{Destinations: []api.AlertDestination{{Type: "webhook", URL: "https://x.example", Headers: map[string]string{"Host": "x"}}}}, "set for you"},
+		"click on command":       {api.AlertsConfig{Destinations: []api.AlertDestination{{Type: "command", Run: "true", Click: "ssh://me@my-vps"}}}, "click does not apply"},
+		"click on webhook":       {api.AlertsConfig{Destinations: []api.AlertDestination{{Type: "webhook", URL: "https://x.example", Click: "ssh://me@my-vps"}}}, "click does not apply"},
+		"bad click scheme":       {ntfy(func(d *api.AlertDestination) { d.Click = "javascript:alert(1)" }), "not allowed"},
+		"click with password":    {ntfy(func(d *api.AlertDestination) { d.Click = "ssh://me:secret@my-vps" }), "password"},
 	}
 	for name, tc := range cases {
 		_, err := Check(tc.c)
@@ -289,5 +293,59 @@ func TestRedact(t *testing.T) {
 	}
 	if RedactURL("https://ntfy.sh") != "https://ntfy.sh" || RedactURL("https://x.example/?k=v") != "https://x.example/…" {
 		t.Error("RedactURL is wrong")
+	}
+}
+
+func TestCheckAndRedactClickURL(t *testing.T) {
+	for _, good := range []string{
+		"",
+		"ssh://me@my-vps",
+		"ssh://me@my-vps:2222",
+		"ssh://[2001:db8::1]:2222",
+		"blinkshell://run?cmd=ssh%20my-vps",
+		"https://example.com/open",
+	} {
+		if err := CheckClickURL(good, "test"); err != nil {
+			t.Errorf("CheckClickURL(%q) = %v, want nil", good, err)
+		}
+	}
+	for name, bad := range map[string]string{
+		"no scheme":      "my-vps",
+		"password":       "ssh://me:secret@my-vps",
+		"javascript":     "javascript:alert(1)",
+		"data":           "data:text/plain,hi",
+		"file":           "file:///etc/passwd",
+		"newline":        "ssh://my-vps\r\nX-Inject: 1",
+		"space":          "ssh://my vps",
+		"missing host":   "ssh://",
+		"too long":       "ssh://" + strings.Repeat("a", maxURL),
+		"invalid scheme": "1bad://host",
+	} {
+		err := CheckClickURL(bad, "test")
+		var e *Error
+		if !errors.As(err, &e) || e.Hint == "" {
+			t.Errorf("%s (%q): CheckClickURL = %v, want *Error with hint", name, bad, err)
+		}
+	}
+
+	if got := RedactClickURL("ssh://me@my-vps:2222"); got != "ssh://me@my-vps:2222" {
+		t.Errorf("RedactClickURL(ssh) = %q", got)
+	}
+	if got := RedactClickURL("ssh://me@my-vps/extra?token=secret"); got != "ssh://me@my-vps/…" {
+		t.Errorf("RedactClickURL(ssh path) = %q", got)
+	}
+	if got := RedactClickURL("https://example.com/secret?t=1"); got != "https://example.com/…" {
+		t.Errorf("RedactClickURL(https) = %q", got)
+	}
+	if got := RedactClickURL("blinkshell://run?cmd=ssh%20my-vps"); got != "blinkshell://run/…" {
+		t.Errorf("RedactClickURL(custom scheme) = %q", got)
+	}
+
+	cfg := api.AlertsConfig{Destinations: []api.AlertDestination{
+		{Type: "ntfy", URL: "https://ntfy.example.com/topic", Click: "ssh://me@my-vps:2222"},
+	}}
+	red := Redact(cfg)
+	if red.Destinations[0].Click != "ssh://me@my-vps:2222" {
+		t.Errorf("Redact kept click = %q", red.Destinations[0].Click)
 	}
 }

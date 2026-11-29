@@ -78,6 +78,25 @@ func TestNtfy(t *testing.T) {
 	if title := r.header.Get("Title"); !strings.Contains(title, "box") {
 		t.Errorf("title = %q", title)
 	}
+	if got := r.header.Get("Click"); got != "" {
+		t.Errorf("Click = %q, want empty when unset", got)
+	}
+}
+
+func TestNtfyClickHeader(t *testing.T) {
+	srv, reqs := server(t)
+	s := newSink(api.AlertDestination{
+		Type:  "ntfy",
+		URL:   srv.URL + "/my-topic",
+		Click: "ssh://me@my-vps:2222",
+	}, sinkEnv{client: NewHTTPClient()})
+	if _, err := s.send(context.Background(), testEvent(NeedsInput)); err != nil {
+		t.Fatal(err)
+	}
+	r := reqs()[0]
+	if got := r.header.Get("Click"); got != "ssh://me@my-vps:2222" {
+		t.Errorf("Click header = %q, want ssh://me@my-vps:2222", got)
+	}
 }
 
 func TestNtfyTokenFile(t *testing.T) {
