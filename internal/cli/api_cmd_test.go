@@ -95,6 +95,7 @@ func TestCLIJSONOutputsValidateAgainstSchemas(t *testing.T) {
 		{"host_sessions", []string{"ls", "--json"}},
 		{"prune_host", []string{"prune", "box", "--dry-run", "--json"}},
 		{"event", []string{"events", "box", "--json"}},
+		{"session_log", []string{"logs", "box/web", "--json"}},
 		{"ports", []string{"ports", "box/web", "--json"}},
 		{"policy_snapshot", []string{"policy", "ls", "--all", "--json"}},
 		{"policy_decision", []string{"policy", "check", "pastebin.com", "--all", "--json"}},

@@ -229,6 +229,19 @@ simstim events --follow --json
 
 The stream carries session events (`state_changed`, `needs_input`, `turn_done`, `ended`), setup script events (`setup_done`, `setup_failed`), network events (`egress_held`, plus `classifier_allow` once classifiers are added) and sandbox lifecycle events (`sandbox_ready`, `sandbox_stopped`, `sandbox_error`). With `--follow --json`, each event prints as one compact JSON object per line.
 
+## Read a session's host-side logs
+
+`logs` merges a session's `holder.log`, `supervisor.log` and `setup.log` (when present) from the host without an SSH login, redacted as in a debug bundle. It works on running, stopped and ended sessions, and it never shows the agent's own output:
+
+<!-- test: help (needs a host) -->
+```sh
+simstim logs my-server/app
+simstim logs my-server/app --since 1h
+simstim logs my-server/app --follow --json
+```
+
+Use `--since` with a duration (such as `30m` or `1h`) or an RFC 3339 timestamp. With `--follow --json`, each log entry prints as one compact JSON object per line ([`session_log`](../reference/schemas.md#session_log)).
+
 ## Old names
 
 These still work, and print a warning on stderr, until v0.4.0 and 11 November 2027, whichever comes later. Their `Try:` lines name the new form:

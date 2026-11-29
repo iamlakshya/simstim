@@ -170,6 +170,10 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			V: schema.Version, Event: "state_changed", Host: "my-vps", Session: "abcd2345",
 			Time: now, State: "working",
 		}},
+		"session_log": []schema.SessionLogEntry{{
+			V: schema.Version, Time: now.Format(time.RFC3339), Source: "holder",
+			Level: "warn", Message: "snapshot failed", Fields: map[string]string{"err": "timeout"},
+		}},
 		"ports": schema.PortsResult{
 			V: schema.Version, Host: "my-vps", ID: "abcd2345", Session: "app", Ports: []schema.Port{},
 		},
@@ -396,6 +400,8 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		{"session", `{"v":1,"host":"box","id":"1","alive":"yes","cols":80,"rows":24}`},
 		{"policy_log", `{"v":1,"time":"2026-11-29T10:00:00Z","event":"egress","session":"abcd2345","detail":"raw string"}`},
 		{"policy_log", `{"v":1,"time":"2026-11-29T10:00:00Z","event":"egress","session":"abcd2345","detail":null}`},
+		{"session_log", `{"v":1,"source":"holder","message":"ok","fields":null}`},
+		{"session_log", `{"v":1,"message":"missing source"}`},
 		{"host_test", `{"v":1,"host":"box","connect_ms":10,"round_trip_ms":2,"samples":null}`},
 		{"session", `{"v":1,"address":"box/1","host":"box","id":"1","alive":true,"cols":80,"rows":24,"cpu_percent":null}`},
 		{"host_doctor", `{"v":1,"hostname":"box","os":"linux","arch":"amd64","cpus":2,"mem_total":1,"disk_free":1,"version":"0.2.0","user":"dev","agents":{},"checks":[],"memory_max":1,"fixes":null}`},

@@ -1,11 +1,57 @@
 package supervisor
 
 import (
+	"os"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/host"
 )
+
+func (s *Supervisor) initAlerts() {
+	home, _ := os.UserHomeDir()
+	s.mu.Lock()
+	s.alerts = alerts.New(alerts.Options{
+		Path:   s.opt.AlertsPath,
+		Env:    os.Environ(),
+		Dir:    home,
+		Logger: s.log,
+	})
+	s.mu.Unlock()
+}
+
+func (s *Supervisor) notifyStarted(restored bool) {
+	s.mu.Lock()
+	d := s.alerts
+	kind := alerts.Started
+	if restored {
+		kind = alerts.Restored
+	}
+	ev := s.makeAlert(kind)
+	var downgradeEv *alerts.Event
+	if !restored && s.m.Wall != nil && s.m.Wall.DowngradedFrom != "" {
+		dev := s.makeAlert(alerts.WallDowngraded)
+		dev.Usage = host.WallDowngradeDetail(s.m.Wall)
+		downgradeEv = &dev
+	}
+	var exposedEv *alerts.Event
+	if !restored && s.m.Wall != nil && len(s.m.Wall.ExposedSecrets) > 0 {
+		eev := s.makeAlert(alerts.SecretExposed)
+		eev.Usage = strings.Join(s.m.Wall.ExposedSecrets, ", ")
+		exposedEv = &eev
+	}
+	s.mu.Unlock()
+	if d != nil {
+		d.Notify(ev)
+		if downgradeEv != nil {
+			d.Notify(*downgradeEv)
+		}
+		if exposedEv != nil {
+			d.Notify(*exposedEv)
+		}
+	}
+}
 
 func (s *Supervisor) closeAlerts() {
 	s.mu.Lock()

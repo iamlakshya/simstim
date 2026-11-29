@@ -14,6 +14,10 @@ func lockEventsFile(string) func() { return func() {} }
 func fileInode(os.FileInfo) uint64 { return 0 }
 
 func watchEventsFile(ctx context.Context, _ string, onChange func() error) error {
+	return watchLogDirs(ctx, nil, onChange)
+}
+
+func watchLogDirs(ctx context.Context, _ []string, onChange func() error) error {
 	if err := onChange(); err != nil {
 		return err
 	}

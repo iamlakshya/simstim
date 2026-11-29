@@ -115,6 +115,7 @@ The other commands print these shapes. Each object at the top also has `"v": 1`:
 | `stop` | The updated session object (`state: "stopped"`) |
 | `prune` | An array with one object per host: `host`, `sessions`, `dry_run`, `removed_images` and `error` when set |
 | `events` | Array of recent events, or with `--follow`, one compact JSON event object per line |
+| `logs` | Array of redacted session log entries (`time`, `source`, `level`, `message`, `fields`), or with `--follow`, one compact JSON object per line ([`session_log`](../reference/schemas.md#session_log)) |
 | `ports` | `host`, `session` (the name), `id`, and `ports`: each with `port`, `address`, `pid` and `process` |
 | `policy ls` | `session`, `level`, `preset`, `unknown`, `hold`, `ask_open`, `rules` and `held` |
 | `policy log` | Array of audit entries (or compact JSON lines with `--follow`), each with `time`, `event`, `door`, `session` and a structured `detail` object ([`policy_log`](../reference/schemas.md#policy_log)) |

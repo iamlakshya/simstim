@@ -47,6 +47,7 @@ simstim attach my-vps/auth-fix      # go back to a session
 | [`cp`](cp.md) | Copy files or folders into or out of a session over SFTP |
 | [`prune`](prune.md) | Remove stopped sessions with no unpulled commits |
 | [`events`](events.md) | Show or follow events from sessions and sandboxes |
+| [`logs`](logs.md) | Show or follow a session's host-side logs |
 
 ## Policy
 

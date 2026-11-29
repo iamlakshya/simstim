@@ -77,7 +77,11 @@ func (s *Supervisor) ctlReadLoop() {
 				}
 			}
 		case proto.TEvent:
-			if !s.limiter.Allow(time.Now()) {
+			if len(f.Payload) > MaxCtlEventBytes {
+				s.log.Warn("dropped oversized ctl event", "bytes", len(f.Payload))
+				continue
+			}
+			if !s.allowCtlEventFrame(f.Payload, time.Now()) {
 				continue
 			}
 			ev, err := ParseEvent(f.Payload)

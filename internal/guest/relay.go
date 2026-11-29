@@ -196,6 +196,7 @@ func (r *runner) readHolderEvents(ctx context.Context, sessionID string, evR *os
 			FullScreen: ge.FullScreen,
 			Kind:       ge.Kind,
 			Detail:     ge.Detail,
+			Lines:      ge.Lines,
 			TurnNS:     ge.TurnNS,
 			AgentID:    ge.AgentID,
 			IDSource:   ge.IDSource,

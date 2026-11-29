@@ -69,6 +69,9 @@ func HolderLog(id string) string { return filepath.Join(SessionDir(id), "holder.
 // SupervisorLog is the log of one walled session's supervisor.
 func SupervisorLog(id string) string { return filepath.Join(SessionDir(id), "supervisor.log") }
 
+// SetupLog is the captured output log of a session's repository setup script.
+func SetupLog(id string) string { return filepath.Join(SessionDir(id), "setup.log") }
+
 // AuditLog is the append-only JSON-lines audit log of one walled session.
 func AuditLog(id string) string { return filepath.Join(SessionDir(id), "audit.jsonl") }
 

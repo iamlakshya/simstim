@@ -95,25 +95,27 @@ type Supervisor struct {
 	ctlNext atomic.Uint64
 	pending map[uint64]chan proto.Response
 
-	mu               sync.Mutex
-	m                *host.Manifest
-	sessions         map[string]*sandboxSession
-	mem              host.MemTracker
-	res              host.ResourceSampler
-	starting         bool
-	earlyEvents      []guest.Event
-	dirty            bool
-	ended            bool
-	stopping         bool
-	lastHB           time.Time
-	hbSilent         bool
-	lastDiskCheck    time.Time
-	idleBusyAt       time.Time
-	budgetAlerted    bool
-	budgetAlertLimit int64
-	held             []api.HeldRequest
-	askPaused        bool
-	holdRev          uint64
+	mu                   sync.Mutex
+	m                    *host.Manifest
+	sessions             map[string]*sandboxSession
+	mem                  host.MemTracker
+	res                  host.ResourceSampler
+	starting             bool
+	earlyEvents          []guest.Event
+	setupOutputEvents    int
+	lifecycleExemptCount int
+	dirty                bool
+	ended                bool
+	stopping             bool
+	lastHB               time.Time
+	hbSilent             bool
+	lastDiskCheck        time.Time
+	idleBusyAt           time.Time
+	budgetAlerted        bool
+	budgetAlertLimit     int64
+	held                 []api.HeldRequest
+	askPaused            bool
+	holdRev              uint64
 
 	saveMu         sync.Mutex
 	forkMu         sync.Mutex
@@ -211,6 +213,7 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 		acceptDone: make(chan struct{}),
 	}
 	s.log.Info("supervisor starting", "session", id, "version", version.Version)
+	defer s.closeAllSetupLogs()
 
 	if err := s.listen(); err != nil {
 		s.log.Error("listen failed", "err", err)

@@ -20,6 +20,7 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`rewind`](#rewind) | `v1` | `stable` | `object` | `rewind` | Selected checkpoint name and restarted session returned by rewind `--json`. |
 | [`prune_host`](#prune_host) | `v1` | `stable` | `array` | `prune` | One host's pruned or kept stopped sessions in the array returned by prune `--json`. |
 | [`event`](#event) | `v1` | `stable` | `array\|stream` | `events`, `events --follow` | One session or sandbox event returned in an array or JSON Lines stream. |
+| [`session_log`](#session_log) | `v1` | `stable` | `array\|stream` | `logs`, `logs --follow` | One redacted host-side log entry from a session's holder, supervisor or setup log. |
 | [`ports`](#ports) | `v1` | `stable` | `object` | `ports` | TCP ports a session's processes listen on. |
 | [`policy_snapshot`](#policy_snapshot) | `v1` | `stable` | `object` | `policy ls`, `policy rm --in`, `policy refuse` | Merged sandbox policy, rules, layers and held network requests. |
 | [`policy_rule`](#policy_rule) | `v1` | `stable` | `object` | `policy allow`, `policy deny` | Result of adding or previewing a policy allow or deny rule. |
@@ -297,6 +298,25 @@ One session or sandbox event returned in an array or JSON Lines stream.
 | `state` | `string` | no | New session state. |
 | `target` | `string` | no | Network or door target. |
 | `time` | `string (date-time)` | yes | UTC timestamp of the event. |
+
+## `session_log`
+
+One redacted host-side log entry from a session's holder, supervisor or setup log.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/session_log.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `array|stream`
+- **Commands:** `logs`, `logs --follow`
+- **Inspect:** `simstim api schema session_log`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `fields` | `map<string,string>` | no | Structured key-value details recorded with the log line. |
+| `level` | `string` | no | Log level such as debug, info, warn or error. |
+| `message` | `string` | yes | Redacted log message text. |
+| `source` | `string` | yes | Log source: holder, supervisor or setup. |
+| `time` | `string` | no | RFC 3339 timestamp of the log entry, when recorded. |
 
 ## `ports`
 

@@ -111,6 +111,7 @@ func TestSharedFlagHelpers(t *testing.T) {
 		"for":           true,
 		"all":           true,
 		"follow":        true,
+		"since":         true,
 		"fix":           true,
 		"label":         true,
 		"token-command": true,

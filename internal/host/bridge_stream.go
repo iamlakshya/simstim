@@ -37,6 +37,8 @@ func (b *bridge) serveStream(req proto.Request, r *bufio.Reader, out io.Writer) 
 		return b.serveEventsWatch(req, r, out)
 	case api.OpPolicyLogWatch:
 		return b.servePolicyLogWatch(req, r, out)
+	case api.OpLogsWatch:
+		return b.serveSessionLogsWatch(req, r, out)
 	}
 	var target api.SessionStreamArgs
 	if err := json.Unmarshal(req.Args, &target); err != nil || !validID(target.ID) {

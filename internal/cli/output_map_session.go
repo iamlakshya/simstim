@@ -350,6 +350,17 @@ func mapWatchEvent(ev api.WatchEvent) schema.Event {
 	}
 }
 
+func mapSessionLogEntry(e api.SessionLogEntry) schema.SessionLogEntry {
+	return schema.SessionLogEntry{
+		V:       schema.Version,
+		Time:    e.Time,
+		Source:  e.Source,
+		Level:   e.Level,
+		Message: e.Message,
+		Fields:  cloneStringMap(e.Fields),
+	}
+}
+
 func mapPruneHosts(results []pruneHostJSON) []schema.PruneHostResult {
 	out := make([]schema.PruneHostResult, len(results))
 	for i, r := range results {

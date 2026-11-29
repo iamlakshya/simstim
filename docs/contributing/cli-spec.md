@@ -53,7 +53,7 @@ The root holds only the words in this table. `TestTopLevel` in `internal/cli` wa
 | Group | Commands | Tasks |
 | --- | --- | --- |
 | Sessions | `run`, `new`, `attach`, `resume`, `ls`, `show`, `rm`, `rename`, `send`, `ports`, `forward`, `pull`, `open` | today, C5, [0063](decisions/0063-run-is-a-session-verb.md), [0067](decisions/0067-close-the-dx-gaps.md) |
-| Sessions, from the isolation plan | `stop`, `shell`, `exec`, `cp`, `fork`, `rewind`, `prune`, `events` | P1, P1.13, P1.16, P5 |
+| Sessions, from the isolation plan | `stop`, `shell`, `exec`, `cp`, `fork`, `rewind`, `prune`, `events`, `logs` | P1, P1.13, P1.16, P5, DX 11 ([0067](decisions/0067-close-the-dx-gaps.md)) |
 | Hosts | `host` | today |
 | Policy | `policy` | P1.8 |
 | Secrets | `secret` | DX 10 ([0067](decisions/0067-close-the-dx-gaps.md)) |
@@ -476,6 +476,7 @@ Every command that prints data or makes something takes `--json` (G10). This tab
 | `new --count <n>` | An array: a session object for each session that started, and `{v, name, error}` for each that did not | P1.16 |
 | `prune` | An array of `{v, host, dry_run, sessions, removed_images, error}` | P1.16 |
 | `events` | An array of event objects (each with `v`), or one compact JSON object per line with `--follow` | P1.16 |
+| `logs` | An array of redacted session log entries (`time`, `source`, `level`, `message`, `fields`, each with `v`), or one compact JSON object per line with `--follow` | DX 11 ([0067](decisions/0067-close-the-dx-gaps.md)) |
 | `fork --detach`, `fork --count <n>` | `{v, host, parent, children, failures}`. Each child is a session object. Each failure has a one-based `index` and an `error` with the fields of section 7.4. | P5.1 |
 | `rewind --list` | `{v, host, id, checkpoints, current_refs}`. Checkpoints are newest first, each with its immutable `name`, `created_at` and branch `refs`. | P5.4 |
 | `rewind <host>/<session> <n> -y` | `{v, host, id, checkpoint, session}`. `checkpoint` is the immutable name selected before confirmation. | P5.4 |
@@ -857,7 +858,8 @@ Each of these flags has one meaning on every command that takes it. Helper funct
 | `--secret <NAME>` | Passes a secret from `[secrets]`. | `new`, `resume` |
 | `--for <time>` | How long it lasts. | `debug start`, `debug profile`, `policy allow` |
 | `--all` | Widens the command to every session. | `host restore`, `policy` |
-| `--follow` | Keeps printing new lines until `ctrl+c`. | `policy log`, `events` |
+| `--follow` | Keeps printing new lines until `ctrl+c`. | `policy log`, `events`, `logs` |
+| `--since <duration\|time>` | Limits entries to those newer than a duration or RFC 3339 timestamp. | `policy log`, `logs` |
 | `--fix` | Offers each fix. | `doctor`, `host doctor` |
 | `--label <key>=<value>` | A label of the host. | `host add`, `host invite` |
 | `--token-command <command>` | A command that prints a token on this computer. | `host create`, `host alerts set` |

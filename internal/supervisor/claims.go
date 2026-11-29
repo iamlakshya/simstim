@@ -29,11 +29,12 @@ const (
 	// MaxCtlEventsPerSec caps the sustained rate of ctl events from the guest (spec 10.3).
 	MaxCtlEventsPerSec = 20
 
-	maxReasonRunes  = 200
-	maxDetailRunes  = 500
-	maxSignalRunes  = 32
-	maxAgentIDLen   = 256
-	maxRefNameRunes = 256
+	maxReasonRunes     = 200
+	maxDetailRunes     = 500
+	maxSignalRunes     = 32
+	maxAgentIDLen      = 256
+	maxRefNameRunes    = 256
+	maxSetupEventLines = 64
 )
 
 var (
@@ -154,12 +155,40 @@ func ParseEvent(raw []byte) (guest.Event, error) {
 		ev.Reason = api.CleanText(ev.Reason, maxReasonRunes)
 		return ev, nil
 
+	case "setup_output":
+		ev.Detail = ""
+		ev.Reason = ""
+		ev.Lines = cleanSetupLines(ev.Lines)
+		if len(ev.Lines) == 0 {
+			return guest.Event{}, errors.New("empty setup_output lines")
+		}
+		return ev, nil
+
 	case "heartbeat", "activity":
 		return ev, nil
 
 	default:
 		return guest.Event{}, fmt.Errorf("unknown ctl event type %q", api.CleanText(ev.Type, 32))
 	}
+}
+
+func cleanSetupLines(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	if len(in) > maxSetupEventLines {
+		in = in[:maxSetupEventLines]
+	}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		if cleaned := api.CleanText(raw, maxDetailRunes); cleaned != "" {
+			out = append(out, cleaned)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func cleanPorts(in []api.Port) []api.Port {

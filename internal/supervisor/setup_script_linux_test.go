@@ -238,6 +238,16 @@ func TestSupervisorProcessWallSetupScriptEndToEnd(t *testing.T) {
 	if !foundDone {
 		t.Fatalf("expected setup_done watch event (exit_code=0), got %+v", evs1)
 	}
+	setupLog1, err := os.ReadFile(paths.SetupLog("pwsu0001"))
+	if err != nil {
+		t.Fatalf("read setup.log for pwsu0001: %v", err)
+	}
+	if !strings.Contains(string(setupLog1), "SETUP_OUT uid=1000 user=agent hook=setup") {
+		t.Errorf("pwsu0001 setup.log missing setup output:\n%s", string(setupLog1))
+	}
+	if strings.Contains(string(setupLog1), "AGENT_RAN") {
+		t.Errorf("pwsu0001 setup.log leaked agent output:\n%s", string(setupLog1))
+	}
 
 	// 2. Resume runs the idempotent setup script with hook env var set to resume and raises setup_done.
 	out2, evs2 := runCycle("pwsu0002", makeManifest("pwsu0002", scriptGuest, inspected.SetupSHA256, true))
@@ -288,5 +298,15 @@ func TestSupervisorProcessWallSetupScriptEndToEnd(t *testing.T) {
 	}
 	if !foundFail {
 		t.Fatalf("expected setup_failed (exit_code=7) watch event, got %+v", evs4)
+	}
+	setupLog4, err := os.ReadFile(paths.SetupLog("pwsu0004"))
+	if err != nil {
+		t.Fatalf("read setup.log for pwsu0004: %v", err)
+	}
+	if !strings.Contains(string(setupLog4), "FAILING_SETUP") || !strings.Contains(string(setupLog4), "exited with 7") {
+		t.Errorf("pwsu0004 setup.log missing failure output:\n%s", string(setupLog4))
+	}
+	if strings.Contains(string(setupLog4), "AGENT_RAN") {
+		t.Errorf("pwsu0004 setup.log leaked agent output:\n%s", string(setupLog4))
 	}
 }

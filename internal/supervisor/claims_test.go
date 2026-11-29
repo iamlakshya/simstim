@@ -93,6 +93,16 @@ func TestParseEventValidationAndCleaning(t *testing.T) {
 		if _, err := ParseEvent([]byte(`{"type":"setup_skipped","detail":"/work/app/setup","reason":"changed"}`)); err != nil {
 			t.Errorf("rejected valid setup_skipped event: %v", err)
 		}
+		if _, err := ParseEvent([]byte(`{"type":"setup_output","lines":[]}`)); err == nil {
+			t.Error("accepted empty setup_output event")
+		}
+		evOut, err := ParseEvent([]byte(`{"type":"setup_output","lines":["installing\u001b[31m\nnow","ok"]}`))
+		if err != nil || len(evOut.Lines) != 2 {
+			t.Fatalf("setup_output ParseEvent = (%+v, %v), want 2 cleaned lines", evOut, err)
+		}
+		if strings.ContainsAny(evOut.Lines[0], "\x1b\n") {
+			t.Errorf("setup_output line was not cleaned: %q", evOut.Lines[0])
+		}
 	})
 }
 
@@ -124,6 +134,7 @@ func FuzzParseCtlEvent(f *testing.F) {
 		`{"type":"ended","session":"abcd2345","exit_code":0,"signal":""}`,
 		`{"type":"setup","session":"abcd2345","exit_code":7,"detail":"/work/app/setup","reason":"setup"}`,
 		`{"type":"setup_skipped","session":"abcd2345","detail":"/work/app/setup","reason":"changed after start"}`,
+		`{"type":"setup_output","session":"abcd2345","lines":["npm ci\u001b[31m","done"]}`,
 		`{"type":"ports","ports":[{"port":8080,"address":"127.0.0.1","pid":12,"process":"srv"}]}`,
 		`{"type":"resize","cols":120,"rows":40}`,
 		`not json`,
@@ -146,6 +157,19 @@ func FuzzParseCtlEvent(f *testing.F) {
 		for _, r := range ev.Reason + ev.Detail + ev.Signal + ev.Session {
 			if api.Unclean(r) {
 				t.Fatalf("unclean rune %U remained after ParseEvent", r)
+			}
+		}
+		if len(ev.Lines) > maxSetupEventLines {
+			t.Fatalf("too many setup lines: %d", len(ev.Lines))
+		}
+		for _, line := range ev.Lines {
+			if utf8.RuneCountInString(line) > maxDetailRunes {
+				t.Fatalf("setup line exceeds %d runes: %d", maxDetailRunes, utf8.RuneCountInString(line))
+			}
+			for _, r := range line {
+				if api.Unclean(r) {
+					t.Fatalf("unclean rune %U remained in setup line after ParseEvent", r)
+				}
 			}
 		}
 		if len(ev.Ports) > MaxClaimPorts {

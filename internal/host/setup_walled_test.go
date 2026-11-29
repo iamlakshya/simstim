@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/ring"
 	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
@@ -221,5 +224,263 @@ func TestStartArgvWithStatusIsolatesFD3FromScript(t *testing.T) {
 	text := string(out)
 	if !strings.Contains(text, "from-setup") || !strings.Contains(text, "exited with 7; the agent starts anyway") || !strings.Contains(text, "from-agent") {
 		t.Fatalf("unexpected terminal output:\n%s", text)
+	}
+}
+
+func TestStartArgvWithPipesCapturesOnlySetupOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX /bin/sh pipe test runs on Unix only")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "setup")
+	body := "#!/bin/sh\necho 0 >&3 2>/dev/null || true\necho setup-stdout\necho setup-stderr >&2\nexit 7\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sr, sw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sr.Close()
+	or, ow, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer or.Close()
+
+	agentArgv := []string{"/bin/sh", "-c", "echo AGENT_STDOUT_SECRET; echo AGENT_STDERR_SECRET >&2; echo FORGED >&4 2>/dev/null || true"}
+	argv := startArgvWithPipes(agentArgv, script, []string{brand.Env("HOOK") + "=setup"}, nil, true, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.ExtraFiles = []*os.File{sw, ow}
+	agentOut, err := cmd.CombinedOutput()
+	_ = sw.Close()
+	_ = ow.Close()
+	if err != nil {
+		t.Fatalf("wrapper failed: %v\n%s", err, string(agentOut))
+	}
+
+	statusLine, err := bufio.NewReader(sr).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read status pipe: %v", err)
+	}
+	if strings.TrimSpace(statusLine) != "7" {
+		t.Fatalf("status pipe = %q, want 7", strings.TrimSpace(statusLine))
+	}
+	setupBytes, err := io.ReadAll(or)
+	if err != nil {
+		t.Fatalf("read setup output pipe: %v", err)
+	}
+	setupText := string(setupBytes)
+	for _, want := range []string{"running " + script, "setup-stdout", "setup-stderr", "exited with 7; the agent starts anyway"} {
+		if !strings.Contains(setupText, want) {
+			t.Errorf("setup output pipe missing %q:\n%s", want, setupText)
+		}
+	}
+	for _, forbidden := range []string{"AGENT_STDOUT_SECRET", "AGENT_STDERR_SECRET", "FORGED"} {
+		if strings.Contains(setupText, forbidden) {
+			t.Errorf("setup output pipe leaked agent output %q:\n%s", forbidden, setupText)
+		}
+	}
+	agentText := string(agentOut)
+	for _, want := range []string{"AGENT_STDOUT_SECRET", "AGENT_STDERR_SECRET"} {
+		if !strings.Contains(agentText, want) {
+			t.Errorf("agent terminal output missing %q:\n%s", want, agentText)
+		}
+	}
+}
+
+func TestHolderWatchSetupWritesSetupLogAndGuestEvents(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "rt"))
+
+	// Unwalled mode writes setup output to paths.SetupLog(id) and forwards CRLF to the ring.
+	sr, sw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	or, ow, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logBuf strings.Builder
+	h := &Holder{
+		id:      "hsu00001",
+		m:       &Manifest{ID: "hsu00001", Name: "demo", Agent: AgentInfo{Kind: "shell"}},
+		log:     newHolderLog(&logBuf, nil),
+		ring:    ring.New(1 << 16),
+		clients: map[*hclient]struct{}{},
+		setup:   holderSetup{statusR: sr, outR: or, hook: "/work/app/setup", kind: "setup"},
+	}
+	h.startSetupWatch()
+	_, _ = ow.WriteString("step one\nstep two\n")
+	_ = ow.Close()
+	_, _ = sw.WriteString("0\n")
+	_ = sw.Close()
+	h.waitSetupWatch()
+
+	gotSetup, err := os.ReadFile(paths.SetupLog("hsu00001"))
+	if err != nil {
+		t.Fatalf("read setup.log: %v", err)
+	}
+	if !strings.Contains(string(gotSetup), "step one") || !strings.Contains(string(gotSetup), "step two") {
+		t.Errorf("setup.log missing lines:\n%s", string(gotSetup))
+	}
+	ringData, _ := h.ring.ReadFrom(0)
+	if gotRing := string(ringData); !strings.Contains(gotRing, "step one\r\nstep two\r\n") {
+		t.Errorf("ring missing CRLF setup output: %q", gotRing)
+	}
+
+	// Guest mode emits setup_output events BEFORE the setup completion event.
+	gsr, gsw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gor, gow, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evR, evW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer evR.Close()
+	gh := &Holder{
+		id:      "hsu00002",
+		m:       &Manifest{ID: "hsu00002", Name: "demo", Agent: AgentInfo{Kind: "shell"}},
+		log:     newHolderLog(&logBuf, nil),
+		ring:    ring.New(1 << 16),
+		clients: map[*hclient]struct{}{},
+		guest:   &guestConfig{events: evW},
+		setup:   holderSetup{statusR: gsr, outR: gor, hook: "/work/app/setup", kind: "setup"},
+	}
+	gh.startSetupWatch()
+	_, _ = gow.WriteString("guest setup line 1\nguest setup line 2\n")
+	_ = gow.Close()
+	_, _ = gsw.WriteString("0\n")
+	_ = gsw.Close()
+	gh.waitSetupWatch()
+	_ = evW.Close()
+
+	var events []GuestEvent
+	sc := bufio.NewScanner(evR)
+	for sc.Scan() {
+		var ev GuestEvent
+		if json.Unmarshal(sc.Bytes(), &ev) == nil {
+			events = append(events, ev)
+		}
+	}
+	var sawOutputAt, sawSetupAt = -1, -1
+	var lines []string
+	for i, ev := range events {
+		switch ev.Type {
+		case "setup_output":
+			if sawOutputAt < 0 {
+				sawOutputAt = i
+			}
+			lines = append(lines, ev.Lines...)
+		case "setup":
+			sawSetupAt = i
+		}
+	}
+	if sawOutputAt < 0 || sawSetupAt < 0 || sawOutputAt >= sawSetupAt {
+		t.Fatalf("expected setup_output before setup event, got %+v", events)
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "guest setup line 1") || !strings.Contains(joined, "guest setup line 2") {
+		t.Errorf("guest setup_output lines = %q", joined)
+	}
+}
+
+func TestHolderWatchSetupCapsGuestEventJSONBytes(t *testing.T) {
+	gsr, gsw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gor, gow, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evR, evW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer evR.Close()
+
+	var logBuf strings.Builder
+	gh := &Holder{
+		id:      "hsu00003",
+		m:       &Manifest{ID: "hsu00003", Name: "utf8-demo", Agent: AgentInfo{Kind: "shell"}},
+		log:     newHolderLog(&logBuf, nil),
+		ring:    ring.New(1 << 16),
+		clients: map[*hclient]struct{}{},
+		guest:   &guestConfig{events: evW},
+		setup:   holderSetup{statusR: gsr, outR: gor, hook: "/work/app/setup", kind: "setup"},
+	}
+	gh.startSetupWatch()
+
+	// Drain evR concurrently (as guest/relay.go does) using the exact 64 KiB
+	// scanner cap from internal/guest/relay.go so the OS pipe never fills.
+	type scanRes struct {
+		outputEvents int
+		totalLines   int
+		sawSetup     bool
+		maxFrame     int
+		err          error
+	}
+	resCh := make(chan scanRes, 1)
+	go func() {
+		sc := bufio.NewScanner(evR)
+		sc.Buffer(make([]byte, 4096), 64<<10)
+		var r scanRes
+		for sc.Scan() {
+			raw := sc.Bytes()
+			if len(raw) > r.maxFrame {
+				r.maxFrame = len(raw)
+			}
+			var ev GuestEvent
+			if err := json.Unmarshal(raw, &ev); err != nil {
+				r.err = err
+				resCh <- r
+				return
+			}
+			switch ev.Type {
+			case "setup_output":
+				r.outputEvents++
+				r.totalLines += len(ev.Lines)
+			case "setup":
+				r.sawSetup = true
+			}
+		}
+		r.err = sc.Err()
+		resCh <- r
+	}()
+
+	// 80 lines of 500 runes mixing 3-byte UTF-8 and JSON-escaped <>&"\ runes.
+	dense := strings.Repeat("─<>&\"\\", 83) + "ab"
+	for range 80 {
+		if _, err := gow.WriteString(dense + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = gow.Close()
+	_, _ = gsw.WriteString("0\n")
+	_ = gsw.Close()
+	gh.waitSetupWatch()
+	_ = evW.Close()
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("scanner/unmarshal failed: %v", res.err)
+	}
+	if res.maxFrame > 20<<10 {
+		t.Errorf("largest emitted GuestEvent JSON frame = %d bytes, want <= %d bytes", res.maxFrame, 20<<10)
+	}
+	if res.outputEvents < 2 || res.totalLines < 80 || !res.sawSetup {
+		t.Fatalf("got outputEvents=%d totalLines=%d sawSetup=%v, want >=2 events, >=80 lines, sawSetup=true",
+			res.outputEvents, res.totalLines, res.sawSetup)
 	}
 }

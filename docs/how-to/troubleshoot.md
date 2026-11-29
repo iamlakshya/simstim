@@ -77,13 +77,25 @@ The doctor never uses sudo. When a fix needs root, for example linger on some ho
 
 ## Logs
 
-On the host, each session keeps a log at `~/.local/state/simstim/sessions/<id>/holder.log`. Each line is one event: the time, a level (`INFO`, `WARN` or `ERROR`), a short message, and its details as `key=value` pairs:
+Read a session's host-side logs from your laptop with `logs`:
+
+<!-- test: help (needs a host) -->
+```sh
+simstim logs my-server/app
+simstim logs my-server/app --since 1h
+simstim logs my-server/app --follow
+simstim logs my-server/app --follow --json
+```
+
+`logs` merges the session's `holder.log`, `supervisor.log` and `setup.log` (when present) in time order, redacted with the same alert-secret rules as a debug bundle. It works on running, stopped and ended sessions, and it never shows the agent's own output.
+
+On the host itself, those logs live in `~/.local/state/simstim/sessions/<id>/` (`holder.log`, `supervisor.log` for walled sessions, and `setup.log` when a setup or resume script runs). Each line of `holder.log` and `supervisor.log` is one event: the time, a level (`INFO`, `WARN` or `ERROR`), a short message, and its details as `key=value` pairs:
 
 ```text
 time=2026-10-15T09:12:03.512+00:00 level=WARN msg="snapshot failed, replaying the ring" err="the shadow terminal did not answer within 3s. Try: attach again"
 ```
 
-The log never holds what the agent prints, or the value of a secret. It turns over at 1 MiB to `holder.log.1`. At an out-of-memory kill, it lists the session's largest processes by memory.
+The logs never hold what the agent prints, or the value of a secret. They turn over at 1 MiB to `.1` (for example `holder.log.1`). At an out-of-memory kill, `holder.log` lists the session's largest processes by memory.
 
 For more, turn on the debug mode: `--debug` on any command, or `simstim debug start` in a running session ([debug a session](debug-a-session.md)).
 

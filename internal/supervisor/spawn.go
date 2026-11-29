@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,13 +19,24 @@ import (
 )
 
 type sandboxSession struct {
-	id           string
-	m            *host.Manifest
-	ln           net.Listener
-	dirty        bool
-	ended        bool
-	setupPending bool
-	acceptDone   chan struct{}
+	id                string
+	m                 *host.Manifest
+	ln                net.Listener
+	dirty             bool
+	ended             bool
+	setupPending      bool
+	setupLog          io.WriteCloser
+	setupLogBytes     int64
+	setupLogLines     int
+	setupLogTruncated bool
+	acceptDone        chan struct{}
+}
+
+func (sess *sandboxSession) closeSetupLog() {
+	if sess != nil && sess.setupLog != nil {
+		_ = sess.setupLog.Close()
+		sess.setupLog = nil
+	}
 }
 
 // SpawnPayload aliases host.SpawnSocketRequest so the bridge and supervisor

@@ -178,6 +178,7 @@ type Event struct {
 	FullScreen   bool              `json:"full_screen,omitempty"`
 	Kind         string            `json:"kind,omitempty"`
 	Detail       string            `json:"detail,omitempty"`
+	Lines        []string          `json:"lines,omitempty"`
 	TurnNS       int64             `json:"turn_ns,omitempty"`
 	AgentID      string            `json:"id,omitempty"`
 	IDSource     string            `json:"id_source,omitempty"`

@@ -42,6 +42,7 @@ const (
 	OpPolicyRefuse  = "policy.refuse"
 	OpHoldAnswer    = "hold.answer"
 	OpPolicyLog     = "policy.log"
+	OpLogs          = "logs"
 	OpSessionStart  = "session.start"
 	OpCopyApply     = "copy.apply"
 	OpMirrorRefresh = "mirror.refresh"
@@ -87,6 +88,7 @@ const (
 	OpExec           = "exec"
 	OpEventsWatch    = "events.watch"
 	OpPolicyLogWatch = "policy.log.watch"
+	OpLogsWatch      = "logs.watch"
 )
 
 // BridgeOpSpec describes one client-to-host bridge RPC operation (decision 0066).
@@ -136,6 +138,7 @@ var bridgeOps = []BridgeOpSpec{
 	{Op: OpPolicyRefuse, Feature: FeaturePolicy, SessionOp: true, Args: PolicyRefuseArgs{}, Result: PolicySnapshot{}},
 	{Op: OpHoldAnswer, Feature: FeaturePolicy, SessionOp: true, Args: HoldAnswerArgs{}, Result: PolicySnapshot{}},
 	{Op: OpPolicyLog, Feature: FeaturePolicyLog, SessionOp: true, Args: PolicyLogArgs{}, Result: PolicyLogResult{}},
+	{Op: OpLogs, Feature: FeatureLogs, SessionOp: true, Args: SessionLogsArgs{}, Result: SessionLogsResult{}},
 	{Op: OpSessionStart, Feature: FeatureSeed, SessionOp: true, Args: SessionStartArgs{}, Result: SessionInfo{}},
 	{Op: OpCopyApply, Feature: FeatureSeed, SessionOp: true, Args: CopyApplyArgs{}, Result: OKResult{}},
 	{Op: OpMirrorRefresh, Feature: FeatureMirror, SessionOp: true, Args: MirrorRefreshArgs{}, Result: OKResult{}},
@@ -180,6 +183,7 @@ var bridgeOps = []BridgeOpSpec{
 	{Op: OpExec, Feature: "spawn", Streaming: true, SessionOp: true, Args: ExecArgs{}, Result: ExecResponse{}},
 	{Op: OpEventsWatch, Feature: FeatureEvents, Streaming: true, SessionOp: true, Args: EventsWatchArgs{}},
 	{Op: OpPolicyLogWatch, Feature: FeaturePolicyLog, Streaming: true, SessionOp: true, Args: PolicyLogArgs{}},
+	{Op: OpLogsWatch, Feature: FeatureLogs, Streaming: true, SessionOp: true, Args: SessionLogsArgs{}},
 }
 
 var bridgeOpsByName = indexBridgeOps(bridgeOps)

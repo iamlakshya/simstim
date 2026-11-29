@@ -37,7 +37,7 @@ func policyLogCmd() *cobra.Command {
 	}
 	addIn(cmd, &in, "the session whose audit log to read")
 	cmd.Flags().StringVar(&door, "door", "", "only entries for one door: "+strings.Join(api.PolicyLogDoors, ", "))
-	cmd.Flags().StringVar(&since, "since", "", "only entries newer than a duration (such as 1h) or RFC 3339 timestamp")
+	addSince(cmd, &since, "only entries newer than a duration (such as 1h) or RFC 3339 timestamp")
 	addFollow(cmd, &follow, "keep watching and print new audit entries as they happen")
 	addJSON(cmd, &asJSON)
 	return cmd
@@ -73,13 +73,9 @@ func validatePolicyLogFlags(in, door, since string) (cleanIn, cleanDoor, cleanSi
 			Kind: client.KindUsage,
 		}
 	}
-	cleanSince = strings.TrimSpace(since)
-	if cleanSince != "" {
-		if _, terr := time.Parse(time.RFC3339Nano, cleanSince); terr != nil {
-			if _, _, derr := parseDurationFlag("--since", cleanSince, false, time.Second); derr != nil {
-				return "", "", "", derr
-			}
-		}
+	cleanSince, err = validateSinceFlag(since)
+	if err != nil {
+		return "", "", "", err
 	}
 	return cleanIn, cleanDoor, cleanSince, nil
 }

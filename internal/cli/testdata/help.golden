@@ -33,6 +33,7 @@ Sessions:
   cp          Copy files or folders into or out of a session over SFTP
   prune       Remove stopped sessions with no unpulled commits
   events      Show or follow events from sessions and sandboxes
+  logs        Show or follow a session's host-side logs
 
 Policy:
   policy      Read and change sandbox policy at any layer

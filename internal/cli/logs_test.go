@@ -1,0 +1,205 @@
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/alerts"
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/schema"
+)
+
+func TestLogsValidationSnapshotJSONAndRedaction(t *testing.T) {
+	th := newTestHost(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv(noInputEnv, "1")
+
+	// Missing session with input off fails with exit code 2 and a Try: line.
+	if got, code := lineErr(t, "logs"); code != 2 || !strings.Contains(got, "Try:") {
+		t.Fatalf("logs without session: code=%d out=%q", code, got)
+	}
+	// Bad --since fails with exit code 2.
+	if got, code := lineErr(t, "logs", "box/web", "--since", "notaduration"); code != 2 || !strings.Contains(got, "not a valid duration") {
+		t.Fatalf("logs bad --since: code=%d out=%q", code, got)
+	}
+
+	// Write an alerts file on the fake host so redaction is exercised end-to-end.
+	alertsPath := filepath.Join(th.h.Home, ".config", brand.Name, "alerts.toml")
+	if err := alerts.Save(alertsPath, api.AlertsConfig{
+		Destinations: []api.AlertDestination{{
+			Type:  "ntfy",
+			URL:   "https://ntfy.example.com/private-chan",
+			Token: "tk_secret_98765",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a stopped session with holder.log, supervisor.log and setup.log.
+	id := api.NewSessionID()
+	sessDir := filepath.Join(th.h.Home, ".local", "state", brand.Name, "sessions", id)
+	if err := os.MkdirAll(sessDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	m := host.Manifest{
+		Schema: 1, ID: id, Name: "auth-fix", Agent: host.AgentInfo{Kind: "claude"}, Cwd: "/work/app",
+		CreatedAt: now.Add(-2 * time.Hour),
+		Status:    host.Status{State: host.StateStopped, Since: now.Add(-5 * time.Minute)},
+		Wall:      &host.WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	mb, _ := json.Marshal(m)
+	if err := os.WriteFile(filepath.Join(sessDir, "manifest.json"), mb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tOld := now.Add(-2 * time.Hour).Format(time.RFC3339)
+	t1 := now.Add(-10 * time.Minute).Format(time.RFC3339)
+	t2 := now.Add(-9 * time.Minute).Format(time.RFC3339)
+	t3 := now.Add(-8 * time.Minute).Format(time.RFC3339)
+
+	if err := os.WriteFile(filepath.Join(sessDir, "holder.log"), []byte(
+		"time="+tOld+" level=INFO msg=\"old holder event\"\n"+
+			"time="+t1+" level=WARN msg=\"alert retry\" token=\"tk_secret_98765\" detail=\""+hostile+"\"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "supervisor.log"), []byte(
+		"time="+t2+" level=INFO msg=\"sandbox started\" wall=process\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "setup.log"), []byte(
+		t3+" installing tools\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Plain text merges all three sources, cleans hostile bytes, and redacts alert tokens.
+	out := ok(t, "logs", "box/auth-fix")
+	noHostBits(t, "logs", out)
+	if strings.Contains(out, "tk_secret_98765") {
+		t.Errorf("logs leaked alert token:\n%s", out)
+	}
+	for _, want := range []string{"holder", "old holder event", "alert retry", "supervisor", "sandbox started", "wall=process", "setup", "installing tools"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("logs output missing %q:\n%s", want, out)
+		}
+	}
+
+	// --since filters out the 2h-old entry.
+	recent := ok(t, "logs", "box/auth-fix", "--since", "30m")
+	if strings.Contains(recent, "old holder event") || !strings.Contains(recent, "sandbox started") {
+		t.Errorf("logs --since 30m unexpected:\n%s", recent)
+	}
+
+	// --json validates against the session_log schema and never leaks tokens.
+	rawJSON := okJSON(t, "logs", "box/auth-fix", "--since", "30m", "--json")
+	if strings.Contains(rawJSON, "tk_secret_98765") {
+		t.Errorf("logs --json leaked alert token:\n%s", rawJSON)
+	}
+	if err := schema.ValidateCLIOutput("session_log", []byte(rawJSON)); err != nil {
+		t.Fatalf("logs --json failed schema validation: %v\n%s", err, rawJSON)
+	}
+	var items []schema.SessionLogEntry
+	if err := json.Unmarshal([]byte(rawJSON), &items); err != nil {
+		t.Fatalf("unmarshal logs json: %v\n%s", err, rawJSON)
+	}
+	if len(items) != 3 || items[0].Source != api.LogSourceHolder || items[1].Source != api.LogSourceSupervisor || items[2].Source != api.LogSourceSetup {
+		t.Fatalf("unexpected logs json entries: %+v", items)
+	}
+	for i, it := range items {
+		if it.V != schema.Version {
+			t.Errorf("items[%d].V = %d, want %d", i, it.V, schema.Version)
+		}
+	}
+}
+
+func TestLogsFollowStreamsNDJSONAndValidatesSchema(t *testing.T) {
+	th := newTestHost(t)
+	id := newSession(t, "web", "/bin/sh")
+	sessDir := filepath.Join(th.h.Home, ".local", "state", brand.Name, "sessions", id)
+	now := time.Now().UTC()
+	if err := os.WriteFile(filepath.Join(sessDir, "supervisor.log"), []byte(
+		"time="+now.Format(time.RFC3339)+" level=INFO msg=\"stream line one\"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pr, pw := io.Pipe()
+	cmd := Root()
+	cmd.SetOut(pw)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"logs", "box/web", "--follow", "--json"})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		err := cmd.ExecuteContext(ctx)
+		_ = pw.Close()
+		errCh <- err
+	}()
+
+	lineCh := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			lineCh <- sc.Text()
+		}
+		close(lineCh)
+	}()
+
+	waitMatch := func(wantSrc, wantMsg string) {
+		t.Helper()
+		for {
+			select {
+			case line, ok := <-lineCh:
+				if !ok {
+					t.Fatalf("stream closed before (%q, %q)", wantSrc, wantMsg)
+				}
+				if err := schema.Validate("session_log", []byte(line)); err != nil {
+					t.Errorf("NDJSON line failed schema validation: %v\n%s", err, line)
+				}
+				var item schema.SessionLogEntry
+				if err := json.Unmarshal([]byte(line), &item); err != nil {
+					t.Fatalf("decode NDJSON line: %v", err)
+				}
+				if item.Source == wantSrc && item.Message == wantMsg {
+					return
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("timed out waiting for (%q, %q)", wantSrc, wantMsg)
+			}
+		}
+	}
+
+	// Wait for the initial snapshot entry to confirm logs.watch is active.
+	waitMatch(api.LogSourceSupervisor, "stream line one")
+
+	// Append a live line to setup.log and verify it streams immediately.
+	f, err := os.OpenFile(filepath.Join(sessDir, "setup.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(now.Add(time.Second).Format(time.RFC3339) + " live setup line\n")
+	_ = f.Close()
+
+	waitMatch(api.LogSourceSetup, "live setup line")
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("logs --follow --json: %v", err)
+	}
+}

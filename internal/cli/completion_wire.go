@@ -208,6 +208,7 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"ports"},
 		[]string{"forward"},
 		[]string{"pull"},
+		[]string{"logs"},
 		[]string{"debug", "start"},
 		[]string{"debug", "stop"},
 		[]string{"debug", "save"},

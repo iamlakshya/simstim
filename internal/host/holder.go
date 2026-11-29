@@ -204,28 +204,30 @@ func (h *Holder) start() error {
 	// The setup (or resume) hook and any notes show in the session's
 	// terminal before the agent (start.go). After a restore or a resume, the
 	// hook is the resume hook.
-	argv, statusW := h.prepareStartCommand(m)
+	argv, statusW, outW := h.prepareStartCommand(m)
 	bin, err := lookPath(argv[0], envValue(m.Env, "PATH"))
 	if err != nil {
-		h.abortSetupStatusPipe(statusW)
+		h.abortSetupPipes(statusW, outW)
 		return err
 	}
 	cmd := exec.CommandContext(context.Background(), bin, argv[1:]...)
 	cmd.Args[0] = argv[0]
-	attachSetupStatusPipe(cmd, statusW)
+	attachSetupPipes(cmd, statusW, outW)
 	// Secrets go into the agent's environment and nowhere else.
 	cmd.Env = append(append([]string(nil), m.Env...), h.secretEnv...)
 	cmd.Dir = m.Cwd
 	cols, rows := h.startSize()
 	ptmx, err := startAgentPTY(cmd, &pty.Winsize{Cols: clampCols(cols), Rows: clampRows(rows)}, h.guest)
 	closeFile(statusW)
+	closeFile(outW)
 	cmd.Env, h.secretEnv = nil, nil // the agent has its copy; the holder keeps none
 	if err != nil {
-		h.closeSetupStatusReader()
+		h.closeSetupReaders()
 		return fmt.Errorf("start %s in a terminal: %w", argv[0], err)
 	}
 	placeGuestAgentInCgroup(cmd.Process.Pid, h.guest)
 	if err := dropHolderPrivileges(h.guest); err != nil {
+		h.closeSetupReaders()
 		_ = ptmx.Close()
 		_ = cmd.Process.Kill()
 		return fmt.Errorf("drop holder privileges: %w", err)

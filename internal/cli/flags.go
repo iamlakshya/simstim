@@ -170,6 +170,11 @@ func addFollow(cmd *cobra.Command, p *bool, usage string) {
 	markSharedFlag(cmd.Flags().Lookup("follow"))
 }
 
+func addSince(cmd *cobra.Command, p *string, usage string) {
+	cmd.Flags().StringVar(p, "since", "", usage)
+	markSharedFlag(cmd.Flags().Lookup("since"))
+}
+
 func addCount(cmd *cobra.Command, p *int, usage string) {
 	cmd.Flags().IntVar(p, "count", 1, usage)
 	markSharedFlag(cmd.Flags().Lookup("count"))

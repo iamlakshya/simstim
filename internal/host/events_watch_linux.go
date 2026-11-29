@@ -40,7 +40,12 @@ func fileInode(fi os.FileInfo) uint64 {
 // appended events wake onChange within milliseconds with zero polling
 // (isolation spec 12, 17.6).
 func watchEventsFile(ctx context.Context, logPath string, onChange func() error) error {
-	dir := filepath.Dir(logPath)
+	return watchLogDirs(ctx, []string{filepath.Dir(logPath)}, onChange)
+}
+
+// watchLogDirs watches one or more directories on a single Linux inotify
+// descriptor and invokes onChange whenever any file inside them changes.
+func watchLogDirs(ctx context.Context, dirs []string, onChange func() error) error {
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
 	if err != nil {
 		return fmt.Errorf("init inotify: %w", err)
@@ -51,10 +56,18 @@ func watchEventsFile(ctx context.Context, logPath string, onChange func() error)
 	}
 
 	mask := uint32(unix.IN_MODIFY | unix.IN_CREATE | unix.IN_MOVED_TO | unix.IN_CLOSE_WRITE)
-	if _, err := unix.InotifyAddWatch(fd, dir, mask); err != nil {
-		return fmt.Errorf("watch events dir: %w", err)
+	seen := make(map[string]bool, len(dirs))
+	for _, raw := range dirs {
+		dir := filepath.Clean(raw)
+		if dir == "" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		if _, err := unix.InotifyAddWatch(fd, dir, mask); err != nil {
+			return fmt.Errorf("watch events dir: %w", err)
+		}
 	}
-	// Drain any events appended between opening the file and registering the watch.
+	// Drain any entries appended between opening the file and registering the watch.
 	if err := onChange(); err != nil {
 		return err
 	}

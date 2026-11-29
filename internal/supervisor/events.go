@@ -1,8 +1,6 @@
 package supervisor
 
 import (
-	"os"
-	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
@@ -140,6 +138,9 @@ func (s *Supervisor) applyGuestEvent(ev guest.Event) {
 	if s.starting {
 		if len(s.earlyEvents) < maxEarlyEvents {
 			s.earlyEvents = append(s.earlyEvents, ev)
+		} else if ev.Type == "setup" || ev.Type == "setup_skipped" || ev.Type == "ended" {
+			// Never drop one-shot lifecycle events behind an early setup_output burst.
+			s.earlyEvents = append(s.earlyEvents, ev)
 		}
 		s.mu.Unlock()
 		return
@@ -204,6 +205,8 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 		s.applyGuestStatus(sess, ev, nowUTC)
 	case "alert":
 		s.applyGuestAlert(sess, ev)
+	case "setup_output":
+		s.applyGuestSetupOutput(sess, ev, nowUTC)
 	case "setup":
 		s.applyGuestSetup(sess, ev)
 	case "setup_skipped":
@@ -391,6 +394,8 @@ func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUT
 	if s.ended || s.stopping || sess.ended {
 		return false
 	}
+	sess.setupPending = false
+	sess.closeSetupLog()
 	code := ev.ExitCode
 	state := host.StateExited
 	if code != 0 || ev.Signal != "" {
@@ -437,50 +442,6 @@ func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUT
 		go s.requestStopKind(stopKindRemoveOnExit, "remove_on_exit", false)
 	}
 	return true
-}
-
-func (s *Supervisor) initAlerts() {
-	home, _ := os.UserHomeDir()
-	s.mu.Lock()
-	s.alerts = alerts.New(alerts.Options{
-		Path:   s.opt.AlertsPath,
-		Env:    os.Environ(),
-		Dir:    home,
-		Logger: s.log,
-	})
-	s.mu.Unlock()
-}
-
-func (s *Supervisor) notifyStarted(restored bool) {
-	s.mu.Lock()
-	d := s.alerts
-	kind := alerts.Started
-	if restored {
-		kind = alerts.Restored
-	}
-	ev := s.makeAlert(kind)
-	var downgradeEv *alerts.Event
-	if !restored && s.m.Wall != nil && s.m.Wall.DowngradedFrom != "" {
-		dev := s.makeAlert(alerts.WallDowngraded)
-		dev.Usage = host.WallDowngradeDetail(s.m.Wall)
-		downgradeEv = &dev
-	}
-	var exposedEv *alerts.Event
-	if !restored && s.m.Wall != nil && len(s.m.Wall.ExposedSecrets) > 0 {
-		eev := s.makeAlert(alerts.SecretExposed)
-		eev.Usage = strings.Join(s.m.Wall.ExposedSecrets, ", ")
-		exposedEv = &eev
-	}
-	s.mu.Unlock()
-	if d != nil {
-		d.Notify(ev)
-		if downgradeEv != nil {
-			d.Notify(*downgradeEv)
-		}
-		if exposedEv != nil {
-			d.Notify(*exposedEv)
-		}
-	}
 }
 
 func (s *Supervisor) noteAttach(sessionID string, a proto.Attach) {

@@ -51,7 +51,7 @@ The script gets the session's environment (on unwalled sessions, including any [
 | `SIMSTIM_WORKTREE_NEW` | `1` when the session got a new worktree, else `0` |
 | `SIMSTIM_REPO` | For an unwalled worktree session, the repository's main folder |
 
-When the script finishes, the session raises a `setup_done` event on exit code 0, or `setup_failed` (with `exit_code`) on a non-zero code, on both `events` and [host alerts](alerts.md). If the script fails, the terminal shows its exit code, and the agent starts anyway:
+When the script finishes, the session raises a `setup_done` event on exit code 0, or `setup_failed` (with `exit_code`) on a non-zero code, on both `events` and [host alerts](alerts.md). The script's own output is also saved to the session's `setup.log` so you can read or follow it later with `simstim logs` ([logs](troubleshoot.md#logs)) without seeing the agent's terminal output. If the script fails, the terminal shows its exit code, and the agent starts anyway:
 
 ```text
 [simstim: running /home/me/src/app/.simstim/setup]
