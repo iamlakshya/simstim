@@ -24,7 +24,7 @@ func pullCmd() *cobra.Command {
 		Short: "Bring a session's branch into the git repository you are in",
 		Long: "Fetches the branch that the session's folder has checked out, as a git bundle verified into a quarantine ref,\n" +
 			"reviews flagged files, and updates a branch of the current repository: the same name, or --into.\n" +
-			"Pass --apply to apply the reviewed changes directly to your working tree as uncommitted changes with a\n" +
+			"Pass --apply to apply the reviewed changes directly to your working tree as staged changes with a\n" +
 			"three-way merge instead of updating a branch. Works over any host transport. Use --repo when a session\n" +
 			"holds more than one repository, --include-dirty to snapshot uncommitted files on top, and --conversation\n" +
 			"to bring the session's agent conversation back without asking (interactively, pull offers when\n" +
@@ -59,7 +59,7 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().StringVar(&into, "into", "", "the local branch to fetch into (default: the session's branch name)")
 	cmd.Flags().StringVar(&repo, "repo", "", "the repository base name to pull when the session holds more than one")
 	addForce(cmd, &force, "move the local branch even when the fetch is not a fast-forward")
-	cmd.Flags().BoolVar(&apply, "apply", false, "apply the session's changes to the working tree as uncommitted changes with a three-way merge instead of updating a branch")
+	cmd.Flags().BoolVar(&apply, "apply", false, "apply the session's changes to the working tree as staged changes with a three-way merge instead of updating a branch")
 	cmd.Flags().BoolVar(&allowFlagged, "allow-flagged", false, "update the branch or working tree even when the diff touches flagged files")
 	cmd.Flags().BoolVar(&includeDirty, "include-dirty", false, "include uncommitted and untracked files as a snapshot commit on top of the session's HEAD")
 	cmd.Flags().BoolVar(&conversation, "conversation", false, "bring the session's agent conversation back to this laptop without asking (conversation only unless combined with --into, --repo, --include-dirty or --apply)")

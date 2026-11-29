@@ -115,4 +115,23 @@ func TestPullApplyAndBranchNextStepEndToEnd(t *testing.T) {
 	if !strings.Contains(errOut, "shared.txt") || !strings.Contains(errOut, "conflicts") {
 		t.Fatalf("conflicting --apply stderr missing file list:\n%s", errOut)
 	}
+
+	// 6. Unstaged local edit in a touched file fails with apply_dirty and writes nothing.
+	gitc(local, "reset", "--hard", "-q", "HEAD~1")
+	unstagedShared := strings.Replace(baseShared, "line 2\n", "unstaged local line 2\n", 1)
+	if err := os.WriteFile(filepath.Join(local, "shared.txt"), []byte(unstagedShared), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	errOut, code = lineErr(t, "pull", "box/app", "--include-dirty", "--apply")
+	if code != 1 {
+		t.Fatalf("dirty --apply exit = %d, want 1:\n%s", code, errOut)
+	}
+	if !strings.Contains(errOut, "shared.txt has changes that are not staged") ||
+		!strings.Contains(errOut, "git add shared.txt") ||
+		strings.Contains(errOut, "conflicts") {
+		t.Fatalf("dirty --apply stderr = %q", errOut)
+	}
+	if _, err := os.Stat(filepath.Join(local, "dirty.txt")); !os.IsNotExist(err) {
+		t.Fatal("dirty --apply wrote dirty.txt despite refusal")
+	}
 }
