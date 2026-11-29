@@ -77,7 +77,7 @@ Before contacting any host, the client filters your saved hosts to build the can
 
 The client asks every awake host in the pool for its live facts in parallel (`host.facts`, with a 2.5-second deadline and a 30-second cache under `~/.cache/simstim/facts.json`). Stopped machine hosts are checked through their provider's status without dialling, judged by their last cached facts of any age, and re-filtered with live facts after waking.
 
-Any awake host that is draining, has too little free memory (counting in-flight auto placements from the last 60 seconds under a local lock) or free disk, has reached `max_sandboxes`, lacks the required wall level or architecture, or disagrees with its saved `[host.prepared]` fingerprint by more than 1% memory, on architecture, or on a stronger level is skipped. A host that only lacks this client's pinned runtime stays eligible and installs the runtime before admission.
+Any awake host that is draining, has an out-of-date helper (shown as `helper out of date (host upgrade <host>)`), has too little free memory (counting in-flight auto placements from the last 60 seconds under a local lock) or free disk, has reached `max_sandboxes`, lacks the required wall level or architecture, or disagrees with its saved `[host.prepared]` fingerprint by more than 1% memory, on architecture, or on a stronger level is skipped. A host that only lacks this client's pinned runtime stays eligible and installs the runtime before admission.
 
 Eligible hosts are ordered by:
 

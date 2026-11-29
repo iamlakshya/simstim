@@ -138,6 +138,11 @@ func renderHostShow(h client.Host, st hostShowState, asJSON bool) error {
 	det := client.BuildHostDetails(h, st.info, st.sessionCount)
 	printHostDetails(os.Stdout, det)
 	if !st.reachable {
+		if outdated, ok := client.ParseHelperOutdated(st.dialErr); ok {
+			printf("  Helper      %s %s (this client needs %s)\n", brand.HostBinary, shown(outdated.Installed), shown(outdated.Wanted))
+			fmt.Fprintf(os.Stderr, "Try: %s host upgrade %s\n", brand.Name, client.ShellQuote(h.Name))
+			return nil
+		}
 		r := describe(st.dialErr, nil)
 		printf("\n%s did not answer: %s\n", h.Name, r.msg)
 		try := r.try

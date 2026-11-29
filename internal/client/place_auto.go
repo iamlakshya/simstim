@@ -117,7 +117,7 @@ func BuildCandidates(pool []Host, fetched map[string]FactsResult) []Candidate {
 		default:
 			c.Wake = WakeClassNone
 			if fr.Err != nil {
-				c.Reason = FactsErrorReason(fr.Err)
+				c.Reason = factsErrorReasonForHost(h.Name, fr.Err)
 			}
 		}
 		out = append(out, c)
@@ -257,7 +257,7 @@ func offlineCandidateReason(c *Candidate) string {
 		return c.Reason
 	}
 	if c.DialErr != nil {
-		return FactsErrorReason(c.DialErr)
+		return factsErrorReasonForHost(c.Host.Name, c.DialErr)
 	}
 	return "offline"
 }

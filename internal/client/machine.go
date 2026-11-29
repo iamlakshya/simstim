@@ -218,8 +218,8 @@ func wakeAllowed(ctx context.Context) bool {
 type noInstallKey struct{}
 
 // WithoutInstall returns a context in which Dial does not install or prune a
-// missing helper on a saved host; it returns a helper_missing error pointing
-// to `host upgrade` instead.
+// missing or older helper on a saved host; it returns a helper_missing or
+// helper_outdated error pointing to `host upgrade` instead.
 func WithoutInstall(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noInstallKey{}, true)
 }

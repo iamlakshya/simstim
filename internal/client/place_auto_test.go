@@ -608,3 +608,51 @@ func TestSaveDefaultHostAutoInHostsTOML(t *testing.T) {
 		t.Fatalf("after clear LoadDefaultHost = %q, %v; want empty", def, err)
 	}
 }
+
+func TestFactsErrorReasonHelperMissingVsOutdated(t *testing.T) {
+	missingErr := &UserError{
+		Msg:  "the helper is not installed on missing-box",
+		Hint: "host upgrade missing-box",
+		Code: "helper_missing",
+		Kind: KindFailed,
+	}
+	outdatedErr := helperOutdatedUserError("ha", "0.1.2-oldhash", "host upgrade ha")
+
+	if got := FactsErrorReason(missingErr); got != "helper not installed" {
+		t.Fatalf("FactsErrorReason(missing) = %q, want %q", got, "helper not installed")
+	}
+	if got := FactsErrorReason(outdatedErr); got != "helper out of date (host upgrade ha)" {
+		t.Fatalf("FactsErrorReason(outdated) = %q, want %q", got, "helper out of date (host upgrade ha)")
+	}
+
+	// BuildCandidates + Filter + Explain keep both hosts skipped with distinct reasons.
+	pool := []Host{
+		{Name: "missing-box", SSH: "dev@missing-box"},
+		{Name: "ha", SSH: "dev@ha"},
+	}
+	fetched := map[string]FactsResult{
+		"missing-box": {Host: pool[0], Err: missingErr},
+		"ha":          {Host: pool[1], Err: outdatedErr},
+	}
+	need := api.Need{Memory: 4 * gib, CPUs: 2, MinLevel: api.LevelMicroVM}
+	cands := BuildCandidates(pool, fetched)
+	passed, rejected := Filter(cands, need, PlaceRequest{Settings: DefaultSettings()}, nil)
+	if len(passed) != 0 || len(rejected) != 2 {
+		t.Fatalf("Filter = (%d passed, %d rejected), want (0, 2)", len(passed), len(rejected))
+	}
+	table := Explain(passed, rejected, need)
+	for _, want := range []string{
+		"missing-box", "skipped", "helper not installed",
+		"ha", "helper out of date (host upgrade ha)",
+	} {
+		if !strings.Contains(table, want) {
+			t.Errorf("Explain lacks %q:\n%s", want, table)
+		}
+	}
+	j := ExplainJSON(passed, rejected, need)
+	if len(j.Candidates) != 2 ||
+		j.Candidates[0].Verdict != "skipped" || j.Candidates[0].Reason != "helper not installed" ||
+		j.Candidates[1].Verdict != "skipped" || j.Candidates[1].Reason != "helper out of date (host upgrade ha)" {
+		t.Fatalf("ExplainJSON candidates = %+v", j.Candidates)
+	}
+}

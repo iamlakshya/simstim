@@ -386,3 +386,127 @@ func TestHelperDigestCheckLatency(t *testing.T) {
 	p50 := samples[len(samples)/2]
 	t.Logf("sha256sum -c p50 on %d MiB = %s (all: %v)", len(blob)/(1<<20), p50, samples)
 }
+
+func TestDialDistinguishesHelperMissingFromHelperOutdated(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("POSIX shell helper checks run on Unix hosts")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	wanted := client.HelperVersion()
+
+	// 1. Empty home (no helper at all) with WithoutInstall -> helper_missing.
+	emptyHome := t.TempDir()
+	hEmpty := registerShellHost(t, &shellTransport{home: emptyHome})
+	hEmpty.Name = "empty-box"
+	_, err := client.Dial(client.WithoutInstall(ctx), hEmpty, false)
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "helper_missing" || ue.Kind != client.KindFailed {
+		t.Fatalf("Dial(WithoutInstall, empty) = %#v, want helper_missing", err)
+	}
+	if _, ok := client.ParseHelperOutdated(err); ok {
+		t.Fatalf("ParseHelperOutdated(helper_missing) = true, want false")
+	}
+
+	// 2. Older helper via bin/current symlink -> helper_outdated, never executed.
+	oldHome := t.TempDir()
+	const oldVer = "0.1.2-deadbeef"
+	_, oldSentinel, oldDigest := writeFakeHelper(t, oldHome, oldVer)
+	binDir := filepath.Join(oldHome, ".local", "share", brand.Name, "bin")
+	if err := os.Symlink(oldVer, filepath.Join(binDir, "current")); err != nil {
+		t.Fatal(err)
+	}
+
+	checkOutdated := func(label string, digests func() []helpers.HelperDigest) {
+		t.Helper()
+		defer client.SetHelperDigests(digests)()
+		h := registerShellHost(t, &shellTransport{home: oldHome})
+		h.Name = "ha"
+		_, derr := client.Dial(client.WithoutInstall(ctx), h, false)
+		var outErr *client.UserError
+		if !errors.As(derr, &outErr) || outErr.Code != "helper_outdated" || outErr.Kind != client.KindFailed {
+			t.Fatalf("%s: Dial(WithoutInstall) = %#v, want helper_outdated", label, derr)
+		}
+		wantMsg := fmt.Sprintf("ha has helper %s, and this client needs %s", oldVer, wanted)
+		if outErr.Msg != wantMsg {
+			t.Fatalf("%s: Msg = %q, want %q", label, outErr.Msg, wantMsg)
+		}
+		if outErr.Hint != brand.Name+" host upgrade ha" {
+			t.Fatalf("%s: Hint = %q, want %q", label, outErr.Hint, brand.Name+" host upgrade ha")
+		}
+		info, ok := client.ParseHelperOutdated(derr)
+		if !ok || info.Host != "ha" || info.Installed != oldVer || info.Wanted != wanted {
+			t.Fatalf("%s: ParseHelperOutdated = (%+v, %v)", label, info, ok)
+		}
+		if _, statErr := os.Stat(oldSentinel); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("%s: older helper executed! stat(%s) = %v", label, oldSentinel, statErr)
+		}
+	}
+
+	checkOutdated("with digests", func() []helpers.HelperDigest {
+		return []helpers.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: oldDigest}}
+	})
+	checkOutdated("without digests", func() []helpers.HelperDigest { return nil })
+
+	// 3. Unsaved host with older helper (install allowed) -> helper_outdated hinting host add.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "cfg"))
+	unsaved := registerShellHost(t, &shellTransport{home: oldHome})
+	unsaved.Name = "unsaved-ha"
+	_, err = client.Dial(ctx, unsaved, false)
+	if !errors.As(err, &ue) || ue.Code != "helper_outdated" || ue.Hint != brand.Name+" host add unsaved-ha" {
+		t.Fatalf("Dial(unsaved outdated) = %#v, want helper_outdated with host add hint", err)
+	}
+
+	// 4. Dangling bin/current falls back to scanning bin/*/<host-binary>.
+	if err := os.Remove(filepath.Join(binDir, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("gone-ver", filepath.Join(binDir, "current")); err != nil {
+		t.Fatal(err)
+	}
+	hFallback := registerShellHost(t, &shellTransport{home: oldHome})
+	hFallback.Name = "ha-fallback"
+	_, err = client.Dial(client.WithoutInstall(ctx), hFallback, false)
+	info, ok := client.ParseHelperOutdated(err)
+	if !errors.As(err, &ue) || ue.Code != "helper_outdated" || !ok || info.Installed != oldVer {
+		t.Fatalf("Dial(dangling current fallback) = %#v, parsed=(%+v, %v), want %q", err, info, ok, oldVer)
+	}
+
+	// 5. Saved host with older helper and install allowed still proceeds to auto-install
+	// (reaches Probe instead of returning helper_outdated).
+	savedHome := t.TempDir()
+	_, _, _ = writeFakeHelper(t, savedHome, oldVer)
+	if err := os.Symlink(oldVer, filepath.Join(savedHome, ".local", "share", brand.Name, "bin", "current")); err != nil {
+		t.Fatal(err)
+	}
+	probeErr := errors.New("probe-called-for-upgrade")
+	restoreEnsure := client.SetEnsureHelpers(func(context.Context) error { return probeErr })
+	defer restoreEnsure()
+	saved := registerShellHost(t, &shellTransport{home: savedHome})
+	saved.Name = "saved-ha"
+	if err := client.SaveHost(ctx, saved); err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Dial(ctx, saved, false)
+	if !errors.Is(err, probeErr) {
+		t.Fatalf("Dial(saved host with older helper) = %v, want auto-install to reach Probe (%v)", err, probeErr)
+	}
+
+	// 6. Control characters in the remote symlink target are stripped before returning.
+	dirtyHome := t.TempDir()
+	dirtyVer := "0.1.2-\x1b[31mred"
+	_, _, _ = writeFakeHelper(t, dirtyHome, dirtyVer)
+	if err := os.Symlink(dirtyVer, filepath.Join(dirtyHome, ".local", "share", brand.Name, "bin", "current")); err != nil {
+		t.Fatal(err)
+	}
+	dirtyHost := registerShellHost(t, &shellTransport{home: dirtyHome})
+	dirtyHost.Name = "dirty-ha"
+	_, err = client.Dial(client.WithoutInstall(ctx), dirtyHost, false)
+	info, ok = client.ParseHelperOutdated(err)
+	if !errors.As(err, &ue) || ue.Code != "helper_outdated" || !ok {
+		t.Fatalf("Dial(dirty outdated) = %#v, parsed=(%+v, %v)", err, info, ok)
+	}
+	if strings.ContainsAny(ue.Msg, "\x1b\r\n") || strings.ContainsAny(info.Installed, "\x1b\r\n") {
+		t.Fatalf("uncleaned escape bytes in helper_outdated: msg=%q installed=%q", ue.Msg, info.Installed)
+	}
+}

@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -41,7 +43,81 @@ const (
 	helperPresentMarker        = "__HELPER_PRESENT__"
 	helperDigestMismatchMarker = "__HELPER_DIGEST_MISMATCH__"
 	helperDigestNoToolMarker   = "__HELPER_DIGEST_NO_TOOL__"
+	helperOutdatedMarker       = "__HELPER_OUTDATED__"
 )
+
+// HelperOutdatedInfo describes a host that has another helper version
+// installed instead of the one this client expects.
+type HelperOutdatedInfo struct {
+	Host      string `json:"host,omitempty"`
+	Installed string `json:"installed"`
+	Wanted    string `json:"wanted"`
+}
+
+// helperOutdatedError is an internal dial error returned when the host lacks
+// this client's versioned helper binary while another helper version is
+// already installed.
+type helperOutdatedError struct {
+	installed string
+}
+
+func (e helperOutdatedError) Error() string {
+	return "the helper is out of date: " + e.installed
+}
+
+func helperOutdatedUserError(hostName, installed, hint string) *UserError {
+	wanted := HelperVersion()
+	cleanOld := api.CleanText(strings.TrimSpace(installed), 128)
+	if cleanOld == "" {
+		cleanOld = "unknown"
+	}
+	data, _ := json.Marshal(HelperOutdatedInfo{
+		Host:      hostName,
+		Installed: cleanOld,
+		Wanted:    wanted,
+	})
+	return &UserError{
+		Msg:  fmt.Sprintf("%s has helper %s, and this client needs %s", hostName, cleanOld, wanted),
+		Hint: hint,
+		Code: "helper_outdated",
+		Data: data,
+		Kind: KindFailed,
+	}
+}
+
+// ParseHelperOutdated extracts the installed and wanted helper versions from
+// a helper_outdated UserError.
+func ParseHelperOutdated(err error) (HelperOutdatedInfo, bool) {
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "helper_outdated" {
+		return HelperOutdatedInfo{}, false
+	}
+	var info HelperOutdatedInfo
+	if len(ue.Data) > 0 && json.Unmarshal(ue.Data, &info) == nil && info.Installed != "" {
+		info.Installed = api.CleanText(strings.TrimSpace(info.Installed), 128)
+		info.Wanted = api.CleanText(strings.TrimSpace(info.Wanted), 128)
+		if info.Wanted == "" {
+			info.Wanted = HelperVersion()
+		}
+		return info, true
+	}
+	return HelperOutdatedInfo{}, false
+}
+
+func parseHelperOutdatedMarker(raw string) (string, bool) {
+	prefix := helperOutdatedMarker + ":"
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if _, after, ok := strings.Cut(line, prefix); ok {
+			ver := api.CleanText(strings.TrimSpace(after), 128)
+			if ver == "" {
+				ver = "unknown"
+			}
+			return ver, true
+		}
+	}
+	return "", false
+}
 
 // helperDigests returns the expected SHA-256 digests of the host helpers for
 // this build (embedded, or loaded from the release cache). Tests replace it.
@@ -117,6 +193,31 @@ func probeCommand(ver string, digests []helpers.HelperDigest) string {
 	}, "; ")
 }
 
+// helperMissingOrOutdatedShell returns a POSIX shell check for a missing
+// versioned helper binary that distinguishes "no helper at all" from "an
+// older (or other) helper is installed under bin/current or bin/*".
+func helperMissingOrOutdatedShell(ver string) []string {
+	binDir := fmt.Sprintf(`"$HOME/.local/share/%s/bin"`, brand.Name)
+	bin := brand.HostBinary
+	return []string{
+		"b=" + binDir,
+		"h=" + RemoteHelper(ver),
+		`if [ ! -e "$h" ]; then ` +
+			`old=""; ` +
+			`if [ -e "$b/current/` + bin + `" ]; then ` +
+			`cur=$(readlink "$b/current" 2>/dev/null || true); cur=${cur%/}; old=${cur##*/}; ` +
+			`fi; ` +
+			`if [ -z "$old" ]; then ` +
+			`for cand in "$b"/*/` + bin + `; do ` +
+			`[ -e "$cand" ] || continue; d=${cand%/*}; v=${d##*/}; [ "$v" = "current" ] && continue; old="$v"; ` +
+			`done; fi; ` +
+			`if [ -z "$old" ] && [ -e "$b/current/` + bin + `" ]; then old="unknown"; fi; ` +
+			`if [ -n "$old" ]; then printf '%s:%s\n' "` + helperOutdatedMarker + `" "$old" >&2; ` +
+			`else echo "No such file or directory: $h" >&2; fi; ` +
+			`exit 127; fi`,
+	}
+}
+
 // bridgeCommand builds the remote POSIX shell command that starts the host
 // helper's bridge. When digests is non-empty, it checks the helper's SHA-256
 // on the host with sha256sum -c (or shasum -a 256 -c) and starts the bridge
@@ -126,19 +227,17 @@ func bridgeCommand(ver string, idleExit int, digests []helpers.HelperDigest) str
 	if idleExit > 0 {
 		args = fmt.Sprintf("bridge --idle-exit %d", idleExit)
 	}
-	helper := RemoteHelper(ver)
-	if len(digests) == 0 {
-		return helper + " " + args
+	steps := helperMissingOrOutdatedShell(ver)
+	if len(digests) > 0 {
+		steps = append(steps,
+			`if [ ! -f "$h" ]; then echo "`+helperDigestMismatchMarker+`" >&2; exit 66; fi`,
+			helperDigestWantShell(digests),
+			`if [ -z "$want" ]; then echo "`+helperDigestMismatchMarker+`" >&2; exit 66; fi`,
+			`if command -v sha256sum >/dev/null 2>&1; then echo "$want  $h" | sha256sum -c - >/dev/null 2>&1 || { echo "`+helperDigestMismatchMarker+`" >&2; exit 66; }; elif command -v shasum >/dev/null 2>&1; then echo "$want  $h" | shasum -a 256 -c - >/dev/null 2>&1 || { echo "`+helperDigestMismatchMarker+`" >&2; exit 66; }; else echo "`+helperDigestNoToolMarker+`" >&2; exit 66; fi`,
+		)
 	}
-	return strings.Join([]string{
-		"h=" + helper,
-		`if [ ! -e "$h" ]; then echo "No such file or directory: $h" >&2; exit 127; fi`,
-		`if [ ! -f "$h" ]; then echo "` + helperDigestMismatchMarker + `" >&2; exit 66; fi`,
-		helperDigestWantShell(digests),
-		`if [ -z "$want" ]; then echo "` + helperDigestMismatchMarker + `" >&2; exit 66; fi`,
-		`if command -v sha256sum >/dev/null 2>&1; then echo "$want  $h" | sha256sum -c - >/dev/null 2>&1 || { echo "` + helperDigestMismatchMarker + `" >&2; exit 66; }; elif command -v shasum >/dev/null 2>&1; then echo "$want  $h" | shasum -a 256 -c - >/dev/null 2>&1 || { echo "` + helperDigestMismatchMarker + `" >&2; exit 66; }; else echo "` + helperDigestNoToolMarker + `" >&2; exit 66; fi`,
-		`exec "$h" ` + args,
-	}, "; ")
+	steps = append(steps, `exec "$h" `+args)
+	return strings.Join(steps, "; ")
 }
 
 // Probe finds the host's platform and whether the helper is installed.

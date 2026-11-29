@@ -85,10 +85,15 @@ func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 		}
 		c, err = dial(ctx, h, r)
 	}
-	if !errors.Is(err, ErrNotInstalled) {
+	var outdated helperOutdatedError
+	isOutdated := errors.As(err, &outdated)
+	if !errors.Is(err, ErrNotInstalled) && !isOutdated {
 		return c, err
 	}
 	if !installAllowed(ctx) {
+		if isOutdated {
+			return nil, helperOutdatedUserError(h.Name, outdated.installed, brand.Name+" host upgrade "+ShellQuote(h.Name))
+		}
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("the %s helper is not installed on %s", brand.Name, h.Name),
 			Hint: brand.Name + " host upgrade " + ShellQuote(h.Name),
@@ -96,6 +101,9 @@ func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 		}
 	}
 	if _, ferr := FindHost(h.Name); ferr != nil {
+		if isOutdated {
+			return nil, helperOutdatedUserError(h.Name, outdated.installed, brand.Name+" host add "+ShellQuote(h.Name))
+		}
 		return nil, &UserError{Msg: fmt.Sprintf("the %s helper is not installed on %s", brand.Name, h.Name), Hint: brand.Name + " host add " + h.Name, Code: "helper_missing"}
 	}
 	p, perr := Probe(ctx, r.t)
@@ -211,6 +219,9 @@ func (c *Conn) startError(err error) error {
 			Code: "digest_mismatch",
 			Kind: KindFailed,
 		}
+	}
+	if old, ok := parseHelperOutdatedMarker(raw); ok {
+		return helperOutdatedError{installed: old}
 	}
 	if strings.Contains(raw, "No such file") || strings.Contains(raw, "not found") {
 		return ErrNotInstalled

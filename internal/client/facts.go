@@ -333,6 +333,10 @@ func ParseNoRoomFacts(err error) (api.HostFacts, bool) {
 // FactsErrorReason turns a dial or RPC error into a concise one-line skip
 // reason for dry-run tables.
 func FactsErrorReason(err error) string {
+	return factsErrorReasonForHost("", err)
+}
+
+func factsErrorReasonForHost(hostName string, err error) string {
 	if err == nil {
 		return ""
 	}
@@ -346,6 +350,14 @@ func FactsErrorReason(err error) string {
 			return "stopped"
 		case "helper_missing":
 			return "helper not installed"
+		case "helper_outdated":
+			if info, ok := ParseHelperOutdated(err); ok && info.Host != "" {
+				hostName = info.Host
+			}
+			if hostName != "" {
+				return fmt.Sprintf("helper out of date (host upgrade %s)", ShellQuote(hostName))
+			}
+			return "helper out of date (host upgrade)"
 		case "unreachable":
 			return "offline"
 		default:

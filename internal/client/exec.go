@@ -334,6 +334,9 @@ func streamStartError(h Host, proc Proc, hint string, err error) error {
 	if raw == "" {
 		return err
 	}
+	if old, ok := parseHelperOutdatedMarker(raw); ok {
+		return helperOutdatedUserError(h.Name, old, brand.Name+" host upgrade "+ShellQuote(h.Name))
+	}
 	if ke := hostKeyChangedError(h, raw); ke != nil {
 		return ke
 	}
