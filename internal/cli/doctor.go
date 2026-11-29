@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/keyread"
 	"github.com/iamlakshya/simstim/internal/keys"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func doctorCmd() *cobra.Command {
@@ -42,10 +43,11 @@ func doctorCmd() *cobra.Command {
 				fixes = res
 			}
 			if asJSON {
-				if fixes == nil {
-					fixes = []client.Fix{}
-				}
-				return printJSON(map[string]any{"checks": checks, "fixes": fixes})
+				return printJSON(schema.DoctorResult{
+					V:      schema.Version,
+					Checks: mapChecks(checks),
+					Fixes:  mapFixes(fixes),
+				})
 			}
 			printf("This computer:\n")
 			printChecks(os.Stdout, os.Stderr, checks)

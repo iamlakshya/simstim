@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"reflect"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // Machine output and the streams (docs/contributing/cli-spec.md 7). Data
@@ -21,7 +21,7 @@ import (
 // value, and stderr gets only JSON lines.
 
 // jsonVersion is the value of "v" in every top-level object.
-const jsonVersion = 1
+const jsonVersion = schema.Version
 
 // addJSON gives cmd the flag --json.
 func addJSON(cmd *cobra.Command, p *bool) {
@@ -67,7 +67,10 @@ func say(cmd *cobra.Command, format string, a ...any) {
 func note(cmd *cobra.Command, code, msg string) {
 	msg = shownNote(msg)
 	if cmd != nil && jsonOn(cmd) {
-		line, _ := json.Marshal(map[string]any{"v": jsonVersion, "warning": map[string]string{"code": code, "message": msg}})
+		line, _ := json.Marshal(schema.WarningLine{
+			V:       jsonVersion,
+			Warning: schema.Warning{Code: code, Message: msg},
+		})
 		fmt.Fprintf(os.Stderr, "%s\n", jsonSafe(line))
 		return
 	}
@@ -92,7 +95,10 @@ type jsonWarnings struct {
 
 func (j jsonWarnings) Write(b []byte) (int, error) {
 	msg := strings.Join(strings.Fields(string(b)), " ")
-	line, _ := json.Marshal(map[string]any{"v": jsonVersion, "warning": map[string]string{"code": j.code, "message": msg}})
+	line, _ := json.Marshal(schema.WarningLine{
+		V:       jsonVersion,
+		Warning: schema.Warning{Code: j.code, Message: msg},
+	})
 	if _, err := fmt.Fprintf(j.w, "%s\n", jsonSafe(line)); err != nil {
 		return 0, fmt.Errorf("write a warning: %w", err)
 	}
@@ -146,13 +152,17 @@ func versioned(v any) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// withV puts "v": 1 first in an object. Any other value stays as it is.
+// withV puts "v": 1 first in an object unless it already begins with "v".
+// Any other value stays as it is.
 func withV(obj json.RawMessage) json.RawMessage {
 	obj = bytes.TrimSpace(obj)
 	if !bytes.HasPrefix(obj, []byte("{")) {
 		return obj
 	}
 	rest := bytes.TrimSpace(obj[1:])
+	if bytes.HasPrefix(rest, []byte(`"v":`)) {
+		return obj
+	}
 	v := fmt.Sprintf(`{"v":%d`, jsonVersion)
 	if bytes.Equal(rest, []byte("}")) {
 		return json.RawMessage(v + "}")
@@ -160,93 +170,8 @@ func withV(obj json.RawMessage) json.RawMessage {
 	return json.RawMessage(v + "," + string(rest))
 }
 
-// sessionObject is a session for scripts (cli-spec 7.1): its host, its
-// address, and every field that has a value. The address is always
-// host/ID, never a name: a name can change, or come to mean another
-// session, between the list that it came from and the script's next step.
-func sessionObject(host string, s client.Session) map[string]any {
-	obj := valuesOf(s)
-	obj["host"] = host
-	obj["address"] = host + "/" + s.ID
-	return obj
-}
-
-// valuesOf is v as a JSON object, without the keys that hold no value: an
-// empty string, a zero time or null (cli-spec 7.2, rule 6).
-func valuesOf(v any) map[string]any {
-	raw, _ := json.Marshal(v)
-	var values map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &values)
-	obj := make(map[string]any, len(values))
-	for key, value := range values {
-		switch string(bytes.TrimSpace(value)) {
-		case "null", `""`, `"0001-01-01T00:00:00Z"`:
-			continue
-		}
-		// Preserve encoded integers and nested data without a float64 pass.
-		obj[key] = value
-	}
-	return obj
-}
-
-// hostObject is a saved host as `host ls --json` prints it: its keys in
-// snake_case, as hosts.toml names them, and, until the end of the old
-// form, the same keys in Go form too (cli-spec 3.2, question C-9).
-func hostObject(h client.Host) map[string]any {
-	obj := map[string]any{}
-	raw, _ := json.Marshal(h)
-	var old map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &old)
-	for k, v := range old {
-		obj[k] = v
-	}
-	if m, ok := tomlKeys(reflect.ValueOf(h)).(map[string]any); ok {
-		for k, v := range m {
-			obj[k] = v
-		}
-	}
-	return obj
-}
-
-// tomlKeys is v with the keys of its TOML tags. A field tagged omitempty,
-// a nil pointer and an empty value are left out.
-func tomlKeys(v reflect.Value) any {
-	switch v.Kind() {
-	case reflect.Pointer, reflect.Interface:
-		if v.IsNil() {
-			return nil
-		}
-		return tomlKeys(v.Elem())
-	case reflect.Struct:
-		out := map[string]any{}
-		t := v.Type()
-		for i := range t.NumField() {
-			name, _, _ := strings.Cut(t.Field(i).Tag.Get("toml"), ",")
-			if name == "" || name == "-" || !t.Field(i).IsExported() {
-				continue
-			}
-			f := v.Field(i)
-			if f.IsZero() || (f.Kind() == reflect.Slice || f.Kind() == reflect.Map) && f.Len() == 0 {
-				continue
-			}
-			out[name] = tomlKeys(f)
-		}
-		return out
-	default:
-		return v.Interface()
-	}
-}
-
 // errorJSON is an error as one JSON line on stderr (cli-spec 7.4).
-type errorJSON struct {
-	Code        string          `json:"code"`
-	Kind        string          `json:"kind"`
-	Message     string          `json:"message"`
-	Try         string          `json:"try,omitempty"`
-	Exit        int             `json:"exit"`
-	Suggestions []string        `json:"suggestions,omitempty"`
-	Data        json.RawMessage `json:"data,omitempty"`
-}
+type errorJSON = schema.Error
 
 // printJSON writes the report as one JSON line on w, and returns its exit
 // code.
@@ -256,10 +181,18 @@ func (r report) printJSON(w io.Writer) int {
 	if json.Valid(r.data) {
 		data = r.data
 	}
-	line, _ := json.Marshal(struct {
-		V     int       `json:"v"`
-		Error errorJSON `json:"error"`
-	}{jsonVersion, errorJSON{Code: r.code, Kind: r.kind.String(), Message: r.msg, Try: r.try, Exit: code, Suggestions: r.suggestions, Data: data}})
+	line, _ := json.Marshal(schema.ErrorLine{
+		V: jsonVersion,
+		Error: schema.Error{
+			Code:        r.code,
+			Kind:        r.kind.String(),
+			Message:     r.msg,
+			Try:         r.try,
+			Exit:        code,
+			Suggestions: r.suggestions,
+			Data:        data,
+		},
+	})
 	fmt.Fprintf(w, "%s\n", jsonSafe(line))
 	return code
 }

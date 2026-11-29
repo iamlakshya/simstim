@@ -8,6 +8,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func hostDefaultCmd() *cobra.Command {
@@ -55,7 +56,7 @@ func clearHostDefault(cmd *cobra.Command, asJSON bool) error {
 		return err
 	}
 	if asJSON {
-		return printJSON(map[string]any{"default_host": "", "source": ""})
+		return printJSON(schema.HostDefaultResult{V: schema.Version})
 	}
 	say(cmd, "Cleared the default host.\n")
 	return nil
@@ -67,9 +68,13 @@ func showHostDefault(asJSON bool) error {
 		return err
 	}
 	if asJSON {
-		out := map[string]any{"default_host": val, "source": src}
+		out := schema.HostDefaultResult{
+			V:           schema.Version,
+			DefaultHost: val,
+			Source:      src,
+		}
 		if src == "env" {
-			out["env"] = client.DefaultHostEnv()
+			out.Env = client.DefaultHostEnv()
 		}
 		return printJSON(out)
 	}
@@ -89,7 +94,11 @@ func setHostDefault(cmd *cobra.Command, want string, asJSON bool) error {
 		return err
 	}
 	if asJSON {
-		return printJSON(map[string]any{"default_host": want, "source": "config"})
+		return printJSON(schema.HostDefaultResult{
+			V:           schema.Version,
+			DefaultHost: want,
+			Source:      "config",
+		})
 	}
 	say(cmd, "Default host set to %s.\n", shown(want))
 	return nil

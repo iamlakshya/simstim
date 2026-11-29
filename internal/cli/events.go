@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func eventsCmd() *cobra.Command {
@@ -143,10 +144,11 @@ func runEventsSnapshot(ctx context.Context, hosts []client.Host, singleHost bool
 		return collected[i].Time.Before(collected[j].Time)
 	})
 	if asJSON {
-		for i := range collected {
-			collected[i].V = 0 // printJSON inserts "v": 1 on each array element
+		out := make([]schema.Event, len(collected))
+		for i, ev := range collected {
+			out[i] = mapWatchEvent(ev)
 		}
-		return printJSON(collected)
+		return printJSON(out)
 	}
 	for _, ev := range collected {
 		fmt.Fprintln(os.Stdout, formatEventLine(ev, time.Local))
@@ -219,8 +221,7 @@ func isCtxDone(ctx context.Context) bool {
 }
 
 func writeEventJSONLine(w io.Writer, ev api.WatchEvent) error {
-	ev.V = jsonVersion
-	line, err := json.Marshal(ev)
+	line, err := json.Marshal(mapWatchEvent(ev))
 	if err != nil {
 		return fmt.Errorf("encode event JSON: %w", err)
 	}

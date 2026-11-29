@@ -19,7 +19,7 @@ func TestAddressesResolveBack(t *testing.T) {
 		{ID: "f6f6f6f6", Name: "f6f6f6f6"}, // its name is its own ID
 	}
 	for _, s := range list {
-		addr, _ := sessionObject("box", s)["address"].(string)
+		addr := sessionObject("box", s).Address
 		ref := strings.TrimPrefix(addr, "box/")
 		got, err := findIn(nil, list, ref, "box")
 		if err != nil || got.ID != s.ID {

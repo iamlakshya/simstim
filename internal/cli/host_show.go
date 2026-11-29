@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"reflect"
 	"strings"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func hostShowCmd() *cobra.Command {
@@ -175,32 +175,46 @@ func printMissingHostPackages(rows, hints io.Writer, p api.CapProbe) {
 }
 
 func showHostJSON(h client.Host, reachable bool, dialErr error, info *client.HostInfo, sandbox *api.CapProbe, sandboxErr error, sessionCount int) error {
-	obj, _ := tomlKeys(reflect.ValueOf(h)).(map[string]any)
-	if obj == nil {
-		obj = map[string]any{}
+	base := mapHost(h)
+	obj := schema.HostShow{
+		V:          schema.Version,
+		Classifier: base.Classifier,
+		Labels:     base.Labels,
+		Lock:       base.Lock,
+		Machine:    base.Machine,
+		Name:       base.Name,
+		Network:    base.Network,
+		Prepared:   base.Prepared,
+		Provider:   base.Provider,
+		Reachable:  reachable,
+		Repos:      base.Repos,
+		Secrets:    base.Secrets,
+		SSH:        base.SSH,
+		SSHConfig:  base.SSHConfig,
+		Trusted:    h.Trusted,
+		WallFloor:  base.WallFloor,
 	}
-	obj["trusted"] = h.Trusted
-	obj["reachable"] = reachable
 	if !reachable && dialErr != nil {
 		r := describe(dialErr, nil)
-		obj["error"] = r.msg
+		obj.Error = r.msg
 		try := r.try
 		if try == "" || try == debugHint {
 			try = brand.Name + " host doctor " + client.ShellQuote(h.Name)
 		}
-		obj["try"] = try
+		obj.Try = try
 	} else {
-		obj["session_count"] = sessionCount
+		count := sessionCount
+		obj.SessionCount = &count
 		if info != nil {
 			cp := *info
 			cp.AgentChecks = nil
-			obj["info"] = &cp
+			obj.Info = mapHostInfo(&cp)
 		}
 		if sandbox != nil {
-			obj["sandbox"] = sandbox
+			obj.Sandbox = mapSandboxProbe(sandbox)
 		} else if sandboxErr != nil {
 			r := describe(sandboxErr, nil)
-			obj["sandbox_error"] = r.msg
+			obj.SandboxError = r.msg
 		}
 	}
 	return printJSON(obj)

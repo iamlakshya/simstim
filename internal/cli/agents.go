@@ -41,7 +41,7 @@ func agentsLsCmd() *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			if asJSON {
-				return printJSON(agents.Table)
+				return printJSON(mapAgentsList(agents.Table))
 			}
 			for _, a := range agents.Table {
 				install := "—"

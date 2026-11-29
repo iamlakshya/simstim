@@ -10,6 +10,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func hostAlertsCmd() *cobra.Command {
@@ -35,7 +36,11 @@ func hostAlertsCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(map[string]any{"alerts": info, "log": log})
+					return printJSON(schema.HostAlertsResult{
+						V:      schema.Version,
+						Alerts: mapAlertsInfo(info),
+						Log:    mapAlertLogEntries(log),
+					})
 				}
 				printAlerts(h.Name, info)
 				if len(log) > 0 {
@@ -236,7 +241,7 @@ func alertsLogCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(log)
+					return printJSON(mapAlertLogItems(log))
 				}
 				if len(log) == 0 {
 					say(cmd, "%s has sent no alerts yet.\n", h.Name)

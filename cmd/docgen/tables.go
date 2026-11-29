@@ -228,6 +228,7 @@ func indexPage() []byte {
 	b.WriteString("- [Agents](agents.md): the agent table.\n")
 	b.WriteString("- [Exit codes](exit-codes.md): what each exit code means.\n")
 	b.WriteString("- [Concepts](concepts.md): the words that the tool uses.\n")
+	b.WriteString("- [Schemas](schemas.md): the JSON output shapes and their schemas.\n")
 	return []byte(b.String())
 }
 

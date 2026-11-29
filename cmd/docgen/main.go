@@ -48,6 +48,11 @@ func run(out, man, comp string) error {
 	pages["config.md"] = cfg
 	pages["keymap.md"] = keymapPage()
 	pages["agents.md"] = agentsPage()
+	schemas, err := schemasPage()
+	if err != nil {
+		return err
+	}
+	pages["schemas.md"] = schemas
 	if err := topicPages(pages); err != nil {
 		return err
 	}

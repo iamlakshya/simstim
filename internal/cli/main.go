@@ -11,6 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -51,7 +52,7 @@ func Root() *cobra.Command {
 		Args:          unknownCommand,
 		RunE:          runRoot,
 	}
-	root.AddCommand(setupCmd(), hostCmd(), runCmd(), newCmd(), lsCmd(), showCmd(), agentsCmd(), imageCmd(), policyCmd(), attachCmd(), shellCmd(), execCmd(), forkCmd(), resumeCmd(), stopCmd(), flipCmd(), sendCmd(), rmCmd(), killCmd(), renameCmd(), portsCmd(), forwardCmd(), pullCmd(), cpCmd(), pruneCmd(), eventsCmd(), doctorCmd(), debugCmd(), configCmd(), sshConfigCmd(), sshProxyCmd(), mutagenSSHCmd(), mutagenSCPCmd(), demoCmd(), versionCmd())
+	root.AddCommand(setupCmd(), hostCmd(), runCmd(), newCmd(), lsCmd(), showCmd(), agentsCmd(), imageCmd(), policyCmd(), attachCmd(), shellCmd(), execCmd(), forkCmd(), resumeCmd(), stopCmd(), flipCmd(), sendCmd(), rmCmd(), killCmd(), renameCmd(), portsCmd(), forwardCmd(), pullCmd(), cpCmd(), pruneCmd(), eventsCmd(), doctorCmd(), debugCmd(), configCmd(), apiCmd(), sshConfigCmd(), sshProxyCmd(), mutagenSSHCmd(), mutagenSCPCmd(), demoCmd(), versionCmd())
 	root.AddCommand(topics()...)
 	// Define --version without a short form so Cobra's InitDefaultVersionFlag
 	// never adds -v (cli-spec 10.1). -v stays as a hidden old form.
@@ -95,7 +96,12 @@ func versionCmd() *cobra.Command {
 		Args:    cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			if asJSON {
-				return printJSON(map[string]string{"version": version.Version, "protocol": version.Protocol, "helper": client.HelperVersion()})
+				return printJSON(schema.VersionResult{
+					V:        schema.Version,
+					Helper:   client.HelperVersion(),
+					Protocol: version.Protocol,
+					Version:  version.Version,
+				})
 			}
 			fmt.Printf("%s %s (protocol %s, host helper %s)\n", brand.Name, version.Version, version.Protocol, client.HelperVersion())
 			return nil

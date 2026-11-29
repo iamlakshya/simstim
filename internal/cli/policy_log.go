@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func policyLogCmd() *cobra.Command {
@@ -92,7 +93,11 @@ func runPolicyLogSnapshot(cmd *cobra.Command, in, door, since string, asJSON boo
 			return err
 		}
 		if asJSON {
-			return printJSON(res.Entries)
+			entries := make([]schema.PolicyLogEntry, len(res.Entries))
+			for i, e := range res.Entries {
+				entries[i] = mapPolicyLogEntry(e)
+			}
+			return printJSON(entries)
 		}
 		if len(res.Entries) == 0 {
 			fmt.Fprintln(cmd.OutOrStdout(), "No policy log entries.")
@@ -150,8 +155,7 @@ func runPolicyLogFollow(cmd *cobra.Command, in, door, since string, asJSON bool)
 }
 
 func writePolicyLogJSONLine(w io.Writer, e api.PolicyLogEntry) error {
-	e.V = jsonVersion
-	line, err := json.Marshal(e)
+	line, err := json.Marshal(mapPolicyLogEntry(e))
 	if err != nil {
 		return fmt.Errorf("encode policy log JSON: %w", err)
 	}

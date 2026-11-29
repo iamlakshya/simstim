@@ -121,6 +121,8 @@ simstim attach my-vps/auth-fix      # go back to a session
 | [`config check`](config_check.md) | Check the configuration files for mistakes |
 | [`config keymap`](config_keymap.md) | Print the launcher's commands and their keys |
 | [`config path`](config_path.md) | Print where the configuration lives |
+| [`api`](api.md) | Inspect machine-readable output schemas |
+| [`api schema`](api_schema.md) | Print JSON Schemas for machine-readable command output |
 | [`ssh-config`](ssh-config.md) | Set up SSH for editors, scp, sftp and rsync into sessions |
 | [`demo`](demo.md) | Try the launcher with sample data (nothing connects anywhere) |
 | [`version`](version.md) | Print the version |

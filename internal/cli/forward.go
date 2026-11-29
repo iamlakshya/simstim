@@ -32,10 +32,7 @@ func portsCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					if ports == nil {
-						ports = []api.Port{}
-					}
-					return printJSON(map[string]any{"host": h.Name, "session": s.Name, "id": s.ID, "ports": ports})
+					return printJSON(mapPortsResult(h.Name, s.Name, s.ID, ports))
 				}
 				if len(ports) == 0 {
 					say(cmd, "%s on %s listens on no TCP ports.\n", shown(nameOf(*s)), shown(h.Name))

@@ -27,7 +27,7 @@ func testScrubber() *bundle.Scrubber {
 		Laptop:   []string{"alices-mbp.local", "alices-mbp"},
 		Users:    []string{"alice", "ubuntu"},
 		Homes:    []string{usersAlice, homeAlice},
-		Sessions: []string{"api", "fix login bug", "net"},
+		Sessions: []string{"svc", "fix login bug", "net", "api"},
 		Folders:  []string{"~/src/acme", homeAlice + "/src/acme/web", "/tmp", "~"},
 		Keys:     []string{"~/.ssh/id_work"},
 	})
@@ -44,9 +44,10 @@ func jsonString(s string) string {
 func TestTheRulesMatchWholeTokensAndPaths(t *testing.T) {
 	fp := "SHA256:" + strings.Repeat("Ab1+", 10) + "xyz"
 	cases := []struct{ in, want string }{
-		{"session=api host=my-vps", "session=<session-1> host=<host-1>"},
-		{"github.com/x/internal/api.Secret", "github.com/x/internal/api.Secret"},
-		{"attach my-vps/api.", "attach <host-1>/<session-1>."},
+		{"session=svc host=my-vps", "session=<session-1> host=<host-1>"},
+		{"github.com/x/internal/svc.Secret", "github.com/x/internal/svc.Secret"},
+		{"attach my-vps/svc.", "attach <host-1>/<session-1>."},
+		{"api schema session", "api schema session"},
 		{"ssh://my-vps:22/x", "ssh://<host-1>:22/x"},
 		{`{"user":"alice","cat":"net"}`, `{"user":"<user>","cat":"net"}`},
 		{"user=ubuntu on dev as root", "user=ubuntu on dev as root"},
@@ -104,8 +105,8 @@ func TestTheLastCheckFindsWhatTheRulesMiss(t *testing.T) {
 		"émy-vps":                         bundle.KindHost,
 		"x" + homeAlice + "y/z":           "",
 		"x " + strings.ToUpper(homeAlice): bundle.KindHome,
-		"internal/api and fix-api":        "",
-		"apis and api2":                   "",
+		"internal/svc and fix-svc":        "",
+		"svcs and svc2":                   "",
 		"from 203.0.113.9":                bundle.KindAddr,
 		"<host-1> <user> (hidden)":        "",
 	} {

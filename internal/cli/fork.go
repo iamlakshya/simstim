@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func forkCmd() *cobra.Command {
@@ -195,25 +196,12 @@ func finishFork(cmd *cobra.Command, h client.Host, res *client.ForkResult, o for
 	return printForkText(cmd, h, res, firstErr)
 }
 
-type forkJSONFailure struct {
-	Index int       `json:"index"`
-	Name  string    `json:"name,omitempty"`
-	Error errorJSON `json:"error"`
-}
-
-type forkJSONResult struct {
-	Host     string            `json:"host"`
-	Parent   string            `json:"parent"`
-	Children []map[string]any  `json:"children"`
-	Failures []forkJSONFailure `json:"failures"`
-}
-
 func printForkJSON(cmd *cobra.Command, h client.Host, res *client.ForkResult, firstErr error) error {
-	children := make([]map[string]any, 0, len(res.Children))
-	failures := make([]forkJSONFailure, 0)
+	children := make([]schema.SessionItem, 0, len(res.Children))
+	failures := make([]schema.ForkFailure, 0)
 	for i, ch := range res.Children {
 		if ch.Error != nil {
-			failures = append(failures, forkJSONFailure{
+			failures = append(failures, schema.ForkFailure{
 				Index: i + 1,
 				Name:  ch.Name,
 				Error: reportErrorJSON(forkItemUserError(ch.Error), cmd),
@@ -221,10 +209,11 @@ func printForkJSON(cmd *cobra.Command, h client.Host, res *client.ForkResult, fi
 			continue
 		}
 		if ch.Session != nil {
-			children = append(children, sessionObject(h.Name, *ch.Session))
+			children = append(children, mapSessionItem(h.Name, *ch.Session))
 		}
 	}
-	if err := printJSON(forkJSONResult{
+	if err := printJSON(schema.ForkResult{
+		V:        schema.Version,
 		Host:     h.Name,
 		Parent:   res.Source,
 		Children: children,

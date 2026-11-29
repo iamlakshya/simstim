@@ -80,7 +80,8 @@ func runShell(cmd *cobra.Command, a address, createNew, detach, asJSON bool, nam
 	}
 	if asJSON {
 		obj := sessionObject(targetHost.Name, *sess)
-		obj["started"] = created
+		started := created
+		obj.Started = &started
 		return printJSON(obj)
 	}
 	if created {

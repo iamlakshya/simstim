@@ -1,0 +1,253 @@
+package cli
+
+import (
+	"maps"
+	"slices"
+	"sort"
+
+	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/schema"
+	"github.com/iamlakshya/simstim/internal/tui"
+)
+
+func mapAgentsList(table []agents.Agent) []schema.Agent {
+	out := make([]schema.Agent, len(table))
+	for i, a := range table {
+		out[i] = mapAgent(a)
+	}
+	return out
+}
+
+func mapAgent(a agents.Agent) schema.Agent {
+	out := schema.Agent{
+		V:            schema.Version,
+		Kind:         a.Kind,
+		Title:        a.Title,
+		Binaries:     nonNilStrings(a.Binaries),
+		Launch:       nonNilStrings(a.Launch),
+		Resume:       slices.Clone(a.Resume),
+		Continue:     slices.Clone(a.Continue),
+		IDCapture:    a.IDCapture,
+		Hooks:        slices.Clone(a.Hooks),
+		IDPattern:    a.IDPattern,
+		DangerFlags:  slices.Clone(a.DangerFlags),
+		DangerText:   slices.Clone(a.DangerText),
+		Support:      string(a.Support),
+		Memory:       a.Memory,
+		InstallDirs:  slices.Clone(a.InstallDirs),
+		StateDirs:    slices.Clone(a.StateDirs),
+		ProjectFiles: slices.Clone(a.ProjectFiles),
+		Egress:       slices.Clone(a.Egress),
+		ProxyEnv:     cloneStringMap(a.ProxyEnv),
+		CAEnv:        slices.Clone(a.CAEnv),
+	}
+	if a.Inline.Has() {
+		out.Inline = &schema.AgentInline{
+			Args: slices.Clone(a.Inline.Args),
+			Env:  cloneStringMap(a.Inline.Env),
+		}
+	}
+	if a.Setup != nil {
+		out.Setup = &schema.AgentSetup{
+			Install:     a.Setup.Install,
+			Source:      a.Setup.Source,
+			Paths:       slices.Clone(a.Setup.Paths),
+			Login:       a.Setup.Login,
+			LoginStatus: slices.Clone(a.Setup.LoginStatus),
+			LoginFiles:  slices.Clone(a.Setup.LoginFiles),
+			LoginEnv:    slices.Clone(a.Setup.LoginEnv),
+		}
+	}
+	out.Release = mapAgentRelease(a.Release)
+	out.Secrets = mapAgentSecrets(a.Secrets)
+	out.ModelGateway = mapAgentModelGateway(a.ModelGateway)
+	out.ModelGuard = mapAgentModelGuard(a.ModelGuard)
+	out.SubscriptionGateway = mapAgentSubscriptionGateway(a.SubscriptionGateway)
+	if a.SettingsMirror != nil {
+		out.SettingsMirror = &schema.AgentSettingsMirror{
+			Files: slices.Clone(a.SettingsMirror.Files),
+			Dirs:  slices.Clone(a.SettingsMirror.Dirs),
+		}
+	}
+	return out
+}
+
+func mapAgentRelease(r *agents.Release) *schema.AgentRelease {
+	if r == nil {
+		return nil
+	}
+	out := &schema.AgentRelease{
+		Version: r.Version,
+		Format:  string(r.Format),
+		Binary:  r.Binary,
+		Package: r.Package,
+	}
+	if len(r.Platforms) > 0 {
+		keys := slices.Collect(maps.Keys(r.Platforms))
+		sort.Strings(keys)
+		out.Platforms = make([]schema.AgentReleasePlatform, 0, len(keys))
+		for _, k := range keys {
+			p := r.Platforms[k]
+			out.Platforms = append(out.Platforms, schema.AgentReleasePlatform{
+				Platform:      k,
+				URL:           p.URL,
+				SHA256:        p.SHA256,
+				Size:          p.Size,
+				Integrity:     p.Integrity,
+				ArchiveMember: p.ArchiveMember,
+				Entrypoint:    p.Entrypoint,
+			})
+		}
+	}
+	if r.Tarball != nil {
+		out.Tarball = &schema.AgentReleaseAsset{
+			URL:           r.Tarball.URL,
+			SHA256:        r.Tarball.SHA256,
+			Size:          r.Tarball.Size,
+			Integrity:     r.Tarball.Integrity,
+			ArchiveMember: r.Tarball.ArchiveMember,
+			Entrypoint:    r.Tarball.Entrypoint,
+		}
+	}
+	return out
+}
+
+func mapAgentSecrets(in []agents.SecretBinding) []schema.AgentSecretBinding {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]schema.AgentSecretBinding, len(in))
+	for i, s := range in {
+		out[i] = schema.AgentSecretBinding{
+			Env:    s.Env,
+			Hosts:  nonNilStrings(s.Hosts),
+			Header: s.Header,
+			Format: s.Format,
+			Source: s.Source,
+		}
+	}
+	return out
+}
+
+func mapAgentModelGateway(g *agents.ModelGateway) *schema.AgentModelGateway {
+	if g == nil {
+		return nil
+	}
+	return &schema.AgentModelGateway{
+		Route:       g.Route,
+		Upstream:    g.Upstream,
+		BaseURLEnv:  g.BaseURLEnv,
+		BaseURLPath: g.BaseURLPath,
+		DummyEnv:    g.DummyEnv,
+		ConfigFile:  g.ConfigFile,
+		ConfigEnv:   g.ConfigEnv,
+		ConfigTmpl:  g.ConfigTmpl,
+		Source:      g.Source,
+	}
+}
+
+func mapAgentModelGuard(g *agents.ModelGuard) *schema.AgentModelGuard {
+	if g == nil {
+		return nil
+	}
+	return &schema.AgentModelGuard{
+		Wire:   g.Wire,
+		Hosts:  nonNilStrings(g.Hosts),
+		Paths:  nonNilStrings(g.Paths),
+		Files:  slices.Clone(g.Files),
+		Tools:  nonNilStrings(g.Tools),
+		Search: slices.Clone(g.Search),
+	}
+}
+
+func mapAgentSubscriptionGateway(g *agents.SubscriptionGateway) *schema.AgentSubscriptionGateway {
+	if g == nil {
+		return nil
+	}
+	return &schema.AgentSubscriptionGateway{
+		Route:         g.Route,
+		Upstream:      g.Upstream,
+		BaseURLPath:   g.BaseURLPath,
+		RootURLPath:   g.RootURLPath,
+		SecretEnv:     g.SecretEnv,
+		AuthFile:      g.AuthFile,
+		AuthFormat:    g.AuthFormat,
+		TokenURL:      g.TokenURL,
+		ClientID:      g.ClientID,
+		AccountHeader: g.AccountHeader,
+		ConfigFile:    g.ConfigFile,
+		ConfigEnv:     g.ConfigEnv,
+		ConfigTmpl:    g.ConfigTmpl,
+		Guard:         mapAgentModelGuard(g.Guard),
+		Source:        g.Source,
+	}
+}
+
+func mapKeymapEntries(in []tui.KeyEntry) []schema.KeymapEntry {
+	out := make([]schema.KeymapEntry, len(in))
+	for i, e := range in {
+		out[i] = schema.KeymapEntry{
+			V:       schema.Version,
+			Command: e.Command,
+			Keys:    nonNilStrings(e.Keys),
+		}
+	}
+	return out
+}
+
+func mapConfigReport(rep configReport) schema.ConfigCheckResult {
+	files := make([]schema.ConfigFile, len(rep.Files))
+	for i, f := range rep.Files {
+		files[i] = schema.ConfigFile{Path: f.Path, Exists: f.Exists}
+	}
+	findings := make([]schema.ConfigFinding, len(rep.Findings))
+	for i, f := range rep.Findings {
+		findings[i] = schema.ConfigFinding{
+			Path:        f.Path,
+			Line:        f.Line,
+			Column:      f.Column,
+			Severity:    f.Severity,
+			Code:        f.Code,
+			Message:     f.Message,
+			Suggestions: slices.Clone(f.Suggestions),
+		}
+	}
+	return schema.ConfigCheckResult{
+		V:        schema.Version,
+		OK:       rep.OK,
+		Files:    files,
+		Findings: findings,
+		Layers:   nonNilStrings(rep.Layers),
+	}
+}
+
+func mapImageRecord(rec api.ImageRecord) schema.ImageRecord {
+	return schema.ImageRecord{
+		V:              schema.Version,
+		Ref:            rec.Ref,
+		Digest:         rec.Digest,
+		PlatformDigest: rec.PlatformDigest,
+		Arch:           rec.Arch,
+		RootHash:       rec.RootHash,
+		DataBlocks:     rec.DataBlocks,
+		Size:           rec.Size,
+		ConvertedAt:    rec.ConvertedAt,
+		UsedAt:         rec.UsedAt,
+	}
+}
+
+func mapImageRecords(in []api.ImageRecord) []schema.ImageRecord {
+	out := make([]schema.ImageRecord, len(in))
+	for i, rec := range in {
+		out[i] = mapImageRecord(rec)
+	}
+	return out
+}
+
+func nonNilStrings(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	return slices.Clone(in)
+}

@@ -61,14 +61,17 @@ Esc, Ctrl+C, the end of input, or a signal at a question cancels. The command pr
 
 JSON keeps integer sizes exact, including values above 2 to the power of 53. Use an integer type when reading them.
 
-These commands take `--json`: `ls`, `show`, `new --detach`, `new --count`, `shell --detach`, `stop`, `resume --detach`, `prune`, `events`, `ports`, `policy ls`, `policy allow`, `policy deny`, `policy rm`, `policy refuse`, `image ls`, `image pull`, `image rm`, `doctor`, `host ls`, `host show`, `host test`, `host upgrade`, `host doctor`, `host restore`, `host status`, `host alerts`, `host alerts log`, `agents ls`, `agents login`, `config check`, `config keymap` and `version`. `new` (without `--count`), `shell` and `resume` need `--detach` with `--json`, because an attached session owns the terminal.
+These commands take `--json`: `ls`, `show`, `new --detach`, `new --count`, `shell --detach`, `stop`, `resume --detach`, `prune`, `events`, `ports`, `policy ls`, `policy allow`, `policy deny`, `policy rm`, `policy refuse`, `policy check`, `policy log`, `image ls`, `image pull`, `image rm`, `doctor`, `host ls`, `host show`, `host test`, `host upgrade`, `host doctor`, `host restore`, `host status`, `host alerts`, `host alerts log`, `agents ls`, `agents login`, `config check`, `config keymap`, `api schema` and `version`. `new` (without `--count`), `shell` and `resume` need `--detach` with `--json`, because an attached session owns the terminal.
 
 <!-- test: help (needs a host) -->
 ```sh
 simstim ls --json
 simstim new my-server --agent claude --detach --json
 simstim ports my-server/app --json
+simstim api schema session
 ```
+
+Run `simstim api schema` to list every output schema and its stability tier, or `simstim api schema <schema>` to print its Draft 2020-12 JSON Schema document. [Schemas](../reference/schemas.md) lists every shape and its properties, and [decision 0068](../contributing/decisions/0068-api-stability-tiers.md) states the compatibility tiers.
 
 The JSON follows these rules, so a script keeps working from one release to the next:
 

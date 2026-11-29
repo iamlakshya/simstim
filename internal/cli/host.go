@@ -438,7 +438,7 @@ func hostLsCmd() *cobra.Command {
 				// Each host has its keys in snake_case, and in Go form until
 				// the end of the old form.
 				warnOld(cmd, oldHostKeys)
-				objs := make([]map[string]any, len(hosts))
+				objs := make([]legacyHostListEntry, len(hosts))
 				for i, h := range hosts {
 					objs[i] = hostObject(h)
 				}

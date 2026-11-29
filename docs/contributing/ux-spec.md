@@ -581,6 +581,8 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim agents install <agent> [<host>] [flags]` | Install an agent on a host with its official installer. [Reference](../reference/cli/agents_install.md) |
 | `simstim agents login <agent> [<host>] [flags]` | Start an agent's own login on a host, in a session you can answer. [Reference](../reference/cli/agents_login.md) |
 | `simstim agents ls [flags]` | List the agents in the agent table, with how each one installs. [Reference](../reference/cli/agents_ls.md) |
+| `simstim api [flags]` | Inspect machine-readable output schemas. [Reference](../reference/cli/api.md) |
+| `simstim api schema [<schema>] [flags]` | Print JSON Schemas for machine-readable command output. [Reference](../reference/cli/api_schema.md) |
 | `simstim attach [<host>/<session>\|-] [flags]` | Attach to a session. [Reference](../reference/cli/attach.md) |
 | `simstim completion [flags]` | Print the shell completion script for bash, zsh, fish or PowerShell. [Reference](../reference/cli/completion.md) |
 | `simstim completion bash [flags]` | Print the completion script for bash. [Reference](../reference/cli/completion_bash.md) |

@@ -7,6 +7,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func stopCmd() *cobra.Command {
@@ -33,11 +34,11 @@ func stopCmd() *cobra.Command {
 				if asJSON {
 					obj := sessionObject(h.Name, res.Session)
 					if len(res.Sessions) > 1 {
-						list := make([]map[string]any, 0, len(res.Sessions))
+						list := make([]schema.SessionItem, 0, len(res.Sessions))
 						for _, ss := range res.Sessions {
-							list = append(list, sessionObject(h.Name, ss))
+							list = append(list, mapSessionItem(h.Name, ss))
 						}
-						obj["sessions"] = list
+						obj.Sessions = list
 					}
 					return printJSON(obj)
 				}

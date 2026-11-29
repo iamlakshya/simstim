@@ -35,12 +35,7 @@ func configCmd() *cobra.Command {
 			}
 			entries := tui.Keymap(s)
 			if asJSON {
-				for i := range entries {
-					if entries[i].Keys == nil {
-						entries[i].Keys = []string{} // a command of the palette only: a list, never null
-					}
-				}
-				return printJSON(entries)
+				return printJSON(mapKeymapEntries(entries))
 			}
 			for _, e := range entries {
 				keys := strings.Join(e.Keys, ", ")

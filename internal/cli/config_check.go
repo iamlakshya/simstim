@@ -26,7 +26,7 @@ func configCheckCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			rep := runConfigCheck()
 			if asJSON {
-				if err := printJSON(rep); err != nil {
+				if err := printJSON(mapConfigReport(rep)); err != nil {
 					return err
 				}
 				if !rep.OK {

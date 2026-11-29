@@ -251,7 +251,7 @@ func TestTopLevel(t *testing.T) {
 		"run new attach resume ls show rm rename send ports forward pull " + // sessions
 			"stop shell exec cp fork rewind prune events " + // sessions, from the isolation plan
 			"host policy image agents " +
-			"setup doctor debug config demo version completion help ssh-config ssh-proxy") {
+			"setup doctor debug config api demo version completion help ssh-config ssh-proxy") {
 		allowed[c] = true
 	}
 	root := Root()

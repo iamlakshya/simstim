@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
@@ -21,10 +22,7 @@ import (
 // tests that simulate partial refusal.
 var startCountSession func(*cobra.Command, *client.Conn, client.Host, client.NewArgs, *preparedNewP114) (*client.Session, error)
 
-type countErrorItem struct {
-	Name  string    `json:"name"`
-	Error errorJSON `json:"error"`
-}
+type countErrorItem = schema.CountError
 
 type parsedNewMode struct {
 	countMode  bool
@@ -356,7 +354,7 @@ func runNewCount(cmd *cobra.Command, conn *client.Conn, h client.Host, baseArgs 
 		out := make([]any, 0, len(results))
 		for _, r := range results {
 			if r.err != nil {
-				out = append(out, countErrorItem{Name: r.name, Error: reportErrorJSON(r.err, cmd)})
+				out = append(out, countErrorItem{V: schema.Version, Name: r.name, Error: reportErrorJSON(r.err, cmd)})
 				continue
 			}
 			out = append(out, sessionObject(h.Name, *r.session))

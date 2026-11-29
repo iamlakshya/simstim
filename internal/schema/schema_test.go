@@ -1,0 +1,318 @@
+package schema_test
+
+import (
+	"encoding/json"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/schema"
+)
+
+var snakeKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+func TestRegistryGeneratesValidSchemas(t *testing.T) {
+	reg := schema.Registry()
+	if len(reg) < 20 {
+		t.Fatalf("registry has only %d entries", len(reg))
+	}
+	seen := map[string]bool{}
+	for _, entry := range reg {
+		if seen[entry.Name] {
+			t.Errorf("duplicate schema name %q", entry.Name)
+		}
+		seen[entry.Name] = true
+		if !snakeKeyRE.MatchString(entry.Name) {
+			t.Errorf("schema name %q is not snake_case", entry.Name)
+		}
+		if entry.Version != schema.Version {
+			t.Errorf("%s: version = %d, want %d", entry.Name, entry.Version, schema.Version)
+		}
+		if entry.Tier != schema.TierStable && entry.Tier != schema.TierExperimental {
+			t.Errorf("%s: unexpected tier %q", entry.Name, entry.Tier)
+		}
+		if len(entry.Commands) == 0 || entry.Summary == "" {
+			t.Errorf("%s: missing commands or summary", entry.Name)
+		}
+
+		s, err := schema.Generate(entry.Name)
+		if err != nil {
+			t.Fatalf("Generate(%q): %v", entry.Name, err)
+		}
+		if s.Schema != schema.Draft202012 {
+			t.Errorf("%s: $schema = %q, want %q", entry.Name, s.Schema, schema.Draft202012)
+		}
+		wantID := "https://" + brand.Name + ".dev/schemas/v1/" + entry.Name + ".schema.json"
+		if s.ID != wantID {
+			t.Errorf("%s: $id = %q, want %q", entry.Name, s.ID, wantID)
+		}
+		if s.Type != "object" {
+			t.Errorf("%s: root type = %q, want object", entry.Name, s.Type)
+		}
+		vProp, ok := s.Properties["v"]
+		if !ok || vProp.Const == nil || *vProp.Const != 1 {
+			t.Errorf("%s: missing const 1 on property v: %+v", entry.Name, vProp)
+		}
+		if _, err := s.Resolve(nil); err != nil {
+			t.Errorf("%s: Resolve failed: %v", entry.Name, err)
+		}
+		checkSchemaNode(t, entry.Name, s)
+		raw, err := schema.Marshal(s)
+		if err != nil || !json.Valid(raw) {
+			t.Errorf("%s: Marshal failed: %v", entry.Name, err)
+		}
+	}
+}
+
+func checkSchemaNode(t *testing.T, path string, s *jsonschema.Schema) {
+	t.Helper()
+	if s == nil {
+		return
+	}
+	if s.Type == "null" {
+		t.Errorf("%s: schema allows null type", path)
+	}
+	for _, typ := range s.Types {
+		if typ == "null" {
+			t.Errorf("%s: schema union includes null: %v", path, s.Types)
+		}
+	}
+	if len(s.Properties) > 0 && s.AdditionalProperties != nil && s.AdditionalProperties.Not != nil {
+		t.Errorf("%s: struct schema forbids additionalProperties (breaks additive rule)", path)
+	}
+	for k, prop := range s.Properties {
+		if !snakeKeyRE.MatchString(k) {
+			t.Errorf("%s: property %q is not snake_case", path, k)
+		}
+		checkSchemaNode(t, path+"."+k, prop)
+	}
+	checkSchemaNode(t, path+"[]", s.Items)
+	checkSchemaNode(t, path+".*", s.AdditionalProperties)
+	for k, def := range s.Defs {
+		checkSchemaNode(t, path+"/$defs/"+k, def)
+	}
+}
+
+func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	lanFalse := false
+	emptyFixes := []schema.Fix{}
+	validFixtures := map[string]any{
+		"error": schema.ErrorLine{
+			V: schema.Version,
+			Error: schema.Error{
+				Code: "host_not_found", Kind: "not_found",
+				Message: "no host named \"box\"", Try: "host add box", Exit: 3,
+			},
+		},
+		"warning": schema.WarningLine{
+			V:       schema.Version,
+			Warning: schema.Warning{Code: "old_keys", Message: "deprecated"},
+		},
+		"session": schema.Session{
+			V: schema.Version, Address: "my-vps/abcd2345", Host: "my-vps", ID: "abcd2345",
+			Name: "app", Agent: "claude", Alive: true, Cols: 120, Rows: 36,
+			CreatedAt: &now, Since: &now, State: "working", ForkOf: "src12345", ForkOfName: "main",
+		},
+		"host_sessions": []schema.HostSessions{{
+			V: schema.Version, Host: "my-vps", Sessions: []schema.SessionEntry{},
+		}},
+		"count_error": []schema.CountError{{
+			V: schema.Version, Name: "app-2",
+			Error: schema.Error{Code: "no_room", Kind: "failed", Message: "out of room", Exit: 1},
+		}},
+		"fork": schema.ForkResult{
+			V: schema.Version, Host: "my-vps", Parent: "src12345",
+			Children: []schema.SessionItem{{
+				Address: "my-vps/abcd2345", Host: "my-vps", ID: "abcd2345",
+				Name: "app-1", Alive: true, Cols: 80, Rows: 24, ForkOf: "src12345",
+			}},
+			Failures: []schema.ForkFailure{},
+		},
+		"prune_host": []schema.PruneHostResult{{
+			V: schema.Version, Host: "my-vps", DryRun: true, Sessions: []schema.PruneSession{},
+		}},
+		"event": []schema.Event{{
+			V: schema.Version, Event: "state_changed", Host: "my-vps", Session: "abcd2345",
+			Time: now, State: "working",
+		}},
+		"ports": schema.PortsResult{
+			V: schema.Version, Host: "my-vps", ID: "abcd2345", Session: "app", Ports: []schema.Port{},
+		},
+		"policy_snapshot": schema.PolicySnapshot{
+			V: schema.Version, Revision: 1, Preset: "open", Unknown: "deny", LAN: &lanFalse,
+			Rules: []schema.PolicyRule{{
+				ID: "gabcdef", Action: "allow", Door: "net", Target: "api.example.com", Layer: "all",
+			}},
+		},
+		"policy_rule": schema.PolicyRuleResult{
+			V: schema.Version, DryRun: true,
+			Rule: schema.PolicyRule{
+				ID: "gabcdef", Action: "allow", Door: "net", Target: "api.example.com", Layer: "all",
+			},
+		},
+		"policy_remove": schema.PolicyRemoveResult{
+			V: schema.Version, DryRun: true, Target: "api.example.com", Layer: "all",
+		},
+		"policy_decision": schema.PolicyDecision{
+			V: schema.Version, Action: "deny", Door: "net", Target: "example.com",
+			Layer: "all", Reason: "denied by rule", Note: "offline check",
+		},
+		"policy_log": []schema.PolicyLogEntry{{
+			V: schema.Version, Time: now.Format(time.RFC3339), Event: "egress_allow",
+			Door: "net", Session: "abcd2345", Detail: "api.example.com:443",
+		}},
+		"image": schema.ImageRecord{
+			V: schema.Version, Ref: "ghcr.io/acme/dev:1", Digest: "sha256:aaa",
+			PlatformDigest: "sha256:bbb", Arch: "amd64", RootHash: "ccc",
+			DataBlocks: 100, Size: 409600, ConvertedAt: now, UsedAt: now,
+		},
+		"doctor": schema.DoctorResult{
+			V: schema.Version, Checks: []schema.Check{{Name: "ssh", OK: true}}, Fixes: []schema.Fix{},
+		},
+		"host": []schema.Host{{
+			V: schema.Version, Name: "my-vps", SSH: "my-vps", WallFloor: "process",
+		}},
+		"host_show": schema.HostShow{
+			V: schema.Version, Name: "my-vps", Reachable: true, Trusted: false,
+		},
+		"host_default": schema.HostDefaultResult{
+			V: schema.Version, DefaultHost: "my-vps", Source: "config",
+		},
+		"host_test": schema.HostTestResult{
+			V: schema.Version, Host: "my-vps", ConnectMS: 12, RoundTripMS: 3,
+		},
+		"host_upgrade": schema.HostUpgradeResult{
+			V: schema.Version, Host: "my-vps", Helper: "0.2.0", Outcome: "unchanged",
+		},
+		"host_doctor": schema.HostDoctorResult{
+			V: schema.Version, Hostname: "my-vps", OS: "linux", Arch: "amd64",
+			CPUs: 4, MemTotal: 8 << 30, DiskFree: 20 << 30, Version: "0.2.0", User: "dev",
+			Agents: map[string]string{}, Checks: []schema.Check{}, MemoryMax: 4 << 30,
+			Fixes: &emptyFixes,
+		},
+		"host_restore": schema.HostRestoreResult{
+			V: schema.Version, Host: "my-vps", Results: []schema.RestoreItem{},
+		},
+		"host_status": schema.HostStatusResult{
+			V: schema.Version, Host: "my-vps", State: "running", Provider: "lima", ID: "dev",
+		},
+		"host_alerts": schema.HostAlertsResult{
+			V: schema.Version, Alerts: schema.AlertsInfo{Path: "/etc/alerts.toml", Exists: false},
+			Log: []schema.AlertLogEntry{},
+		},
+		"alert_log": []schema.AlertLogItem{{
+			V: schema.Version, Time: now, Event: "needs_input", OK: true,
+		}},
+		"agent": []schema.Agent{{
+			V: schema.Version, Kind: "shell", Title: "Shell",
+			Binaries: []string{"sh"}, Launch: []string{"sh"}, IDCapture: "none", Support: "first-class",
+		}},
+		"keymap": []schema.KeymapEntry{{
+			V: schema.Version, Command: "session: new", Keys: []string{"n"},
+		}},
+		"config_check": schema.ConfigCheckResult{
+			V: schema.Version, OK: true, Files: []schema.ConfigFile{}, Findings: []schema.ConfigFinding{},
+			Layers: []string{},
+		},
+		"version": schema.VersionResult{
+			V: schema.Version, Version: "0.2.0", Protocol: "1.0", Helper: "0.2.0",
+		},
+		"schema_list": schema.Catalog(),
+	}
+	for _, entry := range schema.Registry() {
+		if _, ok := validFixtures[entry.Name]; !ok {
+			t.Errorf("schema %q has no validation fixture in TestValidateAcceptsAndRejectsPayloads", entry.Name)
+		}
+	}
+	for name, fixture := range validFixtures {
+		raw, err := json.Marshal(fixture)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", name, err)
+		}
+		if err := schema.ValidateCLIOutput(name, raw); err != nil {
+			t.Errorf("%s: valid fixture failed validation: %v\n%s", name, err, raw)
+		}
+	}
+
+	// Empty Fixes slice on HostDoctorResult marshals as `"fixes":[]` when non-nil
+	// and is omitted when nil (preserving `host doctor --fix -y --json` contract).
+	rawWithEmptyFixes, err := json.Marshal(validFixtures["host_doctor"])
+	if err != nil || !strings.Contains(string(rawWithEmptyFixes), `"fixes":[]`) {
+		t.Errorf("host_doctor with empty fixes = %s (%v), want \"fixes\":[]", rawWithEmptyFixes, err)
+	}
+	plainDoctor := validFixtures["host_doctor"].(schema.HostDoctorResult)
+	plainDoctor.Fixes = nil
+	rawPlainDoctor, err := json.Marshal(plainDoctor)
+	if err != nil || strings.Contains(string(rawPlainDoctor), `"fixes"`) {
+		t.Errorf("plain host_doctor = %s (%v), want fixes omitted", rawPlainDoctor, err)
+	}
+	if err := schema.Validate("host_doctor", rawPlainDoctor); err != nil {
+		t.Errorf("plain host_doctor failed validation: %v", err)
+	}
+
+	// PolicySnapshot preserves explicit `"lan":false`.
+	rawSnap, err := json.Marshal(validFixtures["policy_snapshot"])
+	if err != nil || !strings.Contains(string(rawSnap), `"lan":false`) {
+		t.Errorf("policy_snapshot = %s (%v), want \"lan\":false", rawSnap, err)
+	}
+
+	// Extra unknown keys added in future releases must remain valid.
+	future := []byte(`{"v":1,"helper":"0.3.0","protocol":"1.0","version":"0.3.0","build_commit":"abc123"}`)
+	if err := schema.Validate("version", future); err != nil {
+		t.Errorf("additive unknown key rejected: %v", err)
+	}
+
+	// Wrong version, wrong type, missing required fields and null arrays must fail.
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{"version", `{"v":2,"helper":"0.2.0","protocol":"1.0","version":"0.2.0"}`},
+		{"version", `{"v":1,"helper":"0.2.0","protocol":1,"version":"0.2.0"}`},
+		{"version", `{"v":1,"helper":"0.2.0"}`},
+		{"ports", `{"v":1,"host":"box","id":"1","session":"app","ports":null}`},
+		{"session", `{"v":1,"host":"box","id":"1","alive":"yes","cols":80,"rows":24}`},
+		{"host_doctor", `{"v":1,"hostname":"box","os":"linux","arch":"amd64","cpus":2,"mem_total":1,"disk_free":1,"version":"0.2.0","user":"dev","agents":{},"checks":[],"memory_max":1,"fixes":null}`},
+	}
+	for _, tc := range invalidCases {
+		if err := schema.Validate(tc.name, []byte(tc.raw)); err == nil {
+			t.Errorf("%s: expected error for invalid payload %s", tc.name, tc.raw)
+		}
+	}
+}
+
+func TestSchemaPackageHasLeafImportsOnly(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(fset, file, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("parse %s: %v", file, err)
+		}
+		for _, imp := range parsed.Imports {
+			p := strings.Trim(imp.Path.Value, `"`)
+			if strings.Contains(p, "/internal/") && !strings.HasSuffix(p, "/internal/brand") {
+				t.Errorf("%s imports forbidden internal package %q", file, p)
+			}
+			for _, bad := range []string{"github.com/spf13/", "charm.land/", "golang.org/x/term"} {
+				if strings.HasPrefix(p, bad) {
+					t.Errorf("%s imports forbidden UI/CLI package %q", file, p)
+				}
+			}
+		}
+	}
+}

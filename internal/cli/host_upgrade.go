@@ -14,15 +14,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
-type hostUpgradeResult struct {
-	Host         string                     `json:"host"`
-	Helper       string                     `json:"helper"`
-	Outcome      string                     `json:"outcome"`
-	RuntimeLabel string                     `json:"runtime_label,omitempty"`
-	Runtime      []api.RuntimeInstalledFile `json:"runtime,omitempty"`
-	Feed         *api.FeedInstallResult     `json:"feed,omitempty"`
-}
-
 // syncFeedFunc downloads and installs the OSV malicious-package feed onto a
 // host. Tests may override it to exercise host upgrade --feed offline.
 var syncFeedFunc = client.SyncFeed
@@ -106,19 +97,7 @@ func runHostUpgrade(ctx context.Context, cmd *cobra.Command, name, imagesMode st
 
 	reportHostUpgrade(cmd, h.Name, ver, outcome, rtRes, feedRes)
 	if asJSON {
-		out := hostUpgradeResult{
-			Host:    h.Name,
-			Helper:  ver,
-			Outcome: outcome,
-		}
-		if len(rtRes.Installed) > 0 {
-			out.RuntimeLabel = rtRes.Runtime
-			out.Runtime = rtRes.Installed
-		}
-		if feedRes != nil {
-			out.Feed = feedRes
-		}
-		return printJSON(out)
+		return printJSON(mapHostUpgrade(h.Name, ver, outcome, rtRes, feedRes))
 	}
 	return nil
 }

@@ -58,7 +58,7 @@ The root holds only the words in this table. `TestTopLevel` in `internal/cli` wa
 | Policy | `policy` | P1.8 |
 | Images | `image` | P3 |
 | Agents | `agents` | today |
-| Setup and help | `setup`, `doctor`, `debug`, `config`, `demo`, `version`, `completion`, `help`, `ssh-config`, `ssh-proxy` | today, C10, P2.15 |
+| Setup and help | `setup`, `doctor`, `debug`, `config`, `api`, `demo`, `version`, `completion`, `help`, `ssh-config`, `ssh-proxy` | today, C10, P2.15, API 4 |
 
 `run [flags] <agent> [<argument>…]` ([0061](decisions/0061-one-command-local-feel-sessions.md), [0063](decisions/0063-run-is-a-session-verb.md)) starts or re-attaches to the session of the current laptop folder. Its own flags go before the agent's name (`--host <host>`, `--new`, `--wall <level>`, `--sync`), and every word after the name passes to the agent unchanged. A flag before the name that `run` does not own fails with exit code 2. It picks the host through `client.ResolveHost` as every new session does ([isolation spec 14.10.1](isolation-spec.md#14101-which-host-new-uses) and [18.2](isolation-spec.md#182-picking-a-host-h19)): `--host` (including `-`), `SIMSTIM_DEFAULT_HOST`, `default` in `hosts.toml` (`host default`), the only saved non-shared host, or on macOS with no hosts yet an offer to run `host add --local`. It keeps one session per `(laptop folder, agent, host)`, forwards listening TCP ports to the same `127.0.0.1` ports while attached, and exits with the agent's exit code. No agent is a command at the top level.
 
@@ -491,6 +491,7 @@ Every command that prints data or makes something takes `--json` (G10). This tab
 | `agents login` | A session object, with `started`: `true` when the command started the login, `false` for a login that already ran. Its `address` is always `host/id`, and the host's text in it is cleaned. It never attaches ([section 12.3](#123-agents-login)) | C8 |
 | `config keymap` | An array of `{v, command, keys}` | today, C4 |
 | `config check` | The report of [section 13.5](#135-output-and-exit-codes) | C9 |
+| `api schema` | `{v, schemas}` catalogue with `--json`, one Draft 2020-12 JSON Schema for `<schema>`, or `{v, schemas}` map with `--all` | API 4 |
 | `version` | `{v, version, protocol, helper}` | C4 |
 
 **A session object** holds `v`, `host`, `address` and every field of `api.SessionInfo` that has a value. P1.8 adds the fields of isolation spec 9.1.

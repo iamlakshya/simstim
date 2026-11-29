@@ -124,7 +124,7 @@ func countRemovableSessions(preview []pruneHostJSON) int {
 
 func outputPruneResult(results []pruneHostJSON, dryRun, asJSON bool) error {
 	if asJSON {
-		return printJSON(results)
+		return printJSON(mapPruneHosts(results))
 	}
 	printPruneTable(os.Stdout, results, dryRun)
 	return nil
@@ -135,7 +135,7 @@ func outputNothingToPrune(cmd *cobra.Command, preview []pruneHostJSON, asJSON bo
 		for i := range preview {
 			preview[i].DryRun = false
 		}
-		return printJSON(preview)
+		return printJSON(mapPruneHosts(preview))
 	}
 	printPruneTable(os.Stdout, preview, false)
 	say(cmd, "No stopped sessions to remove.\n")

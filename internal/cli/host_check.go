@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/provider/lima"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // The host commands that check a host or report on it: test, doctor,
@@ -54,7 +55,12 @@ func hostTestCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSON(map[string]any{"host": h.Name, "connect_ms": connect.Milliseconds(), "round_trip_ms": rt.Milliseconds()})
+				return printJSON(schema.HostTestResult{
+					V:           schema.Version,
+					ConnectMS:   connect.Milliseconds(),
+					Host:        h.Name,
+					RoundTripMS: rt.Milliseconds(),
+				})
 			}
 			printf("%s answers: connect %s, round trip %s\n", h.Name, connect.Round(time.Millisecond), rt.Round(time.Millisecond))
 			return nil
@@ -124,7 +130,7 @@ func hostDoctorCmd() *cobra.Command {
 				return hostFixesJSON(ctx, conn, h, d)
 			}
 			if asJSON {
-				return printJSON(d)
+				return printJSON(mapHostDoctor(d, nil, false))
 			}
 			printHostDoctorReport(h, d)
 			printScrollback(ctx, conn)
@@ -258,10 +264,7 @@ func hostFixesJSON(ctx context.Context, conn *client.Conn, h client.Host, d clie
 		// A command to run by hand names the host as the user reaches it.
 		res[i].Command = strings.ReplaceAll(res[i].Command, "<host>", h.SSH)
 	}
-	return printJSON(struct {
-		client.HostInfo
-		Fixes []api.Fix `json:"fixes"`
-	}{d, res})
+	return printJSON(mapHostDoctor(d, res, true))
 }
 
 func hostRestoreCmd() *cobra.Command {
@@ -289,10 +292,11 @@ func hostRestoreCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				if res == nil {
-					res = []api.RestoreResult{}
-				}
-				return printJSON(map[string]any{"host": h.Name, "results": res})
+				return printJSON(schema.HostRestoreResult{
+					V:       schema.Version,
+					Host:    h.Name,
+					Results: mapRestoreItems(res),
+				})
 			}
 			if len(res) == 0 {
 				say(cmd, "Nothing to restore on %s.\n", h.Name)
@@ -358,13 +362,23 @@ func hostStatusJSON(ctx context.Context, h client.Host) error {
 		if err != nil {
 			return err
 		}
-		return printJSON(map[string]string{"host": h.Name, "state": st, "provider": h.Machine.Provider, "id": h.Machine.ID})
+		return printJSON(schema.HostStatusResult{
+			V:        schema.Version,
+			Host:     h.Name,
+			ID:       h.Machine.ID,
+			Provider: h.Machine.Provider,
+			State:    st,
+		})
 	}
 	out, err := client.RunProvider(ctx, h, "status")
 	if err != nil {
 		return err
 	}
-	return printJSON(map[string]string{"host": h.Name, "output": strings.TrimSpace(string(out))})
+	return printJSON(schema.HostStatusResult{
+		V:      schema.Version,
+		Host:   h.Name,
+		Output: strings.TrimSpace(string(out)),
+	})
 }
 
 // machineChecks run provider-specific security checks on this computer.

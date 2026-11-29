@@ -53,7 +53,8 @@ func showCmd() *cobra.Command {
 				if asJSON {
 					obj := sessionObject(f.host.Name, *f.s)
 					if snap != nil {
-						obj["policy"] = snap
+						mapped := mapPolicySnapshot(*snap)
+						obj.Policy = &mapped
 					}
 					return printJSON(obj)
 				}
@@ -87,7 +88,7 @@ func showScreen(ctx context.Context, f found, asJSON bool) error {
 	lines := tui.RenderPlainScreen(data, cols, rows)
 	if asJSON {
 		obj := sessionObject(f.host.Name, *f.s)
-		obj["screen"] = lines
+		obj.Screen = lines
 		return printJSON(obj)
 	}
 	for _, line := range lines {

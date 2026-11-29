@@ -159,6 +159,8 @@ func argCompletionBindings() []argCompletionBinding {
 		}
 	}
 
+	add(completeSchemas, []string{"api", "schema"})
+
 	add(completeHostAt(0),
 		[]string{"new"},
 		[]string{"ls"},
@@ -225,6 +227,7 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"config", "check"},
 		[]string{"config", "keymap"},
 		[]string{"config", "path"},
+		[]string{"api"},
 		[]string{"ssh-config"},
 		[]string{"demo"},
 		[]string{"version"},

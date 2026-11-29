@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // The agents page says how a session comes back without a usable ID: with
@@ -18,6 +20,22 @@ func TestAgentsPageSaysWhatComesBack(t *testing.T) {
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the agents page lacks %q", want)
+		}
+	}
+}
+
+func TestSchemasPageListsEverySchema(t *testing.T) {
+	raw, err := schemasPage()
+	if err != nil {
+		t.Fatalf("schemasPage: %v", err)
+	}
+	page := string(raw)
+	for _, entry := range schema.Registry() {
+		if !strings.Contains(page, "## `"+entry.Name+"`") {
+			t.Errorf("schemas page missing section for %q", entry.Name)
+		}
+		if !strings.Contains(page, entry.ID()) {
+			t.Errorf("schemas page missing $id %q for %q", entry.ID(), entry.Name)
 		}
 	}
 }

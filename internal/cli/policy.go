@@ -12,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/grant"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func policyCmd() *cobra.Command {
@@ -150,7 +151,7 @@ func policyLsCmd() *cobra.Command {
 						return err
 					}
 					if asJSON {
-						return printJSON(snap)
+						return printJSON(mapPolicySnapshot(snap))
 					}
 					printPolicySnapshot(cmd.OutOrStdout(), snap)
 					return nil
@@ -161,7 +162,7 @@ func policyLsCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSON(snap)
+				return printJSON(mapPolicySnapshot(snap))
 			}
 			printPolicySnapshot(cmd.OutOrStdout(), snap)
 			return nil
@@ -343,7 +344,7 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 			rule.Once = 1
 		}
 		if asJSON {
-			return printJSON(map[string]any{"v": 1, "dry_run": true, "rule": rule})
+			return printJSON(schema.PolicyRuleResult{V: schema.Version, DryRun: true, Rule: mapPolicyRule(rule)})
 		}
 		say(cmd, "Would %s %s (%s) in %s.\n", action, shown(formatDoorTarget(door, target, tools)), rule.ID, shown(addr))
 		return nil
@@ -368,7 +369,7 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 			return err
 		}
 		if asJSON {
-			return printJSON(res)
+			return printJSON(mapPolicyRuleResult(res))
 		}
 		scope := "for this session"
 		if once {
@@ -399,13 +400,13 @@ func runHostPolicyRule(cmd *cobra.Command, chosen resolvedLayer, action, door, t
 	}
 	if dryRun {
 		if asJSON {
-			return printJSON(map[string]any{"v": 1, "dry_run": true, "rule": rule})
+			return printJSON(schema.PolicyRuleResult{V: schema.Version, DryRun: true, Rule: mapPolicyRule(rule)})
 		}
 		say(cmd, "Would %s %s (%s) in %s. No files written.\n", action, shown(formatDoorTarget(door, canon, nil)), ruleID, shown(chosen.label()))
 		return nil
 	}
 	if asJSON {
-		return printJSON(map[string]any{"v": 1, "rule": rule, "when": "next_start"})
+		return printJSON(schema.PolicyRuleResult{V: schema.Version, Rule: mapPolicyRule(rule), When: "next_start"})
 	}
 	verb := "Allowed"
 	if action == "deny" {
@@ -447,7 +448,7 @@ func runConfigPolicyRule(cmd *cobra.Command, rawSettings client.Settings, chosen
 			Layer:  chosen.label(),
 		}
 		if asJSON {
-			return printJSON(map[string]any{"v": 1, "dry_run": true, "rule": rule})
+			return printJSON(schema.PolicyRuleResult{V: schema.Version, DryRun: true, Rule: mapPolicyRule(rule)})
 		}
 		say(cmd, "Would %s %s (%s) in %s. No files written.\n", action, shown(formatDoorTarget(door, target, nil)), rule.ID, shown(chosen.label()))
 		return nil
@@ -464,7 +465,7 @@ func runConfigPolicyRule(cmd *cobra.Command, rawSettings client.Settings, chosen
 		Layer:  chosen.label(),
 	}
 	if asJSON {
-		return printJSON(map[string]any{"v": 1, "rule": rule, "when": "next_start"})
+		return printJSON(schema.PolicyRuleResult{V: schema.Version, Rule: mapPolicyRule(rule), When: "next_start"})
 	}
 	verb := "Allowed"
 	if action == "deny" {

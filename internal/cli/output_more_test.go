@@ -66,7 +66,7 @@ func TestAWordOfAnIDsFormIsAnID(t *testing.T) {
 		t.Errorf("no session of that ID on any host: exit %d\n%s", code, text)
 	}
 	for _, s := range list {
-		if addr := sessionObject("box", s)["address"]; addr != "box/"+s.ID {
+		if addr := sessionObject("box", s).Address; addr != "box/"+s.ID {
 			t.Errorf("%s/%q: the JSON address is %v", s.ID, s.Name, addr)
 		}
 	}

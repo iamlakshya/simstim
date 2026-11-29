@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // Old names and their warnings (docs/contributing/cli-spec.md 3). An old
@@ -263,10 +265,17 @@ func warnOld(cmd *cobra.Command, o *oldForm) {
 	root.Annotations[key] = "yes"
 	if jsonOn(cmd) {
 		version, day := o.end()
-		line, _ := json.Marshal(map[string]any{"v": jsonVersion, "warning": map[string]string{
-			"code": o.Code, "message": o.says(), "old": o.Old, "new": o.New,
-			"until_version": version, "until_date": day.Format(time.DateOnly),
-		}})
+		line, _ := json.Marshal(schema.WarningLine{
+			V: jsonVersion,
+			Warning: schema.Warning{
+				Code:         o.Code,
+				Message:      o.says(),
+				New:          o.New,
+				Old:          o.Old,
+				UntilDate:    day.Format(time.DateOnly),
+				UntilVersion: version,
+			},
+		})
 		fmt.Fprintf(os.Stderr, "%s\n", line)
 		return
 	}

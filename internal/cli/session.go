@@ -377,7 +377,7 @@ func lsCmd() *cobra.Command {
 			results := listAll(cmd.Context(), hosts)
 			rememberLists(results)
 			if asJSON {
-				return printJSON(results)
+				return printJSON(mapHostSessionsList(results))
 			}
 			printSessions(results)
 			return nil

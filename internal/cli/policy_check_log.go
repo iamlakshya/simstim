@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/grant"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func policyLongText() string {
@@ -110,7 +111,7 @@ func runPolicyCheckSession(cmd *cobra.Command, in, door, target, agent string, a
 
 func emitPolicyCheckDecision(cmd *cobra.Command, dec grant.Decision, asJSON bool) error {
 	if asJSON {
-		return printJSON(dec)
+		return printJSON(mapPolicyDecision(dec))
 	}
 	printPolicyCheck(cmd.OutOrStdout(), dec)
 	return nil
@@ -287,7 +288,7 @@ func policyRmCmd() *cobra.Command {
 func runPolicyRmSession(cmd *cobra.Command, chosen resolvedLayer, target string, dryRun, asJSON bool) error {
 	if dryRun {
 		if asJSON {
-			return printJSON(map[string]any{"v": 1, "dry_run": true, "target": target, "layer": chosen.label()})
+			return printJSON(schema.PolicyRemoveResult{V: schema.Version, DryRun: true, Target: target, Layer: chosen.label()})
 		}
 		say(cmd, "Would remove %s from %s.\n", shown(target), shown(chosen.name))
 		return nil
@@ -298,7 +299,7 @@ func runPolicyRmSession(cmd *cobra.Command, chosen resolvedLayer, target string,
 			return err
 		}
 		if asJSON {
-			return printJSON(snap)
+			return printJSON(mapPolicySnapshot(snap))
 		}
 		say(cmd, "Removed %s from %s/%s.\n", shown(target), shown(h.Name), shown(nameOf(*s)))
 		return nil
@@ -312,13 +313,13 @@ func runPolicyRmHost(cmd *cobra.Command, chosen resolvedLayer, target string, dr
 	}
 	if dryRun {
 		if asJSON {
-			return printJSON(map[string]any{"v": 1, "dry_run": true, "removed": removed, "layer": chosen.label()})
+			return printJSON(schema.PolicyRemoveResult{V: schema.Version, DryRun: true, Removed: removed, Layer: chosen.label()})
 		}
 		say(cmd, "Would remove %s from %s (hosts.toml). No files written.\n", shown(removed), shown(chosen.label()))
 		return nil
 	}
 	if asJSON {
-		return printJSON(map[string]any{"v": 1, "removed": removed, "layer": chosen.label(), "when": "next_start"})
+		return printJSON(schema.PolicyRemoveResult{V: schema.Version, Removed: removed, Layer: chosen.label(), When: "next_start"})
 	}
 	say(cmd, "Removed %s from %s (hosts.toml). Applies to running sandboxes at their next start.\n", shown(removed), shown(chosen.label()))
 	return nil
@@ -327,7 +328,7 @@ func runPolicyRmHost(cmd *cobra.Command, chosen resolvedLayer, target string, dr
 func runPolicyRmConfig(cmd *cobra.Command, chosen resolvedLayer, target string, dryRun, asJSON bool) error {
 	if dryRun {
 		if asJSON {
-			return printJSON(map[string]any{"v": 1, "dry_run": true, "target": target, "layer": chosen.label()})
+			return printJSON(schema.PolicyRemoveResult{V: schema.Version, DryRun: true, Target: target, Layer: chosen.label()})
 		}
 		say(cmd, "Would remove %s from %s (config.toml). No files written.\n", shown(target), shown(chosen.label()))
 		return nil
@@ -337,7 +338,7 @@ func runPolicyRmConfig(cmd *cobra.Command, chosen resolvedLayer, target string, 
 		return err
 	}
 	if asJSON {
-		return printJSON(map[string]any{"v": 1, "removed": removed, "layer": chosen.label(), "when": "next_start"})
+		return printJSON(schema.PolicyRemoveResult{V: schema.Version, Removed: removed, Layer: chosen.label(), When: "next_start"})
 	}
 	say(cmd, "Removed %s from %s (config.toml). Applies to running sandboxes at their next start.\n", shown(removed), shown(chosen.label()))
 	return nil
@@ -370,7 +371,7 @@ func policyRefuseCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(snap)
+					return printJSON(mapPolicySnapshot(snap))
 				}
 				say(cmd, "Refused %s in %s/%s.\n", shown(args[0]), shown(h.Name), shown(nameOf(*s)))
 				return nil

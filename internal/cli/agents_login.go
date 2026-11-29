@@ -197,8 +197,9 @@ func loginJSON(cmd *cobra.Command, h client.Host, a agents.Agent) error {
 		return err
 	}
 	obj := sessionObject(h.Name, s)
-	obj["address"] = h.Name + "/" + s.ID
-	obj["started"] = !running
+	obj.Address = h.Name + "/" + s.ID
+	started := !running
+	obj.Started = &started
 	return printJSON(obj)
 }
 
