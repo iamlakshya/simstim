@@ -1,0 +1,250 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/client/review"
+	"github.com/iamlakshya/simstim/internal/mutagen"
+)
+
+func mutagenSSHCmd() *cobra.Command {
+	var cfgPath string
+	cmd := &cobra.Command{
+		Use:     "mutagen-ssh [-- <args>…]",
+		Short:   "Internal SSH wrapper for Mutagen live sync",
+		Long:    "Internal command run by Mutagen during live two-way sync to use the generated ssh-proxy config and run agent commands in $HOME.",
+		Example: "  " + brand.Name + " mutagen-ssh --config ~/.ssh/" + brand.Name + "/config -- host uname -sm",
+		Hidden:  true,
+		Args:    cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := mutagen.RunSSHWrap(cmd.Context(), cfgPath, args); err != nil {
+				return silentError{code: mutagen.ExitCodeFromError(err)}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&cfgPath, "config", "", "SSH config file for *."+brand.Name)
+	return cmd
+}
+
+func mutagenSCPCmd() *cobra.Command {
+	var cfgPath, homesPath string
+	cmd := &cobra.Command{
+		Use:     "mutagen-scp [-- <args>…]",
+		Short:   "Internal SCP wrapper for Mutagen live sync",
+		Long:    "Internal command run by Mutagen during live two-way sync to copy its agent into the session's $HOME over SFTP.",
+		Example: "  " + brand.Name + " mutagen-scp --config cfg --homes homes.json -- file host:dst",
+		Hidden:  true,
+		Args:    cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := mutagen.RunSCPWrap(cmd.Context(), cfgPath, homesPath, args); err != nil {
+				return silentError{code: mutagen.ExitCodeFromError(err)}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&cfgPath, "config", "", "SSH config file for *."+brand.Name)
+	cmd.Flags().StringVar(&homesPath, "homes", "", "JSON map of session targets to remote HOME paths")
+	return cmd
+}
+
+func startLocalMutagenSync(ctx context.Context, cmd *cobra.Command, h client.Host, s client.Session, laptopDir string) (localSyncHandle, error) {
+	stateDir := client.StateDir()
+	mutagen.WarnOnce(stateDir, cmd.ErrOrStderr())
+	exePath, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("locate client executable for --sync: %w", err)
+	}
+	homeDir, _ := os.UserHomeDir()
+	remoteWS := resolveSessionRemoteWorkspace(s)
+	return mutagen.Start(ctx, mutagen.StartOptions{
+		StateDir:        stateDir,
+		HomeDir:         homeDir,
+		ProxyBin:        proxyBinary(),
+		ExePath:         exePath,
+		HostName:        h.Name,
+		SessionID:       s.ID,
+		SessionName:     nameOf(s),
+		LaptopDir:       laptopDir,
+		RemoteWorkspace: remoteWS,
+		RemoteHome:      resolveSessionRemoteHome(s),
+		Stderr:          cmd.ErrOrStderr(),
+	})
+}
+
+func resolveSessionRemoteWorkspace(s client.Session) string {
+	if strings.HasPrefix(s.Cwd, "/") {
+		return s.Cwd
+	}
+	if s.Wall != nil && strings.HasPrefix(s.Wall.WorkspaceGuest, "/") {
+		return s.Wall.WorkspaceGuest
+	}
+	return ""
+}
+
+func resolveSessionRemoteHome(s client.Session) string {
+	if s.Wall != nil && strings.HasPrefix(s.Wall.GuestHome, "/") {
+		return s.Wall.GuestHome
+	}
+	return ""
+}
+
+// stopSessionSync stops any managed Mutagen sync for (hostName, sessionID).
+// It is a fast no-op when the session was not started with --sync.
+func stopSessionSync(ctx context.Context, hostName, sessionID string) {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	_ = mutagen.StopForSession(sctx, client.StateDir(), hostName, sessionID)
+}
+
+// Test hooks for offerPullOnDetach.
+var (
+	probeLocalPullBundle = client.ProbePullBundle
+	runLocalPullBundle   = client.PullBundle
+)
+
+func offerPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAttachOutcome) error {
+	if out.SyncEnabled {
+		return nil
+	}
+	settings := client.LoadSettings()
+	mode := out.PullMode
+	if mode == "" {
+		mode = settings.Sessions.Pull
+	}
+	if mode == "" {
+		mode = api.PullModeAsk
+	}
+	if mode == api.PullModeNever {
+		return nil
+	}
+	if !isLocalGitRepo(ctx, out.LaptopDir) {
+		return nil
+	}
+
+	branch := client.DefaultPullBranch(out.Session.Name, out.Session.ID)
+	pctx, pcancel := context.WithTimeout(ctx, 45*time.Second)
+	probe, err := probeLocalPullBundle(pctx, out.Host, &out.Session, client.PullBundleOptions{
+		LocalRepo:    out.LaptopDir,
+		Into:         branch,
+		IncludeDirty: true,
+	})
+	pcancel()
+	if err != nil {
+		if ignorablePullProbeError(err) {
+			return nil
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "Could not check %s on %s for changes to pull: %s\n",
+			shownShort(nameOf(out.Session)), shownShort(out.Host.Name), client.CleanLine(err.Error()))
+		return nil
+	}
+	if probe.NothingNew || (probe.Commits == 0 && !probe.HasDirty) {
+		return nil
+	}
+
+	summary := formatPullChangesSummary(probe.Commits, probe.Dirty, probe.HasDirty)
+	p := prompts(cmd)
+	if mode == api.PullModeAsk {
+		if !p.on {
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s has %s ready. Pull with: %s pull %s --include-dirty --into %s\n",
+				shownShort(nameOf(out.Session)), summary, brand.Name, client.CommandTarget(out.Host.Name, out.Session.ID), client.ShellQuote(branch))
+			return nil
+		}
+		question := fmt.Sprintf("Pull %s from %s into branch %s?", summary, shownShort(nameOf(out.Session)), client.CleanLine(branch))
+		ok, perr := p.yesNo(question, false)
+		if perr != nil {
+			return perr
+		}
+		if !ok {
+			return nil
+		}
+	}
+
+	maxBytes, _, err := client.CheckPullMax(settings.Sandbox.PullMax)
+	if err != nil {
+		return err
+	}
+	secrets := fetchPullReviewSecrets(ctx, settings, &out.Session)
+	defer clear(secrets)
+
+	confirm := func(res review.Result) (bool, error) {
+		if !p.on {
+			return false, nil
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "Flagged changes: %s\n", client.CleanLine(res.Summary()))
+		return p.yesNo("Update "+client.CleanLine(branch)+" with these flagged changes?", false)
+	}
+	pullCtx, pullCancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer pullCancel()
+	res, err := runLocalPullBundle(pullCtx, out.Host, &out.Session, client.PullBundleOptions{
+		LocalRepo:                  out.LaptopDir,
+		Into:                       branch,
+		IncludeDirty:               true,
+		AllowForceIfLastQuarantine: true,
+		MaxBytes:                   maxBytes,
+		Secrets:                    secrets,
+		ConfirmFlagged:             confirm,
+	})
+	if err != nil {
+		return err
+	}
+	if res.NothingNew {
+		return nil
+	}
+	pulledSummary := formatPullChangesSummary(res.Commits, res.Dirty, res.HasDirty)
+	if pulledSummary == "" {
+		pulledSummary = summary
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Pulled %s into %s (working tree unchanged; merge with: git merge %s).\n",
+		pulledSummary, client.CleanLine(res.Into), client.ShellQuote(res.Into))
+	return nil
+}
+
+func isLocalGitRepo(ctx context.Context, dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	gctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(gctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
+	return cmd.Run() == nil
+}
+
+func ignorablePullProbeError(err error) bool {
+	var ue *client.UserError
+	if !errors.As(err, &ue) {
+		return false
+	}
+	switch ue.Code {
+	case "not_a_repo", "no_git", "helper_old", "cwd_missing", "unborn_head", "session_not_found", "detached_head":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatPullChangesSummary(commits, dirty int, hasDirty bool) string {
+	var parts []string
+	if commits > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s", commits, plural(commits, "commit", "commits")))
+	}
+	if hasDirty {
+		if dirty > 0 {
+			parts = append(parts, fmt.Sprintf("%d uncommitted %s", dirty, plural(dirty, "file", "files")))
+		} else {
+			parts = append(parts, "uncommitted changes")
+		}
+	}
+	return strings.Join(parts, " and ")
+}

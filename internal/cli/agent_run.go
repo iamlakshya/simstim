@@ -24,6 +24,7 @@ type agentRunOpts struct {
 	host      string
 	fresh     bool
 	wallLevel string
+	pullMode  string
 	sync      bool
 }
 
@@ -115,6 +116,7 @@ func runCmd() *cobra.Command {
 	addHostFlag(cmd, &o.host, "run on this saved `host` (default: default_host, the only host, or this Mac)")
 	cmd.Flags().BoolVar(&o.fresh, "new", false, "start a new session for this folder instead of attaching to its session")
 	cmd.Flags().StringVar(&o.wallLevel, "wall", "", "sandbox wall `level`: auto, process, gvisor, microvm or none")
+	cmd.Flags().StringVar(&o.pullMode, "pull", "", "pull changes into "+brand.Name+"/<name> on detach or exit (`mode`: ask, auto or never)")
 	cmd.Flags().BoolVar(&o.sync, "sync", false, "keep this folder in live two-way sync while attached")
 	return cmd
 }
@@ -191,6 +193,14 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 		return err
 	}
 	settings := client.LoadSettings()
+	rawPull := o.pullMode
+	if strings.TrimSpace(rawPull) == "" {
+		rawPull = settings.Sessions.Pull
+	}
+	pullMode, err := client.CheckPullMode(rawPull)
+	if err != nil {
+		return fromFlag(err, "pull")
+	}
 	h, err := resolveAgentHost(cmd, a.Kind, o.host, settings)
 	if err != nil {
 		return err
@@ -244,7 +254,7 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 		}
 	}
 
-	return attachAgentSession(cmd, h, *sess, a, laptopDir, o.sync, rememberOnDetach)
+	return attachAgentSession(cmd, h, *sess, a, laptopDir, pullMode, o.sync, rememberOnDetach)
 }
 
 // resolveAgentHost picks the target host in decision 0061's order:
@@ -334,6 +344,12 @@ func offerLocalMacHost(cmd *cobra.Command, agentKind string) (client.Host, error
 	return client.FindHost(lima.DefaultMacName)
 }
 
+var pullModeItems = []compItem{
+	{"ask", "Prompt to pull on detach or exit (default)"},
+	{"auto", "Pull into the session branch automatically"},
+	{"never", "Do not offer pull on detach or exit"},
+}
+
 // completeRunArgs completes `run`, whose DisableFlagParsing is true, without
 // dialling any host: this tool's flags and their values before the agent, the
 // agent's name, and nothing after it (those words belong to the agent).
@@ -344,12 +360,14 @@ func completeRunArgs(cmd *cobra.Command, args []string, toComplete string) ([]st
 			return completeHosts(cmd, args, toComplete)
 		case "--wall":
 			return completeFixed(wallItems)(cmd, args, toComplete)
+		case "--pull":
+			return completeFixed(pullModeItems)(cmd, args, toComplete)
 		}
 	}
 	for _, f := range []struct {
 		prefix string
 		fn     cobra.CompletionFunc
-	}{{"--host=", completeHosts}, {"--wall=", completeFixed(wallItems)}} {
+	}{{"--host=", completeHosts}, {"--wall=", completeFixed(wallItems)}, {"--pull=", completeFixed(pullModeItems)}} {
 		if val, ok := strings.CutPrefix(toComplete, f.prefix); ok {
 			items, dir := f.fn(cmd, args, val)
 			for i, it := range items {
@@ -366,6 +384,7 @@ func completeRunArgs(cmd *cobra.Command, args []string, toComplete string) ([]st
 			{"--host", "Run on this saved host"},
 			{"--new", "Start a new session for this folder"},
 			{"--wall", "Sandbox wall level"},
+			{"--pull", "Pull changes on detach or exit (ask, auto, never)"},
 			{"--sync", "Keep this folder in live two-way sync while attached"},
 		})(cmd, args, toComplete)
 	}

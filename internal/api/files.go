@@ -113,6 +113,29 @@ type DialPortReply struct {
 	Error string `json:"error,omitempty"`
 }
 
+// Pull modes for on-detach/exit pull in `<brand> <agent>` (decision 0061).
+const (
+	PullModeAsk   = "ask"
+	PullModeAuto  = "auto"
+	PullModeNever = "never"
+)
+
+// ParsePullMode validates a --pull flag or [sessions] pull config value.
+// Empty defaults to PullModeAsk.
+func ParsePullMode(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", PullModeAsk:
+		return PullModeAsk, nil
+	case PullModeAuto:
+		return PullModeAuto, nil
+	case PullModeNever:
+		return PullModeNever, nil
+	default:
+		return "", fmt.Errorf(`pull mode must be "auto", "ask" or "never", not %q. Try: pass --pull=auto, --pull=ask or --pull=never`, raw)
+	}
+}
+
 // PullBundleArgs asks the host helper to bundle a session's branch and stream
 // it back on stdout.
 type PullBundleArgs struct {
@@ -122,6 +145,13 @@ type PullBundleArgs struct {
 	// Repo selects one repository by base name when a session has more than one
 	// seeded or configured repository (spec 17.4).
 	Repo string `json:"repo,omitempty"`
+	// IncludeDirty packs uncommitted tracked and non-ignored untracked changes
+	// as a temporary snapshot commit on top of HEAD without modifying the
+	// session's working tree, index or HEAD (decision 0061).
+	IncludeDirty bool `json:"include_dirty,omitempty"`
+	// ProbeOnly inspects commits and dirty state and returns PullBundleHeader
+	// without packing or streaming bundle bytes.
+	ProbeOnly bool `json:"probe_only,omitempty"`
 }
 
 // CopyInSpec records one laptop-to-session file copy configured for a session
@@ -190,12 +220,16 @@ type CopyApplyArgs struct {
 // PullBundleHeader is the one-line JSON header written by pull-bundle before
 // the raw bundle bytes (when Empty is false and Error is nil).
 type PullBundleHeader struct {
-	Repo  *RepoInfo `json:"repo,omitempty"`
-	Head  string    `json:"head,omitempty"`
-	Full  bool      `json:"full,omitempty"`
-	Size  int64     `json:"size,omitempty"`
-	Empty bool      `json:"empty,omitempty"`
-	Error *struct {
+	Repo       *RepoInfo `json:"repo,omitempty"`
+	Head       string    `json:"head,omitempty"`
+	CommitHead string    `json:"commit_head,omitempty"`
+	BundleRef  string    `json:"bundle_ref,omitempty"`
+	Commits    int       `json:"commits,omitempty"`
+	HasDirty   bool      `json:"has_dirty,omitempty"`
+	Full       bool      `json:"full,omitempty"`
+	Size       int64     `json:"size,omitempty"`
+	Empty      bool      `json:"empty,omitempty"`
+	Error      *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 		Hint    string `json:"hint,omitempty"`

@@ -35,12 +35,14 @@ type ExecHeader struct {
 
 // BundleHeader is the JSON header of a link.KindBundle stream (supervisor -> guest).
 type BundleHeader struct {
-	Dir      string `json:"dir,omitempty"`
-	Session  string `json:"session,omitempty"`
-	WorkDir  string `json:"work_dir,omitempty"`
-	Base     string `json:"base,omitempty"`
-	Full     bool   `json:"full,omitempty"`
-	MaxBytes int64  `json:"max_bytes,omitempty"`
+	Dir          string `json:"dir,omitempty"`
+	Session      string `json:"session,omitempty"`
+	WorkDir      string `json:"work_dir,omitempty"`
+	Base         string `json:"base,omitempty"`
+	Full         bool   `json:"full,omitempty"`
+	MaxBytes     int64  `json:"max_bytes,omitempty"`
+	IncludeDirty bool   `json:"include_dirty,omitempty"`
+	ProbeOnly    bool   `json:"probe_only,omitempty"`
 }
 
 // PutHeader is the JSON header of a link.KindPut stream.

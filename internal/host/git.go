@@ -90,11 +90,15 @@ func gitArgs(dir string, hooks []string, args ...string) []string {
 // Each command first reads the hooks that git's config defines, which runs
 // nothing, so that it can turn each one off.
 func git(dir string, args ...string) (string, error) {
+	return gitWithEnv(dir, nil, args...)
+}
+
+func gitWithEnv(dir string, extraEnv []string, args ...string) (string, error) {
 	hooks, err := configHooks(dir)
 	if err != nil {
 		return "", err
 	}
-	out, _, err := runGit(dir, hooks, args...)
+	out, _, err := runGitEnv(dir, hooks, extraEnv, args...)
 	return out, err
 }
 
@@ -125,7 +129,14 @@ func gitCommand(args ...string) *exec.Cmd {
 // runGit runs git, and returns its output, its exit code and an error that
 // says what git said.
 func runGit(dir string, hooks []string, args ...string) (string, int, error) {
+	return runGitEnv(dir, hooks, nil, args...)
+}
+
+func runGitEnv(dir string, hooks, extraEnv []string, args ...string) (string, int, error) {
 	cmd := gitCommand(gitArgs(dir, hooks, args...)...)
+	if len(extraEnv) > 0 {
+		cmd.Env = append(cmd.Environ(), extraEnv...)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

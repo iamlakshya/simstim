@@ -24,14 +24,16 @@ const DefaultPullMaxBytes int64 = 512 << 20
 
 // PullBundleOptions controls PullBundle.
 type PullBundleOptions struct {
-	LocalRepo      string
-	Into           string
-	Repo           string
-	Force          bool
-	AllowFlagged   bool
-	MaxBytes       int64
-	Secrets        map[string]string
-	ConfirmFlagged func(res review.Result) (bool, error)
+	LocalRepo                  string
+	Into                       string
+	Repo                       string
+	Force                      bool
+	AllowForceIfLastQuarantine bool
+	IncludeDirty               bool
+	AllowFlagged               bool
+	MaxBytes                   int64
+	Secrets                    map[string]string
+	ConfirmFlagged             func(res review.Result) (bool, error)
 }
 
 // PullBundleResult reports what PullBundle fetched and updated.
@@ -39,8 +41,11 @@ type PullBundleResult struct {
 	Branch        string
 	Into          string
 	Head          string
+	CommitHead    string
 	QuarantineRef string
 	Dirty         int
+	Commits       int
+	HasDirty      bool
 	Ahead         string
 	NothingNew    bool
 	Review        review.Result
@@ -50,7 +55,7 @@ type PullBundleResult struct {
 // repository using a git bundle streamed over the host's Transport, verified
 // with `git bundle verify`, fetched into a quarantine ref with fsck enabled and
 // no tags, reviewed against flags.toml, and only then applied to `Into`
-// (spec 6.10).
+// (spec 6.10, decision 0061).
 func PullBundle(ctx context.Context, h Host, s *Session, opt PullBundleOptions) (PullBundleResult, error) {
 	t, err := HostTransport(ctx, h, true)
 	if err != nil {
@@ -71,9 +76,10 @@ func PullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt Pull
 	base, _ := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", "HEAD")
 
 	hdr, tmpPath, err := fetchBundleStream(ctx, t, h, s, api.PullBundleArgs{
-		Base:     base,
-		MaxBytes: opt.MaxBytes,
-		Repo:     opt.Repo,
+		Base:         base,
+		MaxBytes:     opt.MaxBytes,
+		Repo:         opt.Repo,
+		IncludeDirty: opt.IncludeDirty,
 	})
 	if err != nil {
 		return PullBundleResult{}, err
@@ -83,7 +89,7 @@ func PullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt Pull
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	into, err := validatePullHeader(ctx, opt, h, &hdr)
+	into, _, _, err := validatePullHeader(ctx, opt, h, &hdr)
 	if err != nil {
 		return PullBundleResult{}, err
 	}
@@ -95,7 +101,8 @@ func PullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt Pull
 	if err != nil {
 		return PullBundleResult{}, err
 	}
-	into, err = validatePullHeader(ctx, opt, h, &hdr)
+	var srcRef, qTail string
+	into, srcRef, qTail, err = validatePullHeader(ctx, opt, h, &hdr)
 	if err != nil {
 		return PullBundleResult{}, err
 	}
@@ -103,8 +110,10 @@ func PullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt Pull
 		return emptyPullResult(hdr, into), nil
 	}
 
-	qRef := fmt.Sprintf("refs/%s/sessions/%s/%s/%s", brand.Name, h.Name, s.ID, hdr.Repo.Branch)
-	refspec := "+refs/heads/" + hdr.Repo.Branch + ":" + qRef
+	qRef := fmt.Sprintf("refs/%s/sessions/%s/%s/%s", brand.Name, h.Name, s.ID, qTail)
+	prevQSHAs := sessionQuarantineSHAs(ctx, opt.LocalRepo, h.Name, s.ID)
+
+	refspec := "+" + srcRef + ":" + qRef
 	if err := localGitRun(ctx, opt.LocalRepo,
 		"-c", "transfer.fsckObjects=true",
 		"-c", "fetch.fsckObjects=true",
@@ -121,16 +130,23 @@ func PullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt Pull
 	if err != nil {
 		return PullBundleResult{}, err
 	}
-	qSHA, ahead, err := applyPulledBranch(ctx, opt, h, hdr.Repo.Branch, into, qRef)
+	qSHA, ahead, err := applyPulledBranch(ctx, opt, h, hdr.Repo.Branch, into, qRef, prevQSHAs)
 	if err != nil {
 		return PullBundleResult{}, err
+	}
+	commitHead := hdr.CommitHead
+	if commitHead == "" && !hdr.HasDirty {
+		commitHead = qSHA
 	}
 	return PullBundleResult{
 		Branch:        hdr.Repo.Branch,
 		Into:          into,
 		Head:          qSHA,
+		CommitHead:    commitHead,
 		QuarantineRef: qRef,
 		Dirty:         hdr.Repo.Dirty,
+		Commits:       hdr.Commits,
+		HasDirty:      hdr.HasDirty,
 		Ahead:         ahead,
 		Review:        rev,
 	}, nil
@@ -141,36 +157,75 @@ func emptyPullResult(hdr api.PullBundleHeader, into string) PullBundleResult {
 		Branch:     hdr.Repo.Branch,
 		Into:       into,
 		Head:       hdr.Head,
+		CommitHead: hdr.CommitHead,
 		Dirty:      hdr.Repo.Dirty,
+		Commits:    hdr.Commits,
+		HasDirty:   hdr.HasDirty,
 		NothingNew: true,
 	}
 }
 
-func validatePullHeader(ctx context.Context, opt PullBundleOptions, h Host, hdr *api.PullBundleHeader) (string, error) {
+func validatePullHeader(ctx context.Context, opt PullBundleOptions, h Host, hdr *api.PullBundleHeader) (into, srcRef, qTail string, err error) {
 	if hdr.Repo == nil {
-		return "", &UserError{
+		return "", "", "", &UserError{
 			Msg:  "could not read repository details from " + h.Name,
 			Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
 			Code: "protocol",
 		}
 	}
-	if err := validateGitBranchName(ctx, opt.LocalRepo, hdr.Repo.Branch, "protocol", "Check the branch name on "+h.Name+"."); err != nil {
-		return "", err
+	if hdr.BundleRef != "" {
+		if !isValidBundleRef(hdr.BundleRef) {
+			return "", "", "", &UserError{
+				Msg:  fmt.Sprintf("invalid bundle ref %q", CleanLine(hdr.BundleRef)),
+				Hint: "Check the repository on " + h.Name + ".",
+				Code: "protocol",
+			}
+		}
+		srcRef = hdr.BundleRef
+		if hdr.Repo.Branch != "" && hdr.Repo.Branch != "HEAD" {
+			if err := validateGitBranchName(ctx, opt.LocalRepo, hdr.Repo.Branch, "protocol", "Check the branch name on "+h.Name+"."); err == nil {
+				qTail = hdr.Repo.Branch
+			}
+		}
+		if qTail == "" {
+			qTail = "head"
+		}
+	} else {
+		if err := validateGitBranchName(ctx, opt.LocalRepo, hdr.Repo.Branch, "protocol", "Check the branch name on "+h.Name+"."); err != nil {
+			return "", "", "", err
+		}
+		srcRef = "refs/heads/" + hdr.Repo.Branch
+		qTail = hdr.Repo.Branch
 	}
-	into := opt.Into
+
+	into = opt.Into
 	if into == "" {
+		if hdr.Repo.Branch == "" || hdr.Repo.Branch == "HEAD" {
+			return "", "", "", &UserError{
+				Msg:  "the session has no branch checked out (a detached HEAD)",
+				Hint: "Pull into a named branch with --into.",
+				Code: "detached_head",
+			}
+		}
 		into = hdr.Repo.Branch
 	} else if err := validateGitBranchName(ctx, opt.LocalRepo, into, "bad_branch", "Pass a valid git branch name with --into."); err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	if cur, _ := localGitOut(ctx, opt.LocalRepo, "symbolic-ref", "--quiet", "--short", "HEAD"); cur == into {
-		return "", &UserError{
+		return "", "", "", &UserError{
 			Msg:  CleanLine(into) + " is the branch you have checked out here",
 			Hint: "Pull into another branch with --into, or switch branches first.",
 			Code: "branch_checked_out",
 		}
 	}
-	return into, nil
+	return into, srcRef, qTail, nil
+}
+
+func isValidBundleRef(ref string) bool {
+	if !strings.HasPrefix(ref, "refs/") || len(ref) > 256 {
+		return false
+	}
+	return !strings.Contains(ref, "..") && !strings.ContainsAny(ref, " \t\r\n\x00~^:?*[\\")
 }
 
 func validateGitBranchName(ctx context.Context, repoDir, name, code, hint string) error {
@@ -205,9 +260,10 @@ func verifyOrRetryBundle(ctx context.Context, t Transport, h Host, s *Session, o
 	}
 	_ = os.Remove(tmpPath)
 	hdr, newPath, err := fetchBundleStream(ctx, t, h, s, api.PullBundleArgs{
-		Full:     true,
-		MaxBytes: opt.MaxBytes,
-		Repo:     opt.Repo,
+		Full:         true,
+		MaxBytes:     opt.MaxBytes,
+		Repo:         opt.Repo,
+		IncludeDirty: opt.IncludeDirty,
 	})
 	if err != nil {
 		return api.PullBundleHeader{}, "", err
@@ -281,14 +337,17 @@ func confirmPullFlagged(rev review.Result, opt PullBundleOptions) (bool, error) 
 	return opt.ConfirmFlagged(rev)
 }
 
-func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, remoteBranch, into, qRef string) (qSHA, ahead string, err error) {
+func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, remoteBranch, into, qRef string, prevQSHAs map[string]bool) (qSHA, ahead string, err error) {
 	targetRef := "refs/heads/" + into
-	if oldSHA, err := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", targetRef); err == nil && oldSHA != "" && !opt.Force {
-		if err := localGitRun(ctx, opt.LocalRepo, "merge-base", "--is-ancestor", oldSHA, qRef); err != nil {
-			return "", "", &UserError{
-				Msg:  fmt.Sprintf("%s here has commits that %s on %s does not", CleanLine(into), CleanLine(remoteBranch), h.Name),
-				Hint: "Pull into another branch with --into, or replace it with --force.",
-				Code: "branch_diverged",
+	if oldSHA, err := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", targetRef); err == nil && oldSHA != "" {
+		allowReplace := opt.Force || (opt.AllowForceIfLastQuarantine && prevQSHAs[oldSHA])
+		if !allowReplace {
+			if err := localGitRun(ctx, opt.LocalRepo, "merge-base", "--is-ancestor", oldSHA, qRef); err != nil {
+				return "", "", &UserError{
+					Msg:  fmt.Sprintf("%s here has commits that %s on %s does not", CleanLine(into), CleanLine(remoteBranch), h.Name),
+					Hint: "Pull into another branch with --into, or replace it with --force.",
+					Code: "branch_diverged",
+				}
 			}
 		}
 	}
@@ -348,7 +407,7 @@ func fetchBundleStream(ctx context.Context, t Transport, h Host, s *Session, arg
 	if hdr.Error != nil {
 		return api.PullBundleHeader{}, "", pullBundleHostError(h, s.Cwd, hdr.Error.Code, hdr.Error.Message, hdr.Error.Hint)
 	}
-	if hdr.Empty {
+	if hdr.Empty || args.ProbeOnly {
 		return hdr, "", nil
 	}
 	if hdr.Size < 0 || hdr.Size > args.MaxBytes {

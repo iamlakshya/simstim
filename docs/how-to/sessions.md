@@ -13,7 +13,7 @@ simstim run --host my-server codex
 simstim run --new --wall process claude
 ```
 
-Flags for `simstim` (`--host`, `--new`, `--wall`, `--sync`) go before the agent's name. Every word after the name passes to the agent unchanged, and the command exits with the agent's exit code when the agent exits. So `simstim run --help` prints this command's help, and `simstim run claude --help` prints Claude Code's:
+Flags for `simstim` (`--host`, `--new`, `--wall`, `--pull`, `--sync`) go before the agent's name. Every word after the name passes to the agent unchanged, and the command exits with the agent's exit code when the agent exits. So `simstim run --help` prints this command's help, and `simstim run claude --help` prints Claude Code's:
 
 <!-- test: skip (the words after the agent's name are the agent's) -->
 ```sh
@@ -27,6 +27,8 @@ Each `(folder, agent, host)` keeps one session on your laptop (`~/.local/state/s
 The target host comes from `--host <host>`, then `default_host` in `config.toml`, then your only saved host. On macOS with no hosts saved yet, it offers to set up this Mac with `host add --local`.
 
 While attached, listening TCP ports in the session are forwarded to the same ports on `127.0.0.1` and torn down when you detach or exit.
+
+When you detach or the agent exits (without `--sync`), `simstim` offers in one line (`y/N`) to pull the session's commits and uncommitted changes into branch `simstim/<name>` through reviewed `pull`, leaving your laptop working tree untouched until you merge. Use `--pull=auto`, `--pull=ask` or `--pull=never` (or `[sessions] pull` in `config.toml`). Pass `--sync` instead for live two-way sync over the session's SSH path using pinned Mutagen (checked by SHA-256); it warns once that writes land in your laptop folder at once and stops when the session stops ([bring a session's work to your laptop](pull.md#pull-on-detach-or-exit)).
 
 ## Name a session
 

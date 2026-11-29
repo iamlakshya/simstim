@@ -221,12 +221,14 @@ func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manif
 	}
 	base := trustedPullBase(seedHead, req)
 	st, err := sess.Open(ctx, link.KindBundle, guest.BundleHeader{
-		Dir:      "out",
-		Session:  m.ID,
-		WorkDir:  workDir,
-		Base:     base,
-		Full:     req.Full,
-		MaxBytes: maxBytes,
+		Dir:          "out",
+		Session:      m.ID,
+		WorkDir:      workDir,
+		Base:         base,
+		Full:         req.Full,
+		MaxBytes:     maxBytes,
+		IncludeDirty: req.IncludeDirty,
+		ProbeOnly:    req.ProbeOnly,
 	})
 	if err != nil {
 		return "", 0, false, writePullBundleErr(out, host.UserError("session_gone", "could not open guest bundle stream: "+err.Error(), "Check the session status with ls."))
@@ -250,7 +252,7 @@ func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manif
 		}, "git", "bundle pull failed inside the sandbox", "Check the repository in the session.")
 		return "", 0, false, writePullBundleErr(out, cleanErr)
 	}
-	cleanHdr, perr := sanitizeGuestBundleHeader(hdr, maxBytes)
+	cleanHdr, perr := sanitizeGuestBundleHeader(hdr, maxBytes, req.ProbeOnly)
 	if perr != nil {
 		return "", 0, false, writePullBundleErr(out, perr)
 	}
@@ -261,8 +263,8 @@ func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manif
 	if _, err := out.Write(append(b, '\n')); err != nil {
 		return "", 0, false, fmt.Errorf("write bundle header: %w", err)
 	}
-	if cleanHdr.Empty {
-		return cleanHdr.Head, 0, true, nil
+	if cleanHdr.Empty || req.ProbeOnly {
+		return cleanHdr.Head, 0, cleanHdr.Empty, nil
 	}
 	n, err := io.Copy(out, io.LimitReader(br, cleanHdr.Size))
 	if err != nil {
@@ -287,7 +289,7 @@ func trustedPullBase(seedHead string, req api.PullBundleArgs) string {
 	return ""
 }
 
-func sanitizeGuestBundleHeader(hdr api.PullBundleHeader, maxBytes int64) (api.PullBundleHeader, *proto.Error) {
+func sanitizeGuestBundleHeader(hdr api.PullBundleHeader, maxBytes int64, probeOnly bool) (api.PullBundleHeader, *proto.Error) {
 	if hdr.Repo == nil {
 		return api.PullBundleHeader{}, &proto.Error{
 			Code:    "protocol",
@@ -302,10 +304,22 @@ func sanitizeGuestBundleHeader(hdr api.PullBundleHeader, maxBytes int64) (api.Pu
 			Hint:    "Check the repository in the session.",
 		}
 	}
-	dirty := hdr.Repo.Dirty
-	if dirty < 0 {
-		dirty = 0
+	if hdr.CommitHead != "" && !isValidGitOID(hdr.CommitHead) {
+		return api.PullBundleHeader{}, &proto.Error{
+			Code:    "protocol",
+			Message: "guest sent an invalid commit head ID",
+			Hint:    "Check the repository in the session.",
+		}
 	}
+	if hdr.BundleRef != "" && !isSafeBundleRef(hdr.BundleRef) {
+		return api.PullBundleHeader{}, &proto.Error{
+			Code:    "protocol",
+			Message: "guest sent an invalid bundle ref",
+			Hint:    "Check the repository in the session.",
+		}
+	}
+	dirty := max(hdr.Repo.Dirty, 0)
+	commits := max(hdr.Commits, 0)
 	out := api.PullBundleHeader{
 		Repo: &api.RepoInfo{
 			Root:   api.CleanText(hdr.Repo.Root, 512),
@@ -313,11 +327,15 @@ func sanitizeGuestBundleHeader(hdr api.PullBundleHeader, maxBytes int64) (api.Pu
 			Branch: api.CleanText(hdr.Repo.Branch, 256),
 			Dirty:  dirty,
 		},
-		Head:  hdr.Head,
-		Full:  hdr.Full,
-		Empty: hdr.Empty,
+		Head:       hdr.Head,
+		CommitHead: hdr.CommitHead,
+		BundleRef:  hdr.BundleRef,
+		Commits:    commits,
+		HasDirty:   hdr.HasDirty,
+		Full:       hdr.Full,
+		Empty:      hdr.Empty,
 	}
-	if hdr.Empty {
+	if hdr.Empty || probeOnly {
 		return out, nil
 	}
 	if hdr.Size <= 0 {
@@ -336,6 +354,16 @@ func sanitizeGuestBundleHeader(hdr api.PullBundleHeader, maxBytes int64) (api.Pu
 	}
 	out.Size = hdr.Size
 	return out, nil
+}
+
+func isSafeBundleRef(ref string) bool {
+	if !strings.HasPrefix(ref, "refs/") || len(ref) > 256 {
+		return false
+	}
+	if strings.Contains(ref, "..") || strings.ContainsAny(ref, " \t\r\n\x00~^:?*[\\") {
+		return false
+	}
+	return true
 }
 
 func readBoundedLine(r *bufio.Reader, limit int) ([]byte, error) {

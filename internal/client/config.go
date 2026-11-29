@@ -96,6 +96,11 @@ type Settings struct {
 		// size above its limit for all sessions together to that limit.
 		// `new --memory-max` sets it for one session.
 		MemoryMax string `toml:"memory_max"`
+		// Pull sets what happens on detach or exit of `run` when `--sync` is
+		// not on: "ask" (prompt y/N, the default), "auto" (pull straight into
+		// the session branch) or "never". `run --pull` overrides it for one
+		// run.
+		Pull string `toml:"pull"`
 	} `toml:"sessions"`
 	// Sandbox holds defaults for walled sessions: wall level, paste types, sizes,
 	// environment variables, files copied from this laptop and repository seeds.
@@ -277,6 +282,7 @@ func DefaultSettings() Settings {
 	}
 	s.Attach.Scrollback = "keep"
 	s.Sessions.MemoryMax = "auto"
+	s.Sessions.Pull = api.PullModeAsk
 	s.Sandbox.Wall = "auto"
 	s.Sandbox.Preset = api.DefaultSandboxPreset
 	s.Sandbox.Paste = "images-and-pdf"

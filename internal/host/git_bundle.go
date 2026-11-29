@@ -1,6 +1,8 @@
 package host
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,12 +15,15 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
 // DefaultPullMaxBytes is the default cap for a git bundle created by pull
 // (512 MiB, spec 6.10).
 const DefaultPullMaxBytes int64 = api.DefaultPullMaxBytes
+
+const hostEmptyTreeOID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 // WalledPullBundle streams a git bundle for a walled session strictly from
 // inside its sandbox via the supervisor (isolation spec 6.10, 7.1). Wired by
@@ -27,26 +32,32 @@ const DefaultPullMaxBytes int64 = api.DefaultPullMaxBytes
 var WalledPullBundle func(m *Manifest, req api.PullBundleArgs, out io.Writer) error
 
 type bundleCreateArgs struct {
-	Dir      string `json:"dir"`
-	Branch   string `json:"branch"`
-	Base     string `json:"base,omitempty"`
-	Full     bool   `json:"full,omitempty"`
-	MaxBytes int64  `json:"max_bytes,omitempty"`
+	Dir          string `json:"dir"`
+	Branch       string `json:"branch"`
+	Base         string `json:"base,omitempty"`
+	Full         bool   `json:"full,omitempty"`
+	MaxBytes     int64  `json:"max_bytes,omitempty"`
+	IncludeDirty bool   `json:"include_dirty,omitempty"`
+	ProbeOnly    bool   `json:"probe_only,omitempty"`
 }
 
 type bundleCreateResult struct {
-	Path  string `json:"path,omitempty"`
-	Head  string `json:"head,omitempty"`
-	Full  bool   `json:"full,omitempty"`
-	Size  int64  `json:"size,omitempty"`
-	Empty bool   `json:"empty,omitempty"`
+	Path       string `json:"path,omitempty"`
+	Head       string `json:"head,omitempty"`
+	CommitHead string `json:"commit_head,omitempty"`
+	BundleRef  string `json:"bundle_ref,omitempty"`
+	Commits    int    `json:"commits,omitempty"`
+	HasDirty   bool   `json:"has_dirty,omitempty"`
+	Full       bool   `json:"full,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	Empty      bool   `json:"empty,omitempty"`
 }
 
 // bundleCreate runs inside git-op (with gitSafe: hooks and fsmonitor off, git
-// 2.54 version gate, systemd scope and timeout) to pack branch into a temporary
-// git bundle file under the session cache folder.
+// 2.54 version gate, systemd scope and timeout) to pack branch (plus optional
+// uncommitted snapshot when IncludeDirty is set) into a temporary git bundle.
 func bundleCreate(a *bundleCreateArgs) (*bundleCreateResult, error) {
-	if a == nil || a.Dir == "" || a.Branch == "" {
+	if a == nil || a.Dir == "" || (!a.IncludeDirty && a.Branch == "") {
 		return nil, UserError("bad_request", "bundle.create needs dir and branch", "Update the client.")
 	}
 	if a.Base != "" && !isValidGitOID(a.Base) {
@@ -58,6 +69,9 @@ func bundleCreate(a *bundleCreateArgs) (*bundleCreateResult, error) {
 	if err := gitVersionGate(); err != nil {
 		return nil, err
 	}
+	if a.IncludeDirty {
+		return bundleCreateWithDirty(a)
+	}
 	if _, err := git(a.Dir, "check-ref-format", "--branch", a.Branch); err != nil {
 		return nil, UserError("bad_request", "invalid branch name", "Check the branch in the session.")
 	}
@@ -66,27 +80,161 @@ func bundleCreate(a *bundleCreateArgs) (*bundleCreateResult, error) {
 	if err != nil {
 		return nil, asUserError(err, "git", "Check the branch in the session.")
 	}
-	maxBytes := a.MaxBytes
+	commits, isAnc := hostCommitsAhead(a.Dir, a.Base, head)
+	if a.ProbeOnly {
+		empty := a.Base != "" && (a.Base == head || (isAnc && commits == 0))
+		return &bundleCreateResult{Head: head, CommitHead: head, Commits: commits, Empty: empty}, nil
+	}
+	full := a.Full || a.Base == "" || !isAnc
+	if !full && (a.Base == head || commits == 0) {
+		return &bundleCreateResult{Head: head, CommitHead: head, Empty: true}, nil
+	}
+	return writeHostBundleFile(a.Dir, ref, "", head, head, a.Base, commits, false, full, a.MaxBytes)
+}
+
+func bundleCreateWithDirty(a *bundleCreateArgs) (*bundleCreateResult, error) {
+	head, headErr := git(a.Dir, "rev-parse", "--verify", "HEAD")
+	unborn := headErr != nil
+	commits, isAnc := hostCommitsAhead(a.Dir, a.Base, head)
+
+	if a.ProbeOnly {
+		statusOut, _ := git(a.Dir, "status", "--porcelain")
+		hasDirty := strings.TrimSpace(statusOut) != ""
+		empty := (!hasDirty) && (unborn || (a.Base != "" && (a.Base == head || (isAnc && commits == 0))))
+		return &bundleCreateResult{
+			Head:       head,
+			CommitHead: head,
+			Commits:    commits,
+			HasDirty:   hasDirty,
+			Empty:      empty,
+		}, nil
+	}
+
+	targetOID, hasDirty, err := hostSnapshotDirtyTree(a.Dir, head, unborn)
+	if err != nil {
+		return nil, asUserError(err, "git", "Check the repository on the host with git status.")
+	}
+	if targetOID == "" {
+		return &bundleCreateResult{Head: head, CommitHead: head, Empty: true}, nil
+	}
+	if !hasDirty && !a.Full && a.Base != "" && (a.Base == head || (isAnc && commits == 0)) {
+		return &bundleCreateResult{Head: head, CommitHead: head, Empty: true}, nil
+	}
+
+	if !hasDirty && !unborn && a.Branch != "" && a.Branch != "HEAD" {
+		full := a.Full || a.Base == "" || !isAnc
+		return writeHostBundleFile(a.Dir, "refs/heads/"+a.Branch, "", head, head, a.Base, commits, false, full, a.MaxBytes)
+	}
+
+	snapRef := "refs/" + brand.Name + "/pull-snap-" + hostRandHex8()
+	if _, err := git(a.Dir, "update-ref", snapRef, targetOID); err != nil {
+		return nil, asUserError(err, "git", "Check the repository on the host with git status.")
+	}
+	defer func() {
+		_, _ = git(a.Dir, "update-ref", "-d", snapRef)
+	}()
+	full := a.Full || a.Base == "" || unborn || !isAnc
+	return writeHostBundleFile(a.Dir, snapRef, snapRef, targetOID, head, a.Base, commits, hasDirty, full, a.MaxBytes)
+}
+
+func hostSnapshotDirtyTree(dir, head string, unborn bool) (oid string, hasDirty bool, err error) {
+	tmpDir := filepath.Join(paths.RuntimeDir(), "bundles")
+	if err := paths.EnsurePrivateDir(tmpDir); err != nil {
+		return "", false, err
+	}
+	tmpIdx := filepath.Join(tmpDir, "idx-"+hostRandHex8())
+	_ = os.Remove(tmpIdx)
+	defer os.Remove(tmpIdx)
+
+	idxEnv := []string{"GIT_INDEX_FILE=" + tmpIdx}
+	if !unborn {
+		if _, err := gitWithEnv(dir, idxEnv, "read-tree", "HEAD"); err != nil {
+			return "", false, err
+		}
+	}
+	if _, err := gitWithEnv(dir, idxEnv, "add", "-A"); err != nil {
+		return "", false, err
+	}
+	treeOID, err := gitWithEnv(dir, idxEnv, "write-tree")
+	if err != nil {
+		return "", false, err
+	}
+	if unborn {
+		if treeOID == hostEmptyTreeOID {
+			return "", false, nil
+		}
+		snap, err := hostCommitSnapshotTree(dir, treeOID, "")
+		return snap, true, err
+	}
+	headTree, err := git(dir, "rev-parse", "--verify", "HEAD^{tree}")
+	if err != nil {
+		return "", false, err
+	}
+	if treeOID == headTree {
+		return head, false, nil
+	}
+	snap, err := hostCommitSnapshotTree(dir, treeOID, head)
+	return snap, true, err
+}
+
+func hostCommitSnapshotTree(dir, treeOID, parentOID string) (string, error) {
+	name, _ := git(dir, "config", "user.name")
+	if name == "" {
+		name = brand.DisplayName
+	}
+	email, _ := git(dir, "config", "user.email")
+	if email == "" {
+		email = "session@localhost"
+	}
+	cenv := []string{
+		"GIT_AUTHOR_NAME=" + name,
+		"GIT_AUTHOR_EMAIL=" + email,
+		"GIT_COMMITTER_NAME=" + name,
+		"GIT_COMMITTER_EMAIL=" + email,
+	}
+	args := []string{"commit-tree", treeOID}
+	if parentOID != "" {
+		args = append(args, "-p", parentOID)
+	}
+	args = append(args, "-m", "Uncommitted session changes")
+	return gitWithEnv(dir, cenv, args...)
+}
+
+func hostCommitsAhead(dir, base, head string) (commits int, isAnc bool) {
+	if head == "" {
+		return 0, false
+	}
+	if base == "" {
+		cnt, err := git(dir, "rev-list", "--count", head)
+		if err != nil {
+			return 0, false
+		}
+		n, _ := strconv.Atoi(strings.TrimSpace(cnt))
+		return n, false
+	}
+	if base == head {
+		return 0, true
+	}
+	if _, err := git(dir, "merge-base", "--is-ancestor", base, head); err != nil {
+		cnt, cerr := git(dir, "rev-list", "--count", head)
+		if cerr != nil {
+			return 0, false
+		}
+		n, _ := strconv.Atoi(strings.TrimSpace(cnt))
+		return n, false
+	}
+	cnt, err := git(dir, "rev-list", "--count", base+".."+head)
+	if err != nil {
+		return 0, true
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(cnt))
+	return n, true
+}
+
+func writeHostBundleFile(dir, ref, bundleRef, head, commitHead, base string, commits int, hasDirty, full bool, maxBytes int64) (*bundleCreateResult, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultPullMaxBytes
 	}
-
-	full := a.Full || a.Base == ""
-	if !full {
-		if a.Base == head {
-			return &bundleCreateResult{Head: head, Empty: true}, nil
-		}
-		// Only make an incremental bundle if base exists as an ancestor here.
-		if _, err := git(a.Dir, "merge-base", "--is-ancestor", a.Base, ref); err == nil {
-			cnt, cerr := git(a.Dir, "rev-list", "--count", a.Base+".."+ref)
-			if cerr == nil && strings.TrimSpace(cnt) == "0" {
-				return &bundleCreateResult{Head: head, Empty: true}, nil
-			}
-		} else {
-			full = true
-		}
-	}
-
 	tmpDir := filepath.Join(paths.RuntimeDir(), "bundles")
 	if err := paths.EnsurePrivateDir(tmpDir); err != nil {
 		return nil, err
@@ -100,9 +248,9 @@ func bundleCreate(a *bundleCreateArgs) (*bundleCreateResult, error) {
 
 	args := []string{"bundle", "create", tmpPath, ref}
 	if !full {
-		args = append(args, "^"+a.Base)
+		args = append(args, "^"+base)
 	}
-	if _, err := git(a.Dir, args...); err != nil {
+	if _, err := git(dir, args...); err != nil {
 		_ = os.Remove(tmpPath)
 		return nil, asUserError(err, "git", "Check the repository on the host with git status.")
 	}
@@ -118,11 +266,21 @@ func bundleCreate(a *bundleCreateArgs) (*bundleCreateResult, error) {
 			"Push the branch to a shared remote, or raise the pull limit.")
 	}
 	return &bundleCreateResult{
-		Path: tmpPath,
-		Head: head,
-		Full: full,
-		Size: st.Size(),
+		Path:       tmpPath,
+		Head:       head,
+		CommitHead: commitHead,
+		BundleRef:  bundleRef,
+		Commits:    commits,
+		HasDirty:   hasDirty,
+		Full:       full,
+		Size:       st.Size(),
 	}, nil
+}
+
+func hostRandHex8() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // RunPullBundle streams a git bundle of session id's repository to out after a
@@ -173,16 +331,18 @@ func RunPullBundle(id string, in io.Reader, out io.Writer) error {
 	if infoAns.Repo == nil {
 		return writeErr(UserError("git", "could not inspect the repository", gitOpHint))
 	}
-	if infoAns.Repo.Branch == "HEAD" {
+	if infoAns.Repo.Branch == "HEAD" && !req.IncludeDirty {
 		return writeErr(UserError("detached_head", m.Name+" has no branch checked out (a detached HEAD)", "Create a branch in the session, then pull again."))
 	}
 	bAns, err := gitOp(gitOpBundleCreate, gitOpRequest{
 		Bundle: &bundleCreateArgs{
-			Dir:      infoAns.Repo.Root,
-			Branch:   infoAns.Repo.Branch,
-			Base:     req.Base,
-			Full:     req.Full,
-			MaxBytes: req.MaxBytes,
+			Dir:          infoAns.Repo.Root,
+			Branch:       infoAns.Repo.Branch,
+			Base:         req.Base,
+			Full:         req.Full,
+			MaxBytes:     req.MaxBytes,
+			IncludeDirty: req.IncludeDirty,
+			ProbeOnly:    req.ProbeOnly,
 		},
 	})
 	if err != nil {
@@ -195,11 +355,15 @@ func RunPullBundle(id string, in io.Reader, out io.Writer) error {
 		defer os.Remove(bAns.Bundle.Path)
 	}
 	hdr := api.PullBundleHeader{
-		Repo:  infoAns.Repo,
-		Head:  bAns.Bundle.Head,
-		Full:  bAns.Bundle.Full,
-		Size:  bAns.Bundle.Size,
-		Empty: bAns.Bundle.Empty,
+		Repo:       infoAns.Repo,
+		Head:       bAns.Bundle.Head,
+		CommitHead: bAns.Bundle.CommitHead,
+		BundleRef:  bAns.Bundle.BundleRef,
+		Commits:    bAns.Bundle.Commits,
+		HasDirty:   bAns.Bundle.HasDirty,
+		Full:       bAns.Bundle.Full,
+		Size:       bAns.Bundle.Size,
+		Empty:      bAns.Bundle.Empty,
 	}
 	b, err := json.Marshal(hdr)
 	if err != nil {
@@ -208,7 +372,7 @@ func RunPullBundle(id string, in io.Reader, out io.Writer) error {
 	if _, err := out.Write(append(b, '\n')); err != nil {
 		return fmt.Errorf("write pull-bundle header: %w", err)
 	}
-	if hdr.Empty || bAns.Bundle.Path == "" {
+	if hdr.Empty || req.ProbeOnly || bAns.Bundle.Path == "" {
 		return nil
 	}
 	f, err := os.Open(bAns.Bundle.Path)

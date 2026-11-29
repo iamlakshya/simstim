@@ -29,6 +29,7 @@ simstim run claude -p "explain this repository"
 | --- | --- |
 | `--host <host>` | run on this saved host (default: default_host, the only host, or this Mac) |
 | `--new` | start a new session for this folder instead of attaching to its session |
+| `--pull <mode>` | pull changes into simstim/&lt;name&gt; on detach or exit (mode: ask, auto or never) |
 | `--sync` | keep this folder in live two-way sync while attached |
 | `--wall <level>` | sandbox wall level: auto, process, gvisor, microvm or none |
 

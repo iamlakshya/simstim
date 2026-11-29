@@ -58,6 +58,7 @@ type localAttachOutcome struct {
 	Session     client.Session
 	LaptopDir   string
 	Agent       agents.Agent
+	PullMode    string
 	SyncEnabled bool
 	Detached    bool
 	Ended       bool
@@ -78,13 +79,10 @@ type localSessionHooks struct {
 
 	// StartSync starts live two-way sync between laptopDir and the session
 	// workspace while attached when --sync is passed.
-	// TODO(T0193): start Mutagen sync over SSH and return a handle whose Stop
-	// flushes and tears down the sync cleanly on detach or exit.
 	StartSync func(ctx context.Context, cmd *cobra.Command, h client.Host, s client.Session, laptopDir string) (localSyncHandle, error)
 
-	// PostAttach runs after detach or agent exit.
-	// TODO(T0193): offer to pull commits to <brand>/<name> (y/N, or auto with
-	// --pull) when --sync was not active.
+	// PostAttach runs after detach or agent exit to offer a reviewed pull to
+	// <brand>/<name> when --sync was not active.
 	PostAttach func(ctx context.Context, cmd *cobra.Command, out localAttachOutcome) error
 }
 
@@ -183,15 +181,14 @@ func applyPreparedP114Sizing(a *client.NewArgs, prep *preparedNewP114) {
 	}
 }
 
-// defaultStartLocalSync is a placeholder until T0193 wires Mutagen live sync.
-func defaultStartLocalSync(_ context.Context, cmd *cobra.Command, _ client.Host, _ client.Session, _ string) (localSyncHandle, error) {
-	// TODO(T0193): start Mutagen two-way sync over SSH for --sync.
-	note(cmd, "sync_unwired", "Live --sync is not enabled yet; continuing without live file sync.")
-	return nil, nil
+// defaultStartLocalSync starts pinned Mutagen live two-way sync over ssh-proxy
+// when `<brand> <agent> --sync` attaches (decision 0061).
+func defaultStartLocalSync(ctx context.Context, cmd *cobra.Command, h client.Host, s client.Session, laptopDir string) (localSyncHandle, error) {
+	return startLocalMutagenSync(ctx, cmd, h, s, laptopDir)
 }
 
-// defaultPostLocalAttach is a placeholder until T0193 wires pull-on-exit.
-func defaultPostLocalAttach(_ context.Context, _ *cobra.Command, _ localAttachOutcome) error {
-	// TODO(T0193): offer pull to <brand>/<name> on detach or exit.
-	return nil
+// defaultPostLocalAttach offers a reviewed pull of commits and uncommitted work
+// into `<brand>/<name>` on detach or exit when `--sync` was not active.
+func defaultPostLocalAttach(ctx context.Context, cmd *cobra.Command, out localAttachOutcome) error {
+	return offerPullOnDetach(ctx, cmd, out)
 }

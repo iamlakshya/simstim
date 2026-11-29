@@ -18,15 +18,15 @@ import (
 
 func pullCmd() *cobra.Command {
 	var into, repo string
-	var force, allowFlagged bool
+	var force, allowFlagged, includeDirty bool
 	cmd := &cobra.Command{
 		Use:   "pull <host>/<session>",
 		Short: "Bring a session's branch into the git repository you are in",
 		Long: "Fetches the branch that the session's folder has checked out, as a git bundle verified into a quarantine ref,\n" +
 			"reviews flagged files, and updates a branch of the current repository: the same name, or --into.\n" +
 			"It changes neither working tree and works over any host transport. Use --repo when a session holds\n" +
-			"more than one repository.",
-		Example: "  " + brand.Name + " pull my-vps/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --into review/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --repo api",
+			"more than one repository, and --include-dirty to snapshot uncommitted files on top.",
+		Example: "  " + brand.Name + " pull my-vps/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --into review/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --include-dirty --into " + brand.Name + "/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --repo api",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := gitHere(cmd.Context(), "rev-parse", "--show-toplevel"); err != nil {
@@ -34,7 +34,14 @@ func pullCmd() *cobra.Command {
 			}
 			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
 				if conn.HasFeature(api.FeaturePullBundle) {
-					return pullBundle(cmd, ctx, h, conn, s, into, repo, force, allowFlagged)
+					return pullBundle(cmd, ctx, h, conn, s, into, repo, force, allowFlagged, includeDirty)
+				}
+				if includeDirty {
+					return &client.UserError{
+						Msg:  "the helper on " + h.Name + " is too old for --include-dirty",
+						Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
+						Code: "helper_old",
+					}
 				}
 				return pull(ctx, h, s, into, force)
 			})
@@ -44,10 +51,11 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().StringVar(&repo, "repo", "", "the repository base name to pull when the session holds more than one")
 	addForce(cmd, &force, "move the local branch even when the fetch is not a fast-forward")
 	cmd.Flags().BoolVar(&allowFlagged, "allow-flagged", false, "update the branch even when the diff touches flagged files")
+	cmd.Flags().BoolVar(&includeDirty, "include-dirty", false, "include uncommitted and untracked files as a snapshot commit on top of the session's HEAD")
 	return cmd
 }
 
-func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged bool) error {
+func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty bool) error {
 	settings := client.LoadSettings()
 	maxBytes, _, err := client.CheckPullMax(settings.Sandbox.PullMax)
 	if err != nil {
@@ -70,6 +78,7 @@ func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *cl
 		Repo:           repo,
 		Force:          force,
 		AllowFlagged:   allowFlagged,
+		IncludeDirty:   includeDirty,
 		MaxBytes:       maxBytes,
 		Secrets:        secrets,
 		ConfirmFlagged: confirm,
@@ -79,20 +88,27 @@ func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *cl
 	}
 	if res.NothingNew {
 		fmt.Fprintf(os.Stderr, "Nothing new on %s from %s on %s.\n", client.CleanLine(res.Branch), client.CleanLine(s.Name), h.Name)
-		if res.Dirty > 0 {
+		if res.Dirty > 0 && !includeDirty {
 			fmt.Fprintf(os.Stderr, "The session has %d files with uncommitted changes; they stay on the host until they are committed there.\n", res.Dirty)
 		}
 		return nil
 	}
-	if conn != nil && res.Head != "" {
-		_ = conn.RecordPulled(ctx, s.ID, []string{res.Head})
+	recordHead := res.CommitHead
+	if recordHead == "" && !res.HasDirty {
+		recordHead = res.Head
+	}
+	if conn != nil && recordHead != "" {
+		_ = conn.RecordPulled(ctx, s.ID, []string{recordHead})
 	}
 	fmt.Fprintf(os.Stderr, "Fetched %s from %s on %s into %s", client.CleanLine(res.Branch), client.CleanLine(s.Name), h.Name, client.CleanLine(res.Into))
 	if res.Ahead != "" && res.Ahead != "0" {
 		fmt.Fprintf(os.Stderr, ": %s commits that your current branch does not have", res.Ahead)
 	}
+	if res.HasDirty {
+		fmt.Fprintf(os.Stderr, " (including uncommitted changes)")
+	}
 	fmt.Fprintln(os.Stderr, ".")
-	if res.Dirty > 0 {
+	if res.Dirty > 0 && !res.HasDirty {
 		fmt.Fprintf(os.Stderr, "The session has %d files with uncommitted changes; they stay on the host until they are committed there.\n", res.Dirty)
 	}
 	return nil

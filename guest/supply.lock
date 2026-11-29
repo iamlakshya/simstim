@@ -33,6 +33,14 @@ commit = "f9cbda4d235b345340bf461e4aaba8c89e841d8d"
 watch = "github"
 tag = "{version}"
 
+[[pin]]
+name = "mutagen"
+repo = "mutagen-io/mutagen"
+ref = "v0.18.1"
+commit = "a225ae50aee3d7ebb59139203cb84e8a6a3ff4bf"
+watch = "github"
+tag = "v{version}"
+
 [kernel]
 source = "kata-containers"
 kata_version = "4.4.0"

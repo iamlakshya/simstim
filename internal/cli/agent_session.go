@@ -172,7 +172,7 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 	return s, nil
 }
 
-func attachAgentSession(cmd *cobra.Command, h client.Host, s client.Session, a agents.Agent, laptopDir string, syncOn, rememberOnDetach bool) error {
+func attachAgentSession(cmd *cobra.Command, h client.Host, s client.Session, a agents.Agent, laptopDir, pullMode string, syncOn, rememberOnDetach bool) error {
 	hooks := activeLocalHooks
 	var syncHandle localSyncHandle
 	if syncOn {
@@ -217,6 +217,7 @@ func attachAgentSession(cmd *cobra.Command, h client.Host, s client.Session, a a
 			Session:     s,
 			LaptopDir:   laptopDir,
 			Agent:       a,
+			PullMode:    pullMode,
 			SyncEnabled: syncOn,
 			Detached:    res.Detached,
 			Ended:       res.Ended != nil,

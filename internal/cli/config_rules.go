@@ -226,6 +226,13 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 			addBad(ins.Pos("sessions", "memory_max"), "sessions.memory_max: "+err.Error(), nil)
 		}
 	}
+	if v := s.Sessions.Pull; v != "" {
+		if _, err := api.ParsePullMode(v); err != nil {
+			addBad(ins.Pos("sessions", "pull"),
+				fmt.Sprintf(`sessions.pull must be "ask", "auto" or "never", not %q`, v),
+				suggestFromStrings(v, []string{api.PullModeAsk, api.PullModeAuto, api.PullModeNever}))
+		}
+	}
 	out = append(out, validatePackageSettings(abbrev, s, ins)...)
 	out = append(out, validateSandboxCaches(abbrev, s.Sandbox.Caches, ins.Pos("sandbox", "caches"), "sandbox.caches")...)
 	out = append(out, validateKeymap(abbrev, s.Keymap, ins)...)

@@ -26,6 +26,10 @@ func stopCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				stopSessionSync(ctx, h.Name, s.ID)
+				for _, ss := range res.Sessions {
+					stopSessionSync(ctx, h.Name, ss.ID)
+				}
 				if asJSON {
 					obj := sessionObject(h.Name, res.Session)
 					if len(res.Sessions) > 1 {

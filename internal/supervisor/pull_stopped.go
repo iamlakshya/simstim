@@ -12,6 +12,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/gvisor"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
@@ -36,7 +38,11 @@ func pullFromStoppedSandbox(m *host.Manifest, req api.PullBundleArgs, out io.Wri
 		return writePullBundleErr(out, err)
 	}
 
-	bootCtx, bootCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	bootTimeout := 20 * time.Second
+	if isMicroVMDriver(m.Wall.Driver) {
+		bootTimeout = chv.DefaultBootTimeout
+	}
+	bootCtx, bootCancel := context.WithTimeout(context.Background(), bootTimeout)
 	conn, err := sb.Start(bootCtx)
 	bootCancel()
 	if err != nil {
@@ -88,6 +94,8 @@ func buildBundleSandbox(m *host.Manifest, tmpDir string) (Sandbox, error) {
 		return newBundleProcessSandbox(m, exe)
 	case "gvisor":
 		return newBundleGVisorSandbox(m, exe, tmpDir)
+	case chv.DriverName, firecracker.DriverName:
+		return NewMicroVMSandbox(m.ID, exe, m)
 	case "plain":
 		return NewPlainSandbox(m.ID, exe, filepath.Join(tmpDir, "guest")), nil
 	default:
