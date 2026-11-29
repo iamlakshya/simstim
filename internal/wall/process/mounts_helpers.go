@@ -139,6 +139,9 @@ func appendWritableMounts(args []string, spec Spec, guestRun, guestHome string, 
 		"--tmpfs", "/run",
 		"--perms", "0700", "--dir", guestRun,
 	)
+	if spec.SeedStageHost != "" {
+		args = append(args, "--ro-bind", spec.SeedStageHost, guestRun+"/seed-stage")
+	}
 
 	homeTopInRootfs := rootfsHasTopDir(spec.Rootfs, homeTop, fsOps)
 	homeParentTmpfs := !homeInTmp && !varOverlay && homeTopInRootfs && (guestHome != GuestHome || (!wsInsideHome && !wsInTmp && wsTop == homeTop))

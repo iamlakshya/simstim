@@ -38,6 +38,7 @@ type Spec struct {
 	StateDirs      []string `json:"state_dirs,omitempty"`
 	CacheHost      string   `json:"cache_host,omitempty"`
 	CacheDirs      []string `json:"cache_dirs,omitempty"`
+	SeedStageHost  string   `json:"seed_stage_host,omitempty"`
 	ExtraRO        []Mount  `json:"extra_ro,omitempty"`
 	ExtraRW        []Mount  `json:"extra_rw,omitempty"`
 	GuestPATH      string   `json:"guest_path,omitempty"`
@@ -293,6 +294,9 @@ func validateSpec(spec Spec, fsOps bundleFS) error {
 	if len(spec.CacheDirs) > 0 && !filepath.IsAbs(spec.CacheHost) {
 		return errors.New("gvisor wall: cache folder must be an absolute path when cache dirs are set. Try: check session cache paths")
 	}
+	if err := validateSeedStageHost(spec.SeedStageHost, hostHome); err != nil {
+		return err
+	}
 	for _, m := range append(slices.Clone(spec.ExtraRO), spec.ExtraRW...) {
 		if !filepath.IsAbs(m.Source) || !filepath.IsAbs(m.Dest) {
 			return fmt.Errorf("gvisor wall: mount %q -> %q must use absolute paths. Try: use full paths", m.Source, m.Dest)
@@ -410,6 +414,7 @@ func appendWritableMounts(mounts []ociMount, spec Spec, guestRun, guestHome stri
 		ociMount{Destination: guestRun, Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=0700", uidOpt, gidOpt}},
 		ociMount{Destination: guestHome, Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=0700", uidOpt, gidOpt}},
 	)
+	mounts = appendSeedStageMount(mounts, spec.SeedStageHost, guestRun)
 	mounted := map[string]bool{}
 	statePaths = make([]string, 0, len(spec.StateDirs))
 	var subMounts []ociMount

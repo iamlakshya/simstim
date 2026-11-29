@@ -77,9 +77,13 @@ func isMicroVM(m *Manifest) bool {
 }
 
 // waitStartTimeout returns how long New or startAgain waits for the agent to
-// report started after the supervisor socket opens. Microvm cold boots take
-// longer than process walls (spec 20.3: 60s boot timeout).
+// report started after the supervisor socket opens. Microvm cold boots and
+// first-boot guest-side repository seeding take longer than plain process
+// starts (spec 20.3: 60s boot timeout).
 func waitStartTimeout(m *Manifest) time.Duration {
+	if m != nil && HasGuestSeedStage(m.ID) {
+		return 2 * time.Minute
+	}
 	if isMicroVM(m) {
 		return chv.DefaultBootTimeout
 	}

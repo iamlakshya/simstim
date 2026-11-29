@@ -309,6 +309,9 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 	if s.m != nil && s.m.Wall != nil && isMicroVMDriver(s.m.Wall.Driver) {
 		bootTimeout = chv.DefaultBootTimeout
 	}
+	if host.HasGuestSeedStage(s.id) && bootTimeout < 2*time.Minute {
+		bootTimeout = 2 * time.Minute
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), bootTimeout)
 	defer cancel()
 
@@ -370,6 +373,7 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 		return errors.New("guest start reply did not include an agent PID")
 	}
 	s.finishStart(sr, restored)
+	host.RemoveGuestSeedStage(s.id)
 	s.logBootTimings(t0, tSB, tCtl)
 	return nil
 }

@@ -82,6 +82,10 @@ func NewProcessSandbox(id, helperExe string, m *host.Manifest) Sandbox {
 	if len(keepFiles) > 0 {
 		keepHost = filepath.Join(paths.SessionStateDir(id), "_keep")
 	}
+	var seedStageHost string
+	if host.HasGuestSeedStage(id) {
+		seedStageHost = host.GuestSeedStageDir(id)
+	}
 	return &processSandbox{
 		inner: process.NewSandbox(process.Spec{
 			SessionID:      id,
@@ -96,6 +100,7 @@ func NewProcessSandbox(id, helperExe string, m *host.Manifest) Sandbox {
 			CacheDirs:      cacheDirs,
 			KeepHost:       keepHost,
 			KeepFiles:      keepFiles,
+			SeedStageHost:  seedStageHost,
 			ExtraRO:        extraRO,
 			ExtraRW:        extraRW,
 			GuestPATH:      envPath(m.Env),

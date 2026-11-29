@@ -57,6 +57,10 @@ func NewGVisorSandbox(id, helperExe string, m *host.Manifest) Sandbox {
 			extraRW = append(extraRW, gvisor.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: false})
 		}
 	}
+	var seedStageHost string
+	if host.HasGuestSeedStage(id) {
+		seedStageHost = host.GuestSeedStageDir(id)
+	}
 	return &gvisorSandbox{
 		inner: gvisor.NewSandbox(gvisor.Spec{
 			SessionID:      id,
@@ -70,6 +74,7 @@ func NewGVisorSandbox(id, helperExe string, m *host.Manifest) Sandbox {
 			StateDirs:      stateDirs,
 			CacheHost:      paths.SessionCachesDir(id),
 			CacheDirs:      cacheDirs,
+			SeedStageHost:  seedStageHost,
 			ExtraRO:        extraRO,
 			ExtraRW:        extraRW,
 			GuestPATH:      envPath(m.Env),

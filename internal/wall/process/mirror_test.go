@@ -115,6 +115,39 @@ func TestBuildPlanMirroredNestedWorkspaceAndHome(t *testing.T) {
 	if findArgPair(linuxPlan.Args, "--tmpfs", "/home") < 0 || findArgPair(linuxPlan.Args, "--remount-ro", "/home") < 0 {
 		t.Fatalf("expected /home tmpfs + remount-ro for /home/dev, args: %v", linuxPlan.Args)
 	}
+
+	// SeedStageHost mounts read-only under GuestRunDir()/seed-stage.
+	seedStage := filepath.Join(tmp, "seed-stage")
+	if err := os.MkdirAll(seedStage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	seededPlan, err := BuildPlan(Spec{
+		SessionID:      "mirr0003",
+		HelperExe:      helperExe,
+		Rootfs:         rootfs,
+		BwrapPath:      "/usr/bin/bwrap",
+		WorkspaceHost:  wsHost,
+		WorkspaceGuest: "/Users/me/src/app",
+		GuestHome:      "/Users/me",
+		SeedStageHost:  seedStage,
+	})
+	if err != nil {
+		t.Fatalf("BuildPlan with SeedStageHost: %v", err)
+	}
+	if findArgTriple(seededPlan.Args, "--ro-bind", seedStage, GuestRunDir()+"/seed-stage") < 0 {
+		t.Fatalf("missing read-only seed-stage bind in args: %v", seededPlan.Args)
+	}
+	if _, err := BuildPlan(Spec{
+		SessionID:      "mirr0004",
+		HelperExe:      helperExe,
+		Rootfs:         rootfs,
+		BwrapPath:      "/usr/bin/bwrap",
+		WorkspaceHost:  wsHost,
+		WorkspaceGuest: "/work/app",
+		SeedStageHost:  "relative/stage",
+	}); err == nil {
+		t.Fatal("expected relative SeedStageHost to be refused")
+	}
 }
 
 func TestBuildPlanRefusesBadGuestPaths(t *testing.T) {

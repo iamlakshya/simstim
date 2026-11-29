@@ -85,6 +85,46 @@ func TestBuildBundlePlanMirroredNestedWorkspaceAndHome(t *testing.T) {
 	if !strings.Contains(passwd, wantPasswd) {
 		t.Fatalf("synthetic passwd missing custom home:\n%s", passwd)
 	}
+
+	// SeedStageHost binds read-only at <guestRun>/seed-stage.
+	seedStage := filepath.Join(tmp, "seed-stage")
+	if err := os.MkdirAll(seedStage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	seededPlan, err := BuildBundlePlan(filepath.Join(tmp, "bundle-seeded"), Spec{
+		SessionID:      "gvmirr02",
+		SessionDir:     tmp,
+		HelperExe:      helperExe,
+		Rootfs:         rootfs,
+		WorkspaceHost:  wsHost,
+		WorkspaceGuest: "/Users/me/src/app",
+		GuestHome:      "/Users/me",
+		SeedStageHost:  seedStage,
+	})
+	if err != nil {
+		t.Fatalf("BuildBundlePlan with SeedStageHost: %v", err)
+	}
+	var sawSeedMount bool
+	for _, m := range seededPlan.Config.Mounts {
+		if m.Destination == seededPlan.GuestRunDir+"/seed-stage" && m.Source == seedStage && slices.Contains(m.Options, "ro") {
+			sawSeedMount = true
+			break
+		}
+	}
+	if !sawSeedMount {
+		t.Fatalf("missing read-only seed-stage mount in gVisor config: %+v", seededPlan.Config.Mounts)
+	}
+	if _, err := BuildBundlePlan(filepath.Join(tmp, "bundle-badseed"), Spec{
+		SessionID:      "gvmirr03",
+		SessionDir:     tmp,
+		HelperExe:      helperExe,
+		Rootfs:         rootfs,
+		WorkspaceHost:  wsHost,
+		WorkspaceGuest: "/work/app",
+		SeedStageHost:  "/etc",
+	}); err == nil {
+		t.Fatal("expected forbidden SeedStageHost /etc to be refused")
+	}
 }
 
 func TestBuildBundlePlanRefusesBadGuestPaths(t *testing.T) {

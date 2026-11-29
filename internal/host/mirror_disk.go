@@ -85,9 +85,10 @@ var ensureMicroVMDiskFromDir = func(ctx context.Context, diskPath string, sizeBy
 	return err
 }
 
-// microVMHostHasGit reports whether the host has git installed for host-side
-// microvm disk seeding. Tests may override it to exercise zero-git host staging.
-var microVMHostHasGit = haveGit
+// microVMHostHasGit reports whether the host has a usable git binary for
+// host-side microvm disk seeding. Tests may override it to exercise zero-git
+// host staging.
+var microVMHostHasGit = func() bool { return haveGit() && gitVersionGate() == nil }
 
 func seedMicroVMDisk(m *Manifest, stageDir string, seeds []api.SeedRepoSpec, ws *api.WorkspaceCopySpec) error {
 	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {

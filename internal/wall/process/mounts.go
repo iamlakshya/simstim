@@ -60,6 +60,7 @@ type Spec struct {
 	CacheDirs      []string
 	KeepHost       string
 	KeepFiles      []string
+	SeedStageHost  string
 	ExtraRO        []Mount
 	ExtraRW        []Mount
 	GuestPATH      string
@@ -229,6 +230,9 @@ func validateSpec(spec Spec, fsOps planFS) error {
 	if len(spec.KeepFiles) > 0 && !filepath.IsAbs(spec.KeepHost) {
 		return errors.New("process wall: keep folder must be an absolute path when keep files are set. Try: check session state paths")
 	}
+	if err := validateSeedStageHost(spec.SeedStageHost, hostHome); err != nil {
+		return err
+	}
 	for _, m := range append(slices.Clone(spec.ExtraRO), spec.ExtraRW...) {
 		if !filepath.IsAbs(m.Source) || !filepath.IsAbs(m.Dest) {
 			return fmt.Errorf("process wall: mount %q -> %q must use absolute paths. Try: use full paths", m.Source, m.Dest)
@@ -236,6 +240,19 @@ func validateSpec(spec Spec, fsOps planFS) error {
 		if isForbiddenHostSource(m.Source, hostHome) {
 			return fmt.Errorf("process wall: refusing to mount host folder %q into the sandbox. Try: use the session image and session workspace only", m.Source)
 		}
+	}
+	return nil
+}
+
+func validateSeedStageHost(seedStageHost, hostHome string) error {
+	if seedStageHost == "" {
+		return nil
+	}
+	if !filepath.IsAbs(seedStageHost) {
+		return errors.New("process wall: seed stage folder must be an absolute path. Try: check session state paths")
+	}
+	if isForbiddenHostSource(seedStageHost, hostHome) {
+		return fmt.Errorf("process wall: refusing to mount host folder %q into the sandbox. Try: use the session image and session workspace only", seedStageHost)
 	}
 	return nil
 }

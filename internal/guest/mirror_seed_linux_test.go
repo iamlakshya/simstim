@@ -3,6 +3,7 @@
 package guest
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,7 +74,7 @@ func TestApplyOneGuestSeedIntoExistingEmptyMountpoint(t *testing.T) {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	err = applyOneGuestSeed(stageDir, dest, api.GuestSeedItem{
+	err = applyOneGuestSeed(t.Context(), stageDir, dest, api.GuestSeedItem{
 		Name:         "src",
 		Branch:       "main",
 		Origin:       "https://github.com/example/src.git",
@@ -154,7 +155,7 @@ func TestApplyOneGuestSeedDefaultBranchMaster(t *testing.T) {
 			if err := os.MkdirAll(dest, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := applyOneGuestSeed(stageDir, dest, api.GuestSeedItem{
+			if err := applyOneGuestSeed(t.Context(), stageDir, dest, api.GuestSeedItem{
 				Name:      "src",
 				Branch:    branch,
 				BundleRel: "0.bundle",
@@ -171,5 +172,110 @@ func TestApplyOneGuestSeedDefaultBranchMaster(t *testing.T) {
 				t.Fatalf("f.txt = (%q, %v)", b, err)
 			}
 		})
+	}
+}
+
+func TestApplySandboxedSeedStageDestGuestAndIdempotency(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	srcRepo := filepath.Join(tmp, "src")
+	if err := os.MkdirAll(srcRepo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGuestTestGit(t, srcRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(srcRepo, ".gitignore"), []byte("*.ignored\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcRepo, "main.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGuestTestGit(t, srcRepo, "add", ".gitignore", "main.txt")
+	runGuestTestGit(t, srcRepo, "commit", "-m", "base")
+	head := runGuestTestGit(t, srcRepo, "rev-parse", "HEAD")
+
+	if err := os.WriteFile(filepath.Join(srcRepo, "main.txt"), []byte("dirty edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stageDir := filepath.Join(tmp, "seed-stage")
+	if err := os.MkdirAll(filepath.Join(stageDir, "untracked-0"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGuestTestGit(t, srcRepo, "bundle", "create", filepath.Join(stageDir, "0.bundle"), "refs/heads/main")
+	diffCmd := exec.Command("git", "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false", "diff", "--binary", "HEAD")
+	diffCmd.Dir = srcRepo
+	patchBytes, err := diffCmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "0.patch"), patchBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "untracked-0", "extra.txt"), []byte("new file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(tmp, "mounted-dest")
+	if err := os.MkdirAll(dest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := []api.GuestSeedItem{{
+		Name:         "src",
+		DestGuest:    dest,
+		Branch:       "main",
+		Origin:       "https://github.com/example/src.git",
+		BundleRel:    "0.bundle",
+		PatchRel:     "0.patch",
+		UntrackedRel: "untracked-0",
+		CwdRel:       "sub/deep",
+	}}
+	rawPlan, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "plan.json"), rawPlan, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := applySandboxedSeedStage(t.Context(), stageDir, "/unused-fallback"); err != nil {
+		t.Fatalf("applySandboxedSeedStage: %v", err)
+	}
+	if got := runGuestTestGit(t, dest, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD = %s, want %s", got, head)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "main.txt")); err != nil || string(b) != "dirty edit\n" {
+		t.Fatalf("main.txt = (%q, %v)", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "extra.txt")); err != nil || string(b) != "new file\n" {
+		t.Fatalf("extra.txt = (%q, %v)", b, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dest, "sub", "deep")); err != nil || !fi.IsDir() {
+		t.Fatalf("cwd subdir missing: (%v, %v)", fi, err)
+	}
+	// Verify .gitignore rules survive extraction.
+	if err := os.WriteFile(filepath.Join(dest, "scratch.ignored"), []byte("skip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status := runGuestTestGit(t, dest, "status", "--porcelain")
+	if strings.Contains(status, "scratch.ignored") || !strings.Contains(status, "main.txt") || !strings.Contains(status, "extra.txt") {
+		t.Fatalf("unexpected git status:\n%s", status)
+	}
+
+	// Second call must skip an already-seeded repo (preserves later edits).
+	if err := os.WriteFile(filepath.Join(dest, "main.txt"), []byte("after-agent-edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := applySandboxedSeedStage(t.Context(), stageDir, "/unused-fallback"); err != nil {
+		t.Fatalf("second applySandboxedSeedStage: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "main.txt")); err != nil || string(b) != "after-agent-edit\n" {
+		t.Fatalf("second call overwrote workspace: (%q, %v)", b, err)
+	}
+
+	// Reject traversal in DestGuest.
+	if _, err := resolveGuestSeedDest("/work", api.GuestSeedItem{DestGuest: "/work/../etc"}, false); err == nil {
+		t.Fatal("expected traversal DestGuest to be refused")
 	}
 }

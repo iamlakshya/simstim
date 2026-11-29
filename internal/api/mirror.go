@@ -45,12 +45,15 @@ type WorkspaceCopySpec struct {
 	StageRel string `json:"stage_rel"`
 }
 
-// GuestSeedItem describes one staged git repository packed onto a microvm
-// session disk so guest wall-init can clone and patch it inside the sandbox
-// using the guest image's git when the host has no git binary (decision 0061).
+// GuestSeedItem describes one staged git repository packed for guest-side
+// extraction so wall-init can clone and patch it inside the sandbox using the
+// guest image's git when the host has no usable git binary (decision 0061).
+// Process and gVisor walls set DestGuest to the bind-mounted absolute path;
+// microvm walls use DestRel relative to WorkspaceGuest.
 type GuestSeedItem struct {
 	Name         string `json:"name"`
 	DestRel      string `json:"dest_rel,omitempty"`
+	DestGuest    string `json:"dest_guest,omitempty"`
 	Branch       string `json:"branch"`
 	Detached     bool   `json:"detached,omitempty"`
 	Origin       string `json:"origin,omitempty"`

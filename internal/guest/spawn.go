@@ -130,54 +130,24 @@ func (r *runner) killHolder(a KillSessionReq) {
 	}
 }
 
+func (r *runner) applyFirstStartSeeds(ctx context.Context, a StartReq) *proto.Error {
+	if r.opts.MicroVM {
+		return nil
+	}
+	stageDir := filepath.Join(r.runDir, "seed-stage")
+	if err := applySandboxedSeedStage(ctx, stageDir, a.WorkspaceGuest); err != nil {
+		return &proto.Error{
+			Code:    "seed_failed",
+			Message: err.Error(),
+			Hint:    "Ensure the session image includes git and check the staged repository, then try again.",
+		}
+	}
+	return nil
+}
+
 func (r *runner) prepareSessionEnv(ctx context.Context, a StartReq, first bool, helperExe string) ([]string, *proto.Error) {
 	if first {
-		agentEnv, err := applyStartPackageSettings(a, a.Env)
-		if err != nil {
-			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check sandbox.package_managers and network.min_release_age."}
-		}
-		agentEnv = applyStartCaches(a, agentEnv)
-		if err := applyStartMirrorHome(a, agentEnv); err != nil {
-			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check mirrored laptop settings and git identity."}
-		}
-		agentEnv, err = applyStartGateway(a, agentEnv)
-		if err != nil {
-			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the agent's model gateway configuration."}
-		}
-		agentEnv, err = applyStartCA(r.runDir, r.opts.MicroVM, a, agentEnv)
-		if err != nil {
-			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the session CA certificate configuration."}
-		}
-		if r.opts.MicroVM {
-			agentEnv = ensureAgentsPath(agentEnv, r.agentsBinDir())
-		}
-		agentEnv = withEnvVar(agentEnv, "BROWSER", BrowserHelperPath(r.runDir))
-		if a.SSHAgent {
-			sockPath, serr := r.ensureSSHAgent(ctx)
-			if serr != nil {
-				return nil, &proto.Error{Code: "start_failed", Message: serr.Error(), Hint: "Check /run permissions inside the sandbox."}
-			}
-			agentEnv = withEnvVar(agentEnv, "SSH_AUTH_SOCK", sockPath)
-			if a.ProxyURL != "" {
-				writeGuestSSHProxyConfig(envLookup(agentEnv, "HOME"), helperExe, r.opts.MicroVM)
-			}
-		} else {
-			agentEnv = withoutEnvVar(agentEnv, "SSH_AUTH_SOCK")
-		}
-		if h := envLookup(agentEnv, "HOME"); h != "" {
-			_ = os.Setenv("HOME", h)
-		}
-		base := stripSessionEnv(agentEnv)
-		r.mu.Lock()
-		r.baseEnv = base
-		r.baseCwd = a.Cwd
-		r.keepFiles = append([]string(nil), a.Keep...)
-		r.mu.Unlock()
-		r.restoreKeepFiles()
-		if r.opts.MicroVM {
-			chownPathForAgent(envLookup(agentEnv, "HOME"), a.WorkspaceGuest)
-		}
-		return agentEnv, nil
+		return r.prepareFirstSessionEnv(ctx, a, helperExe)
 	}
 	r.mu.Lock()
 	base := append([]string(nil), r.baseEnv...)
@@ -205,6 +175,58 @@ func (r *runner) prepareSessionEnv(ctx context.Context, a StartReq, first bool, 
 		agentEnv = withEnvVar(agentEnv, "SSH_AUTH_SOCK", agentSock)
 	} else {
 		agentEnv = withoutEnvVar(agentEnv, "SSH_AUTH_SOCK")
+	}
+	return agentEnv, nil
+}
+
+func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperExe string) ([]string, *proto.Error) {
+	if perr := r.applyFirstStartSeeds(ctx, a); perr != nil {
+		return nil, perr
+	}
+	agentEnv, err := applyStartPackageSettings(a, a.Env)
+	if err != nil {
+		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check sandbox.package_managers and network.min_release_age."}
+	}
+	agentEnv = applyStartCaches(a, agentEnv)
+	if err := applyStartMirrorHome(a, agentEnv); err != nil {
+		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check mirrored laptop settings and git identity."}
+	}
+	agentEnv, err = applyStartGateway(a, agentEnv)
+	if err != nil {
+		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the agent's model gateway configuration."}
+	}
+	agentEnv, err = applyStartCA(r.runDir, r.opts.MicroVM, a, agentEnv)
+	if err != nil {
+		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the session CA certificate configuration."}
+	}
+	if r.opts.MicroVM {
+		agentEnv = ensureAgentsPath(agentEnv, r.agentsBinDir())
+	}
+	agentEnv = withEnvVar(agentEnv, "BROWSER", BrowserHelperPath(r.runDir))
+	if a.SSHAgent {
+		sockPath, serr := r.ensureSSHAgent(ctx)
+		if serr != nil {
+			return nil, &proto.Error{Code: "start_failed", Message: serr.Error(), Hint: "Check /run permissions inside the sandbox."}
+		}
+		agentEnv = withEnvVar(agentEnv, "SSH_AUTH_SOCK", sockPath)
+		if a.ProxyURL != "" {
+			writeGuestSSHProxyConfig(envLookup(agentEnv, "HOME"), helperExe, r.opts.MicroVM)
+		}
+	} else {
+		agentEnv = withoutEnvVar(agentEnv, "SSH_AUTH_SOCK")
+	}
+	if h := envLookup(agentEnv, "HOME"); h != "" {
+		_ = os.Setenv("HOME", h)
+	}
+	base := stripSessionEnv(agentEnv)
+	r.mu.Lock()
+	r.baseEnv = base
+	r.baseCwd = a.Cwd
+	r.keepFiles = append([]string(nil), a.Keep...)
+	r.mu.Unlock()
+	r.restoreKeepFiles()
+	if r.opts.MicroVM {
+		chownPathForAgent(envLookup(agentEnv, "HOME"), a.WorkspaceGuest)
 	}
 	return agentEnv, nil
 }

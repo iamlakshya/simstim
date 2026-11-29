@@ -252,6 +252,9 @@ func cloneOneStagedSeed(stageRoot *os.Root, stageDir string, s api.SeedRepoSpec,
 }
 
 func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) error {
+	if isSandboxedWall(m) && !sandboxHostHasGit() {
+		return stageSandboxedReposForGuest(m, stageDir, seeds)
+	}
 	workBase := paths.WorkDir(m.ID)
 	if err := paths.EnsurePrivateDir(workBase); err != nil {
 		return err
