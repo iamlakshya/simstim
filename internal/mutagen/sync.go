@@ -23,8 +23,9 @@ const (
 	daemonStartTimeout = 30 * time.Second
 	syncCreateTimeout  = 60 * time.Second
 	syncFlushTimeout   = 60 * time.Second
-	syncStopFlushWait  = 10 * time.Second
-	syncTerminateWait  = 15 * time.Second
+	syncStopFlushWait  = 4 * time.Second
+	syncTerminateWait  = 6 * time.Second
+	mutagenWaitDelay   = 2 * time.Second
 )
 
 // SyncWarningText is printed once the first time the user starts --sync
@@ -191,14 +192,19 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 		if err != nil {
 			return nil, err
 		}
-		if remoteHome == "" || remoteWorkspace == "" || !strings.HasPrefix(remoteWorkspace, "/") {
-			probedHome, probedPwd := probeRemoteSessionPaths(ctx, cfgPath, target)
-			if remoteHome == "" && probedHome != "" {
-				remoteHome = probedHome
+		probedHome, probedPwd, err := waitSSHExecReady(ctx, cfgPath, target)
+		if err != nil {
+			return nil, &client.UserError{
+				Msg:  "could not reach the session over SSH for live two-way sync: " + client.CleanLine(err.Error()),
+				Hint: fmt.Sprintf("Check %s host doctor %s, or run without --sync to pull changes on detach.", brand.Name, opt.HostName),
+				Code: "sync_failed",
 			}
-			if (remoteWorkspace == "" || !strings.HasPrefix(remoteWorkspace, "/")) && probedPwd != "" {
-				remoteWorkspace = probedPwd
-			}
+		}
+		if remoteHome == "" && probedHome != "" {
+			remoteHome = probedHome
+		}
+		if (remoteWorkspace == "" || !strings.HasPrefix(remoteWorkspace, "/")) && probedPwd != "" {
+			remoteWorkspace = probedPwd
 		}
 	}
 	if remoteHome == "" {
@@ -240,12 +246,12 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 		opt.LaptopDir,
 		remoteSpec,
 	}
-	if err := runMutagen(ctx, syncCreateTimeout, bin, env, createArgs...); err != nil {
+	if err := createSyncWithRetry(ctx, bin, env, name, createArgs); err != nil {
 		_ = runMutagen(ctx, syncTerminateWait, bin, env, "sync", "terminate", name)
 		RemoveSessionHome(homesPath, target)
 		return nil, &client.UserError{
 			Msg:  "could not start live two-way sync: " + client.CleanLine(err.Error()),
-			Hint: fmt.Sprintf("Check %s host doctor %s, or run without --sync.", brand.Name, opt.HostName),
+			Hint: fmt.Sprintf("Check %s host doctor %s, or run without --sync to pull changes on detach.", brand.Name, opt.HostName),
 			Code: "sync_failed",
 		}
 	}
@@ -368,7 +374,10 @@ func StopForSession(ctx context.Context, stateDir, hostName, sessionID string) e
 }
 
 func stopManagedSync(ctx context.Context, dataDir, bin string, env []string, name, target string) error {
-	baseCtx := context.WithoutCancel(ctx)
+	baseCtx := ctx
+	if baseCtx.Err() != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
 	var termErr error
 	if bin != "" {
 		// Best-effort short flush before terminating; ignore errors when the
@@ -417,10 +426,11 @@ func runMutagen(ctx context.Context, timeout time.Duration, bin string, env []st
 	defer cancel()
 	cmd := exec.CommandContext(rctx, bin, args...)
 	cmd.Env = env
+	cmd.WaitDelay = mutagenWaitDelay
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	cmd.Stdout = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil && (rctx.Err() != nil || !errors.Is(err, exec.ErrWaitDelay)) {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()

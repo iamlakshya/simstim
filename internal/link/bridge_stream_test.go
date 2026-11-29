@@ -129,3 +129,50 @@ func TestPeerGoneDistinguishesHalfCloseAndFullClose(t *testing.T) {
 	}
 	_ = supSt.Close()
 }
+
+func TestAcceptDrainsQueuedStreamAfterPeerClose(t *testing.T) {
+	a, b := net.Pipe()
+	sup := New(a, Supervisor, Options{Opener: BridgeOpener, AllowVersionMismatch: true})
+	cli := New(b, Guest, Options{Opener: BridgeOpener, AllowVersionMismatch: true})
+	defer cli.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Supervisor opens a stream, writes a short payload, closes the stream and
+	// immediately closes the link before the client calls Accept (as happens on
+	// fast-exiting commands over a high-RTT link).
+	supSt, err := sup.Open(ctx, KindExec, map[string]string{"id": "fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := supSt.Write([]byte("exit-127")); err != nil {
+		t.Fatal(err)
+	}
+	if err := supSt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = sup.Close()
+
+	// Wait until client link has observed peer EOF (ErrLinkClosed) before calling Accept.
+	select {
+	case <-cli.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("client link did not observe peer close")
+	}
+
+	got, err := cli.Accept(ctx)
+	if err != nil {
+		t.Fatalf("cli.Accept after peer close = %v, want queued stream", err)
+	}
+	payload, err := io.ReadAll(got)
+	if err != nil || string(payload) != "exit-127" {
+		t.Fatalf("drained payload = %q (%v), want %q", payload, err, "exit-127")
+	}
+	_ = got.Close()
+
+	// Once queued streams are drained, Accept reports ErrLinkClosed.
+	if _, err := cli.Accept(ctx); !errors.Is(err, ErrLinkClosed) {
+		t.Fatalf("second Accept = %v, want ErrLinkClosed", err)
+	}
+}

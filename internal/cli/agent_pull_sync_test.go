@@ -269,3 +269,54 @@ func TestStopAndRmTerminateActiveMutagenSync(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncStartFailureWarnsWithTryAndStillAttaches(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake agent")
+	}
+	th := newTestHost(t)
+	binDir := t.TempDir()
+	fakeClaude := filepath.Join(binDir, "claude")
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\necho ATTACHED_DESPITE_SYNC_FAIL\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, rc := range []string{".profile", ".zprofile"} {
+		if err := os.WriteFile(filepath.Join(th.h.Home, rc), []byte("export PATH=\""+binDir+":$PATH\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	workDir := t.TempDir()
+	origGetwd := agentGetwd
+	agentGetwd = func() (string, error) { return workDir, nil }
+	t.Cleanup(func() { agentGetwd = origGetwd })
+
+	origHooks := activeLocalHooks
+	var postOutcomes []localAttachOutcome
+	activeLocalHooks = defaultLocalSessionHooks()
+	activeLocalHooks.StartSync = func(_ context.Context, _ *cobra.Command, _ client.Host, _ client.Session, _ string) (localSyncHandle, error) {
+		return nil, &client.UserError{
+			Msg:  "could not start live two-way sync: handshake failed",
+			Hint: "Run without --sync to pull changes on detach.",
+			Code: "sync_failed",
+		}
+	}
+	activeLocalHooks.PostAttach = func(_ context.Context, _ *cobra.Command, out localAttachOutcome) error {
+		postOutcomes = append(postOutcomes, out)
+		return nil
+	}
+	t.Cleanup(func() { activeLocalHooks = origHooks })
+
+	term, done := inTerminal(t, "run", "--wall", "plain", "--sync", "claude")
+	term.WaitFor("Warning: could not start live two-way sync")
+	term.WaitFor("Try: Run without --sync")
+	term.WaitFor("ATTACHED_DESPITE_SYNC_FAIL")
+	term.Type("\x1c")
+	if err := wait(t, done); err != nil {
+		t.Fatalf("run --sync with failed sync start should still attach cleanly: %v\n%s", err, term.Output())
+	}
+	if len(postOutcomes) != 1 || postOutcomes[0].SyncEnabled {
+		t.Fatalf("PostAttach outcomes = %+v, want 1 with SyncEnabled=false", postOutcomes)
+	}
+}

@@ -110,7 +110,11 @@ type SessionSSHBackend struct {
 // `<helper> sftp <id>` over the host transport.
 func (b *SessionSSHBackend) OpenSFTP(ctx context.Context) (io.ReadWriteCloser, error) {
 	if b.Walled {
-		return openWalledSFTPStream(ctx, b.Transport, b.Host, b.SessionID)
+		rwc, err := openWalledSFTPStream(ctx, b.Transport, b.Host, b.SessionID)
+		if err != nil {
+			DebugLog().Warn("ssh-proxy walled sftp failed", "host", b.Host.Name, "session", b.SessionID, "err", err)
+		}
+		return rwc, err
 	}
 	remote := RemoteHelper(HelperVersion()) + " sftp " + shellWord(b.SessionID)
 	proc, err := b.Transport.Start(context.WithoutCancel(ctx), remote)
@@ -156,7 +160,11 @@ func (b *SessionSSHBackend) DialPort(ctx context.Context, host string, port uint
 // exit status.
 func (b *SessionSSHBackend) StartExec(ctx context.Context, args api.SSHExecArgs) (sshserve.ExecStream, error) {
 	if b.Walled {
-		return startWalledExec(ctx, b.Transport, b.Host, b.SessionID, args)
+		es, err := startWalledExec(ctx, b.Transport, b.Host, b.SessionID, args)
+		if err != nil {
+			DebugLog().Warn("ssh-proxy walled exec failed", "host", b.Host.Name, "session", b.SessionID, "err", err)
+		}
+		return es, err
 	}
 	remote := RemoteHelper(HelperVersion()) + " ssh-exec " + shellWord(b.SessionID)
 	proc, err := b.Transport.Start(context.WithoutCancel(ctx), remote)

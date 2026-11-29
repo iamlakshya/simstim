@@ -16,7 +16,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-const streamOpenTimeout = 5 * time.Second
+const (
+	streamOpenTimeout = 15 * time.Second
+	bridgeDrainGrace  = 5 * time.Second
+)
 
 func isStreamRequest(op string) bool {
 	return op == "sftp" || op == "ssh.exec" || op == "pull.bundle"
@@ -124,12 +127,17 @@ func (s *Supervisor) handleStreamRequest(conn net.Conn, r *bufio.Reader, w *prot
 // spliceBridgeStreams relays bytes between cliSt (client-facing link) and
 // guestSt (guest-facing link). A write half-close propagates via CloseWrite; a
 // full close from the client immediately closes guestSt so the guest tears
-// down SFTP or kills an exec command (spec 10.5).
+// down SFTP or kills an exec command (spec 10.5). When the guest ends first
+// (for example a fast exec command exiting immediately), the supervisor sends
+// CloseWrite and waits up to bridgeDrainGrace for the client to accept, drain
+// and close its stream before tearing down cliLink.
 func spliceBridgeStreams(cliSt, guestSt *link.Stream) {
+	clientDone := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		defer close(clientDone)
 		copyOneWay(guestSt, cliSt)
 		if cliSt.PeerGone() {
 			_ = guestSt.Close()
@@ -138,7 +146,11 @@ func spliceBridgeStreams(cliSt, guestSt *link.Stream) {
 	go func() {
 		defer wg.Done()
 		copyOneWay(cliSt, guestSt)
-		if guestSt.PeerGone() {
+		timer := time.NewTimer(bridgeDrainGrace)
+		defer timer.Stop()
+		select {
+		case <-clientDone:
+		case <-timer.C:
 			_ = cliSt.Close()
 		}
 	}()

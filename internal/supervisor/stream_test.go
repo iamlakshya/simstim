@@ -224,3 +224,121 @@ func TestSupervisorBridgeWalledSFTPAndExec(t *testing.T) {
 		}
 	}
 }
+
+func TestWalledFastSSHExecDoesNotRaceWithBridgeClose(t *testing.T) {
+	th := hosttest.New(t)
+	h, tr := th.ClientHost("box")
+
+	work := filepath.Join(th.Home, "fastwork")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	const id = "wfas2345"
+	now := time.Now().UTC()
+	m := &host.Manifest{
+		Schema:    1,
+		ID:        id,
+		Name:      "fastwork",
+		CreatedAt: now,
+		Agent:     host.AgentInfo{Kind: "shell", Argv: []string{"/bin/sh", "-c", "sleep 60"}},
+		Cwd:       work,
+		Env:       []string{"HOME=" + th.Home, "PATH=" + os.Getenv("PATH"), "TERM=xterm-256color"},
+		Term:      host.TermInfo{Term: "xterm-256color", Cols: 80, Rows: 24},
+		Run:       host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
+		Status:    host.Status{State: host.StateStarting, Since: now},
+		Wall: &host.WallRecord{
+			Level:          "process",
+			Driver:         "plain",
+			WorkspaceHost:  work,
+			WorkspaceGuest: work,
+		},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	sb := &inProcSandbox{runDir: paths.GuestRuntimeDir(id)}
+	supDone := make(chan error, 1)
+	go func() {
+		supDone <- supervisor.RunWith(id, sb, supervisor.Options{
+			HeartbeatTimeout: 10 * time.Second,
+			TickInterval:     200 * time.Millisecond,
+			StopGrace:        time.Second,
+		})
+	}()
+	t.Cleanup(func() {
+		_, _ = host.HolderRequest(id, "kill", nil, 3*time.Second)
+		select {
+		case <-supDone:
+		case <-time.After(5 * time.Second):
+		}
+		_ = os.RemoveAll(paths.SessionDir(id))
+	})
+
+	hosttest.WaitFor(t, 10*time.Second, "supervisor running", func() bool {
+		lm, err := host.LoadManifest(id)
+		return err == nil && lm.Status.State == host.StateWorking
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// Simulate Mutagen's fast-exiting probe commands (e.g. missing agent exiting 127
+	// or uname -sm exiting 0 immediately without reading stdin) over a link with
+	// realistic SSH RTT (15ms) so FrameOpen + FrameData + FrameClose + EOF coalesce.
+	delayedTr := &delayedStdoutTransport{inner: tr, delay: 15 * time.Millisecond}
+	backend := &client.SessionSSHBackend{Host: h, SessionID: id, Transport: delayedTr, Walled: true}
+
+	for i := range 20 {
+		es, err := backend.StartExec(ctx, api.SSHExecArgs{Command: "echo missing >&2; exit 127"})
+		if err != nil {
+			t.Fatalf("iter %d: StartExec fast exit failed: %v", i, err)
+		}
+		errOut, _ := io.ReadAll(es.Stderr())
+		code, err := es.Wait()
+		_ = es.Close()
+		if err != nil || code != 127 || !strings.Contains(string(errOut), "missing") {
+			t.Fatalf("iter %d: code=%d err=%v stderr=%q, want 127 with missing", i, code, err, string(errOut))
+		}
+	}
+}
+
+type delayedStdoutTransport struct {
+	inner client.Transport
+	delay time.Duration
+}
+
+func (d *delayedStdoutTransport) Start(ctx context.Context, remote string) (client.Proc, error) {
+	p, err := d.inner.Start(ctx, remote)
+	if err != nil {
+		return nil, err
+	}
+	return &delayedStdoutProc{Proc: p, r: &delayedReader{inner: p.Stdout(), delay: d.delay}}, nil
+}
+
+func (d *delayedStdoutTransport) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, error) {
+	return d.inner.Run(ctx, remote, stdin)
+}
+
+func (d *delayedStdoutTransport) ReachHint() string { return d.inner.ReachHint() }
+
+type delayedStdoutProc struct {
+	client.Proc
+	r io.Reader
+}
+
+func (p *delayedStdoutProc) Stdout() io.Reader { return p.r }
+
+type delayedReader struct {
+	inner io.Reader
+	delay time.Duration
+	reads int
+}
+
+func (r *delayedReader) Read(p []byte) (int, error) {
+	r.reads++
+	if r.reads <= 2 {
+		time.Sleep(r.delay)
+	}
+	return r.inner.Read(p)
+}

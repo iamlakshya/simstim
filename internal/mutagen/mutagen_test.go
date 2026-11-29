@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -278,5 +279,159 @@ func TestStartAndStopForSessionLifecycle(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("mock mutagen log missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestWaitSSHExecReadyRetriesTransientFailure(t *testing.T) {
+	orig := sshProbeFunc
+	t.Cleanup(func() { sshProbeFunc = orig })
+
+	calls := 0
+	sshProbeFunc = func(_ context.Context, _, _ string) (string, string, error) {
+		calls++
+		if calls < 3 {
+			return "", "", errors.New("exec request failed on channel 0")
+		}
+		return "/home/agent", "/work/app", nil
+	}
+	target := "abc.box." + brand.Name
+	home, pwd, err := waitSSHExecReady(context.Background(), "/cfg", target)
+	if err != nil || calls != 3 || home != "/home/agent" || pwd != "/work/app" {
+		t.Fatalf("waitSSHExecReady = (%q, %q, %v) calls=%d", home, pwd, err, calls)
+	}
+
+	calls = 0
+	sshProbeFunc = func(_ context.Context, _, _ string) (string, string, error) {
+		calls++
+		return "", "", errors.New("exec request failed on channel 0")
+	}
+	if _, _, err := waitSSHExecReady(context.Background(), "/cfg", target); err == nil || calls != maxSSHProbeAttempts {
+		t.Fatalf("exhausted probe err=%v calls=%d, want err after %d calls", err, calls, maxSSHProbeAttempts)
+	}
+}
+
+func TestSyncCreateRetriesOnlyTransientHandshakeError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell mock mutagen")
+	}
+
+	t.Run("retries handshake error and succeeds on third attempt", func(t *testing.T) {
+		tmp := t.TempDir()
+		countFile := filepath.Join(tmp, "create.count")
+		mockBin := filepath.Join(tmp, "mock-mutagen")
+		script := `#!/bin/sh
+if [ "$1" = "sync" ] && [ "$2" = "create" ]; then
+  n=0
+  [ -f "` + countFile + `" ] && n=$(cat "` + countFile + `")
+  n=$((n + 1))
+  echo "$n" > "` + countFile + `"
+  if [ "$n" -lt 3 ]; then
+    echo "unable to dial agent endpoint: unable to handshake with agent process: EOF (error output: exec request failed on channel 0)" >&2
+    exit 1
+  fi
+fi
+exit 0
+`
+		if err := os.WriteFile(mockBin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stateDir := filepath.Join(tmp, "state")
+		laptopDir := filepath.Join(tmp, "work")
+		if err := os.MkdirAll(laptopDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		h, err := Start(context.Background(), StartOptions{
+			StateDir:        stateDir,
+			HostName:        "box",
+			SessionID:       "abcd2345",
+			SessionName:     "my-app",
+			LaptopDir:       laptopDir,
+			RemoteWorkspace: "/work/my-app",
+			RemoteHome:      "/home/agent",
+			BinOverride:     mockBin,
+			SkipSSHSetup:    true,
+		})
+		if err != nil {
+			t.Fatalf("Start with transient handshake retries: %v", err)
+		}
+		_ = h.Stop(context.Background())
+		got, err := os.ReadFile(countFile)
+		if err != nil || strings.TrimSpace(string(got)) != "3" {
+			t.Fatalf("create attempts = %q (%v), want 3", strings.TrimSpace(string(got)), err)
+		}
+	})
+
+	t.Run("does not retry non-handshake errors", func(t *testing.T) {
+		tmp := t.TempDir()
+		countFile := filepath.Join(tmp, "create.count")
+		mockBin := filepath.Join(tmp, "mock-mutagen")
+		script := `#!/bin/sh
+if [ "$1" = "sync" ] && [ "$2" = "create" ]; then
+  n=0
+  [ -f "` + countFile + `" ] && n=$(cat "` + countFile + `")
+  n=$((n + 1))
+  echo "$n" > "` + countFile + `"
+  echo "invalid ignore syntax" >&2
+  exit 1
+fi
+exit 0
+`
+		if err := os.WriteFile(mockBin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stateDir := filepath.Join(tmp, "state")
+		laptopDir := filepath.Join(tmp, "work")
+		if err := os.MkdirAll(laptopDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Start(context.Background(), StartOptions{
+			StateDir:        stateDir,
+			HostName:        "box",
+			SessionID:       "abcd2345",
+			SessionName:     "my-app",
+			LaptopDir:       laptopDir,
+			RemoteWorkspace: "/work/my-app",
+			RemoteHome:      "/home/agent",
+			BinOverride:     mockBin,
+			SkipSSHSetup:    true,
+		})
+		var ue *client.UserError
+		if !errors.As(err, &ue) || ue.Code != "sync_failed" || ue.Hint == "" {
+			t.Fatalf("err = %#v, want sync_failed UserError with Hint", err)
+		}
+		got, rerr := os.ReadFile(countFile)
+		if rerr != nil || strings.TrimSpace(string(got)) != "1" {
+			t.Fatalf("non-handshake create attempts = %q (%v), want 1", strings.TrimSpace(string(got)), rerr)
+		}
+	})
+}
+
+func TestRunMutagenBoundsSubprocessWaitDelayAndRespectsStopDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell mock mutagen")
+	}
+	tmp := t.TempDir()
+	mockBin := filepath.Join(tmp, "mock-mutagen")
+	script := "#!/bin/sh\n(sleep 8) &\nsleep 8\n"
+	if err := os.WriteFile(mockBin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	err := runMutagen(context.Background(), 200*time.Millisecond, mockBin, os.Environ(), "sync", "flush", "demo")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected timeout error from runMutagen")
+	}
+	if elapsed > 6*time.Second {
+		t.Fatalf("runMutagen blocked for %v even with WaitDelay", elapsed)
+	}
+
+	// stopManagedSync honours the caller's deadline when ctx is not yet cancelled.
+	dctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	startStop := time.Now()
+	_ = stopManagedSync(dctx, filepath.Join(tmp, "data"), mockBin, os.Environ(), "demo", "t.box."+brand.Name)
+	if elapsed := time.Since(startStop); elapsed > 6*time.Second {
+		t.Fatalf("stopManagedSync ignored caller deadline and ran for %v", elapsed)
 	}
 }

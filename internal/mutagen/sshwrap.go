@@ -276,7 +276,9 @@ func probeRemoteHome(ctx context.Context, cfgPath, target string) string {
 	defer cancel()
 	args := sshConfigArgs(cfgPath)
 	args = append(args, "-oBatchMode=yes", "-oConnectTimeout=5", target, `printf %s "$HOME"`)
-	out, err := exec.CommandContext(pctx, "ssh", args...).Output()
+	cmd := exec.CommandContext(pctx, "ssh", args...)
+	cmd.WaitDelay = mutagenWaitDelay
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
@@ -285,31 +287,6 @@ func probeRemoteHome(ctx context.Context, cfgPath, target string) string {
 		return ""
 	}
 	return home
-}
-
-func probeRemoteSessionPaths(ctx context.Context, cfgPath, target string) (home, pwd string) {
-	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	args := sshConfigArgs(cfgPath)
-	args = append(args, "-oBatchMode=yes", "-oConnectTimeout=10", target, `printf '%s\n%s\n' "$HOME" "$PWD"`)
-	out, err := exec.CommandContext(pctx, "ssh", args...).Output()
-	if err != nil {
-		return "", ""
-	}
-	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
-	if len(lines) >= 1 {
-		h := strings.TrimSpace(lines[0])
-		if strings.HasPrefix(h, "/") && !strings.ContainsAny(h, "\r\n\x00") {
-			home = h
-		}
-	}
-	if len(lines) >= 2 {
-		p := strings.TrimSpace(lines[1])
-		if strings.HasPrefix(p, "/") && !strings.ContainsAny(p, "\r\n\x00") {
-			pwd = p
-		}
-	}
-	return home, pwd
 }
 
 func wrapExecExit(err error) error {

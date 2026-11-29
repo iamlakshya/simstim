@@ -351,21 +351,23 @@ func (s *Session) add(st *Stream) {
 	s.count[ownerOf(st.id)]++
 }
 
-// Accept waits for a stream that the other side opened.
+// Accept waits for a stream that the other side opened. If the other side
+// closed the link cleanly after opening a stream (ErrLinkClosed), queued
+// streams are still delivered before Accept reports ErrLinkClosed.
 func (s *Session) Accept(ctx context.Context) (*Stream, error) {
 	for {
 		s.mu.Lock()
-		if s.closed {
-			err := s.err
-			s.mu.Unlock()
-			return nil, err
-		}
-		if len(s.accepts) > 0 {
+		if len(s.accepts) > 0 && (!s.closed || errors.Is(s.err, ErrLinkClosed)) {
 			st := s.accepts[0]
 			s.accepts[0] = nil
 			s.accepts = s.accepts[1:]
 			s.mu.Unlock()
 			return st, nil
+		}
+		if s.closed {
+			err := s.err
+			s.mu.Unlock()
+			return nil, err
 		}
 		c := s.acceptQ.wait()
 		s.mu.Unlock()

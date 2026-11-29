@@ -175,6 +175,7 @@ func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.
 func attachAgentSession(cmd *cobra.Command, h client.Host, s client.Session, a agents.Agent, laptopDir, pullMode string, syncOn, rememberOnDetach bool) error {
 	hooks := activeLocalHooks
 	var syncHandle localSyncHandle
+	syncActive := false
 	if syncOn {
 		startSync := hooks.StartSync
 		if startSync == nil {
@@ -183,14 +184,16 @@ func attachAgentSession(cmd *cobra.Command, h client.Host, s client.Session, a a
 		var err error
 		syncHandle, err = startSync(cmd.Context(), cmd, h, s, laptopDir)
 		if err != nil {
-			return err
-		}
-		if syncHandle != nil {
-			defer func() {
-				sctx, scancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 15*time.Second)
-				defer scancel()
-				_ = syncHandle.Stop(sctx)
-			}()
+			warnSyncStartFailed(cmd, err)
+		} else {
+			syncActive = true
+			if syncHandle != nil {
+				defer func() {
+					sctx, scancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 15*time.Second)
+					defer scancel()
+					_ = syncHandle.Stop(sctx)
+				}()
+			}
 		}
 	}
 
@@ -218,7 +221,7 @@ func attachAgentSession(cmd *cobra.Command, h client.Host, s client.Session, a a
 			LaptopDir:   laptopDir,
 			Agent:       a,
 			PullMode:    pullMode,
-			SyncEnabled: syncOn,
+			SyncEnabled: syncActive,
 			Detached:    res.Detached,
 			Ended:       res.Ended != nil,
 			ExitCode:    code,
@@ -230,6 +233,19 @@ func attachAgentSession(cmd *cobra.Command, h client.Host, s client.Session, a a
 		return silentError{code: code}
 	}
 	return nil
+}
+
+func warnSyncStartFailed(cmd *cobra.Command, err error) {
+	rep := describe(err, cmd)
+	msg := client.CleanLine(rep.msg)
+	if msg == "" {
+		msg = "live two-way sync could not start"
+	}
+	try := client.CleanLine(rep.try)
+	if try == "" {
+		try = "Run without --sync to pull changes on detach instead."
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s. Attaching without live sync.\nTry: %s\n", msg, try)
 }
 
 func endedExitCode(e *proto.Ended) int {
