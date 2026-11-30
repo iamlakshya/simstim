@@ -265,3 +265,89 @@ func TestRunOnConnCACertNeverTransmitsPrivateKey(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionCALongLivedValidityAndLeafRenewal(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	now := t0
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advanceTo := func(ts time.Time) {
+		mu.Lock()
+		now = ts
+		mu.Unlock()
+	}
+
+	ca, err := newSessionCAWithClock(clock)
+	if err != nil {
+		t.Fatalf("newSessionCAWithClock: %v", err)
+	}
+	defer ca.Close()
+
+	// Ephemeral session CA must stay valid well beyond 24 hours for long-lived sessions.
+	if !ca.cert.NotAfter.After(t0.Add(360 * 24 * time.Hour)) {
+		t.Fatalf("session CA NotAfter = %v, want ~1 year validity from %v", ca.cert.NotAfter, t0)
+	}
+
+	leaf1, err := ca.LeafForHost("registry.npmjs.org")
+	if err != nil {
+		t.Fatalf("LeafForHost at t0: %v", err)
+	}
+	if _, err := leaf1.Leaf.Verify(x509.VerifyOptions{
+		DNSName: "registry.npmjs.org", Roots: ca.CertPool(), CurrentTime: t0,
+	}); err != nil {
+		t.Fatalf("leaf1 verify at t0: %v", err)
+	}
+
+	// Still well before the 1-hour renewal window: cached leaf is reused.
+	advanceTo(t0.Add(22 * time.Hour))
+	leafCached, err := ca.LeafForHost("registry.npmjs.org")
+	if err != nil {
+		t.Fatalf("LeafForHost at +22h: %v", err)
+	}
+	if leafCached != leaf1 {
+		t.Fatal("expected cached leaf to be reused before renewal window")
+	}
+
+	// Inside the renewal window (+23h30m): leaf is automatically re-minted and
+	// remains valid past the 24-hour boundary.
+	tRenew := t0.Add(23*time.Hour + 30*time.Minute)
+	advanceTo(tRenew)
+	leaf2, err := ca.LeafForHost("registry.npmjs.org")
+	if err != nil {
+		t.Fatalf("LeafForHost at +23h30m: %v", err)
+	}
+	if leaf2 == leaf1 {
+		t.Fatal("expected expiring cached leaf to be renewed")
+	}
+	if _, err := leaf2.Leaf.Verify(x509.VerifyOptions{
+		DNSName: "registry.npmjs.org", Roots: ca.CertPool(), CurrentTime: t0.Add(25 * time.Hour),
+	}); err != nil {
+		t.Fatalf("renewed leaf2 failed verification at +25h: %v", err)
+	}
+
+	// Far into a long-running session (+200 days): CA and freshly minted leaf still verify.
+	tLong := t0.Add(200 * 24 * time.Hour)
+	advanceTo(tLong)
+	leaf3, err := ca.LeafForHost("registry.npmjs.org")
+	if err != nil {
+		t.Fatalf("LeafForHost at +200d: %v", err)
+	}
+	if leaf3 == leaf2 {
+		t.Fatal("expected expired cached leaf to be renewed at +200d")
+	}
+	if _, err := leaf3.Leaf.Verify(x509.VerifyOptions{
+		DNSName: "registry.npmjs.org", Roots: ca.CertPool(), CurrentTime: tLong,
+	}); err != nil {
+		t.Fatalf("leaf3 verify at +200d: %v", err)
+	}
+
+	// Past the CA's own expiry (+365d+1m): fail clearly with a Try: hint.
+	advanceTo(t0.Add(365*24*time.Hour + time.Minute))
+	if _, err := ca.LeafForHost("registry.npmjs.org"); err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("LeafForHost past CA expiry err = %v, want error with Try:", err)
+	}
+}

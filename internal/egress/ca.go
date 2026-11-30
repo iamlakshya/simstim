@@ -26,8 +26,10 @@ const (
 	// session cannot grow memory without limit.
 	maxCachedLeaves = 512
 
-	caCertBackdate = 5 * time.Minute
-	caCertLifetime = 24 * time.Hour
+	caCertBackdate   = 5 * time.Minute
+	caCertLifetime   = 365 * 24 * time.Hour
+	leafCertLifetime = 24 * time.Hour
+	leafRenewSkew    = time.Hour
 )
 
 // SessionCA holds an ephemeral ECDSA P-256 certificate authority for one
@@ -41,11 +43,19 @@ type SessionCA struct {
 	certPEM string
 	key     *ecdsa.PrivateKey
 	leaves  map[string]*tls.Certificate
+	now     func() time.Time
 	closed  bool
 }
 
 // NewSessionCA generates a fresh per-session ECDSA P-256 CA in memory.
 func NewSessionCA() (*SessionCA, error) {
+	return newSessionCAWithClock(nil)
+}
+
+func newSessionCAWithClock(clock func() time.Time) (*SessionCA, error) {
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("egress ca: generate CA key: %w. Try: check host entropy availability", err)
@@ -54,7 +64,7 @@ func NewSessionCA() (*SessionCA, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
+	now := clock().UTC()
 	ski := subjectKeyID(&key.PublicKey)
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
@@ -89,6 +99,7 @@ func NewSessionCA() (*SessionCA, error) {
 		certPEM: string(pemBytes),
 		key:     key,
 		leaves:  make(map[string]*tls.Certificate),
+		now:     clock,
 	}, nil
 }
 
@@ -121,12 +132,13 @@ func (ca *SessionCA) LeafForHost(rawHost string) (*tls.Certificate, error) {
 		return nil, fmt.Errorf("egress ca: leaf host %q: %w", rawHost, err)
 	}
 
+	now := ca.currentTime()
 	ca.mu.RLock()
 	if ca.closed {
 		ca.mu.RUnlock()
 		return nil, errors.New("egress ca: session CA is closed. Try: restart the session")
 	}
-	if leaf, ok := ca.leaves[host]; ok {
+	if leaf, ok := ca.leaves[host]; ok && ca.leafValidLocked(leaf, now) {
 		ca.mu.RUnlock()
 		return leaf, nil
 	}
@@ -137,11 +149,11 @@ func (ca *SessionCA) LeafForHost(rawHost string) (*tls.Certificate, error) {
 	if ca.closed {
 		return nil, errors.New("egress ca: session CA is closed. Try: restart the session")
 	}
-	if leaf, ok := ca.leaves[host]; ok {
+	if leaf, ok := ca.leaves[host]; ok && ca.leafValidLocked(leaf, now) {
 		return leaf, nil
 	}
 
-	leaf, err := ca.mintLeafLocked(host)
+	leaf, err := ca.mintLeafLocked(host, now)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +164,27 @@ func (ca *SessionCA) LeafForHost(rawHost string) (*tls.Certificate, error) {
 	return leaf, nil
 }
 
-func (ca *SessionCA) mintLeafLocked(host string) (*tls.Certificate, error) {
+func (ca *SessionCA) currentTime() time.Time {
+	if ca != nil && ca.now != nil {
+		return ca.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (ca *SessionCA) leafValidLocked(leaf *tls.Certificate, now time.Time) bool {
+	if leaf == nil || leaf.Leaf == nil {
+		return false
+	}
+	if now.Add(leafRenewSkew).Before(leaf.Leaf.NotAfter) {
+		return true
+	}
+	return ca.cert != nil && leaf.Leaf.NotAfter.Equal(ca.cert.NotAfter) && now.Before(leaf.Leaf.NotAfter)
+}
+
+func (ca *SessionCA) mintLeafLocked(host string, now time.Time) (*tls.Certificate, error) {
+	if ca.cert != nil && !now.Before(ca.cert.NotAfter) {
+		return nil, errors.New("egress ca: session CA certificate has expired. Try: restart the session")
+	}
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("egress ca: generate leaf key for %s: %w. Try: check host entropy availability", host, err)
@@ -161,12 +193,15 @@ func (ca *SessionCA) mintLeafLocked(host string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
+	notAfter := now.Add(leafCertLifetime)
+	if ca.cert != nil && notAfter.After(ca.cert.NotAfter) {
+		notAfter = ca.cert.NotAfter
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: host},
 		NotBefore:             now.Add(-caCertBackdate),
-		NotAfter:              now.Add(caCertLifetime),
+		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
