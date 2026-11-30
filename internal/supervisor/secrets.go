@@ -26,7 +26,7 @@ func (s *Supervisor) secretsBeforeStart(restored bool) (secretEnv, notes []strin
 		notes = append(notes, note)
 	}
 	want := s.m.Secrets
-	s.m.MissingSecrets = nil
+	s.setMissingSecrets(nil)
 	if len(want) == 0 {
 		return nil, notes
 	}
@@ -35,7 +35,7 @@ func (s *Supervisor) secretsBeforeStart(restored bool) (secretEnv, notes []strin
 		received = s.awaitSecrets(want, s.opt.SecretsWait)
 	}
 	if received == nil {
-		s.m.MissingSecrets = append([]string(nil), want...)
+		s.setMissingSecrets(append([]string(nil), want...))
 		notes = append(notes, host.MissingSecretsNote(want, restored))
 		return nil, notes
 	}
@@ -45,16 +45,27 @@ func (s *Supervisor) secretsBeforeStart(restored bool) (secretEnv, notes []strin
 		s.log.Error("arm bound secrets failed", "err", err)
 		boundMap := s.boundSecretMap()
 		sshSet := s.sshKeySet()
+		var missing []string
 		for _, k := range want {
 			if _, ok := boundMap[k]; ok || sshSet[k] {
-				s.m.MissingSecrets = append(s.m.MissingSecrets, k)
+				missing = append(missing, k)
 			}
 		}
-		if len(s.m.MissingSecrets) > 0 {
-			notes = append(notes, host.MissingSecretsNote(s.m.MissingSecrets, restored))
+		if len(missing) > 0 {
+			s.setMissingSecrets(missing)
+			notes = append(notes, host.MissingSecretsNote(missing, restored))
 		}
 	}
 	return exposedEnv, notes
+}
+
+// setMissingSecrets records the secrets the session lacks. It holds s.mu,
+// because the egress loop may already be saving the manifest (initEgress runs
+// before secretsBeforeStart).
+func (s *Supervisor) setMissingSecrets(names []string) {
+	s.mu.Lock()
+	s.m.MissingSecrets = names
+	s.mu.Unlock()
 }
 
 func (s *Supervisor) awaitSecrets(want []string, timeout time.Duration) map[string]api.Secret {
