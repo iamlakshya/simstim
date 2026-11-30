@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -637,6 +638,80 @@ func TestGatewayCloseReleasesIdleUpstreamConnections(t *testing.T) {
 	case <-closedCh:
 	case <-time.After(1 * time.Second):
 		t.Fatal("Server.Close did not close idle gateway upstream connection")
+	}
+}
+
+type ctxHookResolver struct {
+	fn func(ctx context.Context, host string) ([]netip.Addr, error)
+}
+
+func (r ctxHookResolver) LookupNetIP(ctx context.Context, _, host string) ([]netip.Addr, error) {
+	return r.fn(ctx, host)
+}
+
+func TestGatewayRejectionResponsesIncludeTryHints(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "devbox/gw-hints",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := NewSecretStore()
+	defer secrets.Close()
+	if err := secrets.Arm([]BoundCredential{{
+		Route: "anthropic", Name: "ANTHROPIC_API_KEY", Header: "x-api-key", Value: "k1",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	sd := &SafeDialer{
+		Addrs: ap,
+		Resolver: ctxHookResolver{fn: func(_ context.Context, _ string) ([]netip.Addr, error) {
+			// Simulate a concurrent policy update denying the host right before flow registration.
+			if derr := eng.Deny("api.anthropic.com"); derr != nil {
+				return nil, derr
+			}
+			return []netip.Addr{ip4(93, 184, 216, 34)}, nil
+		}},
+	}
+	gw, err := NewGateway(GatewayOptions{
+		Engine:  eng,
+		Dialer:  sd,
+		Secrets: secrets,
+		Routes:  DefaultGatewayRoutes("claude"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	gw.flows = newFlowTracker()
+
+	// 1. Direct non-proxy request rejection carries a Try: hint.
+	rec1 := httptest.NewRecorder()
+	gw.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3128/direct", nil))
+	if rec1.Code != http.StatusForbidden || !strings.Contains(rec1.Body.String(), "Try:") {
+		t.Fatalf("direct request = %d %q, want 403 with Try: hint", rec1.Code, rec1.Body.String())
+	}
+
+	// 2. Policy-update rejection after prepareRequest carries a Try: hint.
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3128/gw/anthropic/v1/messages",
+		strings.NewReader(`{"model":"claude-sonnet-4-6","messages":[]}`))
+	req2.Header.Set("Content-Type", "application/json")
+	gw.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden || !strings.Contains(rec2.Body.String(), "Try:") {
+		t.Fatalf("policy update rejection = %d %q, want 403 with Try: hint", rec2.Code, rec2.Body.String())
+	}
+
+	// 3. Fallback handleProxyError without request state carries a Try: hint.
+	rec3 := httptest.NewRecorder()
+	gw.handleProxyError(rec3, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3128/gw/anthropic/v1/messages", nil), errors.New("upstream broke"))
+	if rec3.Code != http.StatusBadGateway || !strings.Contains(rec3.Body.String(), "Try:") {
+		t.Fatalf("fallback proxy error = %d %q, want 502 with Try: hint", rec3.Code, rec3.Body.String())
 	}
 }
 

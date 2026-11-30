@@ -195,7 +195,7 @@ func (g *Gateway) RouteForHost(rawHost string) (string, bool) {
 // proxied over verified TLS; any other relative request is refused.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(r.URL.Path, GatewayPathPrefix) {
-		http.Error(w, "egress proxy: direct non-proxy requests are not allowed", http.StatusForbidden)
+		http.Error(w, "egress proxy: direct non-proxy requests are not allowed. Try: send requests through the HTTP proxy or under "+GatewayPathPrefix+"<route>/", http.StatusForbidden)
 		return
 	}
 	route, rawRest, escapedRest, ok := g.splitRoute(r)
@@ -229,7 +229,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cancel: flowCancel,
 	}, g.engine, g.dialer.Addrs)
 	if !allowed {
-		writeProviderError(w, routeWire(route), http.StatusForbidden, providerForbiddenType(routeWire(route)), "denied by policy update")
+		msg := fmt.Sprintf("%s: %s was denied by a policy update. Try: check the session policy and remove any deny rule for %s", brand.Name, route.upstreamHost, route.upstreamHost)
+		g.rejectRequest(w, r, route, state.redactedPath, http.StatusForbidden, "policy_update", "denied by policy update", providerForbiddenType(routeWire(route)), msg)
 		return
 	}
 	defer unregister()
@@ -462,7 +463,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 func (g *Gateway) handleProxyError(w http.ResponseWriter, r *http.Request, err error) {
 	state, ok := r.Context().Value(gatewayStateKey{}).(*gatewayReqState)
 	if !ok {
-		http.Error(w, "egress gateway error", http.StatusBadGateway)
+		http.Error(w, "egress gateway: upstream request failed. Try: retry the request or check the egress server logs", http.StatusBadGateway)
 		return
 	}
 	status, decision := errHTTPStatus(err)
