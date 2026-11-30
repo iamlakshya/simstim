@@ -249,6 +249,27 @@ func (s *Store) AbbrevPath(path string) string {
 	return filepath.ToSlash(path)
 }
 
+// ExpandTildePath expands a leading "~" or "~/" using s's HomeDir.
+func (s *Store) ExpandTildePath(path string) string {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return ""
+	}
+	home := s.HomeDir()
+	if p == "~" {
+		if home != "" {
+			return home
+		}
+		return p
+	}
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home != "" {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
 // LookupEnv looks up key in s's configured environment.
 func (s *Store) LookupEnv(key string) (string, bool) {
 	st := s.orDefault()

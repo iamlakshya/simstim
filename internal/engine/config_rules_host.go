@@ -1,4 +1,4 @@
-package cli
+package engine
 
 import (
 	"bytes"
@@ -13,8 +13,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
-func hostRuleLayerFinding(abbrev string, pos client.ConfigPos, msg string) configFinding {
-	return configFinding{
+func hostRuleLayerFinding(abbrev string, pos client.ConfigPos, msg string) ConfigFinding {
+	return ConfigFinding{
 		Path:     abbrev,
 		Line:     pos.Line,
 		Column:   pos.Column,
@@ -24,7 +24,7 @@ func hostRuleLayerFinding(abbrev string, pos client.ConfigPos, msg string) confi
 	}
 }
 
-func validateHostRuleValue(abbrev, ruleLabel string, raw any, pos client.ConfigPos) []configFinding {
+func validateHostRuleValue(abbrev, ruleLabel string, raw any, pos client.ConfigPos) []ConfigFinding {
 	if !client.HasHostRuleValue(raw) {
 		return nil
 	}
@@ -37,7 +37,7 @@ func validateHostRuleValue(abbrev, ruleLabel string, raw any, pos client.ConfigP
 	if errors.As(err, &hre) && hre.Code != "" {
 		code = hre.Code
 	}
-	return []configFinding{{
+	return []ConfigFinding{{
 		Path:     abbrev,
 		Line:     pos.Line,
 		Column:   pos.Column,
@@ -50,7 +50,7 @@ func validateHostRuleValue(abbrev, ruleLabel string, raw any, pos client.ConfigP
 // validateHostRuleUnknownHosts checks every sandbox.host rule in [profiles.*]
 // and [repos."..."] against the hosts saved in hosts.toml, reporting
 // host_unknown for any host name that is not saved (isolation spec 18.2, 18.8).
-func validateHostRuleUnknownHosts(abbrev string, s client.Settings, hosts []client.Host, ins *client.TOMLInspection) []configFinding {
+func validateHostRuleUnknownHosts(abbrev string, s client.Settings, hosts []client.Host, ins *client.TOMLInspection) []ConfigFinding {
 	saved := make(map[string]bool, len(hosts))
 	known := make([]string, 0, len(hosts))
 	for _, h := range hosts {
@@ -66,7 +66,7 @@ func validateHostRuleUnknownHosts(abbrev string, s client.Settings, hosts []clie
 	return out
 }
 
-func checkLayerHostRefs(abbrev, section string, layers map[string]client.PolicyLayer, saved map[string]bool, known []string, ins *client.TOMLInspection) []configFinding {
+func checkLayerHostRefs(abbrev, section string, layers map[string]client.PolicyLayer, saved map[string]bool, known []string, ins *client.TOMLInspection) []ConfigFinding {
 	if len(layers) == 0 {
 		return nil
 	}
@@ -76,7 +76,7 @@ func checkLayerHostRefs(abbrev, section string, layers map[string]client.PolicyL
 	}
 	sort.Strings(names)
 
-	var out []configFinding
+	var out []ConfigFinding
 	for _, name := range names {
 		rule, ok, err := client.ParseHostRule(layers[name].Sandbox.Host)
 		if err != nil || !ok || rule.Auto {
@@ -91,28 +91,28 @@ func checkLayerHostRefs(abbrev, section string, layers map[string]client.PolicyL
 			if saved[hostName] {
 				continue
 			}
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "host_unknown",
 				Message:     fmt.Sprintf("the rule for %s names %s, which is not a saved host", ruleLabel, hostName),
-				Suggestions: suggestFromStrings(hostName, known),
+				Suggestions: suggestStrings(hostName, known),
 			})
 		}
 	}
 	return out
 }
 
-// checkCurrentRepoSandboxFile validates .<name>/sandbox.toml in the current
-// folder when present, reporting disallowed tables or keys (such as
-// sandbox.host) with code layer_key (isolation spec 8.5, 18.2).
-func checkCurrentRepoSandboxFile() (checkedFile, []configFinding, bool) {
+// checkRepoSandboxFile validates .<name>/sandbox.toml in workDir when present,
+// reporting disallowed tables or keys (such as sandbox.host) with code
+// layer_key (isolation spec 8.5, 18.2).
+func checkRepoSandboxFile(workDir string) (CheckedFile, []ConfigFinding, bool) {
 	rel := sandbox.RepoFileRel()
-	rf, err := sandbox.ReadRepoFile(".", ".")
+	rf, err := sandbox.ReadRepoFile(workDir, workDir)
 	if err != nil {
-		return checkedFile{Path: rel, Exists: true}, []configFinding{{
+		return CheckedFile{Path: rel, Exists: true}, []ConfigFinding{{
 			Path:     rel,
 			Severity: "error",
 			Code:     "unreadable",
@@ -120,22 +120,22 @@ func checkCurrentRepoSandboxFile() (checkedFile, []configFinding, bool) {
 		}}, true
 	}
 	if rf == nil {
-		return checkedFile{}, nil, false
+		return CheckedFile{}, nil, false
 	}
-	cf := checkedFile{Path: rel, Exists: true}
+	cf := CheckedFile{Path: rel, Exists: true}
 	body := bytes.TrimPrefix(rf.Bytes, []byte{0xef, 0xbb, 0xbf})
 	var rawDoc map[string]any
 	if err := tomlv2.Unmarshal(body, &rawDoc); err != nil {
-		return cf, []configFinding{decodeErrorFinding(rel, err)}, true
+		return cf, []ConfigFinding{decodeErrorFinding(rel, err)}, true
 	}
 	ins, insErr := client.InspectTOML(rel, body, nil)
 	if insErr != nil {
-		return cf, []configFinding{decodeErrorFinding(rel, insErr)}, true
+		return cf, []ConfigFinding{decodeErrorFinding(rel, insErr)}, true
 	}
 	return cf, validateRepoSandboxFileKeys(rel, rawDoc, ins), true
 }
 
-func validateRepoSandboxFileKeys(rel string, doc map[string]any, ins *client.TOMLInspection) []configFinding {
+func validateRepoSandboxFileKeys(rel string, doc map[string]any, ins *client.TOMLInspection) []ConfigFinding {
 	allowedTop := map[string]map[string]bool{
 		"sandbox": {"wall": true, "preset": true},
 		"network": {"allow": true, "deny": true, "unknown": true, "lan": true},
@@ -145,7 +145,7 @@ func validateRepoSandboxFileKeys(rel string, doc map[string]any, ins *client.TOM
 		topKeys = append(topKeys, k)
 	}
 	sort.Strings(topKeys)
-	var out []configFinding
+	var out []ConfigFinding
 	for _, k := range topKeys {
 		low := strings.ToLower(k)
 		allowedSub, ok := allowedTop[low]
@@ -156,7 +156,7 @@ func validateRepoSandboxFileKeys(rel string, doc map[string]any, ins *client.TOM
 		}
 		sub, ok := doc[k].(map[string]any)
 		if !ok {
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     rel,
 				Line:     ins.Pos(k).Line,
 				Column:   ins.Pos(k).Column,

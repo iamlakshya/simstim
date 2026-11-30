@@ -2,13 +2,13 @@ package cli
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // configCheckCmd checks config.toml and hosts.toml with go-toml/v2 strict
@@ -24,7 +24,7 @@ func configCheckCmd() *cobra.Command {
 			"  " + brand.Name + " config check --json",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			rep := runConfigCheck()
+			rep := runConfigCheck(cmd)
 			if asJSON {
 				if err := printJSONCmd(cmd, mapConfigReport(rep)); err != nil {
 					return err
@@ -45,69 +45,27 @@ func configCheckCmd() *cobra.Command {
 	return cmd
 }
 
-type configReport struct {
-	OK       bool            `json:"ok"`
-	Files    []checkedFile   `json:"files"`
-	Findings []configFinding `json:"findings"`
-	Layers   []string        `json:"layers"`
+type configReport = engine.ConfigReport
+type checkedFile = engine.CheckedFile
+type configFinding = engine.ConfigFinding
+
+// runConfigCheck checks config.toml and hosts.toml through the shared engine
+// and builds the structured report.
+func runConfigCheck(cmd *cobra.Command) configReport {
+	return appFrom(cmd).engine.CheckConfig(cmd.Context(), engine.CheckConfigRequest{
+		WorkDir:        ".",
+		OldKeymapNames: oldKeymapForms(),
+	})
 }
 
-type checkedFile struct {
-	Path   string `json:"path"`
-	Exists bool   `json:"exists"`
-}
-
-type configFinding struct {
-	Path        string   `json:"path"`
-	Line        int      `json:"line,omitempty"`
-	Column      int      `json:"column,omitempty"`
-	Severity    string   `json:"severity"`
-	Code        string   `json:"code"`
-	Message     string   `json:"message"`
-	Suggestions []string `json:"suggestions,omitempty"`
-}
-
-// runConfigCheck checks config.toml and hosts.toml and builds the structured report.
-func runConfigCheck() configReport {
-	rep := configReport{
-		OK:       true,
-		Files:    make([]checkedFile, 0, 2),
-		Findings: []configFinding{},
-		Layers:   []string{},
-	}
-
-	sPath := client.SettingsPath()
-	sFile, sFindings, decodedSettings, sIns := checkSettingsFileDecoded(sPath)
-	rep.Files = append(rep.Files, sFile)
-	rep.Findings = append(rep.Findings, sFindings...)
-
-	var secrets map[string]any
-	if decodedSettings != nil {
-		secrets = decodedSettings.Secrets
-	}
-	hPath := client.HostsPath()
-	hFile, hFindings, decodedHosts, hostsDecoded := checkHostsFileWithSecrets(hPath, secrets)
-	rep.Files = append(rep.Files, hFile)
-	rep.Findings = append(rep.Findings, hFindings...)
-
-	if decodedSettings != nil && hostsDecoded {
-		rep.Findings = append(rep.Findings, validateHostRuleUnknownHosts(sFile.Path, *decodedSettings, decodedHosts, sIns)...)
-	}
-	if rfFile, rfFindings, rfExists := checkCurrentRepoSandboxFile(); rfExists {
-		rep.Files = append(rep.Files, rfFile)
-		rep.Findings = append(rep.Findings, rfFindings...)
-	}
-
-	for _, f := range rep.Findings {
-		if f.Severity == "error" {
-			rep.OK = false
-			break
+func oldKeymapForms() map[string]string {
+	out := map[string]string{}
+	for _, o := range oldForms {
+		if o.Kind == "keymap name" {
+			out[o.Old] = o.New
 		}
 	}
-	if rep.OK {
-		rep.Layers = currentDirConfigLayers()
-	}
-	return rep
+	return out
 }
 
 func printConfigCheck(cmd *cobra.Command, rep configReport) {
@@ -138,7 +96,7 @@ func printConfigCheck(cmd *cobra.Command, rep configReport) {
 			outPrintf(cmd, "%s: no problems\n", cf.Path)
 			continue
 		}
-		sortFindings(fs)
+		engine.SortConfigFindings(fs)
 		for _, f := range fs {
 			outPrintf(cmd, "%s\n", formatFinding(f))
 		}
@@ -153,21 +111,6 @@ func printConfigCheck(cmd *cobra.Command, rep configReport) {
 	if errCount > 0 {
 		say(cmd, "\nTry: %s\n", configCheckTryHint(rep.Findings, errFiles))
 	}
-}
-
-func sortFindings(fs []configFinding) {
-	sort.SliceStable(fs, func(i, j int) bool {
-		if fs[i].Line != fs[j].Line {
-			return fs[i].Line < fs[j].Line
-		}
-		if fs[i].Column != fs[j].Column {
-			return fs[i].Column < fs[j].Column
-		}
-		if fs[i].Severity != fs[j].Severity {
-			return fs[i].Severity < fs[j].Severity
-		}
-		return fs[i].Message < fs[j].Message
-	})
 }
 
 func formatFinding(f configFinding) string {

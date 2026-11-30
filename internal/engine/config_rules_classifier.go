@@ -1,4 +1,4 @@
-package cli
+package engine
 
 import (
 	"strings"
@@ -12,54 +12,54 @@ func validateClassifierSettings(
 	base, c api.ClassifierConfig,
 	effUnknown string,
 	posFor func(key string) client.ConfigPos,
-) []configFinding {
-	var out []configFinding
+) []ConfigFinding {
+	var out []ConfigFinding
 	if v := c.Judge; v != "" {
 		if _, err := api.ParseClassifierJudge(v); err != nil {
 			pos := posFor("judge")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "classifier_judge_invalid",
 				Message:     strings.TrimSuffix(api.ClassifierJudgeMessage(v), "."),
-				Suggestions: suggestFromStrings(v, []string{api.ClassifierJudgeNone, api.ClassifierJudgeModel, api.ClassifierJudgeCommand}),
+				Suggestions: suggestStrings(v, []string{api.ClassifierJudgeNone, api.ClassifierJudgeModel, api.ClassifierJudgeCommand}),
 			})
 		}
 	}
 	if v := c.Unsure; v != "" {
 		if _, err := api.ParseClassifierUnsure(v); err != nil {
 			pos := posFor("unsure")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "classifier_unsure_invalid",
 				Message:     strings.TrimSuffix(api.ClassifierUnsureMessage(v), "."),
-				Suggestions: suggestFromStrings(v, []string{api.ClassifierUnsureAsk, api.ClassifierUnsureDeny}),
+				Suggestions: suggestStrings(v, []string{api.ClassifierUnsureAsk, api.ClassifierUnsureDeny}),
 			})
 		}
 	}
 	if v := c.MaxScope; v != "" {
 		if _, err := api.ParseClassifierMaxScope(v); err != nil {
 			pos := posFor("max_scope")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "classifier_max_scope_invalid",
 				Message:     strings.TrimSuffix(api.ClassifierMaxScopeMessage(v), "."),
-				Suggestions: suggestFromStrings(v, []string{api.ClassifierScopeOnce, api.ClassifierScopeSession}),
+				Suggestions: suggestStrings(v, []string{api.ClassifierScopeOnce, api.ClassifierScopeSession}),
 			})
 		}
 	}
 	if v := c.Timeout; v != "" {
 		if _, _, err := api.ParseClassifierTimeout(v); err != nil {
 			pos := posFor("timeout")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -72,7 +72,7 @@ func validateClassifierSettings(
 	if c.Rate != 0 {
 		if _, err := api.ParseClassifierRate(c.Rate); err != nil {
 			pos := posFor("rate")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -89,7 +89,7 @@ func validateClassifierSettings(
 			if before, _, ok := strings.Cut(msg, ". Try: "); ok {
 				msg = before
 			}
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -101,7 +101,7 @@ func validateClassifierSettings(
 	}
 	if strings.ContainsAny(c.Command, "\x00\r\n") {
 		pos := posFor("command")
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:     abbrev,
 			Line:     pos.Line,
 			Column:   pos.Column,
@@ -112,7 +112,7 @@ func validateClassifierSettings(
 	}
 	if strings.ContainsAny(c.Popularity, "\x00\r\n") {
 		pos := posFor("popularity")
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:     abbrev,
 			Line:     pos.Line,
 			Column:   pos.Column,
@@ -129,7 +129,7 @@ func validateClassifierSettings(
 			if before, _, ok := strings.Cut(msg, ". Try: "); ok {
 				msg = before
 			}
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,

@@ -1,4 +1,4 @@
-package cli
+package engine
 
 import (
 	"errors"
@@ -11,47 +11,47 @@ import (
 	"github.com/iamlakshya/simstim/internal/grant"
 )
 
-func validatePackageSettings(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validatePackageSettings(abbrev string, s client.Settings, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	if v := s.Sandbox.Preset; v != "" {
 		if _, err := api.ParseSandboxPreset(v); err != nil {
 			pos := ins.Pos("sandbox", "preset")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "sandbox_preset_invalid",
 				Message:     strings.TrimSuffix(api.SandboxPresetMessage(v), "."),
-				Suggestions: suggestFromStrings(v, []string{"locked", "balanced", "open"}),
+				Suggestions: suggestStrings(v, []string{"locked", "balanced", "open"}),
 			})
 		}
 	}
 	if v := s.Sandbox.PackageManagers; v != "" {
 		if _, err := api.ParsePackageManagers(v); err != nil {
 			pos := ins.Pos("sandbox", "package_managers")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "package_level_invalid",
 				Message:     strings.TrimSuffix(api.PackageLevelMessage(v), "."),
-				Suggestions: suggestFromStrings(v, []string{api.PackageLevelGuarded, api.PackageLevelStrict, api.PackageLevelOff}),
+				Suggestions: suggestStrings(v, []string{api.PackageLevelGuarded, api.PackageLevelStrict, api.PackageLevelOff}),
 			})
 		}
 	}
 	if v := s.Sandbox.System; v != "" {
 		if _, err := api.ParseSandboxSystem(v); err != nil {
 			pos := ins.Pos("sandbox", "system")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "system_invalid",
 				Message:     strings.TrimSuffix(api.SandboxSystemMessage(v), "."),
-				Suggestions: suggestFromStrings(v, []string{api.SandboxSystemReset, api.SandboxSystemKeep}),
+				Suggestions: suggestStrings(v, []string{api.SandboxSystemReset, api.SandboxSystemKeep}),
 			})
 		}
 	}
@@ -63,21 +63,21 @@ func validatePackageSettings(abbrev string, s client.Settings, ins *client.TOMLI
 	if v := s.Images.Fetch; v != "" {
 		if _, err := api.ParseImagesFetch(v); err != nil {
 			pos := ins.Pos("images", "fetch")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "bad_value",
 				Message:     fmt.Sprintf(`images.fetch must be "auto", "host" or "laptop", not %q`, v),
-				Suggestions: suggestFromStrings(v, []string{api.ImagesFetchAuto, api.ImagesFetchHost, api.ImagesFetchLaptop}),
+				Suggestions: suggestStrings(v, []string{api.ImagesFetchAuto, api.ImagesFetchHost, api.ImagesFetchLaptop}),
 			})
 		}
 	}
 	if v := s.Sandbox.Shell; v != "" {
 		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\x00\r\n") {
 			pos := ins.Pos("sandbox", "shell")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -90,7 +90,7 @@ func validatePackageSettings(abbrev string, s client.Settings, ins *client.TOMLI
 	for _, rel := range s.Sandbox.Keep {
 		if _, err := api.CheckKeepPath(rel); err != nil {
 			pos := ins.Pos("sandbox", "keep")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -103,8 +103,8 @@ func validatePackageSettings(abbrev string, s client.Settings, ins *client.TOMLI
 	return out
 }
 
-func validateNetworkList(abbrev string, list []string, isDeny bool, pos client.ConfigPos) []configFinding {
-	var out []configFinding
+func validateNetworkList(abbrev string, list []string, isDeny bool, pos client.ConfigPos) []ConfigFinding {
+	var out []ConfigFinding
 	for _, raw := range list {
 		if _, err := grant.CheckTarget(raw, grant.CheckOptions{AllowIDN: true, IsDeny: isDeny}); err != nil {
 			code := "bad_value"
@@ -112,7 +112,7 @@ func validateNetworkList(abbrev string, list []string, isDeny bool, pos client.C
 			if errors.As(err, &ce) && ce.Code != "" {
 				code = ce.Code
 			}
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -125,7 +125,7 @@ func validateNetworkList(abbrev string, list []string, isDeny bool, pos client.C
 	return out
 }
 
-func validatePolicyLayers(abbrev, section string, layers map[string]client.PolicyLayer, baseUnknown string, baseCls api.ClassifierConfig, ins *client.TOMLInspection) []configFinding {
+func validatePolicyLayers(abbrev, section string, layers map[string]client.PolicyLayer, baseUnknown string, baseCls api.ClassifierConfig, ins *client.TOMLInspection) []ConfigFinding {
 	if len(layers) == 0 {
 		return nil
 	}
@@ -134,41 +134,41 @@ func validatePolicyLayers(abbrev, section string, layers map[string]client.Polic
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	var out []configFinding
+	var out []ConfigFinding
 	for _, name := range names {
 		l := layers[name]
 		if v := l.Sandbox.Preset; v != "" {
 			if _, err := api.ParseSandboxPreset(v); err != nil {
 				pos := ins.Pos(section, name, "sandbox", "preset")
-				out = append(out, configFinding{
+				out = append(out, ConfigFinding{
 					Path:        abbrev,
 					Line:        pos.Line,
 					Column:      pos.Column,
 					Severity:    "error",
 					Code:        "sandbox_preset_invalid",
 					Message:     strings.TrimSuffix(api.SandboxPresetMessage(v), "."),
-					Suggestions: suggestFromStrings(v, []string{"locked", "balanced", "open"}),
+					Suggestions: suggestStrings(v, []string{"locked", "balanced", "open"}),
 				})
 			}
 		}
 		if v := l.Network.Unknown; v != "" {
 			if _, err := api.ParseNetworkUnknown(v); err != nil {
 				pos := ins.Pos(section, name, "network", "unknown")
-				out = append(out, configFinding{
+				out = append(out, ConfigFinding{
 					Path:        abbrev,
 					Line:        pos.Line,
 					Column:      pos.Column,
 					Severity:    "error",
 					Code:        "network_unknown_invalid",
 					Message:     strings.TrimSuffix(api.NetworkUnknownMessage(v), "."),
-					Suggestions: suggestFromStrings(v, []string{"ask", "deny", "allow", "classify"}),
+					Suggestions: suggestStrings(v, []string{"ask", "deny", "allow", "classify"}),
 				})
 			}
 		}
 		if v := l.Network.Hold; v != "" {
 			if _, _, err := api.ParseNetworkHold(v); err != nil {
 				pos := ins.Pos(section, name, "network", "hold")
-				out = append(out, configFinding{
+				out = append(out, ConfigFinding{
 					Path:     abbrev,
 					Line:     pos.Line,
 					Column:   pos.Column,
@@ -181,7 +181,7 @@ func validatePolicyLayers(abbrev, section string, layers map[string]client.Polic
 		if v := l.Network.AskOpen; v != "" {
 			if _, _, err := api.ParseNetworkAskOpen(v); err != nil {
 				pos := ins.Pos(section, name, "network", "ask_open")
-				out = append(out, configFinding{
+				out = append(out, ConfigFinding{
 					Path:     abbrev,
 					Line:     pos.Line,
 					Column:   pos.Column,
@@ -211,12 +211,12 @@ func validatePolicyLayers(abbrev, section string, layers map[string]client.Polic
 	return out
 }
 
-func validateNetworkBudgetsAndAge(abbrev, minAge string, modelBudget int64, uploadBudget string, posFor func(string) client.ConfigPos) []configFinding {
-	var out []configFinding
+func validateNetworkBudgetsAndAge(abbrev, minAge string, modelBudget int64, uploadBudget string, posFor func(string) client.ConfigPos) []ConfigFinding {
+	var out []ConfigFinding
 	if minAge != "" {
 		if _, _, err := api.ParseMinReleaseAge(minAge); err != nil {
 			pos := posFor("min_release_age")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -228,7 +228,7 @@ func validateNetworkBudgetsAndAge(abbrev, minAge string, modelBudget int64, uplo
 	}
 	if modelBudget < 0 {
 		pos := posFor("model_budget")
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:     abbrev,
 			Line:     pos.Line,
 			Column:   pos.Column,
@@ -240,7 +240,7 @@ func validateNetworkBudgetsAndAge(abbrev, minAge string, modelBudget int64, uplo
 	if uploadBudget != "" {
 		if _, _, err := api.ParseUploadBudget(uploadBudget); err != nil {
 			pos := posFor("upload_budget")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -253,15 +253,15 @@ func validateNetworkBudgetsAndAge(abbrev, minAge string, modelBudget int64, uplo
 	return out
 }
 
-func validatePushList(abbrev string, list []string, pos client.ConfigPos) []configFinding {
-	var out []configFinding
+func validatePushList(abbrev string, list []string, pos client.ConfigPos) []ConfigFinding {
+	var out []ConfigFinding
 	for _, raw := range list {
 		if _, _, _, err := api.NormalizePushRepo(raw); err != nil {
 			msg := strings.TrimSuffix(err.Error(), ".")
 			if before, _, ok := strings.Cut(msg, ". Try: "); ok {
 				msg = before
 			}
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -274,7 +274,7 @@ func validatePushList(abbrev string, list []string, pos client.ConfigPos) []conf
 	return out
 }
 
-func validateModelTools(abbrev string, m map[string][]string, posFor func(host string) client.ConfigPos) []configFinding {
+func validateModelTools(abbrev string, m map[string][]string, posFor func(host string) client.ConfigPos) []ConfigFinding {
 	if len(m) == 0 {
 		return nil
 	}
@@ -284,7 +284,7 @@ func validateModelTools(abbrev string, m map[string][]string, posFor func(host s
 	}
 	sort.Strings(hosts)
 	known := api.ModelToolGrantNames()
-	var out []configFinding
+	var out []ConfigFinding
 	for _, host := range hosts {
 		pos := posFor(host)
 		if _, err := api.NormalizeModelToolHost(host); err != nil {
@@ -292,7 +292,7 @@ func validateModelTools(abbrev string, m map[string][]string, posFor func(host s
 			if before, _, ok := strings.Cut(msg, ". Try: "); ok {
 				msg = before
 			}
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -305,14 +305,14 @@ func validateModelTools(abbrev string, m map[string][]string, posFor func(host s
 		for _, tool := range m[host] {
 			name := strings.TrimSpace(tool)
 			if !api.ValidModelToolGrant(name) {
-				out = append(out, configFinding{
+				out = append(out, ConfigFinding{
 					Path:        abbrev,
 					Line:        pos.Line,
 					Column:      pos.Column,
 					Severity:    "error",
 					Code:        "model_tools_invalid",
 					Message:     fmt.Sprintf("unknown model tool grant %q in network.model_tools for %q", tool, host),
-					Suggestions: suggestFromStrings(name, known),
+					Suggestions: suggestStrings(name, known),
 				})
 			}
 		}
@@ -320,12 +320,12 @@ func validateModelTools(abbrev string, m map[string][]string, posFor func(host s
 	return out
 }
 
-func validateSandboxLimits(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateSandboxLimits(abbrev string, s client.Settings, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	if v := s.Sandbox.PullMax; v != "" {
 		if _, _, err := api.ParsePullMax(v); err != nil {
 			pos := ins.Pos("sandbox", "pull_max")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -338,7 +338,7 @@ func validateSandboxLimits(abbrev string, s client.Settings, ins *client.TOMLIns
 	if v := s.Sandbox.CPMax; v != "" {
 		if _, _, err := api.ParseCPMax(v); err != nil {
 			pos := ins.Pos("sandbox", "cp_max")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -351,26 +351,26 @@ func validateSandboxLimits(abbrev string, s client.Settings, ins *client.TOMLIns
 	return out
 }
 
-func validateNetworkPolicySettings(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateNetworkPolicySettings(abbrev string, s client.Settings, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	if v := s.Network.Unknown; v != "" {
 		if _, err := api.ParseNetworkUnknown(v); err != nil {
 			pos := ins.Pos("network", "unknown")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "network_unknown_invalid",
 				Message:     strings.TrimSuffix(api.NetworkUnknownMessage(v), "."),
-				Suggestions: suggestFromStrings(v, []string{"ask", "deny", "allow", "classify"}),
+				Suggestions: suggestStrings(v, []string{"ask", "deny", "allow", "classify"}),
 			})
 		}
 	}
 	if v := s.Network.Hold; v != "" {
 		if _, _, err := api.ParseNetworkHold(v); err != nil {
 			pos := ins.Pos("network", "hold")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -383,7 +383,7 @@ func validateNetworkPolicySettings(abbrev string, s client.Settings, ins *client
 	if v := s.Network.AskOpen; v != "" {
 		if _, _, err := api.ParseNetworkAskOpen(v); err != nil {
 			pos := ins.Pos("network", "ask_open")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,

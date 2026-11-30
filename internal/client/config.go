@@ -3,8 +3,6 @@
 package client
 
 import (
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -373,22 +371,7 @@ func (p ImagePolicySettings) ToSupply() supply.ImagePolicy {
 
 // ExpandTildePath expands a leading "~/" to the current user's home directory.
 func ExpandTildePath(path string) string {
-	p := strings.TrimSpace(path)
-	if p == "" {
-		return ""
-	}
-	if p == "~" {
-		if h, err := os.UserHomeDir(); err == nil && h != "" {
-			return h
-		}
-		return p
-	}
-	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		if h, err := os.UserHomeDir(); err == nil && h != "" {
-			return filepath.Join(h, p[2:])
-		}
-	}
-	return p
+	return DefaultStore().ExpandTildePath(path)
 }
 
 // DefaultSettings are the settings with nothing in config.toml.

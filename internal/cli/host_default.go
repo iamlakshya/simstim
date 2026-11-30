@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -106,39 +105,4 @@ func setHostDefault(cmd *cobra.Command, want string, asJSON bool) error {
 	}
 	say(cmd, "Default host set to %s.\n", shown(want))
 	return nil
-}
-
-func validateHostsDefault(abbrev, def string, hosts []client.Host, ins *client.TOMLInspection) []configFinding {
-	v := strings.TrimSpace(def)
-	if v == "" || strings.EqualFold(v, client.HostAuto) {
-		return nil
-	}
-	pos := ins.Pos("default")
-	if !client.ValidHostName(v) {
-		return []configFinding{badDefaultFinding(abbrev, pos, fmt.Sprintf("default %q cannot name a host", v), nil)}
-	}
-	names := make([]string, 0, len(hosts))
-	for _, h := range hosts {
-		names = append(names, h.Name)
-		if h.Name != v {
-			continue
-		}
-		if client.IsSharedHost(h) {
-			return []configFinding{badDefaultFinding(abbrev, pos, fmt.Sprintf("default host %q is a shared host, so it cannot be the default", h.Name), nil)}
-		}
-		return nil
-	}
-	return []configFinding{badDefaultFinding(abbrev, pos, fmt.Sprintf("default host %q is not a saved host", v), suggestFromStrings(v, names))}
-}
-
-func badDefaultFinding(abbrev string, pos client.ConfigPos, msg string, suggestions []string) configFinding {
-	return configFinding{
-		Path:        abbrev,
-		Line:        pos.Line,
-		Column:      pos.Column,
-		Severity:    "error",
-		Code:        "bad_value",
-		Message:     msg,
-		Suggestions: suggestions,
-	}
 }

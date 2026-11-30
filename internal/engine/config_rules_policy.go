@@ -1,11 +1,9 @@
-package cli
+package engine
 
 import (
-	"context"
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -16,8 +14,8 @@ import (
 // profile references and extended sandbox/network/lock fields in config.toml
 // that are not already checked by validatePackageSettings/validateSandboxSettings
 // (isolation spec 8.2, cli-spec 13.3).
-func validatePolicyLayerRules(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validatePolicyLayerRules(abbrev string, s client.Settings, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	// Top-level all-sessions layer cannot hold sandbox.host (spec 18.2, 18.8).
 	if client.HasHostRuleValue(s.Sandbox.Host) {
 		out = append(out, hostRuleLayerFinding(abbrev, ins.Pos("sandbox", "host"),
@@ -33,7 +31,7 @@ func validatePolicyLayerRules(abbrev string, s client.Settings, ins *client.TOML
 	return out
 }
 
-func validateNamedPolicyLayers(abbrev, section string, layers, profiles map[string]client.PolicyLayer, ins *client.TOMLInspection) []configFinding {
+func validateNamedPolicyLayers(abbrev, section string, layers, profiles map[string]client.PolicyLayer, ins *client.TOMLInspection) []ConfigFinding {
 	if len(layers) == 0 {
 		return nil
 	}
@@ -42,7 +40,7 @@ func validateNamedPolicyLayers(abbrev, section string, layers, profiles map[stri
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	var out []configFinding
+	var out []ConfigFinding
 	for _, name := range names {
 		l := layers[name]
 		prefix := []string{section, name}
@@ -74,8 +72,8 @@ func validateNamedPolicyLayers(abbrev, section string, layers, profiles map[stri
 	return out
 }
 
-func validatePolicyLayerSandbox(abbrev, label string, sb client.PolicySandbox, ins *client.TOMLInspection, path []string) []configFinding {
-	var out []configFinding
+func validatePolicyLayerSandbox(abbrev, label string, sb client.PolicySandbox, ins *client.TOMLInspection, path []string) []ConfigFinding {
+	var out []ConfigFinding
 	posOf := func(k string) client.ConfigPos {
 		p := append(append([]string(nil), path...), k)
 		return ins.Pos(p...)
@@ -84,19 +82,19 @@ func validatePolicyLayerSandbox(abbrev, label string, sb client.PolicySandbox, i
 		if _, err := client.ParseWallSetting(v); err != nil {
 			out = append(out, badValueFinding(abbrev, posOf("wall"),
 				fmt.Sprintf(`%s.wall must be "auto", "none", "process", "gvisor" or "microvm", not %q`, label, v),
-				suggestFromStrings(v, []string{"auto", "none", "process", "gvisor", "microvm"})))
+				suggestStrings(v, []string{"auto", "none", "process", "gvisor", "microvm"})))
 		}
 	}
 	if v := sb.Paste; v != "" && v != "images-and-pdf" && v != "any" {
 		out = append(out, badValueFinding(abbrev, posOf("paste"),
 			fmt.Sprintf(`%s.paste must be "images-and-pdf" or "any", not %q`, label, v),
-			suggestFromStrings(v, []string{"images-and-pdf", "any"})))
+			suggestStrings(v, []string{"images-and-pdf", "any"})))
 	}
 	if v := sb.PackageManagers; v != "" {
 		if _, err := api.ParsePackageManagers(v); err != nil {
 			out = append(out, badValueFinding(abbrev, posOf("package_managers"),
 				fmt.Sprintf(`%s.package_managers must be "guarded", "strict" or "off", not %q`, label, v),
-				suggestFromStrings(v, []string{api.PackageLevelGuarded, api.PackageLevelStrict, api.PackageLevelOff})))
+				suggestStrings(v, []string{api.PackageLevelGuarded, api.PackageLevelStrict, api.PackageLevelOff})))
 		}
 	}
 	if v := sb.CPMax; v != "" {
@@ -132,7 +130,7 @@ func validatePolicyLayerSandbox(abbrev, label string, sb client.PolicySandbox, i
 	return out
 }
 
-func validateProfileRef(abbrev, label, v string, pos client.ConfigPos, profiles map[string]client.PolicyLayer) []configFinding {
+func validateProfileRef(abbrev, label, v string, pos client.ConfigPos, profiles map[string]client.PolicyLayer) []ConfigFinding {
 	if v == "" {
 		return nil
 	}
@@ -144,15 +142,15 @@ func validateProfileRef(abbrev, label, v string, pos client.ConfigPos, profiles 
 		known = append(known, k)
 	}
 	sort.Strings(known)
-	return []configFinding{badValueFinding(abbrev, pos,
+	return []ConfigFinding{badValueFinding(abbrev, pos,
 		fmt.Sprintf(`%s.profile references unknown profile %q`, label, v),
-		suggestFromStrings(v, known))}
+		suggestStrings(v, known))}
 }
 
 // validateHostPolicyLayers validates [host.sandbox] layer keys, [host.network],
 // [host.classifier] and [host.lock] in hosts.toml.
-func validateHostPolicyLayers(abbrev string, idx int, h client.Host, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateHostPolicyLayers(abbrev string, idx int, h client.Host, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	label := hostLabel(h, idx)
 	if h.Sandbox != nil {
 		if client.HasHostRuleValue(h.Sandbox.Host) {
@@ -163,7 +161,7 @@ func validateHostPolicyLayers(abbrev string, idx int, h client.Host, ins *client
 			if _, err := api.ParseSandboxPreset(v); err != nil {
 				out = append(out, badValueFinding(abbrev, ins.HostPos(idx, "sandbox", "preset"),
 					fmt.Sprintf(`host %q sandbox.preset must be "locked", "balanced" or "open", not %q`, label, v),
-					suggestFromStrings(v, []string{"locked", "balanced", "open"})))
+					suggestStrings(v, []string{"locked", "balanced", "open"})))
 			}
 		}
 		if v := h.Sandbox.CPMax; v != "" {
@@ -185,8 +183,8 @@ func validateHostPolicyLayers(abbrev string, idx int, h client.Host, ins *client
 	return out
 }
 
-func validateHostLockSection(abbrev string, idx int, label string, lk *client.LockSettings, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateHostLockSection(abbrev string, idx int, label string, lk *client.LockSettings, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	for _, d := range lk.Deny {
 		if _, err := grant.CheckHost(d, true, true); err != nil {
 			out = append(out, badValueFinding(abbrev, ins.HostPos(idx, "lock", "deny"),
@@ -201,13 +199,13 @@ func validateHostLockSection(abbrev string, idx int, label string, lk *client.Lo
 		if v := lk.Sandbox.Wall; v != "" && v != "none" && v != "process" && v != "gvisor" && v != "microvm" {
 			out = append(out, badValueFinding(abbrev, ins.HostPos(idx, "lock", "sandbox", "wall"),
 				fmt.Sprintf(`host %q lock.sandbox.wall must be "none", "process", "gvisor" or "microvm", not %q`, label, v),
-				suggestFromStrings(v, []string{"none", "process", "gvisor", "microvm"})))
+				suggestStrings(v, []string{"none", "process", "gvisor", "microvm"})))
 		}
 		if v := lk.Sandbox.Preset; v != "" {
 			if _, err := api.ParseSandboxPreset(v); err != nil {
 				out = append(out, badValueFinding(abbrev, ins.HostPos(idx, "lock", "sandbox", "preset"),
 					fmt.Sprintf(`host %q lock.sandbox.preset must be "locked", "balanced" or "open", not %q`, label, v),
-					suggestFromStrings(v, []string{"locked", "balanced", "open"})))
+					suggestStrings(v, []string{"locked", "balanced", "open"})))
 			}
 		}
 		if lk.Sandbox.Checkpoints != nil {
@@ -221,7 +219,7 @@ func validateHostLockSection(abbrev string, idx int, label string, lk *client.Lo
 		if v := lk.Network.Unknown; v != "" && v != "deny" && v != "ask" && v != "allow" && v != "classify" {
 			out = append(out, badValueFinding(abbrev, ins.HostPos(idx, "lock", "network", "unknown"),
 				fmt.Sprintf(`host %q lock.network.unknown must be "deny", "ask", "allow" or "classify", not %q`, label, v),
-				suggestFromStrings(v, []string{"deny", "ask", "allow", "classify"})))
+				suggestStrings(v, []string{"deny", "ask", "allow", "classify"})))
 		}
 		for _, d := range lk.Network.Deny {
 			if _, err := grant.CheckHost(d, true, true); err != nil {
@@ -240,12 +238,12 @@ func validateHostLockSection(abbrev string, idx int, label string, lk *client.Lo
 	return out
 }
 
-func validateHostNetworkRules(abbrev string, idx int, label, tbl string, nw *client.PolicyNetwork, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateHostNetworkRules(abbrev string, idx int, label, tbl string, nw *client.PolicyNetwork, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	if v := nw.Unknown; v != "" && v != "deny" && v != "ask" && v != "allow" && v != "classify" {
 		out = append(out, badValueFinding(abbrev, ins.HostPos(idx, tbl, "unknown"),
 			fmt.Sprintf(`host %q %s.unknown must be "deny", "ask", "allow" or "classify", not %q`, label, tbl, v),
-			suggestFromStrings(v, []string{"deny", "ask", "allow", "classify"})))
+			suggestStrings(v, []string{"deny", "ask", "allow", "classify"})))
 	}
 	if v := nw.Hold; v != "" {
 		if _, _, err := api.ParseNetworkHold(v); err != nil {
@@ -271,28 +269,28 @@ func validateHostNetworkRules(abbrev string, idx int, label, tbl string, nw *cli
 	return out
 }
 
-func validateHostClassifier(abbrev string, idx int, label string, cl *client.ClassifierSettings, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateHostClassifier(abbrev string, idx int, label string, cl *client.ClassifierSettings, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	if v := cl.Judge; v != "" && v != "none" && v != "model" && v != "command" {
 		out = append(out, badValueFinding(abbrev, ins.HostPos(idx, "classifier", "judge"),
 			fmt.Sprintf(`host %q classifier.judge must be "none", "model" or "command", not %q`, label, v),
-			suggestFromStrings(v, []string{"none", "model", "command"})))
+			suggestStrings(v, []string{"none", "model", "command"})))
 	}
 	if v := cl.Unsure; v != "" && v != "ask" && v != "deny" {
 		out = append(out, badValueFinding(abbrev, ins.HostPos(idx, "classifier", "unsure"),
 			fmt.Sprintf(`host %q classifier.unsure must be "ask" or "deny", not %q`, label, v),
-			suggestFromStrings(v, []string{"ask", "deny"})))
+			suggestStrings(v, []string{"ask", "deny"})))
 	}
 	if v := cl.MaxScope; v != "" && v != "once" && v != "session" {
 		out = append(out, badValueFinding(abbrev, ins.HostPos(idx, "classifier", "max_scope"),
 			fmt.Sprintf(`host %q classifier.max_scope must be "once" or "session", not %q`, label, v),
-			suggestFromStrings(v, []string{"once", "session"})))
+			suggestStrings(v, []string{"once", "session"})))
 	}
 	return out
 }
 
-func validateClassifierLayerValues(abbrev, label string, cl *client.ClassifierSettings, ins *client.TOMLInspection, path []string) []configFinding {
-	var out []configFinding
+func validateClassifierLayerValues(abbrev, label string, cl *client.ClassifierSettings, ins *client.TOMLInspection, path []string) []ConfigFinding {
+	var out []ConfigFinding
 	posOf := func(k string) client.ConfigPos {
 		p := append(append([]string(nil), path...), k)
 		return ins.Pos(p...)
@@ -300,23 +298,23 @@ func validateClassifierLayerValues(abbrev, label string, cl *client.ClassifierSe
 	if v := cl.Judge; v != "" && v != "none" && v != "model" && v != "command" {
 		out = append(out, badValueFinding(abbrev, posOf("judge"),
 			fmt.Sprintf(`%s.judge must be "none", "model" or "command", not %q`, label, v),
-			suggestFromStrings(v, []string{"none", "model", "command"})))
+			suggestStrings(v, []string{"none", "model", "command"})))
 	}
 	if v := cl.Unsure; v != "" && v != "ask" && v != "deny" {
 		out = append(out, badValueFinding(abbrev, posOf("unsure"),
 			fmt.Sprintf(`%s.unsure must be "ask" or "deny", not %q`, label, v),
-			suggestFromStrings(v, []string{"ask", "deny"})))
+			suggestStrings(v, []string{"ask", "deny"})))
 	}
 	if v := cl.MaxScope; v != "" && v != "once" && v != "session" {
 		out = append(out, badValueFinding(abbrev, posOf("max_scope"),
 			fmt.Sprintf(`%s.max_scope must be "once" or "session", not %q`, label, v),
-			suggestFromStrings(v, []string{"once", "session"})))
+			suggestStrings(v, []string{"once", "session"})))
 	}
 	return out
 }
 
-func validateLockSection(abbrev, label string, lk *client.LockSettings, ins *client.TOMLInspection, path []string) []configFinding {
-	var out []configFinding
+func validateLockSection(abbrev, label string, lk *client.LockSettings, ins *client.TOMLInspection, path []string) []ConfigFinding {
+	var out []ConfigFinding
 	posOf := func(parts ...string) client.ConfigPos {
 		p := append(append([]string(nil), path...), parts...)
 		return ins.Pos(p...)
@@ -333,7 +331,7 @@ func validateLockSection(abbrev, label string, lk *client.LockSettings, ins *cli
 		if v := lk.Network.Unknown; v != "" && v != "deny" && v != "ask" && v != "allow" && v != "classify" {
 			out = append(out, badValueFinding(abbrev, posOf("network", "unknown"),
 				fmt.Sprintf(`%s.network.unknown must be "deny", "ask", "allow" or "classify", not %q`, label, v),
-				suggestFromStrings(v, []string{"deny", "ask", "allow", "classify"})))
+				suggestStrings(v, []string{"deny", "ask", "allow", "classify"})))
 		}
 		for _, d := range lk.Network.Deny {
 			if _, err := grant.CheckHost(d, true, true); err != nil {
@@ -354,8 +352,8 @@ func validateLockSection(abbrev, label string, lk *client.LockSettings, ins *cli
 	return out
 }
 
-func validateLockSandboxSection(abbrev, label string, sb *client.LockSandboxSettings, posOf func(...string) client.ConfigPos) []configFinding {
-	var out []configFinding
+func validateLockSandboxSection(abbrev, label string, sb *client.LockSandboxSettings, posOf func(...string) client.ConfigPos) []ConfigFinding {
+	var out []ConfigFinding
 	if client.HasHostRuleValue(sb.Host) {
 		out = append(out, hostRuleLayerFinding(abbrev, posOf("sandbox", "host"),
 			"sandbox.host cannot go in [lock], because the invoker always picks the host"))
@@ -363,13 +361,13 @@ func validateLockSandboxSection(abbrev, label string, sb *client.LockSandboxSett
 	if v := sb.Wall; v != "" && v != "none" && v != "process" && v != "gvisor" && v != "microvm" {
 		out = append(out, badValueFinding(abbrev, posOf("sandbox", "wall"),
 			fmt.Sprintf(`%s.sandbox.wall must be "none", "process", "gvisor" or "microvm", not %q`, label, v),
-			suggestFromStrings(v, []string{"none", "process", "gvisor", "microvm"})))
+			suggestStrings(v, []string{"none", "process", "gvisor", "microvm"})))
 	}
 	if v := sb.Preset; v != "" {
 		if _, err := api.ParseSandboxPreset(v); err != nil {
 			out = append(out, badValueFinding(abbrev, posOf("sandbox", "preset"),
 				fmt.Sprintf(`%s.sandbox.preset must be "locked", "balanced" or "open", not %q`, label, v),
-				suggestFromStrings(v, []string{"locked", "balanced", "open"})))
+				suggestStrings(v, []string{"locked", "balanced", "open"})))
 		}
 	}
 	if sb.Checkpoints != nil {
@@ -381,8 +379,8 @@ func validateLockSandboxSection(abbrev, label string, sb *client.LockSandboxSett
 	return out
 }
 
-func layerKeyFinding(abbrev string, pos client.ConfigPos, msg string) configFinding {
-	return configFinding{
+func layerKeyFinding(abbrev string, pos client.ConfigPos, msg string) ConfigFinding {
+	return ConfigFinding{
 		Path:     abbrev,
 		Line:     pos.Line,
 		Column:   pos.Column,
@@ -392,8 +390,8 @@ func layerKeyFinding(abbrev string, pos client.ConfigPos, msg string) configFind
 	}
 }
 
-func badValueFinding(abbrev string, pos client.ConfigPos, msg string, sugg []string) configFinding {
-	return configFinding{
+func badValueFinding(abbrev string, pos client.ConfigPos, msg string, sugg []string) ConfigFinding {
+	return ConfigFinding{
 		Path:        abbrev,
 		Line:        pos.Line,
 		Column:      pos.Column,
@@ -402,30 +400,4 @@ func badValueFinding(abbrev string, pos client.ConfigPos, msg string, sugg []str
 		Message:     msg,
 		Suggestions: sugg,
 	}
-}
-
-// currentDirConfigLayers returns the policy layers that apply to the current
-// working folder for `config check` (cli-spec 13.5).
-func currentDirConfigLayers() []string {
-	s, err := client.LoadSettingsRawStrict()
-	if err != nil {
-		return []string{}
-	}
-	layers := []string{"built-in", "all"}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	origin, _ := client.RepoOrigin(ctx, ".")
-	cancel()
-	activeProfile := s.Sandbox.Profile
-	if origin != "" {
-		for _, pat := range client.MatchRepoSections(origin, s.Repos) {
-			layers = append(layers, "repo:"+pat)
-			if rc := s.Repos[pat]; rc.Sandbox.Profile != "" {
-				activeProfile = rc.Sandbox.Profile
-			}
-		}
-	}
-	if activeProfile != "" {
-		layers = append(layers, "profile:"+activeProfile)
-	}
-	return layers
 }

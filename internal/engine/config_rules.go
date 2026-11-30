@@ -1,194 +1,21 @@
-package cli
+package engine
 
 import (
-	"errors"
 	"fmt"
-	"reflect"
 	"sort"
 	"strings"
 	"time"
 
-	tomlv2 "github.com/pelletier/go-toml/v2"
-
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/keymap"
 	"github.com/iamlakshya/simstim/internal/keys"
-	"github.com/iamlakshya/simstim/internal/tui"
 )
 
-type hostsCheckDoc struct {
-	Default string        `toml:"default"`
-	Hosts   []client.Host `toml:"host"`
-}
-
-func checkSettingsFileDecoded(path string) (checkedFile, []configFinding, *client.Settings, *client.TOMLInspection) {
-	abbrev := client.AbbrevPath(path)
-	data, exists, err := client.ReadConfigFile(path)
-	if !exists {
-		return checkedFile{Path: abbrev, Exists: false}, nil, nil, nil
-	}
-	cf := checkedFile{Path: abbrev, Exists: true}
-	if err != nil {
-		return cf, []configFinding{readErrorFinding(abbrev, err)}, nil, nil
-	}
-
-	var s client.Settings
-	strictErr, ins, err := client.DecodeConfigStrict(path, data, &s)
-	if err != nil {
-		return cf, []configFinding{decodeErrorFinding(abbrev, err)}, nil, nil
-	}
-
-	findings := make([]configFinding, 0, len(ins.Aliases))
-	findings = append(findings, aliasFindings(abbrev, ins.Aliases)...)
-	findings = append(findings, strictMissingFindings(abbrev, reflect.TypeOf(s), strictErr)...)
-	findings = append(findings, validateSettings(abbrev, s, ins)...)
-	return cf, findings, &s, ins
-}
-
-func checkHostsFileWithSecrets(path string, secrets map[string]any) (checkedFile, []configFinding, []client.Host, bool) {
-	abbrev := client.AbbrevPath(path)
-	data, exists, err := client.ReadConfigFile(path)
-	if !exists {
-		return checkedFile{Path: abbrev, Exists: false}, nil, nil, true
-	}
-	cf := checkedFile{Path: abbrev, Exists: true}
-	if err != nil {
-		return cf, []configFinding{readErrorFinding(abbrev, err)}, nil, false
-	}
-
-	var doc hostsCheckDoc
-	strictErr, ins, err := client.DecodeConfigStrict(path, data, &doc)
-	if err != nil {
-		return cf, []configFinding{decodeErrorFinding(abbrev, err)}, nil, false
-	}
-
-	findings := make([]configFinding, 0, len(ins.Aliases))
-	findings = append(findings, aliasFindings(abbrev, ins.Aliases)...)
-	findings = append(findings, strictMissingFindings(abbrev, reflect.TypeOf(doc), strictErr)...)
-	findings = append(findings, validateHosts(abbrev, doc.Hosts, secrets, ins)...)
-	findings = append(findings, validateHostsDefault(abbrev, doc.Default, doc.Hosts, ins)...)
-	return cf, findings, doc.Hosts, true
-}
-
-func readErrorFinding(abbrev string, err error) configFinding {
-	var re *client.ConfigReadError
-	if errors.As(err, &re) {
-		return configFinding{
-			Path:     abbrev,
-			Line:     re.Line,
-			Column:   re.Column,
-			Severity: "error",
-			Code:     re.Code,
-			Message:  strings.TrimSuffix(re.Error(), "."),
-		}
-	}
-	return configFinding{
-		Path:     abbrev,
-		Severity: "error",
-		Code:     "unreadable",
-		Message:  strings.TrimSuffix(err.Error(), "."),
-	}
-}
-
-func decodeErrorFinding(abbrev string, err error) configFinding {
-	var re *client.ConfigReadError
-	if errors.As(err, &re) {
-		return readErrorFinding(abbrev, err)
-	}
-	var de *tomlv2.DecodeError
-	if errors.As(err, &de) {
-		line, col := de.Position()
-		msg := strings.TrimSuffix(strings.TrimPrefix(de.Error(), "toml: "), ".")
-		code := "toml_syntax"
-		if strings.Contains(msg, "cannot decode TOML") || strings.Contains(msg, "cannot store ") {
-			code = "wrong_type"
-			if k := de.Key(); len(k) > 0 {
-				msg = fmt.Sprintf("key %q has the wrong type (%s)", strings.Join(k, "."), msg)
-			}
-		}
-		return configFinding{
-			Path:     abbrev,
-			Line:     line,
-			Column:   col,
-			Severity: "error",
-			Code:     code,
-			Message:  msg,
-		}
-	}
-	return configFinding{
-		Path:     abbrev,
-		Severity: "error",
-		Code:     "toml_syntax",
-		Message:  strings.TrimSuffix(err.Error(), "."),
-	}
-}
-
-func aliasFindings(abbrev string, aliases []client.FieldAlias) []configFinding {
-	out := make([]configFinding, 0, len(aliases))
-	for _, a := range aliases {
-		scope := "at the top level"
-		if a.Table != "" {
-			scope = "in [" + a.Table + "]"
-		}
-		out = append(out, configFinding{
-			Path:     abbrev,
-			Line:     a.Pos.Line,
-			Column:   a.Pos.Column,
-			Severity: "error",
-			Code:     "bad_value",
-			Message:  fmt.Sprintf("%q and %q both name %q %s", a.First, a.Second, a.Canonical, scope),
-		})
-	}
-	return out
-}
-
-func strictMissingFindings(abbrev string, rootType reflect.Type, strictErr *tomlv2.StrictMissingError) []configFinding {
-	if strictErr == nil {
-		return nil
-	}
-	var out []configFinding
-	for _, e := range strictErr.Errors {
-		line, col := e.Position()
-		key := e.Key()
-		if len(key) == 0 {
-			continue
-		}
-		tablePath := key[:len(key)-1]
-		leaf := key[len(key)-1]
-		known := client.KnownStructKeys(rootType, tablePath)
-		sugg := suggestFromStrings(leaf, known)
-		msg := fmt.Sprintf("unknown key %q", leaf)
-		if len(tablePath) > 0 {
-			msg = fmt.Sprintf("unknown key %q in [%s]", leaf, strings.Join(tablePath, "."))
-		}
-		out = append(out, configFinding{
-			Path:        abbrev,
-			Line:        line,
-			Column:      col,
-			Severity:    "error",
-			Code:        "unknown_key",
-			Message:     msg,
-			Suggestions: sugg,
-		})
-	}
-	return out
-}
-
-func suggestFromStrings(typed string, known []string) []string {
-	if len(known) == 0 {
-		return nil
-	}
-	things := make([]named, len(known))
-	for i, k := range known {
-		things[i] = named{name: k, answers: []string{k}}
-	}
-	return suggest(typed, things, false)
-}
-
-func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspection, oldMap map[string]string, expandTilde func(string) string) []ConfigFinding {
+	var out []ConfigFinding
 	addBad := func(pos client.ConfigPos, msg string, sugg []string) {
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:        abbrev,
 			Line:        pos.Line,
 			Column:      pos.Column,
@@ -202,12 +29,12 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 	if v := s.UI.Motion; v != "" && v != "auto" && v != "on" && v != "off" {
 		addBad(ins.Pos("ui", "motion"),
 			fmt.Sprintf(`ui.motion must be "auto", "on" or "off", not %q`, v),
-			suggestFromStrings(v, []string{"auto", "on", "off"}))
+			suggestStrings(v, []string{"auto", "on", "off"}))
 	}
 	if v := s.Attach.Scrollback; v != "" && v != "keep" && v != "clear" {
 		addBad(ins.Pos("attach", "scrollback"),
 			fmt.Sprintf(`attach.scrollback must be "keep" or "clear", not %q`, v),
-			suggestFromStrings(v, []string{"keep", "clear"}))
+			suggestStrings(v, []string{"keep", "clear"}))
 	}
 	if v := s.Attach.DetachKey; v != "" {
 		if _, err := keys.Parse(v); err != nil {
@@ -228,43 +55,42 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 		if _, err := api.ParsePullMode(v); err != nil {
 			addBad(ins.Pos("sessions", "pull"),
 				fmt.Sprintf(`sessions.pull must be "ask", "auto" or "never", not %q`, v),
-				suggestFromStrings(v, []string{api.PullModeAsk, api.PullModeAuto, api.PullModeNever}))
+				suggestStrings(v, []string{api.PullModeAsk, api.PullModeAuto, api.PullModeNever}))
 		}
 	}
 	if v := s.Sessions.Editor; v != "" {
 		if _, err := client.ParseEditor(v); err != nil {
 			addBad(ins.Pos("sessions", "editor"),
 				fmt.Sprintf(`sessions.editor must be "code", "cursor" or "zed", not %q`, v),
-				suggestFromStrings(v, client.SupportedEditors))
+				suggestStrings(v, client.SupportedEditors))
 		}
 	}
 	if v := s.Sessions.ForwardPorts; v != "" {
 		if _, err := api.ParseForwardPortsMode(v); err != nil {
 			addBad(ins.Pos("sessions", "forward_ports"),
 				fmt.Sprintf(`sessions.forward_ports must be "attached" or "off", not %q`, v),
-				suggestFromStrings(v, []string{api.ForwardPortsAttached, api.ForwardPortsOff}))
+				suggestStrings(v, []string{api.ForwardPortsAttached, api.ForwardPortsOff}))
 		}
 	}
 	out = append(out, validatePackageSettings(abbrev, s, ins)...)
 	out = append(out, validateSandboxCaches(abbrev, s.Sandbox.Caches, ins.Pos("sandbox", "caches"), "sandbox.caches")...)
-	out = append(out, validateKeymap(abbrev, s.Keymap, ins)...)
+	out = append(out, validateKeymap(abbrev, s.Keymap, ins, oldMap)...)
 	out = append(out, validateSecrets(abbrev, s.Secrets, ins)...)
-	out = append(out, validateSandboxSettings(abbrev, s, ins)...)
+	out = append(out, validateSandboxSettings(abbrev, s, ins, expandTilde)...)
 	out = append(out, validatePolicyLayerRules(abbrev, s, ins)...)
 	out = append(out, validatePlacementSettings(abbrev, s, ins)...)
 	return out
 }
 
-func validateKeymap(abbrev string, km map[string]any, ins *client.TOMLInspection) []configFinding {
+func validateKeymap(abbrev string, km map[string]any, ins *client.TOMLInspection, oldMap map[string]string) []ConfigFinding {
 	if len(km) == 0 {
 		return nil
 	}
-	knownCmds := tui.KeymapCommands()
+	knownCmds := keymap.Commands()
 	knownSet := make(map[string]bool, len(knownCmds))
 	for _, c := range knownCmds {
 		knownSet[c] = true
 	}
-	oldMap := oldKeymapForms()
 
 	names := make([]string, 0, len(km))
 	for k := range km {
@@ -272,11 +98,11 @@ func validateKeymap(abbrev string, km map[string]any, ins *client.TOMLInspection
 	}
 	sort.Strings(names)
 
-	var out []configFinding
+	var out []ConfigFinding
 	for _, name := range names {
 		pos := ins.Pos("keymap", name)
 		if replacement, isOld := oldMap[name]; isOld {
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -285,14 +111,14 @@ func validateKeymap(abbrev string, km map[string]any, ins *client.TOMLInspection
 				Message:  fmt.Sprintf("%q is an old name; use %q", name, replacement),
 			})
 		} else if !knownSet[name] {
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "bad_value",
 				Message:     fmt.Sprintf("unknown launcher command %q in [keymap]", name),
-				Suggestions: suggestFromStrings(name, knownCmds),
+				Suggestions: suggestStrings(name, knownCmds),
 			})
 		}
 		out = append(out, validateKeymapValue(abbrev, name, km[name], pos)...)
@@ -300,21 +126,11 @@ func validateKeymap(abbrev string, km map[string]any, ins *client.TOMLInspection
 	return out
 }
 
-func oldKeymapForms() map[string]string {
-	out := map[string]string{}
-	for _, o := range oldForms {
-		if o.Kind == "keymap name" {
-			out[o.Old] = o.New
-		}
-	}
-	return out
-}
-
-func validateKeymapValue(abbrev, name string, val any, pos client.ConfigPos) []configFinding {
-	var out []configFinding
+func validateKeymapValue(abbrev, name string, val any, pos client.ConfigPos) []ConfigFinding {
+	var out []ConfigFinding
 	checkOne := func(k string) {
-		if err := tui.CheckKey(k); err != nil {
-			out = append(out, configFinding{
+		if err := keymap.CheckKey(k); err != nil {
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -333,7 +149,7 @@ func validateKeymapValue(abbrev, name string, val any, pos client.ConfigPos) []c
 		for _, elem := range x {
 			s, ok := elem.(string)
 			if !ok {
-				out = append(out, configFinding{
+				out = append(out, ConfigFinding{
 					Path:     abbrev,
 					Line:     pos.Line,
 					Column:   pos.Column,
@@ -346,7 +162,7 @@ func validateKeymapValue(abbrev, name string, val any, pos client.ConfigPos) []c
 			checkOne(s)
 		}
 	default:
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:     abbrev,
 			Line:     pos.Line,
 			Column:   pos.Column,
@@ -358,8 +174,8 @@ func validateKeymapValue(abbrev, name string, val any, pos client.ConfigPos) []c
 	return out
 }
 
-func validateHosts(abbrev string, hosts []client.Host, secrets map[string]any, ins *client.TOMLInspection) []configFinding {
-	out := make([]configFinding, 0, len(hosts))
+func validateHosts(abbrev string, hosts []client.Host, secrets map[string]any, ins *client.TOMLInspection) []ConfigFinding {
+	out := make([]ConfigFinding, 0, len(hosts))
 	seenNames := map[string]bool{}
 	for i, h := range hosts {
 		out = append(out, validateHostEntry(abbrev, i, h, secrets, seenNames, ins)...)
@@ -367,10 +183,10 @@ func validateHosts(abbrev string, hosts []client.Host, secrets map[string]any, i
 	return out
 }
 
-func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string]any, seenNames map[string]bool, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string]any, seenNames map[string]bool, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	addPos := func(pos client.ConfigPos, code, msg string) {
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:     abbrev,
 			Line:     pos.Line,
 			Column:   pos.Column,
@@ -411,14 +227,14 @@ func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string
 	}
 	if v := h.WallFloor; v != "" && v != "none" && v != "process" && v != "gvisor" && v != "microvm" {
 		pos := ins.HostPos(idx, "wall_floor")
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:        abbrev,
 			Line:        pos.Line,
 			Column:      pos.Column,
 			Severity:    "error",
 			Code:        "bad_value",
 			Message:     fmt.Sprintf(`host %q wall_floor must be "none", "process", "gvisor" or "microvm", not %q`, hostLabel(h, idx), v),
-			Suggestions: suggestFromStrings(v, []string{"none", "process", "gvisor", "microvm"}),
+			Suggestions: suggestStrings(v, []string{"none", "process", "gvisor", "microvm"}),
 		})
 	}
 	if h.Sandbox != nil {
@@ -432,10 +248,10 @@ func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string
 	return out
 }
 
-func validateMachine(abbrev string, idx int, h client.Host, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateMachine(abbrev string, idx int, h client.Host, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	addPos := func(pos client.ConfigPos, msg string) {
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:     abbrev,
 			Line:     pos.Line,
 			Column:   pos.Column,
@@ -463,17 +279,40 @@ func validateMachine(abbrev string, idx int, h client.Host, ins *client.TOMLInsp
 		}
 	}
 	if v := m.Stdin; v != "" && v != "send" && v != "stream" {
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:        abbrev,
 			Line:        ins.HostPos(idx, "machine", "stdin").Line,
 			Column:      ins.HostPos(idx, "machine", "stdin").Column,
 			Severity:    "error",
 			Code:        "bad_value",
 			Message:     fmt.Sprintf(`host %q stdin must be "send" or "stream", not %q`, label, v),
-			Suggestions: suggestFromStrings(v, []string{"send", "stream"}),
+			Suggestions: suggestStrings(v, []string{"send", "stream"}),
 		})
 	}
 	return out
+}
+
+func validateHostsDefault(abbrev, def string, hosts []client.Host, ins *client.TOMLInspection) []ConfigFinding {
+	v := strings.TrimSpace(def)
+	if v == "" || strings.EqualFold(v, client.HostAuto) {
+		return nil
+	}
+	pos := ins.Pos("default")
+	if !client.ValidHostName(v) {
+		return []ConfigFinding{badValueFinding(abbrev, pos, fmt.Sprintf("default %q cannot name a host", v), nil)}
+	}
+	names := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		names = append(names, h.Name)
+		if h.Name != v {
+			continue
+		}
+		if client.IsSharedHost(h) {
+			return []ConfigFinding{badValueFinding(abbrev, pos, fmt.Sprintf("default host %q is a shared host, so it cannot be the default", h.Name), nil)}
+		}
+		return nil
+	}
+	return []ConfigFinding{badValueFinding(abbrev, pos, fmt.Sprintf("default host %q is not a saved host", v), suggestStrings(v, names))}
 }
 
 func hostLabel(h client.Host, idx int) string {

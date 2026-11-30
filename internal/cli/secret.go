@@ -112,7 +112,7 @@ func readSecretValue(cmd *cobra.Command, name string) ([]byte, error) {
 }
 
 func finishSecretStore(cmd *cobra.Command, res client.KeychainResult, asJSON bool, extraNote string) error {
-	rep := runConfigCheck()
+	rep := runConfigCheck(cmd)
 	if asJSON {
 		out := map[string]any{
 			"name":      res.Name,

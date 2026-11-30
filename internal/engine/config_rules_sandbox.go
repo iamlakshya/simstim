@@ -1,4 +1,4 @@
-package cli
+package engine
 
 import (
 	"fmt"
@@ -11,10 +11,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/supply"
 )
 
-func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLInspection, expandTilde func(string) string) []ConfigFinding {
+	var out []ConfigFinding
 	addBad := func(pos client.ConfigPos, msg string) {
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:     abbrev,
 			Line:     pos.Line,
 			Column:   pos.Column,
@@ -27,27 +27,27 @@ func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLI
 	if sb.Wall != "" {
 		if _, err := client.ParseWallSetting(sb.Wall); err != nil {
 			pos := ins.Pos("sandbox", "wall")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "bad_value",
 				Message:     fmt.Sprintf(`sandbox.wall must be "auto", "none", "process", "gvisor" or "microvm", not %q`, sb.Wall),
-				Suggestions: suggestFromStrings(sb.Wall, []string{"auto", "none", "process", "gvisor", "microvm"}),
+				Suggestions: suggestStrings(sb.Wall, []string{"auto", "none", "process", "gvisor", "microvm"}),
 			})
 		}
 	}
 	if sb.Paste != "" && sb.Paste != "images-and-pdf" && sb.Paste != "any" {
 		pos := ins.Pos("sandbox", "paste")
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:        abbrev,
 			Line:        pos.Line,
 			Column:      pos.Column,
 			Severity:    "error",
 			Code:        "bad_value",
 			Message:     fmt.Sprintf(`sandbox.paste must be "images-and-pdf" or "any", not %q`, sb.Paste),
-			Suggestions: suggestFromStrings(sb.Paste, []string{"images-and-pdf", "any"}),
+			Suggestions: suggestStrings(sb.Paste, []string{"images-and-pdf", "any"}),
 		})
 	}
 	out = append(out, validateMirrorPrivateSetting(abbrev, ins.Pos("sandbox", "mirror_private"), "sandbox.mirror_private", sb.MirrorPrivate)...)
@@ -61,15 +61,15 @@ func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLI
 	if len(sb.SSHKeys) > 0 {
 		out = append(out, validateSSHKeyList(abbrev, ins.Pos("sandbox", "ssh_keys"), "sandbox.ssh_keys", sb.SSHKeys, s.Secrets, true)...)
 	}
-	out = append(out, validateSandboxImagePolicy(abbrev, sb.ImagePolicy, ins)...)
+	out = append(out, validateSandboxImagePolicy(abbrev, sb.ImagePolicy, ins, expandTilde)...)
 	return out
 }
 
-func validateSandboxImagePolicy(abbrev string, ip client.ImagePolicySettings, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateSandboxImagePolicy(abbrev string, ip client.ImagePolicySettings, ins *client.TOMLInspection, expandTilde func(string) string) []ConfigFinding {
+	var out []ConfigFinding
 	addErr := func(key, msg string) {
 		pos := ins.Pos("sandbox", "image_policy", key)
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:     abbrev,
 			Line:     pos.Line,
 			Column:   pos.Column,
@@ -99,13 +99,13 @@ func validateSandboxImagePolicy(abbrev string, ip client.ImagePolicySettings, in
 		}
 	}
 	if trPath != "" {
-		expanded := client.ExpandTildePath(trPath)
+		expanded := expandTilde(trPath)
 		if _, _, err := supply.LoadTrustedRoot(expanded); err != nil {
 			addErr("trusted_root", "sandbox.image_policy.trusted_root: "+err.Error())
 		}
 		if id == "" && iss == "" {
 			pos := ins.Pos("sandbox", "image_policy", "trusted_root")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -118,10 +118,10 @@ func validateSandboxImagePolicy(abbrev string, ip client.ImagePolicySettings, in
 	return out
 }
 
-func validateSandboxSizeFields(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateSandboxSizeFields(abbrev string, s client.Settings, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	addBad := func(pos client.ConfigPos, msg string) {
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:     abbrev,
 			Line:     pos.Line,
 			Column:   pos.Column,
@@ -172,8 +172,8 @@ func validateSandboxSizeFields(abbrev string, s client.Settings, ins *client.TOM
 	return out
 }
 
-func validateSandboxEnv(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
-	var out []configFinding
+func validateSandboxEnv(abbrev string, s client.Settings, ins *client.TOMLInspection) []ConfigFinding {
+	var out []ConfigFinding
 	names := make([]string, 0, len(s.Sandbox.Env))
 	for k := range s.Sandbox.Env {
 		names = append(names, k)
@@ -182,7 +182,7 @@ func validateSandboxEnv(abbrev string, s client.Settings, ins *client.TOMLInspec
 	for _, k := range names {
 		pos := ins.Pos("sandbox", "env", k)
 		if !client.ValidEnvName(k) {
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -193,7 +193,7 @@ func validateSandboxEnv(abbrev string, s client.Settings, ins *client.TOMLInspec
 			continue
 		}
 		if _, isSecret := s.Secrets[k]; isSecret {
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -206,14 +206,14 @@ func validateSandboxEnv(abbrev string, s client.Settings, ins *client.TOMLInspec
 	return out
 }
 
-func validateHostSandbox(abbrev string, idx int, h client.Host, secrets map[string]any, ins *client.TOMLInspection) []configFinding {
+func validateHostSandbox(abbrev string, idx int, h client.Host, secrets map[string]any, ins *client.TOMLInspection) []ConfigFinding {
 	if h.Sandbox == nil {
 		return nil
 	}
-	var out []configFinding
+	var out []ConfigFinding
 	label := hostLabel(h, idx)
 	addBad := func(pos client.ConfigPos, msg string) {
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:     abbrev,
 			Line:     pos.Line,
 			Column:   pos.Column,
@@ -226,14 +226,14 @@ func validateHostSandbox(abbrev string, idx int, h client.Host, secrets map[stri
 	if sb.Wall != "" {
 		if _, err := client.ParseWallSetting(sb.Wall); err != nil {
 			pos := ins.HostPos(idx, "sandbox", "wall")
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:        abbrev,
 				Line:        pos.Line,
 				Column:      pos.Column,
 				Severity:    "error",
 				Code:        "bad_value",
 				Message:     fmt.Sprintf(`host %q sandbox.wall must be "auto", "none", "process", "gvisor" or "microvm", not %q`, label, sb.Wall),
-				Suggestions: suggestFromStrings(sb.Wall, []string{"auto", "none", "process", "gvisor", "microvm"}),
+				Suggestions: suggestStrings(sb.Wall, []string{"auto", "none", "process", "gvisor", "microvm"}),
 			})
 		}
 	}
@@ -288,26 +288,26 @@ func validateHostSandbox(abbrev string, idx int, h client.Host, secrets map[stri
 	return out
 }
 
-func validateMirrorPrivateSetting(abbrev string, pos client.ConfigPos, field, raw string) []configFinding {
+func validateMirrorPrivateSetting(abbrev string, pos client.ConfigPos, field, raw string) []ConfigFinding {
 	if raw == "" {
 		return nil
 	}
 	if _, err := api.ParseMirrorPrivate(raw); err == nil {
 		return nil
 	}
-	return []configFinding{{
+	return []ConfigFinding{{
 		Path:        abbrev,
 		Line:        pos.Line,
 		Column:      pos.Column,
 		Severity:    "error",
 		Code:        "bad_value",
 		Message:     fmt.Sprintf(`%s must be "skip" or "refuse", not %q`, field, raw),
-		Suggestions: suggestFromStrings(raw, []string{api.MirrorPrivateSkip, api.MirrorPrivateRefuse}),
+		Suggestions: suggestStrings(raw, []string{api.MirrorPrivateSkip, api.MirrorPrivateRefuse}),
 	}}
 }
 
-func validateSSHKeyList(abbrev string, pos client.ConfigPos, label string, entries []string, secrets map[string]any, checkSecrets bool) []configFinding {
-	var out []configFinding
+func validateSSHKeyList(abbrev string, pos client.ConfigPos, label string, entries []string, secrets map[string]any, checkSecrets bool) []ConfigFinding {
+	var out []ConfigFinding
 	for _, raw := range entries {
 		s := strings.TrimSpace(raw)
 		drop := strings.HasPrefix(s, "!")
@@ -315,7 +315,7 @@ func validateSSHKeyList(abbrev string, pos client.ConfigPos, label string, entri
 			s = strings.TrimSpace(strings.TrimPrefix(s, "!"))
 		}
 		if !client.ValidSecretName(s) {
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -330,7 +330,7 @@ func validateSSHKeyList(abbrev string, pos client.ConfigPos, label string, entri
 		}
 		entry, ok := secrets[s]
 		if !ok {
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -346,7 +346,7 @@ func validateSSHKeyList(abbrev string, pos client.ConfigPos, label string, entri
 			continue
 		}
 		if cfg.Kind != client.SecretKindSSHKey {
-			out = append(out, configFinding{
+			out = append(out, ConfigFinding{
 				Path:     abbrev,
 				Line:     pos.Line,
 				Column:   pos.Column,
@@ -359,11 +359,11 @@ func validateSSHKeyList(abbrev string, pos client.ConfigPos, label string, entri
 	return out
 }
 
-func validateHostPrepared(abbrev string, idx int, h client.Host, ins *client.TOMLInspection) []configFinding {
+func validateHostPrepared(abbrev string, idx int, h client.Host, ins *client.TOMLInspection) []ConfigFinding {
 	if h.Prepared == nil {
 		return nil
 	}
-	var out []configFinding
+	var out []ConfigFinding
 	label := hostLabel(h, idx)
 	validLevel := func(v string) bool {
 		switch v {
@@ -375,31 +375,31 @@ func validateHostPrepared(abbrev string, idx int, h client.Host, ins *client.TOM
 	}
 	if v := h.Prepared.Level; !validLevel(v) {
 		pos := ins.HostPos(idx, "prepared", "level")
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:        abbrev,
 			Line:        pos.Line,
 			Column:      pos.Column,
 			Severity:    "error",
 			Code:        "bad_value",
 			Message:     fmt.Sprintf(`host %q prepared.level must be "none", "process", "gvisor" or "microvm", not %q`, label, v),
-			Suggestions: suggestFromStrings(v, []string{"none", "process", "gvisor", "microvm"}),
+			Suggestions: suggestStrings(v, []string{"none", "process", "gvisor", "microvm"}),
 		})
 	}
 	if v := h.Prepared.LevelAfterRoot; !validLevel(v) {
 		pos := ins.HostPos(idx, "prepared", "level_after_root")
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:        abbrev,
 			Line:        pos.Line,
 			Column:      pos.Column,
 			Severity:    "error",
 			Code:        "bad_value",
 			Message:     fmt.Sprintf(`host %q prepared.level_after_root must be "none", "process", "gvisor" or "microvm", not %q`, label, v),
-			Suggestions: suggestFromStrings(v, []string{"none", "process", "gvisor", "microvm"}),
+			Suggestions: suggestStrings(v, []string{"none", "process", "gvisor", "microvm"}),
 		})
 	}
 	if h.Prepared.MemTotal < 0 {
 		pos := ins.HostPos(idx, "prepared", "mem_total")
-		out = append(out, configFinding{
+		out = append(out, ConfigFinding{
 			Path:     abbrev,
 			Line:     pos.Line,
 			Column:   pos.Column,

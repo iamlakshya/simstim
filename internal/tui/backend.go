@@ -132,7 +132,7 @@ func (b realBackend) DefaultHost() string {
 }
 func (b realBackend) Settings() client.Settings { return b.eng().Store().LoadSettings() }
 func (b realBackend) LoadSettings() (client.Settings, string) {
-	return b.eng().Store().LoadSettingsChecked()
+	return b.eng().LoadSettingsChecked()
 }
 func (realBackend) HelperVersion() string                     { return client.HelperVersion() }
 func (realBackend) Memory() memory                            { return loadMemory() }
