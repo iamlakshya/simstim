@@ -41,11 +41,14 @@ func TestDiscoverAndResolvePlugins(t *testing.T) {
 	writeFakePlugin(t, dir1, brand.Name+"--bad", 0o755)
 	writeFakePlugin(t, dir1, brand.Name+"-ls", 0o755)
 	writeFakePlugin(t, dir1, brand.Name+"-ls-extra", 0o755)
+	writeFakePlugin(t, dir1, brand.Name+"-ssh-config", 0o755)
+	writeFakePlugin(t, dir1, brand.Name+"-ssh-config-extra", 0o755)
+	writeFakePlugin(t, dir1, brand.Name+"-ssh_config", 0o755)
 	writeFakePlugin(t, dir1, brand.HostBinary, 0o755)
 	writeFakePlugin(t, dir1, brand.VTBinary, 0o755)
 	writeFakePlugin(t, dir1, brand.LaunchBinary, 0o755)
 
-	reserved := map[string]bool{"ls": true, "host": true, "help": true}
+	reserved := map[string]bool{"ls": true, "host": true, "help": true, "ssh-config": true}
 	pathEnv := dir1 + string(os.PathListSeparator) + dir2
 	got := DiscoverPlugins(pathEnv, "", reserved)
 
@@ -91,8 +94,8 @@ func TestDiscoverAndResolvePlugins(t *testing.T) {
 	if !ok || p.Path != fooBar || !reflect.DeepEqual(rest, []string{"--help"}) {
 		t.Fatalf("ResolvePlugin(foo-bar) = (%+v, %v, %v), want fooBar", p, rest, ok)
 	}
-	// Built-ins and internal helpers never resolve as plugins.
-	for _, blocked := range [][]string{{"ls"}, {"ls", "extra"}, {"host"}, {"vt"}, {"launch"}} {
+	// Built-ins (including hyphenated built-ins) and internal helpers never resolve as plugins.
+	for _, blocked := range [][]string{{"ls"}, {"ls", "extra"}, {"ssh", "config"}, {"ssh", "config", "extra"}, {"ssh-config"}, {"host"}, {"vt"}, {"launch"}} {
 		if mp, _, ok := ResolvePlugin(blocked, pathEnv, "", reserved); ok {
 			t.Errorf("ResolvePlugin(%v) matched %+v, want blocked", blocked, mp)
 		}
@@ -102,11 +105,51 @@ func TestDiscoverAndResolvePlugins(t *testing.T) {
 func TestMatchWindowsPluginName(t *testing.T) {
 	exts := parsePathExts(".EXE;.CMD")
 	prefix := brand.Name + "-"
-	base, prio, ok := matchWindowsPluginName(strings.ToUpper(brand.Name)+"-Foo-Bar.CMD", prefix, exts)
-	if !ok || prio != 1 || !strings.EqualFold(base, brand.Name+"-Foo-Bar") {
-		t.Fatalf("matchWindowsPluginName = (%q, %d, %v)", base, prio, ok)
+	reserved := map[string]bool{"ls": true, "help": true, "ssh-config": true}
+
+	// Mixed-case Windows plugin normalises to lowercase so prefix stripping and
+	// word parsing work identically to Unix.
+	base, prio, ok := matchWindowsPluginName(strings.ToUpper(brand.Name)+"-Foo-Bar.CMD", exts)
+	if !ok || prio != 1 || base != brand.Name+"-foo-bar" {
+		t.Fatalf("matchWindowsPluginName = (%q, %d, %v), want (%q, 1, true)", base, prio, ok, brand.Name+"-foo-bar")
 	}
-	if _, _, ok := matchWindowsPluginName(brand.Name+"-foo.txt", prefix, exts); ok {
+	words, ok := parsePluginWords(strings.TrimPrefix(base, prefix))
+	if !ok || !reflect.DeepEqual(words, []string{"foo", "bar"}) {
+		t.Fatalf("parsed Windows words = (%v, %v), want [foo bar]", words, ok)
+	}
+	if isInternalHelperBinary(base) || isReservedPluginWords(words, reserved) {
+		t.Fatalf("legitimate Windows plugin %q unexpectedly blocked", base)
+	}
+
+	// Upper/mixed-case internal helper binaries must be blocked after normalisation.
+	for _, helper := range []string{
+		strings.ToUpper(brand.HostBinary) + ".EXE",
+		strings.ToUpper(brand.VTBinary[:1]) + brand.VTBinary[1:] + ".exe",
+		strings.ToUpper(brand.LaunchBinary) + ".CMD",
+	} {
+		b, _, matched := matchWindowsPluginName(helper, exts)
+		if !matched || !isInternalHelperBinary(b) {
+			t.Errorf("Windows helper %q = (base=%q matched=%v), want blocked by isInternalHelperBinary", helper, b, matched)
+		}
+	}
+
+	// Upper/mixed-case built-ins (including hyphenated ones) must be blocked by reserved.
+	for _, builtin := range []string{
+		brand.Name + "-LS.exe",
+		strings.ToUpper(brand.Name) + "-Help.CMD",
+		strings.ToUpper(brand.Name) + "-SSH-CONFIG.EXE",
+	} {
+		b, _, matched := matchWindowsPluginName(builtin, exts)
+		if !matched {
+			t.Fatalf("expected %q to match prefix/ext", builtin)
+		}
+		w, wok := parsePluginWords(strings.TrimPrefix(b, prefix))
+		if !wok || !isReservedPluginWords(w, reserved) {
+			t.Errorf("Windows built-in %q -> words %v (ok=%v), want blocked by reserved", builtin, w, wok)
+		}
+	}
+
+	if _, _, ok := matchWindowsPluginName(brand.Name+"-foo.txt", exts); ok {
 		t.Fatalf("unexpected match for non-executable .txt extension")
 	}
 }

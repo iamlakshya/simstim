@@ -196,9 +196,19 @@ func (m *Model) onStopped(msg stoppedMsg) tea.Cmd {
 	host := client.CleanLine(msg.host)
 	notice := fmt.Sprintf("Stopped %s on %s. Its work stays.", name, host)
 	reason := ""
-	if msg.res != nil && msg.res.AlreadyStopped {
-		notice = fmt.Sprintf("%s on %s is already stopped.", name, host)
-		reason = "already stopped"
+	if msg.res != nil {
+		switch {
+		case msg.res.AlreadyStopped && msg.res.MemoryKept:
+			notice = fmt.Sprintf("%s on %s is already stopped.", name, host)
+			reason = "already stopped (memory kept)"
+		case msg.res.AlreadyStopped:
+			notice = fmt.Sprintf("%s on %s is already stopped.", name, host)
+			reason = "already stopped"
+		case msg.res.MemoryDiscarded:
+			reason = "memory discarded"
+		case msg.res.MemoryKept:
+			reason = "memory kept"
+		}
 	}
 	cmds := []tea.Cmd{m.toast(toastSuccess, notice), m.listSessions(h)}
 	if msg.res != nil && msg.res.Session.ID != "" {
@@ -208,6 +218,17 @@ func (m *Model) onStopped(msg stoppedMsg) tea.Cmd {
 			Session: client.HookSession(msg.res.Session),
 			Reason:  reason,
 		}))
+		for _, ss := range msg.res.Sessions {
+			if ss.ID == msg.res.Session.ID {
+				continue
+			}
+			cmds = append(cmds, m.fireLaptopHook(client.HookInput{
+				Event:   client.LaptopHookStop,
+				Host:    msg.host,
+				Session: client.HookSession(ss),
+				Reason:  reason,
+			}))
+		}
 	} else {
 		cmds = append(cmds, m.fireLaptopHook(client.HookInput{
 			Event:   client.LaptopHookStop,

@@ -4,8 +4,8 @@ package client
 
 import "os"
 
-func matchPluginEntryName(entryName, prefix string, exts []string) (base string, priority int, ok bool) {
-	return matchWindowsPluginName(entryName, prefix, exts)
+func matchPluginEntryName(entryName, _ string, exts []string) (base string, priority int, ok bool) {
+	return matchWindowsPluginName(entryName, exts)
 }
 
 func isExecutablePluginFile(path string) bool {

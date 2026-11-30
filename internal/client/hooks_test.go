@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/schema"
@@ -247,5 +248,16 @@ timeout = "99s"
 	}
 	if got := ins.HookPos(1, "timeout"); got.Line != 9 {
 		t.Errorf("hook 1 timeout line = %d, want 9", got.Line)
+	}
+}
+
+func TestHookTargetUTF8Safe(t *testing.T) {
+	in := strings.Repeat("é", 70)
+	got := HookTarget(in)
+	if !utf8.ValidString(got) {
+		t.Fatalf("HookTarget split multi-byte UTF-8 rune: %q", got)
+	}
+	if n := utf8.RuneCountInString(got); n != 58 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("HookTarget rune count = %d (%q), want 58 ending with ellipsis", n, got)
 	}
 }

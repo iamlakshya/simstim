@@ -71,7 +71,7 @@ func DiscoverPlugins(pathEnv, pathExt string, reserved map[string]bool) []Plugin
 			if !ok {
 				continue
 			}
-			if reserved[words[0]] {
+			if isReservedPluginWords(words, reserved) {
 				continue
 			}
 			fullPath := filepath.Join(dir, entryName)
@@ -133,6 +133,9 @@ func MatchPlugin(args []string, plugins []Plugin, reserved map[string]bool) (Plu
 	byName := make(map[string]Plugin, len(plugins))
 	byDash := make(map[string]Plugin, len(plugins))
 	for _, p := range plugins {
+		if isInternalHelperBinary(p.Binary) || isReservedPluginWords(p.Words, reserved) {
+			continue
+		}
 		byName[p.Name] = p
 		dash := strings.Join(p.Words, "-")
 		if _, exists := byDash[dash]; !exists {
@@ -207,18 +210,36 @@ func parsePathExts(pathExt string) []string {
 	return exts
 }
 
+// isReservedPluginWords reports whether any hyphen-joined prefix of words
+// matches a reserved built-in command, alias, hidden command or help topic
+// (such as "ls", "ssh-config", "ssh-proxy", "mutagen-ssh", "mutagen-scp" or
+// "exit-codes").
+func isReservedPluginWords(words []string, reserved map[string]bool) bool {
+	if len(words) == 0 || len(reserved) == 0 {
+		return false
+	}
+	for k := 1; k <= len(words); k++ {
+		if reserved[strings.Join(words[:k], "-")] {
+			return true
+		}
+	}
+	return false
+}
+
 // matchWindowsPluginName checks a filename against prefix and PATHEXT list.
-// Defined in platform-neutral code so tests on Linux can exercise Windows
-// extension rules directly.
-func matchWindowsPluginName(entryName, prefix string, exts []string) (base string, priority int, ok bool) {
+// Returns the lowercased base name without extension so Windows case-insensitive
+// filenames undergo the same internal-helper, prefix-strip and reserved-command
+// checks as Unix filenames. Defined in platform-neutral code so tests on Linux
+// can exercise Windows extension rules directly.
+func matchWindowsPluginName(entryName string, exts []string) (base string, priority int, ok bool) {
 	lower := strings.ToLower(entryName)
-	lowerPrefix := strings.ToLower(prefix)
+	lowerPrefix := strings.ToLower(brand.Name + "-")
 	if !strings.HasPrefix(lower, lowerPrefix) {
 		return "", 0, false
 	}
 	for i, ext := range exts {
-		if strings.HasSuffix(lower, ext) && len(entryName) > len(ext) {
-			return entryName[:len(entryName)-len(ext)], i, true
+		if strings.HasSuffix(lower, ext) && len(lower) > len(ext) {
+			return lower[:len(lower)-len(ext)], i, true
 		}
 	}
 	return "", 0, false

@@ -128,6 +128,8 @@ func TestPathPluginsHelpSuggestionsAndCompletionNeverExecute(t *testing.T) {
 	installTestPlugin(t, pluginDir, brand.Name+"-alpha-two", `touch `+touched)
 	installTestPlugin(t, pluginDir, brand.Name+"-my_tool", `touch `+touched)
 	installTestPlugin(t, pluginDir, brand.Name+"-ls", `touch `+touched)
+	installTestPlugin(t, pluginDir, brand.Name+"-ssh-config", `touch `+touched)
+	installTestPlugin(t, pluginDir, brand.Name+"-ssh-proxy", `touch `+touched)
 	installTestPlugin(t, pluginDir, brand.HostBinary, `touch `+touched)
 
 	t.Setenv("PATH", pluginDir)
@@ -140,7 +142,7 @@ func TestPathPluginsHelpSuggestionsAndCompletionNeverExecute(t *testing.T) {
 	if !strings.Contains(help, "alpha one") || !strings.Contains(help, "my-tool") {
 		t.Fatalf("--help missing discovered plugins:\n%s", help)
 	}
-	if strings.Contains(help, brand.HostBinary) || strings.Contains(help, brand.Name+"-ls") {
+	if strings.Contains(help, brand.HostBinary) || strings.Contains(help, brand.Name+"-ls") || strings.Contains(help, "ssh config") || strings.Contains(help, "ssh proxy") {
 		t.Fatalf("--help leaked internal or shadowed plugin:\n%s", help)
 	}
 

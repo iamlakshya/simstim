@@ -279,12 +279,13 @@ func (f HookFailure) Message() string {
 	return base
 }
 
-// HookTarget compacts a hook command line to one safe line of at most 60 bytes
+// HookTarget compacts a hook command line to one safe line of at most 60 runes
 // for warnings and logs.
 func HookTarget(run string) string {
 	s := strings.Join(strings.Fields(CleanLine(run)), " ")
-	if len(s) > 60 {
-		s = s[:57] + "…"
+	runes := []rune(s)
+	if len(runes) > 60 {
+		return string(runes[:57]) + "…"
 	}
 	return s
 }
