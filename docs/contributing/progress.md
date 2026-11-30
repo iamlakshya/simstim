@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 94 |
-| To do | 5 |
+| Done | 95 |
+| To do | 4 |
 | **All** | **99** |
 
 ## Current focus
@@ -122,7 +122,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P5.1 | 5 | Later | Done | Fork |
 | P5.2 | 5 | Later | Done | Copy files in and out |
 | P5.4 | 5 | Later | Done | Checkpoints |
-| P5.5 | 5 | Later | To do | Save an image |
+| P5.5 | 5 | Later | Done | Save an image |
 | P6.1 | 6 | Later | Done | The gvisor wall |
 | P6.2 | 6 | Later | Done | The Firecracker driver |
 | P6.4 | 6 | Later | Done | Nitro Sandboxes on EC2 |
