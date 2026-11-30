@@ -133,6 +133,11 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	}
 	if sess != nil {
 		e.store.RememberSession(host.Name, *sess)
+		e.EmitLaptopEvent(ctx, req.Settings, client.HookInput{
+			Event:   client.LaptopHookStart,
+			Host:    host.Name,
+			Session: client.HookSession(*sess),
+		})
 	}
 	return &StartSessionResult{
 		Host:         host,

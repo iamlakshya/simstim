@@ -245,6 +245,13 @@ func (e *Engine) StartPreparedSession(ctx context.Context, prep *PreparedSession
 	if !prep.Req.SkipRemember && res.Session != nil {
 		e.store.RememberSession(prep.Host.Name, *res.Session)
 	}
+	if res.Session != nil {
+		e.EmitLaptopEvent(ctx, prep.Settings, client.HookInput{
+			Event:   client.LaptopHookStart,
+			Host:    prep.Host.Name,
+			Session: client.HookSession(*res.Session),
+		})
+	}
 	return res, nil
 }
 

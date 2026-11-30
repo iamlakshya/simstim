@@ -60,6 +60,13 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, _ O
 		if !req.SkipRemember && s != nil {
 			e.store.RememberSession(req.Host.Name, *s)
 		}
+		if s != nil {
+			e.EmitLaptopEvent(ctx, settings, client.HookInput{
+				Event:   client.LaptopHookStart,
+				Host:    req.Host.Name,
+				Session: client.HookSession(*s),
+			})
+		}
 		return &OpenShellResult{Session: s, Created: true}, nil
 	}
 	if !req.New {
@@ -95,6 +102,13 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, _ O
 	}
 	if !req.SkipRemember && s != nil {
 		e.store.RememberSession(req.Host.Name, *s)
+	}
+	if s != nil {
+		e.EmitLaptopEvent(ctx, settings, client.HookInput{
+			Event:   client.LaptopHookStart,
+			Host:    req.Host.Name,
+			Session: client.HookSession(*s),
+		})
 	}
 	return &OpenShellResult{Session: s, Created: true}, nil
 }

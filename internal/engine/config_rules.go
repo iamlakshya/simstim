@@ -79,6 +79,36 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 	out = append(out, validateSandboxSettings(abbrev, s, ins, expandTilde)...)
 	out = append(out, validatePolicyLayerRules(abbrev, s, ins)...)
 	out = append(out, validatePlacementSettings(abbrev, s, ins)...)
+	out = append(out, validateHooks(abbrev, s.Hooks, ins)...)
+	return out
+}
+
+func validateHooks(abbrev string, hooks []client.HookConfig, ins *client.TOMLInspection) []ConfigFinding {
+	if len(hooks) == 0 {
+		return nil
+	}
+	var out []ConfigFinding
+	validList := strings.Join(client.LaptopHookEvents, ", ")
+	for i, h := range hooks {
+		label := fmt.Sprintf("hooks[%d]", i)
+		if strings.TrimSpace(h.Run) == "" {
+			out = append(out, badValueFinding(abbrev, ins.HookPos(i, "run"),
+				fmt.Sprintf("%s needs run (a shell command to run on this laptop)", label), nil))
+		}
+		for _, ev := range h.Events {
+			if !client.KnownLaptopHookEvent(ev) {
+				out = append(out, badValueFinding(abbrev, ins.HookPos(i, "events"),
+					fmt.Sprintf("%s has unknown event %q; use one of: %s", label, ev, validList),
+					suggestStrings(ev, client.LaptopHookEvents)))
+			}
+		}
+		if strings.TrimSpace(h.Timeout) != "" {
+			if _, err := client.CheckHookTimeout(h.Timeout); err != nil {
+				out = append(out, badValueFinding(abbrev, ins.HookPos(i, "timeout"),
+					fmt.Sprintf("%s timeout: %s", label, err.Error()), nil))
+			}
+		}
+	}
 	return out
 }
 

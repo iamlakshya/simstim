@@ -86,6 +86,13 @@ func (e *Engine) StartUnwalledSession(ctx context.Context, req UnwalledSessionRe
 			Code: "protocol",
 		}
 	}
+	if s != nil {
+		e.EmitLaptopEvent(ctx, settings, client.HookInput{
+			Event:   client.LaptopHookStart,
+			Host:    req.Host.Name,
+			Session: client.HookSession(*s),
+		})
+	}
 	return &StartSessionResult{
 		Host:         req.Host,
 		Session:      s,

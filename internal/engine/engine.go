@@ -15,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // MirrorPlan holds the prepared workspace mirroring, path and settings data
@@ -94,6 +95,10 @@ type Deps struct {
 	// RenderScreen renders raw terminal output bytes from Peek into plain-text
 	// screen lines. Nil falls back to a minimal ANSI-stripping line renderer.
 	RenderScreen func(data []byte, cols, rows int) []string
+	// OnLaptopEvent notifies the adapter when a client-side session event
+	// occurs (such as start), so laptop hooks run consistently across adapters
+	// without reading process globals inside engine.
+	OnLaptopEvent func(ctx context.Context, settings client.Settings, ev schema.AlertEvent)
 }
 
 // Engine is the shared core constructed once from Deps. It holds no global
@@ -109,6 +114,7 @@ type Engine struct {
 	runtimeManifest func() api.RuntimeManifest
 	watchHostEvents func(ctx context.Context, h client.Host, args api.EventsWatchArgs, emit func(api.WatchEvent) error) error
 	renderScreen    func(data []byte, cols, rows int) []string
+	onLaptopEvent   func(ctx context.Context, settings client.Settings, ev schema.AlertEvent)
 }
 
 // New builds an Engine from deps without touching process-wide registries or
@@ -141,6 +147,7 @@ func New(deps Deps) *Engine {
 		runtimeManifest: deps.RuntimeManifest,
 		watchHostEvents: deps.WatchHostEvents,
 		renderScreen:    deps.RenderScreen,
+		onLaptopEvent:   deps.OnLaptopEvent,
 	}
 }
 
@@ -204,6 +211,18 @@ func (e *Engine) LocalHooks() LocalHooks { return e.hooks }
 
 // Now returns the current time from e's clock.
 func (e *Engine) Now() time.Time { return e.clock() }
+
+// EmitLaptopEvent builds a schema.AlertEvent from in (filling Time from e's
+// clock when zero) and delivers it to the adapter's OnLaptopEvent callback.
+func (e *Engine) EmitLaptopEvent(ctx context.Context, settings client.Settings, in client.HookInput) {
+	if e == nil || e.onLaptopEvent == nil || len(settings.Hooks) == 0 {
+		return
+	}
+	if in.Time.IsZero() {
+		in.Time = e.Now()
+	}
+	e.onLaptopEvent(ctx, settings, client.BuildHookEvent(in))
+}
 
 func (e *Engine) dialSession(ctx context.Context, h client.Host, interactive bool) (SessionConn, error) {
 	if e.dial != nil {
