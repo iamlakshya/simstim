@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
@@ -965,12 +966,13 @@ func TestHostPrepareRootStepEdgeCases(t *testing.T) {
 		ctx := context.Background()
 		var outBuf, promptOut bytes.Buffer
 		pr := &prompter{ctx: ctx, in: strings.NewReader("sharedbox\n"), out: &promptOut, on: true}
-		opts := hostAddOpts{commandName: "host prepare", separateAccounts: true, rootStepMode: "run", installYes: true}
+		req := engine.AddHostRequest{CommandName: "host prepare", SeparateAccounts: true, RootStepMode: "run", InstallYes: true, Interactive: pr.on}
+		obs := hostAddObserver(&outBuf, pr, nil, nil)
 		plan := client.RootStepPlan{ScriptSHA256: strings.Repeat("e", 64)}
 
 		untrusted := &client.Host{Name: "untrustedbox", Trusted: false}
 		shown := false
-		ok, err := confirmUntrustedRootStep(&outBuf, pr, untrusted, rootStepPrintHint(untrusted.Name, opts), opts.installYes, plan, &shown)
+		ok, err := engine.ConfirmUntrustedRootStep(ctx, untrusted, engine.RootStepPrintHint(untrusted.Name, req), req.Interactive, req.InstallYes, plan, &shown, obs)
 		var ue *client.UserError
 		if ok || !errors.As(err, &ue) || ue.Code != "root_step_refused" || exitCode(ue.Kind) != 5 {
 			t.Fatalf("untrusted --yes = (%v, %v), want (false, root_step_refused exit 5)", ok, err)
@@ -984,7 +986,7 @@ func TestHostPrepareRootStepEdgeCases(t *testing.T) {
 
 		shared := &client.Host{Name: "sharedbox", Trusted: false, Labels: map[string]string{"tier": "shared"}}
 		shown = false
-		ok, err = confirmUntrustedRootStep(&outBuf, pr, shared, rootStepPrintHint(shared.Name, opts), opts.installYes, plan, &shown)
+		ok, err = engine.ConfirmUntrustedRootStep(ctx, shared, engine.RootStepPrintHint(shared.Name, req), req.Interactive, req.InstallYes, plan, &shown, obs)
 		if ok || !errors.As(err, &ue) || ue.Code != "root_step_refused" || exitCode(ue.Kind) != 5 {
 			t.Fatalf("shared --yes = (%v, %v), want (false, root_step_refused exit 5)", ok, err)
 		}

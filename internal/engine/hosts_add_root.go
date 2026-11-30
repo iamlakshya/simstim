@@ -136,7 +136,9 @@ func rootStepHintCmd(req AddHostRequest) string {
 	return "host add"
 }
 
-func rootStepPrintHint(hostName string, req AddHostRequest) string {
+// RootStepPrintHint returns the suggested `--root-step print` command line for
+// hostName under req.
+func RootStepPrintHint(hostName string, req AddHostRequest) string {
 	extra := ""
 	if req.SeparateAccounts {
 		extra = " --separate-accounts"
@@ -145,9 +147,9 @@ func rootStepPrintHint(hostName string, req AddHostRequest) string {
 }
 
 func (e *Engine) runAddRootStep(ctx context.Context, s client.Transport, conn **client.Conn, h *client.Host, p api.CapProbe, plan client.RootStepPlan, req AddHostRequest, untrusted, shown bool, obs Observer) (bool, error) {
-	printHint := rootStepPrintHint(h.Name, req)
+	printHint := RootStepPrintHint(h.Name, req)
 	if untrusted && !h.IsSessionMachine() {
-		ok, err := e.confirmUntrustedRootStep(ctx, h, printHint, req.Interactive, req.InstallYes, plan, &shown, obs)
+		ok, err := ConfirmUntrustedRootStep(ctx, h, printHint, req.Interactive, req.InstallYes, plan, &shown, obs)
 		if err != nil || !ok {
 			return false, err
 		}
@@ -205,7 +207,11 @@ func (e *Engine) runAddRootStep(ctx context.Context, s client.Transport, conn **
 	return true, nil
 }
 
-func (e *Engine) confirmUntrustedRootStep(ctx context.Context, h *client.Host, printHint string, interactive, installYes bool, plan client.RootStepPlan, shown *bool, obs Observer) (bool, error) {
+// ConfirmUntrustedRootStep enforces that running root steps on an untrusted or
+// shared host requires interactive typed-name confirmation (refusing under
+// non-interactive runs or --yes).
+func ConfirmUntrustedRootStep(ctx context.Context, h *client.Host, printHint string, interactive, installYes bool, plan client.RootStepPlan, shown *bool, obs Observer) (bool, error) {
+	obs = SafeObserver(obs)
 	hostName := h.Name
 	shared := client.IsSharedHost(*h)
 	if !interactive || installYes {
