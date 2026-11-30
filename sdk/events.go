@@ -15,6 +15,8 @@ import (
 type EventStream struct {
 	client *Client
 
+	closeOnce sync.Once
+
 	mu     sync.Mutex
 	subID  string
 	ch     chan schema.Event
@@ -101,24 +103,28 @@ func (s *EventStream) Err() error {
 }
 
 // Close cancels the live subscription with `events.unwatch` and closes Events.
-// Close is safe to call more than once.
+// Close is safe to call more than once; subsequent calls are no-ops.
 func (s *EventStream) Close(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
-	subID := s.SubscriptionID()
-	if subID != "" && s.client != nil {
-		s.client.removeSubscription(subID)
-	}
-	s.terminate(nil)
-	if subID == "" || s.client == nil || s.client.isClosed() {
-		return nil
-	}
-	_, err := s.client.UnwatchEvents(ctx, UnwatchEventsOptions{SubscriptionID: subID})
-	if err != nil && s.client.isClosed() {
-		return nil
-	}
-	return err
+	var closeErr error
+	s.closeOnce.Do(func() {
+		subID := s.SubscriptionID()
+		if subID != "" && s.client != nil {
+			s.client.removeSubscription(subID)
+		}
+		s.terminate(nil)
+		if subID == "" || s.client == nil || s.client.isClosed() {
+			return
+		}
+		_, err := s.client.UnwatchEvents(ctx, UnwatchEventsOptions{SubscriptionID: subID})
+		if err != nil && s.client.isClosed() {
+			return
+		}
+		closeErr = err
+	})
+	return closeErr
 }
 
 func (s *EventStream) setSubscriptionID(id string) {

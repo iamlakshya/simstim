@@ -10,6 +10,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/schema"
 )
@@ -205,6 +206,16 @@ func (c *Client) finishReader(readErr error) {
 	case c.isClosed():
 		termErr = ErrClosed
 	case errors.Is(readErr, io.EOF):
+		if c.waitDone != nil {
+			// Give cmd.Wait a brief moment to finish copying the child's
+			// stderr buffer before reading the diagnostic tail.
+			timer := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-c.waitDone:
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
 		if tail := c.stderrTail(); tail != "" {
 			termErr = fmt.Errorf("sdk: api --stdio closed stdout unexpectedly (%s). Try: check client logs or reopen the Client", tail)
 		} else {

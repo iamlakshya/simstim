@@ -97,6 +97,7 @@ type Client struct {
 	cmd          *exec.Cmd
 	procCancel   context.CancelFunc
 	waitCh       chan error
+	waitDone     chan struct{}
 	stderr       *tailBuffer
 	maxLineBytes int
 	onProgress   func(schema.APIProgressNotification)
@@ -155,37 +156,52 @@ func Open(ctx context.Context, opts Options) (*Client, error) {
 		cmd.Env = append(os.Environ(), opts.Env...)
 	}
 
-	stdin, err := cmd.StdinPipe()
+	// Use explicit os.Pipe pairs rather than cmd.StdinPipe/cmd.StdoutPipe so
+	// concurrent cmd.Wait never closes our pipe ends out from under readLoop
+	// or writeLine before buffered output is drained.
+	inR, inW, err := os.Pipe()
 	if err != nil {
 		procCancel()
 		return nil, fmt.Errorf("sdk: open stdin pipe for %q: %w. Try: check process file descriptor limits", bin, err)
 	}
-	stdout, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
 		procCancel()
-		_ = stdin.Close()
+		_ = inR.Close()
+		_ = inW.Close()
 		return nil, fmt.Errorf("sdk: open stdout pipe for %q: %w. Try: check process file descriptor limits", bin, err)
 	}
 
 	stderrTail := newTailBuffer(maxStderrTailBytes, opts.Stderr)
+	cmd.Stdin = inR
+	cmd.Stdout = outW
 	cmd.Stderr = stderrTail
 
 	if err := cmd.Start(); err != nil {
 		procCancel()
-		_ = stdin.Close()
-		_ = stdout.Close()
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
 		return nil, fmt.Errorf("sdk: start %q api --stdio: %w. Try: install %s on PATH or set Options.Binary", bin, err, brand.Name)
 	}
+	// Close the child's pipe ends in the parent so readLoop observes genuine
+	// io.EOF as soon as the child exits and closes outW.
+	_ = inR.Close()
+	_ = outW.Close()
 
 	waitCh := make(chan error, 1)
+	waitDone := make(chan struct{})
 	go func() {
 		waitCh <- cmd.Wait()
+		close(waitDone)
 	}()
 
-	c := newClient(stdout, stdin, opts.MaxLineBytes, opts.OnProgress)
+	c := newClient(outR, inW, opts.MaxLineBytes, opts.OnProgress)
 	c.cmd = cmd
 	c.procCancel = procCancel
 	c.waitCh = waitCh
+	c.waitDone = waitDone
 	c.stderr = stderrTail
 	go c.readLoop()
 	return c, nil
@@ -236,11 +252,30 @@ func (c *Client) Close() error {
 		var procErr error
 		if c.cmd != nil {
 			procErr = c.waitChild()
-		} else if closer, ok := c.in.(io.Closer); ok {
-			_ = closer.Close()
+			// Wait for readLoop to drain remaining stdout bytes up to EOF
+			// before closing our read end of the pipe. If a grandchild
+			// inherited stdout and kept it open, close c.in after a short
+			// grace window so Close never blocks forever.
+			drainTimer := time.NewTimer(500 * time.Millisecond)
+			select {
+			case <-c.readDone:
+				drainTimer.Stop()
+			case <-drainTimer.C:
+				if closer, ok := c.in.(io.Closer); ok {
+					_ = closer.Close()
+				}
+				<-c.readDone
+			}
+			if closer, ok := c.in.(io.Closer); ok {
+				_ = closer.Close()
+			}
+		} else {
+			if closer, ok := c.in.(io.Closer); ok {
+				_ = closer.Close()
+			}
+			<-c.readDone
 		}
 
-		<-c.readDone
 		c.closeAllStreams(nil)
 
 		if procErr != nil {

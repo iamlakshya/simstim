@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -687,5 +688,98 @@ func TestOpenMissingBinaryAndUnexpectedExitStderr(t *testing.T) {
 	}
 	if !strings.Contains(mirrored.String(), "boom on stderr") {
 		t.Fatalf("Options.Stderr = %q, want %q", mirrored.String(), "boom on stderr")
+	}
+}
+
+func TestOpenFastExitingChildNoStdoutPipeRace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX /bin/sh subprocess regression test")
+	}
+	// Regression test for the cmd.StdoutPipe() vs concurrent cmd.Wait() race:
+	// when a child writes a valid JSON-RPC response and exits immediately,
+	// readLoop must drain all buffered stdout bytes and never fail with
+	// "file already closed".
+	const iterations = 150
+	for i := range iterations {
+		cl, err := sdk.Open(context.Background(), sdk.Options{
+			Binary: "/bin/sh",
+			Args:   []string{"-c", `read line; printf '{"jsonrpc":"2.0","id":1,"result":{"v":1,"api_level":1,"api_compatible":1}}\n'; exit 0`, "--"},
+		})
+		if err != nil {
+			t.Fatalf("iter %d: Open: %v", i, err)
+		}
+		disc, err := cl.Discover(context.Background())
+		if err != nil {
+			_ = cl.Close()
+			t.Fatalf("iter %d: Discover failed on fast-exiting child: %v", i, err)
+		}
+		if disc.APILevel != 1 {
+			_ = cl.Close()
+			t.Fatalf("iter %d: APILevel = %d, want 1", i, disc.APILevel)
+		}
+		if err := cl.Close(); err != nil {
+			t.Fatalf("iter %d: Close: %v", i, err)
+		}
+	}
+
+	// Fast-crashing child writing stderr before closing stdout must preserve
+	// the stderr diagnostic in the pending RPC error.
+	for i := range 25 {
+		cl, err := sdk.Open(context.Background(), sdk.Options{
+			Binary: "/bin/sh",
+			Args:   []string{"-c", `read line; echo 'fast crash detail' >&2; exit 2`, "--"},
+		})
+		if err != nil {
+			t.Fatalf("crash iter %d: Open: %v", i, err)
+		}
+		_, callErr := cl.Discover(context.Background())
+		if callErr == nil || !strings.Contains(callErr.Error(), "fast crash detail") {
+			_ = cl.Close()
+			t.Fatalf("crash iter %d: Discover err = %v, want stderr diagnostic %q", i, callErr, "fast crash detail")
+		}
+		_ = cl.Close()
+	}
+}
+
+func TestEventStreamCloseIdempotent(t *testing.T) {
+	var unwatchCalls atomic.Int32
+	cl := startMockServer(t, func(req mockRPCReq, send func(any)) {
+		switch req.Method {
+		case "events.watch":
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": schema.APIEventsWatchResult{
+					V:              1,
+					Following:      true,
+					SubscriptionID: "sub-idem",
+				},
+			})
+		case "events.unwatch":
+			unwatchCalls.Add(1)
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": schema.APIEventsUnwatchResult{
+					V:              1,
+					SubscriptionID: "sub-idem",
+					Stopped:        true,
+				},
+			})
+		}
+	})
+
+	stream, err := cl.WatchEvents(context.Background(), sdk.WatchEventsOptions{})
+	if err != nil {
+		t.Fatalf("WatchEvents: %v", err)
+	}
+	if err := stream.Close(context.Background()); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	if err := stream.Close(context.Background()); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if got := unwatchCalls.Load(); got != 1 {
+		t.Fatalf("events.unwatch calls = %d, want 1", got)
 	}
 }
