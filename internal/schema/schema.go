@@ -7,15 +7,9 @@
 package schema
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
-	"time"
-
-	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -268,6 +262,30 @@ var entries = []Entry{
 	entryFor[AlertEvent]("alert_event", "Alert event", ShapeObject,
 		[]string{"alert command (stdin)", "alert webhook (json)"},
 		"JSON event sent to an alert command on stdin or a JSON webhook by HTTP POST."),
+	experimentalEntryFor[APIDiscoverResult]("api_discover", "Stdio API discovery", ShapeObject,
+		[]string{"api --stdio (api.discover)"},
+		"Capabilities, methods and schema versions advertised by the experimental stdio JSON-RPC API."),
+	experimentalEntryFor[APIProgressNotification]("api_progress", "Stdio API progress notification", ShapeStream,
+		[]string{"api --stdio (api.progress)"},
+		"Progress step notification emitted during a long-running stdio JSON-RPC call."),
+	experimentalEntryFor[APIEventNotification]("api_event", "Stdio API event notification", ShapeStream,
+		[]string{"api --stdio (events.event)"},
+		"Live session or sandbox event notification emitted for an active events.watch subscription."),
+	experimentalEntryFor[APIHostListResult]("api_hosts", "Stdio API host list", ShapeObject,
+		[]string{"api --stdio (hosts.list)"},
+		"Saved hosts returned by the experimental hosts.list JSON-RPC method."),
+	experimentalEntryFor[APISessionListResult]("api_sessions", "Stdio API session list", ShapeObject,
+		[]string{"api --stdio (sessions.list)"},
+		"Per-host session lists returned by the experimental sessions.list JSON-RPC method."),
+	experimentalEntryFor[APISessionPeekResult]("api_session_peek", "Stdio API session screen snapshot", ShapeObject,
+		[]string{"api --stdio (sessions.peek)"},
+		"Plain-text screen snapshot returned by the experimental sessions.peek JSON-RPC method, marked untrusted."),
+	experimentalEntryFor[APIEventsWatchResult]("api_events_watch", "Stdio API events watch result", ShapeObject,
+		[]string{"api --stdio (events.watch)"},
+		"Snapshot events or live subscription identifier returned by the experimental events.watch JSON-RPC method."),
+	experimentalEntryFor[APIEventsUnwatchResult]("api_events_unwatch", "Stdio API events unwatch result", ShapeObject,
+		[]string{"api --stdio (events.unwatch)"},
+		"Cancellation status returned by the experimental events.unwatch JSON-RPC method."),
 }
 
 func entryFor[T any](name, title, topLevel string, commands []string, summary string) Entry {
@@ -281,6 +299,12 @@ func entryFor[T any](name, title, topLevel string, commands []string, summary st
 		Summary:  summary,
 		goType:   reflect.TypeFor[T](),
 	}
+}
+
+func experimentalEntryFor[T any](name, title, topLevel string, commands []string, summary string) Entry {
+	e := entryFor[T](name, title, topLevel, commands, summary)
+	e.Tier = TierExperimental
+	return e
 }
 
 // Registry returns every registered schema entry in deterministic order.
@@ -329,161 +353,4 @@ func Catalog() SchemaCatalog {
 		}
 	}
 	return SchemaCatalog{V: Version, Schemas: list}
-}
-
-// Generate builds the Draft 2020-12 JSON Schema for the named registry entry.
-func Generate(name string) (*jsonschema.Schema, error) {
-	e, ok := Lookup(name)
-	if !ok {
-		return nil, fmt.Errorf("unknown schema %q", name)
-	}
-	return generateEntry(e)
-}
-
-// GenerateAll builds Draft 2020-12 JSON Schemas for every registered entry.
-func GenerateAll() (map[string]*jsonschema.Schema, error) {
-	out := make(map[string]*jsonschema.Schema, len(entries))
-	for _, e := range entries {
-		s, err := generateEntry(e)
-		if err != nil {
-			return nil, fmt.Errorf("generate schema %q: %w", e.Name, err)
-		}
-		out[e.Name] = s
-	}
-	return out, nil
-}
-
-// Marshal encodes s as indented JSON with a trailing newline.
-func Marshal(s *jsonschema.Schema) ([]byte, error) {
-	raw, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("encode JSON schema: %w", err)
-	}
-	return append(raw, '\n'), nil
-}
-
-// Validate validates a single JSON object document against the named schema.
-func Validate(name string, raw []byte) error {
-	rs, err := resolveSchema(name)
-	if err != nil {
-		return err
-	}
-	var val any
-	if err := json.Unmarshal(raw, &val); err != nil {
-		return fmt.Errorf("decode JSON for schema %q: %w", name, err)
-	}
-	if err := rs.Validate(val); err != nil {
-		return fmt.Errorf("validate against schema %q: %w", name, err)
-	}
-	return nil
-}
-
-// ValidateCLIOutput validates a CLI --json payload against the named schema.
-// When raw is a JSON array, each element is validated against the object schema.
-func ValidateCLIOutput(name string, raw []byte) error {
-	rs, err := resolveSchema(name)
-	if err != nil {
-		return err
-	}
-	trimmed := bytes.TrimSpace(raw)
-	var val any
-	if err := json.Unmarshal(trimmed, &val); err != nil {
-		return fmt.Errorf("decode JSON for schema %q: %w", name, err)
-	}
-	if arr, ok := val.([]any); ok {
-		for i, item := range arr {
-			if err := rs.Validate(item); err != nil {
-				return fmt.Errorf("validate item %d against schema %q: %w", i, name, err)
-			}
-		}
-		return nil
-	}
-	if err := rs.Validate(val); err != nil {
-		return fmt.Errorf("validate against schema %q: %w", name, err)
-	}
-	return nil
-}
-
-func resolveSchema(name string) (*jsonschema.Resolved, error) {
-	s, err := Generate(name)
-	if err != nil {
-		return nil, err
-	}
-	rs, err := s.Resolve(nil)
-	if err != nil {
-		return nil, fmt.Errorf("resolve schema %q: %w", name, err)
-	}
-	return rs, nil
-}
-
-func generateEntry(e Entry) (*jsonschema.Schema, error) {
-	opts := &jsonschema.ForOptions{
-		TypeSchemas: map[reflect.Type]*jsonschema.Schema{
-			reflect.TypeFor[time.Time]():       {Type: "string", Format: "date-time"},
-			reflect.TypeFor[json.RawMessage](): {},
-		},
-	}
-	s, err := jsonschema.ForType(e.goType, opts)
-	if err != nil {
-		return nil, fmt.Errorf("infer schema %q: %w", e.Name, err)
-	}
-	if s == nil {
-		return nil, errors.New("inferred nil schema")
-	}
-	normalizeSchema(s)
-	s.Schema = Draft202012
-	s.ID = e.ID()
-	s.Title = e.Title
-	s.Description = e.Summary
-	if vProp, ok := s.Properties["v"]; ok {
-		v := any(e.Version)
-		vProp.Const = &v
-	}
-	return s, nil
-}
-
-// normalizeSchema aligns inferred schemas with the project's JSON contract:
-// clients omit unset values instead of writing null (cli-spec 7.2 rule 6), and
-// callers must ignore unknown keys added in later releases (rule 9).
-func normalizeSchema(s *jsonschema.Schema) {
-	if s == nil {
-		return
-	}
-	stripNullType(s)
-	if len(s.Properties) > 0 && isFalseSchema(s.AdditionalProperties) {
-		s.AdditionalProperties = nil
-	}
-	normalizeSchema(s.Items)
-	normalizeSchema(s.AdditionalProperties)
-	for _, prop := range s.Properties {
-		normalizeSchema(prop)
-	}
-	for _, def := range s.Defs {
-		normalizeSchema(def)
-	}
-}
-
-func stripNullType(s *jsonschema.Schema) {
-	if len(s.Types) == 0 {
-		return
-	}
-	nonNull := make([]string, 0, len(s.Types))
-	for _, t := range s.Types {
-		if t != "null" {
-			nonNull = append(nonNull, t)
-		}
-	}
-	switch len(nonNull) {
-	case 0:
-		return
-	case 1:
-		s.Type = nonNull[0]
-		s.Types = nil
-	default:
-		s.Types = nonNull
-	}
-}
-
-func isFalseSchema(s *jsonschema.Schema) bool {
-	return s != nil && s.Not != nil && s.Type == "" && len(s.Types) == 0 && len(s.Properties) == 0
 }

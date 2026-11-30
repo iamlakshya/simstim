@@ -56,7 +56,7 @@ Setup and help:
   doctor      Check this machine and its terminal
   debug       Record why a session goes wrong: debug files, profiles and traces
   config      Show and check the configuration
-  api         Inspect machine-readable output schemas
+  api         Inspect schemas or serve the experimental stdio JSON-RPC API
   ssh-config  Set up SSH for editors, scp, sftp and rsync into sessions
   demo        Try the launcher with sample data (nothing connects anywhere)
   upgrade     Upgrade the client from a verified release and check hosts

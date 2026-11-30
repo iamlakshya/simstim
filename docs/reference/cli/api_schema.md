@@ -37,4 +37,4 @@ simstim api schema --all --json
 | `--no-color` | print no colour (NO_COLOR does the same) |
 | `--no-input` | ask nothing: a question that needs an answer fails with exit code 4, and names the flag that answers it (SIMSTIM_NO_INPUT=1 does the same) |
 
-Part of [`api`](api.md): inspect machine-readable output schemas.
+Part of [`api`](api.md): inspect schemas or serve the experimental stdio JSON-RPC API.

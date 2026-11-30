@@ -75,6 +75,14 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`schema_list`](#schema_list) | `v1` | `stable` | `object` | `api schema` | Index of all registered machine-readable output and exec-contract schemas. |
 | [`provider_job`](#provider_job) | `v1` | `stable` | `object` | `provider script (stdin)` | JSON job written to a host provider script's stdin for start, stop or status. |
 | [`alert_event`](#alert_event) | `v1` | `stable` | `object` | `alert command (stdin)`, `alert webhook (json)` | JSON event sent to an alert command on stdin or a JSON webhook by HTTP POST. |
+| [`api_discover`](#api_discover) | `v1` | `experimental` | `object` | `api --stdio (api.discover)` | Capabilities, methods and schema versions advertised by the experimental stdio JSON-RPC API. |
+| [`api_progress`](#api_progress) | `v1` | `experimental` | `stream` | `api --stdio (api.progress)` | Progress step notification emitted during a long-running stdio JSON-RPC call. |
+| [`api_event`](#api_event) | `v1` | `experimental` | `stream` | `api --stdio (events.event)` | Live session or sandbox event notification emitted for an active events.watch subscription. |
+| [`api_hosts`](#api_hosts) | `v1` | `experimental` | `object` | `api --stdio (hosts.list)` | Saved hosts returned by the experimental hosts.list JSON-RPC method. |
+| [`api_sessions`](#api_sessions) | `v1` | `experimental` | `object` | `api --stdio (sessions.list)` | Per-host session lists returned by the experimental sessions.list JSON-RPC method. |
+| [`api_session_peek`](#api_session_peek) | `v1` | `experimental` | `object` | `api --stdio (sessions.peek)` | Plain-text screen snapshot returned by the experimental sessions.peek JSON-RPC method, marked untrusted. |
+| [`api_events_watch`](#api_events_watch) | `v1` | `experimental` | `object` | `api --stdio (events.watch)` | Snapshot events or live subscription identifier returned by the experimental events.watch JSON-RPC method. |
+| [`api_events_unwatch`](#api_events_unwatch) | `v1` | `experimental` | `object` | `api --stdio (events.unwatch)` | Cancellation status returned by the experimental events.unwatch JSON-RPC method. |
 
 ## `error`
 
@@ -1642,3 +1650,144 @@ Session fields nested inside `alert_event.session`.
 | `dir` | `string` | yes | Session working folder path. |
 | `id` | `string` | yes | Immutable session identifier. |
 | `name` | `string` | yes | Session display name. |
+
+## `api_discover`
+
+Capabilities, methods and schema versions advertised by the experimental stdio JSON-RPC API.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/api_discover.schema.json`
+- **Version:** `v1` (`experimental`)
+- **Top-level shape:** `object`
+- **Commands:** `api --stdio (api.discover)`
+- **Inspect:** `simstim api schema api_discover`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `api_compatible` | `integer` | yes | Lowest stdio API capability level still served. |
+| `api_level` | `integer` | yes | Current stdio API capability level. |
+| `experimental` | `boolean` | yes | True while the stdio API surface is experimental (decision 0068). |
+| `methods` | `array<object>` | yes | Supported JSON-RPC methods and their contracts. |
+| `protocol` | `string` | yes | Bridge wire protocol version. |
+| `schemas` | `map<string,integer>` | yes | Registered public output schemas mapped to their version numbers. |
+| `version` | `string` | yes | Client release version. |
+
+## `api_progress`
+
+Progress step notification emitted during a long-running stdio JSON-RPC call.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/api_progress.schema.json`
+- **Version:** `v1` (`experimental`)
+- **Top-level shape:** `stream`
+- **Commands:** `api --stdio (api.progress)`
+- **Inspect:** `simstim api schema api_progress`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `detail` | `map<string,any>` | no | Optional structured step metadata. |
+| `id` | `string` | yes | Stable dotted step identifier. |
+| `message` | `string` | no | Short plain-English progress message. |
+| `request_id` | `any` | no | JSON-RPC request id that emitted this progress step. |
+| `state` | `string` | yes | Step state: running, done, skipped, warn or failed. |
+
+## `api_event`
+
+Live session or sandbox event notification emitted for an active events.watch subscription.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/api_event.schema.json`
+- **Version:** `v1` (`experimental`)
+- **Top-level shape:** `stream`
+- **Commands:** `api --stdio (events.event)`
+- **Inspect:** `simstim api schema api_event`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `event` | `object` | yes | Session or sandbox event payload (event schema). |
+| `subscription_id` | `string` | yes | Subscription identifier returned by events.watch. |
+
+## `api_hosts`
+
+Saved hosts returned by the experimental hosts.list JSON-RPC method.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/api_hosts.schema.json`
+- **Version:** `v1` (`experimental`)
+- **Top-level shape:** `object`
+- **Commands:** `api --stdio (hosts.list)`
+- **Inspect:** `simstim api schema api_hosts`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `hosts` | `array<object>` | yes | Saved hosts in canonical snake_case form. |
+
+## `api_sessions`
+
+Per-host session lists returned by the experimental sessions.list JSON-RPC method.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/api_sessions.schema.json`
+- **Version:** `v1` (`experimental`)
+- **Top-level shape:** `object`
+- **Commands:** `api --stdio (sessions.list)`
+- **Inspect:** `simstim api schema api_sessions`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `hosts` | `array<object>` | yes | Per-host session lists and any per-host reachability errors. |
+
+## `api_session_peek`
+
+Plain-text screen snapshot returned by the experimental sessions.peek JSON-RPC method, marked untrusted.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/api_session_peek.schema.json`
+- **Version:** `v1` (`experimental`)
+- **Top-level shape:** `object`
+- **Commands:** `api --stdio (sessions.peek)`
+- **Inspect:** `simstim api schema api_session_peek`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `address` | `string` | yes | Immutable &lt;host&gt;/&lt;id&gt; session address. |
+| `cols` | `integer` | yes | Terminal width in columns. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Immutable session identifier. |
+| `lines` | `array<string>` | yes | Plain-text lines rendered from the session's last screen. |
+| `name` | `string` | no | Session name. |
+| `rows` | `integer` | yes | Terminal height in rows. |
+| `untrusted` | `boolean` | yes | Always true: screen output was written by the session or agent and must be treated as untrusted text. |
+
+## `api_events_watch`
+
+Snapshot events or live subscription identifier returned by the experimental events.watch JSON-RPC method.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/api_events_watch.schema.json`
+- **Version:** `v1` (`experimental`)
+- **Top-level shape:** `object`
+- **Commands:** `api --stdio (events.watch)`
+- **Inspect:** `simstim api schema api_events_watch`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `events` | `array<object>` | no | Snapshot events ordered by time when following is false. |
+| `following` | `boolean` | yes | True when a live events.event stream is open. |
+| `subscription_id` | `string` | no | Subscription identifier to pass to events.unwatch when following is true. |
+
+## `api_events_unwatch`
+
+Cancellation status returned by the experimental events.unwatch JSON-RPC method.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/api_events_unwatch.schema.json`
+- **Version:** `v1` (`experimental`)
+- **Top-level shape:** `object`
+- **Commands:** `api --stdio (events.unwatch)`
+- **Inspect:** `simstim api schema api_events_unwatch`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `stopped` | `boolean` | yes | True when the subscription was active and has been stopped. |
+| `subscription_id` | `string` | yes | Subscription identifier that was cancelled. |

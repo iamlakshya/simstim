@@ -8,6 +8,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/screen"
 )
 
 // app is the CLI's composition root (decision 0066): it builds the client
@@ -28,6 +29,9 @@ func newApp(deps engine.Deps, hooks localSessionHooks) *app {
 	}
 	if deps.Providers == nil {
 		deps.Providers = currentProviders()
+	}
+	if deps.RenderScreen == nil {
+		deps.RenderScreen = screen.RenderPlain
 	}
 	resolvedHooks := mergeLocalHooks(defaultLocalSessionHooks(), hooks)
 	if isZeroEngineHooks(deps.LocalHooks) {

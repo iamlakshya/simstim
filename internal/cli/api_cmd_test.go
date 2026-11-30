@@ -1,7 +1,12 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -275,4 +280,245 @@ func captureStdoutErr(t *testing.T, fn func() error) (string, error) {
 	var ret error
 	out := captureStdoutFork(t, func() { ret = fn() })
 	return out, ret
+}
+
+func TestAPIStdioEndToEnd(t *testing.T) {
+	th := newTestHost(t)
+	th.h.Install(client.HelperVersion(), "")
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	var errBuf bytes.Buffer
+	cmd := RootWithIO(&IOStreams{In: inR, Out: outW, ErrOut: &errBuf})
+	cmd.SetArgs([]string{"api", "--stdio"})
+	ctx, cancel := context.WithCancel(context.Background())
+
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.ExecuteContext(ctx)
+		_ = outW.Close()
+		done <- err
+	}()
+
+	type rpcMsg struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id,omitempty"`
+		Method  string          `json:"method,omitempty"`
+		Params  json.RawMessage `json:"params,omitempty"`
+		Result  json.RawMessage `json:"result,omitempty"`
+		Error   *struct {
+			Code    int             `json:"code"`
+			Message string          `json:"message"`
+			Data    json.RawMessage `json:"data,omitempty"`
+		} `json:"error,omitempty"`
+	}
+
+	lines := make(chan string, 128)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(outR)
+		sc.Buffer(make([]byte, 64<<10), 4<<20)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+	}()
+
+	t.Cleanup(func() {
+		_ = inW.Close()
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("api --stdio exited with error: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Errorf("api --stdio did not exit after stdin close")
+		}
+		_ = outR.Close()
+	})
+
+	var eventNotes []schema.APIEventNotification
+	call := func(id int, method string, params any) rpcMsg {
+		t.Helper()
+		req := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+		if params != nil {
+			req["params"] = params
+		}
+		raw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(inW, string(raw)+"\n"); err != nil {
+			t.Fatalf("write %s: %v", method, err)
+		}
+		wantID := fmt.Sprintf("%d", id)
+		deadline := time.After(15 * time.Second)
+		for {
+			select {
+			case line, ok := <-lines:
+				if !ok {
+					t.Fatalf("stdout closed while waiting for %s", method)
+				}
+				var m rpcMsg
+				if err := json.Unmarshal([]byte(line), &m); err != nil {
+					t.Fatalf("invalid JSON from api --stdio: %v\nline=%q", err, line)
+				}
+				if len(m.ID) == 0 && m.Method != "" {
+					switch m.Method {
+					case "api.progress":
+						if err := schema.Validate("api_progress", m.Params); err != nil {
+							t.Errorf("invalid api.progress: %v", err)
+						}
+					case "events.event":
+						if err := schema.Validate("api_event", m.Params); err != nil {
+							t.Errorf("invalid api_event: %v", err)
+						}
+						var ev schema.APIEventNotification
+						if err := json.Unmarshal(m.Params, &ev); err == nil {
+							eventNotes = append(eventNotes, ev)
+						}
+					}
+					continue
+				}
+				if string(m.ID) == wantID {
+					return m
+				}
+				t.Fatalf("unexpected response id %s while waiting for %s", string(m.ID), wantID)
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s response", method)
+			}
+		}
+	}
+
+	// 1. Discover and list hosts.
+	disc := call(1, "api.discover", nil)
+	if disc.Error != nil || schema.Validate("api_discover", disc.Result) != nil {
+		t.Fatalf("api.discover failed: err=%+v res=%s", disc.Error, disc.Result)
+	}
+	hostsResp := call(2, "hosts.list", nil)
+	if hostsResp.Error != nil || schema.Validate("api_hosts", hostsResp.Result) != nil {
+		t.Fatalf("hosts.list failed: err=%+v res=%s", hostsResp.Error, hostsResp.Result)
+	}
+
+	// 2. sessions.start refuses to run unwalled on box (WallFloor=none) with
+	//    -32000 wall_floor (exit 5), and rejects downgrade with -32602.
+	refused := call(3, "sessions.start", map[string]any{
+		"host": "box",
+		"name": "rpc-shell",
+		"argv": []string{"/bin/sh"},
+	})
+	if refused.Error == nil || refused.Error.Code != -32000 {
+		t.Fatalf("sessions.start on none-floor host: got %+v, want -32000", refused.Error)
+	}
+	var wallErr schema.Error
+	if err := json.Unmarshal(refused.Error.Data, &wallErr); err != nil || wallErr.Code != "wall_floor" || wallErr.Exit != 5 {
+		t.Fatalf("wall_floor error data = %+v (err=%v)", wallErr, err)
+	}
+	badDowngrade := call(30, "sessions.start", map[string]any{
+		"host":      "box",
+		"name":      "rpc-shell",
+		"downgrade": true,
+	})
+	if badDowngrade.Error == nil || badDowngrade.Error.Code != -32602 {
+		t.Fatalf("downgrade param: got %+v, want -32602", badDowngrade.Error)
+	}
+
+	// Start a real session on box via the CLI helper, then exercise every read,
+	// send, peek, event stream and stop method over api --stdio.
+	sessID := newSession(t, "rpc-shell", "/bin/sh")
+	addr := "box/" + sessID
+
+	// 3. List, show, send text and peek rendered screen lines via tui.RenderPlainScreen.
+	listed := call(4, "sessions.list", map[string]any{"host": "box"})
+	if listed.Error != nil || schema.Validate("api_sessions", listed.Result) != nil {
+		t.Fatalf("sessions.list failed: err=%+v res=%s", listed.Error, listed.Result)
+	}
+	shown := call(5, "sessions.show", map[string]any{"session": addr})
+	if shown.Error != nil || schema.Validate("session", shown.Result) != nil {
+		t.Fatalf("sessions.show failed: err=%+v res=%s", shown.Error, shown.Result)
+	}
+	sent := call(6, "sessions.send", map[string]any{"session": addr, "text": "echo STDIO_API_PROOF"})
+	if sent.Error != nil || schema.Validate("session", sent.Result) != nil {
+		t.Fatalf("sessions.send failed: err=%+v res=%s", sent.Error, sent.Result)
+	}
+
+	var peeked schema.APISessionPeekResult
+	foundProof := false
+	for i := range 25 {
+		p := call(100+i, "sessions.peek", map[string]any{"session": addr})
+		if p.Error != nil {
+			t.Fatalf("sessions.peek failed: %+v", p.Error)
+		}
+		if err := schema.Validate("api_session_peek", p.Result); err != nil {
+			t.Fatalf("sessions.peek schema invalid: %v", err)
+		}
+		if err := json.Unmarshal(p.Result, &peeked); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.Join(peeked.Lines, "\n"), "STDIO_API_PROOF") {
+			foundProof = true
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !foundProof || !peeked.Untrusted {
+		t.Fatalf("peek did not capture rendered proof (untrusted=%v lines=%q)", peeked.Untrusted, peeked.Lines)
+	}
+
+	// 4. Snapshot events.watch, then open live events.watch, stop the session,
+	//    receive events.event, and unwatch.
+	snapWatch := call(70, "events.watch", map[string]any{"session": addr, "follow": false})
+	if snapWatch.Error != nil || schema.Validate("api_events_watch", snapWatch.Result) != nil {
+		t.Fatalf("events.watch snapshot failed: err=%+v res=%s", snapWatch.Error, snapWatch.Result)
+	}
+	watch := call(7, "events.watch", map[string]any{"session": addr, "follow": true})
+	if watch.Error != nil || schema.Validate("api_events_watch", watch.Result) != nil {
+		t.Fatalf("events.watch failed: err=%+v res=%s", watch.Error, watch.Result)
+	}
+	var watchRes schema.APIEventsWatchResult
+	if err := json.Unmarshal(watch.Result, &watchRes); err != nil {
+		t.Fatal(err)
+	}
+
+	stopped := call(8, "sessions.stop", map[string]any{"session": addr})
+	if stopped.Error != nil || schema.Validate("session", stopped.Result) != nil {
+		t.Fatalf("sessions.stop failed: err=%+v res=%s", stopped.Error, stopped.Result)
+	}
+	// Wait briefly for at least one live events.event notification from stopping the session.
+	waitDeadline := time.After(5 * time.Second)
+	for len(eventNotes) == 0 {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				t.Fatalf("stdout closed before live event arrived")
+			}
+			var m rpcMsg
+			if err := json.Unmarshal([]byte(line), &m); err != nil {
+				t.Fatalf("invalid notification JSON: %v", err)
+			}
+			if m.Method == "events.event" {
+				if err := schema.Validate("api_event", m.Params); err != nil {
+					t.Errorf("invalid api_event: %v", err)
+				}
+				var ev schema.APIEventNotification
+				if err := json.Unmarshal(m.Params, &ev); err == nil {
+					eventNotes = append(eventNotes, ev)
+				}
+			}
+		case <-waitDeadline:
+			t.Fatalf("timed out waiting for live events.event notification")
+		}
+	}
+	if eventNotes[0].SubscriptionID != watchRes.SubscriptionID {
+		t.Errorf("event subscription_id = %q, want %q", eventNotes[0].SubscriptionID, watchRes.SubscriptionID)
+	}
+	unwatch := call(9, "events.unwatch", map[string]any{"subscription_id": watchRes.SubscriptionID})
+	if unwatch.Error != nil || schema.Validate("api_events_unwatch", unwatch.Result) != nil {
+		t.Fatalf("events.unwatch failed: err=%+v res=%s", unwatch.Error, unwatch.Result)
+	}
+
+	// Stderr must remain completely empty (stdout purity + zero stray logs).
+	if errBuf.Len() != 0 {
+		t.Errorf("unexpected stderr from api --stdio: %q", errBuf.String())
+	}
 }

@@ -1,8 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -55,6 +57,39 @@ func CleanText(s string, maxRunes int) string {
 // Unclean reports whether CleanText takes r out of a text, or puts a space
 // in its place.
 func Unclean(r rune) bool { return lineBreak(r) || hidden(r) }
+
+// JSONSafe escapes, in encoded JSON, each character that CleanText would
+// remove from display text: C1 controls, DEL, bidirectional controls,
+// zero-width and tag characters. encoding/json escapes C0 controls itself and
+// leaves these as-is. The decoded values do not change, while terminals that
+// print raw JSON receive no active control characters.
+func JSONSafe(b []byte) []byte {
+	var out []byte
+	for i := 0; i < len(b); {
+		r, n := utf8.DecodeRune(b[i:])
+		if r < 0x7f || !Unclean(r) {
+			if out != nil {
+				out = append(out, b[i:i+n]...)
+			}
+			i += n
+			continue
+		}
+		if out == nil {
+			out = append(make([]byte, 0, len(b)), b[:i]...)
+		}
+		if r > 0xffff {
+			hi, lo := utf16.EncodeRune(r)
+			out = fmt.Appendf(out, `\u%04x\u%04x`, hi, lo)
+		} else {
+			out = fmt.Appendf(out, `\u%04x`, r)
+		}
+		i += n
+	}
+	if out == nil {
+		return b
+	}
+	return out
+}
 
 // plainASCII reports whether s holds only printable ASCII, which CleanText
 // keeps as it is.

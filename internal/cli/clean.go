@@ -3,8 +3,6 @@ package cli
 import (
 	"fmt"
 	"io"
-	"unicode/utf16"
-	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -89,36 +87,6 @@ func cleanList(list []string) []string {
 	return out
 }
 
-// jsonSafe escapes, in encoded JSON, each character that api.CleanText
-// would take out of a value: C1 controls, DEL, bidirectional controls,
-// zero-width and tag characters. encoding/json escapes C0 controls itself,
-// and leaves these as they are. The decoded values do not change, but a
-// terminal that prints the JSON gets nothing that it could act on. Every
-// such character is inside a string, because JSON's own syntax is ASCII.
-func jsonSafe(b []byte) []byte {
-	var out []byte
-	for i := 0; i < len(b); {
-		r, n := utf8.DecodeRune(b[i:])
-		if r < 0x7f || !api.Unclean(r) {
-			if out != nil {
-				out = append(out, b[i:i+n]...)
-			}
-			i += n
-			continue
-		}
-		if out == nil {
-			out = append(make([]byte, 0, len(b)), b[:i]...)
-		}
-		if r > 0xffff {
-			hi, lo := utf16.EncodeRune(r)
-			out = fmt.Appendf(out, `\u%04x\u%04x`, hi, lo)
-		} else {
-			out = fmt.Appendf(out, `\u%04x`, r)
-		}
-		i += n
-	}
-	if out == nil {
-		return b
-	}
-	return out
-}
+// jsonSafe escapes terminal-unsafe Unicode characters in encoded JSON via the
+// shared implementation in internal/api.
+func jsonSafe(b []byte) []byte { return api.JSONSafe(b) }

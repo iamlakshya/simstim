@@ -91,6 +91,9 @@ type Deps struct {
 	// WatchHostEvents opens a single-host event stream. Nil defaults to
 	// client.WatchEvents with e's Store and OpenMachine context attached.
 	WatchHostEvents func(ctx context.Context, h client.Host, args api.EventsWatchArgs, emit func(api.WatchEvent) error) error
+	// RenderScreen renders raw terminal output bytes from Peek into plain-text
+	// screen lines. Nil falls back to a minimal ANSI-stripping line renderer.
+	RenderScreen func(data []byte, cols, rows int) []string
 }
 
 // Engine is the shared core constructed once from Deps. It holds no global
@@ -105,6 +108,7 @@ type Engine struct {
 	dial            func(ctx context.Context, h client.Host, interactive bool) (SessionConn, error)
 	runtimeManifest func() api.RuntimeManifest
 	watchHostEvents func(ctx context.Context, h client.Host, args api.EventsWatchArgs, emit func(api.WatchEvent) error) error
+	renderScreen    func(data []byte, cols, rows int) []string
 }
 
 // New builds an Engine from deps without touching process-wide registries or
@@ -136,6 +140,7 @@ func New(deps Deps) *Engine {
 		dial:            deps.Dial,
 		runtimeManifest: deps.RuntimeManifest,
 		watchHostEvents: deps.WatchHostEvents,
+		renderScreen:    deps.RenderScreen,
 	}
 }
 
@@ -204,7 +209,7 @@ func (e *Engine) dialSession(ctx context.Context, h client.Host, interactive boo
 	if e.dial != nil {
 		return e.dial(ctx, h, interactive)
 	}
-	return client.Dial(client.WithMachineOpener(ctx, e.OpenMachine), h, interactive)
+	return client.Dial(e.clientCtx(ctx), h, interactive)
 }
 
 func (e *Engine) getRuntimeManifest(override func() api.RuntimeManifest) api.RuntimeManifest {

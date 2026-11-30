@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -21,7 +22,8 @@ type WatchEventsRequest struct {
 	Hosts []client.Host
 	// Host optionally selects a single saved host by name when Hosts is empty.
 	Host string
-	// Session optionally filters events to one session ID.
+	// Session optionally filters events to one session ID (or <host>/<session>
+	// when resolved through ResolveWatchTarget).
 	Session string
 	// SingleHost reports whether the caller explicitly targeted one host
 	// (so stopped hosts may wake on single-host calls, whereas multi-host calls
@@ -31,11 +33,21 @@ type WatchEventsRequest struct {
 	// until ctx is cancelled or emit returns an error. When false, WatchEvents
 	// collects a chronological snapshot across hosts and emits it in order.
 	Follow bool
+	// Limit optionally caps the number of recent events requested from each host.
+	Limit int
 	// SnapshotTimeout bounds each host's snapshot RPC. Zero defaults to 30s.
 	SnapshotTimeout time.Duration
 	// AllowEmptyHosts permits an empty host list without returning a no_hosts
 	// error.
 	AllowEmptyHosts bool
+}
+
+// WatchTarget is a validated, resolved target ready for snapshot reading or
+// live event streaming without waking stopped hosts.
+type WatchTarget struct {
+	Hosts      []client.Host
+	WireReq    api.EventsWatchArgs
+	SingleHost bool
 }
 
 // ReconnectEventsRequest configures Engine.WatchEventsReconnect for long-lived
@@ -67,6 +79,7 @@ func (e *Engine) WatchEvents(ctx context.Context, req WatchEventsRequest, emit f
 	args := api.EventsWatchArgs{
 		Session: req.Session,
 		Follow:  req.Follow,
+		Limit:   req.Limit,
 	}
 	if !req.Follow {
 		collected, err := e.collectEventsSnapshot(ctx, hosts, singleHost, args, req.SnapshotTimeout)
@@ -124,6 +137,118 @@ func (e *Engine) WatchEventsReconnect(ctx context.Context, req ReconnectEventsRe
 		opts.LoadHosts = e.store.LoadHosts
 	}
 	return client.WatchEventsReconnect(e.clientCtx(ctx), opts)
+}
+
+// ResolveWatchTarget validates req and resolves its target hosts and optional
+// session ID without waking stopped hosts.
+func (e *Engine) ResolveWatchTarget(ctx context.Context, req WatchEventsRequest) (WatchTarget, error) {
+	if err := ctx.Err(); err != nil {
+		return WatchTarget{}, FromError(err)
+	}
+	if req.Limit < 0 {
+		return WatchTarget{}, &Error{
+			Code:    "bad_value",
+			Kind:    client.KindUsage,
+			Message: fmt.Sprintf("limit must be zero or positive, not %d", req.Limit),
+			Try:     Try{Text: "Omit limit or pass a positive integer."},
+		}
+	}
+	hosts, sessionID, err := e.resolveWatchTarget(ctx, req.Host, req.Session)
+	if err != nil {
+		return WatchTarget{}, err
+	}
+	if len(hosts) == 0 && req.Follow && !req.AllowEmptyHosts {
+		return WatchTarget{}, &Error{
+			Code:    "no_hosts",
+			Kind:    client.KindNotFound,
+			Message: "no hosts yet",
+			Try:     Try{Action: "host add", Args: []string{"<name>"}},
+		}
+	}
+	return WatchTarget{
+		Hosts:      hosts,
+		SingleHost: req.SingleHost,
+		WireReq: api.EventsWatchArgs{
+			Session: sessionID,
+			Follow:  req.Follow,
+			Limit:   req.Limit,
+		},
+	}, nil
+}
+
+// WatchEventsResolved executes a previously resolved WatchTarget, returning a
+// chronological snapshot when Follow is false or streaming live events into
+// emit until ctx is cancelled when Follow is true.
+func (e *Engine) WatchEventsResolved(ctx context.Context, target WatchTarget, emit func(api.WatchEvent) error) ([]api.WatchEvent, error) {
+	if len(target.Hosts) == 0 {
+		return []api.WatchEvent{}, nil
+	}
+	if !target.WireReq.Follow {
+		collected, err := e.collectEventsSnapshot(ctx, target.Hosts, target.SingleHost, target.WireReq, 0)
+		if err != nil {
+			return nil, FromError(err)
+		}
+		return collected, nil
+	}
+	if err := e.followEvents(ctx, target.Hosts, target.SingleHost, target.WireReq, emit); err != nil {
+		return nil, FromError(err)
+	}
+	return nil, nil
+}
+
+func (e *Engine) resolveWatchTarget(ctx context.Context, rawHost, rawSession string) ([]client.Host, string, error) {
+	hostName := strings.TrimSpace(rawHost)
+	sessRef := strings.TrimSpace(rawSession)
+
+	if sessRef != "" {
+		if strings.Contains(sessRef, "/") {
+			if hostName != "" {
+				addrHost, _, _ := strings.Cut(sessRef, "/")
+				if addrHost != hostName {
+					return nil, "", &Error{
+						Code:    "two_hosts",
+						Kind:    client.KindUsage,
+						Message: fmt.Sprintf("host %q does not match session address %q", hostName, sessRef),
+						Try:     Try{Text: "Pass either host with a session name/ID, or session as <host>/<session>."},
+					}
+				}
+			}
+			opened, err := e.openSession(ctx, sessRef, false)
+			if err != nil {
+				return nil, "", err
+			}
+			opened.conn.Close()
+			return []client.Host{opened.host}, opened.session.ID, nil
+		}
+		if hostName != "" {
+			opened, err := e.openSessionOnHost(ctx, hostName, sessRef, false)
+			if err != nil {
+				return nil, "", err
+			}
+			opened.conn.Close()
+			return []client.Host{opened.host}, opened.session.ID, nil
+		}
+		opened, err := e.openSession(ctx, sessRef, false)
+		if err != nil {
+			return nil, "", err
+		}
+		opened.conn.Close()
+		return []client.Host{opened.host}, opened.session.ID, nil
+	}
+
+	if hostName != "" {
+		h, err := e.store.FindHost(hostName)
+		if err != nil {
+			return nil, "", FromError(err)
+		}
+		return []client.Host{h}, "", nil
+	}
+
+	hosts, err := e.store.LoadHosts()
+	if err != nil {
+		return nil, "", FromError(err)
+	}
+	return hosts, "", nil
 }
 
 func (e *Engine) resolveEventHosts(explicit []client.Host, hostName string, explicitSingle, allowEmpty bool) ([]client.Host, bool, error) {

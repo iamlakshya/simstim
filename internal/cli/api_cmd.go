@@ -9,15 +9,33 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/schema"
+	"github.com/iamlakshya/simstim/internal/stdioapi"
+	"github.com/iamlakshya/simstim/internal/version"
 )
 
 func apiCmd() *cobra.Command {
+	var stdio bool
 	cmd := &cobra.Command{
 		Use:   "api",
-		Short: "Inspect machine-readable output schemas",
+		Short: "Inspect schemas or serve the experimental stdio JSON-RPC API",
+		Long: "Inspect Draft 2020-12 JSON Schemas with `api schema`, or pass --stdio to serve the\n" +
+			"experimental newline-delimited JSON-RPC 2.0 API over stdin and stdout (nothing listens\n" +
+			"on a network port or Unix socket). Call `api.discover` first to list supported methods\n" +
+			"and schema versions. See docs/how-to/stdio-api.md.",
 		Example: "  " + brand.Name + " api schema\n" +
-			"  " + brand.Name + " api schema session",
+			"  " + brand.Name + " api schema session\n" +
+			"  " + brand.Name + " api --stdio",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !stdio {
+				return cmd.Help()
+			}
+			ios := ioOf(cmd)
+			srv := stdioapi.New(appFrom(cmd).engine, version.Version, version.Protocol)
+			return srv.Serve(cmd.Context(), ios.In, ios.Out)
+		},
 	}
+	cmd.Flags().BoolVar(&stdio, "stdio", false, "serve the experimental newline-delimited JSON-RPC 2.0 API on stdin and stdout")
 	cmd.AddCommand(apiSchemaCmd())
 	return cmd
 }

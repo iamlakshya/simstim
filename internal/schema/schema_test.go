@@ -430,6 +430,47 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			Reason:     "max_run",
 			Summary:    "api-tests on my-vps failed (exit 2)",
 		},
+		"api_discover": schema.APIDiscoverResult{
+			V: schema.Version, Version: "0.2.0", Protocol: "1.0",
+			APILevel: schema.StdioAPILevel, APICompatible: schema.StdioAPICompatible,
+			Experimental: true,
+			Methods: []schema.APIDiscoverMethod{{
+				Name: "api.discover", Summary: "Describe supported methods.",
+				Tier: schema.TierExperimental, Experimental: true, Kind: "read",
+				ResultSchema: "api_discover", ResultSchemaID: schema.SchemaID("api_discover", schema.Version),
+			}},
+			Schemas: map[string]int{"session": 1, "api_discover": 1},
+		},
+		"api_progress": schema.APIProgressNotification{
+			V: schema.Version, RequestID: json.RawMessage(`1`),
+			ID: "session.start", State: "running", Message: "Starting session",
+			Detail: map[string]any{"host": "my-vps"},
+		},
+		"api_event": schema.APIEventNotification{
+			V: schema.Version, SubscriptionID: "sub-1",
+			Event: schema.Event{
+				V: schema.Version, Event: "state_changed", Host: "my-vps",
+				Session: "abcd2345", Time: now, State: "idle",
+			},
+		},
+		"api_hosts": schema.APIHostListResult{
+			V:     schema.Version,
+			Hosts: []schema.Host{{V: schema.Version, Name: "my-vps", SSH: "my-vps"}},
+		},
+		"api_sessions": schema.APISessionListResult{
+			V:     schema.Version,
+			Hosts: []schema.HostSessions{{V: schema.Version, Host: "my-vps", Sessions: []schema.SessionEntry{}}},
+		},
+		"api_session_peek": schema.APISessionPeekResult{
+			V: schema.Version, Address: "my-vps/abcd2345", Host: "my-vps", ID: "abcd2345",
+			Name: "app", Cols: 80, Rows: 24, Lines: []string{"$ echo ok", "ok"}, Untrusted: true,
+		},
+		"api_events_watch": schema.APIEventsWatchResult{
+			V: schema.Version, Following: true, SubscriptionID: "sub-1",
+		},
+		"api_events_unwatch": schema.APIEventsUnwatchResult{
+			V: schema.Version, SubscriptionID: "sub-1", Stopped: true,
+		},
 	}
 	for _, entry := range schema.Registry() {
 		if _, ok := validFixtures[entry.Name]; !ok {
@@ -586,6 +627,12 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		{"host_alerts_test", `{"v":1,"host":"box","event":"test","ok":true,"failed":0,"results":null}`},
 		{"upgrade", `{"v":1,"current_version":"0.1.3","target_version":"0.2.0","target_tag":"v0.2.0","action":"upgraded","hosts":null}`},
 		{"upgrade", `{"v":2,"current_version":"0.1.3","target_version":"0.2.0","target_tag":"v0.2.0","action":"upgraded","hosts":[]}`},
+		{"api_discover", `{"v":2,"version":"0.2.0","protocol":"1.0","api_level":1,"api_compatible":1,"experimental":true,"methods":[],"schemas":{}}`},
+		{"api_discover", `{"v":1,"version":"0.2.0","protocol":"1.0","api_level":1,"api_compatible":1,"experimental":true,"methods":null,"schemas":{}}`},
+		{"api_hosts", `{"v":1,"hosts":null}`},
+		{"api_sessions", `{"v":1,"hosts":null}`},
+		{"api_session_peek", `{"v":1,"address":"box/1","host":"box","id":"1","cols":80,"rows":24,"lines":null,"untrusted":true}`},
+		{"api_events_unwatch", `{"v":1,"subscription_id":"sub-1"}`},
 	}
 	for _, tc := range invalidCases {
 		if err := schema.Validate(tc.name, []byte(tc.raw)); err == nil {

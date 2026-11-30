@@ -72,7 +72,7 @@ simstim ports my-server/app --json
 simstim api schema session
 ```
 
-Run `simstim api schema` to list every registered schema and its stability tier (covering `--json` command output as well as exec contracts such as [`provider_job`](../reference/schemas.md#provider_job) and [`alert_event`](../reference/schemas.md#alert_event)), or `simstim api schema <schema>` to print its Draft 2020-12 JSON Schema document. [Schemas](../reference/schemas.md) lists every shape and its properties, and [decision 0068](../contributing/decisions/0068-api-stability-tiers.md) states the compatibility tiers. CI compares every stable schema against the last release's stored baseline so breaking changes fail before release.
+Run `simstim api schema` to list every registered schema and its stability tier (covering `--json` command output as well as exec contracts such as [`provider_job`](../reference/schemas.md#provider_job) and [`alert_event`](../reference/schemas.md#alert_event)), or `simstim api schema <schema>` to print its Draft 2020-12 JSON Schema document. [Schemas](../reference/schemas.md) lists every shape and its properties, and [decision 0068](../contributing/decisions/0068-api-stability-tiers.md) states the compatibility tiers. CI compares every stable schema against the last release's stored baseline so breaking changes fail before release. For tools that want multiplexed calls, progress notifications and live event streams over one process without listening sockets, see the experimental [stdio JSON-RPC API](stdio-api.md) (`simstim api --stdio`).
 
 The JSON follows these rules, so a script keeps working from one release to the next:
 
