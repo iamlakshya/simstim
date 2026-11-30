@@ -32,7 +32,8 @@ const (
 	HoldRefused
 	// HoldPaused means ask stopped after 5 refusals in 10 minutes.
 	HoldPaused
-	// HoldLimit means the session already holds the maximum open requests (128).
+	// HoldLimit means the session already holds the maximum open requests (128)
+	// or a single held request reached its per-hold waiter cap.
 	HoldLimit
 )
 
@@ -82,6 +83,7 @@ type HoldOptions struct {
 	RefusalLimit  int
 	RefusalWindow time.Duration
 	MaxOpen       int
+	MaxWaiters    int
 }
 
 type holdKey struct {
@@ -142,6 +144,7 @@ type HoldManager struct {
 	refusalLimit  int
 	refusalWindow time.Duration
 	maxOpen       int
+	maxWaiters    int
 
 	mu          sync.Mutex
 	closed      bool
@@ -180,6 +183,10 @@ func NewHoldManager(eng *Engine, opts HoldOptions) *HoldManager {
 	if maxOpen <= 0 {
 		maxOpen = api.MaxOpenHeldRequests
 	}
+	maxWaiters := opts.MaxWaiters
+	if maxWaiters <= 0 {
+		maxWaiters = api.MaxOpenHeldRequests
+	}
 	return &HoldManager{
 		engine:        eng,
 		clock:         clk,
@@ -187,6 +194,7 @@ func NewHoldManager(eng *Engine, opts HoldOptions) *HoldManager {
 		refusalLimit:  limit,
 		refusalWindow: win,
 		maxOpen:       maxOpen,
+		maxWaiters:    maxWaiters,
 		revision:      1,
 		byKey:         map[holdKey]*openHold{},
 		byID:          map[string]*openHold{},
@@ -206,6 +214,54 @@ func HoldWaitHint(session, host string, port int) string {
 	return fmt.Sprintf("%s: %s waits for an answer in %s. Try: answer in the launcher (p), then run the command again", brand.Name, target, session)
 }
 
+func (m *HoldManager) admitOrOpenHoldLocked(host string, port int) (h *openHold, opened bool, now time.Time, early *HoldResult) {
+	if m.closed {
+		return nil, false, time.Time{}, &HoldResult{Outcome: HoldRefused, Rule: "hold:closed"}
+	}
+	now = m.clock.Now()
+	m.pruneExpiredLocked(now)
+	m.pruneRefusalsLocked(now)
+	if m.paused {
+		return nil, false, now, &HoldResult{Outcome: HoldPaused, Rule: "unknown:ask_paused"}
+	}
+
+	// Re-check policy under lock so a concurrent allow/once cannot race with
+	// opening a new hold.
+	if dec := m.engine.DecideForFlow(Request{Host: host, Port: port}); dec.Action == ActionAllow {
+		out := HoldAllowed
+		if len(dec.Rule) >= 5 && dec.Rule[:5] == "once:" {
+			out = HoldAllowedOnce
+		}
+		return nil, false, now, &HoldResult{Outcome: out, Rule: dec.Rule, snap: dec.snap}
+	} else if !m.engine.AllowsHoldForUnknown(dec) {
+		return nil, false, now, &HoldResult{Outcome: HoldRefused, Rule: dec.Rule}
+	}
+
+	key := holdKey{host: host, port: port}
+	h, exists := m.byKey[key]
+	if exists {
+		return h, false, now, nil
+	}
+	if len(m.byID) >= m.maxOpen {
+		return nil, false, now, &HoldResult{Outcome: HoldLimit, Rule: "unknown:ask_limit"}
+	}
+	m.nextID++
+	id := fmt.Sprintf("h%d", m.nextID)
+	askOpen := m.engine.AskOpenTimeout()
+	h = &openHold{
+		id:        id,
+		host:      host,
+		port:      port,
+		openedAt:  now,
+		expiresAt: now.Add(askOpen),
+	}
+	h.expireStop = m.clock.AfterFunc(askOpen, func() { m.expireHold(id) })
+	m.byKey[key] = h
+	m.byID[id] = h
+	m.order = append(m.order, id)
+	return h, true, now, nil
+}
+
 // Wait places a flow for (host, port) onto a held request, coalescing multiple
 // flows to the same (host, port) into one held request. It blocks up to the
 // per-flow hold timeout (at most 3s when transparent is true), or until the
@@ -216,55 +272,15 @@ func HoldWaitHint(session, host string, port int) string {
 // answer.
 func (m *HoldManager) Wait(ctx context.Context, host string, port int, transparent bool) HoldResult {
 	m.mu.Lock()
-	if m.closed {
+	h, opened, now, early := m.admitOrOpenHoldLocked(host, port)
+	if early != nil {
 		m.mu.Unlock()
-		return HoldResult{Outcome: HoldRefused, Rule: "hold:closed"}
+		return *early
 	}
-	now := m.clock.Now()
-	m.pruneExpiredLocked(now)
-	m.pruneRefusalsLocked(now)
-	if m.paused {
+	if len(h.waiters) >= m.maxWaiters {
+		holdID := h.id
 		m.mu.Unlock()
-		return HoldResult{Outcome: HoldPaused, Rule: "unknown:ask_paused"}
-	}
-
-	// Re-check policy under lock so a concurrent allow/once cannot race with
-	// opening a new hold.
-	if dec := m.engine.DecideForFlow(Request{Host: host, Port: port}); dec.Action == ActionAllow {
-		m.mu.Unlock()
-		out := HoldAllowed
-		if len(dec.Rule) >= 5 && dec.Rule[:5] == "once:" {
-			out = HoldAllowedOnce
-		}
-		return HoldResult{Outcome: out, Rule: dec.Rule, snap: dec.snap}
-	} else if !m.engine.AllowsHoldForUnknown(dec) {
-		m.mu.Unlock()
-		return HoldResult{Outcome: HoldRefused, Rule: dec.Rule}
-	}
-
-	key := holdKey{host: host, port: port}
-	h, exists := m.byKey[key]
-	opened := false
-	if !exists {
-		if len(m.byID) >= m.maxOpen {
-			m.mu.Unlock()
-			return HoldResult{Outcome: HoldLimit, Rule: "unknown:ask_limit"}
-		}
-		m.nextID++
-		id := fmt.Sprintf("h%d", m.nextID)
-		askOpen := m.engine.AskOpenTimeout()
-		h = &openHold{
-			id:        id,
-			host:      host,
-			port:      port,
-			openedAt:  now,
-			expiresAt: now.Add(askOpen),
-		}
-		h.expireStop = m.clock.AfterFunc(askOpen, func() { m.expireHold(id) })
-		m.byKey[key] = h
-		m.byID[id] = h
-		m.order = append(m.order, id)
-		opened = true
+		return HoldResult{Outcome: HoldLimit, Rule: "unknown:ask_waiter_limit", HoldID: holdID}
 	}
 
 	ch := make(chan holdAnswer, 1)
@@ -347,51 +363,10 @@ func (m *HoldManager) detachWaiter(holdID string, ch chan holdAnswer) (holdAnswe
 // already spent its 3s cap waiting on the classifier judge).
 func (m *HoldManager) OpenWithoutWaiting(host string, port int) HoldResult {
 	m.mu.Lock()
-	if m.closed {
+	h, opened, _, early := m.admitOrOpenHoldLocked(host, port)
+	if early != nil {
 		m.mu.Unlock()
-		return HoldResult{Outcome: HoldRefused, Rule: "hold:closed"}
-	}
-	now := m.clock.Now()
-	m.pruneExpiredLocked(now)
-	m.pruneRefusalsLocked(now)
-	if m.paused {
-		m.mu.Unlock()
-		return HoldResult{Outcome: HoldPaused, Rule: "unknown:ask_paused"}
-	}
-	if dec := m.engine.DecideForFlow(Request{Host: host, Port: port}); dec.Action == ActionAllow {
-		m.mu.Unlock()
-		out := HoldAllowed
-		if len(dec.Rule) >= 5 && dec.Rule[:5] == "once:" {
-			out = HoldAllowedOnce
-		}
-		return HoldResult{Outcome: out, Rule: dec.Rule, snap: dec.snap}
-	} else if !m.engine.AllowsHoldForUnknown(dec) {
-		m.mu.Unlock()
-		return HoldResult{Outcome: HoldRefused, Rule: dec.Rule}
-	}
-	key := holdKey{host: host, port: port}
-	h, exists := m.byKey[key]
-	opened := false
-	if !exists {
-		if len(m.byID) >= m.maxOpen {
-			m.mu.Unlock()
-			return HoldResult{Outcome: HoldLimit, Rule: "unknown:ask_limit"}
-		}
-		m.nextID++
-		id := fmt.Sprintf("h%d", m.nextID)
-		askOpen := m.engine.AskOpenTimeout()
-		h = &openHold{
-			id:        id,
-			host:      host,
-			port:      port,
-			openedAt:  now,
-			expiresAt: now.Add(askOpen),
-		}
-		h.expireStop = m.clock.AfterFunc(askOpen, func() { m.expireHold(id) })
-		m.byKey[key] = h
-		m.byID[id] = h
-		m.order = append(m.order, id)
-		opened = true
+		return *early
 	}
 	holdID := h.id
 	if opened {

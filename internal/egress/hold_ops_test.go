@@ -389,3 +389,44 @@ func TestHoldAllowOnceTargetMidLoopErrorDoesNotStrandWaiters(t *testing.T) {
 		}
 	}
 }
+
+// Regression test for T0470 #13: per-hold waiters are capped at MaxWaiters so
+// a burst of flows to one held host cannot grow h.waiters without bound.
+func TestHoldWaitCapsWaitersPerHold(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "devbox/waiter-cap",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownAsk, Hold: "5s", AskOpen: "5m"},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	hm := NewHoldManager(eng, HoldOptions{MaxWaiters: 2})
+	defer hm.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	results := make(chan HoldResult, 2)
+	for range 2 {
+		go func() {
+			results <- hm.Wait(ctx, "burst-cap.example", 443, false)
+		}()
+	}
+	h := waitForSingleHold(t, hm)[0]
+	waitForWaiters(t, hm, h.ID, 2)
+
+	// Third concurrent flow on the same hold hits the per-hold waiter cap immediately.
+	res3 := hm.Wait(ctx, "burst-cap.example", 443, false)
+	if res3.Outcome != HoldLimit || res3.Rule != "unknown:ask_waiter_limit" || res3.HoldID != h.ID {
+		t.Fatalf("3rd Wait = %+v, want HoldLimit/unknown:ask_waiter_limit for %s", res3, h.ID)
+	}
+
+	if err := hm.AnswerOnce(h.ID); err != nil {
+		t.Fatalf("AnswerOnce: %v", err)
+	}
+	for range 2 {
+		if r := <-results; r.Outcome != HoldAllowedOnce {
+			t.Fatalf("capped waiter ended with %+v, want HoldAllowedOnce", r)
+		}
+	}
+}
