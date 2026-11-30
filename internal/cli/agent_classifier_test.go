@@ -37,7 +37,7 @@ func TestAgentFolderRepoOriginAndClassifier(t *testing.T) {
 	} {
 		plan := &localMirrorPlan{
 			Prep: &preparedNewP114{
-				seeds: &client.PreparedSeeds{
+				Seeds: &client.PreparedSeeds{
 					Items: []client.PreparedSeed{{Origin: tc.rawOrigin}},
 				},
 			},

@@ -14,7 +14,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/schema"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // Test hooks for `new auto` and `run --host auto` automatic placement.
@@ -227,97 +226,22 @@ func startNewAutoCandidate(
 	baseNeed api.Need,
 	c client.Candidate,
 ) (*client.Session, error) {
-	ctx := cmd.Context()
-	h := c.Host
-	need := c.Need
-	if need.Memory == 0 && need.MinLevel == "" {
-		need = baseNeed
-	}
-	targetWall := client.ResolveAutoStartWall(c, baseNeed)
-	prep, err := prepareNewP114(cmd, h, settings, o.dir, o.worktree, o.p114)
+	candCopy := c
+	needCopy := baseNeed
+	req, err := buildCLIStartRequest(cmd, c.Host, settings, rawSettings, m, o, &candCopy, &needCopy)
 	if err != nil {
 		return nil, err
-	}
-	defer prep.cleanup()
-
-	dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	conn, err := client.Dial(dctx, h, true)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	defer conn.Close()
-
-	if c.NeedsRuntime && conn.HasFeature("runtime") {
-		if err := ensureCandidateRuntime(ctx, dctx, cmd, conn, h, c); err != nil {
-			cancel()
-			return nil, err
-		}
-	}
-
-	wallPlan, err := client.ResolveWall(h, settings, targetWall, o.downgrade, func() (wall.Level, error) {
-		return probeConnWallFloor(dctx, conn)
-	})
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	earlyRepoOrigin := ""
-	if prep != nil && prep.seeds != nil && len(prep.seeds.Items) == 1 && prep.seeds.Items[0].Origin != "" {
-		earlyRepoOrigin = api.NormalizeRepoOrigin(prep.seeds.Items[0].Origin)
-	}
-	sshKeyNames, values, secretBinds, err := resolveNewSecrets(dctx, cmd, settings, &h, conn, o, wallPlan.Level, earlyRepoOrigin)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	printWallNotices(cmd, wallPlan)
-	layerPrep, err := resolveNewSessionLayers(dctx, cmd, conn, h, rawSettings, o, prep, wallPlan.Floor)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	if err := reconcileNewLayers(dctx, cmd, conn, &h, settings, o, &wallPlan, prep, layerPrep, &sshKeyNames, &values, &secretBinds); err != nil {
-		cancel()
-		return nil, err
-	}
-	cancel()
-
-	cols, rows := ioOf(cmd).Size()
-	needCopy := need
-	a := client.TerminalArgs(client.NewArgs{
-		Agent: o.agent, Cwd: client.RemotePath(o.dir), MakeFolder: o.mkdir, Name: o.name,
-		Worktree: o.worktree, Base: o.base, Inline: o.inline,
-		Secrets: values, SecretBinds: secretBinds, ExposedSecrets: o.expose, SSHKeys: sshKeyNames,
-		Wall: wallPlan.Level, Downgrade: wallPlan.Downgraded,
-		WallFloor: wallPlan.Floor, DowngradedFrom: wallPlan.DowngradedFrom,
-		Preset: o.preset, Profile: o.profile, NetworkAllow: o.allow, NetworkDeny: o.deny,
-		Image: o.image, KeepSystem: o.keepSystem, Docker: o.docker, Task: o.task,
-		RemoveOnExit:     o.rm,
-		RemoveWaitAttach: o.rm && !o.detach && !m.countMode && !m.nonTTYExec,
-		Need:             &needCopy,
-		PlacedBy:         client.HostAuto,
-		PlaceReason:      c.Reason,
-	}, cols, rows)
-	applyMergedPolicyToNewArgs(&a, layerPrep)
-	if len(m.userArgv) > 0 {
-		a.Argv = m.userArgv
 	}
 	if m.nonTTYExec {
-		a.Argv = []string{"/bin/sh", "-c", "exec sleep 86400"}
-		a.RemoveOnExit = false
-		a.RemoveWaitAttach = false
+		req.Argv = []string{"/bin/sh", "-c", "exec sleep 86400"}
+		req.RemoveOnExit = false
+		req.RemoveWaitAttach = false
 	}
-	if o.setup || o.noSetup {
-		a.Setup = setupValue(o.setup)
-	}
-
-	s, err := startNewWithP114(cmd, conn, h, a, prep)
+	res, err := appFrom(cmd).engine.StartSession(cmd.Context(), req, sessionObserver(cmd))
 	if err != nil {
 		return nil, err
 	}
-	client.RememberSession(h.Name, *s)
-	return s, nil
+	return res.Session, nil
 }
 
 func finishAutoNonTTYExec(cmd *cobra.Command, h client.Host, s *client.Session, userArgv []string, rm bool) error {
@@ -339,31 +263,6 @@ func finishAutoNonTTYExec(cmd *cobra.Command, h client.Host, s *client.Session, 
 		return silentError{code: code}
 	}
 	return nil
-}
-
-func ensureCandidateRuntime(ctx, dctx context.Context, cmd *cobra.Command, conn *client.Conn, h client.Host, c client.Candidate) error {
-	arch := ""
-	if c.Facts != nil {
-		arch = c.Facts.Arch
-	}
-	manifest := runtimeManifestFunc()
-	if arch == "" || len(manifest.ItemsForArch(arch)) == 0 {
-		return nil
-	}
-	t, err := client.HostTransport(dctx, h, false)
-	if err != nil {
-		return err
-	}
-	rctx, rcancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer rcancel()
-	_, err = client.EnsureRuntime(rctx, conn, client.EnsureRuntimeOptions{
-		Manifest:    manifest,
-		Arch:        arch,
-		Transport:   t,
-		Interactive: prompts(cmd).on,
-		Out:         ioOf(cmd).ErrOut,
-	})
-	return err
 }
 
 func buildAutoPlaceRequest(cmd *cobra.Command, wallFlag string, o newOpts, settings client.Settings) (client.PlaceRequest, error) {

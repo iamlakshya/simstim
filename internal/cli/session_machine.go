@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 	"time"
 
@@ -74,7 +73,7 @@ func runNewMachine(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, raw
 	if err != nil {
 		return err
 	}
-	defer prep.cleanup()
+	defer prep.Cleanup()
 
 	if m.countMode {
 		return runNewMachineCount(cmd, p, m, o, settings, rawSettings, prep)
@@ -94,8 +93,8 @@ func sessionMachineName(o newOpts, prep *preparedNewP114) string {
 	if s := strings.TrimSpace(o.name); s != "" {
 		return s
 	}
-	if prep != nil && prep.defaultName != "" {
-		return prep.defaultName
+	if prep != nil && prep.DefaultName != "" {
+		return prep.DefaultName
 	}
 	return defaultCountBase(o.dir, o.agent)
 }
@@ -271,34 +270,33 @@ func createAndStartSessionMachine(
 	}
 
 	// Steps 4-7: resolve wall (shared floor = gvisor), secrets (on_hosts +
-	// exposed-only), layers, and start the session.
+	// exposed-only), layers, and start the session through internal/engine.
 	oneOpts := o
 	oneOpts.name = sessName
 	oneMode := m
 	oneMode.host = h
-	res, err := dialAndPrepareNew(cmd, settings, rawSettings, &oneMode, oneOpts, prep)
-	if err != nil {
-		return rollback(rewriteSessionMachineWallError(err, p.Name(), o.wallLevel))
-	}
-	conn, a := res.conn, res.args
-	if m.nonTTYExec {
-		a.Argv = []string{"/bin/sh", "-c", "exec sleep 86400"}
-		a.RemoveOnExit = false
-		a.RemoveWaitAttach = false
-	}
-	s, err := startNewWithP114(cmd, conn, oneMode.host, a, prep)
-	conn.Close()
+	startReq, err := buildCLIStartRequest(cmd, h, settings, rawSettings, oneMode, oneOpts, nil, nil)
 	if err != nil {
 		return rollback(err)
 	}
-	if oneMode.host.Machine != nil {
-		oneMode.host.Machine.SessionID = s.ID
+	startReq.Resources = prep
+	if m.nonTTYExec {
+		startReq.Argv = []string{"/bin/sh", "-c", "exec sleep 86400"}
+		startReq.RemoveOnExit = false
+		startReq.RemoveWaitAttach = false
+	}
+	started, err := appFrom(cmd).engine.StartSession(ctx, startReq, sessionObserver(cmd))
+	if err != nil {
+		return rollback(rewriteSessionMachineWallError(err, p.Name(), o.wallLevel))
+	}
+	h, s := started.Host, started.Session
+	if h.Machine != nil {
+		h.Machine.SessionID = s.ID
 		// cli-spec 5.1 rule 7 keeps SaveHost cancellable; onboard.Create already
 		// saved Machine.Session so rm matches by name if a late cancel drops SessionID.
-		_ = client.SaveHost(ctx, oneMode.host)
+		_ = client.SaveHost(ctx, h)
 	}
-	client.RememberSession(oneMode.host.Name, *s)
-	return oneMode.host, s, nil
+	return h, s, nil
 }
 
 func translateMachineCreateError(prov string, err error) error {
@@ -326,33 +324,4 @@ func rewriteSessionMachineWallError(err error, prov, wallFlag string) error {
 		cp.Hint = fmt.Sprintf("%s new --machine %s --downgrade (records a downgrade)", brand.Name, prov)
 	}
 	return &cp
-}
-
-// applySessionMachineSecrets records every non-SSH secret passed to a
-// per-session machine as an exposed secret (isolation spec 21.8 step 6, Q22).
-func applySessionMachineSecrets(a *client.NewArgs) {
-	if len(a.Secrets) == 0 {
-		return
-	}
-	sshSet := make(map[string]bool, len(a.SSHKeys))
-	for _, k := range a.SSHKeys {
-		sshSet[k] = true
-	}
-	exposed := make([]string, 0, len(a.Secrets))
-	seen := make(map[string]bool, len(a.Secrets))
-	for _, name := range a.ExposedSecrets {
-		if trimmed := strings.TrimSpace(name); trimmed != "" && !sshSet[trimmed] && !seen[trimmed] {
-			seen[trimmed] = true
-			exposed = append(exposed, trimmed)
-		}
-	}
-	for name := range a.Secrets {
-		if !sshSet[name] && !seen[name] {
-			seen[name] = true
-			exposed = append(exposed, name)
-		}
-	}
-	sort.Strings(exposed)
-	a.ExposedSecrets = exposed
-	a.SecretBinds = nil
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func defaultCountBase(dir, agent string) string {
@@ -133,17 +134,17 @@ func extractNoRoomRoom(err error, data json.RawMessage, defaultMicroVM bool) (av
 // runs without a terminal (such as in CI), executes userArgv through the
 // session's exec stream, cleans up if rm is set, and exits with the command's
 // exit code (isolation spec 17.6).
-func runNewNonTTYExec(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs, prep *preparedNewP114, userArgv []string, rm bool) error {
-	a.Argv = []string{"/bin/sh", "-c", "exec sleep 86400"}
-	a.RemoveOnExit = false
-	a.RemoveWaitAttach = false
-	s, err := startNewWithP114(cmd, conn, h, a, prep)
+func runNewNonTTYExec(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSessionStart, userArgv []string, rm bool, obs engine.Observer) error {
+	started, err := eng.StartPreparedSession(cmd.Context(), prep, func(a *client.NewArgs) {
+		a.Argv = []string{"/bin/sh", "-c", "exec sleep 86400"}
+		a.RemoveOnExit = false
+		a.RemoveWaitAttach = false
+	}, obs)
 	if err != nil {
-		conn.Close()
 		return err
 	}
-	client.RememberSession(h.Name, *s)
-	conn.Close()
+	h, s := started.Host, started.Session
+	prep.Close()
 
 	ios := ioOf(cmd)
 	code, execErr := client.RunSessionExec(cmd.Context(), h, s, joinShellCommand(userArgv), ios.In, ios.Out, ios.ErrOut)

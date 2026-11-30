@@ -10,6 +10,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/grant"
 )
 
@@ -54,22 +55,26 @@ func runShell(cmd *cobra.Command, a address, createNew, detach, asJSON bool, nam
 	var targetHost client.Host
 	var sess *client.Session
 	var created bool
+	eng := appFrom(cmd).engine
+	obs := sessionObserver(cmd)
+	term := terminalInfo(cmd)
 	err := a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
 		sctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		cols, rows := ioOf(cmd).Size()
-		s, started, err := client.OpenShellSession(sctx, f.conn, *f.s, client.ShellOptions{
+		settings := client.LoadSettings()
+		res, err := eng.OpenShellSession(sctx, engine.OpenShellRequest{
+			Host:     f.host,
+			Conn:     f.conn,
+			Target:   *f.s,
 			New:      createNew,
 			Name:     name,
-			Cols:     cols,
-			Rows:     rows,
-			Settings: client.LoadSettings(),
-		})
+			Settings: &settings,
+			Terminal: term,
+		}, obs)
 		if err != nil {
 			return err
 		}
-		client.RememberSession(f.host.Name, *s)
-		targetHost, sess, created = f.host, s, started
+		targetHost, sess, created = f.host, res.Session, res.Created
 		return nil
 	})
 	if err != nil {
@@ -193,19 +198,6 @@ func checkInFlags(cmd *cobra.Command) error {
 				Kind: client.KindUsage,
 			}
 		}
-	}
-	return nil
-}
-
-func applyNewIn(ctx context.Context, cmd *cobra.Command, conn *client.Conn, hostName, raw string, a *client.NewArgs) error {
-	inID, err := resolveInSession(ctx, cmd, conn, hostName, raw)
-	if err != nil {
-		return err
-	}
-	a.In = inID
-	a.Cwd = ""
-	if len(a.Argv) > 0 && !cmd.Flags().Changed("agent") {
-		a.Agent = ""
 	}
 	return nil
 }

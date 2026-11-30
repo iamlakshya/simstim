@@ -8,8 +8,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/spf13/cobra"
-
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -130,58 +128,4 @@ func printHostHealthSection(rows, hints io.Writer, hostName string, items []api.
 			fmt.Fprintf(hints, "    Try: %s\n", shown(h.Try))
 		}
 	}
-}
-
-// upgradeRuntimeOnStart installs missing small runtime files on use before
-// starting a microvm or gvisor sandbox (isolation spec 14.11.2). On own and
-// throwaway hosts it proceeds with one progress line; on shared hosts it asks
-// at a terminal and fails with needs_answer when input is off.
-func upgradeRuntimeOnStart(cmd *cobra.Command, p *prompter, conn *client.Conn, h client.Host, a client.NewArgs) error {
-	if a.In != "" || conn == nil || !conn.HasFeature("runtime") {
-		return nil
-	}
-	wallLevel := strings.ToLower(strings.TrimSpace(a.Wall))
-	if wallLevel != api.LevelMicroVM && wallLevel != api.LevelGVisor {
-		return nil
-	}
-	manifest := runtimeManifestFunc()
-	if len(manifest.Items) == 0 {
-		return nil
-	}
-	var confirm func([]api.RuntimeAsset) (bool, error)
-	if p != nil && p.on {
-		confirm = func(missing []api.RuntimeAsset) (bool, error) {
-			suffix := "s"
-			if len(missing) == 1 {
-				suffix = ""
-			}
-			ok, err := p.yesNo(fmt.Sprintf("Install %d updated runtime file%s on shared host %s?", len(missing), suffix, h.Name), false)
-			if err != nil {
-				return false, err
-			}
-			if stopped(p.ctx) {
-				return false, errInterrupted
-			}
-			return ok, nil
-		}
-	}
-	out := ioOf(cmd).ErrOut
-	quiet := jsonOn(cmd)
-	if quiet {
-		out = io.Discard
-	}
-	uctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
-	defer cancel()
-	_, err := client.UpgradeRuntimeOnUse(uctx, conn, client.UpgradeRuntimeOptions{
-		Host:      h,
-		WallLevel: wallLevel,
-		Manifest:  manifest,
-		Out:       out,
-		Quiet:     quiet,
-		Confirm:   confirm,
-		EnsureOptions: client.EnsureRuntimeOptions{
-			Interactive: p != nil && p.on,
-		},
-	})
-	return err
 }

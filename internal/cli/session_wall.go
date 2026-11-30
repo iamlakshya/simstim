@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/spf13/cobra"
-
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func parseWallFlag(raw string) (string, error) {
@@ -30,40 +28,8 @@ func parseWallFlag(raw string) (string, error) {
 	}
 }
 
-func probeConnWallFloor(ctx context.Context, conn *client.Conn) (wall.Level, error) {
-	if conn == nil || !conn.HasFeature("sandbox") {
-		return wall.None, nil
-	}
-	p, err := conn.CapProbe(ctx, "")
-	if err != nil {
-		return wall.None, err
-	}
-	nowName, _ := api.LevelsFor(p, api.RuntimeStatus{})
-	lvl, _ := wall.ParseLevel(nowName)
-	return lvl, nil
-}
-
 // applyNoneDowngrade populates Wall, Downgrade, WallFloor and DowngradedFrom on
-// an intentionally unwalled session (agents install / agents login) so the
-// trusted manifest records the downgrade, rows show !, and wall_downgraded
-// fires without requiring --downgrade (cli-spec 12, isolation spec Q97).
+// an intentionally unwalled session via engine.ApplyUnwalledDowngrade.
 func applyNoneDowngrade(ctx context.Context, conn *client.Conn, h client.Host, a *client.NewArgs) {
-	a.Wall = api.LevelNone
-	a.Downgrade = true
-	var probed wall.Level
-	if strings.TrimSpace(h.WallFloor) == "" && conn != nil {
-		if lvl, err := probeConnWallFloor(ctx, conn); err == nil {
-			probed = lvl
-		}
-	}
-	a.WallFloor, a.DowngradedFrom = client.DowngradeForNone(h, probed)
-}
-
-func printWallNotices(cmd *cobra.Command, plan client.WallPlan) {
-	if plan.UnpinnedNotice != "" {
-		note(cmd, "wall_unpinned", plan.UnpinnedNotice)
-	}
-	if plan.RaisedNotice != "" {
-		note(cmd, "wall_raised", plan.RaisedNotice)
-	}
+	engine.ApplyUnwalledDowngrade(ctx, conn, h, a, nil)
 }

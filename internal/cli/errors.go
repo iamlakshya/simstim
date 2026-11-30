@@ -147,6 +147,7 @@ func describe(err error, cmd *cobra.Command) report {
 			data:        ee.Data,
 			suggestions: ee.Suggestions,
 			user:        true,
+			bare:        ee.Kind == client.KindCancelled,
 		}
 		var un *client.UnknownNameError
 		if errors.As(err, &un) && cmd != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -44,7 +43,7 @@ func (p *localMirrorPlan) cleanup() {
 		p.Cleanup()
 	}
 	if p.Prep != nil {
-		p.Prep.cleanup()
+		p.Prep.Cleanup()
 	}
 }
 
@@ -126,6 +125,7 @@ func (h localSessionHooks) toEngine(cmd *cobra.Command) engine.LocalHooks {
 				DefaultName:  plan.DefaultName,
 				PrepareArgs:  plan.PrepareArgs,
 				StartSession: plan.StartSession,
+				Resources:    plan.Prep,
 				Cleanup:      plan.cleanup,
 			}, nil
 		}
@@ -229,9 +229,9 @@ func defaultPrepareLocalMirror(_ context.Context, cmd *cobra.Command, h client.H
 					return nil, err
 				}
 			}
-			if prep != nil && len(prep.copyItems) > 0 {
-				pm.CopyItems = prep.copyItems
-				pm.CopyInMax = prep.copyMax
+			if prep != nil && len(prep.CopyItems) > 0 {
+				pm.CopyItems = prep.CopyItems
+				pm.CopyInMax = prep.CopyMax
 			}
 			return client.StartMirroredSessionWith(startCtx, conn, host, a, pm, func(_ context.Context, args client.NewArgs) (*client.Session, error) {
 				return startSession(cmd, conn, host, args) //nolint:contextcheck // startSession reads cmd.Context()
@@ -250,24 +250,7 @@ func supportsMirrorWall(level string) bool {
 }
 
 func applyPreparedP114Sizing(a *client.NewArgs, prep *preparedNewP114) {
-	if a == nil || prep == nil {
-		return
-	}
-	a.CPUs = prep.cpus
-	a.DiskMax = prep.diskMax
-	a.Checkpoints = cloneIntPtr(prep.checkpoints)
-	a.IdleStop = prep.idleStop
-	a.Env = prep.env
-	if prep.memMax != 0 {
-		a.MemoryMax = prep.memMax
-	}
-	if prep.maxRun > 0 {
-		secs := int64(prep.maxRun / time.Second)
-		if secs < 1 {
-			secs = 1
-		}
-		a.MaxRunSeconds = secs
-	}
+	prep.ApplySizing(a)
 }
 
 // defaultStartLocalSync starts pinned Mutagen live two-way sync over ssh-proxy

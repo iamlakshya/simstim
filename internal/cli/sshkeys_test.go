@@ -155,7 +155,7 @@ func TestStartNewWithP114RequiresSSHKeysFeature(t *testing.T) {
 		Features: []string{api.FeatureSFTP, api.FeatureSeed},
 	}
 	prep := &preparedNewP114{
-		copyItems: []client.CopyInItem{{LocalPath: "/tmp/a", GuestPath: "/work/a"}},
+		CopyItems: []client.CopyInItem{{LocalPath: "/tmp/a", GuestPath: "/work/a"}},
 	}
 	_, err := startNewWithP114(newCmd(), conn, conn.Host, client.NewArgs{
 		Wall:    "process",

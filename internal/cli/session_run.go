@@ -1,18 +1,15 @@
 package cli
 
 import (
-	"context"
 	"fmt"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/schema"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // startCountSession optionally overrides session creation in `new --count` for
@@ -84,20 +81,6 @@ func validateNewRequest(cmd *cobra.Command, args []string, o *newOpts) (parsedNe
 	return m, nil
 }
 
-func resolveNewSessionLayers(ctx context.Context, cmd *cobra.Command, conn *client.Conn, h client.Host, rawSettings client.Settings, o newOpts, prep *preparedNewP114, effectiveFloor string) (*preparedNewLayers, error) {
-	if o.in != "" {
-		return nil, nil
-	}
-	repoOrigin := ""
-	if prep != nil && prep.seeds != nil && len(prep.seeds.Items) == 1 && prep.seeds.Items[0].Origin != "" {
-		repoOrigin = api.NormalizeRepoOrigin(prep.seeds.Items[0].Origin)
-	}
-	if repoOrigin == "" && len(rawSettings.Repos) > 0 && strings.TrimSpace(o.dir) != "" {
-		repoOrigin = resolveRemoteRepoOrigin(ctx, conn, client.RemotePath(o.dir))
-	}
-	return prepareNewLayers(cmd, h, rawSettings, o, repoOrigin, effectiveFloor)
-}
-
 func checkNewAttachMode(cmd *cobra.Command, o *newOpts, m *parsedNewMode) error {
 	if m.countMode || o.detach || o.dryRun {
 		return nil
@@ -127,13 +110,6 @@ func loadStrictSettingsPair() (client.Settings, client.Settings, error) {
 	return settings, rawSettings, nil
 }
 
-type resolvedNewSession struct {
-	conn      *client.Conn
-	args      client.NewArgs
-	wallPlan  client.WallPlan
-	layerPrep *preparedNewLayers
-}
-
 func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 	// A broken config.toml may hide a lock, so stop before resolving layers or
 	// secrets (isolation spec 8.2 rule 4, cli-spec 13.4).
@@ -154,182 +130,31 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 	if err := checkNonAutoPlaceFlags(o); err != nil {
 		return err
 	}
-	var prep *preparedNewP114
-	if o.in == "" {
-		prep, err = prepareNewP114(cmd, m.host, settings, o.dir, o.worktree, o.p114)
-		if err != nil {
-			return err
-		}
-		defer prep.cleanup()
-	}
-	res, err := dialAndPrepareNew(cmd, settings, rawSettings, &m, o, prep)
+	req, err := buildCLIStartRequest(cmd, m.host, settings, rawSettings, m, o, nil, nil)
 	if err != nil {
 		return err
 	}
-	conn, a := res.conn, res.args
+	eng := appFrom(cmd).engine
+	obs := sessionObserver(cmd)
+	prep, err := eng.PrepareSessionStart(cmd.Context(), req, obs)
+	if err != nil {
+		return err
+	}
+	defer prep.Close()
 
 	if m.countMode {
-		defer conn.Close()
-		return runNewCount(cmd, conn, m.host, a, prep, o)
+		return runNewCount(cmd, eng, prep, o, obs)
 	}
 	if m.nonTTYExec {
-		return runNewNonTTYExec(cmd, conn, m.host, a, prep, m.userArgv, o.rm)
+		return runNewNonTTYExec(cmd, eng, prep, m.userArgv, o.rm, obs)
 	}
 
-	s, err := startNewWithP114(cmd, conn, m.host, a, prep)
-	if err != nil {
-		conn.Close()
-		return err
-	}
-	// An address without a host finds the new session at once.
-	client.RememberSession(m.host.Name, *s)
-	conn.Close()
-	return finishNewSingle(cmd, m.host, s, o)
-}
-
-func dialAndPrepareNew(cmd *cobra.Command, settings, rawSettings client.Settings, m *parsedNewMode, o newOpts, prep *preparedNewP114) (*resolvedNewSession, error) {
-	askedWall := m.wallLevel
-	if earlyWall, ewErr := earlyWallFromLayers(m.host, rawSettings, o, prep); ewErr != nil {
-		return nil, ewErr
-	} else if askedWall == "" && earlyWall != "" {
-		askedWall = earlyWall
-	}
-	var wallPlan client.WallPlan
-	wallResolved := o.in != ""
-	if !wallResolved && (askedWall == "plain" || strings.TrimSpace(m.host.WallFloor) != "") {
-		var err error
-		wallPlan, err = client.ResolveWall(m.host, settings, askedWall, o.downgrade, nil)
-		if err != nil {
-			return nil, err
-		}
-		wallResolved = true
-	}
-	var sshKeyNames []string
-	var values map[string]api.Secret
-	var secretBinds map[string]api.SecretBind
-	earlyRepoOrigin := ""
-	if prep != nil && prep.seeds != nil && len(prep.seeds.Items) == 1 && prep.seeds.Items[0].Origin != "" {
-		earlyRepoOrigin = api.NormalizeRepoOrigin(prep.seeds.Items[0].Origin)
-	}
-	if wallResolved {
-		// Fetch the secrets first: a password manager may want a touch,
-		// and a failing command should not cost a connection.
-		var err error
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(cmd.Context(), cmd, settings, &m.host, nil, o, wallPlan.Level, earlyRepoOrigin)
-		if err != nil {
-			return nil, err
-		}
-	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
-	defer cancel()
-	conn, err := client.Dial(ctx, m.host, true)
-	if err != nil {
-		return nil, err
-	}
-	client.DrainPendingPolicyForHost(ctx, m.host, conn, nil)
-	fail := func(err error) (*resolvedNewSession, error) {
-		conn.Close()
-		return nil, err
-	}
-	if !wallResolved {
-		wallPlan, err = client.ResolveWall(m.host, settings, askedWall, o.downgrade, func() (wall.Level, error) {
-			return probeConnWallFloor(ctx, conn)
-		})
-		if err != nil {
-			return fail(err)
-		}
-		sshKeyNames, values, secretBinds, err = resolveNewSecrets(ctx, cmd, settings, &m.host, conn, o, wallPlan.Level, earlyRepoOrigin)
-		if err != nil {
-			return fail(err)
-		}
-	}
-	printWallNotices(cmd, wallPlan)
-	layerPrep, err := resolveNewSessionLayers(ctx, cmd, conn, m.host, rawSettings, o, prep, wallPlan.Floor)
-	if err != nil {
-		return fail(err)
-	}
-	if err := reconcileNewLayers(ctx, cmd, conn, &m.host, settings, o, &wallPlan, prep, layerPrep, &sshKeyNames, &values, &secretBinds); err != nil {
-		return fail(err)
-	}
-	cols, rows := ioOf(cmd).Size()
-	a := client.TerminalArgs(client.NewArgs{
-		Agent: o.agent, Cwd: client.RemotePath(o.dir), MakeFolder: o.mkdir, Name: o.name,
-		Worktree: o.worktree, Base: o.base, Inline: o.inline,
-		Secrets: values, SecretBinds: secretBinds, ExposedSecrets: o.expose, SSHKeys: sshKeyNames,
-		Wall: wallPlan.Level, Downgrade: wallPlan.Downgraded,
-		WallFloor: wallPlan.Floor, DowngradedFrom: wallPlan.DowngradedFrom,
-		Preset: o.preset, Profile: o.profile, NetworkAllow: o.allow, NetworkDeny: o.deny,
-		Image: o.image, KeepSystem: o.keepSystem, Docker: o.docker, Task: o.task,
-		RemoveOnExit:     o.rm,
-		RemoveWaitAttach: o.rm && !o.detach && !m.countMode && !m.nonTTYExec,
-	}, cols, rows)
-	applyMergedPolicyToNewArgs(&a, layerPrep)
-	if perr := prepareNewSessionImage(cmd, conn, settings, wallPlan.Level, o, &a); perr != nil {
-		return fail(perr)
-	}
-	if m.host.IsSessionMachine() {
-		applySessionMachineSecrets(&a)
-	}
-	if len(m.userArgv) > 0 {
-		a.Argv = m.userArgv
-	}
-	if o.in != "" {
-		if ierr := applyNewIn(ctx, cmd, conn, m.host.Name, o.in, &a); ierr != nil {
-			return fail(ierr)
-		}
-	}
-	if o.setup || o.noSetup {
-		a.Setup = setupValue(o.setup)
-	}
-	return &resolvedNewSession{conn: conn, args: a, wallPlan: wallPlan, layerPrep: layerPrep}, nil
-}
-
-func prepareNewSessionImage(cmd *cobra.Command, conn *client.Conn, settings client.Settings, wallLevel string, o newOpts, a *client.NewArgs) error {
-	if o.in != "" || wallLevel == "" || wallLevel == "none" || wallLevel == "plain" || strings.TrimSpace(a.Image) == "" {
-		return nil
-	}
-	pctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
-	defer cancel()
-	pin, err := conn.PrepareSessionImage(pctx, settings, a.Image)
+	started, err := eng.StartPreparedSession(cmd.Context(), prep, nil, obs)
 	if err != nil {
 		return err
 	}
-	if pin.NewlyPinned && !o.asJSON {
-		say(cmd, "Pinned %s to %s.\n", pin.Ref, shortDigestCol(pin.Digest))
-	}
-	if !pin.IsDefault {
-		a.Image = pin.HostImageArg()
-	}
-	return nil
-}
-
-func resolveNewSecrets(
-	ctx context.Context,
-	cmd *cobra.Command,
-	settings client.Settings,
-	h *client.Host,
-	conn *client.Conn,
-	o newOpts,
-	wallLevel, repoOrigin string,
-) ([]string, map[string]api.Secret, map[string]api.SecretBind, error) {
-	secretNames := client.GatewaySecretNames(settings, *h, o.agent, wallLevel, o.secrets, o.expose)
-	if wallLevel != "" && wallLevel != "none" {
-		if effUnknown, effCls := client.ResolveEffectiveClassifier(settings, o.profile, repoOrigin); effUnknown == "classify" &&
-			effCls.Judge == api.ClassifierJudgeModel && effCls.Key != "" && !slices.Contains(secretNames, effCls.Key) {
-			secretNames = append(secretNames, effCls.Key)
-		}
-	}
-	if err := client.CheckPlainSecretsNotSSHKeys(settings, secretNames); err != nil {
-		return nil, nil, nil, err
-	}
-	if err := client.CheckSecretsDefined(settings, secretNames); err != nil {
-		return nil, nil, nil, err
-	}
-	sshKeyNames, values, err := fetchNewSecretsAndSSHKeys(ctx, cmd, settings, h, conn, wallLevel, o.in, secretNames, o.sshKeys)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return sshKeyNames, values, client.SecretBindsFor(settings, secretNames), nil
+	prep.Close()
+	return finishNewSingle(cmd, started.Host, started.Session, o)
 }
 
 func finishNewSingle(cmd *cobra.Command, h client.Host, s *client.Session, o newOpts) error {
@@ -358,12 +183,33 @@ func finishNewSingle(cmd *cobra.Command, h client.Host, s *client.Session, o new
 	return nil
 }
 
+func startOneCountSession(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSessionStart, sessName string, obs engine.Observer) (*client.Session, error) {
+	if startCountSession != nil {
+		a := prep.Args
+		a.Name = sessName
+		cc, _ := prep.Conn.(*client.Conn)
+		s, err := startCountSession(cmd, cc, prep.Host, a, prep.Resources)
+		if err == nil && s != nil {
+			client.RememberSession(prep.Host.Name, *s)
+		}
+		return s, err
+	}
+	res, err := eng.StartPreparedSession(cmd.Context(), prep, func(a *client.NewArgs) {
+		a.Name = sessName
+	}, obs)
+	if err != nil || res == nil {
+		return nil, err
+	}
+	return res.Session, nil
+}
+
 // runNewCount starts o.count sessions named <base>-1 to <base>-<n> without
 // attaching (isolation spec 17.6, cli-spec 7.1).
-func runNewCount(cmd *cobra.Command, conn *client.Conn, h client.Host, baseArgs client.NewArgs, prep *preparedNewP114, o newOpts) error {
+func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSessionStart, o newOpts, obs engine.Observer) error {
+	h := prep.Host
 	base := o.name
-	if base == "" && prep != nil && prep.defaultName != "" {
-		base = prep.defaultName
+	if base == "" && prep.Resources != nil && prep.Resources.DefaultName != "" {
+		base = prep.Resources.DefaultName
 	}
 	if base == "" {
 		base = defaultCountBase(o.dir, o.agent)
@@ -376,17 +222,11 @@ func runNewCount(cmd *cobra.Command, conn *client.Conn, h client.Host, baseArgs 
 	results := make([]item, 0, o.count)
 	started := 0
 	var firstErr error
-	startFn := startCountSession
-	if startFn == nil {
-		startFn = startNewWithP114
-	}
 	for i := 1; i <= o.count; i++ {
 		sessName := fmt.Sprintf("%s-%d", base, i)
-		a := baseArgs
-		a.Name = sessName
-		s, err := startFn(cmd, conn, h, a, prep)
+		s, err := startOneCountSession(cmd, eng, prep, sessName, obs)
 		if err != nil {
-			err = adjustNewCountNoRoomHint(err, o.count, started, a.Wall == api.LevelMicroVM)
+			err = adjustNewCountNoRoomHint(err, o.count, started, prep.Args.Wall == api.LevelMicroVM)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -394,7 +234,6 @@ func runNewCount(cmd *cobra.Command, conn *client.Conn, h client.Host, baseArgs 
 			continue
 		}
 		started++
-		client.RememberSession(h.Name, *s)
 		results = append(results, item{name: sessName, session: s})
 	}
 	if started == 0 && firstErr != nil {
