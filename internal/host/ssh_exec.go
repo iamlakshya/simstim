@@ -14,10 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/creack/pty"
-
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/pty"
 )
 
 // Output stream tags carried in the first byte of proto.TOutput frames for

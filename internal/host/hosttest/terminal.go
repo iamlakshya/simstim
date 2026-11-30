@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/vt"
-	"github.com/creack/pty"
 
 	"github.com/iamlakshya/simstim/internal/keyread"
+	"github.com/iamlakshya/simstim/internal/pty"
 )
 
 // Terminal is a pseudo-terminal that stands in for the user's terminal: the

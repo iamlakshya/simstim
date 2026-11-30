@@ -28,7 +28,8 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/vt"
-	"github.com/creack/pty"
+
+	"github.com/iamlakshya/simstim/internal/pty"
 )
 
 // term is the program under test: its pseudo-terminal, the emulator that

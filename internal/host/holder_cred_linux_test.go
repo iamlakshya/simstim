@@ -17,8 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
+
+	"github.com/iamlakshya/simstim/internal/pty"
 )
 
 func TestAllThreadsNoNewPrivs(t *testing.T) {

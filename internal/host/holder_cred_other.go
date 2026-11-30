@@ -9,7 +9,7 @@ import (
 	"os/exec"
 	"syscall"
 
-	"github.com/creack/pty"
+	"github.com/iamlakshya/simstim/internal/pty"
 )
 
 // IsCgroupFDUnsupported reports whether err indicates an unsupported

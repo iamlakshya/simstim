@@ -49,7 +49,7 @@ func ApplyLandlock(cfg LandlockConfig) error {
 	}
 
 	// Minimal character devices created by bwrap --dev /dev. PTY allocation
-	// (creack/pty) issues ioctl(2) on /dev/ptmx and /dev/pts/*, which Landlock
+	// (internal/pty) issues ioctl(2) on /dev/ptmx and /dev/pts/*, which Landlock
 	// ABI V5+ restricts unless WithIoctlDev() is granted on those device nodes.
 	stdDevFiles := []string{"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"}
 	rules = append(rules, landlock.RWFiles(stdDevFiles...).IgnoreIfMissing())

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/creack/pty"
+	"github.com/iamlakshya/simstim/internal/pty"
 )
 
 func TestRunTokenLoginRealTTYInputCancelsCleanly(t *testing.T) {

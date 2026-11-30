@@ -6,11 +6,11 @@ import (
 	"net"
 	"time"
 
-	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 
 	"github.com/iamlakshya/simstim/internal/diag"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/pty"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 

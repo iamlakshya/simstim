@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/creack/pty"
 	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
 
 	"github.com/iamlakshya/simstim/internal/keyread"
+	"github.com/iamlakshya/simstim/internal/pty"
 )
 
 // heldAttachTTYReader borrows the terminal. Its physical read can only end

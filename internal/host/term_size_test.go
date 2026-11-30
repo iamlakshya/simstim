@@ -11,9 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/creack/pty"
-
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/pty"
 	"github.com/iamlakshya/simstim/internal/ring"
 )
 

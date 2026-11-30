@@ -18,11 +18,11 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/image/imagetest"
+	"github.com/iamlakshya/simstim/internal/pty"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 

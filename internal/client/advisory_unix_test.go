@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/creack/pty"
 	"github.com/muesli/cancelreader"
 
 	"github.com/iamlakshya/simstim/internal/keyread"
+	"github.com/iamlakshya/simstim/internal/pty"
 	"github.com/iamlakshya/simstim/internal/supply"
 )
 
