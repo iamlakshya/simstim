@@ -654,6 +654,38 @@ exec /bin/sh -c "$last"
 			t.Fatalf("granted ssh -L echo = %q (%v), want echo-bwrap", got, err)
 		}
 		_, _ = host.HolderRequest(id, "port.revoke", map[string]int{"port": guestPort}, 5*time.Second)
+
+		// Also verify granting via `policy allow port` works for ssh -L and revokes on `policy rm`.
+		if _, err := host.HolderRequest(id, api.OpPolicyAdd, api.PolicyAddArgs{
+			ID:     id,
+			Action: "allow",
+			Door:   string(api.DoorPort),
+			Target: strconv.Itoa(guestPort),
+			Source: "cli",
+		}, 5*time.Second); err != nil {
+			t.Fatalf("policy.add allow port: %v", err)
+		}
+		cPol, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", localPort), 3*time.Second)
+		if err != nil {
+			t.Fatalf("dial policy-granted ssh -L: %v", err)
+		}
+		_ = cPol.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := cPol.Write([]byte("echo-policy-bwrap")); err != nil {
+			_ = cPol.Close()
+			t.Fatalf("write policy-granted ssh -L: %v", err)
+		}
+		if tc, ok := cPol.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		gotPol, err := io.ReadAll(cPol)
+		_ = cPol.Close()
+		if err != nil || string(gotPol) != "echo-policy-bwrap" {
+			t.Fatalf("policy-granted ssh -L echo = %q (%v), want echo-policy-bwrap", gotPol, err)
+		}
+		if _, err := host.HolderRequest(id, api.OpPolicyRm, api.PolicyRemoveArgs{ID: id, Target: strconv.Itoa(guestPort)}, 5*time.Second); err != nil {
+			t.Fatalf("policy.rm port: %v", err)
+		}
+
 		fwdCancel()
 		_ = fwdCmd.Wait()
 	}

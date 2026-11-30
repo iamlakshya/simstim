@@ -3,12 +3,14 @@ package host
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
 )
@@ -175,5 +177,75 @@ func TestResolveWalledPolicyPreservesLayerSettingsOverDefaults(t *testing.T) {
 		if !strings.Contains(rpol.policyTOML, want) {
 			t.Errorf("PolicyTOML missing %s:\n%s", want, rpol.policyTOML)
 		}
+	}
+}
+
+func TestPolicyAllowedPortsAndNonEgressSnapshot(t *testing.T) {
+	m := &Manifest{
+		ID:   "portpol1",
+		Name: "dev",
+		Wall: &WallRecord{Level: "process", Driver: "process", Preset: "open"},
+	}
+
+	// Applying a session port rule on a manifest without prior layers seeds
+	// LayerAll from Wall (preserving preset="open") and allows port 8768.
+	rule, _, err := ApplySessionRuleToManifest(m, api.PolicyAddArgs{
+		ID:     m.ID,
+		Action: "allow",
+		Door:   string(api.DoorPort),
+		Target: "8768",
+	})
+	if err != nil {
+		t.Fatalf("ApplySessionRuleToManifest(allow port 8768): %v", err)
+	}
+	if got := PolicyAllowedPorts(m); !slices.Equal(got, []int{8768}) {
+		t.Fatalf("PolicyAllowedPorts = %v, want [8768]", got)
+	}
+	if m.Wall.Preset != "open" {
+		t.Fatalf("Wall.Preset = %q, want open preserved", m.Wall.Preset)
+	}
+
+	// EnrichPolicySnapshot keeps port rules alongside live egress net rules.
+	snap := EnrichPolicySnapshot(api.PolicySnapshot{
+		Rules: []api.PolicyRule{{ID: "net1", Action: "allow", Door: "net", Target: "example.com", Layer: "preset"}},
+	}, m)
+	var sawPort bool
+	for _, r := range snap.Rules {
+		if r.ID == rule.ID && r.Door == string(api.DoorPort) && r.Target == "8768" {
+			sawPort = true
+		}
+	}
+	if !sawPort {
+		t.Fatalf("EnrichPolicySnapshot dropped port rule %s: %+v", rule.ID, snap.Rules)
+	}
+
+	// A deny rule for the same port beats the allow rule.
+	if _, _, err := ApplySessionRuleToManifest(m, api.PolicyAddArgs{
+		ID:     m.ID,
+		Action: "deny",
+		Door:   string(api.DoorPort),
+		Target: "8768",
+	}); err != nil {
+		t.Fatalf("ApplySessionRuleToManifest(deny port 8768): %v", err)
+	}
+	if got := PolicyAllowedPorts(m); len(got) != 0 {
+		t.Fatalf("PolicyAllowedPorts after deny = %v, want empty", got)
+	}
+
+	// Removing the deny rule restores 8768; lockdown then pauses session allows.
+	if _, _, err := RemoveSessionRuleFromManifest(m, "8768"); err != nil {
+		t.Fatalf("RemoveSessionRuleFromManifest: %v", err)
+	}
+	if _, _, err := ApplySessionRuleToManifest(m, api.PolicyAddArgs{
+		ID:     m.ID,
+		Action: "allow",
+		Door:   string(api.DoorPort),
+		Target: "8768",
+	}); err != nil {
+		t.Fatalf("re-allow port 8768: %v", err)
+	}
+	m.Layers = append(m.Layers, grant.LockdownLayer())
+	if got := PolicyAllowedPorts(m); len(got) != 0 {
+		t.Fatalf("PolicyAllowedPorts under lockdown = %v, want empty", got)
 	}
 }

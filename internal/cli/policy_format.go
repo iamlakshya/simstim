@@ -81,7 +81,7 @@ func checkPolicyFlagConflicts(door string, once, hasFor, public, hasTools bool) 
 	if once && (door != api.DefaultPolicyDoor || hasTools) {
 		return &client.UserError{
 			Msg:  "--once applies only to plain net allow rules",
-			Hint: "Leave out --once for push or --tools grants.",
+			Hint: "Leave out --once; only plain net allow rules (without --tools) take --once.",
 			Code: "flags_conflict",
 			Kind: client.KindUsage,
 		}
@@ -89,7 +89,7 @@ func checkPolicyFlagConflicts(door string, once, hasFor, public, hasTools bool) 
 	if hasFor && (door != api.DefaultPolicyDoor || hasTools) {
 		return &client.UserError{
 			Msg:  "--for applies only to plain net allow rules",
-			Hint: "Leave out --for for push or --tools grants.",
+			Hint: "Leave out --for; only plain net allow rules (without --tools) take --for.",
 			Code: "flags_conflict",
 			Kind: client.KindUsage,
 		}
@@ -193,11 +193,19 @@ func printPolicyRules(w io.Writer, rules []api.PolicyRule, noHeld bool) {
 		return
 	}
 	var netRules, pushRules []api.PolicyRule
+	otherDoors := map[string][]api.PolicyRule{}
+	var otherOrder []string
 	for _, r := range rules {
-		if r.Door == string(api.DoorPush) {
-			pushRules = append(pushRules, r)
-		} else {
+		switch r.Door {
+		case "", api.DefaultPolicyDoor:
 			netRules = append(netRules, r)
+		case string(api.DoorPush):
+			pushRules = append(pushRules, r)
+		default:
+			if _, ok := otherDoors[r.Door]; !ok {
+				otherOrder = append(otherOrder, r.Door)
+			}
+			otherDoors[r.Door] = append(otherDoors[r.Door], r)
 		}
 	}
 	now := time.Now()
@@ -208,6 +216,10 @@ func printPolicyRules(w io.Writer, rules []api.PolicyRule, noHeld bool) {
 	if len(pushRules) > 0 {
 		fmt.Fprintln(w, "\nRules (push):")
 		printPolicyRuleRows(w, pushRules, now)
+	}
+	for _, door := range otherOrder {
+		fmt.Fprintf(w, "\nRules (%s):\n", shown(door))
+		printPolicyRuleRows(w, otherDoors[door], now)
 	}
 }
 

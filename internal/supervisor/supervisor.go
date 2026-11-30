@@ -309,6 +309,13 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 	stopMaxRun := s.startMaxRunTimer()
 	defer stopMaxRun()
 
+	// Restore any port grants carried by the session's merged policy before
+	// acceptLoop opens so the first SSH direct-tcpip or ports check sees them.
+	s.mu.Lock()
+	startCP := snapshotManifest(s.m)
+	s.mu.Unlock()
+	s.syncPolicyPorts(&startCP, false)
+
 	// Start serving the session socket and ticks before publishing the started
 	// manifest so callers woken by waitStarted always reach a live acceptLoop.
 	go s.acceptLoop()

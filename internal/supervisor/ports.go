@@ -8,10 +8,12 @@ import (
 	"net"
 	"os"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
@@ -24,10 +26,12 @@ const portStreamOpenTimeout = 5 * time.Second
 // portGrant owns one active Unix socket listener exposing one guest TCP port
 // on the host while its grant holds (spec 7.4). No TCP port opens on the host.
 type portGrant struct {
-	port   int
-	socket string
-	ln     net.Listener
-	done   chan struct{}
+	port       int
+	socket     string
+	ln         net.Listener
+	done       chan struct{}
+	fromRPC    bool
+	fromPolicy bool
 
 	mu     sync.Mutex
 	closed bool
@@ -88,12 +92,45 @@ func (s *Supervisor) handlePortGrant(w *proto.Writer, req proto.Request) {
 		})
 		return
 	}
+	if perr := s.checkPortGrantPolicy(args.Port); perr != nil {
+		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: perr})
+		return
+	}
 	res, perr := s.grantPort(args.Port)
 	resp := proto.Response{ID: req.ID, OK: perr == nil, Error: perr}
 	if res != nil {
 		resp.Result, _ = json.Marshal(res)
 	}
 	_ = w.WriteJSON(proto.TResponse, resp)
+}
+
+func (s *Supervisor) checkPortGrantPolicy(port int) *proto.Error {
+	s.mu.Lock()
+	cp := snapshotManifest(s.m)
+	s.mu.Unlock()
+	dec := host.CheckPolicyManifest(&cp, api.PolicyCheckArgs{
+		Door:   string(api.DoorPort),
+		Target: strconv.Itoa(port),
+	})
+	if dec.Action != "deny" || dec.IsUnknown {
+		return nil
+	}
+	if dec.Locked {
+		return &proto.Error{
+			Code:    "policy_locked",
+			Message: fmt.Sprintf("port %d is denied by %s", port, dec.Layer),
+			Hint:    "Check the lock in your config with " + brand.Name + " policy ls.",
+		}
+	}
+	hint := "Check the port policy with " + brand.Name + " policy ls."
+	if dec.RuleID != "" {
+		hint = fmt.Sprintf("Remove the deny rule with %s policy rm %s.", brand.Name, dec.RuleID)
+	}
+	return &proto.Error{
+		Code:    "policy_denied",
+		Message: fmt.Sprintf("port %d is denied by %s", port, dec.Layer),
+		Hint:    hint,
+	}
 }
 
 func (s *Supervisor) handlePortRevoke(w *proto.Writer, req proto.Request) {
@@ -113,12 +150,19 @@ func (s *Supervisor) handlePortRevoke(w *proto.Writer, req proto.Request) {
 }
 
 func (s *Supervisor) grantPort(port int) (*api.PortGrantResult, *proto.Error) {
+	return s.openPortGrant(port, true, false, true)
+}
+
+func (s *Supervisor) openPortGrant(port int, fromRPC, fromPolicy, persist bool) (*api.PortGrantResult, *proto.Error) {
 	s.portMu.Lock()
 	if s.portsClosed {
 		s.portMu.Unlock()
 		return nil, &proto.Error{Code: "session_gone", Message: "the session is stopping", Hint: "Start or resume the session first."}
 	}
 	if existing, ok := s.portGrants[port]; ok {
+		if fromPolicy {
+			existing.fromPolicy = true
+		}
 		sock := existing.socket
 		s.portMu.Unlock()
 		return &api.PortGrantResult{Port: port, Socket: sock, AlreadyGranted: true}, nil
@@ -137,11 +181,13 @@ func (s *Supervisor) grantPort(port int) (*api.PortGrantResult, *proto.Error) {
 	first := !s.hadPortForward
 	s.hadPortForward = true
 	g := &portGrant{
-		port:   port,
-		socket: sock,
-		ln:     ln,
-		done:   make(chan struct{}),
-		conns:  map[net.Conn]struct{}{},
+		port:       port,
+		socket:     sock,
+		ln:         ln,
+		done:       make(chan struct{}),
+		fromRPC:    fromRPC,
+		fromPolicy: fromPolicy,
+		conns:      map[net.Conn]struct{}{},
 	}
 	s.portGrants[port] = g
 	granted := s.grantedPortsLocked()
@@ -149,7 +195,7 @@ func (s *Supervisor) grantPort(port int) (*api.PortGrantResult, *proto.Error) {
 	go s.servePortGrant(g)
 	s.portMu.Unlock()
 
-	s.saveGrantedPorts(granted)
+	s.saveGrantedPorts(granted, persist)
 	s.audit.Record(AuditEntry{Event: "port_grant", Session: s.id, Detail: fmt.Sprintf("port %d", port)})
 	return &api.PortGrantResult{Port: port, Socket: sock, FirstForward: first}, nil
 }
@@ -161,19 +207,100 @@ func (s *Supervisor) revokePort(port int) bool {
 		s.portMu.Unlock()
 		return false
 	}
+	g.fromRPC = false
+	if g.fromPolicy {
+		s.portMu.Unlock()
+		return false
+	}
 	delete(s.portGrants, port)
 	empty := len(s.portGrants) == 0
 	granted := s.grantedPortsLocked()
 	s.portMu.Unlock()
 
+	s.finishPortRevoke(port, g, empty, granted, true)
+	return true
+}
+
+func (s *Supervisor) forceRevokePort(port int, persist bool) {
+	s.portMu.Lock()
+	g, ok := s.portGrants[port]
+	if !ok {
+		s.portMu.Unlock()
+		return
+	}
+	delete(s.portGrants, port)
+	empty := len(s.portGrants) == 0
+	granted := s.grantedPortsLocked()
+	s.portMu.Unlock()
+
+	s.finishPortRevoke(port, g, empty, granted, persist)
+}
+
+func (s *Supervisor) finishPortRevoke(port int, g *portGrant, empty bool, granted []int, persist bool) {
 	g.closeAll()
 	<-g.done
 	if empty {
 		_ = os.Remove(paths.PortDir(s.id))
 	}
-	s.saveGrantedPorts(granted)
+	s.saveGrantedPorts(granted, persist)
 	s.audit.Record(AuditEntry{Event: "port_revoke", Session: s.id, Detail: fmt.Sprintf("port %d", port)})
-	return true
+}
+
+// syncPolicyPorts reconciles supervisor port grants with m's merged policy
+// (spec 7.4, 17.7): every port allowed by policy is granted so SSH direct-tcpip
+// forwards and `ports` see it, while policy-only grants whose rule was removed
+// or paused by lockdown (or any grant explicitly denied by policy) are revoked
+// immediately, closing active channels.
+func (s *Supervisor) syncPolicyPorts(m *host.Manifest, persist bool) {
+	if m == nil {
+		return
+	}
+	allowedList := host.PolicyAllowedPorts(m)
+	allowed := make(map[int]bool, len(allowedList))
+	for _, p := range allowedList {
+		allowed[p] = true
+		if _, perr := s.openPortGrant(p, false, true, persist); perr != nil {
+			s.log.Warn("policy port grant failed", "port", p, "err", perr.Message)
+		}
+	}
+
+	s.portMu.Lock()
+	if s.portsClosed {
+		s.portMu.Unlock()
+		return
+	}
+	var checkPorts []int
+	for p := range s.portGrants {
+		if !allowed[p] {
+			checkPorts = append(checkPorts, p)
+		}
+	}
+	s.portMu.Unlock()
+
+	var toRevoke []int
+	for _, p := range checkPorts {
+		dec := host.CheckPolicyManifest(m, api.PolicyCheckArgs{
+			Door:   string(api.DoorPort),
+			Target: strconv.Itoa(p),
+		})
+		explicitDeny := dec.Action == "deny" && !dec.IsUnknown
+
+		s.portMu.Lock()
+		if g, ok := s.portGrants[p]; ok {
+			if explicitDeny {
+				toRevoke = append(toRevoke, p)
+			} else if g.fromPolicy {
+				g.fromPolicy = false
+				if !g.fromRPC {
+					toRevoke = append(toRevoke, p)
+				}
+			}
+		}
+		s.portMu.Unlock()
+	}
+	for _, p := range toRevoke {
+		s.forceRevokePort(p, persist)
+	}
 }
 
 func (s *Supervisor) closeAllPorts() {
@@ -260,10 +387,13 @@ func (s *Supervisor) grantedPortsLocked() []int {
 	return out
 }
 
-func (s *Supervisor) saveGrantedPorts(ports []int) {
+func (s *Supervisor) saveGrantedPorts(ports []int, persist bool) {
 	s.mu.Lock()
 	s.m.GrantedPorts = ports
 	s.mu.Unlock()
+	if !persist {
+		return
+	}
 	if err := s.save(false); err != nil {
 		s.log.Warn("manifest not saved after port grant change", "err", err)
 	}

@@ -135,6 +135,8 @@ var hostKinds = map[string]Kind{
 	"wall_setup":               KindFailed,
 	"wall_helper_old":          KindFailed,
 	"policy_locked":            KindRefused,
+	"policy_denied":            KindRefused,
+	"port_not_granted":         KindRefused,
 	"layer_missing":            KindNeedsAnswer,
 	"grant_wildcard":           KindRefused,
 	"grant_idn":                KindRefused,

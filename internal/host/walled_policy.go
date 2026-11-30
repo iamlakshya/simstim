@@ -314,7 +314,7 @@ func mergeSnapshotRulesWithLayers(live []api.PolicyRule, pol *api.Policy) []api.
 		}
 		out = append(out, r)
 	}
-	return out
+	return appendNonEgressRules(out, pol)
 }
 
 func policyRulesFromMerged(pol *api.Policy) []api.PolicyRule {
@@ -391,6 +391,9 @@ func ApplySessionRuleToManifest(m *Manifest, a api.PolicyAddArgs) (api.PolicyRul
 	})
 
 	layers := cloneLayers(m.Layers)
+	if len(layers) == 0 {
+		layers = seedLayersFromWall(m)
+	}
 	sessIdx := -1
 	for i := range layers {
 		if layers[i].Kind == api.LayerSession {

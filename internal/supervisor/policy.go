@@ -115,7 +115,7 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 	// Validate and prepare manifest layer persistence (checks locks first).
 	s.mu.Lock()
 	cp := snapshotManifest(s.m)
-	hasLayers := len(cp.Layers) > 0 || s.egress == nil
+	hasLayers := len(cp.Layers) > 0 || s.egress == nil || door == string(api.DoorPort)
 	s.mu.Unlock()
 	lockedDown := grant.HasLockdownLayer(cp.Layers)
 
@@ -424,6 +424,7 @@ func (s *Supervisor) commitManifestPolicy(cp *host.Manifest) {
 	}
 	s.mu.Unlock()
 	_ = s.save(false)
+	s.syncPolicyPorts(cp, true)
 }
 
 func replayTimedSessionGrants(ctx context.Context, eg *egress.Client, layers []api.Layer) {

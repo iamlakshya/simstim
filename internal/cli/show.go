@@ -215,6 +215,16 @@ func sessionDetails(s client.Session) []detail {
 		add("Left on this laptop", strings.Join(s.LeftOnLaptop, ", "))
 	}
 	add("Decoy", decoyDetailValue(s))
+	addSandboxDetails(add, s)
+	add("Usage", showUsage(s.Usage))
+	add("Models", showUsageModels(s.Usage))
+	if s.DebugUntil != nil {
+		add("Debug until", showTime(*s.DebugUntil))
+	}
+	return ds
+}
+
+func addSandboxDetails(add func(string, string), s client.Session) {
 	add("Sandbox", showSandbox(s.Wall))
 	if s.SandboxOf != "" {
 		add("Sandbox of", s.SandboxOf)
@@ -242,12 +252,6 @@ func sessionDetails(s client.Session) []detail {
 	if s.SSHConnections > 0 {
 		add("SSH", fmt.Sprintf("%d open", s.SSHConnections))
 	}
-	add("Usage", showUsage(s.Usage))
-	add("Models", showUsageModels(s.Usage))
-	if s.DebugUntil != nil {
-		add("Debug until", showTime(*s.DebugUntil))
-	}
-	return ds
 }
 
 // memoryDetail is the memory line of show: the use against the cap while the

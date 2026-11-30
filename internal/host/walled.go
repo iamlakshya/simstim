@@ -491,16 +491,3 @@ func cleanWalledRuntimeFiles(id string) {
 	_ = os.Remove(paths.VMMSocket(id))
 	_ = os.Remove(paths.VsockSocket(id))
 }
-
-func fallbackString(val, fallback string) string {
-	if val != "" {
-		return val
-	}
-	return fallback
-}
-
-func syncWalledString(dst *string, explicit, val string) {
-	if val != "" && (strings.TrimSpace(explicit) != "" || *dst == "") {
-		*dst = val
-	}
-}

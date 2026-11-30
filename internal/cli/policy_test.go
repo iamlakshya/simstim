@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
@@ -181,8 +182,14 @@ func TestPolicyPushDoorAndModelToolsCLI(t *testing.T) {
 	if got, code := lineErr(t, "policy", "allow", "api.example.com", "--all", "--public"); code != 2 || !strings.Contains(got, "--public applies only to the push door") {
 		t.Fatalf("policy allow net --public: code=%d out=%q", code, got)
 	}
-	if got, code := lineErr(t, "policy", "allow", "push", "github.com/acme/private", "--in", "box/s", "--once"); code != 2 || !strings.Contains(got, "--once applies only to plain net allow rules") {
+	if got, code := lineErr(t, "policy", "allow", "push", "github.com/acme/private", "--in", "box/s", "--once"); code != 2 || !strings.Contains(got, "--once applies only to plain net allow rules") || !strings.Contains(got, "only plain net allow rules") {
 		t.Fatalf("policy allow push --once: code=%d out=%q", code, got)
+	}
+	if got, code := lineErr(t, "policy", "allow", "port", "8767", "--in", "box/s", "--for", "10m"); code != 2 || !strings.Contains(got, "--for applies only to plain net allow rules") || !strings.Contains(got, "only plain net allow rules") || strings.Contains(got, "for push or --tools") {
+		t.Fatalf("policy allow port --for: code=%d out=%q", code, got)
+	}
+	if got, code := lineErr(t, "policy", "allow", "port", "8767", "--in", "box/s", "--once"); code != 2 || !strings.Contains(got, "--once applies only to plain net allow rules") || !strings.Contains(got, "only plain net allow rules") {
+		t.Fatalf("policy allow port --once: code=%d out=%q", code, got)
 	}
 	if got, code := lineErr(t, "policy", "allow", "api.anthropic.com", "--tools", "web_fetch", "--all"); code != 2 || !strings.Contains(got, "--tools applies only to a running session") {
 		t.Fatalf("policy allow --tools --all: code=%d out=%q", code, got)
@@ -289,6 +296,20 @@ push = ["github.com/acme/*"]
 	for _, want := range []string{`github.com/acme/*`, `unknown model tool grant "web_ftch"`, `Did you mean "web_fetch"?`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("config check output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestPrintPolicyRulesGroupsPortDoor(t *testing.T) {
+	var buf strings.Builder
+	printPolicyRules(&buf, []api.PolicyRule{
+		{ID: "g111111", Action: "allow", Door: "net", Target: "api.example.com", Layer: "session"},
+		{ID: "g222222", Action: "allow", Door: "port", Target: "8768", Layer: "session"},
+	}, true)
+	got := buf.String()
+	for _, want := range []string{"Rules (net):", "api.example.com", "Rules (port):", "g222222", "8768"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("printPolicyRules missing %q:\n%s", want, got)
 		}
 	}
 }

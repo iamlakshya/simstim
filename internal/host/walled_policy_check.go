@@ -2,6 +2,7 @@ package host
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -104,4 +105,127 @@ func enrichRuleLayerFromMerged(dec api.PolicyDecision, pol *api.Policy) api.Poli
 		dec.RuleID = api.PolicyRuleID("session", "", "allow", string(api.DoorPush), dec.Rule, "")
 	}
 	return dec
+}
+
+// PolicyAllowedPorts evaluates every port-door rule in m's merged policy and
+// returns the sorted TCP ports currently allowed, respecting denies, locks,
+// expiry and lockdown.
+func PolicyAllowedPorts(m *Manifest) []int {
+	if m == nil {
+		return nil
+	}
+	pol := mergedPolicyForManifest(m)
+	if pol == nil {
+		return nil
+	}
+	now := time.Now()
+	seen := map[int]struct{}{}
+	for _, r := range pol.Rules {
+		if r.Door != string(api.DoorPort) || r.Action != "allow" {
+			continue
+		}
+		p, err := strconv.Atoi(strings.TrimSpace(r.Target))
+		if err != nil || p < 1 || p > 65535 {
+			continue
+		}
+		seen[p] = struct{}{}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(seen))
+	for p := range seen {
+		dec := grant.Decide(pol, string(api.DoorPort), strconv.Itoa(p), "", now)
+		if dec.Action == "allow" {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func appendNonEgressRules(out []api.PolicyRule, pol *api.Policy) []api.PolicyRule {
+	if pol == nil {
+		return out
+	}
+	now := time.Now()
+	for _, lr := range pol.Locks {
+		if lr.Door == "" || lr.Door == string(api.DoorNet) || lr.Door == string(api.DoorPush) {
+			continue
+		}
+		out = append(out, api.PolicyRule{
+			ID:        lr.ID,
+			Action:    lr.Action,
+			Door:      lr.Door,
+			Target:    lr.Target,
+			Layer:     "lock:" + grant.LayerLabel(lr.Layer, lr.LayerName),
+			Removable: false,
+		})
+	}
+	for _, r := range pol.Rules {
+		if r.Door == "" || r.Door == string(api.DoorNet) || r.Door == string(api.DoorPush) {
+			continue
+		}
+		if r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
+			continue
+		}
+		once := 0
+		if r.Once {
+			once = 1
+		}
+		out = append(out, api.PolicyRule{
+			ID:        r.ID,
+			Action:    r.Action,
+			Door:      r.Door,
+			Target:    r.Target,
+			Layer:     grant.LayerLabel(r.Layer, r.LayerName),
+			Once:      once,
+			ExpiresAt: r.ExpiresAt,
+			Removable: r.Layer == api.LayerSession,
+		})
+	}
+	return out
+}
+
+func seedLayersFromWall(m *Manifest) []api.Layer {
+	if m == nil || m.Wall == nil {
+		return nil
+	}
+	preset := m.Wall.Preset
+	if preset == "" {
+		preset = api.DefaultSandboxPreset
+	}
+	nw := &api.LayerNetwork{
+		Unknown:       m.Wall.Unknown,
+		LAN:           m.Wall.NetworkLAN,
+		Hold:          m.Wall.Hold,
+		AskOpen:       m.Wall.AskOpen,
+		UploadBudget:  m.Wall.UploadBudget,
+		MinReleaseAge: m.Wall.MinReleaseAge,
+	}
+	if m.Wall.ModelBudget > 0 {
+		b := m.Wall.ModelBudget
+		nw.ModelBudget = &b
+	}
+	return []api.Layer{{
+		Kind: api.LayerAll,
+		Sandbox: &api.LayerSandbox{
+			Preset:          preset,
+			PackageManagers: m.Wall.PackageManagers,
+		},
+		Network: nw,
+	}}
+}
+
+func fallbackString(val, fallback string) string {
+	if val != "" {
+		return val
+	}
+	return fallback
+}
+
+func syncWalledString(dst *string, explicit, val string) {
+	if val != "" && (strings.TrimSpace(explicit) != "" || *dst == "") {
+		*dst = val
+	}
 }
