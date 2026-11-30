@@ -131,8 +131,8 @@ func TestDriverMetadataProbeAndPrepareOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
-	if !sb.Abilities().Freeze {
-		t.Fatal("Abilities().Freeze = false, want true")
+	if got, want := sb.Abilities().Freeze, runtime.GOOS == "linux"; got != want {
+		t.Fatalf("Abilities().Freeze = %v, want %v on %s", got, want, runtime.GOOS)
 	}
 	if _, err := os.Stat(filepath.Join(sessDir, "work")); !os.IsNotExist(err) {
 		t.Fatalf("Prepare created unexpected work clone: %v", err)
@@ -219,11 +219,16 @@ func TestSandboxStartsWallInitNoneInSameNamespaces(t *testing.T) {
 		}
 	}
 
-	if err := ns.Freeze(ctx); err != nil {
-		t.Fatalf("Freeze: %v", err)
+	if got, want := ns.Abilities().Freeze, runtime.GOOS == "linux"; got != want {
+		t.Fatalf("Abilities().Freeze = %v, want %v on %s", got, want, runtime.GOOS)
 	}
-	if err := ns.Thaw(); err != nil {
-		t.Fatalf("Thaw: %v", err)
+	if ns.Abilities().Freeze {
+		if err := ns.Freeze(ctx); err != nil {
+			t.Fatalf("Freeze: %v", err)
+		}
+		if err := ns.Thaw(); err != nil {
+			t.Fatalf("Thaw: %v", err)
+		}
 	}
 
 	_ = conn.Close()

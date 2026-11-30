@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -220,8 +221,11 @@ func (s *Sandbox) Destroy() error {
 	return nil
 }
 
-// Abilities reports optional capabilities of the none sandbox.
-func (*Sandbox) Abilities() wall.Abilities { return wall.Abilities{Freeze: true} }
+// Abilities reports optional capabilities of the none sandbox. Freezing the
+// process tree needs Linux, as for the other drivers.
+func (*Sandbox) Abilities() wall.Abilities {
+	return wall.Abilities{Freeze: runtime.GOOS == "linux"}
+}
 
 // Freeze stops guest init and its descendants via SIGSTOP.
 func (s *Sandbox) Freeze(ctx context.Context) error {
