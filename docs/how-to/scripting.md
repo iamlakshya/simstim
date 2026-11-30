@@ -37,11 +37,11 @@ These are the questions, and the flag that answers each:
 | `host rekey <host>` | Type the host's name to replace the pinned host key? | `--confirm <host>` | Fails with exit code 4 |
 | `host destroy` (old name) | Type the host's name to delete the machine? | `-y` | Fails with exit code 4 |
 | `setup` | Each question of the guided setup | `--yes`, with `--host` or `--create`, and `--agents` | Fails with exit code 4 |
-| `ssh-config` | Add `Include ~/.ssh/simstim/config` to `~/.ssh/config`? | `-y` or `--yes` | Fails with exit code 4 |
+| `ssh-config` | Add `Include ~/.ssh/simstim/config` to `~/.ssh/config`? | `-y` or `--yes` | Writes `~/.ssh/simstim/config`, leaves `~/.ssh/config` unchanged, and warns (`ssh_include_skipped`) |
 | `open` | Set up SSH configuration for `*.simstim` when missing? | `-y` or `--yes` | Fails with exit code 4 |
 | `prune` | Remove stopped sessions with no unpulled commits? | `-y` or `--yes` | Fails with exit code 4 when stopped sessions would be removed |
-| `cp`, `pull` | Accept flagged files (such as `.github/workflows/**` or `.envrc`)? | `--allow-flagged` | Fails with exit code 4 (or leaves changes in the quarantine ref for `pull`) |
-| `rm` | Delete the session? | `-y` | Deletes, and warns, until v0.4.0 and 11 November 2027, whichever comes later. Then fails with exit code 4 |
+| `cp`, `pull` | Accept flagged files (such as `.github/workflows/**` or `.envrc`)? | `--allow-flagged` | Refuses with exit code 5 (and keeps changes in the quarantine ref for `pull`) |
+| `rm` | Delete the session? | `-y` | With `--json`, fails with exit code 4. Otherwise deletes, and warns, until v0.4.0 and 11 November 2027, whichever comes later. Then fails with exit code 4 |
 | `attach`, on an agent that has ended | Start the agent again? | `--restart` | At a terminal, fails with exit code 4. Without one, `attach` fails with exit code 2 first: use `resume --detach` |
 
 At a terminal, `attach`, `show` and `rm` with no session open a short list of your sessions to pick from. It shows the sessions that it saw last at once, then asks the hosts. Type to filter it, then press Enter, or Esc to cancel. Type to the session after its screen appears: keys typed before that can be lost. With input off, these commands need the session, and fail with exit code 2 without one. When the hosts answer with no session, they fail with exit code 3, and when no host answers, with the host's error and exit code 1.
@@ -62,7 +62,7 @@ Esc, Ctrl+C, the end of input, or a signal at a question cancels. The command pr
 
 JSON keeps integer sizes exact, including values above 2 to the power of 53. Use an integer type when reading them.
 
-These commands take `--json`: `ls`, `show`, `new --detach`, `new --count`, `shell --detach`, `stop`, `resume --detach`, `send`, `wait`, `prune`, `events`, `ports`, `policy ls`, `policy allow`, `policy deny`, `policy rm`, `policy refuse`, `policy check`, `policy log`, `image ls`, `image pull`, `image rm`, `doctor`, `host ls`, `host show`, `host test`, `host upgrade`, `host doctor`, `host restore`, `host status`, `host alerts`, `host alerts log`, `agents ls`, `agents login`, `config check`, `config keymap`, `api schema` and `version`. `new` (without `--count`), `shell` and `resume` need `--detach` with `--json`, because an attached session owns the terminal.
+These commands take `--json`: `ls`, `show`, `new --detach`, `new --count`, `shell --detach`, `stop`, `resume --detach`, `rm -y`, `rename`, `send`, `wait`, `pull`, `cp`, `prune`, `events`, `logs`, `ports`, `ssh-config`, `policy ls`, `policy allow`, `policy deny`, `policy rm`, `policy refuse`, `policy check`, `policy log`, `policy apply`, `policy lockdown`, `policy learn`, `image ls`, `image pull`, `image rm`, `doctor`, `doctor terminal`, `doctor keys`, `debug start`, `debug stop`, `debug save`, `debug profile`, `debug bundle`, `host ls`, `host default`, `host show`, `host test`, `host upgrade`, `host doctor`, `host restore`, `host status`, `host alerts`, `host alerts log`, `agents ls`, `agents install`, `agents login`, `secret set`, `config check`, `config keymap`, `config path`, `api schema` and `version`. `new` (without `--count`), `shell` and `resume` need `--detach` with `--json`, because an attached session owns the terminal. `doctor terminal --json` and `doctor keys --json` still need a terminal and write their control sequences away from stdout.
 
 <!-- test: help (needs a host) -->
 ```sh
@@ -114,6 +114,11 @@ The other commands print these shapes. Each object at the top also has `"v": 1`:
 | `ls` | An array with one object for each host: `host`, `sessions`, and `error` when the host did not answer |
 | `stop` | The updated session object (`state: "stopped"`) |
 | `wait`, `send` | The session object (`session`), with final state after `--until` or `--wait` |
+| `rm` | `host`, `id`, `address`, `name`, `deleted`, plus `sessions` (multi-session sandbox) and kept-worktree fields when set ([`rm`](../reference/schemas.md#rm)). Requires `-y` |
+| `rename` | `host`, `id`, `address`, `old_name` and `name` ([`rename`](../reference/schemas.md#rename)) |
+| `pull` | `host`, `id`, `address`, `session`, `mode` (`branch`, `apply` or `conversation`), refs, `stat` and `conversation` ([`pull`](../reference/schemas.md#pull)). `apply_dirty` and `apply_conflict` errors carry `error.data` |
+| `cp` | `direction` (`from_session` or `to_session`), `host`, `id`, `address`, `session`, `source`, `destination`, `files`, `size_bytes` and `skipped` ([`cp`](../reference/schemas.md#cp)) |
+| `ssh-config` | `action` (`written` or `removed`), managed SSH paths and `~/.ssh/config` Include flags ([`ssh_config`](../reference/schemas.md#ssh_config)) |
 | `prune` | An array with one object per host: `host`, `sessions`, `dry_run`, `removed_images` and `error` when set |
 | `events` | Array of recent events, or with `--follow`, one compact JSON event object per line |
 | `logs` | Array of redacted session log entries (`time`, `source`, `level`, `message`, `fields`), or with `--follow`, one compact JSON object per line ([`session_log`](../reference/schemas.md#session_log)) |
@@ -122,6 +127,9 @@ The other commands print these shapes. Each object at the top also has `"v": 1`:
 | `policy log` | Array of audit entries (or compact JSON lines with `--follow`), each with `time`, `event`, `door`, `session` and a structured `detail` object ([`policy_log`](../reference/schemas.md#policy_log)) |
 | `image ls` | An array of stored microVM OCI image records (`ref`, `digest`, `platform_digest`, `arch`, `root_hash`, `size`, `converted_at`, `used_at`) |
 | `doctor` | `checks`, each with `name`, `ok`, `detail` and `fix`, and `fixes`, each with `id`, `problem`, `action` and `command` |
+| `doctor terminal` | `terminal`, `xtversion`, `advisories`, `term`, `colorterm`, `background` and `capabilities` ([`doctor_terminal`](../reference/schemas.md#doctor_terminal)) |
+| `doctor keys` | One compact JSON object per line (NDJSON stream) with `kind`, `quoted`, `hex`, `text` and `release` ([`doctor_key`](../reference/schemas.md#doctor_key)) |
+| `debug start`, `debug stop`, `debug save`, `debug profile`, `debug bundle` | Host debug state, trace or profile `path` and `size_bytes`, or bundle `path`, `size_bytes`, `files`, `replaced`, `left_out` and `notes` ([`debug_start`](../reference/schemas.md#debug_start), [`debug_stop`](../reference/schemas.md#debug_stop), [`debug_save`](../reference/schemas.md#debug_save), [`debug_profile`](../reference/schemas.md#debug_profile), [`debug_bundle`](../reference/schemas.md#debug_bundle)) |
 | `host ls` | An array of hosts, with the keys of `hosts.toml`: `name`, `ssh`, `ssh_config`, `labels`, `provider`, `machine` and `secrets` |
 | `host show` | Host details: `reachable`, `trusted`, `wall_floor`, `session_count`, `info` (including `agent_versions`) and `sandbox` probe |
 | `host test` | `host`, `connect_ms`, `round_trip_ms`, `path`, `verdict`, plus `samples` (with `--samples`) and `upload` (with `--speed`) |
@@ -129,6 +137,8 @@ The other commands print these shapes. Each object at the top also has `"v": 1`:
 | `host restore` | `host`, and `results`: each with `id`, `name`, `action` and `why` |
 | `host status` | `host`, `state`, `provider` and `id` for a host that `host create` made, or `host` and `output` with a provider script's output |
 | `config check` | Validation result: `ok`, `files`, `findings` (`path`, `line`, `column`, `severity`, `code`, `message`) and `layers` |
+| `config path` | `dir`, `config` and `hosts` ([`config_path`](../reference/schemas.md#config_path)) |
+| `agents install` | `host`, `agent`, `title`, `installed`, `started`, `reinstall`, plus `check` (already installed) or detached `session` ([`agent_install`](../reference/schemas.md#agent_install)) |
 | `agents login` | A session object whose `address` is always `host/id`, plus `started` (`true` when the command started the login, `false` when one was already running) |
 | `version` | `version`, `protocol` and `helper` |
 

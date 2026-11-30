@@ -177,6 +177,34 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		"ports": schema.PortsResult{
 			V: schema.Version, Host: "my-vps", ID: "abcd2345", Session: "app", Ports: []schema.Port{},
 		},
+		"pull": schema.PullResult{
+			V: schema.Version, Host: "my-vps", ID: "abcd2345", Address: "my-vps/abcd2345",
+			Session: "app", Mode: "branch", Branch: "feature", Into: "review/app",
+			Head: "0123456789abcdef0123456789abcdef01234567", Commits: 1, Ahead: 1,
+			Stat: &schema.PullDiffStat{Files: 1, Insertions: 4, Deletions: 2},
+			Conversation: &schema.PullConversationResult{
+				Agent: "claude", Target: "~/.claude/projects/app", Files: 1, SizeBytes: 512, Found: true,
+			},
+		},
+		"cp": schema.CopyResult{
+			V: schema.Version, Direction: "from_session", Host: "my-vps", ID: "abcd2345",
+			Address: "my-vps/abcd2345", Session: "app", Source: "my-vps/app:notes.md",
+			Destination: ".", Files: 1, SizeBytes: 128,
+		},
+		"rm": schema.RemoveResult{
+			V: schema.Version, Host: "my-vps", ID: "abcd2345", Address: "my-vps/abcd2345",
+			Name: "app", Deleted: true,
+			Sessions: []schema.RemovedSession{{ID: "abcd2345", Name: "app", Address: "my-vps/abcd2345"}},
+		},
+		"rename": schema.RenameResult{
+			V: schema.Version, Host: "my-vps", ID: "abcd2345", Address: "my-vps/abcd2345",
+			OldName: "app", Name: "login-fix",
+		},
+		"ssh_config": schema.SSHConfigResult{
+			V: schema.Version, Action: "written", ConfigPath: "/home/dev/.ssh/app/config",
+			KnownHostsPath: "/home/dev/.ssh/app/known_hosts", UserConfigPath: "/home/dev/.ssh/config",
+			IncludeLine: "Include ~/.ssh/app/config", IncludeAdded: true, IncludePresent: true,
+		},
 		"policy_snapshot": schema.PolicySnapshot{
 			V: schema.Version, Revision: 1, Preset: "open", Unknown: "deny", LAN: &lanFalse,
 			Rules: []schema.PolicyRule{{
@@ -212,6 +240,35 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		},
 		"doctor": schema.DoctorResult{
 			V: schema.Version, Checks: []schema.Check{{ID: "ssh", Name: "ssh", OK: true}}, Fixes: []schema.Fix{},
+		},
+		"doctor_terminal": schema.DoctorTerminalResult{
+			V: schema.Version, Terminal: "TestTerm 1.2", XTVersion: true, Term: "xterm-256color",
+			Colorterm: "truecolor", Background: "rgb:1e1e/1e1e/2e2e",
+			Capabilities: []schema.TerminalCapability{{ID: "kitty_keyboard", Name: "kitty keyboard protocol", OK: true, Detail: "supported"}},
+		},
+		"doctor_key": schema.DoctorKeyEvent{
+			V: schema.Version, Kind: "key", Quoted: `"a"`, Hex: "61", Text: "a",
+		},
+		"debug_start": schema.DebugStartResult{
+			V: schema.Version, Host: "my-vps", ID: "abcd2345", Address: "my-vps/abcd2345",
+			Session: "app", Categories: []string{"attach", "memory"}, UntilAt: &now, File: "~/.local/state/debug.jsonl",
+		},
+		"debug_stop": schema.DebugStopResult{
+			V: schema.Version, Host: "my-vps", ID: "abcd2345", Address: "my-vps/abcd2345",
+			Session: "app", Stopped: true, File: "~/.local/state/debug.jsonl",
+		},
+		"debug_save": schema.DebugSaveResult{
+			V: schema.Version, Host: "my-vps", ID: "abcd2345", Address: "my-vps/abcd2345",
+			Session: "app", Path: "~/.local/state/trace.out", SizeBytes: 4096,
+		},
+		"debug_profile": schema.DebugProfileResult{
+			V: schema.Version, Host: "my-vps", ID: "abcd2345", Address: "my-vps/abcd2345",
+			Session: "app", Kind: "cpu", DurationS: 30, Path: "~/.local/state/cpu.pprof", SizeBytes: 8192,
+		},
+		"debug_bundle": schema.DebugBundleResult{
+			V: schema.Version, Path: "/tmp/debug-bundle.tar.gz", SizeBytes: 12345,
+			Files:    []schema.DebugBundleFile{{Name: "README.txt", SizeBytes: 256}},
+			Replaced: []schema.DebugBundleCount{{Kind: "host", Count: 2}},
 		},
 		"host": []schema.Host{{
 			V: schema.Version, Name: "my-vps", SSH: "my-vps", WallFloor: "process",
@@ -251,9 +308,18 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			V: schema.Version, Kind: "shell", Title: "Shell",
 			Binaries: []string{"sh"}, Launch: []string{"sh"}, IDCapture: "none", Support: "first-class",
 		}},
+		"agent_install": schema.AgentInstallResult{
+			V: schema.Version, Host: "my-vps", Agent: "claude", Title: "Claude Code",
+			Installed: true, Started: false,
+			Check: &schema.AgentCheck{Kind: "claude", Title: "Claude Code", Support: "first-class", Installed: true, OnPath: true, Login: "yes"},
+		},
 		"keymap": []schema.KeymapEntry{{
 			V: schema.Version, Command: "session: new", Keys: []string{"n"},
 		}},
+		"config_path": schema.ConfigPathResult{
+			V: schema.Version, Dir: "/home/dev/.config/app",
+			Config: "/home/dev/.config/app/config.toml", Hosts: "/home/dev/.config/app/hosts.toml",
+		},
 		"config_check": schema.ConfigCheckResult{
 			V: schema.Version, OK: true, Files: []schema.ConfigFile{}, Findings: []schema.ConfigFinding{},
 			Layers: []string{},
@@ -428,6 +494,21 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		{"alert_event", `{"v":2,"event":"failed","host":"box","session":{"id":"1","name":"a","agent":"claude","dir":"/w"},"time":"2026-11-29T10:00:00Z","summary":"s"}`},
 		{"alert_event", `{"v":1,"event":"failed","host":"box","session":{"id":"1","name":"a","agent":"claude","dir":"/w"},"time":"2026-11-29T10:00:00Z","exit_code":null,"summary":"s"}`},
 		{"alert_event", `{"v":1,"event":"failed","host":"box","time":"2026-11-29T10:00:00Z","summary":"s"}`},
+		{"pull", `{"v":2,"host":"box","id":"1","address":"box/1","mode":"branch"}`},
+		{"pull", `{"v":1,"host":"box","id":"1","address":"box/1","mode":"branch","stat":null}`},
+		{"cp", `{"v":1,"direction":"from_session","host":"box","id":"1","address":"box/1","source":"a","destination":"b","files":1,"size_bytes":10,"skipped":null}`},
+		{"rm", `{"v":1,"host":"box","id":"1","address":"box/1","deleted":"yes"}`},
+		{"rename", `{"v":1,"host":"box","id":"1","address":"box/1"}`},
+		{"ssh_config", `{"v":2,"action":"written"}`},
+		{"agent_install", `{"v":1,"host":"box","agent":"claude","title":"Claude Code","installed":true,"started":false,"check":null}`},
+		{"debug_start", `{"v":1,"host":"box","id":"1","address":"box/1","categories":null}`},
+		{"debug_stop", `{"v":1,"host":"box","id":"1","address":"box/1"}`},
+		{"debug_save", `{"v":1,"host":"box","id":"1","address":"box/1","path":"/tmp/t"}`},
+		{"debug_profile", `{"v":1,"host":"box","id":"1","address":"box/1","kind":"cpu","path":"/tmp/p"}`},
+		{"debug_bundle", `{"v":1,"path":"/tmp/b.tar.gz","size_bytes":10,"files":null,"replaced":[]}`},
+		{"doctor_terminal", `{"v":1,"xtversion":false,"capabilities":null}`},
+		{"doctor_key", `{"v":1,"kind":"key","quoted":"\"a\""}`},
+		{"config_path", `{"v":1,"dir":"/tmp"}`},
 	}
 	for _, tc := range invalidCases {
 		if err := schema.Validate(tc.name, []byte(tc.raw)); err == nil {

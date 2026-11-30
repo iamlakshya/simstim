@@ -100,7 +100,7 @@ An old name keeps working for a time, and warns. This section gives the mechanis
 | --- | --- | --- | --- | --- |
 | `kill <address>` | `rm <address> -y` | command | C5 | `kill` never asks, as before. |
 | `flip [<address>]` | `attach [<address>]` | command | C5 | `flip` alone opens the launcher's switcher, as today. |
-| `rm` or `delete` with input off and no `-y` | `rm -y` | behaviour | C5 | Until the end, it deletes and warns. After the end, it fails with exit code 4. |
+| `rm` or `delete` with input off and no `-y` | `rm -y` | behaviour | C5 | Until the end, it deletes and warns (except `rm --json`, which already requires `-y` and fails with exit code 4). After the end, it fails with exit code 4. |
 | `host idle <host> <time>` | `host set <host> idle=<time>` | command | C7 | |
 | `host destroy <host> [-y] [--force]` | `host rm <host> --destroy [--confirm <host>] [--force]` | command | C7 | `-y` becomes `--confirm <host>`. |
 | `host alerts set --token-cmd` | `--token-command` | flag | C6 | |
@@ -405,7 +405,7 @@ Try: simstim rm box/abcd2345 -y
 | `image save` | Save the image with these reviewed changes? | No | `--allow-flagged` | Fail with `image_flagged` |
 | `rewind` | Restore the selected disk checkpoint, after showing its time and changed branches? | No | `-y` | Fail; a missing checkpoint number also needs an answer |
 | `rewind` with a secret or SSH key that `[secret_tiers]` marks `shared`, for a `shared` host | Send the selected value to this host for this exact rewind? | No | None | Refuse, with exit code 5 |
-| `rm` | `Delete auth-fix on box?` with what stops and what stays | No | `-y` | Fail, after the end of section 3 |
+| `rm` | `Delete auth-fix on box?` with what stops and what stays | No | `-y` | Fail with `--json` (exit code 4); otherwise fail after the end of section 3 |
 | `prune` | `Remove N stopped sessions?` after listing candidates and kept sessions | No | `-y` | Fail |
 | `attach` on an ended agent | `Start claude again in auth-fix on box? [Y/n]` | Yes | `--restart` | Fail |
 | `ssh-config` after preparing its generated files | `Add this Include to the top of your SSH config? [y/N]` | No | `--yes` | Keep: leave the generated files ready without changing the user's config |
@@ -482,7 +482,20 @@ Every command that prints data or makes something takes `--json` (G10). This tab
 | `rewind --list` | `{v, host, id, checkpoints, current_refs}`. Checkpoints are newest first, each with its immutable `name`, `created_at` and branch `refs`. | P5.4 |
 | `rewind <host>/<session> <n> -y` | `{v, host, id, checkpoint, session}`. `checkpoint` is the immutable name selected before confirmation. | P5.4 |
 | `ports` | `{v, host, session, id, ports}`: `session` is the name and `id` the ID. Each port has `port`, `address`, `pid` and `process` (`api.Port`) | C4 |
+| `pull` | `{v, host, id, address, session, mode, branch, into, head, commit_head, quarantine_ref, commits, ahead, dirty, has_dirty, nothing_new, applied, stat, conversation}` (`pull` schema). `mode` is `branch`, `apply` or `conversation`; `apply_dirty` and `apply_conflict` errors carry their `data` object under section 7.4 | G10 |
+| `cp` | `{v, direction, host, id, address, session, source, destination, files, size_bytes, skipped}` (`cp` schema). `direction` is `from_session` or `to_session` | G10 |
+| `rm` | `{v, host, id, address, name, deleted, sessions, worktree, worktree_code, worktree_hint}` (`rm` schema). Requires `-y`; without `-y`, fails with exit code 4 (`needs_answer`) | G10 |
+| `rename` | `{v, host, id, address, old_name, name}` (`rename` schema) | G10 |
+| `send`, `wait` | A session object (`session` schema), with final state after `--wait` or `--until` | DX 12, G10 |
+| `ssh-config` | `{v, action, config_path, known_hosts_path, user_config_path, include_line, include_added, include_present, removed_include, removed_dir}` (`ssh_config` schema). `action` is `written` or `removed` | G10 |
 | `doctor` | `{v, checks, fixes}`, each fix with `id` and `problem`. With `--fix -y`, each fix also has `done` or `error`, and a local fix has `changed`: each change it made, such as each file it removed. `--fix` without `-y` fails with exit code 4, because `--json` asks nothing | C4 |
+| `doctor terminal` | `{v, terminal, xtversion, advisories, term, colorterm, background, capabilities}` (`doctor_terminal` schema). Probes the terminal without writing escape sequences to stdout; fails with exit code 2 (`no_terminal`) without a terminal | G10 |
+| `doctor keys` | One compact `{v, kind, quoted, hex, text, release}` JSON object per line (`doctor_key` schema, NDJSON stream) for each key or paste event until `q` twice or a signal; fails with exit code 2 (`no_terminal`) without a terminal | G10 |
+| `debug start` | `{v, host, id, address, session, categories, until_at, file}` (`debug_start` schema) | G10 |
+| `debug stop` | `{v, host, id, address, session, stopped, file}` (`debug_stop` schema) | G10 |
+| `debug save` | `{v, host, id, address, session, path, size_bytes}` (`debug_save` schema) | G10 |
+| `debug profile` | `{v, host, id, address, session, kind, duration_s, path, size_bytes}` (`debug_profile` schema) | G10 |
+| `debug bundle` | `{v, path, size_bytes, over_github_limit, files, replaced, left_out, notes}` (`debug_bundle` schema) | G10 |
 | `host ls` | An array of host objects, each with `v` (and `trusted` when true) | today, C4, C7 |
 | `host default` | `{v, default_host, source, env}` showing the current default host or `auto` (and `env` when set by `SIMSTIM_DEFAULT_HOST`) | H12, H13 |
 | `host show` | A host object, with `trusted`, `reachable`, `error`, `try`, `info`, `session_count` and `sandbox` ([section 11.2](#112-host-show)) | C7, P1 |
@@ -494,9 +507,11 @@ Every command that prints data or makes something takes `--json` (G10). This tab
 | `host alerts` | Today's `{alerts, log}`, with `v` | today, C4 |
 | `host alerts log` | An array of events, each with `v` | today, C4 |
 | `agents ls` | An array of agent rows, each with `v` | today, C4 |
+| `agents install` | `{v, host, agent, title, installed, started, reinstall, check, session}` (`agent_install` schema). Starts the installer detached and never attaches | G10 |
 | `agents login` | A session object, with `started`: `true` when the command started the login, `false` for a login that already ran. Its `address` is always `host/id`, and the host's text in it is cleaned. It never attaches ([section 12.3](#123-agents-login)) | C8 |
 | `secret set` | `{v, name, backend, service, account, command, config, config_ok}`. Never includes the secret value | DX 10 ([0067](decisions/0067-close-the-dx-gaps.md)) |
 | `config keymap` | An array of `{v, command, keys}` | today, C4 |
+| `config path` | `{v, dir, config, hosts}` (`config_path` schema) | G10 |
 | `config check` | The report of [section 13.5](#135-output-and-exit-codes) | C9 |
 | `api schema` | `{v, schemas}` catalogue with `--json`, one Draft 2020-12 JSON Schema for `<schema>`, or `{v, schemas}` map with `--all` | API 4 |
 | `policy apply` | `{v, dry_run, changes, updated, failed, unreached}`. Each entry in `changes` has `host`, `session_id`, `session`, `changed_layers`, `live_changes` and `next_start` | P2.14 |
@@ -761,7 +776,7 @@ In an address, a bare word is always a session, also when a host has that name. 
 
    The command line shows the folder as the host reports it. The launcher shows `~` for the home folder, because it knows the host's user. The helper does not say which session made a worktree, so a session in the helper's folder of worktrees gets a line that is true either way: `If the session made the worktree /home/dev/.local/share/simstim/worktrees/app/fix-1a2b, it goes with its branch, unless it has changes or new commits.` Every word from the host is cleaned of control and hidden characters, here and in `show`.
 
-3. With input off and without `-y`, `rm` deletes and warns until the end of section 3. The warning is `Warning: without a terminal, "rm" needs -y from v0.4.0 and 10 November 2027, whichever comes later.` After the end, it fails with exit code 4 (question C-10). `gh repo delete` also needs `--yes` to delete without a prompt ([gh](https://cli.github.com/manual/gh_repo_delete)).
+3. With input off and without `-y`, `rm` deletes and warns until the end of section 3 (except `rm --json`, which already requires `-y` and fails with exit code 4; see section 7.1). The warning is `Warning: without a terminal, "rm" needs -y from v0.4.0 and 10 November 2027, whichever comes later.` After the end, it fails with exit code 4 (question C-10). `gh repo delete` also needs `--yes` to delete without a prompt ([gh](https://cli.github.com/manual/gh_repo_delete)).
 4. `kill` runs `rm -y`, and warns. Without a session it warns too, then fails with the usage of `rm`.
 5. The delete is bound to the session that the user confirmed. After the answer, `rm` reads the host's list again. When the session is gone, or has another name, it deletes nothing: `auth-fix on box was renamed api while the question waited, so it was not deleted`, with the code `session_renamed` and exit code 1. The delete request also carries the name, and the host refuses it with `session_renamed` when the session's name is another, which closes the rest of the race. The launcher's delete sends the name that its question showed in the same way. An older helper ignores the name, and the client's own check still runs.
 

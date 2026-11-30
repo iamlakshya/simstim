@@ -14,7 +14,7 @@ simstim debug profile <host>/<session> cpu|heap|goroutine [flags]
 
 ```sh
 simstim debug profile my-vps/auth-fix cpu --for 1m
-simstim debug profile my-vps/auth-fix heap
+simstim debug profile my-vps/auth-fix heap --json
 ```
 
 ## Flags
@@ -22,6 +22,7 @@ simstim debug profile my-vps/auth-fix heap
 | Flag | What it does |
 | --- | --- |
 | `--for <duration>` | cpu only: how long the profile runs, up to 5m (default: `30s`) |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 

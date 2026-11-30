@@ -78,10 +78,17 @@ func TestAPISchemaCommand(t *testing.T) {
 }
 
 func TestCLIJSONOutputsValidateAgainstSchemas(t *testing.T) {
-	newTestHost(t)
+	th := newTestHost(t)
+	th.h.Install(client.HelperVersion(), "")
 	newSession(t, "web", "/bin/sh")
+	newSession(t, "ren", "sleep", "60")
+	newSession(t, "del", "sleep", "60")
+	dbgID := newSession(t, "dbg", "/bin/sh", "-c", "exec sleep 60")
+	_ = dbgID
 	ended := newSession(t, "done", "/bin/sh", "-c", "exit 0")
 	agentEnded(t, ended)
+	bundleDir := t.TempDir()
+	t.Chdir(bundleDir)
 
 	cases := []struct {
 		schemaName string
@@ -99,6 +106,13 @@ func TestCLIJSONOutputsValidateAgainstSchemas(t *testing.T) {
 		{"event", []string{"events", "box", "--json"}},
 		{"session_log", []string{"logs", "box/web", "--json"}},
 		{"ports", []string{"ports", "box/web", "--json"}},
+		{"rename", []string{"rename", "box/ren", "ren2", "--json"}},
+		{"rm", []string{"rm", "box/del", "-y", "--json"}},
+		{"debug_start", []string{"debug", "start", "box/dbg", "--for", "10m", "--only", "memory,runtime", "--json"}},
+		{"debug_save", []string{"debug", "save", "box/dbg", "--json"}},
+		{"debug_profile", []string{"debug", "profile", "box/dbg", "heap", "--json"}},
+		{"debug_bundle", []string{"debug", "bundle", "box/dbg", "--json"}},
+		{"debug_stop", []string{"debug", "stop", "box/dbg", "--json"}},
 		{"policy_snapshot", []string{"policy", "ls", "--all", "--json"}},
 		{"policy_decision", []string{"policy", "check", "pastebin.com", "--all", "--json"}},
 		{"policy_rule", []string{"policy", "allow", "api.example.com", "--all", "--dry-run", "--json"}},
@@ -116,6 +130,7 @@ func TestCLIJSONOutputsValidateAgainstSchemas(t *testing.T) {
 		{"alert_log", []string{"host", "alerts", "log", "box", "--json"}},
 		{"agent", []string{"agents", "ls", "--json"}},
 		{"keymap", []string{"config", "keymap", "--json"}},
+		{"config_path", []string{"config", "path", "--json"}},
 		{"config_check", []string{"config", "check", "--json"}},
 		{"version", []string{"version", "--json"}},
 		{"schema_list", []string{"api", "schema", "--json"}},

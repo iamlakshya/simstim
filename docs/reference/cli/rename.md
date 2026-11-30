@@ -7,14 +7,21 @@ title: "simstim rename"
 Rename a session.
 
 ```text
-simstim rename <host>/<session> <name>
+simstim rename <host>/<session> <name> [flags]
 ```
 
 ## Examples
 
 ```sh
 simstim rename my-vps/auth-fix login-fix
+simstim rename my-vps/auth-fix login-fix --json
 ```
+
+## Flags
+
+| Flag | What it does |
+| --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 

@@ -17,6 +17,7 @@ The session's process on the host records the host's categories, attach, memory 
 ```sh
 simstim debug start my-vps/auth-fix
 simstim debug start my-vps/auth-fix --for 8h --only memory
+simstim debug start my-vps/auth-fix --json
 ```
 
 ## Flags
@@ -24,6 +25,7 @@ simstim debug start my-vps/auth-fix --for 8h --only memory
 | Flag | What it does |
 | --- | --- |
 | `--for <duration>` | how long debug stays on, up to 24h (default: `30m0s`) |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--only <categories>` | record only these host categories: attach, memory or runtime (default: all three) |
 
 ## Flags from the parent command

@@ -21,7 +21,7 @@ import (
 const bundleWait = 10 * time.Minute
 
 func debugBundleCmd() *cobra.Command {
-	var ssh bool
+	var ssh, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "bundle [<host>|<host>/<session>]",
 		Short: "Write one archive of the debug files, with private values replaced",
@@ -31,25 +31,30 @@ func debugBundleCmd() *cobra.Command {
 			"addresses, user names, home folders, session names and folders, email addresses, SSH keys and\n" +
 			"the values of the host's alerts file. Nothing is uploaded. Read the files before you share them.",
 		Example: "  " + brand.Name + " debug bundle my-vps/auth-fix\n" +
-			"  " + brand.Name + " debug bundle my-vps --ssh",
+			"  " + brand.Name + " debug bundle my-vps --ssh\n" +
+			"  " + brand.Name + " debug bundle --json",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res, err := runBundle(cmd.Context(), args, ssh)
+			res, err := runBundle(cmd, args, ssh)
 			if err != nil {
 				return err
+			}
+			if asJSON {
+				return printJSON(mapDebugBundleResult(res))
 			}
 			printBundle(os.Stderr, res)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&ssh, "ssh", false, "add the ssh -v log of one new connection to the host")
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
 // runBundle writes the bundle of the laptop, a host or a session into the
 // current folder.
-func runBundle(ctx context.Context, args []string, ssh bool) (*bundle.Result, error) {
-	o := bundle.Options{SSH: ssh, Interactive: true}
+func runBundle(cmd *cobra.Command, args []string, ssh bool) (*bundle.Result, error) {
+	o := bundle.Options{SSH: ssh, Interactive: !jsonOn(cmd) && inputOn(cmd)}
 	if len(args) == 1 {
 		hn, ref, slash := strings.Cut(args[0], "/")
 		if hn == "" || slash && ref == "" {
@@ -68,13 +73,13 @@ func runBundle(ctx context.Context, args []string, ssh bool) (*bundle.Result, er
 		return nil, fmt.Errorf("find the current folder: %w", err)
 	}
 	o.Dir = dir
-	ctx, cancel := context.WithTimeout(ctx, bundleWait)
+	ctx, cancel := context.WithTimeout(cmd.Context(), bundleWait)
 	defer cancel()
 	// Ctrl+C stops the bundle, which then removes what it wrote.
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	if o.Host != nil {
-		fmt.Fprintf(os.Stderr, "Collecting the debug files of %s…\n", args[0])
+		say(cmd, "Collecting the debug files of %s…\n", args[0])
 	}
 	return bundle.Write(ctx, o)
 }

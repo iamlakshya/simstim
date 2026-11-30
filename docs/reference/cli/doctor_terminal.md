@@ -7,14 +7,21 @@ title: "simstim doctor terminal"
 Ask this terminal what it supports: keys, colours and more.
 
 ```text
-simstim doctor terminal
+simstim doctor terminal [flags]
 ```
 
 ## Examples
 
 ```sh
 simstim doctor terminal
+simstim doctor terminal --json
 ```
+
+## Flags
+
+| Flag | What it does |
+| --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 

@@ -150,10 +150,11 @@ func newArgs(cmd *cobra.Command, args []string) error {
 var listSessions = func(ctx context.Context, conn *client.Conn) ([]client.Session, error) { return conn.Sessions(ctx) }
 
 func renameCmd() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:     "rename <host>/<session> <name>",
 		Short:   "Rename a session",
-		Example: "  " + brand.Name + " rename my-vps/auth-fix login-fix",
+		Example: "  " + brand.Name + " rename my-vps/auth-fix login-fix\n  " + brand.Name + " rename my-vps/auth-fix login-fix --json",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			want := strings.TrimSpace(args[1])
@@ -170,11 +171,16 @@ func renameCmd() *cobra.Command {
 				updated := *s
 				updated.Name = want
 				client.RememberSession(h.Name, updated)
+				if asJSON {
+					return printJSON(mapRenameResult(h.Name, *s, want))
+				}
 				say(cmd, "Renamed %s to %s on %s.\n", shown(nameOf(*s)), shown(want), shown(h.Name))
 				return nil
 			})
 		},
 	}
+	addJSON(cmd, &asJSON)
+	return cmd
 }
 
 type hostSessions struct {

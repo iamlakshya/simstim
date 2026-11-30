@@ -17,12 +17,14 @@ Without an argument, the bundle takes the laptop's side only. With a host, it ad
 ```sh
 simstim debug bundle my-vps/auth-fix
 simstim debug bundle my-vps --ssh
+simstim debug bundle --json
 ```
 
 ## Flags
 
 | Flag | What it does |
 | --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--ssh` | add the ssh -v log of one new connection to the host |
 
 ## Flags from the parent command

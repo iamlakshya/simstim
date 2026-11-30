@@ -17,6 +17,7 @@ Runs the agent's official install command in a new session on the host, so you s
 ```sh
 simstim agents install claude my-vps
 simstim agents install codex my-vps --reinstall   # update it
+simstim agents install claude my-vps --json
 ```
 
 ## Flags
@@ -24,6 +25,7 @@ simstim agents install codex my-vps --reinstall   # update it
 | Flag | What it does |
 | --- | --- |
 | `--host <string>` | the host (needed when you have more than one) |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--reinstall` | run the installer even when the agent is installed, for example to update it |
 
 ## Flags from the parent command

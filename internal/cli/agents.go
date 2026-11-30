@@ -59,7 +59,7 @@ func agentsLsCmd() *cobra.Command {
 
 func agentsInstallCmd() *cobra.Command {
 	var hostName string
-	var reinstall, usedOldForce bool
+	var reinstall, usedOldForce, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "install <agent> [<host>]",
 		Short: "Install an agent on a host with its official installer",
@@ -68,7 +68,8 @@ func agentsInstallCmd() *cobra.Command {
 			"`agents login`, which runs the agent's own login in a session. " + brand.DisplayName + " never\n" +
 			"logs in for you.",
 		Example: "  " + brand.Name + " agents install claude my-vps\n" +
-			"  " + brand.Name + " agents install codex my-vps --reinstall   # update it",
+			"  " + brand.Name + " agents install codex my-vps --reinstall   # update it\n" +
+			"  " + brand.Name + " agents install claude my-vps --json",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if usedOldForce {
@@ -90,6 +91,9 @@ func agentsInstallCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if asJSON {
+				return installAgentJSON(cmd.Context(), h, a, reinstall)
+			}
 			return installAgent(cmd.Context(), h, a, reinstall, inputOn(cmd))
 		},
 	}
@@ -98,6 +102,7 @@ func agentsInstallCmd() *cobra.Command {
 	if oldInstallForce != nil {
 		addOldFlag(cmd, "reinstall", "force", &usedOldForce, oldInstallForce)
 	}
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
@@ -218,13 +223,50 @@ func withHostWord(cmd *cobra.Command, agent, host string) string {
 	return brand.Name + " " + joinWords(append(out, line[i:]...))
 }
 
+// installAgentJSON checks whether a is already installed on h or starts its
+// installer session detached, printing schema.AgentInstallResult without
+// attaching or writing non-JSON text to stderr.
+func installAgentJSON(ctx context.Context, h client.Host, a agents.Agent, reinstall bool) error {
+	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	conn, err := client.Dial(cctx, h, false)
+	if err != nil {
+		return err
+	}
+	checks, err := conn.AgentChecks(cctx)
+	if err != nil {
+		conn.Close()
+		return err
+	}
+	if c, ok := findCheck(checks, a.Kind); ok && c.Installed && !reinstall {
+		conn.Close()
+		return printJSON(mapAgentInstallInstalled(h.Name, a, c))
+	}
+	cols, rows := termSize()
+	args := client.TerminalArgs(onboard.InstallArgs(a), cols, rows)
+	applyNoneDowngrade(cctx, conn, h, &args)
+	s, err := conn.NewSession(cctx, args)
+	conn.Close()
+	if err != nil {
+		return err
+	}
+	if !api.ValidSessionID(s.ID) {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("%s answered with a session ID that is not one: %+q", h.Name, client.CleanLine(s.ID)),
+			Hint: brand.Name + " host add " + shellWord(h.Name) + " (reinstalls the helper)",
+			Code: "protocol",
+		}
+	}
+	return printJSON(mapAgentInstallStarted(h.Name, a, *s, reinstall))
+}
+
 // installAgent runs an agent's installer in a session on h. With attachOK,
 // which input on gives, it attaches, so the user answers the installer.
 // Otherwise it starts the session, and says how to attach to it.
 func installAgent(ctx context.Context, h client.Host, a agents.Agent, reinstall, attachOK bool) error {
 	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	conn, err := client.Dial(cctx, h, true)
+	conn, err := client.Dial(cctx, h, attachOK)
 	if err != nil {
 		return err
 	}

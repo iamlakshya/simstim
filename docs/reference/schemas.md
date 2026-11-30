@@ -22,6 +22,11 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`event`](#event) | `v1` | `stable` | `array\|stream` | `events`, `events --follow` | One session or sandbox event returned in an array or JSON Lines stream. |
 | [`session_log`](#session_log) | `v1` | `stable` | `array\|stream` | `logs`, `logs --follow` | One redacted host-side log entry from a session's holder, supervisor or setup log. |
 | [`ports`](#ports) | `v1` | `stable` | `object` | `ports` | TCP ports a session's processes listen on. |
+| [`pull`](#pull) | `v1` | `stable` | `object` | `pull` | Git branch, working-tree apply and conversation changes pulled from a session. |
+| [`cp`](#cp) | `v1` | `stable` | `object` | `cp` | Files and byte count transferred between this machine and a session over SFTP. |
+| [`rm`](#rm) | `v1` | `stable` | `object` | `rm` | Deleted session details, removed child sessions and any kept-worktree note. |
+| [`rename`](#rename) | `v1` | `stable` | `object` | `rename` | Updated session address, previous name and new name returned by rename `--json`. |
+| [`ssh_config`](#ssh_config) | `v1` | `stable` | `object` | `ssh-config` | Managed SSH config paths and ~/.ssh/config Include status written or removed. |
 | [`policy_snapshot`](#policy_snapshot) | `v1` | `stable` | `object` | `policy ls`, `policy rm --in`, `policy refuse` | Merged sandbox policy, rules, layers and held network requests. |
 | [`policy_rule`](#policy_rule) | `v1` | `stable` | `object` | `policy allow`, `policy deny` | Result of adding or previewing a policy allow or deny rule. |
 | [`policy_remove`](#policy_remove) | `v1` | `stable` | `object` | `policy rm` | Result of removing or previewing removal of a policy rule from config or host layers. |
@@ -32,6 +37,13 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`policy_learn`](#policy_learn) | `v1` | `stable` | `object` | `policy learn` | Proposed and written allow rules learned from a session's audit log. |
 | [`image`](#image) | `v1` | `stable` | `array\|object` | `image ls`, `image pull`, `image rm` | One converted OCI session image record stored on a host. |
 | [`doctor`](#doctor) | `v1` | `stable` | `object` | `doctor` | Checks and available or applied fixes on this computer. |
+| [`doctor_terminal`](#doctor_terminal) | `v1` | `stable` | `object` | `doctor terminal` | Probed terminal capabilities, XTVERSION identity and advisory matches. |
+| [`doctor_key`](#doctor_key) | `v1` | `stable` | `stream` | `doctor keys` | One compact JSON object line per key or paste event streamed by doctor keys `--json`. |
+| [`debug_start`](#debug_start) | `v1` | `stable` | `object` | `debug start` | Enabled host debug categories, expiry timestamp and record file for a session. |
+| [`debug_stop`](#debug_stop) | `v1` | `stable` | `object` | `debug stop` | Result of turning off session debugging on a host. |
+| [`debug_save`](#debug_save) | `v1` | `stable` | `object` | `debug save` | Saved execution trace file path and size on the host. |
+| [`debug_profile`](#debug_profile) | `v1` | `stable` | `object` | `debug profile` | Written CPU, heap or goroutine profile path and size on the host. |
+| [`debug_bundle`](#debug_bundle) | `v1` | `stable` | `object` | `debug bundle` | Written local debug archive path, contents, replacement counts and notes. |
 | [`host`](#host) | `v1` | `stable` | `array` | `host ls` | Canonical snake_case representation of one saved host from hosts.toml. |
 | [`host_show`](#host_show) | `v1` | `stable` | `object` | `host show` | Saved host settings combined with live reachability, system info and sandbox probe. |
 | [`host_default`](#host_default) | `v1` | `stable` | `object` | `host default` | Effective default host name and where it came from. |
@@ -43,7 +55,9 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`host_alerts`](#host_alerts) | `v1` | `stable` | `object` | `host alerts` | Host alerts configuration and recent delivery log entries. |
 | [`alert_log`](#alert_log) | `v1` | `stable` | `array` | `host alerts log` | One delivery attempt or skip entry from a host's alerts log. |
 | [`agent`](#agent) | `v1` | `stable` | `array` | `agents ls` | One built-in agent definition from the agent table. |
+| [`agent_install`](#agent_install) | `v1` | `stable` | `object` | `agents install` | Existing agent check or started detached installer session returned by agents install `--json`. |
 | [`keymap`](#keymap) | `v1` | `stable` | `array` | `config keymap` | One launcher command and its effective key bindings. |
+| [`config_path`](#config_path) | `v1` | `stable` | `object` | `config path` | Configuration directory and paths to config.toml and hosts.toml. |
 | [`config_check`](#config_check) | `v1` | `stable` | `object` | `config check` | Validation report for config.toml and hosts.toml with per-finding locations. |
 | [`version`](#version) | `v1` | `stable` | `object` | `version` | Client version, bridge protocol version and embedded helper version. |
 | [`schema_list`](#schema_list) | `v1` | `stable` | `object` | `api schema` | Index of all registered machine-readable output and exec-contract schemas. |
@@ -344,6 +358,127 @@ TCP ports a session's processes listen on.
 | `ports` | `array<object>` | yes | Listening TCP ports. |
 | `session` | `string` | yes | Session name. |
 
+## `pull`
+
+Git branch, working-tree apply and conversation changes pulled from a session.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/pull.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `pull`
+- **Inspect:** `simstim api schema pull`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `address` | `string` | yes | Stable session address in host/id form. |
+| `ahead` | `integer` | no | Commits ahead of local HEAD. |
+| `applied` | `boolean` | no | Whether changes were applied to the local working tree. |
+| `branch` | `string` | no | Checked-out branch name in the session. |
+| `commit_head` | `string` | no | Session git HEAD commit SHA. |
+| `commits` | `integer` | no | Number of new commits fetched. |
+| `conversation` | `object` | no | Conversation pull result when `--conversation` was passed. |
+| `dirty` | `integer` | no | Number of files with uncommitted changes in the session. |
+| `has_dirty` | `boolean` | no | Whether uncommitted changes were included as a snapshot. |
+| `head` | `string` | no | Fetched commit or snapshot SHA. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Immutable session identifier. |
+| `into` | `string` | no | Local branch updated when mode is branch. |
+| `mode` | `string` | yes | Pull mode: branch, apply or conversation. |
+| `nothing_new` | `boolean` | no | Whether the session had no new changes to pull. |
+| `quarantine_ref` | `string` | no | Local quarantine ref updated during verification. |
+| `session` | `string` | no | Human-readable session name. |
+| `stat` | `object` | no | Diffstat of the pulled changes against local HEAD. |
+
+## `cp`
+
+Files and byte count transferred between this machine and a session over SFTP.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/cp.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `cp`
+- **Inspect:** `simstim api schema cp`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `address` | `string` | yes | Stable session address in host/id form. |
+| `destination` | `string` | yes | Destination argument passed to cp. |
+| `direction` | `string` | yes | Copy direction: from_session or to_session. |
+| `files` | `integer` | yes | Number of files copied. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Immutable session identifier. |
+| `session` | `string` | no | Human-readable session name. |
+| `size_bytes` | `integer` | yes | Total bytes copied. |
+| `skipped` | `array<string>` | no | Entries skipped during the copy. |
+| `source` | `string` | yes | Source argument passed to cp. |
+
+## `rm`
+
+Deleted session details, removed child sessions and any kept-worktree note.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/rm.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `rm`
+- **Inspect:** `simstim api schema rm`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `address` | `string` | yes | Stable session address in host/id form. |
+| `deleted` | `boolean` | yes | Whether the session was deleted. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Immutable session identifier. |
+| `name` | `string` | no | Deleted session name. |
+| `sessions` | `array<object>` | no | All sessions removed when deleting a multi-session sandbox. |
+| `worktree` | `string` | no | Worktree note when the session's worktree was kept. |
+| `worktree_code` | `string` | no | Error code explaining why the worktree was kept. |
+| `worktree_hint` | `string` | no | Suggested next step when the worktree was kept. |
+
+## `rename`
+
+Updated session address, previous name and new name returned by rename --json.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/rename.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `rename`
+- **Inspect:** `simstim api schema rename`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `address` | `string` | yes | Stable session address in host/id form. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Immutable session identifier. |
+| `name` | `string` | yes | New session name. |
+| `old_name` | `string` | no | Previous session name. |
+
+## `ssh_config`
+
+Managed SSH config paths and ~/.ssh/config Include status written or removed.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/ssh_config.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `ssh-config`
+- **Inspect:** `simstim api schema ssh_config`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `action` | `string` | yes | Operation performed: written or removed. |
+| `config_path` | `string` | no | Path to the generated SSH config file. |
+| `include_added` | `boolean` | no | Whether the Include line was newly added to ~/.ssh/config. |
+| `include_line` | `string` | no | Include directive for ~/.ssh/config. |
+| `include_present` | `boolean` | no | Whether ~/.ssh/config includes the generated SSH config. |
+| `known_hosts_path` | `string` | no | Path to the generated SSH known_hosts file. |
+| `removed_dir` | `boolean` | no | Whether the generated SSH config folder was removed. |
+| `removed_include` | `boolean` | no | Whether the Include line was removed from ~/.ssh/config. |
+| `user_config_path` | `string` | no | Path to the user's ~/.ssh/config file. |
+
 ## `policy_snapshot`
 
 Merged sandbox policy, rules, layers and held network requests.
@@ -614,6 +749,150 @@ Checks and available or applied fixes on this computer.
 | `v` | `const 1` | yes | Schema version number (1). |
 | `checks` | `array<object>` | yes | Diagnostic check results. |
 | `fixes` | `array<object>` | yes | Available or applied local fixes. |
+
+## `doctor_terminal`
+
+Probed terminal capabilities, XTVERSION identity and advisory matches.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/doctor_terminal.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `doctor terminal`
+- **Inspect:** `simstim api schema doctor_terminal`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `advisories` | `array<string>` | no | Known terminal security advisory IDs matching XTVERSION. |
+| `background` | `string` | no | Detected terminal background colour in rgb:... form. |
+| `capabilities` | `array<object>` | yes | Individual terminal capability probe results. |
+| `colorterm` | `string` | no | Value of the COLORTERM environment variable. |
+| `term` | `string` | no | Value of the TERM environment variable. |
+| `terminal` | `string` | no | Detected terminal name and version from XTVERSION or TERM_PROGRAM. |
+| `xtversion` | `boolean` | yes | Whether the terminal answered XTVERSION. |
+
+## `doctor_key`
+
+One compact JSON object line per key or paste event streamed by doctor keys --json.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/doctor_key.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `stream`
+- **Commands:** `doctor keys`
+- **Inspect:** `simstim api schema doctor_key`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `hex` | `string` | yes | Lower-case hexadecimal encoding of the raw bytes received. |
+| `kind` | `string` | yes | Input event kind: key, detach, image_paste or paste. |
+| `quoted` | `string` | yes | Go-quoted representation of the raw bytes received. |
+| `release` | `boolean` | no | Whether the event is a key-release event for a matched shortcut. |
+| `text` | `string` | no | UTF-8 text of the raw bytes when valid UTF-8. |
+
+## `debug_start`
+
+Enabled host debug categories, expiry timestamp and record file for a session.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/debug_start.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `debug start`
+- **Inspect:** `simstim api schema debug_start`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `address` | `string` | yes | Stable session address in host/id form. |
+| `categories` | `array<string>` | yes | Host debug categories enabled. |
+| `file` | `string` | no | Path to the debug record file on the host. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Immutable session identifier. |
+| `session` | `string` | no | Human-readable session name. |
+| `until_at` | `string (date-time)` | no | UTC timestamp when session debugging turns off automatically. |
+
+## `debug_stop`
+
+Result of turning off session debugging on a host.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/debug_stop.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `debug stop`
+- **Inspect:** `simstim api schema debug_stop`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `address` | `string` | yes | Stable session address in host/id form. |
+| `file` | `string` | no | Path to the debug record file on the host. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Immutable session identifier. |
+| `session` | `string` | no | Human-readable session name. |
+| `stopped` | `boolean` | yes | Whether debugging was active and has now been stopped. |
+
+## `debug_save`
+
+Saved execution trace file path and size on the host.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/debug_save.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `debug save`
+- **Inspect:** `simstim api schema debug_save`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `address` | `string` | yes | Stable session address in host/id form. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Immutable session identifier. |
+| `path` | `string` | yes | Path to the saved execution trace file on the host. |
+| `session` | `string` | no | Human-readable session name. |
+| `size_bytes` | `integer` | yes | Size of the saved file in bytes. |
+
+## `debug_profile`
+
+Written CPU, heap or goroutine profile path and size on the host.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/debug_profile.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `debug profile`
+- **Inspect:** `simstim api schema debug_profile`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `address` | `string` | yes | Stable session address in host/id form. |
+| `duration_s` | `integer` | no | CPU profile duration in seconds. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Immutable session identifier. |
+| `kind` | `string` | yes | Profile kind: cpu, heap or goroutine. |
+| `path` | `string` | yes | Path to the profile file on the host. |
+| `session` | `string` | no | Human-readable session name. |
+| `size_bytes` | `integer` | yes | Size of the profile file in bytes. |
+
+## `debug_bundle`
+
+Written local debug archive path, contents, replacement counts and notes.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/debug_bundle.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `debug bundle`
+- **Inspect:** `simstim api schema debug_bundle`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `files` | `array<object>` | yes | Files included in the archive. |
+| `left_out` | `array<object>` | no | Files excluded from the archive. |
+| `notes` | `array<string>` | no | Host notes on items that could not be gathered. |
+| `over_github_limit` | `boolean` | no | Whether the archive exceeds GitHub's 25 MB attachment limit. |
+| `path` | `string` | yes | Path to the written .tar.gz debug bundle. |
+| `replaced` | `array<object>` | yes | Counts of private values replaced inside the archive. |
+| `size_bytes` | `integer` | yes | Archive size in bytes. |
 
 ## `host`
 
@@ -894,6 +1173,28 @@ One built-in agent definition from the agent table.
 | `support` | `string` | yes | Support tier: first-class, supported or best-effort. |
 | `title` | `string` | yes | Display name. |
 
+## `agent_install`
+
+Existing agent check or started detached installer session returned by agents install --json.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/agent_install.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `agents install`
+- **Inspect:** `simstim api schema agent_install`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `agent` | `string` | yes | Agent kind. |
+| `check` | `object` | no | Existing agent check details when already installed. |
+| `host` | `string` | yes | Saved host name. |
+| `installed` | `boolean` | yes | Whether the agent was already installed without running the installer. |
+| `reinstall` | `boolean` | no | Whether `--reinstall` was requested. |
+| `session` | `object` | no | Started installer session when started is true. |
+| `started` | `boolean` | yes | Whether an installer session was started. |
+| `title` | `string` | yes | Agent display title. |
+
 ## `keymap`
 
 One launcher command and its effective key bindings.
@@ -909,6 +1210,23 @@ One launcher command and its effective key bindings.
 | `v` | `const 1` | yes | Schema version number (1). |
 | `command` | `string` | yes | Launcher command name. |
 | `keys` | `array<string>` | yes | Effective key bindings (empty for palette-only commands). |
+
+## `config_path`
+
+Configuration directory and paths to config.toml and hosts.toml.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/config_path.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `config path`
+- **Inspect:** `simstim api schema config_path`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `config` | `string` | yes | Path to config.toml. |
+| `dir` | `string` | yes | Configuration directory path. |
+| `hosts` | `string` | yes | Path to hosts.toml. |
 
 ## `config_check`
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -35,15 +36,37 @@ var probeQueries = strings.Join([]string{
 }, "")
 
 type capability struct {
-	name, detail string
-	ok           bool
+	id, name, detail string
+	ok               bool
+}
+
+type terminalProbeReport struct {
+	terminal   string
+	xtversion  bool
+	advisories []string
+	term       string
+	colorterm  string
+	background string
+	caps       []capability
 }
 
 // terminalProbe asks the terminal what it supports. A signal ends its wait
 // for the answers.
 func terminalProbe(ctx context.Context) error {
+	return runTerminalProbe(ctx, false)
+}
+
+func runTerminalProbe(ctx context.Context, asJSON bool) error {
 	fd := int(os.Stdin.Fd())
-	if !term.IsTerminal(fd) || !term.IsTerminal(int(os.Stdout.Fd())) {
+	var ctrlW io.Writer = os.Stdout
+	if asJSON {
+		w, closeCtrl, err := openTTYControl()
+		if err != nil {
+			return &client.UserError{Msg: "the terminal check needs a terminal", Hint: "Run it in your terminal.", Code: "no_terminal", Kind: client.KindUsage}
+		}
+		defer closeCtrl()
+		ctrlW = w
+	} else if !term.IsTerminal(fd) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return &client.UserError{Msg: "the terminal check needs a terminal", Hint: "Run it in your terminal.", Code: "no_terminal", Kind: client.KindUsage}
 	}
 	if err := keyread.CheckStuck(os.Stdin); err != nil {
@@ -65,7 +88,11 @@ func terminalProbe(ctx context.Context) error {
 	}
 	// Opening a Windows console reader can flush queued replies. Own it
 	// before sending queries, and start reading only after raw mode is set.
-	_, _ = os.Stdout.WriteString(probeQueries)
+	if _, err := io.WriteString(ctrlW, probeQueries); err != nil {
+		done()
+		restore()
+		return fmt.Errorf("send terminal capability queries: %w", err)
+	}
 	reply := readUntilDA1(ctx, in, 2*time.Second)
 	done()
 	restore()
@@ -73,6 +100,22 @@ func terminalProbe(ctx context.Context) error {
 		return fmt.Errorf("check the terminal: %w", ctx.Err())
 	}
 
+	rep := parseTerminalProbeReply(reply)
+	if asJSON {
+		return printJSON(mapDoctorTerminalResult(rep))
+	}
+	fmt.Printf("What this terminal supports. %s passes all of it through to agents unchanged.\n\n", brand.DisplayName)
+	for _, c := range rep.caps {
+		mark := "✓"
+		if !c.ok {
+			mark = "✕"
+		}
+		fmt.Printf("  %s %-26s %s\n", mark, c.name, c.detail)
+	}
+	return nil
+}
+
+func parseTerminalProbeReply(reply []byte) terminalProbeReport {
 	r := string(reply)
 	mode := func(n int) (string, bool) {
 		m := regexp.MustCompile(fmt.Sprintf(`\x1b\[\?%d;(\d)\$y`, n)).FindStringSubmatch(r)
@@ -87,47 +130,57 @@ func terminalProbe(ctx context.Context) error {
 		}
 		return "not supported", false
 	}
-	var caps []capability
+	rep := terminalProbeReport{
+		term:      os.Getenv("TERM"),
+		colorterm: os.Getenv("COLORTERM"),
+	}
 	if m := regexp.MustCompile(`\x1bP>\|([^\x1b]*)\x1b\\`).FindStringSubmatch(r); m != nil {
+		rep.xtversion = true
+		rep.terminal = m[1]
 		if _, _, advs := supply.MatchXTVersion(m[1], client.ActiveAdvisories()); len(advs) > 0 {
-			caps = append(caps, capability{"terminal", client.CleanLine(m[1]) + " (known advisory: " + client.AdvisoryIDs(advs) + "; update your terminal)", false})
+			rep.advisories = make([]string, 0, len(advs))
+			for _, a := range advs {
+				if id := strings.TrimSpace(a.ID); id != "" {
+					rep.advisories = append(rep.advisories, id)
+				}
+			}
+			rep.caps = append(rep.caps, capability{"terminal", "terminal", client.CleanLine(m[1]) + " (known advisory: " + client.AdvisoryIDs(advs) + "; update your terminal)", false})
 		} else {
-			caps = append(caps, capability{"terminal", m[1], true})
+			rep.caps = append(rep.caps, capability{"terminal", "terminal", m[1], true})
 		}
 	} else {
-		caps = append(caps, capability{"terminal", os.Getenv("TERM_PROGRAM") + " (no XTVERSION answer)", true})
+		tp := os.Getenv("TERM_PROGRAM")
+		rep.terminal = tp
+		rep.caps = append(rep.caps, capability{"terminal", "terminal", tp + " (no XTVERSION answer)", true})
 	}
 	if regexp.MustCompile(`\x1b\[\?\d+u`).MatchString(r) {
-		caps = append(caps, capability{"kitty keyboard protocol", "supported: Shift+Enter and every key reach the agent", true})
+		rep.caps = append(rep.caps, capability{"kitty_keyboard", "kitty keyboard protocol", "supported: Shift+Enter and every key reach the agent", true})
 	} else {
-		caps = append(caps, capability{"kitty keyboard protocol", "not supported: agents fall back to legacy keys (Shift+Enter may act as Enter)", false})
+		rep.caps = append(rep.caps, capability{"kitty_keyboard", "kitty keyboard protocol", "not supported: agents fall back to legacy keys (Shift+Enter may act as Enter)", false})
 	}
 	for _, x := range []struct {
 		n    int
+		id   string
 		name string
-	}{{2026, "synchronized output"}, {2027, "grapheme clustering"}, {2031, "colour-scheme reports"}, {2004, "bracketed paste"}, {1004, "focus reports"}} {
+	}{
+		{2026, "synchronized_output", "synchronized output"},
+		{2027, "grapheme_clustering", "grapheme clustering"},
+		{2031, "colour_scheme_reports", "colour-scheme reports"},
+		{2004, "bracketed_paste", "bracketed paste"},
+		{1004, "focus_reports", "focus reports"},
+	} {
 		d, ok := mode(x.n)
-		caps = append(caps, capability{x.name, d, ok})
+		rep.caps = append(rep.caps, capability{x.id, x.name, d, ok})
 	}
-	bg := regexp.MustCompile(`\x1b\]11;rgb:([0-9a-fA-F/]+)`).FindStringSubmatch(r)
-	if bg != nil {
-		caps = append(caps, capability{"background colour", "rgb:" + bg[1], true})
+	if bg := regexp.MustCompile(`\x1b\]11;rgb:([0-9a-fA-F/]+)`).FindStringSubmatch(r); bg != nil {
+		rep.background = "rgb:" + bg[1]
+		rep.caps = append(rep.caps, capability{"background_colour", "background colour", rep.background, true})
 	} else {
-		caps = append(caps, capability{"background colour", "no answer (light or dark cannot be detected)", false})
+		rep.caps = append(rep.caps, capability{"background_colour", "background colour", "no answer (light or dark cannot be detected)", false})
 	}
-	ct := os.Getenv("COLORTERM")
-	caps = append(caps, capability{"truecolour", "COLORTERM=" + ct, ct == "truecolor" || ct == "24bit"})
-	caps = append(caps, capability{"TERM", os.Getenv("TERM"), os.Getenv("TERM") != ""})
-
-	fmt.Printf("What this terminal supports. %s passes all of it through to agents unchanged.\n\n", brand.DisplayName)
-	for _, c := range caps {
-		mark := "✓"
-		if !c.ok {
-			mark = "✕"
-		}
-		fmt.Printf("  %s %-26s %s\n", mark, c.name, c.detail)
-	}
-	return nil
+	rep.caps = append(rep.caps, capability{"truecolour", "truecolour", "COLORTERM=" + rep.colorterm, rep.colorterm == "truecolor" || rep.colorterm == "24bit"})
+	rep.caps = append(rep.caps, capability{"term", "TERM", rep.term, rep.term != ""})
+	return rep
 }
 
 // readUntilDA1 reads replies from the already-owned in until the DA1 answer,

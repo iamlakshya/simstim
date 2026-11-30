@@ -16,7 +16,7 @@ import (
 )
 
 func sshConfigCmd() *cobra.Command {
-	var remove, yes bool
+	var remove, yes, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "ssh-config",
 		Short: "Set up SSH for editors, scp, sftp and rsync into sessions",
@@ -24,18 +24,20 @@ func sshConfigCmd() *cobra.Command {
 			"sftp, rsync and plain ssh can connect to <session>.<host>." + brand.Name + " through this client.\n" +
 			"SSH ends in this client, so no SSH daemon runs in the session.",
 		Example: "  " + brand.Name + " ssh-config\n" +
+			"  " + brand.Name + " ssh-config --yes --json\n" +
 			"  " + brand.Name + " ssh-config --remove",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runSSHConfig(cmd, remove, yes)
+			return runSSHConfig(cmd, remove, yes, asJSON)
 		},
 	}
 	cmd.Flags().BoolVar(&remove, "remove", false, "remove the generated SSH files and the Include line")
 	addYes(cmd, &yes, "add the Include line to ~/.ssh/config without asking")
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
-func runSSHConfig(cmd *cobra.Command, remove, yes bool) error {
+func runSSHConfig(cmd *cobra.Command, remove, yes, asJSON bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return &client.UserError{
@@ -45,7 +47,7 @@ func runSSHConfig(cmd *cobra.Command, remove, yes bool) error {
 		}
 	}
 	if remove {
-		return removeSSHConfig(cmd, home)
+		return removeSSHConfig(cmd, home, asJSON)
 	}
 	if err := checkLocalOpenSSH(cmd.Context()); err != nil {
 		return err
@@ -60,13 +62,25 @@ func runSSHConfig(cmd *cobra.Command, remove, yes bool) error {
 	}
 	say(cmd, "Wrote %s and %s.\n", cfgPath, khPath)
 	say(cmd, "%s\n", sshserve.TrustNotice)
-	return maybeAddSSHInclude(cmd, home, cfgPath, yes)
+	added, present, err := maybeAddSSHInclude(cmd, home, cfgPath, yes)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		_, _, _, userCfg := sshserve.ConfigPaths(home)
+		return printJSON(mapSSHConfigWritten(cfgPath, khPath, userCfg, sshserve.IncludeLine(), added, present))
+	}
+	return nil
 }
 
-func removeSSHConfig(cmd *cobra.Command, home string) error {
+func removeSSHConfig(cmd *cobra.Command, home string, asJSON bool) error {
 	remInc, remDir, err := sshserve.Remove(home)
 	if err != nil {
 		return err
+	}
+	if asJSON {
+		_, cfgPath, khPath, userCfg := sshserve.ConfigPaths(home)
+		return printJSON(mapSSHConfigRemoved(cfgPath, khPath, userCfg, sshserve.IncludeLine(), remInc, remDir))
 	}
 	if !remInc && !remDir {
 		say(cmd, "Nothing to remove.\n")
@@ -80,30 +94,33 @@ func checkLocalOpenSSH(ctx context.Context) error {
 	return client.CheckLocalOpenSSH(ctx)
 }
 
-func maybeAddSSHInclude(cmd *cobra.Command, home, cfgPath string, yes bool) error {
+func maybeAddSSHInclude(cmd *cobra.Command, home, cfgPath string, yes bool) (added, present bool, err error) {
 	addInclude := yes
 	if !yes {
 		p := prompts(cmd)
 		ok, perr := p.confirm(qSSHConfig, fmt.Sprintf("Add %q to the top of ~/.ssh/config?", sshserve.IncludeLine()), "a yes to edit ~/.ssh/config")
 		if perr != nil {
-			return perr
+			return false, false, perr
 		}
 		addInclude = ok
 	}
 	if !addInclude {
-		say(cmd, "Left ~/.ssh/config unchanged. Add %q at its top, or run %s ssh-config --yes.\n", sshserve.IncludeLine(), brand.Name)
-		return nil
+		present = sshserve.IsConfigured(home)
+		if !present {
+			note(cmd, "ssh_include_skipped", fmt.Sprintf("Left ~/.ssh/config unchanged. Add %q at its top, or run %s ssh-config --yes.", sshserve.IncludeLine(), brand.Name))
+		}
+		return false, present, nil
 	}
 	changed, err := sshserve.EnsureInclude(home)
 	if err != nil {
-		return err
+		return false, false, err
 	}
 	if changed {
 		say(cmd, "Added %s to ~/.ssh/config.\n", sshserve.IncludeLine())
 	} else {
 		say(cmd, "~/.ssh/config already includes %s.\n", cfgPath)
 	}
-	return nil
+	return changed, true, nil
 }
 
 // proxyBinary is the client that ProxyCommand runs: brand.Name when the copy

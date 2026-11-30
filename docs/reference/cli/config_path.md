@@ -7,14 +7,21 @@ title: "simstim config path"
 Print where the configuration lives.
 
 ```text
-simstim config path
+simstim config path [flags]
 ```
 
 ## Examples
 
 ```sh
 simstim config path
+simstim config path --json
 ```
+
+## Flags
+
+| Flag | What it does |
+| --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 

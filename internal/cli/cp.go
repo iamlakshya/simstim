@@ -15,7 +15,7 @@ import (
 )
 
 func cpCmd() *cobra.Command {
-	var force, allowFlagged, recursive bool
+	var force, allowFlagged, recursive, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "cp <source> <destination>",
 		Short: "Copy files or folders into or out of a session over SFTP",
@@ -27,80 +27,84 @@ func cpCmd() *cobra.Command {
 			"inside os.Root without following symbolic links, and files that can run code are flagged for review.",
 		Example: "  " + brand.Name + " cp my-vps/auth-fix:notes.md .\n" +
 			"  " + brand.Name + " cp my-vps/auth-fix:~/notes.md .\n" +
-			"  " + brand.Name + " cp ./data.csv my-vps/auth-fix:data.csv",
+			"  " + brand.Name + " cp ./data.csv my-vps/auth-fix:data.csv\n" +
+			"  " + brand.Name + " cp my-vps/auth-fix:notes.md . --json",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			srcHost, srcSess, srcPath, srcRemote := parseCPSpec(args[0])
-			dstHost, dstSess, dstPath, dstRemote := parseCPSpec(args[1])
-			if srcRemote == dstRemote {
-				return &client.UserError{
-					Msg:  "one side of cp must be <host>/<session>:<path> and the other a local path",
-					Hint: brand.Name + " cp my-vps/auth-fix:notes.md .",
-					Code: "bad_address",
-					Kind: client.KindUsage,
-				}
-			}
-			settings := client.LoadSettings()
-			maxBytes, _, err := client.CheckCPMax(settings.Sandbox.CPMax)
-			if err != nil {
-				return err
-			}
-			p := prompts(cmd)
-			confirm := func(res review.Result) (bool, error) {
-				if !p.on {
-					return false, nil
-				}
-				fmt.Fprintf(os.Stderr, "Flagged files: %s\n", client.CleanLine(res.Summary()))
-				return p.yesNo("Copy the listed files that can run code or contain hidden text?", false)
-			}
-			opt := client.CopyOptions{
-				Force:          force,
-				AllowFlagged:   allowFlagged,
-				MaxBytes:       maxBytes,
-				ConfirmFlagged: confirm,
-			}
-			if srcRemote {
-				return runCP(cmd, srcHost+"/"+srcSess, func(ctx context.Context, h client.Host, s *client.Session) error {
-					var err error
-					if opt.MaxBytes, err = cpMaxFor(h, opt.MaxBytes); err != nil {
-						return err
-					}
-					sc, closer, err := client.OpenSessionSFTP(ctx, h, s)
-					if err != nil {
-						return err
-					}
-					defer closer.Close()
-					res, err := client.CopyFromSFTP(sc, srcPath, args[1], sessionCopyOptions(opt, s))
-					if err != nil {
-						return err
-					}
-					reportCP(cmd, "Copied", res, fmt.Sprintf("from %s on %s", client.CleanLine(s.Name), h.Name))
-					return nil
-				})
-			}
-			return runCP(cmd, dstHost+"/"+dstSess, func(ctx context.Context, h client.Host, s *client.Session) error {
-				var err error
-				if opt.MaxBytes, err = cpMaxFor(h, opt.MaxBytes); err != nil {
-					return err
-				}
-				sc, closer, err := client.OpenSessionSFTP(ctx, h, s)
-				if err != nil {
-					return err
-				}
-				defer closer.Close()
-				res, err := client.CopyToSFTP(sc, args[0], dstPath, sessionCopyOptions(opt, s))
-				if err != nil {
-					return err
-				}
-				reportCP(cmd, "Copied", res, fmt.Sprintf("to %s on %s", client.CleanLine(s.Name), h.Name))
-				return nil
-			})
+			return executeCP(cmd, args, force, allowFlagged, asJSON)
 		},
 	}
 	addForceShort(cmd, &force, "replace existing files at the destination")
 	cmd.Flags().BoolVarP(&recursive, "recursive", "r", false, "copy folders recursively (already the default)")
 	cmd.Flags().BoolVar(&allowFlagged, "allow-flagged", false, "copy files that can run code or contain hidden text without asking")
+	addJSON(cmd, &asJSON)
 	return cmd
+}
+
+func executeCP(cmd *cobra.Command, args []string, force, allowFlagged, asJSON bool) error {
+	srcHost, srcSess, srcPath, srcRemote := parseCPSpec(args[0])
+	dstHost, dstSess, dstPath, dstRemote := parseCPSpec(args[1])
+	if srcRemote == dstRemote {
+		return &client.UserError{
+			Msg:  "one side of cp must be <host>/<session>:<path> and the other a local path",
+			Hint: brand.Name + " cp my-vps/auth-fix:notes.md .",
+			Code: "bad_address",
+			Kind: client.KindUsage,
+		}
+	}
+	settings := client.LoadSettings()
+	maxBytes, _, err := client.CheckCPMax(settings.Sandbox.CPMax)
+	if err != nil {
+		return err
+	}
+	p := prompts(cmd)
+	opt := client.CopyOptions{
+		Force:        force,
+		AllowFlagged: allowFlagged,
+		MaxBytes:     maxBytes,
+		ConfirmFlagged: func(res review.Result) (bool, error) {
+			if !p.on {
+				return false, nil
+			}
+			fmt.Fprintf(os.Stderr, "Flagged files: %s\n", client.CleanLine(res.Summary()))
+			return p.yesNo("Copy the listed files that can run code or contain hidden text?", false)
+		},
+	}
+	if srcRemote {
+		return runCPDirection(cmd, srcHost+"/"+srcSess, "from_session", args[0], args[1], srcPath, opt, asJSON)
+	}
+	return runCPDirection(cmd, dstHost+"/"+dstSess, "to_session", args[0], args[1], dstPath, opt, asJSON)
+}
+
+func runCPDirection(cmd *cobra.Command, target, direction, srcArg, dstArg, remotePath string, opt client.CopyOptions, asJSON bool) error {
+	return runCP(cmd, target, func(ctx context.Context, h client.Host, s *client.Session) error {
+		var err error
+		if opt.MaxBytes, err = cpMaxFor(h, opt.MaxBytes); err != nil {
+			return err
+		}
+		sc, closer, err := client.OpenSessionSFTP(ctx, h, s)
+		if err != nil {
+			return err
+		}
+		defer closer.Close()
+		sopt := sessionCopyOptions(opt, s)
+		var res client.CopyResult
+		wherePrefix := "to"
+		if direction == "from_session" {
+			wherePrefix = "from"
+			res, err = client.CopyFromSFTP(sc, remotePath, dstArg, sopt)
+		} else {
+			res, err = client.CopyToSFTP(sc, srcArg, remotePath, sopt)
+		}
+		if err != nil {
+			return err
+		}
+		if asJSON {
+			return printJSON(mapCopyResult(direction, h.Name, *s, srcArg, dstArg, res))
+		}
+		reportCP(cmd, "Copied", res, fmt.Sprintf("%s %s on %s", wherePrefix, client.CleanLine(s.Name), h.Name))
+		return nil
+	})
 }
 
 // cpMaxFor returns the cp cap for h: the host's own sandbox size when one is

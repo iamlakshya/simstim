@@ -48,15 +48,23 @@ func configCmd() *cobra.Command {
 		},
 	}
 	addJSON(keymap, &asJSON)
-	cmd.AddCommand(configCheckCmd(), keymap, &cobra.Command{
+	var pathJSON bool
+	pathCmd := &cobra.Command{
 		Use:     "path",
 		Short:   "Print where the configuration lives",
-		Example: "  " + brand.Name + " config path",
+		Example: "  " + brand.Name + " config path\n  " + brand.Name + " config path --json",
 		Args:    cobra.NoArgs,
-		Run: func(*cobra.Command, []string) {
-			fmt.Println(filepath.Join(client.ConfigDir(), "config.toml"))
-			fmt.Println(filepath.Join(client.ConfigDir(), "hosts.toml"))
+		RunE: func(*cobra.Command, []string) error {
+			dir := client.ConfigDir()
+			if pathJSON {
+				return printJSON(mapConfigPathResult(dir))
+			}
+			fmt.Println(filepath.Join(dir, "config.toml"))
+			fmt.Println(filepath.Join(dir, "hosts.toml"))
+			return nil
 		},
-	})
+	}
+	addJSON(pathCmd, &pathJSON)
+	cmd.AddCommand(configCheckCmd(), keymap, pathCmd)
 	return cmd
 }

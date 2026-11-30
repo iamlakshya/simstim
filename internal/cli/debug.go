@@ -145,13 +145,15 @@ func debugCmd() *cobra.Command {
 func debugStartCmd() *cobra.Command {
 	var d time.Duration
 	var only []string
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "start <host>/<session>",
 		Short: "Turn on the debug of a running session, for 30 minutes or --for",
 		Long: "The session's process on the host records the host's categories, attach, memory and runtime,\n" +
 			"for every attached client, until debug stop or the time limit. A second debug start sets a new end.",
 		Example: "  " + brand.Name + " debug start my-vps/auth-fix\n" +
-			"  " + brand.Name + " debug start my-vps/auth-fix --for 8h --only memory",
+			"  " + brand.Name + " debug start my-vps/auth-fix --for 8h --only memory\n" +
+			"  " + brand.Name + " debug start my-vps/auth-fix --json",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if d < time.Second || d > api.DebugForMax {
@@ -165,6 +167,9 @@ func debugStartCmd() *cobra.Command {
 				st, err := conn.DebugStart(ctx, s.ID, cats, d)
 				if err != nil {
 					return err
+				}
+				if asJSON {
+					return printJSON(mapDebugStartResult(h.Name, *s, st))
 				}
 				until := "the end of its time"
 				if st.Until != nil {
@@ -180,6 +185,7 @@ func debugStartCmd() *cobra.Command {
 	addFor(cmd, &d, api.DebugFor, "how long debug stays on, up to 24h")
 	cmd.Flags().StringSliceVar(&only, "only", nil, "record only these host `categories`: attach, memory or runtime (default: all three)")
 	_ = cmd.RegisterFlagCompletionFunc("only", completeCats(diag.HostCats))
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
@@ -212,17 +218,21 @@ func clockTime(t time.Time) string {
 }
 
 func debugStopCmd() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:     "stop <host>/<session>",
 		Short:   "Turn off the debug of a session at once",
 		Long:    "Turns off the debug of a session at once, and the host side of each traced attach.",
-		Example: "  " + brand.Name + " debug stop my-vps/auth-fix",
+		Example: "  " + brand.Name + " debug stop my-vps/auth-fix\n  " + brand.Name + " debug stop my-vps/auth-fix --json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
 				st, err := conn.DebugStop(ctx, s.ID)
 				if err != nil {
 					return err
+				}
+				if asJSON {
+					return printJSON(mapDebugStopResult(h.Name, *s, st))
 				}
 				if !st.Stopped {
 					fmt.Fprintf(os.Stderr, "Debug was not on for %s on %s.\n", shown(nameOf(*s)), shown(h.Name))
@@ -233,15 +243,18 @@ func debugStopCmd() *cobra.Command {
 			})
 		},
 	}
+	addJSON(cmd, &asJSON)
+	return cmd
 }
 
 func debugSaveCmd() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "save <host>/<session>",
 		Short: "Save the session's recent debug record, just after a lag",
 		Long: "While the session's runtime category is on, the session's process on the host keeps the newest\n" +
 			"10 s or so of Go's execution trace. This saves that window to a file on the host, for go tool trace.",
-		Example: "  " + brand.Name + " debug save my-vps/auth-fix",
+		Example: "  " + brand.Name + " debug save my-vps/auth-fix\n  " + brand.Name + " debug save my-vps/auth-fix --json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
@@ -249,20 +262,26 @@ func debugSaveCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if asJSON {
+					return printJSON(mapDebugSaveResult(h.Name, *s, f))
+				}
 				fmt.Fprintf(os.Stderr, "Saved the recent debug record of %s: %s on %s (%s).\n", shown(nameOf(*s)), shown(f.Path), shown(h.Name), sizeText(f.Size))
 				return nil
 			})
 		},
 	}
+	addJSON(cmd, &asJSON)
+	return cmd
 }
 
 func debugProfileCmd() *cobra.Command {
 	var d time.Duration
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "profile <host>/<session> cpu|heap|goroutine",
 		Short: "Write a profile of the session's process, for go tool pprof",
 		Example: "  " + brand.Name + " debug profile my-vps/auth-fix cpu --for 1m\n" +
-			"  " + brand.Name + " debug profile my-vps/auth-fix heap",
+			"  " + brand.Name + " debug profile my-vps/auth-fix heap --json",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kind := args[1]
@@ -282,7 +301,9 @@ func debugProfileCmd() *cobra.Command {
 				wait := 30 * time.Second
 				if kind == diag.ProfileCPU {
 					wait += d
-					defer countDown("Profiling the CPU of "+shown(nameOf(*s)), d)()
+					if !asJSON {
+						defer countDown("Profiling the CPU of "+shown(nameOf(*s)), d)()
+					}
 				}
 				// A CPU profile may take longer than the connection's own time.
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
@@ -291,12 +312,16 @@ func debugProfileCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if asJSON {
+					return printJSON(mapDebugProfileResult(h.Name, *s, kind, d, f))
+				}
 				fmt.Fprintf(os.Stderr, "Wrote a %s profile of %s: %s on %s (%s).\n", kind, shown(nameOf(*s)), shown(f.Path), shown(h.Name), sizeText(f.Size))
 				return nil
 			})
 		},
 	}
 	addFor(cmd, &d, diag.ProfileDefault, "cpu only: how long the profile runs, up to 5m")
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 

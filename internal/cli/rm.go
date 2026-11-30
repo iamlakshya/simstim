@@ -17,7 +17,7 @@ import (
 // its old name, which never asks.
 
 func rmCmd() *cobra.Command {
-	var yes bool
+	var yes, asJSON bool
 	cmd := &cobra.Command{
 		Use:     "rm [<host>/<session>|-]",
 		Aliases: []string{"delete"},
@@ -28,6 +28,7 @@ func rmCmd() *cobra.Command {
 			"out when no other host has a session of that name.",
 		Example: "  " + brand.Name + " rm my-vps/auth-fix\n" +
 			"  " + brand.Name + " rm my-vps/auth-fix -y   # no question, as in a script\n" +
+			"  " + brand.Name + " rm my-vps/auth-fix -y --json\n" +
 			"  " + brand.Name + " rm auth-fix             # the host is found when the name is unique\n" +
 			"  " + brand.Name + " rm                      # pick one from a list",
 		Args: cobra.MaximumNArgs(1),
@@ -42,6 +43,7 @@ func rmCmd() *cobra.Command {
 		},
 	}
 	addYes(cmd, &yes, "delete the session without asking")
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
@@ -106,6 +108,9 @@ func removeSession(cmd *cobra.Command, a address, yes bool) error {
 			_ = client.ForgetFolderSessionsByID(f.host.Name, cs.ID)
 			stopSessionSync(dctx, f.host.Name, cs.ID)
 		}
+		if jsonOn(cmd) {
+			return printJSON(mapRemoveResult(f.host.Name, *f.s, res))
+		}
 		if len(res.Sessions) > 1 {
 			say(cmd, "Deleted sandbox %s (%s) on %s and %d other session(s):\n", shown(f.s.Name), shown(f.s.ID), shown(f.host.Name), len(res.Sessions)-1)
 			for _, cs := range res.Sessions[1:] {
@@ -129,7 +134,7 @@ func removeSession(cmd *cobra.Command, a address, yes bool) error {
 // whether it asked. With input off, rm deletes and warns until the end of
 // its old form, then needs -y (question C-10). The answer no cancels.
 func confirmDelete(cmd *cobra.Command, p *prompter, f found) (bool, error) {
-	if !p.on && oldRmWithoutYes != nil {
+	if !p.on && !jsonOn(cmd) && oldRmWithoutYes != nil {
 		warnOld(cmd, oldRmWithoutYes)
 		return false, nil
 	}

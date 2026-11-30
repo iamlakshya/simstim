@@ -18,6 +18,7 @@ Copies a file or folder between this machine and a session's workspace over SFTP
 simstim cp my-vps/auth-fix:notes.md .
 simstim cp my-vps/auth-fix:~/notes.md .
 simstim cp ./data.csv my-vps/auth-fix:data.csv
+simstim cp my-vps/auth-fix:notes.md . --json
 ```
 
 ## Flags
@@ -26,6 +27,7 @@ simstim cp ./data.csv my-vps/auth-fix:data.csv
 | --- | --- |
 | `--allow-flagged` | copy files that can run code or contain hidden text without asking |
 | `-f`, `--force` | replace existing files at the destination |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `-r`, `--recursive` | copy folders recursively (already the default) |
 
 ## Flags from the parent command

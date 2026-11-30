@@ -19,6 +19,7 @@ Stops the session's agent and removes the session from the host. The session's f
 ```sh
 simstim rm my-vps/auth-fix
 simstim rm my-vps/auth-fix -y   # no question, as in a script
+simstim rm my-vps/auth-fix -y --json
 simstim rm auth-fix             # the host is found when the name is unique
 simstim rm                      # pick one from a list
 ```
@@ -27,6 +28,7 @@ simstim rm                      # pick one from a list
 
 | Flag | What it does |
 | --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `-y`, `--yes` | delete the session without asking |
 
 ## Flags from the parent command

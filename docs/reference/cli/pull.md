@@ -22,6 +22,7 @@ simstim pull my-vps/auth-fix --include-dirty --apply
 simstim pull my-vps/auth-fix --include-dirty --into simstim/auth-fix
 simstim pull my-vps/auth-fix --conversation
 simstim pull my-vps/auth-fix --repo api
+simstim pull my-vps/auth-fix --apply --json
 ```
 
 ## Flags
@@ -34,6 +35,7 @@ simstim pull my-vps/auth-fix --repo api
 | `--force` | move the local branch even when the fetch is not a fast-forward |
 | `--include-dirty` | include uncommitted and untracked files as a snapshot commit on top of the session's HEAD |
 | `--into <string>` | the local branch to fetch into (default: the session's branch name) |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--repo <string>` | the repository base name to pull when the session holds more than one |
 
 ## Flags from the parent command

@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/review"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func validateRunContinueFlags(a agents.Agent, wallLevel string) error {
@@ -192,16 +193,21 @@ func checkPullConversationEligible(h client.Host, conn *client.Conn, s *client.S
 // conversation files and, depending on mode/Explicit, asks or pulls them back
 // into the laptop's agent conversation folder (decision 0067).
 func offerPullConversation(ctx context.Context, cmd *cobra.Command, h client.Host, conn *client.Conn, s *client.Session, localDir string, opt pullConversationOpts) error {
+	_, err := pullConversationForJSON(ctx, cmd, h, conn, s, localDir, opt)
+	return err
+}
+
+func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.Host, conn *client.Conn, s *client.Session, localDir string, opt pullConversationOpts) (*schema.PullConversationResult, error) {
 	agent, eligible, err := checkPullConversationEligible(h, conn, s, opt)
 	if err != nil || !eligible {
-		return err
+		return nil, err
 	}
 
 	if localDir == "" {
 		var err error
 		localDir, err = os.Getwd()
 		if err != nil {
-			return fmt.Errorf("read current folder: %w", err)
+			return nil, fmt.Errorf("read current folder: %w", err)
 		}
 	}
 
@@ -212,7 +218,7 @@ func offerPullConversation(ctx context.Context, cmd *cobra.Command, h client.Hos
 		sc, closer, oerr := client.OpenSessionSFTPForRead(octx, h, s)
 		ocancel()
 		if oerr != nil {
-			return handleConvProbeError(cmd, h, s, opt, oerr)
+			return nil, handleConvProbeError(cmd, h, s, opt, oerr)
 		}
 		defer closer.Close()
 		sharedSC = sc
@@ -220,34 +226,46 @@ func offerPullConversation(ctx context.Context, cmd *cobra.Command, h client.Hos
 
 	probe, err := runConvProbe(ctx, sharedSC, h, s, localDir)
 	if err != nil {
-		return handleConvProbeError(cmd, h, s, opt, err)
+		return nil, handleConvProbeError(cmd, h, s, opt, err)
 	}
 	if probe.TotalFiles == 0 {
 		if opt.Explicit {
 			sayConv(cmd, "No %s conversation files found in %s on %s.\n", agent.Kind, shownShort(nameOf(*s)), shownShort(h.Name))
+			return &schema.PullConversationResult{
+				Agent:  agent.Kind,
+				Target: probe.LocalTarget,
+				Found:  false,
+			}, nil
 		}
-		return nil
+		return nil, nil
 	}
 	if probe.NewFiles == 0 && !opt.Force {
 		if opt.Explicit {
 			sayConv(cmd, "Local %s conversation is already up to date with %s on %s.\n", agent.Kind, shownShort(nameOf(*s)), shownShort(h.Name))
+			return &schema.PullConversationResult{
+				Agent:     agent.Kind,
+				Target:    probe.LocalTarget,
+				Unchanged: probe.TotalFiles,
+				UpToDate:  true,
+				Found:     true,
+			}, nil
 		}
-		return nil
+		return nil, nil
 	}
 
 	p := prompts(cmd)
 	proceed, err := confirmOfferPullConversation(cmd, p, h, s, agent, probe, opt)
 	if err != nil || !proceed {
-		return err
+		return nil, err
 	}
 
 	settings := client.LoadSettings()
 	maxBytes, _, err := client.CheckCPMax(settings.Sandbox.CPMax)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if maxBytes, err = cpMaxFor(h, maxBytes); err != nil {
-		return err
+		return nil, err
 	}
 	secrets := fetchPullReviewSecrets(ctx, settings, s)
 	defer clear(secrets)
@@ -268,10 +286,11 @@ func offerPullConversation(ctx context.Context, cmd *cobra.Command, h client.Hos
 	}
 	res, err := runConvPull(ctx, sharedSC, h, s, localDir, pullOpt)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	reportPullConversationResult(cmd, h, s, agent, opt, res)
-	return nil
+	upToDate := res.Files == 0 && len(res.Diverged) == 0 && len(res.Skipped) == 0
+	return mapPullConversationResult(res, true, upToDate), nil
 }
 
 func runConvProbe(ctx context.Context, sharedSC *sftp.Client, h client.Host, s *client.Session, localDir string) (client.ConversationProbe, error) {
@@ -305,7 +324,7 @@ func handleConvProbeError(cmd *cobra.Command, h client.Host, s *client.Session, 
 	if ignorableConvProbeError(err) {
 		return nil
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Could not check %s on %s for conversation files: %s\n",
+	sayConv(cmd, "Could not check %s on %s for conversation files: %s\n",
 		shownShort(nameOf(*s)), shownShort(h.Name), client.CleanLine(err.Error()))
 	return nil
 }

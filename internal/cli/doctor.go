@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 
@@ -83,23 +85,30 @@ func doctorCmd() *cobra.Command {
 	addYes(cmd, &yes, "with --fix, apply every fix without asking")
 	cmd.Flags().StringVar(&format, "format", doctorFormatText, "output format: text or markdown (redacted block ready to paste into a bug report)")
 	addHostFlag(cmd, &hostName, "include this host's doctor report (with --format markdown)")
-	cmd.AddCommand(&cobra.Command{
+	var termJSON bool
+	termCmd := &cobra.Command{
 		Use:     "terminal",
 		Short:   "Ask this terminal what it supports: keys, colours and more",
-		Example: "  " + brand.Name + " doctor terminal",
+		Example: "  " + brand.Name + " doctor terminal\n  " + brand.Name + " doctor terminal --json",
 		Args:    cobra.NoArgs,
-		RunE:    func(cmd *cobra.Command, _ []string) error { return terminalProbe(cmd.Context()) },
-	})
-	cmd.AddCommand(&cobra.Command{
+		RunE:    func(cmd *cobra.Command, _ []string) error { return runTerminalProbe(cmd.Context(), termJSON) },
+	}
+	addJSON(termCmd, &termJSON)
+	cmd.AddCommand(termCmd)
+
+	var keysJSON bool
+	keysCmd := &cobra.Command{
 		Use:   "keys",
 		Short: "Show each key as the terminal sends it, and the client's own keys",
 		Long: "Turns on the kitty keyboard protocol, then prints each key press as bytes.\n" +
 			"To check the path to a host, start a session that runs the same tester there:\n" +
 			"  " + brand.Name + " new <host> -- " + brand.HostBinary + " keytest",
-		Example: "  " + brand.Name + " doctor keys",
+		Example: "  " + brand.Name + " doctor keys\n  " + brand.Name + " doctor keys --json",
 		Args:    cobra.NoArgs,
-		RunE:    func(cmd *cobra.Command, _ []string) error { return keyTester(cmd.Context()) },
-	})
+		RunE:    func(cmd *cobra.Command, _ []string) error { return runKeyTester(cmd.Context(), keysJSON) },
+	}
+	addJSON(keysCmd, &keysJSON)
+	cmd.AddCommand(keysCmd)
 	return cmd
 }
 
@@ -107,8 +116,20 @@ func doctorCmd() *cobra.Command {
 // until ctx ends: a signal ends its wait for a key, whether or not the read
 // can be cancelled, and its defers put the terminal back.
 func keyTester(ctx context.Context) error {
+	return runKeyTester(ctx, false)
+}
+
+func runKeyTester(ctx context.Context, asJSON bool) error {
 	fd := int(os.Stdin.Fd())
-	if !term.IsTerminal(fd) {
+	var ctrlW io.Writer = os.Stdout
+	if asJSON {
+		w, closeCtrl, err := openTTYControl()
+		if err != nil {
+			return &client.UserError{Msg: "the key tester needs a terminal", Hint: "Run it from a terminal.", Code: "no_terminal", Kind: client.KindUsage}
+		}
+		defer closeCtrl()
+		ctrlW = w
+	} else if !term.IsTerminal(fd) {
 		return &client.UserError{Msg: "the key tester needs a terminal", Hint: "Run it from a terminal.", Code: "no_terminal", Kind: client.KindUsage}
 	}
 	s := client.LoadSettings()
@@ -130,6 +151,8 @@ func keyTester(ctx context.Context) error {
 	// A Windows reader can change console modes in its factory. Restore the
 	// state from before that factory, after the reader's own cleanup.
 	defer func() { _ = term.Restore(fd, original) }()
+	stopSIGPIPE := ignoreSIGPIPE()
+	defer stopSIGPIPE()
 	in, done, err := inputOf(os.Stdin)
 	if err != nil {
 		return err
@@ -139,42 +162,83 @@ func keyTester(ctx context.Context) error {
 		return fmt.Errorf("put the terminal in raw mode: %w", err)
 	}
 	// Kitty keyboard flags 1|2|4|8|16: report everything, with event types.
-	fmt.Print("\x1b[>31u\x1b[?2004h")
-	defer fmt.Print("\x1b[<u\x1b[?2004l")
+	cleanupTTY, err := enableKeyTesterTTY(ctrlW)
+	if err != nil {
+		done()
+		return fmt.Errorf("enable key tester terminal modes: %w", err)
+	}
+	defer cleanupTTY()
 	defer done()
-	fmt.Printf("Press keys. %s owns %s (detach) and %s (image paste). Press q twice to quit.\r\n\r\n", brand.DisplayName, dk, pk)
+	if !asJSON {
+		fmt.Printf("Press keys. %s owns %s (detach) and %s (image paste). Press q twice to quit.\r\n\r\n", brand.DisplayName, dk, pk)
+	}
 	sctx, cancel := stopping(ctx)
 	defer cancel()
 	f := keys.New(dk, pk)
 	qs := 0
+	var writeErr error
 	err = keys.ReadUntil(sctx, in, func(b []byte) bool {
 		for _, p := range f.Feed(b) {
-			label := ""
-			switch p.Kind {
-			case keys.Match:
-				label = []string{"  ← detach key", "  ← image paste key"}[p.Index]
-				if p.Release {
-					label += " (release)"
-				}
-			case keys.Paste:
-				label = "  ← a paste"
-			default:
-				// Bytes that pass through get no label.
+			if err := emitKeyPiece(os.Stdout, p, asJSON); err != nil {
+				writeErr = err
+				return false
 			}
-			fmt.Printf("%s%s\r\n", strconv.Quote(string(p.Raw)), label)
-			if string(p.Raw) == "q" || string(p.Raw) == "\x1b[113u" {
-				qs++
-				if qs >= 2 {
-					return false
-				}
-			} else if p.Kind != keys.Match || !p.Release {
-				qs = 0
+			if isKeyTesterQuit(p, &qs) {
+				return false
 			}
 		}
 		return true
 	})
+	if writeErr != nil {
+		return writeErr
+	}
 	if err != nil {
 		return fmt.Errorf("read the keys: %w", err)
 	}
+	return nil
+}
+
+func enableKeyTesterTTY(w io.Writer) (func(), error) {
+	if _, err := io.WriteString(w, "\x1b[>31u\x1b[?2004h"); err != nil {
+		return nil, fmt.Errorf("write key tester mode sequence: %w", err)
+	}
+	return func() { _, _ = io.WriteString(w, "\x1b[<u\x1b[?2004l") }, nil
+}
+
+func isKeyTesterQuit(p keys.Piece, qs *int) bool {
+	if string(p.Raw) == "q" || string(p.Raw) == "\x1b[113u" {
+		*qs++
+		return *qs >= 2
+	}
+	if p.Kind != keys.Match || !p.Release {
+		*qs = 0
+	}
+	return false
+}
+
+func emitKeyPiece(w io.Writer, p keys.Piece, asJSON bool) error {
+	if asJSON {
+		line, err := json.Marshal(mapDoctorKeyEvent(p))
+		if err != nil {
+			return fmt.Errorf("encode key event JSON: %w", err)
+		}
+		if _, err := fmt.Fprintf(w, "%s\n", jsonSafe(line)); err != nil {
+			return fmt.Errorf("write key event JSON: %w", err)
+		}
+		return nil
+	}
+	label := ""
+	switch p.Kind {
+	case keys.Match:
+		label = []string{"  ← detach key", "  ← image paste key"}[p.Index]
+		if p.Release {
+			label += " (release)"
+		}
+	case keys.Paste:
+		label = "  ← a paste"
+	case keys.Pass:
+		// Bytes that pass through get no label.
+	}
+	_, _ = fmt.Fprintf(w, "%s%s\r\n", strconv.Quote(string(p.Raw)), label)
 	return nil
 }

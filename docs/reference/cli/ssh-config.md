@@ -16,6 +16,7 @@ Writes ~/.ssh/simstim/config and ~/.ssh/simstim/known_hosts so that VS Code, Cur
 
 ```sh
 simstim ssh-config
+simstim ssh-config --yes --json
 simstim ssh-config --remove
 ```
 
@@ -23,6 +24,7 @@ simstim ssh-config --remove
 
 | Flag | What it does |
 | --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--remove` | remove the generated SSH files and the Include line |
 | `-y`, `--yes` | add the Include line to ~/.ssh/config without asking |
 

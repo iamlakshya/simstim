@@ -7,7 +7,7 @@ title: "simstim debug stop"
 Turn off the debug of a session at once.
 
 ```text
-simstim debug stop <host>/<session>
+simstim debug stop <host>/<session> [flags]
 ```
 
 Turns off the debug of a session at once, and the host side of each traced attach.
@@ -16,7 +16,14 @@ Turns off the debug of a session at once, and the host side of each traced attac
 
 ```sh
 simstim debug stop my-vps/auth-fix
+simstim debug stop my-vps/auth-fix --json
 ```
+
+## Flags
+
+| Flag | What it does |
+| --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 

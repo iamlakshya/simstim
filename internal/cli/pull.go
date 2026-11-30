@@ -14,11 +14,12 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/review"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func pullCmd() *cobra.Command {
 	var into, repo string
-	var force, allowFlagged, includeDirty, apply, conversation bool
+	var force, allowFlagged, includeDirty, apply, conversation, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "pull <host>/<session>",
 		Short: "Bring a session's branch into the git repository you are in",
@@ -30,8 +31,15 @@ func pullCmd() *cobra.Command {
 			"to bring the session's agent conversation back without asking (interactively, pull offers when\n" +
 			"the session has new conversation files for this folder). Alone, --conversation brings back only\n" +
 			"the conversation; combine it with --into, --repo, --include-dirty or --apply to pull both.",
-		Example: "  " + brand.Name + " pull my-vps/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --into review/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --apply\n  " + brand.Name + " pull my-vps/auth-fix --include-dirty --apply\n  " + brand.Name + " pull my-vps/auth-fix --include-dirty --into " + brand.Name + "/auth-fix\n  " + brand.Name + " pull my-vps/auth-fix --conversation\n  " + brand.Name + " pull my-vps/auth-fix --repo api",
-		Args:    cobra.ExactArgs(1),
+		Example: "  " + brand.Name + " pull my-vps/auth-fix\n" +
+			"  " + brand.Name + " pull my-vps/auth-fix --into review/auth-fix\n" +
+			"  " + brand.Name + " pull my-vps/auth-fix --apply\n" +
+			"  " + brand.Name + " pull my-vps/auth-fix --include-dirty --apply\n" +
+			"  " + brand.Name + " pull my-vps/auth-fix --include-dirty --into " + brand.Name + "/auth-fix\n" +
+			"  " + brand.Name + " pull my-vps/auth-fix --conversation\n" +
+			"  " + brand.Name + " pull my-vps/auth-fix --repo api\n" +
+			"  " + brand.Name + " pull my-vps/auth-fix --apply --json",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkPullFlags(into, force, apply); err != nil {
 				return err
@@ -42,10 +50,36 @@ func pullCmd() *cobra.Command {
 				return &client.UserError{Msg: "this folder is not in a git repository", Hint: "Run pull again in your clone of the repository.", Code: "not_a_repo"}
 			}
 			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+				var gitRes *client.PullBundleResult
 				if wantGit {
-					if err := pullGitFromSession(cmd, ctx, h, conn, s, into, repo, force, allowFlagged, includeDirty, apply); err != nil {
+					var err error
+					gitRes, err = pullGitFromSession(cmd, ctx, h, conn, s, into, repo, force, allowFlagged, includeDirty, apply)
+					if err != nil {
 						return err
 					}
+				}
+				if asJSON {
+					var convRes *schema.PullConversationResult
+					if conversation {
+						var err error
+						convRes, err = pullConversationForJSON(ctx, cmd, h, conn, s, "", pullConversationOpts{
+							Mode:         api.PullModeAsk,
+							Explicit:     true,
+							Force:        force,
+							AllowFlagged: allowFlagged,
+						})
+						if err != nil {
+							return err
+						}
+					}
+					mode := "branch"
+					switch {
+					case !wantGit:
+						mode = "conversation"
+					case apply:
+						mode = "apply"
+					}
+					return printJSON(mapPullResult(h.Name, *s, mode, gitRes, convRes))
 				}
 				return offerPullConversation(ctx, cmd, h, conn, s, "", pullConversationOpts{
 					Mode:         api.PullModeAsk,
@@ -63,6 +97,7 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&allowFlagged, "allow-flagged", false, "update the branch or working tree even when the diff touches flagged files")
 	cmd.Flags().BoolVar(&includeDirty, "include-dirty", false, "include uncommitted and untracked files as a snapshot commit on top of the session's HEAD")
 	cmd.Flags().BoolVar(&conversation, "conversation", false, "bring the session's agent conversation back to this laptop without asking (conversation only unless combined with --into, --repo, --include-dirty or --apply)")
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
@@ -86,7 +121,7 @@ func checkPullFlags(into string, force, apply bool) error {
 	return nil
 }
 
-func pullGitFromSession(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply bool) error {
+func pullGitFromSession(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply bool) (*client.PullBundleResult, error) {
 	if conn.HasFeature(api.FeaturePullBundle) {
 		return pullBundle(cmd, ctx, h, conn, s, into, repo, force, allowFlagged, includeDirty, apply)
 	}
@@ -95,20 +130,20 @@ func pullGitFromSession(cmd *cobra.Command, ctx context.Context, h client.Host, 
 		if apply {
 			flag = "--apply"
 		}
-		return &client.UserError{
+		return nil, &client.UserError{
 			Msg:  "the helper on " + h.Name + " is too old for " + flag,
 			Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
 			Code: "helper_old",
 		}
 	}
-	return pull(ctx, h, s, into, force)
+	return pull(ctx, cmd, h, s, into, force)
 }
 
-func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply bool) error {
+func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply bool) (*client.PullBundleResult, error) {
 	settings := client.LoadSettings()
 	maxBytes, _, err := client.CheckPullMax(settings.Sandbox.PullMax)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	secrets := fetchPullReviewSecrets(ctx, settings, s)
 	defer clear(secrets)
@@ -137,7 +172,7 @@ func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *cl
 		ConfirmFlagged: confirm,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !res.NothingNew {
 		recordHead := res.CommitHead
@@ -148,8 +183,10 @@ func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *cl
 			_ = conn.RecordPulled(ctx, s.ID, []string{recordHead})
 		}
 	}
-	printPullBundleResult(h, s, res, includeDirty, apply)
-	return nil
+	if !jsonOn(cmd) {
+		printPullBundleResult(h, s, res, includeDirty, apply)
+	}
+	return &res, nil
 }
 
 func printPullBundleResult(h client.Host, s *client.Session, res client.PullBundleResult, includeDirty, apply bool) {
@@ -250,26 +287,26 @@ func fetchPullReviewSecrets(ctx context.Context, settings client.Settings, s *cl
 	return out
 }
 
-func pull(ctx context.Context, h client.Host, s *client.Session, into string, force bool) error {
+func pull(ctx context.Context, cmd *cobra.Command, h client.Host, s *client.Session, into string, force bool) (*client.PullBundleResult, error) {
 	if h.SSH == "" {
-		return &client.UserError{Msg: fmt.Sprintf("pull needs SSH, and %s is reached through %s", h.Name, h.Target()), Hint: "Push the branch from the session to a remote you share, then fetch it here.", Code: "needs_ssh"}
+		return nil, &client.UserError{Msg: fmt.Sprintf("pull needs SSH, and %s is reached through %s", h.Name, h.Target()), Hint: "Push the branch from the session to a remote you share, then fetch it here.", Code: "needs_ssh"}
 	}
 	repo, err := client.SessionRepo(ctx, h, s.Cwd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if repo.Branch == "HEAD" {
-		return &client.UserError{Msg: client.CleanLine(s.Name) + " has no branch checked out (a detached HEAD)", Hint: "Create a branch in the session, then pull again.", Code: "detached_head"}
+		return nil, &client.UserError{Msg: client.CleanLine(s.Name) + " has no branch checked out (a detached HEAD)", Hint: "Create a branch in the session, then pull again.", Code: "detached_head"}
 	}
 	if into == "" {
 		into = repo.Branch
 	}
 	if cur, _ := gitOut(ctx, "symbolic-ref", "--quiet", "--short", "HEAD"); cur == into {
-		return &client.UserError{Msg: client.CleanLine(into) + " is the branch you have checked out here", Hint: "Pull into another branch with --into, or switch branches first.", Code: "branch_checked_out"}
+		return nil, &client.UserError{Msg: client.CleanLine(into) + " is the branch you have checked out here", Hint: "Pull into another branch with --into, or switch branches first.", Code: "branch_checked_out"}
 	}
 	sshCmd, err := client.GitSSHCommandContext(ctx, h)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	git := exec.CommandContext(ctx, "git", client.FetchArgs(h, repo.Root, repo.Branch, into, force)...)
 	git.Env = append(os.Environ(), "GIT_SSH_COMMAND="+sshCmd)
@@ -277,21 +314,30 @@ func pull(ctx context.Context, h client.Host, s *client.Session, into string, fo
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "rejected") {
-			return &client.UserError{Msg: fmt.Sprintf("%s here has commits that %s on %s does not", client.CleanLine(into), client.CleanLine(repo.Branch), h.Name), Hint: "Pull into another branch with --into, or replace it with --force.", Code: "branch_diverged"}
+			return nil, &client.UserError{Msg: fmt.Sprintf("%s here has commits that %s on %s does not", client.CleanLine(into), client.CleanLine(repo.Branch), h.Name), Hint: "Pull into another branch with --into, or replace it with --force.", Code: "branch_diverged"}
 		}
-		return &client.UserError{Msg: "git fetch failed: " + client.CleanLine(msg), Hint: "Check that ssh " + h.SSH + " works, then run the git fetch yourself.", Code: "fetch_failed"}
+		return nil, &client.UserError{Msg: "git fetch failed: " + client.CleanLine(msg), Hint: "Check that ssh " + h.SSH + " works, then run the git fetch yourself.", Code: "fetch_failed"}
 	}
 	ahead, _ := gitOut(ctx, "rev-list", "--count", into, "^HEAD")
-	fmt.Fprintf(os.Stderr, "Fetched %s from %s on %s into %s", shown(repo.Branch), shown(nameOf(*s)), shown(h.Name), shown(into))
-	if ahead != "" && ahead != "0" {
-		fmt.Fprintf(os.Stderr, ": %s commits that your current branch does not have", ahead)
+	head, _ := gitOut(ctx, "rev-parse", "--verify", "refs/heads/"+into)
+	if !jsonOn(cmd) {
+		fmt.Fprintf(os.Stderr, "Fetched %s from %s on %s into %s", shown(repo.Branch), shown(nameOf(*s)), shown(h.Name), shown(into))
+		if ahead != "" && ahead != "0" {
+			fmt.Fprintf(os.Stderr, ": %s commits that your current branch does not have", ahead)
+		}
+		fmt.Fprintln(os.Stderr, ".")
+		if repo.Dirty > 0 {
+			fmt.Fprintf(os.Stderr, "The session has %d files with uncommitted changes; they stay on the host until they are committed there.\n", repo.Dirty)
+		}
+		fmt.Fprintf(os.Stderr, "Next: git diff HEAD...%s\n", client.ShellQuote(into))
 	}
-	fmt.Fprintln(os.Stderr, ".")
-	if repo.Dirty > 0 {
-		fmt.Fprintf(os.Stderr, "The session has %d files with uncommitted changes; they stay on the host until they are committed there.\n", repo.Dirty)
-	}
-	fmt.Fprintf(os.Stderr, "Next: git diff HEAD...%s\n", client.ShellQuote(into))
-	return nil
+	return &client.PullBundleResult{
+		Branch: repo.Branch,
+		Into:   into,
+		Head:   head,
+		Dirty:  repo.Dirty,
+		Ahead:  ahead,
+	}, nil
 }
 
 func gitHere(ctx context.Context, args ...string) error {
