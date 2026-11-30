@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -21,6 +22,60 @@ const FeatureMirror = "mirror"
 // conversations into a session with NewArgs.Continue and ConversationCopy, and
 // reading persisted StateDirs over stopped-sandbox SFTP (decision 0067).
 const FeatureContinue = "continue"
+
+// Mirror-private modes for [sandbox] mirror_private (decision 0067).
+const (
+	MirrorPrivateSkip   = "skip"
+	MirrorPrivateRefuse = "refuse"
+	MaxLeftOnLaptop     = 64
+)
+
+// ParseMirrorPrivate validates [sandbox] mirror_private ("skip" or "refuse").
+// Empty defaults to MirrorPrivateSkip.
+func ParseMirrorPrivate(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", MirrorPrivateSkip:
+		return MirrorPrivateSkip, nil
+	case MirrorPrivateRefuse:
+		return MirrorPrivateRefuse, nil
+	default:
+		return "", fmt.Errorf(`sandbox.mirror_private must be "skip" or "refuse", not %q. Try: set [sandbox] mirror_private = "skip" or "refuse" in config.toml`, raw)
+	}
+}
+
+// CleanLeftOnLaptop sanitizes, deduplicates, sorts and bounds the list of
+// private workspace paths skipped during mirroring (decision 0067).
+func CleanLeftOnLaptop(paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(paths))
+	out := make([]string, 0, min(len(paths), MaxLeftOnLaptop))
+	for _, raw := range paths {
+		if strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+			continue
+		}
+		clean := strings.ReplaceAll(strings.TrimSpace(CleanText(raw, 256)), "\\", "/")
+		clean = path.Clean(strings.TrimPrefix(clean, "./"))
+		if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+			continue
+		}
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	if len(out) > MaxLeftOnLaptop {
+		out = out[:MaxLeftOnLaptop]
+	}
+	return out
+}
 
 // DefaultGuestHome is the default home directory inside walled sessions when
 // GuestHome is not set.

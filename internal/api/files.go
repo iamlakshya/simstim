@@ -208,6 +208,7 @@ type SessionStartArgs struct {
 	ConversationCopy *ConversationCopySpec `json:"conversation_copy,omitempty"`
 	HomeFiles        []HomeFile            `json:"home_files,omitempty"`
 	HomeCleanDirs    []string              `json:"home_clean_dirs,omitempty"`
+	LeftOnLaptop     []string              `json:"left_on_laptop,omitempty"`
 	GitUserName      string                `json:"git_user_name,omitempty"`
 	GitUserEmail     string                `json:"git_user_email,omitempty"`
 	Secrets          map[string]Secret     `json:"secrets,omitempty"`

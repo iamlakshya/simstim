@@ -79,8 +79,51 @@ func startLocalMutagenSync(ctx context.Context, cmd *cobra.Command, h client.Hos
 		LaptopDir:       laptopDir,
 		RemoteWorkspace: remoteWS,
 		RemoteHome:      resolveSessionRemoteHome(s),
+		Ignore:          mutagenIgnoreLeftBehind(s),
 		Stderr:          cmd.ErrOrStderr(),
 	})
+}
+
+// mutagenIgnoreLeftBehind translates workspace-relative private paths skipped
+// during mirroring into rooted Mutagen --ignore patterns relative to the synced
+// directory so --sync does not immediately upload files left behind on the laptop.
+func mutagenIgnoreLeftBehind(s client.Session) []string {
+	if len(s.LeftOnLaptop) == 0 {
+		return nil
+	}
+	sub := ""
+	if s.Wall != nil && strings.HasPrefix(s.Wall.WorkspaceGuest, "/") && strings.HasPrefix(s.Cwd, s.Wall.WorkspaceGuest+"/") {
+		sub = strings.TrimPrefix(s.Cwd, s.Wall.WorkspaceGuest+"/")
+	}
+	var out []string
+	for _, rel := range s.LeftOnLaptop {
+		p := strings.TrimPrefix(rel, "/")
+		if sub != "" {
+			trimmed, ok := strings.CutPrefix(p, sub+"/")
+			if !ok {
+				continue
+			}
+			p = trimmed
+		}
+		if p == "" {
+			continue
+		}
+		out = append(out, "/"+escapeMutagenGlob(p))
+	}
+	return out
+}
+
+func escapeMutagenGlob(p string) string {
+	var b strings.Builder
+	b.Grow(len(p))
+	for _, r := range p {
+		switch r {
+		case '*', '?', '[', ']', '\\':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func resolveSessionRemoteWorkspace(s client.Session) string {

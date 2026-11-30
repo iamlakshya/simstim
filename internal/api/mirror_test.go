@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -260,5 +262,51 @@ url = "https://docs.example.com"
 	// Malformed TOML is refused rather than passed through unstripped.
 	if _, err := SanitizeMirrorHomeFileData(".codex/config.toml", []byte("openai_api_key = [broken")); err == nil {
 		t.Fatal("expected malformed TOML to be refused")
+	}
+}
+
+func TestParseMirrorPrivateAndCleanLeftOnLaptop(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"", MirrorPrivateSkip},
+		{"  ", MirrorPrivateSkip},
+		{"skip", MirrorPrivateSkip},
+		{"SKIP", MirrorPrivateSkip},
+		{"refuse", MirrorPrivateRefuse},
+		{" Refuse ", MirrorPrivateRefuse},
+	} {
+		got, err := ParseMirrorPrivate(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("ParseMirrorPrivate(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
+	}
+	if _, err := ParseMirrorPrivate("copy"); err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("ParseMirrorPrivate(copy) = %v, want error with Try: hint", err)
+	}
+
+	got := CleanLeftOnLaptop([]string{
+		"certs\\dev.pem",
+		"./.env.local",
+		".env.local",
+		"",
+		"   ",
+		"bad\nname.key",
+		"../outside",
+		"/abs.pem",
+		"a/b.key",
+	})
+	want := []string{".env.local", "a/b.key", "certs/dev.pem"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CleanLeftOnLaptop = %v, want %v", got, want)
+	}
+
+	var many []string
+	for i := range MaxLeftOnLaptop + 10 {
+		many = append(many, fmt.Sprintf("f%03d.pem", i))
+	}
+	if capped := CleanLeftOnLaptop(many); len(capped) != MaxLeftOnLaptop {
+		t.Fatalf("CleanLeftOnLaptop cap = %d, want %d", len(capped), MaxLeftOnLaptop)
 	}
 }

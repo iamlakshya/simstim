@@ -212,6 +212,12 @@ type Settings struct {
 		// direction, and by mirroring a non-git folder or uncommitted files
 		// into a session, such as "256M" or "1G" (default "256M").
 		CPMax string `toml:"cp_max"`
+		// MirrorPrivate sets what mirroring a laptop folder does with private
+		// files matching the paste guard's rules (such as .env or *.pem):
+		// "skip" (the default) leaves them on the laptop and names them, while
+		// "refuse" fails the start with copy_sensitive. A private folder as the
+		// workspace itself is always refused.
+		MirrorPrivate string `toml:"mirror_private"`
 		// MaxRun stops a sandbox this long after its start, such as "4h" or
 		// "1m", keeping its work and raising sandbox_stopped with reason
 		// "max_run". Empty turns the cap off.
@@ -336,6 +342,7 @@ func DefaultSettings() Settings {
 	s.Sandbox.System = api.DefaultSandboxSystem
 	s.Sandbox.PullMax = api.DefaultPullMax
 	s.Sandbox.CPMax = api.DefaultCPMax
+	s.Sandbox.MirrorPrivate = api.MirrorPrivateSkip
 	s.Network.LAN = boolPtr(api.DefaultNetworkLAN)
 	s.Network.Unknown = api.DefaultNetworkUnknown
 	s.Network.Hold = api.DefaultNetworkHold

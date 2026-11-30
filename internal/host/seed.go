@@ -196,6 +196,9 @@ func StartDeferred(a api.SessionStartArgs) (*SessionInfo, error) {
 	if err := applyMirrorSettingsUpdate(m, a.HomeFiles, a.HomeCleanDirs, a.GitUserName, a.GitUserEmail, false); err != nil {
 		return nil, err
 	}
+	if left := api.CleanLeftOnLaptop(a.LeftOnLaptop); len(left) > 0 {
+		m.LeftOnLaptop = left
+	}
 	m.Secrets = secretNames
 	m.CopiesPending = false
 	m.Status = Status{State: StateStarting, Since: time.Now().UTC()}

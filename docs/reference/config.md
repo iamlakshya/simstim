@@ -46,6 +46,7 @@ Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[
 | `sandbox.keep` | array of string | — | Lists relative file paths under /home/agent to keep across sandbox restarts, such as [".bash_history"]. Startup and hook files such as .bashrc and .profile are refused (keep_refused). |
 | `sandbox.pull_max` | string | `"512M"` | Caps the size of a git bundle streamed by pull, such as "512M" or "1G". |
 | `sandbox.cp_max` | string | `"256M"` | Caps the total bytes copied by one `cp` command in either direction, and by mirroring a non-git folder or uncommitted files into a session, such as "256M" or "1G" (default "256M"). |
+| `sandbox.mirror_private` | string | `"skip"` | Sets what mirroring a laptop folder does with private files matching the paste guard's rules (such as .env or *.pem): "skip" (the default) leaves them on the laptop and names them, while "refuse" fails the start with copy_sensitive. A private folder as the workspace itself is always refused. |
 | `sandbox.max_run` | string | — | Stops a sandbox this long after its start, such as "4h" or "1m", keeping its work and raising sandbox_stopped with reason "max_run". Empty turns the cap off. |
 | `sandbox.ssh_keys` | array of string | — | Names secrets from [secrets] with kind = "ssh-key" that a walled session's own SSH agent serves without placing the keys in the sandbox. A narrower layer drops an inherited key with "!NAME". |
 | `sandbox.push` | boolean | `false` | Allows walled sessions to push to their own branches on origin. |
@@ -172,6 +173,7 @@ The hosts you added, plus an optional top-level `default` host name or `"auto"` 
 | `sandbox.keep` | array of string | Adds relative home files to keep across starts on this host. |
 | `sandbox.pull_max` | string | Overrides sandbox.pull_max for sessions on this host. |
 | `sandbox.cp_max` | string | Overrides sandbox.cp_max for sessions on this host. |
+| `sandbox.mirror_private` | string | Overrides sandbox.mirror_private for sessions on this host ("skip" or "refuse"). |
 | `sandbox.max_run` | string | Overrides sandbox.max_run from config.toml for this host. |
 | `sandbox.ssh_keys` | array of string | Adds SSH key names from [secrets] (with kind = "ssh-key"), or drops an inherited key with a leading "!", layered on top of sandbox.ssh_keys from config.toml. |
 | `sandbox.mounts` | array of string | Adds extra host folders mounted into sandboxes on this host. |

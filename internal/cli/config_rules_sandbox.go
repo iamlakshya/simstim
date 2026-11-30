@@ -48,6 +48,7 @@ func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLI
 			Suggestions: suggestFromStrings(sb.Paste, []string{"images-and-pdf", "any"}),
 		})
 	}
+	out = append(out, validateMirrorPrivateSetting(abbrev, ins.Pos("sandbox", "mirror_private"), "sandbox.mirror_private", sb.MirrorPrivate)...)
 	out = append(out, validateSandboxSizeFields(abbrev, s, ins)...)
 	out = append(out, validateSandboxEnv(abbrev, s, ins)...)
 	if len(sb.CopyIn) > 0 {
@@ -208,6 +209,7 @@ func validateHostSandbox(abbrev string, idx int, h client.Host, secrets map[stri
 			addBad(ins.HostPos(idx, "sandbox", "max_run"), fmt.Sprintf("host %q sandbox.max_run: %s", label, err.Error()))
 		}
 	}
+	out = append(out, validateMirrorPrivateSetting(abbrev, ins.HostPos(idx, "sandbox", "mirror_private"), fmt.Sprintf("host %q sandbox.mirror_private", label), sb.MirrorPrivate)...)
 	names := make([]string, 0, len(sb.Env))
 	for k := range sb.Env {
 		names = append(names, k)
@@ -228,6 +230,24 @@ func validateHostSandbox(abbrev string, idx int, h client.Host, secrets map[stri
 		out = append(out, validateSSHKeyList(abbrev, ins.HostPos(idx, "sandbox", "ssh_keys"), fmt.Sprintf("host %q sandbox.ssh_keys", label), sb.SSHKeys, secrets, secrets != nil)...)
 	}
 	return out
+}
+
+func validateMirrorPrivateSetting(abbrev string, pos client.ConfigPos, field, raw string) []configFinding {
+	if raw == "" {
+		return nil
+	}
+	if _, err := api.ParseMirrorPrivate(raw); err == nil {
+		return nil
+	}
+	return []configFinding{{
+		Path:        abbrev,
+		Line:        pos.Line,
+		Column:      pos.Column,
+		Severity:    "error",
+		Code:        "bad_value",
+		Message:     fmt.Sprintf(`%s must be "skip" or "refuse", not %q`, field, raw),
+		Suggestions: suggestFromStrings(raw, []string{api.MirrorPrivateSkip, api.MirrorPrivateRefuse}),
+	}}
 }
 
 func validateSSHKeyList(abbrev string, pos client.ConfigPos, label string, entries []string, secrets map[string]any, checkSecrets bool) []configFinding {

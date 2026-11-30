@@ -18,29 +18,33 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
-func validateMirrorCopyDir(localDir string, maxBytes int64, maxEntries int) (int64, []string, error) {
+func validateMirrorCopyDir(localDir string, maxBytes int64, maxEntries int, mirrorPrivate string) (int64, []string, []string, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultCPMaxBytes
 	}
 	if maxEntries <= 0 {
 		maxEntries = DefaultCPMaxEntries
 	}
+	if mirrorPrivate == "" {
+		mirrorPrivate = api.MirrorPrivateSkip
+	}
 	root, err := os.OpenRoot(localDir)
 	if err != nil {
-		return 0, nil, fmt.Errorf("open %s: %w", CleanPath(localDir), err)
+		return 0, nil, nil, fmt.Errorf("open %s: %w", CleanPath(localDir), err)
 	}
 	defer root.Close()
 
 	var entries []localEntry
 	var skipped []string
+	var leftBehind []string
 	var totalBytes int64
-	if err := walkMirrorCopyDir(root, localDir, "", maxBytes, maxEntries, &entries, &skipped, &totalBytes); err != nil {
-		return 0, nil, err
+	if err := walkMirrorCopyDir(root, localDir, "", maxBytes, maxEntries, mirrorPrivate, &entries, &skipped, &leftBehind, &totalBytes); err != nil {
+		return 0, nil, nil, err
 	}
-	return totalBytes, skipped, nil
+	return totalBytes, skipped, api.CleanLeftOnLaptop(leftBehind), nil
 }
 
-func walkMirrorCopyDir(root *os.Root, baseDir, rel string, maxBytes int64, maxEntries int, entries *[]localEntry, skipped *[]string, totalBytes *int64) error {
+func walkMirrorCopyDir(root *os.Root, baseDir, rel string, maxBytes int64, maxEntries int, mirrorPrivate string, entries *[]localEntry, skipped, leftBehind *[]string, totalBytes *int64) error {
 	dir := "."
 	if rel != "" {
 		dir = rel
@@ -59,18 +63,22 @@ func walkMirrorCopyDir(root *os.Root, baseDir, rel string, maxBytes int64, maxEn
 		if rel != "" {
 			child = rel + "/" + name
 		}
-		fullLocal := filepath.Join(baseDir, filepath.FromSlash(child))
-		if why := CheckSensitiveLocalPath(fullLocal); why != "" {
-			return &UserError{
-				Msg:  fmt.Sprintf("refused to mirror %s: %s", CleanPath(fullLocal), why),
-				Hint: "Remove private files before starting the session, or pass secrets through [secrets].",
-				Code: "copy_sensitive",
-				Kind: KindRefused,
-			}
-		}
 		fi, err := root.Lstat(child)
 		if err != nil {
 			return fmt.Errorf("stat %s: %w", child, err)
+		}
+		fullLocal := filepath.Join(baseDir, filepath.FromSlash(child))
+		if why := checkMirrorEntrySensitive(fullLocal, child, fi); why != "" {
+			if mirrorPrivate == api.MirrorPrivateRefuse {
+				return &UserError{
+					Msg:  fmt.Sprintf("refused to mirror %s: %s", CleanPath(fullLocal), why),
+					Hint: "Remove private files before starting the session, pass secrets through [secrets], or set [sandbox] mirror_private = \"skip\".",
+					Code: "copy_sensitive",
+					Kind: KindRefused,
+				}
+			}
+			*leftBehind = append(*leftBehind, child)
+			continue
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
 			*skipped = append(*skipped, child+" (symbolic link)")
@@ -90,7 +98,7 @@ func walkMirrorCopyDir(root *os.Root, baseDir, rel string, maxBytes int64, maxEn
 		}
 		if fi.IsDir() {
 			*entries = append(*entries, localEntry{rootRel: child, remoteRel: child, isDir: true})
-			if err := walkMirrorCopyDir(root, baseDir, child, maxBytes, maxEntries, entries, skipped, totalBytes); err != nil {
+			if err := walkMirrorCopyDir(root, baseDir, child, maxBytes, maxEntries, mirrorPrivate, entries, skipped, leftBehind, totalBytes); err != nil {
 				return err
 			}
 			continue
@@ -129,7 +137,7 @@ func UploadMirrorStage(sc *sftp.Client, m *PreparedMirror) ([]api.SeedRepoSpec, 
 		if m.CopyDir == "" {
 			return nil, nil, nil
 		}
-		if err := uploadMirrorCopyTree(sc, m.CopyDir, "workspace", m.CopyMax, DefaultCPMaxEntries); err != nil {
+		if err := uploadMirrorCopyTree(sc, m.CopyDir, "workspace", m.CopyMax, DefaultCPMaxEntries, m.MirrorPrivate); err != nil {
 			return nil, nil, err
 		}
 		return nil, &api.WorkspaceCopySpec{StageRel: "workspace"}, nil
@@ -229,12 +237,15 @@ func uploadStageFile(sc *sftp.Client, localPath, remoteRel string) error {
 	return nil
 }
 
-func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes int64, maxEntries int) error {
+func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes int64, maxEntries int, mirrorPrivate string) error {
 	if maxBytes <= 0 {
 		maxBytes = DefaultCPMaxBytes
 	}
 	if maxEntries <= 0 {
 		maxEntries = DefaultCPMaxEntries
+	}
+	if mirrorPrivate == "" {
+		mirrorPrivate = api.MirrorPrivateSkip
 	}
 	root, err := os.OpenRoot(localDir)
 	if err != nil {
@@ -244,8 +255,9 @@ func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes i
 
 	var entries []localEntry
 	var skipped []string
+	var leftBehind []string
 	var totalBytes int64
-	if err := walkMirrorCopyDir(root, localDir, "", maxBytes, maxEntries, &entries, &skipped, &totalBytes); err != nil {
+	if err := walkMirrorCopyDir(root, localDir, "", maxBytes, maxEntries, mirrorPrivate, &entries, &skipped, &leftBehind, &totalBytes); err != nil {
 		return err
 	}
 	if err := sc.MkdirAll(stageRel); err != nil {
@@ -408,6 +420,7 @@ func StartMirroredSessionWith(
 		ConversationCopy: convCopy,
 		HomeFiles:        m.HomeFiles,
 		HomeCleanDirs:    m.HomeCleanDirs,
+		LeftOnLaptop:     m.LeftOnLaptop,
 		GitUserName:      m.GitUserName,
 		GitUserEmail:     m.GitUserEmail,
 		Secrets:          secrets,

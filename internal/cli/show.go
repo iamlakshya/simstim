@@ -211,6 +211,9 @@ func sessionDetails(s client.Session) []detail {
 	if len(s.SSHKeys) > 0 {
 		add("SSH keys", "ssh-key: "+strings.Join(s.SSHKeys, ", "))
 	}
+	if len(s.LeftOnLaptop) > 0 {
+		add("Left on this laptop", strings.Join(s.LeftOnLaptop, ", "))
+	}
 	add("Sandbox", showSandbox(s.Wall))
 	if s.SandboxOf != "" {
 		add("Sandbox of", s.SandboxOf)

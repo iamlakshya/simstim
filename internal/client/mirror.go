@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -43,6 +44,7 @@ type PreparedMirrorSeed struct {
 	UntrackedFiles []string
 	UntrackedBytes int64
 	Skipped        []string
+	LeftOnLaptop   []string
 }
 
 // PreparedMirror holds all laptop inputs prepared to mirror localDir into a
@@ -50,6 +52,7 @@ type PreparedMirrorSeed struct {
 type PreparedMirror struct {
 	dir            string
 	Mode           MirrorMode
+	MirrorPrivate  string
 	LocalDir       string
 	GuestHome      string
 	WorkspaceGuest string
@@ -61,6 +64,7 @@ type PreparedMirror struct {
 	CopyMax        int64
 	CopyBytes      int64
 	CopySkipped    []string
+	LeftOnLaptop   []string
 	CopyItems      []CopyInItem
 	CopyInMax      int64
 	HomeFiles      []api.HomeFile
@@ -138,6 +142,10 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 	if err != nil {
 		return nil, err
 	}
+	mirrorPrivate, err := ResolveMirrorPrivate(settings, h)
+	if err != nil {
+		return nil, err
+	}
 	homeFiles, cleanDirs, err := CollectAgentSettings(homeDir, agentKind)
 	if err != nil {
 		return nil, err
@@ -150,6 +158,7 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 	}
 	pm := &PreparedMirror{
 		dir:           tmpDir,
+		MirrorPrivate: mirrorPrivate,
 		LocalDir:      absDir,
 		CopyMax:       sizes.CPMax,
 		HomeFiles:     homeFiles,
@@ -165,13 +174,17 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 	}()
 
 	if top, hasHead := detectMirrorGitRepo(ctx, absDir); hasHead {
-		if err := populateMirrorGit(ctx, pm, homeDir, absDir, top, sizes, out); err != nil {
+		if err := populateMirrorGit(ctx, pm, homeDir, absDir, top, sizes, mirrorPrivate, out); err != nil {
 			return nil, err
 		}
 	} else {
-		if err := populateMirrorCopy(pm, homeDir, absDir, sizes); err != nil {
+		if err := populateMirrorCopy(pm, homeDir, absDir, sizes, mirrorPrivate); err != nil {
 			return nil, err
 		}
+	}
+	pm.LeftOnLaptop = api.CleanLeftOnLaptop(pm.LeftOnLaptop)
+	if len(pm.LeftOnLaptop) > 0 {
+		fmt.Fprintf(out, "Left on this laptop: %s\n", strings.Join(pm.LeftOnLaptop, ", "))
 	}
 	if opts.Continue {
 		conv, cerr := CollectProjectConversations(homeDir, absDir, pm.GuestCwd, agentKind, sizes.CPMax, opts.Secrets)
@@ -184,7 +197,38 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 	return pm, nil
 }
 
-func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir, top string, sizes SandboxSizes, out io.Writer) error {
+// ResolveMirrorPrivate resolves [sandbox] mirror_private from config.toml and
+// hosts.toml (host overrides global, empty defaults to "skip").
+func ResolveMirrorPrivate(s Settings, h Host) (string, error) {
+	raw := s.Sandbox.MirrorPrivate
+	if h.Sandbox != nil && strings.TrimSpace(h.Sandbox.MirrorPrivate) != "" {
+		raw = h.Sandbox.MirrorPrivate
+	}
+	mode, err := api.ParseMirrorPrivate(raw)
+	if err != nil {
+		msg, hint := err.Error(), `Set [sandbox] mirror_private = "skip" or "refuse" in config.toml.`
+		if before, after, ok := strings.Cut(msg, ". Try: "); ok {
+			msg, hint = before, after
+		}
+		return "", &UserError{Msg: msg, Hint: hint, Code: "bad_config", Kind: KindUsage}
+	}
+	return mode, nil
+}
+
+// checkMirrorEntrySensitive returns why fullLocal is a private file or folder
+// to leave behind/refuse during mirroring, or "" when allowed. A broken
+// non-private symlink returns "" so callers skip it as a normal symlink rather
+// than reporting it as a private file.
+func checkMirrorEntrySensitive(fullLocal, name string, fi fs.FileInfo) string {
+	if fi != nil && fi.Mode()&fs.ModeSymlink != 0 {
+		if _, err := filepath.EvalSymlinks(fullLocal); err != nil {
+			return privateName(filepath.Base(name))
+		}
+	}
+	return CheckSensitiveLocalPath(fullLocal)
+}
+
+func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir, top string, sizes SandboxSizes, mirrorPrivate string, out io.Writer) error {
 	wsLocal, relSub := logicalWorkspaceRoot(top, absDir)
 	guestHome, wsGuest, guestCwd, err := resolveMirrorGuestPaths(homeDir, wsLocal, relSub)
 	if err != nil {
@@ -194,7 +238,7 @@ func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir,
 	if err != nil {
 		return err
 	}
-	seed, err := prepareMirrorGitSeed(ctx, top, pm.dir, sizes.SeedMax, sizes.CPMax, pm.GitUserName, pm.GitUserEmail, out)
+	seed, err := prepareMirrorGitSeed(ctx, top, pm.dir, sizes.SeedMax, sizes.CPMax, pm.GitUserName, pm.GitUserEmail, mirrorPrivate, out)
 	if err != nil {
 		return err
 	}
@@ -207,6 +251,7 @@ func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir,
 		pm.RepoOrigin = api.NormalizeRepoOrigin(seed.Origin)
 	}
 	pm.Seed = seed
+	pm.LeftOnLaptop = seed.LeftOnLaptop
 	pm.SandboxFile = sf
 	pm.SetupScripts = sandbox.InspectSetupScripts(wsLocal, top)
 	if seed.UserName != "" {
@@ -218,7 +263,7 @@ func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir,
 	return nil
 }
 
-func populateMirrorCopy(pm *PreparedMirror, homeDir, absDir string, sizes SandboxSizes) error {
+func populateMirrorCopy(pm *PreparedMirror, homeDir, absDir string, sizes SandboxSizes, mirrorPrivate string) error {
 	guestHome, wsGuest, guestCwd, err := resolveMirrorGuestPaths(homeDir, absDir, "")
 	if err != nil {
 		return err
@@ -227,7 +272,7 @@ func populateMirrorCopy(pm *PreparedMirror, homeDir, absDir string, sizes Sandbo
 	if err != nil {
 		return err
 	}
-	totalBytes, skipped, err := validateMirrorCopyDir(absDir, sizes.CPMax, DefaultCPMaxEntries)
+	totalBytes, skipped, leftBehind, err := validateMirrorCopyDir(absDir, sizes.CPMax, DefaultCPMaxEntries, mirrorPrivate)
 	if err != nil {
 		return err
 	}
@@ -239,6 +284,7 @@ func populateMirrorCopy(pm *PreparedMirror, homeDir, absDir string, sizes Sandbo
 	pm.CopyDir = absDir
 	pm.CopyBytes = totalBytes
 	pm.CopySkipped = skipped
+	pm.LeftOnLaptop = leftBehind
 	pm.SandboxFile = sf
 	pm.SetupScripts = sandbox.InspectSetupScripts(absDir, absDir)
 	return nil

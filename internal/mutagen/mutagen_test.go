@@ -257,6 +257,7 @@ func TestStartAndStopForSessionLifecycle(t *testing.T) {
 		LaptopDir:       laptopDir,
 		RemoteWorkspace: "/work/my-app",
 		RemoteHome:      "/home/agent",
+		Ignore:          []string{"/.env.local", "/certs/dev.pem"},
 		BinOverride:     mockBin,
 		SkipSSHSetup:    true,
 	})
@@ -290,6 +291,8 @@ func TestStartAndStopForSessionLifecycle(t *testing.T) {
 		"--mode two-way-safe",
 		"--symlink-mode ignore",
 		"--ignore-vcs",
+		"--ignore /.env.local",
+		"--ignore /certs/dev.pem",
 		"sync flush " + h.Name(),
 		"sync terminate " + h.Name(),
 		"daemon stop",

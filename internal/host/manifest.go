@@ -95,6 +95,9 @@ type Manifest struct {
 	CopyIn        []api.CopyInSpec     `json:"copy_in,omitempty"`
 	CopiesPending bool                 `json:"copies_pending,omitempty"`
 	SeedRepos     []api.SeedRepoRecord `json:"seed_repos,omitempty"`
+	// LeftOnLaptop records relative private paths skipped while mirroring a
+	// laptop folder into this session (decision 0067).
+	LeftOnLaptop []string `json:"left_on_laptop,omitempty"`
 	// SandboxOf names the first (primary) session ID when this session runs
 	// inside another session's sandbox (spec 6.11).
 	SandboxOf string `json:"sandbox_of,omitempty"`

@@ -44,7 +44,10 @@ type StartOptions struct {
 	LaptopDir       string
 	RemoteWorkspace string
 	RemoteHome      string
-	Stderr          io.Writer
+	// Ignore lists extra Mutagen --ignore patterns (such as private files left
+	// behind on the laptop during mirroring, decision 0067).
+	Ignore []string
+	Stderr io.Writer
 	// BinOverride optionally overrides the Mutagen binary path (used by tests).
 	BinOverride string
 	// SkipSSHSetup skips OpenSSH/ssh-config checks (used by unit tests with
@@ -243,9 +246,13 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 		"--mode", "two-way-safe",
 		"--symlink-mode", "ignore",
 		"--ignore-vcs",
-		opt.LaptopDir,
-		remoteSpec,
 	}
+	for _, pat := range opt.Ignore {
+		if pat = strings.TrimSpace(pat); pat != "" {
+			createArgs = append(createArgs, "--ignore", pat)
+		}
+	}
+	createArgs = append(createArgs, opt.LaptopDir, remoteSpec)
 	if err := createSyncWithRetry(ctx, bin, env, name, createArgs); err != nil {
 		_ = runMutagen(ctx, syncTerminateWait, bin, env, "sync", "terminate", name)
 		RemoveSessionHome(homesPath, target)

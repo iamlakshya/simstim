@@ -147,6 +147,7 @@ func sessionObject(host string, s client.Session) schema.Session {
 		LastActivityAt: optTime(s.LastActivityAt),
 		LastAttachedAt: optTime(s.LastAttachedAt),
 		LayersHash:     s.LayersHash,
+		LeftOnLaptop:   slices.Clone(s.LeftOnLaptop),
 		Lockdown:       s.Lockdown,
 		MaxRunSeconds:  s.MaxRunSeconds,
 		MemoryCurrent:  s.MemoryCurrent,
@@ -208,6 +209,7 @@ func mapSessionItem(host string, s client.Session) schema.SessionItem {
 		LastActivityAt: full.LastActivityAt,
 		LastAttachedAt: full.LastAttachedAt,
 		LayersHash:     full.LayersHash,
+		LeftOnLaptop:   full.LeftOnLaptop,
 		Lockdown:       full.Lockdown,
 		MaxRunSeconds:  full.MaxRunSeconds,
 		MemoryCurrent:  full.MemoryCurrent,
@@ -294,6 +296,7 @@ func mapSessionEntry(s client.Session) schema.SessionEntry {
 		Repo:           s.Repo,
 		RepoSections:   slices.Clone(s.RepoSections),
 		Notes:          slices.Clone(s.Notes),
+		LeftOnLaptop:   slices.Clone(s.LeftOnLaptop),
 		PlacedBy:       s.PlacedBy,
 		PlaceReason:    s.PlaceReason,
 	}

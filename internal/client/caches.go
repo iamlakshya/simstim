@@ -64,6 +64,8 @@ type HostSandbox struct {
 	PullMax string `toml:"pull_max,omitempty"`
 	// CPMax overrides sandbox.cp_max for sessions on this host.
 	CPMax string `toml:"cp_max,omitempty"`
+	// MirrorPrivate overrides sandbox.mirror_private for sessions on this host ("skip" or "refuse").
+	MirrorPrivate string `toml:"mirror_private,omitempty"`
 	// MaxRun overrides sandbox.max_run from config.toml for this host.
 	MaxRun string `toml:"max_run,omitempty"`
 	// SSHKeys adds SSH key names from [secrets] (with kind = "ssh-key"), or

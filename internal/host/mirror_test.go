@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -555,5 +556,72 @@ func TestCopyInResolveTargetNestedWorkspaceUnderGuestHome(t *testing.T) {
 	wantHome := filepath.Join(paths.SessionDir(m.ID), "home", ".claude", "notes.md")
 	if homeDst != wantHome {
 		t.Fatalf("home copy target = %q, want %q", homeDst, wantHome)
+	}
+}
+
+func TestStartDeferredPersistsLeftOnLaptopAndForkPreservesIt(t *testing.T) {
+	setupSeedTestEnv(t)
+
+	origProbe := probeProcessWall
+	probeProcessWall = func(context.Context) (bool, string, string, string) { return true, "0.9.0", "", "" }
+	t.Cleanup(func() { probeProcessWall = origProbe })
+
+	var startedManifest *Manifest
+	origStart := startDeferredSession
+	startDeferredSession = func(m *Manifest, _ map[string]api.Secret) (*SessionInfo, error) {
+		startedManifest = m
+		if err := m.Save(); err != nil {
+			return nil, err
+		}
+		info := infoFrom(m, false)
+		return &info, nil
+	}
+	t.Cleanup(func() { startDeferredSession = origStart })
+
+	info, err := New(NewArgs{
+		Agent:          "shell",
+		Argv:           []string{"/bin/sh"},
+		Wall:           "process",
+		DeferStart:     true,
+		SeedWorkspace:  true,
+		GuestHome:      "/Users/me",
+		WorkspaceGuest: "/Users/me/notes",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	copyStage := filepath.Join(paths.StageDir(info.ID), "workspace")
+	if err := os.MkdirAll(copyStage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(copyStage, "readme.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	gotInfo, err := StartDeferred(api.SessionStartArgs{
+		ID:            info.ID,
+		WorkspaceCopy: &api.WorkspaceCopySpec{StageRel: "workspace"},
+		LeftOnLaptop:  []string{"certs/dev.pem", ".env.local", ".env.local", "../bad", "bad\nline"},
+	})
+	if err != nil {
+		t.Fatalf("StartDeferred: %v", err)
+	}
+	want := []string{".env.local", "certs/dev.pem"}
+	if !slices.Equal(gotInfo.LeftOnLaptop, want) {
+		t.Fatalf("StartDeferred info.LeftOnLaptop = %v, want %v", gotInfo.LeftOnLaptop, want)
+	}
+	if startedManifest == nil || !slices.Equal(startedManifest.LeftOnLaptop, want) {
+		t.Fatalf("manifest LeftOnLaptop = %v, want %v", startedManifest.LeftOnLaptop, want)
+	}
+	reloaded, err := LoadManifest(info.ID)
+	if err != nil {
+		t.Fatalf("LoadManifest: %v", err)
+	}
+	if !slices.Equal(reloaded.LeftOnLaptop, want) {
+		t.Fatalf("reloaded LeftOnLaptop = %v, want %v", reloaded.LeftOnLaptop, want)
+	}
+	forked := cloneManifestForFork(reloaded, NewID(), "fork-1", []string{"/bin/sh"}, "test", time.Now().UTC())
+	if !slices.Equal(forked.LeftOnLaptop, want) {
+		t.Fatalf("forked LeftOnLaptop = %v, want %v", forked.LeftOnLaptop, want)
 	}
 }

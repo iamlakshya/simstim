@@ -78,6 +78,7 @@ type Session struct {
 	LastActivityAt *time.Time      `json:"last_activity_at,omitempty" jsonschema:"UTC timestamp of last terminal activity."`
 	LastAttachedAt *time.Time      `json:"last_attached_at,omitempty" jsonschema:"UTC timestamp of last client attach."`
 	LayersHash     string          `json:"layers_hash,omitempty" jsonschema:"SHA-256 hash of merged policy layers."`
+	LeftOnLaptop   []string        `json:"left_on_laptop,omitempty" jsonschema:"Private laptop files skipped when mirroring the workspace."`
 	Lockdown       bool            `json:"lockdown,omitempty" jsonschema:"Whether host-wide lockdown is active on this session."`
 	MaxRunSeconds  int64           `json:"max_run_seconds,omitempty" jsonschema:"Maximum unattended run duration in seconds."`
 	MemoryCurrent  int64           `json:"memory_current,omitempty" jsonschema:"Current memory usage in bytes."`
@@ -143,6 +144,7 @@ type SessionItem struct {
 	LastActivityAt *time.Time    `json:"last_activity_at,omitempty" jsonschema:"UTC timestamp of last terminal activity."`
 	LastAttachedAt *time.Time    `json:"last_attached_at,omitempty" jsonschema:"UTC timestamp of last client attach."`
 	LayersHash     string        `json:"layers_hash,omitempty" jsonschema:"SHA-256 hash of merged policy layers."`
+	LeftOnLaptop   []string      `json:"left_on_laptop,omitempty" jsonschema:"Private laptop files skipped when mirroring the workspace."`
 	Lockdown       bool          `json:"lockdown,omitempty" jsonschema:"Whether host-wide lockdown is active on this session."`
 	MaxRunSeconds  int64         `json:"max_run_seconds,omitempty" jsonschema:"Maximum unattended run duration in seconds."`
 	MemoryCurrent  int64         `json:"memory_current,omitempty" jsonschema:"Current memory usage in bytes."`
@@ -229,6 +231,7 @@ type SessionEntry struct {
 	Repo           string        `json:"repo,omitempty" jsonschema:"Associated repository origin."`
 	RepoSections   []string      `json:"repo_sections,omitempty" jsonschema:"Matched repository policy section names."`
 	Notes          []string      `json:"notes,omitempty" jsonschema:"Start-time informational notes."`
+	LeftOnLaptop   []string      `json:"left_on_laptop,omitempty" jsonschema:"Private laptop files skipped when mirroring the workspace."`
 	PlacedBy       string        `json:"placed_by,omitempty" jsonschema:"How the host was chosen, such as auto."`
 	PlaceReason    string        `json:"place_reason,omitempty" jsonschema:"Why automatic placement chose this host."`
 }

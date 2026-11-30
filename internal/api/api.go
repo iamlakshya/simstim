@@ -351,6 +351,9 @@ type SessionInfo struct {
 	// Notes holds informational notes from starting the session, such as
 	// ignored loosening settings in a repository's .<name>/sandbox.toml.
 	Notes []string `json:"notes,omitempty"`
+	// LeftOnLaptop lists relative private paths skipped while mirroring a
+	// laptop folder into this session (decision 0067).
+	LeftOnLaptop []string `json:"left_on_laptop,omitempty"`
 	// PlacedBy and PlaceReason record how placement chose this host (spec 14.10.5).
 	PlacedBy    string `json:"placed_by,omitempty"`
 	PlaceReason string `json:"place_reason,omitempty"`

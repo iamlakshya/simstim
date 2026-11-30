@@ -39,6 +39,7 @@ func cloneManifestForFork(parent *Manifest, childID, childName string, childArgv
 		SandboxName:  childName,
 		CopyIn:       slices.Clone(parent.CopyIn),
 		SeedRepos:    rewriteForkSeedRepos(parent.SeedRepos, parent.ID, childID),
+		LeftOnLaptop: slices.Clone(parent.LeftOnLaptop),
 		ForkOf:       parent.ID,
 		ForkOfName:   parent.Name,
 		ForkPending:  true,

@@ -118,6 +118,7 @@ One session object with its host, immutable host/id address and active fields.
 | `last_activity_at` | `string (date-time)` | no | UTC timestamp of last terminal activity. |
 | `last_attached_at` | `string (date-time)` | no | UTC timestamp of last client attach. |
 | `layers_hash` | `string` | no | SHA-256 hash of merged policy layers. |
+| `left_on_laptop` | `array<string>` | no | Private laptop files skipped when mirroring the workspace. |
 | `lockdown` | `boolean` | no | Whether host-wide lockdown is active on this session. |
 | `max_run_seconds` | `integer` | no | Maximum unattended run duration in seconds. |
 | `memory_current` | `integer` | no | Current memory usage in bytes. |

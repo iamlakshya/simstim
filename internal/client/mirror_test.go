@@ -7,8 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 func runClientGit(t *testing.T, dir string, args ...string) string {
@@ -187,12 +190,21 @@ func TestPrepareMirrorFolderRefusesSensitiveAndEnforcesCPMax(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
-	// Running directly in $HOME is refused.
+	// Running directly in $HOME or a private folder (~/.ssh) is always refused,
+	// even under the default mirror_private = "skip".
 	if _, err := PrepareMirrorFolder(context.Background(), home, "claude", DefaultSettings(), Host{Name: "vps"}, nil); err == nil {
 		t.Fatal("expected PrepareMirrorFolder($HOME) to fail")
 	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var ue *UserError
+	if _, err := PrepareMirrorFolder(context.Background(), sshDir, "claude", DefaultSettings(), Host{Name: "vps"}, nil); !errors.As(err, &ue) || ue.Code != "copy_sensitive" {
+		t.Fatalf("expected copy_sensitive for ~/.ssh workspace under default skip, got %v", err)
+	}
 
-	// Untracked .env in a git repo is refused with copy_sensitive.
+	// Untracked .env in a git repo is skipped by default and refused under mirror_private = "refuse".
 	repo := filepath.Join(home, "repo")
 	if err := os.MkdirAll(repo, 0o700); err != nil {
 		t.Fatal(err)
@@ -206,10 +218,32 @@ func TestPrepareMirrorFolderRefusesSensitiveAndEnforcesCPMax(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := PrepareMirrorFolder(context.Background(), repo, "claude", DefaultSettings(), Host{Name: "vps"}, nil)
-	var ue *UserError
+	var notice bytes.Buffer
+	pmSkip, err := PrepareMirrorFolder(context.Background(), repo, "claude", DefaultSettings(), Host{Name: "vps"}, &notice)
+	if err != nil {
+		t.Fatalf("PrepareMirrorFolder default skip with untracked .env: %v", err)
+	}
+	defer pmSkip.Cleanup()
+	if !slices.Equal(pmSkip.LeftOnLaptop, []string{".env"}) {
+		t.Fatalf("LeftOnLaptop = %v, want [.env]", pmSkip.LeftOnLaptop)
+	}
+	if len(pmSkip.Seed.UntrackedFiles) != 0 {
+		t.Fatalf("UntrackedFiles = %v, want empty (.env skipped)", pmSkip.Seed.UntrackedFiles)
+	}
+	if !strings.Contains(notice.String(), "Left on this laptop: .env\n") {
+		t.Fatalf("notice = %q, want Left on this laptop: .env", notice.String())
+	}
+
+	refuseSettings := DefaultSettings()
+	refuseSettings.Sandbox.MirrorPrivate = api.MirrorPrivateRefuse
+	_, err = PrepareMirrorFolder(context.Background(), repo, "claude", refuseSettings, Host{Name: "vps"}, nil)
 	if !errors.As(err, &ue) || ue.Code != "copy_sensitive" {
-		t.Fatalf("expected copy_sensitive for untracked .env, got %v", err)
+		t.Fatalf("expected copy_sensitive for untracked .env with mirror_private=refuse, got %v", err)
+	}
+	// Per-host [host.sandbox] mirror_private = "refuse" overrides global "skip".
+	_, err = PrepareMirrorFolder(context.Background(), repo, "claude", DefaultSettings(), Host{Name: "vps", Sandbox: &HostSandbox{MirrorPrivate: api.MirrorPrivateRefuse}}, nil)
+	if !errors.As(err, &ue) || ue.Code != "copy_sensitive" {
+		t.Fatalf("expected copy_sensitive for host mirror_private=refuse, got %v", err)
 	}
 
 	// Non-git folder over sandbox.cp_max is refused with cp_too_big.
@@ -396,5 +430,179 @@ experimental_bearer_token = "bt-laptop-array-secret"
 	}
 	if !strings.Contains(body, "o3") || !strings.Contains(body, "tools") {
 		t.Errorf("CollectAgentSettings dropped non-secret preferences:\n%s", body)
+	}
+}
+
+func TestPrepareMirrorFolderLeavesPrivateBehindInGitAndCopyModes(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// 1. Git repo: untracked .env.local + certs/[dev].pem, newly staged secret.key,
+	//    modified tracked .env, plus allowed .env.example, edited main.go, and untracked notes.txt.
+	repo := filepath.Join(home, "src", "app")
+	if err := os.MkdirAll(filepath.Join(repo, "certs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runClientGit(t, repo, "init", "-b", "main")
+	for rel, body := range map[string]string{
+		"main.go": "package main\n",
+		".env":    "OLD=1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(repo, rel), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runClientGit(t, repo, "add", "main.go", ".env")
+	runClientGit(t, repo, "commit", "-m", "init")
+
+	for rel, body := range map[string]string{
+		"main.go":         "package main\n// changed\n",
+		".env":            "TOP_SECRET_TRACKED=should-not-patch\n",
+		"secret.key":      "PRIVATE_KEY_STAGED=should-not-patch\n",
+		".env.local":      "LOCAL_SECRET=should-not-upload\n",
+		"certs/[dev].pem": "PEM_SECRET=should-not-upload\n",
+		".env.example":    "PORT=3000\n",
+		"notes.txt":       "keep me\n",
+	} {
+		if err := os.WriteFile(filepath.Join(repo, filepath.FromSlash(rel)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runClientGit(t, repo, "add", "secret.key")
+
+	var out bytes.Buffer
+	pm, err := PrepareMirrorFolder(context.Background(), repo, "claude", DefaultSettings(), Host{Name: "vps"}, &out)
+	if err != nil {
+		t.Fatalf("PrepareMirrorFolder git skip: %v", err)
+	}
+	defer pm.Cleanup()
+
+	wantLeft := []string{".env", ".env.local", "certs/[dev].pem", "secret.key"}
+	if !slices.Equal(pm.LeftOnLaptop, wantLeft) {
+		t.Fatalf("git LeftOnLaptop = %v, want %v", pm.LeftOnLaptop, wantLeft)
+	}
+	if !strings.Contains(out.String(), "Left on this laptop: .env, .env.local, certs/[dev].pem, secret.key\n") {
+		t.Fatalf("stderr notice = %q, want Left on this laptop line", out.String())
+	}
+	wantUntracked := []string{".env.example", "notes.txt"}
+	if !slices.Equal(pm.Seed.UntrackedFiles, wantUntracked) {
+		t.Fatalf("UntrackedFiles = %v, want %v", pm.Seed.UntrackedFiles, wantUntracked)
+	}
+	if pm.Seed.PatchPath == "" {
+		t.Fatal("expected uncommitted.patch for main.go edit")
+	}
+	patchBytes, err := os.ReadFile(pm.Seed.PatchPath)
+	if err != nil {
+		t.Fatalf("read patch: %v", err)
+	}
+	patchStr := string(patchBytes)
+	if !strings.Contains(patchStr, "// changed") {
+		t.Fatalf("patch missing main.go change:\n%s", patchStr)
+	}
+	for _, secret := range []string{"TOP_SECRET_TRACKED", "PRIVATE_KEY_STAGED", "LOCAL_SECRET", "PEM_SECRET"} {
+		if strings.Contains(patchStr, secret) {
+			t.Errorf("uncommitted.patch leaked skipped secret %q:\n%s", secret, patchStr)
+		}
+	}
+
+	// Refuse mode must fail on staged secret.key too.
+	refuse := DefaultSettings()
+	refuse.Sandbox.MirrorPrivate = api.MirrorPrivateRefuse
+	var ue *UserError
+	if _, err := PrepareMirrorFolder(context.Background(), repo, "claude", refuse, Host{Name: "vps"}, nil); !errors.As(err, &ue) || ue.Code != "copy_sensitive" {
+		t.Fatalf("mirror_private=refuse err = %v, want copy_sensitive", err)
+	}
+
+	// If ONLY a newly staged private file is dirty, uncommitted.patch is omitted.
+	onlyStaged := filepath.Join(home, "src", "staged-only")
+	if err := os.MkdirAll(onlyStaged, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runClientGit(t, onlyStaged, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(onlyStaged, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runClientGit(t, onlyStaged, "add", "a.txt")
+	runClientGit(t, onlyStaged, "commit", "-m", "init")
+	if err := os.WriteFile(filepath.Join(onlyStaged, ".env.local"), []byte("STAGED_ONLY=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runClientGit(t, onlyStaged, "add", ".env.local")
+	pmStaged, err := PrepareMirrorFolder(context.Background(), onlyStaged, "claude", DefaultSettings(), Host{Name: "vps"}, nil)
+	if err != nil {
+		t.Fatalf("PrepareMirrorFolder staged-only: %v", err)
+	}
+	defer pmStaged.Cleanup()
+	if pmStaged.Seed.PatchPath != "" || pmStaged.Seed.PatchSize != 0 {
+		t.Fatalf("expected empty patch when only private file staged, got path=%q size=%d", pmStaged.Seed.PatchPath, pmStaged.Seed.PatchSize)
+	}
+	if !slices.Equal(pmStaged.LeftOnLaptop, []string{".env.local"}) {
+		t.Fatalf("staged-only LeftOnLaptop = %v, want [.env.local]", pmStaged.LeftOnLaptop)
+	}
+
+	// 2. Non-git folder copy mode: skips private files/dirs, does not upload them,
+	//    and does not count their bytes toward sandbox.cp_max.
+	plain := filepath.Join(home, "plain-proj")
+	if err := os.MkdirAll(filepath.Join(plain, "certs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(plain, "credentials"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plain, "ok.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plain, ".env.local"), bytes.Repeat([]byte("S"), 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plain, "certs", "dev.pem"), []byte("PEM"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plain, "credentials", "token.json"), []byte("TOK"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	smallCap := DefaultSettings()
+	smallCap.Sandbox.CPMax = "1K"
+	var copyOut bytes.Buffer
+	pmCopy, err := PrepareMirrorFolder(context.Background(), plain, "claude", smallCap, Host{Name: "vps"}, &copyOut)
+	if err != nil {
+		t.Fatalf("PrepareMirrorFolder non-git skip: %v", err)
+	}
+	defer pmCopy.Cleanup()
+	wantCopyLeft := []string{".env.local", "certs/dev.pem", "credentials"}
+	if !slices.Equal(pmCopy.LeftOnLaptop, wantCopyLeft) {
+		t.Fatalf("copy LeftOnLaptop = %v, want %v", pmCopy.LeftOnLaptop, wantCopyLeft)
+	}
+	if !strings.Contains(copyOut.String(), "Left on this laptop: .env.local, certs/dev.pem, credentials\n") {
+		t.Fatalf("copy notice = %q", copyOut.String())
+	}
+
+	stageDir := t.TempDir()
+	sc := newTestSFTP(t, stageDir)
+	if _, _, err := UploadMirrorStage(sc, pmCopy); err != nil {
+		t.Fatalf("UploadMirrorStage non-git skip: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stageDir, "workspace", "ok.txt")); err != nil {
+		t.Fatalf("ok.txt missing from stage: %v", err)
+	}
+	for _, absent := range []string{".env.local", filepath.Join("certs", "dev.pem"), "credentials"} {
+		if _, err := os.Stat(filepath.Join(stageDir, "workspace", absent)); !os.IsNotExist(err) {
+			t.Errorf("skipped private path %s leaked into SFTP stage!", absent)
+		}
+	}
+
+	// Refuse mode rejects non-git folder with private files.
+	if _, err := PrepareMirrorFolder(context.Background(), plain, "claude", refuse, Host{Name: "vps"}, nil); !errors.As(err, &ue) || ue.Code != "copy_sensitive" {
+		t.Fatalf("non-git refuse err = %v, want copy_sensitive", err)
+	}
+
+	// Invalid mirror_private value fails cleanly with bad_config.
+	bad := DefaultSettings()
+	bad.Sandbox.MirrorPrivate = "maybe"
+	if _, err := PrepareMirrorFolder(context.Background(), plain, "claude", bad, Host{Name: "vps"}, nil); !errors.As(err, &ue) || ue.Code != "bad_config" {
+		t.Fatalf("invalid mirror_private err = %v, want bad_config", err)
 	}
 }

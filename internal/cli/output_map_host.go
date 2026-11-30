@@ -188,6 +188,7 @@ func mapHostSandbox(s *client.HostSandbox) *schema.HostSandbox {
 		KeepCaches:      cloneBoolPtr(s.KeepCaches),
 		MaxRun:          s.MaxRun,
 		Memory:          s.Memory,
+		MirrorPrivate:   s.MirrorPrivate,
 		Mounts:          slices.Clone(s.Mounts),
 		PackageManagers: s.PackageManagers,
 		Paste:           s.Paste,
