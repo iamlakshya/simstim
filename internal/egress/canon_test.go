@@ -98,6 +98,28 @@ func TestCanonicalizeRequestSmuggling(t *testing.T) {
 		}
 	})
 
+	t.Run("origin form with URL in query", func(t *testing.T) {
+		r := makeReq("GET", "registry.npmjs.org", "/lookup", "", "url=https://example.com/a", "/lookup?url=https://example.com/a", 1)
+		c, err := CanonicalizeRequest(r, "registry.npmjs.org", 443, "https", false)
+		if err != nil {
+			t.Fatalf("CanonicalizeRequest origin-form with URL query: %v", err)
+		}
+		if c.Path != "/lookup" || c.RawQuery != "url=https://example.com/a" {
+			t.Fatalf("unexpected canon: %+v", c)
+		}
+	})
+
+	t.Run("valid absolute form with URL in query", func(t *testing.T) {
+		r := makeReq("GET", "registry.npmjs.org", "/lookup", "", "url=https://example.com/a", "https://registry.npmjs.org/lookup?url=https://example.com/a", 1)
+		c, err := CanonicalizeRequest(r, "registry.npmjs.org", 443, "https", false)
+		if err != nil {
+			t.Fatalf("CanonicalizeRequest absolute-form with URL query: %v", err)
+		}
+		if c.Path != "/lookup" || c.RawQuery != "url=https://example.com/a" {
+			t.Fatalf("unexpected canon: %+v", c)
+		}
+	})
+
 	t.Run("scoped npm package with allowEncodedSlash", func(t *testing.T) {
 		r := makeReq("GET", "registry.npmjs.org", "/@types/node", "/@types%2fnode", "", "/@types%2fnode", 1)
 		c, err := CanonicalizeRequest(r, "registry.npmjs.org", 443, "https", true)
@@ -146,6 +168,20 @@ func TestCanonicalizeRequestSmuggling(t *testing.T) {
 				return makeReq("GET", "registry.npmjs.org", "/pkg", "", "", "http://registry.npmjs.org/pkg", 1)
 			},
 			wantErr: ErrHostMismatch,
+		},
+		{
+			name: "absolute target with userinfo",
+			req: func() *http.Request {
+				return makeReq("GET", "registry.npmjs.org", "/pkg", "", "", "https://user@example.com/pkg", 1)
+			},
+			wantErr: ErrRequestSmuggling,
+		},
+		{
+			name: "non-origin relative request URI",
+			req: func() *http.Request {
+				return makeReq("GET", "registry.npmjs.org", "/pkg", "", "", "relative/pkg", 1)
+			},
+			wantErr: ErrRequestSmuggling,
 		},
 		{
 			name: "userinfo in URL",

@@ -243,9 +243,9 @@ func checkAbsoluteTarget(req *http.Request, expectedHost string, expectedPort in
 		}
 	}
 	rawURI := strings.TrimSpace(req.RequestURI)
-	if strings.Contains(rawURI, "://") {
+	if rawURI != "" && !strings.HasPrefix(rawURI, "/") && rawURI != "*" {
 		parsed, err := url.Parse(rawURI)
-		if err != nil || parsed.User != nil {
+		if err != nil || !parsed.IsAbs() || parsed.User != nil {
 			return fmt.Errorf("%w: invalid absolute-form request target %q. Try: use an origin-form path", ErrRequestSmuggling, rawURI)
 		}
 		if !strings.EqualFold(parsed.Scheme, expectedScheme) {
