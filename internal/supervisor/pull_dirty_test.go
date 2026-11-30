@@ -86,17 +86,14 @@ func TestSupervisorPullBundleIncludeDirtyAndProbe(t *testing.T) {
 		})
 	}()
 	t.Cleanup(func() {
-		_, _ = host.HolderRequest(id, "kill", nil, 3*time.Second)
+		_, _ = host.HolderRequest(id, "kill", nil, 5*time.Second)
 		select {
 		case <-supDone:
-		case <-time.After(10 * time.Second):
+		case <-time.After(hosttest.DefaultWaitTimeout):
 		}
 		_ = os.RemoveAll(paths.SessionDir(id))
 	})
-	hosttest.WaitFor(t, 10*time.Second, "supervisor running", func() bool {
-		lm, err := host.LoadManifest(id)
-		return err == nil && lm.Status.State == host.StateWorking
-	})
+	waitSupervisorRunning(t, id, supDone)
 
 	sess := &client.Session{
 		ID:   id,
@@ -106,7 +103,7 @@ func TestSupervisorPullBundleIncludeDirtyAndProbe(t *testing.T) {
 	}
 	branch := client.DefaultPullBranch(sess.Name, sess.ID)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	// 1. ProbeOnly returns commit count and dirty count without mutating guest repo.

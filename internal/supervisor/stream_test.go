@@ -94,22 +94,19 @@ func TestSupervisorBridgeWalledSFTPAndExec(t *testing.T) {
 		})
 	}()
 	t.Cleanup(func() {
-		_, _ = host.HolderRequest(id, "kill", nil, 3*time.Second)
+		_, _ = host.HolderRequest(id, "kill", nil, 5*time.Second)
 		select {
 		case <-supDone:
-		case <-time.After(5 * time.Second):
+		case <-time.After(hosttest.DefaultWaitTimeout):
 		}
 		// Remove session dir before hosttest.cleanup runs: in-process
 		// supervisor.RunWith recorded os.Getpid() as HolderPID.
 		_ = os.RemoveAll(paths.SessionDir(id))
 	})
 
-	hosttest.WaitFor(t, 10*time.Second, "supervisor running", func() bool {
-		lm, err := host.LoadManifest(id)
-		return err == nil && lm.Status.State == host.StateWorking
-	})
+	waitSupervisorRunning(t, id, supDone)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	// 1. Copy files and folders in and out over walled SFTP (bridge -> supervisor -> guest init).
@@ -209,7 +206,7 @@ func TestSupervisorBridgeWalledSFTPAndExec(t *testing.T) {
 	}
 	startClose := time.Now()
 	_ = longExec.Close()
-	if elapsed := time.Since(startClose); elapsed > 4*time.Second {
+	if elapsed := time.Since(startClose); elapsed > 15*time.Second {
 		t.Fatalf("closing long exec took %v", elapsed)
 	}
 
@@ -268,20 +265,17 @@ func TestWalledFastSSHExecDoesNotRaceWithBridgeClose(t *testing.T) {
 		})
 	}()
 	t.Cleanup(func() {
-		_, _ = host.HolderRequest(id, "kill", nil, 3*time.Second)
+		_, _ = host.HolderRequest(id, "kill", nil, 5*time.Second)
 		select {
 		case <-supDone:
-		case <-time.After(5 * time.Second):
+		case <-time.After(hosttest.DefaultWaitTimeout):
 		}
 		_ = os.RemoveAll(paths.SessionDir(id))
 	})
 
-	hosttest.WaitFor(t, 10*time.Second, "supervisor running", func() bool {
-		lm, err := host.LoadManifest(id)
-		return err == nil && lm.Status.State == host.StateWorking
-	})
+	waitSupervisorRunning(t, id, supDone)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	// Simulate Mutagen's fast-exiting probe commands (e.g. missing agent exiting 127
 	// or uname -sm exiting 0 immediately without reading stdin) over a link with

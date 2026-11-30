@@ -23,7 +23,7 @@ func TestKeyTestInASession(t *testing.T) {
 		t.Error("the key tester did not turn on the kitty keyboard protocol")
 	}
 	for _, k := range []string{"\x1b[13;2u", "x", "q", "q"} {
-		if _, err := host.HolderRequest(s.ID, "send", map[string]any{"text": k}, 3*time.Second); err != nil {
+		if _, err := host.HolderRequest(s.ID, "send", map[string]any{"text": k}, 15*time.Second); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -59,12 +59,18 @@ func TestPhonePath(t *testing.T) {
 	term.WaitFor("pick a number from 1 to 1")
 	term.Type("phone\n")
 	term.WaitFor("Attaching to phone. Ctrl+\\ detaches.")
+	term.WaitFor("\x1b[H")
 	term.Type("echo PHONE-$((4*4))\r")
 	term.WaitFor("PHONE-16")
+	// Clear prior menu and attach output so the second menu and attach waits
+	// cannot match the first attach immediately.
+	term.Clear()
 	term.Type("\x1c")
 	term.WaitFor("Detached. phone keeps running.")
+	term.WaitFor("Pick 1-1, or q to quit: ")
 	term.Type("1\n")
 	term.WaitFor("Attaching to phone.")
+	term.WaitFor("\x1b[H")
 	term.Type("exit 6\r")
 	term.WaitFor("phone ended (exit code 6).")
 	term.Type("q\n")
@@ -73,12 +79,12 @@ func TestPhonePath(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(hosttest.DefaultWaitTimeout):
 		t.Fatal("the menu did not quit")
 	}
 	// The holder saves its manifest once a second, and once more when the
 	// program ends, just after it tells the clients: wait for that save.
-	hosttest.WaitFor(t, 5*time.Second, "the attach in the manifest", func() bool {
+	hosttest.Eventually(t, "the attach in the manifest", func() bool {
 		m, err := host.LoadManifest(s.ID)
 		return err == nil && m.LastAttachedAt.After(time.Time{})
 	})

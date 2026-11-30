@@ -481,7 +481,7 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 	case <-ctx.Done():
 		_ = cmd.Process.Kill()
 		return nil, &proto.Error{Code: "start_failed", Message: ctx.Err().Error(), Hint: "Try again."}
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		_ = cmd.Process.Kill()
 		return nil, &proto.Error{Code: "start_failed", Message: "the guest holder did not start in time", Hint: "Try again."}
 	}

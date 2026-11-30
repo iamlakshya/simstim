@@ -52,7 +52,7 @@ func wait(t *testing.T, done chan error) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(20 * time.Second):
+	case <-time.After(45 * time.Second):
 		t.Fatal("the command did not end")
 		return nil
 	}

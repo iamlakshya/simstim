@@ -340,7 +340,7 @@ func debugUntil(m *Manifest, alive bool) *time.Time {
 }
 
 func alive(id string) bool {
-	d := net.Dialer{Timeout: 300 * time.Millisecond}
+	d := net.Dialer{Timeout: time.Second}
 	c, err := d.DialContext(context.Background(), "unix", paths.Socket(id))
 	if err != nil {
 		return false

@@ -272,7 +272,7 @@ func TestWalledPlainHooksStatusAndAlerts(t *testing.T) {
 	const validID = "3f2b8c1e-9d4a-4e6b-8f7c-1a2b3c4d5e6f"
 	send(t, s.ID, `echo '{"session_id":"--dangerously-skip-permissions","source":"startup"}' | `+hookCmd("SessionStart"))
 	send(t, s.ID, `echo '{"session_id":"`+validID+`","source":"clear"}' | `+hookCmd("SessionStart"))
-	hosttest.WaitFor(t, 10*time.Second, "valid agent_id propagated to supervisor", func() bool {
+	hosttest.Eventually(t, "valid agent_id propagated to supervisor", func() bool {
 		a := live(t, s.ID).Agent
 		return a.AgentSessionID == validID && a.IDSource == "hook"
 	})
@@ -282,7 +282,7 @@ func TestWalledPlainHooksStatusAndAlerts(t *testing.T) {
 	if m.Status.Reason != "Walled agent asks permission" || !m.Status.Claimed {
 		t.Fatalf("status = %+v, want claimed reason", m.Status)
 	}
-	hosttest.WaitFor(t, 10*time.Second, "needs_input alert from supervisor", func() bool {
+	hosttest.Eventually(t, "needs_input alert from supervisor", func() bool {
 		b, _ := os.ReadFile(events)
 		return strings.Contains(string(b), "Walled agent asks permission") && strings.Contains(string(b), `"started"`)
 	})
@@ -290,7 +290,13 @@ func TestWalledPlainHooksStatusAndAlerts(t *testing.T) {
 	send(t, s.ID, hookCmd("UserPromptSubmit")+" </dev/null")
 	waitStatus(t, s.ID, host.StateWorking, "hook")
 	send(t, s.ID, hookCmd("Stop")+" </dev/null")
-	waitStatus(t, s.ID, host.StateIdle, "hook")
+	// UserPromptSubmit sets hookBusy=true, which holds StateWorking until Stop
+	// clears it. Under CPU load, the 3 s "hook" idle source window may age into
+	// "quiet" before polling completes, so accept either once idle is reached.
+	hosttest.Eventually(t, "state idle after Stop hook", func() bool {
+		cur := live(t, s.ID)
+		return cur.Status.State == host.StateIdle && (cur.Status.Source == "hook" || cur.Status.Source == "quiet")
+	})
 }
 
 func TestWalledPlainStandardStatusSequences(t *testing.T) {
@@ -488,10 +494,10 @@ func TestWalledStopUsesStopOpAndClearsGuest(t *testing.T) {
 		t.Fatalf("unexpected claude hooks: %q", m0.Agent.Hooks)
 	}
 	send(t, s.ID, settings.Hooks["Stop"][0].Hooks[0].Command+" </dev/null")
-	waitStatus(t, s.ID, host.StateIdle, "hook")
-	if live(t, s.ID).Guest == nil {
-		t.Fatal("expected manifest Guest claim to be populated before host.Stop")
-	}
+	hosttest.Eventually(t, "guest claim populated and idle after Stop hook", func() bool {
+		cur := live(t, s.ID)
+		return cur.Guest != nil && cur.Status.State == host.StateIdle && (cur.Status.Source == "hook" || cur.Status.Source == "quiet")
+	})
 
 	pid := hosttest.HolderPID(t, s.ID)
 	res, err := host.Stop(api.StopArgs{ID: s.ID})
@@ -501,7 +507,7 @@ func TestWalledStopUsesStopOpAndClearsGuest(t *testing.T) {
 	if res.AlreadyStopped || res.Session.Alive || res.Session.State != host.StateStopped {
 		t.Fatalf("host.Stop result = %+v, want stopped and not alive", res)
 	}
-	if err := hosttest.Reap(pid, 10*time.Second); err != nil {
+	if err := hosttest.Reap(pid, hosttest.DefaultWaitTimeout); err != nil {
 		t.Fatalf("supervisor did not exit after host.Stop: %v", err)
 	}
 

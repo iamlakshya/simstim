@@ -326,7 +326,7 @@ func (s *Supervisor) closeSocket() {
 }
 
 func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error {
-	bootTimeout := 15 * time.Second
+	bootTimeout := 20 * time.Second
 	if s.m != nil && s.m.Wall != nil && isMicroVMDriver(s.m.Wall.Driver) {
 		bootTimeout = chv.DefaultBootTimeout
 	}

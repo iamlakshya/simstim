@@ -81,12 +81,9 @@ func TestProcessWallPullBundleRunningAndStopped(t *testing.T) {
 	if info.Wall == nil || info.Wall.ImageDigest != seededImg.PlatformDigest {
 		t.Fatalf("host.New(--wall process) wall = %+v, want ImageDigest %q", info.Wall, seededImg.PlatformDigest)
 	}
-	hosttest.WaitFor(t, 15*time.Second, "process wall session running", func() bool {
-		lm, err := host.LoadManifest(info.ID)
-		return err == nil && lm.Status.State == host.StateWorking
-	})
+	waitSupervisorRunning(t, info.ID, nil)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	sess := &client.Session{ID: info.ID, Name: info.Name, Cwd: info.Cwd, Wall: &api.WallInfo{Level: "process", Driver: "process"}}
 

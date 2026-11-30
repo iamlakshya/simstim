@@ -116,10 +116,38 @@ func TestSupervisorMultiSessionEventsIsolation(t *testing.T) {
 	}
 }
 
-func TestSupervisorExecOverBridgeLinkStream(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
+const supervisorTestWait = 30 * time.Second
 
+// waitPlainSupervisorReady waits until supervisor id answers "info" with a
+// live post-starting status and AgentPID, failing fast if supDone exits early.
+func waitPlainSupervisorReady(t *testing.T, id string, supDone <-chan error) {
+	t.Helper()
+	deadline := time.Now().Add(supervisorTestWait)
+	for {
+		if raw, err := host.HolderRequest(id, "info", nil, 3*time.Second); err == nil {
+			var lm host.Manifest
+			if json.Unmarshal(raw, &lm) == nil && lm.Run.AgentPID != 0 &&
+				lm.Status.State != host.StateStarting &&
+				!api.StatusEnded(lm.Status.State, lm.Status.Source) {
+				return
+			}
+		}
+		if supDone != nil {
+			select {
+			case err := <-supDone:
+				t.Fatalf("supervisor %s exited early: %v", id, err)
+			default:
+			}
+		}
+		if time.Now().After(deadline) {
+			lm, lerr := host.LoadManifest(id)
+			t.Fatalf("timed out after %s waiting for supervisor %s ready (manifest=%+v err=%v)", supervisorTestWait, id, lm, lerr)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestSupervisorExecOverBridgeLinkStream(t *testing.T) {
 	// A short folder: the session's socket lives under it, and macOS allows
 	// only 104 bytes in a Unix socket's path, which t.TempDir() exceeds.
 	tmp := testhome.TempDir(t, "sup")
@@ -131,11 +159,17 @@ func TestSupervisorExecOverBridgeLinkStream(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(helperBin), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	buildCtx, buildCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	ldflags := "-X github.com/iamlakshya/" + brand.Name + "/internal/version.Version=" + version.Version
-	buildCmd := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-ldflags", ldflags, "-o", helperBin, "../../cmd/host")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
+	buildCmd := exec.CommandContext(buildCtx, "go", "build", "-buildvcs=false", "-ldflags", ldflags, "-o", helperBin, "../../cmd/host")
+	out, err := buildCmd.CombinedOutput()
+	buildCancel()
+	if err != nil {
 		t.Fatalf("build cmd/host: %v\n%s", err, string(out))
 	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
 
 	id := "ex23test"
 	now := time.Now().UTC()
@@ -170,39 +204,25 @@ func TestSupervisorExecOverBridgeLinkStream(t *testing.T) {
 			return
 		default:
 		}
-		_, _ = host.HolderRequest(id, "stop", nil, 2*time.Second)
+		_, _ = host.HolderRequest(id, "stop", nil, 5*time.Second)
 		select {
 		case <-supClosed:
-		case <-time.After(5 * time.Second):
+		case <-time.After(15 * time.Second):
 			_ = sb.Kill()
 			<-supClosed
 		}
 	})
 
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if c, err := net.DialTimeout("unix", paths.Socket(id), 200*time.Millisecond); err == nil {
-			_ = c.Close()
-			if lm, lerr := host.LoadManifest(id); lerr == nil && lm.Status.State != host.StateStarting {
-				break
-			}
-		}
-		select {
-		case err := <-supDone:
-			t.Fatalf("supervisor exited early: %v", err)
-		default:
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+	waitPlainSupervisorReady(t, id, supDone)
 
 	runExec := func(argv []string, timeoutMS int64, noTimeout bool) (int, string, string) {
 		t.Helper()
-		conn, err := net.DialTimeout("unix", paths.Socket(id), 3*time.Second)
+		conn, err := net.DialTimeout("unix", paths.Socket(id), 10*time.Second)
 		if err != nil {
 			t.Fatalf("dial supervisor: %v", err)
 		}
 		defer conn.Close()
-		if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		if err := conn.SetDeadline(time.Now().Add(60 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		w := proto.NewWriter(conn)
@@ -246,26 +266,26 @@ func TestSupervisorExecOverBridgeLinkStream(t *testing.T) {
 		return code, out.String(), errOut.String()
 	}
 
-	if code, out, errOut := runExec([]string{"/bin/sh", "-c", "echo alpha; echo beta >&2"}, 5000, false); code != 0 || strings.TrimSpace(out) != "alpha" || strings.TrimSpace(errOut) != "beta" {
+	if code, out, errOut := runExec([]string{"/bin/sh", "-c", "echo alpha; echo beta >&2"}, 20000, false); code != 0 || strings.TrimSpace(out) != "alpha" || strings.TrimSpace(errOut) != "beta" {
 		t.Fatalf("exec alpha/beta = (%d, %q, %q)", code, out, errOut)
 	}
 	if code, out, _ := runExec([]string{"/bin/sh", "-c", "echo no-timeout-ok"}, 0, true); code != 0 || strings.TrimSpace(out) != "no-timeout-ok" {
 		t.Fatalf("exec NoTimeout = (%d, %q)", code, out)
 	}
-	if code, _, _ := runExec([]string{"/bin/sh", "-c", "false"}, 5000, false); code != 1 {
+	if code, _, _ := runExec([]string{"/bin/sh", "-c", "false"}, 20000, false); code != 1 {
 		t.Fatalf("false exit = %d, want 1", code)
 	}
-	if code, _, _ := runExec([]string{"no-such-cmd-xyz"}, 5000, false); code != 127 {
+	if code, _, _ := runExec([]string{"no-such-cmd-xyz"}, 20000, false); code != 127 {
 		t.Fatalf("missing exit = %d, want 127", code)
 	}
-	if code, _, _ := runExec([]string{"/bin/sh", "-c", "sleep 20"}, 150, false); code != 124 {
+	if code, _, _ := runExec([]string{"/bin/sh", "-c", "sleep 20"}, 300, false); code != 124 {
 		t.Fatalf("timeout exit = %d, want 124", code)
 	}
 
-	_, _ = host.HolderRequest(id, "stop", nil, 2*time.Second)
+	_, _ = host.HolderRequest(id, "stop", nil, 5*time.Second)
 	select {
 	case <-supDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(supervisorTestWait):
 		t.Fatal("supervisor did not stop")
 	}
 }

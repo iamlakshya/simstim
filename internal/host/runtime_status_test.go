@@ -18,11 +18,20 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-// waitStatus waits until a session's status has the state and source.
+// waitStatus waits until a session's status has the state and source. It checks
+// the holder's or supervisor's live info first so status transitions are seen
+// immediately without waiting for the 1 s manifest save tick.
 func waitStatus(t *testing.T, id, state, source string) *host.Manifest {
 	t.Helper()
 	var m *host.Manifest
-	hosttest.WaitFor(t, 10*time.Second, "state "+state+" from "+source, func() bool {
+	hosttest.Eventually(t, "state "+state+" from "+source, func() bool {
+		if raw, err := host.HolderRequest(id, "info", nil, 3*time.Second); err == nil {
+			var cur host.Manifest
+			if json.Unmarshal(raw, &cur) == nil {
+				m = &cur
+				return m.Status.State == state && m.Status.Source == source
+			}
+		}
 		var err error
 		m, err = host.LoadManifest(id)
 		return err == nil && m.Status.State == state && m.Status.Source == source

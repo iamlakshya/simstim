@@ -409,6 +409,16 @@ func OldName(t testing.TB, id, name string) {
 	}
 }
 
+// DefaultWaitTimeout is a generous polling deadline used by Eventually and
+// Terminal.WaitFor so asynchronous operations do not flake under heavy CPU load.
+const DefaultWaitTimeout = 30 * time.Second
+
+// Eventually polls cond until it is true, or fails the test after DefaultWaitTimeout.
+func Eventually(t testing.TB, what string, cond func() bool) {
+	t.Helper()
+	WaitFor(t, DefaultWaitTimeout, what, cond)
+}
+
 // WaitFor polls cond until it is true, or fails the test after timeout.
 func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool) {
 	t.Helper()

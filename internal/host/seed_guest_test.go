@@ -207,8 +207,8 @@ func TestStageSandboxedReposForGuestMirroredProcessAndGVisor(t *testing.T) {
 			if HasGuestSeedStage(id) {
 				t.Fatal("expected HasGuestSeedStage=false after RemoveGuestSeedStage")
 			}
-			if waitStartTimeout(reloaded) != 5*time.Second {
-				t.Fatalf("waitStartTimeout after cleanup = %v, want 5s", waitStartTimeout(reloaded))
+			if waitStartTimeout(reloaded) != walledWaitStartTimeout {
+				t.Fatalf("waitStartTimeout after cleanup = %v, want %v", waitStartTimeout(reloaded), walledWaitStartTimeout)
 			}
 		})
 	}

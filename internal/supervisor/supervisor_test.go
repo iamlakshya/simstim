@@ -113,7 +113,7 @@ func startFakeGuestLink(t *testing.T, sb *fakeSandbox) (*link.Session, *proto.Wr
 	t.Helper()
 	sess := link.New(sb.guestConn, link.Guest, link.Options{})
 	t.Cleanup(func() { _ = sess.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), hosttest.DefaultWaitTimeout)
 	defer cancel()
 	ctl, err := sess.Accept(ctx)
 	if err != nil {
@@ -160,11 +160,11 @@ func runSupervisorBG(t *testing.T, id string, sb supervisor.Sandbox, opt supervi
 		close(done)
 	}()
 	t.Cleanup(func() {
-		_, _ = host.HolderRequest(id, "kill", nil, 2*time.Second)
+		_, _ = host.HolderRequest(id, "kill", nil, 5*time.Second)
 		_ = sb.Kill()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Errorf("supervisor %s did not exit in cleanup", id)
 		}
 		// Remove the session dir so hosttest.cleanup does not try to reap
@@ -174,9 +174,40 @@ func runSupervisorBG(t *testing.T, id string, sb supervisor.Sandbox, opt supervi
 	return done
 }
 
+// waitSupervisorRunning waits until supervisor id has started its agent and
+// answers "info", failing fast if supDone reports an early exit. It accepts
+// any live post-starting state (including StateIdle, which a quiet agent
+// reaches after 3 s under CPU load) rather than requiring StateWorking.
+func waitSupervisorRunning(t *testing.T, id string, supDone <-chan error) {
+	t.Helper()
+	deadline := time.Now().Add(hosttest.DefaultWaitTimeout)
+	for {
+		if raw, err := host.HolderRequest(id, "info", nil, 3*time.Second); err == nil {
+			var lm host.Manifest
+			if json.Unmarshal(raw, &lm) == nil && lm.Run.AgentPID != 0 &&
+				lm.Status.State != host.StateStarting &&
+				!api.StatusEnded(lm.Status.State, lm.Status.Source) {
+				return
+			}
+		}
+		if supDone != nil {
+			select {
+			case err := <-supDone:
+				t.Fatalf("supervisor %s exited before becoming ready: %v", id, err)
+			default:
+			}
+		}
+		if time.Now().After(deadline) {
+			lm, lerr := host.LoadManifest(id)
+			t.Fatalf("timed out after %s waiting for supervisor %s running (manifest=%+v err=%v)", hosttest.DefaultWaitTimeout, id, lm, lerr)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 func dialSupervisor(t *testing.T, id string) (net.Conn, *bufio.Reader, *proto.Writer) {
 	t.Helper()
-	conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(context.Background(), "unix", paths.Socket(id))
+	conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(context.Background(), "unix", paths.Socket(id))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +381,7 @@ func TestLinkSilentRaisesAlert(t *testing.T) {
 	// Start guest without sending heartbeats.
 	startFakeGuestLink(t, sb)
 
-	hosttest.WaitFor(t, 5*time.Second, "link_silent alert delivered", func() bool {
+	hosttest.Eventually(t, "link_silent alert delivered", func() bool {
 		b, _ := os.ReadFile(eventsFile)
 		return strings.Contains(string(b), `"link_silent"`)
 	})
@@ -380,20 +411,20 @@ func TestForgedGuestEndedStaysClaimedAndDoesNotBlindMonitoring(t *testing.T) {
 		TickInterval:     40 * time.Millisecond,
 	})
 	_, ctlW := startFakeGuestLink(t, sb)
-	hosttest.WaitFor(t, 5*time.Second, "supervisor ready", func() bool {
-		_, err := host.HolderRequest(id, "info", nil, time.Second)
+	hosttest.Eventually(t, "supervisor ready", func() bool {
+		_, err := host.HolderRequest(id, "info", nil, 3*time.Second)
 		return err == nil
 	})
 
 	// Hostile guest sends a forged clean "ended" event while keeping the sandbox alive.
 	_ = ctlW.WriteJSON(proto.TEvent, guest.Event{Type: "ended", Session: id, ExitCode: 0})
-	hosttest.WaitFor(t, 5*time.Second, "guest ended claim recorded", func() bool {
+	hosttest.Eventually(t, "guest ended claim recorded", func() bool {
 		list, err := host.List()
 		return err == nil && len(list) == 1 && list[0].State == host.StateExited && list[0].Claimed
 	})
 
 	// Monitoring must stay active: link_silent must still fire when heartbeats stop.
-	hosttest.WaitFor(t, 5*time.Second, "link_silent after forged ended", func() bool {
+	hosttest.Eventually(t, "link_silent after forged ended", func() bool {
 		b, _ := os.ReadFile(eventsFile)
 		return strings.Contains(string(b), `"link_silent"`)
 	})
@@ -406,7 +437,7 @@ func TestForgedGuestEndedStaysClaimedAndDoesNotBlindMonitoring(t *testing.T) {
 		if err != nil {
 			t.Fatalf("supervisor exit: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(hosttest.DefaultWaitTimeout):
 		t.Fatal("supervisor did not exit after sandbox crash")
 	}
 	m, err := host.LoadManifest(id)

@@ -45,7 +45,7 @@ func launchHolder(m *Manifest) error {
 }
 
 func launchHolderContext(ctx context.Context, m *Manifest) error {
-	return launchSessionProcessContext(ctx, m, "holder", paths.HolderLog(m.ID), 15, 0, 5*time.Second)
+	return launchSessionProcessContext(ctx, m, "holder", paths.HolderLog(m.ID), 15, 0, 15*time.Second)
 }
 
 // launchSupervisor starts the supervisor for a walled session m and waits
@@ -71,7 +71,7 @@ func launchSupervisorContext(ctx context.Context, m *Manifest) error {
 		}
 		return launchSessionProcessContext(ctx, m, "supervise", paths.SupervisorLog(m.ID), 20, 4096, chv.DefaultBootTimeout)
 	}
-	return launchSessionProcessContext(ctx, m, "supervise", paths.SupervisorLog(m.ID), 30, 4096, 10*time.Second)
+	return launchSessionProcessContext(ctx, m, "supervise", paths.SupervisorLog(m.ID), 30, 4096, 20*time.Second)
 }
 
 // launchSessionProcessContext starts subcmd ("holder" or "supervise") for m in

@@ -508,12 +508,12 @@ func handleGitSSHChannel(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.R
 
 func execInSupervisor(t *testing.T, ctx context.Context, id, cwd string, argv []string) (stdout, stderr string, exitCode int) {
 	t.Helper()
-	conn, err := net.DialTimeout("unix", paths.Socket(id), 5*time.Second)
+	conn, err := net.DialTimeout("unix", paths.Socket(id), 15*time.Second)
 	if err != nil {
 		t.Fatalf("dial supervisor %s: %v", id, err)
 	}
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(60 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	w := proto.NewWriter(conn)
@@ -526,7 +526,7 @@ func execInSupervisor(t *testing.T, ctx context.Context, id, cwd string, argv []
 	if f, err := proto.Read(r); err != nil || f.Type != proto.THello {
 		t.Fatalf("read hello: %v", err)
 	}
-	argsBytes, err := json.Marshal(api.ExecArgs{ID: id, Argv: argv, Cwd: cwd, TimeoutMS: 20000})
+	argsBytes, err := json.Marshal(api.ExecArgs{ID: id, Argv: argv, Cwd: cwd, TimeoutMS: 45000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,14 +566,6 @@ func TestSupervisorSSHKeyEndToEndGitPush(t *testing.T) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	// Record the OpenSSH version in test logs (spec 7.9).
-	sshVerOut, _ := exec.CommandContext(ctx, "ssh", "-V").CombinedOutput()
-	sshVer := strings.TrimSpace(string(sshVerOut))
-	t.Logf("OpenSSH version: %s", sshVer)
-
 	// Short path for Unix sockets (macOS 104-byte sun_path limit).
 	tmp := testhome.TempDir(t, "sk")
 	t.Setenv("HOME", tmp)
@@ -584,11 +576,22 @@ func TestSupervisorSSHKeyEndToEndGitPush(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(helperBin), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	buildCtx, buildCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	ldflags := "-X github.com/iamlakshya/" + brand.Name + "/internal/version.Version=" + version.Version
-	buildCmd := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-ldflags", ldflags, "-o", helperBin, "../../cmd/host")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("build cmd/host: %v\n%s", err, string(out))
+	buildCmd := exec.CommandContext(buildCtx, "go", "build", "-buildvcs=false", "-ldflags", ldflags, "-o", helperBin, "../../cmd/host")
+	buildOut, buildErr := buildCmd.CombinedOutput()
+	buildCancel()
+	if buildErr != nil {
+		t.Fatalf("build cmd/host: %v\n%s", buildErr, string(buildOut))
 	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	// Record the OpenSSH version in test logs (spec 7.9).
+	sshVerOut, _ := exec.CommandContext(ctx, "ssh", "-V").CombinedOutput()
+	sshVer := strings.TrimSpace(string(sshVerOut))
+	t.Logf("OpenSSH version: %s", sshVer)
 
 	// Prepare bare target repo and local SSH git server.
 	bareRepo := filepath.Join(tmp, "remote.git")
@@ -665,24 +668,24 @@ func TestSupervisorSSHKeyEndToEndGitPush(t *testing.T) {
 			HeartbeatTimeout: 10 * time.Second,
 			TickInterval:     100 * time.Millisecond,
 			StopGrace:        2 * time.Second,
-			SecretsWait:      15 * time.Second,
+			SecretsWait:      45 * time.Second,
 		})
 	}()
 	defer func() {
-		_, _ = host.HolderRequest(id, "kill", nil, 2*time.Second)
+		_, _ = host.HolderRequest(id, "kill", nil, 5*time.Second)
 		select {
 		case <-supDone:
-		case <-time.After(10 * time.Second):
+		case <-time.After(supervisorTestWait):
 		}
 	}()
 
 	// Wait until supervisor socket appears, then deliver DEPLOY_KEY over "secrets".
-	armDeadline := time.Now().Add(15 * time.Second)
+	armDeadline := time.Now().Add(45 * time.Second)
 	armed := false
 	for time.Now().Before(armDeadline) {
 		_, err := host.HolderRequest(id, "secrets", host.SecretsPayload{
 			Env: map[string]api.Secret{"DEPLOY_KEY": api.Secret(deployPEM)},
-		}, 3*time.Second)
+		}, 10*time.Second)
 		if err == nil {
 			armed = true
 			break
@@ -698,19 +701,8 @@ func TestSupervisorSSHKeyEndToEndGitPush(t *testing.T) {
 		t.Fatal("timed out sending secrets to supervisor")
 	}
 
-	// Wait until session leaves StateStarting.
-	waitDeadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(waitDeadline) {
-		if lm, lerr := host.LoadManifest(id); lerr == nil && lm.Status.State != host.StateStarting {
-			break
-		}
-		select {
-		case err := <-supDone:
-			t.Fatalf("supervisor exited early: %v", err)
-		default:
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
+	// Wait until supervisor finishes booting and answers "info".
+	waitPlainSupervisorReady(t, id, supDone)
 
 	// 1. Verify SSH_AUTH_SOCK is set and private key never enters guest env.
 	envOut, _, code := execInSupervisor(t, ctx, id, workRepo, []string{"/bin/sh", "-c", "env"})
@@ -830,19 +822,13 @@ func TestSupervisorSSHKeyEndToEndGitPush(t *testing.T) {
 		})
 	}()
 	defer func() {
-		_, _ = host.HolderRequest(noKeyID, "kill", nil, 2*time.Second)
+		_, _ = host.HolderRequest(noKeyID, "kill", nil, 5*time.Second)
 		select {
 		case <-sup2Done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(supervisorTestWait):
 		}
 	}()
-	dl2 := time.Now().Add(10 * time.Second)
-	for time.Now().Before(dl2) {
-		if lm, lerr := host.LoadManifest(noKeyID); lerr == nil && lm.Status.State != host.StateStarting {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	waitPlainSupervisorReady(t, noKeyID, sup2Done)
 	envOut2, _, code2 := execInSupervisor(t, ctx, noKeyID, tmp, []string{"/bin/sh", "-c", "env"})
 	if code2 != 0 {
 		t.Fatalf("exec env (no keys) exit %d", code2)

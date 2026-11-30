@@ -305,7 +305,7 @@ func parseChoice(line string, sessions []SessionInfo) (i int, quit bool, err err
 // attachTerminal attaches this terminal to session id, in raw mode, until the
 // user detaches or the session ends. r holds anything typed after the choice.
 func attachTerminal(r *bufio.Reader, in, out *os.File, id string, detach keys.Key) (pickEnd, error) {
-	d := net.Dialer{Timeout: 3 * time.Second}
+	d := net.Dialer{Timeout: 10 * time.Second}
 	conn, err := d.DialContext(context.Background(), "unix", paths.Socket(id))
 	if err != nil {
 		return pickEnd{}, errors.New("the session is not running")
@@ -338,7 +338,7 @@ func attachTerminal(r *bufio.Reader, in, out *os.File, id string, detach keys.Ke
 		close(stop)
 		select {
 		case <-done:
-		case <-time.After(time.Second):
+		case <-time.After(5 * time.Second):
 		}
 		_ = cr.Close()
 	}()

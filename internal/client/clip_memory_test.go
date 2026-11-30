@@ -156,7 +156,7 @@ func TestClipMemoryWritersAtOnce(t *testing.T) {
 				}
 				time.Sleep(time.Millisecond)
 			}
-			mem.flush(t.Context(), 10*time.Second)
+			mem.flush(t.Context(), 30*time.Second)
 		})
 	}
 	wg.Wait()

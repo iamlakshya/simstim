@@ -106,7 +106,7 @@ func TestSupervisorPullBundleRunningAndStopped(t *testing.T) {
 			return
 		}
 		stopped = true
-		if _, err := host.HolderRequest(id, "kill", nil, 3*time.Second); err != nil {
+		if _, err := host.HolderRequest(id, "kill", nil, 5*time.Second); err != nil {
 			t.Logf("HolderRequest(kill): %v", err)
 		}
 		select {
@@ -114,7 +114,7 @@ func TestSupervisorPullBundleRunningAndStopped(t *testing.T) {
 			if err != nil {
 				t.Logf("supervisor.RunWith returned: %v", err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(hosttest.DefaultWaitTimeout):
 			t.Logf("timed out waiting for supervisor.RunWith to exit")
 			if b, err := os.ReadFile(paths.SupervisorLog(id)); err == nil {
 				t.Logf("supervisor log:\n%s", b)
@@ -126,12 +126,9 @@ func TestSupervisorPullBundleRunningAndStopped(t *testing.T) {
 		_ = os.RemoveAll(paths.SessionDir(id))
 	})
 
-	hosttest.WaitFor(t, 10*time.Second, "supervisor running", func() bool {
-		lm, err := host.LoadManifest(id)
-		return err == nil && lm.Status.State == host.StateWorking
-	})
+	waitSupervisorRunning(t, id, supDone)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	sess := &client.Session{ID: id, Name: "repo", Cwd: work, Wall: &api.WallInfo{Level: "process"}}
 

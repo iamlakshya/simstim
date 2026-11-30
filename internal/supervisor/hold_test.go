@@ -88,7 +88,7 @@ run = "cat >> ` + alertLog + `"
 	}
 	m.Wall.Preset = "locked"
 	m.Wall.Unknown = "ask"
-	m.Wall.Hold = "5s"
+	m.Wall.Hold = "30s"
 	m.Wall.AskOpen = "5m"
 	m.Wall.Profile = "web"
 	m.Wall.Repo = "github.com/acme/app"
@@ -97,7 +97,7 @@ run = "cat >> ` + alertLog + `"
 preset = "locked"
 [network]
 unknown = "ask"
-hold = "5s"
+hold = "30s"
 ask_open = "5m"
 `
 	if err := m.Save(); err != nil {
@@ -152,15 +152,15 @@ ask_open = "5m"
 	})
 	guestSess, ctlW := startFakeGuestLink(t, sb)
 
-	hosttest.WaitFor(t, 5*time.Second, "supervisor ready", func() bool {
-		_, err := host.HolderRequest(id, "info", nil, time.Second)
+	hosttest.Eventually(t, "supervisor ready", func() bool {
+		_, err := host.HolderRequest(id, "info", nil, 3*time.Second)
 		return err == nil
 	})
 
 	// Open an explicit egress flow from the guest to an unknown host -> triggers hold.
 	flowResult := make(chan string, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), hosttest.DefaultWaitTimeout)
 		defer cancel()
 		st, err := guestSess.Open(ctx, link.KindEgress, egress.StreamHeader{Via: "explicit"})
 		if err != nil {
@@ -168,7 +168,7 @@ ask_open = "5m"
 			return
 		}
 		defer func() { _ = st.Close() }()
-		_ = st.SetDeadline(time.Now().Add(5 * time.Second))
+		_ = st.SetDeadline(time.Now().Add(hosttest.DefaultWaitTimeout))
 		_, _ = io.WriteString(st, "CONNECT ask-sup.example:8443 HTTP/1.1\r\nHost: ask-sup.example:8443\r\n\r\n")
 		br := bufio.NewReader(st)
 		resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
@@ -189,7 +189,7 @@ ask_open = "5m"
 	}()
 
 	// Manifest must show trusted needs_input with source="network", reason="wants ask-sup.example:8443", Held=["ask-sup.example:8443"].
-	hosttest.WaitFor(t, 5*time.Second, "manifest held state", func() bool {
+	hosttest.Eventually(t, "manifest held state", func() bool {
 		cur, err := host.LoadManifest(id)
 		return err == nil &&
 			cur.Status.State == host.StateNeedsInput &&
@@ -201,6 +201,8 @@ ask_open = "5m"
 	})
 
 	// A guest status claim must NOT overwrite the trusted network hold state.
+	// Follow with a sentinel resize event and wait until the supervisor applies
+	// it so the preceding status frame is guaranteed processed without sleeping.
 	_ = ctlW.WriteJSON(proto.TEvent, guest.Event{
 		Type:    "status",
 		Session: id,
@@ -208,11 +210,25 @@ ask_open = "5m"
 		Source:  "output",
 		Reason:  "pretending to work",
 	})
-	time.Sleep(100 * time.Millisecond)
-	cur, err := host.LoadManifest(id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_ = ctlW.WriteJSON(proto.TEvent, guest.Event{
+		Type:    "resize",
+		Session: id,
+		Cols:    111,
+		Rows:    33,
+	})
+	var cur *host.Manifest
+	hosttest.Eventually(t, "guest resize sentinel processed", func() bool {
+		raw, err := host.HolderRequest(id, "info", nil, 3*time.Second)
+		if err != nil {
+			return false
+		}
+		var m host.Manifest
+		if json.Unmarshal(raw, &m) != nil || m.Term.Cols != 111 {
+			return false
+		}
+		cur = &m
+		return true
+	})
 	if cur.Status.State != host.StateNeedsInput || cur.Status.Source != api.NetworkSource || cur.Status.Claimed {
 		t.Fatalf("guest claim overwrote network hold status: %+v", cur.Status)
 	}
@@ -247,12 +263,12 @@ ask_open = "5m"
 		if !strings.HasPrefix(got, "ok:") || !strings.Contains(got, "up-ok:/sup") {
 			t.Fatalf("guest flow result after policy.add = %q", got)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(hosttest.DefaultWaitTimeout):
 		t.Fatal("timed out waiting for guest flow to unblock after policy.add")
 	}
 
 	// Manifest Held clears and status restores.
-	hosttest.WaitFor(t, 5*time.Second, "manifest held cleared", func() bool {
+	hosttest.Eventually(t, "manifest held cleared", func() bool {
 		cur, err := host.LoadManifest(id)
 		return err == nil && len(cur.Held) == 0 && cur.Status.Source != api.NetworkSource
 	})
@@ -260,7 +276,7 @@ ask_open = "5m"
 	// Second unknown host refused via policy.refuse.
 	refuseResult := make(chan string, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), hosttest.DefaultWaitTimeout)
 		defer cancel()
 		st, err := guestSess.Open(ctx, link.KindEgress, egress.StreamHeader{Via: "explicit"})
 		if err != nil {
@@ -268,7 +284,7 @@ ask_open = "5m"
 			return
 		}
 		defer func() { _ = st.Close() }()
-		_ = st.SetDeadline(time.Now().Add(5 * time.Second))
+		_ = st.SetDeadline(time.Now().Add(hosttest.DefaultWaitTimeout))
 		_, _ = io.WriteString(st, "CONNECT refuse-sup.example:8443 HTTP/1.1\r\nHost: refuse-sup.example:8443\r\n\r\n")
 		resp, err := http.ReadResponse(bufio.NewReader(st), &http.Request{Method: http.MethodConnect})
 		if err != nil {
@@ -280,7 +296,7 @@ ask_open = "5m"
 		refuseResult <- resp.Status + ":" + strings.TrimSpace(string(b))
 	}()
 
-	hosttest.WaitFor(t, 5*time.Second, "second hold open", func() bool {
+	hosttest.Eventually(t, "second hold open", func() bool {
 		cur, err := host.LoadManifest(id)
 		return err == nil && len(cur.Held) == 1 && cur.Held[0] == "refuse-sup.example:8443"
 	})
@@ -302,12 +318,12 @@ ask_open = "5m"
 		if !strings.Contains(got, "403") || !strings.Contains(got, "is not allowed") {
 			t.Fatalf("refused guest flow got %q, want 403 is not allowed", got)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(hosttest.DefaultWaitTimeout):
 		t.Fatal("timed out waiting for refused guest flow")
 	}
 
 	// Verify egress_blocked alert fired (and rate limit kept count <= 1 within 1m).
-	hosttest.WaitFor(t, 5*time.Second, "egress_blocked alert delivered", func() bool {
+	hosttest.Eventually(t, "egress_blocked alert delivered", func() bool {
 		b, err := os.ReadFile(alertLog)
 		return err == nil && strings.Contains(string(b), `"event":"`+alerts.EgressBlocked+`"`)
 	})

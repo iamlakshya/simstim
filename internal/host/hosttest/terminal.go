@@ -74,7 +74,7 @@ func NewTerminal(t testing.TB, cols, rows int) *Terminal {
 		_ = p.Close()
 		select {
 		case <-term.done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Error("the terminal stayed open after the test: something still reads it")
 		}
 	})
@@ -99,7 +99,7 @@ func (term *Terminal) Clear() {
 func (term *Terminal) WaitFor(want string) []byte {
 	term.t.Helper()
 	var out []byte
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(DefaultWaitTimeout)
 	for {
 		out = term.Output()
 		if bytes.Contains(out, []byte(want)) {

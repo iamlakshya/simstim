@@ -30,7 +30,9 @@ import (
 
 // journalWait is the longest that an append waits for the lock. An append
 // that cannot write marks its reader orphaned, which refuses every drop.
-const journalWait = 200 * time.Millisecond
+// It matches clipWait so a concurrent merge writing the shared file under
+// heavy disk or CPU load does not orphan the reader.
+const journalWait = clipWait
 
 func journalPath(path string) string { return path + ".journal" }
 

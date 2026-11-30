@@ -79,6 +79,8 @@ func isMicroVM(m *Manifest) bool {
 // report started after the supervisor socket opens. Microvm cold boots and
 // first-boot guest-side repository seeding take longer than plain process
 // starts (spec 20.3: 60s boot timeout).
+const walledWaitStartTimeout = 25 * time.Second
+
 func waitStartTimeout(m *Manifest) time.Duration {
 	if m != nil && HasGuestSeedStage(m.ID) {
 		return 2 * time.Minute
@@ -86,7 +88,10 @@ func waitStartTimeout(m *Manifest) time.Duration {
 	if isMicroVM(m) {
 		return chv.DefaultBootTimeout
 	}
-	return 5 * time.Second
+	if isWalled(m) {
+		return walledWaitStartTimeout
+	}
+	return 10 * time.Second
 }
 
 func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {

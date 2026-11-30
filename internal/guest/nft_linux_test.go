@@ -86,7 +86,7 @@ func (o testLinkOpener) OpenEgress(ctx context.Context, hdr egress.StreamHeader)
 }
 
 func TestTransparentProxyCloseRefusedResetsClient(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	supConn, guestConn := net.Pipe()
@@ -128,7 +128,7 @@ func TestTransparentProxyCloseRefusedResetsClient(t *testing.T) {
 		supErrCh <- st.CloseRefused()
 	}()
 
-	d := net.Dialer{Timeout: 3 * time.Second}
+	d := net.Dialer{Timeout: 15 * time.Second}
 	c, err := d.DialContext(ctx, "tcp4", tp.Addr().String())
 	if err != nil {
 		if errors.Is(err, syscall.ECONNRESET) {
@@ -140,9 +140,11 @@ func TestTransparentProxyCloseRefusedResetsClient(t *testing.T) {
 		t.Fatalf("dial transparent proxy: %v", err)
 	}
 	defer func() { _ = c.Close() }()
-	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
-	_, _ = c.Write([]byte("hello"))
+	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 
+	// Read without writing first: an early Write can consume and clear the
+	// socket's pending ECONNRESET (making Read return io.EOF), and writing to
+	// a peer that sent a plain FIN can itself elicit an RST and mask a bug.
 	buf := make([]byte, 32)
 	_, rerr := c.Read(buf)
 	if rerr == nil {
