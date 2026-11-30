@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -516,6 +517,8 @@ func TestAdmitTwoProcessesNeverExceedRoom(t *testing.T) {
 	}
 
 	// Start both worker processes concurrently so they contend on place.lock.
+	wctx, wcancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer wcancel()
 	cmds := make([]*exec.Cmd, 2)
 	pipes := make([]*os.File, 2)
 	for i := range cmds {
@@ -523,7 +526,7 @@ func TestAdmitTwoProcessesNeverExceedRoom(t *testing.T) {
 		if perr != nil {
 			t.Fatal(perr)
 		}
-		cmd := exec.Command(os.Args[0], "-test.run=^TestAdmitWorkerProcess$")
+		cmd := exec.CommandContext(wctx, os.Args[0], "-test.run=^TestAdmitWorkerProcess$")
 		cmd.Env = append(slices.Clone(env), fmt.Sprintf("ADMIT_WORKER_ID=w%d", i))
 		cmd.Stdout = w
 		cmd.Stderr = os.Stderr
@@ -625,4 +628,132 @@ func TestAdmitWorkerProcess(t *testing.T) {
 	}
 	b, _ := json.Marshal(res)
 	fmt.Printf("ADMIT_RESULT:%s\n", string(b))
+}
+
+func TestRefusedNewLeavesNoOrphanedSessionOrWorktree(t *testing.T) {
+	setupAdmitTestEnv(t, 1<<30, []wall.Probe{
+		{Driver: "process", Level: wall.Process, OK: true},
+	})
+	origProbe := probeProcessWall
+	probeProcessWall = func(context.Context) (bool, string, string, string) { return true, "0.11.0", "", "" }
+	t.Cleanup(func() { probeProcessWall = origProbe })
+
+	rootfsDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(rootfsDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootfsDir, "bin", "sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origEnsure := ensureWallRootfs
+	ensureWallRootfs = func(context.Context, string) (api.ImageRecord, string, error) {
+		return api.ImageRecord{Ref: "default", Digest: "sha256:" + strings.Repeat("a", 64)}, rootfsDir, nil
+	}
+	t.Cleanup(func() { ensureWallRootfs = origEnsure })
+
+	repo := t.TempDir()
+	gitRun := func(args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		c := exec.CommandContext(ctx, "git", args...)
+		c.Dir = repo
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	gitRun("init", "-b", "main")
+	gitRun("config", "user.email", "test@example.com")
+	gitRun("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "README.md")
+	gitRun("commit", "-m", "init")
+
+	cases := []struct {
+		name string
+		args NewArgs
+	}{
+		{
+			name: "plain scratch",
+			args: NewArgs{
+				Name:      "refuse-plain",
+				Wall:      "plain",
+				Cwd:       t.TempDir(),
+				Argv:      []string{"/bin/sh", "-c", "sleep 10"},
+				MemoryMax: 2 << 30,
+			},
+		},
+		{
+			name: "plain worktree",
+			args: NewArgs{
+				Name:      "refuse-plain-wt",
+				Wall:      "plain",
+				Cwd:       repo,
+				Worktree:  true,
+				Argv:      []string{"/bin/sh", "-c", "sleep 10"},
+				MemoryMax: 2 << 30,
+			},
+		},
+		{
+			name: "process scratch",
+			args: NewArgs{
+				Name:      "refuse-proc",
+				Wall:      "process",
+				Argv:      []string{"/bin/sh", "-c", "sleep 10"},
+				MemoryMax: 2 << 30,
+			},
+		},
+		{
+			name: "process worktree",
+			args: NewArgs{
+				Name:      "refuse-proc-wt",
+				Wall:      "process",
+				Cwd:       repo,
+				Worktree:  true,
+				Argv:      []string{"/bin/sh", "-c", "sleep 10"},
+				MemoryMax: 2 << 30,
+			},
+		},
+		{
+			name: "process deferred worktree",
+			args: NewArgs{
+				Name:       "refuse-proc-defer-wt",
+				Wall:       "process",
+				Cwd:        repo,
+				Worktree:   true,
+				Argv:       []string{"/bin/sh", "-c", "sleep 10"},
+				MemoryMax:  2 << 30,
+				DeferStart: true,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := New(tc.args)
+			var pe *proto.Error
+			if !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
+				t.Fatalf("New(%s) = %v, want no_room", tc.name, err)
+			}
+			if entries, rerr := os.ReadDir(paths.SessionsDir()); rerr == nil && len(entries) != 0 {
+				var names []string
+				for _, e := range entries {
+					names = append(names, e.Name())
+				}
+				t.Fatalf("refused New(%s) leaked session dirs: %v", tc.name, names)
+			}
+			wtOut := gitRun("worktree", "list", "--porcelain")
+			if strings.Count(wtOut, "worktree ") != 1 {
+				t.Fatalf("refused New(%s) leaked git worktree:\n%s", tc.name, wtOut)
+			}
+			brOut := strings.TrimSpace(gitRun("branch", "--list", "--format=%(refname:short)"))
+			if brOut != "main" {
+				t.Fatalf("refused New(%s) leaked git branch: %q", tc.name, brOut)
+			}
+		})
+	}
 }

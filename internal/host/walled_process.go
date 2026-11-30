@@ -105,8 +105,11 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 		return nil, err
 	}
 	defer func() {
-		if err != nil && len(missing) > 0 {
-			removeFolders(missing)
+		if err != nil {
+			cleanupUnadmittedSession(id, gi)
+			if len(missing) > 0 {
+				removeFolders(missing)
+			}
 		}
 	}()
 	sessSetup, err := resolveSandboxedSetupHooks(a, wsHost, wsGuest, wsHost == paths.WorkDir(id), gi)

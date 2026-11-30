@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -287,14 +288,15 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if cleanupDir != nil {
-		defer func() {
-			if err != nil {
+	var gi *GitInfo
+	defer func() {
+		if err != nil {
+			cleanupUnadmittedSession(id, gi)
+			if cleanupDir != nil {
 				cleanupDir()
 			}
-		}()
-	}
-	var gi *GitInfo
+		}
+	}()
 	if a.Worktree {
 		n := a.Name
 		if strings.TrimSpace(n) == "" {
@@ -375,6 +377,20 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 		return saveDeferredSessionWithNeed(m, a.Need)
 	}
 	return startSessionWithNeed(m, a.Secrets, a.Need)
+}
+
+// cleanupUnadmittedSession removes pre-created session directories and git
+// worktrees when New fails before persisting manifest.json (for example on an
+// admission refusal). Post-admission errors that keep a StateErrored manifest
+// leave the session directory untouched.
+func cleanupUnadmittedSession(id string, gi *GitInfo) {
+	if _, statErr := os.Stat(paths.Manifest(id)); !errors.Is(statErr, os.ErrNotExist) {
+		return
+	}
+	if gi != nil {
+		_, _ = removeWorktree(gi)
+	}
+	_ = removeSessionDir(paths.SessionDir(id))
 }
 
 func resolvePlainSSHKeys(requested, secrets []string) ([]string, error) {
