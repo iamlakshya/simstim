@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 87 |
-| To do | 12 |
+| Done | 88 |
+| To do | 11 |
 | **All** | **99** |
 
 ## Current focus
@@ -98,7 +98,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P2.12 | 2 | Later | Done | The judge |
 | P2.14 | 2 | Later | Done | Change policy while sessions run |
 | P2.15 | 2 | Later | To do | Editors over SSH |
-| P2.17 | 2 | Later | To do | More agent rows |
+| P2.17 | 2 | Later | Done | More agent rows |
 | P2.7 | 2 | Later | Done | Budgets and stricter targets |
 | P2.9 | 2 | Later | Done | A repository's own file |
 | P3.1 | 3 | Later | Done | The boot pair |
