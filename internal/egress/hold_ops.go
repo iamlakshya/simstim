@@ -1,7 +1,6 @@
 package egress
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -350,7 +349,7 @@ func (m *HoldManager) expireHold(id string) {
 	m.mu.Unlock()
 }
 
-func (m *HoldManager) pruneExpiredLocked(now time.Time) bool {
+func (m *HoldManager) pruneExpiredLocked(now time.Time) {
 	changed := false
 	ids := append([]string(nil), m.order...)
 	for _, id := range ids {
@@ -366,10 +365,9 @@ func (m *HoldManager) pruneExpiredLocked(now time.Time) bool {
 		changed = true
 	}
 	if !changed {
-		return false
+		return
 	}
 	m.bumpAndEnqueueLocked()
-	return true
 }
 
 // deliverHoldAnswersLocked publishes ans to each buffered (cap=1) waiter
@@ -493,6 +491,3 @@ func (m *HoldManager) waitEmitted(targetRev uint64, maxWait time.Duration) {
 		}
 	}
 }
-
-// ErrHoldNotFound reports that a referenced opaque hold ID is not open.
-var ErrHoldNotFound = errors.New("held request not open")
