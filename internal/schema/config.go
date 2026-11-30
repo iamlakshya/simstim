@@ -196,6 +196,7 @@ type ImageRecord struct {
 	UsedAt         time.Time `json:"used_at" jsonschema:"UTC timestamp when the image was last used."`
 	Saved          bool      `json:"saved,omitempty" jsonschema:"Whether the image was created by image save on this host."`
 	MadeOn         string    `json:"made_on,omitempty" jsonschema:"Host name where a saved image was made (host-scoped)."`
+	DroppedPins    []string  `json:"dropped_pins,omitempty" jsonschema:"Saved image pin references dropped from images.lock by image rm."`
 }
 
 // ImageSaveFlagged describes one path in the guest's changes list flagged by

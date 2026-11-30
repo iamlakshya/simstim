@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -77,47 +79,63 @@ func PinSavedImage(ref, hostName string, rec api.ImageRecord, replace bool) erro
 	return clientImageError(err)
 }
 
+// UnpinSavedImage drops any saved-image pin in images.lock that belongs to
+// hostName and matches rec's digest. Pins for pulled OCI images and pins saved
+// on other hosts are kept untouched.
+func UnpinSavedImage(hostName string, rec api.ImageRecord) ([]string, error) {
+	dropped, err := image.UnpinSaved(ImagesLockPath(), hostName, rec.PlatformDigest, rec.Digest)
+	return dropped, clientImageError(err)
+}
+
 // ResolvePinnedImageForHost checks images.lock for ref when starting a session
 // on hostName. A host-saved image made on another host fails with
 // image_elsewhere; a saved image made on hostName returns its pinned digest and
 // expected dm-verity root hash.
 func ResolvePinnedImageForHost(ref, hostName string) (digest, rootHash string, err error) {
+	_, digest, rootHash, _, err = resolvePinnedSavedImage(ref, hostName)
+	return digest, rootHash, err
+}
+
+func resolvePinnedSavedImage(ref, hostName string) (savedRef, digest, rootHash string, ok bool, err error) {
 	q := strings.TrimSpace(ref)
 	if q == "" || q == "default" || strings.TrimSpace(hostName) == "" {
-		return "", "", nil
+		return "", "", "", false, nil
 	}
 	lf, lerr := image.LoadLock(ImagesLockPath())
 	if lerr != nil {
-		return "", "", clientImageError(lerr)
+		return "", "", "", false, clientImageError(lerr)
 	}
-	entry, ok := lf.Find(q)
-	if !ok {
+	entry, found := lf.Find(q)
+	if !found {
 		for _, e := range lf.Images {
 			if e.HostID != "" && strings.EqualFold(e.Digest, q) {
-				entry, ok = e, true
+				entry, found = e, true
 				break
 			}
 		}
 	}
-	if !ok || entry.HostID == "" {
-		return "", "", nil
+	if !found || entry.HostID == "" {
+		return "", "", "", false, nil
 	}
 	if entry.HostID != hostName {
-		return "", "", clientImageError(image.ElsewhereError(entry.Ref, entry.HostID))
+		return "", "", "", false, clientImageError(image.ElsewhereError(entry.Ref, entry.HostID))
 	}
 	if len(entry.Platforms) == 1 {
 		rootHash = entry.Platforms[0].RootHash
 	}
-	return entry.Digest, rootHash, nil
+	return entry.Ref, entry.Digest, rootHash, true, nil
 }
 
-func (c *Conn) withPinnedImage(a NewArgs) (NewArgs, error) {
-	if strings.TrimSpace(a.Image) == "" {
-		return a, nil
+func (c *Conn) withPinnedImage(a NewArgs) (NewArgs, string, error) {
+	if a.In != "" || strings.TrimSpace(a.Image) == "" {
+		return a, "", nil
 	}
-	digest, rootHash, err := ResolvePinnedImageForHost(a.Image, c.Host.Name)
+	savedRef, digest, rootHash, ok, err := resolvePinnedSavedImage(a.Image, c.Host.Name)
 	if err != nil {
-		return a, err
+		return a, "", err
+	}
+	if !ok {
+		return a, "", nil
 	}
 	if a.ImageDigest == "" {
 		a.ImageDigest = digest
@@ -125,7 +143,55 @@ func (c *Conn) withPinnedImage(a NewArgs) (NewArgs, error) {
 	if a.ImageRootHash == "" {
 		a.ImageRootHash = rootHash
 	}
-	return a, nil
+	return a, savedRef, nil
+}
+
+func savedImageGoneError(ref, hostName string) *UserError {
+	cleanRef := CleanLine(strings.TrimSpace(ref))
+	if cleanRef == "" {
+		cleanRef = "the image"
+	}
+	cleanHost := CleanLine(strings.TrimSpace(hostName))
+	hostLabel := cleanHost
+	hostArg := "<host>"
+	if hostLabel == "" {
+		hostLabel = "this host"
+	} else {
+		hostArg = ShellQuote(cleanHost)
+	}
+	return &UserError{
+		Msg: fmt.Sprintf("saved image %s was removed from %s and cannot be pulled", cleanRef, hostLabel),
+		Hint: fmt.Sprintf("Save it again with `%s image save %s/<session> %s --replace`, or drop the pin from %s.",
+			brand.Name, hostArg, ShellQuote(cleanRef), ImagesLockPath()),
+		Code: "image_missing",
+		Kind: KindFailed,
+	}
+}
+
+func hostHasImageDigest(imgs []api.ImageRecord, digest string) bool {
+	want := strings.TrimSpace(digest)
+	if want == "" {
+		return false
+	}
+	for _, img := range imgs {
+		if strings.EqualFold(strings.TrimSpace(img.PlatformDigest), want) ||
+			strings.EqualFold(strings.TrimSpace(img.Digest), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Conn) enrichNewError(savedRef string, err error) error {
+	err = c.enrichDrainError(err)
+	if savedRef == "" || err == nil {
+		return err
+	}
+	var ue *UserError
+	if errors.As(err, &ue) && (ue.Code == image.CodeNotFound || ue.Code == "image_missing") {
+		return savedImageGoneError(savedRef, c.Host.Name)
+	}
+	return err
 }
 
 // SavedImageOrigin returns the host name recorded in images.lock for a

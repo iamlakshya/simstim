@@ -72,6 +72,9 @@ func (c *Conn) RemoveImage(ctx context.Context, digest string) (api.ImageRecord,
 	}
 	var out api.ImageRecord
 	err := c.Call(ctx, api.OpImageRm, api.ImageRemoveArgs{Digest: digest}, &out)
+	if err == nil {
+		c.forgetVerifiedImages(digest, out.Ref, out.Digest, out.PlatformDigest)
+	}
 	return out, err
 }
 

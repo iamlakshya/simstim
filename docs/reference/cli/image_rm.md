@@ -10,6 +10,10 @@ Remove a stored session image from a host.
 simstim image rm <digest> <host> [flags]
 ```
 
+Removes a stored session image from a host by its full digest or an unambiguous prefix. Refuses while any session still uses that image.
+
+If images.lock records the image as saved on that host (host_id), its pin is dropped from images.lock too. Pins for pulled OCI images and pins saved on other hosts are left alone.
+
 ## Examples
 
 ```sh

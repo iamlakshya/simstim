@@ -552,3 +552,88 @@ func TestPinSavedLockfile(t *testing.T) {
 		t.Fatalf("replace did not update entry: %+v", entry2)
 	}
 }
+
+func TestUnpinSavedLockfile(t *testing.T) {
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, "images.lock")
+	d1 := "sha256:" + strings.Repeat("a", 64)
+	d2 := "sha256:" + strings.Repeat("b", 64)
+	d3 := "sha256:" + strings.Repeat("c", 64)
+	r1 := strings.Repeat("1", 64)
+
+	// Missing images.lock returns nil without creating the file.
+	dropped, err := UnpinSaved(lockPath, "box-a", d1)
+	if err != nil || len(dropped) != 0 {
+		t.Fatalf("UnpinSaved(missing file) = (%v, %v), want (nil, nil)", dropped, err)
+	}
+	if _, statErr := os.Stat(lockPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("UnpinSaved created images.lock on empty miss: err=%v", statErr)
+	}
+
+	// Pin a pulled OCI image (no host_id), two saved images on box-a pointing to d1,
+	// one saved image on box-a pointing to d2, and one saved image on box-b pointing to d1.
+	if _, _, _, err := Pin(lockPath, "ghcr.io/acme/dev:1", d1, "box-a", false); err != nil {
+		t.Fatalf("Pin OCI: %v", err)
+	}
+	for _, tc := range []struct {
+		ref, digest, host string
+	}{
+		{"zeta", d1, "box-a"},
+		{"alpha", d1, "box-a"},
+		{"newer", d2, "box-a"},
+		{"other-host", d1, "box-b"},
+	} {
+		if _, err := PinSaved(lockPath, tc.ref, tc.digest, tc.host, LockPlatform{
+			Arch: "amd64", Digest: tc.digest, RootHash: r1, DataBlocks: 64, RootFrom: tc.host,
+		}, false); err != nil {
+			t.Fatalf("PinSaved(%s): %v", tc.ref, err)
+		}
+	}
+
+	// Removing d3 (not pinned) leaves everything untouched.
+	dropped, err = UnpinSaved(lockPath, "box-a", d3)
+	if err != nil || len(dropped) != 0 {
+		t.Fatalf("UnpinSaved(unmatched digest) = (%v, %v), want empty", dropped, err)
+	}
+
+	// Removing d1 on box-a drops only alpha and zeta (sorted), keeping OCI pin,
+	// newer (different digest on box-a) and other-host (same digest on box-b).
+	dropped, err = UnpinSaved(lockPath, "box-a", d1)
+	if err != nil {
+		t.Fatalf("UnpinSaved(box-a, d1): %v", err)
+	}
+	if strings.Join(dropped, ",") != "alpha,zeta" {
+		t.Fatalf("dropped = %v, want [alpha zeta]", dropped)
+	}
+
+	lf, err := LoadLock(lockPath)
+	if err != nil {
+		t.Fatalf("LoadLock: %v", err)
+	}
+	for _, gone := range []string{"alpha", "zeta"} {
+		if _, ok := lf.Find(gone); ok {
+			t.Errorf("expected %q to be removed from images.lock", gone)
+		}
+	}
+	for _, kept := range []string{"ghcr.io/acme/dev:1", "newer", "other-host"} {
+		if _, ok := lf.Find(kept); !ok {
+			t.Errorf("expected %q to stay in images.lock", kept)
+		}
+	}
+
+	// Removing d1 on box-b now drops only other-host, still leaving the OCI pin.
+	dropped, err = UnpinSaved(lockPath, "box-b", d1)
+	if err != nil || strings.Join(dropped, ",") != "other-host" {
+		t.Fatalf("UnpinSaved(box-b, d1) = (%v, %v), want [other-host]", dropped, err)
+	}
+	lf, err = LoadLock(lockPath)
+	if err != nil {
+		t.Fatalf("LoadLock after box-b: %v", err)
+	}
+	if _, ok := lf.Find("ghcr.io/acme/dev:1"); !ok {
+		t.Errorf("pulled OCI pin was unexpectedly removed")
+	}
+	if _, ok := lf.Find("other-host"); ok {
+		t.Errorf("other-host pin was not removed")
+	}
+}

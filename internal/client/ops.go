@@ -82,7 +82,8 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	a, err = c.withPinnedImage(a)
+	var savedRef string
+	a, savedRef, err = c.withPinnedImage(a)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +110,7 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 	}
 	var s Session
 	if err := c.Call(ctx, api.OpNew, a, &s); err != nil {
-		return nil, c.enrichDrainError(err)
+		return nil, c.enrichNewError(savedRef, err)
 	}
 	if err := checkSessionID(c.Host.Name, s.ID); err != nil {
 		return nil, err

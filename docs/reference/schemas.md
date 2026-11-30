@@ -743,6 +743,7 @@ One converted OCI or saved session image record stored on a host.
 | `converted_at` | `string (date-time)` | yes | UTC timestamp when the image was converted. |
 | `data_blocks` | `integer` | yes | Number of dm-verity data blocks. |
 | `digest` | `string` | yes | Pinned manifest list, image or saved rootfs.img digest. |
+| `dropped_pins` | `array<string>` | no | Saved image pin references dropped from images.lock by image rm. |
 | `made_on` | `string` | no | Host name where a saved image was made (host-scoped). |
 | `platform_digest` | `string` | yes | Resolved platform manifest or saved rootfs.img digest. |
 | `ref` | `string` | yes | OCI or saved image reference. |

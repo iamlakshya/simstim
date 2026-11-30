@@ -155,6 +155,15 @@ func (c *Conn) PrepareSessionImage(ctx context.Context, settings Settings, ref s
 		return ImagePinResult{}, err
 	}
 	if pin.Entry.HostID != "" {
+		if c.HasFeature("images") {
+			imgs, err := c.Images(ctx)
+			if err != nil {
+				return ImagePinResult{}, err
+			}
+			if !hostHasImageDigest(imgs, pin.Digest) {
+				return ImagePinResult{}, savedImageGoneError(pin.Ref, c.Host.Name)
+			}
+		}
 		c.rememberVerifiedImage(pin.Ref, policyHash)
 		c.rememberVerifiedImage(pin.Digest, policyHash)
 		return pin, nil
@@ -260,6 +269,19 @@ func (c *Conn) rememberVerifiedImage(key, policyHash string) {
 	}
 	c.verifiedImages[key] = policyHash
 	c.mu.Unlock()
+}
+
+func (c *Conn) forgetVerifiedImages(keys ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.verifiedImages == nil {
+		return
+	}
+	for _, k := range keys {
+		if k != "" {
+			delete(c.verifiedImages, k)
+		}
+	}
 }
 
 func (c *Conn) hasVerifiedImage(key, policyHash string) bool {

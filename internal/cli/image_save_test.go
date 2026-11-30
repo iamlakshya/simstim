@@ -399,4 +399,142 @@ func TestImageSaveCLIWorkflow(t *testing.T) {
 			t.Fatalf("EnsurePinnedImageForStart(other, %q) = %T %v, want image_elsewhere", query, err, err)
 		}
 	}
+
+	// Removing the older replaced digest (saved.Digest) keeps the active pin
+	// pointing at replaced.Digest and omits dropped_pins in --json output.
+	rmOldJSON := okJSON(t, "image", "rm", saved.Digest, "box", "--json")
+	if err := schema.Validate("image", []byte(rmOldJSON)); err != nil {
+		t.Fatalf("image rm old --json failed schema validation: %v\n%s", err, rmOldJSON)
+	}
+	var rmOld schema.ImageRecord
+	if err := json.Unmarshal([]byte(rmOldJSON), &rmOld); err != nil {
+		t.Fatalf("decode rm old json: %v", err)
+	}
+	if len(rmOld.DroppedPins) != 0 {
+		t.Fatalf("removing superseded digest dropped active pin: %+v", rmOld.DroppedPins)
+	}
+	lf, err = image.LoadLock(client.ImagesLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := lf.Find("devtools"); !ok || e.Digest != replaced.Digest {
+		t.Fatalf("active devtools pin changed after removing old digest: %+v, ok=%v", e, ok)
+	}
+
+	// While a session references replaced.Digest, image rm fails with image_in_use
+	// and MUST keep the devtools pin in images.lock.
+	refSessID := host.NewID()
+	refM := &host.Manifest{
+		Schema: 1, ID: refSessID, Name: "using-saved",
+		Image: &host.ManifestImage{PlatformDigest: replaced.Digest, Digest: replaced.Digest},
+	}
+	if err := refM.Save(); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, "using-saved", "image", "rm", replaced.Digest, "box")
+	lf, err = image.LoadLock(client.ImagesLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lf.Find("devtools"); !ok {
+		t.Fatal("failed image rm (image_in_use) dropped devtools pin from images.lock")
+	}
+	_ = os.RemoveAll(paths.SessionDir(refSessID))
+
+	// Removing replaced.Digest on box drops the devtools pin from images.lock and
+	// reports dropped_pins=["devtools"] in valid --json output.
+	rmJSON := okJSON(t, "image", "rm", replaced.Digest, "box", "--json")
+	if err := schema.Validate("image", []byte(rmJSON)); err != nil {
+		t.Fatalf("image rm --json failed schema validation: %v\n%s", err, rmJSON)
+	}
+	var rmRec schema.ImageRecord
+	if err := json.Unmarshal([]byte(rmJSON), &rmRec); err != nil {
+		t.Fatalf("decode rm json: %v", err)
+	}
+	if !rmRec.Saved || rmRec.MadeOn != "box" || len(rmRec.DroppedPins) != 1 || rmRec.DroppedPins[0] != "devtools" {
+		t.Fatalf("unexpected image rm --json record: %+v", rmRec)
+	}
+	lf, err = image.LoadLock(client.ImagesLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lf.Find("devtools"); ok {
+		t.Fatalf("devtools pin stayed in images.lock after image rm: %+v", lf)
+	}
+
+	// Save again, then remove in text mode: reports the dropped pin and removes it.
+	save2JSON := okJSON(t, "image", "save", "box/setup-vm", "devtools-text", "--json")
+	var saved2 schema.ImageSaveResult
+	if err := json.Unmarshal([]byte(save2JSON), &saved2); err != nil {
+		t.Fatalf("decode save2 json: %v", err)
+	}
+	rmSaid := okSaid(t, "image", "rm", saved2.Digest, "box")
+	if !strings.Contains(rmSaid, "dropped pin devtools-text from images.lock") {
+		t.Errorf("image rm text output did not mention dropped pin: %q", rmSaid)
+	}
+	lf, err = image.LoadLock(client.ImagesLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lf.Find("devtools-text"); ok {
+		t.Fatalf("devtools-text pin stayed in images.lock after text image rm: %+v", lf)
+	}
+
+	// Save another image on box, then pin the same digest under a different host_id
+	// ("other") and also as a pulled OCI ref (empty host_id). Removing the image
+	// from box drops ONLY box's pin, keeping both the other-host pin and OCI pin.
+	save3JSON := okJSON(t, "image", "save", "box/setup-vm", "box-only", "--json")
+	var saved3 schema.ImageSaveResult
+	if err := json.Unmarshal([]byte(save3JSON), &saved3); err != nil {
+		t.Fatalf("decode save3 json: %v", err)
+	}
+	if _, err := image.PinSaved(client.ImagesLockPath(), "other-saved", saved3.Digest, "other", image.LockPlatform{
+		Arch: saved3.Arch, Digest: saved3.Digest, RootHash: saved3.RootHash, DataBlocks: saved3.DataBlocks, RootFrom: "other",
+	}, false); err != nil {
+		t.Fatalf("PinSaved(other): %v", err)
+	}
+	if _, _, _, err := image.Pin(client.ImagesLockPath(), "ghcr.io/acme/oci:1", saved3.Digest, "box", false); err != nil {
+		t.Fatalf("Pin(OCI): %v", err)
+	}
+	rm3JSON := okJSON(t, "image", "rm", saved3.Digest, "box", "--json")
+	var rm3 schema.ImageRecord
+	if err := json.Unmarshal([]byte(rm3JSON), &rm3); err != nil {
+		t.Fatalf("decode rm3 json: %v", err)
+	}
+	if len(rm3.DroppedPins) != 1 || rm3.DroppedPins[0] != "box-only" {
+		t.Fatalf("rm3.DroppedPins = %v, want [box-only]", rm3.DroppedPins)
+	}
+	lf, err = image.LoadLock(client.ImagesLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lf.Find("box-only"); ok {
+		t.Errorf("box-only pin stayed after image rm on box")
+	}
+	if _, ok := lf.Find("other-saved"); !ok {
+		t.Errorf("other-saved pin (belonging to host other) was unexpectedly dropped")
+	}
+	if _, ok := lf.Find("ghcr.io/acme/oci:1"); !ok {
+		t.Errorf("pulled OCI pin was unexpectedly dropped")
+	}
+
+	// If a saved-image pin remains in images.lock for box while its stored image
+	// is gone from box, starting a session explains that it was removed and cannot
+	// be pulled, with a Try: hint to save it again or drop the pin.
+	staleDigest := "sha256:" + strings.Repeat("9", 64)
+	if _, err := image.PinSaved(client.ImagesLockPath(), "stale-saved", staleDigest, "box", image.LockPlatform{
+		Arch: runtime.GOARCH, Digest: staleDigest, RootHash: strings.Repeat("8", 64), DataBlocks: 64, RootFrom: "box",
+	}, false); err != nil {
+		t.Fatalf("PinSaved(stale-saved): %v", err)
+	}
+	_, _, err = runApart(t, "new", "box", "--wall", "process", "--image", "stale-saved", "--detach")
+	if !errors.As(err, &ue) || ue.Code != "image_missing" || ue.Kind != client.KindFailed {
+		t.Fatalf("start with removed saved image = %T %v, want image_missing (KindFailed)", err, err)
+	}
+	if !strings.Contains(ue.Msg, "saved image stale-saved was removed from box") || !strings.Contains(ue.Msg, "cannot be pulled") {
+		t.Errorf("unexpected missing saved image msg: %q", ue.Msg)
+	}
+	if !strings.Contains(ue.Hint, "image save box/<session> stale-saved --replace") || !strings.Contains(ue.Hint, client.ImagesLockPath()) {
+		t.Errorf("unexpected missing saved image hint: %q", ue.Hint)
+	}
 }

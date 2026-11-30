@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -158,6 +159,11 @@ func imageRmCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rm <digest> <host>",
 		Short: "Remove a stored session image from a host",
+		Long: "Removes a stored session image from a host by its full digest or an unambiguous\n" +
+			"prefix. Refuses while any session still uses that image.\n\n" +
+			"If images.lock records the image as saved on that host (host_id), its pin is\n" +
+			"dropped from images.lock too. Pins for pulled OCI images and pins saved on\n" +
+			"other hosts are left alone.",
 		Example: "  " + brand.Name + " image rm sha256:ab12cd34 my-vps\n" +
 			"  " + brand.Name + " image rm sha256:ab12cd34 my-vps --json",
 		Args: cobra.ExactArgs(2),
@@ -178,8 +184,37 @@ func imageRmCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			dropped, err := client.UnpinSavedImage(h.Name, rec)
+			if err != nil {
+				return &client.UserError{
+					Msg:  fmt.Sprintf("removed %s (%s) from %s, but could not update images.lock: %v", shortDigestCol(rec.PlatformDigest), client.CleanLine(rec.Ref), h.Name, err),
+					Hint: "Drop the stale pin from " + client.ImagesLockPath() + ".",
+					Code: "images_lock_failed",
+					Kind: client.KindFailed,
+				}
+			}
+			mapped := mapImageRecordForHost(rec, h.Name)
+			if len(dropped) > 0 {
+				mapped.Saved = true
+				mapped.MadeOn = h.Name
+				mapped.DroppedPins = dropped
+			}
 			if asJSON {
-				return printJSONCmd(cmd, mapImageRecord(rec))
+				return printJSONCmd(cmd, mapped)
+			}
+			if len(dropped) == 1 {
+				say(cmd, "Removed %s (%s) from %s and dropped pin %s from images.lock.\n",
+					shortDigestCol(rec.PlatformDigest), client.CleanLine(rec.Ref), h.Name, client.CleanLine(dropped[0]))
+				return nil
+			}
+			if len(dropped) > 1 {
+				clean := make([]string, len(dropped))
+				for i, p := range dropped {
+					clean[i] = client.CleanLine(p)
+				}
+				say(cmd, "Removed %s (%s) from %s and dropped pins %s from images.lock.\n",
+					shortDigestCol(rec.PlatformDigest), client.CleanLine(rec.Ref), h.Name, strings.Join(clean, ", "))
+				return nil
 			}
 			say(cmd, "Removed %s (%s) from %s.\n", shortDigestCol(rec.PlatformDigest), client.CleanLine(rec.Ref), h.Name)
 			return nil

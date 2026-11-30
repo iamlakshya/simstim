@@ -104,7 +104,7 @@ Remove a stored image by its full digest or an unambiguous prefix:
 simstim image rm sha256:ab12cd34 my-server
 ```
 
-`image rm` refuses while any session still uses that image. `simstim-host prune` removes unreferenced images older than 7 days while keeping the default image and any image referenced by a session.
+`image rm` refuses while any session still uses that image. When `image rm` removes a saved image that `images.lock` pins to that host (`host_id`), it drops that pin from `images.lock` too and reports the dropped pin in both text and `--json` (`dropped_pins`) output. Pins for pulled OCI images (which can be pulled again) and pins saved on other hosts stay untouched. If a later session start finds a saved-image pin whose image is already gone from its host, it stops with `image_missing` and explains how to save it again (`--replace`) or drop the pin from `images.lock`. `simstim-host prune` removes unreferenced images older than 7 days while keeping the default image and any image referenced by a session.
 
 ## The agents disk
 
