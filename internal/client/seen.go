@@ -127,20 +127,53 @@ func RememberLists(lists map[string]HostList) {
 	}
 }
 
+// RememberSession puts the session sess, which a command just started or
+// renamed, in host's cached list under s, in place of the row with its ID.
+func (s *Store) RememberSession(host string, sess Session) {
+	dir := s.StateDir()
+	if dir == "" {
+		return
+	}
+	c := s.LoadSessionCache()
+	if c.Sessions == nil {
+		c.Sessions = map[string][]Session{}
+	}
+	list := append([]Session(nil), c.Sessions[host]...)
+	replaced := false
+	for i := range list {
+		if list[i].ID == sess.ID {
+			list[i] = sess
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		list = append(list, sess)
+	}
+	c.Sessions[host] = list
+	_ = s.saveSessionCache(c)
+}
+
+func (s *Store) saveSessionCache(c SessionCache) error {
+	dir := s.StateDir()
+	if dir == "" {
+		return nil
+	}
+	cp := filepath.Join(dir, "launcher.json")
+	lp := filepath.Join(dir, "last.json")
+	if c.Last != nil {
+		if b, err := json.Marshal(c.Last); err == nil {
+			_ = makeOnce(lp, b)
+		}
+	}
+	removeStaleTempsAt(cp, lp)
+	return writeCacheFile(cp, SessionCache{Sessions: c.Sessions, Seen: c.Seen})
+}
+
 // RememberSession puts the session s, which a command just started or
 // renamed, in host's cached list, in place of the row with its ID. The
 // time of the list stays: the rest of the list did not arrive.
-func RememberSession(host string, s Session) {
-	editList(host, func(list []Session) []Session {
-		for i := range list {
-			if list[i].ID == s.ID {
-				list[i] = s
-				return list
-			}
-		}
-		return append(list, s)
-	})
-}
+func RememberSession(host string, s Session) { DefaultStore().RememberSession(host, s) }
 
 // ForgetSession takes the session id, which a command just deleted, out of
 // host's cached list. The time of the list stays.
@@ -266,7 +299,11 @@ func writeTemp(p string, b []byte) (string, error) {
 // left, as at a crash, once they are older than staleTemp. A writer that
 // runs now has a newer one.
 func removeStaleTemps() {
-	for _, p := range []string{cachePath(), lastPath()} {
+	removeStaleTempsAt(cachePath(), lastPath())
+}
+
+func removeStaleTempsAt(paths ...string) {
+	for _, p := range paths {
 		dir, prefix := filepath.Dir(p), filepath.Base(p)+"."
 		entries, err := os.ReadDir(dir)
 		if err != nil {

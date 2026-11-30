@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -263,6 +264,47 @@ func DowngradeForNone(h Host, probedFloor wall.Level) (floor, downgradedFrom str
 		downgradedFrom = minLevel.String()
 	}
 	return floor, downgradedFrom
+}
+
+// ProbeConnWallFloor queries conn for the host's currently available wall
+// level name ("none", "process", "gvisor" or "microvm"). Connections without
+// the "sandbox" feature report api.LevelNone.
+func ProbeConnWallFloor(ctx context.Context, conn *Conn) (string, error) {
+	if conn == nil || !conn.HasFeature("sandbox") {
+		return api.LevelNone, nil
+	}
+	p, err := conn.CapProbe(ctx, "")
+	if err != nil {
+		return api.LevelNone, err
+	}
+	nowName, _ := api.LevelsFor(p, api.RuntimeStatus{})
+	lvl, _ := wall.ParseLevel(nowName)
+	return lvl.String(), nil
+}
+
+// ResolveWallByName resolves the wall level for a new session using a
+// string-level probe callback so callers in higher layers (such as
+// internal/engine) do not import internal/wall.
+func ResolveWallByName(h Host, s Settings, flagWall string, downgrade bool, probe func() (string, error)) (WallPlan, error) {
+	var wp func() (wall.Level, error)
+	if probe != nil {
+		wp = func() (wall.Level, error) {
+			name, err := probe()
+			if err != nil {
+				return wall.None, err
+			}
+			lvl, _ := wall.ParseLevel(name)
+			return lvl, nil
+		}
+	}
+	return ResolveWall(h, s, flagWall, downgrade, wp)
+}
+
+// DowngradeForNoneName returns WallFloor and DowngradedFrom for an
+// intentionally unwalled session using a string probed floor name.
+func DowngradeForNoneName(h Host, probedFloor string) (floor, downgradedFrom string) {
+	lvl, _ := wall.ParseLevel(probedFloor)
+	return DowngradeForNone(h, lvl)
 }
 
 // WallDowngradeLosses returns human descriptions of what is lost when running

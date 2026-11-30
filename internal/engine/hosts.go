@@ -352,13 +352,27 @@ func cloneHost(h client.Host) client.Host {
 	if h.Secrets != nil {
 		cp.Secrets = slices.Clone(h.Secrets)
 	}
+	if h.Provider != nil {
+		p := *h.Provider
+		cp.Provider = &p
+	}
 	if h.Machine != nil {
 		m := *h.Machine
 		cp.Machine = &m
 	}
-	if h.Provider != nil {
-		p := *h.Provider
-		cp.Provider = &p
+	if h.Place != nil {
+		pl := *h.Place
+		if h.Place.Pool != nil {
+			b := *h.Place.Pool
+			pl.Pool = &b
+		}
+		if h.Place.Features != nil {
+			pl.Features = slices.Clone(h.Place.Features)
+		}
+		if h.Place.Mandatory != nil {
+			pl.Mandatory = slices.Clone(h.Place.Mandatory)
+		}
+		cp.Place = &pl
 	}
 	if h.Prepared != nil {
 		pr := *h.Prepared

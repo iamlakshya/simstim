@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/provider"
@@ -23,13 +24,20 @@ type MirrorPlan struct {
 	DefaultName  string
 	PrepareArgs  func(a *client.NewArgs)
 	StartSession func(ctx context.Context, conn *client.Conn, h client.Host, a client.NewArgs) (*client.Session, error)
+	Resources    *StartSessionResources
 	Cleanup      func()
 }
 
-// CleanupPlan runs p.Cleanup if both p and p.Cleanup are non-nil.
+// CleanupPlan runs p.Cleanup and p.Resources.Cleanup if non-nil.
 func (p *MirrorPlan) CleanupPlan() {
-	if p != nil && p.Cleanup != nil {
+	if p == nil {
+		return
+	}
+	if p.Cleanup != nil {
 		p.Cleanup()
+	}
+	if p.Resources != nil {
+		p.Resources.Cleanup()
 	}
 }
 
@@ -74,6 +82,12 @@ type Deps struct {
 	LocalHooks LocalHooks
 	// Clock returns the current time. Nil defaults to time.Now.
 	Clock func() time.Time
+	// Dial opens a host session connection. Nil defaults to client.Dial
+	// with e's OpenMachine context attached.
+	Dial func(ctx context.Context, h client.Host, interactive bool) (SessionConn, error)
+	// RuntimeManifest supplies the pinned sandbox runtime manifest used for
+	// on-use runtime checks. Nil defaults to client.DefaultRuntimeManifest.
+	RuntimeManifest func() api.RuntimeManifest
 }
 
 // Engine is the shared core constructed once from Deps. It holds no global
@@ -85,6 +99,8 @@ type Engine struct {
 	providersByName map[string]provider.Provider
 	hooks           LocalHooks
 	clock           func() time.Time
+	dial            func(ctx context.Context, h client.Host, interactive bool) (SessionConn, error)
+	runtimeManifest func() api.RuntimeManifest
 }
 
 // New builds an Engine from deps without touching process-wide registries or
@@ -113,6 +129,8 @@ func New(deps Deps) *Engine {
 		providersByName: byName,
 		hooks:           deps.LocalHooks,
 		clock:           clock,
+		dial:            deps.Dial,
+		runtimeManifest: deps.RuntimeManifest,
 	}
 }
 
@@ -176,3 +194,20 @@ func (e *Engine) LocalHooks() LocalHooks { return e.hooks }
 
 // Now returns the current time from e's clock.
 func (e *Engine) Now() time.Time { return e.clock() }
+
+func (e *Engine) dialSession(ctx context.Context, h client.Host, interactive bool) (SessionConn, error) {
+	if e.dial != nil {
+		return e.dial(ctx, h, interactive)
+	}
+	return client.Dial(client.WithMachineOpener(ctx, e.OpenMachine), h, interactive)
+}
+
+func (e *Engine) getRuntimeManifest(override func() api.RuntimeManifest) api.RuntimeManifest {
+	if override != nil {
+		return override()
+	}
+	if e.runtimeManifest != nil {
+		return e.runtimeManifest()
+	}
+	return client.DefaultRuntimeManifest()
+}

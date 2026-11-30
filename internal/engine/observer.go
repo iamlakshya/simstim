@@ -59,8 +59,12 @@ type Question struct {
 	// Target names the subject of confirmation when relevant (such as a host
 	// name for --confirm).
 	Target string
-	// Choices lists the allowed answers when Prompt.AnswerKind is AnswerChoice.
+	// Choices lists the allowed answers when Prompt.AnswerKind is AnswerChoice
+	// or AnswerList.
 	Choices []string
+	// Detail carries optional structured data for adapters that render rich
+	// interactive context (such as setup script or repository grant metadata).
+	Detail map[string]any
 }
 
 // Answer is the reply returned by Observer.Ask.
