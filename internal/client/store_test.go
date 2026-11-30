@@ -426,3 +426,43 @@ func TestEmptyStoreRootsDoNotTouchCWD(t *testing.T) {
 		t.Fatalf("cfgOnly.DefaultSSHConfig with empty HomeDir included relative .ssh/config:\n%s", b)
 	}
 }
+
+func TestStoreBaselineRootStepsAndWithStoreContext(t *testing.T) {
+	t.Parallel()
+	s1 := newTestStore(t, nil)
+	s2 := newTestStore(t, nil)
+
+	wantBase := HostBaseline{Files: map[string]string{"~/.bashrc": "abc"}, CrontabHash: "NONE"}
+	if err := s1.SaveBaseline("box", wantBase); err != nil {
+		t.Fatalf("s1.SaveBaseline: %v", err)
+	}
+	gotBase, ok, err := s1.LoadBaseline("box")
+	if err != nil || !ok || gotBase.Files["~/.bashrc"] != "abc" {
+		t.Fatalf("s1.LoadBaseline = (%+v, %v, %v)", gotBase, ok, err)
+	}
+	if _, ok, err := s2.LoadBaseline("box"); err != nil || ok {
+		t.Fatalf("s2.LoadBaseline leaked s1: ok=%v err=%v", ok, err)
+	}
+
+	if err := s1.RecordRootSteps(RootStepRecord{Host: "box", User: "me", Steps: []string{"kvm-acl"}}); err != nil {
+		t.Fatalf("s1.RecordRootSteps: %v", err)
+	}
+	gotRS, ok, err := s1.LoadRootSteps("box")
+	if err != nil || !ok || len(gotRS.Steps) != 1 || gotRS.Steps[0] != "kvm-acl" {
+		t.Fatalf("s1.LoadRootSteps = (%+v, %v, %v)", gotRS, ok, err)
+	}
+	if _, ok, err := s2.LoadRootSteps("box"); err != nil || ok {
+		t.Fatalf("s2.LoadRootSteps leaked s1: ok=%v err=%v", ok, err)
+	}
+
+	ctx := WithStore(context.Background(), s1)
+	if err := s1.SaveHosts(ctx, []Host{{Name: "box", SSH: "dev@box"}}); err != nil {
+		t.Fatalf("s1.SaveHosts: %v", err)
+	}
+	if sshT := NewSSH(ctx, Host{Name: "box", SSH: "dev@box"}, false); sshT.Store != s1 {
+		t.Fatalf("NewSSH(WithStore) Store = %p, want %p", sshT.Store, s1)
+	}
+	if !hasSavedHost(storeFromContext(ctx), "box") || hasSavedHost(s2, "box") {
+		t.Fatal("WithStore host scoping mismatch")
+	}
+}

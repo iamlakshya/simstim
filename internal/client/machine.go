@@ -325,7 +325,11 @@ func InputAllowed(ctx context.Context) bool {
 // key) only when interactive is set and input is allowed in ctx: with
 // input off, it runs with BatchMode=yes.
 func NewSSH(ctx context.Context, h Host, interactive bool) *SSH {
-	return &SSH{Host: h, Interactive: interactive && InputAllowed(ctx)}
+	return &SSH{
+		Host:        h,
+		Store:       explicitStoreFromContext(ctx),
+		Interactive: interactive && InputAllowed(ctx),
+	}
 }
 
 // route is how to reach a host: its transport, and the lifecycle of its
@@ -365,7 +369,8 @@ func routeTo(ctx context.Context, h Host, interactive bool) (route, error) {
 // ensureSavedHostPinned pins a host that was saved before host-key pinning
 // existed, on its next connection, before the bridge starts.
 func ensureSavedHostPinned(ctx context.Context, h Host, interactive bool) error {
-	if h.SSH == "" || HasPin(h.Name) || !hasSavedHost(h.Name) {
+	st := storeFromContext(ctx)
+	if h.SSH == "" || st.HasPin(h.Name) || !hasSavedHost(st, h.Name) {
 		return nil
 	}
 	_, err := PinHostKey(ctx, h, PinOptions{
@@ -379,8 +384,8 @@ func ensureSavedHostPinned(ctx context.Context, h Host, interactive bool) error 
 	return err
 }
 
-func hasSavedHost(name string) bool {
-	hosts, err := LoadHosts()
+func hasSavedHost(st *Store, name string) bool {
+	hosts, err := st.LoadHosts()
 	if err != nil {
 		return false
 	}
@@ -424,7 +429,7 @@ func ensureRunning(ctx context.Context, h Host, lc Lifecycle) error {
 			return err
 		}
 	}
-	(&SSH{Host: h}).ExitMaster(ctx)
+	(&SSH{Host: h, Store: explicitStoreFromContext(ctx)}).ExitMaster(ctx)
 	return waitReady(ctx, h, lc, 4*time.Minute)
 }
 

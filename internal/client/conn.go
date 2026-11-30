@@ -71,8 +71,9 @@ var ErrNotInstalled = errors.New("the helper is not installed")
 // A host that a provider made is asked for its state first, and started or
 // resumed when it is stopped, unless ctx comes from WithoutWake.
 func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
+	st := storeFromContext(ctx)
 	if !helpers.Embedded() {
-		helpers.LoadCached(version.Version, CacheDir())
+		helpers.LoadCached(version.Version, st.CacheDir())
 	}
 	r, err := routeTo(ctx, h, interactive)
 	if err != nil {
@@ -102,7 +103,7 @@ func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 			Code: "helper_missing",
 		}
 	}
-	if _, ferr := FindHost(h.Name); ferr != nil {
+	if _, ferr := st.FindHost(h.Name); ferr != nil {
 		if isOutdated {
 			return nil, helperOutdatedUserError(h.Name, outdated.installed, brand.Name+" host add "+ShellQuote(h.Name))
 		}

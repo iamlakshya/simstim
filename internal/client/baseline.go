@@ -115,9 +115,9 @@ func ParseBaselineOutput(out []byte, now time.Time) (HostBaseline, error) {
 	return b, nil
 }
 
-// SaveBaseline atomically writes host's baseline snapshot with mode 0600.
-func SaveBaseline(hostName string, b HostBaseline) error {
-	dir := HostStateDir(hostName)
+// SaveBaseline atomically writes host's baseline snapshot under s with mode 0600.
+func (s *Store) SaveBaseline(hostName string, b HostBaseline) error {
+	dir := s.HostStateDir(hostName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return lockDirError(dir, err)
 	}
@@ -125,20 +125,25 @@ func SaveBaseline(hostName string, b HostBaseline) error {
 		b.Version = 1
 	}
 	if b.CapturedAt.IsZero() {
-		b.CapturedAt = time.Now().UTC()
+		b.CapturedAt = s.now().UTC()
 	}
 	raw, err := json.MarshalIndent(b, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode baseline: %w", err)
 	}
 	raw = append(raw, '\n')
-	return writePrivateAtomic(BaselinePath(hostName), raw)
+	return writePrivateAtomic(s.BaselinePath(hostName), raw)
 }
 
-// LoadBaseline reads host's saved baseline snapshot. Returns (zero, false, nil)
-// when no baseline exists.
-func LoadBaseline(hostName string) (HostBaseline, bool, error) {
-	p := BaselinePath(hostName)
+// SaveBaseline atomically writes host's baseline snapshot with mode 0600.
+func SaveBaseline(hostName string, b HostBaseline) error {
+	return DefaultStore().SaveBaseline(hostName, b)
+}
+
+// LoadBaseline reads host's saved baseline snapshot under s. Returns
+// (zero, false, nil) when no baseline exists.
+func (s *Store) LoadBaseline(hostName string) (HostBaseline, bool, error) {
+	p := s.BaselinePath(hostName)
 	raw, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return HostBaseline{}, false, nil
@@ -151,6 +156,12 @@ func LoadBaseline(hostName string) (HostBaseline, bool, error) {
 		return HostBaseline{}, false, fmt.Errorf("parse %s: %w", p, err)
 	}
 	return b, true, nil
+}
+
+// LoadBaseline reads host's saved baseline snapshot. Returns (zero, false, nil)
+// when no baseline exists.
+func LoadBaseline(hostName string) (HostBaseline, bool, error) {
+	return DefaultStore().LoadBaseline(hostName)
 }
 
 // DeleteBaseline removes host's saved baseline snapshot under s if present.

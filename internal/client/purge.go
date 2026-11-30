@@ -34,10 +34,10 @@ type RootStepRecord struct {
 // RootStepsPath returns the laptop path of host's recorded root steps.
 func RootStepsPath(hostName string) string { return DefaultStore().RootStepsPath(hostName) }
 
-// LoadRootSteps reads host's recorded root steps. Returns (zero, false, nil)
-// when no record exists.
-func LoadRootSteps(hostName string) (RootStepRecord, bool, error) {
-	p := RootStepsPath(hostName)
+// LoadRootSteps reads host's recorded root steps under s. Returns
+// (zero, false, nil) when no record exists.
+func (s *Store) LoadRootSteps(hostName string) (RootStepRecord, bool, error) {
+	p := s.RootStepsPath(hostName)
 	b, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return RootStepRecord{}, false, nil
@@ -52,29 +52,41 @@ func LoadRootSteps(hostName string) (RootStepRecord, bool, error) {
 	return rec, true, nil
 }
 
-// SaveRootSteps atomically saves a host's root-step record with mode 0600.
-func SaveRootSteps(rec RootStepRecord) error {
+// LoadRootSteps reads host's recorded root steps. Returns (zero, false, nil)
+// when no record exists.
+func LoadRootSteps(hostName string) (RootStepRecord, bool, error) {
+	return DefaultStore().LoadRootSteps(hostName)
+}
+
+// SaveRootSteps atomically saves a host's root-step record under s with mode 0600.
+func (s *Store) SaveRootSteps(rec RootStepRecord) error {
 	if rec.AppliedAt.IsZero() {
-		rec.AppliedAt = time.Now().UTC()
+		rec.AppliedAt = s.now().UTC()
 	}
 	b, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode root-steps record: %w", err)
 	}
 	b = append(b, '\n')
-	return writePrivateAtomic(RootStepsPath(rec.Host), b)
+	return writePrivateAtomic(s.RootStepsPath(rec.Host), b)
 }
 
+// SaveRootSteps atomically saves a host's root-step record with mode 0600.
+func SaveRootSteps(rec RootStepRecord) error { return DefaultStore().SaveRootSteps(rec) }
+
 // RecordRootSteps merges rec into any earlier RootStepRecord for rec.Host
-// (preserving earlier step IDs and placing new undo lines before earlier undo
-// lines) and writes the result atomically with mode 0600 (spec 14.4.3, 14.4.5).
-func RecordRootSteps(rec RootStepRecord) error {
-	prev, ok, err := LoadRootSteps(rec.Host)
+// under s (preserving earlier step IDs and placing new undo lines before
+// earlier undo lines) and writes the result atomically with mode 0600 (spec 14.4.3, 14.4.5).
+func (s *Store) RecordRootSteps(rec RootStepRecord) error {
+	prev, ok, err := s.LoadRootSteps(rec.Host)
 	if err == nil && ok && (prev.User == "" || rec.User == "" || prev.User == rec.User) {
 		rec = mergeRootStepRecords(prev, rec)
 	}
-	return SaveRootSteps(rec)
+	return s.SaveRootSteps(rec)
 }
+
+// RecordRootSteps delegates to the default Store.
+func RecordRootSteps(rec RootStepRecord) error { return DefaultStore().RecordRootSteps(rec) }
 
 func mergeRootStepRecords(prev, next RootStepRecord) RootStepRecord {
 	merged := next

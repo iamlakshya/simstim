@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -12,6 +13,36 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
+
+type storeKey struct{}
+
+// WithStore returns a copy of ctx carrying s so downstream transport and dial
+// helpers (such as NewSSH, Dial and HostTransport) scope config, pins and
+// state to s instead of reading process-wide XDG paths (decision 0066).
+func WithStore(ctx context.Context, s *Store) context.Context {
+	if s == nil {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, storeKey{}, s)
+}
+
+func explicitStoreFromContext(ctx context.Context) *Store {
+	if ctx == nil {
+		return nil
+	}
+	s, _ := ctx.Value(storeKey{}).(*Store)
+	return s
+}
+
+func storeFromContext(ctx context.Context) *Store {
+	if s := explicitStoreFromContext(ctx); s != nil {
+		return s
+	}
+	return DefaultStore()
+}
 
 // Roots holds the explicit filesystem roots, environment lookup and clock for
 // a Store (decision 0066). Unlike DefaultStore, NewStore never reads process
