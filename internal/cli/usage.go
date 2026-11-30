@@ -55,6 +55,11 @@ func helpArgs(c *cobra.Command, args []string) error {
 	for i, w := range args {
 		next := subcommand(at, w)
 		if next == nil {
+			if i == 0 {
+				if _, ok := matchExactRootPlugin(c.Root(), args); ok {
+					return nil
+				}
+			}
 			// Every word that is left, "-" and the words after "--" too,
 			// must name a command. It comes after help and i others.
 			return unknownWord(at, w, c, 1+i)
@@ -91,6 +96,9 @@ func unknownWord(parent *cobra.Command, typed string, lineCmd *cobra.Command, sk
 				answers := append([]string{sub.Name()}, sub.Aliases...)
 				things = append(things, named{sub.Name(), append(answers, oldNamesOf(sub)...)})
 			}
+		}
+		if !parent.HasParent() {
+			things = append(things, rootPluginSuggestions(parent)...)
 		}
 		cands = suggest(typed, things, true)
 	}

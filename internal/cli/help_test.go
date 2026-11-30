@@ -83,6 +83,7 @@ func helpOutput(t *testing.T, args ...string) string {
 
 func TestGoldenHelp(t *testing.T) {
 	hosttest.New(t)
+	t.Setenv("PATH", t.TempDir())
 	var b strings.Builder
 	for _, args := range [][]string{{"--help"}, {"help", "concepts"}} {
 		b.WriteString("== " + strings.Join(args, " ") + "\n" + helpOutput(t, args...))

@@ -141,6 +141,7 @@ type flagCompletionBinding struct {
 // wireCompletions attaches argument and flag value completion functions across
 // the command tree.
 func wireCompletions(root *cobra.Command) {
+	root.ValidArgsFunction = completeRootPlugins
 	for _, b := range argCompletionBindings() {
 		if c := findPath(root, b.path...); c != nil {
 			c.ValidArgsFunction = b.fn

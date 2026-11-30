@@ -33,6 +33,9 @@ func MainWithIO(args []string, ios *IOStreams) int {
 	client.ResetFlightRecorder()
 	a := defaultApp()
 	root := rootWithAppAndIO(a, ios)
+	if code, handled := tryRunPlugin(ctx, root, args, ios); handled {
+		return code
+	}
 	root.SetArgs(args)
 	cmd, err := root.ExecuteContextC(withIO(withApp(withLine(ctx, args), a), ios))
 	// ctx ends only at a signal.
@@ -94,6 +97,7 @@ func rootWithAppAndIO(a *app, ios *IOStreams) *cobra.Command {
 	for _, c := range root.Commands() {
 		if c.Name() == "help" {
 			c.Args = helpArgs
+			wrapHelpCmd(c)
 		}
 	}
 	guard(root)

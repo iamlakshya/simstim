@@ -215,6 +215,7 @@ func rootUsage(w io.Writer, c *cobra.Command) error {
 			fmt.Fprintf(&b, "\n%s:\n%s", g.Title, lines.String())
 		}
 	}
+	appendPluginUsageSection(&b, c)
 	if c.HasAvailableLocalFlags() {
 		fmt.Fprintf(&b, "\nFlags:\n%s\n", trimLines(c.LocalFlags().FlagUsagesWrapped(helpWidth)))
 	}
