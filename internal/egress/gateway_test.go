@@ -501,6 +501,31 @@ func TestSecretStoreCloseZerosMemory(t *testing.T) {
 	}
 }
 
+func TestValidToolGrantMatchesAPI(t *testing.T) {
+	cases := []string{
+		ToolGrantWebFetch,
+		ToolGrantWebSearch,
+		ToolGrantCodeExecution,
+		ToolGrantMCP,
+		ToolGrantURLContent,
+		ToolGrantFiles,
+		" web_fetch ",
+		"\tfiles\n",
+		"",
+		"unknown_tool",
+	}
+	for _, tc := range cases {
+		if got, want := ValidToolGrant(tc), api.ValidModelToolGrant(tc); got != want {
+			t.Fatalf("ValidToolGrant(%q) = %v, want api.ValidModelToolGrant = %v", tc, got, want)
+		}
+	}
+	for _, name := range api.ModelToolGrantNames() {
+		if !ValidToolGrant(name) {
+			t.Fatalf("ValidToolGrant(%q) = false, want true", name)
+		}
+	}
+}
+
 func FuzzModelGuardJSON(f *testing.F) {
 	f.Add([]byte(`{"tools":[{"type":"web_fetch_20260318"}]}`))
 	f.Add([]byte(`{"mcp_servers":[{"type":"url","url":"https://x"}]}`))

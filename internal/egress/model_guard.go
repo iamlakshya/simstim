@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -26,24 +27,19 @@ const (
 )
 
 // Tool grant names recognised by --tools and [network] model_tools (spec 7.2).
+// Defined in internal/api as the single source of truth.
 const (
-	ToolGrantWebFetch      = "web_fetch"
-	ToolGrantWebSearch     = "web_search"
-	ToolGrantCodeExecution = "code_execution"
-	ToolGrantMCP           = "mcp"
-	ToolGrantURLContent    = "url_content"
-	ToolGrantFiles         = "files"
+	ToolGrantWebFetch      = api.ModelToolWebFetch
+	ToolGrantWebSearch     = api.ModelToolWebSearch
+	ToolGrantCodeExecution = api.ModelToolCodeExecution
+	ToolGrantMCP           = api.ModelToolMCP
+	ToolGrantURLContent    = api.ModelToolURLContent
+	ToolGrantFiles         = api.ModelToolFiles
 )
 
 // ValidToolGrant reports whether name is one of the six spec 7.2 tool grant names.
 func ValidToolGrant(name string) bool {
-	switch name {
-	case ToolGrantWebFetch, ToolGrantWebSearch, ToolGrantCodeExecution,
-		ToolGrantMCP, ToolGrantURLContent, ToolGrantFiles:
-		return true
-	default:
-		return false
-	}
+	return api.ValidModelToolGrant(name)
 }
 
 // guardRefusal describes one blocked model API request.
