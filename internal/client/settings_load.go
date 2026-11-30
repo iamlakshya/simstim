@@ -15,17 +15,18 @@ import (
 // config.toml is unreadable, broken or defines case-folded aliases of one
 // field, it returns the defaults. Callers that want the warning use
 // LoadSettingsChecked.
-func LoadSettings() Settings {
-	s, _ := LoadSettingsChecked()
-	return s
+func (s *Store) LoadSettings() Settings {
+	st, _ := s.LoadSettingsChecked()
+	return st
 }
 
 // LoadSettingsChecked reads config.toml once as a bounded regular file and
 // returns the effective settings plus a warning when the file could not be
 // used (docs/contributing/cli-spec.md 13.4).
-func LoadSettingsChecked() (Settings, string) {
+func (s *Store) LoadSettingsChecked() (Settings, string) {
 	d := DefaultSettings()
-	b, exists, err := ReadConfigFile(settingsPath())
+	path := s.SettingsPath()
+	b, exists, err := ReadConfigFile(path)
 	if err != nil {
 		var re *ConfigReadError
 		if errors.As(err, &re) && re.Code == "too_large" {
@@ -36,8 +37,8 @@ func LoadSettingsChecked() (Settings, string) {
 	if !exists {
 		return d, ""
 	}
-	var s Settings
-	ins, err := DecodeConfigLoose(settingsPath(), b, &s)
+	var out Settings
+	ins, err := DecodeConfigLoose(path, b, &out)
 	if err != nil {
 		var re *ConfigReadError
 		if errors.As(err, &re) && re.Code == "too_large" {
@@ -59,27 +60,27 @@ func LoadSettingsChecked() (Settings, string) {
 		}
 		return d, fmt.Sprintf("config.toml names %q and %q for the same setting %s, so its settings are not used", a.First, a.Second, scope)
 	}
-	applySettingsDefaults(&s, d)
-	return s, ""
+	applySettingsDefaults(&out, d)
+	return out, ""
 }
 
 // LoadSettingsStrict reads config.toml strictly, failing with exit code 2
 // (KindUsage) and "Try: <brand> config check" whenever config.toml cannot be
 // parsed or has an error (isolation spec 8.2 rule 4, cli-spec 13.4). Missing
 // config.toml returns DefaultSettings().
-func LoadSettingsStrict() (Settings, error) {
-	s, err := LoadSettingsRawStrict()
+func (s *Store) LoadSettingsStrict() (Settings, error) {
+	out, err := s.LoadSettingsRawStrict()
 	if err != nil {
 		return Settings{}, err
 	}
-	applySettingsDefaults(&s, DefaultSettings())
-	return s, nil
+	applySettingsDefaults(&out, DefaultSettings())
+	return out, nil
 }
 
 // LoadSettingsRawStrict reads config.toml strictly WITHOUT filling built-in
 // defaults so policy layer merging can tell unset keys from explicit values.
-func LoadSettingsRawStrict() (Settings, error) {
-	path := settingsPath()
+func (s *Store) LoadSettingsRawStrict() (Settings, error) {
+	path := s.SettingsPath()
 	b, exists, err := ReadConfigFile(path)
 	if err != nil {
 		var re *ConfigReadError
@@ -101,8 +102,8 @@ func LoadSettingsRawStrict() (Settings, error) {
 	if !exists {
 		return Settings{}, nil
 	}
-	var s Settings
-	ins, err := DecodeConfigLoose(path, b, &s)
+	var out Settings
+	ins, err := DecodeConfigLoose(path, b, &out)
 	if err != nil {
 		var re *ConfigReadError
 		if errors.As(err, &re) {
@@ -133,8 +134,20 @@ func LoadSettingsRawStrict() (Settings, error) {
 			Kind: KindUsage,
 		}
 	}
-	return s, nil
+	return out, nil
 }
+
+// LoadSettings delegates to the default Store.
+func LoadSettings() Settings { return DefaultStore().LoadSettings() }
+
+// LoadSettingsChecked delegates to the default Store.
+func LoadSettingsChecked() (Settings, string) { return DefaultStore().LoadSettingsChecked() }
+
+// LoadSettingsStrict delegates to the default Store.
+func LoadSettingsStrict() (Settings, error) { return DefaultStore().LoadSettingsStrict() }
+
+// LoadSettingsRawStrict delegates to the default Store.
+func LoadSettingsRawStrict() (Settings, error) { return DefaultStore().LoadSettingsRawStrict() }
 
 func applySettingsDefaults(s *Settings, d Settings) {
 	fill := func(dst *string, def string) {

@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -20,11 +19,11 @@ func DefaultHostEnv() string { return brand.Env("DEFAULT_HOST") }
 // EffectiveDefaultHost returns the active default host name and its source:
 // "env" (from DefaultHostEnv()), "config" (from hosts.toml's `default` key),
 // or "" when unset.
-func EffectiveDefaultHost() (value, source string, err error) {
-	if v := strings.TrimSpace(os.Getenv(DefaultHostEnv())); v != "" {
+func (s *Store) EffectiveDefaultHost() (value, source string, err error) {
+	if v := strings.TrimSpace(s.Getenv(DefaultHostEnv())); v != "" {
 		return v, "env", nil
 	}
-	def, err := LoadDefaultHost()
+	def, err := s.LoadDefaultHost()
 	if err != nil {
 		return "", "", err
 	}
@@ -34,31 +33,36 @@ func EffectiveDefaultHost() (value, source string, err error) {
 	return "", "", nil
 }
 
+// EffectiveDefaultHost delegates to the default Store.
+func EffectiveDefaultHost() (value, source string, err error) {
+	return DefaultStore().EffectiveDefaultHost()
+}
+
 // SaveDefaultHost writes or clears the top-level `default` key in hosts.toml
 // atomically under the hosts file lock. A shared host cannot be the default
 // (isolation spec 14.10.1, 14.14; CLI spec 5.3 exit code 5).
-func SaveDefaultHost(ctx context.Context, name string) error {
+func (s *Store) SaveDefaultHost(ctx context.Context, name string) error {
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("save the default host", err)
 	}
-	unlock, err := lockHostsFile(ctx)
+	unlock, err := s.lockHostsFile(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	hf, err := loadHostsFile()
+	hf, err := s.loadHostsFile()
 	if err != nil {
 		return err
 	}
 	want := strings.TrimSpace(name)
 	if want == "" {
 		hf.Default = ""
-		return lockedSaveHostsFile(ctx, hf)
+		return s.lockedSaveHostsFile(ctx, hf)
 	}
 	if strings.EqualFold(want, HostAuto) {
 		hf.Default = HostAuto
-		return lockedSaveHostsFile(ctx, hf)
+		return s.lockedSaveHostsFile(ctx, hf)
 	}
 	h, err := findHostIn(hf.Hosts, want)
 	if err != nil {
@@ -68,7 +72,12 @@ func SaveDefaultHost(ctx context.Context, name string) error {
 		return sharedDefaultError(h)
 	}
 	hf.Default = h.Name
-	return lockedSaveHostsFile(ctx, hf)
+	return s.lockedSaveHostsFile(ctx, hf)
+}
+
+// SaveDefaultHost delegates to the default Store.
+func SaveDefaultHost(ctx context.Context, name string) error {
+	return DefaultStore().SaveDefaultHost(ctx, name)
 }
 
 func preservedDefaultHost(def string, hosts []Host) string {
@@ -137,18 +146,18 @@ type ResolvedHost struct {
 //  5. The sole saved non-shared host.
 //  6. Otherwise KindFailed (no_hosts) when no hosts are saved, or KindUsage
 //     (no_default_host) listing the saved hosts and suggesting `host default`.
-func ResolveHost(opts ResolveHostOptions) (ResolvedHost, error) {
-	hosts, savedDefault, err := resolveHostInputs(opts)
+func (s *Store) ResolveHost(opts ResolveHostOptions) (ResolvedHost, error) {
+	hosts, savedDefault, err := s.resolveHostInputs(opts)
 	if err != nil {
 		return ResolvedHost{}, err
 	}
 	if arg := strings.TrimSpace(opts.Arg); arg != "" {
-		return resolveExplicitHost(hosts, arg, opts)
+		return s.resolveExplicitHost(hosts, arg, opts)
 	}
 	if rule := strings.TrimSpace(opts.RuleHost); rule != "" {
 		return resolveRuleHost(hosts, rule, opts.RuleSource)
 	}
-	if envVal := resolveEnvDefault(opts); envVal != "" {
+	if envVal := s.resolveEnvDefault(opts); envVal != "" {
 		return resolveDefaultCandidate(hosts, envVal, "env", DefaultHostEnv()+"="+fmt.Sprintf("%q", envVal),
 			brand.Name+" host ls, or unset "+DefaultHostEnv())
 	}
@@ -159,23 +168,28 @@ func ResolveHost(opts ResolveHostOptions) (ResolvedHost, error) {
 	return resolveFallbackHost(hosts, opts)
 }
 
-func resolveHostInputs(opts ResolveHostOptions) ([]Host, string, error) {
+// ResolveHost delegates to the default Store.
+func ResolveHost(opts ResolveHostOptions) (ResolvedHost, error) {
+	return DefaultStore().ResolveHost(opts)
+}
+
+func (s *Store) resolveHostInputs(opts ResolveHostOptions) ([]Host, string, error) {
 	if opts.HostsLoaded || opts.Hosts != nil {
 		return opts.Hosts, opts.Default, nil
 	}
-	return LoadHostsWithDefault()
+	return s.LoadHostsWithDefault()
 }
 
-func resolveEnvDefault(opts ResolveHostOptions) string {
+func (s *Store) resolveEnvDefault(opts ResolveHostOptions) string {
 	if opts.EnvSet {
 		return strings.TrimSpace(opts.EnvDefault)
 	}
-	return strings.TrimSpace(os.Getenv(DefaultHostEnv()))
+	return strings.TrimSpace(s.Getenv(DefaultHostEnv()))
 }
 
-func resolveExplicitHost(hosts []Host, arg string, opts ResolveHostOptions) (ResolvedHost, error) {
+func (s *Store) resolveExplicitHost(hosts []Host, arg string, opts ResolveHostOptions) (ResolvedHost, error) {
 	if arg == "-" {
-		return resolveLastHost(hosts, opts)
+		return s.resolveLastHost(hosts, opts)
 	}
 	if strings.EqualFold(arg, HostAuto) {
 		return ResolvedHost{Auto: true, Source: HostAuto}, nil
@@ -187,7 +201,7 @@ func resolveExplicitHost(hosts []Host, arg string, opts ResolveHostOptions) (Res
 	return ResolvedHost{Host: h, Source: "arg"}, nil
 }
 
-func resolveLastHost(hosts []Host, opts ResolveHostOptions) (ResolvedHost, error) {
+func (s *Store) resolveLastHost(hosts []Host, opts ResolveHostOptions) (ResolvedHost, error) {
 	var last LastSession
 	var ok bool
 	if opts.LastSet {
@@ -195,7 +209,7 @@ func resolveLastHost(hosts []Host, opts ResolveHostOptions) (ResolvedHost, error
 			last, ok = *opts.Last, true
 		}
 	} else {
-		last, ok = LoadLast()
+		last, ok = s.LoadLast()
 	}
 	if !ok || strings.TrimSpace(last.Host) == "" {
 		return ResolvedHost{}, &UserError{

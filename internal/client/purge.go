@@ -32,9 +32,7 @@ type RootStepRecord struct {
 }
 
 // RootStepsPath returns the laptop path of host's recorded root steps.
-func RootStepsPath(hostName string) string {
-	return filepath.Join(HostStateDir(hostName), "root-steps.json")
-}
+func RootStepsPath(hostName string) string { return DefaultStore().RootStepsPath(hostName) }
 
 // LoadRootSteps reads host's recorded root steps. Returns (zero, false, nil)
 // when no record exists.
@@ -143,9 +141,9 @@ func isRootUndoFooter(line string) bool {
 	return strings.HasPrefix(line, "rm -rf -- ") || strings.HasPrefix(line, "rmdir ") || line == "exit 0"
 }
 
-// DeleteRootSteps removes host's root-step record if present.
-func DeleteRootSteps(hostName string) error {
-	p := RootStepsPath(hostName)
+// DeleteRootSteps removes host's root-step record under s if present.
+func (s *Store) DeleteRootSteps(hostName string) error {
+	p := s.RootStepsPath(hostName)
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return &UserError{
 			Msg:  fmt.Sprintf("cannot remove root-step record %s: %v", p, err),
@@ -155,6 +153,9 @@ func DeleteRootSteps(hostName string) error {
 	}
 	return nil
 }
+
+// DeleteRootSteps delegates to the default Store.
+func DeleteRootSteps(hostName string) error { return DefaultStore().DeleteRootSteps(hostName) }
 
 var safeUnixUserRE = regexp.MustCompile(`^[a-z_][a-z0-9._-]{0,31}$`)
 

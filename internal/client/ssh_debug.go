@@ -23,14 +23,15 @@ import (
 // key, in lower case, with its values. When ssh's answer cannot be read to
 // its end, it returns the values before that point, and an error.
 func (s *SSH) ConfigValues(ctx context.Context) (map[string][]string, error) {
-	cfg, err := writeWrapper(s.Host)
+	st := s.store()
+	cfg, err := st.writeWrapper(s.Host)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	// The forwarding and pin options of every command line, as the bridge has them.
-	pin, err := pinArgs(s.Host, false)
+	pin, err := st.pinArgs(s.Host, false)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +81,8 @@ const verboseWait = 15 * time.Second
 // its log. It does not use or disturb the shared connection, never asks
 // for a password, and stops after verboseWait. The remote side runs true.
 func (s *SSH) VerboseLog(ctx context.Context) ([]byte, error) {
-	cfg, err := writeWrapper(s.Host)
+	st := s.store()
+	cfg, err := st.writeWrapper(s.Host)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +94,7 @@ func (s *SSH) VerboseLog(ctx context.Context) ([]byte, error) {
 	log := filepath.Join(dir, "ssh.log")
 	ctx, cancel := context.WithTimeout(ctx, verboseWait)
 	defer cancel()
-	pin, err := pinArgs(s.Host, true)
+	pin, err := st.pinArgs(s.Host, true)
 	if err != nil {
 		return nil, err
 	}

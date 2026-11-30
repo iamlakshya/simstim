@@ -12,29 +12,30 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
-func loadHostsFile() (hostsFile, error) {
-	b, exists, err := ReadConfigFile(hostsPath())
+func (s *Store) loadHostsFile() (hostsFile, error) {
+	path := s.HostsPath()
+	b, exists, err := ReadConfigFile(path)
 	if err != nil {
 		var re *ConfigReadError
 		if errors.As(err, &re) {
 			return hostsFile{}, readErrToUser(re)
 		}
-		return hostsFile{}, fmt.Errorf("read %s: %w", hostsPath(), err)
+		return hostsFile{}, fmt.Errorf("read %s: %w", path, err)
 	}
 	if !exists {
 		return hostsFile{}, nil
 	}
 	var f hostsFile
-	ins, err := DecodeConfigLoose(hostsPath(), b, &f)
+	ins, err := DecodeConfigLoose(path, b, &f)
 	if err != nil {
 		var re *ConfigReadError
 		if errors.As(err, &re) {
 			return hostsFile{}, readErrToUser(re)
 		}
-		return hostsFile{}, tomlError(hostsPath(), err)
+		return hostsFile{}, tomlError(path, err)
 	}
 	if len(ins.Aliases) > 0 {
-		return hostsFile{}, aliasError(hostsPath(), ins.Aliases[0])
+		return hostsFile{}, aliasError(path, ins.Aliases[0])
 	}
 	return f, nil
 }
@@ -43,8 +44,8 @@ func loadHostsFile() (hostsFile, error) {
 // regular file, or is larger than 1 MiB fails with KindFailed. A file that
 // does not decode or defines two case-folded spellings of one field fails
 // with KindUsage and points to `config check` (cli-spec 13.4).
-func LoadHosts() ([]Host, error) {
-	f, err := loadHostsFile()
+func (s *Store) LoadHosts() ([]Host, error) {
+	f, err := s.loadHostsFile()
 	if err != nil {
 		return nil, err
 	}
@@ -53,8 +54,8 @@ func LoadHosts() ([]Host, error) {
 
 // LoadHostsWithDefault reads the saved hosts and the top-level `default` key
 // from hosts.toml in a single read.
-func LoadHostsWithDefault() ([]Host, string, error) {
-	f, err := loadHostsFile()
+func (s *Store) LoadHostsWithDefault() ([]Host, string, error) {
+	f, err := s.loadHostsFile()
 	if err != nil {
 		return nil, "", err
 	}
@@ -62,8 +63,8 @@ func LoadHostsWithDefault() ([]Host, string, error) {
 }
 
 // LoadDefaultHost reads the top-level `default` key from hosts.toml.
-func LoadDefaultHost() (string, error) {
-	f, err := loadHostsFile()
+func (s *Store) LoadDefaultHost() (string, error) {
+	f, err := s.loadHostsFile()
 	if err != nil {
 		return "", err
 	}
@@ -73,27 +74,27 @@ func LoadDefaultHost() (string, error) {
 // SaveHosts writes the saved hosts. It is the one function that writes
 // hosts.toml, and it writes nothing once ctx has ended: a cancel that came
 // before the save keeps the file as it was (StoppedError).
-func SaveHosts(ctx context.Context, hosts []Host) error {
+func (s *Store) SaveHosts(ctx context.Context, hosts []Host) error {
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("save the hosts", err)
 	}
-	unlock, err := lockHostsFile(ctx)
+	unlock, err := s.lockHostsFile(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return lockedSaveHosts(ctx, hosts)
+	return s.lockedSaveHosts(ctx, hosts)
 }
 
-func lockedSaveHosts(ctx context.Context, hosts []Host) error {
+func (s *Store) lockedSaveHosts(ctx context.Context, hosts []Host) error {
 	var def string
-	if existing, err := loadHostsFile(); err == nil {
+	if existing, err := s.loadHostsFile(); err == nil {
 		def = preservedDefaultHost(existing.Default, hosts)
 	}
-	return lockedSaveHostsFile(ctx, hostsFile{Default: def, Hosts: hosts})
+	return s.lockedSaveHostsFile(ctx, hostsFile{Default: def, Hosts: hosts})
 }
 
-func lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
+func (s *Store) lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("save the hosts", err)
 	}
@@ -101,12 +102,13 @@ func lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 	copy(cp, hf.Hosts)
 	sort.Slice(cp, func(i, j int) bool { return cp[i].Name < cp[j].Name })
 	hf.Hosts = cp
-	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
-		return saveHostsError(ConfigDir(), err)
+	dir := s.ConfigDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return saveHostsError(dir, err)
 	}
-	f, err := os.CreateTemp(ConfigDir(), "hosts.toml.tmp-*")
+	f, err := os.CreateTemp(dir, "hosts.toml.tmp-*")
 	if err != nil {
-		return saveHostsError(ConfigDir(), err)
+		return saveHostsError(dir, err)
 	}
 	tmp := f.Name()
 	cleanup := true
@@ -117,25 +119,38 @@ func lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 	}()
 	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
-		return saveHostsError(ConfigDir(), err)
+		return saveHostsError(dir, err)
 	}
 	fmt.Fprintf(f, "# Hosts for %s. Edit with `%s host`.\n\n", brand.DisplayName, brand.Name)
 	if err := tomlv2.NewEncoder(f).Encode(hf); err != nil {
 		_ = f.Close()
-		return saveHostsError(ConfigDir(), err)
+		return saveHostsError(dir, err)
 	}
 	if err := f.Close(); err != nil {
-		return saveHostsError(ConfigDir(), err)
+		return saveHostsError(dir, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("save the hosts", err)
 	}
-	if err := os.Rename(tmp, hostsPath()); err != nil {
-		return saveHostsError(ConfigDir(), err)
+	if err := os.Rename(tmp, s.HostsPath()); err != nil {
+		return saveHostsError(dir, err)
 	}
 	cleanup = false
 	return nil
 }
+
+// LoadHosts reads the saved hosts from the default Store.
+func LoadHosts() ([]Host, error) { return DefaultStore().LoadHosts() }
+
+// LoadHostsWithDefault reads the saved hosts and top-level `default` key from
+// the default Store.
+func LoadHostsWithDefault() ([]Host, string, error) { return DefaultStore().LoadHostsWithDefault() }
+
+// LoadDefaultHost reads the top-level `default` key from the default Store.
+func LoadDefaultHost() (string, error) { return DefaultStore().LoadDefaultHost() }
+
+// SaveHosts writes the saved hosts in the default Store.
+func SaveHosts(ctx context.Context, hosts []Host) error { return DefaultStore().SaveHosts(ctx, hosts) }
 
 func saveHostsError(dir string, err error) error {
 	return &UserError{

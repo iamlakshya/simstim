@@ -12,50 +12,61 @@ import (
 // SaveHostLocked takes the per-host lock for h.Name under op, then adds h or
 // replaces only the entry named h.Name in hosts.toml under the file lock.
 // Nothing is written once ctx has ended.
-func SaveHostLocked(ctx context.Context, h Host, op string) error {
+func (s *Store) SaveHostLocked(ctx context.Context, h Host, op string) error {
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("save the hosts", err)
 	}
-	unlock, err := LockHost(ctx, h.Name, op)
+	unlock, err := s.LockHost(ctx, h.Name, op)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return SaveHost(ctx, h)
+	return s.SaveHost(ctx, h)
 }
 
 // SaveHost adds h to the saved hosts, or replaces the host of the same
 // name, through lockedSaveHosts: nothing once ctx has ended.
-func SaveHost(ctx context.Context, h Host) error {
+func (s *Store) SaveHost(ctx context.Context, h Host) error {
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("save the hosts", err)
 	}
-	unlock, err := lockHostsFile(ctx)
+	unlock, err := s.lockHostsFile(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	hosts, err := LoadHosts()
+	hosts, err := s.LoadHosts()
 	if err != nil {
 		return err
 	}
 	for i := range hosts {
 		if hosts[i].Name == h.Name {
 			hosts[i] = h
-			return lockedSaveHosts(ctx, hosts)
+			return s.lockedSaveHosts(ctx, hosts)
 		}
 	}
-	return lockedSaveHosts(ctx, append(hosts, h))
+	return s.lockedSaveHosts(ctx, append(hosts, h))
 }
 
 // FindHost returns the saved host with the given name.
-func FindHost(name string) (Host, error) {
-	hosts, err := LoadHosts()
+func (s *Store) FindHost(name string) (Host, error) {
+	hosts, err := s.LoadHosts()
 	if err != nil {
 		return Host{}, err
 	}
 	return findHostIn(hosts, name)
 }
+
+// SaveHostLocked delegates to the default Store.
+func SaveHostLocked(ctx context.Context, h Host, op string) error {
+	return DefaultStore().SaveHostLocked(ctx, h, op)
+}
+
+// SaveHost delegates to the default Store.
+func SaveHost(ctx context.Context, h Host) error { return DefaultStore().SaveHost(ctx, h) }
+
+// FindHost delegates to the default Store.
+func FindHost(name string) (Host, error) { return DefaultStore().FindHost(name) }
 
 func findHostIn(hosts []Host, name string) (Host, error) {
 	for _, h := range hosts {

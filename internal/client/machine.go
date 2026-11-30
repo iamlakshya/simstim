@@ -93,15 +93,65 @@ var (
 	providers   = map[string]func(Host) (Lifecycle, error){}
 )
 
-// RegisterProvider makes a provider's machines reachable by name. The command
-// tree registers each package under internal/provider.
+// MachineOpener opens the lifecycle of a provider-managed host.
+type MachineOpener func(Host) (Lifecycle, error)
+
+type machineOpenerKey struct{}
+
+// WithMachineOpener returns a copy of ctx that opens provider-managed machines
+// through open before falling back to the legacy global registry. The
+// composition root attaches the engine's opener here so production code needs
+// no init() registration (decision 0066).
+func WithMachineOpener(ctx context.Context, open MachineOpener) context.Context {
+	if open == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, machineOpenerKey{}, open)
+}
+
+func machineOpenerFromContext(ctx context.Context) MachineOpener {
+	if ctx == nil {
+		return nil
+	}
+	open, _ := ctx.Value(machineOpenerKey{}).(MachineOpener)
+	return open
+}
+
+func isUnknownProviderErr(err error) bool {
+	var ue *UserError
+	if errors.As(err, &ue) && ue.Code == "unknown_provider" {
+		return true
+	}
+	var coded interface{ ErrorCode() string }
+	return errors.As(err, &coded) && coded.ErrorCode() == "unknown_provider"
+}
+
+// RegisterProvider makes a provider's machines reachable by name in the legacy
+// global registry. Production code passes providers through engine.Deps and
+// WithMachineOpener instead of calling this from init().
 func RegisterProvider(name string, open func(Host) (Lifecycle, error)) {
 	providersMu.Lock()
 	defer providersMu.Unlock()
 	providers[name] = open
 }
 
-// OpenMachine returns the lifecycle of the machine behind h.
+// OpenMachineContext returns the lifecycle of the machine behind h, consulting
+// any MachineOpener attached to ctx before the legacy global registry.
+func OpenMachineContext(ctx context.Context, h Host) (Lifecycle, error) {
+	if h.Machine == nil {
+		return nil, &UserError{Msg: h.Name + " was not made by `host create`", Hint: brand.Name + " host rm " + h.Name + " (forgets a host you added)", Code: "not_created", Kind: KindUsage}
+	}
+	if open := machineOpenerFromContext(ctx); open != nil {
+		lc, err := open(h)
+		if err == nil || !isUnknownProviderErr(err) {
+			return lc, err
+		}
+	}
+	return OpenMachine(h)
+}
+
+// OpenMachine returns the lifecycle of the machine behind h from the legacy
+// global registry.
 func OpenMachine(h Host) (Lifecycle, error) {
 	if h.Machine == nil {
 		return nil, &UserError{Msg: h.Name + " was not made by `host create`", Hint: brand.Name + " host rm " + h.Name + " (forgets a host you added)", Code: "not_created", Kind: KindUsage}
@@ -115,9 +165,9 @@ func OpenMachine(h Host) (Lifecycle, error) {
 	return open(h)
 }
 
-// RemoveWrapperConfig removes the generated SSH config for h.
-func RemoveWrapperConfig(h Host) error {
-	p := wrapperPath(h)
+// RemoveWrapperConfig removes the generated SSH config for h under s.
+func (s *Store) RemoveWrapperConfig(h Host) error {
+	p := s.WrapperConfigPath(h)
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return &UserError{
 			Msg:  fmt.Sprintf("cannot remove generated SSH config %s: %v", p, err),
@@ -128,34 +178,42 @@ func RemoveWrapperConfig(h Host) error {
 	return nil
 }
 
+// RemoveWrapperConfig delegates to the default Store.
+func RemoveWrapperConfig(h Host) error { return DefaultStore().RemoveWrapperConfig(h) }
+
 // CleanupHostFiles stops the host's shared SSH connection and removes its
-// private known_hosts pin and generated SSH config, running every step and
-// reporting every error.
-func CleanupHostFiles(ctx context.Context, h Host) error {
+// private known_hosts pin and generated SSH config under s, running every step
+// and reporting every error.
+func (s *Store) CleanupHostFiles(ctx context.Context, h Host) error {
 	if h.SSH != "" {
-		(&SSH{Host: h}).ExitMaster(ctx)
+		(&SSH{Host: h, Store: s}).ExitMaster(ctx)
 	}
 	var errs []error
-	if err := RemovePin(ctx, h.Name); err != nil {
+	if err := s.RemovePin(ctx, h.Name); err != nil {
 		errs = append(errs, err)
 	}
-	if err := RemoveWrapperConfig(h); err != nil {
+	if err := s.RemoveWrapperConfig(h); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
 
-// ForgetHost removes a host from hosts.toml, stops its shared connection,
-// and removes its pinned host key, generated SSH config and removal record.
-// It runs once the host's machine is gone, so it goes on after a cancel of
-// ctx: a host saved with no machine would be left.
-func ForgetHost(ctx context.Context, name string) error {
+// CleanupHostFiles delegates to the default Store.
+func CleanupHostFiles(ctx context.Context, h Host) error {
+	return DefaultStore().CleanupHostFiles(ctx, h)
+}
+
+// ForgetHost removes a host from hosts.toml under s, stops its shared
+// connection, and removes its pinned host key, generated SSH config and removal
+// record. It runs once the host's machine is gone, so it goes on after a cancel
+// of ctx: a host saved with no machine would be left.
+func (s *Store) ForgetHost(ctx context.Context, name string) error {
 	bg := context.WithoutCancel(ctx)
-	unlock, err := lockHostsFile(bg)
+	unlock, err := s.lockHostsFile(bg)
 	if err != nil {
 		return err
 	}
-	hosts, err := LoadHosts()
+	hosts, err := s.LoadHosts()
 	if err != nil {
 		unlock()
 		return err
@@ -174,17 +232,20 @@ func ForgetHost(ctx context.Context, name string) error {
 		unlock()
 		return &UserError{Msg: fmt.Sprintf("no host named %q", name), Hint: brand.Name + " host ls", Code: "host_not_found", Kind: KindNotFound}
 	}
-	if err := RemoveWrapperConfig(*gone); err != nil {
+	if err := s.RemoveWrapperConfig(*gone); err != nil {
 		unlock()
 		return err
 	}
-	if err := lockedSaveHosts(context.WithoutCancel(ctx), out); err != nil {
+	if err := s.lockedSaveHosts(context.WithoutCancel(ctx), out); err != nil {
 		unlock()
 		return err
 	}
 	unlock()
-	return cleanupForgottenHost(bg, *gone)
+	return s.cleanupForgottenHost(bg, *gone)
 }
+
+// ForgetHost delegates to the default Store.
+func ForgetHost(ctx context.Context, name string) error { return DefaultStore().ForgetHost(ctx, name) }
 
 // Target says how h is reached, for messages: its SSH target, or its
 // provider and machine.
@@ -269,7 +330,7 @@ func routeTo(ctx context.Context, h Host, interactive bool) (route, error) {
 		}
 		return route{t: NewSSH(ctx, h, interactive)}, nil
 	}
-	lc, err := OpenMachine(h)
+	lc, err := OpenMachineContext(ctx, h)
 	if err != nil {
 		return route{}, err
 	}

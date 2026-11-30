@@ -64,15 +64,19 @@ const staleTemp = time.Hour
 func cachePath() string { return filepath.Join(StateDir(), "launcher.json") }
 func lastPath() string  { return filepath.Join(StateDir(), "last.json") }
 
-// LoadSessionCache reads the session cache. A launcher.json from before
+// LoadSessionCache reads the session cache under s. A launcher.json from before
 // last.json may hold the last session itself: it counts until last.json
 // is written. A file that is missing or does not parse reads as empty.
-func LoadSessionCache() SessionCache {
+func (s *Store) LoadSessionCache() SessionCache {
+	dir := s.StateDir()
+	if dir == "" {
+		return SessionCache{}
+	}
 	var c SessionCache
-	if b, err := os.ReadFile(cachePath()); err == nil {
+	if b, err := os.ReadFile(filepath.Join(dir, "launcher.json")); err == nil {
 		_ = json.Unmarshal(b, &c)
 	}
-	if b, err := os.ReadFile(lastPath()); err == nil {
+	if b, err := os.ReadFile(filepath.Join(dir, "last.json")); err == nil {
 		var last LastSession
 		if json.Unmarshal(b, &last) == nil {
 			c.Last = &last
@@ -80,6 +84,9 @@ func LoadSessionCache() SessionCache {
 	}
 	return c
 }
+
+// LoadSessionCache delegates to the default Store.
+func LoadSessionCache() SessionCache { return DefaultStore().LoadSessionCache() }
 
 // RememberSessions writes the lists that hosts answered with just now to
 // the session cache. A host that is not in lists keeps what the cache had.
@@ -172,21 +179,30 @@ func saveSessionCache(c SessionCache) error {
 	return writeCacheFile(cachePath(), SessionCache{Sessions: c.Sessions, Seen: c.Seen})
 }
 
-// LoadLast is the session last attached to, for the address "-" and for
+// LoadLast is the session last attached to under s, for the address "-" and for
 // the launcher's start.
-func LoadLast() (LastSession, bool) {
-	c := LoadSessionCache()
+func (s *Store) LoadLast() (LastSession, bool) {
+	c := s.LoadSessionCache()
 	if c.Last == nil || c.Last.Host == "" || c.Last.ID == "" {
 		return LastSession{}, false
 	}
 	return *c.Last, true
 }
 
-// RememberLast records a session attached to, so that the launcher and
-// the address "-" find it next time.
-func RememberLast(host, id, name string) {
-	_ = writeCacheFile(lastPath(), LastSession{Host: host, ID: id, Name: name, At: time.Now()})
+// RememberLast records a session attached to under s.
+func (s *Store) RememberLast(host, id, name string) {
+	dir := s.StateDir()
+	if dir == "" {
+		return
+	}
+	_ = writeCacheFile(filepath.Join(dir, "last.json"), LastSession{Host: host, ID: id, Name: name, At: s.now()})
 }
+
+// LoadLast delegates to the default Store.
+func LoadLast() (LastSession, bool) { return DefaultStore().LoadLast() }
+
+// RememberLast delegates to the default Store.
+func RememberLast(host, id, name string) { DefaultStore().RememberLast(host, id, name) }
 
 // makeOnce makes the file p with b in it, unless p exists. It writes a
 // temporary file first, and links it to p, which fails when p exists, so p

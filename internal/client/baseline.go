@@ -38,9 +38,7 @@ type HostBaseline struct {
 }
 
 // BaselinePath returns the laptop path of host's saved baseline snapshot.
-func BaselinePath(hostName string) string {
-	return filepath.Join(HostStateDir(hostName), "baseline.json")
-}
+func BaselinePath(hostName string) string { return DefaultStore().BaselinePath(hostName) }
 
 // BaselineProbeCommand returns the read-only POSIX shell command that hashes
 // BaselineFiles, lists ~/.config/systemd/user/, and hashes `crontab -l`.
@@ -155,9 +153,9 @@ func LoadBaseline(hostName string) (HostBaseline, bool, error) {
 	return b, true, nil
 }
 
-// DeleteBaseline removes host's saved baseline snapshot if present.
-func DeleteBaseline(hostName string) error {
-	p := BaselinePath(hostName)
+// DeleteBaseline removes host's saved baseline snapshot under s if present.
+func (s *Store) DeleteBaseline(hostName string) error {
+	p := s.BaselinePath(hostName)
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return &UserError{
 			Msg:  fmt.Sprintf("cannot remove baseline %s: %v", p, err),
@@ -167,6 +165,9 @@ func DeleteBaseline(hostName string) error {
 	}
 	return nil
 }
+
+// DeleteBaseline delegates to the default Store.
+func DeleteBaseline(hostName string) error { return DefaultStore().DeleteBaseline(hostName) }
 
 // DiffBaseline returns the sorted list of items that changed between before
 // and after and are not explained by ignoreUnits (isolation spec 14.12).

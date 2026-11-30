@@ -2,8 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,19 +16,11 @@ import (
 
 const hostsLockWait = 10 * time.Second
 
-// HostStateDir is ~/.local/state/<name>/hosts/<lower>-<hash>/, which holds the
-// per-host lock and removal record. Hashing the exact name keeps case twins
-// separate on case-insensitive file systems (cli-spec 11.3, rule 10).
-func HostStateDir(name string) string {
-	sum := sha256.Sum256([]byte(name))
-	slug := strings.ToLower(name) + "-" + hex.EncodeToString(sum[:4])
-	return filepath.Join(StateDir(), "hosts", slug)
-}
+// HostStateDir delegates to the default Store.
+func HostStateDir(name string) string { return DefaultStore().HostStateDir(name) }
 
-// RemovalRecordPath is the path to a host's removal record.
-func RemovalRecordPath(name string) string {
-	return filepath.Join(HostStateDir(name), "removal.json")
-}
+// RemovalRecordPath delegates to the default Store.
+func RemovalRecordPath(name string) string { return DefaultStore().RemovalRecordPath(name) }
 
 // RemovalRecord records completed parts of a `host rm` run so a retry after a
 // failure knows what was already deleted (cli-spec 11.3, rule 10; isolation spec 14.12).
@@ -48,10 +38,10 @@ type RemovalRecord struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
-// LoadRemovalRecord reads a host's removal record. It returns (zero, false, nil)
-// when no record exists.
-func LoadRemovalRecord(name string) (RemovalRecord, bool, error) {
-	p := RemovalRecordPath(name)
+// LoadRemovalRecord reads a host's removal record under s. It returns
+// (zero, false, nil) when no record exists.
+func (s *Store) LoadRemovalRecord(name string) (RemovalRecord, bool, error) {
+	p := s.RemovalRecordPath(name)
 	b, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return RemovalRecord{}, false, nil
@@ -66,14 +56,14 @@ func LoadRemovalRecord(name string) (RemovalRecord, bool, error) {
 	return rec, true, nil
 }
 
-// SaveRemovalRecord writes a host's removal record atomically with mode 0600.
-func SaveRemovalRecord(rec RemovalRecord) error {
-	dir := HostStateDir(rec.Host)
+// SaveRemovalRecord writes a host's removal record atomically under s with mode 0600.
+func (s *Store) SaveRemovalRecord(rec RemovalRecord) error {
+	dir := s.HostStateDir(rec.Host)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return lockDirError(dir, err)
 	}
 	if rec.UpdatedAt.IsZero() {
-		rec.UpdatedAt = time.Now().UTC()
+		rec.UpdatedAt = s.now().UTC()
 	}
 	b, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
@@ -102,17 +92,17 @@ func SaveRemovalRecord(rec RemovalRecord) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("write removal record: %w", err)
 	}
-	if err := os.Rename(tmp, RemovalRecordPath(rec.Host)); err != nil {
+	if err := os.Rename(tmp, s.RemovalRecordPath(rec.Host)); err != nil {
 		return fmt.Errorf("write removal record: %w", err)
 	}
 	cleanup = false
 	return nil
 }
 
-// DeleteRemovalRecord removes a host's removal record if it exists. If removal
-// fails, it returns a UserError naming the file path (cli-spec 11.3, rule 10).
-func DeleteRemovalRecord(name string) error {
-	p := RemovalRecordPath(name)
+// DeleteRemovalRecord removes a host's removal record under s if it exists. If
+// removal fails, it returns a UserError naming the file path (cli-spec 11.3, rule 10).
+func (s *Store) DeleteRemovalRecord(name string) error {
+	p := s.RemovalRecordPath(name)
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return &UserError{
 			Msg:  fmt.Sprintf("cannot delete removal record %s: %v", p, err),
@@ -123,14 +113,14 @@ func DeleteRemovalRecord(name string) error {
 	return nil
 }
 
-// LockHost takes an exclusive non-blocking lock on name for the command op
-// (such as "host rm" or "host set"). If another command holds the lock, it
-// fails at once with host_busy (cli-spec 11.3, rule 13).
-func LockHost(ctx context.Context, name, op string) (unlock func(), err error) {
+// LockHost takes an exclusive non-blocking lock on name under s for op (such
+// as "host rm" or "host set"). If another command holds the lock, it fails at
+// once with host_busy (cli-spec 11.3, rule 13).
+func (s *Store) LockHost(ctx context.Context, name, op string) (unlock func(), err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, stoppedBefore("lock "+name, err)
 	}
-	dir := HostStateDir(name)
+	dir := s.HostStateDir(name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, lockDirError(dir, err)
 	}
@@ -214,15 +204,15 @@ func lockDirError(target string, err error) error {
 
 // lockHostsFile takes the short exclusive lock on hosts.toml so concurrent
 // commands on different hosts never lose each other's writes.
-func lockHostsFile(ctx context.Context) (func(), error) {
+func (s *Store) lockHostsFile(ctx context.Context) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, stoppedBefore("save the hosts", err)
 	}
-	dir := ConfigDir()
+	dir := s.ConfigDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, lockDirError(dir, err)
 	}
-	path := hostsPath() + ".lock"
+	path := s.HostsPath() + ".lock"
 	unlock, err := lockPathContext(ctx, path, hostsLockWait, true)
 	if err == nil {
 		return unlock, nil
@@ -268,19 +258,19 @@ func HostsEqual(a, b Host) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// SaveHostIfUnchanged saves next only while the saved entry for next.Name
-// still matches prev (or does not exist when prev is nil). Otherwise nothing
-// is written and host_changed or host_exists is returned (cli-spec 11.3, rule 13).
-func SaveHostIfUnchanged(ctx context.Context, prev *Host, next Host) error {
+// SaveHostIfUnchanged saves next under s only while the saved entry for
+// next.Name still matches prev (or does not exist when prev is nil). Otherwise
+// nothing is written and host_changed or host_exists is returned (cli-spec 11.3, rule 13).
+func (s *Store) SaveHostIfUnchanged(ctx context.Context, prev *Host, next Host) error {
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("save the hosts", err)
 	}
-	unlock, err := lockHostsFile(ctx)
+	unlock, err := s.lockHostsFile(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	hosts, err := LoadHosts()
+	hosts, err := s.LoadHosts()
 	if err != nil {
 		return err
 	}
@@ -299,7 +289,7 @@ func SaveHostIfUnchanged(ctx context.Context, prev *Host, next Host) error {
 				Code: "host_exists",
 			}
 		}
-		return lockedSaveHosts(ctx, append(hosts, next))
+		return s.lockedSaveHosts(ctx, append(hosts, next))
 	}
 	if idx < 0 || !HostsEqual(*prev, hosts[idx]) {
 		return &UserError{
@@ -309,21 +299,21 @@ func SaveHostIfUnchanged(ctx context.Context, prev *Host, next Host) error {
 		}
 	}
 	hosts[idx] = next
-	return lockedSaveHosts(ctx, hosts)
+	return s.lockedSaveHosts(ctx, hosts)
 }
 
-// ForgetHostIfUnchanged removes prev from hosts.toml only while the saved
-// entry still matches prev, removing its generated SSH config first, then
+// ForgetHostIfUnchanged removes prev from hosts.toml under s only while the
+// saved entry still matches prev, removing its generated SSH config first, then
 // cleans up all local state and helper files and reports every error.
-func ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
+func (s *Store) ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("forget "+prev.Name, err)
 	}
-	unlock, err := lockHostsFile(ctx)
+	unlock, err := s.lockHostsFile(ctx)
 	if err != nil {
 		return err
 	}
-	hf, err := loadHostsFile()
+	hf, err := s.loadHostsFile()
 	if err != nil {
 		unlock()
 		return err
@@ -344,18 +334,18 @@ func ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
 			Code: "host_changed",
 		}
 	}
-	if err := RemoveWrapperConfig(prev); err != nil {
+	if err := s.RemoveWrapperConfig(prev); err != nil {
 		unlock()
 		return err
 	}
 	hf.Hosts = append(hf.Hosts[:idx], hf.Hosts[idx+1:]...)
 	hf.Default = preservedDefaultHost(hf.Default, hf.Hosts)
-	if err := lockedSaveHostsFile(ctx, hf); err != nil {
+	if err := s.lockedSaveHostsFile(ctx, hf); err != nil {
 		unlock()
 		return err
 	}
 	unlock()
-	return cleanupForgottenHost(ctx, prev)
+	return s.cleanupForgottenHost(ctx, prev)
 }
 
 // CleanupError reports that a host was removed from hosts.toml, but cleaning
@@ -373,8 +363,8 @@ func IsCleanupError(err error) bool {
 	return errors.As(err, &ce)
 }
 
-func findHostForForget(name string) (Host, error) {
-	h, err := FindHost(name)
+func (s *Store) findHostForForget(name string) (Host, error) {
+	h, err := s.FindHost(name)
 	if err != nil {
 		var un *UnknownNameError
 		if errors.As(err, &un) {
@@ -385,42 +375,40 @@ func findHostForForget(name string) (Host, error) {
 	return h, nil
 }
 
-// RemoveHost locks name for op, re-reads it from hosts.toml, removes that one
-// host, and cleans up its local state and SSH helper files, reporting every
-// error. It is the single removal path shared by `host rm` and the launcher.
-func RemoveHost(ctx context.Context, name, op string) (Host, error) {
+// RemoveHost locks name for op under s, re-reads it from hosts.toml, removes
+// that one host, and cleans up its local state and SSH helper files, reporting
+// every error. It is the single removal path shared by `host rm` and the launcher.
+func (s *Store) RemoveHost(ctx context.Context, name, op string) (Host, error) {
 	if err := ctx.Err(); err != nil {
 		return Host{}, stoppedBefore("forget "+name, err)
 	}
-	if _, err := findHostForForget(name); err != nil {
+	if _, err := s.findHostForForget(name); err != nil {
 		return Host{}, err
 	}
-	unlock, err := LockHost(ctx, name, op)
+	unlock, err := s.LockHost(ctx, name, op)
 	if err != nil {
 		return Host{}, err
 	}
 	defer unlock()
-	h, err := findHostForForget(name)
+	h, err := s.findHostForForget(name)
 	if err != nil {
 		return Host{}, err
 	}
-	if err := ForgetHostIfUnchanged(ctx, h); err != nil {
+	if err := s.ForgetHostIfUnchanged(ctx, h); err != nil {
 		return Host{}, err
 	}
 	return h, nil
 }
 
 // cleanupForgottenHost removes all local state and helper files left behind
-// after h was removed from hosts.toml. It attempts every step so one failure
-// never skips another, and returns a CleanupError with a "Try:" hint if any
-// step fails.
-func cleanupForgottenHost(ctx context.Context, h Host) error {
+// after h was removed from hosts.toml under s.
+func (s *Store) cleanupForgottenHost(ctx context.Context, h Host) error {
 	var errs []error
 	for _, err := range []error{
-		DeleteRemovalRecord(h.Name),
-		DeleteBaseline(h.Name),
-		DeleteRootSteps(h.Name),
-		CleanupHostFiles(ctx, h),
+		s.DeleteRemovalRecord(h.Name),
+		s.DeleteBaseline(h.Name),
+		s.DeleteRootSteps(h.Name),
+		s.CleanupHostFiles(ctx, h),
 	} {
 		if err != nil {
 			errs = append(errs, err)
@@ -447,6 +435,37 @@ func cleanupForgottenHost(ctx context.Context, h Host) error {
 			Code: code,
 		},
 	}
+}
+
+// LoadRemovalRecord delegates to the default Store.
+func LoadRemovalRecord(name string) (RemovalRecord, bool, error) {
+	return DefaultStore().LoadRemovalRecord(name)
+}
+
+// SaveRemovalRecord delegates to the default Store.
+func SaveRemovalRecord(rec RemovalRecord) error { return DefaultStore().SaveRemovalRecord(rec) }
+
+// DeleteRemovalRecord delegates to the default Store.
+func DeleteRemovalRecord(name string) error { return DefaultStore().DeleteRemovalRecord(name) }
+
+// LockHost delegates to the default Store.
+func LockHost(ctx context.Context, name, op string) (func(), error) {
+	return DefaultStore().LockHost(ctx, name, op)
+}
+
+// SaveHostIfUnchanged delegates to the default Store.
+func SaveHostIfUnchanged(ctx context.Context, prev *Host, next Host) error {
+	return DefaultStore().SaveHostIfUnchanged(ctx, prev, next)
+}
+
+// ForgetHostIfUnchanged delegates to the default Store.
+func ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
+	return DefaultStore().ForgetHostIfUnchanged(ctx, prev)
+}
+
+// RemoveHost delegates to the default Store.
+func RemoveHost(ctx context.Context, name, op string) (Host, error) {
+	return DefaultStore().RemoveHost(ctx, name, op)
 }
 
 func appendCleanupErr(msgs *[]string, hint, code *string, err error) {

@@ -6,8 +6,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -46,28 +44,14 @@ func (e *ConfigReadError) Error() string {
 func (e *ConfigReadError) Unwrap() error { return e.Err }
 
 // SettingsPath returns the path of config.toml.
-func SettingsPath() string { return settingsPath() }
+func SettingsPath() string { return DefaultStore().SettingsPath() }
 
 // HostsPath returns the path of hosts.toml.
-func HostsPath() string { return hostsPath() }
+func HostsPath() string { return DefaultStore().HostsPath() }
 
 // AbbrevPath replaces the user's home folder prefix with "~/" using forward
 // slashes on every platform (docs/contributing/cli-spec.md 13.5).
-func AbbrevPath(path string) string {
-	home, err := os.UserHomeDir()
-	if err == nil && home != "" {
-		home = filepath.Clean(home)
-		clean := filepath.Clean(path)
-		if clean == home {
-			return "~"
-		}
-		sep := string(filepath.Separator)
-		if rest, ok := strings.CutPrefix(clean, home+sep); ok {
-			return "~/" + filepath.ToSlash(rest)
-		}
-	}
-	return filepath.ToSlash(path)
-}
+func AbbrevPath(path string) string { return DefaultStore().AbbrevPath(path) }
 
 // ReadConfigFile opens path once, checks that it is a regular file, and reads
 // at most MaxConfigBytes of it. A missing file returns (nil, false, nil).

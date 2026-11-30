@@ -3,12 +3,9 @@
 package client
 
 import (
-	"os"
-	"path/filepath"
 	"runtime"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 // Host is one saved host.
@@ -372,31 +369,13 @@ type hostsFile struct {
 }
 
 // ConfigDir is $XDG_CONFIG_HOME/<name>, or ~/.config/<name> (on macOS too).
-func ConfigDir() string {
-	if v := os.Getenv("XDG_CONFIG_HOME"); v != "" && filepath.IsAbs(v) {
-		return filepath.Join(v, brand.Name)
-	}
-	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".config", brand.Name)
-}
+func ConfigDir() string { return DefaultStore().ConfigDir() }
 
 // CacheDir is $XDG_CACHE_HOME/<name>, or ~/.cache/<name>.
-func CacheDir() string {
-	if v := os.Getenv("XDG_CACHE_HOME"); v != "" && filepath.IsAbs(v) {
-		return filepath.Join(v, brand.Name)
-	}
-	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".cache", brand.Name)
-}
+func CacheDir() string { return DefaultStore().CacheDir() }
 
 // StateDir is $XDG_STATE_HOME/<name>, or ~/.local/state/<name>.
-func StateDir() string {
-	if v := os.Getenv("XDG_STATE_HOME"); v != "" && filepath.IsAbs(v) {
-		return filepath.Join(v, brand.Name)
-	}
-	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".local", "state", brand.Name)
-}
+func StateDir() string { return DefaultStore().StateDir() }
 
-func hostsPath() string    { return filepath.Join(ConfigDir(), "hosts.toml") }
-func settingsPath() string { return filepath.Join(ConfigDir(), "config.toml") }
+func hostsPath() string    { return DefaultStore().HostsPath() }
+func settingsPath() string { return DefaultStore().SettingsPath() }

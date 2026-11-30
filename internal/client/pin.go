@@ -72,21 +72,11 @@ type PinResult struct {
 func HostKeyAlias(name string) string { return brand.Name + "-" + name }
 
 // PinPath returns the path to a host's private known_hosts file.
-func PinPath(name string) (string, error) {
-	if !ValidHostName(name) || strings.HasSuffix(name, ".") {
-		return "", &UserError{
-			Msg:  fmt.Sprintf("%q cannot name a host", name),
-			Hint: "Use letters, digits, dots, dashes and underscores, and do not end with a dot.",
-			Code: "bad_name",
-			Kind: KindUsage,
-		}
-	}
-	return filepath.Join(ConfigDir(), "ssh", "known_hosts-"+name), nil
-}
+func PinPath(name string) (string, error) { return DefaultStore().PinPath(name) }
 
-// HasPin reports whether a host has a private known_hosts pin file.
-func HasPin(name string) bool {
-	p, err := PinPath(name)
+// HasPin reports whether a host has a private known_hosts pin file under s.
+func (s *Store) HasPin(name string) bool {
+	p, err := s.PinPath(name)
 	if err != nil {
 		return false
 	}
@@ -94,10 +84,13 @@ func HasPin(name string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-// RemovePin deletes a host's private known_hosts pin file if it exists.
+// HasPin delegates to the default Store.
+func HasPin(name string) bool { return DefaultStore().HasPin(name) }
+
+// RemovePin deletes a host's private known_hosts pin file under s if it exists.
 // It runs cleanup even if ctx was cancelled, so a failed host add leaves no pin.
-func RemovePin(ctx context.Context, name string) error {
-	p, err := PinPath(name)
+func (s *Store) RemovePin(ctx context.Context, name string) error {
+	p, err := s.PinPath(name)
 	if err != nil {
 		return nil
 	}
@@ -118,9 +111,12 @@ func RemovePin(ctx context.Context, name string) error {
 	return nil
 }
 
-// PinnedFingerprints reads the SHA256 fingerprints pinned for a host.
-func PinnedFingerprints(name string) ([]string, error) {
-	p, err := PinPath(name)
+// RemovePin delegates to the default Store.
+func RemovePin(ctx context.Context, name string) error { return DefaultStore().RemovePin(ctx, name) }
+
+// PinnedFingerprints reads the SHA256 fingerprints pinned for a host under s.
+func (s *Store) PinnedFingerprints(name string) ([]string, error) {
+	p, err := s.PinPath(name)
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +129,11 @@ func PinnedFingerprints(name string) ([]string, error) {
 		return nil, fmt.Errorf("no valid host keys in %s", p)
 	}
 	return fingerprintsOf(keys), nil
+}
+
+// PinnedFingerprints delegates to the default Store.
+func PinnedFingerprints(name string) ([]string, error) {
+	return DefaultStore().PinnedFingerprints(name)
 }
 
 // NormalizeHostKey validates a SHA256:... fingerprint and returns its canonical form.
@@ -182,13 +183,13 @@ func quoteSSHPath(p string) string {
 	return p
 }
 
-// pinArgs returns the command-line options that enforce a host's pinned key,
-// or nil when the host has no pin file yet.
-func pinArgs(h Host, verbose bool) ([]string, error) {
-	if !HasPin(h.Name) {
+// pinArgs returns the command-line options that enforce a host's pinned key
+// under s, or nil when the host has no pin file yet.
+func (s *Store) pinArgs(h Host, verbose bool) ([]string, error) {
+	if !s.HasPin(h.Name) {
 		return nil, nil
 	}
-	p, err := PinPath(h.Name)
+	p, err := s.PinPath(h.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -382,17 +383,17 @@ func pinFromOpenSSH(ctx context.Context, h Host, opts PinOptions) (PinResult, er
 
 var sha256FingerprintRE = regexp.MustCompile(`SHA256:[A-Za-z0-9+/]{43}`)
 
-// hostKeyChangedError turns an OpenSSH host-key failure on a pinned host into
-// the user error of spec 14.14 (exit code 5).
-func hostKeyChangedError(h Host, stderr string) *UserError {
-	if !HasPin(h.Name) {
+// hostKeyChangedError turns an OpenSSH host-key failure on a host pinned under
+// s into the user error of spec 14.14 (exit code 5).
+func (s *Store) hostKeyChangedError(h Host, stderr string) *UserError {
+	if !s.HasPin(h.Name) {
 		return nil
 	}
 	if classifyHostKeyStderr(stderr) == trustError {
 		return nil
 	}
 	pinned := "unknown"
-	if fps, err := PinnedFingerprints(h.Name); err == nil && len(fps) > 0 {
+	if fps, err := s.PinnedFingerprints(h.Name); err == nil && len(fps) > 0 {
 		pinned = fps[0]
 	}
 	shown := ""
@@ -412,6 +413,10 @@ func hostKeyChangedError(h Host, stderr string) *UserError {
 		Code: "host_key_changed",
 		Kind: KindRefused,
 	}
+}
+
+func hostKeyChangedError(h Host, stderr string) *UserError {
+	return DefaultStore().hostKeyChangedError(h, stderr)
 }
 
 // ForwardError turns a failed forward ssh command into a user error, keeping
