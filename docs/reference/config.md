@@ -9,7 +9,7 @@ simstim reads two strict TOML files from `~/.config/simstim/` (or `$XDG_CONFIG_H
 
 ## config.toml
 
-Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[repos]`, `[secrets]`, `[images]`, `[placement]`, `[machines]`, `[attach]`, `[agents]`, `[sessions]`, `[ui]` and `[keymap]`. Every key is optional; a missing key takes its default. `[secrets]` stores commands that print values at session start, never secret values themselves ([pass secrets](../how-to/secrets.md)).
+Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[repos]`, `[secrets]`, `[images]`, `[placement]`, `[machines]`, `[attach]`, `[agents]`, `[sessions]`, `[ui]`, `[keymap]` and `[[hooks]]`. Every key is optional; a missing key takes its default. `[secrets]` stores commands that print values at session start, never secret values themselves ([pass secrets](../how-to/secrets.md)), and `[[hooks]]` runs laptop-side commands on client events ([laptop hooks and plugins](../how-to/hooks-and-plugins.md)).
 
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
@@ -124,6 +124,10 @@ Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[
 | `machines.e2b.template` | string | — | Names the E2B template for `new --machine e2b`. Leave empty for the default template of `host create e2b`. |
 | `keymap` | table | — | Rebinds launcher commands by name ("session: delete"). A value is a key, a list of keys, or "" to unbind. `config keymap` lists the names. |
 | `secrets` | table | — | Names secrets for sessions, each as a command string or a [secrets.NAME] table with run (the command that prints the value) and optional hosts, header, format and route bindings. In a walled session, secrets whose hosts come from [secrets.NAME] or the agent table stay in the egress process and never enter the sandbox. Values are never stored. |
+| `[[hooks]]` | array of tables | — | Lists laptop-side shell commands ([[hooks]] tables) that run on this computer when client-side session events occur (detach, exited, failed, pull, start, stop or rm). Nothing listens on a port or socket. |
+| `hooks.events` | array of string | — | Names the client events that run this hook: "detach", "exited", "failed", "pull", "start", "stop" or "rm". Leave empty to run on every client event. |
+| `hooks.run` | string | — | Sets the shell command executed on this laptop when a matching event occurs. The event arrives as one JSON line on stdin (schema alert_event) and in environment variables; event fields are never placed in run. |
+| `hooks.timeout` | string | — | Caps how long one hook run may take, such as "10s" or "30s" (default "10s", maximum "60s"). |
 
 ## hosts.toml
 

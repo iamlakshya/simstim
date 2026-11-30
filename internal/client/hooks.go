@@ -55,9 +55,9 @@ type HookConfig struct {
 	// "failed", "pull", "start", "stop" or "rm". Leave empty to run on every
 	// client event.
 	Events []string `toml:"events"`
-	// Run is the shell command executed on this laptop when a matching event
+	// Run sets the shell command executed on this laptop when a matching event
 	// occurs. The event arrives as one JSON line on stdin (schema alert_event)
-	// and in environment variables; event fields are never placed in Run.
+	// and in environment variables; event fields are never placed in run.
 	Run string `toml:"run"`
 	// Timeout caps how long one hook run may take, such as "10s" or "30s"
 	// (default "10s", maximum "60s").

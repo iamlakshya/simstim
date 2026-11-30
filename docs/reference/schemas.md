@@ -74,7 +74,7 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`upgrade`](#upgrade) | `v1` | `stable` | `object` | `upgrade` | Client release upgrade outcome and saved-host helper status returned by upgrade `--json`. |
 | [`schema_list`](#schema_list) | `v1` | `stable` | `object` | `api schema` | Index of all registered machine-readable output and exec-contract schemas. |
 | [`provider_job`](#provider_job) | `v1` | `stable` | `object` | `provider script (stdin)` | JSON job written to a host provider script's stdin for start, stop or status. |
-| [`alert_event`](#alert_event) | `v1` | `stable` | `object` | `alert command (stdin)`, `alert webhook (json)` | JSON event sent to an alert command on stdin or a JSON webhook by HTTP POST. |
+| [`alert_event`](#alert_event) | `v1` | `stable` | `object` | `alert command (stdin)`, `alert webhook (json)`, `laptop hook (stdin)` | JSON event sent to an alert command or laptop hook on stdin, or a JSON webhook by HTTP POST. |
 | [`api_discover`](#api_discover) | `v1` | `experimental` | `object` | `api --stdio (api.discover)` | Capabilities, methods and schema versions advertised by the experimental stdio JSON-RPC API. |
 | [`api_progress`](#api_progress) | `v1` | `experimental` | `stream` | `api --stdio (api.progress)` | Progress step notification emitted during a long-running stdio JSON-RPC call. |
 | [`api_event`](#api_event) | `v1` | `experimental` | `stream` | `api --stdio (events.event)` | Live session or sandbox event notification emitted for an active events.watch subscription. |
@@ -1619,12 +1619,12 @@ Target host fields passed inside `provider_job.host`. `labels` is omitted when e
 
 ## `alert_event`
 
-JSON event sent to an alert command on stdin or a JSON webhook by HTTP POST.
+JSON event sent to an alert command or laptop hook on stdin, or a JSON webhook by HTTP POST.
 
 - **Schema ID:** `https://simstim.dev/schemas/v1/alert_event.schema.json`
 - **Version:** `v1` (`stable`)
 - **Top-level shape:** `object`
-- **Commands:** `alert command (stdin)`, `alert webhook (json)`
+- **Commands:** `alert command (stdin)`, `alert webhook (json)`, `laptop hook (stdin)`
 - **Inspect:** `simstim api schema alert_event`
 
 | Property | Type | Required | Description |

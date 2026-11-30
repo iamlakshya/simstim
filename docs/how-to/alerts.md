@@ -2,7 +2,7 @@
 
 A host can tell you when a session needs you, finishes a long turn or fails. It sends the alert itself, so it works with your laptop shut. It sends only to places you name: an [ntfy](https://ntfy.sh) topic, a webhook, or a command on the host. Until you name one, nothing leaves the host.
 
-[Decision 0019](../contributing/decisions/0019-alerts-and-hooks.md) explains host alerts. For native notifications on your laptop while it is open (without setting up ntfy or a webhook), see [laptop notifications without an attach](#laptop-notifications-without-an-attach).
+[Decision 0019](../contributing/decisions/0019-alerts-and-hooks.md) explains host alerts. For native notifications on your laptop while it is open (without setting up ntfy or a webhook), see [laptop notifications without an attach](#laptop-notifications-without-an-attach). For laptop-side shell commands triggered by client events (`detach`, `pull`, `start`, `stop`, `rm`), see [laptop hooks and plugins](hooks-and-plugins.md).
 
 ## Laptop notifications without an attach
 
