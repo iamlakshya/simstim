@@ -2,6 +2,7 @@ package host
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -170,6 +172,26 @@ func startFailedError(err error) *proto.Error {
 		return UserError("start_failed", before, after)
 	}
 	return UserError("start_failed", msg, "Check the session log with the host doctor.")
+}
+
+// attachStartSessionData records the persisted session ID (and address when
+// HostName is set) in pe.Data so callers can identify and remove an errored
+// session left on the host after a failed start.
+func attachStartSessionData(pe *proto.Error, m *Manifest) *proto.Error {
+	if pe == nil || m == nil || !validID(m.ID) || len(pe.Data) > 0 {
+		return pe
+	}
+	d := api.StartFailedData{ID: m.ID}
+	if h := strings.TrimSpace(m.HostName); h != "" {
+		d.Address = h + "/" + m.ID
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return pe
+	}
+	cp := *pe
+	cp.Data = raw
+	return &cp
 }
 
 func sessionLogPath(m *Manifest) string {

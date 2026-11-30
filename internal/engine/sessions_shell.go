@@ -55,7 +55,7 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, _ O
 		args = ApplyTerminalArgs(args, req.Terminal, settings)
 		s, err := req.Conn.NewSession(ctx, args)
 		if err != nil {
-			return nil, err
+			return nil, EnrichStartFailedError(req.Host.Name, err)
 		}
 		if !req.SkipRemember && s != nil {
 			e.store.RememberSession(req.Host.Name, *s)
@@ -91,7 +91,7 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, _ O
 	}, req.Terminal, settings)
 	s, err := req.Conn.NewSession(ctx, args)
 	if err != nil {
-		return nil, err
+		return nil, EnrichStartFailedError(req.Host.Name, err)
 	}
 	if !req.SkipRemember && s != nil {
 		e.store.RememberSession(req.Host.Name, *s)

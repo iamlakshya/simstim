@@ -137,6 +137,8 @@ type StartReq struct {
 	WorkspaceGuest    string            `json:"workspace_guest,omitempty"`
 	ForkFromID        string            `json:"fork_from_id,omitempty"`
 	DecoyFiles        []proto.DecoyFile `json:"decoy_files,omitempty"`
+	WallLevel         string            `json:"wall_level,omitempty"`
+	ImageRef          string            `json:"image_ref,omitempty"`
 }
 
 // SpawnReq is the arguments object of the ctl "spawn" request (spec 6.11, 10.3).
@@ -156,6 +158,8 @@ type SpawnReq struct {
 	AgentID   string   `json:"agent_session_id,omitempty"`
 	IDSource  string   `json:"id_source,omitempty"`
 	Ephemeral bool     `json:"ephemeral,omitempty"`
+	WallLevel string   `json:"wall_level,omitempty"`
+	ImageRef  string   `json:"image_ref,omitempty"`
 }
 
 // SpawnResp is the result object of the ctl "spawn" request (spec 10.3).

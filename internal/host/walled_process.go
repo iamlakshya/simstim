@@ -95,7 +95,8 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	argv = expandSandboxShell(argv, a.Shell, rootfsDir)
 	argv, hooks, sessionUUID := processAgentArgv(argv, a, agent, known, inline, hookBin)
 
-	guestArg0, extraRO, extraPathDirs, err := resolveWalledCommand(a, kind, agent, known, argv[0], rootfsDir)
+	imageRef := imageRefLabel(imgRec.Ref, a.Image, imgRec.PlatformDigest, imgRec.Digest)
+	guestArg0, extraRO, extraPathDirs, err := resolveWalledCommand(a, kind, agent, known, argv[0], rootfsDir, imageRef)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +278,7 @@ func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inlin
 // the host's content-addressed artefact cache — never from ~/.local or host
 // PATH (decision 0061). Shells and custom commands resolve strictly against the
 // session's pinned image rootfs or guest paths.
-func resolveWalledCommand(a NewArgs, kind string, agent agents.Agent, known bool, arg0, rootfsDir string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
+func resolveWalledCommand(a NewArgs, kind string, agent agents.Agent, known bool, arg0, rootfsDir, imageRef string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
 	if len(a.Argv) == 0 && kind == "shell" {
 		mounts, pathDirs := mapCachedAgentMounts(CachedPinnedAgents(runtime.GOARCH))
 		return resolveSandboxShell(a.Shell, rootfsDir), mounts, pathDirs, nil
@@ -292,7 +293,7 @@ func resolveWalledCommand(a NewArgs, kind string, agent agents.Agent, known bool
 		g0, mounts, pathDirs := mapPinnedAgentMounts(pa, CachedPinnedAgents(runtime.GOARCH))
 		return g0, mounts, pathDirs, nil
 	}
-	resolved, rerr := resolveWalledCustomCommand(arg0, rootfsDir)
+	resolved, rerr := resolveWalledCustomCommand(arg0, rootfsDir, imageRef)
 	if rerr != nil {
 		return "", nil, nil, rerr
 	}
@@ -304,14 +305,18 @@ func resolveWalledCommand(a NewArgs, kind string, agent agents.Agent, known bool
 // strictly against the session's pinned image rootfs or explicit guest paths
 // (/work/..., /opt/agents/..., relative ./...). Host ~/.local, host /usr and
 // user PATH directories are never consulted (decision 0061).
-func resolveWalledCustomCommand(name, rootfsDir string) (string, error) {
+func resolveWalledCustomCommand(name, rootfsDir, imageRef string) (string, error) {
 	if strings.HasPrefix(name, "./") || strings.HasPrefix(name, "/work/") || strings.HasPrefix(name, "/opt/agents/") {
 		return name, nil
 	}
 	if inImg, ok := resolveInRootfs(rootfsDir, name); ok {
 		return inImg, nil
 	}
-	return "", UserError("agent_missing", name+" was not found in the session image", "Use a command in the session image, a path under /work, or a pinned --agent.")
+	detail := ""
+	if !strings.Contains(name, "/") {
+		detail = "not found on PATH"
+	}
+	return "", UserError("agent_missing", programNotFoundInImageMessage(name, imageRef, detail), "Use a command in the session image, a path under /work, or a pinned --agent.")
 }
 
 // prepareProcessWorkspace resolves the host workspace directory and its guest

@@ -12,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -142,7 +143,7 @@ func runFork(cmd *cobra.Command, target string, o forkOpts) error {
 			CPUs:      o.cpus,
 		})
 		if ferr != nil {
-			return ferr
+			return engine.EnrichStartFailedError(f.host.Name, ferr)
 		}
 		res = r
 		for _, ch := range r.Children {
@@ -204,7 +205,7 @@ func finishFork(cmd *cobra.Command, h client.Host, res *client.ForkResult, o for
 			firstSession = ch.Session
 		}
 		if ch.Error != nil && firstErr == nil {
-			firstErr = forkItemUserError(ch.Error)
+			firstErr = forkItemUserError(h.Name, ch.Error)
 		}
 	}
 	if firstSession == nil && firstErr != nil {
@@ -227,7 +228,7 @@ func printForkJSON(cmd *cobra.Command, h client.Host, res *client.ForkResult, fi
 			failures = append(failures, schema.ForkFailure{
 				Index: i + 1,
 				Name:  ch.Name,
-				Error: reportErrorJSON(forkItemUserError(ch.Error), cmd),
+				Error: reportErrorJSON(forkItemUserError(h.Name, ch.Error), cmd),
 			})
 			continue
 		}
@@ -257,7 +258,8 @@ func printForkText(cmd *cobra.Command, h client.Host, res *client.ForkResult, fi
 	}
 	for _, ch := range res.Children {
 		if ch.Error != nil {
-			errPrintf(cmd, "Failed %s on %s: %s.\n", shown(ch.Name), shown(h.Name), shown(ch.Error.Message))
+			r := describe(forkItemUserError(h.Name, ch.Error), cmd)
+			errPrintf(cmd, "Failed %s on %s: %s.\n", shown(ch.Name), shown(h.Name), shown(r.msg))
 			continue
 		}
 		if ch.Session != nil {
@@ -275,14 +277,16 @@ func printForkText(cmd *cobra.Command, h client.Host, res *client.ForkResult, fi
 	return nil
 }
 
-func forkItemUserError(e *client.ForkError) *client.UserError {
+func forkItemUserError(hostName string, e *client.ForkError) error {
 	if e == nil {
 		return nil
 	}
-	return &client.UserError{
+	ue := &client.UserError{
 		Msg:  client.CleanLine(e.Message),
 		Hint: client.CleanLine(e.Hint),
 		Code: e.Code,
 		Kind: client.HostKind(e.Code),
+		Data: e.Data,
 	}
+	return engine.EnrichStartFailedError(hostName, ue)
 }

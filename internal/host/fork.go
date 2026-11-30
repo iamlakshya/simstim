@@ -216,8 +216,11 @@ func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild
 		}
 		info, serr := startForkChild(child, secrets)
 		if serr != nil {
-			_ = removeSessionDir(paths.SessionDir(child.ID))
+			rmErr := removeSessionDir(paths.SessionDir(child.ID))
 			cleanWalledRuntimeFiles(child.ID)
+			if rmErr != nil {
+				serr = attachStartSessionData(startFailedError(serr), child)
+			}
 			if firstStartErr == nil {
 				firstStartErr = serr
 			}
@@ -362,7 +365,7 @@ func fitSessionName(base, suffix string) string {
 func forkErrorFrom(err error) *api.ForkError {
 	var pe *proto.Error
 	if errors.As(err, &pe) && pe != nil {
-		return &api.ForkError{Code: pe.Code, Message: pe.Message, Hint: pe.Hint}
+		return &api.ForkError{Code: pe.Code, Message: pe.Message, Hint: pe.Hint, Data: pe.Data}
 	}
 	return &api.ForkError{Code: "fork_failed", Message: err.Error(), Hint: "Check the session logs and try again."}
 }

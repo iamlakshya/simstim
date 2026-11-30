@@ -69,6 +69,10 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 	if s.isWallNone() && s.m.Git != nil {
 		repoRoot = s.m.Git.RepoRoot
 	}
+	var wallLevel string
+	if s.m.Wall != nil {
+		wallLevel = s.m.Wall.Level
+	}
 	return guest.StartReq{
 		Session:           s.id,
 		Name:              s.m.Name,
@@ -107,5 +111,7 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 		GitUserEmail:      gitUserEmail,
 		WorkspaceGuest:    workspaceGuest,
 		ForkFromID:        forkFromID,
+		WallLevel:         wallLevel,
+		ImageRef:          host.SessionImageLabel(s.m),
 	}
 }

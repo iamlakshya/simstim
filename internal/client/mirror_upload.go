@@ -429,7 +429,9 @@ func StartMirroredSessionWith(
 		SSHKeys:          sshKeys,
 	})
 	if err != nil {
-		cleanupDeferred()
+		if _, leftRecord := StartFailedSessionData(err); !leftRecord {
+			cleanupDeferred()
+		}
 		return nil, err
 	}
 	if len(s.Notes) > 0 {

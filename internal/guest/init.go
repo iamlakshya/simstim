@@ -349,6 +349,7 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 	if a.RepoRoot != "" {
 		m.Git = &host.GitInfo{RepoRoot: a.RepoRoot}
 	}
+	applyGuestWallMeta(&m, a, r.opts)
 	startCfg := host.GuestStartConfig{
 		Manifest:    m,
 		SecretEnv:   a.Secrets,

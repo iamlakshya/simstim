@@ -323,8 +323,11 @@ func (e *Engine) startWithResources(
 		SSHKeys:        sshKeys,
 	})
 	if err != nil {
-		cleanupDeferred()
-		return nil, err
+		if !HasStartFailedSession(err) {
+			cleanupDeferred()
+			return nil, err
+		}
+		return nil, EnrichStartFailedError(h.Name, err)
 	}
 	if len(res.CLICopySpecs) > 0 {
 		_ = client.RememberCopyIn(h.Name, started.ID, res.CLICopySpecs)

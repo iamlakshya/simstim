@@ -172,6 +172,12 @@ The error goes to stderr. With `--json`, stdout stays empty, and stderr gets the
 
 `try` is the next step, as in the `Try:` line. A mistyped command or flag also gets `suggestions`: the names that you may have meant.
 
+When starting a session fails after the host has already saved an errored session record (for example because the command is not in the session's image), the errored record stays on the host so `simstim show <host>/<id>` explains why it failed, and `error.data` names the left session's `id` and `address` with `try` set to `simstim rm <host>/<id>`:
+
+```json
+{"v":1,"error":{"code":"start_failed","kind":"failed","message":"shell is not in the session's image docker.io/library/buildpack-deps:trixie-scm (not found on PATH). Errored session my-server/abcd2345 was left on my-server; inspect it with `simstim show my-server/abcd2345` or remove it with `simstim rm my-server/abcd2345`","try":"simstim rm my-server/abcd2345","exit":1,"data":{"id":"abcd2345","address":"my-server/abcd2345"}}}
+```
+
 <!-- test: skip (a script) -->
 ```sh
 if ! simstim host test my-server --json >test.json 2>error.json; then

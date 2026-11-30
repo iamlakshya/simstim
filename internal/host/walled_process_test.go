@@ -137,7 +137,8 @@ func TestResolveWalledCommandIgnoresHostLocalBinAndUsesPinnedCache(t *testing.T)
 	if !ok {
 		t.Fatal("claude missing")
 	}
-	g0, mounts, pathDirs, err := resolveWalledCommand(NewArgs{Agent: "claude"}, "claude", claude, true, "claude", rootfsDir)
+	const testImg = "docker.io/library/buildpack-deps:trixie-scm"
+	g0, mounts, pathDirs, err := resolveWalledCommand(NewArgs{Agent: "claude"}, "claude", claude, true, "claude", rootfsDir, testImg)
 	if err != nil {
 		t.Fatalf("resolveWalledCommand(claude): %v", err)
 	}
@@ -149,16 +150,20 @@ func TestResolveWalledCommandIgnoresHostLocalBinAndUsesPinnedCache(t *testing.T)
 	}
 
 	// Custom command in the session image resolves inside rootfs.
-	if imgBin, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"in-image-tool"}}, "custom", agents.Agent{}, false, "in-image-tool", rootfsDir); err != nil || imgBin != "/usr/bin/in-image-tool" {
+	if imgBin, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"in-image-tool"}}, "custom", agents.Agent{}, false, "in-image-tool", rootfsDir, testImg); err != nil || imgBin != "/usr/bin/in-image-tool" {
 		t.Fatalf("resolveWalledCommand(in-image-tool) = (%q, %v), want (/usr/bin/in-image-tool, nil)", imgBin, err)
 	}
-	// Custom command pointing into ~/.local/bin must be refused (never mounted).
-	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{filepath.Join(localBin, "claude")}}, "custom", agents.Agent{}, false, filepath.Join(localBin, "claude"), rootfsDir); err == nil {
+	// Custom command pointing into ~/.local/bin must be refused (never mounted) and name the image.
+	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{filepath.Join(localBin, "claude")}}, "custom", agents.Agent{}, false, filepath.Join(localBin, "claude"), rootfsDir, testImg); err == nil {
 		t.Fatal("custom command under ~/.local/bin unexpectedly succeeded")
+	} else if !strings.Contains(err.Error(), testImg) || strings.Contains(err.Error(), "on this host") {
+		t.Errorf("path-not-in-image err = %q, want image %q and no 'on this host'", err.Error(), testImg)
 	}
-	// Custom command by name found ONLY in ~/.local/bin or host /usr/bin must be refused.
-	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"host-only-tool-xyz"}}, "custom", agents.Agent{}, false, "host-only-tool-xyz", rootfsDir); err == nil {
+	// Custom command by name found ONLY in ~/.local/bin or host /usr/bin must be refused and name the image.
+	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"host-only-tool-xyz"}}, "custom", agents.Agent{}, false, "host-only-tool-xyz", rootfsDir, testImg); err == nil {
 		t.Fatal("host-only custom command unexpectedly succeeded")
+	} else if !strings.Contains(err.Error(), "host-only-tool-xyz is not in the session's image "+testImg) || strings.Contains(err.Error(), "on this host") {
+		t.Errorf("bare-not-in-image err = %q, want image %q and no 'on this host'", err.Error(), testImg)
 	}
 
 	// Joining a running sandbox resolves mounted pinned agents and refuses unmounted ones.

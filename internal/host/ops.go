@@ -270,12 +270,10 @@ func startSession(m *Manifest, secrets map[string]api.Secret) (*SessionInfo, err
 
 func startSessionWithNeed(m *Manifest, secrets map[string]api.Secret, need *api.Need) (*SessionInfo, error) {
 	id := m.ID
-	admitted := false
 	if isWalled(m) && m.SandboxOf == "" {
 		if err := admitSandboxWith(m, admitOptions{Verb: "new", Count: 1, Need: need}); err != nil {
 			return nil, err
 		}
-		admitted = true
 	} else {
 		if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
 			return nil, err
@@ -286,10 +284,8 @@ func startSessionWithNeed(m *Manifest, secrets map[string]api.Secret, need *api.
 	}
 	logSkippedCopies(id, m.Git)
 	if err := startSessionProc(m); err != nil {
-		if admitted {
-			releaseAdmittedReservation(m, err)
-		}
-		return nil, startFailedError(err)
+		releaseAdmittedReservation(m, err)
+		return nil, attachStartSessionData(startFailedError(err), m)
 	}
 	if err := deliverSecrets(id, secrets); err != nil {
 		_ = deleteSession(id, nil, &DeleteResult{})
@@ -299,7 +295,7 @@ func startSessionWithNeed(m *Manifest, secrets map[string]api.Secret, need *api.
 		if mm.Status.State == StateErrored && mm.Run.AgentPID == 0 {
 			// The holder answered on its socket, as it does before the agent
 			// starts, and then could not start the agent.
-			return nil, erroredStartError(mm, sessionLogPath(mm), 0)
+			return nil, attachStartSessionData(erroredStartError(mm, sessionLogPath(mm), 0), mm)
 		}
 		if mm.Run.Unit == "" && m.Run.Unit != "" {
 			mm.Run.Unit = m.Run.Unit

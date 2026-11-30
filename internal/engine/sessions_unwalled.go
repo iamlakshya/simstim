@@ -77,7 +77,7 @@ func (e *Engine) StartUnwalledSession(ctx context.Context, req UnwalledSessionRe
 	ApplyUnwalledDowngrade(cctx, conn, req.Host, &args, req.ProbeWall)
 	s, err := conn.NewSession(cctx, args)
 	if err != nil {
-		return nil, err
+		return nil, EnrichStartFailedError(req.Host.Name, err)
 	}
 	if s != nil && (req.ValidateSessionID || clientConnOf(conn) != nil) && !api.ValidSessionID(s.ID) {
 		return nil, &client.UserError{

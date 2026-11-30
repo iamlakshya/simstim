@@ -105,20 +105,22 @@ func (r *runner) spawnHolder(ctx context.Context, a SpawnReq, startReplied <-cha
 		r.mu.Unlock()
 	}
 	res, perr := r.startHolder(ctx, StartReq{
-		Session:  a.Session,
-		Name:     a.Name,
-		Agent:    a.Agent,
-		Argv:     a.Argv,
-		Env:      a.Env,
-		Secrets:  a.Secrets,
-		Cwd:      cwd,
-		Term:     a.Term,
-		Cols:     a.Cols,
-		Rows:     a.Rows,
-		RunHook:  a.RunHook,
-		Notes:    a.Notes,
-		AgentID:  a.AgentID,
-		IDSource: a.IDSource,
+		Session:   a.Session,
+		Name:      a.Name,
+		Agent:     a.Agent,
+		Argv:      a.Argv,
+		Env:       a.Env,
+		Secrets:   a.Secrets,
+		Cwd:       cwd,
+		Term:      a.Term,
+		Cols:      a.Cols,
+		Rows:      a.Rows,
+		RunHook:   a.RunHook,
+		Notes:     a.Notes,
+		AgentID:   a.AgentID,
+		IDSource:  a.IDSource,
+		WallLevel: a.WallLevel,
+		ImageRef:  a.ImageRef,
 	}, startReplied)
 	if perr != nil {
 		return nil, perr

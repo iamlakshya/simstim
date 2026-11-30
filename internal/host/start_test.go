@@ -1,6 +1,7 @@
 package host
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -215,6 +216,138 @@ func TestDigestMismatchErrorPropagation(t *testing.T) {
 			want := brand.Name + " host upgrade mybox"
 			if got.Code != "digest_mismatch" || got.Hint != want || !strings.Contains(got.Message, "kernel vmlinux digest mismatch") {
 				t.Fatalf("Resume = %+v, want code=digest_mismatch hint=%q", got, want)
+			}
+		})
+	}
+}
+
+func TestLookPathAndStartExecErrorForWalledAndUnwalledSessions(t *testing.T) {
+	const img = "docker.io/library/buildpack-deps:trixie-scm"
+	emptyPath := t.TempDir()
+
+	// All three walled levels (process, gvisor, microvm) say the program is not
+	// in the session's image and name that image, never "on this host".
+	for _, level := range []string{api.LevelProcess, api.LevelGVisor, api.LevelMicroVM} {
+		m := &Manifest{
+			Wall:  &WallRecord{Level: level, Driver: level},
+			Image: &ManifestImage{Ref: img},
+		}
+		_, err := lookPathForSession(m, "shell", emptyPath)
+		if err == nil {
+			t.Fatalf("lookPathForSession(%s): unexpectedly succeeded", level)
+		}
+		want := "shell is not in the session's image " + img + " (not found on PATH)"
+		if err.Error() != want {
+			t.Errorf("lookPathForSession(%s) = %q, want %q", level, err.Error(), want)
+		}
+		if strings.Contains(err.Error(), "on this host") {
+			t.Errorf("lookPathForSession(%s) leaked 'on this host': %q", level, err.Error())
+		}
+
+		// Missing absolute image binary also names the image; workspace /work path keeps exec context.
+		absErr := formatStartExecError(m, "/usr/bin/nosuchprog", os.ErrNotExist)
+		if !strings.Contains(absErr.Error(), "is not in the session's image "+img) || strings.Contains(absErr.Error(), "on this host") {
+			t.Errorf("formatStartExecError(%s, /usr/bin/nosuchprog) = %q", level, absErr.Error())
+		}
+		workErr := formatStartExecError(m, "/work/nosuchprog", os.ErrNotExist)
+		if !strings.Contains(workErr.Error(), "start /work/nosuchprog in a terminal") || strings.Contains(workErr.Error(), "on this host") {
+			t.Errorf("formatStartExecError(%s, /work/nosuchprog) = %q", level, workErr.Error())
+		}
+	}
+
+	// Unwalled sessions (nil wall, wall=none, and plain) keep "on this host".
+	for _, tc := range []struct {
+		name string
+		m    *Manifest
+	}{
+		{"nil_wall", &Manifest{}},
+		{"wall_none", &Manifest{Wall: &WallRecord{Level: api.LevelNone, Driver: api.LevelNone}}},
+		{"wall_plain", &Manifest{Wall: &WallRecord{Level: "plain", Driver: "plain"}}},
+	} {
+		_, err := lookPathForSession(tc.m, "shell", emptyPath)
+		if err == nil {
+			t.Fatalf("lookPathForSession(%s): unexpectedly succeeded", tc.name)
+		}
+		want := "shell is not installed on this host (not found on PATH)"
+		if err.Error() != want {
+			t.Errorf("lookPathForSession(%s) = %q, want %q", tc.name, err.Error(), want)
+		}
+	}
+}
+
+func TestStartSessionWithNeedAttachesSessionDataAndKeepsErroredRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fastExit bool
+	}{
+		{"start_proc_error", true},
+		{"errored_in_waitStarted", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alertHome(t)
+			runDir := testhome.TempDir(t, "st")
+			t.Setenv("XDG_RUNTIME_DIR", runDir)
+
+			id := NewID()
+			m := &Manifest{
+				Schema:   1,
+				ID:       id,
+				Name:     "badstart",
+				HostName: "ha",
+				Cwd:      t.TempDir(),
+				Agent:    AgentInfo{Kind: "shell", Argv: []string{"shell"}},
+				Wall:     &WallRecord{Level: api.LevelMicroVM, Driver: "chv", Preset: "open"},
+				Image:    &ManifestImage{Ref: "docker.io/library/buildpack-deps:trixie-scm"},
+				Limits:   Limits{MemoryMax: 512 << 20},
+				Status:   Status{State: StateStarting, Since: time.Now().UTC()},
+			}
+
+			origSup := startSupervisor
+			t.Cleanup(func() { startSupervisor = origSup })
+			startSupervisor = func(mm *Manifest) error {
+				cur, err := LoadManifest(mm.ID)
+				if err != nil {
+					return err
+				}
+				code := 127
+				cur.Run.AgentPID = 0
+				cur.Status = Status{
+					State:    StateErrored,
+					Since:    time.Now().UTC(),
+					ExitCode: &code,
+					Reason:   "shell is not in the session's image docker.io/library/buildpack-deps:trixie-scm (not found on PATH)",
+				}
+				if err := cur.Save(); err != nil {
+					return err
+				}
+				if tc.fastExit {
+					return erroredStartError(cur, sessionLogPath(cur), 0)
+				}
+				return nil
+			}
+
+			_, err := startSessionWithNeed(m, nil, nil)
+			var pe *proto.Error
+			if !errors.As(err, &pe) {
+				t.Fatalf("startSessionWithNeed err = %T (%v), want *proto.Error", err, err)
+			}
+			if pe.Code != "start_failed" {
+				t.Fatalf("pe.Code = %q, want start_failed (%+v)", pe.Code, pe)
+			}
+			var data api.StartFailedData
+			if uerr := json.Unmarshal(pe.Data, &data); uerr != nil {
+				t.Fatalf("unmarshal pe.Data (%q): %v", string(pe.Data), uerr)
+			}
+			if data.ID != id || data.Address != "ha/"+id {
+				t.Fatalf("pe.Data = %+v, want ID=%q Address=%q", data, id, "ha/"+id)
+			}
+			// Errored record must remain on disk so `show` explains why it failed.
+			saved, lerr := LoadManifest(id)
+			if lerr != nil {
+				t.Fatalf("errored session manifest was deleted: %v", lerr)
+			}
+			if saved.Status.State != StateErrored || !strings.Contains(saved.Status.Reason, "not in the session's image") {
+				t.Fatalf("saved manifest status = %+v, want StateErrored with image reason", saved.Status)
 			}
 		})
 	}

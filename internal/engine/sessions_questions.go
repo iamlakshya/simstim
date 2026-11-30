@@ -81,11 +81,11 @@ func (e *Engine) CreateSession(ctx context.Context, req CreateSessionRequest, ob
 			return state.result(req.Host, a, s), nil
 		}
 		if req.ReturnQuestions {
-			return state.result(req.Host, a, s), err
+			return state.result(req.Host, a, s), EnrichStartFailedError(req.Host.Name, err)
 		}
 		handled, herr := e.handleCreateQuestion(ctx, req, state, &a, &grantSkips, err, obs)
 		if !handled {
-			return state.result(req.Host, a, s), err
+			return state.result(req.Host, a, s), EnrichStartFailedError(req.Host.Name, err)
 		}
 		if herr != nil {
 			return state.result(req.Host, a, nil), herr

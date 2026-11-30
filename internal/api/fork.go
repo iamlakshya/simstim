@@ -1,5 +1,7 @@
 package api
 
+import "encoding/json"
+
 // FeatureFork is the bridge and supervisor feature flag for session forking
 // (isolation spec 6.5 and 10.5).
 const FeatureFork = "fork"
@@ -22,9 +24,10 @@ type ForkArgs struct {
 // ForkError describes a per-child refusal or start failure during a multi-copy
 // fork (for example no_room when one child does not fit through admission).
 type ForkError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Hint    string `json:"hint,omitempty"`
+	Code    string          `json:"code"`
+	Message string          `json:"message"`
+	Hint    string          `json:"hint,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 // ForkItem is one requested child of a fork operation: either its started

@@ -88,6 +88,7 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	primaryCwd := s.m.Cwd
 	primaryUnit := s.m.Run.Unit
 	primaryWall := s.m.Wall
+	primaryImageRef := host.SessionImageLabel(s.m)
 	s.mu.Unlock()
 
 	if cm.Cwd == "" {
@@ -96,6 +97,10 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	if primaryWall != nil && cm.Wall == nil {
 		wCopy := *primaryWall
 		cm.Wall = &wCopy
+	}
+	var wallLevel string
+	if cm.Wall != nil {
+		wallLevel = cm.Wall.Level
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -124,6 +129,8 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 		AgentID:   cm.Agent.AgentSessionID,
 		IDSource:  cm.Agent.IDSource,
 		Ephemeral: payload.Ephemeral,
+		WallLevel: wallLevel,
+		ImageRef:  primaryImageRef,
 	}
 	resp, err := s.ctlCall(ctx, "spawn", spawnReq)
 	clear(spawnReq.Secrets)

@@ -118,7 +118,7 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	if plan != nil && plan.StartSession != nil {
 		sess, err = plan.StartSession(ctx, clientConnOf(conn), host, newArgs)
 		if err != nil {
-			return nil, err
+			return nil, EnrichStartFailedError(host.Name, err)
 		}
 	} else {
 		var res *StartSessionResources

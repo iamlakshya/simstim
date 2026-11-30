@@ -211,7 +211,7 @@ func (h *Holder) start() error {
 	// terminal before the agent (start.go). After a restore or a resume, the
 	// hook is the resume hook.
 	argv, statusW, outW := h.prepareStartCommand(m)
-	bin, err := lookPath(argv[0], envValue(m.Env, "PATH"))
+	bin, err := lookPathForSession(m, argv[0], envValue(m.Env, "PATH"))
 	if err != nil {
 		h.abortSetupPipes(statusW, outW)
 		return err
@@ -230,7 +230,7 @@ func (h *Holder) start() error {
 	cmd.Env, h.secretEnv = nil, nil
 	if err != nil {
 		h.closeSetupReaders()
-		return fmt.Errorf("start %s in a terminal: %w", argv[0], err)
+		return formatStartExecError(m, argv[0], err)
 	}
 	cmd = startedCmd
 	cmd.Env = nil
