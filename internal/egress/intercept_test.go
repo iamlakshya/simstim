@@ -951,3 +951,127 @@ func TestInterceptedConnRechecksCachedAddrs(t *testing.T) {
 		t.Fatal("idle intercepted tunnel stayed open after ReloadPolicy disabled LAN")
 	}
 }
+
+func TestBoundHostInterceptWebSocketUpgradeAndSSE(t *testing.T) {
+	sseRelease := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-sseRelease:
+		default:
+			close(sseRelease)
+		}
+	})
+
+	h := newInterceptHarness(t, Config{
+		Session: "s-bound-ws",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{
+			Allow:   []string{"bound.example"},
+			Unknown: UnknownDeny,
+		},
+	}, true)
+	h.upstream.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ws":
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				http.Error(w, "no hijack", http.StatusInternalServerError)
+				return
+			}
+			conn, rw, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+			_ = rw.Flush()
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+			line, err := rw.ReadString('\n')
+			if err != nil {
+				return
+			}
+			_, _ = rw.WriteString("echo:" + line)
+			_ = rw.Flush()
+		case "/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "data: first\n\n")
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			select {
+			case <-sseRelease:
+			case <-r.Context().Done():
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	sentinel, err := h.egressSrv.Mint.RegisterBoundHost(
+		[]string{"bound.example"}, "tok", "Authorization", "Bearer %s",
+		"ghp_1234567890abcdef1234567890abcdef1234",
+	)
+	if err != nil {
+		t.Fatalf("RegisterBoundHost: %v", err)
+	}
+	h.engine.RegisterBoundHosts([]string{"bound.example"})
+
+	proxyAddr := h.proxySrv.Listener.Addr().String()
+
+	// 1. WebSocket 101 upgrade on a bound host must neither hang nor strip io.ReadWriteCloser.
+	wsConn := dialInterceptTLS(t, proxyAddr, "bound.example:443", "bound.example", h.egressSrv.CA.CertPool(), []string{"http/1.1"})
+	defer func() { _ = wsConn.Close() }()
+	_ = wsConn.SetDeadline(time.Now().Add(2 * time.Second))
+	_, err = fmt.Fprintf(wsConn, "GET /ws HTTP/1.1\r\nHost: bound.example\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", sentinel)
+	if err != nil {
+		t.Fatalf("write ws request: %v", err)
+	}
+	wsBR := bufio.NewReader(wsConn)
+	statusLine, err := wsBR.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read ws status line: %v", err)
+	}
+	if !strings.Contains(statusLine, "101") {
+		t.Fatalf("ws upgrade status = %q, want 101", statusLine)
+	}
+	for {
+		line, err := wsBR.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read ws header: %v", err)
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+	if _, err := io.WriteString(wsConn, "ping-duplex\n"); err != nil {
+		t.Fatalf("write ws frame: %v", err)
+	}
+	reply, err := wsBR.ReadString('\n')
+	if err != nil || reply != "echo:ping-duplex\n" {
+		t.Fatalf("ws duplex reply = %q err=%v, want %q", reply, err, "echo:ping-duplex\n")
+	}
+
+	// 2. SSE streaming response on a bound host must stream before EOF.
+	sseConn := dialInterceptTLS(t, proxyAddr, "bound.example:443", "bound.example", h.egressSrv.CA.CertPool(), []string{"http/1.1"})
+	defer func() { _ = sseConn.Close() }()
+	_ = sseConn.SetDeadline(time.Now().Add(2 * time.Second))
+	_, err = fmt.Fprintf(sseConn, "GET /events HTTP/1.1\r\nHost: bound.example\r\nAuthorization: Bearer %s\r\n\r\n", sentinel)
+	if err != nil {
+		t.Fatalf("write sse request: %v", err)
+	}
+	sseBR := bufio.NewReader(sseConn)
+	resp, err := http.ReadResponse(sseBR, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("read sse response headers: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("sse status = %d, want 200", resp.StatusCode)
+	}
+	line, err := bufio.NewReader(resp.Body).ReadString('\n')
+	if err != nil || line != "data: first\n" {
+		t.Fatalf("sse first event = %q err=%v, want %q", line, err, "data: first\n")
+	}
+	close(sseRelease)
+}

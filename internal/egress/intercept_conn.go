@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,6 +69,13 @@ func (t interceptTarget) upstreamScheme() string {
 		return t.scheme
 	}
 	return "https"
+}
+
+func isEventStreamResponse(resp *http.Response) bool {
+	if resp == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 }
 
 func (s *Server) resolveOrCheckInterceptAddrs(ctx context.Context, host string, port int, initialAddrs []netip.Addr) ([]netip.Addr, error) {

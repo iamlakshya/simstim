@@ -387,32 +387,6 @@ func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 		}
 	}
 	mintedCount := 0
-	if state.boundHost && s.Mint != nil && resp.Body != nil && resp.Body != http.NoBody {
-		data, err := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
-		if err != nil {
-			return fmt.Errorf("decode bound host response: %w", err)
-		}
-		scanned, _, minted := s.Mint.ScanAndMintResponse(state.host, data)
-		resp.Body = io.NopCloser(bytes.NewReader(scanned))
-		resp.ContentLength = int64(len(scanned))
-		resp.Header.Del("Content-Encoding")
-		resp.Header.Set("Content-Length", strconv.Itoa(len(scanned)))
-		if len(minted) > 0 {
-			mintedCount = len(minted)
-			s.Redactor.Merge(s.Mint.RedactMap())
-			ids := make([]string, 0, len(minted))
-			for _, m := range minted {
-				ids = append(ids, m.PatternID)
-			}
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: state.host, Port: state.port, Mode: string(ModeIntercept),
-				Method: state.canon.Method, Path: state.redactedPath,
-				Status: resp.StatusCode, Rule: "secret_minted", Secret: state.secretName,
-				Decision: string(ActionAllow), Minted: mintedCount,
-				Why: fmt.Sprintf("replaced %d minted credential(s): %v", mintedCount, ids),
-			})
-		}
-	}
 	emit := func(down int64) {
 		if state.audited.Swap(true) {
 			return
@@ -437,6 +411,32 @@ func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 		state.flow.addCloser(resp.Body)
 		emit(0)
 		return nil
+	}
+	if state.boundHost && s.Mint != nil && !isEventStreamResponse(resp) && resp.Body != nil && resp.Body != http.NoBody {
+		data, err := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
+		if err != nil {
+			return fmt.Errorf("decode bound host response: %w", err)
+		}
+		scanned, _, minted := s.Mint.ScanAndMintResponse(state.host, data)
+		resp.Body = io.NopCloser(bytes.NewReader(scanned))
+		resp.ContentLength = int64(len(scanned))
+		resp.Header.Del("Content-Encoding")
+		resp.Header.Set("Content-Length", strconv.Itoa(len(scanned)))
+		if len(minted) > 0 {
+			mintedCount = len(minted)
+			s.Redactor.Merge(s.Mint.RedactMap())
+			ids := make([]string, 0, len(minted))
+			for _, m := range minted {
+				ids = append(ids, m.PatternID)
+			}
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: state.host, Port: state.port, Mode: string(ModeIntercept),
+				Method: state.canon.Method, Path: state.redactedPath,
+				Status: resp.StatusCode, Rule: "secret_minted", Secret: state.secretName,
+				Decision: string(ActionAllow), Minted: mintedCount,
+				Why: fmt.Sprintf("replaced %d minted credential(s): %v", mintedCount, ids),
+			})
+		}
 	}
 	if resp.Body == nil || resp.Body == http.NoBody {
 		emit(0)
