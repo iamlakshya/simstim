@@ -222,7 +222,7 @@ func TestAccountScriptSSHDDropInEnforcesRestrictions(t *testing.T) {
 		t.Skipf("current username %q is not eligible for BuildAccountScript: %v", cu.Username, err)
 	}
 
-	dir := testhome.TempDir(t, "acctsshd")
+	dir := testhome.TempDir(t, "as")
 	hostKey := filepath.Join(dir, "host_ed25519")
 	clientKey := filepath.Join(dir, "client_ed25519")
 	hostPub, _ := genSSHKeyPair(t, hostKey)
