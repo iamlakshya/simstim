@@ -222,6 +222,8 @@ func runMicroVMInit(cfg vmBootConfig) error {
 		SessionMount:    mstate.sessionMount,
 		OverlayUpper:    mstate.overlayUpper,
 		GuestHome:       mstate.homeMount,
+		AcceptNext:      ln.Accept,
+		CloseAccept:     ln.Close,
 	})
 	close(doneRun)
 	shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))

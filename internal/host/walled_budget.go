@@ -11,21 +11,22 @@ import (
 )
 
 type walledSettings struct {
-	pkgLevel     string
-	minAge       string
-	modelBudget  int64
-	uploadBudget string
-	idleStop     string
-	preset       string
-	lan          *bool
-	unknown      string
-	hold         string
-	askOpen      string
-	allow        []string
-	deny         []string
-	push         []string
-	modelTools   map[string][]string
-	classifier   *api.ClassifierConfig
+	pkgLevel       string
+	minAge         string
+	modelBudget    int64
+	uploadBudget   string
+	idleStop       string
+	idleKeepMemory *bool
+	preset         string
+	lan            *bool
+	unknown        string
+	hold           string
+	askOpen        string
+	allow          []string
+	deny           []string
+	push           []string
+	modelTools     map[string][]string
+	classifier     *api.ClassifierConfig
 }
 
 func (w walledSettings) classifierKey() string {
@@ -33,6 +34,14 @@ func (w walledSettings) classifierKey() string {
 		return ""
 	}
 	return w.classifier.Key
+}
+
+func cloneBoolPtrHost(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 func checkWalledSettings(a NewArgs) (walledSettings, error) {
@@ -103,21 +112,22 @@ func checkWalledSettings(a NewArgs) (walledSettings, error) {
 		classifierCfg = &validCls
 	}
 	return walledSettings{
-		pkgLevel:     pkgLevel,
-		minAge:       minAge,
-		modelBudget:  a.ModelBudget,
-		uploadBudget: canonUpload,
-		idleStop:     canonIdle,
-		preset:       preset,
-		lan:          a.NetworkLAN,
-		unknown:      unknown,
-		hold:         hold,
-		askOpen:      askOpen,
-		allow:        a.NetworkAllow,
-		deny:         a.NetworkDeny,
-		push:         pushRepos,
-		modelTools:   modelTools,
-		classifier:   classifierCfg,
+		pkgLevel:       pkgLevel,
+		minAge:         minAge,
+		modelBudget:    a.ModelBudget,
+		uploadBudget:   canonUpload,
+		idleStop:       canonIdle,
+		idleKeepMemory: cloneBoolPtrHost(a.IdleKeepMemory),
+		preset:         preset,
+		lan:            a.NetworkLAN,
+		unknown:        unknown,
+		hold:           hold,
+		askOpen:        askOpen,
+		allow:          a.NetworkAllow,
+		deny:           a.NetworkDeny,
+		push:           pushRepos,
+		modelTools:     modelTools,
+		classifier:     classifierCfg,
 	}, nil
 }
 

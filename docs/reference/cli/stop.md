@@ -10,12 +10,13 @@ Stop a session and keep its state for resume or restore.
 simstim stop <host>/<session> [flags]
 ```
 
-Stops a session and its systemd user unit on the host, while keeping its folder, worktree and conversation so it can be resumed or restored later. Use rm to stop a session and remove its files.
+Stops a session and its systemd user unit on the host, while keeping its folder, worktree and conversation so it can be resumed or restored later. On a microvm sandbox, `--keep-memory` saves guest memory to disk so attach or resume picks up running processes and development servers where they left off. Running stop without `--keep-memory` on a paused session discards its saved memory. Use rm to stop a session and remove its files.
 
 ## Examples
 
 ```sh
 simstim stop my-vps/auth-fix
+simstim stop my-vps/auth-fix --keep-memory
 simstim stop my-vps/auth-fix --json
 ```
 
@@ -24,6 +25,7 @@ simstim stop my-vps/auth-fix --json
 | Flag | What it does |
 | --- | --- |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
+| `--keep-memory` | save the microvm's memory to disk so attach or resume picks up running processes |
 
 ## Flags from the parent command
 

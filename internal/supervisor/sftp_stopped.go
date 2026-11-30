@@ -3,6 +3,7 @@ package supervisor
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -55,6 +56,11 @@ func ServeStoppedSFTP(m *host.Manifest, reqID uint64, r *bufio.Reader, out io.Wr
 	if derr == nil {
 		_ = probeConn.Close()
 		return fail("busy", "session "+reloaded.Name+" started while opening SFTP", "Run the command again.")
+	}
+	if isMicroVMDriver(reloaded.Wall.Driver) && (reloaded.Wall.MemoryKept || host.HasMemorySnapshot(reloaded.ID)) {
+		return fail("memory_kept",
+			fmt.Sprintf("session %s has saved memory; cannot open SFTP on its stopped disk without waking it", reloaded.Name),
+			"Resume the session first, or discard saved memory with plain stop before copying files from a stopped session.")
 	}
 	if err := paths.EnsurePrivateDir(paths.RuntimeDir()); err != nil {
 		return fail("sandbox_boot", "could not prepare runtime dir: "+err.Error(), "Check host doctor and try again.")

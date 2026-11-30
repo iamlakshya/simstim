@@ -182,6 +182,12 @@ type WallRecord struct {
 	// attached and no agent work) before its supervisor stops it. Empty or
 	// "never" disables idle stop (question 9).
 	IdleStop string `json:"idle_stop,omitempty"`
+	// IdleKeepMemory controls whether idle_stop on a microvm sandbox saves
+	// guest memory to disk (decision 0067, DX 17). Nil defaults to true.
+	IdleKeepMemory *bool `json:"idle_keep_memory,omitempty"`
+	// MemoryKept is true while this stopped microvm has a saved VMM memory
+	// snapshot on disk ready for fast restore on attach or resume.
+	MemoryKept bool `json:"memory_kept,omitempty"`
 	// SSHKeys names secrets with kind = "ssh-key" served by the supervisor's
 	// in-memory SSH agent over link.KindAgent (spec 7.9). Values are never stored here.
 	SSHKeys       []string           `json:"ssh_keys,omitempty"`

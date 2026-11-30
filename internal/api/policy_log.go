@@ -244,7 +244,7 @@ func parseStructuredEventDetail(ev, raw string) *PolicyLogDetail {
 		return &PolicyLogDetail{Name: raw}
 	case "frame_refused":
 		return parseFrameRefusedDetail(raw)
-	case "wall_downgraded", "stop", "host_stop", "idle_stop", "max_run", "disk_full", "disk_full_stop", "kill":
+	case "wall_downgraded", "stop", "host_stop", "idle_stop", "pause_memory", "idle_pause_memory", "resume_memory", "resume_memory_fallback", "max_run", "disk_full", "disk_full_stop", "kill":
 		return &PolicyLogDetail{Reason: raw}
 	}
 	if strings.HasPrefix(ev, "hold_") {

@@ -254,31 +254,39 @@ func newArgs(args []string) (host.NewArgs, error) {
 
 func runStop(args []string) error {
 	asJSON := hasFlag(args, "--json")
+	keepMemory := hasFlag(args, "--keep-memory")
 	var id string
 	for _, a := range args {
-		if a == "--json" {
+		if a == "--json" || a == "--keep-memory" {
 			continue
 		}
 		if id != "" {
-			return fmt.Errorf("usage: %s stop <id> [--json]", brand.HostBinary)
+			return fmt.Errorf("usage: %s stop <id> [--keep-memory] [--json]", brand.HostBinary)
 		}
 		id = a
 	}
 	if id == "" {
-		return fmt.Errorf("usage: %s stop <id> [--json]", brand.HostBinary)
+		return fmt.Errorf("usage: %s stop <id> [--keep-memory] [--json]", brand.HostBinary)
 	}
-	res, err := host.Stop(api.StopArgs{ID: id})
+	res, err := host.Stop(api.StopArgs{ID: id, KeepMemory: keepMemory})
 	if err != nil {
 		return err
 	}
 	if asJSON {
 		return printJSON(res)
 	}
-	if res.AlreadyStopped {
+	switch {
+	case res.AlreadyStopped && res.MemoryKept:
+		fmt.Printf("%s (%s) is already stopped with memory kept\n", res.Session.Name, res.Session.ID)
+	case res.AlreadyStopped:
 		fmt.Printf("%s (%s) is already stopped\n", res.Session.Name, res.Session.ID)
-		return nil
+	case res.MemoryKept:
+		fmt.Printf("stopped %s (%s) with memory kept\n", res.Session.Name, res.Session.ID)
+	case res.MemoryDiscarded:
+		fmt.Printf("discarded saved memory for %s (%s)\n", res.Session.Name, res.Session.ID)
+	default:
+		fmt.Printf("stopped %s (%s)\n", res.Session.Name, res.Session.ID)
 	}
-	fmt.Printf("stopped %s (%s)\n", res.Session.Name, res.Session.ID)
 	return nil
 }
 

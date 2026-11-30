@@ -262,6 +262,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			SSHKeys:          sshKeys,
 			SubscriptionAuth: subscriptionAuth,
 			IdleStop:         ws.idleStop,
+			IdleKeepMemory:   ws.idleKeepMemory,
 			Runtime:          runtimeLabel,
 			RuntimeFiles:     runtimeFiles,
 			RuntimeAssets:    runtimeAssets,

@@ -296,6 +296,12 @@ func applySetSandbox(layer *api.Layer, key, val string) error {
 			return err
 		}
 		sb.Decoys = bp
+	case "sandbox.idle_keep_memory":
+		bp, err := parseSetBool(key, val)
+		if err != nil {
+			return err
+		}
+		sb.IdleKeepMemory = bp
 	default:
 		return &UserError{Msg: fmt.Sprintf("--set: unknown setting %q", key), Hint: "Check config.toml keys with " + brand.Name + " config check.", Code: "bad_value", Kind: KindUsage}
 	}
@@ -381,6 +387,7 @@ func settingsSandboxToAPI(s Settings) *api.LayerSandbox {
 		DiskMax:         sb.DiskMax,
 		Checkpoints:     cloneIntPtr(sb.Checkpoints),
 		IdleStop:        sb.IdleStop,
+		IdleKeepMemory:  cloneBoolPtrVal(sb.IdleKeepMemory),
 		Paste:           sb.Paste,
 		PullMax:         sb.PullMax,
 		CPMax:           sb.CPMax,

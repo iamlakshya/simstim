@@ -283,7 +283,9 @@ func defaultChildName(primaryName, primaryID, kind string) string {
 // stopSandbox stops a walled sandbox (whether called on its primary or any
 // child session), marks every session in the sandbox stopped, and returns
 // StopResult with Sessions listing every stopped session (spec 6.11).
-func stopSandbox(requestedID string, m *Manifest) (*StopResult, error) {
+// When keepMemory is true (microvm only, DX 17), it asks the supervisor to
+// pause the VM and save its memory snapshot to disk before stopping.
+func stopSandbox(requestedID string, m *Manifest, keepMemory bool) (*StopResult, error) {
 	primaryID := sandboxRootID(m)
 	primary := m
 	if primaryID != requestedID {
@@ -295,6 +297,9 @@ func stopSandbox(requestedID string, m *Manifest) (*StopResult, error) {
 		}
 	}
 	children := sandboxChildren(primaryID)
+	if keepMemory {
+		return stopSandboxKeepMemory(requestedID, primaryID, primary, children)
+	}
 
 	running := alive(primaryID)
 	if !running && primary.Status.State == StateStopped {
@@ -303,23 +308,16 @@ func stopSandbox(requestedID string, m *Manifest) (*StopResult, error) {
 			primary.Run.Unit = ""
 			_ = primary.Save()
 		}
-		all := make([]SessionInfo, 0, 1+len(children))
-		all = append(all, infoFrom(primary, false))
-		reqInfo := infoFrom(primary, false)
-		for _, c := range children {
-			ci := infoFrom(c, alive(c.ID))
-			all = append(all, ci)
-			if c.ID == requestedID {
-				reqInfo = ci
-			}
-		}
-		return &StopResult{Session: reqInfo, AlreadyStopped: true, Sessions: all}, nil
+		discarded := discardSavedMemoryIfPresent(primaryID, primary, children)
+		all, reqInfo := collectSandboxStopSessions(requestedID, primary, children)
+		return &StopResult{Session: reqInfo, AlreadyStopped: !discarded, MemoryDiscarded: discarded, Sessions: all}, nil
 	}
 
 	if running && isWallNone(primary) {
 		runStopHook(primary)
 	}
 	stoppedBySup := stopWalledHolder(primaryID, primary)
+	_ = RemoveMemorySnapshot(primaryID)
 	if reloaded, err := LoadManifest(primaryID); err == nil {
 		primary = reloaded
 	}
@@ -331,6 +329,9 @@ func stopSandbox(requestedID string, m *Manifest) (*StopResult, error) {
 		sm.Run.RespawnCount = 0
 		sm.Guest = nil
 		sm.DebugUntil = nil
+		if sm.Wall != nil {
+			sm.Wall.MemoryKept = false
+		}
 		sm.Status = Status{
 			State:  StateStopped,
 			Since:  now,
@@ -426,14 +427,27 @@ func deleteSandboxChildren(primaryID string) []SessionInfo {
 func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*ResumeResult, error) {
 	primaryID := child.SandboxOf
 	if !alive(primaryID) {
-		if _, err := Resume(api.ResumeArgs{ID: primaryID, MemoryMax: a.MemoryMax, Secrets: a.Secrets}); err != nil {
+		pres, err := Resume(api.ResumeArgs{
+			ID:             primaryID,
+			MemoryMax:      a.MemoryMax,
+			CPUs:           a.CPUs,
+			DiskMax:        a.DiskMax,
+			IdleStop:       a.IdleStop,
+			IdleKeepMemory: a.IdleKeepMemory,
+			Secrets:        a.Secrets,
+		})
+		if err != nil {
 			return nil, err
 		}
 		reloaded, err := LoadManifest(id)
 		if err != nil {
 			return nil, err
 		}
-		return &ResumeResult{Session: infoFrom(reloaded, alive(id)), Why: "woke with its sandbox"}, nil
+		return &ResumeResult{
+			Session:        infoFrom(reloaded, alive(id)),
+			Why:            "woke with its sandbox",
+			MemoryFallback: pres.MemoryFallback,
+		}, nil
 	}
 	if alive(id) && !api.StatusEnded(child.Status.State, child.Status.Source) {
 		return nil, UserError("agent_running", "the agent of "+child.Name+" still runs",

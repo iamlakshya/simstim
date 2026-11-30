@@ -202,6 +202,7 @@ func restoreCheckpointDisk(sessionID, targetDisk string) error {
 		_ = os.Remove(tmpDisk)
 		return fmt.Errorf("replace session disk: %w", err)
 	}
+	_ = RemoveMemorySnapshot(sessionID)
 	return nil
 }
 
@@ -254,6 +255,7 @@ func applyCheckpointAgentState(m *Manifest, target CheckpointRecord) {
 	}
 	if m.Wall != nil {
 		m.Wall.CheckpointsPaused = ""
+		m.Wall.MemoryKept = false
 	}
 	m.Run.RespawnCount = 0
 }

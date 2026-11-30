@@ -140,7 +140,11 @@ func (b *SSHAgentBridge) Close() error {
 // OpenAgent implements AgentOpener for runner by opening a link.KindAgent
 // stream with an empty JSON header (spec 10.2).
 func (r *runner) OpenAgent(ctx context.Context) (*link.Stream, error) {
-	return r.sess.Open(ctx, link.KindAgent, struct{}{})
+	sess := r.currentSess()
+	if sess == nil {
+		return nil, errors.New("guest: supervisor link is not connected")
+	}
+	return sess.Open(ctx, link.KindAgent, struct{}{})
 }
 
 func (r *runner) ensureSSHAgent(ctx context.Context) (string, error) {

@@ -128,3 +128,38 @@ func TestLoadSettingsKeepCachesFalsePreserved(t *testing.T) {
 		t.Fatalf("loaded keep_caches = %v, want false", s.Sandbox.KeepCaches)
 	}
 }
+
+func TestResolveSandboxSizesIdleKeepMemoryLayering(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	dir := ConfigDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgTOML := "[sandbox]\nidle_stop = \"30m\"\nidle_keep_memory = false\n"
+	hostsTOML := "[[host]]\nname = \"box\"\nssh = \"dev@box\"\n[host.sandbox]\nidle_keep_memory = true\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hosts.toml"), []byte(hostsTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := LoadSettings()
+	if s.Sandbox.IdleKeepMemory == nil || *s.Sandbox.IdleKeepMemory {
+		t.Fatalf("config.toml idle_keep_memory = %v, want false", s.Sandbox.IdleKeepMemory)
+	}
+	hosts, err := LoadHosts()
+	if err != nil || len(hosts) != 1 {
+		t.Fatalf("LoadHosts = (%v, %v)", hosts, err)
+	}
+	// Without host override, config.toml false wins.
+	szBase, err := ResolveSandboxSizes(s, Host{Name: "other"})
+	if err != nil || szBase.IdleKeepMemory == nil || *szBase.IdleKeepMemory {
+		t.Fatalf("ResolveSandboxSizes(other) = (%+v, %v), want false", szBase, err)
+	}
+	// With host override, host true overrides config.toml false.
+	szHost, err := ResolveSandboxSizes(s, hosts[0])
+	if err != nil || szHost.IdleKeepMemory == nil || !*szHost.IdleKeepMemory {
+		t.Fatalf("ResolveSandboxSizes(box) = (%+v, %v), want true", szHost, err)
+	}
+}

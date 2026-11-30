@@ -162,8 +162,13 @@ type Settings struct {
 		Checkpoints *int `toml:"checkpoints"`
 		// IdleStop stops a walled session after this long with no client attached
 		// and no agent work (for example "30m" or "2h"), or "never". Off by
-		// default; set "2h" to stop idle microvm sandboxes automatically.
+		// default; on microvm sandboxes idle_stop saves guest memory to disk by
+		// default unless idle_keep_memory = false.
 		IdleStop string `toml:"idle_stop"`
+		// IdleKeepMemory saves a microvm's memory to disk when idle_stop fires so
+		// attach or resume picks up running processes. Defaults to true on microvm
+		// sandboxes; set to false for a cold idle stop.
+		IdleKeepMemory *bool `toml:"idle_keep_memory"`
 		// Env sets non-secret environment variables for each new session,
 		// replacing guest init defaults for those names. A name listed in
 		// [secrets] is refused with env_is_secret. `new --env` and `--env-file`

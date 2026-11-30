@@ -100,6 +100,7 @@ func TestBuildArgvAndCmdlineGolden(t *testing.T) {
 		"--console", "off",
 		"--seccomp", "true",
 		"--landlock",
+		"--landlock-rules", "path=/var/lib/sessions/sess1,access=rw",
 	}
 	gotArgv, err := BuildArgv(cfg)
 	if err != nil {

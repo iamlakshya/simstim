@@ -32,34 +32,37 @@ func ParseMemoryFlagNamed(flagName, v string) (int64, error) {
 
 // SandboxSizes holds resolved session size defaults from Settings and Host.
 type SandboxSizes struct {
-	CPUs        int
-	Memory      int64
-	DiskMax     int64
-	Checkpoints *int
-	IdleStop    string
-	CopyMax     int64
-	CPMax       int64
-	SeedMax     int64
-	MaxRun      time.Duration
+	CPUs           int
+	Memory         int64
+	DiskMax        int64
+	Checkpoints    *int
+	IdleStop       string
+	IdleKeepMemory *bool
+	CopyMax        int64
+	CPMax          int64
+	SeedMax        int64
+	MaxRun         time.Duration
 }
 
 type rawSandboxSizes struct {
-	cpus        int
-	mem         string
-	disk        string
-	checkpoints *int
-	idle        string
-	maxRun      string
+	cpus           int
+	mem            string
+	disk           string
+	checkpoints    *int
+	idle           string
+	idleKeepMemory *bool
+	maxRun         string
 }
 
 func mergeRawSandboxSizes(s Settings, h Host) (rawSandboxSizes, error) {
 	raw := rawSandboxSizes{
-		cpus:        s.Sandbox.CPUs,
-		mem:         s.Sandbox.Memory,
-		disk:        s.Sandbox.DiskMax,
-		checkpoints: cloneIntPtr(s.Sandbox.Checkpoints),
-		idle:        s.Sandbox.IdleStop,
-		maxRun:      s.Sandbox.MaxRun,
+		cpus:           s.Sandbox.CPUs,
+		mem:            s.Sandbox.Memory,
+		disk:           s.Sandbox.DiskMax,
+		checkpoints:    cloneIntPtr(s.Sandbox.Checkpoints),
+		idle:           s.Sandbox.IdleStop,
+		idleKeepMemory: cloneBoolPtrVal(s.Sandbox.IdleKeepMemory),
+		maxRun:         s.Sandbox.MaxRun,
 	}
 	if h.Sandbox != nil {
 		if h.Sandbox.CPUs < 0 {
@@ -79,6 +82,9 @@ func mergeRawSandboxSizes(s Settings, h Host) (rawSandboxSizes, error) {
 		}
 		if h.Sandbox.IdleStop != "" {
 			raw.idle = h.Sandbox.IdleStop
+		}
+		if h.Sandbox.IdleKeepMemory != nil {
+			raw.idleKeepMemory = cloneBoolPtrVal(h.Sandbox.IdleKeepMemory)
 		}
 		if h.Sandbox.MaxRun != "" {
 			raw.maxRun = h.Sandbox.MaxRun
@@ -103,11 +109,12 @@ func ResolveSandboxSizes(s Settings, h Host) (SandboxSizes, error) {
 		return SandboxSizes{}, err
 	}
 	out := SandboxSizes{
-		CPUs:        raw.cpus,
-		Checkpoints: raw.checkpoints,
-		CopyMax:     DefaultCopyInMaxBytes,
-		CPMax:       DefaultCPMaxBytes,
-		SeedMax:     DefaultSeedMaxBytes,
+		CPUs:           raw.cpus,
+		Checkpoints:    raw.checkpoints,
+		IdleKeepMemory: cloneBoolPtrVal(raw.idleKeepMemory),
+		CopyMax:        DefaultCopyInMaxBytes,
+		CPMax:          DefaultCPMaxBytes,
+		SeedMax:        DefaultSeedMaxBytes,
 	}
 	if raw.mem != "" {
 		n, err := api.ParseMemoryMax(raw.mem)
@@ -189,4 +196,12 @@ func withMemoryMax(a NewArgs) (NewArgs, error) {
 		a.MemoryMax = n
 	}
 	return a, nil
+}
+
+func cloneBoolPtrVal(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }

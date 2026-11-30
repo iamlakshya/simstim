@@ -2,6 +2,11 @@ package api
 
 import "fmt"
 
+// FeatureKeepMemory is advertised by helpers and supervisors that support
+// pausing a microvm with its memory kept on disk (`stop --keep-memory`) and
+// restoring it on resume or attach (decision 0067, DX 17).
+const FeatureKeepMemory = "keep_memory"
+
 // Root filesystem persistence modes for sandbox.system on a microvm
 // (isolation spec 6.6, 9.1).
 const (

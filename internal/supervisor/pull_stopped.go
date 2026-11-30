@@ -25,6 +25,17 @@ import (
 var BundleSandboxFactory func(m *host.Manifest, tmpDir string) (Sandbox, error)
 
 func pullFromStoppedSandbox(m *host.Manifest, req api.PullBundleArgs, out io.Writer) error {
+	if m.Wall != nil && isMicroVMDriver(m.Wall.Driver) {
+		rootID := m.ID
+		if m.SandboxOf != "" {
+			rootID = m.SandboxOf
+		}
+		if m.Wall.MemoryKept || host.HasMemorySnapshot(rootID) {
+			return writePullBundleErr(out, host.UserError("memory_kept",
+				fmt.Sprintf("session %s has saved memory; cannot pull from its stopped disk without waking it", m.Name),
+				"Resume the session first, or discard saved memory with plain stop before pulling from a stopped session."))
+		}
+	}
 	if err := paths.EnsurePrivateDir(paths.RuntimeDir()); err != nil {
 		return writePullBundleErr(out, err)
 	}

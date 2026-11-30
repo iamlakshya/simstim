@@ -41,6 +41,8 @@ type RunOptions struct {
 	SaveSyncFunc       func()
 	FreezeFS           func(path string) (any, error)
 	ThawFS             func(handle any) error
+	AcceptNext         func() (net.Conn, error) // accepts replacement supervisor links after a memory pause (DX 17)
+	CloseAccept        func() error             // closes AcceptNext on shutdown
 }
 
 // HolderHeader is the JSON header of a link.KindHolder stream.
@@ -204,6 +206,44 @@ type FreezeResp struct {
 	Frozen  bool `json:"frozen"`
 	MaxMS   int  `json:"max_ms"`
 	Renewed bool `json:"renewed,omitempty"`
+}
+
+// PauseReq is the arguments object of the ctl "prepare_pause" request sent
+// before pausing a microvm with memory kept on disk (decision 0067, DX 17).
+type PauseReq struct {
+	FreezeMaxMS int `json:"freeze_max_ms,omitempty"`
+}
+
+// PauseResp is the result object of the ctl "prepare_pause" request.
+type PauseResp struct {
+	Frozen bool `json:"frozen"`
+}
+
+// ResumeReq is the arguments object of the ctl "resume" request sent by a
+// fresh supervisor after restoring a microvm from a memory snapshot.
+type ResumeReq struct {
+	CACertPEM        string `json:"ca_cert_pem,omitempty"`
+	HostTimeUnixNano int64  `json:"host_time_unix_nano,omitempty"`
+	SSHAgent         bool   `json:"ssh_agent,omitempty"`
+}
+
+// ResumedHolder describes one still-running guest holder reported by ctl "resume".
+type ResumedHolder struct {
+	Session    string `json:"session"`
+	HolderPID  int    `json:"holder_pid,omitempty"`
+	AgentPID   int    `json:"agent_pid,omitempty"`
+	Cols       int    `json:"cols,omitempty"`
+	Rows       int    `json:"rows,omitempty"`
+	Alive      bool   `json:"alive"`
+	State      string `json:"state,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	FullScreen bool   `json:"full_screen,omitempty"`
+}
+
+// ResumeResp is the result object of the ctl "resume" request.
+type ResumeResp struct {
+	Holders []ResumedHolder `json:"holders,omitempty"`
 }
 
 // Event is one ctl TEvent sent from the guest init to the supervisor.

@@ -200,29 +200,52 @@ func (r *runner) readHolderEvents(ctx context.Context, sessionID string, evR *os
 		if !startOK {
 			continue
 		}
-		if ge.Type == "alert" && ge.Kind == "turn_done" {
-			if refs := r.collectRefs(ctx, ge.Session); len(refs) > 0 {
-				r.sendEvent(Event{Type: "refs", Session: ge.Session, Refs: refs})
-			}
-		}
-		r.sendEvent(Event{
-			Type:       ge.Type,
-			Session:    ge.Session,
-			State:      ge.State,
-			Source:     ge.Source,
-			Reason:     ge.Reason,
-			FullScreen: ge.FullScreen,
-			Kind:       ge.Kind,
-			Detail:     ge.Detail,
-			Lines:      ge.Lines,
-			TurnNS:     ge.TurnNS,
-			AgentID:    ge.AgentID,
-			IDSource:   ge.IDSource,
-			ExitCode:   ge.ExitCode,
-			Signal:     ge.Signal,
-			Cols:       ge.Cols,
-			Rows:       ge.Rows,
-			DebugUntil: ge.DebugUntil,
-		})
+		r.forwardHolderEvent(ctx, ge)
 	}
+}
+
+func (r *runner) forwardHolderEvent(ctx context.Context, ge host.GuestEvent) {
+	switch ge.Type {
+	case "resize":
+		if ge.Cols > 0 && ge.Rows > 0 {
+			r.mu.Lock()
+			if mh := r.holders[ge.Session]; mh != nil {
+				mh.cols, mh.rows = ge.Cols, ge.Rows
+			}
+			r.mu.Unlock()
+		}
+	case "status":
+		r.mu.Lock()
+		if mh := r.holders[ge.Session]; mh != nil {
+			mh.state = ge.State
+			mh.source = ge.Source
+			mh.reason = ge.Reason
+			mh.fullScreen = ge.FullScreen
+		}
+		r.mu.Unlock()
+	}
+	if ge.Type == "alert" && ge.Kind == "turn_done" {
+		if refs := r.collectRefs(ctx, ge.Session); len(refs) > 0 {
+			r.sendEvent(Event{Type: "refs", Session: ge.Session, Refs: refs})
+		}
+	}
+	r.sendEvent(Event{
+		Type:       ge.Type,
+		Session:    ge.Session,
+		State:      ge.State,
+		Source:     ge.Source,
+		Reason:     ge.Reason,
+		FullScreen: ge.FullScreen,
+		Kind:       ge.Kind,
+		Detail:     ge.Detail,
+		Lines:      ge.Lines,
+		TurnNS:     ge.TurnNS,
+		AgentID:    ge.AgentID,
+		IDSource:   ge.IDSource,
+		ExitCode:   ge.ExitCode,
+		Signal:     ge.Signal,
+		Cols:       ge.Cols,
+		Rows:       ge.Rows,
+		DebugUntil: ge.DebugUntil,
+	})
 }

@@ -190,10 +190,14 @@ func wallAction(ev string) (string, bool) {
 		return "start", false
 	case "wall_downgraded":
 		return "downgraded", true
-	case "stop", "host_stop":
+	case "stop", "host_stop", "pause_memory":
 		return "stop", false
-	case "idle_stop":
+	case "idle_stop", "idle_pause_memory":
 		return "idle", false
+	case "resume_memory":
+		return "resume", false
+	case "resume_memory_fallback":
+		return "fallback", true
 	case "max_run":
 		return "max_run", false
 	case "disk_full", "disk_full_stop":

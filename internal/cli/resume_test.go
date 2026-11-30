@@ -1,16 +1,21 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // agentEnded waits until the host manifest records that the agent of session id ended.
@@ -153,5 +158,53 @@ func TestResumeFetchesOnlyTheHostsSecrets(t *testing.T) {
 	ok(t, "resume", "box/"+id, "--detach", "--secret", "GITHUB_TOKEN")
 	if _, err := os.Stat(fetched); err != nil {
 		t.Errorf("--secret did not fetch the secret: %v", err)
+	}
+}
+
+func TestMemoryFallbackWarningAndJSON(t *testing.T) {
+	res := &client.ResumeResult{
+		Session:        client.Session{ID: "fb123456", Name: "app", Agent: "shell", Alive: true, State: api.StateWorking},
+		Why:            "continued the latest conversation in its folder",
+		MemoryFallback: "the VMM exited before guest init answered (signal killed)",
+	}
+
+	// Text mode prints the exact warning line to stderr.
+	var textErr bytes.Buffer
+	textCmd := resumeCmd()
+	textCmd.SetOut(&bytes.Buffer{})
+	textCmd.SetErr(&textErr)
+	memoryFallback(textCmd, res)
+	wantText := "Memory could not be restored; the session started fresh: the VMM exited before guest init answered (signal killed)\n"
+	if textErr.String() != wantText {
+		t.Fatalf("text warning = %q, want %q", textErr.String(), wantText)
+	}
+
+	// JSON mode emits a structured WarningLine on stderr and schema.Session carries memory_fallback.
+	var jsonErr, jsonOut bytes.Buffer
+	jsonCmd := resumeCmd()
+	if err := jsonCmd.Flags().Set("json", "true"); err != nil {
+		t.Fatal(err)
+	}
+	jsonCmd.SetOut(&jsonOut)
+	jsonCmd.SetErr(&jsonErr)
+	memoryFallback(jsonCmd, res)
+	var wl schema.WarningLine
+	if err := json.Unmarshal(bytes.TrimSpace(jsonErr.Bytes()), &wl); err != nil {
+		t.Fatalf("decode warning JSON %q: %v", jsonErr.String(), err)
+	}
+	if wl.Warning.Code != "memory_restore_fallback" || !strings.Contains(wl.Warning.Message, "Memory could not be restored; the session started fresh:") {
+		t.Fatalf("warning JSON = %+v", wl)
+	}
+	obj := sessionObject("box", res.Session)
+	obj.MemoryFallback = res.MemoryFallback
+	if err := printJSONCmd(jsonCmd, obj); err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(jsonOut.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode session JSON: %v", err)
+	}
+	if got, _ := decoded["memory_fallback"].(string); got != res.MemoryFallback {
+		t.Fatalf("stdout JSON memory_fallback = %q, want %q", got, res.MemoryFallback)
 	}
 }

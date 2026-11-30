@@ -31,7 +31,8 @@ Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[
 | `sandbox.memory` | string | — | Caps the memory of each new session, such as "4G" or "auto". `new --memory` overrides it. |
 | `sandbox.disk_max` | string | — | Sets the session disk cap for a walled session, such as "10G": a hard cap on microvm sandboxes, and a soft folder cap on process walls. The supervisor also stops a session when host free space falls below 5%. |
 | `sandbox.checkpoints` | integer | `10` | Sets how many reflinked disk checkpoints a microvm sandbox keeps after completed turns when the filesystem supports reflinks (default 10). Set to 0 to turn checkpoints off. |
-| `sandbox.idle_stop` | string | — | Stops a walled session after this long with no client attached and no agent work (for example "30m" or "2h"), or "never". Off by default; set "2h" to stop idle microvm sandboxes automatically. |
+| `sandbox.idle_stop` | string | — | Stops a walled session after this long with no client attached and no agent work (for example "30m" or "2h"), or "never". Off by default; on microvm sandboxes idle_stop saves guest memory to disk by default unless idle_keep_memory = false. |
+| `sandbox.idle_keep_memory` | boolean | — | Saves a microvm's memory to disk when idle_stop fires so attach or resume picks up running processes. Defaults to true on microvm sandboxes; set to false for a cold idle stop. |
 | `sandbox.env` | table | — | Sets non-secret environment variables for each new session, replacing guest init defaults for those names. A name listed in [secrets] is refused with env_is_secret. `new --env` and `--env-file` override it. |
 | `sandbox.keep_caches` | boolean | `true` | Keeps package and build caches across starts of a sandbox, inside that sandbox only. |
 | `sandbox.decoys` | boolean | `true` | Plants fresh fake credential files in a walled session's home on each start and registers their values as tripwires in the egress process (default true). Setting false in any layer disables decoys and a later true cannot turn them back on. |
@@ -167,6 +168,7 @@ The hosts you added, plus an optional top-level `default` host name or `"auto"` 
 | `sandbox.disk_max` | string | Sets the session disk cap for walled sessions on this host, such as "10G". |
 | `sandbox.checkpoints` | integer | Overrides sandbox.checkpoints for microvm sessions on this host (0 turns checkpoints off). |
 | `sandbox.idle_stop` | string | Overrides sandbox.idle_stop from config.toml for this host. |
+| `sandbox.idle_keep_memory` | boolean | Overrides sandbox.idle_keep_memory from config.toml for this host. |
 | `sandbox.env` | table | Sets non-secret environment variables for new sessions on this host. |
 | `sandbox.copy_in` | array of string | Lists laptop paths (or laptop:guest pairs) copied into new sessions on this host at start. |
 | `sandbox.copy_max` | string | Overrides sandbox.copy_max for this host. |

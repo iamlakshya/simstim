@@ -103,14 +103,17 @@ simstim send my-server/app "run the tests and fix what fails"
 <!-- test: help (needs a session) -->
 ```sh
 simstim stop my-server/app
+simstim stop my-server/app --keep-memory
 simstim rename my-server/app auth-fix
 ```
+
+On a `microvm` sandbox, `--keep-memory` pauses the virtual machine, saves its memory to disk and exits the VMM so the paused session uses no host RAM. Waking the session with `attach` or `resume` restores that snapshot with running processes, development servers and file watchers still alive, then unlinks the snapshot files once running. If the snapshot cannot be restored, the session starts fresh and prints a warning explaining why. Running `stop` without `--keep-memory` on a memory-paused session discards the saved snapshot so the next wake starts fresh.
 
 `rename` changes a session's display name (up to 64 characters; names shaped like a session ID are refused). Its ID stays the same, so scripts that hold `<host>/<id>` keep working.
 
 ## Start an agent again
 
-`resume` starts an ended agent again, in the same session, and attaches. On an agent that still runs, it attaches, with a note. With `--detach`, it says that the agent runs, and exits with 0. `--memory-max` and `--secret` change nothing while the agent runs, and `resume` says so: pass them again after the agent ends.
+`resume` starts an ended agent again, in the same session, and attaches. On an agent that still runs, it attaches, with a note. With `--detach`, it says that the agent runs, and exits with 0. `--memory-max` and `--secret` change nothing while the agent runs, and `resume` says so: pass them again after the agent ends. On a `microvm` session paused with `--keep-memory`, `resume` restores the saved virtual machine memory; to change `--cpus` or `--memory`, discard the saved snapshot with plain `stop` first.
 
 <!-- test: help (needs an ended session) -->
 ```sh

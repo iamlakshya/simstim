@@ -23,6 +23,7 @@ type Wall struct {
 	Checkpoints       int    `json:"checkpoints,omitempty" jsonschema:"Maximum microvm disk checkpoints kept."`
 	CheckpointsPaused string `json:"checkpoints_paused,omitempty" jsonschema:"Reason checkpoints are paused, such as low disk."`
 	CheckpointsOff    string `json:"checkpoints_off,omitempty" jsonschema:"Reason checkpoints are off on this sandbox."`
+	MemoryKept        bool   `json:"memory_kept,omitempty" jsonschema:"Whether a stopped microvm has a saved memory snapshot on disk."`
 }
 
 // TokenUsage holds model token counts for one model or across a session.
@@ -84,6 +85,7 @@ type Session struct {
 	Lockdown       bool            `json:"lockdown,omitempty" jsonschema:"Whether host-wide lockdown is active on this session."`
 	MaxRunSeconds  int64           `json:"max_run_seconds,omitempty" jsonschema:"Maximum unattended run duration in seconds."`
 	MemoryCurrent  int64           `json:"memory_current,omitempty" jsonschema:"Current memory usage in bytes."`
+	MemoryFallback string          `json:"memory_fallback,omitempty" jsonschema:"Reason a saved microvm memory snapshot fell back to a cold start."`
 	MemoryMax      int64           `json:"memory_max,omitempty" jsonschema:"Configured memory cap in bytes."`
 	MissingSecrets []string        `json:"missing_secrets,omitempty" jsonschema:"Requested secrets unavailable when the session started."`
 	Name           string          `json:"name,omitempty" jsonschema:"Human-readable session name."`

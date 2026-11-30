@@ -54,6 +54,7 @@ type LayerSandbox struct {
 	DiskMax         string            `json:"disk_max,omitempty" jsonschema:"Session disk cap."`
 	Checkpoints     *int              `json:"checkpoints,omitempty" jsonschema:"Maximum microvm disk checkpoints kept (0 turns checkpoints off)."`
 	IdleStop        string            `json:"idle_stop,omitempty" jsonschema:"Idle-stop duration."`
+	IdleKeepMemory  *bool             `json:"idle_keep_memory,omitempty" jsonschema:"Whether idle_stop keeps microvm memory on disk."`
 	Paste           string            `json:"paste,omitempty" jsonschema:"Allowed paste types."`
 	PullMax         string            `json:"pull_max,omitempty" jsonschema:"Pull bundle size cap."`
 	CPMax           string            `json:"cp_max,omitempty" jsonschema:"Copy size cap."`

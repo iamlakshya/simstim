@@ -62,6 +62,10 @@ type Options struct {
 	CloneFileFunc          func(dstPath, srcPath string) (cloned bool, err error)                     // optional override for checkpoint FICLONE tests
 	ProbeReflinkFunc       func(dir string) (ok bool, fsName string)                                  // optional override for checkpoint reflink probe tests
 	Clock                  func() time.Time                                                           // optional clock for deterministic checkpoint tests
+	RestoreMemory          bool                                                                       // restore a paused microvm from paths.MemorySnapshotDir (DX 17)
+	ColdSandbox            func() (Sandbox, error)                                                    // optional cold-boot fallback if RestoreMemory fails
+	MemoryFallbackReason   string                                                                     // audit detail when an incompatible snapshot fell back before RunWith
+	BootTimeout            time.Duration                                                              // optional override for sandbox boot timeout in tests
 }
 
 func (o Options) withDefaults() Options {
@@ -122,6 +126,9 @@ type Supervisor struct {
 	ended                bool
 	alertedEnd           bool
 	stopping             bool
+	pausing              bool
+	maxRunPending        bool
+	memoryFallback       string
 	lastHB               time.Time
 	hbSilent             bool
 	lastDiskCheck        time.Time
@@ -144,6 +151,7 @@ type Supervisor struct {
 	closeSockOnce  sync.Once
 	attached       atomic.Int32
 	everAttached   atomic.Bool
+	idlePauseBusy  atomic.Bool
 
 	wg     sync.WaitGroup
 	connMu sync.Mutex
@@ -235,6 +243,7 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 	}
 	s.log.Info("supervisor starting", "session", id, "version", version.Version)
 	defer s.closeAllSetupLogs()
+	s.recordPreBootMemoryFallback(opt.MemoryFallbackReason)
 
 	if err := s.listen(); err != nil {
 		s.log.Error("listen failed", "err", err)
@@ -350,15 +359,16 @@ func (s *Supervisor) closeSocket() {
 }
 
 func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error {
-	bootTimeout := 20 * time.Second
-	if s.m != nil && s.m.Wall != nil && isMicroVMDriver(s.m.Wall.Driver) {
-		bootTimeout = chv.DefaultBootTimeout
+	bootTimeout := s.opt.BootTimeout
+	if bootTimeout <= 0 {
+		bootTimeout = 20 * time.Second
+		if s.m != nil && s.m.Wall != nil && isMicroVMDriver(s.m.Wall.Driver) {
+			bootTimeout = chv.DefaultBootTimeout
+		}
+		if host.HasGuestSeedStage(s.id) && bootTimeout < 2*time.Minute {
+			bootTimeout = 2 * time.Minute
+		}
 	}
-	if host.HasGuestSeedStage(s.id) && bootTimeout < 2*time.Minute {
-		bootTimeout = 2 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), bootTimeout)
-	defer cancel()
 
 	// Initialise unit memory tracking and hold early guest ctl events before
 	// starting ctlReadLoop so a fast exit cannot race with MemTracker.Init or
@@ -371,6 +381,16 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 	if cgroupDir != "" {
 		s.res.Prime(cgroupDir, time.Now())
 	}
+
+	if s.opt.RestoreMemory {
+		done, err := s.tryRestoreMemoryBeforeColdBoot(bootTimeout, secretEnv)
+		if done || err != nil {
+			return err
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), bootTimeout)
+	defer cancel()
 
 	t0 := time.Now()
 	conn, err := s.sb.Start(ctx)
@@ -434,53 +454,4 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 	host.RemoveGuestSeedStage(s.id)
 	s.logBootTimings(t0, tSB, tCtl)
 	return nil
-}
-
-func (s *Supervisor) acceptLoop() {
-	defer close(s.acceptDone)
-	for {
-		conn, err := s.ln.Accept()
-		if err != nil {
-			return
-		}
-		if !s.trackConn(conn) {
-			continue
-		}
-		go func(c net.Conn) {
-			defer s.wg.Done()
-			defer s.untrackConn(c)
-			s.serveConn(c)
-		}(conn)
-	}
-}
-
-func (s *Supervisor) trackConn(c net.Conn) bool {
-	s.connMu.Lock()
-	if s.conns == nil {
-		s.connMu.Unlock()
-		_ = c.Close()
-		return false
-	}
-	s.conns[c] = struct{}{}
-	// Add to wg under connMu so every Add strictly happens-before
-	// closeAllConns() (which sets conns=nil under connMu) and s.wg.Wait().
-	s.wg.Add(1)
-	s.connMu.Unlock()
-	return true
-}
-
-func (s *Supervisor) untrackConn(c net.Conn) {
-	s.connMu.Lock()
-	delete(s.conns, c)
-	s.connMu.Unlock()
-}
-
-func (s *Supervisor) closeAllConns() {
-	s.connMu.Lock()
-	conns := s.conns
-	s.conns = nil
-	s.connMu.Unlock()
-	for c := range conns {
-		_ = c.Close()
-	}
 }

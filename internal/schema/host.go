@@ -222,6 +222,7 @@ type HostSandbox struct {
 	Docker          *bool             `json:"docker,omitempty" jsonschema:"Enable dockerd inside microvm sessions."`
 	Env             map[string]string `json:"env,omitempty" jsonschema:"Non-secret environment variables."`
 	Host            []string          `json:"host,omitempty" jsonschema:"Invalid layer key captured for diagnostics."`
+	IdleKeepMemory  *bool             `json:"idle_keep_memory,omitempty" jsonschema:"Whether idle_stop keeps microvm memory on disk."`
 	IdleStop        string            `json:"idle_stop,omitempty" jsonschema:"Sandbox idle-stop duration."`
 	Image           string            `json:"image,omitempty" jsonschema:"Default session image."`
 	Include         []string          `json:"include,omitempty" jsonschema:"Repository files copied at seed time."`

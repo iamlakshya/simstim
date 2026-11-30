@@ -254,6 +254,7 @@ func restartAgent(ctx context.Context, cmd *cobra.Command, f found, restart bool
 		return nil, err
 	}
 	debugStopped(cmd, f.host, res)
+	memoryFallback(cmd, res)
 	return &res.Session, nil
 }
 

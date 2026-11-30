@@ -64,7 +64,7 @@ func (s *Supervisor) step() {
 	if !s.ended {
 		s.reconcileStatus(memRes)
 	}
-	if !s.ended && !s.stopping && !s.hbSilent && now.Sub(s.lastHB) > s.opt.HeartbeatTimeout {
+	if !s.ended && !s.stopping && !s.pausing && !s.hbSilent && now.Sub(s.lastHB) > s.opt.HeartbeatTimeout {
 		s.hbSilent = true
 		s.log.Warn("guest link silent", "since", now.Sub(s.lastHB))
 		s.audit.Record(AuditEntry{Event: "link_silent", Session: s.id})

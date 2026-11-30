@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,59 +51,6 @@ func microVMInitArgs(w *host.WallRecord) []string {
 	return args
 }
 
-// chvSandbox adapts *chv.Sandbox (which returns wall.Exit) to the supervisor's
-// Sandbox interface and exposes Cloud Hypervisor's captured stderr tail.
-type chvSandbox struct {
-	inner *chv.Sandbox
-}
-
-func (c *chvSandbox) Start(ctx context.Context) (net.Conn, error) { return c.inner.Start(ctx) }
-func (c *chvSandbox) Stop(ctx context.Context, grace time.Duration) error {
-	return c.inner.Stop(ctx, grace)
-}
-func (c *chvSandbox) Kill() error                  { return c.inner.Kill() }
-func (c *chvSandbox) Destroy() error               { return c.inner.Destroy() }
-func (c *chvSandbox) Stderr() string               { return c.inner.Stderr() }
-func (c *chvSandbox) BootTimings() chv.BootTimings { return c.inner.BootTimings() }
-func (c *chvSandbox) Wait() Exit {
-	ex := c.inner.Wait()
-	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
-}
-
-// firecrackerSandbox adapts *firecracker.Sandbox to the supervisor's Sandbox
-// interface and exposes Firecracker's captured stderr tail.
-type firecrackerSandbox struct {
-	inner *firecracker.Sandbox
-}
-
-func (f *firecrackerSandbox) Start(ctx context.Context) (net.Conn, error) { return f.inner.Start(ctx) }
-func (f *firecrackerSandbox) Stop(ctx context.Context, grace time.Duration) error {
-	return f.inner.Stop(ctx, grace)
-}
-func (f *firecrackerSandbox) Kill() error    { return f.inner.Kill() }
-func (f *firecrackerSandbox) Destroy() error { return f.inner.Destroy() }
-func (f *firecrackerSandbox) Stderr() string { return f.inner.Stderr() }
-func (f *firecrackerSandbox) Wait() Exit {
-	ex := f.inner.Wait()
-	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
-}
-
-// nitroSandbox adapts *nitro.Sandbox to the supervisor's Sandbox interface.
-type nitroSandbox struct {
-	inner *nitro.Sandbox
-}
-
-func (n *nitroSandbox) Start(ctx context.Context) (net.Conn, error) { return n.inner.Start(ctx) }
-func (n *nitroSandbox) Stop(ctx context.Context, grace time.Duration) error {
-	return n.inner.Stop(ctx, grace)
-}
-func (n *nitroSandbox) Kill() error    { return n.inner.Kill() }
-func (n *nitroSandbox) Destroy() error { return n.inner.Destroy() }
-func (n *nitroSandbox) Wait() Exit {
-	ex := n.inner.Wait()
-	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
-}
-
 // logBootTimings records per-phase start timings to the supervisor log
 // (isolation spec 12: VMM up, kernel/guest init, link ctl, holder).
 func (s *Supervisor) logBootTimings(t0, tSB, tCtl time.Time) {
@@ -127,8 +73,38 @@ func (s *Supervisor) logBootTimings(t0, tSB, tCtl time.Time) {
 
 // runMicroVM resolves the microvm runtime, matching helper tools image, rootfs
 // image and optional agents disk recorded on m and starts the supervisor over
-// Cloud Hypervisor or Firecracker.
+// Cloud Hypervisor or Firecracker. When m has a valid saved memory snapshot,
+// it restores from paths.MemorySnapshotDir with automatic fallback to cold boot.
 func runMicroVM(id, exe string, m *host.Manifest) error {
+	if m.Wall != nil && m.Wall.MemoryKept && host.HasMemorySnapshot(id) {
+		sb, expect, err := newMicroVMSandboxFor(id, exe, m, paths.MemorySnapshotDir(id))
+		if err != nil {
+			recordMicroVMStartError(id, m, err)
+			return err
+		}
+		if _, reason, ok := host.ValidateMemorySnapshot(id, expect); ok {
+			return RunWith(id, sb, Options{
+				EgressExe:     exe,
+				RestoreMemory: true,
+				ColdSandbox: func() (Sandbox, error) {
+					return NewMicroVMSandbox(id, exe, m)
+				},
+			})
+		} else {
+			_ = host.RemoveMemorySnapshot(id)
+			m.Wall.MemoryKept = false
+			_ = m.Save()
+			coldSB, cerr := NewMicroVMSandbox(id, exe, m)
+			if cerr != nil {
+				recordMicroVMStartError(id, m, cerr)
+				return cerr
+			}
+			return RunWith(id, coldSB, Options{
+				EgressExe:            exe,
+				MemoryFallbackReason: reason,
+			})
+		}
+	}
 	sb, err := NewMicroVMSandbox(id, exe, m)
 	if err != nil {
 		recordMicroVMStartError(id, m, err)
@@ -174,11 +150,16 @@ func startErrorReason(s string) string {
 // from m, ensuring the dm-verity tools image matches exe (defaulting to the
 // running helper binary when exe is empty).
 func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
+	sb, _, err := newMicroVMSandboxFor(id, exe, m, "")
+	return sb, err
+}
+
+func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (Sandbox, host.MemorySnapshotExpect, error) {
 	if exe == "" {
 		var err error
 		exe, err = os.Executable()
 		if err != nil {
-			return nil, fmt.Errorf("locate host helper binary for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
+			return nil, host.MemorySnapshotExpect{}, fmt.Errorf("locate host helper binary for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
 		}
 	}
 	label := ""
@@ -191,7 +172,7 @@ func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
 	}
 	rootfs, err := resolveMicroVMRootfs(m)
 	if err != nil {
-		return nil, err
+		return nil, host.MemorySnapshotExpect{}, err
 	}
 	agentsPath := resolveMicroVMAgentsDisk(m)
 
@@ -215,10 +196,15 @@ func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), chv.DefaultBootTimeout)
 	defer cancel()
 
+	imgHash := ""
+	if rootfs != nil {
+		imgHash = rootfs.RootHash
+	}
+
 	if driver == nitro.DriverName {
 		bundle, err := firecracker.ResolveRuntimeBundleForHelper(ctx, label, exe)
 		if err != nil {
-			return nil, err
+			return nil, host.MemorySnapshotExpect{}, err
 		}
 		return &nitroSandbox{
 			inner: nitro.NewSandbox(nitro.SandboxOptions{
@@ -239,15 +225,28 @@ func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
 				},
 				SessionDiskBytes: diskMax,
 			}),
-		}, nil
+		}, host.MemorySnapshotExpect{}, nil
 	}
 
 	if driver == firecracker.DriverName {
 		bundle, err := firecracker.ResolveRuntimeBundleForHelper(ctx, label, exe)
 		if err != nil {
-			return nil, err
+			return nil, host.MemorySnapshotExpect{}, err
+		}
+		expect := host.MemorySnapshotExpect{
+			Driver:        firecracker.DriverName,
+			Runtime:       bundle.Label,
+			ToolsRootHash: bundle.Tools.RootHash,
+			ImageRootHash: imgHash,
+			AgentsDigest:  m.Agents,
+			CPUs:          cpus,
+			MemoryBytes:   mem,
+			VsockSocket:   paths.VsockSocket(id),
 		}
 		return &firecrackerSandbox{
+			vmmVersion:    firecracker.PinnedVMMVersion,
+			toolsRootHash: bundle.Tools.RootHash,
+			imageRootHash: imgHash,
 			inner: firecracker.NewSandbox(firecracker.SandboxOptions{
 				Config: firecracker.VMConfig{
 					VMMPath:         bundle.VMM,
@@ -263,17 +262,18 @@ func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
 					SessionDiskPath: paths.SessionDisk(id),
 					InitArgs:        initArgs,
 					Transport:       firecracker.TransportMMIO,
+					RestoreDir:      restoreDir,
 				},
 				SessionDiskBytes: diskMax,
 				BwrapPath:        bwrapPath,
 				BootTimeout:      chv.DefaultBootTimeout,
 			}),
-		}, nil
+		}, expect, nil
 	}
 
 	bundle, err := chv.ResolveRuntimeBundleForHelper(ctx, label, exe)
 	if err != nil {
-		return nil, err
+		return nil, host.MemorySnapshotExpect{}, err
 	}
 	var vmmVerify, kernelVerify *supply.VerifiedSpec
 	if bundle.VMMVerify != nil {
@@ -289,7 +289,20 @@ func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
 	if m.Wall != nil && len(m.Wall.RuntimeAssets) > 0 {
 		vmmVerify, kernelVerify = applyStartRequestRuntimePins(m.Wall.RuntimeAssets, runtime.GOARCH, m.HostName, vmmVerify, kernelVerify)
 	}
+	expect := host.MemorySnapshotExpect{
+		Driver:        chv.DriverName,
+		Runtime:       bundle.Label,
+		ToolsRootHash: bundle.Tools.RootHash,
+		ImageRootHash: imgHash,
+		AgentsDigest:  m.Agents,
+		CPUs:          cpus,
+		MemoryBytes:   mem,
+		VsockSocket:   paths.VsockSocket(id),
+	}
 	return &chvSandbox{
+		vmmVersion:    chv.PinnedVMMVersion,
+		toolsRootHash: bundle.Tools.RootHash,
+		imageRootHash: imgHash,
 		inner: chv.NewSandbox(chv.SandboxOptions{
 			Config: chv.VMConfig{
 				VMMPath:         bundle.VMM,
@@ -308,13 +321,14 @@ func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
 				VMMVerify:       vmmVerify,
 				KernelVerify:    kernelVerify,
 				PassDiskFDs:     true,
+				RestoreDir:      restoreDir,
 			},
 			SessionDiskBytes: diskMax,
 			BwrapPath:        bwrapPath,
 			ExecHelper:       exe,
 			BootTimeout:      chv.DefaultBootTimeout,
 		}),
-	}, nil
+	}, expect, nil
 }
 
 func resolveMicroVMRootfs(m *host.Manifest) (*chv.DiskVerity, error) {

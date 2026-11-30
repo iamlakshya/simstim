@@ -74,11 +74,14 @@ func resumeCmd() *cobra.Command {
 			}
 			h, s := r.host, r.res.Session
 			debugStopped(cmd, h, r.res)
+			memoryFallback(cmd, r.res)
 			switch {
 			case !detach:
 				return attach(cmd.Context(), h, s.ID, s.Name)
 			case asJSON:
-				return printJSONCmd(cmd, sessionObject(h.Name, s))
+				obj := sessionObject(h.Name, s)
+				obj.MemoryFallback = r.res.MemoryFallback
+				return printJSONCmd(cmd, obj)
 			}
 			say(cmd, "Resumed %s/%s (%s, %s): %s.\n", shown(h.Name), shown(s.ID), shown(s.Name), shown(s.Agent), shown(r.res.Why))
 			return nil
@@ -288,4 +291,13 @@ func debugStopped(cmd *cobra.Command, h client.Host, res *client.ResumeResult) {
 	s := res.Session
 	note(cmd, "debug_stopped", fmt.Sprintf("Debug was on in %s, and stopped with the agent's old run. To record again: %s",
 		shownShort(nameOf(s)), sessionCommand(h.Name, s.ID, "debug start")))
+}
+
+// memoryFallback warns when a saved microvm memory snapshot could not be
+// restored and the session fell back to a fresh cold boot (DX 17).
+func memoryFallback(cmd *cobra.Command, res *client.ResumeResult) {
+	if res == nil || res.MemoryFallback == "" {
+		return
+	}
+	note(cmd, "memory_restore_fallback", "Memory could not be restored; the session started fresh: "+shown(res.MemoryFallback))
 }

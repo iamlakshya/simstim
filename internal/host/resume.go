@@ -83,6 +83,9 @@ func Resume(a api.ResumeArgs) (*ResumeResult, error) {
 		return nil, UserError("agent_running", "the agent of "+m.Name+" still runs",
 			"Attach to it. To start it again, quit the agent first, then resume the session.")
 	}
+	if err := checkResumeMemorySnapshotSize(m, a); err != nil {
+		return nil, err
+	}
 	secrets, err := resumeSecrets(m.Secrets, a.Secrets)
 	if err != nil {
 		return nil, err
@@ -99,6 +102,33 @@ func Resume(a api.ResumeArgs) (*ResumeResult, error) {
 	if m, err = LoadManifest(id); err != nil {
 		return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
 	}
+	applyResumeSettings(m, a)
+	if err := applyMirrorSettingsUpdate(m, a.HomeFiles, a.HomeCleanDirs, a.GitUserName, a.GitUserEmail, a.RefreshMirror); err != nil {
+		return nil, err
+	}
+	m.Run.RespawnCount = 0
+	_, why, err := startAgain(m, again{label: resumedLabel, reason: "started again by a resume", secrets: secrets})
+	var refused *proto.Error
+	switch {
+	case errors.As(err, &refused) && (refused.Code == dangerRefused || refused.Code == "digest_mismatch" || isAdmissionRefusal(refused.Code)):
+		return nil, refused // resumeArgv, runtime verifier or admission refused with its own hint and data
+	case err != nil:
+		return nil, startFailedError(err)
+	}
+	if mm := waitStarted(id, time.Second); mm != nil {
+		m = mm
+	} else if reloaded, rerr := LoadManifest(id); rerr == nil {
+		m = reloaded
+	}
+	return &ResumeResult{
+		Session:        infoFrom(m, alive(id)),
+		Why:            why,
+		DebugStopped:   debugOn,
+		MemoryFallback: MemoryFallbackReason(m),
+	}, nil
+}
+
+func applyResumeSettings(m *Manifest, a api.ResumeArgs) {
 	switch {
 	case a.MemoryMax > 0:
 		m.Limits.MemoryAsked = a.MemoryMax
@@ -121,22 +151,9 @@ func Resume(a api.ResumeArgs) (*ResumeResult, error) {
 			m.Wall.IdleStop = ""
 		}
 	}
-	if err := applyMirrorSettingsUpdate(m, a.HomeFiles, a.HomeCleanDirs, a.GitUserName, a.GitUserEmail, a.RefreshMirror); err != nil {
-		return nil, err
+	if a.IdleKeepMemory != nil && m.Wall != nil {
+		m.Wall.IdleKeepMemory = cloneBoolPtrHost(a.IdleKeepMemory)
 	}
-	m.Run.RespawnCount = 0
-	_, why, err := startAgain(m, again{label: resumedLabel, reason: "started again by a resume", secrets: secrets})
-	var refused *proto.Error
-	switch {
-	case errors.As(err, &refused) && (refused.Code == dangerRefused || refused.Code == "digest_mismatch" || isAdmissionRefusal(refused.Code)):
-		return nil, refused // resumeArgv, runtime verifier or admission refused with its own hint and data
-	case err != nil:
-		return nil, startFailedError(err)
-	}
-	if mm := waitStarted(id, time.Second); mm != nil {
-		m = mm
-	}
-	return &ResumeResult{Session: infoFrom(m, alive(id)), Why: why, DebugStopped: debugOn}, nil
 }
 
 // resumeSecrets checks the secrets that a resume brings, and returns those

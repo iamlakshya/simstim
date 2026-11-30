@@ -229,6 +229,9 @@ func sessionDetails(s client.Session) []detail {
 	if s.Wall != nil && s.Wall.ImageDigest != "" {
 		add("Image digest", s.Wall.ImageDigest)
 	}
+	if s.State == api.StateStopped && s.Wall != nil && s.Wall.MemoryKept {
+		add("Memory snapshot", "kept (attach or resume restores running processes)")
+	}
 	add("Checkpoints", showCheckpoints(s.Wall))
 	if api.IsWalled(s.Wall) {
 		add("Policy", showSessionPolicy(s))

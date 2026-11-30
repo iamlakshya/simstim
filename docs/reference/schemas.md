@@ -149,6 +149,7 @@ One session object with its host, immutable host/id address and active fields.
 | `lockdown` | `boolean` | no | Whether host-wide lockdown is active on this session. |
 | `max_run_seconds` | `integer` | no | Maximum unattended run duration in seconds. |
 | `memory_current` | `integer` | no | Current memory usage in bytes. |
+| `memory_fallback` | `string` | no | Reason a saved microvm memory snapshot fell back to a cold start. |
 | `memory_max` | `integer` | no | Configured memory cap in bytes. |
 | `missing_secrets` | `array<string>` | no | Requested secrets unavailable when the session started. |
 | `name` | `string` | no | Human-readable session name. |

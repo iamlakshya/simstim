@@ -2,8 +2,32 @@ package guest
 
 import (
 	"context"
+	"errors"
 	"sync"
+
+	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/link"
 )
+
+// OpenEgress implements StreamOpener for guest.Proxy by opening a KindEgress
+// stream over the guest-to-supervisor link.
+func (r *runner) OpenEgress(ctx context.Context, hdr egress.StreamHeader) (*link.Stream, error) {
+	sess := r.currentSess()
+	if sess == nil {
+		return nil, errors.New("guest: supervisor link is not connected")
+	}
+	return sess.Open(ctx, link.KindEgress, hdr)
+}
+
+// OpenDNS implements DNSOpener for guest.DNSStub by opening a KindDNS stream
+// over the guest-to-supervisor link.
+func (r *runner) OpenDNS(ctx context.Context) (*link.Stream, error) {
+	sess := r.currentSess()
+	if sess == nil {
+		return nil, errors.New("guest: supervisor link is not connected")
+	}
+	return sess.Open(ctx, link.KindDNS, nil)
+}
 
 type loopbackServices struct {
 	proxy       *Proxy

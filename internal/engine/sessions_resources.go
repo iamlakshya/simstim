@@ -33,19 +33,20 @@ type StartResourceOptions struct {
 // copy-in items and prepared git seed bundles for a session start. Callers
 // must call Cleanup when finished.
 type StartSessionResources struct {
-	CPUs          int
-	MemMax        int64
-	DiskMax       int64
-	Checkpoints   *int
-	IdleStop      string
-	CopyMax       int64
-	MaxRun        time.Duration
-	Env           map[string]string
-	CopyItems     []client.CopyInItem
-	CLICopySpecs  []string
-	Seeds         *client.PreparedSeeds
-	SeedWorkspace bool
-	DefaultName   string
+	CPUs           int
+	MemMax         int64
+	DiskMax        int64
+	Checkpoints    *int
+	IdleStop       string
+	IdleKeepMemory *bool
+	CopyMax        int64
+	MaxRun         time.Duration
+	Env            map[string]string
+	CopyItems      []client.CopyInItem
+	CLICopySpecs   []string
+	Seeds          *client.PreparedSeeds
+	SeedWorkspace  bool
+	DefaultName    string
 }
 
 // Cleanup releases any temporary seed bundle files.
@@ -74,6 +75,7 @@ func (r *StartSessionResources) ApplySizing(a *client.NewArgs) {
 	a.DiskMax = r.DiskMax
 	a.Checkpoints = cloneIntPtr(r.Checkpoints)
 	a.IdleStop = r.IdleStop
+	a.IdleKeepMemory = cloneBoolPtr(r.IdleKeepMemory)
 	a.Env = r.Env
 	if r.MemMax != 0 {
 		a.MemoryMax = r.MemMax
@@ -119,13 +121,14 @@ func (e *Engine) PrepareStartResources(ctx context.Context, h client.Host, setti
 		return nil, err
 	}
 	res := &StartSessionResources{
-		CPUs:        sizes.CPUs,
-		MemMax:      sizes.Memory,
-		DiskMax:     sizes.DiskMax,
-		Checkpoints: cloneIntPtr(sizes.Checkpoints),
-		IdleStop:    sizes.IdleStop,
-		CopyMax:     sizes.CopyMax,
-		MaxRun:      sizes.MaxRun,
+		CPUs:           sizes.CPUs,
+		MemMax:         sizes.Memory,
+		DiskMax:        sizes.DiskMax,
+		Checkpoints:    cloneIntPtr(sizes.Checkpoints),
+		IdleStop:       sizes.IdleStop,
+		IdleKeepMemory: cloneBoolPtr(sizes.IdleKeepMemory),
+		CopyMax:        sizes.CopyMax,
+		MaxRun:         sizes.MaxRun,
 	}
 	if opts.CPUsSet {
 		res.CPUs = opts.CPUs
@@ -411,4 +414,12 @@ func SelectSeedSetupScripts(seeds *client.PreparedSeeds) (*api.RepoSetupScripts,
 		chosen = &cp
 	}
 	return chosen, nil
+}
+
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }

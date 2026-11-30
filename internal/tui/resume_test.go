@@ -168,3 +168,13 @@ func TestResumedElsewhere(t *testing.T) {
 		t.Error("the old holder's offset would be replayed from the new one")
 	}
 }
+
+func TestResumedMemoryFallbackShowsWarningToast(t *testing.T) {
+	hs := endedLab(t, 80, 24)
+	res := &client.ResumeResult{
+		Session:        client.Session{ID: "g4", Name: "fuzz", State: api.StateWorking, Alive: true},
+		MemoryFallback: "snapshot state corrupt",
+	}
+	hs.do(hs.m.onResumed(resumedMsg{key: sessKey{"gcp-dev", "g4"}, res: res}))
+	hasToast(t, hs.m, "Memory could not be restored; fuzz started fresh: snapshot state corrupt")
+}

@@ -87,6 +87,8 @@ func (r *runner) handleMoreCtl(ctx context.Context, reply func(any, *proto.Error
 			}
 		}
 		reply(r.collectChanges(a), nil)
+	case "prepare_pause", "cancel_pause", "resume":
+		r.handlePauseCtl(ctx, reply, req)
 	default:
 		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown ctl op " + req.Op, Hint: "Update the host helper."})
 	}

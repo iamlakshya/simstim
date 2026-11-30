@@ -48,6 +48,7 @@ type PolicySandbox struct {
 	DiskMax         string            `toml:"disk_max,omitempty"`
 	Checkpoints     *int              `toml:"checkpoints,omitempty"`
 	IdleStop        string            `toml:"idle_stop,omitempty"`
+	IdleKeepMemory  *bool             `toml:"idle_keep_memory,omitempty"`
 	Env             map[string]string `toml:"env,omitempty"`
 	KeepCaches      *bool             `toml:"keep_caches,omitempty"`
 	Decoys          *bool             `toml:"decoys,omitempty"`

@@ -77,7 +77,7 @@ func (s *Supervisor) serveSessionConn(sessionID string, conn net.Conn) {
 		Protocol: version.Protocol,
 		Version:  version.Version,
 		Role:     "supervisor",
-		Features: []string{"put", "port.grant", "sftp", "ssh.exec", "arm", "spawn", "stop", "pull.bundle", "pulled", api.FeatureSSHKey, api.FeaturePolicy, api.FeaturePolicyCheck, api.FeaturePolicyReplace, api.FeatureFork, api.FeatureRewind, api.FeatureImageSave},
+		Features: []string{"put", "port.grant", "sftp", "ssh.exec", "arm", "spawn", "stop", api.FeatureKeepMemory, "pull.bundle", "pulled", api.FeatureSSHKey, api.FeaturePolicy, api.FeaturePolicyCheck, api.FeaturePolicyReplace, api.FeatureFork, api.FeatureRewind, api.FeatureImageSave},
 	}); err != nil {
 		return
 	}
@@ -219,8 +219,7 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 	case api.OpArm:
 		s.handleArm(w, req)
 	case api.OpStop:
-		reply(map[string]bool{"stopped": true}, nil)
-		go s.requestStopKind(stopKindStop, "stopped by request", false)
+		s.handleStopRequest(w, req)
 	case "kill":
 		if sessionID != s.id {
 			s.killChildSession(sessionID)

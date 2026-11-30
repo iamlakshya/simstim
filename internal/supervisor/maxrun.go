@@ -31,6 +31,17 @@ func (s *Supervisor) startMaxRunTimer() func() {
 		return func() {}
 	}
 	t := time.AfterFunc(d, func() {
+		s.mu.Lock()
+		if s.ended || s.stopping {
+			s.mu.Unlock()
+			return
+		}
+		if s.pausing {
+			s.maxRunPending = true
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
 		s.log.Info("sandbox reached max_run, stopping", "max_run", d)
 		s.requestStopKind(stopKindMaxRun, "max_run", true)
 	})

@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"net"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -19,6 +20,8 @@ const (
 	stopKindIdleStop
 	stopKindMaxRun
 	stopKindRemoveOnExit
+	stopKindPauseMemory
+	stopKindIdlePauseMemory
 )
 
 type stopRequest struct {
@@ -43,6 +46,10 @@ func (s *Supervisor) requestStopKind(kind stopKind, reason string, system bool) 
 // Destroy (keeping disk.img and state), and updates the trusted manifest.
 // Stop keeps no screen and makes no memory snapshot (questions 10 and 11).
 func (s *Supervisor) finishStopReq(sr stopRequest) {
+	if sr.kind == stopKindPauseMemory || sr.kind == stopKindIdlePauseMemory {
+		s.finishPauseMemory(sr)
+		return
+	}
 	stopStart := time.Now()
 	close(s.doneCh)
 	s.mu.Lock()
@@ -156,6 +163,12 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 		stopEventReason = "max_run"
 	case stopKindDiskFull:
 		auditEvent = "disk_full_stop"
+	case stopKindPauseMemory:
+		auditEvent = "pause_memory"
+		stopEventReason = "stop"
+	case stopKindIdlePauseMemory:
+		auditEvent = "idle_pause_memory"
+		stopEventReason = "idle_stop"
 	}
 	if stopEventReason != "" {
 		s.emitSandboxStopped(stopEventReason)
@@ -188,7 +201,7 @@ func applyStopToManifest(m *host.Manifest, sr stopRequest, now time.Time) {
 		m.Status.Reason = sr.reason
 		m.Status.Source = "system"
 		m.Status.Claimed = false
-	case stopKindStop, stopKindDiskFull, stopKindIdleStop, stopKindMaxRun:
+	case stopKindStop, stopKindDiskFull, stopKindIdleStop, stopKindMaxRun, stopKindPauseMemory, stopKindIdlePauseMemory:
 		src := "user"
 		if sr.system {
 			src = "system"
@@ -198,6 +211,9 @@ func applyStopToManifest(m *host.Manifest, sr stopRequest, now time.Time) {
 		m.Run.Unit = ""
 		m.Run.RespawnCount = 0
 		m.Guest = nil
+		if m.Wall != nil && sr.kind != stopKindPauseMemory && sr.kind != stopKindIdlePauseMemory {
+			m.Wall.MemoryKept = false
+		}
 		m.Status = host.Status{
 			State:   host.StateStopped,
 			Since:   now,
@@ -223,7 +239,7 @@ func applyStopToManifest(m *host.Manifest, sr stopRequest, now time.Time) {
 func (s *Supervisor) checkIdleStop(now time.Time) {
 	after := s.opt.IdleStop
 	s.mu.Lock()
-	if s.ended || s.stopping {
+	if s.ended || s.stopping || s.pausing {
 		s.mu.Unlock()
 		return
 	}
@@ -252,11 +268,68 @@ func (s *Supervisor) checkIdleStop(now time.Time) {
 	busy := s.attached.Load() > 0 || working
 	nextBusyAt, shouldStop := host.SessionIdleDecide(now, s.idleBusyAt, busy, after)
 	s.idleBusyAt = nextBusyAt
+	keepMem := shouldStop && s.shouldIdleKeepMemoryLocked()
 	s.mu.Unlock()
 
 	if shouldStop {
+		if keepMem {
+			if s.idlePauseBusy.CompareAndSwap(false, true) {
+				s.log.Info("pausing sandbox with memory: idle_stop", "after", after.String())
+				go s.runIdlePauseMemory(after)
+			}
+			return
+		}
 		reason := "idle for " + after.String()
 		s.log.Info("stopping sandbox: idle_stop", "after", after.String())
 		s.requestStopKind(stopKindIdleStop, reason, true)
+	}
+}
+
+func (s *Supervisor) acceptLoop() {
+	defer close(s.acceptDone)
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		if !s.trackConn(conn) {
+			continue
+		}
+		go func(c net.Conn) {
+			defer s.wg.Done()
+			defer s.untrackConn(c)
+			s.serveConn(c)
+		}(conn)
+	}
+}
+
+func (s *Supervisor) trackConn(c net.Conn) bool {
+	s.connMu.Lock()
+	if s.conns == nil {
+		s.connMu.Unlock()
+		_ = c.Close()
+		return false
+	}
+	s.conns[c] = struct{}{}
+	// Add to wg under connMu so every Add strictly happens-before
+	// closeAllConns() (which sets conns=nil under connMu) and s.wg.Wait().
+	s.wg.Add(1)
+	s.connMu.Unlock()
+	return true
+}
+
+func (s *Supervisor) untrackConn(c net.Conn) {
+	s.connMu.Lock()
+	delete(s.conns, c)
+	s.connMu.Unlock()
+}
+
+func (s *Supervisor) closeAllConns() {
+	s.connMu.Lock()
+	conns := s.conns
+	s.conns = nil
+	s.connMu.Unlock()
+	for c := range conns {
+		_ = c.Close()
 	}
 }

@@ -41,6 +41,7 @@ type VMConfig struct {
 	SerialConsole   bool            // false in normal sessions; true only for boot self-test
 	InitArgs        []string        // defaults to ["wall-init"]
 	Transport       Transport       // defaults to TransportMMIO; firecracker driver forbids TransportPCI
+	RestoreDir      string          // when set, restore VM memory and state from this snapshot directory (DX 17)
 }
 
 // VmmConfig is Firecracker's single-file --config-file JSON layout (v1.18.0).
@@ -245,6 +246,30 @@ func BuildArgv(cfg VMConfig) ([]string, error) {
 	return argv, nil
 }
 
+// BuildRestoreArgv constructs Firecracker's argv for restoring a VM snapshot
+// via PUT /snapshot/load (decision 0067, DX 17). No --config-file is passed
+// because the snapshot supplies the full machine and device configuration.
+func BuildRestoreArgv(cfg VMConfig) ([]string, error) {
+	if err := checkSafePath("api socket", cfg.APISocket); err != nil {
+		return nil, err
+	}
+	if err := checkSafePath("restore directory", cfg.RestoreDir); err != nil {
+		return nil, err
+	}
+	tr := cfg.Transport
+	if tr == "" {
+		tr = TransportMMIO
+	}
+	if tr != TransportMMIO && tr != TransportPCI {
+		return nil, fmt.Errorf("unsupported firecracker transport %q. Try: use mmio or pci", tr)
+	}
+	argv := []string{"--api-sock", cfg.APISocket}
+	if tr == TransportPCI {
+		argv = append(argv, "--enable-pci")
+	}
+	return argv, nil
+}
+
 // VMMJailSpec builds the internal/jail.Spec confining Firecracker in the same
 // vmm jail as Cloud Hypervisor (no network, minimal mount namespace, Landlock,
 // seccomp, no core dumps, no Firecracker jailer; spec 5.6 and 21.5).
@@ -257,14 +282,16 @@ func VMMJailSpec(cfg VMConfig, vmmBin string, vmmArgv []string) jail.Spec {
 	}
 	addRO(vmmBin)
 	addRO(cfg.KernelPath)
-	addRO(cfg.ConfigPath)
+	if cfg.RestoreDir == "" {
+		addRO(cfg.ConfigPath)
+	}
 	addRO(cfg.Tools.Path)
 	if cfg.Image != nil {
 		addRO(cfg.Image.Path)
 	}
 	addRO(cfg.AgentsDiskPath)
 
-	rwDirs := make([]string, 0, 3)
+	rwDirs := make([]string, 0, 4)
 	addRWDir := func(p string) {
 		if p != "" {
 			rwDirs = append(rwDirs, filepath.Dir(p))
@@ -273,6 +300,9 @@ func VMMJailSpec(cfg VMConfig, vmmBin string, vmmArgv []string) jail.Spec {
 	addRWDir(cfg.APISocket)
 	addRWDir(cfg.VsockSocket)
 	addRWDir(cfg.SessionDiskPath)
+	if cfg.RestoreDir != "" {
+		rwDirs = append(rwDirs, cfg.RestoreDir)
+	}
 
 	argv := make([]string, 0, 1+len(vmmArgv))
 	argv = append(argv, vmmBin)

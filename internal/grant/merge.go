@@ -410,6 +410,7 @@ func (m *layerMerger) mergeSandbox(sb *api.LayerSandbox) error {
 		{&m.p.Sandbox.Sudo, "sandbox.sudo", sb.Sudo},
 		{&m.p.Sandbox.Push, "sandbox.push", sb.Push},
 		{&m.p.Sandbox.KeepCaches, "sandbox.keep_caches", sb.KeepCaches},
+		{&m.p.Sandbox.IdleKeepMemory, "sandbox.idle_keep_memory", sb.IdleKeepMemory},
 	} {
 		if err := m.setBool(pair.dst, pair.key, pair.val); err != nil {
 			return err

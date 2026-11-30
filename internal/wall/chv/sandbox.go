@@ -185,7 +185,11 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, errors.New("chv start: VMMPath is empty. Try: install Cloud Hypervisor v" + PinnedVMMVersion)
 	}
 	if cfg.SessionDiskPath != "" {
-		if _, err := EnsureSessionDisk(ctx, cfg.SessionDiskPath, s.opts.SessionDiskBytes, s.opts.MkfsExt4Path); err != nil {
+		if cfg.RestoreDir != "" {
+			if _, err := os.Stat(cfg.SessionDiskPath); err != nil {
+				return nil, fmt.Errorf("sandbox_boot: session disk missing for memory restore: %w. Try: discard saved memory with stop and resume cold", err)
+			}
+		} else if _, err := EnsureSessionDisk(ctx, cfg.SessionDiskPath, s.opts.SessionDiskBytes, s.opts.MkfsExt4Path); err != nil {
 			return nil, err
 		}
 	}
@@ -202,7 +206,12 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	}
 	defer prep.Close()
 
-	vmmArgv, err := BuildArgv(prep.cfg)
+	var vmmArgv []string
+	if prep.cfg.RestoreDir != "" {
+		vmmArgv, err = BuildRestoreArgv(prep.cfg)
+	} else {
+		vmmArgv, err = BuildArgv(prep.cfg)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -254,13 +263,15 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	defer cancel()
 	conn, reply, err := DialVsockRetry(bootCtx, cfg.VsockSocket, s.opts.VsockPort, s.opts.VsockInterval, s.done)
 	if err != nil {
+		exitedEarly := false
 		select {
 		case <-s.done:
+			exitedEarly = true
 		default:
 			_ = s.Kill()
 		}
-		if line := lastNonEmptyLine(stderr.String()); line != "" {
-			return nil, fmt.Errorf("sandbox_boot: the VMM exited or failed to boot (%s): %w. Try: run host doctor", line, err)
+		if detail := startFailureDetail(stderr.String(), s.exitIf(exitedEarly)); detail != "" {
+			return nil, fmt.Errorf("sandbox_boot: the VMM exited or failed to boot (%s): %w. Try: run host doctor", detail, err)
 		}
 		return nil, fmt.Errorf("sandbox_boot: %w. Try: run host doctor", err)
 	}

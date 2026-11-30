@@ -32,6 +32,8 @@ type HostSandbox struct {
 	Checkpoints *int `toml:"checkpoints,omitempty"`
 	// IdleStop overrides sandbox.idle_stop from config.toml for this host.
 	IdleStop string `toml:"idle_stop,omitempty"`
+	// IdleKeepMemory overrides sandbox.idle_keep_memory from config.toml for this host.
+	IdleKeepMemory *bool `toml:"idle_keep_memory,omitempty"`
 	// Env sets non-secret environment variables for new sessions on this host.
 	Env map[string]string `toml:"env,omitempty"`
 	// CopyIn lists laptop paths (or laptop:guest pairs) copied into new

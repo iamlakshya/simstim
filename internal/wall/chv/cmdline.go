@@ -56,6 +56,7 @@ type VMConfig struct {
 	KernelVerify    *supply.VerifiedSpec // when set, verify kernel and pass --kernel /proc/self/fd/K (spec 20.5)
 	PassDiskFDs     bool                 // open read-only disks as descriptors passed via /proc/self/fd/D (spec 20.5)
 	SkipCHVLandlock bool                 // omit --landlock when kernel is a sealed memfd (jail enforces Landlock)
+	RestoreDir      string               // when set, restore VM memory and state from this snapshot directory (DX 17)
 }
 
 // BuildKernelCmdline builds the guest kernel command line from cfg (spec 20.3).
@@ -221,8 +222,34 @@ func BuildArgv(cfg VMConfig) ([]string, error) {
 	)
 	if !cfg.SkipCHVLandlock {
 		argv = append(argv, "--landlock")
+		if cfg.SessionDiskPath != "" {
+			argv = append(argv, "--landlock-rules", "path="+filepath.Dir(cfg.SessionDiskPath)+",access=rw")
+		}
 	}
 	return argv, nil
+}
+
+// BuildRestoreArgv constructs Cloud Hypervisor v55.0's argv for restoring a
+// paused VM snapshot from cfg.RestoreDir (decision 0067, DX 17). It uses
+// memory_restore_mode=copyonwrite so Cloud Hypervisor maps memory-ranges
+// MAP_PRIVATE instead of eagerly copying all guest RAM into non-reclaimable
+// anonymous memory (which would exceed decision 0040's cgroup MemoryMax when
+// combined with host overhead and sealed memfds). Unlinking the snapshot folder
+// after restore removes it from disk view while the VMM holds the open mapping
+// until exit. Landlock + namespaces are enforced by internal/jail alongside
+// Cloud Hypervisor's --seccomp true so later snapshots remain allowed.
+func BuildRestoreArgv(cfg VMConfig) ([]string, error) {
+	if err := checkSafePath("api socket", cfg.APISocket); err != nil {
+		return nil, err
+	}
+	if err := checkSafePath("restore directory", cfg.RestoreDir); err != nil {
+		return nil, err
+	}
+	return []string{
+		"--api-socket", "path=" + cfg.APISocket,
+		"--restore", "source_url=file://" + cfg.RestoreDir + ",memory_restore_mode=copyonwrite,resume=true",
+		"--seccomp", "true",
+	}, nil
 }
 
 func rawDiskArg(path, serial string, readonly, direct, sparse bool) string {
@@ -270,6 +297,9 @@ func VMMJailSpec(cfg VMConfig, vmmBin string, vmmArgv []string) jail.Spec {
 	addRWDir(cfg.APISocket)
 	addRWDir(cfg.VsockSocket)
 	addRWDir(cfg.SessionDiskPath)
+	if cfg.RestoreDir != "" {
+		rwDirs = append(rwDirs, cfg.RestoreDir)
+	}
 
 	argv := make([]string, 0, 1+len(vmmArgv))
 	argv = append(argv, vmmBin)

@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-const remoteTimeout = 5 * time.Second
+const (
+	remoteTimeout   = 5 * time.Second
+	snapshotTimeout = 60 * time.Second
+)
 
 // VMInfo is the subset of `ch-remote info` JSON we read (spec 20.3).
 type VMInfo struct {
@@ -31,6 +34,34 @@ func Shutdown(ctx context.Context, chRemoteBin, apiSocket string) error {
 	return err
 }
 
+// ShutdownVMM asks Cloud Hypervisor to exit cleanly via `ch-remote shutdown-vmm`.
+func ShutdownVMM(ctx context.Context, chRemoteBin, apiSocket string) error {
+	_, err := runCHRemote(ctx, chRemoteBin, apiSocket, "shutdown-vmm")
+	return err
+}
+
+// Pause freezes all vCPUs of the VM via `ch-remote pause`.
+func Pause(ctx context.Context, chRemoteBin, apiSocket string) error {
+	_, err := runCHRemote(ctx, chRemoteBin, apiSocket, "pause")
+	return err
+}
+
+// Resume unfreezes a paused VM via `ch-remote resume`.
+func Resume(ctx context.Context, chRemoteBin, apiSocket string) error {
+	_, err := runCHRemote(ctx, chRemoteBin, apiSocket, "resume")
+	return err
+}
+
+// Snapshot writes a paused VM's configuration, device state and guest memory
+// to destDir via `ch-remote snapshot file://<destDir>` (decision 0067, DX 17).
+func Snapshot(ctx context.Context, chRemoteBin, apiSocket, destDir string) error {
+	if err := checkSafePath("snapshot directory", destDir); err != nil {
+		return err
+	}
+	_, err := runCHRemoteTimeout(ctx, snapshotTimeout, chRemoteBin, apiSocket, "snapshot", "file://"+destDir)
+	return err
+}
+
 // Info queries VM state through `ch-remote --api-socket <sock> info`.
 func Info(ctx context.Context, chRemoteBin, apiSocket string) (VMInfo, error) {
 	out, err := runCHRemote(ctx, chRemoteBin, apiSocket, "info")
@@ -44,17 +75,27 @@ func Info(ctx context.Context, chRemoteBin, apiSocket string) (VMInfo, error) {
 	return info, nil
 }
 
-func runCHRemote(ctx context.Context, chRemoteBin, apiSocket, subcmd string) ([]byte, error) {
+func runCHRemote(ctx context.Context, chRemoteBin, apiSocket string, subargs ...string) ([]byte, error) {
+	return runCHRemoteTimeout(ctx, remoteTimeout, chRemoteBin, apiSocket, subargs...)
+}
+
+func runCHRemoteTimeout(ctx context.Context, timeout time.Duration, chRemoteBin, apiSocket string, subargs ...string) ([]byte, error) {
 	if chRemoteBin == "" {
 		return nil, fmt.Errorf("ch-remote path is empty. Try: install the pinned Cloud Hypervisor v%s runtime", PinnedVMMVersion)
 	}
 	if apiSocket == "" {
 		return nil, errors.New("VMM API socket path is empty. Try: start the microvm first")
 	}
-	tctx, cancel := context.WithTimeout(ctx, remoteTimeout)
+	if len(subargs) == 0 {
+		return nil, errors.New("ch-remote subcommand is empty. Try: pass a ch-remote command")
+	}
+	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(tctx, chRemoteBin, "--api-socket", apiSocket, subcmd)
+	argv := make([]string, 0, 2+len(subargs))
+	argv = append(argv, "--api-socket", apiSocket)
+	argv = append(argv, subargs...)
+	cmd := exec.CommandContext(tctx, chRemoteBin, argv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -63,6 +104,7 @@ func runCHRemote(ctx context.Context, chRemoteBin, apiSocket, subcmd string) ([]
 		if detail == "" {
 			detail = strings.TrimSpace(stdout.String())
 		}
+		subcmd := subargs[0]
 		if detail != "" {
 			return nil, fmt.Errorf("ch-remote %s (%s): %w. Try: check the session's supervisor log", subcmd, detail, err)
 		}

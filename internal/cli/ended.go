@@ -82,7 +82,11 @@ func endCause(s client.Session) string {
 	var why string
 	switch {
 	case s.State == api.StateStopped:
-		why = ""
+		if s.Wall != nil && s.Wall.MemoryKept {
+			why = "memory kept"
+		} else {
+			why = ""
+		}
 	case s.State == api.StateLost:
 		why = shown(s.Reason)
 	case client.CapStopped(s):

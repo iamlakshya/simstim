@@ -102,6 +102,7 @@ func applyForkLimits(child, parent *Manifest, memMax int64, cpus int) {
 func cloneWallForFork(parent *Manifest, childID string, m *Manifest, now time.Time) {
 	w := cloneWallRecord(parent.Wall)
 	w.At = now
+	w.MemoryKept = false
 	parentSess := paths.SessionDir(parent.ID)
 	childSess := paths.SessionDir(childID)
 	for i := range w.ExtraRW {
@@ -163,6 +164,10 @@ func cloneWallRecord(w *WallRecord) *WallRecord {
 	if w.Decoys != nil {
 		v := *w.Decoys
 		cp.Decoys = &v
+	}
+	if w.IdleKeepMemory != nil {
+		v := *w.IdleKeepMemory
+		cp.IdleKeepMemory = &v
 	}
 	return &cp
 }

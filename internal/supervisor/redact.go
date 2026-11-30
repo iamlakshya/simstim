@@ -85,6 +85,18 @@ func (s *Supervisor) redactSetupLineLocked(line string) string {
 	return string(out)
 }
 
+// redactText redacts text against all in-memory session secrets and built-in
+// token shapes before writing diagnostics to logs, audit entries or manifest labels.
+func (s *Supervisor) redactText(text string) string {
+	if text == "" {
+		return ""
+	}
+	s.mu.Lock()
+	out, _ := redact.Text([]byte(text), s.secretRules)
+	s.mu.Unlock()
+	return string(out)
+}
+
 // handleRedact serves the fullPeer-only "redact" socket request from the host
 // bridge so `logs` redacts in-memory session secrets without raw secret values
 // ever leaving supervisor memory.

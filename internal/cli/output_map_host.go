@@ -184,6 +184,7 @@ func mapHostSandbox(s *client.HostSandbox) *schema.HostSandbox {
 		Docker:          cloneBoolPtr(s.Docker),
 		Env:             cloneStringMap(s.Env),
 		Host:            slices.Clone(s.Host),
+		IdleKeepMemory:  cloneBoolPtr(s.IdleKeepMemory),
 		IdleStop:        s.IdleStop,
 		Image:           s.Image,
 		Include:         slices.Clone(s.Include),

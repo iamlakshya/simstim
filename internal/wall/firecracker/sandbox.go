@@ -164,30 +164,8 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	if cfg.VMMPath == "" {
 		return nil, errors.New("firecracker start: VMMPath is empty. Try: install Firecracker v" + PinnedVMMVersion)
 	}
-	if cfg.SessionDiskPath != "" {
-		if _, err := chv.EnsureSessionDisk(ctx, cfg.SessionDiskPath, s.opts.SessionDiskBytes, s.opts.MkfsExt4Path); err != nil {
-			return nil, err
-		}
-	}
-	for _, p := range []string{cfg.APISocket, cfg.VsockSocket} {
-		if err := paths.EnsurePrivateDir(filepath.Dir(p)); err != nil {
-			return nil, fmt.Errorf("prepare VMM socket directory: %w", err)
-		}
-		_ = os.Remove(p)
-	}
-	if err := paths.EnsurePrivateDir(filepath.Dir(cfg.ConfigPath)); err != nil {
-		return nil, fmt.Errorf("prepare firecracker config directory: %w", err)
-	}
-
-	rawCfg, err := MarshalVmmConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	if err := writePrivateFileAtomic(cfg.ConfigPath, rawCfg); err != nil {
-		return nil, fmt.Errorf("write firecracker config %s: %w", cfg.ConfigPath, err)
-	}
-
-	vmmArgv, err := BuildArgv(cfg)
+	restoring := cfg.RestoreDir != ""
+	vmmArgv, err := s.prepareStartFiles(ctx, cfg, restoring)
 	if err != nil {
 		return nil, err
 	}
@@ -225,21 +203,40 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	s.mu.Unlock()
 	go s.reap(cmd)
 
+	bootCtx, cancel := context.WithTimeout(ctx, s.opts.BootTimeout)
+	defer cancel()
+
+	if restoring {
+		if err := s.loadSnapshot(bootCtx, cfg); err != nil {
+			exitedEarly := false
+			select {
+			case <-s.done:
+				exitedEarly = true
+			default:
+				_ = s.Kill()
+			}
+			if detail := startFailureDetail(stderr.String(), s.exitIf(exitedEarly)); detail != "" {
+				return nil, fmt.Errorf("sandbox_boot: restore Firecracker snapshot (%s): %w. Try: discard saved memory with stop and resume cold", detail, err)
+			}
+			return nil, fmt.Errorf("sandbox_boot: restore Firecracker snapshot: %w. Try: discard saved memory with stop and resume cold", err)
+		}
+	}
+
 	if s.opts.SkipVsock {
 		return nil, nil
 	}
 
-	bootCtx, cancel := context.WithTimeout(ctx, s.opts.BootTimeout)
-	defer cancel()
 	conn, reply, err := chv.DialVsockRetry(bootCtx, cfg.VsockSocket, s.opts.VsockPort, s.opts.VsockInterval, s.done)
 	if err != nil {
+		exitedEarly := false
 		select {
 		case <-s.done:
+			exitedEarly = true
 		default:
 			_ = s.Kill()
 		}
-		if line := lastNonEmptyLine(stderr.String()); line != "" {
-			return nil, fmt.Errorf("sandbox_boot: Firecracker exited or failed to boot (%s): %w. Try: run host doctor", line, err)
+		if detail := startFailureDetail(stderr.String(), s.exitIf(exitedEarly)); detail != "" {
+			return nil, fmt.Errorf("sandbox_boot: Firecracker exited or failed to boot (%s): %w. Try: run host doctor", detail, err)
 		}
 		return nil, fmt.Errorf("sandbox_boot: %w. Try: run host doctor", err)
 	}
@@ -420,6 +417,28 @@ func exitFrom(err error) wall.Exit {
 		return wall.Exit{Code: 128 + int(ws.Signal()), Signal: ws.Signal().String(), Err: err}
 	}
 	return wall.Exit{Code: ee.ExitCode(), Err: err}
+}
+
+func (s *Sandbox) exitIf(exited bool) wall.Exit {
+	if !exited {
+		return wall.Exit{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.exit
+}
+
+func startFailureDetail(stderrText string, ex wall.Exit) string {
+	if line := lastNonEmptyLine(stderrText); line != "" {
+		return line
+	}
+	if ex.Signal != "" {
+		return "signal " + ex.Signal
+	}
+	if ex.Code != 0 {
+		return fmt.Sprintf("exit code %d", ex.Code)
+	}
+	return ""
 }
 
 func lastNonEmptyLine(s string) string {

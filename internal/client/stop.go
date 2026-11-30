@@ -18,11 +18,24 @@ type StopResult = api.StopResult
 // Stop stops a session on the host and keeps its folder, manifest, worktree
 // and conversation for a later resume or restore.
 func (c *Conn) Stop(ctx context.Context, id string) (*StopResult, error) {
+	return c.StopWith(ctx, StopArgs{ID: id})
+}
+
+// StopWith stops a session on the host using the options in a, such as
+// KeepMemory to save a microvm's RAM snapshot to disk (decision 0067, DX 17).
+func (c *Conn) StopWith(ctx context.Context, a StopArgs) (*StopResult, error) {
 	if !c.HasFeature("stop") {
 		return nil, c.tooOldToStop()
 	}
+	if a.KeepMemory && !c.HasFeature(api.FeatureKeepMemory) {
+		return nil, &UserError{
+			Msg:  "the helper on " + c.Host.Name + " is too old to keep memory on stop",
+			Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name),
+			Code: "helper_old",
+		}
+	}
 	var r StopResult
-	if err := c.Call(ctx, api.OpStop, StopArgs{ID: id}, &r); err != nil {
+	if err := c.Call(ctx, api.OpStop, a, &r); err != nil {
 		return nil, c.stopError(err)
 	}
 	if err := checkSessionID(c.Host.Name, r.Session.ID); err != nil {

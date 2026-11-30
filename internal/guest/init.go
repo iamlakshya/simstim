@@ -13,12 +13,12 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -84,7 +84,14 @@ type managedHolder struct {
 	cwd            string
 	workspaceGuest string
 	env            []string
+	holderPID      int
 	agentPID       int
+	cols           int
+	rows           int
+	state          string
+	source         string
+	reason         string
+	fullScreen     bool
 	cmd            *exec.Cmd
 	done           chan struct{}
 }
@@ -92,6 +99,8 @@ type managedHolder struct {
 type runner struct {
 	runDir string
 	opts   RunOptions
+
+	sessMu sync.RWMutex
 	sess   *link.Session
 
 	mu             sync.Mutex
@@ -111,6 +120,14 @@ type runner struct {
 	freezer        *fsFreezer
 	shutdownOnce   sync.Once
 	shutdownDone   chan struct{}
+
+	paused         atomic.Bool
+	acceptMu       sync.Mutex
+	acceptStarted  bool
+	acceptClosed   bool
+	acceptDone     chan struct{}
+	nextConn       net.Conn
+	nextConnNotify chan struct{}
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -144,25 +161,27 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 	} else {
 		_ = writeBrowserHelper(runDir)
 	}
-	sess := link.New(conn, link.Guest, link.Options{})
 	r := &runner{
-		runDir:       runDir,
-		opts:         opts,
-		sess:         sess,
-		holders:      map[string]*managedHolder{},
-		managed:      map[int]struct{}{},
-		execs:        map[string]*pendingExec{},
-		freezer:      newFSFreezer(opts),
-		shutdownDone: make(chan struct{}),
-		stopCh:       make(chan struct{}),
+		runDir:         runDir,
+		opts:           opts,
+		holders:        map[string]*managedHolder{},
+		managed:        map[int]struct{}{},
+		execs:          map[string]*pendingExec{},
+		freezer:        newFSFreezer(opts),
+		shutdownDone:   make(chan struct{}),
+		nextConnNotify: make(chan struct{}, 1),
+		stopCh:         make(chan struct{}),
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	runCtx, runCancel := context.WithCancel(context.Background())
+	defer runCancel()
+
+	firstSess := link.New(conn, link.Guest, link.Options{})
+	r.setSess(firstSess)
 
 	var wg sync.WaitGroup
-	svc, err := startLoopbackServices(ctx, r, opts, &wg)
+	svc, err := startLoopbackServices(runCtx, r, opts, &wg)
 	if err != nil {
-		_ = sess.Close()
+		_ = firstSess.Close()
 		return err
 	}
 
@@ -176,108 +195,49 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 	go func() {
 		select {
 		case <-sig:
+			r.paused.Store(false)
 			r.shutdown(3 * time.Second)
-			cancel()
+			runCancel()
 		case <-r.stopCh:
-			cancel()
-		case <-sess.Done():
-			r.shutdown(3 * time.Second)
-			cancel()
+			runCancel()
+		case <-runCtx.Done():
 		}
 	}()
 
-	for {
-		st, err := sess.Accept(ctx)
-		if err != nil {
-			break
-		}
-		wg.Add(1)
-		go func(st *link.Stream) {
-			defer wg.Done()
-			r.handleStream(ctx, st)
-		}(st)
-	}
+	r.runLinkLoop(runCtx, firstSess, &wg)
 	r.shutdown(3 * time.Second)
-	cancel()
+	runCancel()
+	r.stopPauseAcceptor()
 	r.closeSSHAgent()
 	svc.close()
-	_ = sess.Close()
+	if sess := r.currentSess(); sess != nil {
+		_ = sess.Close()
+	}
 	wg.Wait()
 	return nil
 }
 
-// OpenEgress implements StreamOpener for guest.Proxy by opening a KindEgress
-// stream over the guest-to-supervisor link.
-func (r *runner) OpenEgress(ctx context.Context, hdr egress.StreamHeader) (*link.Stream, error) {
-	return r.sess.Open(ctx, link.KindEgress, hdr)
-}
-
-// OpenDNS implements DNSOpener for guest.DNSStub by opening a KindDNS stream
-// over the guest-to-supervisor link.
-func (r *runner) OpenDNS(ctx context.Context) (*link.Stream, error) {
-	return r.sess.Open(ctx, link.KindDNS, nil)
-}
-
-func (r *runner) isManaged(pid int) bool {
-	r.mu.Lock()
-	_, ok := r.managed[pid]
-	r.mu.Unlock()
-	return ok
-}
-
-func (r *runner) handleStream(ctx context.Context, st *link.Stream) {
-	switch st.Kind() {
-	case link.KindCtl:
-		r.serveCtl(ctx, st)
-	case link.KindHolder:
-		r.serveHolder(ctx, st)
-	case link.KindPut:
-		r.servePut(st)
-	case link.KindPort:
-		r.servePort(ctx, st)
-	case link.KindExec:
-		r.serveExec(ctx, st)
-	default:
-		r.handleExtraStream(ctx, st)
-	}
-}
-
-func (r *runner) serveCtl(ctx context.Context, st *link.Stream) {
+func (r *runner) serveCtl(runCtx, connCtx context.Context, swapped *atomic.Bool, st *link.Stream) {
 	defer st.Close()
 	w := proto.NewWriter(st)
 	r.mu.Lock()
 	r.ctlW = w
 	r.mu.Unlock()
 
+	hbStop := make(chan struct{})
 	hbDone := make(chan struct{})
-	go func() {
-		defer close(hbDone)
-		if r.opts.MicroVM || r.opts.ReportMem {
-			r.emitMemClaim()
-		}
-		interval := HeartbeatInterval
-		if interval <= 0 {
-			interval = 5 * time.Second
-		}
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-t.C:
-				r.sendEvent(Event{Type: "heartbeat"})
-				if r.opts.MicroVM || r.opts.ReportMem {
-					r.emitMemClaim()
-				}
-			case <-ctx.Done():
-				return
-			case <-r.stopCh:
-				return
-			}
-		}
-	}()
+	go r.runCtlHeartbeats(connCtx, hbStop, hbDone)
 	defer func() {
-		r.signalStop()
+		close(hbStop)
 		<-hbDone
+		r.mu.Lock()
+		if r.ctlW == w {
+			r.ctlW = nil
+		}
+		r.mu.Unlock()
+		if !swapped.Load() && !r.paused.Load() {
+			r.signalStop()
+		}
 	}()
 
 	rd := bufio.NewReaderSize(st, 64<<10)
@@ -293,18 +253,8 @@ func (r *runner) serveCtl(ctx context.Context, st *link.Stream) {
 		if err := json.Unmarshal(f.Payload, &req); err != nil {
 			continue
 		}
-		r.handleCtlRequest(ctx, w, req)
+		r.handleCtlRequest(runCtx, w, req)
 	}
-}
-
-func (r *runner) sendEvent(ev Event) {
-	r.mu.Lock()
-	w := r.ctlW
-	r.mu.Unlock()
-	if w == nil {
-		return
-	}
-	_ = w.WriteJSON(proto.TEvent, ev)
 }
 
 func (r *runner) handleCtlRequest(ctx context.Context, w *proto.Writer, req proto.Request) {
@@ -475,7 +425,10 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 			return nil, &proto.Error{Code: "start_failed", Message: msg, Hint: "Check the session command and logs."}
 		}
 		r.mu.Lock()
+		mh.holderPID = ev.HolderPID
 		mh.agentPID = ev.AgentPID
+		mh.cols = ev.Cols
+		mh.rows = ev.Rows
 		r.holders[a.Session] = mh
 		r.mu.Unlock()
 		if skipNote != "" {

@@ -50,7 +50,7 @@ func (s *Supervisor) checkDisk(now time.Time) {
 	s.lastDiskCheck = now
 
 	s.mu.Lock()
-	if s.ended || s.stopping {
+	if s.ended || s.stopping || s.pausing {
 		s.mu.Unlock()
 		return
 	}

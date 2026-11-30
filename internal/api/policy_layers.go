@@ -58,6 +58,7 @@ type LayerSandbox struct {
 	DiskMax         string            `json:"disk_max,omitempty"`
 	Checkpoints     *int              `json:"checkpoints,omitempty"`
 	IdleStop        string            `json:"idle_stop,omitempty"`
+	IdleKeepMemory  *bool             `json:"idle_keep_memory,omitempty"`
 	Paste           string            `json:"paste,omitempty"`
 	PullMax         string            `json:"pull_max,omitempty"`
 	CPMax           string            `json:"cp_max,omitempty"`

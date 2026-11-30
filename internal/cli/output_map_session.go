@@ -81,6 +81,7 @@ func mapWall(w *api.WallInfo) *schema.Wall {
 		Checkpoints:       w.Checkpoints,
 		CheckpointsPaused: w.CheckpointsPaused,
 		CheckpointsOff:    w.CheckpointsOff,
+		MemoryKept:        w.MemoryKept,
 	}
 }
 

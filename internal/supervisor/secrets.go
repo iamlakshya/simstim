@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"slices"
@@ -230,6 +231,14 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 	if sr.Cols > 0 && sr.Rows > 0 {
 		s.m.Term.Cols, s.m.Term.Rows = sr.Cols, sr.Rows
 	}
+	if s.memoryFallback != "" {
+		if s.m.Labels == nil {
+			s.m.Labels = map[string]string{}
+		}
+		s.m.Labels[host.MemoryFallbackLabel] = s.memoryFallback
+	} else {
+		delete(s.m.Labels, host.MemoryFallbackLabel)
+	}
 	if !s.ended {
 		s.m.Status = host.Status{State: host.StateWorking, Since: nowUTC, Source: "start"}
 	}
@@ -263,6 +272,10 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 // s.mu. Callers must hold s.mu.
 func snapshotManifest(m *host.Manifest) host.Manifest {
 	cp := *m
+	if m.Wall != nil {
+		w := *m.Wall
+		cp.Wall = &w
+	}
 	if m.Usage != nil {
 		cp.Usage = m.Usage.Clone()
 	}
@@ -276,6 +289,7 @@ func snapshotManifest(m *host.Manifest) host.Manifest {
 		cp.Guest = &g
 	}
 	cp.Agent.IDHistory = slices.Clone(m.Agent.IDHistory)
+	cp.Labels = maps.Clone(m.Labels)
 	cp.GrantedPorts = slices.Clone(m.GrantedPorts)
 	cp.MissingSecrets = slices.Clone(m.MissingSecrets)
 	cp.Pulled = slices.Clone(m.Pulled)

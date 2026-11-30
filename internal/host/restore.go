@@ -95,47 +95,56 @@ func restoreOne(id, boot string, all bool) (RestoreResult, bool) {
 		_ = m.Save()
 		r.Action, r.Why = "stopped", "lazy restore: wakes on attach"
 	default:
-		reason := "restored after a host restart"
-		if m.Status.State == StateStopped {
-			reason = "restored from stopped state"
-		}
-		m.Run.RespawnCount++
-		if len(m.CopyIn) > 0 {
-			m.CopiesPending = true
-		}
-		argv, why, err := startAgain(m, again{label: restoredLabel, reason: reason, skipDrain: true})
-		r.Argv = argv
-		if err != nil {
-			var pe *proto.Error
-			if errors.As(err, &pe) && pe.Code == api.CodeNoRoom {
-				// Admission refused the session at boot: leave it stopped rather
-				// than lost so it uses no room and can wake once room frees up
-				// (isolation spec 14.10.3).
-				if m.Run.RespawnCount > 0 {
-					m.Run.RespawnCount--
-				}
-				m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
-				m.Run.BootID = boot
-				m.Guest = nil
-				m.Status = Status{
-					State:  StateStopped,
-					Since:  time.Now().UTC(),
-					Source: "system",
-					Reason: "stopped after host restart: " + pe.Message,
-				}
-				_ = m.Save()
-				r.Action, r.Why, r.Hint = "stopped", pe.Message, pe.Hint
-				break
-			}
-			r.Action, r.Why = "failed", err.Error()
-			if errors.As(err, &pe) {
-				r.Hint = pe.Hint
-			}
-			break
-		}
-		r.Action, r.Why = "restored", why
+		runRestoreStart(m, boot, &r)
 	}
 	return r, true
+}
+
+func runRestoreStart(m *Manifest, boot string, r *RestoreResult) {
+	reason := "restored after a host restart"
+	if m.Status.State == StateStopped {
+		reason = "restored from stopped state"
+	}
+	m.Run.RespawnCount++
+	if len(m.CopyIn) > 0 {
+		m.CopiesPending = true
+	}
+	argv, why, err := startAgain(m, again{label: restoredLabel, reason: reason, skipDrain: true})
+	r.Argv = argv
+	if err != nil {
+		var pe *proto.Error
+		if errors.As(err, &pe) && pe.Code == api.CodeNoRoom {
+			// Admission refused the session at boot: leave it stopped rather
+			// than lost so it uses no room and can wake once room frees up
+			// (isolation spec 14.10.3).
+			if m.Run.RespawnCount > 0 {
+				m.Run.RespawnCount--
+			}
+			m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
+			m.Run.BootID = boot
+			m.Guest = nil
+			m.Status = Status{
+				State:  StateStopped,
+				Since:  time.Now().UTC(),
+				Source: "system",
+				Reason: "stopped after host restart: " + pe.Message,
+			}
+			_ = m.Save()
+			r.Action, r.Why, r.Hint = "stopped", pe.Message, pe.Hint
+			return
+		}
+		r.Action, r.Why = "failed", err.Error()
+		if errors.As(err, &pe) {
+			r.Hint = pe.Hint
+		}
+		return
+	}
+	r.Action, r.Why = "restored", why
+	if mm, merr := LoadManifest(m.ID); merr == nil {
+		if fb := MemoryFallbackReason(mm); fb != "" {
+			r.Why = why + " (memory could not be restored: " + fb + ")"
+		}
+	}
 }
 
 // again says why a session's agent starts again: restore after a host
@@ -201,14 +210,14 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
 	m.Guest = nil
 	m.DebugUntil = nil
-	maxRun := m.Limits.MaxRunSeconds
-	m.Limits = resolveSessionLimits(m.Limits.MemoryAsked, m.Limits.CPUsAsked, m.Limits.DiskMax, m.Agent.Kind, isWalled(m))
-	m.Limits.MaxRunSeconds = maxRun
+	m.Limits = resolveStartAgainLimits(m)
 	// To the nanosecond: the holder compares it with the last start, which
 	// can be in the same second. The other label goes: after a restore
 	// that failed to start the agent, a resume must not look like one.
 	delete(m.Labels, restoredLabel)
 	delete(m.Labels, resumedLabel)
+	delete(m.Labels, MemoryRestoredLabel)
+	delete(m.Labels, MemoryFallbackLabel)
 	m.Labels = withLabel(m.Labels, a.label, now.Format(time.RFC3339Nano))
 	m.Status = Status{State: StateStarting, Since: now, Reason: a.reason + ": " + why}
 	admitted := false
@@ -248,6 +257,9 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 		if mm.Run.Unit == "" && m.Run.Unit != "" {
 			mm.Run.Unit = m.Run.Unit
 			_ = mm.Save()
+		}
+		if WasMemoryRestored(mm) {
+			why = "restored from memory snapshot"
 		}
 	}
 	if m.SandboxOf == "" && usesSupervisor(m) {

@@ -158,6 +158,14 @@ func SessionDisk(id string) string { return filepath.Join(SessionDir(id), "disk.
 // one microvm session (isolation spec 21.2).
 func CheckpointsDir(id string) string { return filepath.Join(SessionDir(id), "checkpoints") }
 
+// MemorySnapshotDir holds a paused microvm's VMM memory and device snapshot
+// files on the host (decision 0067, DX 17).
+func MemorySnapshotDir(id string) string { return filepath.Join(SessionDir(id), "memory") }
+
+// MemorySnapshotMeta is the trusted JSON metadata sidecar describing the
+// snapshot stored in MemorySnapshotDir(id).
+func MemorySnapshotMeta(id string) string { return filepath.Join(SessionDir(id), "memory.json") }
+
 // VsockSocket is the host-side Unix socket that bridges virtio-vsock for one
 // microvm session. Kept under RuntimeDir() so it fits the Unix socket path limit.
 func VsockSocket(id string) string { return filepath.Join(RuntimeDir(), "v", id+".vsock") }

@@ -41,7 +41,12 @@ func Stop(a api.StopArgs) (*StopResult, error) {
 		return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
 	}
 	if usesSupervisor(m) {
-		return stopSandbox(id, m)
+		return stopSandbox(id, m, a.KeepMemory)
+	}
+	if a.KeepMemory {
+		return nil, UserError("keep_memory_wall",
+			"keeping memory on stop needs a microvm sandbox, and "+m.Name+" runs without a wall",
+			"Run "+brand.Name+" stop without --keep-memory, or start the session with --wall microvm.")
 	}
 	running := alive(id)
 	if !running && m.Status.State == StateStopped {
