@@ -431,13 +431,16 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 		if derr != nil {
 			return fmt.Errorf("decode gateway response: %w", derr)
 		}
-		scanned, _, minted := g.mint.ScanAndMintResponse(state.route.upstreamHost, data)
+		scanned, _, minted, merr := g.mint.ScanAndMintResponse(state.route.upstreamHost, data)
+		if merr != nil {
+			return fmt.Errorf("scan gateway response: %w", merr)
+		}
 		resp.Body = io.NopCloser(bytes.NewReader(scanned))
 		resp.ContentLength = int64(len(scanned))
 		resp.Header.Del("Content-Encoding")
 		resp.Header.Set("Content-Length", strconv.Itoa(len(scanned)))
 		if len(minted) > 0 {
-			g.redactor.Merge(g.mint.RedactMap())
+			g.redactor.Merge(g.mint.RedactMapFor(minted))
 			g.emitAudit(AuditEvent{
 				Kind: "net", Host: state.route.upstreamHost, Port: state.route.upstreamPort,
 				Mode: string(ModeGateway), Method: state.method, Path: state.redactedPath,

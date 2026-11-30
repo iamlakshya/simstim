@@ -360,14 +360,17 @@ func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 		if err != nil {
 			return fmt.Errorf("decode bound host response: %w", err)
 		}
-		scanned, _, minted := s.Mint.ScanAndMintResponse(state.host, data)
+		scanned, _, minted, merr := s.Mint.ScanAndMintResponse(state.host, data)
+		if merr != nil {
+			return fmt.Errorf("scan bound host response: %w", merr)
+		}
 		resp.Body = io.NopCloser(bytes.NewReader(scanned))
 		resp.ContentLength = int64(len(scanned))
 		resp.Header.Del("Content-Encoding")
 		resp.Header.Set("Content-Length", strconv.Itoa(len(scanned)))
 		if len(minted) > 0 {
 			mintedCount = len(minted)
-			s.Redactor.Merge(s.Mint.RedactMap())
+			s.Redactor.Merge(s.Mint.RedactMapFor(minted))
 			ids := make([]string, 0, len(minted))
 			for _, m := range minted {
 				ids = append(ids, m.PatternID)

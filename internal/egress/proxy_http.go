@@ -424,7 +424,10 @@ func (s *Server) scanMintHTTPResponse(meta httpAuditMeta, resp *http.Response, c
 		})
 		return 0, textResponse(ctx.Req, http.StatusBadGateway, derr.Error()+"\n")
 	}
-	scanned, _, minted := s.Mint.ScanAndMintResponse(meta.host, data)
+	scanned, _, minted, merr := s.Mint.ScanAndMintResponse(meta.host, data)
+	if merr != nil {
+		return 0, textResponse(ctx.Req, http.StatusBadGateway, merr.Error()+"\n")
+	}
 	resp.Body = io.NopCloser(bytes.NewReader(scanned))
 	resp.ContentLength = int64(len(scanned))
 	resp.Header.Del("Content-Encoding")
@@ -432,7 +435,7 @@ func (s *Server) scanMintHTTPResponse(meta httpAuditMeta, resp *http.Response, c
 	if len(minted) == 0 {
 		return 0, nil
 	}
-	s.Redactor.Merge(s.Mint.RedactMap())
+	s.Redactor.Merge(s.Mint.RedactMapFor(minted))
 	s.emitAudit(AuditEvent{
 		Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
 		Method: meta.method, Path: meta.path, Status: resp.StatusCode,

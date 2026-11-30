@@ -1,7 +1,6 @@
 package egress
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -19,10 +18,25 @@ import (
 // isolation spec 7.3).
 var ErrSecretMisuse = errors.New("secret misuse")
 
-// sentinelPrefix marks opaque in-memory sentinels generated for bound and
-// minted credentials. It intentionally never matches any pattern in
-// secrets-patterns.toml so repeated scans are idempotent.
-const sentinelPrefix = "snt_"
+// ErrMintCapacityExceeded signals that a bound-host response would exceed the
+// registry's per-host or session-wide cap on retained minted credentials.
+var ErrMintCapacityExceeded = errors.New("minted credential capacity exceeded")
+
+const (
+	// sentinelPrefix marks opaque in-memory sentinels generated for bound and
+	// minted credentials. It intentionally never matches any pattern in
+	// secrets-patterns.toml so repeated scans are idempotent.
+	sentinelPrefix = "snt_"
+
+	defaultMaxMintedPerHost = 256
+	defaultMaxMintedTotal   = 1024
+	defaultMaxMintedBytes   = 1 << 20 // 1 MiB of retained minted secret bytes
+)
+
+type mintValueKey struct {
+	host string
+	sum  [32]byte
+}
 
 // MintedSecret records one credential-shaped string found in an upstream
 // response from a bound host and replaced with an in-memory sentinel. It never
@@ -46,12 +60,19 @@ type hostSecretEntry struct {
 // credentials in memory only (decision 0032, spec 7.3). Values are wiped with
 // zeros when Close is called.
 type MintRegistry struct {
-	mu          sync.RWMutex
-	patterns    []compiledSecretPattern
-	bySentinel  map[string]*hostSecretEntry
-	byHost      map[string][]*hostSecretEntry
-	boundHosts  map[string]struct{}
-	boundHeader map[string]map[string]struct{} // host -> canonical pinned credential header names
+	mu            sync.RWMutex
+	patterns      []compiledSecretPattern
+	bySentinel    map[string]*hostSecretEntry
+	byHostHash    map[mintValueKey][]*hostSecretEntry
+	knownByLen    []*hostSecretEntry // sorted descending by len(value)
+	boundHosts    map[string]struct{}
+	boundHeader   map[string]map[string]struct{} // host -> canonical pinned credential header names
+	mintedPerHost map[string]int
+	mintedTotal   int
+	mintedBytes   int
+	maxPerHost    int
+	maxTotal      int
+	maxBytes      int
 }
 
 // NewMintRegistry constructs a MintRegistry loaded with the embedded gitleaks
@@ -62,11 +83,15 @@ func NewMintRegistry() (*MintRegistry, error) {
 		return nil, err
 	}
 	return &MintRegistry{
-		patterns:    pats,
-		bySentinel:  map[string]*hostSecretEntry{},
-		byHost:      map[string][]*hostSecretEntry{},
-		boundHosts:  map[string]struct{}{},
-		boundHeader: map[string]map[string]struct{}{},
+		patterns:      pats,
+		bySentinel:    map[string]*hostSecretEntry{},
+		byHostHash:    map[mintValueKey][]*hostSecretEntry{},
+		boundHosts:    map[string]struct{}{},
+		boundHeader:   map[string]map[string]struct{}{},
+		mintedPerHost: map[string]int{},
+		maxPerHost:    defaultMaxMintedPerHost,
+		maxTotal:      defaultMaxMintedTotal,
+		maxBytes:      defaultMaxMintedBytes,
 	}, nil
 }
 
@@ -128,8 +153,9 @@ func (m *MintRegistry) RegisterBoundHostSentinel(hosts []string, name, header, f
 	}
 	m.bySentinel[sentinel] = entry
 	for _, h := range normHosts {
-		m.byHost[h] = append(m.byHost[h], entry)
+		m.addHostHashLocked(h, entry)
 	}
+	m.rebuildKnownLocked()
 	return sentinel, nil
 }
 
@@ -196,19 +222,42 @@ func (m *MintRegistry) RedactMap() map[string]string {
 	slices.Sort(keys)
 	out := make(map[string]string, len(keys)*2)
 	for _, snt := range keys {
-		e := m.bySentinel[snt]
-		label := e.name
-		if label == "" {
-			label = "MINTED"
-		}
-		sum := sha256.Sum256([]byte(snt))
-		tag := hex.EncodeToString(sum[:6])
-		if len(e.value) > 0 {
-			out[label+"_"+tag] = string(e.value)
-		}
-		out[label+"_SNT_"+tag] = snt
+		addRedactEntry(out, snt, m.bySentinel[snt])
 	}
 	return out
+}
+
+// RedactMapFor returns secret name -> raw value pairs for only the supplied
+// newly minted sentinels so callers can update Redactor incrementally.
+func (m *MintRegistry) RedactMapFor(minted []MintedSecret) map[string]string {
+	if m == nil || len(minted) == 0 {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]string, len(minted)*2)
+	for _, ms := range minted {
+		if e := m.bySentinel[ms.Sentinel]; e != nil {
+			addRedactEntry(out, ms.Sentinel, e)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func addRedactEntry(out map[string]string, snt string, e *hostSecretEntry) {
+	label := e.name
+	if label == "" {
+		label = "MINTED"
+	}
+	sum := sha256.Sum256([]byte(snt))
+	tag := hex.EncodeToString(sum[:6])
+	if len(e.value) > 0 {
+		out[label+"_"+tag] = string(e.value)
+	}
+	out[label+"_SNT_"+tag] = snt
 }
 
 // SwapRequestCredentials enforces sentinel tripwires and identity pinning on r,
@@ -314,102 +363,6 @@ func (m *MintRegistry) checkAndSwapHeaderValueLocked(host, canonHeader, val stri
 	return out, secretName, nil
 }
 
-// ScanAndMintResponse inspects an upstream response body from a bound host,
-// replacing echoes of known bound secrets with their sentinels and replacing
-// any newly observed credential-shaped strings (from rules/secrets-patterns.toml)
-// with fresh opaque sentinels registered in memory for rawHost (spec 7.3).
-func (m *MintRegistry) ScanAndMintResponse(rawHost string, body []byte) (out []byte, echoes int, minted []MintedSecret) {
-	if m == nil || len(body) == 0 {
-		return body, 0, nil
-	}
-	host, err := normalizeHost(rawHost)
-	if err != nil {
-		return body, 0, nil
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.boundHosts[host]; !ok {
-		return body, 0, nil
-	}
-
-	cur := body
-	changed := false
-
-	// 1. Replace echoes of known secret values (longest first) with their sentinels.
-	known := make([]*hostSecretEntry, 0, len(m.bySentinel))
-	for _, e := range m.bySentinel {
-		if len(e.value) > 0 {
-			known = append(known, e)
-		}
-	}
-	slices.SortFunc(known, func(a, b *hostSecretEntry) int {
-		return len(b.value) - len(a.value)
-	})
-	for _, e := range known {
-		if bytes.Contains(cur, e.value) {
-			cur = bytes.ReplaceAll(cur, e.value, []byte(e.sentinel))
-			echoes++
-			changed = true
-		}
-	}
-
-	// 2. Scan for newly minted credential-shaped strings using gitleaks patterns.
-	for _, pat := range m.patterns {
-		locs := pat.re.FindAllIndex(cur, -1)
-		if len(locs) == 0 {
-			continue
-		}
-		var buf bytes.Buffer
-		last := 0
-		for _, loc := range locs {
-			buf.Write(cur[last:loc[0]])
-			matched := cur[loc[0]:loc[1]]
-			if bytes.HasPrefix(matched, []byte(sentinelPrefix)) {
-				buf.Write(matched)
-				last = loc[1]
-				continue
-			}
-			snt, isNew := m.registerMintedLocked(host, pat.id, matched)
-			buf.WriteString(snt)
-			if isNew {
-				minted = append(minted, MintedSecret{PatternID: pat.id, Sentinel: snt})
-			}
-			changed = true
-			last = loc[1]
-		}
-		buf.Write(cur[last:])
-		cur = buf.Bytes()
-	}
-
-	if !changed {
-		return body, 0, nil
-	}
-	return cur, echoes, minted
-}
-
-func (m *MintRegistry) registerMintedLocked(host, patternID string, rawVal []byte) (sentinel string, isNew bool) {
-	// Reuse existing sentinel if this exact value was already registered for host.
-	for _, e := range m.byHost[host] {
-		if bytes.Equal(e.value, rawVal) {
-			return e.sentinel, false
-		}
-	}
-	snt := newOpaqueSentinel()
-	valCopy := make([]byte, len(rawVal))
-	copy(valCopy, rawVal)
-	entry := &hostSecretEntry{
-		name:     "minted:" + patternID,
-		sentinel: snt,
-		hosts:    map[string]struct{}{host: {}},
-		value:    valCopy,
-		minted:   true,
-	}
-	m.bySentinel[snt] = entry
-	m.byHost[host] = append(m.byHost[host], entry)
-	return snt, true
-}
-
 // Sentinels returns a map from secret or minted-pattern name to opaque
 // sentinel token currently registered in memory. Real secret values are never
 // returned (isolation spec 21.3 step 5).
@@ -451,9 +404,13 @@ func (m *MintRegistry) Close() {
 		clear(e.value)
 		delete(m.bySentinel, k)
 	}
-	clear(m.byHost)
+	clear(m.byHostHash)
+	m.knownByLen = nil
 	clear(m.boundHosts)
 	clear(m.boundHeader)
+	clear(m.mintedPerHost)
+	m.mintedTotal = 0
+	m.mintedBytes = 0
 }
 
 func isCredentialHeader(canonHeader, boundHeader string) bool {
