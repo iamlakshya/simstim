@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-
-	"github.com/iamlakshya/simstim/internal/api"
 )
 
 type flowKind uint8
@@ -324,81 +322,4 @@ func (w *flowHijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	}
 	w.flow.addCloser(conn)
 	return conn, rw, nil
-}
-
-// ReloadGen returns the monotonic reload generation of the active snapshot.
-func (e *Engine) ReloadGen() uint64 {
-	return e.snap.Load().reloadGen
-}
-
-// AllowsHoldForUnknown reports whether dec is an unknown-destination decision
-// that may open or retain a held request (unknown="ask", or unknown="classify"
-// with classifier.unsure="ask").
-func (e *Engine) AllowsHoldForUnknown(dec Decision) bool {
-	if dec.Rule == "unknown:ask" {
-		return true
-	}
-	if dec.Rule == "unknown:classify" {
-		return e.ClassifierConfig().Unsure == api.ClassifierUnsureAsk
-	}
-	return false
-}
-
-// AllowIfGen installs a session allow rule only if Engine has not reloaded
-// since gen, still has unknown="classify", and does not deny or lock target.
-func (e *Engine) AllowIfGen(target string, gen uint64) (*policySnapshot, bool, error) {
-	r, err := parseRule(target, false)
-	if err != nil {
-		return nil, false, err
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	cur := e.snap.Load()
-	if e.reloadGen != gen || cur.unknown != UnknownClassify {
-		return nil, false, nil
-	}
-	if locked, pat := matchesAnyLock(cur.locks, r); locked {
-		return nil, false, fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
-	}
-	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
-		return nil, false, fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
-	}
-	if denied, _ := matchesAnyLock(cur.denies, r); denied {
-		return nil, false, nil
-	}
-	next := *cur
-	next.grants = append(append([]rule(nil), cur.grants...), r)
-	e.snap.Store(&next)
-	return &next, true, nil
-}
-
-// AllowOnceIfGen installs a one-shot allow rule only if Engine has not reloaded
-// since gen, still has unknown="classify", and does not deny or lock target.
-func (e *Engine) AllowOnceIfGen(target string, count int, gen uint64) (bool, error) {
-	if count <= 0 {
-		count = 1
-	}
-	r, err := parseRule(target, false)
-	if err != nil {
-		return false, err
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	cur := e.snap.Load()
-	if e.reloadGen != gen || cur.unknown != UnknownClassify {
-		return false, nil
-	}
-	if locked, pat := matchesAnyLock(cur.locks, r); locked {
-		return false, fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
-	}
-	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
-		return false, fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
-	}
-	if denied, _ := matchesAnyLock(cur.denies, r); denied {
-		return false, nil
-	}
-	e.onceSeq++
-	id := fmt.Sprintf("once-%d", e.onceSeq)
-	e.onceRules = append(e.onceRules, onceRule{id: id, rule: r, remaining: count})
-	return true, nil
 }
