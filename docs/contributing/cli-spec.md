@@ -59,7 +59,7 @@ The root holds only the words in this table. `TestTopLevel` in `internal/cli` wa
 | Secrets | `secret` | DX 10 ([0067](decisions/0067-close-the-dx-gaps.md)) |
 | Images | `image` | P3 |
 | Agents | `agents` | today |
-| Setup and help | `setup`, `doctor`, `debug`, `config`, `api`, `demo`, `upgrade`, `version`, `completion`, `help`, `ssh-config`, `ssh-proxy` | today, C10, P2.15, API 4, DX 16 ([0067](decisions/0067-close-the-dx-gaps.md)) |
+| Setup and help | `setup`, `doctor`, `debug`, `config`, `api`, `mcp`, `demo`, `upgrade`, `version`, `completion`, `help`, `ssh-config`, `ssh-proxy` | today, C10, P2.15, API 4, API 13 ([0070](decisions/0070-mcp-stdio-server.md)), DX 16 ([0067](decisions/0067-close-the-dx-gaps.md)) |
 
 `run [flags] <agent> [<argument>…]` ([0061](decisions/0061-one-command-local-feel-sessions.md), [0063](decisions/0063-run-is-a-session-verb.md)) starts or re-attaches to the session of the current laptop folder. Its own flags go before the agent's name (`--host <host>`, `--new`, `--wall <level>`, `--sync`), and every word after the name passes to the agent unchanged. A flag before the name that `run` does not own fails with exit code 2. It picks the host through `client.ResolveHost` as every new session does ([isolation spec 14.10.1](isolation-spec.md#14101-which-host-new-uses) and [18.2](isolation-spec.md#182-picking-a-host-h19)): `--host` (including `-`), `SIMSTIM_DEFAULT_HOST`, `default` in `hosts.toml` (`host default`), the only saved non-shared host, or on macOS with no hosts yet an offer to run `host add --local`. It keeps one session per `(laptop folder, agent, host)`, forwards listening TCP ports to the same `127.0.0.1` ports while attached, and exits with the agent's exit code. No agent is a command at the top level.
 

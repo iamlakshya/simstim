@@ -11,7 +11,7 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | --- | --- | --- | --- | --- | --- |
 | [`error`](#error) | `v1` | `stable` | `object` | `any failing command --json (stderr)` | One JSON error line printed on stderr when a command fails with `--json`. |
 | [`warning`](#warning) | `v1` | `stable` | `object` | `any command --json (stderr)` | One JSON warning or deprecation note line printed on stderr with `--json`. |
-| [`session`](#session) | `v1` | `stable` | `object` | `show`, `new --detach`, `resume --detach`, `stop`, `shell --detach`, `wait`, `send`, `agents login` | One session object with its host, immutable host/id address and active fields. |
+| [`session`](#session) | `v1` | `stable` | `object` | `show`, `new --detach`, `resume --detach`, `stop`, `shell --detach`, `wait`, `send`, `agents login`, `mcp (sessions_show, sessions_start, sessions_send, sessions_stop)` | One session object with its host, immutable host/id address and active fields. |
 | [`host_sessions`](#host_sessions) | `v1` | `stable` | `array` | `ls` | One host's session list entry in the array returned by ls `--json`. |
 | [`count_error`](#count_error) | `v1` | `stable` | `array` | `new --count` | One failed session item in the array returned by new `--count` `--json`. |
 | [`place_dry_run`](#place_dry_run) | `v1` | `stable` | `object` | `new auto --dry-run` | Ranked and rejected pool hosts evaluated by new auto `--dry-run` `--json`. |
@@ -69,7 +69,7 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`agent_install`](#agent_install) | `v1` | `stable` | `object` | `agents install` | Existing agent check or started detached installer session returned by agents install `--json`. |
 | [`keymap`](#keymap) | `v1` | `stable` | `array` | `config keymap` | One launcher command and its effective key bindings. |
 | [`config_path`](#config_path) | `v1` | `stable` | `object` | `config path` | Configuration directory and paths to config.toml and hosts.toml. |
-| [`config_check`](#config_check) | `v1` | `stable` | `object` | `config check` | Validation report for config.toml and hosts.toml with per-finding locations. |
+| [`config_check`](#config_check) | `v1` | `stable` | `object` | `config check`, `mcp (config_check)` | Validation report for config.toml and hosts.toml with per-finding locations. |
 | [`version`](#version) | `v1` | `stable` | `object` | `version` | Client version, bridge protocol version and embedded helper version. |
 | [`upgrade`](#upgrade) | `v1` | `stable` | `object` | `upgrade` | Client release upgrade outcome and saved-host helper status returned by upgrade `--json`. |
 | [`schema_list`](#schema_list) | `v1` | `stable` | `object` | `api schema` | Index of all registered machine-readable output and exec-contract schemas. |
@@ -78,10 +78,10 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`api_discover`](#api_discover) | `v1` | `experimental` | `object` | `api --stdio (api.discover)` | Capabilities, methods and schema versions advertised by the experimental stdio JSON-RPC API. |
 | [`api_progress`](#api_progress) | `v1` | `experimental` | `stream` | `api --stdio (api.progress)` | Progress step notification emitted during a long-running stdio JSON-RPC call. |
 | [`api_event`](#api_event) | `v1` | `experimental` | `stream` | `api --stdio (events.event)` | Live session or sandbox event notification emitted for an active events.watch subscription. |
-| [`api_hosts`](#api_hosts) | `v1` | `experimental` | `object` | `api --stdio (hosts.list)` | Saved hosts returned by the experimental hosts.list JSON-RPC method. |
-| [`api_sessions`](#api_sessions) | `v1` | `experimental` | `object` | `api --stdio (sessions.list)` | Per-host session lists returned by the experimental sessions.list JSON-RPC method. |
-| [`api_session_peek`](#api_session_peek) | `v1` | `experimental` | `object` | `api --stdio (sessions.peek)` | Plain-text screen snapshot returned by the experimental sessions.peek JSON-RPC method, marked untrusted. |
-| [`api_events_watch`](#api_events_watch) | `v1` | `experimental` | `object` | `api --stdio (events.watch)` | Snapshot events or live subscription identifier returned by the experimental events.watch JSON-RPC method. |
+| [`api_hosts`](#api_hosts) | `v1` | `experimental` | `object` | `api --stdio (hosts.list)`, `mcp (hosts_list)` | Saved hosts returned by the experimental hosts.list JSON-RPC method and MCP hosts_list tool. |
+| [`api_sessions`](#api_sessions) | `v1` | `experimental` | `object` | `api --stdio (sessions.list)`, `mcp (sessions_list)` | Per-host session lists returned by the experimental sessions.list JSON-RPC method and MCP sessions_list tool. |
+| [`api_session_peek`](#api_session_peek) | `v1` | `experimental` | `object` | `api --stdio (sessions.peek)`, `mcp (sessions_peek)` | Plain-text screen snapshot returned by the experimental sessions.peek JSON-RPC method and MCP sessions_peek tool, marked untrusted. |
+| [`api_events_watch`](#api_events_watch) | `v1` | `experimental` | `object` | `api --stdio (events.watch)`, `mcp (events_list)` | Snapshot events or live subscription identifier returned by the experimental events.watch JSON-RPC method and MCP events_list tool. |
 | [`api_events_unwatch`](#api_events_unwatch) | `v1` | `experimental` | `object` | `api --stdio (events.unwatch)` | Cancellation status returned by the experimental events.unwatch JSON-RPC method. |
 
 ## `error`
@@ -121,7 +121,7 @@ One session object with its host, immutable host/id address and active fields.
 - **Schema ID:** `https://simstim.dev/schemas/v1/session.schema.json`
 - **Version:** `v1` (`stable`)
 - **Top-level shape:** `object`
-- **Commands:** `show`, `new --detach`, `resume --detach`, `stop`, `shell --detach`, `wait`, `send`, `agents login`
+- **Commands:** `show`, `new --detach`, `resume --detach`, `stop`, `shell --detach`, `wait`, `send`, `agents login`, `mcp (sessions_show, sessions_start, sessions_send, sessions_stop)`
 - **Inspect:** `simstim api schema session`
 
 | Property | Type | Required | Description |
@@ -1524,7 +1524,7 @@ Validation report for config.toml and hosts.toml with per-finding locations.
 - **Schema ID:** `https://simstim.dev/schemas/v1/config_check.schema.json`
 - **Version:** `v1` (`stable`)
 - **Top-level shape:** `object`
-- **Commands:** `config check`
+- **Commands:** `config check`, `mcp (config_check)`
 - **Inspect:** `simstim api schema config_check`
 
 | Property | Type | Required | Description |
@@ -1710,12 +1710,12 @@ Live session or sandbox event notification emitted for an active events.watch su
 
 ## `api_hosts`
 
-Saved hosts returned by the experimental hosts.list JSON-RPC method.
+Saved hosts returned by the experimental hosts.list JSON-RPC method and MCP hosts_list tool.
 
 - **Schema ID:** `https://simstim.dev/schemas/v1/api_hosts.schema.json`
 - **Version:** `v1` (`experimental`)
 - **Top-level shape:** `object`
-- **Commands:** `api --stdio (hosts.list)`
+- **Commands:** `api --stdio (hosts.list)`, `mcp (hosts_list)`
 - **Inspect:** `simstim api schema api_hosts`
 
 | Property | Type | Required | Description |
@@ -1725,12 +1725,12 @@ Saved hosts returned by the experimental hosts.list JSON-RPC method.
 
 ## `api_sessions`
 
-Per-host session lists returned by the experimental sessions.list JSON-RPC method.
+Per-host session lists returned by the experimental sessions.list JSON-RPC method and MCP sessions_list tool.
 
 - **Schema ID:** `https://simstim.dev/schemas/v1/api_sessions.schema.json`
 - **Version:** `v1` (`experimental`)
 - **Top-level shape:** `object`
-- **Commands:** `api --stdio (sessions.list)`
+- **Commands:** `api --stdio (sessions.list)`, `mcp (sessions_list)`
 - **Inspect:** `simstim api schema api_sessions`
 
 | Property | Type | Required | Description |
@@ -1740,12 +1740,12 @@ Per-host session lists returned by the experimental sessions.list JSON-RPC metho
 
 ## `api_session_peek`
 
-Plain-text screen snapshot returned by the experimental sessions.peek JSON-RPC method, marked untrusted.
+Plain-text screen snapshot returned by the experimental sessions.peek JSON-RPC method and MCP sessions_peek tool, marked untrusted.
 
 - **Schema ID:** `https://simstim.dev/schemas/v1/api_session_peek.schema.json`
 - **Version:** `v1` (`experimental`)
 - **Top-level shape:** `object`
-- **Commands:** `api --stdio (sessions.peek)`
+- **Commands:** `api --stdio (sessions.peek)`, `mcp (sessions_peek)`
 - **Inspect:** `simstim api schema api_session_peek`
 
 | Property | Type | Required | Description |
@@ -1762,12 +1762,12 @@ Plain-text screen snapshot returned by the experimental sessions.peek JSON-RPC m
 
 ## `api_events_watch`
 
-Snapshot events or live subscription identifier returned by the experimental events.watch JSON-RPC method.
+Snapshot events or live subscription identifier returned by the experimental events.watch JSON-RPC method and MCP events_list tool.
 
 - **Schema ID:** `https://simstim.dev/schemas/v1/api_events_watch.schema.json`
 - **Version:** `v1` (`experimental`)
 - **Top-level shape:** `object`
-- **Commands:** `api --stdio (events.watch)`
+- **Commands:** `api --stdio (events.watch)`, `mcp (events_list)`
 - **Inspect:** `simstim api schema api_events_watch`
 
 | Property | Type | Required | Description |

@@ -30,6 +30,6 @@ New here? [Install the client](how-to/install.md), then follow [getting started]
 | Copy files over SFTP, open an editor or pull commits as a bundle | [Copy files](how-to/copy-files.md) · [Editors over SSH](how-to/editors.md) · [Pull](how-to/pull.md) |
 | Pull and pin microVM OCI images | [Manage session images](how-to/images.md) |
 | Forward ports, paste images or set up host alerts | [Ports](how-to/ports.md) · [Paste images](how-to/image-paste.md) · [Get alerts](how-to/alerts.md) |
-| Check configuration, turn on Tab completion, script or extend with hooks and plugins | [Shell completion](how-to/shell-completion.md) · [Use in scripts](how-to/scripting.md) · [Use the stdio JSON-RPC API](how-to/stdio-api.md) · [Use the Go SDK](how-to/go-sdk.md) · [Laptop hooks and plugins](how-to/hooks-and-plugins.md) · [Use with coding agents](how-to/use-with-agents.md) |
+| Check configuration, turn on Tab completion, script or extend with hooks and plugins | [Shell completion](how-to/shell-completion.md) · [Use in scripts](how-to/scripting.md) · [Use the stdio JSON-RPC API](how-to/stdio-api.md) · [Use the Go SDK](how-to/go-sdk.md) · [Use the MCP server](how-to/mcp.md) · [Laptop hooks and plugins](how-to/hooks-and-plugins.md) · [Use with coding agents](how-to/use-with-agents.md) |
 
 How the project is built, its decisions and the research behind them are in the [contributor guide](contributing/README.md), with the [changelog](../CHANGELOG.md), the [roadmap](roadmap.md) and [plan progress](contributing/progress.md).

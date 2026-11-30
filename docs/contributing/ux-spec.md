@@ -642,6 +642,7 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim image rm <digest> <host> [flags]` | Remove an image that no session uses. [Reference](../reference/cli/image_rm.md) |
 | `simstim image save <host>/<session> <ref> [flags]` | Save a running microvm's system changes as an image on its host. [Reference](../reference/cli/image_save.md) |
 | `simstim ls [<host>] [flags]` | List sessions on every host, or on one. [Reference](../reference/cli/ls.md) |
+| `simstim mcp [flags]` | Serve the experimental MCP server over stdio. [Reference](../reference/cli/mcp.md) |
 | `simstim new [<host>\|-] [-- <command>…] [flags]` | Start a session on a host, and attach to it. [Reference](../reference/cli/new.md) |
 | `simstim open [<host>/<session>\|-] [flags]` | Open a session in VS Code, Cursor or Zed. [Reference](../reference/cli/open.md) |
 | `simstim policy [flags]` | Read and change sandbox policy at any layer. [Reference](../reference/cli/policy.md) |

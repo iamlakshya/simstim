@@ -57,6 +57,7 @@ Setup and help:
   debug       Record why a session goes wrong: debug files, profiles and traces
   config      Show and check the configuration
   api         Inspect schemas or serve the experimental stdio JSON-RPC API
+  mcp         Serve the experimental MCP server over stdio
   ssh-config  Set up SSH for editors, scp, sftp and rsync into sessions
   demo        Try the launcher with sample data (nothing connects anywhere)
   upgrade     Upgrade the client from a verified release and check hosts

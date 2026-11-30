@@ -33,7 +33,7 @@ var helpGroups = []HelpGroup{
 	{ID: "hosts", Title: "Hosts", Commands: []string{"host"}},
 	{ID: "agents", Title: "Agents", Commands: []string{"agents"}},
 	{ID: "images", Title: "Images", Commands: []string{"image"}},
-	{ID: "setup", Title: "Setup and help", Commands: []string{"setup", "doctor", "debug", "config", "api", "ssh-config", "demo", "upgrade", "version", "completion", "help"}},
+	{ID: "setup", Title: "Setup and help", Commands: []string{"setup", "doctor", "debug", "config", "api", "mcp", "ssh-config", "demo", "upgrade", "version", "completion", "help"}},
 }
 
 // HelpGroups returns the root help's groups, for the reference docs.

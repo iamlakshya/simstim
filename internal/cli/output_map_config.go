@@ -205,29 +205,7 @@ func mapKeymapEntries(in []keymap.Entry) []schema.KeymapEntry {
 }
 
 func mapConfigReport(rep configReport) schema.ConfigCheckResult {
-	files := make([]schema.ConfigFile, len(rep.Files))
-	for i, f := range rep.Files {
-		files[i] = schema.ConfigFile{Path: f.Path, Exists: f.Exists}
-	}
-	findings := make([]schema.ConfigFinding, len(rep.Findings))
-	for i, f := range rep.Findings {
-		findings[i] = schema.ConfigFinding{
-			Path:        f.Path,
-			Line:        f.Line,
-			Column:      f.Column,
-			Severity:    f.Severity,
-			Code:        f.Code,
-			Message:     f.Message,
-			Suggestions: slices.Clone(f.Suggestions),
-		}
-	}
-	return schema.ConfigCheckResult{
-		V:        schema.Version,
-		OK:       rep.OK,
-		Files:    files,
-		Findings: findings,
-		Layers:   nonNilStrings(rep.Layers),
-	}
+	return rep.ToSchema()
 }
 
 func imageMadeOn(rec api.ImageRecord, hostName string) string {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/keymap"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // CheckConfigRequest configures a CheckConfig run.
@@ -49,6 +51,38 @@ type ConfigFinding struct {
 	Code        string   `json:"code"`
 	Message     string   `json:"message"`
 	Suggestions []string `json:"suggestions,omitempty"`
+}
+
+// ToSchema projects r into the public schema.ConfigCheckResult contract shared
+// by the CLI and MCP adapters.
+func (r ConfigReport) ToSchema() schema.ConfigCheckResult {
+	files := make([]schema.ConfigFile, len(r.Files))
+	for i, f := range r.Files {
+		files[i] = schema.ConfigFile{Path: f.Path, Exists: f.Exists}
+	}
+	findings := make([]schema.ConfigFinding, len(r.Findings))
+	for i, f := range r.Findings {
+		findings[i] = schema.ConfigFinding{
+			Path:        f.Path,
+			Line:        f.Line,
+			Column:      f.Column,
+			Severity:    f.Severity,
+			Code:        f.Code,
+			Message:     f.Message,
+			Suggestions: slices.Clone(f.Suggestions),
+		}
+	}
+	layers := slices.Clone(r.Layers)
+	if layers == nil {
+		layers = []string{}
+	}
+	return schema.ConfigCheckResult{
+		V:        schema.Version,
+		OK:       r.OK,
+		Files:    files,
+		Findings: findings,
+		Layers:   layers,
+	}
 }
 
 type hostsCheckDoc struct {

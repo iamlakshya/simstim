@@ -266,6 +266,7 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"config", "keymap"},
 		[]string{"config", "path"},
 		[]string{"api"},
+		[]string{"mcp"},
 		[]string{"ssh-config"},
 		[]string{"demo"},
 		[]string{"upgrade"},

@@ -140,6 +140,7 @@ simstim attach my-vps/auth-fix      # go back to a session
 | [`config path`](config_path.md) | Print where the configuration lives |
 | [`api`](api.md) | Inspect schemas or serve the experimental stdio JSON-RPC API |
 | [`api schema`](api_schema.md) | Print JSON Schemas for machine-readable command output |
+| [`mcp`](mcp.md) | Serve the experimental MCP server over stdio |
 | [`ssh-config`](ssh-config.md) | Set up SSH for editors, scp, sftp and rsync into sessions |
 | [`demo`](demo.md) | Try the launcher with sample data (nothing connects anywhere) |
 | [`upgrade`](upgrade.md) | Upgrade the client from a verified release and check hosts |
