@@ -46,7 +46,22 @@ func TestValidID(t *testing.T) {
 		{"codex", "session_" + uuid4, false},
 		// Without a form, no ID passes.
 		{"opencode", uuid4, false},
+		{"droid", uuid4, false},
 		{"shell", uuid4, false},
+		// Kimi Code takes session_<uuidv4> and refuses bare UUIDs and flags.
+		{"kimi", "session_" + uuid4, true},
+		{"kimi", uuid4, false},
+		{"kimi", "session_" + uuid7, false},
+		{"kimi", "--yolo", false},
+		// Copilot, Kiro, pi and Vibe accept UUIDs and refuse flags.
+		{"copilot", uuid4, true},
+		{"copilot", "--yolo", false},
+		{"kiro", uuid4, true},
+		{"kiro", "--trust-all-tools", false},
+		{"pi", uuid7, true},
+		{"pi", "--continue", false},
+		{"vibe", uuid4, true},
+		{"vibe", "--yolo", false},
 	} {
 		a, ok := Find(c.kind)
 		if !ok {
@@ -286,6 +301,126 @@ func TestConversationMirrorAndSlug(t *testing.T) {
 		}
 		if len(a.Continue) == 0 {
 			t.Errorf("%s: Conversations requires a Continue command", a.Kind)
+		}
+	}
+}
+
+func TestFirstClassLoginFilesAndCodexStateDirs(t *testing.T) {
+	claude, ok := Find("claude")
+	if !ok {
+		t.Fatal("claude agent missing")
+	}
+	wantClaudeLogin := []string{"~/.claude/.credentials.json", "~/.config/anthropic/"}
+	if !slices.Equal(claude.Setup.LoginFiles, wantClaudeLogin) {
+		t.Errorf("claude.Setup.LoginFiles = %q, want %q", claude.Setup.LoginFiles, wantClaudeLogin)
+	}
+
+	codex, ok := Find("codex")
+	if !ok {
+		t.Fatal("codex agent missing")
+	}
+	wantCodexState := []string{".codex/sessions", ".codex/archived_sessions"}
+	if !slices.Equal(codex.StateDirs, wantCodexState) {
+		t.Errorf("codex.StateDirs = %q, want %q", codex.StateDirs, wantCodexState)
+	}
+	if slices.Contains(codex.StateDirs, ".codex/state_5.sqlite") {
+		t.Error("codex.StateDirs must not include .codex/state_5.sqlite")
+	}
+}
+
+func TestMoreBestEffortAgentRows(t *testing.T) {
+	const uuid4 = "3f2b8c1e-9d4a-4e6b-8f7c-1a2b3c4d5e6f"
+
+	copilot, ok := Find("copilot")
+	if !ok || copilot.Support != BestEffort {
+		t.Fatalf("copilot = %+v (ok=%v)", copilot, ok)
+	}
+	if got := Expand(copilot.Resume, map[string]string{"agent_session_id": uuid4}); !slices.Equal(got, []string{"copilot", "--resume=" + uuid4}) {
+		t.Errorf("copilot resume = %q", got)
+	}
+	wantCopilotEgress := []string{
+		"github.com/login/", "api.github.com/user", "api.github.com/copilot_internal/",
+		"*.githubcopilot.com", "copilot-proxy.githubusercontent.com",
+	}
+	if !slices.Equal(copilot.Egress, wantCopilotEgress) {
+		t.Errorf("copilot.Egress = %q, want %q", copilot.Egress, wantCopilotEgress)
+	}
+	if len(copilot.Secrets) != 0 {
+		t.Errorf("copilot.Secrets = %+v, want empty while header is unverified", copilot.Secrets)
+	}
+
+	kiro, ok := Find("kiro")
+	if !ok || kiro.Support != BestEffort || !slices.Equal(kiro.Binaries, []string{"kiro-cli"}) {
+		t.Fatalf("kiro = %+v (ok=%v)", kiro, ok)
+	}
+	if !slices.Equal(kiro.Setup.LoginStatus, []string{"kiro-cli", "whoami"}) {
+		t.Errorf("kiro.Setup.LoginStatus = %q", kiro.Setup.LoginStatus)
+	}
+	if len(kiro.Setup.LoginEnv) != 0 {
+		t.Errorf("kiro.Setup.LoginEnv = %q, want empty (KIRO_API_KEY is non-TUI only)", kiro.Setup.LoginEnv)
+	}
+	if len(kiro.Egress) != 11 || !slices.Contains(kiro.Egress, "runtime.eu-central-1.kiro.dev") {
+		t.Errorf("kiro.Egress = %q, want 11 regional hosts", kiro.Egress)
+	}
+
+	droid, ok := Find("droid")
+	if !ok || droid.Support != BestEffort {
+		t.Fatalf("droid = %+v (ok=%v)", droid, ok)
+	}
+	if droid.Setup.Login != "droid" {
+		t.Errorf("droid.Setup.Login = %q, want %q", droid.Setup.Login, "droid")
+	}
+	if droid.IDPattern != "" {
+		t.Errorf("droid.IDPattern = %q, want empty while unverified", droid.IDPattern)
+	}
+	if !slices.Equal(droid.Continue, []string{"droid", "--resume", "--last"}) {
+		t.Errorf("droid.Continue = %q", droid.Continue)
+	}
+
+	pi, ok := Find("pi")
+	if !ok || pi.Support != BestEffort {
+		t.Fatalf("pi = %+v (ok=%v)", pi, ok)
+	}
+	if len(pi.DangerFlags) != 0 || len(pi.Egress) != 0 {
+		t.Errorf("pi DangerFlags=%q Egress=%q, want both empty", pi.DangerFlags, pi.Egress)
+	}
+	if !slices.Contains(pi.Setup.LoginFiles, "~/.pi/agent/auth.json") {
+		t.Errorf("pi.Setup.LoginFiles = %q", pi.Setup.LoginFiles)
+	}
+
+	kimi, ok := Find("kimi")
+	if !ok || kimi.Support != BestEffort {
+		t.Fatalf("kimi = %+v (ok=%v)", kimi, ok)
+	}
+	if b, ok := FindSecretBinding(kimi, "KIMI_API_KEY"); !ok {
+		t.Fatal("kimi missing KIMI_API_KEY secret binding")
+	} else if h, v := b.FormatHeader("k"); h != "Authorization" || v != "Bearer k" || !slices.Equal(b.Hosts, []string{"api.kimi.com", "api.moonshot.ai"}) {
+		t.Errorf("kimi secret binding = %+v", b)
+	}
+
+	vibe, ok := Find("vibe")
+	if !ok || vibe.Support != BestEffort {
+		t.Fatalf("vibe = %+v (ok=%v)", vibe, ok)
+	}
+	if vibe.Setup.Login != "vibe --setup" || !slices.Contains(vibe.Setup.LoginFiles, "~/.vibe/.env") {
+		t.Errorf("vibe.Setup = %+v", vibe.Setup)
+	}
+	if !slices.Equal(vibe.CAEnv, []string{"SSL_CERT_FILE", "SSL_CERT_DIR"}) {
+		t.Errorf("vibe.CAEnv = %q", vibe.CAEnv)
+	}
+	if b, ok := FindSecretBinding(vibe, "MISTRAL_API_KEY"); !ok {
+		t.Fatal("vibe missing MISTRAL_API_KEY secret binding")
+	} else if h, v := b.FormatHeader("m"); h != "Authorization" || v != "Bearer m" {
+		t.Errorf("vibe secret binding = %+v", b)
+	}
+
+	for _, kind := range []string{"copilot", "kiro", "droid", "pi", "kimi", "vibe"} {
+		a, _ := Find(kind)
+		if a.Setup == nil || a.Setup.Install == "" || a.Setup.Source == "" || a.Setup.Login == "" {
+			t.Errorf("%s: Setup must declare Install, Source and Login", kind)
+		}
+		if len(a.Resume) == 0 || len(a.Continue) == 0 {
+			t.Errorf("%s: must declare Resume and Continue", kind)
 		}
 	}
 }

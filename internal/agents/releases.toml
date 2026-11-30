@@ -136,3 +136,63 @@ url = "https://github.com/aaif-goose/goose/releases/download/v1.61.1/goose-aarch
 sha256 = "fdfe76b53d8aae72753328fe83fef6431b7b1e5847f18e796c989758f7883355"
 size = 50674677
 archive_member = "./goose"
+
+[[agent]]
+kind = "copilot"
+version = "1.0.117"
+format = "tar.gz"
+binary = "copilot"
+watch = "github"
+repo = "github/copilot-cli"
+ref = "v1.0.117"
+commit = "6bf6e8df26da5409e0b4dd779528900770e86edc"
+tag = "v{version}"
+
+[agent.platforms."linux/amd64"]
+url = "https://github.com/github/copilot-cli/releases/download/v1.0.117/copilot-linux-x64.tar.gz"
+sha256 = "d12052d8cb42c0ee4345fb625d3d65dfc6e19f65277e2a4827ee10723adce8aa"
+size = 165249950
+archive_member = "copilot"
+
+[agent.platforms."linux/arm64"]
+url = "https://github.com/github/copilot-cli/releases/download/v1.0.117/copilot-linux-arm64.tar.gz"
+sha256 = "24591c89a6a155f26e97bd081ea20f55c12e8a423eaad01386e7c49a80990846"
+size = 159513434
+archive_member = "copilot"
+
+[[agent]]
+kind = "droid"
+version = "1.23.0"
+format = "binary"
+binary = "droid"
+watch = "npm"
+package = "droid"
+
+[agent.platforms."linux/amd64"]
+url = "https://downloads.factory.ai/factory-cli/releases/1.23.0/linux/x64-baseline/droid"
+sha256 = "c26c382017f81a8d2f8670bcd416bb0d4ae3ec38d5b5eb94673af89a57d99067"
+size = 351402160
+
+[agent.platforms."linux/arm64"]
+url = "https://downloads.factory.ai/factory-cli/releases/1.23.0/linux/arm64/droid"
+sha256 = "41d8ce14e6e81eb72917c4d4bc1e2e23162ef04944eb59f3d3fa7ee136186281"
+size = 343264248
+
+[[agent]]
+kind = "kimi"
+version = "2.8.1"
+format = "binary"
+binary = "kimi"
+watch = "npm"
+package = "@moonshot-ai/kimi-code"
+upstream_url = "https://code.kimi.com/kimi-code/latest"
+
+[agent.platforms."linux/amd64"]
+url = "https://code.kimi.com/kimi-code/binaries/2.8.1/kimi-code-linux-x64"
+sha256 = "88a9a7788fa4a6d6959b253de118446ec55ce9f106093a318a61bd369d242ad4"
+size = 194186432
+
+[agent.platforms."linux/arm64"]
+url = "https://code.kimi.com/kimi-code/binaries/2.8.1/kimi-code-linux-arm64"
+sha256 = "7a467c3d7c765eda2d3277f7d156ca801fe35c0d44ea07b1f7d0e6f576145f16"
+size = 191892608

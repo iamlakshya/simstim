@@ -24,6 +24,12 @@ Any terminal program runs in a session (`simstim new <host> -- <command>`). The 
 | Cursor CLI | `cursor` | best-effort | `agent`, `cursor-agent` | `agent` | `agent --resume {agent_session_id}` | `agent --continue` | output | — |
 | Aider | `aider` | best-effort | `aider` | `aider` | `aider --restore-chat-history` | `aider --restore-chat-history` | output | — |
 | Goose | `goose` | best-effort | `goose` | `goose session` | `goose session -r` | `goose session -r` | output | — |
+| GitHub Copilot CLI | `copilot` | best-effort | `copilot` | `copilot` | `copilot --resume={agent_session_id}` | `copilot --continue` | output | — |
+| Kiro CLI | `kiro` | best-effort | `kiro-cli` | `kiro-cli chat` | `kiro-cli chat --resume-id {agent_session_id}` | `kiro-cli chat --resume` | output | — |
+| Factory Droid | `droid` | best-effort | `droid` | `droid` | `droid --resume {agent_session_id}` | `droid --fork {agent_session_id}` | output | — |
+| pi | `pi` | best-effort | `pi` | `pi` | `pi --session {agent_session_id}` | `pi --fork {agent_session_id}` | output | — |
+| Kimi Code | `kimi` | best-effort | `kimi` | `kimi` | `kimi --session {agent_session_id}` | `kimi fork {agent_session_id}` | output | — |
+| Mistral Vibe | `vibe` | best-effort | `vibe` | `vibe` | `vibe --resume {agent_session_id}` | `vibe --continue` | output | — |
 | Shell | `shell` | supported | `$SHELL` | `$SHELL -l` | `$SHELL -l` | `$SHELL -l` | output | — |
 
 **Inline mode** is how an agent draws in the terminal's normal screen, so your terminal keeps its scrollback. `new --inline`, or `agents.inline` in [the configuration](config.md), starts agents that have one this way; see [keep your scrollback](../how-to/scrollback.md).
@@ -41,6 +47,14 @@ A restore or a resume also refuses a command that turns the agent's own approval
 | --- | --- | --- | --- |
 | Claude Code | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` | `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode!=default\|manual\|plan`, `--allowedTools=...`, `--allowed-tools=...`, `--add-dir=...`, `--plugin-dir=*`, `--plugin-url=*`, `--settings!={}` | `bypassPermissions`, `defaultMode!=default\|manual\|plan`, `permissionMode!=default\|manual\|plan`, `permissions.allow`, `additionalDirectories`, `PermissionRequest`, `PreToolUse`, `autoAllowBashIfSandboxed!=false`, `sandbox.enabled!=false` |
 | Codex | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` | `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--dangerously-bypass-hook-trust`, `--approve-for-me`, `--not-so-yolo`, `--profile=*`, `-p=*`, `-a=never`, `--ask-for-approval=never`, `--add-dir=*`, `--search`, `--enable=web_search\|web_search_request` | `danger-full-access`, `approval_policy`, `sandbox_mode`, `approvals_reviewer`, `default_permissions`, `permissions=*`, `permissions.`, `profile=*`, `sandbox_workspace_write`, `web_search!=disabled\|cached\|false`, `web_search_request!=false`, `hooks.state` |
+| GitHub Copilot CLI | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` | `--allow-all`, `--yolo`, `--allow-all-tools`, `--allow-all-paths`, `--allow-all-urls`, `--autopilot`, `--allow-tool=...`, `--allow-url=...`, `--add-dir=*` | — |
+| Kiro CLI | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` | `--trust-all-tools`, `-a`, `--trust-tools=*`, `--trust-workspace` | — |
+| Factory Droid | — | `--skip-permissions-unsafe`, `--auto=*`, `--settings=*` | `autonomyLevel` |
+| pi | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` | — | — |
+| Kimi Code | `^session_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | `--auto`, `--yolo`, `-y`, `--yes`, `--auto-approve`, `--add-dir=*` | — |
+| Mistral Vibe | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` | `--auto-approve`, `--yolo`, `--trust`, `--smart-approve`, `--agent=auto-approve`, `--approval-policy!=ask`, `--add-dir=*` | `auto-approve` |
+
+`pi` runs every tool without asking, so it has no approval flags and the sandbox wall is its only fence.
 
 ## Pinned releases for walled sessions
 
@@ -54,6 +68,9 @@ Walled sessions (`process`, `gvisor` and `microvm`) never run agent binaries fro
 | Gemini CLI | `0.71.1` | `npm` | `linux/amd64`, `linux/arm64` |
 | Amp | `0.0.1795881634-gdb9f00` | `tar.gz` | `linux/amd64`, `linux/arm64` |
 | Goose | `1.61.1` | `tar.gz` | `linux/amd64`, `linux/arm64` |
+| GitHub Copilot CLI | `1.0.117` | `tar.gz` | `linux/amd64`, `linux/arm64` |
+| Factory Droid | `1.23.0` | `binary` | `linux/amd64`, `linux/arm64` |
+| Kimi Code | `2.8.1` | `binary` | `linux/amd64`, `linux/arm64` |
 
 ## Install and log in
 
@@ -61,7 +78,7 @@ Walled sessions (`process`, `gvisor` and `microvm`) never run agent binaries fro
 
 | Agent | Install command | Log in with | Logged in when |
 | --- | --- | --- | --- |
-| Claude Code | [`curl -fsSL https://claude.ai/install.sh \| bash`](https://code.claude.com/docs/en/setup) | `claude auth login` | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN` is set; or `claude auth status` exits 0; or `~/.claude/.credentials.json` exists |
+| Claude Code | [`curl -fsSL https://claude.ai/install.sh \| bash`](https://code.claude.com/docs/en/setup) | `claude auth login` | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN` is set; or `claude auth status` exits 0; or `~/.claude/.credentials.json` or `~/.config/anthropic/` exists |
 | Codex | [`curl -fsSL https://chatgpt.com/codex/install.sh \| sh`](https://github.com/openai/codex#readme) | `codex login --device-auth` | `codex login status` exits 0; or `~/.codex/auth.json` exists |
 | opencode | [`curl -fsSL https://opencode.ai/install \| bash`](https://opencode.ai/docs/) | `opencode auth login` | `~/.local/share/opencode/auth.json` exists |
 | Antigravity CLI | [`curl -fsSL https://antigravity.google/cli/install.sh \| bash`](https://www.antigravity.google/docs/getting-started?tab=cli) | `agy` | unknown |
@@ -70,5 +87,11 @@ Walled sessions (`process`, `gvisor` and `microvm`) never run agent binaries fro
 | Cursor CLI | [`curl https://cursor.com/install -fsS \| bash`](https://cursor.com/docs/cli/installation) | `agent login` | `CURSOR_API_KEY` is set |
 | Aider | [`curl -LsSf https://aider.chat/install.sh \| sh`](https://aider.chat/docs/install.html) | — | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set |
 | Goose | [`curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh \| bash`](https://goose-docs.ai/docs/getting-started/installation) | `goose configure` | unknown |
+| GitHub Copilot CLI | [`curl -fsSL https://gh.io/copilot-install \| bash`](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli) | `copilot login` | `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` is set; or `~/.copilot/config.json` exists |
+| Kiro CLI | [`curl -fsSL https://cli.kiro.dev/install \| bash`](https://kiro.dev/docs/cli/) | `kiro-cli login --use-device-flow` | `kiro-cli whoami` exits 0 |
+| Factory Droid | [`curl -fsSL https://app.factory.ai/cli \| sh`](https://docs.factory.com/droid-cli/quickstart) | `droid` | `FACTORY_API_KEY` is set |
+| pi | [`curl -fsSL https://pi.dev/install.sh \| sh`](https://github.com/earendil-works/pi/tree/v1.5.2/packages/coding-agent) | `pi` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` is set; or `~/.pi/agent/auth.json` exists |
+| Kimi Code | [`curl -fsSL https://code.kimi.com/kimi-code/install.sh \| bash`](https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started) | `kimi login` | `KIMI_API_KEY` is set; or `~/.kimi-code/credentials/kimi-code.json` exists |
+| Mistral Vibe | [`curl -LsSf https://mistral.ai/vibe/install.sh \| bash`](https://github.com/mistralai/mistral-vibe) | `vibe --setup` | `MISTRAL_API_KEY` is set; or `~/.vibe/.env` exists |
 
 To add an agent, add a row to the table and, if it has them, screen rules in `internal/agents/rules/`. See [the contributing guide](../../CONTRIBUTING.md).

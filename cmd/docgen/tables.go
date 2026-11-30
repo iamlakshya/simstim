@@ -120,6 +120,7 @@ func approvalsTable(b *strings.Builder) {
 		}
 		fmt.Fprintf(b, "| %s | %s | %s | %s |\n", a.Title, codeList([]string{a.IDPattern}), codeList(a.DangerFlags), codeList(a.DangerText))
 	}
+	b.WriteString("\n`pi` runs every tool without asking, so it has no approval flags and the sandbox wall is its only fence.\n")
 }
 
 // codeList writes items as code, separated by commas, or a dash for none.

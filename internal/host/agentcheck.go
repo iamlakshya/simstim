@@ -131,7 +131,7 @@ func loginState(s agents.Setup, bin string, env []string, home string) (string, 
 		}
 	}
 	for _, f := range s.LoginFiles {
-		if _, err := os.Stat(agents.HomePath(f, home)); err == nil {
+		if loginPathExists(f, home) {
 			return api.LoginYes, "found " + f
 		}
 	}
@@ -139,6 +139,17 @@ func loginState(s agents.Setup, bin string, env []string, home string) (string, 
 		return api.LoginNo, "no " + strings.Join(s.LoginFiles, " or ")
 	}
 	return api.LoginUnknown, "the agent has no status command or credentials file to read"
+}
+
+func loginPathExists(f, home string) bool {
+	st, err := os.Stat(agents.HomePath(f, home))
+	if err != nil {
+		return false
+	}
+	if strings.HasSuffix(f, "/") {
+		return st.IsDir()
+	}
+	return !st.IsDir()
 }
 
 // runStatus runs an agent's status command with the program at bin, and

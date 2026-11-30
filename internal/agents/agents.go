@@ -77,8 +77,11 @@ type Agent struct {
 	// and optional SRI integrity) for walled sessions (decision 0061, releases.toml).
 	Release *Release `json:"release,omitempty"`
 	// Egress lists the hosts the agent needs: its model API and its login.
-	// The locked preset allows these on port 443 and nothing else. Model API
-	// hosts listed in ModelGuard are served only through the model gateway.
+	// The locked preset allows these on port 443 and nothing else. An entry
+	// with a path, such as "api.github.com/copilot_internal/", makes the host
+	// intercepted and allows only that path: a trailing "/" allows every path
+	// below it, and a path without one allows that exact path only (spec 8.6).
+	// Model API hosts listed in ModelGuard are served only through the model gateway.
 	Egress []string `json:"egress,omitempty"`
 	// ProxyEnv are extra variables that make the agent use HTTPS_PROXY.
 	ProxyEnv map[string]string `json:"proxy_env,omitempty"`
@@ -229,11 +232,11 @@ var Table = []Agent{
 			Paths:   []string{"~/.local/bin/claude"},
 			// `claude auth login` and `claude auth status` (exit 0 when logged
 			// in, 1 when not): https://code.claude.com/docs/en/cli-reference.
-			// The credentials file and the variables:
-			// https://code.claude.com/docs/en/authentication.
+			// The credentials file, keyless Console profile folder (~/.config/anthropic/)
+			// and the variables: https://code.claude.com/docs/en/authentication.
 			Login:       "claude auth login",
 			LoginStatus: []string{"claude", "auth", "status"},
-			LoginFiles:  []string{"~/.claude/.credentials.json"},
+			LoginFiles:  []string{"~/.claude/.credentials.json", "~/.config/anthropic/"},
 			LoginEnv:    []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"},
 			TokenLogin: &TokenLogin{ //nolint:gosec // public token prefix metadata, not a credential
 				Command:     []string{"claude", "setup-token"},
@@ -304,17 +307,19 @@ var Table = []Agent{
 		Inline: Inline{Args: []string{"--no-alt-screen"}},
 		// "4-GB minimum (8-GB recommended)":
 		// https://github.com/openai/codex/blob/main/docs/install.md#system-requirements.
-		Memory:       4 * GB,
-		InstallDirs:  []string{".codex/packages"},
-		StateDirs:    []string{".codex/sessions"},
+		Memory:      4 * GB,
+		InstallDirs: []string{".codex/packages"},
+		// Verified against codex 0.172.0: resume by UUID and --last recover
+		// history from .codex/sessions alone without .codex/state_5.sqlite.
+		StateDirs:    []string{".codex/sessions", ".codex/archived_sessions"},
 		ProjectFiles: []string{"AGENTS.md", ".codex/**"},
 		Setup: &Setup{
 			// The installer puts codex in $CODEX_INSTALL_DIR, by default ~/.local/bin.
 			Install: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
 			Source:  "https://github.com/openai/codex#readme",
 			Paths:   []string{"~/.local/bin/codex"},
-			// Device-code login for hosts without a browser, and auth.json:
-			// https://developers.openai.com/codex/auth. `codex login status`
+			// Device-code login (beta) for hosts without a browser, and auth.json:
+			// https://learn.chatgpt.com/docs/auth. `codex login status`
 			// exits 0 when logged in and 1 when not (codex-rs/cli/src/login.rs).
 			Login:       "codex login --device-auth",
 			LoginStatus: []string{"codex", "login", "status"},
@@ -464,6 +469,12 @@ var Table = []Agent{
 			Login:   "goose configure",
 		},
 	},
+	copilotAgent,
+	kiroAgent,
+	droidAgent,
+	piAgent,
+	kimiAgent,
+	vibeAgent,
 	{
 		Kind: "shell", Title: "Shell", Binaries: []string{"$SHELL"},
 		Launch:    []string{"$SHELL", "-l"},

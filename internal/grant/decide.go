@@ -160,15 +160,10 @@ func compileAgentNetRules(agentKind string) []NetRule {
 	}
 	out := make([]NetRule, 0, len(a.Egress))
 	for _, entry := range a.Egress {
-		host := entry
-		if i := strings.IndexByte(host, '/'); i >= 0 {
-			host = host[:i]
-		}
-		nr, err := ParseNetRule(host, false)
+		nr, err := ParseNetRule(entry, false)
 		if err != nil {
 			continue
 		}
-		nr.Raw = entry
 		out = append(out, nr)
 	}
 	return out

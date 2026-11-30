@@ -281,3 +281,47 @@ func TestPurgeRefusesSandboxWithUnpulledCommits(t *testing.T) {
 		t.Errorf("RemovedSessions = %v, want %s", res.RemovedSessions, id)
 	}
 }
+
+func TestPurgeLoginFilesIgnoresDirectorySymlink(t *testing.T) {
+	h := hosttest.New(t)
+	h.Install("0.1.0-test", "")
+
+	targetDir := t.TempDir()
+	targetFile := filepath.Join(targetDir, "keep.txt")
+	if err := os.WriteFile(targetFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(h.Home, ".config", "anthropic")
+	if err := os.MkdirAll(filepath.Dir(linkPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetDir, linkPath); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	res, err := host.Purge(api.PurgeArgs{})
+	if err != nil {
+		t.Fatalf("host.Purge (symlink): %v", err)
+	}
+	if slices.Contains(res.LoginFiles, "~/.config/anthropic/") {
+		t.Fatalf("Purge reported symlinked directory in LoginFiles: %v", res.LoginFiles)
+	}
+	if got, err := os.ReadFile(targetFile); err != nil || string(got) != "keep" {
+		t.Fatalf("symlink target file = %q (err=%v), want keep", got, err)
+	}
+
+	// Replace symlink with a real directory -> Purge reports it.
+	if err := os.Remove(linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := host.Purge(api.PurgeArgs{})
+	if err != nil {
+		t.Fatalf("host.Purge (real dir): %v", err)
+	}
+	if !slices.Contains(res2.LoginFiles, "~/.config/anthropic/") {
+		t.Fatalf("Purge LoginFiles = %v, want ~/.config/anthropic/", res2.LoginFiles)
+	}
+}

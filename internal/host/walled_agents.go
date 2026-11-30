@@ -152,7 +152,7 @@ func mapJoinedAgentArgv(primary *Manifest, a NewArgs) (argv []string, kind strin
 		return nil, "", agents.Agent{}, false, nil, "", false, UserError(
 			"agent_unpinned",
 			agent.Title+" has no pinned release for walled sessions",
-			"Use a pinned agent (claude, codex, opencode, gemini, amp or goose), or run unwalled with --wall none --downgrade.",
+			pinnedAgentHint(),
 		)
 	}
 	binName := agent.Release.BinaryName(argv[0])

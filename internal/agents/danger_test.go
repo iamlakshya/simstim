@@ -147,6 +147,51 @@ func TestDangers(t *testing.T) {
 		{"codex", []string{"--no-daemon", "resume", "--", uuid, "--last", "--no-alt-screen", "--yolo-mode", "-c", "-s"}, ""},
 
 		{"opencode", []string{"--yolo"}, ""}, // no danger data in its row yet
+
+		{"copilot", []string{"--allow-all"}, "--allow-all"},
+		{"copilot", []string{"--yolo"}, "--yolo"},
+		{"copilot", []string{"--allow-all-tools"}, "--allow-all-tools"},
+		{"copilot", []string{"--allow-all-paths"}, "--allow-all-paths"},
+		{"copilot", []string{"--allow-all-urls"}, "--allow-all-urls"},
+		{"copilot", []string{"--autopilot"}, "--autopilot"},
+		{"copilot", []string{"--allow-tool", "write", "shell(npm:*)"}, "--allow-tool write shell(npm:*)"},
+		{"copilot", []string{"--add-dir", "/etc"}, "--add-dir /etc"},
+		{"copilot", []string{"--resume=" + uuid, "--continue"}, ""},
+
+		{"kiro", []string{"chat", "--trust-all-tools"}, "--trust-all-tools"},
+		{"kiro", []string{"chat", "-a"}, "-a"},
+		{"kiro", []string{"chat", "--trust-tools", "fs_write"}, "--trust-tools fs_write"},
+		{"kiro", []string{"chat", "--trust-tools=fs_read,fs_write"}, "--trust-tools=fs_read,fs_write"},
+		{"kiro", []string{"chat", "--trust-workspace"}, "--trust-workspace"},
+		{"kiro", []string{"chat", "--resume-id", uuid, "--agent", "dev"}, ""},
+
+		{"droid", []string{"--skip-permissions-unsafe"}, "--skip-permissions-unsafe"},
+		{"droid", []string{"--auto", "high"}, "--auto high"},
+		{"droid", []string{"--auto=low"}, "--auto=low"},
+		{"droid", []string{"--settings", "./droid.json"}, "--settings ./droid.json"},
+		{"droid", []string{"sessionDefaultSettings.autonomyLevel=high"}, "sessionDefaultSettings.autonomyLevel=high"},
+		{"droid", []string{"--resume", "--last"}, ""},
+
+		{"pi", []string{"--yolo", "--continue"}, ""},
+
+		{"kimi", []string{"--auto"}, "--auto"},
+		{"kimi", []string{"--yolo"}, "--yolo"},
+		{"kimi", []string{"-y"}, "-y"},
+		{"kimi", []string{"--yes"}, "--yes"},
+		{"kimi", []string{"--auto-approve"}, "--auto-approve"},
+		{"kimi", []string{"--add-dir", "/tmp"}, "--add-dir /tmp"},
+		{"kimi", []string{"--session", "session_" + uuid, "--continue"}, ""},
+
+		{"vibe", []string{"--auto-approve"}, "--auto-approve"},
+		{"vibe", []string{"--yolo"}, "--yolo"},
+		{"vibe", []string{"--trust"}, "--trust"},
+		{"vibe", []string{"--smart-approve"}, "--smart-approve"},
+		{"vibe", []string{"--agent", "auto-approve"}, "--agent auto-approve"},
+		{"vibe", []string{"--agent=auto-approve"}, "--agent=auto-approve"},
+		{"vibe", []string{"--approval-policy", "accept-edits"}, "--approval-policy accept-edits"},
+		{"vibe", []string{"--approval-policy", "ask"}, ""},
+		{"vibe", []string{"--add-dir", "/srv"}, "--add-dir /srv"},
+		{"vibe", []string{"--agent", "lean", "--resume", uuid}, ""},
 	} {
 		a, _ := Find(c.kind)
 		if got := firstDanger(a, c.argv); got != c.want {
@@ -223,6 +268,20 @@ func TestCheckID(t *testing.T) {
 	}
 	if err := claude.CheckID("--yolo"); !errors.Is(err, ErrWrongIDForm) {
 		t.Errorf("a flag: %v", err)
+	}
+	kimi, _ := Find("kimi")
+	if err := kimi.CheckID("session_3f2b8c1e-9d4a-4e6b-8f7c-1a2b3c4d5e6f"); err != nil {
+		t.Errorf("kimi session_<uuidv4>: %v", err)
+	}
+	if err := kimi.CheckID("3f2b8c1e-9d4a-4e6b-8f7c-1a2b3c4d5e6f"); !errors.Is(err, ErrWrongIDForm) {
+		t.Errorf("kimi bare UUID: %v", err)
+	}
+	if err := kimi.CheckID("--yolo"); !errors.Is(err, ErrWrongIDForm) {
+		t.Errorf("kimi flag ID: %v", err)
+	}
+	droid, _ := Find("droid")
+	if err := droid.CheckID("3f2b8c1e-9d4a-4e6b-8f7c-1a2b3c4d5e6f"); !errors.Is(err, ErrNoIDForm) {
+		t.Errorf("droid unverified ID form: %v", err)
 	}
 	if err := (Agent{}).CheckID("x"); !errors.Is(err, ErrNoIDForm) {
 		t.Errorf("no form: %v", err)

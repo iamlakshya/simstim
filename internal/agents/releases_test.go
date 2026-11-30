@@ -11,8 +11,9 @@ import (
 
 func TestPinnedReleasesAreValid(t *testing.T) {
 	// Decision 0061: first-class agents (claude, codex), plus opencode, gemini,
-	// amp and goose carry pinned, verified releases for linux/amd64 and arm64.
-	wantPinned := []string{"claude", "codex", "opencode", "gemini", "amp", "goose"}
+	// amp, goose, copilot, droid and kimi carry pinned, verified releases for
+	// linux/amd64 and arm64.
+	wantPinned := []string{"claude", "codex", "opencode", "gemini", "amp", "goose", "copilot", "droid", "kimi"}
 	for _, kind := range wantPinned {
 		a, ok := Find(kind)
 		if !ok {
@@ -50,8 +51,8 @@ func TestPinnedReleasesAreValid(t *testing.T) {
 	}
 
 	hexes := PinnedSHA256Hexes()
-	if len(hexes) < 11 {
-		t.Errorf("PinnedSHA256Hexes() = %d digests, want at least 11", len(hexes))
+	if len(hexes) < 17 {
+		t.Errorf("PinnedSHA256Hexes() = %d digests, want at least 17", len(hexes))
 	}
 }
 

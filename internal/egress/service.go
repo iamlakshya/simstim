@@ -380,11 +380,15 @@ func (e *Engine) CheckServiceRequest(host string, port int, method, canonPath st
 		return ServiceDecision{Allowed: true}
 	}
 
-	// Explicit scoped allow or grant rule matching method+path lifts service denies.
+	// Explicit scoped allow, grant, or agent egress rule matching method+path
+	// lifts static service denies consistently with DecideHTTP.
 	if _, lifted := matchScopedHTTPRule(s.allows, normHost, port, m, canonPath); lifted {
 		return ServiceDecision{Allowed: true}
 	}
 	if _, lifted := matchScopedHTTPRuleAt(s.grants, normHost, port, m, canonPath, e.now()); lifted {
+		return ServiceDecision{Allowed: true}
+	}
+	if _, lifted := matchScopedHTTPRule(s.agentRules, normHost, port, m, canonPath); lifted {
 		return ServiceDecision{Allowed: true}
 	}
 

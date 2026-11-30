@@ -269,6 +269,13 @@ func existingAgentLoginFiles() []string {
 				continue
 			}
 			full := agents.HomePath(f, home)
+			if strings.HasSuffix(f, "/") {
+				if st, err := os.Lstat(full); err == nil && st.Mode()&os.ModeSymlink == 0 && st.IsDir() {
+					seen[f] = true
+					out = append(out, f)
+				}
+				continue
+			}
 			if st, err := os.Stat(full); err == nil && !st.IsDir() {
 				seen[f] = true
 				out = append(out, f)

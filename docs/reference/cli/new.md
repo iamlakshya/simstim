@@ -35,7 +35,7 @@ simstim new my-vps --agent claude --detach --json
 
 | Flag | What it does |
 | --- | --- |
-| `-a`, `--agent <string>` | the agent: claude, codex, opencode, antigravity, gemini, amp, cursor, aider, goose or shell (default: `shell`) |
+| `-a`, `--agent <string>` | the agent: claude, codex, opencode, antigravity, gemini, amp, cursor, aider, goose, copilot, kiro, droid, pi, kimi, vibe or shell (default: `shell`) |
 | `--allow <strings>` | allow a network destination for this session (repeatable, or comma-separated) |
 | `--allow-wake` | with new auto, allow waking a stopped paid host without asking |
 | `--base <string>` | the commit or branch the worktree starts from (default: HEAD) |

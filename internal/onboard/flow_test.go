@@ -230,6 +230,15 @@ func TestHostAgentsWalledAndUnwalled(t *testing.T) {
 	codex, _ := agents.Find("codex")
 	gemini, _ := agents.Find("gemini")
 
+	var wantPinned int
+	for _, a := range agents.Table {
+		if a.Release != nil {
+			if _, ok := a.Release.AssetFor("linux", "amd64"); ok {
+				wantPinned++
+			}
+		}
+	}
+
 	// Walled floors report every pinned release from releases.toml as ready,
 	// cached or fetched on first use, with zero agents install Try hints.
 	for _, floor := range []string{api.LevelProcess, api.LevelGVisor, api.LevelMicroVM} {
@@ -241,8 +250,8 @@ func TestHostAgentsWalledAndUnwalled(t *testing.T) {
 		if !rep.Walled || rep.Floor != floor {
 			t.Fatalf("%s: report = Walled:%v Floor:%q", floor, rep.Walled, rep.Floor)
 		}
-		if len(rep.Lines) != 6 {
-			t.Fatalf("%s: got %d pinned lines, want 6: %+v", floor, len(rep.Lines), rep.Lines)
+		if len(rep.Lines) != wantPinned {
+			t.Fatalf("%s: got %d pinned lines, want %d: %+v", floor, len(rep.Lines), wantPinned, rep.Lines)
 		}
 		byKind := map[string]Line{}
 		for _, l := range rep.Lines {

@@ -144,6 +144,12 @@ amp	Amp
 cursor	Cursor CLI
 aider	Aider
 goose	Goose
+copilot	GitHub Copilot CLI
+kiro	Kiro CLI
+droid	Factory Droid
+pi	pi
+kimi	Kimi Code
+vibe	Mistral Vibe
 shell	Shell
 :4
 
@@ -157,6 +163,12 @@ amp	Amp
 cursor	Cursor CLI
 aider	Aider
 goose	Goose
+copilot	GitHub Copilot CLI
+kiro	Kiro CLI
+droid	Factory Droid
+pi	pi
+kimi	Kimi Code
+vibe	Mistral Vibe
 :4
 
 === agents install arg 1 host ===
@@ -174,6 +186,12 @@ gemini	Gemini CLI
 amp	Amp
 cursor	Cursor CLI
 goose	Goose
+copilot	GitHub Copilot CLI
+kiro	Kiro CLI
+droid	Factory Droid
+pi	pi
+kimi	Kimi Code
+vibe	Mistral Vibe
 :4
 
 === setup --agents empty ===
@@ -186,6 +204,12 @@ amp	Amp
 cursor	Cursor CLI
 aider	Aider
 goose	Goose
+copilot	GitHub Copilot CLI
+kiro	Kiro CLI
+droid	Factory Droid
+pi	pi
+kimi	Kimi Code
+vibe	Mistral Vibe
 none	Install no agents
 :6
 
@@ -198,6 +222,12 @@ claude,amp	Amp
 claude,cursor	Cursor CLI
 claude,aider	Aider
 claude,goose	Goose
+claude,copilot	GitHub Copilot CLI
+claude,kiro	Kiro CLI
+claude,droid	Factory Droid
+claude,pi	pi
+claude,kimi	Kimi Code
+claude,vibe	Mistral Vibe
 :6
 
 === host set keys ===

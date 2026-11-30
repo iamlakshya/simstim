@@ -129,7 +129,7 @@ func defaultEnsurePinnedAgent(ctx context.Context, ag agents.Agent, arch string)
 		return PinnedAgent{}, UserError(
 			"agent_unpinned",
 			ag.Title+" has no pinned release for walled sessions",
-			"Use a pinned agent (claude, codex, opencode, gemini, amp or goose), or run unwalled with --wall none --downgrade.",
+			pinnedAgentHint(),
 		)
 	}
 	asset, ok := ag.Release.AssetFor("linux", arch)
@@ -393,4 +393,21 @@ func firstBinary(ag agents.Agent) string {
 		}
 	}
 	return ""
+}
+
+func pinnedAgentHint() string {
+	var kinds []string
+	for _, a := range agents.Table {
+		if a.Release != nil {
+			kinds = append(kinds, a.Kind)
+		}
+	}
+	if len(kinds) == 0 {
+		return "Run unwalled with --wall none --downgrade."
+	}
+	list := kinds[0]
+	if len(kinds) > 1 {
+		list = strings.Join(kinds[:len(kinds)-1], ", ") + " or " + kinds[len(kinds)-1]
+	}
+	return "Use a pinned agent (" + list + "), or run unwalled with --wall none --downgrade."
 }

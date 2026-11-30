@@ -251,7 +251,7 @@ func AllowedAgentLoginFiles() []string {
 			continue
 		}
 		for _, f := range a.Setup.LoginFiles {
-			if strings.HasPrefix(f, "~/") && !seen[f] {
+			if rest, ok := strings.CutPrefix(f, "~/"); ok && strings.TrimSuffix(rest, "/") != "" && !seen[f] {
 				seen[f] = true
 				out = append(out, f)
 			}
@@ -294,7 +294,16 @@ func ProbeAgentLoginFiles(ctx context.Context, t Transport) ([]string, error) {
 	var b strings.Builder
 	for _, f := range all {
 		rel := strings.TrimPrefix(f, "~/")
-		fmt.Fprintf(&b, `[ -f "$HOME/"%s ] && printf '%%s\n' %s; `, SingleQuotePOSIX(rel), SingleQuotePOSIX(f))
+		if strings.HasSuffix(f, "/") {
+			rel = strings.TrimSuffix(rel, "/")
+			if rel == "" {
+				continue
+			}
+			q := SingleQuotePOSIX(rel)
+			fmt.Fprintf(&b, `[ ! -L "$HOME/"%s ] && [ -d "$HOME/"%s ] && printf '%%s\n' %s; `, q, q, SingleQuotePOSIX(f))
+		} else {
+			fmt.Fprintf(&b, `[ -f "$HOME/"%s ] && printf '%%s\n' %s; `, SingleQuotePOSIX(rel), SingleQuotePOSIX(f))
+		}
 	}
 	b.WriteString("true")
 	out, err := t.Run(ctx, b.String(), nil)
@@ -311,8 +320,8 @@ func ProbeAgentLoginFiles(ctx context.Context, t Transport) ([]string, error) {
 	return ValidateAgentLoginFiles(found)
 }
 
-// DeleteAgentLoginFiles removes the validated agent login files from the host
-// over t.
+// DeleteAgentLoginFiles removes the validated agent login files and allowlisted
+// credential folders (trailing "/") from the host over t.
 func DeleteAgentLoginFiles(ctx context.Context, t Transport, files []string) error {
 	valid, err := ValidateAgentLoginFiles(files)
 	if err != nil {
@@ -321,12 +330,27 @@ func DeleteAgentLoginFiles(ctx context.Context, t Transport, files []string) err
 	if len(valid) == 0 {
 		return nil
 	}
-	args := make([]string, 0, len(valid))
+	var fileArgs, dirArgs []string
 	for _, f := range valid {
 		rel := strings.TrimPrefix(f, "~/")
-		args = append(args, `"$HOME/"`+SingleQuotePOSIX(rel))
+		if strings.HasSuffix(f, "/") {
+			rel = strings.TrimSuffix(rel, "/")
+			if rel == "" {
+				continue
+			}
+			dirArgs = append(dirArgs, `"$HOME/"`+SingleQuotePOSIX(rel))
+		} else {
+			fileArgs = append(fileArgs, `"$HOME/"`+SingleQuotePOSIX(rel))
+		}
 	}
-	cmd := "rm -f -- " + strings.Join(args, " ")
+	var parts []string
+	if len(fileArgs) > 0 {
+		parts = append(parts, "rm -f -- "+strings.Join(fileArgs, " "))
+	}
+	if len(dirArgs) > 0 {
+		parts = append(parts, "rm -rf -- "+strings.Join(dirArgs, " "))
+	}
+	cmd := strings.Join(parts, " && ")
 	if _, err := t.Run(ctx, cmd, nil); err != nil {
 		return fmt.Errorf("delete agent login files: %w", err)
 	}

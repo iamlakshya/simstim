@@ -106,12 +106,12 @@ Docs at [v26.13.0](https://github.com/nodejs/node/blob/v26.13.0/doc/api/cli.md).
 ### 1.6 Still UNVERIFIED
 
 - Claude Code: whether `--settings` can set `disableBypassPermissionsMode`.
-- Codex: whether a resume by UUID needs `state_5.sqlite`. Whether the TUI reads `auth.json` without `-c cli_auth_credentials_store="file"` when no keyring exists.
-- Copilot CLI: the header, any token exchange host, WebSocket use, its runtime, a status command.
-- Kiro CLI: the header for `KIRO_API_KEY`, CA settings, WebSocket use, its runtime, a first-party page for its store.
-- Droid: the credential file, the session ID format, the header, its runtime, and whether `--skip-permissions-unsafe` works in the TUI.
-- pi and Kimi Code: CA settings in their own docs.
-- Mistral Vibe: the session ID format, the header and WebSocket use.
+- Codex: verified on 29 November 2026 against Codex 0.172.0 (`codex --no-daemon exec resume <uuid>` and `resume --last` against a local mock server) that resume works from `.codex/sessions` alone without `state_5.sqlite`. Still UNVERIFIED: whether the TUI reads `auth.json` without `-c cli_auth_credentials_store="file"` when no keyring exists.
+- Copilot CLI: verified on 29 November 2026 against 1.0.117 (`copilot-linux-x64.tar.gz`) that it ships as a standalone ELF binary, with `--resume=<id>`, `--continue`, `--session-id=<uuid>`, `--autopilot`, `--allow-tool`, `--allow-url`, `--add-dir`, and no status command. Still UNVERIFIED: the header, any token exchange host, and WebSocket use.
+- Kiro CLI: verified on 29 November 2026 against 3.7.1 (`kirocli-x86_64-linux-musl.tar.gz`) that it ships as a static-PIE ELF binary, `kiro-cli whoami` exits 1 (`Not logged in`) when logged out, and `kiro-cli chat` has `-a`/`--trust-all-tools`, `--trust-tools`, and `--trust-workspace`. Still UNVERIFIED: `kiro-cli whoami` exit 0 when logged in (needs an interactive account), the header for `KIRO_API_KEY`, CA settings, WebSocket use, and a first-party page for its store.
+- Droid: verified on 29 November 2026 against 1.23.0 (`x64-baseline/droid`) that it ships as a standalone ELF binary, with `--resume --last`, `--fork <sessionId>`, `--auto <level>`, and `--settings <path>` in the TUI, while `--skip-permissions-unsafe` appears only in `droid exec --help`. Still UNVERIFIED: the credential file, the session ID format, and the header.
+- pi and Kimi Code: verified on 29 November 2026 against pi 1.7.0 (`--fork`, `pi auth login <provider>`) and Kimi Code 2.8.1 (standalone ELF binary, `kimi fork <sessionId>`, `--add-dir`). Still UNVERIFIED: CA settings in their own docs.
+- Mistral Vibe: verified on 29 November 2026 from source at tag `v3.1.5` that session IDs are lowercase 36-char UUID-shaped hex strings (`harness/runtimes/python/python/mistralai_vibe_local_harness/vibe/_session_id.py`) and `MISTRAL_API_KEY` goes in `Authorization: Bearer <key>` (`vibe/core/platform_auth/_api_key.py`), plus `--approval-policy`, `--smart-approve`, and `--add-dir` (`vibe/cli-rust/src/cli.rs`). Still UNVERIFIED: WebSocket use.
 
 ## 2. Model APIs
 

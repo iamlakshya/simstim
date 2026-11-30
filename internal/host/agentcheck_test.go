@@ -48,6 +48,15 @@ func TestCheckAgentLogin(t *testing.T) {
 	if c := checkAgent(old, env, home); c.Login != api.LoginNo {
 		t.Fatalf("old agent without a credentials file: %+v", c)
 	}
+	// A trailing-slash LoginFiles entry matches a directory (such as ~/.config/anthropic/).
+	old.Setup.LoginFiles = []string{"~/.config/anthropic/"}
+	if c := checkAgent(old, env, home); c.Login != api.LoginNo {
+		t.Fatalf("missing login directory: %+v", c)
+	}
+	_ = os.MkdirAll(filepath.Join(home, ".config", "anthropic"), 0o700)
+	if c := checkAgent(old, env, home); c.Login != api.LoginYes || c.LoginHow != "found ~/.config/anthropic/" {
+		t.Fatalf("present login directory: %+v", c)
+	}
 	// A variable that logs the agent in is enough.
 	old.Setup.LoginEnv = []string{"FAKE_KEY"}
 	if c := checkAgent(old, append(env, "FAKE_KEY=x"), home); c.Login != api.LoginYes || c.LoginHow != "FAKE_KEY is set in the login shell" {

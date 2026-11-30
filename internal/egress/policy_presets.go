@@ -65,11 +65,7 @@ func compileAgentEgress(kind string) ([]rule, error) {
 	}
 	out := make([]rule, 0, len(a.Egress))
 	for _, entry := range a.Egress {
-		host := entry
-		if i := strings.IndexByte(host, '/'); i >= 0 {
-			host = host[:i]
-		}
-		r, err := parseRule(host, false)
+		r, err := parseRule(entry, false)
 		if err != nil {
 			return nil, fmt.Errorf("egress: agent %q host %q: %w", kind, entry, err)
 		}
