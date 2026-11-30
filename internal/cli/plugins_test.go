@@ -11,13 +11,12 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
-func installTestPlugin(t *testing.T, dir, name, script string) string {
+func installTestPlugin(t *testing.T, dir, name, script string) {
 	t.Helper()
 	p := filepath.Join(dir, name)
 	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 		t.Fatalf("write plugin %s: %v", p, err)
 	}
-	return p
 }
 
 func TestPathPluginExecutionEnvPrecedenceAndExitCodes(t *testing.T) {

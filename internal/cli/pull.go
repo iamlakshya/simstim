@@ -59,6 +59,7 @@ func pullCmd() *cobra.Command {
 						return err
 					}
 				}
+				mode := pullModeName(wantGit, apply)
 				if asJSON {
 					var convRes *schema.PullConversationResult
 					if conversation {
@@ -73,19 +74,7 @@ func pullCmd() *cobra.Command {
 							return err
 						}
 					}
-					mode := "branch"
-					switch {
-					case !wantGit:
-						mode = "conversation"
-					case apply:
-						mode = "apply"
-					}
-					fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
-						Event:   client.LaptopHookPull,
-						Host:    h.Name,
-						Session: client.HookSession(*s),
-						Reason:  pullHookReason(mode, gitRes),
-					})
+					firePullLaptopHook(ctx, cmd, h.Name, *s, mode, gitRes)
 					return printJSONCmd(cmd, mapPullResult(h.Name, *s, mode, gitRes, convRes))
 				}
 				if err := offerPullConversation(ctx, cmd, h, conn, s, "", pullConversationOpts{
@@ -96,19 +85,7 @@ func pullCmd() *cobra.Command {
 				}); err != nil {
 					return err
 				}
-				mode := "branch"
-				switch {
-				case !wantGit:
-					mode = "conversation"
-				case apply:
-					mode = "apply"
-				}
-				fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
-					Event:   client.LaptopHookPull,
-					Host:    h.Name,
-					Session: client.HookSession(*s),
-					Reason:  pullHookReason(mode, gitRes),
-				})
+				firePullLaptopHook(ctx, cmd, h.Name, *s, mode, gitRes)
 				return nil
 			})
 		},
@@ -122,6 +99,26 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&conversation, "conversation", false, "bring the session's agent conversation back to this laptop without asking (conversation only unless combined with --into, --repo, --include-dirty or --apply)")
 	addJSON(cmd, &asJSON)
 	return cmd
+}
+
+func pullModeName(wantGit, apply bool) string {
+	switch {
+	case !wantGit:
+		return "conversation"
+	case apply:
+		return "apply"
+	default:
+		return "branch"
+	}
+}
+
+func firePullLaptopHook(ctx context.Context, cmd *cobra.Command, host string, s client.Session, mode string, gitRes *client.PullBundleResult) {
+	fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
+		Event:   client.LaptopHookPull,
+		Host:    host,
+		Session: client.HookSession(s),
+		Reason:  pullHookReason(mode, gitRes),
+	})
 }
 
 func pullHookReason(mode string, gitRes *client.PullBundleResult) string {

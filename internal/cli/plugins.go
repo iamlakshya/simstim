@@ -152,6 +152,7 @@ func tryRunPlugin(ctx context.Context, root *cobra.Command, args []string, ios *
 		extraEnv = append(extraEnv, diag.EnvFile+"="+flags.debugFile)
 	}
 
+	//nolint:gosec // PATH plugin dispatch intentionally executes the user-installed <brand>-<name> binary found on PATH.
 	cmd := exec.CommandContext(ctx, p.Path, pluginArgs...)
 	cmd.Stdin = ios.In
 	cmd.Stdout = ios.Out
@@ -171,7 +172,7 @@ func tryRunPlugin(ctx context.Context, root *cobra.Command, args []string, ios *
 		Hint: fmt.Sprintf("Check that %s is executable and has a valid interpreter line.", p.Path),
 		Code: "plugin_exec_failed",
 	}
-	code := finish(ios.ErrOut, uerr, nil, colourAskedIO(nil, args, ios), ctx.Err() != nil, false, nil)
+	code := finish(ios.ErrOut, uerr, nil, !flags.noColor && ios.ColorEnabled(), ctx.Err() != nil, false, nil)
 	return code, true
 }
 
@@ -201,13 +202,15 @@ func mergePluginEnv(base, extra []string) []string {
 }
 
 func writePluginHelp(w io.Writer, p client.Plugin) error {
-	_, err := fmt.Fprintf(w,
+	if _, err := fmt.Fprintf(w,
 		"Plugin: %s %s\nExecutable: %s\n\nUsage:\n  %s %s [args...]\n\nRun \"%s %s --help\" for plugin-specific options.\n(Plugins are executables on PATH; \"help\" does not execute them.)\n",
 		brand.Name, shown(p.Name), shown(p.Path),
 		brand.Name, shown(p.Name),
 		brand.Name, shown(p.Name),
-	)
-	return err
+	); err != nil {
+		return fmt.Errorf("write plugin help: %w", err)
+	}
+	return nil
 }
 
 func wrapHelpCmd(helpCmd *cobra.Command) {

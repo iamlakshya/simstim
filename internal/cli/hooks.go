@@ -81,10 +81,7 @@ func runCLILaptopHookEvent(ctx context.Context, settings client.Settings, ev sch
 }
 
 func fireCLILaptopHook(ctx context.Context, cmd *cobra.Command, settings *client.Settings, in client.HookInput) {
-	a := appFrom(cmd)
-	if a == nil && ctx != nil {
-		a = appFromContext(ctx)
-	}
+	a := appFromContext(ctx)
 	if a == nil {
 		return
 	}

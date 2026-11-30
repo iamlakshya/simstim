@@ -57,17 +57,7 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, _ O
 		if err != nil {
 			return nil, EnrichStartFailedError(req.Host.Name, err)
 		}
-		if !req.SkipRemember && s != nil {
-			e.store.RememberSession(req.Host.Name, *s)
-		}
-		if s != nil {
-			e.EmitLaptopEvent(ctx, settings, client.HookInput{
-				Event:   client.LaptopHookStart,
-				Host:    req.Host.Name,
-				Session: client.HookSession(*s),
-			})
-		}
-		return &OpenShellResult{Session: s, Created: true}, nil
+		return e.finishNewShellSession(ctx, req, settings, s), nil
 	}
 	if !req.New {
 		if lister, ok := req.Conn.(sessionLister); ok {
@@ -100,15 +90,19 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, _ O
 	if err != nil {
 		return nil, EnrichStartFailedError(req.Host.Name, err)
 	}
-	if !req.SkipRemember && s != nil {
-		e.store.RememberSession(req.Host.Name, *s)
-	}
+	return e.finishNewShellSession(ctx, req, settings, s), nil
+}
+
+func (e *Engine) finishNewShellSession(ctx context.Context, req OpenShellRequest, settings client.Settings, s *client.Session) *OpenShellResult {
 	if s != nil {
+		if !req.SkipRemember {
+			e.store.RememberSession(req.Host.Name, *s)
+		}
 		e.EmitLaptopEvent(ctx, settings, client.HookInput{
 			Event:   client.LaptopHookStart,
 			Host:    req.Host.Name,
 			Session: client.HookSession(*s),
 		})
 	}
-	return &OpenShellResult{Session: s, Created: true}, nil
+	return &OpenShellResult{Session: s, Created: true}
 }

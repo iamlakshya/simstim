@@ -354,7 +354,7 @@ func runOneLaptopHook(ctx context.Context, run string, payload []byte, env []str
 		// The hook exited cleanly but left a background child holding stdio.
 		return text, nil
 	case err != nil:
-		return text, err
+		return text, fmt.Errorf("run laptop hook: %w", err)
 	default:
 		return text, nil
 	}

@@ -93,7 +93,7 @@ func validateHooks(abbrev string, hooks []client.HookConfig, ins *client.TOMLIns
 		label := fmt.Sprintf("hooks[%d]", i)
 		if strings.TrimSpace(h.Run) == "" {
 			out = append(out, badValueFinding(abbrev, ins.HookPos(i, "run"),
-				fmt.Sprintf("%s needs run (a shell command to run on this laptop)", label), nil))
+				label+" needs run (a shell command to run on this laptop)", nil))
 		}
 		for _, ev := range h.Events {
 			if !client.KnownLaptopHookEvent(ev) {
