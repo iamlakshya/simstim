@@ -144,7 +144,7 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 		tr: newConnTrace(ctx)}
 	r := bufio.NewReaderSize(proc.Stdout(), 256<<10)
 	if err := c.w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "client"}); err != nil {
-		return nil, c.startError(err)
+		return nil, c.startError(ctx, err)
 	}
 	type res struct {
 		f   proto.Frame
@@ -158,7 +158,7 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 		return nil, ctx.Err()
 	case x := <-first:
 		if x.err != nil {
-			return nil, c.startError(x.err)
+			return nil, c.startError(ctx, x.err)
 		}
 		if x.f.Type != proto.THello {
 			c.kill()
@@ -191,54 +191,8 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 	return c, nil
 }
 
-func (c *Conn) startError(err error) error {
-	// Close stdin and give a process that already failed (such as the digest
-	// check) a moment to flush stderr before killing it.
-	_ = c.stdin.Close()
-	waitCh := make(chan error, 1)
-	go func() { waitCh <- c.proc.Wait() }()
-	timer := time.NewTimer(250 * time.Millisecond)
-	defer timer.Stop()
-	var waitErr error
-	select {
-	case waitErr = <-waitCh:
-	case <-timer.C:
-		c.kill()
-		waitErr = <-waitCh
-	}
-	raw := strings.TrimSpace(c.proc.Stderr())
-	if strings.Contains(raw, helperDigestMismatchMarker) {
-		return &UserError{
-			Msg:  fmt.Sprintf("the %s helper on %s does not match this client's digest", brand.Name, c.Host.Name),
-			Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name) + " (reinstalls the helper)",
-			Code: "digest_mismatch",
-			Kind: KindFailed,
-		}
-	}
-	if strings.Contains(raw, helperDigestNoToolMarker) {
-		return &UserError{
-			Msg:  fmt.Sprintf("cannot check the %s helper's SHA-256 on %s: neither sha256sum nor shasum is installed", brand.Name, c.Host.Name),
-			Hint: "Install coreutils (sha256sum) on " + c.Host.Name + ", then try again.",
-			Code: "digest_mismatch",
-			Kind: KindFailed,
-		}
-	}
-	if old, ok := parseHelperOutdatedMarker(raw); ok {
-		return helperOutdatedError{installed: old}
-	}
-	if strings.Contains(raw, "No such file") || strings.Contains(raw, "not found") {
-		return ErrNotInstalled
-	}
-	if raw == "" {
-		return err
-	}
-	if errors.Is(waitErr, ErrUnreachable) {
-		if ke := hostKeyChangedError(c.Host, raw); ke != nil {
-			return ke
-		}
-		return &UserError{Msg: fmt.Sprintf("cannot reach %s: %s", c.Host.Name, tailStderr(raw)), Hint: c.hint, Code: "unreachable"}
-	}
-	return &UserError{Msg: fmt.Sprintf("the helper on %s did not start: %s", c.Host.Name, tailStderr(raw)), Hint: brand.Name + " host doctor " + c.Host.Name, Code: "helper_failed"}
+func (c *Conn) startError(ctx context.Context, err error) error {
+	return classifyBridgeStartError(ctx, c.Host, c.proc, c.hint, err)
 }
 
 func (c *Conn) readLoop(r *bufio.Reader) {

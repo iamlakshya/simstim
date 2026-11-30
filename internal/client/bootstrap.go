@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -117,6 +118,93 @@ func parseHelperOutdatedMarker(raw string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// waitBridgeStartFailure closes stdin and gives a bridge process that failed
+// during startup (such as a missing/outdated helper or digest check) a brief
+// window to flush stderr and exit before killing it.
+func waitBridgeStartFailure(proc Proc) (stderr string, waitErr error) {
+	_ = proc.Stdin().Close()
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- proc.Wait() }()
+	timer := time.NewTimer(250 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case waitErr = <-waitCh:
+	case <-timer.C:
+		proc.Kill()
+		waitErr = <-waitCh
+	}
+	return strings.TrimSpace(proc.Stderr()), waitErr
+}
+
+// classifyBridgeStartError waits for a failed bridge process to flush stderr
+// and turns helper digest, outdated, missing, host-key and reachability
+// failures into the same errors across Dial and streaming bridge paths.
+func classifyBridgeStartError(ctx context.Context, h Host, proc Proc, hint string, err error) error {
+	raw, waitErr := waitBridgeStartFailure(proc)
+	if strings.Contains(raw, helperDigestMismatchMarker) {
+		return &UserError{
+			Msg:  fmt.Sprintf("the %s helper on %s does not match this client's digest", brand.Name, h.Name),
+			Hint: brand.Name + " host upgrade " + ShellQuote(h.Name) + " (reinstalls the helper)",
+			Code: "digest_mismatch",
+			Kind: KindFailed,
+		}
+	}
+	if strings.Contains(raw, helperDigestNoToolMarker) {
+		return &UserError{
+			Msg:  fmt.Sprintf("cannot check the %s helper's SHA-256 on %s: neither sha256sum nor shasum is installed", brand.Name, h.Name),
+			Hint: "Install coreutils (sha256sum) on " + h.Name + ", then try again.",
+			Code: "digest_mismatch",
+			Kind: KindFailed,
+		}
+	}
+	if old, ok := parseHelperOutdatedMarker(raw); ok {
+		return helperOutdatedError{installed: old}
+	}
+	if strings.Contains(raw, "No such file") || strings.Contains(raw, "not found") {
+		return ErrNotInstalled
+	}
+	if raw == "" {
+		return err
+	}
+	if errors.Is(waitErr, ErrUnreachable) {
+		if ke := storeFromContext(ctx).hostKeyChangedError(h, raw); ke != nil {
+			return ke
+		}
+		return &UserError{Msg: fmt.Sprintf("cannot reach %s: %s", h.Name, tailStderr(raw)), Hint: hint, Code: "unreachable"}
+	}
+	if ke := storeFromContext(ctx).hostKeyChangedError(h, raw); ke != nil {
+		return ke
+	}
+	return &UserError{Msg: fmt.Sprintf("the helper on %s did not start: %s", h.Name, tailStderr(raw)), Hint: brand.Name + " host doctor " + h.Name, Code: "helper_failed"}
+}
+
+// streamBridgeStartError classifies a bridge startup failure on a streaming
+// path (openBridgeStream, OpenStreamOp) that never installs a helper silently.
+// An outdated helper becomes helper_outdated and a missing helper becomes
+// helper_missing, both pointing to `host upgrade`.
+func streamBridgeStartError(ctx context.Context, h Host, proc Proc, hint string, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		_ = proc.Stdin().Close()
+		proc.Kill()
+		_ = proc.Wait()
+		return ctxErr
+	}
+	cerr := classifyBridgeStartError(ctx, h, proc, hint, err)
+	var outdated helperOutdatedError
+	if errors.As(cerr, &outdated) {
+		return helperOutdatedUserError(h.Name, outdated.installed, brand.Name+" host upgrade "+ShellQuote(h.Name))
+	}
+	if errors.Is(cerr, ErrNotInstalled) {
+		return &UserError{
+			Msg:  fmt.Sprintf("the %s helper is not installed on %s", brand.Name, h.Name),
+			Hint: brand.Name + " host upgrade " + ShellQuote(h.Name),
+			Code: "helper_missing",
+			Kind: KindFailed,
+		}
+	}
+	return cerr
 }
 
 // helperDigests returns the expected SHA-256 digests of the host helpers for

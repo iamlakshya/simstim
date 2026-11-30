@@ -165,7 +165,7 @@ func UnwalledShellArgs(h Host, target Session, opts ShellOptions) NewArgs {
 // the session plus a cleanup function that tears down the link and process.
 func OpenStreamOp(ctx context.Context, h Host, interactive bool, op, requiredFeature string, args, respOut any) (*link.Session, func(), error) {
 	if !helpers.Embedded() {
-		helpers.LoadCached(version.Version, CacheDir())
+		helpers.LoadCached(version.Version, storeFromContext(ctx).CacheDir())
 	}
 	rt, err := routeTo(ctx, h, interactive)
 	if err != nil {
@@ -192,14 +192,12 @@ func OpenStreamOp(ctx context.Context, h Host, interactive bool, op, requiredFea
 		Version:  version.Version,
 		Role:     "client",
 	}); err != nil {
-		abort()
-		return nil, nil, err
+		return nil, nil, streamBridgeStartError(ctx, h, proc, rt.t.ReachHint(), err)
 	}
 
 	helloF, err := readFrameCtx(ctx, r)
 	if err != nil {
-		abort()
-		return nil, nil, streamStartError(h, proc, rt.t.ReachHint(), err)
+		return nil, nil, streamBridgeStartError(ctx, h, proc, rt.t.ReachHint(), err)
 	}
 	if helloF.Type != proto.THello {
 		abort()
@@ -349,20 +347,6 @@ func readFrameCtx(ctx context.Context, r *bufio.Reader) (proto.Frame, error) {
 	case x := <-ch:
 		return x.f, x.err
 	}
-}
-
-func streamStartError(h Host, proc Proc, hint string, err error) error {
-	raw := strings.TrimSpace(proc.Stderr())
-	if raw == "" {
-		return err
-	}
-	if old, ok := parseHelperOutdatedMarker(raw); ok {
-		return helperOutdatedUserError(h.Name, old, brand.Name+" host upgrade "+ShellQuote(h.Name))
-	}
-	if ke := hostKeyChangedError(h, raw); ke != nil {
-		return ke
-	}
-	return &UserError{Msg: fmt.Sprintf("cannot reach %s: %s", h.Name, tailStderr(raw)), Hint: hint, Code: "unreachable"}
 }
 
 type procStreamConn struct {

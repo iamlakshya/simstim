@@ -15,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client/helpers"
 	"github.com/iamlakshya/simstim/internal/client/sshserve"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -193,14 +194,20 @@ func startWalledExec(ctx context.Context, t Transport, h Host, sessionID string,
 
 // startBridgeOp opens a dedicated bridge connection on t, performs the bridge
 // hello and streaming op request, and returns the live Proc and buffered stdout
-// reader once the supervisor replies OK.
+// reader once the supervisor replies OK. It never installs a helper silently;
+// a missing, outdated or digest-mismatched helper returns the same UserError
+// as Dial(WithoutInstall).
 func startBridgeOp(ctx context.Context, t Transport, h Host, op string, args any) (Proc, *bufio.Reader, error) {
+	if !helpers.Embedded() {
+		helpers.LoadCached(version.Version, storeFromContext(ctx).CacheDir())
+	}
 	remote := bridgeCommand(HelperVersion(), 0, helperDigests())
 	proc, err := t.Start(context.WithoutCancel(ctx), remote)
 	if err != nil {
 		return nil, nil, err
 	}
 	stopCancel := context.AfterFunc(ctx, func() { proc.Kill() })
+	defer stopCancel()
 	br := bufio.NewReaderSize(proc.Stdout(), 64<<10)
 	bw := proto.NewWriter(proc.Stdin())
 	abort := func() {
@@ -216,27 +223,50 @@ func startBridgeOp(ctx context.Context, t Transport, h Host, op string, args any
 		Version:  version.Version,
 		Role:     "client",
 	}); err != nil {
-		abort()
-		return nil, nil, fmt.Errorf("send bridge hello to %s: %w", h.Name, err)
+		stopCancel()
+		return nil, nil, streamBridgeStartError(ctx, h, proc, t.ReachHint(), fmt.Errorf("send bridge hello to %s: %w", h.Name, err))
 	}
-	hf, err := proto.Read(br)
-	if err != nil || hf.Type != proto.THello {
+	hf, err := readFrameCtx(ctx, br)
+	if err != nil {
+		stopCancel()
+		return nil, nil, streamBridgeStartError(ctx, h, proc, t.ReachHint(), fmt.Errorf("read bridge hello from %s: %w", h.Name, err))
+	}
+	if hf.Type != proto.THello {
 		abort()
-		return nil, nil, fmt.Errorf("read bridge hello from %s: %w", h.Name, err)
+		return nil, nil, errors.New("unexpected first frame from host")
+	}
+	var hello proto.Hello
+	if err := json.Unmarshal(hf.Payload, &hello); err != nil {
+		abort()
+		return nil, nil, fmt.Errorf("read the host's hello: %w", err)
+	}
+	if err := hello.Check(version.Protocol); err != nil {
+		abort()
+		return nil, nil, &UserError{Msg: CleanLine(err.Error()), Hint: brand.Name + " host upgrade " + ShellQuote(h.Name), Code: "protocol"}
 	}
 	rawArgs, err := json.Marshal(args)
 	if err != nil {
 		abort()
 		return nil, nil, fmt.Errorf("encode %s request: %w", op, err)
 	}
-	if err := bw.WriteJSON(proto.TRequest, proto.Request{ID: 1, Op: op, Args: rawArgs}); err != nil {
+	if err := bw.WriteJSONCtx(ctx, proto.TRequest, proto.Request{ID: 1, Op: op, Args: rawArgs}); err != nil {
 		abort()
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
 		return nil, nil, fmt.Errorf("send %s request to %s: %w", op, h.Name, err)
 	}
-	rf, err := proto.Read(br)
-	if err != nil || rf.Type != proto.TResponse {
+	rf, err := readFrameCtx(ctx, br)
+	if err != nil {
 		abort()
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
 		return nil, nil, fmt.Errorf("read %s reply from %s: %w", op, h.Name, err)
+	}
+	if rf.Type != proto.TResponse {
+		abort()
+		return nil, nil, fmt.Errorf("unexpected response frame %#02x for %s", byte(rf.Type), op)
 	}
 	var resp proto.Response
 	if err := json.Unmarshal(rf.Payload, &resp); err != nil {

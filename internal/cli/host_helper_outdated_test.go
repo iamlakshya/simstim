@@ -132,7 +132,47 @@ func TestHostShowAndNewAutoDryRunDistinguishMissingAndOutdatedHelper(t *testing.
 		t.Fatalf("dry-run JSON reasons = %+v", reasons)
 	}
 
-	// 5. Neither host show nor new auto --dry-run installed the new helper.
+	// 5. Streaming bridge commands (`events`) report helper_outdated / helper_missing
+	// with the host upgrade hint instead of an internal EOF, and never install.
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		wantCode string
+		wantTry  string
+		wantMsg  string
+	}{
+		{
+			name:     "events single outdated host json",
+			args:     []string{"events", "ha", "--json"},
+			wantCode: "helper_outdated",
+			wantTry:  brand.Name + " host upgrade ha",
+			wantMsg:  wantErr,
+		},
+		{
+			name:     "events single missing host json",
+			args:     []string{"events", "nohelper", "--json"},
+			wantCode: "helper_missing",
+			wantTry:  brand.Name + " host upgrade nohelper",
+			wantMsg:  "the " + brand.Name + " helper is not installed on nohelper",
+		},
+	} {
+		evOut, evErr, evCode := runConfigCheckMain(t, tc.args...)
+		if evCode != 1 || evOut != "" {
+			t.Fatalf("%s: code=%d stdout=%q stderr=%q, want exit 1 with empty stdout", tc.name, evCode, evOut, evErr)
+		}
+		if err := schema.Validate("error", []byte(evErr)); err != nil {
+			t.Fatalf("%s: JSON error failed schema: %v\n%s", tc.name, err, evErr)
+		}
+		var el schema.ErrorLine
+		if err := json.Unmarshal([]byte(evErr), &el); err != nil {
+			t.Fatalf("%s: decode JSON error: %v\n%s", tc.name, err, evErr)
+		}
+		if el.Error.Code != tc.wantCode || el.Error.Try != tc.wantTry || el.Error.Message != tc.wantMsg {
+			t.Fatalf("%s: error = %+v, want code=%q try=%q msg=%q", tc.name, el.Error, tc.wantCode, tc.wantTry, tc.wantMsg)
+		}
+	}
+
+	// 6. None of host show, new auto --dry-run or events installed the new helper.
 	if _, statErr := os.Stat(filepath.Join(emptyHome, ".local", "share", brand.Name)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("emptyHome modified: %v", statErr)
 	}
