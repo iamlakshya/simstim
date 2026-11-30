@@ -32,19 +32,21 @@ type FieldAlias struct {
 // walking go-toml/v2's parser without any custom TOML lexer.
 type TOMLInspection struct {
 	positions map[posKey]ConfigPos
-	hostPos   []ConfigPos
+	arrayPos  map[string][]ConfigPos
 	Aliases   []FieldAlias
 }
 
 type posKey struct {
-	hostIdx int
-	path    string
+	arrayName string
+	arrayIdx  int
+	path      string
 }
 
 type aliasScope struct {
-	hostIdx int
-	table   string
-	canon   string
+	arrayName string
+	arrayIdx  int
+	table     string
+	canon     string
 }
 
 // Pos returns the recorded position for a top-level or nested key in
@@ -53,28 +55,39 @@ func (ins *TOMLInspection) Pos(parts ...string) ConfigPos {
 	if ins == nil {
 		return ConfigPos{}
 	}
-	return ins.positions[posKey{hostIdx: -1, path: joinPosPath(parts)}]
+	return ins.positions[posKey{arrayIdx: -1, path: joinPosPath(parts)}]
 }
 
 // HostPos returns the recorded position of the idx-th [[host]] entry itself,
 // or of a nested key within that host entry when parts are given.
 func (ins *TOMLInspection) HostPos(idx int, parts ...string) ConfigPos {
+	return ins.arrayEntryPos("host", idx, parts...)
+}
+
+// HookPos returns the recorded position of the idx-th [[hooks]] entry itself,
+// or of a nested key within that hook entry when parts are given.
+func (ins *TOMLInspection) HookPos(idx int, parts ...string) ConfigPos {
+	return ins.arrayEntryPos("hooks", idx, parts...)
+}
+
+func (ins *TOMLInspection) arrayEntryPos(name string, idx int, parts ...string) ConfigPos {
 	if ins == nil {
 		return ConfigPos{}
 	}
+	entries := ins.arrayPos[name]
 	if len(parts) == 0 {
-		if idx >= 0 && idx < len(ins.hostPos) {
-			return ins.hostPos[idx]
+		if idx >= 0 && idx < len(entries) {
+			return entries[idx]
 		}
 		return ConfigPos{}
 	}
 	for n := len(parts); n > 0; n-- {
-		if p, ok := ins.positions[posKey{hostIdx: idx, path: joinPosPath(parts[:n])}]; ok {
+		if p, ok := ins.positions[posKey{arrayName: name, arrayIdx: idx, path: joinPosPath(parts[:n])}]; ok {
 			return p
 		}
 	}
-	if idx >= 0 && idx < len(ins.hostPos) {
-		return ins.hostPos[idx]
+	if idx >= 0 && idx < len(entries) {
+		return entries[idx]
 	}
 	return ConfigPos{}
 }
@@ -100,8 +113,9 @@ func InspectTOML(path string, data []byte, rootType reflect.Type) (*TOMLInspecti
 		parser:    &p,
 		rootType:  derefType(rootType),
 		positions: map[posKey]ConfigPos{},
+		arrayPos:  map[string][]ConfigPos{},
+		arrayIdx:  map[string]int{},
 		seen:      map[aliasScope]map[string]ConfigPos{},
-		hostIdx:   -1,
 	}
 	for p.NextExpression() {
 		if err := w.visitExpr(p.Expression()); err != nil {
@@ -110,7 +124,7 @@ func InspectTOML(path string, data []byte, rootType reflect.Type) (*TOMLInspecti
 	}
 	ins := &TOMLInspection{
 		positions: w.positions,
-		hostPos:   w.hostPos,
+		arrayPos:  w.arrayPos,
 		Aliases:   w.collectAliases(),
 	}
 	return ins, nil
@@ -121,11 +135,33 @@ type tomlWalker struct {
 	parser        *unstable.Parser
 	rootType      reflect.Type
 	positions     map[posKey]ConfigPos
-	hostPos       []ConfigPos
+	arrayPos      map[string][]ConfigPos
+	arrayIdx      map[string]int
 	seen          map[aliasScope]map[string]ConfigPos
 	curTable      []string
-	hostIdx       int
 	totalKeyBytes int
+}
+
+func trackedArrayName(part string) string {
+	switch {
+	case strings.EqualFold(part, "host"):
+		return "host"
+	case strings.EqualFold(part, "hooks"):
+		return "hooks"
+	default:
+		return ""
+	}
+}
+
+func (w *tomlWalker) nextArrayEntry(name string, pos ConfigPos) {
+	idx := len(w.arrayPos[name])
+	w.arrayPos[name] = append(w.arrayPos[name], pos)
+	w.arrayIdx[name] = idx
+}
+
+func (w *tomlWalker) currentArrayIdx(name string) (int, bool) {
+	idx, ok := w.arrayIdx[name]
+	return idx, ok
 }
 
 func (w *tomlWalker) visitExpr(e *unstable.Node) error {
@@ -146,9 +182,10 @@ func (w *tomlWalker) visitExpr(e *unstable.Node) error {
 			return err
 		}
 		w.curTable = parts
-		if len(parts) == 1 && strings.EqualFold(parts[0], "host") {
-			w.hostIdx++
-			w.hostPos = append(w.hostPos, pos)
+		if len(parts) == 1 {
+			if name := trackedArrayName(parts[0]); name != "" {
+				w.nextArrayEntry(name, pos)
+			}
 		}
 		w.recordChain(parts, pos, true)
 	case unstable.KeyValue:
@@ -177,13 +214,15 @@ func (w *tomlWalker) visitValue(v *unstable.Node, prefix []string, depth int) er
 		if depth > MaxConfigValueDepth {
 			return w.tooLarge("value is nested more than 64 levels deep", w.nodePos(v))
 		}
-		isHostArr := len(prefix) == 1 && strings.EqualFold(prefix[0], "host")
+		var arrName string
+		if len(prefix) == 1 {
+			arrName = trackedArrayName(prefix[0])
+		}
 		it := v.Children()
 		for it.Next() {
 			elem := it.Node()
-			if isHostArr && elem.Kind == unstable.InlineTable {
-				w.hostIdx++
-				w.hostPos = append(w.hostPos, w.nodePos(elem))
+			if arrName != "" && elem.Kind == unstable.InlineTable {
+				w.nextArrayEntry(arrName, w.nodePos(elem))
 			}
 			if err := w.visitValue(elem, prefix, depth); err != nil {
 				return err
@@ -269,8 +308,8 @@ func (w *tomlWalker) tooLarge(msg string, pos ConfigPos) error {
 	}
 }
 
-func (w *tomlWalker) recordAlias(scopeHost int, canon []string, tag, part string, pos ConfigPos) {
-	sc := aliasScope{hostIdx: scopeHost, table: strings.Join(canon, "."), canon: tag}
+func (w *tomlWalker) recordAlias(scopeArray string, scopeIdx int, canon []string, tag, part string, pos ConfigPos) {
+	sc := aliasScope{arrayName: scopeArray, arrayIdx: scopeIdx, table: strings.Join(canon, "."), canon: tag}
 	if w.seen[sc] == nil {
 		w.seen[sc] = map[string]ConfigPos{}
 	}
@@ -285,7 +324,7 @@ func (w *tomlWalker) recordAlias(scopeHost int, canon []string, tag, part string
 func (w *tomlWalker) recordChain(parts []string, pos ConfigPos, isArrayTable bool) {
 	t := w.rootType
 	canon := make([]string, 0, len(parts))
-	scopeHost := -1
+	scopeArray, scopeIdx := "", -1
 	for i, part := range parts {
 		t = derefType(t)
 		if t == nil {
@@ -318,10 +357,12 @@ func (w *tomlWalker) recordChain(parts []string, pos ConfigPos, isArrayTable boo
 			t = nil
 			continue
 		}
-		w.recordAlias(scopeHost, canon, tag, part, pos)
+		w.recordAlias(scopeArray, scopeIdx, canon, tag, part, pos)
 		canon = append(canon, tag)
-		if i == 0 && tag == "host" && w.hostIdx >= 0 {
-			scopeHost = w.hostIdx
+		if i == 0 {
+			if idx, ok := w.currentArrayIdx(tag); ok {
+				scopeArray, scopeIdx = tag, idx
+			}
 		}
 		t = ft
 		if isArrayTable && i == len(parts)-1 {
@@ -332,13 +373,13 @@ func (w *tomlWalker) recordChain(parts []string, pos ConfigPos, isArrayTable boo
 		return
 	}
 	keyParts := canon
-	hIdx := -1
-	if canon[0] == "host" && w.hostIdx >= 0 {
-		hIdx = w.hostIdx
+	arrName, arrIdx := "", -1
+	if idx, ok := w.currentArrayIdx(canon[0]); ok {
+		arrName, arrIdx = canon[0], idx
 		keyParts = canon[1:]
 	}
 	if len(keyParts) > 0 {
-		k := posKey{hostIdx: hIdx, path: joinPosPath(keyParts)}
+		k := posKey{arrayName: arrName, arrayIdx: arrIdx, path: joinPosPath(keyParts)}
 		if _, exists := w.positions[k]; !exists {
 			w.positions[k] = pos
 		}

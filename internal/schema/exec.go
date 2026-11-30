@@ -2,6 +2,10 @@ package schema
 
 import "time"
 
+// APILevel is the machine contract level advertised to PATH plugins and laptop
+// hooks via <BRAND>_API_LEVEL (decision 0066, 0068).
+const APILevel = 1
+
 // ProviderJobHost identifies the target host in a ProviderJob.
 type ProviderJobHost struct {
 	Name   string            `json:"name" jsonschema:"Saved host name."`
@@ -25,8 +29,8 @@ type AlertEventSession struct {
 	Dir   string `json:"dir" jsonschema:"Session working folder path."`
 }
 
-// AlertEvent is the JSON event delivered to alert command destinations (one
-// JSON line on stdin) and JSON webhook destinations (HTTP POST body).
+// AlertEvent is the JSON event delivered to alert command destinations, laptop
+// hooks (one JSON line on stdin), and JSON webhook destinations (HTTP POST body).
 type AlertEvent struct {
 	V          int               `json:"v" jsonschema:"Schema version number (1)."`
 	Event      string            `json:"event" jsonschema:"Alert event kind such as needs_input, turn_done, failed, oom or test."`

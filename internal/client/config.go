@@ -342,6 +342,10 @@ type Settings struct {
 	// secrets whose hosts come from [secrets.NAME] or the agent table stay in
 	// the egress process and never enter the sandbox. Values are never stored.
 	Secrets map[string]any `toml:"secrets"`
+	// Hooks lists laptop-side shell commands ([[hooks]] tables) that run on
+	// this computer when client-side session events occur (detach, exited,
+	// failed, pull, start, stop or rm). Nothing listens on a port or socket.
+	Hooks []HookConfig `toml:"hooks"`
 }
 
 // ImagePolicySettings holds [sandbox.image_policy] settings for offline
