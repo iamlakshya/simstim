@@ -214,6 +214,24 @@ func nameSegs(name string, w int, st lipgloss.Style, q string) []seg {
 	return append(out, pad)
 }
 
+// nameWithSSHSegs draws a session name with an "ssh" indicator on the row while
+// an ssh-proxy connection is open, fitting cleanly inside w cells (spec 17.7).
+func nameWithSSHSegs(name string, w int, st, sshSt lipgloss.Style, q string) []seg {
+	const badge = "ssh"
+	const badgeCells = 4 // " " + "ssh"
+	if w <= badgeCells+1 {
+		return nameSegs(name, w, st, q)
+	}
+	shownName := trunc(name, w-badgeCells)
+	nameW := cells(shownName)
+	segs := nameSegs(shownName, nameW, st, q)
+	if n := len(segs); n > 0 && segs[n-1].s == "" {
+		segs = segs[:n-1]
+	}
+	pad := seg{strings.Repeat(" ", max(w-nameW-badgeCells, 0)), sPlain}
+	return append(segs, seg{" ", sPlain}, seg{badge, sshSt}, pad)
+}
+
 // Sessions.
 
 func (m *Model) sessionsView(cw int) listView {
@@ -399,7 +417,15 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 		name = append(name, seg{"~ ", sFaint})
 		nameW = max(nameW-2, 4)
 	}
-	name = append(name, nameSegs(s.Name, nameW, sBold, q)...)
+	if s.SSHConnections > 0 {
+		sshSt := sAccent
+		if !r.h.loaded {
+			sshSt = sFaint
+		}
+		name = append(name, nameWithSSHSegs(s.Name, nameW, sBold, sshSt, q)...)
+	} else {
+		name = append(name, nameSegs(s.Name, nameW, sBold, q)...)
+	}
 	if m.rename != nil && m.rename.key == r.key() {
 		name = []seg{{fit(m.rename.in.view(c.name, true), c.name), sPlain}}
 	}

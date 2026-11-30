@@ -24,6 +24,7 @@ type sandboxSession struct {
 	ln                net.Listener
 	dirty             bool
 	ended             bool
+	sshOpen           int
 	setupPending      bool
 	setupLog          io.WriteCloser
 	setupLogBytes     int64
@@ -198,7 +199,7 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	savedCopy := snapshotManifest(child.m)
 	s.mu.Unlock()
 
-	if err := savedCopy.Save(); err != nil {
+	if err := s.saveChild(cm.ID); err != nil {
 		s.log.Warn("spawned manifest not saved", "session", cm.ID, "err", err)
 	}
 	s.audit.Record(AuditEntry{Event: "spawn", Session: cm.ID, Detail: cm.Agent.Kind})
@@ -245,11 +246,16 @@ func (s *Supervisor) killChildSession(id string) {
 	}
 	_ = os.Remove(paths.Socket(id))
 
-	s.mu.Lock()
-	child.m.Status = host.Status{State: host.StateExited, Since: time.Now().UTC(), Reason: "killed by request", Claimed: false}
-	cp := snapshotManifest(child.m)
-	s.mu.Unlock()
-	_ = cp.Save()
+	s.saveMu.Lock()
+	if !s.closed {
+		s.mu.Lock()
+		child.m.SSHConnections = 0
+		child.m.Status = host.Status{State: host.StateExited, Since: time.Now().UTC(), Reason: "killed by request", Claimed: false}
+		cp := snapshotManifest(child.m)
+		s.mu.Unlock()
+		_ = cp.Save()
+	}
+	s.saveMu.Unlock()
 	s.audit.Record(AuditEntry{Event: "kill", Session: id, Detail: "child session stopped"})
 }
 

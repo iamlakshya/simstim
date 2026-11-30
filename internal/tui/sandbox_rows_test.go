@@ -1,8 +1,11 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -78,5 +81,55 @@ func TestOpenSandboxShellReusesOrSpawnsAndRejectsChangedHost(t *testing.T) {
 	})
 	if cmd == nil {
 		t.Fatal("expected error toast for stale hostConn")
+	}
+}
+
+func TestLauncherRowShowsSSHBadge(t *testing.T) {
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	h := &hostConn{
+		host:   client.Host{Name: "devbox"},
+		status: stOnline,
+		loaded: true,
+		sessions: []client.Session{
+			{ID: "p1", Name: "auth-fix", Agent: "claude", Cwd: "/work", State: api.StateWorking, Alive: true, Since: now, CreatedAt: now, SSHConnections: 1},
+			{ID: "p2", Name: "docs", Agent: "codex", Cwd: "/work", State: api.StateIdle, Alive: true, Since: now, CreatedAt: now.Add(-time.Minute)},
+		},
+	}
+	m := &Model{screen: scrSessions, cur: "devbox", hosts: []*hostConn{h}, width: 80, height: 24, now: func() time.Time { return now }}
+	cols := sessCols(m.cw() - 2)
+	rows := m.rows()
+	withSSH := ansi.Strip(m.sessRowView(rows[0], 1, cols, true, false))
+	withoutSSH := ansi.Strip(m.sessRowView(rows[1], 2, cols, false, false))
+	if !strings.Contains(withSSH, "auth-fix ssh") {
+		t.Errorf("row with SSHConnections=1 = %q, want 'auth-fix ssh'", withSSH)
+	}
+	if strings.Contains(withoutSSH, " ssh") {
+		t.Errorf("row with SSHConnections=0 = %q, must not show ssh badge", withoutSSH)
+	}
+	// Verify long names truncate cleanly without pushing "ssh" out of narrow columns.
+	narrowCols := sessCols(56)
+	longRow := sessRow{kind: rowSession, h: h, s: client.Session{
+		ID: "p3", Name: "very-long-session-name-here", Agent: "claude", Cwd: "/work",
+		State: api.StateWorking, Alive: true, Since: now, CreatedAt: now, SSHConnections: 1,
+	}, indent: true}
+	narrow := ansi.Strip(m.sessRowView(longRow, 3, narrowCols, false, false))
+	if !strings.Contains(narrow, " ssh") {
+		t.Errorf("narrow indented row = %q, want ssh badge visible", narrow)
+	}
+	// Combined P2.10 downgrade "!" badge and P2.15 "ssh" badge stay visible together.
+	downgradedRow := sessRow{kind: rowSession, h: h, s: client.Session{
+		ID: "p4", Name: "app", Agent: "claude", Cwd: "/work",
+		State: api.StateWorking, Alive: true, Since: now, CreatedAt: now,
+		SSHConnections: 1,
+		Wall:           &api.WallInfo{Level: api.LevelNone, DowngradedFrom: api.LevelProcess},
+	}}
+	combined := ansi.Strip(m.sessRowView(downgradedRow, 4, cols, false, false))
+	if !strings.Contains(combined, "! app ssh") {
+		t.Errorf("downgraded ssh row = %q, want '! app ssh'", combined)
+	}
+	downgradedRow.s.Name = "downgraded-app"
+	combinedNarrow := ansi.Strip(m.sessRowView(downgradedRow, 4, narrowCols, false, false))
+	if !strings.Contains(combinedNarrow, "! ") || !strings.Contains(combinedNarrow, " ssh") {
+		t.Errorf("narrow downgraded ssh row = %q, want both '! ' and ' ssh'", combinedNarrow)
 	}
 }

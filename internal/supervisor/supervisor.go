@@ -150,6 +150,7 @@ type Supervisor struct {
 	closed         bool
 	closeSockOnce  sync.Once
 	attached       atomic.Int32
+	sshOpen        atomic.Int32
 	everAttached   atomic.Bool
 	idlePauseBusy  atomic.Bool
 

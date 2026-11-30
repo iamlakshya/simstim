@@ -91,6 +91,8 @@ const (
 	// internal/link framing after TResponse (isolation spec 10.5).
 	OpSFTP           = "sftp"
 	OpSSHExec        = "ssh.exec"
+	OpSSHOpen        = "ssh.open"
+	OpPort           = "port"
 	OpExec           = "exec"
 	OpEventsWatch    = "events.watch"
 	OpPolicyLogWatch = "policy.log.watch"
@@ -192,6 +194,8 @@ var bridgeOps = []BridgeOpSpec{
 	// Streaming operations over internal/link.
 	{Op: OpSFTP, Feature: FeatureSFTP, Streaming: true, SessionOp: true, Args: SessionStreamArgs{}},
 	{Op: OpSSHExec, Feature: FeatureSSHExec, Streaming: true, SessionOp: true, Args: SSHExecStreamArgs{}},
+	{Op: OpSSHOpen, Feature: FeatureSSHOpen, Streaming: true, SessionOp: true, Args: SessionStreamArgs{}},
+	{Op: OpPort, Feature: "port.grant", Streaming: true, SessionOp: true, Args: PortStreamArgs{}},
 	{Op: OpExec, Feature: "spawn", Streaming: true, SessionOp: true, Args: ExecArgs{}, Result: ExecResponse{}},
 	{Op: OpEventsWatch, Feature: FeatureEvents, Streaming: true, SessionOp: true, Args: EventsWatchArgs{}},
 	{Op: OpPolicyLogWatch, Feature: FeaturePolicyLog, Streaming: true, SessionOp: true, Args: PolicyLogArgs{}},

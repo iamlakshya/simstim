@@ -78,6 +78,9 @@ type Manifest struct {
 	// GrantedPorts records guest ports currently granted on a walled session's
 	// supervisor (spec 7.4).
 	GrantedPorts []int `json:"granted_ports,omitempty"`
+	// SSHConnections records the number of live ssh-proxy connections open to
+	// this session (spec 17.7). Cleared on start and stop.
+	SSHConnections int `json:"ssh_connections,omitempty"`
 	// Usage records cumulative model token usage and budget for the session
 	// (isolation spec 17.8).
 	Usage *api.SessionUsage `json:"usage,omitempty"`
@@ -372,7 +375,7 @@ func (m *Manifest) UnmarshalJSON(b []byte) error {
 		"agent": true, "cwd": true, "env": true, "term": true, "limits": true, "runtime": true, "status": true,
 		"labels": true, "restart": true, "git": true, "setup_hook": true, "resume_hook": true, "stop_hook": true, "run_hook": true,
 		"setup_hash": true, "secrets": true, "missing_secrets": true, "debug_until": true,
-		"wall": true, "guest": true, "image": true, "agents": true, "granted_ports": true, "usage": true,
+		"wall": true, "guest": true, "image": true, "agents": true, "granted_ports": true, "ssh_connections": true, "usage": true,
 		"host_name": true, "sandbox_name": true, "copy_in": true, "copies_pending": true, "seed_repos": true,
 		"sandbox_of": true, "fork_of": true, "fork_of_name": true, "fork_pending": true,
 		"task": true, "seed_heads": true, "pulled": true, "remove_on_exit": true, "remove_wait_attach": true, "held": true,

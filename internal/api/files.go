@@ -9,6 +9,7 @@ import (
 const (
 	FeatureSFTP       = "sftp"
 	FeatureSSHExec    = "ssh-exec"
+	FeatureSSHOpen    = "ssh.open"
 	FeaturePullBundle = "pull.bundle"
 	FeatureSeed       = "seed"
 	FeaturePulled     = "pulled"
@@ -103,6 +104,13 @@ type SessionStreamArgs struct {
 type SSHExecStreamArgs struct {
 	ID   string      `json:"id"`
 	Exec SSHExecArgs `json:"exec"`
+}
+
+// PortStreamArgs opens a direct-tcpip port stream to a granted TCP port in a
+// walled session through the supervisor (spec 10.5, 17.7).
+type PortStreamArgs struct {
+	ID   string `json:"id"`
+	Port int    `json:"port"`
 }
 
 // SSHSignalEvent delivers a POSIX signal name (such as "INT" or "TERM") to a

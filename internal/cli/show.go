@@ -239,6 +239,9 @@ func sessionDetails(s client.Session) []detail {
 			add("Held requests", strings.Join(s.Held, ", "))
 		}
 	}
+	if s.SSHConnections > 0 {
+		add("SSH", fmt.Sprintf("%d open", s.SSHConnections))
+	}
 	add("Usage", showUsage(s.Usage))
 	add("Models", showUsageModels(s.Usage))
 	if s.DebugUntil != nil {

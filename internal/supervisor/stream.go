@@ -6,11 +6,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -22,7 +25,7 @@ const (
 )
 
 func isStreamRequest(op string) bool {
-	return op == api.OpSFTP || op == api.OpSSHExec || op == "pull.bundle"
+	return op == api.OpSFTP || op == api.OpSSHExec || op == api.OpSSHOpen || op == api.OpPort || op == "pull.bundle"
 }
 
 // bufferedConn wraps a net.Conn with a bufio.Reader so bytes already read
@@ -41,14 +44,17 @@ func (b *bufferedConn) CloseWrite() error {
 	return nil
 }
 
-// handleStreamRequest handles streaming ops ("sftp", "ssh.exec") on the
-// session socket per isolation spec 10.5. After sending an OK TResponse, the
-// connection carries internal/link frames with link.BridgeOpener and
-// AllowVersionMismatch, splicing the odd-ID client stream with the matching
-// guest stream.
+// handleStreamRequest handles streaming ops ("sftp", "ssh.exec", "port",
+// "ssh.open", "pull.bundle") on the session socket per isolation spec 10.5 and
+// 17.7. After sending an OK TResponse, link-framed ops carry internal/link
+// frames with link.BridgeOpener and AllowVersionMismatch, splicing the odd-ID
+// client stream with the matching guest stream.
 func (s *Supervisor) handleStreamRequest(conn net.Conn, r *bufio.Reader, w *proto.Writer, req proto.Request) bool {
 	if req.Op == "pull.bundle" {
 		return s.handlePullBundle(conn, w, req)
+	}
+	if req.Op == api.OpSSHOpen {
+		return s.handleSSHOpen(r, w, req)
 	}
 	fail := func(code, msg, hint string) bool {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{
@@ -64,6 +70,7 @@ func (s *Supervisor) handleStreamRequest(conn net.Conn, r *bufio.Reader, w *prot
 	var kind link.Kind
 	var guestHdr, cliHdr any
 	var auditEvent, auditDetail string
+	var granted *portGrant
 
 	switch req.Op {
 	case api.OpSFTP:
@@ -85,6 +92,31 @@ func (s *Supervisor) handleStreamRequest(conn net.Conn, r *bufio.Reader, w *prot
 		} else {
 			auditDetail = "shell"
 		}
+	case api.OpPort:
+		var a api.PortStreamArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil || a.Port < 1 || a.Port > 65535 {
+			return fail("bad_request", "a TCP port between 1 and 65535 is needed", "Pass a valid port number.")
+		}
+		s.portMu.Lock()
+		if !s.portsClosed {
+			granted = s.portGrants[a.Port]
+		}
+		s.portMu.Unlock()
+		if granted == nil || !granted.trackIfOpen(conn) {
+			s.mu.Lock()
+			name := s.m.Name
+			s.mu.Unlock()
+			s.audit.Record(AuditEntry{Event: "port_refused", Session: s.id, Detail: fmt.Sprintf("port %d not granted", a.Port)})
+			return fail("port_not_granted",
+				fmt.Sprintf("port %d is not granted on %s", a.Port, name),
+				fmt.Sprintf("%s policy allow port %d (or %s forward)", brand.Name, a.Port, brand.Name))
+		}
+		defer granted.untrack(conn)
+		kind = link.KindPort
+		guestHdr = guest.PortHeader{Port: a.Port}
+		cliHdr = guest.PortHeader{Port: a.Port}
+		auditEvent = "port_connect"
+		auditDetail = fmt.Sprintf("port %d via ssh-proxy", a.Port)
 	default:
 		return fail("unknown_op", "unknown stream request "+req.Op, "Update the host helper.")
 	}
@@ -161,4 +193,89 @@ func randomStreamID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// handleSSHOpen tracks one open ssh-proxy connection for this sandbox (spec
+// 17.7). It records ssh_open in audit.jsonl and updates SSHConnections on the
+// session's manifest before acknowledging OK, then holds the connection open
+// until EOF (disconnect or supervisor shutdown) so counts stay exact even if
+// the client crashes.
+func (s *Supervisor) handleSSHOpen(r *bufio.Reader, w *proto.Writer, req proto.Request) bool {
+	var a api.SessionStreamArgs
+	_ = json.Unmarshal(req.Args, &a)
+	targetID := s.resolveSSHTarget(a.ID)
+
+	s.sshOpen.Add(1)
+	s.adjustSSHConnections(targetID, +1)
+	s.audit.Record(AuditEntry{Event: "ssh_open", Session: targetID})
+	defer func() {
+		s.sshOpen.Add(-1)
+		s.adjustSSHConnections(targetID, -1)
+		s.audit.Record(AuditEntry{Event: "ssh_close", Session: targetID})
+	}()
+
+	if err := w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true}); err != nil {
+		return true
+	}
+	_, _ = io.Copy(io.Discard, r)
+	return true
+}
+
+func (s *Supervisor) resolveSSHTarget(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id != "" && s.sessions[id] != nil {
+		return id
+	}
+	return s.id
+}
+
+func (s *Supervisor) adjustSSHConnections(targetID string, delta int) {
+	s.mu.Lock()
+	if s.stopping || s.ended {
+		s.mu.Unlock()
+		return
+	}
+	sess := s.sessions[targetID]
+	if sess == nil || sess.ended {
+		s.mu.Unlock()
+		return
+	}
+	sess.sshOpen = max(sess.sshOpen+delta, 0)
+	sess.m.SSHConnections = sess.sshOpen
+	s.mu.Unlock()
+
+	if targetID == s.id {
+		if err := s.save(false); err != nil {
+			s.log.Warn("manifest not saved after ssh connection change", "err", err)
+		}
+		return
+	}
+	if err := s.saveChild(targetID); err != nil {
+		s.log.Warn("child manifest not saved after ssh connection change", "session", targetID, "err", err)
+	}
+}
+
+// saveChild writes a child session's manifest serialized under s.saveMu so
+// concurrent ssh.open/ssh.close saves stay ordered and never overwrite a final
+// stopped or exited child manifest.
+func (s *Supervisor) saveChild(targetID string) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.mu.Lock()
+	if s.stopping || s.ended {
+		s.mu.Unlock()
+		return nil
+	}
+	sess := s.sessions[targetID]
+	if sess == nil || sess.ended || sess.m == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	cp := snapshotManifest(sess.m)
+	s.mu.Unlock()
+	return cp.Save()
 }

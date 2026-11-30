@@ -124,45 +124,7 @@ func startSessionProcContext(ctx context.Context, m *Manifest) error {
 // fillWallInfo copies the trusted wall record and claimed flag onto a session row.
 func fillWallInfo(info *SessionInfo, m *Manifest) {
 	if m.Wall != nil {
-		imgRef, imgDigest := wallImageRefAndDigest(m)
-		info.Wall = &api.WallInfo{
-			Level:             m.Wall.Level,
-			Driver:            m.Wall.Driver,
-			Version:           m.Wall.Version,
-			Runtime:           m.Wall.Runtime,
-			KernelVersion:     wallKernelVersion(m.Wall),
-			Floor:             m.Wall.Floor,
-			DowngradedFrom:    m.Wall.DowngradedFrom,
-			Preset:            m.Wall.Preset,
-			PackageManagers:   m.Wall.PackageManagers,
-			MinReleaseAge:     m.Wall.MinReleaseAge,
-			Image:             imgRef,
-			ImageDigest:       imgDigest,
-			System:            m.Wall.System,
-			Docker:            m.Wall.Docker,
-			Sudo:              m.Wall.Sudo,
-			GuestHome:         m.Wall.GuestHome,
-			WorkspaceGuest:    m.Wall.WorkspaceGuest,
-			Checkpoints:       effectiveCheckpoints(m),
-			CheckpointsPaused: m.Wall.CheckpointsPaused,
-			CheckpointsOff:    m.Wall.CheckpointsOff,
-			MemoryKept:        m.Wall.MemoryKept && !info.Alive && info.State == StateStopped,
-		}
-		if len(m.Wall.BoundSecrets) > 0 {
-			info.BoundSecrets = make([]string, 0, len(m.Wall.BoundSecrets))
-			for _, b := range m.Wall.BoundSecrets {
-				info.BoundSecrets = append(info.BoundSecrets, b.Name)
-			}
-		}
-		if len(m.Wall.ExposedSecrets) > 0 {
-			info.ExposedSecrets = slices.Clone(m.Wall.ExposedSecrets)
-		}
-		info.Unknown = m.Wall.Unknown
-		info.Profile = m.Wall.Profile
-		info.Repo = m.Wall.Repo
-		if len(m.Wall.SSHKeys) > 0 {
-			info.SSHKeys = slices.Clone(m.Wall.SSHKeys)
-		}
+		fillWallRecord(info, m)
 	}
 	if m.Policy != nil {
 		info.LayersHash = m.Policy.LayersHash
@@ -177,11 +139,58 @@ func fillWallInfo(info *SessionInfo, m *Manifest) {
 		info.RepoSections = slices.Clone(m.RepoSections)
 	}
 	info.Claimed = m.Status.Claimed && info.Alive && info.State != StateLost
-	if info.Alive && len(m.GrantedPorts) > 0 {
-		info.Ports = slices.Clone(m.GrantedPorts)
+	if info.Alive {
+		if len(m.GrantedPorts) > 0 {
+			info.Ports = slices.Clone(m.GrantedPorts)
+		}
+		if len(m.Held) > 0 {
+			info.Held = slices.Clone(m.Held)
+		}
+		if m.SSHConnections > 0 {
+			info.SSHConnections = m.SSHConnections
+		}
 	}
-	if info.Alive && len(m.Held) > 0 {
-		info.Held = slices.Clone(m.Held)
+}
+
+func fillWallRecord(info *SessionInfo, m *Manifest) {
+	imgRef, imgDigest := wallImageRefAndDigest(m)
+	info.Wall = &api.WallInfo{
+		Level:             m.Wall.Level,
+		Driver:            m.Wall.Driver,
+		Version:           m.Wall.Version,
+		Runtime:           m.Wall.Runtime,
+		KernelVersion:     wallKernelVersion(m.Wall),
+		Floor:             m.Wall.Floor,
+		DowngradedFrom:    m.Wall.DowngradedFrom,
+		Preset:            m.Wall.Preset,
+		PackageManagers:   m.Wall.PackageManagers,
+		MinReleaseAge:     m.Wall.MinReleaseAge,
+		Image:             imgRef,
+		ImageDigest:       imgDigest,
+		System:            m.Wall.System,
+		Docker:            m.Wall.Docker,
+		Sudo:              m.Wall.Sudo,
+		GuestHome:         m.Wall.GuestHome,
+		WorkspaceGuest:    m.Wall.WorkspaceGuest,
+		Checkpoints:       effectiveCheckpoints(m),
+		CheckpointsPaused: m.Wall.CheckpointsPaused,
+		CheckpointsOff:    m.Wall.CheckpointsOff,
+		MemoryKept:        m.Wall.MemoryKept && !info.Alive && info.State == StateStopped,
+	}
+	if len(m.Wall.BoundSecrets) > 0 {
+		info.BoundSecrets = make([]string, 0, len(m.Wall.BoundSecrets))
+		for _, b := range m.Wall.BoundSecrets {
+			info.BoundSecrets = append(info.BoundSecrets, b.Name)
+		}
+	}
+	if len(m.Wall.ExposedSecrets) > 0 {
+		info.ExposedSecrets = slices.Clone(m.Wall.ExposedSecrets)
+	}
+	info.Unknown = m.Wall.Unknown
+	info.Profile = m.Wall.Profile
+	info.Repo = m.Wall.Repo
+	if len(m.Wall.SSHKeys) > 0 {
+		info.SSHKeys = slices.Clone(m.Wall.SSHKeys)
 	}
 }
 

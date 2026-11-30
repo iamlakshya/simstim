@@ -124,10 +124,28 @@ func (b *SessionSSHBackend) OpenSFTP(ctx context.Context) (io.ReadWriteCloser, e
 	return &procRWC{proc: proc, r: proc.Stdout()}, nil
 }
 
-// DialPort starts `<helper> dial-port <id> <host> <port>` over the host
-// transport and waits for the one-line JSON status reply before returning the
-// raw stream.
+// DialPort opens a granted loopback port stream through the supervisor (when
+// Walled, spec 17.7 and 7.4) or starts `<helper> dial-port <id> <host> <port>`
+// over the host transport for unwalled sessions.
 func (b *SessionSSHBackend) DialPort(ctx context.Context, host string, port uint32) (io.ReadWriteCloser, error) {
+	if b.Walled {
+		rwc, err := openWalledPortStream(ctx, b.Transport, b.Host, b.SessionID, port)
+		if err != nil {
+			var ue *UserError
+			if errors.As(err, &ue) {
+				msg := CleanLine(ue.Msg)
+				if ue.Hint != "" {
+					msg += ". Try: " + CleanLine(ue.Hint)
+				}
+				if ue.Code == "port_not_granted" || ue.Code == "forbidden" {
+					return nil, &sshserve.ProhibitedError{Msg: msg}
+				}
+				return nil, errors.New(msg)
+			}
+			return nil, err
+		}
+		return rwc, nil
+	}
 	remote := RemoteHelper(HelperVersion()) + " dial-port " + shellWord(b.SessionID) + " " + shellWord(host) + " " + strconv.FormatUint(uint64(port), 10)
 	proc, err := b.Transport.Start(context.WithoutCancel(ctx), remote)
 	if err != nil {

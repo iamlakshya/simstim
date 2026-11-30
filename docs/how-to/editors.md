@@ -38,7 +38,13 @@ simstim ssh-config
 
 This writes `~/.ssh/simstim/config` and `~/.ssh/simstim/known_hosts` with a per-laptop Ed25519 host key, and asks before adding `Include ~/.ssh/simstim/config` to the top of `~/.ssh/config` (pass `-y` or `--yes` to add it without asking). Run `simstim ssh-config --remove` to undo both.
 
-SSH ends in the client on your laptop, so no SSH daemon listens in the session. Only interactive shells, `exec`, `subsystem sftp` (`github.com/pkg/sftp`), and loopback `direct-tcpip` forwards are allowed. Agent forwarding (`-A`), X11 (`-X`), reverse port forwarding (`-R`), `SendEnv`, and non-loopback forwards are refused.
+SSH ends in the client on your laptop, so no SSH daemon listens in the session. Only interactive shells, `exec`, `subsystem sftp` (`github.com/pkg/sftp`), and loopback `direct-tcpip` forwards are allowed. Agent forwarding (`-A`), X11 (`-X`), reverse port forwarding (`-R`), `SendEnv`, Unix socket forwards and non-loopback forwards are refused with a reply so no client hangs.
+
+## Stopped sandboxes, ports and visibility
+
+- **Waking:** connecting over SSH wakes a stopped sandbox automatically, just like `attach`.
+- **Port forwards:** on a walled session, SSH `direct-tcpip` forwards (`ssh -L` or an editor's port forward) only reach loopback ports that already have an active port grant. A port without a grant is refused with a hint naming `simstim policy allow port`. Grant a port first with [`simstim forward`](ports.md) or `simstim policy allow port`.
+- **Visibility and audit:** each SSH connection to a walled sandbox writes an `ssh_open` line (and `ssh_close` when it ends) to the session's `audit.jsonl`, keeps `idle_stop` from stopping the sandbox while you are editing, and shows `ssh` on the session's row in the launcher (`[ssh]` in `ls`, `SSH` in `show`) while open.
 
 ## Plain tools
 

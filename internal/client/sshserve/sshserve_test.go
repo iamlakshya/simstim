@@ -257,6 +257,9 @@ func (b *fakeBackend) DialPort(_ context.Context, host string, port uint32) (io.
 	b.mu.Lock()
 	b.dialed = append(b.dialed, host)
 	b.mu.Unlock()
+	if port == 4000 {
+		return nil, &ProhibitedError{Msg: "port 4000 is not granted. Try: " + brand.Name + " policy allow port 4000"}
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -334,6 +337,20 @@ func TestServeAllowedAndRefusedRequests(t *testing.T) {
 	// 3. Disallowed direct-tcpip to non-loopback fails.
 	if _, err := client.Dial("tcp", "192.0.2.1:80"); err == nil {
 		t.Error("non-loopback direct-tcpip succeeded, want refusal")
+	}
+	// 3b. Direct-tcpip to an ungranted port returns ssh.Prohibited naming policy allow port.
+	if _, _, err := client.OpenChannel("direct-tcpip", ssh.Marshal(struct {
+		DestAddr   string
+		DestPort   uint32
+		OriginAddr string
+		OriginPort uint32
+	}{"127.0.0.1", 4000, "127.0.0.1", 50000})); err == nil {
+		t.Error("ungranted direct-tcpip succeeded, want refusal")
+	} else {
+		var oce *ssh.OpenChannelError
+		if !errors.As(err, &oce) || oce.Reason != ssh.Prohibited || !strings.Contains(oce.Message, brand.Name+" policy allow port 4000") {
+			t.Errorf("ungranted direct-tcpip err = %#v, want ssh.Prohibited naming policy allow port", err)
+		}
 	}
 
 	// 4. Allowed direct-tcpip to loopback works.

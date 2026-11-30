@@ -128,6 +128,46 @@ func openWalledSFTPStream(ctx context.Context, t Transport, h Host, sessionID st
 	return &streamRWC{st: st, closer: closer}, nil
 }
 
+func openWalledPortStream(ctx context.Context, t Transport, h Host, sessionID string, port uint32) (io.ReadWriteCloser, error) {
+	st, closer, err := openBridgeStream(ctx, t, h, api.OpPort, api.PortStreamArgs{ID: sessionID, Port: int(port)}, link.KindPort)
+	if err != nil {
+		return nil, err
+	}
+	return &streamRWC{st: st, closer: closer}, nil
+}
+
+// OpenSSHPresence opens a lightweight "ssh.open" bridge stream for a walled
+// session so the supervisor records ssh_open in audit.jsonl, keeps idle_stop
+// aware of the editor, and marks the session row with "ssh" until Close is
+// called or the proxy process exits (spec 17.7).
+func OpenSSHPresence(ctx context.Context, t Transport, h Host, sessionID string) (io.Closer, error) {
+	proc, br, err := startBridgeOp(ctx, t, h, api.OpSSHOpen, api.SessionStreamArgs{ID: sessionID})
+	if err != nil {
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(io.Discard, br)
+		_ = proc.Wait()
+	}()
+	var once sync.Once
+	return closeFunc(func() error {
+		once.Do(func() {
+			_ = proc.Stdin().Close()
+			timer := time.NewTimer(2 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-done:
+			case <-timer.C:
+				proc.Kill()
+				<-done
+			}
+		})
+		return nil
+	}), nil
+}
+
 func startWalledExec(ctx context.Context, t Transport, h Host, sessionID string, args api.SSHExecArgs) (sshserve.ExecStream, error) {
 	st, closer, err := openBridgeStream(ctx, t, h, api.OpSSHExec, api.SSHExecStreamArgs{ID: sessionID, Exec: args}, link.KindExec)
 	if err != nil {
@@ -151,18 +191,20 @@ func startWalledExec(ctx context.Context, t Transport, h Host, sessionID string,
 	return newRemoteExecStream(r, w, closer.Close), nil
 }
 
-// openBridgeStream opens a dedicated bridge connection on t, performs the
-// bridge hello and streaming op request, and accepts the supervisor-opened
-// internal/link stream of kind wantKind (spec 10.5).
-func openBridgeStream(ctx context.Context, t Transport, h Host, op string, args any, wantKind link.Kind) (*link.Stream, io.Closer, error) {
+// startBridgeOp opens a dedicated bridge connection on t, performs the bridge
+// hello and streaming op request, and returns the live Proc and buffered stdout
+// reader once the supervisor replies OK.
+func startBridgeOp(ctx context.Context, t Transport, h Host, op string, args any) (Proc, *bufio.Reader, error) {
 	remote := bridgeCommand(HelperVersion(), 0, helperDigests())
 	proc, err := t.Start(context.WithoutCancel(ctx), remote)
 	if err != nil {
 		return nil, nil, err
 	}
+	stopCancel := context.AfterFunc(ctx, func() { proc.Kill() })
 	br := bufio.NewReaderSize(proc.Stdout(), 64<<10)
 	bw := proto.NewWriter(proc.Stdin())
 	abort := func() {
+		stopCancel()
 		_ = proc.Stdin().Close()
 		proc.Kill()
 		_ = proc.Wait()
@@ -214,6 +256,18 @@ func openBridgeStream(ctx context.Context, t Transport, h Host, op string, args 
 			return nil, nil, hostErrorOn(h.Name, resp.Error)
 		}
 		return nil, nil, fmt.Errorf("%s failed on %s", op, h.Name)
+	}
+	stopCancel()
+	return proc, br, nil
+}
+
+// openBridgeStream opens a dedicated bridge connection on t, performs the
+// bridge hello and streaming op request, and accepts the supervisor-opened
+// internal/link stream of kind wantKind (spec 10.5).
+func openBridgeStream(ctx context.Context, t Transport, h Host, op string, args any, wantKind link.Kind) (*link.Stream, io.Closer, error) {
+	proc, br, err := startBridgeOp(ctx, t, h, op, args)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	pconn := &procNetConn{proc: proc, br: br}

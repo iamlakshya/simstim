@@ -182,6 +182,7 @@ One session object with its host, immutable host/id address and active fields.
 | `signal` | `string` | no | Signal name that ended the program. |
 | `since` | `string (date-time)` | no | UTC timestamp when the current state began. |
 | `source` | `string` | no | How the session state was learned (hooks, process or screen). |
+| `ssh_connections` | `integer` | no | Number of open ssh-proxy editor connections. |
 | `ssh_keys` | `array<string>` | no | SSH key names served by the sandbox SSH agent. |
 | `started` | `boolean` | no | Whether the command started a new session rather than reusing one. |
 | `state` | `string` | no | Current session state such as working, needs_input, stopped or errored. |

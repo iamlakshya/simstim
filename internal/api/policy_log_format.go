@@ -42,7 +42,7 @@ func FormatPolicyLog(e PolicyLogEntry) PolicyLogFormatted {
 		return formatPullLog(door, ev, d)
 	case strings.HasPrefix(ev, "port_"):
 		return formatPortLog(door, ev, d)
-	case ev == "ssh_key_armed" || ev == "ssh_sign":
+	case ev == "ssh_key_armed" || ev == "ssh_sign" || ev == "ssh_open" || ev == "ssh_close":
 		return formatSSHLog(door, ev, d)
 	case ev == "secrets_armed" || ev == "secret_exposed" || ev == "decoy":
 		return formatSecretLog(door, ev, d)

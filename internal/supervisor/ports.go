@@ -35,10 +35,17 @@ type portGrant struct {
 }
 
 func (g *portGrant) track(c net.Conn) bool {
+	if !g.trackIfOpen(c) {
+		_ = c.Close()
+		return false
+	}
+	return true
+}
+
+func (g *portGrant) trackIfOpen(c net.Conn) bool {
 	g.mu.Lock()
 	if g.closed {
 		g.mu.Unlock()
-		_ = c.Close()
 		return false
 	}
 	g.conns[c] = struct{}{}

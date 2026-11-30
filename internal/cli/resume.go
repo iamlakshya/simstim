@@ -191,10 +191,12 @@ func resumeFound(ctx context.Context, cmd *cobra.Command, f found, a client.Resu
 			if derr := client.CheckSecretsDefined(settings, ue.Secrets); derr != nil {
 				return nil, derr
 			}
-			if gerr := ensureSecretGrant(ctx, cmd, settings, &f.host, ue.Secrets, f.conn); gerr != nil {
-				return nil, gerr
+			if terminal {
+				if gerr := ensureSecretGrant(ctx, cmd, settings, &f.host, ue.Secrets, f.conn); gerr != nil {
+					return nil, gerr
+				}
+				names, err = client.ResumeSecrets(f.host, *f.s, passed)
 			}
-			names, err = client.ResumeSecrets(f.host, *f.s, passed)
 		}
 		if err != nil {
 			return nil, err

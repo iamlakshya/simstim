@@ -143,60 +143,114 @@ func sshProxyCmd() *cobra.Command {
 		Hidden:  true,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			sessRef, hostName, err := sshserve.ParseTarget(args[0])
-			if err != nil {
-				return &client.UserError{
-					Msg:  err.Error(),
-					Hint: fmt.Sprintf("Use <session>.<host>.%s, such as auth-fix.my-vps.%s.", brand.Name, brand.Name),
-					Code: "bad_address",
-					Kind: client.KindUsage,
-				}
-			}
-			h, err := client.FindHost(hostName)
-			if err != nil {
-				return err
-			}
-			cctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
-			conn, err := client.Dial(cctx, h, false)
-			if err != nil {
-				cancel()
-				return err
-			}
-			list, err := listSessions(cctx, conn)
-			var s *client.Session
-			if err == nil {
-				s, err = findIn(cmd, list, sessRef, h.Name)
-			}
-			hasSFTP := conn.HasFeature(api.FeatureSFTP)
-			hasExec := conn.HasFeature(api.FeatureSSHExec)
-			conn.Close()
-			cancel()
-			if err != nil {
-				return err
-			}
-			if !hasSFTP || !hasExec {
-				return &client.UserError{
-					Msg:  "the helper on " + h.Name + " is too old for ssh-proxy",
-					Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
-					Code: "helper_old",
-				}
-			}
-			tr, err := client.HostTransport(cmd.Context(), h, false)
-			if err != nil {
-				return err
-			}
-			key, err := sshserve.EnsureHostKey(client.StateDir())
-			if err != nil {
-				return err
-			}
-			backend := &client.SessionSSHBackend{
-				Host:      h,
-				SessionID: s.ID,
-				Transport: tr,
-				Walled:    api.IsWalled(s.Wall),
-			}
-			ios := ioOf(cmd)
-			return sshserve.ServeStdio(cmd.Context(), ios.In, ios.Out, key, backend)
+			return runSSHProxy(cmd, args[0])
 		},
 	}
+}
+
+func runSSHProxy(cmd *cobra.Command, target string) error {
+	backend, cleanup, err := openSSHProxyBackend(cmd, target)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	key, err := sshserve.EnsureHostKey(client.StateDir())
+	if err != nil {
+		return err
+	}
+	ios := ioOf(cmd)
+	return sshserve.ServeStdio(cmd.Context(), ios.In, ios.Out, key, backend)
+}
+
+func openSSHProxyBackend(cmd *cobra.Command, target string) (backend *client.SessionSSHBackend, cleanup func(), err error) {
+	sessRef, hostName, err := sshserve.ParseTarget(target)
+	if err != nil {
+		return nil, nil, &client.UserError{
+			Msg:  err.Error(),
+			Hint: fmt.Sprintf("Use <session>.<host>.%s, such as auth-fix.my-vps.%s.", brand.Name, brand.Name),
+			Code: "bad_address",
+			Kind: client.KindUsage,
+		}
+	}
+	h, err := client.FindHost(hostName)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, hasSSHOpen, err := resolveAndWakeSSHProxy(cmd, h, sessRef)
+	if err != nil {
+		return nil, nil, err
+	}
+	tr, err := client.HostTransport(cmd.Context(), h, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup = func() {}
+	walled := api.IsWalled(s.Wall)
+	if walled && hasSSHOpen {
+		pctx, pcancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+		presence, perr := client.OpenSSHPresence(pctx, tr, h, s.ID)
+		pcancel()
+		if perr != nil {
+			return nil, nil, perr
+		}
+		cleanup = func() { _ = presence.Close() }
+	}
+	backend = &client.SessionSSHBackend{
+		Host:      h,
+		SessionID: s.ID,
+		Transport: tr,
+		Walled:    walled,
+	}
+	return backend, cleanup, nil
+}
+
+func resolveAndWakeSSHProxy(cmd *cobra.Command, h client.Host, sessRef string) (s *client.Session, hasSSHOpen bool, err error) {
+	cctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+	defer cancel()
+	conn, err := client.Dial(cctx, h, false)
+	if err != nil {
+		return nil, false, err
+	}
+	defer conn.Close()
+	list, err := listSessions(cctx, conn)
+	if err != nil {
+		return nil, false, err
+	}
+	s, err = findIn(cmd, list, sessRef, h.Name)
+	if err != nil {
+		return nil, false, err
+	}
+	if !conn.HasFeature(api.FeatureSFTP) || !conn.HasFeature(api.FeatureSSHExec) {
+		return nil, false, &client.UserError{
+			Msg:  "the helper on " + h.Name + " is too old for ssh-proxy",
+			Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
+			Code: "helper_old",
+		}
+	}
+	hasSSHOpen = conn.HasFeature(api.FeatureSSHOpen)
+	if s.State == api.StateStopped {
+		s, err = wakeForSSHProxy(cmd, h, conn, s)
+		if err != nil {
+			return nil, false, err
+		}
+	} else if api.IsWalled(s.Wall) && !s.Alive && client.Ended(*s) {
+		return nil, false, endedError(h, *s)
+	}
+	return s, hasSSHOpen, nil
+}
+
+// wakeForSSHProxy wakes a stopped session without touching stdin or stdout
+// (which belong to the OpenSSH ProxyCommand stream, spec 17.7).
+func wakeForSSHProxy(cmd *cobra.Command, h client.Host, conn *client.Conn, s *client.Session) (*client.Session, error) {
+	if !conn.HasFeature("resume") {
+		return nil, endedError(h, *s)
+	}
+	res, now, err := resumeRacing(cmd.Context(), cmd, found{host: h, conn: conn, s: s}, client.ResumeArgs{}, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	if now != nil {
+		return now, nil
+	}
+	return &res.Session, nil
 }

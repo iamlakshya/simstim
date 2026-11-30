@@ -331,6 +331,9 @@ type SessionInfo struct {
 	// Ports lists the guest ports currently granted for forwarding on a walled
 	// session (spec 7.4).
 	Ports []int `json:"ports,omitempty"`
+	// SSHConnections is the number of ssh-proxy connections currently open to
+	// this session (spec 17.7).
+	SSHConnections int `json:"ssh_connections,omitempty"`
 	// Usage holds the session's cumulative model token usage and configured
 	// budget (isolation spec 17.8).
 	Usage *SessionUsage `json:"usage,omitempty"`

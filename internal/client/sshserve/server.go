@@ -18,6 +18,16 @@ import (
 // MaxChannelsPerSecond caps SSH channel opens on one proxy connection (spec 17.7).
 const MaxChannelsPerSecond = 20
 
+// ProhibitedError is returned by Backend.DialPort when a port forward is
+// refused by policy (for example a walled session port without a grant), so
+// direct-tcpip rejects the channel with ssh.Prohibited rather than
+// ssh.ConnectionFailed.
+type ProhibitedError struct {
+	Msg string
+}
+
+func (e *ProhibitedError) Error() string { return e.Msg }
+
 // ExecStream is one running exec command or ephemeral PTY shell on the session.
 type ExecStream interface {
 	Stdin() io.WriteCloser
@@ -120,7 +130,11 @@ func Serve(ctx context.Context, conn net.Conn, hostKey ssh.Signer, backend Backe
 				handleSessionChannel(cctx, ch, chReqs, backend)
 			}()
 		case "direct-tcpip":
-			handleDirectTCPIP(cctx, newChan, backend, &wg)
+			wg.Add(1)
+			go func(nc ssh.NewChannel) {
+				defer wg.Done()
+				handleDirectTCPIP(cctx, nc, backend)
+			}(newChan)
 		default:
 			// Refuses direct-streamlocal@openssh.com and any unknown channel.
 			_ = newChan.Reject(ssh.UnknownChannelType, "channel type not allowed")
@@ -130,7 +144,7 @@ func Serve(ctx context.Context, conn net.Conn, hostKey ssh.Signer, backend Backe
 	return nil
 }
 
-func handleDirectTCPIP(ctx context.Context, newChan ssh.NewChannel, backend Backend, wg *sync.WaitGroup) {
+func handleDirectTCPIP(ctx context.Context, newChan ssh.NewChannel, backend Backend) {
 	var payload struct {
 		DestAddr   string
 		DestPort   uint32
@@ -151,7 +165,12 @@ func handleDirectTCPIP(ctx context.Context, newChan ssh.NewChannel, backend Back
 	}
 	remote, err := backend.DialPort(ctx, payload.DestAddr, payload.DestPort)
 	if err != nil {
-		_ = newChan.Reject(ssh.ConnectionFailed, err.Error())
+		reason := ssh.ConnectionFailed
+		var pe *ProhibitedError
+		if errors.As(err, &pe) {
+			reason = ssh.Prohibited
+		}
+		_ = newChan.Reject(reason, err.Error())
 		return
 	}
 	ch, chReqs, err := newChan.Accept()
@@ -160,13 +179,9 @@ func handleDirectTCPIP(ctx context.Context, newChan ssh.NewChannel, backend Back
 		return
 	}
 	go ssh.DiscardRequests(chReqs)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		defer ch.Close()
-		defer remote.Close()
-		spliceStreams(ch, remote)
-	}()
+	defer ch.Close()
+	defer remote.Close()
+	spliceStreams(ch, remote)
 }
 
 func isLoopback(addr string) bool {

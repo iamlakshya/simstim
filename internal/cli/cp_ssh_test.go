@@ -1,13 +1,19 @@
 package cli
 
 import (
+	"context"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
+
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
@@ -137,5 +143,90 @@ func TestSSHConfigCommandLifecycle(t *testing.T) {
 	out = okSaid(t, "ssh-config", "--remove")
 	if !strings.Contains(out, "Removed SSH configuration") {
 		t.Errorf("ssh-config --remove = %q", out)
+	}
+}
+
+func TestSSHProxyWakesStoppedSessionAndBadges(t *testing.T) {
+	th := newTestHost(t)
+	th.h.Install(client.HelperVersion(), "")
+
+	okSaid(t, "new", "box", "--detach", "--wall", "none", "--downgrade", "--name", "nap", "--", "sleep", "60")
+	okSaid(t, "stop", "box/nap")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := &cobra.Command{Use: "ssh-proxy"}
+	cmd.SetContext(ctx)
+
+	s, hasSSHOpen, err := resolveAndWakeSSHProxy(cmd, th.ch, "nap")
+	if err != nil {
+		t.Fatalf("resolveAndWakeSSHProxy(stopped): %v", err)
+	}
+	if !hasSSHOpen {
+		t.Error("hasSSHOpen = false, want true")
+	}
+	if s.State == api.StateStopped || !s.Alive {
+		t.Fatalf("woken session state=%q alive=%v, want running", s.State, s.Alive)
+	}
+	if s.Wall == nil || api.IsWalled(s.Wall) {
+		t.Fatalf("downgraded unwalled session wall = %+v, want non-nil unwalled WallInfo", s.Wall)
+	}
+
+	// Verify ssh-proxy routes a downgraded unwalled session (s.Wall != nil,
+	// api.IsWalled == false) to the unwalled backend without calling walled
+	// ssh.open presence or walled bridge streams.
+	backend, cleanup, err := openSSHProxyBackend(cmd, "nap.box."+brand.Name)
+	if err != nil {
+		t.Fatalf("openSSHProxyBackend(downgraded unwalled): %v", err)
+	}
+	defer cleanup()
+	if backend.Walled {
+		t.Fatal("backend.Walled = true for downgraded unwalled session, want false")
+	}
+	es, err := backend.StartExec(ctx, api.SSHExecArgs{Command: "echo unwalled-ok"})
+	if err != nil {
+		t.Fatalf("backend.StartExec(downgraded unwalled): %v", err)
+	}
+	outBytes, _ := io.ReadAll(es.Stdout())
+	code, werr := es.Wait()
+	_ = es.Close()
+	if werr != nil || code != 0 || strings.TrimSpace(string(outBytes)) != "unwalled-ok" {
+		t.Fatalf("downgraded unwalled exec = %q (code=%d err=%v), want unwalled-ok/0", string(outBytes), code, werr)
+	}
+
+	// Verify ls state label and show details surface open SSH connections and
+	// preserve the P2.10 downgrade "!" badge alongside "ssh".
+	withSSH := client.Session{
+		ID:             s.ID,
+		Name:           "nap",
+		Agent:          "shell",
+		Cwd:            "/work",
+		State:          api.StateWorking,
+		Alive:          true,
+		SSHConnections: 2,
+	}
+	if got := stateLabel(withSSH); got != "working [ssh]" {
+		t.Errorf("stateLabel(withSSH) = %q, want %q", got, "working [ssh]")
+	}
+	if desc := describeSession("box", withSSH); !strings.Contains(desc, "SSH") || !strings.Contains(desc, "2 open") {
+		t.Errorf("describeSession(withSSH) missing SSH line:\n%s", desc)
+	}
+	if got := sessionObject("box", withSSH).SSHConnections; got != 2 {
+		t.Errorf("sessionObject(withSSH).SSHConnections = %d, want 2", got)
+	}
+	if got := mapSessionEntry(withSSH).SSHConnections; got != 2 {
+		t.Errorf("mapSessionEntry(withSSH).SSHConnections = %d, want 2", got)
+	}
+	withSSH.Wall = &api.WallInfo{Level: api.LevelNone, DowngradedFrom: api.LevelProcess}
+	if got := stateLabel(withSSH); got != "working [!, ssh]" {
+		t.Errorf("stateLabel(downgraded+ssh) = %q, want %q", got, "working [!, ssh]")
+	}
+	withSSH.SSHConnections = 0
+	if got := stateLabel(withSSH); got != "working [!]" {
+		t.Errorf("stateLabel(downgraded only) = %q, want %q", got, "working [!]")
+	}
+	withSSH.Wall = nil
+	if got := stateLabel(withSSH); got != "working" {
+		t.Errorf("stateLabel(no SSH) = %q, want %q", got, "working")
 	}
 }

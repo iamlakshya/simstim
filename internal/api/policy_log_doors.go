@@ -60,8 +60,13 @@ func formatPortLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
 
 func formatSSHLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
 	action := "sign"
-	if ev == "ssh_key_armed" {
+	switch ev {
+	case "ssh_key_armed":
 		action = "armed"
+	case "ssh_open":
+		action = "open"
+	case "ssh_close":
+		action = "close"
 	}
 	var parts []string
 	if d != nil {

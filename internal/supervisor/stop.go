@@ -144,6 +144,7 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 			s.mu.Lock()
 			_ = s.mem.Reap(s.id)
 			s.m.GrantedPorts = nil
+			s.m.SSHConnections = 0
 			s.m.Run.HolderPID, s.m.Run.AgentPID, s.m.Run.Unit = 0, 0, ""
 			s.m.Guest = nil
 			s.ended = true
@@ -164,6 +165,7 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 	s.mu.Lock()
 	_ = s.mem.Reap(s.id)
 	s.m.GrantedPorts = nil
+	s.m.SSHConnections = 0
 	s.ended = true
 	applyStopToManifest(s.m, sr, now)
 	childCopies := s.finalizeChildrenLocked(sr, now)
@@ -217,6 +219,7 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 // guest fields across host_stop, stop/idle_stop/disk_full, and kill.
 func applyStopToManifest(m *host.Manifest, sr stopRequest, now time.Time) {
 	m.DebugUntil = nil
+	m.SSHConnections = 0
 	switch sr.kind {
 	case stopKindHostStop:
 		// Host shutdown (SIGTERM/SIGINT/SIGHUP): preserve Status.State so
@@ -293,7 +296,7 @@ func (s *Supervisor) checkIdleStop(now time.Time) {
 			}
 		}
 	}
-	busy := s.attached.Load() > 0 || working
+	busy := s.attached.Load() > 0 || s.sshOpen.Load() > 0 || working
 	nextBusyAt, shouldStop := host.SessionIdleDecide(now, s.idleBusyAt, busy, after)
 	s.idleBusyAt = nextBusyAt
 	keepMem := shouldStop && s.shouldIdleKeepMemoryLocked()

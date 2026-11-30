@@ -216,6 +216,22 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			},
 		},
 		{
+			name: "ssh open",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:34.1Z", Event: "ssh_open", Session: "s1",
+			},
+			wantDoor:   "ssh",
+			wantAction: "open",
+		},
+		{
+			name: "ssh close",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:34.2Z", Event: "ssh_close", Session: "s1",
+			},
+			wantDoor:   "ssh",
+			wantAction: "close",
+		},
+		{
 			name: "secret minted",
 			entry: PolicyLogEntry{
 				Time: "2026-11-29T00:00:35Z", Event: "egress", Session: "s1",

@@ -157,6 +157,7 @@ func (s *Supervisor) finishSandboxExit(ex Exit) {
 
 	s.mu.Lock()
 	s.m.GrantedPorts = nil
+	s.m.SSHConnections = 0
 	if !s.ended && !s.stopping {
 		s.ended = true
 		newKills := s.mem.Reap(s.id)
@@ -216,6 +217,7 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 	s.mu.Lock()
 	s.m.RunHook = ""
 	s.m.ForkPending = false
+	s.m.SSHConnections = 0
 	if u := host.OwnUnit(s.id); u != "" {
 		s.m.Run.Unit = u
 	}

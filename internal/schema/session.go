@@ -109,6 +109,7 @@ type Session struct {
 	Signal         string          `json:"signal,omitempty" jsonschema:"Signal name that ended the program."`
 	Since          *time.Time      `json:"since,omitempty" jsonschema:"UTC timestamp when the current state began."`
 	Source         string          `json:"source,omitempty" jsonschema:"How the session state was learned (hooks, process or screen)."`
+	SSHConnections int             `json:"ssh_connections,omitempty" jsonschema:"Number of open ssh-proxy editor connections."`
 	SSHKeys        []string        `json:"ssh_keys,omitempty" jsonschema:"SSH key names served by the sandbox SSH agent."`
 	Started        *bool           `json:"started,omitempty" jsonschema:"Whether the command started a new session rather than reusing one."`
 	State          string          `json:"state,omitempty" jsonschema:"Current session state such as working, needs_input, stopped or errored."`
@@ -174,6 +175,7 @@ type SessionItem struct {
 	Signal         string        `json:"signal,omitempty" jsonschema:"Signal name that ended the program."`
 	Since          *time.Time    `json:"since,omitempty" jsonschema:"UTC timestamp when the current state began."`
 	Source         string        `json:"source,omitempty" jsonschema:"How the session state was learned (hooks, process or screen)."`
+	SSHConnections int           `json:"ssh_connections,omitempty" jsonschema:"Number of open ssh-proxy editor connections."`
 	SSHKeys        []string      `json:"ssh_keys,omitempty" jsonschema:"SSH key names served by the sandbox SSH agent."`
 	State          string        `json:"state,omitempty" jsonschema:"Current session state such as working, needs_input, stopped or errored."`
 	Task           string        `json:"task,omitempty" jsonschema:"Short task note recorded at start."`
@@ -218,6 +220,7 @@ type SessionEntry struct {
 	BoundSecrets   []string      `json:"bound_secrets,omitempty" jsonschema:"Gateway-bound secret names."`
 	ExposedSecrets []string      `json:"exposed_secrets,omitempty" jsonschema:"Exposed secret names."`
 	SSHKeys        []string      `json:"ssh_keys,omitempty" jsonschema:"Served SSH key names."`
+	SSHConnections int           `json:"ssh_connections,omitempty" jsonschema:"Number of open ssh-proxy editor connections."`
 	DebugUntil     *time.Time    `json:"debug_until,omitempty" jsonschema:"UTC timestamp when debug ends."`
 	Wall           *Wall         `json:"wall,omitempty" jsonschema:"Sandbox wall metadata."`
 	LayersHash     string        `json:"layers_hash,omitempty" jsonschema:"Policy layers SHA-256."`

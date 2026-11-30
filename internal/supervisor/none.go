@@ -166,21 +166,18 @@ func cleanDebugResult(op string, raw json.RawMessage) (clean json.RawMessage, un
 }
 
 func (s *Supervisor) setDebugUntil(sessionID string, until *time.Time) {
-	var childCopy *host.Manifest
+	hasChild := false
 	s.mu.Lock()
 	sess := s.sessions[sessionID]
 	if sess != nil {
 		sess.m.DebugUntil = until
-		if sessionID != s.id {
-			cp := snapshotManifest(sess.m)
-			childCopy = &cp
-		}
+		hasChild = sessionID != s.id
 	}
 	s.mu.Unlock()
 	if sessionID == s.id {
 		_ = s.save(false)
-	} else if childCopy != nil {
-		_ = childCopy.Save()
+	} else if hasChild {
+		_ = s.saveChild(sessionID)
 	}
 }
 

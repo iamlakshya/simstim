@@ -47,25 +47,27 @@ func stateLabel(s client.Session) string {
 	if why := endCause(s); why != "" {
 		st += " (" + why + ")"
 	}
-	if tags := wallRowTags(s.Wall); tags != "" {
+	if tags := sessionRowTags(s); tags != "" {
 		st += " [" + tags + "]"
 	}
 	return st
 }
 
-func wallRowTags(w *api.WallInfo) string {
-	if w == nil {
-		return ""
-	}
+func sessionRowTags(s client.Session) string {
 	var tags []string
-	if w.DowngradedFrom != "" {
-		tags = append(tags, "!")
+	if s.Wall != nil {
+		if s.Wall.DowngradedFrom != "" {
+			tags = append(tags, "!")
+		}
+		if s.Wall.Sudo {
+			tags = append(tags, "root")
+		}
+		if s.Wall.Docker {
+			tags = append(tags, "docker")
+		}
 	}
-	if w.Sudo {
-		tags = append(tags, "root")
-	}
-	if w.Docker {
-		tags = append(tags, "docker")
+	if s.SSHConnections > 0 {
+		tags = append(tags, "ssh")
 	}
 	return strings.Join(tags, ", ")
 }

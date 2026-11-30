@@ -77,7 +77,7 @@ func (s *Supervisor) serveSessionConn(sessionID string, conn net.Conn) {
 		Protocol: version.Protocol,
 		Version:  version.Version,
 		Role:     "supervisor",
-		Features: []string{"put", "port.grant", "sftp", "ssh.exec", "arm", "spawn", "stop", api.FeatureKeepMemory, "pull.bundle", "pulled", api.FeatureSSHKey, api.FeaturePolicy, api.FeaturePolicyCheck, api.FeaturePolicyReplace, api.FeatureFork, api.FeatureRewind, api.FeatureImageSave},
+		Features: []string{"put", "port.grant", api.OpPort, "sftp", "ssh.exec", api.FeatureSSHOpen, "arm", "spawn", "stop", api.FeatureKeepMemory, "pull.bundle", "pulled", api.FeatureSSHKey, api.FeaturePolicy, api.FeaturePolicyCheck, api.FeaturePolicyReplace, api.FeatureFork, api.FeatureRewind, api.FeatureImageSave},
 	}); err != nil {
 		return
 	}
@@ -195,16 +195,11 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 			return true
 		}
 		sess.m.Name = name
-		var childCopy *host.Manifest
-		if sessionID != s.id {
-			cp := snapshotManifest(sess.m)
-			childCopy = &cp
-		}
 		s.mu.Unlock()
 		if sessionID == s.id {
 			_ = s.save(false)
 		} else {
-			_ = childCopy.Save()
+			_ = s.saveChild(sessionID)
 		}
 		s.audit.Record(AuditEntry{Event: "rename", Session: sessionID, Detail: api.CleanText(name, 100)})
 		reply(api.RenameResult{Name: name}, nil)

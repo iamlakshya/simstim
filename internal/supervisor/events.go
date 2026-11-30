@@ -73,14 +73,13 @@ func (s *Supervisor) step() {
 	dirty := s.dirty
 	s.dirty = false
 	ended := s.ended
-	var childSnaps []*host.Manifest
+	var childIDs []string
 	for id, sess := range s.sessions {
 		if id == s.id || !sess.dirty {
 			continue
 		}
 		sess.dirty = false
-		cp := snapshotManifest(sess.m)
-		childSnaps = append(childSnaps, &cp)
+		childIDs = append(childIDs, id)
 	}
 	s.mu.Unlock()
 	if !ended && dir != "" {
@@ -93,9 +92,9 @@ func (s *Supervisor) step() {
 	}
 	s.checkDisk(now)
 	s.checkIdleStop(now)
-	for _, cp := range childSnaps {
-		if err := cp.Save(); err != nil {
-			s.log.Warn("child manifest not saved", "session", cp.ID, "err", err)
+	for _, cid := range childIDs {
+		if err := s.saveChild(cid); err != nil {
+			s.log.Warn("child manifest not saved", "session", cid, "err", err)
 		}
 	}
 }
@@ -153,7 +152,7 @@ func (s *Supervisor) applyGuestEvent(ev guest.Event) {
 		s.mu.Unlock()
 		return
 	}
-	savePrimary, saveChild, foreign := s.applyGuestEventLocked(ev, now, nowUTC)
+	savePrimary, saveChildID, foreign := s.applyGuestEventLocked(ev, now, nowUTC)
 	s.mu.Unlock()
 
 	if foreign && s.log != nil {
@@ -163,13 +162,13 @@ func (s *Supervisor) applyGuestEvent(ev guest.Event) {
 	if savePrimary {
 		_ = s.save(false)
 	}
-	if saveChild != nil {
-		_ = saveChild.Save()
+	if saveChildID != "" {
+		_ = s.saveChild(saveChildID)
 	}
 }
 
 // applyGuestEventLocked applies one validated guest event. Caller holds s.mu.
-func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time) (savePrimary bool, saveChild *host.Manifest, foreign bool) {
+func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time) (savePrimary bool, saveChildID string, foreign bool) {
 	targetID := ev.Session
 	if targetID == "" {
 		targetID = s.id
@@ -179,7 +178,7 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 		sess = &sandboxSession{id: s.id, m: s.m}
 	}
 	if sess == nil {
-		return false, nil, true
+		return false, "", true
 	}
 	isPrimary := targetID == s.id
 	markDirty := func() {
@@ -204,10 +203,9 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 	case "agent_id":
 		if s.applyAgentID(sess, ev, nowUTC) {
 			if isPrimary {
-				return true, nil, false
+				return true, "", false
 			}
-			cp := snapshotManifest(sess.m)
-			return false, &cp, false
+			return false, targetID, false
 		}
 	case "status":
 		s.applyGuestStatus(sess, ev, nowUTC)
@@ -227,25 +225,23 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 		s.applyGuestRefs(ev, nowUTC)
 	case "debug":
 		if !s.isWallNone() {
-			return false, nil, false
+			return false, "", false
 		}
 		if s.applyGuestDebug(sess, ev) {
 			if isPrimary {
-				return true, nil, false
+				return true, "", false
 			}
-			cp := snapshotManifest(sess.m)
-			return false, &cp, false
+			return false, targetID, false
 		}
 	case "ended":
 		if s.applyGuestEnded(sess, ev, nowUTC) {
 			if isPrimary {
-				return true, nil, false
+				return true, "", false
 			}
-			cp := snapshotManifest(sess.m)
-			return false, &cp, false
+			return false, targetID, false
 		}
 	}
-	return false, nil, false
+	return false, "", false
 }
 
 // applyAgentID checks and records an agent session ID reported by the guest.
