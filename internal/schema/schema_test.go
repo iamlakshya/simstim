@@ -273,6 +273,33 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		"host": []schema.Host{{
 			V: schema.Version, Name: "my-vps", SSH: "my-vps", WallFloor: "process",
 		}},
+		"host_add": schema.HostAddResult{
+			V: schema.Version, Host: "my-vps", Target: "my-vps", SSH: "my-vps",
+			Trusted: false, Helper: "0.2.0", HelperOutcome: "installed",
+			OS: "linux", Arch: "amd64", WallFloor: "process",
+			Steps: []schema.Check{{Name: "terminfo", OK: true}},
+		},
+		"host_create": schema.HostCreateResult{
+			V: schema.Version, Host: "lima", Provider: "lima", ID: brand.Name + "-lima",
+			Trusted: true, Helper: "0.2.0", HelperOutcome: "installed",
+			OS: "linux", Arch: "arm64", RootStep: "print", RootStepScript: brand.Name + "-root-lima.sh",
+			DurationMS: 1200,
+			Machine:    schema.HostMachine{Provider: "lima", ID: brand.Name + "-lima"},
+			Steps:      []schema.Check{{Name: "terminfo", OK: true}},
+		},
+		"host_rekey": schema.HostRekeyResult{
+			V: schema.Version, Host: "my-vps", Replaced: true,
+			OldFingerprints: []string{"SHA256:old"},
+			NewFingerprints: []string{"SHA256:new"},
+			Trusted:         false, ResetTrusted: true,
+		},
+		"host_rm": schema.HostRmResult{
+			V: schema.Version, Host: "my-vps", Action: "forgot", Forgot: true,
+		},
+		"host_set": schema.HostSetResult{
+			V: schema.Version, Host: "my-vps", Trusted: false, WallFloor: "process",
+			Changes: []schema.HostSetChange{{Key: "floor", Old: "none", New: "process"}},
+		},
 		"host_show": schema.HostShow{
 			V: schema.Version, Name: "my-vps", Reachable: true, Trusted: false,
 		},
@@ -294,12 +321,29 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		"host_restore": schema.HostRestoreResult{
 			V: schema.Version, Host: "my-vps", Results: []schema.RestoreItem{},
 		},
+		"host_start": schema.HostStartResult{
+			V: schema.Version, Host: "lima", Action: "start", State: "running", Provider: "lima", ID: "dev",
+		},
+		"host_stop": schema.HostStopResult{
+			V: schema.Version, Host: "lima", Action: "stop", State: "stopped", Provider: "lima", ID: "dev",
+		},
 		"host_status": schema.HostStatusResult{
 			V: schema.Version, Host: "my-vps", State: "running", Provider: "lima", ID: "dev",
 		},
 		"host_alerts": schema.HostAlertsResult{
 			V: schema.Version, Alerts: schema.AlertsInfo{Path: "/etc/alerts.toml", Exists: false},
 			Log: []schema.AlertLogEntry{},
+		},
+		"host_alerts_set": schema.HostAlertsSetResult{
+			V: schema.Version, Host: "my-vps", Added: false,
+			Alerts: schema.AlertsInfo{Path: "/etc/alerts.toml", Exists: true},
+		},
+		"host_alerts_off": schema.HostAlertsOffResult{
+			V: schema.Version, Host: "my-vps", Removed: true,
+		},
+		"host_alerts_test": schema.HostAlertsTestResult{
+			V: schema.Version, Host: "my-vps", Event: "test", OK: true, Failed: 0,
+			Results: []schema.AlertTestDelivery{{Type: "command", Target: "true", OK: true, MS: 5}},
 		},
 		"alert_log": []schema.AlertLogItem{{
 			V: schema.Version, Time: now, Event: "needs_input", OK: true,
@@ -509,6 +553,16 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		{"doctor_terminal", `{"v":1,"xtversion":false,"capabilities":null}`},
 		{"doctor_key", `{"v":1,"kind":"key","quoted":"\"a\""}`},
 		{"config_path", `{"v":1,"dir":"/tmp"}`},
+		{"host_add", `{"v":1,"host":"box","target":"box","trusted":false,"helper":"0.2.0","helper_outcome":"installed","steps":null}`},
+		{"host_create", `{"v":1,"host":"box","provider":"lima","id":"m1","trusted":true,"helper":"0.2.0","helper_outcome":"installed","duration_ms":10,"machine":{"provider":"lima","id":"m1"},"steps":null}`},
+		{"host_rekey", `{"v":1,"host":"box","replaced":true,"new_fingerprints":null,"trusted":false}`},
+		{"host_rm", `{"v":1,"host":"box","action":"forgot"}`},
+		{"host_set", `{"v":1,"host":"box","changes":null,"trusted":false}`},
+		{"host_start", `{"v":1,"host":"box"}`},
+		{"host_stop", `{"v":1,"host":"box"}`},
+		{"host_alerts_set", `{"v":1,"host":"box","added":false}`},
+		{"host_alerts_off", `{"v":1,"host":"box"}`},
+		{"host_alerts_test", `{"v":1,"host":"box","event":"test","ok":true,"failed":0,"results":null}`},
 	}
 	for _, tc := range invalidCases {
 		if err := schema.Validate(tc.name, []byte(tc.raw)); err == nil {

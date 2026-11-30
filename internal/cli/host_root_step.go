@@ -14,22 +14,27 @@ import (
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
-func handleAddRootStep(ctx context.Context, w io.Writer, pr *prompter, s client.Transport, conn **client.Conn, h *client.Host, p api.CapProbe, plan client.RootStepPlan, opts hostAddOpts, log *onboard.Log) (bool, error) {
+func handleAddRootStep(ctx context.Context, w io.Writer, pr *prompter, s client.Transport, conn **client.Conn, h *client.Host, p api.CapProbe, plan client.RootStepPlan, opts hostAddOpts, log *onboard.Log) (bool, string, string, error) {
 	untrusted := !h.Trusted || client.IsSharedHost(*h)
 	mode, shown, err := resolveAddRootStepMode(w, pr, h, p, plan, opts, untrusted)
 	if err != nil {
-		return false, err
+		return false, "", "", err
 	}
 	switch mode {
 	case "skip":
 		fmt.Fprintf(w, "  Skipped root step on %s; keeping level %s.\n", h.Name, plan.NowLevel)
-		return false, nil
+		return false, "skip", "", nil
 	case "print":
-		return false, writeAddRootStepFile(w, h.Name, plan)
+		path, err := writeAddRootStepFile(w, h.Name, plan)
+		return false, "print", path, err
 	case "run":
-		return runAddRootStep(ctx, w, pr, s, conn, h, p, plan, opts, untrusted, shown, log)
+		applied, err := runAddRootStep(ctx, w, pr, s, conn, h, p, plan, opts, untrusted, shown, log)
+		if !applied && err == nil {
+			return false, "skip", "", nil
+		}
+		return applied, "run", "", err
 	default:
-		return false, nil
+		return false, "", "", nil
 	}
 }
 
@@ -163,18 +168,18 @@ func askAddRootStepChoice(pr *prompter, hostName string) (string, error) {
 	}
 }
 
-func writeAddRootStepFile(w io.Writer, hostName string, plan client.RootStepPlan) error {
+func writeAddRootStepFile(w io.Writer, hostName string, plan client.RootStepPlan) (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		dir = os.TempDir()
 	}
 	path, sha, err := client.WriteRootStepScript(dir, hostName, plan.Script)
 	if err != nil {
-		return err
+		return "", err
 	}
 	fmt.Fprintf(w, "\nThe root step needs the machine's owner. It is in %s (SHA-256 %s).\n", path, shortSHA(sha))
 	fmt.Fprintf(w, "  Ask them to run: sudo sh %s\n", client.ShellQuote(path))
-	return nil
+	return path, nil
 }
 
 func shortSHA(sum string) string {

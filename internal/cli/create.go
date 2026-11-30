@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -48,7 +49,7 @@ func powersOffWhenIdle(p string) bool { return onboard.PowersOffWhenIdle(p) }
 func hostCreateCmd() *cobra.Command {
 	var req provider.Request
 	var floor, memStr, diskStr string
-	var trusted bool
+	var trusted, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "create <provider> [<name>]",
 		Short: "Make a host with lima, docker or e2b, and connect it",
@@ -97,11 +98,14 @@ func hostCreateCmd() *cobra.Command {
 			req.AutostartExplicit = cmd.Flags().Changed("autostart")
 			req.Interactive = inputOn(cmd)
 			req.Out = os.Stderr
+			if asJSON {
+				req.Out = io.Discard
+			}
 			hostTrusted := onboard.DefaultTrusted(p.Name())
 			if cmd.Flags().Changed("trusted") {
 				hostTrusted = trusted
 			}
-			return createHostWithOptions(cmd.Context(), p, req, floor, hostTrusted)
+			return createHostWithOptions(cmd.Context(), cmd, p, req, floor, hostTrusted, asJSON)
 		},
 	}
 	f := cmd.Flags()
@@ -115,14 +119,15 @@ func hostCreateCmd() *cobra.Command {
 	f.StringVar(&floor, "floor", "", "weakest sandbox level to pin: none, process, gvisor or microvm")
 	f.StringVar(&req.Autostart, "autostart", "", "lima on macOS: start VM automatically: boot, login or off")
 	f.BoolVar(&trusted, "trusted", false, "mark the host as trusted (default true for lima and docker, false for e2b; pass --trusted=false to override)")
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
 func createHost(ctx context.Context, p provider.Provider, req provider.Request) error {
-	return createHostWithOptions(ctx, p, req, "", onboard.DefaultTrusted(p.Name()))
+	return createHostWithOptions(ctx, nil, p, req, "", onboard.DefaultTrusted(p.Name()), false)
 }
 
-func createHostWithOptions(ctx context.Context, p provider.Provider, req provider.Request, floor string, trusted bool) error {
+func createHostWithOptions(ctx context.Context, cmd *cobra.Command, p provider.Provider, req provider.Request, floor string, trusted, asJSON bool) error {
 	if err := onboard.CheckCreate(p, req); err != nil {
 		return err
 	}
@@ -131,7 +136,11 @@ func createHostWithOptions(ctx context.Context, p provider.Provider, req provide
 		return err
 	}
 	defer unlock()
-	fmt.Fprintf(os.Stderr, "Creating %s with %s…\n", req.Name, p.Name())
+	w := io.Writer(os.Stderr)
+	if asJSON {
+		w = io.Discard
+	}
+	fmt.Fprintf(w, "Creating %s with %s…\n", req.Name, p.Name())
 	start := time.Now()
 	req.Trusted = &trusted
 	h, err := onboard.Create(ctx, p, req)
@@ -139,21 +148,26 @@ func createHostWithOptions(ctx context.Context, p provider.Provider, req provide
 		return err
 	}
 	h.WallFloor = floor
-	fmt.Fprintf(os.Stderr, "  ✓ created %s %s in %s\n\n", h.Machine.Provider, h.Machine.ID, time.Since(start).Round(time.Second))
+	fmt.Fprintf(w, "  ✓ created %s %s in %s\n\n", h.Machine.Provider, h.Machine.ID, time.Since(start).Round(time.Second))
 	// Making the host counts as the yes to its helper, so nothing is asked.
-	if err := addHost(ctx, &prompter{ctx: ctx, out: os.Stderr}, h, true); err != nil {
+	var addOut hostAddOutcome
+	if err := addHostWithOptions(ctx, &prompter{ctx: ctx, out: w}, h, hostAddOpts{
+		installYes: true,
+		skipAgents: true,
+		asJSON:     asJSON,
+		outcome:    &addOut,
+	}); err != nil {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("%s was created, but setting it up failed: %v", h.Name, err),
 			Hint: brand.Name + " host doctor " + h.Name + ", or " + brand.Name + " host rm " + h.Name + " --destroy",
 			Code: "setup_failed",
 		}
 	}
-	if powersOffWhenIdle(h.Machine.Provider) {
-		if err := applyIdle(ctx, h); err != nil {
-			fmt.Fprintf(os.Stderr, "  ✕ idle stop: %v\n", err)
-		}
+	idleOut := applyCreatedIdle(ctx, cmd, w, addOut.host, asJSON)
+	if asJSON {
+		return printJSON(mapHostCreateResult(addOut, idleOut, time.Since(start)))
 	}
-	fmt.Fprintf(os.Stderr, "Created %s in %s.\n", h.Name, time.Since(start).Round(time.Second))
+	fmt.Fprintf(w, "Created %s in %s.\n", h.Name, time.Since(start).Round(time.Second))
 	return nil
 }
 
@@ -161,14 +175,13 @@ func createHostWithOptions(ctx context.Context, p provider.Provider, req provide
 // unless ctx has ended.
 func saveHost(ctx context.Context, h client.Host) error { return client.SaveHost(ctx, h) }
 
-// applyIdle installs (or removes) the helper's idle timer on a VM.
-func applyIdle(ctx context.Context, h client.Host) error {
+func applyIdleWithOut(ctx context.Context, w io.Writer, h client.Host) (string, error) {
 	out, err := onboard.SetIdle(ctx, h)
 	if err != nil {
-		return err
+		return "", err
 	}
-	fmt.Fprintf(os.Stderr, "  ✓ idle stop: %s\n", client.CleanLine(out)) // the host's own words
-	return nil
+	fmt.Fprintf(w, "  ✓ idle stop: %s\n", client.CleanLine(out)) // the host's own words
+	return out, nil
 }
 
 // machineAction runs host start, stop or status for a host that a provider
@@ -199,4 +212,24 @@ func machineAction(ctx context.Context, h client.Host, action string) error {
 		fmt.Println(string(b))
 	}
 	return nil
+}
+
+func machineActionQuiet(ctx context.Context, h client.Host, action string) error {
+	lc, err := client.OpenMachine(h)
+	if err != nil {
+		return err
+	}
+	switch action {
+	case "start":
+		_, err = client.HostTransport(ctx, h, false)
+		return err
+	case "stop":
+		if err := lc.Stop(ctx); err != nil {
+			return err
+		}
+		(&client.SSH{Host: h}).ExitMaster(ctx)
+		return nil
+	default:
+		return nil
+	}
 }

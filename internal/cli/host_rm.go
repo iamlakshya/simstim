@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func hostRmCmd() *cobra.Command {
@@ -33,7 +34,16 @@ func hostRmCmd() *cobra.Command {
 			"  " + brand.Name + " host rm my-vps --destroy --confirm my-vps",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return rmHost(cmd.Context(), prompts(cmd), args[0], opts)
+			if opts.asJSON {
+				opts.result = &schema.HostRmResult{}
+			}
+			if err := rmHost(cmd.Context(), prompts(cmd), args[0], opts); err != nil {
+				return err
+			}
+			if opts.asJSON {
+				return printJSON(*opts.result)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&opts.destroy, "destroy", false, "delete the machine that `host create` made, then forget the host")
@@ -42,6 +52,7 @@ func hostRmCmd() *cobra.Command {
 	addConfirm(cmd, &opts.confirm, "type the host's name here instead of at the prompt (with --destroy or --purge)")
 	cmd.Flags().BoolVar(&opts.deleteLogins, "delete-logins", false, "delete agent login files on the host without asking (with --purge)")
 	addRootStep(cmd, &opts.rootStep, "what to do with recorded root steps: run, print or skip (with --purge)")
+	addJSON(cmd, &opts.asJSON)
 	return cmd
 }
 
@@ -73,6 +84,8 @@ type hostRmOptions struct {
 	deleteLogins bool
 	rootStep     string
 	viaDestroy   bool
+	asJSON       bool
+	result       *schema.HostRmResult
 }
 
 // destroyHost deletes the machine behind the host name and forgets the host.
@@ -101,6 +114,7 @@ func rmHost(ctx context.Context, p *prompter, name string, opts hostRmOptions) e
 		if err != nil {
 			return err
 		}
+		recordRmForgot(opts.result, h, rotateSecretsForRm(h, nil))
 		printForgotHost(p, h, nil)
 		return nil
 	}
@@ -143,7 +157,7 @@ func rmHost(ctx context.Context, p *prompter, name string, opts hostRmOptions) e
 
 	// Plain added host, or non-interactive forget of a created host without --destroy.
 	if !opts.destroy && (h.Machine == nil || !p.on) {
-		return forgetOnly(ctx, p, prev, nil)
+		return forgetOnly(ctx, p, prev, nil, opts.result)
 	}
 
 	lc, err := client.OpenMachine(h)
@@ -152,7 +166,7 @@ func rmHost(ctx context.Context, p *prompter, name string, opts hostRmOptions) e
 	}
 
 	if !opts.destroy {
-		return rmInteractiveCreated(ctx, p, prev, lc)
+		return rmInteractiveCreated(ctx, p, prev, lc, opts.result)
 	}
 	return rmDestroyCreated(ctx, p, prev, lc, opts)
 }
@@ -216,10 +230,11 @@ func findHostForRm(name string) (client.Host, error) {
 	return h, nil
 }
 
-func forgetOnly(ctx context.Context, p *prompter, h client.Host, liveSessions []client.Session) error {
+func forgetOnly(ctx context.Context, p *prompter, h client.Host, liveSessions []client.Session, res *schema.HostRmResult) error {
 	if err := client.ForgetHostIfUnchanged(ctx, h); err != nil {
 		return err
 	}
+	recordRmForgot(res, h, rotateSecretsForRm(h, liveSessions))
 	printForgotHost(p, h, liveSessions)
 	return nil
 }
@@ -234,7 +249,7 @@ func printForgotHost(p *prompter, h client.Host, liveSessions []client.Session) 
 	printRotateSecrets(p.out, h.Name, rotate)
 }
 
-func rmInteractiveCreated(ctx context.Context, p *prompter, prev client.Host, lc client.Lifecycle) error {
+func rmInteractiveCreated(ctx context.Context, p *prompter, prev client.Host, lc client.Lifecycle, res *schema.HostRmResult) error {
 	m := prev.Machine
 	insp := inspectMachine(ctx, prev, lc)
 	desc := fmt.Sprintf("%s was made by `host create`: the %s machine %s.", prev.Name, m.Provider, m.ID)
@@ -258,7 +273,7 @@ func rmInteractiveCreated(ctx context.Context, p *prompter, prev client.Host, lc
 		return err
 	}
 	if !ok {
-		return forgetOnly(ctx, p, prev, insp.sessions)
+		return forgetOnly(ctx, p, prev, insp.sessions, res)
 	}
 	if stopped(ctx) {
 		return errInterrupted
@@ -270,7 +285,7 @@ func rmInteractiveCreated(ctx context.Context, p *prompter, prev client.Host, lc
 	if len(liveSessions) == 0 {
 		liveSessions = insp.sessions
 	}
-	return destroyAndForget(ctx, p, prev, lc, liveSessions)
+	return destroyAndForget(ctx, p, prev, lc, liveSessions, res)
 }
 
 func rmDestroyCreated(ctx context.Context, p *prompter, prev client.Host, lc client.Lifecycle, opts hostRmOptions) error {
@@ -308,7 +323,7 @@ func rmDestroyCreated(ctx context.Context, p *prompter, prev client.Host, lc cli
 			liveSessions = rechecked
 		}
 	}
-	return destroyAndForget(ctx, p, prev, lc, liveSessions)
+	return destroyAndForget(ctx, p, prev, lc, liveSessions, opts.result)
 }
 
 func recheckBeforeDestroy(ctx context.Context, prev client.Host, lc client.Lifecycle, force, viaDestroy bool) ([]client.Session, error) {
@@ -335,7 +350,7 @@ func sameMachine(a, b client.Host) bool {
 		a.Machine.Created == b.Machine.Created
 }
 
-func destroyAndForget(ctx context.Context, p *prompter, h client.Host, lc client.Lifecycle, liveSessions []client.Session) error {
+func destroyAndForget(ctx context.Context, p *prompter, h client.Host, lc client.Lifecycle, liveSessions []client.Session, res *schema.HostRmResult) error {
 	m := h.Machine
 	what := fmt.Sprintf("the %s machine %s", m.Provider, m.ID)
 	rotate := rotateSecretsForRm(h, liveSessions)
@@ -369,6 +384,7 @@ func destroyAndForget(ctx context.Context, p *prompter, h client.Host, lc client
 	if err := client.ForgetHost(ctx, h.Name); err != nil {
 		return err
 	}
+	recordRmDestroyed(res, h, alreadyGone, rotate)
 	fmt.Fprintf(p.out, "Deleted %s and forgot %s.\n", what, h.Name)
 	printRotateSecrets(p.out, h.Name, rotate)
 	return nil

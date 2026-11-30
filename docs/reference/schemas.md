@@ -45,14 +45,24 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`debug_profile`](#debug_profile) | `v1` | `stable` | `object` | `debug profile` | Written CPU, heap or goroutine profile path and size on the host. |
 | [`debug_bundle`](#debug_bundle) | `v1` | `stable` | `object` | `debug bundle` | Written local debug archive path, contents, replacement counts and notes. |
 | [`host`](#host) | `v1` | `stable` | `array` | `host ls` | Canonical snake_case representation of one saved host from hosts.toml. |
+| [`host_add`](#host_add) | `v1` | `stable` | `object` | `host add` | Saved host details, helper install outcome, setup checks and sandbox prepare status from host add. |
+| [`host_create`](#host_create) | `v1` | `stable` | `object` | `host create` | Created provider machine details, helper install outcome, setup checks and sandbox prepare status from host create. |
+| [`host_rekey`](#host_rekey) | `v1` | `stable` | `object` | `host rekey` | Old and new SSH host key fingerprints and trust state after replacing a pinned host key. |
+| [`host_rm`](#host_rm) | `v1` | `stable` | `object` | `host rm` | Outcome of forgetting a host, destroying its created machine or purging everything placed on it. |
+| [`host_set`](#host_set) | `v1` | `stable` | `object` | `host set` | Applied per-host setting changes and resulting host settings. |
 | [`host_show`](#host_show) | `v1` | `stable` | `object` | `host show` | Saved host settings combined with live reachability, system info and sandbox probe. |
 | [`host_default`](#host_default) | `v1` | `stable` | `object` | `host default` | Effective default host name and where it came from. |
 | [`host_test`](#host_test) | `v1` | `stable` | `object` | `host test` | Connect and round-trip latency measurements for one host. |
 | [`host_upgrade`](#host_upgrade) | `v1` | `stable` | `object` | `host upgrade` | Helper, runtime artefact and malicious-package feed installation status for one host. |
 | [`host_doctor`](#host_doctor) | `v1` | `stable` | `object` | `host doctor` | System info, checks, sandbox probe, agent checks and optional fixes for one host. |
 | [`host_restore`](#host_restore) | `v1` | `stable` | `object` | `host restore` | Per-session outcomes when restoring sessions stopped by a host restart. |
+| [`host_start`](#host_start) | `v1` | `stable` | `object` | `host start` | Outcome of starting a host through its provider or provider script. |
+| [`host_stop`](#host_stop) | `v1` | `stable` | `object` | `host stop` | Outcome of stopping a host through its provider or provider script. |
 | [`host_status`](#host_status) | `v1` | `stable` | `object` | `host status` | Machine or provider-script status for one host. |
 | [`host_alerts`](#host_alerts) | `v1` | `stable` | `object` | `host alerts` | Host alerts configuration and recent delivery log entries. |
+| [`host_alerts_set`](#host_alerts_set) | `v1` | `stable` | `object` | `host alerts set` | Updated host alerts configuration and file status after host alerts set. |
+| [`host_alerts_off`](#host_alerts_off) | `v1` | `stable` | `object` | `host alerts off` | Result of removing a host's alerts file. |
+| [`host_alerts_test`](#host_alerts_test) | `v1` | `stable` | `object` | `host alerts test` | Per-destination delivery outcomes from sending a test alert. |
 | [`alert_log`](#alert_log) | `v1` | `stable` | `array` | `host alerts log` | One delivery attempt or skip entry from a host's alerts log. |
 | [`agent`](#agent) | `v1` | `stable` | `array` | `agents ls` | One built-in agent definition from the agent table. |
 | [`agent_install`](#agent_install) | `v1` | `stable` | `object` | `agents install` | Existing agent check or started detached installer session returned by agents install `--json`. |
@@ -924,6 +934,151 @@ Canonical snake_case representation of one saved host from hosts.toml.
 | `trusted` | `boolean` | no | Whether you control root on this host. |
 | `wall_floor` | `string` | no | Weakest sandbox wall level allowed on this host. |
 
+## `host_add`
+
+Saved host details, helper install outcome, setup checks and sandbox prepare status from host add.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/host_add.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `host add`
+- **Inspect:** `simstim api schema host_add`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `agents` | `array<object>` | no | Detected agent install and login checks. |
+| `arch` | `string` | no | Detected host CPU architecture. |
+| `boot_failed` | `boolean` | no | Whether the sandbox prepare test boot failed (host saved without a floor). |
+| `helper` | `string` | yes | Host helper version ensured on the host. |
+| `helper_outcome` | `string` | yes | Helper install outcome: unchanged, installed or reinstalled. |
+| `host` | `string` | yes | Saved host name. |
+| `host_key` | `string` | no | Pinned SSH host key SHA-256 fingerprint. |
+| `host_key_source` | `string` | no | How the SSH host key pin was established. |
+| `idle_stop` | `string` | no | Applied idle-stop timer description for a local VM. |
+| `labels` | `map<string,string>` | no | User-defined host labels. |
+| `local` | `boolean` | no | Whether this host was created as a local Mac Lima VM (`--local`). |
+| `machine` | `object` | no | Managed machine details for `--local` hosts. |
+| `os` | `string` | no | Detected host operating system. |
+| `prepared` | `object` | no | Cached sandbox prepare metadata. |
+| `provider` | `object` | no | Provider script configuration. |
+| `root_step` | `string` | no | Optional root-step action taken: run, print or skip. |
+| `root_step_script` | `string` | no | Path to the written root-step script when root_step is print. |
+| `ssh` | `string` | no | SSH target alias or user@host[:port]. |
+| `ssh_config` | `string` | no | Extra SSH configuration file path. |
+| `steps` | `array<object>` | yes | Host setup check steps. |
+| `target` | `string` | yes | Resolved host target (SSH alias/address or provider machine). |
+| `trusted` | `boolean` | yes | Whether you control root on this host. |
+| `wall_floor` | `string` | no | Pinned weakest sandbox wall level. |
+
+## `host_create`
+
+Created provider machine details, helper install outcome, setup checks and sandbox prepare status from host create.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/host_create.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `host create`
+- **Inspect:** `simstim api schema host_create`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `agents` | `array<object>` | no | Detected agent install and login checks. |
+| `arch` | `string` | no | Detected host CPU architecture. |
+| `boot_failed` | `boolean` | no | Whether the sandbox prepare test boot failed (host saved without a floor). |
+| `duration_ms` | `integer` | yes | Total creation and setup duration in milliseconds. |
+| `helper` | `string` | yes | Host helper version ensured on the host. |
+| `helper_outcome` | `string` | yes | Helper install outcome: unchanged, installed or reinstalled. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | yes | Provider-specific machine identifier. |
+| `idle_stop` | `string` | no | Applied idle-stop timer description for a VM. |
+| `machine` | `object` | yes | Managed machine details saved for the host. |
+| `os` | `string` | no | Detected host operating system. |
+| `prepared` | `object` | no | Cached sandbox prepare metadata. |
+| `provider` | `string` | yes | Machine provider name such as lima, docker or e2b. |
+| `root_step` | `string` | no | Optional root-step action taken: run, print or skip. |
+| `root_step_script` | `string` | no | Path to the written root-step script when root_step is print. |
+| `steps` | `array<object>` | yes | Host setup check steps. |
+| `trusted` | `boolean` | yes | Whether you control root on this host. |
+| `wall_floor` | `string` | no | Pinned weakest sandbox wall level. |
+
+## `host_rekey`
+
+Old and new SSH host key fingerprints and trust state after replacing a pinned host key.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/host_rekey.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `host rekey`
+- **Inspect:** `simstim api schema host_rekey`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `host` | `string` | yes | Saved host name. |
+| `new_fingerprints` | `array<string>` | yes | Newly pinned SSH host key SHA-256 fingerprints. |
+| `old_fingerprints` | `array<string>` | no | Previously pinned SSH host key SHA-256 fingerprints. |
+| `replaced` | `boolean` | yes | Whether the pinned SSH host key was replaced. |
+| `reset_trusted` | `boolean` | no | Whether rekeying reset a previously trusted host to untrusted. |
+| `trusted` | `boolean` | yes | Host trust setting after rekeying. |
+
+## `host_rm`
+
+Outcome of forgetting a host, destroying its created machine or purging everything placed on it.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/host_rm.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `host rm`
+- **Inspect:** `simstim api schema host_rm`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `action` | `string` | yes | Removal mode completed: forgot, destroyed, purged or purged_and_destroyed. |
+| `already_gone` | `boolean` | no | Whether the provider machine was already missing before destroy. |
+| `baseline_changed` | `array<string>` | no | Startup files, user units or crontab entries changed since host add. |
+| `baseline_error` | `string` | no | Error message when comparing the host baseline failed. |
+| `deleted_logins` | `boolean` | no | Whether discovered agent login files were deleted. |
+| `destroyed` | `boolean` | no | Whether the provider machine was deleted. |
+| `forgot` | `boolean` | yes | Whether the host entry was removed from hosts.toml. |
+| `helper_gone` | `boolean` | no | Whether the helper was already absent on the host during purge. |
+| `host` | `string` | yes | Removed host name. |
+| `kept` | `array<string>` | no | Host paths that could not be removed during purge. |
+| `login_files` | `array<string>` | no | Agent login files found on the host during purge. |
+| `machine_id` | `string` | no | Managed machine identifier when the host had a machine. |
+| `machine_kept` | `boolean` | no | Whether a created provider machine was kept because `--destroy` was not passed. |
+| `provider` | `string` | no | Managed machine provider name when the host had a machine. |
+| `purged` | `boolean` | no | Whether host purge ran. |
+| `removed` | `array<string>` | no | Host paths and units removed during purge. |
+| `removed_sessions` | `array<string>` | no | Sessions stopped and removed during purge. |
+| `root_step` | `string` | no | Root-step undo action taken: run, print or skip. |
+| `root_step_script` | `string` | no | Path to the written root-undo script when root_step is print. |
+| `rotate_secrets` | `array<string>` | no | Secret names that were configured for this host and should be rotated. |
+| `warnings` | `array<string>` | no | Purge notes or warnings returned by the host. |
+
+## `host_set`
+
+Applied per-host setting changes and resulting host settings.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/host_set.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `host set`
+- **Inspect:** `simstim api schema host_set`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `changes` | `array<object>` | yes | Applied setting changes in command-line order. |
+| `drain` | `object` | no | Live host drain state when drain was updated. |
+| `host` | `string` | yes | Saved host name. |
+| `idle_stop` | `string` | no | Configured idle-stop duration for a created host. |
+| `labels` | `map<string,string>` | no | Host labels after the update. |
+| `trusted` | `boolean` | yes | Host trust setting after the update. |
+| `wall_floor` | `string` | no | Weakest sandbox wall level after the update. |
+
 ## `host_show`
 
 Saved host settings combined with live reachability, system info and sandbox probe.
@@ -1071,6 +1226,46 @@ Per-session outcomes when restoring sessions stopped by a host restart.
 | `host` | `string` | yes | Saved host name. |
 | `results` | `array<object>` | yes | Per-session restore results. |
 
+## `host_start`
+
+Outcome of starting a host through its provider or provider script.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/host_start.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `host start`
+- **Inspect:** `simstim api schema host_start`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `action` | `string` | yes | Action performed: start. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | no | Managed machine identifier. |
+| `output` | `string` | no | Trimmed output from a provider script. |
+| `provider` | `string` | no | Managed machine provider name. |
+| `state` | `string` | no | Machine state after starting, such as running. |
+
+## `host_stop`
+
+Outcome of stopping a host through its provider or provider script.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/host_stop.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `host stop`
+- **Inspect:** `simstim api schema host_stop`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `action` | `string` | yes | Action performed: stop. |
+| `host` | `string` | yes | Saved host name. |
+| `id` | `string` | no | Managed machine identifier. |
+| `output` | `string` | no | Trimmed output from a provider script. |
+| `provider` | `string` | no | Managed machine provider name. |
+| `state` | `string` | no | Machine state after stopping, such as stopped. |
+
 ## `host_status`
 
 Machine or provider-script status for one host.
@@ -1105,6 +1300,58 @@ Host alerts configuration and recent delivery log entries.
 | `v` | `const 1` | yes | Schema version number (1). |
 | `alerts` | `object` | yes | Host alerts configuration and file status. |
 | `log` | `array<object>` | yes | Recent alert delivery entries. |
+
+## `host_alerts_set`
+
+Updated host alerts configuration and file status after host alerts set.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/host_alerts_set.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `host alerts set`
+- **Inspect:** `simstim api schema host_alerts_set`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `added` | `boolean` | yes | Whether existing destinations were kept (`--add` or settings-only update) rather than replaced. |
+| `alerts` | `object` | yes | Effective host alerts configuration and file status after the update. |
+| `host` | `string` | yes | Saved host name. |
+
+## `host_alerts_off`
+
+Result of removing a host's alerts file.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/host_alerts_off.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `host alerts off`
+- **Inspect:** `simstim api schema host_alerts_off`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `host` | `string` | yes | Saved host name. |
+| `removed` | `boolean` | yes | Whether an alerts file was removed (false when alerts were already off). |
+
+## `host_alerts_test`
+
+Per-destination delivery outcomes from sending a test alert.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/host_alerts_test.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `host alerts test`
+- **Inspect:** `simstim api schema host_alerts_test`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `event` | `string` | yes | Event kind that was sent. |
+| `failed` | `integer` | yes | Number of destinations that did not receive the test alert. |
+| `host` | `string` | yes | Saved host name. |
+| `ok` | `boolean` | yes | Whether every destination received the test alert. |
+| `results` | `array<object>` | yes | Per-destination delivery outcomes. |
 
 ## `alert_log`
 

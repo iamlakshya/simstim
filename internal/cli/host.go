@@ -37,7 +37,7 @@ func hostCmd() *cobra.Command {
 func hostAddCmd() *cobra.Command {
 	var sshConfig, providerScript, hostKey, floor, imagesMode, rootStepMode string
 	var label []string
-	var yes, wake, trusted, noSandbox bool
+	var yes, wake, trusted, noSandbox, asJSON bool
 	var loc localMacOpts
 	cmd := &cobra.Command{
 		Use:   "add [<name>] [<ssh-target>]",
@@ -104,14 +104,23 @@ func hostAddCmd() *cobra.Command {
 				}
 				return &client.UserError{Msg: fmt.Sprintf("%q cannot name a host", h.Name), Hint: hint, Code: "bad_name", Kind: client.KindUsage}
 			}
-			return addHostWithOptions(cmd.Context(), prompts(cmd), h, hostAddOpts{
+			var out hostAddOutcome
+			if err := addHostWithOptions(cmd.Context(), prompts(cmd), h, hostAddOpts{
 				hostKey:      hostKey,
 				imagesMode:   imagesMode,
 				rootStepMode: rootStepMode,
 				noSandbox:    noSandbox,
 				installYes:   yes,
 				skipAgents:   yes,
-			})
+				asJSON:       asJSON,
+				outcome:      &out,
+			}); err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(mapHostAddResult(out, false, ""))
+			}
+			return nil
 		},
 	}
 	f := cmd.Flags()
@@ -132,41 +141,8 @@ func hostAddCmd() *cobra.Command {
 	addDisk(cmd, &loc.disk, "", "--local: VM disk `size`, such as 40G (sparse, default 40G)")
 	f.StringVar(&loc.autostart, "autostart", "", "--local: start VM automatically: boot, login or off (default boot)")
 	f.StringVar(&loc.idleStop, "idle-stop", "", "--local: idle power-off time, or never (default never)")
+	addJSON(cmd, &asJSON)
 	return cmd
-}
-
-func defaultTrueFlag(cmd *cobra.Command, name string, val bool) bool {
-	if cmd.Flags().Changed(name) {
-		return val
-	}
-	return true
-}
-
-func checkNonLocalFlags(cmd *cobra.Command) error {
-	for _, f := range []string{"cpus", "memory", "disk", "autostart", "idle-stop"} {
-		if cmd.Flags().Changed(f) {
-			return &client.UserError{
-				Msg:  "--" + f + " needs --local",
-				Hint: brand.Name + " host add --local --" + f + "=…",
-				Code: "bad_flag",
-				Kind: client.KindUsage,
-			}
-		}
-	}
-	return nil
-}
-
-func parseLabels(values []string) map[string]string {
-	items, _ := parseNameList("--label", values, true, "")
-	if len(items) == 0 {
-		return nil
-	}
-	out := map[string]string{}
-	for _, kv := range items {
-		k, v, _ := strings.Cut(kv, "=")
-		out[strings.TrimSpace(k)] = strings.TrimSpace(v)
-	}
-	return out
 }
 
 // hostAddGuide changes the guide that host add offers agents with. Tests
@@ -185,6 +161,10 @@ func addHost(ctx context.Context, p *prompter, h client.Host, yes bool) error {
 }
 
 func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, opts hostAddOpts) error {
+	w := io.Writer(os.Stderr)
+	if opts.asJSON {
+		w = io.Discard
+	}
 	consent := installConsent(ctx, p, h, opts.installYes)
 	pinOpts := client.PinOptions{
 		HostKey:        opts.hostKey,
@@ -193,17 +173,20 @@ func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, opts ho
 	}
 	// connectHostWithOptions records each change in p's log as it makes it, so a
 	// cancel at any point after it says so.
-	checks, prepOut, err := connectHostWithOptions(ctx, os.Stderr, p, &h, pinOpts, opts, consent, p.changes())
+	checks, prepOut, err := connectHostWithOptions(ctx, w, p, &h, pinOpts, opts, consent, p.changes())
 	if err != nil {
 		if isCancel(err) || ctx.Err() != nil {
 			return p.cancelOf(err)
 		}
 		return err
 	}
+	if opts.asJSON {
+		return nil
+	}
 	report := onboard.HostAgents(h.Name, h.WallFloor, hostReportArch(h, prepOut), checks)
 	if report.Walled || checks != nil {
-		fmt.Fprintln(os.Stderr, "\nAgents:")
-		printAgentLines(os.Stderr, report.Lines)
+		fmt.Fprintln(w, "\nAgents:")
+		printAgentLines(w, report.Lines)
 	}
 	if !report.Walled && !opts.skipAgents && p.asks(qAddAgents) {
 		// The flow records each install in p's log as it makes it.
@@ -223,7 +206,7 @@ func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, opts ho
 			}
 		}
 	}
-	printHostAddReadySummary(os.Stderr, h, prepOut)
+	printHostAddReadySummary(w, h, prepOut)
 	return nil
 }
 
@@ -258,9 +241,9 @@ func installConsent(ctx context.Context, p *prompter, h client.Host, yes bool) f
 
 // pinBeforeConnect pins the SSH host key for h before probing it, and reports
 // whether a new pin file was written so connectHostWithPin can remove it on failure.
-func pinBeforeConnect(ctx context.Context, pr *prompter, h client.Host, opts client.PinOptions, step func(string, ...any)) (bool, error) {
+func pinBeforeConnect(ctx context.Context, pr *prompter, h client.Host, opts client.PinOptions, step func(string, ...any)) (client.PinResult, error) {
 	if h.SSH == "" || (h.Machine != nil && h.Machine.Provider != "lima") {
-		return false, nil
+		return client.PinResult{}, nil
 	}
 	pin, err := client.PinHostKey(ctx, h, opts)
 	if err != nil {
@@ -268,7 +251,7 @@ func pinBeforeConnect(ctx context.Context, pr *prompter, h client.Host, opts cli
 		if pr != nil && errors.As(err, &ue) && ue.Kind == client.KindNeedsAnswer {
 			ue.Hint = pr.withFlags("--host-key", "SHA256:…") + " (or " + pr.withFlags("--yes") + " to pin on first use)"
 		}
-		return false, err
+		return client.PinResult{}, err
 	}
 	switch pin.Source {
 	case client.PinOnFirstUse:
@@ -278,7 +261,7 @@ func pinBeforeConnect(ctx context.Context, pr *prompter, h client.Host, opts cli
 	default:
 		step("✓ host key %s pinned (%s)", pin.Fingerprint, pin.Source)
 	}
-	return pin.Created, nil
+	return pin, nil
 }
 
 // connectHostWithPin pins an SSH host's key, probes it, installs the helper
@@ -294,12 +277,12 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *c
 	start := time.Now()
 	pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
 	saved := false
-	createdPin, err := pinBeforeConnect(pctx, pr, *h, pinOpts, step)
+	pin, err := pinBeforeConnect(pctx, pr, *h, pinOpts, step)
 	if err != nil {
 		pcancel()
 		return nil, prepareOutcome{}, err
 	}
-	if createdPin {
+	if pin.Created {
 		defer func() {
 			if !saved {
 				_ = client.RemovePin(ctx, h.Name)
@@ -319,9 +302,15 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *c
 	step("✓ connected in %s: %s/%s", time.Since(start).Round(time.Millisecond), p.OS, p.Arch)
 	var baseline client.HostBaseline
 	var hasBaseline bool
+	helperOutcome := "unchanged"
 	if !p.Installed {
 		if err := installHostHelper(ctx, w, s, *h, p, consent, step, log, &baseline, &hasBaseline); err != nil {
 			return nil, prepareOutcome{}, err
+		}
+		if p.DigestMismatch {
+			helperOutcome = "reinstalled"
+		} else {
+			helperOutcome = "installed"
 		}
 	} else {
 		step("✓ %s %s is already installed", brand.HostBinary, client.HelperVersion())
@@ -343,7 +332,8 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *c
 	if err != nil {
 		return nil, prepareOutcome{}, err
 	}
-	for _, s := range client.CleanChecks(res.Steps) {
+	cleanSteps := client.CleanChecks(res.Steps)
+	for _, s := range cleanSteps {
 		mark := "✓"
 		if !s.OK {
 			mark = "✕"
@@ -376,7 +366,15 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *c
 	}
 	saved = true
 	log.Add("saved the host %s", h.Name)
-	return client.CleanAgentChecks(checks), prepOut, nil
+	cleanAgents := client.CleanAgentChecks(checks)
+	if opts.outcome != nil {
+		*opts.outcome = hostAddOutcome{
+			host: *h, hostKey: pin.Fingerprint, hostKeySource: pinSourceName(pin.Source),
+			helperOutcome: helperOutcome, osName: firstNonEmpty(p.OS, d.OS), arch: prepOut.arch,
+			steps: res.Steps, agents: checks, prep: prepOut,
+		}
+	}
+	return cleanAgents, prepOut, nil
 }
 
 func captureAddBaseline(ctx context.Context, s client.Transport) (client.HostBaseline, bool) {

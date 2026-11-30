@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // rmPurge removes everything the tool put on prev (isolation spec 14.12,
@@ -42,6 +44,9 @@ func rmPurge(ctx context.Context, p *prompter, prev client.Host, opts hostRmOpti
 	rotate := rotateSecretsForRm(prev, liveSessions)
 
 	// Step 2: purge on the host. Never installs a helper (WithoutInstall).
+	if opts.result != nil {
+		opts.result.Purged = true
+	}
 	helperGone, err = runHostPurgeStep(ctx, p, prev, opts, &rec, skipHostPurge, helperGone)
 	if err != nil {
 		return err
@@ -52,7 +57,7 @@ func rmPurge(ctx context.Context, p *prompter, prev client.Host, opts hostRmOpti
 
 	// Step 3: undo recorded root steps (if any).
 	if !rec.PurgeRootDone {
-		if err := purgeRootStep(ctx, p, prev, opts.rootStep, getTransport); err != nil {
+		if err := purgeRootStep(ctx, p, prev, opts.rootStep, getTransport, opts.result); err != nil {
 			return err
 		}
 		rec.PurgeRootDone = true
@@ -66,7 +71,7 @@ func rmPurge(ctx context.Context, p *prompter, prev client.Host, opts hostRmOpti
 	}
 
 	// Step 5: compare home folder against baseline.json.
-	purgeBaselineCheck(ctx, p.out, prev, getTransport)
+	purgeBaselineCheck(ctx, p.out, prev, getTransport, opts.result)
 
 	// Step 6: remind that SSH key stays.
 	if prev.SSH != "" {
@@ -142,6 +147,10 @@ func runHostPurgeStep(ctx context.Context, p *prompter, prev client.Host, opts h
 		} else {
 			fmt.Fprintf(p.out, "An earlier run already purged %s; continuing.\n", prev.Name)
 		}
+		if opts.result != nil {
+			opts.result.HelperGone = helperGone
+			opts.result.Removed = slices.Clone(rec.PurgeRemoved)
+		}
 		return helperGone, nil
 	}
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -150,6 +159,9 @@ func runHostPurgeStep(ctx context.Context, p *prompter, prev client.Host, opts h
 	if err != nil {
 		if isHelperMissingErr(err) {
 			fmt.Fprintf(p.out, "The %s helper is already gone on %s; skipping host purge and continuing.\n", brand.Name, prev.Name)
+			if opts.result != nil {
+				opts.result.HelperGone = true
+			}
 			return true, nil
 		}
 		return false, err
@@ -160,6 +172,12 @@ func runHostPurgeStep(ctx context.Context, p *prompter, prev client.Host, opts h
 		return false, refinePurgeError(prev.Name, perr)
 	}
 	printPurgeReport(p.out, prev.Name, res)
+	if opts.result != nil {
+		opts.result.RemovedSessions = slices.Clone(res.RemovedSessions)
+		opts.result.Removed = slices.Clone(res.Removed)
+		opts.result.Kept = slices.Clone(res.Kept)
+		opts.result.Warnings = slices.Clone(res.Warnings)
+	}
 	rec.PurgeHostDone = true
 	rec.PurgeLoginFiles = res.LoginFiles
 	rec.PurgeRemoved = res.Removed
@@ -200,7 +218,7 @@ func runPurgeLoginsStep(ctx context.Context, p *prompter, prev client.Host, opts
 			}
 		}
 	}
-	if err := purgeAgentLogins(ctx, p, prev, loginFiles, opts.deleteLogins, getTransport); err != nil {
+	if err := purgeAgentLogins(ctx, p, prev, loginFiles, opts.deleteLogins, getTransport, opts.result); err != nil {
 		return err
 	}
 	rec.PurgeLoginsDone = true
@@ -215,12 +233,13 @@ func finishPurge(ctx context.Context, p *prompter, prev client.Host, opts hostRm
 		if err != nil {
 			return err
 		}
-		return destroyAndForget(ctx, p, prev, lc, liveSessions)
+		return destroyAndForget(ctx, p, prev, lc, liveSessions, opts.result)
 	}
 	printRotateSecrets(p.out, prev.Name, rotate)
 	if err := client.ForgetHostIfUnchanged(ctx, prev); err != nil {
 		return err
 	}
+	recordRmPurgeFinish(opts.result, prev, rotate)
 	fmt.Fprintf(p.out, "Purged and forgot %s.\n", prev.Name)
 	return nil
 }
@@ -283,29 +302,7 @@ func refinePurgeError(hostName string, err error) error {
 	return err
 }
 
-func printPurgeReport(w io.Writer, hostName string, res api.PurgeResult) {
-	if len(res.RemovedSessions) > 0 {
-		fmt.Fprintf(w, "Stopped and removed %s on %s: %s.\n",
-			purgePlural(len(res.RemovedSessions), "session", "sessions"),
-			hostName, strings.Join(res.RemovedSessions, ", "))
-	}
-	if len(res.Removed) > 0 {
-		clean := make([]string, len(res.Removed))
-		for i, item := range res.Removed {
-			clean[i] = api.CleanText(item, 200)
-		}
-		fmt.Fprintf(w, "Removed on %s: %s.\n", hostName, strings.Join(clean, ", "))
-	}
-	for _, item := range res.Kept {
-		fmt.Fprintf(w, "Could not remove on %s: %s.\n", hostName, api.CleanText(item, 200))
-	}
-	for _, warn := range res.Warnings {
-		fmt.Fprintf(w, "Note on %s: %s.\n", hostName, api.CleanText(warn, 200))
-	}
-	fmt.Fprintln(w, "Wipe is best effort: deleted files can stay on SSDs and copy-on-write file systems.")
-}
-
-func purgeRootStep(ctx context.Context, p *prompter, h client.Host, rawMode string, getTransport func() (client.Transport, error)) error {
+func purgeRootStep(ctx context.Context, p *prompter, h client.Host, rawMode string, getTransport func() (client.Transport, error), res *schema.HostRmResult) error {
 	rs, ok, err := client.LoadRootSteps(h.Name)
 	if err != nil {
 		return &client.UserError{
@@ -326,12 +323,19 @@ func purgeRootStep(ctx context.Context, p *prompter, h client.Host, rawMode stri
 	if err != nil {
 		return err
 	}
+	if res != nil {
+		res.RootStep = mode
+	}
 	switch mode {
 	case "skip":
 		fmt.Fprintf(p.out, "Skipped root undo on %s. Its root changes stay in place.\n", h.Name)
 		return nil
 	case "print":
-		return writeRootUndoFile(p.out, h.Name, script)
+		path, err := writeRootUndoFile(p.out, h.Name, script)
+		if err == nil && res != nil {
+			res.RootStepScript = path
+		}
+		return err
 	case "run":
 		return runRootUndo(ctx, p, h, script, untrusted, getTransport)
 	default:
@@ -363,17 +367,17 @@ func resolveRootStepMode(p *prompter, h client.Host, rs client.RootStepRecord, s
 	}
 }
 
-func writeRootUndoFile(w io.Writer, hostName, script string) error {
+func writeRootUndoFile(w io.Writer, hostName, script string) (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		dir = os.TempDir()
 	}
 	path, sha, err := client.WriteRootUndoScript(dir, hostName, script)
 	if err != nil {
-		return err
+		return "", err
 	}
 	fmt.Fprintf(w, "Wrote root undo script to %s (SHA-256 %s).\n  Run on %s: sudo sh %s\n", path, sha[:12], hostName, client.ShellQuote(path))
-	return nil
+	return path, nil
 }
 
 func runRootUndo(ctx context.Context, p *prompter, h client.Host, script string, untrusted bool, getTransport func() (client.Transport, error)) error {
@@ -409,7 +413,7 @@ func runRootUndo(ctx context.Context, p *prompter, h client.Host, script string,
 	return nil
 }
 
-func purgeAgentLogins(ctx context.Context, p *prompter, h client.Host, rawFiles []string, deleteFlag bool, getTransport func() (client.Transport, error)) error {
+func purgeAgentLogins(ctx context.Context, p *prompter, h client.Host, rawFiles []string, deleteFlag bool, getTransport func() (client.Transport, error), res *schema.HostRmResult) error {
 	if len(rawFiles) == 0 {
 		return nil
 	}
@@ -430,6 +434,9 @@ func purgeAgentLogins(ctx context.Context, p *prompter, h client.Host, rawFiles 
 	}
 	if len(files) == 0 {
 		return nil
+	}
+	if res != nil {
+		res.LoginFiles = slices.Clone(files)
 	}
 	fmt.Fprintf(p.out, "Agent logins on %s: %s\n", h.Name, strings.Join(files, ", "))
 	doDelete := deleteFlag
@@ -464,31 +471,9 @@ func purgeAgentLogins(ctx context.Context, p *prompter, h client.Host, rawFiles 
 			Code: "purge_logins_failed",
 		}
 	}
+	if res != nil {
+		res.DeletedLogins = true
+	}
 	fmt.Fprintf(p.out, "Deleted agent logins on %s: %s.\n", h.Name, strings.Join(files, ", "))
 	return nil
-}
-
-func purgeBaselineCheck(ctx context.Context, w io.Writer, h client.Host, getTransport func() (client.Transport, error)) {
-	before, ok, err := client.LoadBaseline(h.Name)
-	if err != nil || !ok {
-		return
-	}
-	t, err := getTransport()
-	if err != nil {
-		fmt.Fprintf(w, "Could not check home changes on %s: %v.\n", h.Name, err)
-		return
-	}
-	bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	after, err := client.CaptureBaseline(bctx, t)
-	if err != nil {
-		fmt.Fprintf(w, "Could not check home changes on %s: %v.\n", h.Name, err)
-		return
-	}
-	changed := client.DiffBaseline(before, after, nil)
-	if len(changed) > 0 {
-		fmt.Fprintf(w, "Changed since you added %s: %s.\n", h.Name, strings.Join(changed, ", "))
-		return
-	}
-	fmt.Fprintf(w, "No unexplained changes in startup files, systemd user units or crontab since you added %s.\n", h.Name)
 }

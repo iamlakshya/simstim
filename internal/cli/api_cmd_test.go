@@ -122,12 +122,18 @@ func TestCLIJSONOutputsValidateAgainstSchemas(t *testing.T) {
 		{"host", []string{"host", "ls", "--json"}},
 		{"host_default", []string{"host", "default", "--json"}},
 		{"host_show", []string{"host", "show", "box", "--json"}},
+		{"host_set", []string{"host", "set", "box", "label.env=test", "--json"}},
 		{"host_test", []string{"host", "test", "box", "--json"}},
 		{"host_doctor", []string{"host", "doctor", "box", "--json"}},
 		{"host_restore", []string{"host", "restore", "box", "--json"}},
+		{"host_start", []string{"host", "start", "box", "--json"}},
+		{"host_stop", []string{"host", "stop", "box", "--json"}},
 		{"host_status", []string{"host", "status", "box", "--json"}},
+		{"host_alerts_set", []string{"host", "alerts", "set", "box", "--command", "true", "--events", "failed", "--json"}},
+		{"host_alerts_test", []string{"host", "alerts", "test", "box", "--json"}},
 		{"host_alerts", []string{"host", "alerts", "box", "--json"}},
 		{"alert_log", []string{"host", "alerts", "log", "box", "--json"}},
+		{"host_alerts_off", []string{"host", "alerts", "off", "box", "--json"}},
 		{"agent", []string{"agents", "ls", "--json"}},
 		{"keymap", []string{"config", "keymap", "--json"}},
 		{"config_path", []string{"config", "path", "--json"}},
@@ -162,6 +168,19 @@ func TestCLIJSONOutputsValidateAgainstSchemas(t *testing.T) {
 	if err := schema.Validate("error", []byte(errOut)); err != nil {
 		t.Errorf("error line failed validation: %v\n%s", err, errOut)
 	}
+
+	// Host removal validates against host_rm (run last because it forgets box).
+	rmOut, rmErr, err := runApart(t, "host", "rm", "box", "--json")
+	if err != nil || rmErr != "" {
+		t.Fatalf("host rm box --json: %v\n%s", err, rmErr)
+	}
+	if err := schema.ValidateCLIOutput("host_rm", []byte(rmOut)); err != nil {
+		t.Errorf("host rm --json failed validation against host_rm: %v\n%s", err, rmOut)
+	}
+
+	// Validate host_add, host_create and host_rekey CLI outputs against their
+	// registered schemas in dedicated isolated subtests.
+	validateHostAddCreateRekeySchemas(t)
 }
 
 func TestPolicySnapshotLANAndHostDoctorFixesContracts(t *testing.T) {

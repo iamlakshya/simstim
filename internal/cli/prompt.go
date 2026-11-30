@@ -146,7 +146,11 @@ type prompter struct {
 // An old name's line is in its new form, so that a Try: line teaches it.
 func prompts(cmd *cobra.Command) *prompter {
 	line := newForm(cmd, commandLine(cmd))
-	return &prompter{ctx: cmd.Context(), in: os.Stdin, out: os.Stderr, on: inputOn(cmd),
+	out := io.Writer(os.Stderr)
+	if cmd != nil && jsonOn(cmd) {
+		out = io.Discard
+	}
+	return &prompter{ctx: cmd.Context(), in: os.Stdin, out: out, on: inputOn(cmd),
 		line: line, flagsAt: flagsAt(cmd, line), path: cmd.CommandPath(), help: helpOf(cmd)}
 }
 

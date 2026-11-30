@@ -30,6 +30,7 @@ simstim host rm my-vps --destroy --confirm my-vps
 | `--delete-logins` | delete agent login files on the host without asking (with `--purge`) |
 | `--destroy[=<host create>]` | delete the machine that host create made, then forget the host |
 | `--force` | continue even while a session is working or has unsaved work (with `--destroy` or `--purge`) |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--purge` | remove everything simstim put on the host, then forget it |
 | `--root-step <string>` | what to do with recorded root steps: run, print or skip (with `--purge`) |
 

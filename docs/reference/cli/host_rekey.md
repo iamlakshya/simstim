@@ -27,6 +27,7 @@ simstim host rekey my-vps --host-key SHA256:… --confirm my-vps
 | --- | --- |
 | `--confirm <string>` | type the host's name here instead of at the prompt |
 | `--host-key <string>` | require the new host key to match this SHA256 fingerprint (SHA256:…) |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 

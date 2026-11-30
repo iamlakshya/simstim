@@ -21,6 +21,8 @@ type hostAddOpts struct {
 	noSandbox    bool
 	installYes   bool
 	skipAgents   bool
+	asJSON       bool
+	outcome      *hostAddOutcome
 }
 
 type prepareOutcome struct {
@@ -30,6 +32,8 @@ type prepareOutcome struct {
 	arch           string
 	memForSessions int64
 	bootFailed     bool
+	rootStep       string
+	rootStepScript string
 }
 
 func validateHostAddFlags(floor, imagesMode, rootStepMode string, noSandbox bool) (outFloor, outImages, outRootStep string, err error) {
@@ -149,10 +153,12 @@ func prepareHostSandboxes(ctx context.Context, w io.Writer, pr *prompter, s clie
 	// 3. Optional root step.
 	plan := client.PlanRootSteps(capProbe, rtStatus)
 	if len(plan.Steps) > 0 && (plan.UnlocksLevel != "" || opts.rootStepMode != "") {
-		applied, rerr := handleAddRootStep(ctx, w, pr, s, conn, h, capProbe, plan, opts, log)
+		applied, rootMode, rootScript, rerr := handleAddRootStep(ctx, w, pr, s, conn, h, capProbe, plan, opts, log)
 		if rerr != nil {
 			return out, rerr
 		}
+		out.rootStep = rootMode
+		out.rootStepScript = rootScript
 		if applied && !plan.NeedsReboot {
 			if refreshed, perr := capProbeWithTimeout(ctx, *conn, ""); perr == nil {
 				capProbe = refreshed

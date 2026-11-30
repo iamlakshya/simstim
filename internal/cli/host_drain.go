@@ -69,9 +69,9 @@ func hasLocalHostSettings(items []hostSetting) bool {
 	return false
 }
 
-func applyRemoteDrain(ctx context.Context, h client.Host, parsed parsedHostSettings, interactive bool) error {
+func applyRemoteDrain(ctx context.Context, h client.Host, parsed parsedHostSettings, interactive bool) (*api.DrainResult, error) {
 	if parsed.wantDrain == nil {
-		return nil
+		return nil, nil
 	}
 	val := *parsed.wantDrain
 	on := !strings.EqualFold(val, "off")
@@ -83,15 +83,15 @@ func applyRemoteDrain(ctx context.Context, h client.Host, parsed parsedHostSetti
 	defer cancel()
 	conn, err := client.Dial(dctx, h, interactive)
 	if err != nil {
-		return wrapDrainApplyError(h.Name, val, parsed.items, err)
+		return nil, wrapDrainApplyError(h.Name, val, parsed.items, err)
 	}
 	defer conn.Close()
 	res, err := conn.Drain(dctx, on, reason)
 	if err != nil {
-		return wrapDrainApplyError(h.Name, val, parsed.items, err)
+		return nil, wrapDrainApplyError(h.Name, val, parsed.items, err)
 	}
 	client.UpdateCachedHostDrain(h.Name, res)
-	return nil
+	return &res, nil
 }
 
 func wrapDrainApplyError(hostName, drainVal string, items []hostSetting, err error) error {

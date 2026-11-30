@@ -497,14 +497,24 @@ Every command that prints data or makes something takes `--json` (G10). This tab
 | `debug profile` | `{v, host, id, address, session, kind, duration_s, path, size_bytes}` (`debug_profile` schema) | G10 |
 | `debug bundle` | `{v, path, size_bytes, over_github_limit, files, replaced, left_out, notes}` (`debug_bundle` schema) | G10 |
 | `host ls` | An array of host objects, each with `v` (and `trusted` when true) | today, C4, C7 |
+| `host add` | `{v, host, target, trusted, helper, helper_outcome, os, arch, wall_floor, prepared, steps, agents}` (plus `host_key`, `host_key_source`, `local`, `machine`, `idle_stop`, `root_step`, `root_step_script` when set) | G10 |
+| `host create` | `{v, host, provider, id, trusted, helper, helper_outcome, os, arch, wall_floor, duration_ms, machine, prepared, steps, agents}` (plus `idle_stop`, `root_step`, `root_step_script` when set) | G10 |
+| `host rekey` | `{v, host, replaced, old_fingerprints, new_fingerprints, trusted, reset_trusted}` | G10 |
+| `host rm` | `{v, host, action, forgot, destroyed, already_gone, machine_kept, purged, removed_sessions, removed, kept, login_files, deleted_logins, baseline_changed, rotate_secrets}` | G10 |
+| `host set` | `{v, host, changes, trusted, wall_floor, idle_stop, drain, labels}`. Each entry in `changes` has `key`, `old`, `new` and `removed` | G10 |
 | `host default` | `{v, default_host, source, env}` showing the current default host or `auto` (and `env` when set by `SIMSTIM_DEFAULT_HOST`) | H12, H13 |
 | `host show` | A host object, with `trusted`, `reachable`, `error`, `try`, `info`, `session_count` and `sandbox` ([section 11.2](#112-host-show)) | C7, P1 |
 | `host test` | `{v, host, connect_ms, round_trip_ms}` | C4 |
 | `host upgrade` | `{v, host, helper, outcome}`. `helper` is this client's helper version, and `outcome` is `unchanged`, `installed` or `reinstalled` ([section 11.4](#114-host-upgrade)) | C7, isolation P4.1 |
 | `host doctor` | Today's object, with `v` | today, C4 |
 | `host restore` | `{v, host, results}`, each result as `api.RestoreResult` | C4 |
+| `host start` | `{v, host, action, state, provider, id}` for a machine of `host create`, or `{v, host, action, output}` with a provider script's output | G10 |
+| `host stop` | `{v, host, action, state, provider, id}` for a machine of `host create`, or `{v, host, action, output}` with a provider script's output | G10 |
 | `host status` | `{v, host, state, provider, id}` for a machine of `host create`, or `{v, host, output}` with a provider script's output | C4 |
 | `host alerts` | Today's `{alerts, log}`, with `v` | today, C4 |
+| `host alerts set` | `{v, host, added, alerts}` with the host's updated alerts file status and configuration | G10 |
+| `host alerts off` | `{v, host, removed}` | G10 |
+| `host alerts test` | `{v, host, event, ok, failed, results}`. Exits 1 when any destination did not receive the alert | G10 |
 | `host alerts log` | An array of events, each with `v` | today, C4 |
 | `agents ls` | An array of agent rows, each with `v` | today, C4 |
 | `agents install` | `{v, host, agent, title, installed, started, reinstall, check, session}` (`agent_install` schema). Starts the installer detached and never attaches | G10 |

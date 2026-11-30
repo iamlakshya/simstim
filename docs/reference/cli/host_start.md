@@ -7,14 +7,21 @@ title: "simstim host start"
 Start the host through its provider or provider script.
 
 ```text
-simstim host start <host>
+simstim host start <host> [flags]
 ```
 
 ## Examples
 
 ```sh
 simstim host start my-vps
+simstim host start my-vps --json
 ```
+
+## Flags
+
+| Flag | What it does |
+| --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 

@@ -7,7 +7,7 @@ title: "simstim host stop"
 Stop the host through its provider or provider script.
 
 ```text
-simstim host stop <host>
+simstim host stop <host> [flags]
 ```
 
 Stops the host through its provider or provider script. A VM's sessions stop too, and a sandbox's are paused.
@@ -16,7 +16,14 @@ Stops the host through its provider or provider script. A VM's sessions stop too
 
 ```sh
 simstim host stop my-vps
+simstim host stop my-vps --json
 ```
+
+## Flags
+
+| Flag | What it does |
+| --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 

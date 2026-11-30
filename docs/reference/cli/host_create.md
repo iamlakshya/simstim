@@ -30,6 +30,7 @@ simstim host create e2b cloud --template simstim
 | `--floor <string>` | weakest sandbox level to pin: none, process, gvisor or microvm |
 | `--idle-stop <string>` | stop after this long with no client and no working session, or never (lima: 30m, e2b: 15m) |
 | `--image <string>` | docker: the image, which needs sh, bash and coreutils (default: `debian:stable-slim`) |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--memory <size>` | lima: memory size, such as 4G (default: `4G`) |
 | `--template <string>` | e2b: the template, which sets CPUs and memory (default: `simstim`) |
 | `--token-command <string>` | e2b: a command that prints the API key, if E2B_API_KEY is not set and the E2B CLI is not logged in |

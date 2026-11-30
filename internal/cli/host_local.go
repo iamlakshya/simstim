@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -37,8 +38,74 @@ var (
 )
 
 func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, labels map[string]string, floor string, trusted, yes bool) error {
-	if len(args) > 1 {
+	ctx := cmd.Context()
+	asJSON := jsonOn(cmd)
+	w := io.Writer(os.Stderr)
+	if asJSON {
+		w = io.Discard
+	}
+	req, err := buildLocalMacRequest(cmd, args, opts, trusted, w)
+	if err != nil {
+		return err
+	}
+	p := localMacProvider()
+	if err := onboard.CheckCreate(p, req); err != nil {
+		return err
+	}
+	if err := lima.CheckSocketPath(provider.MachineName(req.Name)); err != nil {
+		return err
+	}
+	unlock, err := client.LockHost(ctx, req.Name, "host add")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	fmt.Fprintf(w, "Setting up this Mac as %s (Lima %s, %d CPUs, %s memory, %s disk)…\n",
+		req.Name, lima.PinnedVersion, req.CPUs, formatGiBText(req.Memory), formatGiBText(req.Disk))
+	start := time.Now()
+	if _, err := ensurePinnedLima(ctx, w); err != nil {
+		return err
+	}
+	h, err := onboard.Create(ctx, p, req)
+	if err != nil {
+		return err
+	}
+	if len(labels) > 0 {
+		h.Labels = labels
+	}
+	h.WallFloor = floor
+	fmt.Fprintf(w, "  ✓ created %s %s in %s\n\n", h.Machine.Provider, h.Machine.ID, time.Since(start).Round(time.Second))
+	// Setting up this Mac's VM counts as consent to install the helper inside it.
+	var addOut hostAddOutcome
+	if err := addHostWithOptions(ctx, prompts(cmd), h, hostAddOpts{
+		imagesMode:   opts.imagesMode,
+		rootStepMode: opts.rootStepMode,
+		noSandbox:    opts.noSandbox,
+		installYes:   true,
+		skipAgents:   yes,
+		asJSON:       asJSON,
+		outcome:      &addOut,
+	}); err != nil {
+		if isCancel(err) || ctx.Err() != nil {
+			return err
+		}
 		return &client.UserError{
+			Msg:  fmt.Sprintf("%s was created, but setting it up failed: %v", h.Name, err),
+			Hint: brand.Name + " host doctor " + h.Name + ", or " + brand.Name + " host rm " + h.Name + " --destroy",
+			Code: "setup_failed",
+		}
+	}
+	idleOut := applyCreatedIdle(ctx, cmd, w, addOut.host, asJSON)
+	if asJSON {
+		return printJSON(mapHostAddResult(addOut, true, idleOut))
+	}
+	fmt.Fprintf(w, "Added this Mac as %s in %s.\n", h.Name, time.Since(start).Round(time.Second))
+	return nil
+}
+
+func buildLocalMacRequest(cmd *cobra.Command, args []string, opts localMacOpts, trusted bool, w io.Writer) (provider.Request, error) {
+	if len(args) > 1 {
+		return provider.Request{}, &client.UserError{
 			Msg:  "`host add --local` takes at most one name and no SSH target",
 			Hint: brand.Name + " host add --local [<name>]",
 			Code: "bad_args",
@@ -47,10 +114,10 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 	}
 	ctx := cmd.Context()
 	if err := checkLocalMac(ctx); err != nil {
-		return err
+		return provider.Request{}, err
 	}
 	if !lima.ValidAutostart(opts.autostart) {
-		return &client.UserError{
+		return provider.Request{}, &client.UserError{
 			Msg:  fmt.Sprintf("%q is not an autostart mode", opts.autostart),
 			Hint: "Use --autostart boot, login or off.",
 			Code: "bad_value",
@@ -69,7 +136,7 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 	if cmd.Flags().Changed("memory") {
 		parsed, err := parseLegacyGiBSizeFlag(cmd, "--memory", opts.memory, oldCreateMemoryBare)
 		if err != nil {
-			return err
+			return provider.Request{}, err
 		}
 		if parsed > 0 {
 			mem = parsed
@@ -79,7 +146,7 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 	if cmd.Flags().Changed("disk") {
 		parsed, err := parseLegacyGiBSizeFlag(cmd, "--disk", opts.disk, oldCreateDiskBare)
 		if err != nil {
-			return err
+			return provider.Request{}, err
 		}
 		if parsed > 0 {
 			disk = parsed
@@ -93,8 +160,7 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 	if idleStop == "" {
 		idleStop = "never"
 	}
-	p := localMacProvider()
-	req := provider.Request{
+	return provider.Request{
 		Name:              name,
 		CPUs:              cpus,
 		Memory:            mem,
@@ -104,59 +170,58 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 		AutostartExplicit: cmd.Flags().Changed("autostart"),
 		Interactive:       inputOn(cmd),
 		Trusted:           &trusted,
-		Out:               os.Stderr,
+		Out:               w,
+	}, nil
+}
+
+func applyCreatedIdle(ctx context.Context, cmd *cobra.Command, w io.Writer, h client.Host, asJSON bool) string {
+	if h.Machine == nil || !powersOffWhenIdle(h.Machine.Provider) {
+		return ""
 	}
-	if err := onboard.CheckCreate(p, req); err != nil {
-		return err
-	}
-	if err := lima.CheckSocketPath(provider.MachineName(req.Name)); err != nil {
-		return err
-	}
-	unlock, err := client.LockHost(ctx, req.Name, "host add")
+	idleOut, err := applyIdleWithOut(ctx, w, h)
 	if err != nil {
-		return err
-	}
-	defer unlock()
-	fmt.Fprintf(os.Stderr, "Setting up this Mac as %s (Lima %s, %d CPUs, %s memory, %s disk)…\n",
-		req.Name, lima.PinnedVersion, req.CPUs, formatGiBText(req.Memory), formatGiBText(req.Disk))
-	start := time.Now()
-	if _, err := ensurePinnedLima(ctx, os.Stderr); err != nil {
-		return err
-	}
-	h, err := onboard.Create(ctx, p, req)
-	if err != nil {
-		return err
-	}
-	if len(labels) > 0 {
-		h.Labels = labels
-	}
-	h.WallFloor = floor
-	fmt.Fprintf(os.Stderr, "  ✓ created %s %s in %s\n\n", h.Machine.Provider, h.Machine.ID, time.Since(start).Round(time.Second))
-	// Setting up this Mac's VM counts as consent to install the helper inside it.
-	if err := addHostWithOptions(ctx, prompts(cmd), h, hostAddOpts{
-		imagesMode:   opts.imagesMode,
-		rootStepMode: opts.rootStepMode,
-		noSandbox:    opts.noSandbox,
-		installYes:   true,
-		skipAgents:   yes,
-	}); err != nil {
-		if isCancel(err) || ctx.Err() != nil {
-			return err
-		}
-		return &client.UserError{
-			Msg:  fmt.Sprintf("%s was created, but setting it up failed: %v", h.Name, err),
-			Hint: brand.Name + " host doctor " + h.Name + ", or " + brand.Name + " host rm " + h.Name + " --destroy",
-			Code: "setup_failed",
+		if asJSON {
+			note(cmd, "idle_stop_failed", "idle stop: "+err.Error())
+		} else {
+			fmt.Fprintf(w, "  ✕ idle stop: %v\n", err)
 		}
 	}
-	if powersOffWhenIdle(h.Machine.Provider) {
-		if err := applyIdle(ctx, h); err != nil {
-			fmt.Fprintf(os.Stderr, "  ✕ idle stop: %v\n", err)
-		}
-	}
-	fmt.Fprintf(os.Stderr, "Added this Mac as %s in %s.\n", h.Name, time.Since(start).Round(time.Second))
-	return nil
+	return idleOut
 }
 
 // Keep io imported if tests inspect ensurePinnedLima signature directly.
 var _ func(context.Context, io.Writer) (string, error) = ensurePinnedLima
+
+func defaultTrueFlag(cmd *cobra.Command, name string, val bool) bool {
+	if cmd.Flags().Changed(name) {
+		return val
+	}
+	return true
+}
+
+func checkNonLocalFlags(cmd *cobra.Command) error {
+	for _, f := range []string{"cpus", "memory", "disk", "autostart", "idle-stop"} {
+		if cmd.Flags().Changed(f) {
+			return &client.UserError{
+				Msg:  "--" + f + " needs --local",
+				Hint: brand.Name + " host add --local --" + f + "=…",
+				Code: "bad_flag",
+				Kind: client.KindUsage,
+			}
+		}
+	}
+	return nil
+}
+
+func parseLabels(values []string) map[string]string {
+	items, _ := parseNameList("--label", values, true, "")
+	if len(items) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, kv := range items {
+		k, v, _ := strings.Cut(kv, "=")
+		out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	return out
+}

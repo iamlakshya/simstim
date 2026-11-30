@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,10 +11,12 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func hostRekeyCmd() *cobra.Command {
 	var hostKey, confirm string
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "rekey <host>",
 		Short: "Replace a host's pinned SSH host key",
@@ -26,28 +29,41 @@ func hostRekeyCmd() *cobra.Command {
 			"  " + brand.Name + " host rekey my-vps --host-key SHA256:… --confirm my-vps",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return rekeyHost(cmd.Context(), prompts(cmd), args[0], hostKey, confirm)
+			res, err := rekeyHostResult(cmd.Context(), prompts(cmd), args[0], hostKey, confirm)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(res)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&hostKey, "host-key", "", "require the new host key to match this SHA256 fingerprint (SHA256:…)")
 	addConfirm(cmd, &confirm, "type the host's name here instead of at the prompt")
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
 func rekeyHost(ctx context.Context, p *prompter, name, hostKey, confirm string) error {
+	_, err := rekeyHostResult(ctx, p, name, hostKey, confirm)
+	return err
+}
+
+func rekeyHostResult(ctx context.Context, p *prompter, name, hostKey, confirm string) (schema.HostRekeyResult, error) {
 	h, err := client.FindHost(name)
 	if err != nil {
-		return err
+		return schema.HostRekeyResult{}, err
 	}
 	if h.SSH == "" {
-		return &client.UserError{
+		return schema.HostRekeyResult{}, &client.UserError{
 			Msg:  fmt.Sprintf("%s is reached through %s, so it has no SSH host key", h.Name, h.Target()),
 			Hint: "Only hosts reached over SSH have a pinned host key.",
 			Code: "needs_ssh",
 		}
 	}
 	if confirm != "" && confirm != h.Name {
-		return &client.UserError{
+		return schema.HostRekeyResult{}, &client.UserError{
 			Msg:  fmt.Sprintf("--confirm %q does not match the host name %q", confirm, h.Name),
 			Hint: fmt.Sprintf("%s host rekey %s --confirm %s", brand.Name, h.Name, h.Name),
 			Code: "bad_value",
@@ -59,7 +75,7 @@ func rekeyHost(ctx context.Context, p *prompter, name, hostKey, confirm string) 
 	keys, newFPs, err := client.FetchRekeyKeys(fctx, h, hostKey)
 	cancel()
 	if err != nil {
-		return err
+		return schema.HostRekeyResult{}, err
 	}
 	switch {
 	case oldErr == nil && len(oldFPs) > 0:
@@ -73,33 +89,40 @@ func rekeyHost(ctx context.Context, p *prompter, name, hostKey, confirm string) 
 
 	if confirm == "" {
 		if !p.on {
-			return p.needs(qHostRekey, "the typed host name to replace the pinned host key of "+h.Name, "--confirm", h.Name)
+			return schema.HostRekeyResult{}, p.needs(qHostRekey, "the typed host name to replace the pinned host key of "+h.Name, "--confirm", h.Name)
 		}
 		ok, err := p.typedName(fmt.Sprintf("Type %s to replace its pinned host key, or press Enter to keep it:", h.Name), h.Name)
 		if err != nil {
-			return err
+			return schema.HostRekeyResult{}, err
 		}
 		if !ok {
 			fmt.Fprintf(p.out, "Kept the pinned host key of %s.\n", h.Name)
-			return nil
+			return schema.HostRekeyResult{
+				V:               schema.Version,
+				Host:            h.Name,
+				Replaced:        false,
+				OldFingerprints: validFingerprints(oldFPs, oldErr),
+				NewFingerprints: slices.Clone(newFPs),
+				Trusted:         h.Trusted,
+			}, nil
 		}
 		if stopped(ctx) {
-			return errInterrupted
+			return schema.HostRekeyResult{}, errInterrupted
 		}
 	}
 	unlock, err := client.LockHost(ctx, h.Name, "host rekey")
 	if err != nil {
-		return err
+		return schema.HostRekeyResult{}, err
 	}
 	defer unlock()
 	h, err = client.FindHost(h.Name)
 	if err != nil {
-		return err
+		return schema.HostRekeyResult{}, err
 	}
 	wasTrusted := h.Trusted
 	fps, err := client.ApplyRekey(ctx, h, keys)
 	if err != nil {
-		return err
+		return schema.HostRekeyResult{}, err
 	}
 	if wasTrusted {
 		fmt.Fprintf(p.out, "Replaced the pinned host key of %s: %s. Marked %s untrusted (run `%s host set %s trusted=true` once you are sure).\n",
@@ -107,5 +130,20 @@ func rekeyHost(ctx context.Context, p *prompter, name, hostKey, confirm string) 
 	} else {
 		fmt.Fprintf(p.out, "Replaced the pinned host key of %s: %s.\n", h.Name, fps[0])
 	}
-	return nil
+	return schema.HostRekeyResult{
+		V:               schema.Version,
+		Host:            h.Name,
+		Replaced:        true,
+		OldFingerprints: validFingerprints(oldFPs, oldErr),
+		NewFingerprints: nonNilStrings(fps),
+		Trusted:         false,
+		ResetTrusted:    wasTrusted,
+	}, nil
+}
+
+func validFingerprints(fps []string, err error) []string {
+	if err != nil || len(fps) == 0 {
+		return nil
+	}
+	return slices.Clone(fps)
 }

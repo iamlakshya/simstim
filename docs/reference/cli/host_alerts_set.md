@@ -36,6 +36,7 @@ simstim host alerts set my-vps --delay 30s --min-turn 5m
 | `--detail` | add the agent's question to needs_input (it can hold code) |
 | `--events <strings>` | the events to send: needs_input, turn_done, exited, failed, oom, memory, started, restored, egress_blocked, sandbox_ready, sandbox_stopped, sandbox_error, health_degraded, health_recovered |
 | `--format <string>` | the webhook's body: json (the event), slack, discord or otlp |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--min-turn <duration>` | the shortest turn that sends turn_done (default 1m) |
 | `--ntfy <string>` | send to this ntfy topic (`https://ntfy.sh/<topic>` or your own server) |
 | `--token-command <string>` | run this here and use its output as the ntfy token (it is never printed) |

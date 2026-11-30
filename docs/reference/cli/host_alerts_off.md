@@ -7,14 +7,21 @@ title: "simstim host alerts off"
 Turn alerts off on a host: remove its alerts file.
 
 ```text
-simstim host alerts off <host>
+simstim host alerts off <host> [flags]
 ```
 
 ## Examples
 
 ```sh
 simstim host alerts off my-vps
+simstim host alerts off my-vps --json
 ```
+
+## Flags
+
+| Flag | What it does |
+| --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 

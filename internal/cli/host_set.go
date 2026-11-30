@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"os"
 	"strings"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 func hostSetCmd() *cobra.Command {
 	var confirm string
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "set <host> <key>=<value>…",
 		Short: "Change named settings of a host",
@@ -52,6 +55,7 @@ func hostSetCmd() *cobra.Command {
 		},
 	}
 	addConfirm(cmd, &confirm, "type the host's name here instead of at the prompt when setting trusted=true")
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
@@ -115,6 +119,7 @@ func runHostSet(ctx context.Context, cmd *cobra.Command, p *prompter, name strin
 		}
 	}
 
+	asJSON := cmd != nil && jsonOn(cmd)
 	oldFloor, oldIdle, oldTrusted, oldLabels := snapshotHostSettings(h)
 	if hasLocalHostSettings(parsed.items) {
 		applyHostSettingsLocally(&h, parsed.items)
@@ -122,11 +127,19 @@ func runHostSet(ctx context.Context, cmd *cobra.Command, p *prompter, name strin
 			return err
 		}
 	}
-	if err := applyRemoteIdle(ctx, h, parsed); err != nil {
+	idleOut := io.Writer(os.Stderr)
+	if asJSON {
+		idleOut = io.Discard
+	}
+	if err := applyRemoteIdle(ctx, idleOut, h, parsed); err != nil {
 		return err
 	}
-	if err := applyRemoteDrain(ctx, h, parsed, p.on); err != nil {
+	drainRes, err := applyRemoteDrain(ctx, h, parsed, p.on)
+	if err != nil {
 		return err
+	}
+	if asJSON {
+		return printJSON(mapHostSetResult(h, parsed.items, oldFloor, oldIdle, oldTrusted, oldLabels, drainRes))
 	}
 	printHostSetChanges(cmd, h.Name, parsed.items, oldFloor, oldIdle, oldTrusted, oldLabels)
 	return nil
@@ -217,11 +230,11 @@ func applyHostSettingsLocally(h *client.Host, items []hostSetting) {
 	}
 }
 
-func applyRemoteIdle(ctx context.Context, h client.Host, parsed parsedHostSettings) error {
+func applyRemoteIdle(ctx context.Context, w io.Writer, h client.Host, parsed parsedHostSettings) error {
 	if parsed.wantIdle == nil || h.Machine == nil || !powersOffWhenIdle(h.Machine.Provider) {
 		return nil
 	}
-	err := applyIdle(ctx, h)
+	_, err := applyIdleWithOut(ctx, w, h)
 	if err == nil {
 		return nil
 	}

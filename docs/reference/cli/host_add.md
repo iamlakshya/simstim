@@ -34,6 +34,7 @@ simstim host add --local
 | `--host-key <string>` | pin the host key with this SHA256 fingerprint (SHA256:…) |
 | `--idle-stop <string>` | `--local`: idle power-off time, or never (default never) |
 | `--images <string>` | how runtime files reach the host: auto, host or laptop |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--label <strings>` | labels, for example provider=gcp,region=eu |
 | `--local` | set up this Mac as a host in a pinned Lima VM |
 | `--memory <size>` | `--local`: VM memory size, such as 8G (default: under half of this Mac) |

@@ -29,6 +29,7 @@ simstim host set my-vps trusted=true --confirm my-vps
 | Flag | What it does |
 | --- | --- |
 | `--confirm <string>` | type the host's name here instead of at the prompt when setting trusted=true |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 

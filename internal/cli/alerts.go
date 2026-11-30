@@ -80,7 +80,7 @@ type alertsSetFlags struct {
 	ntfy, webhook, format, command, tokenCmd, click string
 	events                                          []string
 	delay, minTurn                                  time.Duration
-	detail, add, usedOldTokenCmd                    bool
+	detail, add, usedOldTokenCmd, asJSON            bool
 }
 
 func alertsSetCmd() *cobra.Command {
@@ -130,6 +130,14 @@ func alertsSetCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if f.asJSON {
+					return printJSON(schema.HostAlertsSetResult{
+						V:      schema.Version,
+						Host:   h.Name,
+						Added:  add,
+						Alerts: mapAlertsInfo(info),
+					})
+				}
 				printAlerts(h.Name, info)
 				say(cmd, "\nSend a test alert with `%s host alerts test %s`.\n", brand.Name, h.Name)
 				return nil
@@ -151,6 +159,7 @@ func alertsSetCmd() *cobra.Command {
 	fl.DurationVar(&f.minTurn, "min-turn", 0, "the shortest turn that sends turn_done (default 1m)")
 	fl.BoolVar(&f.detail, "detail", false, "add the agent's question to needs_input (it can hold code)")
 	fl.BoolVar(&f.add, "add", false, "keep the host's destinations, and add this one")
+	addJSON(cmd, &f.asJSON)
 	return cmd
 }
 
@@ -201,16 +210,27 @@ func (f *alertsSetFlags) config(cmd *cobra.Command) (client.AlertsConfig, bool, 
 
 func alertsTestCmd() *cobra.Command {
 	var event string
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:     "test <host>",
 		Short:   "Send a test alert to every destination now, and say what each did",
-		Example: "  " + brand.Name + " host alerts test my-vps",
+		Example: "  " + brand.Name + " host alerts test my-vps\n  " + brand.Name + " host alerts test my-vps --json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withHost(cmd.Context(), args[0], func(ctx context.Context, h client.Host, conn *client.Conn) error {
 				res, err := conn.TestAlerts(ctx, event)
 				if err != nil {
 					return err
+				}
+				if asJSON {
+					out := mapHostAlertsTestResult(h.Name, event, res)
+					if err := printJSON(out); err != nil {
+						return err
+					}
+					if out.Failed > 0 {
+						return silentError{code: 1}
+					}
+					return nil
 				}
 				say(cmd, "Sent a test alert from %s:\n", h.Name)
 				failed := 0
@@ -231,6 +251,7 @@ func alertsTestCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&event, "event", "test", "the kind of event to send, such as needs_input or failed")
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
@@ -272,16 +293,24 @@ func alertsLogCmd() *cobra.Command {
 }
 
 func alertsOffCmd() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:     "off <host>",
 		Short:   "Turn alerts off on a host: remove its alerts file",
-		Example: "  " + brand.Name + " host alerts off my-vps",
+		Example: "  " + brand.Name + " host alerts off my-vps\n  " + brand.Name + " host alerts off my-vps --json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withHost(cmd.Context(), args[0], func(ctx context.Context, h client.Host, conn *client.Conn) error {
 				removed, err := conn.AlertsOff(ctx)
 				if err != nil {
 					return err
+				}
+				if asJSON {
+					return printJSON(schema.HostAlertsOffResult{
+						V:       schema.Version,
+						Host:    h.Name,
+						Removed: removed,
+					})
 				}
 				if removed {
 					say(cmd, "Alerts on %s are off: its alerts file is gone.\n", h.Name)
@@ -292,6 +321,8 @@ func alertsOffCmd() *cobra.Command {
 			})
 		},
 	}
+	addJSON(cmd, &asJSON)
+	return cmd
 }
 
 // printAlerts shows a host's alerts file in the style of host doctor.

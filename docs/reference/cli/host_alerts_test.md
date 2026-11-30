@@ -14,6 +14,7 @@ simstim host alerts test <host> [flags]
 
 ```sh
 simstim host alerts test my-vps
+simstim host alerts test my-vps --json
 ```
 
 ## Flags
@@ -21,6 +22,7 @@ simstim host alerts test my-vps
 | Flag | What it does |
 | --- | --- |
 | `--event <string>` | the kind of event to send, such as needs_input or failed (default: `test`) |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 
