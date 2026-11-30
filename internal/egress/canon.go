@@ -259,9 +259,32 @@ func checkAbsoluteTarget(req *http.Request, expectedHost string, expectedPort in
 	return nil
 }
 
+// singleContentEncoding returns the single Content-Encoding header value,
+// refusing multiple Content-Encoding header lines so stacked encodings fail
+// closed rather than inspecting only Header.Get.
+func singleContentEncoding(header http.Header) (string, error) {
+	vals := header.Values("Content-Encoding")
+	if len(vals) == 0 {
+		return "", nil
+	}
+	if len(vals) > 1 {
+		return "", fmt.Errorf("%w: multiple Content-Encoding headers %v are not supported. Try: send a single identity, gzip or deflate encoding", ErrUnsupportedEncoding, vals)
+	}
+	return vals[0], nil
+}
+
+func decodeBoundedHeaderBody(body io.ReadCloser, header http.Header, maxBytes int64) ([]byte, error) {
+	enc, err := singleContentEncoding(header)
+	if err != nil {
+		return nil, err
+	}
+	return DecodeBoundedBody(body, enc, maxBytes)
+}
+
 // DecodeBoundedBody reads body, decompressing gzip or deflate up to maxBytes
-// (default MaxDecodedBodyBytes, 64 MiB). Unsupported encodings and bodies
-// expanding past maxBytes are refused (spec 7.2).
+// (default MaxDecodedBodyBytes, 64 MiB). Both compressed input and decoded
+// output are capped at maxBytes. Unsupported encodings and bodies exceeding
+// maxBytes are refused (spec 7.2).
 func DecodeBoundedBody(body io.ReadCloser, contentEncoding string, maxBytes int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = MaxDecodedBodyBytes
@@ -270,26 +293,37 @@ func DecodeBoundedBody(body io.ReadCloser, contentEncoding string, maxBytes int6
 		return nil, nil
 	}
 	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
-	var r io.Reader = body
+	var (
+		r          io.Reader = body
+		compressed *io.LimitedReader
+	)
 	switch enc {
 	case "", "identity":
 	case "gzip":
-		gz, err := gzip.NewReader(body)
+		compressed = &io.LimitedReader{R: body, N: maxBytes + 1}
+		gz, err := gzip.NewReader(compressed)
 		if err != nil {
+			if compressed.N == 0 {
+				return nil, fmt.Errorf("%w: compressed body exceeds %d bytes. Try: send a smaller body", ErrBodyTooLarge, maxBytes)
+			}
 			return nil, fmt.Errorf("egress: invalid gzip body: %w. Try: send valid gzip or uncompressed content", err)
 		}
 		defer func() { _ = gz.Close() }()
 		r = gz
 	case "deflate":
-		fl := flate.NewReader(body)
+		compressed = &io.LimitedReader{R: body, N: maxBytes + 1}
+		fl := flate.NewReader(compressed)
 		defer func() { _ = fl.Close() }()
 		r = fl
 	default:
 		return nil, fmt.Errorf("%w: %q is not supported. Try: use identity, gzip or deflate", ErrUnsupportedEncoding, contentEncoding)
 	}
 	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if compressed != nil && compressed.N == 0 {
+		return nil, fmt.Errorf("%w: compressed body exceeds %d bytes. Try: send a smaller body", ErrBodyTooLarge, maxBytes)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("egress: read body: %w", err)
+		return nil, fmt.Errorf("egress: read body: %w. Try: send a valid HTTP body", err)
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, fmt.Errorf("%w: decoded body exceeds %d bytes. Try: send a smaller body", ErrBodyTooLarge, maxBytes)
@@ -304,7 +338,7 @@ func WrapDecodedResponse(resp *http.Response, maxBytes int64) ([]byte, error) {
 	if resp == nil || resp.Body == nil || resp.Body == http.NoBody {
 		return nil, nil
 	}
-	data, err := DecodeBoundedBody(resp.Body, resp.Header.Get("Content-Encoding"), maxBytes)
+	data, err := decodeBoundedHeaderBody(resp.Body, resp.Header, maxBytes)
 	_ = resp.Body.Close()
 	if err != nil {
 		return nil, err

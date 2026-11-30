@@ -245,7 +245,7 @@ func (s *Server) checkHTTPService(r *http.Request, host string, port int, canon 
 	)
 	if s.Engine.NeedsServiceBody(host, canon.Method, canon.Path) {
 		var berr error
-		bodyBytes, berr = DecodeBoundedBody(r.Body, r.Header.Get("Content-Encoding"), MaxDecodedBodyBytes)
+		bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
 		if r.Body != nil {
 			_ = r.Body.Close()
 		}

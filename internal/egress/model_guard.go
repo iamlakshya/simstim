@@ -2,14 +2,11 @@ package egress
 
 import (
 	"bytes"
-	"compress/flate"
-	"compress/gzip"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path"
 	"slices"
@@ -26,9 +23,6 @@ const (
 	WireOpenAIResponses = "openai-responses"
 	// WireOpenAIChat identifies the OpenAI Chat Completions wire format.
 	WireOpenAIChat = "openai-chat"
-
-	// maxDecodedBodyBytes caps decoded model request bodies at 64 MiB (spec 7.2).
-	maxDecodedBodyBytes = 64 << 20
 )
 
 // Tool grant names recognised by --tools and [network] model_tools (spec 7.2).
@@ -131,44 +125,6 @@ func matchFileEndpoint(specEntry, method, cleanPath string) bool {
 		p = p[i:]
 	}
 	return p == cleanPath
-}
-
-// decodeRequestBody reads and, if gzip or deflate encoded, decompresses the
-// request body up to maxDecodedBodyBytes (64 MiB, spec 7.2). Unknown encodings
-// or payloads exceeding the cap fail closed.
-func decodeRequestBody(body io.ReadCloser, contentEncoding string) ([]byte, error) {
-	if body == nil {
-		return nil, nil
-	}
-	defer func() { _ = body.Close() }()
-
-	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
-	var reader io.Reader = body
-	switch enc {
-	case "", "identity":
-	case "gzip":
-		gr, err := gzip.NewReader(io.LimitReader(body, maxDecodedBodyBytes+1))
-		if err != nil {
-			return nil, fmt.Errorf("invalid gzip request body: %w", err)
-		}
-		defer func() { _ = gr.Close() }()
-		reader = gr
-	case "deflate":
-		fr := flate.NewReader(io.LimitReader(body, maxDecodedBodyBytes+1))
-		defer func() { _ = fr.Close() }()
-		reader = fr
-	default:
-		return nil, fmt.Errorf("unsupported Content-Encoding %q", contentEncoding)
-	}
-
-	raw, err := io.ReadAll(io.LimitReader(reader, maxDecodedBodyBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read request body: %w", err)
-	}
-	if len(raw) > maxDecodedBodyBytes {
-		return nil, fmt.Errorf("decoded request body exceeds %d bytes", maxDecodedBodyBytes)
-	}
-	return raw, nil
 }
 
 // checkModelBody inspects a decoded JSON request body for disallowed tool types,

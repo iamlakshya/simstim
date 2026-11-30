@@ -306,9 +306,12 @@ func (g *Gateway) prepareRequest(
 			}
 		}
 	}
-	bodyBytes, err := decodeRequestBody(r.Body, r.Header.Get("Content-Encoding"))
+	bodyBytes, err := decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
+	if r.Body != nil {
+		_ = r.Body.Close()
+	}
 	if err != nil {
-		msg := fmt.Sprintf("%s: cannot read model request body for %s: %s. Try: send an uncompressed or valid gzip/deflate JSON body under 64 MiB", brand.Name, route.upstreamHost, err.Error())
+		msg := fmt.Sprintf("%s: cannot read model request body for %s: %s", brand.Name, route.upstreamHost, err.Error())
 		g.rejectRequest(w, r, route, redactedPath, http.StatusBadRequest, "model_guard", err.Error(), "invalid_request_error", msg)
 		return nil, nil, false
 	}

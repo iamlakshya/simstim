@@ -339,7 +339,7 @@ func (s *Server) checkInterceptService(
 	)
 	if s.Engine.NeedsServiceBody(target.host, canon.Method, canon.Path) {
 		var berr error
-		bodyBytes, berr = DecodeBoundedBody(r.Body, r.Header.Get("Content-Encoding"), MaxDecodedBodyBytes)
+		bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
 		if r.Body != nil {
 			_ = r.Body.Close()
 		}

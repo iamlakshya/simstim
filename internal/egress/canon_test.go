@@ -352,6 +352,54 @@ func TestDecodeBoundedBodyAndWrapResponse(t *testing.T) {
 	if resp.Header.Get("Content-Encoding") != "" {
 		t.Fatalf("expected Content-Encoding cleared, got %q", resp.Header.Get("Content-Encoding"))
 	}
+
+	// Multiple Content-Encoding headers must fail closed rather than using only the first value.
+	multiResp := &http.Response{
+		Header: http.Header{"Content-Encoding": {"gzip", "deflate"}},
+		Body:   io.NopCloser(bytes.NewReader(gzBuf.Bytes())),
+	}
+	if _, err := WrapDecodedResponse(multiResp, 4096); !errors.Is(err, ErrUnsupportedEncoding) {
+		t.Fatalf("multi Content-Encoding err = %v, want ErrUnsupportedEncoding", err)
+	}
+
+	// Compressed gzip input exceeding maxBytes (e.g. oversized header comment) must fail closed without unbounded reads.
+	var paddedGZ bytes.Buffer
+	pgw := gzip.NewWriter(&paddedGZ)
+	pgw.Comment = strings.Repeat("x", 4096)
+	_, _ = pgw.Write([]byte("tiny"))
+	_ = pgw.Close()
+	gzCount := &countingReader{r: bytes.NewReader(paddedGZ.Bytes())}
+	if _, err := DecodeBoundedBody(io.NopCloser(gzCount), "gzip", 256); !errors.Is(err, ErrBodyTooLarge) {
+		t.Fatalf("oversized compressed gzip err = %v, want ErrBodyTooLarge", err)
+	}
+	if gzCount.n > 257 {
+		t.Fatalf("oversized compressed gzip read %d bytes, want <= 257", gzCount.n)
+	}
+
+	// Compressed deflate stream of empty stored blocks exceeding maxBytes must fail closed without unbounded reads.
+	var paddedFL bytes.Buffer
+	for range 1024 {
+		paddedFL.Write([]byte{0x00, 0x00, 0x00, 0xff, 0xff})
+	}
+	paddedFL.Write([]byte{0x01, 0x00, 0x00, 0xff, 0xff})
+	flCount := &countingReader{r: bytes.NewReader(paddedFL.Bytes())}
+	if _, err := DecodeBoundedBody(io.NopCloser(flCount), "deflate", 256); !errors.Is(err, ErrBodyTooLarge) {
+		t.Fatalf("oversized compressed deflate err = %v, want ErrBodyTooLarge", err)
+	}
+	if flCount.n > 257 {
+		t.Fatalf("oversized compressed deflate read %d bytes, want <= 257", flCount.n)
+	}
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 func TestValidatingHTTP1ConnKeepAliveAndChunked(t *testing.T) {
