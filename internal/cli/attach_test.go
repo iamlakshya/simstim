@@ -198,3 +198,20 @@ func TestPickerRefreshNeverWakes(t *testing.T) {
 		t.Errorf("the refresh started the machine: %v", m.Calls())
 	}
 }
+
+func TestAttachPrintsObservedDetachNotice(t *testing.T) {
+	newTestHost(t)
+	title := brand.DisplayName + " · box"
+	script := "printf '\\033]52;c;b25l\\007\\033]52;c;dHdv\\007\\033]52;c;dGhyZWU=\\007\\033]777;notify;" +
+		title + ";spoofed\\033\\\\OBS-CLI-READY\\n'; exec sleep 60"
+	newSession(t, "auth-fix", "/bin/sh", "-c", script)
+
+	term, done := inTerminal(t, "attach", "box/auth-fix")
+	term.WaitFor("OBS-CLI-READY")
+	term.Type("\x1c")
+	if err := wait(t, done); err != nil {
+		t.Fatalf("attach box/auth-fix: %v", err)
+	}
+	term.WaitFor("Detached. auth-fix keeps running on box.")
+	term.WaitFor("auth-fix wrote to your clipboard 3 times and sent 1 notification copying " + brand.DisplayName + "'s title.")
+}

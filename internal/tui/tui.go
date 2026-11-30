@@ -339,6 +339,9 @@ func writeAttachEnd(w io.Writer, name, host string, r client.AttachResult) {
 	default:
 		_, _ = fmt.Fprintf(w, "\r\n%s on %s ended (exit %d).\n", name, host, e.ExitCode)
 	}
+	if notice := r.Observed.DetachNotice(name); notice != "" {
+		_, _ = fmt.Fprintln(w, notice)
+	}
 }
 
 func (m *Model) onAttachDone(msg attachDoneMsg) tea.Cmd {
@@ -376,7 +379,17 @@ func (m *Model) onAttachDone(msg attachDoneMsg) tea.Cmd {
 		}
 	}
 	if hint := endHint(r.Ended); hint != "" {
-		return tea.Batch(append(cmds, m.toastNext(kind, text, hint))...)
+		cmds = append(cmds, m.toastNext(kind, text, hint))
+	} else {
+		cmds = append(cmds, m.toast(kind, text))
 	}
-	return tea.Batch(append(cmds, m.toast(kind, text))...)
+	if len(r.TerminalAdvisories) > 0 {
+		cmds = append(cmds, m.toastNext(toastWarning,
+			fmt.Sprintf("Your terminal matches a known advisory: %s.", client.AdvisoryIDs(r.TerminalAdvisories)),
+			"Update your terminal before attaching to untrusted sessions."))
+	}
+	if notice := r.Observed.DetachNotice(msg.name); notice != "" {
+		cmds = append(cmds, m.toast(toastWarning, notice))
+	}
+	return tea.Batch(cmds...)
 }

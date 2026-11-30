@@ -17,6 +17,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 type noopCancelReader struct {
@@ -542,5 +543,48 @@ func TestLauncherChecksStderrAndInputAllowed(t *testing.T) {
 	ue = nil
 	if !errors.As(err, &ue) || ue.Code != "no_input" || ue.Kind != client.KindNeedsAnswer || runs != 0 {
 		t.Fatalf("WithoutInput: err=%v (ue=%+v), runs=%d", err, ue, runs)
+	}
+}
+
+func TestLauncherShowsObservedAndTerminalAdvisoryNotices(t *testing.T) {
+	obs := client.TerminalObserved{OSC52Writes: 3, TitleReports: 1}
+	wantObserved := "auth-fix wrote to your clipboard 3 times and requested 1 title report."
+
+	// 1. writeAttachEnd (used when ReaderStuck exits the handoff loop) prints the detach notice.
+	var sb strings.Builder
+	writeAttachEnd(&sb, "auth-fix", "box", client.AttachResult{Detached: true, Observed: obs})
+	if !strings.Contains(sb.String(), wantObserved) {
+		t.Fatalf("writeAttachEnd = %q, want %q", sb.String(), wantObserved)
+	}
+
+	// 2. onAttachDone shows warning toasts for both TerminalAdvisories and Observed.
+	m := New(context.Background(), newFakeBackend(), Options{Now: func() time.Time { return now }})
+	m.onAttachDone(attachDoneMsg{
+		host: "box",
+		id:   "s1",
+		name: "auth-fix",
+		res: client.AttachResult{
+			Detached: true,
+			Observed: obs,
+			TerminalAdvisories: []supply.Advisory{{
+				ID:       "CVE-2024-56803",
+				Kind:     supply.KindLaptopTerminal,
+				Name:     "ghostty",
+				Before:   "1.0.1",
+				Severity: "high",
+			}},
+		},
+	})
+	var gotAdv, gotObs bool
+	for _, ts := range m.toasts.shown {
+		if ts.kind == toastWarning && strings.Contains(ts.text, "CVE-2024-56803") {
+			gotAdv = true
+		}
+		if ts.kind == toastWarning && ts.text == wantObserved {
+			gotObs = true
+		}
+	}
+	if !gotAdv || !gotObs {
+		t.Fatalf("toasts = %+v, want both terminal advisory warning and observed warning", m.toasts.shown)
 	}
 }

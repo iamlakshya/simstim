@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/diag"
 	"github.com/iamlakshya/simstim/internal/keys"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/term"
 )
 
@@ -47,11 +48,13 @@ type AttachOptions struct {
 
 // AttachResult says how an attach ended.
 type AttachResult struct {
-	Detached    bool
-	Ended       *proto.Ended
-	Missed      int64 // bytes replayed after reconnects
-	Reconnects  int
-	ReaderStuck bool
+	Detached           bool
+	Ended              *proto.Ended
+	Missed             int64 // bytes replayed after reconnects
+	Reconnects         int
+	ReaderStuck        bool
+	Observed           TerminalObserved  // risky sequences observed in session output
+	TerminalAdvisories []supply.Advisory // matched laptop_terminal advisories at attach
 }
 
 // Heartbeat timings.
@@ -88,8 +91,9 @@ type attacher struct {
 	// dropped says why the attach dropped its connection, for the debug
 	// mode: "" when the connection closed by itself.
 	dropped string
-	guard   *pasteGuard  // reads every byte to the terminal for clipboard writes, and checks drops
-	held    []heldNotice // notices that wait until the terminal is between sequences
+	guard   *pasteGuard     // reads every byte to the terminal for clipboard writes, and checks drops
+	obs     *outputObserver // reads session output only, counting risky sequences (spec 7.7)
+	held    []heldNotice    // notices that wait until the terminal is between sequences
 	// clipUnread says that the paste guard could not read the clipboard in
 	// this attach, which its debug log said once.
 	clipUnread bool
@@ -109,8 +113,9 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	if err := checkAttachInput(o.In); err != nil {
 		return AttachResult{}, err
 	}
+	var termAdvs []supply.Advisory
 	if o.Interactive {
-		CheckLaptopTerminal(ctx, o.In, o.Out, attachErrOut(o.Err), ActiveAdvisories())
+		termAdvs = CheckLaptopTerminal(ctx, o.In, o.Out, attachErrOut(o.Err), ActiveAdvisories())
 		if err := checkAttachInput(o.In); err != nil {
 			return AttachResult{}, err
 		}
@@ -129,7 +134,8 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	tr := openAttachTrace(o.Session)
 	ctx = withTrace(ctx, tr)
 	a := &attacher{o: o, ssh: &SSH{Host: o.Host}, fd: int(o.In.Fd()), filter: keys.New(dk, pk),
-		key: o.Host.Name + "/" + o.Session, swallow: map[int]bool{}, tr: tr}
+		key: o.Host.Name + "/" + o.Session, swallow: map[int]bool{}, tr: tr, obs: newOutputObserver(o.Host.Name)}
+	a.res.TerminalAdvisories = termAdvs
 
 	last := int64(-1)
 	// Detach left the alternate screen, and the terminal threw its cells away:
@@ -195,6 +201,7 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	a.write(cleanupCtx, a.tracker.M.ResetSequence())
 	a.endGuard(cleanupCtx)
 	a.write(cleanupCtx, []byte("\x1b]9;4;0\x1b\\\x1b[23;0t"))
+	a.res.Observed = a.obs.result()
 
 	o.State.Key, o.State.Offset, o.State.Modes, o.State.Valid = a.key, a.cu.Offset, a.tracker.M, true
 	if a.res.Ended != nil {
@@ -216,6 +223,7 @@ func (a *attacher) write(ctx context.Context, b []byte) {
 // show sends the session's bytes to the terminal, unchanged, then any
 // notice that waited for the terminal to be between sequences.
 func (a *attacher) show(ctx context.Context, b []byte) {
+	a.obs.observe(b)
 	a.write(ctx, b)
 	a.writeHeld(ctx)
 }
@@ -351,22 +359,6 @@ func (a *attacher) loop(ctx context.Context, portNotices <-chan string) error {
 			return nil
 		}
 	}
-}
-
-// watchOthers asks the host for its sessions in the background, so the
-// loop can notify about the others; a slow answer is dropped.
-func (a *attacher) watchOthers(ctx context.Context, others chan<- []Session) {
-	conn := a.conn
-	go func() {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		if list, err := conn.Sessions(ctx); err == nil {
-			select {
-			case others <- list:
-			default:
-			}
-		}
-	}()
 }
 
 // onKeys handles bytes from the local terminal; ok is false when it closed.

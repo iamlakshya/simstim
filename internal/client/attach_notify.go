@@ -3,9 +3,26 @@ package client
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
+
+// watchOthers asks the host for its sessions in the background, so the
+// loop can notify about the others; a slow answer is dropped.
+func (a *attacher) watchOthers(ctx context.Context, others chan<- []Session) {
+	conn := a.conn
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if list, err := conn.Sessions(ctx); err == nil {
+			select {
+			case others <- list:
+			default:
+			}
+		}
+	}()
+}
 
 // notifyOthers shows a desktop notification, through the local terminal, when
 // another session on this host starts to need the user or ends.

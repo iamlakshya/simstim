@@ -55,6 +55,11 @@ func attachResult(ctx context.Context, h client.Host, id, name string) (client.A
 		fmt.Fprint(ios.ErrOut, endMessage(name, h.Name, id, res.Ended))
 	} else {
 		fmt.Fprintf(ios.ErrOut, "\r\nDetached. %s keeps running on %s.\n", name, shown(h.Name))
+	}
+	if notice := res.Observed.DetachNotice(name); notice != "" {
+		fmt.Fprintln(ios.ErrOut, notice)
+	}
+	if res.Ended == nil {
 		if line := nextWaitingDetachLine(ctx, h.Name, id); line != "" {
 			fmt.Fprintln(ios.ErrOut, line)
 		}

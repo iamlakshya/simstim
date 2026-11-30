@@ -378,7 +378,8 @@ func CheckLaptopTerminal(ctx context.Context, in, out *os.File, warn io.Writer, 
 	if err != nil {
 		return nil
 	}
-	defer func() { _ = xterm.Restore(fd, orig) }()
+	restore := sync.OnceFunc(func() { _ = xterm.Restore(fd, orig) })
+	defer restore()
 	cr, err := newTerminalProbeReader(in)
 	if err != nil {
 		return nil
@@ -402,6 +403,7 @@ func CheckLaptopTerminal(ctx context.Context, in, out *os.File, warn io.Writer, 
 		return buf.Len() < maxXTVersionReplyBytes && !da1ReplyPattern.Match(buf.Bytes())
 	})
 	pr.finish(in)
+	restore()
 	return CheckXTVersionReply(buf.String(), warn, list)
 }
 
