@@ -68,6 +68,8 @@ simstim image save my-server/setup devtools
 
 Saved image names match `^[a-z0-9][a-z0-9._-]{0,63}$` and cannot be `default`. With the default `system = "reset"` mode, `image save` captures the changes made since the sandbox last started.
 
+The agent runs as an ordinary user (`agent`, uid 1000) and cannot change the root filesystem on its own. To install system packages before a save, start the session with `sandbox.sudo = true` and an image that includes `sudo` ([sandboxes](sandboxes.md)). `/home/agent` is a fresh tmpfs on every start, so files there never enter a saved image.
+
 What `image save` leaves out and checks before keeping the image:
 
 - **Left-out paths:** `/proc`, `/sys`, `/dev`, `/work` (and any mirrored workspace path), `/mnt`, `/tmp`, `/var/tmp`, `/run`, `/opt/agents`, `/opt/simstim`, every agent's `StateDirs`, kept package caches, every agent's `LoginFiles`, decoys, and private home folders and filenames matching the paste guard (such as `.ssh`, `.aws`, `.config`, `.gnupg`, `.kube`, `.docker`, `.env`, `*.pem`, `*.key`, `id_*` and `credentials*`) never enter the image, even if the guest tries to send them.
