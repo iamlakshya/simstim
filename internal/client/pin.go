@@ -219,7 +219,8 @@ func (s *Store) pinArgs(h Host, verbose bool) ([]string, error) {
 // PinHostKey pins the SSH host key of h into its private known_hosts file.
 // It never replaces an existing pin: only ApplyRekey replaces one.
 func PinHostKey(ctx context.Context, h Host, opts PinOptions) (PinResult, error) {
-	if _, err := PinPath(h.Name); err != nil {
+	st := storeFromContext(ctx)
+	if _, err := st.PinPath(h.Name); err != nil {
 		return PinResult{}, err
 	}
 	var wantFP string
@@ -229,8 +230,8 @@ func PinHostKey(ctx context.Context, h Host, opts PinOptions) (PinResult, error)
 			return PinResult{}, err
 		}
 	}
-	if HasPin(h.Name) {
-		fps, err := PinnedFingerprints(h.Name)
+	if st.HasPin(h.Name) {
+		fps, err := st.PinnedFingerprints(h.Name)
 		if err != nil {
 			return PinResult{}, &UserError{
 				Msg:  fmt.Sprintf("cannot read the pinned host key of %s: %v", h.Name, err),

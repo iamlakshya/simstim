@@ -47,7 +47,7 @@ func deliverRuntimeViaLaptop(
 	}
 	cacheDir := opts.CacheDir
 	if cacheDir == "" {
-		cacheDir = RuntimeCacheDir()
+		cacheDir = storeFromContext(ctx).RuntimeCacheDir()
 	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return EnsureRuntimeResult{}, fmt.Errorf("create runtime cache directory: %w", err)

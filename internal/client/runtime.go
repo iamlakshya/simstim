@@ -154,7 +154,7 @@ type EnsureRuntimeResult struct {
 func EnsureRuntime(ctx context.Context, conn *Conn, opts EnsureRuntimeOptions) (EnsureRuntimeResult, error) {
 	modeRaw := opts.Mode
 	if strings.TrimSpace(modeRaw) == "" {
-		modeRaw = LoadSettings().Images.Fetch
+		modeRaw = storeFromContext(ctx).LoadSettings().Images.Fetch
 	}
 	mode, err := api.ParseImagesFetch(modeRaw)
 	if err != nil {

@@ -405,7 +405,7 @@ func RunRootApplyScriptWithHint(ctx context.Context, h Host, t Transport, plan R
 			}
 		}
 	}
-	return RecordRootSteps(RootStepRecord{
+	return storeFromContext(ctx).RecordRootSteps(RootStepRecord{
 		Host:         h.Name,
 		User:         plan.User,
 		Steps:        plan.StepIDs(),

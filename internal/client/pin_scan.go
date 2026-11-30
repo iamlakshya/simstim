@@ -351,7 +351,7 @@ func writePinFile(ctx context.Context, name string, keys []ssh.PublicKey) error 
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore("save the pinned host key", err)
 	}
-	p, err := PinPath(name)
+	p, err := storeFromContext(ctx).PinPath(name)
 	if err != nil {
 		return err
 	}

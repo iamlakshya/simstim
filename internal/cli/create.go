@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
@@ -19,7 +20,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/provider/docker"
 	"github.com/iamlakshya/simstim/internal/provider/e2b"
 	"github.com/iamlakshya/simstim/internal/provider/lima"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // builtinProviders returns the built-in machine providers wired by the
@@ -88,11 +88,11 @@ func hostCreateCmd() *cobra.Command {
 				}
 			}
 			if floor != "" {
-				lvl, err := wall.ParseLevel(floor)
+				lvl, _, err := api.ParseWallLevel(floor)
 				if err != nil {
 					return &client.UserError{Msg: fmt.Sprintf("--floor: %v", err), Hint: "Pass none, process, gvisor or microvm.", Code: "bad_value", Kind: client.KindUsage}
 				}
-				floor = lvl.String()
+				floor = lvl
 			}
 			req.Name = p.Name()
 			if len(args) == 2 {

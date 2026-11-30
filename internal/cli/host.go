@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
@@ -257,31 +256,6 @@ func installConsent(ctx context.Context, p *prompter, h client.Host, yes bool) f
 	}
 }
 
-// pinBeforeConnect pins the SSH host key for h before probing it, and reports
-// whether a new pin file was written so connectHostWithPin can remove it on failure.
-func pinBeforeConnect(ctx context.Context, pr *prompter, h client.Host, opts client.PinOptions, step func(string, ...any)) (client.PinResult, error) {
-	if h.SSH == "" || (h.Machine != nil && h.Machine.Provider != "lima") {
-		return client.PinResult{}, nil
-	}
-	pin, err := client.PinHostKey(ctx, h, opts)
-	if err != nil {
-		var ue *client.UserError
-		if pr != nil && errors.As(err, &ue) && ue.Kind == client.KindNeedsAnswer {
-			ue.Hint = pr.withFlags("--host-key", "SHA256:…") + " (or " + pr.withFlags("--yes") + " to pin on first use)"
-		}
-		return client.PinResult{}, err
-	}
-	switch pin.Source {
-	case client.PinOnFirstUse:
-		step("✓ host key %s pinned on first use. Check it on the machine: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", pin.Fingerprint)
-	case client.PinExisting:
-		step("✓ host key %s already pinned", pin.Fingerprint)
-	default:
-		step("✓ host key %s pinned (%s)", pin.Fingerprint, pin.Source)
-	}
-	return pin, nil
-}
-
 // connectHostWithPin pins an SSH host's key, probes it, installs the helper
 // after consent says yes, prepares the host, and saves it. It updates *h with
 // the saved floor and prepared record.
@@ -290,152 +264,43 @@ func connectHostWithPin(ctx context.Context, w io.Writer, pr *prompter, h *clien
 }
 
 func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *client.Host, pinOpts client.PinOptions, opts hostAddOpts, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, prepareOutcome, error) {
-	step := func(format string, a ...any) { fmt.Fprintf(w, "  "+format+"\n", a...) }
-	fmt.Fprintf(w, "Connecting to %s (%s)…\n", h.Name, h.Target())
-	start := time.Now()
-	pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
-	saved := false
-	pin, err := pinBeforeConnect(pctx, pr, *h, pinOpts, step)
+	req := engine.AddHostRequest{
+		Host:             *h,
+		Pin:              pinOpts,
+		RequestedFloor:   opts.requestedFloor,
+		ImagesMode:       opts.imagesMode,
+		RootStepMode:     opts.rootStepMode,
+		NitroSlots:       opts.nitroSlots,
+		SeparateAccounts: opts.separateAccounts,
+		NoSandbox:        opts.noSandbox,
+		CommandName:      opts.commandName,
+		InstallYes:       opts.installYes,
+		Interactive:      pr != nil && pr.on,
+		InitTimeout:      hostAddInitTimeout,
+		RPCTimeout:       hostAddRPCTimeout,
+		RuntimeManifest:  runtimeManifestFunc,
+		PrepareSandbox:   prepareSandboxBoot,
+	}
+	res, err := appFromContext(ctx).engine.AddHost(ctx, req, hostAddObserver(w, pr, consent, log))
+	if res.Host.Name != "" {
+		*h = res.Host
+	}
+	prepOut := prepareOutcomeFromEngine(res.Prepare)
 	if err != nil {
-		pcancel()
-		return nil, prepareOutcome{}, err
-	}
-	if pin.Created {
-		defer func() {
-			if !saved {
-				_ = client.RemovePin(ctx, h.Name)
-			}
-		}()
-	}
-	s, err := client.HostTransport(pctx, *h, true)
-	if err != nil {
-		pcancel()
-		return nil, prepareOutcome{}, err
-	}
-	p, err := client.Probe(pctx, s)
-	pcancel()
-	if err != nil {
-		return nil, prepareOutcome{}, err
-	}
-	step("✓ connected in %s: %s/%s", time.Since(start).Round(time.Millisecond), p.OS, p.Arch)
-	var baseline client.HostBaseline
-	var hasBaseline bool
-	helperOutcome := "unchanged"
-	if !p.Installed {
-		if err := installHostHelper(ctx, w, s, *h, p, consent, step, log, &baseline, &hasBaseline); err != nil {
-			return nil, prepareOutcome{}, err
+		var ue *client.UserError
+		if pr != nil && errors.As(err, &ue) && ue.Kind == client.KindNeedsAnswer && strings.Contains(ue.Hint, "--host-key") {
+			ue.Hint = pr.withFlags("--host-key", "SHA256:…") + " (or " + pr.withFlags("--yes") + " to pin on first use)"
 		}
-		if p.DigestMismatch {
-			helperOutcome = "reinstalled"
-		} else {
-			helperOutcome = "installed"
-		}
-	} else {
-		step("✓ %s %s is already installed", brand.HostBinary, client.HelperVersion())
-		baseline, hasBaseline = captureAddBaseline(ctx, s)
-	}
-	dctx, dcancel := context.WithTimeout(ctx, hostAddInitTimeout)
-	defer dcancel()
-	stopSSHMaster(dctx, *h)
-	conn, err := client.Dial(dctx, *h, true)
-	if err != nil {
-		return nil, prepareOutcome{}, err
-	}
-	defer func() {
-		if conn != nil {
-			conn.Close()
-		}
-	}()
-	res, err := conn.Setup(dctx)
-	if err != nil {
-		return nil, prepareOutcome{}, err
-	}
-	cleanSteps := client.CleanChecks(res.Steps)
-	for _, s := range cleanSteps {
-		mark := "✓"
-		if !s.OK {
-			mark = "✕"
-		}
-		step("%s %s: %s", mark, s.Name, s.Detail)
-		if !s.OK && s.Fix != "" {
-			step("  Try: %s", s.Fix)
-		}
-	}
-	d, err := conn.Doctor(dctx)
-	if err != nil {
-		return nil, prepareOutcome{}, err
-	}
-	dcancel()
-	step("✓ %s, %d CPUs, %.1f GiB, %.1f GiB of it for sessions", client.CleanLine(d.Distro), d.CPUs, float64(d.MemTotal)/(1<<30), float64(d.MemoryMax)/(1<<30))
-	prepOut, err := prepareHostSandboxes(ctx, w, pr, s, &conn, h, p.OS, p.Arch, opts, log)
-	if err != nil {
 		return nil, prepOut, err
 	}
-	prepOut.arch = firstNonEmpty(prepOut.arch, p.Arch, d.Arch)
-	actx, acancel := context.WithTimeout(ctx, hostAddRPCTimeout)
-	checks, _ := conn.AgentChecks(actx)
-	acancel()
-	// A cancel that came during the checks saves nothing (SaveHost).
-	if err := client.SaveHost(ctx, *h); err != nil {
-		return nil, prepOut, err
-	}
-	if hasBaseline {
-		_ = client.SaveBaseline(h.Name, baseline)
-	}
-	saved = true
-	log.Add("saved the host %s", h.Name)
-	cleanAgents := client.CleanAgentChecks(checks)
 	if opts.outcome != nil {
 		*opts.outcome = hostAddOutcome{
-			host: *h, hostKey: pin.Fingerprint, hostKeySource: pinSourceName(pin.Source),
-			helperOutcome: helperOutcome, osName: firstNonEmpty(p.OS, d.OS), arch: prepOut.arch,
-			steps: res.Steps, agents: checks, prep: prepOut,
+			host: res.Host, hostKey: res.HostKey, hostKeySource: res.HostKeySource,
+			helperOutcome: res.HelperOutcome, osName: res.OS, arch: res.Arch,
+			steps: res.Steps, agents: res.Agents, prep: prepOut,
 		}
 	}
-	return cleanAgents, prepOut, nil
-}
-
-func captureAddBaseline(ctx context.Context, s client.Transport) (client.HostBaseline, bool) {
-	bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	b, err := client.CaptureBaseline(bctx, s)
-	if err != nil {
-		return client.HostBaseline{}, false
-	}
-	return b, true
-}
-
-func installHostHelper(ctx context.Context, w io.Writer, s client.Transport, h client.Host, p client.Platform, consent func(q string) (bool, error), step func(string, ...any), log *onboard.Log, baseline *client.HostBaseline, hasBaseline *bool) error {
-	if p.DigestMismatch {
-		step("✕ %s %s on %s does not match this client's digest; reinstalling", brand.HostBinary, client.HelperVersion(), h.Name)
-	}
-	bin, ok := helpers.For(p.OS, p.Arch)
-	if !ok {
-		return &client.UserError{Msg: fmt.Sprintf("no helper for %s/%s in this build", p.OS, p.Arch), Hint: "Use a Linux host on amd64 or arm64.", Code: "no_helper"}
-	}
-	fmt.Fprintf(w, "\n%s needs a small helper on the host to keep sessions alive.\n", brand.DisplayName)
-	fmt.Fprintf(w, "    What   %s %s, %.1f MB, SHA-256 checked\n", brand.HostBinary, client.HelperVersion(), float64(len(bin))/1e6)
-	fmt.Fprintf(w, "    Where  ~/.local/share/%s/bin/%s/\n", brand.Name, client.HelperVersion())
-	fmt.Fprintf(w, "    Also   keep sessions running after you log out, and install this\n")
-	fmt.Fprintf(w, "           terminal's terminfo\n")
-	fmt.Fprintf(w, "  Nothing listens on the network. To remove everything later, run `%s host rm %s --purge`.\n\n", brand.Name, client.ShellQuote(h.Name))
-	ok, err := consent("Install it?")
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return &client.UserError{Msg: "cancelled; nothing was installed", Hint: brand.Name + " host add " + h.Name, Code: "cancelled", Kind: client.KindCancelled}
-	}
-	*baseline, *hasBaseline = captureAddBaseline(ctx, s)
-	ictx, icancel := context.WithTimeout(ctx, 5*time.Minute)
-	err = client.Install(ictx, s, p)
-	icancel()
-	if err != nil {
-		return err
-	}
-	step("✓ installed %s %s", brand.HostBinary, client.HelperVersion())
-	log.Add("installed the helper on %s", h.Name)
-	return nil
+	return res.CleanAgents, prepOut, nil
 }
 
 func hostLsCmd() *cobra.Command {

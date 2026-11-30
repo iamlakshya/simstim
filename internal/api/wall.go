@@ -1,5 +1,44 @@
 package api
 
+import (
+	"fmt"
+	"strings"
+)
+
+// WallLevelRank returns the strength rank of a canonical wall level
+// (none=0, process=1, gvisor=2, microvm=3), or -1 if unknown.
+func WallLevelRank(s string) int {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case LevelNone:
+		return 0
+	case LevelProcess:
+		return 1
+	case LevelGVisor:
+		return 2
+	case LevelMicroVM:
+		return 3
+	default:
+		return -1
+	}
+}
+
+// ParseWallLevel validates "none", "process", "gvisor" or "microvm" and
+// returns its canonical name and strength rank (0..3).
+func ParseWallLevel(s string) (canonical string, rank int, err error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case LevelNone:
+		return LevelNone, 0, nil
+	case LevelProcess:
+		return LevelProcess, 1, nil
+	case LevelGVisor:
+		return LevelGVisor, 2, nil
+	case LevelMicroVM:
+		return LevelMicroVM, 3, nil
+	default:
+		return LevelNone, 0, fmt.Errorf("unknown wall level %q (use none, process, gvisor or microvm)", s)
+	}
+}
+
 // WallProbe is one wall driver's probe result, as the client sees it
 // (isolation spec 5.1 and 10.6).
 type WallProbe struct {

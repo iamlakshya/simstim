@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
@@ -188,39 +187,22 @@ func (realBackend) Dial(ctx context.Context, h client.Host) (Conn, error) {
 // Probe and Install reach the host the way every connection does: the
 // system ssh, or the provider's own transport for a host that a provider
 // made. They never prompt. Probe pins an SSH host's key before connecting.
-func (realBackend) Probe(ctx context.Context, h client.Host) (client.Platform, error) {
-	if h.SSH != "" && (h.Machine == nil || h.Machine.Provider == "lima") {
-		if _, err := client.PinHostKey(ctx, h, client.PinOptions{
-			AcceptFirstUse: h.Machine != nil,
-			Interactive:    false,
-		}); err != nil {
-			return client.Platform{}, err
-		}
-	}
-	t, err := client.HostTransport(ctx, h, false)
-	if err != nil {
-		return client.Platform{}, err
-	}
-	return client.Probe(ctx, t)
+func (b realBackend) Probe(ctx context.Context, h client.Host) (client.Platform, error) {
+	_, p, err := b.eng().ProbeHost(ctx, h, client.PinOptions{
+		AcceptFirstUse: h.Machine != nil,
+		Interactive:    false,
+	})
+	return p, err
 }
 
 // removeUnsavedPin removes a host's pin file if the host is not saved in
 // hosts.toml, so cancelling the add-host wizard leaves no stale pin.
-func (realBackend) removeUnsavedPin(name string) {
-	if name == "" {
-		return
-	}
-	if _, err := client.FindHost(name); err != nil {
-		_ = client.RemovePin(context.Background(), name)
-	}
+func (b realBackend) removeUnsavedPin(name string) {
+	b.eng().RemoveUnsavedPin(context.Background(), name)
 }
 
-func (realBackend) Install(ctx context.Context, h client.Host, p client.Platform) error {
-	t, err := client.HostTransport(ctx, h, false)
-	if err != nil {
-		return err
-	}
-	return client.Install(ctx, t, p)
+func (b realBackend) Install(ctx context.Context, h client.Host, p client.Platform) error {
+	return b.eng().InstallHostHelper(ctx, h, p)
 }
 
 func (realBackend) HelperSize(p client.Platform) (int, bool) {
@@ -253,56 +235,30 @@ func (realBackend) Attach(ctx context.Context, o client.AttachOptions) (client.A
 	return client.Attach(ctx, o)
 }
 
-func (realBackend) EnsureSandboxRuntime(ctx context.Context, h client.Host, c Conn, arch string, probe *api.CapProbe) (api.RuntimeStatus, string, error) {
-	manifest := client.DefaultRuntimeManifest()
-	rtStatus := client.RuntimeStatusFromManifest(manifest, arch)
-	cc, ok := unclean(c).(*client.Conn)
-	if !ok || !cc.HasFeature("runtime") || len(manifest.ItemsForArch(arch)) == 0 {
-		return rtStatus, strings.TrimSpace(manifest.Runtime), nil
-	}
-	t, err := client.HostTransport(ctx, h, false)
-	if err != nil {
-		return rtStatus, strings.TrimSpace(manifest.Runtime), err
-	}
-	res, err := client.EnsureRuntime(ctx, cc, client.EnsureRuntimeOptions{
-		Manifest:    manifest,
+func (b realBackend) EnsureSandboxRuntime(ctx context.Context, h client.Host, c Conn, arch string, probe *api.CapProbe) (api.RuntimeStatus, string, error) {
+	cc, _ := unclean(c).(*client.Conn)
+	res, err := b.eng().EnsureHostRuntime(ctx, h, cc, engine.EnsureHostRuntimeRequest{
 		Arch:        arch,
 		Probe:       probe,
-		Transport:   t,
 		Interactive: false,
-	})
-	if err != nil {
-		return rtStatus, strings.TrimSpace(manifest.Runtime), err
-	}
-	if len(res.Installed) > 0 && probe != nil {
-		if refreshed, perr := cc.CapProbe(ctx, ""); perr == nil {
-			*probe = refreshed
-		}
-	}
-	return rtStatus, strings.TrimSpace(manifest.Runtime), nil
+	}, nil)
+	return res.Status, res.RuntimeLabel, err
 }
 
-func (realBackend) RootApplyCmd(ctx context.Context, h client.Host, script string) (*exec.Cmd, error) {
-	return client.RootApplyCommand(ctx, h, script)
+func (b realBackend) RootApplyCmd(ctx context.Context, h client.Host, script string) (*exec.Cmd, error) {
+	return client.RootApplyCommand(client.WithStore(ctx, b.eng().Store()), h, script)
 }
 
-func (realBackend) SaveRootStep(rec client.RootStepRecord) error {
-	return client.RecordRootSteps(rec)
+func (b realBackend) SaveRootStep(rec client.RootStepRecord) error {
+	return b.eng().RecordRootStep(rec)
 }
 
-func (realBackend) WriteRootScript(hostName, script string) (path, sha string, err error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		dir = os.TempDir()
-	}
-	return client.WriteRootStepScript(dir, hostName, script)
+func (b realBackend) WriteRootScript(hostName, script string) (path, sha string, err error) {
+	return b.eng().WriteRootStepScript("", hostName, script)
 }
 
-func (realBackend) RefreshSSHMaster(ctx context.Context, h client.Host) {
-	if h.SSH == "" || (h.Machine != nil && h.Machine.Provider != "lima") {
-		return
-	}
-	(&client.SSH{Host: h}).StopMaster(ctx)
+func (b realBackend) RefreshSSHMaster(ctx context.Context, h client.Host) {
+	b.eng().RefreshSSHMaster(ctx, h)
 }
 
 // connSet tracks every open connection, so quitting closes them all, even

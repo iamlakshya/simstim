@@ -24,21 +24,6 @@ type hostAddOutcome struct {
 	prep          prepareOutcome
 }
 
-func pinSourceName(s client.PinSource) string {
-	switch s {
-	case client.PinFromKnownHosts:
-		return "known_hosts"
-	case client.PinFromFlag:
-		return "flag"
-	case client.PinOnFirstUse:
-		return "first_use"
-	case client.PinExisting:
-		return "existing"
-	default:
-		return ""
-	}
-}
-
 func mapHostAddResult(o hostAddOutcome, local bool, idleStop string) schema.HostAddResult {
 	h := o.host
 	return schema.HostAddResult{

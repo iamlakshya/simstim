@@ -1,0 +1,254 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
+)
+
+// Prompt definitions for host add interactive root-step decisions. They are
+// only asked when an interactive adapter is attached (non-interactive runs
+// default to "print" or refuse untrusted root execution directly).
+var (
+	PromptAddRootStep = Prompt{
+		ID:         "host.add.root_step",
+		Command:    "host add",
+		Flag:       "--root-step",
+		Field:      "root_step",
+		AnswerKind: AnswerChoice,
+	}
+	PromptAddRootStepConfirm = Prompt{
+		ID:         "host.add.root_step_confirm",
+		Command:    "host add",
+		Flag:       "--root-step",
+		Field:      "root_step_confirm",
+		AnswerKind: AnswerString,
+	}
+)
+
+// RecordRootStep records a host's applied root steps under e's Store.
+func (e *Engine) RecordRootStep(rec client.RootStepRecord) error {
+	return e.store.RecordRootSteps(rec)
+}
+
+// WriteRootStepScript writes a reviewable root-step shell script into dir
+// (falling back to the current directory or temp dir) and returns its path and
+// SHA-256 hex digest.
+func (e *Engine) WriteRootStepScript(dir, hostName, script string) (path, sha string, err error) {
+	if strings.TrimSpace(dir) == "" {
+		var werr error
+		dir, werr = os.Getwd()
+		if werr != nil {
+			dir = os.TempDir()
+		}
+	}
+	return client.WriteRootStepScript(dir, hostName, script)
+}
+
+// RefreshSSHMaster stops any cached SSH ControlMaster for h under e's Store so
+// the next connection picks up new helper or group-membership state.
+func (e *Engine) RefreshSSHMaster(ctx context.Context, h client.Host) {
+	if h.SSH == "" || (h.Machine != nil && h.Machine.Provider != "lima") {
+		return
+	}
+	client.NewSSH(e.clientCtx(ctx), h, false).StopMaster(ctx)
+}
+
+func (e *Engine) handleAddRootStep(ctx context.Context, s client.Transport, conn **client.Conn, h *client.Host, p api.CapProbe, plan client.RootStepPlan, req AddHostRequest, obs Observer) (bool, string, string, error) {
+	untrusted := !h.Trusted || client.IsSharedHost(*h)
+	mode, shown, err := e.resolveAddRootStepMode(ctx, h, p, plan, req, untrusted, obs)
+	if err != nil {
+		return false, "", "", err
+	}
+	switch mode {
+	case "skip":
+		obs.Step(Step{
+			ID:      "host.root_step.skip",
+			State:   StepSkipped,
+			Message: fmt.Sprintf("Skipped root step on %s; keeping level %s.", h.Name, plan.NowLevel),
+			Detail:  map[string]any{"host": h.Name, "level": plan.NowLevel},
+		})
+		return false, "skip", "", nil
+	case "print":
+		path, sha, err := e.WriteRootStepScript(req.ScriptDir, h.Name, plan.Script)
+		if err != nil {
+			return false, "print", "", err
+		}
+		obs.Step(Step{
+			ID:     "host.root_step.print",
+			State:  StepDone,
+			Detail: map[string]any{"host": h.Name, "path": path, "sha256": sha},
+		})
+		return false, "print", path, nil
+	case "run":
+		applied, err := e.runAddRootStep(ctx, s, conn, h, p, plan, req, untrusted, shown, obs)
+		if !applied && err == nil {
+			return false, "skip", "", nil
+		}
+		return applied, "run", "", err
+	default:
+		return false, "", "", nil
+	}
+}
+
+func (e *Engine) resolveAddRootStepMode(ctx context.Context, h *client.Host, p api.CapProbe, plan client.RootStepPlan, req AddHostRequest, untrusted bool, obs Observer) (mode string, shown bool, err error) {
+	if req.RootStepMode != "" {
+		return req.RootStepMode, false, nil
+	}
+	if untrusted || !p.Sudo || p.Started > 0 || req.InstallYes || !req.Interactive {
+		return "print", false, nil
+	}
+	obs.Step(Step{
+		ID:     "host.root_step.plan",
+		State:  StepRunning,
+		Detail: map[string]any{"host": h.Name, "plan": plan},
+	})
+	ans, err := obs.Ask(ctx, Question{
+		Prompt:  PromptAddRootStep,
+		Text:    fmt.Sprintf("Run it now with sudo on %s? You type your password into sudo, not into %s. [y/N/p=print] ", h.Name, brand.Name),
+		Choices: []string{"skip", "run", "print"},
+		Detail:  map[string]any{"host": h.Name, "plan": plan},
+	})
+	if err != nil {
+		return "", true, err
+	}
+	choice := strings.ToLower(strings.TrimSpace(ans.Text))
+	if choice == "" {
+		if ans.Confirmed {
+			choice = "run"
+		} else {
+			choice = "skip"
+		}
+	}
+	return choice, true, nil
+}
+
+func rootStepHintCmd(req AddHostRequest) string {
+	if strings.TrimSpace(req.CommandName) != "" {
+		return req.CommandName
+	}
+	return "host add"
+}
+
+func rootStepPrintHint(hostName string, req AddHostRequest) string {
+	extra := ""
+	if req.SeparateAccounts {
+		extra = " --separate-accounts"
+	}
+	return fmt.Sprintf("%s %s %s%s --root-step print", brand.Name, rootStepHintCmd(req), client.ShellQuote(hostName), extra)
+}
+
+func (e *Engine) runAddRootStep(ctx context.Context, s client.Transport, conn **client.Conn, h *client.Host, p api.CapProbe, plan client.RootStepPlan, req AddHostRequest, untrusted, shown bool, obs Observer) (bool, error) {
+	printHint := rootStepPrintHint(h.Name, req)
+	if untrusted && !h.IsSessionMachine() {
+		ok, err := e.confirmUntrustedRootStep(ctx, h, printHint, req.Interactive, req.InstallYes, plan, &shown, obs)
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	if !p.Sudo {
+		return false, &Error{
+			Code:    "no_sudo",
+			Kind:    client.KindFailed,
+			Message: h.Name + " has no sudo for the root step",
+			Try:     Try{Text: printHint},
+		}
+	}
+	interactive := req.Interactive && !req.InstallYes
+	if !interactive && !p.SudoPasswordless {
+		return false, &Error{
+			Code:    "sudo_password_required",
+			Kind:    client.KindFailed,
+			Message: h.Name + " needs a sudo password, so non-interactive --root-step run cannot run it",
+			Try:     Try{Text: printHint},
+		}
+	}
+	if !shown {
+		obs.Step(Step{
+			ID:     "host.root_step.plan",
+			State:  StepRunning,
+			Detail: map[string]any{"host": h.Name, "plan": plan},
+		})
+	}
+	obs.Step(Step{
+		ID:     "host.root_step.run",
+		State:  StepRunning,
+		Detail: map[string]any{"host": h.Name, "sha256": plan.ScriptSHA256},
+	})
+	rctx, rcancel := context.WithTimeout(ctx, 2*time.Minute)
+	rerr := client.RunRootApplyScriptWithHint(rctx, *h, s, plan, interactive, printHint)
+	rcancel()
+	if rerr != nil {
+		return false, rerr
+	}
+	obs.Step(Step{
+		ID:     "host.root_step.applied",
+		State:  StepDone,
+		Detail: map[string]any{"host": h.Name, "plan": plan},
+	})
+	if plan.NeedsReboot {
+		return true, nil
+	}
+	redialCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	e.RefreshSSHMaster(redialCtx, *h)
+	if fresh, derr := client.Dial(redialCtx, *h, true); derr == nil {
+		(*conn).Close()
+		*conn = fresh
+	}
+	return true, nil
+}
+
+func (e *Engine) confirmUntrustedRootStep(ctx context.Context, h *client.Host, printHint string, interactive, installYes bool, plan client.RootStepPlan, shown *bool, obs Observer) (bool, error) {
+	hostName := h.Name
+	shared := client.IsSharedHost(*h)
+	if !interactive || installYes {
+		msg := hostName + " is untrusted, so its owner runs the root step"
+		if shared {
+			msg = hostName + " is a shared host, so its owner runs the root step"
+		}
+		return false, &Error{
+			Code:    "root_step_refused",
+			Kind:    client.KindRefused,
+			Message: msg,
+			Try:     Try{Text: printHint},
+		}
+	}
+	if !*shown {
+		obs.Step(Step{
+			ID:     "host.root_step.plan",
+			State:  StepRunning,
+			Detail: map[string]any{"host": hostName, "plan": plan},
+		})
+		*shown = true
+	}
+	prompt := fmt.Sprintf("%s is untrusted. Type %s to run the root step with sudo, or press Enter to skip it:", hostName, hostName)
+	if shared {
+		prompt = fmt.Sprintf("%s is a shared host. Type %s to run the root step with sudo, or press Enter to skip it:", hostName, hostName)
+	}
+	ans, err := obs.Ask(ctx, Question{
+		Prompt: PromptAddRootStepConfirm,
+		Text:   prompt,
+		Target: hostName,
+		Detail: map[string]any{"host": hostName, "plan": plan},
+	})
+	if err != nil {
+		return false, err
+	}
+	if !ans.Confirmed {
+		obs.Step(Step{
+			ID:      "host.root_step.skip",
+			State:   StepSkipped,
+			Message: fmt.Sprintf("Skipped root step on %s; keeping level %s.", hostName, plan.NowLevel),
+			Detail:  map[string]any{"host": hostName, "level": plan.NowLevel},
+		})
+		return false, nil
+	}
+	return true, nil
+}
