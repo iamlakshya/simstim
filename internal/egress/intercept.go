@@ -107,8 +107,9 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
 	unregisterConn, ok := s.registerFlow(&activeFlow{
-		kind: flowInterceptConn, host: host, port: port, oneShot: isOneShotDecision(tunnelDec),
-		decidedSnap: tunnelDec.snap, cancel: connCancel, closers: []io.Closer{tlsConn},
+		kind: flowInterceptConn, host: host, port: port, addrs: initialAddrs,
+		oneShot: isOneShotDecision(tunnelDec), decidedSnap: tunnelDec.snap,
+		cancel: connCancel, closers: []io.Closer{tlsConn},
 	})
 	if !ok {
 		return
@@ -201,20 +202,17 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	addrs := initialAddrs
-	if len(addrs) == 0 {
-		resolved, resErr := s.Dialer.ResolveAndCheck(r.Context(), target.host, target.port)
-		if resErr != nil {
-			status, decision := errHTTPStatus(resErr)
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: target.host, Port: target.port, Mode: string(ModeIntercept),
-				Method: canon.Method, Path: redactedPath,
-				Status: status, Rule: "range", Decision: decision, Why: resErr.Error(),
-			})
-			http.Error(w, resErr.Error(), status)
-			return
-		}
-		addrs = resolved
+	addrs, resErr := s.resolveOrCheckInterceptAddrs(r.Context(), target.host, target.port, initialAddrs)
+	if resErr != nil {
+		drainSmallBody(r)
+		status, decision := errHTTPStatus(resErr)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: target.host, Port: target.port, Mode: string(ModeIntercept),
+			Method: canon.Method, Path: redactedPath,
+			Status: status, Rule: "range", Decision: decision, Why: resErr.Error(),
+		})
+		http.Error(w, resErr.Error(), status)
+		return
 	}
 
 	state := &interceptReqState{
@@ -233,6 +231,7 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		kind:        flowInterceptReq,
 		host:        target.host,
 		port:        target.port,
+		addrs:       addrs,
 		method:      canon.Method,
 		path:        canon.Path,
 		oneShot:     isOneShotDecision(dec),
@@ -247,7 +246,7 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 	state.flow = reqFlow
 	unregisterReq, ok := s.registerFlow(reqFlow)
 	if !ok {
-		http.Error(w, "denied by policy update", http.StatusForbidden)
+		http.Error(w, s.Engine.DenyHint(target.host, target.port), http.StatusForbidden)
 		return
 	}
 	defer unregisterReq()

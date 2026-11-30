@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +34,7 @@ type activeFlow struct {
 	kind        flowKind
 	host        string
 	port        int
+	addrs       []netip.Addr
 	method      string
 	path        string
 	oneShot     bool
@@ -113,14 +115,24 @@ func (t *flowTracker) register(f *activeFlow) func() {
 	}
 }
 
-func (t *flowTracker) registerIfAllowed(f *activeFlow, eng *Engine) (func(), bool) {
+func (t *flowTracker) registerIfAllowed(f *activeFlow, eng *Engine, addrs *AddressPolicy) (func(), bool) {
 	unreg := t.register(f)
-	if shouldEvictFlow(eng, f) {
+	if shouldEvictFlow(eng, addrs, f) {
 		unreg()
 		f.evict()
 		return func() {}, false
 	}
 	return unreg, true
+}
+
+func (s *Server) addrPolicy() *AddressPolicy {
+	if s == nil {
+		return nil
+	}
+	if s.Dialer != nil && s.Dialer.Addrs != nil {
+		return s.Dialer.Addrs
+	}
+	return s.Addrs
 }
 
 // registerFlow inserts f into s.flows and immediately re-checks the current
@@ -129,7 +141,7 @@ func (s *Server) registerFlow(f *activeFlow) (func(), bool) {
 	if s == nil || s.flows == nil {
 		return func() {}, true
 	}
-	return s.flows.registerIfAllowed(f, s.Engine)
+	return s.flows.registerIfAllowed(f, s.Engine, s.addrPolicy())
 }
 
 func (t *flowTracker) snapshot() []*activeFlow {
@@ -166,10 +178,21 @@ func (s *Server) CloseDisallowedFlows() int {
 			closed++
 		}
 	}
-	if closed > 0 && s.proxy != nil && s.proxy.Tr != nil {
-		s.proxy.Tr.CloseIdleConnections()
+	if closed > 0 {
+		s.closeIdleUpstreamConns()
 	}
 	return closed
+}
+
+func (s *Server) closeIdleUpstreamConns() {
+	if s.proxy != nil && s.proxy.Tr != nil {
+		s.proxy.Tr.CloseIdleConnections()
+	}
+	if s.Gateway != nil && s.Gateway.proxy != nil {
+		if tr, ok := s.Gateway.proxy.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+	}
 }
 
 // ReloadPolicy parses and atomically swaps cfg into the server's Engine,
@@ -198,6 +221,9 @@ func (s *Server) ReloadPolicy(cfg Config) error {
 	if s.Addrs != nil {
 		s.Addrs.RefreshHostAddrs()
 	}
+	if s.Dialer != nil && s.Dialer.Addrs != nil && s.Dialer.Addrs != s.Addrs {
+		s.Dialer.Addrs.RefreshHostAddrs()
+	}
 	if s.UploadBudget != nil {
 		s.UploadBudget.SetLimit(s.Engine.UploadBudget())
 	}
@@ -213,20 +239,26 @@ func (s *Server) ReloadPolicy(cfg Config) error {
 	}
 	s.resetClassifierRefusals()
 	s.CloseDisallowedFlows()
+	s.closeIdleUpstreamConns()
 	return nil
 }
 
 func (s *Server) shouldEvictFlow(f *activeFlow) bool {
-	return shouldEvictFlow(s.Engine, f)
+	return shouldEvictFlow(s.Engine, s.addrPolicy(), f)
 }
 
 func isOneShotDecision(dec Decision) bool {
 	return strings.HasPrefix(dec.Rule, "once:") || strings.HasPrefix(dec.Rule, "classify:")
 }
 
-func shouldEvictFlow(eng *Engine, f *activeFlow) bool {
+func shouldEvictFlow(eng *Engine, addrs *AddressPolicy, f *activeFlow) bool {
 	if eng == nil || f == nil {
 		return false
+	}
+	if len(f.addrs) > 0 {
+		if _, err := checkResolvedAddrs(addrs, eng, f.addrs, f.port); err != nil {
+			return true
+		}
 	}
 	if f.oneShot && f.decidedSnap != nil && eng.snap.Load() == f.decidedSnap {
 		return false

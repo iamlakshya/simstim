@@ -54,26 +54,39 @@ func checkedAddrsFrom(ctx context.Context) ([]netip.Addr, bool) {
 	return addrs, ok && len(addrs) > 0
 }
 
+// CheckAddrs verifies every address in addrs against the current policy and
+// address rules, returning normalized addresses or *RefusedAddrError.
+func (d *SafeDialer) CheckAddrs(addrs []netip.Addr, port int) ([]netip.Addr, error) {
+	return checkResolvedAddrs(d.Addrs, d.Engine, addrs, port)
+}
+
+func checkResolvedAddrs(policy *AddressPolicy, engine *Engine, addrs []netip.Addr, port int) ([]netip.Addr, error) {
+	allowLAN := engine != nil && engine.AllowsLAN()
+	allowIP := func(a netip.Addr) bool {
+		return engine != nil && engine.AllowExplicitIP(a, port)
+	}
+	checked := make([]netip.Addr, 0, len(addrs))
+	for _, ip := range addrs {
+		clean := ip.WithZone("").Unmap()
+		if engine != nil && engine.DenyResolvedIP(clean, port) {
+			return nil, &RefusedAddrError{Addr: clean, Reason: "denied by policy"}
+		}
+		if policy != nil {
+			if err := policy.CheckAddrPolicy(clean, allowLAN, allowIP); err != nil {
+				return nil, err
+			}
+		}
+		checked = append(checked, clean)
+	}
+	return checked, nil
+}
+
 // ResolveAndCheck resolves host once and verifies every returned IP against
 // the address policy. If any address is refused, the whole lookup fails closed
 // with *RefusedAddrError.
 func (d *SafeDialer) ResolveAndCheck(ctx context.Context, host string, port int) ([]netip.Addr, error) {
-	allowLAN := d.Engine != nil && d.Engine.AllowsLAN()
-	allowIP := func(a netip.Addr) bool {
-		return d.Engine != nil && d.Engine.AllowExplicitIP(a, port)
-	}
-	checkOne := func(clean netip.Addr) error {
-		if d.Engine != nil && d.Engine.DenyResolvedIP(clean, port) {
-			return &RefusedAddrError{Addr: clean, Reason: "denied by policy"}
-		}
-		return d.Addrs.CheckAddrPolicy(clean, allowLAN, allowIP)
-	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		clean := addr.WithZone("").Unmap()
-		if err := checkOne(clean); err != nil {
-			return nil, err
-		}
-		return []netip.Addr{clean}, nil
+		return d.CheckAddrs([]netip.Addr{addr}, port)
 	}
 	res := d.Resolver
 	if res == nil {
@@ -86,15 +99,7 @@ func (d *SafeDialer) ResolveAndCheck(ctx context.Context, host string, port int)
 	if len(ips) == 0 {
 		return nil, fmt.Errorf("egress: resolve %q returned no addresses. Try: check DNS for this host", host)
 	}
-	checked := make([]netip.Addr, 0, len(ips))
-	for _, ip := range ips {
-		clean := ip.WithZone("").Unmap()
-		if err := checkOne(clean); err != nil {
-			return nil, err
-		}
-		checked = append(checked, clean)
-	}
-	return checked, nil
+	return d.CheckAddrs(ips, port)
 }
 
 // DialChecked dials the first reachable address in addrs on port, using only

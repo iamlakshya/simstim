@@ -384,7 +384,7 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 			})
 			return
 		}
-		upstream, _, err := s.Dialer.DialChecked(ctx, addrs, port)
+		upstream, dialedAddr, err := s.Dialer.DialChecked(ctx, addrs, port)
 		if err != nil {
 			s.emitAudit(AuditEvent{
 				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
@@ -403,6 +403,7 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 			kind:        flowSplice,
 			host:        host,
 			port:        port,
+			addrs:       []netip.Addr{dialedAddr},
 			oneShot:     isOneShotDecision(dec),
 			decidedSnap: dec.snap,
 			cancel:      flowCancel,
@@ -434,7 +435,7 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 		return
 	}
 
-	upstream, _, err := s.Dialer.DialChecked(ctx, addrs, port)
+	upstream, dialedAddr, err := s.Dialer.DialChecked(ctx, addrs, port)
 	if err != nil {
 		_, _ = io.WriteString(clientConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"+err.Error()+"\n")
 		s.emitAudit(AuditEvent{
@@ -450,6 +451,7 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 		kind:        flowSplice,
 		host:        host,
 		port:        port,
+		addrs:       []netip.Addr{dialedAddr},
 		oneShot:     isOneShotDecision(dec),
 		decidedSnap: dec.snap,
 		cancel:      flowCancel,

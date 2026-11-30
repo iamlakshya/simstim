@@ -163,6 +163,7 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 		kind:        flowHTTP,
 		host:        normHost,
 		port:        port,
+		addrs:       addrs,
 		method:      canon.Method,
 		path:        canon.Path,
 		oneShot:     isOneShotDecision(dec),

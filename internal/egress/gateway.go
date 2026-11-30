@@ -233,8 +233,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		kind:   flowGateway,
 		host:   route.upstreamHost,
 		port:   route.upstreamPort,
+		addrs:  addrs,
 		cancel: flowCancel,
-	}, g.engine)
+	}, g.engine, g.dialer.Addrs)
 	if !allowed {
 		writeProviderError(w, routeWire(route), http.StatusForbidden, providerForbiddenType(routeWire(route)), "denied by policy update")
 		return

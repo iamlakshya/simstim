@@ -1,11 +1,13 @@
 package egress
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -66,6 +68,13 @@ func (t interceptTarget) upstreamScheme() string {
 		return t.scheme
 	}
 	return "https"
+}
+
+func (s *Server) resolveOrCheckInterceptAddrs(ctx context.Context, host string, port int, initialAddrs []netip.Addr) ([]netip.Addr, error) {
+	if len(initialAddrs) > 0 {
+		return s.Dialer.CheckAddrs(initialAddrs, port)
+	}
+	return s.Dialer.ResolveAndCheck(ctx, host, port)
 }
 
 const maxDrainRejectBodyBytes = 64 << 10

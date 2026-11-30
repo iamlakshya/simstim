@@ -861,3 +861,93 @@ func dialInterceptTLS(t *testing.T, proxyAddr, authority, sni string, roots *x50
 	}
 	return tlsConn
 }
+
+func TestInterceptedConnRechecksCachedAddrs(t *testing.T) {
+	lanTrue := true
+	lanFalse := false
+	resolvedIP := netip.AddrFrom4([4]byte{10, 10, 0, 9})
+
+	cfg := Config{
+		Session: "s-lan-intercept",
+		Sandbox: SandboxConfig{Preset: PresetOpen},
+		Network: NetworkConfig{
+			Allow: []string{"GET lan.example/*"},
+			LAN:   &lanTrue,
+		},
+	}
+	h := newInterceptHarness(t, cfg, true)
+	h.egressSrv.Dialer.Resolver = interceptTestResolver{addr: resolvedIP}
+
+	proxyAddr := h.proxySrv.Listener.Addr().String()
+	conn := dialInterceptTLS(t, proxyAddr, "lan.example:443", "lan.example", h.egressSrv.CA.CertPool(), []string{"http/1.1"})
+	defer func() { _ = conn.Close() }()
+	br := bufio.NewReader(conn)
+
+	sendReq := func(path string) int {
+		t.Helper()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		_, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: lan.example\r\n\r\n", path)
+		if err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if status := sendReq("/first"); status != http.StatusOK {
+		t.Fatalf("first request status = %d, want 200", status)
+	}
+	if hits := h.upstreamHits.Load(); hits != 1 {
+		t.Fatalf("upstreamHits after first request = %d, want 1", hits)
+	}
+
+	// Deny the resolved IP directly on Engine (without closing existing tunnel)
+	// so the next request on this keep-alive connection must revalidate initialAddrs.
+	if err := h.engine.Deny(resolvedIP.String()); err != nil {
+		t.Fatalf("Engine.Deny IP: %v", err)
+	}
+	if status := sendReq("/second"); status != http.StatusForbidden {
+		t.Fatalf("second request after IP deny status = %d, want 403", status)
+	}
+	if hits := h.upstreamHits.Load(); hits != 1 {
+		t.Fatalf("upstreamHits after IP deny = %d, want 1 (must not reach upstream)", hits)
+	}
+	_ = conn.Close()
+
+	// Reset policy with LAN=true, open an idle keep-alive intercepted tunnel,
+	// then reload with LAN=false and verify CloseDisallowedFlows evicts it.
+	if err := h.egressSrv.ReloadPolicy(cfg); err != nil {
+		t.Fatalf("ReloadPolicy reset: %v", err)
+	}
+	conn2 := dialInterceptTLS(t, proxyAddr, "lan.example:443", "lan.example", h.egressSrv.CA.CertPool(), []string{"http/1.1"})
+	defer func() { _ = conn2.Close() }()
+	br2 := bufio.NewReader(conn2)
+	_ = conn2.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.WriteString(conn2, "GET /keep HTTP/1.1\r\nHost: lan.example\r\n\r\n"); err != nil {
+		t.Fatalf("write /keep: %v", err)
+	}
+	resp3, err := http.ReadResponse(br2, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("read /keep: %v", err)
+	}
+	_, _ = io.ReadAll(resp3.Body)
+	_ = resp3.Body.Close()
+	if resp3.StatusCode != http.StatusOK {
+		t.Fatalf("/keep status = %d, want 200", resp3.StatusCode)
+	}
+
+	noLAN := cfg
+	noLAN.Network.LAN = &lanFalse
+	if err := h.egressSrv.ReloadPolicy(noLAN); err != nil {
+		t.Fatalf("ReloadPolicy lan=false: %v", err)
+	}
+	_ = conn2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := br2.ReadByte(); err == nil {
+		t.Fatal("idle intercepted tunnel stayed open after ReloadPolicy disabled LAN")
+	}
+}

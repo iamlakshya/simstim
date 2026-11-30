@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -778,4 +779,160 @@ func TestRegisterFlowClosesTOCTOUWindow(t *testing.T) {
 	}); ok {
 		t.Fatal("registerFlow allowed one-shot flow after Deny swapped policy snapshot")
 	}
+}
+
+func TestFlowEvictionRechecksResolvedIPs(t *testing.T) {
+	upLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen upstream: %v", err)
+	}
+	t.Cleanup(func() { _ = upLis.Close() })
+	go func() {
+		for {
+			c, err := upLis.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				buf := make([]byte, 64)
+				for {
+					n, err := conn.Read(buf)
+					if n > 0 {
+						if _, werr := conn.Write(buf[:n]); werr != nil {
+							return
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	lanTrue := true
+	lanFalse := false
+	resolvedIP := netip.AddrFrom4([4]byte{10, 10, 0, 5})
+
+	var (
+		hostMu  sync.Mutex
+		hostIPs []netip.Addr
+	)
+	addrs, err := NewAddressPolicyWithReader(func() ([]netip.Addr, error) {
+		hostMu.Lock()
+		defer hostMu.Unlock()
+		return append([]netip.Addr(nil), hostIPs...), nil
+	}, time.Minute)
+	if err != nil {
+		t.Fatalf("NewAddressPolicyWithReader: %v", err)
+	}
+
+	baseCfg := Config{
+		Session: "s1",
+		Sandbox: SandboxConfig{Preset: PresetOpen},
+		Network: NetworkConfig{
+			Allow: []string{"lan.example"},
+			LAN:   &lanTrue,
+		},
+	}
+	eng, err := NewEngine(baseCfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	dialer := NewSafeDialer(addrs, eng)
+	dialer.Resolver = interceptTestResolver{addr: resolvedIP}
+	dialer.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, upLis.Addr().String())
+	}
+	srv, err := NewServer(ServerOptions{
+		Engine: eng,
+		Addrs:  addrs,
+		Dialer: dialer,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+
+	openLiveFlow := func(t *testing.T) (net.Conn, <-chan struct{}) {
+		t.Helper()
+		client, server := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			srv.HandleTransparent(context.Background(), server, "lan.example", 8080)
+		}()
+		_ = client.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := io.WriteString(client, "ping"); err != nil {
+			t.Fatalf("write ping: %v", err)
+		}
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(client, buf); err != nil || string(buf) != "ping" {
+			t.Fatalf("read pong = %q err=%v, want ping", string(buf), err)
+		}
+		_ = client.SetDeadline(time.Time{})
+		return client, done
+	}
+
+	assertClosed := func(t *testing.T, client net.Conn, done <-chan struct{}, reason string) {
+		t.Helper()
+		_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+		one := make([]byte, 1)
+		if _, err := client.Read(one); err == nil {
+			t.Fatalf("flow remained open after %s", reason)
+		} else {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				t.Fatalf("flow read timed out instead of closing after %s", reason)
+			}
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("HandleTransparent did not exit after %s", reason)
+		}
+		_ = client.Close()
+	}
+
+	t.Run("deny resolved IP evicts hostname flow", func(t *testing.T) {
+		if err := srv.ReloadPolicy(baseCfg); err != nil {
+			t.Fatalf("ReloadPolicy reset: %v", err)
+		}
+		client, done := openLiveFlow(t)
+		cfg := baseCfg
+		cfg.Network.Deny = []string{resolvedIP.String()}
+		if err := srv.ReloadPolicy(cfg); err != nil {
+			t.Fatalf("ReloadPolicy deny IP: %v", err)
+		}
+		assertClosed(t, client, done, "denying resolved IP")
+	})
+
+	t.Run("disabling LAN evicts LAN hostname flow", func(t *testing.T) {
+		if err := srv.ReloadPolicy(baseCfg); err != nil {
+			t.Fatalf("ReloadPolicy reset: %v", err)
+		}
+		client, done := openLiveFlow(t)
+		cfg := baseCfg
+		cfg.Network.LAN = &lanFalse
+		if err := srv.ReloadPolicy(cfg); err != nil {
+			t.Fatalf("ReloadPolicy lan=false: %v", err)
+		}
+		assertClosed(t, client, done, "disabling LAN")
+	})
+
+	t.Run("host interface refresh evicts newly local IP", func(t *testing.T) {
+		if err := srv.ReloadPolicy(baseCfg); err != nil {
+			t.Fatalf("ReloadPolicy reset: %v", err)
+		}
+		client, done := openLiveFlow(t)
+		hostMu.Lock()
+		hostIPs = []netip.Addr{resolvedIP}
+		hostMu.Unlock()
+		if err := srv.ReloadPolicy(baseCfg); err != nil {
+			t.Fatalf("ReloadPolicy refresh host addrs: %v", err)
+		}
+		assertClosed(t, client, done, "host gaining resolved IP")
+	})
 }

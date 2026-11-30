@@ -113,7 +113,7 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		}
 	}
 
-	upstream, _, err := s.Dialer.DialChecked(ctx, addrs, port)
+	upstream, dialedAddr, err := s.Dialer.DialChecked(ctx, addrs, port)
 	if err != nil {
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: normHost, Port: port, Mode: string(ModeSplice),
@@ -128,6 +128,7 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		kind:        flowSplice,
 		host:        normHost,
 		port:        port,
+		addrs:       []netip.Addr{dialedAddr},
 		oneShot:     isOneShotDecision(dec),
 		decidedSnap: dec.snap,
 		cancel:      flowCancel,
