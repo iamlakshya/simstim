@@ -332,8 +332,10 @@ func TestHostAddAndCreateJSON(t *testing.T) {
 	})
 
 	t.Run("host add --json over non-local SSH", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("fake ssh shell script requires POSIX sh")
+		if runtime.GOOS != "linux" {
+			// The fake SSH host is this machine, and the build has host
+			// helpers only for Linux.
+			t.Skip("host add installs a helper for this machine, which exists only for Linux")
 		}
 		newTestHost(t)
 		out, errOut, code := mainRun(t, "host", "add", "sshbox", "box", "--yes", "--no-sandbox", "--label", "role=build", "--json")
