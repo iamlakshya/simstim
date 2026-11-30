@@ -130,12 +130,22 @@ func Userns() bool {
 	return defaultUserns()
 }
 
-// VMMSpec builds a jail Spec for a VMM process (such as Cloud Hypervisor):
-// no network, /dev/kvm device bind, read-only artefact paths and read-write
-// socket/session directories.
+// VMMSpec builds a jail Spec for a KVM VMM process (such as Cloud Hypervisor
+// or Firecracker): no network, /dev/kvm device bind, read-only artefact paths
+// and read-write socket/session directories.
 func VMMSpec(argv, roPaths, rwDirs []string) Spec {
+	return VMMSpecWithDevice("/dev/kvm", argv, roPaths, rwDirs)
+}
+
+// VMMSpecWithDevice builds a jail Spec for a VMM process bound to a specific
+// hypervisor device node (such as /dev/kvm or /dev/nitro_enclaves). An empty
+// device defaults to /dev/kvm.
+func VMMSpecWithDevice(device string, argv, roPaths, rwDirs []string) Spec {
+	if device == "" {
+		device = "/dev/kvm"
+	}
 	binds := make([]Bind, 0, 1+len(roPaths)+len(rwDirs))
-	binds = append(binds, Bind{Src: "/dev/kvm", Dest: "/dev/kvm", Mode: BindDev})
+	binds = append(binds, Bind{Src: device, Dest: device, Mode: BindDev})
 	for _, p := range roPaths {
 		if p != "" {
 			binds = append(binds, Bind{Src: p, Dest: p, Mode: BindRO})

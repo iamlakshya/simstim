@@ -234,7 +234,26 @@ func Drivers() []Driver {
 		if out[i].Level() != out[j].Level() {
 			return out[i].Level() > out[j].Level()
 		}
+		ri, rj := driverOrderRank(out[i].Name()), driverOrderRank(out[j].Name())
+		if ri != rj {
+			return ri < rj
+		}
 		return out[i].Name() < out[j].Name()
 	})
 	return out
+}
+
+// driverOrderRank breaks ties between drivers at the same Level so first-level
+// Nitro Sandboxes beat Cloud Hypervisor and KVM Firecracker at microvm.
+func driverOrderRank(name string) int {
+	switch name {
+	case "nitro":
+		return 0
+	case "chv":
+		return 1
+	case "firecracker":
+		return 2
+	default:
+		return 10
+	}
 }
