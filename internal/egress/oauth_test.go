@@ -752,3 +752,222 @@ deny = ["auth.openai.com"]
 		}
 	}
 }
+
+func TestOAuthRefreshDoesNotRaceOrClobberReArmedCredential(t *testing.T) {
+	expiredA := makeTestJWT(t, map[string]any{
+		"exp":                         time.Now().Add(-time.Minute).Unix(),
+		"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": "acct_a1"},
+	})
+	refreshedA := makeTestJWT(t, map[string]any{
+		"exp":                         time.Now().Add(time.Hour).Unix(),
+		"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": "acct_a2"},
+	})
+	expiredB := makeTestJWT(t, map[string]any{
+		"exp":                         time.Now().Add(-time.Minute).Unix(),
+		"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": "acct_b1"},
+	})
+	refreshedB := makeTestJWT(t, map[string]any{
+		"exp":                         time.Now().Add(time.Hour).Unix(),
+		"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": "acct_b2"},
+	})
+
+	tmpDir := t.TempDir()
+	authPath := filepath.Join(tmpDir, "auth.json")
+	initialAJSON := fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":"rt_a1","account_id":"acct_a1"}}`, expiredA)
+	if err := os.WriteFile(authPath, []byte(initialAJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		inFlight        atomic.Int32
+		maxConcurrent   atomic.Int32
+		refreshStartedA = make(chan struct{})
+		releaseRefreshA = make(chan struct{})
+		onceA           sync.Once
+		authMu          sync.Mutex
+		lastChatGPTAuth string
+	)
+
+	upSrv, pool := startMockModelUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "auth.openai.com" && r.URL.Path == "/oauth/token" {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxConcurrent.Load()
+				if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+
+			var p oauthRefreshPayload
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &p)
+			w.Header().Set("Content-Type", "application/json")
+			if p.RefreshToken == "rt_a1" {
+				onceA.Do(func() { close(refreshStartedA) })
+				<-releaseRefreshA
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":  refreshedA,
+					"refresh_token": "rt_a2",
+					"id_token":      "id_a2",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  refreshedB,
+				"refresh_token": "rt_b2",
+				"id_token":      "id_b2",
+			})
+			return
+		}
+		authMu.Lock()
+		lastChatGPTAuth = r.Header.Get("Authorization")
+		authMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_ok","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+	}, "chatgpt.com", "auth.openai.com")
+
+	cli, _, hc := startOAuthTestEgress(t, StartArgs{
+		Session:    "devbox/oauth-rearm",
+		Agent:      "codex",
+		PolicyTOML: "[sandbox]\npreset = \"locked\"\n",
+		BoundSecrets: []BoundCredential{{
+			Route:  "chatgpt",
+			Name:   "ACCOUNT_A",
+			Header: "Authorization",
+			Format: "Bearer {value}",
+			Value:  api.Secret(expiredA),
+			OAuth: &OAuthConfig{
+				Format:        AuthFormatCodexChatGPT,
+				TokenURL:      "https://auth.openai.com/oauth/token",
+				ClientID:      "app_EMoamEEZ73f0CkXaXp7hrann",
+				AccountHeader: "Chatgpt-Account-Id",
+				AccountID:     "acct_a1",
+				RefreshToken:  "rt_a1",
+				ExpiresAt:     ParseJWTExpiry(expiredA),
+				AuthFile:      authPath,
+			},
+		}},
+	}, map[string]string{
+		"chatgpt.com":     upSrv.Listener.Addr().String(),
+		"auth.openai.com": upSrv.Listener.Addr().String(),
+	}, pool)
+
+	// Start request 1 (Account A), which enters /oauth/token and blocks.
+	errA := make(chan error, 1)
+	go func() {
+		resp, err := hc.Post("http://127.0.0.1:3128/gw/chatgpt/backend-api/codex/responses", "application/json", strings.NewReader(`{"model":"gpt-5.4","input":"req-a"}`))
+		if err != nil {
+			errA <- err
+			return
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		errA <- nil
+	}()
+
+	select {
+	case <-refreshStartedA:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Account A refresh never started")
+	}
+
+	// While Account A's refresh is in flight, re-arm with Account B (valid token first
+	// to check clobbering, then also launch a concurrent refresh with expired B).
+	if err := cli.ArmSecrets(context.Background(), []BoundCredential{{
+		Route:  "chatgpt",
+		Name:   "ACCOUNT_B",
+		Header: "Authorization",
+		Format: "Bearer {value}",
+		Value:  api.Secret(expiredB),
+		OAuth: &OAuthConfig{
+			Format:        AuthFormatCodexChatGPT,
+			TokenURL:      "https://auth.openai.com/oauth/token",
+			ClientID:      "app_EMoamEEZ73f0CkXaXp7hrann",
+			AccountHeader: "Chatgpt-Account-Id",
+			AccountID:     "acct_b1",
+			RefreshToken:  "rt_b1",
+			ExpiresAt:     ParseJWTExpiry(expiredB),
+		},
+	}}); err != nil {
+		t.Fatalf("ArmSecrets Account B: %v", err)
+	}
+
+	// Start request 2 (Account B) while Account A is STILL blocked in /oauth/token.
+	errB := make(chan error, 1)
+	go func() {
+		resp, err := hc.Post("http://127.0.0.1:3128/gw/chatgpt/backend-api/codex/responses", "application/json", strings.NewReader(`{"model":"gpt-5.4","input":"req-b"}`))
+		if err != nil {
+			errB <- err
+			return
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		errB <- nil
+	}()
+
+	// Give request 2 time to hit the per-route refresh lock before releasing A.
+	time.Sleep(100 * time.Millisecond)
+	close(releaseRefreshA)
+
+	if err := <-errA; err != nil {
+		t.Fatalf("request A: %v", err)
+	}
+	if err := <-errB; err != nil {
+		t.Fatalf("request B: %v", err)
+	}
+
+	if got := maxConcurrent.Load(); got != 1 {
+		t.Fatalf("concurrent OAuth refreshes across Arm = %d, want 1", got)
+	}
+	// Disk auth.json must NOT have been overwritten with stale Account A tokens.
+	diskToks, err := ReadCodexAuthFile(authPath)
+	if err != nil {
+		t.Fatalf("ReadCodexAuthFile: %v", err)
+	}
+	if string(diskToks.AccessToken) == refreshedA {
+		t.Fatalf("stale Account A refresh overwrote disk auth.json after Account B was armed")
+	}
+
+	// Subsequent request must use Account B's refreshed token, not stale Account A.
+	resp3, err := hc.Post("http://127.0.0.1:3128/gw/chatgpt/backend-api/codex/responses", "application/json", strings.NewReader(`{"model":"gpt-5.4","input":"req-c"}`))
+	if err != nil {
+		t.Fatalf("request C: %v", err)
+	}
+	_, _ = io.ReadAll(resp3.Body)
+	_ = resp3.Body.Close()
+	authMu.Lock()
+	gotFinalAuth := lastChatGPTAuth
+	authMu.Unlock()
+	if gotFinalAuth != "Bearer "+refreshedB {
+		t.Fatalf("final upstream Authorization = %q, want Bearer <refreshedB>", gotFinalAuth)
+	}
+
+	// Unit-level check: stale generation cannot overwrite a newly armed credential
+	// or repopulate a closed store.
+	st := NewSecretStore()
+	defer st.Close()
+	if err := st.Arm([]BoundCredential{{
+		Route: "chatgpt", Name: "OLD", Header: "Authorization", Format: "Bearer {value}", Value: "old-tok",
+		OAuth: &OAuthConfig{TokenURL: "https://auth.openai.com/oauth/token", ClientID: "c", RefreshToken: "rt-old"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	snap, ok := st.oauthSnapshot("chatgpt")
+	if !ok {
+		t.Fatal("oauthSnapshot(chatgpt) = false")
+	}
+	if err := st.Arm([]BoundCredential{{
+		Route: "chatgpt", Name: "NEW", Header: "Authorization", Format: "Bearer {value}", Value: "new-tok",
+		OAuth: &OAuthConfig{TokenURL: "https://auth.openai.com/oauth/token", ClientID: "c", RefreshToken: "rt-new"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, applied := st.applyRefreshedOAuth("chatgpt", snap.gen, OAuthTokens{AccessToken: "stale-old-tok"}); applied {
+		t.Fatal("applyRefreshedOAuth unexpectedly applied stale generation over newly armed credential")
+	}
+	name, _, headerVal, ok := st.Lookup("chatgpt")
+	if !ok || name != "NEW" || headerVal != "Bearer new-tok" {
+		t.Fatalf("Lookup after stale refresh = (%q, %q, %v), want NEW / Bearer new-tok", name, headerVal, ok)
+	}
+}

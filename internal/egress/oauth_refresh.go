@@ -53,16 +53,18 @@ func (g *Gateway) resolveCredential(ctx context.Context, route *gatewayRoute) (r
 }
 
 func (g *Gateway) refreshOAuthRoute(ctx context.Context, route *gatewayRoute, failedAccess, reason string) (resolvedCred, error) {
-	sc := g.secrets.storedForRoute(route.slug)
-	if sc == nil {
+	rmu, ok := g.secrets.refreshLock(route.slug)
+	if !ok {
 		return resolvedCred{}, errors.New("no OAuth credential armed for route")
 	}
-	sc.refreshMu.Lock()
-	defer sc.refreshMu.Unlock()
+	rmu.Lock()
+	defer rmu.Unlock()
 
 	// Single-flight check: another concurrent request may have refreshed already.
 	if cur, ok := g.secrets.lookupResolved(route.slug); ok && cur.rawValue != "" && cur.rawValue != failedAccess {
-		return cur, nil
+		if reason == "unauthorized" || cur.expiresAt == 0 || time.Now().Add(oauthRefreshSkew).Unix() < cur.expiresAt {
+			return cur, nil
+		}
 	}
 
 	snap, ok := g.secrets.oauthSnapshot(route.slug)
@@ -82,7 +84,11 @@ func (g *Gateway) refreshOAuthRoute(ctx context.Context, route *gatewayRoute, fa
 				adopted := string(fileToks.AccessToken)
 				notExpired := fileToks.ExpiresAt == 0 || time.Now().Add(oauthRefreshSkew).Unix() < fileToks.ExpiresAt
 				if adopted != "" && adopted != failedAccess && (reason == "unauthorized" || notExpired) {
-					updated = g.secrets.applyRefreshedOAuth(route.slug, fileToks)
+					var applied bool
+					updated, applied = g.secrets.applyRefreshedOAuth(route.slug, snap.gen, fileToks)
+					if !applied {
+						return g.handleStaleRefresh(route, snap.name, &updated)
+					}
 					g.redactor.Merge(g.secrets.RedactMap())
 					g.emitAudit(AuditEvent{
 						Kind: "net", Host: route.upstreamHost, Port: route.upstreamPort,
@@ -117,7 +123,11 @@ func (g *Gateway) refreshOAuthRoute(ctx context.Context, route *gatewayRoute, fa
 		}
 		defer toks.Clear()
 
-		updated = g.secrets.applyRefreshedOAuth(route.slug, toks)
+		var applied bool
+		updated, applied = g.secrets.applyRefreshedOAuth(route.slug, snap.gen, toks)
+		if !applied {
+			return g.handleStaleRefresh(route, snap.name, &updated)
+		}
 		g.redactor.Merge(g.secrets.RedactMap())
 		if snap.authFile != "" {
 			// Best-effort atomic update of the host's pre-existing auth.json under flock.
@@ -135,6 +145,21 @@ func (g *Gateway) refreshOAuthRoute(ctx context.Context, route *gatewayRoute, fa
 		return resolvedCred{}, err
 	}
 	return updated, nil
+}
+
+func (g *Gateway) handleStaleRefresh(route *gatewayRoute, secretName string, out *resolvedCred) error {
+	cur, ok := g.secrets.lookupResolved(route.slug)
+	if !ok {
+		return errors.New("OAuth credential was cleared during refresh")
+	}
+	*out = cur
+	g.emitAudit(AuditEvent{
+		Kind: "net", Host: route.upstreamHost, Port: route.upstreamPort,
+		Mode: string(ModeGateway), Method: http.MethodPost, Path: "/oauth/token",
+		Status: http.StatusOK, Rule: "oauth_refresh", Secret: secretName,
+		Decision: string(ActionAllow), Why: "discarded stale OAuth refresh after credential re-arm",
+	})
+	return nil
 }
 
 func (g *Gateway) callOAuthRefreshEndpoint(ctx context.Context, snap oauthRefreshSnap, reason string) (OAuthTokens, string, int, error) {

@@ -25,6 +25,7 @@ type BoundCredential struct {
 }
 
 type storedCredential struct {
+	gen           uint64
 	name          string
 	header        string
 	format        string
@@ -39,10 +40,10 @@ type storedCredential struct {
 	expiresAt     int64
 	authFile      string
 	lockFile      string
-	refreshMu     sync.Mutex
 }
 
 type resolvedCred struct {
+	gen          uint64
 	name         string
 	header       string
 	headerVal    string
@@ -53,6 +54,7 @@ type resolvedCred struct {
 }
 
 type oauthRefreshSnap struct {
+	gen          uint64
 	name         string
 	tokenURL     string
 	clientID     string
@@ -67,13 +69,18 @@ type oauthRefreshSnap struct {
 // slug. Values are wiped with zeros when replaced or when Close is called
 // (decision 0032).
 type SecretStore struct {
-	mu    sync.RWMutex
-	creds map[string]*storedCredential
+	mu           sync.RWMutex
+	creds        map[string]*storedCredential
+	refreshLocks map[string]*sync.Mutex
+	nextGen      uint64
 }
 
 // NewSecretStore creates an empty in-memory SecretStore.
 func NewSecretStore() *SecretStore {
-	return &SecretStore{creds: map[string]*storedCredential{}}
+	return &SecretStore{
+		creds:        map[string]*storedCredential{},
+		refreshLocks: map[string]*sync.Mutex{},
+	}
 }
 
 // Arm stores creds in memory for their routes, replacing any prior value for a
@@ -108,7 +115,9 @@ func (s *SecretStore) Arm(creds []BoundCredential) error {
 		if format == "" {
 			format = "{value}"
 		}
+		s.nextGen++
 		sc := &storedCredential{
+			gen:    s.nextGen,
 			name:   c.Name,
 			header: http.CanonicalHeaderKey(strings.TrimSpace(c.Header)),
 			format: format,
@@ -177,6 +186,7 @@ func (s *SecretStore) lookupResolved(route string) (resolvedCred, bool) {
 	}
 	rawVal := string(sc.value)
 	rc := resolvedCred{
+		gen:        sc.gen,
 		name:       sc.name,
 		header:     sc.header,
 		headerVal:  formatCredentialHeader(sc.format, rawVal),
@@ -201,6 +211,29 @@ func (s *SecretStore) storedForRoute(route string) *storedCredential {
 	return s.creds[key]
 }
 
+// refreshLock returns the stable per-route refresh mutex owned by s so
+// re-arming a route never breaks single-flight refresh serialisation.
+func (s *SecretStore) refreshLock(route string) (*sync.Mutex, bool) {
+	if s == nil {
+		return nil, false
+	}
+	key := normalizeRouteSlug(route)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.creds[key] == nil {
+		return nil, false
+	}
+	if s.refreshLocks == nil {
+		s.refreshLocks = map[string]*sync.Mutex{}
+	}
+	mu := s.refreshLocks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.refreshLocks[key] = mu
+	}
+	return mu, true
+}
+
 func (s *SecretStore) oauthSnapshot(route string) (oauthRefreshSnap, bool) {
 	if s == nil {
 		return oauthRefreshSnap{}, false
@@ -213,6 +246,7 @@ func (s *SecretStore) oauthSnapshot(route string) (oauthRefreshSnap, bool) {
 		return oauthRefreshSnap{}, false
 	}
 	return oauthRefreshSnap{
+		gen:          sc.gen,
 		name:         sc.name,
 		tokenURL:     sc.tokenURL,
 		clientID:     sc.clientID,
@@ -224,13 +258,13 @@ func (s *SecretStore) oauthSnapshot(route string) (oauthRefreshSnap, bool) {
 	}, true
 }
 
-func (s *SecretStore) applyRefreshedOAuth(route string, toks OAuthTokens) resolvedCred {
+func (s *SecretStore) applyRefreshedOAuth(route string, expectedGen uint64, toks OAuthTokens) (resolvedCred, bool) {
 	key := normalizeRouteSlug(route)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sc := s.creds[key]
-	if sc == nil {
-		return resolvedCred{}
+	if sc == nil || sc.gen != expectedGen {
+		return resolvedCred{}, false
 	}
 	clear(sc.value)
 	sc.value = []byte(string(toks.AccessToken))
@@ -250,6 +284,7 @@ func (s *SecretStore) applyRefreshedOAuth(route string, toks OAuthTokens) resolv
 	}
 	rawVal := string(sc.value)
 	rc := resolvedCred{
+		gen:        sc.gen,
 		name:       sc.name,
 		header:     sc.header,
 		headerVal:  formatCredentialHeader(sc.format, rawVal),
@@ -260,7 +295,7 @@ func (s *SecretStore) applyRefreshedOAuth(route string, toks OAuthTokens) resolv
 	if sc.accountHeader != "" && sc.accountID != "" {
 		rc.extraHeaders = map[string]string{sc.accountHeader: sc.accountID}
 	}
-	return rc
+	return rc, true
 }
 
 func formatCredentialHeader(format, val string) string {
@@ -310,6 +345,7 @@ func (s *SecretStore) Close() {
 		clear(sc.idToken)
 		delete(s.creds, k)
 	}
+	clear(s.refreshLocks)
 }
 
 func normalizeRouteSlug(raw string) string {
