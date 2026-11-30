@@ -124,6 +124,13 @@ func LoadRules(raw []byte) (*RuleSet, error) {
 	return rs, nil
 }
 
+func normaliseRuleHost(rawHost string) string {
+	if info, err := NormaliseHost(rawHost); err == nil && !info.IsIP {
+		return info.ASCII
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+}
+
 // HasPathRule reports whether rs defines any path-scoped fixed deny for host.
 // When true, TLS interception is needed to inspect paths even if the host is
 // otherwise permitted (spec 7.8).
@@ -131,8 +138,7 @@ func (rs *RuleSet) HasPathRule(rawHost string) bool {
 	if rs == nil {
 		return false
 	}
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
-	return rs.pathHosts[h]
+	return rs.pathHosts[normaliseRuleHost(rawHost)]
 }
 
 // FixedCheckResult describes a Step 2 fixed-check denial.
@@ -172,8 +178,7 @@ func (rs *RuleSet) CheckPath(rawHost, method, path string) (FixedCheckResult, bo
 	if rs == nil {
 		return FixedCheckResult{}, false
 	}
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
-	if r, ok := rs.matchPath(h, method, path); ok {
+	if r, ok := rs.matchPath(normaliseRuleHost(rawHost), method, path); ok {
 		return FixedCheckResult{Step: "exfil_path", Reason: r.reason}, true
 	}
 	return FixedCheckResult{}, false

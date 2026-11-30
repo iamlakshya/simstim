@@ -913,3 +913,312 @@ func TestClassifierCloseConcurrentWithClassify(t *testing.T) {
 		}
 	}
 }
+
+func TestCoalescedTransparentJoinReceivesLateAllow(t *testing.T) {
+	t.Parallel()
+
+	judgeStarted := make(chan struct{})
+	releaseJudge := make(chan struct{})
+	lateCh := make(chan LateAllowEvent, 2)
+
+	cl, err := New(Options{
+		Config: api.ClassifierConfig{
+			Judge:    api.ClassifierJudgeModel,
+			Timeout:  "2s",
+			MaxScope: api.ClassifierScopeOnce,
+		},
+		TransparentWait: 40 * time.Millisecond,
+		Judge: fakeJudge{fn: func(ctx context.Context, _ JudgeRequest) (JudgeAnswer, error) {
+			close(judgeStarted)
+			select {
+			case <-releaseJudge:
+				return JudgeAnswer{Decision: DecisionAllow, Reason: "coalesced allow", Scope: "session"}, nil
+			case <-ctx.Done():
+				return JudgeAnswer{}, ctx.Err()
+			}
+		}},
+		OnLateAllow: func(ev LateAllowEvent) {
+			lateCh <- ev
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer cl.Close()
+
+	explicitDone := make(chan Result, 1)
+	go func() {
+		explicitDone <- cl.Classify(context.Background(), Input{
+			Host:        "coalesce.example.com",
+			Port:        443,
+			Transparent: false,
+		})
+	}()
+
+	<-judgeStarted
+	transRes := cl.Classify(context.Background(), Input{
+		Host:        "coalesce.example.com",
+		Port:        443,
+		Transparent: true,
+	})
+	if transRes.Decision != DecisionUnsure || !transRes.WaitTimedOut {
+		t.Fatalf("transparent coalesced result = %+v, want unsure + WaitTimedOut", transRes)
+	}
+
+	close(releaseJudge)
+	expRes := <-explicitDone
+	if expRes.Decision != DecisionAllow {
+		t.Fatalf("explicit result = %+v, want allow", expRes)
+	}
+
+	select {
+	case ev := <-lateCh:
+		if ev.Host != "coalesce.example.com" || ev.Port != 443 || ev.Scope != api.ClassifierScopeOnce {
+			t.Fatalf("unexpected late allow event: %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("OnLateAllow did not fire for transparent waiter coalesced onto explicit call")
+	}
+}
+
+func TestTransparentDirectAllowDoesNotDoubleFireLateAllow(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	curNow := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return curNow
+	}
+	var lateCount atomic.Int32
+	cl, err := New(Options{
+		Config: api.ClassifierConfig{
+			Judge:    api.ClassifierJudgeModel,
+			Timeout:  "2s",
+			MaxScope: api.ClassifierScopeOnce,
+		},
+		TransparentWait: 500 * time.Millisecond,
+		Now:             nowFn,
+		Judge: fakeJudge{fn: func(_ context.Context, _ JudgeRequest) (JudgeAnswer, error) {
+			// Advance logical clock past TransparentWait while finishing well before the real timer.
+			mu.Lock()
+			curNow = curNow.Add(600 * time.Millisecond)
+			mu.Unlock()
+			return JudgeAnswer{Decision: DecisionAllow, Reason: "fast enough", Scope: "once"}, nil
+		}},
+		OnLateAllow: func(LateAllowEvent) {
+			lateCount.Add(1)
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	res := cl.Classify(context.Background(), Input{
+		Host:        "boundary.example.com",
+		Port:        443,
+		Transparent: true,
+	})
+	cl.Close()
+
+	if res.Decision != DecisionAllow || res.WaitTimedOut {
+		t.Fatalf("result = %+v, want direct DecisionAllow without WaitTimedOut", res)
+	}
+	if got := lateCount.Load(); got != 0 {
+		t.Fatalf("OnLateAllow fired %d times after direct allow, want 0", got)
+	}
+}
+
+func TestRefusalCircuitBreakerBoundsTrackedHosts(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	curNow := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return curNow
+	}
+
+	cl, err := New(Options{
+		Config: api.ClassifierConfig{Judge: api.ClassifierJudgeNone},
+		Now:    nowFn,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer cl.Close()
+
+	for i := range 200 {
+		res := cl.Classify(context.Background(), Input{
+			Host: fmt.Sprintf("sub%d.webhook.site", i),
+			Port: 443,
+		})
+		if res.Decision != DecisionDeny {
+			t.Fatalf("sub%d.webhook.site = %+v, want deny", i, res)
+		}
+	}
+	cl.mu.Lock()
+	gotTracked := len(cl.refusals)
+	cl.mu.Unlock()
+	if gotTracked > api.ClassifierRefusalLimit {
+		t.Fatalf("tracked refusal hosts = %d, want <= %d", gotTracked, api.ClassifierRefusalLimit)
+	}
+	if !cl.Paused() {
+		t.Fatal("expected classifier to be paused")
+	}
+
+	// Advancing past the refusal window clears the pause cleanly.
+	mu.Lock()
+	curNow = curNow.Add(api.ClassifierRefusalWindow + time.Second)
+	mu.Unlock()
+	if cl.Paused() {
+		t.Fatal("expected classifier to unpause after refusal window elapsed")
+	}
+}
+
+func TestParseJudgeAnswerJSONRejectsTrailingData(t *testing.T) {
+	t.Parallel()
+
+	bad := []string{
+		`{"decision":"allow","reason":"ok","scope":"once"} {"decision":"deny","reason":"second"}`,
+		`{"decision":"allow","reason":"ok","scope":"once"} extra prose`,
+		"```json\n{\"decision\":\"allow\",\"reason\":\"ok\"} trailing\n```",
+	}
+	for _, raw := range bad {
+		if ans, ok := ParseJudgeAnswerJSON([]byte(raw)); ok {
+			t.Errorf("ParseJudgeAnswerJSON(%q) = (%+v, true), want ok=false", raw, ans)
+		}
+	}
+	if ans, ok := ParseJudgeAnswerJSON([]byte("  {\"decision\":\"allow\",\"reason\":\"ok\",\"scope\":\"once\"} \n\t ")); !ok || ans.Decision != DecisionAllow {
+		t.Fatalf("valid JSON with trailing whitespace failed: (%+v, %v)", ans, ok)
+	}
+}
+
+func TestLoadPopularityFileRejectsSymlink(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	realPath := filepath.Join(dir, "real.csv")
+	if err := os.WriteFile(realPath, []byte("1,example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "link.csv")
+	if err := os.Symlink(realPath, linkPath); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := loadPopularityFile(linkPath); err == nil {
+		t.Fatal("loadPopularityFile accepted symlink, want rejection")
+	}
+
+	// Byte limit and entry cap must both be enforced on regular files.
+	bigPath := filepath.Join(dir, "many.csv")
+	var sb strings.Builder
+	for i := 1; i <= 50; i++ {
+		fmt.Fprintf(&sb, "%d,host%d.example\n", i, i)
+	}
+	if err := os.WriteFile(bigPath, []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPopularityFileWithLimit(bigPath, 64, 100); err == nil {
+		t.Fatal("loadPopularityFileWithLimit accepted file exceeding byte limit")
+	}
+	ranks, err := loadPopularityFileWithLimit(bigPath, 4096, 10)
+	if err != nil {
+		t.Fatalf("loadPopularityFileWithLimit entry cap: %v", err)
+	}
+	if len(ranks) != 10 {
+		t.Fatalf("ranks len = %d, want 10 (capped)", len(ranks))
+	}
+}
+
+func TestFixedRulesPathChecksNormaliseIDNHost(t *testing.T) {
+	t.Parallel()
+
+	rs, err := LoadRules([]byte(`
+[[paths]]
+host = "xn--bcher-kva.example"
+methods = ["POST"]
+path = "/hook/*"
+reason = "test idn path deny"
+source = "https://example.com"
+`))
+	if err != nil {
+		t.Fatalf("LoadRules: %v", err)
+	}
+	if !rs.HasPathRule("BÜCHER.EXAMPLE.") {
+		t.Fatal("HasPathRule missed Unicode IDN host")
+	}
+	if got, denied := rs.CheckPath("BÜCHER.EXAMPLE.", "POST", "/hook/123"); !denied || got.Step != "exfil_path" {
+		t.Fatalf("CheckPath(IDN) = (%+v, %v), want exfil_path deny", got, denied)
+	}
+}
+
+type trackingCloseIdleTransport struct {
+	base   http.RoundTripper
+	closed atomic.Int32
+}
+
+func (tr *trackingCloseIdleTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return tr.base.RoundTrip(r)
+}
+
+func (tr *trackingCloseIdleTransport) CloseIdleConnections() {
+	tr.closed.Add(1)
+}
+
+func TestClassifierCloseClosesJudgeAndRDAPTransports(t *testing.T) {
+	t.Parallel()
+
+	// Default ModelJudge and FactsCollector transports must set IdleConnTimeout > 0.
+	defaultMJ, err := NewModelJudge(ModelJudgeOptions{
+		Endpoint: "https://api.openai.com/v1",
+		Model:    "gpt-test",
+	})
+	if err != nil {
+		t.Fatalf("NewModelJudge: %v", err)
+	}
+	if tr, ok := defaultMJ.client.Transport.(*http.Transport); !ok || tr.IdleConnTimeout <= 0 {
+		t.Fatalf("default ModelJudge transport IdleConnTimeout = %v, want > 0", tr)
+	}
+	defaultFC, err := NewFactsCollector(FactsOptions{RDAPEnabled: true})
+	if err != nil {
+		t.Fatalf("NewFactsCollector: %v", err)
+	}
+	if tr, ok := defaultFC.rdapClient.Transport.(*http.Transport); !ok || tr.IdleConnTimeout <= 0 {
+		t.Fatalf("default FactsCollector RDAP transport IdleConnTimeout = %v, want > 0", tr)
+	}
+
+	judgeTr := &trackingCloseIdleTransport{base: http.DefaultTransport}
+	rdapTr := &trackingCloseIdleTransport{base: http.DefaultTransport}
+	mj, err := NewModelJudge(ModelJudgeOptions{
+		Endpoint:   "http://127.0.0.1:11434/v1",
+		Model:      "test-model",
+		HTTPClient: &http.Client{Transport: judgeTr},
+	})
+	if err != nil {
+		t.Fatalf("NewModelJudge custom: %v", err)
+	}
+	rdapOn := true
+	cl, err := New(Options{
+		Config: api.ClassifierConfig{
+			Judge:    api.ClassifierJudgeModel,
+			Endpoint: "http://127.0.0.1:11434/v1",
+			Model:    "test-model",
+			RDAP:     &rdapOn,
+		},
+		Judge:      mj,
+		RDAPClient: &http.Client{Transport: rdapTr},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	cl.Close()
+	if judgeTr.closed.Load() < 1 {
+		t.Fatalf("judge transport CloseIdleConnections calls = %d, want >= 1", judgeTr.closed.Load())
+	}
+	if rdapTr.closed.Load() < 1 {
+		t.Fatalf("RDAP transport CloseIdleConnections calls = %d, want >= 1", rdapTr.closed.Load())
+	}
+}

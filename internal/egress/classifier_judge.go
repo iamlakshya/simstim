@@ -2,19 +2,24 @@ package egress
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress/classify"
 )
+
+const classifierIdleConnTimeout = 30 * time.Second
+
+var errJudgeResponseTooLarge = errors.New("egress judge: gateway response exceeded size cap")
 
 // JudgeKeyArgs is the payload of the live "judge.arm_key" ctl request, keeping
 // the judge's API key strictly in egress process memory (decision 0032).
@@ -171,31 +176,108 @@ func (s *Server) judgeRoundTripper(keyName string, tlsOverride *tls.Config) http
 		tlsCfg.InsecureSkipVerify = false
 	}
 	directLoopback := &http.Transport{
-		Proxy:           nil,
-		TLSClientConfig: tlsCfg,
+		Proxy:               nil,
+		TLSClientConfig:     tlsCfg,
+		IdleConnTimeout:     classifierIdleConnTimeout,
+		TLSHandshakeTimeout: 10 * time.Second,
 	}
 	safeRemote := &http.Transport{
-		DialContext:     s.Dialer.DialContext,
-		Proxy:           nil,
-		TLSClientConfig: tlsCfg,
+		DialContext:         s.Dialer.DialContext,
+		Proxy:               nil,
+		TLSClientConfig:     tlsCfg,
+		IdleConnTimeout:     classifierIdleConnTimeout,
+		TLSHandshakeTimeout: 10 * time.Second,
 	}
-	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		host := strings.ToLower(req.URL.Hostname())
-		if api.IsLoopbackHost(host) {
-			return directLoopback.RoundTrip(req)
-		}
-		if s.Gateway != nil {
-			if slug, ok := s.Gateway.RouteForHost(host); ok && s.shouldRouteJudgeViaGateway(slug, keyName) {
-				return roundTripViaGateway(s.Gateway, slug, req)
-			}
-		}
-		return safeRemote.RoundTrip(req)
-	})
+	return &judgeTransport{
+		directLoopback: directLoopback,
+		safeRemote:     safeRemote,
+		server:         s,
+		keyName:        keyName,
+	}
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
+type judgeTransport struct {
+	directLoopback *http.Transport
+	safeRemote     *http.Transport
+	server         *Server
+	keyName        string
+}
 
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func (t *judgeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := strings.ToLower(req.URL.Hostname())
+	if api.IsLoopbackHost(host) {
+		resp, err := t.directLoopback.RoundTrip(req)
+		if err != nil {
+			return nil, fmt.Errorf("egress judge: loopback round-trip: %w", err)
+		}
+		return resp, nil
+	}
+	if t.server.Gateway != nil {
+		if slug, ok := t.server.Gateway.RouteForHost(host); ok && t.server.shouldRouteJudgeViaGateway(slug, t.keyName) {
+			return roundTripViaGateway(t.server.Gateway, slug, req)
+		}
+	}
+	resp, err := t.safeRemote.RoundTrip(req)
+	if err != nil {
+		return nil, fmt.Errorf("egress judge: round-trip: %w", err)
+	}
+	return resp, nil
+}
+
+func (t *judgeTransport) CloseIdleConnections() {
+	if t.directLoopback != nil {
+		t.directLoopback.CloseIdleConnections()
+	}
+	if t.safeRemote != nil {
+		t.safeRemote.CloseIdleConnections()
+	}
+}
+
+type boundedResponseWriter struct {
+	header   http.Header
+	buf      bytes.Buffer
+	status   int
+	maxBytes int
+	overflow bool
+	cancel   context.CancelFunc
+}
+
+func (w *boundedResponseWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *boundedResponseWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+}
+
+func (w *boundedResponseWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if w.overflow {
+		return 0, errJudgeResponseTooLarge
+	}
+	rem := w.maxBytes - w.buf.Len()
+	if len(p) > rem {
+		if rem > 0 {
+			_, _ = w.buf.Write(p[:rem])
+		}
+		w.overflow = true
+		if w.cancel != nil {
+			w.cancel()
+		}
+		return 0, errJudgeResponseTooLarge
+	}
+	n, _ := w.buf.Write(p)
+	return n, nil
+}
+
+func (w *boundedResponseWriter) Flush() {}
 
 func roundTripViaGateway(gw *Gateway, slug string, req *http.Request) (*http.Response, error) {
 	var bodyBytes []byte
@@ -217,7 +299,9 @@ func roundTripViaGateway(gw *Gateway, slug string, req *http.Request) (*http.Res
 		Path:     GatewayPathPrefix + slug + path,
 		RawQuery: req.URL.RawQuery,
 	}
-	gwReq, err := http.NewRequestWithContext(req.Context(), req.Method, gwURL.String(), bytes.NewReader(bodyBytes))
+	gwCtx, gwCancel := context.WithCancel(req.Context())
+	defer gwCancel()
+	gwReq, err := http.NewRequestWithContext(gwCtx, req.Method, gwURL.String(), bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("egress judge: build gateway request: %w", err)
 	}
@@ -226,9 +310,40 @@ func roundTripViaGateway(gw *Gateway, slug string, req *http.Request) (*http.Res
 	gwReq.Header.Del("Authorization")
 	gwReq.Header.Del("X-Api-Key")
 
-	rec := httptest.NewRecorder()
-	gw.ServeHTTP(rec, gwReq)
-	resp := rec.Result()
-	resp.Request = req
-	return resp, nil
+	rec := &boundedResponseWriter{
+		maxBytes: classify.MaxModelResponseBytes,
+		cancel:   gwCancel,
+	}
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if err, ok := r.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+					panic(r)
+				}
+			}
+		}()
+		gw.ServeHTTP(rec, gwReq)
+	}()
+	if rec.overflow {
+		return nil, fmt.Errorf("egress judge: gateway response exceeded %d bytes. Try: verify the classifier model endpoint returns a single non-streaming JSON verdict", classify.MaxModelResponseBytes)
+	}
+	if req.Context().Err() != nil && rec.status == 0 {
+		return nil, req.Context().Err()
+	}
+	status := rec.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	respBody := bytes.Clone(rec.buf.Bytes())
+	return &http.Response{
+		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		StatusCode:    status,
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        rec.Header().Clone(),
+		Body:          io.NopCloser(bytes.NewReader(respBody)),
+		ContentLength: int64(len(respBody)),
+		Request:       req,
+	}, nil
 }

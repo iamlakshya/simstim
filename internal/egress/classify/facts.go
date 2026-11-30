@@ -25,15 +25,17 @@ const (
 	// DomainAgeUnknown marks a domain whose RDAP age could not be resolved.
 	DomainAgeUnknown = "unknown"
 
-	newDomainThreshold  = 32 * 24 * time.Hour
-	rdapCacheTTL        = 24 * time.Hour
-	rdapRequestTimeout  = 2 * time.Second
-	maxRDAPRespBytes    = 256 << 10
-	maxRDAPRedirects    = 3
-	maxRDAPCacheEntries = 4096
-	maxReachedEntries   = 4096
-	maxPopFileBytes     = 64 << 20
-	defaultRDAPBaseURL  = "https://rdap.org/domain/"
+	newDomainThreshold         = 32 * 24 * time.Hour
+	rdapCacheTTL               = 24 * time.Hour
+	rdapRequestTimeout         = 2 * time.Second
+	defaultRDAPIdleConnTimeout = 30 * time.Second
+	maxRDAPRespBytes           = 256 << 10
+	maxRDAPRedirects           = 3
+	maxRDAPCacheEntries        = 4096
+	maxReachedEntries          = 4096
+	maxPopFileBytes            = 64 << 20
+	maxPopEntries              = 1_000_000
+	defaultRDAPBaseURL         = "https://rdap.org/domain/"
 )
 
 // Facts holds the Step 3 structured destination metadata passed to the judge
@@ -96,8 +98,10 @@ func NewFactsCollector(opts FactsOptions) (*FactsCollector, error) {
 		rdapClient = &http.Client{
 			Timeout: rdapRequestTimeout,
 			Transport: &http.Transport{
-				Proxy:           nil,
-				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+				Proxy:               nil,
+				TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+				IdleConnTimeout:     defaultRDAPIdleConnTimeout,
+				TLSHandshakeTimeout: 10 * time.Second,
 			},
 			CheckRedirect: CheckRDAPRedirect,
 		}
@@ -113,12 +117,21 @@ func NewFactsCollector(opts FactsOptions) (*FactsCollector, error) {
 	if p := strings.TrimSpace(opts.Popularity); p != "" {
 		ranks, err := loadPopularityFile(p)
 		if err != nil {
+			fc.Close()
 			return nil, err
 		}
 		fc.popLoaded = true
 		fc.popRanks = ranks
 	}
 	return fc, nil
+}
+
+// Close releases any idle connections held by the collector's RDAP HTTP client.
+func (c *FactsCollector) Close() {
+	if c == nil || c.rdapClient == nil || c.rdapClient == http.DefaultClient {
+		return
+	}
+	c.rdapClient.CloseIdleConnections()
 }
 
 // CheckRDAPRedirect enforces HTTPS-only redirects and a tight hop cap for RDAP
@@ -295,57 +308,95 @@ func parseRDAPTime(raw string) (time.Time, bool) {
 // loadPopularityFile parses a local Tranco CSV (`rank,domain`) or newline-
 // delimited host list without making any network calls.
 func loadPopularityFile(path string) (map[string]int, error) {
+	return loadPopularityFileWithLimit(path, maxPopFileBytes, maxPopEntries)
+}
+
+func loadPopularityFileWithLimit(path string, maxBytes int64, maxEntries int) (map[string]int, error) {
 	clean := filepath.Clean(path)
-	fi, err := os.Stat(clean)
+	dir := filepath.Dir(clean)
+	base := filepath.Base(clean)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("classify: open popularity directory: %w. Try: check [classifier] popularity in config.toml", err)
+	}
+	defer func() { _ = root.Close() }()
+	fi, err := root.Lstat(base)
 	if err != nil {
 		return nil, fmt.Errorf("classify: read popularity file: %w. Try: check [classifier] popularity in config.toml", err)
 	}
 	if fi.IsDir() {
 		return nil, fmt.Errorf("classify: popularity path %q is a directory. Try: point [classifier] popularity at a CSV rank file", path)
 	}
-	if fi.Size() > maxPopFileBytes {
-		return nil, fmt.Errorf("classify: popularity file %q exceeds 64 MiB. Try: pass a compact top-1m CSV file", path)
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("classify: popularity path %q is not a regular file. Try: point [classifier] popularity at a regular CSV rank file", path)
 	}
-	f, err := os.Open(clean)
+	if fi.Size() > maxBytes {
+		return nil, fmt.Errorf("classify: popularity file %q exceeds %d bytes. Try: pass a compact top-1m CSV file", path, maxBytes)
+	}
+	f, err := root.Open(base)
 	if err != nil {
 		return nil, fmt.Errorf("classify: open popularity file: %w. Try: check permissions on the popularity file", err)
 	}
 	defer func() { _ = f.Close() }()
+	ffi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("classify: stat popularity file: %w. Try: check permissions on the popularity file", err)
+	}
+	if !ffi.Mode().IsRegular() {
+		return nil, fmt.Errorf("classify: popularity path %q is not a regular file. Try: point [classifier] popularity at a regular CSV rank file", path)
+	}
 
 	ranks := map[string]int{}
-	sc := bufio.NewScanner(f)
+	lr := &io.LimitedReader{R: f, N: maxBytes + 1}
+	sc := bufio.NewScanner(lr)
 	lineRank := 0
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		domain, rank, ok := parsePopularityLine(sc.Text(), &lineRank)
+		if !ok {
 			continue
 		}
-		lineRank++
-		rank := lineRank
-		domain := line
-		if left, right, ok := strings.Cut(line, ","); ok {
-			if n, err := strconv.Atoi(strings.TrimSpace(left)); err == nil && n > 0 {
-				rank = n
-				domain = strings.TrimSpace(right)
-			} else if strings.EqualFold(strings.TrimSpace(left), "rank") {
-				lineRank--
-				continue
-			}
-		} else if left, right, ok := strings.Cut(line, "\t"); ok {
-			if n, err := strconv.Atoi(strings.TrimSpace(left)); err == nil && n > 0 {
-				rank = n
-				domain = strings.TrimSpace(right)
-			}
-		}
-		domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
-		if domain != "" && !strings.ContainsAny(domain, " /:") {
-			if prev, exists := ranks[domain]; !exists || rank < prev {
+		if prev, exists := ranks[domain]; exists {
+			if rank < prev {
 				ranks[domain] = rank
 			}
+		} else if len(ranks) < maxEntries {
+			ranks[domain] = rank
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("classify: scan popularity file %q: %w", path, err)
+		return nil, fmt.Errorf("classify: scan popularity file %q: %w. Try: check that the popularity file has lines under 64 KiB", path, err)
+	}
+	if lr.N == 0 {
+		return nil, fmt.Errorf("classify: popularity file %q exceeds %d bytes. Try: pass a compact top-1m CSV file", path, maxBytes)
 	}
 	return ranks, nil
+}
+
+func parsePopularityLine(raw string, lineRank *int) (string, int, bool) {
+	line := strings.TrimSpace(raw)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return "", 0, false
+	}
+	*lineRank++
+	rank := *lineRank
+	domain := line
+	if left, right, ok := strings.Cut(line, ","); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(left)); err == nil && n > 0 {
+			rank = n
+			domain = strings.TrimSpace(right)
+		} else if strings.EqualFold(strings.TrimSpace(left), "rank") {
+			*lineRank--
+			return "", 0, false
+		}
+	} else if left, right, ok := strings.Cut(line, "\t"); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(left)); err == nil && n > 0 {
+			rank = n
+			domain = strings.TrimSpace(right)
+		}
+	}
+	domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	if domain == "" || strings.ContainsAny(domain, " /:") {
+		return "", 0, false
+	}
+	return domain, rank, true
 }

@@ -11,6 +11,30 @@ func (e *Engine) ReloadGen() uint64 {
 	return e.snap.Load().reloadGen
 }
 
+// ClassifierConfig returns the active [classifier] configuration.
+func (e *Engine) ClassifierConfig() api.ClassifierConfig {
+	return e.snap.Load().classifier
+}
+
+// AllowedHostsSnapshot returns every explicitly allowed host pattern (allows,
+// grants, agent hosts and preset hosts) for Step 2 lookalike comparisons.
+func (e *Engine) AllowedHostsSnapshot() []string {
+	s := e.snap.Load()
+	var out []string
+	add := func(list []rule) {
+		for _, r := range list {
+			if r.Host != "" {
+				out = append(out, r.Host)
+			}
+		}
+	}
+	add(s.allows)
+	add(s.grants)
+	add(s.agentRules)
+	add(s.presetList)
+	return out
+}
+
 // AllowsHoldForUnknown reports whether dec is an unknown-destination decision
 // that may open or retain a held request (unknown="ask", or unknown="classify"
 // with classifier.unsure="ask").

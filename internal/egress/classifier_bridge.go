@@ -18,30 +18,6 @@ type activeClassifier struct {
 	gen uint64
 }
 
-// ClassifierConfig returns the active [classifier] configuration.
-func (e *Engine) ClassifierConfig() api.ClassifierConfig {
-	return e.snap.Load().classifier
-}
-
-// AllowedHostsSnapshot returns every explicitly allowed host pattern (allows,
-// grants, agent hosts and preset hosts) for Step 2 lookalike comparisons.
-func (e *Engine) AllowedHostsSnapshot() []string {
-	s := e.snap.Load()
-	var out []string
-	add := func(list []rule) {
-		for _, r := range list {
-			if r.Host != "" {
-				out = append(out, r.Host)
-			}
-		}
-	}
-	add(s.allows)
-	add(s.grants)
-	add(s.agentRules)
-	add(s.presetList)
-	return out
-}
-
 func classifyHasPathRule(host string) bool {
 	rs, err := classify.DefaultRules()
 	if err != nil {
@@ -119,7 +95,7 @@ func (s *Server) buildClassifierFor(
 	if cfg.RDAPEnabled() {
 		rdapClient = s.buildRDAPClient()
 	}
-	return classify.New(classify.Options{
+	cl, err := classify.New(classify.Options{
 		Config:          cfg,
 		Session:         s.classifierSession,
 		RDAPClient:      rdapClient,
@@ -131,15 +107,29 @@ func (s *Server) buildClassifierFor(
 		},
 		OnUnavailable: s.handleJudgeUnavailable,
 	})
+	if err != nil {
+		if rdapClient != nil {
+			rdapClient.CloseIdleConnections()
+		}
+		if overrideJudge == nil {
+			if closer, ok := judge.(interface{ Close() }); ok {
+				closer.Close()
+			}
+		}
+		return nil, err
+	}
+	return cl, nil
 }
 
 func (s *Server) buildRDAPClient() *http.Client {
 	return &http.Client{
 		Timeout: 2 * time.Second,
 		Transport: &http.Transport{
-			DialContext:     s.Dialer.DialContext,
-			Proxy:           nil,
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+			DialContext:         s.Dialer.DialContext,
+			Proxy:               nil,
+			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+			IdleConnTimeout:     classifierIdleConnTimeout,
+			TLSHandshakeTimeout: 10 * time.Second,
 		},
 		CheckRedirect: classify.CheckRDAPRedirect,
 	}
@@ -207,6 +197,72 @@ func (s *Server) finalizeClassifierAllow(
 	return cur, "", "", true
 }
 
+type classifiedOutcome struct {
+	decision  Decision
+	denyBody  string
+	allowed   bool
+	deferHold bool
+	waitCap   bool
+}
+
+func (s *Server) evaluateClassified(
+	ctx context.Context,
+	ac *activeClassifier,
+	host string,
+	port int,
+	mode, method, redactedPath string,
+	transparent bool,
+) classifiedOutcome {
+	res := ac.cl.Classify(ctx, classify.Input{
+		Host: host, Port: port, Method: method, Path: redactedPath, Transparent: transparent,
+	})
+	switch res.Decision {
+	case classify.DecisionAllow:
+		decSnap, denyRule, denyWhy, ok := s.finalizeClassifierAllow(ac, host, port, res)
+		if !ok {
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
+				Status: http.StatusForbidden, Rule: denyRule, Decision: string(ActionDeny), Why: denyWhy,
+			})
+			return classifiedOutcome{denyBody: denyWhy}
+		}
+		outMode := Mode(mode)
+		if outMode != ModeHTTP {
+			outMode = ModeSplice
+			if ic, _ := s.Engine.ShouldIntercept(host, port); ic {
+				outMode = ModeIntercept
+			}
+		}
+		ac.cl.MarkReached(host)
+		return classifiedOutcome{
+			decision: Decision{Action: ActionAllow, Mode: outMode, Rule: res.Rule, Why: res.Why, snap: decSnap},
+			allowed:  true,
+		}
+
+	case classify.DecisionDeny:
+		body := s.Engine.DenyHint(host, port)
+		if res.Why != "" {
+			body = res.Why + ". " + body
+		}
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
+			Status: http.StatusForbidden, Rule: res.Rule, Decision: string(ActionDeny), Why: res.Why,
+		})
+		return classifiedOutcome{denyBody: body}
+
+	default:
+		if ac.cl.UnsureAction() == api.ClassifierUnsureAsk && s.Holds != nil {
+			return classifiedOutcome{deferHold: true, waitCap: res.WaitTimedOut}
+		}
+		body := s.Engine.DenyHint(host, port)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
+			Status: http.StatusForbidden, Rule: res.Rule, Decision: string(ActionDeny), Why: res.Why,
+		})
+		return classifiedOutcome{denyBody: body}
+	}
+}
+
 func (s *Server) classifyExplicit(
 	ctx context.Context,
 	host string,
@@ -218,51 +274,14 @@ func (s *Server) classifyExplicit(
 		body := s.Engine.DenyHint(host, port)
 		return Decision{Action: ActionDeny, Rule: "unknown:classify", Why: body}, body, false
 	}
-	res := ac.cl.Classify(ctx, classify.Input{
-		Host: host, Port: port, Method: method, Path: redactedPath, Transparent: false,
-	})
-	switch res.Decision {
-	case classify.DecisionAllow:
-		decSnap, denyRule, denyWhy, ok := s.finalizeClassifierAllow(ac, host, port, res)
-		if !ok {
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
-				Status: http.StatusForbidden, Rule: denyRule, Decision: string(ActionDeny), Why: denyWhy,
-			})
-			return Decision{}, denyWhy, false
-		}
-		outMode := Mode(mode)
-		if outMode != ModeHTTP {
-			outMode = ModeSplice
-			if ic, _ := s.Engine.ShouldIntercept(host, port); ic {
-				outMode = ModeIntercept
-			}
-		}
-		ac.cl.MarkReached(host)
-		return Decision{Action: ActionAllow, Mode: outMode, Rule: res.Rule, Why: res.Why, snap: decSnap}, "", true
-
-	case classify.DecisionDeny:
-		body := s.Engine.DenyHint(host, port)
-		if res.Why != "" {
-			body = res.Why + ". " + body
-		}
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
-			Status: http.StatusForbidden, Rule: res.Rule, Decision: string(ActionDeny), Why: res.Why,
-		})
-		return Decision{}, body, false
-
-	default:
-		if ac.cl.UnsureAction() == api.ClassifierUnsureAsk && s.Holds != nil {
-			return s.waitExplicitHold(ctx, host, port, mode, method, redactedPath)
-		}
-		body := s.Engine.DenyHint(host, port)
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
-			Status: http.StatusForbidden, Rule: res.Rule, Decision: string(ActionDeny), Why: res.Why,
-		})
-		return Decision{}, body, false
+	out := s.evaluateClassified(ctx, ac, host, port, mode, method, redactedPath, false)
+	if out.allowed {
+		return out.decision, "", true
 	}
+	if out.deferHold {
+		return s.waitExplicitHold(ctx, host, port, mode, method, redactedPath)
+	}
+	return Decision{}, out.denyBody, false
 }
 
 func (s *Server) classifyTransparent(
@@ -280,54 +299,18 @@ func (s *Server) classifyTransparent(
 		})
 		return Decision{}, false
 	}
-	res := ac.cl.Classify(ctx, classify.Input{
-		Host: host, Port: port, Transparent: true,
-	})
-	switch res.Decision {
-	case classify.DecisionAllow:
-		decSnap, denyRule, denyWhy, ok := s.finalizeClassifierAllow(ac, host, port, res)
-		if !ok {
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice),
-				Status: http.StatusForbidden, Rule: denyRule, Decision: string(ActionDeny), Why: denyWhy,
-			})
-			s.refuseTransparent(ctx, clientConn, host, port, denyWhy)
-			return Decision{}, false
-		}
-		mode := ModeSplice
-		if ic, _ := s.Engine.ShouldIntercept(host, port); ic {
-			mode = ModeIntercept
-		}
-		ac.cl.MarkReached(host)
-		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule, Why: res.Why, snap: decSnap}, true
-
-	case classify.DecisionDeny:
-		body := s.Engine.DenyHint(host, port)
-		if res.Why != "" {
-			body = res.Why + ". " + body
-		}
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice),
-			Status: http.StatusForbidden, Rule: res.Rule, Decision: string(ActionDeny), Why: res.Why,
-		})
-		s.refuseTransparent(ctx, clientConn, host, port, body)
-		return Decision{}, false
-
-	default:
-		if ac.cl.UnsureAction() == api.ClassifierUnsureAsk && s.Holds != nil {
-			if res.WaitTimedOut {
-				return s.openTransparentHoldNoWait(ctx, clientConn, host, port)
-			}
-			return s.waitTransparentHold(ctx, clientConn, host, port)
-		}
-		body := s.Engine.DenyHint(host, port)
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice),
-			Status: http.StatusForbidden, Rule: res.Rule, Decision: string(ActionDeny), Why: res.Why,
-		})
-		s.refuseTransparent(ctx, clientConn, host, port, body)
-		return Decision{}, false
+	out := s.evaluateClassified(ctx, ac, host, port, string(ModeSplice), "", "", true)
+	if out.allowed {
+		return out.decision, true
 	}
+	if out.deferHold {
+		if out.waitCap {
+			return s.openTransparentHoldNoWait(ctx, clientConn, host, port)
+		}
+		return s.waitTransparentHold(ctx, clientConn, host, port)
+	}
+	s.refuseTransparent(ctx, clientConn, host, port, out.denyBody)
+	return Decision{}, false
 }
 
 func (s *Server) openTransparentHoldNoWait(ctx context.Context, clientConn net.Conn, host string, port int) (Decision, bool) {

@@ -20,9 +20,11 @@ type inflightKey struct {
 }
 
 type inflightCall struct {
-	done   chan struct{}
-	answer JudgeAnswer
-	err    error
+	done                chan struct{}
+	answer              JudgeAnswer
+	err                 error
+	finished            bool // guarded by Classifier.mu
+	timedOutTransparent bool // guarded by Classifier.mu
 }
 
 // Classifier runs the five-step destination classifier for one walled session
@@ -128,7 +130,8 @@ func New(opts Options) (*Classifier, error) {
 	}, nil
 }
 
-// Close cancels any in-flight background judge calls and waits for them to end.
+// Close cancels any in-flight background judge calls, waits for them to end,
+// and closes idle connections held by the classifier's judge and RDAP clients.
 func (c *Classifier) Close() {
 	if c == nil {
 		return
@@ -138,6 +141,12 @@ func (c *Classifier) Close() {
 	c.mu.Unlock()
 	c.lifeCancel()
 	c.bgWG.Wait()
+	if c.facts != nil {
+		c.facts.Close()
+	}
+	if closer, ok := c.judge.(interface{ Close() }); ok {
+		closer.Close()
+	}
 }
 
 // UnsureAction returns the configured unsure action ("ask" or "deny").
@@ -180,47 +189,6 @@ func (c *Classifier) CheckPath(host, method, path string) (FixedCheckResult, boo
 		return FixedCheckResult{}, false
 	}
 	return c.rules.CheckPath(host, method, path)
-}
-
-// RecordRefusal counts one refused host toward the 5-distinct-hosts-in-10-minute
-// circuit breaker (spec 7.2). Repeated refused flows to the same normalised host
-// within the window count as one refusal.
-func (c *Classifier) RecordRefusal(host string) {
-	if c == nil {
-		return
-	}
-	key := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if key == "" {
-		return
-	}
-	c.mu.Lock()
-	c.recordRefusalLocked(key, c.now())
-	c.mu.Unlock()
-}
-
-// ResetRefusals clears the 5-in-10-minute refusal circuit breaker (called when
-// the user runs a live policy command).
-func (c *Classifier) ResetRefusals() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	clear(c.refusals)
-	c.paused = false
-	c.mu.Unlock()
-}
-
-// Paused reports whether the classifier is paused after refusing 5 distinct
-// hosts in 10 minutes.
-func (c *Classifier) Paused() bool {
-	if c == nil {
-		return false
-	}
-	c.mu.Lock()
-	c.pruneRefusalsLocked(c.now())
-	p := c.paused
-	c.mu.Unlock()
-	return p
 }
 
 // Classify runs Steps 1 through 5 for in.
@@ -303,7 +271,7 @@ func (c *Classifier) Classify(ctx context.Context, in Input) Result {
 
 func (c *Classifier) runJudge(ctx context.Context, req JudgeRequest, transparent bool) Result {
 	key := inflightKey{host: req.Host, port: req.Port, method: req.Method, path: req.Path}
-	call := c.joinOrStartInflight(key, req, transparent) //nolint:contextcheck // detached judge call uses classifier lifecycle context so late answers outlive transparent flow cancellation
+	call := c.joinOrStartInflight(key, req) //nolint:contextcheck // detached judge call uses classifier lifecycle context so late answers outlive transparent flow cancellation
 
 	waitDur := c.judgeTimeout
 	if transparent && c.transparentWait < waitDur {
@@ -317,6 +285,14 @@ func (c *Classifier) runJudge(ctx context.Context, req JudgeRequest, transparent
 		return c.resultFromAnswer(req.Host, call.answer, call.err)
 	case <-timer.C:
 		if transparent && waitDur < c.judgeTimeout {
+			c.mu.Lock()
+			if call.finished {
+				ans, err := call.answer, call.err
+				c.mu.Unlock()
+				return c.resultFromAnswer(req.Host, ans, err)
+			}
+			call.timedOutTransparent = true
+			c.mu.Unlock()
 			return Result{
 				Decision:     DecisionUnsure,
 				Rule:         "classify:judge",
@@ -339,13 +315,13 @@ func (c *Classifier) runJudge(ctx context.Context, req JudgeRequest, transparent
 	}
 }
 
-func (c *Classifier) joinOrStartInflight(key inflightKey, req JudgeRequest, allowLateInstall bool) *inflightCall {
+func (c *Classifier) joinOrStartInflight(key inflightKey, req JudgeRequest) *inflightCall {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		done := make(chan struct{})
 		close(done)
-		return &inflightCall{done: done, err: context.Canceled}
+		return &inflightCall{done: done, err: context.Canceled, finished: true}
 	}
 	if existing, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
@@ -358,20 +334,20 @@ func (c *Classifier) joinOrStartInflight(key inflightKey, req JudgeRequest, allo
 
 	go func() {
 		defer c.bgWG.Done()
-		start := c.now()
 		jctx, cancel := context.WithTimeout(c.lifeCtx, c.judgeTimeout)
 		ans, err := c.judge.Judge(jctx, req)
 		cancel()
 
+		c.mu.Lock()
 		call.answer = ans
 		call.err = err
-		close(call.done)
-
-		c.mu.Lock()
+		call.finished = true
 		closed := c.closed
 		if c.inflight[key] == call {
 			delete(c.inflight, key)
 		}
+		fireLate := !closed && err == nil && ans.Decision == DecisionAllow && call.timedOutTransparent
+		close(call.done)
 		c.mu.Unlock()
 
 		if closed {
@@ -381,16 +357,14 @@ func (c *Classifier) joinOrStartInflight(key inflightKey, req JudgeRequest, allo
 			c.noteUnavailable(err.Error())
 			return
 		}
-		if allowLateInstall && ans.Decision == DecisionAllow && c.now().Sub(start) >= c.transparentWait {
-			if c.onLateAllow != nil {
-				c.onLateAllow(LateAllowEvent{
-					Host:   req.Host,
-					Port:   req.Port,
-					Scope:  ClampScope(ans.Scope, c.maxScope),
-					Rule:   "classify:judge",
-					Reason: SanitiseReason(ans.Reason),
-				})
-			}
+		if fireLate && c.onLateAllow != nil {
+			c.onLateAllow(LateAllowEvent{
+				Host:   req.Host,
+				Port:   req.Port,
+				Scope:  ClampScope(ans.Scope, c.maxScope),
+				Rule:   "classify:judge",
+				Reason: SanitiseReason(ans.Reason),
+			})
 		}
 	}()
 	return call
@@ -446,41 +420,4 @@ func (c *Classifier) noteUnavailable(reason string) {
 	if c.unavailableOnce.CompareAndSwap(false, true) && c.onUnavailable != nil {
 		c.onUnavailable(SanitiseReason(reason))
 	}
-}
-
-func (c *Classifier) consumeRateLocked(now time.Time) bool {
-	cutoff := now.Add(-time.Minute)
-	keep := c.calls[:0]
-	for _, t := range c.calls {
-		if !t.Before(cutoff) {
-			keep = append(keep, t)
-		}
-	}
-	c.calls = keep
-	if len(c.calls) >= c.rateLimit {
-		return false
-	}
-	c.calls = append(c.calls, now)
-	return true
-}
-
-func (c *Classifier) recordRefusalLocked(host string, now time.Time) {
-	c.pruneRefusalsLocked(now)
-	if c.refusals == nil {
-		c.refusals = map[string]time.Time{}
-	}
-	c.refusals[host] = now
-	if len(c.refusals) >= api.ClassifierRefusalLimit {
-		c.paused = true
-	}
-}
-
-func (c *Classifier) pruneRefusalsLocked(now time.Time) {
-	cutoff := now.Add(-api.ClassifierRefusalWindow)
-	for host, ts := range c.refusals {
-		if ts.Before(cutoff) {
-			delete(c.refusals, host)
-		}
-	}
-	c.paused = len(c.refusals) >= api.ClassifierRefusalLimit
 }

@@ -4,53 +4,90 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"unicode"
 
 	"golang.org/x/net/publicsuffix"
 	"golang.org/x/text/unicode/norm"
 )
 
-// builtinProtectedHosts lists high-value code, registry, model and security
-// hosts whose confusable lookalikes and single-edit typos are always refused
-// (spec 7.8 and docs/research/isolation.md).
-var builtinProtectedHosts = []string{
-	"github.com",
-	"api.github.com",
-	"githubusercontent.com",
-	"gitlab.com",
-	"bitbucket.org",
-	"npmjs.org",
-	"registry.npmjs.org",
-	"pypi.org",
-	"pythonhosted.org",
-	"golang.org",
-	"proxy.golang.org",
-	"crates.io",
-	"rubygems.org",
-	"anthropic.com",
-	"api.anthropic.com",
-	"openai.com",
-	"api.openai.com",
-	"googleapis.com",
-	"amazonaws.com",
-	"cloudflare.com",
-	"docker.com",
-	"docker.io",
-	"aquasecurity.org",
-	"aquasec.com",
+type compiledLookalikeTarget struct {
+	host      string
+	reg       string
+	hostSkel  string
+	regSkel   string
+	sld       string
+	sldSkel   string
+	tld       string
+	isBuiltin bool
+}
+
+var (
+	builtinProtectedTargetsOnce sync.Once
+	builtinProtectedTargetsVal  []compiledLookalikeTarget
+)
+
+// builtinProtectedTargets returns the precompiled high-value code, registry,
+// model and security hosts whose confusable lookalikes and single-edit typos
+// are always refused (spec 7.8 and docs/research/isolation.md).
+func builtinProtectedTargets() []compiledLookalikeTarget {
+	builtinProtectedTargetsOnce.Do(func() {
+		hosts := []string{
+			"github.com",
+			"api.github.com",
+			"githubusercontent.com",
+			"gitlab.com",
+			"bitbucket.org",
+			"npmjs.org",
+			"registry.npmjs.org",
+			"pypi.org",
+			"pythonhosted.org",
+			"golang.org",
+			"proxy.golang.org",
+			"crates.io",
+			"rubygems.org",
+			"anthropic.com",
+			"api.anthropic.com",
+			"openai.com",
+			"api.openai.com",
+			"googleapis.com",
+			"amazonaws.com",
+			"cloudflare.com",
+			"docker.com",
+			"docker.io",
+			"aquasecurity.org",
+			"aquasec.com",
+		}
+		compiled := make([]compiledLookalikeTarget, len(hosts))
+		for i, h := range hosts {
+			compiled[i] = compileLookalikeTarget(h, true)
+		}
+		builtinProtectedTargetsVal = compiled
+	})
+	return builtinProtectedTargetsVal
+}
+
+func compileLookalikeTarget(target string, isBuiltin bool) compiledLookalikeTarget {
+	tReg := target
+	if r, err := publicsuffix.EffectiveTLDPlusOne(target); err == nil && r != "" {
+		tReg = r
+	}
+	tSLD, tTLD := splitSLDTLD(tReg)
+	return compiledLookalikeTarget{
+		host:      target,
+		reg:       tReg,
+		hostSkel:  confusableSkeleton(target),
+		regSkel:   confusableSkeleton(tReg),
+		sld:       tSLD,
+		sldSkel:   confusableSkeleton(tSLD),
+		tld:       tTLD,
+		isBuiltin: isBuiltin,
+	}
 }
 
 func checkLookalike(info HostInfo, allowedHosts []string) (string, bool) {
 	if info.ASCII == "" || info.IsIP {
 		return "", false
-	}
-	targets := make([]string, 0, len(builtinProtectedHosts)+len(allowedHosts))
-	targets = append(targets, builtinProtectedHosts...)
-	for _, h := range allowedHosts {
-		h = strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(h), "*."), "."))
-		if h != "" && !strings.ContainsAny(h, ":/") {
-			targets = append(targets, h)
-		}
 	}
 
 	candFullSkel := confusableSkeleton(info.Unicode)
@@ -61,10 +98,20 @@ func checkLookalike(info HostInfo, allowedHosts []string) (string, bool) {
 	}
 	candRegSkel := confusableSkeleton(candRegUnicode)
 	candSLD, candTLD := splitSLDTLD(candReg)
+	candSLDSkel := confusableSkeleton(candSLD)
 
-	for idx, target := range targets {
-		isBuiltin := idx < len(builtinProtectedHosts)
-		if reason, hit := matchLookalikeTarget(info.ASCII, candFullSkel, candReg, candRegSkel, candSLD, candTLD, target, isBuiltin); hit {
+	for _, target := range builtinProtectedTargets() {
+		if reason, hit := matchLookalikeTarget(info.ASCII, candFullSkel, candReg, candRegSkel, candSLD, candSLDSkel, candTLD, target); hit {
+			return reason, true
+		}
+	}
+	for _, h := range allowedHosts {
+		h = strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(h), "*."), "."))
+		if h == "" || strings.ContainsAny(h, ":/") {
+			continue
+		}
+		target := compileLookalikeTarget(h, false)
+		if reason, hit := matchLookalikeTarget(info.ASCII, candFullSkel, candReg, candRegSkel, candSLD, candSLDSkel, candTLD, target); hit {
 			return reason, true
 		}
 	}
@@ -72,35 +119,29 @@ func checkLookalike(info HostInfo, allowedHosts []string) (string, bool) {
 }
 
 func matchLookalikeTarget(
-	candASCII, candFullSkel, candReg, candRegSkel, candSLD, candTLD, target string,
-	isBuiltin bool,
+	candASCII, candFullSkel, candReg, candRegSkel, candSLD, candSLDSkel, candTLD string,
+	target compiledLookalikeTarget,
 ) (string, bool) {
-	tReg := target
-	if r, err := publicsuffix.EffectiveTLDPlusOne(target); err == nil && r != "" {
-		tReg = r
-	}
-	if candASCII == target || candASCII == tReg || strings.HasSuffix(candASCII, "."+tReg) {
+	if candASCII == target.host || candASCII == target.reg || strings.HasSuffix(candASCII, "."+target.reg) {
 		return "", false
 	}
-	tSkel := confusableSkeleton(target)
-	if candFullSkel == tSkel || (candReg != "" && candRegSkel == confusableSkeleton(tReg)) {
-		return "confusable lookalike of " + tReg, true
+	if candFullSkel == target.hostSkel || (candReg != "" && candRegSkel == target.regSkel) {
+		return "confusable lookalike of " + target.reg, true
 	}
-	tSLD, tTLD := splitSLDTLD(tReg)
-	if candTLD != tTLD || candSLD == tSLD || candSLD == "" {
+	if candTLD != target.tld || candSLD == target.sld || candSLD == "" {
 		return "", false
 	}
-	if len(tSLD) >= 6 && len(candSLD) >= 5 {
-		if damerauLevenshteinAtMost1(candSLD, tSLD) {
-			return fmt.Sprintf("lookalike domain %q resembles %s", candReg, tReg), true
+	if len(target.sld) >= 6 && len(candSLD) >= 5 {
+		if damerauLevenshteinAtMost1(candSLD, target.sld) {
+			return fmt.Sprintf("lookalike domain %q resembles %s", candReg, target.reg), true
 		}
-		if confusableSkeleton(candSLD) == confusableSkeleton(tSLD) {
-			return fmt.Sprintf("confusable lookalike %q resembles %s", candReg, tReg), true
+		if candSLDSkel == target.sldSkel {
+			return fmt.Sprintf("confusable lookalike %q resembles %s", candReg, target.reg), true
 		}
 		return "", false
 	}
-	if isBuiltin && (len(tSLD) == 4 || len(tSLD) == 5) && shortBuiltinLookalike(candSLD, tSLD) {
-		return fmt.Sprintf("lookalike domain %q resembles %s", candReg, tReg), true
+	if target.isBuiltin && (len(target.sld) == 4 || len(target.sld) == 5) && shortBuiltinLookalike(candSLD, target.sld) {
+		return fmt.Sprintf("lookalike domain %q resembles %s", candReg, target.reg), true
 	}
 	return "", false
 }

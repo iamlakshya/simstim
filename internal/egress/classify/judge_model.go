@@ -11,13 +11,17 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
 const (
-	maxModelResponseBytes = 64 << 10
-	anthropicAPIVersion   = "2023-06-01"
+	// MaxModelResponseBytes caps the HTTP response body read from a judge model endpoint.
+	MaxModelResponseBytes       = 64 << 10
+	maxModelResponseBytes       = MaxModelResponseBytes
+	anthropicAPIVersion         = "2023-06-01"
+	defaultJudgeIdleConnTimeout = 30 * time.Second
 )
 
 const judgeSystemPrompt = `You are a network egress classifier for an isolated coding session.
@@ -74,8 +78,10 @@ func NewModelJudge(opts ModelJudgeOptions) (*ModelJudge, error) {
 	if hc == nil {
 		hc = &http.Client{
 			Transport: &http.Transport{
-				Proxy:           nil,
-				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+				Proxy:               nil,
+				TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+				IdleConnTimeout:     defaultJudgeIdleConnTimeout,
+				TLSHandshakeTimeout: 10 * time.Second,
 			},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return errors.New("classify: refusing redirect on judge model request")
@@ -90,6 +96,14 @@ func NewModelJudge(opts ModelJudgeOptions) (*ModelJudge, error) {
 		keyFunc:     opts.KeyFunc,
 		client:      hc,
 	}, nil
+}
+
+// Close releases any idle connections held by the model judge's HTTP client.
+func (j *ModelJudge) Close() {
+	if j == nil || j.client == nil || j.client == http.DefaultClient {
+		return
+	}
+	j.client.CloseIdleConnections()
 }
 
 func normalizeModelEndpointURL(u *url.URL, isAnthropic bool) string {
@@ -266,6 +280,10 @@ func ParseJudgeAnswerJSON(raw []byte) (JudgeAnswer, bool) {
 	}
 	dec := json.NewDecoder(strings.NewReader(s))
 	if err := dec.Decode(&rawAns); err != nil {
+		return JudgeAnswer{}, false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return JudgeAnswer{}, false
 	}
 	d := Decision(strings.ToLower(strings.TrimSpace(rawAns.Decision)))
