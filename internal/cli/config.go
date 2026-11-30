@@ -8,7 +8,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/tui"
+	"github.com/iamlakshya/simstim/internal/keymap"
 )
 
 func configCmd() *cobra.Command {
@@ -20,7 +20,7 @@ func configCmd() *cobra.Command {
 			"  " + brand.Name + " config keymap",
 	}
 	var asJSON bool
-	keymap := &cobra.Command{
+	keymapCmd := &cobra.Command{
 		Use:   "keymap",
 		Short: "Print the launcher's commands and their keys",
 		Long:  "Prints the launcher's commands and the keys in effect. Rebind a key under [keymap] in config.toml.",
@@ -32,7 +32,7 @@ func configCmd() *cobra.Command {
 			if _, ok := s.Keymap["session: preview"]; ok {
 				warnOld(cmd, oldKeymapPreview)
 			}
-			entries := tui.Keymap(s)
+			entries := keymap.Resolve(s.Keymap)
 			if asJSON {
 				return printJSONCmd(cmd, mapKeymapEntries(entries))
 			}
@@ -46,7 +46,7 @@ func configCmd() *cobra.Command {
 			return nil
 		},
 	}
-	addJSON(keymap, &asJSON)
+	addJSON(keymapCmd, &asJSON)
 	var pathJSON bool
 	pathCmd := &cobra.Command{
 		Use:     "path",
@@ -64,6 +64,6 @@ func configCmd() *cobra.Command {
 		},
 	}
 	addJSON(pathCmd, &pathJSON)
-	cmd.AddCommand(configCheckCmd(), keymap, pathCmd)
+	cmd.AddCommand(configCheckCmd(), keymapCmd, pathCmd)
 	return cmd
 }

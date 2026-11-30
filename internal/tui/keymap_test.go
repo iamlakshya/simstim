@@ -7,7 +7,28 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/keymap"
 )
+
+func TestKeymapTableMatchesRegistry(t *testing.T) {
+	defs := keymap.DefaultCommands()
+	cmds := registry()
+	if len(defs) != len(cmds) {
+		t.Fatalf("keymap.DefaultCommands() has %d entries, registry() has %d", len(defs), len(cmds))
+	}
+	for i, c := range cmds {
+		if defs[i].Command != c.name() {
+			t.Errorf("entry %d: keymap=%q, registry=%q", i, defs[i].Command, c.name())
+		}
+		var wantKeys []string
+		for _, b := range c.keys {
+			wantKeys = append(wantKeys, b.key)
+		}
+		if !slices.Equal(defs[i].Keys, wantKeys) {
+			t.Errorf("%q keys: keymap=%v, registry=%v", c.name(), defs[i].Keys, wantKeys)
+		}
+	}
+}
 
 func TestWithKeymap(t *testing.T) {
 	km := map[string]any{

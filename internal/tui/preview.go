@@ -2,20 +2,19 @@ package tui
 
 import (
 	"context"
-	"io"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	plainscreen "github.com/iamlakshya/simstim/internal/screen"
 )
 
 // PeekBytes is how much of a session's newest output a peek reads.
-const PeekBytes = 64 << 10
+const PeekBytes = plainscreen.PeekBytes
 
 const peekBytes = PeekBytes
 
@@ -168,80 +167,16 @@ type screenShot struct {
 // renderScreen runs bytes through a terminal emulator of the session's size.
 // The bytes are the tail of the session's output, so the first few may be the
 // end of a cut sequence; the emulator shrugs those off.
-func renderScreen(data []byte, cols, rows int) (shot *screenShot) {
-	// A preview is never worth a crash: odd bytes give an empty screen.
-	defer func() {
-		if recover() != nil {
-			shot = &screenShot{blank: true}
-		}
-	}()
-	if cols <= 0 || cols > 1000 {
-		cols = 80
-	}
-	if rows <= 0 || rows > 500 {
-		rows = 24
-	}
-	emu := vt.NewEmulator(cols, rows)
-	// The emulator answers terminal queries through a pipe. Drain it, so a
-	// query in the output cannot block the write.
-	done := make(chan struct{})
-	pw, _ := emu.InputPipe().(*io.PipeWriter)
-	if pw != nil {
-		go func() {
-			_, _ = io.Copy(io.Discard, emu)
-			close(done)
-		}()
-	} else {
-		data = stripQueries(data)
-		close(done)
-	}
-	_, _ = emu.Write(data)
-	if pw != nil {
-		_ = pw.Close()
-	}
-	<-done
-
-	shot = &screenShot{blank: true}
-	for y := range rows {
-		line := make(uv.Line, cols)
-		for x := range cols {
-			if c := emu.CellAt(x, y); c != nil {
-				line[x] = *c
-			} else {
-				line[x] = uv.EmptyCell
-			}
-		}
-		shot.lines = append(shot.lines, line)
-		if strings.TrimSpace(line.String()) != "" {
-			shot.bottom, shot.blank = y, false
-		}
-	}
-	if pos := emu.CursorPosition(); !emu.CursorHidden() && pos.Y > shot.bottom && pos.Y < rows {
-		shot.bottom = pos.Y
-	}
-	return shot
+func renderScreen(data []byte, cols, rows int) *screenShot {
+	s := plainscreen.Render(data, cols, rows)
+	return &screenShot{lines: s.Lines, bottom: s.Bottom, blank: s.Blank}
 }
-
-// stripQueries is the fallback when the emulator's reply pipe cannot be
-// drained: it drops escape sequences, keeping the text.
-func stripQueries(b []byte) []byte { return []byte(ansi.Strip(string(b))) }
 
 // RenderPlainScreen renders a session's peek bytes with the launcher's terminal
 // model and returns one plain-text line for each row, without escape sequences
 // and without spaces at the ends of lines (docs/contributing/cli-spec.md 9.6).
 func RenderPlainScreen(data []byte, cols, rows int) []string {
-	shot := renderScreen(data, cols, rows)
-	out := make([]string, len(shot.lines))
-	for i, l := range shot.lines {
-		clean := make(uv.Line, len(l))
-		for x, c := range l {
-			c = cleanCell(c)
-			c.Style = uv.Style{}
-			clean[x] = c
-		}
-		out[i] = strings.TrimRight(ansi.Strip(clean.String()), " \t")
-	}
-	return out
+	return plainscreen.RenderPlain(data, cols, rows)
 }
 
 // view returns h rows of w cells: the bottom of the screen, cut to the width.
@@ -255,39 +190,20 @@ func (s *screenShot) view(w, h int) []string {
 }
 
 // renderCells draws the first w cells of a line with their styles. The
-// cells hold what the session printed, so each is cleaned (cleanCell).
+// cells hold what the session printed, so each is cleaned (plainscreen.CleanCell).
 func renderCells(l uv.Line, w int) string {
 	if w <= 0 {
 		return ""
 	}
 	cut := make(uv.Line, 0, w)
 	for x := 0; x < len(l) && x < w; x++ {
-		c := cleanCell(l[x])
+		c := plainscreen.CleanCell(l[x])
 		if c.Width > 1 && x+c.Width > w {
 			c = uv.EmptyCell
 		}
 		cut = append(cut, c)
 	}
 	return cut.Render() + ansi.ResetStyle
-}
-
-// cleanCell is a cell without the characters that api.CleanText removes.
-// The terminal model drops most of them, but it keeps tag characters in a
-// cell. A cell that cleaning changes keeps its width: it holds the cleaned
-// text when that is as wide, and spaces when it is not.
-func cleanCell(c uv.Cell) uv.Cell {
-	// An OSC 8 link's address and parameters are the session's text too,
-	// and Render would send them to the terminal. The peek shows no links.
-	c.Link = uv.Link{}
-	clean := api.CleanText(c.Content, len(c.Content))
-	if clean == c.Content {
-		return c
-	}
-	if clean == "" || ansi.StringWidth(clean) != c.Width {
-		clean = strings.Repeat(" ", max(c.Width, 0))
-	}
-	c.Content = clean
-	return c
 }
 
 // previewLines fills the preview box.

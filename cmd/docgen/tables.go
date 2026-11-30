@@ -9,7 +9,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/cli"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/tui"
+	"github.com/iamlakshya/simstim/internal/keymap"
 )
 
 // keymapPage lists the launcher's commands and their default keys, from the
@@ -20,7 +20,7 @@ func keymapPage() []byte {
 	fmt.Fprintf(&b, "The launcher's commands and their default keys. Every command is also in the command palette (`ctrl+o`). To change a key, add the command's name under `[keymap]` in `config.toml`; `%s config keymap` prints the keys in effect.\n\n", brand.Name)
 	b.WriteString("```toml\n[keymap]\n\"session: delete\" = \"x\"          # one key\n\"session: rename\" = [\"r\", \"f2\"]  # several\n\"host: details\" = \"\"             # palette only\n```\n\n")
 	b.WriteString("| Command | Keys |\n| --- | --- |\n")
-	for _, e := range tui.Keymap(client.Settings{}) {
+	for _, e := range keymap.Resolve(nil) {
 		keys := "palette only"
 		if len(e.Keys) > 0 {
 			ks := make([]string, len(e.Keys))

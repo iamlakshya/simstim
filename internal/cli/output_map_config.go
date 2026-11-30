@@ -8,8 +8,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/keymap"
 	"github.com/iamlakshya/simstim/internal/schema"
-	"github.com/iamlakshya/simstim/internal/tui"
 )
 
 func mapAgentsList(table []agents.Agent) []schema.Agent {
@@ -192,7 +192,7 @@ func mapAgentSubscriptionGateway(g *agents.SubscriptionGateway) *schema.AgentSub
 	}
 }
 
-func mapKeymapEntries(in []tui.KeyEntry) []schema.KeymapEntry {
+func mapKeymapEntries(in []keymap.Entry) []schema.KeymapEntry {
 	out := make([]schema.KeymapEntry, len(in))
 	for i, e := range in {
 		out[i] = schema.KeymapEntry{

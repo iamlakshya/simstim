@@ -14,7 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/tui"
+	"github.com/iamlakshya/simstim/internal/screen"
 )
 
 // show describes one session (docs/contributing/cli-spec.md 9.6).
@@ -103,11 +103,11 @@ func showScreen(cmd *cobra.Command, ctx context.Context, f found, asJSON bool) e
 	}
 	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	data, cols, rows, err := f.conn.Peek(pctx, f.s.ID, tui.PeekBytes)
+	data, cols, rows, err := f.conn.Peek(pctx, f.s.ID, screen.PeekBytes)
 	if err != nil {
 		return err
 	}
-	lines := tui.RenderPlainScreen(data, cols, rows)
+	lines := screen.RenderPlain(data, cols, rows)
 	if asJSON {
 		obj := sessionObject(f.host.Name, *f.s)
 		obj.Screen = lines
