@@ -75,7 +75,9 @@ func (g *Gateway) refreshOAuthRoute(ctx context.Context, route *gatewayRoute, fa
 	defer clear(snap.idToken)
 
 	var updated resolvedCred
-	err := withAuthFileLock(snap.lockFile, func() error {
+	refreshCtx, cancelRefresh := context.WithTimeout(ctx, oauthRefreshTimeout)
+	defer cancelRefresh()
+	err := withAuthFileLock(refreshCtx, snap.lockFile, func() error {
 		// Re-check the host's auth.json under flock: another session on this host
 		// may already have rotated the single-use refresh token.
 		if snap.authFile != "" {
@@ -111,7 +113,7 @@ func (g *Gateway) refreshOAuthRoute(ctx context.Context, route *gatewayRoute, fa
 			}
 		}
 
-		toks, tokenHost, tokenPort, rerr := g.callOAuthRefreshEndpoint(ctx, snap, reason)
+		toks, tokenHost, tokenPort, rerr := g.callOAuthRefreshEndpoint(refreshCtx, snap, reason)
 		if rerr != nil {
 			g.emitAudit(AuditEvent{
 				Kind: "net", Host: tokenHost, Port: tokenPort,
