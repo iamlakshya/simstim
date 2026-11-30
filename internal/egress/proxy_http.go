@@ -212,8 +212,8 @@ func (s *Server) prepareHTTPRequest(r *http.Request) (string, int, CanonRequest,
 	allowSlash := !s.Engine.HasPathRule(normHost, port)
 	canon, err := CanonicalizeRequest(r, normHost, port, r.URL.Scheme, allowSlash)
 	if err != nil {
-		if why, hit := s.checkRequestDecoy(r, normHost, port, string(ModeHTTP), r.Method, s.Redactor.Path(r.URL.Path), false); hit {
-			return "", 0, CanonRequest{}, "", textResponse(r, http.StatusForbidden, why+"\n")
+		if status, why, blocked := s.checkRequestDecoy(r, normHost, port, string(ModeHTTP), r.Method, s.Redactor.Path(r.URL.Path), false); blocked {
+			return "", 0, CanonRequest{}, "", textResponse(r, status, why+"\n")
 		}
 		status, rule := http.StatusBadRequest, "smuggle"
 		if errors.Is(err, ErrQueryTooLong) {
@@ -233,8 +233,8 @@ func (s *Server) prepareHTTPRequest(r *http.Request) (string, int, CanonRequest,
 	r.Host = u.Host
 
 	redactedPath := s.Redactor.Path(canon.Path)
-	if why, hit := s.checkRequestDecoy(r, normHost, port, string(ModeHTTP), canon.Method, redactedPath, true); hit {
-		return "", 0, CanonRequest{}, "", textResponse(r, http.StatusForbidden, why+"\n")
+	if status, why, blocked := s.checkRequestDecoy(r, normHost, port, string(ModeHTTP), canon.Method, redactedPath, true); blocked {
+		return "", 0, CanonRequest{}, "", textResponse(r, status, why+"\n")
 	}
 	return normHost, port, canon, redactedPath, nil
 }

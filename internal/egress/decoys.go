@@ -353,7 +353,7 @@ func (d *DecoyRegistry) CheckRequest(r *http.Request, bodyPrefix []byte) (DecoyM
 		}
 	}
 	if len(bodyPrefix) > 0 {
-		if m, ok := d.checkBodyPrefix(bodyPrefix, r.Header.Get("Content-Encoding"), r.Header.Get("Content-Type")); ok {
+		if m, ok := d.checkBodyPrefix(bodyPrefix, r.Header.Values("Content-Encoding"), r.Header.Get("Content-Type")); ok {
 			return m, true
 		}
 	}
@@ -379,34 +379,63 @@ func (d *DecoyRegistry) checkBasicAuthHeader(val string) (DecoyMatch, bool) {
 	return d.CheckBytes(decoded)
 }
 
-func (d *DecoyRegistry) checkBodyPrefix(body []byte, contentEncoding, contentType string) (DecoyMatch, bool) {
+func (d *DecoyRegistry) checkPlainBody(body []byte, isForm bool) (DecoyMatch, bool) {
 	if m, ok := d.CheckBytes(body); ok {
 		return m, true
 	}
-	if strings.Contains(strings.ToLower(contentType), "application/x-www-form-urlencoded") {
+	if isForm {
 		if unesc, err := url.QueryUnescape(string(body)); err == nil {
 			if m, ok := d.CheckBytes([]byte(unesc)); ok {
 				return m, true
 			}
 		}
 	}
-	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
+	return DecoyMatch{}, false
+}
+
+func decodeDecoyBodyLayer(enc string, in []byte) ([]byte, bool) {
 	switch enc {
 	case "gzip", "x-gzip":
-		if zr, err := gzip.NewReader(bytes.NewReader(body)); err == nil {
-			plain, _ := io.ReadAll(io.LimitReader(zr, DecoyBodyInspectBytes))
-			_ = zr.Close()
-			if m, ok := d.CheckBytes(plain); ok {
-				return m, true
-			}
+		zr, err := gzip.NewReader(bytes.NewReader(in))
+		if err != nil {
+			return nil, false
 		}
+		plain, _ := io.ReadAll(io.LimitReader(zr, DecoyBodyInspectBytes))
+		_ = zr.Close()
+		return plain, len(plain) > 0
 	case "deflate":
-		fr := flate.NewReader(bytes.NewReader(body))
+		fr := flate.NewReader(bytes.NewReader(in))
 		plain, _ := io.ReadAll(io.LimitReader(fr, DecoyBodyInspectBytes))
 		_ = fr.Close()
-		if m, ok := d.CheckBytes(plain); ok {
+		return plain, len(plain) > 0
+	default:
+		return nil, false
+	}
+}
+
+func (d *DecoyRegistry) checkBodyPrefix(body []byte, contentEncodings []string, contentType string) (DecoyMatch, bool) {
+	isForm := strings.Contains(strings.ToLower(contentType), "application/x-www-form-urlencoded")
+	if m, ok := d.checkPlainBody(body, isForm); ok {
+		return m, true
+	}
+	var tokens []string
+	for _, h := range contentEncodings {
+		for part := range strings.SplitSeq(h, ",") {
+			if tok := strings.ToLower(strings.TrimSpace(part)); tok != "" && tok != "identity" {
+				tokens = append(tokens, tok)
+			}
+		}
+	}
+	cur := body
+	for i, steps := len(tokens)-1, 0; i >= 0 && steps < 4; i, steps = i-1, steps+1 {
+		next, ok := decodeDecoyBodyLayer(tokens[i], cur)
+		if !ok {
+			break
+		}
+		if m, hit := d.checkPlainBody(next, isForm); hit {
 			return m, true
 		}
+		cur = next
 	}
 	return DecoyMatch{}, false
 }

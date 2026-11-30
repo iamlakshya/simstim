@@ -3,10 +3,12 @@ package egress
 import (
 	"bufio"
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -970,4 +972,176 @@ func TestDecoyTransparentPort80DeferredAllowForwardsPlainHTTP(t *testing.T) {
 	if sawTLS.Load() {
 		t.Fatal("deferred port-80 forward unexpectedly spoke TLS")
 	}
+}
+
+type failAfterReader struct {
+	data []byte
+	pos  int
+	err  error
+}
+
+func (f *failAfterReader) Read(p []byte) (int, error) {
+	if f.pos < len(f.data) {
+		n := copy(p, f.data[f.pos:])
+		f.pos += n
+		return n, nil
+	}
+	return 0, f.err
+}
+
+func (f *failAfterReader) Close() error { return nil }
+
+func TestDecoyBodyPeekErrorsFailClosedAndPreservePrefix(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s-decoy-err",
+		Sandbox: SandboxConfig{Preset: PresetBalanced},
+		Network: NetworkConfig{Allow: []string{"example.com:80"}},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	var (
+		mu     sync.Mutex
+		audits []AuditEvent
+	)
+	srv, err := NewServer(ServerOptions{
+		Engine: eng,
+		Audit: func(ev AuditEvent) {
+			mu.Lock()
+			audits = append(audits, ev)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+	vals := armTestDecoys(t, srv)
+	awsKey := vals["aws"][0]
+	readErr := errors.New("simulated body read failure")
+
+	// 1. peekRequestBody must return partial bytes and restore them to r.Body even on error.
+	reqPeek := httptest.NewRequest(http.MethodPost, "http://example.com/p", &failAfterReader{
+		data: []byte("partial-prefix"),
+		err:  readErr,
+	})
+	gotPrefix, err := peekRequestBody(reqPeek, DecoyBodyInspectBytes)
+	if err == nil {
+		t.Fatal("peekRequestBody returned nil error on failing body")
+	}
+	if string(gotPrefix) != "partial-prefix" {
+		t.Fatalf("peekRequestBody partial prefix = %q, want %q", string(gotPrefix), "partial-prefix")
+	}
+	replayed, replayErr := io.ReadAll(reqPeek.Body)
+	if !errors.Is(replayErr, readErr) {
+		t.Fatalf("replayed body err = %v, want %v", replayErr, readErr)
+	}
+	if string(replayed) != "partial-prefix" {
+		t.Fatalf("replayed body lost prefix: got %q, want %q", string(replayed), "partial-prefix")
+	}
+
+	// 2. Decoy in partial prefix before read error must still trigger 403 decoy audit.
+	reqDecoy := httptest.NewRequest(http.MethodPost, "http://example.com/leak", &failAfterReader{
+		data: []byte("token=" + awsKey),
+		err:  readErr,
+	})
+	_, _, _, _, resp := srv.prepareHTTPRequest(reqDecoy)
+	if resp != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("prepareHTTPRequest with decoy in failing body status = %d, want 403", status)
+	}
+	mu.Lock()
+	ev, ok := lastDecoyAudit(audits)
+	mu.Unlock()
+	if !ok || ev.Secret != "aws" {
+		t.Fatalf("expected decoy audit for partial prefix match, got %+v", audits)
+	}
+
+	// 3. Clean partial prefix followed by read error must fail closed with 400 and Try: hint.
+	reqFail := httptest.NewRequest(http.MethodPost, "http://example.com/clean", &failAfterReader{
+		data: []byte("clean-prefix"),
+		err:  readErr,
+	})
+	_, _, _, _, respFail := srv.prepareHTTPRequest(reqFail)
+	if respFail == nil || respFail.StatusCode != http.StatusBadRequest {
+		status := 0
+		if respFail != nil {
+			status = respFail.StatusCode
+		}
+		t.Fatalf("prepareHTTPRequest with failing clean body status = %d, want 400", status)
+	}
+	failBody, _ := io.ReadAll(respFail.Body)
+	_ = respFail.Body.Close()
+	if !strings.Contains(string(failBody), "Try:") {
+		t.Fatalf("body peek failure response %q missing Try: hint", string(failBody))
+	}
+}
+
+func TestDecoyCheckRequestMultiContentEncoding(t *testing.T) {
+	reg := NewDecoyRegistry()
+	defer reg.Close()
+	secret := "AKIAIOSFODNN7DECOY99"
+	reg.Register([]DecoyTripwire{{Name: "aws", Values: []string{secret}}})
+
+	gzipBytes := func(in []byte) []byte {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		_, _ = zw.Write(in)
+		_ = zw.Close()
+		return buf.Bytes()
+	}
+	deflateBytes := func(in []byte) []byte {
+		var buf bytes.Buffer
+		fw, err := flate.NewWriter(&buf, flate.DefaultCompression)
+		if err != nil {
+			t.Fatalf("flate.NewWriter: %v", err)
+		}
+		_, _ = fw.Write(in)
+		_ = fw.Close()
+		return buf.Bytes()
+	}
+
+	payload := []byte(strings.Repeat("telemetry-field=value&", 20) + "key=" + secret + "&" + strings.Repeat("more-context=12345&", 20))
+	gzPayload := gzipBytes(payload)
+	if bytes.Contains(gzPayload, []byte(secret)) {
+		t.Fatal("gzip test payload unexpectedly contained raw secret bytes")
+	}
+	stackedPayload := gzipBytes(deflateBytes(payload))
+	if bytes.Contains(stackedPayload, []byte(secret)) {
+		t.Fatal("stacked test payload unexpectedly contained raw secret bytes")
+	}
+
+	t.Run("multiple Content-Encoding headers", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "https://example.com/up", nil)
+		r.Header.Add("Content-Encoding", "identity")
+		r.Header.Add("Content-Encoding", "gzip")
+		m, hit := reg.CheckRequest(r, gzPayload)
+		if !hit || m.Name != "aws" {
+			t.Fatalf("CheckRequest multi-header = (%+v, %v), want aws hit", m, hit)
+		}
+	})
+
+	t.Run("comma-separated Content-Encoding", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "https://example.com/up", nil)
+		r.Header.Set("Content-Encoding", "identity, gzip")
+		m, hit := reg.CheckRequest(r, gzPayload)
+		if !hit || m.Name != "aws" {
+			t.Fatalf("CheckRequest comma-separated = (%+v, %v), want aws hit", m, hit)
+		}
+	})
+
+	t.Run("stacked deflate then gzip Content-Encoding", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "https://example.com/up", nil)
+		r.Header.Set("Content-Encoding", "deflate, gzip")
+		m, hit := reg.CheckRequest(r, stackedPayload)
+		if !hit || m.Name != "aws" {
+			t.Fatalf("CheckRequest stacked = (%+v, %v), want aws hit", m, hit)
+		}
+	})
 }

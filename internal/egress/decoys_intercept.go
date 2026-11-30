@@ -76,25 +76,33 @@ func (s *Server) checkDecoyHost(rawHost string, port int, mode, method string) (
 	return "egress: " + why, true
 }
 
-func (s *Server) checkRequestDecoy(r *http.Request, host string, port int, mode, method, redactedPath string, inspectBody bool) (string, bool) {
+func (s *Server) checkRequestDecoy(r *http.Request, host string, port int, mode, method, redactedPath string, inspectBody bool) (int, string, bool) {
 	if s.Decoys == nil || !s.Decoys.HasAny() {
-		return "", false
+		return 0, "", false
 	}
-	var bodyPrefix []byte
+	var (
+		bodyPrefix []byte
+		peekErr    error
+	)
 	if inspectBody && r != nil && r.Body != nil && r.Body != http.NoBody {
-		var err error
-		bodyPrefix, err = peekRequestBody(r, DecoyBodyInspectBytes)
-		if err != nil {
-			bodyPrefix = nil
+		bodyPrefix, peekErr = peekRequestBody(r, DecoyBodyInspectBytes)
+	}
+	if m, hit := s.Decoys.CheckRequest(r, bodyPrefix); hit {
+		if peekErr == nil {
+			drainSmallBody(r)
 		}
+		why := s.emitDecoyAudit("net", host, port, mode, method, redactedPath, http.StatusForbidden, m)
+		return http.StatusForbidden, "egress: " + why, true
 	}
-	m, hit := s.Decoys.CheckRequest(r, bodyPrefix)
-	if !hit {
-		return "", false
+	if peekErr != nil {
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: mode,
+			Method: method, Path: redactedPath,
+			Status: http.StatusBadRequest, Rule: "decoy_inspect", Decision: string(ActionDeny), Why: peekErr.Error(),
+		})
+		return http.StatusBadRequest, peekErr.Error(), true
 	}
-	drainSmallBody(r)
-	why := s.emitDecoyAudit("net", host, port, mode, method, redactedPath, http.StatusForbidden, m)
-	return "egress: " + why, true
+	return 0, "", false
 }
 
 func (g *Gateway) checkGatewayDecoy(w http.ResponseWriter, r *http.Request, route *gatewayRoute, redactedPath string, bodyBytes []byte) bool {
@@ -268,8 +276,8 @@ func (s *Server) serveDeniedDecoyHTTP(w http.ResponseWriter, r *http.Request, sc
 		redactedPath = s.Redactor.Path(canon.Path)
 		method = canon.Method
 	}
-	if why, hit := s.checkRequestDecoy(r, host, port, string(ModeIntercept), method, redactedPath, true); hit {
-		http.Error(w, why, http.StatusForbidden)
+	if status, why, blocked := s.checkRequestDecoy(r, host, port, string(ModeIntercept), method, redactedPath, true); blocked {
+		http.Error(w, why, status)
 		return
 	}
 	if cerr != nil {
@@ -412,6 +420,7 @@ func stripASCIIWhitespace(b []byte) []byte {
 
 type prefixReadCloser struct {
 	prefix []byte
+	err    error
 	r      io.Reader
 	c      io.Closer
 }
@@ -435,23 +444,25 @@ func (p *prefixReadCloser) Close() error {
 }
 
 // peekRequestBody reads up to limit bytes from r.Body without losing any bytes
-// for downstream forwarding.
+// for downstream forwarding, preserving any partial prefix even on read error.
 func peekRequestBody(r *http.Request, limit int64) ([]byte, error) {
 	if r == nil || r.Body == nil || r.Body == http.NoBody || limit <= 0 {
 		return nil, nil
 	}
 	if p, ok := r.Body.(*prefixReadCloser); ok {
-		return p.prefix, nil
+		return p.prefix, p.err
 	}
 	orig := r.Body
 	buf, err := io.ReadAll(io.LimitReader(orig, limit))
+	var wrapped error
 	if err != nil {
-		return nil, fmt.Errorf("egress: inspect request body: %w", err)
+		wrapped = fmt.Errorf("egress: inspect request body: %w. Try: retry the request without interrupting the body stream", err)
 	}
 	r.Body = &prefixReadCloser{
 		prefix: buf,
+		err:    wrapped,
 		r:      io.MultiReader(bytes.NewReader(buf), orig),
 		c:      orig,
 	}
-	return buf, nil
+	return buf, wrapped
 }

@@ -145,8 +145,8 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 	allowSlash := !s.Engine.HasPathRule(target.host, target.port)
 	canon, err := CanonicalizeRequest(r, target.host, target.port, target.upstreamScheme(), allowSlash)
 	if err != nil {
-		if why, hit := s.checkRequestDecoy(r, target.host, target.port, string(ModeIntercept), r.Method, s.Redactor.Path(r.URL.Path), false); hit {
-			http.Error(w, why, http.StatusForbidden)
+		if status, why, blocked := s.checkRequestDecoy(r, target.host, target.port, string(ModeIntercept), r.Method, s.Redactor.Path(r.URL.Path), false); blocked {
+			http.Error(w, why, status)
 			return
 		}
 		status := http.StatusBadRequest
@@ -167,8 +167,8 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 	}
 
 	redactedPath := s.Redactor.Path(canon.Path)
-	if why, hit := s.checkRequestDecoy(r, target.host, target.port, string(ModeIntercept), canon.Method, redactedPath, true); hit {
-		http.Error(w, why, http.StatusForbidden)
+	if status, why, blocked := s.checkRequestDecoy(r, target.host, target.port, string(ModeIntercept), canon.Method, redactedPath, true); blocked {
+		http.Error(w, why, status)
 		return
 	}
 	dec, ok := s.decideInterceptRequest(w, r, target, canon, redactedPath)
