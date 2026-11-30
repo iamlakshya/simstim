@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -16,8 +16,8 @@ import (
 // dirty snapshot bundling using a temporary GIT_INDEX_FILE, git hash-object
 // --no-filters -w, git update-index -z --index-info, write-tree, commit-tree
 // and a temporary bare repo referencing the laptop's object store via alternates.
-func buildDirtySeedBundle(ctx context.Context, top, branch, userName, userEmail, tmpDir string, idx int, bundlePath string, out io.Writer) ([]string, error) {
-	untracked, err := checkAndPrintUntracked(ctx, top, out)
+func buildDirtySeedBundle(ctx context.Context, top, branch, userName, userEmail, tmpDir string, idx int, bundlePath string, progress SeedProgressFunc) ([]string, error) {
+	untracked, err := checkAndReportUntracked(ctx, top, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +35,7 @@ func buildDirtySeedBundle(ctx context.Context, top, branch, userName, userEmail,
 	return untracked, nil
 }
 
-func checkAndPrintUntracked(ctx context.Context, top string, out io.Writer) ([]string, error) {
+func checkAndReportUntracked(ctx context.Context, top string, progress SeedProgressFunc) ([]string, error) {
 	untrackedRaw, err := seedGitBytes(ctx, top, nil, "ls-files", "-z", "--others", "--exclude-standard")
 	if err != nil {
 		return nil, fmt.Errorf("list untracked files in %s: %w", top, err)
@@ -54,10 +54,11 @@ func checkAndPrintUntracked(ctx context.Context, top string, out io.Writer) ([]s
 		}
 	}
 	if len(untracked) > 0 {
-		fmt.Fprintf(out, "Sending %d untracked file(s) from %s:\n", len(untracked), filepath.Base(top))
-		for _, rel := range untracked {
-			fmt.Fprintf(out, "  + %s\n", CleanLine(rel))
-		}
+		emitSeedProgress(progress, SeedProgress{
+			Kind:  SeedProgressUntracked,
+			Repo:  filepath.Base(top),
+			Files: slices.Clone(untracked),
+		})
 	}
 	return untracked, nil
 }

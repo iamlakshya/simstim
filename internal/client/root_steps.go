@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -381,7 +380,8 @@ func RunRootApplyScript(ctx context.Context, h Host, t Transport, plan RootStepP
 		if err != nil {
 			return err
 		}
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		st := StreamsFrom(ctx)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = st.In, st.Out, st.Err
 		if err := cmd.Run(); err != nil {
 			return &UserError{
 				Msg:  fmt.Sprintf("the root step failed on %s: %v", h.Name, err),

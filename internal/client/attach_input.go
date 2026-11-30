@@ -43,6 +43,13 @@ func SetAttachReader(f func(io.Reader) (cancelreader.CancelReader, error)) func(
 	return func() { openAttachReader = old }
 }
 
+func attachErrOut(w io.Writer) io.Writer {
+	if w != nil {
+		return w
+	}
+	return os.Stderr
+}
+
 // SetAttachReleaseWait changes how long Attach waits for a cancelled reader to
 // exit in a test and returns a function that restores the previous duration.
 func SetAttachReleaseWait(d time.Duration) func() {

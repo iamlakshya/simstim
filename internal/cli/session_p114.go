@@ -153,7 +153,14 @@ func prepareNewP114(cmd *cobra.Command, h client.Host, settings client.Settings,
 		if cmd.Flags().Changed("dir") {
 			explicitDir = dir
 		}
-		seeds, err := client.PrepareSeeds(cmd.Context(), opts.seedDirs, explicitDir, opts.seedDirty, sizes.SeedMax, os.Stderr)
+		seeds, err := client.PrepareSeeds(cmd.Context(), opts.seedDirs, explicitDir, opts.seedDirty, sizes.SeedMax, func(ev client.SeedProgress) {
+			if ev.Kind == client.SeedProgressUntracked && len(ev.Files) > 0 {
+				fmt.Fprintf(os.Stderr, "Sending %d untracked file(s) from %s:\n", len(ev.Files), ev.Repo)
+				for _, rel := range ev.Files {
+					fmt.Fprintf(os.Stderr, "  + %s\n", client.CleanLine(rel))
+				}
+			}
+		})
 		if err != nil {
 			return nil, err
 		}

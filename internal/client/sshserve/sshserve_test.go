@@ -415,3 +415,56 @@ func TestServeAllowedAndRefusedRequests(t *testing.T) {
 	cancel()
 	<-srvDone
 }
+
+func TestServeStdioExplicitStreams(t *testing.T) {
+	t.Parallel()
+	key, err := EnsureHostKey(t.TempDir())
+	if err != nil {
+		t.Fatalf("EnsureHostKey: %v", err)
+	}
+	c2sR, c2sW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2sR.Close()
+	defer c2sW.Close()
+	s2cR, s2cW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2cR.Close()
+	defer s2cW.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeStdio(ctx, c2sR, s2cW, key, &fakeBackend{})
+	}()
+
+	cliConn := &stdioConn{r: s2cR, w: c2sW}
+	cconn, chans, reqs, err := ssh.NewClientConn(cliConn, "s.h."+brand.Name, &ssh.ClientConfig{
+		User:            "agent",
+		HostKeyCallback: ssh.FixedHostKey(key.PublicKey()),
+	})
+	if err != nil {
+		t.Fatalf("NewClientConn over ServeStdio: %v", err)
+	}
+	cli := ssh.NewClient(cconn, chans, reqs)
+	sess, err := cli.NewSession()
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	var stderr bytes.Buffer
+	sess.Stderr = &stderr
+	err = sess.Run("fail42")
+	var exitErr *ssh.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitStatus() != 42 || stderr.String() != "boom\n" {
+		t.Fatalf("ServeStdio exec fail42 = (%v, stderr=%q), want exit 42", err, stderr.String())
+	}
+	_ = sess.Close()
+	_ = cli.Close()
+	_ = c2sR.Close()
+	cancel()
+	<-done
+}

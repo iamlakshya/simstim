@@ -135,12 +135,17 @@ func TestPrepareMirrorFolderGitRepoDirtySubdirAndDetached(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var notice bytes.Buffer
-	pm, err := PrepareMirrorFolder(context.Background(), sub, "claude", DefaultSettings(), Host{Name: "vps"}, &notice)
+	var events []SeedProgress
+	pm, err := PrepareMirrorFolder(context.Background(), sub, "claude", DefaultSettings(), Host{Name: "vps"}, func(ev SeedProgress) {
+		events = append(events, ev)
+	})
 	if err != nil {
 		t.Fatalf("PrepareMirrorFolder: %v", err)
 	}
 	defer pm.Cleanup()
+	if len(events) != 1 || events[0].Kind != SeedProgressUntracked || events[0].Repo != "demo" || !slices.Equal(events[0].Files, []string{"pkg/sub/extra.txt"}) {
+		t.Fatalf("progress events = %+v, want untracked [pkg/sub/extra.txt] for demo", events)
+	}
 
 	if pm.Mode != MirrorModeGit {
 		t.Fatalf("Mode = %q, want git", pm.Mode)
@@ -218,8 +223,10 @@ func TestPrepareMirrorFolderRefusesSensitiveAndEnforcesCPMax(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var notice bytes.Buffer
-	pmSkip, err := PrepareMirrorFolder(context.Background(), repo, "claude", DefaultSettings(), Host{Name: "vps"}, &notice)
+	var skipEvents []SeedProgress
+	pmSkip, err := PrepareMirrorFolder(context.Background(), repo, "claude", DefaultSettings(), Host{Name: "vps"}, func(ev SeedProgress) {
+		skipEvents = append(skipEvents, ev)
+	})
 	if err != nil {
 		t.Fatalf("PrepareMirrorFolder default skip with untracked .env: %v", err)
 	}
@@ -230,8 +237,8 @@ func TestPrepareMirrorFolderRefusesSensitiveAndEnforcesCPMax(t *testing.T) {
 	if len(pmSkip.Seed.UntrackedFiles) != 0 {
 		t.Fatalf("UntrackedFiles = %v, want empty (.env skipped)", pmSkip.Seed.UntrackedFiles)
 	}
-	if !strings.Contains(notice.String(), "Left on this laptop: .env\n") {
-		t.Fatalf("notice = %q, want Left on this laptop: .env", notice.String())
+	if len(skipEvents) != 1 || skipEvents[0].Kind != SeedProgressLeftOnLaptop || !slices.Equal(skipEvents[0].Files, []string{".env"}) {
+		t.Fatalf("skipEvents = %+v, want left_on_laptop [.env]", skipEvents)
 	}
 
 	refuseSettings := DefaultSettings()
@@ -473,8 +480,10 @@ func TestPrepareMirrorFolderLeavesPrivateBehindInGitAndCopyModes(t *testing.T) {
 	}
 	runClientGit(t, repo, "add", "secret.key")
 
-	var out bytes.Buffer
-	pm, err := PrepareMirrorFolder(context.Background(), repo, "claude", DefaultSettings(), Host{Name: "vps"}, &out)
+	var gitEvents []SeedProgress
+	pm, err := PrepareMirrorFolder(context.Background(), repo, "claude", DefaultSettings(), Host{Name: "vps"}, func(ev SeedProgress) {
+		gitEvents = append(gitEvents, ev)
+	})
 	if err != nil {
 		t.Fatalf("PrepareMirrorFolder git skip: %v", err)
 	}
@@ -484,8 +493,14 @@ func TestPrepareMirrorFolderLeavesPrivateBehindInGitAndCopyModes(t *testing.T) {
 	if !slices.Equal(pm.LeftOnLaptop, wantLeft) {
 		t.Fatalf("git LeftOnLaptop = %v, want %v", pm.LeftOnLaptop, wantLeft)
 	}
-	if !strings.Contains(out.String(), "Left on this laptop: .env, .env.local, certs/[dev].pem, secret.key\n") {
-		t.Fatalf("stderr notice = %q, want Left on this laptop line", out.String())
+	var gotLeftEvent []string
+	for _, ev := range gitEvents {
+		if ev.Kind == SeedProgressLeftOnLaptop {
+			gotLeftEvent = ev.Files
+		}
+	}
+	if !slices.Equal(gotLeftEvent, wantLeft) {
+		t.Fatalf("left_on_laptop progress = %v, want %v", gotLeftEvent, wantLeft)
 	}
 	wantUntracked := []string{".env.example", "notes.txt"}
 	if !slices.Equal(pm.Seed.UntrackedFiles, wantUntracked) {
@@ -566,8 +581,10 @@ func TestPrepareMirrorFolderLeavesPrivateBehindInGitAndCopyModes(t *testing.T) {
 	}
 	smallCap := DefaultSettings()
 	smallCap.Sandbox.CPMax = "1K"
-	var copyOut bytes.Buffer
-	pmCopy, err := PrepareMirrorFolder(context.Background(), plain, "claude", smallCap, Host{Name: "vps"}, &copyOut)
+	var copyEvents []SeedProgress
+	pmCopy, err := PrepareMirrorFolder(context.Background(), plain, "claude", smallCap, Host{Name: "vps"}, func(ev SeedProgress) {
+		copyEvents = append(copyEvents, ev)
+	})
 	if err != nil {
 		t.Fatalf("PrepareMirrorFolder non-git skip: %v", err)
 	}
@@ -576,8 +593,8 @@ func TestPrepareMirrorFolderLeavesPrivateBehindInGitAndCopyModes(t *testing.T) {
 	if !slices.Equal(pmCopy.LeftOnLaptop, wantCopyLeft) {
 		t.Fatalf("copy LeftOnLaptop = %v, want %v", pmCopy.LeftOnLaptop, wantCopyLeft)
 	}
-	if !strings.Contains(copyOut.String(), "Left on this laptop: .env.local, certs/dev.pem, credentials\n") {
-		t.Fatalf("copy notice = %q", copyOut.String())
+	if len(copyEvents) != 1 || copyEvents[0].Kind != SeedProgressLeftOnLaptop || !slices.Equal(copyEvents[0].Files, wantCopyLeft) {
+		t.Fatalf("copy progress = %+v, want left_on_laptop %v", copyEvents, wantCopyLeft)
 	}
 
 	stageDir := t.TempDir()

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,7 +55,7 @@ func TestPrepareSeedsInspectsHeadVsDirtySetupScripts(t *testing.T) {
 	}
 
 	// Clean --seed hashes committed HEAD bytes (what the bundle contains).
-	cleanSeeds, err := PrepareSeeds(ctx, []string{repo}, "", false, DefaultSeedMaxBytes, io.Discard)
+	cleanSeeds, err := PrepareSeeds(ctx, []string{repo}, "", false, DefaultSeedMaxBytes, nil)
 	if err != nil {
 		t.Fatalf("PrepareSeeds clean: %v", err)
 	}
@@ -69,7 +68,7 @@ func TestPrepareSeedsInspectsHeadVsDirtySetupScripts(t *testing.T) {
 	}
 
 	// --seed-dirty hashes working-tree bytes (what the dirty bundle contains).
-	dirtySeeds, err := PrepareSeeds(ctx, []string{repo}, "", true, DefaultSeedMaxBytes, io.Discard)
+	dirtySeeds, err := PrepareSeeds(ctx, []string{repo}, "", true, DefaultSeedMaxBytes, nil)
 	if err != nil {
 		t.Fatalf("PrepareSeeds dirty: %v", err)
 	}
@@ -82,7 +81,7 @@ func TestPrepareSeedsInspectsHeadVsDirtySetupScripts(t *testing.T) {
 	}
 
 	// PrepareMirrorFolder also captures working-tree SetupScripts and ApplyMirrorNewArgs propagates them.
-	pm, err := PrepareMirrorFolder(ctx, repo, "claude", Settings{}, Host{Name: "box"}, io.Discard)
+	pm, err := PrepareMirrorFolder(ctx, repo, "claude", Settings{}, Host{Name: "box"}, nil)
 	if err != nil {
 		t.Fatalf("PrepareMirrorFolder: %v", err)
 	}

@@ -195,7 +195,7 @@ func sshProxyCmd() *cobra.Command {
 				Transport: tr,
 				Walled:    api.IsWalled(s.Wall),
 			}
-			return sshserve.ServeStdio(cmd.Context(), key, backend)
+			return sshserve.ServeStdio(cmd.Context(), os.Stdin, os.Stdout, key, backend)
 		},
 	}
 }

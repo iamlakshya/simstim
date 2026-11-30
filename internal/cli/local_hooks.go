@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -206,7 +207,18 @@ func defaultPrepareLocalMirror(_ context.Context, cmd *cobra.Command, h client.H
 			pm, err := client.PrepareMirrorFolderWithOptions(startCtx, laptopDir, agent.Kind, settings, host, client.MirrorOptions{
 				Continue: a.Continue,
 				Secrets:  scanSecrets,
-			}, cmd.ErrOrStderr())
+			}, func(ev client.SeedProgress) {
+				switch ev.Kind {
+				case client.SeedProgressUntracked:
+					if len(ev.Files) > 0 {
+						fmt.Fprintf(cmd.ErrOrStderr(), "Sending %d untracked file(s) from %s.\n", len(ev.Files), ev.Repo)
+					}
+				case client.SeedProgressLeftOnLaptop:
+					if len(ev.Files) > 0 {
+						fmt.Fprintf(cmd.ErrOrStderr(), "Left on this laptop: %s\n", strings.Join(ev.Files, ", "))
+					}
+				}
+			})
 			if err != nil {
 				return nil, err
 			}

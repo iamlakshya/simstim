@@ -3,17 +3,17 @@ package client
 import (
 	"context"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
-func prepareMirrorGitSeed(ctx context.Context, top, tmpDir string, seedMax, cpMax int64, fallbackName, fallbackEmail, mirrorPrivate string, out io.Writer) (*PreparedMirrorSeed, error) {
+func prepareMirrorGitSeed(ctx context.Context, top, tmpDir string, seedMax, cpMax int64, fallbackName, fallbackEmail, mirrorPrivate string, progress SeedProgressFunc) (*PreparedMirrorSeed, error) {
 	if seedMax <= 0 {
 		seedMax = DefaultSeedMaxBytes
 	}
@@ -109,7 +109,11 @@ func prepareMirrorGitSeed(ctx context.Context, top, tmpDir string, seedMax, cpMa
 		return nil, err
 	}
 	if len(untrackedFiles) > 0 {
-		fmt.Fprintf(out, "Sending %d untracked file(s) from %s.\n", len(untrackedFiles), name)
+		emitSeedProgress(progress, SeedProgress{
+			Kind:  SeedProgressUntracked,
+			Repo:  name,
+			Files: slices.Clone(untrackedFiles),
+		})
 	}
 	leftBehind := api.CleanLeftOnLaptop(append(excludedDiff, leftUntracked...))
 

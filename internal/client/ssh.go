@@ -357,7 +357,7 @@ func (s *SSH) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, 
 	cmd.Stderr = &errb
 	if s.Interactive {
 		// The user sees what the host writes, as it comes, but cleaned.
-		shown := &cleanWriter{w: os.Stderr}
+		shown := &cleanWriter{w: StreamsFrom(ctx).Err}
 		defer shown.Flush()
 		cmd.Stderr = io.MultiWriter(&errb, shown)
 	}

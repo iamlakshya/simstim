@@ -181,7 +181,7 @@ func askHostKey(ctx context.Context, h Host) ([]ssh.PublicKey, error) {
 	extra := append(tempKnownHostsArgs(h, tmpKH, "ask"), "-T", "--", h.SSH, "true")
 	cmd := exec.CommandContext(ctx, "ssh", pinProbeArgs(cfg, true, false, extra...)...)
 	cmd.WaitDelay = sshWaitDelay
-	cmd.Stdin = os.Stdin
+	cmd.Stdin = StreamsFrom(ctx).In
 	cmd.Stdout = io.Discard
 	var errb bytes.Buffer
 	cmd.Stderr = &errb

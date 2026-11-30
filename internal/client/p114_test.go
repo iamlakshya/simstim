@@ -1,13 +1,13 @@
 package client
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -232,8 +232,10 @@ func TestPrepareSeedsCleanAndDirtyNoCleanFilter(t *testing.T) {
 	// measure whether PrepareSeeds triggers the repository clean filter.
 	_ = os.Remove(sentinel)
 
-	var stderr bytes.Buffer
-	seeds, err := PrepareSeeds(ctx, []string{repo}, "", true, DefaultSeedMaxBytes, &stderr)
+	var events []SeedProgress
+	seeds, err := PrepareSeeds(ctx, []string{repo}, "", true, DefaultSeedMaxBytes, func(ev SeedProgress) {
+		events = append(events, ev)
+	})
 	if err != nil {
 		t.Fatalf("PrepareSeeds dirty: %v", err)
 	}
@@ -248,8 +250,8 @@ func TestPrepareSeedsCleanAndDirtyNoCleanFilter(t *testing.T) {
 	if refsAfter := runTestGit(t, repo, "show-ref"); refsAfter != refsBefore {
 		t.Fatalf("git refs changed:\nbefore:\n%s\nafter:\n%s", refsBefore, refsAfter)
 	}
-	if !strings.Contains(stderr.String(), "untracked.txt") {
-		t.Errorf("stderr did not list untracked.txt:\n%s", stderr.String())
+	if len(events) != 1 || events[0].Kind != SeedProgressUntracked || !slices.Contains(events[0].Files, "untracked.txt") {
+		t.Errorf("progress events did not list untracked.txt: %+v", events)
 	}
 
 	// Clone the produced bundle and verify the dirty commit's contents.
@@ -275,7 +277,7 @@ func TestPrepareSeedsCleanAndDirtyNoCleanFilter(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = PrepareSeeds(ctx, []string{repo}, "", true, DefaultSeedMaxBytes, &stderr)
+	_, err = PrepareSeeds(ctx, []string{repo}, "", true, DefaultSeedMaxBytes, nil)
 	var ue *UserError
 	if !errors.As(err, &ue) || ue.Code != "copy_sensitive" || ue.Kind != KindRefused {
 		t.Fatalf("sensitive untracked err = %v, want copy_sensitive/KindRefused", err)
@@ -290,7 +292,7 @@ func TestPrepareSeedsCleanAndDirtyNoCleanFilter(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dupRepo, "a"), []byte("a"), 0o600)
 	runTestGit(t, dupRepo, "add", ".")
 	runTestGit(t, dupRepo, "commit", "-m", "init")
-	_, err = PrepareSeeds(ctx, []string{repo, dupRepo}, "", false, DefaultSeedMaxBytes, &stderr)
+	_, err = PrepareSeeds(ctx, []string{repo, dupRepo}, "", false, DefaultSeedMaxBytes, nil)
 	if !errors.As(err, &ue) || ue.Code != "seed_conflict" || ue.Kind != KindUsage {
 		t.Fatalf("duplicate seed name err = %v, want seed_conflict/KindUsage", err)
 	}

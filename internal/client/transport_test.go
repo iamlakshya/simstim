@@ -96,21 +96,12 @@ func TestInteractiveStderrIsClean(t *testing.T) {
 	fakeSSH(t)
 	const remote = `printf 'a\033c b\033]52;c;aGk=\007 c\342\200\256d\342\200\213e\nprompt: ' >&2`
 	for _, tail := range []string{"", "; exit 3"} {
-		f, err := os.CreateTemp(t.TempDir(), "stderr")
-		if err != nil {
-			t.Fatal(err)
-		}
-		old := os.Stderr
-		os.Stderr = f
+		var errBuf bytes.Buffer
+		ctx := client.WithStreams(context.Background(), client.Streams{Err: &errBuf})
 		s := &client.SSH{Host: client.Host{Name: "box", SSH: "box"}, Interactive: true}
-		_, runErr := s.Run(context.Background(), remote+tail, nil)
-		os.Stderr = old
-		_ = f.Close()
-		got, err := os.ReadFile(f.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := "ac b]52;c;aGk= cde\nprompt: "; string(got) != want {
+		_, runErr := s.Run(ctx, remote+tail, nil)
+		got := errBuf.String()
+		if want := "ac b]52;c;aGk= cde\nprompt: "; got != want {
 			t.Errorf("with %q the terminal got %q, want %q", tail, got, want)
 		}
 		if (tail == "") != (runErr == nil) {

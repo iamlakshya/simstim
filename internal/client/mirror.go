@@ -3,12 +3,12 @@ package client
 import (
 	"context"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -93,17 +93,14 @@ func (p *PreparedMirror) Cleanup() {
 // h: a git repository as a bundle plus uncommitted patch and untracked files,
 // or any other folder by copy within cp_max, alongside the agent's non-secret
 // laptop settings and git identity (decision 0061).
-func PrepareMirrorFolder(ctx context.Context, localDir, agentKind string, settings Settings, h Host, out io.Writer) (*PreparedMirror, error) {
-	return PrepareMirrorFolderWithOptions(ctx, localDir, agentKind, settings, h, MirrorOptions{}, out)
+func PrepareMirrorFolder(ctx context.Context, localDir, agentKind string, settings Settings, h Host, progress SeedProgressFunc) (*PreparedMirror, error) {
+	return PrepareMirrorFolderWithOptions(ctx, localDir, agentKind, settings, h, MirrorOptions{}, progress)
 }
 
 // PrepareMirrorFolderWithOptions is PrepareMirrorFolder with optional
 // MirrorOptions, such as carrying the project's local conversation for
 // `run --continue` (decision 0067).
-func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind string, settings Settings, h Host, opts MirrorOptions, out io.Writer) (*PreparedMirror, error) {
-	if out == nil {
-		out = io.Discard
-	}
+func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind string, settings Settings, h Host, opts MirrorOptions, progress SeedProgressFunc) (*PreparedMirror, error) {
 	if strings.TrimSpace(localDir) == "" {
 		localDir = "."
 	}
@@ -174,7 +171,7 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 	}()
 
 	if top, hasHead := detectMirrorGitRepo(ctx, absDir); hasHead {
-		if err := populateMirrorGit(ctx, pm, homeDir, absDir, top, sizes, mirrorPrivate, out); err != nil {
+		if err := populateMirrorGit(ctx, pm, homeDir, absDir, top, sizes, mirrorPrivate, progress); err != nil {
 			return nil, err
 		}
 	} else {
@@ -184,7 +181,10 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 	}
 	pm.LeftOnLaptop = api.CleanLeftOnLaptop(pm.LeftOnLaptop)
 	if len(pm.LeftOnLaptop) > 0 {
-		fmt.Fprintf(out, "Left on this laptop: %s\n", strings.Join(pm.LeftOnLaptop, ", "))
+		emitSeedProgress(progress, SeedProgress{
+			Kind:  SeedProgressLeftOnLaptop,
+			Files: slices.Clone(pm.LeftOnLaptop),
+		})
 	}
 	if opts.Continue {
 		conv, cerr := CollectProjectConversations(homeDir, absDir, pm.GuestCwd, agentKind, sizes.CPMax, opts.Secrets)
@@ -228,7 +228,7 @@ func checkMirrorEntrySensitive(fullLocal, name string, fi fs.FileInfo) string {
 	return CheckSensitiveLocalPath(fullLocal)
 }
 
-func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir, top string, sizes SandboxSizes, mirrorPrivate string, out io.Writer) error {
+func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir, top string, sizes SandboxSizes, mirrorPrivate string, progress SeedProgressFunc) error {
 	wsLocal, relSub := logicalWorkspaceRoot(top, absDir)
 	guestHome, wsGuest, guestCwd, err := resolveMirrorGuestPaths(homeDir, wsLocal, relSub)
 	if err != nil {
@@ -238,7 +238,7 @@ func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir,
 	if err != nil {
 		return err
 	}
-	seed, err := prepareMirrorGitSeed(ctx, top, pm.dir, sizes.SeedMax, sizes.CPMax, pm.GitUserName, pm.GitUserEmail, mirrorPrivate, out)
+	seed, err := prepareMirrorGitSeed(ctx, top, pm.dir, sizes.SeedMax, sizes.CPMax, pm.GitUserName, pm.GitUserEmail, mirrorPrivate, progress)
 	if err != nil {
 		return err
 	}

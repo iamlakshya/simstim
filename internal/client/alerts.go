@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -114,8 +113,9 @@ func SecretFromCommand(ctx context.Context, line string) (string, error) {
 		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", line)
 	}
 	if InputAllowed(ctx) {
-		cmd.Stdin = os.Stdin // a keychain may ask for a password
-		cmd.Stderr = os.Stderr
+		st := StreamsFrom(ctx)
+		cmd.Stdin = st.In // a keychain may ask for a password
+		cmd.Stderr = st.Err
 	}
 	out, err := cmd.Output()
 	hint := "Run the command by hand, and check that it prints only the token."

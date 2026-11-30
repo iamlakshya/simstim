@@ -54,12 +54,9 @@ func (p *PreparedSeeds) Cleanup() {
 // PrepareSeeds bundles one or more laptop git repositories for `new --seed`
 // (and optional `--seed-dirty`) without modifying laptop refs or index and
 // without running repository clean/process filters (spec 17.4).
-func PrepareSeeds(ctx context.Context, dirs []string, explicitHostDir string, dirty bool, maxBytes int64, out io.Writer) (*PreparedSeeds, error) {
+func PrepareSeeds(ctx context.Context, dirs []string, explicitHostDir string, dirty bool, maxBytes int64, progress SeedProgressFunc) (*PreparedSeeds, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultSeedMaxBytes
-	}
-	if out == nil {
-		out = io.Discard
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		return nil, &UserError{
@@ -88,7 +85,7 @@ func PrepareSeeds(ctx context.Context, dirs []string, explicitHostDir string, di
 		}
 	}
 	for i, rawDir := range dirs {
-		item, err := prepareOneSeed(ctx, rawDir, i, tmpDir, dirty, maxBytes, out, seenNames)
+		item, err := prepareOneSeed(ctx, rawDir, i, tmpDir, dirty, maxBytes, progress, seenNames)
 		if err != nil {
 			return nil, err
 		}
@@ -98,7 +95,7 @@ func PrepareSeeds(ctx context.Context, dirs []string, explicitHostDir string, di
 	return res, nil
 }
 
-func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, dirty bool, maxBytes int64, out io.Writer, seenNames map[string]string) (PreparedSeed, error) {
+func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, dirty bool, maxBytes int64, progress SeedProgressFunc, seenNames map[string]string) (PreparedSeed, error) {
 	abs, err := filepath.Abs(rawDir)
 	if err != nil {
 		return PreparedSeed{}, fmt.Errorf("resolve %s: %w", rawDir, err)
@@ -158,7 +155,7 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 	bundlePath := filepath.Join(tmpDir, fmt.Sprintf("seed-%d.bundle", idx))
 	var untracked []string
 	if dirty {
-		untracked, err = buildDirtySeedBundle(ctx, top, branch, strings.TrimSpace(userName), strings.TrimSpace(userEmail), tmpDir, idx, bundlePath, out)
+		untracked, err = buildDirtySeedBundle(ctx, top, branch, strings.TrimSpace(userName), strings.TrimSpace(userEmail), tmpDir, idx, bundlePath, progress)
 		if err != nil {
 			return PreparedSeed{}, err
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -41,6 +42,7 @@ type AttachOptions struct {
 	// Walled marks a session known to run behind a supervisor and guest init.
 	Walled  bool
 	In, Out *os.File
+	Err     io.Writer
 }
 
 // AttachResult says how an attach ended.
@@ -108,7 +110,7 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 		return AttachResult{}, err
 	}
 	if o.Interactive {
-		CheckLaptopTerminal(ctx, o.In, o.Out, os.Stderr, ActiveAdvisories())
+		CheckLaptopTerminal(ctx, o.In, o.Out, attachErrOut(o.Err), ActiveAdvisories())
 		if err := checkAttachInput(o.In); err != nil {
 			return AttachResult{}, err
 		}
