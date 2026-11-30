@@ -39,6 +39,11 @@ import (
 func init() {
 	host.WalledPullBundle = supervisor.PullBundle
 	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTP
+	// Keep harness-started supervisors independent of the test machine's free
+	// disk percentage; guard tests pass an explicit supervisor.Options.DiskUsageFunc.
+	supervisor.DefaultDiskUsageFunc = func(string) (int64, int64, bool) {
+		return 50 << 30, 100 << 30, true
+	}
 }
 
 // Main runs the tests, or acts as the host helper when the binary was
@@ -310,6 +315,9 @@ func (h *Host) cleanup() {
 			continue
 		}
 		if h.t.Failed() {
+			if strings.Contains(m.Status.Reason, "disk_full") {
+				h.t.Errorf("session %s stopped for disk_full: %s", id, m.Status.Reason)
+			}
 			if log := h.HolderLog(id); log != "" {
 				h.t.Logf("holder log of %s:\n%s", id, log)
 			}

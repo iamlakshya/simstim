@@ -17,6 +17,23 @@ import (
 // question 101).
 const defaultDiskFreePercent = 5
 
+// DefaultDiskUsageFunc reads available and total filesystem bytes when
+// Options.DiskUsageFunc is nil. Production leaves this as host.DiskUsage;
+// test harnesses (such as hosttest) override it so tests never trip the real
+// 5% disk_full guard on a nearly full developer machine unless a test supplies
+// its own Options.DiskUsageFunc.
+var DefaultDiskUsageFunc = host.DiskUsage
+
+func (s *Supervisor) diskUsage(path string) (avail, total int64, ok bool) {
+	if s.opt.DiskUsageFunc != nil {
+		return s.opt.DiskUsageFunc(path)
+	}
+	if DefaultDiskUsageFunc != nil {
+		return DefaultDiskUsageFunc(path)
+	}
+	return host.DiskUsage(path)
+}
+
 // checkDisk enforces the soft disk_max cap and the 5% host free-space floor
 // on walled sessions (spec 17.1). Called periodically from tickLoop.
 func (s *Supervisor) checkDisk(now time.Time) {
@@ -60,11 +77,7 @@ func (s *Supervisor) checkDisk(now time.Time) {
 	if minPct <= 0 {
 		minPct = defaultDiskFreePercent
 	}
-	diskFn := s.opt.DiskUsageFunc
-	if diskFn == nil {
-		diskFn = host.DiskUsage
-	}
-	if avail, total, ok := diskFn(sessDir); ok && total > 0 && avail*100 < total*int64(minPct) {
+	if avail, total, ok := s.diskUsage(sessDir); ok && total > 0 && avail*100 < total*int64(minPct) {
 		detail := fmt.Sprintf("host filesystem has %d%% free space (below %d%%)", avail*100/total, minPct)
 		s.triggerDiskFull(detail)
 	}

@@ -120,26 +120,61 @@ const supervisorTestWait = 30 * time.Second
 
 // waitPlainSupervisorReady waits until supervisor id answers "info" with a
 // live post-starting status and AgentPID, failing fast if supDone exits early.
+func plainDiskFullReason(id string) string {
+	if m, err := host.LoadManifest(id); err == nil && strings.Contains(m.Status.Reason, "disk_full") {
+		return m.Status.Reason
+	}
+	if raw, err := os.ReadFile(paths.AuditLog(id)); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			if !strings.Contains(line, `"event":"disk_full"`) {
+				continue
+			}
+			var entry AuditEntry
+			if json.Unmarshal([]byte(line), &entry) == nil && entry.Event == "disk_full" {
+				if entry.Detail != "" {
+					return "disk_full: " + entry.Detail
+				}
+				return "disk_full"
+			}
+		}
+	}
+	return ""
+}
+
 func waitPlainSupervisorReady(t *testing.T, id string, supDone <-chan error) {
 	t.Helper()
 	deadline := time.Now().Add(supervisorTestWait)
 	for {
 		if raw, err := host.HolderRequest(id, "info", nil, 3*time.Second); err == nil {
 			var lm host.Manifest
-			if json.Unmarshal(raw, &lm) == nil && lm.Run.AgentPID != 0 &&
-				lm.Status.State != host.StateStarting &&
-				!api.StatusEnded(lm.Status.State, lm.Status.Source) {
-				return
+			if json.Unmarshal(raw, &lm) == nil {
+				if strings.Contains(lm.Status.Reason, "disk_full") {
+					t.Fatalf("supervisor %s stopped for disk_full: %s", id, lm.Status.Reason)
+				}
+				if lm.Run.AgentPID != 0 &&
+					lm.Status.State != host.StateStarting &&
+					!api.StatusEnded(lm.Status.State, lm.Status.Source) {
+					return
+				}
 			}
+		}
+		if reason := plainDiskFullReason(id); reason != "" {
+			t.Fatalf("supervisor %s stopped for disk_full: %s", id, reason)
 		}
 		if supDone != nil {
 			select {
 			case err := <-supDone:
+				if reason := plainDiskFullReason(id); reason != "" {
+					t.Fatalf("supervisor %s exited early (%s): %v", id, reason, err)
+				}
 				t.Fatalf("supervisor %s exited early: %v", id, err)
 			default:
 			}
 		}
 		if time.Now().After(deadline) {
+			if reason := plainDiskFullReason(id); reason != "" {
+				t.Fatalf("supervisor %s stopped for disk_full while starting: %s", id, reason)
+			}
 			lm, lerr := host.LoadManifest(id)
 			t.Fatalf("timed out after %s waiting for supervisor %s ready (manifest=%+v err=%v)", supervisorTestWait, id, lm, lerr)
 		}
@@ -254,6 +289,9 @@ func TestSupervisorExecOverBridgeLinkStream(t *testing.T) {
 		defer ls.Close()
 		st, err := ls.Accept(ctx)
 		if err != nil {
+			if reason := plainDiskFullReason(id); reason != "" {
+				t.Fatalf("accept exec stream failed because sandbox stopped for %s: %v", reason, err)
+			}
 			t.Fatalf("accept exec stream: %v", err)
 		}
 		defer st.Close()
@@ -261,6 +299,9 @@ func TestSupervisorExecOverBridgeLinkStream(t *testing.T) {
 		var out, errOut bytes.Buffer
 		code, err := api.ReadExecStream(st, &out, &errOut)
 		if err != nil {
+			if reason := plainDiskFullReason(id); reason != "" {
+				t.Fatalf("ReadExecStream failed because sandbox stopped for %s: %v", reason, err)
+			}
 			t.Fatalf("ReadExecStream: %v", err)
 		}
 		return code, out.String(), errOut.String()

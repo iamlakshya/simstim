@@ -152,8 +152,50 @@ func startFakeGuestLink(t *testing.T, sb *fakeSandbox) (*link.Session, *proto.Wr
 	return sess, w
 }
 
+// abundantTestDiskUsage returns a healthy 50% free reading (50 GiB of 100 GiB)
+// so harness-started supervisors do not trip the real 5% disk_full guard on a
+// nearly full developer disk.
+func abundantTestDiskUsage(string) (int64, int64, bool) { return 50 << 30, 100 << 30, true }
+
+// diskFullReason returns the session's disk_full stop reason from its manifest
+// or audit log, or "" if the sandbox did not stop for disk_full.
+func diskFullReason(id string) string {
+	if m, err := host.LoadManifest(id); err == nil && strings.Contains(m.Status.Reason, "disk_full") {
+		return m.Status.Reason
+	}
+	if raw, err := os.ReadFile(paths.AuditLog(id)); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			if !strings.Contains(line, `"event":"disk_full"`) {
+				continue
+			}
+			var entry struct {
+				Event  string `json:"event"`
+				Detail string `json:"detail"`
+			}
+			if json.Unmarshal([]byte(line), &entry) == nil && entry.Event == "disk_full" {
+				if entry.Detail != "" {
+					return "disk_full: " + entry.Detail
+				}
+				return "disk_full"
+			}
+		}
+	}
+	return ""
+}
+
+func formatSupervisorErr(id, op string, err error) string {
+	if reason := diskFullReason(id); reason != "" {
+		return op + " failed because sandbox " + id + " stopped for " + reason + " (err=" + err.Error() + ")"
+	}
+	return op + ": " + err.Error()
+}
+
 func runSupervisorBG(t *testing.T, id string, sb supervisor.Sandbox, opt supervisor.Options) <-chan error {
 	t.Helper()
+	callerSetDisk := opt.DiskUsageFunc != nil
+	if !callerSetDisk {
+		opt.DiskUsageFunc = abundantTestDiskUsage
+	}
 	done := make(chan error, 1)
 	go func() {
 		done <- supervisor.RunWith(id, sb, opt)
@@ -166,6 +208,9 @@ func runSupervisorBG(t *testing.T, id string, sb supervisor.Sandbox, opt supervi
 		case <-done:
 		case <-time.After(15 * time.Second):
 			t.Errorf("supervisor %s did not exit in cleanup", id)
+		}
+		if reason := diskFullReason(id); reason != "" && (t.Failed() || !callerSetDisk) {
+			t.Errorf("supervisor %s stopped for disk_full: %s", id, reason)
 		}
 		// Remove the session dir so hosttest.cleanup does not try to reap
 		// os.Getpid() (the in-process supervisor's PID).
@@ -184,20 +229,34 @@ func waitSupervisorRunning(t *testing.T, id string, supDone <-chan error) {
 	for {
 		if raw, err := host.HolderRequest(id, "info", nil, 3*time.Second); err == nil {
 			var lm host.Manifest
-			if json.Unmarshal(raw, &lm) == nil && lm.Run.AgentPID != 0 &&
-				lm.Status.State != host.StateStarting &&
-				!api.StatusEnded(lm.Status.State, lm.Status.Source) {
-				return
+			if json.Unmarshal(raw, &lm) == nil {
+				if strings.Contains(lm.Status.Reason, "disk_full") {
+					t.Fatalf("supervisor %s stopped for disk_full: %s", id, lm.Status.Reason)
+				}
+				if lm.Run.AgentPID != 0 &&
+					lm.Status.State != host.StateStarting &&
+					!api.StatusEnded(lm.Status.State, lm.Status.Source) {
+					return
+				}
 			}
+		}
+		if reason := diskFullReason(id); reason != "" {
+			t.Fatalf("supervisor %s stopped for disk_full: %s", id, reason)
 		}
 		if supDone != nil {
 			select {
 			case err := <-supDone:
+				if reason := diskFullReason(id); reason != "" {
+					t.Fatalf("supervisor %s exited before becoming ready (%s): %v", id, reason, err)
+				}
 				t.Fatalf("supervisor %s exited before becoming ready: %v", id, err)
 			default:
 			}
 		}
 		if time.Now().After(deadline) {
+			if reason := diskFullReason(id); reason != "" {
+				t.Fatalf("supervisor %s stopped for disk_full while starting: %s", id, reason)
+			}
 			lm, lerr := host.LoadManifest(id)
 			t.Fatalf("timed out after %s waiting for supervisor %s running (manifest=%+v err=%v)", hosttest.DefaultWaitTimeout, id, lm, lerr)
 		}
@@ -209,15 +268,20 @@ func dialSupervisor(t *testing.T, id string) (net.Conn, *bufio.Reader, *proto.Wr
 	t.Helper()
 	conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(context.Background(), "unix", paths.Socket(id))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(formatSupervisorErr(id, "dial supervisor", err))
 	}
 	r := bufio.NewReader(conn)
 	w := proto.NewWriter(conn)
 	if err := w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Role: "bridge"}); err != nil {
-		t.Fatal(err)
+		_ = conn.Close()
+		t.Fatal(formatSupervisorErr(id, "write hello", err))
 	}
 	if f, err := proto.Read(r); err != nil || f.Type != proto.THello {
-		t.Fatalf("hello reply = %v, %v", f, err)
+		_ = conn.Close()
+		if err != nil {
+			t.Fatal(formatSupervisorErr(id, "read hello", err))
+		}
+		t.Fatalf("hello reply = %v, want THello", f)
 	}
 	return conn, r, w
 }

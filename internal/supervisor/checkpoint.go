@@ -176,11 +176,7 @@ func (s *Supervisor) hasCheckpointDiskRoom(sessDir string, diskMax int64) bool {
 	if diskMax <= 0 {
 		diskMax = host.DefaultMicroVMDiskMax
 	}
-	diskFn := s.opt.DiskUsageFunc
-	if diskFn == nil {
-		diskFn = host.DiskUsage
-	}
-	if avail, _, ok := diskFn(sessDir); ok && avail < diskMax {
+	if avail, _, ok := s.diskUsage(sessDir); ok && avail < diskMax {
 		s.setCheckpointsPaused("low disk")
 		s.log.Warn("checkpoint skipped: low disk", "avail_bytes", avail, "disk_max_bytes", diskMax)
 		return false
