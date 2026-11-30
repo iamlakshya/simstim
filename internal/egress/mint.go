@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 // ErrSecretMisuse signals that a guest sent a sentinel to a host it is not
@@ -61,7 +63,7 @@ type hostSecretEntry struct {
 // zeros when Close is called.
 type MintRegistry struct {
 	mu            sync.RWMutex
-	patterns      []compiledSecretPattern
+	patterns      []redact.Pattern
 	bySentinel    map[string]*hostSecretEntry
 	byHostHash    map[mintValueKey][]*hostSecretEntry
 	knownByLen    []*hostSecretEntry // sorted descending by len(value)
@@ -78,9 +80,9 @@ type MintRegistry struct {
 // NewMintRegistry constructs a MintRegistry loaded with the embedded gitleaks
 // credential patterns.
 func NewMintRegistry() (*MintRegistry, error) {
-	pats, err := builtinSecretPatterns()
+	pats, err := redact.Patterns()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("egress: %w", err)
 	}
 	return &MintRegistry{
 		patterns:      pats,

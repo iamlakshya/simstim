@@ -45,7 +45,7 @@ func (m *MintRegistry) ScanAndMintResponse(rawHost string, body []byte) (out []b
 	// 2. Scan for newly minted credential-shaped strings using gitleaks patterns.
 	var added []*hostSecretEntry
 	for _, pat := range m.patterns {
-		locs := pat.re.FindAllIndex(cur, -1)
+		locs := pat.Re.FindAllIndex(cur, -1)
 		if len(locs) == 0 {
 			continue
 		}
@@ -59,7 +59,7 @@ func (m *MintRegistry) ScanAndMintResponse(rawHost string, body []byte) (out []b
 				last = loc[1]
 				continue
 			}
-			snt, entry, rerr := m.registerMintedLocked(host, pat.id, matched)
+			snt, entry, rerr := m.registerMintedLocked(host, pat.ID, matched)
 			if rerr != nil {
 				m.rollbackMintedLocked(host, added)
 				return nil, 0, nil, rerr
@@ -67,7 +67,7 @@ func (m *MintRegistry) ScanAndMintResponse(rawHost string, body []byte) (out []b
 			buf.WriteString(snt)
 			if entry != nil {
 				added = append(added, entry)
-				minted = append(minted, MintedSecret{PatternID: pat.id, Sentinel: snt})
+				minted = append(minted, MintedSecret{PatternID: pat.ID, Sentinel: snt})
 			}
 			changed = true
 			last = loc[1]

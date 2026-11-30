@@ -17,6 +17,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 func TestEmbeddedServiceRulesHaveSources(t *testing.T) {
@@ -61,16 +62,16 @@ func TestEmbeddedServiceRulesHaveSources(t *testing.T) {
 		}
 	}
 
-	pats, err := builtinSecretPatterns()
+	pats, err := redact.Patterns()
 	if err != nil {
-		t.Fatalf("builtinSecretPatterns: %v", err)
+		t.Fatalf("redact.Patterns: %v", err)
 	}
 	if len(pats) < 10 {
 		t.Fatalf("expected >= 10 embedded secret patterns, got %d", len(pats))
 	}
 	for _, p := range pats {
-		if !strings.HasPrefix(p.source, "https://") {
-			t.Errorf("secret pattern %q missing https source: %q", p.id, p.source)
+		if !strings.HasPrefix(p.Source, "https://") {
+			t.Errorf("secret pattern %q missing https source: %q", p.ID, p.Source)
 		}
 	}
 }
