@@ -318,17 +318,25 @@ func TestSupervisorDecoysLifecycleAlertAndPersist(t *testing.T) {
 
 	// Verify the watch event stream records Detail so `events` shows the decoy
 	// name and destination instead of falling back to generic "secret misuse".
-	watchEvs, err := host.ReadWatchEvents(id, 20)
-	if err != nil {
-		t.Fatalf("ReadWatchEvents: %v", err)
-	}
+	// The supervisor records the watch event after it saves the manifest, so
+	// wait for it as for the manifest above.
+	var watchEvs []api.WatchEvent
 	foundWatch := false
-	for _, we := range watchEvs {
-		if we.Event == api.EventSecretMisuse {
-			if we.Detail != "decoy aws, sent to sts.amazonaws.com" || we.Reason != "decoy aws, sent to sts.amazonaws.com" {
-				t.Fatalf("secret_misuse watch event = %+v, want Detail and Reason %q", we, "decoy aws, sent to sts.amazonaws.com")
+	for deadline := time.Now().Add(5 * time.Second); !foundWatch && time.Now().Before(deadline); {
+		watchEvs, err = host.ReadWatchEvents(id, 20)
+		if err != nil {
+			t.Fatalf("ReadWatchEvents: %v", err)
+		}
+		for _, we := range watchEvs {
+			if we.Event == api.EventSecretMisuse {
+				if we.Detail != "decoy aws, sent to sts.amazonaws.com" || we.Reason != "decoy aws, sent to sts.amazonaws.com" {
+					t.Fatalf("secret_misuse watch event = %+v, want Detail and Reason %q", we, "decoy aws, sent to sts.amazonaws.com")
+				}
+				foundWatch = true
 			}
-			foundWatch = true
+		}
+		if !foundWatch {
+			time.Sleep(25 * time.Millisecond)
 		}
 	}
 	if !foundWatch {
