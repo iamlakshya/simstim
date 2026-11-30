@@ -9,7 +9,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
-// Spec 20 error codes for image pulls, conversions, locking and agents disks.
+// Spec 20 and 21.3 error codes for image pulls, saves, conversions, locking and
+// agents disks.
 const (
 	CodeBadLayer     = "image_bad_layer"
 	CodeTooLarge     = "image_too_large"
@@ -20,6 +21,11 @@ const (
 	CodeDigest       = "digest_mismatch"
 	CodeAgentsDisk   = "agents_disk"
 	CodeNotFound     = "not_found"
+	CodeSecret       = "image_secret"
+	CodeFlagged      = "image_flagged"
+	CodeExists       = "image_exists"
+	CodeElsewhere    = "image_elsewhere"
+	CodeWall         = "image_wall"
 )
 
 // Error is a structured image error carrying a spec error code and a Try hint.

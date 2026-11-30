@@ -134,7 +134,7 @@ func runMicroVM(id, exe string, m *host.Manifest) error {
 		recordMicroVMStartError(id, m, err)
 		return err
 	}
-	return RunWith(id, sb, Options{EgressExe: exe})
+	return RunWith(id, sb, Options{EgressExe: exe, ConverterExe: exe})
 }
 
 func recordMicroVMStartError(id string, m *host.Manifest, err error) {

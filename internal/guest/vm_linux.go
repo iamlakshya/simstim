@@ -64,6 +64,7 @@ func isSocketFD(fd int) bool {
 
 type vmMountState struct {
 	sessionMount string
+	overlayUpper string
 	homeMount    string
 	workMount    string
 	stateMounts  []string
@@ -219,6 +220,8 @@ func runMicroVMInit(cfg vmBootConfig) error {
 		Docker:          cfg.Docker,
 		DockerGID:       dockerGID,
 		SessionMount:    mstate.sessionMount,
+		OverlayUpper:    mstate.overlayUpper,
+		GuestHome:       mstate.homeMount,
 	})
 	close(doneRun)
 	shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))

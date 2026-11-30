@@ -13,7 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-func init() { Features = append(Features, "images") }
+func init() { Features = append(Features, "images", api.FeatureImageSave) }
 
 func (b *bridge) handleImages(req proto.Request) bool {
 	switch req.Op {
@@ -42,6 +42,12 @@ func (b *bridge) handleImages(req proto.Request) bool {
 	case api.OpImageAgentsEnsure:
 		rec, _, err := EnsureAgentsDisk(context.Background())
 		b.reply(req.ID, rec, imageProtoError(err))
+	case api.OpImageSave:
+		b.handleImageSave(req)
+	case api.OpImageKeep:
+		b.handleImageKeep(req)
+	case api.OpImageDrop:
+		b.handleImageDrop(req)
 	default:
 		return false
 	}

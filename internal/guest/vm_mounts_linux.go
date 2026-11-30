@@ -54,9 +54,11 @@ func setupMicroVMRoot(cfg vmBootConfig) (vmMountState, error) {
 	}
 	state.sessionMount = sessMount
 
-	if err := mountOverlayAndTools(cfg.KeepSystem, sessMount); err != nil {
+	upperDir, err := mountOverlayAndTools(cfg.KeepSystem, sessMount)
+	if err != nil {
 		return state, err
 	}
+	state.overlayUpper = upperDir
 	agentsDev := serials["agents"]
 	if agentsDev == "" && isSafeVirtioBlockName(cfg.AgentsDev) {
 		if _, err := os.Stat("/dev/" + cfg.AgentsDev); err == nil {
@@ -112,44 +114,44 @@ func mountMicroVMSessionDisk(devName string) (string, error) {
 	return sessMount, nil
 }
 
-func mountOverlayAndTools(keepSystem bool, sessMount string) error {
+func mountOverlayAndTools(keepSystem bool, sessMount string) (string, error) {
 	sysDir := microVMSysDir()
 	if err := chownMicroVMDir(sysDir, 0, 0, 0o700); err != nil {
-		return fmt.Errorf("create microvm sys dir: %w", err)
+		return "", fmt.Errorf("create microvm sys dir: %w", err)
 	}
 	overlayBase := filepath.Join(sysDir, "overlay")
 	if keepSystem {
 		if sessMount == "" {
-			return errors.New("--keep-system requires a writable session disk. Try: attach a session disk")
+			return "", errors.New("--keep-system requires a writable session disk. Try: attach a session disk")
 		}
 		overlayBase = filepath.Join(sessMount, "overlay")
 	}
 	if err := chownMicroVMDir(overlayBase, 0, 0, 0o700); err != nil {
-		return fmt.Errorf("create overlay base dir: %w", err)
+		return "", fmt.Errorf("create overlay base dir: %w", err)
 	}
 	upperDir := filepath.Join(overlayBase, "upper")
 	workDir := filepath.Join(overlayBase, "work")
 	// upperDir becomes "/" in the merged overlay (so 0755 keeps "/" traversable)
 	// while overlayBase, sysDir and sessMount are all 0:0 0700 to block uid 1000.
 	if err := chownMicroVMDir(upperDir, 0, 0, 0o755); err != nil {
-		return fmt.Errorf("create overlay upper dir: %w", err)
+		return "", fmt.Errorf("create overlay upper dir: %w", err)
 	}
 	if err := chownMicroVMDir(workDir, 0, 0, 0o700); err != nil {
-		return fmt.Errorf("create overlay work dir: %w", err)
+		return "", fmt.Errorf("create overlay work dir: %w", err)
 	}
 	ovOpts := fmt.Sprintf("lowerdir=/mnt/image,upperdir=%s,workdir=%s", upperDir, workDir)
 	if err := unix.Mount("overlay", "/mnt/root", "overlay", 0, ovOpts); err != nil {
-		return fmt.Errorf("mount overlay root: %w", err)
+		return "", fmt.Errorf("mount overlay root: %w", err)
 	}
 	toolsMount := filepath.Join("/run", brand.Name, "tools")
 	if err := mkdirMount(toolsMount); err != nil {
-		return err
+		return "", err
 	}
 	if err := unix.Mount("/", toolsMount, "", unix.MS_BIND|unix.MS_RDONLY, ""); err != nil {
-		return fmt.Errorf("bind tools root: %w", err)
+		return "", fmt.Errorf("bind tools root: %w", err)
 	}
 	_ = unix.Mount("", toolsMount, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, "")
-	return nil
+	return upperDir, nil
 }
 
 func mountGuestHomeAndWork(cfg vmBootConfig, sessMount string) ([]string, error) {

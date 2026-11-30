@@ -11,7 +11,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -167,7 +166,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	}
 	subscriptionAuth := detectSubscriptionAuth(agent, known, boundSecrets, exposedSecrets)
 
-	imgRec, err := resolveMicroVMImage(a.Image)
+	imgRec, err := resolveMicroVMImagePinned(a.Image, a.ImageDigest, a.ImageRootHash)
 	if err != nil {
 		return nil, err
 	}
@@ -390,33 +389,6 @@ func defaultResolveMicroVMAgentsDigest(agentKind string) (string, error) {
 	// Never fall back to LatestAgentsDisk(): an upgraded host may still carry
 	// a legacy pre-0061 host-installed disk in images/agents/latest.json.
 	return "", nil
-}
-
-func resolveMicroVMImage(query string) (api.ImageRecord, error) {
-	store := ImageStore()
-	q := strings.TrimSpace(query)
-	if q != "" && q != "default" {
-		rec, _, err := store.Get(q)
-		if err != nil {
-			return api.ImageRecord{}, imageProtoError(err)
-		}
-		return rec, nil
-	}
-	if dp, err := image.DefaultForArch(runtime.GOARCH); err == nil {
-		if rec, _, gerr := store.Get(dp.PlatformDigest); gerr == nil {
-			return rec, nil
-		}
-	}
-	list, err := store.List()
-	if err != nil {
-		return api.ImageRecord{}, imageProtoError(err)
-	}
-	for _, rec := range list {
-		if rec.Arch == "" || rec.Arch == runtime.GOARCH {
-			return rec, nil
-		}
-	}
-	return api.ImageRecord{}, UserError("image_missing", "no microvm root image is stored on this host", brand.Name+" image pull default <host>")
 }
 
 // validateRuntimeAssets checks the client's runtime pins for a new microvm.

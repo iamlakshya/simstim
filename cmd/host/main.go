@@ -77,6 +77,8 @@ var commands = map[string]func(args []string) error{
 	"egress": runEgress,
 	// Internal confinement trampoline for trusted-side jails (spec 5.6).
 	jail.ExecSubcommand: jail.RunExec,
+	// Internal jailed image converter for microvm `image save` (spec 21.3).
+	"image-save-convert": runImageSaveConvert,
 	// SFTP, exec/shell, loopback port dial and bundle pull for the client's
 	// files and editors path (spec 6.10, 17.7, 21.1). Not for people.
 	"sftp":          runSFTP,

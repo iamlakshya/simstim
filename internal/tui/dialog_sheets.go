@@ -166,6 +166,19 @@ func (d *details) view(m *Model) string {
 		}
 		body = append(body, field("Status", sFaint.Render(sentence(msg))))
 	}
+	if saved := client.SavedImagesOnHost(h.name()); len(saved) > 0 {
+		labeled := make([]string, len(saved))
+		for i, ref := range saved {
+			labeled[i] = ref + " (made on " + h.name() + ")"
+		}
+		for n, l := range joinWrap(labeled, cw-labelW) {
+			k := ""
+			if n == 0 {
+				k = "Images"
+			}
+			body = append(body, field(k, l))
+		}
+	}
 	body = append(body, "")
 	hints := []hint{{"t", "test"}, {"s", "shell"}, {"r", "reconnect"}, {"x", "remove"}, {"esc", "back"}}
 	return sheet(w, h.name(), m.hostState(h, w-8-cells(h.name())), hints, trimBlank(body), toneNormal)

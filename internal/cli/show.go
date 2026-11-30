@@ -418,7 +418,11 @@ func showSandbox(w *api.WallInfo) string {
 		opts = append(opts, "keep-system")
 	}
 	if w.Image != "" {
-		opts = append(opts, "image "+w.Image)
+		imgText := "image " + w.Image
+		if origin := client.SavedImageOrigin(w.Image, w.ImageDigest); origin != "" {
+			imgText += " (made on " + origin + ")"
+		}
+		opts = append(opts, imgText)
 	}
 	if len(opts) == 0 {
 		return w.Level

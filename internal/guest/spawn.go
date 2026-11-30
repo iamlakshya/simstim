@@ -78,6 +78,15 @@ func (r *runner) handleMoreCtl(ctx context.Context, reply func(any, *proto.Error
 		reply(RefsResp{Refs: r.collectRefs(ctx, "")}, nil)
 	case "ports":
 		reply(r.listSandboxPorts(), nil)
+	case "changes":
+		var a ChangesReq
+		if len(req.Args) > 0 {
+			if err := json.Unmarshal(req.Args, &a); err != nil {
+				reply(nil, &proto.Error{Code: "bad_request", Message: "invalid changes request", Hint: "Update the host helper."})
+				return
+			}
+		}
+		reply(r.collectChanges(a), nil)
 	default:
 		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown ctl op " + req.Op, Hint: "Update the host helper."})
 	}
@@ -260,6 +269,9 @@ func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperE
 	r.mu.Lock()
 	r.baseEnv = base
 	r.baseCwd = a.Cwd
+	r.guestHome = envLookup(agentEnv, "HOME")
+	r.workspaceGuest = a.WorkspaceGuest
+	r.cacheDirs = append([]string(nil), a.CacheDirs...)
 	r.keepFiles = append([]string(nil), a.Keep...)
 	r.mu.Unlock()
 	r.restoreKeepFiles()

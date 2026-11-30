@@ -149,6 +149,9 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 		d, _ := processDumpable()
 		res, _ := json.Marshal(StatusResult{Session: id, Dumpable: d})
 		return proto.Response{ID: req.ID, OK: true, Result: res}
+	case "sentinels":
+		res, _ := json.Marshal(srv.Mint.Sentinels())
+		return proto.Response{ID: req.ID, OK: true, Result: res}
 	default:
 		return proto.Response{
 			ID:    req.ID,

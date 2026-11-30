@@ -159,9 +159,11 @@ type NewArgs struct {
 	// Caches adds relative cache paths under /home/agent, or drops one from
 	// the built-in list with a leading "!" (spec 17.5).
 	Caches []string `json:"caches,omitempty"`
-	// Image names the OCI image reference or digest for a walled session
-	// (--image / sandbox.image, decision 0061).
-	Image string `json:"image,omitempty"`
+	// Image, ImageDigest and ImageRootHash pin the session's OCI or saved
+	// image from images.lock (decision 0061, isolation spec 21.3).
+	Image         string `json:"image,omitempty"`
+	ImageDigest   string `json:"image_digest,omitempty"`
+	ImageRootHash string `json:"image_root_hash,omitempty"`
 	// KeepSystem keeps microvm root filesystem changes on the session disk
 	// across stop and start (--keep-system / sandbox.system = "keep").
 	KeepSystem bool `json:"keep_system,omitempty"`

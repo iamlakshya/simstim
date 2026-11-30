@@ -333,3 +333,84 @@ func TestSandboxedShellUsesImageShellAndIgnoresHostLoginShell(t *testing.T) {
 		t.Fatalf("newSandboxedWalled shell argv (sh-only) = %v, want /bin/sh", mSh.Agent.Argv)
 	}
 }
+
+func TestResolvePinnedImageRejectsEmptyOrMismatchedRootHash(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Cleanup(func() { _ = image.RemoveTree(paths.ImagesDir()) })
+
+	platHex := strings.Repeat("a", 64)
+	platDigest := "sha256:" + platHex
+	wantRoot := strings.Repeat("b", 64)
+	imgDir := filepath.Join(paths.ImagesDir(), platHex)
+	rfDir := filepath.Join(imgDir, "rootfs")
+	if err := os.MkdirAll(filepath.Join(rfDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(imgDir, "rootfs.img"), []byte("ext4-stub"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	writeMeta := func(rootHash string) {
+		t.Helper()
+		now := time.Now().UTC()
+		rec := api.ImageRecord{
+			Ref:            "devtools",
+			Digest:         platDigest,
+			PlatformDigest: platDigest,
+			Arch:           runtime.GOARCH,
+			RootHash:       rootHash,
+			ConvertedAt:    now,
+			UsedAt:         now,
+			Saved:          true,
+		}
+		b, _ := json.Marshal(rec)
+		if err := os.WriteFile(filepath.Join(imgDir, "image.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rfRec := image.RootfsRecord{
+			PlatformDigest: platDigest,
+			RootHash:       rootHash,
+			TarSHA256:      strings.Repeat("d", 64),
+			Entries:        1,
+			Bytes:          10,
+			ExtractedAt:    now,
+		}
+		rb, _ := json.Marshal(rfRec)
+		if err := os.WriteFile(filepath.Join(imgDir, "rootfs.json"), rb, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	checkMismatch := func(t *testing.T, label string, err error) {
+		t.Helper()
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != image.CodeRootMismatch {
+			t.Fatalf("%s: got %T (%v), want proto.Error{Code:%s}", label, err, err, image.CodeRootMismatch)
+		}
+	}
+
+	// 1. Matching root hash succeeds for both microvm and process/gvisor walls.
+	writeMeta(wantRoot)
+	if _, err := resolveMicroVMImagePinned("devtools", platDigest, wantRoot); err != nil {
+		t.Fatalf("resolveMicroVMImagePinned(matching): %v", err)
+	}
+	if _, _, err := resolveSandboxedWallImage(NewArgs{Image: "devtools", ImageDigest: platDigest, ImageRootHash: wantRoot}); err != nil {
+		t.Fatalf("resolveSandboxedWallImage(matching): %v", err)
+	}
+
+	// 2. Different expected root hash fails closed with image_root_mismatch.
+	wrongRoot := strings.Repeat("f", 64)
+	_, err := resolveMicroVMImagePinned("devtools", platDigest, wrongRoot)
+	checkMismatch(t, "microvm mismatched root_hash", err)
+	_, _, err = resolveSandboxedWallImage(NewArgs{Image: "devtools", ImageDigest: platDigest, ImageRootHash: wrongRoot})
+	checkMismatch(t, "wall mismatched root_hash", err)
+
+	// 3. Empty stored root_hash must NOT bypass expected root hash verification.
+	writeMeta("")
+	_, err = resolveMicroVMImagePinned("devtools", platDigest, wantRoot)
+	checkMismatch(t, "microvm empty stored root_hash", err)
+	_, _, err = resolveSandboxedWallImage(NewArgs{Image: "devtools", ImageDigest: platDigest, ImageRootHash: wantRoot})
+	checkMismatch(t, "wall empty stored root_hash", err)
+}

@@ -113,10 +113,11 @@ simstim attach my-vps/auth-fix      # go back to a session
 
 | Command | What it does |
 | --- | --- |
-| [`image`](image.md) | List, pull and remove session images on a host |
+| [`image`](image.md) | List, pull, save and remove session images on a host |
 | [`image ls`](image_ls.md) | List the session images stored on a host |
 | [`image pull`](image_pull.md) | Pin an OCI image and pull it onto a host |
 | [`image rm`](image_rm.md) | Remove a stored session image from a host |
+| [`image save`](image_save.md) | Save a running microvm sandbox as a host-local image |
 
 ## Setup and help
 

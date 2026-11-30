@@ -22,6 +22,8 @@ func (r *runner) handleExtraStream(ctx context.Context, st *link.Stream) {
 		r.serveExec(ctx, st)
 	case link.KindBundle:
 		r.serveBundle(ctx, st)
+	case link.KindLayer:
+		r.serveLayer(ctx, st)
 	default:
 		_ = st.Close()
 	}

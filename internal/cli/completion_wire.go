@@ -232,6 +232,7 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"debug", "start"},
 		[]string{"debug", "stop"},
 		[]string{"debug", "save"},
+		[]string{"image", "save"},
 	)
 
 	add(cobra.NoFileCompletions,

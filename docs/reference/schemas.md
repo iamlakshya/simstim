@@ -35,7 +35,8 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`policy_apply`](#policy_apply) | `v1` | `stable` | `object` | `policy apply` | Preview or live push of changed policy files to running sandboxes. |
 | [`policy_lockdown`](#policy_lockdown) | `v1` | `stable` | `object` | `policy lockdown` | Result of enabling or lifting host-wide sandbox lockdown. |
 | [`policy_learn`](#policy_learn) | `v1` | `stable` | `object` | `policy learn` | Proposed and written allow rules learned from a session's audit log. |
-| [`image`](#image) | `v1` | `stable` | `array\|object` | `image ls`, `image pull`, `image rm` | One converted OCI session image record stored on a host. |
+| [`image`](#image) | `v1` | `stable` | `array\|object` | `image ls`, `image pull`, `image rm` | One converted OCI or saved session image record stored on a host. |
+| [`image_save`](#image_save) | `v1` | `stable` | `object` | `image save` | Saved microvm session image digest, root hash, flagged changes and omitted paths returned by image save `--json`. |
 | [`doctor`](#doctor) | `v1` | `stable` | `object` | `doctor` | Checks and available or applied fixes on this computer. |
 | [`doctor_terminal`](#doctor_terminal) | `v1` | `stable` | `object` | `doctor terminal` | Probed terminal capabilities, XTVERSION identity and advisory matches. |
 | [`doctor_key`](#doctor_key) | `v1` | `stable` | `stream` | `doctor keys` | One compact JSON object line per key or paste event streamed by doctor keys `--json`. |
@@ -725,7 +726,7 @@ Proposed and written allow rules learned from a session's audit log.
 
 ## `image`
 
-One converted OCI session image record stored on a host.
+One converted OCI or saved session image record stored on a host.
 
 - **Schema ID:** `https://simstim.dev/schemas/v1/image.schema.json`
 - **Version:** `v1` (`stable`)
@@ -739,12 +740,39 @@ One converted OCI session image record stored on a host.
 | `arch` | `string` | yes | Target CPU architecture. |
 | `converted_at` | `string (date-time)` | yes | UTC timestamp when the image was converted. |
 | `data_blocks` | `integer` | yes | Number of dm-verity data blocks. |
-| `digest` | `string` | yes | Pinned manifest list or image digest. |
-| `platform_digest` | `string` | yes | Resolved platform manifest digest. |
-| `ref` | `string` | yes | OCI image reference. |
+| `digest` | `string` | yes | Pinned manifest list, image or saved rootfs.img digest. |
+| `made_on` | `string` | no | Host name where a saved image was made (host-scoped). |
+| `platform_digest` | `string` | yes | Resolved platform manifest or saved rootfs.img digest. |
+| `ref` | `string` | yes | OCI or saved image reference. |
 | `root_hash` | `string` | yes | dm-verity root hash. |
+| `saved` | `boolean` | no | Whether the image was created by image save on this host. |
 | `size` | `integer` | yes | Image size in bytes. |
 | `used_at` | `string (date-time)` | yes | UTC timestamp when the image was last used. |
+
+## `image_save`
+
+Saved microvm session image digest, root hash, flagged changes and omitted paths returned by image save --json.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/image_save.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `image save`
+- **Inspect:** `simstim api schema image_save`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `arch` | `string` | yes | Target CPU architecture. |
+| `data_blocks` | `integer` | yes | Number of dm-verity data blocks. |
+| `digest` | `string` | yes | SHA-256 digest of the saved rootfs.img. |
+| `flagged` | `array<object>` | no | Changed paths flagged by review.toml. |
+| `host` | `string` | yes | Host where the saved image lives. |
+| `platform_digest` | `string` | yes | SHA-256 digest of the saved rootfs.img. |
+| `ref` | `string` | yes | Saved image name. |
+| `root_hash` | `string` | yes | dm-verity root hash. |
+| `session` | `string` | yes | Source session ID. |
+| `size` | `integer` | yes | Saved image size in bytes. |
+| `skipped` | `array<object>` | no | Paths omitted from the saved image. |
 
 ## `doctor`
 

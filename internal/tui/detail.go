@@ -98,6 +98,11 @@ func (m *Model) sessionDetailTail(h *hostConn, s client.Session) []string {
 		}
 		tail = append(tail, "forked from "+parent)
 	}
+	if api.IsWalled(s.Wall) && s.Wall.Image != "" {
+		if origin := client.SavedImageOrigin(s.Wall.Image, s.Wall.ImageDigest); origin != "" {
+			tail = append(tail, "image "+s.Wall.Image+" (made on "+origin+")")
+		}
+	}
 	if api.IsWalled(s.Wall) && s.Unknown != "" && s.Unknown != "ask" {
 		tail = append(tail, "net: "+s.Unknown)
 	}

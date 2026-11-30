@@ -123,6 +123,24 @@ func (r ImagePinResult) HostImageArg() string {
 	return r.Ref
 }
 
+// ApplyToNewArgs applies a resolved pin to NewArgs. For host-saved images it
+// preserves the friendly ref name alongside the pinned digest and root hash;
+// for OCI images it passes the exact pinned platform or manifest digest.
+func (r ImagePinResult) ApplyToNewArgs(a *NewArgs) {
+	if r.IsDefault {
+		return
+	}
+	if r.Entry.HostID != "" {
+		a.Image = r.Ref
+		a.ImageDigest = r.Digest
+		if len(r.Entry.Platforms) == 1 {
+			a.ImageRootHash = r.Entry.Platforms[0].RootHash
+		}
+		return
+	}
+	a.Image = r.HostImageArg()
+}
+
 // ResolveAndPinImage resolves ref on the laptop and pins it in images.lock
 // using the current config.toml [sandbox.image_policy] settings.
 func ResolveAndPinImage(ctx context.Context, ref, hostName string, update bool) (ImagePinResult, error) {
@@ -207,6 +225,17 @@ func EnsurePinnedImageForStart(ctx context.Context, settings Settings, ref, host
 
 	entry, hasExisting := findLockEntry(lf, canonical)
 	if hasExisting {
+		if entry.HostID != "" {
+			if entry.HostID != hostName {
+				return ImagePinResult{}, clientImageError(image.ElsewhereError(entry.Ref, entry.HostID))
+			}
+			return ImagePinResult{
+				Ref:            entry.Ref,
+				Digest:         entry.Digest,
+				PlatformDigest: entry.Digest,
+				Entry:          entry,
+			}, nil
+		}
 		return ensureExistingPinForStart(ctx, lockPath, entry, arch, policy, policyHash)
 	}
 

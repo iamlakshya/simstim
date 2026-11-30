@@ -212,7 +212,7 @@ func newCheckpointTestFixture(t *testing.T, keep int, opt Options) *checkpointTe
 		ctl:      ctl,
 		ctlW:     proto.NewWriter(ctl),
 		limiter:  newEventLimiter(MaxCtlEventsPerSec),
-		pending:  map[uint64]chan proto.Response{},
+		pending:  map[uint64]ctlPending{},
 		m:        m,
 		sessions: map[string]*sandboxSession{id: {id: id, m: m}},
 		doneCh:   make(chan struct{}),

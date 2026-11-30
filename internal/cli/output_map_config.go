@@ -7,6 +7,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/schema"
 	"github.com/iamlakshya/simstim/internal/tui"
 )
@@ -229,7 +230,22 @@ func mapConfigReport(rep configReport) schema.ConfigCheckResult {
 	}
 }
 
+func imageMadeOn(rec api.ImageRecord, hostName string) string {
+	if origin := client.SavedImageOrigin(rec.Ref, rec.PlatformDigest); origin != "" {
+		return origin
+	}
+	if rec.Saved {
+		return hostName
+	}
+	return ""
+}
+
 func mapImageRecord(rec api.ImageRecord) schema.ImageRecord {
+	return mapImageRecordForHost(rec, "")
+}
+
+func mapImageRecordForHost(rec api.ImageRecord, hostName string) schema.ImageRecord {
+	madeOn := imageMadeOn(rec, hostName)
 	return schema.ImageRecord{
 		V:              schema.Version,
 		Ref:            rec.Ref,
@@ -241,13 +257,15 @@ func mapImageRecord(rec api.ImageRecord) schema.ImageRecord {
 		Size:           rec.Size,
 		ConvertedAt:    rec.ConvertedAt,
 		UsedAt:         rec.UsedAt,
+		Saved:          rec.Saved || madeOn != "",
+		MadeOn:         madeOn,
 	}
 }
 
-func mapImageRecords(in []api.ImageRecord) []schema.ImageRecord {
+func mapImageRecordsForHost(in []api.ImageRecord, hostName string) []schema.ImageRecord {
 	out := make([]schema.ImageRecord, len(in))
 	for i, rec := range in {
-		out[i] = mapImageRecord(rec)
+		out[i] = mapImageRecordForHost(rec, hostName)
 	}
 	return out
 }

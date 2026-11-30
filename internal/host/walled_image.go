@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"runtime"
@@ -101,4 +102,67 @@ func resolveInRootfs(rootfs, cmd string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func resolveMicroVMImage(query string) (api.ImageRecord, error) {
+	return resolveMicroVMImagePinned(query, "", "")
+}
+
+func resolveMicroVMImagePinned(ref, digest, expectedRootHash string) (api.ImageRecord, error) {
+	store := ImageStore()
+	d := strings.TrimSpace(digest)
+	q := strings.TrimSpace(ref)
+
+	var (
+		rec api.ImageRecord
+		err error
+	)
+	switch {
+	case d != "":
+		rec, _, err = store.Get(d)
+	case q != "" && q != "default":
+		rec, _, err = store.Get(q)
+		if err != nil {
+			if ie, ok := image.AsError(err); ok && ie.Code == image.CodeNotFound {
+				rec, _, err = store.FindByRef(q, runtime.GOARCH)
+			}
+		}
+	default:
+		if dp, derr := image.DefaultForArch(runtime.GOARCH); derr == nil {
+			if got, _, gerr := store.Get(dp.PlatformDigest); gerr == nil {
+				rec = got
+				break
+			}
+		}
+		list, lerr := store.List()
+		if lerr != nil {
+			return api.ImageRecord{}, imageProtoError(lerr)
+		}
+		found := false
+		for _, item := range list {
+			if item.Arch == "" || item.Arch == runtime.GOARCH {
+				rec = item
+				found = true
+				break
+			}
+		}
+		if !found {
+			return api.ImageRecord{}, UserError("image_missing", "no microvm root image is stored on this host", brand.Name+" image pull default <host>")
+		}
+	}
+	if err != nil {
+		return api.ImageRecord{}, imageProtoError(err)
+	}
+	if want := strings.TrimSpace(expectedRootHash); want != "" && !strings.EqualFold(strings.TrimSpace(rec.RootHash), want) {
+		got := strings.TrimSpace(rec.RootHash)
+		if got == "" {
+			got = "none"
+		}
+		return api.ImageRecord{}, UserError(
+			image.CodeRootMismatch,
+			fmt.Sprintf("image %s has root hash %s on this host, expected %s", rec.Ref, got, want),
+			fmt.Sprintf("Remove it with `%s image rm %s <host>` and save or pull it again.", brand.Name, rec.PlatformDigest),
+		)
+	}
+	return rec, nil
 }

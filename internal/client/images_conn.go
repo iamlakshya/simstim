@@ -154,6 +154,11 @@ func (c *Conn) PrepareSessionImage(ctx context.Context, settings Settings, ref s
 	if err != nil {
 		return ImagePinResult{}, err
 	}
+	if pin.Entry.HostID != "" {
+		c.rememberVerifiedImage(pin.Ref, policyHash)
+		c.rememberVerifiedImage(pin.Digest, policyHash)
+		return pin, nil
+	}
 	if pin.IsDefault || pin.Digest == "" {
 		return pin, nil
 	}
@@ -219,9 +224,7 @@ func (c *Conn) ensureSessionImage(ctx context.Context, a NewArgs) (NewArgs, erro
 	if err != nil {
 		return a, err
 	}
-	if !pin.IsDefault {
-		a.Image = pin.HostImageArg()
-	}
+	pin.ApplyToNewArgs(&a)
 	return a, nil
 }
 

@@ -77,7 +77,7 @@ func (s *Supervisor) serveSessionConn(sessionID string, conn net.Conn) {
 		Protocol: version.Protocol,
 		Version:  version.Version,
 		Role:     "supervisor",
-		Features: []string{"put", "port.grant", "sftp", "ssh.exec", "arm", "spawn", "stop", "pull.bundle", "pulled", api.FeatureSSHKey, api.FeaturePolicy, api.FeaturePolicyCheck, api.FeaturePolicyReplace, api.FeatureFork, api.FeatureRewind},
+		Features: []string{"put", "port.grant", "sftp", "ssh.exec", "arm", "spawn", "stop", "pull.bundle", "pulled", api.FeatureSSHKey, api.FeaturePolicy, api.FeaturePolicyCheck, api.FeaturePolicyReplace, api.FeatureFork, api.FeatureRewind, api.FeatureImageSave},
 	}); err != nil {
 		return
 	}
@@ -264,6 +264,12 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 		s.handleForkCopy(w, req)
 	case "refs":
 		s.handleRefs(w, req)
+	case api.OpImageSave:
+		s.handleImageSave(w, req)
+	case api.OpImageKeep:
+		s.handleImageKeep(w, req)
+	case api.OpImageDrop:
+		s.handleImageDrop(w, req)
 	case api.OpPeek, api.OpSend:
 		s.forwardHolderRequest(sessionID, w, req)
 	case api.OpPorts:

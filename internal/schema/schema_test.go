@@ -238,6 +238,13 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			PlatformDigest: "sha256:bbb", Arch: "amd64", RootHash: "ccc",
 			DataBlocks: 100, Size: 409600, ConvertedAt: now, UsedAt: now,
 		},
+		"image_save": schema.ImageSaveResult{
+			V: schema.Version, Ref: "devtools", Host: "my-vps", Session: "abcd2345",
+			Digest: "sha256:aaa", PlatformDigest: "sha256:aaa", Arch: "amd64",
+			RootHash: "ccc", DataBlocks: 100, Size: 409600,
+			Flagged: []schema.ImageSaveFlagged{{Path: "/usr/local/bin/tool", Category: "path", Reason: "file in PATH"}},
+			Skipped: []schema.ImageSaveSkipped{{Path: "/work", Reason: "session workspace"}},
+		},
 		"doctor": schema.DoctorResult{
 			V: schema.Version, Checks: []schema.Check{{ID: "ssh", Name: "ssh", OK: true}}, Fixes: []schema.Fix{},
 		},

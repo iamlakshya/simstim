@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -82,9 +84,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	}
 	subscriptionAuth := detectSubscriptionAuth(agent, known, boundSecrets, exposedSecrets)
 
-	imgCtx, imgCancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	imgRec, rootfsDir, err := ensureWallRootfs(imgCtx, a.Image)
-	imgCancel()
+	imgRec, rootfsDir, err := resolveSandboxedWallImage(a)
 	if err != nil {
 		return nil, err
 	}
@@ -433,4 +433,29 @@ func processWalledEnv(a NewArgs, id, guestHome string, extraPathDirs []string, a
 		env = append(env, k+"="+vars[k])
 	}
 	return env, term
+}
+
+func resolveSandboxedWallImage(a NewArgs) (api.ImageRecord, string, error) {
+	imgCtx, imgCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer imgCancel()
+	query := strings.TrimSpace(a.Image)
+	if d := strings.TrimSpace(a.ImageDigest); d != "" {
+		query = d
+	}
+	imgRec, rootfsDir, err := ensureWallRootfs(imgCtx, query)
+	if err != nil {
+		return api.ImageRecord{}, "", err
+	}
+	if want := strings.TrimSpace(a.ImageRootHash); want != "" && !strings.EqualFold(strings.TrimSpace(imgRec.RootHash), want) {
+		got := strings.TrimSpace(imgRec.RootHash)
+		if got == "" {
+			got = "none"
+		}
+		return api.ImageRecord{}, "", UserError(
+			image.CodeRootMismatch,
+			fmt.Sprintf("image %s has root hash %s on this host, expected %s", imgRec.Ref, got, want),
+			fmt.Sprintf("Remove it with `%s image rm %s <host>` and save or pull it again.", brand.Name, imgRec.PlatformDigest),
+		)
+	}
+	return imgRec, rootfsDir, nil
 }

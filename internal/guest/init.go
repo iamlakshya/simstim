@@ -94,20 +94,23 @@ type runner struct {
 	opts   RunOptions
 	sess   *link.Session
 
-	mu           sync.Mutex
-	ctlW         *proto.Writer
-	holders      map[string]*managedHolder
-	managed      map[int]struct{}
-	execPGIDs    map[int]uint64
-	execPGIDSeq  uint64
-	baseEnv      []string
-	baseCwd      string
-	keepFiles    []string
-	sshAgent     *SSHAgentBridge
-	execs        map[string]*pendingExec
-	freezer      *fsFreezer
-	shutdownOnce sync.Once
-	shutdownDone chan struct{}
+	mu             sync.Mutex
+	ctlW           *proto.Writer
+	holders        map[string]*managedHolder
+	managed        map[int]struct{}
+	execPGIDs      map[int]uint64
+	execPGIDSeq    uint64
+	baseEnv        []string
+	baseCwd        string
+	guestHome      string
+	workspaceGuest string
+	cacheDirs      []string
+	keepFiles      []string
+	sshAgent       *SSHAgentBridge
+	execs          map[string]*pendingExec
+	freezer        *fsFreezer
+	shutdownOnce   sync.Once
+	shutdownDone   chan struct{}
 
 	stopOnce sync.Once
 	stopCh   chan struct{}

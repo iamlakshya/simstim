@@ -57,6 +57,34 @@ issuer = "https://token.actions.githubusercontent.com"
 - **Per-platform coverage:** a signature on a multi-architecture index digest covers every architecture in it and is recorded on the `[[image]]` entry in `images.lock`. A signature on one platform manifest covers that architecture alone and is recorded on `[[image.platform]]`, so starting on another unsigned architecture fails with `image_signature`.
 - **Policy changes and custom roots:** changing `identity`, `issuer` or `trusted_root` changes the policy hash recorded in `images.lock` and forces a fresh verification on the next pull or start. Set `trusted_root = "/path/to/trusted_root.json"` under `[sandbox.image_policy]` to use a private Sigstore instance or a newer public-good root before upgrading simstim. Run `simstim config check` to validate `[sandbox.image_policy]`.
 
+## Save an image from a microvm sandbox
+
+When you have installed toolchains or system packages inside a running `microvm` sandbox, save its root filesystem and overlay changes as a verified image on the same host:
+
+<!-- test: help (needs a running microvm session) -->
+```sh
+simstim image save my-server/setup devtools
+```
+
+Saved image names match `^[a-z0-9][a-z0-9._-]{0,63}$` and cannot be `default`. With the default `system = "reset"` mode, `image save` captures the changes made since the sandbox last started.
+
+What `image save` leaves out and checks before keeping the image:
+
+- **Left-out paths:** `/proc`, `/sys`, `/dev`, `/work` (and any mirrored workspace path), `/mnt`, `/tmp`, `/var/tmp`, `/run`, `/opt/agents`, `/opt/simstim`, every agent's `StateDirs`, kept package caches, every agent's `LoginFiles`, decoys, and private home folders and filenames matching the paste guard (such as `.ssh`, `.aws`, `.config`, `.gnupg`, `.kube`, `.docker`, `.env`, `*.pem`, `*.key`, `id_*` and `credentials*`) never enter the image, even if the guest tries to send them.
+- **Secret scan:** a jailed converter with no network scans every file in the stream for the session's secret values (fetched on your laptop and held in memory only), gateway sentinels and decoy values in both raw bytes and all three standard base64 alignments. Any match stops the save with `image_secret` and keeps nothing.
+- **Change review:** changes to shell start files, git configuration or templates, folders on `PATH` or `~/.local/bin`, systemd units, cron files, dynamic loader config (`/etc/ld.so.preload` and `/etc/ld.so.conf.d/`) and setuid or setgid binaries are listed for review. Pass `--allow-flagged` (or answer yes at a terminal) to keep an image with flagged changes; otherwise the staged image is deleted and the command stops with `image_flagged`. Unkept staged saves are pruned after one hour.
+
+> [!NOTE]
+> Every agent's `LoginFiles` are omitted at their own paths, so a login made inside the sandbox does not enter an image there. A copy of a sandbox login written to another path can still enter the image, because the secret scan only knows values from your laptop and the gateway. Treat every saved image as private to its host.
+
+Saved images stay on the host that made them. Your laptop pins the saved image's SHA-256 digest and dm-verity root hash in `images.lock` with `host_id` set to that host, marks it `made on <host>` in `image ls`, `show` and the launcher, and refuses to start it on any other host (`image_elsewhere`). Pass `--replace` to update an existing saved image name on the same host:
+
+<!-- test: help (needs a running microvm session) -->
+```sh
+simstim image save my-server/setup devtools --allow-flagged --replace
+simstim new my-server --wall microvm --image devtools
+```
+
 ## List and remove stored images
 
 List the converted images on a host:

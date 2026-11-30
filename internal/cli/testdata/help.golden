@@ -49,7 +49,7 @@ Agents:
   agents      List the agents, install one on a host, and log in to it
 
 Images:
-  image       List, pull and remove session images on a host
+  image       List, pull, save and remove session images on a host
 
 Setup and help:
   setup       Set up step by step: a host, its agents, and their logins

@@ -9,7 +9,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/image"
 )
 
 // The launcher's host details sheet renders from client.BuildHostDetails,
@@ -221,5 +223,51 @@ func TestSessionDetailAndPeekShowMemoryAndCPU(t *testing.T) {
 	endedLine := ansi.Strip(hs.m.sessionDetail(hc, endedSess, 120, false))
 	if strings.Contains(endedLine, "2.1 of 2.9 GiB") || strings.Contains(endedLine, "CPU 40%") {
 		t.Errorf("sessionDetail(ended) should omit live memory/CPU: %q", endedLine)
+	}
+}
+
+func TestSavedImageMarkedMadeOnHost(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	digest := "sha256:" + strings.Repeat("a", 64)
+	if _, err := image.PinSaved(client.ImagesLockPath(), "devtools", digest, "box", image.LockPlatform{
+		Arch:       "amd64",
+		Digest:     digest,
+		RootHash:   strings.Repeat("b", 64),
+		DataBlocks: 64,
+		RootFrom:   "box",
+	}, false); err != nil {
+		t.Fatalf("PinSaved: %v", err)
+	}
+
+	sess := client.Session{
+		ID:    "abcd2345",
+		Name:  "dev",
+		Agent: "claude",
+		Cwd:   "/work",
+		State: "idle",
+		Alive: true,
+		Wall: &api.WallInfo{
+			Level:       api.LevelMicroVM,
+			Image:       "devtools",
+			ImageDigest: digest,
+		},
+	}
+	be := newFakeBackend()
+	be.hosts = []client.Host{{Name: "box", SSH: "dev@box"}}
+	be.state["box"] = &fakeHost{
+		info:     client.HostInfo{OS: "linux", Arch: "amd64"},
+		sessions: []client.Session{sess},
+	}
+	hs := newHarness(t, be, 140, 40)
+	hc := hs.m.hostByName("box")
+
+	line := ansi.Strip(hs.m.sessionDetail(hc, sess, 140, false))
+	if !strings.Contains(line, "image devtools (made on box)") {
+		t.Errorf("sessionDetail missing made-on label: %q", line)
+	}
+
+	sheetText := ansi.Strip((&details{host: "box"}).view(hs.m))
+	if !strings.Contains(sheetText, "devtools (made on box)") {
+		t.Errorf("host details sheet missing saved image made-on label:\n%s", sheetText)
 	}
 }

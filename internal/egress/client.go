@@ -418,6 +418,24 @@ func (c *Client) Status(ctx context.Context) (StatusResult, error) {
 	return res, nil
 }
 
+// Sentinels queries the running egress process for active opaque sentinel
+// tokens (never real secret values) so image save can scan for leaked sentinels
+// (isolation spec 21.3 step 5).
+func (c *Client) Sentinels(ctx context.Context) (map[string]string, error) {
+	raw, err := c.call(ctx, "sentinels", nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var res map[string]string
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, fmt.Errorf("egress client: decode sentinels: %w", err)
+	}
+	return res, nil
+}
+
 // OpenEgress opens a new network flow stream to the egress process.
 func (c *Client) OpenEgress(ctx context.Context, hdr StreamHeader) (*link.Stream, error) {
 	return c.sess.Open(ctx, link.KindEgress, hdr)

@@ -410,6 +410,36 @@ func (m *MintRegistry) registerMintedLocked(host, patternID string, rawVal []byt
 	return snt, true
 }
 
+// Sentinels returns a map from secret or minted-pattern name to opaque
+// sentinel token currently registered in memory. Real secret values are never
+// returned (isolation spec 21.3 step 5).
+func (m *MintRegistry) Sentinels() map[string]string {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.bySentinel) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m.bySentinel))
+	for snt, e := range m.bySentinel {
+		if snt == "" {
+			continue
+		}
+		label := e.name
+		if label == "" {
+			label = "sentinel"
+		}
+		// Keep unique keys if multiple minted tokens share a pattern name.
+		if _, dup := out[label]; dup {
+			label = label + ":" + snt[:min(12, len(snt))]
+		}
+		out[label] = snt
+	}
+	return out
+}
+
 // Close zeros every stored secret value in memory and clears the registry.
 func (m *MintRegistry) Close() {
 	if m == nil {

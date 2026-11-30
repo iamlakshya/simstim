@@ -35,6 +35,10 @@ type RunOptions struct {
 	DockerGID          int
 	DockerdPaths       []string
 	SessionMount       string
+	OverlayUpper       string
+	GuestHome          string
+	SaveRootDir        string
+	SaveSyncFunc       func()
 	FreezeFS           func(path string) (any, error)
 	ThawFS             func(handle any) error
 }
@@ -234,4 +238,27 @@ type Event struct {
 // RefsResp is the result object of the ctl "refs" request (spec 10.3, 21.2).
 type RefsResp struct {
 	Refs map[string]string `json:"refs,omitempty"`
+}
+
+// ChangesReq is the arguments object of the ctl "changes" request (spec 10.3, 21.3).
+type ChangesReq struct {
+	Offset     int    `json:"offset,omitempty"`
+	MaxEntries int    `json:"max_entries,omitempty"`
+	GuestHome  string `json:"guest_home,omitempty"`
+}
+
+// ChangesResp is the result object of the ctl "changes" request (spec 10.3, 21.3).
+type ChangesResp struct {
+	Paths      []string `json:"paths,omitempty"`
+	NextOffset int      `json:"next_offset,omitempty"`
+	Truncated  bool     `json:"truncated,omitempty"`
+}
+
+// LayerHeader is the JSON header of a link.KindLayer stream (spec 10.2, 21.3).
+type LayerHeader struct {
+	GuestHome      string   `json:"guest_home,omitempty"`
+	WorkspaceGuest string   `json:"workspace_guest,omitempty"`
+	StateDirs      []string `json:"state_dirs,omitempty"`
+	CacheDirs      []string `json:"cache_dirs,omitempty"`
+	DecoyPaths     []string `json:"decoy_paths,omitempty"`
 }

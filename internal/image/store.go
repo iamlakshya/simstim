@@ -406,6 +406,7 @@ func (s *Store) Prune(keep PruneKeep) ([]string, error) {
 	if _, aerr := s.PruneAgentsDisks(agentKeep); aerr != nil && !errors.Is(aerr, os.ErrNotExist) {
 		return removed, aerr
 	}
+	s.pruneIncoming(now)
 	sort.Strings(removed)
 	return removed, nil
 }

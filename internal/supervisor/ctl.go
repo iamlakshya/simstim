@@ -14,11 +14,23 @@ import (
 // The ctl channel: requests to the guest init and the loop that reads its
 // answers and events.
 
+type ctlPending struct {
+	ch       chan proto.Response
+	maxBytes int
+}
+
 func (s *Supervisor) ctlCall(ctx context.Context, op string, args any) (proto.Response, error) {
+	return s.ctlCallWithMax(ctx, op, args, MaxCtlEventBytes)
+}
+
+func (s *Supervisor) ctlCallWithMax(ctx context.Context, op string, args any, maxBytes int) (proto.Response, error) {
+	if maxBytes <= 0 {
+		maxBytes = MaxCtlEventBytes
+	}
 	id := s.ctlNext.Add(1)
 	ch := make(chan proto.Response, 1)
 	s.ctlMu.Lock()
-	s.pending[id] = ch
+	s.pending[id] = ctlPending{ch: ch, maxBytes: maxBytes}
 	s.ctlMu.Unlock()
 	defer func() {
 		s.ctlMu.Lock()
@@ -47,6 +59,45 @@ func (s *Supervisor) ctlCall(ctx context.Context, op string, args any) (proto.Re
 	}
 }
 
+func (s *Supervisor) maxPendingCtlBytes() int {
+	limit := MaxCtlEventBytes
+	s.ctlMu.Lock()
+	for _, p := range s.pending {
+		if p.maxBytes > limit {
+			limit = p.maxBytes
+		}
+	}
+	s.ctlMu.Unlock()
+	return limit
+}
+
+func (s *Supervisor) handleCtlResponseFrame(f proto.Frame) bool {
+	if len(f.Payload) > s.maxPendingCtlBytes() {
+		s.refuseFrame("guest-ctl", f.Type)
+		_ = s.link.Close()
+		return false
+	}
+	var resp proto.Response
+	if json.Unmarshal(f.Payload, &resp) != nil {
+		return true
+	}
+	s.ctlMu.Lock()
+	pend, ok := s.pending[resp.ID]
+	s.ctlMu.Unlock()
+	if ok && len(f.Payload) > pend.maxBytes {
+		s.refuseFrame("guest-ctl", f.Type)
+		_ = s.link.Close()
+		return false
+	}
+	if ok && pend.ch != nil {
+		select {
+		case pend.ch <- resp:
+		default:
+		}
+	}
+	return true
+}
+
 func (s *Supervisor) ctlReadLoop() {
 	defer s.wg.Done()
 	defer close(s.ctlDone)
@@ -58,23 +109,8 @@ func (s *Supervisor) ctlReadLoop() {
 		}
 		switch f.Type {
 		case proto.TResponse:
-			if len(f.Payload) > MaxCtlEventBytes {
-				s.refuseFrame("guest-ctl", f.Type)
-				_ = s.link.Close()
+			if !s.handleCtlResponseFrame(f) {
 				return
-			}
-			var resp proto.Response
-			if json.Unmarshal(f.Payload, &resp) != nil {
-				continue
-			}
-			s.ctlMu.Lock()
-			ch := s.pending[resp.ID]
-			s.ctlMu.Unlock()
-			if ch != nil {
-				select {
-				case ch <- resp:
-				default:
-				}
 			}
 		case proto.TEvent:
 			if len(f.Payload) > MaxCtlEventBytes {

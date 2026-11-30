@@ -212,9 +212,7 @@ func prepareSessionImage(ctx context.Context, conn *client.Conn, settings client
 	if pin.NewlyPinned {
 		emitSayStep(obs, "session.image_pinned", fmt.Sprintf("Pinned %s to %s.", pin.Ref, shortDigest(pin.Digest)))
 	}
-	if !pin.IsDefault {
-		a.Image = pin.HostImageArg()
-	}
+	pin.ApplyToNewArgs(a)
 	return nil
 }
 

@@ -146,7 +146,7 @@ func TestCtlReadLoopSetupBurstDoesNotDropSetupOrEnded(t *testing.T) {
 		link:     supLink,
 		ctl:      supCtl,
 		limiter:  newEventLimiter(10),
-		pending:  map[uint64]chan proto.Response{},
+		pending:  map[uint64]ctlPending{},
 		sessions: map[string]*sandboxSession{id: sess},
 		ctlDone:  make(chan struct{}),
 	}

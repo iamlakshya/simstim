@@ -16,11 +16,12 @@ import (
 func imageCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "image",
-		Short: "List, pull and remove session images on a host",
+		Short: "List, pull, save and remove session images on a host",
 		Example: "  " + brand.Name + " image ls my-vps\n" +
-			"  " + brand.Name + " image pull default my-vps",
+			"  " + brand.Name + " image pull default my-vps\n" +
+			"  " + brand.Name + " image save my-vps/auth-fix devtools",
 	}
-	cmd.AddCommand(imageLsCmd(), imagePullCmd(), imageRmCmd())
+	cmd.AddCommand(imageLsCmd(), imagePullCmd(), imageSaveCmd(), imageRmCmd())
 	return cmd
 }
 
@@ -53,14 +54,18 @@ func imageLsCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSONCmd(cmd, mapImageRecords(list))
+				return printJSONCmd(cmd, mapImageRecordsForHost(list, h.Name))
 			}
 			if len(list) == 0 {
 				say(cmd, "No images stored on %s.\n", h.Name)
 				return nil
 			}
 			for _, img := range list {
-				outPrintf(cmd, "%-19s %-7s %8s  %s\n", shortDigestCol(img.PlatformDigest), img.Arch, formatImageSize(img.Size), client.CleanLine(img.Ref))
+				refLabel := client.CleanLine(img.Ref)
+				if madeOn := imageMadeOn(img, h.Name); madeOn != "" {
+					refLabel += "  (made on " + client.CleanLine(madeOn) + ")"
+				}
+				outPrintf(cmd, "%-19s %-7s %8s  %s\n", shortDigestCol(img.PlatformDigest), img.Arch, formatImageSize(img.Size), refLabel)
 			}
 			return nil
 		},

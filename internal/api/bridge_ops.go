@@ -81,6 +81,9 @@ const (
 	OpImageLs           = "image.ls"
 	OpImagePull         = "image.pull"
 	OpImageRm           = "image.rm"
+	OpImageSave         = "image.save"
+	OpImageKeep         = "image.keep"
+	OpImageDrop         = "image.drop"
 	OpImageAgents       = "image.agents"
 	OpImageAgentsEnsure = "image.agents.ensure"
 
@@ -180,6 +183,9 @@ var bridgeOps = []BridgeOpSpec{
 	{Op: OpImageLs, Feature: "images", Result: []ImageRecord(nil)},
 	{Op: OpImagePull, Feature: "images", Args: ImagePullArgs{}, Result: ImageRecord{}},
 	{Op: OpImageRm, Feature: "images", Args: ImageRemoveArgs{}, Result: ImageRecord{}},
+	{Op: OpImageSave, Feature: FeatureImageSave, SessionOp: true, Args: ImageSaveArgs{}, Result: ImageSaveResult{}},
+	{Op: OpImageKeep, Feature: FeatureImageSave, SessionOp: true, Args: ImageKeepArgs{}, Result: ImageRecord{}},
+	{Op: OpImageDrop, Feature: FeatureImageSave, SessionOp: true, Args: ImageDropArgs{}, Result: OKResult{}},
 	{Op: OpImageAgents, Feature: "images", Result: AgentsDiskRecord{}},
 	{Op: OpImageAgentsEnsure, Feature: "images", Result: AgentsDiskRecord{}},
 

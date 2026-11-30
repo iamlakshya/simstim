@@ -205,6 +205,14 @@ func filterOne(c *Candidate, need api.Need, req PlaceRequest, wakeOff bool, infl
 	} else {
 		needsRT = rt
 	}
+	if need.Image != "" {
+		if _, _, err := ResolvePinnedImageForHost(need.Image, c.Host.Name); err != nil {
+			var ue *UserError
+			if errors.As(err, &ue) && ue.Code == "image_elsewhere" {
+				return ue.Msg, "", false
+			}
+		}
+	}
 	c.ImageCached = hasCachedImage(c.Facts, need.Image)
 	if r := filterCandidateCapacity(c, need, req.ImageBytes, inflightMem, inflightCnt); r != "" {
 		return r, "", false

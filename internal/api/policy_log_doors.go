@@ -208,6 +208,8 @@ func wallAction(ev string) (string, bool) {
 		return "refuse", true
 	case "fork", "rename":
 		return ev, false
+	case "image_save":
+		return "image", false
 	default:
 		a := cleanLogVal(ev)
 		return a, strings.Contains(a, "denied") || strings.Contains(a, "refused") || strings.Contains(a, "error") || strings.Contains(a, "failed")

@@ -35,27 +35,33 @@ import (
 // Options tunes supervisor intervals, mostly for fast tests. Zero fields use
 // their spec defaults.
 type Options struct {
-	HeartbeatTimeout      time.Duration                              // spec 10.3: 15s
-	TickInterval          time.Duration                              // 1s
-	SecretsWait           time.Duration                              // 30s
-	StopGrace             time.Duration                              // 5s
-	MaxRun                time.Duration                              // optional override for sandbox.max_run (spec 17.6)
-	UploadTimeout         time.Duration                              // 15s
-	DiskCheckInterval     time.Duration                              // 1m (spec 17.1)
-	DiskFreePercent       int                                        // 5% (spec 17.1)
-	DiskUsageFunc         func(string) (avail, total int64, ok bool) // optional override for tests
-	IdleStop              time.Duration                              // optional override for tests; 0 reads m.Wall.IdleStop
-	AlertsPath            string                                     // override alerts config path (optional)
-	Egress                *egress.Client
-	EgressStarter         func(ctx context.Context, id string, args egress.StartArgs, sink egress.AuditSink) (*egress.Client, func(), error)
-	EgressExe             string
-	ForkFreezeMaxMS       int                                                                        // optional override for microvm freeze renewal window (default 5000ms)
-	ForkCopyFunc          func(parent *host.Manifest, childID string, onProgress func() error) error // optional override for fork copy tests
-	CheckpointCooldown    time.Duration                                                              // spec 21.2: 30s between checkpoints
-	CheckpointFreezeMaxMS int                                                                        // optional override for checkpoint freeze watchdog (default 5000ms)
-	CloneFileFunc         func(dstPath, srcPath string) (cloned bool, err error)                     // optional override for checkpoint FICLONE tests
-	ProbeReflinkFunc      func(dir string) (ok bool, fsName string)                                  // optional override for checkpoint reflink probe tests
-	Clock                 func() time.Time                                                           // optional clock for deterministic checkpoint tests
+	HeartbeatTimeout       time.Duration                              // spec 10.3: 15s
+	TickInterval           time.Duration                              // 1s
+	SecretsWait            time.Duration                              // 30s
+	StopGrace              time.Duration                              // 5s
+	MaxRun                 time.Duration                              // optional override for sandbox.max_run (spec 17.6)
+	UploadTimeout          time.Duration                              // 15s
+	DiskCheckInterval      time.Duration                              // 1m (spec 17.1)
+	DiskFreePercent        int                                        // 5% (spec 17.1)
+	DiskUsageFunc          func(string) (avail, total int64, ok bool) // optional override for tests
+	IdleStop               time.Duration                              // optional override for tests; 0 reads m.Wall.IdleStop
+	AlertsPath             string                                     // override alerts config path (optional)
+	Egress                 *egress.Client
+	EgressStarter          func(ctx context.Context, id string, args egress.StartArgs, sink egress.AuditSink) (*egress.Client, func(), error)
+	EgressExe              string
+	ConverterExe           string
+	InProcessSaveConverter bool
+	ImageStoreDir          string
+	DecoyPaths             []string
+	DecoyValues            map[string]string
+	Sentinels              map[string]string
+	ForkFreezeMaxMS        int                                                                        // optional override for microvm freeze renewal window (default 5000ms)
+	ForkCopyFunc           func(parent *host.Manifest, childID string, onProgress func() error) error // optional override for fork copy tests
+	CheckpointCooldown     time.Duration                                                              // spec 21.2: 30s between checkpoints
+	CheckpointFreezeMaxMS  int                                                                        // optional override for checkpoint freeze watchdog (default 5000ms)
+	CloneFileFunc          func(dstPath, srcPath string) (cloned bool, err error)                     // optional override for checkpoint FICLONE tests
+	ProbeReflinkFunc       func(dir string) (ok bool, fsName string)                                  // optional override for checkpoint reflink probe tests
+	Clock                  func() time.Time                                                           // optional clock for deterministic checkpoint tests
 }
 
 func (o Options) withDefaults() Options {
@@ -99,7 +105,7 @@ type Supervisor struct {
 
 	ctlMu   sync.Mutex
 	ctlNext atomic.Uint64
-	pending map[uint64]chan proto.Response
+	pending map[uint64]ctlPending
 
 	mu                   sync.Mutex
 	m                    *host.Manifest
@@ -127,6 +133,7 @@ type Supervisor struct {
 	holdRev              uint64
 
 	saveMu         sync.Mutex
+	saveImageMu    sync.Mutex
 	forkMu         sync.Mutex
 	cpWG           sync.WaitGroup
 	cpClosed       bool
@@ -173,10 +180,10 @@ func Run(id string) error {
 			return runMicroVM(id, exe, m)
 		case "process":
 			sb := NewProcessSandbox(id, exe, m)
-			return RunWith(id, sb, Options{EgressExe: exe})
+			return RunWith(id, sb, Options{EgressExe: exe, ConverterExe: exe})
 		case "gvisor":
 			sb := NewGVisorSandbox(id, exe, m)
-			return RunWith(id, sb, Options{EgressExe: exe})
+			return RunWith(id, sb, Options{EgressExe: exe, ConverterExe: exe})
 		case none.DriverName:
 			sb := NewNoneSandbox(id, exe)
 			return RunWith(id, sb, Options{})
@@ -217,7 +224,7 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 		sessions:   map[string]*sandboxSession{id: {id: id, m: m}},
 		limiter:    newEventLimiter(MaxCtlEventsPerSec),
 		sshAgent:   newSSHAgentStore(),
-		pending:    map[uint64]chan proto.Response{},
+		pending:    map[uint64]ctlPending{},
 		conns:      map[net.Conn]struct{}{},
 		portGrants: map[int]*portGrant{},
 		lastHB:     time.Now(),
