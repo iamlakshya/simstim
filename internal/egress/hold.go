@@ -122,6 +122,17 @@ func (h *openHold) record() api.HeldRequest {
 	return rec
 }
 
+const (
+	// maxHoldEmitQueue bounds queued HoldStateEvent snapshots when OnChange is
+	// slow or backpressured (2x MaxOpenHeldRequests). When full, older
+	// non-Opened snapshots are dropped so revision order and Opened alerts hold.
+	maxHoldEmitQueue = 2 * api.MaxOpenHeldRequests
+	// holdEmitFlushTimeout bounds how long control mutations (AnswerOnce,
+	// AnswerSession, Refuse, etc.) wait for the emitter goroutine to deliver
+	// the new revision before returning.
+	holdEmitFlushTimeout = 100 * time.Millisecond
+)
+
 // HoldManager coordinates held requests, flow coalescing, ask_open retention
 // and the 5-refusal/10-minute circuit breaker for one session (spec 7.2).
 type HoldManager struct {
@@ -132,18 +143,23 @@ type HoldManager struct {
 	refusalWindow time.Duration
 	maxOpen       int
 
-	mu        sync.Mutex
-	closed    bool
-	revision  uint64
-	nextID    uint64
-	byKey     map[holdKey]*openHold
-	byID      map[string]*openHold
-	order     []string
-	refusals  []time.Time
-	paused    bool
-	emitQueue []HoldStateEvent
+	mu          sync.Mutex
+	closed      bool
+	revision    uint64
+	nextID      uint64
+	byKey       map[holdKey]*openHold
+	byID        map[string]*openHold
+	order       []string
+	refusals    []time.Time
+	paused      bool
+	emitQueue   []HoldStateEvent
+	emitStarted bool
+	emittedRev  uint64
+	emitNotify  chan struct{}
 
-	emitMu sync.Mutex
+	emitWake chan struct{} // size 1: coalesces wakeups for the single emitLoop goroutine
+	closedCh chan struct{}
+	emitWG   sync.WaitGroup
 }
 
 // NewHoldManager constructs a HoldManager bound to eng.
@@ -174,6 +190,9 @@ func NewHoldManager(eng *Engine, opts HoldOptions) *HoldManager {
 		revision:      1,
 		byKey:         map[holdKey]*openHold{},
 		byID:          map[string]*openHold{},
+		emitNotify:    make(chan struct{}),
+		emitWake:      make(chan struct{}, 1), // size 1: coalesces wakeups for emitLoop
+		closedCh:      make(chan struct{}),
 	}
 }
 
@@ -202,16 +221,7 @@ func (m *HoldManager) Wait(ctx context.Context, host string, port int, transpare
 		return HoldResult{Outcome: HoldRefused, Rule: "hold:closed"}
 	}
 	now := m.clock.Now()
-	if m.pruneExpiredLocked(now) {
-		m.mu.Unlock()
-		m.drainEmit()
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			return HoldResult{Outcome: HoldRefused, Rule: "hold:closed"}
-		}
-		now = m.clock.Now()
-	}
+	m.pruneExpiredLocked(now)
 	m.pruneRefusalsLocked(now)
 	if m.paused {
 		m.mu.Unlock()
@@ -280,8 +290,6 @@ func (m *HoldManager) Wait(ctx context.Context, host string, port int, transpare
 	}
 	m.mu.Unlock()
 
-	m.drainEmit()
-
 	timeoutCh := make(chan struct{})
 	stopTimer := m.clock.AfterFunc(waitDur, func() { close(timeoutCh) })
 	defer stopTimer()
@@ -326,7 +334,6 @@ func (m *HoldManager) detachWaiter(holdID string, ch chan holdAnswer) (holdAnswe
 			m.revision++
 			m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 			m.mu.Unlock()
-			m.drainEmit()
 			return holdAnswer{}, false
 		}
 	}
@@ -345,16 +352,7 @@ func (m *HoldManager) OpenWithoutWaiting(host string, port int) HoldResult {
 		return HoldResult{Outcome: HoldRefused, Rule: "hold:closed"}
 	}
 	now := m.clock.Now()
-	if m.pruneExpiredLocked(now) {
-		m.mu.Unlock()
-		m.drainEmit()
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			return HoldResult{Outcome: HoldRefused, Rule: "hold:closed"}
-		}
-		now = m.clock.Now()
-	}
+	m.pruneExpiredLocked(now)
 	m.pruneRefusalsLocked(now)
 	if m.paused {
 		m.mu.Unlock()
@@ -402,8 +400,81 @@ func (m *HoldManager) OpenWithoutWaiting(host string, port int) HoldResult {
 		m.enqueueEmitLocked(m.stateEventLocked(true, &r))
 	}
 	m.mu.Unlock()
-	if opened {
-		m.drainEmit()
-	}
 	return HoldResult{Outcome: HoldTimedOut, Rule: "unknown:ask", HoldID: holdID}
+}
+
+func (m *HoldManager) enqueueEmitLocked(ev HoldStateEvent) {
+	if m.onChange == nil || m.closed {
+		return
+	}
+	if len(m.emitQueue) >= maxHoldEmitQueue {
+		drop := 0
+		for i, queued := range m.emitQueue {
+			if !queued.Opened {
+				drop = i
+				break
+			}
+		}
+		copy(m.emitQueue[drop:], m.emitQueue[drop+1:])
+		m.emitQueue[len(m.emitQueue)-1] = HoldStateEvent{}
+		m.emitQueue = m.emitQueue[:len(m.emitQueue)-1]
+	}
+	m.emitQueue = append(m.emitQueue, ev)
+	if !m.emitStarted {
+		m.emitStarted = true
+		m.emitWG.Add(1)
+		go m.emitLoop()
+	}
+	select {
+	case m.emitWake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *HoldManager) emitLoop() {
+	defer m.emitWG.Done()
+	for {
+		ev, ok, closed := m.nextEmitEvent()
+		if closed {
+			return
+		}
+		if !ok {
+			select {
+			case <-m.emitWake:
+			case <-m.closedCh:
+				return
+			}
+			continue
+		}
+		m.onChange(ev)
+		m.markEmitted(ev.Revision)
+	}
+}
+
+func (m *HoldManager) nextEmitEvent() (ev HoldStateEvent, ok, closed bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return HoldStateEvent{}, false, true
+	}
+	if len(m.emitQueue) == 0 {
+		return HoldStateEvent{}, false, false
+	}
+	ev = m.emitQueue[0]
+	m.emitQueue[0] = HoldStateEvent{}
+	m.emitQueue = m.emitQueue[1:]
+	if len(m.emitQueue) == 0 {
+		m.emitQueue = nil
+	}
+	return ev, true, false
+}
+
+func (m *HoldManager) markEmitted(rev uint64) {
+	m.mu.Lock()
+	if rev > m.emittedRev {
+		m.emittedRev = rev
+		close(m.emitNotify)
+		m.emitNotify = make(chan struct{})
+	}
+	m.mu.Unlock()
 }

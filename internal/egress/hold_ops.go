@@ -38,10 +38,11 @@ func (m *HoldManager) AnswerOnce(holdID string) error {
 	deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + target, snap: snap})
 	m.removeHoldLocked(h)
 	m.revision++
+	rev := m.revision
 	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	m.mu.Unlock()
 
-	m.drainEmit()
+	m.waitEmitted(rev, holdEmitFlushTimeout)
 	return nil
 }
 
@@ -106,8 +107,10 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 		}
 		changed = true
 	}
+	var rev uint64
 	if changed {
 		m.revision++
+		rev = m.revision
 		m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	}
 	for _, w := range wakes {
@@ -116,7 +119,7 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 	m.mu.Unlock()
 
 	if changed {
-		m.drainEmit()
+		m.waitEmitted(rev, holdEmitFlushTimeout)
 	}
 	return nil
 }
@@ -141,10 +144,11 @@ func (m *HoldManager) AnswerSession(holdID string) error {
 	deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldAllowed, rule: "grant:" + target})
 	m.removeHoldLocked(h)
 	m.revision++
+	rev := m.revision
 	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	m.mu.Unlock()
 
-	m.drainEmit()
+	m.waitEmitted(rev, holdEmitFlushTimeout)
 	return nil
 }
 
@@ -163,10 +167,11 @@ func (m *HoldManager) Refuse(holdID string) error {
 	m.removeHoldLocked(h)
 	m.recordRefusalLocked(m.clock.Now())
 	m.revision++
+	rev := m.revision
 	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	m.mu.Unlock()
 
-	m.drainEmit()
+	m.waitEmitted(rev, holdEmitFlushTimeout)
 	return nil
 }
 
@@ -176,13 +181,15 @@ func (m *HoldManager) ResetRefusals() {
 	m.mu.Lock()
 	changed := len(m.refusals) > 0 || m.paused
 	m.resetRefusalsLocked()
+	var rev uint64
 	if changed {
 		m.revision++
+		rev = m.revision
 		m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	}
 	m.mu.Unlock()
 	if changed {
-		m.drainEmit()
+		m.waitEmitted(rev, holdEmitFlushTimeout)
 	}
 }
 
@@ -246,14 +253,16 @@ func (m *HoldManager) reconcilePolicy(resetRefusals, retireUnallowed bool) {
 			}
 		}
 	}
+	var rev uint64
 	if changed {
 		m.revision++
+		rev = m.revision
 		m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	}
 	m.mu.Unlock()
 
 	if changed {
-		m.drainEmit()
+		m.waitEmitted(rev, holdEmitFlushTimeout)
 	}
 }
 
@@ -274,7 +283,7 @@ func (m *HoldManager) IsPaused() bool {
 func (m *HoldManager) Snapshot() api.PolicySnapshot {
 	m.mu.Lock()
 	now := m.clock.Now()
-	expired := m.pruneExpiredLocked(now)
+	m.pruneExpiredLocked(now)
 	m.pruneRefusalsLocked(now)
 	lan := m.engine.LAN()
 	snap := api.PolicySnapshot{
@@ -293,14 +302,11 @@ func (m *HoldManager) Snapshot() api.PolicySnapshot {
 		Rules:        m.engine.SnapshotRules(),
 	}
 	m.mu.Unlock()
-	if expired {
-		m.drainEmit()
-	}
 	return snap
 }
 
-// Close stops all expiry timers and releases any waiting flows so shutdown
-// never leaks goroutines.
+// Close stops all expiry timers, releases any waiting flows, and stops the
+// state-event emitter goroutine so shutdown never leaks goroutines.
 func (m *HoldManager) Close() {
 	m.mu.Lock()
 	if m.closed {
@@ -308,6 +314,7 @@ func (m *HoldManager) Close() {
 		return
 	}
 	m.closed = true
+	close(m.closedCh)
 	for _, id := range m.order {
 		if h, ok := m.byID[id]; ok {
 			if h.expireStop != nil {
@@ -321,9 +328,11 @@ func (m *HoldManager) Close() {
 	clear(m.byID)
 	clear(m.byKey)
 	m.order = nil
+	clear(m.emitQueue)
 	m.emitQueue = nil
 	m.revision++
 	m.mu.Unlock()
+	m.emitWG.Wait()
 }
 
 func (m *HoldManager) expireHold(id string) {
@@ -345,8 +354,6 @@ func (m *HoldManager) expireHold(id string) {
 	m.revision++
 	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	m.mu.Unlock()
-
-	m.drainEmit()
 }
 
 func (m *HoldManager) pruneExpiredLocked(now time.Time) bool {
@@ -450,29 +457,34 @@ func (m *HoldManager) stateEventLocked(opened bool, openedRec *api.HeldRequest) 
 	}
 }
 
-func (m *HoldManager) enqueueEmitLocked(ev HoldStateEvent) {
-	if m.onChange == nil {
+func (m *HoldManager) waitEmitted(targetRev uint64, maxWait time.Duration) {
+	if m.onChange == nil || targetRev == 0 || maxWait <= 0 {
 		return
 	}
-	m.emitQueue = append(m.emitQueue, ev)
-}
-
-func (m *HoldManager) drainEmit() {
-	if m.onChange == nil {
-		return
-	}
-	m.emitMu.Lock()
-	defer m.emitMu.Unlock()
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		m.mu.Lock()
-		if len(m.emitQueue) == 0 {
+		if m.closed || m.emittedRev >= targetRev {
 			m.mu.Unlock()
 			return
 		}
-		ev := m.emitQueue[0]
-		m.emitQueue = m.emitQueue[1:]
+		notify := m.emitNotify
 		m.mu.Unlock()
-		m.onChange(ev)
+		if timer == nil {
+			timer = time.NewTimer(maxWait)
+		}
+		select {
+		case <-notify:
+		case <-m.closedCh:
+			return
+		case <-timer.C:
+			return
+		}
 	}
 }
 
