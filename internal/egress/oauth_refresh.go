@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -131,9 +132,23 @@ func (g *Gateway) refreshOAuthRoute(ctx context.Context, route *gatewayRoute, fa
 			return g.handleStaleRefresh(route, snap.name, &updated)
 		}
 		g.redactor.Merge(g.secrets.RedactMap())
+		var persistErr error
 		if snap.authFile != "" {
 			// Best-effort atomic update of the host's pre-existing auth.json under flock.
-			_ = writeCodexAuthFileAtomic(snap.authFile, toks)
+			// Preserve the intentional no-op when the user removed the file on logout.
+			if werr := writeCodexAuthFileAtomic(snap.authFile, toks); werr != nil && !errors.Is(werr, os.ErrNotExist) {
+				persistErr = werr
+			}
+		}
+		if persistErr != nil {
+			g.emitAudit(AuditEvent{
+				Kind: "net", Host: tokenHost, Port: tokenPort,
+				Mode: string(ModeGateway), Method: http.MethodPost, Path: "/oauth/token",
+				Status: http.StatusOK, Rule: "oauth_refresh", Secret: snap.name,
+				Decision: "error",
+				Why: fmt.Sprintf("refreshed OAuth token in memory, but failed to persist host auth file (%v). Try: check permissions and free space on the host auth directory or sign in again", persistErr),
+			})
+			return nil
 		}
 		g.emitAudit(AuditEvent{
 			Kind: "net", Host: tokenHost, Port: tokenPort,

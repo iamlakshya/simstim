@@ -1008,3 +1008,156 @@ func TestWriteCodexAuthFileAtomicCleansTempOnWriteFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestOAuthRefreshAuditsPersistenceFailureAndKeepsMemoryToken(t *testing.T) {
+	expiredTok := makeTestJWT(t, map[string]any{
+		"exp":                         time.Now().Add(-time.Minute).Unix(),
+		"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": "acct_1"},
+	})
+	freshTok := makeTestJWT(t, map[string]any{
+		"exp":                         time.Now().Add(time.Hour).Unix(),
+		"https://api.openai.com/auth": map[string]any{"chatgpt_account_id": "acct_2"},
+	})
+	const (
+		ref1 = "rt_persist_fail_1"
+		ref2 = "rt_persist_fail_2"
+	)
+
+	upSrv, pool := startMockModelUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "auth.openai.com" && r.URL.Path == "/oauth/token" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  freshTok,
+				"refresh_token": ref2,
+				"id_token":      "id_persist_2",
+			})
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+freshTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"ok","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+	}, "chatgpt.com", "auth.openai.com")
+
+	t.Run("io_error_emits_error_audit_with_hint", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		authPath := filepath.Join(tmpDir, "auth.json")
+		initialJSON := fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"refresh_token":%q,"account_id":"acct_1"}}`, expiredTok, ref1)
+		if err := os.WriteFile(authPath, []byte(initialJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		orig := writeAuthTempFile
+		t.Cleanup(func() { writeAuthTempFile = orig })
+		writeAuthTempFile = func(*os.Root, string, []byte, os.FileMode) error {
+			return os.ErrPermission
+		}
+
+		_, rec, hc := startOAuthTestEgress(t, StartArgs{
+			Session:    "devbox/persist-err",
+			Agent:      "codex",
+			PolicyTOML: "[sandbox]\npreset = \"locked\"\n",
+			BoundSecrets: []BoundCredential{{
+				Route:  "chatgpt",
+				Name:   "CODEX_AUTH_JSON",
+				Header: "Authorization",
+				Format: "Bearer {value}",
+				Value:  api.Secret(expiredTok),
+				OAuth: &OAuthConfig{
+					Format:        AuthFormatCodexChatGPT,
+					TokenURL:      "https://auth.openai.com/oauth/token",
+					ClientID:      "app_EMoamEEZ73f0CkXaXp7hrann",
+					AccountHeader: "Chatgpt-Account-Id",
+					AccountID:     "acct_1",
+					RefreshToken:  ref1,
+					ExpiresAt:     ParseJWTExpiry(expiredTok),
+					AuthFile:      authPath,
+				},
+			}},
+		}, map[string]string{
+			"chatgpt.com":     upSrv.Listener.Addr().String(),
+			"auth.openai.com": upSrv.Listener.Addr().String(),
+		}, pool)
+
+		resp, err := hc.Post("http://127.0.0.1:3128/gw/chatgpt/backend-api/codex/responses", "application/json", strings.NewReader(`{"model":"gpt-5.4","input":"hi"}`))
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (in-memory token must still work)", resp.StatusCode)
+		}
+
+		ev := rec.waitFor(t, func(e AuditEvent) bool {
+			return e.Rule == "oauth_refresh"
+		})
+		if ev.Decision != "error" || !strings.Contains(ev.Why, "Try:") {
+			t.Fatalf("oauth_refresh audit = %+v, want Decision=error with Try: hint", ev)
+		}
+		for _, e := range rec.snapshot() {
+			if e.Rule == "oauth_refresh" && e.Decision == string(ActionAllow) {
+				t.Fatalf("unexpected ActionAllow oauth_refresh audit after persistence failure: %+v", e)
+			}
+			raw, _ := json.Marshal(e)
+			for _, sec := range []string{expiredTok, freshTok, ref1, ref2} {
+				if strings.Contains(string(raw), sec) {
+					t.Fatalf("secret leaked into audit: %s", raw)
+				}
+			}
+		}
+	})
+
+	t.Run("deleted_auth_file_stays_silent_noop", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		missingPath := filepath.Join(tmpDir, "auth.json")
+
+		_, rec, hc := startOAuthTestEgress(t, StartArgs{
+			Session:    "devbox/persist-missing",
+			Agent:      "codex",
+			PolicyTOML: "[sandbox]\npreset = \"locked\"\n",
+			BoundSecrets: []BoundCredential{{
+				Route:  "chatgpt",
+				Name:   "CODEX_AUTH_JSON",
+				Header: "Authorization",
+				Format: "Bearer {value}",
+				Value:  api.Secret(expiredTok),
+				OAuth: &OAuthConfig{
+					Format:        AuthFormatCodexChatGPT,
+					TokenURL:      "https://auth.openai.com/oauth/token",
+					ClientID:      "app_EMoamEEZ73f0CkXaXp7hrann",
+					AccountHeader: "Chatgpt-Account-Id",
+					AccountID:     "acct_1",
+					RefreshToken:  ref1,
+					ExpiresAt:     ParseJWTExpiry(expiredTok),
+					AuthFile:      missingPath,
+				},
+			}},
+		}, map[string]string{
+			"chatgpt.com":     upSrv.Listener.Addr().String(),
+			"auth.openai.com": upSrv.Listener.Addr().String(),
+		}, pool)
+
+		resp, err := hc.Post("http://127.0.0.1:3128/gw/chatgpt/backend-api/codex/responses", "application/json", strings.NewReader(`{"model":"gpt-5.4","input":"hi"}`))
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+
+		ev := rec.waitFor(t, func(e AuditEvent) bool {
+			return e.Rule == "oauth_refresh"
+		})
+		if ev.Decision != string(ActionAllow) {
+			t.Fatalf("deleted auth file oauth_refresh audit = %+v, want ActionAllow", ev)
+		}
+		if _, err := os.Stat(missingPath); !os.IsNotExist(err) {
+			t.Fatalf("deleted auth file was unexpectedly recreated: %v", err)
+		}
+	})
+}
