@@ -363,7 +363,7 @@ func TestStopWithTheHost(t *testing.T) {
 	}
 	m := manifest(t, s.ID)
 	if m.Status.State == host.StateExited || m.Status.State == host.StateErrored || m.Status.Source != "system" {
-		t.Fatalf("a session stopped with the host must stay restorable: %+v", m.Status)
+		t.Errorf("a session stopped with the host must stay restorable: %+v", m.Status)
 	}
 	for _, sock := range []string{paths.Socket(s.ID), paths.GuestHookSocket(s.ID), paths.HookSocket(s.ID)} {
 		if _, err := os.Stat(sock); !os.IsNotExist(err) {

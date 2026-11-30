@@ -296,6 +296,15 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 		s.wg.Wait()
 		return err
 	}
+	// Register host-shutdown signals before serving the session socket or
+	// publishing the started manifest: otherwise a SIGTERM delivered once
+	// waitStarted sees the manifest can hit SIG_DFL while notifyStarted or
+	// emitSandboxReady is running, killing the supervisor without saving
+	// Source="system" or removing its sockets.
+	sig := make(chan os.Signal, 2)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer signal.Stop(sig)
+
 	stopMaxRun := s.startMaxRunTimer()
 	defer stopMaxRun()
 
@@ -313,21 +322,7 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 	sbExit := make(chan Exit, 1)
 	go func() { sbExit <- s.sb.Wait() }()
 
-	sig := make(chan os.Signal, 2)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	defer signal.Stop(sig)
-
-	select {
-	case sr := <-s.stopCh:
-		s.finishStopReq(sr)
-	case sigVal := <-sig:
-		s.log.Info("stopping on signal", "signal", sigVal.String())
-		s.finishStopReq(stopRequest{kind: stopKindHostStop, reason: "stopped with the host", system: true})
-	case ex := <-sbExit:
-		s.finishSandboxExit(ex)
-	case <-s.link.Done():
-		s.finishLinkClosed()
-	}
+	s.waitEnd(sig, sbExit)
 	return nil
 }
 

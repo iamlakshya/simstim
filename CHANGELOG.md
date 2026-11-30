@@ -160,6 +160,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- The supervisor and session holder now register `SIGTERM`, `SIGINT` and `SIGHUP` handlers before accepting session-socket requests, publishing the started manifest or signalling guest readiness. A host shutdown signal delivered right after session start can no longer end the process via the default handler without recording `source = "system"`, stopping the agent process group and removing the session sockets.
 - The agent lists in `host doctor`, `host add` and `setup` now size the name column from the longest agent name, so a long name such as GitHub Copilot CLI no longer pushes its version out of line ([install agents](docs/how-to/install-agents.md)).
 - A session that starts with missing secrets no longer races the egress proxy over the session record: the supervisor now records the missing secrets under its lock, because the proxy can already be saving the record by then.
 - Microvm guest setup (`internal/guest`) now writes locked-password entries for `agent` and `holder` in `/etc/shadow` (and `/etc/gshadow` when present in the image) so PAM-backed `sudo -n` passes account validation under `sandbox.sudo = true` while password login stays impossible, and installs a `/usr/local/bin/sudo` hint shim when `sandbox.sudo = true` runs on an image without a `sudo` binary so the first `sudo` prints a plain message and `Try:` hint pointing to `--image` ([manage session images](docs/how-to/images.md)).

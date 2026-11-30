@@ -163,6 +163,11 @@ func RunHolder(id string) error {
 		return err
 	}
 	h.secretsBeforeStart(restored)
+	// Register host-shutdown signals before starting the agent or publishing
+	// readiness so an early SIGTERM cannot hit SIG_DFL and orphan the agent.
+	sig := make(chan os.Signal, 2)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer signal.Stop(sig)
 	if err := h.start(); err != nil {
 		h.log.Error("agent did not start", "err", err)
 		h.emitGuestStart(err)
@@ -188,8 +193,6 @@ func RunHolder(id string) error {
 	go h.waitLoop()
 	go h.tick()
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	s := <-sig
 	h.log.Info("stopping on a signal", "signal", s.String())
 	// A signal means the system (or the user's manager) is stopping the
@@ -415,7 +418,7 @@ func (h *Holder) step() {
 	if kills := h.checkOOM(mem.kills); kills > 0 {
 		h.goSnapshot(kills) // in a goroutine: it reads no file under the lock
 	}
-	if !h.exited {
+	if !h.exited && !h.stopping && !h.killed {
 		h.updateStatus()
 	}
 	dirty := h.dirty

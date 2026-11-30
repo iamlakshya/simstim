@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 )
 
@@ -103,5 +104,28 @@ func TestFinalizeChildrenLockedMirrorsStopKinds(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestApplyGuestStatusIgnoredWhileStopping(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	m := &host.Manifest{
+		Schema: 1, ID: "stop9999", Name: "primary",
+		Status: host.Status{State: host.StateWorking, Since: now, Source: "start"},
+	}
+	sess := &sandboxSession{id: m.ID, m: m}
+	s := &Supervisor{
+		id:       m.ID,
+		m:        m,
+		sessions: map[string]*sandboxSession{m.ID: sess},
+		stopping: true,
+	}
+	s.applyGuestStatus(sess, guest.Event{
+		Type:   "status",
+		State:  host.StateIdle,
+		Source: "quiet",
+	}, now.Add(time.Second))
+	if m.Status.State != host.StateWorking || m.Status.Source != "start" || s.dirty {
+		t.Fatalf("guest status mutated stopping session: status=%+v dirty=%v", m.Status, s.dirty)
 	}
 }

@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"net"
+	"os"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -38,6 +39,33 @@ func (s *Supervisor) requestStopKind(kind stopKind, reason string, system bool) 
 	s.stopOnce.Do(func() {
 		s.stopCh <- stopRequest{kind: kind, reason: reason, system: system}
 	})
+}
+
+func (s *Supervisor) finishHostSignal(sigVal os.Signal) {
+	s.log.Info("stopping on signal", "signal", sigVal.String())
+	s.finishStopReq(stopRequest{kind: stopKindHostStop, reason: "stopped with the host", system: true})
+}
+
+// waitEnd waits for the first shutdown trigger, draining any host-shutdown
+// signal queued during startup before racing it against sbExit or link.Done.
+func (s *Supervisor) waitEnd(sig <-chan os.Signal, sbExit <-chan Exit) {
+	select {
+	case sigVal := <-sig:
+		s.finishHostSignal(sigVal)
+		return
+	default:
+	}
+
+	select {
+	case sr := <-s.stopCh:
+		s.finishStopReq(sr)
+	case sigVal := <-sig:
+		s.finishHostSignal(sigVal)
+	case ex := <-sbExit:
+		s.finishSandboxExit(ex)
+	case <-s.link.Done():
+		s.finishLinkClosed()
+	}
 }
 
 // finishStopReq shuts down the sandbox cleanly (guest ctl stop, then driver

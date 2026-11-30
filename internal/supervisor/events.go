@@ -273,7 +273,7 @@ func (s *Supervisor) applyAgentID(sess *sandboxSession, ev guest.Event, nowUTC t
 // applyGuestStatus stores a guest status claim while the sandbox is alive.
 // Caller holds s.mu.
 func (s *Supervisor) applyGuestStatus(sess *sandboxSession, ev guest.Event, nowUTC time.Time) {
-	if s.ended || sess.ended {
+	if s.ended || s.stopping || sess.ended {
 		return
 	}
 	prevState := sess.m.Status.State
