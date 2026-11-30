@@ -59,9 +59,6 @@ type hostsCheckDoc struct {
 // CheckConfig validates config.toml and hosts.toml under e's Store with
 // go-toml/v2 strict decoding and every value rule (docs/contributing/cli-spec.md 13).
 func (e *Engine) CheckConfig(ctx context.Context, req CheckConfigRequest) ConfigReport {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	rep := ConfigReport{
 		OK:       true,
 		Files:    make([]CheckedFile, 0, 2),
@@ -225,7 +222,7 @@ func (e *Engine) configLayersForDir(ctx context.Context, dir string) []string {
 		return []string{}
 	}
 	layers := []string{"built-in", "all"}
-	lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	lctx, cancel := context.WithTimeout(e.clientCtx(ctx), 2*time.Second)
 	origin, _ := client.RepoOrigin(lctx, dir)
 	cancel()
 	activeProfile := s.Sandbox.Profile

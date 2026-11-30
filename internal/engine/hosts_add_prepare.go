@@ -132,7 +132,7 @@ func (e *Engine) EnsureHostRuntime(ctx context.Context, h client.Host, conn *cli
 		obs.Step(Step{
 			ID:      "host.runtime",
 			State:   StepDone,
-			Message: fmt.Sprintf("installed runtime files on %s", h.Name),
+			Message: "installed runtime files on " + h.Name,
 			Detail:  map[string]any{"host": h.Name, "installed": len(res.Installed)},
 		})
 		if req.Probe != nil {

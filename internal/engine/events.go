@@ -57,9 +57,6 @@ type ReconnectEventsRequest struct {
 // WatchEvents reads a multi-host chronological event snapshot or follows live
 // events across one or more hosts, serialising calls to emit.
 func (e *Engine) WatchEvents(ctx context.Context, req WatchEventsRequest, emit func(api.WatchEvent) error) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	hosts, singleHost, err := e.resolveEventHosts(req.Hosts, req.Host, req.SingleHost, req.AllowEmptyHosts)
 	if err != nil {
 		return err
@@ -107,9 +104,6 @@ func (e *Engine) WatchEventsSnapshot(ctx context.Context, req WatchEventsRequest
 // WatchEventsReconnect holds one reconnecting streaming events.watch connection
 // per host, refreshing hosts from e's Store when watching all saved hosts.
 func (e *Engine) WatchEventsReconnect(ctx context.Context, req ReconnectEventsRequest) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	hosts, singleHost, err := e.resolveEventHosts(req.Hosts, req.Host, req.SingleHost, req.AllowEmpty)
 	if err != nil {
 		return err
