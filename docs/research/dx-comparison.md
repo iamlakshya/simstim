@@ -377,7 +377,7 @@ Ordered by dimension, not by value; the ranking is at the end. Sizes: S is days,
 - **What they do:** `daytona sandbox wait --for running` ([sandboxes](https://www.daytona.com/docs/linux-sandboxes.md)); `coder ssh --wait` ([ssh](https://coder.com/docs/reference/cli/ssh)); `claude -p "msg" --cloud <id> --output-format json` ([web](https://code.claude.com/docs/en/claude-code-on-the-web)).
 - **Why it matters daily:** scripts, and agents that drive other agents, send a prompt, wait for the turn to end, then read the screen.
 - **Our state:** `send`, `show --screen` and `events --follow --json` exist; a script must parse the stream to wait (`docs/how-to/sessions.md`). Roadmap X9 asks for background runs with a result (`docs/roadmap.md`).
-- **Proposed change:** `wait <session> --for idle|needs_input|ended|running [--timeout 30m] [--json]`. It exits 0 when the state is reached, 124 on a timeout (as `exec` does) and 3 if the session goes. `send --wait idle` combines both.
+- **Proposed change:** `wait <session> --for idle|needs_input|ended|running [--timeout 30m] [--json]`. It exits 0 when the state is reached, 124 on a timeout (as `exec` does) and 3 if the session goes. `send --wait idle` combines both. Built as `--until`, because `--for` is a duration in `cli-spec` 10.2.
 - **Size:** S.
 - **Rule conflicts:** none.
 

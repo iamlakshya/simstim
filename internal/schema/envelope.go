@@ -17,7 +17,7 @@ type ErrorLine struct {
 // future stdio/MCP error responses.
 type Error struct {
 	Code        string          `json:"code" jsonschema:"Stable machine-readable error code."`
-	Kind        string          `json:"kind" jsonschema:"Error category: failed, usage, not_found, needs_answer, refused or cancelled."`
+	Kind        string          `json:"kind" jsonschema:"Error category: failed, usage, not_found, needs_answer, refused, timeout or cancelled."`
 	Message     string          `json:"message" jsonschema:"Human-readable error message without the Error: prefix."`
 	Try         string          `json:"try,omitempty" jsonschema:"Next command or step to try."`
 	Exit        int             `json:"exit" jsonschema:"Process exit code corresponding to kind."`

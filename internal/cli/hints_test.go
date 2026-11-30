@@ -265,7 +265,7 @@ func literalKinds(t *testing.T) map[string]string {
 func TestRunTimeErrorsKeepOneKind(t *testing.T) {
 	lits := literalKinds(t)
 	names := map[client.Kind]string{client.KindFailed: "KindFailed", client.KindUsage: "KindUsage", client.KindNotFound: "KindNotFound",
-		client.KindNeedsAnswer: "KindNeedsAnswer", client.KindRefused: "KindRefused", client.KindCancelled: "KindCancelled"}
+		client.KindNeedsAnswer: "KindNeedsAnswer", client.KindRefused: "KindRefused", client.KindTimeout: "KindTimeout", client.KindCancelled: "KindCancelled"}
 	hosttest.New(t)
 	var errs []error
 	for _, args := range [][]string{{"atach"}, {"host", "ad"}, {"help", "atach"}, {"new", "--detatch"}, {"new", "--dir"},

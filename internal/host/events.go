@@ -122,8 +122,8 @@ func (h *Holder) recordHolderStateEvent(prev, next, reason string) {
 	})
 }
 
-// recordHolderAlertEvent records needs_input, turn_done, oom or ended for an
-// unwalled holder.
+// recordHolderAlertEvent records needs_input, turn_done or oom for an unwalled
+// holder. Caller holds h.mu.
 func (h *Holder) recordHolderAlertEvent(kind, detail string, code *int, sig string, oom bool, turn time.Duration) {
 	if h.isGuest() {
 		return
@@ -221,6 +221,28 @@ func statusReason(state, src, reason string, oom bool) string {
 	default:
 		return ""
 	}
+}
+
+// recordHolderEndedEvent records ended for an unwalled holder after its final
+// manifest save, unless the holder was stopped by a kill/delete request.
+func (h *Holder) recordHolderEndedEvent(m Manifest, killed bool, code *int, sig string, oom bool) {
+	if h.isGuest() || killed {
+		return
+	}
+	ev := api.WatchEvent{
+		Event:    api.EventEnded,
+		Session:  h.id,
+		Name:     m.Name,
+		Agent:    m.Agent.Kind,
+		State:    m.Status.State,
+		ExitCode: code,
+		Signal:   sig,
+		OOM:      oom,
+	}
+	if oom {
+		ev.Reason = "oom"
+	}
+	RecordWatchEvent(ev)
 }
 
 // agentState is the session's state from the agent's own signals, without

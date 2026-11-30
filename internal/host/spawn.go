@@ -373,6 +373,7 @@ func deleteSandboxChildren(primaryID string) []SessionInfo {
 		out = append(out, infoFrom(c, false))
 		_ = os.Remove(paths.Socket(c.ID))
 		_ = os.RemoveAll(paths.SessionDir(c.ID))
+		recordSessionRemoved(c.ID, c)
 	}
 	return out
 }

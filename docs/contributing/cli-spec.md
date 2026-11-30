@@ -52,7 +52,7 @@ The root holds only the words in this table. `TestTopLevel` in `internal/cli` wa
 
 | Group | Commands | Tasks |
 | --- | --- | --- |
-| Sessions | `run`, `new`, `attach`, `resume`, `ls`, `show`, `rm`, `rename`, `send`, `ports`, `forward`, `pull`, `open` | today, C5, [0063](decisions/0063-run-is-a-session-verb.md), [0067](decisions/0067-close-the-dx-gaps.md) |
+| Sessions | `run`, `new`, `attach`, `resume`, `ls`, `show`, `rm`, `rename`, `send`, `wait`, `ports`, `forward`, `pull`, `open` | today, C5, [0063](decisions/0063-run-is-a-session-verb.md), [0067](decisions/0067-close-the-dx-gaps.md) |
 | Sessions, from the isolation plan | `stop`, `shell`, `exec`, `cp`, `fork`, `rewind`, `prune`, `events`, `logs` | P1, P1.13, P1.16, P5, DX 11 ([0067](decisions/0067-close-the-dx-gaps.md)) |
 | Hosts | `host` | today |
 | Policy | `policy` | P1.8 |
@@ -268,6 +268,7 @@ The exit code comes from the error's `Kind`, never from its text (question C-6).
 | 3 | `KindNotFound` | A named thing does not exist. | No host, session, agent, profile or rule of that name. |
 | 4 | `KindNeedsAnswer` | The command needs an answer, and input is off. | `rm` without `-y`. `host add --yes` without `--tier`. A `policy` change without a layer. |
 | 5 | `KindRefused` | A policy or a tier refuses the action. | A lock, a floor, a tier, a pinned host key, a draining host, a built-in rule of a door. |
+| 124 | `KindTimeout` | A wait ran out of time. | `wait` or `send --wait` reached `--timeout` before the session entered the target state. |
 | 130 | `KindCancelled` | The user or a signal cancelled. | The answer no, `esc` in a picker, a typed name that does not match, `ctrl+c` outside an attach, SIGTERM. |
 
 Bash reports a process that signal N ended as 128 + N, so 130 is the code of SIGINT ([Bash](https://www.gnu.org/software/bash/manual/html_node/Exit-Status.html)). This spec uses 130 for SIGTERM too, because G12 has one code for a cancel.
@@ -871,6 +872,7 @@ Each of these flags has one meaning on every command that takes it. Helper funct
 | `--profile <p>` | A profile. | `new`, `policy` |
 | `--in <host>/<session>` | Inside that session's sandbox. | `new`, `policy` |
 | `--count <n>` | How many to make. | `new`, `fork` |
+| `--timeout <duration>` | Limit how long a command or wait may run (`0` disables the limit). | `exec`, `wait`, `send` |
 
 ### 10.3 Values
 

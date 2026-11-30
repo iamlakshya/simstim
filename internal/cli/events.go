@@ -361,6 +361,8 @@ func eventSummary(ev api.WatchEvent) string {
 		return "sandbox error"
 	case api.EventSetupDone, api.EventSetupFailed:
 		return setupEventSummary(ev)
+	case api.EventSessionRemoved:
+		return "session removed"
 	default:
 		if d := shown(ev.Detail); d != "" {
 			return d

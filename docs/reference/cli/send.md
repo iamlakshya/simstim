@@ -10,17 +10,24 @@ Type text into a session without attaching, then press Enter.
 simstim send <host>/<session> <text> [flags]
 ```
 
+Types text into a running session without attaching, then presses Enter unless `--no-enter` is set. With `--wait`, waits for the session to reach idle, needs_input, ended or running after sending, exiting with 124 on `--timeout` or 3 if the session is removed while waiting.
+
 ## Examples
 
 ```sh
 simstim send my-vps/auth-fix "run the tests and fix what fails"
+simstim send my-vps/auth-fix "run the tests" --wait idle
+simstim send my-vps/auth-fix "run the tests" --wait idle --timeout 15m --json
 ```
 
 ## Flags
 
 | Flag | What it does |
 | --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--no-enter` | do not press Enter after the text |
+| `--timeout <duration>` | limit how long `--wait` may wait (0 disables the limit) (default: `30m0s`) |
+| `--wait <string>` | wait after sending until the session reaches: idle, needs_input, ended or running |
 
 ## Flags from the parent command
 

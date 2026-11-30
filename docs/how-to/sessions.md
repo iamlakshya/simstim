@@ -239,9 +239,23 @@ simstim events my-server/app --follow
 simstim events --follow --json
 ```
 
-The stream carries session events (`state_changed`, `needs_input`, `turn_done`, `ended`, `oom`), setup script events (`setup_done`, `setup_failed`), network events (`egress_held`, plus `classifier_allow` once classifiers are added) and sandbox lifecycle events (`sandbox_ready`, `sandbox_stopped`, `sandbox_error`). With `--follow --json`, each event prints as one compact JSON object per line.
+The stream carries session events (`state_changed`, `needs_input`, `turn_done`, `ended`, `oom`, `session_removed`), setup script events (`setup_done`, `setup_failed`), network events (`egress_held`, plus `classifier_allow` once classifiers are added) and sandbox lifecycle events (`sandbox_ready`, `sandbox_stopped`, `sandbox_error`). With `--follow --json`, each event prints as one compact JSON object per line.
 
 Add `--notify` with `--follow` to show native desktop notifications (`osascript` on macOS, `notify-send` on Linux) for `needs_input`, `turn_done` (over `--min-turn`, default `1m`), `failed` and `oom` while skipping locally attached sessions and honouring a presence file. Pass `--install` or `--uninstall` with `--notify` to manage a login service (`launchd` on macOS, `systemd --user` on Linux; see [laptop notifications](alerts.md#laptop-notifications-without-an-attach)).
+
+## Wait for a session's state
+
+`wait` blocks until a session reaches `idle`, `needs_input`, `ended` or `running`, using the host's live event stream without polling:
+
+<!-- test: help (needs a host) -->
+```sh
+simstim wait my-server/app --until idle
+simstim wait my-server/app --until needs_input --timeout 10m
+simstim wait my-server/app --until ended --json
+simstim send my-server/app "run the tests" --wait idle --timeout 15m
+```
+
+`wait` and `send --wait` exit with `0` when the state is reached, `124` when `--timeout` runs out (default `30m`, `0` disables the limit), and `3` if the session does not exist or is removed while waiting. With `--json`, both print the final [`session`](../reference/schemas.md#session) object. `send --wait` opens the event stream before typing so it waits for a fresh post-send state change.
 
 ## Read a session's host-side logs
 

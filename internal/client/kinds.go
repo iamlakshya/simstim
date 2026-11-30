@@ -16,14 +16,16 @@ const (
 	KindNeedsAnswer
 	// KindRefused: a policy or a tier refuses the action.
 	KindRefused
+	// KindTimeout: a wait ran out of time before the target state was reached.
+	KindTimeout
 	// KindCancelled: the user or a signal cancelled.
 	KindCancelled
 )
 
-var kindNames = [...]string{"failed", "usage", "not_found", "needs_answer", "refused", "cancelled"}
+var kindNames = [...]string{"failed", "usage", "not_found", "needs_answer", "refused", "timeout", "cancelled"}
 
 // String is the kind's name, as machine output writes it: "failed",
-// "usage", "not_found", "needs_answer", "refused" or "cancelled".
+// "usage", "not_found", "needs_answer", "refused", "timeout" or "cancelled".
 func (k Kind) String() string {
 	if k < 0 || int(k) >= len(kindNames) {
 		return kindNames[KindFailed]

@@ -27,6 +27,7 @@ Sessions:
   rm          Delete a session, after a question
   rename      Rename a session
   send        Type text into a session without attaching, then press Enter
+  wait        Wait until a session reaches a state
   ports       List the TCP ports a session's processes listen on
   forward     Forward a session's ports to localhost: all, or those you name
   pull        Bring a session's branch into the git repository you are in

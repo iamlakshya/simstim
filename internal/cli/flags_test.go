@@ -120,6 +120,7 @@ func TestSharedFlagHelpers(t *testing.T) {
 		"profile":       true,
 		"in":            true,
 		"count":         true,
+		"timeout":       true,
 	}
 	root := Root()
 	eachCommand(root, func(c *cobra.Command) {

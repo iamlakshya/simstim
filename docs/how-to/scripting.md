@@ -62,7 +62,7 @@ Esc, Ctrl+C, the end of input, or a signal at a question cancels. The command pr
 
 JSON keeps integer sizes exact, including values above 2 to the power of 53. Use an integer type when reading them.
 
-These commands take `--json`: `ls`, `show`, `new --detach`, `new --count`, `shell --detach`, `stop`, `resume --detach`, `prune`, `events`, `ports`, `policy ls`, `policy allow`, `policy deny`, `policy rm`, `policy refuse`, `policy check`, `policy log`, `image ls`, `image pull`, `image rm`, `doctor`, `host ls`, `host show`, `host test`, `host upgrade`, `host doctor`, `host restore`, `host status`, `host alerts`, `host alerts log`, `agents ls`, `agents login`, `config check`, `config keymap`, `api schema` and `version`. `new` (without `--count`), `shell` and `resume` need `--detach` with `--json`, because an attached session owns the terminal.
+These commands take `--json`: `ls`, `show`, `new --detach`, `new --count`, `shell --detach`, `stop`, `resume --detach`, `send`, `wait`, `prune`, `events`, `ports`, `policy ls`, `policy allow`, `policy deny`, `policy rm`, `policy refuse`, `policy check`, `policy log`, `image ls`, `image pull`, `image rm`, `doctor`, `host ls`, `host show`, `host test`, `host upgrade`, `host doctor`, `host restore`, `host status`, `host alerts`, `host alerts log`, `agents ls`, `agents login`, `config check`, `config keymap`, `api schema` and `version`. `new` (without `--count`), `shell` and `resume` need `--detach` with `--json`, because an attached session owns the terminal.
 
 <!-- test: help (needs a host) -->
 ```sh
@@ -113,6 +113,7 @@ The other commands print these shapes. Each object at the top also has `"v": 1`:
 | --- | --- |
 | `ls` | An array with one object for each host: `host`, `sessions`, and `error` when the host did not answer |
 | `stop` | The updated session object (`state: "stopped"`) |
+| `wait`, `send` | The session object (`session`), with final state after `--until` or `--wait` |
 | `prune` | An array with one object per host: `host`, `sessions`, `dry_run`, `removed_images` and `error` when set |
 | `events` | Array of recent events, or with `--follow`, one compact JSON event object per line |
 | `logs` | Array of redacted session log entries (`time`, `source`, `level`, `message`, `fields`), or with `--follow`, one compact JSON object per line ([`session_log`](../reference/schemas.md#session_log)) |
@@ -131,17 +132,18 @@ The other commands print these shapes. Each object at the top also has `"v": 1`:
 | `agents login` | A session object whose `address` is always `host/id`, plus `started` (`true` when the command started the login, `false` when one was already running) |
 | `version` | `version`, `protocol` and `helper` |
 
-The `address` is what other commands take, so a script can start a session and type into it:
+The `address` is what other commands take, so a script can start a session, send a prompt, wait for the turn to finish and read the screen:
 
 <!-- test: skip (a script that starts an agent) -->
 ```sh
 address=$(simstim new my-server --agent claude --dir ~/src/app --detach --json | jq -r .address)
-simstim send "$address" "run the tests and fix what fails"
+simstim send "$address" "run the tests and fix what fails" --wait idle --timeout 30m
+simstim show "$address" --screen
 ```
 
 ## Read errors and exit codes
 
-Every command exits with a code that says what kind of thing went wrong: 0 done, 1 failed, 2 wrong usage, 3 not found, 4 needs an answer, 5 refused, and 130 cancelled. The [exit codes](../reference/exit-codes.md) page has the full table.
+Every command exits with a code that says what kind of thing went wrong: 0 done, 1 failed, 2 wrong usage, 3 not found, 4 needs an answer, 5 refused, 124 timed out, and 130 cancelled. The [exit codes](../reference/exit-codes.md) page has the full table.
 
 The error goes to stderr. With `--json`, stdout stays empty, and stderr gets the error as one JSON line, with the same exit code:
 

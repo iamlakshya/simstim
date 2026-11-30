@@ -11,7 +11,7 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | --- | --- | --- | --- | --- | --- |
 | [`error`](#error) | `v1` | `stable` | `object` | `any failing command --json (stderr)` | One JSON error line printed on stderr when a command fails with `--json`. |
 | [`warning`](#warning) | `v1` | `stable` | `object` | `any command --json (stderr)` | One JSON warning or deprecation note line printed on stderr with `--json`. |
-| [`session`](#session) | `v1` | `stable` | `object` | `show`, `new --detach`, `resume --detach`, `stop`, `shell --detach`, `agents login` | One session object with its host, immutable host/id address and active fields. |
+| [`session`](#session) | `v1` | `stable` | `object` | `show`, `new --detach`, `resume --detach`, `stop`, `shell --detach`, `wait`, `send`, `agents login` | One session object with its host, immutable host/id address and active fields. |
 | [`host_sessions`](#host_sessions) | `v1` | `stable` | `array` | `ls` | One host's session list entry in the array returned by ls `--json`. |
 | [`count_error`](#count_error) | `v1` | `stable` | `array` | `new --count` | One failed session item in the array returned by new `--count` `--json`. |
 | [`place_dry_run`](#place_dry_run) | `v1` | `stable` | `object` | `new auto --dry-run` | Ranked and rejected pool hosts evaluated by new auto `--dry-run` `--json`. |
@@ -87,7 +87,7 @@ One session object with its host, immutable host/id address and active fields.
 - **Schema ID:** `https://simstim.dev/schemas/v1/session.schema.json`
 - **Version:** `v1` (`stable`)
 - **Top-level shape:** `object`
-- **Commands:** `show`, `new --detach`, `resume --detach`, `stop`, `shell --detach`, `agents login`
+- **Commands:** `show`, `new --detach`, `resume --detach`, `stop`, `shell --detach`, `wait`, `send`, `agents login`
 - **Inspect:** `simstim api schema session`
 
 | Property | Type | Required | Description |

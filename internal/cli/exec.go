@@ -32,7 +32,7 @@ func execCmd() *cobra.Command {
 			return runExec(cmd, args, timeout)
 		},
 	}
-	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "limit how long the command may run (0 disables the limit)")
+	addTimeout(cmd, &timeout, 10*time.Minute, "limit how long the command may run (0 disables the limit)")
 	return cmd
 }
 

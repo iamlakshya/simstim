@@ -41,6 +41,7 @@ simstim attach my-vps/auth-fix      # go back to a session
 | [`rm`](rm.md) | Delete a session, after a question |
 | [`rename`](rename.md) | Rename a session |
 | [`send`](send.md) | Type text into a session without attaching, then press Enter |
+| [`wait`](wait.md) | Wait until a session reaches a state |
 | [`ports`](ports.md) | List the TCP ports a session's processes listen on |
 | [`forward`](forward.md) | Forward a session's ports to localhost: all, or those you name |
 | [`pull`](pull.md) | Bring a session's branch into the git repository you are in |

@@ -249,7 +249,7 @@ func TestTopLevel(t *testing.T) {
 	allowed := map[string]bool{}
 	for _, c := range strings.Fields(
 		"run new attach resume ls show rm rename send ports forward pull " + // sessions
-			"stop shell open exec cp fork rewind prune events logs " + // sessions, from the isolation plan and DX gaps
+			"stop shell open exec cp fork rewind prune events logs wait " + // sessions, from the isolation plan and DX gaps
 			"host policy secret image agents " +
 			"setup doctor debug config api demo version completion help ssh-config ssh-proxy") {
 		allowed[c] = true

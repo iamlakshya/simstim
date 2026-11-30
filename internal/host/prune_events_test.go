@@ -537,3 +537,73 @@ func TestBridgeEventsWatchRefusedInsideSession(t *testing.T) {
 		checkRefused(t)
 	})
 }
+
+func TestFinishDetachedWalledOnExitRecordsSessionRemoved(t *testing.T) {
+	alertHome(t)
+	const id = "wrm23456"
+	repoDir := filepath.Join(paths.WorkDir(id), "app")
+	baseSHA := initTestGitRepo(t, repoDir)
+
+	m := &Manifest{
+		Schema:       1,
+		ID:           id,
+		Name:         "throwaway",
+		CreatedAt:    time.Now().UTC(),
+		Cwd:          repoDir,
+		Agent:        AgentInfo{Kind: "claude"},
+		Status:       Status{State: StateExited, Since: time.Now().UTC()},
+		Wall:         &WallRecord{Level: "process", Driver: "process"},
+		RemoveOnExit: true,
+		SeedRepos:    []api.SeedRepoRecord{{Name: "app", Dir: repoDir, Branch: "main", SeedHead: baseSHA}},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, stopReason := FinishDetachedWalledOnExit(id)
+	if !removed || stopReason != "" {
+		t.Fatalf("FinishDetachedWalledOnExit = (%v, %q), want (true, \"\")", removed, stopReason)
+	}
+	evs, err := ReadWatchEvents(id, 10)
+	if err != nil {
+		t.Fatalf("ReadWatchEvents: %v", err)
+	}
+	found := false
+	for _, ev := range evs {
+		if ev.Event == api.EventSessionRemoved && ev.Session == id && ev.Name == "throwaway" && ev.Agent == "claude" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("events after FinishDetachedWalledOnExit = %+v, want session_removed for %s", evs, id)
+	}
+}
+
+func TestHolderEndedEventPreservesOOM(t *testing.T) {
+	alertHome(t)
+	h := &Holder{id: "oom23456"}
+	m := Manifest{
+		ID:     "oom23456",
+		Name:   "memhog",
+		Agent:  AgentInfo{Kind: "codex"},
+		Status: Status{State: StateErrored, OOM: true},
+	}
+	code := 137
+	h.recordHolderEndedEvent(m, true, &code, "SIGKILL", true)
+	evs, err := ReadWatchEvents(h.id, 10)
+	if err != nil {
+		t.Fatalf("ReadWatchEvents: %v", err)
+	}
+	if len(evs) != 0 {
+		t.Fatalf("killed holder recorded events = %+v, want none", evs)
+	}
+
+	h.recordHolderEndedEvent(m, false, &code, "SIGKILL", true)
+	evs, err = ReadWatchEvents(h.id, 10)
+	if err != nil {
+		t.Fatalf("ReadWatchEvents: %v", err)
+	}
+	if len(evs) != 1 || evs[0].Event != api.EventEnded || !evs[0].OOM || evs[0].Reason != "oom" || evs[0].State != StateErrored {
+		t.Fatalf("OOM ended event = %+v, want ended with OOM=true reason=oom state=errored", evs)
+	}
+}

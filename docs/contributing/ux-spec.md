@@ -673,6 +673,7 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim ssh-config [flags]` | Prepare the local SSH configuration for sandbox tools. [Reference](../reference/cli/ssh-config.md) |
 | `simstim stop <host>/<session> [flags]` | Stop a sandbox and keep its work and conversation. [Reference](../reference/cli/stop.md) |
 | `simstim version [flags]` | Print the version. [Reference](../reference/cli/version.md) |
+| `simstim wait [<host>/<session>\|-] --until <state> [flags]` | Wait until a session reaches a state. [Reference](../reference/cli/wait.md) |
 
 The table has one row for each current command. `--no-input`, `--no-color`,
 `--debug` and `--debug-file` apply throughout the tree. `SIMSTIM_NO_INPUT` and
@@ -694,6 +695,7 @@ and are not offered by completion.
 | 3 | Not found: no host, session or agent of that name |
 | 4 | Needs an answer: a prompt with input off, such as `rm` without `-y` in a script |
 | 5 | Refused by a policy or a tier |
+| 124 | Timed out: a `--timeout` limit ran out, such as `wait` or `send --wait` |
 | 130 | Cancelled |
 
 `exec` returns the exit code of the command that it ran.

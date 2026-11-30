@@ -76,7 +76,7 @@ var entries = []Entry{
 		[]string{"any command --json (stderr)"},
 		"One JSON warning or deprecation note line printed on stderr with --json."),
 	entryFor[Session]("session", "Session", ShapeObject,
-		[]string{"show", "new --detach", "resume --detach", "stop", "shell --detach", "agents login"},
+		[]string{"show", "new --detach", "resume --detach", "stop", "shell --detach", "wait", "send", "agents login"},
 		"One session object with its host, immutable host/id address and active fields."),
 	entryFor[HostSessions]("host_sessions", "Host session list", ShapeArray,
 		[]string{"ls"},

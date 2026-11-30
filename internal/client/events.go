@@ -51,6 +51,10 @@ func (c *Conn) FinishSession(ctx context.Context, id string) (api.SessionFinishR
 // emit for each session or sandbox event until the stream ends or ctx is
 // cancelled (spec 10.5, 17.6).
 func WatchEvents(ctx context.Context, h Host, args api.EventsWatchArgs, emit func(api.WatchEvent) error) error {
+	return watchEvents(ctx, h, args, nil, emit)
+}
+
+func watchEvents(ctx context.Context, h Host, args api.EventsWatchArgs, onReady func(), emit func(api.WatchEvent) error) error {
 	t, err := HostTransport(ctx, h, false)
 	if err != nil {
 		return err
@@ -60,6 +64,9 @@ func WatchEvents(ctx context.Context, h Host, args api.EventsWatchArgs, emit fun
 		return err
 	}
 	defer closer.Close()
+	if onReady != nil {
+		onReady()
+	}
 
 	stop := context.AfterFunc(ctx, func() {
 		_ = closer.Close()

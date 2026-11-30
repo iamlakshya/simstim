@@ -423,27 +423,6 @@ func age(t time.Time) string {
 	}
 }
 
-func sendCmd() *cobra.Command {
-	var noEnter bool
-	cmd := &cobra.Command{
-		Use:     "send <host>/<session> <text>",
-		Short:   "Type text into a session without attaching, then press Enter",
-		Example: "  " + brand.Name + " send my-vps/auth-fix \"run the tests and fix what fails\"",
-		Args:    cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-				if err := conn.SendText(ctx, s.ID, args[1], !noEnter); err != nil {
-					return err
-				}
-				say(cmd, "Sent to %s on %s.\n", shown(nameOf(*s)), shown(h.Name))
-				return nil
-			})
-		},
-	}
-	cmd.Flags().BoolVar(&noEnter, "no-enter", false, "do not press Enter after the text")
-	return cmd
-}
-
 func demoCmd() *cobra.Command {
 	var empty bool
 	cmd := &cobra.Command{

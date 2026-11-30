@@ -1,0 +1,93 @@
+package host
+
+import (
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+// Delete stops a session and removes its files, and its worktree when that loses nothing.
+func Delete(id string) (DeleteResult, error) {
+	var res DeleteResult
+	if err := CheckCaller(); err != nil {
+		return res, err
+	}
+	err := deleteSession(id, nil, &res)
+	return res, err
+}
+
+// DeleteNamed stops and removes session id only while its manifest name is
+// still expectedName, returning session_renamed if it changed (cli-spec 9.5).
+func DeleteNamed(id, expectedName string) (DeleteResult, error) {
+	var res DeleteResult
+	if err := CheckCaller(); err != nil {
+		return res, err
+	}
+	err := deleteSession(id, &expectedName, &res)
+	return res, err
+}
+
+// DeleteResult says what deleting a session did.
+type DeleteResult = api.DeleteResult
+
+func deleteSession(id string, expectedName *string, res *DeleteResult) error {
+	if !validID(id) {
+		return UserError("not_found", "no session "+id, "List sessions to find its ID.")
+	}
+	if _, err := os.Stat(paths.SessionDir(id)); err != nil {
+		return UserError("not_found", "no session "+id, "List sessions to find its ID.")
+	}
+	unlock, err := lockSession(id)
+	if err != nil {
+		return err
+	}
+	// The folder goes, with the lock's file in it, while the lock holds.
+	defer unlock()
+	m, loadErr := LoadManifest(id)
+	if expectedName != nil {
+		if loadErr != nil {
+			if errors.Is(loadErr, os.ErrNotExist) {
+				return UserError("not_found", "no session "+id, "List sessions to find its ID.")
+			}
+			return UserError("session_renamed", "cannot read session "+id+"'s name, so it was not deleted", "List sessions to check its name, then delete it again.")
+		}
+		if m.Name != *expectedName {
+			return UserError("session_renamed", fmt.Sprintf("session %s is now named %q, not %q, so it was not deleted", id, m.Name, *expectedName),
+				"List sessions to check its name, then delete it again.")
+		}
+	}
+	stopHolder(id, m)
+	if m != nil && m.SandboxOf == "" {
+		res.Sessions = append([]SessionInfo{infoFrom(m, false)}, deleteSandboxChildren(id)...)
+		var kept *proto.Error
+		if res.Worktree, kept = removeWorktree(m.Git); kept != nil {
+			res.WorktreeCode, res.WorktreeHint = kept.Code, kept.Hint
+		}
+	}
+	if err := removeSessionDir(paths.SessionDir(id)); err != nil {
+		return fmt.Errorf("remove the files of session %s: %w", id, err)
+	}
+	if m != nil && m.SandboxOf == "" && isWalled(m) {
+		cleanWalledRuntimeFiles(id)
+	}
+	recordSessionRemoved(id, m)
+	res.Deleted = true
+	return nil
+}
+
+func recordSessionRemoved(id string, m *Manifest) {
+	var name, agent string
+	if m != nil {
+		name, agent = m.Name, m.Agent.Kind
+	}
+	RecordWatchEvent(api.WatchEvent{
+		Event:   api.EventSessionRemoved,
+		Session: id,
+		Name:    name,
+		Agent:   agent,
+	})
+}

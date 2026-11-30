@@ -268,6 +268,7 @@ func (h *Holder) finishDetachedOnExit() {
 		_, _ = removeWorktree(m.Git)
 	}
 	_ = removeSessionDir(paths.SessionDir(h.id))
+	recordSessionRemoved(h.id, m)
 	os.Exit(0)
 }
 
@@ -293,5 +294,6 @@ func FinishDetachedWalledOnExit(id string) (removed bool, stopReason string) {
 	_ = os.RemoveAll(paths.GuestRuntimeDir(id))
 	_ = os.RemoveAll(paths.PortDir(id))
 	RemoveResourceStats(id)
+	recordSessionRemoved(id, m)
 	return true, ""
 }

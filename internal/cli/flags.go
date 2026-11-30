@@ -185,6 +185,11 @@ func addProfile(cmd *cobra.Command, p *string, usage string) {
 	markSharedFlag(cmd.Flags().Lookup("profile"))
 }
 
+func addTimeout(cmd *cobra.Command, p *time.Duration, def time.Duration, usage string) {
+	cmd.Flags().DurationVar(p, "timeout", def, usage)
+	markSharedFlag(cmd.Flags().Lookup("timeout"))
+}
+
 // oldFlagValue writes to the target flag's value so last-flag-wins semantics
 // hold when both the old and new flags appear, and records that the old flag
 // was used so the command warns once.

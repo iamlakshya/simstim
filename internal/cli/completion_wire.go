@@ -112,6 +112,12 @@ var (
 		{client.EditorCursor, "Cursor"},
 		{client.EditorZed, "Zed"},
 	}
+	waitStateItems = []compItem{
+		{client.WaitIdle, "Agent is idle and ready for input"},
+		{client.WaitNeedsInput, "Agent is waiting for user approval or input"},
+		{client.WaitEnded, "Agent exited, errored, stopped or was lost"},
+		{client.WaitRunning, "Session started and is running"},
+	}
 )
 
 type argCompletionBinding struct {
@@ -210,6 +216,7 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"stop"},
 		[]string{"rename"},
 		[]string{"send"},
+		[]string{"wait"},
 		[]string{"ports"},
 		[]string{"forward"},
 		[]string{"pull"},
@@ -341,6 +348,8 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"run"}, flag: "host", fn: completeHostsWithAuto},
 		{path: []string{"run"}, flag: "wall", fn: completeFixed(wallItems)},
 		{path: []string{"open"}, flag: "editor", fn: completeFixed(editorItems)},
+		{path: []string{"wait"}, flag: "until", fn: completeFixed(waitStateItems)},
+		{path: []string{"send"}, flag: "wait", fn: completeFixed(waitStateItems)},
 	}
 	return base
 }

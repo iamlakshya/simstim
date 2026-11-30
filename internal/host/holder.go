@@ -97,8 +97,8 @@ type Holder struct {
 	// oomSnapped is the kill count of the last snapshot of the unit's
 	// processes (holder_oomsnap.go).
 	oomSnapped int64
-	// stopping is true while the system stops the session (for example at shutdown).
-	stopping bool
+	// stopping is true during host shutdown; killed is true during a kill/delete request.
+	stopping, killed bool
 	// saveMu orders the manifest's saves; closed is set by the last one.
 	saveMu sync.Mutex
 	closed bool
@@ -371,7 +371,6 @@ func (h *Holder) waitLoop() {
 	}
 	h.m.Status = st
 	h.alertEnded(ended)
-	h.recordHolderAlertEvent(api.EventEnded, "", &code, ended.Signal, ended.OOM, 0)
 	b, _ := json.Marshal(ended)
 	attached := 0
 	for c := range h.clients {
@@ -384,11 +383,12 @@ func (h *Holder) waitLoop() {
 		}
 	}
 	// Save a copy: other goroutines change the manifest under the lock.
-	everAttached := h.everAttached
+	everAttached, wasKilled := h.everAttached, h.killed
 	m := *h.m
 	h.mu.Unlock()
 	h.emitGuestEnded(ended)
 	_ = h.save(&m, false)
+	h.recordHolderEndedEvent(m, wasKilled, &code, ended.Signal, ended.OOM)
 	if !h.isGuest() && m.RemoveOnExit && attached == 0 && (!m.RemoveWaitAttach || everAttached) {
 		h.finishDetachedOnExit()
 	}

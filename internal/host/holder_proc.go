@@ -23,6 +23,7 @@ func (h *Holder) stop(reason string, system bool) {
 	h.mu.Lock()
 	exited := h.exited
 	h.stopping = system
+	h.killed = !system
 	h.mu.Unlock()
 	if !exited && h.cmd != nil && h.cmd.Process != nil {
 		pid := h.cmd.Process.Pid

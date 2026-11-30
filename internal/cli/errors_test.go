@@ -24,7 +24,7 @@ var update = flag.Bool("update", false, "rewrite the golden files in testdata")
 func TestExitCodeOfEachKind(t *testing.T) {
 	for k, want := range map[client.Kind]int{
 		client.KindFailed: 1, client.KindUsage: 2, client.KindNotFound: 3,
-		client.KindNeedsAnswer: 4, client.KindRefused: 5, client.KindCancelled: 130,
+		client.KindNeedsAnswer: 4, client.KindRefused: 5, client.KindTimeout: 124, client.KindCancelled: 130,
 	} {
 		if got := exitCode(k); got != want {
 			t.Errorf("exitCode(%v) = %d, want %d", k, got, want)
