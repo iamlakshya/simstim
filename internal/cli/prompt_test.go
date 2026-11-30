@@ -238,22 +238,25 @@ func TestEveryPromptHasARow(t *testing.T) {
 	}
 	root := Root()
 	code := regexp.MustCompile("`[^`]*`")
-	for _, q := range questions {
-		cmd, rest, err := root.Find(strings.Fields(q.cmd))
+	for _, q := range promptQuestions() {
+		if q.ID == "" || q.Field == "" || q.AnswerKind == "" {
+			t.Errorf("%+v: missing engine prompt metadata (ID, Field or AnswerKind)", q)
+		}
+		cmd, rest, err := root.Find(strings.Fields(q.Command))
 		if err != nil || len(rest) != 0 || cmd == root {
-			t.Errorf("%q: no such command", q.cmd)
+			t.Errorf("%q: no such command", q.Command)
 			continue
 		}
 		var f string
-		if strings.HasPrefix(q.flag, "--") {
-			if cmd.Flags().Lookup(strings.TrimPrefix(q.flag, "--")) != nil {
-				f = q.flag
+		if strings.HasPrefix(q.Flag, "--") {
+			if cmd.Flags().Lookup(strings.TrimPrefix(q.Flag, "--")) != nil {
+				f = q.Flag
 			}
-		} else if fl := cmd.Flags().ShorthandLookup(strings.TrimPrefix(q.flag, "-")); fl != nil {
-			f = q.flag
+		} else if fl := cmd.Flags().ShorthandLookup(strings.TrimPrefix(q.Flag, "-")); fl != nil {
+			f = q.Flag
 		}
 		if f == "" {
-			t.Errorf("%s: no flag %s", q.cmd, q.flag)
+			t.Errorf("%s: no flag %s", q.Command, q.Flag)
 		}
 		found := false
 		for _, r := range rows {
@@ -263,16 +266,16 @@ func TestEveryPromptHasARow(t *testing.T) {
 			}
 			names := false
 			for _, c := range code.FindAllString(cells[1], -1) {
-				if w := strings.Fields(strings.Trim(c, "`")); len(w) >= len(strings.Fields(q.cmd)) && strings.Join(w[:len(strings.Fields(q.cmd))], " ") == q.cmd {
+				if w := strings.Fields(strings.Trim(c, "`")); len(w) >= len(strings.Fields(q.Command)) && strings.Join(w[:len(strings.Fields(q.Command))], " ") == q.Command {
 					names = true
 				}
 			}
-			if names && strings.Contains(cells[4], q.flag) && strings.Contains(cells[5], map[bool]string{true: "Keep", false: "Fail"}[q.keep]) {
+			if names && strings.Contains(cells[4], q.Flag) && strings.Contains(cells[5], map[bool]string{true: "Keep", false: "Fail"}[q.Keep]) {
 				found = true
 			}
 		}
 		if !found {
-			t.Errorf("the prompt table of cli-spec 6.2 has no row for %s with %s and %q", q.cmd, q.flag, map[bool]string{true: "Keep", false: "Fail"}[q.keep])
+			t.Errorf("the prompt table of cli-spec 6.2 has no row for %s with %s and %q", q.Command, q.Flag, map[bool]string{true: "Keep", false: "Fail"}[q.Keep])
 		}
 	}
 }
@@ -280,22 +283,23 @@ func TestEveryPromptHasARow(t *testing.T) {
 // With input off, each question fails with exit code 4 and names its flag,
 // or takes its default and says so (cli-spec 6.4).
 func TestPromptsWithInputOff(t *testing.T) {
-	for _, q := range questions {
+	for _, row := range promptQuestions() {
+		q := row
 		var out bytes.Buffer
-		p := &prompter{ctx: context.Background(), in: strings.NewReader("y\n"), out: &out, line: strings.Fields(q.cmd), flagsAt: len(strings.Fields(q.cmd))}
-		ok, err := p.confirm(q, "Go on?", "a yes to go on")
+		p := &prompter{ctx: context.Background(), in: strings.NewReader("y\n"), out: &out, line: strings.Fields(q.Command), flagsAt: len(strings.Fields(q.Command))}
+		ok, err := p.confirm(&q, "Go on?", "a yes to go on")
 		if out.Len() != 0 {
-			t.Errorf("%s: asked %q with input off", q.cmd, out.String())
+			t.Errorf("%s: asked %q with input off", q.Command, out.String())
 		}
-		if q.keep {
-			if err != nil || ok != q.def {
-				t.Errorf("%s: %v %v, want the default", q.cmd, ok, err)
+		if q.Keep {
+			if err != nil || ok != q.Default {
+				t.Errorf("%s: %v %v, want the default", q.Command, ok, err)
 			}
 			continue
 		}
 		var ue *client.UserError
-		if !errors.As(err, &ue) || ue.Kind != client.KindNeedsAnswer || exitCode(ue.Kind) != 4 || !strings.HasSuffix(ue.Hint, " "+q.flag) {
-			t.Errorf("%s: %+v, want exit code 4 and %s", q.cmd, err, q.flag)
+		if !errors.As(err, &ue) || ue.Kind != client.KindNeedsAnswer || exitCode(ue.Kind) != 4 || !strings.HasSuffix(ue.Hint, " "+q.Flag) {
+			t.Errorf("%s: %+v, want exit code 4 and %s", q.Command, err, q.Flag)
 		}
 	}
 }

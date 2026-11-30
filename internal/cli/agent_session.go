@@ -62,7 +62,7 @@ func tryReuseFolderSession(cmd *cobra.Command, h client.Host, a agents.Agent, la
 		return nil, endedError(h, *s)
 	}
 	resumeArgs := client.ResumeArgs{}
-	if prepResume := activeLocalHooks.PrepareResume; prepResume != nil {
+	if prepResume := localHooksFor(cmd).PrepareResume; prepResume != nil {
 		if err := prepResume(ctx, cmd, h, a, laptopDir, &resumeArgs); err != nil {
 			return nil, err
 		}
@@ -170,7 +170,7 @@ func agentAutoNeedPtr(autoOpts *agentStartAutoOpts) *api.Need {
 }
 
 func startAgentFolderSessionOpts(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, continueConv bool, agentArgs []string, placedBy, placeReason string, autoOpts *agentStartAutoOpts) (*client.Session, error) {
-	hooks := activeLocalHooks
+	hooks := localHooksFor(cmd)
 	if hooks.PrepareMirror == nil {
 		hooks.PrepareMirror = defaultPrepareLocalMirror
 	}
@@ -239,7 +239,7 @@ func startAgentFolderSessionOpts(cmd *cobra.Command, h client.Host, settings cli
 }
 
 func attachAgentSession(cmd *cobra.Command, h client.Host, s client.Session, a agents.Agent, laptopDir, pullMode string, syncOn, rememberOnDetach bool) error {
-	hooks := activeLocalHooks
+	hooks := localHooksFor(cmd)
 	var syncHandle localSyncHandle
 	syncActive := false
 	if syncOn {

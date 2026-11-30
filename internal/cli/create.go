@@ -3,16 +3,18 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
 	"github.com/iamlakshya/simstim/internal/provider"
 	"github.com/iamlakshya/simstim/internal/provider/docker"
@@ -21,24 +23,34 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
-// providers are the built-in providers of `host create`.
-var providers = []provider.Provider{lima.Provider{}, docker.Provider{}, e2b.Provider{}}
+// builtinProviders returns the built-in machine providers wired by the
+// composition root without init() registration (decision 0066).
+func builtinProviders() []provider.Provider {
+	return []provider.Provider{lima.Provider{}, docker.Provider{}, e2b.Provider{}}
+}
 
-func init() {
-	for _, p := range providers {
-		client.RegisterProvider(p.Name(), p.Open)
-	}
+// providers holds the active provider list for the default composition root.
+// Tests swap it to inject fake providers without mutating global client state.
+var providers = builtinProviders()
+
+func currentProviders() []provider.Provider {
+	return slices.Clone(providers)
 }
 
 func findProvider(name string) (provider.Provider, error) {
-	var names []string
-	for _, p := range providers {
-		if p.Name() == name {
-			return p, nil
+	return findProviderIn(defaultApp(), name)
+}
+
+func findProviderIn(a *app, name string) (provider.Provider, error) {
+	p, err := a.engine.Provider(name)
+	if err != nil {
+		var ee *engine.Error
+		if errors.As(err, &ee) {
+			return nil, ee.ToUserError()
 		}
-		names = append(names, p.Name())
+		return nil, err
 	}
-	return nil, &client.UserError{Msg: fmt.Sprintf("no provider called %q", name), Hint: "Use one of: " + strings.Join(names, ", ") + ".", Code: "provider_not_found", Kind: client.KindNotFound}
+	return p, nil
 }
 
 // powersOffWhenIdle reports whether a provider's machines stop themselves
@@ -62,7 +74,7 @@ func hostCreateCmd() *cobra.Command {
 			brand.Name + " host create e2b cloud --template " + e2b.DefaultTemplate,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := findProvider(args[0])
+			p, err := findProviderIn(appFrom(cmd), args[0])
 			if err != nil {
 				return err
 			}
@@ -187,7 +199,7 @@ func applyIdleWithOut(ctx context.Context, w io.Writer, h client.Host) (string, 
 // machineAction runs host start, stop or status for a host that a provider
 // made.
 func machineAction(ctx context.Context, h client.Host, action string) error {
-	lc, err := client.OpenMachine(h)
+	lc, err := client.OpenMachineContext(ctx, h)
 	if err != nil {
 		return err
 	}

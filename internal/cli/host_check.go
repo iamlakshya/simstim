@@ -415,7 +415,7 @@ func hostStopJSON(ctx context.Context, h client.Host) error {
 // that `host create` made, or what the provider script printed.
 func hostStatusJSON(ctx context.Context, h client.Host) error {
 	if h.Machine != nil {
-		lc, err := client.OpenMachine(h)
+		lc, err := client.OpenMachineContext(ctx, h)
 		if err != nil {
 			return err
 		}

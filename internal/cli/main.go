@@ -21,8 +21,9 @@ func Main() int {
 	ctx, stop := listen()
 	defer stop()
 	client.ResetFlightRecorder()
+	a := defaultApp()
 	args := os.Args[1:]
-	cmd, err := Root().ExecuteContextC(withLine(ctx, args))
+	cmd, err := rootWithApp(a).ExecuteContextC(withApp(withLine(ctx, args), a))
 	// ctx ends only at a signal.
 	signalled := ctx.Err() != nil
 	recent := client.FlightRecords(flightPrintLimit)
@@ -39,8 +40,10 @@ func Main() int {
 // writer. Tests replace it, to make it warn.
 var stopDebug = client.StopDebug
 
-// Root builds the command tree.
-func Root() *cobra.Command {
+// Root builds the command tree wired with the default composition root.
+func Root() *cobra.Command { return rootWithApp(defaultApp()) }
+
+func rootWithApp(a *app) *cobra.Command {
 	root := &cobra.Command{
 		Use:   brand.Name,
 		Short: "Run any coding agent on any host, and use it as if it ran here",
@@ -77,6 +80,7 @@ func Root() *cobra.Command {
 		}
 	}
 	guard(root)
+	attachApp(root, a)
 	return root
 }
 

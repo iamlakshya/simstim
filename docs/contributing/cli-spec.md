@@ -435,7 +435,7 @@ Try: simstim rm box/abcd2345 -y
 | `policy apply` (P2.14) | `Send these changes to 4 sandboxes? [y/N]` | No | `-y` | Fail |
 | `policy learn` (P2.14) | The rules to write, picked from a list | None | `-y`, which writes every rule of the list | Fail |
 
-Today `confirm` in `internal/cli/host.go` writes its question to stdout, and reads an end of file as no. C4 moves every prompt into `internal/cli/prompt.go`.
+The canonical prompt table lives as data in `internal/engine/prompts.go` (carrying both the CLI flag and the API request field name for each row), and `internal/cli/prompt.go` drives terminal prompts from it ([0066](decisions/0066-one-core-thin-adapters.md)).
 
 ### 6.3 Pickers
 

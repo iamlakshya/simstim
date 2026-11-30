@@ -15,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/diag"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // ExitCode is one row of the table of exit codes
@@ -132,10 +133,31 @@ type report struct {
 // and the command line that a suggestion for an unknown name repeats.
 func describe(err error, cmd *cobra.Command) report {
 	var ue *client.UserError
+	var ee *engine.Error
 	var ce *cancelError
 	switch {
 	case errors.As(err, &ce):
 		return report{msg: ce.msg, code: "cancelled", kind: client.KindCancelled, data: ce.data, user: true, bare: true}
+	case errors.As(err, &ee):
+		r := report{
+			msg:         ee.Message,
+			try:         ee.Try.FormatCLI(),
+			code:        ee.Code,
+			kind:        ee.Kind,
+			data:        ee.Data,
+			suggestions: ee.Suggestions,
+			user:        true,
+		}
+		if r.code == "" {
+			r.code = "error"
+		}
+		if r.try == "" {
+			r.try = debugHint
+			if r.kind != client.KindFailed {
+				r.try = helpOf(cmd)
+			}
+		}
+		return r
 	case errors.As(err, &ue):
 		r := report{msg: ue.Msg, try: ue.Hint, code: ue.Code, kind: ue.Kind, data: ue.Data, user: true}
 		var u *usageError

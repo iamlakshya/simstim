@@ -229,7 +229,7 @@ func runPurgeLoginsStep(ctx context.Context, p *prompter, prev client.Host, opts
 
 func finishPurge(ctx context.Context, p *prompter, prev client.Host, opts hostRmOptions, liveSessions []client.Session, rotate []string) error {
 	if opts.destroy && prev.Machine != nil {
-		lc, err := client.OpenMachine(prev)
+		lc, err := client.OpenMachineContext(ctx, prev)
 		if err != nil {
 			return err
 		}

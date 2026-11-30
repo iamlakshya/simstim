@@ -11,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // localMirrorPlan holds the prepared workspace mirroring, path and settings
@@ -88,13 +89,65 @@ type localSessionHooks struct {
 	PostAttach func(ctx context.Context, cmd *cobra.Command, out localAttachOutcome) error
 }
 
-// activeLocalHooks holds the hooks used by `<brand> <agent>`. T0192, T0193 and
-// unit tests can replace individual fields cleanly. Initialized in init() to
-// avoid a package-variable initialization cycle through Root -> agent shortcuts.
+// activeLocalHooks holds optional test-only overrides overlaid on top of the
+// composition root's hooks. Zero by default; production hooks are constructed
+// in the composition root (app.go) with no init() work (decision 0066).
 var activeLocalHooks localSessionHooks
 
-func init() {
-	activeLocalHooks = defaultLocalSessionHooks()
+func mergeLocalHooks(base, override localSessionHooks) localSessionHooks {
+	out := base
+	if override.PrepareMirror != nil {
+		out.PrepareMirror = override.PrepareMirror
+	}
+	if override.PrepareResume != nil {
+		out.PrepareResume = override.PrepareResume
+	}
+	if override.StartSync != nil {
+		out.StartSync = override.StartSync
+	}
+	if override.PostAttach != nil {
+		out.PostAttach = override.PostAttach
+	}
+	return out
+}
+
+func (h localSessionHooks) toEngine(cmd *cobra.Command) engine.LocalHooks {
+	var out engine.LocalHooks
+	if h.PrepareMirror != nil {
+		fn := h.PrepareMirror
+		out.PrepareMirror = func(ctx context.Context, _ engine.Observer, host client.Host, settings client.Settings, agent agents.Agent, laptopDir string) (*engine.MirrorPlan, error) {
+			plan, err := fn(ctx, cmd, host, settings, agent, laptopDir)
+			if err != nil || plan == nil {
+				return nil, err
+			}
+			return &engine.MirrorPlan{
+				Cwd:          plan.Cwd,
+				DefaultName:  plan.DefaultName,
+				PrepareArgs:  plan.PrepareArgs,
+				StartSession: plan.StartSession,
+				Cleanup:      plan.cleanup,
+			}, nil
+		}
+	}
+	if h.PrepareResume != nil {
+		fn := h.PrepareResume
+		out.PrepareResume = func(ctx context.Context, _ engine.Observer, host client.Host, agent agents.Agent, laptopDir string, args *client.ResumeArgs) error {
+			return fn(ctx, cmd, host, agent, laptopDir, args)
+		}
+	}
+	if h.StartSync != nil {
+		fn := h.StartSync
+		out.StartSync = func(ctx context.Context, _ engine.Observer, host client.Host, s client.Session, laptopDir string) (engine.SyncHandle, error) {
+			return fn(ctx, cmd, host, s, laptopDir)
+		}
+	}
+	if h.PostAttach != nil {
+		fn := h.PostAttach
+		out.PostAttach = func(ctx context.Context, _ engine.Observer, outcome engine.AttachOutcome) error {
+			return fn(ctx, cmd, localAttachOutcome(outcome))
+		}
+	}
+	return out
 }
 
 func defaultLocalSessionHooks() localSessionHooks {

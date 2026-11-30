@@ -140,20 +140,35 @@ func (f failingRunTransport) Run(context.Context, string, io.Reader) ([]byte, er
 	return nil, f.err
 }
 
+type fakeNamedProvider struct {
+	name string
+	open func(client.Host) (client.Lifecycle, error)
+}
+
+func (p fakeNamedProvider) Name() string { return p.name }
+
+func (p fakeNamedProvider) Create(context.Context, provider.Request) (client.Host, error) {
+	return client.Host{}, nil
+}
+
+func (p fakeNamedProvider) Open(h client.Host) (client.Lifecycle, error) { return p.open(h) }
+
 func TestHostSetPartialFailureOnRemoteIdle(t *testing.T) {
 	_, tr := withFake(t, nil)
 	ctx := context.Background()
-	// Register a fake provider named "lima" so powersOffWhenIdle("lima") is true
-	// and applyIdle runs over the failing transport.
+	// Swap the "lima" provider in the composition root so powersOffWhenIdle("lima")
+	// is true and applyIdle runs over the failing transport.
 	m := clienttest.NewMachine(client.MachineRunning, failingRunTransport{Transport: tr, err: errors.New("sudo poweroff denied")})
-	client.RegisterProvider("lima", func(client.Host) (client.Lifecycle, error) { return m, nil })
-	t.Cleanup(func() {
-		for _, p := range providers {
-			if p.Name() == "lima" {
-				client.RegisterProvider(p.Name(), p.Open)
-			}
+	old := providers
+	next := make([]provider.Provider, len(providers))
+	copy(next, providers)
+	for i, p := range next {
+		if p.Name() == "lima" {
+			next[i] = fakeNamedProvider{name: "lima", open: func(client.Host) (client.Lifecycle, error) { return m, nil }}
 		}
-	})
+	}
+	providers = next
+	t.Cleanup(func() { providers = old })
 
 	if err := saveHost(ctx, client.Host{
 		Name:    "vm",

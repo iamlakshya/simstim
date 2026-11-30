@@ -14,6 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
@@ -57,58 +58,42 @@ func boolFlag(cmd *cobra.Command, name string) bool {
 	return err == nil && v
 }
 
-// question is one row of the prompt table of cli-spec 6.2: a question that
-// a command asks, and the flag that answers it. A test checks that each row
-// is in the spec's table, and that its flag exists on its command.
-type question struct {
-	// cmd is the command that asks, such as "host add".
-	cmd string
-	// flag answers the question, as the user types it, such as "--yes".
-	flag string
-	// def is the answer that Enter gives.
-	def bool
-	// keep is true when the default changes nothing that the user did not
-	// ask for: with input off, the command takes it and says so. Otherwise
-	// the command fails with exit code 4, and names flag.
-	keep bool
-}
+// question aliases engine.Prompt, the single source of truth for the prompt
+// table of cli-spec 6.2 carrying both CLI flag and API field names (decision 0066).
+type question = engine.Prompt
 
-// The questions that commands ask today. A task that adds a prompt adds its
-// row here, and to the spec's table.
+// The questions that commands ask directly through prompter, sourced from
+// internal/engine. Prompts asked through client hooks (PromptHostKey,
+// PromptCPFlagged and PromptPullFlagged) also live in engine.Prompts().
 var (
-	qInstallHelper      = &question{cmd: "host add", flag: "--yes"}
-	qHostKey            = &question{cmd: "host add", flag: "--host-key"}
-	qHostRekey          = &question{cmd: "host rekey", flag: "--confirm"}
-	qAddAgents          = &question{cmd: "host add", flag: "--yes", keep: true}
-	qMakeFolder         = &question{cmd: "new", flag: "--mkdir"}
-	qSetupScript        = &question{cmd: "new", flag: "--setup-script", keep: true}
-	qRepoGrants         = &question{cmd: "new", flag: "--allow", keep: true}
-	qAllowWake          = &question{cmd: "new", flag: "--allow-wake"}
-	qFix                = &question{cmd: "doctor", flag: "-y"}
-	qHostFix            = &question{cmd: "host doctor", flag: "-y"}
-	qDestroy            = &question{cmd: "host destroy", flag: "-y"}
-	qHostRmDestroy      = &question{cmd: "host rm", flag: "--confirm"}
-	qHostRmPurge        = &question{cmd: "host rm", flag: "--confirm"}
-	qHostRmDeleteLogins = &question{cmd: "host rm", flag: "--delete-logins", def: false, keep: true}
-	qHostRmRootStep     = &question{cmd: "host rm", flag: "--root-step"}
-	qHostSetTrust       = &question{cmd: "host set", flag: "--confirm"}
-	qSetup              = &question{cmd: "setup", flag: "--yes"}
-	qSSHConfig          = &question{cmd: "ssh-config", flag: "--yes", keep: true}
-	qOpenSSHConfig      = &question{cmd: "open", flag: "--yes"}
-	qCPFlagged          = &question{cmd: "cp", flag: "--allow-flagged"}
-	qPullFlagged        = &question{cmd: "pull", flag: "--allow-flagged"}
-	// qDelete fails with input off only after the end of its old form:
-	// until then rm deletes and warns (rm.go).
-	qDelete      = &question{cmd: "rm", flag: "-y"}
-	qPrune       = &question{cmd: "prune", flag: "-y"}
-	qRewind      = &question{cmd: "rewind", flag: "-y"}
-	qRestart     = &question{cmd: "attach", flag: "--restart", def: true}
-	qPolicyApply = &question{cmd: "policy apply", flag: "-y"}
-	qPolicyLearn = &question{cmd: "policy learn", flag: "-y"}
+	qInstallHelper      = &engine.PromptInstallHelper
+	qHostRekey          = &engine.PromptHostRekey
+	qAddAgents          = &engine.PromptAddAgents
+	qMakeFolder         = &engine.PromptMakeFolder
+	qSetupScript        = &engine.PromptSetupScript
+	qRepoGrants         = &engine.PromptRepoGrants
+	qAllowWake          = &engine.PromptAllowWake
+	qFix                = &engine.PromptFix
+	qHostFix            = &engine.PromptHostFix
+	qDestroy            = &engine.PromptDestroy
+	qHostRmDestroy      = &engine.PromptHostRmDestroy
+	qHostRmPurge        = &engine.PromptHostRmPurge
+	qHostRmDeleteLogins = &engine.PromptHostRmDeleteLogins
+	qHostRmRootStep     = &engine.PromptHostRmRootStep
+	qHostSetTrust       = &engine.PromptHostSetTrust
+	qSetup              = &engine.PromptSetup
+	qSSHConfig          = &engine.PromptSSHConfig
+	qOpenSSHConfig      = &engine.PromptOpenSSHConfig
+	qDelete             = &engine.PromptDelete
+	qPrune              = &engine.PromptPrune
+	qRewind             = &engine.PromptRewind
+	qRestart            = &engine.PromptRestart
+	qPolicyApply        = &engine.PromptPolicyApply
+	qPolicyLearn        = &engine.PromptPolicyLearn
 )
 
-// questions lists every row, for the tests.
-var questions = []*question{qInstallHelper, qHostKey, qHostRekey, qAddAgents, qMakeFolder, qSetupScript, qRepoGrants, qAllowWake, qFix, qHostFix, qDestroy, qHostRmDestroy, qHostRmPurge, qHostRmDeleteLogins, qHostRmRootStep, qHostSetTrust, qSetup, qSSHConfig, qOpenSSHConfig, qCPFlagged, qPullFlagged, qDelete, qPrune, qRewind, qRestart, qPolicyApply, qPolicyLearn}
+// questions returns every row from the canonical engine prompt table, for tests.
+func promptQuestions() []engine.Prompt { return engine.Prompts() }
 
 // prompter asks a command's questions on stderr, and reads the answers from
 // stdin.
@@ -236,12 +221,12 @@ func (p *prompter) cancel() error { return cancelled(p.changes().Lines()...) }
 // any other fails with exit code 4.
 func (p *prompter) confirm(q *question, text, need string) (bool, error) {
 	if !p.on {
-		if q.keep {
-			return q.def, nil
+		if q.Keep {
+			return q.Default, nil
 		}
 		return false, p.needs(q, need)
 	}
-	return p.yesNo(text, q.def)
+	return p.yesNo(text, q.Default)
 }
 
 // asks reports whether p asks q, for a question that is more than a yes or
@@ -254,13 +239,57 @@ func (p *prompter) asks(*question) bool { return p.on }
 // flag, or the flags given.
 func (p *prompter) needs(q *question, need string, flags ...string) error {
 	if len(flags) == 0 {
-		flags = []string{q.flag}
+		flags = []string{q.Flag}
 	}
 	return &client.UserError{
-		Msg:  fmt.Sprintf("%s needs %s, and input is off", q.cmd, need),
+		Msg:  fmt.Sprintf("%s needs %s, and input is off", q.Command, need),
 		Hint: p.withFlags(flags...),
 		Code: "needs_answer",
 		Kind: client.KindNeedsAnswer,
+	}
+}
+
+// observer adapts p to engine.Observer so engine use cases can emit progress
+// steps and ask questions through the CLI terminal.
+func (p *prompter) observer() engine.Observer {
+	return engine.FuncObserver{
+		OnStep: func(s engine.Step) {
+			if p.out == nil || s.Message == "" {
+				return
+			}
+			switch s.State {
+			case engine.StepDone:
+				fmt.Fprintf(p.out, "  ✓ %s\n", s.Message)
+			case engine.StepWarn, engine.StepFailed:
+				fmt.Fprintf(p.out, "  ✕ %s\n", s.Message)
+			default:
+				fmt.Fprintf(p.out, "%s\n", s.Message)
+			}
+		},
+		OnAsk: func(_ context.Context, q engine.Question) (engine.Answer, error) {
+			pr := q.Prompt
+			if !p.on {
+				if pr.Keep {
+					return engine.Answer{Confirmed: pr.Default, UsedDefault: true}, nil
+				}
+				na := engine.NewNeedsAnswer(q)
+				na.Try = engine.Try{Text: p.withFlags(pr.Flag)}
+				return engine.Answer{}, na
+			}
+			if pr.AnswerKind == engine.AnswerString && q.Target != "" {
+				ok, err := p.typedName(q.Text, q.Target)
+				if err != nil {
+					return engine.Answer{}, err
+				}
+				ans := engine.Answer{Confirmed: ok}
+				if ok {
+					ans.Text = q.Target
+				}
+				return ans, nil
+			}
+			ok, err := p.yesNo(q.Text, pr.Default)
+			return engine.Answer{Confirmed: ok}, err
+		},
 	}
 }
 

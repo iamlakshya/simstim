@@ -49,7 +49,7 @@ func setupCmd() *cobra.Command {
 			o.trustedSet = cmd.Flags().Changed("trusted")
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
-			g := newGuide(ctx, o, onboard.System{Providers: providers})
+			g := newGuide(ctx, o, onboard.System{Providers: providersOf(cmd)})
 			g.p = prompts(cmd)
 			g.p.ctx, g.p.log = ctx, g.log
 			g.tty = g.p.on

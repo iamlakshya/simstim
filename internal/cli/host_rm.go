@@ -160,7 +160,7 @@ func rmHost(ctx context.Context, p *prompter, name string, opts hostRmOptions) e
 		return forgetOnly(ctx, p, prev, nil, opts.result)
 	}
 
-	lc, err := client.OpenMachine(h)
+	lc, err := client.OpenMachineContext(ctx, h)
 	if err != nil {
 		return err
 	}

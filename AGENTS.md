@@ -12,7 +12,9 @@ A client and a host helper that run AI coding agents in sessions on hosts the us
 | `cmd/host` | The host helper, which the client installs on hosts |
 | `cmd/docgen` | Writes `docs/reference/` from the code (`just docs`) |
 | `internal/brand` | The product name. **The only place that spells it.** |
-| `internal/client` | Config, SSH, bootstrap, the attach pump, the clipboard |
+| `internal/engine` | Adapter-free core (`Deps`, `Observer`, `Error`, `NeedsAnswer`, canonical prompt table) |
+| `internal/schema` | Explicit `--json` and exec-contract types, Draft 2020-12 JSON Schemas and compatibility checks |
+| `internal/client` | `Store` (explicit-root config/state), SSH, bootstrap, the attach pump, the clipboard |
 | `internal/host` | Holder, bridge, session operations, doctor |
 | `internal/alerts` | Alerts and event hooks on the host: events, destinations, noise control |
 | `internal/bundle` | The debug bundle: what it gathers, its replacements and its last check, the archive |
