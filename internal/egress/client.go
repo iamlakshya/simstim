@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -71,9 +72,11 @@ func NewClient(ctx context.Context, conn net.Conn, args StartArgs, auditSink Aud
 	}
 	if len(raw) > 0 {
 		var res InitResult
-		if err := json.Unmarshal(raw, &res); err == nil {
-			c.caCertPEM = res.CACertPEM
+		if err := json.Unmarshal(raw, &res); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("egress client: decode init result: %w. Try: restart the session or upgrade the host helper", err)
 		}
+		c.caCertPEM = res.CACertPEM
 	}
 	return c, nil
 }
@@ -108,7 +111,10 @@ func (c *Client) readLoop(r *bufio.Reader) {
 		}
 		switch frame.Type {
 		case proto.TResponse:
-			c.handleResponse(frame.Payload)
+			if err := c.handleResponse(frame.Payload); err != nil {
+				c.failPending(err)
+				return
+			}
 		case proto.TEvent:
 			c.handleEvent(frame.Payload)
 		default:
@@ -116,10 +122,10 @@ func (c *Client) readLoop(r *bufio.Reader) {
 	}
 }
 
-func (c *Client) handleResponse(payload []byte) {
+func (c *Client) handleResponse(payload []byte) error {
 	var resp proto.Response
 	if err := json.Unmarshal(payload, &resp); err != nil {
-		return
+		return fmt.Errorf("egress client: decode ctl response: %w. Try: restart the session or upgrade the host helper", err)
 	}
 	c.mu.Lock()
 	ch, ok := c.pending[resp.ID]
@@ -130,6 +136,7 @@ func (c *Client) handleResponse(payload []byte) {
 	if ok {
 		ch <- resp
 	}
+	return nil
 }
 
 func (c *Client) handleEvent(payload []byte) {
@@ -198,6 +205,15 @@ func (c *Client) call(ctx context.Context, op string, args any) (json.RawMessage
 	select {
 	case resp, ok := <-ch:
 		if !ok {
+			c.mu.Lock()
+			readErr := c.readErr
+			c.mu.Unlock()
+			if readErr != nil {
+				if strings.Contains(readErr.Error(), "Try:") {
+					return nil, fmt.Errorf("egress client: %s: %w", op, readErr)
+				}
+				return nil, fmt.Errorf("egress client: %s: %w. Try: check the session log", op, readErr)
+			}
 			return nil, errors.New("egress client: egress process closed before answering. Try: check the session log")
 		}
 		if !resp.OK {

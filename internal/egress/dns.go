@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"sync"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -28,19 +30,21 @@ const (
 	typeHTTPS dnsmessage.Type  = 65
 	classANY  dnsmessage.Class = 255
 
-	maxDNSMessageBytes  = 4096
-	maxDNSAnswerRecords = 16
-	defaultDNSTTL       = 60
+	maxDNSMessageBytes      = 4096
+	maxDNSAnswerRecords     = 16
+	defaultDNSTTL           = 60
+	defaultDNSStreamTimeout = 10 * time.Second
 )
 
 // DNSOptions configures a DNSHandler.
 type DNSOptions struct {
-	Engine *Engine
-	Addrs  *AddressPolicy
-	Dialer *SafeDialer
-	Decoys *DecoyRegistry
-	Mode   DNSMode
-	Audit  AuditSink
+	Engine        *Engine
+	Addrs         *AddressPolicy
+	Dialer        *SafeDialer
+	Decoys        *DecoyRegistry
+	Mode          DNSMode
+	Audit         AuditSink
+	StreamTimeout time.Duration
 }
 
 // DNSHandler answers raw DNS wire messages according to the session policy
@@ -48,12 +52,13 @@ type DNSOptions struct {
 // without any upstream query; HTTPS and SVCB queries always receive empty
 // NOERROR answers so clients do not learn ECH keys (spec 7.2).
 type DNSHandler struct {
-	engine *Engine
-	addrs  *AddressPolicy
-	dialer *SafeDialer
-	decoys *DecoyRegistry
-	mode   DNSMode
-	audit  AuditSink
+	engine        *Engine
+	addrs         *AddressPolicy
+	dialer        *SafeDialer
+	decoys        *DecoyRegistry
+	mode          DNSMode
+	audit         AuditSink
+	streamTimeout time.Duration
 
 	mu        sync.Mutex
 	nextSynth uint32 // offset within 198.18.0.0/15 (starts at 1: 198.18.0.1)
@@ -67,16 +72,21 @@ func NewDNSHandler(opts DNSOptions) *DNSHandler {
 	if mode == "" {
 		mode = DNSModeReal
 	}
+	streamTimeout := opts.StreamTimeout
+	if streamTimeout <= 0 {
+		streamTimeout = defaultDNSStreamTimeout
+	}
 	return &DNSHandler{
-		engine:    opts.Engine,
-		addrs:     opts.Addrs,
-		dialer:    opts.Dialer,
-		decoys:    opts.Decoys,
-		mode:      mode,
-		audit:     opts.Audit,
-		nextSynth: 1,
-		nameToIP:  map[string]netip.Addr{},
-		ipToName:  map[netip.Addr]string{},
+		engine:        opts.Engine,
+		addrs:         opts.Addrs,
+		dialer:        opts.Dialer,
+		decoys:        opts.Decoys,
+		mode:          mode,
+		audit:         opts.Audit,
+		streamTimeout: streamTimeout,
+		nextSynth:     1,
+		nameToIP:      map[string]netip.Addr{},
+		ipToName:      map[netip.Addr]string{},
 	}
 }
 
@@ -192,7 +202,7 @@ func (h *DNSHandler) answerReal(ctx context.Context, hdr dnsmessage.Header, q dn
 		h.emitAudit(name, dec.Rule, auditDecision(dec), "unsupported RR type suppressed")
 		return buildEmptyDNS(hdr, q, dnsmessage.RCodeSuccess)
 	}
-	addrs, err := h.dialer.ResolveAndCheck(ctx, name, 443)
+	addrs, err := h.resolveForDNS(ctx, name)
 	if err != nil {
 		var refused *RefusedAddrError
 		if errors.As(err, &refused) {
@@ -212,6 +222,104 @@ func (h *DNSHandler) answerReal(ctx context.Context, hdr dnsmessage.Header, q dn
 	}
 	h.emitAudit(name, dec.Rule, auditDecision(dec), "")
 	return buildAddrDNS(hdr, q, filtered)
+}
+
+func (h *DNSHandler) resolveForDNS(ctx context.Context, name string) ([]netip.Addr, error) {
+	eng := h.engine
+	if eng == nil && h.dialer != nil {
+		eng = h.dialer.Engine
+	}
+	addrs := h.addrs
+	if addrs == nil && h.dialer != nil {
+		addrs = h.dialer.Addrs
+	}
+	allowLAN := eng != nil && eng.AllowsLAN()
+	allowIP := func(a netip.Addr) bool {
+		return eng != nil && allowExplicitIPAnyPort(eng, a)
+	}
+	checkOne := func(clean netip.Addr) error {
+		if eng != nil && denyResolvedIPAnyPort(eng, clean) {
+			return &RefusedAddrError{Addr: clean, Reason: "denied by policy"}
+		}
+		if addrs == nil {
+			return errors.New("egress: address policy not configured. Try: construct DNSHandler with an AddressPolicy")
+		}
+		return addrs.CheckAddrPolicy(clean, allowLAN, allowIP)
+	}
+	if addr, err := netip.ParseAddr(name); err == nil {
+		clean := addr.WithZone("").Unmap()
+		if err := checkOne(clean); err != nil {
+			return nil, err
+		}
+		return []netip.Addr{clean}, nil
+	}
+	var res Resolver = net.DefaultResolver
+	if h.dialer != nil && h.dialer.Resolver != nil {
+		res = h.dialer.Resolver
+	}
+	ips, err := res.LookupNetIP(ctx, "ip", name)
+	if err != nil {
+		return nil, fmt.Errorf("egress: resolve %q: %w. Try: check the host name and network connectivity", name, err)
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("egress: resolve %q returned no addresses. Try: check DNS for this host", name)
+	}
+	checked := make([]netip.Addr, 0, len(ips))
+	for _, ip := range ips {
+		clean := ip.WithZone("").Unmap()
+		if err := checkOne(clean); err != nil {
+			return nil, err
+		}
+		checked = append(checked, clean)
+	}
+	return checked, nil
+}
+
+func denyResolvedIPAnyPort(e *Engine, addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	host := addr.WithZone("").Unmap().String()
+	s := e.snap.Load()
+	if _, ok := matchHostOnlyDeny(s.locks, host); ok {
+		return true
+	}
+	if _, ok := matchHostOnlyDeny(s.denies, host); ok {
+		return true
+	}
+	return false
+}
+
+func allowExplicitIPAnyPort(e *Engine, addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	host := addr.WithZone("").Unmap().String()
+	s := e.snap.Load()
+	if _, ok := matchHostOnlyDeny(s.locks, host); ok {
+		return false
+	}
+	if _, ok := matchHostOnlyDeny(s.denies, host); ok {
+		return false
+	}
+	now := e.now()
+	for _, list := range [][]rule{s.allows, s.grants} {
+		for _, r := range list {
+			if !r.ExplicitIP || !r.IsActive(now) || !r.MatchesHost(host) {
+				continue
+			}
+			if r.Port != 0 {
+				if _, denied := matchWholeHostRule(s.locks, host, r.Port); denied {
+					continue
+				}
+				if _, denied := matchWholeHostRule(s.denies, host, r.Port); denied {
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func (h *DNSHandler) emitAudit(host, rule, decision, why string) {
@@ -239,6 +347,15 @@ func (h *DNSHandler) emitDecoyAudit(host, secretName, why string) {
 // the length-prefixed response.
 func (h *DNSHandler) ServeStream(ctx context.Context, rw io.ReadWriteCloser) {
 	defer func() { _ = rw.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = rw.Close() })
+	defer stop()
+	timeout := h.streamTimeout
+	if timeout <= 0 {
+		timeout = defaultDNSStreamTimeout
+	}
+	if dl, ok := rw.(interface{ SetDeadline(time.Time) error }); ok {
+		_ = dl.SetDeadline(time.Now().Add(timeout))
+	}
 	var lenBuf [2]byte
 	if _, err := io.ReadFull(rw, lenBuf[:]); err != nil {
 		return
@@ -251,12 +368,16 @@ func (h *DNSHandler) ServeStream(ctx context.Context, rw io.ReadWriteCloser) {
 	if _, err := io.ReadFull(rw, query); err != nil {
 		return
 	}
-	resp, err := h.Handle(ctx, query)
+	qctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	resp, err := h.Handle(qctx, query)
 	if err != nil || len(resp) == 0 || len(resp) > maxDNSMessageBytes {
 		return
 	}
 	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(resp))) //nolint:gosec // G115: len(resp) <= maxDNSMessageBytes (4096)
-	_, _ = rw.Write(lenBuf[:])
+	if _, err := rw.Write(lenBuf[:]); err != nil {
+		return
+	}
 	_, _ = rw.Write(resp)
 }
 

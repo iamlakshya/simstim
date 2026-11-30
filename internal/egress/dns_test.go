@@ -2,9 +2,11 @@ package egress
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -360,4 +362,144 @@ func FuzzDNSHandle(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, data []byte) {
 		_, _ = h.Handle(context.Background(), data)
 	})
+}
+
+func TestDNSServeStreamCancelsAndTimesOutStalledPeer(t *testing.T) {
+	t.Parallel()
+
+	eng, err := NewEngine(Config{Sandbox: SandboxConfig{Preset: PresetBalanced}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewDNSHandler(DNSOptions{
+		Engine: eng,
+		Addrs:  ap,
+		Dialer: &SafeDialer{Addrs: ap, Engine: eng, Resolver: &countingResolver{}},
+		Mode:   DNSModeSynthetic,
+	})
+
+	// 1. Context cancellation must unblock ServeStream immediately on a silent peer.
+	clientConn, serverConn := net.Pipe()
+	defer func() { _ = clientConn.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeStream(ctx, serverConn)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("ServeStream blocked indefinitely after context cancellation")
+	}
+
+	// 2. Per-stream deadline must unblock ServeStream even without context cancel.
+	hShort := NewDNSHandler(DNSOptions{
+		Engine:        eng,
+		Addrs:         ap,
+		Dialer:        &SafeDialer{Addrs: ap, Engine: eng, Resolver: &countingResolver{}},
+		Mode:          DNSModeSynthetic,
+		StreamTimeout: 50 * time.Millisecond,
+	})
+	clientConn2, serverConn2 := net.Pipe()
+	defer func() { _ = clientConn2.Close() }()
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		hShort.ServeStream(context.Background(), serverConn2)
+	}()
+	select {
+	case <-done2:
+	case <-time.After(time.Second):
+		t.Fatal("ServeStream blocked past StreamTimeout on silent peer")
+	}
+}
+
+func TestDNSRealModePortAgnosticIPPolicy(t *testing.T) {
+	t.Parallel()
+
+	lanAllowed := ip4(10, 0, 0, 5)
+	lanDenied := ip4(10, 0, 0, 6)
+	pubPortDenied := ip4(93, 184, 216, 34)
+	pubWholeDenied := ip4(93, 184, 216, 35)
+
+	eng, err := NewEngine(Config{
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{
+			Allow: []string{
+				"db.internal:5432",
+				lanAllowed.String() + ":5432",
+				"api.example:8080",
+				"blocked-db.internal:5432",
+				lanDenied.String() + ":5432",
+				"whole-denied.example:8080",
+			},
+			Deny: []string{
+				pubPortDenied.String() + ":443", // port-443 only: must not break DNS for api.example:8080
+				lanDenied.String() + ":5432",    // matches the only explicit IP allow port -> refused
+				pubWholeDenied.String(),         // whole-IP deny -> refused
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := &countingResolver{ips: map[string][]netip.Addr{
+		"db.internal":          {lanAllowed},
+		"api.example":          {pubPortDenied},
+		"blocked-db.internal":  {lanDenied},
+		"whole-denied.example": {pubWholeDenied},
+	}}
+	sd := &SafeDialer{Addrs: ap, Engine: eng, Resolver: res}
+	h := NewDNSHandler(DNSOptions{Engine: eng, Addrs: ap, Dialer: sd, Mode: DNSModeReal})
+
+	// 1. Explicitly allowed non-443 LAN IP must resolve via DNS.
+	rawResp, err := h.Handle(context.Background(), buildTestDNSQuery(t, 201, "db.internal.", dnsmessage.TypeA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr, ans := parseDNSResponse(t, rawResp)
+	if hdr.RCode != dnsmessage.RCodeSuccess || len(ans) != 1 {
+		t.Fatalf("db.internal:5432 -> rcode=%v ans=%d, want NOERROR with %s", hdr.RCode, len(ans), lanAllowed)
+	}
+
+	// 2. Port-443-only IP deny must not refuse DNS for api.example:8080.
+	rawResp, err = h.Handle(context.Background(), buildTestDNSQuery(t, 202, "api.example.", dnsmessage.TypeA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr, ans = parseDNSResponse(t, rawResp)
+	if hdr.RCode != dnsmessage.RCodeSuccess || len(ans) != 1 {
+		t.Fatalf("api.example:8080 with port-443 IP deny -> rcode=%v ans=%d, want NOERROR with %s", hdr.RCode, len(ans), pubPortDenied)
+	}
+
+	// 3. Explicit LAN IP whose allowed port is denied must still return NXDOMAIN.
+	rawResp, err = h.Handle(context.Background(), buildTestDNSQuery(t, 203, "blocked-db.internal.", dnsmessage.TypeA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr, ans = parseDNSResponse(t, rawResp)
+	if hdr.RCode != dnsmessage.RCodeNameError || len(ans) != 0 {
+		t.Fatalf("blocked-db.internal -> rcode=%v ans=%d, want NXDOMAIN", hdr.RCode, len(ans))
+	}
+
+	// 4. Whole-IP deny must still return NXDOMAIN.
+	rawResp, err = h.Handle(context.Background(), buildTestDNSQuery(t, 204, "whole-denied.example.", dnsmessage.TypeA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr, ans = parseDNSResponse(t, rawResp)
+	if hdr.RCode != dnsmessage.RCodeNameError || len(ans) != 0 {
+		t.Fatalf("whole-denied.example -> rcode=%v ans=%d, want NXDOMAIN", hdr.RCode, len(ans))
+	}
 }
