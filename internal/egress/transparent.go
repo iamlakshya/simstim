@@ -122,6 +122,12 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		return
 	}
 	defer func() { _ = upstream.Close() }()
+	if len(replay) > 0 {
+		if _, exceeded, used, limit := s.UploadBudget.Consume(normHost, int64(len(replay))); exceeded {
+			s.auditUploadBudget(normHost, port, string(ModeSplice), "", "", 0, 0, used, limit)
+			return
+		}
+	}
 	flowCtx, flowCancel := context.WithCancel(ctx)
 	defer flowCancel()
 	unregister, allowed := s.registerFlow(&activeFlow{
@@ -139,11 +145,11 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 	}
 	defer unregister()
 	if len(replay) > 0 {
-		if _, exceeded, used, limit := s.UploadBudget.Consume(normHost, int64(len(replay))); exceeded {
-			s.auditUploadBudget(normHost, port, string(ModeSplice), "", "", 0, 0, used, limit)
-			return
-		}
 		if _, err := upstream.Write(replay); err != nil {
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: normHost, Port: port, Mode: string(ModeSplice),
+				Status: http.StatusBadGateway, Rule: dec.Rule, Decision: "error", Why: err.Error(),
+			})
 			return
 		}
 	}
