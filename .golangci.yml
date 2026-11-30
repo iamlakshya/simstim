@@ -62,6 +62,8 @@ linters:
       # Our own packages already return errors with context.
       ignore-package-globs:
         - "*/internal/*"
+        - "*/schema"
+        - "*/sdk"
       # The defaults, plus ctx.Err(): a cancellation is passed on as it is,
       # so callers can test it with errors.Is.
       ignore-sigs:

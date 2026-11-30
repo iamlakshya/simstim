@@ -103,8 +103,20 @@ linters:
             - pkg: "github.com/iamlakshya/simstim/internal/supervisor/"
               desc: "client and adapters must not import internal/supervisor"
 
-        # Rule 4a (api-architecture 4.2): internal/schema imports nothing of
-        # ours apart from internal/brand.
+        # Rule 4a (api-architecture 4.2): public schema imports nothing of
+        # ours apart from internal/brand; internal/schema additionally forwards
+        # public schema for internal callers and baseline compatibility checks.
+        layer-public-schema-leaf:
+          list-mode: strict
+          files:
+            - "**/schema/**"
+            - "!**/internal/schema/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - "github.com/google/jsonschema-go"
+            - "github.com/iamlakshya/simstim/internal/brand$"
+
         layer-schema-leaf:
           list-mode: strict
           files:
@@ -113,6 +125,7 @@ linters:
           allow:
             - $gostd
             - "github.com/google/jsonschema-go"
+            - "github.com/iamlakshya/simstim/schema$"
             - "github.com/iamlakshya/simstim/internal/brand$"
 
         # Rule 4b (api-architecture 4.2): internal/api stays a leaf.
@@ -133,6 +146,18 @@ linters:
             - "!$test"
           allow:
             - $gostd
+            - "github.com/iamlakshya/simstim/internal/brand$"
+
+        # Rule 4d (api-architecture 4.2): public sdk/ imports only the standard
+        # library, public schema and internal/brand (for default binary name).
+        layer-sdk-leaf:
+          list-mode: strict
+          files:
+            - "**/sdk/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - "github.com/iamlakshya/simstim/schema$"
             - "github.com/iamlakshya/simstim/internal/brand$"
 
     forbidigo:

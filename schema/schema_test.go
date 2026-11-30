@@ -13,7 +13,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/schema"
+	"github.com/iamlakshya/simstim/schema"
 )
 
 var snakeKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)

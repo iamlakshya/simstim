@@ -255,6 +255,10 @@ func (c *schemaComparator) compareItems(path string, oldNode, newNode *jsonschem
 	c.compare(path+"[]", oldNode.Items, newNode.Items)
 }
 
+func isFalseSchema(s *jsonschema.Schema) bool {
+	return s != nil && s.Not != nil && s.Type == "" && len(s.Types) == 0 && len(s.Properties) == 0
+}
+
 func (c *schemaComparator) compareAdditionalProperties(path string, oldNode, newNode *jsonschema.Schema) {
 	oldFalse := isFalseSchema(oldNode.AdditionalProperties)
 	newFalse := isFalseSchema(newNode.AdditionalProperties)

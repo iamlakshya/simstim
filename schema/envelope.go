@@ -25,6 +25,19 @@ type Error struct {
 	Data        json.RawMessage `json:"data,omitempty" jsonschema:"Optional structured error data."`
 }
 
+// NeedsAnswerData is the structured JSON payload carried in Error.Data when
+// Kind or Code is "needs_answer" (exit code 4, decision 0066 and 0069).
+type NeedsAnswerData struct {
+	QuestionID string   `json:"question_id,omitempty" jsonschema:"Stable question identifier from the prompt table."`
+	Command    string   `json:"command,omitempty" jsonschema:"CLI command that asked the question."`
+	Field      string   `json:"field,omitempty" jsonschema:"JSON-RPC parameter field to populate when retrying."`
+	Flag       string   `json:"flag,omitempty" jsonschema:"CLI flag corresponding to field."`
+	AnswerKind string   `json:"answer_kind,omitempty" jsonschema:"Answer shape: bool, string or choice."`
+	Need       string   `json:"need,omitempty" jsonschema:"Short phrase describing what input is needed."`
+	Target     string   `json:"target,omitempty" jsonschema:"Target resource name (for example a host name to confirm)."`
+	Choices    []string `json:"choices,omitempty" jsonschema:"Allowed choices when answer_kind is choice."`
+}
+
 // WarningLine is one JSON line written to stderr for warnings, notes and
 // deprecation notices when --json is active (cli-spec 7.4).
 type WarningLine struct {
