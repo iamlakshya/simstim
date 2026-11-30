@@ -88,6 +88,9 @@ type Deps struct {
 	// RuntimeManifest supplies the pinned sandbox runtime manifest used for
 	// on-use runtime checks. Nil defaults to client.DefaultRuntimeManifest.
 	RuntimeManifest func() api.RuntimeManifest
+	// WatchHostEvents opens a single-host event stream. Nil defaults to
+	// client.WatchEvents with e's Store and OpenMachine context attached.
+	WatchHostEvents func(ctx context.Context, h client.Host, args api.EventsWatchArgs, emit func(api.WatchEvent) error) error
 }
 
 // Engine is the shared core constructed once from Deps. It holds no global
@@ -101,6 +104,7 @@ type Engine struct {
 	clock           func() time.Time
 	dial            func(ctx context.Context, h client.Host, interactive bool) (SessionConn, error)
 	runtimeManifest func() api.RuntimeManifest
+	watchHostEvents func(ctx context.Context, h client.Host, args api.EventsWatchArgs, emit func(api.WatchEvent) error) error
 }
 
 // New builds an Engine from deps without touching process-wide registries or
@@ -131,6 +135,7 @@ func New(deps Deps) *Engine {
 		clock:           clock,
 		dial:            deps.Dial,
 		runtimeManifest: deps.RuntimeManifest,
+		watchHostEvents: deps.WatchHostEvents,
 	}
 }
 

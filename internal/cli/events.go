@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -93,19 +92,23 @@ func runEvents(cmd *cobra.Command, args []string, o eventsOpts) error {
 	if o.notify {
 		return runEventsNotify(cmd, hosts, sessionID, singleHost, o)
 	}
-	req := api.EventsWatchArgs{
-		Session: sessionID,
-		Follow:  o.follow,
+	eng := appFrom(cmd).engine
+	req := engine.WatchEventsRequest{
+		Hosts:      hosts,
+		Session:    sessionID,
+		SingleHost: singleHost,
+		Follow:     o.follow,
 	}
 	if !o.follow {
-		return runEventsSnapshot(cmd.Context(), hosts, singleHost, req, o.asJSON)
+		return runEventsSnapshot(cmd.Context(), eng, req, o.asJSON)
 	}
-	return runEventsFollow(cmd.Context(), hosts, singleHost, req, o.asJSON)
+	return runEventsFollow(cmd.Context(), eng, req, o.asJSON)
 }
 
 func resolveEventsTarget(cmd *cobra.Command, args []string, allowEmpty bool) (hosts []client.Host, sessionID string, singleHost bool, err error) {
+	store := appFrom(cmd).engine.Store()
 	if len(args) == 0 {
-		hosts, err = client.LoadHosts()
+		hosts, err = store.LoadHosts()
 		if err != nil {
 			return nil, "", false, err
 		}
@@ -131,54 +134,18 @@ func resolveEventsTarget(cmd *cobra.Command, args []string, allowEmpty bool) (ho
 		}
 		return []client.Host{targetHost}, targetID, true, nil
 	}
-	h, err := client.FindHost(args[0])
+	h, err := store.FindHost(args[0])
 	if err != nil {
 		return nil, "", true, err
 	}
 	return []client.Host{h}, "", true, nil
 }
 
-func runEventsSnapshot(ctx context.Context, hosts []client.Host, singleHost bool, req api.EventsWatchArgs, asJSON bool) error {
-	var mu sync.Mutex
-	collected := make([]api.WatchEvent, 0)
-	var firstErr error
-	answered := 0
-
-	var wg sync.WaitGroup
-	for _, h := range hosts {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			hctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			defer cancel()
-			watchCtx := hctx
-			if !singleHost {
-				watchCtx = client.WithoutWake(hctx)
-			}
-			var hostEvents []api.WatchEvent
-			err := client.WatchEvents(watchCtx, h, req, func(ev api.WatchEvent) error {
-				hostEvents = append(hostEvents, ev)
-				return nil
-			})
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
-				return
-			}
-			answered++
-			collected = append(collected, hostEvents...)
-		}()
+func runEventsSnapshot(ctx context.Context, eng *engine.Engine, req engine.WatchEventsRequest, asJSON bool) error {
+	collected, err := eng.WatchEventsSnapshot(ctx, req)
+	if err != nil {
+		return err
 	}
-	wg.Wait()
-	if answered == 0 && firstErr != nil {
-		return firstErr
-	}
-	sort.SliceStable(collected, func(i, j int) bool {
-		return collected[i].Time.Before(collected[j].Time)
-	})
 	outW := ioFrom(ctx).Out
 	if asJSON {
 		out := make([]schema.Event, len(collected))
@@ -193,12 +160,9 @@ func runEventsSnapshot(ctx context.Context, hosts []client.Host, singleHost bool
 	return nil
 }
 
-func runEventsFollow(ctx context.Context, hosts []client.Host, singleHost bool, req api.EventsWatchArgs, asJSON bool) error {
+func runEventsFollow(ctx context.Context, eng *engine.Engine, req engine.WatchEventsRequest, asJSON bool) error {
 	outW := ioFrom(ctx).Out
-	var outMu sync.Mutex
-	emit := func(ev api.WatchEvent) error {
-		outMu.Lock()
-		defer outMu.Unlock()
+	return eng.WatchEvents(ctx, req, func(ev api.WatchEvent) error {
 		if asJSON {
 			return writeEventJSONLine(outW, ev)
 		}
@@ -206,47 +170,7 @@ func runEventsFollow(ctx context.Context, hosts []client.Host, singleHost bool, 
 			return fmt.Errorf("write event line: %w", err)
 		}
 		return nil
-	}
-	if len(hosts) == 1 {
-		err := client.WatchEvents(ctx, hosts[0], req, emit)
-		if isCtxDone(ctx) {
-			return nil
-		}
-		return err
-	}
-
-	var mu sync.Mutex
-	var firstErr error
-	okAny := false
-	var wg sync.WaitGroup
-	for _, h := range hosts {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			watchCtx := ctx
-			if !singleHost {
-				watchCtx = client.WithoutWake(ctx)
-			}
-			err := client.WatchEvents(watchCtx, h, req, emit)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
-				return
-			}
-			okAny = true
-		}()
-	}
-	wg.Wait()
-	if isCtxDone(ctx) {
-		return nil
-	}
-	if !okAny && firstErr != nil {
-		return firstErr
-	}
-	return nil
+	})
 }
 
 func isCtxDone(ctx context.Context) bool {

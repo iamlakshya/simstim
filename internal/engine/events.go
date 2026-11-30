@@ -1,0 +1,296 @@
+package engine
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
+)
+
+const defaultEventSnapshotTimeout = 30 * time.Second
+
+// WatchEventsRequest configures Engine.WatchEvents for a snapshot or live
+// stream across one host, one session or every saved host.
+type WatchEventsRequest struct {
+	// Hosts explicitly supplies the target hosts to watch. When empty, Engine
+	// resolves Host (if set) or loads every saved host from its Store.
+	Hosts []client.Host
+	// Host optionally selects a single saved host by name when Hosts is empty.
+	Host string
+	// Session optionally filters events to one session ID.
+	Session string
+	// SingleHost reports whether the caller explicitly targeted one host
+	// (so stopped hosts may wake on single-host calls, whereas multi-host calls
+	// pass client.WithoutWake). Inferred automatically when Hosts is empty.
+	SingleHost bool
+	// Follow holds one stream open per host and emits new events as they arrive
+	// until ctx is cancelled or emit returns an error. When false, WatchEvents
+	// collects a chronological snapshot across hosts and emits it in order.
+	Follow bool
+	// SnapshotTimeout bounds each host's snapshot RPC. Zero defaults to 30s.
+	SnapshotTimeout time.Duration
+	// AllowEmptyHosts permits an empty host list without returning a no_hosts
+	// error.
+	AllowEmptyHosts bool
+}
+
+// ReconnectEventsRequest configures Engine.WatchEventsReconnect for long-lived
+// reconnecting multi-host event watching (`events --follow --notify`).
+type ReconnectEventsRequest struct {
+	Hosts          []client.Host
+	Host           string
+	Session        string
+	SingleHost     bool
+	AllowEmpty     bool
+	OnEvent        func(api.WatchEvent) error
+	OnError        func(host string, err error)
+	InitialBackoff time.Duration
+	MaxBackoff     time.Duration
+	StableAfter    time.Duration
+	RefreshEvery   time.Duration
+}
+
+// WatchEvents reads a multi-host chronological event snapshot or follows live
+// events across one or more hosts, serialising calls to emit.
+func (e *Engine) WatchEvents(ctx context.Context, req WatchEventsRequest, emit func(api.WatchEvent) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hosts, singleHost, err := e.resolveEventHosts(req.Hosts, req.Host, req.SingleHost, req.AllowEmptyHosts)
+	if err != nil {
+		return err
+	}
+	if len(hosts) == 0 {
+		return nil
+	}
+	args := api.EventsWatchArgs{
+		Session: req.Session,
+		Follow:  req.Follow,
+	}
+	if !req.Follow {
+		collected, err := e.collectEventsSnapshot(ctx, hosts, singleHost, args, req.SnapshotTimeout)
+		if err != nil {
+			return err
+		}
+		if emit == nil {
+			return nil
+		}
+		for _, ev := range collected {
+			if err := emit(ev); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return e.followEvents(ctx, hosts, singleHost, args, emit)
+}
+
+// WatchEventsSnapshot collects a chronologically sorted event snapshot across
+// the target hosts.
+func (e *Engine) WatchEventsSnapshot(ctx context.Context, req WatchEventsRequest) ([]api.WatchEvent, error) {
+	req.Follow = false
+	out := make([]api.WatchEvent, 0)
+	err := e.WatchEvents(ctx, req, func(ev api.WatchEvent) error {
+		out = append(out, ev)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// WatchEventsReconnect holds one reconnecting streaming events.watch connection
+// per host, refreshing hosts from e's Store when watching all saved hosts.
+func (e *Engine) WatchEventsReconnect(ctx context.Context, req ReconnectEventsRequest) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hosts, singleHost, err := e.resolveEventHosts(req.Hosts, req.Host, req.SingleHost, req.AllowEmpty)
+	if err != nil {
+		return err
+	}
+	opts := client.NotifyWatchOptions{
+		Hosts:          hosts,
+		SessionID:      req.Session,
+		SingleHost:     singleHost,
+		Watch:          e.watchHost,
+		OnEvent:        req.OnEvent,
+		OnError:        req.OnError,
+		InitialBackoff: req.InitialBackoff,
+		MaxBackoff:     req.MaxBackoff,
+		StableAfter:    req.StableAfter,
+		RefreshEvery:   req.RefreshEvery,
+	}
+	if !singleHost {
+		opts.LoadHosts = e.store.LoadHosts
+	}
+	return client.WatchEventsReconnect(e.clientCtx(ctx), opts)
+}
+
+func (e *Engine) resolveEventHosts(explicit []client.Host, hostName string, explicitSingle, allowEmpty bool) ([]client.Host, bool, error) {
+	if len(explicit) > 0 {
+		return explicit, explicitSingle, nil
+	}
+	if name := strings.TrimSpace(hostName); name != "" {
+		h, err := e.store.FindHost(name)
+		if err != nil {
+			return nil, true, err
+		}
+		return []client.Host{h}, true, nil
+	}
+	hosts, err := e.store.LoadHosts()
+	if err != nil {
+		return nil, false, err
+	}
+	if len(hosts) == 0 && !allowEmpty {
+		return nil, false, &Error{
+			Code:    "no_hosts",
+			Kind:    client.KindFailed,
+			Message: "no hosts yet",
+			Try:     Try{Action: "host add", Args: []string{"<name>"}},
+		}
+	}
+	return hosts, false, nil
+}
+
+func (e *Engine) watchHost(ctx context.Context, h client.Host, args api.EventsWatchArgs, emit func(api.WatchEvent) error) error {
+	cctx := e.clientCtx(ctx)
+	if e.watchHostEvents != nil {
+		return e.watchHostEvents(cctx, h, args, emit)
+	}
+	return client.WatchEvents(cctx, h, args, emit)
+}
+
+func (e *Engine) collectEventsSnapshot(ctx context.Context, hosts []client.Host, singleHost bool, args api.EventsWatchArgs, timeout time.Duration) ([]api.WatchEvent, error) {
+	if timeout <= 0 {
+		timeout = defaultEventSnapshotTimeout
+	}
+	var mu sync.Mutex
+	collected := make([]api.WatchEvent, 0)
+	var firstErr error
+	answered := 0
+
+	var wg sync.WaitGroup
+	for _, h := range hosts {
+		wg.Add(1)
+		go func(h client.Host) {
+			defer wg.Done()
+			hctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			watchCtx := hctx
+			if !singleHost {
+				watchCtx = client.WithoutWake(hctx)
+			}
+			var hostEvents []api.WatchEvent
+			err := e.watchHost(watchCtx, h, args, func(ev api.WatchEvent) error {
+				hostEvents = append(hostEvents, ev)
+				return nil
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				return
+			}
+			answered++
+			collected = append(collected, hostEvents...)
+		}(h)
+	}
+	wg.Wait()
+	if answered == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	sort.SliceStable(collected, func(i, j int) bool {
+		return collected[i].Time.Before(collected[j].Time)
+	})
+	return collected, nil
+}
+
+func (e *Engine) followEvents(ctx context.Context, hosts []client.Host, singleHost bool, args api.EventsWatchArgs, emit func(api.WatchEvent) error) error {
+	followCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var emitMu sync.Mutex
+	var emitErr error
+	safeEmit := func(ev api.WatchEvent) error {
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		if emitErr != nil {
+			return emitErr
+		}
+		if emit == nil {
+			return nil
+		}
+		if err := emit(ev); err != nil {
+			emitErr = err
+			cancel()
+			return err
+		}
+		return nil
+	}
+
+	if len(hosts) == 1 {
+		watchCtx := followCtx
+		if !singleHost {
+			watchCtx = client.WithoutWake(followCtx)
+		}
+		err := e.watchHost(watchCtx, hosts[0], args, safeEmit)
+		emitMu.Lock()
+		eerr := emitErr
+		emitMu.Unlock()
+		if eerr != nil {
+			return eerr
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+
+	var mu sync.Mutex
+	var firstErr error
+	okAny := false
+	var wg sync.WaitGroup
+	for _, h := range hosts {
+		wg.Add(1)
+		go func(h client.Host) {
+			defer wg.Done()
+			watchCtx := followCtx
+			if !singleHost {
+				watchCtx = client.WithoutWake(followCtx)
+			}
+			err := e.watchHost(watchCtx, h, args, safeEmit)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				return
+			}
+			okAny = true
+		}(h)
+	}
+	wg.Wait()
+
+	emitMu.Lock()
+	eerr := emitErr
+	emitMu.Unlock()
+	if eerr != nil {
+		return eerr
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	if !okAny && firstErr != nil {
+		return firstErr
+	}
+	return nil
+}

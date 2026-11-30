@@ -12,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // Test hooks for `events --follow --notify` and `--install`/`--uninstall`.
@@ -103,10 +104,11 @@ func runEventsNotify(cmd *cobra.Command, hosts []client.Host, sessionID string, 
 	outW := ios.Out
 	errW := ios.ErrOut
 
-	watchOpts := client.NotifyWatchOptions{
+	return appFrom(cmd).engine.WatchEventsReconnect(ctx, engine.ReconnectEventsRequest{
 		Hosts:      hosts,
-		SessionID:  sessionID,
+		Session:    sessionID,
 		SingleHost: singleHost,
+		AllowEmpty: true,
 		OnEvent: func(ev api.WatchEvent) error {
 			if noteMsg, ok := filter.Evaluate(ev); ok {
 				if serr := notifier.Send(ctx, noteMsg); serr != nil {
@@ -136,11 +138,7 @@ func runEventsNotify(cmd *cobra.Command, hosts []client.Host, sessionID string, 
 			defer outMu.Unlock()
 			fmt.Fprintf(errW, "Warning: event stream on %s dropped (%s); reconnecting.\n", shown(host), shown(err.Error()))
 		},
-	}
-	if !singleHost {
-		watchOpts.LoadHosts = client.LoadHosts
-	}
-	return client.WatchEventsReconnect(ctx, watchOpts)
+	})
 }
 
 func runEventsNotifyInstall(cmd *cobra.Command, args []string, o eventsOpts) error {
