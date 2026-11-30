@@ -124,10 +124,7 @@ func TestSignalAtAQuestionRestoresTheTerminal(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(client.ConfigDir(), "ssh", "config-gone"), []byte("# generated\n"), 0o600)
 		term, cmd := childOnTerminal(t, "doctor", "--fix")
 		term.WaitFor("Fix it? [y/N] ")
-		time.Sleep(100 * time.Millisecond) // the question reads in raw mode by now
-		if cooked(t, term) {
-			t.Fatalf("%v: the question does not read in raw mode", sig)
-		}
+		hosttest.WaitFor(t, 5*time.Second, "raw mode at question", func() bool { return !cooked(t, term) })
 		if err := cmd.Process.Signal(sig); err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +157,7 @@ func TestSignalAtThePickerRestoresTheTerminal(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
 		term, cmd := childOnTerminal(t, "attach")
 		term.WaitFor("box/cached-one")
-		time.Sleep(100 * time.Millisecond)
+		hosttest.WaitFor(t, 5*time.Second, "raw mode at picker", func() bool { return !cooked(t, term) })
 		if err := cmd.Process.Signal(sig); err != nil {
 			t.Fatal(err)
 		}

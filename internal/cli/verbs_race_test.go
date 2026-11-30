@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -137,7 +139,11 @@ func TestALateHostKeepsTheTimeOfEachList(t *testing.T) {
 // run, and the resume tries once more.
 func TestAnotherClientResumesAndTheAgentEndsAgain(t *testing.T) {
 	th := newTestHost(t)
-	id := newSession(t, "short", "/bin/sh", "-c", "sleep 1; exit 3")
+	gateDir := t.TempDir()
+	ran1 := filepath.Join(gateDir, "ran1")
+	release2 := filepath.Join(gateDir, "release2")
+	script := `if [ -f "$0" ]; then while [ ! -f "$1" ]; do sleep 0.02; done; else : > "$0"; fi; exit 3`
+	id := newSession(t, "short", "/bin/sh", "-c", script, ran1, release2)
 	agentEnded(t, id)
 	oldResume, oldList := beforeResume, listSessions
 	t.Cleanup(func() { beforeResume, listSessions = oldResume, oldList })
@@ -151,9 +157,13 @@ func TestAnotherClientResumesAndTheAgentEndsAgain(t *testing.T) {
 			_, err := conn.Resume(ctx, client.ResumeArgs{ID: f.s.ID})
 			return err
 		})
-		// The next list comes after the other client's run has ended.
+		// Release the other client's resumed run and wait for it to end before
+		// reading the list, so the retry observes an ended agent deterministically.
 		listSessions = func(ctx context.Context, conn *client.Conn) ([]client.Session, error) {
-			time.Sleep(2500 * time.Millisecond)
+			if err := os.WriteFile(release2, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			agentEnded(t, id)
 			listSessions = oldList
 			return oldList(ctx, conn)
 		}

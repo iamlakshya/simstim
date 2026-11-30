@@ -7,7 +7,9 @@ import (
 	"time"
 )
 
-const readReleaseWait = 5 * time.Second
+// ReleaseWait is how long ReadUntil waits for a reader whose Cancel reported
+// success to exit before giving up. Tests may shorten it.
+var ReleaseWait = 5 * time.Second
 
 var afterReadReleaseWait = time.After
 
@@ -43,7 +45,7 @@ func ReadUntil(ctx context.Context, r CancelReader, fn func([]byte) bool) error 
 		if r.Cancel() {
 			select {
 			case <-exited:
-			case <-afterReadReleaseWait(readReleaseWait):
+			case <-afterReadReleaseWait(ReleaseWait):
 			}
 		}
 	}()

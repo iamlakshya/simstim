@@ -14,6 +14,24 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
+// HolderTickInterval controls how often Holder.tick refreshes status. Tests may shorten it.
+var HolderTickInterval = time.Second
+
+// tick updates the status and saves the manifest when it changed.
+func (h *Holder) tick() {
+	interval := HolderTickInterval
+	if interval <= 0 {
+		interval = time.Second
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	last := time.Now()
+	for range t.C {
+		last = h.noteTick(last)
+		h.step()
+	}
+}
+
 // kill stops the agent's whole process group, then the holder.
 // stop ends the agent's process group, then the holder. When system is true,
 // the session is recorded as stopped with the host, not as ended, so restore
@@ -33,15 +51,25 @@ func (h *Holder) stop(reason string, system bool) {
 			_ = h.ptmx.Close()
 		}
 		_ = syscall.Kill(-pid, syscall.SIGHUP)
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			h.mu.Lock()
-			exited = h.exited
-			h.mu.Unlock()
-			if exited {
-				break
+		if h.exitedCh != nil {
+			timer := time.NewTimer(3 * time.Second)
+			select {
+			case <-h.exitedCh:
+				exited = true
+			case <-timer.C:
 			}
-			time.Sleep(50 * time.Millisecond)
+			timer.Stop()
+		} else {
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				h.mu.Lock()
+				exited = h.exited
+				h.mu.Unlock()
+				if exited {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
 		}
 		if !exited {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)

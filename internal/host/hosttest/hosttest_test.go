@@ -1,10 +1,13 @@
 package hosttest
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
@@ -46,6 +49,101 @@ func TestATestHostsSocketFits(t *testing.T) {
 		}
 		if s := paths.Socket(host.NewID()); len(s) > 103 {
 			t.Errorf("linked %v: a session's socket %s has %d bytes, more than 103", linked, s, len(s))
+		}
+	}
+}
+
+type cleanupProbeTB struct {
+	testing.TB
+	failed bool
+	mu     sync.Mutex
+	logs   []string
+	errs   []string
+}
+
+func (p *cleanupProbeTB) Failed() bool { return p.failed }
+
+func (p *cleanupProbeTB) Log(args ...any) {
+	p.mu.Lock()
+	p.logs = append(p.logs, fmt.Sprint(args...))
+	p.mu.Unlock()
+}
+
+func (p *cleanupProbeTB) Logf(format string, args ...any) {
+	p.mu.Lock()
+	p.logs = append(p.logs, fmt.Sprintf(format, args...))
+	p.mu.Unlock()
+}
+
+func (p *cleanupProbeTB) Error(args ...any) {
+	p.mu.Lock()
+	p.errs = append(p.errs, fmt.Sprint(args...))
+	p.mu.Unlock()
+}
+
+func (p *cleanupProbeTB) Errorf(format string, args ...any) {
+	p.mu.Lock()
+	p.errs = append(p.errs, fmt.Sprintf(format, args...))
+	p.mu.Unlock()
+}
+
+// TestCleanupDeletesPrimaryAndSandboxChildrenCleanly verifies that parallel
+// Host.cleanup collects logs for every session (including SandboxOf children)
+// before deleting, and deletes only top-level sessions plus orphaned children
+// so primary deleteSandboxChildren never races with a child's host.Delete.
+func TestCleanupDeletesPrimaryAndSandboxChildrenCleanly(t *testing.T) {
+	h := New(t)
+	now := time.Now().UTC()
+
+	writeSess := func(id, sandboxOf, holderLog string) {
+		t.Helper()
+		if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
+			t.Fatal(err)
+		}
+		m := &host.Manifest{
+			Schema:    1,
+			ID:        id,
+			Name:      "s-" + id,
+			CreatedAt: now,
+			SandboxOf: sandboxOf,
+			Status:    host.Status{State: host.StateStopped, Since: now},
+		}
+		if err := m.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(paths.HolderLog(id), []byte(holderLog), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	primaryID := host.NewID()
+	child1ID := host.NewID()
+	child2ID := host.NewID()
+	orphanID := host.NewID()
+	missingParentID := host.NewID()
+
+	writeSess(primaryID, "", "primary-log-"+primaryID)
+	writeSess(child1ID, primaryID, "child1-log-"+child1ID)
+	writeSess(child2ID, primaryID, "child2-log-"+child2ID)
+	writeSess(orphanID, missingParentID, "orphan-log-"+orphanID)
+
+	probe := &cleanupProbeTB{TB: t, failed: true}
+	hCopy := *h
+	hCopy.t = probe
+	hCopy.cleanup()
+
+	if len(probe.errs) > 0 {
+		t.Fatalf("cleanup recorded unexpected errors: %v", probe.errs)
+	}
+	joinedLogs := strings.Join(probe.logs, "\n")
+	for _, want := range []string{"primary-log-" + primaryID, "child1-log-" + child1ID, "child2-log-" + child2ID, "orphan-log-" + orphanID} {
+		if !strings.Contains(joinedLogs, want) {
+			t.Errorf("cleanup missing expected log %q in:\n%s", want, joinedLogs)
+		}
+	}
+	for _, id := range []string{primaryID, child1ID, child2ID, orphanID} {
+		if _, err := os.Stat(paths.SessionDir(id)); !os.IsNotExist(err) {
+			t.Errorf("session dir %s still exists after cleanup (err=%v)", id, err)
 		}
 	}
 }

@@ -116,7 +116,7 @@ func TestSessionCommandsCleanHostText(t *testing.T) {
 	id = newSession(t, name, "/bin/sh", "-c", "exec sleep 60")
 	check("rename", okSaid(t, "rename", "box/"+id, "plain"))
 
-	id = newSession(t, name, "/bin/sh", "-c", "sleep 1; exit 2")
+	id = newSession(t, name, "/bin/sh", "-c", "exit 2")
 	agentEnded(t, id)
 	check("show", ok(t, "show", "box/"+id))
 	_, done := inTerminal(t, "attach", "box/"+id, "--no-input")
@@ -262,7 +262,7 @@ func TestPrintedCommandsNameTheID(t *testing.T) {
 	}
 	inert("show's Attach line", attachLine)
 
-	ended := newSession(t, name, "/bin/sh", "-c", "sleep 1; exit 2")
+	ended := newSession(t, name, "/bin/sh", "-c", "exit 2")
 	agentEnded(t, ended)
 	_, done := inTerminal(t, "attach", "box/"+ended, "--no-input")
 	err := wait(t, done)

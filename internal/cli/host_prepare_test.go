@@ -394,7 +394,7 @@ func TestHostAddPrepareRootStepPrintAndRun(t *testing.T) {
 
 	t.Run("long root step does not expire post-root probe or AgentChecks context", func(t *testing.T) {
 		oldInit := hostAddInitTimeout
-		hostAddInitTimeout = 1500 * time.Millisecond
+		hostAddInitTimeout = 150 * time.Millisecond
 		t.Cleanup(func() { hostAddInitTimeout = oldInit })
 
 		_, tr := withFake(t, nil)
@@ -402,7 +402,7 @@ func TestHostAddPrepareRootStepPrintAndRun(t *testing.T) {
 		applied := false
 		tr.OnRun = func(remote string) {
 			if strings.Contains(remote, "/usr/bin/sudo -n /bin/sh -c") {
-				time.Sleep(1600 * time.Millisecond) // outlives hostAddInitTimeout
+				time.Sleep(200 * time.Millisecond) // outlives hostAddInitTimeout
 				applied = true
 			}
 		}

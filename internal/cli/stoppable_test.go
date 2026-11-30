@@ -131,6 +131,9 @@ func TestStoppableCloseWithoutAReadIsIdempotent(t *testing.T) {
 }
 
 func TestStoppableReadUntilDoesNotCloseAClaimedCancellation(t *testing.T) {
+	oldWait := keys.ReleaseWait
+	keys.ReleaseWait = 50 * time.Millisecond
+	t.Cleanup(func() { keys.ReleaseWait = oldWait })
 	f, err := os.CreateTemp(t.TempDir(), "terminal")
 	if err != nil {
 		t.Fatal(err)

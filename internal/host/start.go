@@ -108,7 +108,7 @@ func waitStarted(id string, timeout time.Duration) *Manifest {
 		if time.Now().After(deadline) {
 			return m
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

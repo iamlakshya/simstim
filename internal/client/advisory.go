@@ -22,10 +22,11 @@ import (
 	"github.com/iamlakshya/simstim/internal/supply"
 )
 
-const (
-	xtVersionProbeTimeout  = 150 * time.Millisecond
-	maxXTVersionReplyBytes = 1024
-)
+// XTVersionProbeTimeout bounds the pre-attach XTVERSION + DA1 terminal query.
+// Tests whose fake terminal does not answer queries may shorten it.
+var XTVersionProbeTimeout = 150 * time.Millisecond
+
+const maxXTVersionReplyBytes = 1024
 
 var da1ReplyPattern = regexp.MustCompile(`\x1b\[\?[\d;]*c`)
 
@@ -388,7 +389,7 @@ func CheckLaptopTerminal(ctx context.Context, in, out *os.File, warn io.Writer, 
 		return nil
 	}
 	_, _ = out.WriteString("\x1b[>0q\x1b[c")
-	tctx, cancel := context.WithTimeout(ctx, xtVersionProbeTimeout)
+	tctx, cancel := context.WithTimeout(ctx, XTVersionProbeTimeout)
 	defer cancel()
 	var buf bytes.Buffer
 	_ = keys.ReadUntil(tctx, pr, func(b []byte) bool {

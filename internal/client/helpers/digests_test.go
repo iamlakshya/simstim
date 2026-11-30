@@ -85,6 +85,33 @@ func TestLoadCachedAndDigestsFromCache(t *testing.T) {
 	if _, ok := DigestFor("darwin", "arm64"); ok {
 		t.Fatal("DigestFor(darwin, arm64) = true, want false")
 	}
+
+	// Cached metadata stays consistent across repeated calls, returns defensive
+	// copies of slices, and invalidates when fetched helpers change.
+	ver1 := Version()
+	if ver1 == "" || Version() != ver1 {
+		t.Fatalf("Version() = %q, want stable non-empty hash", ver1)
+	}
+	digests[0].SHA256 = "mutated"
+	if again := Digests(); again[0].SHA256 != wantAMD64 {
+		t.Fatalf("mutating Digests() corrupted cached slice: got %q, want %q", again[0].SHA256, wantAMD64)
+	}
+	plats := Platforms()
+	plats[0] = "mutated"
+	if again := Platforms(); again[0] == "mutated" {
+		t.Fatalf("mutating Platforms() corrupted cached slice: %+v", again)
+	}
+
+	fetchMu.Lock()
+	setFetchedLocked(map[string][]byte{"host-linux-amd64": []byte("updated-host-amd64")})
+	fetchMu.Unlock()
+	wantUpdated := sha256Hex([]byte("updated-host-amd64"))
+	if got, ok := DigestFor("linux", "amd64"); !ok || got != wantUpdated {
+		t.Fatalf("after update DigestFor = (%q, %v), want (%q, true)", got, ok, wantUpdated)
+	}
+	if ver2 := Version(); ver2 == "" || ver2 == ver1 {
+		t.Fatalf("after update Version() = %q, want change from %q", ver2, ver1)
+	}
 }
 
 func sha256Hex(b []byte) string {

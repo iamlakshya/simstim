@@ -171,9 +171,12 @@ func TestNewChecksTheSetupScriptsContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, note := start("trusted")
-	if strings.Contains(note, "Skipping") || !strings.Contains(peekOutput(t, id), "SETUP-ONE") {
+	if strings.Contains(note, "Skipping") {
 		t.Fatalf("trusted: stderr %q, output %q", note, peekOutput(t, id))
 	}
+	hosttest.WaitFor(t, 10*time.Second, "the trusted setup script output", func() bool {
+		return strings.Contains(peekOutput(t, id), "SETUP-ONE")
+	})
 	write("#!/bin/sh\necho SETUP-TWO\n")
 	id, note = start("changed")
 	if !strings.Contains(note, "Skipping the setup script of "+repo+": it changed after you trusted it on box.") {

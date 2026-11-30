@@ -37,6 +37,9 @@ func newTestHost(t *testing.T) *testHost {
 	oldManifest := runtimeManifestFunc
 	runtimeManifestFunc = func() api.RuntimeManifest { return api.RuntimeManifest{} }
 	t.Cleanup(func() { runtimeManifestFunc = oldManifest })
+	oldProbe := client.XTVersionProbeTimeout
+	client.XTVersionProbeTimeout = 5 * time.Millisecond
+	t.Cleanup(func() { client.XTVersionProbeTimeout = oldProbe })
 	h := hosttest.New(t)
 	ch, tr := h.ClientHost("box")
 	ch.SSH = "box"

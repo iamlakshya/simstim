@@ -226,6 +226,17 @@ func TestUpdateStatusDirtyOnStatusSequenceOnly(t *testing.T) {
 	if !h.dirty || h.m.Status.Reason != "Approve edit?" {
 		t.Fatalf("same-state reason update: dirty=%v status=%+v", h.dirty, h.m.Status)
 	}
+
+	// Same-state upgrade from passive output to an authoritative hook updates source.
+	h2 := &Holder{
+		m:       &Manifest{Status: Status{State: StateWorking, Source: "output"}},
+		lastOut: now,
+	}
+	h2.hookBusy = true
+	h2.updateStatus()
+	if !h2.dirty || h2.m.Status.Source != "hook" {
+		t.Fatalf("working(output) -> working(hook): dirty=%v status=%+v", h2.dirty, h2.m.Status)
+	}
 }
 
 func TestOSC7501SubtaskIDLeavesRootStatusAlone(t *testing.T) {

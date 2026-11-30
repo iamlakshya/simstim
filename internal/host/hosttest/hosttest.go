@@ -12,7 +12,6 @@ package hosttest
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -22,7 +21,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,6 +43,8 @@ func init() {
 	supervisor.DefaultDiskUsageFunc = func(string) (int64, int64, bool) {
 		return 50 << 30, 100 << 30, true
 	}
+	host.SkipManifestSync = true
+	host.HolderTickInterval = 100 * time.Millisecond
 }
 
 // Main runs the tests, or acts as the host helper when the binary was
@@ -308,38 +309,80 @@ func (h *Host) HolderLog(id string) string {
 // exit, so that none outlives the test and each writes its coverage.
 func (h *Host) cleanup() {
 	entries, _ := os.ReadDir(paths.SessionsDir())
+	manifests := make(map[string]*host.Manifest, len(entries))
+	ids := make([]string, 0, len(entries))
 	for _, e := range entries {
 		id := e.Name()
 		m, err := host.LoadManifest(id)
 		if err != nil {
 			continue
 		}
-		if h.t.Failed() {
-			if strings.Contains(m.Status.Reason, "disk_full") {
-				h.t.Errorf("session %s stopped for disk_full: %s", id, m.Status.Reason)
+		manifests[id] = m
+		ids = append(ids, id)
+	}
+
+	// Collect failure diagnostics before deleting any session so a primary
+	// session's deleteSandboxChildren never races with reading a child's logs.
+	if h.t.Failed() {
+		h.logFailedSessions(ids, manifests)
+	}
+
+	// Delete only top-level sessions and orphaned children whose parent is not
+	// present; each primary removes its own SandboxOf children inside host.Delete.
+	var (
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		errs []string
+	)
+	for _, id := range ids {
+		m := manifests[id]
+		if m.SandboxOf != "" && m.SandboxOf != id {
+			if _, hasParent := manifests[m.SandboxOf]; hasParent {
+				continue
 			}
-			if log := h.HolderLog(id); log != "" {
-				h.t.Logf("holder log of %s:\n%s", id, log)
+		}
+		wg.Add(1)
+		go func(id string, holderPID int) {
+			defer wg.Done()
+			pid := holderPID
+			if p := livePID(id); p > 0 {
+				pid = p
 			}
-			if b, err := os.ReadFile(paths.SupervisorLog(id)); err == nil && len(b) > 0 {
-				h.t.Logf("supervisor log of %s:\n%s", id, b)
+			if _, err := host.Delete(id); err != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Sprintf("delete %s: %v", id, err))
+				mu.Unlock()
 			}
-		}
-		pid := m.Run.HolderPID
-		if p := livePID(id); p > 0 {
-			pid = p
-		}
-		if _, err := host.Delete(id); err != nil {
-			h.t.Errorf("delete %s: %v", id, err)
-		}
-		if err := Reap(pid, 10*time.Second); err != nil {
-			h.t.Errorf("session %s: %v", id, err)
-		}
+			if err := Reap(pid, 10*time.Second); err != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Sprintf("session %s: %v", id, err))
+				mu.Unlock()
+			}
+		}(id, m.Run.HolderPID)
+	}
+	wg.Wait()
+	for _, msg := range errs {
+		h.t.Error(msg)
 	}
 	reports, _ := filepath.Glob(filepath.Join(h.Root, "race.*"))
 	for _, r := range reports {
 		b, _ := os.ReadFile(r)
 		h.t.Errorf("a child process found a data race:\n%s", b)
+	}
+}
+
+func (h *Host) logFailedSessions(ids []string, manifests map[string]*host.Manifest) {
+	for _, id := range ids {
+		m := manifests[id]
+		if strings.Contains(m.Status.Reason, "disk_full") {
+			h.t.Errorf("session %s stopped for disk_full: %s", id, m.Status.Reason)
+		}
+		if log := h.HolderLog(id); log != "" {
+			h.t.Logf("holder log of %s:\n%s", id, log)
+		}
+		if b, err := os.ReadFile(paths.SupervisorLog(id)); err == nil && len(b) > 0 {
+			h.t.Logf("supervisor log of %s:\n%s", id, b)
+		}
 	}
 }
 
@@ -367,33 +410,6 @@ func livePID(id string) int {
 	return m.Run.HolderPID
 }
 
-// Reap waits until the process pid has exited, and reaps it when it is a
-// child of this process. After the timeout it kills the process.
-func Reap(pid int, timeout time.Duration) error {
-	if pid <= 0 {
-		return nil
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		var ws syscall.WaitStatus
-		if _, err := syscall.Wait4(pid, &ws, 0, nil); err == nil || !errors.Is(err, syscall.ECHILD) {
-			return
-		}
-		// Not a child of this process: wait until it is gone.
-		for syscall.Kill(pid, 0) == nil {
-			time.Sleep(20 * time.Millisecond)
-		}
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-time.After(timeout):
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-		return fmt.Errorf("process %d did not exit within %s", pid, timeout)
-	}
-}
-
 // OldName gives the session id the name name in its manifest, as a helper
 // before names were checked could: a name that new and rename now refuse,
 // such as one that looks like an ID. It stops the session's holder first,
@@ -414,28 +430,6 @@ func OldName(t testing.TB, id, name string) {
 	m.Name = name
 	if err := m.Save(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// DefaultWaitTimeout is a generous polling deadline used by Eventually and
-// Terminal.WaitFor so asynchronous operations do not flake under heavy CPU load.
-const DefaultWaitTimeout = 30 * time.Second
-
-// Eventually polls cond until it is true, or fails the test after DefaultWaitTimeout.
-func Eventually(t testing.TB, what string, cond func() bool) {
-	t.Helper()
-	WaitFor(t, DefaultWaitTimeout, what, cond)
-}
-
-// WaitFor polls cond until it is true, or fails the test after timeout.
-func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out after %s waiting for %s", timeout, what)
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 

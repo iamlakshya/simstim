@@ -30,7 +30,8 @@ func TestNewAndResumeCPUsAndMemoryFlags(t *testing.T) {
 	}
 
 	// Start with --cpus 2 --memory 512M, then resume with --cpus 4 --memory 1G.
-	m := startedRE.FindStringSubmatch(okSaid(t, "new", "box", "--detach", "--wall", "none", "--downgrade", "--name", "sized", "--cpus", "2", "--memory", "512M", "--", "/bin/sh", "-c", "sleep 2; exit 0"))
+	gate := filepath.Join(t.TempDir(), "exit-gate")
+	m := startedRE.FindStringSubmatch(okSaid(t, "new", "box", "--detach", "--wall", "none", "--downgrade", "--name", "sized", "--cpus", "2", "--memory", "512M", "--", "/bin/sh", "-c", `while [ ! -f "$0" ]; do sleep 0.02; done; exit 0`, gate))
 	if m == nil {
 		t.Fatal("new started no session")
 	}
@@ -52,8 +53,14 @@ func TestNewAndResumeCPUsAndMemoryFlags(t *testing.T) {
 		t.Fatalf("running session memory changed to %d", after.Limits.MemoryMax)
 	}
 
-	// Wait for exit, then resume with --cpus 4 --memory 1G.
+	// Release gate and wait for exit, then resume with --cpus 4 --memory 1G.
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	agentEnded(t, id)
+	if err := os.Remove(gate); err != nil {
+		t.Fatal(err)
+	}
 	okSaid(t, "resume", "box/"+id, "--detach", "--cpus", "4", "--memory", "1G")
 	resumed, err := host.LoadManifest(id)
 	if err != nil {

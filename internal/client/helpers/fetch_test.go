@@ -150,15 +150,15 @@ func serveRelease(t *testing.T, version string, tamper bool, key string) *httpte
 // fetched yet.
 func resetFetched(t *testing.T) {
 	t.Helper()
+	fetchMu.Lock()
 	saved := files
 	files = embed.FS{}
-	t.Cleanup(func() { files = saved })
-	fetchMu.Lock()
-	fetched = nil
+	setFetchedLocked(nil)
 	fetchMu.Unlock()
 	t.Cleanup(func() {
 		fetchMu.Lock()
-		fetched = nil
+		files = saved
+		setFetchedLocked(nil)
 		fetchMu.Unlock()
 	})
 }

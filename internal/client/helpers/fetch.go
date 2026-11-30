@@ -30,15 +30,18 @@ const ReleaseSigners = `release namespaces="file" ssh-ed25519 AAAAC3NzaC1lZDI1NT
 // fetched holds helpers downloaded from a release, for a client built
 // without them (go install).
 var (
-	fetchMu sync.Mutex
-	fetched map[string][]byte
+	fetchMu    sync.RWMutex
+	fetched    map[string][]byte
+	fetchedGen uint64
 )
 
-// Embedded is true when this build carries its helpers.
-func Embedded() bool {
-	names, _ := fsGlob("host-*")
-	return len(names) > 0
+func setFetchedLocked(m map[string][]byte) {
+	fetched = m
+	fetchedGen++
 }
+
+// Embedded is true when this build carries its helpers.
+func Embedded() bool { return snapshot().embedded }
 
 // LoadCached loads previously verified helpers from cacheDir into memory
 // without touching the network. It reports whether any host helpers are now
@@ -60,7 +63,7 @@ func LoadCached(version, cacheDir string) bool {
 	if err != nil || !hasHostHelper(files) {
 		return false
 	}
-	fetched = files
+	setFetchedLocked(files)
 	return true
 }
 
@@ -89,7 +92,7 @@ func Fetch(ctx context.Context, version, base, cacheDir string) error {
 	}
 	dir := filepath.Join(cacheDir, "helpers", version)
 	if files, err := readDir(dir); err == nil && len(files) > 0 {
-		fetched = files
+		setFetchedLocked(files)
 		return nil
 	}
 	files, err := download(ctx, version, base)
@@ -102,7 +105,7 @@ func Fetch(ctx context.Context, version, base, cacheDir string) error {
 	if err := cacheHelpers(dir, files); err != nil {
 		return err
 	}
-	fetched = files
+	setFetchedLocked(files)
 	return nil
 }
 

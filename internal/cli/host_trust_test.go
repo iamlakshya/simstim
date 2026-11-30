@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
 	"github.com/iamlakshya/simstim/internal/client/helpers"
@@ -156,6 +157,11 @@ func TestSetupAsksRootControlForNewSSHHost(t *testing.T) {
 	if _, ok := helpers.For(runtime.GOOS, runtime.GOARCH); helpers.Embedded() && (!ok || runtime.GOOS != "linux") {
 		t.Skip("this build has helpers, but none for this platform")
 	}
+	oldPrep := prepareSandboxBoot
+	prepareSandboxBoot = func(_ context.Context, _ *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
+		return api.PrepareResult{Level: a.Level, BootMS: 50}, nil
+	}
+	t.Cleanup(func() { prepareSandboxBoot = oldPrep })
 	t.Run("interactive yes marks trusted", func(t *testing.T) {
 		newTestHost(t)
 		tr := &clienttest.Transport{}

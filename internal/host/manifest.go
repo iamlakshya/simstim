@@ -454,6 +454,9 @@ func (m *Manifest) GuestHome() string {
 	return api.DefaultGuestHome
 }
 
+// SkipManifestSync disables fsync on manifest saves. Only tests (hosttest) set it.
+var SkipManifestSync bool
+
 // SaveTo writes the manifest atomically to path.
 func (m *Manifest) SaveTo(path string) error {
 	m.UpdatedAt = time.Now().UTC()
@@ -474,19 +477,23 @@ func (m *Manifest) SaveTo(path string) error {
 		os.Remove(tmp.Name())
 		return fmt.Errorf("save the manifest of session %s: %w", m.ID, err)
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return fmt.Errorf("save the manifest of session %s: %w", m.ID, err)
+	if !SkipManifestSync {
+		if err := tmp.Sync(); err != nil {
+			tmp.Close()
+			os.Remove(tmp.Name())
+			return fmt.Errorf("save the manifest of session %s: %w", m.ID, err)
+		}
 	}
 	tmp.Close()
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("save the manifest of session %s: %w", m.ID, err)
 	}
-	// Make the rename itself durable, so a shutdown right after cannot lose it.
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		d.Close()
+	if !SkipManifestSync {
+		// Make the rename itself durable, so a shutdown right after cannot lose it.
+		if d, err := os.Open(dir); err == nil {
+			_ = d.Sync()
+			d.Close()
+		}
 	}
 	return nil
 }

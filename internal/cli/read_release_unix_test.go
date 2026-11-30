@@ -16,12 +16,16 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/keyread"
+	"github.com/iamlakshya/simstim/internal/keys"
 )
 
 // Both terminal commands must restore raw mode after a cancellation request
 // reports success but leaves its read waiting. The waiting reader stays owned
 // until completion, and the shared registry refuses a competing terminal read.
 func TestTerminalCommandsRestoreModesAfterClaimedCancellation(t *testing.T) {
+	oldWait := keys.ReleaseWait
+	keys.ReleaseWait = 50 * time.Millisecond
+	t.Cleanup(func() { keys.ReleaseWait = oldWait })
 	for _, command := range []struct {
 		name string
 		run  func(context.Context) error

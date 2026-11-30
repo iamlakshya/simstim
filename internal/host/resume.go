@@ -192,8 +192,12 @@ func stopHolderOp(id string, m *Manifest, op string) bool {
 			_, _ = HolderRequest(id, "kill", nil, 2*time.Second)
 		}
 		deadline := time.Now().Add(stopWait)
+		wait := 10 * time.Millisecond
 		for alive(id) && time.Now().Before(deadline) {
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(wait)
+			if wait < 50*time.Millisecond {
+				wait *= 2
+			}
 		}
 	}
 	if m != nil && m.SandboxOf != "" {
@@ -239,6 +243,7 @@ func killHolder(pid int) {
 // not reaped still answers kill(pid, 0). It reports whether it is gone.
 func waitGone(pid int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
+	wait := 10 * time.Millisecond
 	for {
 		var ws syscall.WaitStatus
 		if p, _ := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil); p == pid {
@@ -250,7 +255,10 @@ func waitGone(pid int, timeout time.Duration) bool {
 		if time.Now().After(deadline) {
 			return false
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(wait)
+		if wait < 50*time.Millisecond {
+			wait *= 2
+		}
 	}
 }
 

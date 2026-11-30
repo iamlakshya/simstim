@@ -82,6 +82,7 @@ type Holder struct {
 	needInput    bool
 	busy         bool
 	exited       bool
+	exitedCh     chan struct{}
 	ended        proto.Ended
 	dirty        bool
 	// The memory cap's kills (holder_oom.go): the count accounted for, the
@@ -147,6 +148,7 @@ func RunHolder(id string) error {
 		log:      newHolderLog(lf, lines),
 		ring:     ring.New(RingSize),
 		clients:  map[*hclient]struct{}{},
+		exitedCh: make(chan struct{}),
 		readDone: make(chan struct{}),
 		guest:    g,
 	}
@@ -348,7 +350,12 @@ func (h *Holder) waitLoop() {
 	childOOM := newKills && !killed
 	h.log.Info("agent exited", "code", ended.ExitCode, "signal", ended.Signal, "oom", ended.OOM, "child_oom", childOOM)
 	h.mu.Lock()
-	h.exited = true
+	if !h.exited {
+		h.exited = true
+		if h.exitedCh != nil {
+			close(h.exitedCh)
+		}
+	}
 	h.ended = ended
 	if h.stopping {
 		// The holder stopped the agent because the system is stopping: keep
@@ -392,17 +399,6 @@ func (h *Holder) waitLoop() {
 	h.recordHolderEndedEvent(m, wasKilled, &code, ended.Signal, ended.OOM)
 	if !h.isGuest() && m.RemoveOnExit && attached == 0 && (!m.RemoveWaitAttach || everAttached) {
 		h.finishDetachedOnExit()
-	}
-}
-
-// tick updates the status and saves the manifest when it changed.
-func (h *Holder) tick() {
-	t := time.NewTicker(time.Second)
-	defer t.Stop()
-	last := time.Now()
-	for range t.C {
-		last = h.noteTick(last)
-		h.step()
 	}
 }
 
@@ -479,7 +475,8 @@ func (h *Holder) updateStatus() {
 		}
 		h.dirty = true
 		h.recordHolderStateEvent(prevState, state, h.m.Status.Reason)
-	} else if (api.IsStatusSequenceSource(src) || api.IsStatusSequenceSource(h.m.Status.Source) || nextReason != h.m.Status.Reason) &&
+	} else if (api.IsStatusSequenceSource(src) || api.IsStatusSequenceSource(h.m.Status.Source) ||
+		src == "hook" || h.m.Status.Source == "hook" || nextReason != h.m.Status.Reason) &&
 		(src != h.m.Status.Source || nextReason != h.m.Status.Reason) {
 		h.m.Status.Source = src
 		h.m.Status.Reason = nextReason

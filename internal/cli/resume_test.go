@@ -3,7 +3,6 @@ package cli
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"syscall"
 	"testing"
@@ -14,11 +13,13 @@ import (
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 )
 
-// agentEnded waits until ls says that the agent of the session id ended.
+// agentEnded waits until the host manifest records that the agent of session id ended.
 func agentEnded(t *testing.T, id string) {
 	t.Helper()
-	ended := regexp.MustCompile(id + `\s.*(exited|errored)`)
-	hosttest.WaitFor(t, 10*time.Second, "the agent of "+id+" to end", func() bool { return ended.MatchString(ok(t, "ls")) })
+	hosttest.WaitFor(t, 10*time.Second, "the agent of "+id+" to end", func() bool {
+		m, err := host.LoadManifest(id)
+		return err == nil && (m.Status.State == host.StateExited || m.Status.State == host.StateErrored)
+	})
 }
 
 // resume starts the agent of an ended session again, in the same session,
@@ -28,14 +29,21 @@ func agentEnded(t *testing.T, id string) {
 // runs, --detach says so, and exits with 0 (cli-spec 9.4).
 func TestResumeCommand(t *testing.T) {
 	newTestHost(t)
-	short := newSession(t, "short", "/bin/sh", "-c", "sleep 3; exit 2")
+	gate := filepath.Join(t.TempDir(), "exit-gate")
+	short := newSession(t, "short", "/bin/sh", "-c", `while [ ! -f "$0" ]; do sleep 0.02; done; exit 2`, gate)
 	if out := okSaid(t, "resume", "box/"+short, "--detach"); out != "short on box is already running.\n" {
 		t.Errorf("resume --detach on a running agent: %q", out)
 	}
 	failsWithHint(t, `no session "nosuch" on box`, "ls box", "resume", "box/nosuch", "--detach")
 	failsWithHint(t, `"100M" is below the smallest cap, 256M`, "size of 256M or more", "resume", "box/"+short, "--detach", "--memory-max", "100M")
 
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	agentEnded(t, short)
+	if err := os.Remove(gate); err != nil {
+		t.Fatal(err)
+	}
 	out := okSaid(t, "resume", "box/short", "--detach", "--memory-max", "512M")
 	if want := "Resumed box/" + short + " (short, shell): started its own command again.\n"; out != want {
 		t.Fatalf("resume printed %q, want %q", out, want)

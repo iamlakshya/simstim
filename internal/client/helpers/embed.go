@@ -11,8 +11,10 @@ import (
 	"embed"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -20,14 +22,30 @@ import (
 //go:embed *
 var files embed.FS
 
+// helperMeta caches derived metadata for the active embedded or fetched helper
+// set so hot paths (client.Dial, HelperVersion, Digests) do not re-read and
+// re-hash tens of megabytes of helper binaries on every call. Instances are
+// immutable once published.
+type helperMeta struct {
+	files      embed.FS
+	fetchedGen uint64
+	embedded   bool
+	version    string
+	platforms  []string
+	digests    []HelperDigest
+	digestBy   map[string]string
+}
+
+var meta *helperMeta
+
 // read returns a helper by name: from this build, or else from the helpers
 // Fetch downloaded.
 func read(name string) ([]byte, bool) {
+	fetchMu.RLock()
+	defer fetchMu.RUnlock()
 	if b, err := fs.ReadFile(files, name); err == nil && len(b) > 0 {
 		return b, true
 	}
-	fetchMu.Lock()
-	defer fetchMu.Unlock()
 	b, ok := fetched[name]
 	return b, ok && len(b) > 0
 }
@@ -41,12 +59,10 @@ func fsGlob(pattern string) ([]string, error) {
 	return names, nil
 }
 
-func allNames(pattern string) []string {
+func allNamesLocked(pattern string) []string {
 	if names, _ := fsGlob(pattern); len(names) > 0 {
 		return names
 	}
-	fetchMu.Lock()
-	defer fetchMu.Unlock()
 	var names []string
 	for n := range fetched {
 		if ok, _ := filepath.Match(pattern, n); ok {
@@ -55,6 +71,91 @@ func allNames(pattern string) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+func copyHelperLocked(name string, dst io.Writer) int64 {
+	if f, err := files.Open(name); err == nil {
+		defer f.Close()
+		if st, err := f.Stat(); err == nil && st.Size() > 0 {
+			n, _ := io.Copy(dst, f)
+			return n
+		}
+	}
+	if b := fetched[name]; len(b) > 0 {
+		_, _ = dst.Write(b)
+		return int64(len(b))
+	}
+	return 0
+}
+
+func snapshot() *helperMeta {
+	fetchMu.RLock()
+	m := meta
+	curFiles, curGen := files, fetchedGen
+	fetchMu.RUnlock()
+	if m != nil && m.files == curFiles && m.fetchedGen == curGen {
+		return m
+	}
+	fetchMu.Lock()
+	defer fetchMu.Unlock()
+	if meta != nil && meta.files == files && meta.fetchedGen == fetchedGen {
+		return meta
+	}
+	meta = computeMetaLocked()
+	return meta
+}
+
+func computeMetaLocked() *helperMeta {
+	embedHosts, _ := fsGlob("host-*")
+	hostNames := allNamesLocked("host-*")
+	vtNames := allNamesLocked("vt-*")
+	all := make([]string, 0, len(hostNames)+len(vtNames))
+	all = append(all, hostNames...)
+	all = append(all, vtNames...)
+	sort.Strings(all)
+
+	verHash := sha256.New()
+	digestBy := make(map[string]string, len(hostNames))
+	for _, n := range all {
+		verHash.Write([]byte(n))
+		if strings.HasPrefix(n, "host-") {
+			fh := sha256.New()
+			if copyHelperLocked(n, io.MultiWriter(verHash, fh)) > 0 {
+				digestBy[n] = hex.EncodeToString(fh.Sum(nil))
+			}
+			continue
+		}
+		copyHelperLocked(n, verHash)
+	}
+	ver := ""
+	if len(all) > 0 {
+		ver = hex.EncodeToString(verHash.Sum(nil))[:12]
+	}
+	digests := make([]HelperDigest, 0, len(hostNames))
+	for _, n := range hostNames {
+		rest, ok := strings.CutPrefix(n, "host-")
+		if !ok {
+			continue
+		}
+		goos, goarch, ok := strings.Cut(rest, "-")
+		if !ok || goos == "" || goarch == "" {
+			continue
+		}
+		sum, ok := digestBy[n]
+		if !ok {
+			continue
+		}
+		digests = append(digests, HelperDigest{OS: goos, Arch: goarch, SHA256: sum})
+	}
+	return &helperMeta{
+		files:      files,
+		fetchedGen: fetchedGen,
+		embedded:   len(embedHosts) > 0,
+		version:    ver,
+		platforms:  hostNames,
+		digests:    digests,
+		digestBy:   digestBy,
+	}
 }
 
 // For returns the helper binary for a host platform, such as "linux", "amd64".
@@ -66,23 +167,10 @@ func VT(goos, goarch string) ([]byte, bool) { return read("vt-" + goos + "-" + g
 // Version identifies this set of helpers. It changes whenever any helper changes,
 // so each build installs into its own folder on the host and running sessions
 // keep their own binary.
-func Version() string {
-	names := append(allNames("host-*"), allNames("vt-*")...)
-	sort.Strings(names)
-	h := sha256.New()
-	for _, n := range names {
-		b, _ := read(n)
-		h.Write([]byte(n))
-		h.Write(b)
-	}
-	if len(names) == 0 {
-		return ""
-	}
-	return hex.EncodeToString(h.Sum(nil))[:12]
-}
+func Version() string { return snapshot().version }
 
 // Platforms lists the host platforms there are helpers for.
-func Platforms() []string { return allNames("host-*") }
+func Platforms() []string { return slices.Clone(snapshot().platforms) }
 
 // HelperDigest names one host helper binary and its expected SHA-256 digest
 // (lowercase hex).
@@ -95,33 +183,10 @@ type HelperDigest struct {
 // DigestFor returns the expected SHA-256 digest (lowercase hex) of the host
 // helper for goos/goarch, from this build's embedded helpers or the cache.
 func DigestFor(goos, goarch string) (string, bool) {
-	b, ok := For(goos, goarch)
-	if !ok {
-		return "", false
-	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), true
+	sum, ok := snapshot().digestBy["host-"+goos+"-"+goarch]
+	return sum, ok
 }
 
 // Digests returns the expected SHA-256 digests of every host helper this build
 // embeds or has loaded from the cache, sorted by platform.
-func Digests() []HelperDigest {
-	names := allNames("host-*")
-	out := make([]HelperDigest, 0, len(names))
-	for _, n := range names {
-		rest, ok := strings.CutPrefix(n, "host-")
-		if !ok {
-			continue
-		}
-		goos, goarch, ok := strings.Cut(rest, "-")
-		if !ok || goos == "" || goarch == "" {
-			continue
-		}
-		sum, ok := DigestFor(goos, goarch)
-		if !ok {
-			continue
-		}
-		out = append(out, HelperDigest{OS: goos, Arch: goarch, SHA256: sum})
-	}
-	return out
-}
+func Digests() []HelperDigest { return slices.Clone(snapshot().digests) }

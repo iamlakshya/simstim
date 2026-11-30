@@ -193,7 +193,7 @@ func waitSocketLog(id, logPath string, from int64, timeout time.Duration) error 
 func waitSocketLogContext(ctx context.Context, id, logPath string, from int64, timeout time.Duration) error {
 	wctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	ticker := time.NewTicker(50 * time.Millisecond)
+	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		d := net.Dialer{Timeout: 200 * time.Millisecond}
