@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
@@ -215,61 +216,18 @@ func loginJSON(cmd *cobra.Command, h client.Host, a agents.Agent) error {
 
 // loginSession checks a on the host of conn, then finds the login of a that
 // runs, the newer of two, or starts one in a session named login-<agent>,
-// with no secret. It reports whether the login ran before. The session's
-// ID is checked, so that it is safe to print and to put in a command.
+// with no secret, through engine.StartAgentLogin (decision 0066).
 func loginSession(ctx context.Context, conn *client.Conn, h client.Host, a agents.Agent) (client.Session, bool, error) {
-	checks, err := conn.AgentChecks(ctx)
+	res, err := appFromContext(ctx).engine.StartAgentLogin(ctx, engine.AgentLoginRequest{
+		Host:     h,
+		Conn:     conn,
+		Agent:    a,
+		Terminal: terminalInfoCtx(ctx),
+	}, nil)
 	if err != nil {
 		return client.Session{}, false, err
 	}
-	if err := loginReady(h, a, checks); err != nil {
-		return client.Session{}, false, err
-	}
-	list, err := conn.Sessions(ctx)
-	if err != nil {
-		return client.Session{}, false, err
-	}
-	args, _ := onboard.LoginArgs(a)
-	s, running := runningLogin(list, args.Name)
-	if !running {
-		cols, rows := ioFrom(ctx).Size()
-		applyNoneDowngrade(ctx, conn, h, &args)
-		started, err := conn.NewSession(ctx, client.TerminalArgs(args, cols, rows))
-		if err != nil {
-			return client.Session{}, false, err
-		}
-		s = *started
-	}
-	if !api.ValidSessionID(s.ID) {
-		return client.Session{}, false, &client.UserError{
-			Msg:  fmt.Sprintf("%s answered with a session ID that is not one: %+q", h.Name, client.CleanLine(s.ID)),
-			Hint: brand.Name + " host add " + shellWord(h.Name) + " (reinstalls the helper)",
-			Code: "protocol",
-		}
-	}
-	return s, running, nil
-}
-
-// loginReady fails when the host cannot run a's login: the agent is not
-// installed, or a login shell does not find it.
-func loginReady(h client.Host, a agents.Agent, checks []api.AgentCheck) error {
-	c, ok := findCheck(checks, a.Kind)
-	switch {
-	case !ok || !c.Installed:
-		return &client.UserError{
-			Msg:  fmt.Sprintf("%s is not installed on %s", a.Title, h.Name),
-			Hint: onboard.InstallCommand(h.Name, a.Kind),
-			Code: "agent_missing",
-		}
-	case !c.OnPath:
-		c = cleanCheck(a, c)
-		return &client.UserError{
-			Msg:  fmt.Sprintf("%s is on %s, at %s, but a login shell does not find it", a.Title, h.Name, c.Path),
-			Hint: onboard.Describe(h.Name, c).Try,
-			Code: "agent_not_on_path",
-		}
-	}
-	return nil
+	return res.Session, res.Reused, nil
 }
 
 // cleanCheck is c as the client prints it: the agent table's title, and
@@ -282,14 +240,7 @@ func cleanCheck(a agents.Agent, c api.AgentCheck) api.AgentCheck {
 
 // runningLogin is the newest session named name in list that has not ended.
 func runningLogin(list []client.Session, name string) (client.Session, bool) {
-	var found client.Session
-	ok := false
-	for _, s := range list {
-		if s.Name == name && !client.Ended(s) && (!ok || !s.CreatedAt.Before(found.CreatedAt)) {
-			found, ok = s, true
-		}
-	}
-	return found, ok
+	return engine.FindRunningLoginSession(list, name)
 }
 
 // afterLogin checks the login again, as host doctor does, and prints the

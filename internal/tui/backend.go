@@ -419,3 +419,36 @@ func asUserError(err error) (*client.UserError, bool) {
 	}
 	return nil, false
 }
+
+// tuiConnAdapter adapts a launcher Conn (including cleanConn wrappers and test
+// fakes) to engine.SessionConn and exposes the underlying *client.Conn when
+// present.
+type tuiConnAdapter struct {
+	c Conn
+}
+
+func (a tuiConnAdapter) NewSession(ctx context.Context, args client.NewArgs) (*client.Session, error) {
+	return a.c.NewSession(ctx, args)
+}
+
+func (a tuiConnAdapter) Sessions(ctx context.Context) ([]client.Session, error) {
+	return a.c.Sessions(ctx)
+}
+
+func (a tuiConnAdapter) Close() { a.c.Close() }
+
+func (a tuiConnAdapter) RawClientConn() *client.Conn {
+	cc, _ := unclean(a.c).(*client.Conn)
+	return cc
+}
+
+func (m *Model) terminalInfo() engine.Terminal {
+	return engine.Terminal{
+		Cols:               m.width,
+		Rows:               m.height,
+		Term:               os.Getenv("TERM"),
+		ColorTerm:          os.Getenv("COLORTERM"),
+		TermProgram:        os.Getenv("TERM_PROGRAM"),
+		TermProgramVersion: os.Getenv("TERM_PROGRAM_VERSION"),
+	}
+}

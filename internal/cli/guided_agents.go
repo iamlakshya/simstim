@@ -11,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/keyread"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
@@ -210,25 +211,22 @@ func (g *guide) done(h client.Host, f *onboard.Flow) {
 	fmt.Fprintf(g.out, "\nStart your first session:\n\n    %s\n\nOr run `%s` to open the launcher.\n", f.FirstSession(), brand.Name)
 }
 
-// runSession starts an install or a login in a session on h. On a terminal
-// it attaches; without one, it waits for the session to end. It returns the
-// session's ID, and whether the session ended.
+// runSession starts an install or a login in a session on h through
+// engine.StartUnwalledSession. On a terminal it attaches; without one, it
+// waits for the session to end. It returns the session's ID, and whether the
+// session ended.
 func (g *guide) runSession(h client.Host, a onboard.Action) (string, bool, error) {
-	cctx, cancel := context.WithTimeout(g.ctx, 90*time.Second)
-	conn, err := client.Dial(cctx, h, true)
-	if err != nil {
-		cancel()
-		return "", false, err
-	}
-	cols, rows := ioFrom(g.ctx).Size()
-	args := client.TerminalArgs(a.Args, cols, rows)
-	applyNoneDowngrade(cctx, conn, h, &args)
-	s, err := conn.NewSession(cctx, args)
-	conn.Close()
-	cancel()
+	res, err := appFromContext(g.ctx).engine.StartUnwalledSession(g.ctx, engine.UnwalledSessionRequest{
+		Host:            h,
+		DialInteractive: true,
+		Args:            a.Args,
+		Terminal:        terminalInfoCtx(g.ctx),
+		Timeout:         90 * time.Second,
+	}, nil)
 	if err != nil {
 		return "", false, err
 	}
+	s := res.Session
 	var ended, stuck bool
 	if g.tty {
 		ended, stuck, err = attachSession(g.ctx, h, s.ID, s.Name)

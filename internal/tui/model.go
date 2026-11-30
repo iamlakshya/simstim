@@ -49,6 +49,7 @@ type Options struct {
 type Model struct {
 	ctx         context.Context
 	be          Backend
+	eng         *engine.Engine
 	settings    client.Settings
 	settingsSeq uint64
 	configWarn  string
@@ -168,6 +169,10 @@ func New(ctx context.Context, be Backend, o Options) *Model {
 	}
 	if m.now == nil {
 		m.now = time.Now
+	}
+	m.eng = o.Engine
+	if m.eng == nil {
+		m.eng = engine.New(engine.Deps{Clock: m.now})
 	}
 	m.epoch, m.revealAt = m.now(), m.now()
 	m.settings, m.configWarn = readBackendSettings(be)

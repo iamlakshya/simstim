@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
@@ -231,37 +232,19 @@ func withHostWord(cmd *cobra.Command, agent, host string) string {
 // installer session detached, printing schema.AgentInstallResult without
 // attaching or writing non-JSON text to stderr.
 func installAgentJSON(cmd *cobra.Command, h client.Host, a agents.Agent, reinstall bool) error {
-	cctx, cancel := context.WithTimeout(cmd.Context(), 90*time.Second)
-	defer cancel()
-	conn, err := client.Dial(cctx, h, false)
+	res, err := appFrom(cmd).engine.StartAgentInstall(cmd.Context(), engine.AgentInstallRequest{
+		Host:      h,
+		Agent:     a,
+		Reinstall: reinstall,
+		Terminal:  terminalInfo(cmd),
+	}, nil)
 	if err != nil {
 		return err
 	}
-	checks, err := conn.AgentChecks(cctx)
-	if err != nil {
-		conn.Close()
-		return err
+	if res.AlreadyInstalled {
+		return printJSONCmd(cmd, mapAgentInstallInstalled(h.Name, a, res.Check))
 	}
-	if c, ok := findCheck(checks, a.Kind); ok && c.Installed && !reinstall {
-		conn.Close()
-		return printJSONCmd(cmd, mapAgentInstallInstalled(h.Name, a, c))
-	}
-	cols, rows := ioOf(cmd).Size()
-	args := client.TerminalArgs(onboard.InstallArgs(a), cols, rows)
-	applyNoneDowngrade(cctx, conn, h, &args)
-	s, err := conn.NewSession(cctx, args)
-	conn.Close()
-	if err != nil {
-		return err
-	}
-	if !api.ValidSessionID(s.ID) {
-		return &client.UserError{
-			Msg:  fmt.Sprintf("%s answered with a session ID that is not one: %+q", h.Name, client.CleanLine(s.ID)),
-			Hint: brand.Name + " host add " + shellWord(h.Name) + " (reinstalls the helper)",
-			Code: "protocol",
-		}
-	}
-	return printJSONCmd(cmd, mapAgentInstallStarted(h.Name, a, *s, reinstall))
+	return printJSONCmd(cmd, mapAgentInstallStarted(h.Name, a, *res.Session, reinstall))
 }
 
 // installAgent runs an agent's installer in a session on h. With attachOK,
@@ -269,35 +252,32 @@ func installAgentJSON(cmd *cobra.Command, h client.Host, a agents.Agent, reinsta
 // Otherwise it starts the session, and says how to attach to it.
 func installAgent(ctx context.Context, h client.Host, a agents.Agent, reinstall, attachOK bool) error {
 	ios := ioFrom(ctx)
-	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	conn, err := client.Dial(cctx, h, attachOK)
+	obs := engine.FuncObserver{
+		OnStep: func(s engine.Step) {
+			if s.ID == "agent.install.starting" {
+				fmt.Fprintf(ios.ErrOut, "Installing %s on %s with its vendor's installer:\n\n    %s\n\n", a.Title, h.Name, a.Setup.Install)
+				fmt.Fprintf(ios.ErrOut, "It comes from %s.\nIt runs in a session, so you see its output and can answer its questions.\n\n", a.Setup.Source)
+			}
+		},
+	}
+	res, err := appFromContext(ctx).engine.StartAgentInstall(ctx, engine.AgentInstallRequest{
+		Host:            h,
+		DialInteractive: attachOK,
+		Agent:           a,
+		Reinstall:       reinstall,
+		Terminal:        terminalInfoCtx(ctx),
+	}, obs)
 	if err != nil {
 		return err
 	}
-	checks, err := conn.AgentChecks(cctx)
-	if err != nil {
-		conn.Close()
-		return err
-	}
-	if c, ok := findCheck(checks, a.Kind); ok && c.Installed && !reinstall {
-		conn.Close()
-		c = cleanCheck(a, c)
+	if res.AlreadyInstalled {
+		c := cleanCheck(a, res.Check)
 		fmt.Fprintf(ios.ErrOut, "%s is already installed on %s, at %s.\n", a.Title, h.Name, c.Path)
 		printAgentChecks(ios.ErrOut, h.Name, []api.AgentCheck{c})
 		fmt.Fprintf(ios.ErrOut, "\nTo run its installer again, for example to update it, add --reinstall.\n")
 		return nil
 	}
-	fmt.Fprintf(ios.ErrOut, "Installing %s on %s with its vendor's installer:\n\n    %s\n\n", a.Title, h.Name, a.Setup.Install)
-	fmt.Fprintf(ios.ErrOut, "It comes from %s.\nIt runs in a session, so you see its output and can answer its questions.\n\n", a.Setup.Source)
-	cols, rows := ios.Size()
-	args := client.TerminalArgs(onboard.InstallArgs(a), cols, rows)
-	applyNoneDowngrade(cctx, conn, h, &args)
-	s, err := conn.NewSession(cctx, args)
-	conn.Close()
-	if err != nil {
-		return err
-	}
+	s := res.Session
 	if !attachOK {
 		target := client.CommandTarget(h.Name, s.ID)
 		fmt.Fprintf(ios.ErrOut, "Started %s. Attach to answer its questions: %s attach %s\n", target, brand.Name, target)

@@ -2,16 +2,14 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // op runs one request on h's connection and reports with a toast.
@@ -93,47 +91,9 @@ func (m *Model) openSelectedHost() tea.Cmd {
 	return nil
 }
 
-// resolveStartWall resolves the target wall level for r, memoizing any
-// unpinned host probe so a wall_floor downgrade sheet never probes twice.
-func resolveStartWall(ctx context.Context, c Conn, host client.Host, s client.Settings, r *startReq) (wallNotice, unpinnedHost string, prompt *downgradeInfo, err error) {
-	var probed bool
-	var probedLvl wall.Level
-	var probedErr error
-	probe := func() (wall.Level, error) {
-		if !probed {
-			probedLvl, probedErr = probeConnWall(ctx, c)
-			probed = true
-		}
-		return probedLvl, probedErr
-	}
-	plan, werr := client.ResolveWall(host, s, r.args.Wall, r.args.Downgrade, probe)
-	if werr != nil {
-		var ue *client.UserError
-		if errors.As(werr, &ue) && ue.Code == "wall_floor" {
-			if dp, derr := client.ResolveWall(host, s, r.args.Wall, true, probe); derr == nil {
-				return "", "", &downgradeInfo{
-					host:   host.Name,
-					floor:  dp.Floor,
-					from:   dp.DowngradedFrom,
-					want:   dp.Level,
-					shared: client.IsSharedHost(host),
-				}, nil
-			}
-		}
-		return "", "", nil, werr
-	}
-	r.args.Wall = plan.Level
-	r.args.Downgrade = plan.Downgraded
-	r.args.WallFloor = plan.Floor
-	r.args.DowngradedFrom = plan.DowngradedFrom
-	r.wallResolved = true
-	if plan.UnpinnedNotice != "" {
-		return plan.UnpinnedNotice, host.Name, nil, nil
-	}
-	return plan.RaisedNotice, "", nil, nil
-}
-
-// startSession sends "new" to the host h, for the start r.
+// startSession sends "new" to the host h, for the start r, through the shared
+// engine.StartSession pipeline in non-blocking ReturnQuestions mode
+// (decision 0066).
 func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 	r.host = h.name()
 	// A name that looks like an ID fails before any secret is fetched.
@@ -145,55 +105,83 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 		return func() tea.Msg { return startedMsg{startReq: r, err: err} }
 	}
 	s, warnCmd := m.refreshSettings()
-	r.args = client.SessionArgs(r.args, m.width, m.height, s)
-	c, be, host := h.conn, m.be, h.host
+	c, be, host, eng, term := h.conn, m.be, h.host, m.eng, m.terminalInfo()
 	return tea.Batch(warnCmd, m.bgCmd(func(ctx context.Context) tea.Msg {
-		cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		defer cancel()
 		var wallNotice, unpinnedHost string
-		if !r.wallResolved {
-			var prompt *downgradeInfo
-			var werr error
-			wallNotice, unpinnedHost, prompt, werr = resolveStartWall(cctx, c, host, s, &r)
-			if prompt != nil {
-				return startedMsg{startReq: r, downgradePrompt: prompt}
+		obs := engine.FuncObserver{
+			OnStep: func(st engine.Step) {
+				switch st.ID {
+				case "session.wall_unpinned":
+					wallNotice, unpinnedHost = st.Message, host.Name
+				case "session.wall_raised":
+					if wallNotice == "" {
+						wallNotice = st.Message
+					}
+				}
+			},
+		}
+		baseArgs := r.args
+		sCopy := s
+		res, err := eng.StartSession(ctx, engine.StartSessionRequest{
+			Host:               host,
+			Conn:               tuiConnAdapter{c: c},
+			Settings:           &sCopy,
+			BaseArgs:           &baseArgs,
+			WallResolved:       r.wallResolved,
+			SetupAnswers:       r.answers,
+			SetupAnswered:      r.answered,
+			GrantAnswers:       r.grantAnswers,
+			GrantAnswered:      r.grantAnswered,
+			SkipPolicyLayers:   true,
+			SkipResources:      true,
+			SkipRuntimeUpgrade: true,
+			SkipRemember:       true,
+			ReturnQuestions:    true,
+			Terminal:           term,
+			ProbeWall: func(pctx context.Context) (string, error) {
+				lvl, perr := probeConnWall(pctx, c)
+				return lvl.String(), perr
+			},
+			FetchSecrets:     be.Secrets,
+			LoadSetupAnswers: be.SetupAnswers,
+			LoadGrantAnswers: be.GrantAnswers,
+		}, obs)
+		if res != nil {
+			r.args = res.ResolvedArgs
+			r.answered, r.answers = res.SetupAnswered, res.SetupAnswers
+			r.grantAnswered, r.grantAnswers = res.GrantAnswered, res.GrantAnswers
+			if res.DowngradePrompt != nil {
+				dp := res.DowngradePrompt
+				return startedMsg{
+					startReq: r,
+					downgradePrompt: &downgradeInfo{
+						host:   dp.Host,
+						floor:  dp.Floor,
+						from:   dp.From,
+						want:   dp.Want,
+						shared: dp.Shared,
+					},
+				}
 			}
-			if werr != nil {
-				return startedMsg{startReq: r, err: werr}
+			if !r.wallResolved && res.WallPlan.Level != "" {
+				r.wallResolved = true
+			}
+			return startedMsg{
+				startReq:     r,
+				s:            res.Session,
+				err:          err,
+				warn:         res.SetupWarning,
+				grantWarn:    res.GrantWarning,
+				wallNotice:   wallNotice,
+				unpinnedHost: unpinnedHost,
 			}
 		}
-		warn, grantWarn := applyStartTrust(be, &r)
-		// One fetch of the secrets for each start. A question about the
-		// start keeps them for the start after the answer.
-		if r.args.Secrets == nil {
-			if names := client.SecretNames(host, nil); len(names) > 0 {
-				if err := client.CheckPlainSecretsNotSSHKeys(s, names); err != nil {
-					return startedMsg{startReq: r, err: err, warn: warn, grantWarn: grantWarn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
-				}
-				if err := client.CheckSecretGrant(s, host, names); err != nil {
-					return startedMsg{startReq: r, err: err, warn: warn, grantWarn: grantWarn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
-				}
-			}
-			secrets, err := be.Secrets(cctx, host)
-			if err != nil {
-				return startedMsg{startReq: r, err: err, warn: warn, grantWarn: grantWarn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
-			}
-			r.args.Secrets = secrets
-		}
-		// Walled starts may download and verify a pinned agent release on first
-		// use (decision 0061), so give NewSession a 5-minute budget matching CLI.
-		startCtx, startCancel := context.WithTimeout(ctx, newSessionTimeout(r.args.Wall))
-		defer startCancel()
-		sess, err := c.NewSession(startCtx, r.args)
-		return startedMsg{startReq: r, s: sess, err: err, warn: warn, grantWarn: grantWarn, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
+		return startedMsg{startReq: r, err: err, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
 	}))
 }
 
 func newSessionTimeout(wallLevel string) time.Duration {
-	if wallLevel != "" && wallLevel != "none" && wallLevel != "plain" {
-		return 5 * time.Minute
-	}
-	return 60 * time.Second
+	return engine.SessionStartTimeout(wallLevel)
 }
 
 // onStarted shows how a start went, and a warning about the user's answers
@@ -321,41 +309,24 @@ func (m *Model) openSandboxShell() tea.Cmd {
 	}
 	settings, warnCmd := m.refreshSettings()
 	target := *s
-	c, host, hostName, cols, rows := h.conn, h.host, h.name(), m.width, m.height
+	c, host, hostName, eng, term := h.conn, h.host, h.name(), m.eng, m.terminalInfo()
 	return tea.Batch(warnCmd, m.bgCmd(func(ctx context.Context) tea.Msg {
 		cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		opts := client.ShellOptions{Cols: cols, Rows: rows, Settings: settings}
-		if cc, ok := c.(*client.Conn); ok {
-			sess, created, err := client.OpenShellSession(cctx, cc, target, opts)
-			return shellOpenedMsg{h: h, hostName: hostName, conn: c, s: sess, created: created, err: err}
+		sCopy := settings
+		res, err := eng.OpenShellSession(cctx, engine.OpenShellRequest{
+			Host:         host,
+			Conn:         tuiConnAdapter{c: c},
+			Target:       target,
+			Settings:     &sCopy,
+			Terminal:     term,
+			SkipRemember: true,
+		}, nil)
+		if err != nil {
+			return shellOpenedMsg{h: h, hostName: hostName, conn: c, err: err}
 		}
-		sess, created, err := openShellOnConn(cctx, c, host, target, opts)
-		return shellOpenedMsg{h: h, hostName: hostName, conn: c, s: sess, created: created, err: err}
+		return shellOpenedMsg{h: h, hostName: hostName, conn: c, s: res.Session, created: res.Created}
 	}))
-}
-
-func openShellOnConn(ctx context.Context, c Conn, host client.Host, target client.Session, opts client.ShellOptions) (*client.Session, bool, error) {
-	if !api.IsWalled(target.Wall) {
-		args := client.UnwalledShellArgs(host, target, opts)
-		s, err := c.NewSession(ctx, args)
-		return s, err == nil, err
-	}
-	list, err := c.Sessions(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	if existing, ok := client.FindShellSession(list, target); ok {
-		return &existing, false, nil
-	}
-	args := client.SessionArgs(client.NewArgs{
-		In:    target.ID,
-		Agent: "shell",
-		Name:  opts.Name,
-		Shell: opts.Settings.Sandbox.Shell,
-	}, opts.Cols, opts.Rows, opts.Settings)
-	s, err := c.NewSession(ctx, args)
-	return s, err == nil, err
 }
 
 func (m *Model) onShellOpened(msg shellOpenedMsg) tea.Cmd {

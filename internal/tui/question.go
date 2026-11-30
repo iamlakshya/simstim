@@ -41,22 +41,6 @@ type startReq struct {
 	line          *promptState // the quick-start line that started it, or nil
 }
 
-// applyStartTrust loads remembered setup-script and repository-grant answers
-// for r.host once before starting a session.
-func applyStartTrust(be Backend, r *startReq) (setupWarn, grantWarn *client.UserError) {
-	if r.args.Setup == "" && !r.answered {
-		answers := be.SetupAnswers(r.host)
-		answers.Apply(&r.args)
-		r.answered, r.answers, setupWarn = true, answers, answers.Warning
-	}
-	if !r.grantAnswered {
-		ganswers := be.GrantAnswers(r.host)
-		ganswers.Apply(&r.args)
-		r.grantAnswered, r.grantAnswers, grantWarn = true, ganswers, ganswers.Warning
-	}
-	return setupWarn, grantWarn
-}
-
 // waiting returns the form or the quick-start line that started r, while it
 // still waits for r. Both are nil after the user cancels the start with esc.
 func (m *Model) waiting(r startReq) (*newSession, *promptState) {
