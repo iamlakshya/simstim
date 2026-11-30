@@ -64,6 +64,36 @@ func (e *Error) ErrorCode() string { return e.Code }
 // Unwrap returns the underlying error, if any.
 func (e *Error) Unwrap() error { return e.Err }
 
+// As lets callers inspecting *client.UserError match an *Error (or any
+// underlying *client.UserError wrapped in Err) without losing *Error identity.
+func (e *Error) As(target any) bool {
+	t, ok := target.(**client.UserError)
+	if !ok {
+		return false
+	}
+	if e.Err != nil {
+		var ue *client.UserError
+		if errors.As(e.Err, &ue) {
+			*t = ue
+			return true
+		}
+	}
+	*t = e.ToUserError()
+	return true
+}
+
+// IsCancelled reports whether err represents a user or signal cancellation.
+func IsCancelled(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	var ee *Error
+	return errors.As(err, &ee) && ee.Kind == client.KindCancelled
+}
+
 // ExitCode maps Kind to the CLI exit code of docs/contributing/cli-spec.md 5.1.
 func ExitCode(k client.Kind) int {
 	switch k {
@@ -163,8 +193,11 @@ func NewNeedsAnswer(q Question) *NeedsAnswer {
 	var args []string
 	if q.Prompt.Flag != "" {
 		args = append(args, q.Prompt.Flag)
-		if q.Prompt.AnswerKind == AnswerString && q.Target != "" {
+		switch {
+		case q.Prompt.AnswerKind == AnswerString && q.Target != "":
 			args = append(args, q.Target)
+		case q.Prompt.AnswerKind == AnswerChoice && len(q.Choices) > 0:
+			args = append(args, q.Choices[0])
 		}
 	}
 	return &NeedsAnswer{
