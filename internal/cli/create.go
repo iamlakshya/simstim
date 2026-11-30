@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"time"
 
@@ -109,7 +108,7 @@ func hostCreateCmd() *cobra.Command {
 			}
 			req.AutostartExplicit = cmd.Flags().Changed("autostart")
 			req.Interactive = inputOn(cmd)
-			req.Out = os.Stderr
+			req.Out = ioOf(cmd).ErrOut
 			if asJSON {
 				req.Out = io.Discard
 			}
@@ -148,7 +147,7 @@ func createHostWithOptions(ctx context.Context, cmd *cobra.Command, p provider.P
 		return err
 	}
 	defer unlock()
-	w := io.Writer(os.Stderr)
+	w := ioFrom(ctx).ErrOut
 	if asJSON {
 		w = io.Discard
 	}
@@ -177,7 +176,7 @@ func createHostWithOptions(ctx context.Context, cmd *cobra.Command, p provider.P
 	}
 	idleOut := applyCreatedIdle(ctx, cmd, w, addOut.host, asJSON)
 	if asJSON {
-		return printJSON(mapHostCreateResult(addOut, idleOut, time.Since(start)))
+		return printJSONCmd(cmd, mapHostCreateResult(addOut, idleOut, time.Since(start)))
 	}
 	fmt.Fprintf(w, "Created %s in %s.\n", h.Name, time.Since(start).Round(time.Second))
 	return nil
@@ -199,6 +198,7 @@ func applyIdleWithOut(ctx context.Context, w io.Writer, h client.Host) (string, 
 // machineAction runs host start, stop or status for a host that a provider
 // made.
 func machineAction(ctx context.Context, h client.Host, action string) error {
+	ios := ioFrom(ctx)
 	lc, err := client.OpenMachineContext(ctx, h)
 	if err != nil {
 		return err
@@ -208,20 +208,20 @@ func machineAction(ctx context.Context, h client.Host, action string) error {
 		if _, err := client.HostTransport(ctx, h, true); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "%s is running.\n", h.Name)
+		fmt.Fprintf(ios.ErrOut, "%s is running.\n", h.Name)
 	case "stop":
 		if err := lc.Stop(ctx); err != nil {
 			return err
 		}
 		(&client.SSH{Host: h}).ExitMaster(ctx)
-		fmt.Fprintf(os.Stderr, "%s is stopped. Attaching to one of its sessions starts it again.\n", h.Name)
+		fmt.Fprintf(ios.ErrOut, "%s is stopped. Attaching to one of its sessions starts it again.\n", h.Name)
 	default:
 		st, err := lc.Status(ctx)
 		if err != nil {
 			return err
 		}
 		b, _ := json.Marshal(map[string]string{"state": st, "provider": h.Machine.Provider, "id": h.Machine.ID})
-		fmt.Println(string(b))
+		fmt.Fprintln(ios.Out, string(b))
 	}
 	return nil
 }

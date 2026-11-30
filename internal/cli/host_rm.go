@@ -41,7 +41,7 @@ func hostRmCmd() *cobra.Command {
 				return err
 			}
 			if opts.asJSON {
-				return printJSON(*opts.result)
+				return printJSONCmd(cmd, *opts.result)
 			}
 			return nil
 		},

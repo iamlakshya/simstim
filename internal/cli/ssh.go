@@ -68,7 +68,7 @@ func runSSHConfig(cmd *cobra.Command, remove, yes, asJSON bool) error {
 	}
 	if asJSON {
 		_, _, _, userCfg := sshserve.ConfigPaths(home)
-		return printJSON(mapSSHConfigWritten(cfgPath, khPath, userCfg, sshserve.IncludeLine(), added, present))
+		return printJSONCmd(cmd, mapSSHConfigWritten(cfgPath, khPath, userCfg, sshserve.IncludeLine(), added, present))
 	}
 	return nil
 }
@@ -80,7 +80,7 @@ func removeSSHConfig(cmd *cobra.Command, home string, asJSON bool) error {
 	}
 	if asJSON {
 		_, cfgPath, khPath, userCfg := sshserve.ConfigPaths(home)
-		return printJSON(mapSSHConfigRemoved(cfgPath, khPath, userCfg, sshserve.IncludeLine(), remInc, remDir))
+		return printJSONCmd(cmd, mapSSHConfigRemoved(cfgPath, khPath, userCfg, sshserve.IncludeLine(), remInc, remDir))
 	}
 	if !remInc && !remDir {
 		say(cmd, "Nothing to remove.\n")
@@ -195,7 +195,8 @@ func sshProxyCmd() *cobra.Command {
 				Transport: tr,
 				Walled:    api.IsWalled(s.Wall),
 			}
-			return sshserve.ServeStdio(cmd.Context(), os.Stdin, os.Stdout, key, backend)
+			ios := ioOf(cmd)
+			return sshserve.ServeStdio(cmd.Context(), ios.In, ios.Out, key, backend)
 		},
 	}
 }

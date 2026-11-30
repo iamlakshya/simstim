@@ -188,7 +188,7 @@ func startAgentFolderSessionOpts(cmd *cobra.Command, h client.Host, settings cli
 	defer conn.Close()
 
 	printWallNotices(cmd, res.wallPlan)
-	cols, rows := termSize()
+	cols, rows := ioOf(cmd).Size()
 	cwd, name := "~", defaultCountBase(laptopDir, a.Kind)
 	if plan != nil && plan.Cwd != "" {
 		cwd = plan.Cwd
@@ -309,7 +309,7 @@ func warnSyncStartFailed(cmd *cobra.Command, err error) {
 	if try == "" {
 		try = "Run without --sync to pull changes on detach instead."
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s. Attaching without live sync.\nTry: %s\n", msg, try)
+	errPrintf(cmd, "Warning: %s. Attaching without live sync.\nTry: %s\n", msg, try)
 }
 
 func endedExitCode(e *proto.Ended) int {

@@ -40,7 +40,7 @@ func stopCmd() *cobra.Command {
 						}
 						obj.Sessions = list
 					}
-					return printJSON(obj)
+					return printJSONCmd(cmd, obj)
 				}
 				d := client.CleanSession(res.Session)
 				if res.AlreadyStopped {

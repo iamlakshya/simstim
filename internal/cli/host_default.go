@@ -47,7 +47,7 @@ func runHostDefault(cmd *cobra.Command, args []string, clearDefault, asJSON bool
 		return clearHostDefault(cmd, asJSON)
 	}
 	if len(args) == 0 {
-		return showHostDefault(asJSON)
+		return showHostDefault(cmd, asJSON)
 	}
 	return setHostDefault(cmd, strings.TrimSpace(args[0]), asJSON)
 }
@@ -57,13 +57,13 @@ func clearHostDefault(cmd *cobra.Command, asJSON bool) error {
 		return err
 	}
 	if asJSON {
-		return printJSON(schema.HostDefaultResult{V: schema.Version})
+		return printJSONCmd(cmd, schema.HostDefaultResult{V: schema.Version})
 	}
 	say(cmd, "Cleared the default host.\n")
 	return nil
 }
 
-func showHostDefault(asJSON bool) error {
+func showHostDefault(cmd *cobra.Command, asJSON bool) error {
 	val, src, err := client.EffectiveDefaultHost()
 	if err != nil {
 		return err
@@ -77,15 +77,15 @@ func showHostDefault(asJSON bool) error {
 		if src == "env" {
 			out.Env = client.DefaultHostEnv()
 		}
-		return printJSON(out)
+		return printJSONCmd(cmd, out)
 	}
 	switch {
 	case val == "":
-		printf("No default host set.\n")
+		outPrintf(cmd, "No default host set.\n")
 	case src == "env":
-		printf("%s (from %s)\n", val, client.DefaultHostEnv())
+		outPrintf(cmd, "%s (from %s)\n", val, client.DefaultHostEnv())
 	default:
-		printf("%s\n", val)
+		outPrintf(cmd, "%s\n", val)
 	}
 	return nil
 }
@@ -98,7 +98,7 @@ func setHostDefault(cmd *cobra.Command, want string, asJSON bool) error {
 		return err
 	}
 	if asJSON {
-		return printJSON(schema.HostDefaultResult{
+		return printJSONCmd(cmd, schema.HostDefaultResult{
 			V:           schema.Version,
 			DefaultHost: want,
 			Source:      "config",

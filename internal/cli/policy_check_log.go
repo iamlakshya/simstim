@@ -112,9 +112,9 @@ func runPolicyCheckSession(cmd *cobra.Command, in, door, target, agent string, a
 
 func emitPolicyCheckDecision(cmd *cobra.Command, dec grant.Decision, asJSON bool) error {
 	if asJSON {
-		return printJSON(mapPolicyDecision(dec))
+		return printJSONCmd(cmd, mapPolicyDecision(dec))
 	}
-	printPolicyCheck(cmd.OutOrStdout(), dec)
+	printPolicyCheck(ioOf(cmd).Out, dec)
 	return nil
 }
 
@@ -289,7 +289,7 @@ func policyRmCmd() *cobra.Command {
 func runPolicyRmSession(cmd *cobra.Command, chosen resolvedLayer, target string, dryRun, asJSON bool) error {
 	if dryRun {
 		if asJSON {
-			return printJSON(schema.PolicyRemoveResult{V: schema.Version, DryRun: true, Target: target, Layer: chosen.label()})
+			return printJSONCmd(cmd, schema.PolicyRemoveResult{V: schema.Version, DryRun: true, Target: target, Layer: chosen.label()})
 		}
 		say(cmd, "Would remove %s from %s.\n", shown(target), shown(chosen.name))
 		return nil
@@ -301,7 +301,7 @@ func runPolicyRmSession(cmd *cobra.Command, chosen resolvedLayer, target string,
 			return err
 		}
 		if asJSON {
-			return printJSON(mapPolicySnapshot(snap))
+			return printJSONCmd(cmd, mapPolicySnapshot(snap))
 		}
 		say(cmd, "Removed %s from %s/%s.\n", shown(target), shown(h.Name), shown(nameOf(*s)))
 		return nil
@@ -322,14 +322,14 @@ func runPolicyRmHost(cmd *cobra.Command, chosen resolvedLayer, target string, dr
 	}
 	if dryRun {
 		if asJSON {
-			return printJSON(schema.PolicyRemoveResult{V: schema.Version, DryRun: true, Removed: removed, Layer: chosen.label()})
+			return printJSONCmd(cmd, schema.PolicyRemoveResult{V: schema.Version, DryRun: true, Removed: removed, Layer: chosen.label()})
 		}
 		say(cmd, "Would remove %s from %s (hosts.toml). No files written.\n", shown(removed), shown(chosen.label()))
 		return nil
 	}
 	pushRes := pushPolicyAfterFileEdit(cmd.Context(), client.PolicyScope{Kind: "host", Name: chosen.name})
 	if asJSON {
-		return printJSON(schema.PolicyRemoveResult{
+		return printJSONCmd(cmd, schema.PolicyRemoveResult{
 			V:         schema.Version,
 			Removed:   removed,
 			Layer:     chosen.label(),
@@ -346,7 +346,7 @@ func runPolicyRmHost(cmd *cobra.Command, chosen resolvedLayer, target string, dr
 func runPolicyRmConfig(cmd *cobra.Command, chosen resolvedLayer, target string, dryRun, asJSON bool) error {
 	if dryRun {
 		if asJSON {
-			return printJSON(schema.PolicyRemoveResult{V: schema.Version, DryRun: true, Target: target, Layer: chosen.label()})
+			return printJSONCmd(cmd, schema.PolicyRemoveResult{V: schema.Version, DryRun: true, Target: target, Layer: chosen.label()})
 		}
 		say(cmd, "Would remove %s from %s (config.toml). No files written.\n", shown(target), shown(chosen.label()))
 		return nil
@@ -362,7 +362,7 @@ func runPolicyRmConfig(cmd *cobra.Command, chosen resolvedLayer, target string, 
 	}
 	pushRes := pushPolicyAfterFileEdit(cmd.Context(), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
 	if asJSON {
-		return printJSON(schema.PolicyRemoveResult{
+		return printJSONCmd(cmd, schema.PolicyRemoveResult{
 			V:         schema.Version,
 			Removed:   removed,
 			Layer:     chosen.label(),
@@ -404,7 +404,7 @@ func policyRefuseCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(mapPolicySnapshot(snap))
+					return printJSONCmd(cmd, mapPolicySnapshot(snap))
 				}
 				say(cmd, "Refused %s in %s/%s.\n", shown(args[0]), shown(h.Name), shown(nameOf(*s)))
 				return nil

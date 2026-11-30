@@ -124,7 +124,7 @@ func runSend(cmd *cobra.Command, args []string, noEnter bool, rawWait string, ti
 				return err
 			}
 			if asJSON {
-				return printJSON(sessionObject(h.Name, *s))
+				return printJSONCmd(cmd, sessionObject(h.Name, *s))
 			}
 			say(cmd, "Sent to %s on %s.\n", shown(nameOf(*s)), shown(h.Name))
 			return nil
@@ -163,11 +163,11 @@ func validateWaitTimeout(d time.Duration) error {
 	return nil
 }
 
-func printWaitResult(_ *cobra.Command, hostName string, s client.Session, asJSON bool) error {
+func printWaitResult(cmd *cobra.Command, hostName string, s client.Session, asJSON bool) error {
 	if asJSON {
-		return printJSON(sessionObject(hostName, s))
+		return printJSONCmd(cmd, sessionObject(hostName, s))
 	}
-	printf("%s\n", formatWaitReached(hostName, s))
+	outPrintf(cmd, "%s\n", formatWaitReached(hostName, s))
 	return nil
 }
 

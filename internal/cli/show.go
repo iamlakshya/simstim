@@ -40,7 +40,7 @@ func showCmd() *cobra.Command {
 			// Describing a session is no reason to start a machine.
 			err = a.open(client.WithoutWake(cmd.Context()), cmd, func(ctx context.Context, f found) error {
 				if screen {
-					return showScreen(ctx, f, asJSON)
+					return showScreen(cmd, ctx, f, asJSON)
 				}
 				snap := fetchShowPolicySnapshot(ctx, f)
 				changedLayers := showChangedPolicyLayers(f.host, *f.s, snap)
@@ -50,9 +50,9 @@ func showCmd() *cobra.Command {
 						mapped := mapPolicySnapshot(*snap)
 						obj.Policy = &mapped
 					}
-					return printJSON(obj)
+					return printJSONCmd(cmd, obj)
 				}
-				printf("%s", describeSessionFull(f.host.Name, *f.s, snap, changedLayers))
+				outPrintf(cmd, "%s", describeSessionFull(f.host.Name, *f.s, snap, changedLayers))
 				return nil
 			})
 			return stoppedHost(cmd.Context(), a.host, err)
@@ -93,7 +93,7 @@ func showChangedPolicyLayers(host client.Host, s client.Session, snap *api.Polic
 
 // showScreen reads the session's last screen through the peek op and prints it
 // as plain text, or adds it to the session's JSON object (cli-spec 9.6).
-func showScreen(ctx context.Context, f found, asJSON bool) error {
+func showScreen(cmd *cobra.Command, ctx context.Context, f found, asJSON bool) error {
 	if !f.conn.HasFeature("peek") {
 		return &client.UserError{
 			Msg:  "the helper on " + f.host.Name + " is too old to read a session's screen",
@@ -111,10 +111,10 @@ func showScreen(ctx context.Context, f found, asJSON bool) error {
 	if asJSON {
 		obj := sessionObject(f.host.Name, *f.s)
 		obj.Screen = lines
-		return printJSON(obj)
+		return printJSONCmd(cmd, obj)
 	}
 	for _, line := range lines {
-		printf("%s\n", line)
+		outPrintf(cmd, "%s\n", line)
 	}
 	return nil
 }

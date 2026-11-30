@@ -153,11 +153,12 @@ func prepareNewP114(cmd *cobra.Command, h client.Host, settings client.Settings,
 		if cmd.Flags().Changed("dir") {
 			explicitDir = dir
 		}
+		errOut := ioOf(cmd).ErrOut
 		seeds, err := client.PrepareSeeds(cmd.Context(), opts.seedDirs, explicitDir, opts.seedDirty, sizes.SeedMax, func(ev client.SeedProgress) {
 			if ev.Kind == client.SeedProgressUntracked && len(ev.Files) > 0 {
-				fmt.Fprintf(os.Stderr, "Sending %d untracked file(s) from %s:\n", len(ev.Files), ev.Repo)
+				fmt.Fprintf(errOut, "Sending %d untracked file(s) from %s:\n", len(ev.Files), ev.Repo)
 				for _, rel := range ev.Files {
-					fmt.Fprintf(os.Stderr, "  + %s\n", client.CleanLine(rel))
+					fmt.Fprintf(errOut, "  + %s\n", client.CleanLine(rel))
 				}
 			}
 		})
@@ -409,7 +410,7 @@ func resendPendingCopies(ctx context.Context, conn *client.Conn, h client.Host, 
 		return err
 	}
 	if len(items) == 0 {
-		fmt.Fprintf(os.Stderr, "Warning: %s on %s has pending laptop files from another machine; they were not re-sent.\n",
+		fmt.Fprintf(ioFrom(ctx).ErrOut, "Warning: %s on %s has pending laptop files from another machine; they were not re-sent.\n",
 			client.CleanLine(s.Name), client.CleanLine(h.Name))
 		return nil
 	}

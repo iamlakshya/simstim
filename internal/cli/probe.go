@@ -53,23 +53,28 @@ type terminalProbeReport struct {
 // terminalProbe asks the terminal what it supports. A signal ends its wait
 // for the answers.
 func terminalProbe(ctx context.Context) error {
-	return runTerminalProbe(ctx, false)
+	return runTerminalProbe(ctx, ioFrom(ctx), false)
 }
 
-func runTerminalProbe(ctx context.Context, asJSON bool) error {
-	fd := int(os.Stdin.Fd())
-	var ctrlW io.Writer = os.Stdout
+func runTerminalProbe(ctx context.Context, ios *IOStreams, asJSON bool) error {
+	ios = ios.normalized()
+	inFile := ios.InFile()
+	if inFile == nil {
+		return &client.UserError{Msg: "the terminal check needs a terminal", Hint: "Run it in your terminal.", Code: "no_terminal", Kind: client.KindUsage}
+	}
+	ctrlW := ios.Out
 	if asJSON {
-		w, closeCtrl, err := openTTYControl()
+		w, closeCtrl, err := openTTYControl(inFile)
 		if err != nil {
 			return &client.UserError{Msg: "the terminal check needs a terminal", Hint: "Run it in your terminal.", Code: "no_terminal", Kind: client.KindUsage}
 		}
 		defer closeCtrl()
 		ctrlW = w
-	} else if !term.IsTerminal(fd) || !term.IsTerminal(int(os.Stdout.Fd())) {
+	} else if !ios.IsTerminal() {
 		return &client.UserError{Msg: "the terminal check needs a terminal", Hint: "Run it in your terminal.", Code: "no_terminal", Kind: client.KindUsage}
 	}
-	if err := keyread.CheckStuck(os.Stdin); err != nil {
+	fd := int(inFile.Fd())
+	if err := keyread.CheckStuck(inFile); err != nil {
 		return terminalReadError(err)
 	}
 	original, err := term.GetState(fd)
@@ -78,7 +83,7 @@ func runTerminalProbe(ctx context.Context, asJSON bool) error {
 	}
 	restore := sync.OnceFunc(func() { _ = term.Restore(fd, original) })
 	defer restore()
-	in, done, err := inputOf(os.Stdin)
+	in, done, err := inputOf(inFile)
 	if err != nil {
 		return err
 	}
@@ -102,15 +107,15 @@ func runTerminalProbe(ctx context.Context, asJSON bool) error {
 
 	rep := parseTerminalProbeReply(reply)
 	if asJSON {
-		return printJSON(mapDoctorTerminalResult(rep))
+		return writeJSON(ios.Out, mapDoctorTerminalResult(rep))
 	}
-	fmt.Printf("What this terminal supports. %s passes all of it through to agents unchanged.\n\n", brand.DisplayName)
+	fmt.Fprintf(ios.Out, "What this terminal supports. %s passes all of it through to agents unchanged.\n\n", brand.DisplayName)
 	for _, c := range rep.caps {
 		mark := "✓"
 		if !c.ok {
 			mark = "✕"
 		}
-		fmt.Printf("  %s %-26s %s\n", mark, c.name, c.detail)
+		fmt.Fprintf(ios.Out, "  %s %-26s %s\n", mark, c.name, c.detail)
 	}
 	return nil
 }

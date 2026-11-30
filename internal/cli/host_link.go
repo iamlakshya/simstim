@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -56,7 +57,7 @@ func hostTestCmd() *cobra.Command {
 				}
 			}
 			showSamples := cmd.Flags().Changed("samples") || samples > 1
-			return runHostTest(cmd.Context(), args[0], reconnect, samples, showSamples, speed, asJSON)
+			return runHostTest(cmd, args[0], reconnect, samples, showSamples, speed, asJSON)
 		},
 	}
 	addJSON(cmd, &asJSON)
@@ -66,7 +67,8 @@ func hostTestCmd() *cobra.Command {
 	return cmd
 }
 
-func runHostTest(ctx context.Context, hostArg string, reconnect bool, sampleCount int, showSamples, speed, asJSON bool) error {
+func runHostTest(cmd *cobra.Command, hostArg string, reconnect bool, sampleCount int, showSamples, speed, asJSON bool) error {
+	ctx := cmd.Context()
 	h, err := client.FindHost(hostArg)
 	if err != nil {
 		return err
@@ -143,9 +145,9 @@ func runHostTest(ctx context.Context, hostArg string, reconnect bool, sampleCoun
 	}
 
 	if asJSON {
-		return printJSON(mapHostTestResult(rep))
+		return printJSONCmd(cmd, mapHostTestResult(rep))
 	}
-	printHostTestReport(rep, connect)
+	printHostTestReport(ioOf(cmd).Out, rep, connect)
 	return nil
 }
 
@@ -167,10 +169,10 @@ func measureHostUpload(ctx context.Context, h client.Host) (client.LinkSpeed, er
 	return hostMeasureSpeedFunc(ctx, t, hostLinkSpeedBytes)
 }
 
-func printHostTestReport(rep client.LinkReport, connect time.Duration) {
-	printf("%s answers: connect %s, round trip %s\n", rep.Host, formatMS(connect.Round(time.Millisecond).Milliseconds()), formatMS(rep.RoundTripMS))
+func printHostTestReport(w io.Writer, rep client.LinkReport, connect time.Duration) {
+	fmt.Fprintf(w, "%s answers: connect %s, round trip %s\n", rep.Host, formatMS(connect.Round(time.Millisecond).Milliseconds()), formatMS(rep.RoundTripMS))
 	if rep.Path != nil && rep.Path.Summary != "" {
-		printf("Path: %s\n", rep.Path.Summary)
+		fmt.Fprintf(w, "Path: %s\n", rep.Path.Summary)
 	}
 	if rep.Samples != nil {
 		s := rep.Samples
@@ -178,21 +180,21 @@ func printHostTestReport(rep client.LinkReport, connect time.Duration) {
 		if s.Sent == 1 {
 			unit = "ping"
 		}
-		printf("Samples (%d %s): median %dms, p95 %dms, max %dms, loss %s\n",
+		fmt.Fprintf(w, "Samples (%d %s): median %dms, p95 %dms, max %dms, loss %s\n",
 			s.Sent, unit, s.MedianMS, s.P95MS, s.MaxMS, formatLossPercent(s.LossPct))
 	}
 	if rep.Upload != nil {
 		u := rep.Upload
-		printf("Upload: %.1f MiB in %s (%.1f Mbps, %.1f MiB/s)\n",
+		fmt.Fprintf(w, "Upload: %.1f MiB in %s (%.1f Mbps, %.1f MiB/s)\n",
 			float64(u.Bytes)/(1<<20),
 			formatMS(u.DurationMS),
 			u.Mbps, u.MiBPerSec)
 	}
 	if rep.Verdict.Try != "" {
 		try := strings.TrimSuffix(rep.Verdict.Try, ".")
-		printf("Verdict: %s. Try: %s.\n", rep.Verdict.Summary, try)
+		fmt.Fprintf(w, "Verdict: %s. Try: %s.\n", rep.Verdict.Summary, try)
 	} else {
-		printf("Verdict: %s.\n", rep.Verdict.Summary)
+		fmt.Fprintf(w, "Verdict: %s.\n", rep.Verdict.Summary)
 	}
 }
 

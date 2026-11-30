@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -97,7 +96,7 @@ func checkNewAttachMode(cmd *cobra.Command, o *newOpts, m *parsedNewMode) error 
 	if o.asJSON {
 		return needsDetach(cmd)
 	}
-	if isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+	if ioOf(cmd).IsTerminal() {
 		return nil
 	}
 	if len(m.userArgv) > 0 {
@@ -240,7 +239,7 @@ func dialAndPrepareNew(cmd *cobra.Command, settings, rawSettings client.Settings
 	if err := reconcileNewLayers(ctx, cmd, conn, &m.host, settings, o, &wallPlan, prep, layerPrep, &sshKeyNames, &values, &secretBinds); err != nil {
 		return fail(err)
 	}
-	cols, rows := termSize()
+	cols, rows := ioOf(cmd).Size()
 	a := client.TerminalArgs(client.NewArgs{
 		Agent: o.agent, Cwd: client.RemotePath(o.dir), MakeFolder: o.mkdir, Name: o.name,
 		Worktree: o.worktree, Base: o.base, Inline: o.inline,
@@ -338,7 +337,7 @@ func finishNewSingle(cmd *cobra.Command, h client.Host, s *client.Session, o new
 		return nil
 	}
 	if o.asJSON {
-		return printJSON(sessionObject(h.Name, *s))
+		return printJSONCmd(cmd, sessionObject(h.Name, *s))
 	}
 	say(cmd, "Started %s/%s (%s, %s).\n", shown(h.Name), shown(s.ID), shown(s.Name), shown(s.Agent))
 	return nil
@@ -395,7 +394,7 @@ func runNewCount(cmd *cobra.Command, conn *client.Conn, h client.Host, baseArgs 
 			}
 			out = append(out, sessionObject(h.Name, *r.session))
 		}
-		if err := printJSON(out); err != nil {
+		if err := printJSONCmd(cmd, out); err != nil {
 			return err
 		}
 		if firstErr != nil {
@@ -405,7 +404,7 @@ func runNewCount(cmd *cobra.Command, conn *client.Conn, h client.Host, baseArgs 
 	}
 	for _, r := range results {
 		if r.err != nil {
-			fmt.Fprintf(os.Stderr, "Failed %s on %s: %s.\n", shown(r.name), shown(h.Name), shown(describe(r.err, cmd).msg))
+			errPrintf(cmd, "Failed %s on %s: %s.\n", shown(r.name), shown(h.Name), shown(describe(r.err, cmd).msg))
 			continue
 		}
 		say(cmd, "Started %s/%s (%s, %s).\n", shown(h.Name), shown(r.session.ID), shown(r.session.Name), shown(r.session.Agent))
@@ -413,7 +412,7 @@ func runNewCount(cmd *cobra.Command, conn *client.Conn, h client.Host, baseArgs 
 	if firstErr != nil {
 		r := describe(firstErr, cmd)
 		if r.try != "" {
-			fmt.Fprintf(os.Stderr, "\nTry: %s\n", shown(r.try))
+			errPrintf(cmd, "\nTry: %s\n", shown(r.try))
 		}
 		return silentError{code: exitCode(r.kind)}
 	}
@@ -436,7 +435,8 @@ func runNewNonTTYExec(cmd *cobra.Command, conn *client.Conn, h client.Host, a cl
 	client.RememberSession(h.Name, *s)
 	conn.Close()
 
-	code, execErr := client.RunSessionExec(cmd.Context(), h, s, joinShellCommand(userArgv), cmd.InOrStdin(), os.Stdout, os.Stderr)
+	ios := ioOf(cmd)
+	code, execErr := client.RunSessionExec(cmd.Context(), h, s, joinShellCommand(userArgv), ios.In, ios.Out, ios.ErrOut)
 	if rm {
 		if ferr := finishThrowaway(cmd, h, s.ID); ferr != nil && execErr == nil {
 			execErr = ferr

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -37,7 +36,8 @@ func attachSession(ctx context.Context, h client.Host, id, name string) (ended, 
 }
 
 func attachResult(ctx context.Context, h client.Host, id, name string) (client.AttachResult, error) {
-	if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+	ios := ioFrom(ctx)
+	if !ios.IsTerminal() {
 		return client.AttachResult{}, &client.UserError{Msg: "attach needs a terminal", Hint: "Run it from a terminal, not a pipe.", Code: "no_terminal", Kind: client.KindUsage}
 	}
 	client.RememberLast(h.Name, id, name)
@@ -46,16 +46,17 @@ func attachResult(ctx context.Context, h client.Host, id, name string) (client.A
 	name = shown(name)
 	res, err := client.Attach(ctx, client.AttachOptions{
 		Host: h, Session: id, Settings: client.LoadSettings(), Interactive: true,
+		In: ios.InFile(), Out: ios.OutFile(), Err: ios.ErrOut,
 	})
 	if err != nil {
 		return res, err
 	}
 	if res.Ended != nil {
-		fmt.Fprint(os.Stderr, endMessage(name, h.Name, id, res.Ended))
+		fmt.Fprint(ios.ErrOut, endMessage(name, h.Name, id, res.Ended))
 	} else {
-		fmt.Fprintf(os.Stderr, "\r\nDetached. %s keeps running on %s.\n", name, shown(h.Name))
+		fmt.Fprintf(ios.ErrOut, "\r\nDetached. %s keeps running on %s.\n", name, shown(h.Name))
 		if line := nextWaitingDetachLine(ctx, h.Name, id); line != "" {
-			fmt.Fprintln(os.Stderr, line)
+			fmt.Fprintln(ios.ErrOut, line)
 		}
 	}
 	return res, nil
@@ -145,7 +146,7 @@ func resolveAttachAddress(cmd *cobra.Command, args []string, next bool) (address
 			Kind: client.KindUsage,
 		}
 	}
-	if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+	if !ioOf(cmd).IsTerminal() {
 		if next {
 			return address{}, &client.UserError{
 				Msg:  "attach needs a terminal",
@@ -289,8 +290,9 @@ func pickSession(cmd *cobra.Command, want string) (address, error) {
 		names[i] = h.Name
 	}
 	rows := tui.CachedSessions(names)
+	ios := ioOf(cmd)
 	picked, err := tui.Pick(cmd.Context(), tui.PickOptions{
-		Title: shortPath(cmd), Hosts: names, Rows: rows, Refresh: pickRefresh(hosts, rows), In: os.Stdin, Out: os.Stderr,
+		Title: shortPath(cmd), Hosts: names, Rows: rows, Refresh: pickRefresh(hosts, rows), In: ios.InFile(), Out: ios.ErrFile(),
 	})
 	switch {
 	case errors.Is(err, tui.ErrPickCancelled):

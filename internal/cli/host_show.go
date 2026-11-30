@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -36,7 +35,7 @@ func hostShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return renderHostShow(h, state, asJSON)
+			return renderHostShow(cmd, h, state, asJSON)
 		},
 	}
 	addJSON(cmd, &asJSON)
@@ -131,31 +130,32 @@ func fetchHostShowOnce(ctx, dctx context.Context, h client.Host) (hostShowState,
 	return st, nil
 }
 
-func renderHostShow(h client.Host, st hostShowState, asJSON bool) error {
+func renderHostShow(cmd *cobra.Command, h client.Host, st hostShowState, asJSON bool) error {
+	ios := ioOf(cmd)
 	if asJSON {
-		return showHostJSON(h, st.reachable, st.dialErr, st.info, st.sandbox, st.sandboxErr, st.sessionCount)
+		return showHostJSON(ios.Out, h, st.reachable, st.dialErr, st.info, st.sandbox, st.sandboxErr, st.sessionCount)
 	}
 	det := client.BuildHostDetails(h, st.info, st.sessionCount)
-	printHostDetails(os.Stdout, det)
+	printHostDetails(ios.Out, det)
 	if !st.reachable {
 		if outdated, ok := client.ParseHelperOutdated(st.dialErr); ok {
-			printf("  Helper      %s %s (this client needs %s)\n", brand.HostBinary, shown(outdated.Installed), shown(outdated.Wanted))
-			fmt.Fprintf(os.Stderr, "Try: %s host upgrade %s\n", brand.Name, client.ShellQuote(h.Name))
+			fmt.Fprintf(ios.Out, "  Helper      %s %s (this client needs %s)\n", brand.HostBinary, shown(outdated.Installed), shown(outdated.Wanted))
+			fmt.Fprintf(ios.ErrOut, "Try: %s host upgrade %s\n", brand.Name, client.ShellQuote(h.Name))
 			return nil
 		}
 		r := describe(st.dialErr, nil)
-		printf("\n%s did not answer: %s\n", h.Name, r.msg)
+		fmt.Fprintf(ios.Out, "\n%s did not answer: %s\n", h.Name, r.msg)
 		try := r.try
 		if try == "" || try == debugHint {
 			try = brand.Name + " host doctor " + client.ShellQuote(h.Name)
 		}
-		fmt.Fprintf(os.Stderr, "Try: %s\n", try)
+		fmt.Fprintf(ios.ErrOut, "Try: %s\n", try)
 		return nil
 	}
 	if st.info != nil {
-		printHostHealthSection(os.Stdout, os.Stderr, h.Name, st.info.Health)
+		printHostHealthSection(ios.Out, ios.ErrOut, h.Name, st.info.Health)
 	}
-	printHostSandboxSection(os.Stdout, os.Stderr, h, st.hasSandbox, st.sandbox, st.sandboxErr)
+	printHostSandboxSection(ios.Out, ios.ErrOut, h, st.hasSandbox, st.sandbox, st.sandboxErr)
 	return nil
 }
 
@@ -206,7 +206,7 @@ func printMissingHostPackages(rows, hints io.Writer, p api.CapProbe) {
 	fmt.Fprintf(hints, "  Try: sudo apt install %s\n", strings.Join(pkgs, " "))
 }
 
-func showHostJSON(h client.Host, reachable bool, dialErr error, info *client.HostInfo, sandbox *api.CapProbe, sandboxErr error, sessionCount int) error {
+func showHostJSON(w io.Writer, h client.Host, reachable bool, dialErr error, info *client.HostInfo, sandbox *api.CapProbe, sandboxErr error, sessionCount int) error {
 	base := mapHost(h)
 	obj := schema.HostShow{
 		V:          schema.Version,
@@ -250,7 +250,7 @@ func showHostJSON(h client.Host, reachable bool, dialErr error, info *client.Hos
 			obj.SandboxError = r.msg
 		}
 	}
-	return printJSON(obj)
+	return writeJSON(w, obj)
 }
 
 func printHostDetails(w io.Writer, d client.HostDetails) {

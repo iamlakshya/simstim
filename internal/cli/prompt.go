@@ -29,7 +29,7 @@ var noInputEnv = brand.Env("NO_INPUT")
 // inputOn reports whether cmd may ask: stdin, stdout and stderr are
 // terminals, and the user did not turn input off.
 func inputOn(cmd *cobra.Command) bool {
-	return !inputOff(cmd) && isTerminal(os.Stdin) && isTerminal(os.Stdout) && isTerminal(os.Stderr)
+	return !inputOff(cmd) && ioOf(cmd).AllTerminals()
 }
 
 // inputOff reports whether the user turned input off: with --no-input, with
@@ -49,7 +49,8 @@ func envTurnsInputOff(v string) bool { return v != "" && v != "0" && v != "false
 // stderr are terminals. stdout may go to a file. The command's stderr then
 // reaches the user's.
 func secretTerminal(cmd *cobra.Command) bool {
-	return !inputOff(cmd) && isTerminal(os.Stdin) && isTerminal(os.Stderr)
+	ios := ioOf(cmd)
+	return !inputOff(cmd) && ios.IsInTTY() && ios.IsErrTTY()
 }
 
 // boolFlag is the value of a bool flag of cmd, or false when cmd has none.
@@ -130,12 +131,13 @@ type prompter struct {
 // prompts is the prompter of cmd.
 // An old name's line is in its new form, so that a Try: line teaches it.
 func prompts(cmd *cobra.Command) *prompter {
+	ios := ioOf(cmd)
 	line := newForm(cmd, commandLine(cmd))
-	out := io.Writer(os.Stderr)
+	out := ios.ErrOut
 	if cmd != nil && jsonOn(cmd) {
 		out = io.Discard
 	}
-	return &prompter{ctx: cmd.Context(), in: os.Stdin, out: out, on: inputOn(cmd),
+	return &prompter{ctx: cmd.Context(), in: ios.In, out: out, on: inputOn(cmd),
 		line: line, flagsAt: flagsAt(cmd, line), path: cmd.CommandPath(), help: helpOf(cmd)}
 }
 

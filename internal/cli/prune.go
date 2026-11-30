@@ -3,7 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
+	"io"
 	"strings"
 	"time"
 
@@ -89,7 +89,7 @@ func runPrune(cmd *cobra.Command, args []string, stoppedBefore string, dryRun, y
 	}
 	removable := countRemovableSessions(preview)
 	if dryRun {
-		return outputPruneResult(preview, true, asJSON)
+		return outputPruneResult(cmd, preview, true, asJSON)
 	}
 	if removable == 0 {
 		return outputNothingToPrune(cmd, preview, asJSON)
@@ -107,7 +107,7 @@ func runPrune(cmd *cobra.Command, args []string, stoppedBefore string, dryRun, y
 		return err
 	}
 	forgetRemovedSessions(results)
-	return outputPruneResult(results, false, asJSON)
+	return outputPruneResult(cmd, results, false, asJSON)
 }
 
 func countRemovableSessions(preview []pruneHostJSON) int {
@@ -122,11 +122,11 @@ func countRemovableSessions(preview []pruneHostJSON) int {
 	return n
 }
 
-func outputPruneResult(results []pruneHostJSON, dryRun, asJSON bool) error {
+func outputPruneResult(cmd *cobra.Command, results []pruneHostJSON, dryRun, asJSON bool) error {
 	if asJSON {
-		return printJSON(mapPruneHosts(results))
+		return printJSONCmd(cmd, mapPruneHosts(results))
 	}
-	printPruneTable(os.Stdout, results, dryRun)
+	printPruneTable(ioOf(cmd).Out, results, dryRun)
 	return nil
 }
 
@@ -135,16 +135,16 @@ func outputNothingToPrune(cmd *cobra.Command, preview []pruneHostJSON, asJSON bo
 		for i := range preview {
 			preview[i].DryRun = false
 		}
-		return printJSON(mapPruneHosts(preview))
+		return printJSONCmd(cmd, mapPruneHosts(preview))
 	}
-	printPruneTable(os.Stdout, preview, false)
+	printPruneTable(ioOf(cmd).Out, preview, false)
 	say(cmd, "No stopped sessions to remove.\n")
 	return nil
 }
 
 func confirmPrune(cmd *cobra.Command, preview []pruneHostJSON, removable int, asJSON bool) error {
 	if !asJSON {
-		printPruneTable(os.Stderr, preview, true)
+		printPruneTable(ioOf(cmd).ErrOut, preview, true)
 	}
 	noun := "sessions"
 	if removable == 1 {
@@ -245,7 +245,7 @@ func queryPruneHosts(ctx context.Context, hosts []client.Host, singleHost bool, 
 	return results, nil
 }
 
-func printPruneTable(w *os.File, results []pruneHostJSON, dryRun bool) {
+func printPruneTable(w io.Writer, results []pruneHostJSON, dryRun bool) {
 	anyRows := false
 	for _, r := range results {
 		host := shown(r.Host)

@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -66,7 +65,7 @@ func executeCP(cmd *cobra.Command, args []string, force, allowFlagged, asJSON bo
 			if !p.on {
 				return false, nil
 			}
-			fmt.Fprintf(os.Stderr, "Flagged files: %s\n", client.CleanLine(res.Summary()))
+			errPrintf(cmd, "Flagged files: %s\n", client.CleanLine(res.Summary()))
 			return p.yesNo("Copy the listed files that can run code or contain hidden text?", false)
 		},
 	}
@@ -100,7 +99,7 @@ func runCPDirection(cmd *cobra.Command, target, direction, srcArg, dstArg, remot
 			return err
 		}
 		if asJSON {
-			return printJSON(mapCopyResult(direction, h.Name, *s, srcArg, dstArg, res))
+			return printJSONCmd(cmd, mapCopyResult(direction, h.Name, *s, srcArg, dstArg, res))
 		}
 		reportCP(cmd, "Copied", res, fmt.Sprintf("%s %s on %s", wherePrefix, client.CleanLine(s.Name), h.Name))
 		return nil

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -103,9 +102,10 @@ func runExec(cmd *cobra.Command, args []string, timeout time.Duration) error {
 		}
 	}
 
+	ios := ioOf(cmd)
 	var stdin io.Reader
-	if !isTerminal(os.Stdin) {
-		stdin = os.Stdin
+	if !ios.IsInTTY() {
+		stdin = ios.In
 	}
 	code, err := execRunner(cmd.Context(), host, api.ExecArgs{
 		ID:        target.ID,
@@ -113,7 +113,7 @@ func runExec(cmd *cobra.Command, args []string, timeout time.Duration) error {
 		Cwd:       target.Cwd,
 		TimeoutMS: timeout.Milliseconds(),
 		NoTimeout: timeout == 0,
-	}, stdin, os.Stdout, os.Stderr)
+	}, stdin, ios.Out, ios.ErrOut)
 	if err != nil {
 		return err
 	}

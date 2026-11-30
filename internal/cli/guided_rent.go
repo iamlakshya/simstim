@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 
@@ -94,7 +93,7 @@ func (g *guide) rentKey(r *onboard.RentPlan) error {
 		cmd := exec.CommandContext(g.ctx, onboard.KeyArgs[0], onboard.KeyArgs[1:]...)
 		// What ssh-keygen says is a message, so it goes where the guide
 		// writes, stderr, and never to stdout.
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, g.out, os.Stderr
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = g.in, g.out, g.out
 		if err := cmd.Run(); err != nil {
 			if g.ctx.Err() != nil {
 				return g.ctx.Err()

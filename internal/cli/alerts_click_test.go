@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -64,7 +65,9 @@ func TestAlertsCleanClickHostText(t *testing.T) {
 			}},
 		},
 	}
-	out, _ := captureOutput(t, func() { printAlerts("box", info) })
+	var buf bytes.Buffer
+	printAlerts(&buf, "box", info)
+	out := buf.String()
 	noHostBits(t, "host alerts click", out)
 	if !strings.Contains(out, "click ssh://me@box]52;c;aGk=Allow this?") {
 		t.Errorf("cleaned click missing:\n%s", out)

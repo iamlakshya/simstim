@@ -53,14 +53,14 @@ func imageLsCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSON(mapImageRecords(list))
+				return printJSONCmd(cmd, mapImageRecords(list))
 			}
 			if len(list) == 0 {
 				say(cmd, "No images stored on %s.\n", h.Name)
 				return nil
 			}
 			for _, img := range list {
-				printf("%-19s %-7s %8s  %s\n", shortDigestCol(img.PlatformDigest), img.Arch, formatImageSize(img.Size), client.CleanLine(img.Ref))
+				outPrintf(cmd, "%-19s %-7s %8s  %s\n", shortDigestCol(img.PlatformDigest), img.Arch, formatImageSize(img.Size), client.CleanLine(img.Ref))
 			}
 			return nil
 		},
@@ -135,7 +135,7 @@ func imagePullCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSON(mapImageRecord(verifiedRec))
+				return printJSONCmd(cmd, mapImageRecord(verifiedRec))
 			}
 			say(cmd, "Stored %s on %s (%s, %s, root %s).\n",
 				client.CleanLine(verifiedRec.Ref), h.Name, shortDigestCol(verifiedRec.PlatformDigest),
@@ -174,7 +174,7 @@ func imageRmCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSON(mapImageRecord(rec))
+				return printJSONCmd(cmd, mapImageRecord(rec))
 			}
 			say(cmd, "Removed %s (%s) from %s.\n", shortDigestCol(rec.PlatformDigest), client.CleanLine(rec.Ref), h.Name)
 			return nil

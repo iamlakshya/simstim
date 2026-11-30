@@ -3,7 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
+	"io"
 	"strings"
 	"time"
 
@@ -149,24 +149,25 @@ func logIn(ctx context.Context, h client.Host, a agents.Agent, attachOK bool) er
 	if err != nil {
 		return err
 	}
+	errOut := ioFrom(ctx).ErrOut
 	target := client.CommandTarget(h.Name, s.ID)
-	printWalledLoginNote(h)
+	printWalledLoginNote(errOut, h)
 	switch {
 	case !attachOK && running:
-		fmt.Fprintf(os.Stderr, "The login of %s already runs in %s. Attach to finish the login: %s attach %s\n", a.Title, target, brand.Name, target)
+		fmt.Fprintf(errOut, "The login of %s already runs in %s. Attach to finish the login: %s attach %s\n", a.Title, target, brand.Name, target)
 		return nil
 	case !attachOK:
-		fmt.Fprintf(os.Stderr, "Started %s. Attach to finish the login: %s attach %s\n", target, brand.Name, target)
+		fmt.Fprintf(errOut, "Started %s. Attach to finish the login: %s attach %s\n", target, brand.Name, target)
 		return nil
 	}
 	// Both kinds of attach name the detach key of config.toml.
 	leave := fmt.Sprintf("Answer it there, or press %s to leave it running.", client.CleanLine(client.LoadSettings().Attach.DetachKey))
 	if running {
-		fmt.Fprintf(os.Stderr, "The login of %s already runs in %s. Attaching to it. %s\n", a.Title, target, leave)
+		fmt.Fprintf(errOut, "The login of %s already runs in %s. Attaching to it. %s\n", a.Title, target, leave)
 	} else {
 		args, _ := onboard.LoginArgs(a)
-		fmt.Fprintf(os.Stderr, "%s logs in with its own login, in a session on %s:\n\n    %s\n\n", a.Title, h.Name, a.Setup.Login)
-		fmt.Fprintf(os.Stderr, "It runs in the session %s (%s). %s\n", args.Name, target, leave)
+		fmt.Fprintf(errOut, "%s logs in with its own login, in a session on %s:\n\n    %s\n\n", a.Title, h.Name, a.Setup.Login)
+		fmt.Fprintf(errOut, "It runs in the session %s (%s). %s\n", args.Name, target, leave)
 	}
 	ended, stuck, err := loginAttach(ctx, h, s.ID, s.Name)
 	if err != nil {
@@ -177,7 +178,7 @@ func logIn(ctx context.Context, h client.Host, a agents.Agent, attachOK bool) er
 
 // printWalledLoginNote reminds the user when h's sandbox floor is above none
 // that walled sessions never see host login files (cli-spec 12.3, rule 10).
-func printWalledLoginNote(h client.Host) {
+func printWalledLoginNote(w io.Writer, h client.Host) {
 	if h.WallFloor == "" {
 		return
 	}
@@ -185,7 +186,7 @@ func printWalledLoginNote(h client.Host) {
 	if err != nil || lvl <= wall.None {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "Note: %s has sandbox floor %s. Walled sessions never see host login files; add a token under [secrets] in config.toml (such as CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`) and pass it with --secret.\n", h.Name, lvl)
+	fmt.Fprintf(w, "Note: %s has sandbox floor %s. Walled sessions never see host login files; add a token under [secrets] in config.toml (such as CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`) and pass it with --secret.\n", h.Name, lvl)
 }
 
 // loginJSON finds the login of a that runs on h, or starts one without
@@ -209,7 +210,7 @@ func loginJSON(cmd *cobra.Command, h client.Host, a agents.Agent) error {
 	obj.Address = h.Name + "/" + s.ID
 	started := !running
 	obj.Started = &started
-	return printJSON(obj)
+	return printJSONCmd(cmd, obj)
 }
 
 // loginSession checks a on the host of conn, then finds the login of a that
@@ -231,7 +232,7 @@ func loginSession(ctx context.Context, conn *client.Conn, h client.Host, a agent
 	args, _ := onboard.LoginArgs(a)
 	s, running := runningLogin(list, args.Name)
 	if !running {
-		cols, rows := termSize()
+		cols, rows := ioFrom(ctx).Size()
 		applyNoneDowngrade(ctx, conn, h, &args)
 		started, err := conn.NewSession(ctx, client.TerminalArgs(args, cols, rows))
 		if err != nil {
@@ -305,18 +306,19 @@ func afterLogin(ctx context.Context, h client.Host, a agents.Agent, id string, e
 	if err != nil && ended {
 		return err
 	}
+	errOut := ioFrom(ctx).ErrOut
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "\nThe check of the login failed: %s.\n%s", strings.TrimSuffix(client.CleanLine(err.Error()), "."), again)
+		fmt.Fprintf(errOut, "\nThe check of the login failed: %s.\n%s", strings.TrimSuffix(client.CleanLine(err.Error()), "."), again)
 		return nil
 	}
 	l := onboard.Describe(h.Name, c)
 	if running {
 		l.Try = ""
 	}
-	fmt.Fprintln(os.Stderr)
-	printLine(os.Stderr, l)
+	fmt.Fprintln(errOut)
+	printLine(errOut, l)
 	if running {
-		fmt.Fprint(os.Stderr, again)
+		fmt.Fprint(errOut, again)
 	}
 	return nil
 }

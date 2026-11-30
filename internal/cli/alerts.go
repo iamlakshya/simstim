@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -36,16 +37,17 @@ func hostAlertsCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(schema.HostAlertsResult{
+					return printJSONCmd(cmd, schema.HostAlertsResult{
 						V:      schema.Version,
 						Alerts: mapAlertsInfo(info),
 						Log:    mapAlertLogEntries(log),
 					})
 				}
-				printAlerts(h.Name, info)
+				out := ioOf(cmd).Out
+				printAlerts(out, h.Name, info)
 				if len(log) > 0 {
-					fmt.Println("\nLast deliveries:")
-					printAlertLog(log)
+					fmt.Fprintln(out, "\nLast deliveries:")
+					printAlertLog(out, log)
 				}
 				return nil
 			})
@@ -131,14 +133,14 @@ func alertsSetCmd() *cobra.Command {
 					return err
 				}
 				if f.asJSON {
-					return printJSON(schema.HostAlertsSetResult{
+					return printJSONCmd(cmd, schema.HostAlertsSetResult{
 						V:      schema.Version,
 						Host:   h.Name,
 						Added:  add,
 						Alerts: mapAlertsInfo(info),
 					})
 				}
-				printAlerts(h.Name, info)
+				printAlerts(ioOf(cmd).Out, h.Name, info)
 				say(cmd, "\nSend a test alert with `%s host alerts test %s`.\n", brand.Name, h.Name)
 				return nil
 			})
@@ -224,7 +226,7 @@ func alertsTestCmd() *cobra.Command {
 				}
 				if asJSON {
 					out := mapHostAlertsTestResult(h.Name, event, res)
-					if err := printJSON(out); err != nil {
+					if err := printJSONCmd(cmd, out); err != nil {
 						return err
 					}
 					if out.Failed > 0 {
@@ -273,13 +275,13 @@ func alertsLogCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(mapAlertLogItems(log))
+					return printJSONCmd(cmd, mapAlertLogItems(log))
 				}
 				if len(log) == 0 {
 					say(cmd, "%s has sent no alerts yet.\n", h.Name)
 					return nil
 				}
-				printAlertLog(log)
+				printAlertLog(ioOf(cmd).Out, log)
 				return nil
 			})
 		},
@@ -306,7 +308,7 @@ func alertsOffCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(schema.HostAlertsOffResult{
+					return printJSONCmd(cmd, schema.HostAlertsOffResult{
 						V:       schema.Version,
 						Host:    h.Name,
 						Removed: removed,
@@ -326,35 +328,35 @@ func alertsOffCmd() *cobra.Command {
 }
 
 // printAlerts shows a host's alerts file in the style of host doctor.
-func printAlerts(host string, info client.AlertsInfo) {
+func printAlerts(w io.Writer, host string, info client.AlertsInfo) {
 	info = cleanAlertsInfo(info) // the host's own text
 	if !info.Exists {
-		fmt.Printf("Alerts on %s are off: there is no %s.\n", host, info.Path)
-		fmt.Printf("    Try: %s host alerts set %s --ntfy https://ntfy.sh/<your-topic>\n", brand.Name, host)
+		fmt.Fprintf(w, "Alerts on %s are off: there is no %s.\n", host, info.Path)
+		fmt.Fprintf(w, "    Try: %s host alerts set %s --ntfy https://ntfy.sh/<your-topic>\n", brand.Name, host)
 		return
 	}
 	if info.Error != "" {
-		fmt.Printf("Alerts on %s are off: %s cannot be used.\n", host, info.Path)
-		fmt.Printf("  ✕ %s\n", info.Error)
+		fmt.Fprintf(w, "Alerts on %s are off: %s cannot be used.\n", host, info.Path)
+		fmt.Fprintf(w, "  ✕ %s\n", info.Error)
 		if info.Hint != "" {
-			fmt.Printf("    Try: %s\n", info.Hint)
+			fmt.Fprintf(w, "    Try: %s\n", info.Hint)
 		}
 	} else {
-		fmt.Printf("Alerts on %s are on (%s).\n", host, info.Path)
+		fmt.Fprintf(w, "Alerts on %s are on (%s).\n", host, info.Path)
 	}
 	c := info.Config
 	if c == nil {
 		return
 	}
-	fmt.Printf("  events   %s\n", strings.Join(c.Events, ", "))
-	fmt.Printf("  timing   needs_input waits %s · turn_done for turns of %s or more\n", c.Delay, c.MinTurn)
-	fmt.Printf("  privacy  detail %s · needs_input %s\n", onOff(c.Detail != nil && *c.Detail),
+	fmt.Fprintf(w, "  events   %s\n", strings.Join(c.Events, ", "))
+	fmt.Fprintf(w, "  timing   needs_input waits %s · turn_done for turns of %s or more\n", c.Delay, c.MinTurn)
+	fmt.Fprintf(w, "  privacy  detail %s · needs_input %s\n", onOff(c.Detail != nil && *c.Detail),
 		map[bool]string{true: "stays quiet while you type", false: "is sent even while you type"}[c.QuietWhenTyping == nil || *c.QuietWhenTyping])
 	if len(c.Destinations) == 0 {
-		fmt.Printf("  ✕ no destination\n    Try: %s host alerts set %s --add --ntfy https://ntfy.sh/<your-topic>\n", brand.Name, host)
+		fmt.Fprintf(w, "  ✕ no destination\n    Try: %s host alerts set %s --add --ntfy https://ntfy.sh/<your-topic>\n", brand.Name, host)
 	}
 	for _, d := range c.Destinations {
-		fmt.Printf("  → %-8s %s%s\n", d.Type, destinationText(d), destinationNotes(d))
+		fmt.Fprintf(w, "  → %-8s %s%s\n", d.Type, destinationText(d), destinationNotes(d))
 	}
 }
 
@@ -402,7 +404,7 @@ func onOff(b bool) string {
 }
 
 // printAlertLog prints delivery log lines, oldest first, in local time.
-func printAlertLog(log []client.AlertLogEntry) {
+func printAlertLog(w io.Writer, log []client.AlertLogEntry) {
 	for _, e := range log {
 		var result string
 		switch {
@@ -417,7 +419,7 @@ func printAlertLog(log []client.AlertLogEntry) {
 		if name == "" {
 			name = "-"
 		}
-		fmt.Printf("  %s  %-11s %-16s %s\n", e.Time.Local().Format("Jan 02 15:04:05"), client.CleanLine(e.Event), trunc(name, 16), client.CleanLine(result))
+		fmt.Fprintf(w, "  %s  %-11s %-16s %s\n", e.Time.Local().Format("Jan 02 15:04:05"), client.CleanLine(e.Event), trunc(name, 16), client.CleanLine(result))
 	}
 }
 

@@ -34,7 +34,7 @@ func hostRekeyCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSON(res)
+				return printJSONCmd(cmd, res)
 			}
 			return nil
 		},

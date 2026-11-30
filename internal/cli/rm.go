@@ -109,7 +109,7 @@ func removeSession(cmd *cobra.Command, a address, yes bool) error {
 			stopSessionSync(dctx, f.host.Name, cs.ID)
 		}
 		if jsonOn(cmd) {
-			return printJSON(mapRemoveResult(f.host.Name, *f.s, res))
+			return printJSONCmd(cmd, mapRemoveResult(f.host.Name, *f.s, res))
 		}
 		if len(res.Sessions) > 1 {
 			say(cmd, "Deleted sandbox %s (%s) on %s and %d other session(s):\n", shown(f.s.Name), shown(f.s.ID), shown(f.host.Name), len(res.Sessions)-1)

@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -89,9 +88,9 @@ func runNewAutoDryRun(cmd *cobra.Command, hosts []client.Host, req client.PlaceR
 	ranked := client.Rank(passed, req.Settings, req.Need, recent, time.Now())
 
 	if asJSON {
-		return printJSON(mapPlaceDryRun(client.ExplainJSON(ranked, allRejected, req.Need)))
+		return printJSONCmd(cmd, mapPlaceDryRun(client.ExplainJSON(ranked, allRejected, req.Need)))
 	}
-	printf("%s", client.Explain(ranked, allRejected, req.Need))
+	outPrintf(cmd, "%s", client.Explain(ranked, allRejected, req.Need))
 	return nil
 }
 
@@ -173,7 +172,7 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 			}
 			out = append(out, sessionObject(r.host, *r.session))
 		}
-		if err := printJSON(out); err != nil {
+		if err := printJSONCmd(cmd, out); err != nil {
 			return err
 		}
 		if firstErr != nil {
@@ -183,7 +182,7 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 	}
 	for _, r := range results {
 		if r.err != nil {
-			fmt.Fprintf(os.Stderr, "Failed %s: %s.\n", shown(r.name), shown(describe(r.err, cmd).msg))
+			errPrintf(cmd, "Failed %s: %s.\n", shown(r.name), shown(describe(r.err, cmd).msg))
 			continue
 		}
 		say(cmd, "Started %s/%s (%s, %s).\n", shown(r.host), shown(r.session.ID), shown(r.session.Name), shown(r.session.Agent))
@@ -191,7 +190,7 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 	if firstErr != nil {
 		r := describe(firstErr, cmd)
 		if r.try != "" {
-			fmt.Fprintf(os.Stderr, "\nTry: %s\n", shown(r.try))
+			errPrintf(cmd, "\nTry: %s\n", shown(r.try))
 		}
 		return silentError{code: exitCode(r.kind)}
 	}
@@ -284,7 +283,7 @@ func startNewAutoCandidate(
 	}
 	cancel()
 
-	cols, rows := termSize()
+	cols, rows := ioOf(cmd).Size()
 	needCopy := need
 	a := client.TerminalArgs(client.NewArgs{
 		Agent: o.agent, Cwd: client.RemotePath(o.dir), MakeFolder: o.mkdir, Name: o.name,
@@ -322,7 +321,8 @@ func startNewAutoCandidate(
 }
 
 func finishAutoNonTTYExec(cmd *cobra.Command, h client.Host, s *client.Session, userArgv []string, rm bool) error {
-	code, execErr := client.RunSessionExec(cmd.Context(), h, s, joinShellCommand(userArgv), cmd.InOrStdin(), os.Stdout, os.Stderr)
+	ios := ioOf(cmd)
+	code, execErr := client.RunSessionExec(cmd.Context(), h, s, joinShellCommand(userArgv), ios.In, ios.Out, ios.ErrOut)
 	if rm {
 		if ferr := finishThrowaway(cmd, h, s.ID); ferr != nil && execErr == nil {
 			execErr = ferr
@@ -361,7 +361,7 @@ func ensureCandidateRuntime(ctx, dctx context.Context, cmd *cobra.Command, conn 
 		Arch:        arch,
 		Transport:   t,
 		Interactive: prompts(cmd).on,
-		Out:         os.Stderr,
+		Out:         ioOf(cmd).ErrOut,
 	})
 	return err
 }

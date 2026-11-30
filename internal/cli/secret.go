@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -15,7 +14,7 @@ import (
 // Test hooks for hidden password input and TTY detection.
 var (
 	readSecretPassword = term.ReadPassword
-	secretStdinIsTTY   = func() bool { return isTerminal(os.Stdin) }
+	secretStdinIsTTY   func() bool
 )
 
 func secretCmd() *cobra.Command {
@@ -74,7 +73,12 @@ func runSecretSet(cmd *cobra.Command, rawName string, asJSON bool) error {
 }
 
 func readSecretValue(cmd *cobra.Command, name string) ([]byte, error) {
-	if secretStdinIsTTY() {
+	ios := ioOf(cmd)
+	isTTY := ios.IsInTTY()
+	if secretStdinIsTTY != nil {
+		isTTY = secretStdinIsTTY()
+	}
+	if isTTY {
 		if inputOff(cmd) {
 			return nil, &client.UserError{
 				Msg:  fmt.Sprintf("secret set %s needs a value on standard input when input is off", name),
@@ -83,9 +87,13 @@ func readSecretValue(cmd *cobra.Command, name string) ([]byte, error) {
 				Kind: client.KindNeedsAnswer,
 			}
 		}
-		fmt.Fprintf(os.Stderr, "Enter value for %s: ", name)
-		b, err := readSecretPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stderr)
+		fmt.Fprintf(ios.ErrOut, "Enter value for %s: ", name)
+		fd := -1
+		if f := ios.InFile(); f != nil {
+			fd = int(f.Fd())
+		}
+		b, err := readSecretPassword(fd)
+		fmt.Fprintln(ios.ErrOut)
 		if err != nil {
 			return nil, &client.UserError{
 				Msg:  "could not read value for " + name,
@@ -100,7 +108,7 @@ func readSecretValue(cmd *cobra.Command, name string) ([]byte, error) {
 		}
 		return b, nil
 	}
-	return client.ReadSecretFromReader(os.Stdin, name)
+	return client.ReadSecretFromReader(ios.In, name)
 }
 
 func finishSecretStore(cmd *cobra.Command, res client.KeychainResult, asJSON bool, extraNote string) error {
@@ -115,7 +123,7 @@ func finishSecretStore(cmd *cobra.Command, res client.KeychainResult, asJSON boo
 			"config":    client.AbbrevPath(res.Config),
 			"config_ok": rep.OK,
 		}
-		if err := printJSON(out); err != nil {
+		if err := printJSONCmd(cmd, out); err != nil {
 			return err
 		}
 		if !rep.OK {

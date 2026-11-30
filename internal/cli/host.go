@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -118,7 +117,7 @@ func hostAddCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSON(mapHostAddResult(out, false, ""))
+				return printJSONCmd(cmd, mapHostAddResult(out, false, ""))
 			}
 			return nil
 		},
@@ -161,7 +160,7 @@ func addHost(ctx context.Context, p *prompter, h client.Host, yes bool) error {
 }
 
 func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, opts hostAddOpts) error {
-	w := io.Writer(os.Stderr)
+	w := ioFrom(ctx).ErrOut
 	if opts.asJSON {
 		w = io.Discard
 	}
@@ -440,7 +439,7 @@ func hostLsCmd() *cobra.Command {
 				for i, h := range hosts {
 					objs[i] = hostObject(h)
 				}
-				return printJSON(objs)
+				return printJSONCmd(cmd, objs)
 			}
 			if len(hosts) == 0 {
 				say(cmd, "No hosts yet. Add one with `%s host add <name>`.\n", brand.Name)
@@ -461,7 +460,7 @@ func hostLsCmd() *cobra.Command {
 						extra += "  [" + shown(summary) + "]"
 					}
 				}
-				fmt.Printf("%-16s %-24s %s%s\n", h.Name, h.Target(), trust, extra)
+				outPrintf(cmd, "%-16s %-24s %s%s\n", h.Name, h.Target(), trust, extra)
 			}
 			return nil
 		},

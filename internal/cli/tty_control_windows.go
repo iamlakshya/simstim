@@ -17,8 +17,8 @@ func ignoreSIGPIPE() func() { return func() {} }
 // term.MakeRaw runs, so redirected stdout and stderr still work on Windows.
 var openTTYControl = openWindowsTTYControl
 
-func openWindowsTTYControl() (io.Writer, func(), error) {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+func openWindowsTTYControl(in *os.File) (io.Writer, func(), error) {
+	if in == nil || !term.IsTerminal(int(in.Fd())) {
 		return nil, nil, errors.New("stdin is not a terminal")
 	}
 	con, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0)

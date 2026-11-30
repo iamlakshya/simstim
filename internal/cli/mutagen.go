@@ -61,7 +61,8 @@ func mutagenSCPCmd() *cobra.Command {
 
 func startLocalMutagenSync(ctx context.Context, cmd *cobra.Command, h client.Host, s client.Session, laptopDir string) (localSyncHandle, error) {
 	stateDir := client.StateDir()
-	mutagen.WarnOnce(stateDir, cmd.ErrOrStderr())
+	errOut := ioOf(cmd).ErrOut
+	mutagen.WarnOnce(stateDir, errOut)
 	exePath, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("locate client executable for --sync: %w", err)
@@ -80,7 +81,7 @@ func startLocalMutagenSync(ctx context.Context, cmd *cobra.Command, h client.Hos
 		RemoteWorkspace: remoteWS,
 		RemoteHome:      resolveSessionRemoteHome(s),
 		Ignore:          mutagenIgnoreLeftBehind(s),
-		Stderr:          cmd.ErrOrStderr(),
+		Stderr:          errOut,
 	})
 }
 
@@ -196,6 +197,7 @@ func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAtta
 		Secrets:                    secrets,
 	}
 
+	errOut := ioOf(cmd).ErrOut
 	stageCtx, stageCancel := context.WithTimeout(ctx, 2*time.Minute)
 	staged, err := stageLocalPullBundle(stageCtx, out.Host, &out.Session, pullOpt)
 	stageCancel()
@@ -203,7 +205,7 @@ func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAtta
 		if ignorablePullProbeError(err) {
 			return nil
 		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "Could not check %s on %s for changes to pull: %s\n",
+		fmt.Fprintf(errOut, "Could not check %s on %s for changes to pull: %s\n",
 			shownShort(nameOf(out.Session)), shownShort(out.Host.Name), client.CleanLine(err.Error()))
 		return nil
 	}
@@ -216,7 +218,7 @@ func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAtta
 		if !p.on {
 			return false, nil
 		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "Flagged changes: %s\n", client.CleanLine(res.Summary()))
+		fmt.Fprintf(errOut, "Flagged changes: %s\n", client.CleanLine(res.Summary()))
 		return p.yesNo("Update "+client.CleanLine(branch)+" with these flagged changes?", false)
 	}
 
@@ -232,7 +234,7 @@ func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAtta
 	summary := formatDetachPullSummary(staged)
 	if mode == api.PullModeAsk {
 		if !p.on {
-			fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s. Pull with: %s pull %s --include-dirty --into %s\n",
+			fmt.Fprintf(errOut, "%s: %s. Pull with: %s pull %s --include-dirty --into %s\n",
 				shownShort(nameOf(out.Session)), summary, brand.Name, client.CommandTarget(out.Host.Name, out.Session.ID), client.ShellQuote(branch))
 			return nil
 		}
@@ -259,7 +261,7 @@ func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAtta
 	if pulledSummary == "" {
 		pulledSummary = summary
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Pulled %s into %s (working tree unchanged).\nNext: git diff HEAD...%s\n",
+	fmt.Fprintf(errOut, "Pulled %s into %s (working tree unchanged).\nNext: git diff HEAD...%s\n",
 		pulledSummary, client.CleanLine(res.Into), client.ShellQuote(res.Into))
 	return nil
 }

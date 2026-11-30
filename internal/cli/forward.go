@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -309,18 +308,19 @@ func runForward(ctx context.Context, plan forwardPlan) error {
 	if err != nil {
 		return err
 	}
+	ios := ioFrom(ctx)
 	for _, p := range plan.pairs {
-		fmt.Fprintf(os.Stderr, "Forwarding http://localhost:%d → %s:%d\n", p.Local, plan.host.Name, p.Remote)
+		fmt.Fprintf(ios.ErrOut, "Forwarding http://localhost:%d → %s:%d\n", p.Local, plan.host.Name, p.Remote)
 	}
 	if (plan.walled && plan.firstForward) || (!plan.walled && !plan.host.Trusted) {
-		fmt.Fprintf(os.Stderr, "Note: localhost shares cookies with other local apps across ports. Use http://%s.localhost:%d for a separate origin.\n", plan.sessionID, plan.pairs[0].Local)
+		fmt.Fprintf(ios.ErrOut, "Note: localhost shares cookies with other local apps across ports. Use http://%s.localhost:%d for a separate origin.\n", plan.sessionID, plan.pairs[0].Local)
 	}
-	fmt.Fprintln(os.Stderr, "Press Ctrl+C to stop.")
+	fmt.Fprintln(ios.ErrOut, "Press Ctrl+C to stop.")
 	if client.InputAllowed(ctx) {
-		c.Stdin = os.Stdin
+		c.Stdin = ios.In
 	}
 	var errb bytes.Buffer
-	c.Stdout, c.Stderr = os.Stdout, io.MultiWriter(os.Stderr, &errb)
+	c.Stdout, c.Stderr = ios.Out, io.MultiWriter(ios.ErrOut, &errb)
 	releases := make([]func(), 0, len(plan.pairs))
 	for _, p := range plan.pairs {
 		releases = append(releases, client.RegisterActiveForward(plan.host.Name, plan.sessionID, p.Remote, p.Local))

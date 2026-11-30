@@ -243,7 +243,7 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	if err != nil {
 		return err
 	}
-	if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+	if !ioOf(cmd).IsTerminal() {
 		target := h.Name
 		if isAuto || target == "" {
 			target = client.HostAuto

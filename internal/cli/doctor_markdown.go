@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"runtime"
 	"strings"
 	"time"
@@ -98,7 +98,7 @@ func runDoctorMarkdown(cmd *cobra.Command, hostName string) error {
 	}
 	raw := renderDoctorMarkdown(data)
 	redacted, counts, notes := bundle.RedactText(cmd.Context(), raw, bundle.HostValues(data.Host, data.HostInfo))
-	if _, err := os.Stdout.WriteString(redacted); err != nil {
+	if _, err := io.WriteString(ioOf(cmd).Out, redacted); err != nil {
 		return fmt.Errorf("write diagnostics: %w", err)
 	}
 	printMarkdownRedactionSummary(cmd, counts, notes, data.HostErr != "")

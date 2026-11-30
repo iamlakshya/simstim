@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -180,28 +179,30 @@ func runEventsSnapshot(ctx context.Context, hosts []client.Host, singleHost bool
 	sort.SliceStable(collected, func(i, j int) bool {
 		return collected[i].Time.Before(collected[j].Time)
 	})
+	outW := ioFrom(ctx).Out
 	if asJSON {
 		out := make([]schema.Event, len(collected))
 		for i, ev := range collected {
 			out[i] = mapWatchEvent(ev)
 		}
-		return printJSON(out)
+		return writeJSON(outW, out)
 	}
 	for _, ev := range collected {
-		fmt.Fprintln(os.Stdout, formatEventLine(ev, time.Local))
+		fmt.Fprintln(outW, formatEventLine(ev, time.Local))
 	}
 	return nil
 }
 
 func runEventsFollow(ctx context.Context, hosts []client.Host, singleHost bool, req api.EventsWatchArgs, asJSON bool) error {
+	outW := ioFrom(ctx).Out
 	var outMu sync.Mutex
 	emit := func(ev api.WatchEvent) error {
 		outMu.Lock()
 		defer outMu.Unlock()
 		if asJSON {
-			return writeEventJSONLine(os.Stdout, ev)
+			return writeEventJSONLine(outW, ev)
 		}
-		if _, err := fmt.Fprintln(os.Stdout, formatEventLine(ev, time.Local)); err != nil {
+		if _, err := fmt.Fprintln(outW, formatEventLine(ev, time.Local)); err != nil {
 			return fmt.Errorf("write event line: %w", err)
 		}
 		return nil

@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -263,6 +262,7 @@ func warnOld(cmd *cobra.Command, o *oldForm) {
 		root.Annotations = map[string]string{}
 	}
 	root.Annotations[key] = "yes"
+	ios := ioOf(cmd)
 	if jsonOn(cmd) {
 		version, day := o.end()
 		line, _ := json.Marshal(schema.WarningLine{
@@ -276,12 +276,12 @@ func warnOld(cmd *cobra.Command, o *oldForm) {
 				UntilVersion: version,
 			},
 		})
-		fmt.Fprintf(os.Stderr, "%s\n", line)
+		fmt.Fprintf(ios.ErrOut, "%s\n", line)
 		return
 	}
 	yellow, reset := "\x1b[33m", "\x1b[0m"
-	if !colourOn(os.Stderr) {
+	if !ios.ColorEnabled() {
 		yellow, reset = "", ""
 	}
-	fmt.Fprintf(os.Stderr, "%sWarning: %s%s\n", yellow, o.warning(), reset)
+	fmt.Fprintf(ios.ErrOut, "%sWarning: %s%s\n", yellow, o.warning(), reset)
 }

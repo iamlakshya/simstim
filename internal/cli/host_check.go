@@ -3,7 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
-	"os"
+	"fmt"
 	"strings"
 	"time"
 
@@ -74,9 +74,9 @@ func hostDoctorCmd() *cobra.Command {
 				return hostFixesJSON(ctx, conn, h, d)
 			}
 			if asJSON {
-				return printJSON(mapHostDoctor(d, nil, false))
+				return printJSONCmd(cmd, mapHostDoctor(d, nil, false))
 			}
-			printHostDoctorReport(h, d)
+			printHostDoctorReport(ioOf(cmd), h, d)
 			printScrollback(ctx, conn)
 			if !fix {
 				return nil
@@ -228,21 +228,21 @@ func sandboxProbeFailCheck(hostName string, err error) api.Check {
 	}
 }
 
-func printHostDoctorReport(h client.Host, d client.HostInfo) {
+func printHostDoctorReport(ios *IOStreams, h client.Host, d client.HostInfo) {
 	d = client.CleanHostInfo(d) // only the human view is cleaned
-	printf("%s: %s (%s/%s), %d CPUs, %.1f GiB, %.1f GiB free disk, helper %s\n", h.Name, d.Distro, d.OS, d.Arch, d.CPUs,
+	fmt.Fprintf(ios.Out, "%s: %s (%s/%s), %d CPUs, %.1f GiB, %.1f GiB free disk, helper %s\n", h.Name, d.Distro, d.OS, d.Arch, d.CPUs,
 		float64(d.MemTotal)/(1<<30), float64(d.DiskFree)/(1<<30), d.Version)
 	if d.Route != "" {
-		printf("route: %s\n", d.Route)
+		fmt.Fprintf(ios.Out, "route: %s\n", d.Route)
 	}
-	printChecks(os.Stdout, os.Stderr, d.Checks)
-	printHostHealthSection(os.Stdout, os.Stderr, h.Name, d.Health)
+	printChecks(ios.Out, ios.ErrOut, d.Checks)
+	printHostHealthSection(ios.Out, ios.ErrOut, h.Name, d.Health)
 	if d.Sandbox != nil {
-		printf("\n")
-		printSandboxesBlock(os.Stdout, os.Stderr, h.Name, *d.Sandbox, h.WallFloor)
+		fmt.Fprintln(ios.Out)
+		printSandboxesBlock(ios.Out, ios.ErrOut, h.Name, *d.Sandbox, h.WallFloor)
 	}
-	printf("Agents:\n")
-	printHostAgents(os.Stdout, h.Name, h.WallFloor, d.Arch, d.AgentChecks)
+	fmt.Fprintln(ios.Out, "Agents:")
+	printHostAgents(ios.Out, h.Name, h.WallFloor, d.Arch, d.AgentChecks)
 }
 
 // hostFixesJSON applies every fix of h, as host doctor --fix -y --json
@@ -269,7 +269,7 @@ func hostFixesJSON(ctx context.Context, conn *client.Conn, h client.Host, d clie
 		// A command to run by hand names the host as the user reaches it.
 		res[i].Command = strings.ReplaceAll(res[i].Command, "<host>", h.SSH)
 	}
-	return printJSON(mapHostDoctor(d, res, true))
+	return writeJSON(ioFrom(ctx).Out, mapHostDoctor(d, res, true))
 }
 
 func hostRestoreCmd() *cobra.Command {
@@ -297,7 +297,7 @@ func hostRestoreCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSON(schema.HostRestoreResult{
+				return printJSONCmd(cmd, schema.HostRestoreResult{
 					V:       schema.Version,
 					Host:    h.Name,
 					Results: mapRestoreItems(res),
@@ -306,7 +306,7 @@ func hostRestoreCmd() *cobra.Command {
 			if len(res) == 0 {
 				say(cmd, "Nothing to restore on %s.\n", h.Name)
 			}
-			printRestore(os.Stdout, res)
+			printRestore(ioOf(cmd).Out, res)
 			return nil
 		},
 	}
@@ -348,7 +348,7 @@ func hostProviderCmd(action, short, long string) *cobra.Command {
 				return err
 			}
 			if s := strings.TrimSpace(string(out)); s != "" {
-				printf("%s\n", s)
+				outPrintf(cmd, "%s\n", s)
 			} else {
 				say(cmd, "%s: %s done.\n", h.Name, action)
 			}
@@ -360,11 +360,12 @@ func hostProviderCmd(action, short, long string) *cobra.Command {
 }
 
 func hostStartJSON(ctx context.Context, h client.Host) error {
+	outW := ioFrom(ctx).Out
 	if h.Machine != nil {
 		if err := machineActionQuiet(ctx, h, "start"); err != nil {
 			return err
 		}
-		return printJSON(schema.HostStartResult{
+		return writeJSON(outW, schema.HostStartResult{
 			V:        schema.Version,
 			Host:     h.Name,
 			Action:   "start",
@@ -377,7 +378,7 @@ func hostStartJSON(ctx context.Context, h client.Host) error {
 	if err != nil {
 		return err
 	}
-	return printJSON(schema.HostStartResult{
+	return writeJSON(outW, schema.HostStartResult{
 		V:      schema.Version,
 		Host:   h.Name,
 		Action: "start",
@@ -386,11 +387,12 @@ func hostStartJSON(ctx context.Context, h client.Host) error {
 }
 
 func hostStopJSON(ctx context.Context, h client.Host) error {
+	outW := ioFrom(ctx).Out
 	if h.Machine != nil {
 		if err := machineActionQuiet(ctx, h, "stop"); err != nil {
 			return err
 		}
-		return printJSON(schema.HostStopResult{
+		return writeJSON(outW, schema.HostStopResult{
 			V:        schema.Version,
 			Host:     h.Name,
 			Action:   "stop",
@@ -403,7 +405,7 @@ func hostStopJSON(ctx context.Context, h client.Host) error {
 	if err != nil {
 		return err
 	}
-	return printJSON(schema.HostStopResult{
+	return writeJSON(outW, schema.HostStopResult{
 		V:      schema.Version,
 		Host:   h.Name,
 		Action: "stop",
@@ -414,6 +416,7 @@ func hostStopJSON(ctx context.Context, h client.Host) error {
 // hostStatusJSON prints whether h runs, for scripts: the state of a machine
 // that `host create` made, or what the provider script printed.
 func hostStatusJSON(ctx context.Context, h client.Host) error {
+	outW := ioFrom(ctx).Out
 	if h.Machine != nil {
 		lc, err := client.OpenMachineContext(ctx, h)
 		if err != nil {
@@ -423,7 +426,7 @@ func hostStatusJSON(ctx context.Context, h client.Host) error {
 		if err != nil {
 			return err
 		}
-		return printJSON(schema.HostStatusResult{
+		return writeJSON(outW, schema.HostStatusResult{
 			V:        schema.Version,
 			Host:     h.Name,
 			ID:       h.Machine.ID,
@@ -435,7 +438,7 @@ func hostStatusJSON(ctx context.Context, h client.Host) error {
 	if err != nil {
 		return err
 	}
-	return printJSON(schema.HostStatusResult{
+	return writeJSON(outW, schema.HostStatusResult{
 		V:      schema.Version,
 		Host:   h.Name,
 		Output: strings.TrimSpace(string(out)),

@@ -49,42 +49,44 @@ func applyNoColor(cmd *cobra.Command) {
 	}
 }
 
-// printf prints data on stdout: a list, details or a report.
-func printf(format string, a ...any) { fmt.Printf(format, a...) }
-
 // say prints a message on stderr: a confirmation, a note or progress. With
 // --json it prints nothing, as stderr then gets only JSON lines.
 func say(cmd *cobra.Command, format string, a ...any) {
 	if cmd != nil && jsonOn(cmd) {
 		return
 	}
-	fmt.Fprintf(os.Stderr, format, a...)
+	fmt.Fprintf(ioOf(cmd).ErrOut, format, a...)
 }
 
 // note prints a note that a script may need, such as a step that the
 // command skipped, on stderr: one line, or with --json one JSON line, as a
 // warning with code.
 func note(cmd *cobra.Command, code, msg string) {
+	errOut := ioOf(cmd).ErrOut
 	msg = shownNote(msg)
 	if cmd != nil && jsonOn(cmd) {
 		line, _ := json.Marshal(schema.WarningLine{
 			V:       jsonVersion,
 			Warning: schema.Warning{Code: code, Message: msg},
 		})
-		fmt.Fprintf(os.Stderr, "%s\n", jsonSafe(line))
+		fmt.Fprintf(errOut, "%s\n", jsonSafe(line))
 		return
 	}
-	fmt.Fprintln(os.Stderr, msg)
+	fmt.Fprintln(errOut, msg)
 }
 
 // stderrFor is stderr for messages that a part of the client writes by
 // itself, such as the debug file's warning: stderr as it is, or with JSON
 // a writer that turns each message into one warning line with code.
-func stderrFor(asJSON bool, code string) io.Writer {
+func stderrFor(cmd *cobra.Command, asJSON bool, code string) io.Writer {
+	return stderrForIO(ioOf(cmd).ErrOut, asJSON, code)
+}
+
+func stderrForIO(errOut io.Writer, asJSON bool, code string) io.Writer {
 	if !asJSON {
-		return os.Stderr
+		return errOut
 	}
-	return jsonWarnings{w: os.Stderr, code: code}
+	return jsonWarnings{w: errOut, code: code}
 }
 
 // jsonWarnings writes each message it gets as one JSON warning line.
@@ -105,15 +107,25 @@ func (j jsonWarnings) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// printJSON prints v on stdout for scripts: one value, indented by two
-// spaces, with one newline at its end. A top-level object, and each object
-// of a top-level array, gets "v": 1 (cli-spec 7.2).
+// printJSONCmd prints v as versioned JSON to cmd's stdout stream.
+func printJSONCmd(cmd *cobra.Command, v any) error {
+	return writeJSON(ioOf(cmd).Out, v)
+}
+
+// printJSON writes v as versioned JSON to the default stdout stream.
 func printJSON(v any) error {
+	return writeJSON(SystemIOStreams().Out, v)
+}
+
+// writeJSON prints v on w for scripts: one value, indented by two spaces, with
+// one newline at its end. A top-level object, and each object of a top-level
+// array, gets "v": 1 (cli-spec 7.2).
+func writeJSON(w io.Writer, v any) error {
 	b, err := versioned(v)
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stdout.Write(jsonSafe(b)); err != nil {
+	if _, err := w.Write(jsonSafe(b)); err != nil {
 		return fmt.Errorf("write JSON: %w", err)
 	}
 	return nil
@@ -215,6 +227,10 @@ func colourAsked(cmd *cobra.Command, args []string, f *os.File) bool {
 	return !flagOn(cmd, args, "no-color") && colourOn(f)
 }
 
+func colourAskedIO(cmd *cobra.Command, args []string, ios *IOStreams) bool {
+	return !flagOn(cmd, args, "no-color") && ios.ColorEnabled()
+}
+
 // flagOn reports whether args turn the bool flag name on, as the flags of
 // cmd read the line, and as pflag does: before any "--", a word that is
 // another flag's value, such as --json in "--debug-file --json", is no
@@ -260,7 +276,7 @@ func beforeAttach(cmd *cobra.Command, asJSON, detach bool) error {
 // stdin or stdout is not a terminal, or nil. Its Try: line puts --detach
 // before any "--".
 func attachNeedsATerminal(cmd *cobra.Command) error {
-	if isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+	if ioOf(cmd).IsTerminal() {
 		return nil
 	}
 	return &client.UserError{

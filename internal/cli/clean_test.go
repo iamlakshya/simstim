@@ -174,10 +174,10 @@ func TestAlertsCleanHostText(t *testing.T) {
 		Config: &client.AlertsConfig{Events: []string{"needs_input\x07"}, Delay: "10s\u200b", MinTurn: "60s",
 			Destinations: []client.AlertDestination{{Type: "command", Run: "notify\x1b]52;c;aGk=\x07", Events: []string{hostile}},
 				{Type: "ntfy", URL: "https://ntfy.sh/x\u202e", TokenFile: "~/t\u200b"}}}}
-	out, _ := captureOutput(t, func() {
-		printAlerts("box", info)
-		printAlertLog([]client.AlertLogEntry{{Event: "needs_input", Session: "app" + hostile, Type: "command", Error: hostile}})
-	})
+	var buf bytes.Buffer
+	printAlerts(&buf, "box", info)
+	printAlertLog(&buf, []client.AlertLogEntry{{Event: "needs_input", Session: "app" + hostile, Type: "command", Error: hostile}})
+	out := buf.String()
 	noHostBits(t, "host alerts", out)
 	if !strings.Contains(out, "notify]52;c;aGk=") || !strings.Contains(out, "app]52;c;aGk=A") {
 		t.Errorf("host alerts lost the host's text:\n%s", out)

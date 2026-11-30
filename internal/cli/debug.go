@@ -169,15 +169,16 @@ func debugStartCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(mapDebugStartResult(h.Name, *s, st))
+					return printJSONCmd(cmd, mapDebugStartResult(h.Name, *s, st))
 				}
 				until := "the end of its time"
 				if st.Until != nil {
 					until = clockTime(*st.Until)
 				}
-				fmt.Fprintf(os.Stderr, "Debug is on for %s on %s until %s (%s).\n", shownShort(nameOf(*s)), shownShort(h.Name), until, shownShort(strings.Join(st.Categories, ", ")))
-				fmt.Fprintf(os.Stderr, "The host writes its records to %s.\n", shown(st.File))
-				fmt.Fprintf(os.Stderr, "To trace your keys too, attach with --debug. To stop: %s\n", sessionCommand(h.Name, s.ID, "debug stop"))
+				errOut := ioOf(cmd).ErrOut
+				fmt.Fprintf(errOut, "Debug is on for %s on %s until %s (%s).\n", shownShort(nameOf(*s)), shownShort(h.Name), until, shownShort(strings.Join(st.Categories, ", ")))
+				fmt.Fprintf(errOut, "The host writes its records to %s.\n", shown(st.File))
+				fmt.Fprintf(errOut, "To trace your keys too, attach with --debug. To stop: %s\n", sessionCommand(h.Name, s.ID, "debug stop"))
 				return nil
 			})
 		},
@@ -232,13 +233,13 @@ func debugStopCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(mapDebugStopResult(h.Name, *s, st))
+					return printJSONCmd(cmd, mapDebugStopResult(h.Name, *s, st))
 				}
 				if !st.Stopped {
-					fmt.Fprintf(os.Stderr, "Debug was not on for %s on %s.\n", shown(nameOf(*s)), shown(h.Name))
+					errPrintf(cmd, "Debug was not on for %s on %s.\n", shown(nameOf(*s)), shown(h.Name))
 					return nil
 				}
-				fmt.Fprintf(os.Stderr, "Debug is off for %s on %s. Its records are in %s on the host.\n", shown(nameOf(*s)), shown(h.Name), shown(st.File))
+				errPrintf(cmd, "Debug is off for %s on %s. Its records are in %s on the host.\n", shown(nameOf(*s)), shown(h.Name), shown(st.File))
 				return nil
 			})
 		},
@@ -263,9 +264,9 @@ func debugSaveCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(mapDebugSaveResult(h.Name, *s, f))
+					return printJSONCmd(cmd, mapDebugSaveResult(h.Name, *s, f))
 				}
-				fmt.Fprintf(os.Stderr, "Saved the recent debug record of %s: %s on %s (%s).\n", shown(nameOf(*s)), shown(f.Path), shown(h.Name), sizeText(f.Size))
+				errPrintf(cmd, "Saved the recent debug record of %s: %s on %s (%s).\n", shown(nameOf(*s)), shown(f.Path), shown(h.Name), sizeText(f.Size))
 				return nil
 			})
 		},
@@ -302,7 +303,7 @@ func debugProfileCmd() *cobra.Command {
 				if kind == diag.ProfileCPU {
 					wait += d
 					if !asJSON {
-						defer countDown("Profiling the CPU of "+shown(nameOf(*s)), d)()
+						defer countDown(ioOf(cmd), "Profiling the CPU of "+shown(nameOf(*s)), d)()
 					}
 				}
 				// A CPU profile may take longer than the connection's own time.
@@ -313,9 +314,9 @@ func debugProfileCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(mapDebugProfileResult(h.Name, *s, kind, d, f))
+					return printJSONCmd(cmd, mapDebugProfileResult(h.Name, *s, kind, d, f))
 				}
-				fmt.Fprintf(os.Stderr, "Wrote a %s profile of %s: %s on %s (%s).\n", kind, shown(nameOf(*s)), shown(f.Path), shown(h.Name), sizeText(f.Size))
+				errPrintf(cmd, "Wrote a %s profile of %s: %s on %s (%s).\n", kind, shown(nameOf(*s)), shown(f.Path), shown(h.Name), sizeText(f.Size))
 				return nil
 			})
 		},
@@ -328,9 +329,9 @@ func debugProfileCmd() *cobra.Command {
 // countDown shows the time left on stderr while the client waits, and
 // returns the function that clears it. Without a terminal, it says the
 // time once.
-func countDown(what string, d time.Duration) func() {
-	if !isTerminal(os.Stderr) {
-		fmt.Fprintf(os.Stderr, "%s for %s.\n", what, d)
+func countDown(ios *IOStreams, what string, d time.Duration) func() {
+	if !ios.IsErrTTY() {
+		fmt.Fprintf(ios.ErrOut, "%s for %s.\n", what, d)
 		return func() {}
 	}
 	end := time.Now().Add(d)
@@ -342,10 +343,10 @@ func countDown(what string, d time.Duration) func() {
 		defer t.Stop()
 		for {
 			left := max(time.Until(end).Round(time.Second), 0)
-			fmt.Fprintf(os.Stderr, "\r\x1b[K%s: %s left", what, left)
+			fmt.Fprintf(ios.ErrOut, "\r\x1b[K%s: %s left", what, left)
 			select {
 			case <-stop:
-				fmt.Fprint(os.Stderr, "\r\x1b[K")
+				fmt.Fprint(ios.ErrOut, "\r\x1b[K")
 				return
 			case <-t.C:
 			}

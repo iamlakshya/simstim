@@ -49,7 +49,7 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 	}
 	if len(hosts) == 0 {
 		if asJSON {
-			return printJSON(schema.PolicyApplyResult{V: schema.Version, DryRun: dryRun, Changes: []schema.PolicyDiff{}})
+			return printJSONCmd(cmd, schema.PolicyApplyResult{V: schema.Version, DryRun: dryRun, Changes: []schema.PolicyDiff{}})
 		}
 		say(cmd, "No hosts configured.\n")
 		return nil
@@ -65,7 +65,7 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 	}
 	if dryRun {
 		if asJSON {
-			return printJSON(schema.PolicyApplyResult{V: schema.Version, DryRun: true, Changes: mapPolicyDiffs(diffs), Unreached: unreached})
+			return printJSONCmd(cmd, schema.PolicyApplyResult{V: schema.Version, DryRun: true, Changes: mapPolicyDiffs(diffs), Unreached: unreached})
 		}
 		if len(unreached) > 0 {
 			say(cmd, "Could not reach: %s.\n", strings.Join(unreached, ", "))
@@ -95,7 +95,7 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 		return err
 	}
 	if asJSON {
-		return printJSON(schema.PolicyApplyResult{
+		return printJSONCmd(cmd, schema.PolicyApplyResult{
 			V:         schema.Version,
 			Changes:   mapPolicyDiffs(diffs),
 			Updated:   mapPolicyPushUpdates(pushRes.Updated),
@@ -179,7 +179,7 @@ func collectOneHostPolicyDiffs(ctx context.Context, host client.Host, rawSetting
 }
 
 func printPolicyApplyDiffs(cmd *cobra.Command, diffs []client.SessionPolicyDiff) {
-	out := cmd.OutOrStdout()
+	out := ioOf(cmd).Out
 	for _, d := range diffs {
 		name := shown(d.Session)
 		if name == "" {
@@ -314,7 +314,7 @@ func runPolicyLockdown(cmd *cobra.Command, hostName string, off bool, confirm st
 		}
 	}
 	if asJSON {
-		return printJSON(schema.PolicyLockdownResult{
+		return printJSONCmd(cmd, schema.PolicyLockdownResult{
 			V:         schema.Version,
 			Enabled:   res.Enabled,
 			Hosts:     mapLockdownHostResults(res.Hosts),
@@ -387,14 +387,14 @@ func runHostPolicyRule(cmd *cobra.Command, chosen resolvedLayer, action, door, t
 	}
 	if dryRun {
 		if asJSON {
-			return printJSON(schema.PolicyRuleResult{V: schema.Version, DryRun: true, Rule: mapPolicyRule(rule)})
+			return printJSONCmd(cmd, schema.PolicyRuleResult{V: schema.Version, DryRun: true, Rule: mapPolicyRule(rule)})
 		}
 		say(cmd, "Would %s %s (%s) in %s. No files written.\n", action, shown(formatDoorTarget(door, canon, nil)), ruleID, shown(chosen.label()))
 		return nil
 	}
 	pushRes := pushPolicyAfterFileEdit(cmd.Context(), client.PolicyScope{Kind: "host", Name: chosen.name})
 	if asJSON {
-		return printJSON(schema.PolicyRuleResult{
+		return printJSONCmd(cmd, schema.PolicyRuleResult{
 			V:         schema.Version,
 			Rule:      mapPolicyRule(rule),
 			When:      policyDoorWhen(door),
@@ -436,7 +436,7 @@ func drainPolicyOnContact(ctx context.Context, h client.Host, conn *client.Conn)
 func finishPolicyApplyNoDiffs(cmd *cobra.Command, dryRun, yes, asJSON bool, unreached []string) error {
 	if len(unreached) == 0 || dryRun {
 		if asJSON {
-			return printJSON(schema.PolicyApplyResult{V: schema.Version, DryRun: dryRun, Changes: []schema.PolicyDiff{}, Unreached: unreached})
+			return printJSONCmd(cmd, schema.PolicyApplyResult{V: schema.Version, DryRun: dryRun, Changes: []schema.PolicyDiff{}, Unreached: unreached})
 		}
 		if len(unreached) > 0 {
 			say(cmd, "No reachable running sandboxes differ from the current policy files. Could not reach: %s.\n", strings.Join(unreached, ", "))
@@ -460,7 +460,7 @@ func finishPolicyApplyNoDiffs(cmd *cobra.Command, dryRun, yes, asJSON bool, unre
 	}
 	_ = client.MarkPolicyPending(unreached, true, nil)
 	if asJSON {
-		return printJSON(schema.PolicyApplyResult{V: schema.Version, Changes: []schema.PolicyDiff{}, Unreached: unreached})
+		return printJSONCmd(cmd, schema.PolicyApplyResult{V: schema.Version, Changes: []schema.PolicyDiff{}, Unreached: unreached})
 	}
 	say(cmd, "No reachable running sandboxes differ from the current policy files. Could not reach %s; will apply at next contact.\n", strings.Join(unreached, ", "))
 	return nil

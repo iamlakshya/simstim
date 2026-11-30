@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"os"
-
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -30,7 +28,7 @@ func checkLauncher(cmd *cobra.Command, what, offHint string) error {
 			Kind: client.KindNeedsAnswer,
 		}
 	}
-	if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) || !isTerminal(os.Stderr) {
+	if !ioOf(cmd).AllTerminals() {
 		return &client.UserError{
 			Msg:  what + " needs a terminal",
 			Hint: offHint,

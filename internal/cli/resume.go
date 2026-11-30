@@ -78,7 +78,7 @@ func resumeCmd() *cobra.Command {
 			case !detach:
 				return attach(cmd.Context(), h, s.ID, s.Name)
 			case asJSON:
-				return printJSON(sessionObject(h.Name, s))
+				return printJSONCmd(cmd, sessionObject(h.Name, s))
 			}
 			say(cmd, "Resumed %s/%s (%s, %s): %s.\n", shown(h.Name), shown(s.ID), shown(s.Name), shown(s.Agent), shown(r.res.Why))
 			return nil
@@ -273,7 +273,7 @@ func resumeRunning(cmd *cobra.Command, r resumed, detach, asJSON bool) error {
 		say(cmd, "%s on %s is running, so this attaches.\n", name, host)
 		return attach(cmd.Context(), r.host, r.s.ID, r.s.Name)
 	case asJSON:
-		return printJSON(sessionObject(r.host.Name, r.s))
+		return printJSONCmd(cmd, sessionObject(r.host.Name, r.s))
 	}
 	say(cmd, "%s on %s is already running.\n", name, host)
 	return nil

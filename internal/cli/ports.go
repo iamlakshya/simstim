@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -49,13 +48,13 @@ func portsCmd() *cobra.Command {
 					return err
 				}
 				if asJSON {
-					return printJSON(mapPortsResult(h.Name, s.Name, s.ID, ports))
+					return printJSONCmd(cmd, mapPortsResult(h.Name, s.Name, s.ID, ports))
 				}
 				if len(ports) == 0 {
 					say(cmd, "%s on %s listens on no TCP ports.\n", shown(nameOf(*s)), shown(h.Name))
 					return nil
 				}
-				printPorts(os.Stdout, ports)
+				printPorts(ioOf(cmd).Out, ports)
 				return nil
 			})
 		},
@@ -193,18 +192,19 @@ func runForwardAndOpen(ctx context.Context, plan forwardPlan, rawURL string) err
 	if err != nil {
 		return err
 	}
+	ios := ioFrom(ctx)
 	pair := plan.pairs[0]
 	if pair.Local != pair.Remote {
-		fmt.Fprintf(os.Stderr, "Forwarding %s → %s:%d (port %d was busy)\n", rawURL, plan.host.Name, pair.Remote, pair.Remote)
+		fmt.Fprintf(ios.ErrOut, "Forwarding %s → %s:%d (port %d was busy)\n", rawURL, plan.host.Name, pair.Remote, pair.Remote)
 	} else {
-		fmt.Fprintf(os.Stderr, "Forwarding %s → %s:%d\n", rawURL, plan.host.Name, pair.Remote)
+		fmt.Fprintf(ios.ErrOut, "Forwarding %s → %s:%d\n", rawURL, plan.host.Name, pair.Remote)
 	}
-	fmt.Fprintln(os.Stderr, "Press Ctrl+C to stop.")
+	fmt.Fprintln(ios.ErrOut, "Press Ctrl+C to stop.")
 	if client.InputAllowed(cmdCtx) {
-		c.Stdin = os.Stdin
+		c.Stdin = ios.In
 	}
 	var errb bytes.Buffer
-	c.Stdout, c.Stderr = os.Stdout, io.MultiWriter(os.Stderr, &errb)
+	c.Stdout, c.Stderr = ios.Out, io.MultiWriter(ios.ErrOut, &errb)
 	if err := c.Start(); err != nil {
 		return client.ForwardError(plan.host, err, errb.String())
 	}
@@ -234,7 +234,7 @@ func runForwardAndOpen(ctx context.Context, plan forwardPlan, rawURL string) err
 		}
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Opened %s\n", rawURL)
+	fmt.Fprintf(ios.ErrOut, "Opened %s\n", rawURL)
 	if exited {
 		return nil
 	}

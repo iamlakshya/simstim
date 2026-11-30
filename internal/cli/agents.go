@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -39,16 +38,16 @@ func agentsLsCmd() *cobra.Command {
 		Example: "  " + brand.Name + " agents ls\n" +
 			"  " + brand.Name + " agents ls --json",
 		Args: cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			if asJSON {
-				return printJSON(mapAgentsList(agents.Table))
+				return printJSONCmd(cmd, mapAgentsList(agents.Table))
 			}
 			for _, a := range agents.Table {
 				install := "—"
 				if a.Setup != nil && a.Setup.Install != "" {
 					install = a.Setup.Install
 				}
-				fmt.Printf("%-12s %-16s %-12s %s\n", a.Kind, a.Title, a.Support, install)
+				outPrintf(cmd, "%-12s %-16s %-12s %s\n", a.Kind, a.Title, a.Support, install)
 			}
 			return nil
 		},
@@ -92,7 +91,7 @@ func agentsInstallCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return installAgentJSON(cmd.Context(), h, a, reinstall)
+				return installAgentJSON(cmd, h, a, reinstall)
 			}
 			return installAgent(cmd.Context(), h, a, reinstall, inputOn(cmd))
 		},
@@ -226,8 +225,8 @@ func withHostWord(cmd *cobra.Command, agent, host string) string {
 // installAgentJSON checks whether a is already installed on h or starts its
 // installer session detached, printing schema.AgentInstallResult without
 // attaching or writing non-JSON text to stderr.
-func installAgentJSON(ctx context.Context, h client.Host, a agents.Agent, reinstall bool) error {
-	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+func installAgentJSON(cmd *cobra.Command, h client.Host, a agents.Agent, reinstall bool) error {
+	cctx, cancel := context.WithTimeout(cmd.Context(), 90*time.Second)
 	defer cancel()
 	conn, err := client.Dial(cctx, h, false)
 	if err != nil {
@@ -240,9 +239,9 @@ func installAgentJSON(ctx context.Context, h client.Host, a agents.Agent, reinst
 	}
 	if c, ok := findCheck(checks, a.Kind); ok && c.Installed && !reinstall {
 		conn.Close()
-		return printJSON(mapAgentInstallInstalled(h.Name, a, c))
+		return printJSONCmd(cmd, mapAgentInstallInstalled(h.Name, a, c))
 	}
-	cols, rows := termSize()
+	cols, rows := ioOf(cmd).Size()
 	args := client.TerminalArgs(onboard.InstallArgs(a), cols, rows)
 	applyNoneDowngrade(cctx, conn, h, &args)
 	s, err := conn.NewSession(cctx, args)
@@ -257,13 +256,14 @@ func installAgentJSON(ctx context.Context, h client.Host, a agents.Agent, reinst
 			Code: "protocol",
 		}
 	}
-	return printJSON(mapAgentInstallStarted(h.Name, a, *s, reinstall))
+	return printJSONCmd(cmd, mapAgentInstallStarted(h.Name, a, *s, reinstall))
 }
 
 // installAgent runs an agent's installer in a session on h. With attachOK,
 // which input on gives, it attaches, so the user answers the installer.
 // Otherwise it starts the session, and says how to attach to it.
 func installAgent(ctx context.Context, h client.Host, a agents.Agent, reinstall, attachOK bool) error {
+	ios := ioFrom(ctx)
 	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	conn, err := client.Dial(cctx, h, attachOK)
@@ -278,14 +278,14 @@ func installAgent(ctx context.Context, h client.Host, a agents.Agent, reinstall,
 	if c, ok := findCheck(checks, a.Kind); ok && c.Installed && !reinstall {
 		conn.Close()
 		c = cleanCheck(a, c)
-		fmt.Fprintf(os.Stderr, "%s is already installed on %s, at %s.\n", a.Title, h.Name, c.Path)
-		printAgentChecks(os.Stderr, h.Name, []api.AgentCheck{c})
-		fmt.Fprintf(os.Stderr, "\nTo run its installer again, for example to update it, add --reinstall.\n")
+		fmt.Fprintf(ios.ErrOut, "%s is already installed on %s, at %s.\n", a.Title, h.Name, c.Path)
+		printAgentChecks(ios.ErrOut, h.Name, []api.AgentCheck{c})
+		fmt.Fprintf(ios.ErrOut, "\nTo run its installer again, for example to update it, add --reinstall.\n")
 		return nil
 	}
-	fmt.Fprintf(os.Stderr, "Installing %s on %s with its vendor's installer:\n\n    %s\n\n", a.Title, h.Name, a.Setup.Install)
-	fmt.Fprintf(os.Stderr, "It comes from %s.\nIt runs in a session, so you see its output and can answer its questions.\n\n", a.Setup.Source)
-	cols, rows := termSize()
+	fmt.Fprintf(ios.ErrOut, "Installing %s on %s with its vendor's installer:\n\n    %s\n\n", a.Title, h.Name, a.Setup.Install)
+	fmt.Fprintf(ios.ErrOut, "It comes from %s.\nIt runs in a session, so you see its output and can answer its questions.\n\n", a.Setup.Source)
+	cols, rows := ios.Size()
 	args := client.TerminalArgs(onboard.InstallArgs(a), cols, rows)
 	applyNoneDowngrade(cctx, conn, h, &args)
 	s, err := conn.NewSession(cctx, args)
@@ -295,7 +295,7 @@ func installAgent(ctx context.Context, h client.Host, a agents.Agent, reinstall,
 	}
 	if !attachOK {
 		target := client.CommandTarget(h.Name, s.ID)
-		fmt.Fprintf(os.Stderr, "Started %s. Attach to answer its questions: %s attach %s\n", target, brand.Name, target)
+		fmt.Fprintf(ios.ErrOut, "Started %s. Attach to answer its questions: %s attach %s\n", target, brand.Name, target)
 		return nil
 	}
 	ended, stuck, err := attachSession(ctx, h, s.ID, s.Name)
@@ -303,7 +303,7 @@ func installAgent(ctx context.Context, h client.Host, a agents.Agent, reinstall,
 		return err
 	}
 	if !ended {
-		fmt.Fprintf(os.Stderr, "The installer keeps running. When it is done, run `%s host doctor %s`.\n", brand.Name, h.Name)
+		fmt.Fprintf(ios.ErrOut, "The installer keeps running. When it is done, run `%s host doctor %s`.\n", brand.Name, h.Name)
 		return nil
 	}
 	return afterInstall(ctx, h, a, !stuck)
@@ -340,10 +340,11 @@ func afterInstall(ctx context.Context, h client.Host, a agents.Agent, interactiv
 	if next != "" {
 		l.Try = ""
 	}
-	fmt.Fprintln(os.Stderr)
-	printLine(os.Stderr, l)
+	errOut := ioFrom(ctx).ErrOut
+	fmt.Fprintln(errOut)
+	printLine(errOut, l)
 	if next != "" {
-		fmt.Fprintf(os.Stderr, "\nNext, log in: %s\n", next)
+		fmt.Fprintf(errOut, "\nNext, log in: %s\n", next)
 	}
 	return nil
 }

@@ -21,7 +21,7 @@ import (
 // are declined with a note.
 func startSession(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs) (*client.Session, error) {
 	var answers client.SetupAnswers
-	warnings := stderrFor(jsonOn(cmd), "setup_answers")
+	warnings := stderrFor(cmd, jsonOn(cmd), "setup_answers")
 	if a.Setup == "" {
 		answers = client.LoadSetupAnswers(h.Name)
 		printWarning(warnings, answers.Warning)
@@ -33,7 +33,7 @@ func startSession(cmd *cobra.Command, conn *client.Conn, h client.Host, a client
 		// release artefact into the host cache before starting the sandbox.
 		timeout = 5 * time.Minute
 	}
-	grantWarnings := stderrFor(jsonOn(cmd), "grant_answers")
+	grantWarnings := stderrFor(cmd, jsonOn(cmd), "grant_answers")
 	grantAnswers := client.LoadGrantAnswers(h.Name)
 	printWarning(grantWarnings, grantAnswers.Warning)
 	grantAnswers.Apply(&a)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -58,17 +57,18 @@ func doctorCmd() *cobra.Command {
 				fixes = res
 			}
 			if asJSON {
-				return printJSON(schema.DoctorResult{
+				return printJSONCmd(cmd, schema.DoctorResult{
 					V:      schema.Version,
 					Checks: mapChecks(checks),
 					Fixes:  mapFixes(fixes),
 				})
 			}
-			printf("This computer:\n")
-			printChecks(os.Stdout, os.Stderr, checks)
+			ios := ioOf(cmd)
+			fmt.Fprintln(ios.Out, "This computer:")
+			printChecks(ios.Out, ios.ErrOut, checks)
 			if !fix {
 				for _, f := range fixes {
-					printf("  ✕ %s\n", f.Problem)
+					fmt.Fprintf(ios.Out, "  ✕ %s\n", f.Problem)
 				}
 				if len(fixes) > 0 {
 					say(cmd, "\nTry: %s doctor --fix\n", brand.Name)
@@ -91,7 +91,9 @@ func doctorCmd() *cobra.Command {
 		Short:   "Ask this terminal what it supports: keys, colours and more",
 		Example: "  " + brand.Name + " doctor terminal\n  " + brand.Name + " doctor terminal --json",
 		Args:    cobra.NoArgs,
-		RunE:    func(cmd *cobra.Command, _ []string) error { return runTerminalProbe(cmd.Context(), termJSON) },
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runTerminalProbe(cmd.Context(), ioOf(cmd), termJSON)
+		},
 	}
 	addJSON(termCmd, &termJSON)
 	cmd.AddCommand(termCmd)
@@ -105,7 +107,7 @@ func doctorCmd() *cobra.Command {
 			"  " + brand.Name + " new <host> -- " + brand.HostBinary + " keytest",
 		Example: "  " + brand.Name + " doctor keys\n  " + brand.Name + " doctor keys --json",
 		Args:    cobra.NoArgs,
-		RunE:    func(cmd *cobra.Command, _ []string) error { return runKeyTester(cmd.Context(), keysJSON) },
+		RunE:    func(cmd *cobra.Command, _ []string) error { return runKeyTester(cmd.Context(), ioOf(cmd), keysJSON) },
 	}
 	addJSON(keysCmd, &keysJSON)
 	cmd.AddCommand(keysCmd)
@@ -116,22 +118,27 @@ func doctorCmd() *cobra.Command {
 // until ctx ends: a signal ends its wait for a key, whether or not the read
 // can be cancelled, and its defers put the terminal back.
 func keyTester(ctx context.Context) error {
-	return runKeyTester(ctx, false)
+	return runKeyTester(ctx, ioFrom(ctx), false)
 }
 
-func runKeyTester(ctx context.Context, asJSON bool) error {
-	fd := int(os.Stdin.Fd())
-	var ctrlW io.Writer = os.Stdout
+func runKeyTester(ctx context.Context, ios *IOStreams, asJSON bool) error {
+	ios = ios.normalized()
+	inFile := ios.InFile()
+	if inFile == nil {
+		return &client.UserError{Msg: "the key tester needs a terminal", Hint: "Run it from a terminal.", Code: "no_terminal", Kind: client.KindUsage}
+	}
+	ctrlW := ios.Out
 	if asJSON {
-		w, closeCtrl, err := openTTYControl()
+		w, closeCtrl, err := openTTYControl(inFile)
 		if err != nil {
 			return &client.UserError{Msg: "the key tester needs a terminal", Hint: "Run it from a terminal.", Code: "no_terminal", Kind: client.KindUsage}
 		}
 		defer closeCtrl()
 		ctrlW = w
-	} else if !term.IsTerminal(fd) {
+	} else if !ios.IsInTTY() {
 		return &client.UserError{Msg: "the key tester needs a terminal", Hint: "Run it from a terminal.", Code: "no_terminal", Kind: client.KindUsage}
 	}
+	fd := int(inFile.Fd())
 	s := client.LoadSettings()
 	dk, err := keys.Parse(s.Attach.DetachKey)
 	if err != nil {
@@ -141,7 +148,7 @@ func runKeyTester(ctx context.Context, asJSON bool) error {
 	if err != nil {
 		return &client.UserError{Msg: "bad image paste key: " + err.Error(), Hint: "Fix attach.image_paste_key in the config.", Code: "bad_config", Kind: client.KindUsage}
 	}
-	if err := keyread.CheckStuck(os.Stdin); err != nil {
+	if err := keyread.CheckStuck(inFile); err != nil {
 		return terminalReadError(err)
 	}
 	original, err := term.GetState(fd)
@@ -153,7 +160,7 @@ func runKeyTester(ctx context.Context, asJSON bool) error {
 	defer func() { _ = term.Restore(fd, original) }()
 	stopSIGPIPE := ignoreSIGPIPE()
 	defer stopSIGPIPE()
-	in, done, err := inputOf(os.Stdin)
+	in, done, err := inputOf(inFile)
 	if err != nil {
 		return err
 	}
@@ -170,7 +177,7 @@ func runKeyTester(ctx context.Context, asJSON bool) error {
 	defer cleanupTTY()
 	defer done()
 	if !asJSON {
-		fmt.Printf("Press keys. %s owns %s (detach) and %s (image paste). Press q twice to quit.\r\n\r\n", brand.DisplayName, dk, pk)
+		fmt.Fprintf(ios.Out, "Press keys. %s owns %s (detach) and %s (image paste). Press q twice to quit.\r\n\r\n", brand.DisplayName, dk, pk)
 	}
 	sctx, cancel := stopping(ctx)
 	defer cancel()
@@ -179,7 +186,7 @@ func runKeyTester(ctx context.Context, asJSON bool) error {
 	var writeErr error
 	err = keys.ReadUntil(sctx, in, func(b []byte) bool {
 		for _, p := range f.Feed(b) {
-			if err := emitKeyPiece(os.Stdout, p, asJSON); err != nil {
+			if err := emitKeyPiece(ios.Out, p, asJSON); err != nil {
 				writeErr = err
 				return false
 			}

@@ -49,8 +49,11 @@ var (
 	controllingTTYPath = "/dev/tty"
 )
 
-func openUnixTTYControl() (io.Writer, func(), error) {
-	stdinFD := os.Stdin.Fd()
+func openUnixTTYControl(in *os.File) (io.Writer, func(), error) {
+	if in == nil {
+		return nil, nil, errors.New("stdin is not a terminal")
+	}
+	stdinFD := in.Fd()
 	fd := int(stdinFD)
 	if !term.IsTerminal(fd) {
 		return nil, nil, errors.New("stdin is not a terminal")

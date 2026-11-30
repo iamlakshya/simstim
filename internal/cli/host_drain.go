@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -166,7 +165,7 @@ func upgradeRuntimeOnStart(cmd *cobra.Command, p *prompter, conn *client.Conn, h
 			return ok, nil
 		}
 	}
-	out := io.Writer(os.Stderr)
+	out := ioOf(cmd).ErrOut
 	quiet := jsonOn(cmd)
 	if quiet {
 		out = io.Discard

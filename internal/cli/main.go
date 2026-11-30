@@ -18,12 +18,23 @@ import (
 // Main runs the client with the process's arguments and returns its exit
 // code, which comes from the kind of the error (docs/reference/exit-codes.md).
 func Main() int {
+	return MainWithIO(os.Args[1:], SystemIOStreams())
+}
+
+// MainWithIO runs the client with explicit arguments and I/O streams and
+// returns its exit code without touching process-global os.Std* (decision 0066).
+func MainWithIO(args []string, ios *IOStreams) int {
+	ios = ios.normalized()
+	if args == nil {
+		args = []string{}
+	}
 	ctx, stop := listen()
 	defer stop()
 	client.ResetFlightRecorder()
 	a := defaultApp()
-	args := os.Args[1:]
-	cmd, err := rootWithApp(a).ExecuteContextC(withApp(withLine(ctx, args), a))
+	root := rootWithAppAndIO(a, ios)
+	root.SetArgs(args)
+	cmd, err := root.ExecuteContextC(withIO(withApp(withLine(ctx, args), a), ios))
 	// ctx ends only at a signal.
 	signalled := ctx.Err() != nil
 	recent := client.FlightRecords(flightPrintLimit)
@@ -32,8 +43,8 @@ func Main() int {
 	}
 	// The debug files are complete before the process ends.
 	asJSON := jsonAsked(cmd, args)
-	stopDebug(stderrFor(asJSON, "debug_incomplete"))
-	return finish(os.Stderr, err, cmd, colourAsked(cmd, args, os.Stderr), signalled, asJSON, recent)
+	stopDebug(stderrForIO(ios.ErrOut, asJSON, "debug_incomplete"))
+	return finish(ios.ErrOut, err, cmd, colourAskedIO(cmd, args, ios), signalled, asJSON, recent)
 }
 
 // stopDebug ends the client's debug run, and writes any warning on its
@@ -41,9 +52,15 @@ func Main() int {
 var stopDebug = client.StopDebug
 
 // Root builds the command tree wired with the default composition root.
-func Root() *cobra.Command { return rootWithApp(defaultApp()) }
+func Root() *cobra.Command { return rootWithAppAndIO(defaultApp(), nil) }
 
-func rootWithApp(a *app) *cobra.Command {
+// RootWithIO builds the command tree wired with the default composition root
+// and bound to explicit I/O streams.
+func RootWithIO(ios *IOStreams) *cobra.Command {
+	return rootWithAppAndIO(defaultApp(), ios.normalized())
+}
+
+func rootWithAppAndIO(a *app, ios *IOStreams) *cobra.Command {
 	root := &cobra.Command{
 		Use:   brand.Name,
 		Short: "Run any coding agent on any host, and use it as if it ran here",
@@ -81,13 +98,14 @@ func rootWithApp(a *app) *cobra.Command {
 	}
 	guard(root)
 	attachApp(root, a)
+	attachIO(root, ios)
 	return root
 }
 
 func runRoot(cmd *cobra.Command, _ []string) error {
 	if boolFlag(cmd, "old-version") {
 		warnOld(cmd, oldVersionShort)
-		fmt.Fprintf(cmd.OutOrStdout(), "%s version %s\n", cmd.Name(), cmd.Version)
+		outPrintf(cmd, "%s version %s\n", cmd.Name(), cmd.Version)
 		return nil
 	}
 	return runHome(cmd)
@@ -100,16 +118,16 @@ func versionCmd() *cobra.Command {
 		Short:   "Print the version",
 		Example: "  " + brand.Name + " version\n  " + brand.Name + " version --json",
 		Args:    cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			if asJSON {
-				return printJSON(schema.VersionResult{
+				return printJSONCmd(cmd, schema.VersionResult{
 					V:        schema.Version,
 					Helper:   client.HelperVersion(),
 					Protocol: version.Protocol,
 					Version:  version.Version,
 				})
 			}
-			fmt.Printf("%s %s (protocol %s, host helper %s)\n", brand.Name, version.Version, version.Protocol, client.HelperVersion())
+			outPrintf(cmd, "%s %s (protocol %s, host helper %s)\n", brand.Name, version.Version, version.Protocol, client.HelperVersion())
 			return nil
 		},
 	}

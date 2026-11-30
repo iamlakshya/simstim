@@ -39,7 +39,8 @@ func printScrollback(ctx context.Context, conn *client.Conn) {
 	if err != nil {
 		return
 	}
+	out := ioFrom(ctx).Out
 	for _, line := range scrollbackAdvice(client.CleanSessions(sessions)) {
-		fmt.Printf("  ! scrollback: %s\n", line)
+		fmt.Fprintf(out, "  ! scrollback: %s\n", line)
 	}
 }

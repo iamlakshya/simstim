@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 
@@ -58,7 +57,8 @@ func runAgentTokenLogin(cmd *cobra.Command, args []string, hostName string) erro
 func captureAndStoreAgentToken(cmd *cobra.Command, a agents.Agent, tl *agents.TokenLogin) error {
 	cmdLine := strings.Join(tl.Command, " ")
 	say(cmd, "Running `%s` on this machine. The token will be captured and hidden from your terminal.\n", cmdLine)
-	tok, err := tokenLoginRunner(cmd.Context(), tl.Command, tl.TokenPrefix, os.Stdin, os.Stderr)
+	ios := ioOf(cmd)
+	tok, err := tokenLoginRunner(cmd.Context(), tl.Command, tl.TokenPrefix, ios.In, ios.ErrOut)
 	if err != nil {
 		var execErr *exec.Error
 		if errors.As(err, &execErr) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -236,7 +235,7 @@ func printForkJSON(cmd *cobra.Command, h client.Host, res *client.ForkResult, fi
 			children = append(children, mapSessionItem(h.Name, *ch.Session))
 		}
 	}
-	if err := printJSON(schema.ForkResult{
+	if err := printJSONCmd(cmd, schema.ForkResult{
 		V:        schema.Version,
 		Host:     h.Name,
 		Parent:   res.Source,
@@ -258,7 +257,7 @@ func printForkText(cmd *cobra.Command, h client.Host, res *client.ForkResult, fi
 	}
 	for _, ch := range res.Children {
 		if ch.Error != nil {
-			fmt.Fprintf(os.Stderr, "Failed %s on %s: %s.\n", shown(ch.Name), shown(h.Name), shown(ch.Error.Message))
+			errPrintf(cmd, "Failed %s on %s: %s.\n", shown(ch.Name), shown(h.Name), shown(ch.Error.Message))
 			continue
 		}
 		if ch.Session != nil {
@@ -269,7 +268,7 @@ func printForkText(cmd *cobra.Command, h client.Host, res *client.ForkResult, fi
 	if firstErr != nil {
 		r := describe(firstErr, cmd)
 		if r.try != "" {
-			fmt.Fprintf(os.Stderr, "\nTry: %s\n", shown(r.try))
+			errPrintf(cmd, "\nTry: %s\n", shown(r.try))
 		}
 		return silentError{code: exitCode(r.kind)}
 	}

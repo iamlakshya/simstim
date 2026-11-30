@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -97,7 +96,7 @@ func runHostUpgrade(ctx context.Context, cmd *cobra.Command, name, imagesMode st
 
 	reportHostUpgrade(cmd, h.Name, ver, outcome, rtRes, feedRes)
 	if asJSON {
-		return printJSON(mapHostUpgrade(h.Name, ver, outcome, rtRes, feedRes))
+		return printJSONCmd(cmd, mapHostUpgrade(h.Name, ver, outcome, rtRes, feedRes))
 	}
 	return nil
 }
@@ -123,7 +122,7 @@ func syncUpgradeArtifacts(
 	defer conn.Close()
 	var progressOut io.Writer
 	if !asJSON {
-		progressOut = os.Stderr
+		progressOut = ioFrom(ctx).ErrOut
 	}
 	var rtRes client.EnsureRuntimeResult
 	if hasRuntime && conn.HasFeature("runtime") {

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -19,14 +20,6 @@ import (
 )
 
 func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
-
-func termSize() (int, int) {
-	c, r, err := term.GetSize(int(os.Stdout.Fd()))
-	if err != nil {
-		return 80, 24
-	}
-	return c, r
-}
 
 type newOpts struct {
 	agent, dir, name, base, wallLevel, image, in, task          string
@@ -172,7 +165,7 @@ func renameCmd() *cobra.Command {
 				updated.Name = want
 				client.RememberSession(h.Name, updated)
 				if asJSON {
-					return printJSON(mapRenameResult(h.Name, *s, want))
+					return printJSONCmd(cmd, mapRenameResult(h.Name, *s, want))
 				}
 				say(cmd, "Renamed %s to %s on %s.\n", shown(nameOf(*s)), shown(want), shown(h.Name))
 				return nil
@@ -255,10 +248,10 @@ func listAll(ctx context.Context, hosts []client.Host) []hostSessions {
 // keeps the columns after it in line. What a host sent is cleaned first
 // (api.CleanText). The JSON keeps the host's own values.
 func printSessions(all []hostSessions) {
-	printSessionsWithDrift(all, nil, nil)
+	printSessionsWithDrift(SystemIOStreams().Out, all, nil, nil)
 }
 
-func printSessionsWithDrift(all []hostSessions, settings *client.Settings, hostMap map[string]client.Host) {
+func printSessionsWithDrift(out io.Writer, all []hostSessions, settings *client.Settings, hostMap map[string]client.Host) {
 	results := make([]hostSessions, len(all))
 	for i, r := range all {
 		results[i] = hostSessions{Host: r.Host, Sessions: client.CleanSessions(r.Sessions), Error: client.CleanLine(r.Error)}
@@ -287,11 +280,11 @@ func printSessionsWithDrift(all []hostSessions, settings *client.Settings, hostM
 	for _, r := range results {
 		host := shown(r.Host)
 		if r.Error != "" {
-			fmt.Printf("%s  ◌ %s\n", host, shown(r.Error))
+			fmt.Fprintf(out, "%s  ◌ %s\n", host, shown(r.Error))
 			continue
 		}
 		if len(r.Sessions) == 0 {
-			fmt.Printf("%s  no sessions\n", host)
+			fmt.Fprintf(out, "%s  no sessions\n", host)
 			continue
 		}
 		ordered, indented := groupSessionsForLS(r.Sessions)
@@ -306,9 +299,9 @@ func printSessionsWithDrift(all []hostSessions, settings *client.Settings, hostM
 				if wl == "" {
 					wl = "-"
 				}
-				fmt.Printf("%-14s %-10s %-20s %-9s %-*s %-*s %6s  %s%s\n", host, shown(s.ID), trunc(name, 20), shown(s.Agent), wallW, wl, stateW, stateLabel(s), age(s.CreatedAt), shown(s.Cwd), extra)
+				fmt.Fprintf(out, "%-14s %-10s %-20s %-9s %-*s %-*s %6s  %s%s\n", host, shown(s.ID), trunc(name, 20), shown(s.Agent), wallW, wl, stateW, stateLabel(s), age(s.CreatedAt), shown(s.Cwd), extra)
 			} else {
-				fmt.Printf("%-14s %-10s %-20s %-9s %-*s %6s  %s%s\n", host, shown(s.ID), trunc(name, 20), shown(s.Agent), stateW, stateLabel(s), age(s.CreatedAt), shown(s.Cwd), extra)
+				fmt.Fprintf(out, "%-14s %-10s %-20s %-9s %-*s %6s  %s%s\n", host, shown(s.ID), trunc(name, 20), shown(s.Agent), stateW, stateLabel(s), age(s.CreatedAt), shown(s.Cwd), extra)
 			}
 		}
 	}
@@ -370,7 +363,7 @@ func lsCmd() *cobra.Command {
 			results := listAll(cmd.Context(), hosts)
 			rememberLists(results)
 			if asJSON {
-				return printJSON(mapHostSessionsList(results))
+				return printJSONCmd(cmd, mapHostSessionsList(results))
 			}
 			var settingsPtr *client.Settings
 			if rawSettings, cerr := client.LoadSettingsRawStrict(); cerr == nil {
@@ -380,7 +373,7 @@ func lsCmd() *cobra.Command {
 			for _, h := range hosts {
 				hostMap[h.Name] = h
 			}
-			printSessionsWithDrift(results, settingsPtr, hostMap)
+			printSessionsWithDrift(ioOf(cmd).Out, results, settingsPtr, hostMap)
 			return nil
 		},
 	}

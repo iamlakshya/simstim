@@ -165,7 +165,7 @@ func executeRewind(ctx context.Context, cmd *cobra.Command, f found, listRes api
 	}
 	client.RememberSession(f.host.Name, rw.Session)
 	if o.asJSON {
-		return printJSON(schema.RewindResult{
+		return printJSONCmd(cmd, schema.RewindResult{
 			V:          schema.Version,
 			Host:       f.host.Name,
 			ID:         f.s.ID,
@@ -246,7 +246,7 @@ func printRewindList(cmd *cobra.Command, hostName string, s client.Session, res 
 				Refs:      cloneStringMap(cp.Refs),
 			}
 		}
-		return printJSON(schema.RewindList{
+		return printJSONCmd(cmd, schema.RewindList{
 			V:           schema.Version,
 			Host:        hostName,
 			ID:          s.ID,
@@ -263,7 +263,7 @@ func printRewindList(cmd *cobra.Command, hostName string, s client.Session, res 
 	}
 	var b strings.Builder
 	writeCheckpointList(&b, hostName, s, res)
-	printf("%s", b.String())
+	outPrintf(cmd, "%s", b.String())
 	return nil
 }
 

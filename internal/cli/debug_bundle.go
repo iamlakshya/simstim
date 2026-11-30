@@ -40,9 +40,9 @@ func debugBundleCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSON(mapDebugBundleResult(res))
+				return printJSONCmd(cmd, mapDebugBundleResult(res))
 			}
-			printBundle(os.Stderr, res)
+			printBundle(ioOf(cmd).ErrOut, res)
 			return nil
 		},
 	}

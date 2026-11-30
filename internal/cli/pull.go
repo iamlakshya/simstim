@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -79,7 +80,7 @@ func pullCmd() *cobra.Command {
 					case apply:
 						mode = "apply"
 					}
-					return printJSON(mapPullResult(h.Name, *s, mode, gitRes, convRes))
+					return printJSONCmd(cmd, mapPullResult(h.Name, *s, mode, gitRes, convRes))
 				}
 				return offerPullConversation(ctx, cmd, h, conn, s, "", pullConversationOpts{
 					Mode:         api.PullModeAsk,
@@ -153,7 +154,7 @@ func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *cl
 		if !p.on {
 			return false, nil
 		}
-		fmt.Fprintf(os.Stderr, "Flagged changes: %s\n", client.CleanLine(res.Summary()))
+		errPrintf(cmd, "Flagged changes: %s\n", client.CleanLine(res.Summary()))
 		if apply {
 			return p.yesNo("Apply these flagged changes to the working tree?", false)
 		}
@@ -184,54 +185,54 @@ func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *cl
 		}
 	}
 	if !jsonOn(cmd) {
-		printPullBundleResult(h, s, res, includeDirty, apply)
+		printPullBundleResult(ioOf(cmd).ErrOut, h, s, res, includeDirty, apply)
 	}
 	return &res, nil
 }
 
-func printPullBundleResult(h client.Host, s *client.Session, res client.PullBundleResult, includeDirty, apply bool) {
+func printPullBundleResult(w io.Writer, h client.Host, s *client.Session, res client.PullBundleResult, includeDirty, apply bool) {
 	if res.NothingNew {
-		fmt.Fprintf(os.Stderr, "Nothing new on %s from %s on %s.\n", pullBranchLabel(res.Branch), client.CleanLine(s.Name), h.Name)
-		printPullDirtyNote(res.Dirty, includeDirty, apply)
+		fmt.Fprintf(w, "Nothing new on %s from %s on %s.\n", pullBranchLabel(res.Branch), client.CleanLine(s.Name), h.Name)
+		printPullDirtyNote(w, res.Dirty, includeDirty, apply)
 		return
 	}
 	if apply {
-		fmt.Fprintf(os.Stderr, "Applied %s from %s on %s to the working tree", pullBranchLabel(res.Branch), client.CleanLine(s.Name), h.Name)
+		fmt.Fprintf(w, "Applied %s from %s on %s to the working tree", pullBranchLabel(res.Branch), client.CleanLine(s.Name), h.Name)
 		if stat := formatPullDiffStat(res.Stat); stat != "" {
-			fmt.Fprintf(os.Stderr, " (%s)", stat)
+			fmt.Fprintf(w, " (%s)", stat)
 		}
 		if res.HasDirty {
-			fmt.Fprintf(os.Stderr, " (including uncommitted changes)")
+			fmt.Fprintf(w, " (including uncommitted changes)")
 		}
-		fmt.Fprintln(os.Stderr, ".")
-		printPullDirtyNote(res.Dirty, res.HasDirty, true)
-		fmt.Fprintln(os.Stderr, "Next: git status && git diff HEAD")
+		fmt.Fprintln(w, ".")
+		printPullDirtyNote(w, res.Dirty, res.HasDirty, true)
+		fmt.Fprintln(w, "Next: git status && git diff HEAD")
 		return
 	}
-	fmt.Fprintf(os.Stderr, "Fetched %s from %s on %s into %s", client.CleanLine(res.Branch), client.CleanLine(s.Name), h.Name, client.CleanLine(res.Into))
+	fmt.Fprintf(w, "Fetched %s from %s on %s into %s", client.CleanLine(res.Branch), client.CleanLine(s.Name), h.Name, client.CleanLine(res.Into))
 	if res.Ahead != "" && res.Ahead != "0" {
-		fmt.Fprintf(os.Stderr, ": %s commits that your current branch does not have", res.Ahead)
+		fmt.Fprintf(w, ": %s commits that your current branch does not have", res.Ahead)
 	}
 	if res.HasDirty {
-		fmt.Fprintf(os.Stderr, " (including uncommitted changes)")
+		fmt.Fprintf(w, " (including uncommitted changes)")
 	}
-	fmt.Fprintln(os.Stderr, ".")
+	fmt.Fprintln(w, ".")
 	if stat := formatPullDiffStat(res.Stat); stat != "" {
-		fmt.Fprintf(os.Stderr, "Changes: %s.\n", stat)
+		fmt.Fprintf(w, "Changes: %s.\n", stat)
 	}
-	printPullDirtyNote(res.Dirty, res.HasDirty, false)
-	fmt.Fprintf(os.Stderr, "Next: git diff HEAD...%s\n", client.ShellQuote(res.Into))
+	printPullDirtyNote(w, res.Dirty, res.HasDirty, false)
+	fmt.Fprintf(w, "Next: git diff HEAD...%s\n", client.ShellQuote(res.Into))
 }
 
-func printPullDirtyNote(dirty int, included, apply bool) {
+func printPullDirtyNote(w io.Writer, dirty int, included, apply bool) {
 	if dirty <= 0 || included {
 		return
 	}
 	if apply {
-		fmt.Fprintf(os.Stderr, "The session has %d files with uncommitted changes; pass --include-dirty to apply them too.\n", dirty)
+		fmt.Fprintf(w, "The session has %d files with uncommitted changes; pass --include-dirty to apply them too.\n", dirty)
 		return
 	}
-	fmt.Fprintf(os.Stderr, "The session has %d files with uncommitted changes; they stay on the host until they are committed there.\n", dirty)
+	fmt.Fprintf(w, "The session has %d files with uncommitted changes; they stay on the host until they are committed there.\n", dirty)
 }
 
 func pullBranchLabel(branch string) string {
@@ -318,18 +319,19 @@ func pull(ctx context.Context, cmd *cobra.Command, h client.Host, s *client.Sess
 		}
 		return nil, &client.UserError{Msg: "git fetch failed: " + client.CleanLine(msg), Hint: "Check that ssh " + h.SSH + " works, then run the git fetch yourself.", Code: "fetch_failed"}
 	}
+	errOut := ioOf(cmd).ErrOut
 	ahead, _ := gitOut(ctx, "rev-list", "--count", into, "^HEAD")
 	head, _ := gitOut(ctx, "rev-parse", "--verify", "refs/heads/"+into)
 	if !jsonOn(cmd) {
-		fmt.Fprintf(os.Stderr, "Fetched %s from %s on %s into %s", shown(repo.Branch), shown(nameOf(*s)), shown(h.Name), shown(into))
+		fmt.Fprintf(errOut, "Fetched %s from %s on %s into %s", shown(repo.Branch), shown(nameOf(*s)), shown(h.Name), shown(into))
 		if ahead != "" && ahead != "0" {
-			fmt.Fprintf(os.Stderr, ": %s commits that your current branch does not have", ahead)
+			fmt.Fprintf(errOut, ": %s commits that your current branch does not have", ahead)
 		}
-		fmt.Fprintln(os.Stderr, ".")
+		fmt.Fprintln(errOut, ".")
 		if repo.Dirty > 0 {
-			fmt.Fprintf(os.Stderr, "The session has %d files with uncommitted changes; they stay on the host until they are committed there.\n", repo.Dirty)
+			fmt.Fprintf(errOut, "The session has %d files with uncommitted changes; they stay on the host until they are committed there.\n", repo.Dirty)
 		}
-		fmt.Fprintf(os.Stderr, "Next: git diff HEAD...%s\n", client.ShellQuote(into))
+		fmt.Fprintf(errOut, "Next: git diff HEAD...%s\n", client.ShellQuote(into))
 	}
 	return &client.PullBundleResult{
 		Branch: repo.Branch,

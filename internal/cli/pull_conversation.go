@@ -73,12 +73,7 @@ func sayConv(cmd *cobra.Command, format string, a ...any) {
 	if cmd != nil && jsonOn(cmd) {
 		return
 	}
-	w := os.Stderr
-	if cmd != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), format, a...)
-		return
-	}
-	fmt.Fprintf(w, format, a...)
+	fmt.Fprintf(ioOf(cmd).ErrOut, format, a...)
 }
 
 // confirmAndNoteCarriedConversation runs the user-facing confirmation when
@@ -99,7 +94,7 @@ func confirmAndNoteCarriedConversation(cmd *cobra.Command, hostName string, conv
 				Kind: client.KindRefused,
 			}
 		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: local %s conversation files may hold pasted secrets: %s.\n",
+		fmt.Fprintf(ioOf(cmd).ErrOut, "Warning: local %s conversation files may hold pasted secrets: %s.\n",
 			conv.AgentKind, client.CleanLine(summary))
 		ok, err := p.yesNo(fmt.Sprintf("Copy this conversation to %s anyway?", shownShort(hostName)), false)
 		if err != nil {
@@ -274,7 +269,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 		if !p.on {
 			return false, nil
 		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "Flagged conversation content: %s\n", client.CleanLine(res.Summary()))
+		fmt.Fprintf(ioOf(cmd).ErrOut, "Flagged conversation content: %s\n", client.CleanLine(res.Summary()))
 		return p.yesNo("Copy this conversation to your laptop anyway?", false)
 	}
 	pullOpt := client.PullConversationOptions{

@@ -222,7 +222,7 @@ func (g *guide) runSession(h client.Host, a onboard.Action) (string, bool, error
 		cancel()
 		return "", false, err
 	}
-	cols, rows := termSize()
+	cols, rows := ioFrom(g.ctx).Size()
 	args := client.TerminalArgs(a.Args, cols, rows)
 	applyNoneDowngrade(cctx, conn, h, &args)
 	s, err := conn.NewSession(cctx, args)

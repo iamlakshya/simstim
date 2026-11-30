@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -35,14 +34,14 @@ func configCmd() *cobra.Command {
 			}
 			entries := tui.Keymap(s)
 			if asJSON {
-				return printJSON(mapKeymapEntries(entries))
+				return printJSONCmd(cmd, mapKeymapEntries(entries))
 			}
 			for _, e := range entries {
 				keys := strings.Join(e.Keys, ", ")
 				if keys == "" {
 					keys = "(palette only)"
 				}
-				fmt.Printf("%-32s %s\n", e.Command, keys)
+				outPrintf(cmd, "%-32s %s\n", e.Command, keys)
 			}
 			return nil
 		},
@@ -54,13 +53,13 @@ func configCmd() *cobra.Command {
 		Short:   "Print where the configuration lives",
 		Example: "  " + brand.Name + " config path\n  " + brand.Name + " config path --json",
 		Args:    cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			dir := client.ConfigDir()
 			if pathJSON {
-				return printJSON(mapConfigPathResult(dir))
+				return printJSONCmd(cmd, mapConfigPathResult(dir))
 			}
-			fmt.Println(filepath.Join(dir, "config.toml"))
-			fmt.Println(filepath.Join(dir, "hosts.toml"))
+			outPrintln(cmd, filepath.Join(dir, "config.toml"))
+			outPrintln(cmd, filepath.Join(dir, "hosts.toml"))
 			return nil
 		},
 	}

@@ -26,7 +26,7 @@ func configCheckCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			rep := runConfigCheck()
 			if asJSON {
-				if err := printJSON(mapConfigReport(rep)); err != nil {
+				if err := printJSONCmd(cmd, mapConfigReport(rep)); err != nil {
 					return err
 				}
 				if !rep.OK {
@@ -122,25 +122,25 @@ func printConfigCheck(cmd *cobra.Command, rep configReport) {
 
 	for _, cf := range rep.Files {
 		if !cf.Exists {
-			printf("%s: none yet\n", cf.Path)
+			outPrintf(cmd, "%s: none yet\n", cf.Path)
 			continue
 		}
 		fs := byFile[cf.Path]
 		if len(fs) == 0 {
-			printf("%s: no problems\n", cf.Path)
+			outPrintf(cmd, "%s: no problems\n", cf.Path)
 			continue
 		}
 		sortFindings(fs)
 		for _, f := range fs {
-			printf("%s\n", formatFinding(f))
+			outPrintf(cmd, "%s\n", formatFinding(f))
 		}
 	}
 
 	if errCount == 0 && len(rep.Layers) > 0 {
-		printf("Layers for this folder: %s\n", strings.Join(rep.Layers, " -> "))
+		outPrintf(cmd, "Layers for this folder: %s\n", strings.Join(rep.Layers, " -> "))
 	}
 	if errCount > 0 || warnCount > 0 {
-		printf("%s\n", configSummary(errCount, warnCount, len(rep.Files)))
+		outPrintf(cmd, "%s\n", configSummary(errCount, warnCount, len(rep.Files)))
 	}
 	if errCount > 0 {
 		say(cmd, "\nTry: %s\n", configCheckTryHint(rep.Findings, errFiles))

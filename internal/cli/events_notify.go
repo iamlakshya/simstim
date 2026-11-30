@@ -99,8 +99,9 @@ func runEventsNotify(cmd *cobra.Command, hosts []client.Host, sessionID string, 
 	var outMu sync.Mutex
 	var notifyWarned bool
 	ctx := cmd.Context()
-	outW := cmd.OutOrStdout()
-	errW := cmd.ErrOrStderr()
+	ios := ioOf(cmd)
+	outW := ios.Out
+	errW := ios.ErrOut
 
 	watchOpts := client.NotifyWatchOptions{
 		Hosts:      hosts,

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"strings"
 	"time"
 
@@ -127,7 +126,7 @@ func runHostSet(ctx context.Context, cmd *cobra.Command, p *prompter, name strin
 			return err
 		}
 	}
-	idleOut := io.Writer(os.Stderr)
+	idleOut := ioOf(cmd).ErrOut
 	if asJSON {
 		idleOut = io.Discard
 	}
@@ -139,7 +138,7 @@ func runHostSet(ctx context.Context, cmd *cobra.Command, p *prompter, name strin
 		return err
 	}
 	if asJSON {
-		return printJSON(mapHostSetResult(h, parsed.items, oldFloor, oldIdle, oldTrusted, oldLabels, drainRes))
+		return printJSONCmd(cmd, mapHostSetResult(h, parsed.items, oldFloor, oldIdle, oldTrusted, oldLabels, drainRes))
 	}
 	printHostSetChanges(cmd, h.Name, parsed.items, oldFloor, oldIdle, oldTrusted, oldLabels)
 	return nil

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -40,7 +39,7 @@ var (
 func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, labels map[string]string, floor string, trusted, yes bool) error {
 	ctx := cmd.Context()
 	asJSON := jsonOn(cmd)
-	w := io.Writer(os.Stderr)
+	w := ioOf(cmd).ErrOut
 	if asJSON {
 		w = io.Discard
 	}
@@ -97,7 +96,7 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 	}
 	idleOut := applyCreatedIdle(ctx, cmd, w, addOut.host, asJSON)
 	if asJSON {
-		return printJSON(mapHostAddResult(addOut, true, idleOut))
+		return printJSONCmd(cmd, mapHostAddResult(addOut, true, idleOut))
 	}
 	fmt.Fprintf(w, "Added this Mac as %s in %s.\n", h.Name, time.Since(start).Round(time.Second))
 	return nil

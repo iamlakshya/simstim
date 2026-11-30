@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -37,8 +36,8 @@ func apiSchemaCmd() *cobra.Command {
 			"  " + brand.Name + " api schema session\n" +
 			"  " + brand.Name + " api schema --all --json",
 		Args: cobra.MaximumNArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
-			return runAPISchema(args, all, asJSON)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runAPISchema(cmd, args, all, asJSON)
 		},
 	}
 	addAll(cmd, &all, "print every JSON Schema document in one JSON object")
@@ -46,7 +45,7 @@ func apiSchemaCmd() *cobra.Command {
 	return cmd
 }
 
-func runAPISchema(args []string, all, asJSON bool) error {
+func runAPISchema(cmd *cobra.Command, args []string, all, asJSON bool) error {
 	if all && len(args) > 0 {
 		return &client.UserError{
 			Msg:  "--all cannot be used with a schema name",
@@ -56,19 +55,19 @@ func runAPISchema(args []string, all, asJSON bool) error {
 		}
 	}
 	if len(args) == 1 {
-		return printSingleSchema(args[0])
+		return printSingleSchema(cmd, args[0])
 	}
 	if all {
-		return printAllSchemas()
+		return printAllSchemas(cmd)
 	}
 	if asJSON {
-		return printJSON(schema.Catalog())
+		return printJSONCmd(cmd, schema.Catalog())
 	}
-	printSchemaTable()
+	printSchemaTable(cmd)
 	return nil
 }
 
-func printSingleSchema(name string) error {
+func printSingleSchema(cmd *cobra.Command, name string) error {
 	if _, ok := schema.Lookup(name); !ok {
 		return &client.UnknownNameError{
 			UserError: &client.UserError{
@@ -89,32 +88,32 @@ func printSingleSchema(name string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stdout.Write(jsonSafe(raw)); err != nil {
+	if _, err := ioOf(cmd).Out.Write(jsonSafe(raw)); err != nil {
 		return fmt.Errorf("write schema JSON: %w", err)
 	}
 	return nil
 }
 
-func printAllSchemas() error {
+func printAllSchemas(cmd *cobra.Command) error {
 	all, err := schema.GenerateAll()
 	if err != nil {
 		return err
 	}
-	return printJSON(schema.SchemaBundle{
+	return printJSONCmd(cmd, schema.SchemaBundle{
 		V:       schema.Version,
 		Schemas: all,
 	})
 }
 
-func printSchemaTable() {
+func printSchemaTable(cmd *cobra.Command) {
 	reg := schema.Registry()
 	nameW := len("SCHEMA")
 	for _, e := range reg {
 		nameW = max(nameW, len(e.Name))
 	}
-	printf("%-*s  %-3s  %-12s  %-12s  %s\n", nameW, "SCHEMA", "V", "TIER", "SHAPE", "COMMANDS")
+	outPrintf(cmd, "%-*s  %-3s  %-12s  %-12s  %s\n", nameW, "SCHEMA", "V", "TIER", "SHAPE", "COMMANDS")
 	for _, e := range reg {
-		printf("%-*s  v%-2d  %-12s  %-12s  %s\n",
+		outPrintf(cmd, "%-*s  v%-2d  %-12s  %-12s  %s\n",
 			nameW, e.Name, e.Version, e.Tier, e.TopLevel, strings.Join(e.Commands, ", "))
 	}
 }

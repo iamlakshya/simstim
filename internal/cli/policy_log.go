@@ -95,14 +95,15 @@ func runPolicyLogSnapshot(cmd *cobra.Command, in, door, since string, asJSON boo
 			for i, e := range res.Entries {
 				entries[i] = mapPolicyLogEntry(e)
 			}
-			return printJSON(entries)
+			return printJSONCmd(cmd, entries)
 		}
+		out := ioOf(cmd).Out
 		if len(res.Entries) == 0 {
-			fmt.Fprintln(cmd.OutOrStdout(), "No policy log entries.")
+			fmt.Fprintln(out, "No policy log entries.")
 			return nil
 		}
 		for _, e := range res.Entries {
-			fmt.Fprintln(cmd.OutOrStdout(), formatPolicyLogLine(e, time.Local))
+			fmt.Fprintln(out, formatPolicyLogLine(e, time.Local))
 		}
 		return nil
 	})
@@ -130,7 +131,7 @@ func runPolicyLogFollow(cmd *cobra.Command, in, door, since string, asJSON bool)
 	if err != nil {
 		return err
 	}
-	out := cmd.OutOrStdout()
+	out := ioOf(cmd).Out
 	req := api.PolicyLogArgs{
 		ID:     targetID,
 		Door:   door,

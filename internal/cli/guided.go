@@ -91,9 +91,10 @@ type guide struct {
 }
 
 func newGuide(ctx context.Context, o guideOpts, local onboard.Local) *guide {
-	tty := isTerminal(os.Stdin) && isTerminal(os.Stdout) && isTerminal(os.Stderr)
-	g := &guide{ctx: ctx, in: os.Stdin, out: os.Stderr, tty: tty,
-		local: local, o: o, log: &onboard.Log{}, p: &prompter{ctx: ctx, in: os.Stdin, out: os.Stderr, on: tty, path: brand.Name + " setup"}}
+	ios := ioFrom(ctx)
+	tty := ios.AllTerminals()
+	g := &guide{ctx: ctx, in: ios.In, out: ios.ErrOut, tty: tty,
+		local: local, o: o, log: &onboard.Log{}, p: &prompter{ctx: ctx, in: ios.In, out: ios.ErrOut, on: tty, path: brand.Name + " setup"}}
 	g.session, g.checks = g.runSession, g.agentChecks
 	return g
 }

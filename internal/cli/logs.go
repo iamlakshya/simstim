@@ -93,14 +93,15 @@ func runLogsSnapshot(cmd *cobra.Command, a address, since string, asJSON bool) e
 			for i, e := range res.Entries {
 				entries[i] = mapSessionLogEntry(e)
 			}
-			return printJSON(entries)
+			return printJSONCmd(cmd, entries)
 		}
+		out := ioOf(cmd).Out
 		if len(res.Entries) == 0 {
-			fmt.Fprintln(cmd.OutOrStdout(), "No log entries.")
+			fmt.Fprintln(out, "No log entries.")
 			return nil
 		}
 		for _, e := range res.Entries {
-			fmt.Fprintln(cmd.OutOrStdout(), api.FormatSessionLogLine(e, time.Local))
+			fmt.Fprintln(out, api.FormatSessionLogLine(e, time.Local))
 		}
 		return nil
 	})
@@ -128,7 +129,7 @@ func runLogsFollow(cmd *cobra.Command, a address, since string, asJSON bool) err
 	}
 	redactor := client.NewHostLogRedactor(cmd.Context(), targetHost, targetSecrets)
 	defer redactor.Clear()
-	out := cmd.OutOrStdout()
+	out := ioOf(cmd).Out
 	req := api.SessionLogsArgs{
 		ID:     targetID,
 		Since:  since,

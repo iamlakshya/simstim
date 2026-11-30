@@ -100,21 +100,21 @@ func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun,
 
 	if len(proposals) == 0 {
 		if asJSON {
-			return printJSON(schema.PolicyLearnResult{V: schema.Version, Session: sessAddr, Layer: chosen.label(), DryRun: dryRun, Proposals: []schema.LearnedRule{}})
+			return printJSONCmd(cmd, schema.PolicyLearnResult{V: schema.Version, Session: sessAddr, Layer: chosen.label(), DryRun: dryRun, Proposals: []schema.LearnedRule{}})
 		}
 		say(cmd, "No learned hosts found in %s.\n", shown(addr))
 		return nil
 	}
 
 	if !asJSON {
-		out := cmd.OutOrStdout()
+		out := ioOf(cmd).Out
 		for i, p := range proposals {
 			fmt.Fprintf(out, "  %d. %-36s (%d %s, %s)\n", i+1, shown(p.Target), p.Count, pluralWord(p.Count, "flow", "flows"), strings.Join(p.Sources, ", "))
 		}
 	}
 	if dryRun {
 		if asJSON {
-			return printJSON(schema.PolicyLearnResult{V: schema.Version, Session: sessAddr, Layer: chosen.label(), DryRun: true, Proposals: mapLearnedRules(proposals)})
+			return printJSONCmd(cmd, schema.PolicyLearnResult{V: schema.Version, Session: sessAddr, Layer: chosen.label(), DryRun: true, Proposals: mapLearnedRules(proposals)})
 		}
 		say(cmd, "Dry run: would offer %d rules for %s.\n", len(proposals), shown(chosen.label()))
 		return nil
@@ -155,7 +155,7 @@ func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun,
 	}
 	pushRes := pushPolicyAfterFileEdit(cmd.Context(), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
 	if asJSON {
-		return printJSON(schema.PolicyLearnResult{
+		return printJSONCmd(cmd, schema.PolicyLearnResult{
 			V:         schema.Version,
 			Session:   sessAddr,
 			Layer:     chosen.label(),
@@ -368,8 +368,9 @@ func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool)
 	}
 	args = append(args, path)
 
+	ios := ioOf(cmd)
 	c := exec.CommandContext(cmd.Context(), parts[0], args...)
-	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	c.Stdin, c.Stdout, c.Stderr = ios.In, ios.Out, ios.ErrOut
 	if err := c.Run(); err != nil {
 		return &client.UserError{
 			Msg:  "the editor failed: " + err.Error(),

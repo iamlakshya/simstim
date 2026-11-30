@@ -57,7 +57,7 @@ func runShell(cmd *cobra.Command, a address, createNew, detach, asJSON bool, nam
 	err := a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
 		sctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		cols, rows := termSize()
+		cols, rows := ioOf(cmd).Size()
 		s, started, err := client.OpenShellSession(sctx, f.conn, *f.s, client.ShellOptions{
 			New:      createNew,
 			Name:     name,
@@ -82,7 +82,7 @@ func runShell(cmd *cobra.Command, a address, createNew, detach, asJSON bool, nam
 		obj := sessionObject(targetHost.Name, *sess)
 		started := created
 		obj.Started = &started
-		return printJSON(obj)
+		return printJSONCmd(cmd, obj)
 	}
 	if created {
 		say(cmd, "Started %s/%s (%s, %s).\n", shown(targetHost.Name), shown(sess.ID), shown(sess.Name), shown(sess.Agent))
