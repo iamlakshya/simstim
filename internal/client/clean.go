@@ -313,6 +313,17 @@ func CleanCapProbe(p api.CapProbe) api.CapProbe {
 	p.User = CleanLine(p.User)
 	p.Delegated = cleanLines(p.Delegated, CleanLine)
 	p.KVM.Mode, p.KVM.Group = CleanLine(p.KVM.Mode), CleanLine(p.KVM.Group)
+	if p.Nitro != nil {
+		cp := *p.Nitro
+		if len(cp.Pools) > 0 {
+			cleaned := make(map[string]int64, len(cp.Pools))
+			for k, v := range cp.Pools {
+				cleaned[CleanLine(k)] = v
+			}
+			cp.Pools = cleaned
+		}
+		p.Nitro = &cp
+	}
 	p.CPUVirt, p.Virt = CleanLine(p.CPUVirt), CleanLine(p.Virt)
 	p.BwrapPath = CleanPath(p.BwrapPath)
 	p.BwrapVersion, p.BwrapAppArmor = CleanLine(p.BwrapVersion), CleanLine(p.BwrapAppArmor)

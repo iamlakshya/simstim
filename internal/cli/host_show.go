@@ -189,20 +189,28 @@ func printHostSandboxSection(rows, hints io.Writer, h client.Host, hasSandbox bo
 }
 
 func printMissingHostPackages(rows, hints io.Writer, p api.CapProbe) {
-	if p.OS != "linux" || !p.KVM.Present {
+	if p.OS != "linux" {
+		return
+	}
+	nitroNeedsACL := p.Nitro != nil && p.Nitro.Present && !p.Nitro.Usable && !p.HasSetfacl
+	if !p.KVM.Present && !nitroNeedsACL {
 		return
 	}
 	var pkgs []string
-	if !p.HasSetfacl && !p.KVM.Usable {
+	if !p.HasSetfacl && ((p.KVM.Present && !p.KVM.Usable) || nitroNeedsACL) {
 		pkgs = append(pkgs, "acl")
 	}
-	if !p.HasNewuidmap {
+	if p.KVM.Present && !p.HasNewuidmap {
 		pkgs = append(pkgs, "uidmap")
 	}
 	if len(pkgs) == 0 {
 		return
 	}
 	fmt.Fprintf(rows, "\nOptional host packages missing: %s\n", strings.Join(pkgs, ", "))
+	if nitroNeedsACL && !p.KVM.Present {
+		fmt.Fprintf(hints, "  Try: %s\n", aclInstallCommand(p.Distro))
+		return
+	}
 	fmt.Fprintf(hints, "  Try: sudo apt install %s\n", strings.Join(pkgs, " "))
 }
 

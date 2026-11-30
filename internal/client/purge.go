@@ -108,13 +108,31 @@ func MergeRootUndoScripts(prev, next string) string {
 		return prev
 	}
 	header, nextBody, footer := splitRootUndoScript(next)
-	_, prevBody, _ := splitRootUndoScript(prev)
+	_, prevBody, prevFooter := splitRootUndoScript(prev)
+	if footerHasNitroJournalGuard(prevFooter) && !footerHasNitroJournalGuard(footer) {
+		footer = prevFooter
+	}
 	lines := make([]string, 0, len(header)+len(nextBody)+len(prevBody)+len(footer))
 	lines = append(lines, header...)
 	lines = append(lines, nextBody...)
 	lines = append(lines, prevBody...)
 	lines = append(lines, footer...)
 	return strings.Join(lines, "\n") + "\n"
+}
+
+func footerHasNitroJournalGuard(footer []string) bool {
+	for _, line := range footer {
+		if isNitroJournalFooterLine(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNitroJournalFooterLine(line string) bool {
+	return strings.HasPrefix(line, "if [ -f ") &&
+		strings.Contains(line, nitroSlotsJournalName) &&
+		strings.Contains(line, "rm -rf -- ")
 }
 
 func splitRootUndoScript(script string) (header, body, footer []string) {
@@ -138,7 +156,10 @@ func isRootUndoHeader(line string) bool {
 }
 
 func isRootUndoFooter(line string) bool {
-	return strings.HasPrefix(line, "rm -rf -- ") || strings.HasPrefix(line, "rmdir ") || line == "exit 0"
+	return strings.HasPrefix(line, "rm -rf -- ") ||
+		isNitroJournalFooterLine(line) ||
+		strings.HasPrefix(line, "rmdir ") ||
+		line == "exit 0"
 }
 
 // DeleteRootSteps removes host's root-step record under s if present.

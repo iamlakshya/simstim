@@ -31,6 +31,7 @@ func parseAccountScriptFlag(raw string) (string, error) {
 func checkAccountScriptFlags(cmd *cobra.Command) error {
 	for _, flag := range []string{
 		"root-step",
+		"nitro-slots",
 		"host-key",
 		"ssh-config",
 		"label",

@@ -18,6 +18,7 @@ type hostAddOpts struct {
 	hostKey      string
 	imagesMode   string
 	rootStepMode string
+	nitroSlots   int
 	noSandbox    bool
 	installYes   bool
 	skipAgents   bool
@@ -36,7 +37,7 @@ type prepareOutcome struct {
 	rootStepScript string
 }
 
-func validateHostAddFlags(floor, imagesMode, rootStepMode string, noSandbox bool) (outFloor, outImages, outRootStep string, err error) {
+func validateHostAddFlags(floor, imagesMode, rootStepMode string, noSandbox bool, nitroSlots int, nitroSlotsSet bool) (outFloor, outImages, outRootStep string, err error) {
 	if floor != "" {
 		lvl, perr := wall.ParseLevel(floor)
 		if perr != nil {
@@ -64,10 +65,18 @@ func validateHostAddFlags(floor, imagesMode, rootStepMode string, noSandbox bool
 	if outRootStep, err = parseAddRootStepFlag(rootStepMode); err != nil {
 		return "", "", "", err
 	}
-	if noSandbox && (outFloor != "" || outRootStep != "") {
+	if nitroSlotsSet && nitroSlots <= 0 {
 		return "", "", "", &client.UserError{
-			Msg:  "--no-sandbox cannot be combined with --floor or --root-step",
-			Hint: "Drop --no-sandbox, or drop --floor and --root-step.",
+			Msg:  fmt.Sprintf("--nitro-slots must be a whole number above 0, not %d", nitroSlots),
+			Hint: "Pass a positive whole number such as --nitro-slots 16.",
+			Code: "bad_value",
+			Kind: client.KindUsage,
+		}
+	}
+	if noSandbox && (outFloor != "" || outRootStep != "" || nitroSlotsSet) {
+		return "", "", "", &client.UserError{
+			Msg:  "--no-sandbox cannot be combined with --floor, --root-step or --nitro-slots",
+			Hint: "Drop --no-sandbox, or drop --floor, --root-step and --nitro-slots.",
 			Code: "bad_flag",
 			Kind: client.KindUsage,
 		}
@@ -151,8 +160,9 @@ func prepareHostSandboxes(ctx context.Context, w io.Writer, pr *prompter, s clie
 	out.memForSessions = capProbe.MemForSessions
 
 	// 3. Optional root step.
-	plan := client.PlanRootSteps(capProbe, rtStatus)
-	if len(plan.Steps) > 0 && (plan.UnlocksLevel != "" || opts.rootStepMode != "") {
+	rootOpts := client.RootStepOptions{NitroSlots: opts.nitroSlots}
+	plan := client.PlanRootStepsWith(capProbe, rtStatus, rootOpts)
+	if len(plan.Steps) > 0 && (plan.UnlocksLevel != "" || opts.rootStepMode != "" || opts.nitroSlots > 0) {
 		applied, rootMode, rootScript, rerr := handleAddRootStep(ctx, w, pr, s, conn, h, capProbe, plan, opts, log)
 		if rerr != nil {
 			return out, rerr
@@ -163,7 +173,7 @@ func prepareHostSandboxes(ctx context.Context, w io.Writer, pr *prompter, s clie
 			if refreshed, perr := capProbeWithTimeout(ctx, *conn, ""); perr == nil {
 				capProbe = refreshed
 				out.memForSessions = capProbe.MemForSessions
-				plan = client.PlanRootSteps(capProbe, rtStatus)
+				plan = client.PlanRootStepsWith(capProbe, rtStatus, rootOpts)
 			}
 		}
 	}

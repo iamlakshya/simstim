@@ -19,6 +19,7 @@ func printSandboxesBlock(rows, hints io.Writer, hostName string, p api.CapProbe,
 	fmt.Fprintf(rows, "Sandboxes on %s:\n", hostName)
 	printSystemSummaryLine(rows, p)
 	printKVMLines(rows, hints, hostName, p)
+	printNitroLines(rows, hints, p)
 	printMicroVMLine(rows, p)
 	printGVisorLine(rows, hints, p)
 	printProcessWallLines(rows, hints, p)
@@ -30,7 +31,9 @@ func printSandboxesBlock(rows, hints io.Writer, hostName string, p api.CapProbe,
 		levelLine += " (floor: " + floor + ")"
 	}
 	levelLine += "."
-	if afterRoot != now {
+	if nitroUnlocksMicroVMDisplay(p, now, afterRoot) {
+		levelLine += " After one root step: microvm (nitro)."
+	} else if afterRoot != now {
 		levelLine += " After setup: " + afterRoot + "."
 	}
 	fmt.Fprintln(rows, levelLine)
@@ -115,6 +118,99 @@ func printKVMLines(rows, hints io.Writer, hostName string, p api.CapProbe) {
 	}
 }
 
+func printNitroLines(rows, hints io.Writer, p api.CapProbe) {
+	if p.Nitro == nil || !p.Nitro.Present {
+		return
+	}
+	detail := "Nitro Sandboxes: /dev/nitro_enclaves present"
+	if vcpus := p.Nitro.Pools["vcpus"]; vcpus > 0 {
+		budget := p.Nitro.Pools["vcpu_budget"]
+		if budget <= 0 {
+			budget = vcpus * wallpins.NitroVCPUMultiplier
+		}
+		detail += fmt.Sprintf(", %d vCPUs give a budget of %d", vcpus, budget)
+	}
+	if slots := p.Nitro.Pools["pcie_slots"]; slots > 0 {
+		detail += fmt.Sprintf(", %d PCIe slots", slots)
+	}
+	if memBytes := p.Nitro.Pools["mem_pool_bytes"]; memBytes > 0 {
+		if memBytes >= 1<<30 {
+			detail += fmt.Sprintf(", %.1f GiB pool", float64(memBytes)/(1<<30))
+		} else {
+			detail += fmt.Sprintf(", %d MiB pool", memBytes>>20)
+		}
+	}
+	fmt.Fprintf(rows, "  ✓ %s\n", detail)
+	if p.Nitro.Usable {
+		return
+	}
+	user := p.User
+	if user == "" {
+		user = "$USER"
+	}
+	meta := nitroDeviceMetaLabel(p.Walls)
+	fmt.Fprintf(rows, "  ✕ /dev/nitro_enclaves not open to %s (%s)\n", user, meta)
+	if p.HasSetfacl {
+		qACL := `u:"$USER":rw`
+		if p.User != "" {
+			qUser := client.ShellQuote(p.User)
+			if qUser != p.User || strings.ContainsAny(p.User, ":/") {
+				qACL = client.ShellQuote("u:" + p.User + ":rw")
+			} else {
+				qACL = "u:" + p.User + ":rw"
+			}
+		}
+		fmt.Fprintf(hints, "    Try: sudo setfacl -m %s %s\n", qACL, wallpins.NitroDevicePath)
+		return
+	}
+	fmt.Fprintf(hints, "    Try: %s\n", aclInstallCommand(p.Distro))
+}
+
+func nitroDeviceMetaLabel(walls []api.WallProbe) string {
+	for _, w := range walls {
+		if w.Driver != wallpins.NitroDriverName {
+			continue
+		}
+		mode := w.Facts["device_mode"]
+		owner := w.Facts["device_owner"]
+		group := w.Facts["device_group"]
+		if mode != "" {
+			if owner == "" {
+				owner = "root"
+			}
+			if group == "" {
+				group = "root"
+			}
+			return mode + " " + owner + " " + group
+		}
+	}
+	return "crw-rw---- root root"
+}
+
+func nitroUnlocksMicroVMDisplay(p api.CapProbe, now, afterRoot string) bool {
+	if now == api.LevelMicroVM || p.Nitro == nil || !p.Nitro.Present || p.Nitro.Usable {
+		return false
+	}
+	if afterRoot == api.LevelMicroVM {
+		return true
+	}
+	for _, w := range p.Walls {
+		if w.Driver == wallpins.NitroDriverName && w.Level == api.LevelMicroVM && !w.OK &&
+			w.Facts["nitro_present"] == "true" && w.Facts["nitro_usable"] == "false" {
+			return true
+		}
+	}
+	return false
+}
+
+func aclInstallCommand(distro string) string {
+	low := strings.ToLower(distro)
+	if strings.Contains(low, "debian") || strings.Contains(low, "ubuntu") {
+		return "sudo apt install acl"
+	}
+	return "sudo dnf install -y acl"
+}
+
 func printMicroVMLine(rows io.Writer, p api.CapProbe) {
 	for _, w := range p.Walls {
 		if w.Level != api.LevelMicroVM || !w.OK {
@@ -126,6 +222,8 @@ func printMicroVMLine(rows io.Writer, p api.CapProbe) {
 			detail = "Cloud Hypervisor"
 		case "firecracker":
 			detail = "Firecracker"
+		case wallpins.NitroDriverName:
+			detail = "Nitro Sandboxes (Firecracker)"
 		default:
 			detail = w.Driver
 		}

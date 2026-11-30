@@ -11,7 +11,7 @@ Each host supports one or more wall levels, from weakest to strongest:
 | `none` | No wall | Any Linux host that runs sessions today |
 | `process` | [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), Landlock and seccomp | Linux 5.13 or later, `bwrap`, unprivileged user namespaces, Landlock ABI 1 or more, seccomp |
 | `gvisor` | Pinned upstream [gVisor](https://gvisor.dev/) `runsc` (systrap) | Linux 5.6 or later (`amd64` or `arm64`), pinned `runsc` runtime, unprivileged user namespaces |
-| `microvm` | Pinned [Cloud Hypervisor](https://www.cloudhypervisor.org/) or [Firecracker](https://firecracker-microvm.github.io/) on KVM | Linux 6.8 or later (Cloud Hypervisor) or Linux 5.10, 6.1 or 6.18 (Firecracker), `/dev/kvm` open to your user, `mkfs.ext4`, pinned runtime and root image |
+| `microvm` | Pinned [Cloud Hypervisor](https://www.cloudhypervisor.org/), [Firecracker](https://firecracker-microvm.github.io/) on KVM, or AWS Nitro Sandboxes (`nitro`) on EC2 | Linux 6.8 or later (Cloud Hypervisor) or Linux 5.10, 6.1 or 6.18 (Firecracker) with `/dev/kvm`, or EC2 Nitro Enclaves with Amazon Linux 2023 `kernel6.18` and Firecracker 1.18.0+, `mkfs.ext4`, pinned runtime and root image |
 
 ## Check what a host supports
 
@@ -313,6 +313,7 @@ The microvm wall boots each session in its own KVM microvm with the pinned Kata 
 
 - **Cloud Hypervisor (`chv`):** used on hosts running Linux 6.8 or later (including 6.18, where `chv` wins over `firecracker`).
 - **Firecracker (`firecracker`):** used on hosts running Linux 5.10 or 6.1 (and also supported on 6.18). The `firecracker` driver pins Firecracker 1.18.0 (refusing versions below 1.17.0), uses the default MMIO transport without `--enable-pci` so the guest sees no PCI devices, and runs inside the same `vmm` jail without Firecracker's root jailer.
+- **AWS Nitro Sandboxes (`nitro`):** hardware-isolated first-level microVMs on EC2 instances launched with Nitro Enclaves enabled (Intel, AMD and Graviton), driven by Firecracker 1.18.0 or later over `virtio-pci` (`--enable-pci`) through `/dev/nitro_enclaves` with no `/dev/kvm` required. Where both `nitro` and nested KVM pass, `nitro` wins. See [EC2 hosts with AWS Nitro Sandboxes](#ec2-hosts-with-aws-nitro-sandboxes) below.
 
 1. On a Linux host with `/dev/kvm`, add your user to the `kvm` group (once, as root). When the `acl` package (`setfacl`) is installed, `host doctor` gives a command that opens `/dev/kvm` immediately as well as adding the group:
 
@@ -346,6 +347,24 @@ Under `Sandboxes on my-vps:`, expect `Level now: microvm.`.
 ```sh
 simstim image pull default my-vps
 simstim new my-vps --wall microvm --seed .
+```
+
+### EC2 hosts with AWS Nitro Sandboxes
+
+> **Status:** The `nitro` driver, probe, admission limits, PCI Firecracker configuration, VMM jail, guest kernel config fragment and root steps are built and covered by unit tests, and live execution currently refuses cleanly with `wall_unavailable` and a `Try:` hint until verified on real EC2 hardware. No AWS API calls are made by the client or host helper. Until live EC2 acceptance completes, use `--wall gvisor` or `--wall process` on non-KVM EC2 instances, or use a KVM host for `--wall microvm`.
+
+How Nitro Sandboxes work on EC2 and what a host needs:
+
+- **Instance types:** EC2 instances that support Nitro Enclaves — most M, C and R families from the 5th generation on (Intel, AMD and Graviton), excluding their smallest sizes, most bare-metal sizes and the burstable T families.
+- **Enclave option:** Launch the instance with `--enclave-options Enabled=true` so the Nitro Enclaves driver exposes `/dev/nitro_enclaves`.
+- **Parent kernel:** Amazon Linux 2023 with `kernel6.18` from `6.18.51-120.162.amzn2023` or later (or another kernel whose `/sys/class/misc/nitro_enclaves/` exposes `mem_pool/` and `pcie_slots`). Older parent kernels fail start with `Failed to query hypervisor-supported flags`, which the driver maps to `wall_unavailable` with a hint to update `kernel6.18` and reboot.
+- **VMM and guest kernel:** Pinned Firecracker `1.18.0` or later in direct enclave mode (`virtio-pci` via `--enable-pci`, no network interface, no balloon, hybrid `virtio-vsock` link, confined in a `vmm` jail binding `/dev/nitro_enclaves` instead of `/dev/kvm`). The KVM `firecracker` driver continues to use MMIO only and never passes `--enable-pci`. Nitro boots via UEFI from an EFI-stub guest kernel (`guest-efi`, for `amd64` and `arm64`) with `CONFIG_EFI_STUB`, `CONFIG_ACPI`, `CONFIG_PCI` and `CONFIG_VIRTIO_PCI` (`guest/kernel/nitro.fragment`, validated by `guest/kernel/check-config.sh --nitro`).
+- **Root step and PCIe slot budget:** `/dev/nitro_enclaves` defaults to `root:root` (`0660`). Ensure the `acl` package is installed (`sudo dnf install -y acl`) so `setfacl` is available. `simstim host add <host>` offers `nitro-acl` (`setfacl -m u:<user>:rw /dev/nitro_enclaves`) to open the device immediately without a reboot and `nitro-udev` (`/etc/udev/rules.d/50-simstim-nitro.rules`) to keep access across reboots. Pass `--nitro-slots <n>` to raise `/sys/class/misc/nitro_enclaves/pcie_slots` when running more concurrent sandboxes. Each extra group of 8 slots donates 128 MiB of parent memory to Nitro until the next reboot ([decision 0049](../contributing/decisions/0049-nitro-slot-budget-undo.md)). Because the kernel only permits increasing `pcie_slots`, the generated undo script never writes a smaller count or reboots the instance: on the same boot it reports the retained donation and keeps its journal, and after an independent reboot it removes the journal cleanly.
+- **Memory pool and host admission limits:** Nitro donates guest memory whole in 2 MiB steps (minimum 64 MiB, no balloon). Without a reserved pool the driver allocates contiguous memory on each start; to reserve a pool at boot, set `nitro_enclaves.memory_mb=<MiB>` on the parent kernel command line and reboot (never automated by a root step). Before starting a Nitro sandbox, host admission refuses with `no_room` if the sandbox would exceed 5× the instance's vCPU count, the remaining PCIe slot budget, or the Nitro memory pool's free bytes (including VMM overhead).
+
+<!-- test: help (needs a reachable EC2 host) -->
+```sh
+simstim host add ec2-box ec2-user@203.0.113.10 --nitro-slots 24 --root-step print
 ```
 
 ## Inside a microvm sandbox

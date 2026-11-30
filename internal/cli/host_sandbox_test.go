@@ -466,6 +466,82 @@ func TestPrintSandboxesBlockEdgeCases(t *testing.T) {
 			t.Errorf("hints = %q", hints.String())
 		}
 	})
+
+	t.Run("EC2 Nitro Sandboxes spec 14.2.4 display and missing acl hint", func(t *testing.T) {
+		var rows, hints bytes.Buffer
+		p := api.CapProbe{
+			OS:           "linux",
+			Arch:         "arm64",
+			Kernel:       "6.18.51-120.162.amzn2023.aarch64",
+			Distro:       "Amazon Linux 2023",
+			Systemd:      252,
+			CgroupV2:     true,
+			Delegated:    []string{"cpu", "memory", "pids"},
+			User:         "ec2-user",
+			HasSetfacl:   true,
+			Virt:         "amazon",
+			Bwrap:        true,
+			BwrapVersion: "0.11.0",
+			LandlockABI:  5,
+			Seccomp:      true,
+			UserNS:       true,
+			Nitro: &api.Nitro{
+				Present: true,
+				Usable:  false,
+				Pools:   map[string]int64{"vcpus": 8, "vcpu_budget": 40},
+			},
+			Walls: []api.WallProbe{
+				{
+					Driver: "nitro",
+					Level:  api.LevelMicroVM,
+					OK:     false,
+					Facts: map[string]string{
+						"nitro_present": "true",
+						"nitro_usable":  "false",
+						"device_mode":   "crw-rw----",
+						"device_owner":  "root",
+						"device_group":  "root",
+					},
+				},
+				{Driver: "process", Level: api.LevelProcess, OK: true},
+			},
+		}
+		printSandboxesBlock(&rows, &hints, "ec2", p, "")
+		for _, want := range []string{
+			"Sandboxes on ec2:",
+			"✕ no /dev/kvm",
+			"✓ Nitro Sandboxes: /dev/nitro_enclaves present, 8 vCPUs give a budget of 40",
+			"✕ /dev/nitro_enclaves not open to ec2-user (crw-rw---- root root)",
+			"Level now: process. After one root step: microvm (nitro).",
+		} {
+			if !strings.Contains(rows.String(), want) {
+				t.Errorf("rows lacks %q:\n%s", want, rows.String())
+			}
+		}
+		if !strings.Contains(hints.String(), "Try: sudo setfacl -m u:ec2-user:rw /dev/nitro_enclaves") {
+			t.Errorf("hints = %q, want setfacl Try hint", hints.String())
+		}
+
+		// When acl is missing on Amazon Linux, printMissingHostPackages suggests dnf install -y acl.
+		var pkgRows, pkgHints bytes.Buffer
+		pNoACL := p
+		pNoACL.HasSetfacl = false
+		printMissingHostPackages(&pkgRows, &pkgHints, pNoACL)
+		if !strings.Contains(pkgRows.String(), "Optional host packages missing: acl") ||
+			!strings.Contains(pkgHints.String(), "Try: sudo dnf install -y acl") {
+			t.Errorf("missing acl on Nitro: rows=%q hints=%q", pkgRows.String(), pkgHints.String())
+		}
+
+		// Ready nitro wall prints Nitro Sandboxes (Firecracker) version.
+		var readyRows bytes.Buffer
+		printMicroVMLine(&readyRows, api.CapProbe{
+			OS:    "linux",
+			Walls: []api.WallProbe{{Driver: "nitro", Level: api.LevelMicroVM, Version: "1.18.0", OK: true}},
+		})
+		if !strings.Contains(readyRows.String(), "✓ Nitro Sandboxes (Firecracker) 1.18.0") {
+			t.Errorf("ready nitro microvm line = %q", readyRows.String())
+		}
+	})
 }
 
 func TestPrintHostSandboxSectionErrors(t *testing.T) {

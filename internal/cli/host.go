@@ -36,6 +36,7 @@ func hostCmd() *cobra.Command {
 func hostAddCmd() *cobra.Command {
 	var sshConfig, providerScript, hostKey, floor, imagesMode, rootStepMode, accountScriptMode string
 	var label []string
+	var nitroSlots int
 	var yes, wake, trusted, noSandbox, asJSON bool
 	var loc localMacOpts
 	cmd := &cobra.Command{
@@ -48,9 +49,10 @@ func hostAddCmd() *cobra.Command {
 			"marks the host as trusted (you control root on it); SSH hosts default to untrusted,\n" +
 			"while --local defaults to trusted (--trusted=false overrides). --images chooses how\n" +
 			"sandbox runtime files reach the host: auto (default), host or laptop. --root-step\n" +
-			"chooses what to do with optional root setup: run, print or skip. --account-script print\n" +
-			"prints a reviewable Linux account, sshd drop-in and undo script and exits without\n" +
-			"connecting. --no-sandbox keeps the pre-sandbox flow.\n\n" +
+			"chooses what to do with optional root setup: run, print or skip. --nitro-slots raises\n" +
+			"the EC2 Nitro PCIe slot budget during root setup. --account-script print prints a\n" +
+			"reviewable Linux account, sshd drop-in and undo script and exits without connecting.\n" +
+			"--no-sandbox keeps the pre-sandbox flow.\n\n" +
 			"On a Mac, --local sets up this Mac as a host in a pinned Lima VM under your own account,\n" +
 			"started automatically with limactl autostart.",
 		Example: "  " + brand.Name + " host add my-vps\n" +
@@ -61,8 +63,9 @@ func hostAddCmd() *cobra.Command {
 		Args: cobra.RangeArgs(0, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			labels := parseLabels(label)
+			nitroSlotsSet := cmd.Flags().Changed("nitro-slots")
 			var err error
-			floor, imagesMode, rootStepMode, err = validateHostAddFlags(floor, imagesMode, rootStepMode, noSandbox)
+			floor, imagesMode, rootStepMode, err = validateHostAddFlags(floor, imagesMode, rootStepMode, noSandbox, nitroSlots, nitroSlotsSet)
 			if err != nil {
 				return err
 			}
@@ -74,9 +77,9 @@ func hostAddCmd() *cobra.Command {
 			loc.rootStepMode = rootStepMode
 			loc.noSandbox = noSandbox
 			if loc.local {
-				if sshConfig != "" || hostKey != "" || providerScript != "" || wake || accountScriptMode != "" {
+				if sshConfig != "" || hostKey != "" || providerScript != "" || wake || accountScriptMode != "" || nitroSlotsSet {
 					return &client.UserError{
-						Msg:  "--local cannot be combined with --ssh-config, --host-key, --provider-script, --wake or --account-script",
+						Msg:  "--local cannot be combined with --ssh-config, --host-key, --provider-script, --wake, --account-script or --nitro-slots",
 						Hint: brand.Name + " host add --local",
 						Code: "bad_flag",
 						Kind: client.KindUsage,
@@ -117,6 +120,7 @@ func hostAddCmd() *cobra.Command {
 				hostKey:      hostKey,
 				imagesMode:   imagesMode,
 				rootStepMode: rootStepMode,
+				nitroSlots:   nitroSlots,
 				noSandbox:    noSandbox,
 				installYes:   yes,
 				skipAgents:   yes,
@@ -142,6 +146,7 @@ func hostAddCmd() *cobra.Command {
 	addImages(cmd, &imagesMode, "how runtime files reach the host: auto, host or laptop")
 	addRootStep(cmd, &rootStepMode, "what to do with optional root steps: run, print or skip")
 	f.StringVar(&accountScriptMode, "account-script", "", "print a dedicated Linux account, sshd drop-in and undo script without connecting: print")
+	f.IntVar(&nitroSlots, "nitro-slots", 0, "EC2 Nitro: raise PCIe slot budget during root setup (whole number above 0; donates 128 MiB per 8 extra slots until reboot)")
 	f.BoolVar(&noSandbox, "no-sandbox", false, "keep the pre-sandbox flow without sandbox prepare")
 	f.BoolVar(&trusted, "trusted", false, "mark the host as trusted (default false for SSH, true for --local; pass --trusted=false to override)")
 	f.BoolVar(&loc.local, "local", false, "set up this Mac as a host in a pinned Lima VM")

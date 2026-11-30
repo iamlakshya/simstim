@@ -65,6 +65,12 @@ func RuntimeStatusFromManifest(m api.RuntimeManifest, arch string) api.RuntimeSt
 // steps (isolation spec 14.3, 14.4.2, decision 0053). The helper never runs
 // sudo for these; the client shows every line and its SHA-256 first.
 func PlanRootSteps(p api.CapProbe, rt api.RuntimeStatus) RootStepPlan {
+	return PlanRootStepsWith(p, rt, RootStepOptions{})
+}
+
+// PlanRootStepsWith plans optional one-time root steps including user-requested
+// options such as --nitro-slots (isolation spec 14.3, 14.4.2, decision 0049).
+func PlanRootStepsWith(p api.CapProbe, rt api.RuntimeStatus, opts RootStepOptions) RootStepPlan {
 	now, afterProbe := api.LevelsFor(p, api.RuntimeStatus{})
 	_, afterWithRT := api.LevelsFor(p, rt)
 	plan := RootStepPlan{
@@ -79,6 +85,11 @@ func PlanRootSteps(p api.CapProbe, rt api.RuntimeStatus) RootStepPlan {
 
 	steps, unlocked, needsReboot := planKVMRootSteps(p, plan.User, applied, now, afterWithRT)
 	plan.NeedsReboot = needsReboot
+	nitroSteps, nitroUnlocked := planNitroRootSteps(p, plan.User, applied, now, afterWithRT, opts.NitroSlots)
+	steps = append(steps, nitroSteps...)
+	if unlocked == now && nitroUnlocked != now {
+		unlocked = nitroUnlocked
+	}
 	if !p.UserNS && p.UserNSRestricted && !applied["userns-apparmor"] {
 		steps = append(steps, usernsAppArmorStep())
 		if unlocked == now {
@@ -266,8 +277,11 @@ func buildRootUndoParts(user, stateDir, rootStepsDir, rootBase string, steps []R
 			fmt.Fprintf(&head, "# undo %s\n%s\n", st.ID, st.Undo)
 		}
 	}
+	journalPath := stateDir + "/" + nitroSlotsJournalName
+	cleanupLine := fmt.Sprintf("if [ -f %s ]; then rm -f -- %s; else rm -rf -- %s; fi",
+		SingleQuotePOSIX(journalPath), SingleQuotePOSIX(stateDir+"/applied.json"), SingleQuotePOSIX(stateDir))
 	footerLines = []string{
-		"rm -rf -- " + SingleQuotePOSIX(stateDir),
+		cleanupLine,
 		fmt.Sprintf("rmdir %s %s 2>/dev/null || true", SingleQuotePOSIX(rootStepsDir), SingleQuotePOSIX(rootBase)),
 		"exit 0",
 	}
@@ -287,8 +301,8 @@ func appendRootUndoUpdate(b *strings.Builder, undoPath, headerAndNew string, foo
 	fmt.Fprintf(b, "  if [ -f %s ]; then\n", qUndo)
 	b.WriteString("    while IFS= read -r _line || [ -n \"$_line\" ]; do\n")
 	b.WriteString("      case \"$_line\" in\n")
-	fmt.Fprintf(b, "        '#!/bin/sh'|'# Undoes the root step'*|%s|%s|'exit 0') ;;\n",
-		SingleQuotePOSIX(footerLines[0]), SingleQuotePOSIX(footerLines[1]))
+	fmt.Fprintf(b, "        '#!/bin/sh'|'# Undoes the root step'*|'rm -rf -- '*|'if [ -f '*%s*'; else rm -rf -- '*|%s|%s|'exit 0') ;;\n",
+		nitroSlotsJournalName, SingleQuotePOSIX(footerLines[0]), SingleQuotePOSIX(footerLines[1]))
 	b.WriteString("        *) printf '%s\\n' \"$_line\" ;;\n")
 	b.WriteString("      esac\n")
 	fmt.Fprintf(b, "    done < %s\n", qUndo)

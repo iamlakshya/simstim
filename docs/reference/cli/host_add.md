@@ -10,7 +10,7 @@ Connect a host: check it, install the helper, prepare it.
 simstim host add [<name>] [<ssh-target>] [flags]
 ```
 
-Connect a host, pin its SSH host key, install the helper and prepare it for sandboxes. The ssh target is a Host from your SSH config, or user@host. It defaults to the name. `--ssh-config` adds an extra SSH config file, for example a repo's own. `--host-key` pins the host key with the given SHA256 fingerprint instead of asking OpenSSH. `--trusted` marks the host as trusted (you control root on it); SSH hosts default to untrusted, while `--local` defaults to trusted (`--trusted=false` overrides). `--images` chooses how sandbox runtime files reach the host: auto (default), host or laptop. `--root-step` chooses what to do with optional root setup: run, print or skip. `--account-script` print prints a reviewable Linux account, sshd drop-in and undo script and exits without connecting. `--no-sandbox` keeps the pre-sandbox flow.
+Connect a host, pin its SSH host key, install the helper and prepare it for sandboxes. The ssh target is a Host from your SSH config, or user@host. It defaults to the name. `--ssh-config` adds an extra SSH config file, for example a repo's own. `--host-key` pins the host key with the given SHA256 fingerprint instead of asking OpenSSH. `--trusted` marks the host as trusted (you control root on it); SSH hosts default to untrusted, while `--local` defaults to trusted (`--trusted=false` overrides). `--images` chooses how sandbox runtime files reach the host: auto (default), host or laptop. `--root-step` chooses what to do with optional root setup: run, print or skip. `--nitro-slots` raises the EC2 Nitro PCIe slot budget during root setup. `--account-script` print prints a reviewable Linux account, sshd drop-in and undo script and exits without connecting. `--no-sandbox` keeps the pre-sandbox flow.
 
 On a Mac, `--local` sets up this Mac as a host in a pinned Lima VM under your own account, started automatically with limactl autostart.
 
@@ -40,6 +40,7 @@ simstim host add --local
 | `--label <strings>` | labels, for example provider=gcp,region=eu |
 | `--local` | set up this Mac as a host in a pinned Lima VM |
 | `--memory <size>` | `--local`: VM memory size, such as 8G (default: under half of this Mac) |
+| `--nitro-slots <int>` | EC2 Nitro: raise PCIe slot budget during root setup (whole number above 0; donates 128 MiB per 8 extra slots until reboot) |
 | `--no-sandbox` | keep the pre-sandbox flow without sandbox prepare |
 | `--provider-script <string>` | a script that starts and stops the host (see examples/providers) |
 | `--root-step <string>` | what to do with optional root steps: run, print or skip |

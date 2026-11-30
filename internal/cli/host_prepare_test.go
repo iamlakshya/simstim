@@ -208,6 +208,65 @@ func TestHostAddPrepareNoSandboxAndValidation(t *testing.T) {
 	if got, code := lineErr(t, "host", "add", "mybox", "--no-sandbox", "--root-step", "print"); code != 2 || !strings.Contains(got, "--no-sandbox cannot be combined") {
 		t.Errorf("--no-sandbox --root-step: exit %d\n%s", code, got)
 	}
+	if got, code := lineErr(t, "host", "add", "mybox", "--nitro-slots", "0"); code != 2 || !strings.Contains(got, "whole number above 0") {
+		t.Errorf("--nitro-slots 0: exit %d\n%s", code, got)
+	}
+	if got, code := lineErr(t, "host", "add", "mybox", "--nitro-slots", "-4"); code != 2 || !strings.Contains(got, "whole number above 0") {
+		t.Errorf("--nitro-slots -4: exit %d\n%s", code, got)
+	}
+	if got, code := lineErr(t, "host", "add", "mybox", "--no-sandbox", "--nitro-slots", "16"); code != 2 || !strings.Contains(got, "--no-sandbox cannot be combined") {
+		t.Errorf("--no-sandbox --nitro-slots: exit %d\n%s", code, got)
+	}
+	if got, code := lineErr(t, "host", "add", "--local", "--nitro-slots", "16"); code != 2 || !strings.Contains(got, "--local cannot be combined") {
+		t.Errorf("--local --nitro-slots: exit %d\n%s", code, got)
+	}
+	if got, code := lineErr(t, "host", "add", "mybox", "--account-script", "print", "--nitro-slots", "16"); code != 2 || !strings.Contains(got, "--account-script cannot be combined with --nitro-slots") {
+		t.Errorf("--account-script --nitro-slots: exit %d\n%s", code, got)
+	}
+
+	t.Run("EC2 Nitro host add --nitro-slots --root-step print writes nitro root script", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Chdir(tmp)
+		_, tr := withFake(t, nil)
+		tr.Features = []string{"sandbox", api.FeaturePrepare}
+		tr.Answers = map[string]any{
+			"sandbox.probe": api.CapProbe{
+				OS: "linux", Arch: "arm64", Kernel: "6.18.51-120.162.amzn2023.aarch64",
+				Distro: "Amazon Linux 2023", User: "ec2-user", UserManager: true, Linger: true,
+				HasSetfacl: true, Sudo: true, Bwrap: true, BwrapVersion: "0.11.0",
+				LandlockABI: 5, Seccomp: true, UserNS: true,
+				Nitro: &api.Nitro{
+					Present: true, Usable: false,
+					Pools: map[string]int64{"vcpus": 8, "vcpu_budget": 40, "pcie_slots": 8},
+				},
+				Walls: []api.WallProbe{
+					{Driver: "nitro", Level: api.LevelMicroVM, OK: false, Facts: map[string]string{"nitro_present": "true", "nitro_usable": "false"}},
+					{Driver: "process", Level: api.LevelProcess, OK: true},
+				},
+			},
+			"sandbox.prepare": api.PrepareResult{Level: api.LevelProcess, Driver: "process", BootMS: 95, Arch: "arm64"},
+		}
+		ctx := context.Background()
+		h := client.Host{Name: "ec2", Machine: &client.Machine{Provider: "fake", ID: "fake-ec2"}}
+		out, err := said(t, func() error {
+			return addHostWithOptions(ctx, quietPrompts(ctx), h, hostAddOpts{
+				rootStepMode: "print", nitroSlots: 24, installYes: true, skipAgents: true,
+			})
+		})
+		if err != nil {
+			t.Fatalf("addHostWithOptions(nitro): %v\n%s", err, out)
+		}
+		scriptBytes, err := os.ReadFile(filepath.Join(tmp, brand.Name+"-root-ec2.sh"))
+		if err != nil {
+			t.Fatalf("read printed nitro root script: %v", err)
+		}
+		sc := string(scriptBytes)
+		for _, want := range []string{"nitro-acl", "nitro-udev", "nitro-slots", "pcie_slots", "24", "128 MiB"} {
+			if !strings.Contains(sc, want) {
+				t.Errorf("printed nitro root script missing %q:\n%s", want, sc)
+			}
+		}
+	})
 }
 
 func TestHostAddPrepareFailedBootPinsNoFloor(t *testing.T) {
