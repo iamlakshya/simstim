@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/image"
@@ -537,4 +538,56 @@ func TestImageSaveCLIWorkflow(t *testing.T) {
 	if !strings.Contains(ue.Hint, "image save box/<session> stale-saved --replace") || !strings.Contains(ue.Hint, client.ImagesLockPath()) {
 		t.Errorf("unexpected missing saved image hint: %q", ue.Hint)
 	}
+}
+
+func TestEnrichImageSaveErrors(t *testing.T) {
+	t.Run("image_no_room_replaces_host_placeholder", func(t *testing.T) {
+		in := &client.UserError{
+			Code: image.CodeNoRoom,
+			Msg:  "this host has 128 MiB of memory room left for sessions, and saving an image needs 512 MiB",
+			Hint: "Stop another session on <host> with `" + brand.Name + " stop`, then save again.",
+		}
+		got := enrichImageSaveError(in, "my-vps", "setup-vm")
+		var ue *client.UserError
+		if !errors.As(got, &ue) || ue.Code != image.CodeNoRoom {
+			t.Fatalf("got %T: %v", got, got)
+		}
+		if !strings.Contains(ue.Hint, "my-vps") || strings.Contains(ue.Hint, "<host>") {
+			t.Errorf("expected host placeholder replaced, got %q", ue.Hint)
+		}
+	})
+
+	t.Run("stopped_during_save_enriches_show_and_resume", func(t *testing.T) {
+		in := &client.UserError{
+			Code: "sandbox_stopped",
+			Msg:  "the session stopped during the save",
+			Hint: "Check why.",
+		}
+		got := enrichImageSaveError(in, "my-vps", "setup-vm")
+		var ue *client.UserError
+		if !errors.As(got, &ue) || ue.Code != "sandbox_stopped" {
+			t.Fatalf("got %T: %v", got, got)
+		}
+		if !strings.Contains(ue.Hint, "show my-vps/setup-vm") || !strings.Contains(ue.Hint, "resume my-vps/setup-vm") {
+			t.Errorf("expected show + resume hint, got %q", ue.Hint)
+		}
+	})
+
+	t.Run("legacy_proto_eof_maps_to_stopped_during_save", func(t *testing.T) {
+		in := &client.UserError{
+			Code: "error",
+			Msg:  "proto: read a frame: EOF",
+		}
+		got := enrichImageSaveError(in, "my-vps", "setup-vm")
+		var ue *client.UserError
+		if !errors.As(got, &ue) || ue.Code != "sandbox_stopped" {
+			t.Fatalf("got %T: %v", got, got)
+		}
+		if ue.Msg != "the session stopped during the save" {
+			t.Errorf("msg = %q, want 'the session stopped during the save'", ue.Msg)
+		}
+		if !strings.Contains(ue.Hint, "show my-vps/setup-vm") || !strings.Contains(ue.Hint, "resume my-vps/setup-vm") {
+			t.Errorf("expected show + resume hint, got %q", ue.Hint)
+		}
+	})
 }

@@ -6,18 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
-	"path"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/image"
@@ -33,11 +29,28 @@ const (
 	maxSaveChangeBytes = 8 << 20
 )
 
+var errSaveLinkLost = errors.New("session link closed during image save")
+
 func (s *Supervisor) imageStore() *image.Store {
 	if s.opt.ImageStoreDir != "" {
 		return image.NewStore(s.opt.ImageStoreDir)
 	}
 	return host.ImageStore()
+}
+
+func (s *Supervisor) saveConverterMemoryMax() int64 {
+	if s.opt.SaveConverterMemoryMax > 0 {
+		return s.opt.SaveConverterMemoryMax
+	}
+	return host.SaveConverterMemoryMax
+}
+
+func (s *Supervisor) checkSaveRoom(store *image.Store, snap *host.Manifest, hostLabel string) error {
+	baseBytes := host.StoredImageSize(store, snap)
+	if s.opt.SaveRoomCheck != nil {
+		return s.opt.SaveRoomCheck(store.Dir, baseBytes, hostLabel)
+	}
+	return host.CheckImageSaveRoom(store.Dir, baseBytes, hostLabel)
 }
 
 func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
@@ -58,7 +71,7 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 	}
 
 	s.mu.Lock()
-	if s.ended || s.stopping {
+	if s.ended || s.stopping || s.saveClosing {
 		label := sessionLabel(s.m, s.id)
 		hostName := s.m.HostName
 		s.mu.Unlock()
@@ -66,8 +79,10 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 			fmt.Sprintf("%s resume %s/%s", brand.Name, hostPlaceholder(hostName), label))
 		return
 	}
+	s.saveActive++
 	snap := snapshotManifest(s.m)
 	s.mu.Unlock()
+	defer s.finishImageSaveActive()
 
 	label := sessionLabel(&snap, s.id)
 	hostLabel := hostPlaceholder(snap.HostName)
@@ -85,8 +100,26 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 	s.saveImageMu.Lock()
 	defer s.saveImageMu.Unlock()
 
+	store := s.imageStore()
+	if err := s.checkSaveRoom(store, &snap, hostLabel); err != nil {
+		pe := supervisorImageError(err, hostLabel, label)
+		fail(pe.Code, pe.Message, pe.Hint)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), saveImageTimeout)
-	defer cancel()
+	stopWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-s.doneCh:
+			cancel()
+		case <-stopWatch:
+		}
+	}()
+	defer func() {
+		close(stopWatch)
+		cancel()
+	}()
 
 	guestHome := snap.Wall.GuestHome
 	if guestHome == "" {
@@ -97,7 +130,7 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 		wsGuest = "/work"
 	}
 
-	changes, perr := s.fetchGuestChanges(ctx, guestHome)
+	changes, perr := s.fetchGuestChanges(ctx, guestHome, hostLabel, label)
 	if perr != nil {
 		fail(perr.Code, perr.Message, perr.Hint)
 		return
@@ -111,7 +144,6 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 	defer clear(decoys)
 	decoyPaths := s.collectSaveDecoyPaths(guestHome)
 
-	store := s.imageStore()
 	saveID := image.NewSaveID()
 	stageDir, err := store.IncomingDir(saveID)
 	if err != nil {
@@ -134,11 +166,21 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 	st, err := s.link.Open(ctx, link.KindLayer, layerHdr)
 	if err != nil {
 		_ = image.RemoveTree(stageDir)
+		if s.sessionStopped() || isLostSaveLinkError(err) {
+			pe := stoppedDuringSaveError(hostLabel, label)
+			fail(pe.Code, pe.Message, pe.Hint)
+			return
+		}
 		fail("image_save_failed", fmt.Sprintf("open guest layer stream: %v", err), "Check that the microvm is still running and try again.")
 		return
 	}
 	defer st.Close()
 
+	memMax := s.saveConverterMemoryMax()
+	memLimit := host.SaveConverterMemoryLimit
+	if s.opt.SaveConverterMemoryMax > 0 {
+		memLimit = memMax * 3 / 4
+	}
 	cfg := image.SaveStageConfig{
 		Ref:            a.Ref,
 		Arch:           runtime.GOARCH,
@@ -152,11 +194,22 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 		Secrets:        secrets,
 		Sentinels:      sentinels,
 		Decoys:         decoys,
+		MemoryLimit:    memLimit,
 	}
-	meta, err := s.runSaveConverter(ctx, st, stageDir, saveID, cfg)
+	meta, err := s.runSaveConverter(ctx, st, stageDir, saveID, cfg, memMax, hostLabel)
 	cfg.ClearSensitive()
 	if err != nil {
 		_ = image.RemoveTree(stageDir)
+		if ie, ok := image.AsError(err); ok && ie.Code == image.CodeSecret {
+			pe := supervisorImageError(err, hostLabel, label)
+			fail(pe.Code, pe.Message, pe.Hint)
+			return
+		}
+		if errors.Is(err, errSaveLinkLost) || s.sessionStopped() {
+			pe := stoppedDuringSaveError(hostLabel, label)
+			fail(pe.Code, pe.Message, pe.Hint)
+			return
+		}
 		pe := supervisorImageError(err, hostLabel, label)
 		fail(pe.Code, pe.Message, pe.Hint)
 		return
@@ -234,7 +287,7 @@ func (s *Supervisor) handleImageDrop(w *proto.Writer, req proto.Request) {
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: raw})
 }
 
-func (s *Supervisor) fetchGuestChanges(ctx context.Context, guestHome string) ([]string, *proto.Error) {
+func (s *Supervisor) fetchGuestChanges(ctx context.Context, guestHome, hostLabel, sessLabel string) ([]string, *proto.Error) {
 	var (
 		out        []string
 		totalBytes int
@@ -245,6 +298,9 @@ func (s *Supervisor) fetchGuestChanges(ctx context.Context, guestHome string) ([
 		resp, err := s.ctlCallWithMax(cctx, "changes", guest.ChangesReq{Offset: offset, GuestHome: guestHome}, proto.MaxFrame)
 		cancel()
 		if err != nil {
+			if s.sessionStopped() || isLostSaveLinkError(err) {
+				return nil, stoppedDuringSaveError(hostLabel, sessLabel)
+			}
 			return nil, &proto.Error{Code: "image_save_failed", Message: fmt.Sprintf("read guest changes: %v", err), Hint: "Check that the microvm is still running and try again."}
 		}
 		if !resp.OK {
@@ -270,163 +326,17 @@ func (s *Supervisor) fetchGuestChanges(ctx context.Context, guestHome string) ([
 	return out, nil
 }
 
-func (s *Supervisor) collectSaveSecrets(clientSecrets map[string]api.Secret) map[string]string {
-	out := make(map[string]string, len(clientSecrets)+4)
-	for k, v := range clientSecrets {
-		if k != "" && v != "" {
-			out[k] = string(v)
-		}
-	}
-	cred, needed, err := s.hostSubscriptionCredential()
-	if needed && err == nil {
-		defer clearBoundCredentials([]egress.BoundCredential{cred})
-		name := cred.Name
-		if name == "" {
-			name = "SUBSCRIPTION_AUTH"
-		}
-		if cred.Value != "" {
-			out[name] = string(cred.Value)
-		}
-		if cred.OAuth != nil {
-			if cred.OAuth.RefreshToken != "" {
-				out[name+"_REFRESH"] = string(cred.OAuth.RefreshToken)
-			}
-			if cred.OAuth.IDToken != "" {
-				out[name+"_ID_TOKEN"] = string(cred.OAuth.IDToken)
-			}
-		}
-	}
-	return out
-}
-
-func (s *Supervisor) collectSaveSentinels(ctx context.Context) map[string]string {
-	out := make(map[string]string, len(s.opt.Sentinels)+4)
-	for k, v := range s.opt.Sentinels {
-		if k != "" && v != "" {
-			out[k] = v
-		}
-	}
-	if s.egress != nil {
-		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		got, err := s.egress.Sentinels(sctx)
-		cancel()
-		if err == nil {
-			for k, v := range got {
-				if k != "" && v != "" {
-					out[k] = v
-				}
-			}
-		}
-	}
-	return out
-}
-
-func (s *Supervisor) collectSaveDecoys() map[string]string {
-	out := maps.Clone(s.opt.DecoyValues)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.decoyTripwires) == 0 {
-		return out
-	}
-	if out == nil {
-		out = make(map[string]string, len(s.decoyTripwires)*2)
-	}
-	for _, tw := range s.decoyTripwires {
-		base := "decoy_" + strings.TrimSpace(tw.Name)
-		if base == "decoy_" {
-			base = "decoy"
-		}
-		for i, v := range tw.Values {
-			if v == "" {
-				continue
-			}
-			key := base
-			if len(tw.Values) > 1 {
-				key = base + "_" + strconv.Itoa(i+1)
-			}
-			out[key] = v
-		}
-	}
-	return out
-}
-
-func (s *Supervisor) collectSaveDecoyPaths(guestHome string) []string {
-	out := slices.Clone(s.opt.DecoyPaths)
-	home := path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(guestHome), "/"))
-	if rels, err := proto.DecoyPaths(); err == nil {
-		for _, rel := range rels {
-			if rel == "" {
-				continue
-			}
-			p := path.Join(home, rel)
-			if !slices.Contains(out, p) {
-				out = append(out, p)
-			}
-		}
-	}
-	return out
-}
-
-func (s *Supervisor) runSaveConverter(ctx context.Context, r io.ReadCloser, stageDir, saveID string, cfg image.SaveStageConfig) (image.SaveMeta, error) {
+func (s *Supervisor) runSaveConverter(ctx context.Context, r io.ReadCloser, stageDir, saveID string, cfg image.SaveStageConfig, memMax int64, hostLabel string) (image.SaveMeta, error) {
 	if !s.opt.InProcessSaveConverter {
 		exe := s.opt.ConverterExe
 		if exe == "" {
 			exe = s.opt.EgressExe
 		}
 		if exe != "" {
-			return runJailedSaveConverter(ctx, exe, r, stageDir, saveID, cfg)
+			return runJailedSaveConverter(ctx, exe, r, stageDir, saveID, cfg, memMax, hostLabel, s.sessionStopped)
 		}
 	}
 	return image.StageSaveFromTar(r, stageDir, saveID, cfg)
-}
-
-func supervisorImageError(err error, hostLabel, sessLabel string) *proto.Error {
-	if err == nil {
-		return nil
-	}
-	var pe *proto.Error
-	if errors.As(err, &pe) {
-		return pe
-	}
-	if ie, ok := image.AsError(err); ok {
-		hint := ie.Hint
-		if ie.Code == image.CodeSecret && hostLabel != "" && sessLabel != "" {
-			hint = fmt.Sprintf("Remove it with `%s shell %s/%s`, then save again.", brand.Name, hostLabel, sessLabel)
-		}
-		return &proto.Error{Code: ie.Code, Message: ie.Message, Hint: hint}
-	}
-	return &proto.Error{Code: "image_save_failed", Message: err.Error(), Hint: "Check the session logs and try again."}
-}
-
-func extractPathDirs(env []string) []string {
-	for _, kv := range env {
-		if val, ok := strings.CutPrefix(kv, "PATH="); ok {
-			var dirs []string
-			for _, d := range strings.Split(val, ":") {
-				d = strings.TrimSpace(d)
-				if d == "" || d == "/opt/agents/bin" || strings.HasPrefix(d, "/opt/agents/") {
-					continue
-				}
-				dirs = append(dirs, d)
-			}
-			return dirs
-		}
-	}
-	return nil
-}
-
-func sessionLabel(m *host.Manifest, fallback string) string {
-	if m != nil && strings.TrimSpace(m.Name) != "" {
-		return strings.TrimSpace(m.Name)
-	}
-	return fallback
-}
-
-func hostPlaceholder(hostName string) string {
-	if s := strings.TrimSpace(hostName); s != "" {
-		return s
-	}
-	return "<host>"
 }
 
 // ensure os import stays used across platforms.

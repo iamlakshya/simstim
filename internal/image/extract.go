@@ -78,6 +78,7 @@ func extractRootfsIntoStage(r io.Reader, ref, stage string, lim Limits) (RootfsR
 
 	hasher := sha256.New()
 	tr := tar.NewReader(io.TeeReader(r, hasher))
+	copyBuf := make([]byte, 32<<10)
 	var entries, totalBytes int64
 	for {
 		hdr, err := tr.Next()
@@ -98,7 +99,7 @@ func extractRootfsIntoStage(r io.Reader, ref, stage string, lim Limits) (RootfsR
 		if entries > lim.MaxEntries {
 			return RootfsRecord{}, tooLarge(ref, fmt.Sprintf("rootfs exceeds %d entries", lim.MaxEntries))
 		}
-		n, err := extractOneEntry(root, tr, hdr, cleanName, ref, lim)
+		n, err := extractOneEntry(root, tr, hdr, cleanName, ref, lim, copyBuf)
 		if err != nil {
 			return RootfsRecord{}, err
 		}
@@ -117,7 +118,7 @@ func extractRootfsIntoStage(r io.Reader, ref, stage string, lim Limits) (RootfsR
 	}, nil
 }
 
-func extractOneEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, cleanName, ref string, lim Limits) (int64, error) {
+func extractOneEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, cleanName, ref string, lim Limits, copyBuf []byte) (int64, error) {
 	tf := hdr.Typeflag
 	if tf == 0 {
 		tf = tar.TypeReg
@@ -129,27 +130,7 @@ func extractOneEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, cleanName, 
 		}
 		return 0, nil
 	case tar.TypeReg:
-		if err := ensureParentRootDirs(root, cleanName); err != nil {
-			return 0, fmt.Errorf("mkdir parent of %s: %w", cleanName, err)
-		}
-		_ = removeNonDir(root, cleanName)
-		mode := normaliseStageFileMode(hdr.Mode)
-		f, err := root.OpenFile(cleanName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-		if err != nil {
-			return 0, fmt.Errorf("create %s: %w", cleanName, err)
-		}
-		n, copyErr := io.CopyN(f, tr, hdr.Size)
-		closeErr := f.Close()
-		if copyErr != nil {
-			return 0, fmt.Errorf("write %s: %w", cleanName, copyErr)
-		}
-		if closeErr != nil {
-			return 0, fmt.Errorf("close %s: %w", cleanName, closeErr)
-		}
-		if err := root.Chmod(cleanName, mode); err != nil {
-			return 0, fmt.Errorf("chmod %s: %w", cleanName, err)
-		}
-		return n, nil
+		return extractRegularFile(root, tr, hdr, cleanName, copyBuf)
 	case tar.TypeSymlink:
 		if err := ensureParentRootDirs(root, cleanName); err != nil {
 			return 0, fmt.Errorf("mkdir parent of symlink %s: %w", cleanName, err)
@@ -181,6 +162,39 @@ func extractOneEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, cleanName, 
 	default:
 		return 0, badLayer(ref, fmt.Sprintf("unsupported tar entry type %q for %s", tf, cleanName), nil)
 	}
+}
+
+func extractRegularFile(root *os.Root, tr *tar.Reader, hdr *tar.Header, cleanName string, copyBuf []byte) (int64, error) {
+	if err := ensureParentRootDirs(root, cleanName); err != nil {
+		return 0, fmt.Errorf("mkdir parent of %s: %w", cleanName, err)
+	}
+	_ = removeNonDir(root, cleanName)
+	mode := normaliseStageFileMode(hdr.Mode)
+	f, err := root.OpenFile(cleanName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return 0, fmt.Errorf("create %s: %w", cleanName, err)
+	}
+	var (
+		n       int64
+		copyErr error
+	)
+	if hdr.Size > 0 {
+		n, copyErr = io.CopyBuffer(f, io.LimitReader(tr, hdr.Size), copyBuf)
+		if copyErr == nil && n < hdr.Size {
+			copyErr = io.ErrUnexpectedEOF
+		}
+	}
+	closeErr := f.Close()
+	if copyErr != nil {
+		return 0, fmt.Errorf("write %s: %w", cleanName, copyErr)
+	}
+	if closeErr != nil {
+		return 0, fmt.Errorf("close %s: %w", cleanName, closeErr)
+	}
+	if err := root.Chmod(cleanName, mode); err != nil {
+		return 0, fmt.Errorf("chmod %s: %w", cleanName, err)
+	}
+	return n, nil
 }
 
 func normaliseStageFileMode(raw int64) fs.FileMode {

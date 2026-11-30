@@ -26,6 +26,7 @@ const (
 	CodeExists       = "image_exists"
 	CodeElsewhere    = "image_elsewhere"
 	CodeWall         = "image_wall"
+	CodeNoRoom       = "image_no_room"
 )
 
 // Error is a structured image error carrying a spec error code and a Try hint.

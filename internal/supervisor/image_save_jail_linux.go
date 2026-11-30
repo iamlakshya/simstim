@@ -10,11 +10,21 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+const (
+	maxSaveConverterStdout = 16 << 20
+	maxSaveConverterStderr = 64 << 10
 )
 
 type converterReply struct {
@@ -22,7 +32,47 @@ type converterReply struct {
 	Error *proto.Error    `json:"error,omitempty"`
 }
 
-func runJailedSaveConverter(ctx context.Context, exe string, tarStream io.ReadCloser, stageDir, saveID string, cfg image.SaveStageConfig) (image.SaveMeta, error) {
+// limitedBuffer keeps at most limit bytes in memory while still draining the
+// child pipe so a noisy or misbehaving converter cannot exhaust supervisor RAM.
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if rem := b.limit - b.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) Bytes() []byte  { return b.buf.Bytes() }
+func (b *limitedBuffer) Len() int       { return b.buf.Len() }
+func (b *limitedBuffer) String() string { return b.buf.String() }
+
+func runJailedSaveConverter(
+	ctx context.Context,
+	exe string,
+	tarStream io.ReadCloser,
+	stageDir, saveID string,
+	cfg image.SaveStageConfig,
+	memMax int64,
+	hostLabel string,
+	sessionStopped func() bool,
+) (image.SaveMeta, error) {
+	scoped, err := host.SaveScopeWanted(ctx)
+	if err != nil {
+		return image.SaveMeta{}, &image.Error{
+			Code:    "image_save_failed",
+			Message: fmt.Sprintf("could not check the systemd user manager before starting the image converter: %v", err),
+			Hint:    fmt.Sprintf("Run `%s host doctor %s` to check the host's systemd user manager.", brand.Name, hostPlaceholder(hostLabel)),
+		}
+	}
+
 	cfgBytes, err := json.Marshal(cfg)
 	if err != nil {
 		return image.SaveMeta{}, fmt.Errorf("encode image save config: %w", err)
@@ -48,9 +98,16 @@ func runJailedSaveConverter(ctx context.Context, exe string, tarStream io.ReadCl
 		return image.SaveMeta{}, fmt.Errorf("prepare jailed image converter: %w", err)
 	}
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	var scopeUnit string
+	if scoped {
+		scopeUnit = host.SaveScopeUnit(saveID)
+		cmd = wrapSaveConverterScope(ctx, cmd, scopeUnit, memMax)
+	}
+
+	stdout := &limitedBuffer{limit: maxSaveConverterStdout}
+	stderr := &limitedBuffer{limit: maxSaveConverterStderr}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
 		_ = cfgR.Close()
@@ -90,15 +147,26 @@ func runJailedSaveConverter(ctx context.Context, exe string, tarStream io.ReadCl
 	}()
 
 	waitErr := cmd.Wait()
+	if waitErr != nil && scopeUnit != "" {
+		host.StopScope(ctx, scopeUnit)
+	}
 	if tarStream != nil {
 		_ = tarStream.Close()
 	}
 	<-copyDone
 	<-writeDone
 
+	stopped := sessionStopped != nil && sessionStopped()
+	return decodeSaveConverterResult(ctx, stdout.Bytes(), stderr.String(), waitErr, cfg.Ref, hostLabel, stopped)
+}
+
+func decodeSaveConverterResult(ctx context.Context, stdoutBytes []byte, stderrText string, waitErr error, ref, hostLabel string, stopped bool) (image.SaveMeta, error) {
 	var rep converterReply
-	if stdout.Len() > 0 && json.Unmarshal(stdout.Bytes(), &rep) == nil {
+	if len(stdoutBytes) > 0 && json.Unmarshal(stdoutBytes, &rep) == nil {
 		if rep.Error != nil {
+			if stopped && rep.Error.Code != image.CodeSecret {
+				return image.SaveMeta{}, errSaveLinkLost
+			}
 			return image.SaveMeta{}, &image.Error{
 				Code:    rep.Error.Code,
 				Message: rep.Error.Message,
@@ -110,11 +178,64 @@ func runJailedSaveConverter(ctx context.Context, exe string, tarStream io.ReadCl
 		}
 	}
 	if waitErr != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
+		if stopped {
+			return image.SaveMeta{}, errSaveLinkLost
+		}
+		if ctx.Err() == nil && isConverterOOMKill(waitErr) {
+			return image.SaveMeta{}, &image.Error{
+				Code:    image.CodeNoRoom,
+				Message: fmt.Sprintf("the image converter ran out of memory while saving %s (the session is still running)", ref),
+				Hint:    fmt.Sprintf("Free memory on %s or remove large files from the sandbox, then save again.", hostPlaceholder(hostLabel)),
+			}
+		}
+		if msg := strings.TrimSpace(stderrText); msg != "" {
 			return image.SaveMeta{}, fmt.Errorf("jailed image converter failed: %s", msg)
 		}
 		return image.SaveMeta{}, fmt.Errorf("jailed image converter failed: %w", waitErr)
 	}
 	return image.SaveMeta{}, errors.New("jailed image converter returned an empty reply")
+}
+
+// wrapSaveConverterScope runs cmd inside a transient sibling systemd scope
+// under brand.Slice with its own MemoryMax, MemorySwapMax=0 and OOMPolicy=kill.
+// Running the converter in a sibling scope keeps its heap and writeback page
+// cache out of the session's own cgroup so an OOM in the converter never kills
+// the running microvm.
+func wrapSaveConverterScope(ctx context.Context, cmd *exec.Cmd, scopeUnit string, memMax int64) *exec.Cmd {
+	scopeArgs := host.SaveScopeArgv(scopeUnit, memMax)
+	childArgv := make([]string, 0, len(scopeArgs)-1+len(cmd.Args))
+	childArgv = append(childArgv, scopeArgs[1:]...)
+	childArgv = append(childArgv, cmd.Path)
+	if len(cmd.Args) > 1 {
+		childArgv = append(childArgv, cmd.Args[1:]...)
+	}
+	wrapped := exec.CommandContext(ctx, scopeArgs[0], childArgv...)
+	wrapped.Dir = cmd.Dir
+	wrapped.ExtraFiles = cmd.ExtraFiles
+	// Leave wrapped.Env nil so systemd-run --user inherits XDG_RUNTIME_DIR and
+	// DBUS_SESSION_BUS_ADDRESS; bwrap (--clearenv) and jail-exec (cfg.Env) still
+	// apply the clean converter environment inside the jail.
+	wrapped.Cancel = func() error {
+		host.StopScope(ctx, scopeUnit)
+		if wrapped.Process != nil {
+			return wrapped.Process.Kill()
+		}
+		return nil
+	}
+	wrapped.WaitDelay = 5 * time.Second
+	return wrapped
+}
+
+func isConverterOOMKill(err error) bool {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return false
+	}
+	if ee.ExitCode() == 137 {
+		return true
+	}
+	if ws, ok := ee.Sys().(syscall.WaitStatus); ok {
+		return ws.Signaled() && ws.Signal() == syscall.SIGKILL
+	}
+	return false
 }

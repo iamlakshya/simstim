@@ -51,6 +51,8 @@ type Options struct {
 	EgressExe              string
 	ConverterExe           string
 	InProcessSaveConverter bool
+	SaveRoomCheck          func(storeDir string, baseImageBytes int64, hostLabel string) error // optional override for image save room checks in tests
+	SaveConverterMemoryMax int64                                                               // optional override for jailed save converter scope MemoryMax
 	ImageStoreDir          string
 	DecoyPaths             []string
 	DecoyValues            map[string]string
@@ -141,6 +143,9 @@ type Supervisor struct {
 
 	saveMu         sync.Mutex
 	saveImageMu    sync.Mutex
+	saveActive     int
+	saveClosing    bool
+	saveIdleCh     chan struct{}
 	forkMu         sync.Mutex
 	cpWG           sync.WaitGroup
 	cpClosed       bool

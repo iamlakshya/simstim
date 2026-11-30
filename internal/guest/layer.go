@@ -219,6 +219,7 @@ func (r *runner) serveLayer(ctx context.Context, st *link.Stream) {
 	ex := image.NewSaveExcluder(exCfg)
 	tw := tar.NewWriter(st)
 	seenInodes := map[devInoKey]string{}
+	copyBuf := make([]byte, 32<<10)
 
 	_ = filepath.WalkDir(rootDir, func(hostPath string, d fs.DirEntry, walkErr error) error {
 		if ctx.Err() != nil {
@@ -239,12 +240,12 @@ func (r *runner) serveLayer(ctx context.Context, st *link.Stream) {
 			}
 			return nil
 		}
-		return writeLayerTarEntry(tw, hostPath, relSlash, seenInodes)
+		return writeLayerTarEntry(tw, hostPath, relSlash, seenInodes, copyBuf)
 	})
 	_ = tw.Close()
 }
 
-func writeLayerTarEntry(tw *tar.Writer, hostPath, relSlash string, seenInodes map[devInoKey]string) error {
+func writeLayerTarEntry(tw *tar.Writer, hostPath, relSlash string, seenInodes map[devInoKey]string, copyBuf []byte) error {
 	fi, err := os.Lstat(hostPath)
 	if err != nil {
 		return nil //nolint:nilerr // entry vanished between readdir and lstat
@@ -280,14 +281,14 @@ func writeLayerTarEntry(tw *tar.Writer, hostPath, relSlash string, seenInodes ma
 		}
 		return nil
 	case mode.IsRegular():
-		return writeLayerRegularFile(tw, hostPath, relSlash, fi, seenInodes)
+		return writeLayerRegularFile(tw, hostPath, relSlash, fi, seenInodes, copyBuf)
 	default:
 		// Skip sockets, device nodes and named pipes.
 		return nil
 	}
 }
 
-func writeLayerRegularFile(tw *tar.Writer, hostPath, relSlash string, fi fs.FileInfo, seenInodes map[devInoKey]string) error {
+func writeLayerRegularFile(tw *tar.Writer, hostPath, relSlash string, fi fs.FileInfo, seenInodes map[devInoKey]string, copyBuf []byte) error {
 	key, multiLink := statHardLink(fi)
 	if multiLink {
 		if first, ok := seenInodes[key]; ok {
@@ -326,8 +327,15 @@ func writeLayerRegularFile(tw *tar.Writer, hostPath, relSlash string, fi fs.File
 	if err := tw.WriteHeader(hdr); err != nil {
 		return fmt.Errorf("write file tar header %s: %w", relSlash, err)
 	}
-	if _, err := io.CopyN(tw, f, curFI.Size()); err != nil {
-		return fmt.Errorf("write file tar body %s: %w", relSlash, err)
+	if curFI.Size() > 0 {
+		n, err := io.CopyBuffer(tw, io.LimitReader(f, curFI.Size()), copyBuf)
+		if err != nil {
+			return fmt.Errorf("write file tar body %s: %w", relSlash, err)
+		}
+		if n != curFI.Size() {
+			return fmt.Errorf("write file tar body %s: %w", relSlash, io.ErrUnexpectedEOF)
+		}
+		dropFileCache(f)
 	}
 	if multiLink {
 		seenInodes[key] = relSlash

@@ -26,6 +26,7 @@ type secretNeedle struct {
 type SecretScanner struct {
 	needles []secretNeedle
 	maxLen  int
+	scanBuf []byte
 }
 
 // NewSecretScanner constructs a streaming scanner from maps of name -> value
@@ -133,6 +134,8 @@ func (sc *SecretScanner) Clear() {
 	}
 	clear(sc.needles)
 	sc.needles = nil
+	clear(sc.scanBuf)
+	sc.scanBuf = nil
 	sc.maxLen = 0
 }
 
@@ -148,7 +151,7 @@ func (sc *SecretScanner) CopyAndScan(filePath string, w io.Writer, r io.Reader, 
 		return copied, nil
 	}
 	overlap := max(sc.maxLen-1, 0)
-	buf := make([]byte, overlap+scanChunkSize)
+	buf := sc.buffer(overlap + scanChunkSize)
 	defer clear(buf)
 
 	var (
@@ -188,6 +191,14 @@ func (sc *SecretScanner) CopyAndScan(filePath string, w io.Writer, r io.Reader, 
 		}
 	}
 	return copied, nil
+}
+
+func (sc *SecretScanner) buffer(need int) []byte {
+	if len(sc.scanBuf) < need {
+		clear(sc.scanBuf)
+		sc.scanBuf = make([]byte, need)
+	}
+	return sc.scanBuf[:need]
 }
 
 func (sc *SecretScanner) matchSlice(data []byte) string {

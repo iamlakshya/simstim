@@ -1,0 +1,91 @@
+package host
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"strings"
+
+	"github.com/iamlakshya/simstim/internal/brand"
+)
+
+// SaveScopeWanted reports whether the image-save converter should run in its
+// own transient systemd scope under brand.Slice: yes when a systemd user
+// manager runs, no when none runs. It fails closed whenever the user manager's
+// private socket exists so the converter never silently runs inside the
+// session's own memory-capped service unit.
+func SaveScopeWanted(ctx context.Context) (bool, error) {
+	if _, err := os.Lstat(userManagerSocket()); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("look for the systemd user manager: %w", err)
+	}
+	out, code, err := probeSystemdContext(ctx)
+	if err != nil {
+		return false, fmt.Errorf("ask the systemd user manager whether it runs: %w", err)
+	}
+	switch state := strings.TrimSpace(out); {
+	case code == 0 && state == "running", code == 1 && (state == "degraded" || state == "starting"):
+		return true, nil
+	case code == 1 && state == "offline":
+		return false, nil
+	case state == "":
+		return false, fmt.Errorf("systemd user manager gave no state (exit code %d)", code)
+	default:
+		return false, fmt.Errorf("systemd user manager is %s (exit code %d)", state, code)
+	}
+}
+
+// SaveScopeUnit names a transient scope for one image-save conversion:
+// <name>-save-<8 hex>.scope.
+func SaveScopeUnit(saveID string) string {
+	short := shortHexToken(saveID)
+	if short == "" {
+		var b [4]byte
+		_, _ = rand.Read(b[:])
+		short = hex.EncodeToString(b[:])
+	}
+	return brand.Name + "-save-" + short + ".scope"
+}
+
+// SaveScopeArgv returns systemd-run's command line for an image-save converter
+// scope under brand.Slice with its own MemoryMax, MemorySwapMax=0 and
+// OOMPolicy=kill, ending with "--" before the jailed command.
+func SaveScopeArgv(unit string, memoryMax int64) []string {
+	argv := scopeArgv(unit)
+	if memoryMax > 0 {
+		argv = append(argv,
+			"-p", fmt.Sprintf("MemoryMax=%d", memoryMax),
+			"-p", "MemorySwapMax=0",
+			"-p", "OOMPolicy=kill",
+		)
+	}
+	return append(argv, "--")
+}
+
+// StopScope stops a transient systemd user scope and every process left in it.
+func StopScope(ctx context.Context, unit string) {
+	if strings.TrimSpace(unit) == "" {
+		return
+	}
+	stopScopeContext(ctx, unit)
+}
+
+func shortHexToken(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) < 8 {
+		return ""
+	}
+	s = s[:8]
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return ""
+		}
+	}
+	return s
+}

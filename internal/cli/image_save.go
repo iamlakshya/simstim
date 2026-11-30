@@ -118,7 +118,7 @@ func runImageSave(cmd *cobra.Command, ctx context.Context, f found, ref string, 
 	rec, err := f.conn.KeepSavedImage(keepCtx, f.s.ID, stage.SaveID)
 	keepCancel()
 	if err != nil {
-		return err
+		return enrichImageSaveError(err, hostName, sessName)
 	}
 	if err := client.PinSavedImage(ref, hostName, rec, replace); err != nil {
 		return err
@@ -222,8 +222,28 @@ func enrichImageSaveError(err error, hostName, sessName string) error {
 		cp.Kind = client.KindRefused
 	case image.CodeWall:
 		cp.Hint = fmt.Sprintf("`%s new %s --wall microvm`, set it up there, then save", brand.Name, client.ShellQuote(hostName))
+	case image.CodeNoRoom:
+		if strings.Contains(cp.Hint, "<host>") {
+			cp.Hint = strings.ReplaceAll(cp.Hint, "<host>", client.ShellQuote(hostName))
+		}
 	case "sandbox_stopped":
-		cp.Hint = fmt.Sprintf("%s resume %s/%s", brand.Name, client.ShellQuote(hostName), client.ShellQuote(sessName))
+		if strings.Contains(cp.Msg, "during the save") {
+			cp.Hint = fmt.Sprintf("Check why with `%s show %s/%s`, restart it with `%s resume %s/%s`, then save again.",
+				brand.Name, client.ShellQuote(hostName), client.ShellQuote(sessName),
+				brand.Name, client.ShellQuote(hostName), client.ShellQuote(sessName))
+		} else {
+			cp.Hint = fmt.Sprintf("%s resume %s/%s", brand.Name, client.ShellQuote(hostName), client.ShellQuote(sessName))
+		}
+	default:
+		if strings.Contains(cp.Msg, "proto: read a frame: EOF") ||
+			strings.Contains(cp.Msg, "proto: read a frame: unexpected EOF") ||
+			strings.Contains(cp.Msg, "holder did not answer") {
+			cp.Code = "sandbox_stopped"
+			cp.Msg = "the session stopped during the save"
+			cp.Hint = fmt.Sprintf("Check why with `%s show %s/%s`, restart it with `%s resume %s/%s`, then save again.",
+				brand.Name, client.ShellQuote(hostName), client.ShellQuote(sessName),
+				brand.Name, client.ShellQuote(hostName), client.ShellQuote(sessName))
+		}
 	}
 	return &cp
 }

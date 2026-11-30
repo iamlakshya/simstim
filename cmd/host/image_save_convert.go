@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -41,6 +42,9 @@ func runImageSaveConvert(args []string) error {
 		return fmt.Errorf("decode save config: %w", err)
 	}
 	defer cfg.ClearSensitive()
+	if cfg.MemoryLimit > 0 {
+		debug.SetMemoryLimit(cfg.MemoryLimit)
+	}
 
 	meta, err := image.StageSaveFromTar(os.Stdin, stageDir, saveID, cfg)
 	if err != nil {

@@ -83,7 +83,11 @@ func gitScopeWanted() (bool, error) {
 // left behind with the output open makes the answer incomplete. That, the
 // deadline, a signal and a systemctl that does not start are errors.
 func probeSystemd() (string, int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitScopeProbeTimeout)
+	return probeSystemdContext(context.Background())
+}
+
+func probeSystemdContext(parent context.Context) (string, int, error) {
+	ctx, cancel := context.WithTimeout(parent, gitScopeProbeTimeout)
 	defer cancel()
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -163,7 +167,11 @@ func scopeArgv(unit string) []string {
 
 // stopScope stops a scope, and so every process in it.
 func stopScope(unit string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	stopScopeContext(context.Background(), unit)
+}
+
+func stopScopeContext(parent context.Context, unit string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 	defer cancel()
 	_, _ = systemctl(ctx, "stop", unit)
 }

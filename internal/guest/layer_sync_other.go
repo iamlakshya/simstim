@@ -2,4 +2,8 @@
 
 package guest
 
+import "os"
+
 func syncGuestFS() {}
+
+func dropFileCache(*os.File) {}

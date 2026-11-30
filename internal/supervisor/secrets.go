@@ -145,12 +145,13 @@ func (s *Supervisor) readSecrets(conn net.Conn, want []string, deadline time.Tim
 
 func (s *Supervisor) finishSandboxExit(ex Exit) {
 	close(s.doneCh)
+	_ = s.link.Close()
+	s.waitActiveImageSaves(2 * time.Second)
 	s.mu.Lock()
 	s.cpClosed = true
 	s.mu.Unlock()
 	s.closeAllPorts()
 	s.closeAllConns()
-	_ = s.link.Close()
 	s.cpWG.Wait()
 	s.wg.Wait()
 	_ = s.sb.Destroy()

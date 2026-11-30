@@ -637,3 +637,46 @@ func TestUnpinSavedLockfile(t *testing.T) {
 		t.Errorf("other-host pin was not removed")
 	}
 }
+
+func TestSecretScannerReusesBufferAcrossFiles(t *testing.T) {
+	secret := "sk-reuse-secret-99887766"
+	sc := NewSecretScanner(map[string]string{"API_KEY": secret})
+	defer sc.Clear()
+
+	clean := strings.Repeat("safe-content-line\n", 4096)
+	var out1 bytes.Buffer
+	if _, err := sc.CopyAndScan("/etc/a.txt", &out1, strings.NewReader(clean), int64(len(clean))); err != nil {
+		t.Fatalf("first clean scan failed: %v", err)
+	}
+	if len(sc.scanBuf) == 0 {
+		t.Fatalf("expected reusable scanBuf to be allocated")
+	}
+	firstPtr := &sc.scanBuf[0]
+	for i, b := range sc.scanBuf {
+		if b != 0 {
+			t.Fatalf("scanBuf[%d] = %d after CopyAndScan returned; expected zeroed buffer", i, b)
+		}
+	}
+
+	var out2 bytes.Buffer
+	if _, err := sc.CopyAndScan("/etc/b.txt", &out2, strings.NewReader(clean), int64(len(clean))); err != nil {
+		t.Fatalf("second clean scan failed: %v", err)
+	}
+	if &sc.scanBuf[0] != firstPtr {
+		t.Fatalf("expected scanBuf to be reused across files without reallocating")
+	}
+
+	// Secret spanning the 64 KiB chunk boundary must still be caught on the reused buffer.
+	boundary := strings.Repeat("A", scanChunkSize-5) + secret + "tail"
+	var out3 bytes.Buffer
+	_, err := sc.CopyAndScan("/etc/leaked.txt", &out3, strings.NewReader(boundary), int64(len(boundary)))
+	ie, ok := AsError(err)
+	if !ok || ie.Code != CodeSecret {
+		t.Fatalf("expected image_secret across chunk boundary, got %v", err)
+	}
+	for i, b := range sc.scanBuf {
+		if b != 0 {
+			t.Fatalf("scanBuf[%d] = %d after secret match; expected zeroed buffer", i, b)
+		}
+	}
+}

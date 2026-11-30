@@ -42,6 +42,7 @@ type SaveStageConfig struct {
 	Sentinels      map[string]string `json:"sentinels,omitempty"`
 	Decoys         map[string]string `json:"decoys,omitempty"`
 	Limits         Limits            `json:"limits,omitempty"`
+	MemoryLimit    int64             `json:"memory_limit,omitempty"`
 	SkipRootfs     bool              `json:"skip_rootfs,omitempty"`
 }
 
@@ -267,6 +268,7 @@ func convertSaveTar(r io.Reader, imgPath, rfDir string, cfg SaveStageConfig) (sa
 	if err := imgFile.Sync(); err != nil {
 		return saveConvertOut{}, fmt.Errorf("sync staged rootfs.img: %w", err)
 	}
+	dropFileCache(imgFile)
 	if err := imgFile.Chmod(0o444); err != nil {
 		return saveConvertOut{}, fmt.Errorf("chmod staged rootfs.img: %w", err)
 	}
@@ -335,7 +337,9 @@ func (f *saveTarFilter) processEntry(hdr *tar.Header, tr *tar.Reader) error {
 func (f *saveTarFilter) checkExcluded(hdr *tar.Header, cleanName string) (bool, error) {
 	absPath := "/" + cleanName
 	if why, drop := f.ex.Match(absPath); drop {
-		f.droppedTargets[cleanName] = why
+		if hdr.Typeflag != tar.TypeDir {
+			f.droppedTargets[cleanName] = why
+		}
 		f.recordSkip(absPath, why, hdr.Typeflag == tar.TypeDir)
 		return true, nil
 	}
