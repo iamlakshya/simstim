@@ -204,6 +204,12 @@ func decodeJWTPayload(jwt string) (map[string]any, bool) {
 	return claims, true
 }
 
+// writeAuthTempFile is a test hook over os.Root.WriteFile so tests can simulate
+// a partial write failure (such as ENOSPC) after the temporary file is created.
+var writeAuthTempFile = func(root *os.Root, name string, data []byte, perm os.FileMode) error {
+	return root.WriteFile(name, data, perm)
+}
+
 func writeCodexAuthFileAtomic(path string, tokens OAuthTokens) error {
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
@@ -255,12 +261,18 @@ func writeCodexAuthFileAtomic(path string, tokens OAuthTokens) error {
 	out = append(out, '\n')
 
 	tmp := "." + base + ".tmp." + randomHex(6)
-	if err := root.WriteFile(tmp, out, 0o600); err != nil {
+	committed := false
+	defer func() {
+		if !committed {
+			_ = root.Remove(tmp)
+		}
+	}()
+	if err := writeAuthTempFile(root, tmp, out, 0o600); err != nil {
 		return fmt.Errorf("write temporary auth file: %w", err)
 	}
 	if err := root.Rename(tmp, base); err != nil {
-		_ = root.Remove(tmp)
 		return fmt.Errorf("replace auth file: %w", err)
 	}
+	committed = true
 	return nil
 }

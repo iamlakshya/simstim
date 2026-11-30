@@ -971,3 +971,40 @@ func TestOAuthRefreshDoesNotRaceOrClobberReArmedCredential(t *testing.T) {
 		t.Fatalf("Lookup after stale refresh = (%q, %q, %v), want NEW / Bearer new-tok", name, headerVal, ok)
 	}
 }
+
+func TestWriteCodexAuthFileAtomicCleansTempOnWriteFailure(t *testing.T) {
+	tmpDir := t.TempDir()
+	authPath := filepath.Join(tmpDir, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"old"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := writeAuthTempFile
+	t.Cleanup(func() { writeAuthTempFile = orig })
+	writeAuthTempFile = func(root *os.Root, name string, data []byte, perm os.FileMode) error {
+		// Simulate os.Root.WriteFile creating the file and writing partial secret
+		// bytes before failing (for example on ENOSPC).
+		if err := root.WriteFile(name, data[:min(32, len(data))], perm); err != nil {
+			return err
+		}
+		return os.ErrInvalid
+	}
+
+	err := writeCodexAuthFileAtomic(authPath, OAuthTokens{
+		AccessToken:  "secret-access-token",
+		RefreshToken: "secret-refresh-token",
+	})
+	if err == nil {
+		t.Fatal("expected writeCodexAuthFileAtomic error on simulated write failure")
+	}
+
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range entries {
+		if ent.Name() != "auth.json" {
+			t.Fatalf("orphaned temporary file left behind after write failure: %s", ent.Name())
+		}
+	}
+}
