@@ -103,11 +103,31 @@ func restoreOne(id, boot string, all bool) (RestoreResult, bool) {
 		if len(m.CopyIn) > 0 {
 			m.CopiesPending = true
 		}
-		argv, why, err := startAgain(m, again{label: restoredLabel, reason: reason})
+		argv, why, err := startAgain(m, again{label: restoredLabel, reason: reason, skipDrain: true})
 		r.Argv = argv
 		if err != nil {
-			r.Action, r.Why = "failed", err.Error()
 			var pe *proto.Error
+			if errors.As(err, &pe) && pe.Code == api.CodeNoRoom {
+				// Admission refused the session at boot: leave it stopped rather
+				// than lost so it uses no room and can wake once room frees up
+				// (isolation spec 14.10.3).
+				if m.Run.RespawnCount > 0 {
+					m.Run.RespawnCount--
+				}
+				m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
+				m.Run.BootID = boot
+				m.Guest = nil
+				m.Status = Status{
+					State:  StateStopped,
+					Since:  time.Now().UTC(),
+					Source: "system",
+					Reason: "stopped after host restart: " + pe.Message,
+				}
+				_ = m.Save()
+				r.Action, r.Why, r.Hint = "stopped", pe.Message, pe.Hint
+				break
+			}
+			r.Action, r.Why = "failed", err.Error()
 			if errors.As(err, &pe) {
 				r.Hint = pe.Hint
 			}
@@ -128,6 +148,15 @@ type again struct {
 	reason string
 	// secrets go to the new holder before it starts the agent.
 	secrets map[string]api.Secret
+	// skipDrain skips the draining check during boot restore (spec 14.10.3).
+	skipDrain bool
+}
+
+func (a again) admitVerb() string {
+	if a.label == resumedLabel {
+		return "resume"
+	}
+	return "restore"
 }
 
 // startAgain starts the agent of session m again, in a new holder. It runs
@@ -172,7 +201,9 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
 	m.Guest = nil
 	m.DebugUntil = nil
+	maxRun := m.Limits.MaxRunSeconds
 	m.Limits = resolveSessionLimits(m.Limits.MemoryAsked, m.Limits.CPUsAsked, m.Limits.DiskMax, m.Agent.Kind, isWalled(m))
+	m.Limits.MaxRunSeconds = maxRun
 	// To the nanosecond: the holder compares it with the last start, which
 	// can be in the same second. The other label goes: after a restore
 	// that failed to start the agent, a resume must not look like one.
@@ -180,15 +211,29 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	delete(m.Labels, resumedLabel)
 	m.Labels = withLabel(m.Labels, a.label, now.Format(time.RFC3339Nano))
 	m.Status = Status{State: StateStarting, Since: now, Reason: a.reason + ": " + why}
+	admitted := false
 	if isWalled(m) && m.SandboxOf == "" {
 		if _, lerr := SyncManifestLockdown(m, HostLockdownEnabled()); lerr != nil {
 			return argv, why, lerr
 		}
-	}
-	if err := m.Save(); err != nil {
-		return argv, why, err
+		if aerr := admitSandboxWith(m, admitOptions{
+			Verb:         a.admitVerb(),
+			Count:        1,
+			SkipDrain:    a.skipDrain,
+			StatusReason: m.Status.Reason,
+		}); aerr != nil {
+			return argv, why, aerr
+		}
+		admitted = true
+	} else {
+		if err := m.Save(); err != nil {
+			return argv, why, err
+		}
 	}
 	if err := startSessionProc(m); err != nil {
+		if admitted {
+			releaseAdmittedReservation(m, err)
+		}
 		return argv, why, err
 	}
 	if err := deliverSecrets(m.ID, a.secrets); err != nil {

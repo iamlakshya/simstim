@@ -263,6 +263,20 @@ func (c *demoConn) Doctor(context.Context) (client.HostInfo, error) {
 		AgentVersions: map[string]string{"claude": "2.1.3", "codex": "0.46.0", "opencode": "1.0.12", "gemini": "0.9.0"}}, nil
 }
 
+func (c *demoConn) Facts(context.Context) (api.HostFacts, error) {
+	return api.HostFacts{
+		At:             time.Now().UTC(),
+		OS:             "linux",
+		Arch:           "amd64",
+		Level:          api.LevelMicroVM,
+		CPUs:           4,
+		MemTotal:       16 << 30,
+		MemForSessions: 14282653696,
+		Room:           12 << 30,
+		DiskFree:       61 << 30,
+	}, nil
+}
+
 func (c *demoConn) Peek(_ context.Context, id string, _ int) ([]byte, int, int, error) {
 	c.be.mu.Lock()
 	defer c.be.mu.Unlock()

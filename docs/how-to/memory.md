@@ -61,9 +61,21 @@ memory = "2G"
 cpus = 2
 ```
 
-A size is a number and a unit, in powers of 1024: `512M`, `4G`, `4GiB` or `1.5G`. The smallest is `256M`. `auto` gives the host's default, and `--memory auto` gives it to one session whatever the config says. A size above what the host gives all its sessions is lowered to that. `max` and `infinity` are not sizes here: `auto` already lets a session use all that the host gives its sessions.
+A size is a number and a unit, in powers of 1024: `512M`, `4G`, `4GiB` or `1.5G`. The smallest is `256M`. `auto` gives the default: the host's session limit for an unwalled session, or the agent's default size (`4 GiB` and `2` CPUs) for a sandbox. `--memory auto` gives that default to one session whatever the config says. For an unwalled session, a size above what the host gives all its sessions is lowered to that ([decision 0024](../contributing/decisions/0024-memory-cap.md)). For a sandbox, a size that does not fit is refused instead of lowered ([decision 0042](../contributing/decisions/0042-admission-refuses-what-does-not-fit.md)). `max` and `infinity` are not sizes here: `auto` already uses the default.
 
 A running session keeps the cap it started with. A new cap applies to the sessions that start after the change, and to the sessions that `host restore` starts again.
+
+## Sandbox room and admission
+
+Each online host reports its free room for sandboxes (`host.facts`), and the launcher refreshes and shows that room on every host row (or `full` when no room remains).
+
+Every sandbox start (`new`, `resume`, `fork` and `host restore`) passes host admission under an exclusive lock (`place.lock`) so parallel starts never overcommit the host ([decision 0042](../contributing/decisions/0042-admission-refuses-what-does-not-fit.md)):
+
+- Admission counts each running or starting sandbox's full declared memory (including the microvm VMM reserve from [decision 0040](../contributing/decisions/0040-memory-of-microvm-guests.md)) with no overcommit, plus the live memory usage of any running unwalled sessions.
+- Secondary shell sessions opened inside an existing sandbox (`--in`) add nothing, and ended or stopped sessions do not hold room.
+- If a sandbox does not fit in the host's remaining room, the host refuses with `no_room` and fresh host facts instead of shrinking the sandbox, and suggests a `--memory` size that fits or stopping a session you do not need.
+- On a 4 GB host (about `2.8 GiB` for sessions), pass a smaller size such as `--memory 1G` or `--memory 2G` (or set `[host.sandbox] memory = "2G"` in `hosts.toml`) rather than the `4 GiB` agent default.
+- After a host reboot, `host restore` skips the host's `draining` check and leaves any sandbox that no longer fits `stopped` so you can wake it once room frees up.
 
 ## Microvm sessions
 
@@ -84,7 +96,7 @@ In the launcher, select the session and press `u`. The launcher then attaches to
 
 A resume first stops what is left of the session: its old supervisor or holder, and any process that the agent started, with the memory they hold. Then it starts the agent in the same folder, with its own resume command. Claude Code and Codex pick up the same conversation, but not a turn that was running. The session keeps its ID, name and worktree.
 
-Without `--memory` (or `--memory-max`), the session gets the cap it asked for before, and `--memory auto` gives it the host's default. The size you give stays with the session for later resumes and restores. A size above what the host gives all its sessions is lowered to that. So when a session already had the default, `--memory` cannot give it more: give the host more memory ([Swap](#swap)), or stop other sessions.
+Without `--memory` (or `--memory-max`), the session gets the cap it asked for before, and `--memory auto` gives it the default. The size you give stays with the session for later resumes and restores. For an unwalled session, a size above what the host gives all its sessions is lowered to that. For a sandbox, admission refuses a size that does not fit with `no_room`, so pass a smaller `--memory`, stop other sessions, or give the host more memory ([Swap](#swap)).
 
 ## After an update of the helper
 

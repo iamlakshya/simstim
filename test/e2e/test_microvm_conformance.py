@@ -175,9 +175,9 @@ class TestMicroVMConformanceParsers(unittest.TestCase):
     def test_key_wall_extra_flags_includes_downgrade_for_weaker_walls(self):
         self.assertEqual(microvm.key_wall_extra_flags("microvm", True), ["--memory", "512M"])
         self.assertEqual(microvm.key_wall_extra_flags("none", True), ["--downgrade"])
-        self.assertEqual(microvm.key_wall_extra_flags("process", True), ["--downgrade"])
-        self.assertEqual(microvm.key_wall_extra_flags("gvisor", True), ["--downgrade"])
-        self.assertEqual(microvm.key_wall_extra_flags("process", False), [])
+        self.assertEqual(microvm.key_wall_extra_flags("process", True), ["--downgrade", "--memory", "512M"])
+        self.assertEqual(microvm.key_wall_extra_flags("gvisor", True), ["--downgrade", "--memory", "512M"])
+        self.assertEqual(microvm.key_wall_extra_flags("process", False), ["--memory", "512M"])
 
     def test_preflight_skips_cleanly_on_non_kvm_host(self):
         recorded: list[tuple[bool, str]] = []

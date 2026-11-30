@@ -26,6 +26,8 @@ func (m *Model) onConn(msg tea.Msg) tea.Cmd {
 		return m.onLatency(msg)
 	case doctorMsg:
 		return m.onDoctor(msg)
+	case factsMsg:
+		return m.onFacts(msg)
 	case routeMsg:
 		if h := m.hostByName(msg.name); h != nil && h.gen == msg.gen {
 			h.route = msg.route
@@ -35,6 +37,8 @@ func (m *Model) onConn(msg tea.Msg) tea.Cmd {
 		return m.onRefreshTick()
 	case latencyTickMsg:
 		return m.onLatencyTick()
+	case factsTickMsg:
+		return m.onFactsTick()
 	}
 	return nil
 }
@@ -61,7 +65,7 @@ func (m *Model) onDialled(msg dialledMsg) tea.Cmd {
 		return nil
 	}
 	h.conn, h.status, h.err, h.backoff = msg.conn, stOnline, nil, 0
-	cmds := []tea.Cmd{m.listSessions(h), m.ping(h), m.doctor(h), m.waitDone(h.name(), h.gen, h.conn)}
+	cmds := []tea.Cmd{m.listSessions(h), m.ping(h), m.doctor(h), m.fetchFacts(h), m.waitDone(h.name(), h.gen, h.conn)}
 	if m.previewOpen() && m.preview.key.host == h.name() {
 		cmds = append(cmds, m.peek())
 	}
@@ -75,8 +79,8 @@ func (m *Model) onConnDone(msg connDoneMsg) tea.Cmd {
 		return nil
 	}
 	old := h.conn
-	h.conn, h.status, h.rtts, h.rtt = nil, stOffline, nil, rttSpread{}
-	h.listing, h.pinging, h.doctoring = false, false, false
+	h.conn, h.status, h.rtts, h.rtt, h.facts = nil, stOffline, nil, rttSpread{}, nil
+	h.listing, h.pinging, h.doctoring, h.factsing = false, false, false, false
 	h.err = &client.UserError{
 		Msg:  "lost the connection to " + h.name(),
 		Hint: fmt.Sprintf("%s host test %s", brand.Name, h.name()),
@@ -194,4 +198,30 @@ func (m *Model) onLatencyTick() tea.Cmd {
 		}
 	}
 	return m.after(latencyEvery, latencyTickMsg{})
+}
+
+// onFacts keeps a host's live sandbox facts for the hosts list.
+func (m *Model) onFacts(msg factsMsg) tea.Cmd {
+	h := m.hostByName(msg.name)
+	if h == nil || h.gen != msg.gen {
+		return nil
+	}
+	h.factsing = false
+	if msg.err != nil {
+		return nil
+	}
+	f := client.CleanHostFacts(msg.facts)
+	h.facts = &f
+	return nil
+}
+
+// onFactsTick asks every online host for fresh sandbox facts every 10 s
+// (isolation spec 14.10.2).
+func (m *Model) onFactsTick() tea.Cmd {
+	cmds := make([]tea.Cmd, 0, 1+len(m.hosts))
+	cmds = append(cmds, m.after(factsEvery, factsTickMsg{}))
+	for _, h := range m.hosts {
+		cmds = append(cmds, m.fetchFacts(h))
+	}
+	return tea.Batch(cmds...)
 }

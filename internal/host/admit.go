@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
@@ -130,11 +132,25 @@ type admitOptions struct {
 	Count             int
 	Admitted          int
 	SourceReclaimable int64
+	Need              *api.Need
+	SkipDrain         bool
+	DryRun            bool
+	StatusReason      string
 }
 
-// admitSandbox checks drain state and available session memory under place.lock
-// and writes m's manifest with limits.declared and state=starting as its
-// reservation before releasing the lock (isolation spec 14.10.3).
+// isAdmissionRefusal reports whether code is a structured admission refusal
+// whose hint and Data payload must be returned verbatim to the client.
+func isAdmissionRefusal(code string) bool {
+	switch code {
+	case api.CodeNoRoom, api.CodeDraining, api.CodeLevelBelow, api.CodeRuntimeMissing, "busy":
+		return true
+	}
+	return false
+}
+
+// admitSandbox checks drain state, need requirements and available session
+// memory under place.lock and writes m's manifest with limits.declared and
+// state=starting as its reservation before releasing the lock (spec 14.10.3).
 func admitSandbox(m *Manifest) error {
 	return admitSandboxWith(m, admitOptions{Verb: "new", Count: 1})
 }
@@ -146,22 +162,71 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 	}
 	defer unlock()
 
-	if dm, ok := readDrainMark(); ok {
-		if dm.Reason == DrainReasonPurge {
-			return UserError("draining", "this host is being purged, so it takes no new sessions",
-				"Wait for the purge to finish.")
-		}
-		return UserError("draining", fmt.Sprintf("this host is draining (%s), so it takes no new sandboxes", dm.Reason),
-			brand.Name+" host set <host> drain=off, or pick another host")
-	}
-
 	now := time.Now().UTC()
 	boot := BootID()
-	needed := sandboxDeclaredMemory(m)
 	limit := admitMemoryLimit()
+	var (
+		scanned   bool
+		reserved  int64
+		sandboxes int
+	)
+	footprint := func() (int64, int) {
+		if !scanned {
+			reserved, sandboxes = reservedSandboxFootprint(boot, m.ID, now)
+			scanned = true
+		}
+		return reserved, sandboxes
+	}
+	freshFacts := func() api.HostFacts {
+		res, cnt := footprint()
+		return buildFactsSnapshot(boot, limit, res, cnt, now)
+	}
+
+	if dm, ok := readDrainMark(); ok && (!opts.SkipDrain || dm.Reason == DrainReasonPurge) {
+		var e *proto.Error
+		if dm.Reason == DrainReasonPurge {
+			e = UserError(api.CodeDraining, "this host is being purged, so it takes no new sessions",
+				"Wait for the purge to finish.")
+		} else {
+			e = UserError(api.CodeDraining, fmt.Sprintf("this host is draining (%s), so it takes no new sandboxes", dm.Reason),
+				brand.Name+" host set <host> drain=off, or pick another host")
+		}
+		attachFactsData(e, freshFacts())
+		return e
+	}
+
+	if opts.Need != nil && len(opts.Need.Runtime) > 0 {
+		if missing, ok := checkNeedRuntimes(opts.Need.Runtime); !ok {
+			e := UserError(api.CodeRuntimeMissing,
+				fmt.Sprintf("runtime artefact %s is not installed on this host", shortDigestLabel(missing)),
+				brand.Name+" host prepare <host>")
+			attachFactsData(e, freshFacts())
+			return e
+		}
+	}
+
+	if opts.Need != nil && strings.TrimSpace(opts.Need.MinLevel) != "" {
+		minLevel := strings.ToLower(strings.TrimSpace(opts.Need.MinLevel))
+		needRank, valid := admitLevelRank(minLevel)
+		hostLevel, _ := factsWallLevel()
+		haveRank, _ := admitLevelRank(hostLevel)
+		if !valid || haveRank < needRank {
+			shownLevel := hostLevel
+			if shownLevel == "" {
+				shownLevel = api.LevelNone
+			}
+			e := UserError(api.CodeLevelBelow,
+				fmt.Sprintf("this host runs %s sandboxes now, below the requested %s level", shownLevel, minLevel),
+				fmt.Sprintf("%s host doctor <host> (or pick a host that supports %s)", brand.Name, minLevel))
+			attachFactsData(e, freshFacts())
+			return e
+		}
+	}
+
+	needed := sandboxAdmissionMemory(m, opts.Need)
 	if limit > 0 && needed > 0 {
-		reserved, _ := reservedSandboxFootprint(boot, m.ID, now)
-		room := limit - reserved
+		res, cnt := footprint()
+		room := limit - res
 		if needed > room {
 			avail := max(room, 0)
 			microVM := isMicroVM(m)
@@ -177,10 +242,12 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 			e := UserError(api.CodeNoRoom,
 				fmt.Sprintf("this host has %s of room left for sessions, and %s needs %s", gibText(avail), m.Name, gibText(needed)),
 				hint)
+			fresh := buildFactsSnapshot(boot, limit, res, cnt, now)
 			e.Data, _ = json.Marshal(api.NoRoomData{
 				Avail:   avail,
 				Needed:  needed,
 				MicroVM: microVM,
+				Facts:   &fresh,
 			})
 			return e
 		}
@@ -190,11 +257,119 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 		return err
 	}
 
+	if opts.DryRun {
+		return nil
+	}
+
+	reason := strings.TrimSpace(opts.StatusReason)
+	if reason == "" {
+		reason = "admitted"
+	}
 	m.Limits.Declared = needed
 	m.Run.BootID = boot
-	m.Status = Status{State: StateStarting, Since: now, Reason: "admitted"}
+	m.Status = Status{State: StateStarting, Since: now, Reason: reason}
 	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
 		return err
 	}
 	return m.Save()
+}
+
+// sandboxAdmissionMemory returns the declared memory reservation required for
+// m, never counting less than the size the helper will start when Need.Memory
+// is smaller or omitted (isolation spec 14.10.3).
+func sandboxAdmissionMemory(m *Manifest, need *api.Need) int64 {
+	needed := sandboxDeclaredMemory(m)
+	if need != nil && need.Memory > 0 {
+		needMem := need.Memory
+		if isMicroVM(m) {
+			needMem = chv.UnitMemoryMax(needMem)
+		}
+		if needMem > needed {
+			needed = needMem
+		}
+	}
+	return needed
+}
+
+func checkNeedRuntimes(digests []string) (missing string, ok bool) {
+	for _, raw := range digests {
+		d := strings.TrimSpace(raw)
+		if d == "" {
+			continue
+		}
+		hex := strings.TrimPrefix(strings.ToLower(d), "sha256:")
+		if !isSHA256Hex(hex) {
+			return d, false
+		}
+		st, err := os.Stat(paths.ArtefactFile(hex))
+		if err != nil || !st.Mode().IsRegular() {
+			return d, false
+		}
+	}
+	return "", true
+}
+
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func shortDigestLabel(raw string) string {
+	s := strings.TrimSpace(raw)
+	hex := strings.TrimPrefix(strings.ToLower(s), "sha256:")
+	if len(hex) > 12 {
+		return hex[:12]
+	}
+	return api.CleanText(s, 64)
+}
+
+func admitLevelRank(level string) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case api.LevelNone:
+		return 0, true
+	case api.LevelProcess:
+		return 1, true
+	case api.LevelGVisor:
+		return 2, true
+	case api.LevelMicroVM:
+		return 3, true
+	default:
+		return -1, false
+	}
+}
+
+func attachFactsData(e *proto.Error, f api.HostFacts) {
+	e.Data, _ = json.Marshal(struct {
+		Facts *api.HostFacts `json:"facts"`
+	}{Facts: &f})
+}
+
+// releaseAdmittedReservation marks an admitted manifest that failed before
+// launching as errored so its starting reservation does not hold room for
+// startingReservationWindow.
+func releaseAdmittedReservation(m *Manifest, cause error) {
+	if m == nil {
+		return
+	}
+	cur, err := LoadManifest(m.ID)
+	if err != nil {
+		cur = m
+	}
+	if cur.Status.State != StateStarting {
+		return
+	}
+	reason := "failed to start"
+	if cause != nil && strings.TrimSpace(cause.Error()) != "" {
+		reason = cause.Error()
+	}
+	cur.Status = Status{State: StateErrored, Since: time.Now().UTC(), Source: "host", Reason: reason}
+	_ = cur.Save()
 }

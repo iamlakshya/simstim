@@ -42,6 +42,7 @@ type Health struct {
 // It is read-only and never holds a secret.
 type HostFacts struct {
 	At             time.Time `json:"at"`
+	BootID         string    `json:"boot_id,omitempty"`
 	OS             string    `json:"os"`
 	Arch           string    `json:"arch"`
 	Level          string    `json:"level"`

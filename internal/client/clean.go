@@ -359,6 +359,7 @@ func CleanKernelBugs(list []api.KernelBugResult) []api.KernelBugResult {
 // CleanHostFacts cleans every untrusted string returned by host.facts before
 // caching or drawing it (isolation spec 14.10.2).
 func CleanHostFacts(f api.HostFacts) api.HostFacts {
+	f.BootID = CleanLine(f.BootID)
 	f.OS = CleanLine(f.OS)
 	f.Arch = CleanLine(f.Arch)
 	f.Level = CleanLine(f.Level)

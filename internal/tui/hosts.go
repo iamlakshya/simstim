@@ -40,10 +40,12 @@ type hostConn struct {
 	rtt       rttSpread // their spread, as the launcher shows it
 	route     string    // resolved SSH route from `ssh -G` (spec 14.13)
 	info      *client.HostInfo
+	facts     *api.HostFacts
 	backoff   time.Duration
 	listing   bool
 	pinging   bool
 	doctoring bool
+	factsing  bool
 	// changes counts local edits to the list (a new, renamed or deleted
 	// session). A list asked for before the latest edit is stale.
 	changes int
@@ -99,6 +101,12 @@ type (
 		info client.HostInfo
 		err  error
 	}
+	factsMsg struct {
+		name  string
+		gen   int
+		facts api.HostFacts
+		err   error
+	}
 	routeMsg struct {
 		name  string
 		gen   int
@@ -106,6 +114,7 @@ type (
 	}
 	refreshTickMsg struct{}
 	latencyTickMsg struct{}
+	factsTickMsg   struct{}
 )
 
 func (m *Model) hostByName(name string) *hostConn {
@@ -121,7 +130,7 @@ func (m *Model) hostByName(name string) *hostConn {
 func (m *Model) dial(h *hostConn) tea.Cmd {
 	h.gen++
 	h.status = stConnecting
-	h.listing, h.pinging, h.doctoring = false, false, false
+	h.listing, h.pinging, h.doctoring, h.factsing = false, false, false, false
 	h.rtts, h.rtt = nil, rttSpread{} // a new connection starts its own round trips
 	gen, host, be, set := h.gen, h.host, m.be, m.conns
 	dialCmd := m.bgCmd(func(bgCtx context.Context) tea.Msg {
@@ -226,6 +235,26 @@ func (m *Model) doctor(h *hostConn) tea.Cmd {
 	})
 }
 
+// fetchFacts asks an online host for its live sandbox facts, unless a request
+// is already in flight or the helper does not advertise the facts feature
+// (isolation spec 14.10.2).
+func (m *Model) fetchFacts(h *hostConn) tea.Cmd {
+	if !h.online() || h.factsing {
+		return nil
+	}
+	if fc, ok := unclean(h.conn).(interface{ HasFeature(string) bool }); ok && !fc.HasFeature(api.FeatureFacts) {
+		return nil
+	}
+	h.factsing = true
+	name, gen, c := h.name(), h.gen, h.conn
+	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
+		cctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
+		defer cancel()
+		facts, err := c.Facts(cctx)
+		return factsMsg{name: name, gen: gen, facts: facts, err: err}
+	})
+}
+
 // nextBackoff is 1 s, then doubles up to 30 s.
 func nextBackoff(d time.Duration) time.Duration {
 	if d <= 0 {
@@ -279,11 +308,11 @@ func (m *Model) addHost(host client.Host, conn Conn, info *client.HostInfo) tea.
 		return tea.Batch(append(cmds, m.dial(h))...)
 	}
 	h.gen++
-	h.conn, h.status, h.err, h.backoff, h.info = conn, stOnline, nil, 0, info
+	h.conn, h.status, h.err, h.backoff, h.info, h.facts = conn, stOnline, nil, 0, info, nil
 	h.route = ""
-	h.listing, h.pinging, h.doctoring = false, false, false
+	h.listing, h.pinging, h.doctoring, h.factsing = false, false, false, false
 	h.rtts, h.rtt = nil, rttSpread{} // the host may be reached another way now
-	cmds = append(cmds, m.listSessions(h), m.ping(h), m.waitDone(h.name(), h.gen, conn))
+	cmds = append(cmds, m.listSessions(h), m.ping(h), m.fetchFacts(h), m.waitDone(h.name(), h.gen, conn))
 	if routeCmd := m.resolveRoute(h); routeCmd != nil {
 		cmds = append(cmds, routeCmd)
 	}

@@ -372,9 +372,9 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 	m.RunHook = m.SetupHook
 	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
-		return saveDeferredSession(m)
+		return saveDeferredSessionWithNeed(m, a.Need)
 	}
-	return startSession(m, a.Secrets)
+	return startSessionWithNeed(m, a.Secrets, a.Need)
 }
 
 func resolvePlainSSHKeys(requested, secrets []string) ([]string, error) {

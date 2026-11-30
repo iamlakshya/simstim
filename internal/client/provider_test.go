@@ -117,3 +117,64 @@ func exitErr255(t *testing.T) error {
 	}
 	return err
 }
+
+// TestDialHonoursWithoutWakeForProviderScript checks that Dial with
+// WithoutWake never invokes a provider script even when WakeOnAttach is set
+// (isolation spec 14.10.2), while a normal Dial does invoke it.
+func TestDialHonoursWithoutWakeForProviderScript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test scripts are POSIX shell")
+	}
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "cfg"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeSSH := filepath.Join(binDir, "ssh")
+	fakeSSHScript := "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"-G\" ]; then\n    printf 'hostname 127.0.0.1\\nport 22\\n'\n    exit 0\n  fi\ndone\necho 'ssh: connect to host box port 22: Connection refused' >&2\nexit 255\n"
+	if err := os.WriteFile(fakeSSH, []byte(fakeSSHScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	marker := filepath.Join(dir, "woke")
+	providerScript := filepath.Join(dir, "provider.sh")
+	scriptBody := "#!/bin/sh\necho \"$1\" > '" + marker + "'\necho 'provider woke test' >&2\nexit 1\n"
+	if err := os.WriteFile(providerScript, []byte(scriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := Host{
+		Name:     "sleepy",
+		SSH:      "sleepy.example",
+		Provider: &Provider{Script: providerScript, WakeOnAttach: true},
+	}
+
+	// WithoutWake must NOT call the provider script.
+	_, err := Dial(WithoutWake(context.Background()), h, false)
+	if err == nil {
+		t.Fatal("Dial(WithoutWake) succeeded, want unreachable error")
+	}
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("provider script was invoked despite WithoutWake (stat err=%v)", statErr)
+	}
+
+	// Normal Dial DOES call the provider script with "start".
+	_, err = Dial(context.Background(), h, false)
+	if err == nil || !strings.Contains(err.Error(), "provider woke test") {
+		t.Fatalf("Dial(normal) err = %v, want provider script error", err)
+	}
+	got, rerr := os.ReadFile(marker)
+	if rerr != nil || strings.TrimSpace(string(got)) != "start" {
+		t.Fatalf("provider marker = %q (err=%v), want 'start'", string(got), rerr)
+	}
+}

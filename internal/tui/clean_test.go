@@ -302,6 +302,7 @@ func TestCleanConnCleansWhatIsOnlyDrawn(t *testing.T) {
 	h := be.state["atlas-dev"]
 	h.sessions[0].Reason = hostile
 	h.info.Checks = []api.Check{{Name: "linger\x07", Detail: hostile, Fix: "loginctl\u202e"}}
+	h.facts = api.HostFacts{BootID: "boot\x1b[2J", Level: "microvm\x07", Draining: hostile}
 	h.checks = []client.AgentCheck{{Kind: "claude", Title: "Claude\x1b[2J", Path: "/usr/bin/claude\u200b", LoginHow: hostile}}
 	h.folders = []string{"~/src/mi\u200cnd/"}
 	ctx := context.Background()
@@ -318,6 +319,10 @@ func TestCleanConnCleansWhatIsOnlyDrawn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	facts, err := c.Facts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	checks, err := c.AgentChecks(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -328,6 +333,7 @@ func TestCleanConnCleansWhatIsOnlyDrawn(t *testing.T) {
 	}
 	for what, s := range map[string]string{
 		"a check":        info.Checks[0].Name + info.Checks[0].Detail + info.Checks[0].Fix,
+		"host facts":     facts.BootID + facts.Level + facts.Draining,
 		"an agent check": checks[0].Title + checks[0].Path + checks[0].LoginHow,
 		"the folders":    strings.Join(folders.Matches, " "),
 	} {

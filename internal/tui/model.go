@@ -40,8 +40,7 @@ type Options struct {
 	// Local is the guided setup's view of this computer. The command tree
 	// passes one that knows its providers.
 	Local onboard.Local
-	// Engine is the shared core built by the composition root (decision 0066).
-	// Nil falls back to a default Engine backed by client.DefaultStore.
+	// Engine is the shared core from the composition root (0066); nil uses a default.
 	Engine *engine.Engine
 }
 
@@ -233,6 +232,7 @@ func (m *Model) Init() tea.Cmd {
 		queryPalette(),
 		m.after(refreshEvery, refreshTickMsg{}),
 		m.after(latencyEvery, latencyTickMsg{}),
+		m.after(factsEvery, factsTickMsg{}),
 		m.after(activityEvery, activityTickMsg{}),
 		m.debugOnStart(),
 	}
@@ -374,7 +374,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onToastTick()
 	case debugTickMsg, debugDoneMsg:
 		return m.onDebugMsg(msg)
-	case dialledMsg, connDoneMsg, redialMsg, sessionsMsg, latencyMsg, doctorMsg, routeMsg, refreshTickMsg, latencyTickMsg:
+	case dialledMsg, connDoneMsg, redialMsg, sessionsMsg, latencyMsg, doctorMsg, factsMsg, routeMsg, refreshTickMsg, latencyTickMsg, factsTickMsg:
 		return m.onConn(msg)
 	case previewTickMsg:
 		if msg.seq == m.preview.seq {

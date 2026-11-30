@@ -23,12 +23,17 @@ var powerSupplyRoot = "/sys/class/power_supply"
 // level, free room, pressure, cached images and health (isolation spec 14.10.2).
 func Facts() api.HostFacts {
 	now := time.Now().UTC()
-	memTotal := MemTotal()
+	boot := BootID()
 	memForSessions := admitMemoryLimit()
-	memAvail := meminfoBytes("MemAvailable:")
 	// Facts reads without place.lock for a fast, read-only snapshot while
 	// using the same reservation and sandbox-count rules as admission.
-	reserved, sandboxes := reservedSandboxFootprint(BootID(), "", now)
+	reserved, sandboxes := reservedSandboxFootprint(boot, "", now)
+	return buildFactsSnapshot(boot, memForSessions, reserved, sandboxes, now)
+}
+
+func buildFactsSnapshot(boot string, memForSessions, reserved int64, sandboxes int, now time.Time) api.HostFacts {
+	memTotal := MemTotal()
+	memAvail := meminfoBytes("MemAvailable:")
 
 	room := memForSessions - reserved
 	if memForSessions <= 0 {
@@ -41,12 +46,13 @@ func Facts() api.HostFacts {
 	diskDir := existingAncestor(paths.DataDir())
 	diskFree := DiskFree(diskDir)
 	memPSI := readPressure(filepath.Join(procRoot, "pressure", "memory")).some.avg10
-	cpuPSI := readPressure(filepath.Join(procRoot, "pressure", "cpu")).some.avg10
+	cpuPSI := hostCPUPressure()
 	onBattery := hostOnBattery()
 
 	level, probes := factsWallLevel()
 	f := api.HostFacts{
 		At:             now,
+		BootID:         boot,
 		OS:             runtime.GOOS,
 		Arch:           runtime.GOARCH,
 		Level:          level,

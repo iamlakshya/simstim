@@ -25,6 +25,7 @@ class Ctx:
 
 def run(c):
     forwarding(c)
+    admission(c)
     drain(c)
 
 
@@ -362,3 +363,94 @@ def drain(c):
             saw_undrain = any(e.get("action") == "undrain" and e.get("previous_reason") == reason for e in entries)
             c.ok(saw_drain and saw_undrain,
                  "drain: drain.log records both drain and undrain for %s (drain=%s undrain=%s)" % (reason, saw_drain, saw_undrain))
+
+
+def admission(c):
+    """End-to-end check of host sandbox admission (isolation spec 14.10.3,
+    14.16 test 6 part 1): idle sandboxes fill the host's room by declared
+    memory, an oversized request is refused instead of lowered, and a next
+    sandbox beyond the room gets no_room."""
+    envx = dict(os.environ, **c.env)
+    try:
+        dcode, dout, derr = run_cmd([c.cli, "host", "doctor", c.HOST, "--json"], envx, 60)
+    except subprocess.TimeoutExpired:
+        c.ok(False, "admission: host doctor --json took more than 60 s")
+        return
+    if dcode != 0:
+        c.ok(False, "admission: host doctor --json failed (%s)" % last_line(derr))
+        return
+    try:
+        doc = json.loads(dout)
+    except ValueError as e:
+        c.ok(False, "admission: bad doctor JSON (%s)" % e)
+        return
+    mem_max = int(doc.get("memory_max") or 0)
+    walls = (doc.get("sandbox") or {}).get("walls") or doc.get("walls") or []
+    proc_ok = any(isinstance(w, dict) and w.get("level") == "process" and w.get("ok") for w in walls)
+    if mem_max < (768 << 20) or not proc_ok:
+        print("SKIP admission: %s lacks memory_max >= 768 MiB or working process wall" % c.HOST)
+        return
+
+    # Each idle sandbox claims 40% of the host's session memory so two fit and
+    # the third exceeds the remaining room regardless of host RAM size.
+    total_mib = mem_max // (1 << 20)
+    chunk_mib = max(256, (total_mib * 4) // 10)
+    oversize_mib = total_mib + 1024
+    token = secrets.token_hex(4)
+    started = []
+    try:
+        # 1. Oversized sandbox is refused with no_room rather than shrunk (0042).
+        ocode, oout, oerr = run_cmd(
+            [c.cli, "new", c.HOST, "--wall", "process", "--downgrade",
+             "--memory", "%dM" % oversize_mib,
+             "--name", "e2e-admit-big-" + token, "--detach", "--", "/bin/sh", "-c", "sleep 60"],
+            envx, 60,
+        )
+        ocombined = (oout + oerr).strip()
+        m = re.search(r"Started [^/]+/(\w+)", oout)
+        if m:
+            started.append(("e2e-admit-big-" + token, m.group(1)))
+        c.ok(ocode != 0 and "room" in ocombined.lower(),
+             "admission: oversized sandbox (%dM > %dM) refused instead of lowered (exit %d: %s)"
+             % (oversize_mib, total_mib, ocode, last_line(ocombined)))
+
+        # 2. Fill the room with two idle sandboxes (declared memory, no overcommit).
+        for i in (1, 2):
+            name = "e2e-admit-%d-%s" % (i, token)
+            code, out, err = run_cmd(
+                [c.cli, "new", c.HOST, "--wall", "process", "--downgrade",
+                 "--memory", "%dM" % chunk_mib,
+                 "--name", name, "--detach", "--json", "--", "/bin/sh", "-c", "sleep 600"],
+                envx, 90,
+            )
+            sid = ""
+            if code == 0:
+                try:
+                    sid = (json.loads(out) or {}).get("id") or ""
+                except ValueError:
+                    sid = ""
+            if sid:
+                started.append((name, sid))
+            if not c.ok(code == 0 and bool(sid),
+                        "admission: idle sandbox %d (%dM) admitted (exit %d: %s)"
+                        % (i, chunk_mib, code, last_line(out + err))):
+                return
+
+        # 3. Third idle sandbox of the same size exceeds remaining room -> no_room.
+        name3 = "e2e-admit-3-" + token
+        code3, out3, err3 = run_cmd(
+            [c.cli, "new", c.HOST, "--wall", "process", "--downgrade",
+             "--memory", "%dM" % chunk_mib,
+             "--name", name3, "--detach", "--", "/bin/sh", "-c", "sleep 60"],
+            envx, 60,
+        )
+        comb3 = (out3 + err3).strip()
+        m3 = re.search(r"Started [^/]+/(\w+)", out3)
+        if m3:
+            started.append((name3, m3.group(1)))
+        c.ok(code3 != 0 and "room" in comb3.lower(),
+             "admission: third idle sandbox (%dM) refused with no_room once room is filled (exit %d: %s)"
+             % (chunk_mib, code3, last_line(comb3)))
+    finally:
+        for name, sid in started:
+            delete_session(c, envx, name, sid)

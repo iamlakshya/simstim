@@ -90,7 +90,7 @@ func (m *Model) resumeAfterHandoff(after func() tea.Cmd) tea.Cmd {
 	}
 	clear(m.resuming)
 	for _, h := range m.hosts {
-		h.listing, h.pinging, h.doctoring = false, false, false
+		h.listing, h.pinging, h.doctoring, h.factsing = false, false, false, false
 	}
 	completed := m.drainHostSaves(false)
 	cmds := []tea.Cmd{
@@ -101,6 +101,7 @@ func (m *Model) resumeAfterHandoff(after func() tea.Cmd) tea.Cmd {
 		m.onDebugTick(),
 		m.after(refreshEvery, refreshTickMsg{}),
 		m.after(latencyEvery, latencyTickMsg{}),
+		m.after(factsEvery, factsTickMsg{}),
 		m.after(activityEvery, activityTickMsg{}),
 	}
 	if m.sshHosts == nil {
@@ -108,7 +109,7 @@ func (m *Model) resumeAfterHandoff(after func() tea.Cmd) tea.Cmd {
 	}
 	for _, h := range m.hosts {
 		if h.online() {
-			cmds = append(cmds, m.waitDone(h.name(), h.gen, h.conn), m.listSessions(h), m.ping(h))
+			cmds = append(cmds, m.waitDone(h.name(), h.gen, h.conn), m.listSessions(h), m.ping(h), m.fetchFacts(h))
 			if h.info == nil {
 				cmds = append(cmds, m.doctor(h))
 			}

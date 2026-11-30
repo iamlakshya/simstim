@@ -176,10 +176,15 @@ def key_wall_extra_flags(wall: str, has_downgrade: bool) -> list[str]:
 
     On microvm-floored hosts, weaker walls (none, process, gvisor) need
     --downgrade; ResolveWall treats --downgrade as a no-op when target >= floor.
+    Walled runs pass --memory 512M so small test hosts (such as 4 GB VMs) admit
+    them without hitting the 4 GiB agent default (decision 0042).
     """
     if wall == "microvm":
         return ["--memory", "512M"]
-    return ["--downgrade"] if has_downgrade else []
+    flags = ["--downgrade"] if has_downgrade else []
+    if wall in ("process", "gvisor"):
+        flags.extend(["--memory", "512M"])
+    return flags
 
 
 def parse_memory_sample(raw: str, guest_bytes: int) -> dict:

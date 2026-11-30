@@ -79,21 +79,33 @@ func resolveSessionLimits(askedMem int64, askedCPUs int, diskMax int64, kind str
 	if askedCPUs < 0 {
 		askedCPUs = 0
 	}
-	mem := sessionMemoryMax(askedMem)
-	cpus := askedCPUs
 	if walled {
+		// Sandboxes keep their requested or agent-default size and are never
+		// shrunk to the host's limit; admission refuses what does not fit
+		// (decision 0042, isolation spec 14.10.3).
 		defCPUs, defMem := agents.DefaultSize(kind)
-		if askedMem == 0 {
-			mem = sessionMemoryMax(defMem)
+		mem := askedMem
+		if mem == 0 {
+			mem = defMem
 		}
-		if askedCPUs == 0 {
+		cpus := askedCPUs
+		if cpus == 0 {
 			cpus = defCPUs
 		}
+		return Limits{
+			MemoryMax:   mem,
+			MemoryAsked: askedMem,
+			CPUs:        cpus,
+			CPUsAsked:   askedCPUs,
+			DiskMax:     max(diskMax, 0),
+		}
 	}
+	// Unwalled sessions keep decision 0024's rule: cap above the slice limit
+	// is lowered to DefaultMemoryMax().
 	return Limits{
-		MemoryMax:   mem,
+		MemoryMax:   sessionMemoryMax(askedMem),
 		MemoryAsked: askedMem,
-		CPUs:        cpus,
+		CPUs:        askedCPUs,
 		CPUsAsked:   askedCPUs,
 		DiskMax:     max(diskMax, 0),
 	}
@@ -211,6 +223,15 @@ func ensureNewCwd(cwd string, missing []string, a NewArgs) (cleanup func(), err 
 }
 
 func saveDeferredSession(m *Manifest) (*SessionInfo, error) {
+	return saveDeferredSessionWithNeed(m, nil)
+}
+
+func saveDeferredSessionWithNeed(m *Manifest, need *api.Need) (*SessionInfo, error) {
+	if isWalled(m) && m.SandboxOf == "" {
+		if err := admitSandboxWith(m, admitOptions{Verb: "new", Count: 1, Need: need, DryRun: true}); err != nil {
+			return nil, err
+		}
+	}
 	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
 		return nil, err
 	}

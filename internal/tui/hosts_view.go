@@ -120,10 +120,11 @@ func (m *Model) summaryText(h *hostConn) string {
 	return plural(len(h.sessions), "session", "sessions")
 }
 
-// hostSummary is the faint line about a host's sessions, wall level and free
-// disk room; the count that needs the user stands out. On narrow screens it
-// drops free disk room first, then the wall level, then the session count so
-// the waiting count stays whole (isolation spec 9.4, 14.2.6).
+// hostSummary is the faint line about a host's sessions, wall level, sandbox
+// room and free disk space; the count that needs the user stands out. On
+// narrow screens it drops free disk space first, then sandbox room, then the
+// wall level, then the session count so the waiting count stays whole
+// (isolation spec 9.4, 14.2.6, 14.10.2).
 func (m *Model) hostSummary(h *hostConn, w int) []seg {
 	if !h.loaded && len(h.sessions) == 0 {
 		return []seg{{"…", sFaint}}
@@ -150,6 +151,12 @@ func (m *Model) hostSummary(h *hostConn, w int) []seg {
 			used += cells(dot + ws.s)
 		}
 	}
+	if rs, ok := hostRoomSeg(h); ok {
+		if used+cells(dot+rs.s) <= w {
+			out = append(out, seg{dot, sFaint}, rs)
+			used += cells(dot + rs.s)
+		}
+	}
 	if h.info != nil && h.info.DiskFree > 0 {
 		room := fmtSize(h.info.DiskFree) + " free"
 		if used+cells(dot+room) <= w {
@@ -157,6 +164,19 @@ func (m *Model) hostSummary(h *hostConn, w int) []seg {
 		}
 	}
 	return out
+}
+
+// hostRoomSeg returns the host's live sandbox room from host.facts, or "full"
+// in yellow when the host reports session memory with no room left (isolation
+// spec 14.10.2).
+func hostRoomSeg(h *hostConn) (seg, bool) {
+	if h == nil || h.facts == nil || (h.facts.MemForSessions <= 0 && h.facts.Room <= 0) {
+		return seg{}, false
+	}
+	if h.facts.Room <= 0 {
+		return seg{"full", sWarning}, true
+	}
+	return seg{fmtSize(h.facts.Room) + " room", sFaint}, true
 }
 
 // hostWallNow returns the strongest usable wall level reported by h's live

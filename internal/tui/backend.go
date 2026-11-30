@@ -76,6 +76,7 @@ type Conn interface {
 	DeleteNamed(ctx context.Context, id, name string) (client.DeleteResult, error)
 	RenameSession(ctx context.Context, id, name string) error
 	Doctor(ctx context.Context) (client.HostInfo, error)
+	Facts(ctx context.Context) (api.HostFacts, error)
 	Peek(ctx context.Context, id string, n int) ([]byte, int, int, error)
 	Setup(ctx context.Context) (client.SetupResult, error)
 	RoundTrip(ctx context.Context) (time.Duration, error)

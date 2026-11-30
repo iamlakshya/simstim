@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -47,6 +48,11 @@ func unclean(c Conn) Conn {
 func (c cleanConn) Doctor(ctx context.Context) (client.HostInfo, error) {
 	info, err := c.Conn.Doctor(ctx)
 	return client.CleanHostInfo(info), err
+}
+
+func (c cleanConn) Facts(ctx context.Context) (api.HostFacts, error) {
+	f, err := c.Conn.Facts(ctx)
+	return client.CleanHostFacts(f), err
 }
 
 func (c cleanConn) Setup(ctx context.Context) (client.SetupResult, error) {

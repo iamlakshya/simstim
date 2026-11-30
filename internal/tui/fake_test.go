@@ -29,14 +29,17 @@ var now = time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
 
 // fakeHost is the state of one pretend host, shared by its connections.
 type fakeHost struct {
-	sessions []client.Session
-	info     client.HostInfo
-	screens  map[string][]byte
-	latency  time.Duration
-	rtts     []time.Duration // when set, the round trips RoundTrip gives in turn
-	pings    int             // calls to RoundTrip
-	dialErr  error
-	newErr   error
+	sessions   []client.Session
+	info       client.HostInfo
+	facts      api.HostFacts
+	factsErr   error
+	factsCalls int
+	screens    map[string][]byte
+	latency    time.Duration
+	rtts       []time.Duration // when set, the round trips RoundTrip gives in turn
+	pings      int             // calls to RoundTrip
+	dialErr    error
+	newErr     error
 	// setupRepo is a repository with a setup script: a start there asks,
 	// unless the user refused it, or trusted setupHash, the setup hash of
 	// its scripts. An empty setupHash is an older helper, which sends no
@@ -110,6 +113,7 @@ type fakeBackend struct {
 	attachHook       func(client.AttachOptions)
 	dialHook         func(context.Context, client.Host)
 	doctorHook       func(context.Context, string)
+	factsHook        func(context.Context, string)
 	rememberLastHook func(host, id, name string)
 	// deleted, when set, is what a delete says, for any session.
 	deleted *client.DeleteResult
@@ -612,6 +616,26 @@ func (c *fakeConn) Doctor(ctx context.Context) (client.HostInfo, error) {
 	c.be.mu.Lock()
 	defer c.be.mu.Unlock()
 	return c.host().info, nil
+}
+
+func (c *fakeConn) Facts(ctx context.Context) (api.HostFacts, error) {
+	c.be.mu.Lock()
+	hook := c.be.factsHook
+	c.be.mu.Unlock()
+	if hook != nil {
+		hook(ctx, c.name)
+	}
+	if err := ctx.Err(); err != nil {
+		return api.HostFacts{}, err
+	}
+	c.be.mu.Lock()
+	defer c.be.mu.Unlock()
+	h := c.host()
+	h.factsCalls++
+	if h.factsErr != nil {
+		return api.HostFacts{}, h.factsErr
+	}
+	return h.facts, nil
 }
 
 func (c *fakeConn) Peek(_ context.Context, id string, _ int) ([]byte, int, int, error) {

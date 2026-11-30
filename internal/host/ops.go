@@ -261,19 +261,34 @@ func agentArgv(argv []string, a NewArgs, agent agents.Agent, known, inline bool)
 // startHolder is launchHolder. Tests replace it.
 var startHolder = launchHolder
 
-// startSession saves a new session's manifest, starts its holder, hands the
-// holder the secrets and waits for the agent to start. It returns the
-// session's row.
+// startSession saves a new session's manifest, runs host admission for walled
+// sandboxes, starts its holder or supervisor, hands it the secrets and waits
+// for the agent to start. It returns the session's row.
 func startSession(m *Manifest, secrets map[string]api.Secret) (*SessionInfo, error) {
+	return startSessionWithNeed(m, secrets, nil)
+}
+
+func startSessionWithNeed(m *Manifest, secrets map[string]api.Secret, need *api.Need) (*SessionInfo, error) {
 	id := m.ID
-	if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
-		return nil, err
-	}
-	if err := m.Save(); err != nil {
-		return nil, err
+	admitted := false
+	if isWalled(m) && m.SandboxOf == "" {
+		if err := admitSandboxWith(m, admitOptions{Verb: "new", Count: 1, Need: need}); err != nil {
+			return nil, err
+		}
+		admitted = true
+	} else {
+		if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
+			return nil, err
+		}
+		if err := m.Save(); err != nil {
+			return nil, err
+		}
 	}
 	logSkippedCopies(id, m.Git)
 	if err := startSessionProc(m); err != nil {
+		if admitted {
+			releaseAdmittedReservation(m, err)
+		}
 		return nil, startFailedError(err)
 	}
 	if err := deliverSecrets(id, secrets); err != nil {

@@ -44,6 +44,7 @@ Each record explains one choice: the context, the options and the outcome. Recor
 | [0039](0039-runtime-delivery.md) | Deliver sandbox runtime files by host download or laptop copy against client-held digests, with a content-addressed host cache and no host-to-host copies (extends 0017 and 0055) | Proposed |
 | [0040](0040-memory-of-microvm-guests.md) | A microvm session's unit cap is its guest RAM plus a host reserve (extends 0024) | Proposed |
 | [0041](0041-a-signed-tag-release-gate.md) | A release builds only from a tag that a maintainer signed with a hardware key, checked by `main`'s gate against the list of keys on `main`, with the release key in an environment that only the gated job reads (extends 0017) | Proposed |
+| [0042](0042-admission-refuses-what-does-not-fit.md) | Admission refuses a sandbox that does not fit instead of making it smaller, counting declared memory under a host lock with no overcommit (amends 0024 for sandboxes) | Proposed |
 | [0043](0043-separate-accounts-for-sandboxes.md) | Optional root-owned launcher and slot accounts for VMM confinement | Proposed |
 | [0044](0044-mac-host-loopback-port.md) | A joined Mac permits only its fixed Lima loopback SSH port behind the existing narrow SSH path | Proposed |
 | [0045](0045-decoy-opt-outs-and-locks.md) | Check policy locks first, then keep every valid decoy opt out | Proposed |
