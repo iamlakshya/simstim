@@ -121,6 +121,9 @@ var (
 		{client.WaitEnded, "Agent exited, errored, stopped or was lost"},
 		{client.WaitRunning, "Session started and is running"},
 	}
+	machineProviderItems = []compItem{
+		{"e2b", "Make an E2B sandbox for this session"},
+	}
 )
 
 type argCompletionBinding struct {
@@ -330,6 +333,7 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"new"}, flag: "expose", fn: completeSecrets},
 		{path: []string{"new"}, flag: "ssh-key", fn: completeSSHKeys},
 		{path: []string{"new"}, flag: "need", fn: completeNeedFlag},
+		{path: []string{"new"}, flag: "machine", fn: completeFixed(machineProviderItems)},
 		{path: []string{"resume"}, flag: "secret", fn: completeSecrets},
 		{path: []string{"fork"}, flag: "secret", fn: completeSecrets},
 		{path: []string{"rewind"}, flag: "secret", fn: completeSecrets},

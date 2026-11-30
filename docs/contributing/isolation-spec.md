@@ -5738,11 +5738,11 @@ It serves users who own no host that can run walls, and it reuses the E2B provid
 **Steps.**
 
 1. The client makes a machine through the provider. It saves it as a host named `m-<session name>`, with `session` in the existing `[host.machine]` table in `hosts.toml`. After the original start succeeds, `session_id` records its stable ID. The existing `machine` table prevents using that key as a boolean too. `host ls` marks such hosts `machine`.
-2. The host's tier is `shared` (14.8.3, [question 32](#15-open-questions)).
+2. The host is untrusted (`trusted = false`, [0062](decisions/0062-simple-host-trust.md)) and belongs to the `shared` tier (14.8.3, [question 32](#15-open-questions)).
 3. The client prepares the machine as `host add` does (14.2): the helper, the probe, the runtime and the root step. The root step runs in mode `run` without a question. The machine is new and holds nothing else. E2B's default user, `user`, has sudo without a password ([research](../research/sandboxes.md#23-inside-the-vm)). So the client sends `sudo -n /bin/sh -s` through the provider's transport, with the script on its standard input. It prints and checks the script as `RunRoot` does (14.4.4), which serves only SSH. The rule for `shared` hosts in 14.4.4 protects a typed password, and nobody types one here.
 4. The level is the probe's answer, as on every host. E2B's published kernel config for x86_64 enables user namespaces, seccomp filters and Landlock, on Linux 6.1 ([facts](../research/build-facts.md#7-later-phases)). So `process` and `gvisor` may pass there. UNVERIFIED: that repository is archived, so the kernel that E2B runs today may differ. Step 1 of P7.4 runs the probe in a new machine.
 5. The lowest floor of the `shared` tier is `gvisor` (14.8.2). A machine whose best level is lower needs `--downgrade`, and the row shows it.
-6. A secret reaches the machine only when `[secret_tiers]` marks it `shared`, and only as an exposed secret, recorded as such ([question 22](#15-open-questions)).
+6. A secret reaches the machine only when `[secrets.<name>]` allows the provider in `on_hosts` (for example `on_hosts = ["e2b"]`, per [0062](decisions/0062-simple-host-trust.md)), and only as an exposed secret, recorded as such ([question 22](#15-open-questions)).
 7. The session starts as on any host (6.1). Its address is `m-<session name>/<session name>`.
 8. The machine follows the provider's lifecycle of [0013](decisions/0013-host-providers.md): its lease, pause and resume. A pause keeps memory at E2B, with any exposed secret (11).
 9. `rm` runs its checks (6.7), then destroys the machine and forgets the host. A machine that the provider already removed is forgotten without an error.

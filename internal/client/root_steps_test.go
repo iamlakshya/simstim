@@ -212,11 +212,18 @@ func TestBuildRootScriptIncrementalUndoAndApplied(t *testing.T) {
 }
 
 type stubRootTransport struct {
-	cmds []string
+	cmds   []string
+	stdins []string
 }
 
-func (s *stubRootTransport) Run(_ context.Context, cmd string, _ io.Reader) ([]byte, error) {
+func (s *stubRootTransport) Run(_ context.Context, cmd string, stdin io.Reader) ([]byte, error) {
 	s.cmds = append(s.cmds, cmd)
+	var body string
+	if stdin != nil {
+		b, _ := io.ReadAll(stdin)
+		body = string(b)
+	}
+	s.stdins = append(s.stdins, body)
 	return []byte("__ROOT_STEP_DONE__\n"), nil
 }
 
@@ -273,5 +280,32 @@ func TestRunRootApplyScriptUsesSudoNAndMergesRecords(t *testing.T) {
 	lIdx := strings.Index(rec.UndoScript, "loginctl disable-linger me")
 	if gIdx < 0 || lIdx < 0 || gIdx >= lIdx {
 		t.Fatalf("merged UndoScript must put newer undo before earlier:\n%s", rec.UndoScript)
+	}
+}
+
+func TestRunRootApplyScriptSessionMachineUsesStdin(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	tr := &stubRootTransport{}
+	h := client.Host{
+		Name:    "m-work",
+		Trusted: false,
+		Machine: &client.Machine{Provider: "e2b", ID: "sb-1", Session: "work"},
+	}
+	p := api.CapProbe{
+		OS: "linux", Arch: "amd64", User: "user",
+		UserNS: false, UserNSRestricted: true, Sudo: true, SudoPasswordless: true,
+	}
+	plan := client.PlanRootSteps(p, api.RuntimeStatus{})
+	if len(plan.Steps) == 0 {
+		t.Fatal("expected userns-apparmor step in plan")
+	}
+	if err := client.RunRootApplyScript(context.Background(), h, tr, plan, false); err != nil {
+		t.Fatalf("RunRootApplyScript(session machine): %v", err)
+	}
+	if len(tr.cmds) != 1 || tr.cmds[0] != "sudo -n /bin/sh -s" {
+		t.Fatalf("cmds = %q, want [sudo -n /bin/sh -s]", tr.cmds)
+	}
+	if tr.stdins[0] != plan.Script {
+		t.Fatalf("stdin did not match plan.Script:\ngot:  %q\nwant: %q", tr.stdins[0], plan.Script)
 	}
 }

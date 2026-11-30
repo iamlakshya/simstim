@@ -10,7 +10,7 @@ Start a session on a host, and attach to it.
 simstim new [<host>|auto|-] [-- <command>…] [flags]
 ```
 
-Starts a session on a host and attaches to it. Pass a host name, auto to pick the best host from live room, - for the host of the last attached session, or leave it out to use SIMSTIM_DEFAULT_HOST, the default set with `host default`, or your only non-shared host. Put any command to run after --.
+Starts a session on a host and attaches to it. Pass a host name, auto to pick the best host from live room, - for the host of the last attached session, `--machine` &lt;provider&gt; to make a provider machine for this session alone, or leave it out to use SIMSTIM_DEFAULT_HOST, the default set with `host default`, or your only non-shared host. Put any command to run after --.
 
 ## Examples
 
@@ -18,6 +18,7 @@ Starts a session on a host and attaches to it. Pass a host name, auto to pick th
 simstim new --agent claude --dir ~/src/app
 simstim new auto --agent claude --dry-run
 simstim new auto --need arch=arm64,gpu --agent claude
+simstim new --machine e2b --agent claude
 simstim new my-vps --agent claude --dir ~/src/app
 simstim new - --agent claude
 simstim new my-vps --agent claude --wall process --dir ~/src/app
@@ -57,6 +58,7 @@ simstim new my-vps --agent claude --detach --json
 | `--inline` | start the agent in its inline mode, so your terminal keeps its scrollback (see agents.inline in config.toml) |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--keep-system` | keep microvm root filesystem changes across stops (default: reset) |
+| `--machine <string>` | make a provider machine for this session and destroy it at rm (e2b) |
 | `--memory <size>` | cap the session's memory: auto, or a size such as 4G (default: sandbox.memory or sessions.memory_max in config.toml) |
 | `--memory-max <size>` | cap the session's memory: auto, or a size such as 4G (default: sessions.memory_max in config.toml) |
 | `--mkdir` | make the folder on the host if it does not exist, without asking |

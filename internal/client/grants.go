@@ -78,18 +78,9 @@ func CheckSecretGrant(s Settings, h Host, names []string) error {
 		if err != nil {
 			return &UserError{Msg: err.Error(), Hint: configCheckHint(), Code: "bad_config", Kind: KindUsage}
 		}
-		if ok && len(cfg.OnHosts) > 0 {
-			if !slices.Contains(cfg.OnHosts, h.Name) {
-				noun := "secret"
-				if cfg.Kind == SecretKindSSHKey {
-					noun = "SSH key"
-				}
-				return &UserError{
-					Msg:  fmt.Sprintf("refusing to send %s %s to %s (allowed hosts: %s)", noun, name, h.Name, strings.Join(cfg.OnHosts, ", ")),
-					Hint: fmt.Sprintf("Add %q to on_hosts in [secrets.%s] in config.toml, or omit %s on %s.", h.Name, name, name, h.Name),
-					Code: "grant_refused",
-					Kind: KindRefused,
-				}
+		if handled, gerr := checkSecretHostScope(name, cfg, ok, h); handled {
+			if gerr != nil {
+				return gerr
 			}
 			continue
 		}
@@ -125,6 +116,47 @@ func CheckSecretGrant(s Settings, h Host, names []string) error {
 		Host:      h.Name,
 		Secrets:   untrusted,
 	}
+}
+
+func checkSecretHostScope(name string, cfg SecretConfig, ok bool, h Host) (handled bool, err error) {
+	noun := "secret"
+	if ok && cfg.Kind == SecretKindSSHKey {
+		noun = "SSH key"
+	}
+	if ok && len(cfg.OnHosts) > 0 {
+		if secretOnHostAllowed(cfg.OnHosts, h) {
+			return true, nil
+		}
+		allowTarget := h.Name
+		if h.IsSessionMachine() {
+			allowTarget = h.Machine.Provider
+		}
+		return true, &UserError{
+			Msg:  fmt.Sprintf("refusing to send %s %s to %s (allowed hosts: %s)", noun, name, h.Name, strings.Join(cfg.OnHosts, ", ")),
+			Hint: fmt.Sprintf("Add %q to on_hosts in [secrets.%s] in config.toml, or omit %s on %s.", allowTarget, name, name, h.Name),
+			Code: "grant_refused",
+			Kind: KindRefused,
+		}
+	}
+	if h.IsSessionMachine() {
+		return true, &UserError{
+			Msg:  fmt.Sprintf("refusing to send %s %s to per-session %s machine %s", noun, name, h.Machine.Provider, h.Name),
+			Hint: fmt.Sprintf("Add on_hosts = [%q] to [secrets.%s] in config.toml, or omit %s.", h.Machine.Provider, name, name),
+			Code: "grant_refused",
+			Kind: KindRefused,
+		}
+	}
+	return false, nil
+}
+
+func secretOnHostAllowed(onHosts []string, h Host) bool {
+	if slices.Contains(onHosts, h.Name) {
+		return true
+	}
+	if h.IsSessionMachine() && h.Machine != nil && h.Machine.Provider != "" {
+		return slices.Contains(onHosts, h.Machine.Provider)
+	}
+	return false
 }
 
 func sortedSecretKeys(m map[string]api.Secret) []string {
@@ -281,7 +313,7 @@ func RotateSecretsForHost(s Settings, h Host, sessions []Session) []string {
 	}
 	for name := range s.Secrets {
 		cfg, ok, err := s.SecretConfig(name)
-		if err == nil && ok && slices.Contains(cfg.OnHosts, h.Name) {
+		if err == nil && ok && secretOnHostAllowed(cfg.OnHosts, h) {
 			add(name)
 		}
 	}

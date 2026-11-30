@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 88 |
-| To do | 11 |
+| Done | 89 |
+| To do | 10 |
 | **All** | **99** |
 
 ## Current focus
@@ -130,6 +130,6 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P7.1 | 7 | Later | Done | Registry gates in the egress process |
 | P7.2 | 7 | Later | To do | Decoys |
 | P7.3 | 7 | Later | To do | Observe terminal output |
-| P7.4 | 7 | Later | To do | A machine for each session |
+| P7.4 | 7 | Later | Done | A machine for each session |
 | H17 | 8 | Later | To do | Separate accounts, part 1: the root-owned launcher |
 | H18 | 8 | Later | To do | Separate accounts, part 2: slot accounts and the root-owned store |

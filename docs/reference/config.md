@@ -9,7 +9,7 @@ simstim reads two strict TOML files from `~/.config/simstim/` (or `$XDG_CONFIG_H
 
 ## config.toml
 
-Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[repos]`, `[secrets]`, `[images]`, `[placement]`, `[attach]`, `[agents]`, `[sessions]`, `[ui]` and `[keymap]`. Every key is optional; a missing key takes its default. `[secrets]` stores commands that print values at session start, never secret values themselves ([pass secrets](../how-to/secrets.md)).
+Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[repos]`, `[secrets]`, `[images]`, `[placement]`, `[machines]`, `[attach]`, `[agents]`, `[sessions]`, `[ui]` and `[keymap]`. Every key is optional; a missing key takes its default. `[secrets]` stores commands that print values at session start, never secret values themselves ([pass secrets](../how-to/secrets.md)).
 
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
@@ -116,6 +116,8 @@ Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[
 | `placement.strategy` | string | `"spread"` | Chooses how `new auto` orders hosts with equal wake class, penalty, preference, image cache and locality: "spread" (most free room first, the default) or "pack" (tightest fit first). |
 | `placement.wake` | string | `"ask"` | Sets whether `new auto` may wake stopped hosts when no awake host fits: "ask" (free wakes run automatically; paid wakes ask, the default), "always" (wake paid hosts without asking) or "never" (fail instead). |
 | `placement.prefer` | array of string | — | Lists saved host names in preference order for `new auto`. Named hosts rank ahead of unnamed hosts in the same wake and penalty band. |
+| `machines.e2b.token_command` | string | — | Prints the E2B API key when E2B_API_KEY is not set and the E2B CLI is not logged in, as `host create e2b --token-command` does. |
+| `machines.e2b.template` | string | — | Names the E2B template for `new --machine e2b`. Leave empty for the default template of `host create e2b`. |
 | `keymap` | table | — | Rebinds launcher commands by name ("session: delete"). A value is a key, a list of keys, or "" to unbind. `config keymap` lists the names. |
 | `secrets` | table | — | Names secrets for sessions, each as a command string or a [secrets.NAME] table with run (the command that prints the value) and optional hosts, header, format and route bindings. In a walled session, secrets whose hosts come from [secrets.NAME] or the agent table stay in the egress process and never enter the sandbox. Values are never stored. |
 
@@ -146,6 +148,8 @@ The hosts you added, plus an optional top-level `default` host name or `"auto"` 
 | `machine.token_command` | string | Prints the E2B API key, for example a read from your keychain. It is used when E2B_API_KEY is not set and the E2B CLI is not logged in. The key is never written down. |
 | `machine.stdin` | string | Says how keys reach an E2B sandbox: "send" (one request for each chunk, the default) or "stream" (one long request; not yet proved on E2B's servers). |
 | `machine.created` | string | Records when `host create` made this machine (RFC3339Nano UTC), so two machines of the same host and provider ID can be told apart. |
+| `machine.session` | string | Names the session when `new --machine <provider>` made this machine for one session. `rm` destroys the machine and forgets the host when that session ends. |
+| `machine.session_id` | string | Records the stable session ID once the initial start succeeds. |
 | `secrets` | array of string | Lists secrets from config.toml that every new session on this host gets, for example ["ANTHROPIC_API_KEY"]. `new --secret` adds more. |
 | `wall_floor` | string | Is the weakest sandbox level that new sessions on this host may get: "none", "process", "gvisor" or "microvm". |
 | `trusted` | boolean | Marks a host where you control root (defaults to false; required for sandbox SSH keys unless `on_hosts` names the host, shown in `host show` and changed with `host set <host> trusted=true`). |

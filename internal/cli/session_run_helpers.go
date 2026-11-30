@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -125,4 +127,83 @@ func extractNoRoomRoom(err error, data json.RawMessage, defaultMicroVM bool) (av
 		return f.Room, 0, defaultMicroVM || f.Level == api.LevelMicroVM, true
 	}
 	return 0, 0, defaultMicroVM, false
+}
+
+// runNewNonTTYExec starts a session without attaching when `new ... -- <cmd>`
+// runs without a terminal (such as in CI), executes userArgv through the
+// session's exec stream, cleans up if rm is set, and exits with the command's
+// exit code (isolation spec 17.6).
+func runNewNonTTYExec(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs, prep *preparedNewP114, userArgv []string, rm bool) error {
+	a.Argv = []string{"/bin/sh", "-c", "exec sleep 86400"}
+	a.RemoveOnExit = false
+	a.RemoveWaitAttach = false
+	s, err := startNewWithP114(cmd, conn, h, a, prep)
+	if err != nil {
+		conn.Close()
+		return err
+	}
+	client.RememberSession(h.Name, *s)
+	conn.Close()
+
+	ios := ioOf(cmd)
+	code, execErr := client.RunSessionExec(cmd.Context(), h, s, joinShellCommand(userArgv), ios.In, ios.Out, ios.ErrOut)
+	if rm {
+		if ferr := finishThrowaway(cmd, h, s.ID); ferr != nil && execErr == nil {
+			execErr = ferr
+		}
+	} else {
+		if serr := stopNonTTYExec(cmd, h, s.ID); serr != nil && execErr == nil {
+			execErr = serr
+		}
+	}
+	if execErr != nil {
+		return execErr
+	}
+	if code != 0 {
+		return silentError{code: code}
+	}
+	return nil
+}
+
+// stopNonTTYExec stops the placeholder sleep session after a non-TTY
+// `new -- <command>` run finishes without `--rm`, leaving the session stopped
+// with its workspace and commits on disk instead of leaking a running process.
+func stopNonTTYExec(cmd *cobra.Command, h client.Host, id string) error {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 30*time.Second)
+	defer cancel()
+	conn, err := client.Dial(sctx, h, true)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Stop(sctx, id)
+	return err
+}
+
+// finishThrowaway calls session.finish for a `new --rm` session and prints the
+// stop note when unpulled commits kept the session instead of removing it.
+func finishThrowaway(cmd *cobra.Command, h client.Host, id string) error {
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 30*time.Second)
+	defer cancel()
+	conn, err := client.Dial(fctx, h, true)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	res, err := conn.FinishSession(fctx, id)
+	if err != nil {
+		return err
+	}
+	if res.Action == "removed" {
+		client.ForgetSession(h.Name, id)
+		conn.Close()
+		if h.IsSessionMachine() {
+			return destroySessionMachine(fctx, cmd, h)
+		}
+		return nil
+	}
+	if res.Message != "" {
+		say(cmd, "%s.\n", shown(res.Message))
+	}
+	return nil
 }

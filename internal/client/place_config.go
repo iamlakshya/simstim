@@ -111,6 +111,9 @@ func (h Host) WakeDescription() string {
 // request with allowShared (--need tier=shared), along with the skip reason
 // when false (isolation spec 8.4, 14.8.2, 14.10.5).
 func (h Host) InPool(allowShared bool) (bool, string) {
+	if h.IsSessionMachine() {
+		return false, "per-session machine"
+	}
 	if h.Place != nil && h.Place.Pool != nil {
 		if *h.Place.Pool {
 			return true, ""

@@ -388,3 +388,28 @@ issuer = "https://accounts.google.com"
 ```
 
 When both `identity` and `issuer` are set, your laptop fetches signatures from the registry (checking the OCI 1.1 referrers API for `application/vnd.dev.sigstore.bundle.v0.3+json`, then the `sha256-<hex>` referrers tag schema, then the legacy `sha256-<hex>.sig` tag) and verifies them offline with `sigstore-go` against the embedded Sigstore public-good root (or `trusted_root`). Both the certificate identity and OIDC issuer must match exactly, with at least one transparency log entry and one observed timestamp. A signature on an index digest covers every platform in the index; a signature on a single platform manifest covers only that architecture. Changing `[sandbox.image_policy]` re-verifies pinned images on the next start or pull ([manage session images](images.md#require-signed-images)).
+
+## One provider machine per session
+
+If you do not own a Linux host that can run sandboxes, `new --machine e2b` makes a fresh E2B sandbox for one session, prepares it, runs the session inside a sandbox there, and destroys the machine when `rm` deletes the session:
+
+<!-- test: help (creates an E2B machine) -->
+```sh
+simstim new --machine e2b --name fix-bug --agent claude
+```
+
+Set your E2B defaults once under `[machines.e2b]` in `config.toml` (otherwise simstim checks `E2B_API_KEY` and your E2B CLI login, and uses the default template from [create a host](create-a-host.md#an-e2b-sandbox)):
+
+```toml
+[machines.e2b]
+token_command = "security find-generic-password -w -s e2b-api-key"
+template = "simstim"
+```
+
+How per-session machines work:
+
+- **Host entry and listing:** the client saves the machine as host `m-<session>` with `trusted = false` and records `session` and `session_id` under `[host.machine]` in `hosts.toml`. `simstim host ls` marks it `machine`, and `new auto` never places other sessions onto it.
+- **Automatic prepare and root step:** the client installs the helper, probes the machine, delivers runtime files and runs any needed root step with `sudo -n /bin/sh -s` over the E2B transport without asking.
+- **Shared floor:** E2B is a `shared` host, so the minimum automatic wall level is `gvisor`. If the machine's probe returns `process` or `none`, `new --machine e2b` refuses with `wall_floor`, destroys the machine and forgets the host unless you pass `--downgrade`.
+- **Exposed-only secrets:** secrets reach a per-session machine only when `[secrets.<name>]` lists `"e2b"` in `on_hosts`. Every secret sent is recorded as an exposed secret and stays in E2B memory while the sandbox is paused.
+- **Cleanup and rollback:** `simstim rm m-<session>/<session>` runs its normal delete checks, then destroys the machine and forgets the host (and forgets an already-removed machine without error). If preparation or start fails, the client destroys the machine and forgets the host automatically; `--count <n>` makes one machine per session and cleans up only a session that failed. If a crash leaves a machine behind, `simstim host rm m-<session> --destroy` removes it.

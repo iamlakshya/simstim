@@ -77,7 +77,7 @@ func killCmd() *cobra.Command {
 // removeSession deletes the session that a names, after the question
 // unless yes, and takes it out of the session cache.
 func removeSession(cmd *cobra.Command, a address, yes bool) error {
-	return a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
+	err := a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
 		asked := false
 		if !yes {
 			var err error
@@ -108,26 +108,40 @@ func removeSession(cmd *cobra.Command, a address, yes bool) error {
 			_ = client.ForgetFolderSessionsByID(f.host.Name, cs.ID)
 			stopSessionSync(dctx, f.host.Name, cs.ID)
 		}
-		if jsonOn(cmd) {
-			return printJSONCmd(cmd, mapRemoveResult(f.host.Name, *f.s, res))
-		}
-		if len(res.Sessions) > 1 {
-			say(cmd, "Deleted sandbox %s (%s) on %s and %d other session(s):\n", shown(f.s.Name), shown(f.s.ID), shown(f.host.Name), len(res.Sessions)-1)
-			for _, cs := range res.Sessions[1:] {
-				say(cmd, "  %s (%s)\n", shown(cs.Name), shown(cs.ID))
+		if f.host.IsSessionMachine() && sessionMachineOwnsSession(f.host, f.s) {
+			f.conn.Close()
+			if err := destroySessionMachine(dctx, cmd, f.host); err != nil {
+				return err
 			}
-		} else {
-			say(cmd, "Deleted %s (%s) on %s.\n", shown(f.s.Name), shown(f.s.ID), shown(f.host.Name))
 		}
-		note, hint := client.WorktreeNote(f.host.Name, res)
-		if note != "" {
-			say(cmd, "%s\n", sentence(note))
-		}
-		if hint != "" {
-			say(cmd, "Try: %s\n", hint)
-		}
-		return nil
+		return printRemoveSessionOutput(cmd, f, res)
 	})
+	if err != nil && a.host.IsSessionMachine() && isMachineGoneError(err) {
+		return rmGoneSessionMachine(cmd.Context(), cmd, a, yes)
+	}
+	return err
+}
+
+func printRemoveSessionOutput(cmd *cobra.Command, f found, res client.DeleteResult) error {
+	if jsonOn(cmd) {
+		return printJSONCmd(cmd, mapRemoveResult(f.host.Name, *f.s, res))
+	}
+	if len(res.Sessions) > 1 {
+		say(cmd, "Deleted sandbox %s (%s) on %s and %d other session(s):\n", shown(f.s.Name), shown(f.s.ID), shown(f.host.Name), len(res.Sessions)-1)
+		for _, cs := range res.Sessions[1:] {
+			say(cmd, "  %s (%s)\n", shown(cs.Name), shown(cs.ID))
+		}
+	} else {
+		say(cmd, "Deleted %s (%s) on %s.\n", shown(f.s.Name), shown(f.s.ID), shown(f.host.Name))
+	}
+	note, hint := client.WorktreeNote(f.host.Name, res)
+	if note != "" {
+		say(cmd, "%s\n", sentence(note))
+	}
+	if hint != "" {
+		say(cmd, "Try: %s\n", hint)
+	}
+	return nil
 }
 
 // confirmDelete asks before rm deletes the session f found, and reports

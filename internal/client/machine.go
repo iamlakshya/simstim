@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,6 +52,18 @@ type Machine struct {
 	// Created records when `host create` made this machine (RFC3339Nano UTC),
 	// so two machines of the same host and provider ID can be told apart.
 	Created string `toml:"created,omitempty" json:"-"`
+	// Session names the session when `new --machine <provider>` made this
+	// machine for one session. `rm` destroys the machine and forgets the host
+	// when that session ends.
+	Session string `toml:"session,omitempty"`
+	// SessionID records the stable session ID once the initial start succeeds.
+	SessionID string `toml:"session_id,omitempty"`
+}
+
+// IsSessionMachine reports whether h is a per-session provider machine created
+// by `new --machine <provider>` (isolation spec 21.8).
+func (h Host) IsSessionMachine() bool {
+	return h.Machine != nil && strings.TrimSpace(h.Machine.Session) != ""
 }
 
 // Machine states, as a Lifecycle reports them.

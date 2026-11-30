@@ -22,7 +22,7 @@ import (
 func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
 
 type newOpts struct {
-	agent, dir, name, base, wallLevel, image, in, task          string
+	agent, dir, name, base, wallLevel, image, in, task, machine string
 	preset, profile                                             string
 	detach, rm, worktree, inline, setup, noSetup, mkdir, asJSON bool
 	keepSystem, docker, downgrade, dryRun, allowWake            bool
@@ -39,12 +39,14 @@ func newCmd() *cobra.Command {
 		Use:   "new [<host>|auto|-] [-- <command>…]",
 		Short: "Start a session on a host, and attach to it",
 		Long: "Starts a session on a host and attaches to it. Pass a host name, auto to pick\n" +
-			"the best host from live room, - for the host of the last attached session, or\n" +
+			"the best host from live room, - for the host of the last attached session,\n" +
+			"--machine <provider> to make a provider machine for this session alone, or\n" +
 			"leave it out to use " + client.DefaultHostEnv() + ", the default set with `host default`,\n" +
 			"or your only non-shared host. Put any command to run after --.",
 		Example: "  " + brand.Name + " new --agent claude --dir ~/src/app\n" +
 			"  " + brand.Name + " new auto --agent claude --dry-run\n" +
 			"  " + brand.Name + " new auto --need arch=arm64,gpu --agent claude\n" +
+			"  " + brand.Name + " new --machine e2b --agent claude\n" +
 			"  " + brand.Name + " new my-vps --agent claude --dir ~/src/app\n" +
 			"  " + brand.Name + " new - --agent claude\n" +
 			"  " + brand.Name + " new my-vps --agent claude --wall process --dir ~/src/app\n" +
@@ -110,6 +112,7 @@ func newCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&o.need, "need", nil, "placement requirement for new auto: feature name, arch=<arch> or tier=shared (repeatable or comma-separated)")
 	addDryRun(cmd, &o.dryRun, "with new auto, show which host would be chosen and why without starting anything")
 	cmd.Flags().BoolVar(&o.allowWake, "allow-wake", false, "with new auto, allow waking a stopped paid host without asking")
+	cmd.Flags().StringVar(&o.machine, "machine", "", "make a provider machine for this session and destroy it at rm (e2b)")
 	addJSON(cmd, &o.asJSON)
 	return cmd
 }

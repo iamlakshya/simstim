@@ -201,6 +201,8 @@ type HostMachine struct {
 	IdleStop     string `json:"idle_stop,omitempty" jsonschema:"Idle stop duration or never."`
 	Image        string `json:"image,omitempty" jsonschema:"Container image name."`
 	Provider     string `json:"provider" jsonschema:"Machine provider name such as lima, docker or e2b."`
+	Session      string `json:"session,omitempty" jsonschema:"Session name when made by new --machine."`
+	SessionID    string `json:"session_id,omitempty" jsonschema:"Stable session ID when made by new --machine."`
 	Stdin        string `json:"stdin,omitempty" jsonschema:"Stdin transport mode."`
 	Template     string `json:"template,omitempty" jsonschema:"Provider template name."`
 	TokenCommand string `json:"token_command,omitempty" jsonschema:"Command that supplies the provider API token."`

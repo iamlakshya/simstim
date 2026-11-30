@@ -39,7 +39,7 @@ func handleAddRootStep(ctx context.Context, w io.Writer, pr *prompter, s client.
 }
 
 func runAddRootStep(ctx context.Context, w io.Writer, pr *prompter, s client.Transport, conn **client.Conn, h *client.Host, p api.CapProbe, plan client.RootStepPlan, opts hostAddOpts, untrusted, shown bool, log *onboard.Log) (bool, error) {
-	if untrusted {
+	if untrusted && !h.IsSessionMachine() {
 		ok, err := confirmUntrustedRootStep(w, pr, h.Name, plan, &shown)
 		if err != nil || !ok {
 			return false, err

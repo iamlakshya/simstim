@@ -25,6 +25,7 @@ type parsedNewMode struct {
 	countMode  bool
 	nonTTYExec bool
 	auto       bool
+	machine    string
 	userArgv   []string
 	wallLevel  string
 	host       client.Host
@@ -59,6 +60,14 @@ func validateNewRequest(cmd *cobra.Command, args []string, o *newOpts) (parsedNe
 	}
 	if before == 1 {
 		hostArg = args[0]
+	}
+	if cmd.Flags().Changed("machine") || strings.TrimSpace(o.machine) != "" {
+		prov, merr := validateNewMachineFlag(*o, hostArg)
+		if merr != nil {
+			return m, merr
+		}
+		m.machine = prov
+		return m, nil
 	}
 	resolved, err := client.ResolveHost(client.ResolveHostOptions{
 		Arg:     hostArg,
@@ -138,6 +147,9 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 	}
 	if m.auto {
 		return runNewAuto(cmd, m, o, settings, rawSettings)
+	}
+	if m.machine != "" {
+		return runNewMachine(cmd, m, o, settings, rawSettings)
 	}
 	if err := checkNonAutoPlaceFlags(o); err != nil {
 		return err
@@ -254,6 +266,9 @@ func dialAndPrepareNew(cmd *cobra.Command, settings, rawSettings client.Settings
 	applyMergedPolicyToNewArgs(&a, layerPrep)
 	if perr := prepareNewSessionImage(cmd, conn, settings, wallPlan.Level, o, &a); perr != nil {
 		return fail(perr)
+	}
+	if m.host.IsSessionMachine() {
+		applySessionMachineSecrets(&a)
 	}
 	if len(m.userArgv) > 0 {
 		a.Argv = m.userArgv
@@ -415,81 +430,6 @@ func runNewCount(cmd *cobra.Command, conn *client.Conn, h client.Host, baseArgs 
 			errPrintf(cmd, "\nTry: %s\n", shown(r.try))
 		}
 		return silentError{code: exitCode(r.kind)}
-	}
-	return nil
-}
-
-// runNewNonTTYExec starts a session without attaching when `new ... -- <cmd>`
-// runs without a terminal (such as in CI), executes userArgv through the
-// session's exec stream, cleans up if rm is set, and exits with the command's
-// exit code (isolation spec 17.6).
-func runNewNonTTYExec(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs, prep *preparedNewP114, userArgv []string, rm bool) error {
-	a.Argv = []string{"/bin/sh", "-c", "exec sleep 86400"}
-	a.RemoveOnExit = false
-	a.RemoveWaitAttach = false
-	s, err := startNewWithP114(cmd, conn, h, a, prep)
-	if err != nil {
-		conn.Close()
-		return err
-	}
-	client.RememberSession(h.Name, *s)
-	conn.Close()
-
-	ios := ioOf(cmd)
-	code, execErr := client.RunSessionExec(cmd.Context(), h, s, joinShellCommand(userArgv), ios.In, ios.Out, ios.ErrOut)
-	if rm {
-		if ferr := finishThrowaway(cmd, h, s.ID); ferr != nil && execErr == nil {
-			execErr = ferr
-		}
-	} else {
-		if serr := stopNonTTYExec(cmd, h, s.ID); serr != nil && execErr == nil {
-			execErr = serr
-		}
-	}
-	if execErr != nil {
-		return execErr
-	}
-	if code != 0 {
-		return silentError{code: code}
-	}
-	return nil
-}
-
-// stopNonTTYExec stops the placeholder sleep session after a non-TTY
-// `new -- <command>` run finishes without `--rm`, leaving the session stopped
-// with its workspace and commits on disk instead of leaking a running process.
-func stopNonTTYExec(cmd *cobra.Command, h client.Host, id string) error {
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 30*time.Second)
-	defer cancel()
-	conn, err := client.Dial(sctx, h, true)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	_, err = conn.Stop(sctx, id)
-	return err
-}
-
-// finishThrowaway calls session.finish for a `new --rm` session and prints the
-// stop note when unpulled commits kept the session instead of removing it.
-func finishThrowaway(cmd *cobra.Command, h client.Host, id string) error {
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 30*time.Second)
-	defer cancel()
-	conn, err := client.Dial(fctx, h, true)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	res, err := conn.FinishSession(fctx, id)
-	if err != nil {
-		return err
-	}
-	if res.Action == "removed" {
-		client.ForgetSession(h.Name, id)
-		return nil
-	}
-	if res.Message != "" {
-		say(cmd, "%s.\n", shown(res.Message))
 	}
 	return nil
 }

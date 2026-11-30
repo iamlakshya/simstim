@@ -63,6 +63,8 @@ type Request struct {
 	Trusted *bool
 	// TokenCommand prints an API key, for providers that need one.
 	TokenCommand string
+	// Session names the single session when `new --machine` creates this host.
+	Session string
 	// Out gets progress lines.
 	Out io.Writer
 }

@@ -68,8 +68,13 @@ func Create(ctx context.Context, p provider.Provider, req provider.Request) (cli
 	}
 	h, err := p.Create(ctx, req)
 	if err == nil {
-		if h.Machine != nil && h.Machine.Created == "" {
-			h.Machine.Created = time.Now().UTC().Format(time.RFC3339Nano)
+		if h.Machine != nil {
+			if h.Machine.Created == "" {
+				h.Machine.Created = time.Now().UTC().Format(time.RFC3339Nano)
+			}
+			if req.Session != "" {
+				h.Machine.Session = req.Session
+			}
 		}
 		h.Trusted = DefaultTrusted(p.Name())
 		if req.Trusted != nil {

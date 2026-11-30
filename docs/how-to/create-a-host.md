@@ -128,6 +128,8 @@ simstim host create e2b cloud
 
 The sandbox pauses when its lease runs out, does not wake for stray traffic, and keeps its URLs private.
 
+To make a fresh E2B sandbox for one session alone and destroy it automatically when you run `rm`, use `simstim new --machine e2b` with optional `[machines.e2b]` defaults in `config.toml` ([one provider machine per session](sandboxes.md#one-provider-machine-per-session)).
+
 ### The lease
 
 - While any client is connected, it renews the sandbox's lease every minute: 60 minutes while a session is working, 15 when none is. When your laptop sleeps or closes, nobody renews it, and the sandbox pauses.

@@ -159,6 +159,8 @@ func mapHostMachine(m *client.Machine) *schema.HostMachine {
 		IdleStop:     m.IdleStop,
 		Image:        m.Image,
 		Provider:     m.Provider,
+		Session:      m.Session,
+		SessionID:    m.SessionID,
 		Stdin:        m.Stdin,
 		Template:     m.Template,
 		TokenCommand: m.TokenCommand,

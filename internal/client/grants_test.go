@@ -280,3 +280,81 @@ func TestWriteWrapperSendEnvByTrust(t *testing.T) {
 		t.Fatalf("setenvRisk(trusted) = %v, want nil", err)
 	}
 }
+
+func TestCheckSecretGrantSessionMachine(t *testing.T) {
+	s := Settings{
+		Secrets: map[string]any{
+			"PLAIN_KEY": "echo plain",
+			"OTHER_HOST": map[string]any{
+				"run":      "echo other",
+				"on_hosts": []any{"my-vps"},
+			},
+			"ANTHROPIC_API_KEY": map[string]any{
+				"run":      "echo claude-key",
+				"on_hosts": []any{"e2b"},
+			},
+			"OPENAI_API_KEY": map[string]any{
+				"run": "echo openai-key",
+			},
+			"SSH_E2B": map[string]any{
+				"run":      "echo key",
+				"kind":     SecretKindSSHKey,
+				"on_hosts": []any{"e2b"},
+			},
+			"SSH_PLAIN": map[string]any{
+				"run":  "echo key2",
+				"kind": SecretKindSSHKey,
+			},
+		},
+	}
+	h := Host{
+		Name:    "m-work",
+		Trusted: false,
+		Machine: &Machine{Provider: "e2b", ID: "sb-1", Session: "work"},
+	}
+
+	// Secret without on_hosts is refused with plain UserError (never UntrustedSecretError).
+	err := CheckSecretGrant(s, h, []string{"PLAIN_KEY"})
+	var ue *UserError
+	var untrusted *UntrustedSecretError
+	if !errors.As(err, &ue) || ue.Code != "grant_refused" || ue.Kind != KindRefused {
+		t.Fatalf("CheckSecretGrant(PLAIN_KEY) = %#v, want grant_refused", err)
+	}
+	if errors.As(err, &untrusted) {
+		t.Fatalf("session machine must not return UntrustedSecretError: %#v", err)
+	}
+
+	// Secret with on_hosts naming another host is refused and hints "e2b".
+	err = CheckSecretGrant(s, h, []string{"OTHER_HOST"})
+	if !errors.As(err, &ue) || ue.Code != "grant_refused" || !strings.Contains(ue.Hint, `"e2b"`) {
+		t.Fatalf("CheckSecretGrant(OTHER_HOST) = %#v, want grant_refused hinting e2b", err)
+	}
+
+	// Secrets and SSH keys with on_hosts = ["e2b"] are allowed.
+	if err := CheckSecretGrant(s, h, []string{"ANTHROPIC_API_KEY", "SSH_E2B"}); err != nil {
+		t.Fatalf("CheckSecretGrant(allowed) = %v", err)
+	}
+
+	// SSH key without on_hosts is refused.
+	if err := CheckSecretGrant(s, h, []string{"SSH_PLAIN"}); !errors.As(err, &ue) || ue.Code != "grant_refused" {
+		t.Fatalf("CheckSecretGrant(SSH_PLAIN) = %#v, want grant_refused", err)
+	}
+
+	// GatewaySecretNames auto-selects only secrets whose on_hosts allows e2b.
+	if got := GatewaySecretNames(s, h, "claude", api.LevelGVisor, nil, nil); !reflect.DeepEqual(got, []string{"ANTHROPIC_API_KEY"}) {
+		t.Fatalf("GatewaySecretNames(claude) = %v, want [ANTHROPIC_API_KEY]", got)
+	}
+	if got := GatewaySecretNames(s, h, "codex", api.LevelGVisor, nil, nil); len(got) != 0 {
+		t.Fatalf("GatewaySecretNames(codex) = %v, want empty (OPENAI_API_KEY lacks e2b on_hosts)", got)
+	}
+
+	// Per-session machines stay out of `new auto` pools even with tier=shared.
+	if ok, reason := h.InPool(true); ok || reason != "per-session machine" {
+		t.Fatalf("h.InPool(true) = (%v, %q), want (false, per-session machine)", ok, reason)
+	}
+
+	// RotateSecretsForHost includes secrets allowed on e2b.
+	if rot := RotateSecretsForHost(s, h, nil); !reflect.DeepEqual(rot, []string{"ANTHROPIC_API_KEY", "SSH_E2B"}) {
+		t.Fatalf("RotateSecretsForHost = %v, want [ANTHROPIC_API_KEY SSH_E2B]", rot)
+	}
+}

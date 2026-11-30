@@ -462,8 +462,11 @@ func hostLsCmd() *cobra.Command {
 					trust = "trusted"
 				}
 				extra := ""
+				if h.IsSessionMachine() {
+					extra = "  machine"
+				}
 				if h.SSHConfig != "" {
-					extra = "  (+ " + h.SSHConfig + ")"
+					extra += "  (+ " + h.SSHConfig + ")"
 				}
 				if ch, ok := healthCache[h.Name]; ok {
 					if summary := client.FormatHealthSummary(ch.Health); summary != "" {

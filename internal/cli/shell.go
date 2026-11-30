@@ -178,7 +178,7 @@ func checkInFlags(cmd *cobra.Command) error {
 		"wall", "downgrade", "preset", "profile", "allow", "deny", "set", "mount", "include", "dir", "old-dir", "mkdir", "worktree", "base",
 		"cpus", "memory", "memory-max", "copy", "seed", "seed-dirty",
 		"image", "keep-system", "docker", "ssh-key",
-		"need", "dry-run", "allow-wake",
+		"need", "dry-run", "allow-wake", "machine",
 		"setup-script", "no-setup-script", "setup", "no-setup",
 	} {
 		if cmd.Flags().Changed(flag) {

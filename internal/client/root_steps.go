@@ -389,6 +389,24 @@ func RunRootApplyScript(ctx context.Context, h Host, t Transport, plan RootStepP
 				Code: "root_step_failed",
 			}
 		}
+	} else if h.IsSessionMachine() {
+		// Per-session provider machines (spec 21.8, Q29) run the root step
+		// over the provider's transport with the script on stdin.
+		out, err := t.Run(ctx, "sudo -n /bin/sh -s", strings.NewReader(plan.Script))
+		if err != nil {
+			return &UserError{
+				Msg:  fmt.Sprintf("the root step failed on %s: %v", h.Name, err),
+				Hint: fmt.Sprintf("%s host doctor %s", brand.Name, ShellQuote(h.Name)),
+				Code: "root_step_failed",
+			}
+		}
+		if len(out) > 0 && !strings.Contains(string(out), rootStepDoneMarker) {
+			return &UserError{
+				Msg:  fmt.Sprintf("the root step on %s stopped before finishing", h.Name),
+				Hint: fmt.Sprintf("%s host doctor %s", brand.Name, ShellQuote(h.Name)),
+				Code: "root_step_failed",
+			}
+		}
 	} else {
 		remote := "/usr/bin/sudo -n /bin/sh -c " + SingleQuotePOSIX(plan.Script)
 		out, err := t.Run(ctx, remote, nil)

@@ -311,6 +311,18 @@ type Settings struct {
 	} `toml:"images"`
 	// Placement configures how `new auto` ranks and wakes hosts ([placement]).
 	Placement PlacementSettings `toml:"placement"`
+	// Machines holds per-provider defaults for `new --machine <provider>`.
+	Machines struct {
+		// E2B holds defaults for `new --machine e2b` ([machines.e2b]).
+		E2B struct {
+			// TokenCommand prints the E2B API key when E2B_API_KEY is not set
+			// and the E2B CLI is not logged in, as `host create e2b --token-command` does.
+			TokenCommand string `toml:"token_command"`
+			// Template names the E2B template for `new --machine e2b`. Leave
+			// empty for the default template of `host create e2b`.
+			Template string `toml:"template"`
+		} `toml:"e2b"`
+	} `toml:"machines"`
 	// Keymap rebinds launcher commands by name ("session: delete"). A value is
 	// a key, a list of keys, or "" to unbind. `config keymap` lists the names.
 	Keymap map[string]any `toml:"keymap"`

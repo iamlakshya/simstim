@@ -236,6 +236,9 @@ func GatewaySecretNames(s Settings, h Host, agentKind, wallLevel string, asked, 
 	for _, binding := range agent.Secrets {
 		cfg, exists, err := s.SecretConfig(binding.Env)
 		if exists && err == nil && cfg.Run != "" {
+			if h.IsSessionMachine() && !secretOnHostAllowed(cfg.OnHosts, h) {
+				continue
+			}
 			return append(names, binding.Env)
 		}
 	}
