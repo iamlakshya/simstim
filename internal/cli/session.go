@@ -41,7 +41,8 @@ func newCmd() *cobra.Command {
 		Long: "Starts a session on a host and attaches to it. Pass a host name, auto to pick\n" +
 			"the best host from live room, - for the host of the last attached session,\n" +
 			"--machine <provider> to make a provider machine for this session alone, or\n" +
-			"leave it out to use " + client.DefaultHostEnv() + ", the default set with `host default`,\n" +
+			"leave it out to use a matching sandbox.host rule (from --set, a profile or a\n" +
+			"repository section), " + client.DefaultHostEnv() + ", the default set with `host default`,\n" +
 			"or your only non-shared host. Put any command to run after --.",
 		Example: "  " + brand.Name + " new --agent claude --dir ~/src/app\n" +
 			"  " + brand.Name + " new auto --agent claude --dry-run\n" +

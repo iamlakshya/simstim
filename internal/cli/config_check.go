@@ -77,7 +77,7 @@ func runConfigCheck() configReport {
 	}
 
 	sPath := client.SettingsPath()
-	sFile, sFindings, decodedSettings := checkSettingsFileDecoded(sPath)
+	sFile, sFindings, decodedSettings, sIns := checkSettingsFileDecoded(sPath)
 	rep.Files = append(rep.Files, sFile)
 	rep.Findings = append(rep.Findings, sFindings...)
 
@@ -86,9 +86,17 @@ func runConfigCheck() configReport {
 		secrets = decodedSettings.Secrets
 	}
 	hPath := client.HostsPath()
-	hFile, hFindings := checkHostsFileWithSecrets(hPath, secrets)
+	hFile, hFindings, decodedHosts, hostsDecoded := checkHostsFileWithSecrets(hPath, secrets)
 	rep.Files = append(rep.Files, hFile)
 	rep.Findings = append(rep.Findings, hFindings...)
+
+	if decodedSettings != nil && hostsDecoded {
+		rep.Findings = append(rep.Findings, validateHostRuleUnknownHosts(sFile.Path, *decodedSettings, decodedHosts, sIns)...)
+	}
+	if rfFile, rfFindings, rfExists := checkCurrentRepoSandboxFile(); rfExists {
+		rep.Files = append(rep.Files, rfFile)
+		rep.Findings = append(rep.Findings, rfFindings...)
+	}
 
 	for _, f := range rep.Findings {
 		if f.Severity == "error" {
@@ -205,6 +213,14 @@ func configSummary(errs, warns, files int) string {
 }
 
 func configCheckTryHint(findings []configFinding, errFiles []string) string {
+	if len(findings) == 1 && findings[0].Severity != "warning" {
+		switch findings[0].Code {
+		case "host_unknown":
+			return fmt.Sprintf("%s host ls, then fix the rule and run %s config check", brand.Name, brand.Name)
+		case "host_rule_layer":
+			return brand.Name + " host default <host>, or move the rule to a profile or a repository section"
+		}
+	}
 	if len(errFiles) == 1 {
 		if len(findings) == 1 && findings[0].Code == "unknown_key" && len(findings[0].Suggestions) == 1 {
 			return fmt.Sprintf("fix line %d of %s (try %q) and run %s config check", findings[0].Line, errFiles[0], findings[0].Suggestions[0], brand.Name)

@@ -127,14 +127,22 @@ func checkSecretHostScope(name string, cfg SecretConfig, ok bool, h Host) (handl
 		if secretOnHostAllowed(cfg.OnHosts, h) {
 			return true, nil
 		}
-		allowTarget := h.Name
+		first := cfg.OnHosts[0]
+		if ValidHostName(first) {
+			first = ShellQuote(first)
+		}
+		dropKey := "sandbox.secrets"
+		if cfg.Kind == SecretKindSSHKey {
+			dropKey = "sandbox.ssh_keys"
+		}
+		hint := fmt.Sprintf("%s new %s, or start without it: --set %s=!%s", brand.Name, first, dropKey, name)
 		if h.IsSessionMachine() {
-			allowTarget = h.Machine.Provider
+			hint = fmt.Sprintf("%s new %s, add %q to on_hosts in [secrets.%s], or start without it: --set %s=!%s", brand.Name, first, h.Machine.Provider, name, dropKey, name)
 		}
 		return true, &UserError{
-			Msg:  fmt.Sprintf("refusing to send %s %s to %s (allowed hosts: %s)", noun, name, h.Name, strings.Join(cfg.OnHosts, ", ")),
-			Hint: fmt.Sprintf("Add %q to on_hosts in [secrets.%s] in config.toml, or omit %s on %s.", allowTarget, name, name, h.Name),
-			Code: "grant_refused",
+			Msg:  fmt.Sprintf("%s may go only to %s", name, joinWordsAnd(cfg.OnHosts)),
+			Hint: hint,
+			Code: "secret_not_here",
 			Kind: KindRefused,
 		}
 	}

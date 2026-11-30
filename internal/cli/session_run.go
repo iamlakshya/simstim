@@ -26,9 +26,13 @@ type parsedNewMode struct {
 	userArgv   []string
 	wallLevel  string
 	host       client.Host
+	candidates []client.Host
+	hostSource string
+	hostReason string
+	ruleLabel  string
 }
 
-func validateNewRequest(cmd *cobra.Command, args []string, o *newOpts) (parsedNewMode, error) {
+func validateNewRequest(cmd *cobra.Command, args []string, o *newOpts, rawSettings client.Settings) (parsedNewMode, error) {
 	warnOldNewFlags(cmd, *o)
 	var m parsedNewMode
 	m.countMode = cmd.Flags().Changed("count")
@@ -66,18 +70,19 @@ func validateNewRequest(cmd *cobra.Command, args []string, o *newOpts) (parsedNe
 		m.machine = prov
 		return m, nil
 	}
-	resolved, err := client.ResolveHost(client.ResolveHostOptions{
-		Arg:     hostArg,
-		Command: "new",
-	})
+	resolved, err := resolveNewHostTarget(cmd, hostArg, *o, rawSettings)
 	if err != nil {
 		return m, err
 	}
+	m.hostSource = resolved.Source
+	m.hostReason = resolved.Reason
+	m.ruleLabel = resolved.RuleLabel
 	if resolved.Auto {
 		m.auto = true
 		return m, nil
 	}
 	m.host = resolved.Host
+	m.candidates = resolved.Candidates
 	return m, nil
 }
 
@@ -117,7 +122,7 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 	if err != nil {
 		return err
 	}
-	m, err := validateNewRequest(cmd, args, &o)
+	m, err := validateNewRequest(cmd, args, &o, rawSettings)
 	if err != nil {
 		return err
 	}
@@ -130,31 +135,7 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 	if err := checkNonAutoPlaceFlags(o); err != nil {
 		return err
 	}
-	req, err := buildCLIStartRequest(cmd, m.host, settings, rawSettings, m, o, nil, nil)
-	if err != nil {
-		return err
-	}
-	eng := appFrom(cmd).engine
-	obs := sessionObserver(cmd)
-	prep, err := eng.PrepareSessionStart(cmd.Context(), req, obs)
-	if err != nil {
-		return err
-	}
-	defer prep.Close()
-
-	if m.countMode {
-		return runNewCount(cmd, eng, prep, o, obs)
-	}
-	if m.nonTTYExec {
-		return runNewNonTTYExec(cmd, eng, prep, m.userArgv, o.rm, obs)
-	}
-
-	started, err := eng.StartPreparedSession(cmd.Context(), prep, nil, obs)
-	if err != nil {
-		return err
-	}
-	prep.Close()
-	return finishNewSingle(cmd, started.Host, started.Session, o)
+	return runNewOnCandidates(cmd, m, o, settings, rawSettings)
 }
 
 func finishNewSingle(cmd *cobra.Command, h client.Host, s *client.Session, o newOpts) error {
@@ -204,8 +185,9 @@ func startOneCountSession(cmd *cobra.Command, eng *engine.Engine, prep *engine.P
 }
 
 // runNewCount starts o.count sessions named <base>-1 to <base>-<n> without
-// attaching (isolation spec 17.6, cli-spec 7.1).
-func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSessionStart, o newOpts, obs engine.Observer) error {
+// attaching (isolation spec 17.6, cli-spec 7.1). It calls onAdmitted once the
+// first session is admitted and reports whether at least one session started.
+func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSessionStart, o newOpts, obs engine.Observer, onAdmitted func()) (bool, error) {
 	h := prep.Host
 	base := o.name
 	if base == "" && prep.Resources != nil && prep.Resources.DefaultName != "" {
@@ -233,11 +215,14 @@ func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSe
 			results = append(results, item{name: sessName, err: err})
 			continue
 		}
+		if started == 0 && onAdmitted != nil {
+			onAdmitted()
+		}
 		started++
 		results = append(results, item{name: sessName, session: s})
 	}
 	if started == 0 && firstErr != nil {
-		return firstErr
+		return false, firstErr
 	}
 	if o.asJSON {
 		out := make([]any, 0, len(results))
@@ -249,12 +234,12 @@ func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSe
 			out = append(out, sessionObject(h.Name, *r.session))
 		}
 		if err := printJSONCmd(cmd, out); err != nil {
-			return err
+			return true, err
 		}
 		if firstErr != nil {
-			return silentError{code: exitCode(describe(firstErr, cmd).kind)}
+			return true, silentError{code: exitCode(describe(firstErr, cmd).kind)}
 		}
-		return nil
+		return true, nil
 	}
 	for _, r := range results {
 		if r.err != nil {
@@ -268,7 +253,7 @@ func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSe
 		if r.try != "" {
 			errPrintf(cmd, "\nTry: %s\n", shown(r.try))
 		}
-		return silentError{code: exitCode(r.kind)}
+		return true, silentError{code: exitCode(r.kind)}
 	}
-	return nil
+	return true, nil
 }

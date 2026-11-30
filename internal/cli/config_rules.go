@@ -21,45 +21,45 @@ type hostsCheckDoc struct {
 	Hosts   []client.Host `toml:"host"`
 }
 
-func checkSettingsFileDecoded(path string) (checkedFile, []configFinding, *client.Settings) {
+func checkSettingsFileDecoded(path string) (checkedFile, []configFinding, *client.Settings, *client.TOMLInspection) {
 	abbrev := client.AbbrevPath(path)
 	data, exists, err := client.ReadConfigFile(path)
 	if !exists {
-		return checkedFile{Path: abbrev, Exists: false}, nil, nil
+		return checkedFile{Path: abbrev, Exists: false}, nil, nil, nil
 	}
 	cf := checkedFile{Path: abbrev, Exists: true}
 	if err != nil {
-		return cf, []configFinding{readErrorFinding(abbrev, err)}, nil
+		return cf, []configFinding{readErrorFinding(abbrev, err)}, nil, nil
 	}
 
 	var s client.Settings
 	strictErr, ins, err := client.DecodeConfigStrict(path, data, &s)
 	if err != nil {
-		return cf, []configFinding{decodeErrorFinding(abbrev, err)}, nil
+		return cf, []configFinding{decodeErrorFinding(abbrev, err)}, nil, nil
 	}
 
 	findings := make([]configFinding, 0, len(ins.Aliases))
 	findings = append(findings, aliasFindings(abbrev, ins.Aliases)...)
 	findings = append(findings, strictMissingFindings(abbrev, reflect.TypeOf(s), strictErr)...)
 	findings = append(findings, validateSettings(abbrev, s, ins)...)
-	return cf, findings, &s
+	return cf, findings, &s, ins
 }
 
-func checkHostsFileWithSecrets(path string, secrets map[string]any) (checkedFile, []configFinding) {
+func checkHostsFileWithSecrets(path string, secrets map[string]any) (checkedFile, []configFinding, []client.Host, bool) {
 	abbrev := client.AbbrevPath(path)
 	data, exists, err := client.ReadConfigFile(path)
 	if !exists {
-		return checkedFile{Path: abbrev, Exists: false}, nil
+		return checkedFile{Path: abbrev, Exists: false}, nil, nil, true
 	}
 	cf := checkedFile{Path: abbrev, Exists: true}
 	if err != nil {
-		return cf, []configFinding{readErrorFinding(abbrev, err)}
+		return cf, []configFinding{readErrorFinding(abbrev, err)}, nil, false
 	}
 
 	var doc hostsCheckDoc
 	strictErr, ins, err := client.DecodeConfigStrict(path, data, &doc)
 	if err != nil {
-		return cf, []configFinding{decodeErrorFinding(abbrev, err)}
+		return cf, []configFinding{decodeErrorFinding(abbrev, err)}, nil, false
 	}
 
 	findings := make([]configFinding, 0, len(ins.Aliases))
@@ -67,7 +67,7 @@ func checkHostsFileWithSecrets(path string, secrets map[string]any) (checkedFile
 	findings = append(findings, strictMissingFindings(abbrev, reflect.TypeOf(doc), strictErr)...)
 	findings = append(findings, validateHosts(abbrev, doc.Hosts, secrets, ins)...)
 	findings = append(findings, validateHostsDefault(abbrev, doc.Default, doc.Hosts, ins)...)
-	return cf, findings
+	return cf, findings, doc.Hosts, true
 }
 
 func readErrorFinding(abbrev string, err error) configFinding {

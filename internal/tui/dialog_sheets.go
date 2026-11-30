@@ -134,6 +134,9 @@ func (d *details) view(m *Model) string {
 		trusted = "yes"
 	}
 	body := []string{"", field("Route", route), field("Trusted", trusted)}
+	if len(det.Labels) > 0 {
+		body = append(body, field("Labels", strings.Join(det.Labels, ", ")))
+	}
 	if det.WallFloor != "" {
 		body = append(body, field("Floor", det.WallFloor))
 	}

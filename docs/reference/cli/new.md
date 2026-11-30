@@ -10,7 +10,7 @@ Start a session on a host, and attach to it.
 simstim new [<host>|auto|-] [-- <command>…] [flags]
 ```
 
-Starts a session on a host and attaches to it. Pass a host name, auto to pick the best host from live room, - for the host of the last attached session, `--machine` &lt;provider&gt; to make a provider machine for this session alone, or leave it out to use SIMSTIM_DEFAULT_HOST, the default set with `host default`, or your only non-shared host. Put any command to run after --.
+Starts a session on a host and attaches to it. Pass a host name, auto to pick the best host from live room, - for the host of the last attached session, `--machine` &lt;provider&gt; to make a provider machine for this session alone, or leave it out to use a matching sandbox.host rule (from `--set`, a profile or a repository section), SIMSTIM_DEFAULT_HOST, the default set with `host default`, or your only non-shared host. Put any command to run after --.
 
 ## Examples
 

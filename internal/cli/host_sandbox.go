@@ -59,13 +59,20 @@ func printSystemSummaryLine(rows io.Writer, p api.CapProbe) {
 	}
 }
 
+func printMissingKVMLines(rows, hints io.Writer, p api.CapProbe) {
+	detail := "no /dev/kvm"
+	if p.Virt != "" {
+		detail += ": this " + p.Virt + " guest has no nested virtualisation"
+	}
+	fmt.Fprintf(rows, "  ✕ %s\n", detail)
+	if p.CPUVirt == "" && (p.OS == "" || p.OS == "linux") {
+		fmt.Fprintf(hints, "    Try: %s\n", api.NoKVMVirtHint)
+	}
+}
+
 func printKVMLines(rows, hints io.Writer, hostName string, p api.CapProbe) {
 	if !p.KVM.Present {
-		detail := "no /dev/kvm"
-		if p.Virt != "" {
-			detail += ": this " + p.Virt + " guest has no nested virtualisation"
-		}
-		fmt.Fprintf(rows, "  ✕ %s\n", detail)
+		printMissingKVMLines(rows, hints, p)
 		return
 	}
 	virtLabel := ""

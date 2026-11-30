@@ -18,10 +18,10 @@ import (
 // (isolation spec 8.2, cli-spec 13.3).
 func validatePolicyLayerRules(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
 	var out []configFinding
-	// Top-level all-sessions layer cannot hold sandbox.host (only [repos.*] may).
-	if len(s.Sandbox.Host) > 0 {
-		out = append(out, layerKeyFinding(abbrev, ins.Pos("sandbox", "host"),
-			`sandbox.host is only allowed inside [repos."<origin>"] sections`))
+	// Top-level all-sessions layer cannot hold sandbox.host (spec 18.2, 18.8).
+	if client.HasHostRuleValue(s.Sandbox.Host) {
+		out = append(out, hostRuleLayerFinding(abbrev, ins.Pos("sandbox", "host"),
+			"sandbox.host cannot go in the layer for all sessions, because host default sets that host"))
 	}
 	out = append(out, validateProfileRef(abbrev, "sandbox", s.Sandbox.Profile, ins.Pos("sandbox", "profile"), s.Profiles)...)
 	if s.Lock != nil {
@@ -47,8 +47,13 @@ func validateNamedPolicyLayers(abbrev, section string, layers, profiles map[stri
 		l := layers[name]
 		prefix := []string{section, name}
 		label := section + "." + name
+		ruleLabel := "profile " + name
 		if section == "repos" {
 			label = fmt.Sprintf("repos.%q", name)
+			ruleLabel = name
+			if err := client.ValidateRepoPattern(name); err != nil {
+				out = append(out, badValueFinding(abbrev, ins.Pos(section, name), err.Error(), nil))
+			}
 		}
 		if l.Lock != nil {
 			out = append(out, layerKeyFinding(abbrev, ins.Pos(section, name, "lock"),
@@ -59,13 +64,10 @@ func validateNamedPolicyLayers(abbrev, section string, layers, profiles map[stri
 				out = append(out, layerKeyFinding(abbrev, ins.Pos(section, name, "sandbox", "profile"),
 					label+".sandbox.profile is not allowed inside a profile"))
 			}
-			if len(l.Sandbox.Host) > 0 {
-				out = append(out, layerKeyFinding(abbrev, ins.Pos(section, name, "sandbox", "host"),
-					label+`.sandbox.host is only allowed inside [repos."<origin>"] sections`))
-			}
 		} else {
 			out = append(out, validateProfileRef(abbrev, label+".sandbox", l.Sandbox.Profile, ins.Pos(section, name, "sandbox", "profile"), profiles)...)
 		}
+		out = append(out, validateHostRuleValue(abbrev, ruleLabel, l.Sandbox.Host, ins.Pos(section, name, "sandbox", "host"))...)
 		sbPath := append(append([]string(nil), prefix...), "sandbox")
 		out = append(out, validatePolicyLayerSandbox(abbrev, label+".sandbox", l.Sandbox, ins, sbPath)...)
 	}
@@ -153,9 +155,9 @@ func validateHostPolicyLayers(abbrev string, idx int, h client.Host, ins *client
 	var out []configFinding
 	label := hostLabel(h, idx)
 	if h.Sandbox != nil {
-		if len(h.Sandbox.Host) > 0 {
+		if client.HasHostRuleValue(h.Sandbox.Host) {
 			out = append(out, layerKeyFinding(abbrev, ins.HostPos(idx, "sandbox", "host"),
-				fmt.Sprintf(`host %q sandbox.host is only allowed inside [repos."<origin>"] sections`, label)))
+				fmt.Sprintf(`host %q sandbox.host is only allowed in a profile or [repos."<origin>"] section`, label)))
 		}
 		if v := h.Sandbox.Preset; v != "" {
 			if _, err := api.ParseSandboxPreset(v); err != nil {
@@ -192,6 +194,10 @@ func validateHostLockSection(abbrev string, idx int, label string, lk *client.Lo
 		}
 	}
 	if lk.Sandbox != nil {
+		if client.HasHostRuleValue(lk.Sandbox.Host) {
+			out = append(out, hostRuleLayerFinding(abbrev, ins.HostPos(idx, "lock", "sandbox", "host"),
+				fmt.Sprintf("host %q lock.sandbox.host cannot go in [host.lock], because the invoker always picks the host", label)))
+		}
 		if v := lk.Sandbox.Wall; v != "" && v != "none" && v != "process" && v != "gvisor" && v != "microvm" {
 			out = append(out, badValueFinding(abbrev, ins.HostPos(idx, "lock", "sandbox", "wall"),
 				fmt.Sprintf(`host %q lock.sandbox.wall must be "none", "process", "gvisor" or "microvm", not %q`, label, v),
@@ -321,24 +327,7 @@ func validateLockSection(abbrev, label string, lk *client.LockSettings, ins *cli
 		}
 	}
 	if lk.Sandbox != nil {
-		if v := lk.Sandbox.Wall; v != "" && v != "none" && v != "process" && v != "gvisor" && v != "microvm" {
-			out = append(out, badValueFinding(abbrev, posOf("sandbox", "wall"),
-				fmt.Sprintf(`%s.sandbox.wall must be "none", "process", "gvisor" or "microvm", not %q`, label, v),
-				suggestFromStrings(v, []string{"none", "process", "gvisor", "microvm"})))
-		}
-		if v := lk.Sandbox.Preset; v != "" {
-			if _, err := api.ParseSandboxPreset(v); err != nil {
-				out = append(out, badValueFinding(abbrev, posOf("sandbox", "preset"),
-					fmt.Sprintf(`%s.sandbox.preset must be "locked", "balanced" or "open", not %q`, label, v),
-					suggestFromStrings(v, []string{"locked", "balanced", "open"})))
-			}
-		}
-		if lk.Sandbox.Checkpoints != nil {
-			if err := api.CheckCheckpoints(*lk.Sandbox.Checkpoints); err != nil {
-				out = append(out, badValueFinding(abbrev, posOf("sandbox", "checkpoints"),
-					label+".sandbox.checkpoints: "+err.Error(), nil))
-			}
-		}
+		out = append(out, validateLockSandboxSection(abbrev, label, lk.Sandbox, posOf)...)
 	}
 	if lk.Network != nil {
 		if v := lk.Network.Unknown; v != "" && v != "deny" && v != "ask" && v != "allow" && v != "classify" {
@@ -361,6 +350,33 @@ func validateLockSection(abbrev, label string, lk *client.LockSettings, ins *cli
 	}
 	if lk.Classifier != nil {
 		out = append(out, validateClassifierLayerValues(abbrev, label+".classifier", lk.Classifier, ins, append(append([]string(nil), path...), "classifier"))...)
+	}
+	return out
+}
+
+func validateLockSandboxSection(abbrev, label string, sb *client.LockSandboxSettings, posOf func(...string) client.ConfigPos) []configFinding {
+	var out []configFinding
+	if client.HasHostRuleValue(sb.Host) {
+		out = append(out, hostRuleLayerFinding(abbrev, posOf("sandbox", "host"),
+			"sandbox.host cannot go in [lock], because the invoker always picks the host"))
+	}
+	if v := sb.Wall; v != "" && v != "none" && v != "process" && v != "gvisor" && v != "microvm" {
+		out = append(out, badValueFinding(abbrev, posOf("sandbox", "wall"),
+			fmt.Sprintf(`%s.sandbox.wall must be "none", "process", "gvisor" or "microvm", not %q`, label, v),
+			suggestFromStrings(v, []string{"none", "process", "gvisor", "microvm"})))
+	}
+	if v := sb.Preset; v != "" {
+		if _, err := api.ParseSandboxPreset(v); err != nil {
+			out = append(out, badValueFinding(abbrev, posOf("sandbox", "preset"),
+				fmt.Sprintf(`%s.sandbox.preset must be "locked", "balanced" or "open", not %q`, label, v),
+				suggestFromStrings(v, []string{"locked", "balanced", "open"})))
+		}
+	}
+	if sb.Checkpoints != nil {
+		if err := api.CheckCheckpoints(*sb.Checkpoints); err != nil {
+			out = append(out, badValueFinding(abbrev, posOf("sandbox", "checkpoints"),
+				label+".sandbox.checkpoints: "+err.Error(), nil))
+		}
 	}
 	return out
 }

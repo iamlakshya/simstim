@@ -112,7 +112,10 @@ type ResolveHostOptions struct {
 	Command string
 	// Agent names the agent for `run` hints when Command == "run".
 	Agent string
-	// RuleHost is an optional host chosen by a rule (sandbox.host, H19).
+	// Rule is an optional matched sandbox.host rule (from --set, profile or
+	// repository layer, isolation spec 18.2). Takes precedence over RuleHost.
+	Rule *MatchedHostRule
+	// RuleHost is an optional single host chosen by a rule (sandbox.host, H19).
 	RuleHost string
 	// RuleSource describes the rule that chose RuleHost, when any.
 	RuleSource string
@@ -131,10 +134,12 @@ type ResolveHostOptions struct {
 
 // ResolvedHost is the outcome of ResolveHost.
 type ResolvedHost struct {
-	Host   Host
-	Auto   bool
-	Source string // "arg", "last", "auto", "rule", "env", "default", "only"
-	Reason string
+	Host       Host
+	Candidates []Host // ordered candidates when a sandbox.host list matched
+	Auto       bool
+	Source     string // "arg", "last", "auto", "rule", "env", "default", "only"
+	Reason     string
+	RuleLabel  string // rule label when Source == "rule", e.g. "github.com/acme/*"
 }
 
 // ResolveHost picks the target host for `new`, `run` and the launcher in the
@@ -153,6 +158,9 @@ func (s *Store) ResolveHost(opts ResolveHostOptions) (ResolvedHost, error) {
 	}
 	if arg := strings.TrimSpace(opts.Arg); arg != "" {
 		return s.resolveExplicitHost(hosts, arg, opts)
+	}
+	if opts.Rule != nil {
+		return resolveMatchedHostRule(hosts, *opts.Rule)
 	}
 	if rule := strings.TrimSpace(opts.RuleHost); rule != "" {
 		return resolveRuleHost(hosts, rule, opts.RuleSource)
@@ -231,6 +239,32 @@ func (s *Store) resolveLastHost(hosts []Host, opts ResolveHostOptions) (Resolved
 	return ResolvedHost{Host: h, Source: "last", Reason: "host of the last attached session"}, nil
 }
 
+func resolveMatchedHostRule(hosts []Host, matched MatchedHostRule) (ResolvedHost, error) {
+	if matched.Rule.Auto {
+		return ResolvedHost{
+			Auto:      true,
+			Source:    "rule",
+			Reason:    matched.FromPhrase(),
+			RuleLabel: matched.Label,
+		}, nil
+	}
+	cands := make([]Host, 0, len(matched.Rule.Hosts))
+	for _, name := range matched.Rule.Hosts {
+		h, err := findHostIn(hosts, name)
+		if err != nil {
+			return ResolvedHost{}, HostUnknownRuleError(matched.Label, name)
+		}
+		cands = append(cands, h)
+	}
+	return ResolvedHost{
+		Host:       cands[0],
+		Candidates: cands,
+		Source:     "rule",
+		Reason:     matched.FromPhrase(),
+		RuleLabel:  matched.Label,
+	}, nil
+}
+
 func resolveRuleHost(hosts []Host, rule, ruleSource string) (ResolvedHost, error) {
 	if strings.EqualFold(rule, HostAuto) {
 		return ResolvedHost{Auto: true, Source: "rule", Reason: ruleSource}, nil
@@ -239,7 +273,7 @@ func resolveRuleHost(hosts []Host, rule, ruleSource string) (ResolvedHost, error
 	if err != nil {
 		return ResolvedHost{}, err
 	}
-	return ResolvedHost{Host: h, Source: "rule", Reason: ruleSource}, nil
+	return ResolvedHost{Host: h, Candidates: []Host{h}, Source: "rule", Reason: ruleSource}, nil
 }
 
 func resolveDefaultCandidate(hosts []Host, name, source, label, missingHint string) (ResolvedHost, error) {

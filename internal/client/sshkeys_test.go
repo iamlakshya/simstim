@@ -178,10 +178,10 @@ func TestCheckSSHKeyGrant(t *testing.T) {
 		t.Fatalf("on_hosts match err = %v, want nil", err)
 	}
 
-	// Trusted host NOT listed in on_hosts is refused.
+	// Trusted host NOT listed in on_hosts is refused with secret_not_here.
 	err = CheckSSHKeyGrant(s, trusted, []string{"DEPLOY_SCOPED"})
-	if !errors.As(err, &ue) || ue.Code != "grant_refused" || ue.Kind != KindRefused {
-		t.Fatalf("trusted host outside on_hosts err = %#v, want grant_refused", err)
+	if !errors.As(err, &ue) || ue.Code != "secret_not_here" || ue.Kind != KindRefused {
+		t.Fatalf("trusted host outside on_hosts err = %#v, want secret_not_here", err)
 	}
 }
 

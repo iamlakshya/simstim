@@ -327,6 +327,18 @@ func (m *Model) hostDetail(h *hostConn, cw int) string {
 		trust = "trusted"
 	}
 	parts = append(parts, trust)
+	if len(h.host.Labels) > 0 {
+		lkeys := make([]string, 0, len(h.host.Labels))
+		for k := range h.host.Labels {
+			lkeys = append(lkeys, k)
+		}
+		sort.Strings(lkeys)
+		labels := make([]string, 0, len(lkeys))
+		for _, k := range lkeys {
+			labels = append(labels, api.CleanText(k+"="+h.host.Labels[k], 60))
+		}
+		parts = append(parts, strings.Join(labels, ", "))
+	}
 	floor := api.CleanText(h.host.WallFloor, 20)
 	now := hostWallNow(h)
 	switch {
@@ -356,4 +368,19 @@ func (m *Model) hostDetail(h *hostConn, cw int) string {
 		}
 	}
 	return sFaint.Render(trunc(strings.Join(parts, dot), cw))
+}
+
+func (m *Model) visibleHosts() []*hostConn { return m.hosts }
+
+// selectedHost is the host in play: the one picked in the hosts list, or
+// the one whose sessions are shown. It is nil on the list of every host.
+func (m *Model) selectedHost() *hostConn {
+	if m.screen == scrSessions {
+		return m.hostByName(m.cur)
+	}
+	vh := m.visibleHosts()
+	if m.hostSel < 0 || m.hostSel >= len(vh) {
+		return nil
+	}
+	return vh[m.hostSel]
 }

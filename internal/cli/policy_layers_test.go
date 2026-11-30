@@ -419,13 +419,17 @@ deny = ["evil.example"]
 			t.Fatal(err)
 		}
 		layerKeyCount := 0
+		hostRuleLayerCount := 0
 		for _, f := range rep.Findings {
-			if f.Code == "layer_key" {
+			switch f.Code {
+			case "layer_key":
 				layerKeyCount++
+			case "host_rule_layer":
+				hostRuleLayerCount++
 			}
 		}
-		if layerKeyCount != 3 {
-			t.Fatalf("layer_key findings = %d, want 3: %+v", layerKeyCount, rep.Findings)
+		if layerKeyCount != 2 || hostRuleLayerCount != 1 {
+			t.Fatalf("findings = (layer_key=%d, host_rule_layer=%d), want (2, 1): %+v", layerKeyCount, hostRuleLayerCount, rep.Findings)
 		}
 	})
 

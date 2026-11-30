@@ -64,8 +64,10 @@ func runNewAuto(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, rawSet
 		return err
 	}
 	if m.nonTTYExec {
+		printHostRuleAttribution(cmd, o.asJSON, nil, outcome.Chosen.Host.Name, m.hostSource, m.hostReason)
 		return finishAutoNonTTYExec(cmd, outcome.Chosen.Host, outcome.Session, m.userArgv, o.rm)
 	}
+	printHostRuleAttribution(cmd, o.asJSON, nil, outcome.Chosen.Host.Name, m.hostSource, m.hostReason)
 	return finishNewSingle(cmd, outcome.Chosen.Host, outcome.Session, o)
 }
 

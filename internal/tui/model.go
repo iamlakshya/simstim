@@ -114,6 +114,7 @@ type Model struct {
 	// again continues from the byte the terminal already shows.
 	attach        *client.AttachState
 	defaultHost   string
+	repoOrigin    string
 	lastAgent     map[string]string
 	unpinnedNoted map[string]bool  // hosts whose "no wall floor yet" notice already showed (spec 8.4)
 	resuming      map[sessKey]bool // the sessions whose resume runs (resume.go)
@@ -227,6 +228,7 @@ func (m *Model) Close() {
 func (m *Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
 		m.loadSSHHosts(),
+		m.loadRepoOrigin(),
 		tea.RequestBackgroundColor,
 		tea.RequestForegroundColor,
 		queryPalette(),
@@ -355,6 +357,11 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.ticking = false
 		m.logoClock += msg.d
 		return nil
+	case repoOriginMsg:
+		if m.repoOrigin == "" {
+			m.repoOrigin = msg.origin
+		}
+		return nil
 	case jackMsg:
 		return m.onJack()
 	case activityMsg:
@@ -480,21 +487,4 @@ func (m *Model) onEditorDone(msg editorDoneMsg) tea.Cmd {
 		return tea.Batch(reload, m.toastErr(msg.err))
 	}
 	return reload
-}
-
-// Hosts and sessions as shown.
-
-func (m *Model) visibleHosts() []*hostConn { return m.hosts }
-
-// selectedHost is the host in play: the one picked in the hosts list, or
-// the one whose sessions are shown. It is nil on the list of every host.
-func (m *Model) selectedHost() *hostConn {
-	if m.screen == scrSessions {
-		return m.hostByName(m.cur)
-	}
-	vh := m.visibleHosts()
-	if m.hostSel < 0 || m.hostSel >= len(vh) {
-		return nil
-	}
-	return vh[m.hostSel]
 }

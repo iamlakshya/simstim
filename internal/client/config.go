@@ -252,9 +252,11 @@ type Settings struct {
 		// Include lists repository files copied into a clone at seed time
 		// (additive across layers; prefix "!" to drop).
 		Include []string `toml:"include"`
-		// Host is only allowed inside [repos."<origin>"] sections; setting it
-		// at the top level is rejected by config check with layer_key.
-		Host []string `toml:"host"`
+		// Host picks a host name, ordered list of host names, or "auto" in a
+		// [profiles.<name>] or [repos."<origin>"] section (including "/*"
+		// organisation patterns). Setting it at the top level or in [lock] is
+		// refused by config check with host_rule_layer.
+		Host any `toml:"host"`
 	} `toml:"sandbox"`
 	// Network holds defaults for sandbox network policy.
 	Network struct {

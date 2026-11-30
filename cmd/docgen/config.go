@@ -123,6 +123,8 @@ func typeName(e ast.Expr) string {
 			return "boolean"
 		case "int", "int64":
 			return "integer"
+		case "any":
+			return "string or array of string"
 		}
 		return t.Name
 	case *ast.SelectorExpr:

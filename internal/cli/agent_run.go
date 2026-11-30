@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -239,10 +238,11 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	if err != nil {
 		return fromFlag(err, "pull")
 	}
-	h, isAuto, err := resolveAgentTarget(cmd, a.Kind, o.host)
+	res, err := resolveAgentTargetRes(cmd, a.Kind, o.host)
 	if err != nil {
 		return err
 	}
+	h, isAuto := res.Host, res.Auto
 	if !ioOf(cmd).IsTerminal() {
 		target := h.Name
 		if isAuto || target == "" {
@@ -265,7 +265,7 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 			return err
 		}
 	}
-	h, sess, reused, hasExisting, err := resolveOrReuseAgentSession(cmd, a, o, settings, h, isAuto, laptopDir, wallLevel, setupMode, agentArgs)
+	h, sess, reused, hasExisting, err := resolveOrReuseAgentSession(cmd, a, o, settings, h, res.Candidates, isAuto, laptopDir, wallLevel, setupMode, agentArgs)
 	if err != nil {
 		return err
 	}
@@ -273,11 +273,11 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	rememberOnDetach := false
 	if !reused {
 		if sess == nil {
-			started, err := startAgentFolderSession(cmd, h, settings, a, laptopDir, wallLevel, setupMode, o.continueConv, agentArgs, "", "")
+			chosen, started, err := startAgentFolderCandidates(cmd, res, settings, a, laptopDir, wallLevel, setupMode, o.continueConv, agentArgs)
 			if err != nil {
 				return err
 			}
-			sess = started
+			h, sess = chosen, started
 		}
 		if o.fresh || o.continueConv || len(agentArgs) == 0 {
 			_ = client.RememberFolderSession(client.FolderSession{
@@ -304,6 +304,7 @@ func resolveOrReuseAgentSession(
 	o agentRunOpts,
 	settings client.Settings,
 	h client.Host,
+	candidates []client.Host,
 	isAuto bool,
 	laptopDir, wallLevel, setupMode string,
 	agentArgs []string,
@@ -311,7 +312,8 @@ func resolveOrReuseAgentSession(
 	var existingRec client.FolderSession
 	var hosts []client.Host
 	target = h
-	if isAuto {
+	switch {
+	case isAuto:
 		hosts, err = client.LoadHosts()
 		if err != nil {
 			return client.Host{}, nil, false, false, err
@@ -321,7 +323,11 @@ func resolveOrReuseAgentSession(
 				existingRec, target, hasExisting = rec, recHost, true
 			}
 		}
-	} else {
+	case len(candidates) > 1:
+		if rec, recHost, ok := client.LookupFolderSessionAnyHost(laptopDir, a.Kind, candidates); ok {
+			existingRec, target, hasExisting = rec, recHost, true
+		}
+	default:
 		existingRec, hasExisting = client.LookupFolderSession(laptopDir, a.Kind, target.Name)
 	}
 	if !o.fresh && !o.continueConv && len(agentArgs) == 0 && hasExisting {
@@ -343,38 +349,10 @@ func resolveOrReuseAgentSession(
 	return target, nil, false, hasExisting, nil
 }
 
-// resolveAgentTarget picks the target host through client.ResolveHost (decision
-// 0063, isolation spec 14.10.1 and 18.2): --host, then DefaultHostEnv(), then
-// hosts.toml's `default` (set by `host default`), then the sole non-shared
-// host, and on macOS with no hosts yet, an offer to run `host add --local`.
-func resolveAgentTarget(cmd *cobra.Command, agentKind, host string) (client.Host, bool, error) {
-	trimmed := strings.TrimSpace(host)
-	res, err := client.ResolveHost(client.ResolveHostOptions{
-		Arg:     trimmed,
-		Command: "run",
-		Agent:   agentKind,
-	})
-	if err != nil {
-		if trimmed != "" {
-			return client.Host{}, false, fromFlag(err, "host")
-		}
-		var ue *client.UserError
-		if errors.As(err, &ue) && ue.Code == "no_hosts" && agentHostGOOS() == "darwin" {
-			h, merr := offerLocalMacHost(cmd, agentKind)
-			return h, false, merr
-		}
-		return client.Host{}, false, err
-	}
-	if res.Auto {
-		return client.Host{}, true, nil
-	}
-	return res.Host, false, nil
-}
-
 func resolveAgentHost(cmd *cobra.Command, agentKind, host string) (client.Host, error) {
-	h, isAuto, err := resolveAgentTarget(cmd, agentKind, host)
-	if err != nil || !isAuto {
-		return h, err
+	res, err := resolveAgentTargetRes(cmd, agentKind, host)
+	if err != nil || !res.Auto {
+		return res.Host, err
 	}
 	hosts, err := client.LoadHosts()
 	if err != nil {

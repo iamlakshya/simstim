@@ -35,54 +35,6 @@ func offlineErr(h *hostConn) error {
 	return &client.UserError{Msg: h.name() + " is offline", Hint: fmt.Sprintf("%s host test %s", brand.Name, h.name()), Code: "offline"}
 }
 
-// newSessionTarget picks the host (or automatic placement) for "session: new":
-// the host in play, the selected session's host on the all-sessions list, or
-// the shared local resolver (DefaultHostEnv(), hosts.toml `default`, sole
-// non-shared host).
-func (m *Model) newSessionTarget() (h *hostConn, auto bool) {
-	if h := m.selectedHost(); h != nil {
-		return h, false
-	}
-	if h, _ := m.selectedPair(); h != nil {
-		return h, false
-	}
-	hosts := make([]client.Host, len(m.hosts))
-	for i, hc := range m.hosts {
-		hosts[i] = hc.host
-	}
-	res, err := client.ResolveHost(client.ResolveHostOptions{
-		Hosts:       hosts,
-		HostsLoaded: true,
-		Default:     m.defaultHost,
-	})
-	if err != nil {
-		return nil, false
-	}
-	if res.Auto {
-		return nil, len(m.hosts) > 0
-	}
-	return m.hostByName(res.Host.Name), false
-}
-
-func (m *Model) newSessionHost() *hostConn {
-	h, _ := m.newSessionTarget()
-	return h
-}
-
-func (m *Model) openNewSession() tea.Cmd {
-	h, auto := m.newSessionTarget()
-	if auto {
-		m.modal = newSessionDialogAuto(m)
-		return nil
-	}
-	if h == nil {
-		m.backToHosts()
-		return m.toast(toastInfo, "Choose a host, then press n.")
-	}
-	m.modal = newSessionDialog(m, h)
-	return nil
-}
-
 // openSelectedHost is Enter on the hosts list.
 func (m *Model) openSelectedHost() tea.Cmd {
 	if h := m.selectedHost(); h != nil {

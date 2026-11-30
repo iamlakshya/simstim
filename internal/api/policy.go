@@ -35,6 +35,9 @@ const (
 	NetworkSource         = "network"
 	DefaultPolicyDoor     = "net"
 	PolicySnapshotVersion = 1
+	// NoKVMVirtHint is printed by host doctor when /dev/kvm is absent and
+	// /proc/cpuinfo lacks both vmx and svm flags (isolation spec 18.5).
+	NoKVMVirtHint = "give the VM the host's CPU type. On Proxmox: qm set <vmid> --cpu host"
 )
 
 // NetworkUnknownMessage formats the validation error message for network.unknown.
@@ -370,30 +373,38 @@ func PolicyRuleID(layerKind, layerName, action, door, target, mode string) strin
 }
 
 // NormalizeRepoOrigin strips scheme, userinfo, scp colon and .git suffix from a
-// git remote URL so it matches [repos."<name>"] keys in config.toml.
+// git remote URL, putting the host in lower case while keeping the case of the
+// path so it matches [repos."<name>"] keys in config.toml (isolation spec 18.2).
 func NormalizeRepoOrigin(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
-	for _, prefix := range []string{"https://", "http://", "ssh://", "git://"} {
-		if rest, ok := strings.CutPrefix(s, prefix); ok {
+	hadScheme := false
+	if scheme, rest, ok := strings.Cut(s, "://"); ok {
+		switch strings.ToLower(scheme) {
+		case "https", "http", "ssh", "git":
 			s = rest
-			if _, after, hasAt := strings.Cut(s, "@"); hasAt {
-				s = after
-			}
-			break
+			hadScheme = true
 		}
 	}
 	if !strings.Contains(s, "://") {
-		if _, after, hasAt := strings.Cut(s, "@"); hasAt {
-			s = after
+		slash := strings.IndexByte(s, '/')
+		if at := strings.IndexByte(s, '@'); at >= 0 && (slash < 0 || at < slash) {
+			s = s[at+1:]
 		}
-		if host, path, hasColon := strings.Cut(s, ":"); hasColon && !strings.Contains(host, "/") {
-			s = host + "/" + strings.TrimPrefix(path, "/")
+		if !hadScheme {
+			if host, path, hasColon := strings.Cut(s, ":"); hasColon && !strings.Contains(host, "/") {
+				s = host + "/" + strings.TrimPrefix(path, "/")
+			}
 		}
 	}
 	s = strings.TrimSuffix(s, "/")
 	s = strings.TrimSuffix(s, ".git")
-	return strings.TrimSpace(s)
+	s = strings.TrimSuffix(s, "/")
+	s = strings.TrimSpace(s)
+	if host, path, ok := strings.Cut(s, "/"); ok {
+		return strings.ToLower(host) + "/" + path
+	}
+	return strings.ToLower(s)
 }

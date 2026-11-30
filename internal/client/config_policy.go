@@ -70,7 +70,7 @@ type PolicySandbox struct {
 	Secrets         []string          `toml:"secrets,omitempty"`
 	SSHKeys         []string          `toml:"ssh_keys,omitempty"`
 	Include         []string          `toml:"include,omitempty"`
-	Host            []string          `toml:"host,omitempty"`
+	Host            any               `toml:"host,omitempty"`
 }
 
 // PolicyNetwork holds network fields allowed in a profile, repository or host layer.
@@ -160,6 +160,8 @@ type LockSandboxSettings struct {
 	Checkpoints *int `toml:"checkpoints,omitempty"`
 	// Decoys locks sandbox.decoys.
 	Decoys *bool `toml:"decoys,omitempty"`
+	// Host is not allowed in [lock] and is refused by config check with host_rule_layer.
+	Host any `toml:"host,omitempty"`
 }
 
 // LockNetworkSettings holds network keys that [lock] or [host.lock] may lock.

@@ -271,6 +271,9 @@ func buildCLIStartRequest(
 		req.PlacedBy = client.HostAuto
 		req.PlaceReason = autoCand.Reason
 		req.SkipImagePrepare = true
+	} else if m.hostSource == "rule" && m.hostReason != "" {
+		req.PlacedBy = "rule"
+		req.PlaceReason = m.hostReason
 	}
 	return req, nil
 }

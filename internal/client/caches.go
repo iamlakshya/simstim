@@ -83,7 +83,7 @@ type HostSandbox struct {
 	// Include adds repository files copied into clones on this host.
 	Include []string `toml:"include,omitempty"`
 	// Host is invalid in [host.sandbox] and caught by config check with layer_key.
-	Host []string `toml:"host,omitempty"`
+	Host any `toml:"host,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }

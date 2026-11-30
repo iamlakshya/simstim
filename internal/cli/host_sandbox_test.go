@@ -285,6 +285,31 @@ func TestPrintSandboxesBlockEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("missing KVM without CPU virtualisation flags adds VM CPU hint", func(t *testing.T) {
+		var rows, hints bytes.Buffer
+		p := api.CapProbe{
+			OS:      "linux",
+			KVM:     api.KVM{Present: false},
+			CPUVirt: "",
+		}
+		printKVMLines(&rows, &hints, "pve-vm", p)
+		if !strings.Contains(rows.String(), "✕ no /dev/kvm") {
+			t.Errorf("rows =\n%s", rows.String())
+		}
+		if !strings.Contains(hints.String(), "Try: "+api.NoKVMVirtHint) {
+			t.Errorf("hints = %q, want %q", hints.String(), "Try: "+api.NoKVMVirtHint)
+		}
+
+		// When the CPU already advertises vmx/svm, do not add the Proxmox CPU hint.
+		rows.Reset()
+		hints.Reset()
+		p.CPUVirt = "vmx"
+		printKVMLines(&rows, &hints, "pve-vm", p)
+		if strings.Contains(hints.String(), api.NoKVMVirtHint) {
+			t.Errorf("unexpected NoKVMVirtHint when CPUVirt=vmx:\n%s", hints.String())
+		}
+	})
+
 	t.Run("bwrap with missing Landlock and working userns has no duplicate rows", func(t *testing.T) {
 		var rows, hints bytes.Buffer
 		p := api.CapProbe{

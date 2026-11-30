@@ -85,10 +85,6 @@ type agentStartAutoOpts struct {
 	baseNeed  api.Need
 }
 
-func startAgentFolderSession(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, continueConv bool, agentArgs []string, placedBy, placeReason string) (*client.Session, error) {
-	return startAgentFolderSessionOpts(cmd, h, settings, a, laptopDir, wallLevel, setupMode, continueConv, agentArgs, placedBy, placeReason, nil)
-}
-
 func startAgentFolderSessionOpts(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, continueConv bool, agentArgs []string, placedBy, placeReason string, autoOpts *agentStartAutoOpts) (*client.Session, error) {
 	hooks := localHooksFor(cmd)
 	if hooks.PrepareMirror == nil {

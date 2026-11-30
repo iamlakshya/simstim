@@ -64,10 +64,10 @@ func TestCheckSecretGrantMatrix(t *testing.T) {
 		t.Fatalf("on_hosts match = %v", err)
 	}
 
-	// Trusted host NOT listed in on_hosts is refused (plain UserError, NOT UntrustedSecretError).
+	// Trusted host NOT listed in on_hosts is refused with secret_not_here (plain UserError, NOT UntrustedSecretError).
 	err = CheckSecretGrant(s, trusted, []string{"PLAIN_SCOPED"})
-	if !errors.As(err, &ue) || ue.Code != "grant_refused" || ue.Kind != KindRefused {
-		t.Fatalf("trusted outside on_hosts = %#v", err)
+	if !errors.As(err, &ue) || ue.Code != "secret_not_here" || ue.Kind != KindRefused {
+		t.Fatalf("trusted outside on_hosts = %#v, want secret_not_here", err)
 	}
 	if errors.As(err, &untrustedErr) {
 		t.Fatalf("on_hosts refusal must not wrap UntrustedSecretError: %#v", err)
@@ -76,8 +76,8 @@ func TestCheckSecretGrantMatrix(t *testing.T) {
 	// Mixed list with an untrusted secret AND an on_hosts-blocked secret fails on on_hosts first
 	// (never wraps UntrustedSecretError so interactive callers do not ask to trust uselessly).
 	err = CheckSecretGrant(s, untrusted, []string{"PLAIN_ANY", "PLAIN_SCOPED"})
-	if !errors.As(err, &ue) || ue.Code != "grant_refused" || !strings.Contains(ue.Msg, "PLAIN_SCOPED") {
-		t.Fatalf("mixed on_hosts + untrusted = %#v", err)
+	if !errors.As(err, &ue) || ue.Code != "secret_not_here" || !strings.Contains(ue.Msg, "PLAIN_SCOPED") {
+		t.Fatalf("mixed on_hosts + untrusted = %#v, want secret_not_here", err)
 	}
 	if errors.As(err, &untrustedErr) {
 		t.Fatalf("mixed refusal with on_hosts mismatch must not wrap UntrustedSecretError: %#v", err)
@@ -324,10 +324,10 @@ func TestCheckSecretGrantSessionMachine(t *testing.T) {
 		t.Fatalf("session machine must not return UntrustedSecretError: %#v", err)
 	}
 
-	// Secret with on_hosts naming another host is refused and hints "e2b".
+	// Secret with on_hosts naming another host is refused with secret_not_here and hints "e2b".
 	err = CheckSecretGrant(s, h, []string{"OTHER_HOST"})
-	if !errors.As(err, &ue) || ue.Code != "grant_refused" || !strings.Contains(ue.Hint, `"e2b"`) {
-		t.Fatalf("CheckSecretGrant(OTHER_HOST) = %#v, want grant_refused hinting e2b", err)
+	if !errors.As(err, &ue) || ue.Code != "secret_not_here" || !strings.Contains(ue.Hint, `"e2b"`) {
+		t.Fatalf("CheckSecretGrant(OTHER_HOST) = %#v, want secret_not_here hinting e2b", err)
 	}
 
 	// Secrets and SSH keys with on_hosts = ["e2b"] are allowed.

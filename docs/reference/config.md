@@ -58,7 +58,7 @@ Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[
 | `sandbox.mounts` | array of string | — | Lists extra host folders mounted into sandboxes (additive across layers; prefix "!" to drop an inherited mount). |
 | `sandbox.secrets` | array of string | — | Lists secret names from [secrets] passed to sessions (additive across layers; prefix "!" to drop). |
 | `sandbox.include` | array of string | — | Lists repository files copied into a clone at seed time (additive across layers; prefix "!" to drop). |
-| `sandbox.host` | array of string | — | Is only allowed inside [repos."<origin>"] sections; setting it at the top level is rejected by config check with layer_key. |
+| `sandbox.host` | string or array of string | — | Picks a host name, ordered list of host names, or "auto" in a [profiles.<name>] or [repos."<origin>"] section (including "/*" organisation patterns). Setting it at the top level or in [lock] is refused by config check with host_rule_layer. |
 | `network.allow` | array of string | — | Lists extra hosts (and optional ports, such as "github.com:22") that walled sessions may reach beyond their preset. |
 | `network.deny` | array of string | — | Lists network destinations that walled sessions may not reach. Deny wins over allow. |
 | `network.push` | array of string | — | Lists git repositories ("host/owner/repo") that walled sessions may push session branches to over HTTPS (git-receive-pack). Pushing is refused by default; allowed pushes still require the session's own branch prefix. |
@@ -94,6 +94,7 @@ Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[
 | `lock.sandbox.push` | boolean | — | Locks sandbox.push. |
 | `lock.sandbox.checkpoints` | integer | — | Locks sandbox.checkpoints. |
 | `lock.sandbox.decoys` | boolean | — | Locks sandbox.decoys. |
+| `lock.sandbox.host` | string or array of string | — | Is not allowed in [lock] and is refused by config check with host_rule_layer. |
 | `[lock.network]` | table | — | Locks network settings and denies so no narrower layer may open them. |
 | `lock.network.deny` | array of string | — | Locks network destinations so no narrower layer or live grant may allow them. |
 | `lock.network.unknown` | string | — | Locks network.unknown ("ask", "deny", "allow" or "classify"). |
@@ -191,7 +192,7 @@ The hosts you added, plus an optional top-level `default` host name or `"auto"` 
 | `sandbox.mounts` | array of string | Adds extra host folders mounted into sandboxes on this host. |
 | `sandbox.secrets` | array of string | Adds secret names from [secrets] for sessions on this host. |
 | `sandbox.include` | array of string | Adds repository files copied into clones on this host. |
-| `sandbox.host` | array of string | Is invalid in [host.sandbox] and caught by config check with layer_key. |
+| `sandbox.host` | string or array of string | Is invalid in [host.sandbox] and caught by config check with layer_key. |
 | `[network]` | table | Holds per-host network policy overrides ([host.network]). |
 | `network.allow` | array of string | Lists extra network destinations allowed by this layer. |
 | `network.deny` | array of string | Lists network destinations refused by this layer (deny wins). |
@@ -229,6 +230,7 @@ The hosts you added, plus an optional top-level `default` host name or `"auto"` 
 | `lock.sandbox.push` | boolean | Locks sandbox.push. |
 | `lock.sandbox.checkpoints` | integer | Locks sandbox.checkpoints. |
 | `lock.sandbox.decoys` | boolean | Locks sandbox.decoys. |
+| `lock.sandbox.host` | string or array of string | Is not allowed in [lock] and is refused by config check with host_rule_layer. |
 | `[lock.network]` | table | Locks network settings and denies so no narrower layer may open them. |
 | `lock.network.deny` | array of string | Locks network destinations so no narrower layer or live grant may allow them. |
 | `lock.network.unknown` | string | Locks network.unknown ("ask", "deny", "allow" or "classify"). |

@@ -101,11 +101,27 @@ func Doctor() HostInfo {
 	info.Checks = append(info.Checks, kbChecks...)
 	info.KernelBugs = kbResults
 	info.Checks = append(info.Checks, RuntimePinChecks(time.Now())...)
+	info.Checks = append(info.Checks, kvmVirtCheck(runtime.GOOS, exists("/dev/kvm"), readCPUInfoVirt(filepath.Join(procRoot, "cpuinfo")))...)
 	info.Walls = wall.ToAPIProbes(wall.ProbeAll(context.Background()))
 	info.HostTime = time.Now().UTC()
 	info.Drain = CurrentDrain()
 	info.Health = CollectHealthWith(sd, linger)
 	return info
+}
+
+// kvmVirtCheck reports the homelab VM hint when /dev/kvm is missing and
+// /proc/cpuinfo lacks both vmx and svm (isolation spec 18.5).
+func kvmVirtCheck(osName string, kvmPresent bool, cpuVirt string) []Check {
+	if osName != "linux" || kvmPresent || cpuVirt != "" {
+		return nil
+	}
+	return []Check{{
+		ID:     "kvm-virt",
+		Name:   "KVM virtualisation",
+		OK:     false,
+		Detail: "no /dev/kvm and no vmx or svm CPU flag",
+		Fix:    api.NoKVMVirtHint,
+	}}
 }
 
 // RuntimePinChecks returns host doctor checks showing the age and end-of-life

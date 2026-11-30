@@ -241,6 +241,14 @@ func (realBackend) HostRoute(ctx context.Context, h client.Host) string {
 	return client.HostRoute(ctx, h)
 }
 
+type repoOriginResolver interface {
+	RepoOrigin(ctx context.Context) string
+}
+
+func (realBackend) RepoOrigin(ctx context.Context) string {
+	return client.ResolveLaptopRepoOrigin(ctx, nil, ".")
+}
+
 func (realBackend) Attach(ctx context.Context, o client.AttachOptions) (client.AttachResult, error) {
 	return client.Attach(ctx, o)
 }

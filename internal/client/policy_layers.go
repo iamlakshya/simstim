@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,42 +14,19 @@ import (
 )
 
 // MatchRepoSections returns the keys of repos that match origin (normalised
-// without scheme or ".git"), ordered broadest first: owner/prefix wildcards
-// ("github.com/acme/*") sorted by specificity, then exact ("github.com/acme/api")
-// last so the exact section wins for scalar values (spec 8.3, 18.2).
+// without scheme or ".git", host lower-cased, path case kept), ordered broadest
+// first: "/*" wildcards from shortest to longest, then any exact match last
+// (isolation spec 8.3, 18.2).
 func MatchRepoSections(origin string, repos map[string]PolicyLayer) []string {
-	norm := api.NormalizeRepoOrigin(origin)
-	if norm == "" || len(repos) == 0 {
+	matches := MatchingRepoSections(repos, origin)
+	if len(matches) == 0 {
 		return nil
 	}
-	var wildcards []string
-	var exact string
-	for pat := range repos {
-		cleanPat := api.NormalizeRepoOrigin(pat)
-		if cleanPat == "" {
-			continue
-		}
-		if strings.HasSuffix(cleanPat, "/*") {
-			prefix := strings.TrimSuffix(cleanPat, "*")
-			if strings.HasPrefix(norm, prefix) && len(norm) > len(prefix) {
-				wildcards = append(wildcards, pat)
-			}
-			continue
-		}
-		if cleanPat == norm {
-			exact = pat
-		}
+	out := make([]string, len(matches))
+	for i, m := range matches {
+		out[i] = m.Pattern
 	}
-	sort.Slice(wildcards, func(i, j int) bool {
-		if len(wildcards[i]) != len(wildcards[j]) {
-			return len(wildcards[i]) < len(wildcards[j])
-		}
-		return wildcards[i] < wildcards[j]
-	})
-	if exact != "" {
-		wildcards = append(wildcards, exact)
-	}
-	return wildcards
+	return out
 }
 
 // BuildConfigLayers constructs the ordered []api.Layer stack from raw config.toml
@@ -302,10 +278,67 @@ func applySetSandbox(layer *api.Layer, key, val string) error {
 			return err
 		}
 		sb.IdleKeepMemory = bp
+	case "sandbox.host":
+		raw, err := parseSetHostRule(val)
+		if err != nil {
+			return err
+		}
+		sb.Host = raw
+	case "sandbox.secrets":
+		items := splitSetList(val)
+		if len(items) == 0 {
+			return &UserError{Msg: `--set sandbox.secrets cannot be empty`, Hint: "Pass a secret name or !NAME to drop one.", Code: "bad_value", Kind: KindUsage}
+		}
+		sb.Secrets = append(sb.Secrets, items...)
+	case "sandbox.ssh_keys":
+		items := splitSetList(val)
+		if len(items) == 0 {
+			return &UserError{Msg: `--set sandbox.ssh_keys cannot be empty`, Hint: "Pass an SSH key name or !NAME to drop one.", Code: "bad_value", Kind: KindUsage}
+		}
+		sb.SSHKeys = append(sb.SSHKeys, items...)
 	default:
 		return &UserError{Msg: fmt.Sprintf("--set: unknown setting %q", key), Hint: "Check config.toml keys with " + brand.Name + " config check.", Code: "bad_value", Kind: KindUsage}
 	}
 	return nil
+}
+
+func splitSetList(val string) []string {
+	var out []string
+	for _, part := range strings.Split(val, ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func parseSetHostRule(val string) ([]string, error) {
+	items := splitSetList(val)
+	if len(items) == 0 {
+		return nil, &UserError{
+			Msg:  "--set sandbox.host cannot be empty",
+			Hint: `Pass a host name, a comma-separated list of host names, or "auto".`,
+			Code: "bad_value",
+			Kind: KindUsage,
+		}
+	}
+	var raw any = items
+	if len(items) == 1 {
+		raw = items[0]
+	}
+	rule, _, err := ParseHostRule(raw)
+	if err != nil {
+		return nil, &UserError{
+			Msg:  "--set sandbox.host: " + err.Error(),
+			Hint: `Pass a host name, a comma-separated list of host names, or "auto".`,
+			Code: "bad_value",
+			Kind: KindUsage,
+		}
+	}
+	if rule.Auto {
+		return []string{HostAuto}, nil
+	}
+	return rule.Hosts, nil
 }
 
 func applySetNetwork(layer *api.Layer, key, val string) error {
@@ -399,7 +432,7 @@ func settingsSandboxToAPI(s Settings) *api.LayerSandbox {
 		KeepCaches:      sb.KeepCaches,
 		Decoys:          cloneBoolPtr(sb.Decoys),
 		MaxRun:          sb.MaxRun,
-		Host:            slices.Clone(sb.Host),
+		Host:            HostRuleStrings(sb.Host),
 		Mounts:          slices.Clone(sb.Mounts),
 		Secrets:         slices.Clone(sb.Secrets),
 		SSHKeys:         slices.Clone(sb.SSHKeys),

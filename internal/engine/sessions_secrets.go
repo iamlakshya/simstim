@@ -22,6 +22,8 @@ func (e *Engine) resolveSessionSecrets(
 	obs Observer,
 ) ([]string, map[string]api.Secret, map[string]api.SecretBind, error) {
 	secretNames := client.GatewaySecretNames(settings, *h, req.Agent, wallLevel, req.Secrets, req.Expose)
+	secretNames = filterExcludedNames(secretNames, excludedSetItems(req.Sets, "sandbox.secrets"))
+	sshKeys := filterExcludedNames(req.SSHKeys, excludedSetItems(req.Sets, "sandbox.ssh_keys"))
 	if wallLevel != "" && wallLevel != api.LevelNone {
 		if effUnknown, effCls := client.ResolveEffectiveClassifier(settings, req.Profile, repoOrigin); effUnknown == "classify" &&
 			effCls.Judge == api.ClassifierJudgeModel && effCls.Key != "" && !slices.Contains(secretNames, effCls.Key) {
@@ -34,7 +36,7 @@ func (e *Engine) resolveSessionSecrets(
 	if err := client.CheckSecretsDefined(settings, secretNames); err != nil {
 		return nil, nil, nil, err
 	}
-	sshKeyNames, values, err := e.fetchSecretsAndSSHKeys(ctx, settings, h, conn, wallLevel, req.In, secretNames, req.SSHKeys, req.Terminal.SecretTTY, obs)
+	sshKeyNames, values, err := e.fetchSecretsAndSSHKeys(ctx, settings, h, conn, wallLevel, req.In, secretNames, sshKeys, req.Terminal.SecretTTY, obs)
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -9,6 +9,7 @@ One task per page. New here? Start with [getting started](../tutorials/getting-s
 | [Add a host](add-a-host.md) | Connect any host you can reach with SSH, with the guided setup or by hand |
 | [Join a machine from its own keyboard](join-a-machine.md) | Pin a host key from the machine's console, use Tailscale SSH or `ProxyJump`, or print a restricted-account setup script |
 | [Reach a host behind NAT](reach-a-host-behind-nat.md) | Reach office, home or borrowed machines with Tailscale, `ProxyJump` or a hardened reverse tunnel |
+| [Run hosts in two locations](hosts-in-two-locations.md) | Combine a homelab (Proxmox, TrueNAS, Unraid) and office Macs over Tailscale without relays |
 | [Use a Mac as a host](a-mac-as-a-host.md) | Run sessions on this Mac in a pinned Lima VM with `limactl autostart` |
 | [Create a host](create-a-host.md) | Make a host in one step: a local Lima VM, a Docker container for testing, or an E2B sandbox |
 | [Sandboxes](sandboxes.md) | Choose wall levels, pin a host's floor, install gVisor or microVM runtimes, and set caches, sizes and seeds |
@@ -33,6 +34,7 @@ One task per page. New here? Start with [getting started](../tutorials/getting-s
 | [Work with sessions](sessions.md) | Attach, describe and delete a session, and leave out its host when the name is unique |
 | [Fork a sandboxed session](fork.md) | Copy a walled session's files and conversation into one or more independent sessions |
 | [Rewind a microvm session to a checkpoint](checkpoints.md) | List and restore reflinked disk checkpoints of a microVM sandbox |
+| [Pick a host with rules](pick-a-host.md) | Route repositories, organisations and profiles with `sandbox.host`, keep secrets on named hosts with `on_hosts`, and use labels as notes |
 | [Open a sandbox on any of your hosts](open-a-sandbox-on-any-host.md) | Let `new auto` pick the best host from live room, cached images and latency, and inspect choices with `--dry-run` |
 | [Shells and commands in a sandbox](shells.md) | Open a shell, run one command, or add a second agent inside a running sandbox |
 | [Worktrees](worktrees.md) | Give each task its own git worktree and branch |

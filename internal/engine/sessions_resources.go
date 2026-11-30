@@ -90,7 +90,7 @@ func (r *StartSessionResources) ApplySizing(a *client.NewArgs) {
 }
 
 func seedRepoOrigin(res *StartSessionResources) string {
-	if res != nil && res.Seeds != nil && len(res.Seeds.Items) == 1 && res.Seeds.Items[0].Origin != "" {
+	if res != nil && res.Seeds != nil && len(res.Seeds.Items) >= 1 && res.Seeds.Items[0].Origin != "" {
 		return api.NormalizeRepoOrigin(res.Seeds.Items[0].Origin)
 	}
 	return ""

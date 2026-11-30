@@ -39,6 +39,7 @@ type agentChoice struct {
 type newSession struct {
 	host        string
 	hostChoices []string
+	hostReason  string // attribution when pre-filled by a sandbox.host rule (spec 18.2)
 	hi          int
 	choices     []agentChoice
 	ai          int
@@ -326,6 +327,9 @@ func (d *newSession) view(m *Model) string {
 	)
 	if len(d.hostChoices) > 1 {
 		body = append(body, label(6, "Host")+d.hostRow(fw+1))
+	}
+	if line := d.hostReasonLine(fw); line != "" {
+		body = append(body, line)
 	}
 	body = append(body, "")
 	switch {

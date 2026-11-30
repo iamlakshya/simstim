@@ -18,8 +18,9 @@ New here? [Install the client](how-to/install.md), then follow [getting started]
 
 | Goal | Read |
 | --- | --- |
-| Connect a Linux server over SSH | [Add a host](how-to/add-a-host.md) · [Join a machine](how-to/join-a-machine.md) |
+| Connect a Linux server over SSH | [Add a host](how-to/add-a-host.md) · [Join a machine](how-to/join-a-machine.md) · [Hosts in two locations](how-to/hosts-in-two-locations.md) |
 | Run sessions on this Mac or a Mac on your network | [Use a Mac as a host](how-to/a-mac-as-a-host.md) |
+| Pick a host by repository, organisation, profile or live room | [Pick a host with rules](how-to/pick-a-host.md) · [Open a sandbox on any host](how-to/open-a-sandbox-on-any-host.md) |
 | Create a Lima VM, Docker test container or E2B sandbox | [Create a host](how-to/create-a-host.md) |
 | Choose walls (`process`, `gvisor`, `microvm`), sizes, seeds and kept caches | [Sandboxes](how-to/sandboxes.md) |
 | Narrow network access, LAN rules, DNS policy and budgets | [Network policy](how-to/policy.md) |
