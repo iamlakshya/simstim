@@ -328,8 +328,8 @@ func (h *Holder) output(data []byte) {
 	h.scan.feed(data, h.applyScanSignal)
 	h.dirty = true
 	h.mu.Unlock()
-	h.guestActivity()
 	lt.read(len(data), feed)
+	h.guestActivity()
 }
 
 func (h *Holder) waitLoop() {

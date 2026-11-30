@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -170,7 +171,7 @@ func TestLockTimesRecordTheLock(t *testing.T) {
 	}
 }
 
-// A read that returned before a key's PTY write ended is not that key's
+// A read that returned before a key's PTY write started is not that key's
 // next read, even when it gets the lock after input() lets it go. The key
 // stays for the first read after its write.
 func TestAKeyTakesOnlyALaterRead(t *testing.T) {
@@ -273,5 +274,139 @@ func TestTraceRunsWhileATracedClientIsAttached(t *testing.T) {
 	}
 	if len(starts) != 3 || starts[0] != "a.1" || starts[1] != "a.2" || starts[2] != "b.1" {
 		t.Fatalf("start records for %v", starts)
+	}
+}
+
+// An agent can read a key and emit its echo before h.ptmx.Write returns to Go.
+// Recording the key and arming pending before the PTY write guarantees that an
+// echo arriving while Write is still in progress pairs with key 2 (not key 1)
+// and carries read.T >= key2.T.
+func TestInputArmsKeyBeforePTYWrite(t *testing.T) {
+	f, err := diag.Open(filepath.Join(t.TempDir(), "debug.jsonl"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = r.Close()
+		_ = w.Close()
+	})
+	h := &Holder{
+		ptmx: w,
+		log:  slog.New(slog.DiscardHandler),
+	}
+	h.dbg.tr.Store(&holderTrace{f: f})
+	c := &hclient{attached: true, tr: clientTrace{id: "ab.1"}}
+
+	// Key 1 enters pending with no echo yet.
+	h.input(c, []byte("SECR"))
+	var k1 [4]byte
+	if _, err := io.ReadFull(r, k1[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	// Key 2 exceeds the OS pipe buffer so h.ptmx.Write cannot return until the
+	// reader drains it. Reading the first byte and recording an echo immediately
+	// proves key 2 was armed before the write rather than after it returned.
+	const k2Size = 256 << 10
+	readErr := make(chan error, 1)
+	go func() {
+		var first [1]byte
+		if _, err := io.ReadFull(r, first[:]); err != nil {
+			readErr <- err
+			return
+		}
+		rd := h.lockTimed()
+		h.mu.Unlock()
+		rd.read(6, 0)
+		_, err := io.CopyN(io.Discard, r, k2Size-1)
+		readErr <- err
+	}()
+
+	h.input(c, make([]byte, k2Size))
+	if err := <-readErr; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var keys []diag.Record
+	var echo *diag.Record
+	for _, rec := range readTrace(t, f.Path()) {
+		switch rec.Ev {
+		case "key":
+			keys = append(keys, rec)
+		case "read":
+			r := rec
+			echo = &r
+		}
+	}
+	if len(keys) != 2 {
+		t.Fatalf("keys = %+v, want 2", keys)
+	}
+	if echo == nil || echo.Trace != "ab.1" || echo.Key != 2 || echo.T < keys[1].T {
+		t.Fatalf("echo = %+v, key2 = %+v; want key 2 with echo.T >= key2.T", echo, keys[1])
+	}
+}
+
+// Detaching right after receiving output must not close the debug trace file
+// while output() is still about to record its read event.
+func TestCloseTraceWaitsForInFlightRead(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeProc(t, map[string]string{"self/cgroup": "0::/system.slice/other.service\n"})
+	h := &Holder{id: "trdrain1", log: slog.New(slog.DiscardHandler)}
+	if err := paths.EnsurePrivateDir(paths.SessionDir(h.id)); err != nil {
+		t.Fatal(err)
+	}
+	c := &hclient{}
+	h.traceAttach(c, "ab.1", []string{diag.CatAttach})
+
+	ltKey := h.lockTimed()
+	h.mu.Unlock()
+	ltKey.key(c, 2)
+
+	// Hold an in-flight read lockTimes across h.traceOff(c), as happens when
+	// output() enqueues TOutput to c.out and the client sends TDetach before
+	// output() calls lt.read().
+	ltRead := h.lockTimed()
+	h.mu.Unlock()
+
+	closed := make(chan struct{})
+	go func() {
+		h.traceOff(c)
+		close(closed)
+	}()
+
+	// Wait until closeTrace has marked the trace stopped and is waiting on
+	// active.Lock() for ltRead.
+	hostWaitFor(t, 5*time.Second, func() bool {
+		return h.dbg.tr.Load() == nil
+	})
+	select {
+	case <-closed:
+		t.Fatal("traceOff closed the trace while an in-flight read had not recorded yet")
+	default:
+	}
+
+	ltRead.read(6, 0)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("traceOff did not finish after ltRead.read released the trace")
+	}
+
+	var echo *diag.Record
+	for _, rec := range readTrace(t, paths.DebugTrace(h.id)) {
+		if rec.Ev == "read" && rec.Key == 1 {
+			r := rec
+			echo = &r
+		}
+	}
+	if echo == nil || echo.Trace != "ab.1" || echo.N != 6 {
+		t.Fatalf("in-flight read record missing after detach: echo = %+v", echo)
 	}
 }

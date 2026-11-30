@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -375,9 +376,28 @@ func TestFakeEnvdKillKeepsBufferedOutput(t *testing.T) {
 }
 
 type pipeListener struct {
-	accept chan net.Conn
-	closed chan struct{}
-	once   sync.Once
+	accept  chan net.Conn
+	closed  chan struct{}
+	once    sync.Once
+	hold    *atomic.Bool
+	release <-chan struct{}
+	blocked *atomic.Int32
+}
+
+type holdWriteConn struct {
+	net.Conn
+	hold    *atomic.Bool
+	release <-chan struct{}
+	blocked *atomic.Int32
+}
+
+func (c *holdWriteConn) Write(p []byte) (int, error) {
+	if c.hold.Load() {
+		c.blocked.Add(1)
+		<-c.release
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(p)
 }
 
 func newPipeListener() *pipeListener {
@@ -404,8 +424,12 @@ func (l *pipeListener) Addr() net.Addr {
 
 func (l *pipeListener) dial() (net.Conn, error) {
 	c1, c2 := net.Pipe()
+	serverConn := c2
+	if l.hold != nil {
+		serverConn = &holdWriteConn{Conn: c2, hold: l.hold, release: l.release, blocked: l.blocked}
+	}
 	select {
-	case l.accept <- c2:
+	case l.accept <- serverConn:
 		return c1, nil
 	case <-l.closed:
 		_ = c1.Close()
@@ -418,7 +442,16 @@ func (l *pipeListener) dial() (net.Conn, error) {
 // connection close. The shutdown starts its deadline before closing
 // connections, fails within its budget, and names the blocked connection close.
 func TestFakeEnvdShutdownBoundsBlockedTLSClose(t *testing.T) {
+	var holdWrites atomic.Bool
+	var blockedWrites atomic.Int32
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+
 	ln := newPipeListener()
+	ln.hold = &holdWrites
+	ln.release = release
+	ln.blocked = &blockedWrites
 	f := &fakeEnvd{
 		t:     t,
 		wait:  60 * time.Millisecond,
@@ -431,10 +464,17 @@ func TestFakeEnvdShutdownBoundsBlockedTLSClose(t *testing.T) {
 	_ = f.srv.Listener.Close()
 	f.srv.Listener = ln
 	f.srv.Config.BaseContext = func(net.Listener) context.Context { return f.ctx }
+	var idleConns atomic.Int32
+	f.srv.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateIdle {
+			idleConns.Add(1)
+		}
+	}
 	f.srv.StartTLS()
 
 	var peers []net.Conn
 	t.Cleanup(func() {
+		unblock()
 		_ = ln.Close()
 		for _, c := range peers {
 			_ = c.Close()
@@ -471,10 +511,23 @@ func TestFakeEnvdShutdownBoundsBlockedTLSClose(t *testing.T) {
 		_ = resp.Body.Close()
 	}
 
+	// Wait until both server handlers finish writing their responses and reach
+	// StateIdle (so crypto/tls activeCall == 0 and Close sends close_notify
+	// instead of taking the concurrent-write fast path), then hold writes until
+	// the test releases them.
+	waitFor(t, "both TLS peers to become idle", func() bool {
+		return idleConns.Load() >= 2
+	})
+	holdWrites.Store(true)
+
 	err := shutdownWithin(t, f, 2*time.Second)
 	if err == nil || !strings.Contains(err.Error(), "did not shut down in 60ms") || !strings.Contains(err.Error(), "closing the listener and client connections") {
 		t.Fatalf("shutdown = %v, want timeout naming connection close", err)
 	}
+	waitFor(t, "the blocked TLS close_notify write", func() bool {
+		return blockedWrites.Load() > 0
+	})
+	unblock()
 	for _, c := range peers {
 		_ = c.Close()
 	}

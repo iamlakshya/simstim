@@ -16,7 +16,7 @@ const ms1 = 1_000_000 // one millisecond in ns
 // One key on each side, with a host clock 50 ms ahead of the client's.
 // Client: read at 0, sent at 1 ms, the echo arrives at 31 ms and is written
 // at 32 ms. Host (+50 ms): the bridge reads the key at 61, the holder at 62,
-// gets the lock at 64, ends the PTY write at 65, and reads the echo at 70.
+// gets the lock at 64, starts the PTY write at 65, and reads the echo at 70.
 func sample() (client, host []diag.Record) {
 	const off = 50 * ms1
 	client = []diag.Record{
@@ -50,8 +50,8 @@ func TestReport(t *testing.T) {
 		"total: stdin read to echo written":                     "32.00",
 		"host: bridge read to holder read":                      "1.00",
 		"host: wait for the lock in input()":                    "2.00",
-		"host: holder read to PTY write end":                    "3.00",
-		"host: PTY write end to next PTY read":                  "5.00",
+		"host: holder read to PTY write":                        "3.00",
+		"host: PTY write to next PTY read":                      "5.00",
 		"network: round trip of a key, without the host":        "21.00",
 		"network: key sent to bridge read (clock offset)":       "10.00",
 		"network: next PTY read to echo arrived (clock offset)": "11.00",

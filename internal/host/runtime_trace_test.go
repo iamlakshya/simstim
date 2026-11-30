@@ -16,7 +16,7 @@ import (
 )
 
 // A traced attach makes the holder write the session's debug trace: when the
-// bridge and the holder read each key, the wait for the lock, the end of
+// bridge and the holder read each key, the wait for the lock, the start of
 // the PTY write and the next PTY read. The trace stops at the detach.
 func TestTracedAttachWritesTheHostTrace(t *testing.T) {
 	h := hosttest.New(t)

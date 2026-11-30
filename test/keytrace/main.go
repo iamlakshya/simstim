@@ -167,7 +167,7 @@ func (t *trace) echoOf(k diag.Record) (diag.Record, bool) {
 func (t *trace) steps() []step {
 	s := newSteps("client: stdin read to key sent", "client: key sent to its echo arrived", "client: echo arrived to written",
 		"total: stdin read to echo written", "host: bridge read to holder read", "host: wait for the lock in input()",
-		"host: holder read to PTY write end", "host: PTY write end to next PTY read", "network: round trip of a key, without the host",
+		"host: holder read to PTY write", "host: PTY write to next PTY read", "network: round trip of a key, without the host",
 		"network: key sent to bridge read (clock offset)", "network: next PTY read to echo arrived (clock offset)")
 	for _, k := range t.keys {
 		read, hasRead := t.reads[t.readOf[ref{k.Trace, k.Key}]]

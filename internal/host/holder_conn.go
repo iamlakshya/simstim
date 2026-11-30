@@ -213,6 +213,7 @@ func (h *Holder) input(c *hclient, p []byte) {
 	lt := h.lockTimed()
 	if h.exited || !c.attached {
 		h.mu.Unlock()
+		lt.discard()
 		return
 	}
 	h.leader = c
@@ -224,10 +225,13 @@ func (h *Holder) input(c *hclient, p []byte) {
 	d := h.al.d
 	h.mu.Unlock()
 	noteTyping(d, p)
+	// Record the key and arm pending before writing to the PTY: the agent can
+	// read p and emit its echo before h.ptmx.Write returns, so recording after
+	// Write lets readLoop pair that echo with an earlier key or drop it.
+	lt.key(c, len(p))
 	if _, err := h.ptmx.Write(p); err != nil {
 		h.log.Warn("pty write failed", "err", err)
 	}
-	lt.key(c, len(p))
 }
 
 func (h *Holder) resize(c *hclient, rz proto.Resize, force bool) {
@@ -300,9 +304,7 @@ func (h *Holder) noteClamp(asked, set proto.Resize) {
 }
 
 func (h *Holder) drop(c *hclient) {
-	h.traceOff(c)
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	delete(h.clients, c)
 	c.attached = false
 	if h.leader == c {
@@ -311,6 +313,8 @@ func (h *Holder) drop(c *hclient) {
 	if h.vt != nil && !h.anyAttached() {
 		h.vt.AnswerQueries(true)
 	}
+	h.mu.Unlock()
+	h.traceOff(c)
 }
 
 // anyAttached reports whether a client is attached. The caller holds h.mu.

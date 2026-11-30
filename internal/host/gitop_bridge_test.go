@@ -293,8 +293,13 @@ func TestEndBridgeRemovesAStoppedAdd(t *testing.T) {
 func TestTheIdleExitStopsGit(t *testing.T) {
 	skipOnGit254(t)
 	t.Cleanup(startGitOpsAgain)
-	exited := make(chan struct{}, 1)
-	exitProcess = func(int) { exited <- struct{}{} }
+	exited := make(chan int, 1)
+	exitProcess = func(int) {
+		liveGitOpsMu.Lock()
+		left := len(liveGitOps)
+		liveGitOpsMu.Unlock()
+		exited <- left
+	}
 	t.Cleanup(func() { exitProcess = os.Exit })
 	repo, pids := slowFilterRepo(t, "clean", "")
 	later := time.Now().Add(10 * time.Second)
@@ -310,18 +315,22 @@ func TestTheIdleExitStopsGit(t *testing.T) {
 	r, w := io.Pipe()
 	t.Cleanup(func() { _ = w.Close() })
 	_ = BridgeInput(r, []string{"--idle-exit", "1"})
+	var opsAtExit int
 	select {
-	case <-exited:
+	case opsAtExit = <-exited:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the idle bridge did not exit")
+	}
+	if opsAtExit != 0 {
+		t.Fatalf("the idle bridge exited with %d live git operation(s)", opsAtExit)
 	}
 	select {
 	case err := <-done:
 		if err == nil || !strings.Contains(err.Error(), "because its connection ended") {
 			t.Errorf("gitOp = %v", err)
 		}
-	default:
-		t.Fatal("the idle bridge exited while its git operation still ran")
+	case <-time.After(10 * time.Second):
+		t.Fatal("gitOp did not return after the idle bridge exited")
 	}
 	filterGone(t, logLines(pids))
 }
