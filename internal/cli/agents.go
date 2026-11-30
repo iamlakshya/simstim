@@ -42,12 +42,16 @@ func agentsLsCmd() *cobra.Command {
 			if asJSON {
 				return printJSONCmd(cmd, mapAgentsList(agents.Table))
 			}
+			titleWidth := 16
+			for _, a := range agents.Table {
+				titleWidth = max(titleWidth, len(a.Title))
+			}
 			for _, a := range agents.Table {
 				install := "—"
 				if a.Setup != nil && a.Setup.Install != "" {
 					install = a.Setup.Install
 				}
-				outPrintf(cmd, "%-12s %-16s %-12s %s\n", a.Kind, a.Title, a.Support, install)
+				outPrintf(cmd, "%-12s %-*s %-12s %s\n", a.Kind, titleWidth, a.Title, a.Support, install)
 			}
 			return nil
 		},
