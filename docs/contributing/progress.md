@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 91 |
-| To do | 8 |
+| Done | 92 |
+| To do | 7 |
 | **All** | **99** |
 
 ## Current focus
@@ -125,7 +125,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P5.5 | 5 | Later | To do | Save an image |
 | P6.1 | 6 | Later | Done | The gvisor wall |
 | P6.2 | 6 | Later | Done | The Firecracker driver |
-| P6.4 | 6 | Later | To do | Nitro Sandboxes on EC2 |
+| P6.4 | 6 | Later | Done | Nitro Sandboxes on EC2 |
 | P6.3 | 6 | Later | Done | Unwalled sessions on the supervisor's path |
 | P7.1 | 7 | Later | Done | Registry gates in the egress process |
 | P7.2 | 7 | Later | To do | Decoys |
