@@ -201,6 +201,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			TLSConfig: opts.GatewayTLS,
 		})
 		if err != nil {
+			s.Close()
 			return nil, err
 		}
 		s.Gateway = gw
@@ -237,7 +238,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 }
 
 // Close wipes any in-memory bound credentials and per-session CA keys held by
-// the server.
+// the server and releases idle upstream transport connections.
 func (s *Server) Close() {
 	if s == nil {
 		return
@@ -249,6 +250,12 @@ func (s *Server) Close() {
 		s.Registry.Close()
 	}
 	s.swapClassifier(nil)
+	if s.proxy != nil && s.proxy.Tr != nil {
+		s.proxy.Tr.CloseIdleConnections()
+	}
+	if s.Gateway != nil {
+		s.Gateway.Close()
+	}
 	if s.judgeKeys != nil {
 		s.judgeKeys.Close()
 	}
@@ -384,60 +391,28 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 			})
 			return
 		}
-		upstream, dialedAddr, err := s.Dialer.DialChecked(ctx, addrs, port)
-		if err != nil {
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
-				Status: http.StatusBadGateway, Rule: dec.Rule, Decision: "error", Why: err.Error(),
-			})
-			return
-		}
-		defer func() { _ = upstream.Close() }()
-		if _, exceeded, used, limit := s.UploadBudget.Consume(host, int64(len(replay))); exceeded {
-			s.auditUploadBudget(host, port, string(ModeSplice), http.MethodConnect, "", 0, 0, used, limit)
-			return
-		}
-		flowCtx, flowCancel := context.WithCancel(ctx)
-		defer flowCancel()
-		unregister, allowed := s.registerFlow(&activeFlow{
-			kind:        flowSplice,
-			host:        host,
-			port:        port,
-			addrs:       []netip.Addr{dialedAddr},
-			oneShot:     isOneShotDecision(dec),
-			decidedSnap: dec.snap,
-			cancel:      flowCancel,
-			closers:     []io.Closer{clientConn, upstream},
-		})
-		if !allowed {
-			return
-		}
-		defer unregister()
-		if _, err := upstream.Write(replay); err != nil {
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
-				Status: http.StatusBadGateway, Rule: dec.Rule, Decision: "error", Why: err.Error(),
-			})
-			return
-		}
-		up, down, budgetHit := spliceConnsWithBudget(flowCtx, clientConn, upstream, host, s.UploadBudget)
-		totalUp := int64(len(replay)) + up
-		if budgetHit {
-			_, used, limit, _ := s.UploadBudget.Remaining(host)
-			s.auditUploadBudget(host, port, string(ModeSplice), http.MethodConnect, "", totalUp, down, used, limit)
-			return
-		}
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
-			Status: http.StatusOK, Up: totalUp, Down: down,
-			Rule: dec.Rule, Decision: auditDecision(dec),
-		})
+		s.spliceConnectTunnel(ctx, clientConn, addrs, host, port, dec, replay, false)
 		return
 	}
 
+	s.spliceConnectTunnel(ctx, clientConn, addrs, host, port, dec, nil, true)
+}
+
+func (s *Server) spliceConnectTunnel(
+	ctx context.Context,
+	clientConn net.Conn,
+	addrs []netip.Addr,
+	host string,
+	port int,
+	dec Decision,
+	replay []byte,
+	send200AfterRegister bool,
+) {
 	upstream, dialedAddr, err := s.Dialer.DialChecked(ctx, addrs, port)
 	if err != nil {
-		_, _ = io.WriteString(clientConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"+err.Error()+"\n")
+		if send200AfterRegister {
+			_, _ = io.WriteString(clientConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"+err.Error()+"\n")
+		}
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
 			Status: http.StatusBadGateway, Rule: dec.Rule, Decision: "error", Why: err.Error(),
@@ -445,6 +420,12 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 		return
 	}
 	defer func() { _ = upstream.Close() }()
+	if len(replay) > 0 {
+		if _, exceeded, used, limit := s.UploadBudget.Consume(host, int64(len(replay))); exceeded {
+			s.auditUploadBudget(host, port, string(ModeSplice), http.MethodConnect, "", 0, 0, used, limit)
+			return
+		}
+	}
 	flowCtx, flowCancel := context.WithCancel(ctx)
 	defer flowCancel()
 	unregister, allowed := s.registerFlow(&activeFlow{
@@ -461,18 +442,30 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 		return
 	}
 	defer unregister()
-	if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
-		return
+	if send200AfterRegister {
+		if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+			return
+		}
+	}
+	if len(replay) > 0 {
+		if _, err := upstream.Write(replay); err != nil {
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
+				Status: http.StatusBadGateway, Rule: dec.Rule, Decision: "error", Why: err.Error(),
+			})
+			return
+		}
 	}
 	up, down, budgetHit := spliceConnsWithBudget(flowCtx, clientConn, upstream, host, s.UploadBudget)
+	totalUp := int64(len(replay)) + up
 	if budgetHit {
 		_, used, limit, _ := s.UploadBudget.Remaining(host)
-		s.auditUploadBudget(host, port, string(ModeSplice), http.MethodConnect, "", up, down, used, limit)
+		s.auditUploadBudget(host, port, string(ModeSplice), http.MethodConnect, "", totalUp, down, used, limit)
 		return
 	}
 	s.emitAudit(AuditEvent{
 		Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
-		Status: http.StatusOK, Up: up, Down: down,
+		Status: http.StatusOK, Up: totalUp, Down: down,
 		Rule: dec.Rule, Decision: auditDecision(dec),
 	})
 }

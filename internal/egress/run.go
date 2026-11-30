@@ -13,18 +13,23 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/egress/classify"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-// EgressOpener defines the stream directions on the socket pair between the
+const defaultInitTimeout = 30 * time.Second
+
+// EgressOpener returns the stream directions on the socket pair between the
 // supervisor and the egress process: the supervisor opens ctl, egress and dns
 // streams, and the egress process accepts them without listening on any port.
-var EgressOpener = map[link.Kind]link.Side{
-	link.KindCtl:    link.Supervisor,
-	link.KindEgress: link.Supervisor,
-	link.KindDNS:    link.Supervisor,
+func EgressOpener() map[link.Kind]link.Side {
+	return map[link.Kind]link.Side{
+		link.KindCtl:    link.Supervisor,
+		link.KindEgress: link.Supervisor,
+		link.KindDNS:    link.Supervisor,
+	}
 }
 
 // StreamHeader is the JSON header carried on each KindEgress link stream.
@@ -122,7 +127,7 @@ func Run(id string) error {
 // the supervisor). Optional baseOpts can inject a test Resolver, Dialer or
 // AddressPolicy; nil uses production defaults.
 func RunOnConn(ctx context.Context, id string, conn net.Conn, baseOpts *ServerOptions) error {
-	sess := link.New(conn, link.Guest, link.Options{Opener: EgressOpener})
+	sess := link.New(conn, link.Guest, link.Options{Opener: EgressOpener()})
 	defer func() { _ = sess.Close() }()
 
 	ctl, err := sess.Accept(ctx)
@@ -137,11 +142,26 @@ func RunOnConn(ctx context.Context, id string, conn net.Conn, baseOpts *ServerOp
 	ctlReader := bufio.NewReader(ctl)
 	ctlWriter := proto.NewWriter(ctl)
 
+	stopInitCancel := context.AfterFunc(ctx, func() {
+		_ = ctl.Close()
+		_ = sess.Close()
+	})
+	_ = ctl.SetDeadline(time.Now().Add(defaultInitTimeout))
 	srv, err := handleInit(ctlReader, ctlWriter, id, baseOpts)
+	initCanceled := !stopInitCancel()
 	if err != nil {
 		_ = ctl.Close()
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		return err
 	}
+	if initCanceled {
+		srv.Close()
+		_ = ctl.Close()
+		return ctx.Err()
+	}
+	_ = ctl.SetDeadline(time.Time{})
 	defer srv.Close()
 
 	return serveLink(ctx, sess, ctl, ctlReader, ctlWriter, srv, id)
@@ -219,11 +239,14 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 		feedRaw = args.FeedData
 	}
 	var rgOpts *RegistryGateOptions
+	var feedFallbackErr error
 	if len(feedRaw) > 0 {
 		// Unreadable or corrupt host feed bytes fall back cleanly to the
 		// built-in feed compiled into the binary rather than blocking startup.
 		if feedIdx, ferr := LoadFeedIndex(feedRaw); ferr == nil {
 			rgOpts = &RegistryGateOptions{Feed: feedIdx}
+		} else {
+			feedFallbackErr = ferr
 		}
 	}
 
@@ -268,6 +291,14 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 		srv.Close()
 		return nil, fmt.Errorf("egress: write init response: %w", err)
 	}
+	if feedFallbackErr != nil {
+		srv.emitAudit(AuditEvent{
+			Kind:     "registry",
+			Rule:     "feed_fallback",
+			Decision: "warn",
+			Why:      fmt.Sprintf("egress: host malicious-package feed could not be loaded (%v); using embedded feed. Try: run %s host upgrade <host> --feed", feedFallbackErr, brand.Name),
+		})
+	}
 	return srv, nil
 }
 
@@ -275,9 +306,16 @@ func serveLink(ctx context.Context, sess *link.Session, ctl *link.Stream, ctlRea
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	var handlers interceptHandlerGate
 	lis := newStreamListener("egress-" + id)
 	httpSrv := &http.Server{
-		Handler:           srv,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !handlers.enter() {
+				return
+			}
+			defer handlers.leave()
+			srv.ServeHTTP(w, r)
+		}),
 		ReadHeaderTimeout: 15 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return serveCtx },
 	}
@@ -331,10 +369,14 @@ func serveLink(ctx context.Context, sess *link.Session, ctl *link.Stream, ctlRea
 	cancel()
 	_ = lis.Close()
 	_ = httpSrv.Close()
+	if srv.flows != nil {
+		srv.flows.closeAll()
+	}
 	_ = ctl.Close()
 	sessErr := sess.Err()
 	_ = sess.Close()
 	wg.Wait()
+	handlers.closeAndWait()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -385,112 +427,4 @@ func serveCtlLoop(r *bufio.Reader, w *proto.Writer, srv *Server, id string) {
 
 func handleCtlRequest(req proto.Request, srv *Server, id string) proto.Response {
 	return dispatchCtlRequest(req, srv, id)
-}
-
-func buildInitConfig(args StartArgs, id string) (Config, error) {
-	cfg := Config{Session: args.Session, SessionID: args.SessionID, Agent: args.Agent}
-	if args.PolicyTOML != "" {
-		parsed, err := ParsePolicy([]byte(args.PolicyTOML))
-		if err != nil {
-			return Config{}, err
-		}
-		cfg = parsed
-		if cfg.Session == "" {
-			cfg.Session = args.Session
-		}
-		if cfg.SessionID == "" {
-			cfg.SessionID = args.SessionID
-		}
-		if cfg.Agent == "" {
-			cfg.Agent = args.Agent
-		}
-	}
-	if cfg.Session == "" {
-		cfg.Session = id
-	}
-	if cfg.SessionID == "" {
-		cfg.SessionID = id
-	}
-	return cfg, nil
-}
-
-func applyBaseServerOpts(opts, base *ServerOptions, eng *Engine, redactor *Redactor, bound []BoundCredential, rgOpts *RegistryGateOptions) {
-	if base == nil {
-		return
-	}
-	opts.Addrs = base.Addrs
-	opts.Dialer = base.Dialer
-	opts.UploadBudget = base.UploadBudget
-	opts.CA = base.CA
-	opts.UpstreamTLS = base.UpstreamTLS
-	opts.SNITimeout = base.SNITimeout
-	opts.NonproxyHandler = base.NonproxyHandler
-	opts.GatewayTLS = base.GatewayTLS
-	opts.HoldClock = base.HoldClock
-	opts.Holds = base.Holds
-	if base.RegistryGate != nil {
-		opts.RegistryGate = base.RegistryGate
-	}
-	if base.RegistryGateOpts != nil {
-		merged := *base.RegistryGateOpts
-		if rgOpts != nil && merged.Feed == nil {
-			merged.Feed = rgOpts.Feed
-		}
-		opts.RegistryGateOpts = &merged
-	}
-	opts.Classifier = base.Classifier
-	opts.Judge = base.Judge
-	opts.JudgeTLS = base.JudgeTLS
-	opts.TransparentJudgeWait = base.TransparentJudgeWait
-	if opts.ClassifierSession.Agent == "" && opts.ClassifierSession.Task == "" && opts.ClassifierSession.Repo == "" && opts.ClassifierSession.Profile == "" {
-		opts.ClassifierSession = base.ClassifierSession
-	}
-	if base.HoldSink != nil {
-		prev := opts.HoldSink
-		ext := base.HoldSink
-		opts.HoldSink = func(ev HoldStateEvent) {
-			prev(ev)
-			ext(ev)
-		}
-	}
-	if base.Mint != nil {
-		opts.Mint = base.Mint
-		if len(bound) > 0 {
-			_ = armCredentials(nil, base.Mint, eng, bound)
-		}
-		redactor.Merge(base.Mint.RedactMap())
-	}
-	if base.Decoys != nil {
-		opts.Decoys = base.Decoys
-		redactor.Merge(base.Decoys.RedactMap())
-	}
-	if len(opts.GatewayRoutes) == 0 {
-		opts.GatewayRoutes = base.GatewayRoutes
-	}
-	if base.Dialer != nil && base.Dialer.Engine == nil {
-		base.Dialer.Engine = eng
-	}
-}
-
-func armCredentials(secrets *SecretStore, mint *MintRegistry, eng *Engine, creds []BoundCredential) error {
-	if secrets != nil {
-		if err := secrets.Arm(creds); err != nil {
-			return err
-		}
-	}
-	if mint == nil {
-		return nil
-	}
-	for _, c := range creds {
-		if len(c.Hosts) == 0 {
-			continue
-		}
-		if _, err := mint.RegisterBoundHostSentinel(c.Hosts, c.Name, c.Header, c.Format, string(c.Value), c.Sentinel); err != nil {
-			return err
-		}
-		if eng != nil {
-			eng.RegisterBoundHosts(c.Hosts)
-		}
-	}
-	return nil
 }

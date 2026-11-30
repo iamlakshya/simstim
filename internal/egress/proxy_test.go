@@ -26,6 +26,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -537,4 +538,276 @@ func BenchmarkSplicedSetupAndThroughput(b *testing.B) {
 			_ = resp.Body.Close()
 		}
 	})
+}
+
+func TestNewServerClosesResourcesOnGatewayErrorAndCloseClosesTransports(t *testing.T) {
+	t.Parallel()
+
+	// 1. NewGateway failure must clean up already-initialised server resources.
+	engErr, err := NewEngine(Config{Sandbox: SandboxConfig{Preset: PresetLocked}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := NewSecretStore()
+	if err := secrets.Arm([]BoundCredential{{
+		Name:   "ANTHROPIC_API_KEY",
+		Route:  "anthropic",
+		Header: "x-api-key",
+		Value:  api.Secret("sk-ant-leak-check"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewServer(ServerOptions{
+		Engine:  engErr,
+		Secrets: secrets,
+		GatewayRoutes: []GatewayRouteConfig{{
+			Route:    "bad",
+			Upstream: "://invalid-url",
+		}},
+	}); err == nil {
+		t.Fatal("NewServer succeeded with invalid GatewayRoutes, want error")
+	}
+	if _, stillArmed := secrets.lookupResolved("anthropic"); stillArmed {
+		t.Fatal("NewServer left Secrets armed after NewGateway failure")
+	}
+
+	// 2. Server.Close must close idle keep-alive sockets in both proxy.Tr and Gateway.
+	proxyClosed := make(chan struct{}, 4)
+	httpUpstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok-http")
+	}))
+	httpUpstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			select {
+			case proxyClosed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	httpUpstream.Start()
+	defer httpUpstream.Close()
+
+	gwClosed := make(chan struct{}, 4)
+	gwUpstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	gwUpstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			select {
+			case gwClosed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	gwUpstream.StartTLS()
+	defer gwUpstream.Close()
+
+	eng, err := NewEngine(Config{
+		Agent:   "claude",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Allow: []string{"plain.example:80"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gwSecrets := NewSecretStore()
+	if err := gwSecrets.Arm([]BoundCredential{{
+		Name:   "ANTHROPIC_API_KEY",
+		Route:  "anthropic",
+		Header: "x-api-key",
+		Value:  api.Secret("sk-ant-gw-close"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	fakePub := netip.AddrFrom4([4]byte{93, 184, 216, 34})
+	sd := &SafeDialer{
+		Addrs:  ap,
+		Engine: eng,
+		Resolver: runTestResolver{
+			"plain.example":     {fakePub},
+			"api.anthropic.com": {fakePub},
+		},
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if strings.HasSuffix(addr, ":80") {
+				return (&net.Dialer{}).DialContext(ctx, network, httpUpstream.Listener.Addr().String())
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, gwUpstream.Listener.Addr().String())
+		},
+	}
+	srv, err := NewServer(ServerOptions{
+		Engine:  eng,
+		Addrs:   ap,
+		Dialer:  sd,
+		Secrets: gwSecrets,
+		GatewayRoutes: []GatewayRouteConfig{{
+			Route:    "anthropic",
+			Upstream: "https://api.anthropic.com",
+		}},
+		GatewayTLS: &tls.Config{
+			RootCAs:    gwUpstream.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs,
+			ServerName: "example.com",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	// Issue one plain HTTP proxy request and one gateway request to populate both idle pools.
+	rec1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodGet, "http://plain.example/hello", nil)
+	srv.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("plain proxy status = %d, want 200 (body=%s)", rec1.Code, rec1.Body.String())
+	}
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, GatewayPathPrefix+"anthropic/v1/messages", strings.NewReader(`{"model":"claude"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	srv.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("gateway status = %d, want 200 (body=%s)", rec2.Code, rec2.Body.String())
+	}
+
+	srv.Close()
+
+	select {
+	case <-proxyClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Server.Close did not close idle connection on proxy.Tr")
+	}
+	select {
+	case <-gwClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Server.Close did not close idle connection on Gateway transport")
+	}
+}
+
+type hookResolver struct {
+	fn func(host string) ([]netip.Addr, error)
+}
+
+func (r hookResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	return r.fn(host)
+}
+
+func TestProxyHTTPDirectRefusalPolicyUpdateAndMint502Audit(t *testing.T) {
+	t.Parallel()
+
+	// 1. Direct non-proxy fallback carries a Try: hint.
+	eng1, err := NewEngine(Config{Sandbox: SandboxConfig{Preset: PresetLocked}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv1, err := NewServer(ServerOptions{Engine: eng1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv1.Close()
+	directProxy := srv1.buildProxy(nil, nil)
+	recDirect := httptest.NewRecorder()
+	directProxy.ServeHTTP(recDirect, httptest.NewRequest(http.MethodGet, "/direct", nil))
+	if recDirect.Code != http.StatusForbidden || !strings.Contains(recDirect.Body.String(), "Try:") {
+		t.Fatalf("direct non-proxy = %d %q, want 403 with Try: hint", recDirect.Code, recDirect.Body.String())
+	}
+
+	// 2. Policy-update refusal during registerFlow returns a Try: hint and emits an audit event.
+	rec := &auditRecorder{}
+	eng2, err := NewEngine(Config{
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Allow: []string{"race.example:80"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakePub := netip.AddrFrom4([4]byte{93, 184, 216, 34})
+	sd2 := &SafeDialer{
+		Addrs:  ap,
+		Engine: eng2,
+		Resolver: hookResolver{fn: func(host string) ([]netip.Addr, error) {
+			if host == "race.example" {
+				// Simulate concurrent policy deny between DecideHTTPForFlow and registerFlow.
+				_ = eng2.Deny("race.example")
+			}
+			return []netip.Addr{fakePub}, nil
+		}},
+	}
+	srv2, err := NewServer(ServerOptions{Engine: eng2, Addrs: ap, Dialer: sd2, Audit: rec.add})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv2.Close()
+
+	recUpdate := httptest.NewRecorder()
+	srv2.ServeHTTP(recUpdate, httptest.NewRequest(http.MethodGet, "http://race.example/item", nil))
+	if recUpdate.Code != http.StatusForbidden || !strings.Contains(recUpdate.Body.String(), "Try:") {
+		t.Fatalf("policy-update refusal = %d %q, want 403 with Try: hint", recUpdate.Code, recUpdate.Body.String())
+	}
+	if len(rec.snapshot()) == 0 {
+		t.Fatal("policy-update refusal omitted AuditEvent")
+	}
+
+	// 3. Mint response scan 502 error emits an error AuditEvent.
+	badGzipSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "not-valid-gzip-bytes")
+	}))
+	defer badGzipSrv.Close()
+
+	recMint := &auditRecorder{}
+	eng3, err := NewEngine(Config{
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Allow: []string{"bound.example:80"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mint, err := NewMintRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mint.MarkBoundHost("bound.example")
+	sd3 := &SafeDialer{
+		Addrs:    ap,
+		Engine:   eng3,
+		Resolver: runTestResolver{"bound.example": {fakePub}},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, badGzipSrv.Listener.Addr().String())
+		},
+	}
+	srv3, err := NewServer(ServerOptions{
+		Engine: eng3,
+		Addrs:  ap,
+		Dialer: sd3,
+		Mint:   mint,
+		Audit:  recMint.add,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv3.Close()
+
+	rec502 := httptest.NewRecorder()
+	srv3.ServeHTTP(rec502, httptest.NewRequest(http.MethodGet, "http://bound.example/secret", nil))
+	if rec502.Code != http.StatusBadGateway {
+		t.Fatalf("bad-gzip mint scan status = %d, want 502 (body=%s)", rec502.Code, rec502.Body.String())
+	}
+	found502 := false
+	for _, ev := range recMint.snapshot() {
+		if ev.Host == "bound.example" && ev.Status == http.StatusBadGateway && ev.Decision == "error" {
+			found502 = true
+			break
+		}
+	}
+	if !found502 {
+		t.Fatalf("mint scan 502 omitted error AuditEvent; got %+v", recMint.snapshot())
+	}
 }

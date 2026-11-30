@@ -141,3 +141,10 @@ func (g *Gateway) splitRoute(r *http.Request) (route *gatewayRoute, rawRest, esc
 	}
 	return route, rawRest, escapedRest, true
 }
+
+// Close closes idle upstream connections held by the gateway's HTTP transport.
+func (g *Gateway) Close() {
+	if g != nil && g.oauthClient != nil {
+		g.oauthClient.CloseIdleConnections()
+	}
+}

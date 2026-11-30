@@ -307,3 +307,111 @@ func handleCtlReload(req proto.Request, srv *Server) proto.Response {
 	res, _ := json.Marshal(srv.Holds.Snapshot())
 	return proto.Response{ID: req.ID, OK: true, Result: res}
 }
+
+func buildInitConfig(args StartArgs, id string) (Config, error) {
+	cfg := Config{Session: args.Session, SessionID: args.SessionID, Agent: args.Agent}
+	if args.PolicyTOML != "" {
+		parsed, err := ParsePolicy([]byte(args.PolicyTOML))
+		if err != nil {
+			return Config{}, err
+		}
+		cfg = parsed
+		if cfg.Session == "" {
+			cfg.Session = args.Session
+		}
+		if cfg.SessionID == "" {
+			cfg.SessionID = args.SessionID
+		}
+		if cfg.Agent == "" {
+			cfg.Agent = args.Agent
+		}
+	}
+	if cfg.Session == "" {
+		cfg.Session = id
+	}
+	if cfg.SessionID == "" {
+		cfg.SessionID = id
+	}
+	return cfg, nil
+}
+
+func applyBaseServerOpts(opts, base *ServerOptions, eng *Engine, redactor *Redactor, bound []BoundCredential, rgOpts *RegistryGateOptions) {
+	if base == nil {
+		return
+	}
+	opts.Addrs = base.Addrs
+	opts.Dialer = base.Dialer
+	opts.UploadBudget = base.UploadBudget
+	opts.CA = base.CA
+	opts.UpstreamTLS = base.UpstreamTLS
+	opts.SNITimeout = base.SNITimeout
+	opts.NonproxyHandler = base.NonproxyHandler
+	opts.GatewayTLS = base.GatewayTLS
+	opts.HoldClock = base.HoldClock
+	opts.Holds = base.Holds
+	if base.RegistryGate != nil {
+		opts.RegistryGate = base.RegistryGate
+	}
+	if base.RegistryGateOpts != nil {
+		merged := *base.RegistryGateOpts
+		if rgOpts != nil && merged.Feed == nil {
+			merged.Feed = rgOpts.Feed
+		}
+		opts.RegistryGateOpts = &merged
+	}
+	opts.Classifier = base.Classifier
+	opts.Judge = base.Judge
+	opts.JudgeTLS = base.JudgeTLS
+	opts.TransparentJudgeWait = base.TransparentJudgeWait
+	if opts.ClassifierSession.Agent == "" && opts.ClassifierSession.Task == "" && opts.ClassifierSession.Repo == "" && opts.ClassifierSession.Profile == "" {
+		opts.ClassifierSession = base.ClassifierSession
+	}
+	if base.HoldSink != nil {
+		prev := opts.HoldSink
+		ext := base.HoldSink
+		opts.HoldSink = func(ev HoldStateEvent) {
+			prev(ev)
+			ext(ev)
+		}
+	}
+	if base.Mint != nil {
+		opts.Mint = base.Mint
+		if len(bound) > 0 {
+			_ = armCredentials(nil, base.Mint, eng, bound)
+		}
+		redactor.Merge(base.Mint.RedactMap())
+	}
+	if base.Decoys != nil {
+		opts.Decoys = base.Decoys
+		redactor.Merge(base.Decoys.RedactMap())
+	}
+	if len(opts.GatewayRoutes) == 0 {
+		opts.GatewayRoutes = base.GatewayRoutes
+	}
+	if base.Dialer != nil && base.Dialer.Engine == nil {
+		base.Dialer.Engine = eng
+	}
+}
+
+func armCredentials(secrets *SecretStore, mint *MintRegistry, eng *Engine, creds []BoundCredential) error {
+	if secrets != nil {
+		if err := secrets.Arm(creds); err != nil {
+			return err
+		}
+	}
+	if mint == nil {
+		return nil
+	}
+	for _, c := range creds {
+		if len(c.Hosts) == 0 {
+			continue
+		}
+		if _, err := mint.RegisterBoundHostSentinel(c.Hosts, c.Name, c.Header, c.Format, string(c.Value), c.Sentinel); err != nil {
+			return err
+		}
+		if eng != nil {
+			eng.RegisterBoundHosts(c.Hosts)
+		}
+	}
+	return nil
+}

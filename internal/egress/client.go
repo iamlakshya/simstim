@@ -38,7 +38,7 @@ type Client struct {
 // opens the ctl stream, runs the init handshake, and starts dispatching audit
 // events to auditSink.
 func NewClient(ctx context.Context, conn net.Conn, args StartArgs, auditSink AuditSink) (*Client, error) {
-	sess := link.New(conn, link.Supervisor, link.Options{Opener: EgressOpener})
+	sess := link.New(conn, link.Supervisor, link.Options{Opener: EgressOpener()})
 	ctl, err := sess.Open(ctx, link.KindCtl, nil)
 	if err != nil {
 		_ = sess.Close()

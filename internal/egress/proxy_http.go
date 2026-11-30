@@ -42,7 +42,7 @@ func (s *Server) buildProxy(nonproxy http.Handler, upstreamTLS *tls.Config) *gop
 		p.NonproxyHandler = nonproxy
 	} else {
 		p.NonproxyHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "egress proxy: direct non-proxy requests are not allowed", http.StatusForbidden)
+			http.Error(w, "egress proxy: direct non-proxy requests are not allowed. Try: send proxy requests with a full http:// URL or CONNECT, or use "+GatewayPathPrefix+"<route>", http.StatusForbidden)
 		})
 	}
 	p.OnRequest().HandleConnectFunc(s.handleConnect)
@@ -173,7 +173,7 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 	unreg, ok := s.registerFlow(reqFlow)
 	if !ok {
 		flowCancel()
-		return r, textResponse(r, http.StatusForbidden, "denied by policy update\n")
+		return r, s.policyUpdateDenyResponse(r, normHost, port, canon, redactedPath)
 	}
 	r = r.WithContext(withCheckedAddrs(flowCtx, addrs))
 	ctx.UserData = httpAuditMeta{
@@ -417,6 +417,11 @@ func (s *Server) scanMintHTTPResponse(meta httpAuditMeta, resp *http.Response, c
 	}
 	data, derr := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
 	if derr != nil {
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
+			Method: meta.method, Path: meta.path, Status: http.StatusBadGateway,
+			Rule: meta.rule, Secret: meta.secretName, Decision: "error", Why: derr.Error(),
+		})
 		return 0, textResponse(ctx.Req, http.StatusBadGateway, derr.Error()+"\n")
 	}
 	scanned, _, minted := s.Mint.ScanAndMintResponse(meta.host, data)
@@ -434,4 +439,33 @@ func (s *Server) scanMintHTTPResponse(meta httpAuditMeta, resp *http.Response, c
 		Rule: "secret_minted", Secret: meta.secretName, Decision: string(ActionAllow), Minted: len(minted),
 	})
 	return len(minted), nil
+}
+
+func (s *Server) policyUpdateDenyResponse(r *http.Request, host string, port int, canon CanonRequest, redactedPath string) *http.Response {
+	curDec := s.Engine.DecideHTTP(Request{
+		Host: host, Port: port, Method: canon.Method, Path: canon.Path, Header: r.Header,
+	})
+	rule, why := "policy_update", "denied by policy update"
+	body := s.denyBody(host, port, curDec)
+	if curDec.Action != ActionAllow {
+		if curDec.Rule != "" {
+			rule = curDec.Rule
+		}
+		if curDec.Why != "" {
+			why = curDec.Why
+		}
+	} else if !s.Engine.NeedsServiceBody(host, canon.Method, canon.Path) {
+		if sdec := s.Engine.CheckServiceRequest(host, port, canon.Method, canon.Path, nil); !sdec.Allowed {
+			rule, why = sdec.Rule, sdec.Why
+			if sdec.Why != "" {
+				body = sdec.Why
+			}
+		}
+	}
+	s.emitAudit(AuditEvent{
+		Kind: "net", Host: host, Port: port, Mode: string(ModeHTTP), Method: canon.Method,
+		Path: redactedPath, Status: http.StatusForbidden, Rule: rule,
+		Decision: string(ActionDeny), Why: why,
+	})
+	return textResponse(r, http.StatusForbidden, body+"\n")
 }
