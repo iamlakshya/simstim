@@ -41,7 +41,7 @@ func TestAttachObservesOutputWithoutChangingBytes(t *testing.T) {
 	if err := os.WriteFile(file, payload, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	id := r.session(fmt.Sprintf("stty raw -echo; head -c 1 >/dev/null; cat %s; exec sleep 60", file))
+	id := r.rawSession(fmt.Sprintf("head -c 1 >/dev/null; cat %s; exec sleep 60", file))
 	done := r.attach(context.Background(), id, client.DefaultSettings())
 	r.term.WaitFor(rawReady)
 	r.term.Type("x")
@@ -94,7 +94,7 @@ func TestAttachInteractiveWarnsOnKnownBadXTVersionAndStaysByteExact(t *testing.T
 		if err := os.WriteFile(file, payload, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		id := r.session(fmt.Sprintf("stty raw -echo; head -c 1 >/dev/null; cat %s; exec sleep 60", file))
+		id := r.rawSession(fmt.Sprintf("head -c 1 >/dev/null; cat %s; exec sleep 60", file))
 
 		// Answer XTVERSION + DA1 promptly when Attach sends "\x1b[>0q".
 		answered := make(chan struct{})
