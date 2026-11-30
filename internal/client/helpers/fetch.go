@@ -204,34 +204,59 @@ var trusted = ReleaseSigners
 // verifySignature checks checksums.txt against its SSH signature with
 // ssh-keygen, which every machine with OpenSSH has.
 func verifySignature(ctx context.Context, sums, sig []byte) error {
+	return VerifyChecksums(ctx, sums, sig, trusted)
+}
+
+// VerifyChecksums checks sums against its SSH signature sig using ssh-keygen
+// and signers (allowed-signers lines, defaulting to ReleaseSigners when empty).
+func VerifyChecksums(ctx context.Context, sums, sig []byte, signers string) error {
+	if strings.TrimSpace(signers) == "" {
+		signers = ReleaseSigners
+	}
 	dir, err := os.MkdirTemp("", "verify")
 	if err != nil {
 		return fmt.Errorf("verify the release: %w", err)
 	}
 	defer os.RemoveAll(dir)
-	signers, sigFile := filepath.Join(dir, "signers"), filepath.Join(dir, "sig")
-	if err := os.WriteFile(signers, []byte(trusted+"\n"), 0o600); err != nil {
+	signersFile, sigFile := filepath.Join(dir, "signers"), filepath.Join(dir, "sig")
+	if err := os.WriteFile(signersFile, []byte(signers+"\n"), 0o600); err != nil {
 		return fmt.Errorf("verify the release: %w", err)
 	}
 	if err := os.WriteFile(sigFile, sig, 0o600); err != nil {
 		return fmt.Errorf("verify the release: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, "ssh-keygen", "-Y", "verify", "-f", signers, "-I", "release", "-n", "file", "-s", sigFile)
+	cmd := exec.CommandContext(ctx, "ssh-keygen", "-Y", "verify", "-f", signersFile, "-I", "release", "-n", "file", "-s", sigFile)
 	cmd.Stdin = bytes.NewReader(sums)
 	if out, err := cmd.CombinedOutput(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return errors.New("ssh-keygen not found: install OpenSSH first to verify release signatures")
+		}
 		return fmt.Errorf("the release's signature does not match the release key: %s", strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
 func checksumOf(sums []byte, name string) string {
+	return ChecksumOf(sums, name)
+}
+
+// ChecksumOf returns the hex SHA-256 checksum recorded for name in sums, or "".
+func ChecksumOf(sums []byte, name string) string {
 	for _, line := range strings.Split(string(sums), "\n") {
 		f := strings.Fields(line)
-		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == name {
-			return f[0]
+		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == name && isHexSHA256(f[0]) {
+			return strings.ToLower(f[0])
 		}
 	}
 	return ""
+}
+
+func isHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 func untar(bundle []byte) (map[string][]byte, error) {

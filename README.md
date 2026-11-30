@@ -21,7 +21,7 @@ export PATH="$HOME/.local/bin:$PATH"
 simstim version
 ```
 
-The installer checks the release's SSH signature and SHA-256 checksum, then puts the client in `~/.local/bin`. Prefer to inspect the script first? [Read the installer](install.sh), or download an archive from [Releases](https://github.com/iamlakshya/simstim/releases) and [verify it by hand](docs/contributing/releasing.md#checking-a-release).
+The installer checks the release's SSH signature and SHA-256 checksum, puts the client in `~/.local/bin`, and prints the exact `PATH` line for your shell if needed. Update later with `simstim upgrade` (which also checks your saved hosts and offers `simstim host upgrade`). Prefer to inspect the script first? [Read the installer](install.sh), or download an archive from [Releases](https://github.com/iamlakshya/simstim/releases) and [verify it by hand](docs/contributing/releasing.md#checking-a-release).
 
 With Go installed, you can install from source instead:
 

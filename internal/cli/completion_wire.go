@@ -267,6 +267,7 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"api"},
 		[]string{"ssh-config"},
 		[]string{"demo"},
+		[]string{"upgrade"},
 		[]string{"version"},
 	)
 

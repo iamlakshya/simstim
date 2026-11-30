@@ -378,6 +378,20 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		"version": schema.VersionResult{
 			V: schema.Version, Version: "0.2.0", Protocol: "1.0", Helper: "0.2.0",
 		},
+		"upgrade": schema.UpgradeResult{
+			V:              schema.Version,
+			DryRun:         true,
+			CurrentVersion: "0.1.3",
+			TargetVersion:  "0.2.0",
+			TargetTag:      "v0.2.0",
+			Action:         "upgrade_available",
+			BinaryPath:     "/home/dev/.local/bin/app",
+			Verified:       false,
+			Hosts: []schema.UpgradeHost{{
+				Host: "my-vps", Installed: "0.1.3-abcd1234", Wanted: "0.2.0",
+				Status: "outdated", Command: "app host upgrade my-vps",
+			}},
+		},
 		"policy_apply": schema.PolicyApplyResult{
 			V: schema.Version, DryRun: true,
 			Changes: []schema.PolicyDiff{{
@@ -570,6 +584,8 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		{"host_alerts_set", `{"v":1,"host":"box","added":false}`},
 		{"host_alerts_off", `{"v":1,"host":"box"}`},
 		{"host_alerts_test", `{"v":1,"host":"box","event":"test","ok":true,"failed":0,"results":null}`},
+		{"upgrade", `{"v":1,"current_version":"0.1.3","target_version":"0.2.0","target_tag":"v0.2.0","action":"upgraded","hosts":null}`},
+		{"upgrade", `{"v":2,"current_version":"0.1.3","target_version":"0.2.0","target_tag":"v0.2.0","action":"upgraded","hosts":[]}`},
 	}
 	for _, tc := range invalidCases {
 		if err := schema.Validate(tc.name, []byte(tc.raw)); err == nil {

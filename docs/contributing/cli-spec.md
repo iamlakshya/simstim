@@ -59,7 +59,7 @@ The root holds only the words in this table. `TestTopLevel` in `internal/cli` wa
 | Secrets | `secret` | DX 10 ([0067](decisions/0067-close-the-dx-gaps.md)) |
 | Images | `image` | P3 |
 | Agents | `agents` | today |
-| Setup and help | `setup`, `doctor`, `debug`, `config`, `api`, `demo`, `version`, `completion`, `help`, `ssh-config`, `ssh-proxy` | today, C10, P2.15, API 4 |
+| Setup and help | `setup`, `doctor`, `debug`, `config`, `api`, `demo`, `upgrade`, `version`, `completion`, `help`, `ssh-config`, `ssh-proxy` | today, C10, P2.15, API 4, DX 16 ([0067](decisions/0067-close-the-dx-gaps.md)) |
 
 `run [flags] <agent> [<argument>…]` ([0061](decisions/0061-one-command-local-feel-sessions.md), [0063](decisions/0063-run-is-a-session-verb.md)) starts or re-attaches to the session of the current laptop folder. Its own flags go before the agent's name (`--host <host>`, `--new`, `--wall <level>`, `--sync`), and every word after the name passes to the agent unchanged. A flag before the name that `run` does not own fails with exit code 2. It picks the host through `client.ResolveHost` as every new session does ([isolation spec 14.10.1](isolation-spec.md#14101-which-host-new-uses) and [18.2](isolation-spec.md#182-picking-a-host-h19)): `--host` (including `-`), `SIMSTIM_DEFAULT_HOST`, `default` in `hosts.toml` (`host default`), the only saved non-shared host, or on macOS with no hosts yet an offer to run `host add --local`. It keeps one session per `(laptop folder, agent, host)`, forwards listening TCP ports to the same `127.0.0.1` ports while attached, and exits with the agent's exit code. No agent is a command at the top level.
 
@@ -192,7 +192,7 @@ C2 writes these rules into [the style guide](style.md):
 | `info`, `status`, `describe`, `inspect` | `show` | C5 |
 | `install` | `agents install` | C2 |
 | `login` | `agents login` | C8 |
-| `update`, `upgrade` | `host upgrade` | C7 |
+| `update` | `upgrade` | DX 16 (`upgrade <host>` suggests `host upgrade <host>`) |
 | `hosts` | `host ls` | C2 |
 | `ssh` | `shell` | P1.13 |
 | under `host`: `remove`, `delete`, `forget`, and `destroy` after its end | `host rm` | C7 |
@@ -434,6 +434,7 @@ Try: simstim rm box/abcd2345 -y
 | A `policy` change without a layer (P1.12) | Which layer | None | A layer flag | Fail (`layer_missing`) |
 | `policy apply` (P2.14) | `Send these changes to 4 sandboxes? [y/N]` | No | `-y` | Fail |
 | `policy learn` (P2.14) | The rules to write, picked from a list | None | `-y`, which writes every rule of the list | Fail |
+| `upgrade` (DX 16) | `Run simstim host upgrade <host> now? [y/N]` | No | `-y` | Keep: leave host helpers unchanged and list their `host upgrade` commands |
 
 The canonical prompt table lives as data in `internal/engine/prompts.go` (carrying both the CLI flag and the API request field name for each row), and `internal/cli/prompt.go` drives terminal prompts from it ([0066](decisions/0066-one-core-thin-adapters.md)).
 
@@ -527,6 +528,7 @@ Every command that prints data or makes something takes `--json` (G10). This tab
 | `policy apply` | `{v, dry_run, changes, updated, failed, unreached}`. Each entry in `changes` has `host`, `session_id`, `session`, `changed_layers`, `live_changes` and `next_start` | P2.14 |
 | `policy lockdown` | `{v, enabled, hosts, unreached}`. Each host entry has `host`, `updated`, `failed`, `unreached` and `error` | P2.14 |
 | `policy learn` | `{v, session, layer, dry_run, proposals, written, updated, unreached}`. Each proposal has `target`, `count` and `sources` | P2.14 |
+| `upgrade` | `{v, dry_run, current_version, target_version, target_tag, action, binary_path, managed_by, helper, verified, hosts}` (`upgrade` schema). Each host entry has `host`, `installed`, `wanted`, `status`, `command` and `error` | DX 16 ([0067](decisions/0067-close-the-dx-gaps.md)) |
 | `version` | `{v, version, protocol, helper}` | C4 |
 
 **A session object** holds `v`, `host`, `address` and every field of `api.SessionInfo` that has a value. P1.8 adds the fields of isolation spec 9.1.
@@ -870,11 +872,11 @@ Each of these flags has one meaning on every command that takes it. Helper funct
 
 | Flag | Meaning | Commands |
 | --- | --- | --- |
-| `-y`, `--yes` | Answers yes to every question that the command would ask. It never skips a typed name, and never goes on where work is lost. | `rm`, `prune`, `doctor`, `host doctor`, `host add`, `host set`, `setup`, `new` with `--in` (P1.13), `policy apply` and `policy learn` (P2.14), `rewind` (P5.4) |
+| `-y`, `--yes` | Answers yes to every question that the command would ask. It never skips a typed name, and never goes on where work is lost. | `rm`, `prune`, `doctor`, `host doctor`, `host add`, `host set`, `setup`, `upgrade`, `new` with `--in` (P1.13), `policy apply` and `policy learn` (P2.14), `rewind` (P5.4) |
 | `--force` | Goes on although work is lost. `cp` also takes it as `-f`. | `rm`, `pull`, `host rm`, `cp` |
 | `--confirm <name>` | Gives the typed name of a severe action. | `host rm`, `host rekey`, `host set`, `policy lockdown` |
 | `--json` | Prints data for scripts, and turns input off. | [Section 7.1](#71-which-commands-print-json) |
-| `--dry-run` | Shows what would change, and changes nothing. | `new auto`, `prune`, `policy allow`, `deny`, `learn`, `apply` |
+| `--dry-run` | Shows what would change, and changes nothing. | `new auto`, `prune`, `upgrade`, `policy allow`, `deny`, `learn`, `apply` |
 | `--no-input` | Turns input off. | every command, from the root |
 | `--no-color` | Turns colour off. | every command, from the root |
 | `--debug`, `--debug-file` | As today. | every command, from the root |

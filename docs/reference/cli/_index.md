@@ -142,6 +142,7 @@ simstim attach my-vps/auth-fix      # go back to a session
 | [`api schema`](api_schema.md) | Print JSON Schemas for machine-readable command output |
 | [`ssh-config`](ssh-config.md) | Set up SSH for editors, scp, sftp and rsync into sessions |
 | [`demo`](demo.md) | Try the launcher with sample data (nothing connects anywhere) |
+| [`upgrade`](upgrade.md) | Upgrade the client from a verified release and check hosts |
 | [`version`](version.md) | Print the version |
 | [`completion`](completion.md) | Generate the autocompletion script for the specified shell |
 | [`completion bash`](completion_bash.md) | Generate the autocompletion script for bash |

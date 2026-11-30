@@ -74,7 +74,7 @@ func rootWithAppAndIO(a *app, ios *IOStreams) *cobra.Command {
 		Args:          unknownCommand,
 		RunE:          runRoot,
 	}
-	root.AddCommand(setupCmd(), hostCmd(), runCmd(), newCmd(), lsCmd(), showCmd(), agentsCmd(), imageCmd(), policyCmd(), secretCmd(), attachCmd(), shellCmd(), openCmd(), execCmd(), forkCmd(), rewindCmd(), resumeCmd(), stopCmd(), flipCmd(), sendCmd(), waitCmd(), rmCmd(), killCmd(), renameCmd(), portsCmd(), forwardCmd(), pullCmd(), cpCmd(), pruneCmd(), eventsCmd(), logsCmd(), doctorCmd(), debugCmd(), configCmd(), apiCmd(), sshConfigCmd(), sshProxyCmd(), mutagenSSHCmd(), mutagenSCPCmd(), demoCmd(), versionCmd())
+	root.AddCommand(setupCmd(), hostCmd(), runCmd(), newCmd(), lsCmd(), showCmd(), agentsCmd(), imageCmd(), policyCmd(), secretCmd(), attachCmd(), shellCmd(), openCmd(), execCmd(), forkCmd(), rewindCmd(), resumeCmd(), stopCmd(), flipCmd(), sendCmd(), waitCmd(), rmCmd(), killCmd(), renameCmd(), portsCmd(), forwardCmd(), pullCmd(), cpCmd(), pruneCmd(), eventsCmd(), logsCmd(), doctorCmd(), debugCmd(), configCmd(), apiCmd(), sshConfigCmd(), sshProxyCmd(), mutagenSSHCmd(), mutagenSCPCmd(), demoCmd(), upgradeCmd(), versionCmd())
 	root.AddCommand(topics()...)
 	// Define --version without a short form so Cobra's InitDefaultVersionFlag
 	// never adds -v (cli-spec 10.1). -v stays as a hidden old form.

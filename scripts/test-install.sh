@@ -43,10 +43,11 @@ run() { # run <install dir> [extra env...]
     env "$@" INSTALL_DIR="$dir" VERSION="v$version" BASE_URL="http://127.0.0.1:$port" SIGNERS="$signers" sh install.sh
 }
 
-# 1. A good release installs, and the binary runs.
-run "$work/ok" >"$work/ok.log" 2>&1 || { cat "$work/ok.log" >&2; exit 1; }
+# 1. A good release installs, prints the shell PATH line, and the binary runs.
+run "$work/ok" SHELL=/bin/zsh >"$work/ok.log" 2>&1 || { cat "$work/ok.log" >&2; exit 1; }
 "$work/ok/$APP_NAME" version >/dev/null
 grep -q "signature and checksum verified" "$work/ok.log"
+grep -q ">> ~/.zshrc" "$work/ok.log"
 echo "test-install: ok, a signed release installs and runs"
 
 # 1b. A release signed by the other listed key installs too.

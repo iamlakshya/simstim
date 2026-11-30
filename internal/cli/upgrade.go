@@ -1,0 +1,427 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
+)
+
+// upgradeOptionsHook lets tests redirect upgrade endpoints, version, binary
+// path and release signers to local fixtures without modifying global state.
+var upgradeOptionsHook func(client.UpgradeOptions) client.UpgradeOptions
+
+// upgradeHostExec runs `host upgrade` for one saved host during `upgrade`.
+// Tests may override it to verify invocation without running an external binary.
+var upgradeHostExec = defaultUpgradeHost
+
+func upgradeCmd() *cobra.Command {
+	var dryRun, yes, asJSON bool
+	var targetVersion string
+	cmd := &cobra.Command{
+		Use:   "upgrade",
+		Short: "Upgrade the client from a verified release and check hosts",
+		Long: "Downloads the latest signed release (or the release named by --to) only when\n" +
+			"you run this command, checks its SSH signature with ssh-keygen and its\n" +
+			"SHA-256 digest, and replaces this binary atomically.\n\n" +
+			"After checking the client, it scans your saved hosts without waking stopped\n" +
+			"machines, lists any with an older or missing helper, and offers to run\n" +
+			"host upgrade on them. Pass --dry-run to see what would change without\n" +
+			"downloading a release or modifying any binary or host.",
+		Example: "  " + brand.Name + " upgrade\n" +
+			"  " + brand.Name + " upgrade --dry-run\n" +
+			"  " + brand.Name + " upgrade --to v0.2.0\n" +
+			"  " + brand.Name + " upgrade -y --json",
+		Args: upgradeArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runUpgrade(cmd.Context(), cmd, targetVersion, dryRun, yes, asJSON)
+		},
+	}
+	cmd.Flags().StringVar(&targetVersion, "to", "", "release tag or version to install, such as v0.2.0 (default: latest)")
+	addDryRun(cmd, &dryRun, "show what would change without downloading or modifying anything")
+	addYes(cmd, &yes, "upgrade outdated host helpers without asking")
+	addJSON(cmd, &asJSON)
+	return cmd
+}
+
+func upgradeArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	if len(args) == 1 {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("upgrade takes no arguments (to upgrade a host's helper, use host upgrade %s)", args[0]),
+			Hint: fmt.Sprintf("%s host upgrade %s", brand.Name, client.ShellQuote(args[0])),
+			Code: "bad_args",
+			Kind: client.KindUsage,
+		}
+	}
+	return &client.UserError{
+		Msg:  fmt.Sprintf("upgrade takes no arguments, and got %d words", len(args)),
+		Hint: helpOf(cmd),
+		Code: "bad_args",
+		Kind: client.KindUsage,
+	}
+}
+
+func buildUpgradeOptions(targetVersion string) client.UpgradeOptions {
+	opts := client.UpgradeOptions{
+		TargetVersion: targetVersion,
+		ReleasesURL:   os.Getenv(brand.Env("RELEASES_URL")),
+		GitHubToken:   os.Getenv("GITHUB_TOKEN"),
+	}
+	if upgradeOptionsHook != nil {
+		opts = upgradeOptionsHook(opts)
+	}
+	return opts
+}
+
+func runUpgrade(ctx context.Context, cmd *cobra.Command, targetVersion string, dryRun, yes, asJSON bool) error {
+	opts := buildUpgradeOptions(targetVersion)
+	plan, err := client.ResolveUpgradePlan(ctx, opts)
+	if err != nil {
+		return err
+	}
+
+	if dryRun {
+		return runUpgradeDryRun(ctx, cmd, plan, asJSON)
+	}
+
+	if plan.ManagedBy == "homebrew" {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("%s is managed by Homebrew (%s)", brand.Name, plan.BinaryPath),
+			Hint: "brew upgrade --cask " + brand.Name,
+			Code: "managed_by_homebrew",
+			Kind: client.KindRefused,
+		}
+	}
+
+	p := prompts(cmd)
+	action, wantHelper, verified, replaced, err := applyClientUpgrade(ctx, cmd, opts, plan, p)
+	if err != nil {
+		return err
+	}
+
+	statuses, err := probeSavedHostsForUpgrade(ctx, wantHelper, plan.TargetVersion)
+	if err != nil {
+		return err
+	}
+	if !asJSON {
+		printUpgradeHosts(cmd, statuses, false)
+	}
+
+	failedHosts, err := maybeUpgradeOutdatedHosts(ctx, cmd, p, plan.BinaryPath, replaced, wantHelper, statuses, yes, asJSON)
+	if err != nil {
+		return err
+	}
+
+	if asJSON {
+		res := mapUpgradeResult(plan, action, wantHelper, verified, false, statuses)
+		if err := printJSONCmd(cmd, res); err != nil {
+			return err
+		}
+		if len(failedHosts) > 0 {
+			return silentError{code: 1}
+		}
+		return nil
+	}
+	if len(failedHosts) > 0 {
+		return &client.UserError{
+			Msg:  "host upgrade failed for " + strings.Join(failedHosts, ", "),
+			Hint: fmt.Sprintf("%s host upgrade %s", brand.Name, client.ShellQuote(failedHosts[0])),
+			Code: "host_upgrade_failed",
+		}
+	}
+	return nil
+}
+
+func runUpgradeDryRun(ctx context.Context, cmd *cobra.Command, plan client.UpgradePlan, asJSON bool) error {
+	wantHelper := ""
+	if plan.Action == client.UpgradeActionUpToDate {
+		wantHelper = client.HelperVersion()
+	}
+	statuses, err := probeSavedHostsForUpgrade(ctx, wantHelper, plan.TargetVersion)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		res := mapUpgradeResult(plan, plan.Action, wantHelper, false, true, statuses)
+		return printJSONCmd(cmd, res)
+	}
+	switch plan.Action {
+	case client.UpgradeActionManagedExternally:
+		say(cmd, "Dry run: %s %s is managed by Homebrew (%s); run `brew upgrade --cask %s` (latest release: %s).\n",
+			brand.Name, plan.CurrentVersion, plan.BinaryPath, brand.Name, plan.TargetTag)
+	case client.UpgradeActionUpToDate:
+		say(cmd, "Dry run: %s %s is already up to date (target: %s).\n",
+			brand.Name, plan.CurrentVersion, plan.TargetTag)
+	default:
+		say(cmd, "Dry run: would upgrade %s from %s to %s (%s).\n",
+			brand.Name, plan.CurrentVersion, plan.TargetTag, plan.BinaryPath)
+	}
+	printUpgradeHosts(cmd, statuses, true)
+	return nil
+}
+
+func applyClientUpgrade(
+	ctx context.Context,
+	cmd *cobra.Command,
+	opts client.UpgradeOptions,
+	plan client.UpgradePlan,
+	p *prompter,
+) (action, wantHelper string, verified, replaced bool, err error) {
+	if plan.Action == client.UpgradeActionUpToDate {
+		say(cmd, "%s %s is already up to date.\n", brand.Name, plan.CurrentVersion)
+		return client.UpgradeActionUpToDate, client.HelperVersion(), false, false, nil
+	}
+	say(cmd, "Downloading %s %s (%s)...\n", brand.Name, plan.TargetTag, plan.ArchiveName)
+	bin, err := client.DownloadAndVerifyRelease(ctx, opts, plan)
+	if err != nil {
+		return "", "", false, false, err
+	}
+	if err := client.InstallBinaryAtomic(plan.BinaryPath, bin); err != nil {
+		return "", "", false, false, err
+	}
+	p.changes().Add("upgraded %s to %s", brand.Name, plan.TargetTag)
+	say(cmd, "Upgraded %s from %s to %s (%s): signature and checksum verified.\n",
+		brand.Name, plan.CurrentVersion, plan.TargetTag, plan.BinaryPath)
+
+	if info, probeErr := client.ProbeBinaryVersion(ctx, plan.BinaryPath); probeErr == nil && info.Helper != "" {
+		wantHelper = info.Helper
+	}
+	return client.UpgradeActionUpgraded, wantHelper, true, true, nil
+}
+
+func probeSavedHostsForUpgrade(ctx context.Context, wantHelper, targetVer string) ([]client.HostUpgradeStatus, error) {
+	hosts, err := client.LoadHosts()
+	if err != nil {
+		return nil, err
+	}
+	if len(hosts) == 0 {
+		return []client.HostUpgradeStatus{}, nil
+	}
+	return client.ProbeHostsForUpgrade(ctx, hosts, wantHelper, targetVer), nil
+}
+
+func printUpgradeHosts(cmd *cobra.Command, statuses []client.HostUpgradeStatus, dryRun bool) {
+	if len(statuses) == 0 {
+		return
+	}
+	var need, current, skipped []client.HostUpgradeStatus
+	for _, s := range statuses {
+		switch {
+		case s.NeedsUpgrade():
+			need = append(need, s)
+		case s.Status == client.HostUpgradeCurrent:
+			current = append(current, s)
+		default:
+			skipped = append(skipped, s)
+		}
+	}
+	if len(need) == 0 && len(skipped) == 0 {
+		say(cmd, "All %d saved host(s) already have a matching helper.\n", len(current))
+		return
+	}
+	if len(need) > 0 {
+		if dryRun {
+			say(cmd, "Hosts needing host upgrade:\n")
+		} else {
+			say(cmd, "Hosts with an older or missing helper:\n")
+		}
+		for _, s := range need {
+			desc := "no helper installed"
+			if s.Installed != "" {
+				desc = fmt.Sprintf("helper %s (needs %s)", shown(s.Installed), shown(s.Wanted))
+			}
+			say(cmd, "  %s  %s\n", shown(s.Host), desc)
+		}
+		if dryRun {
+			say(cmd, "Run after upgrading:\n")
+			for _, s := range need {
+				say(cmd, "  %s\n", s.Command)
+			}
+		}
+	}
+	for _, s := range skipped {
+		say(cmd, "  %s  %s (%s)\n", shown(s.Host), s.Status, shown(s.Error))
+	}
+}
+
+func maybeUpgradeOutdatedHosts(
+	ctx context.Context,
+	cmd *cobra.Command,
+	p *prompter,
+	execPath string,
+	replaced bool,
+	wantHelper string,
+	statuses []client.HostUpgradeStatus,
+	yes, asJSON bool,
+) ([]string, error) {
+	var needIdx []int
+	for i, s := range statuses {
+		if s.NeedsUpgrade() {
+			needIdx = append(needIdx, i)
+		}
+	}
+	if len(needIdx) == 0 {
+		return nil, nil
+	}
+
+	doHosts := yes
+	if !yes {
+		question := fmt.Sprintf("Run %s host upgrade on these %d hosts now?", brand.Name, len(needIdx))
+		if len(needIdx) == 1 {
+			question = fmt.Sprintf("Run %s host upgrade %s now?", brand.Name, client.ShellQuote(statuses[needIdx[0]].Host))
+		}
+		ok, err := p.confirm(qUpgradeHosts, question, "")
+		if err != nil {
+			if isCancel(err) {
+				return nil, p.cancel()
+			}
+			return nil, err
+		}
+		doHosts = ok
+	}
+
+	if !doHosts {
+		if !asJSON {
+			say(cmd, "Run to update host helpers:\n")
+			for _, idx := range needIdx {
+				say(cmd, "  %s\n", statuses[idx].Command)
+			}
+		}
+		return nil, nil
+	}
+
+	var failed []string
+	for _, idx := range needIdx {
+		name := statuses[idx].Host
+		if err := upgradeHostExec(ctx, cmd, execPath, replaced, name, asJSON); err != nil {
+			statuses[idx].Status = client.HostUpgradeFailed
+			statuses[idx].Error = err.Error()
+			failed = append(failed, name)
+			if !asJSON {
+				say(cmd, "  %s  failed: %s\n", shown(name), shown(err.Error()))
+			}
+			continue
+		}
+		statuses[idx].Status = client.HostUpgradeUpgraded
+		if wantHelper != "" {
+			statuses[idx].Installed = wantHelper
+		}
+		statuses[idx].Command = ""
+		statuses[idx].Error = ""
+	}
+	return failed, nil
+}
+
+func defaultUpgradeHost(ctx context.Context, cmd *cobra.Command, execPath string, replaced bool, hostName string, asJSON bool) error {
+	if replaced {
+		return runExternalHostUpgrade(ctx, cmd, execPath, hostName, asJSON)
+	}
+	if !asJSON {
+		return runHostUpgrade(ctx, cmd, hostName, "", false, false)
+	}
+	return runQuietHostUpgrade(ctx, hostName)
+}
+
+func runExternalHostUpgrade(ctx context.Context, cmd *cobra.Command, execPath, hostName string, asJSON bool) error {
+	args := []string{"host", "upgrade", hostName, "--no-input"}
+	sub := exec.CommandContext(ctx, execPath, args...)
+	if !asJSON {
+		ios := ioOf(cmd)
+		sub.Stdout = ios.ErrOut
+		sub.Stderr = ios.ErrOut
+		if err := sub.Run(); err != nil {
+			return fmt.Errorf("%s host upgrade %s: %w", brand.Name, hostName, err)
+		}
+		return nil
+	}
+	var stderr bytes.Buffer
+	sub.Stderr = &stderr
+	if err := sub.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return errors.New(msg)
+		}
+		return fmt.Errorf("%s host upgrade %s: %w", brand.Name, hostName, err)
+	}
+	return nil
+}
+
+func runQuietHostUpgrade(ctx context.Context, hostName string) error {
+	h, err := client.FindHost(hostName)
+	if err != nil {
+		return err
+	}
+	pctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	s, err := client.HostTransport(pctx, h, false)
+	if err != nil {
+		cancel()
+		return err
+	}
+	p, err := client.Probe(pctx, s)
+	cancel()
+	if err != nil {
+		return err
+	}
+	manifest := runtimeManifestFunc()
+	hasRuntime := (p.OS == "" || p.OS == "linux") && len(manifest.ItemsForArch(p.Arch)) > 0
+	if !p.Installed {
+		ictx, icancel := context.WithTimeout(ctx, 5*time.Minute)
+		err = client.InstallNoPrune(ictx, s, p)
+		icancel()
+		if err != nil {
+			return err
+		}
+	}
+	if !p.Installed || hasRuntime {
+		_, _, err = syncUpgradeArtifacts(ctx, h, s, p.Arch, manifest, "", hasRuntime, false, false, true)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mapUpgradeResult(
+	plan client.UpgradePlan,
+	action, helper string,
+	verified, dryRun bool,
+	statuses []client.HostUpgradeStatus,
+) schema.UpgradeResult {
+	hosts := make([]schema.UpgradeHost, len(statuses))
+	for i, s := range statuses {
+		hosts[i] = schema.UpgradeHost{
+			Host:      s.Host,
+			Installed: s.Installed,
+			Wanted:    s.Wanted,
+			Status:    s.Status,
+			Command:   s.Command,
+			Error:     s.Error,
+		}
+	}
+	return schema.UpgradeResult{
+		V:              schema.Version,
+		DryRun:         dryRun,
+		CurrentVersion: plan.CurrentVersion,
+		TargetVersion:  plan.TargetVersion,
+		TargetTag:      plan.TargetTag,
+		Action:         action,
+		BinaryPath:     plan.BinaryPath,
+		ManagedBy:      plan.ManagedBy,
+		Helper:         helper,
+		Verified:       verified,
+		Hosts:          hosts,
+	}
+}

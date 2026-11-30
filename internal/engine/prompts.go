@@ -52,6 +52,7 @@ var (
 	PromptRestart            = Prompt{ID: "attach.restart", Command: "attach", Flag: "--restart", Field: "restart", AnswerKind: AnswerBool, Default: true}
 	PromptPolicyApply        = Prompt{ID: "policy.apply.confirm", Command: "policy apply", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
 	PromptPolicyLearn        = Prompt{ID: "policy.learn.confirm", Command: "policy learn", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
+	PromptUpgradeHosts       = Prompt{ID: "upgrade.hosts", Command: "upgrade", Flag: "-y", Field: "upgrade_hosts", AnswerKind: AnswerBool, Default: false, Keep: true}
 )
 
 var promptTable = []Prompt{
@@ -82,6 +83,7 @@ var promptTable = []Prompt{
 	PromptRestart,
 	PromptPolicyApply,
 	PromptPolicyLearn,
+	PromptUpgradeHosts,
 }
 
 // Prompts returns a copy of every row in the canonical prompt table.

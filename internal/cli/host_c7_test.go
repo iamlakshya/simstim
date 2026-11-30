@@ -526,8 +526,8 @@ func TestHostC7Synonyms(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"update", "box"}, `Did you mean "host upgrade"?`},
-		{[]string{"upgrade", "box"}, `Did you mean "host upgrade"?`},
+		{[]string{"update"}, `Did you mean "upgrade"?`},
+		{[]string{"upgrade", "box"}, "host upgrade box"},
 		{[]string{"host", "remove", "box"}, `Did you mean "rm"?`},
 		{[]string{"host", "delete", "box"}, `Did you mean "rm"?`},
 		{[]string{"host", "forget", "box"}, `Did you mean "rm"?`},

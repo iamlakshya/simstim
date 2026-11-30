@@ -71,6 +71,7 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`config_path`](#config_path) | `v1` | `stable` | `object` | `config path` | Configuration directory and paths to config.toml and hosts.toml. |
 | [`config_check`](#config_check) | `v1` | `stable` | `object` | `config check` | Validation report for config.toml and hosts.toml with per-finding locations. |
 | [`version`](#version) | `v1` | `stable` | `object` | `version` | Client version, bridge protocol version and embedded helper version. |
+| [`upgrade`](#upgrade) | `v1` | `stable` | `object` | `upgrade` | Client release upgrade outcome and saved-host helper status returned by upgrade `--json`. |
 | [`schema_list`](#schema_list) | `v1` | `stable` | `object` | `api schema` | Index of all registered machine-readable output and exec-contract schemas. |
 | [`provider_job`](#provider_job) | `v1` | `stable` | `object` | `provider script (stdin)` | JSON job written to a host provider script's stdin for start, stop or status. |
 | [`alert_event`](#alert_event) | `v1` | `stable` | `object` | `alert command (stdin)`, `alert webhook (json)` | JSON event sent to an alert command on stdin or a JSON webhook by HTTP POST. |
@@ -1540,6 +1541,30 @@ Client version, bridge protocol version and embedded helper version.
 | `helper` | `string` | yes | Embedded host helper version. |
 | `protocol` | `string` | yes | Bridge wire protocol version. |
 | `version` | `string` | yes | Client release version. |
+
+## `upgrade`
+
+Client release upgrade outcome and saved-host helper status returned by upgrade --json.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/upgrade.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `upgrade`
+- **Inspect:** `simstim api schema upgrade`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes |  |
+| `action` | `string` | yes |  |
+| `binary_path` | `string` | no |  |
+| `current_version` | `string` | yes |  |
+| `dry_run` | `boolean` | no |  |
+| `helper` | `string` | no |  |
+| `hosts` | `array<object>` | yes |  |
+| `managed_by` | `string` | no |  |
+| `target_tag` | `string` | yes |  |
+| `target_version` | `string` | yes |  |
+| `verified` | `boolean` | no |  |
 
 ## `schema_list`
 

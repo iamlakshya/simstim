@@ -87,6 +87,7 @@ var (
 	qRestart       = &engine.PromptRestart
 	qPolicyApply   = &engine.PromptPolicyApply
 	qPolicyLearn   = &engine.PromptPolicyLearn
+	qUpgradeHosts  = &engine.PromptUpgradeHosts
 )
 
 // questions returns every row from the canonical engine prompt table, for tests.

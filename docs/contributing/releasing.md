@@ -192,6 +192,15 @@ The release key exists only as the secret `RELEASE_SSH_KEY` ([decision 0017](dec
 
 **Step B: drop the old key.** After that release is published, a later pull request removes the old key's line from the same three places. Then delete `private/release-key.pub`. From then on, `install.sh` accepts only releases signed by the new key. A release from before the rotation needs the old key, as 0017 says.
 
+### Publish the Homebrew tap
+
+`.goreleaser.yaml` builds the Homebrew cask on every release and publishes it to `iamlakshya/homebrew-tap` once `HOMEBREW_TAP_TOKEN` is set in the `release` environment:
+
+1. Create the public GitHub repository `iamlakshya/homebrew-tap`.
+2. Create a fine-grained personal access token scoped only to `iamlakshya/homebrew-tap` with `Contents: Read and write` permission.
+3. Save that token as the secret `HOMEBREW_TAP_TOKEN` in the `release` environment of this repository (never as a repository-wide secret).
+4. On the next tagged release, GoReleaser pushes `Casks/simstim.rb` automatically. Users can then install with `brew install --cask iamlakshya/tap/simstim` and update with `brew upgrade --cask simstim`.
+
 ### When the gate fails
 
 Each failure prints a line that starts with `release:`, and a `Try:` line. A hint that tags again names the commit that the tag names now. It quotes the tag for the shell, because a tag name may hold `;`, `$(…)`, quotes or a leading `-`.

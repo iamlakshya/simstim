@@ -7,7 +7,7 @@
 curl -fsSL https://raw.githubusercontent.com/iamlakshya/simstim/main/install.sh | sh
 ```
 
-It downloads the release for your system, checks its signature with `ssh-keygen` and its SHA-256, and installs into `~/.local/bin`. It changes nothing else. Options, as environment variables:
+It downloads the release for your system, checks its signature with `ssh-keygen` and its SHA-256, and installs into `~/.local/bin`. If the install directory is not on your `PATH`, it prints the exact line for your shell (`fish`, `zsh`, `bash` or POSIX `sh`). It changes nothing else. Options, as environment variables:
 
 | Variable | Does |
 | --- | --- |
@@ -25,7 +25,14 @@ A client built this way has no host helpers inside it. The first time it connect
 
 ## With Homebrew
 
-Each release builds a Homebrew cask, but the tap is not published yet. Until it is, use the installer or Go.
+Each release builds a Homebrew cask and pushes it to `iamlakshya/homebrew-tap` once `HOMEBREW_TAP_TOKEN` is configured in the release environment (see [releasing](../contributing/releasing.md#publish-the-homebrew-tap)). The tap is not published yet; until it is, use the installer or Go. Once published:
+
+<!-- test: skip (requires the published Homebrew tap) -->
+```sh
+brew install --cask iamlakshya/tap/simstim
+```
+
+For binaries managed by Homebrew, update with `brew upgrade --cask simstim`; `simstim upgrade` detects Homebrew-managed binaries and refuses to overwrite them.
 
 ## From source
 
@@ -46,4 +53,22 @@ The client is `bin/simstim`. To run `just` and the other installed tools by name
 
 ## Update
 
-Run the installer again. The next time the client connects to a host, it installs the matching helper beside the old one; running sessions keep the helper they started with. To update a host's helper and any missing sandbox runtime files right away, run `simstim host upgrade <host>`.
+Run `simstim upgrade`:
+
+<!-- test: skip (downloads a published release) -->
+```sh
+simstim upgrade
+```
+
+`simstim` never checks for updates on its own. When you run `simstim upgrade`, it fetches the latest signed release (or the tag named by `--to vX.Y.Z`), checks the SSH signature of `checksums.txt` with `ssh-keygen` and the archive's SHA-256 checksum, replaces the client binary atomically, then scans your saved hosts without waking stopped machines and offers to run `simstim host upgrade` on any host whose helper is older or missing. Running sessions keep the helper they started with.
+
+Useful flags:
+
+| Flag | Does |
+| --- | --- |
+| `--dry-run` | Show the target release and which saved hosts need `host upgrade`, without downloading or changing anything |
+| `--to <version>` | Install a specific release tag or version (such as `v0.2.0`), required when fetching from `SIMSTIM_RELEASES_URL` |
+| `-y`, `--yes` | Run `host upgrade` on outdated saved hosts without asking |
+| `--json` | Print structured output (`upgrade` schema) and ask nothing |
+
+You can also run the installer again, or update a single host's helper and sandbox runtime files directly with `simstim host upgrade <host>`.

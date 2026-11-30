@@ -672,6 +672,7 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim show [<host>/<session>\|-] [flags]` | Describe one session, or print its last screen with `--screen`. [Reference](../reference/cli/show.md) |
 | `simstim ssh-config [flags]` | Prepare the local SSH configuration for sandbox tools. [Reference](../reference/cli/ssh-config.md) |
 | `simstim stop <host>/<session> [flags]` | Stop a sandbox and keep its work and conversation. [Reference](../reference/cli/stop.md) |
+| `simstim upgrade [flags]` | Upgrade the client from a verified release and check hosts. [Reference](../reference/cli/upgrade.md) |
 | `simstim version [flags]` | Print the version. [Reference](../reference/cli/version.md) |
 | `simstim wait [<host>/<session>\|-] --until <state> [flags]` | Wait until a session reaches a state. [Reference](../reference/cli/wait.md) |
 
