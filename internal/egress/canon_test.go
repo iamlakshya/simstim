@@ -352,6 +352,40 @@ func TestValidatingHTTP1ConnKeepAliveAndChunked(t *testing.T) {
 	}
 }
 
+func TestValidatingHTTP1ConnChunkSizeOverflowRejected(t *testing.T) {
+	for _, sizeHex := range []string{"7fffffffffffffff", "7ffffffffffffffe"} {
+		t.Run(sizeHex, func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			defer c1.Close()
+			defer c2.Close()
+			dl := time.Now().Add(5 * time.Second)
+			_ = c1.SetDeadline(dl)
+			_ = c2.SetDeadline(dl)
+
+			var rejected error
+			vc := newValidatingHTTP1Conn(c2, func(err error) { rejected = err })
+
+			stream := "POST /chunk HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: chunked\r\n\r\n" +
+				sizeHex + "\r\nAAAA"
+
+			respCh := make(chan string, 1)
+			go func() {
+				_, _ = io.WriteString(c1, stream)
+				resp, _ := io.ReadAll(c1)
+				respCh <- string(resp)
+			}()
+
+			_, _ = io.ReadAll(vc)
+			if !errors.Is(rejected, ErrRequestSmuggling) {
+				t.Fatalf("rejected = %v, want ErrRequestSmuggling", rejected)
+			}
+			if got := <-respCh; !strings.Contains(got, "400 Bad Request") {
+				t.Fatalf("client response = %q, want 400 Bad Request", got)
+			}
+		})
+	}
+}
+
 func TestValidatingHTTP1ConnUpgradeHeaderDoesNotBypassSmugglingChecks(t *testing.T) {
 	c1, c2 := net.Pipe()
 	defer c1.Close()

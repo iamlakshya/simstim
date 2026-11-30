@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
@@ -292,7 +293,7 @@ func (c *validatingHTTP1Conn) stepChunked() error {
 			return fmt.Errorf("%w: empty chunk size. Try: send valid chunked encoding", ErrRequestSmuggling)
 		}
 		n, err := strconv.ParseInt(sizeToken, 16, 64)
-		if err != nil || n < 0 {
+		if err != nil || n < 0 || n > math.MaxInt64-2 || strings.HasPrefix(sizeToken, "+") {
 			return fmt.Errorf("%w: invalid chunk size %q. Try: send valid hex chunk sizes", ErrRequestSmuggling, sizeToken)
 		}
 		c.pending = line
