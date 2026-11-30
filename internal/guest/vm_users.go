@@ -210,7 +210,13 @@ func configureGuestEtc(rootDir string, cfg vmBootConfig) (dockerGID int, err err
 		return 0, fmt.Errorf("write /etc/resolv.conf: %w", err)
 	}
 
+	if err := configureGuestShadow(etcDir, cfg.Sudo, cfg.Docker); err != nil {
+		return 0, err
+	}
 	if err := configureGuestSudoers(etcDir, cfg.Sudo); err != nil {
+		return 0, err
+	}
+	if err := configureGuestSudoShim(rootDir, cfg.Sudo); err != nil {
 		return 0, err
 	}
 	return dockerGID, nil
@@ -229,6 +235,7 @@ func configureGuestSudoers(etcDir string, allowSudo bool) error {
 		return fmt.Errorf("create %s: %w", sudoersDir, err)
 	}
 	const rule = "agent ALL=(ALL:ALL) NOPASSWD: ALL\n"
+	_ = os.Chmod(agentFile, 0o600)
 	//nolint:gosec // G306: sudoers drop-in requires 0440 group-readable permissions
 	if err := os.WriteFile(agentFile, []byte(rule), 0o440); err != nil {
 		return fmt.Errorf("write %s: %w", agentFile, err)
