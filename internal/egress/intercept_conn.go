@@ -2,7 +2,9 @@ package egress
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -57,11 +59,10 @@ func (s *Server) rewriteInterceptRequest(pr *httputil.ProxyRequest) {
 }
 
 type interceptTarget struct {
-	host       string
-	port       int
-	scheme     string
-	allowSlash bool
-	tunnelDec  Decision
+	host      string
+	port      int
+	scheme    string
+	tunnelDec Decision
 }
 
 func (t interceptTarget) upstreamScheme() string {
@@ -69,6 +70,99 @@ func (t interceptTarget) upstreamScheme() string {
 		return t.scheme
 	}
 	return "https"
+}
+
+type interceptConnConfig struct {
+	host        string
+	port        int
+	idleTimeout time.Duration
+	onReject    func(error)
+	beforeServe func(connCtx context.Context, connCancel context.CancelFunc) (func(), bool)
+	handle      func(w http.ResponseWriter, r *http.Request, connCancel context.CancelFunc)
+}
+
+func (s *Server) handshakeInterceptTLS(ctx context.Context, rawConn net.Conn, host string) (*tls.Conn, error) {
+	tlsCfg := s.CA.TLSConfigForHost(host, true)
+	tlsConn := tls.Server(&tlsCloseConn{
+		Conn:     rawConn,
+		canceled: func() bool { return ctx.Err() != nil },
+	}, tlsCfg)
+	hsCtx, cancel := context.WithTimeout(ctx, s.sniTimeout)
+	err := tlsConn.HandshakeContext(hsCtx)
+	cancel()
+	if err != nil {
+		_ = tlsConn.Close()
+		return nil, fmt.Errorf("egress: TLS handshake: %w", err)
+	}
+	return tlsConn, nil
+}
+
+func (s *Server) serveInterceptHTTPConn(ctx context.Context, conn net.Conn, cfg interceptConnConfig) {
+	var handlers interceptHandlerGate
+	var serveConn net.Conn
+	var vconn *validatingHTTP1Conn
+	var protos http.Protocols
+	if tc, ok := conn.(*tls.Conn); ok && tc.ConnectionState().NegotiatedProtocol == "h2" {
+		protos.SetHTTP2(true)
+		serveConn = conn
+	} else {
+		protos.SetHTTP1(true)
+		vconn = newValidatingHTTP1Conn(conn, func(rejectErr error) {
+			if cfg.onReject != nil {
+				cfg.onReject(rejectErr)
+			}
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: cfg.host, Port: cfg.port, Mode: string(ModeIntercept),
+				Status: http.StatusBadRequest, Rule: "smuggle", Decision: string(ActionDeny),
+				Why: rejectErr.Error(),
+			})
+		})
+		serveConn = vconn
+	}
+
+	connCtx, connCancel := context.WithCancel(ctx)
+	defer connCancel()
+	if cfg.beforeServe != nil {
+		cleanup, ok := cfg.beforeServe(connCtx, connCancel)
+		if !ok {
+			return
+		}
+		if cleanup != nil {
+			defer cleanup()
+		}
+	}
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !handlers.enter() {
+			return
+		}
+		defer handlers.leave()
+		cfg.handle(w, r, connCancel)
+	})
+
+	lis := newSingleConnListener(serveConn)
+	httpSrv := &http.Server{
+		Handler:           handler,
+		Protocols:         &protos,
+		IdleTimeout:       cfg.idleTimeout,
+		ReadHeaderTimeout: 15 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return connCtx },
+		ConnState: func(_ net.Conn, st http.ConnState) {
+			if st == http.StateHijacked && vconn != nil {
+				vconn.enablePassthrough()
+			}
+			if st == http.StateClosed || st == http.StateHijacked {
+				_ = lis.Close()
+			}
+		},
+	}
+	stop := context.AfterFunc(connCtx, func() {
+		_ = httpSrv.Close()
+		_ = conn.Close()
+	})
+	defer stop()
+	_ = httpSrv.Serve(lis)
+	handlers.closeAndWait()
 }
 
 func isEventStreamResponse(resp *http.Response) bool {

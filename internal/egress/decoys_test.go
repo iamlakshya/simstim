@@ -1145,3 +1145,223 @@ func TestDecoyCheckRequestMultiContentEncoding(t *testing.T) {
 		}
 	})
 }
+
+func TestDeferredDecoyWebSocketUpgradeAndKeepAliveEviction(t *testing.T) {
+	askCfg := Config{
+		Session: "s-decoy-ws",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{
+			Unknown: UnknownAsk,
+			Hold:    "5s",
+		},
+	}
+
+	h := newInterceptHarness(t, askCfg, true)
+	h.upstream.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ws":
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				http.Error(w, "no hijack", http.StatusInternalServerError)
+				return
+			}
+			conn, rw, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+			_ = rw.Flush()
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+			line, err := rw.ReadString('\n')
+			if err != nil {
+				return
+			}
+			_, _ = rw.WriteString("ok:" + line)
+			_ = rw.Flush()
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "pong")
+		}
+	})
+
+	// Replace Holds with one carrying a HoldSink that approves sts.amazonaws.com on demand.
+	holdIDs := make(chan string, 8)
+	h.egressSrv.Holds.Close()
+	h.egressSrv.Holds = NewHoldManager(h.engine, HoldOptions{
+		OnChange: func(ev HoldStateEvent) {
+			if ev.Opened && ev.OpenedHold != nil {
+				select {
+				case holdIDs <- ev.OpenedHold.ID:
+				default:
+				}
+			}
+		},
+	})
+	armTestDecoys(t, h.egressSrv)
+
+	proxyAddr := h.proxySrv.Listener.Addr().String()
+
+	t.Run("websocket upgrade enters passthrough on deferred-allowed decoy host", func(t *testing.T) {
+		if err := h.egressSrv.ReloadPolicy(askCfg); err != nil {
+			t.Fatalf("ReloadPolicy: %v", err)
+		}
+		go func() {
+			id := <-holdIDs
+			_ = h.egressSrv.Holds.AnswerOnce(id)
+		}()
+
+		conn := dialInterceptTLS(t, proxyAddr, "sts.amazonaws.com:443", "sts.amazonaws.com", h.egressSrv.CA.CertPool(), []string{"http/1.1"})
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		_, err := io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: sts.amazonaws.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+		if err != nil {
+			t.Fatalf("write ws upgrade: %v", err)
+		}
+		br := bufio.NewReader(conn)
+		statusLine, err := br.ReadString('\n')
+		if err != nil || !strings.Contains(statusLine, "101") {
+			t.Fatalf("ws status = %q err=%v, want 101", statusLine, err)
+		}
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				t.Fatalf("ws header: %v", err)
+			}
+			if line == "\r\n" {
+				break
+			}
+		}
+		// Non-HTTP frame payload must pass through raw without HTTP/1 head validation rejecting it.
+		if _, err := io.WriteString(conn, "raw-ws-frame\n"); err != nil {
+			t.Fatalf("write ws payload: %v", err)
+		}
+		reply, err := br.ReadString('\n')
+		if err != nil || reply != "ok:raw-ws-frame\n" {
+			t.Fatalf("ws reply = %q err=%v, want %q", reply, err, "ok:raw-ws-frame\n")
+		}
+	})
+
+	t.Run("idle keep-alive deferred-decoy connection closes on policy reload", func(t *testing.T) {
+		if err := h.egressSrv.ReloadPolicy(askCfg); err != nil {
+			t.Fatalf("ReloadPolicy: %v", err)
+		}
+		go func() {
+			id := <-holdIDs
+			_ = h.egressSrv.Holds.AnswerSession(id)
+		}()
+
+		conn := dialInterceptTLS(t, proxyAddr, "sts.amazonaws.com:443", "sts.amazonaws.com", h.egressSrv.CA.CertPool(), []string{"http/1.1"})
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := io.WriteString(conn, "GET /ping HTTP/1.1\r\nHost: sts.amazonaws.com\r\n\r\n"); err != nil {
+			t.Fatalf("write /ping: %v", err)
+		}
+		br := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+		if err != nil {
+			t.Fatalf("read /ping: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(body) != "pong" {
+			t.Fatalf("/ping = %d %q, want 200 pong", resp.StatusCode, string(body))
+		}
+
+		// Now deny sts.amazonaws.com; the idle keep-alive connection must close promptly.
+		if err := h.egressSrv.ReloadPolicy(Config{
+			Session: "s-decoy-ws",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{
+				Deny:    []string{"sts.amazonaws.com"},
+				Unknown: UnknownDeny,
+			},
+		}); err != nil {
+			t.Fatalf("ReloadPolicy deny: %v", err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
+		_, err = br.ReadByte()
+		if err == nil {
+			t.Fatal("idle deferred-decoy keep-alive connection stayed open after ReloadPolicy")
+		}
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			t.Fatal("idle deferred-decoy keep-alive connection timed out instead of being evicted")
+		}
+	})
+}
+
+func TestTransparentDecoyHoldClientGoneAudit(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s-decoy-gone",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownAsk, Hold: "5s"},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	holdOpened := make(chan struct{}, 2)
+	var (
+		mu     sync.Mutex
+		audits []AuditEvent
+	)
+	srv, err := NewServer(ServerOptions{
+		Engine: eng,
+		HoldSink: func(ev HoldStateEvent) {
+			if ev.Opened && ev.OpenedHold != nil {
+				select {
+				case holdOpened <- struct{}{}:
+				default:
+				}
+			}
+		},
+		Audit: func(ev AuditEvent) {
+			mu.Lock()
+			audits = append(audits, ev)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+	armTestDecoys(t, srv)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	client, server := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.HandleTransparent(ctx, server, "sts.amazonaws.com", 80)
+	}()
+
+	_ = client.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.WriteString(client, "GET /hold HTTP/1.1\r\nHost: sts.amazonaws.com\r\n\r\n"); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	select {
+	case <-holdOpened:
+	case <-time.After(2 * time.Second):
+		t.Fatal("hold did not open")
+	}
+	cancel()
+	_ = client.Close()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("HandleTransparent did not exit after client disconnect")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, ev := range audits {
+		if ev.Rule == "unknown:ask" && ev.Decision == "hold" {
+			if ev.Status != 0 || ev.Why != "client disconnected during hold" {
+				t.Fatalf("HoldClientGone audit = {Status:%d Why:%q}, want Status:0 Why:%q", ev.Status, ev.Why, "client disconnected during hold")
+			}
+			return
+		}
+	}
+	t.Fatalf("missing unknown:ask hold audit event; got %+v", audits)
+}

@@ -3,13 +3,14 @@ package egress
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -188,16 +189,7 @@ func (s *Server) serveDeniedDecoyTransparent(ctx context.Context, clientConn net
 }
 
 func (s *Server) serveDeniedDecoyTLS(ctx context.Context, rawConn net.Conn, host string, port int, policyDec Decision, fallbackMethod string, transparent bool) {
-	tlsCfg := s.CA.TLSConfigForHost(host, true)
-	tlsConn := tls.Server(&tlsCloseConn{
-		Conn:     rawConn,
-		canceled: func() bool { return ctx.Err() != nil },
-	}, tlsCfg)
-	defer func() { _ = tlsConn.Close() }()
-
-	hsCtx, cancel := context.WithTimeout(ctx, s.sniTimeout)
-	err := tlsConn.HandshakeContext(hsCtx)
-	cancel()
+	tlsConn, err := s.handshakeInterceptTLS(ctx, rawConn, host)
 	if err != nil {
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: host, Port: port, Mode: string(ModeIntercept), Method: fallbackMethod,
@@ -205,59 +197,58 @@ func (s *Server) serveDeniedDecoyTLS(ctx context.Context, rawConn net.Conn, host
 		})
 		return
 	}
+	defer func() { _ = tlsConn.Close() }()
 	s.serveDeniedDecoyHTTPConn(ctx, tlsConn, "https", host, port, policyDec, fallbackMethod, transparent)
 }
 
+type registerDecoyConnFlowFn func(dec Decision, addrs []netip.Addr) bool
+
 func (s *Server) serveDeniedDecoyHTTPConn(ctx context.Context, conn net.Conn, scheme, host string, port int, policyDec Decision, fallbackMethod string, transparent bool) {
 	var handled atomic.Bool
-	var handlers interceptHandlerGate
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !handlers.enter() {
-			return
+	var (
+		flowMu    sync.Mutex
+		unregFlow func()
+	)
+	defer func() {
+		flowMu.Lock()
+		u := unregFlow
+		unregFlow = nil
+		flowMu.Unlock()
+		if u != nil {
+			u()
 		}
-		defer handlers.leave()
-		handled.Store(true)
-		s.serveDeniedDecoyHTTP(w, r, scheme, host, port, policyDec, transparent, conn)
-	})
+	}()
 
-	var serveConn net.Conn
-	var protos http.Protocols
-	if tc, ok := conn.(*tls.Conn); ok && tc.ConnectionState().NegotiatedProtocol == "h2" {
-		protos.SetHTTP2(true)
-		serveConn = conn
-	} else {
-		protos.SetHTTP1(true)
-		serveConn = newValidatingHTTP1Conn(conn, func(rejectErr error) {
+	s.serveInterceptHTTPConn(ctx, conn, interceptConnConfig{
+		host:        host,
+		port:        port,
+		idleTimeout: 15 * time.Second,
+		onReject: func(error) {
 			handled.Store(true)
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: host, Port: port, Mode: string(ModeIntercept),
-				Status: http.StatusBadRequest, Rule: "smuggle", Decision: string(ActionDeny), Why: rejectErr.Error(),
-			})
-		})
-	}
-
-	connCtx, connCancel := context.WithCancel(ctx)
-	defer connCancel()
-	lis := newSingleConnListener(serveConn)
-	httpSrv := &http.Server{
-		Handler:           handler,
-		Protocols:         &protos,
-		IdleTimeout:       15 * time.Second,
-		ReadHeaderTimeout: 15 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return connCtx },
-		ConnState: func(_ net.Conn, st http.ConnState) {
-			if st == http.StateClosed || st == http.StateHijacked {
-				_ = lis.Close()
-			}
 		},
-	}
-	stop := context.AfterFunc(connCtx, func() {
-		_ = httpSrv.Close()
-		_ = conn.Close()
+		handle: func(w http.ResponseWriter, r *http.Request, connCancel context.CancelFunc) {
+			handled.Store(true)
+			registerConn := func(dec Decision, addrs []netip.Addr) bool {
+				unreg, ok := s.registerFlow(&activeFlow{
+					kind: flowInterceptConn, host: host, port: port, addrs: addrs,
+					oneShot: isOneShotDecision(dec), decidedSnap: dec.snap,
+					cancel: connCancel, closers: []io.Closer{conn},
+				})
+				if !ok {
+					return false
+				}
+				flowMu.Lock()
+				prev := unregFlow
+				unregFlow = unreg
+				flowMu.Unlock()
+				if prev != nil {
+					prev()
+				}
+				return true
+			}
+			s.serveDeniedDecoyHTTP(w, r, scheme, host, port, policyDec, transparent, conn, registerConn)
+		},
 	})
-	defer stop()
-	_ = httpSrv.Serve(lis)
-	handlers.closeAndWait()
 
 	if !handled.Load() {
 		s.emitAudit(AuditEvent{
@@ -267,7 +258,7 @@ func (s *Server) serveDeniedDecoyHTTPConn(ctx context.Context, conn net.Conn, sc
 	}
 }
 
-func (s *Server) serveDeniedDecoyHTTP(w http.ResponseWriter, r *http.Request, scheme, host string, port int, policyDec Decision, transparent bool, conn io.Closer) {
+func (s *Server) serveDeniedDecoyHTTP(w http.ResponseWriter, r *http.Request, scheme, host string, port int, policyDec Decision, transparent bool, conn io.Closer, registerConn registerDecoyConnFlowFn) {
 	allowSlash := !s.Engine.HasPathRule(host, port)
 	canon, cerr := CanonicalizeRequest(r, host, port, scheme, allowSlash)
 	redactedPath := s.Redactor.Path(r.URL.Path)
@@ -305,7 +296,7 @@ func (s *Server) serveDeniedDecoyHTTP(w http.ResponseWriter, r *http.Request, sc
 			http.Error(w, body, http.StatusForbidden)
 			return
 		}
-		s.forwardDeferredDecoyRequest(w, r, scheme, host, port, dec, conn)
+		s.forwardDeferredDecoyRequest(w, r, scheme, host, port, canon.Method, redactedPath, dec, conn, registerConn)
 		return
 	}
 	if policyDec.Rule == "unknown:ask" && s.Holds != nil {
@@ -315,7 +306,7 @@ func (s *Server) serveDeniedDecoyHTTP(w http.ResponseWriter, r *http.Request, sc
 			http.Error(w, body, http.StatusForbidden)
 			return
 		}
-		s.forwardDeferredDecoyRequest(w, r, scheme, host, port, dec, conn)
+		s.forwardDeferredDecoyRequest(w, r, scheme, host, port, canon.Method, redactedPath, dec, conn, registerConn)
 		return
 	}
 
@@ -344,19 +335,34 @@ func (s *Server) waitHoldForDecoyHTTP(ctx context.Context, host string, port int
 	return Decision{}, body, false
 }
 
-func (s *Server) forwardDeferredDecoyRequest(w http.ResponseWriter, r *http.Request, scheme, host string, port int, allowedDec Decision, conn io.Closer) {
+func (s *Server) forwardDeferredDecoyRequest(w http.ResponseWriter, r *http.Request, scheme, host string, port int, method, redactedPath string, allowedDec Decision, conn io.Closer, registerConn registerDecoyConnFlowFn) {
 	if cl := s.classifier(); cl != nil {
 		cl.MarkReached(host)
 	}
+	addrs, resErr := s.Dialer.ResolveAndCheck(r.Context(), host, port)
+	if resErr != nil {
+		drainSmallBody(r)
+		status, decision := errHTTPStatus(resErr)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: string(ModeIntercept),
+			Method: method, Path: redactedPath,
+			Status: status, Rule: "range", Decision: decision, Why: resErr.Error(),
+		})
+		http.Error(w, resErr.Error(), status)
+		return
+	}
+	if registerConn != nil && !registerConn(allowedDec, addrs) {
+		http.Error(w, s.Engine.DenyHint(host, port), http.StatusForbidden)
+		return
+	}
 	allowedDec.Mode = ModeIntercept
 	target := interceptTarget{
-		host:       host,
-		port:       port,
-		scheme:     scheme,
-		allowSlash: !s.Engine.HasPathRule(host, port),
-		tunnelDec:  allowedDec,
+		host:      host,
+		port:      port,
+		scheme:    scheme,
+		tunnelDec: allowedDec,
 	}
-	s.serveInterceptedRequest(w, r, target, nil, conn)
+	s.serveInterceptedRequest(w, r, target, addrs, conn)
 }
 
 func normalizeDecoyHostPattern(raw string) string {

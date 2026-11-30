@@ -3,7 +3,6 @@ package egress
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -53,16 +52,7 @@ func (s *Server) serveInterceptTransparent(ctx context.Context, clientConn net.C
 }
 
 func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host string, port int, tunnelDec Decision, initialAddrs []netip.Addr) {
-	tlsCfg := s.CA.TLSConfigForHost(host, true)
-	tlsConn := tls.Server(&tlsCloseConn{
-		Conn:     rawConn,
-		canceled: func() bool { return ctx.Err() != nil },
-	}, tlsCfg)
-	defer func() { _ = tlsConn.Close() }()
-
-	hsCtx, cancel := context.WithTimeout(ctx, s.sniTimeout)
-	err := tlsConn.HandshakeContext(hsCtx)
-	cancel()
+	tlsConn, err := s.handshakeInterceptTLS(ctx, rawConn, host)
 	if err != nil {
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: host, Port: port, Mode: string(ModeIntercept),
@@ -70,75 +60,28 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 		})
 		return
 	}
+	defer func() { _ = tlsConn.Close() }()
 
 	target := interceptTarget{
-		host:       host,
-		port:       port,
-		allowSlash: !s.Engine.HasPathRule(host, port),
-		tunnelDec:  tunnelDec,
+		host:      host,
+		port:      port,
+		tunnelDec: tunnelDec,
 	}
-	var handlers interceptHandlerGate
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !handlers.enter() {
-			return
-		}
-		defer handlers.leave()
-		s.serveInterceptedRequest(w, r, target, initialAddrs, tlsConn)
-	})
-
-	var serveConn net.Conn
-	var vconn *validatingHTTP1Conn
-	var protos http.Protocols
-	if tlsConn.ConnectionState().NegotiatedProtocol == "h2" {
-		protos.SetHTTP2(true)
-		serveConn = tlsConn
-	} else {
-		protos.SetHTTP1(true)
-		vconn = newValidatingHTTP1Conn(tlsConn, func(rejectErr error) {
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: host, Port: port, Mode: string(ModeIntercept),
-				Status: http.StatusBadRequest, Rule: "smuggle", Decision: string(ActionDeny),
-				Why: rejectErr.Error(),
+	s.serveInterceptHTTPConn(ctx, tlsConn, interceptConnConfig{
+		host:        host,
+		port:        port,
+		idleTimeout: 60 * time.Second,
+		beforeServe: func(_ context.Context, connCancel context.CancelFunc) (func(), bool) {
+			return s.registerFlow(&activeFlow{
+				kind: flowInterceptConn, host: host, port: port, addrs: initialAddrs,
+				oneShot: isOneShotDecision(tunnelDec), decidedSnap: tunnelDec.snap,
+				cancel: connCancel, closers: []io.Closer{tlsConn},
 			})
-		})
-		serveConn = vconn
-	}
-
-	connCtx, connCancel := context.WithCancel(ctx)
-	defer connCancel()
-	unregisterConn, ok := s.registerFlow(&activeFlow{
-		kind: flowInterceptConn, host: host, port: port, addrs: initialAddrs,
-		oneShot: isOneShotDecision(tunnelDec), decidedSnap: tunnelDec.snap,
-		cancel: connCancel, closers: []io.Closer{tlsConn},
-	})
-	if !ok {
-		return
-	}
-	defer unregisterConn()
-
-	lis := newSingleConnListener(serveConn)
-	httpSrv := &http.Server{
-		Handler:           handler,
-		Protocols:         &protos,
-		IdleTimeout:       60 * time.Second,
-		ReadHeaderTimeout: 15 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return connCtx },
-		ConnState: func(_ net.Conn, st http.ConnState) {
-			if st == http.StateHijacked && vconn != nil {
-				vconn.enablePassthrough()
-			}
-			if st == http.StateClosed || st == http.StateHijacked {
-				_ = lis.Close()
-			}
 		},
-	}
-	stop := context.AfterFunc(connCtx, func() {
-		_ = httpSrv.Close()
-		_ = tlsConn.Close()
+		handle: func(w http.ResponseWriter, r *http.Request, _ context.CancelFunc) {
+			s.serveInterceptedRequest(w, r, target, initialAddrs, tlsConn)
+		},
 	})
-	defer stop()
-	_ = httpSrv.Serve(lis)
-	handlers.closeAndWait()
 }
 
 func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request, target interceptTarget, initialAddrs []netip.Addr, conn io.Closer) {
