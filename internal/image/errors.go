@@ -16,6 +16,7 @@ const (
 	CodeRootMismatch = "image_root_mismatch"
 	CodeInUse        = "image_in_use"
 	CodeMoved        = "image_moved"
+	CodeSignature    = "image_signature"
 	CodeDigest       = "digest_mismatch"
 	CodeAgentsDisk   = "agents_disk"
 	CodeNotFound     = "not_found"

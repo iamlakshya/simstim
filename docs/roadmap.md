@@ -15,7 +15,7 @@ Candidate features are grounded in the research notes: [developer needs](researc
   - Host kernel advisory checks (`kernel_bugs.toml` in `host doctor`), per-sandbox kept package caches, `--cpus`, `--memory`, `disk_max`, `idle_stop`, `max_run`, `--env`/`--env-file`, `--copy`, `--seed`, throwaway (`new --rm`) and parallel (`new --count`) runs, `prune` and `events --follow`.
 - **What is left:**
   - Self-contained sessions where `process` and `gvisor` walls boot from the session's own pinned image and pinned, SHA-256-verified agent releases instead of the host's `/usr` and home installs ([0061](contributing/decisions/0061-one-command-local-feel-sessions.md)).
-  - EC2 Nitro (`P6.4`) driver, unwalled sessions on the supervisor path (`P6.3`), session fork (`P5.1`), checkpoints (`P5.4`), saved images (`P5.5`), verified-bytes execution (`P4.2`), reproducible kernel and tools builds (`P4.3`), image policy (`P4.5`), known-bad version checks (`P4.6`), and optional root-owned launcher and slot accounts (`H17`, `H18`).
+  - EC2 Nitro (`P6.4`) driver, unwalled sessions on the supervisor path (`P6.3`), session fork (`P5.1`), checkpoints (`P5.4`), saved images (`P5.5`), verified-bytes execution (`P4.2`), reproducible kernel and tools builds (`P4.3`), known-bad version checks (`P4.6`), and optional root-owned launcher and slot accounts (`H17`, `H18`).
 
 ### Network policy, secrets and the model gateway
 

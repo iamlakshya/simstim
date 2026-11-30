@@ -2,11 +2,13 @@ package cli
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLInspection) []configFinding {
@@ -58,6 +60,60 @@ func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLI
 	}
 	if len(sb.SSHKeys) > 0 {
 		out = append(out, validateSSHKeyList(abbrev, ins.Pos("sandbox", "ssh_keys"), "sandbox.ssh_keys", sb.SSHKeys, s.Secrets, true)...)
+	}
+	out = append(out, validateSandboxImagePolicy(abbrev, sb.ImagePolicy, ins)...)
+	return out
+}
+
+func validateSandboxImagePolicy(abbrev string, ip client.ImagePolicySettings, ins *client.TOMLInspection) []configFinding {
+	var out []configFinding
+	addErr := func(key, msg string) {
+		pos := ins.Pos("sandbox", "image_policy", key)
+		out = append(out, configFinding{
+			Path:     abbrev,
+			Line:     pos.Line,
+			Column:   pos.Column,
+			Severity: "error",
+			Code:     "bad_value",
+			Message:  msg,
+		})
+	}
+	id := strings.TrimSpace(ip.Identity)
+	iss := strings.TrimSpace(ip.Issuer)
+	trPath := strings.TrimSpace(ip.TrustedRoot)
+
+	if id != "" && iss == "" {
+		addErr("identity", "sandbox.image_policy.identity requires sandbox.image_policy.issuer")
+	}
+	if iss != "" && id == "" {
+		addErr("issuer", "sandbox.image_policy.issuer requires sandbox.image_policy.identity")
+	}
+	if strings.ContainsAny(id, "\x00\r\n") {
+		addErr("identity", "sandbox.image_policy.identity must not contain control characters")
+	}
+	if iss != "" {
+		if strings.ContainsAny(iss, "\x00\r\n \t") {
+			addErr("issuer", "sandbox.image_policy.issuer must not contain whitespace or control characters")
+		} else if u, err := url.Parse(iss); err != nil || u.Scheme != "https" || u.Host == "" {
+			addErr("issuer", fmt.Sprintf("sandbox.image_policy.issuer must be an https:// URL, not %q", iss))
+		}
+	}
+	if trPath != "" {
+		expanded := client.ExpandTildePath(trPath)
+		if _, _, err := supply.LoadTrustedRoot(expanded); err != nil {
+			addErr("trusted_root", "sandbox.image_policy.trusted_root: "+err.Error())
+		}
+		if id == "" && iss == "" {
+			pos := ins.Pos("sandbox", "image_policy", "trusted_root")
+			out = append(out, configFinding{
+				Path:     abbrev,
+				Line:     pos.Line,
+				Column:   pos.Column,
+				Severity: "warning",
+				Code:     "image_policy_inactive",
+				Message:  "sandbox.image_policy.trusted_root has no effect until both identity and issuer are set",
+			})
+		}
 	}
 	return out
 }

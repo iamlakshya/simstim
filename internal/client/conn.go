@@ -41,11 +41,13 @@ type Conn struct {
 	pending map[uint64]chan proto.Response
 	// uploading holds a token while an upload is on its way, from its first
 	// frame to its answer (uploadTurn). mu guards the field.
-	uploading  chan struct{}
-	stream     chan proto.Frame // attach frames: Attached, Output, Ended, Error
-	err        error
-	wallProbed bool
-	wallProbes []api.WallProbe
+	uploading      chan struct{}
+	stream         chan proto.Frame // attach frames: Attached, Output, Ended, Error
+	err            error
+	wallProbed     bool
+	wallProbes     []api.WallProbe
+	hostArch       string
+	verifiedImages map[string]string
 
 	lastRecv atomic.Int64
 	done     chan struct{}

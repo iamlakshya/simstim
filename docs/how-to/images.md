@@ -40,6 +40,23 @@ Select a pulled image for one session with `new --image`, or set `[sandbox] imag
 simstim new my-server --wall microvm --image ghcr.io/acme/dev:1 --agent claude
 ```
 
+`new --image` always uses the digest pinned in `images.lock` and never follows a moved tag. If the tag is not yet in `images.lock`, your laptop resolves and pins it on first use.
+
+## Require signed images
+
+By default, `images.lock` trusts the first digest that a reference resolves to. To require a cosign signature before your laptop pins an image or starts a sandbox with it, configure `[sandbox.image_policy]` in `config.toml`:
+
+```toml
+[sandbox.image_policy]
+identity = "https://github.com/acme/images/.github/workflows/build.yml@refs/tags/v1.0.0"
+issuer = "https://token.actions.githubusercontent.com"
+```
+
+- **Offline verification:** simstim fetches signatures from the registry on your laptop (checking the OCI 1.1 referrers API for `application/vnd.dev.sigstore.bundle.v0.3+json`, then the `sha256-<hex>` referrers tag schema, then the legacy `sha256-<hex>.sig` tag) and verifies them offline with `sigstore-go` against the Sigstore public-good `trusted_root.json` embedded in the client.
+- **Exact identity and timestamps:** both `identity` and `issuer` must match the signing certificate exactly, with at least one verified transparency log entry and one observed timestamp.
+- **Per-platform coverage:** a signature on a multi-architecture index digest covers every architecture in it and is recorded on the `[[image]]` entry in `images.lock`. A signature on one platform manifest covers that architecture alone and is recorded on `[[image.platform]]`, so starting on another unsigned architecture fails with `image_signature`.
+- **Policy changes and custom roots:** changing `identity`, `issuer` or `trusted_root` changes the policy hash recorded in `images.lock` and forces a fresh verification on the next pull or start. Set `trusted_root = "/path/to/trusted_root.json"` under `[sandbox.image_policy]` to use a private Sigstore instance or a newer public-good root before upgrading simstim. Run `simstim config check` to validate `[sandbox.image_policy]`.
+
 ## List and remove stored images
 
 List the converted images on a host:

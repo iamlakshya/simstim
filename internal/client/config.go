@@ -3,9 +3,13 @@
 package client
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 // Host is one saved host.
@@ -183,6 +187,10 @@ type Settings struct {
 		// Image names the OCI image reference or saved image for walled
 		// sessions (`process`, `gvisor`, `microvm`). `new --image` overrides it.
 		Image string `toml:"image"`
+		// ImagePolicy requires OCI session images to carry a verified cosign
+		// signature before they are pinned in images.lock or started. Leave
+		// empty to trust each image's first resolved digest.
+		ImagePolicy ImagePolicySettings `toml:"image_policy"`
 		// System says whether a microvm's root filesystem resets at each start
 		// ("reset", the default) or keeps its changes on the session disk
 		// ("keep"). `new --keep-system` sets "keep" for one session.
@@ -312,6 +320,51 @@ type Settings struct {
 	// secrets whose hosts come from [secrets.NAME] or the agent table stay in
 	// the egress process and never enter the sandbox. Values are never stored.
 	Secrets map[string]any `toml:"secrets"`
+}
+
+// ImagePolicySettings holds [sandbox.image_policy] settings for offline
+// Sigstore verification of OCI session images (spec 20.8).
+type ImagePolicySettings struct {
+	// Identity names the exact cosign certificate subject alternative name (an
+	// email address or workflow URI) that must sign session images.
+	Identity string `toml:"identity"`
+	// Issuer names the exact OIDC issuer URL of Identity, such as
+	// `"https://token.actions.githubusercontent.com"`.
+	Issuer string `toml:"issuer"`
+	// TrustedRoot sets the path on this laptop to a Sigstore trusted_root.json
+	// file. Leave empty to use the Sigstore public-good root embedded in the
+	// client.
+	TrustedRoot string `toml:"trusted_root"`
+}
+
+// ToSupply converts the config table into a supply.ImagePolicy, expanding a
+// leading "~/" on TrustedRoot.
+func (p ImagePolicySettings) ToSupply() supply.ImagePolicy {
+	return supply.ImagePolicy{
+		Identity:    strings.TrimSpace(p.Identity),
+		Issuer:      strings.TrimSpace(p.Issuer),
+		TrustedRoot: ExpandTildePath(p.TrustedRoot),
+	}
+}
+
+// ExpandTildePath expands a leading "~/" to the current user's home directory.
+func ExpandTildePath(path string) string {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return ""
+	}
+	if p == "~" {
+		if h, err := os.UserHomeDir(); err == nil && h != "" {
+			return h
+		}
+		return p
+	}
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if h, err := os.UserHomeDir(); err == nil && h != "" {
+			return filepath.Join(h, p[2:])
+		}
+	}
+	return p
 }
 
 // DefaultSettings are the settings with nothing in config.toml.

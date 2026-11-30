@@ -372,3 +372,19 @@ system = "reset" # reset | keep
 sudo = false
 docker = false
 ```
+
+## Image policy
+
+Your laptop pins every non-default OCI image by digest in `~/.config/simstim/images.lock`. The first pull or start pins the resolved digest, and later starts use that pin without re-resolving the tag. If a tag moves on the registry, `image pull` refuses with `image_moved` until you pass `--update`; no host answer ever alters a pin.
+
+To require cosign signatures before pinning or starting an image, set `[sandbox.image_policy]` in `config.toml`:
+
+```toml
+[sandbox.image_policy]
+identity = "release@example.com"
+issuer = "https://accounts.google.com"
+# Optional: override the Sigstore public-good trusted_root.json embedded in simstim.
+# trusted_root = "~/.config/simstim/trusted_root.json"
+```
+
+When both `identity` and `issuer` are set, your laptop fetches signatures from the registry (checking the OCI 1.1 referrers API for `application/vnd.dev.sigstore.bundle.v0.3+json`, then the `sha256-<hex>` referrers tag schema, then the legacy `sha256-<hex>.sig` tag) and verifies them offline with `sigstore-go` against the embedded Sigstore public-good root (or `trusted_root`). Both the certificate identity and OIDC issuer must match exactly, with at least one transparency log entry and one observed timestamp. A signature on an index digest covers every platform in the index; a signature on a single platform manifest covers only that architecture. Changing `[sandbox.image_policy]` re-verifies pinned images on the next start or pull ([manage session images](images.md#require-signed-images)).

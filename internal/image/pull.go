@@ -31,9 +31,11 @@ type PullOptions struct {
 
 // Resolved holds the pinned digest of an OCI reference.
 type Resolved struct {
-	Ref       string
-	Digest    string
-	Platforms map[string]string
+	Ref             string
+	Digest          string
+	IsIndex         bool
+	ManifestChecked bool
+	Platforms       map[string]string
 }
 
 // Resolve resolves refStr to a pinned sha256 digest using go-containerregistry.
@@ -47,7 +49,7 @@ func Resolve(ctx context.Context, refStr string, opts PullOptions) (*Resolved, e
 		for arch, p := range DefaultPlatforms {
 			plats[arch] = p.PlatformDigest
 		}
-		return &Resolved{Ref: canonical, Digest: pinned, Platforms: plats}, nil
+		return &Resolved{Ref: canonical, Digest: pinned, IsIndex: true, ManifestChecked: true, Platforms: plats}, nil
 	}
 
 	ref, err := parseRef(canonical, opts.Insecure)
@@ -74,9 +76,11 @@ func Resolve(ctx context.Context, refStr string, opts PullOptions) (*Resolved, e
 	}
 
 	res := &Resolved{
-		Ref:       ref.String(),
-		Digest:    desc.Digest.String(),
-		Platforms: collectIndexPlatforms(desc),
+		Ref:             ref.String(),
+		Digest:          desc.Digest.String(),
+		IsIndex:         desc.MediaType.IsIndex(),
+		ManifestChecked: true,
+		Platforms:       collectIndexPlatforms(desc),
 	}
 	return res, nil
 }

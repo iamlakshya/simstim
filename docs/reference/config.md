@@ -39,6 +39,9 @@ Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[
 | `sandbox.copy_max` | string | `"64M"` | Caps the total bytes copied by copy_in and --copy at one start (default "64M"). |
 | `sandbox.seed_max` | string | `"512M"` | Caps the size of each git bundle created by --seed (default "512M"). |
 | `sandbox.image` | string | — | Names the OCI image reference or saved image for walled sessions (`process`, `gvisor`, `microvm`). `new --image` overrides it. |
+| `sandbox.image_policy.identity` | string | — | Names the exact cosign certificate subject alternative name (an email address or workflow URI) that must sign session images. |
+| `sandbox.image_policy.issuer` | string | — | Names the exact OIDC issuer URL of Identity, such as `"https://token.actions.githubusercontent.com"`. |
+| `sandbox.image_policy.trusted_root` | string | — | Sets the path on this laptop to a Sigstore trusted_root.json file. Leave empty to use the Sigstore public-good root embedded in the client. |
 | `sandbox.system` | string | `"reset"` | Says whether a microvm's root filesystem resets at each start ("reset", the default) or keeps its changes on the session disk ("keep"). `new --keep-system` sets "keep" for one session. |
 | `sandbox.sudo` | boolean | `false` | Lets the user `agent` run sudo without a password inside a microvm sandbox. Refused on process and gvisor walls with sudo_wall. |
 | `sandbox.docker` | boolean | `false` | Starts the image's dockerd on first use inside a microvm sandbox and adds `agent` to the docker group. `new --docker` turns it on for one session. Refused on process and gvisor walls with docker_wall. |

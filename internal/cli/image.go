@@ -81,22 +81,14 @@ func imagePullCmd() *cobra.Command {
 			"  " + brand.Name + " image pull ghcr.io/acme/dev:1 my-vps",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := client.LoadSettingsStrict(); err != nil {
+			settings, err := client.LoadSettingsStrict()
+			if err != nil {
 				return err
 			}
 			ref, hostName := args[0], args[1]
 			h, err := client.FindHost(hostName)
 			if err != nil {
 				return err
-			}
-			pin, err := client.ResolveAndPinImage(cmd.Context(), ref, h.Name, update)
-			if err != nil {
-				return err
-			}
-			if pin.NewlyPinned {
-				say(cmd, "Pinned %s to %s.\n", pin.Ref, shortDigestCol(pin.Digest))
-			} else if pin.PreviousDigest != "" {
-				say(cmd, "Updated pin for %s: %s -> %s.\n", pin.Ref, shortDigestCol(pin.PreviousDigest), shortDigestCol(pin.Digest))
 			}
 
 			conn, err := client.Dial(cmd.Context(), h, inputOn(cmd))
@@ -109,6 +101,15 @@ func imagePullCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			pin, err := client.ResolveAndPinImageForHost(cmd.Context(), settings, ref, h.Name, info.Arch, update)
+			if err != nil {
+				return err
+			}
+			if pin.NewlyPinned {
+				say(cmd, "Pinned %s to %s.\n", pin.Ref, shortDigestCol(pin.Digest))
+			} else if pin.PreviousDigest != "" {
+				say(cmd, "Updated pin for %s: %s -> %s.\n", pin.Ref, shortDigestCol(pin.PreviousDigest), shortDigestCol(pin.Digest))
+			}
 			expectedRoot := expectedRootHash(pin, info.Arch)
 
 			rec, err := conn.PullImage(cmd.Context(), api.ImagePullArgs{
@@ -120,15 +121,25 @@ func imagePullCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := client.RecordImageConversion(pin, h.Name, rec); err != nil {
+			verifiedPlat, err := client.VerifyPulledImageRecord(cmd.Context(), pin, info.Arch, rec)
+			if err != nil {
+				return err
+			}
+			pin.PlatformDigest = verifiedPlat
+			verifiedRec := rec
+			verifiedRec.PlatformDigest = verifiedPlat
+			if info.Arch != "" {
+				verifiedRec.Arch = info.Arch
+			}
+			if err := client.RecordImageConversion(pin, h.Name, verifiedRec); err != nil {
 				return err
 			}
 			if asJSON {
-				return printJSON(mapImageRecord(rec))
+				return printJSON(mapImageRecord(verifiedRec))
 			}
 			say(cmd, "Stored %s on %s (%s, %s, root %s).\n",
-				client.CleanLine(rec.Ref), h.Name, shortDigestCol(rec.PlatformDigest),
-				formatImageSize(rec.Size), shortDigestCol(rec.RootHash))
+				client.CleanLine(verifiedRec.Ref), h.Name, shortDigestCol(verifiedRec.PlatformDigest),
+				formatImageSize(verifiedRec.Size), shortDigestCol(verifiedRec.RootHash))
 			return nil
 		},
 	}

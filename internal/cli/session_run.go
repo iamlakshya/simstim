@@ -253,6 +253,9 @@ func dialAndPrepareNew(cmd *cobra.Command, settings, rawSettings client.Settings
 		RemoveWaitAttach: o.rm && !o.detach && !m.countMode && !m.nonTTYExec,
 	}, cols, rows)
 	applyMergedPolicyToNewArgs(&a, layerPrep)
+	if perr := prepareNewSessionImage(cmd, conn, settings, wallPlan.Level, o, &a); perr != nil {
+		return fail(perr)
+	}
 	if len(m.userArgv) > 0 {
 		a.Argv = m.userArgv
 	}
@@ -265,6 +268,25 @@ func dialAndPrepareNew(cmd *cobra.Command, settings, rawSettings client.Settings
 		a.Setup = setupValue(o.setup)
 	}
 	return &resolvedNewSession{conn: conn, args: a, wallPlan: wallPlan, layerPrep: layerPrep}, nil
+}
+
+func prepareNewSessionImage(cmd *cobra.Command, conn *client.Conn, settings client.Settings, wallLevel string, o newOpts, a *client.NewArgs) error {
+	if o.in != "" || wallLevel == "" || wallLevel == "none" || wallLevel == "plain" || strings.TrimSpace(a.Image) == "" {
+		return nil
+	}
+	pctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
+	defer cancel()
+	pin, err := conn.PrepareSessionImage(pctx, settings, a.Image)
+	if err != nil {
+		return err
+	}
+	if pin.NewlyPinned && !o.asJSON {
+		say(cmd, "Pinned %s to %s.\n", pin.Ref, shortDigestCol(pin.Digest))
+	}
+	if !pin.IsDefault {
+		a.Image = pin.HostImageArg()
+	}
+	return nil
 }
 
 func resolveNewSecrets(

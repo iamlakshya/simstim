@@ -99,6 +99,10 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 	if err := CheckStartAdvisories(ctx, c, a); err != nil {
 		return nil, err
 	}
+	a, err = c.ensureSessionImage(ctx, a)
+	if err != nil {
+		return nil, err
+	}
 	var s Session
 	if err := c.Call(ctx, api.OpNew, a, &s); err != nil {
 		return nil, c.enrichDrainError(err)

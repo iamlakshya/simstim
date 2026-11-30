@@ -72,11 +72,42 @@ func LoadLock(path string) (LockFile, error) {
 	return lf, nil
 }
 
+// LockSignature describes a verified Sigstore image policy result to record in
+// images.lock (spec 20.8). When Arch is empty the signature covers the pinned
+// index or manifest digest (all platforms); when Arch is non-empty it covers
+// only that architecture's platform manifest.
+type LockSignature struct {
+	Arch           string
+	PlatformDigest string
+	SignedBy       string
+	Policy         string
+}
+
 // Find returns the entry for ref, if pinned.
 func (lf LockFile) Find(ref string) (LockEntry, bool) {
 	for _, e := range lf.Images {
 		if e.Ref == ref {
 			return e, true
+		}
+	}
+	return LockEntry{}, false
+}
+
+// FindByDigest returns the first entry pinned to digest (matching either the
+// top-level digest or any recorded platform digest).
+func (lf LockFile) FindByDigest(digest string) (LockEntry, bool) {
+	want := strings.TrimSpace(digest)
+	if want == "" {
+		return LockEntry{}, false
+	}
+	for _, e := range lf.Images {
+		if strings.EqualFold(e.Digest, want) {
+			return e, true
+		}
+		for _, p := range e.Platforms {
+			if strings.EqualFold(p.Digest, want) {
+				return e, true
+			}
 		}
 	}
 	return LockEntry{}, false
@@ -92,10 +123,34 @@ func (e LockEntry) Platform(arch string) (LockPlatform, bool) {
 	return LockPlatform{}, false
 }
 
+// SatisfiesPolicy reports whether e already records a verified signature under
+// policyHash and identity covering arch (spec 20.8). An index-level signature
+// covers every architecture; a platform-level signature covers only its arch.
+func (e LockEntry) SatisfiesPolicy(arch, identity, policyHash string) bool {
+	if identity == "" || policyHash == "" {
+		return false
+	}
+	if e.Policy == policyHash && e.SignedBy == identity {
+		return true
+	}
+	if arch != "" {
+		if p, ok := e.Platform(arch); ok && p.Policy == policyHash && p.SignedBy == identity {
+			return true
+		}
+	}
+	return false
+}
+
 // Pin records ref -> digest in images.lock under an exclusive lock. If ref is
 // already pinned to another digest and update is false, Pin returns an
 // image_moved error without modifying the file (spec 20.8).
 func Pin(path, ref, digest, host string, update bool) (entry LockEntry, created bool, prevDigest string, err error) {
+	return PinWithSignature(path, ref, digest, host, update, nil)
+}
+
+// PinWithSignature atomically pins ref -> digest and records an optional
+// verified signature under one exclusive lock on images.lock.
+func PinWithSignature(path, ref, digest, host string, update bool, sig *LockSignature) (entry LockEntry, created bool, prevDigest string, err error) {
 	if _, err := ParseSHA256(digest); err != nil {
 		return LockEntry{}, false, "", digestMismatch(ref, err.Error(), err)
 	}
@@ -115,24 +170,26 @@ func Pin(path, ref, digest, host string, update bool) (entry LockEntry, created 
 			continue
 		}
 		if lf.Images[i].Digest == digest {
+			if sig != nil {
+				applyLockSignature(&lf.Images[i], *sig)
+				if err := saveLockLocked(path, lf); err != nil {
+					return LockEntry{}, false, "", err
+				}
+			}
 			return lf.Images[i], false, "", nil
 		}
 		if !update {
-			h := host
-			if h == "" {
-				h = "<host>"
-			}
-			return LockEntry{}, false, lf.Images[i].Digest, &Error{
-				Code: CodeMoved,
-				Message: fmt.Sprintf("%s now points at %s, and images.lock pins %s",
-					ref, shortDigest(digest), shortDigest(lf.Images[i].Digest)),
-				Hint: fmt.Sprintf("%s image pull %s %s --update (after you check the new image)", brand.Name, ref, h),
-			}
+			return LockEntry{}, false, lf.Images[i].Digest, MovedError(ref, digest, lf.Images[i].Digest, host)
 		}
 		prevDigest = lf.Images[i].Digest
 		lf.Images[i].Digest = digest
 		lf.Images[i].PinnedAt = now
+		lf.Images[i].SignedBy = ""
+		lf.Images[i].Policy = ""
 		lf.Images[i].Platforms = nil
+		if sig != nil {
+			applyLockSignature(&lf.Images[i], *sig)
+		}
 		if err := saveLockLocked(path, lf); err != nil {
 			return LockEntry{}, false, "", err
 		}
@@ -144,11 +201,82 @@ func Pin(path, ref, digest, host string, update bool) (entry LockEntry, created 
 		Digest:   digest,
 		PinnedAt: now,
 	}
+	if sig != nil {
+		applyLockSignature(&entry, *sig)
+	}
 	lf.Images = append(lf.Images, entry)
 	if err := saveLockLocked(path, lf); err != nil {
 		return LockEntry{}, false, "", err
 	}
 	return entry, true, "", nil
+}
+
+// MovedError returns the spec 20.8 image_moved error for a tag whose registry
+// digest differs from the pinned digest in images.lock.
+func MovedError(ref, newDigest, pinnedDigest, host string) *Error {
+	h := host
+	if h == "" {
+		h = "<host>"
+	}
+	return &Error{
+		Code: CodeMoved,
+		Message: fmt.Sprintf("%s now points at %s, and images.lock pins %s",
+			ref, shortDigest(newDigest), shortDigest(pinnedDigest)),
+		Hint: fmt.Sprintf("%s image pull %s %s --update (after you check the new image)", brand.Name, ref, h),
+	}
+}
+
+// RecordSignature records a verified signature on an already-pinned entry under
+// an exclusive lock without altering its pinned digest.
+func RecordSignature(path, ref, digest string, sig LockSignature) (LockEntry, error) {
+	unlock, err := lockFile(path+".lock", true)
+	if err != nil {
+		return LockEntry{}, err
+	}
+	defer unlock()
+
+	lf, err := LoadLock(path)
+	if err != nil {
+		return LockEntry{}, err
+	}
+	for i := range lf.Images {
+		if lf.Images[i].Ref != ref || lf.Images[i].Digest != digest {
+			continue
+		}
+		applyLockSignature(&lf.Images[i], sig)
+		if err := saveLockLocked(path, lf); err != nil {
+			return LockEntry{}, err
+		}
+		return lf.Images[i], nil
+	}
+	return LockEntry{}, nil
+}
+
+func applyLockSignature(entry *LockEntry, sig LockSignature) {
+	if sig.SignedBy == "" || sig.Policy == "" {
+		return
+	}
+	if sig.Arch == "" {
+		entry.SignedBy = sig.SignedBy
+		entry.Policy = sig.Policy
+		return
+	}
+	for j := range entry.Platforms {
+		if entry.Platforms[j].Arch == sig.Arch {
+			entry.Platforms[j].SignedBy = sig.SignedBy
+			entry.Platforms[j].Policy = sig.Policy
+			if entry.Platforms[j].Digest == "" && sig.PlatformDigest != "" {
+				entry.Platforms[j].Digest = sig.PlatformDigest
+			}
+			return
+		}
+	}
+	entry.Platforms = append(entry.Platforms, LockPlatform{
+		Arch:     sig.Arch,
+		Digest:   sig.PlatformDigest,
+		SignedBy: sig.SignedBy,
+		Policy:   sig.Policy,
+	})
 }
 
 // RecordPlatform saves a platform's conversion root_hash and data_blocks on its
@@ -173,6 +301,9 @@ func RecordPlatform(path, ref, digest string, plat LockPlatform) error {
 			cur := &lf.Images[i].Platforms[j]
 			if cur.Arch != plat.Arch {
 				continue
+			}
+			if cur.Digest != "" && plat.Digest != "" && !strings.EqualFold(cur.Digest, plat.Digest) {
+				return digestMismatch(ref, fmt.Sprintf("platform %s has digest %s, images.lock pins %s", plat.Arch, shortDigest(plat.Digest), shortDigest(cur.Digest)), nil)
 			}
 			if cur.RootHash != "" && plat.RootHash != "" && !strings.EqualFold(cur.RootHash, plat.RootHash) {
 				return rootMismatchLock(ref, plat.RootHash, cur.RootHash)
