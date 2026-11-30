@@ -17,6 +17,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
@@ -198,7 +199,7 @@ func (b *fakeBackend) SaveHost(ctx context.Context, h client.Host) error {
 }
 
 // RemoveHost removes one host as the real backend does: nothing once ctx has ended.
-func (b *fakeBackend) RemoveHost(ctx context.Context, h client.Host) error {
+func (b *fakeBackend) RemoveHost(ctx context.Context, h client.Host) (engine.RemoveHostResult, error) {
 	b.mu.Lock()
 	b.removeCtx = ctx
 	b.mu.Unlock()
@@ -207,7 +208,7 @@ func (b *fakeBackend) RemoveHost(ctx context.Context, h client.Host) error {
 		<-b.removeGate
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return engine.RemoveHostResult{}, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -231,7 +232,7 @@ func (b *fakeBackend) RemoveHost(ctx context.Context, h client.Host) error {
 		}
 	}
 	b.saved = append(b.saved, append([]client.Host(nil), b.hosts...))
-	return nil
+	return engine.RemoveHostResult{Host: h.Name, HostEntry: h, Action: "forgot", Forgot: true}, nil
 }
 
 func (b *fakeBackend) DefaultHost() string {

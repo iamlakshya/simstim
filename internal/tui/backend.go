@@ -12,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
@@ -25,7 +26,7 @@ type Backend interface {
 	// anything once ctx has ended.
 	LoadHosts(ctx context.Context) ([]client.Host, error)
 	SaveHost(ctx context.Context, host client.Host) error
-	RemoveHost(ctx context.Context, host client.Host) error
+	RemoveHost(ctx context.Context, host client.Host) (engine.RemoveHostResult, error)
 	DefaultHost() string
 	Settings() client.Settings
 	// Dial opens a background connection. It never prompts.
@@ -86,9 +87,17 @@ type Conn interface {
 
 var _ Conn = (*client.Conn)(nil)
 
-// realBackend talks to real hosts through package client.
+// realBackend talks to real hosts through internal/engine and internal/client.
 type realBackend struct {
-	local onboard.Local
+	local  onboard.Local
+	engine *engine.Engine
+}
+
+func (b realBackend) eng() *engine.Engine {
+	if b.engine != nil {
+		return b.engine
+	}
+	return engine.New(engine.Deps{Store: client.DefaultStore()})
 }
 
 func (b realBackend) Local() onboard.Local {
@@ -98,27 +107,32 @@ func (b realBackend) Local() onboard.Local {
 	return b.local
 }
 
-func (realBackend) LoadHosts(ctx context.Context) ([]client.Host, error) {
+func (b realBackend) LoadHosts(ctx context.Context) ([]client.Host, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return client.LoadHosts()
+	return b.eng().Store().LoadHosts()
 }
 
-func (realBackend) SaveHost(ctx context.Context, h client.Host) error {
-	return client.SaveHostLocked(ctx, h, "launcher")
+func (b realBackend) SaveHost(ctx context.Context, h client.Host) error {
+	return b.eng().Store().SaveHostLocked(ctx, h, "launcher")
 }
 
-func (realBackend) RemoveHost(ctx context.Context, h client.Host) error {
-	_, err := client.RemoveHost(ctx, h.Name, "launcher")
-	return err
+func (b realBackend) RemoveHost(ctx context.Context, h client.Host) (engine.RemoveHostResult, error) {
+	return b.eng().ForgetHost(ctx, engine.ForgetHostRequest{
+		Host: h.Name,
+		Op:   "launcher",
+	}, nil)
 }
-func (realBackend) DefaultHost() string {
-	d, _ := client.LoadDefaultHost()
+
+func (b realBackend) DefaultHost() string {
+	d, _ := b.eng().Store().LoadDefaultHost()
 	return d
 }
-func (realBackend) Settings() client.Settings                 { return client.LoadSettings() }
-func (realBackend) LoadSettings() (client.Settings, string)   { return client.LoadSettingsChecked() }
+func (b realBackend) Settings() client.Settings { return b.eng().Store().LoadSettings() }
+func (b realBackend) LoadSettings() (client.Settings, string) {
+	return b.eng().Store().LoadSettingsChecked()
+}
 func (realBackend) HelperVersion() string                     { return client.HelperVersion() }
 func (realBackend) Memory() memory                            { return loadMemory() }
 func (realBackend) Remember(lists map[string]client.HostList) { client.RememberLists(lists) }

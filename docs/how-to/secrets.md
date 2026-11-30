@@ -126,7 +126,7 @@ On the host, root — and anything running outside the wall as your login user t
 
 - **Trusted hosts (`trusted = true`):** receive any configured secret unless its `[secrets.NAME]` table sets `on_hosts` without naming that host.
 - **Untrusted hosts (`trusted = false`, the default for remote SSH hosts):** receive a secret only when `[secrets.NAME] on_hosts` explicitly lists that host. Otherwise the client stops **before** running the secret's command (so a refused secret never unlocks your password manager). At an interactive terminal (`new`, `resume` or `simstim <agent>`), it asks once whether to mark the host trusted (`Mark <host> trusted? [y/N]`), running the same pinned-key check as `host set <host> trusted=true`. Without a terminal, with `--no-input` or in the launcher, it refuses with exit code `5` (`grant_refused`) and prints `Try: simstim host set <host> trusted=true`.
-- **When removing a host (`host rm`):** simstim works out from your config and the host's session records which secrets that host received (`secrets`, SSH keys, `on_hosts` entries and session manifests) and prints a rotate list (`Rotate these secrets, which <host> got: …`). There is no grant ledger file on disk.
+- **When removing a host (`host rm` or the launcher):** simstim works out from your config and the host's session records which secrets that host received (`secrets`, SSH keys, `on_hosts` entries and session manifests) and prints a rotate list (`Rotate these secrets, which <host> got: …`) or shows it in the launcher's notice. There is no grant ledger file on disk.
 
 ## After a resume
 

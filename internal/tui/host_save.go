@@ -3,10 +3,12 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 type hostSavedMsg struct {
@@ -14,6 +16,7 @@ type hostSavedMsg struct {
 	seq        int
 	host       client.Host
 	remove     bool
+	removed    engine.RemoveHostResult
 	err        error
 	completion *hostSaveCompletion
 }
@@ -26,8 +29,12 @@ func (m *Model) applyHostSaved(msg hostSavedMsg) tea.Cmd {
 		return m.toastErr(msg.err)
 	}
 	if msg.remove {
-		return tea.Batch(m.removeHost(msg.host.Name),
-			m.toast(toastSuccess, fmt.Sprintf("Forgot %s. Its sessions and the helper stay on the host.", msg.host.Name)))
+		okText := fmt.Sprintf("Forgot %s. Its sessions and the helper stay on the host.", msg.host.Name)
+		if len(msg.removed.RotateSecrets) > 0 {
+			hint := fmt.Sprintf("Rotate these secrets, which %s got: %s.", msg.host.Name, strings.Join(msg.removed.RotateSecrets, ", "))
+			return tea.Batch(m.removeHost(msg.host.Name), m.toastNext(toastSuccess, okText, hint))
+		}
+		return tea.Batch(m.removeHost(msg.host.Name), m.toast(toastSuccess, okText))
 	}
 	return nil
 }

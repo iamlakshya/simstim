@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 type saveContextKey struct{}
@@ -116,7 +117,7 @@ func TestTheLaunchersSaveStopsAtACancel(t *testing.T) {
 	if err := (realBackend{}).SaveHost(ctx, client.Host{Name: "new", SSH: "new"}); !errors.Is(err, context.Canceled) {
 		t.Errorf("the launcher's save after a cancel = %v", err)
 	}
-	if err := (realBackend{}).RemoveHost(ctx, client.Host{Name: "kept", SSH: "kept"}); !errors.Is(err, context.Canceled) {
+	if _, err := (realBackend{}).RemoveHost(ctx, client.Host{Name: "kept", SSH: "kept"}); !errors.Is(err, context.Canceled) {
 		t.Errorf("the launcher's remove after a cancel = %v", err)
 	}
 	if _, err := (realBackend{}).LoadHosts(ctx); !errors.Is(err, context.Canceled) {
@@ -350,5 +351,55 @@ func TestLauncherSaveHostKeepsConcurrentHostAndRespectsLock(t *testing.T) {
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "host_busy" || ue.Hint == "" {
 		t.Fatalf("locked SaveHost err = %v, want host_busy with hint", err)
+	}
+}
+
+// Removing a host through an injected Engine uses its explicit Store via
+// engine.ForgetHost and surfaces secrets to rotate in the confirmation toast.
+func TestLauncherRemoveThroughInjectedEngineSurfacesRotateSecrets(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st := client.NewStore(client.Roots{
+		ConfigDir:  filepath.Join(root, "config"),
+		CacheDir:   filepath.Join(root, "cache"),
+		StateDir:   filepath.Join(root, "state"),
+		HomeDir:    filepath.Join(root, "home"),
+		RuntimeDir: filepath.Join(root, "run"),
+	})
+	eng := engine.New(engine.Deps{Store: st})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := st.SaveHosts(ctx, []client.Host{
+		{Name: "secret-box", SSH: "me@secret-box", Secrets: []string{"ROTATE_ME"}},
+		{Name: "other", SSH: "me@other"},
+	}); err != nil {
+		t.Fatalf("SaveHosts: %v", err)
+	}
+	m := New(ctx, realBackend{engine: eng}, Options{Now: func() time.Time { return now }, Engine: eng})
+	m.after = func(time.Duration, tea.Msg) tea.Cmd { return nil }
+	t.Cleanup(func() { cancel(); m.Close() })
+
+	cmd := removeHostDialog(m.hostByName("secret-box").host).run(m)
+	msg := hostSaveReply(t, cmd())
+	if msg.err != nil {
+		t.Fatalf("injected engine remove failed: %v", msg.err)
+	}
+	_, _ = m.Update(msg)
+
+	if m.hostByName("secret-box") != nil {
+		t.Fatal("launcher kept secret-box after removal")
+	}
+	if _, err := st.FindHost("secret-box"); err == nil {
+		t.Fatal("secret-box remained in scoped Store")
+	}
+	if _, err := st.FindHost("other"); err != nil {
+		t.Fatalf("other host missing from scoped Store: %v", err)
+	}
+	if len(m.toasts.shown) == 0 {
+		t.Fatal("expected success toast with rotate-secrets hint")
+	}
+	got := m.toasts.shown[len(m.toasts.shown)-1]
+	if got.kind != toastSuccess || !strings.Contains(got.text, "Forgot secret-box.") || !strings.Contains(got.hint, "ROTATE_ME") {
+		t.Fatalf("toast = %+v, want Forgot secret-box with ROTATE_ME rotate hint", got)
 	}
 }

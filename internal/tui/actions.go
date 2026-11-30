@@ -451,13 +451,13 @@ func (m *Model) deleteSession(host string, s client.Session) tea.Cmd {
 func (m *Model) saveHosts(host client.Host, remove bool) tea.Cmd {
 	be := m.be
 	return m.bgCmd(func(ctx context.Context) tea.Msg {
-		var err error
+		msg := hostSavedMsg{host: host, remove: remove}
 		if remove {
-			err = be.RemoveHost(ctx, host)
+			msg.removed, msg.err = be.RemoveHost(ctx, host)
 		} else {
-			err = be.SaveHost(ctx, host)
+			msg.err = be.SaveHost(ctx, host)
 		}
-		return m.completeHostSave(hostSavedMsg{host: host, remove: remove, err: err})
+		return m.completeHostSave(msg)
 	})
 }
 

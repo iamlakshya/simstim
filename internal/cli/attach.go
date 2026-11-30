@@ -373,7 +373,11 @@ func flipCmd() *cobra.Command {
 			if err := checkLauncher(cmd, "the switcher", brand.Name+" flip <host>/<session>, or "+brand.Name+" ls"); err != nil {
 				return err
 			}
-			return tui.RunWith(cmd.Context(), tui.Options{Switcher: true, Local: onboard.System{Providers: providersOf(cmd)}})
+			return tui.RunWith(cmd.Context(), tui.Options{
+				Switcher: true,
+				Local:    onboard.System{Providers: providersOf(cmd)},
+				Engine:   appFrom(cmd).engine,
+			})
 		},
 	}
 	addRestart(cmd, &restart)

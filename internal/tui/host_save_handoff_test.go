@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 type hostSaveTestBackend struct {
@@ -45,15 +46,16 @@ func (b *hostSaveTestBackend) SaveHost(ctx context.Context, host client.Host) er
 	return b.afterHostMutation(ctx)
 }
 
-func (b *hostSaveTestBackend) RemoveHost(ctx context.Context, host client.Host) error {
+func (b *hostSaveTestBackend) RemoveHost(ctx context.Context, host client.Host) (engine.RemoveHostResult, error) {
 	b.removeCalls.Add(1)
 	if b.removeErr != nil {
-		return b.removeErr
+		return engine.RemoveHostResult{}, b.removeErr
 	}
-	if err := b.fakeBackend.RemoveHost(ctx, host); err != nil {
-		return err
+	res, err := b.fakeBackend.RemoveHost(ctx, host)
+	if err != nil {
+		return engine.RemoveHostResult{}, err
 	}
-	return b.afterHostMutation(ctx)
+	return res, b.afterHostMutation(ctx)
 }
 
 func (b *hostSaveTestBackend) afterHostMutation(ctx context.Context) error {

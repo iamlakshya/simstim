@@ -12,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/bundle"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/diag"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
@@ -53,9 +54,9 @@ func (b *handoffBackend) SaveHost(ctx context.Context, host client.Host) error {
 	return b.fakeBackend.SaveHost(ctx, host)
 }
 
-func (b *handoffBackend) RemoveHost(ctx context.Context, host client.Host) error {
+func (b *handoffBackend) RemoveHost(ctx context.Context, host client.Host) (engine.RemoveHostResult, error) {
 	if err := b.gate(ctx, "remove-host"); err != nil {
-		return err
+		return engine.RemoveHostResult{}, err
 	}
 	return b.fakeBackend.RemoveHost(ctx, host)
 }

@@ -39,7 +39,7 @@ func Run(ctx context.Context) error { return RunWith(ctx, Options{}) }
 
 // RunWith opens the launcher with options; Motion is set from the settings.
 func RunWith(ctx context.Context, o Options) error {
-	return runWith(ctx, realBackend{local: o.Local}, o)
+	return runWith(ctx, realBackend{local: o.Local, engine: o.Engine}, o)
 }
 
 func runWith(ctx context.Context, be Backend, o Options) error {

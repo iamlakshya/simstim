@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // cells is the width of s in terminal cells, ignoring escape sequences.
@@ -218,6 +220,10 @@ func fuzzyPos(q, s string) []bool {
 func errText(err error) (msg, hint string) {
 	if err == nil {
 		return "", ""
+	}
+	var ee *engine.Error
+	if errors.As(err, &ee) {
+		return client.CleanLine(ee.Message), client.CleanLine(ee.Try.FormatCLI())
 	}
 	// An error can hold what a host sent.
 	if ue, ok := asUserError(err); ok {

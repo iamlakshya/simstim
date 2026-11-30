@@ -13,6 +13,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
@@ -39,6 +40,9 @@ type Options struct {
 	// Local is the guided setup's view of this computer. The command tree
 	// passes one that knows its providers.
 	Local onboard.Local
+	// Engine is the shared core built by the composition root (decision 0066).
+	// Nil falls back to a default Engine backed by client.DefaultStore.
+	Engine *engine.Engine
 }
 
 // Model is the launcher: one list at a time, and the dialogs drawn over it.

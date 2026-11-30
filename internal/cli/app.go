@@ -63,6 +63,7 @@ func withApp(ctx context.Context, a *app) context.Context {
 		return ctx
 	}
 	ctx = context.WithValue(ctx, appKey{}, a)
+	ctx = client.WithStore(ctx, a.engine.Store())
 	return client.WithMachineOpener(ctx, a.engine.OpenMachine)
 }
 

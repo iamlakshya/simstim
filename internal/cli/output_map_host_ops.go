@@ -1,13 +1,8 @@
 package cli
 
 import (
-	"context"
-	"fmt"
-	"io"
 	"maps"
-	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -186,113 +181,4 @@ func mapHostAlertsTestResult(hostName, event string, res []client.AlertResult) s
 		Failed:  failed,
 		Results: deliveries,
 	}
-}
-
-func setRmMachineMeta(res *schema.HostRmResult, h client.Host) {
-	if res == nil || h.Machine == nil {
-		return
-	}
-	res.Provider = h.Machine.Provider
-	res.MachineID = h.Machine.ID
-}
-
-func recordRmForgot(res *schema.HostRmResult, h client.Host, rotate []string) {
-	if res == nil {
-		return
-	}
-	res.V = schema.Version
-	res.Host = h.Name
-	res.Action = "forgot"
-	res.Forgot = true
-	res.MachineKept = h.Machine != nil
-	setRmMachineMeta(res, h)
-	res.RotateSecrets = slices.Clone(rotate)
-}
-
-func recordRmDestroyed(res *schema.HostRmResult, h client.Host, alreadyGone bool, rotate []string) {
-	if res == nil {
-		return
-	}
-	res.V = schema.Version
-	res.Host = h.Name
-	if res.Purged {
-		res.Action = "purged_and_destroyed"
-	} else {
-		res.Action = "destroyed"
-	}
-	res.Forgot = true
-	res.Destroyed = !alreadyGone
-	res.AlreadyGone = alreadyGone
-	setRmMachineMeta(res, h)
-	res.RotateSecrets = slices.Clone(rotate)
-}
-
-func recordRmPurgeFinish(res *schema.HostRmResult, h client.Host, rotate []string) {
-	if res == nil {
-		return
-	}
-	res.V = schema.Version
-	res.Host = h.Name
-	res.Action = "purged"
-	res.Forgot = true
-	res.Purged = true
-	res.MachineKept = h.Machine != nil
-	setRmMachineMeta(res, h)
-	res.RotateSecrets = slices.Clone(rotate)
-}
-
-func printPurgeReport(w io.Writer, hostName string, res api.PurgeResult) {
-	if len(res.RemovedSessions) > 0 {
-		fmt.Fprintf(w, "Stopped and removed %s on %s: %s.\n",
-			purgePlural(len(res.RemovedSessions), "session", "sessions"),
-			hostName, strings.Join(res.RemovedSessions, ", "))
-	}
-	if len(res.Removed) > 0 {
-		clean := make([]string, len(res.Removed))
-		for i, item := range res.Removed {
-			clean[i] = api.CleanText(item, 200)
-		}
-		fmt.Fprintf(w, "Removed on %s: %s.\n", hostName, strings.Join(clean, ", "))
-	}
-	for _, item := range res.Kept {
-		fmt.Fprintf(w, "Could not remove on %s: %s.\n", hostName, api.CleanText(item, 200))
-	}
-	for _, warn := range res.Warnings {
-		fmt.Fprintf(w, "Note on %s: %s.\n", hostName, api.CleanText(warn, 200))
-	}
-	fmt.Fprintln(w, "Wipe is best effort: deleted files can stay on SSDs and copy-on-write file systems.")
-}
-
-func purgeBaselineCheck(ctx context.Context, w io.Writer, h client.Host, getTransport func() (client.Transport, error), res *schema.HostRmResult) {
-	before, ok, err := client.LoadBaseline(h.Name)
-	if err != nil || !ok {
-		return
-	}
-	t, err := getTransport()
-	if err != nil {
-		if res != nil {
-			res.BaselineError = err.Error()
-		}
-		fmt.Fprintf(w, "Could not check home changes on %s: %v.\n", h.Name, err)
-		return
-	}
-	bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	after, err := client.CaptureBaseline(bctx, t)
-	if err != nil {
-		if res != nil {
-			res.BaselineError = err.Error()
-		}
-		fmt.Fprintf(w, "Could not check home changes on %s: %v.\n", h.Name, err)
-		return
-	}
-	changed := client.DiffBaseline(before, after, nil)
-	if len(changed) > 0 {
-		if res != nil {
-			res.BaselineChanged = slices.Clone(changed)
-		}
-		fmt.Fprintf(w, "Changed since you added %s: %s.\n", h.Name, strings.Join(changed, ", "))
-		return
-	}
-	fmt.Fprintf(w, "No unexplained changes in startup files, systemd user units or crontab since you added %s.\n", h.Name)
 }

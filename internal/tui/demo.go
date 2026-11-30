@@ -10,6 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // Demo mode shows the launcher with sample hosts and sessions. Nothing
@@ -85,9 +86,9 @@ func (b *demoBackend) SaveHost(ctx context.Context, h client.Host) error {
 	return nil
 }
 
-func (b *demoBackend) RemoveHost(ctx context.Context, h client.Host) error {
+func (b *demoBackend) RemoveHost(ctx context.Context, h client.Host) (engine.RemoveHostResult, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return engine.RemoveHostResult{}, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -98,7 +99,7 @@ func (b *demoBackend) RemoveHost(ctx context.Context, h client.Host) error {
 		}
 	}
 	b.hosts = out
-	return nil
+	return engine.RemoveHostResult{Host: h.Name, HostEntry: h, Action: "forgot", Forgot: true}, nil
 }
 
 func (b *demoBackend) DefaultHost() string { return "" }

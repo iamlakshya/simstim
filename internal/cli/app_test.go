@@ -169,4 +169,33 @@ func TestPrompterObserverInputOff(t *testing.T) {
 	if !strings.HasSuffix(na.Try.FormatCLI(), " --yes") {
 		t.Fatalf("observer Try = %q, want suffix --yes", na.Try.FormatCLI())
 	}
+
+	// AnswerString with Target includes the target value after the flag.
+	pRm := &prompter{
+		ctx:     context.Background(),
+		in:      strings.NewReader(""),
+		out:     &out,
+		on:      false,
+		line:    []string{"host", "rm", "box", "--destroy"},
+		flagsAt: 4,
+		path:    brand.Name + " host rm",
+	}
+	_, err = pRm.observer().Ask(context.Background(), engine.Question{
+		Prompt: engine.PromptHostRmDestroy,
+		Need:   "the typed host name to delete box",
+		Target: "box",
+	})
+	if !errors.As(err, &na) || !strings.HasSuffix(na.Try.FormatCLI(), " --confirm box") {
+		t.Fatalf("observer AnswerString Try = %v, want suffix --confirm box", err)
+	}
+
+	// AnswerChoice includes the first choice after the flag.
+	_, err = pRm.observer().Ask(context.Background(), engine.Question{
+		Prompt:  engine.PromptHostRmRootStep,
+		Need:    "how to undo recorded root steps on box",
+		Choices: []string{"run", "print", "skip"},
+	})
+	if !errors.As(err, &na) || !strings.HasSuffix(na.Try.FormatCLI(), " --root-step run") {
+		t.Fatalf("observer AnswerChoice Try = %v, want suffix --root-step run", err)
+	}
 }

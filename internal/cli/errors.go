@@ -148,6 +148,10 @@ func describe(err error, cmd *cobra.Command) report {
 			suggestions: ee.Suggestions,
 			user:        true,
 		}
+		var un *client.UnknownNameError
+		if errors.As(err, &un) && cmd != nil {
+			r.suggestions, r.try = suggestName(cmd, un)
+		}
 		if r.code == "" {
 			r.code = "error"
 		}

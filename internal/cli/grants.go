@@ -88,17 +88,6 @@ func markHostTrustedAfterPrompt(ctx context.Context, cmd *cobra.Command, h *clie
 	return nil
 }
 
-// rotateSecretsForRm collects secret names host h may have received from
-// config, cached session records and any live sessions inspected before removal.
-func rotateSecretsForRm(h client.Host, liveSessions []client.Session) []string {
-	settings := client.LoadSettings()
-	cached := client.LoadSessionCache().Sessions[h.Name]
-	all := make([]client.Session, 0, len(cached)+len(liveSessions))
-	all = append(all, cached...)
-	all = append(all, liveSessions...)
-	return client.RotateSecretsForHost(settings, h, all)
-}
-
 func printRotateSecrets(out io.Writer, hostName string, names []string) {
 	if len(names) == 0 {
 		return

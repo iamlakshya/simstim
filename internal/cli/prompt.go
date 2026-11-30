@@ -65,32 +65,28 @@ type question = engine.Prompt
 
 // The questions that commands ask directly through prompter, sourced from
 // internal/engine. Prompts asked through client hooks (PromptHostKey,
-// PromptCPFlagged and PromptPullFlagged) also live in engine.Prompts().
+// PromptCPFlagged and PromptPullFlagged) or through engine use cases
+// (host removal) also live in engine.Prompts().
 var (
-	qInstallHelper      = &engine.PromptInstallHelper
-	qHostRekey          = &engine.PromptHostRekey
-	qAddAgents          = &engine.PromptAddAgents
-	qMakeFolder         = &engine.PromptMakeFolder
-	qSetupScript        = &engine.PromptSetupScript
-	qRepoGrants         = &engine.PromptRepoGrants
-	qAllowWake          = &engine.PromptAllowWake
-	qFix                = &engine.PromptFix
-	qHostFix            = &engine.PromptHostFix
-	qDestroy            = &engine.PromptDestroy
-	qHostRmDestroy      = &engine.PromptHostRmDestroy
-	qHostRmPurge        = &engine.PromptHostRmPurge
-	qHostRmDeleteLogins = &engine.PromptHostRmDeleteLogins
-	qHostRmRootStep     = &engine.PromptHostRmRootStep
-	qHostSetTrust       = &engine.PromptHostSetTrust
-	qSetup              = &engine.PromptSetup
-	qSSHConfig          = &engine.PromptSSHConfig
-	qOpenSSHConfig      = &engine.PromptOpenSSHConfig
-	qDelete             = &engine.PromptDelete
-	qPrune              = &engine.PromptPrune
-	qRewind             = &engine.PromptRewind
-	qRestart            = &engine.PromptRestart
-	qPolicyApply        = &engine.PromptPolicyApply
-	qPolicyLearn        = &engine.PromptPolicyLearn
+	qInstallHelper = &engine.PromptInstallHelper
+	qHostRekey     = &engine.PromptHostRekey
+	qAddAgents     = &engine.PromptAddAgents
+	qMakeFolder    = &engine.PromptMakeFolder
+	qSetupScript   = &engine.PromptSetupScript
+	qRepoGrants    = &engine.PromptRepoGrants
+	qAllowWake     = &engine.PromptAllowWake
+	qFix           = &engine.PromptFix
+	qHostFix       = &engine.PromptHostFix
+	qHostSetTrust  = &engine.PromptHostSetTrust
+	qSetup         = &engine.PromptSetup
+	qSSHConfig     = &engine.PromptSSHConfig
+	qOpenSSHConfig = &engine.PromptOpenSSHConfig
+	qDelete        = &engine.PromptDelete
+	qPrune         = &engine.PromptPrune
+	qRewind        = &engine.PromptRewind
+	qRestart       = &engine.PromptRestart
+	qPolicyApply   = &engine.PromptPolicyApply
+	qPolicyLearn   = &engine.PromptPolicyLearn
 )
 
 // questions returns every row from the canonical engine prompt table, for tests.
@@ -274,11 +270,18 @@ func (p *prompter) observer() engine.Observer {
 				if pr.Keep {
 					return engine.Answer{Confirmed: pr.Default, UsedDefault: true}, nil
 				}
+				flags := []string{pr.Flag}
+				switch {
+				case pr.AnswerKind == engine.AnswerString && q.Target != "":
+					flags = append(flags, q.Target)
+				case pr.AnswerKind == engine.AnswerChoice && len(q.Choices) > 0:
+					flags = append(flags, q.Choices[0])
+				}
 				na := engine.NewNeedsAnswer(q)
-				na.Try = engine.Try{Text: p.withFlags(pr.Flag)}
+				na.Try = engine.Try{Text: p.withFlags(flags...)}
 				return engine.Answer{}, na
 			}
-			if pr.AnswerKind == engine.AnswerString && q.Target != "" {
+			if q.Target != "" {
 				ok, err := p.typedName(q.Text, q.Target)
 				if err != nil {
 					return engine.Answer{}, err
