@@ -263,6 +263,12 @@ func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAtta
 	}
 	fmt.Fprintf(errOut, "Pulled %s into %s (working tree unchanged).\nNext: git diff HEAD...%s\n",
 		pulledSummary, client.CleanLine(res.Into), client.ShellQuote(res.Into))
+	fireCLILaptopHook(ctx, cmd, &settings, client.HookInput{
+		Event:   client.LaptopHookPull,
+		Host:    out.Host.Name,
+		Session: client.HookSession(out.Session),
+		Reason:  pullHookReason("branch", &res),
+	})
 	return nil
 }
 

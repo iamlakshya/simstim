@@ -391,5 +391,8 @@ func (m *Model) onAttachDone(msg attachDoneMsg) tea.Cmd {
 	if notice := r.Observed.DetachNotice(msg.name); notice != "" {
 		cmds = append(cmds, m.toast(toastWarning, notice))
 	}
+	if hookCmd := m.fireLaptopHook(client.AttachHookInput(msg.host, m.sessionMeta(msg.host, msg.id, msg.name), r)); hookCmd != nil {
+		cmds = append(cmds, hookCmd)
+	}
 	return tea.Batch(cmds...)
 }

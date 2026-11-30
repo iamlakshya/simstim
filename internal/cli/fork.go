@@ -149,6 +149,11 @@ func runFork(cmd *cobra.Command, target string, o forkOpts) error {
 		for _, ch := range r.Children {
 			if ch.Session != nil {
 				client.RememberSession(f.host.Name, *ch.Session)
+				fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
+					Event:   client.LaptopHookStart,
+					Host:    f.host.Name,
+					Session: client.HookSession(*ch.Session),
+				})
 			}
 		}
 		return nil

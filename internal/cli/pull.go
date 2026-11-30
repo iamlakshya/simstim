@@ -80,14 +80,36 @@ func pullCmd() *cobra.Command {
 					case apply:
 						mode = "apply"
 					}
+					fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
+						Event:   client.LaptopHookPull,
+						Host:    h.Name,
+						Session: client.HookSession(*s),
+						Reason:  pullHookReason(mode, gitRes),
+					})
 					return printJSONCmd(cmd, mapPullResult(h.Name, *s, mode, gitRes, convRes))
 				}
-				return offerPullConversation(ctx, cmd, h, conn, s, "", pullConversationOpts{
+				if err := offerPullConversation(ctx, cmd, h, conn, s, "", pullConversationOpts{
 					Mode:         api.PullModeAsk,
 					Explicit:     conversation,
 					Force:        force,
 					AllowFlagged: allowFlagged,
+				}); err != nil {
+					return err
+				}
+				mode := "branch"
+				switch {
+				case !wantGit:
+					mode = "conversation"
+				case apply:
+					mode = "apply"
+				}
+				fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
+					Event:   client.LaptopHookPull,
+					Host:    h.Name,
+					Session: client.HookSession(*s),
+					Reason:  pullHookReason(mode, gitRes),
 				})
+				return nil
 			})
 		},
 	}
@@ -100,6 +122,21 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&conversation, "conversation", false, "bring the session's agent conversation back to this laptop without asking (conversation only unless combined with --into, --repo, --include-dirty or --apply)")
 	addJSON(cmd, &asJSON)
 	return cmd
+}
+
+func pullHookReason(mode string, gitRes *client.PullBundleResult) string {
+	switch {
+	case mode == "conversation":
+		return "conversation"
+	case gitRes != nil && gitRes.NothingNew:
+		return "nothing new"
+	case mode == "apply":
+		return "applied to working tree"
+	case gitRes != nil && gitRes.Into != "":
+		return "branch " + gitRes.Into
+	default:
+		return mode
+	}
 }
 
 func checkPullFlags(into string, force, apply bool) error {

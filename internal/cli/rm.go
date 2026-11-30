@@ -114,6 +114,21 @@ func removeSession(cmd *cobra.Command, a address, yes bool) error {
 				return err
 			}
 		}
+		fireCLILaptopHook(dctx, cmd, nil, client.HookInput{
+			Event:   client.LaptopHookRm,
+			Host:    f.host.Name,
+			Session: client.HookSession(*f.s),
+		})
+		for _, cs := range res.Sessions {
+			if cs.ID == f.s.ID {
+				continue
+			}
+			fireCLILaptopHook(dctx, cmd, nil, client.HookInput{
+				Event:   client.LaptopHookRm,
+				Host:    f.host.Name,
+				Session: client.HookSession(cs),
+			})
+		}
 		return printRemoveSessionOutput(cmd, f, res)
 	})
 	if err != nil && a.host.IsSessionMachine() && isMachineGoneError(err) {

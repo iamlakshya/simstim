@@ -30,5 +30,8 @@ func (m *Model) onOpDone(msg opDoneMsg) tea.Cmd {
 	if m.rename != nil && m.rename.busy {
 		m.rename = nil
 	}
+	if len(msg.hookFails) > 0 {
+		cmd = tea.Batch(append([]tea.Cmd{cmd}, m.hookWarningCmds(msg.hookFails)...)...)
+	}
 	return cmd
 }

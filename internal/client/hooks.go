@@ -111,6 +111,39 @@ func HookSession(s Session) schema.AlertEventSession {
 	}
 }
 
+// AttachHookInput converts an attach outcome into the matching laptop hook
+// event (detach, exited or failed).
+func AttachHookInput(host string, sess schema.AlertEventSession, res AttachResult) HookInput {
+	in := HookInput{
+		Host:    host,
+		Session: sess,
+	}
+	if res.Ended == nil {
+		in.Event = LaptopHookDetach
+		return in
+	}
+	e := res.Ended
+	if e.ExitCode == 0 && e.Signal == "" && !e.OOM {
+		code := 0
+		in.Event = LaptopHookExited
+		in.ExitCode = &code
+		return in
+	}
+	in.Event = LaptopHookFailed
+	if e.ExitCode >= 0 {
+		code := e.ExitCode
+		in.ExitCode = &code
+	}
+	in.Signal = e.Signal
+	switch {
+	case e.OOM:
+		in.Reason = "oom"
+	case e.ExitCode == -1:
+		in.Reason = "stopped"
+	}
+	return in
+}
+
 // BuildHookEvent constructs a versioned schema.AlertEvent for a laptop hook.
 func BuildHookEvent(in HookInput) schema.AlertEvent {
 	at := in.Time

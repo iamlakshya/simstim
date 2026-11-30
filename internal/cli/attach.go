@@ -41,11 +41,13 @@ func attachResult(ctx context.Context, h client.Host, id, name string) (client.A
 		return client.AttachResult{}, &client.UserError{Msg: "attach needs a terminal", Hint: "Run it from a terminal, not a pipe.", Code: "no_terminal", Kind: client.KindUsage}
 	}
 	client.RememberLast(h.Name, id, name)
+	rawName := name
 	// The name comes from the host: it is cleaned before it is drawn. The
 	// session's own bytes pass as they are.
 	name = shown(name)
+	settings := client.LoadSettings()
 	res, err := client.Attach(ctx, client.AttachOptions{
-		Host: h, Session: id, Settings: client.LoadSettings(), Interactive: true,
+		Host: h, Session: id, Settings: settings, Interactive: true,
 		In: ios.InFile(), Out: ios.OutFile(), Err: ios.ErrOut,
 	})
 	if err != nil {
@@ -63,6 +65,10 @@ func attachResult(ctx context.Context, h client.Host, id, name string) (client.A
 		if line := nextWaitingDetachLine(ctx, h.Name, id); line != "" {
 			fmt.Fprintln(ios.ErrOut, line)
 		}
+	}
+	if len(settings.Hooks) > 0 {
+		sess := attachSessionMeta(ctx, h.Name, id, rawName)
+		fireAttachedLaptopHook(ctx, settings, client.AttachHookInput(h.Name, sess, res))
 	}
 	return res, nil
 }

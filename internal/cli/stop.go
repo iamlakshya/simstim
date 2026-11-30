@@ -42,6 +42,34 @@ func stopCmd() *cobra.Command {
 				for _, ss := range res.Sessions {
 					stopSessionSync(ctx, h.Name, ss.ID)
 				}
+				stopReason := ""
+				switch {
+				case res.AlreadyStopped && res.MemoryKept:
+					stopReason = "already stopped (memory kept)"
+				case res.AlreadyStopped:
+					stopReason = "already stopped"
+				case res.MemoryDiscarded:
+					stopReason = "memory discarded"
+				case res.MemoryKept:
+					stopReason = "memory kept"
+				}
+				fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
+					Event:   client.LaptopHookStop,
+					Host:    h.Name,
+					Session: client.HookSession(res.Session),
+					Reason:  stopReason,
+				})
+				for _, ss := range res.Sessions {
+					if ss.ID == res.Session.ID {
+						continue
+					}
+					fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
+						Event:   client.LaptopHookStop,
+						Host:    h.Name,
+						Session: client.HookSession(ss),
+						Reason:  stopReason,
+					})
+				}
 				if asJSON {
 					return printStopJSON(cmd, h.Name, res)
 				}

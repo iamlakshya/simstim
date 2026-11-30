@@ -212,16 +212,47 @@ func (e *Engine) LocalHooks() LocalHooks { return e.hooks }
 // Now returns the current time from e's clock.
 func (e *Engine) Now() time.Time { return e.clock() }
 
+type laptopEventSinkKey struct{}
+
+// LaptopEventSink handles a client-side laptop hook event.
+type LaptopEventSink func(ctx context.Context, settings client.Settings, ev schema.AlertEvent)
+
+// WithLaptopEventSink overrides Engine's OnLaptopEvent callback for ctx (for
+// example, so the Bubble Tea launcher routes hook warnings into toasts instead
+// of writing to stderr while alt-screen is active).
+func WithLaptopEventSink(ctx context.Context, fn LaptopEventSink) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, laptopEventSinkKey{}, fn)
+}
+
+func laptopEventSinkFrom(ctx context.Context) LaptopEventSink {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(laptopEventSinkKey{}).(LaptopEventSink)
+	return fn
+}
+
 // EmitLaptopEvent builds a schema.AlertEvent from in (filling Time from e's
-// clock when zero) and delivers it to the adapter's OnLaptopEvent callback.
+// clock when zero) and delivers it to any context sink or the adapter's
+// OnLaptopEvent callback.
 func (e *Engine) EmitLaptopEvent(ctx context.Context, settings client.Settings, in client.HookInput) {
-	if e == nil || e.onLaptopEvent == nil || len(settings.Hooks) == 0 {
+	if e == nil || len(settings.Hooks) == 0 {
+		return
+	}
+	fn := laptopEventSinkFrom(ctx)
+	if fn == nil {
+		fn = e.onLaptopEvent
+	}
+	if fn == nil {
 		return
 	}
 	if in.Time.IsZero() {
 		in.Time = e.Now()
 	}
-	e.onLaptopEvent(ctx, settings, client.BuildHookEvent(in))
+	fn(ctx, settings, client.BuildHookEvent(in))
 }
 
 func (e *Engine) dialSession(ctx context.Context, h client.Host, interactive bool) (SessionConn, error) {

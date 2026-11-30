@@ -195,8 +195,26 @@ func (m *Model) onStopped(msg stoppedMsg) tea.Cmd {
 	name := client.CleanLine(msg.name)
 	host := client.CleanLine(msg.host)
 	notice := fmt.Sprintf("Stopped %s on %s. Its work stays.", name, host)
+	reason := ""
 	if msg.res != nil && msg.res.AlreadyStopped {
 		notice = fmt.Sprintf("%s on %s is already stopped.", name, host)
+		reason = "already stopped"
 	}
-	return tea.Batch(m.toast(toastSuccess, notice), m.listSessions(h))
+	cmds := []tea.Cmd{m.toast(toastSuccess, notice), m.listSessions(h)}
+	if msg.res != nil && msg.res.Session.ID != "" {
+		cmds = append(cmds, m.fireLaptopHook(client.HookInput{
+			Event:   client.LaptopHookStop,
+			Host:    msg.host,
+			Session: client.HookSession(msg.res.Session),
+			Reason:  reason,
+		}))
+	} else {
+		cmds = append(cmds, m.fireLaptopHook(client.HookInput{
+			Event:   client.LaptopHookStop,
+			Host:    msg.host,
+			Session: m.sessionMeta(msg.host, msg.id, msg.name),
+			Reason:  reason,
+		}))
+	}
+	return tea.Batch(cmds...)
 }

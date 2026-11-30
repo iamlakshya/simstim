@@ -37,6 +37,9 @@ func newApp(deps engine.Deps, hooks localSessionHooks) *app {
 	if isZeroEngineHooks(deps.LocalHooks) {
 		deps.LocalHooks = resolvedHooks.toEngine(nil)
 	}
+	if deps.OnLaptopEvent == nil {
+		deps.OnLaptopEvent = runCLILaptopHookEvent
+	}
 	return &app{
 		engine: engine.New(deps),
 		hooks:  resolvedHooks,
@@ -108,9 +111,11 @@ func attachApp(root *cobra.Command, a *app) {
 	walk = func(c *cobra.Command) {
 		if orig := c.RunE; orig != nil {
 			c.RunE = func(cmd *cobra.Command, args []string) error {
-				if !appAttached(cmd.Context()) {
-					cmd.SetContext(withApp(cmd.Context(), a))
+				ctx := cmd.Context()
+				if !appAttached(ctx) {
+					ctx = withApp(ctx, a)
 				}
+				cmd.SetContext(withHookCommand(ctx, cmd))
 				return orig(cmd, args)
 			}
 		}

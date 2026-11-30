@@ -74,7 +74,9 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 		}
 		baseArgs := r.args
 		sCopy := s
-		res, err := eng.StartSession(ctx, engine.StartSessionRequest{
+		var hookFails []client.HookFailure
+		sctx := withTUIHookSink(ctx, be, &hookFails)
+		res, err := eng.StartSession(sctx, engine.StartSessionRequest{
 			Host:               host,
 			Conn:               tuiConnAdapter{c: c},
 			Settings:           &sCopy,
@@ -126,9 +128,10 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 				grantWarn:    res.GrantWarning,
 				wallNotice:   wallNotice,
 				unpinnedHost: unpinnedHost,
+				hookFails:    hookFails,
 			}
 		}
-		return startedMsg{startReq: r, err: err, wallNotice: wallNotice, unpinnedHost: unpinnedHost}
+		return startedMsg{startReq: r, err: err, wallNotice: wallNotice, unpinnedHost: unpinnedHost, hookFails: hookFails}
 	}))
 }
 
@@ -165,6 +168,7 @@ func (m *Model) onStarted(msg startedMsg) tea.Cmd {
 			cmds = append(cmds, m.toast(toastInfo, client.CleanLine(n)))
 		}
 	}
+	cmds = append(cmds, m.hookWarningCmds(msg.hookFails)...)
 	if cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -236,12 +240,13 @@ func (m *Model) attachSelected() tea.Cmd {
 }
 
 type shellOpenedMsg struct {
-	h        *hostConn
-	hostName string
-	conn     Conn
-	s        *client.Session
-	created  bool
-	err      error
+	h         *hostConn
+	hostName  string
+	conn      Conn
+	s         *client.Session
+	created   bool
+	err       error
+	hookFails []client.HookFailure
 }
 
 // openSandboxShell opens or attaches to a shell inside the selected session's
@@ -261,12 +266,14 @@ func (m *Model) openSandboxShell() tea.Cmd {
 	}
 	settings, warnCmd := m.refreshSettings()
 	target := *s
-	c, host, hostName, eng, term := h.conn, h.host, h.name(), m.eng, m.terminalInfo()
+	c, be, host, hostName, eng, term := h.conn, m.be, h.host, h.name(), m.eng, m.terminalInfo()
 	return tea.Batch(warnCmd, m.bgCmd(func(ctx context.Context) tea.Msg {
 		cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
 		sCopy := settings
-		res, err := eng.OpenShellSession(cctx, engine.OpenShellRequest{
+		var hookFails []client.HookFailure
+		sctx := withTUIHookSink(cctx, be, &hookFails)
+		res, err := eng.OpenShellSession(sctx, engine.OpenShellRequest{
 			Host:         host,
 			Conn:         tuiConnAdapter{c: c},
 			Target:       target,
@@ -275,9 +282,9 @@ func (m *Model) openSandboxShell() tea.Cmd {
 			SkipRemember: true,
 		}, nil)
 		if err != nil {
-			return shellOpenedMsg{h: h, hostName: hostName, conn: c, err: err}
+			return shellOpenedMsg{h: h, hostName: hostName, conn: c, err: err, hookFails: hookFails}
 		}
-		return shellOpenedMsg{h: h, hostName: hostName, conn: c, s: res.Session, created: res.Created}
+		return shellOpenedMsg{h: h, hostName: hostName, conn: c, s: res.Session, created: res.Created, hookFails: hookFails}
 	}))
 }
 
@@ -310,7 +317,8 @@ func (m *Model) onShellOpened(msg shellOpenedMsg) tea.Cmd {
 	}
 	m.sel, m.autoSel = sessKey{found.name(), msg.s.ID}, false
 	m.syncSel()
-	return m.jack(found, msg.s.ID, msg.s.Name)
+	cmds := append(m.hookWarningCmds(msg.hookFails), m.jack(found, msg.s.ID, msg.s.Name))
+	return tea.Batch(cmds...)
 }
 
 // copyAttach copies the command that attaches to the selected session. It
@@ -350,11 +358,33 @@ func (m *Model) deleteSession(host string, s client.Session) tea.Cmd {
 	if !h.online() {
 		return m.toastErr(offlineErr(h))
 	}
-	id, c := s.ID, h.conn
+	id, c, be, settings := s.ID, h.conn, m.be, m.settings
 	return m.bgCmd(func(ctx context.Context) tea.Msg {
 		cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
 		res, err := c.DeleteNamed(cctx, id, s.Name)
+		var hookFails []client.HookFailure
+		if err == nil && len(settings.Hooks) > 0 {
+			if runner, ok := be.(laptopHookRunner); ok {
+				ev := client.BuildHookEvent(client.HookInput{
+					Event:   client.LaptopHookRm,
+					Host:    host,
+					Session: client.HookSession(s),
+				})
+				hookFails = append(hookFails, runner.RunLaptopHooks(cctx, settings, ev)...)
+				for _, cs := range res.Sessions {
+					if cs.ID == s.ID {
+						continue
+					}
+					cev := client.BuildHookEvent(client.HookInput{
+						Event:   client.LaptopHookRm,
+						Host:    host,
+						Session: client.HookSession(cs),
+					})
+					hookFails = append(hookFails, runner.RunLaptopHooks(cctx, settings, cev)...)
+				}
+			}
+		}
 		ok := fmt.Sprintf("Deleted %s on %s.", client.CleanLine(s.Name), client.CleanLine(host))
 		note, hint := client.WorktreeNote(host, res)
 		if note != "" {
@@ -362,9 +392,9 @@ func (m *Model) deleteSession(host string, s client.Session) tea.Cmd {
 		}
 		if hint != "" {
 			// An error kept the worktree: a warning, with what to try.
-			return opDoneMsg{host: host, warn: ok, hint: hint, err: err, drop: id}
+			return opDoneMsg{host: host, warn: ok, hint: hint, err: err, drop: id, hookFails: hookFails}
 		}
-		return opDoneMsg{host: host, ok: ok, err: err, drop: id}
+		return opDoneMsg{host: host, ok: ok, err: err, drop: id, hookFails: hookFails}
 	})
 }
 

@@ -264,6 +264,7 @@ type (
 		// warn, when set, replaces ok: the operation worked, with a
 		// problem that hint says how to fix.
 		warn, hint string
+		hookFails  []client.HookFailure
 	}
 	foldersMsg struct {
 		host, prefix string
@@ -280,6 +281,7 @@ type (
 		wallNotice      string            // unpinned host or raised-config notice
 		unpinnedHost    string            // host name when wallNotice is an unpinned notice
 		downgradePrompt *downgradeInfo    // non-nil when confirmation is required to downgrade
+		hookFails       []client.HookFailure
 	}
 	attachDoneMsg struct {
 		host, id, name string
@@ -393,6 +395,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return nil
 	case opDoneMsg:
 		return m.onOpDone(msg)
+	case hookWarnMsg:
+		return m.onHookWarn(msg)
 	case setupWarnMsg:
 		return m.toastSetupWarn(msg.warn)
 	case shellDoneMsg:
