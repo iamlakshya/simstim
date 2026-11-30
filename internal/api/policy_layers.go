@@ -71,6 +71,7 @@ type LayerSandbox struct {
 	CopyMax         string            `json:"copy_max,omitempty"`
 	SeedMax         string            `json:"seed_max,omitempty"`
 	KeepCaches      *bool             `json:"keep_caches,omitempty"`
+	Decoys          *bool             `json:"decoys,omitempty"`
 	MaxRun          string            `json:"max_run,omitempty"`
 	Host            []string          `json:"host,omitempty"`
 	Mounts          []string          `json:"mounts,omitempty"`

@@ -23,6 +23,7 @@ const (
 	EventEnded           = "ended"
 	EventOOM             = "oom"
 	EventEgressHeld      = "egress_held"
+	EventSecretMisuse    = "secret_misuse"
 	EventClassifierAllow = "classifier_allow"
 	EventSandboxReady    = "sandbox_ready"
 	EventSandboxStopped  = "sandbox_stopped"
@@ -40,6 +41,7 @@ var WatchEventKinds = []string{
 	EventEnded,
 	EventOOM,
 	EventEgressHeld,
+	EventSecretMisuse,
 	EventClassifierAllow,
 	EventSandboxReady,
 	EventSandboxStopped,

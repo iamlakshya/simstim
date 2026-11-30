@@ -154,6 +154,7 @@ func CleanSession(s Session) Session {
 	s.Signal, s.Unit, s.HostVersion = CleanLine(s.Signal), CleanLine(s.Unit), CleanLine(s.HostVersion)
 	s.Unknown, s.Profile, s.Repo = CleanLine(s.Unknown), CleanLine(s.Profile), CleanLine(s.Repo)
 	s.PlacedBy, s.PlaceReason = CleanLine(s.PlacedBy), CleanLine(s.PlaceReason)
+	s.DecoyDetail = CleanLine(s.DecoyDetail)
 	s.LayersHash = CleanLine(s.LayersHash)
 	s.RepoSections = cleanLines(s.RepoSections, CleanLine)
 	s.Held = cleanLines(s.Held, CleanLine)

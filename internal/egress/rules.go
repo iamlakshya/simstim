@@ -177,6 +177,9 @@ func (e *Engine) ShouldIntercept(rawHost string, port int) (bool, string) {
 	if cls, ok := s.matchClass(host); ok {
 		return true, "class:" + cls.name
 	}
+	if port != 22 && s.isDecoyHost(host) {
+		return true, "class:decoy"
+	}
 	if s.unknown == UnknownClassify && classifyHasPathRule(host) {
 		return true, "classify_path"
 	}

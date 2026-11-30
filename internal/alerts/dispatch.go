@@ -276,7 +276,7 @@ func (d *Dispatcher) queue(ev Event, set *Settings, sinks []sink) string {
 	if d.closed {
 		return ""
 	}
-	end := ev.ends() || ev.Event == LinkSilent
+	end := ev.ends() || ev.Event == LinkSilent || ev.Event == SecretMisuse
 	if last, ok := d.sent[ev.Event]; ok && !end && now.Sub(last) < sessionGap {
 		return "this session sent one " + ev.Event + " in the last minute"
 	}

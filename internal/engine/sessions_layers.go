@@ -434,6 +434,10 @@ func applyMergedPolicySandbox(a *client.NewArgs, sb api.LayerSandbox) {
 		v := *sb.KeepCaches
 		a.KeepCaches = &v
 	}
+	if a.Decoys == nil && sb.Decoys != nil {
+		v := *sb.Decoys
+		a.Decoys = &v
+	}
 }
 
 func grantErrToUser(err error) error {

@@ -374,3 +374,28 @@ func (m *layerMerger) mergeClassifier(cl *api.LayerClassifier) error {
 	}
 	return nil
 }
+
+// setDecoys merges sandbox.decoys according to decision 0045 and spec 21.7:
+// locks are checked first (refusing any conflict with policy_locked), and
+// among valid layers any explicit false disables decoys so a later true cannot
+// revive an earlier false.
+func (m *layerMerger) setDecoys(val *bool) error {
+	if val == nil {
+		return nil
+	}
+	if err := m.checkScalar("sandbox.decoys", strconv.FormatBool(*val)); err != nil {
+		return err
+	}
+	if !*val {
+		f := false
+		m.p.Sandbox.Decoys = &f
+		m.p.ValueSources["sandbox.decoys"] = m.origin
+		return nil
+	}
+	if m.p.Sandbox.Decoys == nil || *m.p.Sandbox.Decoys {
+		t := true
+		m.p.Sandbox.Decoys = &t
+		m.p.ValueSources["sandbox.decoys"] = m.origin
+	}
+	return nil
+}

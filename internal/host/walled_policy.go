@@ -17,6 +17,7 @@ type resolvedWalledPolicy struct {
 	preset        string
 	unknown       string
 	lan           *bool
+	decoys        *bool
 	pkgLevel      string
 	minAge        string
 	modelBudget   int64
@@ -41,6 +42,7 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 			preset:        preset,
 			unknown:       ws.unknown,
 			lan:           ws.lan,
+			decoys:        resolveMergedDecoys(nil, a.Decoys),
 			pkgLevel:      ws.pkgLevel,
 			minAge:        ws.minAge,
 			modelBudget:   ws.modelBudget,
@@ -95,6 +97,10 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 	if pol.Network.ModelBudget != nil {
 		modelBudget = *pol.Network.ModelBudget
 	}
+	decoys, derr := resolveMergedDecoysWithLock(pol, a.Decoys)
+	if derr != nil {
+		return resolvedWalledPolicy{}, derr
+	}
 	tomlDoc := grant.BuildEgressTOML(pol, sessionName, agentKind)
 	if _, perr := egress.ParsePolicy([]byte(tomlDoc)); perr != nil {
 		return resolvedWalledPolicy{}, UserError("bad_policy", perr.Error(), "Check the network allow and deny rules in config.toml.")
@@ -105,6 +111,7 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 		preset:        preset,
 		unknown:       pol.Network.Unknown,
 		lan:           lan,
+		decoys:        decoys,
 		pkgLevel:      fallbackString(pol.Sandbox.PackageManagers, ws.pkgLevel),
 		minAge:        fallbackString(pol.Network.MinReleaseAge, ws.minAge),
 		modelBudget:   modelBudget,
@@ -114,13 +121,6 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 		classifierKey: fallbackString(pol.Classifier.Key, ws.classifierKey()),
 		policyTOML:    tomlDoc,
 	}, nil
-}
-
-func fallbackString(val, fallback string) string {
-	if val != "" {
-		return val
-	}
-	return fallback
 }
 
 func syncWalledSettingsIntoPolicy(pol *api.Policy, a NewArgs, ws walledSettings) {
@@ -141,12 +141,6 @@ func syncWalledSettingsIntoPolicy(pol *api.Policy, a NewArgs, ws walledSettings)
 		syncWalledClassifier(&pol.Classifier, *ws.classifier)
 	}
 	syncWalledPushAndTools(pol, ws)
-}
-
-func syncWalledString(dst *string, explicit, val string) {
-	if val != "" && (strings.TrimSpace(explicit) != "" || *dst == "") {
-		*dst = val
-	}
 }
 
 func syncWalledPushAndTools(pol *api.Policy, ws walledSettings) {

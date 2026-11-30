@@ -296,7 +296,8 @@ func printSessionsWithDrift(out io.Writer, all []hostSessions, settings *client.
 			if indented[i] {
 				name = "  " + name
 			}
-			extra := lsSessionExtra(s)
+			outFile, _ := out.(*os.File)
+			extra := lsSessionExtraColored(s, outFile != nil && colourOn(outFile))
 			if wallW > 0 {
 				wl := lsWallLabel(s.Wall, isDrifted(r.Host, s))
 				if wl == "" {

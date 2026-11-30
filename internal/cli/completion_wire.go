@@ -85,6 +85,7 @@ var (
 		{"sandbox_stopped", "Sandbox stopped"},
 		{"sandbox_error", "Sandbox failed to start or wall failed"},
 		{"secret_exposed", "Walled session started with an exposed secret"},
+		{"secret_misuse", "Sentinel, foreign credential or decoy used"},
 		{"health_degraded", "Host health degraded"},
 		{"health_recovered", "Host health recovered"},
 	}

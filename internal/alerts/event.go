@@ -36,6 +36,7 @@ const (
 	EgressBlocked   = "egress_blocked"   // a held request opened, or the model guard / registry gate refused a request
 	SecretMinted    = "secret_minted"    // a bound host returned a new credential replaced by a sentinel
 	SecretExposed   = "secret_exposed"   // a walled session started with an exposed secret (--expose)
+	SecretMisuse    = "secret_misuse"    // a sentinel, foreign credential or decoy value was sent where it should not be
 	SandboxReady    = "sandbox_ready"    // a sandbox started and its guest init answered
 	SandboxStopped  = "sandbox_stopped"  // a sandbox stopped by stop, idle_stop or max_run
 	SandboxError    = "sandbox_error"    // a sandbox failed to start, or its wall failed while running
@@ -49,14 +50,14 @@ const (
 // Kinds lists the events a config may name.
 var Kinds = []string{
 	NeedsInput, TurnDone, Exited, Failed, OOM, Memory, Started, Restored,
-	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted, SecretExposed,
+	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted, SecretExposed, SecretMisuse,
 	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered, SetupDone, SetupFailed,
 }
 
 // DefaultEvents are sent when a config names none.
 var DefaultEvents = []string{
 	NeedsInput, TurnDone, Failed, OOM, Memory,
-	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted, SecretExposed,
+	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted, SecretExposed, SecretMisuse,
 	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered, SetupDone, SetupFailed,
 }
 
@@ -180,6 +181,11 @@ func summary(ev Event) string {
 		s = on + " started with exposed secrets"
 		if ev.Usage != "" {
 			s += " (" + ev.Usage + ")"
+		}
+	case SecretMisuse:
+		s = on + " triggered secret misuse"
+		if ev.Reason != "" {
+			s += " (" + ev.Reason + ")"
 		}
 	case SandboxReady:
 		s = name + " sandbox is ready on " + ev.Host
@@ -321,6 +327,8 @@ func TestEvent(kind, dir string) (Event, error) {
 		ev.Usage = "none, below process"
 	case SecretExposed:
 		ev.Usage = "OPENAI_API_KEY"
+	case SecretMisuse:
+		ev.Reason = "decoy aws, sent to sts.amazonaws.com"
 	case SetupDone:
 		code := 0
 		ev.ExitCode = &code

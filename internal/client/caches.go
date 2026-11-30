@@ -43,6 +43,8 @@ type HostSandbox struct {
 	SeedMax string `toml:"seed_max,omitempty"`
 	// KeepCaches overrides sandbox.keep_caches from config.toml for this host.
 	KeepCaches *bool `toml:"keep_caches,omitempty"`
+	// Decoys overrides sandbox.decoys from config.toml for this host.
+	Decoys *bool `toml:"decoys,omitempty"`
 	// Caches adds relative cache paths under /home/agent, or drops one with
 	// a leading "!", layered on top of sandbox.caches from config.toml.
 	Caches []string `toml:"caches,omitempty"`

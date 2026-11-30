@@ -38,6 +38,7 @@ type DNSOptions struct {
 	Engine *Engine
 	Addrs  *AddressPolicy
 	Dialer *SafeDialer
+	Decoys *DecoyRegistry
 	Mode   DNSMode
 	Audit  AuditSink
 }
@@ -50,6 +51,7 @@ type DNSHandler struct {
 	engine *Engine
 	addrs  *AddressPolicy
 	dialer *SafeDialer
+	decoys *DecoyRegistry
 	mode   DNSMode
 	audit  AuditSink
 
@@ -69,6 +71,7 @@ func NewDNSHandler(opts DNSOptions) *DNSHandler {
 		engine:    opts.Engine,
 		addrs:     opts.Addrs,
 		dialer:    opts.Dialer,
+		decoys:    opts.Decoys,
 		mode:      mode,
 		audit:     opts.Audit,
 		nextSynth: 1,
@@ -108,6 +111,15 @@ func (h *DNSHandler) Handle(ctx context.Context, raw []byte) ([]byte, error) {
 		return buildEmptyDNS(hdr, q, dnsmessage.RCodeFormatError)
 	}
 
+	if h.decoys != nil {
+		if m, hit := h.decoys.CheckDNS(q.Name.String()); hit {
+			clean := h.decoys.RedactHost(normalizeDecoyHostPattern(q.Name.String()))
+			why := fmt.Sprintf("decoy %s, sent to %s", m.Name, clean)
+			h.emitDecoyAudit(clean, m.Name, why)
+			return buildEmptyDNS(hdr, q, dnsmessage.RCodeNameError)
+		}
+	}
+
 	if q.Class != dnsmessage.ClassINET && q.Class != classANY {
 		h.emitAudit(q.Name.String(), "class", string(ActionDeny), "non-IN DNS class refused")
 		return buildEmptyDNS(hdr, q, dnsmessage.RCodeRefused)
@@ -128,7 +140,7 @@ func (h *DNSHandler) Handle(ctx context.Context, raw []byte) ([]byte, error) {
 
 	dec := h.engine.DecideDNS(name)
 	if dec.Action != ActionAllow {
-		if h.mode == DNSModeSynthetic && (dec.Rule == "unknown:ask" || dec.Rule == "unknown:classify") {
+		if h.mode == DNSModeSynthetic && (dec.Rule == "unknown:ask" || dec.Rule == "unknown:classify" || (h.decoys != nil && h.decoys.MatchesHost(name))) {
 			return h.answerSynthetic(hdr, q, name, dec)
 		}
 		h.emitAudit(name, dec.Rule, string(ActionDeny), dec.Why)
@@ -209,6 +221,16 @@ func (h *DNSHandler) emitAudit(host, rule, decision, why string) {
 	h.audit(AuditEvent{
 		V: 1, Kind: "dns", Host: host, Mode: string(h.mode),
 		Rule: rule, Decision: decision, Why: why,
+	})
+}
+
+func (h *DNSHandler) emitDecoyAudit(host, secretName, why string) {
+	if h.audit == nil {
+		return
+	}
+	h.audit(AuditEvent{
+		V: 1, Kind: "dns", Host: host, Mode: string(h.mode),
+		Rule: "decoy", Secret: secretName, Decision: string(ActionDeny), Why: why,
 	})
 }
 

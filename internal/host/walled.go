@@ -349,6 +349,7 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 			SandboxEnv:      filterSandboxEnv(a.Env, a.SandboxEnv),
 			IdleStop:        ws.idleStop,
 			SSHKeys:         sshKeys,
+			Decoys:          resolveMergedDecoys(nil, a.Decoys),
 		},
 		HostName:         a.HostName,
 		SandboxName:      name,
@@ -458,4 +459,17 @@ func cleanWalledRuntimeFiles(id string) {
 	_ = os.RemoveAll(paths.PortDir(id))
 	_ = os.Remove(paths.VMMSocket(id))
 	_ = os.Remove(paths.VsockSocket(id))
+}
+
+func fallbackString(val, fallback string) string {
+	if val != "" {
+		return val
+	}
+	return fallback
+}
+
+func syncWalledString(dst *string, explicit, val string) {
+	if val != "" && (strings.TrimSpace(explicit) != "" || *dst == "") {
+		*dst = val
+	}
 }

@@ -34,6 +34,7 @@ Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[
 | `sandbox.idle_stop` | string | — | Stops a walled session after this long with no client attached and no agent work (for example "30m" or "2h"), or "never". Off by default; set "2h" to stop idle microvm sandboxes automatically. |
 | `sandbox.env` | table | — | Sets non-secret environment variables for each new session, replacing guest init defaults for those names. A name listed in [secrets] is refused with env_is_secret. `new --env` and `--env-file` override it. |
 | `sandbox.keep_caches` | boolean | `true` | Keeps package and build caches across starts of a sandbox, inside that sandbox only. |
+| `sandbox.decoys` | boolean | `true` | Plants fresh fake credential files in a walled session's home on each start and registers their values as tripwires in the egress process (default true). Setting false in any layer disables decoys and a later true cannot turn them back on. |
 | `sandbox.caches` | array of string | — | Adds relative paths under /home/agent, or drops one with "!". |
 | `sandbox.copy_in` | array of string | — | Lists laptop paths (or laptop:guest pairs) copied into each new session at start over SFTP. Paths under your home land under /home/agent; other paths land under /mnt/<name>. `new --copy` adds more. |
 | `sandbox.copy_max` | string | `"64M"` | Caps the total bytes copied by copy_in and --copy at one start (default "64M"). |
@@ -91,6 +92,7 @@ Your global defaults: `[sandbox]`, `[network]`, `[classifier]`, `[profiles]`, `[
 | `lock.sandbox.docker` | boolean | — | Locks sandbox.docker. |
 | `lock.sandbox.push` | boolean | — | Locks sandbox.push. |
 | `lock.sandbox.checkpoints` | integer | — | Locks sandbox.checkpoints. |
+| `lock.sandbox.decoys` | boolean | — | Locks sandbox.decoys. |
 | `[lock.network]` | table | — | Locks network settings and denies so no narrower layer may open them. |
 | `lock.network.deny` | array of string | — | Locks network destinations so no narrower layer or live grant may allow them. |
 | `lock.network.unknown` | string | — | Locks network.unknown ("ask", "deny", "allow" or "classify"). |
@@ -170,6 +172,7 @@ The hosts you added, plus an optional top-level `default` host name or `"auto"` 
 | `sandbox.copy_max` | string | Overrides sandbox.copy_max for this host. |
 | `sandbox.seed_max` | string | Overrides sandbox.seed_max for this host. |
 | `sandbox.keep_caches` | boolean | Overrides sandbox.keep_caches from config.toml for this host. |
+| `sandbox.decoys` | boolean | Overrides sandbox.decoys from config.toml for this host. |
 | `sandbox.caches` | array of string | Adds relative cache paths under /home/agent, or drops one with a leading "!", layered on top of sandbox.caches from config.toml. |
 | `sandbox.image` | string | Overrides sandbox.image for microvm sessions on this host. |
 | `sandbox.system` | string | Overrides sandbox.system ("reset" or "keep") for microvm sessions on this host. |
@@ -223,6 +226,7 @@ The hosts you added, plus an optional top-level `default` host name or `"auto"` 
 | `lock.sandbox.docker` | boolean | Locks sandbox.docker. |
 | `lock.sandbox.push` | boolean | Locks sandbox.push. |
 | `lock.sandbox.checkpoints` | integer | Locks sandbox.checkpoints. |
+| `lock.sandbox.decoys` | boolean | Locks sandbox.decoys. |
 | `[lock.network]` | table | Locks network settings and denies so no narrower layer may open them. |
 | `lock.network.deny` | array of string | Locks network destinations so no narrower layer or live grant may allow them. |
 | `lock.network.unknown` | string | Locks network.unknown ("ask", "deny", "allow" or "classify"). |

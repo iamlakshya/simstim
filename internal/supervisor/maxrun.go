@@ -155,7 +155,7 @@ func (s *Supervisor) emitEgressWatchEvent(ev egress.AuditEvent) {
 			Target: target,
 			Reason: ev.Why,
 		})
-	case ev.Decision == string(egress.ActionDeny) && ev.Rule != "model_budget":
+	case ev.Decision == string(egress.ActionDeny) && ev.Rule != "model_budget" && ev.Rule != "decoy" && ev.Rule != "secret_misuse":
 		s.mu.Lock()
 		if s.alerts != nil {
 			ae := s.makeAlert(alerts.EgressBlocked)

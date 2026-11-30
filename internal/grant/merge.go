@@ -67,7 +67,7 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 		return LayerOrder(a.Kind) - LayerOrder(b.Kind)
 	})
 
-	defCheckpoints := api.DefaultCheckpoints
+	defCheckpoints, defDecoys := api.DefaultCheckpoints, true
 	p := &api.Policy{
 		Sandbox: api.LayerSandbox{
 			Preset:          api.DefaultSandboxPreset,
@@ -78,6 +78,7 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 			CopyMax:         "64M",
 			SeedMax:         "512M",
 			Checkpoints:     &defCheckpoints,
+			Decoys:          &defDecoys,
 		},
 		Network: api.LayerNetwork{
 			Unknown:       api.DefaultNetworkUnknown,
@@ -90,6 +91,7 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 			"sandbox.package_managers": "built-in",
 			"sandbox.system":           "built-in",
 			"sandbox.checkpoints":      "built-in",
+			"sandbox.decoys":           "built-in",
 			"network.unknown":          "built-in",
 			"network.min_release_age":  "built-in",
 			"network.upload_budget":    "built-in",
@@ -231,6 +233,9 @@ func collectLocks(origin string, kind api.LayerKind, name string, lk *api.Lock, 
 		if sb.Checkpoints != nil {
 			setLock("sandbox.checkpoints", strconv.Itoa(*sb.Checkpoints))
 		}
+		if sb.Decoys != nil {
+			setLock("sandbox.decoys", strconv.FormatBool(*sb.Decoys))
+		}
 	}
 	if lk.Network != nil {
 		nw := lk.Network
@@ -281,6 +286,9 @@ func applyLockedScalars(p *api.Policy, lockedVals map[string]string) {
 			if n, err := strconv.Atoi(v); err == nil {
 				p.Sandbox.Checkpoints = &n
 			}
+		case "sandbox.decoys":
+			b := v == "true"
+			p.Sandbox.Decoys = &b
 		case "network.unknown":
 			p.Network.Unknown = v
 		case "network.lan":
@@ -406,6 +414,9 @@ func (m *layerMerger) mergeSandbox(sb *api.LayerSandbox) error {
 		if err := m.setBool(pair.dst, pair.key, pair.val); err != nil {
 			return err
 		}
+	}
+	if err := m.setDecoys(sb.Decoys); err != nil {
+		return err
 	}
 	if sb.CPUs != nil && *sb.CPUs > 0 {
 		n := *sb.CPUs

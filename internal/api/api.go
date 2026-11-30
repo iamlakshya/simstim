@@ -153,6 +153,9 @@ type NewArgs struct {
 	// restarts of this walled session, inside this sandbox only (spec 17.5).
 	// Nil uses the default (true).
 	KeepCaches *bool `json:"keep_caches,omitempty"`
+	// Decoys controls whether decoy credential files and egress tripwires are
+	// armed for this walled session (nil defaults to true, spec 21.7).
+	Decoys *bool `json:"decoys,omitempty"`
 	// Caches adds relative cache paths under /home/agent, or drops one from
 	// the built-in list with a leading "!" (spec 17.5).
 	Caches []string `json:"caches,omitempty"`
@@ -357,6 +360,8 @@ type SessionInfo struct {
 	// PlacedBy and PlaceReason record how placement chose this host (spec 14.10.5).
 	PlacedBy    string `json:"placed_by,omitempty"`
 	PlaceReason string `json:"place_reason,omitempty"`
+	DecoyUsed   bool   `json:"decoy_used,omitempty"`
+	DecoyDetail string `json:"decoy_detail,omitempty"`
 }
 
 // ResumeArgs asks a host to start the agent of a session again, in the same

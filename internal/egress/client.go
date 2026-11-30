@@ -385,6 +385,13 @@ func (c *Client) ArmJudgeKey(ctx context.Context, name string, value api.Secret)
 	return err
 }
 
+// ArmDecoys installs or replaces the active decoy tripwires in the egress
+// process's memory only (isolation spec 21.7).
+func (c *Client) ArmDecoys(ctx context.Context, decoys []DecoyTripwire) error {
+	_, err := c.call(ctx, "decoys.arm", ArmDecoysArgs{Decoys: decoys})
+	return err
+}
+
 // Usage queries the running egress process for cumulative model token usage.
 func (c *Client) Usage(ctx context.Context) (UsageSummary, error) {
 	raw, err := c.call(ctx, "usage", nil)

@@ -25,11 +25,9 @@ import (
 
 func (s *Supervisor) initEgress() error {
 	if s.opt.Egress != nil {
-		s.egress = s.opt.Egress
-		s.egress.SetHoldSink(s.handleHoldState)
-		return nil
+		return s.attachExistingEgress()
 	}
-	if s.opt.EgressStarter == nil && (s.opt.EgressExe == "" || s.m.Wall == nil || (s.m.Wall.Driver != "process" && s.m.Wall.Driver != "gvisor" && !isMicroVMDriver(s.m.Wall.Driver)) || s.m.Wall.ShareNet) {
+	if !s.willRunEgress() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -82,6 +80,7 @@ func (s *Supervisor) initEgress() error {
 		PolicyTOML:    policyTOML,
 		DNSMode:       dnsMode,
 		GatewayRoutes: s.gatewayRoutes(),
+		Decoys:        s.decoyTripwires,
 		InitialUsage:  initUsage,
 		FeedData:      loadHostFeedBytes(),
 	}
@@ -103,6 +102,20 @@ func (s *Supervisor) initEgress() error {
 	}
 	for _, extra := range s.m.Wall.ExtraAgents {
 		s.allowAgentEgress(ctx, extra)
+	}
+	return nil
+}
+
+func (s *Supervisor) attachExistingEgress() error {
+	s.egress = s.opt.Egress
+	s.egress.SetHoldSink(s.handleHoldState)
+	if len(s.decoyTripwires) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := s.egress.ArmDecoys(ctx, s.decoyTripwires); err != nil {
+		return fmt.Errorf("arm decoys on egress: %w", err)
 	}
 	return nil
 }
@@ -147,6 +160,7 @@ func (s *Supervisor) recordEgressAudit(ev egress.AuditEvent) {
 		Detail:  string(detail),
 	})
 	s.handleEgressUsageAndBudget(ev)
+	s.handleSecretMisuseAudit(ev)
 	s.emitEgressWatchEvent(ev)
 	if ev.Minted > 0 || ev.Rule == "secret_minted" {
 		s.mu.Lock()

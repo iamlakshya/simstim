@@ -134,6 +134,8 @@ func sessionObject(host string, s client.Session) schema.Session {
 		CreatedAt:      optTime(s.CreatedAt),
 		Cwd:            s.Cwd,
 		DebugUntil:     cloneTimePtr(s.DebugUntil),
+		DecoyDetail:    s.DecoyDetail,
+		DecoyUsed:      s.DecoyUsed,
 		DiskMax:        s.DiskMax,
 		ExitCode:       cloneIntPtr(s.ExitCode),
 		ExposedSecrets: slices.Clone(s.ExposedSecrets),
@@ -196,6 +198,8 @@ func mapSessionItem(host string, s client.Session) schema.SessionItem {
 		CreatedAt:      full.CreatedAt,
 		Cwd:            full.Cwd,
 		DebugUntil:     full.DebugUntil,
+		DecoyDetail:    full.DecoyDetail,
+		DecoyUsed:      full.DecoyUsed,
 		DiskMax:        full.DiskMax,
 		ExitCode:       full.ExitCode,
 		ExposedSecrets: full.ExposedSecrets,
@@ -299,6 +303,8 @@ func mapSessionEntry(s client.Session) schema.SessionEntry {
 		LeftOnLaptop:   slices.Clone(s.LeftOnLaptop),
 		PlacedBy:       s.PlacedBy,
 		PlaceReason:    s.PlaceReason,
+		DecoyUsed:      s.DecoyUsed,
+		DecoyDetail:    s.DecoyDetail,
 	}
 }
 

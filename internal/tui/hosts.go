@@ -353,6 +353,9 @@ func sortSessions(list []client.Session) {
 // working session's glyph is alive, and one that needs the user breathes.
 // An ended session's look says how its agent ended (endLook).
 func (m *Model) look(s client.Session) (glyph, label seg) {
+	if s.DecoyUsed {
+		return seg{glyphFail, sDanger}, seg{"decoy used", sDanger}
+	}
 	if ended(s) {
 		return endLook(s)
 	}
@@ -374,6 +377,9 @@ func (m *Model) look(s client.Session) (glyph, label seg) {
 // traceStyle colours a session's trace like its state: cyan for working,
 // yellow for needs input, red for a live error, faint otherwise.
 func traceStyle(s client.Session) lipgloss.Style {
+	if s.DecoyUsed {
+		return sDanger
+	}
 	switch s.State {
 	case api.StateWorking:
 		return sKey

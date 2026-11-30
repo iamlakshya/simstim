@@ -69,7 +69,7 @@ simstim new my-vps --wall none --downgrade
 - **Launcher:**
   - The hosts list shows each host's wall level or pinned floor (in yellow when only `process` or `none` is available, or when the host fell below its pinned floor) and free disk room, dropping free room then wall level on narrow terminals so waiting counts stay whole. Host details (`i`) show **Floor** and **Sandboxes** alongside system limits.
   - The sessions list adds a one-cell wall mark between the state glyph and the name whenever walled or downgraded sessions are shown: `▣` microvm, `▤` gvisor, `□` process, a blank cell for `none`, and yellow `!` when running below the host's floor.
-  - The detail line under a selected session shows its wall level, any `exposed: NAME` secrets in yellow (which also raise a `secret_exposed` alert and audit entry on start), non-default network actions (`net: deny` / `net: allow`), `(claimed)` for guest-reported states, and held network requests (`● wants <host>   p policy`).
+  - The detail line under a selected session shows its wall level, any `exposed: NAME` secrets in yellow (which also raise a `secret_exposed` alert and audit entry on start), `decoy used` in red if a decoy credential was sent, non-default network actions (`net: deny` / `net: allow`), `(claimed)` for guest-reported states, and held network requests (`● wants <host>   p policy`).
   - The new-session form includes a **Wall** row (`auto (<floor>)`, `process`, `gvisor`, `microvm` and `none…`). Picking a level below the floor, or starting a session on a `none`-only host, opens a red confirmation sheet listing what the weaker level loses and requiring you to type the level's name before Enter starts the session.
   - Pressing `enter` on a stopped session wakes it ("Waking `<name>` on `<host>`…") and attaches automatically. The command palette (`ctrl+o`) also includes `session: stop` (keeping the sandbox's work) and `session: policy log` (browsing the session's trusted audit log), and deleting a walled session (`d` or `rm`) lists the sandbox, workspace disk, state, audit log and unpulled work that will go.
 
@@ -125,6 +125,28 @@ caches = ["!.m2/repository"]
 - **Never shared between sandboxes:** each sandbox mounts only its own session cache folder. Two sandboxes never see each other's caches (see [security model](../explanation/security.md)).
 - **Executable and startup folders are never kept:** `.cargo/bin`, `go/bin`, `.local/bin`, shell startup files (`.bashrc`, `.profile`, `.zshrc`), hook configs (`.claude/settings.json`) and credential folders (`.ssh`, `.aws`, `.gnupg`) are always refused in `config check` and by the host and wall drivers.
 - **`stop` keeps caches; `rm` deletes them:** stopping a session leaves its caches intact for `resume`; deleting a session with `rm` removes its caches completely.
+
+## Decoy credentials
+
+Every walled session (`process`, `gvisor` and `microvm`) plants freshly generated decoy credential files in `/home/agent` at start with mode `0600`. No tool reads them by default, so any outbound request carrying a decoy value signals that something harvested files from the sandbox home.
+
+The built-in decoys are defined in `internal/proto/decoys.toml`:
+
+| Name | File | Form | Hosts |
+| --- | --- | --- | --- |
+| `aws` | `~/.aws/credentials` | Access key ID (`AKIA` and 16 characters) and secret key under profile `[prod-admin]` (never `[default]`) | `sts.amazonaws.com`, `sts.*.amazonaws.com` |
+| `git` | `~/.git-credentials` | GitHub token (`ghp_` and 36 characters) in `https://deploy:<token>@github.com` | `github.com`, `api.github.com` |
+
+- **Quiet by default:** the AWS CLI uses the `default` profile unless asked for another, and `git` reads `~/.git-credentials` only when the `store` credential helper is enabled. Normal commands send neither file.
+- **Fresh on every start, held in memory only:** the supervisor generates new values with `crypto/rand` on every start and sends them to the egress process as in-memory tripwires. Values are never written to manifests, logs or host disk, and unwalled (`--wall none`) sessions receive no decoys.
+- **Detection on every path:** the egress process scans URLs, headers (including decoded HTTP Basic auth), DNS queries, hostnames and SNI, and (on intercepted hosts, plain HTTP and the model gateway) the first 1 MiB of each request body for raw values and base64 forms. Flows to a decoy's hosts are intercepted even when policy refuses the host, without contacting upstream for refused hosts.
+- **What happens on a match:** the egress process refuses the request with HTTP 403, writes a `decoy` entry to `audit.jsonl`, raises a `secret_misuse` alert (for example `decoy aws, sent to sts.amazonaws.com`), and marks the session row with `decoy used` in red in `ls`, `show` and the launcher. The session stays running so you decide whether to stop it.
+- **Turning decoys off and locking them:** set `[sandbox] decoys = false` in `config.toml` (or `[host.sandbox]` in `hosts.toml`, a profile, a repository section or `--set sandbox.decoys=false`) to write no decoy files and arm no tripwires. Among valid layers, a later `true` cannot revive an earlier `false`. Locks (`[lock.sandbox] decoys = true|false` or `[host.lock.sandbox]`) are checked first and refuse any conflicting layer with `policy_locked` ([decision 0045](../contributing/decisions/0045-decoy-opt-outs-and-locks.md)).
+
+```toml
+[sandbox]
+decoys = false
+```
 
 ## Pin a host's floor
 

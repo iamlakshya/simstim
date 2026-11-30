@@ -61,11 +61,17 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 	}
 	normHost, err := normalizeHost(host)
 	if err != nil || port < 1 || port > 65535 {
+		if _, hit := s.checkDecoyHost(host, port, string(ModeSplice), ""); hit {
+			return
+		}
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: rawHost, Port: port, Mode: string(ModeSplice),
 			Status: http.StatusBadRequest, Rule: "invalid", Decision: string(ActionDeny),
 			Why: "invalid transparent stream header",
 		})
+		return
+	}
+	if _, hit := s.checkDecoyHost(normHost, port, string(ModeSplice), ""); hit {
 		return
 	}
 
@@ -96,15 +102,8 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 
 	var replay []byte
 	if port == 443 || dec.Mode == ModeIntercept {
-		ch, b, peekErr := PeekClientHello(ctx, clientConn, s.sniTimeout)
-		if peekErr == nil {
-			peekErr = CheckClientHello(ch, normHost)
-		}
-		if peekErr != nil {
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: normHost, Port: port, Mode: string(dec.Mode),
-				Status: http.StatusForbidden, Rule: "sni", Decision: string(ActionDeny), Why: peekErr.Error(),
-			})
+		b, ok := s.peekTransparentClientHello(ctx, clientConn, normHost, port, dec)
+		if !ok {
 			return
 		}
 		replay = b
@@ -161,8 +160,30 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 	})
 }
 
+func (s *Server) peekTransparentClientHello(ctx context.Context, clientConn net.Conn, normHost string, port int, dec Decision) ([]byte, bool) {
+	ch, b, peekErr := PeekClientHello(ctx, clientConn, s.sniTimeout)
+	if peekErr == nil {
+		if _, hit := s.checkDecoyHost(ch.ServerName, port, string(dec.Mode), ""); hit {
+			return nil, false
+		}
+		peekErr = CheckClientHello(ch, normHost)
+	}
+	if peekErr != nil {
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: normHost, Port: port, Mode: string(dec.Mode),
+			Status: http.StatusForbidden, Rule: "sni", Decision: string(ActionDeny), Why: peekErr.Error(),
+		})
+		return nil, false
+	}
+	return b, true
+}
+
 func (s *Server) resolveTransparentDecision(ctx context.Context, clientConn net.Conn, normHost string, port int) (Decision, bool) {
 	dec := s.Engine.DecideForFlow(Request{Host: normHost, Port: port})
+	if dec.Action != ActionAllow && s.shouldInterceptDeniedDecoy(normHost, port) {
+		s.serveDeniedDecoyTransparent(ctx, clientConn, normHost, port, dec)
+		return Decision{}, false
+	}
 	if dec.Action != ActionAllow && dec.Rule == "unknown:classify" {
 		return s.classifyTransparent(ctx, clientConn, normHost, port)
 	}

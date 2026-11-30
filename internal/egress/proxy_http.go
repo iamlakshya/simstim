@@ -3,14 +3,53 @@ package egress
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/elazarl/goproxy"
 )
+
+func (s *Server) buildProxy(nonproxy http.Handler, upstreamTLS *tls.Config) *goproxy.ProxyHttpServer {
+	p := goproxy.NewProxyHttpServer()
+	p.Logger = noopLogger{}
+	p.AllowHTTP2 = true
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if upstreamTLS != nil {
+		tlsCfg = upstreamTLS.Clone()
+		if tlsCfg.MinVersion < tls.VersionTLS12 {
+			tlsCfg.MinVersion = tls.VersionTLS12
+		}
+		tlsCfg.InsecureSkipVerify = false
+	}
+	// Replace goproxy's default Transport (which skips TLS verification and
+	// reads host proxy env vars) with our safe single-lookup Transport.
+	p.Tr = &http.Transport{
+		DialContext:           s.Dialer.DialContext,
+		Proxy:                 nil,
+		TLSClientConfig:       tlsCfg,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	if nonproxy != nil {
+		p.NonproxyHandler = nonproxy
+	} else {
+		p.NonproxyHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "egress proxy: direct non-proxy requests are not allowed", http.StatusForbidden)
+		})
+	}
+	p.OnRequest().HandleConnectFunc(s.handleConnect)
+	p.OnRequest().DoFunc(s.handleHTTPRequest)
+	p.OnResponse().DoFunc(s.handleHTTPResponse)
+	return p
+}
 
 type httpAuditMeta struct {
 	host       string
@@ -27,45 +66,11 @@ type httpAuditMeta struct {
 }
 
 func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
-	if r.URL.Scheme != "http" && r.URL.Scheme != "https" {
-		err := fmt.Errorf("egress: unsupported proxy scheme %q. Try: use http or https", r.URL.Scheme)
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: r.URL.Host, Mode: string(ModeHTTP), Method: r.Method,
-			Path: s.Redactor.Path(r.URL.Path), Status: http.StatusForbidden,
-			Rule: "invalid", Decision: string(ActionDeny), Why: err.Error(),
-		})
-		return r, textResponse(r, http.StatusForbidden, err.Error()+"\n")
+	normHost, port, canon, redactedPath, denyResp := s.prepareHTTPRequest(r)
+	if denyResp != nil {
+		return r, denyResp
 	}
-	normHost, port, err := parseURLHostPort(r.URL.Host, r.URL.Scheme)
-	if err != nil {
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: r.URL.Host, Mode: string(ModeHTTP), Method: r.Method,
-			Path: s.Redactor.Path(r.URL.Path), Status: http.StatusBadRequest,
-			Rule: "invalid", Decision: string(ActionDeny), Why: err.Error(),
-		})
-		return r, textResponse(r, http.StatusBadRequest, err.Error()+"\n")
-	}
-	allowSlash := !s.Engine.HasPathRule(normHost, port)
-	canon, err := CanonicalizeRequest(r, normHost, port, r.URL.Scheme, allowSlash)
-	if err != nil {
-		status, rule := http.StatusBadRequest, "smuggle"
-		if errors.Is(err, ErrQueryTooLong) {
-			status, rule = http.StatusRequestURITooLong, "query_too_long"
-		} else if errors.Is(err, ErrHostMismatch) {
-			rule = "host_mismatch"
-		}
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: normHost, Port: port, Mode: string(ModeHTTP), Method: r.Method,
-			Path: s.Redactor.Path(r.URL.Path), Status: status,
-			Rule: rule, Decision: string(ActionDeny), Why: err.Error(),
-		})
-		return r, textResponse(r, status, err.Error()+"\n")
-	}
-	u := *canon.URL
-	r.URL = &u
-	r.Host = u.Host
 
-	redactedPath := s.Redactor.Path(canon.Path)
 	dec := s.Engine.DecideHTTPForFlow(Request{
 		Host: normHost, Port: port, Method: canon.Method, Path: canon.Path, Header: r.Header,
 	})
@@ -176,6 +181,61 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 		flow: reqFlow, unregFlow: func() { unreg(); flowCancel() },
 	}
 	return r, nil
+}
+
+func (s *Server) prepareHTTPRequest(r *http.Request) (string, int, CanonRequest, string, *http.Response) {
+	if r.URL.Scheme != "http" && r.URL.Scheme != "https" {
+		if why, hit := s.checkDecoyHost(r.URL.Host, 0, string(ModeHTTP), r.Method); hit {
+			return "", 0, CanonRequest{}, "", textResponse(r, http.StatusForbidden, why+"\n")
+		}
+		err := fmt.Errorf("egress: unsupported proxy scheme %q. Try: use http or https", r.URL.Scheme)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: r.URL.Host, Mode: string(ModeHTTP), Method: r.Method,
+			Path: s.Redactor.Path(r.URL.Path), Status: http.StatusForbidden,
+			Rule: "invalid", Decision: string(ActionDeny), Why: err.Error(),
+		})
+		return "", 0, CanonRequest{}, "", textResponse(r, http.StatusForbidden, err.Error()+"\n")
+	}
+	normHost, port, err := parseURLHostPort(r.URL.Host, r.URL.Scheme)
+	if err != nil {
+		if why, hit := s.checkDecoyHost(r.URL.Host, 0, string(ModeHTTP), r.Method); hit {
+			return "", 0, CanonRequest{}, "", textResponse(r, http.StatusForbidden, why+"\n")
+		}
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: r.URL.Host, Mode: string(ModeHTTP), Method: r.Method,
+			Path: s.Redactor.Path(r.URL.Path), Status: http.StatusBadRequest,
+			Rule: "invalid", Decision: string(ActionDeny), Why: err.Error(),
+		})
+		return "", 0, CanonRequest{}, "", textResponse(r, http.StatusBadRequest, err.Error()+"\n")
+	}
+	allowSlash := !s.Engine.HasPathRule(normHost, port)
+	canon, err := CanonicalizeRequest(r, normHost, port, r.URL.Scheme, allowSlash)
+	if err != nil {
+		if why, hit := s.checkRequestDecoy(r, normHost, port, string(ModeHTTP), r.Method, s.Redactor.Path(r.URL.Path), false); hit {
+			return "", 0, CanonRequest{}, "", textResponse(r, http.StatusForbidden, why+"\n")
+		}
+		status, rule := http.StatusBadRequest, "smuggle"
+		if errors.Is(err, ErrQueryTooLong) {
+			status, rule = http.StatusRequestURITooLong, "query_too_long"
+		} else if errors.Is(err, ErrHostMismatch) {
+			rule = "host_mismatch"
+		}
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: normHost, Port: port, Mode: string(ModeHTTP), Method: r.Method,
+			Path: s.Redactor.Path(r.URL.Path), Status: status,
+			Rule: rule, Decision: string(ActionDeny), Why: err.Error(),
+		})
+		return "", 0, CanonRequest{}, "", textResponse(r, status, err.Error()+"\n")
+	}
+	u := *canon.URL
+	r.URL = &u
+	r.Host = u.Host
+
+	redactedPath := s.Redactor.Path(canon.Path)
+	if why, hit := s.checkRequestDecoy(r, normHost, port, string(ModeHTTP), canon.Method, redactedPath, true); hit {
+		return "", 0, CanonRequest{}, "", textResponse(r, http.StatusForbidden, why+"\n")
+	}
+	return normHost, port, canon, redactedPath, nil
 }
 
 func (s *Server) checkHTTPService(r *http.Request, host string, port int, canon CanonRequest, redactedPath string) ([]byte, bool, ServiceDecision, *http.Response) {

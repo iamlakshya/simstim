@@ -351,7 +351,7 @@ func AuditEventDoor(event string) string {
 		return "exec"
 	case strings.HasPrefix(e, "sftp"), strings.HasPrefix(e, "upload"), strings.HasPrefix(e, "copy_in"), strings.HasPrefix(e, "seed"):
 		return "sftp"
-	case strings.HasPrefix(e, "secret"), strings.HasPrefix(e, "bound_secret"):
+	case strings.HasPrefix(e, "secret"), strings.HasPrefix(e, "bound_secret"), e == "decoy":
 		return "secret"
 	default:
 		return "wall"

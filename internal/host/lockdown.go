@@ -223,6 +223,7 @@ func ReplaceConfigLayersInManifest(m *Manifest, a api.PolicyReplaceArgs) (nextSt
 	wallCopy.Preset = pol.Sandbox.Preset
 	wallCopy.Unknown = pol.Network.Unknown
 	wallCopy.NetworkLAN = pol.Network.LAN
+	wallCopy.Decoys = pol.Sandbox.Decoys
 	wallCopy.MinReleaseAge = pol.Network.MinReleaseAge
 	wallCopy.UploadBudget = pol.Network.UploadBudget
 	wallCopy.Hold = pol.Network.Hold
@@ -333,7 +334,17 @@ func detectNextStartChanges(m *Manifest, prevPol, nextPol *api.Policy) []string 
 	if !slices.Equal(nextPol.Sandbox.SSHKeys, prevPol.Sandbox.SSHKeys) {
 		out = append(out, "sandbox.ssh_keys")
 	}
+	if prevD, nextD := boolPtrOrDefault(prevPol.Sandbox.Decoys, true), boolPtrOrDefault(nextPol.Sandbox.Decoys, true); prevD != nextD {
+		out = append(out, fmt.Sprintf("sandbox.decoys=%t", nextD))
+	}
 	return out
+}
+
+func boolPtrOrDefault(p *bool, def bool) bool {
+	if p == nil {
+		return def
+	}
+	return *p
 }
 
 func equalIntPtr(a, b *int) bool {

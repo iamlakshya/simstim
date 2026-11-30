@@ -45,6 +45,7 @@ type GatewayOptions struct {
 	Dialer    *SafeDialer
 	Secrets   *SecretStore
 	Mint      *MintRegistry
+	Decoys    *DecoyRegistry
 	Usage     *UsageTracker
 	Redactor  *Redactor
 	Audit     AuditSink
@@ -61,6 +62,7 @@ type Gateway struct {
 	dialer      *SafeDialer
 	secrets     *SecretStore
 	mint        *MintRegistry
+	decoys      *DecoyRegistry
 	usage       *UsageTracker
 	redactor    *Redactor
 	audit       AuditSink
@@ -158,6 +160,7 @@ func NewGateway(opts GatewayOptions) (*Gateway, error) {
 		dialer:   opts.Dialer,
 		secrets:  secrets,
 		mint:     opts.Mint,
+		decoys:   opts.Decoys,
 		usage:    usage,
 		redactor: redactor,
 		audit:    opts.Audit,
@@ -271,6 +274,9 @@ func (g *Gateway) prepareRequest(
 		return nil, nil, false
 	}
 	redactedPath := g.redactor.Path(upstreamPath)
+	if g.checkGatewayDecoy(w, r, route, redactedPath, nil) {
+		return nil, nil, false
+	}
 	dec := g.engine.DecideGateway(route.upstreamHost, route.upstreamPort)
 	if dec.Action != ActionAllow {
 		msg := fmt.Sprintf("%s: %s is denied by policy (%s). Try: remove the deny rule before calling the model API", brand.Name, route.upstreamHost, dec.Rule)
@@ -304,6 +310,9 @@ func (g *Gateway) prepareRequest(
 	if err != nil {
 		msg := fmt.Sprintf("%s: cannot read model request body for %s: %s. Try: send an uncompressed or valid gzip/deflate JSON body under 64 MiB", brand.Name, route.upstreamHost, err.Error())
 		g.rejectRequest(w, r, route, redactedPath, http.StatusBadRequest, "model_guard", err.Error(), "invalid_request_error", msg)
+		return nil, nil, false
+	}
+	if g.checkGatewayDecoy(w, r, route, redactedPath, bodyBytes) {
 		return nil, nil, false
 	}
 	if shouldInspectBody(r.Method, upstreamPath, route.guard) {

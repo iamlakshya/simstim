@@ -56,8 +56,16 @@ func (s *Server) rewriteInterceptRequest(pr *httputil.ProxyRequest) {
 type interceptTarget struct {
 	host       string
 	port       int
+	scheme     string
 	allowSlash bool
 	tunnelDec  Decision
+}
+
+func (t interceptTarget) upstreamScheme() string {
+	if t.scheme != "" {
+		return t.scheme
+	}
+	return "https"
 }
 
 const maxDrainRejectBodyBytes = 64 << 10

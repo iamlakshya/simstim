@@ -73,6 +73,7 @@ func mapLayerSandbox(s *api.LayerSandbox) *schema.LayerSandbox {
 		CopyMax:         s.CopyMax,
 		SeedMax:         s.SeedMax,
 		KeepCaches:      cloneBoolPtr(s.KeepCaches),
+		Decoys:          cloneBoolPtr(s.Decoys),
 		MaxRun:          s.MaxRun,
 		Host:            slices.Clone(s.Host),
 		Mounts:          slices.Clone(s.Mounts),

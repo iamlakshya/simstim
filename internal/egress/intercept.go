@@ -33,6 +33,9 @@ func (s *Server) hijackInterceptConnect(ctx context.Context, clientConn net.Conn
 	}
 	ch, replay, err := PeekClientHello(ctx, clientConn, s.sniTimeout)
 	if err == nil {
+		if _, hit := s.checkDecoyHost(ch.ServerName, port, string(ModeIntercept), http.MethodConnect); hit {
+			return
+		}
 		err = CheckClientHello(ch, host)
 	}
 	if err != nil {
@@ -139,8 +142,12 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 
 func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request, target interceptTarget, initialAddrs []netip.Addr, conn io.Closer) {
 	allowSlash := !s.Engine.HasPathRule(target.host, target.port)
-	canon, err := CanonicalizeRequest(r, target.host, target.port, "https", allowSlash)
+	canon, err := CanonicalizeRequest(r, target.host, target.port, target.upstreamScheme(), allowSlash)
 	if err != nil {
+		if why, hit := s.checkRequestDecoy(r, target.host, target.port, string(ModeIntercept), r.Method, s.Redactor.Path(r.URL.Path), false); hit {
+			http.Error(w, why, http.StatusForbidden)
+			return
+		}
 		status := http.StatusBadRequest
 		rule := "smuggle"
 		if errors.Is(err, ErrQueryTooLong) {
@@ -159,6 +166,10 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 	}
 
 	redactedPath := s.Redactor.Path(canon.Path)
+	if why, hit := s.checkRequestDecoy(r, target.host, target.port, string(ModeIntercept), canon.Method, redactedPath, true); hit {
+		http.Error(w, why, http.StatusForbidden)
+		return
+	}
 	dec, ok := s.decideInterceptRequest(w, r, target, canon, redactedPath)
 	if !ok {
 		return

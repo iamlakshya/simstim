@@ -333,6 +333,7 @@ failed,sandbox_ready	Sandbox started and guest init answered
 failed,sandbox_stopped	Sandbox stopped
 failed,sandbox_error	Sandbox failed to start or wall failed
 failed,secret_exposed	Walled session started with an exposed secret
+failed,secret_misuse	Sentinel, foreign credential or decoy used
 failed,health_degraded	Host health degraded
 failed,health_recovered	Host health recovered
 :6
@@ -353,6 +354,7 @@ sandbox_ready	Sandbox started and guest init answered
 sandbox_stopped	Sandbox stopped
 sandbox_error	Sandbox failed to start or wall failed
 secret_exposed	Walled session started with an exposed secret
+secret_misuse	Sentinel, foreign credential or decoy used
 health_degraded	Host health degraded
 health_recovered	Host health recovered
 :4

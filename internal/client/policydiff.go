@@ -138,6 +138,9 @@ func diffNextStartPolicyFields(oldPol, newPol *api.Policy, runningWall string) [
 	if !slices.Equal(oldPol.Sandbox.SSHKeys, newPol.Sandbox.SSHKeys) {
 		out = append(out, "sandbox.ssh_keys (at the next start)")
 	}
+	if boolPtrStr(oldPol.Sandbox.Decoys) != boolPtrStr(newPol.Sandbox.Decoys) {
+		out = append(out, fmt.Sprintf("sandbox.decoys: %s -> %s (at the next start)", boolPtrStr(oldPol.Sandbox.Decoys), boolPtrStr(newPol.Sandbox.Decoys)))
+	}
 	return out
 }
 

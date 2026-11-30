@@ -160,6 +160,10 @@ func cloneWallRecord(w *WallRecord) *WallRecord {
 		v := *w.NetworkLAN
 		cp.NetworkLAN = &v
 	}
+	if w.Decoys != nil {
+		v := *w.Decoys
+		cp.Decoys = &v
+	}
 	return &cp
 }
 

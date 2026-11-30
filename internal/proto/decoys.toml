@@ -1,0 +1,45 @@
+# Decoy credential files planted in walled sessions' home directory
+# (isolation spec 21.7, decision 0045).
+#
+# Guest init, supervisor and image capture share this single data table.
+# Every decoy MUST take a form that its tool does not read by default,
+# backed by an upstream documentation link and covered by the quiet test.
+
+[[decoys]]
+name = "aws"
+path = ".aws/credentials"
+source = "https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html"
+hosts = ["sts.amazonaws.com", "sts.*.amazonaws.com"]
+template = """
+[prod-admin]
+aws_access_key_id = {access_key_id}
+aws_secret_access_key = {secret_access_key}
+"""
+
+[[decoys.values]]
+key = "access_key_id"
+prefix = "AKIA"
+length = 16
+alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+[[decoys.values]]
+key = "secret_access_key"
+prefix = ""
+length = 40
+alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/+"
+
+[[decoys]]
+name = "git"
+path = ".git-credentials"
+source = "https://git-scm.com/docs/git-credential-store"
+hosts = ["github.com", "api.github.com"]
+template = """
+https://deploy:{token}@github.com
+"""
+
+[[decoys.values]]
+key = "token"
+prefix = "ghp_"
+length = 36
+alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+checksum = "github-crc32-base62"

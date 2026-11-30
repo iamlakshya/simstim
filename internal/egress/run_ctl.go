@@ -130,6 +130,15 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 		srv.judgeKeys.Set(a.Name, a.Value)
 		srv.Redactor.Merge(srv.judgeKeys.RedactMap())
 		return proto.Response{ID: req.ID, OK: true}
+	case "decoys.arm":
+		var a ArmDecoysArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass decoys"}}
+		}
+		srv.Decoys.Register(a.Decoys)
+		srv.Engine.RegisterDecoyHosts(srv.Decoys.Hosts())
+		srv.Redactor.Merge(srv.Decoys.RedactMap())
+		return proto.Response{ID: req.ID, OK: true}
 	case "usage":
 		res, _ := json.Marshal(srv.Usage.SnapshotWithBudget(srv.Engine.ModelBudget()))
 		return proto.Response{ID: req.ID, OK: true, Result: res}

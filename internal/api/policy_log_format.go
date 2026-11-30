@@ -44,7 +44,7 @@ func FormatPolicyLog(e PolicyLogEntry) PolicyLogFormatted {
 		return formatPortLog(door, ev, d)
 	case ev == "ssh_key_armed" || ev == "ssh_sign":
 		return formatSSHLog(door, ev, d)
-	case ev == "secrets_armed" || ev == "secret_exposed":
+	case ev == "secrets_armed" || ev == "secret_exposed" || ev == "decoy":
 		return formatSecretLog(door, ev, d)
 	case ev == "exec" || ev == "exec_open" || ev == "spawn" || ev == "kill":
 		return formatExecLog(door, ev, d)

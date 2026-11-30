@@ -325,6 +325,7 @@ func infoFrom(m *Manifest, alive bool) SessionInfo {
 		SandboxOf: m.SandboxOf, ForkOf: m.ForkOf, ForkOfName: m.ForkOfName,
 		Task: m.Task, MaxRunSeconds: m.Limits.MaxRunSeconds, RemoveOnExit: m.RemoveOnExit,
 		LeftOnLaptop: slices.Clone(m.LeftOnLaptop), PlacedBy: m.PlacedBy, PlaceReason: m.PlaceReason,
+		DecoyUsed: m.DecoyUsed, DecoyDetail: m.DecoyDetail,
 	}
 	fillWallInfo(&info, m)
 	return info

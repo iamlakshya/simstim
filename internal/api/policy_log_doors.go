@@ -84,6 +84,17 @@ func formatSSHLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
 }
 
 func formatSecretLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
+	if ev == "decoy" {
+		summary := ""
+		if d != nil {
+			if d.Reason != "" {
+				summary = cleanLogVal(d.Reason)
+			} else if d.Message != "" {
+				summary = cleanLogVal(d.Message)
+			}
+		}
+		return PolicyLogFormatted{Door: door, Action: "decoy", Summary: summary, Warn: true}
+	}
 	if ev == "secret_exposed" {
 		var names []string
 		if d != nil {

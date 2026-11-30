@@ -179,6 +179,7 @@ func mapHostSandbox(s *client.HostSandbox) *schema.HostSandbox {
 		CopyMax:         s.CopyMax,
 		CPMax:           s.CPMax,
 		CPUs:            s.CPUs,
+		Decoys:          cloneBoolPtr(s.Decoys),
 		DiskMax:         s.DiskMax,
 		Docker:          cloneBoolPtr(s.Docker),
 		Env:             cloneStringMap(s.Env),
@@ -257,6 +258,7 @@ func mapHostLock(l *client.LockSettings) *schema.HostLock {
 	if l.Sandbox != nil {
 		out.Sandbox = &schema.HostLockSandbox{
 			Checkpoints:     cloneIntPtr(l.Sandbox.Checkpoints),
+			Decoys:          cloneBoolPtr(l.Sandbox.Decoys),
 			Docker:          cloneBoolPtr(l.Sandbox.Docker),
 			PackageManagers: l.Sandbox.PackageManagers,
 			Paste:           l.Sandbox.Paste,

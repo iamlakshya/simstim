@@ -217,6 +217,7 @@ type HostSandbox struct {
 	CopyMax         string            `json:"copy_max,omitempty" jsonschema:"Upload size cap."`
 	CPMax           string            `json:"cp_max,omitempty" jsonschema:"Copy command size cap."`
 	CPUs            int               `json:"cpus,omitempty" jsonschema:"Default CPU quota cap."`
+	Decoys          *bool             `json:"decoys,omitempty" jsonschema:"Plant decoy credential files and egress tripwires."`
 	DiskMax         string            `json:"disk_max,omitempty" jsonschema:"Default session disk cap."`
 	Docker          *bool             `json:"docker,omitempty" jsonschema:"Enable dockerd inside microvm sessions."`
 	Env             map[string]string `json:"env,omitempty" jsonschema:"Non-secret environment variables."`
@@ -278,6 +279,7 @@ type HostClassifier struct {
 // HostLockSandbox holds locked sandbox keys under [host.lock.sandbox].
 type HostLockSandbox struct {
 	Checkpoints     *int   `json:"checkpoints,omitempty" jsonschema:"Locked microvm disk checkpoints count."`
+	Decoys          *bool  `json:"decoys,omitempty" jsonschema:"Locked decoy credential setting."`
 	Docker          *bool  `json:"docker,omitempty" jsonschema:"Locked docker setting."`
 	PackageManagers string `json:"package_managers,omitempty" jsonschema:"Locked package manager mode."`
 	Paste           string `json:"paste,omitempty" jsonschema:"Locked paste mode."`

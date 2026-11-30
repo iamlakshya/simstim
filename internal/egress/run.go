@@ -49,6 +49,7 @@ type StartArgs struct {
 	ExposedSecrets map[string]string    `json:"exposed_secrets,omitempty"`
 	GatewayRoutes  []GatewayRouteConfig `json:"gateway_routes,omitempty"`
 	BoundSecrets   []BoundCredential    `json:"bound_secrets,omitempty"`
+	Decoys         []DecoyTripwire      `json:"decoys,omitempty"`
 	InitialUsage   *UsageSummary        `json:"initial_usage,omitempty"`
 	FeedData       []byte               `json:"feed_data,omitempty"`
 }
@@ -202,6 +203,11 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 	redactor := NewRedactor(args.ExposedSecrets)
 	redactor.Merge(secrets.RedactMap())
 	redactor.Merge(mint.RedactMap())
+	decoys := NewDecoyRegistry()
+	if len(args.Decoys) > 0 {
+		decoys.Register(args.Decoys)
+		redactor.Merge(decoys.RedactMap())
+	}
 
 	usage := NewUsageTracker()
 	if args.InitialUsage != nil {
@@ -226,6 +232,7 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 		Redactor:         redactor,
 		Secrets:          secrets,
 		Mint:             mint,
+		Decoys:           decoys,
 		Usage:            usage,
 		GatewayRoutes:    args.GatewayRoutes,
 		RegistryGateOpts: rgOpts,
@@ -249,6 +256,7 @@ func handleInit(r *bufio.Reader, w *proto.Writer, id string, baseOpts *ServerOpt
 	if err != nil {
 		secrets.Close()
 		mint.Close()
+		decoys.Close()
 		_ = w.WriteJSON(proto.TResponse, proto.Response{
 			ID:    req.ID,
 			Error: &proto.Error{Code: "init_failed", Message: err.Error(), Hint: "check host network interfaces"},
@@ -451,6 +459,10 @@ func applyBaseServerOpts(opts, base *ServerOptions, eng *Engine, redactor *Redac
 			_ = armCredentials(nil, base.Mint, eng, bound)
 		}
 		redactor.Merge(base.Mint.RedactMap())
+	}
+	if base.Decoys != nil {
+		opts.Decoys = base.Decoys
+		redactor.Merge(base.Decoys.RedactMap())
 	}
 	if len(opts.GatewayRoutes) == 0 {
 		opts.GatewayRoutes = base.GatewayRoutes

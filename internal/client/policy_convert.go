@@ -32,6 +32,7 @@ func hostSandboxToAPI(sb *HostSandbox) *api.LayerSandbox {
 		CopyMax:         sb.CopyMax,
 		SeedMax:         sb.SeedMax,
 		KeepCaches:      sb.KeepCaches,
+		Decoys:          cloneBoolPtr(sb.Decoys),
 		MaxRun:          sb.MaxRun,
 		Host:            slices.Clone(sb.Host),
 		Mounts:          slices.Clone(sb.Mounts),
@@ -72,6 +73,7 @@ func policySandboxToAPI(sb *PolicySandbox) *api.LayerSandbox {
 		CopyMax:         sb.CopyMax,
 		SeedMax:         sb.SeedMax,
 		KeepCaches:      sb.KeepCaches,
+		Decoys:          cloneBoolPtr(sb.Decoys),
 		MaxRun:          sb.MaxRun,
 		Host:            slices.Clone(sb.Host),
 		Mounts:          slices.Clone(sb.Mounts),
@@ -165,6 +167,7 @@ func lockToAPI(lk *LockSettings) *api.Lock {
 			Docker:          lk.Sandbox.Docker,
 			Push:            lk.Sandbox.Push,
 			Checkpoints:     cloneIntPtr(lk.Sandbox.Checkpoints),
+			Decoys:          cloneBoolPtr(lk.Sandbox.Decoys),
 		}
 	}
 	if lk.Network != nil {
@@ -181,6 +184,14 @@ func lockToAPI(lk *LockSettings) *api.Lock {
 }
 
 func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneBoolPtr(p *bool) *bool {
 	if p == nil {
 		return nil
 	}

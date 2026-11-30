@@ -65,6 +65,8 @@ type Session struct {
 	CreatedAt      *time.Time      `json:"created_at,omitempty" jsonschema:"UTC timestamp when the session was created."`
 	Cwd            string          `json:"cwd,omitempty" jsonschema:"Working folder path."`
 	DebugUntil     *time.Time      `json:"debug_until,omitempty" jsonschema:"UTC timestamp when session debugging turns off automatically."`
+	DecoyDetail    string          `json:"decoy_detail,omitempty" jsonschema:"Detail of the triggered decoy credential tripwire."`
+	DecoyUsed      bool            `json:"decoy_used,omitempty" jsonschema:"Whether a decoy credential tripwire was triggered in this session."`
 	DiskMax        int64           `json:"disk_max,omitempty" jsonschema:"Session disk cap in bytes."`
 	ExitCode       *int            `json:"exit_code,omitempty" jsonschema:"Exit code when the session program ended."`
 	ExposedSecrets []string        `json:"exposed_secrets,omitempty" jsonschema:"Secret names exposed directly in the sandbox environment."`
@@ -131,6 +133,8 @@ type SessionItem struct {
 	CreatedAt      *time.Time    `json:"created_at,omitempty" jsonschema:"UTC timestamp when the session was created."`
 	Cwd            string        `json:"cwd,omitempty" jsonschema:"Working folder path."`
 	DebugUntil     *time.Time    `json:"debug_until,omitempty" jsonschema:"UTC timestamp when session debugging turns off automatically."`
+	DecoyDetail    string        `json:"decoy_detail,omitempty" jsonschema:"Detail of the triggered decoy credential tripwire."`
+	DecoyUsed      bool          `json:"decoy_used,omitempty" jsonschema:"Whether a decoy credential tripwire was triggered in this session."`
 	DiskMax        int64         `json:"disk_max,omitempty" jsonschema:"Session disk cap in bytes."`
 	ExitCode       *int          `json:"exit_code,omitempty" jsonschema:"Exit code when the session program ended."`
 	ExposedSecrets []string      `json:"exposed_secrets,omitempty" jsonschema:"Secret names exposed directly in the sandbox environment."`
@@ -234,6 +238,8 @@ type SessionEntry struct {
 	LeftOnLaptop   []string      `json:"left_on_laptop,omitempty" jsonschema:"Private laptop files skipped when mirroring the workspace."`
 	PlacedBy       string        `json:"placed_by,omitempty" jsonschema:"How the host was chosen, such as auto."`
 	PlaceReason    string        `json:"place_reason,omitempty" jsonschema:"Why automatic placement chose this host."`
+	DecoyUsed      bool          `json:"decoy_used,omitempty" jsonschema:"Whether a decoy credential tripwire was triggered in this session."`
+	DecoyDetail    string        `json:"decoy_detail,omitempty" jsonschema:"Detail of the triggered decoy credential tripwire."`
 }
 
 // HostSessions is one host's entry in the array returned by `ls --json`.

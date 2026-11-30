@@ -172,6 +172,11 @@ type Settings struct {
 		// KeepCaches keeps package and build caches across starts of a
 		// sandbox, inside that sandbox only.
 		KeepCaches *bool `toml:"keep_caches"`
+		// Decoys plants fresh fake credential files in a walled session's home
+		// on each start and registers their values as tripwires in the egress
+		// process (default true). Setting false in any layer disables decoys
+		// and a later true cannot turn them back on.
+		Decoys *bool `toml:"decoys"`
 		// Caches adds relative paths under /home/agent, or drops one with "!".
 		Caches []string `toml:"caches"`
 		// CopyIn lists laptop paths (or laptop:guest pairs) copied into each
@@ -398,6 +403,7 @@ func DefaultSettings() Settings {
 	s.Sandbox.Paste = "images-and-pdf"
 	s.Sandbox.PackageManagers = api.DefaultPackageManagers
 	s.Sandbox.KeepCaches = boolPtr(true)
+	s.Sandbox.Decoys = boolPtr(true)
 	s.Sandbox.Checkpoints = intPtr(api.DefaultCheckpoints)
 	s.Sandbox.CopyMax = "64M"
 	s.Sandbox.SeedMax = "512M"

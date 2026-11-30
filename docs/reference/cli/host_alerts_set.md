@@ -34,7 +34,7 @@ simstim host alerts set my-vps --delay 30s --min-turn 5m
 | `--command <string>` | run this command line on the host, with the event on stdin and in the environment |
 | `--delay <duration>` | how long needs_input waits before it is sent (default 10s) |
 | `--detail` | add the agent's question to needs_input (it can hold code) |
-| `--events <strings>` | the events to send: needs_input, turn_done, exited, failed, oom, memory, started, restored, egress_blocked, sandbox_ready, sandbox_stopped, sandbox_error, health_degraded, health_recovered |
+| `--events <strings>` | the events to send: needs_input, turn_done, exited, failed, oom, memory, started, restored, egress_blocked, secret_misuse, sandbox_ready, sandbox_stopped, sandbox_error, health_degraded, health_recovered |
 | `--format <string>` | the webhook's body: json (the event), slack, discord or otlp |
 | `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 | `--min-turn <duration>` | the shortest turn that sends turn_done (default 1m) |

@@ -112,7 +112,7 @@ func egressDetailDoor(d *PolicyLogDetail) string {
 	if d.Rule == "push_door" || d.Rule == "service:receive_pack" || strings.HasSuffix(d.Path, "/git-receive-pack") {
 		return "push"
 	}
-	if d.Rule == "secret_minted" || d.Rule == "secret_misuse" || d.Rule == "oauth_refresh" {
+	if d.Rule == "secret_minted" || d.Rule == "secret_misuse" || d.Rule == "decoy" || d.Rule == "oauth_refresh" {
 		return "secret"
 	}
 	if d.Mode == "gateway" || strings.HasPrefix(d.Rule, "model_") || d.Tokens != nil {
@@ -228,6 +228,8 @@ func parseStructuredEventDetail(ev, raw string) *PolicyLogDetail {
 		return parseSecretsArmedDetail(raw)
 	case "secret_exposed":
 		return &PolicyLogDetail{Decision: "exposed", Secrets: splitCSV(raw)}
+	case "decoy":
+		return &PolicyLogDetail{Decision: "deny", Reason: raw}
 	case "exec", "exec_open":
 		return &PolicyLogDetail{Command: raw}
 	case "spawn":

@@ -129,6 +129,8 @@ One session object with its host, immutable host/id address and active fields.
 | `created_at` | `string (date-time)` | no | UTC timestamp when the session was created. |
 | `cwd` | `string` | no | Working folder path. |
 | `debug_until` | `string (date-time)` | no | UTC timestamp when session debugging turns off automatically. |
+| `decoy_detail` | `string` | no | Detail of the triggered decoy credential tripwire. |
+| `decoy_used` | `boolean` | no | Whether a decoy credential tripwire was triggered in this session. |
 | `disk_max` | `integer` | no | Session disk cap in bytes. |
 | `exit_code` | `integer` | no | Exit code when the session program ended. |
 | `exposed_secrets` | `array<string>` | no | Secret names exposed directly in the sandbox environment. |

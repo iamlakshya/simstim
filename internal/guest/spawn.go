@@ -226,6 +226,9 @@ func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperE
 	if err := applyStartMirrorHome(a, agentEnv); err != nil {
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check mirrored laptop settings and git identity."}
 	}
+	if err := applyStartDecoys(a, agentEnv); err != nil {
+		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the sandbox home permissions."}
+	}
 	agentEnv, err = applyStartGateway(a, agentEnv)
 	if err != nil {
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the agent's model gateway configuration."}

@@ -290,6 +290,12 @@ func applySetSandbox(layer *api.Layer, key, val string) error {
 			return err
 		}
 		sb.KeepCaches = bp
+	case "sandbox.decoys":
+		bp, err := parseSetBool(key, val)
+		if err != nil {
+			return err
+		}
+		sb.Decoys = bp
 	default:
 		return &UserError{Msg: fmt.Sprintf("--set: unknown setting %q", key), Hint: "Check config.toml keys with " + brand.Name + " config check.", Code: "bad_value", Kind: KindUsage}
 	}
@@ -384,6 +390,7 @@ func settingsSandboxToAPI(s Settings) *api.LayerSandbox {
 		CopyMax:         sb.CopyMax,
 		SeedMax:         sb.SeedMax,
 		KeepCaches:      sb.KeepCaches,
+		Decoys:          cloneBoolPtr(sb.Decoys),
 		MaxRun:          sb.MaxRun,
 		Host:            slices.Clone(sb.Host),
 		Mounts:          slices.Clone(sb.Mounts),

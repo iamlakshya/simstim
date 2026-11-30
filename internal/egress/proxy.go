@@ -26,6 +26,7 @@ type ServerOptions struct {
 	Redactor             *Redactor
 	Secrets              *SecretStore
 	Mint                 *MintRegistry
+	Decoys               *DecoyRegistry
 	Usage                *UsageTracker
 	UploadBudget         *UploadBudget
 	CA                   *SessionCA  // optional override; nil generates a fresh per-session CA in memory
@@ -58,6 +59,7 @@ type Server struct {
 	Redactor     *Redactor
 	Secrets      *SecretStore
 	Mint         *MintRegistry
+	Decoys       *DecoyRegistry
 	Usage        *UsageTracker
 	UploadBudget *UploadBudget
 	CA           *SessionCA
@@ -121,6 +123,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	if bh := mint.BoundHosts(); len(bh) > 0 {
 		opts.Engine.RegisterBoundHosts(bh)
 	}
+	decoys := initServerDecoys(opts.Decoys, opts.Engine, redactor)
 	usage := opts.Usage
 	if usage == nil {
 		usage = NewUsageTracker()
@@ -156,6 +159,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		Redactor:          redactor,
 		Secrets:           secrets,
 		Mint:              mint,
+		Decoys:            decoys,
 		Usage:             usage,
 		UploadBudget:      uploadBudget,
 		CA:                ca,
@@ -174,6 +178,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		Engine: opts.Engine,
 		Addrs:  addrs,
 		Dialer: dialer,
+		Decoys: decoys,
 		Mode:   opts.DNSMode,
 		Audit:  opts.Audit,
 	})
@@ -188,6 +193,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			Dialer:    dialer,
 			Secrets:   secrets,
 			Mint:      mint,
+			Decoys:    decoys,
 			Usage:     usage,
 			Redactor:  redactor,
 			Audit:     opts.Audit,
@@ -255,46 +261,10 @@ func (s *Server) Close() {
 	if s.Mint != nil {
 		s.Mint.Close()
 	}
+	s.Decoys.Close()
 	if s.CA != nil {
 		s.CA.Close()
 	}
-}
-
-func (s *Server) buildProxy(nonproxy http.Handler, upstreamTLS *tls.Config) *goproxy.ProxyHttpServer {
-	p := goproxy.NewProxyHttpServer()
-	p.Logger = noopLogger{}
-	p.AllowHTTP2 = true
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	if upstreamTLS != nil {
-		tlsCfg = upstreamTLS.Clone()
-		if tlsCfg.MinVersion < tls.VersionTLS12 {
-			tlsCfg.MinVersion = tls.VersionTLS12
-		}
-		tlsCfg.InsecureSkipVerify = false
-	}
-	// Replace goproxy's default Transport (which skips TLS verification and
-	// reads host proxy env vars) with our safe single-lookup Transport.
-	p.Tr = &http.Transport{
-		DialContext:           s.Dialer.DialContext,
-		Proxy:                 nil,
-		TLSClientConfig:       tlsCfg,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          64,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
-	if nonproxy != nil {
-		p.NonproxyHandler = nonproxy
-	} else {
-		p.NonproxyHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "egress proxy: direct non-proxy requests are not allowed", http.StatusForbidden)
-		})
-	}
-	p.OnRequest().HandleConnectFunc(s.handleConnect)
-	p.OnRequest().DoFunc(s.handleHTTPRequest)
-	p.OnResponse().DoFunc(s.handleHTTPResponse)
-	return p
 }
 
 // ServeHTTP delegates explicit HTTP proxy and CONNECT requests to goproxy.
@@ -305,6 +275,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleConnect(host string, ctx *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
 	normHost, port, err := parseConnectAuthority(host)
 	if err != nil {
+		if why, hit := s.checkDecoyHost(host, 0, string(ModeSplice), http.MethodConnect); hit {
+			ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, why+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+			return goproxy.RejectConnect, host
+		}
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: host, Mode: string(ModeSplice), Method: http.MethodConnect,
 			Status: http.StatusBadRequest, Rule: "invalid", Decision: string(ActionDeny), Why: err.Error(),
@@ -313,7 +287,15 @@ func (s *Server) handleConnect(host string, ctx *goproxy.ProxyCtx) (*goproxy.Con
 		return goproxy.RejectConnect, host
 	}
 
+	if why, hit := s.checkDecoyHost(normHost, port, string(ModeSplice), http.MethodConnect); hit {
+		ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, why+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+		return goproxy.RejectConnect, host
+	}
+
 	dec := s.Engine.DecideForFlow(Request{Host: normHost, Port: port, Method: http.MethodConnect})
+	if dec.Action != ActionAllow && s.shouldInterceptDeniedDecoy(normHost, port) {
+		return s.deniedDecoyConnectAction(normHost, port, dec), host
+	}
 	if dec.Action != ActionAllow && dec.Rule == "unknown:classify" {
 		var body string
 		var ok bool
@@ -390,6 +372,9 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 		}
 		ch, replay, err := PeekClientHello(ctx, clientConn, s.sniTimeout)
 		if err == nil {
+			if _, hit := s.checkDecoyHost(ch.ServerName, port, string(ModeSplice), http.MethodConnect); hit {
+				return
+			}
 			err = CheckClientHello(ch, host)
 		}
 		if err != nil {

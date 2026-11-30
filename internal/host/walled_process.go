@@ -187,6 +187,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			Keep:             keepFiles,
 			Shell:            strings.TrimSpace(a.Shell),
 			NetworkLAN:       rpol.lan,
+			Decoys:           rpol.decoys,
 			Unknown:          rpol.unknown,
 			Hold:             rpol.hold,
 			AskOpen:          rpol.askOpen,

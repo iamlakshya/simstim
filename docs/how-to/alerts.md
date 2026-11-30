@@ -64,7 +64,7 @@ The token is stored only on the host, in the alerts file, which only you can rea
 
 Alert tokens (`--token-command`) and destination URLs carrying credentials (such as Slack or Discord incoming webhooks, HTTP basic-auth userinfo or query-string tokens) are refused on untrusted hosts (`trusted = false`) before `--token-command` runs. Mark the host trusted first (`simstim host set <host> trusted=true`) if you control root on it.
 
-The alert's title names the host, and its text is the summary, such as "auth-fix on my-vps needs you". `needs_input`, `failed`, `oom`, `memory`, `link_silent`, `model_budget`, `disk_full`, `egress_blocked`, `secret_minted`, `secret_exposed`, `sandbox_error` and `health_degraded` have high priority. The others have the default. Set `priority` in the file to change that.
+The alert's title names the host, and its text is the summary, such as "auth-fix on my-vps needs you". `needs_input`, `failed`, `oom`, `memory`, `link_silent`, `model_budget`, `disk_full`, `egress_blocked`, `secret_minted`, `secret_exposed`, `secret_misuse`, `sandbox_error` and `health_degraded` have high priority. The others have the default. Set `priority` in the file to change that.
 
 For SSH hosts whose `ssh -G` address is not loopback, `host alerts set --ntfy` also adds a `click` link (such as `ssh://me@my-vps`) so tapping the alert on your phone opens your SSH app. Override it with `--click ssh://me@my-vps:2222`, or pass `--click off` to leave it out. [Answer from your phone](phone.md) explains the phone picker and SSH app setup.
 
@@ -184,6 +184,7 @@ A destination flag without `--add` replaces the whole file. With no destination 
 | `egress_blocked` | A held outbound request opened for approval, or the model guard or registry gate refused a request, at most once a minute per session |
 | `secret_minted` | The egress process replaced a newly minted credential in a response from a bound host with an in-memory sentinel |
 | `secret_exposed` | A walled session started with one or more exposed secrets via `--expose` |
+| `secret_misuse` | A sentinel went to the wrong host, a foreign credential went to a bound host, or a request carried a decoy credential (`[sandbox] decoys`); skips the once-a-minute per-session limit |
 | `sandbox_ready` | A sandbox started and its guest init answered |
 | `sandbox_stopped` | A sandbox stopped via `stop`, idle stop or `sandbox.max_run` |
 | `sandbox_error` | A sandbox failed to start or its wall exited unexpectedly |
@@ -227,7 +228,7 @@ An event looks like this:
 ## Keep the noise down
 
 - `needs_input` waits `delay` (10 seconds). If the session moves on, or you type into it, in that time, nothing is sent. So you get no alert while you are at the keyboard. Set `quiet_when_typing = false` to change that.
-- Each session sends one event of a kind a minute at most. This limit never holds back the session's end: `exited`, `failed`, or the `oom` that stopped the program.
+- Each session sends one event of a kind a minute at most. This limit never holds back the session's end (`exited`, `failed`, or the `oom` that stopped the program) or `secret_misuse`.
 - A host sends 20 events a minute at most, across all its sessions. This limit counts a session's end too.
 - `turn_done` comes only after turns longer than `min_turn` (a minute).
 - List only the events you want in `events`, or give one destination its own `events`.

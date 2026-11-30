@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -178,6 +179,7 @@ type policySnapshot struct {
 	services          []compiledService
 	boundHosts        map[string]struct{}
 	gatewayHosts      map[string]struct{}
+	decoyHosts        []string
 	modelTools        map[string]map[string]bool
 	minReleaseAgeDays int
 	modelBudget       int64
@@ -369,6 +371,7 @@ func (e *Engine) Reload(cfg Config) error {
 	for h := range cur.boundHosts {
 		s.boundHosts[h] = struct{}{}
 	}
+	s.decoyHosts = slices.Clone(cur.decoyHosts)
 	e.onceRules = nil
 	e.reloadGen++
 	s.reloadGen = e.reloadGen
@@ -433,6 +436,25 @@ func (e *Engine) Session() string {
 // Unknown returns the configured unknown-site action.
 func (e *Engine) Unknown() UnknownAction {
 	return e.snap.Load().unknown
+}
+
+// RegisterDecoyHosts records decoy host patterns (such as sts.amazonaws.com,
+// sts.*.amazonaws.com, github.com and api.github.com) so ShouldIntercept treats
+// them as an intercepted host class (isolation spec 21.7 rule 5).
+func (e *Engine) RegisterDecoyHosts(hosts []string) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur := e.snap.Load()
+	next := *cur
+	next.decoyHosts = slices.Clone(hosts)
+	e.snap.Store(&next)
+}
+
+func (s *policySnapshot) isDecoyHost(host string) bool {
+	return matchDecoyHostAny(s.decoyHosts, host)
 }
 
 // Decide evaluates req under flat deny-wins policy semantics using the shared

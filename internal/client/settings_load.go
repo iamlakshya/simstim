@@ -168,6 +168,9 @@ func applySettingsDefaults(s *Settings, d Settings) {
 	if s.Sandbox.KeepCaches == nil {
 		s.Sandbox.KeepCaches = d.Sandbox.KeepCaches
 	}
+	if s.Sandbox.Decoys == nil {
+		s.Sandbox.Decoys = d.Sandbox.Decoys
+	}
 	fill(&s.Sandbox.CopyMax, d.Sandbox.CopyMax)
 	fill(&s.Sandbox.CPMax, d.Sandbox.CPMax)
 	fill(&s.Sandbox.SeedMax, d.Sandbox.SeedMax)

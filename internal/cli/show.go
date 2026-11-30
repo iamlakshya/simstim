@@ -214,6 +214,7 @@ func sessionDetails(s client.Session) []detail {
 	if len(s.LeftOnLaptop) > 0 {
 		add("Left on this laptop", strings.Join(s.LeftOnLaptop, ", "))
 	}
+	add("Decoy", decoyDetailValue(s))
 	add("Sandbox", showSandbox(s.Wall))
 	if s.SandboxOf != "" {
 		add("Sandbox of", s.SandboxOf)
@@ -291,6 +292,16 @@ func unsaid(state, value string) string {
 
 // showState is the session's state as ls prints it, with where the state
 // came from: "working (from hooks)", "errored (exit code 3, from process)".
+func decoyDetailValue(s client.Session) string {
+	if !s.DecoyUsed {
+		return ""
+	}
+	if s.DecoyDetail != "" {
+		return "decoy used (" + s.DecoyDetail + ")"
+	}
+	return "decoy used"
+}
+
 func showState(s client.Session) string {
 	if s.State == "" {
 		return ""
@@ -437,51 +448,4 @@ func stoppedHost(ctx context.Context, h client.Host, err error) error {
 		hint += " (an attach to one of its sessions starts it too)"
 	}
 	return &client.UserError{Msg: h.Name + " is stopped, and show does not start it", Hint: hint, Code: "host_stopped"}
-}
-
-func lsSessionExtra(s client.Session) string {
-	var extras []string
-	if s.ForkOf != "" {
-		parent := s.ForkOfName
-		if parent == "" {
-			parent = s.ForkOf
-		}
-		extras = append(extras, "forked from "+shown(parent))
-	}
-	if s.CopiesPending {
-		extras = append(extras, "copies not sent")
-	}
-	if s.Wall != nil && s.Wall.CheckpointsPaused != "" {
-		extras = append(extras, "checkpoints paused: "+shown(s.Wall.CheckpointsPaused))
-	} else if s.Wall != nil && s.Wall.Level == api.LevelMicroVM && s.Wall.CheckpointsOff != "" {
-		extras = append(extras, "checkpoints: off, "+shown(s.Wall.CheckpointsOff))
-	}
-	extra := ""
-	if len(extras) > 0 {
-		extra = "  (" + strings.Join(extras, ", ") + ")"
-	}
-	if advs := client.SessionAdvisories(s); len(advs) > 0 {
-		extra += "  exposed (" + client.AdvisoryIDs(advs) + ")"
-	}
-	if client.SessionRuntimeOutdated(s) {
-		extra += "  outdated"
-	}
-	return extra
-}
-
-func lsWallLabel(w *api.WallInfo, drifted bool) string {
-	if !api.IsWalled(w) {
-		return ""
-	}
-	lvl := shown(w.Level)
-	if lvl == "" {
-		return ""
-	}
-	if w.DowngradedFrom != "" {
-		lvl = "! " + lvl
-	}
-	if drifted {
-		lvl += " ~"
-	}
-	return lvl
 }

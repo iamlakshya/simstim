@@ -50,6 +50,7 @@ type PolicySandbox struct {
 	IdleStop        string            `toml:"idle_stop,omitempty"`
 	Env             map[string]string `toml:"env,omitempty"`
 	KeepCaches      *bool             `toml:"keep_caches,omitempty"`
+	Decoys          *bool             `toml:"decoys,omitempty"`
 	Caches          []string          `toml:"caches,omitempty"`
 	CopyIn          []string          `toml:"copy_in,omitempty"`
 	CopyMax         string            `toml:"copy_max,omitempty"`
@@ -156,6 +157,8 @@ type LockSandboxSettings struct {
 	Push *bool `toml:"push,omitempty"`
 	// Checkpoints locks sandbox.checkpoints.
 	Checkpoints *int `toml:"checkpoints,omitempty"`
+	// Decoys locks sandbox.decoys.
+	Decoys *bool `toml:"decoys,omitempty"`
 }
 
 // LockNetworkSettings holds network keys that [lock] or [host.lock] may lock.

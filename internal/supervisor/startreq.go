@@ -102,6 +102,7 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 		SSHAgent:          s.hasSSHKeys(),
 		HomeFiles:         homeFiles,
 		HomeCleanDirs:     homeCleanDirs,
+		DecoyFiles:        slices.Clone(s.decoyFiles),
 		GitUserName:       gitUserName,
 		GitUserEmail:      gitUserEmail,
 		WorkspaceGuest:    workspaceGuest,

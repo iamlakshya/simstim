@@ -67,6 +67,7 @@ type LayerSandbox struct {
 	CopyMax         string            `json:"copy_max,omitempty" jsonschema:"Copy-in size cap."`
 	SeedMax         string            `json:"seed_max,omitempty" jsonschema:"Seed bundle size cap."`
 	KeepCaches      *bool             `json:"keep_caches,omitempty" jsonschema:"Keep caches across starts."`
+	Decoys          *bool             `json:"decoys,omitempty" jsonschema:"Plant decoy credential files and egress tripwires."`
 	MaxRun          string            `json:"max_run,omitempty" jsonschema:"Maximum unattended run duration."`
 	Host            []string          `json:"host,omitempty" jsonschema:"Host allowlist."`
 	Mounts          []string          `json:"mounts,omitempty" jsonschema:"Extra host folder mounts."`

@@ -116,6 +116,13 @@ func (m *Model) sessionDetailTail(h *hostConn, s client.Session) []string {
 // sessionDetailNotes collects warning notes for the selected session.
 func sessionDetailNotes(s client.Session) string {
 	var notes []string
+	if s.DecoyUsed {
+		if s.DecoyDetail != "" {
+			notes = append(notes, "decoy used: "+s.DecoyDetail)
+		} else {
+			notes = append(notes, "decoy used")
+		}
+	}
 	if client.ChildStopped(s) {
 		// The cap stopped another process in the session, not the agent.
 		notes = append(notes, capNote)
@@ -151,6 +158,12 @@ func (m *Model) sessionNow(h *hostConn, s client.Session) (string, []hint) {
 		return glyph.st.Render(glyph.s) + " " + label.st.Render(endWhy(s)), endedSteps(h, s)
 	}
 	switch a := m.activity[sessKey{h.name(), s.ID}]; {
+	case s.DecoyUsed:
+		msg := "decoy used"
+		if s.DecoyDetail != "" {
+			msg = "decoy used: " + s.DecoyDetail
+		}
+		return sDanger.Render(glyphFail + " " + msg), nil
 	case s.State == api.StateNeedsInput && (s.Source == api.NetworkSource || len(s.Held) > 0):
 		reason := s.Reason
 		if reason == "" && len(s.Held) > 0 {

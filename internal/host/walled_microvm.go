@@ -271,6 +271,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			Docker:           a.Docker,
 			ImageRef:         a.Image,
 			NetworkLAN:       rpol.lan,
+			Decoys:           rpol.decoys,
 			Unknown:          rpol.unknown,
 			Hold:             rpol.hold,
 			AskOpen:          rpol.askOpen,

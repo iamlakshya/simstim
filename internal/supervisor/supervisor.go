@@ -89,11 +89,13 @@ type Supervisor struct {
 	limiter   *eventLimiter
 	alerts    *alerts.Dispatcher
 
-	egressMu   sync.Mutex
-	egress     *egress.Client
-	egressStop func()
-	policyMu   sync.Mutex
-	sshAgent   *sshAgentStore
+	egressMu       sync.Mutex
+	egress         *egress.Client
+	egressStop     func()
+	decoyTripwires []egress.DecoyTripwire
+	decoyFiles     []proto.DecoyFile
+	policyMu       sync.Mutex
+	sshAgent       *sshAgentStore
 
 	ctlMu   sync.Mutex
 	ctlNext atomic.Uint64
@@ -232,6 +234,12 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 		return err
 	}
 	defer s.closeSocket()
+
+	if err := s.initDecoys(); err != nil {
+		s.log.Error("decoy generation failed", "err", err)
+		return err
+	}
+	defer s.clearDecoys()
 
 	if err := s.initEgress(); err != nil {
 		s.log.Error("egress start failed", "err", err)
@@ -393,9 +401,11 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 		s.mu.Unlock()
 	}
 	resp, err := s.ctlCall(ctx, "start", startReq)
-	// Clear in-memory secret copies as soon as start has been sent.
+	// Clear in-memory secret and decoy copies as soon as start has been sent.
 	clear(secretEnv)
 	clear(startReq.Secrets)
+	clear(startReq.DecoyFiles)
+	s.clearDecoyFiles()
 	if err != nil {
 		s.closeAlerts()
 		_ = s.link.Close()

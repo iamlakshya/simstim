@@ -531,3 +531,28 @@ func TestLogRecordsResults(t *testing.T) {
 		t.Errorf("log = %+v", entries)
 	}
 }
+
+func TestSecretMisuseSkipsRateLimitAndFormatsSummary(t *testing.T) {
+	cfg := "events = [\"secret_misuse\"]\n[[destination]]\ntype = \"webhook\"\nurl = \"URL\"\n"
+	r := newRig(t, cfg, nil)
+	ev1 := r.event(SecretMisuse)
+	ev1.Reason = "decoy aws, sent to sts.amazonaws.com"
+	ev2 := r.event(SecretMisuse)
+	ev2.Reason = "decoy git, sent to github.com"
+
+	// Two immediate secret_misuse alerts within the same minute must both fire
+	// (isolation spec 10.8: secret_misuse skips the once-a-minute limit).
+	r.d.Notify(ev1)
+	got1 := r.expect(SecretMisuse)
+	if !strings.Contains(got1.Summary, "secret misuse") || !strings.Contains(got1.Summary, "decoy aws, sent to sts.amazonaws.com") {
+		t.Fatalf("summary1 = %q", got1.Summary)
+	}
+	r.d.Notify(ev2)
+	got2 := r.expect(SecretMisuse)
+	if !strings.Contains(got2.Summary, "decoy git, sent to github.com") {
+		t.Fatalf("summary2 = %q", got2.Summary)
+	}
+	if _, err := TestEvent(SecretMisuse, ""); err != nil {
+		t.Fatalf("TestEvent(SecretMisuse): %v", err)
+	}
+}

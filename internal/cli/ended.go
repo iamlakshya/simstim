@@ -134,3 +134,61 @@ func endedError(h client.Host, row client.Session) error {
 	}
 	return &client.UserError{Msg: msg, Hint: printedOr(h.Name, hint), Code: "session_ended"}
 }
+
+func lsSessionExtra(s client.Session) string {
+	return lsSessionExtraColored(s, false)
+}
+
+func lsSessionExtraColored(s client.Session, colour bool) string {
+	var extras []string
+	if s.ForkOf != "" {
+		parent := s.ForkOfName
+		if parent == "" {
+			parent = s.ForkOf
+		}
+		extras = append(extras, "forked from "+shown(parent))
+	}
+	if s.CopiesPending {
+		extras = append(extras, "copies not sent")
+	}
+	if s.Wall != nil && s.Wall.CheckpointsPaused != "" {
+		extras = append(extras, "checkpoints paused: "+shown(s.Wall.CheckpointsPaused))
+	} else if s.Wall != nil && s.Wall.Level == api.LevelMicroVM && s.Wall.CheckpointsOff != "" {
+		extras = append(extras, "checkpoints: off, "+shown(s.Wall.CheckpointsOff))
+	}
+	extra := ""
+	if len(extras) > 0 {
+		extra = "  (" + strings.Join(extras, ", ") + ")"
+	}
+	if s.DecoyUsed {
+		if colour {
+			extra += "  \x1b[31mdecoy used\x1b[0m"
+		} else {
+			extra += "  decoy used"
+		}
+	}
+	if advs := client.SessionAdvisories(s); len(advs) > 0 {
+		extra += "  exposed (" + client.AdvisoryIDs(advs) + ")"
+	}
+	if client.SessionRuntimeOutdated(s) {
+		extra += "  outdated"
+	}
+	return extra
+}
+
+func lsWallLabel(w *api.WallInfo, drifted bool) string {
+	if !api.IsWalled(w) {
+		return ""
+	}
+	lvl := shown(w.Level)
+	if lvl == "" {
+		return ""
+	}
+	if w.DowngradedFrom != "" {
+		lvl = "! " + lvl
+	}
+	if drifted {
+		lvl += " ~"
+	}
+	return lvl
+}

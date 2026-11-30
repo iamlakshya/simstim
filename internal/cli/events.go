@@ -342,6 +342,14 @@ func eventSummary(ev api.WatchEvent) string {
 		return "ran out of memory"
 	case api.EventEgressHeld, api.EventClassifierAllow:
 		return egressEventSummary(ev)
+	case api.EventSecretMisuse:
+		if d := shown(ev.Detail); d != "" {
+			return d
+		}
+		if r := shown(ev.Reason); r != "" {
+			return r
+		}
+		return "secret misuse"
 	case api.EventSandboxReady:
 		if d := shown(ev.Detail); d != "" {
 			return d
