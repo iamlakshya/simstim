@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -997,5 +999,83 @@ ask_open = "5m"
 	}
 	if err != nil || st != http.StatusForbidden {
 		t.Fatalf("second flow after retry: status=%d err=%v, want 403", st, err)
+	}
+}
+
+type countingConn struct {
+	net.Conn
+	readBytes atomic.Int64
+}
+
+func (c *countingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.readBytes.Add(int64(n))
+	return n, err
+}
+
+func TestServeTransparent403RejectsOversizedHead(t *testing.T) {
+	cfg, err := ParsePolicy([]byte(`
+session = "devbox/auth-fix"
+[sandbox]
+preset = "locked"
+`))
+	if err != nil {
+		t.Fatalf("ParsePolicy: %v", err)
+	}
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	srv, err := NewServer(ServerOptions{Engine: eng, SNITimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(srv.CA.CertPEM())) {
+		t.Fatal("failed to load SessionCA cert")
+	}
+
+	c1, c2 := net.Pipe()
+	defer func() { _ = c1.Close(); _ = c2.Close() }()
+	dl := time.Now().Add(5 * time.Second)
+	_ = c1.SetDeadline(dl)
+	_ = c2.SetDeadline(dl)
+
+	counted := &countingConn{Conn: c2}
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		srv.serveTransparent403(context.Background(), counted, "oversized.example", "denied")
+	}()
+
+	tlsClient := tls.Client(c1, &tls.Config{
+		ServerName: "oversized.example",
+		RootCAs:    pool,
+		MinVersion: tls.VersionTLS12,
+	})
+	if err := tlsClient.Handshake(); err != nil {
+		t.Fatalf("TLS handshake failed: %v", err)
+	}
+
+	oversized := "GET / HTTP/1.1\r\nHost: oversized.example\r\nX-Pad: " +
+		strings.Repeat("a", 256<<10) + "\r\n\r\n"
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		_, _ = io.WriteString(tlsClient, oversized)
+	}()
+
+	respBytes, _ := io.ReadAll(tlsClient)
+	_ = tlsClient.Close()
+	<-serverDone
+	<-writeDone
+
+	if bytes.Contains(respBytes, []byte("403")) {
+		t.Fatalf("oversized header got 403 response %q; want rejection before reading past MaxHTTP1HeadBytes", string(respBytes))
+	}
+	if got := counted.readBytes.Load(); got > 128<<10 {
+		t.Fatalf("serveTransparent403 read %d wire bytes for 256 KiB header, want bounded by MaxHTTP1HeadBytes (%d)", got, MaxHTTP1HeadBytes)
 	}
 }

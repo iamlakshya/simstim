@@ -2,9 +2,9 @@ package egress
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -24,7 +24,7 @@ func closeStreamRefused(c net.Conn) {
 }
 
 // serveTransparent403 completes TLS on port 443 with a leaf from the session's
-// in-memory CA and answers each HTTP/1.x request on the connection with a 403
+// in-memory CA and answers the HTTP/1.x request on the connection with a 403
 // single-line hold or refusal body (isolation spec 7.2).
 func (s *Server) serveTransparent403(ctx context.Context, clientConn net.Conn, host, body string) {
 	if s.CA == nil {
@@ -45,30 +45,33 @@ func (s *Server) serveTransparent403(ctx context.Context, clientConn net.Conn, h
 		return
 	}
 
-	br := bufio.NewReader(tlsConn)
-	payload := body + "\n"
-	for {
-		_ = tlsConn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		req, err := http.ReadRequest(br)
-		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				return
-			}
-			return
-		}
-		if req.Body != nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(req.Body, 64<<10))
-			_ = req.Body.Close()
-		}
-		resp := textResponse(req, http.StatusForbidden, payload)
-		resp.Close = true
-		_ = tlsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		werr := resp.Write(tlsConn)
-		_ = resp.Body.Close()
-		if werr != nil {
-			return
-		}
+	br := bufio.NewReaderSize(tlsConn, 16<<10)
+	_ = tlsConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	head, err := readRawHTTP1Head(br, MaxHTTP1HeadBytes)
+	if err != nil {
+		return
 	}
+	framing, err := ValidateRawHTTP1Head(head)
+	if err != nil {
+		return
+	}
+	var reqReader io.Reader = bytes.NewReader(head)
+	if framing.contentLength > 0 || framing.chunked {
+		reqReader = io.MultiReader(reqReader, io.LimitReader(br, 64<<10))
+	}
+	req, err := http.ReadRequest(bufio.NewReader(reqReader))
+	if err != nil {
+		return
+	}
+	if req.Body != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(req.Body, 64<<10))
+		_ = req.Body.Close()
+	}
+	resp := textResponse(req, http.StatusForbidden, body+"\n")
+	resp.Close = true
+	_ = tlsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = resp.Write(tlsConn)
+	_ = resp.Body.Close()
 }
 
 // waitExplicitHold holds an explicit CONNECT or plain-HTTP flow under
