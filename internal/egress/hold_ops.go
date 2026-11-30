@@ -25,21 +25,19 @@ func (m *HoldManager) AnswerOnce(holdID string) error {
 		m.mu.Unlock()
 		return err
 	}
-	m.resetRefusalsLocked()
 	waiters := h.waiters
-	h.waiters = nil
 	if len(waiters) == 0 {
 		if err := m.engine.AllowOnce(target, 1); err != nil {
 			m.mu.Unlock()
 			return err
 		}
 	}
+	m.resetRefusalsLocked()
+	h.waiters = nil
 	snap := m.engine.snap.Load()
 	deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + target, snap: snap})
 	m.removeHoldLocked(h)
-	m.revision++
-	rev := m.revision
-	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
+	rev := m.bumpAndEnqueueLocked()
 	m.mu.Unlock()
 
 	m.waitEmitted(rev, holdEmitFlushTimeout)
@@ -61,19 +59,9 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 		return err
 	}
 
-	type wake struct {
-		waiters []chan holdAnswer
-		ans     holdAnswer
-	}
-	var wakes []wake
-
 	m.mu.Lock()
-	changed := len(m.refusals) > 0 || m.paused
-	m.resetRefusalsLocked()
-
-	matchedAny := false
-	ids := append([]string(nil), m.order...)
-	for _, id := range ids {
+	var zeroWaiters, withWaiters []*openHold
+	for _, id := range m.order {
 		h, ok := m.byID[id]
 		if !ok || !r.Matches(h.host, h.port) {
 			continue
@@ -82,45 +70,60 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 		if dec := m.engine.Decide(Request{Host: h.host, Port: h.port}); dec.Action != ActionAllow && !m.engine.AllowsHoldForUnknown(dec) {
 			continue
 		}
-		matchedAny = true
-		waiters := h.waiters
-		h.waiters = nil
-		if len(waiters) == 0 {
-			onceTarget := net.JoinHostPort(h.host, strconv.Itoa(h.port))
-			if aerr := m.engine.AllowOnce(onceTarget, 1); aerr != nil {
-				m.mu.Unlock()
-				return aerr
-			}
+		if len(h.waiters) == 0 {
+			zeroWaiters = append(zeroWaiters, h)
 		} else {
-			wakes = append(wakes, wake{
-				waiters: waiters,
-				ans:     holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + r.Raw, snap: m.engine.snap.Load()},
-			})
+			withWaiters = append(withWaiters, h)
 		}
-		m.removeHoldLocked(h)
-		changed = true
 	}
-	if !matchedAny {
+	for _, h := range zeroWaiters {
+		if _, err := m.engine.CheckAllowable(net.JoinHostPort(h.host, strconv.Itoa(h.port))); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+	}
+
+	if len(zeroWaiters) == 0 && len(withWaiters) == 0 {
 		if aerr := m.engine.AllowOnce(target, count); aerr != nil {
 			m.mu.Unlock()
 			return aerr
 		}
+		m.resetRefusalsLocked()
+		rev := m.bumpAndEnqueueLocked()
+		m.mu.Unlock()
+		m.waitEmitted(rev, holdEmitFlushTimeout)
+		return nil
+	}
+
+	// Process zero-waiter holds first so a concurrent Reload locking one of
+	// them never strands waiting flows on earlier matching holds.
+	changed := false
+	for _, h := range zeroWaiters {
+		onceTarget := net.JoinHostPort(h.host, strconv.Itoa(h.port))
+		if aerr := m.engine.AllowOnce(onceTarget, 1); aerr != nil {
+			rev := m.finishChangeLocked(changed)
+			m.mu.Unlock()
+			m.waitEmitted(rev, holdEmitFlushTimeout)
+			return aerr
+		}
+		m.removeHoldLocked(h)
 		changed = true
 	}
-	var rev uint64
-	if changed {
-		m.revision++
-		rev = m.revision
-		m.enqueueEmitLocked(m.stateEventLocked(false, nil))
-	}
-	for _, w := range wakes {
-		deliverHoldAnswersLocked(w.waiters, w.ans)
-	}
-	m.mu.Unlock()
 
-	if changed {
-		m.waitEmitted(rev, holdEmitFlushTimeout)
+	snap := m.engine.snap.Load()
+	for _, h := range withWaiters {
+		deliverHoldAnswersLocked(h.waiters, holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + r.Raw, snap: snap})
+		h.waiters = nil
+		m.removeHoldLocked(h)
+		changed = true
 	}
+	if len(m.refusals) > 0 || m.paused {
+		m.resetRefusalsLocked()
+		changed = true
+	}
+	rev := m.finishChangeLocked(changed)
+	m.mu.Unlock()
+	m.waitEmitted(rev, holdEmitFlushTimeout)
 	return nil
 }
 
@@ -143,9 +146,7 @@ func (m *HoldManager) AnswerSession(holdID string) error {
 	h.waiters = nil
 	deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldAllowed, rule: "grant:" + target})
 	m.removeHoldLocked(h)
-	m.revision++
-	rev := m.revision
-	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
+	rev := m.bumpAndEnqueueLocked()
 	m.mu.Unlock()
 
 	m.waitEmitted(rev, holdEmitFlushTimeout)
@@ -166,9 +167,7 @@ func (m *HoldManager) Refuse(holdID string) error {
 	deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldRefused, rule: "hold:refused"})
 	m.removeHoldLocked(h)
 	m.recordRefusalLocked(m.clock.Now())
-	m.revision++
-	rev := m.revision
-	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
+	rev := m.bumpAndEnqueueLocked()
 	m.mu.Unlock()
 
 	m.waitEmitted(rev, holdEmitFlushTimeout)
@@ -183,9 +182,7 @@ func (m *HoldManager) ResetRefusals() {
 	m.resetRefusalsLocked()
 	var rev uint64
 	if changed {
-		m.revision++
-		rev = m.revision
-		m.enqueueEmitLocked(m.stateEventLocked(false, nil))
+		rev = m.bumpAndEnqueueLocked()
 	}
 	m.mu.Unlock()
 	if changed {
@@ -255,9 +252,7 @@ func (m *HoldManager) reconcilePolicy(resetRefusals, retireUnallowed bool) {
 	}
 	var rev uint64
 	if changed {
-		m.revision++
-		rev = m.revision
-		m.enqueueEmitLocked(m.stateEventLocked(false, nil))
+		rev = m.bumpAndEnqueueLocked()
 	}
 	m.mu.Unlock()
 
@@ -351,8 +346,7 @@ func (m *HoldManager) expireHold(id string) {
 	deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldRefused, rule: "hold:expired"})
 	m.removeHoldLocked(h)
 	m.recordRefusalLocked(m.clock.Now())
-	m.revision++
-	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
+	m.bumpAndEnqueueLocked()
 	m.mu.Unlock()
 }
 
@@ -374,8 +368,7 @@ func (m *HoldManager) pruneExpiredLocked(now time.Time) bool {
 	if !changed {
 		return false
 	}
-	m.revision++
-	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
+	m.bumpAndEnqueueLocked()
 	return true
 }
 
@@ -442,6 +435,19 @@ func (m *HoldManager) heldRecordsLocked() []api.HeldRequest {
 		}
 	}
 	return out
+}
+
+func (m *HoldManager) finishChangeLocked(changed bool) uint64 {
+	if !changed {
+		return 0
+	}
+	return m.bumpAndEnqueueLocked()
+}
+
+func (m *HoldManager) bumpAndEnqueueLocked() uint64 {
+	m.revision++
+	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
+	return m.revision
 }
 
 func (m *HoldManager) stateEventLocked(opened bool, openedRec *api.HeldRequest) HoldStateEvent {

@@ -288,3 +288,104 @@ func TestHoldEmitQueueBoundedAndReleasesSnapshots(t *testing.T) {
 		}
 	}
 }
+
+// Regression test for T0470 #3: a mid-loop AllowOnce error (such as a lock
+// installed by a concurrent Engine.Reload while AllowOnceTarget runs) must not
+// strand earlier matching holds' waiters, silently drop refusals, or omit a
+// HoldStateEvent when earlier state changed.
+func TestHoldAllowOnceTargetMidLoopErrorDoesNotStrandWaiters(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "devbox/allow-once-err",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownAsk, Hold: "5s", AskOpen: "5m"},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	hm := NewHoldManager(eng, HoldOptions{})
+	defer hm.Close()
+
+	// Seed 1 refusal so we can verify an error return does not silently wipe refusals.
+	refRes := hm.OpenWithoutWaiting("refuse-me.example", 443)
+	if err := hm.Refuse(refRes.HoldID); err != nil {
+		t.Fatalf("Refuse: %v", err)
+	}
+
+	// Hold 1 (with waiter) is opened BEFORE Hold 2 (zero waiters) so m.order
+	// visits Hold 1 first and Hold 2 second.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	waitDone := make(chan HoldResult, 1)
+	go func() {
+		waitDone <- hm.Wait(ctx, "a.example.com", 443, false)
+	}()
+	h1 := waitForSingleHold(t, hm)[0]
+	waitForWaiters(t, hm, h1.ID, 1)
+
+	h2Res := hm.OpenWithoutWaiting("b.example.com", 443)
+	if h2Res.Outcome != HoldTimedOut || h2Res.HoldID == "" {
+		t.Fatalf("OpenWithoutWaiting(b.example.com) = %+v", h2Res)
+	}
+
+	// Hold eng.mu while AllowOnceTarget runs so Decide (lock-free atomic load)
+	// passes for both holds, then AllowOnceTarget blocks on eng.mu inside
+	// Engine.AllowOnce("b.example.com:443", 1) — mirroring a concurrent Reload
+	// adding a lock on b.example.com right between Decide and AllowOnce.
+	lockedCfg := Config{
+		Session: "devbox/allow-once-err",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownAsk, Hold: "5s", AskOpen: "5m"},
+		Lock:    LockConfig{Deny: []string{"b.example.com"}},
+	}
+	lockedSnap, err := compileSnapshot(lockedCfg, nil)
+	if err != nil {
+		t.Fatalf("compileSnapshot: %v", err)
+	}
+
+	eng.mu.Lock()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- hm.AllowOnceTarget("*.example.com", 1)
+	}()
+	// Wait briefly for AllowOnceTarget to acquire hm.mu and block on eng.mu.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !hm.mu.TryLock() {
+			break
+		}
+		hm.mu.Unlock()
+		time.Sleep(time.Millisecond)
+	}
+	// Give AllowOnceTarget a moment to reach eng.mu.Lock() inside AllowOnce.
+	time.Sleep(15 * time.Millisecond)
+	eng.snap.Store(lockedSnap)
+	eng.mu.Unlock()
+
+	if err := <-errCh; err == nil {
+		t.Fatal("expected AllowOnceTarget to return ErrPolicyLocked for locked b.example.com")
+	}
+	if got := hm.Snapshot().Refusals; got != 1 {
+		t.Fatalf("Refusals after failed AllowOnceTarget = %d, want 1 (must not silently clear on error)", got)
+	}
+
+	// Hold 1's waiter must NOT be stranded: either it already received an answer
+	// or Hold 1 is still open in hm so AnswerOnce(h1.ID) releases it immediately.
+	select {
+	case res := <-waitDone:
+		if res.Outcome != HoldAllowedOnce {
+			t.Fatalf("Hold 1 waiter ended with %+v, want HoldAllowedOnce or still open", res)
+		}
+	default:
+		if err := hm.AnswerOnce(h1.ID); err != nil {
+			t.Fatalf("Hold 1 waiter was stranded (detached from hm.byID without waking): AnswerOnce(%s) = %v", h1.ID, err)
+		}
+		select {
+		case res := <-waitDone:
+			if res.Outcome != HoldAllowedOnce {
+				t.Fatalf("Hold 1 waiter after AnswerOnce = %+v, want HoldAllowedOnce", res)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Hold 1 waiter never woke even after AnswerOnce")
+		}
+	}
+}
