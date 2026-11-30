@@ -526,6 +526,120 @@ func TestValidToolGrantMatchesAPI(t *testing.T) {
 	}
 }
 
+func TestGatewayCloseReleasesIdleUpstreamConnections(t *testing.T) {
+	idleCh := make(chan struct{}, 4)
+	closedCh := make(chan struct{}, 4)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject:      pkix.Name{CommonName: "api.anthropic.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"api.anthropic.com"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(parsed)
+
+	upSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_idle","model":"claude-sonnet-4-6","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	upSrv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		NextProtos:   []string{"http/1.1"},
+	}
+	upSrv.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		switch st {
+		case http.StateIdle:
+			select {
+			case idleCh <- struct{}{}:
+			default:
+			}
+		case http.StateClosed:
+			select {
+			case closedCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+	upSrv.StartTLS()
+	t.Cleanup(upSrv.Close)
+
+	eng, err := NewEngine(Config{
+		Session: "devbox/gw-close",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd := &SafeDialer{
+		Addrs:    ap,
+		Resolver: &countingResolver{ips: map[string][]netip.Addr{"api.anthropic.com": {ip4(93, 184, 216, 34)}}},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upSrv.Listener.Addr().String())
+		},
+	}
+	secrets := NewSecretStore()
+	if err := secrets.Arm([]BoundCredential{{
+		Route: "anthropic", Name: "ANTHROPIC_API_KEY", Header: "x-api-key", Value: "k1",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewServer(ServerOptions{
+		Engine:     eng,
+		Addrs:      ap,
+		Dialer:     sd,
+		Secrets:    secrets,
+		GatewayTLS: &tls.Config{RootCAs: pool},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3128/gw/anthropic/v1/messages",
+		strings.NewReader(`{"model":"claude-sonnet-4-6","messages":[]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Gateway.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("gateway status = %d body=%s, want 200", rec.Code, rec.Body.String())
+	}
+
+	select {
+	case <-idleCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream connection never reached StateIdle")
+	}
+
+	srv.Close()
+
+	select {
+	case <-closedCh:
+	case <-time.After(1 * time.Second):
+		t.Fatal("Server.Close did not close idle gateway upstream connection")
+	}
+}
+
 func FuzzModelGuardJSON(f *testing.F) {
 	f.Add([]byte(`{"tools":[{"type":"web_fetch_20260318"}]}`))
 	f.Add([]byte(`{"mcp_servers":[{"type":"url","url":"https://x"}]}`))

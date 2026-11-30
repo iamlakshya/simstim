@@ -246,15 +246,15 @@ func (s *Server) Close() {
 	if s.flows != nil {
 		s.flows.closeAll()
 	}
+	if s.Gateway != nil {
+		s.Gateway.Close()
+	}
 	if s.Registry != nil {
 		s.Registry.Close()
 	}
 	s.swapClassifier(nil)
 	if s.proxy != nil && s.proxy.Tr != nil {
 		s.proxy.Tr.CloseIdleConnections()
-	}
-	if s.Gateway != nil {
-		s.Gateway.Close()
 	}
 	if s.judgeKeys != nil {
 		s.judgeKeys.Close()

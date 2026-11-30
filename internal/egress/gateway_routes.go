@@ -10,6 +10,22 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 )
 
+// GatewayRouteConfig describes one model gateway route served by the egress
+// process (decision 0053, spec 7.2 and 7.3).
+type GatewayRouteConfig struct {
+	Route    string             `json:"route"`           // e.g. "anthropic", "openai"
+	Upstream string             `json:"upstream"`        // e.g. "https://api.anthropic.com"
+	Guard    *agents.ModelGuard `json:"guard,omitempty"` // nil disables model body/path guard for custom routes
+}
+
+type gatewayRoute struct {
+	slug         string
+	upstream     *url.URL
+	upstreamHost string
+	upstreamPort int
+	guard        *agents.ModelGuard
+}
+
 func compileGatewayRoute(rc GatewayRouteConfig) (*gatewayRoute, error) {
 	slug := normalizeRouteSlug(rc.Route)
 	if slug == "" {
@@ -140,11 +156,4 @@ func (g *Gateway) splitRoute(r *http.Request) (route *gatewayRoute, rawRest, esc
 		escapedRest = "/" + escRest
 	}
 	return route, rawRest, escapedRest, true
-}
-
-// Close closes idle upstream connections held by the gateway's HTTP transport.
-func (g *Gateway) Close() {
-	if g != nil && g.oauthClient != nil {
-		g.oauthClient.CloseIdleConnections()
-	}
 }

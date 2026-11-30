@@ -9,35 +9,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httputil"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 // GatewayPathPrefix is the URL prefix served by the egress model gateway on
 // the sandbox's plain-HTTP proxy endpoint (e.g. http://127.0.0.1:3128/gw/anthropic).
 const GatewayPathPrefix = "/gw/"
-
-// GatewayRouteConfig describes one model gateway route served by the egress
-// process (decision 0053, spec 7.2 and 7.3).
-type GatewayRouteConfig struct {
-	Route    string             `json:"route"`           // e.g. "anthropic", "openai"
-	Upstream string             `json:"upstream"`        // e.g. "https://api.anthropic.com"
-	Guard    *agents.ModelGuard `json:"guard,omitempty"` // nil disables model body/path guard for custom routes
-}
-
-type gatewayRoute struct {
-	slug         string
-	upstream     *url.URL
-	upstreamHost string
-	upstreamPort int
-	guard        *agents.ModelGuard
-}
 
 // GatewayOptions configures a model Gateway backed by httputil.ReverseProxy.
 type GatewayOptions struct {
@@ -67,6 +49,7 @@ type Gateway struct {
 	redactor    *Redactor
 	audit       AuditSink
 	routes      map[string]*gatewayRoute
+	tr          *http.Transport
 	oauthClient *http.Client
 	proxy       *httputil.ReverseProxy
 	flows       *flowTracker
@@ -165,6 +148,7 @@ func NewGateway(opts GatewayOptions) (*Gateway, error) {
 		redactor: redactor,
 		audit:    opts.Audit,
 		routes:   routes,
+		tr:       tr,
 		oauthClient: &http.Client{
 			Transport: tr,
 			Timeout:   oauthRefreshTimeout,
@@ -181,6 +165,14 @@ func NewGateway(opts GatewayOptions) (*Gateway, error) {
 		ErrorHandler:   g.handleProxyError,
 	}
 	return g, nil
+}
+
+// Close releases idle upstream HTTP connections owned by the gateway.
+func (g *Gateway) Close() {
+	if g == nil || g.tr == nil {
+		return
+	}
+	g.tr.CloseIdleConnections()
 }
 
 // RouteForHost returns the gateway route slug whose upstream host matches
