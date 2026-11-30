@@ -882,15 +882,15 @@ Each of these flags has one meaning on every command that takes it. Helper funct
 | `--host <host>` | The host to act on. Under `policy`, the host layer. | `ls`, `agents install`, `agents login`, `setup`, `policy`, `doctor` |
 | `-d`, `--detach` | Starts without attaching. | `new`, `resume`, `fork` |
 | `--memory-max <size>` | Caps the memory of one session. | `new`, `resume` |
-| `--memory <size>` | The memory that a machine or a sandbox gets. | `host create`, `host join`, `new`, `resume`, `attach` (P1.14), `fork` |
-| `--cpus <n>` | The CPUs that a machine or a sandbox gets. | `host create`, `host join`, `new`, `resume`, `attach` (P1.14), `fork` |
+| `--memory <size>` | The memory that a machine or a sandbox gets. | `host create`, `new`, `resume`, `attach` (P1.14), `fork` |
+| `--cpus <n>` | The CPUs that a machine or a sandbox gets. | `host create`, `new`, `resume`, `attach` (P1.14), `fork` |
 | `--secret <NAME>` | Passes a secret from `[secrets]`. | `new`, `resume` |
 | `--for <time>` | How long it lasts. | `debug start`, `debug profile`, `policy allow` |
 | `--all` | Widens the command to every session. | `host restore`, `policy` |
 | `--follow` | Keeps printing new lines until `ctrl+c`. | `policy log`, `events`, `logs` |
 | `--since <duration\|time>` | Limits entries to those newer than a duration or RFC 3339 timestamp. | `policy log`, `logs` |
 | `--fix` | Offers each fix. | `doctor`, `host doctor` |
-| `--label <key>=<value>` | A label of the host. | `host add`, `host invite` |
+| `--label <key>=<value>` | A label of the host. | `host add` |
 | `--token-command <command>` | A command that prints a token on this computer. | `host create`, `host alerts set` |
 | `--root-step run\|print\|skip` | What to do with the root step. | `host add`, `host prepare`, `host rm` |
 | `--images auto\|host\|laptop` | Where images come from. | `host add`, `host prepare` |
@@ -999,7 +999,7 @@ An explicit `host alerts set --events` list must name at least one event. An emp
 
 Simpler host onboarding and trust ([reuse](../research/reuse.md#9-machines-that-join-h20-spec-183)):
 
-1. There are no `host join`, `host invite`, `host leave` or `host add --accept` commands. To add a new machine from its own console without trust-on-first-use, copy your SSH public key with `ssh-copy-id`, read the machine's fingerprint with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, and pass it to `host add <name> user@addr --host-key SHA256:…`.
+1. There are no `host join`, `host invite`, `host leave` or `host add --accept` commands ([decision 0065](decisions/0065-join-a-machine-with-openssh.md)). To add a new machine from its own console without trust-on-first-use, copy your SSH public key with `ssh-copy-id`, read the machine's fingerprint with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, and pass it to `host add <name> user@addr --host-key SHA256:…`. For a dedicated restricted Linux account and hardened `sshd` drop-in with an exact undo script, run `host add <name> [<user>@<addr>] --account-script print`.
 2. Hosts default to `trusted = false` in `hosts.toml`. Pass `--trusted` to `host add` (or `host create`) to mark a host trusted up front, or run `host set <host> trusted=true` later (which verifies the pinned host key and asks for the typed host name or `--confirm <host>`).
 3. `host add --yes` does not need a `--tier` flag; a script that wants a trusted host passes `--trusted --yes`.
 

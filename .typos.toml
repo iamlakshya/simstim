@@ -39,3 +39,4 @@ AppArmor = "AppArmor"
 [default.extend-identifiers]
 AppArmor = "AppArmor"
 BwrapAppArmor = "BwrapAppArmor"
+AuthorizedKeysFile = "AuthorizedKeysFile"

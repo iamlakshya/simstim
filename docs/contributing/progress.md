@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 86 |
-| To do | 13 |
+| Done | 87 |
+| To do | 12 |
 | **All** | **99** |
 
 ## Current focus
@@ -76,7 +76,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P4.4 | 4 | Day 1 | Done | A signed-tag release gate |
 | H15 | 4 | Day 1 | Done | Leave and wipe |
 | H16 | 4 | Day 1 | Done | Reach a host behind NAT |
-| H20 | 4 | Day 1 | To do | Machines that join |
+| H20 | 4 | Day 1 | Done | Machines that join |
 | H21 | 4 | Day 1 | Done | A Mac as a host |
 | C1 | cli | Day 1 | Done | The grammar record |
 | C2 | cli | Day 1 | Done | Errors, suggestions and exit codes |

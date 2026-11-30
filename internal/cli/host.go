@@ -34,7 +34,7 @@ func hostCmd() *cobra.Command {
 }
 
 func hostAddCmd() *cobra.Command {
-	var sshConfig, providerScript, hostKey, floor, imagesMode, rootStepMode string
+	var sshConfig, providerScript, hostKey, floor, imagesMode, rootStepMode, accountScriptMode string
 	var label []string
 	var yes, wake, trusted, noSandbox, asJSON bool
 	var loc localMacOpts
@@ -48,13 +48,15 @@ func hostAddCmd() *cobra.Command {
 			"marks the host as trusted (you control root on it); SSH hosts default to untrusted,\n" +
 			"while --local defaults to trusted (--trusted=false overrides). --images chooses how\n" +
 			"sandbox runtime files reach the host: auto (default), host or laptop. --root-step\n" +
-			"chooses what to do with optional root setup: run, print or skip. --no-sandbox keeps\n" +
-			"the pre-sandbox flow.\n\n" +
+			"chooses what to do with optional root setup: run, print or skip. --account-script print\n" +
+			"prints a reviewable Linux account, sshd drop-in and undo script and exits without\n" +
+			"connecting. --no-sandbox keeps the pre-sandbox flow.\n\n" +
 			"On a Mac, --local sets up this Mac as a host in a pinned Lima VM under your own account,\n" +
 			"started automatically with limactl autostart.",
 		Example: "  " + brand.Name + " host add my-vps\n" +
 			"  " + brand.Name + " host add my-vps dev@203.0.113.10\n" +
 			"  " + brand.Name + " host add my-vps dev@203.0.113.10 --host-key SHA256:… --trusted\n" +
+			"  " + brand.Name + " host add my-vps --account-script print\n" +
 			"  " + brand.Name + " host add --local",
 		Args: cobra.RangeArgs(0, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -64,13 +66,17 @@ func hostAddCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			accountScriptMode, err = parseAccountScriptFlag(accountScriptMode)
+			if err != nil {
+				return err
+			}
 			loc.imagesMode = imagesMode
 			loc.rootStepMode = rootStepMode
 			loc.noSandbox = noSandbox
 			if loc.local {
-				if sshConfig != "" || hostKey != "" || providerScript != "" || wake {
+				if sshConfig != "" || hostKey != "" || providerScript != "" || wake || accountScriptMode != "" {
 					return &client.UserError{
-						Msg:  "--local cannot be combined with --ssh-config, --host-key, --provider-script or --wake",
+						Msg:  "--local cannot be combined with --ssh-config, --host-key, --provider-script, --wake or --account-script",
 						Hint: brand.Name + " host add --local",
 						Code: "bad_flag",
 						Kind: client.KindUsage,
@@ -80,6 +86,9 @@ func hostAddCmd() *cobra.Command {
 			}
 			if err := checkNonLocalFlags(cmd); err != nil {
 				return err
+			}
+			if accountScriptMode != "" {
+				return runHostAddAccountScript(cmd, args)
 			}
 			if len(args) == 0 {
 				return &client.UserError{
@@ -132,6 +141,7 @@ func hostAddCmd() *cobra.Command {
 	f.StringVar(&floor, "floor", "", "weakest sandbox level to pin: none, process, gvisor or microvm")
 	addImages(cmd, &imagesMode, "how runtime files reach the host: auto, host or laptop")
 	addRootStep(cmd, &rootStepMode, "what to do with optional root steps: run, print or skip")
+	f.StringVar(&accountScriptMode, "account-script", "", "print a dedicated Linux account, sshd drop-in and undo script without connecting: print")
 	f.BoolVar(&noSandbox, "no-sandbox", false, "keep the pre-sandbox flow without sandbox prepare")
 	f.BoolVar(&trusted, "trusted", false, "mark the host as trusted (default false for SSH, true for --local; pass --trusted=false to override)")
 	f.BoolVar(&loc.local, "local", false, "set up this Mac as a host in a pinned Lima VM")

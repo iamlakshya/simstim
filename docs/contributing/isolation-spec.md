@@ -1756,10 +1756,7 @@ Every command follows [0033](decisions/0033-one-command-grammar.md): session ver
 | `simstim host rekey <host> [--host-key SHA256:…] [--confirm <host>]` | Replaces the pinned host key after the user types the host's name, or with `--confirm` (14.7.1) | H3 |
 | `simstim host default [<host>\|auto] [--clear]` | Prints, sets or clears the default host (14.10.1) | H12 |
 | `simstim host rm <host> [--purge] [--destroy] [--force] [--root-step run\|print\|skip] [--confirm <name>]` | Forgets the host, then asks about each further part. `--purge` removes everything that the tool put on the host (14.12). `--purge` and `--destroy` need the typed name, or `--confirm`. | H15 |
-| `simstim host invite <name> [--label <key>=<value>,…] [--key <file>] [--ttl <duration>]` | Prints a code for a machine that will join, with a key for that host only (18.3) | H20 |
-| `simstim host join [--account <name>] [--cpus <n>] [--memory <size>]` | On the machine: makes the account, the path and, on a Mac, the VM, then prints a reply code (18.3, 18.4) | H20, H21 |
-| `simstim host add <name> --accept - [--address <address>]` | Reads the reply, pins its host keys and adds the host (18.3) | H20 |
-| `simstim host leave` | On a joined machine: undoes what `host join` did (18.4) | H20, H21 |
+| `simstim host add <name> [<user>@<addr>] --account-script print` | Prints an idempotent Linux restricted-account, `sshd` drop-in and exact undo script without connecting (18.3, decision 0065) | H20 |
 | `simstim host set <host> label.<key>=<value>` | Sets or removes a label, which is metadata (18.2) | H19 |
 | `simstim host doctor <host> [--fix] [--json]` | As today, with a "Sandboxes" block, health items and the route | P1.1, H14, H16 |
 | `simstim image ls [<host>]`, `image pull <ref> <host> [--update]`, `image rm <digest> <host>` | Lists, prepares and removes images on a host. `--update` pins a tag that moved, after it shows both digests (20.8). | P3.2, P4.5 |
@@ -4266,41 +4263,18 @@ ACME_GITHUB_TOKEN = "shared"               # the Macs are shared hosts (18.4)
 
 ### 18.3 A machine that joins (H20)
 
-`host add` stays the main way in: the laptop connects over the user's own SSH and prepares the host (14.2). A machine can also prepare itself from its own keyboard. The laptop then adds it, and still starts every connection ([question 67](#15-open-questions)).
+Per decisions [0053](decisions/0053-rebuild-with-open-source-parts.md), [0054](decisions/0054-simple-pinned-host-keys.md), [0062](decisions/0062-simple-host-trust.md) and [0065](decisions/0065-join-a-machine-with-openssh.md), [CLI spec 11.5](cli-spec.md#115-host-add---host-key-and-trusted) and [reuse](../research/reuse.md#9-machines-that-join-h20-spec-183), the custom `host invite`, `host join`, `host leave` and `host add --accept` code-exchange protocol is replaced by standard OpenSSH tools and a reviewable account setup script. The laptop still starts every connection.
 
-1. **Invite, on the laptop.** `simstim host invite <name> [--label <key>=<value>,…] [--key <public key file>] [--ttl <duration>]`
-   - It makes an Ed25519 key pair for that host only, in `~/.config/simstim/ssh/id-<name>` (0600). `--key` names a public key of the user's own instead.
-   - It prints an invite code: the public key, a random 64-bit nonce, and an expiry, one hour later by default. `--ttl` sets another time, because a Mac's join downloads Lima and an image. The name and the labels stay in the invite store, not in the code.
-   - The code encodes bytes. Its first byte is the version of the format, 1 in this plan. Each field after it is one byte for its type, two bytes for its length, big-endian, and then its bytes. A field may repeat, such as an address. Version 1 defines every type, and a reader refuses a type that it does not know. A laptop and a machine can run different releases. So a reader that does not know the version of a code stops with `code_version`, and changes nothing. These are project choices.
-   - The code is base32 text (RFC 4648, without padding) in groups. Each group holds 13 characters, then one check character, as Syncthing's device IDs do. So an error, `code_check`, names the group that has the typo.
-   - The codes hold no secret, but they must arrive unchanged. A changed invite makes the machine trust another key. A forged reply makes the laptop pin another machine, and anyone who saw the invite can forge one. The check characters catch typos, not a deliberate change ([research](../research/locations.md#6-joining-a-machine)). So the user types the codes, or copies them through a channel that the user trusts, and compares the host key fingerprints that both sides print (step 4).
-   - The invite waits in `~/.local/state/simstim/invites/<name>.json` until the laptop accepts a reply, or until it expires.
-2. **Join, on the machine.** The user installs the CLI with the signed installer or a package manager, then runs `simstim host join`.
-   - At a terminal, it asks for the code at a prompt, and asks again after a failed check. When standard input is a pipe, it reads the code from there. It never takes the code as an argument, so the code stays out of the shell history and the process list. With the code on a pipe, input is off (CLI spec 6.1). Then `--yes` must answer the question below, or the join fails with exit code 4.
-   - It checks the expiry before it changes anything, and stops with `invite_expired` when the code is too old.
-   - It shows every change that it will make, with its undo, and asks once, as the root step does (14.4). It needs `sudo`.
-   - It writes each change to its own ledger before it makes it, and writes a leave script. Both live in a folder that root owns and nobody else may write: `/var/lib/simstim/join/` on Linux, and `/var/db/simstim/join/` on a Mac. `host leave` refuses them when any user but root could change a file or a folder on their path.
-   - It can run again, and it continues from its ledger.
-   - Section 18.3.1 lists its changes on Linux, and section 18.4 on a Mac.
-3. **Reply, on the machine.** `host join` prints a reply code, in the same form and groups, and the `SHA256:` fingerprint of each host key in it. The code holds the nonce from the invite, the account, the addresses and the SSH port. It also holds the fingerprint of each SSH host key on the path, and facts that suggest a tier, such as MDM enrolment.
-4. **Accept, on the laptop.** `simstim host add <name> --accept -` reads the reply from standard input. At a terminal, the user pastes it there, and the questions below follow. With the reply on a pipe, input is off, so each question needs its flag: `--host-key SHA256:…` once for each key of the reply, and `--tier`. Without them, the command fails with exit code 4.
-   - It refuses a reply longer than 4 KiB, or one with a field that fails its check, with `code_check`, and changes nothing. The account matches the user-name pattern of 14.4.3. Each address is an IP address, or a DNS name of letters, digits, hyphens and dots. The port is 1 to 65535. Each fingerprint is `SHA256:` and 43 base64 characters. No other string from the reply enters a file.
-   - It refuses a reply whose nonce matches no open invite with `invite_unknown`, and a reply to an old invite with `invite_expired`. When the user's own reply fails with `invite_unknown`, another reply may have used the invite. The hint says: "Try: simstim host rm <name>, then simstim host invite <name>."
-   - It shows the `SHA256:` fingerprint of each host key in the reply, and asks whether they match the machine's screen. On a no, it stops and changes nothing. On a yes, it pins each key (14.7), and writes the generated SSH config for each hop.
-   - It picks the address that `--address` names, else a tailnet name from the reply, else the first LAN address.
-   - It asks the tier. It shows the reply's suggestion, but does not choose it (14.8.3).
-   - Then the normal `host add` runs: the helper, the probe, the runtime, any root step that is left, and a test boot (14.2). The helper comes from the laptop, so it matches the client.
+1. **Console fingerprint and key copy.** On the machine's console, the user reads its host key fingerprint with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, copies the laptop's public key with `ssh-copy-id` (or authorises SSH via Tailscale SSH), and runs `simstim host add <name> <user>@<addr> --host-key SHA256:…` (with `--trusted` only when the user controls root on the machine).
+2. **Multi-hop routes.** Hosts behind a jump host use standard `ProxyJump` entries in `~/.ssh/config` or a file passed with `--ssh-config`. The client generates no multi-hop config of its own; its generated SSH wrapper already disables agent, X11 and port forwarding on every hop ([0034](decisions/0034-ssh-options-on-the-command-line.md)).
+3. **Dedicated restricted Linux account (`--account-script print`).** `simstim host add <name> [<user>@<addr>] --account-script print` prints a strict POSIX `/bin/sh` script on stdout (with its SHA-256 digest and usage instructions on stderr) and exits without connecting or writing client files. By default it prepares account `simstim` and `/etc/ssh/sshd_config.d/00-simstim.conf`; passing `<user>@<addr>` prepares `<user>` and `00-simstim-<user>.conf` (refusing `root` and invalid POSIX names). When run as root on the target Linux machine (`sudo sh <script> [path/to/id_ed25519.pub | -]`):
+   - **Preflight.** Verifies root, validates any supplied raw OpenSSH public key line (refusing leading `authorized_keys` options or control characters), checks that `sshd` is installed and that `/etc/ssh/sshd_config` includes `/etc/ssh/sshd_config.d/`.
+   - **State and exact undo.** Writes initial existence flags once to root-owned `/var/lib/simstim/account/<account>/state` (`0600`) and writes `/var/lib/simstim/account/<account>/undo.sh` (`0700`) before making any change. Re-running is idempotent and preserves the original state. `undo.sh` verifies root ownership and non-group/world-writable permissions on the state folder and file, then reverses only the changes made by the script.
+   - **Account and key.** Creates a passwordless account (`useradd -m`, `usermod -p '*'`) when absent, or reuses an existing non-root account. Installs the supplied public key into `~/.ssh/authorized_keys` with `restrict,pty,port-forwarding` (keeping `attach` and local Unix-socket `forward` working while blocking remote forwards) and records added lines in `added_keys`.
+   - **Hardened `sshd` drop-in.** Atomically writes the `Match User <account>` block with `AuthenticationMethods publickey`, `AllowTcpForwarding local`, `AllowStreamLocalForwarding local`, `PermitListen none`, `PermitTunnel no`, `AllowAgentForwarding no`, `X11Forwarding no` and `PermitUserRC no`. Runs `sshd -t` and checks every directive against `sshd -T -C user=<account>,host=localhost,addr=127.0.0.1`, rolling back the drop-in if either fails, then reloads `ssh.service` or `sshd.service` if active.
+   - **Linger and next step.** Turns on systemd linger when systemd is active and prints the host's `SHA256:` fingerprint, the laptop's `host add --host-key` command and the `undo.sh` path.
 
-#### 18.3.1 Join on Linux
-
-- **Account.** A new account, named by `--account` (by default the product's name), with a home folder and no password. `--account` can also name an account that exists. A dedicated account keeps the helper's files and the agents' logins away from the user's own login on that machine.
-- **Key.** The laptop's key goes into the account's `~/.ssh/authorized_keys` with `restrict,pty,port-forwarding`. `attach` needs a terminal. `forward` needs local forwards, which go to a Unix socket for a walled session (7.4). `port-forwarding` also allows remote forwards, so the sshd drop-in stops those.
-- **sshd.** A drop-in `/etc/ssh/sshd_config.d/00-simstim.conf` holds a `Match User` block for the account: `AuthenticationMethods publickey`, `AllowTcpForwarding local`, `AllowStreamLocalForwarding local`, `PermitListen none`, `PermitTunnel no`, `AllowAgentForwarding no`, `X11Forwarding no` and `PermitUserRC no`. `local` keeps the Unix-socket forwards of `forward`, and refuses remote ones ([sshd_config](https://man.openbsd.org/sshd_config.5)).
-  - Its name sorts first, because sshd takes the first value of each keyword.
-  - `host join` checks each value with `sudo sshd -T -C user=<account>`, and stops when one differs.
-  - It runs `sshd -t` first, and puts the old files back when that test fails. Then it reloads sshd, with `systemctl reload` of the unit that runs it, so that new connections get the values. A socket-activated sshd reads the files at each connection, and needs no reload.
-  - sshd reads that folder only when `sshd_config` has an `Include` line for it. OpenSSH 8.2 added `Include`, and Debian 11, Ubuntu 20.04 and later ship the line. Debian 10 does not. `host join` looks for the line, not for a version. Without it, `host join` prints the lines for the user to add, and checks them after the user's edit.
-- **Root step.** `host join` turns linger on for the account first. It then runs the sandbox probe as the account, never as root, with `runuser -u <account>`. It runs the items of the root step that this probe asks for (14.4). So the laptop's `host add` finds nothing left to do as root.
+See [join a machine from its own keyboard](../how-to/join-a-machine.md) for the full walk-through.
 
 ### 18.4 A Mac as a host (H21)
 
@@ -4347,21 +4321,14 @@ Per decision [0053](decisions/0053-rebuild-with-open-source-parts.md) and [reuse
 
 ### 18.8 Errors
 
+The custom invite, reply and `host join` error codes (`invite_unknown`, `invite_expired`, `code_check`, `code_version`) were retired by [decision 0065](decisions/0065-join-a-machine-with-openssh.md) and [H21](#184-a-mac-as-a-host-h21). Invalid `--account-script` values or account names fail with exit code 2 (`bad_value` / `bad_flag`), and host-key mismatches on `host add --host-key` fail with exit code 5 ([decision 0054](decisions/0054-simple-pinned-host-keys.md)).
+
 | When | Message | Hint (Try:) |
 | --- | --- | --- |
 | A rule names a host that is not saved (`host_unknown`) | The rule for github.com/acme/* names mac3, which is not a saved host. | `simstim host ls`, then fix the rule and run `simstim config check` |
 | `sandbox.host` in the all-sessions layer or in `[lock]` (`host_rule_layer`) | sandbox.host cannot go in the layer for all sessions, because host default sets that host. | `simstim host default nuc`, or move the rule to a profile or a repository section |
 | No host in a rule's list can take the session (`no_host`) | No host in the rule for github.com/acme/* can take this session: mac1 is away, and mac2 has no room. | `simstim new nuc`, to pick a host yourself |
 | A secret's `on_hosts` does not list the host (`secret_not_here`) | ACME_GITHUB_TOKEN may go only to mac1 and mac2. | `simstim new mac1`, or start without it: `--set sandbox.secrets=!ACME_GITHUB_TOKEN` |
-| A reply that matches no open invite (`invite_unknown`) | This reply does not match an open invite on this laptop. Another reply may have used the invite. | `simstim host rm mac1`, then `simstim host invite mac1`, and run simstim host join on the machine again |
-| A reply to an expired invite (`invite_expired`) | The invite for mac1 expired at 14:05. | `simstim host invite mac1` |
-| `host join` with an expired code (`invite_expired`) | This invite expired at 14:05, so host join changed nothing. | Run `simstim host invite <name>` on the laptop, then join again |
-| A check character that does not match (`code_check`) | Group 4 of the code has a typo: its check character does not match. | Type the code again, or copy it through a channel that you trust |
-| A code whose version this release does not know (`code_version`) | This code has format 2, and this release of simstim reads format 1. | Run the same release of simstim on the laptop and on the machine |
-| `host join` on an Intel Mac, or on macOS older than 15 | This Mac cannot be a host: it needs Apple silicon and macOS 15 or later. | Use a Linux host: `simstim host add` |
-| `host join` while Remote Login is off | Remote Login is off. | Turn it on in System Settings > General > Sharing > Remote Login, add the account to Allow access for, and run simstim host join again |
-| `host join` where sshd does not apply the drop-in, such as a managed sshd | sshd on this machine does not apply the limits of the drop-in, so the account's key could reach Unix sockets. | Ask the machine's admins to allow the drop-in, then run simstim host join again |
-| The user answers no when `host add --accept` asks whether the fingerprints match | The reply may have changed on its way, so host add stopped and pinned nothing. | `simstim host invite mac1` again, and copy the codes through a channel that you trust |
 
 ## 19. Today's holes, in detail (phase 0)
 

@@ -74,7 +74,7 @@ Raising a host from untrusted to trusted checks its pinned SSH host key and asks
 Every host added over SSH gets its host key pinned in `~/.config/simstim/ssh/known_hosts-<host>`. The client passes that pin on every `ssh` command line, so a `StrictHostKeyChecking no` or `UserKnownHostsFile /dev/null` in your SSH config cannot turn it off.
 
 - If your OpenSSH settings already trust the host, `host add` pins its key without asking.
-- If the host is new, `host add` lets `ssh` show the fingerprint and ask at a terminal. Pass `--host-key SHA256:…` to verify it without a prompt, or `--yes` to pin on first use.
+- If the host is new, `host add` lets `ssh` show the fingerprint and ask at a terminal. Pass `--host-key SHA256:…` to verify it without a prompt, or `--yes` to pin on first use. To prepare a machine from its own keyboard without trust-on-first-use — or print a dedicated restricted Linux account script with `--account-script print` — see [join a machine from its own keyboard](join-a-machine.md).
 - If a host's key later changes, every command stops with exit code 5 and shows both fingerprints. `host add` never replaces an existing pin.
 
 If you reinstalled the host and know why its key changed, replace the pin with `host rekey`:
