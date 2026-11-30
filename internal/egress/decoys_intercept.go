@@ -329,24 +329,11 @@ func (s *Server) waitHoldForDecoyHTTP(ctx context.Context, host string, port int
 		return s.waitExplicitHold(ctx, host, port, string(ModeIntercept), method, redactedPath)
 	}
 	res := s.Holds.Wait(ctx, host, port, true)
-	switch res.Outcome {
-	case HoldAllowed, HoldAllowedOnce:
+	if res.Outcome == HoldAllowed || res.Outcome == HoldAllowedOnce {
 		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: res.Rule, snap: res.snap}, "", true
-	case HoldTimedOut, HoldClientGone:
-		body := HoldWaitHint(s.Engine.Session(), host, port)
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: string(ModeIntercept), Method: method, Path: redactedPath,
-			Status: http.StatusForbidden, Rule: "unknown:ask", Decision: "hold", Why: body,
-		})
-		return Decision{}, body, false
-	default:
-		body := s.Engine.DenyHint(host, port)
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: string(ModeIntercept), Method: method, Path: redactedPath,
-			Status: http.StatusForbidden, Rule: res.Rule, Decision: string(ActionDeny), Why: body,
-		})
-		return Decision{}, body, false
 	}
+	body, _ := s.auditHoldOutcome(res, host, port, string(ModeIntercept), method, redactedPath)
+	return Decision{}, body, false
 }
 
 func (s *Server) forwardDeferredDecoyRequest(w http.ResponseWriter, r *http.Request, scheme, host string, port int, allowedDec Decision, conn io.Closer) {

@@ -1079,3 +1079,62 @@ preset = "locked"
 		t.Fatalf("serveTransparent403 read %d wire bytes for 256 KiB header, want bounded by MaxHTTP1HeadBytes (%d)", got, MaxHTTP1HeadBytes)
 	}
 }
+
+func TestWaitHoldForDecoyHTTPClientGoneAuditsZeroStatus(t *testing.T) {
+	cfg, err := ParsePolicy([]byte(`
+session = "devbox/auth-fix"
+[sandbox]
+preset = "locked"
+[network]
+unknown = "ask"
+hold = "5s"
+ask_open = "5m"
+`))
+	if err != nil {
+		t.Fatalf("ParsePolicy: %v", err)
+	}
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	var (
+		mu     sync.Mutex
+		events []AuditEvent
+	)
+	srv, err := NewServer(ServerOptions{
+		Engine:     eng,
+		SNITimeout: 2 * time.Second,
+		Audit: func(ev AuditEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, ok := srv.waitHoldForDecoyHTTP(ctx, "sts.amazonaws.com", 443, http.MethodPost, "/", true)
+		if ok {
+			t.Errorf("waitHoldForDecoyHTTP succeeded after cancel, want false")
+		}
+	}()
+	waitForSingleHold(t, srv.Holds)
+	cancel()
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 1 {
+		t.Fatalf("got %d audit events (%+v), want 1", len(events), events)
+	}
+	ev := events[0]
+	if ev.Status != 0 || ev.Why != "client disconnected during hold" || ev.Decision != "hold" {
+		t.Fatalf("audit event = %+v, want Status=0 Decision=hold Why=%q", ev, "client disconnected during hold")
+	}
+}

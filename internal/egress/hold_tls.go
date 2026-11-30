@@ -74,13 +74,41 @@ func (s *Server) serveTransparent403(ctx context.Context, clientConn net.Conn, h
 	_ = resp.Body.Close()
 }
 
+// auditHoldOutcome emits the hold or deny audit event for a non-approved hold
+// wait result and returns the refusal body and whether the caller should send
+// a refusal response (false when the client already disconnected).
+func (s *Server) auditHoldOutcome(res HoldResult, host string, port int, mode, method, redactedPath string) (body string, respond bool) {
+	switch res.Outcome {
+	case HoldTimedOut:
+		body = HoldWaitHint(s.Engine.Session(), host, port)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
+			Status: http.StatusForbidden, Rule: "unknown:ask", Decision: "hold", Why: body,
+		})
+		return body, true
+	case HoldClientGone:
+		body = HoldWaitHint(s.Engine.Session(), host, port)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
+			Status: 0, Rule: "unknown:ask", Decision: "hold", Why: "client disconnected during hold",
+		})
+		return body, false
+	default:
+		body = s.Engine.DenyHint(host, port)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
+			Status: http.StatusForbidden, Rule: res.Rule, Decision: string(ActionDeny), Why: body,
+		})
+		return body, true
+	}
+}
+
 // waitExplicitHold holds an explicit CONNECT or plain-HTTP flow under
 // network.unknown="ask", emitting the hold/deny audit line on failure and
 // returning the updated Decision on approval.
 func (s *Server) waitExplicitHold(ctx context.Context, host string, port int, mode, method, redactedPath string) (Decision, string, bool) {
 	res := s.Holds.Wait(ctx, host, port, false)
-	switch res.Outcome {
-	case HoldAllowed, HoldAllowedOnce:
+	if res.Outcome == HoldAllowed || res.Outcome == HoldAllowedOnce {
 		outMode := Mode(mode)
 		if outMode != ModeHTTP {
 			outMode = ModeSplice
@@ -89,28 +117,9 @@ func (s *Server) waitExplicitHold(ctx context.Context, host string, port int, mo
 			}
 		}
 		return Decision{Action: ActionAllow, Mode: outMode, Rule: res.Rule, snap: res.snap}, "", true
-	case HoldTimedOut:
-		body := HoldWaitHint(s.Engine.Session(), host, port)
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
-			Status: http.StatusForbidden, Rule: "unknown:ask", Decision: "hold", Why: body,
-		})
-		return Decision{}, body, false
-	case HoldClientGone:
-		body := HoldWaitHint(s.Engine.Session(), host, port)
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
-			Status: 0, Rule: "unknown:ask", Decision: "hold", Why: "client disconnected during hold",
-		})
-		return Decision{}, body, false
-	default:
-		body := s.Engine.DenyHint(host, port)
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
-			Status: http.StatusForbidden, Rule: res.Rule, Decision: string(ActionDeny), Why: body,
-		})
-		return Decision{}, body, false
 	}
+	body, _ := s.auditHoldOutcome(res, host, port, mode, method, redactedPath)
+	return Decision{}, body, false
 }
 
 // waitTransparentHold holds a transparent (microvm) flow for at most 3s under
@@ -119,42 +128,16 @@ func (s *Server) waitExplicitHold(ctx context.Context, host string, port int, mo
 // closes the link stream with code 2 (refused) (isolation spec 7.2).
 func (s *Server) waitTransparentHold(ctx context.Context, clientConn net.Conn, host string, port int) (Decision, bool) {
 	res := s.Holds.Wait(ctx, host, port, true)
-	switch res.Outcome {
-	case HoldAllowed, HoldAllowedOnce:
+	if res.Outcome == HoldAllowed || res.Outcome == HoldAllowedOnce {
 		mode := ModeSplice
 		if ic, _ := s.Engine.ShouldIntercept(host, port); ic {
 			mode = ModeIntercept
 		}
 		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule, snap: res.snap}, true
-	case HoldTimedOut:
-		body := HoldWaitHint(s.Engine.Session(), host, port)
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice),
-			Status: http.StatusForbidden, Rule: "unknown:ask", Decision: "hold", Why: body,
-		})
-		if port == 443 {
-			s.serveTransparent403(ctx, clientConn, host, body)
-		} else {
-			closeStreamRefused(clientConn)
-		}
-		return Decision{}, false
-	case HoldClientGone:
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice),
-			Status: 0, Rule: "unknown:ask", Decision: "hold", Why: "client disconnected during hold",
-		})
-		return Decision{}, false
-	default:
-		body := s.Engine.DenyHint(host, port)
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice),
-			Status: http.StatusForbidden, Rule: res.Rule, Decision: string(ActionDeny), Why: body,
-		})
-		if port == 443 {
-			s.serveTransparent403(ctx, clientConn, host, body)
-		} else {
-			closeStreamRefused(clientConn)
-		}
-		return Decision{}, false
 	}
+	body, respond := s.auditHoldOutcome(res, host, port, string(ModeSplice), "", "")
+	if respond {
+		s.refuseTransparent(ctx, clientConn, host, port, body)
+	}
+	return Decision{}, false
 }
