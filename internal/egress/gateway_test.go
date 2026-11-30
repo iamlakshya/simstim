@@ -575,6 +575,7 @@ func TestGatewayCloseReleasesIdleUpstreamConnections(t *testing.T) {
 			case closedCh <- struct{}{}:
 			default:
 			}
+		default:
 		}
 	}
 	upSrv.StartTLS()

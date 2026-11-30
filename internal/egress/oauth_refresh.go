@@ -79,39 +79,8 @@ func (g *Gateway) refreshOAuthRoute(ctx context.Context, route *gatewayRoute, fa
 	refreshCtx, cancelRefresh := context.WithTimeout(ctx, oauthRefreshTimeout)
 	defer cancelRefresh()
 	err := withAuthFileLock(refreshCtx, snap.lockFile, func() error {
-		// Re-check the host's auth.json under flock: another session on this host
-		// may already have rotated the single-use refresh token.
-		if snap.authFile != "" {
-			if fileToks, ferr := ReadCodexAuthFile(snap.authFile); ferr == nil {
-				defer fileToks.Clear()
-				adopted := string(fileToks.AccessToken)
-				notExpired := fileToks.ExpiresAt == 0 || time.Now().Add(oauthRefreshSkew).Unix() < fileToks.ExpiresAt
-				if adopted != "" && adopted != failedAccess && (reason == "unauthorized" || notExpired) {
-					var applied bool
-					updated, applied = g.secrets.applyRefreshedOAuth(route.slug, snap.gen, fileToks)
-					if !applied {
-						return g.handleStaleRefresh(route, snap.name, &updated)
-					}
-					g.redactor.Merge(g.secrets.RedactMap())
-					g.emitAudit(AuditEvent{
-						Kind: "net", Host: route.upstreamHost, Port: route.upstreamPort,
-						Mode: string(ModeGateway), Method: http.MethodPost, Path: "/oauth/token",
-						Status: http.StatusOK, Rule: "oauth_refresh", Secret: snap.name,
-						Decision: string(ActionAllow), Why: "adopted refreshed token from host auth file",
-					})
-					return nil
-				}
-				// Even if access_token still needs refresh, prefer the latest refresh_token
-				// on disk in case it rotated earlier.
-				if fileToks.RefreshToken != "" {
-					clear(snap.refreshToken)
-					snap.refreshToken = []byte(string(fileToks.RefreshToken))
-				}
-				if fileToks.IDToken != "" {
-					clear(snap.idToken)
-					snap.idToken = []byte(string(fileToks.IDToken))
-				}
-			}
+		if done, derr := g.tryAdoptHostAuthFile(route, &snap, failedAccess, reason, &updated); done {
+			return derr
 		}
 
 		toks, tokenHost, tokenPort, rerr := g.callOAuthRefreshEndpoint(refreshCtx, snap, reason)
@@ -132,36 +101,87 @@ func (g *Gateway) refreshOAuthRoute(ctx context.Context, route *gatewayRoute, fa
 			return g.handleStaleRefresh(route, snap.name, &updated)
 		}
 		g.redactor.Merge(g.secrets.RedactMap())
-		var persistErr error
-		if snap.authFile != "" {
-			// Best-effort atomic update of the host's pre-existing auth.json under flock.
-			// Preserve the intentional no-op when the user removed the file on logout.
-			if werr := writeCodexAuthFileAtomic(snap.authFile, toks); werr != nil && !errors.Is(werr, os.ErrNotExist) {
-				persistErr = werr
-			}
-		}
-		if persistErr != nil {
-			g.emitAudit(AuditEvent{
-				Kind: "net", Host: tokenHost, Port: tokenPort,
-				Mode: string(ModeGateway), Method: http.MethodPost, Path: "/oauth/token",
-				Status: http.StatusOK, Rule: "oauth_refresh", Secret: snap.name,
-				Decision: "error",
-				Why: fmt.Sprintf("refreshed OAuth token in memory, but failed to persist host auth file (%v). Try: check permissions and free space on the host auth directory or sign in again", persistErr),
-			})
-			return nil
-		}
-		g.emitAudit(AuditEvent{
-			Kind: "net", Host: tokenHost, Port: tokenPort,
-			Mode: string(ModeGateway), Method: http.MethodPost, Path: "/oauth/token",
-			Status: http.StatusOK, Rule: "oauth_refresh", Secret: snap.name,
-			Decision: string(ActionAllow), Why: "refreshed OAuth access token",
-		})
+		g.persistAndAuditRefreshedOAuth(snap, toks, tokenHost, tokenPort)
 		return nil
 	})
 	if err != nil {
 		return resolvedCred{}, err
 	}
 	return updated, nil
+}
+
+// tryAdoptHostAuthFile re-checks the host's auth.json under flock in case
+// another session on this host already rotated the single-use refresh token.
+func (g *Gateway) tryAdoptHostAuthFile(
+	route *gatewayRoute,
+	snap *oauthRefreshSnap,
+	failedAccess, reason string,
+	updated *resolvedCred,
+) (bool, error) {
+	if snap.authFile == "" {
+		return false, nil
+	}
+	fileToks, err := ReadCodexAuthFile(snap.authFile)
+	if err != nil {
+		return false, nil
+	}
+	defer fileToks.Clear()
+
+	adopted := string(fileToks.AccessToken)
+	notExpired := fileToks.ExpiresAt == 0 || time.Now().Add(oauthRefreshSkew).Unix() < fileToks.ExpiresAt
+	if adopted != "" && adopted != failedAccess && (reason == "unauthorized" || notExpired) {
+		var applied bool
+		*updated, applied = g.secrets.applyRefreshedOAuth(route.slug, snap.gen, fileToks)
+		if !applied {
+			return true, g.handleStaleRefresh(route, snap.name, updated)
+		}
+		g.redactor.Merge(g.secrets.RedactMap())
+		g.emitAudit(AuditEvent{
+			Kind: "net", Host: route.upstreamHost, Port: route.upstreamPort,
+			Mode: string(ModeGateway), Method: http.MethodPost, Path: "/oauth/token",
+			Status: http.StatusOK, Rule: "oauth_refresh", Secret: snap.name,
+			Decision: string(ActionAllow), Why: "adopted refreshed token from host auth file",
+		})
+		return true, nil
+	}
+	// Even if access_token still needs refresh, prefer the latest refresh_token
+	// on disk in case it rotated earlier.
+	if fileToks.RefreshToken != "" {
+		clear(snap.refreshToken)
+		snap.refreshToken = []byte(string(fileToks.RefreshToken))
+	}
+	if fileToks.IDToken != "" {
+		clear(snap.idToken)
+		snap.idToken = []byte(string(fileToks.IDToken))
+	}
+	return false, nil
+}
+
+func (g *Gateway) persistAndAuditRefreshedOAuth(snap oauthRefreshSnap, toks OAuthTokens, tokenHost string, tokenPort int) {
+	var persistErr error
+	if snap.authFile != "" {
+		// Best-effort atomic update of the host's pre-existing auth.json under flock.
+		// Preserve the intentional no-op when the user removed the file on logout.
+		if werr := writeCodexAuthFileAtomic(snap.authFile, toks); werr != nil && !errors.Is(werr, os.ErrNotExist) {
+			persistErr = werr
+		}
+	}
+	if persistErr != nil {
+		g.emitAudit(AuditEvent{
+			Kind: "net", Host: tokenHost, Port: tokenPort,
+			Mode: string(ModeGateway), Method: http.MethodPost, Path: "/oauth/token",
+			Status: http.StatusOK, Rule: "oauth_refresh", Secret: snap.name,
+			Decision: "error",
+			Why:      fmt.Sprintf("refreshed OAuth token in memory, but failed to persist host auth file (%v). Try: check permissions and free space on the host auth directory or sign in again", persistErr),
+		})
+		return
+	}
+	g.emitAudit(AuditEvent{
+		Kind: "net", Host: tokenHost, Port: tokenPort,
+		Mode: string(ModeGateway), Method: http.MethodPost, Path: "/oauth/token",
+		Status: http.StatusOK, Rule: "oauth_refresh", Secret: snap.name,
+		Decision: string(ActionAllow), Why: "refreshed OAuth access token",
+	})
 }
 
 func (g *Gateway) handleStaleRefresh(route *gatewayRoute, secretName string, out *resolvedCred) error {
@@ -355,7 +375,7 @@ type bufResponseWriter struct {
 
 func (b *bufResponseWriter) Header() http.Header         { return b.header }
 func (b *bufResponseWriter) WriteHeader(code int)        { b.status = code }
-func (b *bufResponseWriter) Write(p []byte) (int, error) { return b.body.Write(p) }
+func (b *bufResponseWriter) Write(p []byte) (int, error) { _, _ = b.body.Write(p); return len(p), nil }
 
 func syntheticAuthExpiredResponse(req *http.Request, route *gatewayRoute, secretName string, err error) *http.Response {
 	wire := routeWire(route)
