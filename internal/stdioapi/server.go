@@ -11,6 +11,7 @@ import (
 	"maps"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -21,6 +22,10 @@ import (
 // Server serves the experimental newline-delimited JSON-RPC 2.0 API over
 // explicit stdin and stdout streams using one shared *engine.Engine.
 type Server struct {
+	// EOFDrainTimeout bounds how long Serve waits for in-flight requests after
+	// stdin reaches EOF. Zero defaults to DefaultEOFDrainTimeout.
+	EOFDrainTimeout time.Duration
+
 	engine   *engine.Engine
 	version  string
 	protocol string
@@ -74,11 +79,20 @@ func New(eng *engine.Engine, version, protocol string) *Server {
 
 // Serve reads newline-delimited JSON-RPC 2.0 requests from in and writes
 // JSON-RPC 2.0 responses and notifications to out until in reaches EOF or ctx
-// is cancelled. Active requests and subscriptions are cancelled and drained
-// cleanly before Serve returns.
+// is cancelled. On EOF, Serve stops reading new requests, closes live event
+// subscriptions, and waits up to EOFDrainTimeout (default
+// DefaultEOFDrainTimeout) for in-flight requests to finish and write their
+// responses before exiting. When ctx is cancelled (for example on SIGINT or
+// SIGTERM), active requests and subscriptions are cancelled immediately and
+// drained before Serve returns.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	srvCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	drainLimit := s.EOFDrainTimeout
+	if drainLimit <= 0 {
+		drainLimit = DefaultEOFDrainTimeout
+	}
 
 	s.subMu.Lock()
 	s.subClosed = false
@@ -88,10 +102,16 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	reader := bufio.NewReaderSize(in, 64<<10)
 
 	var reqWG sync.WaitGroup
+	drainOnEOF := false
 	defer func() {
-		cancel()
 		s.closeSubscriptions()
-		reqWG.Wait()
+		if drainOnEOF {
+			waitRequestsBounded(ctx, cancel, &reqWG, drainLimit)
+		} else {
+			cancel()
+			reqWG.Wait()
+		}
+		cancel()
 		s.closeSubscriptions()
 		s.subWG.Wait()
 	}()
@@ -102,6 +122,7 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		}
 		line, err := readBoundedLine(reader, MaxLineBytes)
 		if errors.Is(err, io.EOF) {
+			drainOnEOF = true
 			return nil
 		}
 		if errors.Is(err, errLineTooLong) {
@@ -125,6 +146,25 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		if werr := s.handleLine(srvCtx, line, &reqWG); werr != nil {
 			return werr
 		}
+	}
+}
+
+func waitRequestsBounded(ctx context.Context, cancel context.CancelFunc, reqWG *sync.WaitGroup, limit time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		reqWG.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		cancel()
+		<-done
+	case <-timer.C:
+		cancel()
+		<-done
 	}
 }
 

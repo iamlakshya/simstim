@@ -716,3 +716,181 @@ func TestEventsWatchFollowNotificationAndBrokenStdoutNoLeak(t *testing.T) {
 	}
 	_ = outR.Close()
 }
+
+func TestStdinEOFLetsInFlightRequestsFinish(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t, client.Host{Name: "my-vps", SSH: "my-vps"})
+
+	inHandler := make(chan struct{})
+	releaseHandler := make(chan struct{})
+	conn := &fakeConn{
+		sessions: []client.Session{{
+			ID: "abcd2345", Name: "work", Agent: "claude", Alive: true, State: api.StateIdle,
+		}},
+		onList: func(ctx context.Context) ([]client.Session, error) {
+			close(inHandler)
+			select {
+			case <-releaseHandler:
+				return []client.Session{{
+					ID: "abcd2345", Name: "work", Agent: "claude", Alive: true, State: api.StateIdle,
+				}}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}
+	eng := engine.New(engine.Deps{
+		Store: store,
+		Dial: func(_ context.Context, _ client.Host, _ bool) (engine.SessionConn, error) {
+			return conn, nil
+		},
+	})
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	srv := stdioapi.New(eng, "0.2.0-test", "1.0")
+	serveDone := make(chan error, 1)
+	go func() {
+		err := srv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+		serveDone <- err
+	}()
+
+	// Write one request, wait until its handler is running, then close stdin (EOF).
+	reqLine := `{"jsonrpc":"2.0","id":3,"method":"sessions.list","params":{"host":"my-vps"}}` + "\n"
+	if _, err := io.WriteString(inW, reqLine); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	select {
+	case <-inHandler:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sessions.list handler did not start")
+	}
+	// Close stdin while the request is still in flight.
+	if err := inW.Close(); err != nil {
+		t.Fatalf("close stdin: %v", err)
+	}
+
+	// Hold the handler briefly after EOF, then release it.
+	time.Sleep(80 * time.Millisecond)
+	close(releaseHandler)
+
+	rawOut, err := io.ReadAll(outR)
+	if err != nil {
+		t.Fatalf("read stdout: %v", err)
+	}
+	select {
+	case serr := <-serveDone:
+		if serr != nil {
+			t.Fatalf("Serve returned %v", serr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve did not exit after in-flight request finished")
+	}
+
+	lines := strings.Split(strings.TrimSpace(string(rawOut)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("got %d stdout lines (%q), want 1 response line", len(lines), string(rawOut))
+	}
+	var msg wireMsg
+	if err := json.Unmarshal([]byte(lines[0]), &msg); err != nil {
+		t.Fatalf("invalid JSON response %q: %v", lines[0], err)
+	}
+	if msg.Error != nil {
+		t.Fatalf("unexpected RPC error after stdin EOF: %+v", msg.Error)
+	}
+	var res schema.APISessionListResult
+	if err := json.Unmarshal(msg.Result, &res); err != nil {
+		t.Fatalf("decode APISessionListResult: %v (%s)", err, msg.Result)
+	}
+	if len(res.Hosts) != 1 || res.Hosts[0].Error != "" || len(res.Hosts[0].Sessions) != 1 || res.Hosts[0].Sessions[0].ID != "abcd2345" {
+		t.Fatalf("sessions.list after stdin EOF = %+v, want 1 session with no error", res)
+	}
+}
+
+func TestStdinEOFDrainCancelsOnParentContextAndTimeout(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t, client.Host{Name: "my-vps", SSH: "my-vps"})
+
+	t.Run("parent_ctx_cancels_immediately_during_drain", func(t *testing.T) {
+		t.Parallel()
+		started := make(chan struct{})
+		conn := &fakeConn{
+			onList: func(ctx context.Context) ([]client.Session, error) {
+				close(started)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		eng := engine.New(engine.Deps{
+			Store: store,
+			Dial: func(_ context.Context, _ client.Host, _ bool) (engine.SessionConn, error) {
+				return conn, nil
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		reqLine := `{"jsonrpc":"2.0","id":1,"method":"sessions.list","params":{"host":"my-vps"}}` + "\n"
+		srv := stdioapi.New(eng, "0.2.0-test", "1.0")
+		done := make(chan error, 1)
+		go func() {
+			done <- srv.Serve(ctx, strings.NewReader(reqLine), io.Discard)
+		}()
+
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("handler did not start")
+		}
+		// Stdin is already at EOF via strings.NewReader; handler must stay alive until ctx cancels.
+		select {
+		case err := <-done:
+			t.Fatalf("Serve exited prematurely on stdin EOF before ctx cancel: %v", err)
+		case <-time.After(60 * time.Millisecond):
+		}
+
+		// Simulating SIGINT/SIGTERM cancels in-flight requests immediately.
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("Serve returned %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Serve did not cancel in-flight request when parent ctx cancelled")
+		}
+	})
+
+	t.Run("drain_timeout_bounds_stuck_request", func(t *testing.T) {
+		t.Parallel()
+		conn := &fakeConn{
+			onList: func(ctx context.Context) ([]client.Session, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		eng := engine.New(engine.Deps{
+			Store: store,
+			Dial: func(_ context.Context, _ client.Host, _ bool) (engine.SessionConn, error) {
+				return conn, nil
+			},
+		})
+		reqLine := `{"jsonrpc":"2.0","id":2,"method":"sessions.list","params":{"host":"my-vps"}}` + "\n"
+		srv := stdioapi.New(eng, "0.2.0-test", "1.0")
+		srv.EOFDrainTimeout = 100 * time.Millisecond
+		done := make(chan error, 1)
+		go func() {
+			done <- srv.Serve(context.Background(), strings.NewReader(reqLine), io.Discard)
+		}()
+
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("Serve returned %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Serve ignored EOFDrainTimeout on stuck request")
+		}
+	})
+}

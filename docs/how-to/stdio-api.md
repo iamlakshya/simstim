@@ -14,6 +14,8 @@ Start `simstim api --stdio` as a child process and pipe newline-delimited JSON-R
 printf '{"jsonrpc":"2.0","id":1,"method":"api.discover"}\n' | simstim api --stdio
 ```
 
+When stdin reaches EOF, the server stops reading new requests, lets in-flight requests finish and write their replies, and then exits.
+
 The response on stdout is one JSON line whose `result` matches the [`api_discover`](../reference/schemas.md#api_discover) schema:
 
 ```json
@@ -84,6 +86,8 @@ To cancel an in-flight request without closing the stream, send a `$/cancelReque
 ```json
 {"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":42}}
 ```
+
+Closing stdin stops live `events.watch` streams without cancelling in-flight requests. The server waits for active requests to finish and write their replies (bounded by each request's timeout and a 30-minute drain cap), then exits. Sending `SIGINT` or `SIGTERM` cancels active requests and subscriptions at once.
 
 ## Errors and required confirmations
 

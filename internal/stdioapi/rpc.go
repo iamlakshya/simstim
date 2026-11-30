@@ -15,6 +15,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/engine"
@@ -29,6 +30,10 @@ const (
 	MaxInFlight = 16
 	// MaxSubscriptions bounds concurrent live events.watch streams.
 	MaxSubscriptions = 16
+	// DefaultEOFDrainTimeout bounds how long Serve waits for in-flight requests
+	// to finish after stdin reaches EOF when an individual request has no
+	// shorter deadline.
+	DefaultEOFDrainTimeout = 30 * time.Minute
 
 	jsonRPCVersion = "2.0"
 
