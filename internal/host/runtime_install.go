@@ -84,9 +84,10 @@ func RuntimeStatusReportWith(verify bool, digests []string) api.RuntimeStatusRes
 		dropUnextractedGVisor(files, checkSet)
 	}
 	return api.RuntimeStatusResult{
-		Runtimes: runtimes,
-		Files:    files,
-		Active:   snapshotActiveRuntimeTransfers(),
+		Runtimes:    runtimes,
+		Files:       files,
+		Active:      snapshotActiveRuntimeTransfers(),
+		ArtefactDir: paths.ArtefactsSHA256Dir(),
 	}
 }
 

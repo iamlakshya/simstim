@@ -18,6 +18,7 @@ epoch="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct -- guest/ 2>/dev/null || e
 mirror_source="${GUEST_MIRROR_SOURCE:-0}"
 kernel_build="${GUEST_KERNEL_BUILD:-kata}"
 require_repro="${GUEST_REQUIRE_REPRO_EROFS:-0}"
+require_launch="${GUEST_REQUIRE_LAUNCH:-0}"
 mkfs_erofs="${GUEST_MKFS_EROFS:-}"
 skip_vmm="${GUEST_SKIP_VMM:-0}"
 skip_manifest="${GUEST_SKIP_MANIFEST:-0}"
@@ -130,6 +131,9 @@ if [ "$skip_manifest" != "1" ]; then
   fi
   if [ "$mirror_source" = "1" ]; then
     manifest_args+=(--require-source)
+  fi
+  if [ "$require_launch" = "1" ]; then
+    manifest_args+=(--require-launch)
   fi
   go run ./cmd/supply manifest "${manifest_args[@]}"
   go run ./cmd/supply verify-manifest --manifest "$out_dir/release-manifest.json" --dir "$out_dir"

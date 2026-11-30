@@ -94,6 +94,7 @@ type BuildManifestOptions struct {
 	Arches        []string   // defaults to ["amd64", "arm64"]
 	RequireVMM    bool       // fail if mirrored VMM binaries are missing from AssetDir
 	RequireSource bool       // fail if mirrored kernel source tarball is missing from AssetDir
+	RequireLaunch bool       // fail if static launcher binaries or envelopes are missing from AssetDir
 	Advisories    []Advisory // nil defaults to DefaultAdvisories()
 }
 
@@ -146,6 +147,12 @@ func BuildReleaseManifest(opts BuildManifestOptions) (ReleaseManifest, error) {
 			return ReleaseManifest{}, err
 		}
 		items = append(items, vmmItems...)
+
+		if lItem, ok, err := buildLaunchItem(opts.Release, arch, opts.AssetDir, baseURL, opts.RequireLaunch); err != nil {
+			return ReleaseManifest{}, err
+		} else if ok {
+			items = append(items, lItem)
+		}
 	}
 
 	sort.Slice(items, func(i, j int) bool {
@@ -365,6 +372,20 @@ func verifyManifestItem(it Item, assetDir string) error {
 		}
 		if _, err := VerifyRawVerity(p, it.DataBlocks, it.RootHash); err != nil {
 			return err
+		}
+	}
+	if it.Kind == LaunchRole {
+		envPath := filepath.Join(assetDir, LaunchEnvelopeAssetName(it.Arch))
+		rawEnv, err := os.ReadFile(filepath.Clean(envPath))
+		if err != nil {
+			return fmt.Errorf("supply: read launcher envelope %s: %w. Try: generate %s with cmd/supply launch-envelope", envPath, err, LaunchEnvelopeAssetName(it.Arch))
+		}
+		env, derr := DecodeLaunchEnvelope(rawEnv)
+		if derr != nil {
+			return derr
+		}
+		if env.Arch != it.Arch || env.Version != it.Version || env.SHA256 != strings.ToLower(it.SHA256) {
+			return fmt.Errorf("supply: %s does not match manifest launch item %s (%s). Try: regenerate %s", envPath, it.Asset, it.Version, LaunchEnvelopeAssetName(it.Arch))
 		}
 	}
 	return nil

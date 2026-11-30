@@ -121,9 +121,9 @@ type RuntimeAdvisory struct {
 }
 
 // Executable reports whether this runtime artefact must be stored with mode
-// 0555 rather than 0444 (isolation spec 14.5: VMM and runsc are 0555).
+// 0555 rather than 0444 (isolation spec 14.5: VMM, runsc and launch are 0555).
 func (a RuntimeAsset) Executable() bool {
-	return a.Kind == "vmm" || (a.Kind == "gvisor" && !a.IsBundleArchive())
+	return a.Kind == "vmm" || a.Kind == "launch" || (a.Kind == "gvisor" && !a.IsBundleArchive())
 }
 
 // RuntimeManifest describes the set of runtime artefacts shipped with one
@@ -213,9 +213,10 @@ type RuntimeStatusArgs struct {
 
 // RuntimeStatusResult is the response of runtime.status (spec 14.9.3).
 type RuntimeStatusResult struct {
-	Runtimes []string          `json:"runtimes,omitempty"`
-	Files    map[string]int64  `json:"files,omitempty"`
-	Active   []RuntimeTransfer `json:"active,omitempty"`
+	Runtimes    []string          `json:"runtimes,omitempty"`
+	Files       map[string]int64  `json:"files,omitempty"`
+	Active      []RuntimeTransfer `json:"active,omitempty"`
+	ArtefactDir string            `json:"artefact_dir,omitempty"`
 }
 
 // StoredRuntimeLabel is the JSON written to artefacts/runtime/<label>.json on

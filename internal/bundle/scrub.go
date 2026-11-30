@@ -115,10 +115,10 @@ var formatWords = func() map[string]bool {
 // name into a placeholder in every file.
 var productWords = func() map[string]bool {
 	words := map[string]bool{}
-	for _, w := range []string{brand.Name, brand.DisplayName, brand.HostBinary, brand.VTBinary, brand.Slice,
+	for _, w := range []string{brand.Name, brand.DisplayName, brand.HostBinary, brand.VTBinary, brand.LaunchBinary, brand.Slice,
 		"setup", "host", "run", "new", "ls", "show", "agents", "image", "policy", "secret", "allow", "deny", "refuse", "apply", "edit", "learn", "lockdown", "attach", "shell", "open", "exec", "fork", "rewind", "resume", "flip", "send", "kill", "rename", "ports",
 		"forward", "pull", "cp", "prune", "events", "logs", "wait", "doctor", "debug", "config", "api", "schema", "ssh-config", "ssh-proxy", "mutagen-ssh", "mutagen-scp", "demo", "version", "start", "stop", "save", "profile",
-		"bundle", "add", "default", "rm", "rekey", "test", "status", "create", "destroy", "restore", "idle", "upgrade", "alerts", "keys",
+		"bundle", "add", "prepare", "default", "rm", "rekey", "test", "status", "create", "destroy", "restore", "idle", "upgrade", "alerts", "keys",
 		"terminal", "keymap", "path", "check", "install", "login", "log", "off", "set", "show", "completion", "help", "delete",
 		"bash", "zsh", "fish", "powershell", "concepts", "exit-codes"} {
 		words[strings.ToLower(w)] = true

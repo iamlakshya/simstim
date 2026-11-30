@@ -15,15 +15,18 @@ import (
 )
 
 type hostAddOpts struct {
-	hostKey      string
-	imagesMode   string
-	rootStepMode string
-	nitroSlots   int
-	noSandbox    bool
-	installYes   bool
-	skipAgents   bool
-	asJSON       bool
-	outcome      *hostAddOutcome
+	hostKey          string
+	requestedFloor   string
+	imagesMode       string
+	rootStepMode     string
+	nitroSlots       int
+	separateAccounts bool
+	noSandbox        bool
+	installYes       bool
+	skipAgents       bool
+	asJSON           bool
+	outcome          *hostAddOutcome
+	commandName      string
 }
 
 type prepareOutcome struct {
@@ -37,7 +40,7 @@ type prepareOutcome struct {
 	rootStepScript string
 }
 
-func validateHostAddFlags(floor, imagesMode, rootStepMode string, noSandbox bool, nitroSlots int, nitroSlotsSet bool) (outFloor, outImages, outRootStep string, err error) {
+func validateHostAddFlags(floor, imagesMode, rootStepMode string, noSandbox, separateAccounts bool, nitroSlots int, nitroSlotsSet bool) (outFloor, outImages, outRootStep string, err error) {
 	if floor != "" {
 		lvl, perr := wall.ParseLevel(floor)
 		if perr != nil {
@@ -73,10 +76,10 @@ func validateHostAddFlags(floor, imagesMode, rootStepMode string, noSandbox bool
 			Kind: client.KindUsage,
 		}
 	}
-	if noSandbox && (outFloor != "" || outRootStep != "" || nitroSlotsSet) {
+	if noSandbox && (outFloor != "" || outRootStep != "" || nitroSlotsSet || separateAccounts) {
 		return "", "", "", &client.UserError{
-			Msg:  "--no-sandbox cannot be combined with --floor, --root-step or --nitro-slots",
-			Hint: "Drop --no-sandbox, or drop --floor, --root-step and --nitro-slots.",
+			Msg:  "--no-sandbox cannot be combined with --floor, --root-step, --nitro-slots or --separate-accounts",
+			Hint: "Drop --no-sandbox, or drop --floor, --root-step, --nitro-slots and --separate-accounts.",
 			Code: "bad_flag",
 			Kind: client.KindUsage,
 		}
@@ -127,20 +130,16 @@ func prepareHostSandboxes(ctx context.Context, w io.Writer, pr *prompter, s clie
 	if opts.noSandbox || *conn == nil {
 		return prepareOutcome{}, nil
 	}
-	manifest := runtimeManifestFunc()
+	manifest := filterManifestForAdd(runtimeManifestFunc(), opts.separateAccounts)
 	var runtimeItems []api.RuntimeAsset
 	if osName == "" || osName == "linux" {
 		runtimeItems = manifest.ItemsForArch(arch)
 	}
 	if !(*conn).HasFeature("sandbox") {
-		if len(runtimeItems) == 0 || !(*conn).HasFeature("runtime") {
-			return prepareOutcome{}, nil
-		}
-		_, err := ensureAddRuntime(ctx, w, pr, s, *conn, h, manifest, runtimeItems, arch, opts.imagesMode, nil, log)
-		return prepareOutcome{}, err
+		return prepareLegacyHostSandboxes(ctx, w, pr, s, *conn, h, manifest, runtimeItems, arch, opts, log)
 	}
 	out := prepareOutcome{attempted: true}
-	requestedFloor := h.WallFloor
+	requestedFloor := opts.requestedFloor
 	rtStatus := client.RuntimeStatusFromManifest(manifest, arch)
 
 	// 1. Sandbox probe.
@@ -152,17 +151,25 @@ func prepareHostSandboxes(ctx context.Context, w io.Writer, pr *prompter, s clie
 	fmt.Fprintln(w)
 	printSandboxesBlock(w, w, h.Name, capProbe, requestedFloor)
 
+	needLauncher, launchItem, err := resolveLauncherRequirement(*conn, h.Name, arch, capProbe, runtimeItems, opts.separateAccounts)
+	if err != nil {
+		return out, err
+	}
+
 	// 2. Runtime delivery.
-	capProbe, err = deliverAddRuntime(ctx, w, pr, s, *conn, h, manifest, runtimeItems, arch, opts.imagesMode, capProbe, log)
+	var rtRes client.EnsureRuntimeResult
+	capProbe, rtRes, err = deliverAddRuntime(ctx, w, pr, s, *conn, h, manifest, runtimeItems, arch, opts.imagesMode, capProbe, log)
 	if err != nil {
 		return out, err
 	}
 	out.memForSessions = capProbe.MemForSessions
 
 	// 3. Optional root step.
-	rootOpts := client.RootStepOptions{NitroSlots: opts.nitroSlots}
-	plan := client.PlanRootStepsWith(capProbe, rtStatus, rootOpts)
-	if len(plan.Steps) > 0 && (plan.UnlocksLevel != "" || opts.rootStepMode != "" || opts.nitroSlots > 0) {
+	plan, rootOpts, err := planHostAddRootSteps(h.Name, capProbe, rtStatus, rtRes, needLauncher, launchItem, opts)
+	if err != nil {
+		return out, err
+	}
+	if len(plan.Steps) > 0 && (plan.UnlocksLevel != "" || opts.rootStepMode != "" || opts.nitroSlots > 0 || opts.separateAccounts) {
 		applied, rootMode, rootScript, rerr := handleAddRootStep(ctx, w, pr, s, conn, h, capProbe, plan, opts, log)
 		if rerr != nil {
 			return out, rerr
@@ -173,7 +180,9 @@ func prepareHostSandboxes(ctx context.Context, w io.Writer, pr *prompter, s clie
 			if refreshed, perr := capProbeWithTimeout(ctx, *conn, ""); perr == nil {
 				capProbe = refreshed
 				out.memForSessions = capProbe.MemForSessions
-				plan = client.PlanRootStepsWith(capProbe, rtStatus, rootOpts)
+				if nextPlan, perr := client.PlanRootStepsWithOptions(capProbe, rtStatus, rootOpts); perr == nil {
+					plan = nextPlan
+				}
 			}
 		}
 	}
@@ -188,9 +197,9 @@ func prepareHostSandboxes(ctx context.Context, w io.Writer, pr *prompter, s clie
 	return runAddTestBoot(ctx, w, *conn, h, capProbe, manifest, arch, targetLevel, nowLevel, afterRoot, out), nil
 }
 
-func ensureAddRuntime(ctx context.Context, w io.Writer, pr *prompter, s client.Transport, conn *client.Conn, h *client.Host, manifest api.RuntimeManifest, runtimeItems []api.RuntimeAsset, arch, imagesMode string, probe *api.CapProbe, log *onboard.Log) (int, error) {
+func ensureAddRuntime(ctx context.Context, w io.Writer, pr *prompter, s client.Transport, conn *client.Conn, h *client.Host, manifest api.RuntimeManifest, runtimeItems []api.RuntimeAsset, arch, imagesMode string, probe *api.CapProbe, log *onboard.Log) (client.EnsureRuntimeResult, error) {
 	if len(runtimeItems) == 0 || !conn.HasFeature("runtime") {
-		return 0, nil
+		return client.EnsureRuntimeResult{}, nil
 	}
 	rctx, rcancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer rcancel()
@@ -204,25 +213,25 @@ func ensureAddRuntime(ctx context.Context, w io.Writer, pr *prompter, s client.T
 		Out:         w,
 	})
 	if err != nil {
-		return 0, err
+		return client.EnsureRuntimeResult{}, err
 	}
 	if len(rtRes.Installed) > 0 {
 		log.Add("installed runtime files on %s", h.Name)
 	}
-	return len(rtRes.Installed), nil
+	return rtRes, nil
 }
 
-func deliverAddRuntime(ctx context.Context, w io.Writer, pr *prompter, s client.Transport, conn *client.Conn, h *client.Host, manifest api.RuntimeManifest, runtimeItems []api.RuntimeAsset, arch, imagesMode string, capProbe api.CapProbe, log *onboard.Log) (api.CapProbe, error) {
-	installed, err := ensureAddRuntime(ctx, w, pr, s, conn, h, manifest, runtimeItems, arch, imagesMode, &capProbe, log)
+func deliverAddRuntime(ctx context.Context, w io.Writer, pr *prompter, s client.Transport, conn *client.Conn, h *client.Host, manifest api.RuntimeManifest, runtimeItems []api.RuntimeAsset, arch, imagesMode string, capProbe api.CapProbe, log *onboard.Log) (api.CapProbe, client.EnsureRuntimeResult, error) {
+	rtRes, err := ensureAddRuntime(ctx, w, pr, s, conn, h, manifest, runtimeItems, arch, imagesMode, &capProbe, log)
 	if err != nil {
-		return capProbe, err
+		return capProbe, rtRes, err
 	}
-	if installed > 0 {
+	if len(rtRes.Installed) > 0 {
 		if refreshed, perr := capProbeWithTimeout(ctx, conn, ""); perr == nil {
 			capProbe = refreshed
 		}
 	}
-	return capProbe, nil
+	return capProbe, rtRes, nil
 }
 
 func resolveAddWallFloor(hostName, requestedFloor string, capProbe api.CapProbe, plan client.RootStepPlan) (target, nowLevel, afterRoot string, err error) {

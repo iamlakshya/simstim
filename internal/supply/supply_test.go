@@ -303,4 +303,32 @@ func TestBuildAndVerifyReleaseManifest(t *testing.T) {
 	if err := VerifyReleaseManifest(badManifest, dir); err == nil || !strings.Contains(err.Error(), "1.17.0") {
 		t.Fatalf("old firecracker manifest verify = %v, want 1.17.0 floor refusal", err)
 	}
+
+	// A launch manifest item MUST have a valid matching launch-<arch>.json
+	// envelope; a missing envelope file fails verification with a Try: hint.
+	launchBin := []byte("\x7fELFfake-launcher")
+	launchAsset := LaunchAssetName("amd64")
+	writeAsset(launchAsset, launchBin)
+	launchManifest := loaded
+	launchManifest.Items = append(append([]Item(nil), loaded.Items...), Item{
+		Kind:    LaunchRole,
+		Name:    LaunchRole,
+		Version: "0.6.0",
+		Arch:    "amd64",
+		Asset:   launchAsset,
+		SHA256:  testSHA(launchBin),
+		Size:    int64(len(launchBin)),
+		URL:     "https://github.com/example/project/releases/download/v0.6.0/" + launchAsset,
+	})
+	if err := VerifyReleaseManifest(launchManifest, dir); err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("missing launch envelope verify = %v, want error with Try: hint", err)
+	}
+	_, envRaw, err := BuildLaunchEnvelope(filepath.Join(dir, launchAsset), "0.6.0", "amd64")
+	if err != nil {
+		t.Fatalf("BuildLaunchEnvelope: %v", err)
+	}
+	writeAsset(LaunchEnvelopeAssetName("amd64"), envRaw)
+	if err := VerifyReleaseManifest(launchManifest, dir); err != nil {
+		t.Fatalf("VerifyReleaseManifest with valid launch envelope failed: %v", err)
+	}
 }

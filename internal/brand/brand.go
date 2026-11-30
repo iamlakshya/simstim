@@ -22,6 +22,9 @@ const HostBinary = Name + "-host"
 // VTBinary is the name of the shadow-terminal helper on each host.
 const VTBinary = Name + "-vt"
 
+// LaunchBinary is the name of the optional root-owned slot launcher binary.
+const LaunchBinary = Name + "-launch"
+
 // UnitPrefix starts the name of each session's systemd unit.
 const UnitPrefix = Name + "-s-"
 

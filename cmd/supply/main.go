@@ -31,6 +31,8 @@ Commands:
   mirror-vmm       fetch and verify pinned VMM binaries and source archives
   manifest         build and verify release-manifest.json
   verify-manifest  check every asset in release-manifest.json on disk
+  launch-envelope  write launch-<arch>.json for a built slot launcher binary
+  verify-launch    verify a signed launch-<arch>.json envelope against release signers
   boot-test        boot kernel + tools under pinned Cloud Hypervisor (--self-test)
 `
 
@@ -65,6 +67,10 @@ func run(ctx context.Context, args []string) error {
 		return runManifest(args[1:])
 	case "verify-manifest":
 		return runVerifyManifest(args[1:])
+	case "launch-envelope":
+		return runLaunchEnvelope(args[1:])
+	case "verify-launch":
+		return runVerifyLaunch(args[1:])
 	case "boot-test":
 		return runBootTest(ctx, args[1:])
 	case "-h", "--help", "help":
@@ -202,6 +208,7 @@ func runManifest(args []string) error {
 	archesFlag := fs.String("arch", "amd64,arm64", "comma-separated architectures")
 	requireVMM := fs.Bool("require-vmm", false, "fail if mirrored VMM binaries are missing")
 	requireSource := fs.Bool("require-source", false, "fail if mirrored kernel source tarball is missing")
+	requireLaunch := fs.Bool("require-launch", false, "fail if static launcher binaries or envelopes are missing")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("supply: parse flags: %w", err)
 	}
@@ -232,6 +239,7 @@ func runManifest(args []string) error {
 		Arches:        arches,
 		RequireVMM:    *requireVMM,
 		RequireSource: *requireSource,
+		RequireLaunch: *requireLaunch,
 	})
 	if err != nil {
 		return err

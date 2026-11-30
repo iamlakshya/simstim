@@ -38,27 +38,43 @@ func handleAddRootStep(ctx context.Context, w io.Writer, pr *prompter, s client.
 	}
 }
 
+func rootStepHintCmd(opts hostAddOpts) string {
+	if strings.TrimSpace(opts.commandName) != "" {
+		return opts.commandName
+	}
+	return "host add"
+}
+
+func rootStepPrintHint(hostName string, opts hostAddOpts) string {
+	extra := ""
+	if opts.separateAccounts {
+		extra = " --separate-accounts"
+	}
+	return fmt.Sprintf("%s %s %s%s --root-step print", brand.Name, rootStepHintCmd(opts), client.ShellQuote(hostName), extra)
+}
+
 func runAddRootStep(ctx context.Context, w io.Writer, pr *prompter, s client.Transport, conn **client.Conn, h *client.Host, p api.CapProbe, plan client.RootStepPlan, opts hostAddOpts, untrusted, shown bool, log *onboard.Log) (bool, error) {
+	printHint := rootStepPrintHint(h.Name, opts)
 	if untrusted && !h.IsSessionMachine() {
-		ok, err := confirmUntrustedRootStep(w, pr, h.Name, plan, &shown)
+		ok, err := confirmUntrustedRootStep(w, pr, h, printHint, opts.installYes, plan, &shown)
 		if err != nil || !ok {
 			return false, err
+		}
+	}
+	if !p.Sudo {
+		return false, &client.UserError{
+			Msg:  h.Name + " has no sudo for the root step",
+			Hint: printHint,
+			Code: "no_sudo",
+			Kind: client.KindFailed,
 		}
 	}
 	interactive := pr != nil && pr.on && !opts.installYes
 	if !interactive && !p.SudoPasswordless {
 		return false, &client.UserError{
 			Msg:  h.Name + " needs a sudo password, so non-interactive --root-step run cannot run it",
-			Hint: fmt.Sprintf("%s host add %s --root-step print", brand.Name, client.ShellQuote(h.Name)),
+			Hint: printHint,
 			Code: "sudo_password_required",
-			Kind: client.KindFailed,
-		}
-	}
-	if !p.Sudo {
-		return false, &client.UserError{
-			Msg:  h.Name + " has no sudo for the root step",
-			Hint: fmt.Sprintf("%s host add %s --root-step print", brand.Name, client.ShellQuote(h.Name)),
-			Code: "no_sudo",
 			Kind: client.KindFailed,
 		}
 	}
@@ -67,7 +83,7 @@ func runAddRootStep(ctx context.Context, w io.Writer, pr *prompter, s client.Tra
 	}
 	fmt.Fprintf(w, "  Running root step on %s (SHA-256 %s)…\n", h.Name, shortSHA(plan.ScriptSHA256))
 	rctx, rcancel := context.WithTimeout(ctx, 2*time.Minute)
-	rerr := client.RunRootApplyScript(rctx, *h, s, plan, interactive)
+	rerr := client.RunRootApplyScriptWithHint(rctx, *h, s, plan, interactive, printHint)
 	rcancel()
 	if rerr != nil {
 		return false, rerr
@@ -90,11 +106,17 @@ func runAddRootStep(ctx context.Context, w io.Writer, pr *prompter, s client.Tra
 	return true, nil
 }
 
-func confirmUntrustedRootStep(w io.Writer, pr *prompter, hostName string, plan client.RootStepPlan, shown *bool) (bool, error) {
-	if pr == nil || !pr.on {
+func confirmUntrustedRootStep(w io.Writer, pr *prompter, h *client.Host, printHint string, installYes bool, plan client.RootStepPlan, shown *bool) (bool, error) {
+	hostName := h.Name
+	shared := client.IsSharedHost(*h)
+	if pr == nil || !pr.on || installYes {
+		msg := hostName + " is untrusted, so its owner runs the root step"
+		if shared {
+			msg = hostName + " is a shared host, so its owner runs the root step"
+		}
 		return false, &client.UserError{
-			Msg:  hostName + " is untrusted, so its owner runs the root step",
-			Hint: fmt.Sprintf("%s host add %s --root-step print", brand.Name, client.ShellQuote(hostName)),
+			Msg:  msg,
+			Hint: printHint,
 			Code: "root_step_refused",
 			Kind: client.KindRefused,
 		}
@@ -103,7 +125,11 @@ func confirmUntrustedRootStep(w io.Writer, pr *prompter, hostName string, plan c
 		printAddRootStepPlan(w, hostName, plan)
 		*shown = true
 	}
-	ok, err := pr.typedName(fmt.Sprintf("%s is untrusted. Type %s to run the root step with sudo, or press Enter to skip it:", hostName, hostName), hostName)
+	prompt := fmt.Sprintf("%s is untrusted. Type %s to run the root step with sudo, or press Enter to skip it:", hostName, hostName)
+	if shared {
+		prompt = fmt.Sprintf("%s is a shared host. Type %s to run the root step with sudo, or press Enter to skip it:", hostName, hostName)
+	}
+	ok, err := pr.typedName(prompt, hostName)
 	if err != nil {
 		return false, err
 	}
@@ -133,14 +159,34 @@ func printAddRootStepPlan(w io.Writer, hostName string, plan client.RootStepPlan
 		if st.MachineWide {
 			tag = " (machine-wide)"
 		}
-		fmt.Fprintf(w, "  %d %-16s %s%s\n", i+1, st.ID, st.Command, tag)
+		cmdLines := strings.Split(st.Command, "\n")
+		fmt.Fprintf(w, "  %d %-16s %s%s\n", i+1, st.ID, cmdLines[0], tag)
+		for _, line := range cmdLines[1:] {
+			fmt.Fprintf(w, "    %-16s %s\n", "", line)
+		}
 		fmt.Fprintf(w, "    %-16s Why: %s\n", "", st.Why)
 		if st.Undo != "" {
-			fmt.Fprintf(w, "    %-16s Undo: %s\n", "", st.Undo)
+			undoLines := strings.Split(st.Undo, "\n")
+			fmt.Fprintf(w, "    %-16s Undo: %s\n", "", undoLines[0])
+			for _, line := range undoLines[1:] {
+				fmt.Fprintf(w, "    %-16s       %s\n", "", line)
+			}
 		}
 	}
-	fmt.Fprintf(w, "  The script is %.1f KB, SHA-256 %s. It adds no daemon, package, port or setuid program.\n",
-		float64(len(plan.Script))/1024, shortSHA(plan.ScriptSHA256))
+	hasLauncher := false
+	for _, st := range plan.Steps {
+		if st.ID == "launcher" {
+			hasLauncher = true
+			break
+		}
+	}
+	if hasLauncher {
+		fmt.Fprintf(w, "  The script is %.1f KB, SHA-256 %s. It adds no daemon, package, port or setuid program (one argument-less sudoers line for the launcher).\n",
+			float64(len(plan.Script))/1024, shortSHA(plan.ScriptSHA256))
+	} else {
+		fmt.Fprintf(w, "  The script is %.1f KB, SHA-256 %s. It adds no daemon, package, port or setuid program.\n",
+			float64(len(plan.Script))/1024, shortSHA(plan.ScriptSHA256))
+	}
 	if plan.UndoPath != "" {
 		fmt.Fprintf(w, "  It leaves an undo script in %s.\n", plan.UndoPath)
 	}

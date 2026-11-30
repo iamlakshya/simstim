@@ -77,13 +77,14 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 	// Setting up this Mac's VM counts as consent to install the helper inside it.
 	var addOut hostAddOutcome
 	if err := addHostWithOptions(ctx, prompts(cmd), h, hostAddOpts{
-		imagesMode:   opts.imagesMode,
-		rootStepMode: opts.rootStepMode,
-		noSandbox:    opts.noSandbox,
-		installYes:   true,
-		skipAgents:   yes,
-		asJSON:       asJSON,
-		outcome:      &addOut,
+		requestedFloor: floor,
+		imagesMode:     opts.imagesMode,
+		rootStepMode:   opts.rootStepMode,
+		noSandbox:      opts.noSandbox,
+		installYes:     true,
+		skipAgents:     yes,
+		asJSON:         asJSON,
+		outcome:        &addOut,
 	}); err != nil {
 		if isCancel(err) || ctx.Err() != nil {
 			return err

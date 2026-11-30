@@ -85,8 +85,23 @@ jobs:
           sudo apt-get install -y -qq autoconf automake libtool pkg-config zstd
           mkfs_bin="$(guest/build-erofs.sh "$RUNNER_TEMP/erofs-bin")"
           ver="${TAG#v}"
+          mkdir -p build/guest
+          for arch in amd64 arm64; do
+            launch_src="$(find dist -maxdepth 2 -path "dist/launch_linux_${arch}_*/${APP_NAME}-launch" -type f | head -n 1)"
+            if [ -z "$launch_src" ]; then
+              echo "release: missing GoReleaser launcher binary for linux/${arch} under dist/" >&2
+              exit 1
+            fi
+            cp "$launch_src" "build/guest/${APP_NAME}-launch-linux-${arch}"
+            go run ./cmd/supply launch-envelope \
+              --binary "build/guest/${APP_NAME}-launch-linux-${arch}" \
+              --version "$ver" \
+              --arch "$arch" \
+              --out "build/guest/launch-${arch}.json"
+          done
           GUEST_MKFS_EROFS="$mkfs_bin" \
             GUEST_REQUIRE_REPRO_EROFS=1 \
+            GUEST_REQUIRE_LAUNCH=1 \
             GUEST_RELEASE_VERSION="$ver" \
             GUEST_RELEASE_BASE_URL="https://${MODULE}/releases/download/${TAG}" \
             guest/build.sh all
@@ -97,6 +112,8 @@ jobs:
             linux-*.tar.xz \
             cloud-hypervisor-*-linux-* ch-remote-*-linux-* \
             cloud-hypervisor-*.tar.xz \
+            "${APP_NAME}-launch-linux-amd64" "${APP_NAME}-launch-linux-arm64" \
+            launch-amd64.json launch-arm64.json \
             release-manifest.json) >> dist/checksums.txt
           gh release upload "$TAG" \
             build/guest/vmlinux-amd64 \
@@ -109,11 +126,16 @@ jobs:
             build/guest/cloud-hypervisor-*-linux-* \
             build/guest/ch-remote-*-linux-* \
             build/guest/cloud-hypervisor-*.tar.xz \
+            "build/guest/${APP_NAME}-launch-linux-amd64" \
+            "build/guest/${APP_NAME}-launch-linux-arm64" \
+            build/guest/launch-amd64.json \
+            build/guest/launch-arm64.json \
             build/guest/release-manifest.json \
             dist/checksums.txt --clobber
-      - name: Sign the checksums with the release SSH key
-        # install.sh checks this signature with ssh-keygen, which every host
-        # with OpenSSH has; the public key is .github/release-signers.
+      - name: Sign the checksums and launcher envelopes with the release SSH key
+        # install.sh checks checksums.txt.sig with ssh-keygen; the root-owned
+        # slot launcher checks launch-<arch>.json.sig in Go with sshsig in the
+        # dedicated <name>-launch namespace (spec 14.9.2, 21.9).
         env:
           RELEASE_SSH_KEY: ${{ secrets.RELEASE_SSH_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -125,7 +147,18 @@ jobs:
           printf '%s\n' "$RELEASE_SSH_KEY" > "$key"
           ssh-keygen -q -Y sign -n file -f "$key" dist/checksums.txt
           ssh-keygen -Y verify -f .github/release-signers -I release -n file -s dist/checksums.txt.sig < dist/checksums.txt
-          gh release upload "$TAG" dist/checksums.txt.sig
+          for arch in amd64 arm64; do
+            ssh-keygen -q -Y sign -n "${APP_NAME}-launch" -f "$key" "build/guest/launch-${arch}.json"
+            go run ./cmd/supply verify-launch \
+              --envelope "build/guest/launch-${arch}.json" \
+              --sig "build/guest/launch-${arch}.json.sig" \
+              --binary "build/guest/${APP_NAME}-launch-linux-${arch}" \
+              --signers .github/release-signers
+          done
+          gh release upload "$TAG" \
+            dist/checksums.txt.sig \
+            build/guest/launch-amd64.json.sig \
+            build/guest/launch-arm64.json.sig --clobber
       - name: Docs tools (pinned in scripts/tools.lock)
         # A step of its own: setup.sh adds .tools/bin to GITHUB_PATH, which
         # only the steps after it see.

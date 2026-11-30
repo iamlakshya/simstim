@@ -133,6 +133,7 @@ type EnsureRuntimeResult struct {
 	Runtime        string                     `json:"runtime,omitempty"`
 	Installed      []api.RuntimeInstalledFile `json:"installed,omitempty"`
 	AlreadyPresent int                        `json:"already_present,omitempty"`
+	ArtefactDir    string                     `json:"artefact_dir,omitempty"`
 	FellBack       bool                       `json:"fell_back,omitempty"`
 	FallbackReason string                     `json:"fallback_reason,omitempty"`
 }
@@ -182,7 +183,7 @@ func EnsureRuntime(ctx context.Context, conn *Conn, opts EnsureRuntimeOptions) (
 		return EnsureRuntimeResult{}, err
 	}
 
-	missing, already, err := findMissingRuntimeAssets(ctx, conn, manifest, normItems)
+	missing, already, artefactDir, err := findMissingRuntimeAssets(ctx, conn, manifest, normItems)
 	if err != nil {
 		return EnsureRuntimeResult{}, err
 	}
@@ -191,29 +192,36 @@ func EnsureRuntime(ctx context.Context, conn *Conn, opts EnsureRuntimeOptions) (
 			Mode:           mode,
 			Runtime:        manifest.Runtime,
 			AlreadyPresent: already,
+			ArtefactDir:    artefactDir,
 		}, nil
 	}
 
 	delivery := pickRuntimeDeliveryMode(ctx, conn, mode, opts, missing[0].URL)
 	if delivery == api.ImagesFetchHost {
-		return ensureViaHostWithFallback(ctx, conn, mode, manifest, missing, normItems, already, opts)
+		res, err := ensureViaHostWithFallback(ctx, conn, mode, manifest, missing, normItems, already, opts)
+		if err != nil {
+			return EnsureRuntimeResult{}, err
+		}
+		res.ArtefactDir = artefactDir
+		return res, nil
 	}
 	res, err := deliverRuntimeViaLaptop(ctx, conn, manifest, missing, normItems, opts)
 	if err != nil {
 		return EnsureRuntimeResult{}, err
 	}
 	res.AlreadyPresent = already
+	res.ArtefactDir = artefactDir
 	return res, nil
 }
 
-func findMissingRuntimeAssets(ctx context.Context, conn *Conn, manifest api.RuntimeManifest, normItems []api.RuntimeAsset) ([]api.RuntimeAsset, int, error) {
+func findMissingRuntimeAssets(ctx context.Context, conn *Conn, manifest api.RuntimeManifest, normItems []api.RuntimeAsset) ([]api.RuntimeAsset, int, string, error) {
 	digests := make([]string, 0, len(normItems))
 	for _, it := range normItems {
 		digests = append(digests, it.SHA256)
 	}
 	status, err := conn.RuntimeStatusVerified(ctx, digests)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
 	var missing []api.RuntimeAsset
 	already := 0
@@ -230,10 +238,10 @@ func findMissingRuntimeAssets(ctx context.Context, conn *Conn, manifest api.Runt
 			Runtime:    manifest.Runtime,
 			LabelItems: normItems,
 		}); err != nil {
-			return nil, 0, err
+			return nil, 0, "", err
 		}
 	}
-	return missing, already, nil
+	return missing, already, status.ArtefactDir, nil
 }
 
 func pickRuntimeDeliveryMode(ctx context.Context, conn *Conn, mode string, opts EnsureRuntimeOptions, probeURL string) string {

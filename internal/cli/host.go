@@ -24,7 +24,7 @@ func hostCmd() *cobra.Command {
 		Example: "  " + brand.Name + " host add my-vps\n" +
 			"  " + brand.Name + " host ls",
 	}
-	cmd.AddCommand(hostAddCmd(), hostDefaultCmd(), hostLsCmd(), hostShowCmd(), hostSetCmd(), hostUpgradeCmd(), hostRmCmd(), hostRekeyCmd(), hostTestCmd(), hostDoctorCmd(), hostRestoreCmd(), hostAlertsCmd(),
+	cmd.AddCommand(hostAddCmd(), hostPrepareCmd(), hostDefaultCmd(), hostLsCmd(), hostShowCmd(), hostSetCmd(), hostUpgradeCmd(), hostRmCmd(), hostRekeyCmd(), hostTestCmd(), hostDoctorCmd(), hostRestoreCmd(), hostAlertsCmd(),
 		hostCreateCmd(), hostDestroyCmd(), hostIdleCmd(),
 		hostProviderCmd("start", "Start the host through its provider or provider script", ""),
 		hostProviderCmd("stop", "Stop the host through its provider or provider script",
@@ -37,7 +37,7 @@ func hostAddCmd() *cobra.Command {
 	var sshConfig, providerScript, hostKey, floor, imagesMode, rootStepMode, accountScriptMode string
 	var label []string
 	var nitroSlots int
-	var yes, wake, trusted, noSandbox, asJSON bool
+	var yes, wake, trusted, noSandbox, separateAccounts, asJSON bool
 	var loc localMacOpts
 	cmd := &cobra.Command{
 		Use:   "add [<name>] [<ssh-target>]",
@@ -50,7 +50,8 @@ func hostAddCmd() *cobra.Command {
 			"while --local defaults to trusted (--trusted=false overrides). --images chooses how\n" +
 			"sandbox runtime files reach the host: auto (default), host or laptop. --root-step\n" +
 			"chooses what to do with optional root setup: run, print or skip. --nitro-slots raises\n" +
-			"the EC2 Nitro PCIe slot budget during root setup. --account-script print prints a\n" +
+			"the EC2 Nitro PCIe slot budget during root setup. --separate-accounts includes the\n" +
+			"optional root-owned slot launcher step. --account-script print prints a\n" +
 			"reviewable Linux account, sshd drop-in and undo script and exits without connecting.\n" +
 			"--no-sandbox keeps the pre-sandbox flow.\n\n" +
 			"On a Mac, --local sets up this Mac as a host in a pinned Lima VM under your own account,\n" +
@@ -65,7 +66,7 @@ func hostAddCmd() *cobra.Command {
 			labels := parseLabels(label)
 			nitroSlotsSet := cmd.Flags().Changed("nitro-slots")
 			var err error
-			floor, imagesMode, rootStepMode, err = validateHostAddFlags(floor, imagesMode, rootStepMode, noSandbox, nitroSlots, nitroSlotsSet)
+			floor, imagesMode, rootStepMode, err = validateHostAddFlags(floor, imagesMode, rootStepMode, noSandbox, separateAccounts, nitroSlots, nitroSlotsSet)
 			if err != nil {
 				return err
 			}
@@ -77,9 +78,9 @@ func hostAddCmd() *cobra.Command {
 			loc.rootStepMode = rootStepMode
 			loc.noSandbox = noSandbox
 			if loc.local {
-				if sshConfig != "" || hostKey != "" || providerScript != "" || wake || accountScriptMode != "" || nitroSlotsSet {
+				if sshConfig != "" || hostKey != "" || providerScript != "" || wake || accountScriptMode != "" || nitroSlotsSet || separateAccounts {
 					return &client.UserError{
-						Msg:  "--local cannot be combined with --ssh-config, --host-key, --provider-script, --wake, --account-script or --nitro-slots",
+						Msg:  "--local cannot be combined with --ssh-config, --host-key, --provider-script, --wake, --account-script, --nitro-slots or --separate-accounts",
 						Hint: brand.Name + " host add --local",
 						Code: "bad_flag",
 						Kind: client.KindUsage,
@@ -117,15 +118,17 @@ func hostAddCmd() *cobra.Command {
 			}
 			var out hostAddOutcome
 			if err := addHostWithOptions(cmd.Context(), prompts(cmd), h, hostAddOpts{
-				hostKey:      hostKey,
-				imagesMode:   imagesMode,
-				rootStepMode: rootStepMode,
-				nitroSlots:   nitroSlots,
-				noSandbox:    noSandbox,
-				installYes:   yes,
-				skipAgents:   yes,
-				asJSON:       asJSON,
-				outcome:      &out,
+				hostKey:          hostKey,
+				requestedFloor:   floor,
+				imagesMode:       imagesMode,
+				rootStepMode:     rootStepMode,
+				nitroSlots:       nitroSlots,
+				separateAccounts: separateAccounts,
+				noSandbox:        noSandbox,
+				installYes:       yes,
+				skipAgents:       yes,
+				asJSON:           asJSON,
+				outcome:          &out,
 			}); err != nil {
 				return err
 			}
@@ -147,6 +150,7 @@ func hostAddCmd() *cobra.Command {
 	addRootStep(cmd, &rootStepMode, "what to do with optional root steps: run, print or skip")
 	f.StringVar(&accountScriptMode, "account-script", "", "print a dedicated Linux account, sshd drop-in and undo script without connecting: print")
 	f.IntVar(&nitroSlots, "nitro-slots", 0, "EC2 Nitro: raise PCIe slot budget during root setup (whole number above 0; donates 128 MiB per 8 extra slots until reboot)")
+	f.BoolVar(&separateAccounts, "separate-accounts", false, "include the optional root-owned slot launcher step")
 	f.BoolVar(&noSandbox, "no-sandbox", false, "keep the pre-sandbox flow without sandbox prepare")
 	f.BoolVar(&trusted, "trusted", false, "mark the host as trusted (default false for SSH, true for --local; pass --trusted=false to override)")
 	f.BoolVar(&loc.local, "local", false, "set up this Mac as a host in a pinned Lima VM")
@@ -171,7 +175,7 @@ var runtimeManifestFunc = client.DefaultRuntimeManifest
 // it asks p before it installs the helper, and with input on it offers the
 // agents that the host lacks, as setup does.
 func addHost(ctx context.Context, p *prompter, h client.Host, yes bool) error {
-	return addHostWithOptions(ctx, p, h, hostAddOpts{installYes: yes, skipAgents: yes})
+	return addHostWithOptions(ctx, p, h, hostAddOpts{requestedFloor: h.WallFloor, installYes: yes, skipAgents: yes})
 }
 
 func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, opts hostAddOpts) error {

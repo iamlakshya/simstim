@@ -9,12 +9,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
-// RootStepOptions carries optional user-requested root-step inputs such as
-// `host add --nitro-slots <n>` (isolation spec 14.3, 14.4.2, 14.4.3).
-type RootStepOptions struct {
-	NitroSlots int
-}
-
 const nitroSlotsJournalName = "nitro-slots.json"
 
 func nitroUdevRulesPath() string {

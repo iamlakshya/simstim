@@ -32,6 +32,7 @@ func checkAccountScriptFlags(cmd *cobra.Command) error {
 	for _, flag := range []string{
 		"root-step",
 		"nitro-slots",
+		"separate-accounts",
 		"host-key",
 		"ssh-config",
 		"label",

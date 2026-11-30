@@ -23,6 +23,16 @@ builds:
     ldflags: ["-s -w -X {{ .Env.MODULE }}/internal/version.Version={{ .Version }}"]
     mod_timestamp: "{{ .CommitTimestamp }}"
 
+  - id: launch
+    main: ./cmd/launch
+    binary: "{{ .Env.APP_NAME }}-launch"
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X {{ .Env.MODULE }}/internal/version.Version={{ .Version }}"]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
   - id: cli
     main: .
     binary: "{{ .Env.APP_NAME }}"

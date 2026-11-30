@@ -12,6 +12,7 @@ One task per page. New here? Start with [getting started](../tutorials/getting-s
 | [Use a Mac as a host](a-mac-as-a-host.md) | Run sessions on this Mac in a pinned Lima VM with `limactl autostart` |
 | [Create a host](create-a-host.md) | Make a host in one step: a local Lima VM, a Docker container for testing, or an E2B sandbox |
 | [Sandboxes](sandboxes.md) | Choose wall levels, pin a host's floor, install gVisor or microVM runtimes, and set caches, sizes and seeds |
+| [Give a host the root step](give-a-host-the-root-step.md) | Review, run, print or undo optional one-time root setup, including the root-owned slot launcher |
 | [Restore after a reboot](restore-after-reboot.md) | Bring sessions back after the host restarts |
 | [Restart a host](restart-a-host.md) | Drain a host before a reboot, check its health, and undrain it afterwards |
 

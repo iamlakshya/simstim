@@ -71,54 +71,7 @@ func PlanRootSteps(p api.CapProbe, rt api.RuntimeStatus) RootStepPlan {
 // PlanRootStepsWith plans optional one-time root steps including user-requested
 // options such as --nitro-slots (isolation spec 14.3, 14.4.2, decision 0049).
 func PlanRootStepsWith(p api.CapProbe, rt api.RuntimeStatus, opts RootStepOptions) RootStepPlan {
-	now, afterProbe := api.LevelsFor(p, api.RuntimeStatus{})
-	_, afterWithRT := api.LevelsFor(p, rt)
-	plan := RootStepPlan{
-		User:     strings.TrimSpace(p.User),
-		NowLevel: now,
-	}
-	if (p.OS != "" && p.OS != "linux") || !validRootStepUser(plan.User) {
-		return plan
-	}
-	applied, priorSteps := collectPriorRootSteps(p.RootSteps)
-	plan.PriorSteps = priorSteps
-
-	steps, unlocked, needsReboot := planKVMRootSteps(p, plan.User, applied, now, afterWithRT)
-	plan.NeedsReboot = needsReboot
-	nitroSteps, nitroUnlocked := planNitroRootSteps(p, plan.User, applied, now, afterWithRT, opts.NitroSlots)
-	steps = append(steps, nitroSteps...)
-	if unlocked == now && nitroUnlocked != now {
-		unlocked = nitroUnlocked
-	}
-	if !p.UserNS && p.UserNSRestricted && !applied["userns-apparmor"] {
-		steps = append(steps, usernsAppArmorStep())
-		if unlocked == now {
-			unlocked = pickUnlockedLevel(now, afterWithRT, afterProbe)
-		}
-	}
-	if p.UserManager && !p.Linger && !applied["linger"] {
-		steps = append(steps, RootStepItem{
-			ID:      "linger",
-			Command: "loginctl enable-linger " + plan.User,
-			Why:     "sessions survive logout.",
-			Undo:    "loginctl disable-linger " + plan.User,
-		})
-	}
-	if len(steps) == 0 {
-		return plan
-	}
-	script, undoScript, undoPath, err := BuildRootScript(plan.User, steps, priorSteps...)
-	if err != nil {
-		return plan
-	}
-	plan.Steps = steps
-	plan.Script = script
-	plan.UndoScript = undoScript
-	plan.UndoPath = undoPath
-	plan.ScriptSHA256 = ScriptSHA256(script)
-	if unlocked != now {
-		plan.UnlocksLevel = unlocked
-	}
+	plan, _ := PlanRootStepsWithOptions(p, rt, opts)
 	return plan
 }
 
@@ -270,7 +223,10 @@ func buildRootUndoParts(user, stateDir, rootStepsDir, rootBase string, steps []R
 	fmt.Fprintf(&head, "# Undoes the root step that %s prepared for %s. Run it as root.\n", brand.DisplayName, user)
 	for i := len(steps) - 1; i >= 0; i-- {
 		st := steps[i]
-		if st.ID == "" || st.Command == "" {
+		if !allowedRootStepID(st.ID) {
+			return "", nil, "", fmt.Errorf("refused unknown root step %q", st.ID)
+		}
+		if st.Command == "" {
 			return "", nil, "", fmt.Errorf("invalid root step %q", st.ID)
 		}
 		if strings.TrimSpace(st.Undo) != "" {
@@ -317,7 +273,7 @@ func appendRootStepApplies(b *strings.Builder, user, appliedPath string, steps [
 	seen := make(map[string]bool, len(priorSteps)+len(steps))
 	for _, raw := range priorSteps {
 		id := strings.TrimSpace(raw)
-		if id == "" || seen[id] {
+		if id == "" || seen[id] || !allowedRootStepID(id) {
 			continue
 		}
 		seen[id] = true
@@ -388,6 +344,16 @@ func RootApplyCommand(ctx context.Context, h Host, script string) (*exec.Cmd, er
 // merges the laptop's RootStepRecord on success so `host rm --purge` can undo
 // both earlier and newly applied steps.
 func RunRootApplyScript(ctx context.Context, h Host, t Transport, plan RootStepPlan, interactive bool) error {
+	return RunRootApplyScriptWithHint(ctx, h, t, plan, interactive, "")
+}
+
+// RunRootApplyScriptWithHint runs plan on h like RunRootApplyScript, using
+// printHint (when non-empty) in failure Try hints so callers such as
+// `host prepare --separate-accounts` preserve their exact command line.
+func RunRootApplyScriptWithHint(ctx context.Context, h Host, t Transport, plan RootStepPlan, interactive bool, printHint string) error {
+	if strings.TrimSpace(printHint) == "" {
+		printHint = fmt.Sprintf("%s host add %s --root-step print", brand.Name, ShellQuote(h.Name))
+	}
 	if s, ok := t.(*SSH); ok && interactive && InputAllowed(ctx) {
 		remote := "/usr/bin/sudo /bin/sh -c " + SingleQuotePOSIX(plan.Script)
 		cmd, err := s.Command(ctx, remote, "-t")
@@ -399,7 +365,7 @@ func RunRootApplyScript(ctx context.Context, h Host, t Transport, plan RootStepP
 		if err := cmd.Run(); err != nil {
 			return &UserError{
 				Msg:  fmt.Sprintf("the root step failed on %s: %v", h.Name, err),
-				Hint: fmt.Sprintf("%s host add %s --root-step print", brand.Name, ShellQuote(h.Name)),
+				Hint: printHint,
 				Code: "root_step_failed",
 			}
 		}
@@ -427,14 +393,14 @@ func RunRootApplyScript(ctx context.Context, h Host, t Transport, plan RootStepP
 		if err != nil {
 			return &UserError{
 				Msg:  fmt.Sprintf("the root step failed on %s: %v", h.Name, err),
-				Hint: fmt.Sprintf("%s host add %s --root-step print", brand.Name, ShellQuote(h.Name)),
+				Hint: printHint,
 				Code: "root_step_failed",
 			}
 		}
 		if len(out) > 0 && !strings.Contains(string(out), rootStepDoneMarker) {
 			return &UserError{
 				Msg:  fmt.Sprintf("the root step on %s stopped before finishing", h.Name),
-				Hint: fmt.Sprintf("%s host add %s --root-step print", brand.Name, ShellQuote(h.Name)),
+				Hint: printHint,
 				Code: "root_step_failed",
 			}
 		}

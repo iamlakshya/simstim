@@ -163,10 +163,11 @@ func createHostWithOptions(ctx context.Context, cmd *cobra.Command, p provider.P
 	// Making the host counts as the yes to its helper, so nothing is asked.
 	var addOut hostAddOutcome
 	if err := addHostWithOptions(ctx, &prompter{ctx: ctx, out: w}, h, hostAddOpts{
-		installYes: true,
-		skipAgents: true,
-		asJSON:     asJSON,
-		outcome:    &addOut,
+		requestedFloor: floor,
+		installYes:     true,
+		skipAgents:     true,
+		asJSON:         asJSON,
+		outcome:        &addOut,
 	}); err != nil {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("%s was created, but setting it up failed: %v", h.Name, err),
