@@ -324,7 +324,7 @@ func (g *Gateway) prepareRequest(
 		return nil, nil, false
 	}
 	if rerr != nil {
-		msg := fmt.Sprintf("%s: OAuth token for %s expired and refresh failed (%s). Try: run %s agents login codex <host> or update CODEX_AUTH_JSON in config.toml", brand.Name, route.upstreamHost, rerr.Error(), brand.Name)
+		msg := oauthExpiredMessage(route, rc.name, rerr)
 		g.rejectRequest(w, r, route, redactedPath, http.StatusUnauthorized, "oauth_refresh", rerr.Error(), providerAuthErrorType(wire), msg)
 		return nil, nil, false
 	}

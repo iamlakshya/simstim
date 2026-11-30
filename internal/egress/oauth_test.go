@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -1161,3 +1162,159 @@ func TestOAuthRefreshAuditsPersistenceFailureAndKeepsMemoryToken(t *testing.T) {
 		}
 	})
 }
+
+func TestOAuthExpiredHintsDeriveFromRouteAndCredentialMetadata(t *testing.T) {
+	upSrv, pool := startMockModelUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "auth.acme.example" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":"expired"}`)
+	}, "api.acme.example", "auth.acme.example")
+
+	eng, err := NewEngine(Config{
+		Session: "devbox/acme-oauth",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Allow: []string{"auth.acme.example"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := ip4(93, 184, 216, 40)
+	sd := &SafeDialer{
+		Addrs: ap,
+		Resolver: &countingResolver{ips: map[string][]netip.Addr{
+			"api.acme.example":  {pub},
+			"auth.acme.example": {pub},
+		}},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upSrv.Listener.Addr().String())
+		},
+	}
+
+	secrets := NewSecretStore()
+	defer secrets.Close()
+	gw, err := NewGateway(GatewayOptions{
+		Engine:  eng,
+		Dialer:  sd,
+		Secrets: secrets,
+		Routes: []GatewayRouteConfig{{
+			Route:    "acme",
+			Upstream: "https://api.acme.example",
+			Guard: &agents.ModelGuard{
+				Wire:  WireAnthropicMessages,
+				Hosts: []string{"api.acme.example"},
+				Paths: []string{"POST /v1/messages"},
+			},
+		}},
+		TLSConfig: &tls.Config{RootCAs: pool},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+
+	// 1. Proactive refresh failure on non-Codex route must not hardcode codex/CODEX_AUTH_JSON.
+	if err := secrets.Arm([]BoundCredential{{
+		Route:  "acme",
+		Name:   "ACME_OAUTH_TOKEN",
+		Header: "Authorization",
+		Format: "Bearer {value}",
+		Value:  "expired-acme-tok",
+		OAuth: &OAuthConfig{
+			TokenURL:     "https://auth.acme.example/oauth/token",
+			ClientID:     "acme-client",
+			RefreshToken: "rt_acme",
+			ExpiresAt:    time.Now().Add(-time.Minute).Unix(),
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	req1, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:3128/gw/acme/v1/messages", strings.NewReader(`{}`))
+	req1.Header.Set("Content-Type", "application/json")
+	rec1 := newTestResponseRecorder()
+	gw.ServeHTTP(rec1, req1)
+	body1 := rec1.body.String()
+	if rec1.code != http.StatusUnauthorized {
+		t.Fatalf("proactive 401 status = %d body=%s", rec1.code, body1)
+	}
+	if strings.Contains(body1, "codex") || strings.Contains(body1, "CODEX_AUTH_JSON") || strings.Contains(body1, "ChatGPT") {
+		t.Fatalf("proactive 401 hardcoded codex/ChatGPT metadata: %s", body1)
+	}
+	if !strings.Contains(body1, "ACME_OAUTH_TOKEN") || !strings.Contains(body1, "Try:") {
+		t.Fatalf("proactive 401 missing ACME_OAUTH_TOKEN or Try: hint: %s", body1)
+	}
+
+	// 2. Reactive 401 refresh failure on non-Codex Anthropic-wire route must not hardcode
+	// codex/ChatGPT/CODEX_AUTH_JSON and must share writeProviderError's Anthropic envelope.
+	if err := secrets.Arm([]BoundCredential{{
+		Route:  "acme",
+		Name:   "ACME_OAUTH_TOKEN",
+		Header: "Authorization",
+		Format: "Bearer {value}",
+		Value:  "unexpired-but-revoked-tok",
+		OAuth: &OAuthConfig{
+			TokenURL:     "https://auth.acme.example/oauth/token",
+			ClientID:     "acme-client",
+			RefreshToken: "rt_acme",
+			ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	req2, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:3128/gw/acme/v1/messages", strings.NewReader(`{}`))
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := newTestResponseRecorder()
+	gw.ServeHTTP(rec2, req2)
+	body2 := rec2.body.String()
+	if rec2.code != http.StatusUnauthorized {
+		t.Fatalf("reactive 401 status = %d body=%s", rec2.code, body2)
+	}
+	if strings.Contains(body2, "codex") || strings.Contains(body2, "CODEX_AUTH_JSON") || strings.Contains(body2, "ChatGPT") {
+		t.Fatalf("reactive 401 hardcoded codex/ChatGPT metadata: %s", body2)
+	}
+	if !strings.Contains(body2, "ACME_OAUTH_TOKEN") || !strings.Contains(body2, "Try:") {
+		t.Fatalf("reactive 401 missing ACME_OAUTH_TOKEN or Try: hint: %s", body2)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(body2), &decoded); err != nil {
+		t.Fatalf("reactive 401 invalid JSON: %v (%s)", err, body2)
+	}
+	if decoded["type"] != "error" || decoded["request_id"] == nil {
+		t.Fatalf("reactive 401 Anthropic envelope missing type/request_id: %s", body2)
+	}
+
+	// 3. Built-in Codex subscription route derives its agent/secret recovery hints from agents.Table.
+	var foundChatGPT bool
+	for _, rc := range DefaultGatewayRoutes("codex") {
+		if rc.Route == "chatgpt" {
+			foundChatGPT = true
+			if rc.AgentKind != "codex" || rc.SecretEnv != "CODEX_AUTH_JSON" {
+				t.Fatalf("DefaultGatewayRoutes(codex) chatgpt = %+v, want AgentKind=codex SecretEnv=CODEX_AUTH_JSON", rc)
+			}
+		}
+	}
+	if !foundChatGPT {
+		t.Fatal("DefaultGatewayRoutes(codex) missing chatgpt route")
+	}
+}
+
+type testRespRec struct {
+	header http.Header
+	code   int
+	body   strings.Builder
+}
+
+func newTestResponseRecorder() *testRespRec {
+	return &testRespRec{header: make(http.Header), code: http.StatusOK}
+}
+
+func (r *testRespRec) Header() http.Header         { return r.header }
+func (r *testRespRec) WriteHeader(code int)        { r.code = code }
+func (r *testRespRec) Write(p []byte) (int, error) { return r.body.Write(p) }

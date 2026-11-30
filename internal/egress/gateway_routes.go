@@ -13,9 +13,11 @@ import (
 // GatewayRouteConfig describes one model gateway route served by the egress
 // process (decision 0053, spec 7.2 and 7.3).
 type GatewayRouteConfig struct {
-	Route    string             `json:"route"`           // e.g. "anthropic", "openai"
-	Upstream string             `json:"upstream"`        // e.g. "https://api.anthropic.com"
-	Guard    *agents.ModelGuard `json:"guard,omitempty"` // nil disables model body/path guard for custom routes
+	Route     string             `json:"route"`                // e.g. "anthropic", "openai"
+	Upstream  string             `json:"upstream"`             // e.g. "https://api.anthropic.com"
+	Guard     *agents.ModelGuard `json:"guard,omitempty"`      // nil disables model body/path guard for custom routes
+	AgentKind string             `json:"agent_kind,omitempty"` // optional agent kind from agents.Table for recovery hints
+	SecretEnv string             `json:"secret_env,omitempty"` // optional default secret name from agents.Table for recovery hints
 }
 
 type gatewayRoute struct {
@@ -24,6 +26,8 @@ type gatewayRoute struct {
 	upstreamHost string
 	upstreamPort int
 	guard        *agents.ModelGuard
+	agentKind    string
+	secretEnv    string
 }
 
 func compileGatewayRoute(rc GatewayRouteConfig) (*gatewayRoute, error) {
@@ -52,6 +56,8 @@ func compileGatewayRoute(rc GatewayRouteConfig) (*gatewayRoute, error) {
 		upstreamHost: host,
 		upstreamPort: port,
 		guard:        rc.Guard,
+		agentKind:    strings.TrimSpace(rc.AgentKind),
+		secretEnv:    strings.TrimSpace(rc.SecretEnv),
 	}, nil
 }
 
@@ -65,17 +71,20 @@ func DefaultGatewayRoutes(agentKind string) []GatewayRouteConfig {
 		if a.ModelGateway != nil && !seen[a.ModelGateway.Route] {
 			seen[a.ModelGateway.Route] = true
 			out = append(out, GatewayRouteConfig{
-				Route:    a.ModelGateway.Route,
-				Upstream: a.ModelGateway.Upstream,
-				Guard:    a.ModelGuard,
+				Route:     a.ModelGateway.Route,
+				Upstream:  a.ModelGateway.Upstream,
+				Guard:     a.ModelGuard,
+				AgentKind: a.Kind,
 			})
 		}
 		if a.SubscriptionGateway != nil && !seen[a.SubscriptionGateway.Route] {
 			seen[a.SubscriptionGateway.Route] = true
 			out = append(out, GatewayRouteConfig{
-				Route:    a.SubscriptionGateway.Route,
-				Upstream: a.SubscriptionGateway.Upstream,
-				Guard:    a.SubscriptionGateway.Guard,
+				Route:     a.SubscriptionGateway.Route,
+				Upstream:  a.SubscriptionGateway.Upstream,
+				Guard:     a.SubscriptionGateway.Guard,
+				AgentKind: a.Kind,
+				SecretEnv: a.SubscriptionGateway.SecretEnv,
 			})
 		}
 		return out

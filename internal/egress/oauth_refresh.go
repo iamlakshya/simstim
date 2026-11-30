@@ -44,7 +44,7 @@ func (g *Gateway) resolveCredential(ctx context.Context, route *gatewayRoute) (r
 			// If the current access token has not actually expired yet, let it try
 			// upstream; if it is already expired, fail cleanly now.
 			if time.Now().Unix() >= rc.expiresAt {
-				return resolvedCred{}, true, err
+				return rc, true, err
 			}
 			return rc, true, nil
 		}
@@ -298,7 +298,7 @@ func (rt *refreshRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 
 	refreshed, rerr := rt.gw.refreshOAuthRoute(req.Context(), state.route, state.rawAccessToken, "unauthorized")
 	if rerr != nil {
-		return syntheticAuthExpiredResponse(req, routeWire(state.route), state.route.upstreamHost, rerr), nil
+		return syntheticAuthExpiredResponse(req, state.route, state.credName, rerr), nil
 	}
 
 	retryReq := req.Clone(req.Context())
@@ -317,37 +317,59 @@ func (rt *refreshRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 	return retryResp, nil
 }
 
-func syntheticAuthExpiredResponse(req *http.Request, wire, host string, err error) *http.Response {
-	msg := fmt.Sprintf(
-		"%s: ChatGPT sign-in token for %s expired and refresh failed (%s). Try: run %s agents login codex <host> or update CODEX_AUTH_JSON in config.toml",
-		brand.Name, host, err.Error(), brand.Name,
-	)
-	var body []byte
-	if wire == WireAnthropicMessages {
-		body, _ = json.Marshal(map[string]any{
-			"type":  "error",
-			"error": map[string]any{"type": "authentication_error", "message": msg},
-		})
-	} else {
-		body, _ = json.Marshal(map[string]any{
-			"error": map[string]any{
-				"message": msg,
-				"type":    "invalid_api_key",
-				"param":   nil,
-				"code":    "token_expired",
-			},
-		})
+func oauthRecoveryHint(route *gatewayRoute, secretName string) string {
+	agentKind := ""
+	if route != nil {
+		agentKind = strings.TrimSpace(route.agentKind)
+		if secretName == "" {
+			secretName = strings.TrimSpace(route.secretEnv)
+		}
 	}
-	h := make(http.Header)
-	h.Set("Content-Type", "application/json")
-	h.Set("x-should-retry", "false")
+	secretName = strings.TrimSpace(secretName)
+	switch {
+	case agentKind != "" && secretName != "":
+		return fmt.Sprintf("Try: run %s agents login %s <host> or update %s in config.toml", brand.Name, agentKind, secretName)
+	case agentKind != "":
+		return fmt.Sprintf("Try: run %s agents login %s <host> or re-arm the session secret", brand.Name, agentKind)
+	case secretName != "":
+		return fmt.Sprintf("Try: refresh your login or update %s in config.toml", secretName)
+	default:
+		return "Try: sign in again and re-arm the session secret"
+	}
+}
+
+func oauthExpiredMessage(route *gatewayRoute, secretName string, err error) string {
+	host := ""
+	if route != nil {
+		host = route.upstreamHost
+	}
+	return fmt.Sprintf("%s: OAuth token for %s expired and refresh failed (%s). %s",
+		brand.Name, host, err.Error(), oauthRecoveryHint(route, secretName))
+}
+
+type bufResponseWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (b *bufResponseWriter) Header() http.Header         { return b.header }
+func (b *bufResponseWriter) WriteHeader(code int)        { b.status = code }
+func (b *bufResponseWriter) Write(p []byte) (int, error) { return b.body.Write(p) }
+
+func syntheticAuthExpiredResponse(req *http.Request, route *gatewayRoute, secretName string, err error) *http.Response {
+	wire := routeWire(route)
+	msg := oauthExpiredMessage(route, secretName, err)
+	bw := &bufResponseWriter{header: make(http.Header), status: http.StatusUnauthorized}
+	writeProviderError(bw, wire, http.StatusUnauthorized, providerAuthErrorType(wire), msg)
+	body := bw.body.Bytes()
 	return &http.Response{
-		StatusCode:    http.StatusUnauthorized,
-		Status:        "401 Unauthorized",
+		StatusCode:    bw.status,
+		Status:        fmt.Sprintf("%d %s", bw.status, http.StatusText(bw.status)),
 		Proto:         "HTTP/1.1",
 		ProtoMajor:    1,
 		ProtoMinor:    1,
-		Header:        h,
+		Header:        bw.header,
 		Body:          io.NopCloser(bytes.NewReader(body)),
 		ContentLength: int64(len(body)),
 		Request:       req,
