@@ -51,8 +51,8 @@ set -e
 grep -Fq "Try:" "$work/out" || die "unknown flag output missing Try: hint"
 
 # 2. Clean leaf packages in the real repository pass --strict with 0 findings.
-"${root}/scripts/lint-layers.sh" --strict ./internal/api ./internal/proto ./internal/schema >"$work/out" 2>&1 \
-    || die "real leaf packages (api, proto, schema) should pass --strict"
+"${root}/scripts/lint-layers.sh" --strict ./schema ./sdk ./internal/api ./internal/proto ./internal/schema >"$work/out" 2>&1 \
+    || die "real leaf packages (schema, sdk, api, proto, internal/schema) should pass --strict"
 grep -Fq "lint-layers: 0 findings." "$work/out" || die "expected 0 findings line on clean leaf packages"
 
 # 3. Report mode on ./internal/client exits 0 and prints the summary table.
@@ -69,6 +69,8 @@ mkdir -p \
     "$mod/stubs/charm" \
     "$mod/stubs/term" \
     "$mod/stubs/jsonschema-go/jsonschema" \
+    "$mod/schema" \
+    "$mod/sdk" \
     "$mod/internal/brand" \
     "$mod/internal/api" \
     "$mod/internal/proto" \
@@ -174,7 +176,7 @@ import "${module}/internal/brand"
 var Magic = brand.Name
 EOF
 
-cat >"$mod/internal/schema/schema.go" <<EOF
+cat >"$mod/schema/schema.go" <<EOF
 package schema
 import (
 	"github.com/google/jsonschema-go/jsonschema"
@@ -182,6 +184,27 @@ import (
 )
 var _ = jsonschema.Schema{}
 var ID = brand.Name
+EOF
+
+cat >"$mod/sdk/sdk.go" <<EOF
+package sdk
+import (
+	"${module}/internal/brand"
+	"${module}/schema"
+)
+var _ = brand.Name
+var _ = schema.ID
+EOF
+
+cat >"$mod/internal/schema/schema.go" <<EOF
+package schema
+import (
+	"github.com/google/jsonschema-go/jsonschema"
+	"${module}/internal/brand"
+	pub "${module}/schema"
+)
+var _ = jsonschema.Schema{}
+var ID = pub.ID + brand.Name
 EOF
 
 cat >"$mod/internal/wall/wall.go" <<'EOF'
@@ -424,6 +447,18 @@ import "${module}/internal/supervisor"
 var _ = supervisor.Name
 EOF
 
+cat >"$mod/schema/bad_leaf.go" <<EOF
+package schema
+import "${module}/internal/api"
+var _ = api.Info{}
+EOF
+
+cat >"$mod/sdk/bad_leaf.go" <<EOF
+package sdk
+import "${module}/internal/engine"
+var _ = engine.OK
+EOF
+
 cat >"$mod/internal/schema/bad_leaf.go" <<EOF
 package schema
 import (
@@ -466,6 +501,10 @@ for expect in \
     "internal/stdioapi/bad_egress.go:" \
     "internal/mcp/bad_supervisor.go:" \
     "layer-no-host-packages" \
+    "schema/bad_leaf.go:" \
+    "layer-public-schema-leaf" \
+    "sdk/bad_leaf.go:" \
+    "layer-sdk-leaf" \
     "internal/schema/bad_leaf.go:" \
     "layer-schema-leaf" \
     "internal/api/bad_leaf.go:" \
@@ -481,6 +520,8 @@ for expect in \
     "depguard/layer-no-adapters" \
     "depguard/layer-no-term" \
     "depguard/layer-no-host-packages" \
+    "depguard/layer-public-schema-leaf" \
+    "depguard/layer-sdk-leaf" \
     "depguard/layer-schema-leaf" \
     "depguard/layer-api-leaf" \
     "depguard/layer-proto-leaf" \
@@ -509,6 +550,8 @@ done
 
 # Verify internal/client importing internal/cli (distinct from internal/client) is caught.
 rm -f \
+    "$mod/schema/bad_leaf.go" \
+    "$mod/sdk/bad_leaf.go" \
     "$mod/internal/engine/bad_rules.go" \
     "$mod/internal/onboard/bad_rules.go" \
     "$mod/internal/provider/demo/bad_rules.go" \

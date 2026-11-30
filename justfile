@@ -173,7 +173,7 @@ check-private:
 
 # Format the code.
 fmt:
-    gofmt -w cmd internal
+    gofmt -w cmd internal schema sdk
 
 # End-to-end tests against a real host: E2E_HOST=<a host added with `host add`>.
 e2e: build

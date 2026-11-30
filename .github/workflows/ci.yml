@@ -175,7 +175,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Unit tests of the portable packages
-        run: go test -count=1 ./internal/client/... ./internal/keys/... ./internal/keyread/... ./internal/term/... ./internal/ring/... ./internal/proto/... ./internal/agents/... ./internal/api/... ./internal/schema/... ./internal/testhome/... ./cmd/schemacheck/...
+        run: go test -count=1 ./schema/... ./sdk/... ./internal/client/... ./internal/keys/... ./internal/keyread/... ./internal/term/... ./internal/ring/... ./internal/proto/... ./internal/agents/... ./internal/api/... ./internal/schema/... ./internal/testhome/... ./cmd/schemacheck/...
       - name: Build the client
         run: go build -o client.exe .
 
