@@ -168,7 +168,7 @@ func ParseEvent(raw []byte) (guest.Event, error) {
 		}
 		return ev, nil
 
-	case "heartbeat", "activity":
+	case "heartbeat", "activity", "debug":
 		return ev, nil
 
 	default:
@@ -321,7 +321,7 @@ func (s *Supervisor) handleHoldState(ev egress.HoldStateEvent) {
 					Reason:     s.m.Guest.Reason,
 					FullScreen: s.m.Guest.FullScreen,
 					OOM:        s.m.Status.OOM,
-					Claimed:    true,
+					Claimed:    !s.isWallNone(),
 				}
 			} else {
 				s.m.Status = host.Status{

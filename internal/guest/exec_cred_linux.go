@@ -75,7 +75,7 @@ func chownFileForAgent(path string) {
 }
 
 func killAgentGroup(pid int) {
-	if pid > 1 {
+	if pid > 1 && pid != syscall.Getpgrp() {
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 	}
 }

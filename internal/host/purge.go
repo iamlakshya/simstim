@@ -331,7 +331,7 @@ func purgeOneSession(id string, force bool, res *api.PurgeResult) {
 	} else {
 		res.RemovedSessions = append(res.RemovedSessions, id)
 	}
-	if m != nil && m.SandboxOf == "" && isWalled(m) {
+	if m != nil && m.SandboxOf == "" && usesSupervisor(m) {
 		cleanWalledRuntimeFiles(id)
 	}
 	_ = os.Remove(paths.Socket(id))

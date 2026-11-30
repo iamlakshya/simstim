@@ -314,7 +314,7 @@ func (s *Supervisor) handlePorts(sessionID string, w *proto.Writer, req proto.Re
 func (s *Supervisor) mergePorts(claimed []api.Port) []api.Port {
 	byPort := make(map[int]api.Port, len(claimed))
 	for _, p := range claimed {
-		p.Claimed = true
+		p.Claimed = !s.isWallNone()
 		byPort[p.Port] = p
 	}
 	s.portMu.Lock()

@@ -178,7 +178,10 @@ func (s *Supervisor) finishSandboxExit(ex Exit) {
 			st.Reason = "oom"
 		}
 		s.m.Status = st
-		s.alertEnded(code, ex.Signal, oom)
+		if !s.alertedEnd {
+			s.alertedEnd = true
+			s.alertEnded(code, ex.Signal, oom)
+		}
 		s.emitSandboxErrorLocked(st.Reason, &code, ex.Signal)
 		s.audit.Record(AuditEntry{Event: "link_error", Session: s.id, ExitCode: &code, Signal: ex.Signal, OOM: oom})
 	}

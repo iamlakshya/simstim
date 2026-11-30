@@ -220,6 +220,7 @@ func lookPath(name, path string) (string, error) {
 			continue
 		}
 		p := filepath.Join(dir, name)
+		//nolint:gosec // G703: dir is a PATH entry and name contains no path separator
 		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
 			return p, nil
 		}

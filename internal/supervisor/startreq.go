@@ -62,9 +62,12 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 			boundPlaceholders = s.boundPlaceholders(boundSecretEnv)
 		}
 	}
-	var forkFromID string
+	var forkFromID, repoRoot string
 	if s.m.ForkPending && s.m.ForkOf != "" {
 		forkFromID = s.m.ForkOf
+	}
+	if s.isWallNone() && s.m.Git != nil {
+		repoRoot = s.m.Git.RepoRoot
 	}
 	return guest.StartReq{
 		Session:           s.id,
@@ -82,6 +85,7 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 		RunHookRoot:       runHookRoot,
 		RunHookSHA256:     runHookSHA,
 		WorktreeNew:       s.m.Git != nil && s.m.Git.CreatedBy && !resuming,
+		RepoRoot:          repoRoot,
 		Notes:             notes,
 		AgentID:           s.m.Agent.AgentSessionID,
 		IDSource:          s.m.Agent.IDSource,

@@ -71,7 +71,7 @@ func deleteSession(id string, expectedName *string, res *DeleteResult) error {
 	if err := removeSessionDir(paths.SessionDir(id)); err != nil {
 		return fmt.Errorf("remove the files of session %s: %w", id, err)
 	}
-	if m != nil && m.SandboxOf == "" && isWalled(m) {
+	if m != nil && m.SandboxOf == "" && usesSupervisor(m) {
 		cleanWalledRuntimeFiles(id)
 	}
 	recordSessionRemoved(id, m)

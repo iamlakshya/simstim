@@ -12,6 +12,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/paths"
 )
 
 const (
@@ -387,6 +388,16 @@ func (r *runner) holderPaths(sessionID string, first bool) (sockPath, hookPath, 
 	sockName, hookName := "holder-"+sessionID+".sock", "hook-"+sessionID+".sock"
 	if first {
 		sockName, hookName = "holder.sock", "hook.sock"
+	}
+	if r.opts.WallNone {
+		if err := paths.EnsurePrivateDir(paths.SessionDir(sessionID)); err != nil {
+			return "", "", "", "", err
+		}
+		return filepath.Join(r.runDir, sockName),
+			filepath.Join(r.runDir, hookName),
+			filepath.Join(r.runDir, "manifest-"+sessionID+".json"),
+			paths.HolderLog(sessionID),
+			nil
 	}
 	if !r.opts.MicroVM {
 		return filepath.Join(r.runDir, sockName),

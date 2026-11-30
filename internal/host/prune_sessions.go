@@ -276,6 +276,14 @@ func (h *Holder) finishDetachedOnExit() {
 // session from inside its supervisor when its program exits with no client
 // attached (spec 17.6). It reports whether the session was removed.
 func FinishDetachedWalledOnExit(id string) (removed bool, stopReason string) {
+	return FinishDetachedWalledOnExitWith(id, nil)
+}
+
+// FinishDetachedWalledOnExitWith is like FinishDetachedWalledOnExit, invoking
+// beforeRemove (when non-nil) once removal is confirmed and immediately before
+// removing the session directory so callers can drain per-session resources
+// such as alert dispatchers without closing them on the kept-stopped path.
+func FinishDetachedWalledOnExitWith(id string, beforeRemove func()) (removed bool, stopReason string) {
 	m, err := LoadManifest(id)
 	if err != nil {
 		return false, ""
@@ -287,13 +295,16 @@ func FinishDetachedWalledOnExit(id string) (removed bool, stopReason string) {
 		}
 		return false, fmt.Sprintf("%s has %d %s that you have not pulled, so it stopped instead of being removed", m.Name, n, noun)
 	}
+	if beforeRemove != nil {
+		beforeRemove()
+	}
 	if m.Git != nil {
 		_, _ = removeWorktree(m.Git)
 	}
-	_ = removeSessionDir(paths.SessionDir(id))
 	_ = os.RemoveAll(paths.GuestRuntimeDir(id))
 	_ = os.RemoveAll(paths.PortDir(id))
 	RemoveResourceStats(id)
 	recordSessionRemoved(id, m)
+	_ = removeSessionDir(paths.SessionDir(id))
 	return true, ""
 }

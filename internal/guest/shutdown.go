@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"context"
 	"syscall"
 	"time"
 )
@@ -42,16 +43,16 @@ func (r *runner) stopHolders(grace time.Duration) {
 			_ = mh.cmd.Process.Signal(syscall.SIGTERM)
 		}
 	}
-	deadline := time.NewTimer(grace)
-	defer deadline.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
 	for _, mh := range list {
 		select {
 		case <-mh.done:
-		case <-deadline.C:
+		case <-ctx.Done():
 			if mh.cmd != nil && mh.cmd.Process != nil {
 				_ = mh.cmd.Process.Kill()
 			}
-			if mh.agentPID > 1 && r.opts.MicroVM {
+			if mh.agentPID > 1 {
 				killAgentGroup(mh.agentPID)
 			}
 			<-mh.done

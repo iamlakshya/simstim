@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"hash"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -75,13 +76,28 @@ type upload struct {
 func (u *upload) drop() {
 	u.idle.Stop()
 	if u.supConn != nil {
-		_ = u.supConn.Close()
+		u.supMu.Lock()
+		closeSupervisorUploadConn(u.supConn, u.supR)
+		u.supMu.Unlock()
 		return
 	}
 	if u.f != nil {
 		_ = u.f.Close()
 		_ = os.Remove(u.f.Name())
 	}
+}
+
+func closeSupervisorUploadConn(conn net.Conn, r *bufio.Reader) {
+	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if r != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r, 64<<10))
+	} else {
+		_, _ = io.Copy(io.Discard, io.LimitReader(conn, 64<<10))
+	}
+	_ = conn.Close()
 }
 
 // reclaimUploadsAt drops every upload that has begun and not ended. When
@@ -151,9 +167,10 @@ func (b *bridge) uploadBegin(p []byte) {
 	// A client sends one upload at a time: one that began before and never
 	// ended, its client gave up.
 	b.reclaimUploads()
-	if m, err := LoadManifest(u.Session); err == nil && isWalled(m) {
-		b.uploadBeginWalled(u, p)
-		return
+	if m, err := LoadManifest(u.Session); err == nil && usesSupervisor(m) {
+		if b.uploadBeginWalled(u, p, isWallNone(m)) {
+			return
+		}
 	}
 	dir := paths.PasteDir(u.Session)
 	if err := paths.EnsurePrivateDir(dir); err != nil {
@@ -257,13 +274,27 @@ func (b *bridge) uploadEnd(p []byte) {
 	b.reply(e.ID, proto.UploadResult{Path: final}, nil)
 }
 
-func (b *bridge) uploadBeginWalled(u proto.UploadBegin, raw []byte) {
+func (b *bridge) uploadBeginWalled(u proto.UploadBegin, raw []byte, allowDirectFallback bool) bool {
 	fail := func(err error) { b.reply(u.ID, nil, err) }
+	b.umu.Lock()
+	if b.uploadsDone {
+		b.umu.Unlock()
+		return true
+	}
+	b.uploadsWG.Add(1)
+	b.umu.Unlock()
+	transferred := false
+	defer func() {
+		if !transferred {
+			b.uploadsWG.Done()
+		}
+	}()
+
 	d := net.Dialer{Timeout: 3 * time.Second}
 	conn, err := d.DialContext(context.Background(), "unix", paths.Socket(u.Session))
 	if err != nil {
 		fail(UserError("upload", "session "+u.Session+" is not running", "Start or wake the session first."))
-		return
+		return true
 	}
 	sw := proto.NewWriter(conn)
 	sr := bufio.NewReaderSize(conn, 64<<10)
@@ -271,31 +302,65 @@ func (b *bridge) uploadBeginWalled(u proto.UploadBegin, raw []byte) {
 	if err := sw.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "bridge"}); err != nil {
 		_ = conn.Close()
 		fail(err)
-		return
+		return true
 	}
-	if f, err := proto.Read(sr); err != nil || f.Type != proto.THello {
+	f, err := proto.Read(sr)
+	if err != nil || f.Type != proto.THello {
 		_ = conn.Close()
 		fail(errors.New("the session's supervisor did not answer"))
-		return
+		return true
+	}
+	var peerHello proto.Hello
+	if allowDirectFallback && (json.Unmarshal(f.Payload, &peerHello) != nil || peerHello.Role != "supervisor") {
+		// A pre-P6.3 unwalled session still running directly under a holder
+		// keeps the direct paste path until it ends (isolation spec 21.6).
+		_ = conn.Close()
+		return false
 	}
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := sw.Write(proto.TUploadBegin, raw); err != nil {
 		_ = conn.Close()
 		fail(err)
-		return
+		return true
+	}
+	if allowDirectFallback {
+		// Wait for the none-driver supervisor's ready signal (TPong) so the
+		// guest's temporary paste file exists before uploadBegin returns.
+		rf, rerr := proto.Read(sr)
+		if rerr != nil {
+			closeSupervisorUploadConn(conn, sr)
+			fail(UserError("upload", "the supervisor closed before preparing the upload", "Try again."))
+			return true
+		}
+		if rf.Type == proto.TResponse {
+			_ = conn.Close()
+			var resp proto.Response
+			if json.Unmarshal(rf.Payload, &resp) == nil && resp.Error != nil {
+				fail(resp.Error)
+			} else {
+				fail(UserError("upload", "the upload failed", "Try again."))
+			}
+			return true
+		}
+		if rf.Type != proto.TPong {
+			closeSupervisorUploadConn(conn, sr)
+			fail(UserError("upload", "unexpected reply from supervisor", "Try again."))
+			return true
+		}
 	}
 	_ = conn.SetDeadline(time.Time{})
 	b.umu.Lock()
 	if b.uploadsDone {
 		b.umu.Unlock()
-		_ = conn.Close()
-		return
+		closeSupervisorUploadConn(conn, sr)
+		return true
 	}
 	up := &upload{session: u.Session, name: safeName(u.Name), size: u.Size, supConn: conn, supW: sw, supR: sr}
 	b.uploads[u.ID] = up
-	b.uploadsWG.Add(1)
+	transferred = true
 	up.idle = time.AfterFunc(time.Duration(uploadIdle.Load()), func() { b.reclaimUpload(u.ID, up) })
 	b.umu.Unlock()
+	return true
 }
 
 func (b *bridge) uploadEndWalled(u *upload, e proto.UploadEnd, raw []byte) {
@@ -305,6 +370,16 @@ func (b *bridge) uploadEndWalled(u *upload, e proto.UploadEnd, raw []byte) {
 		_ = u.supConn.Close()
 		b.uploadsWG.Done()
 	}()
+	if u.n > MaxUpload {
+		closeSupervisorUploadConn(u.supConn, u.supR)
+		b.reply(e.ID, nil, UserError("too_big", "the file is larger than 16 MiB", "Upload a smaller file."))
+		return
+	}
+	if u.n != u.size {
+		closeSupervisorUploadConn(u.supConn, u.supR)
+		b.reply(e.ID, nil, UserError("upload", "the upload was damaged in transit", "Try again."))
+		return
+	}
 	if u.supFailed.Load() {
 		b.reply(e.ID, nil, UserError("upload", "the guest upload timed out or closed", "Try again."))
 		return
@@ -314,38 +389,53 @@ func (b *bridge) uploadEndWalled(u *upload, e proto.UploadEnd, raw []byte) {
 	writeErr := u.supW.Write(proto.TUploadEnd, raw)
 	u.supMu.Unlock()
 	if writeErr != nil {
-		b.reply(e.ID, nil, writeErr)
+		if resp, ok := readSupervisorUploadResponse(u.supConn, u.supR, 2*time.Second); ok {
+			b.replySupervisorUploadResponse(e.ID, u.n, resp)
+			return
+		}
+		b.reply(e.ID, nil, UserError("upload", writeErr.Error(), "Try again."))
 		return
 	}
+	resp, ok := readSupervisorUploadResponse(u.supConn, u.supR, 15*time.Second)
+	if !ok {
+		b.reply(e.ID, nil, UserError("upload", "the supervisor closed the upload", "Try again."))
+		return
+	}
+	b.replySupervisorUploadResponse(e.ID, u.n, resp)
+}
+
+func readSupervisorUploadResponse(conn net.Conn, r *bufio.Reader, timeout time.Duration) (proto.Response, bool) {
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
 	for {
-		f, err := proto.Read(u.supR)
+		f, err := proto.Read(r)
 		if err != nil {
-			b.reply(e.ID, nil, UserError("upload", "the supervisor closed the upload", "Try again."))
-			return
+			return proto.Response{}, false
 		}
 		if f.Type != proto.TResponse {
 			continue
 		}
 		var resp proto.Response
-		if err := json.Unmarshal(f.Payload, &resp); err != nil {
-			b.reply(e.ID, nil, err)
-			return
+		if json.Unmarshal(f.Payload, &resp) != nil {
+			return proto.Response{}, false
 		}
-		if !resp.OK {
-			if resp.Error != nil {
-				b.reply(e.ID, nil, resp.Error)
-			} else {
-				b.reply(e.ID, nil, UserError("upload", "the upload failed", "Try again."))
-			}
-			return
+		return resp, true
+	}
+}
+
+func (b *bridge) replySupervisorUploadResponse(id uint64, n int64, resp proto.Response) {
+	if !resp.OK {
+		if resp.Error != nil {
+			b.reply(id, nil, resp.Error)
+		} else {
+			b.reply(id, nil, UserError("upload", "the upload failed", "Try again."))
 		}
-		var res proto.UploadResult
-		if err := json.Unmarshal(resp.Result, &res); err != nil {
-			b.reply(e.ID, nil, err)
-			return
-		}
-		b.note("upload", int(u.n))
-		b.reply(e.ID, res, nil)
 		return
 	}
+	var res proto.UploadResult
+	if err := json.Unmarshal(resp.Result, &res); err != nil {
+		b.reply(id, nil, UserError("upload", err.Error(), "Try again."))
+		return
+	}
+	b.note("upload", int(n))
+	b.reply(id, res, nil)
 }

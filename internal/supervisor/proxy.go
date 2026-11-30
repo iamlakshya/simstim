@@ -114,7 +114,7 @@ func (s *Supervisor) serveSessionConn(sessionID string, conn net.Conn) {
 			s.handleAttach(sessionID, conn, r, w, f)
 			return
 		case proto.TUploadBegin:
-			s.handleUpload(conn, r, w, f.Payload)
+			s.handleUpload(sessionID, conn, r, w, f.Payload)
 			return
 		case proto.TDetach:
 			// Not attached on this connection; ignore harmlessly.
@@ -268,6 +268,12 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 		s.forwardHolderRequest(sessionID, w, req)
 	case api.OpPorts:
 		s.handlePorts(sessionID, w, req)
+	case api.OpDebugStart, api.OpDebugStop, api.OpDebugProfile, api.OpDebugSave:
+		if !s.isWallNone() {
+			reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown request " + req.Op, Hint: "Update the host helper."})
+			return true
+		}
+		s.forwardDebugRequest(sessionID, w, req)
 	default:
 		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown request " + req.Op, Hint: "Update the host helper."})
 	}
@@ -368,9 +374,7 @@ func (s *Supervisor) forwardHolderRequest(sessionID string, w *proto.Writer, req
 		resp.Result, _ = json.Marshal(merged)
 		_ = w.WriteJSON(proto.TResponse, resp)
 	case api.OpSend:
-		var res struct {
-			Sent int `json:"sent"`
-		}
+		var res api.SendResult
 		if json.Unmarshal(resp.Result, &res) != nil {
 			fail("protocol", "invalid send reply from guest holder", "Try again.")
 			return
@@ -446,7 +450,7 @@ func (s *Supervisor) pumpGuestToBridge(hr *bufio.Reader, w *proto.Writer) {
 			return
 		}
 		payload := f.Payload
-		if f.Type == proto.TAttached {
+		if f.Type == proto.TAttached && !s.isWallNone() {
 			payload = markAttachedWalled(payload)
 		}
 		if err := w.Write(f.Type, payload); err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -212,7 +213,7 @@ func stopHolderOp(id string, m *Manifest, op string) bool {
 	case m != nil && m.Run.HolderPID > 0 && m.Run.HolderPID != os.Getpid():
 		if alive(id) {
 			killHolder(m.Run.HolderPID)
-		} else if wasAlive {
+		} else if wasAlive || sameHelperExecutable(m.Run.HolderPID) {
 			waitGone(m.Run.HolderPID, stopWait)
 		}
 	}
@@ -222,6 +223,21 @@ func stopHolderOp(id string, m *Manifest, op string) bool {
 	os.Remove(paths.VsockSocket(id))
 	RemoveResourceStats(id)
 	return opAcked
+}
+
+func sameHelperExecutable(pid int) bool {
+	if pid <= 1 {
+		return false
+	}
+	self, err := os.Executable()
+	if err != nil || self == "" {
+		return false
+	}
+	target, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+	if err != nil {
+		return false
+	}
+	return target == self
 }
 
 // killHolder stops a holder that did not stop when asked: SIGTERM first,

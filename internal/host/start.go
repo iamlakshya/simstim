@@ -176,7 +176,7 @@ func sessionLogPath(m *Manifest) string {
 	if m == nil {
 		return ""
 	}
-	if isWalled(m) {
+	if usesSupervisor(m) {
 		return paths.SupervisorLog(m.ID)
 	}
 	return paths.HolderLog(m.ID)

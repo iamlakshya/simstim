@@ -138,6 +138,7 @@ func (h *Holder) setDebugUntil(until *time.Time) {
 	if err := h.save(&m, false); err != nil {
 		h.log.Warn("manifest not saved", "err", err)
 	}
+	h.emitGuestDebug(until)
 }
 
 // claim marks a profile or a save as running, or fails when one runs.

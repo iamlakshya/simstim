@@ -129,7 +129,7 @@ func TestStatusFromStandardSequences(t *testing.T) {
 	waitStatus(t, s.ID, host.StateIdle, api.SourceOSC133)
 
 	// Hooks sit above both OSC 7501 and OSC 133.
-	t.Setenv(brand.Env("HOOK_SOCK"), paths.HookSocket(s.ID))
+	t.Setenv(brand.Env("HOOK_SOCK"), paths.GuestHookSocket(s.ID))
 	send(t, s.ID, `printf '\033]7501;state=working\033\\'`)
 	waitStatus(t, s.ID, host.StateWorking, api.SourceOSC7501)
 	host.RunHook("stop", nil)
@@ -311,9 +311,9 @@ func TestAResumeGivesAnOldSessionTheHookSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	resume(t, api.ResumeArgs{ID: s.ID})
-	waitOutput(t, s.ID, "HOOK="+paths.HookSocket(s.ID)+" SOCK=.")
+	waitOutput(t, s.ID, "HOOK="+paths.GuestHookSocket(s.ID)+" SOCK=.")
 	got := strings.Join(manifest(t, s.ID).Env, "\n")
-	if !strings.Contains(got, brand.Env("HOOK_SOCK")+"="+paths.HookSocket(s.ID)) || strings.Contains(got, brand.Env("SOCK")+"=") {
+	if !strings.Contains(got, brand.Env("HOOK_SOCK")+"="+paths.GuestHookSocket(s.ID)) || strings.Contains(got, brand.Env("SOCK")+"=") {
 		t.Errorf("the environment after the resume:\n%s", got)
 	}
 }
@@ -321,7 +321,7 @@ func TestAResumeGivesAnOldSessionTheHookSocket(t *testing.T) {
 func TestCodexNotifyHook(t *testing.T) {
 	h := hosttest.New(t)
 	s := start(t, "codex-like", "sleep", "60")
-	t.Setenv(brand.Env("HOOK_SOCK"), paths.HookSocket(s.ID))
+	t.Setenv(brand.Env("HOOK_SOCK"), paths.GuestHookSocket(s.ID))
 	t.Setenv(brand.Env("SOCK"), filepath.Join(h.Root, "wrong.sock"))
 	host.RunHook("notification", []string{`{"message":"waiting"}`})
 	if m := waitStatus(t, s.ID, host.StateNeedsInput, "notify"); m.Status.Reason != "waiting" {

@@ -96,9 +96,8 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 	_ = s.sb.Destroy()
 
 	if sr.kind == stopKindRemoveOnExit {
-		removed, stopReason := host.FinishDetachedWalledOnExit(s.id)
+		removed, stopReason := host.FinishDetachedWalledOnExitWith(s.id, s.closeAlerts)
 		if removed {
-			s.closeAlerts()
 			s.closeChildSockets()
 			s.closeSocket()
 			<-s.acceptDone
@@ -176,6 +175,7 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 // sr so child sessions mirror the primary session's state and cleared runtime/
 // guest fields across host_stop, stop/idle_stop/disk_full, and kill.
 func applyStopToManifest(m *host.Manifest, sr stopRequest, now time.Time) {
+	m.DebugUntil = nil
 	switch sr.kind {
 	case stopKindHostStop:
 		// Host shutdown (SIGTERM/SIGINT/SIGHUP): preserve Status.State so

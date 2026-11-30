@@ -315,7 +315,7 @@ type sessColumns struct {
 
 func rowsHaveWall(rows []sessRow) bool {
 	for _, r := range rows {
-		if r.kind == rowSession && r.s.Wall != nil {
+		if r.kind == rowSession && (api.IsWalled(r.s.Wall) || (r.s.Wall != nil && r.s.Wall.DowngradedFrom != "")) {
 			return true
 		}
 	}

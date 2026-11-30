@@ -108,6 +108,25 @@ func resolveSandboxShell(preferred, rootfs string) string {
 	return "/bin/sh"
 }
 
+func mapJoinedNoneArgv(primary *Manifest, a NewArgs, argv []string, kind string, agent agents.Agent, known, inline bool) ([]string, []string, string, error) {
+	if len(a.Argv) == 0 && kind == "shell" {
+		sh := strings.TrimSpace(a.Shell)
+		if sh == "" {
+			sh = LoginShell()
+		}
+		return []string{sh}, nil, "", nil
+	}
+	argv, hooks, sessionUUID := agentArgv(argv, a, agent, known, inline)
+	searchPath := envValue(primary.Env, "PATH")
+	if searchPath == "" {
+		searchPath = os.Getenv("PATH")
+	}
+	if _, lerr := lookPath(argv[0], searchPath); lerr != nil {
+		return nil, nil, "", UserError("agent_missing", argv[0]+" is not installed on this host", "Install it on the host, then try again.")
+	}
+	return argv, hooks, sessionUUID, nil
+}
+
 // mapJoinedAgentArgv resolves the command for a new session joining an
 // existing walled sandbox (primary manifest m), using only verified pinned
 // releases mounted under /opt/agents/ or system paths — never host ~/.local or
@@ -118,6 +137,16 @@ func mapJoinedAgentArgv(primary *Manifest, a NewArgs) (argv []string, kind strin
 		return nil, "", agents.Agent{}, false, nil, "", false, err
 	}
 	inline = a.Inline && known && len(a.Argv) == 0 && agent.Inline.Has()
+	if isWallNone(primary) {
+		argv, hooks, sessionUUID, err = mapJoinedNoneArgv(primary, a, argv, kind, agent, known, inline)
+		if err != nil {
+			return nil, "", agents.Agent{}, false, nil, "", false, err
+		}
+		if len(a.Argv) == 0 && kind == "shell" {
+			inline = false
+		}
+		return argv, kind, agent, known, hooks, sessionUUID, inline, nil
+	}
 	hookBin := guestHookHelperPath()
 	if isMicroVM(primary) {
 		hookBin = filepath.Join("/run", brand.Name, "tools", "init")

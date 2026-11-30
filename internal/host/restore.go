@@ -17,6 +17,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/version"
+	"github.com/iamlakshya/simstim/internal/wall/none"
 )
 
 // RestoreResult is one session that restore looked at.
@@ -141,19 +143,39 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	}
 	dropUnusableID(m)
 	m.Agent.Argv = argv
+	now := time.Now().UTC()
 	if !isWalled(m) {
-		m.Env = withHookSocket(m.Env, m.ID)
+		// Sessions started before P6.3 had no Wall record; restoring or
+		// resuming them moves them onto the supervisor path via the none driver
+		// (isolation spec 21.6).
+		if m.Wall == nil {
+			m.Wall = &WallRecord{
+				Level:   api.LevelNone,
+				Driver:  none.DriverName,
+				Version: version.Version,
+				At:      now,
+			}
+		} else {
+			wCopy := *m.Wall
+			wCopy.Level = api.LevelNone
+			wCopy.Driver = none.DriverName
+			if wCopy.Version == "" {
+				wCopy.Version = version.Version
+			}
+			m.Wall = &wCopy
+		}
+		m.Env = withHookSocketPath(m.Env, paths.GuestHookSocket(m.ID))
 	}
 	m.RunHook = resumeHook(m)
 	m.Run.BootID = BootID()
 	// The old processes are gone. The new holder or supervisor records its own.
 	m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
 	m.Guest = nil
+	m.DebugUntil = nil
 	m.Limits = resolveSessionLimits(m.Limits.MemoryAsked, m.Limits.CPUsAsked, m.Limits.DiskMax, m.Agent.Kind, isWalled(m))
 	// To the nanosecond: the holder compares it with the last start, which
 	// can be in the same second. The other label goes: after a restore
 	// that failed to start the agent, a resume must not look like one.
-	now := time.Now().UTC()
 	delete(m.Labels, restoredLabel)
 	delete(m.Labels, resumedLabel)
 	m.Labels = withLabel(m.Labels, a.label, now.Format(time.RFC3339Nano))
@@ -183,7 +205,7 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 			_ = mm.Save()
 		}
 	}
-	if m.SandboxOf == "" && isWalled(m) {
+	if m.SandboxOf == "" && usesSupervisor(m) {
 		wakeSandboxChildren(m.ID)
 	}
 	return argv, why, nil

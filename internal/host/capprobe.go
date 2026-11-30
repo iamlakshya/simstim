@@ -24,6 +24,7 @@ import (
 	_ "github.com/iamlakshya/simstim/internal/wall/chv"         // register the Cloud Hypervisor microvm driver
 	_ "github.com/iamlakshya/simstim/internal/wall/firecracker" // register the Firecracker microvm driver
 	_ "github.com/iamlakshya/simstim/internal/wall/gvisor"      // register the upstream runsc gVisor wall driver
+	_ "github.com/iamlakshya/simstim/internal/wall/none"        // register the unwalled none driver
 	_ "github.com/iamlakshya/simstim/internal/wall/process"     // register the bubblewrap process wall driver
 )
 

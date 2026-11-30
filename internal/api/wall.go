@@ -38,11 +38,18 @@ type WallInfo struct {
 }
 
 // IsWalled reports whether w describes a session running inside a sandbox wall
-// (under a supervisor and guest init), rather than an unwalled session whose
-// WallInfo only records a downgrade.
+// (under a supervisor and guest init), rather than an unwalled session
+// (driver "none" or no wall record).
 func IsWalled(w *WallInfo) bool {
 	if w == nil || w.Driver == LevelNone {
 		return false
 	}
 	return w.Driver != "" || (w.Level != "" && w.Level != LevelNone)
+}
+
+// UsesSupervisor reports whether w describes a session running on the
+// supervisor's path, including unwalled sessions driven by the "none" driver
+// (isolation spec 21.6).
+func UsesSupervisor(w *WallInfo) bool {
+	return w != nil && (w.Driver != "" || (w.Level != "" && w.Level != LevelNone))
 }

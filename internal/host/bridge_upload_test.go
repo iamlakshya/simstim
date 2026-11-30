@@ -2,8 +2,11 @@ package host_test
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -362,4 +365,121 @@ func TestConcurrentUploadReclamationLeavesNoTempFiles(t *testing.T) {
 	if n := temps(); n != 0 {
 		t.Fatalf("final ReclaimBridgesUploads left %d .upload-* files on disk", n)
 	}
+}
+
+func TestBridgeUploadWalledRejectsTrailingMaxUploadAndSurfacesEPIPE(t *testing.T) {
+	hosttest.New(t)
+	s := start(t, "upguard", "sleep", "60")
+
+	t.Run("trailing chunk pushing past MaxUpload is rejected", func(t *testing.T) {
+		b := newRawBridge(t)
+		declared := []byte("ABCD")
+		sum := sha256.Sum256(declared)
+		const reqID = uint64(41)
+
+		b.sendJSON(proto.TUploadBegin, proto.UploadBegin{
+			ID: reqID, Session: s.ID, Name: "over.png", Size: int64(len(declared)),
+		})
+		b.send(proto.TUploadChunk, proto.EncodeChunk(reqID, declared))
+		// Push u.n past MaxUpload in 256 KiB chunks.
+		pad := bytes.Repeat([]byte{'X'}, 256<<10)
+		for sent := int64(len(declared)); sent <= host.MaxUpload; sent += int64(len(pad)) {
+			b.send(proto.TUploadChunk, proto.EncodeChunk(reqID, pad))
+		}
+		b.sendJSON(proto.TUploadEnd, proto.UploadEnd{ID: reqID, SHA256: hex.EncodeToString(sum[:])})
+
+		r := b.response(reqID)
+		if r.OK || r.Error == nil || r.Error.Code != "too_big" || r.Error.Hint == "" {
+			t.Fatalf("oversized walled upload response = %+v, want too_big with hint", r)
+		}
+		entries, err := os.ReadDir(paths.PasteDir(s.ID))
+		if err == nil && len(entries) != 0 {
+			t.Fatalf("oversized upload left paste files behind: %v", entries)
+		}
+	})
+
+	t.Run("chunk exceeding declared size under MaxUpload returns structured upload error", func(t *testing.T) {
+		b := newRawBridge(t)
+		const reqID = uint64(42)
+		sum := sha256.Sum256([]byte("ABCDC"))
+
+		b.sendJSON(proto.TUploadBegin, proto.UploadBegin{
+			ID: reqID, Session: s.ID, Name: "mismatch.png", Size: 4,
+		})
+		b.send(proto.TUploadChunk, proto.EncodeChunk(reqID, []byte("ABCDC")))
+		b.sendJSON(proto.TUploadEnd, proto.UploadEnd{ID: reqID, SHA256: hex.EncodeToString(sum[:])})
+
+		r := b.response(reqID)
+		if r.OK || r.Error == nil || r.Error.Code != "upload" || r.Error.Hint == "" {
+			t.Fatalf("size-mismatch walled upload response = %+v, want upload error with hint", r)
+		}
+	})
+
+	t.Run("supervisor queued TResponse error beats EPIPE on TUploadEnd", func(t *testing.T) {
+		fakeID := host.NewID()
+		now := time.Now().UTC()
+		m := &host.Manifest{
+			Schema: 1, ID: fakeID, Name: "fake-sup", CreatedAt: now, HostVersion: version.Version,
+			Agent: host.AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}}, Cwd: t.TempDir(),
+			Run:    host.Runtime{Socket: paths.Socket(fakeID), BootID: host.BootID()},
+			Status: host.Status{State: host.StateWorking, Since: now},
+			Wall:   &host.WallRecord{Level: "process", Driver: "process", Version: version.Version, At: now},
+		}
+		if err := m.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(paths.Socket(fakeID)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("unix", paths.Socket(fakeID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+
+		srvDone := make(chan struct{})
+		go func() {
+			defer close(srvDone)
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			r := bufio.NewReader(conn)
+			w := proto.NewWriter(conn)
+			if f, err := proto.Read(r); err != nil || f.Type != proto.THello {
+				return
+			}
+			_ = w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Role: "supervisor"})
+			f, err := proto.Read(r)
+			if err != nil || f.Type != proto.TUploadBegin {
+				return
+			}
+			var ub proto.UploadBegin
+			_ = json.Unmarshal(f.Payload, &ub)
+			// Read the first chunk, then immediately send a structured error
+			// and close the socket so the bridge's TUploadEnd hits EPIPE.
+			if _, err := proto.Read(r); err != nil {
+				return
+			}
+			_ = w.WriteJSON(proto.TResponse, proto.Response{
+				ID:    ub.ID,
+				Error: &proto.Error{Code: "upload", Message: "supervisor refused upload", Hint: "Try custom."},
+			})
+		}()
+
+		b := newRawBridge(t)
+		const reqID = uint64(43)
+		payload := []byte("ABCD")
+		sum := sha256.Sum256(payload)
+		b.sendJSON(proto.TUploadBegin, proto.UploadBegin{ID: reqID, Session: fakeID, Name: "epipe.png", Size: int64(len(payload))})
+		b.send(proto.TUploadChunk, proto.EncodeChunk(reqID, payload))
+		<-srvDone // socket is now closed with TResponse queued in kernel buffer
+		b.sendJSON(proto.TUploadEnd, proto.UploadEnd{ID: reqID, SHA256: hex.EncodeToString(sum[:])})
+
+		r := b.response(reqID)
+		if r.OK || r.Error == nil || r.Error.Code != "upload" || r.Error.Message != "supervisor refused upload" || r.Error.Hint != "Try custom." {
+			t.Fatalf("EPIPE upload response = %+v, want queued supervisor TResponse error", r)
+		}
+	})
 }

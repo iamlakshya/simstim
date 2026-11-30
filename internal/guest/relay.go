@@ -73,6 +73,9 @@ func (r *runner) servePut(st *link.Stream) {
 		return
 	}
 	dir := filepath.Join(r.runDir, "paste")
+	if r.opts.WallNone && hdr.Session != "" {
+		dir = paths.PasteDir(hdr.Session)
+	}
 	if r.opts.MicroVM {
 		if err := chownMicroVMDir(dir, GuestAgentUID, GuestAgentGID, 0o700); err != nil {
 			reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
@@ -97,12 +100,27 @@ func (r *runner) servePut(st *link.Stream) {
 			_ = os.Remove(tmpPath)
 		}
 	}()
+	if hdr.Sync {
+		if _, err := st.Write([]byte{'R'}); err != nil {
+			return
+		}
+	}
 
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(st, host.MaxUpload+1))
+	limit := int64(host.MaxUpload + 1)
+	if hdr.Sync {
+		limit = hdr.Size
+	}
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(st, limit))
 	if err != nil {
 		reply(PutResp{Error: &proto.Error{Code: "upload", Message: "the upload was cut short", Hint: "Try again."}})
 		return
+	}
+	if hdr.Sync {
+		var ctrl [1]byte
+		if _, err := io.ReadFull(st, ctrl[:]); err != nil || ctrl[0] != 'C' {
+			return
+		}
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	if n != hdr.Size || (hdr.SHA256 != "" && !strings.EqualFold(sum, hdr.SHA256)) {
@@ -204,6 +222,7 @@ func (r *runner) readHolderEvents(ctx context.Context, sessionID string, evR *os
 			Signal:     ge.Signal,
 			Cols:       ge.Cols,
 			Rows:       ge.Rows,
+			DebugUntil: ge.DebugUntil,
 		})
 	}
 }

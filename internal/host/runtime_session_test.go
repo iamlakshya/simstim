@@ -38,10 +38,13 @@ func TestSessionLifecycle(t *testing.T) {
 	if m.Run.HolderPID == 0 || m.Run.AgentPID == 0 || m.Run.Socket != paths.Socket(s.ID) || m.HolderBinary == "" {
 		t.Errorf("the holder did not record itself: %+v", m.Run)
 	}
-	for _, sock := range []string{paths.Socket(s.ID), paths.HookSocket(s.ID)} {
+	for _, sock := range []string{paths.Socket(s.ID), paths.GuestHookSocket(s.ID)} {
 		if fi, err := os.Stat(sock); err != nil || fi.Mode().Perm() != 0o600 {
 			t.Fatalf("socket %s: %v, %v", sock, fi, err)
 		}
+	}
+	if _, err := os.Stat(paths.HookSocket(s.ID)); !os.IsNotExist(err) {
+		t.Fatalf("none-driver session opened legacy host hook socket %s: %v", paths.HookSocket(s.ID), err)
 	}
 
 	res, err := host.Delete(s.ID)
@@ -54,7 +57,7 @@ func TestSessionLifecycle(t *testing.T) {
 	if _, err := os.Stat(paths.SessionDir(s.ID)); !os.IsNotExist(err) {
 		t.Fatalf("the session's folder is still there: %v", err)
 	}
-	for _, sock := range []string{paths.Socket(s.ID), paths.HookSocket(s.ID)} {
+	for _, sock := range []string{paths.Socket(s.ID), paths.GuestHookSocket(s.ID), paths.HookSocket(s.ID)} {
 		if _, err := os.Stat(sock); !os.IsNotExist(err) {
 			t.Errorf("socket %s is still there: %v", sock, err)
 		}
@@ -246,7 +249,7 @@ func TestShellIsTheDefaultAgent(t *testing.T) {
 		t.Errorf("an unknown TERM falls back to xterm-256color, got %q", m.Term.Term)
 	}
 	env := strings.Join(m.Env, "\n")
-	for _, want := range []string{"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=TestTerm", brand.Env("SESSION") + "=" + s.ID, brand.Env("HOOK_SOCK") + "=" + paths.HookSocket(s.ID)} {
+	for _, want := range []string{"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=TestTerm", brand.Env("SESSION") + "=" + s.ID, brand.Env("HOOK_SOCK") + "=" + paths.GuestHookSocket(s.ID)} {
 		if !strings.Contains(env, want) {
 			t.Errorf("the agent's environment lacks %s", want)
 		}
@@ -362,7 +365,7 @@ func TestStopWithTheHost(t *testing.T) {
 	if m.Status.State == host.StateExited || m.Status.State == host.StateErrored || m.Status.Source != "system" {
 		t.Fatalf("a session stopped with the host must stay restorable: %+v", m.Status)
 	}
-	for _, sock := range []string{paths.Socket(s.ID), paths.HookSocket(s.ID)} {
+	for _, sock := range []string{paths.Socket(s.ID), paths.GuestHookSocket(s.ID), paths.HookSocket(s.ID)} {
 		if _, err := os.Stat(sock); !os.IsNotExist(err) {
 			t.Errorf("socket %s is still there: %v", sock, err)
 		}

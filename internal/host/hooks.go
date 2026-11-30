@@ -116,6 +116,10 @@ func hookSocket() string {
 // A restore or a resume starts a new holder, which serves hooks only on the
 // hook socket.
 func withHookSocket(env []string, id string) []string {
+	return withHookSocketPath(env, paths.HookSocket(id))
+}
+
+func withHookSocketPath(env []string, hookSock string) []string {
 	sock, hook := brand.Env("SOCK")+"=", brand.Env("HOOK_SOCK")+"="
 	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {
@@ -123,7 +127,7 @@ func withHookSocket(env []string, id string) []string {
 			out = append(out, kv)
 		}
 	}
-	return append(out, hook+paths.HookSocket(id))
+	return append(out, hook+hookSock)
 }
 
 // applyHook updates the holder's view of the session from a hook event.

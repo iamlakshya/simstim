@@ -143,7 +143,7 @@ func (r *runner) killHolder(a KillSessionReq) {
 		if mh.cmd != nil && mh.cmd.Process != nil {
 			_ = mh.cmd.Process.Kill()
 		}
-		if mh.agentPID > 1 && r.opts.MicroVM {
+		if mh.agentPID > 1 {
 			killAgentGroup(mh.agentPID)
 		}
 		<-mh.done
@@ -168,6 +168,12 @@ func (r *runner) applyFirstStartSeeds(ctx context.Context, a StartReq) *proto.Er
 func (r *runner) prepareSessionEnv(ctx context.Context, a StartReq, first bool, helperExe string) ([]string, *proto.Error) {
 	if first {
 		return r.prepareFirstSessionEnv(ctx, a, helperExe)
+	}
+	if r.opts.WallNone {
+		r.mu.Lock()
+		base := append([]string(nil), r.baseEnv...)
+		r.mu.Unlock()
+		return mergeEnvSlices(base, a.Env), nil
 	}
 	r.mu.Lock()
 	base := append([]string(nil), r.baseEnv...)
@@ -200,6 +206,15 @@ func (r *runner) prepareSessionEnv(ctx context.Context, a StartReq, first bool, 
 }
 
 func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperExe string) ([]string, *proto.Error) {
+	if r.opts.WallNone {
+		agentEnv := append([]string(nil), a.Env...)
+		base := stripSessionEnv(agentEnv)
+		r.mu.Lock()
+		r.baseEnv = base
+		r.baseCwd = a.Cwd
+		r.mu.Unlock()
+		return agentEnv, nil
+	}
 	if perr := r.applyFirstStartSeeds(ctx, a); perr != nil {
 		return nil, perr
 	}

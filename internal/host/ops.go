@@ -159,7 +159,7 @@ func buildManifest(a NewArgs, id, cwd, kind string, argv, env []string, term str
 	m.Secrets = secrets
 	m.SetupHook, m.ResumeHook, m.StopHook, m.SetupHash = sessHooks.setup, sessHooks.resume, sessHooks.stop, sessHooks.hash
 	m.RunHook = m.SetupHook
-	applyDowngradedWall(m, a, now)
+	m.Wall = newNoneWallRecord(a, now)
 	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
 	return m
 }
@@ -211,9 +211,8 @@ func sessionEnv(a NewArgs, id string, login []string, agent agents.Agent, inline
 	extra := map[string]string{
 		"TERM": term, "COLORTERM": colorterm,
 		"TERM_PROGRAM": a.TermProgram, "TERM_PROGRAM_VERSION": a.TermProgramVersion,
-		// Only the hook socket: the session socket refuses the session's own
-		// programs where the peer check works (holder_peer.go).
-		brand.Env("SESSION"): id, brand.Env("HOOK_SOCK"): paths.HookSocket(id),
+		// Only the hook socket: guest init places hook.sock in GuestRuntimeDir (spec 21.6).
+		brand.Env("SESSION"): id, brand.Env("HOOK_SOCK"): paths.GuestHookSocket(id),
 	}
 	if inline {
 		for k, v := range agent.Inline.Env {

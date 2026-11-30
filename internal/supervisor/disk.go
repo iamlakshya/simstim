@@ -37,6 +37,9 @@ func (s *Supervisor) diskUsage(path string) (avail, total int64, ok bool) {
 // checkDisk enforces the soft disk_max cap and the 5% host free-space floor
 // on walled sessions (spec 17.1). Called periodically from tickLoop.
 func (s *Supervisor) checkDisk(now time.Time) {
+	if s.isWallNone() {
+		return
+	}
 	interval := s.opt.DiskCheckInterval
 	if interval <= 0 {
 		interval = time.Minute

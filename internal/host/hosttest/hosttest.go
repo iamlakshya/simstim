@@ -81,11 +81,8 @@ func runHelperSubcommand(args []string) bool {
 		mustRun(host.RunBridge(host.BridgeInput(os.Stdin, args[1:]), os.Stdout))
 		return true
 	case "wall-init":
-		if len(args) == 1 {
-			mustRun(guest.Run())
-			return true
-		}
-		return false
+		mustRun(guest.RunArgs(args[1:]))
+		return true
 	case "keytest":
 		if len(args) == 1 {
 			mustRun(host.KeyTest())
@@ -364,6 +361,7 @@ func (h *Host) cleanup() {
 	for _, msg := range errs {
 		h.t.Error(msg)
 	}
+	reapEnvChildren(h.Root, 5*time.Second)
 	reports, _ := filepath.Glob(filepath.Join(h.Root, "race.*"))
 	for _, r := range reports {
 		b, _ := os.ReadFile(r)

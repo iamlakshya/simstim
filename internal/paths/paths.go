@@ -132,9 +132,14 @@ func HookSocket(id string) string { return filepath.Join(RuntimeDir(), "h", id+"
 // manifest churn.
 func ResourceStats(id string) string { return filepath.Join(RuntimeDir(), "r", id+".json") }
 
-// GuestRuntimeDir is the short private folder where an unwalled test driver
-// places a guest's local sockets, so they fit inside the Unix socket path limit.
+// GuestRuntimeDir is the short private folder (0700) where the none driver
+// and the unwalled test driver place a guest's local sockets, so they fit
+// inside the Unix socket path limit (isolation spec 21.6).
 func GuestRuntimeDir(id string) string { return filepath.Join(RuntimeDir(), "g", id) }
+
+// GuestHookSocket is the primary session's hook socket inside GuestRuntimeDir
+// for an unwalled session running on the supervisor path (isolation spec 21.6).
+func GuestHookSocket(id string) string { return filepath.Join(GuestRuntimeDir(id), "hook.sock") }
 
 // PortDir is the private folder for a walled session's granted port sockets.
 func PortDir(id string) string { return filepath.Join(RuntimeDir(), "p", id) }

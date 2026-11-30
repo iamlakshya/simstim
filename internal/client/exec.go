@@ -71,7 +71,7 @@ func OpenShellSession(ctx context.Context, conn *Conn, target Session, opts Shel
 	if settings.Attach.DetachKey == "" {
 		settings = LoadSettings()
 	}
-	if !api.IsWalled(target.Wall) {
+	if !api.UsesSupervisor(target.Wall) {
 		args := UnwalledShellArgs(conn.Host, target, ShellOptions{
 			Name:     opts.Name,
 			Cols:     opts.Cols,
@@ -91,6 +91,16 @@ func OpenShellSession(ctx context.Context, conn *Conn, target Session, opts Shel
 		}
 	}
 	if !conn.HasFeature("spawn") {
+		if !api.IsWalled(target.Wall) {
+			args := UnwalledShellArgs(conn.Host, target, ShellOptions{
+				Name:     opts.Name,
+				Cols:     opts.Cols,
+				Rows:     opts.Rows,
+				Settings: settings,
+			})
+			s, err := conn.NewSession(ctx, args)
+			return s, err == nil, err
+		}
 		return nil, false, &UserError{
 			Msg:  "the helper on " + conn.Host.Name + " is too old for shells and commands in a sandbox",
 			Hint: brand.Name + " host add " + conn.Host.Name + " (updates the helper)",
@@ -104,6 +114,18 @@ func OpenShellSession(ctx context.Context, conn *Conn, target Session, opts Shel
 		Shell: settings.Sandbox.Shell,
 	}, opts.Cols, opts.Rows, settings)
 	s, err := conn.NewSession(ctx, args)
+	if err != nil && !api.IsWalled(target.Wall) {
+		var ue *UserError
+		if errors.As(err, &ue) && ue.Code == "not_walled" {
+			fallback := UnwalledShellArgs(conn.Host, target, ShellOptions{
+				Name:     opts.Name,
+				Cols:     opts.Cols,
+				Rows:     opts.Rows,
+				Settings: settings,
+			})
+			s, err = conn.NewSession(ctx, fallback)
+		}
+	}
 	return s, err == nil, err
 }
 

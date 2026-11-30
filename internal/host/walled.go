@@ -17,11 +17,14 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
+	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/none"
 )
 
-// isWalled reports whether m runs under a supervisor and guest init.
-// An unwalled session that recorded a downgrade has m.Wall.Driver == "none"
-// and runs on the unwalled holder path.
+// isWalled reports whether m runs inside an isolation wall (process, gvisor,
+// microvm or plain). Unwalled sessions driven by the "none" driver run on the
+// supervisor path (usesSupervisor) but are not walled: no egress proxy, policy,
+// namespaces or sandbox mounts apply (isolation spec 21.6).
 func isWalled(m *Manifest) bool {
 	if m == nil || m.Wall == nil || m.Wall.Driver == api.LevelNone {
 		return false
@@ -29,26 +32,55 @@ func isWalled(m *Manifest) bool {
 	return m.Wall.Driver != "" || (m.Wall.Level != "" && m.Wall.Level != api.LevelNone)
 }
 
-// applyDowngradedWall records a downgrade on an unwalled session's manifest
-// without turning it into a walled session.
-func applyDowngradedWall(m *Manifest, a NewArgs, now time.Time) {
-	if a.DowngradedFrom == "" && !a.Downgrade {
-		return
+// isWallNone reports whether m runs an unwalled session on the supervisor path
+// using the "none" wall driver (isolation spec 21.6).
+func isWallNone(m *Manifest) bool {
+	return m != nil && m.Wall != nil && m.Wall.Driver == none.DriverName
+}
+
+// usesSupervisor reports whether m starts under a supervisor and guest init:
+// either a walled session or an unwalled session using the "none" driver.
+func usesSupervisor(m *Manifest) bool {
+	return isWalled(m) || isWallNone(m)
+}
+
+// newNoneWallRecord builds the manifest wall record for an unwalled session
+// running on the supervisor path via the "none" driver (isolation spec 21.6),
+// recording any downgrade metadata without turning it into a walled session.
+func newNoneWallRecord(a NewArgs, now time.Time) *WallRecord {
+	w := &WallRecord{
+		Level:  api.LevelNone,
+		Driver: none.DriverName,
+		Floor:  a.WallFloor,
+		At:     now,
 	}
-	from := a.DowngradedFrom
-	if from == "" {
-		from = a.WallFloor
+	if a.DowngradedFrom != "" || a.Downgrade {
+		from := a.DowngradedFrom
+		if from == "" {
+			from = a.WallFloor
+		}
+		if from == "" {
+			from = "default"
+		}
+		w.DowngradedFrom = from
 	}
-	if from == "" {
-		from = "default"
+	return w
+}
+
+func prepareNoneWall(ctx context.Context, m *Manifest) error {
+	if !isWallNone(m) {
+		return nil
 	}
-	m.Wall = &WallRecord{
-		Level:          api.LevelNone,
-		Driver:         api.LevelNone,
-		Floor:          a.WallFloor,
-		DowngradedFrom: from,
-		At:             now,
+	exe, err := holderExecutable()
+	if err != nil {
+		return err
 	}
+	_, err = (none.Driver{}).Prepare(ctx, wall.Spec{
+		ID:         m.ID,
+		SessionDir: paths.SessionDir(m.ID),
+		Helper:     exe,
+	})
+	return err
 }
 
 func worktreeBaseName(name, cwd string) string {
@@ -64,19 +96,25 @@ var (
 	startSupervisorContext = launchSupervisorContext
 )
 
-// startSessionProc starts either the supervisor (for walled sessions) or the
-// holder (for unwalled sessions).
+// startSessionProc starts either the supervisor (for walled and none-driver
+// sessions) or the legacy direct holder (for manifests without a wall driver).
 func startSessionProc(m *Manifest) error {
-	if isWalled(m) {
+	if usesSupervisor(m) {
+		if err := prepareNoneWall(context.Background(), m); err != nil {
+			return err
+		}
 		return startSupervisor(m)
 	}
 	return startHolder(m)
 }
 
-// startSessionProcContext starts either the supervisor or the holder while
-// honouring ctx cancellation during launch and socket wait.
+// startSessionProcContext starts either the supervisor or the legacy holder
+// while honouring ctx cancellation during launch and socket wait.
 func startSessionProcContext(ctx context.Context, m *Manifest) error {
-	if isWalled(m) {
+	if usesSupervisor(m) {
+		if err := prepareNoneWall(ctx, m); err != nil {
+			return err
+		}
 		return startSupervisorContext(ctx, m)
 	}
 	return launchHolderContext(ctx, m)

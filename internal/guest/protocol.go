@@ -6,9 +6,38 @@
 package guest
 
 import (
+	"net"
+	"time"
+
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
+
+// RunOptions configures optional guest loopback services, microvm mode and
+// unwalled ("--wall none") mode started by wall-init.
+type RunOptions struct {
+	WallNone           bool
+	Proxy              bool
+	ProxyAddrs         []string
+	DNS                bool
+	DNSAddr            string
+	OnDNSReady         func(udpAddr, tcpAddr net.Addr)
+	Transparent        bool
+	TransparentAddr    string
+	OnTransparentReady func(net.Addr)
+	MicroVM            bool
+	IsolatedPIDNS      bool
+	ReportMem          bool
+	AgentCgroupDir     string
+	AgentsBinDir       string
+	Sudo               bool
+	Docker             bool
+	DockerGID          int
+	DockerdPaths       []string
+	SessionMount       string
+	FreezeFS           func(path string) (any, error)
+	ThawFS             func(handle any) error
+}
 
 // HolderHeader is the JSON header of a link.KindHolder stream.
 type HolderHeader struct {
@@ -48,9 +77,11 @@ type BundleHeader struct {
 
 // PutHeader is the JSON header of a link.KindPut stream.
 type PutHeader struct {
-	Name   string `json:"name"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256,omitempty"`
+	Session string `json:"session,omitempty"`
+	Name    string `json:"name"`
+	Size    int64  `json:"size"`
+	SHA256  string `json:"sha256,omitempty"`
+	Sync    bool   `json:"sync,omitempty"`
 }
 
 // PutResp is the single JSON reply written by guest init at the end of a
@@ -78,6 +109,7 @@ type StartReq struct {
 	RunHookRoot       string         `json:"run_hook_root,omitempty"`
 	RunHookSHA256     string         `json:"run_hook_sha256,omitempty"`
 	WorktreeNew       bool           `json:"worktree_new,omitempty"`
+	RepoRoot          string         `json:"repo_root,omitempty"`
 	Notes             []string       `json:"notes,omitempty"`
 	AgentID           string         `json:"agent_session_id,omitempty"`
 	IDSource          string         `json:"id_source,omitempty"`
@@ -195,6 +227,7 @@ type Event struct {
 	MemOverhead  int64             `json:"mem_overhead,omitempty"`
 	OOMKills     int64             `json:"oom_kills,omitempty"`
 	Refs         map[string]string `json:"refs,omitempty"`
+	DebugUntil   *time.Time        `json:"debug_until,omitempty"`
 }
 
 // RefsResp is the result object of the ctl "refs" request (spec 10.3, 21.2).

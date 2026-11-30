@@ -132,7 +132,7 @@ func (s *Supervisor) reconcileStatus(memRes host.MemTickResult) {
 			Reason:     s.m.Guest.Reason,
 			FullScreen: s.m.Guest.FullScreen,
 			OOM:        s.m.Status.OOM,
-			Claimed:    true,
+			Claimed:    !s.isWallNone(),
 		}
 		s.dirty = true
 	}
@@ -225,6 +225,17 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 		s.applyGuestMem(ev, nowUTC)
 	case "refs":
 		s.applyGuestRefs(ev, nowUTC)
+	case "debug":
+		if !s.isWallNone() {
+			return false, nil, false
+		}
+		if s.applyGuestDebug(sess, ev) {
+			if isPrimary {
+				return true, nil, false
+			}
+			cp := snapshotManifest(sess.m)
+			return false, &cp, false
+		}
 	case "ended":
 		if s.applyGuestEnded(sess, ev, nowUTC) {
 			if isPrimary {
@@ -300,7 +311,7 @@ func (s *Supervisor) applyGuestStatus(sess *sandboxSession, ev guest.Event, nowU
 			Reason:     ev.Reason,
 			FullScreen: ev.FullScreen,
 			OOM:        sess.m.Status.OOM,
-			Claimed:    true,
+			Claimed:    !s.isWallNone(),
 		}
 		if sess.m.Status.OOM && ev.State != host.StateNeedsInput && ev.Reason == "" {
 			sess.m.Status.Reason = api.ReasonChildOOM
@@ -341,7 +352,9 @@ func (s *Supervisor) applyGuestAlert(sess *sandboxSession, ev guest.Event) {
 		if s.alerts != nil {
 			ae := s.makeSessionAlert(sess.m, alerts.NeedsInput)
 			ae.Detail = ev.Detail
-			ae.DetailFrom = "guest"
+			if !s.isWallNone() {
+				ae.DetailFrom = "guest"
+			}
 			s.alerts.Notify(ae)
 		}
 	case alerts.TurnDone:
@@ -414,28 +427,37 @@ func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUT
 	if sess.m.Guest != nil {
 		prevRefs = sess.m.Guest.Refs
 	}
+	src := "guest"
+	if s.isWallNone() {
+		src = "process"
+	}
+	oom := sess.m.Status.OOM
+	if s.isWallNone() {
+		state, oom = s.applyNoneEndedLocked(sess, code, ev.Signal, nowUTC)
+	} else {
+		if sess.m.Status.Source != host.SrcMemory {
+			sess.m.Status = host.Status{
+				State:    state,
+				Since:    nowUTC,
+				ExitCode: &code,
+				Signal:   ev.Signal,
+				OOM:      oom,
+				Source:   src,
+				Claimed:  true,
+			}
+		}
+		if sess.id == s.id {
+			s.dirty = false
+		} else {
+			sess.dirty = false
+		}
+	}
 	sess.m.Guest = &host.GuestClaims{
 		State:     state,
-		Source:    "guest",
+		Source:    src,
 		Since:     nowUTC,
 		Refs:      prevRefs,
 		UpdatedAt: nowUTC,
-	}
-	if sess.m.Status.Source != host.SrcMemory {
-		sess.m.Status = host.Status{
-			State:    state,
-			Since:    nowUTC,
-			ExitCode: &code,
-			Signal:   ev.Signal,
-			OOM:      sess.m.Status.OOM,
-			Source:   "guest",
-			Claimed:  true,
-		}
-	}
-	if sess.id == s.id {
-		s.dirty = false
-	} else {
-		sess.dirty = false
 	}
 	s.audit.Record(AuditEntry{Event: "guest_end", Session: sess.id, ExitCode: &code, Signal: ev.Signal})
 	host.RecordWatchEvent(api.WatchEvent{
@@ -446,7 +468,7 @@ func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUT
 		State:    state,
 		ExitCode: &code,
 		Signal:   ev.Signal,
-		OOM:      sess.m.Status.OOM,
+		OOM:      oom,
 	})
 	if sess.id == s.id && s.m.RemoveOnExit && s.attached.Load() == 0 && (!s.m.RemoveWaitAttach || s.everAttached.Load()) {
 		go s.requestStopKind(stopKindRemoveOnExit, "remove_on_exit", false)

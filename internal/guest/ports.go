@@ -27,6 +27,9 @@ const (
 var pgidAliveFunc = pgidAlive
 
 func (r *runner) isIsolatedPIDNS() bool {
+	if r.opts.WallNone {
+		return false
+	}
 	return r.opts.MicroVM || r.opts.IsolatedPIDNS || os.Getpid() == 1
 }
 

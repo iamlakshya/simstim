@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/host"
@@ -37,11 +38,18 @@ func Run() error { return RunArgs(nil) }
 // microvm (PID 1 or --self-test) it mounts the verified rootfs and serves over
 // AF_VSOCK; otherwise it applies Landlock (when configured) and attaches fd 3.
 func RunArgs(args []string) error {
-	if handled, err := maybeRunMicroVM(args); handled {
+	wallMode, err := parseWallFlag(args)
+	if err != nil {
 		return err
 	}
-	if err := applyWallLandlock(); err != nil {
-		return err
+	wallNone := wallMode == api.LevelNone
+	if !wallNone {
+		if handled, err := maybeRunMicroVM(args); handled {
+			return err
+		}
+		if err := applyWallLandlock(); err != nil {
+			return err
+		}
 	}
 	f := os.NewFile(linkFD, "link")
 	if f == nil {
@@ -56,42 +64,18 @@ func RunArgs(args []string) error {
 	if runDir == "" {
 		runDir = filepath.Join("/run", brand.Name)
 	}
-	opts := RunOptions{
-		Proxy:         os.Getenv(brand.Env("GUEST_PROXY")) == "1",
-		DNS:           os.Getenv(brand.Env("GUEST_DNS")) == "1",
-		DNSAddr:       os.Getenv(brand.Env("GUEST_DNS_ADDR")),
-		IsolatedPIDNS: os.Getenv(brand.Env("GUEST_ISOLATED_PIDNS")) == "1",
+	opts := RunOptions{WallNone: wallNone}
+	if !wallNone {
+		opts.Proxy = os.Getenv(brand.Env("GUEST_PROXY")) == "1"
+		opts.DNS = os.Getenv(brand.Env("GUEST_DNS")) == "1"
+		opts.DNSAddr = os.Getenv(brand.Env("GUEST_DNS_ADDR"))
+		opts.IsolatedPIDNS = os.Getenv(brand.Env("GUEST_ISOLATED_PIDNS")) == "1"
 	}
 	_ = os.Unsetenv(brand.Env("GUEST_PROXY"))
 	_ = os.Unsetenv(brand.Env("GUEST_DNS"))
 	_ = os.Unsetenv(brand.Env("GUEST_DNS_ADDR"))
 	_ = os.Unsetenv(brand.Env("GUEST_ISOLATED_PIDNS"))
 	return RunConnWithOptions(conn, runDir, opts)
-}
-
-// RunOptions configures optional guest loopback services and microvm mode
-// started by wall-init.
-type RunOptions struct {
-	Proxy              bool
-	ProxyAddrs         []string
-	DNS                bool
-	DNSAddr            string
-	OnDNSReady         func(udpAddr, tcpAddr net.Addr)
-	Transparent        bool
-	TransparentAddr    string
-	OnTransparentReady func(net.Addr)
-	MicroVM            bool
-	IsolatedPIDNS      bool
-	ReportMem          bool
-	AgentCgroupDir     string
-	AgentsBinDir       string
-	Sudo               bool
-	Docker             bool
-	DockerGID          int
-	DockerdPaths       []string
-	SessionMount       string
-	FreezeFS           func(path string) (any, error)
-	ThawFS             func(handle any) error
 }
 
 type managedHolder struct {
@@ -147,7 +131,16 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 		_ = conn.Close()
 		return err
 	}
-	_ = writeBrowserHelper(runDir)
+	if opts.WallNone {
+		lockFile, err := lockWallNoneRunDir(runDir)
+		if err != nil {
+			_ = conn.Close()
+			return err
+		}
+		defer lockFile.Close()
+	} else {
+		_ = writeBrowserHelper(runDir)
+	}
 	sess := link.New(conn, link.Guest, link.Options{})
 	r := &runner{
 		runDir:       runDir,
@@ -400,6 +393,9 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 		Term:    host.TermInfo{Term: a.Term, Cols: a.Cols, Rows: a.Rows},
 		RunHook: runHook,
 	}
+	if a.RepoRoot != "" {
+		m.Git = &host.GitInfo{RepoRoot: a.RepoRoot}
+	}
 	startCfg := host.GuestStartConfig{
 		Manifest:    m,
 		SecretEnv:   a.Secrets,
@@ -434,7 +430,7 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 		cmd.Stdout, cmd.Stderr = devnull, devnull
 	}
 	cmd.ExtraFiles = []*os.File{evW}
-	cmd.Env = guestHolderEnv(sockPath, hookPath, manifestPath, logPath)
+	cmd.Env = guestHolderEnv(sockPath, hookPath, manifestPath, logPath, r.opts.WallNone)
 
 	r.mu.Lock()
 	err = cmd.Start()

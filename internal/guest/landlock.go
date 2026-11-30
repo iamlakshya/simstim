@@ -1,13 +1,62 @@
 package guest
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"strings"
+	"syscall"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
+
+// lockWallNoneRunDir serialises guest init instances sharing runDir across a
+// sudden supervisor crash (SIGKILL) and immediate restore so an exiting holder
+// from the old run never removes the new holder's sockets.
+func lockWallNoneRunDir(runDir string) (*os.File, error) {
+	root, err := os.OpenRoot(runDir)
+	if err != nil {
+		return nil, fmt.Errorf("guest: open init dir: %w. Try: check permissions on %s", err, runDir)
+	}
+	f, err := root.OpenFile("init.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	_ = root.Close()
+	if err != nil {
+		return nil, fmt.Errorf("guest: open init lock: %w. Try: check permissions on %s", err, runDir)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("guest: lock init dir: %w. Try: check permissions on %s", err, runDir)
+	}
+	return f, nil
+}
+
+func parseWallFlag(args []string) (string, error) {
+	var mode string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		var val string
+		switch {
+		case a == "--wall":
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("guest: --wall requires a value. Try: pass --wall %s", api.LevelNone)
+			}
+			i++
+			val = args[i]
+		case strings.HasPrefix(a, "--wall="):
+			val = strings.TrimPrefix(a, "--wall=")
+		default:
+			continue
+		}
+		val = strings.ToLower(strings.TrimSpace(val))
+		if val != api.LevelNone {
+			return "", fmt.Errorf("guest: unsupported --wall %q. Try: pass --wall %s", val, api.LevelNone)
+		}
+		mode = val
+	}
+	return mode, nil
+}
 
 // applyWallLandlock applies the process-wall Landlock ruleset if passed via
 // environment, before wall-init attaches to fd 3 or reads any link frames
@@ -35,7 +84,7 @@ func applyWallLandlock() error {
 	return reexecAfterLandlock(cleanEnv)
 }
 
-func guestHolderEnv(sock, hookSock, manifestPath, logPath string) []string {
+func guestHolderEnv(sock, hookSock, manifestPath, logPath string, wallNone bool) []string {
 	env := []string{
 		brand.Env("GUEST_SOCKET") + "=" + sock,
 		brand.Env("GUEST_HOOK_SOCKET") + "=" + hookSock,
@@ -43,7 +92,11 @@ func guestHolderEnv(sock, hookSock, manifestPath, logPath string) []string {
 		brand.Env("GUEST_LOG") + "=" + logPath,
 		brand.Env("GUEST_EVENTS_FD") + "=3",
 	}
-	for _, k := range []string{"PATH", "HOME", "GORACE", "GOCOVERDIR"} {
+	keys := []string{"PATH", "HOME", "GORACE", "GOCOVERDIR"}
+	if wallNone {
+		keys = append(keys, "TMPDIR", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR")
+	}
+	for _, k := range keys {
 		if v := os.Getenv(k); v != "" {
 			env = append(env, k+"="+v)
 		}

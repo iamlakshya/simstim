@@ -36,24 +36,25 @@ type GuestStartConfig struct {
 // GuestEvent is one event written by a guest-mode holder on fd 3 for guest
 // init to forward on the link's ctl stream.
 type GuestEvent struct {
-	Type       string   `json:"type"` // "started", "start_failed", "status", "alert", "agent_id", "ended", "resize", "activity", "setup", "setup_output"
-	Session    string   `json:"session,omitempty"`
-	HolderPID  int      `json:"holder_pid,omitempty"`
-	AgentPID   int      `json:"agent_pid,omitempty"`
-	State      string   `json:"state,omitempty"`
-	Source     string   `json:"source,omitempty"`
-	Reason     string   `json:"reason,omitempty"`
-	FullScreen bool     `json:"full_screen,omitempty"`
-	Kind       string   `json:"kind,omitempty"`      // alert kind: "needs_input" or "turn_done"
-	Detail     string   `json:"detail,omitempty"`    // alert detail
-	Lines      []string `json:"lines,omitempty"`     // setup_output lines
-	TurnNS     int64    `json:"turn_ns,omitempty"`   // working duration for turn_done
-	AgentID    string   `json:"id,omitempty"`        // agent_id event
-	IDSource   string   `json:"id_source,omitempty"` // hook source
-	ExitCode   int      `json:"exit_code,omitempty"`
-	Signal     string   `json:"signal,omitempty"`
-	Cols       int      `json:"cols,omitempty"`
-	Rows       int      `json:"rows,omitempty"`
+	Type       string     `json:"type"` // "started", "start_failed", "status", "alert", "agent_id", "ended", "resize", "activity", "setup", "setup_output", "debug"
+	Session    string     `json:"session,omitempty"`
+	HolderPID  int        `json:"holder_pid,omitempty"`
+	AgentPID   int        `json:"agent_pid,omitempty"`
+	State      string     `json:"state,omitempty"`
+	Source     string     `json:"source,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	FullScreen bool       `json:"full_screen,omitempty"`
+	Kind       string     `json:"kind,omitempty"`      // alert kind: "needs_input" or "turn_done"
+	Detail     string     `json:"detail,omitempty"`    // alert detail
+	Lines      []string   `json:"lines,omitempty"`     // setup_output lines
+	TurnNS     int64      `json:"turn_ns,omitempty"`   // working duration for turn_done
+	AgentID    string     `json:"id,omitempty"`        // agent_id event
+	IDSource   string     `json:"id_source,omitempty"` // hook source
+	ExitCode   int        `json:"exit_code,omitempty"`
+	Signal     string     `json:"signal,omitempty"`
+	Cols       int        `json:"cols,omitempty"`
+	Rows       int        `json:"rows,omitempty"`
+	DebugUntil *time.Time `json:"debug_until,omitempty"`
 }
 
 // guestConfig holds the guest-mode paths and event pipe when RunHolder runs
@@ -280,6 +281,13 @@ func (h *Holder) emitGuestResize(cols, rows int) {
 		return
 	}
 	h.emitGuest(GuestEvent{Type: "resize", Cols: cols, Rows: rows})
+}
+
+func (h *Holder) emitGuestDebug(until *time.Time) {
+	if !h.isGuest() {
+		return
+	}
+	h.emitGuest(GuestEvent{Type: "debug", DebugUntil: until})
 }
 
 // guestActivity throttles activity pings to guest init to at most once per second.

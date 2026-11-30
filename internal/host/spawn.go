@@ -1,8 +1,11 @@
 package host
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"sort"
 	"strconv"
@@ -12,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -68,7 +72,7 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 	if err := CheckCaller(); err != nil {
 		return nil, err
 	}
-	if err := checkDrain(true); err != nil {
+	if err := checkDrain(false); err != nil {
 		return nil, err
 	}
 	if err := checkNewArgs(a); err != nil {
@@ -77,6 +81,11 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 	primary, err := loadRunningSandboxPrimary(a.In)
 	if err != nil {
 		return nil, err
+	}
+	if isWalled(primary) {
+		if err := checkDrain(true); err != nil {
+			return nil, err
+		}
 	}
 	secrets, err := checkSecrets(a.Secrets)
 	if err != nil {
@@ -92,7 +101,7 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 	if name == "" {
 		name = defaultChildName(primary.Name, primary.ID, kind)
 	}
-	childEnv, term := buildChildEnv(a, agent, inline)
+	childEnv, term := buildChildEnv(a, agent, inline, isWallNone(primary))
 	secretEnv := encodeSecretEnv(a.Secrets)
 	defer clear(secretEnv)
 
@@ -162,16 +171,44 @@ func loadRunningSandboxPrimary(inID string) (*Manifest, error) {
 			return nil, UserError("not_found", "primary sandbox session "+primaryID+" is gone", "List sessions with ls.")
 		}
 	}
-	if !isWalled(primary) {
+	if !usesSupervisor(primary) {
 		return nil, UserError("not_walled", primary.Name+" has no sandbox wall", "Use new <host> --dir to start another session in the same folder.")
 	}
-	if !alive(primaryID) {
+	live, role := socketPeerRole(primaryID)
+	if !live {
 		return nil, UserError("sandbox_stopped", "sandbox "+primary.Name+" is stopped", "Wake it first with resume, then try again.")
+	}
+	if role != "supervisor" {
+		return nil, UserError("not_walled", primary.Name+" has no supervisor", "Use new <host> --dir to start another session in the same folder.")
 	}
 	return primary, nil
 }
 
-func buildChildEnv(a NewArgs, agent agents.Agent, inline bool) ([]string, string) {
+func socketPeerRole(id string) (live bool, role string) {
+	d := net.Dialer{Timeout: 500 * time.Millisecond}
+	conn, err := d.DialContext(context.Background(), "unix", paths.Socket(id))
+	if err != nil {
+		return false, ""
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	w := proto.NewWriter(conn)
+	r := bufio.NewReader(conn)
+	if w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "bridge"}) != nil {
+		return true, ""
+	}
+	f, err := proto.Read(r)
+	if err != nil || f.Type != proto.THello {
+		return true, ""
+	}
+	var h proto.Hello
+	if json.Unmarshal(f.Payload, &h) != nil {
+		return true, ""
+	}
+	return true, h.Role
+}
+
+func buildChildEnv(a NewArgs, agent agents.Agent, inline, wallNone bool) ([]string, string) {
 	term := a.Term
 	if !HasTerminfo(term) {
 		term = "xterm-256color"
@@ -197,9 +234,11 @@ func buildChildEnv(a NewArgs, agent agents.Agent, inline bool) ([]string, string
 			}
 		}
 	}
-	for k, v := range agent.ProxyEnv {
-		if v != "" {
-			childEnv = append(childEnv, k+"="+v)
+	if !wallNone {
+		for k, v := range agent.ProxyEnv {
+			if v != "" {
+				childEnv = append(childEnv, k+"="+v)
+			}
 		}
 	}
 	return childEnv, term
@@ -277,6 +316,9 @@ func stopSandbox(requestedID string, m *Manifest) (*StopResult, error) {
 		return &StopResult{Session: reqInfo, AlreadyStopped: true, Sessions: all}, nil
 	}
 
+	if running && isWallNone(primary) {
+		runStopHook(primary)
+	}
 	stoppedBySup := stopWalledHolder(primaryID, primary)
 	if reloaded, err := LoadManifest(primaryID); err == nil {
 		primary = reloaded

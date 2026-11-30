@@ -28,6 +28,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/none"
 )
 
 // Options tunes supervisor intervals, mostly for fast tests. Zero fields use
@@ -110,6 +111,7 @@ type Supervisor struct {
 	secretRules          []redact.Rule
 	dirty                bool
 	ended                bool
+	alertedEnd           bool
 	stopping             bool
 	lastHB               time.Time
 	hbSilent             bool
@@ -172,6 +174,9 @@ func Run(id string) error {
 		case "gvisor":
 			sb := NewGVisorSandbox(id, exe, m)
 			return RunWith(id, sb, Options{EgressExe: exe})
+		case none.DriverName:
+			sb := NewNoneSandbox(id, exe)
+			return RunWith(id, sb, Options{})
 		}
 	}
 	sb := NewPlainSandbox(id, exe, paths.GuestRuntimeDir(id))
@@ -186,6 +191,8 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 	if err != nil {
 		return fmt.Errorf("load manifest: %w", err)
 	}
+	// A fresh supervisor starts with debug off (matching RunHolder).
+	m.DebugUntil = nil
 	lf, err := host.OpenRotatingLog(paths.SupervisorLog(id))
 	if err != nil {
 		return err

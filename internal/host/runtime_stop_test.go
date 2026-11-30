@@ -47,8 +47,10 @@ func TestStopRestoreResumeAndDestroy(t *testing.T) {
 	if _, err := os.Stat(paths.Socket(s.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("holder socket still exists: %v", err)
 	}
-	if _, err := os.Stat(paths.HookSocket(s.ID)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("hook socket still exists: %v", err)
+	for _, sock := range []string{paths.GuestHookSocket(s.ID), paths.HookSocket(s.ID)} {
+		if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("hook socket %s still exists: %v", sock, err)
+		}
 	}
 	if _, err := os.Stat(paths.Manifest(s.ID)); err != nil {
 		t.Fatalf("manifest missing after Stop: %v", err)

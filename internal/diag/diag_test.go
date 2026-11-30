@@ -175,3 +175,47 @@ func TestNowFollowsTheSystemClock(t *testing.T) {
 		t.Fatalf("Now is %v away from CLOCK_MONOTONIC", time.Duration(d))
 	}
 }
+
+func TestCalibrateMonoIgnoresPreemptedBracket(t *testing.T) {
+	if perCallMono {
+		t.Skip("darwin reads CLOCK_MONOTONIC on every call")
+	}
+	base := time.Now()
+	var clock int64 = 1_000_000
+	step := 0
+	// First sample simulates a 50µs preemption between t0 and sysMono; second
+	// sample is tight (200ns) and must win so cross-process offset stays < 1µs.
+	nowFn := func() time.Time {
+		step++
+		switch step {
+		case 1: // initial bestT
+			return base
+		case 2: // iter 0 t0
+			return base
+		case 3: // iter 0 t1 (50µs after t0)
+			clock += 50_000
+			return base.Add(50 * time.Microsecond)
+		case 4: // iter 1 t0
+			return base.Add(60 * time.Microsecond)
+		default: // iter 1 t1 (200ns after t0)
+			return base.Add(60*time.Microsecond + 200*time.Nanosecond)
+		}
+	}
+	sysCalls := 0
+	sysFn := func() int64 {
+		sysCalls++
+		switch sysCalls {
+		case 1: // initial bestSys
+			return clock
+		case 2: // iter 0 s (preempted +49µs)
+			return clock + 49_000
+		default: // iter 1 s (midpoint of [60µs, 60.2µs])
+			return 1_000_000 + 60_100
+		}
+	}
+	gotT, gotSys := calibrateMono(nowFn, sysFn)
+	wantT := base.Add(60*time.Microsecond + 100*time.Nanosecond)
+	if !gotT.Equal(wantT) || gotSys != 1_060_100 {
+		t.Fatalf("calibrateMono = (%v, %d), want (%v, 1060100)", gotT.Sub(base), gotSys, wantT.Sub(base))
+	}
+}
