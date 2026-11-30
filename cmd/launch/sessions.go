@@ -1,0 +1,391 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+)
+
+type sessionRecord struct {
+	Session   string   `json:"session"`
+	OwnerUID  int      `json:"owner_uid"`
+	OwnerGID  int      `json:"owner_gid"`
+	Slot      string   `json:"slot,omitempty"`
+	SlotIndex int      `json:"slot_index"`
+	SlotUID   int      `json:"slot_uid,omitempty"`
+	SlotGID   int      `json:"slot_gid,omitempty"`
+	PID       int      `json:"pid,omitempty"`
+	Cgroup    string   `json:"cgroup,omitempty"`
+	CgroupIno uint64   `json:"cgroup_ino,omitempty"`
+	BootID    string   `json:"boot_id,omitempty"`
+	Digests   []string `json:"digests,omitempty"`
+}
+
+type sessionLock struct {
+	id   string
+	root *os.Root
+	file *os.File
+	ops  runtimeOps
+}
+
+func (l *sessionLock) unlock() {
+	if l == nil {
+		return
+	}
+	if l.file != nil {
+		_ = l.ops.Unlock(l.file)
+		_ = l.file.Close()
+		l.file = nil
+	}
+	if l.root != nil {
+		_ = l.root.Close()
+		l.root = nil
+	}
+}
+
+// lockSession acquires flock(LOCK_EX) on sessions/<id>.lock and verifies that
+// the locked file descriptor's inode still matches sessions/<id>.lock so that
+// a concurrent destroy cannot create two active locks on different inodes for
+// the same session ID (ADR 0043, isolation spec 21.9).
+func lockSession(sessionsDir, id string, ops runtimeOps) (*sessionLock, error) {
+	root, err := os.OpenRoot(sessionsDir)
+	if err != nil {
+		return nil, fmt.Errorf("open sessions dir: %w", err)
+	}
+	lockName := id + ".lock"
+	for range 32 {
+		f, err := root.OpenFile(lockName, os.O_CREATE|os.O_RDWR, 0o644)
+		if err != nil {
+			_ = root.Close()
+			return nil, fmt.Errorf("open session lock %s: %w", id, err)
+		}
+		_ = ops.ChownFile(f, 0, 0)
+		if err := ops.Flock(f, true, false); err != nil {
+			_ = f.Close()
+			_ = root.Close()
+			return nil, fmt.Errorf("flock session %s: %w", id, err)
+		}
+		fiFD, err1 := f.Stat()
+		fiPath, err2 := root.Lstat(lockName)
+		if err1 == nil && err2 == nil && fiPath.Mode().IsRegular() {
+			d1, i1, ok1 := ops.FileDevIno(fiFD)
+			d2, i2, ok2 := ops.FileDevIno(fiPath)
+			if !ok1 || !ok2 || (d1 == d2 && i1 == i2) {
+				return &sessionLock{id: id, root: root, file: f, ops: ops}, nil
+			}
+		}
+		_ = ops.Unlock(f)
+		_ = f.Close()
+	}
+	_ = root.Close()
+	return nil, fmt.Errorf("could not acquire stable lock for session %s", id)
+}
+
+func lockTwoSessions(sessionsDir, a, b string, ops runtimeOps) (unlock func(), err error) {
+	if a == b {
+		l, err := lockSession(sessionsDir, a, ops)
+		if err != nil {
+			return nil, err
+		}
+		return l.unlock, nil
+	}
+	first, second := a, b
+	if second < first {
+		first, second = second, first
+	}
+	l1, err := lockSession(sessionsDir, first, ops)
+	if err != nil {
+		return nil, err
+	}
+	l2, err := lockSession(sessionsDir, second, ops)
+	if err != nil {
+		l1.unlock()
+		return nil, err
+	}
+	return func() {
+		l2.unlock()
+		l1.unlock()
+	}, nil
+}
+
+func readSessionRecord(sessionsDir, id string) (sessionRecord, bool, error) {
+	root, err := os.OpenRoot(sessionsDir)
+	if err != nil {
+		return sessionRecord{}, false, fmt.Errorf("open sessions dir: %w", err)
+	}
+	defer root.Close()
+	raw, err := root.ReadFile(id + ".json")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return sessionRecord{}, false, nil
+		}
+		return sessionRecord{}, false, fmt.Errorf("read session record %s: %w", id, err)
+	}
+	var rec sessionRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return sessionRecord{}, false, fmt.Errorf("decode session record %s: %w", id, err)
+	}
+	return rec, true, nil
+}
+
+func writeSessionRecord(sessionsDir, id string, rec sessionRecord, ops runtimeOps) error {
+	root, err := os.OpenRoot(sessionsDir)
+	if err != nil {
+		return fmt.Errorf("open sessions dir: %w", err)
+	}
+	defer root.Close()
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("encode session record %s: %w", id, err)
+	}
+	raw = append(raw, '\n')
+	name := id + ".json"
+	tmp := "." + name + "." + randomHex8() + ".tmp"
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("create session record temp %s: %w", tmp, err)
+	}
+	ok := false
+	defer func() {
+		_ = f.Close()
+		if !ok {
+			_ = root.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(raw); err != nil {
+		return fmt.Errorf("write session record %s: %w", name, err)
+	}
+	if err := f.Chmod(0o644); err != nil {
+		return fmt.Errorf("chmod session record %s: %w", name, err)
+	}
+	if err := ops.ChownFile(f, 0, 0); err != nil {
+		return fmt.Errorf("chown session record %s: %w", name, err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("sync session record %s: %w", name, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close session record %s: %w", name, err)
+	}
+	if err := root.Rename(tmp, name); err != nil {
+		return fmt.Errorf("rename session record %s: %w", name, err)
+	}
+	ok = true
+	ops.DirFSync(root)
+	return nil
+}
+
+// handleCopy performs a single-file clone or sparse copy inside vms/ for fork
+// (session -> session) and checkpoints (session <-> session/checkpoints/<ts>)
+// strictly via os.Root, enforcing caller ownership on both sides (spec 21.9).
+func handleCopy(cfg Config, req copyRequest) response {
+	ops := cfg.runtimeOps()
+	caller, err := resolveCallerIdentity(cfg)
+	if err != nil {
+		return errCodeResp("launcher_refused", err.Error())
+	}
+	fromSess, fromRel, fromIsCP := resolveSessionDiskPath(req.From)
+	toSess, toRel, toIsCP := resolveSessionDiskPath(req.To)
+
+	unlock, err := lockTwoSessions(cfg.sessionsDir(), fromSess, toSess, ops)
+	if err != nil {
+		return errResp(err.Error())
+	}
+	defer unlock()
+
+	fromRec, toRec, hasTo, refusal := verifyCopyOwnership(cfg.sessionsDir(), fromSess, toSess, caller.UID)
+	if refusal != nil {
+		return *refusal
+	}
+
+	dstUID := 0
+	if hasTo && toRec.SlotUID > 0 {
+		dstUID = toRec.SlotUID
+	}
+	if err := performSessionDiskCopy(cfg, req, fromSess, fromRel, fromIsCP, toSess, toRel, toIsCP, fromRec, hasTo, caller, dstUID, ops); err != nil {
+		return errResp(err.Error())
+	}
+	return response{OK: true}
+}
+
+func verifyCopyOwnership(sessionsDir, fromSess, toSess string, callerUID int) (fromRec, toRec sessionRecord, hasTo bool, refusal *response) {
+	rec, hasFrom, err := readSessionRecord(sessionsDir, fromSess)
+	if err != nil {
+		r := errResp(fmt.Sprintf("read source session %s: %v", fromSess, err))
+		return sessionRecord{}, sessionRecord{}, false, &r
+	}
+	if !hasFrom {
+		r := errResp(fmt.Sprintf("source session %s not found", fromSess))
+		return sessionRecord{}, sessionRecord{}, false, &r
+	}
+	if rec.OwnerUID != callerUID {
+		r := errCodeResp("launcher_refused", fmt.Sprintf("session %s belongs to another user", fromSess))
+		return sessionRecord{}, sessionRecord{}, false, &r
+	}
+
+	destRec, exists, err := readSessionRecord(sessionsDir, toSess)
+	if err != nil {
+		r := errResp(fmt.Sprintf("read destination session %s: %v", toSess, err))
+		return sessionRecord{}, sessionRecord{}, false, &r
+	}
+	if exists && destRec.OwnerUID != callerUID {
+		r := errCodeResp("launcher_refused", fmt.Sprintf("session %s belongs to another user", toSess))
+		return sessionRecord{}, sessionRecord{}, false, &r
+	}
+	return rec, destRec, exists, nil
+}
+
+func performSessionDiskCopy(
+	cfg Config, req copyRequest,
+	fromSess, fromRel string, fromIsCP bool,
+	toSess, toRel string, toIsCP bool,
+	fromRec sessionRecord, hasTo bool,
+	caller callerIdentity, dstUID int, ops runtimeOps,
+) error {
+	vmsDir := cfg.vmsDir()
+	vmsRoot, err := os.OpenRoot(vmsDir)
+	if err != nil {
+		return fmt.Errorf("open vms dir: %w", err)
+	}
+	defer vmsRoot.Close()
+
+	srcFile, closeSrc, err := openRegularInSessionVM(vmsRoot, fromSess, fromRel, fromIsCP, req.From)
+	if err != nil {
+		return err
+	}
+	defer closeSrc()
+
+	dstDirRoot, dstBase, closeDstRoot, err := openCopyDestDir(vmsRoot, toSess, toRel, toIsCP, dstUID, caller.GID, ops)
+	if err != nil {
+		return err
+	}
+	defer closeDstRoot()
+
+	if dstFI, derr := dstDirRoot.Lstat(dstBase); derr == nil && !dstFI.Mode().IsRegular() {
+		return fmt.Errorf("destination %s is not a regular file", req.To)
+	}
+
+	tmpName := "." + dstBase + "." + randomHex8() + ".tmp"
+	if err := copyFileIntoRootTemp(dstDirRoot, srcFile, tmpName, dstUID, caller.GID, ops); err != nil {
+		return fmt.Errorf("copy disk %s -> %s: %w", req.From, req.To, err)
+	}
+
+	// Write ownership record for a brand-new destination session BEFORE moving
+	// the disk into place so ownership is always recorded (spec 21.9).
+	if !hasTo {
+		newRec := sessionRecord{
+			Session:   toSess,
+			OwnerUID:  caller.UID,
+			OwnerGID:  caller.GID,
+			SlotIndex: -1,
+			Digests:   slices.Clone(fromRec.Digests),
+		}
+		if err := writeSessionRecord(cfg.sessionsDir(), toSess, newRec, ops); err != nil {
+			_ = dstDirRoot.Remove(tmpName)
+			return fmt.Errorf("write destination session record %s: %w", toSess, err)
+		}
+	}
+
+	if err := dstDirRoot.Rename(tmpName, dstBase); err != nil {
+		_ = dstDirRoot.Remove(tmpName)
+		return fmt.Errorf("replace destination disk %s: %w", req.To, err)
+	}
+	ops.DirFSync(dstDirRoot)
+	return nil
+}
+
+func openRegularInSessionVM(vmsRoot *os.Root, sessID, relPath string, isCP bool, ref string) (*os.File, func(), error) {
+	sessRoot, err := vmsRoot.OpenRoot(sessID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open source vm dir %s: %w", sessID, err)
+	}
+	openRoot := sessRoot
+	base := "session.disk"
+	var cpRoot *os.Root
+	if isCP {
+		cpRoot, err = sessRoot.OpenRoot("checkpoints")
+		if err != nil {
+			_ = sessRoot.Close()
+			return nil, nil, fmt.Errorf("open source checkpoints dir %s: %w", ref, err)
+		}
+		openRoot = cpRoot
+		base = filepath.Base(relPath)
+	}
+	f, err := openRootFileNoFollowNonBlock(openRoot, base, os.O_RDONLY, 0)
+	if err != nil {
+		if cpRoot != nil {
+			_ = cpRoot.Close()
+		}
+		_ = sessRoot.Close()
+		return nil, nil, fmt.Errorf("open source disk %s: %w", ref, err)
+	}
+	fi, serr := f.Stat()
+	if serr != nil || !fi.Mode().IsRegular() {
+		_ = f.Close()
+		if cpRoot != nil {
+			_ = cpRoot.Close()
+		}
+		_ = sessRoot.Close()
+		return nil, nil, fmt.Errorf("source disk %s is not a regular file", ref)
+	}
+	return f, func() {
+		_ = f.Close()
+		if cpRoot != nil {
+			_ = cpRoot.Close()
+		}
+		_ = sessRoot.Close()
+	}, nil
+}
+
+func openCopyDestDir(vmsRoot *os.Root, toSess, toRel string, toIsCP bool, dstUID, callerGID int, ops runtimeOps) (*os.Root, string, func(), error) {
+	dstSessRoot, err := ensureSubdirInRoot(vmsRoot, toSess, dstUID, callerGID, ops)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("prepare destination vm dir %s: %w", toSess, err)
+	}
+	if !toIsCP {
+		return dstSessRoot, "session.disk", func() { _ = dstSessRoot.Close() }, nil
+	}
+	cpRoot, err := ensureSubdirInRoot(dstSessRoot, "checkpoints", dstUID, callerGID, ops)
+	if err != nil {
+		_ = dstSessRoot.Close()
+		return nil, "", nil, fmt.Errorf("prepare checkpoints dir: %w", err)
+	}
+	return cpRoot, filepath.Base(toRel), func() {
+		_ = cpRoot.Close()
+		_ = dstSessRoot.Close()
+	}, nil
+}
+
+func copyFileIntoRootTemp(dstDirRoot *os.Root, srcFile *os.File, tmpName string, dstUID, callerGID int, ops runtimeOps) error {
+	dstFile, err := dstDirRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o660)
+	if err != nil {
+		return fmt.Errorf("create temp copy file: %w", err)
+	}
+	ok := false
+	defer func() {
+		_ = dstFile.Close()
+		if !ok {
+			_ = dstDirRoot.Remove(tmpName)
+		}
+	}()
+	if err := ops.CloneOrCopy(srcFile, dstFile); err != nil {
+		return fmt.Errorf("clone or copy disk: %w", err)
+	}
+	if err := ops.ChownFile(dstFile, dstUID, callerGID); err != nil {
+		return fmt.Errorf("chown copied disk: %w", err)
+	}
+	if err := dstFile.Chmod(0o660); err != nil {
+		return fmt.Errorf("chmod copied disk: %w", err)
+	}
+	if err := dstFile.Sync(); err != nil {
+		return fmt.Errorf("sync copied disk: %w", err)
+	}
+	if err := dstFile.Close(); err != nil {
+		return fmt.Errorf("close copied disk: %w", err)
+	}
+	ok = true
+	return nil
+}

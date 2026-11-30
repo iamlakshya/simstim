@@ -418,6 +418,9 @@ func showSandbox(w *api.WallInfo) string {
 	if w.NextLevel != "" && w.NextLevel != w.Level {
 		opts = append(opts, w.NextLevel+" at the next start")
 	}
+	if w.OwnAccount {
+		opts = append(opts, "own account")
+	}
 	if w.Sudo {
 		opts = append(opts, "root")
 	}

@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -59,11 +60,14 @@ func Rewind(a api.RewindArgs) (api.RewindResult, error) {
 	if err != nil {
 		return api.RewindResult{}, err
 	}
+	ownAccount := m.Wall != nil && m.Wall.OwnAccount
 	targetDisk := CheckpointDiskPath(m.ID, target.Name)
-	if _, err := os.Stat(targetDisk); err != nil {
-		return api.RewindResult{}, UserError("rewind_unknown",
-			fmt.Sprintf("%s checkpoint %s is missing on disk", m.Name, target.Name),
-			rewindListHint(m))
+	if !ownAccount {
+		if _, err := os.Stat(targetDisk); err != nil {
+			return api.RewindResult{}, UserError("rewind_unknown",
+				fmt.Sprintf("%s checkpoint %s is missing on disk", m.Name, target.Name),
+				rewindListHint(m))
+		}
 	}
 
 	// Capture live branch heads before stopping the sandbox (best-effort).
@@ -85,10 +89,10 @@ func Rewind(a api.RewindArgs) (api.RewindResult, error) {
 	}
 
 	// Step 4: reflink target checkpoint over disk.img atomically.
-	if err := restoreCheckpointDisk(m.ID, targetDisk); err != nil {
+	if err := restoreCheckpointDisk(m, target.Name, targetDisk); err != nil {
 		return api.RewindResult{}, UserError("rewind_failed", "restore checkpoint disk: "+err.Error(), "Check free disk space and try again.")
 	}
-	_ = PruneCheckpoints(paths.CheckpointsDir(m.ID), keep, preName)
+	_ = PruneSessionCheckpoints(m.ID, keep, preName, ownAccount)
 
 	// Step 5: restore agent_session_id in trusted manifest(s) without touching
 	// Manifest.Pulled, then cold-start with the agent's resume command.
@@ -153,27 +157,39 @@ func rewindListHint(m *Manifest) string {
 }
 
 func savePreRewindCheckpoint(m *Manifest, refs map[string]string) (string, error) {
-	diskPath := paths.SessionDisk(m.ID)
-	if _, err := os.Stat(diskPath); err != nil {
-		return "", fmt.Errorf("session disk missing: %w", err)
-	}
 	cpDir := paths.CheckpointsDir(m.ID)
 	if err := paths.EnsurePrivateDir(cpDir); err != nil {
 		return "", err
 	}
 	preName, preTime := NextCheckpointName(m.ID, checkpointClock())
-	tmpDisk := filepath.Join(cpDir, ".tmp-"+preName+".disk")
-	cloned, err := checkpointCloneFile(tmpDisk, diskPath)
-	if err != nil {
-		return "", err
-	}
-	if !cloned {
-		return "", errors.New("filesystem refused FICLONE reflink")
-	}
-	finalDisk := CheckpointDiskPath(m.ID, preName)
-	if err := os.Rename(tmpDisk, finalDisk); err != nil {
-		_ = os.Remove(tmpDisk)
-		return "", fmt.Errorf("commit pre-rewind disk: %w", err)
+	ownAccount := m.Wall != nil && m.Wall.OwnAccount
+	var finalDisk string
+	if ownAccount {
+		cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		err := LauncherCopy(cctx, m.ID, m.ID+"/checkpoints/"+preName)
+		ccancel()
+		if err != nil {
+			return "", err
+		}
+		finalDisk = SlotCheckpointDiskPath(m.ID, preName)
+	} else {
+		diskPath := paths.SessionDisk(m.ID)
+		if _, err := os.Stat(diskPath); err != nil {
+			return "", fmt.Errorf("session disk missing: %w", err)
+		}
+		tmpDisk := filepath.Join(cpDir, ".tmp-"+preName+".disk")
+		cloned, err := checkpointCloneFile(tmpDisk, diskPath)
+		if err != nil {
+			return "", err
+		}
+		if !cloned {
+			return "", errors.New("filesystem refused FICLONE reflink")
+		}
+		finalDisk = CheckpointDiskPath(m.ID, preName)
+		if err := os.Rename(tmpDisk, finalDisk); err != nil {
+			_ = os.Remove(tmpDisk)
+			return "", fmt.Errorf("commit pre-rewind disk: %w", err)
+		}
 	}
 	rec := CheckpointRecord{
 		Name:          preName,
@@ -182,14 +198,26 @@ func savePreRewindCheckpoint(m *Manifest, refs map[string]string) (string, error
 		AgentSessions: snapshotSandboxAgentStates(m),
 	}
 	if err := WriteCheckpointRecord(CheckpointJSONPath(m.ID, preName), rec); err != nil {
-		_ = os.Remove(finalDisk)
+		if finalDisk != "" {
+			_ = os.Remove(finalDisk)
+		}
 		return "", err
 	}
 	return preName, nil
 }
 
-func restoreCheckpointDisk(sessionID, targetDisk string) error {
-	sessDir := paths.SessionDir(sessionID)
+func restoreCheckpointDisk(m *Manifest, targetName, targetDisk string) error {
+	if m.Wall != nil && m.Wall.OwnAccount {
+		cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		err := LauncherCopy(cctx, m.ID+"/checkpoints/"+targetName, m.ID)
+		ccancel()
+		if err != nil {
+			return err
+		}
+		_ = RemoveMemorySnapshot(m.ID)
+		return nil
+	}
+	sessDir := paths.SessionDir(m.ID)
 	tmpDisk := filepath.Join(sessDir, fmt.Sprintf(".disk.img.rewind-%d", checkpointClock().UnixNano()))
 	cloned, err := checkpointCloneFile(tmpDisk, targetDisk)
 	if err != nil {
@@ -198,11 +226,11 @@ func restoreCheckpointDisk(sessionID, targetDisk string) error {
 	if !cloned {
 		return errors.New("filesystem refused FICLONE reflink")
 	}
-	if err := os.Rename(tmpDisk, paths.SessionDisk(sessionID)); err != nil {
+	if err := os.Rename(tmpDisk, paths.SessionDisk(m.ID)); err != nil {
 		_ = os.Remove(tmpDisk)
 		return fmt.Errorf("replace session disk: %w", err)
 	}
-	_ = RemoveMemorySnapshot(sessionID)
+	_ = RemoveMemorySnapshot(m.ID)
 	return nil
 }
 

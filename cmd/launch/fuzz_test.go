@@ -34,6 +34,7 @@ func FuzzParseRequest(f *testing.F) {
 	f.Add([]byte(`{"op":"slots"}`))
 	f.Add([]byte(`{"op":"update","meta_size":100,"sig_size":200,"size":1024}`))
 	f.Add([]byte(`{"op":"store","sha256":"` + validSHA + `","size":4096}`))
+	f.Add([]byte(`{"op":"prepare","session":"abcd2345"}`))
 	f.Add([]byte(`{"op":"kill","session":"abcd2345"}`))
 	f.Add([]byte(`{"op":"destroy","session":"abcd2345"}`))
 	f.Add([]byte(`{"op":"copy","from":"abcd2345","to":"efgh2345"}`))
@@ -69,6 +70,10 @@ func FuzzParseRequest(f *testing.F) {
 		case opStore:
 			if !supply.IsLowerSHA256Hex(req.Store.SHA256) || req.Store.Size <= 0 || req.Store.Size > maxStoreBytes {
 				t.Fatalf("accepted invalid store request: %+v", req.Store)
+			}
+		case opPrepare:
+			if !api.ValidSessionID(req.Prepare.Session) {
+				t.Fatalf("accepted invalid prepare session %q", req.Prepare.Session)
 			}
 		case opStart:
 			if !api.ValidSessionID(req.Start.Session) {

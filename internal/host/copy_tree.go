@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -270,7 +271,14 @@ func CopyForkSessionData(parent *Manifest, childID string, onProgress func() err
 		return err
 	}
 	if isMicroVM(parent) {
-		if err := copyOptionalForkDisk(parent.ID, childID, onProgress); err != nil {
+		if parent.Wall != nil && parent.Wall.OwnAccount {
+			cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			err := LauncherCopy(cctx, parent.ID, childID)
+			ccancel()
+			if err != nil {
+				return fmt.Errorf("copy slot microvm session disk: %w", err)
+			}
+		} else if err := copyOptionalForkDisk(parent.ID, childID, onProgress); err != nil {
 			return err
 		}
 	} else {

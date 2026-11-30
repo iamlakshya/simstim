@@ -101,6 +101,7 @@ func (s *Supervisor) runCheckpoint(turnNS int64) {
 	s.lastCheckpoint = now
 	pausedCleared := s.m.Wall.CheckpointsPaused != ""
 	s.m.Wall.CheckpointsPaused = ""
+	ownAccount := s.m != nil && s.m.Wall != nil && s.m.Wall.OwnAccount
 	s.mu.Unlock()
 	if pausedCleared {
 		_ = s.save(false)
@@ -109,7 +110,7 @@ func (s *Supervisor) runCheckpoint(turnNS int64) {
 	s.log.Info("checkpoint saved", "name", cpName, "duration_ms", freezeDur.Milliseconds(), "turn_ms", turnNS/int64(time.Millisecond))
 
 	// Step 5: keep only the newest sandbox.checkpoints pairs.
-	if err := host.PruneCheckpoints(paths.CheckpointsDir(s.id), keep, cpName); err != nil {
+	if err := host.PruneSessionCheckpoints(s.id, keep, cpName, ownAccount); err != nil {
 		s.log.Warn("checkpoint prune failed", "err", err)
 	}
 
@@ -176,19 +177,40 @@ func (s *Supervisor) hasCheckpointDiskRoom(sessDir string, diskMax int64) bool {
 	if diskMax <= 0 {
 		diskMax = host.DefaultMicroVMDiskMax
 	}
-	if avail, _, ok := s.diskUsage(sessDir); ok && avail < diskMax {
-		s.setCheckpointsPaused("low disk")
-		s.log.Warn("checkpoint skipped: low disk", "avail_bytes", avail, "disk_max_bytes", diskMax)
+	checkDir := func(dir string) bool {
+		if avail, _, ok := s.diskUsage(dir); ok && avail < diskMax {
+			s.setCheckpointsPaused("low disk")
+			s.log.Warn("checkpoint skipped: low disk", "dir", dir, "avail_bytes", avail, "disk_max_bytes", diskMax)
+			return false
+		}
+		return true
+	}
+	if !checkDir(sessDir) {
 		return false
+	}
+	s.mu.Lock()
+	ownAccount := s.m != nil && s.m.Wall != nil && s.m.Wall.OwnAccount
+	s.mu.Unlock()
+	if ownAccount {
+		slotDir := filepath.Dir(host.SlotSessionDiskPath(s.id))
+		if _, err := os.Stat(slotDir); err == nil && !checkDir(slotDir) {
+			return false
+		}
 	}
 	return true
 }
 
 func (s *Supervisor) freezeAndCloneCheckpoint(sessDir string, now time.Time, turnNS int64) (string, time.Duration, bool) {
+	s.mu.Lock()
+	ownAccount := s.m != nil && s.m.Wall != nil && s.m.Wall.OwnAccount
+	s.mu.Unlock()
+
 	diskPath := paths.SessionDisk(s.id)
-	if _, err := os.Stat(diskPath); err != nil {
-		s.log.Warn("checkpoint skipped: session disk missing", "err", err)
-		return "", 0, false
+	if !ownAccount {
+		if _, err := os.Stat(diskPath); err != nil {
+			s.log.Warn("checkpoint skipped: session disk missing", "err", err)
+			return "", 0, false
+		}
 	}
 	cpDir := paths.CheckpointsDir(s.id)
 	if err := paths.EnsurePrivateDir(cpDir); err != nil {
@@ -221,6 +243,33 @@ func (s *Supervisor) freezeAndCloneCheckpoint(sessDir string, now time.Time, tur
 	defer thaw()
 
 	cpName, cpTime := host.NextCheckpointName(s.id, now)
+	finalDisk, ok := s.cloneCheckpointDisk(sessDir, cpDir, diskPath, cpName, ownAccount)
+	if !ok {
+		return "", 0, false
+	}
+	rec := s.buildCheckpointRecord(cpName, cpTime, turnNS)
+	if err := host.WriteCheckpointRecord(host.CheckpointJSONPath(s.id, cpName), rec); err != nil {
+		if finalDisk != "" {
+			_ = os.Remove(finalDisk)
+		}
+		s.log.Warn("checkpoint failed: write metadata", "err", err)
+		return "", 0, false
+	}
+	thaw()
+	return cpName, s.now().Sub(freezeStart), true
+}
+
+func (s *Supervisor) cloneCheckpointDisk(sessDir, cpDir, diskPath, cpName string, ownAccount bool) (string, bool) {
+	if ownAccount {
+		cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		err := host.LauncherCopy(cctx, s.id, s.id+"/checkpoints/"+cpName)
+		ccancel()
+		if err != nil {
+			s.log.Warn("checkpoint failed: launcher copy", "err", err)
+			return "", false
+		}
+		return host.SlotCheckpointDiskPath(s.id, cpName), true
+	}
 	tmpDisk := filepath.Join(cpDir, ".tmp-"+cpName+".disk")
 	cloneFn := s.opt.CloneFileFunc
 	if cloneFn == nil {
@@ -230,27 +279,20 @@ func (s *Supervisor) freezeAndCloneCheckpoint(sessDir string, now time.Time, tur
 	if cerr != nil {
 		_ = os.Remove(tmpDisk)
 		s.log.Warn("checkpoint failed: clone disk", "err", cerr)
-		return "", 0, false
+		return "", false
 	}
 	if !cloned {
 		_ = os.Remove(tmpDisk)
 		s.disableCheckpointsAfterCloneRefusal(sessDir)
-		return "", 0, false
+		return "", false
 	}
 	finalDisk := host.CheckpointDiskPath(s.id, cpName)
 	if err := os.Rename(tmpDisk, finalDisk); err != nil {
 		_ = os.Remove(tmpDisk)
 		s.log.Warn("checkpoint failed: commit disk", "err", err)
-		return "", 0, false
+		return "", false
 	}
-	rec := s.buildCheckpointRecord(cpName, cpTime, turnNS)
-	if err := host.WriteCheckpointRecord(host.CheckpointJSONPath(s.id, cpName), rec); err != nil {
-		_ = os.Remove(finalDisk)
-		s.log.Warn("checkpoint failed: write metadata", "err", err)
-		return "", 0, false
-	}
-	thaw()
-	return cpName, s.now().Sub(freezeStart), true
+	return finalDisk, true
 }
 
 func (s *Supervisor) disableCheckpointsAfterCloneRefusal(sessDir string) {

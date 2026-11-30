@@ -224,3 +224,22 @@ func readRootOwnedFile(path string) ([]byte, bool) {
 	}
 	return b, true
 }
+
+func isRootOwnedPath(path string, wantDir bool) bool {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	if wantDir {
+		if !fi.IsDir() {
+			return false
+		}
+	} else if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 {
+		return false
+	}
+	return fi.Mode().Perm()&0o022 == 0
+}

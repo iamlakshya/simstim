@@ -129,6 +129,11 @@ func seedMicroVMDisk(m *Manifest, stageDir string, seeds []api.SeedRepoSpec, ws 
 	if err := ensureMicroVMDiskFromDir(ctx, paths.SessionDisk(m.ID), diskMax, diskRoot); err != nil {
 		return UserError("seed_failed", err.Error(), "Check host disk space and e2fsprogs (mkfs.ext4), then try again.")
 	}
+	if m.Wall != nil && m.Wall.OwnAccount {
+		if err := ImportSeededSlotDisk(ctx, m.ID); err != nil {
+			return UserError("seed_failed", err.Error(), "Check slot launcher permissions and disk space, then try again.")
+		}
+	}
 	return nil
 }
 

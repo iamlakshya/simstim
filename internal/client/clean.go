@@ -200,6 +200,7 @@ func cleanWallInfo(w *api.WallInfo) *api.WallInfo {
 	cp.WorkspaceGuest = CleanPath(cp.WorkspaceGuest)
 	cp.CheckpointsPaused = CleanLine(cp.CheckpointsPaused)
 	cp.CheckpointsOff = CleanLine(cp.CheckpointsOff)
+	cp.Slot = CleanLine(cp.Slot)
 	return &cp
 }
 

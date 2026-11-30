@@ -3,6 +3,7 @@ package supervisor
 import (
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -56,15 +57,21 @@ func (s *Supervisor) checkDisk(now time.Time) {
 	}
 	diskMax := s.m.Limits.DiskMax
 	isMicroVM := s.m.Wall != nil && isMicroVMDriver(s.m.Wall.Driver)
+	ownAccount := s.m.Wall != nil && s.m.Wall.OwnAccount
 	s.mu.Unlock()
 
 	sessDir := paths.SessionDir(s.id)
 	if diskMax > 0 {
-		// On a microvm, disk.img is a sparse ext4 image whose hard cap is
+		// On a microvm, disk.img (or /var/lib/<brand>/vms/<id>/session.disk for
+		// separate-account microVMs) is a sparse ext4 image whose hard cap is
 		// disk_max (the guest gets ENOSPC when full); measure real allocated
 		// blocks (matching `du`) rather than apparent sparse size (spec 17.1).
 		if isMicroVM {
-			if alloc, err := chv.SessionDiskAllocatedBytes(paths.SessionDisk(s.id)); err == nil && alloc > diskMax {
+			diskPath := paths.SessionDisk(s.id)
+			if ownAccount {
+				diskPath = host.SlotSessionDiskPath(s.id)
+			}
+			if alloc, err := chv.SessionDiskAllocatedBytes(diskPath); err == nil && alloc > diskMax {
 				detail := fmt.Sprintf("session disk allocated %d bytes, above disk_max %d bytes", alloc, diskMax)
 				s.triggerDiskFull(detail)
 				return
@@ -80,9 +87,22 @@ func (s *Supervisor) checkDisk(now time.Time) {
 	if minPct <= 0 {
 		minPct = defaultDiskFreePercent
 	}
-	if avail, total, ok := s.diskUsage(sessDir); ok && total > 0 && avail*100 < total*int64(minPct) {
-		detail := fmt.Sprintf("host filesystem has %d%% free space (below %d%%)", avail*100/total, minPct)
-		s.triggerDiskFull(detail)
+	checkFree := func(dir string) bool {
+		if avail, total, ok := s.diskUsage(dir); ok && total > 0 && avail*100 < total*int64(minPct) {
+			detail := fmt.Sprintf("host filesystem has %d%% free space (below %d%%)", avail*100/total, minPct)
+			s.triggerDiskFull(detail)
+			return false
+		}
+		return true
+	}
+	if !checkFree(sessDir) {
+		return
+	}
+	if isMicroVM && ownAccount {
+		slotDir := filepath.Dir(host.SlotSessionDiskPath(s.id))
+		if _, err := os.Stat(slotDir); err == nil {
+			_ = checkFree(slotDir)
+		}
 	}
 }
 

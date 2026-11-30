@@ -256,6 +256,9 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 	if err := checkNitroAdmission(m, boot, now, needed); err != nil {
 		return err
 	}
+	if err := checkSlotAdmission(m); err != nil {
+		return err
+	}
 
 	if opts.DryRun {
 		return nil

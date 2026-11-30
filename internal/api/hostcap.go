@@ -80,6 +80,7 @@ type CapProbe struct {
 	MemTotal         int64       `json:"mem_total"`
 	MemForSessions   int64       `json:"mem_for_sessions"`
 	RootSteps        []string    `json:"root_steps,omitempty"`
+	SeparateAccounts bool        `json:"separate_accounts,omitempty"`
 	Runtimes         []string    `json:"runtimes,omitempty"`
 	ReleaseReachable *bool       `json:"release_reachable,omitempty"`
 	Started          int         `json:"started"`

@@ -13,3 +13,4 @@ func probeNitro(int) *api.Nitro               { return nil }
 func probeDiskFS(string) string               { return "" }
 func probeReflink(string) bool                { return false }
 func readRootOwnedFile(string) ([]byte, bool) { return nil, false }
+func isRootOwnedPath(string, bool) bool       { return false }

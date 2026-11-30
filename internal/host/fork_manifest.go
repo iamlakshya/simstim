@@ -103,6 +103,7 @@ func cloneWallForFork(parent *Manifest, childID string, m *Manifest, now time.Ti
 	w := cloneWallRecord(parent.Wall)
 	w.At = now
 	w.MemoryKept = false
+	w.Slot = ""
 	parentSess := paths.SessionDir(parent.ID)
 	childSess := paths.SessionDir(childID)
 	for i := range w.ExtraRW {

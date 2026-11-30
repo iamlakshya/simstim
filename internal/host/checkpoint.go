@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 // DefaultMicroVMDiskMax is the fallback disk_max threshold (20 GiB) used for
@@ -47,7 +48,16 @@ var (
 	checkpointStartAgain    = startAgain
 	checkpointFetchLiveRefs = fetchSupervisorRefs
 	checkpointClock         = time.Now
+	slotVMsDirFunc          = supply.SlotVMsDir
 )
+
+// SetSlotVMsDirForTest overrides the separate-account vms directory path used
+// by SlotSessionDiskPath, SlotCheckpointDiskPath and PruneSessionCheckpoints.
+func SetSlotVMsDirForTest(dir string) func() {
+	old := slotVMsDirFunc
+	slotVMsDirFunc = func() string { return dir }
+	return func() { slotVMsDirFunc = old }
+}
 
 // CheckpointsOffReason formats the short reason checkpoints cannot run on a
 // filesystem that refused FICLONE.
@@ -62,6 +72,28 @@ func CheckpointsOffReason(fsName string) string {
 // CheckpointDiskPath returns the path of checkpoint name's reflinked disk image.
 func CheckpointDiskPath(sessionID, name string) string {
 	return filepath.Join(paths.CheckpointsDir(sessionID), name+".disk")
+}
+
+// SlotSessionDiskPath returns the path of sessionID's microvm session disk
+// inside the root-owned /var/lib/<brand>/vms/<id>/ directory.
+func SlotSessionDiskPath(sessionID string) string {
+	return filepath.Join(slotVMsDirFunc(), sessionID, "session.disk")
+}
+
+// SlotCheckpointDiskPath returns the path of checkpoint name's disk image
+// inside the root-owned /var/lib/<brand>/vms/<id>/checkpoints/ directory.
+func SlotCheckpointDiskPath(sessionID, name string) string {
+	return filepath.Join(slotVMsDirFunc(), sessionID, "checkpoints", name+".disk")
+}
+
+func checkpointDiskExists(sessionID, name string) bool {
+	if fi, err := os.Stat(CheckpointDiskPath(sessionID, name)); err == nil && !fi.IsDir() {
+		return true
+	}
+	if fi, err := os.Stat(SlotCheckpointDiskPath(sessionID, name)); err == nil && !fi.IsDir() {
+		return true
+	}
+	return false
 }
 
 // CheckpointJSONPath returns the path of checkpoint name's JSON sidecar.
@@ -130,8 +162,7 @@ func LoadCheckpoints(sessionID string) ([]CheckpointRecord, error) {
 		if !api.ValidCheckpointName(name) {
 			continue
 		}
-		diskInfo, derr := os.Stat(filepath.Join(dir, name+".disk"))
-		if derr != nil || diskInfo.IsDir() {
+		if !checkpointDiskExists(sessionID, name) {
 			continue
 		}
 		raw, rerr := os.ReadFile(filepath.Join(dir, e.Name()))
@@ -167,31 +198,48 @@ func sortCheckpointsNewestFirst(recs []CheckpointRecord) {
 // preserving protectName when non-empty, and removes older .disk and .json
 // files.
 func PruneCheckpoints(dir string, keep int, protectName string) error {
+	return pruneCheckpointsIn(dir, "", keep, protectName)
+}
+
+// PruneSessionCheckpoints keeps the newest keep checkpoint pairs for sessionID
+// (always preserving protectName when non-empty) and removes older .json and
+// .disk files, including separate-account checkpoint disks inside
+// /var/lib/<brand>/vms/<id>/checkpoints/ when ownAccount is true.
+func PruneSessionCheckpoints(sessionID string, keep int, protectName string, ownAccount bool) error {
+	extraDiskDir := ""
+	if ownAccount {
+		extraDiskDir = filepath.Join(slotVMsDirFunc(), sessionID, "checkpoints")
+	}
+	return pruneCheckpointsIn(paths.CheckpointsDir(sessionID), extraDiskDir, keep, protectName)
+}
+
+func pruneCheckpointsIn(dir, extraDiskDir string, keep int, protectName string) error {
 	if keep < 0 {
 		return nil
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("read checkpoints dir for prune: %w", err)
-	}
 	names := make(map[string]struct{})
-	for _, e := range entries {
-		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		stem := strings.TrimSuffix(strings.TrimSuffix(e.Name(), ".json"), ".disk")
-		if api.ValidCheckpointName(stem) {
-			names[stem] = struct{}{}
-		}
+	if err := collectCheckpointStems(dir, names, true); err != nil {
+		return err
+	}
+	if extraDiskDir != "" {
+		_ = collectCheckpointStems(extraDiskDir, names, false)
+	}
+	if len(names) == 0 {
+		return nil
 	}
 	sorted := make([]string, 0, len(names))
 	for n := range names {
 		sorted = append(sorted, n)
 	}
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] > sorted[j] })
+
+	var extraRoot *os.Root
+	if extraDiskDir != "" {
+		if r, rerr := os.OpenRoot(extraDiskDir); rerr == nil {
+			extraRoot = r
+			defer extraRoot.Close()
+		}
+	}
 
 	kept := 0
 	for _, n := range sorted {
@@ -205,6 +253,29 @@ func PruneCheckpoints(dir string, keep int, protectName string) error {
 		}
 		_ = os.Remove(filepath.Join(dir, n+".disk"))
 		_ = os.Remove(filepath.Join(dir, n+".json"))
+		if extraRoot != nil {
+			_ = extraRoot.Remove(n + ".disk")
+		}
+	}
+	return nil
+}
+
+func collectCheckpointStems(dir string, names map[string]struct{}, required bool) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || !required {
+			return nil
+		}
+		return fmt.Errorf("read checkpoints dir for prune: %w", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		stem := strings.TrimSuffix(strings.TrimSuffix(e.Name(), ".json"), ".disk")
+		if api.ValidCheckpointName(stem) {
+			names[stem] = struct{}{}
+		}
 	}
 	return nil
 }
@@ -218,7 +289,8 @@ func NextCheckpointName(sessionID string, now time.Time) (string, time.Time) {
 		cand := t.Format(api.CheckpointTimeFormat)
 		_, jErr := os.Stat(filepath.Join(dir, cand+".json"))
 		_, dErr := os.Stat(filepath.Join(dir, cand+".disk"))
-		if errors.Is(jErr, os.ErrNotExist) && errors.Is(dErr, os.ErrNotExist) {
+		_, sErr := os.Stat(SlotCheckpointDiskPath(sessionID, cand))
+		if errors.Is(jErr, os.ErrNotExist) && errors.Is(dErr, os.ErrNotExist) && errors.Is(sErr, os.ErrNotExist) {
 			return cand, t
 		}
 		t = t.Add(time.Millisecond)

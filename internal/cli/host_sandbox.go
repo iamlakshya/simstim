@@ -26,7 +26,11 @@ func printSandboxesBlock(rows, hints io.Writer, hostName string, p api.CapProbe,
 	printDiskLine(rows, p)
 	printCheckpointsLine(rows, p)
 	now, afterRoot := api.LevelsFor(p, api.RuntimeStatus{})
-	levelLine := "  Level now: " + now
+	nowLabel := now
+	if now == api.LevelMicroVM && p.SeparateAccounts {
+		nowLabel = api.LevelMicroVM + " (own account)"
+	}
+	levelLine := "  Level now: " + nowLabel
 	if floor != "" {
 		levelLine += " (floor: " + floor + ")"
 	}

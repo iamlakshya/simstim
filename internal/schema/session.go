@@ -24,6 +24,8 @@ type Wall struct {
 	CheckpointsPaused string `json:"checkpoints_paused,omitempty" jsonschema:"Reason checkpoints are paused, such as low disk."`
 	CheckpointsOff    string `json:"checkpoints_off,omitempty" jsonschema:"Reason checkpoints are off on this sandbox."`
 	MemoryKept        bool   `json:"memory_kept,omitempty" jsonschema:"Whether a stopped microvm has a saved memory snapshot on disk."`
+	OwnAccount        bool   `json:"own_account,omitempty" jsonschema:"Whether the sandbox VMM runs under a dedicated slot account."`
+	Slot              string `json:"slot,omitempty" jsonschema:"Dedicated slot account name when separate accounts are active."`
 }
 
 // TokenUsage holds model token counts for one model or across a session.

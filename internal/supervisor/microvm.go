@@ -196,6 +196,11 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 	ctx, cancel := context.WithTimeout(context.Background(), chv.DefaultBootTimeout)
 	defer cancel()
 
+	if m.Wall != nil && m.Wall.OwnAccount {
+		sb, err := newMicroVMSlotSandboxFromManifest(ctx, id, exe, driver, label, m, rootfs, agentsPath, cpus, mem, diskMax)
+		return sb, host.MemorySnapshotExpect{}, err
+	}
+
 	imgHash := ""
 	if rootfs != nil {
 		imgHash = rootfs.RootHash

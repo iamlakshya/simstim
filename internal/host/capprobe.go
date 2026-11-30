@@ -80,6 +80,7 @@ func CapabilityProbe(releaseURL string) api.CapProbe {
 	p.Reflink = probeReflink(paths.ArtefactsIncomingDir())
 
 	p.RootSteps = readAppliedRootSteps(p.User)
+	p.SeparateAccounts = SeparateAccountsActive()
 	p.Runtimes = listInstalledRuntimes(filepath.Join(paths.ArtefactsDir(), "runtime"))
 	p.Started = readStartedCount(filepath.Join(paths.StateDir(), "sandboxes-started"))
 	if releaseURL != "" {

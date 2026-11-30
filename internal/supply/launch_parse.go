@@ -157,11 +157,13 @@ func compareParsedSemver(a, b Semver) int {
 		aNum, bNum := isASCIIAllDigits(pa), isASCIIAllDigits(pb)
 		switch {
 		case aNum && bNum:
-			na, _ := strconv.Atoi(pa)
-			nb, _ := strconv.Atoi(pb)
-			if na != nb {
-				return cmpInt(na, nb)
+			if len(pa) != len(pb) {
+				return cmpInt(len(pa), len(pb))
 			}
+			if pa < pb {
+				return -1
+			}
+			return 1
 		case aNum:
 			return -1
 		case bNum:

@@ -75,6 +75,8 @@ type WallInfo struct {
 	CheckpointsPaused string `json:"checkpoints_paused,omitempty"`
 	CheckpointsOff    string `json:"checkpoints_off,omitempty"`
 	MemoryKept        bool   `json:"memory_kept,omitempty"`
+	OwnAccount        bool   `json:"own_account,omitempty"`
+	Slot              string `json:"slot,omitempty"`
 }
 
 // IsWalled reports whether w describes a session running inside a sandbox wall

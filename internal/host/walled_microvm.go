@@ -280,6 +280,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			Checkpoints:      &cpKeep,
 			CheckpointsOff:   cpOff,
 			ClassifierKey:    rpol.classifierKey,
+			OwnAccount:       SeparateAccountsActive(),
 		},
 		HostName:         a.HostName,
 		SandboxName:      name,

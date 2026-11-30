@@ -1,9 +1,11 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -61,6 +63,11 @@ func deleteSession(id string, expectedName *string, res *DeleteResult) error {
 		}
 	}
 	stopHolder(id, m)
+	if m != nil && m.Wall != nil && m.Wall.OwnAccount {
+		dctx, dcancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_ = LauncherDestroy(dctx, id)
+		dcancel()
+	}
 	if m != nil && m.SandboxOf == "" {
 		res.Sessions = append([]SessionInfo{infoFrom(m, false)}, deleteSandboxChildren(id)...)
 		var kept *proto.Error

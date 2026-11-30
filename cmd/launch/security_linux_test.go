@@ -1,0 +1,295 @@
+//go:build linux
+
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestRealEnsureDiskStagedPreservesVMDirMode02770(t *testing.T) {
+	if _, err := findTrustedSystemBinary("mkfs.ext4", []string{"/usr/sbin/mkfs.ext4", "/sbin/mkfs.ext4", "/usr/bin/mkfs.ext4"}); err != nil {
+		t.Skipf("system mkfs.ext4 unavailable: %v", err)
+	}
+
+	base := t.TempDir()
+	vmsDir := filepath.Join(base, "vms")
+	stagingDir := filepath.Join(base, "store", "incoming")
+	if err := os.MkdirAll(vmsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Poison PATH with a malicious mkfs.ext4 script to prove EnsureDisk never
+	// consults PATH (Finding 1).
+	evilBin := t.TempDir()
+	sentinel := filepath.Join(t.TempDir(), "pwned")
+	if err := os.WriteFile(filepath.Join(evilBin, "mkfs.ext4"), []byte("#!/bin/sh\n: > "+sentinel+"\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", evilBin+":"+os.Getenv("PATH"))
+
+	ops := osRuntimeOps{}
+	if err := prepareSessionVMDir(vmsDir, stagingDir, "abcd2345", 16<<20, 0, 0, ops); err != nil {
+		t.Fatalf("prepareSessionVMDir(real EnsureDisk): %v", err)
+	}
+	if _, err := os.Stat(sentinel); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("EnsureDisk executed attacker mkfs.ext4 from PATH! stat=%v", err)
+	}
+
+	// vms/<id>/ MUST retain mode 02770 (setgid + group rwx) after EnsureDisk.
+	dirFI, err := os.Lstat(filepath.Join(vmsDir, "abcd2345"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDirMode := os.ModeSetgid | 0o770
+	if got := dirFI.Mode() & (os.ModeSetgid | 0o777); got != wantDirMode {
+		t.Fatalf("vms/<id>/ mode after EnsureDisk = %v (%04o), want %v (%04o)", got, got, wantDirMode, wantDirMode)
+	}
+
+	// session.disk must exist as a valid ext4 image (magic 0xEF53 at offset 1080) with mode 0660.
+	diskPath := filepath.Join(vmsDir, "abcd2345", "session.disk")
+	diskFI, err := os.Lstat(diskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !diskFI.Mode().IsRegular() || diskFI.Mode().Perm() != 0o660 {
+		t.Fatalf("session.disk mode = %v, want regular 0660", diskFI.Mode())
+	}
+	f, err := os.Open(diskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var magic [2]byte
+	if _, err := f.ReadAt(magic[:], 1080); err != nil {
+		t.Fatalf("read ext4 superblock magic: %v", err)
+	}
+	if got := binary.LittleEndian.Uint16(magic[:]); got != 0xef53 {
+		t.Fatalf("ext4 superblock magic = %#04x, want 0xef53", got)
+	}
+
+	// Staging directory must have no leftover temp files.
+	entries, err := os.ReadDir(stagingDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("staging dir left %d entries behind", len(entries))
+	}
+}
+
+func TestTrustedSystemBinaryNeverUsesPATHAndRejectsUntrustedPaths(t *testing.T) {
+	evilDir := t.TempDir()
+	evilBwrap := filepath.Join(evilDir, "bwrap")
+	if err := os.WriteFile(evilBwrap, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", evilDir)
+
+	if _, err := findTrustedSystemBinary("bwrap", []string{evilBwrap}); err == nil {
+		t.Fatal("findTrustedSystemBinary accepted path outside standard system prefixes")
+	}
+	if got, err := findTrustedSystemBinary("bwrap", []string{"/usr/bin/bwrap", "/bin/bwrap"}); err == nil {
+		if strings.HasPrefix(got, evilDir) {
+			t.Fatalf("findTrustedSystemBinary returned attacker PATH binary %q", got)
+		}
+	}
+}
+
+func TestOpenSessionLogAndCopyRefuseFIFOsAndSymlinksWithoutBlocking(t *testing.T) {
+	base := t.TempDir()
+	vmsDir := filepath.Join(base, "vms")
+	sessDir := filepath.Join(vmsDir, "abcd2345")
+	cpDir := filepath.Join(sessDir, "checkpoints")
+	if err := os.MkdirAll(cpDir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. FIFO at vmm.log must be refused immediately without blocking.
+	logFIFO := filepath.Join(sessDir, "vmm.log")
+	if err := syscall.Mkfifo(logFIFO, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		f, err := openSessionLogInRoot(vmsDir, "abcd2345", 0, 0, osRuntimeOps{})
+		if f != nil {
+			_ = f.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("openSessionLogInRoot succeeded on FIFO, want error")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("openSessionLogInRoot blocked on FIFO")
+	}
+	_ = os.Remove(logFIFO)
+
+	// 2. Symlink at vmm.log must be refused.
+	outside := filepath.Join(base, "outside.log")
+	if err := os.WriteFile(outside, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, logFIFO); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := openSessionLogInRoot(vmsDir, "abcd2345", 0, 0, osRuntimeOps{}); err == nil {
+		_ = f.Close()
+		t.Fatal("openSessionLogInRoot followed symlink")
+	}
+	_ = os.Remove(logFIFO)
+
+	// 3. Regular vmm.log opens cleanly and sets mode 0660.
+	f, err := openSessionLogInRoot(vmsDir, "abcd2345", 0, 0, osRuntimeOps{})
+	if err != nil {
+		t.Fatalf("openSessionLogInRoot regular: %v", err)
+	}
+	fi, err := f.Stat()
+	_ = f.Close()
+	if err != nil || fi.Mode().Perm() != 0o660 {
+		t.Fatalf("regular vmm.log stat = (%v, %v), want 0660", fi, err)
+	}
+
+	// 4. FIFO at session.disk or checkpoints/<ts>.disk must be refused without blocking.
+	diskFIFO := filepath.Join(sessDir, "session.disk")
+	if err := syscall.Mkfifo(diskFIFO, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	vmsRoot, err := os.OpenRoot(vmsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vmsRoot.Close()
+
+	copyDone := make(chan error, 1)
+	go func() {
+		rf, closer, err := openRegularInSessionVM(vmsRoot, "abcd2345", "session.disk", false, "abcd2345")
+		if closer != nil {
+			closer()
+		} else if rf != nil {
+			_ = rf.Close()
+		}
+		copyDone <- err
+	}()
+	select {
+	case err := <-copyDone:
+		if err == nil {
+			t.Fatal("openRegularInSessionVM succeeded on FIFO session.disk")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("openRegularInSessionVM blocked on FIFO session.disk")
+	}
+
+	// 5. prepareSessionVMDir refuses FIFO inside vms/<id>/ without blocking.
+	if err := prepareSessionVMDir(vmsDir, filepath.Join(base, "staging"), "abcd2345", 16<<20, 0, 0, osRuntimeOps{}); err == nil {
+		t.Fatal("prepareSessionVMDir accepted FIFO inside vms/<id>/")
+	}
+}
+
+func TestCgroupCreationErrorAndFailedStartQuarantine(t *testing.T) {
+	env := newTestLaunchEnv(t)
+	t.Cleanup(env.ops.closeAllLeases)
+	vmm, kernel, tools, img, agents := seedFiveStoreAssets(t, env)
+
+	// 1. EnsureSubCgroup failure refuses start with launcher_refused instead of
+	// silently running without native cgroup accounting (Finding 4).
+	env.ops.ensureCgErr = errors.New("cgroup v2 unavailable")
+	code, resp := env.call(t, 1000, 1000, makeStartReq("abcd2345", "chv", vmm, kernel, tools, img, agents), nil)
+	if code != 1 || resp.OK || resp.Code != "launcher_refused" || !strings.Contains(resp.Error, "cgroup") {
+		t.Fatalf("start without cgroup = code %d resp %+v, want launcher_refused", code, resp)
+	}
+	env.ops.ensureCgErr = nil
+
+	// 2. When StartJailedVMM fails AND post-failure KillSlotProcesses fails,
+	// slot 00 MUST be quarantined preserving its Cgroup/CgroupIno instead of
+	// being marked Vacated=true.
+	env.ops.onStartVMM = func(p vmmLaunchParams) error {
+		env.ops.mu.Lock()
+		env.ops.killFail[p.Slot.Name] = "a process of " + p.Slot.Name + " still runs"
+		env.ops.mu.Unlock()
+		return errors.New("bwrap failed after spawn")
+	}
+	code, resp = env.call(t, 1000, 1000, makeStartReq("abcd2345", "chv", vmm, kernel, tools, img, agents), nil)
+	if code != 1 || resp.OK || resp.Code != "launcher_refused" {
+		t.Fatalf("failed StartJailedVMM = code %d resp %+v, want launcher_refused", code, resp)
+	}
+	slotsRoot, err := os.OpenRoot(filepath.Join(env.baseDir, "slots"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slotsRoot.Close()
+	rec0, ok, err := readSlotRecord(slotsRoot, 0)
+	if err != nil || !ok {
+		t.Fatalf("readSlotRecord(0) = (%+v, %v, %v)", rec0, ok, err)
+	}
+	if !rec0.Quarantined || rec0.Vacated || rec0.Cgroup == "" || rec0.CgroupIno == 0 {
+		t.Fatalf("failed start with surviving kill error did not quarantine slot 00 preserving cgroup: %+v", rec0)
+	}
+
+	// Next start skips quarantined slot 00 and uses slot 01.
+	env.ops.onStartVMM = nil
+	delete(env.ops.killFail, "test-s00")
+	code, resp = env.call(t, 1000, 1000, makeStartReq("efgh2345", "chv", vmm, kernel, tools, img, agents), nil)
+	if code != 0 || !resp.OK || resp.Slot != "test-s01" {
+		t.Fatalf("start after quarantine = code %d resp %+v, want test-s01", code, resp)
+	}
+}
+
+func TestPrepareOpOwnershipAndSeededDiskPreservation(t *testing.T) {
+	env := newTestLaunchEnv(t)
+	t.Cleanup(env.ops.closeAllLeases)
+	vmm, kernel, tools, img, agents := seedFiveStoreAssets(t, env)
+
+	// User 1000 prepares session abcd2345 before first start.
+	code, resp := env.call(t, 1000, 1000, sessionRequest{Op: opPrepare, Session: "abcd2345"}, nil)
+	if code != 0 || !resp.OK || resp.VMsDir == "" {
+		t.Fatalf("prepare abcd2345 = code %d resp %+v", code, resp)
+	}
+	fi, err := os.Lstat(resp.VMsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode() & (os.ModeSetgid | 0o777); got != (os.ModeSetgid | 0o770) {
+		t.Fatalf("prepared vms/<id>/ mode = %04o, want 2770", got)
+	}
+
+	// Another user (2000) cannot prepare user 1000's session.
+	if c, r := env.call(t, 2000, 2000, sessionRequest{Op: opPrepare, Session: "abcd2345"}, nil); c != 1 || r.OK || r.Code != "launcher_refused" {
+		t.Fatalf("user 2000 prepare = code %d resp %+v, want launcher_refused", c, r)
+	}
+
+	// Login user writes seeded disk into vms/<id>/session.disk, then starts.
+	seeded := []byte("SEEDED-EXT4-REPO-PAYLOAD-1234567890")
+	diskPath := filepath.Join(resp.VMsDir, "session.disk")
+	if err := os.WriteFile(diskPath, seeded, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	code, sresp := env.call(t, 1000, 1000, makeStartReq("abcd2345", "chv", vmm, kernel, tools, img, agents), nil)
+	if code != 0 || !sresp.OK {
+		t.Fatalf("start seeded session = code %d resp %+v", code, sresp)
+	}
+	got, err := os.ReadFile(diskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(seeded) {
+		t.Fatalf("start overwrote seeded session.disk: got %q, want %q", string(got), string(seeded))
+	}
+
+	// Running session refuses prepare.
+	if c, r := env.call(t, 1000, 1000, sessionRequest{Op: opPrepare, Session: "abcd2345"}, nil); c != 1 || r.OK || r.Code != "launcher_refused" {
+		t.Fatalf("prepare while running = code %d resp %+v, want launcher_refused", c, r)
+	}
+}

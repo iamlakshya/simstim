@@ -7,23 +7,35 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/client/helpers"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
-// Config parameterises the launcher's runtime identity and target install path
-// so unit tests can exercise every path without root privileges.
+// Config parameterises the launcher's runtime identity, state root and host OS
+// operations so unit tests can exercise every path without root privileges.
 type Config struct {
 	CurrentVersion string
 	Arch           string
 	TargetPath     string
 	Signers        string
 	Namespace      string
+
+	BaseDir    string
+	SlotCount  int
+	SlotPrefix string
+	CallerUID  int
+	CallerGID  int
+	PruneGrace time.Duration
+	Now        func() time.Time
+	Ops        runtimeOps
 }
 
 func defaultConfig() Config {
@@ -33,18 +45,83 @@ func defaultConfig() Config {
 		TargetPath:     supply.LaunchInstallPath(),
 		Signers:        helpers.ReleaseSigners,
 		Namespace:      supply.LaunchNamespace(),
+		BaseDir:        supply.SlotStateBaseDir(),
+		SlotCount:      supply.SlotCount,
+		SlotPrefix:     supply.SlotAccountPrefix(),
+		PruneGrace:     time.Hour,
+		Now:            time.Now,
+		Ops:            defaultRuntimeOps(),
 	}
 }
 
+func (c Config) baseDir() string {
+	if c.BaseDir != "" {
+		return c.BaseDir
+	}
+	return supply.SlotStateBaseDir()
+}
+
+func (c Config) storeDir() string    { return filepath.Join(c.baseDir(), "store") }
+func (c Config) slotsDir() string    { return filepath.Join(c.baseDir(), "slots") }
+func (c Config) sessionsDir() string { return filepath.Join(c.baseDir(), "sessions") }
+func (c Config) vmsDir() string      { return filepath.Join(c.baseDir(), "vms") }
+
+func (c Config) slotCount() int {
+	if c.SlotCount > 0 {
+		return c.SlotCount
+	}
+	return supply.SlotCount
+}
+
+func (c Config) slotName(idx int) string {
+	prefix := c.SlotPrefix
+	if prefix == "" {
+		prefix = supply.SlotAccountPrefix()
+	}
+	return fmt.Sprintf("%s%02d", prefix, idx)
+}
+
+func (c Config) pruneGrace() time.Duration {
+	if c.PruneGrace > 0 {
+		return c.PruneGrace
+	}
+	return time.Hour
+}
+
+func (c Config) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (c Config) runtimeOps() runtimeOps {
+	if c.Ops != nil {
+		return c.Ops
+	}
+	return defaultRuntimeOps()
+}
+
 type response struct {
-	OK      bool   `json:"ok"`
-	Error   string `json:"error,omitempty"`
-	Version string `json:"version,omitempty"`
-	SHA256  string `json:"sha256,omitempty"`
+	OK      bool       `json:"ok"`
+	Code    string     `json:"code,omitempty"`
+	Error   string     `json:"error,omitempty"`
+	Version string     `json:"version,omitempty"`
+	SHA256  string     `json:"sha256,omitempty"`
+	Slot    string     `json:"slot,omitempty"`
+	PID     int        `json:"pid,omitempty"`
+	VMsDir  string     `json:"vms_dir,omitempty"`
+	Cgroup  string     `json:"cgroup,omitempty"`
+	Slots   []SlotInfo `json:"slots,omitempty"`
+	Removed int        `json:"removed,omitempty"`
 }
 
 func errResp(msg string) response {
 	return response{OK: false, Error: msg}
+}
+
+func errCodeResp(code, msg string) response {
+	return response{OK: false, Code: code, Error: msg}
 }
 
 func writeResponse(w io.Writer, resp response) {
@@ -88,8 +165,22 @@ func handleInput(cfg Config, in io.Reader) response {
 	switch req.Op {
 	case opUpdate:
 		return handleUpdate(cfg, br, req.Update)
-	case opStore, opStart, opKill, opCopy, opDestroy, opPrune, opSlots:
-		return errResp("op " + req.Op + " requires slot accounts (not enabled yet)")
+	case opStore:
+		return handleStore(cfg, br, req.Store)
+	case opPrepare:
+		return handlePrepare(cfg, req.Prepare)
+	case opStart:
+		return handleStart(cfg, req.Start)
+	case opKill:
+		return handleKill(cfg, req.Kill)
+	case opCopy:
+		return handleCopy(cfg, req.Copy)
+	case opDestroy:
+		return handleDestroy(cfg, req.Destroy)
+	case opPrune:
+		return handlePrune(cfg, req.Prune)
+	case opSlots:
+		return handleSlots(cfg)
 	default:
 		return errResp("unknown op")
 	}

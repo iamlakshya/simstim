@@ -130,7 +130,7 @@ func installVerifiedBinary(targetPath string, r io.Reader, wantSize int64, wantS
 		return fmt.Errorf("replace launcher binary: %w", err)
 	}
 	installed = true
-	if df, derr := os.Open(dir); derr == nil {
+	if df, derr := root.Open("."); derr == nil {
 		_ = df.Sync()
 		_ = df.Close()
 	}

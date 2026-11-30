@@ -35,6 +35,7 @@ const (
 const (
 	opUpdate  = "update"
 	opStore   = "store"
+	opPrepare = "prepare"
 	opStart   = "start"
 	opKill    = "kill"
 	opCopy    = "copy"
@@ -47,6 +48,7 @@ type parsedRequest struct {
 	Op      string
 	Update  updateRequest
 	Store   storeRequest
+	Prepare sessionRequest
 	Start   startRequest
 	Kill    sessionRequest
 	Copy    copyRequest
@@ -198,7 +200,7 @@ func parseRequest(raw []byte) (parsedRequest, error) {
 		return parseStoreRequest(raw)
 	case opStart:
 		return parseStartRequest(raw)
-	case opKill, opDestroy:
+	case opPrepare, opKill, opDestroy:
 		return parseSessionRequest(op, raw)
 	case opCopy:
 		return parseCopyRequest(raw)
@@ -299,10 +301,14 @@ func parseSessionRequest(op string, raw []byte) (parsedRequest, error) {
 	if !api.ValidSessionID(r.Session) {
 		return parsedRequest{}, errors.New("invalid session id")
 	}
-	if op == opKill {
+	switch op {
+	case opPrepare:
+		return parsedRequest{Op: opPrepare, Prepare: r}, nil
+	case opKill:
 		return parsedRequest{Op: opKill, Kill: r}, nil
+	default:
+		return parsedRequest{Op: opDestroy, Destroy: r}, nil
 	}
-	return parsedRequest{Op: opDestroy, Destroy: r}, nil
 }
 
 func parseCopyRequest(raw []byte) (parsedRequest, error) {

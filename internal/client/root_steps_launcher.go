@@ -29,14 +29,13 @@ type RootStepOptions struct {
 }
 
 // allowedRootStepID reports whether id is an explicitly permitted root step ID
-// (isolation spec 14.4.2, 14.4.3 and 14.4.6). Unknown IDs, including steps from
-// unimplemented later phases such as `slots`, are refused.
+// (isolation spec 14.4.2, 14.4.3 and 14.4.6). Unknown IDs are refused.
 func allowedRootStepID(id string) bool {
 	switch id {
 	case "kvm-acl", "kvm-group", "linger", "delegate-io", "subuid",
 		"userns-apparmor", "io-uring-off", "vsock-modules",
 		"nitro-acl", "nitro-udev", "nitro-slots",
-		"launcher":
+		"launcher", "slots":
 		return true
 	default:
 		return false
@@ -189,6 +188,21 @@ func PlanRootStepsWithOptions(p api.CapProbe, rt api.RuntimeStatus, opts RootSte
 			Why:     "sessions survive logout.",
 			Undo:    "loginctl disable-linger " + plan.User,
 		})
+	}
+	// Order `slots` before `launcher` so accounts and the root-owned store exist
+	// before sudoers grants access, and undo reverses them to remove the sudoers
+	// drop-in first (isolation spec 14.4.6).
+	if opts.SeparateAccounts && !applied["slots"] {
+		st, err := SlotsRootStep(plan.User)
+		if err != nil {
+			return plan, &UserError{
+				Msg:  err.Error(),
+				Hint: "Use a non-root Linux account with --separate-accounts.",
+				Code: "bad_user",
+				Kind: KindUsage,
+			}
+		}
+		steps = append(steps, st)
 	}
 	if opts.SeparateAccounts && !applied["launcher"] {
 		st, err := LauncherRootStep(plan.User, opts.LauncherSource, opts.LauncherSHA256)

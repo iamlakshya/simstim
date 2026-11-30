@@ -222,6 +222,8 @@ type WallRecord struct {
 	Checkpoints        *int     `json:"checkpoints,omitempty"`
 	CheckpointsPaused  string   `json:"checkpoints_paused,omitempty"`
 	CheckpointsOff     string   `json:"checkpoints_off,omitempty"`
+	OwnAccount         bool     `json:"own_account,omitempty"`
+	Slot               string   `json:"slot,omitempty"`
 	ClassifierKey      string   `json:"classifier_key,omitempty"`
 	SetupRootGuest     string   `json:"setup_root_guest,omitempty"`
 	SetupScriptSHA256  string   `json:"setup_script_sha256,omitempty"`

@@ -661,7 +661,8 @@ func TestHostPrepareCommandSeparateAccountsPrint(t *testing.T) {
 		}
 		script := string(raw)
 		for _, want := range []string{
-			"1/1 launcher",
+			"1/2 slots",
+			"2/2 launcher",
 			"install -m 0600 -o root -g root '" + stagedPath + "'",
 			"sha256sum -c",
 			launchSHA,
@@ -681,8 +682,9 @@ func TestHostPrepareCommandSeparateAccountsPrint(t *testing.T) {
 		sudoIdx := strings.Index(undoRest, "/etc/sudoers.d/"+brand.Name+"-me")
 		keepIdx := strings.Index(undoRest, "_keep_launcher")
 		binIdx := strings.Index(undoRest, "/usr/local/libexec/"+brand.Name+"/launch")
-		if sudoIdx < 0 || keepIdx < 0 || binIdx < 0 || sudoIdx >= keepIdx || keepIdx >= binIdx {
-			t.Errorf("undo in printed script must remove sudoers line, check other users, then remove launcher binary:\n%s", undoRest)
+		undoSlotsIdx := strings.Index(undoRest, "# undo slots")
+		if sudoIdx < 0 || keepIdx < 0 || binIdx < 0 || undoSlotsIdx < 0 || sudoIdx >= keepIdx || keepIdx >= binIdx || binIdx >= undoSlotsIdx {
+			t.Errorf("undo in printed script must remove sudoers line, check other users, remove launcher binary, then undo slots:\n%s", undoRest)
 		}
 		saved, err := client.FindHost("acctbox")
 		if err != nil || saved.WallFloor != api.LevelMicroVM || saved.Prepared == nil {
@@ -1015,4 +1017,39 @@ func TestHostPrepareRootStepEdgeCases(t *testing.T) {
 			t.Errorf("multi-line undo not indented properly:\n%s", got)
 		}
 	})
+}
+
+func TestSeparateAccountsOwnAccountLabels(t *testing.T) {
+	p := api.CapProbe{
+		OS: "linux", Arch: "amd64", Kernel: "6.12.0",
+		User: "me", UserManager: true, Linger: true,
+		KVM:              api.KVM{Present: true, Usable: true},
+		SeparateAccounts: true,
+		Walls: []api.WallProbe{
+			{Driver: "chv", Level: api.LevelMicroVM, Version: "55.0", OK: true},
+		},
+	}
+	var withOwn, hints bytes.Buffer
+	printSandboxesBlock(&withOwn, &hints, "slotbox", p, "")
+	if !strings.Contains(withOwn.String(), "Level now: microvm (own account).") {
+		t.Errorf("printSandboxesBlock(SeparateAccounts=true) missing own account label:\n%s", withOwn.String())
+	}
+
+	p.SeparateAccounts = false
+	var withoutOwn bytes.Buffer
+	printSandboxesBlock(&withoutOwn, &hints, "plainbox", p, "")
+	if strings.Contains(withoutOwn.String(), "own account") || !strings.Contains(withoutOwn.String(), "Level now: microvm.") {
+		t.Errorf("printSandboxesBlock(SeparateAccounts=false) unexpected output:\n%s", withoutOwn.String())
+	}
+
+	if got := showSandbox(&api.WallInfo{Level: api.LevelMicroVM, OwnAccount: true}); got != "microvm (own account)" {
+		t.Errorf("showSandbox(own account) = %q, want %q", got, "microvm (own account)")
+	}
+	if got := showSandbox(&api.WallInfo{Level: api.LevelMicroVM, OwnAccount: false}); got != "microvm" {
+		t.Errorf("showSandbox(default) = %q, want %q", got, "microvm")
+	}
+	mapped := engine.MapWall(&api.WallInfo{Level: api.LevelMicroVM, Driver: "chv", OwnAccount: true, Slot: brand.Name + "-s03"})
+	if mapped == nil || !mapped.OwnAccount || mapped.Slot != brand.Name+"-s03" {
+		t.Errorf("engine.MapWall = %+v, want OwnAccount=true Slot=%s-s03", mapped, brand.Name)
+	}
 }

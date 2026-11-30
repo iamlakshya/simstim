@@ -176,6 +176,8 @@ func fillWallRecord(info *SessionInfo, m *Manifest) {
 		CheckpointsPaused: m.Wall.CheckpointsPaused,
 		CheckpointsOff:    m.Wall.CheckpointsOff,
 		MemoryKept:        m.Wall.MemoryKept && !info.Alive && info.State == StateStopped,
+		OwnAccount:        m.Wall.OwnAccount,
+		Slot:              m.Wall.Slot,
 	}
 	if len(m.Wall.BoundSecrets) > 0 {
 		info.BoundSecrets = make([]string, 0, len(m.Wall.BoundSecrets))
