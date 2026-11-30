@@ -9,6 +9,7 @@ import (
 )
 
 func probeKVM(int, *user.User) api.KVM        { return api.KVM{} }
+func probeNitro(int) *api.Nitro               { return nil }
 func probeDiskFS(string) string               { return "" }
 func probeReflink(string) bool                { return false }
 func readRootOwnedFile(string) ([]byte, bool) { return nil, false }

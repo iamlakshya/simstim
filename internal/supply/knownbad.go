@@ -141,7 +141,7 @@ func NormalizeItemName(kind, name string) string {
 			return "cloud-hypervisor"
 		case "ch-remote":
 			return "cloud-hypervisor"
-		case "firecracker":
+		case "firecracker", "nitro":
 			return "firecracker"
 		}
 	case KindGVisor:

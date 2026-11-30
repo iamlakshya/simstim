@@ -76,4 +76,23 @@ if out="$(bash "$check" --strict "$tmp/good-amd64.config" amd64 2>&1)"; then
 fi
 printf '%s\n' "$out" | grep -q 'CONFIG_IO_URING is y'
 
+# 5. Nitro mode validates EFI stub, ACPI and PCIe on both amd64 and arm64
+#    (including the committed guest/kernel/nitro.fragment).
+bash "$check" --nitro "$script_dir/nitro.fragment" amd64
+bash "$check" --nitro "$script_dir/nitro.fragment" arm64
+
+grep -v '^CONFIG_EFI_STUB=' "$script_dir/nitro.fragment" >"$tmp/no-efi.config"
+if out="$(bash "$check" --nitro "$tmp/no-efi.config" arm64 2>&1)"; then
+  echo "FAIL: --nitro allowed missing CONFIG_EFI_STUB" >&2
+  exit 1
+fi
+printf '%s\n' "$out" | grep -q 'CONFIG_EFI_STUB is n'
+
+grep -v '^CONFIG_PCI=' "$script_dir/nitro.fragment" >"$tmp/no-pci.config"
+if out="$(bash "$check" --nitro "$tmp/no-pci.config" amd64 2>&1)"; then
+  echo "FAIL: --nitro allowed missing CONFIG_PCI" >&2
+  exit 1
+fi
+printf '%s\n' "$out" | grep -q 'CONFIG_PCI is n'
+
 echo "test-check-config: ok"

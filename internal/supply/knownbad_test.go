@@ -59,6 +59,13 @@ func TestCompareVersionsAndMatchRule(t *testing.T) {
 	if MatchAdvisory(KindVMM, "firecracker", "51.1", adv) {
 		t.Fatal("different VMM name must not match")
 	}
+	fcAdv := Advisory{ID: "CVE-2026-122192", Kind: KindVMM, Name: "firecracker", Before: "1.17.0", Severity: "high"}
+	if !MatchAdvisory(KindVMM, "nitro", "1.16.1", fcAdv) {
+		t.Fatal("driver alias nitro 1.16.1 should match firecracker advisory")
+	}
+	if MatchAdvisory(KindVMM, "nitro", "1.18.0", fcAdv) {
+		t.Fatal("nitro 1.18.0 is fixed and must not match firecracker advisory")
+	}
 	if MatchAdvisory(KindKernel, "cloud-hypervisor", "51.1", adv) {
 		t.Fatal("different kind must not match")
 	}

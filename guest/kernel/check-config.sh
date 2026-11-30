@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
-# Check a guest kernel .config against spec 20.1 required and forbidden symbols.
-# Usage: guest/kernel/check-config.sh [--strict] <config-file> <amd64|arm64>
+# Check a guest kernel .config against spec 20.1 (and P6.4 --nitro) required and forbidden symbols.
+# Usage: guest/kernel/check-config.sh [--strict] [--nitro] <config-file> <amd64|arm64>
 set -euo pipefail
 
 strict=0
-if [ "${1:-}" = "--strict" ]; then
-  strict=1
-  shift
-fi
+nitro=0
+while [ "$#" -gt 0 ]; do
+  case "${1:-}" in
+    --strict) strict=1; shift ;;
+    --nitro)  nitro=1; shift ;;
+    *) break ;;
+  esac
+done
 
 if [ "$#" -ne 2 ]; then
-  echo "check-config: usage: guest/kernel/check-config.sh [--strict] <config> <amd64|arm64>" >&2
+  echo "check-config: usage: guest/kernel/check-config.sh [--strict] [--nitro] <config> <amd64|arm64>" >&2
   echo "Try: pass a kernel .config path and an architecture (amd64 or arm64)." >&2
   exit 2
 fi
@@ -37,8 +41,6 @@ required=(
   CONFIG_VIRTIO_PCI
   CONFIG_VIRTIO_BLK
   CONFIG_VIRTIO_CONSOLE
-  CONFIG_VIRTIO_BALLOON
-  CONFIG_PAGE_REPORTING
   CONFIG_VSOCKETS
   CONFIG_VIRTIO_VSOCKETS
   CONFIG_BLK_DEV_DM
@@ -61,8 +63,13 @@ required=(
   CONFIG_DEBUG_INFO_NONE
 )
 
-if [ "$arch" = "amd64" ]; then
-  required+=(CONFIG_PVH CONFIG_ACPI CONFIG_ACPI_BUTTON)
+if [ "$nitro" -eq 1 ]; then
+  required+=(CONFIG_EFI CONFIG_EFI_STUB CONFIG_ACPI CONFIG_PCI)
+else
+  required+=(CONFIG_VIRTIO_BALLOON CONFIG_PAGE_REPORTING)
+  if [ "$arch" = "amd64" ]; then
+    required+=(CONFIG_PVH CONFIG_ACPI CONFIG_ACPI_BUTTON)
+  fi
 fi
 
 if [ "$strict" -eq 1 ]; then

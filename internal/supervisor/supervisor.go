@@ -28,6 +28,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
 	"github.com/iamlakshya/simstim/internal/wall/none"
 )
 
@@ -166,7 +167,7 @@ func Run(id string) error {
 	}
 	if m.Wall != nil {
 		switch m.Wall.Driver {
-		case chv.DriverName, firecracker.DriverName:
+		case chv.DriverName, firecracker.DriverName, nitro.DriverName:
 			return runMicroVM(id, exe, m)
 		case "process":
 			sb := NewProcessSandbox(id, exe, m)

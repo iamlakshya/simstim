@@ -15,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/gvisor"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
@@ -94,7 +95,7 @@ func buildBundleSandbox(m *host.Manifest, tmpDir string) (Sandbox, error) {
 		return newBundleProcessSandbox(m, exe)
 	case "gvisor":
 		return newBundleGVisorSandbox(m, exe, tmpDir)
-	case chv.DriverName, firecracker.DriverName:
+	case chv.DriverName, firecracker.DriverName, nitro.DriverName:
 		return NewMicroVMSandbox(m.ID, exe, m)
 	case "plain":
 		return NewPlainSandbox(m.ID, exe, filepath.Join(tmpDir, "guest")), nil

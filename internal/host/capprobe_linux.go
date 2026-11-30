@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 const (
@@ -79,6 +82,23 @@ func hasKVMUserACL(path string, uid uint32) bool {
 		return false
 	}
 	return parsePOSIXACLAccess(buf[:n], uid)
+}
+
+func probeNitro(uid int) *api.Nitro {
+	if _, err := os.Stat(wallpins.NitroDevicePath); err != nil {
+		return nil
+	}
+	usable := false
+	if fd, err := unix.Open(wallpins.NitroDevicePath, unix.O_RDWR|unix.O_CLOEXEC, 0); err == nil {
+		_ = unix.Close(fd)
+		usable = true
+	}
+	aclUser := false
+	if uid >= 0 {
+		aclUser = hasKVMUserACL(wallpins.NitroDevicePath, uint32(uid)) //nolint:gosec // G115: uid checked non-negative
+	}
+	sysfs := nitro.ReadSysfs(wallpins.NitroSysfsDir)
+	return buildNitroProbe(true, usable, aclUser, sysfs, runtime.NumCPU())
 }
 
 func userManagerInGroup(gid int) bool {

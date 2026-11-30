@@ -20,10 +20,11 @@ import (
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
 func isMicroVMDriver(driver string) bool {
-	return driver == chv.DriverName || driver == firecracker.DriverName
+	return driver == chv.DriverName || driver == firecracker.DriverName || driver == nitro.DriverName
 }
 
 func microVMInitArgs(w *host.WallRecord) []string {
@@ -85,6 +86,22 @@ func (f *firecrackerSandbox) Destroy() error { return f.inner.Destroy() }
 func (f *firecrackerSandbox) Stderr() string { return f.inner.Stderr() }
 func (f *firecrackerSandbox) Wait() Exit {
 	ex := f.inner.Wait()
+	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
+}
+
+// nitroSandbox adapts *nitro.Sandbox to the supervisor's Sandbox interface.
+type nitroSandbox struct {
+	inner *nitro.Sandbox
+}
+
+func (n *nitroSandbox) Start(ctx context.Context) (net.Conn, error) { return n.inner.Start(ctx) }
+func (n *nitroSandbox) Stop(ctx context.Context, grace time.Duration) error {
+	return n.inner.Stop(ctx, grace)
+}
+func (n *nitroSandbox) Kill() error    { return n.inner.Kill() }
+func (n *nitroSandbox) Destroy() error { return n.inner.Destroy() }
+func (n *nitroSandbox) Wait() Exit {
+	ex := n.inner.Wait()
 	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
 }
 
@@ -197,6 +214,33 @@ func NewMicroVMSandbox(id, exe string, m *host.Manifest) (Sandbox, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), chv.DefaultBootTimeout)
 	defer cancel()
+
+	if driver == nitro.DriverName {
+		bundle, err := firecracker.ResolveRuntimeBundleForHelper(ctx, label, exe)
+		if err != nil {
+			return nil, err
+		}
+		return &nitroSandbox{
+			inner: nitro.NewSandbox(nitro.SandboxOptions{
+				Config: firecracker.VMConfig{
+					VMMPath:         bundle.VMM,
+					ConfigPath:      filepath.Join(paths.SessionDir(id), "nitro-fc.json"),
+					APISocket:       paths.VMMSocket(id),
+					VsockSocket:     paths.VsockSocket(id),
+					KernelPath:      nitro.DefaultGuestEFIPath(),
+					CPUs:            cpus,
+					MemoryBytes:     mem,
+					Tools:           bundle.Tools,
+					Image:           rootfs,
+					AgentsDiskPath:  agentsPath,
+					SessionDiskPath: paths.SessionDisk(id),
+					InitArgs:        initArgs,
+					Transport:       firecracker.TransportPCI,
+				},
+				SessionDiskBytes: diskMax,
+			}),
+		}, nil
+	}
 
 	if driver == firecracker.DriverName {
 		bundle, err := firecracker.ResolveRuntimeBundleForHelper(ctx, label, exe)

@@ -3,6 +3,11 @@ package host
 import (
 	"encoding/binary"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
 func TestCapProbeParsers(t *testing.T) {
@@ -79,5 +84,52 @@ func TestParsePOSIXACLAccess(t *testing.T) {
 	}
 	if parsePOSIXACLAccess([]byte{2, 0, 0}, 1000) {
 		t.Error("truncated ACL matched")
+	}
+}
+
+func TestBuildNitroProbeAndDriverRegistration(t *testing.T) {
+	if got := buildNitroProbe(false, false, false, nitro.SysfsInfo{}, 8); got != nil {
+		t.Fatalf("absent nitro = %+v, want nil", got)
+	}
+	got := buildNitroProbe(true, true, true, nitro.SysfsInfo{
+		HasMemPool:       true,
+		MemPoolBytes:     4 << 30,
+		MemPoolFreeBytes: 3 << 30,
+		HasPCIeSlots:     true,
+		PCIeSlots:        16,
+		PCIeSlotsUsed:    6,
+		CPUPoolCount:     4,
+	}, 8)
+	if got == nil || !got.Present || !got.Usable || !got.ACLUser {
+		t.Fatalf("buildNitroProbe = %+v", got)
+	}
+	wantPools := map[string]int64{
+		"vcpus":               8,
+		"vcpu_budget":         40,
+		"pcie_slots":          16,
+		"pcie_slots_used":     6,
+		"mem_pool_bytes":      4 << 30,
+		"mem_pool_free_bytes": 3 << 30,
+		"cpu_pool_count":      4,
+	}
+	for k, want := range wantPools {
+		if got.Pools[k] != want {
+			t.Errorf("Pools[%q] = %d, want %d", k, got.Pools[k], want)
+		}
+	}
+
+	// Verify wall.Drivers() registers nitro ahead of chv and firecracker.
+	drivers := wall.Drivers()
+	pos := map[string]int{}
+	for i, d := range drivers {
+		pos[d.Name()] = i
+	}
+	for _, name := range []string{nitro.DriverName, chv.DriverName, firecracker.DriverName} {
+		if _, ok := pos[name]; !ok {
+			t.Fatalf("wall.Drivers() missing %q: %+v", name, pos)
+		}
+	}
+	if pos[nitro.DriverName] >= pos[chv.DriverName] || pos[chv.DriverName] >= pos[firecracker.DriverName] {
+		t.Fatalf("driver priority order = %+v, want nitro < chv < firecracker", pos)
 	}
 }

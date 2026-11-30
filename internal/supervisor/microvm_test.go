@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +22,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
@@ -114,6 +116,38 @@ func TestSupervisorFirecrackerUsesSyntheticDNSAndProxy(t *testing.T) {
 	req := s.buildStartReq(nil, nil)
 	if req.ProxyURL != process.GuestProxyURL {
 		t.Errorf("firecracker StartReq.ProxyURL = %q, want %q", req.ProxyURL, process.GuestProxyURL)
+	}
+}
+
+func TestSupervisorNitroUsesSyntheticDNSAndProxy(t *testing.T) {
+	var gotArgs egress.StartArgs
+	s := &Supervisor{
+		id: "nit1",
+		m: &host.Manifest{
+			ID:    "nit1",
+			Name:  "nitro-session",
+			Agent: host.AgentInfo{Kind: "claude"},
+			Wall: &host.WallRecord{
+				Level:  "microvm",
+				Driver: nitro.DriverName,
+			},
+		},
+		opt: Options{
+			EgressStarter: func(_ context.Context, _ string, args egress.StartArgs, _ egress.AuditSink) (*egress.Client, func(), error) {
+				gotArgs = args
+				return nil, func() {}, nil
+			},
+		},
+	}
+	if err := s.initEgress(); err != nil {
+		t.Fatalf("initEgress: %v", err)
+	}
+	if gotArgs.DNSMode != egress.DNSModeSynthetic {
+		t.Errorf("nitro egress DNSMode = %q, want %q", gotArgs.DNSMode, egress.DNSModeSynthetic)
+	}
+	req := s.buildStartReq(nil, nil)
+	if req.ProxyURL != process.GuestProxyURL {
+		t.Errorf("nitro StartReq.ProxyURL = %q, want %q", req.ProxyURL, process.GuestProxyURL)
 	}
 }
 
@@ -231,6 +265,18 @@ func TestNewMicroVMSandboxMatchesRunningHelperForCHVAndFirecracker(t *testing.T)
 	}
 	if _, err := NewMicroVMSandbox("vmfc01", helperB, makeManifest("vmfc01", firecracker.DriverName)); err != nil {
 		t.Fatalf("NewMicroVMSandbox(firecracker, B): %v", err)
+	}
+	nitroSB, err := NewMicroVMSandbox("vmnit1", helperA, makeManifest("vmnit1", nitro.DriverName))
+	if err != nil {
+		t.Fatalf("NewMicroVMSandbox(nitro, A): %v", err)
+	}
+	if _, err := nitroSB.Start(context.Background()); err == nil {
+		t.Fatal("nitroSB.Start unexpectedly succeeded without EC2 hardware")
+	} else {
+		var uerr *nitro.UnavailableError
+		if !errors.As(err, &uerr) || uerr.ErrorCode() != "wall_unavailable" || uerr.Hint == "" {
+			t.Fatalf("nitroSB.Start err = %v, want wall_unavailable with Hint", err)
+		}
 	}
 
 	// Missing helper fails with actionable error and records StateErrored on runMicroVM.

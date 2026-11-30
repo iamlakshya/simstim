@@ -24,8 +24,10 @@ import (
 	_ "github.com/iamlakshya/simstim/internal/wall/chv"         // register the Cloud Hypervisor microvm driver
 	_ "github.com/iamlakshya/simstim/internal/wall/firecracker" // register the Firecracker microvm driver
 	_ "github.com/iamlakshya/simstim/internal/wall/gvisor"      // register the upstream runsc gVisor wall driver
+	"github.com/iamlakshya/simstim/internal/wall/nitro"         // register the AWS Nitro Sandboxes microvm driver
 	_ "github.com/iamlakshya/simstim/internal/wall/none"        // register the unwalled none driver
 	_ "github.com/iamlakshya/simstim/internal/wall/process"     // register the bubblewrap process wall driver
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 // CapabilityProbe answers sandbox.probe (isolation spec 14.3).
@@ -58,6 +60,7 @@ func CapabilityProbe(releaseURL string) api.CapProbe {
 	}
 	p.CgroupV2, p.Delegated = probeCgroupDelegation()
 	p.KVM = probeKVM(p.UID, u)
+	p.Nitro = probeNitro(p.UID)
 	p.CPUVirt = readCPUInfoVirt(filepath.Join(procRoot, "cpuinfo"))
 	p.Virt = probeVirt(ctx)
 	p.IOURingDisabled = readProcInt(filepath.Join(procRoot, "sys/kernel/io_uring_disabled"), -1)
@@ -342,6 +345,42 @@ func listInstalledRuntimes(dir string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// buildNitroProbe constructs the wire api.Nitro summary from device presence,
+// read/write usability, POSIX ACL presence, sysfs pools and instance vCPUs
+// (isolation spec 14.3, 14.15).
+func buildNitroProbe(present, usable, aclUser bool, sysfs nitro.SysfsInfo, numCPU int) *api.Nitro {
+	if !present {
+		return nil
+	}
+	pools := make(map[string]int64, 6)
+	if numCPU > 0 {
+		pools["vcpus"] = int64(numCPU)
+		pools["vcpu_budget"] = int64(numCPU * wallpins.NitroVCPUMultiplier)
+	}
+	if sysfs.HasPCIeSlots {
+		pools["pcie_slots"] = sysfs.PCIeSlots
+		if sysfs.PCIeSlotsUsed > 0 {
+			pools["pcie_slots_used"] = sysfs.PCIeSlotsUsed
+		}
+	}
+	if sysfs.HasMemPool {
+		pools["mem_pool_bytes"] = sysfs.MemPoolBytes
+		pools["mem_pool_free_bytes"] = sysfs.MemPoolFreeBytes
+	}
+	if sysfs.CPUPoolCount > 0 {
+		pools["cpu_pool_count"] = sysfs.CPUPoolCount
+	}
+	if len(pools) == 0 {
+		pools = nil
+	}
+	return &api.Nitro{
+		Present: true,
+		Usable:  usable,
+		ACLUser: aclUser,
+		Pools:   pools,
+	}
 }
 
 func readStartedCount(path string) int {

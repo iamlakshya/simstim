@@ -1,0 +1,55 @@
+# Kernel config fragment for AWS Nitro Sandboxes guest kernels (x86_64 and arm64).
+# Merge onto Firecracker's 6.18 guest config with scripts/kconfig/merge_config.sh,
+# then validate with: guest/kernel/check-config.sh --nitro <config> <amd64|arm64>.
+#
+# Nitro Sandboxes boot via UEFI from an EFI-stub kernel image built into an EIF
+# in memory by Firecracker >= 1.18.0, use ACPI and PCIe (virtio-pci only, no MMIO),
+# donate guest memory whole (no balloon), and have no network interface.
+
+# UEFI stub, ACPI and PCIe transport (required on both amd64 and arm64)
+CONFIG_EFI=y
+CONFIG_EFI_STUB=y
+CONFIG_ACPI=y
+CONFIG_ACPI_BUTTON=y
+CONFIG_PCI=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_VIRTIO_CONSOLE=y
+CONFIG_HW_RANDOM_VIRTIO=y
+
+# Host-dialled link over vsock (no loopback transport, no virtio-net)
+CONFIG_VSOCKETS=y
+CONFIG_VIRTIO_VSOCKETS=y
+# CONFIG_VSOCKETS_LOOPBACK is not set
+# CONFIG_VIRTIO_NET is not set
+# CONFIG_VIRTIO_BALLOON is not set
+
+# Rootfs, verity, overlay and session disks
+CONFIG_BLK_DEV_DM=y
+CONFIG_DM_INIT=y
+CONFIG_DM_VERITY=y
+CONFIG_EROFS_FS=y
+CONFIG_EXT4_FS=y
+CONFIG_OVERLAY_FS=y
+CONFIG_TMPFS=y
+CONFIG_DEVTMPFS=y
+CONFIG_FUSE_FS=y
+
+# Guest-side nftables redirect and process confinement
+CONFIG_NF_TABLES=y
+CONFIG_NFT_REDIR=y
+CONFIG_CGROUPS=y
+CONFIG_MEMCG=y
+CONFIG_SECURITY_LANDLOCK=y
+CONFIG_LSM="landlock,lockdown"
+CONFIG_SECCOMP_FILTER=y
+CONFIG_USER_NS=y
+
+# Reproducibility and attack-surface cuts
+CONFIG_RANDSTRUCT_NONE=y
+CONFIG_DEBUG_INFO_NONE=y
+# CONFIG_MODULES is not set
+# CONFIG_KVM is not set
+# CONFIG_IKHEADERS is not set
+# CONFIG_LOCALVERSION_AUTO is not set
+# CONFIG_IO_URING is not set

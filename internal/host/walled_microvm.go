@@ -18,30 +18,47 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
 // probeMicroVMWall selects the best ready microvm driver for this host:
+// nitro wins over chv and firecracker when it passes (first-level EC2 guest),
 // chv wins over firecracker when both pass (for example on Linux 6.18), and
 // firecracker serves Linux 5.10 and 6.1 (isolation spec 5.1, 21.5).
 // Tests replace it.
 var probeMicroVMWall = func(ctx context.Context, hostName string) (driver, ver, reason, fix string, ok bool) {
+	nitroP := nitro.Driver{}.Probe(ctx)
+	if nitroP.OK {
+		return nitro.DriverName, nitroP.Version, "", "", true
+	}
 	chvP := chv.Driver{}.Probe(ctx)
 	if chvP.OK {
 		return chv.DriverName, chvP.Version, "", "", true
 	}
 	fcP := firecracker.Driver{}.Probe(ctx)
-	return chooseMicroVMFromProbes(chvP, fcP, hostName)
+	return chooseMicroVMDrivers(nitroP, chvP, fcP, hostName)
 }
 
 // chooseMicroVMFromProbes implements spec 21.5 driver selection and error
 // reporting given probes from Cloud Hypervisor and Firecracker.
 func chooseMicroVMFromProbes(chvP, fcP wall.Probe, hostName string) (driver, ver, reason, fix string, ok bool) {
+	return chooseMicroVMDrivers(wall.Probe{}, chvP, fcP, hostName)
+}
+
+// chooseMicroVMDrivers selects nitro > chv > firecracker (spec 5.1, 21.5).
+func chooseMicroVMDrivers(nitroP, chvP, fcP wall.Probe, hostName string) (driver, ver, reason, fix string, ok bool) {
+	if nitroP.OK {
+		return nitro.DriverName, nitroP.Version, "", "", true
+	}
 	if chvP.OK {
 		return chv.DriverName, chvP.Version, "", "", true
 	}
 	if fcP.OK {
 		return firecracker.DriverName, fcP.Version, "", "", true
+	}
+	if nitroP.Facts["nitro_present"] == "true" && chvP.Facts["kvm"] != "present" {
+		return "", "", nitroP.Reason, nitroP.Fix, false
 	}
 	rel := strings.TrimSpace(chvP.Facts["kernel"])
 	if rel == "" {
@@ -70,9 +87,9 @@ func chooseMicroVMFromProbes(chvP, fcP wall.Probe, hostName string) (driver, ver
 	return "", "", chvP.Reason, chvP.Fix, false
 }
 
-// isMicroVM reports whether m uses a KVM microvm driver (chv or firecracker).
+// isMicroVM reports whether m uses a microvm driver (nitro, chv or firecracker).
 func isMicroVM(m *Manifest) bool {
-	return m != nil && m.Wall != nil && (m.Wall.Driver == chv.DriverName || m.Wall.Driver == firecracker.DriverName)
+	return m != nil && m.Wall != nil && (m.Wall.Driver == nitro.DriverName || m.Wall.Driver == chv.DriverName || m.Wall.Driver == firecracker.DriverName)
 }
 
 // waitStartTimeout returns how long New or startAgain waits for the agent to
@@ -442,7 +459,7 @@ func resolveMicroVMMirrorPaths(a NewArgs) (guestHome, wsGuest, guestCwd string, 
 // resolveMicroVMRuntime finds the installed runtime for driver and returns
 // its label and stored files.
 func resolveMicroVMRuntime(driver string) (label string, files []string, err error) {
-	if driver == firecracker.DriverName {
+	if driver == firecracker.DriverName || driver == nitro.DriverName {
 		fb, ferr := firecracker.ResolveRuntimeBundle("")
 		if ferr != nil {
 			return "", nil, UserError("runtime_missing", ferr.Error(), brand.HostBinary+" wall install firecracker")

@@ -11,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
 const startingReservationWindow = 2 * time.Minute
@@ -46,6 +47,11 @@ func sandboxDeclaredMemory(m *Manifest) int64 {
 	if isMicroVM(m) {
 		if mem <= 0 {
 			mem = 1 << 30
+		}
+		if isNitro(m) {
+			if mib, err := nitro.NormalizeMemoryMiB(mem); err == nil {
+				mem = mib << 20
+			}
 		}
 		return chv.UnitMemoryMax(mem)
 	}
@@ -178,6 +184,10 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 			})
 			return e
 		}
+	}
+
+	if err := checkNitroAdmission(m, boot, now, needed); err != nil {
+		return err
 	}
 
 	m.Limits.Declared = needed

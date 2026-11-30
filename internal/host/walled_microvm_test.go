@@ -18,6 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
 func TestSessionIdleDecideAndParseIdleStop(t *testing.T) {
@@ -348,6 +349,42 @@ func TestChooseMicroVMDriverAndUnsupportedKernelError(t *testing.T) {
 	}
 	if got, want := unitMemoryLimit(mFC), chv.UnitMemoryMax(guestRAM); got != want {
 		t.Fatalf("firecracker unitMemoryLimit = %d, want %d", got, want)
+	}
+
+	// 5. On an EC2 host where nitro passes alongside chv/firecracker, nitro wins (spec 5.1).
+	nitroOK := wall.Probe{Driver: nitro.DriverName, Level: wall.MicroVM, OK: true, Version: firecracker.PinnedVMMVersion}
+	drv, ver, _, _, ok = chooseMicroVMDrivers(nitroOK, chvOK, fcOK, "ec2")
+	if !ok || drv != nitro.DriverName || ver != firecracker.PinnedVMMVersion {
+		t.Fatalf("nitro+chv+fc OK = (%q, %q, ok=%v), want nitro", drv, ver, ok)
+	}
+
+	// 6. On an EC2 Nitro host with no /dev/kvm, nitro's own failure reason/fix wins over chv's "no /dev/kvm".
+	nitroDenied := wall.Probe{
+		Driver: nitro.DriverName, Level: wall.MicroVM, OK: false,
+		Reason: "/dev/nitro_enclaves is not open to ec2-user",
+		Fix:    "sudo setfacl -m u:ec2-user:rw /dev/nitro_enclaves",
+		Facts:  map[string]string{"nitro_present": "true", "nitro_usable": "false"},
+	}
+	chvNoKVM := wall.Probe{
+		Driver: chv.DriverName, Level: wall.MicroVM, OK: false,
+		Reason: "no /dev/kvm",
+		Facts:  map[string]string{"kvm": "absent", "kernel": "6.18.51-120.162.amzn2023.aarch64"},
+	}
+	_, _, reason, fix, ok = chooseMicroVMDrivers(nitroDenied, chvNoKVM, fc66, "ec2")
+	if ok || reason != nitroDenied.Reason || fix != nitroDenied.Fix {
+		t.Fatalf("nitro denied without kvm = (ok=%v, reason=%q, fix=%q), want nitro reason/fix", ok, reason, fix)
+	}
+
+	// 7. Nitro sessions count as microvm and receive the microvm unit memory reserve.
+	mNitro := &Manifest{
+		Limits: Limits{MemoryMax: guestRAM},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: nitro.DriverName},
+	}
+	if !isMicroVM(mNitro) {
+		t.Fatal("isMicroVM(nitro) = false, want true")
+	}
+	if got, want := unitMemoryLimit(mNitro), chv.UnitMemoryMax(guestRAM); got != want {
+		t.Fatalf("nitro unitMemoryLimit = %d, want %d", got, want)
 	}
 }
 
