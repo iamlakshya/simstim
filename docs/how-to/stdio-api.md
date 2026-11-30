@@ -131,3 +131,5 @@ When an action needs confirmation—for example `hosts.remove` with `"destroy": 
 - **Reads do not wake stopped hosts.** `hosts.list`, `sessions.list`, `sessions.show`, `sessions.peek` and `events.watch` never start a stopped provider machine.
 - **Screen snapshots are untrusted.** `sessions.peek` renders plain-text screen lines and sets `"untrusted": true` because the session or agent wrote that text.
 - **Escaped stdout and bounded work.** Stdout writes only newline-delimited JSON-RPC 2.0 objects with terminal-unsafe Unicode characters escaped. Inbound lines are capped at 4 MiB, concurrent in-flight requests at 16, and concurrent `events.watch` subscriptions at 16.
+
+Go programs can use the v0 [`sdk` package](go-sdk.md) instead of writing JSON-RPC framing by hand.

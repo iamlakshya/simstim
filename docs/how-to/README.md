@@ -59,6 +59,7 @@ One task per page. New here? Start with [getting started](../tutorials/getting-s
 | [Use in scripts](scripting.md) | Ask nothing, read JSON and exit codes, and keep data apart from messages |
 | [Use the stdio JSON-RPC API](stdio-api.md) | Drive hosts, sessions and live events over stdin and stdout with `api --stdio` (experimental) |
 | [Laptop hooks and plugins](hooks-and-plugins.md) | Run laptop-side hooks on client events (`[[hooks]]`) and add `simstim-<name>` plugins on `PATH` |
+| [Use the Go SDK](go-sdk.md) | Call `api --stdio` from Go with typed options, schemas and event streams (v0 experimental) |
 
 ## Install and remove
 

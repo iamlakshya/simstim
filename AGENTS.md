@@ -14,7 +14,9 @@ A client and a host helper that run AI coding agents in sessions on hosts the us
 | `internal/brand` | The product name. **The only place that spells it.** |
 | `internal/engine` | Adapter-free core (`Deps`, `Observer`, `Error`, `NeedsAnswer`, prompt table, host add/remove, session start, multi-host events and config check) |
 | `internal/keymap`, `internal/screen` | Bubble Tea-free keymap table/validator and plain-text screen renderer shared across CLI, engine, launcher and `cmd/docgen` |
-| `internal/schema` | Explicit `--json` and exec-contract types, Draft 2020-12 JSON Schemas and compatibility checks |
+| `schema/`, `internal/schema` | Public `--json`, exec-contract and stdio API types plus Draft 2020-12 JSON Schemas (`schema/`), and internal aliases and release-baseline compatibility checks (`internal/schema`) |
+| `sdk/` | Public v0 Go SDK spawning `api --stdio` over stdin and stdout (imports only `schema/` and `internal/brand`) |
+| `internal/stdioapi` | Experimental newline-delimited JSON-RPC 2.0 adapter (`api --stdio`) over `internal/engine` |
 | `internal/client` | `Store` (explicit-root config/state), SSH, bootstrap, the attach pump, the clipboard |
 | `internal/host` | Holder, bridge, session operations, doctor |
 | `internal/alerts` | Alerts and event hooks on the host: events, destinations, noise control |
