@@ -154,8 +154,8 @@ func TestHostAddPrepareMicroVMAndNonKVM(t *testing.T) {
 			t.Fatalf("interactive walled host add: %v\n%s", err, out)
 		}
 		for _, want := range []string{
-			"✓ Claude Code      2.1.326, cached",
-			"✓ Codex            0.172.0, fetched on first use",
+			"✓ Claude Code        2.1.326, cached",
+			"✓ Codex              0.172.0, fetched on first use",
 			"hb is ready. Floor: gvisor",
 		} {
 			if !strings.Contains(out, want) {

@@ -348,8 +348,8 @@ func TestSetupOnWalledHostReportsPinnedReleases(t *testing.T) {
 		for _, want := range []string{
 			"Agents on hb",
 			"Walled sessions (floor: gvisor) run pinned releases automatically",
-			"✓ Claude Code      2.1.326, cached",
-			"✓ Codex            0.172.0, fetched on first use",
+			"✓ Claude Code        2.1.326, cached",
+			"✓ Codex              0.172.0, fetched on first use",
 			"Done. hb is ready. Floor: gvisor.",
 			brand.Name + " run --host hb claude",
 		} {

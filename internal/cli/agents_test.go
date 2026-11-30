@@ -256,9 +256,9 @@ func TestHostDoctorReportsPinnedAgentsOnWalledHost(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Agents:",
-		"✓ Claude Code      " + claude.Release.Version + ", cached",
-		"✓ Codex            " + codex.Release.Version + ", fetched on first use",
-		"✓ Goose            " + goose.Release.Version + ", fetched on first use",
+		"✓ Claude Code        " + claude.Release.Version + ", cached",
+		"✓ Codex              " + codex.Release.Version + ", fetched on first use",
+		"✓ Goose              " + goose.Release.Version + ", fetched on first use",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("walled host doctor lacks %q:\n%s", want, out)

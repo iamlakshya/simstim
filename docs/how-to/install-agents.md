@@ -82,13 +82,18 @@ simstim host doctor my-server
 
 ```text
 Agents:
-  ✓ Claude Code      2.1.326, cached
-  ✓ Codex            0.172.0, fetched on first use
-  ✓ opencode         1.19.6, fetched on first use
-  ✓ Gemini CLI       0.71.1, fetched on first use
-  ✓ Amp              0.0.1795881634-gdb9f00, fetched on first use
-  ✓ Goose            1.61.1, fetched on first use
+  ✓ Claude Code        2.1.326, cached
+  ✓ Codex              0.172.0, fetched on first use
+  ✓ opencode           1.19.6, fetched on first use
+  ✓ Gemini CLI         0.71.1, fetched on first use
+  ✓ Amp                0.0.1795881634-gdb9f00, fetched on first use
+  ✓ Goose              1.61.1, fetched on first use
+  ✓ GitHub Copilot CLI 1.0.117, fetched on first use
+  ✓ Factory Droid      1.23.0, fetched on first use
+  ✓ Kimi Code          2.8.1, fetched on first use
 ```
+
+The agent names sit in one column, as wide as the longest name.
 
 On an unwalled host (`floor = none`), the same block shows host paths, login status and `Try:` hints instead:
 

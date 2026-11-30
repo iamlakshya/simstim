@@ -206,9 +206,7 @@ func (g *guide) inSession(h client.Host, f *onboard.Flow, a onboard.Action) erro
 // done sums up, and gives the command for the first session.
 func (g *guide) done(h client.Host, f *onboard.Flow) {
 	fmt.Fprintf(g.out, "\nDone. %s is ready.\n\n", h.Name)
-	for _, l := range f.Summary() {
-		printLine(g.out, l)
-	}
+	printAgentLines(g.out, f.Summary())
 	fmt.Fprintf(g.out, "\nStart your first session:\n\n    %s\n\nOr run `%s` to open the launcher.\n", f.FirstSession(), brand.Name)
 }
 

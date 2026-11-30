@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -375,18 +376,33 @@ func printHostAgents(w io.Writer, host, floor, arch string, checks []api.AgentCh
 	printAgentLines(w, report.Lines)
 }
 
-// printAgentLines prints every line of an onboard agent report.
+// printAgentLines prints every line of an onboard agent report, with the
+// titles in one column as wide as the longest.
 func printAgentLines(w io.Writer, lines []onboard.Line) {
+	width := agentTitleWidth(lines)
 	for _, l := range lines {
-		printLine(w, l)
+		printLineWidth(w, l, width)
 	}
+}
+
+// agentTitleWidth is the title column's width for lines: the longest
+// cleaned title, and at least 16 runes.
+func agentTitleWidth(lines []onboard.Line) int {
+	width := 16
+	for _, l := range lines {
+		width = max(width, utf8.RuneCountInString(client.CleanLine(l.Title)))
+	}
+	return width
 }
 
 // printLine prints one agent's line of a summary, and what to try. The
 // line holds the host's text, a title, a path and a reason, so it prints
 // cleaned.
-func printLine(w io.Writer, l onboard.Line) {
-	fmt.Fprintf(w, "  %s %-16s %s\n", l.Mark, client.CleanLine(l.Title), client.CleanLine(l.State))
+func printLine(w io.Writer, l onboard.Line) { printLineWidth(w, l, 16) }
+
+// printLineWidth is printLine with the title column width columns wide.
+func printLineWidth(w io.Writer, l onboard.Line, width int) {
+	fmt.Fprintf(w, "  %s %-*s %s\n", l.Mark, width, client.CleanLine(l.Title), client.CleanLine(l.State))
 	if l.Try != "" {
 		fmt.Fprintf(w, "    Try: %s\n", client.CleanLine(l.Try))
 	}
