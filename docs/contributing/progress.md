@@ -1,6 +1,6 @@
 # Progress of the isolation and CLI plans
 
-Updated 2026-11-29. This page tracks the tasks of the [isolation plan](isolation-plan.md) and the [CLI plan](cli-plan.md) on the feature branch `docs/isolated-sessions`. Nothing reaches `main` until every task is done.
+Updated 2026-11-30. This page tracks the tasks of the [isolation plan](isolation-plan.md) and the [CLI plan](cli-plan.md) on the feature branch `docs/isolated-sessions`. Nothing reaches `main` until every task is done.
 
 States:
 
@@ -15,8 +15,8 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 
 | State | Tasks |
 | --- | --- |
-| Done | 85 |
-| To do | 14 |
+| Done | 86 |
+| To do | 13 |
 | **All** | **99** |
 
 ## Current focus
@@ -112,7 +112,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 | P3.8 | 3 | Later | Done | Conformance, measurements and release |
 | P4.2 | 4 | Later | Done | Run verified bytes only |
 | P4.3 | 4 | Later | Done | Reproducible kernel and tools image |
-| P4.5 | 4 | Later | To do | Image policy |
+| P4.5 | 4 | Later | Done | Image policy |
 | P4.6 | 4 | Later | Done | Known-bad versions |
 | H11 | 4 | Later | To do | Facts and admission |
 | H12 | 4 | Later | Done | Named placement |
