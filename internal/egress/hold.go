@@ -313,16 +313,16 @@ func (m *HoldManager) detachWaiter(holdID string, ch chan holdAnswer) (holdAnswe
 	h, ok := m.byID[holdID]
 	if !ok {
 		m.mu.Unlock()
-		select {
-		case ans := <-ch:
-			return ans, true
-		default:
-			return holdAnswer{}, false
-		}
+		return holdAnswer{}, false
 	}
 	for i, w := range h.waiters {
 		if w == ch {
-			h.waiters = append(h.waiters[:i], h.waiters[i+1:]...)
+			copy(h.waiters[i:], h.waiters[i+1:])
+			h.waiters[len(h.waiters)-1] = nil
+			h.waiters = h.waiters[:len(h.waiters)-1]
+			if len(h.waiters) == 0 {
+				h.waiters = nil
+			}
 			m.revision++
 			m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 			m.mu.Unlock()

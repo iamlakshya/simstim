@@ -35,14 +35,12 @@ func (m *HoldManager) AnswerOnce(holdID string) error {
 		}
 	}
 	snap := m.engine.snap.Load()
+	deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + target, snap: snap})
 	m.removeHoldLocked(h)
 	m.revision++
 	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	m.mu.Unlock()
 
-	for _, ch := range waiters {
-		ch <- holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + target, snap: snap}
-	}
 	m.drainEmit()
 	return nil
 }
@@ -112,13 +110,11 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 		m.revision++
 		m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	}
+	for _, w := range wakes {
+		deliverHoldAnswersLocked(w.waiters, w.ans)
+	}
 	m.mu.Unlock()
 
-	for _, w := range wakes {
-		for _, ch := range w.waiters {
-			ch <- w.ans
-		}
-	}
 	if changed {
 		m.drainEmit()
 	}
@@ -142,14 +138,12 @@ func (m *HoldManager) AnswerSession(holdID string) error {
 	m.resetRefusalsLocked()
 	waiters := h.waiters
 	h.waiters = nil
+	deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldAllowed, rule: "grant:" + target})
 	m.removeHoldLocked(h)
 	m.revision++
 	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	m.mu.Unlock()
 
-	for _, ch := range waiters {
-		ch <- holdAnswer{outcome: HoldAllowed, rule: "grant:" + target}
-	}
 	m.drainEmit()
 	return nil
 }
@@ -165,15 +159,13 @@ func (m *HoldManager) Refuse(holdID string) error {
 	}
 	waiters := h.waiters
 	h.waiters = nil
+	deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldRefused, rule: "hold:refused"})
 	m.removeHoldLocked(h)
 	m.recordRefusalLocked(m.clock.Now())
 	m.revision++
 	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	m.mu.Unlock()
 
-	for _, ch := range waiters {
-		ch <- holdAnswer{outcome: HoldRefused, rule: "hold:refused"}
-	}
 	m.drainEmit()
 	return nil
 }
@@ -209,11 +201,6 @@ func (m *HoldManager) ReconcileReload(retireUnallowed bool) {
 }
 
 func (m *HoldManager) reconcilePolicy(resetRefusals, retireUnallowed bool) {
-	type wake struct {
-		waiters []chan holdAnswer
-		ans     holdAnswer
-	}
-	var wakes []wake
 	m.mu.Lock()
 	changed := false
 	if resetRefusals && (len(m.refusals) > 0 || m.paused) {
@@ -228,14 +215,14 @@ func (m *HoldManager) reconcilePolicy(resetRefusals, retireUnallowed bool) {
 		}
 		dec := m.engine.Decide(Request{Host: h.host, Port: h.port})
 		if dec.Action == ActionAllow {
-			wakes = append(wakes, wake{waiters: h.waiters, ans: holdAnswer{outcome: HoldAllowed, rule: dec.Rule}})
+			deliverHoldAnswersLocked(h.waiters, holdAnswer{outcome: HoldAllowed, rule: dec.Rule})
 			h.waiters = nil
 			m.removeHoldLocked(h)
 			changed = true
 			continue
 		}
 		if retireUnallowed || !m.engine.AllowsHoldForUnknown(dec) {
-			wakes = append(wakes, wake{waiters: h.waiters, ans: holdAnswer{outcome: HoldRefused, rule: dec.Rule}})
+			deliverHoldAnswersLocked(h.waiters, holdAnswer{outcome: HoldRefused, rule: dec.Rule})
 			h.waiters = nil
 			m.removeHoldLocked(h)
 			changed = true
@@ -249,10 +236,12 @@ func (m *HoldManager) reconcilePolicy(resetRefusals, retireUnallowed bool) {
 				break
 			}
 			w := h.waiters[0]
+			h.waiters[0] = nil
 			h.waiters = h.waiters[1:]
-			wakes = append(wakes, wake{waiters: []chan holdAnswer{w}, ans: holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + raw, snap: snap}})
+			deliverHoldAnswersLocked([]chan holdAnswer{w}, holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + raw, snap: snap})
 			changed = true
 			if len(h.waiters) == 0 {
+				h.waiters = nil
 				m.removeHoldLocked(h)
 			}
 		}
@@ -263,11 +252,6 @@ func (m *HoldManager) reconcilePolicy(resetRefusals, retireUnallowed bool) {
 	}
 	m.mu.Unlock()
 
-	for _, w := range wakes {
-		for _, ch := range w.waiters {
-			ch <- w.ans
-		}
-	}
 	if changed {
 		m.drainEmit()
 	}
@@ -318,7 +302,6 @@ func (m *HoldManager) Snapshot() api.PolicySnapshot {
 // Close stops all expiry timers and releases any waiting flows so shutdown
 // never leaks goroutines.
 func (m *HoldManager) Close() {
-	var waiters []chan holdAnswer
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -329,8 +312,9 @@ func (m *HoldManager) Close() {
 		if h, ok := m.byID[id]; ok {
 			if h.expireStop != nil {
 				h.expireStop()
+				h.expireStop = nil
 			}
-			waiters = append(waiters, h.waiters...)
+			deliverHoldAnswersLocked(h.waiters, holdAnswer{outcome: HoldRefused, rule: "hold:closed"})
 			h.waiters = nil
 		}
 	}
@@ -340,14 +324,9 @@ func (m *HoldManager) Close() {
 	m.emitQueue = nil
 	m.revision++
 	m.mu.Unlock()
-
-	for _, ch := range waiters {
-		ch <- holdAnswer{outcome: HoldRefused, rule: "hold:closed"}
-	}
 }
 
 func (m *HoldManager) expireHold(id string) {
-	var waiters []chan holdAnswer
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -358,17 +337,15 @@ func (m *HoldManager) expireHold(id string) {
 		m.mu.Unlock()
 		return
 	}
-	waiters = h.waiters
+	waiters := h.waiters
 	h.waiters = nil
+	deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldRefused, rule: "hold:expired"})
 	m.removeHoldLocked(h)
 	m.recordRefusalLocked(m.clock.Now())
 	m.revision++
 	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	m.mu.Unlock()
 
-	for _, ch := range waiters {
-		ch <- holdAnswer{outcome: HoldRefused, rule: "hold:expired"}
-	}
 	m.drainEmit()
 }
 
@@ -382,11 +359,9 @@ func (m *HoldManager) pruneExpiredLocked(now time.Time) bool {
 		}
 		waiters := h.waiters
 		h.waiters = nil
+		deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldRefused, rule: "hold:expired"})
 		m.removeHoldLocked(h)
 		m.recordRefusalLocked(now)
-		for _, ch := range waiters {
-			ch <- holdAnswer{outcome: HoldRefused, rule: "hold:expired"}
-		}
 		changed = true
 	}
 	if !changed {
@@ -395,6 +370,18 @@ func (m *HoldManager) pruneExpiredLocked(now time.Time) bool {
 	m.revision++
 	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
 	return true
+}
+
+// deliverHoldAnswersLocked publishes ans to each buffered (cap=1) waiter
+// channel while m.mu is held so a racing detachWaiter always sees the answer
+// atomically instead of observing a removed hold with an empty channel.
+func deliverHoldAnswersLocked(waiters []chan holdAnswer, ans holdAnswer) {
+	for _, ch := range waiters {
+		select {
+		case ch <- ans:
+		default:
+		}
+	}
 }
 
 func (m *HoldManager) removeHoldLocked(h *openHold) {
