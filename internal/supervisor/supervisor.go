@@ -103,6 +103,7 @@ type Supervisor struct {
 	mem                  host.MemTracker
 	res                  host.ResourceSampler
 	starting             bool
+	guestCtlPorts        bool
 	earlyEvents          []guest.Event
 	setupOutputEvents    int
 	lifecycleExemptCount int

@@ -44,14 +44,20 @@ func sessionPIDs(unit bool, agentPID int) []int {
 
 // listeningPorts finds TCP listening sockets that belong to the given processes.
 func listeningPorts(pids []int) []Port {
+	return ListeningPortsAt(procRoot, pids)
+}
+
+// ListeningPortsAt finds TCP listening sockets in proc (normally "/proc") that
+// belong to the given processes.
+func ListeningPortsAt(proc string, pids []int) []Port {
 	owner := map[string]int{} // socket inode -> pid
 	for _, pid := range pids {
-		fds, err := os.ReadDir(fmt.Sprintf("%s/%d/fd", procRoot, pid))
+		fds, err := os.ReadDir(fmt.Sprintf("%s/%d/fd", proc, pid))
 		if err != nil {
 			continue
 		}
 		for _, fd := range fds {
-			link, err := os.Readlink(fmt.Sprintf("%s/%d/fd/%s", procRoot, pid, fd.Name()))
+			link, err := os.Readlink(fmt.Sprintf("%s/%d/fd/%s", proc, pid, fd.Name()))
 			if err != nil {
 				continue
 			}
@@ -62,7 +68,7 @@ func listeningPorts(pids []int) []Port {
 	}
 	seen := map[int]bool{}
 	var out []Port
-	for _, file := range []string{procRoot + "/net/tcp", procRoot + "/net/tcp6"} {
+	for _, file := range []string{proc + "/net/tcp", proc + "/net/tcp6"} {
 		f, err := os.Open(file)
 		if err != nil {
 			continue
@@ -83,12 +89,31 @@ func listeningPorts(pids []int) []Port {
 				continue
 			}
 			seen[port] = true
-			comm, _ := os.ReadFile(fmt.Sprintf("%s/%d/comm", procRoot, pid))
+			comm, _ := os.ReadFile(fmt.Sprintf("%s/%d/comm", proc, pid))
 			out = append(out, Port{Port: port, Address: addr, PID: pid, Process: strings.TrimSpace(string(comm))})
 		}
 		f.Close()
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Port < out[j].Port })
+	return out
+}
+
+// ProcPIDsAt returns every numeric PID in proc (normally "/proc") except those
+// marked true in exclude, sorted ascending.
+func ProcPIDsAt(proc string, exclude map[int]bool) []int {
+	entries, err := os.ReadDir(proc)
+	if err != nil {
+		return nil
+	}
+	var out []int
+	for _, e := range entries {
+		n, err := strconv.Atoi(e.Name())
+		if err != nil || n <= 0 || exclude[n] {
+			continue
+		}
+		out = append(out, n)
+	}
+	sort.Ints(out)
 	return out
 }
 
@@ -114,30 +139,74 @@ func parseHexAddr(s string) (string, int) {
 
 // descendants returns pid and all its descendants.
 func descendants(pid int) []int {
+	return DescendantsAndPGIDsAt(procRoot, []int{pid}, nil)
+}
+
+// DescendantsAndPGIDsAt returns roots, all of their descendants, and any
+// process whose PGID appears in pgids, read from proc (normally "/proc").
+func DescendantsAndPGIDsAt(proc string, roots []int, pgids map[int]bool) []int {
 	children := map[int][]int{}
-	entries, _ := os.ReadDir(procRoot)
+	var pgidMatches []int
+	entries, _ := os.ReadDir(proc)
 	for _, e := range entries {
 		n, err := strconv.Atoi(e.Name())
-		if err != nil {
+		if err != nil || n <= 0 {
 			continue
 		}
-		b, err := os.ReadFile(fmt.Sprintf("%s/%d/stat", procRoot, n))
-		if err != nil {
+		pp, pgid, ok := readProcStatPPIDAndPGID(fmt.Sprintf("%s/%d/stat", proc, n))
+		if !ok {
 			continue
 		}
-		// The parent PID is the second field after the command, which is in parentheses.
-		if i := strings.LastIndexByte(string(b), ')'); i > 0 {
-			f := strings.Fields(string(b)[i+1:])
-			if len(f) > 1 {
-				if pp, err := strconv.Atoi(f[1]); err == nil {
-					children[pp] = append(children[pp], n)
-				}
-			}
+		children[pp] = append(children[pp], n)
+		if len(pgids) > 0 && pgids[pgid] {
+			pgidMatches = append(pgidMatches, n)
 		}
 	}
-	out := []int{pid}
-	for i := 0; i < len(out); i++ {
-		out = append(out, children[out[i]]...)
+	seen := make(map[int]bool, len(roots)+len(pgidMatches))
+	out := make([]int, 0, len(roots)+len(pgidMatches))
+	add := func(pid int) {
+		if pid > 0 && !seen[pid] {
+			seen[pid] = true
+			out = append(out, pid)
+		}
+	}
+	for _, r := range roots {
+		add(r)
+	}
+	for _, p := range pgidMatches {
+		add(p)
+	}
+	for head := 0; head < len(out); {
+		cur := out[head]
+		head++
+		for _, c := range children[cur] {
+			add(c)
+		}
 	}
 	return out
+}
+
+func readProcStatPPIDAndPGID(statPath string) (ppid, pgid int, ok bool) {
+	b, err := os.ReadFile(statPath)
+	if err != nil {
+		return 0, 0, false
+	}
+	// The parent PID and PGID are the second and third fields after the
+	// command name, which is wrapped in parentheses.
+	i := strings.LastIndexByte(string(b), ')')
+	if i <= 0 {
+		return 0, 0, false
+	}
+	f := strings.Fields(string(b)[i+1:])
+	if len(f) < 2 {
+		return 0, 0, false
+	}
+	pp, err := strconv.Atoi(f[1])
+	if err != nil {
+		return 0, 0, false
+	}
+	if len(f) > 2 {
+		pgid, _ = strconv.Atoi(f[2])
+	}
+	return pp, pgid, true
 }

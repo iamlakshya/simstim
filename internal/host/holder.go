@@ -219,7 +219,7 @@ func (h *Holder) start() error {
 	cmd.Env = append(append([]string(nil), m.Env...), h.secretEnv...)
 	cmd.Dir = m.Cwd
 	cols, rows := h.startSize()
-	ptmx, err := startAgentPTY(cmd, &pty.Winsize{Cols: clampCols(cols), Rows: clampRows(rows)}, h.guest)
+	ptmx, startedCmd, err := startAgentPTY(cmd, &pty.Winsize{Cols: clampCols(cols), Rows: clampRows(rows)}, h.guest)
 	closeFile(statusW)
 	closeFile(outW)
 	h.captureSetupSecrets()
@@ -228,6 +228,8 @@ func (h *Holder) start() error {
 		h.closeSetupReaders()
 		return fmt.Errorf("start %s in a terminal: %w", argv[0], err)
 	}
+	cmd = startedCmd
+	cmd.Env = nil
 	placeGuestAgentInCgroup(cmd.Process.Pid, h.guest)
 	if err := dropHolderPrivileges(h.guest); err != nil {
 		h.closeSetupReaders()

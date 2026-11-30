@@ -264,8 +264,10 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 		s.handleForkCopy(w, req)
 	case "refs":
 		s.handleRefs(w, req)
-	case api.OpPeek, api.OpSend, api.OpPorts:
+	case api.OpPeek, api.OpSend:
 		s.forwardHolderRequest(sessionID, w, req)
+	case api.OpPorts:
+		s.handlePorts(sessionID, w, req)
 	default:
 		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown request " + req.Op, Hint: "Update the host helper."})
 	}

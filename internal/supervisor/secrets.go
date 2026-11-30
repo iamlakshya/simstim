@@ -221,6 +221,7 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 	}
 	s.lastHB = now
 	s.starting = false
+	s.guestCtlPorts = sr.CtlPorts
 	wallLvl, wallDrv, downgradeDetail, exposedDetail := "", "", "", ""
 	if s.m.Wall != nil {
 		wallLvl, wallDrv = s.m.Wall.Level, s.m.Wall.Driver

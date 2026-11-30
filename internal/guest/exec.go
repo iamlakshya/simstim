@@ -102,29 +102,47 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 	defer stop()
 
 	shell := guestExecShell(env)
-	var cmd *exec.Cmd
-	if args.Command != "" {
-		cmd = exec.CommandContext(execCtx, shell, "-c", args.Command)
-	} else {
-		cmd = exec.CommandContext(execCtx, shell)
-	}
-	cmd.Dir = workDir
-	cmd.Env = env
+	cgFD := -1
+	closeCG := func() {}
 	if r.opts.MicroVM {
-		setAgentExecCredential(cmd, r.agentGroups())
+		cgFD, closeCG = openAgentCgroupFD(r.agentCgroupDir())
 	}
+	defer closeCG()
+
+	buildCmd := func(useCgroup bool) *exec.Cmd {
+		var c *exec.Cmd
+		if args.Command != "" {
+			c = exec.CommandContext(execCtx, shell, "-c", args.Command)
+		} else {
+			c = exec.CommandContext(execCtx, shell)
+		}
+		c.Dir = workDir
+		c.Env = env
+		if r.opts.MicroVM {
+			setAgentExecCredential(c, r.agentGroups())
+			if useCgroup {
+				setCmdCgroupFD(c, cgFD)
+			}
+		}
+		return c
+	}
+	cmd := buildCmd(true)
 
 	hooks := host.ExecHooks{
-		Start: func(start func() error) error {
+		RebuildNoCgroup: func() *exec.Cmd { return buildCmd(false) },
+		Start: func(start func() (int, error)) error {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			if err := start(); err != nil {
+			pid, err := start()
+			closeCG()
+			if err != nil {
 				return err
 			}
-			if cmd.Process != nil {
-				r.managed[cmd.Process.Pid] = struct{}{}
+			if pid > 0 {
+				r.managed[pid] = struct{}{}
+				r.recordExecPGIDLocked(pid)
 				if r.opts.MicroVM {
-					placePIDInAgentCgroup(r.agentCgroupDir(), cmd.Process.Pid)
+					placePIDInAgentCgroup(r.agentCgroupDir(), pid)
 				}
 			}
 			return nil
@@ -132,6 +150,7 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 		Reaped: func(pid int) {
 			r.mu.Lock()
 			delete(r.managed, pid)
+			r.releaseExecPGIDLocked(pid)
 			r.mu.Unlock()
 		},
 		AfterEnd: func() {
@@ -194,49 +213,8 @@ func (r *runner) serveCtlExec(ctx context.Context, st *link.Stream, hdr ExecHead
 		r.mu.Unlock()
 	}
 
-	cmd := exec.CommandContext(context.WithoutCancel(ctx), exePath, req.Argv[1:]...)
-	cmd.Args = append([]string{req.Argv[0]}, req.Argv[1:]...)
-	cmd.Dir = cwd
-	cmd.Env = env
-	setExecSysProcAttr(cmd)
-	if r.opts.MicroVM {
-		setAgentExecCredential(cmd, r.agentGroups())
-	}
-
-	stdinPipe, err := cmd.StdinPipe()
-	if err != nil {
-		writeChunk(api.ExecRecordStderr, []byte(err.Error()+"\n"))
-		writeExit(125)
-		return
-	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		writeChunk(api.ExecRecordStderr, []byte(err.Error()+"\n"))
-		writeExit(125)
-		return
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		_ = stdinPipe.Close()
-		writeChunk(api.ExecRecordStderr, []byte(err.Error()+"\n"))
-		writeExit(125)
-		return
-	}
-
-	// Register the child PID under r.mu before unlocking so the PID 1 reaper
-	// never reaps it out from under cmd.Wait().
-	r.mu.Lock()
-	startErr := cmd.Start()
-	if startErr == nil {
-		r.managed[cmd.Process.Pid] = struct{}{}
-		if r.opts.MicroVM {
-			placePIDInAgentCgroup(r.agentCgroupDir(), cmd.Process.Pid)
-		}
-	}
-	r.mu.Unlock()
+	cmd, stdinPipe, stdoutPipe, stderrPipe, startErr := r.startCtlExecCmd(ctx, exePath, req.Argv, cwd, env)
 	if startErr != nil {
-		_ = stdinPipe.Close()
 		writeChunk(api.ExecRecordStderr, []byte(fmt.Sprintf("%s: %v\n", req.Argv[0], startErr)))
 		writeExit(classifyExecStartErr(startErr))
 		return
@@ -280,6 +258,7 @@ func (r *runner) serveCtlExec(ctx context.Context, st *link.Stream, hdr ExecHead
 	close(reaped)
 	r.mu.Lock()
 	delete(r.managed, pid)
+	r.releaseExecPGIDLocked(pid)
 	r.mu.Unlock()
 
 	cancelExec()
@@ -335,6 +314,91 @@ func (r *runner) watchExecControl(
 		}
 	}()
 	return done
+}
+
+func (r *runner) startCtlExecCmd(
+	ctx context.Context,
+	exePath string,
+	argv []string,
+	cwd string,
+	env []string,
+) (cmd *exec.Cmd, stdinPipe io.WriteCloser, stdoutPipe, stderrPipe io.ReadCloser, err error) {
+	cgFD := -1
+	closeCG := func() {}
+	if r.opts.MicroVM {
+		cgFD, closeCG = openAgentCgroupFD(r.agentCgroupDir())
+	}
+	defer closeCG()
+
+	build := func(useCgroup bool) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+		c := exec.CommandContext(context.WithoutCancel(ctx), exePath, argv[1:]...)
+		c.Args = append([]string{argv[0]}, argv[1:]...)
+		c.Dir = cwd
+		c.Env = env
+		setExecSysProcAttr(c)
+		if r.opts.MicroVM {
+			setAgentExecCredential(c, r.agentGroups())
+			if useCgroup {
+				setCmdCgroupFD(c, cgFD)
+			}
+		}
+		in, ierr := c.StdinPipe()
+		if ierr != nil {
+			return nil, nil, nil, nil, fmt.Errorf("stdin pipe: %w", ierr)
+		}
+		out, oerr := c.StdoutPipe()
+		if oerr != nil {
+			_ = in.Close()
+			return nil, nil, nil, nil, fmt.Errorf("stdout pipe: %w", oerr)
+		}
+		errPipe, eerr := c.StderrPipe()
+		if eerr != nil {
+			_ = in.Close()
+			_ = out.Close()
+			return nil, nil, nil, nil, fmt.Errorf("stderr pipe: %w", eerr)
+		}
+		return c, in, out, errPipe, nil
+	}
+
+	cmd, stdinPipe, stdoutPipe, stderrPipe, err = build(true)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	// Register the child PID under r.mu before unlocking so the PID 1 reaper
+	// never reaps it out from under cmd.Wait().
+	r.mu.Lock()
+	err = cmd.Start()
+	if err != nil && hasCmdCgroupFD(cmd) && host.IsCgroupFDUnsupported(err) {
+		_ = stdinPipe.Close()
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		closeCG()
+		if rcmd, rin, rout, rerrPipe, berr := build(false); berr != nil {
+			err = berr
+		} else if serr := rcmd.Start(); serr == nil {
+			cmd, stdinPipe, stdoutPipe, stderrPipe, err = rcmd, rin, rout, rerrPipe, nil
+		} else {
+			_ = rin.Close()
+			_ = rout.Close()
+			_ = rerrPipe.Close()
+			err = serr
+		}
+	}
+	if err == nil {
+		r.managed[cmd.Process.Pid] = struct{}{}
+		r.recordExecPGIDLocked(cmd.Process.Pid)
+		if r.opts.MicroVM {
+			placePIDInAgentCgroup(r.agentCgroupDir(), cmd.Process.Pid)
+		}
+	}
+	r.mu.Unlock()
+	if err != nil {
+		_ = stdinPipe.Close()
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		return nil, nil, nil, nil, err
+	}
+	return cmd, stdinPipe, stdoutPipe, stderrPipe, nil
 }
 
 func envPath(env []string) string {

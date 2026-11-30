@@ -144,10 +144,11 @@ type ExecReq struct {
 
 // StartResp is the result object of the ctl "start" request.
 type StartResp struct {
-	HolderPID int `json:"holder_pid"`
-	AgentPID  int `json:"agent_pid"`
-	Cols      int `json:"cols"`
-	Rows      int `json:"rows"`
+	HolderPID int  `json:"holder_pid"`
+	AgentPID  int  `json:"agent_pid"`
+	Cols      int  `json:"cols"`
+	Rows      int  `json:"rows"`
+	CtlPorts  bool `json:"ctl_ports,omitempty"`
 }
 
 // StopReq is the arguments object of the ctl "stop" request.

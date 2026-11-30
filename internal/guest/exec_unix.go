@@ -13,6 +13,10 @@ func setExecSysProcAttr(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+func pgidAlive(pgid int) bool {
+	return pgid > 1 && syscall.Kill(-pgid, 0) == nil
+}
+
 func killExecGroup(pid int, reaped <-chan struct{}) {
 	if pid <= 0 {
 		return

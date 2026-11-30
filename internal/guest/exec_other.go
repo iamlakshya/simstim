@@ -10,6 +10,8 @@ import (
 
 func setExecSysProcAttr(_ *exec.Cmd) {}
 
+func pgidAlive(int) bool { return false }
+
 func killExecGroup(pid int, _ <-chan struct{}) {
 	if p, err := os.FindProcess(pid); err == nil {
 		_ = p.Kill()

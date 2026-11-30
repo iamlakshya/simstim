@@ -82,7 +82,10 @@ func NewGVisorSandbox(id, helperExe string, m *host.Manifest) Sandbox {
 			ExtraRO:        extraRO,
 			ExtraRW:        extraRW,
 			GuestPATH:      envPath(m.Env),
-			ExtraEnv:       []string{brand.Env("GUEST_PROXY") + "=1"},
+			ExtraEnv: []string{
+				brand.Env("GUEST_PROXY") + "=1",
+				brand.Env("GUEST_ISOLATED_PIDNS") + "=1",
+			},
 		}),
 	}
 }

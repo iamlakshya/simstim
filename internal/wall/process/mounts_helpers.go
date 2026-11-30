@@ -362,6 +362,7 @@ func appendEnvArgs(args []string, spec Spec, guestRun, guestHome, llJSON string)
 		"--setenv", "LANG", "C.UTF-8",
 		"--setenv", "PATH", guestPATH,
 		"--setenv", brand.Env("GUEST_RUN_DIR"), guestRun,
+		"--setenv", brand.Env("GUEST_ISOLATED_PIDNS"), "1",
 		"--setenv", LandlockEnvVar(), llJSON,
 	)
 	for _, kv := range spec.ExtraEnv {

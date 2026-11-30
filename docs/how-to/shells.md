@@ -54,7 +54,7 @@ The default timeout is 10 minutes. Pass `--timeout 0` to turn the timeout off. C
 
 `simstim help exit-codes` and the [exit codes reference](../reference/exit-codes.md) show the full table.
 
-`exec` needs a running walled sandbox. If the sandbox is stopped, wake it first with `simstim resume <host>/<session>`.
+`exec` needs a running walled sandbox. If the sandbox is stopped, wake it first with `simstim resume <host>/<session>`. Commands started with `exec` run inside the same sandbox cgroup and resource caps (memory, CPU and task limits) as the agent, and any TCP port they listen on appears in [`simstim ports`](ports.md) and auto-forwarding on attach.
 
 ## Start another agent or background command in the same sandbox
 

@@ -212,6 +212,7 @@ func runMicroVMInit(cfg vmBootConfig) error {
 		Transparent:     true,
 		TransparentAddr: transparentListenAddr(cfg.Docker),
 		MicroVM:         true,
+		IsolatedPIDNS:   true,
 		ReportMem:       true,
 		AgentCgroupDir:  agentCgroupDir,
 		Sudo:            cfg.Sudo,

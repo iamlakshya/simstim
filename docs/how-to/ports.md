@@ -34,7 +34,7 @@ Nothing is opened to the network: every forwarded port is bound to `127.0.0.1` o
 
 For a walled session, no TCP port opens on the host:
 
-- `ports` marks guest-reported listeners as `[claimed]` and ports currently exposed by the supervisor as `[granted]`.
+- `ports` lists TCP listeners across every process inside the session's sandbox (the agent, spawned shells and commands started with `exec` or `ssh-proxy`), excluding the sandbox's own internal proxy and DNS listeners. It marks guest-reported listeners as `[claimed]` and ports currently exposed by the supervisor as `[granted]`.
 - `forward`, `ports --open` and automatic attach forwarding ask the session's supervisor to grant each port on a private mode-0600 Unix socket on the host (`$XDG_RUNTIME_DIR/simstim/p/<id>/<port>.sock`), then forward `127.0.0.1:<local>` to that socket with `ssh -L`. Each connection travels over a `port` stream to the guest's loopback address. When the forward ends, the grants it opened are revoked and the Unix socket is removed.
 - If you run `forward` with no port on a walled session, it lists the claimed ports and asks which to forward. With input off or without a terminal, it forwards none.
 - The first manual `forward` of a walled session (and any unwalled forward on an untrusted host) prints a browser note: `localhost` shares cookies with other local apps across ports, so use `http://<id>.localhost:<port>` (or `ports --open <port>`) for a separate origin.

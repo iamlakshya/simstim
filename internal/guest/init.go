@@ -57,13 +57,15 @@ func RunArgs(args []string) error {
 		runDir = filepath.Join("/run", brand.Name)
 	}
 	opts := RunOptions{
-		Proxy:   os.Getenv(brand.Env("GUEST_PROXY")) == "1",
-		DNS:     os.Getenv(brand.Env("GUEST_DNS")) == "1",
-		DNSAddr: os.Getenv(brand.Env("GUEST_DNS_ADDR")),
+		Proxy:         os.Getenv(brand.Env("GUEST_PROXY")) == "1",
+		DNS:           os.Getenv(brand.Env("GUEST_DNS")) == "1",
+		DNSAddr:       os.Getenv(brand.Env("GUEST_DNS_ADDR")),
+		IsolatedPIDNS: os.Getenv(brand.Env("GUEST_ISOLATED_PIDNS")) == "1",
 	}
 	_ = os.Unsetenv(brand.Env("GUEST_PROXY"))
 	_ = os.Unsetenv(brand.Env("GUEST_DNS"))
 	_ = os.Unsetenv(brand.Env("GUEST_DNS_ADDR"))
+	_ = os.Unsetenv(brand.Env("GUEST_ISOLATED_PIDNS"))
 	return RunConnWithOptions(conn, runDir, opts)
 }
 
@@ -79,6 +81,7 @@ type RunOptions struct {
 	TransparentAddr    string
 	OnTransparentReady func(net.Addr)
 	MicroVM            bool
+	IsolatedPIDNS      bool
 	ReportMem          bool
 	AgentCgroupDir     string
 	AgentsBinDir       string
@@ -111,6 +114,8 @@ type runner struct {
 	ctlW         *proto.Writer
 	holders      map[string]*managedHolder
 	managed      map[int]struct{}
+	execPGIDs    map[int]uint64
+	execPGIDSeq  uint64
 	baseEnv      []string
 	baseCwd      string
 	keepFiles    []string
@@ -477,7 +482,7 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 		if skipNote != "" {
 			r.emitAfterStart(ctx, startReplied, Event{Type: "setup_skipped", Session: a.Session, Detail: a.RunHook, Reason: skipNote})
 		}
-		return &StartResp{HolderPID: ev.HolderPID, AgentPID: ev.AgentPID, Cols: ev.Cols, Rows: ev.Rows}, nil
+		return &StartResp{HolderPID: ev.HolderPID, AgentPID: ev.AgentPID, Cols: ev.Cols, Rows: ev.Rows, CtlPorts: true}, nil
 	case <-ctx.Done():
 		_ = cmd.Process.Kill()
 		return nil, &proto.Error{Code: "start_failed", Message: ctx.Err().Error(), Hint: "Try again."}

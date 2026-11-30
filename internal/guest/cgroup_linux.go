@@ -5,9 +5,17 @@ package guest
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/iamlakshya/simstim/internal/host"
 )
+
+const defaultAgentPidsMax = 4096
 
 // computeAgentMemoryCap computes (memory.max, memory.high) for the guest's
 // /sys/fs/cgroup/agent cgroup so a memory-hungry agent is OOM-killed inside
@@ -31,11 +39,12 @@ func computeAgentMemoryCap(memTotal int64) (memMax, memHigh int64) {
 	return memMax, memHigh
 }
 
-// configureGuestCgroups sets up cgroup v2 memory accounting inside a microvm:
-// moves PID 1 (and therefore holders spawned by it) into <root>/init, enables
-// +memory in <root>/cgroup.subtree_control, creates <root>/agent (root-owned
-// 0755 so uid 1000 can inspect memory.events but cannot raise its own limits),
-// and caps memory.max / memory.high below MemTotal.
+// configureGuestCgroups sets up cgroup v2 accounting inside a microvm: moves
+// PID 1 (and therefore holders spawned by it) into <root>/init, enables
+// +memory (and +pids when the guest kernel exposes the pids controller) in
+// <root>/cgroup.subtree_control, creates <root>/agent (root-owned 0755 so
+// uid 1000 can inspect memory.events but cannot raise its own limits), and
+// caps memory.max / memory.high (and pids.max) for agent and exec processes.
 func configureGuestCgroups(cgroupRoot, meminfoPath string, selfPID int) (string, error) {
 	if cgroupRoot == "" {
 		cgroupRoot = defaultGuestCgroupRoot
@@ -53,6 +62,11 @@ func configureGuestCgroups(cgroupRoot, meminfoPath string, selfPID int) (string,
 	if err := os.WriteFile(filepath.Join(cgroupRoot, "cgroup.subtree_control"), []byte("+memory\n"), 0o644); err != nil {
 		return "", fmt.Errorf("enable memory controller in %s: %w", cgroupRoot, err)
 	}
+	hasPids := cgroupHasController(cgroupRoot, "pids")
+	if hasPids {
+		//nolint:gosec // G306: cgroup control files use 0644
+		_ = os.WriteFile(filepath.Join(cgroupRoot, "cgroup.subtree_control"), []byte("+pids\n"), 0o644)
+	}
 	agentDir := filepath.Join(cgroupRoot, "agent")
 	//nolint:gosec // G301: cgroup dirs are 0755 root:root so uid 1000 cannot modify limits
 	if err := os.MkdirAll(agentDir, 0o755); err != nil {
@@ -66,5 +80,38 @@ func configureGuestCgroups(cgroupRoot, meminfoPath string, selfPID int) (string,
 			_ = os.WriteFile(filepath.Join(agentDir, "memory.high"), []byte(strconv.FormatInt(memHigh, 10)+"\n"), 0o644)
 		}
 	}
+	if hasPids {
+		//nolint:gosec // G306: cgroup control files use 0644
+		_ = os.WriteFile(filepath.Join(agentDir, "pids.max"), []byte(strconv.Itoa(defaultAgentPidsMax)+"\n"), 0o644)
+	}
 	return agentDir, nil
+}
+
+func cgroupHasController(cgroupRoot, name string) bool {
+	raw, err := os.ReadFile(filepath.Join(cgroupRoot, "cgroup.controllers"))
+	if err != nil {
+		return false
+	}
+	return slices.Contains(strings.Fields(string(raw)), name)
+}
+
+// openAgentCgroupFD opens dir for atomic CLONE_INTO_CGROUP placement when dir
+// resides on a real cgroup v2 filesystem, returning (-1, noop) otherwise.
+func openAgentCgroupFD(dir string) (int, func()) {
+	return host.OpenCgroupV2FD(dir)
+}
+
+func setCmdCgroupFD(cmd *exec.Cmd, fd int) {
+	if fd < 0 {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.UseCgroupFD = true
+	cmd.SysProcAttr.CgroupFD = fd
+}
+
+func hasCmdCgroupFD(cmd *exec.Cmd) bool {
+	return cmd.SysProcAttr != nil && cmd.SysProcAttr.UseCgroupFD
 }

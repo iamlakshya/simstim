@@ -192,3 +192,29 @@ func TestConfigureGuestCgroupsAndCap(t *testing.T) {
 		t.Fatalf("readGuestMem(agentDir) = (%+v, %v), want OOMKills=2", sample, ok)
 	}
 }
+
+func TestConfigureGuestCgroupsEnablesPidsMax(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "cgroup.controllers"), []byte("cpuset cpu io memory pids\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meminfo := filepath.Join(t.TempDir(), "meminfo")
+	if err := os.WriteFile(meminfo, []byte("MemTotal:        524288 kB\nMemAvailable:    400000 kB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agentDir, err := configureGuestCgroups(root, meminfo, 1)
+	if err != nil {
+		t.Fatalf("configureGuestCgroups: %v", err)
+	}
+	pidsRaw, err := os.ReadFile(filepath.Join(agentDir, "pids.max"))
+	if err != nil || strings.TrimSpace(string(pidsRaw)) != "4096" {
+		t.Fatalf("agent/pids.max = %q (err=%v), want 4096", pidsRaw, err)
+	}
+	// Fake non-cgroup2 temp dirs must not return a cgroup FD (so tests cleanly
+	// fall back to writing cgroup.procs).
+	fd, closeFD := openAgentCgroupFD(agentDir)
+	defer closeFD()
+	if fd >= 0 {
+		t.Fatalf("openAgentCgroupFD(tempdir) = %d, want -1", fd)
+	}
+}

@@ -101,11 +101,13 @@ func RunSSHExec(id string, in io.Reader, out io.Writer) error {
 }
 
 // ExecHooks lets guest init coordinate child PID tracking with its PID 1
-// reaper and close the underlying link stream once TEnded is written.
+// reaper, rebuild a fresh context-bound *exec.Cmd on unsupported
+// CLONE_INTO_CGROUP fallback, and close the link stream once TEnded is written.
 type ExecHooks struct {
-	Start    func(start func() error) error
-	Reaped   func(pid int)
-	AfterEnd func()
+	Start           func(start func() (int, error)) error
+	RebuildNoCgroup func() *exec.Cmd
+	Reaped          func(pid int)
+	AfterEnd        func()
 }
 
 // ServeSSHExecCmd runs cmd with PTY or pipe framing over r and w using the
@@ -198,19 +200,21 @@ func (p *ptyHandle) close() {
 func runSSHExecPTY(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, args api.SSHExecArgs, rawIn io.Reader, r *bufio.Reader, w *proto.Writer, hooks ExecHooks) error {
 	cols, rows := clampExecSize(args.Cols, args.Rows)
 	var ptmx *os.File
-	start := func() error {
+	start := func() (int, error) {
+		var started *exec.Cmd
 		var serr error
-		ptmx, serr = startSSHExecPTY(cmd, &pty.Winsize{Cols: cols, Rows: rows})
+		ptmx, started, serr = startSSHExecPTY(cmd, &pty.Winsize{Cols: cols, Rows: rows}, hooks.RebuildNoCgroup)
 		if serr != nil {
-			return fmt.Errorf("start ssh-exec PTY: %w", serr)
+			return 0, fmt.Errorf("start ssh-exec PTY: %w", serr)
 		}
-		return nil
+		cmd = started
+		return cmd.Process.Pid, nil
 	}
 	var err error
 	if hooks.Start != nil {
 		err = hooks.Start(start)
 	} else {
-		err = start()
+		_, err = start()
 	}
 	if err != nil {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: reqID, OK: false, Error: UserError("exec_failed", err.Error(), "Check the command and try again.")})
@@ -305,18 +309,23 @@ func clampExecSize(cols, rows int) (uint16, uint16) {
 }
 
 func runSSHExecPipe(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, rawIn io.Reader, r *bufio.Reader, w *proto.Writer, hooks ExecHooks) error {
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	var stdin io.WriteCloser
+	var stdout, stderr io.ReadCloser
+	start := func() (int, error) {
+		var started *exec.Cmd
+		var serr error
+		started, stdin, stdout, stderr, serr = startSSHExecPipe(cmd, hooks.RebuildNoCgroup)
+		if serr != nil {
+			return 0, serr
+		}
+		cmd = started
+		return cmd.Process.Pid, nil
 	}
-	cmd.SysProcAttr.Setpgid = true
-	stdin, stdout, stderr, err := openExecPipes(cmd, reqID, w)
-	if err != nil {
-		return err
-	}
+	var err error
 	if hooks.Start != nil {
-		err = hooks.Start(cmd.Start)
+		err = hooks.Start(start)
 	} else {
-		err = cmd.Start()
+		_, err = start()
 	}
 	if err != nil {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: reqID, OK: false, Error: UserError("exec_failed", err.Error(), "Check the command and try again.")})
@@ -353,20 +362,20 @@ func runSSHExecPipe(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, rawI
 	return err
 }
 
-func openExecPipes(cmd *exec.Cmd, reqID uint64, w *proto.Writer) (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+func openExecPipeTriple(cmd *exec.Cmd) (io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: reqID, OK: false, Error: UserError("exec_failed", err.Error(), "Try again.")})
 		return nil, nil, nil, fmt.Errorf("open ssh-exec stdin: %w", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: reqID, OK: false, Error: UserError("exec_failed", err.Error(), "Try again.")})
+		_ = stdin.Close()
 		return nil, nil, nil, fmt.Errorf("open ssh-exec stdout: %w", err)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: reqID, OK: false, Error: UserError("exec_failed", err.Error(), "Try again.")})
+		_ = stdin.Close()
+		_ = stdout.Close()
 		return nil, nil, nil, fmt.Errorf("open ssh-exec stderr: %w", err)
 	}
 	return stdin, stdout, stderr, nil
