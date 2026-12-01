@@ -169,7 +169,10 @@ func (b *bridge) startDebug(cats diag.Cats) (*diag.Run, error) {
 		return nil, err
 	}
 	now := time.Now()
-	path := diag.FreePath(dir, fmt.Sprintf("bridge-%s-%d", diag.TimeName(now), os.Getpid()), ".jsonl")
+	path, err := diag.FreePath(dir, fmt.Sprintf("bridge-%s-%d", diag.TimeName(now), os.Getpid()), ".jsonl")
+	if err != nil {
+		return nil, err
+	}
 	prefix := strings.TrimSuffix(filepath.Base(path), ".jsonl") + "-"
 	run, err := diag.StartRun(cats, diag.RunOptions{
 		Path:    path,

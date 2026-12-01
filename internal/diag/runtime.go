@@ -178,7 +178,10 @@ func (r *Runtime) save(reason string, auto bool) (string, error) {
 	if auto {
 		mark = AutoMark
 	}
-	path := FreePath(r.o.Dir, r.o.Prefix+mark+"flight-"+TimeName(time.Now()), ".trace")
+	path, err := FreePath(r.o.Dir, r.o.Prefix+mark+"flight-"+TimeName(time.Now()), ".trace")
+	if err != nil {
+		return "", err
+	}
 	f, err := CreatePrivate(path)
 	if err != nil {
 		return "", err
@@ -214,15 +217,24 @@ func (r *Runtime) AutoSave(reason string) {
 	go func() { _, _ = r.save(reason, true) }()
 }
 
+const maxFreePathAttempts = 10_000
+
 // FreePath is dir/base+ext, or dir/base-2+ext and so on when that exists.
-func FreePath(dir, base, ext string) string {
+// It fails immediately on any filesystem error other than os.ErrNotExist and
+// caps suffix retries at maxFreePathAttempts.
+func FreePath(dir, base, ext string) (string, error) {
 	path := filepath.Join(dir, base+ext)
-	for i := 2; ; i++ {
-		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-			return path
+	for i := 2; i <= maxFreePathAttempts+1; i++ {
+		_, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return path, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("choose a free path in %s: %w", dir, err)
 		}
 		path = filepath.Join(dir, fmt.Sprintf("%s-%d%s", base, i, ext))
 	}
+	return "", fmt.Errorf("choose a free path in %s: no free name after %d attempts", dir, maxFreePathAttempts)
 }
 
 // Profiles that a holder writes on request.
@@ -260,7 +272,10 @@ func WriteProfile(ctx context.Context, kind string, d time.Duration, dir string)
 	default:
 		return "", fmt.Errorf("no profile %q: the profiles are cpu, heap and goroutine", kind)
 	}
-	path := FreePath(dir, kind+"-"+TimeName(time.Now()), ".pprof")
+	path, err := FreePath(dir, kind+"-"+TimeName(time.Now()), ".pprof")
+	if err != nil {
+		return "", err
+	}
 	if err := WriteFile(path, buf.Bytes()); err != nil {
 		return "", err
 	}

@@ -66,7 +66,11 @@ func StartDebug(o DebugOptions) (string, error) {
 	prefix := fmt.Sprintf("client-%s-%d", diag.TimeName(now), os.Getpid())
 	path := o.File
 	if path == "" {
-		path = diag.FreePath(dir, prefix, ".jsonl")
+		var err error
+		path, err = diag.FreePath(dir, prefix, ".jsonl")
+		if err != nil {
+			return "", &UserError{Msg: "cannot choose a debug file: " + err.Error(), Hint: "Check that you can write " + dir + ".", Code: "debug_file"}
+		}
 	} else if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}

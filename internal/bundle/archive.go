@@ -33,7 +33,10 @@ type archive struct {
 
 // newArchive creates <name>-debug-<time>.tar.gz.part in dir.
 func newArchive(dir string, now time.Time) (*archive, error) {
-	p := diag.FreePath(dir, brand.Name+"-debug-"+diag.TimeName(now), ".tar.gz")
+	p, err := diag.FreePath(dir, brand.Name+"-debug-"+diag.TimeName(now), ".tar.gz")
+	if err != nil {
+		return nil, fmt.Errorf("create the bundle: %w", err)
+	}
 	part := p + ".part"
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {

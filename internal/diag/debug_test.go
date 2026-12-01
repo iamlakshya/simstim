@@ -352,3 +352,27 @@ func TestHistogramDelta(t *testing.T) {
 		t.Errorf("delta = %d, %d, %d", n, largest, p99)
 	}
 }
+
+func TestFreePathReturnsErrorsAndSuffixesCollisions(t *testing.T) {
+	dir := t.TempDir()
+	p1, err := FreePath(dir, "trace", ".jsonl")
+	if err != nil || p1 != filepath.Join(dir, "trace.jsonl") {
+		t.Fatalf("FreePath(empty) = %q, %v", p1, err)
+	}
+	if err := os.WriteFile(p1, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p2, err := FreePath(dir, "trace", ".jsonl")
+	if err != nil || p2 != filepath.Join(dir, "trace-2.jsonl") {
+		t.Fatalf("FreePath(collision) = %q, %v", p2, err)
+	}
+
+	// Regular file passed as dir triggers ENOTDIR instead of spinning forever.
+	notDir := filepath.Join(dir, "regular")
+	if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := FreePath(notDir, "trace", ".jsonl"); err == nil {
+		t.Fatalf("FreePath(notDir) = %q, nil; want error", got)
+	}
+}
