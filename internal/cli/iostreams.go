@@ -211,25 +211,22 @@ type boundOutWriter struct {
 // cmd.SetOut/SetErr and legacy tests that swap os.Std* continue to work.
 func ioOf(cmd *cobra.Command) *IOStreams {
 	if cmd != nil {
-		cios := ioFromContext(cmd.Context())
+		noColor := boolFlag(cmd, "no-color")
 		if bw, ok := cmd.OutOrStdout().(*boundOutWriter); ok && bw.ios != nil {
 			cp := *bw.ios
 			cp.In = cmd.InOrStdin()
 			cp.ErrOut = cmd.ErrOrStderr()
-			if cios != nil && cios.NoColor {
+			if noColor {
 				cp.NoColor = true
 			}
 			return &cp
 		}
-		out := &IOStreams{
-			In:     cmd.InOrStdin(),
-			Out:    cmd.OutOrStdout(),
-			ErrOut: cmd.ErrOrStderr(),
+		return &IOStreams{
+			In:      cmd.InOrStdin(),
+			Out:     cmd.OutOrStdout(),
+			ErrOut:  cmd.ErrOrStderr(),
+			NoColor: noColor,
 		}
-		if cios != nil && cios.NoColor {
-			out.NoColor = true
-		}
-		return out
 	}
 	return SystemIOStreams()
 }

@@ -252,13 +252,9 @@ func installConsent(ctx context.Context, p *prompter, h client.Host, yes bool) f
 	}
 }
 
-// connectHostWithPin pins an SSH host's key, probes it, installs the helper
+// connectHostWithOptions pins an SSH host's key, probes it, installs the helper
 // after consent says yes, prepares the host, and saves it. It updates *h with
 // the saved floor and prepared record.
-func connectHostWithPin(ctx context.Context, w io.Writer, pr *prompter, h *client.Host, pinOpts client.PinOptions, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, prepareOutcome, error) {
-	return connectHostWithOptions(ctx, w, pr, h, pinOpts, hostAddOpts{}, consent, log)
-}
-
 func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *client.Host, pinOpts client.PinOptions, opts hostAddOpts, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, prepareOutcome, error) {
 	req := engine.AddHostRequest{
 		Host:             *h,

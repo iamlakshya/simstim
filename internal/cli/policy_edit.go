@@ -102,7 +102,9 @@ func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool)
 	}
 
 	rep := runConfigCheck(cmd)
-	printConfigCheck(cmd, rep)
+	if err := printConfigCheck(cmd, rep); err != nil {
+		return err
+	}
 	if !rep.OK {
 		return silentError{code: 1}
 	}

@@ -61,70 +61,82 @@ func (e *Engine) PrepareLocalMirror(
 		Cwd:       "~",
 		Resources: prep,
 		StartSession: func(startCtx context.Context, conn *client.Conn, host client.Host, a client.NewArgs) (*client.Session, error) {
-			if err := startCtx.Err(); err != nil {
-				return nil, err
-			}
-			if a.Continue && !SupportsMirrorWall(a.Wall) {
-				return nil, &client.UserError{
-					Msg:  "--continue needs a walled session so paths match your laptop",
-					Hint: fmt.Sprintf("Run without --wall %s, such as %s run --continue %s.", a.Wall, brand.Name, agent.Kind),
-					Code: "continue_wall",
-					Kind: client.KindRefused,
-				}
-			}
-			if !SupportsMirrorWall(a.Wall) {
-				res, serr := e.StartWithResources(startCtx, conn, host, a, prep, startReq, obs)
-				if serr != nil {
-					if res != nil {
-						return res.Session, serr
-					}
-					return nil, serr
-				}
-				return res.Session, nil
-			}
-			prep.ApplySizing(&a)
-			scanSecrets := apiSecretsToStrings(a.Secrets)
-			defer clear(scanSecrets)
-			pm, err := client.PrepareMirrorFolderWithOptions(startCtx, laptopDir, agent.Kind, settings, host, client.MirrorOptions{
-				Continue: a.Continue,
-				Secrets:  scanSecrets,
-			}, func(ev client.SeedProgress) {
-				emitMirrorSeedProgress(obs, ev)
-			})
-			if err != nil {
-				return nil, err
-			}
-			defer pm.Cleanup()
-			if pm.Conversations != nil {
-				if err := confirmAndNoteCarriedConversation(startCtx, obs, host.Name, pm.Conversations); err != nil {
-					return nil, err
-				}
-			}
-			if prep != nil && len(prep.CopyItems) > 0 {
-				pm.CopyItems = prep.CopyItems
-				pm.CopyInMax = prep.CopyMax
-			}
-			return client.StartMirroredSessionWith(startCtx, conn, host, a, pm, func(callCtx context.Context, args client.NewArgs) (*client.Session, error) {
-				args.HostName = host.Name
-				res, cerr := e.CreateSession(callCtx, CreateSessionRequest{
-					Host:            host,
-					Conn:            conn,
-					Args:            args,
-					Interactive:     opts.Interactive,
-					RuntimeManifest: opts.RuntimeManifest,
-					RememberSetup:   opts.RememberSetup,
-					RememberGrants:  opts.RememberGrants,
-				}, obs)
-				if cerr != nil {
-					if res != nil {
-						return res.Session, cerr
-					}
-					return nil, cerr
-				}
-				return res.Session, nil
-			})
+			return e.startLocalMirrorSession(startCtx, obs, conn, host, settings, agent, laptopDir, a, prep, opts, startReq)
 		},
 	}, nil
+}
+
+func (e *Engine) startLocalMirrorSession(
+	startCtx context.Context,
+	obs Observer,
+	conn *client.Conn,
+	host client.Host,
+	settings client.Settings,
+	agent agents.Agent,
+	laptopDir string,
+	a client.NewArgs,
+	prep *StartSessionResources,
+	opts MirrorStartOptions,
+	startReq StartSessionRequest,
+) (*client.Session, error) {
+	if err := startCtx.Err(); err != nil {
+		return nil, err
+	}
+	if a.Continue && !SupportsMirrorWall(a.Wall) {
+		return nil, &client.UserError{
+			Msg:  "--continue needs a walled session so paths match your laptop",
+			Hint: fmt.Sprintf("Run without --wall %s, such as %s run --continue %s.", a.Wall, brand.Name, agent.Kind),
+			Code: "continue_wall",
+			Kind: client.KindRefused,
+		}
+	}
+	if !SupportsMirrorWall(a.Wall) {
+		return sessionFromStartResult(e.StartWithResources(startCtx, conn, host, a, prep, startReq, obs))
+	}
+	prep.ApplySizing(&a)
+	scanSecrets := apiSecretsToStrings(a.Secrets)
+	defer clear(scanSecrets)
+	pm, err := client.PrepareMirrorFolderWithOptions(startCtx, laptopDir, agent.Kind, settings, host, client.MirrorOptions{
+		Continue: a.Continue,
+		Secrets:  scanSecrets,
+	}, func(ev client.SeedProgress) {
+		emitMirrorSeedProgress(obs, ev)
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer pm.Cleanup()
+	if pm.Conversations != nil {
+		if err := confirmAndNoteCarriedConversation(startCtx, obs, host.Name, pm.Conversations); err != nil {
+			return nil, err
+		}
+	}
+	if prep != nil && len(prep.CopyItems) > 0 {
+		pm.CopyItems = prep.CopyItems
+		pm.CopyInMax = prep.CopyMax
+	}
+	return client.StartMirroredSessionWith(startCtx, conn, host, a, pm, func(callCtx context.Context, args client.NewArgs) (*client.Session, error) {
+		args.HostName = host.Name
+		return sessionFromStartResult(e.CreateSession(callCtx, CreateSessionRequest{
+			Host:            host,
+			Conn:            conn,
+			Args:            args,
+			Interactive:     opts.Interactive,
+			RuntimeManifest: opts.RuntimeManifest,
+			RememberSetup:   opts.RememberSetup,
+			RememberGrants:  opts.RememberGrants,
+		}, obs))
+	})
+}
+
+func sessionFromStartResult(res *StartSessionResult, err error) (*client.Session, error) {
+	if err != nil {
+		if res != nil {
+			return res.Session, err
+		}
+		return nil, err
+	}
+	return res.Session, nil
 }
 
 func emitMirrorSeedProgress(obs Observer, ev client.SeedProgress) {

@@ -136,7 +136,7 @@ func TestHostRekeyCLI(t *testing.T) {
 
 	// Interactive prompt: Enter keeps the old pin.
 	var out bytes.Buffer
-	if err := rekeyHost(ctx, testPrompts("\n", &out), "box", "", ""); err != nil {
+	if _, err := rekeyHostResult(ctx, testPrompts("\n", &out), "box", "", ""); err != nil {
 		t.Fatalf("rekey Enter: %v", err)
 	}
 	if !strings.Contains(out.String(), "Old host key: "+fp1) ||
@@ -150,7 +150,7 @@ func TestHostRekeyCLI(t *testing.T) {
 
 	// Interactive prompt: wrong typed name cancels and keeps old pin.
 	out.Reset()
-	if err := rekeyHost(ctx, testPrompts("wrong\n", &out), "box", "", ""); !isCancel(err) {
+	if _, err := rekeyHostResult(ctx, testPrompts("wrong\n", &out), "box", "", ""); !isCancel(err) {
 		t.Fatalf("rekey wrong name = %v, want cancel", err)
 	}
 	if fps, _ := client.PinnedFingerprints("box"); fps[0] != fp1 {
@@ -159,7 +159,7 @@ func TestHostRekeyCLI(t *testing.T) {
 
 	// Interactive prompt: exact typed name replaces the pin.
 	out.Reset()
-	if err := rekeyHost(ctx, testPrompts("box\n", &out), "box", "", ""); err != nil {
+	if _, err := rekeyHostResult(ctx, testPrompts("box\n", &out), "box", "", ""); err != nil {
 		t.Fatalf("rekey exact name: %v", err)
 	}
 	if !strings.Contains(out.String(), "Replaced the pinned host key of box: "+fp2) {
@@ -296,7 +296,7 @@ func TestHostRekeyRefusesConcurrentHostOrPinChange(t *testing.T) {
 		line:    []string{"host", "rekey", "box"},
 		flagsAt: 3,
 	}
-	err := rekeyHost(ctx, p, "box", "", "")
+	_, err := rekeyHostResult(ctx, p, "box", "", "")
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "host_changed" {
 		t.Fatalf("rekey after host SSH change = %v, want host_changed", err)
@@ -331,7 +331,7 @@ func TestHostRekeyRefusesConcurrentHostOrPinChange(t *testing.T) {
 		line:    []string{"host", "rekey", "box"},
 		flagsAt: 3,
 	}
-	err = rekeyHost(ctx, p2, "box", "", "")
+	_, err = rekeyHostResult(ctx, p2, "box", "", "")
 	if !errors.As(err, &ue) || ue.Code != "host_changed" {
 		t.Fatalf("rekey after concurrent pin change = %v, want host_changed", err)
 	}

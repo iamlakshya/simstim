@@ -89,24 +89,8 @@ func printConfigCheck(cmd *cobra.Command, rep configReport) error {
 	}
 
 	for _, cf := range rep.Files {
-		if !cf.Exists {
-			if err := outPrintf(cmd, "%s: none yet\n", cf.Path); err != nil {
-				return err
-			}
-			continue
-		}
-		fs := byFile[cf.Path]
-		if len(fs) == 0 {
-			if err := outPrintf(cmd, "%s: no problems\n", cf.Path); err != nil {
-				return err
-			}
-			continue
-		}
-		engine.SortConfigFindings(fs)
-		for _, f := range fs {
-			if err := outPrintf(cmd, "%s\n", formatFinding(f)); err != nil {
-				return err
-			}
+		if err := printConfigCheckFile(cmd, cf, byFile[cf.Path]); err != nil {
+			return err
 		}
 	}
 
@@ -122,6 +106,22 @@ func printConfigCheck(cmd *cobra.Command, rep configReport) error {
 	}
 	if errCount > 0 {
 		say(cmd, "\nTry: %s\n", configCheckTryHint(rep.Findings, errFiles))
+	}
+	return nil
+}
+
+func printConfigCheckFile(cmd *cobra.Command, cf engine.CheckedFile, fs []configFinding) error {
+	if !cf.Exists {
+		return outPrintf(cmd, "%s: none yet\n", cf.Path)
+	}
+	if len(fs) == 0 {
+		return outPrintf(cmd, "%s: no problems\n", cf.Path)
+	}
+	engine.SortConfigFindings(fs)
+	for _, f := range fs {
+		if err := outPrintf(cmd, "%s\n", formatFinding(f)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

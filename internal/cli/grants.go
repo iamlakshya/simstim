@@ -143,7 +143,7 @@ func markHostTrustedAfterPrompt(ctx context.Context, cmd *cobra.Command, h *clie
 	}
 	if hostIdentityChanged(before, st, cur) {
 		return &client.UserError{
-			Msg:  fmt.Sprintf("%s changed while waiting for trust confirmation; left it untrusted", cur.Name),
+			Msg:  cur.Name + " changed while waiting for trust confirmation; left it untrusted",
 			Hint: fmt.Sprintf("Check %s with %s host show %s and try again.", cur.Name, brand.Name, client.ShellQuote(cur.Name)),
 			Code: "host_changed",
 		}

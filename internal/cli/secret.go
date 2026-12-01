@@ -140,7 +140,9 @@ func finishSecretStore(cmd *cobra.Command, res client.KeychainResult, asJSON boo
 	say(cmd, "Stored %s in your OS keychain (%s).\n", res.Name, res.Backend)
 	if !rep.OK {
 		say(cmd, "Updated [secrets] in %s, but config check reported problems:\n", cfgPath)
-		printConfigCheck(cmd, rep)
+		if err := printConfigCheck(cmd, rep); err != nil {
+			return err
+		}
 		return silentError{code: 1}
 	}
 	say(cmd, "Updated [secrets] in %s (config check: ok).\n", cfgPath)

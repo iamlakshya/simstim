@@ -57,19 +57,6 @@ var (
 	pullSessionConversation  func(context.Context, client.Host, *client.Session, string, client.PullConversationOptions) (client.PullConversationResult, error)
 )
 
-func apiSecretsToStrings(in map[string]api.Secret) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		if s := string(v); s != "" {
-			out[k] = s
-		}
-	}
-	return out
-}
-
 func sayConv(cmd *cobra.Command, format string, a ...any) {
 	if cmd != nil && jsonOn(cmd) {
 		return

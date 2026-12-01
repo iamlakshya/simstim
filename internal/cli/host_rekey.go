@@ -45,11 +45,6 @@ func hostRekeyCmd() *cobra.Command {
 	return cmd
 }
 
-func rekeyHost(ctx context.Context, p *prompter, name, hostKey, confirm string) error {
-	_, err := rekeyHostResult(ctx, p, name, hostKey, confirm)
-	return err
-}
-
 func rekeyHostResult(ctx context.Context, p *prompter, name, hostKey, confirm string) (schema.HostRekeyResult, error) {
 	st := client.StoreFromContext(ctx)
 	h, err := st.FindHost(name)
@@ -130,7 +125,7 @@ func rekeyHostResult(ctx context.Context, p *prompter, name, hostKey, confirm st
 	if hostIdentityChanged(before, st, h) {
 		q := client.ShellQuote(h.Name)
 		return schema.HostRekeyResult{}, &client.UserError{
-			Msg:  fmt.Sprintf("%s changed while waiting to confirm its new host key; kept its current pin", h.Name),
+			Msg:  h.Name + " changed while waiting to confirm its new host key; kept its current pin",
 			Hint: fmt.Sprintf("Inspect %s with %s host show %s and run %s host rekey %s again.", h.Name, brand.Name, q, brand.Name, q),
 			Code: "host_changed",
 		}
