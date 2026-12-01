@@ -14,7 +14,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/wall"
-	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 type fakeFileInfo struct{}
@@ -519,8 +518,8 @@ func TestCustomBwrapPrefersSystemBinaryUnderAppArmor(t *testing.T) {
 }
 
 func TestUserNSSysctlFixesDoNotClobberEachOther(t *testing.T) {
-	f1 := procrun.UserNSSysctlFix("user.max_user_namespaces", "15000")
-	f2 := procrun.UserNSSysctlFix("kernel.unprivileged_userns_clone", "1")
+	f1 := wall.UserNSSysctlFix("user.max_user_namespaces", "15000")
+	f2 := wall.UserNSSysctlFix("kernel.unprivileged_userns_clone", "1")
 	extractConf := func(cmd string) string {
 		_, after, ok := strings.Cut(cmd, "> ")
 		if !ok {

@@ -1,6 +1,6 @@
 //go:build !linux
 
-package procrun
+package wall
 
 // KernelRelease returns "" on non-Linux hosts.
 func KernelRelease() string { return "" }

@@ -73,7 +73,7 @@ type ProbeDeps struct {
 func defaultProbeDeps() ProbeDeps {
 	return ProbeDeps{
 		GOOS:          runtime.GOOS,
-		KernelRelease: procrun.KernelRelease,
+		KernelRelease: wall.KernelRelease,
 		ReadFile:      os.ReadFile,
 		Stat:          os.Stat,
 		LookPath:      exec.LookPath,
@@ -126,22 +126,22 @@ func collectProbeState(ctx context.Context, d ProbeDeps, p *wall.Probe) probeSta
 	facts := p.Facts
 	st := probeState{
 		release:          strings.TrimSpace(d.KernelRelease()),
-		osInfo:           parseOSRelease(procrun.ReadString(d.ReadFile, etcOSRelease)),
+		osInfo:           parseOSRelease(wall.ReadString(d.ReadFile, etcOSRelease)),
 		abi:              d.LandlockABI(),
 		secOK:            d.SeccompOK(),
-		appArmorRestrict: procrun.ReadIntEquals(d.ReadFile, procAppArmorUserNS, 1),
+		appArmorRestrict: wall.ReadIntEquals(d.ReadFile, procAppArmorUserNS, 1),
 		hasExtraProfile:  pathExists(d.Stat, appArmorBwrapExtra),
 		hasSystemBwrap:   pathExists(d.Stat, systemBwrapPath),
 	}
-	st.maxUserNS, st.hasMaxUserNS = procrun.ReadInt(d.ReadFile, procMaxUserNS)
-	st.unprivClone, st.hasUnprivClone = procrun.ReadInt(d.ReadFile, procUnprivUserNSClone)
+	st.maxUserNS, st.hasMaxUserNS = wall.ReadInt(d.ReadFile, procMaxUserNS)
+	st.unprivClone, st.hasUnprivClone = wall.ReadInt(d.ReadFile, procUnprivUserNSClone)
 	if st.release != "" {
 		facts["kernel"] = st.release
 	}
 	facts["landlock_abi"] = strconv.Itoa(st.abi)
 	facts["seccomp"] = strconv.FormatBool(st.secOK)
 	facts["apparmor_userns"] = strconv.FormatBool(st.appArmorRestrict)
-	if procrun.ReadIntEquals(d.ReadFile, procAppArmorUnconfined, 1) {
+	if wall.ReadIntEquals(d.ReadFile, procAppArmorUnconfined, 1) {
 		facts["apparmor_unconfined"] = "true"
 	}
 
@@ -239,10 +239,10 @@ func diagnoseProcessProbe(p *wall.Probe, st probeState, lookPath func(string) (s
 		p.Fix = missingBwrapFix(st.osInfo, lookPath, st.appArmorRestrict, st.hasProfile, st.hasExtraProfile)
 	case !st.bwrapOK && st.hasMaxUserNS && st.maxUserNS == 0:
 		p.Reason = "user namespaces are disabled (user.max_user_namespaces = 0)"
-		p.Fix = procrun.UserNSSysctlFix("user.max_user_namespaces", "15000")
+		p.Fix = wall.UserNSSysctlFix("user.max_user_namespaces", "15000")
 	case !st.bwrapOK && st.hasUnprivClone && st.unprivClone == 0:
 		p.Reason = "unprivileged user namespaces are disabled (kernel.unprivileged_userns_clone = 0)"
-		p.Fix = procrun.UserNSSysctlFix("kernel.unprivileged_userns_clone", "1")
+		p.Fix = wall.UserNSSysctlFix("kernel.unprivileged_userns_clone", "1")
 	case !st.bwrapOK && st.appArmorRestrict:
 		p.Reason, p.Fix = appArmorBwrapDiagnosis(st, lookPath)
 	case !st.bwrapOK:
@@ -309,7 +309,7 @@ func probeBwrapRun(ctx context.Context, d ProbeDeps, bwrapPath string) (bool, st
 	if err == nil {
 		return true, ""
 	}
-	msg := procrun.FirstNonEmptyLine(string(out))
+	msg := wall.FirstNonEmptyLine(string(out))
 	if msg == "" {
 		msg = err.Error()
 	}

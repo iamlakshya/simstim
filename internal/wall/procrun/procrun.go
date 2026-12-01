@@ -1,5 +1,5 @@
-// Package procrun provides shared child-process lifecycle, atomic file, and
-// bounded command helpers for host wall drivers.
+// Package procrun provides child-process lifecycle, bounded command execution,
+// and IPC socketpair helpers for host wall drivers.
 package procrun
 
 import (

@@ -17,7 +17,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall"
-	"github.com/iamlakshya/simstim/internal/wall/procrun"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -214,7 +213,7 @@ func installFromTarballWithPin(ctx context.Context, tarballPath, destDir string,
 	if _, err := verifyRuntimeDirWithPin(stage, pin); err != nil {
 		return err
 	}
-	if err := procrun.PublishDirAtomic(stage, cleanDest); err != nil {
+	if err := wall.PublishDirAtomic(stage, cleanDest); err != nil {
 		return fmt.Errorf("install gVisor runtime at %s: %w", cleanDest, err)
 	}
 	if withReceipt {

@@ -55,7 +55,7 @@ func defaultProbeDeps() ProbeDeps {
 		GOOS:          runtime.GOOS,
 		GOARCH:        runtime.GOARCH,
 		NumCPU:        runtime.NumCPU,
-		KernelRelease: procrun.KernelRelease,
+		KernelRelease: wall.KernelRelease,
 		Stat:          os.Stat,
 		DeviceMeta:    readDeviceMeta,
 		CheckDeviceRW: checkNitroRW,

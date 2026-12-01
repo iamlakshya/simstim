@@ -192,7 +192,7 @@ func deleteRunscContainer(ctx context.Context, runscPath, rootDir, cid string) e
 	if err == nil || isContainerNotFound(string(out)) {
 		return nil
 	}
-	msg := procrun.FirstNonEmptyLine(string(out))
+	msg := wall.FirstNonEmptyLine(string(out))
 	if msg != "" {
 		return fmt.Errorf("delete gVisor container %s: %w (%s). Try: run %s delete --force --root %s %s", cid, err, msg, runscPath, rootDir, cid)
 	}

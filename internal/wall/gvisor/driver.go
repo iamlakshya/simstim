@@ -6,7 +6,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/guestenv"
-	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 const savedSpecName = "gvisor-wall.json"
@@ -42,7 +41,7 @@ func prepareDriver(wspec wall.Spec) (wall.Sandbox, error) {
 
 func openDriver(sessionDir string) (wall.Sandbox, error) {
 	var gs Spec
-	if err := procrun.ReadJSON(sessionDir, savedSpecName, &gs); err != nil {
+	if err := wall.ReadJSON(sessionDir, savedSpecName, &gs); err != nil {
 		return nil, err
 	}
 	if gs.SessionDir == "" {

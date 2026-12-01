@@ -13,7 +13,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/guestenv"
-	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // Mount describes one host-to-guest bind mount inside the OCI bundle.
@@ -233,7 +232,7 @@ func PrepareBundle(bundleDir string, spec Spec) (*BundlePlan, error) {
 	if err := wall.WriteJSONAtomic(filepath.Join(stageDir, "config.json"), plan.Config, 0o600); err != nil {
 		return nil, fmt.Errorf("write OCI config.json: %w", err)
 	}
-	if err := procrun.PublishDirAtomic(stageDir, cleanBundle); err != nil {
+	if err := wall.PublishDirAtomic(stageDir, cleanBundle); err != nil {
 		return nil, fmt.Errorf("publish OCI bundle: %w", err)
 	}
 	return plan, nil

@@ -15,7 +15,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
-	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // DriverName is the registered wall.Driver name for the unwalled driver.
@@ -65,7 +64,7 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 // Open reopens a previously prepared none-driver sandbox from sessionDir.
 func (Driver) Open(_ context.Context, sessionDir string) (wall.Sandbox, error) {
 	var ns Spec
-	if err := procrun.ReadJSON(sessionDir, savedSpecName, &ns); err != nil {
+	if err := wall.ReadJSON(sessionDir, savedSpecName, &ns); err != nil {
 		return nil, err
 	}
 	return NewSandbox(ns), nil

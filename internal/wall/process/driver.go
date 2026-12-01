@@ -6,7 +6,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/guestenv"
-	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 const savedSpecName = "process-wall.json"
@@ -40,7 +39,7 @@ func prepareDriver(wspec wall.Spec) (wall.Sandbox, error) {
 
 func openDriver(sessionDir string) (wall.Sandbox, error) {
 	var ps Spec
-	if err := procrun.ReadJSON(sessionDir, savedSpecName, &ps); err != nil {
+	if err := wall.ReadJSON(sessionDir, savedSpecName, &ps); err != nil {
 		return nil, err
 	}
 	return NewSandbox(ps), nil

@@ -343,7 +343,7 @@ func sandboxCgroupName(id string) string {
 func BwrapVersion(ctx context.Context, bwrapPath string) string {
 	if bwrapPath == "" {
 		var err error
-		appArmorRestrict := procrun.ReadIntEquals(os.ReadFile, procAppArmorUserNS, 1)
+		appArmorRestrict := wall.ReadIntEquals(os.ReadFile, procAppArmorUserNS, 1)
 		bwrapPath, err = resolveBwrapPath(exec.LookPath, os.Stat, appArmorRestrict)
 		if err != nil {
 			return ""

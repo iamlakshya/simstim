@@ -74,7 +74,7 @@ func defaultProbeDeps() ProbeDeps {
 	return ProbeDeps{
 		GOOS:          runtime.GOOS,
 		GOARCH:        runtime.GOARCH,
-		KernelRelease: procrun.KernelRelease,
+		KernelRelease: wall.KernelRelease,
 		ReadFile:      os.ReadFile,
 		Stat:          os.Stat,
 		LookPath:      exec.LookPath,
@@ -128,7 +128,7 @@ func collectProbeState(ctx context.Context, d ProbeDeps, p *wall.Probe) probeSta
 	facts := p.Facts
 	st := probeState{
 		release:          strings.TrimSpace(d.KernelRelease()),
-		appArmorRestrict: procrun.ReadIntEquals(d.ReadFile, procAppArmorUserNS, 1),
+		appArmorRestrict: wall.ReadIntEquals(d.ReadFile, procAppArmorUserNS, 1),
 	}
 	if d.ReadFile != nil {
 		if raw, err := d.ReadFile(AppArmorProfilePath()); err == nil {
@@ -136,8 +136,8 @@ func collectProbeState(ctx context.Context, d ProbeDeps, p *wall.Probe) probeSta
 			st.profileText = string(raw)
 		}
 	}
-	st.maxUserNS, st.hasMaxUserNS = procrun.ReadInt(d.ReadFile, procMaxUserNS)
-	st.unprivClone, st.hasUnprivClone = procrun.ReadInt(d.ReadFile, procUnprivUserNSClone)
+	st.maxUserNS, st.hasMaxUserNS = wall.ReadInt(d.ReadFile, procMaxUserNS)
+	st.unprivClone, st.hasUnprivClone = wall.ReadInt(d.ReadFile, procUnprivUserNSClone)
 
 	if st.release != "" {
 		facts["kernel"] = st.release
@@ -171,7 +171,7 @@ func collectProbeState(ctx context.Context, d ProbeDeps, p *wall.Probe) probeSta
 		sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if err := d.SmokeRun(sctx, st.runscPath); err != nil {
-			st.smokeErr = procrun.FirstNonEmptyLine(err.Error())
+			st.smokeErr = wall.FirstNonEmptyLine(err.Error())
 			facts["smoke_ok"] = "false"
 			if st.smokeErr != "" {
 				facts["smoke_error"] = st.smokeErr
@@ -205,11 +205,11 @@ func diagnoseProbe(p *wall.Probe, st probeState) {
 	case !st.smokeOK && st.hasMaxUserNS && st.maxUserNS == 0:
 		p.Code = "wall_setup"
 		p.Reason = "user namespaces are disabled (user.max_user_namespaces = 0)"
-		p.Fix = procrun.UserNSSysctlFix("user.max_user_namespaces", "15000")
+		p.Fix = wall.UserNSSysctlFix("user.max_user_namespaces", "15000")
 	case !st.smokeOK && st.hasUnprivClone && st.unprivClone == 0:
 		p.Code = "wall_setup"
 		p.Reason = "unprivileged user namespaces are disabled (kernel.unprivileged_userns_clone = 0)"
-		p.Fix = procrun.UserNSSysctlFix("kernel.unprivileged_userns_clone", "1")
+		p.Fix = wall.UserNSSysctlFix("kernel.unprivileged_userns_clone", "1")
 	case !st.smokeOK && st.appArmorRestrict:
 		p.Code = "wall_setup"
 		p.Reason = "Ubuntu's AppArmor user-namespace restriction blocks runsc (kernel.apparmor_restrict_unprivileged_userns = 1)"
@@ -256,7 +256,7 @@ func parseRunscVersion(out string) string {
 			return strings.TrimSpace(rest)
 		}
 	}
-	return procrun.FirstNonEmptyLine(out)
+	return wall.FirstNonEmptyLine(out)
 }
 
 // runSmokeTest executes a real runsc smoke container with the exact spec 21.4
@@ -301,7 +301,7 @@ func runSmokeTest(ctx context.Context, runscPath string) error {
 	}
 	out, err := procrun.RunCmd(ctx, runscPath, args...)
 	if err != nil {
-		msg := procrun.FirstNonEmptyLine(string(out))
+		msg := wall.FirstNonEmptyLine(string(out))
 		if msg != "" {
 			return fmt.Errorf("%s (%w)", msg, err)
 		}

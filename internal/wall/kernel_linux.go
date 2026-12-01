@@ -1,6 +1,6 @@
 //go:build linux
 
-package procrun
+package wall
 
 import "golang.org/x/sys/unix"
 
