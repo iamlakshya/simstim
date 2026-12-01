@@ -128,6 +128,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		c.Stdin = devnull
 		c.Stdout = devnull
 		c.Stderr = &s.stderr
+		c.WaitDelay = procrun.DefaultReapWaitDelay
 		c.ExtraFiles = extraFiles
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if useCgroup && cg != nil && cg.FD() >= 0 {

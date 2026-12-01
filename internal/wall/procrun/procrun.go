@@ -10,11 +10,20 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
-const defaultBoundedBufferBytes = 8 << 10
+const (
+	defaultBoundedBufferBytes = 8 << 10
+	// DefaultReapWaitDelay bounds how long cmd.Wait drains inherited stdout/stderr
+	// pipes after the direct child exits when a detached descendant still holds
+	// a pipe open.
+	DefaultReapWaitDelay = 500 * time.Millisecond
+)
+
+var waitUnreapedFn = waitUnreaped
 
 // CgroupController is the subset of *wall.ChildCgroup used for freezing,
 // thawing and removing a sandbox's delegated child cgroup.
@@ -124,26 +133,39 @@ func (g *ProcessGuard) WithLivePID(done <-chan struct{}, fn func(pid int) error)
 	return true, fn(g.pid)
 }
 
-// Reap waits until cmd exits without reaping it yet (on Linux, via
-// waitid(WEXITED|WNOWAIT)), marks the PID invalidated under the exclusive lock
-// so no concurrent WithLivePID can signal a recycled PID, and then calls
-// cmd.Wait() to reap the zombie and collect its exit status.
+// Reap waits until cmd exits without reaping it yet (on Linux via
+// waitid(WEXITED|WNOWAIT) and on BSD/macOS via kqueue NOTE_EXIT), terminates
+// any surviving descendants in cmd's own process group while the PID is still
+// reserved, marks the PID invalidated under the exclusive lock so no
+// concurrent WithLivePID can signal a recycled PID, and then calls cmd.Wait()
+// to reap the zombie and collect its exit status. If the non-reaping exit
+// watch fails (or is unsupported on the host OS), the PID stays valid for
+// WithLivePID until cmd.Wait() completes.
 func (g *ProcessGuard) Reap(cmd *exec.Cmd) error {
 	var pid int
 	if cmd != nil && cmd.Process != nil {
 		pid = cmd.Process.Pid
 	}
-	if pid > 0 {
-		waitUnreaped(pid)
+	observed := pid > 0 && waitUnreapedFn(pid)
+	if observed {
+		killOwnedProcessGroup(cmd, pid)
+		g.invalidate()
 	}
+	err := cmd.Wait()
+	if !observed {
+		g.invalidate()
+	}
+	if err != nil {
+		return fmt.Errorf("wait child process: %w", err)
+	}
+	return nil
+}
+
+func (g *ProcessGuard) invalidate() {
 	g.mu.Lock()
 	g.exited = true
 	g.pid = 0
 	g.mu.Unlock()
-	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("wait child process: %w", err)
-	}
-	return nil
 }
 
 func isClosed(ch <-chan struct{}) bool {
