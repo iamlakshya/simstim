@@ -1,6 +1,8 @@
 package egress
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"io"
 	"net/http"
@@ -146,4 +148,88 @@ func FuzzUsageSSE(f *testing.F) {
 		obs.Write(data)
 		_ = obs.Finish()
 	})
+}
+
+func TestNewUsageReadCloserReplaysBytesOnInvalidGzip(t *testing.T) {
+	// Test both a short non-gzip payload and one exceeding bufio's 4 KiB read-ahead.
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{"short_json", `{"model":"gpt-5","usage":{"input_tokens":12,"output_tokens":8,"total_tokens":20}}`},
+		{"large_plain_text", `{"model":"gpt-5","pad":"` + strings.Repeat("A", 8192) + `","usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs := newUsageObserver(WireOpenAIResponses, 10, "application/json")
+			var gotUsage *TokenUsage
+			wrapped, decompressed := newUsageReadCloser(io.NopCloser(strings.NewReader(tc.payload)), "gzip", obs, func(_ int64, u *TokenUsage) {
+				gotUsage = u
+			})
+			if decompressed {
+				t.Fatal("expected invalid gzip header to report decompressed=false")
+			}
+			got, err := io.ReadAll(wrapped)
+			if err != nil {
+				t.Fatalf("ReadAll: %v", err)
+			}
+			_ = wrapped.Close()
+			if string(got) != tc.payload {
+				t.Fatalf("replayed body len=%d mismatch want len=%d (prefix=%q)", len(got), len(tc.payload), string(got[:min(len(got), 32)]))
+			}
+			if gotUsage == nil || gotUsage.Estimated || gotUsage.TotalTokens == 0 {
+				t.Fatalf("expected observer to parse usage from replayed plain JSON, got %+v", gotUsage)
+			}
+		})
+	}
+
+	// Valid gzip body still decompresses cleanly.
+	const wantPlain = `{"model":"gpt-5","usage":{"input_tokens":5,"output_tokens":6,"total_tokens":11}}`
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	_, _ = io.WriteString(gw, wantPlain)
+	_ = gw.Close()
+	obs := newUsageObserver(WireOpenAIResponses, 10, "application/json")
+	wrapped, decompressed := newUsageReadCloser(io.NopCloser(bytes.NewReader(gzBuf.Bytes())), "gzip", obs, nil)
+	if !decompressed {
+		t.Fatal("expected valid gzip to report decompressed=true")
+	}
+	got, err := io.ReadAll(wrapped)
+	if err != nil {
+		t.Fatalf("ReadAll valid gzip: %v", err)
+	}
+	_ = wrapped.Close()
+	if string(got) != wantPlain {
+		t.Fatalf("valid gzip body = %q, want %q", string(got), wantPlain)
+	}
+}
+
+func TestShouldCountUsageDerivesSubscriptionPathsFromAgentTable(t *testing.T) {
+	yes := []struct {
+		wire, path string
+	}{
+		{WireAnthropicMessages, "/v1/messages"},
+		{WireOpenAIResponses, "/v1/responses"},
+		{WireOpenAIResponses, "/backend-api/codex/responses"},
+		{WireOpenAIResponses, "/v1/chat/completions"},
+		{WireOpenAIChat, "/v1/chat/completions"},
+	}
+	for _, tc := range yes {
+		if !shouldCountUsage(tc.wire, "POST", tc.path, http.StatusOK) {
+			t.Errorf("shouldCountUsage(%q, POST, %q, 200) = false, want true", tc.wire, tc.path)
+		}
+	}
+	no := []struct {
+		wire, method, path string
+	}{
+		{WireAnthropicMessages, "POST", "/v1/messages/count_tokens"},
+		{WireOpenAIResponses, "POST", "/backend-api/codex/responses/compact"},
+		{WireOpenAIResponses, "POST", "/backend-api/codex/responses/input_tokens"},
+		{WireOpenAIResponses, "GET", "/backend-api/codex/models"},
+		{WireOpenAIResponses, "GET", "/v1/models"},
+	}
+	for _, tc := range no {
+		if shouldCountUsage(tc.wire, tc.method, tc.path, http.StatusOK) {
+			t.Errorf("shouldCountUsage(%q, %s, %q, 200) = true, want false", tc.wire, tc.method, tc.path)
+		}
+	}
 }

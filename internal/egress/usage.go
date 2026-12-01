@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
@@ -20,20 +21,58 @@ type TokenUsage = api.TokenUsage
 // UsageSummary is the session-wide token count returned by the "usage" ctl op.
 type UsageSummary = api.SessionUsage
 
+var (
+	usagePathsOnce   sync.Once
+	usagePathsByWire map[string]map[string]bool
+)
+
+func loadUsagePaths() map[string]map[string]bool {
+	usagePathsOnce.Do(func() {
+		m := map[string]map[string]bool{
+			WireAnthropicMessages: {"/v1/messages": true},
+			WireOpenAIResponses:   {"/v1/responses": true, "/v1/chat/completions": true},
+			WireOpenAIChat:        {"/v1/chat/completions": true, "/v1/responses": true},
+		}
+		for _, a := range agents.Table {
+			collectGuardUsagePaths(m, a.ModelGuard)
+			if a.SubscriptionGateway != nil {
+				collectGuardUsagePaths(m, a.SubscriptionGateway.Guard)
+			}
+		}
+		usagePathsByWire = m
+	})
+	return usagePathsByWire
+}
+
+func collectGuardUsagePaths(dst map[string]map[string]bool, g *agents.ModelGuard) {
+	if g == nil || g.Wire == "" {
+		return
+	}
+	for _, entry := range g.Paths {
+		method, p, ok := strings.Cut(strings.TrimSpace(entry), " ")
+		p = strings.TrimSpace(p)
+		if !ok || !strings.EqualFold(method, "POST") {
+			continue
+		}
+		match := (g.Wire == WireAnthropicMessages && strings.HasSuffix(p, "/messages")) ||
+			((g.Wire == WireOpenAIResponses || g.Wire == WireOpenAIChat) && (strings.HasSuffix(p, "/responses") || strings.HasSuffix(p, "/chat/completions")))
+		if !match {
+			continue
+		}
+		if dst[g.Wire] == nil {
+			dst[g.Wire] = map[string]bool{}
+		}
+		dst[g.Wire][p] = true
+	}
+}
+
 // shouldCountUsage reports whether a 2xx response on wire+path carries model
 // generation usage (spec 17.8: count_tokens and GET /v1/models count nothing).
 func shouldCountUsage(wire, method, cleanPath string, status int) bool {
 	if status < 200 || status >= 300 || !strings.EqualFold(method, "POST") {
 		return false
 	}
-	switch wire {
-	case WireAnthropicMessages:
-		return cleanPath == "/v1/messages"
-	case WireOpenAIResponses, WireOpenAIChat:
-		return cleanPath == "/v1/responses" || cleanPath == "/backend-api/codex/responses" || cleanPath == "/v1/chat/completions"
-	default:
-		return false
-	}
+	return loadUsagePaths()[wire][cleanPath]
 }
 
 // usageObserver incrementally parses SSE or plain JSON responses as bytes pass
@@ -368,14 +407,37 @@ type usageReadCloser struct {
 	onDone   func(down int64, usage *TokenUsage)
 }
 
+type replayOnFailReader struct {
+	r         io.Reader
+	recording bool
+	buf       bytes.Buffer
+}
+
+func (rr *replayOnFailReader) Read(p []byte) (int, error) {
+	n, err := rr.r.Read(p)
+	if n > 0 && rr.recording {
+		rr.buf.Write(p[:n])
+	}
+	return n, err //nolint:wrapcheck // preserve io.EOF and underlying stream errors
+}
+
 func newUsageReadCloser(rc io.ReadCloser, contentEncoding string, obs *usageObserver, onDone func(int64, *TokenUsage)) (io.ReadCloser, bool) {
 	decoded := rc
 	decompressed := false
 	switch strings.ToLower(strings.TrimSpace(contentEncoding)) {
 	case "gzip":
-		if gr, err := gzip.NewReader(rc); err == nil {
+		rec := &replayOnFailReader{r: rc, recording: true}
+		if gr, err := gzip.NewReader(rec); err == nil {
+			rec.recording = false
+			rec.buf.Reset()
 			decoded = &stackedCloser{Reader: gr, closers: []io.Closer{gr, rc}}
 			decompressed = true
+		} else {
+			rec.recording = false
+			decoded = &stackedCloser{
+				Reader:  io.MultiReader(bytes.NewReader(rec.buf.Bytes()), rc),
+				closers: []io.Closer{rc},
+			}
 		}
 	case "deflate":
 		fr := flate.NewReader(rc)
