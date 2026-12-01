@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 // handleUpdate replaces cfg.TargetPath with a strictly newer release binary
@@ -29,22 +29,22 @@ func handleUpdate(cfg Config, r *bufio.Reader, req updateRequest) response {
 		return errResp("read launcher signature: " + err.Error())
 	}
 
-	if err := supply.VerifyLaunchEnvelopeSignature(meta, sig, cfg.Signers, cfg.Namespace); err != nil {
+	if err := launch.VerifyEnvelopeSignature(meta, sig, cfg.Signers, cfg.Namespace); err != nil {
 		return errResp("envelope signature verification failed: " + err.Error())
 	}
 
-	env, err := supply.DecodeLaunchEnvelope(meta)
+	env, err := launch.DecodeEnvelope(meta)
 	if err != nil {
 		return errResp("invalid launcher envelope: " + err.Error())
 	}
-	if env.Role != supply.LaunchRole {
+	if env.Role != launch.Role {
 		return errResp("envelope role must be launch")
 	}
 	if env.Arch != cfg.Arch {
 		return errResp(fmt.Sprintf("envelope arch %q does not match host arch %q", env.Arch, cfg.Arch))
 	}
 	curVer := strings.TrimPrefix(strings.TrimSpace(cfg.CurrentVersion), "v")
-	cmp, err := supply.CompareSemver(env.Version, curVer)
+	cmp, err := launch.CompareSemver(env.Version, curVer)
 	if err != nil {
 		return errResp("cannot compare version: " + err.Error())
 	}

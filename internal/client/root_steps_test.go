@@ -18,7 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 func TestPlanRootStepsKVMAndAppArmor(t *testing.T) {
@@ -325,7 +325,7 @@ func TestRunRootApplyScriptSessionMachineUsesStdin(t *testing.T) {
 
 func rewriteLauncherScriptForRoot(root, sc string) string {
 	sc = strings.ReplaceAll(sc, "/var/lib/"+brand.Name, filepath.Join(root, "var", "lib", brand.Name))
-	sc = strings.ReplaceAll(sc, supply.LaunchInstallDir(), filepath.Join(root, "usr", "local", "libexec", brand.Name))
+	sc = strings.ReplaceAll(sc, launch.InstallDir(), filepath.Join(root, "usr", "local", "libexec", brand.Name))
 	sc = strings.ReplaceAll(sc, "/etc/sudoers.d", filepath.Join(root, "etc", "sudoers.d"))
 	sc = strings.ReplaceAll(sc, " -o root -g root", "")
 	sc = strings.ReplaceAll(sc, "chown root:root ", "true ")
@@ -462,7 +462,7 @@ func TestPlanRootStepsSeparateAccountsLauncher(t *testing.T) {
 	if got := strings.Join(plan.StepIDs(), ","); got != "slots,launcher" {
 		t.Fatalf("steps = %q, want slots,launcher", got)
 	}
-	wantSudoers := `me ALL=(root) NOPASSWD: ` + supply.LaunchInstallPath() + ` ""`
+	wantSudoers := `me ALL=(root) NOPASSWD: ` + launch.InstallPath() + ` ""`
 	if client.LauncherSudoersLine("me") != wantSudoers {
 		t.Fatalf("LauncherSudoersLine = %q, want %q", client.LauncherSudoersLine("me"), wantSudoers)
 	}
@@ -474,7 +474,7 @@ func TestPlanRootStepsSeparateAccountsLauncher(t *testing.T) {
 	}
 	// Verify TOCTOU ordering: copy into root-owned 0600 .new BEFORE sha256sum -c
 	// on .new, and chmod 0755 + mv -f AFTER sha256sum passes.
-	qNew := client.SingleQuotePOSIX(supply.LaunchInstallPath() + ".new")
+	qNew := client.SingleQuotePOSIX(launch.InstallPath() + ".new")
 	copyIdx := strings.Index(plan.Script, "install -m 0600 -o root -g root "+client.SingleQuotePOSIX(staged)+" "+qNew)
 	hashIdx := strings.Index(plan.Script, "sha256sum -c")
 	chmodIdx := strings.Index(plan.Script, "chmod 0755 "+qNew)
@@ -482,7 +482,7 @@ func TestPlanRootStepsSeparateAccountsLauncher(t *testing.T) {
 	if copyIdx < 0 || hashIdx < 0 || chmodIdx < 0 || moveIdx < 0 || copyIdx >= hashIdx || hashIdx >= chmodIdx || chmodIdx >= moveIdx {
 		t.Fatalf("script must install 0600 .new before sha256sum -c before chmod and mv:\n%s", plan.Script)
 	}
-	if !strings.Contains(plan.Script, "if [ -L "+client.SingleQuotePOSIX(supply.LaunchInstallDir())+" ] || [ -d "+client.SingleQuotePOSIX(supply.LaunchInstallPath())+" ]; then exit 1; fi") ||
+	if !strings.Contains(plan.Script, "if [ -L "+client.SingleQuotePOSIX(launch.InstallDir())+" ] || [ -d "+client.SingleQuotePOSIX(launch.InstallPath())+" ]; then exit 1; fi") ||
 		!strings.Contains(plan.Script, "if [ -L '/etc/sudoers.d' ] || [ -d "+client.SingleQuotePOSIX(client.LauncherSudoersPath("me"))+" ]; then exit 1; fi") {
 		t.Fatalf("script missing symlink/directory destination guards:\n%s", plan.Script)
 	}
@@ -491,7 +491,7 @@ func TestPlanRootStepsSeparateAccountsLauncher(t *testing.T) {
 	undoLauncherIdx := strings.Index(plan.UndoScript, "# undo launcher")
 	undoSlotsIdx := strings.Index(plan.UndoScript, "# undo slots")
 	sudoIdx := strings.Index(plan.UndoScript, client.LauncherSudoersPath("me"))
-	binIdx := strings.Index(plan.UndoScript, supply.LaunchInstallPath())
+	binIdx := strings.Index(plan.UndoScript, launch.InstallPath())
 	if undoLauncherIdx < 0 || undoSlotsIdx < 0 || undoLauncherIdx >= undoSlotsIdx || sudoIdx < 0 || binIdx < 0 || sudoIdx >= binIdx {
 		t.Fatalf("undo must remove sudoers line before launcher binary and slots:\n%s", plan.UndoScript)
 	}
@@ -640,8 +640,8 @@ func TestSlotsRootStepApplyNitroAndMultiUserUndo(t *testing.T) {
 	runSh("bob apply", bobApply)
 
 	// Verify all 16 slot accounts and Nitro udev entries exist.
-	for i := range supply.SlotCount {
-		acct := supply.SlotAccountName(i)
+	for i := range launch.SlotCount {
+		acct := launch.SlotAccountName(i)
 		raw, err := os.ReadFile(filepath.Join(shimState, "users", acct))
 		if err != nil {
 			t.Fatalf("missing slot account %s: %v", acct, err)
@@ -654,7 +654,7 @@ func TestSlotsRootStepApplyNitroAndMultiUserUndo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(udevAfterApply), supply.SlotAccountName(0)+":rw") || !strings.Contains(string(udevAfterApply), supply.SlotAccountName(15)+":rw") {
+	if !strings.Contains(string(udevAfterApply), launch.SlotAccountName(0)+":rw") || !strings.Contains(string(udevAfterApply), launch.SlotAccountName(15)+":rw") {
 		t.Fatalf("udev rules missing slot entries:\n%s", string(udevAfterApply))
 	}
 
@@ -667,7 +667,7 @@ func TestSlotsRootStepApplyNitroAndMultiUserUndo(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "var", "lib", brand.Name, "store", "sha256")); err != nil {
 		t.Fatalf("alice undo removed shared store while bob still active: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(shimState, "users", supply.SlotAccountName(0))); err != nil {
+	if _, err := os.Stat(filepath.Join(shimState, "users", launch.SlotAccountName(0))); err != nil {
 		t.Fatalf("alice undo removed slot accounts while bob still active: %v", err)
 	}
 
@@ -681,8 +681,8 @@ func TestSlotsRootStepApplyNitroAndMultiUserUndo(t *testing.T) {
 		filepath.Join(root, "var", "lib", brand.Name, "slots"),
 		filepath.Join(root, "var", "lib", brand.Name, "sessions"),
 		filepath.Join(root, "var", "lib", brand.Name, "vms"),
-		filepath.Join(shimState, "users", supply.SlotAccountName(0)),
-		filepath.Join(shimState, "users", supply.SlotAccountName(15)),
+		filepath.Join(shimState, "users", launch.SlotAccountName(0)),
+		filepath.Join(shimState, "users", launch.SlotAccountName(15)),
 	} {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
 			t.Errorf("bob undo left %s behind (err=%v)", gone, err)
@@ -692,7 +692,7 @@ func TestSlotsRootStepApplyNitroAndMultiUserUndo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bob undo deleted non-slot user Nitro udev rule: %v", err)
 	}
-	if !strings.Contains(string(udevAfterUndo), "u:alice:rw") || strings.Contains(string(udevAfterUndo), supply.SlotAccountName(0)) {
+	if !strings.Contains(string(udevAfterUndo), "u:alice:rw") || strings.Contains(string(udevAfterUndo), launch.SlotAccountName(0)) {
 		t.Fatalf("unexpected udev rules after undo:\n%s", string(udevAfterUndo))
 	}
 

@@ -21,7 +21,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 // LauncherSlotInfo mirrors one slot status entry returned by the root-owned
@@ -101,10 +101,10 @@ func defaultSeparateAccountsActive() bool {
 	if runtime.GOOS != "linux" {
 		return false
 	}
-	if !isRootOwnedPath(supply.LaunchInstallPath(), false) {
+	if !isRootOwnedPath(launch.InstallPath(), false) {
 		return false
 	}
-	if !isRootOwnedPath(supply.SlotLocksDir(), true) || !isRootOwnedPath(supply.SlotStoreSHA256Dir(), true) {
+	if !isRootOwnedPath(launch.SlotLocksDir(), true) || !isRootOwnedPath(launch.SlotStoreSHA256Dir(), true) {
 		return false
 	}
 	u, err := user.Current()
@@ -123,7 +123,7 @@ func defaultLauncherExec(ctx context.Context, reqLine []byte, payload io.Reader)
 		}
 	}
 	// Pass ZERO arguments to the launcher matching the sudoers "" rule (spec 14.4.6).
-	cmd := exec.CommandContext(ctx, sudoBin, "-n", supply.LaunchInstallPath())
+	cmd := exec.CommandContext(ctx, sudoBin, "-n", launch.InstallPath())
 	lineWithNL := append(slices.Clone(reqLine), '\n')
 	if payload != nil {
 		cmd.Stdin = io.MultiReader(bytes.NewReader(lineWithNL), payload)
@@ -201,7 +201,7 @@ func FileSHA256(path string) (string, int64, error) {
 // LauncherStore ensures the file at path (with expected lowercase sha256Hex)
 // is present in the root-owned store (/var/lib/<brand>/store/sha256/<hex>).
 func LauncherStore(ctx context.Context, path, sha256Hex string) error {
-	if fi, err := os.Lstat(filepath.Join(supply.SlotStoreSHA256Dir(), sha256Hex)); err == nil && fi.Mode().IsRegular() {
+	if fi, err := os.Lstat(filepath.Join(launch.SlotStoreSHA256Dir(), sha256Hex)); err == nil && fi.Mode().IsRegular() {
 		return nil
 	}
 	f, err := os.Open(filepath.Clean(path))
@@ -314,7 +314,7 @@ func LauncherStart(ctx context.Context, req LauncherStartReq, hostName string) (
 	if !resp.OK {
 		if resp.Code == api.CodeNoRoom {
 			return LauncherResp{}, UserError(api.CodeNoRoom,
-				fmt.Sprintf("%s has no free slot: %d sandboxes run under accounts of their own", label, supply.SlotCount),
+				fmt.Sprintf("%s has no free slot: %d sandboxes run under accounts of their own", label, launch.SlotCount),
 				fmt.Sprintf("%s ls %s, then stop one", brand.Name, arg))
 		}
 		return LauncherResp{}, UserError(api.CodeLauncherRefused,
@@ -414,7 +414,7 @@ func checkSlotAdmission(m *Manifest) error {
 	if free == 0 {
 		total := len(slots)
 		if total == 0 {
-			total = supply.SlotCount
+			total = launch.SlotCount
 		}
 		label, arg := launcherHostLabels(m.HostName)
 		return UserError(api.CodeNoRoom,

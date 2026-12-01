@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 // ReleaseManifest is the signed release's release-manifest.json naming every
@@ -349,7 +351,7 @@ func verifyManifestItem(it Item, assetDir string) error {
 	if err := checkHTTPSURL(it.Name, it.URL); err != nil {
 		return err
 	}
-	if !IsLowerSHA256Hex(it.SHA256) || it.Size <= 0 {
+	if !launch.IsLowerSHA256Hex(it.SHA256) || it.Size <= 0 {
 		return fmt.Errorf("supply: manifest item %s (%s) has invalid digest or size. Try: regenerate release-manifest.json", it.Name, it.Arch)
 	}
 	if it.Kind == "kernel" && strings.TrimSpace(it.SourceURL) == "" {
@@ -377,18 +379,18 @@ func verifyManifestItem(it Item, assetDir string) error {
 			return err
 		}
 	}
-	if it.Kind == LaunchRole {
-		envPath := filepath.Join(assetDir, LaunchEnvelopeAssetName(it.Arch))
+	if it.Kind == launch.Role {
+		envPath := filepath.Join(assetDir, launch.EnvelopeAssetName(it.Arch))
 		rawEnv, err := os.ReadFile(filepath.Clean(envPath))
 		if err != nil {
-			return fmt.Errorf("supply: read launcher envelope %s: %w. Try: generate %s with cmd/supply launch-envelope", envPath, err, LaunchEnvelopeAssetName(it.Arch))
+			return fmt.Errorf("supply: read launcher envelope %s: %w. Try: generate %s with cmd/supply launch-envelope", envPath, err, launch.EnvelopeAssetName(it.Arch))
 		}
-		env, derr := DecodeLaunchEnvelope(rawEnv)
+		env, derr := launch.DecodeEnvelope(rawEnv)
 		if derr != nil {
 			return derr
 		}
 		if env.Arch != it.Arch || env.Version != it.Version || env.SHA256 != strings.ToLower(it.SHA256) {
-			return fmt.Errorf("supply: %s does not match manifest launch item %s (%s). Try: regenerate %s", envPath, it.Asset, it.Version, LaunchEnvelopeAssetName(it.Arch))
+			return fmt.Errorf("supply: %s does not match manifest launch item %s (%s). Try: regenerate %s", envPath, it.Asset, it.Version, launch.EnvelopeAssetName(it.Arch))
 		}
 	}
 	return nil
@@ -398,7 +400,7 @@ func verifyManifestFSVerity(it Item, assetName, path string) error {
 	if it.FSVerity == "" {
 		return nil
 	}
-	if !IsLowerSHA256Hex(it.FSVerity) {
+	if !launch.IsLowerSHA256Hex(it.FSVerity) {
 		return fmt.Errorf("supply: manifest item %s (%s) has invalid fsverity digest. Try: regenerate release-manifest.json", it.Name, it.Arch)
 	}
 	gotFSV, _, err := FileFSVerityDigest(path)

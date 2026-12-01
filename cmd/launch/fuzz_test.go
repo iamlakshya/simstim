@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 func assertCanonicalObjectKeys(t *testing.T, data []byte) {
@@ -68,7 +68,7 @@ func FuzzParseRequest(f *testing.F) {
 				t.Fatalf("accepted invalid update bounds: %+v", req.Update)
 			}
 		case opStore:
-			if !supply.IsLowerSHA256Hex(req.Store.SHA256) || req.Store.Size <= 0 || req.Store.Size > maxStoreBytes {
+			if !launch.IsLowerSHA256Hex(req.Store.SHA256) || req.Store.Size <= 0 || req.Store.Size > maxStoreBytes {
 				t.Fatalf("accepted invalid store request: %+v", req.Store)
 			}
 		case opPrepare:
@@ -80,7 +80,7 @@ func FuzzParseRequest(f *testing.F) {
 				t.Fatalf("accepted invalid start session %q", req.Start.Session)
 			}
 			for _, h := range []string{req.Start.VMM, req.Start.Kernel, req.Start.Tools, req.Start.Image, req.Start.Agents, req.Start.ToolsRootHash, req.Start.ImageRootHash} {
-				if !supply.IsLowerSHA256Hex(h) {
+				if !launch.IsLowerSHA256Hex(h) {
 					t.Fatalf("accepted invalid start digest %q", h)
 				}
 			}
@@ -101,7 +101,7 @@ func FuzzParseRequest(f *testing.F) {
 				t.Fatalf("accepted oversized keep list: %d", len(req.Prune.Keep))
 			}
 			for _, d := range req.Prune.Keep {
-				if !supply.IsLowerSHA256Hex(d) {
+				if !launch.IsLowerSHA256Hex(d) {
 					t.Fatalf("accepted invalid prune digest %q", d)
 				}
 			}
@@ -120,15 +120,15 @@ func FuzzDecodeLaunchEnvelope(f *testing.F) {
 	f.Add([]byte("{\"role\":\"launch\",\"version\":\"0.6.0\",\"arch\":\"amd64\",\"\u017fha256\":\"" + validSHA + "\"}"))
 	f.Add([]byte(`{}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		env, err := supply.DecodeLaunchEnvelope(data)
+		env, err := launch.DecodeEnvelope(data)
 		if err != nil {
 			return
 		}
 		assertCanonicalObjectKeys(t, data)
-		if env.Role != supply.LaunchRole || (env.Arch != "amd64" && env.Arch != "arm64") || !supply.IsLowerSHA256Hex(env.SHA256) {
+		if env.Role != launch.Role || (env.Arch != "amd64" && env.Arch != "arm64") || !launch.IsLowerSHA256Hex(env.SHA256) {
 			t.Fatalf("accepted invalid launch envelope: %+v", env)
 		}
-		if _, err := supply.ParseSemver(env.Version); err != nil {
+		if _, err := launch.ParseSemver(env.Version); err != nil {
 			t.Fatalf("accepted invalid semver %q: %v", env.Version, err)
 		}
 	})

@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/client/helpers"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -42,12 +42,12 @@ func defaultConfig() Config {
 	return Config{
 		CurrentVersion: version.Version,
 		Arch:           runtime.GOARCH,
-		TargetPath:     supply.LaunchInstallPath(),
+		TargetPath:     launch.InstallPath(),
 		Signers:        helpers.ReleaseSigners,
-		Namespace:      supply.LaunchNamespace(),
-		BaseDir:        supply.SlotStateBaseDir(),
-		SlotCount:      supply.SlotCount,
-		SlotPrefix:     supply.SlotAccountPrefix(),
+		Namespace:      launch.Namespace(),
+		BaseDir:        launch.SlotStateBaseDir(),
+		SlotCount:      launch.SlotCount,
+		SlotPrefix:     launch.SlotAccountPrefix(),
 		PruneGrace:     time.Hour,
 		Now:            time.Now,
 		Ops:            defaultRuntimeOps(),
@@ -58,7 +58,7 @@ func (c Config) baseDir() string {
 	if c.BaseDir != "" {
 		return c.BaseDir
 	}
-	return supply.SlotStateBaseDir()
+	return launch.SlotStateBaseDir()
 }
 
 func (c Config) storeDir() string    { return filepath.Join(c.baseDir(), "store") }
@@ -70,13 +70,13 @@ func (c Config) slotCount() int {
 	if c.SlotCount > 0 {
 		return c.SlotCount
 	}
-	return supply.SlotCount
+	return launch.SlotCount
 }
 
 func (c Config) slotName(idx int) string {
 	prefix := c.SlotPrefix
 	if prefix == "" {
-		prefix = supply.SlotAccountPrefix()
+		prefix = launch.SlotAccountPrefix()
 	}
 	return fmt.Sprintf("%s%02d", prefix, idx)
 }

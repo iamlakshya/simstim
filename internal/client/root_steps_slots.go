@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -21,14 +21,14 @@ func SlotsRootStep(user string) (RootStepItem, error) {
 		return RootStepItem{}, fmt.Errorf("refused invalid root-step username %q", user)
 	}
 
-	prefix := supply.SlotAccountPrefix()
-	baseDir := supply.SlotStateBaseDir()
-	storeDir := supply.SlotStoreDir()
-	shaDir := supply.SlotStoreSHA256Dir()
-	incomingDir := supply.SlotStoreIncomingDir()
-	slotsDir := supply.SlotLocksDir()
-	sessionsDir := supply.SlotSessionsDir()
-	vmsDir := supply.SlotVMsDir()
+	prefix := launch.SlotAccountPrefix()
+	baseDir := launch.SlotStateBaseDir()
+	storeDir := launch.SlotStoreDir()
+	shaDir := launch.SlotStoreSHA256Dir()
+	incomingDir := launch.SlotStoreIncomingDir()
+	slotsDir := launch.SlotLocksDir()
+	sessionsDir := launch.SlotSessionsDir()
+	vmsDir := launch.SlotVMsDir()
 
 	nitroDev := wallpins.NitroDevicePath
 	nitroRules := nitroUdevRulesPath()
@@ -113,7 +113,7 @@ func SlotsRootStep(user string) (RootStepItem, error) {
 	return RootStepItem{
 		ID:          "slots",
 		Command:     cmd.String(),
-		Why:         fmt.Sprintf("create %d slot system accounts (%s00..%s%02d) and the root-owned runtime store.", supply.SlotCount, prefix, prefix, supply.SlotCount-1),
+		Why:         fmt.Sprintf("create %d slot system accounts (%s00..%s%02d) and the root-owned runtime store.", launch.SlotCount, prefix, prefix, launch.SlotCount-1),
 		Undo:        undo.String(),
 		MachineWide: true,
 	}, nil

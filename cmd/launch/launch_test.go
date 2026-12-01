@@ -17,7 +17,7 @@ import (
 	"github.com/hiddeco/sshsig"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 func makeTestKey(t *testing.T) (ssh.Signer, string) {
@@ -38,7 +38,7 @@ func makeTestKey(t *testing.T) (ssh.Signer, string) {
 	return signer, `release namespaces="file" ` + auth
 }
 
-func signEnvelope(t *testing.T, signer ssh.Signer, namespace string, env supply.LaunchEnvelope) (meta, sigPEM []byte) {
+func signEnvelope(t *testing.T, signer ssh.Signer, namespace string, env launch.Envelope) (meta, sigPEM []byte) {
 	t.Helper()
 	var err error
 	meta, err = json.Marshal(env)
@@ -116,7 +116,7 @@ func TestRefusesArgumentsAndInvalidRequestsWithoutChange(t *testing.T) {
 		Arch:           "amd64",
 		TargetPath:     target,
 		Signers:        signers,
-		Namespace:      supply.LaunchNamespace(),
+		Namespace:      launch.Namespace(),
 	}
 	before := dirSnapshot(t, dir)
 
@@ -222,13 +222,13 @@ func TestUpdateVerificationAndRefusalPaths(t *testing.T) {
 		Arch:           "amd64",
 		TargetPath:     target,
 		Signers:        signers,
-		Namespace:      supply.LaunchNamespace(),
+		Namespace:      launch.Namespace(),
 	}
 	before := dirSnapshot(t, dir)
 
 	newBin := []byte("\x7fELF-new-launcher-0.6.0-payload")
-	goodEnv := supply.LaunchEnvelope{
-		Role:    supply.LaunchRole,
+	goodEnv := launch.Envelope{
+		Role:    launch.Role,
 		Version: "0.6.0",
 		Arch:    "amd64",
 		SHA256:  shaHex(newBin),
@@ -408,13 +408,13 @@ func TestUpdateInteroperatesWithOpenSSHKeygenSign(t *testing.T) {
 
 	newBin := []byte("\x7fELF-signed-by-openssh-0.6.1")
 	metaPath := filepath.Join(dir, "launch-amd64.json")
-	env := supply.LaunchEnvelope{Role: supply.LaunchRole, Version: "0.6.1", Arch: "amd64", SHA256: shaHex(newBin)}
+	env := launch.Envelope{Role: launch.Role, Version: "0.6.1", Arch: "amd64", SHA256: shaHex(newBin)}
 	meta, _ := json.Marshal(env)
 	meta = append(meta, '\n')
 	if err := os.WriteFile(metaPath, meta, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("ssh-keygen", "-q", "-Y", "sign", "-n", supply.LaunchNamespace(), "-f", keyPath, metaPath).CombinedOutput(); err != nil {
+	if out, err := exec.Command("ssh-keygen", "-q", "-Y", "sign", "-n", launch.Namespace(), "-f", keyPath, metaPath).CombinedOutput(); err != nil {
 		t.Fatalf("ssh-keygen -Y sign: %v\n%s", err, out)
 	}
 	sigPEM, err := os.ReadFile(metaPath + ".sig")
@@ -427,7 +427,7 @@ func TestUpdateInteroperatesWithOpenSSHKeygenSign(t *testing.T) {
 		Arch:           "amd64",
 		TargetPath:     target,
 		Signers:        signers,
-		Namespace:      supply.LaunchNamespace(),
+		Namespace:      launch.Namespace(),
 	}
 	var out bytes.Buffer
 	if code := runMain(cfg, nil, bytes.NewReader(makeUpdateStream(meta, sigPEM, newBin)), &out); code != 0 {

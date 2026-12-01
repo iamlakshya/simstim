@@ -10,6 +10,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client/helpers"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 func runLaunchEnvelope(args []string) error {
@@ -30,13 +31,13 @@ func runLaunchEnvelope(args []string) error {
 	if *arch != "amd64" && *arch != "arm64" {
 		return fmt.Errorf("supply: invalid --arch %q. Try: pass --arch amd64 or arm64", *arch)
 	}
-	env, raw, err := supply.BuildLaunchEnvelope(*binary, *ver, *arch)
+	env, raw, err := launch.BuildEnvelope(*binary, *ver, *arch)
 	if err != nil {
 		return err
 	}
 	dst := strings.TrimSpace(*outPath)
 	if dst == "" {
-		dst = filepath.Join(filepath.Dir(*binary), supply.LaunchEnvelopeAssetName(*arch))
+		dst = filepath.Join(filepath.Dir(*binary), launch.EnvelopeAssetName(*arch))
 	}
 	clean := filepath.Clean(dst)
 	if err := os.MkdirAll(filepath.Dir(clean), 0o750); err != nil {
@@ -78,10 +79,10 @@ func runVerifyLaunch(args []string) error {
 		}
 		signers = string(rawSigners)
 	}
-	if err := supply.VerifyLaunchEnvelopeSignature(meta, sig, signers, supply.LaunchNamespace()); err != nil {
+	if err := launch.VerifyEnvelopeSignature(meta, sig, signers, launch.Namespace()); err != nil {
 		return err
 	}
-	env, err := supply.DecodeLaunchEnvelope(meta)
+	env, err := launch.DecodeEnvelope(meta)
 	if err != nil {
 		return err
 	}
@@ -95,6 +96,6 @@ func runVerifyLaunch(args []string) error {
 		}
 	}
 	fmt.Printf("supply: verified %s (role=%s version=%s arch=%s namespace=%s)\n",
-		*envelopePath, env.Role, env.Version, env.Arch, supply.LaunchNamespace())
+		*envelopePath, env.Role, env.Version, env.Arch, launch.Namespace())
 	return nil
 }

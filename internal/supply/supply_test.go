@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 func testSHA(b []byte) string {
@@ -326,12 +328,12 @@ func TestBuildAndVerifyReleaseManifest(t *testing.T) {
 	// A launch manifest item MUST have a valid matching launch-<arch>.json
 	// envelope; a missing envelope file fails verification with a Try: hint.
 	launchBin := []byte("\x7fELFfake-launcher")
-	launchAsset := LaunchAssetName("amd64")
+	launchAsset := launch.AssetName("amd64")
 	writeAsset(launchAsset, launchBin)
 	launchManifest := loaded
 	launchManifest.Items = append(append([]Item(nil), loaded.Items...), Item{
-		Kind:    LaunchRole,
-		Name:    LaunchRole,
+		Kind:    launch.Role,
+		Name:    launch.Role,
 		Version: "0.6.0",
 		Arch:    "amd64",
 		Asset:   launchAsset,
@@ -342,11 +344,11 @@ func TestBuildAndVerifyReleaseManifest(t *testing.T) {
 	if err := VerifyReleaseManifest(launchManifest, dir); err == nil || !strings.Contains(err.Error(), "Try:") {
 		t.Fatalf("missing launch envelope verify = %v, want error with Try: hint", err)
 	}
-	_, envRaw, err := BuildLaunchEnvelope(filepath.Join(dir, launchAsset), "0.6.0", "amd64")
+	_, envRaw, err := launch.BuildEnvelope(filepath.Join(dir, launchAsset), "0.6.0", "amd64")
 	if err != nil {
-		t.Fatalf("BuildLaunchEnvelope: %v", err)
+		t.Fatalf("BuildEnvelope: %v", err)
 	}
-	writeAsset(LaunchEnvelopeAssetName("amd64"), envRaw)
+	writeAsset(launch.EnvelopeAssetName("amd64"), envRaw)
 	if err := VerifyReleaseManifest(launchManifest, dir); err != nil {
 		t.Fatalf("VerifyReleaseManifest with valid launch envelope failed: %v", err)
 	}

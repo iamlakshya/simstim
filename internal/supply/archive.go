@@ -15,6 +15,8 @@ import (
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 const (
@@ -51,7 +53,7 @@ func extractVerifiedTarMemberBounded(
 		return fmt.Errorf("supply: invalid expected size %d for %s. Try: check the pinned release manifest", wantSize, member)
 	}
 	normSHA := strings.ToLower(strings.TrimSpace(wantSHA))
-	if !IsLowerSHA256Hex(normSHA) {
+	if !launch.IsLowerSHA256Hex(normSHA) {
 		return fmt.Errorf("supply: invalid expected SHA-256 %q for %s. Try: check the pinned release manifest", wantSHA, member)
 	}
 

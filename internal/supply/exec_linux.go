@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 // OpenVerified opens path from the host store with os.Root and O_RDONLY|O_NOFOLLOW
@@ -204,7 +205,7 @@ func safeHostHint(s string) string {
 // validateVerifiedSpec normalises and validates spec before opening any file.
 func validateVerifiedSpec(spec VerifiedSpec) (VerifiedSpec, error) {
 	spec.SHA256 = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(spec.SHA256), "sha256:"))
-	if !IsLowerSHA256Hex(spec.SHA256) {
+	if !launch.IsLowerSHA256Hex(spec.SHA256) {
 		return VerifiedSpec{}, fmt.Errorf("supply: invalid SHA-256 for %q. Try: update the client", spec.Name)
 	}
 	if spec.Size <= 0 {
@@ -212,7 +213,7 @@ func validateVerifiedSpec(spec VerifiedSpec) (VerifiedSpec, error) {
 	}
 	if strings.TrimSpace(spec.FSVerity) != "" {
 		spec.FSVerity = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(spec.FSVerity), "sha256:"))
-		if !IsLowerSHA256Hex(spec.FSVerity) {
+		if !launch.IsLowerSHA256Hex(spec.FSVerity) {
 			return VerifiedSpec{}, fmt.Errorf("supply: invalid fs-verity digest for %q. Try: update the client", spec.Name)
 		}
 	}

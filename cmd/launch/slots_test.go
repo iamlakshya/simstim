@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 type testLaunchEnv struct {
@@ -42,7 +42,7 @@ func (e *testLaunchEnv) cfg(uid, gid int) Config {
 		CurrentVersion: "0.6.0",
 		Arch:           "amd64",
 		BaseDir:        e.baseDir,
-		SlotCount:      supply.SlotCount,
+		SlotCount:      launch.SlotCount,
 		SlotPrefix:     "test-s",
 		CallerUID:      uid,
 		CallerGID:      gid,

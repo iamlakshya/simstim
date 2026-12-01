@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
@@ -270,13 +270,13 @@ func TestSeparateAccountsRootE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LauncherSlots: %v", err)
 	}
-	if len(slots) != supply.SlotCount {
-		t.Fatalf("len(slots) = %d, want %d", len(slots), supply.SlotCount)
+	if len(slots) != launch.SlotCount {
+		t.Fatalf("len(slots) = %d, want %d", len(slots), launch.SlotCount)
 	}
-	if f, err := os.Create(filepath.Join(supply.SlotStoreSHA256Dir(), "probe-unpriv")); err == nil {
+	if f, err := os.Create(filepath.Join(launch.SlotStoreSHA256Dir(), "probe-unpriv")); err == nil {
 		_ = f.Close()
-		_ = os.Remove(filepath.Join(supply.SlotStoreSHA256Dir(), "probe-unpriv"))
-		t.Fatalf("non-root caller was able to write into %s", supply.SlotStoreSHA256Dir())
+		_ = os.Remove(filepath.Join(launch.SlotStoreSHA256Dir(), "probe-unpriv"))
+		t.Fatalf("non-root caller was able to write into %s", launch.SlotStoreSHA256Dir())
 	}
 
 	// 2. Build a tiny static ELF VMM probe and store it plus 4 dummy blobs.
@@ -285,7 +285,7 @@ func TestSeparateAccountsRootE2E(t *testing.T) {
 		t.Fatalf("UserHomeDir: %v", err)
 	}
 	tmp := t.TempDir()
-	probeBin := buildSlotProbeBinary(t, ctx, tmp, supply.SlotStoreSHA256Dir(), loginHome)
+	probeBin := buildSlotProbeBinary(t, ctx, tmp, launch.SlotStoreSHA256Dir(), loginHome)
 
 	storeBlob := func(path string) string {
 		t.Helper()
@@ -300,7 +300,7 @@ func TestSeparateAccountsRootE2E(t *testing.T) {
 	}
 
 	vmmSHA := storeBlob(probeBin)
-	if fi, serr := os.Stat(filepath.Join(supply.SlotStoreSHA256Dir(), vmmSHA)); serr != nil || fi.Mode().Perm() != 0o555 {
+	if fi, serr := os.Stat(filepath.Join(launch.SlotStoreSHA256Dir(), vmmSHA)); serr != nil || fi.Mode().Perm() != 0o555 {
 		t.Fatalf("stored ELF mode = (%v, %v), want 0555", fi, serr)
 	}
 

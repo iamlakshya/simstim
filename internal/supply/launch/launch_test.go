@@ -1,4 +1,4 @@
-package supply_test
+package launch_test
 
 import (
 	"bytes"
@@ -14,7 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/iamlakshya/simstim/internal/client/helpers"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 func testSSHKeyPair(t *testing.T) (ssh.Signer, string) {
@@ -59,7 +59,7 @@ func TestCompareSemver(t *testing.T) {
 		{"1.0.0-100000000000000000000", "1.0.0-99999999999999999999", 1},
 	}
 	for _, tc := range cases {
-		got, err := supply.CompareSemver(tc.a, tc.b)
+		got, err := launch.CompareSemver(tc.a, tc.b)
 		if err != nil || got != tc.want {
 			t.Errorf("CompareSemver(%q, %q) = (%d, %v), want (%d, nil)", tc.a, tc.b, got, err, tc.want)
 		}
@@ -68,7 +68,7 @@ func TestCompareSemver(t *testing.T) {
 		"", "v0.6.0", "0.6", "0.06.0", "0.6.0-", "0.6.0-01", "not-semver",
 		"0.6.0+", "0.6.0+bad space", "0.6.0+a..b", "0.6.0+a+b", "0.6.0+bad_char", "0.6.0+.lead", "0.6.0+trail.",
 	} {
-		if _, err := supply.ParseSemver(bad); err == nil {
+		if _, err := launch.ParseSemver(bad); err == nil {
 			t.Errorf("ParseSemver(%q) succeeded, want error", bad)
 		}
 	}
@@ -76,31 +76,31 @@ func TestCompareSemver(t *testing.T) {
 
 func TestLaunchEnvelopeBuildDecodeAndVerify(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, supply.LaunchAssetName("amd64"))
+	bin := filepath.Join(dir, launch.AssetName("amd64"))
 	if err := os.WriteFile(bin, []byte("\x7fELFfake-launcher-binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env, raw, err := supply.BuildLaunchEnvelope(bin, "0.6.0", "amd64")
+	env, raw, err := launch.BuildEnvelope(bin, "0.6.0", "amd64")
 	if err != nil {
-		t.Fatalf("BuildLaunchEnvelope: %v", err)
+		t.Fatalf("BuildEnvelope: %v", err)
 	}
-	got, err := supply.DecodeLaunchEnvelope(raw)
+	got, err := launch.DecodeEnvelope(raw)
 	if err != nil {
-		t.Fatalf("DecodeLaunchEnvelope: %v", err)
+		t.Fatalf("DecodeEnvelope: %v", err)
 	}
 	if got != env {
 		t.Fatalf("decoded = %+v, want %+v", got, env)
 	}
 
 	signer, signersText := testSSHKeyPair(t)
-	sig, err := sshsig.Sign(bytes.NewReader(raw), signer, sshsig.HashSHA512, supply.LaunchNamespace())
+	sig, err := sshsig.Sign(bytes.NewReader(raw), signer, sshsig.HashSHA512, launch.Namespace())
 	if err != nil {
 		t.Fatalf("sshsig.Sign: %v", err)
 	}
 	sigPEM := sshsig.Armor(sig)
 
-	if err := supply.VerifyLaunchEnvelopeSignature(raw, sigPEM, signersText, supply.LaunchNamespace()); err != nil {
-		t.Fatalf("VerifyLaunchEnvelopeSignature: %v", err)
+	if err := launch.VerifyEnvelopeSignature(raw, sigPEM, signersText, launch.Namespace()); err != nil {
+		t.Fatalf("VerifyEnvelopeSignature: %v", err)
 	}
 
 	// Wrong namespace (e.g. "file") must be rejected.
@@ -108,23 +108,23 @@ func TestLaunchEnvelopeBuildDecodeAndVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := supply.VerifyLaunchEnvelopeSignature(raw, sshsig.Armor(wrongNS), signersText, supply.LaunchNamespace()); err == nil {
+	if err := launch.VerifyEnvelopeSignature(raw, sshsig.Armor(wrongNS), signersText, launch.Namespace()); err == nil {
 		t.Error("signature with namespace 'file' was accepted for launch namespace")
 	}
 
 	// Wrong key must be rejected.
 	otherSigner, _ := testSSHKeyPair(t)
-	otherSig, err := sshsig.Sign(bytes.NewReader(raw), otherSigner, sshsig.HashSHA512, supply.LaunchNamespace())
+	otherSig, err := sshsig.Sign(bytes.NewReader(raw), otherSigner, sshsig.HashSHA512, launch.Namespace())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := supply.VerifyLaunchEnvelopeSignature(raw, sshsig.Armor(otherSig), signersText, supply.LaunchNamespace()); err == nil {
+	if err := launch.VerifyEnvelopeSignature(raw, sshsig.Armor(otherSig), signersText, launch.Namespace()); err == nil {
 		t.Error("signature by untrusted key was accepted")
 	}
 
 	// Tampered envelope must be rejected.
 	tampered := bytes.Replace(raw, []byte("0.6.0"), []byte("0.6.1"), 1)
-	if err := supply.VerifyLaunchEnvelopeSignature(tampered, sigPEM, signersText, supply.LaunchNamespace()); err == nil {
+	if err := launch.VerifyEnvelopeSignature(tampered, sigPEM, signersText, launch.Namespace()); err == nil {
 		t.Error("tampered envelope was accepted")
 	}
 }
@@ -145,32 +145,32 @@ func TestVerifyLaunchEnvelopeInteroperatesWithOpenSSHKeygen(t *testing.T) {
 	fields := strings.Fields(string(pubRaw))
 	signersText := `release namespaces="file" ` + fields[0] + " " + fields[1]
 
-	bin := filepath.Join(dir, supply.LaunchAssetName("arm64"))
+	bin := filepath.Join(dir, launch.AssetName("arm64"))
 	if err := os.WriteFile(bin, []byte("\x7fELFopenssh-interop-test"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, meta, err := supply.BuildLaunchEnvelope(bin, "0.7.0", "arm64")
+	_, meta, err := launch.BuildEnvelope(bin, "0.7.0", "arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
-	metaPath := filepath.Join(dir, supply.LaunchEnvelopeAssetName("arm64"))
+	metaPath := filepath.Join(dir, launch.EnvelopeAssetName("arm64"))
 	if err := os.WriteFile(metaPath, meta, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("ssh-keygen", "-q", "-Y", "sign", "-n", supply.LaunchNamespace(), "-f", keyPath, metaPath).CombinedOutput(); err != nil {
+	if out, err := exec.Command("ssh-keygen", "-q", "-Y", "sign", "-n", launch.Namespace(), "-f", keyPath, metaPath).CombinedOutput(); err != nil {
 		t.Fatalf("ssh-keygen -Y sign: %v\n%s", err, out)
 	}
 	sigPEM, err := os.ReadFile(metaPath + ".sig")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := supply.VerifyLaunchEnvelopeSignature(meta, sigPEM, signersText, supply.LaunchNamespace()); err != nil {
+	if err := launch.VerifyEnvelopeSignature(meta, sigPEM, signersText, launch.Namespace()); err != nil {
 		t.Fatalf("Go sshsig failed to verify ssh-keygen -Y sign output: %v", err)
 	}
 }
 
 func TestParseReleaseSignersParsesEmbeddedSigners(t *testing.T) {
-	keys, err := supply.ParseReleaseSigners(helpers.ReleaseSigners)
+	keys, err := launch.ParseReleaseSigners(helpers.ReleaseSigners)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("ParseReleaseSigners(helpers.ReleaseSigners) = (%d keys, %v)", len(keys), err)
 	}
@@ -194,13 +194,13 @@ func TestDecodeLaunchEnvelopeRejectsInvalidInputs(t *testing.T) {
 		`{"role":"launch","version":"0.6.0","arch":"amd64","sha256":"` + validSHA + `"} {}`,
 	}
 	for _, raw := range cases {
-		_, err := supply.DecodeLaunchEnvelope([]byte(raw))
+		_, err := launch.DecodeEnvelope([]byte(raw))
 		if err == nil {
-			t.Errorf("DecodeLaunchEnvelope(%q) succeeded, want error", raw)
+			t.Errorf("DecodeEnvelope(%q) succeeded, want error", raw)
 			continue
 		}
 		if strings.Count(err.Error(), "Try:") != 1 {
-			t.Errorf("DecodeLaunchEnvelope(%q) err = %q, want exactly one Try: hint", raw, err.Error())
+			t.Errorf("DecodeEnvelope(%q) err = %q, want exactly one Try: hint", raw, err.Error())
 		}
 	}
 }
@@ -213,7 +213,7 @@ func TestLaunchVerificationErrorsCarrySingleTryHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherSigner, _ := testSSHKeyPair(t)
-	otherSig, err := sshsig.Sign(bytes.NewReader(meta), otherSigner, sshsig.HashSHA512, supply.LaunchNamespace())
+	otherSig, err := sshsig.Sign(bytes.NewReader(meta), otherSigner, sshsig.HashSHA512, launch.Namespace())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,15 +222,15 @@ func TestLaunchVerificationErrorsCarrySingleTryHint(t *testing.T) {
 		name string
 		err  error
 	}{
-		{"empty envelope", supply.VerifyLaunchEnvelopeSignature(nil, []byte("sig"), signersText, supply.LaunchNamespace())},
-		{"empty signature", supply.VerifyLaunchEnvelopeSignature(meta, nil, signersText, supply.LaunchNamespace())},
-		{"empty namespace", supply.VerifyLaunchEnvelopeSignature(meta, []byte("sig"), signersText, "")},
-		{"malformed sshsig", supply.VerifyLaunchEnvelopeSignature(meta, []byte("not-a-sig"), signersText, supply.LaunchNamespace())},
-		{"wrong namespace", supply.VerifyLaunchEnvelopeSignature(meta, sshsig.Armor(wrongNS), signersText, supply.LaunchNamespace())},
-		{"untrusted key", supply.VerifyLaunchEnvelopeSignature(meta, sshsig.Armor(otherSig), signersText, supply.LaunchNamespace())},
-		{"empty signers", supply.VerifyLaunchEnvelopeSignature(meta, sshsig.Armor(otherSig), "", supply.LaunchNamespace())},
-		{"malformed signer line", func() error { _, e := supply.ParseReleaseSigners("bad line"); return e }()},
-		{"invalid semver", func() error { _, e := supply.ParseSemver("v1.0.0"); return e }()},
+		{"empty envelope", launch.VerifyEnvelopeSignature(nil, []byte("sig"), signersText, launch.Namespace())},
+		{"empty signature", launch.VerifyEnvelopeSignature(meta, nil, signersText, launch.Namespace())},
+		{"empty namespace", launch.VerifyEnvelopeSignature(meta, []byte("sig"), signersText, "")},
+		{"malformed sshsig", launch.VerifyEnvelopeSignature(meta, []byte("not-a-sig"), signersText, launch.Namespace())},
+		{"wrong namespace", launch.VerifyEnvelopeSignature(meta, sshsig.Armor(wrongNS), signersText, launch.Namespace())},
+		{"untrusted key", launch.VerifyEnvelopeSignature(meta, sshsig.Armor(otherSig), signersText, launch.Namespace())},
+		{"empty signers", launch.VerifyEnvelopeSignature(meta, sshsig.Armor(otherSig), "", launch.Namespace())},
+		{"malformed signer line", func() error { _, e := launch.ParseReleaseSigners("bad line"); return e }()},
+		{"invalid semver", func() error { _, e := launch.ParseSemver("v1.0.0"); return e }()},
 	}
 	for _, tc := range checks {
 		if tc.err == nil {

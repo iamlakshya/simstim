@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/Microsoft/hcsshim/ext4/dmverity"
+
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 const (
@@ -108,7 +110,7 @@ func VerifyRawVerity(path string, dataBlocks uint64, wantRootHash string) (Verit
 		return VerityInfo{}, errors.New("verity: data_blocks must be positive. Try: pass the data_blocks recorded by guest/verity")
 	}
 	wantRoot := strings.ToLower(strings.TrimSpace(wantRootHash))
-	if !IsLowerSHA256Hex(wantRoot) {
+	if !launch.IsLowerSHA256Hex(wantRoot) {
 		return VerityInfo{}, fmt.Errorf("verity: invalid root hash %q. Try: pass a 64-character lowercase SHA-256 hex digest", wantRootHash)
 	}
 	clean := filepath.Clean(path)

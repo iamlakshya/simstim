@@ -14,7 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 // DefaultMicroVMDiskMax is the fallback disk_max threshold (20 GiB) used for
@@ -48,7 +48,7 @@ var (
 	checkpointStartAgain    = startAgain
 	checkpointFetchLiveRefs = fetchSupervisorRefs
 	checkpointClock         = time.Now
-	slotVMsDirFunc          = supply.SlotVMsDir
+	slotVMsDirFunc          = launch.SlotVMsDir
 )
 
 // SetSlotVMsDirForTest overrides the separate-account vms directory path used

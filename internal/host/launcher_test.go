@@ -16,7 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
@@ -24,10 +24,10 @@ func TestSlotAdmissionRefusesSeventeenthWithNoRoom(t *testing.T) {
 	setupAdmitTestEnv(t, 64<<30, []wall.Probe{{Driver: "chv", Level: wall.MicroVM, OK: true}})
 
 	// Build 16 busy slots.
-	busySlots := make([]LauncherSlotInfo, supply.SlotCount)
+	busySlots := make([]LauncherSlotInfo, launch.SlotCount)
 	for i := range busySlots {
 		busySlots[i] = LauncherSlotInfo{
-			Slot:    supply.SlotAccountName(i),
+			Slot:    launch.SlotAccountName(i),
 			Index:   i,
 			InUse:   true,
 			Session: "sess0000",
@@ -179,7 +179,7 @@ func TestForkRewindAndDeleteUseLauncherForOwnAccount(t *testing.T) {
 			Level:      api.LevelMicroVM,
 			Driver:     "chv",
 			OwnAccount: true,
-			Slot:       supply.SlotAccountName(2),
+			Slot:       launch.SlotAccountName(2),
 		},
 		Agent: AgentInfo{Kind: "claude"},
 	}

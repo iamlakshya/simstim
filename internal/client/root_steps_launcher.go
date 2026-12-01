@@ -7,7 +7,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 // RootStepOptions selects optional root-step phases beyond the default probe
@@ -51,7 +51,7 @@ func LauncherSudoersPath(user string) string {
 // LauncherSudoersLine returns the exact argument-less sudoers rule for user
 // (isolation spec 14.4.6): `<user> ALL=(root) NOPASSWD: <installPath> ""`.
 func LauncherSudoersLine(user string) string {
-	return fmt.Sprintf(`%s ALL=(root) NOPASSWD: %s ""`, user, supply.LaunchInstallPath())
+	return fmt.Sprintf(`%s ALL=(root) NOPASSWD: %s ""`, user, launch.InstallPath())
 }
 
 // LauncherRootStep constructs the `launcher` root step of isolation spec 14.4.6:
@@ -68,15 +68,15 @@ func LauncherRootStep(user, sourcePath, sha256Hex string) (RootStepItem, error) 
 	}
 	sourcePath = strings.TrimSpace(sourcePath)
 	sha256Hex = strings.TrimSpace(sha256Hex)
-	if !supply.IsLowerSHA256Hex(sha256Hex) {
+	if !launch.IsLowerSHA256Hex(sha256Hex) {
 		return RootStepItem{}, fmt.Errorf("launcher root step requires a 64-character lowercase SHA-256 hex digest, got %q", sha256Hex)
 	}
 	if sourcePath != "" && !validLauncherSourcePath(sourcePath) {
 		return RootStepItem{}, fmt.Errorf("refused unsafe launcher source path %q", sourcePath)
 	}
 
-	installDir := supply.LaunchInstallDir()
-	installPath := supply.LaunchInstallPath()
+	installDir := launch.InstallDir()
+	installPath := launch.InstallPath()
 	sudoersDir := "/etc/sudoers.d"
 	sudoersPath := LauncherSudoersPath(user)
 	sudoersGlobPrefix := sudoersDir + "/" + brand.Name + "-"

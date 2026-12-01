@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 const (
@@ -160,7 +160,7 @@ func decodeStrict(raw []byte, dst any) error {
 }
 
 func peekOp(raw []byte) (string, error) {
-	if err := supply.RejectDuplicateJSONObjectKeys(raw); err != nil {
+	if err := launch.RejectDuplicateJSONObjectKeys(raw); err != nil {
 		return "", fmt.Errorf("invalid request JSON: %w", err)
 	}
 	var obj map[string]json.RawMessage
@@ -239,7 +239,7 @@ func parseStoreRequest(raw []byte) (parsedRequest, error) {
 	if err := decodeStrict(raw, &r); err != nil {
 		return parsedRequest{}, err
 	}
-	if !supply.IsLowerSHA256Hex(r.SHA256) {
+	if !launch.IsLowerSHA256Hex(r.SHA256) {
 		return parsedRequest{}, errors.New("sha256 must be 64 lower-case hex characters")
 	}
 	if r.Size <= 0 || r.Size > maxStoreBytes {
@@ -274,7 +274,7 @@ func parseStartRequest(raw []byte) (parsedRequest, error) {
 		{"image_root_hash", r.ImageRootHash},
 	}
 	for _, d := range digests {
-		if !supply.IsLowerSHA256Hex(d.val) {
+		if !launch.IsLowerSHA256Hex(d.val) {
 			return parsedRequest{}, fmt.Errorf("%s must be 64 lower-case hex characters", d.name)
 		}
 	}
@@ -351,7 +351,7 @@ func parsePruneRequest(raw []byte) (parsedRequest, error) {
 		return parsedRequest{}, fmt.Errorf("keep exceeds %d digests", maxKeepDigests)
 	}
 	for _, d := range r.Keep {
-		if !supply.IsLowerSHA256Hex(d) {
+		if !launch.IsLowerSHA256Hex(d) {
 			return parsedRequest{}, errors.New("keep entries must be 64 lower-case hex characters")
 		}
 	}
