@@ -1,14 +1,35 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
+
+type savedImagesMsg struct{ index client.SavedImageIndex }
+
+// loadSavedImages reads images.lock off the UI thread so View() never does
+// synchronous disk I/O on animation or redraw frames.
+func (m *Model) loadSavedImages() tea.Cmd {
+	be, eng := m.be, m.eng
+	return m.bgCmd(func(context.Context) tea.Msg {
+		if loader, ok := be.(savedImageLoader); ok {
+			return savedImagesMsg{index: loader.LoadSavedImages()}
+		}
+		store := client.DefaultStore()
+		if eng != nil {
+			store = eng.Store()
+		}
+		return savedImagesMsg{index: store.LoadSavedImageIndex()}
+	})
+}
 
 // The line under the sessions (docs/contributing/ux-spec.md 2.4) is about
 // the selected session. At the left: why an ended session ended and what to
@@ -99,7 +120,7 @@ func (m *Model) sessionDetailTail(h *hostConn, s client.Session) []string {
 		tail = append(tail, "forked from "+parent)
 	}
 	if api.IsWalled(s.Wall) && s.Wall.Image != "" {
-		if origin := client.SavedImageOrigin(s.Wall.Image, s.Wall.ImageDigest); origin != "" {
+		if origin := m.savedImages.Origin(s.Wall.Image, s.Wall.ImageDigest); origin != "" {
 			tail = append(tail, "image "+s.Wall.Image+" (made on "+origin+")")
 		}
 	}

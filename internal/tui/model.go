@@ -115,6 +115,7 @@ type Model struct {
 	attach        *client.AttachState
 	defaultHost   string
 	repoOrigin    string
+	savedImages   client.SavedImageIndex
 	lastAgent     map[string]string
 	unpinnedNoted map[string]bool  // hosts whose "no wall floor yet" notice already showed (spec 8.4)
 	resuming      map[sessKey]bool // the sessions whose resume runs (resume.go)
@@ -229,6 +230,7 @@ func (m *Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
 		m.loadSSHHosts(),
 		m.loadRepoOrigin(),
+		m.loadSavedImages(),
 		tea.RequestBackgroundColor,
 		tea.RequestForegroundColor,
 		queryPalette(),
@@ -384,7 +386,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onToastTick()
 	case debugTickMsg, debugDoneMsg:
 		return m.onDebugMsg(msg)
-	case dialledMsg, connDoneMsg, redialMsg, sessionsMsg, latencyMsg, doctorMsg, factsMsg, routeMsg, refreshTickMsg, latencyTickMsg, factsTickMsg:
+	case dialledMsg, connDoneMsg, redialMsg, sessionsMsg, latencyMsg, doctorMsg, factsMsg, routeMsg, savedImagesMsg, refreshTickMsg, latencyTickMsg, factsTickMsg:
 		return m.onConn(msg)
 	case previewTickMsg:
 		if msg.seq == m.preview.seq {

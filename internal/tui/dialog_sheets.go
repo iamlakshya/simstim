@@ -169,7 +169,7 @@ func (d *details) view(m *Model) string {
 		}
 		body = append(body, field("Status", sFaint.Render(sentence(msg))))
 	}
-	if saved := client.SavedImagesOnHost(h.name()); len(saved) > 0 {
+	if saved := m.savedImages.OnHost(h.name()); len(saved) > 0 {
 		labeled := make([]string, len(saved))
 		for i, ref := range saved {
 			labeled[i] = ref + " (made on " + h.name() + ")"

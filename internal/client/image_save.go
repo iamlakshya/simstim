@@ -194,46 +194,83 @@ func (c *Conn) enrichNewError(savedRef string, err error) error {
 	return err
 }
 
-// SavedImageOrigin returns the host name recorded in images.lock for a
-// host-saved image matching ref or digest, or "" if the image is not a saved
-// host-local image.
-func SavedImageOrigin(ref, digest string) string {
-	lf, err := image.LoadLock(ImagesLockPath())
-	if err != nil {
-		return ""
+// SavedImageIndex holds an in-memory index of host-saved images from
+// images.lock so hot UI paths can look up image origins without disk I/O.
+type SavedImageIndex struct {
+	byRef    map[string]string
+	byDigest map[string]string
+	byHost   map[string][]string
+}
+
+// LoadSavedImageIndex reads images.lock under s once and builds a lookup index
+// of host-saved images. Missing or unreadable files return an empty index.
+func (s *Store) LoadSavedImageIndex() SavedImageIndex {
+	lf, err := image.LoadLock(s.ImagesLockPath())
+	if err != nil || len(lf.Images) == 0 {
+		return SavedImageIndex{}
 	}
-	qRef := strings.TrimSpace(ref)
-	qDigest := strings.TrimSpace(digest)
+	idx := SavedImageIndex{
+		byRef:    make(map[string]string),
+		byDigest: make(map[string]string),
+		byHost:   make(map[string][]string),
+	}
 	for _, entry := range lf.Images {
 		if entry.HostID == "" {
 			continue
 		}
-		if qRef != "" && entry.Ref == qRef {
-			return entry.HostID
+		if entry.Ref != "" {
+			if _, exists := idx.byRef[entry.Ref]; !exists {
+				idx.byRef[entry.Ref] = entry.HostID
+			}
+			idx.byHost[entry.HostID] = append(idx.byHost[entry.HostID], entry.Ref)
 		}
-		if qDigest != "" && strings.EqualFold(entry.Digest, qDigest) {
-			return entry.HostID
+		if entry.Digest != "" {
+			key := strings.ToLower(entry.Digest)
+			if _, exists := idx.byDigest[key]; !exists {
+				idx.byDigest[key] = entry.HostID
+			}
+		}
+	}
+	for host, refs := range idx.byHost {
+		slices.Sort(refs)
+		idx.byHost[host] = refs
+	}
+	return idx
+}
+
+// Origin returns the host name recorded for a host-saved image matching ref or
+// digest, or "" if the image is not a saved host-local image.
+func (idx SavedImageIndex) Origin(ref, digest string) string {
+	if qRef := strings.TrimSpace(ref); qRef != "" {
+		if host := idx.byRef[qRef]; host != "" {
+			return host
+		}
+	}
+	if qDigest := strings.ToLower(strings.TrimSpace(digest)); qDigest != "" {
+		if host := idx.byDigest[qDigest]; host != "" {
+			return host
 		}
 	}
 	return ""
 }
 
-// SavedImagesOnHost returns the sorted references of host-saved images in
-// images.lock that were made on hostName.
-func SavedImagesOnHost(hostName string) []string {
+// OnHost returns the sorted references of host-saved images made on hostName.
+func (idx SavedImageIndex) OnHost(hostName string) []string {
 	if strings.TrimSpace(hostName) == "" {
 		return nil
 	}
-	lf, err := image.LoadLock(ImagesLockPath())
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, entry := range lf.Images {
-		if entry.HostID == hostName && entry.Ref != "" {
-			out = append(out, entry.Ref)
-		}
-	}
-	slices.Sort(out)
-	return out
+	return slices.Clone(idx.byHost[hostName])
+}
+
+// SavedImageOrigin returns the host name recorded in images.lock for a
+// host-saved image matching ref or digest, or "" if the image is not a saved
+// host-local image.
+func SavedImageOrigin(ref, digest string) string {
+	return DefaultStore().LoadSavedImageIndex().Origin(ref, digest)
+}
+
+// SavedImagesOnHost returns the sorted references of host-saved images in
+// images.lock that were made on hostName.
+func SavedImagesOnHost(hostName string) []string {
+	return DefaultStore().LoadSavedImageIndex().OnHost(hostName)
 }

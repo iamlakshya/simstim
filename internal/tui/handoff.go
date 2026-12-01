@@ -99,6 +99,7 @@ func (m *Model) resumeAfterHandoff(after func() tea.Cmd) tea.Cmd {
 		m.resumeGuide(),
 		after(),
 		m.onDebugTick(),
+		m.loadSavedImages(),
 		m.after(refreshEvery, refreshTickMsg{}),
 		m.after(latencyEvery, latencyTickMsg{}),
 		m.after(factsEvery, factsTickMsg{}),

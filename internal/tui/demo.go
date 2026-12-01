@@ -167,6 +167,8 @@ func (b *demoBackend) SSHConfigHosts() []string {
 	return []string{"homelab", "gcp-dev", "hetzner-box", "work-vm", "pi"}
 }
 
+func (b *demoBackend) LoadSavedImages() client.SavedImageIndex { return client.SavedImageIndex{} }
+
 type demoConn struct {
 	be   *demoBackend
 	host string

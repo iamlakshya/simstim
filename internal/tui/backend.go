@@ -133,8 +133,8 @@ func (b realBackend) Settings() client.Settings { return b.eng().Store().LoadSet
 func (b realBackend) LoadSettings() (client.Settings, string) {
 	return b.eng().LoadSettingsChecked()
 }
-func (realBackend) HelperVersion() string                     { return client.HelperVersion() }
-func (b realBackend) Memory() memory                          { return b.eng().Store().LoadSessionCache() }
+func (realBackend) HelperVersion() string                       { return client.HelperVersion() }
+func (b realBackend) Memory() memory                            { return b.eng().Store().LoadSessionCache() }
 func (b realBackend) Remember(lists map[string]client.HostList) { b.eng().Store().RememberLists(lists) }
 func (b realBackend) RememberLast(host, id, name string) {
 	b.eng().Store().RememberLast(host, id, name)
@@ -232,6 +232,14 @@ type repoOriginResolver interface {
 
 func (realBackend) RepoOrigin(ctx context.Context) string {
 	return client.ResolveLaptopRepoOrigin(ctx, nil, ".")
+}
+
+type savedImageLoader interface {
+	LoadSavedImages() client.SavedImageIndex
+}
+
+func (b realBackend) LoadSavedImages() client.SavedImageIndex {
+	return b.eng().Store().LoadSavedImageIndex()
 }
 
 func (b realBackend) Attach(ctx context.Context, o client.AttachOptions) (client.AttachResult, error) {

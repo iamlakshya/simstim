@@ -33,6 +33,9 @@ func (m *Model) onConn(msg tea.Msg) tea.Cmd {
 			h.route = msg.route
 		}
 		return nil
+	case savedImagesMsg:
+		m.savedImages = msg.index
+		return nil
 	case refreshTickMsg:
 		return m.onRefreshTick()
 	case latencyTickMsg:
@@ -178,8 +181,8 @@ func (m *Model) onDoctor(msg doctorMsg) tea.Cmd {
 // onRefreshTick lists every host's sessions again, times a round trip to
 // each, and refreshes a peek.
 func (m *Model) onRefreshTick() tea.Cmd {
-	cmds := make([]tea.Cmd, 0, 2+2*len(m.hosts))
-	cmds = append(cmds, m.after(refreshEvery, refreshTickMsg{}))
+	cmds := make([]tea.Cmd, 0, 3+2*len(m.hosts))
+	cmds = append(cmds, m.after(refreshEvery, refreshTickMsg{}), m.loadSavedImages())
 	for _, h := range m.hosts {
 		cmds = append(cmds, m.listSessions(h), m.ping(h))
 	}

@@ -270,4 +270,28 @@ func TestSavedImageMarkedMadeOnHost(t *testing.T) {
 	if !strings.Contains(sheetText, "devtools (made on box)") {
 		t.Errorf("host details sheet missing saved image made-on label:\n%s", sheetText)
 	}
+
+	// Rewriting images.lock on disk must not cause View() helpers to perform
+	// synchronous disk I/O until an asynchronous refresh arrives.
+	if _, err := image.PinSaved(client.ImagesLockPath(), "devtools", digest, "other-box", image.LockPlatform{
+		Arch:       "amd64",
+		Digest:     digest,
+		RootHash:   strings.Repeat("b", 64),
+		DataBlocks: 64,
+		RootFrom:   "other-box",
+	}, true); err != nil {
+		t.Fatalf("PinSaved overwrite: %v", err)
+	}
+	if line2 := ansi.Strip(hs.m.sessionDetail(hc, sess, 140, false)); !strings.Contains(line2, "image devtools (made on box)") {
+		t.Errorf("sessionDetail read images.lock synchronously during render: %q", line2)
+	}
+	if sheet2 := ansi.Strip((&details{host: "box"}).view(hs.m)); !strings.Contains(sheet2, "devtools (made on box)") {
+		t.Errorf("host details sheet read images.lock synchronously during render:\n%s", sheet2)
+	}
+
+	// Once a refresh tick runs, the cached index picks up the updated lock file.
+	hs.fire(func(msg tea.Msg) bool { _, ok := msg.(refreshTickMsg); return ok })
+	if line3 := ansi.Strip(hs.m.sessionDetail(hc, sess, 140, false)); !strings.Contains(line3, "image devtools (made on other-box)") {
+		t.Errorf("sessionDetail did not pick up updated images.lock after refresh: %q", line3)
+	}
 }
