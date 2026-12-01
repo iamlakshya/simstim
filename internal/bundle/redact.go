@@ -43,15 +43,13 @@ func HostValues(h *client.Host, info *client.HostInfo) Values {
 func RedactText(ctx context.Context, text string, extra Values) (string, []Count, []string) {
 	vals := laptopValues()
 	notes := collectConfigValues(ctx, &vals)
-	vals.Hosts = append(vals.Hosts, extra.Hosts...)
-	vals.Laptop = append(vals.Laptop, extra.Laptop...)
-	vals.Users = append(vals.Users, extra.Users...)
-	vals.Homes = append(vals.Homes, extra.Homes...)
-	vals.Sessions = append(vals.Sessions, extra.Sessions...)
-	vals.Folders = append(vals.Folders, extra.Folders...)
-	vals.Keys = append(vals.Keys, extra.Keys...)
+	vals.Merge(extra)
 
 	s := NewScrubber(vals)
+	clear(vals.Secrets)
+	vals.Secrets = nil
+	defer s.Clear()
+
 	out := s.Scrub([]byte(text))
 	if k := s.Check(out); k != "" {
 		out, notes = omitLeakingLines(s, out, notes)

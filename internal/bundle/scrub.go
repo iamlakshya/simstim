@@ -72,6 +72,18 @@ type Values struct {
 	Secrets []string
 }
 
+// Merge appends every field of other into v.
+func (v *Values) Merge(other Values) {
+	v.Hosts = append(v.Hosts, other.Hosts...)
+	v.Laptop = append(v.Laptop, other.Laptop...)
+	v.Users = append(v.Users, other.Users...)
+	v.Homes = append(v.Homes, other.Homes...)
+	v.Sessions = append(v.Sessions, other.Sessions...)
+	v.Folders = append(v.Folders, other.Folders...)
+	v.Keys = append(v.Keys, other.Keys...)
+	v.Secrets = append(v.Secrets, other.Secrets...)
+}
+
 // genericNames name nobody, so they stay: the users that
 // scripts/check-private.sh allows, root and localhost, and the names of
 // systems and processors, which Go's file names hold, as in os_linux.go.

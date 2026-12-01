@@ -69,3 +69,29 @@ func TestOmitLeakingLinesFallback(t *testing.T) {
 		t.Error("expected a note when a line was omitted")
 	}
 }
+
+func TestRedactTextScrubsExtraLiteralSecrets(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	secret := "opaque-passphrase-9942-no-known-token-prefix"
+	raw := "config line with secret=" + secret + " inside\n"
+
+	got, counts, notes := RedactText(context.Background(), raw, Values{Secrets: []string{secret}})
+	if len(notes) != 0 {
+		t.Fatalf("unexpected notes: %v", notes)
+	}
+	if strings.Contains(got, secret) {
+		t.Fatalf("RedactText leaked extra.Secrets value:\n%s", got)
+	}
+	if !strings.Contains(got, "<secret>") {
+		t.Fatalf("RedactText did not replace secret with placeholder:\n%s", got)
+	}
+	foundSecretCount := false
+	for _, c := range counts {
+		if c.Kind == KindSecret && c.N > 0 {
+			foundSecretCount = true
+		}
+	}
+	if !foundSecretCount {
+		t.Fatalf("counts = %+v, want positive %q count", counts, KindSecret)
+	}
+}
