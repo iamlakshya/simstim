@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -118,6 +119,59 @@ func TestSVGKeepsSplitCharactersWhole(t *testing.T) {
 			if !strings.Contains(row, want) {
 				t.Errorf("reads %q: the row has no %q: %s", reads, want, row)
 			}
+		}
+	}
+}
+
+func TestRecordingBoundsOutputAndReportsTruncation(t *testing.T) {
+	emu := vt.NewSafeEmulator(20, 2)
+	_, _ = emu.Write([]byte("hi"))
+	var mu sync.Mutex
+	r := startRecording(emu, &mu)
+	r.mu.Lock()
+	r.maxOutBytes = 10
+	r.mu.Unlock()
+
+	r.output([]byte("123456"))
+	r.output([]byte("7890EXTRA"))
+	r.output([]byte("IGNORED"))
+
+	// Wait briefly for at least one sampled frame.
+	time.Sleep(60 * time.Millisecond)
+
+	dir := t.TempDir()
+	svgPath := dir + "/out.svg"
+	castPath := dir + "/out.cast"
+	truncated, err := r.save(svgPath, castPath, 20, 2, 0)
+	if err != nil {
+		t.Fatalf("r.save: %v", err)
+	}
+	if !truncated {
+		t.Fatal("expected truncated=true when output exceeded maxOutBytes")
+	}
+	raw, err := os.ReadFile(castPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "EXTRA") || strings.Contains(string(raw), "IGNORED") {
+		t.Fatalf("cast retained bytes past cap:\n%s", raw)
+	}
+	if !strings.Contains(string(raw), "123456") || !strings.Contains(string(raw), "7890") {
+		t.Fatalf("cast missing bounded prefix:\n%s", raw)
+	}
+}
+
+func TestPieceCSSGuardsNonPositiveDuration(t *testing.T) {
+	frames := []frame{{at: 0, rows: []string{"<text>hi</text>\n"}}}
+	for _, d := range []time.Duration{0, -time.Second} {
+		svg := animatedSVG(frames, d, 10, 2)
+		if strings.Contains(svg, "NaN") || strings.Contains(svg, "Inf") {
+			t.Fatalf("animatedSVG(end=%v) produced invalid CSS:\n%s", d, svg)
+		}
+		pieces := rowPieces(frames, time.Millisecond)
+		css := pieceCSS(pieces, d)
+		if strings.Contains(css, "NaN") || strings.Contains(css, "Inf") {
+			t.Fatalf("pieceCSS(end=%v) produced invalid CSS:\n%s", d, css)
 		}
 	}
 }
