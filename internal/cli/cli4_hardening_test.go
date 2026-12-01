@@ -8,12 +8,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
@@ -283,5 +285,98 @@ func TestRunShellUsesEngineInjectedStoreNotDefaultStore(t *testing.T) {
 	}
 	if len(m.Agent.Argv) == 0 || m.Agent.Argv[0] != "/bin/sh" {
 		t.Fatalf("shell manifest Argv = %v, want /bin/sh from injected Store (not /bin/bash from DefaultStore)", m.Agent.Argv)
+	}
+}
+
+func TestStoppedHostMatchesUnreachableCodeNotMessageText(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "prov.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho '{\"state\":\"stopped\"}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := client.Host{Name: "box", Provider: &client.Provider{Script: script}}
+
+	// Matches Code: "unreachable" even when Msg does not start with "cannot reach".
+	err := stoppedHost(context.Background(), h, &client.UserError{
+		Msg:  "dial timed out",
+		Code: "unreachable",
+	})
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "host_stopped" {
+		t.Fatalf("stoppedHost(unreachable) = %#v, want host_stopped", err)
+	}
+
+	// Does NOT match non-unreachable errors even if Msg starts with "cannot reach".
+	orig := &client.UserError{Msg: "cannot reach auth agent", Code: "auth_failed"}
+	if got := stoppedHost(context.Background(), h, orig); !errors.Is(got, orig) {
+		t.Fatalf("stoppedHost(auth_failed) = %#v, want original error unchanged", got)
+	}
+}
+
+func TestShowChangedPolicyLayersPropagatesBrokenConfigFromStore(t *testing.T) {
+	cfgDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("not = [valid toml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := client.NewStore(client.Roots{ConfigDir: cfgDir, StateDir: t.TempDir(), CacheDir: t.TempDir()})
+	h := client.Host{Name: "box", SSH: "box"}
+	s := client.Session{
+		ID:    "abcd2345",
+		State: api.StateWorking,
+		Alive: true,
+		Wall:  &api.WallInfo{Level: api.LevelProcess},
+	}
+	snap := &api.PolicySnapshot{}
+	layers, err := showChangedPolicyLayers(st, h, s, snap)
+	if err == nil || len(layers) != 0 {
+		t.Fatalf("showChangedPolicyLayers with broken config = (%v, %v), want error", layers, err)
+	}
+}
+
+func TestConceptsReturnsDefensiveClone(t *testing.T) {
+	first := Concepts()
+	if len(first) == 0 {
+		t.Fatal("Concepts() returned empty slice")
+	}
+	origWord := first[0].Word
+	first[0].Word = "mutated"
+	second := Concepts()
+	if second[0].Word != origWord {
+		t.Fatalf("Concepts()[0].Word was mutated to %q, want %q", second[0].Word, origWord)
+	}
+}
+
+func TestSSHProxyOldHelperHintUsesHostUpgradeAndStore(t *testing.T) {
+	newTestHost(t)
+	id := newSession(t, "web", "sleep", "60")
+
+	// Copy hosts.toml into an isolated Store and remove the global hosts.toml so
+	// openSSHProxyBackend must find the host through storeOf(cmd).
+	isoCfg := t.TempDir()
+	hostsRaw, err := os.ReadFile(client.HostsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(isoCfg, "hosts.toml"), hostsRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(client.HostsPath()); err != nil {
+		t.Fatal(err)
+	}
+	st := client.NewStore(client.Roots{ConfigDir: isoCfg, StateDir: t.TempDir(), CacheDir: t.TempDir()})
+	a := newApp(engine.Deps{Store: st}, activeLocalHooks)
+
+	oldFeat := host.Features
+	host.Features = slices.DeleteFunc(slices.Clone(oldFeat), func(f string) bool { return f == api.FeatureSFTP })
+	t.Cleanup(func() { host.Features = oldFeat })
+
+	cmd := sshProxyCmd()
+	cmd.SetContext(withApp(context.Background(), a))
+	_, _, err = openSSHProxyBackend(cmd, id+".box."+brand.Name)
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "helper_old" {
+		t.Fatalf("openSSHProxyBackend old helper = %#v, want helper_old", err)
+	}
+	if want := brand.Name + " host upgrade box"; ue.Hint != want {
+		t.Fatalf("ssh-proxy helper_old Hint = %q, want %q", ue.Hint, want)
 	}
 }

@@ -52,7 +52,7 @@ func runSSHConfig(cmd *cobra.Command, remove, yes, asJSON bool) error {
 	if err := checkLocalOpenSSH(cmd.Context()); err != nil {
 		return err
 	}
-	key, err := sshserve.EnsureHostKey(client.StateDir())
+	key, err := sshserve.EnsureHostKey(storeOf(cmd).StateDir())
 	if err != nil {
 		return err
 	}
@@ -154,7 +154,7 @@ func runSSHProxy(cmd *cobra.Command, target string) error {
 		return err
 	}
 	defer cleanup()
-	key, err := sshserve.EnsureHostKey(client.StateDir())
+	key, err := sshserve.EnsureHostKey(storeOf(cmd).StateDir())
 	if err != nil {
 		return err
 	}
@@ -172,7 +172,7 @@ func openSSHProxyBackend(cmd *cobra.Command, target string) (backend *client.Ses
 			Kind: client.KindUsage,
 		}
 	}
-	h, err := client.FindHost(hostName)
+	h, err := storeOf(cmd).FindHost(hostName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -223,7 +223,7 @@ func resolveAndWakeSSHProxy(cmd *cobra.Command, h client.Host, sessRef string) (
 	if !conn.HasFeature(api.FeatureSFTP) || !conn.HasFeature(api.FeatureSSHExec) {
 		return nil, false, &client.UserError{
 			Msg:  "the helper on " + h.Name + " is too old for ssh-proxy",
-			Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
+			Hint: brand.Name + " host upgrade " + client.ShellQuote(h.Name),
 			Code: "helper_old",
 		}
 	}

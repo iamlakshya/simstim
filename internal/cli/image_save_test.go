@@ -355,7 +355,8 @@ func TestImageSaveCLIWorkflow(t *testing.T) {
 	}
 
 	// show annotates saved image with "(made on box)".
-	showLine := showSandbox(&api.WallInfo{Level: api.LevelMicroVM, Image: "devtools", ImageDigest: saved.Digest})
+	origin := client.DefaultStore().LoadSavedImageIndex().Origin("devtools", saved.Digest)
+	showLine := showSandbox(&api.WallInfo{Level: api.LevelMicroVM, Image: "devtools", ImageDigest: saved.Digest}, origin)
 	if !strings.Contains(showLine, "image devtools (made on box)") {
 		t.Errorf("showSandbox = %q, want image devtools (made on box)", showLine)
 	}

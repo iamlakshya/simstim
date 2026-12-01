@@ -1042,10 +1042,10 @@ func TestSeparateAccountsOwnAccountLabels(t *testing.T) {
 		t.Errorf("printSandboxesBlock(SeparateAccounts=false) unexpected output:\n%s", withoutOwn.String())
 	}
 
-	if got := showSandbox(&api.WallInfo{Level: api.LevelMicroVM, OwnAccount: true}); got != "microvm (own account)" {
+	if got := showSandbox(&api.WallInfo{Level: api.LevelMicroVM, OwnAccount: true}, ""); got != "microvm (own account)" {
 		t.Errorf("showSandbox(own account) = %q, want %q", got, "microvm (own account)")
 	}
-	if got := showSandbox(&api.WallInfo{Level: api.LevelMicroVM, OwnAccount: false}); got != "microvm" {
+	if got := showSandbox(&api.WallInfo{Level: api.LevelMicroVM, OwnAccount: false}, ""); got != "microvm" {
 		t.Errorf("showSandbox(default) = %q, want %q", got, "microvm")
 	}
 	mapped := engine.MapWall(&api.WallInfo{Level: api.LevelMicroVM, Driver: "chv", OwnAccount: true, Slot: brand.Name + "-s03"})

@@ -43,8 +43,15 @@ func showCmd() *cobra.Command {
 				if screen {
 					return showScreen(cmd, ctx, f, asJSON)
 				}
-				snap := fetchShowPolicySnapshot(ctx, f)
-				changedLayers := showChangedPolicyLayers(f.host, *f.s, snap)
+				snap, policyErr := fetchShowPolicySnapshot(ctx, f)
+				if policyErr != nil {
+					note(cmd, "policy_read_failed", "Warning: could not read session policy: "+describe(policyErr, cmd).msg)
+				}
+				st := appFromContext(ctx).engine.Store()
+				changedLayers, driftErr := showChangedPolicyLayers(st, f.host, *f.s, snap)
+				if driftErr != nil {
+					note(cmd, "policy_drift_failed", "Warning: could not check local policy drift: "+describe(driftErr, cmd).msg)
+				}
 				if asJSON {
 					obj := sessionObject(f.host.Name, *f.s)
 					if snap != nil {
@@ -53,7 +60,11 @@ func showCmd() *cobra.Command {
 					}
 					return printJSONCmd(cmd, obj)
 				}
-				return outPrintf(cmd, "%s", describeSessionFull(f.host.Name, *f.s, snap, changedLayers))
+				imageOrigin := ""
+				if f.s.Wall != nil && f.s.Wall.Image != "" {
+					imageOrigin = st.LoadSavedImageIndex().Origin(f.s.Wall.Image, f.s.Wall.ImageDigest)
+				}
+				return outPrintf(cmd, "%s", describeSessionFull(f.host.Name, *f.s, snap, changedLayers, imageOrigin))
 			})
 			return stoppedHost(cmd.Context(), a.host, err)
 		},
@@ -63,32 +74,38 @@ func showCmd() *cobra.Command {
 	return cmd
 }
 
-func fetchShowPolicySnapshot(ctx context.Context, f found) *api.PolicySnapshot {
+func fetchShowPolicySnapshot(ctx context.Context, f found) (*api.PolicySnapshot, error) {
 	if !api.IsWalled(f.s.Wall) || client.Ended(*f.s) || !f.conn.HasFeature(api.FeaturePolicy) {
-		return nil
+		return nil, nil
 	}
 	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	got, err := f.conn.PolicyList(pctx, f.s.ID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return &got
+	return &got, nil
 }
 
-func showChangedPolicyLayers(host client.Host, s client.Session, snap *api.PolicySnapshot) []string {
+func showChangedPolicyLayers(st *client.Store, host client.Host, s client.Session, snap *api.PolicySnapshot) ([]string, error) {
 	if snap == nil || !client.IsRunningWalledPrimary(s) {
-		return nil
+		return nil, nil
 	}
-	rawSettings, err := client.LoadSettingsRawStrict()
-	if err != nil || !client.SessionPolicyDrifted(rawSettings, &host, s) {
-		return nil
+	if st == nil {
+		st = client.DefaultStore()
+	}
+	rawSettings, err := st.LoadSettingsRawStrict()
+	if err != nil {
+		return nil, err
+	}
+	if !client.SessionPolicyDrifted(rawSettings, &host, s) {
+		return nil, nil
 	}
 	localLayers, _, _, err := client.SessionConfigLayers(rawSettings, &host, s)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return client.DiffSessionLayers(host.Name, s, localLayers, snap.Layers).ChangedLayers
+	return client.DiffSessionLayers(host.Name, s, localLayers, snap.Layers).ChangedLayers, nil
 }
 
 // showScreen reads the session's last screen through the peek op and prints it
@@ -136,13 +153,13 @@ func describeSession(host string, s client.Session) string {
 }
 
 func describeSessionWithPolicy(host string, s client.Session, snap *api.PolicySnapshot) string {
-	return describeSessionFull(host, s, snap, nil)
+	return describeSessionFull(host, s, snap, nil, "")
 }
 
-func describeSessionFull(host string, s client.Session, snap *api.PolicySnapshot, changedLayers []string) string {
+func describeSessionFull(host string, s client.Session, snap *api.PolicySnapshot, changedLayers []string, imageOrigin string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s on %s\n", shown(nameOf(s)), shown(host))
-	for _, d := range sessionDetails(s) {
+	for _, d := range sessionDetails(s, imageOrigin) {
 		fmt.Fprintf(&b, "  %-15s %s\n", d.label, shown(d.value))
 	}
 	if snap != nil {
@@ -159,7 +176,7 @@ func describeSessionFull(host string, s client.Session, snap *api.PolicySnapshot
 
 // sessionDetails is the lines of show for s, without its title and its
 // attach line.
-func sessionDetails(s client.Session) []detail {
+func sessionDetails(s client.Session, imageOrigin string) []detail {
 	var ds []detail
 	add := func(label, value string) {
 		if value != "" {
@@ -217,7 +234,7 @@ func sessionDetails(s client.Session) []detail {
 		add("Left on this laptop", strings.Join(s.LeftOnLaptop, ", "))
 	}
 	add("Decoy", decoyDetailValue(s))
-	addSandboxDetails(add, s)
+	addSandboxDetails(add, s, imageOrigin)
 	add("Usage", showUsage(s.Usage))
 	add("Models", showUsageModels(s.Usage))
 	if s.DebugUntil != nil {
@@ -226,8 +243,8 @@ func sessionDetails(s client.Session) []detail {
 	return ds
 }
 
-func addSandboxDetails(add func(string, string), s client.Session) {
-	add("Sandbox", showSandbox(s.Wall))
+func addSandboxDetails(add func(string, string), s client.Session, imageOrigin string) {
+	add("Sandbox", showSandbox(s.Wall, imageOrigin))
 	if s.SandboxOf != "" {
 		add("Sandbox of", s.SandboxOf)
 	}
@@ -302,8 +319,7 @@ func unsaid(state, value string) string {
 	return value
 }
 
-// showState is the session's state as ls prints it, with where the state
-// came from: "working (from hooks)", "errored (exit code 3, from process)".
+// decoyDetailValue formats whether a decoy credential was triggered in s.
 func decoyDetailValue(s client.Session) string {
 	if !s.DecoyUsed {
 		return ""
@@ -314,6 +330,8 @@ func decoyDetailValue(s client.Session) string {
 	return "decoy used"
 }
 
+// showState is the session's state as ls prints it, with where the state
+// came from: "working (from hooks)", "errored (exit code 3, from process)".
 func showState(s client.Session) string {
 	if s.State == "" {
 		return ""
@@ -405,7 +423,7 @@ func policySnapshotDetails(snap api.PolicySnapshot) []detail {
 	return ds
 }
 
-func showSandbox(w *api.WallInfo) string {
+func showSandbox(w *api.WallInfo, imageOrigin string) string {
 	if w == nil || w.Level == "" {
 		return ""
 	}
@@ -434,8 +452,8 @@ func showSandbox(w *api.WallInfo) string {
 	}
 	if w.Image != "" {
 		imgText := "image " + w.Image
-		if origin := client.SavedImageOrigin(w.Image, w.ImageDigest); origin != "" {
-			imgText += " (made on " + origin + ")"
+		if imageOrigin != "" {
+			imgText += " (made on " + imageOrigin + ")"
 		}
 		opts = append(opts, imgText)
 	}
@@ -452,7 +470,7 @@ func showSandbox(w *api.WallInfo) string {
 // status that does not say stopped, stays as it is, with its own hint.
 func stoppedHost(ctx context.Context, h client.Host, err error) error {
 	var ue *client.UserError
-	if h.Provider == nil || !errors.As(err, &ue) || !strings.HasPrefix(ue.Msg, "cannot reach") {
+	if h.Provider == nil || !errors.As(err, &ue) || ue.Code != "unreachable" {
 		return err
 	}
 	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)

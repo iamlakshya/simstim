@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -67,7 +68,7 @@ var concepts = []Concept{
 }
 
 // Concepts returns the words of help concepts, for the reference docs.
-func Concepts() []Concept { return concepts }
+func Concepts() []Concept { return slices.Clone(concepts) }
 
 // The prose of the topics, around their tables. The reference pages print
 // the same.
