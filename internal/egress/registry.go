@@ -53,16 +53,6 @@ type GateDecision struct {
 	Why     string // single-line 403 body with Try: hint
 }
 
-type cachedPublishMap struct {
-	expiresAt time.Time
-	times     map[string]time.Time
-}
-
-type cachedSingleTime struct {
-	expiresAt time.Time
-	published time.Time
-}
-
 // RegistryGate enforces spec 7.11 on intercepted registry and code hosts:
 //  1. minimum release age via registry-set publish times (gate:age / gate:unknown)
 //  2. OSV malicious-package MAL-* feed (gate:feed)
@@ -80,9 +70,9 @@ type RegistryGate struct {
 	goIndex       *GoIndexMirror
 
 	mu          sync.Mutex
-	npmCache    map[string]cachedPublishMap
-	pypiCache   map[string]cachedPublishMap
-	cratesCache map[string]cachedSingleTime
+	npmCache    registryCache[map[string]time.Time]
+	pypiCache   registryCache[map[string]time.Time]
+	cratesCache registryCache[time.Time]
 }
 
 // NewRegistryGate constructs a RegistryGate backed by opts.Transport (verified
@@ -147,9 +137,9 @@ func NewRegistryGate(opts RegistryGateOptions) (*RegistryGate, error) {
 		pypiBaseURL:   pypiBase,
 		cratesBaseURL: cratesBase,
 		goIndex:       goIndex,
-		npmCache:      map[string]cachedPublishMap{},
-		pypiCache:     map[string]cachedPublishMap{},
-		cratesCache:   map[string]cachedSingleTime{},
+		npmCache:      newRegistryCache[map[string]time.Time](maxRegistryMapCacheEntries, maxRegistryMapCacheBytes),
+		pypiCache:     newRegistryCache[map[string]time.Time](maxRegistryMapCacheEntries, maxRegistryMapCacheBytes),
+		cratesCache:   newRegistryCache[time.Time](maxRegistryCratesCacheEntries, maxRegistryCratesCacheBytes),
 	}, nil
 }
 
@@ -247,11 +237,35 @@ func (g *RegistryGate) lookupPublishTime(ctx context.Context, dl PackageDownload
 	}
 }
 
+func (g *RegistryGate) fetchBoundedRegistryJSON(ctx context.Context, label, baseURL, cleanPath, rawPath string, hdr http.Header, maxBytes int64, dst any) error {
+	lctx, cancel := context.WithTimeout(ctx, g.lookupTimeout)
+	defer cancel()
+	resp, err := doTrustedRegistryGET(lctx, g.transport, baseURL, cleanPath, rawPath, "", hdr)
+	if err != nil {
+		return fmt.Errorf("fetch %s: %w", label, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s returned HTTP %d", label, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return fmt.Errorf("read %s: %w", label, err)
+	}
+	if int64(len(body)) > maxBytes {
+		return fmt.Errorf("%s exceeds size cap", label)
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
+		return fmt.Errorf("decode %s: %w", label, err)
+	}
+	return nil
+}
+
 func (g *RegistryGate) lookupNPMPublishTime(ctx context.Context, pkg, version string) (time.Time, error) {
 	now := g.now().UTC()
 	g.mu.Lock()
-	if c, ok := g.npmCache[pkg]; ok && now.Before(c.expiresAt) {
-		ts, found := c.times[version]
+	if times, ok := g.npmCache.get(pkg, now); ok {
+		ts, found := times[version]
 		g.mu.Unlock()
 		if !found {
 			return time.Time{}, fmt.Errorf("npm version %q missing from packument time map", version)
@@ -260,31 +274,14 @@ func (g *RegistryGate) lookupNPMPublishTime(ctx context.Context, pkg, version st
 	}
 	g.mu.Unlock()
 
-	escaped := url.PathEscape(pkg)
-	lctx, cancel := context.WithTimeout(ctx, g.lookupTimeout)
-	defer cancel()
-	resp, err := doTrustedRegistryGET(lctx, g.transport, g.npmBaseURL, "/"+pkg, "/"+escaped, "", http.Header{
-		"Accept": []string{"application/json"},
-	})
-	if err != nil {
-		return time.Time{}, fmt.Errorf("fetch npm packument: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return time.Time{}, fmt.Errorf("npm packument returned HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxNPMPackumentBytes+1))
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read npm packument: %w", err)
-	}
-	if len(body) > maxNPMPackumentBytes {
-		return time.Time{}, errors.New("npm packument exceeds size cap")
-	}
 	var doc struct {
 		Time map[string]string `json:"time"`
 	}
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return time.Time{}, fmt.Errorf("decode npm packument: %w", err)
+	err := g.fetchBoundedRegistryJSON(ctx, "npm packument", g.npmBaseURL, "/"+pkg, "/"+url.PathEscape(pkg), http.Header{
+		"Accept": []string{"application/json"},
+	}, maxNPMPackumentBytes, &doc)
+	if err != nil {
+		return time.Time{}, err
 	}
 	parsed := make(map[string]time.Time, len(doc.Time))
 	for k, raw := range doc.Time {
@@ -295,8 +292,9 @@ func (g *RegistryGate) lookupNPMPublishTime(ctx context.Context, pkg, version st
 			parsed[k] = ts.UTC()
 		}
 	}
+	now = g.now().UTC()
 	g.mu.Lock()
-	g.npmCache[pkg] = cachedPublishMap{expiresAt: g.now().UTC().Add(g.cacheTTL), times: parsed}
+	g.npmCache.put(pkg, parsed, estimatePublishMapBytes(pkg, parsed), now.Add(g.cacheTTL), now)
 	g.mu.Unlock()
 	ts, found := parsed[version]
 	if !found {
@@ -308,8 +306,8 @@ func (g *RegistryGate) lookupNPMPublishTime(ctx context.Context, pkg, version st
 func (g *RegistryGate) lookupPyPIUploadTime(ctx context.Context, normPkg, filename string) (time.Time, error) {
 	now := g.now().UTC()
 	g.mu.Lock()
-	if c, ok := g.pypiCache[normPkg]; ok && now.Before(c.expiresAt) {
-		ts, found := c.times[filename]
+	if times, ok := g.pypiCache.get(normPkg, now); ok {
+		ts, found := times[filename]
 		g.mu.Unlock()
 		if !found {
 			return time.Time{}, fmt.Errorf("pypi file %q missing from simple index", filename)
@@ -318,33 +316,17 @@ func (g *RegistryGate) lookupPyPIUploadTime(ctx context.Context, normPkg, filena
 	}
 	g.mu.Unlock()
 
-	lctx, cancel := context.WithTimeout(ctx, g.lookupTimeout)
-	defer cancel()
-	resp, err := doTrustedRegistryGET(lctx, g.transport, g.pypiBaseURL, "/simple/"+normPkg+"/", "/simple/"+url.PathEscape(normPkg)+"/", "", http.Header{
-		"Accept": []string{"application/vnd.pypi.simple.v1+json"},
-	})
-	if err != nil {
-		return time.Time{}, fmt.Errorf("fetch pypi simple index: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return time.Time{}, fmt.Errorf("pypi simple index returned HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPyPISimpleBytes+1))
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read pypi simple index: %w", err)
-	}
-	if len(body) > maxPyPISimpleBytes {
-		return time.Time{}, errors.New("pypi simple index exceeds size cap")
-	}
 	var doc struct {
 		Files []struct {
 			Filename   string `json:"filename"`
 			UploadTime string `json:"upload-time"`
 		} `json:"files"`
 	}
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return time.Time{}, fmt.Errorf("decode pypi simple index: %w", err)
+	err := g.fetchBoundedRegistryJSON(ctx, "pypi simple index", g.pypiBaseURL, "/simple/"+normPkg+"/", "/simple/"+url.PathEscape(normPkg)+"/", http.Header{
+		"Accept": []string{"application/vnd.pypi.simple.v1+json"},
+	}, maxPyPISimpleBytes, &doc)
+	if err != nil {
+		return time.Time{}, err
 	}
 	parsed := make(map[string]time.Time, len(doc.Files))
 	for _, f := range doc.Files {
@@ -355,8 +337,9 @@ func (g *RegistryGate) lookupPyPIUploadTime(ctx context.Context, normPkg, filena
 			parsed[f.Filename] = ts.UTC()
 		}
 	}
+	now = g.now().UTC()
 	g.mu.Lock()
-	g.pypiCache[normPkg] = cachedPublishMap{expiresAt: g.now().UTC().Add(g.cacheTTL), times: parsed}
+	g.pypiCache.put(normPkg, parsed, estimatePublishMapBytes(normPkg, parsed), now.Add(g.cacheTTL), now)
 	g.mu.Unlock()
 	ts, found := parsed[filename]
 	if !found {
@@ -369,48 +352,33 @@ func (g *RegistryGate) lookupCratesCreatedAt(ctx context.Context, crate, version
 	cacheKey := crate + "@" + version
 	now := g.now().UTC()
 	g.mu.Lock()
-	if c, ok := g.cratesCache[cacheKey]; ok && now.Before(c.expiresAt) {
+	if ts, ok := g.cratesCache.get(cacheKey, now); ok {
 		g.mu.Unlock()
-		return c.published, nil
+		return ts, nil
 	}
 	g.mu.Unlock()
 
-	lctx, cancel := context.WithTimeout(ctx, g.lookupTimeout)
-	defer cancel()
-	rawCratesPath := fmt.Sprintf("/api/v1/crates/%s/%s", url.PathEscape(crate), url.PathEscape(version))
-	resp, err := doTrustedRegistryGET(lctx, g.transport, g.cratesBaseURL, "/api/v1/crates/"+crate+"/"+version, rawCratesPath, "", http.Header{
-		"Accept":     []string{"application/json"},
-		"User-Agent": []string{brand.Name + "-egress"},
-	})
-	if err != nil {
-		return time.Time{}, fmt.Errorf("fetch crates.io version metadata: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return time.Time{}, fmt.Errorf("crates.io version metadata returned HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCratesMetaBytes+1))
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read crates.io version metadata: %w", err)
-	}
-	if len(body) > maxCratesMetaBytes {
-		return time.Time{}, errors.New("crates.io version metadata exceeds size cap")
-	}
 	var doc struct {
 		Version struct {
 			CreatedAt string `json:"created_at"`
 		} `json:"version"`
 	}
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return time.Time{}, fmt.Errorf("decode crates.io version metadata: %w", err)
+	rawCratesPath := fmt.Sprintf("/api/v1/crates/%s/%s", url.PathEscape(crate), url.PathEscape(version))
+	err := g.fetchBoundedRegistryJSON(ctx, "crates.io version metadata", g.cratesBaseURL, "/api/v1/crates/"+crate+"/"+version, rawCratesPath, http.Header{
+		"Accept":     []string{"application/json"},
+		"User-Agent": []string{brand.Name + "-egress"},
+	}, maxCratesMetaBytes, &doc)
+	if err != nil {
+		return time.Time{}, err
 	}
 	ts, err := time.Parse(time.RFC3339Nano, doc.Version.CreatedAt)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("parse crates.io created_at: %w", err)
 	}
 	ts = ts.UTC()
+	now = g.now().UTC()
 	g.mu.Lock()
-	g.cratesCache[cacheKey] = cachedSingleTime{expiresAt: g.now().UTC().Add(g.cacheTTL), published: ts}
+	g.cratesCache.put(cacheKey, ts, int64(len(cacheKey))+96, now.Add(g.cacheTTL), now)
 	g.mu.Unlock()
 	return ts, nil
 }
