@@ -9,15 +9,20 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 )
 
-func (s *Supervisor) initAlerts() {
+func (s *Supervisor) newAlertDispatcher() *alerts.Dispatcher {
 	home, _ := os.UserHomeDir()
-	s.mu.Lock()
-	s.alerts = alerts.New(alerts.Options{
+	return alerts.New(alerts.Options{
 		Path:   s.opt.AlertsPath,
 		Env:    os.Environ(),
 		Dir:    home,
 		Logger: s.log,
 	})
+}
+
+func (s *Supervisor) initAlerts() {
+	d := s.newAlertDispatcher()
+	s.mu.Lock()
+	s.alerts = d
 	s.mu.Unlock()
 }
 

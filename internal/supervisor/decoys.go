@@ -109,10 +109,7 @@ func (s *Supervisor) handleSecretMisuseAudit(ev egress.AuditEvent) {
 	if ev.Rule != "decoy" && ev.Rule != "secret_misuse" {
 		return
 	}
-	target := ev.Host
-	if ev.Port > 0 {
-		target = fmt.Sprintf("%s:%d", ev.Host, ev.Port)
-	}
+	target := formatTargetHostPort(ev.Host, ev.Port)
 	detail := strings.TrimSpace(ev.Why)
 	if detail == "" {
 		if ev.Rule == "decoy" {

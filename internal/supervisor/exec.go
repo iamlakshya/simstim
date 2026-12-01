@@ -105,8 +105,10 @@ func (s *Supervisor) handleExecConn(conn net.Conn, r *bufio.Reader, w *proto.Wri
 	defer func() { _ = clientSt.Close() }()
 
 	spliceCtx, cancelSplice := context.WithCancel(context.Background())
-	defer cancelSplice()
+	var watchWG sync.WaitGroup
+	watchWG.Add(2)
 	go func() {
+		defer watchWG.Done()
 		select {
 		case <-s.doneCh:
 			cancelSplice()
@@ -120,9 +122,14 @@ func (s *Supervisor) handleExecConn(conn net.Conn, r *bufio.Reader, w *proto.Wri
 	// the guest stream immediately so guest init kills the command even when
 	// stdin was already closed and the command produces no output.
 	go func() {
+		defer watchWG.Done()
 		if clientSt.WaitPeerGone(spliceCtx) {
 			_ = guestSt.Close()
 		}
+	}()
+	defer func() {
+		cancelSplice()
+		watchWG.Wait()
 	}()
 
 	var wg sync.WaitGroup
