@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"sort"
@@ -44,79 +46,96 @@ Usage:
   %[1]s version
 `
 
-// commands are the helper's commands. Each gets the arguments after its name.
-var commands = map[string]func(args []string) error{
-	"bridge": func(args []string) error {
-		err := host.RunBridge(host.BridgeInput(os.Stdin, args), os.Stdout)
-		// The connection has ended: stop the git that its requests run,
-		// with its filters, and let a stopped start remove its half-made
-		// worktree, before this process exits.
-		host.EndBridge()
-		return err
-	},
-	"idle":      runIdle,
-	"holder":    runHolder,
-	"supervise": runSupervise,
-	"wall-init": runWallInit,
-	"wall-sftp": runWallSFTP,
-	"ls":        runLs,
-	"new":       runNew,
-	"stop":      runStop,
-	"rm":        runRm,
-	"doctor":    runDoctor,
-	"wall":      runWall,
-	"hook":      runHook,
-	"restore":   runRestore,
-	"prune":     runPrune,
-	"keytest":   func([]string) error { return host.KeyTest() },
-	"image":     runImage,
-	// The helper runs git in a child of its own, and the client runs
-	// repo.info over SSH. Not for people, so left out of the usage.
-	"git-op": func(args []string) error { return host.RunGitOp(args, os.Stdin, os.Stdout) },
-	// The egress process for one walled session, attached to fd 3.
-	"egress": runEgress,
-	// Internal confinement trampoline for trusted-side jails (spec 5.6).
-	jail.ExecSubcommand: jail.RunExec,
-	// Internal jailed image converter for microvm `image save` (spec 21.3).
-	"image-save-convert": runImageSaveConvert,
-	// SFTP, exec/shell, loopback port dial and bundle pull for the client's
-	// files and editors path (spec 6.10, 17.7, 21.1). Not for people.
-	"sftp":          runSFTP,
-	"ssh-exec":      runSSHExec,
-	"dial-port":     func(args []string) error { return host.RunDialPort(args, os.Stdin, os.Stdout) },
-	"proxy-connect": func(args []string) error { return guest.RunProxyConnect(args, os.Stdin, os.Stdout, os.Stderr) },
-	"pull-bundle":   runPullBundle,
-	// The phone SSH session picker (decision 0019, decision 0067 DX 4).
-	"pick":      func(args []string) error { return host.RunPickArgs(args, os.Stdin, os.Stdout) },
-	"version":   printVersion,
-	"--version": printVersion,
-	"help":      printUsage,
-	"-h":        printUsage,
-	"--help":    printUsage,
+// newCommands returns the helper's command table. Each handler receives the
+// arguments after its command name.
+func newCommands() map[string]func(args []string) error {
+	return map[string]func(args []string) error{
+		"bridge": func(args []string) error {
+			err := host.RunBridge(host.BridgeInput(os.Stdin, args), os.Stdout)
+			// The connection has ended: stop the git that its requests run,
+			// with its filters, and let a stopped start remove its half-made
+			// worktree, before this process exits.
+			host.EndBridge()
+			return err
+		},
+		"idle":      runIdle,
+		"holder":    runHolder,
+		"supervise": runSupervise,
+		"wall-init": runWallInit,
+		"wall-sftp": runWallSFTP,
+		"ls":        runLs,
+		"new":       runNew,
+		"stop":      runStop,
+		"rm":        runRm,
+		"doctor":    runDoctor,
+		"wall":      runWall,
+		"hook":      runHook,
+		"restore":   runRestore,
+		"prune":     runPrune,
+		"keytest":   func([]string) error { return host.KeyTest() },
+		"image":     runImage,
+		// The helper runs git in a child of its own, and the client runs
+		// repo.info over SSH. Not for people, so left out of the usage.
+		"git-op": func(args []string) error { return host.RunGitOp(args, os.Stdin, os.Stdout) },
+		// The egress process for one walled session, attached to fd 3.
+		"egress": runEgress,
+		// Internal confinement trampoline for trusted-side jails (spec 5.6).
+		jail.ExecSubcommand: jail.RunExec,
+		// Internal jailed image converter for microvm `image save` (spec 21.3).
+		"image-save-convert": runImageSaveConvert,
+		// SFTP, exec/shell, loopback port dial and bundle pull for the client's
+		// files and editors path (spec 6.10, 17.7, 21.1). Not for people.
+		"sftp":          runSFTP,
+		"ssh-exec":      runSSHExec,
+		"dial-port":     func(args []string) error { return host.RunDialPort(args, os.Stdin, os.Stdout) },
+		"proxy-connect": func(args []string) error { return guest.RunProxyConnect(args, os.Stdin, os.Stdout, os.Stderr) },
+		"pull-bundle":   runPullBundle,
+		// The phone SSH session picker (decision 0019, decision 0067 DX 4).
+		"pick":      func(args []string) error { return host.RunPickArgs(args, os.Stdin, os.Stdout) },
+		"version":   printVersion,
+		"--version": printVersion,
+		"help":      printUsage,
+		"-h":        printUsage,
+		"--help":    printUsage,
+	}
 }
 
-func init() {
+func wireHostDependencies() {
 	host.WalledPullBundle = supervisor.PullBundle
 	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTP
 }
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, usage, brand.HostBinary)
-		os.Exit(2)
+	wireHostDependencies()
+	os.Exit(runCLI(os.Args[1:], os.Stderr))
+}
+
+func runCLI(args []string, stderr io.Writer) int {
+	if len(args) < 1 {
+		fmt.Fprintf(stderr, usage, brand.HostBinary)
+		return 2
 	}
-	run, ok := commands[os.Args[1]]
+	run, ok := newCommands()[args[0]]
 	if !ok {
-		fmt.Fprintf(os.Stderr, "Error: unknown command %q\n", os.Args[1])
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error: unknown command %q\n\nTry: %s --help\n", args[0], brand.HostBinary)
+		return 1
 	}
-	if err := run(os.Args[2:]); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		var pe *proto.Error
-		if errors.As(err, &pe) && pe.Hint != "" {
-			fmt.Fprintf(os.Stderr, "\nTry: %s\n", pe.Hint)
-		}
-		os.Exit(1)
+	if err := run(args[1:]); err != nil {
+		writeCLIError(stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func writeCLIError(stderr io.Writer, err error) {
+	fmt.Fprintf(stderr, "Error: %v\n", err)
+	var pe *proto.Error
+	if errors.As(err, &pe) && pe.Hint != "" {
+		fmt.Fprintf(stderr, "\nTry: %s\n", pe.Hint)
+		return
+	}
+	if !strings.Contains(err.Error(), "Try:") {
+		fmt.Fprintf(stderr, "\nTry: %s --help\n", brand.HostBinary)
 	}
 }
 
@@ -131,14 +150,14 @@ func runIdle(args []string) error {
 
 func runHolder(args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: %s holder <id>", brand.HostBinary)
+		return host.UserError("usage", fmt.Sprintf("usage: %s holder <id>", brand.HostBinary), fmt.Sprintf("start sessions with %s new", brand.HostBinary))
 	}
 	return host.RunHolder(args[0])
 }
 
 func runSupervise(args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: %s supervise <id>", brand.HostBinary)
+		return host.UserError("usage", fmt.Sprintf("usage: %s supervise <id>", brand.HostBinary), fmt.Sprintf("start sessions with %s new", brand.HostBinary))
 	}
 	return supervisor.Run(args[0])
 }
@@ -157,7 +176,7 @@ func runWallSFTP(args []string) error {
 
 func runEgress(args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: %s egress <id>. Try: start egress from the session supervisor with fd 3 connected", brand.HostBinary)
+		return host.UserError("usage", fmt.Sprintf("usage: %s egress <id>", brand.HostBinary), "start egress from the session supervisor with fd 3 connected")
 	}
 	return egress.Run(args[0])
 }
@@ -167,21 +186,21 @@ func runSFTP(args []string) error {
 		return host.RunStageSFTP(args[1], os.Stdin, os.Stdout)
 	}
 	if len(args) != 1 {
-		return fmt.Errorf("usage: %s sftp [--stage] <id>", brand.HostBinary)
+		return host.UserError("usage", fmt.Sprintf("usage: %s sftp [--stage] <id>", brand.HostBinary), fmt.Sprintf("pass a session ID from %s ls", brand.HostBinary))
 	}
 	return host.RunSFTP(args[0], os.Stdin, os.Stdout)
 }
 
 func runSSHExec(args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: %s ssh-exec <id>", brand.HostBinary)
+		return host.UserError("usage", fmt.Sprintf("usage: %s ssh-exec <id>", brand.HostBinary), fmt.Sprintf("pass a session ID from %s ls", brand.HostBinary))
 	}
 	return host.RunSSHExec(args[0], os.Stdin, os.Stdout)
 }
 
 func runPullBundle(args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: %s pull-bundle <id>", brand.HostBinary)
+		return host.UserError("usage", fmt.Sprintf("usage: %s pull-bundle <id>", brand.HostBinary), fmt.Sprintf("pass a session ID from %s ls", brand.HostBinary))
 	}
 	return host.RunPullBundle(args[0], os.Stdin, os.Stdout)
 }
@@ -217,56 +236,81 @@ func runNew(args []string) error {
 func newArgs(args []string) (host.NewArgs, error) {
 	a := host.NewArgs{Term: os.Getenv("TERM"), ColorTerm: os.Getenv("COLORTERM"),
 		TermProgram: os.Getenv("TERM_PROGRAM"), TermProgramVersion: os.Getenv("TERM_PROGRAM_VERSION")}
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--agent":
-			i++
-			a.Agent = arg(args, i)
-		case "--dir":
-			i++
-			a.Cwd = arg(args, i)
-		case "--mkdir":
-			a.MakeFolder = true
-		case "--name":
-			i++
-			a.Name = arg(args, i)
-		case "--wall":
-			i++
-			a.Wall = arg(args, i)
-		case "--setup":
-			a.Setup = api.SetupRun
-		case "--no-setup":
-			a.Setup = api.SetupSkip
-		case "--memory-max":
-			i++
-			n, err := api.ParseMemoryMax(arg(args, i))
-			if err != nil {
-				return a, host.UserError("memory_max", "--memory-max: "+err.Error(), "Pass auto, or a size of 256M or more: "+api.MemorySizes+".")
-			}
-			a.MemoryMax = n
-		case "--":
-			a.Argv = args[i+1:]
-			i = len(args)
+	hint := fmt.Sprintf("run %s new [--agent a] [--dir d [--mkdir]] [--name n] [--wall level] [--memory-max size] [-- argv…]", brand.HostBinary)
+
+	flagArgs := args
+	if sep := slices.Index(args, "--"); sep >= 0 {
+		flagArgs = args[:sep]
+		a.Argv = args[sep+1:]
+	}
+
+	fs := flag.NewFlagSet("new", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var (
+		setupFlag   bool
+		noSetupFlag bool
+		memMax      string
+		memMaxSet   bool
+	)
+	fs.StringVar(&a.Agent, "agent", "", "")
+	fs.StringVar(&a.Cwd, "dir", "", "")
+	fs.BoolVar(&a.MakeFolder, "mkdir", false, "")
+	fs.StringVar(&a.Name, "name", "", "")
+	fs.StringVar(&a.Wall, "wall", "", "")
+	fs.BoolVar(&setupFlag, "setup", false, "")
+	fs.BoolVar(&noSetupFlag, "no-setup", false, "")
+	fs.Func("memory-max", "", func(v string) error {
+		memMax = v
+		memMaxSet = true
+		return nil
+	})
+	if err := fs.Parse(flagArgs); err != nil {
+		return a, host.UserError("usage", "new: "+err.Error(), hint)
+	}
+	if fs.NArg() > 0 {
+		return a, host.UserError("usage", fmt.Sprintf("new: unexpected argument %q (pass command arguments after --)", fs.Arg(0)), hint)
+	}
+	if setupFlag && noSetupFlag {
+		return a, host.UserError("usage", "new: --setup and --no-setup cannot be combined", hint)
+	}
+	if setupFlag {
+		a.Setup = api.SetupRun
+	} else if noSetupFlag {
+		a.Setup = api.SetupSkip
+	}
+	if memMaxSet {
+		n, err := api.ParseMemoryMax(memMax)
+		if err != nil {
+			return a, host.UserError("memory_max", "--memory-max: "+err.Error(), "Pass auto, or a size of 256M or more: "+api.MemorySizes+".")
 		}
+		a.MemoryMax = n
 	}
 	return a, nil
 }
 
 func runStop(args []string) error {
-	asJSON := hasFlag(args, "--json")
-	keepMemory := hasFlag(args, "--keep-memory")
+	hint := fmt.Sprintf("run %s stop <id> [--keep-memory] [--json]", brand.HostBinary)
+	asJSON := false
+	keepMemory := false
 	var id string
 	for _, a := range args {
-		if a == "--json" || a == "--keep-memory" {
-			continue
+		switch a {
+		case "--json":
+			asJSON = true
+		case "--keep-memory":
+			keepMemory = true
+		default:
+			if strings.HasPrefix(a, "-") {
+				return host.UserError("usage", fmt.Sprintf("unknown flag %q", a), hint)
+			}
+			if id != "" {
+				return host.UserError("usage", fmt.Sprintf("usage: %s stop <id> [--keep-memory] [--json]", brand.HostBinary), hint)
+			}
+			id = a
 		}
-		if id != "" {
-			return fmt.Errorf("usage: %s stop <id> [--keep-memory] [--json]", brand.HostBinary)
-		}
-		id = a
 	}
 	if id == "" {
-		return fmt.Errorf("usage: %s stop <id> [--keep-memory] [--json]", brand.HostBinary)
+		return host.UserError("usage", fmt.Sprintf("usage: %s stop <id> [--keep-memory] [--json]", brand.HostBinary), hint)
 	}
 	res, err := host.Stop(api.StopArgs{ID: id, KeepMemory: keepMemory})
 	if err != nil {
@@ -291,8 +335,8 @@ func runStop(args []string) error {
 }
 
 func runRm(args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: %s rm <id>", brand.HostBinary)
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return host.UserError("usage", fmt.Sprintf("usage: %s rm <id>", brand.HostBinary), fmt.Sprintf("pass a session ID from %s ls", brand.HostBinary))
 	}
 	res, err := host.Delete(args[0])
 	if err != nil {
@@ -305,6 +349,17 @@ func runRm(args []string) error {
 		}
 	}
 	return nil
+}
+
+func formatWallProbeStatus(ok bool, version, reason string) (mark, detail string) {
+	if !ok {
+		return "✕", reason
+	}
+	detail = "ready"
+	if version != "" {
+		detail += " (" + version + ")"
+	}
+	return "✓", detail
 }
 
 func runDoctor(args []string) error {
@@ -335,15 +390,7 @@ func runDoctor(args []string) error {
 	if len(d.Walls) > 0 {
 		fmt.Println("  sandboxes:")
 		for _, w := range d.Walls {
-			mark := "✓"
-			detail := "ready"
-			if w.Version != "" {
-				detail += " (" + w.Version + ")"
-			}
-			if !w.OK {
-				mark = "✕"
-				detail = w.Reason
-			}
+			mark, detail := formatWallProbeStatus(w.OK, w.Version, w.Reason)
 			fmt.Printf("    %s %-10s (%s) %s\n", mark, w.Driver, w.Level, detail)
 			if !w.OK && w.Fix != "" {
 				fmt.Printf("      Try: %s\n", w.Fix)
@@ -354,14 +401,17 @@ func runDoctor(args []string) error {
 }
 
 func runWall(args []string) error {
+	usageErr := host.UserError("usage",
+		fmt.Sprintf("usage: %s wall <probe [--json] | install <gvisor|microvm|firecracker>>", brand.HostBinary),
+		fmt.Sprintf("run %s wall probe or %s wall install microvm", brand.HostBinary, brand.HostBinary))
 	if len(args) == 0 {
-		return fmt.Errorf("usage: %s wall <probe [--json] | install <gvisor|microvm|firecracker>>. Try: run %s wall probe or %s wall install microvm", brand.HostBinary, brand.HostBinary, brand.HostBinary)
+		return usageErr
 	}
 	if args[0] == "install" {
 		return runWallInstall(args[1:])
 	}
 	if args[0] != "probe" {
-		return fmt.Errorf("usage: %s wall <probe [--json] | install <gvisor|microvm|firecracker>>. Try: run %s wall probe or %s wall install microvm", brand.HostBinary, brand.HostBinary, brand.HostBinary)
+		return usageErr
 	}
 	host.RegisterWallDrivers()
 	probes := wall.ProbeAll(context.Background())
@@ -369,15 +419,7 @@ func runWall(args []string) error {
 		return printJSON(wall.ToAPIProbes(probes))
 	}
 	for _, p := range probes {
-		mark := "✓"
-		detail := "ready"
-		if p.Version != "" {
-			detail += " (" + p.Version + ")"
-		}
-		if !p.OK {
-			mark = "✕"
-			detail = p.Reason
-		}
+		mark, detail := formatWallProbeStatus(p.OK, p.Version, p.Reason)
 		fmt.Printf("  %s %-10s %-8s %s\n", mark, p.Driver, p.Level, detail)
 		if !p.OK && p.Fix != "" {
 			fmt.Printf("    Try: %s\n", p.Fix)
@@ -433,13 +475,6 @@ func printVersion([]string) error {
 func printUsage([]string) error {
 	fmt.Printf(usage, brand.HostBinary)
 	return nil
-}
-
-func arg(args []string, i int) string {
-	if i < len(args) {
-		return args[i]
-	}
-	return ""
 }
 
 func hasFlag(args []string, f string) bool {

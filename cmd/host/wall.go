@@ -4,13 +4,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/gvisor"
@@ -18,7 +17,9 @@ import (
 
 func runWallInstall(args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: %s wall install <gvisor|microvm|firecracker>. Try: run %s wall install microvm (or gvisor)", brand.HostBinary, brand.HostBinary)
+		return host.UserError("usage",
+			fmt.Sprintf("usage: %s wall install <gvisor|microvm|firecracker>", brand.HostBinary),
+			fmt.Sprintf("run %s wall install microvm (or gvisor)", brand.HostBinary))
 	}
 	switch args[0] {
 	case "gvisor":
@@ -38,7 +39,9 @@ func runWallInstall(args []string) error {
 	case firecracker.DriverName:
 		return installFirecrackerRuntime()
 	default:
-		return fmt.Errorf("unknown wall %q. Try: run %s wall install microvm (or gvisor, firecracker)", args[0], brand.HostBinary)
+		return host.UserError("usage",
+			fmt.Sprintf("unknown wall %q", args[0]),
+			fmt.Sprintf("run %s wall install microvm (or gvisor, firecracker)", brand.HostBinary))
 	}
 }
 
@@ -54,24 +57,24 @@ func preferFirecrackerForKernel(release string) bool {
 	return firecracker.IsSupportedHostKernel(release)
 }
 
-func hostKernelRelease() string {
-	out, err := exec.CommandContext(context.Background(), "uname", "-r").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
 func helperAndVTPaths() (exe, vtPath, vtName string, err error) {
 	exe, err = os.Executable()
 	if err != nil {
-		return "", "", "", fmt.Errorf("locate host helper binary: %w. Try: reinstall the host helper", err)
+		return "", "", "", host.UserError("host_helper", fmt.Sprintf("locate host helper binary: %v", err), "reinstall the host helper")
 	}
 	cand := filepath.Join(filepath.Dir(exe), brand.VTBinary)
 	if fi, serr := os.Stat(cand); serr == nil && !fi.IsDir() {
 		vtPath, vtName = cand, brand.VTBinary
 	}
 	return exe, vtPath, vtName, nil
+}
+
+func printMicroVMInstallResult(driverName, runtimeLabel, vmmVersion, kernelVersion, toolsFS, dir string) {
+	if toolsFS == "" {
+		toolsFS = "erofs"
+	}
+	fmt.Printf("installed microvm runtime %s (%s v%s, kernel %s, tools %s) at %s\n",
+		runtimeLabel, driverName, vmmVersion, kernelVersion, toolsFS, dir)
 }
 
 func installCHVRuntime() error {
@@ -88,12 +91,11 @@ func installCHVRuntime() error {
 	if err != nil {
 		return err
 	}
-	toolsFS := "erofs"
-	if res.Tools != nil && res.Tools.FSType != "" {
+	var toolsFS string
+	if res.Tools != nil {
 		toolsFS = res.Tools.FSType
 	}
-	fmt.Printf("installed microvm runtime %s (cloud-hypervisor v%s, kernel %s, tools %s) at %s\n",
-		chv.RuntimeLabel, res.VMMVersion, res.KernelVersion, toolsFS, res.Dir)
+	printMicroVMInstallResult("cloud-hypervisor", chv.RuntimeLabel, res.VMMVersion, res.KernelVersion, toolsFS, res.Dir)
 	return nil
 }
 
@@ -111,11 +113,10 @@ func installFirecrackerRuntime() error {
 	if err != nil {
 		return err
 	}
-	toolsFS := "erofs"
-	if res.Tools != nil && res.Tools.FSType != "" {
+	var toolsFS string
+	if res.Tools != nil {
 		toolsFS = res.Tools.FSType
 	}
-	fmt.Printf("installed microvm runtime %s (firecracker v%s, kernel %s, tools %s) at %s\n",
-		firecracker.RuntimeLabel, res.VMMVersion, res.KernelVersion, toolsFS, res.Dir)
+	printMicroVMInstallResult("firecracker", firecracker.RuntimeLabel, res.VMMVersion, res.KernelVersion, toolsFS, res.Dir)
 	return nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -61,8 +62,90 @@ func TestRunWallInstallRejectsBadArgs(t *testing.T) {
 		{"install", "microvm", "extra"},
 	} {
 		err := runWall(args)
-		if err == nil || !strings.Contains(err.Error(), "Try:") || !strings.Contains(err.Error(), "microvm") {
-			t.Errorf("runWall(%v) = %v, want error with Try hint naming microvm", args, err)
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Hint == "" || !strings.Contains(pe.Hint, "microvm") {
+			t.Errorf("runWall(%v) = %v, want *proto.Error with Hint naming microvm", args, err)
 		}
+		var stderr bytes.Buffer
+		writeCLIError(&stderr, err)
+		if !strings.Contains(stderr.String(), "\n\nTry: ") {
+			t.Errorf("formatted wall error missing blank-line Try hint: %q", stderr.String())
+		}
+	}
+}
+
+func TestNewArgsRejectsMissingValuesUnknownFlagsAndStrayArgs(t *testing.T) {
+	bad := [][]string{
+		{"--agent", "shell", "--wall"},
+		{"--agent", "shell", "--memory-max"},
+		{"--agent", "shell", "--dir"},
+		{"--agent", "shell", "--wal", "microvm"},
+		{"--agent", "shell", "--bogus"},
+		{"--agent", "shell", "stray-positional"},
+		{"--setup", "--no-setup"},
+	}
+	for _, args := range bad {
+		_, err := newArgs(args)
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Hint == "" {
+			t.Errorf("newArgs(%v) = %v, want *proto.Error with hint", args, err)
+		}
+	}
+	a, err := newArgs([]string{"--agent", "shell", "--wall", "microvm", "--dir", "/tmp", "--mkdir", "--", "sh", "-c", "true"})
+	if err != nil {
+		t.Fatalf("valid newArgs: %v", err)
+	}
+	if a.Agent != "shell" || a.Wall != "microvm" || a.Cwd != "/tmp" || !a.MakeFolder || len(a.Argv) != 3 {
+		t.Fatalf("valid newArgs = %+v", a)
+	}
+}
+
+func TestImageArgParsersRejectInvalidInput(t *testing.T) {
+	for _, args := range [][]string{
+		{"ghcr.io/acme/dev", "--digest"},
+		{"ghcr.io/acme/dev", "--arch"},
+		{"ghcr.io/acme/dev", "--expected-root-hash"},
+		{"ghcr.io/acme/dev", "--unknown"},
+		{"ghcr.io/acme/dev", "extra-ref"},
+		{"--json"},
+	} {
+		if _, _, err := parseImagePullArgs(args); err == nil {
+			t.Errorf("parseImagePullArgs(%v) = nil, want error", args)
+		}
+	}
+	for _, args := range [][]string{
+		{"--force"},
+		{"sha256:abc", "extra"},
+		{"--json"},
+	} {
+		if _, _, err := parseImageRmArgs(args); err == nil {
+			t.Errorf("parseImageRmArgs(%v) = nil, want error", args)
+		}
+	}
+	for _, args := range [][]string{
+		{"--agent"},
+		{"--agent", ""},
+		{"--bogus"},
+		{"stray"},
+	} {
+		if _, _, _, err := parseImageAgentsArgs(args); err == nil {
+			t.Errorf("parseImageAgentsArgs(%v) = nil, want error", args)
+		}
+	}
+}
+
+func TestRunCLIErrorHintFormatting(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := runCLI([]string{"bogus-subcmd"}, &stderr); code != 1 {
+		t.Fatalf("unknown command code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "Error: unknown command") || !strings.Contains(stderr.String(), "\n\nTry: ") {
+		t.Fatalf("unknown command stderr = %q, want Error and blank-line Try hint", stderr.String())
+	}
+
+	stderr.Reset()
+	writeCLIError(&stderr, errors.New("plain failure"))
+	if !strings.Contains(stderr.String(), "Error: plain failure\n\nTry: ") {
+		t.Fatalf("plain error stderr = %q, want fallback Try hint", stderr.String())
 	}
 }
