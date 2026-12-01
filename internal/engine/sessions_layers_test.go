@@ -110,33 +110,31 @@ preset = "locked"
 		t.Fatal(err)
 	}
 
-	// SkipPolicyLayers route (launcher) must still populate Layers, lock preset, and include lockdown.
+	// BaseArgs route (launcher) must populate Layers, lock preset, and include lockdown.
 	fc := &captureNewSessionConn{}
 	_, err := eng.StartSession(context.Background(), StartSessionRequest{
 		Host:               client.Host{Name: "box", SSH: "box", WallFloor: api.LevelProcess},
 		Conn:               fc,
-		SkipPolicyLayers:   true,
 		SkipResources:      true,
 		SkipRuntimeUpgrade: true,
 		LoadSetupAnswers:   func(string) client.SetupAnswers { return client.SetupAnswers{} },
 		LoadGrantAnswers:   func(string) client.GrantAnswers { return client.GrantAnswers{} },
 	}, nil)
 	if err != nil {
-		t.Fatalf("SkipPolicyLayers start: %v", err)
+		t.Fatalf("BaseArgs start: %v", err)
 	}
 	if len(fc.calls) != 1 || fc.calls[0].Preset != "locked" || len(fc.calls[0].Layers) == 0 {
-		t.Fatalf("SkipPolicyLayers args = %+v, want locked preset and non-empty Layers", fc.calls)
+		t.Fatalf("BaseArgs args = %+v, want locked preset and non-empty Layers", fc.calls)
 	}
 	if !slices.ContainsFunc(fc.calls[0].Layers, func(l api.Layer) bool { return l.Kind == api.LayerLockdown }) {
-		t.Fatalf("SkipPolicyLayers missing lockdown layer: %+v", fc.calls[0].Layers)
+		t.Fatalf("BaseArgs missing lockdown layer: %+v", fc.calls[0].Layers)
 	}
 
-	// Locked preset refuses conflicting BaseArgs override in simple start.
+	// Locked preset refuses conflicting BaseArgs override.
 	_, err = eng.StartSession(context.Background(), StartSessionRequest{
 		Host:               client.Host{Name: "box", SSH: "box", WallFloor: api.LevelProcess},
 		Conn:               &captureNewSessionConn{},
 		BaseArgs:           &client.NewArgs{Preset: "open"},
-		SkipPolicyLayers:   true,
 		SkipResources:      true,
 		SkipRuntimeUpgrade: true,
 		LoadSetupAnswers:   func(string) client.SetupAnswers { return client.SetupAnswers{} },

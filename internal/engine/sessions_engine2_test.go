@@ -148,41 +148,39 @@ kind = "ssh-key"
 	fc := &stubConn{}
 	h := client.Host{Name: "box", Trusted: true, WallFloor: api.LevelGVisor}
 
-	// Weakening a locked setting fails even with SkipPolicyLayers: true.
+	// Weakening a locked setting via BaseArgs fails through the unified full pipeline.
 	_, err := eng.StartSession(context.Background(), StartSessionRequest{
-		Host:             h,
-		Conn:             fc,
-		Agent:            "shell",
-		BaseArgs:         &client.NewArgs{Agent: "shell", Wall: api.LevelProcess, Downgrade: true},
-		SkipPolicyLayers: true,
-		SkipResources:    true,
-		SkipRemember:     true,
+		Host:          h,
+		Conn:          fc,
+		Agent:         "shell",
+		BaseArgs:      &client.NewArgs{Agent: "shell", Wall: api.LevelProcess, Downgrade: true},
+		SkipResources: true,
+		SkipRemember:  true,
 	}, nil)
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "policy_locked" {
 		t.Fatalf("locked wall override err = %v, want policy_locked", err)
 	}
 
-	// Valid simple start enforces profile, lockdown layer, gateway secrets,
+	// Valid BaseArgs start enforces profile, lockdown layer, gateway secrets,
 	// secret bindings, and SSH keys.
 	res, err := eng.StartSession(context.Background(), StartSessionRequest{
-		Host:             h,
-		Conn:             fc,
-		Agent:            "shell",
-		BaseArgs:         &client.NewArgs{Agent: "shell", Profile: "strict"},
-		SkipPolicyLayers: true,
-		SkipResources:    true,
-		SkipRemember:     true,
+		Host:          h,
+		Conn:          fc,
+		Agent:         "shell",
+		BaseArgs:      &client.NewArgs{Agent: "shell", Profile: "strict"},
+		SkipResources: true,
+		SkipRemember:  true,
 	}, nil)
 	if err != nil {
-		t.Fatalf("StartSession(simple): %v", err)
+		t.Fatalf("StartSession(BaseArgs): %v", err)
 	}
 	got := res.ResolvedArgs
 	if got.NetworkUnknown != "deny" || got.Profile != "strict" {
 		t.Fatalf("profile policy not applied: %+v", got)
 	}
 	if !grant.HasLockdownLayer(got.Layers) {
-		t.Fatalf("expected laptop lockdown layer in simple start Layers: %+v", got.Layers)
+		t.Fatalf("expected laptop lockdown layer in BaseArgs start Layers: %+v", got.Layers)
 	}
 	if string(got.Secrets["API_KEY"]) != "sk-test" {
 		t.Fatalf("API_KEY secret = %q, want sk-test", got.Secrets["API_KEY"])
@@ -200,13 +198,14 @@ kind = "ssh-key"
 		Host: h,
 		Conn: fc,
 		BaseArgs: &client.NewArgs{
-			Agent:   "shell",
-			Profile: "strict",
-			Secrets: map[string]api.Secret{"API_KEY": "already-fetched"},
+			Agent:       "shell",
+			Profile:     "strict",
+			Secrets:     map[string]api.Secret{"API_KEY": "already-fetched", "DEPLOY_KEY": got.Secrets["DEPLOY_KEY"]},
+			SSHKeys:     []string{"DEPLOY_KEY"},
+			SecretBinds: got.SecretBinds,
 		},
-		SkipPolicyLayers: true,
-		SkipResources:    true,
-		SkipRemember:     true,
+		SkipResources: true,
+		SkipRemember:  true,
 		FetchSecrets: func(context.Context, client.Host) (map[string]api.Secret, error) {
 			fetchCalls++
 			return nil, errors.New("should not re-fetch")

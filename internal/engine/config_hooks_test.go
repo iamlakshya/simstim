@@ -106,10 +106,9 @@ run = "true"
 			Wall:      api.LevelNone,
 			Downgrade: true,
 		},
-		WallResolved:     true,
-		SkipPolicyLayers: true,
-		SkipResources:    true,
-		SkipRemember:     true,
+		WallResolved:  true,
+		SkipResources: true,
+		SkipRemember:  true,
 	}, nil)
 	if err != nil {
 		t.Fatalf("StartSession: %v", err)

@@ -45,22 +45,21 @@ type StartSessionRequest struct {
 	RemoveWaitAttach bool
 
 	// Sandbox wall, policy layers, image, --in and setup-script policy.
-	Wall             string
-	Downgrade        bool
-	WallResolved     bool
-	Preset           string
-	Profile          string
-	Allow            []string
-	Deny             []string
-	Sets             []string
-	Mounts           []string
-	Includes         []string
-	Image            string
-	KeepSystem       bool
-	Docker           bool
-	In               string
-	Setup            string
-	SkipPolicyLayers bool
+	Wall         string
+	Downgrade    bool
+	WallResolved bool
+	Preset       string
+	Profile      string
+	Allow        []string
+	Deny         []string
+	Sets         []string
+	Mounts       []string
+	Includes     []string
+	Image        string
+	KeepSystem   bool
+	Docker       bool
+	In           string
+	Setup        string
 
 	// P1.14 sizing, environment, copy-in and seed staging inputs.
 	Resources     *StartSessionResources
@@ -182,11 +181,8 @@ func (e *Engine) StartSession(ctx context.Context, req StartSessionRequest, obs 
 // and returns a handle that can start one or many sessions.
 func (e *Engine) PrepareSessionStart(ctx context.Context, req StartSessionRequest, obs Observer) (*PreparedSessionStart, error) {
 	obs = SafeObserver(obs)
-	checkName := req.Name
-	if checkName == "" && req.BaseArgs != nil {
-		checkName = req.BaseArgs.Name
-	}
-	if err := client.CheckSessionName(checkName); err != nil {
+	req = normalizeStartRequest(req)
+	if err := client.CheckSessionName(req.Name); err != nil {
 		return nil, err
 	}
 	settings, rawSettings, err := e.resolveStartSettings(req)
@@ -206,12 +202,6 @@ func (e *Engine) PrepareSessionStart(ctx context.Context, req StartSessionReques
 
 	if err := e.prepareResourcesForStart(ctx, prep, settings, rawSettings, obs); err != nil {
 		return fail(err)
-	}
-	if req.SkipPolicyLayers {
-		if err := e.prepareSimpleStart(ctx, prep, settings, rawSettings, obs); err != nil {
-			return fail(err)
-		}
-		return prep, nil
 	}
 	if err := e.prepareFullStart(ctx, prep, settings, rawSettings, obs); err != nil {
 		return fail(err)
