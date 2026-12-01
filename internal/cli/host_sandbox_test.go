@@ -672,9 +672,9 @@ func TestHostSandboxRefreshesStaleSSHControlMaster(t *testing.T) {
 			return
 		}
 		if _, err := os.Stat(stoppedMarker); err == nil {
-			tr.Answers["sandbox.probe"] = freshProbe
+			tr.SetAnswer("sandbox.probe", freshProbe)
 		} else {
-			tr.Answers["sandbox.probe"] = staleProbe
+			tr.SetAnswer("sandbox.probe", staleProbe)
 		}
 	}
 

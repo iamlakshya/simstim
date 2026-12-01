@@ -7,11 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 func TestWriteScriptRemovesTempSource(t *testing.T) {
@@ -122,4 +126,35 @@ func TestRoundTripCleansUpOnEarlyFailure(t *testing.T) {
 	if !proc.killed.Load() || !proc.waited.Load() {
 		t.Fatalf("cleanup missed Kill/Wait: killed=%v waited=%v", proc.killed.Load(), proc.waited.Load())
 	}
+}
+
+func TestTransportRunPropagatesStdinError(t *testing.T) {
+	tr := &Transport{}
+	out, err := tr.Run(context.Background(), "echo __INSTALLED__", errReader{})
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("Run with failing stdin = (%q, %v), want error containing boom", out, err)
+	}
+}
+
+func TestTransportSetAnswerConcurrentSafe(t *testing.T) {
+	tr := &Transport{}
+	tr.OnNew = func(a api.NewArgs) {
+		tr.SetAnswer(api.OpNew, api.SessionInfo{ID: a.Name, Name: a.Name})
+	}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for range 25 {
+				req := proto.Request{ID: uint64(idx), Op: api.OpNew, Args: []byte(`{"name":"s"}`)}
+				resp := tr.answer(req)
+				if !resp.OK {
+					t.Errorf("answer failed: %+v", resp)
+				}
+				tr.DeleteAnswer(api.OpNew)
+			}
+		}(i)
+	}
+	wg.Wait()
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -24,8 +25,10 @@ type Transport struct {
 	Every time.Duration
 	// Agents is what the bridge's agents.check returns.
 	Agents []api.AgentCheck
-	// Answers, when set, are what the bridge returns for requests by their
-	// op, such as "ports", in place of the answers above.
+	// Answers, when set before serving starts, are what the bridge returns for
+	// requests by their op, such as "ports", in place of the answers above.
+	// Call SetAnswer or DeleteAnswer when mutating replies from callbacks or
+	// after serving starts.
 	Answers map[string]any
 	// Features are the features that the bridge's hello offers.
 	Features []string
@@ -84,6 +87,25 @@ func (t *Transport) Fail(op string, e *proto.Error) {
 	t.fail[op] = e
 }
 
+// SetAnswer safely installs or replaces the custom reply for op while the
+// transport may be serving concurrent requests.
+func (t *Transport) SetAnswer(op string, v any) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.Answers == nil {
+		t.Answers = map[string]any{}
+	}
+	t.Answers[op] = v
+}
+
+// DeleteAnswer safely removes the custom reply for op while the transport may
+// be serving concurrent requests.
+func (t *Transport) DeleteAnswer(op string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.Answers, op)
+}
+
 // SetAgents changes what agents.check returns, as an install would.
 func (t *Transport) SetAgents(a []api.AgentCheck) {
 	t.mu.Lock()
@@ -133,7 +155,10 @@ func (t *Transport) Run(ctx context.Context, remote string, stdin io.Reader) ([]
 	t.mu.Unlock()
 	var stdinText string
 	if stdin != nil {
-		b, _ := io.ReadAll(stdin)
+		b, err := io.ReadAll(stdin)
+		if err != nil {
+			return nil, fmt.Errorf("read fake transport stdin: %w", err)
+		}
 		stdinText = string(b)
 	}
 	switch {

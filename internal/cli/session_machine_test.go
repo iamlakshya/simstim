@@ -392,7 +392,7 @@ func TestNewMachineCreatePrepareRootStepAndRM(t *testing.T) {
 			MemTotal: 4 << 30, MemForSessions: 3 << 30,
 		}
 		m.tr.onRootStep = func() {
-			m.tr.Answers["sandbox.probe"] = gvisorProbe()
+			m.tr.SetAnswer("sandbox.probe", gvisorProbe())
 		}
 		m.tr.Answers["sandbox.prepare"] = api.PrepareResult{
 			Level: api.LevelGVisor, Driver: "gvisor", BootMS: 180, Arch: "amd64", MemTotal: 4 << 30,

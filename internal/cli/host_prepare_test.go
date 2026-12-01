@@ -381,7 +381,7 @@ func TestHostAddPrepareRootStepPrintAndRun(t *testing.T) {
 		}
 		tr.OnRequest = func(op string) {
 			if op == "sandbox.probe" && applied {
-				tr.Answers["sandbox.probe"] = kvmReadyProbe
+				tr.SetAnswer("sandbox.probe", kvmReadyProbe)
 			}
 		}
 
@@ -477,7 +477,7 @@ func TestHostAddPrepareRootStepPrintAndRun(t *testing.T) {
 		}
 		tr.OnRequest = func(op string) {
 			if op == "sandbox.probe" && applied {
-				tr.Answers["sandbox.probe"] = kvmReadyProbe
+				tr.SetAnswer("sandbox.probe", kvmReadyProbe)
 			}
 		}
 
@@ -839,7 +839,7 @@ func TestHostPrepareReprobesSavedFloorWithoutFloorFlag(t *testing.T) {
 		}
 		tr.OnRequest = func(op string) {
 			if op == "sandbox.probe" && applied {
-				tr.Answers["sandbox.probe"] = kvmReady
+				tr.SetAnswer("sandbox.probe", kvmReady)
 			}
 		}
 		h := client.Host{
