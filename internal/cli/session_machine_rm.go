@@ -154,9 +154,7 @@ func rmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, a address, ye
 	}
 	if !yes {
 		p := sessionPrompts(cmd, h.Name, id)
-		if !p.on && !jsonOn(cmd) && oldRmWithoutYes != nil {
-			warnOld(cmd, oldRmWithoutYes)
-		} else {
+		if !allowOldRmWithoutYes(cmd, p) {
 			where := shown(name) + " on " + shown(h.Name)
 			ok, err := p.confirm(ctx, qDelete, fmt.Sprintf("Forget %s?\nThe %s machine %s is already gone.\nForget it?", where, shown(m.Provider), shown(m.ID)), "a yes to delete "+where)
 			if err != nil {

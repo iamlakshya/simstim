@@ -78,7 +78,7 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 		return nil
 	}
 	if !yes {
-		noun := pluralSandboxes(len(diffs))
+		noun := fmt.Sprintf("%d %s", len(diffs), plural(len(diffs), "sandbox", "sandboxes"))
 		ok, err := prompts(cmd).confirm(cmd.Context(), qPolicyApply, "Send these changes to "+noun+"?", "a yes to send changes to "+noun)
 		if err != nil {
 			return err
@@ -243,13 +243,6 @@ func printPolicyApplyDiffs(cmd *cobra.Command, diffs []client.SessionPolicyDiff)
 	}
 }
 
-func pluralSandboxes(n int) string {
-	if n == 1 {
-		return "1 sandbox"
-	}
-	return fmt.Sprintf("%d sandboxes", n)
-}
-
 func reportPolicyPushResult(cmd *cobra.Command, res client.PolicyPushResult) {
 	for _, u := range res.Updated {
 		name := shown(u.Session)
@@ -389,13 +382,13 @@ func runPolicyLockdown(cmd *cobra.Command, hostName string, off bool, confirm st
 		totalUpdated += len(hr.Updated)
 	}
 	if off {
-		say(cmd, "Lockdown lifted (%s updated).\n", pluralSandboxes(totalUpdated))
+		say(cmd, "Lockdown lifted (%d %s updated).\n", totalUpdated, plural(totalUpdated, "sandbox", "sandboxes"))
 		if len(res.Unreached) > 0 {
 			say(cmd, "Could not reach %s; lockdown lift will apply at next contact.\n", strings.Join(res.Unreached, ", "))
 		}
 		return nil
 	}
-	say(cmd, "Lockdown active (%s updated).\n", pluralSandboxes(totalUpdated))
+	say(cmd, "Lockdown active (%d %s updated).\n", totalUpdated, plural(totalUpdated, "sandbox", "sandboxes"))
 	return nil
 }
 

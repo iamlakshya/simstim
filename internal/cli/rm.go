@@ -162,12 +162,21 @@ func printRemoveSessionOutput(cmd *cobra.Command, f found, res client.DeleteResu
 	return nil
 }
 
+// allowOldRmWithoutYes reports whether an interactive-off text `rm` without -y
+// may proceed under the temporary compatibility warning (question C-10).
+func allowOldRmWithoutYes(cmd *cobra.Command, p *prompter) bool {
+	if !p.on && !jsonOn(cmd) && oldRmWithoutYes != nil {
+		warnOld(cmd, oldRmWithoutYes)
+		return true
+	}
+	return false
+}
+
 // confirmDelete asks before rm deletes the session f found, and reports
 // whether it asked. With input off, rm deletes and warns until the end of
 // its old form, then needs -y (question C-10). The answer no cancels.
 func confirmDelete(cmd *cobra.Command, p *prompter, f found) (bool, error) {
-	if !p.on && !jsonOn(cmd) && oldRmWithoutYes != nil {
-		warnOld(cmd, oldRmWithoutYes)
+	if allowOldRmWithoutYes(cmd, p) {
 		return false, nil
 	}
 	ok, err := askDeleteWithChildren(cmd.Context(), p, f.host.Name, *f.s, sandboxChildrenOf(f.list, f.s.ID))
