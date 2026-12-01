@@ -90,8 +90,12 @@ func (*fakeStoppedSFTPSandbox) Wait() Exit                                { retu
 // open after the guest SFTP stream closes.
 func TestServeStoppedSFTPUnblocksWhenGuestClosesWithOpenStdin(t *testing.T) {
 	home := testhome.TempDir(t, "stps-")
+	runDir := filepath.Join(home, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
 	const id = "stps2345"
 	now := time.Now().UTC()
@@ -201,8 +205,12 @@ func TestPullBundleStoppedChildUsesPrimarySandbox(t *testing.T) {
 		t.Skip("git not installed")
 	}
 	home := testhome.TempDir(t, "pchi-")
+	runDir := filepath.Join(home, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
 	work := filepath.Join(home, "repo")
 	if err := os.MkdirAll(work, 0o700); err != nil {

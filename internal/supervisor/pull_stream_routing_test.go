@@ -141,8 +141,12 @@ func TestStreamBundleFromLinkEnforcesContextDeadline(t *testing.T) {
 // while auditing the target session and pull_failed on failure (Agy #2, #13 / Codex #3).
 func TestStreamAndPullRoutingTargetsChildSession(t *testing.T) {
 	home := testhome.TempDir(t, "rtch-")
+	runDir := filepath.Join(home, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
 	const primaryID = "rpri2345"
 	const childID = "rchd2345"
@@ -381,8 +385,12 @@ func TestStreamAndPullRoutingTargetsChildSession(t *testing.T) {
 // (Codex #14).
 func TestRenameAndPulledRollbackOnSaveFailure(t *testing.T) {
 	home := testhome.TempDir(t, "svfl-")
+	runDir := filepath.Join(home, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
 	const id = "svfl2345"
 	// Block manifest.json by placing a non-empty directory at paths.Manifest(id)
