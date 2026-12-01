@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/coreos/go-systemd/v22/dbus"
 	godbus "github.com/godbus/dbus/v5"
@@ -15,6 +16,9 @@ import (
 type fakeBus struct {
 	stopErr    error
 	jobResult  string
+	blockJob   bool
+	propErr    error
+	stickLast  bool
 	props      map[string][]string
 	stopCalls  []string
 	resetCalls []string
@@ -26,7 +30,7 @@ func (f *fakeBus) StopUnitContext(_ context.Context, name, mode string, ch chan<
 	if f.stopErr != nil {
 		return 0, f.stopErr
 	}
-	if ch != nil {
+	if ch != nil && !f.blockJob {
 		res := f.jobResult
 		if res == "" {
 			res = "done"
@@ -42,6 +46,9 @@ func (f *fakeBus) ResetFailedUnitContext(_ context.Context, name string) error {
 }
 
 func (f *fakeBus) GetUnitPropertyContext(_ context.Context, _ string, prop string) (*dbus.Property, error) {
+	if f.propErr != nil {
+		return nil, f.propErr
+	}
 	vals := f.props[prop]
 	if len(vals) == 0 {
 		return nil, errors.New("org.freedesktop.systemd1.NoSuchUnit: Unit not loaded")
@@ -49,7 +56,7 @@ func (f *fakeBus) GetUnitPropertyContext(_ context.Context, _ string, prop strin
 	v := vals[0]
 	if len(vals) > 1 {
 		f.props[prop] = vals[1:]
-	} else {
+	} else if !f.stickLast {
 		delete(f.props, prop)
 	}
 	return &dbus.Property{Name: prop, Value: godbus.MakeVariant(v)}, nil
@@ -122,6 +129,59 @@ func TestStopUnitViaDBus(t *testing.T) {
 		withFakeBus(t, nil, errors.New("no session bus"))
 		if stopUnitViaDBus(context.Background(), "s-nobus.service") {
 			t.Fatal("expected fallback when D-Bus cannot connect")
+		}
+	})
+
+	t.Run("falls back when stop job does not succeed", func(t *testing.T) {
+		for _, res := range []string{"failed", "canceled", "timeout"} {
+			fb := &fakeBus{jobResult: res}
+			withFakeBus(t, fb, nil)
+			if stopUnitViaDBus(context.Background(), "s-badjob.service") {
+				t.Fatalf("stopUnitViaDBus returned true for job result %q, want false", res)
+			}
+		}
+	})
+
+	t.Run("falls back when context cancels while waiting for stop job", func(t *testing.T) {
+		fb := &fakeBus{blockJob: true}
+		withFakeBus(t, fb, nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if stopUnitViaDBus(ctx, "s-ctx.service") {
+			t.Fatal("stopUnitViaDBus returned true on cancelled context, want false")
+		}
+	})
+
+	t.Run("falls back when unit stays loaded past unload deadline", func(t *testing.T) {
+		oldWait, oldPoll := systemdUnloadWait, systemdUnloadPoll
+		systemdUnloadWait = 30 * time.Millisecond
+		systemdUnloadPoll = 5 * time.Millisecond
+		t.Cleanup(func() {
+			systemdUnloadWait = oldWait
+			systemdUnloadPoll = oldPoll
+		})
+		fb := &fakeBus{
+			jobResult: "done",
+			stickLast: true,
+			props: map[string][]string{
+				"ActiveState": {"active"},
+				"LoadState":   {"loaded"},
+			},
+		}
+		withFakeBus(t, fb, nil)
+		if stopUnitViaDBus(context.Background(), "s-stuck.service") {
+			t.Fatal("stopUnitViaDBus returned true while unit remained loaded, want false")
+		}
+	})
+
+	t.Run("falls back on non-NoSuchUnit property error", func(t *testing.T) {
+		fb := &fakeBus{
+			jobResult: "done",
+			propErr:   errors.New("dbus transport closed"),
+		}
+		withFakeBus(t, fb, nil)
+		if stopUnitViaDBus(context.Background(), "s-err.service") {
+			t.Fatal("stopUnitViaDBus returned true after D-Bus property error, want false")
 		}
 	})
 }

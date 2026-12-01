@@ -422,11 +422,18 @@ func pumpSSHStream(src io.Reader, w *proto.Writer, tag byte, done chan<- struct{
 }
 
 func waitExecProcess(cmd *exec.Cmd, ep *execProcess) error {
+	waited := false
 	if cmd.Process != nil {
-		waitBeforeReap(cmd.Process.Pid)
+		waited = waitBeforeReap(cmd.Process.Pid)
 	}
-	ep.markReaping()
-	if err := cmd.Wait(); err != nil {
+	if waited {
+		ep.markReaping()
+	}
+	err := cmd.Wait()
+	if !waited {
+		ep.markReaping()
+	}
+	if err != nil {
 		return fmt.Errorf("wait ssh-exec process: %w", err)
 	}
 	return nil

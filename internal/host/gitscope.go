@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,38 +53,18 @@ func userManagerSocket() string {
 // another state, means that the helper cannot tell where git would run:
 // git_scope.
 func gitScopeWanted() (bool, error) {
-	if _, err := os.Lstat(userManagerSocket()); errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	} else if err != nil {
-		return false, gitScopeError("could not look for its systemd user manager: " + err.Error())
-	}
-	out, code, err := probeSystemd()
+	scoped, err := userManagerScopeWanted(context.Background())
 	if err != nil {
-		return false, gitScopeError("could not ask its systemd user manager whether it runs: " + err.Error())
+		return false, gitScopeError(err.Error())
 	}
-	// is-system-running exits with 1 for a state other than running, and
-	// still prints the state.
-	switch state := strings.TrimSpace(out); {
-	case code == 0 && state == "running", code == 1 && (state == "degraded" || state == "starting"):
-		return true, nil
-	case code == 1 && state == "offline": // the manager does not run
-		return false, nil
-	case state == "":
-		return false, gitScopeError(fmt.Sprintf("could not ask its systemd user manager whether it runs: it gave no state, and exit code %d", code))
-	default:
-		return false, gitScopeError(fmt.Sprintf("could not ask its systemd user manager whether it runs: it is %s, with exit code %d", state, code))
-	}
+	return scoped, nil
 }
 
-// probeSystemd runs `systemctl --user is-system-running`, and returns what
-// it printed and its exit code. It reads the output itself, so it knows
+// probeSystemdContext runs `systemctl --user is-system-running`, and returns
+// what it printed and its exit code. It reads the output itself, so it knows
 // that the output closed, whatever the exit code: a process that systemctl
 // left behind with the output open makes the answer incomplete. That, the
 // deadline, a signal and a systemctl that does not start are errors.
-func probeSystemd() (string, int, error) {
-	return probeSystemdContext(context.Background())
-}
-
 func probeSystemdContext(parent context.Context) (string, int, error) {
 	ctx, cancel := context.WithTimeout(parent, gitScopeProbeTimeout)
 	defer cancel()

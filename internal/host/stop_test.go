@@ -1,9 +1,12 @@
 package host
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -85,8 +88,9 @@ func TestStopHookTimeoutKillsProcessGroup(t *testing.T) {
 	t.Cleanup(func() { stopHookTimeout = old })
 
 	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "bg.pid")
 	hook := filepath.Join(dir, "slow-stop")
-	writeExecutable(t, hook, "#!/bin/sh\nsleep 30 &\nsleep 30\n")
+	writeExecutable(t, hook, "#!/bin/sh\nsleep 30 &\necho $! > "+shellQuote(pidFile)+"\nsleep 30\n")
 
 	m := &Manifest{
 		ID:       "slowhk01",
@@ -107,4 +111,48 @@ func TestStopHookTimeoutKillsProcessGroup(t *testing.T) {
 	if err != nil || !strings.Contains(string(logBytes), "stop hook timed out") {
 		t.Fatalf("holder log missing timeout warning: %v\n%s", err, logBytes)
 	}
+	assertPIDGone(t, pidFile)
+}
+
+func TestStopHookNormalExitKillsBackgroundDescendants(t *testing.T) {
+	alertHome(t)
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "bg.pid")
+	hook := filepath.Join(dir, "bg-stop")
+	writeExecutable(t, hook, "#!/bin/sh\nsleep 30 &\necho $! > "+shellQuote(pidFile)+"\nexit 0\n")
+
+	m := &Manifest{
+		ID:       "bghk0001",
+		Name:     "bg",
+		Cwd:      dir,
+		Env:      os.Environ(),
+		StopHook: hook,
+	}
+	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
+		t.Fatal(err)
+	}
+	runStopHook(m)
+	assertPIDGone(t, pidFile)
+}
+
+func assertPIDGone(t *testing.T, pidFile string) {
+	t.Helper()
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read pid file %s: %v", pidFile, err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("invalid pid in %s: %q (%v)", pidFile, string(raw), err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		err := syscall.Kill(pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	t.Fatalf("background descendant pid %d survived stop hook cleanup", pid)
 }

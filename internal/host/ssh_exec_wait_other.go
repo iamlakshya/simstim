@@ -1,5 +1,5 @@
-//go:build !linux
+//go:build !linux && !darwin && !freebsd && !netbsd && !openbsd && !dragonfly
 
 package host
 
-func waitBeforeReap(int) {}
+func waitBeforeReap(int) bool { return false }

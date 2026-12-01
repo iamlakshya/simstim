@@ -146,16 +146,16 @@ func stopHook(m *Manifest) string {
 	return hostHook("stop")
 }
 
-// runStopHook executes m's verified stop hook in m.Cwd with a bounded timeout.
-// A failing or slow hook is logged and never blocks the stop.
+// runStopHook executes m's verified stop hook in m.HostDir() with a bounded
+// timeout, killing the hook's entire process group before reaping its PID so
+// backgrounded descendants cannot leak and the PGID cannot be reused before
+// signalling. A failing or slow hook is logged and never blocks the stop.
 func runStopHook(m *Manifest) {
 	hook := stopHook(m)
 	if hook == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), stopHookTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, hook)
+	cmd := exec.CommandContext(context.Background(), hook)
 	cmd.Dir = m.HostDir()
 	cmd.Env = append(append([]string(nil), m.Env...), stopHookVars(m)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -163,16 +163,42 @@ func runStopHook(m *Manifest) {
 		warnSession(m.ID, "stop hook did not start", "hook", hook, "err", err)
 		return
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	pid := cmd.Process.Pid
+	exited := make(chan bool, 1)
+	go func() { exited <- waitBeforeReap(pid) }()
+	timer := time.NewTimer(stopHookTimeout)
+	defer timer.Stop()
+
 	select {
-	case err := <-done:
-		if err != nil {
-			warnSession(m.ID, "stop hook failed", "hook", hook, "err", err)
+	case waited := <-exited:
+		if waited {
+			// pid is a zombie owned by us (unreaped), so -pid cannot have been
+			// recycled yet; kill any lingering background descendants first.
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			if err := cmd.Wait(); err != nil {
+				warnSession(m.ID, "stop hook failed", "hook", hook, "err", err)
+			}
+			return
 		}
-	case <-ctx.Done():
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-done
+		// Fallback on platforms without non-reaping wait.
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				warnSession(m.ID, "stop hook failed", "hook", hook, "err", err)
+			}
+		case <-timer.C:
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			<-done
+			warnSession(m.ID, "stop hook timed out", "hook", hook)
+		}
+	case <-timer.C:
+		// pid has not been reaped yet, so -pid is guaranteed to refer solely
+		// to this stop hook's process group.
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		<-exited
+		_ = cmd.Wait()
 		warnSession(m.ID, "stop hook timed out", "hook", hook)
 	}
 }

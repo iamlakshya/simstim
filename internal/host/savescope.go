@@ -19,24 +19,34 @@ import (
 // private socket exists so the converter never silently runs inside the
 // session's own memory-capped service unit.
 func SaveScopeWanted(ctx context.Context) (bool, error) {
+	return userManagerScopeWanted(ctx)
+}
+
+// userManagerScopeWanted reports whether a systemd user manager runs on this
+// host and can host a transient scope. It fails closed whenever the user
+// manager's private socket exists: systemctl must end in time, close its
+// output, and exit with 0 ("running") or 1 ("degraded", "starting", "offline").
+func userManagerScopeWanted(ctx context.Context) (bool, error) {
 	if _, err := os.Lstat(userManagerSocket()); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	} else if err != nil {
-		return false, fmt.Errorf("look for the systemd user manager: %w", err)
+		return false, fmt.Errorf("could not look for its systemd user manager: %w", err)
 	}
 	out, code, err := probeSystemdContext(ctx)
 	if err != nil {
-		return false, fmt.Errorf("ask the systemd user manager whether it runs: %w", err)
+		return false, fmt.Errorf("could not ask its systemd user manager whether it runs: %w", err)
 	}
+	// is-system-running exits with 1 for a state other than running, and
+	// still prints the state.
 	switch state := strings.TrimSpace(out); {
 	case code == 0 && state == "running", code == 1 && (state == "degraded" || state == "starting"):
 		return true, nil
-	case code == 1 && state == "offline":
+	case code == 1 && state == "offline": // the manager does not run
 		return false, nil
 	case state == "":
-		return false, fmt.Errorf("systemd user manager gave no state (exit code %d)", code)
+		return false, fmt.Errorf("could not ask its systemd user manager whether it runs: it gave no state, and exit code %d", code)
 	default:
-		return false, fmt.Errorf("systemd user manager is %s (exit code %d)", state, code)
+		return false, fmt.Errorf("could not ask its systemd user manager whether it runs: it is %s, with exit code %d", state, code)
 	}
 }
 
