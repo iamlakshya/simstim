@@ -112,13 +112,20 @@ func lineBreak(r rune) bool {
 	return false
 }
 
-// hidden reports whether r is one that CleanText removes: C0 and C1
-// controls and DEL, format characters (bidirectional controls, zero-width
-// characters and tags among them), variation selectors, and the other
-// default ignorable code points, which hold the rest of the tag block.
-func hidden(r rune) bool {
-	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Bidi_Control,
+// HiddenFormatRune reports whether r is a hidden Unicode format or ignorable
+// code point: format characters (bidirectional controls, zero-width characters
+// and tags among them), variation selectors, and the other default ignorable
+// code points. Unlike CleanText, it does not treat ASCII/C1 control bytes such
+// as NUL in binary files as hidden Unicode text.
+func HiddenFormatRune(r rune) bool {
+	return unicode.In(r, unicode.Cf, unicode.Bidi_Control,
 		unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
+}
+
+// hidden reports whether r is one that CleanText removes: C0 and C1
+// controls and DEL, plus every HiddenFormatRune.
+func hidden(r rune) bool {
+	return unicode.IsControl(r) || HiddenFormatRune(r)
 }
 
 // SessionIDAlphabet holds the characters of a session ID: lower-case

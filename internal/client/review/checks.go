@@ -4,31 +4,23 @@ import (
 	"bytes"
 	"encoding/json"
 	"sort"
-	"unicode"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
-// CheckHiddenText reports whether data contains bidirectional controls,
-// zero-width characters, or Unicode tag characters (spec 7.1).
+// CheckHiddenText reports whether data contains hidden Unicode characters:
+// bidirectional controls, zero-width or format characters, variation
+// selectors, or Unicode tag / default-ignorable code points (spec 7.1).
 func CheckHiddenText(data []byte) bool {
 	for _, r := range string(data) {
-		if isHiddenRune(r) {
+		if r == '\t' || r == '\n' || r == '\r' {
+			continue
+		}
+		if api.HiddenFormatRune(r) {
 			return true
 		}
 	}
 	return false
-}
-
-func isHiddenRune(r rune) bool {
-	if r == '\t' || r == '\n' || r == '\r' {
-		return false
-	}
-	if r == 0x200B || r == 0x200C || r == 0x200D || r == 0xFEFF {
-		return true
-	}
-	if r >= 0xE0000 && r <= 0xE007F {
-		return true
-	}
-	return unicode.In(r, unicode.Bidi_Control, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point)
 }
 
 // CheckGitmodulesCR reports whether .gitmodules content holds a carriage return

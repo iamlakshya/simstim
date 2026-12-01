@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -19,6 +20,14 @@ const (
 	maxDiffStreamBytes = 16 << 20
 	maxAddedLineBytes  = 2 * MaxScanSize
 	lsTreeChunkSize    = 256
+)
+
+var (
+	// Test hooks for large .gitmodules CR scan bounds.
+	maxGitmodulesScanBytes int64 = 16 << 20
+	gitmodulesScanTimeout        = 30 * time.Second
+
+	errGitmodulesTooLarge = errors.New("gitmodules blob exceeded carriage-return scan limit")
 )
 
 // MachineDiffFlags returns the Git flags used to produce stable,
@@ -185,8 +194,34 @@ func gitBlobSizes(ctx context.Context, repoRoot, ref string, paths []string) (ma
 	return info, nil
 }
 
+func resolveEmptyTreeHash(ctx context.Context, repoRoot, headRef string) (string, error) {
+	if isHexOID(headRef) {
+		return EmptyTreeHash(headRef), nil
+	}
+	out, err := gitSafeRun(ctx, repoRoot, maxGitMetaBytes, "rev-parse", "--verify", headRef)
+	if err != nil {
+		return "", fmt.Errorf("resolve head ref %s: %w", headRef, err)
+	}
+	return EmptyTreeHash(strings.TrimSpace(string(out))), nil
+}
+
+func isHexOID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
 func gitBlobContainsCR(ctx context.Context, repoRoot, ref, filePath string) (bool, error) {
-	cmd, stderr := gitSafeCmd(ctx, repoRoot, "cat-file", "blob", ref+":"+filePath)
+	scanCtx, cancel := context.WithTimeout(ctx, gitmodulesScanTimeout)
+	defer cancel()
+	cmd, stderr := gitSafeCmd(scanCtx, repoRoot, "cat-file", "blob", ref+":"+filePath)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return false, fmt.Errorf("open git cat-file stdout: %w", err)
@@ -194,12 +229,21 @@ func gitBlobContainsCR(ctx context.Context, repoRoot, ref, filePath string) (boo
 	if err := cmd.Start(); err != nil {
 		return false, fmt.Errorf("start git cat-file: %w", err)
 	}
+	limit := maxGitmodulesScanBytes
+	var total int64
 	buf := make([]byte, 32<<10)
 	for {
 		n, rerr := stdout.Read(buf)
-		if n > 0 && bytes.IndexByte(buf[:n], '\r') >= 0 {
-			stopGitProcess(cmd, stdout)
-			return true, nil
+		if n > 0 {
+			if bytes.IndexByte(buf[:n], '\r') >= 0 {
+				stopGitProcess(cmd, stdout)
+				return true, nil
+			}
+			total += int64(n)
+			if total > limit {
+				stopGitProcess(cmd, stdout)
+				return false, fmt.Errorf("%w (%d bytes)", errGitmodulesTooLarge, limit)
+			}
 		}
 		if errors.Is(rerr, io.EOF) {
 			break
@@ -210,7 +254,7 @@ func gitBlobContainsCR(ctx context.Context, repoRoot, ref, filePath string) (boo
 		}
 	}
 	if err := cmd.Wait(); err != nil {
-		return false, gitRunError(ctx, "cat-file", stderr, err)
+		return false, gitRunError(scanCtx, "cat-file", stderr, err)
 	}
 	return false, nil
 }

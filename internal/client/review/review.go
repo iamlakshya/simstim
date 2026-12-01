@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -31,9 +32,25 @@ const MaxScanSize = 1 << 20
 // (isolation spec 7.1).
 const DefaultSentinelPrefix = brand.GatewayPlaceholderPrefix
 
-// emptyTreeHash is git's well-known SHA-1 of the empty tree, used when a full
-// bundle has no common base in the laptop's repository.
-const emptyTreeHash = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+// Git's well-known empty-tree hashes for SHA-1 and SHA-256 repositories, used
+// when a review or pulled bundle has no common merge-base.
+const (
+	EmptyTreeSHA1   = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+	EmptyTreeSHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+)
+
+// EmptyTreeHash returns Git's empty-tree OID matching the object format of oid
+// (SHA-256 for 64-character hex OIDs, SHA-1 otherwise).
+func EmptyTreeHash(oid string) string {
+	if len(oid) == 64 {
+		return EmptyTreeSHA256
+	}
+	return EmptyTreeSHA1
+}
+
+func isEmptyTreeHash(ref string) bool {
+	return ref == EmptyTreeSHA1 || ref == EmptyTreeSHA256
+}
 
 type ruleGroup struct {
 	Category string   `toml:"category"`
@@ -159,24 +176,28 @@ func (r Result) FlaggedCount() int {
 // CheckPath reports whether relPath matches a flagged path pattern from
 // flags.toml, returning its category. Matching is case-insensitive so
 // case-insensitive file systems cannot slip past a rule.
-func CheckPath(relPath string) (category string, ok bool) {
+func CheckPath(relPath string) (category string, ok bool, err error) {
+	return checkPathFrom(relPath, rules)
+}
+
+func checkPathFrom(relPath string, load func() ([]ruleGroup, error)) (category string, ok bool, err error) {
 	p := normalizePath(relPath)
 	if p == "" {
-		return "", false
+		return "", false, nil
 	}
-	grps, err := rules()
+	grps, err := load()
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	low := strings.ToLower(p)
 	for _, grp := range grps {
 		for _, pat := range grp.Patterns {
 			if matchPattern(pat, low) {
-				return grp.Category, true
+				return grp.Category, true, nil
 			}
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 func normalizePath(p string) string {
@@ -218,15 +239,18 @@ func ReviewGitDiffWithOptions(ctx context.Context, repoDir, baseRef, headRef str
 	if _, err := rules(); err != nil {
 		return Result{}, err
 	}
-	if baseRef == "" {
-		baseRef = emptyTreeHash
-	}
 	if opts.SentinelPrefix == "" {
 		opts.SentinelPrefix = DefaultSentinelPrefix
 	}
 	repoRoot, err := resolveRepoRoot(ctx, repoDir)
 	if err != nil {
 		return Result{}, err
+	}
+	if baseRef == "" {
+		baseRef, err = resolveEmptyTreeHash(ctx, repoRoot, headRef)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	out, err := gitSafeRun(ctx, repoRoot, maxGitListBytes, "diff-tree", "-r", "--no-commit-id", "--name-status", "-z", baseRef, headRef)
 	if err != nil {
@@ -238,7 +262,7 @@ func ReviewGitDiffWithOptions(ctx context.Context, repoDir, baseRef, headRef str
 		return Result{}, err
 	}
 	var baseBlobs map[string]blobInfo
-	if baseRef != emptyTreeHash && len(changed) > 0 {
+	if !isEmptyTreeHash(baseRef) && len(changed) > 0 {
 		baseBlobs, err = gitBlobSizes(ctx, repoRoot, baseRef, changed)
 		if err != nil {
 			return Result{}, err
@@ -282,29 +306,27 @@ func parseChangedPaths(out []byte) []string {
 }
 
 func reviewGitFile(ctx context.Context, repoRoot, baseRef, headRef, filePath string, headInfo, baseInfo blobInfo, opts Options, res *Result) error {
+	cat, pathFlagged, err := CheckPath(filePath)
+	if err != nil {
+		return err
+	}
 	if !headInfo.isBlob {
+		if pathFlagged {
+			res.Findings = append(res.Findings, Finding{Path: filePath, Category: cat})
+		}
 		return nil
 	}
 	isGitmodules := strings.EqualFold(path.Base(filePath), ".gitmodules")
-	cat, pathFlagged := CheckPath(filePath)
 	if headInfo.size > MaxScanSize {
 		if pathFlagged {
 			res.Findings = append(res.Findings, Finding{Path: filePath, Category: cat})
 		}
 		// Never bypass the CVE-2025-48384 carriage-return hard-stop on large
-		// .gitmodules files: stream the whole blob to check for '\r'.
+		// .gitmodules files: scan up to maxGitmodulesScanBytes and fail closed
+		// with HardStop if the blob exceeds the scan cap.
 		if isGitmodules {
-			hasCR, cerr := gitBlobContainsCR(ctx, repoRoot, headRef, filePath)
-			if cerr != nil {
-				return fmt.Errorf("scan %s for carriage returns: %w", filePath, cerr)
-			}
-			if hasCR {
-				res.Findings = append(res.Findings, Finding{
-					Path:     filePath,
-					Category: "gitmodules_cr",
-					Detail:   "contains carriage return (CVE-2025-48384)",
-					HardStop: true,
-				})
+			if err := reviewOversizedGitmodules(ctx, repoRoot, headRef, filePath, headInfo.size, res); err != nil {
+				return err
 			}
 		}
 		res.Findings = append(res.Findings, Finding{
@@ -357,13 +379,47 @@ func reviewGitFile(ctx context.Context, repoRoot, baseRef, headRef, filePath str
 	return nil
 }
 
+func reviewOversizedGitmodules(ctx context.Context, repoRoot, headRef, filePath string, size int64, res *Result) error {
+	if size > maxGitmodulesScanBytes {
+		res.Findings = append(res.Findings, Finding{
+			Path:     filePath,
+			Category: "gitmodules_cr",
+			Detail:   fmt.Sprintf("exceeds %s carriage-return scan limit (CVE-2025-48384)", formatSize(maxGitmodulesScanBytes)),
+			HardStop: true,
+		})
+		return nil
+	}
+	hasCR, cerr := gitBlobContainsCR(ctx, repoRoot, headRef, filePath)
+	if errors.Is(cerr, errGitmodulesTooLarge) {
+		res.Findings = append(res.Findings, Finding{
+			Path:     filePath,
+			Category: "gitmodules_cr",
+			Detail:   fmt.Sprintf("exceeds %s carriage-return scan limit (CVE-2025-48384)", formatSize(maxGitmodulesScanBytes)),
+			HardStop: true,
+		})
+		return nil
+	}
+	if cerr != nil {
+		return fmt.Errorf("scan %s for carriage returns: %w", filePath, cerr)
+	}
+	if hasCR {
+		res.Findings = append(res.Findings, Finding{
+			Path:     filePath,
+			Category: "gitmodules_cr",
+			Detail:   "contains carriage return (CVE-2025-48384)",
+			HardStop: true,
+		})
+	}
+	return nil
+}
+
 func reviewPackageJSON(ctx context.Context, repoRoot, baseRef, filePath string, baseInfo blobInfo, newData []byte, cat string, res *Result) error {
 	if baseInfo.isBlob && baseInfo.size > MaxScanSize {
 		res.Findings = append(res.Findings, Finding{Path: filePath, Category: cat})
 		return nil
 	}
 	var oldData []byte
-	if baseInfo.isBlob && baseRef != emptyTreeHash {
+	if baseInfo.isBlob && !isEmptyTreeHash(baseRef) {
 		var err error
 		oldData, err = gitSafeRun(ctx, repoRoot, MaxScanSize, "cat-file", "blob", baseRef+":"+filePath)
 		if err != nil {

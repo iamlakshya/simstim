@@ -3,6 +3,7 @@ package review
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -57,7 +58,10 @@ func TestCheckPath(t *testing.T) {
 		"." + brand.Name + "/setup":       "this tool",
 	}
 	for p, want := range flagged {
-		cat, ok := CheckPath(p)
+		cat, ok, err := CheckPath(p)
+		if err != nil {
+			t.Fatalf("CheckPath(%q) error = %v", p, err)
+		}
 		if !ok || cat != want {
 			t.Errorf("CheckPath(%q) = (%q, %v), want (%q, true)", p, cat, ok, want)
 		}
@@ -71,9 +75,17 @@ func TestCheckPath(t *testing.T) {
 		".gitignore",
 	}
 	for _, p := range safe {
-		if cat, ok := CheckPath(p); ok {
+		cat, ok, err := CheckPath(p)
+		if err != nil {
+			t.Fatalf("CheckPath(%q) error = %v", p, err)
+		}
+		if ok {
 			t.Errorf("CheckPath(%q) = (%q, true), want false", p, cat)
 		}
+	}
+	wantErr := errors.New("broken rules")
+	if _, _, err := checkPathFrom(".envrc", func() ([]ruleGroup, error) { return nil, wantErr }); !errors.Is(err, wantErr) {
+		t.Fatalf("checkPathFrom error = %v, want %v", err, wantErr)
 	}
 }
 
@@ -81,13 +93,18 @@ func TestCheckHiddenText(t *testing.T) {
 	if CheckHiddenText([]byte("plain ASCII\twith\nnewlines\r\nand café 日本語")) {
 		t.Error("plain text flagged as hidden")
 	}
+	if CheckHiddenText([]byte{0x00, 0x01, 0x02, 0xff}) {
+		t.Error("binary control bytes flagged as hidden text")
+	}
 	for name, sample := range map[string]string{
-		"bidi_rlo":    "ok\u202eevil",
-		"zwsp":        "ok\u200bevil",
-		"bom":         "\ufeffhello",
-		"tag_char":    "hi" + string(rune(0xE0041)),
-		"bidi_lri":    "x\u2066y",
-		"word_joiner": "a\u2060b",
+		"bidi_rlo":          "ok\u202eevil",
+		"zwsp":              "ok\u200bevil",
+		"bom":               "\ufeffhello",
+		"tag_char":          "hi" + string(rune(0xE0041)),
+		"bidi_lri":          "x\u2066y",
+		"word_joiner":       "a\u2060b",
+		"variation_sel_16":  "a\ufe0fb",
+		"variation_sel_sup": "a" + string(rune(0xE0100)) + "b",
 	} {
 		if !CheckHiddenText([]byte(sample)) {
 			t.Errorf("%s (%q) was not flagged", name, sample)
@@ -450,4 +467,112 @@ func (r infiniteReader) Read(p []byte) (int, error) {
 		p[i] = r.b
 	}
 	return len(p), nil
+}
+
+func TestReviewGitDiffSHA256EmptyBase(t *testing.T) {
+	dir := t.TempDir()
+	gitRun := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(context.Background(), "git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	gitRun("init", "-q", "--object-format=sha256", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yml"), []byte("name: ci\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", ".")
+	gitRun("commit", "-q", "-m", "init sha256")
+	headSHA := gitRun("rev-parse", "HEAD")
+
+	for _, headRef := range []string{"HEAD", headSHA} {
+		res, err := ReviewGitDiff(context.Background(), dir, "", headRef)
+		if err != nil {
+			t.Fatalf("ReviewGitDiff(empty base, %q) on SHA-256 repo: %v", headRef, err)
+		}
+		var foundCI bool
+		for _, f := range res.Findings {
+			if f.Path == ".github/workflows/ci.yml" && f.Category == "CI" {
+				foundCI = true
+			}
+		}
+		if !foundCI {
+			t.Fatalf("ReviewGitDiff(%q) missed CI finding: %+v", headRef, res.Findings)
+		}
+	}
+}
+
+func TestReviewGitDiffFlagsGitlinkAtFlaggedPath(t *testing.T) {
+	dir, gitRun, write := initTestRepo(t)
+	write("a.txt", []byte("base\n"))
+	gitRun("add", "a.txt")
+	gitRun("commit", "-q", "-m", "base")
+	base := gitRun("rev-parse", "HEAD")
+
+	// Add a 160000 gitlink entry at a flagged path without touching .gitmodules.
+	gitRun("update-index", "--add", "--cacheinfo", "160000,"+base+",.githooks")
+	gitRun("commit", "-q", "-m", "add gitlink at .githooks")
+	head := gitRun("rev-parse", "HEAD")
+
+	res, err := ReviewGitDiff(context.Background(), dir, base, head)
+	if err != nil {
+		t.Fatalf("ReviewGitDiff: %v", err)
+	}
+	var found bool
+	for _, f := range res.Findings {
+		if f.Path == ".githooks" && f.Category == "git" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("gitlink at .githooks was not flagged: %+v", res.Findings)
+	}
+}
+
+func TestReviewGitDiffBoundsLargeGitmodulesCRScan(t *testing.T) {
+	oldLimit := maxGitmodulesScanBytes
+	maxGitmodulesScanBytes = MaxScanSize + 4096
+	t.Cleanup(func() { maxGitmodulesScanBytes = oldLimit })
+
+	dir, gitRun, write := initTestRepo(t)
+	write("a.txt", []byte("base\n"))
+	gitRun("add", "a.txt")
+	gitRun("commit", "-q", "-m", "base")
+	base := gitRun("rev-parse", "HEAD")
+
+	// Commit a clean (CR-free) .gitmodules larger than maxGitmodulesScanBytes.
+	oversized := bytes.Repeat([]byte("a"), int(maxGitmodulesScanBytes)+8192)
+	write(".gitmodules", oversized)
+	gitRun("add", ".gitmodules")
+	gitRun("commit", "-q", "-m", "oversized gitmodules")
+	head := gitRun("rev-parse", "HEAD")
+
+	// Direct scanner must enforce maxGitmodulesScanBytes and return errGitmodulesTooLarge.
+	hasCR, err := gitBlobContainsCR(context.Background(), dir, head, ".gitmodules")
+	if hasCR || !errors.Is(err, errGitmodulesTooLarge) {
+		t.Fatalf("gitBlobContainsCR = (%v, %v), want (false, errGitmodulesTooLarge)", hasCR, err)
+	}
+
+	// ReviewGitDiff must fail closed with a HardStop gitmodules_cr finding.
+	res, err := ReviewGitDiff(context.Background(), dir, base, head)
+	if err != nil {
+		t.Fatalf("ReviewGitDiff: %v", err)
+	}
+	hard, ok := res.HardBlocked()
+	if !ok || hard.Path != ".gitmodules" || hard.Category != "gitmodules_cr" {
+		t.Fatalf("oversized .gitmodules HardBlocked = (%+v, %v), findings=%+v", hard, ok, res.Findings)
+	}
 }

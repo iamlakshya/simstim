@@ -19,20 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client/review"
 )
 
-// Git's well-known empty-tree hashes for SHA-1 and SHA-256 repositories, used
-// when a pulled bundle has no common merge-base with local HEAD.
-const (
-	pullEmptyTreeSHA1      = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-	pullEmptyTreeSHA256    = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
-	pullApplyOutputMaxSize = 1 << 20
-)
-
-func pullEmptyTreeHashFor(oid string) string {
-	if len(oid) == 64 {
-		return pullEmptyTreeSHA256
-	}
-	return pullEmptyTreeSHA1
-}
+const pullApplyOutputMaxSize = 1 << 20
 
 func stageQuarantineNonce() string {
 	var raw [4]byte
@@ -267,7 +254,7 @@ func validatePullApplyOptions(opt PullBundleOptions) error {
 func computePullDiffStat(ctx context.Context, repoDir, reviewBase, qSHA string) PullDiffStat {
 	diffBase := reviewBase
 	if diffBase == "" {
-		diffBase = pullEmptyTreeHashFor(qSHA)
+		diffBase = review.EmptyTreeHash(qSHA)
 	}
 	out, err := localGitRawOut(ctx, repoDir, "diff-tree", "-r", "-M", "--no-commit-id", "--numstat", "-z", diffBase, qSHA, "--")
 	if err != nil || len(out) == 0 {
@@ -366,7 +353,7 @@ func applyPulledDiffToWorktree(ctx context.Context, repoDir, reviewBase, targetC
 
 	diffBase := reviewBase
 	if diffBase == "" {
-		diffBase = pullEmptyTreeHashFor(targetCommit)
+		diffBase = review.EmptyTreeHash(targetCommit)
 	}
 	if displayRef == "" {
 		displayRef = targetCommit
@@ -415,16 +402,21 @@ func writeDiffPatchToTempFile(ctx context.Context, repoRoot, diffBase, targetCom
 	if maxBytes <= 0 {
 		maxBytes = DefaultPullMaxBytes
 	}
-	cmd := exec.CommandContext(ctx, "git",
+	diffFlags := review.MachineDiffFlags()
+	args := make([]string, 0, 16+len(diffFlags))
+	args = append(args,
 		"-C", repoRoot,
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "core.fsmonitor=false",
 		"diff-tree", "-r", "-p", "-M",
 		"--binary", "--full-index",
-		"--no-textconv", "--no-ext-diff", "--no-color",
+	)
+	args = append(args, diffFlags...)
+	args = append(args,
 		"--src-prefix=a/", "--dst-prefix=b/",
 		diffBase, targetCommit, "--",
 	)
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.WaitDelay = 2 * time.Second
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

@@ -193,7 +193,11 @@ func planRemoteCopy(root *os.Root, baseRel string, entries []remoteEntry, opt Co
 		}
 		destRels = append(destRels, dest)
 		if !e.isDir {
-			if cat, ok := review.CheckPath(dest); ok {
+			cat, ok, err := review.CheckPath(dest)
+			if err != nil {
+				return nil, review.Result{}, fmt.Errorf("check copy path %s: %w", dest, err)
+			}
+			if ok {
 				pathFindings.Findings = append(pathFindings.Findings, review.Finding{Path: dest, Category: cat})
 			}
 			if e.size > review.MaxScanSize {
