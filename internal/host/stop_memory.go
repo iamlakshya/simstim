@@ -46,11 +46,25 @@ func stopSandboxKeepMemory(requestedID, primaryID string, primary *Manifest, chi
 	if err := stopWalledHolderKeepMemory(primaryID, primary); err != nil {
 		return nil, err
 	}
-	if reloaded, err := LoadManifest(primaryID); err == nil {
+	all, reqInfo, err := finalizeStoppedSandbox(requestedID, primaryID, primary, children, true, "stopped with memory kept")
+	if err != nil {
+		return nil, err
+	}
+	return &StopResult{Session: reqInfo, MemoryKept: true, Sessions: all}, nil
+}
+
+func finalizeStoppedSandbox(
+	requestedID, primaryID string,
+	primary *Manifest,
+	children []*Manifest,
+	keepMemory bool,
+	reason string,
+) (all []SessionInfo, reqInfo SessionInfo, err error) {
+	if reloaded, rerr := LoadManifest(primaryID); rerr == nil {
 		primary = reloaded
 	}
 	now := time.Now().UTC()
-	markPaused := func(sm *Manifest) error {
+	markStopped := func(sm *Manifest) error {
 		sm.Run.HolderPID = 0
 		sm.Run.AgentPID = 0
 		sm.Run.Unit = ""
@@ -58,35 +72,35 @@ func stopSandboxKeepMemory(requestedID, primaryID string, primary *Manifest, chi
 		sm.Guest = nil
 		sm.DebugUntil = nil
 		if sm.Wall != nil {
-			sm.Wall.MemoryKept = true
+			sm.Wall.MemoryKept = keepMemory
 		}
 		sm.Status = Status{
 			State:  StateStopped,
 			Since:  now,
 			Source: "user",
-			Reason: "stopped with memory kept",
+			Reason: reason,
 		}
 		return sm.Save()
 	}
-	if err := markPaused(primary); err != nil {
-		return nil, fmt.Errorf("save the manifest of session %s: %w", primary.ID, err)
+	if err := markStopped(primary); err != nil {
+		return nil, SessionInfo{}, fmt.Errorf("save the manifest of session %s: %w", primary.ID, err)
 	}
-	all := make([]SessionInfo, 0, 1+len(children))
+	all = make([]SessionInfo, 0, 1+len(children))
 	pInfo := infoFrom(primary, false)
 	all = append(all, pInfo)
-	reqInfo := pInfo
+	reqInfo = pInfo
 	for _, c := range children {
-		if reloaded, err := LoadManifest(c.ID); err == nil {
+		if reloaded, rerr := LoadManifest(c.ID); rerr == nil {
 			c = reloaded
 		}
-		_ = markPaused(c)
+		_ = markStopped(c)
 		ci := infoFrom(c, false)
 		all = append(all, ci)
 		if c.ID == requestedID {
 			reqInfo = ci
 		}
 	}
-	return &StopResult{Session: reqInfo, MemoryKept: true, Sessions: all}, nil
+	return all, reqInfo, nil
 }
 
 func stopWalledHolderKeepMemory(id string, m *Manifest) error {
@@ -119,12 +133,14 @@ func stopWalledHolderKeepMemory(id string, m *Manifest) error {
 	return nil
 }
 
-func discardSavedMemoryIfPresent(primaryID string, primary *Manifest, children []*Manifest) bool {
+func discardSavedMemoryIfPresent(primaryID string, primary *Manifest, children []*Manifest) (bool, error) {
 	had := (primary != nil && primary.Wall != nil && primary.Wall.MemoryKept) || HasMemorySnapshot(primaryID)
 	if !had {
-		return false
+		return false, nil
 	}
-	_ = RemoveMemorySnapshot(primaryID)
+	if err := RemoveMemorySnapshot(primaryID); err != nil {
+		return false, fmt.Errorf("remove saved memory snapshot for session %s: %w", primaryID, err)
+	}
 	now := time.Now().UTC()
 	if primary != nil {
 		if primary.Wall != nil {
@@ -132,7 +148,9 @@ func discardSavedMemoryIfPresent(primaryID string, primary *Manifest, children [
 		}
 		primary.Status.Reason = "stopped by request"
 		primary.Status.Since = now
-		_ = primary.Save()
+		if err := primary.Save(); err != nil {
+			return false, fmt.Errorf("save manifest of session %s after discarding memory: %w", primary.ID, err)
+		}
 	}
 	for _, c := range children {
 		if c.Wall != nil {
@@ -142,9 +160,11 @@ func discardSavedMemoryIfPresent(primaryID string, primary *Manifest, children [
 			c.Status.Reason = "stopped by request"
 			c.Status.Since = now
 		}
-		_ = c.Save()
+		if err := c.Save(); err != nil {
+			return false, fmt.Errorf("save manifest of child session %s after discarding memory: %w", c.ID, err)
+		}
 	}
-	return true
+	return true, nil
 }
 
 func collectSandboxStopSessions(requestedID string, primary *Manifest, children []*Manifest) (all []SessionInfo, reqInfo SessionInfo) {

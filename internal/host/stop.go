@@ -35,12 +35,33 @@ func Stop(a api.StopArgs) (*StopResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
 	m, err := LoadManifest(id)
 	if err != nil {
 		return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
 	}
 	if usesSupervisor(m) {
+		primaryID := sandboxRootID(m)
+		if primaryID != id {
+			// Release child lock and acquire primary lock first so every
+			// sandbox lifecycle operation serialises on lockSession(primaryID).
+			unlock()
+			locked = false
+			unlockPrimary, lerr := lockSession(primaryID)
+			if lerr != nil {
+				return nil, lerr
+			}
+			defer unlockPrimary()
+			m, err = LoadManifest(id)
+			if err != nil {
+				return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
+			}
+		}
 		return stopSandbox(id, m, a.KeepMemory)
 	}
 	if a.KeepMemory {

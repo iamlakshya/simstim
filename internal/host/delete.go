@@ -69,7 +69,11 @@ func deleteSession(id string, expectedName *string, res *DeleteResult) error {
 		dcancel()
 	}
 	if m != nil && m.SandboxOf == "" {
-		res.Sessions = append([]SessionInfo{infoFrom(m, false)}, deleteSandboxChildren(id)...)
+		childInfos, cerr := deleteSandboxChildren(id)
+		res.Sessions = append([]SessionInfo{infoFrom(m, false)}, childInfos...)
+		if cerr != nil {
+			return cerr
+		}
 		var kept *proto.Error
 		if res.Worktree, kept = removeWorktree(m.Git); kept != nil {
 			res.WorktreeCode, res.WorktreeHint = kept.Code, kept.Hint

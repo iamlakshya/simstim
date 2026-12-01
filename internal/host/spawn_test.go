@@ -318,8 +318,8 @@ func TestSpawnInSandboxEnforcesSecretIsolation(t *testing.T) {
 		Agent:   "shell",
 		Argv:    []string{"/bin/sh"},
 		Secrets: map[string]api.Secret{"OPENAI_API_KEY": "sk-openai-secret"},
-	}); !errors.As(err, &pe) || pe.Code != "secret_bound_unsupported" {
-		t.Fatalf("unarmed bound secret err = %v, want secret_bound_unsupported", err)
+	}); !errors.As(err, &pe) || pe.Code != "bad_secret" || !strings.Contains(pe.Message, "not armed on running sandbox") {
+		t.Fatalf("unarmed bound secret err = %v, want bad_secret", err)
 	}
 	if got := getReqs(); len(got) != 0 {
 		t.Fatalf("mock supervisor unexpectedly received %d spawn requests on refusal", len(got))
@@ -432,5 +432,223 @@ func TestResumeStoppedPrimaryRoutesSecretsSeparatelyAndWakeMarksError(t *testing
 	}
 	if reloadedSec.Status.State != StateStopped {
 		t.Fatalf("secret-bearing child state after automatic wake = %q, want stopped", reloadedSec.Status.State)
+	}
+}
+
+func TestStopChildAndSpawnSerialiseOnPrimaryLock(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	now := time.Now().UTC()
+	pID, cID := NewID(), NewID()
+	pm := &Manifest{
+		Schema: 1, ID: pID, Name: "lock-primary", CreatedAt: now,
+		Agent:  AgentInfo{Kind: "claude", Argv: []string{"claude"}},
+		Cwd:    "/work/app",
+		Status: Status{State: StateWorking, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	cm := &Manifest{
+		Schema: 1, ID: cID, Name: "lock-child", SandboxOf: pID, CreatedAt: now.Add(time.Second),
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Cwd:    "/work/app",
+		Status: Status{State: StateWorking, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := pm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	listenMockSupervisorSpawn(t, pID, nil)
+
+	unlockPrimary, err := lockSession(pID)
+	if err != nil {
+		t.Fatalf("lockSession(primary): %v", err)
+	}
+	defer unlockPrimary()
+
+	var pe *proto.Error
+	if _, err := Stop(api.StopArgs{ID: cID}); !errors.As(err, &pe) || pe.Code != "busy" {
+		t.Fatalf("Stop(child) while primary locked = %v, want busy", err)
+	}
+	reloadedPrimary, err := LoadManifest(pID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedPrimary.Status.State != StateWorking {
+		t.Fatalf("primary state mutated while locked: %q", reloadedPrimary.Status.State)
+	}
+
+	if _, err := SpawnInSandbox(NewArgs{
+		In:    pID,
+		Agent: "shell",
+		Argv:  []string{"/bin/sh"},
+	}); !errors.As(err, &pe) || pe.Code != "busy" {
+		t.Fatalf("SpawnInSandbox while primary locked = %v, want busy", err)
+	}
+}
+
+func TestDiscardSavedMemoryPropagatesRemovalError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses 0500 directory permission checks")
+	}
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	now := time.Now().UTC()
+	pID := NewID()
+	pm := &Manifest{
+		Schema: 1, ID: pID, Name: "mem-discard", CreatedAt: now,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Cwd:    "/work/app",
+		Status: Status{State: StateStopped, Since: now, Source: "user", Reason: "stopped with memory kept"},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: "chv", MemoryKept: true},
+	}
+	if err := pm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	snapDir := paths.MemorySnapshotDir(pID)
+	if err := os.MkdirAll(snapDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snapDir, "memory.snap"), []byte("snap"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(snapDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(snapDir, 0o700) })
+
+	discarded, err := discardSavedMemoryIfPresent(pID, pm, nil)
+	if err == nil || discarded {
+		t.Fatalf("discardSavedMemoryIfPresent = (%v, %v), want (false, error)", discarded, err)
+	}
+	if _, err := Stop(api.StopArgs{ID: pID}); err == nil {
+		t.Fatal("Stop succeeded despite snapshot removal failure")
+	}
+}
+
+func TestDeleteSandboxChildrenHandlesReadOnlyAndPropagatesError(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	now := time.Now().UTC()
+	pID, cID := NewID(), NewID()
+	cm := &Manifest{
+		Schema: 1, ID: cID, Name: "ro-child", SandboxOf: pID, CreatedAt: now,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Cwd:    "/work/app",
+		Status: Status{State: StateStopped, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := cm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	roDir := filepath.Join(paths.SessionDir(cID), "cache", "pkg")
+	if err := os.MkdirAll(roDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roDir, "mod"), []byte("x"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err := deleteSandboxChildren(pID)
+	if err != nil {
+		t.Fatalf("deleteSandboxChildren(read-only child): %v", err)
+	}
+	if len(deleted) != 1 || deleted[0].ID != cID {
+		t.Fatalf("deleted = %+v, want [%s]", deleted, cID)
+	}
+	if _, serr := os.Stat(paths.SessionDir(cID)); !os.IsNotExist(serr) {
+		t.Fatalf("read-only child dir still exists: %v", serr)
+	}
+
+	if os.Geteuid() == 0 {
+		return
+	}
+	// When parent sessions dir is read-only so removal fails, return an error
+	// and do not emit session_removed.
+	cFailID := NewID()
+	cFail := &Manifest{
+		Schema: 1, ID: cFailID, Name: "fail-child", SandboxOf: pID, CreatedAt: now,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Cwd:    "/work/app",
+		Status: Status{State: StateStopped, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := cFail.Save(); err != nil {
+		t.Fatal(err)
+	}
+	sessionsDir := paths.SessionsDir()
+	if err := os.Chmod(sessionsDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sessionsDir, 0o700) })
+
+	deleted, err = deleteSandboxChildren(pID)
+	if err == nil {
+		t.Fatal("deleteSandboxChildren succeeded despite unwritable sessions dir")
+	}
+	if len(deleted) != 0 {
+		t.Fatalf("deleted = %+v on error, want empty", deleted)
+	}
+	if evBytes, rerr := os.ReadFile(paths.EventsLog()); rerr == nil && strings.Contains(string(evBytes), cFailID) {
+		t.Fatalf("events log recorded session_removed for undeleted child %s", cFailID)
+	}
+}
+
+func TestStartDeferredRefusesAlreadyStartedSession(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name   string
+		status Status
+	}{
+		{name: "stopped_by_user", status: Status{State: StateStopped, Source: "user", Reason: "stopped by request", Since: now}},
+		{name: "exited", status: Status{State: StateExited, Source: "exit", Reason: "exit 0", Since: now}},
+		{name: "errored", status: Status{State: StateErrored, Source: "host", Reason: "failed", Since: now}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := NewID()
+			m := &Manifest{
+				Schema: 1, ID: id, Name: "already-" + tc.name, CreatedAt: now,
+				Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+				Cwd:    "/work/app",
+				Status: tc.status,
+				Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+			}
+			if err := m.Save(); err != nil {
+				t.Fatal(err)
+			}
+			var pe *proto.Error
+			if _, err := StartDeferred(api.SessionStartArgs{
+				ID:      id,
+				Secrets: map[string]api.Secret{"EXPOSED": "val"},
+			}); !errors.As(err, &pe) || pe.Code != "bad_request" || !strings.Contains(pe.Message, "has already started") {
+				t.Fatalf("StartDeferred(%s) = %v, want bad_request", tc.name, err)
+			}
+			reloaded, err := LoadManifest(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(reloaded.Secrets) != 0 {
+				t.Fatalf("rejected StartDeferred mutated manifest secrets: %v", reloaded.Secrets)
+			}
+		})
 	}
 }

@@ -117,7 +117,7 @@ func configureSeedRepo(a *seedCloneArgs) error {
 	return nil
 }
 
-// RunStageSFTP serves SFTP over in and out rooted at the session's private
+// RunStageSFTP serves SFTP over in and out starting in the session's private
 // staging folder so the client can upload copy-in files and seed bundles over
 // P1.6's pkg/sftp path (spec 17.3, 17.4).
 func RunStageSFTP(id string, in io.Reader, out io.Writer) error {
@@ -180,6 +180,11 @@ func StartDeferred(a api.SessionStartArgs) (*SessionInfo, error) {
 	if alive(a.ID) {
 		return nil, UserError("agent_running", "session "+m.Name+" is already running", "Attach to the running session.")
 	}
+	if !isPendingDeferredSession(m) {
+		return nil, UserError("bad_request",
+			"session "+m.Name+" has already started and cannot use deferred start",
+			"Use resume to restart a stopped session.")
+	}
 	secretNames, err := checkSecrets(a.Secrets)
 	if err != nil {
 		return nil, err
@@ -201,8 +206,31 @@ func StartDeferred(a api.SessionStartArgs) (*SessionInfo, error) {
 	}
 	m.Secrets = secretNames
 	m.CopiesPending = false
-	m.Status = Status{State: StateStarting, Since: time.Now().UTC()}
+	m.Status = Status{State: StateStarting, Since: time.Now().UTC(), Source: "host"}
 	return startDeferredSession(m, a.Secrets)
+}
+
+func isPendingDeferredSession(m *Manifest) bool {
+	if m == nil {
+		return false
+	}
+	if m.Run.HolderPID != 0 || m.Run.AgentPID != 0 {
+		return false
+	}
+	if m.CopiesPending {
+		return true
+	}
+	if !m.Run.StartedAt.IsZero() {
+		return false
+	}
+	switch m.Status.State {
+	case "", StateStarting:
+		return m.Status.Source == ""
+	case StateStopped:
+		return m.Status.Source == "" && m.Status.Reason == "waiting for laptop files"
+	default:
+		return false
+	}
 }
 
 func cloneOneStagedSeed(stageRoot *os.Root, stageDir string, s api.SeedRepoSpec, destDir string) (string, error) {
