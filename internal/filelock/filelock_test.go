@@ -48,3 +48,29 @@ func TestLockSharedExclusiveAndCancel(t *testing.T) {
 	}
 	unlock2()
 }
+
+func TestLockUntilWaitsAndCancels(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "until.lock")
+	unlock, err := LockUntil(context.Background(), p, true)
+	if err != nil {
+		t.Fatalf("LockUntil initial: %v", err)
+	}
+	tctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if _, err := LockUntil(tctx, p, true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("contended LockUntil = %v, want context.DeadlineExceeded", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		u2, err := LockUntil(context.Background(), p, true)
+		if err == nil {
+			u2()
+		}
+		done <- err
+	}()
+	time.Sleep(15 * time.Millisecond)
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("LockUntil after release: %v", err)
+	}
+}

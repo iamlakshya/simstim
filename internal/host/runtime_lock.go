@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/filelock"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // runtimeLockWait bounds how long runtime store and label lock acquisitions
@@ -43,80 +43,22 @@ func lockRuntimeLabel(ctx context.Context, label string) (func(), error) {
 }
 
 func acquireFlockWithContext(ctx context.Context, lockPath string, exclusive bool, wait time.Duration, busyMsg string) (func(), error) {
-	how := unix.LOCK_SH | unix.LOCK_NB
-	if exclusive {
-		how = unix.LOCK_EX | unix.LOCK_NB
-	}
-	deadline := time.Now().Add(wait)
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("lock %s: %w", lockPath, err)
-		}
-		err = unix.Flock(int(f.Fd()), how)
-		if err == nil {
-			return func() {
-				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-				_ = f.Close()
-			}, nil
-		}
-		_ = f.Close()
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
-			return nil, fmt.Errorf("lock %s: %w", lockPath, err)
-		}
-		if wait <= 0 || !time.Now().Before(deadline) {
+	unlock, err := filelock.LockContext(ctx, lockPath, wait, exclusive)
+	if err != nil {
+		if errors.Is(err, filelock.ErrBusy) {
 			return nil, UserError("busy", busyMsg, "Wait for it to finish, then try again.")
 		}
-		timer := time.NewTimer(20 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
+		return nil, err
 	}
+	return unlock, nil
 }
 
 // writeFileAtomicSynced writes data to a dot-prefixed temporary file beside
-// dst, fsyncs it before closing, and renames it into place atomically.
+// dst via os.Root, fsyncs it before closing, and renames it into place atomically.
 //
 //nolint:unparam // explicit file mode keeps callers self-documenting
 func writeFileAtomicSynced(dst string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(dst)
-	f, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temp file for %s: %w", dst, err)
-	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(mode); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("chmod %s: %w", dst, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("sync %s: %w", dst, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", dst, err)
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return fmt.Errorf("replace %s: %w", dst, err)
-	}
-	cleanup = false
-	return nil
+	return wall.WriteFileAtomic(dst, data, mode)
 }
 
 // artefactDigestFromPath returns the 64-hex SHA-256 digest referenced by a

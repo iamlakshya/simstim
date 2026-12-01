@@ -16,15 +16,21 @@ var ErrBusy = errors.New("another process holds the lock")
 // Lock takes an advisory lock on path, creating it with mode 0600 when missing.
 // When exclusive is false, other shared holders may hold it concurrently.
 func Lock(path string, wait time.Duration, exclusive bool) (unlock func(), err error) {
-	return lockWithDone(nil, nil, path, wait, exclusive)
+	return lockWithDone(nil, nil, path, wait, true, exclusive)
 }
 
 // LockContext behaves like Lock and returns early with ctx.Err() if ctx ends.
 func LockContext(ctx context.Context, path string, wait time.Duration, exclusive bool) (unlock func(), err error) {
-	return lockWithDone(ctx.Done(), ctx.Err, path, wait, exclusive)
+	return lockWithDone(ctx.Done(), ctx.Err, path, wait, true, exclusive)
 }
 
-func lockWithDone(done <-chan struct{}, checkErr func() error, path string, wait time.Duration, exclusive bool) (unlock func(), err error) {
+// LockUntil takes an advisory lock on path and keeps polling until acquired or
+// ctx ends, without a separate duration cap beyond ctx.
+func LockUntil(ctx context.Context, path string, exclusive bool) (unlock func(), err error) {
+	return lockWithDone(ctx.Done(), ctx.Err, path, 0, false, exclusive)
+}
+
+func lockWithDone(done <-chan struct{}, checkErr func() error, path string, wait time.Duration, hasDeadline, exclusive bool) (unlock func(), err error) {
 	canceled := func() error {
 		if checkErr == nil {
 			return nil
@@ -38,7 +44,10 @@ func lockWithDone(done <-chan struct{}, checkErr func() error, path string, wait
 	if err != nil {
 		return nil, fmt.Errorf("open lock %s: %w", path, err)
 	}
-	deadline := time.Now().Add(wait)
+	var deadline time.Time
+	if hasDeadline {
+		deadline = time.Now().Add(wait)
+	}
 	for {
 		if err := canceled(); err != nil {
 			_ = f.Close()
@@ -60,7 +69,7 @@ func lockWithDone(done <-chan struct{}, checkErr func() error, path string, wait
 				_ = f.Close()
 			}, nil
 		}
-		if time.Now().After(deadline) {
+		if hasDeadline && (wait <= 0 || time.Now().After(deadline)) {
 			_ = f.Close()
 			return nil, fmt.Errorf("lock %s: %w", path, ErrBusy)
 		}
