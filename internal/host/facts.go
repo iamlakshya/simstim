@@ -82,6 +82,7 @@ func factsHealth(diskDir string, memPSI float64, onBattery bool, probes []wall.P
 		drain = &mark
 	}
 	avail, total, _ := healthDiskUsage(diskDir)
+	pins, pinErr := supply.DefaultRuntimePins()
 	health = EvaluateHealth(HealthInput{
 		Now:             now,
 		Drain:           drain,
@@ -91,8 +92,16 @@ func factsHealth(diskDir string, memPSI float64, onBattery bool, probes []wall.P
 		LargestImage:    largestStoredImageBytes(),
 		MemPSI:          memPSI,
 		RecentVMCrashes: recentVMCrashes(now),
-		RuntimePins:     supply.DefaultRuntimePins(),
+		RuntimePins:     pins,
 	})
+	if pinErr != nil {
+		health = append(health, api.Health{
+			ID:       "runtime-pins",
+			Severity: api.HealthWarn,
+			Text:     pinErr.Error(),
+			Try:      "update the client and run host upgrade",
+		})
+	}
 	if onBattery {
 		health = append(health, api.Health{
 			ID:       "on-battery",

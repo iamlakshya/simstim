@@ -246,7 +246,15 @@ func hostArchForHealth(h Host, info *HostInfo, probe *api.CapProbe) string {
 }
 
 func evalClientRuntimeEOLHealth(hostName string, manifest api.RuntimeManifest, now time.Time) (api.Health, bool) {
-	pins := runtimePinAgesForManifest(manifest)
+	pins, err := runtimePinAgesForManifest(manifest)
+	if err != nil {
+		return api.Health{
+			ID:       "runtime-eol",
+			Severity: api.HealthWarn,
+			Text:     err.Error(),
+			Try:      "update " + brand.Name + " and run " + brand.Name + " host upgrade " + ShellQuote(hostName),
+		}, true
+	}
 	var past []string
 	for _, pin := range pins {
 		detail, eolPast, ok := supply.FormatPinAge(pin, now)
@@ -265,7 +273,7 @@ func evalClientRuntimeEOLHealth(hostName string, manifest api.RuntimeManifest, n
 	}, true
 }
 
-func runtimePinAgesForManifest(rm api.RuntimeManifest) []supply.RuntimePinAge {
+func runtimePinAgesForManifest(rm api.RuntimeManifest) ([]supply.RuntimePinAge, error) {
 	if len(rm.Items) == 0 {
 		return supply.DefaultRuntimePins()
 	}
@@ -291,7 +299,7 @@ func runtimePinAgesForManifest(rm api.RuntimeManifest) []supply.RuntimePinAge {
 	if len(out) == 0 {
 		return supply.DefaultRuntimePins()
 	}
-	return out
+	return out, nil
 }
 
 func evalAdvisoryHealth(sessions []Session, advisories []supply.Advisory) (api.Health, bool) {

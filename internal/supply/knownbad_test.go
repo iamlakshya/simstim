@@ -293,9 +293,24 @@ func TestDefaultRuntimePinsMatchSupplyLock(t *testing.T) {
 		t.Fatalf("CheckLockAdvisories(51.1) = %v, want GHSA-f47p-p25q-83rh", err)
 	}
 
+	pins, err := DefaultRuntimePins()
+	if err != nil {
+		t.Fatalf("DefaultRuntimePins: %v", err)
+	}
 	byName := map[string]RuntimePinAge{}
-	for _, p := range DefaultRuntimePins() {
+	for _, p := range pins {
 		byName[p.Name] = p
+	}
+	// Mutating the returned slice must not corrupt cached defaults.
+	if len(pins) > 0 {
+		pins[0].Version = "mutated"
+		fresh, ferr := DefaultRuntimePins()
+		if ferr != nil {
+			t.Fatalf("DefaultRuntimePins second call: %v", ferr)
+		}
+		if len(fresh) != len(pins) || fresh[0].Version == "mutated" {
+			t.Fatalf("DefaultRuntimePins returned aliased slice: %+v", fresh[0])
+		}
 	}
 	for _, v := range lock.VMMs {
 		got, ok := byName[v.Name]

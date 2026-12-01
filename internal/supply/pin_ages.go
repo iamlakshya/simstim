@@ -2,7 +2,9 @@ package supply
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/guest"
@@ -18,14 +20,27 @@ type RuntimePinAge struct {
 	EOL      string // YYYY-MM-DD, optional
 }
 
-// DefaultRuntimePins returns the runtime pin dates derived directly from the
-// embedded guest/supply.lock (single source of truth, decision 0064).
-func DefaultRuntimePins() []RuntimePinAge {
-	lock, err := ParseLock(guest.SupplyLock)
-	if err != nil {
-		return nil
+var defaultRuntimePinsCache struct {
+	once sync.Once
+	ages []RuntimePinAge
+	err  error
+}
+
+// DefaultRuntimePins returns a copy of the runtime pin dates derived directly
+// from the embedded guest/supply.lock (single source of truth, decision 0064).
+func DefaultRuntimePins() ([]RuntimePinAge, error) {
+	defaultRuntimePinsCache.once.Do(func() {
+		lock, err := ParseLock(guest.SupplyLock)
+		if err != nil {
+			defaultRuntimePinsCache.err = fmt.Errorf("supply: parse embedded guest/supply.lock: %w", err)
+			return
+		}
+		defaultRuntimePinsCache.ages = RuntimePinsFromLock(lock)
+	})
+	if defaultRuntimePinsCache.err != nil {
+		return nil, defaultRuntimePinsCache.err
 	}
-	return RuntimePinsFromLock(lock)
+	return slices.Clone(defaultRuntimePinsCache.ages), nil
 }
 
 // RuntimePinsFromLock extracts RuntimePinAge entries from a parsed lock.

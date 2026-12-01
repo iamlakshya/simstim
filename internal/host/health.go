@@ -74,7 +74,8 @@ func CollectHealthWith(sd, linger bool) []api.Health {
 	largest := largestStoredImageBytes()
 	memPSI := readPressure(filepath.Join(procRoot, "pressure", "memory")).some.avg10
 	crashes := recentVMCrashes(now)
-	return EvaluateHealth(HealthInput{
+	pins, pinErr := supply.DefaultRuntimePins()
+	items := EvaluateHealth(HealthInput{
 		Now:             now,
 		Drain:           drain,
 		RebootRequired:  exists(rebootRequiredPath),
@@ -85,8 +86,17 @@ func CollectHealthWith(sd, linger bool) []api.Health {
 		RecentVMCrashes: crashes,
 		SystemdUser:     sd,
 		LingerOn:        linger,
-		RuntimePins:     supply.DefaultRuntimePins(),
+		RuntimePins:     pins,
 	})
+	if pinErr != nil {
+		items = append(items, api.Health{
+			ID:       "runtime-pins",
+			Severity: api.HealthWarn,
+			Text:     pinErr.Error(),
+			Try:      "update the client and run host upgrade",
+		})
+	}
+	return items
 }
 
 // EvaluateHealth turns host-observable health facts into sorted api.Health

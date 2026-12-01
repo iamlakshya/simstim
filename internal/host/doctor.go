@@ -127,7 +127,16 @@ func kvmVirtCheck(osName string, kvmPresent bool, cpuVirt string) []Check {
 // RuntimePinChecks returns host doctor checks showing the age and end-of-life
 // date of each pinned runtime (isolation spec 20.9 #5).
 func RuntimePinChecks(now time.Time) []Check {
-	pins := supply.DefaultRuntimePins()
+	pins, err := supply.DefaultRuntimePins()
+	if err != nil {
+		return []Check{{
+			ID:     "runtime-pins",
+			Name:   "runtime pins",
+			OK:     false,
+			Detail: err.Error(),
+			Fix:    "update the client and run host upgrade",
+		}}
+	}
 	out := make([]Check, 0, len(pins))
 	for _, pin := range pins {
 		detail, fix, ok, valid := supply.PinAgeCheck(pin, now)

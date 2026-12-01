@@ -114,7 +114,10 @@ func buildDefaultRuntimeManifest() api.RuntimeManifest {
 }
 
 func runtimePinDateIndex() map[string]supply.RuntimePinAge {
-	pins := supply.DefaultRuntimePins()
+	pins, err := supply.DefaultRuntimePins()
+	if err != nil {
+		return nil
+	}
 	out := make(map[string]supply.RuntimePinAge, len(pins))
 	for _, p := range pins {
 		out[p.Kind+":"+p.Name] = p
