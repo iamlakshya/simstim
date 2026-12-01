@@ -1,6 +1,7 @@
 package alerts
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -87,5 +88,72 @@ func TestFileLimiterFailsOpen(t *testing.T) {
 	l := NewFileLimiter(filepath.Join(t.TempDir(), "no", "such", "dir", "rate"))
 	if !l.Allow(time.Now()) {
 		t.Error("an unusable count file stopped an alert")
+	}
+}
+
+func TestDeliveryLogTailNoDuplicatesAcrossConcurrentRotation(t *testing.T) {
+	dir := t.TempDir()
+	l := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "lock"), Max: 250}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range 200 {
+			if err := l.Append(api.AlertLogEntry{
+				Time:    time.Unix(int64(i+1), 0).UTC(),
+				Event:   Failed,
+				Session: fmt.Sprintf("s%03d", i),
+				OK:      true,
+			}); err != nil {
+				t.Errorf("Append(%d): %v", i, err)
+				return
+			}
+		}
+		close(stop)
+	}()
+
+	var dupes int
+	for {
+		entries, err := l.Tail(15)
+		if err != nil {
+			t.Fatalf("Tail: %v", err)
+		}
+		seen := make(map[string]bool, len(entries))
+		for _, e := range entries {
+			if seen[e.Session] {
+				dupes++
+				break
+			}
+			seen[e.Session] = true
+		}
+		select {
+		case <-stop:
+			wg.Wait()
+			if dupes > 0 {
+				t.Fatalf("Tail observed duplicated entries across rotation %d times", dupes)
+			}
+			return
+		default:
+		}
+	}
+}
+
+func TestReadLogReturnsScannerAndSizeErrors(t *testing.T) {
+	dir := t.TempDir()
+	longLine := filepath.Join(dir, "long.log")
+	if err := os.WriteFile(longLine, append(bytes.Repeat([]byte("a"), (1<<20)+128), '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readLog(longLine); err == nil {
+		t.Fatal("readLog ignored line exceeding bufio.Scanner max token size")
+	}
+	oversized := filepath.Join(dir, "oversized.log")
+	if err := os.WriteFile(oversized, bytes.Repeat([]byte("{}\n"), 200), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBoundedLogBytes(oversized, 128); err == nil {
+		t.Fatal("readBoundedLogBytes did not reject file exceeding maxBytes")
 	}
 }
