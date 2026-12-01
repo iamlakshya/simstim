@@ -168,7 +168,7 @@ func (r *runner) applyFirstStartSeeds(ctx context.Context, a StartReq) *proto.Er
 		return nil
 	}
 	stageDir := filepath.Join(r.runDir, "seed-stage")
-	if err := applySandboxedSeedStage(ctx, stageDir, a.WorkspaceGuest); err != nil {
+	if err := applySandboxedSeedStageWith(ctx, stageDir, a.WorkspaceGuest, r.startManagedCmd); err != nil {
 		return &proto.Error{
 			Code:    "seed_failed",
 			Message: err.Error(),

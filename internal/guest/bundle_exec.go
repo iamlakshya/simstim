@@ -32,6 +32,29 @@ var (
 	errBundleTooBig   = errors.New("git bundle exceeded size limit")
 )
 
+type managedCmdStarter func(*exec.Cmd) (func(), error)
+
+func (r *runner) startManagedCmd(cmd *exec.Cmd) (func(), error) {
+	r.mu.Lock()
+	err := cmd.Start()
+	var pid int
+	if err == nil && cmd.Process != nil {
+		pid = cmd.Process.Pid
+		r.managed[pid] = struct{}{}
+	}
+	r.mu.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("start managed cmd: %w", err)
+	}
+	return func() {
+		if pid > 0 {
+			r.mu.Lock()
+			delete(r.managed, pid)
+			r.mu.Unlock()
+		}
+	}, nil
+}
+
 // findGuestGit is the single guest Git binary lookup shared across bundle
 // packing, workspace seeding, fork ref renames and ref collection.
 func findGuestGit() (string, error) {
@@ -97,7 +120,10 @@ func (w *limitedCancelWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	w.written += int64(n)
 	w.mu.Unlock()
-	return n, err
+	if err != nil {
+		return n, fmt.Errorf("write bounded output: %w", err)
+	}
+	return n, nil
 }
 
 func (w *limitedCancelWriter) isExceeded() bool {
@@ -157,7 +183,7 @@ func (r *runner) buildManagedGitCmd(ctx context.Context, gitBin, dir string, env
 		if cmd.Process != nil {
 			killAgentGroup(cmd.Process.Pid)
 			if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-				return err
+				return fmt.Errorf("kill managed git process: %w", err)
 			}
 		}
 		return nil

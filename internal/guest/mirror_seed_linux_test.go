@@ -84,7 +84,7 @@ func TestApplyOneGuestSeedIntoExistingEmptyMountpoint(t *testing.T) {
 		PatchRel:     "0.patch",
 		UntrackedRel: "untracked-0",
 		CwdRel:       "empty-sub",
-	}, false)
+	}, false, nil)
 	if err != nil {
 		t.Fatalf("applyOneGuestSeed: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestApplyOneGuestSeedDefaultBranchMaster(t *testing.T) {
 				Name:      "src",
 				Branch:    branch,
 				BundleRel: "0.bundle",
-			}, false); err != nil {
+			}, false, nil); err != nil {
 				t.Fatalf("applyOneGuestSeed(%s): %v", branch, err)
 			}
 			if got := runGuestTestGit(t, dest, "rev-parse", "HEAD"); got != head {
@@ -277,5 +277,85 @@ func TestApplySandboxedSeedStageDestGuestAndIdempotency(t *testing.T) {
 	// Reject traversal in DestGuest.
 	if _, err := resolveGuestSeedDest("/work", api.GuestSeedItem{DestGuest: "/work/../etc"}, false); err == nil {
 		t.Fatal("expected traversal DestGuest to be refused")
+	}
+}
+
+func TestEnsureGuestSeedSubdirChownsAllCreatedSegments(t *testing.T) {
+	dest := t.TempDir()
+	// Pre-create one parent directory to verify only newly created segments are chowned.
+	if err := os.Mkdir(filepath.Join(dest, "existing"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var chowned []string
+	oldHook := seedChownRootDirHook
+	seedChownRootDirHook = func(_ *os.Root, rel string) error {
+		chowned = append(chowned, rel)
+		return nil
+	}
+	t.Cleanup(func() { seedChownRootDirHook = oldHook })
+
+	if err := ensureGuestSeedSubdir(dest, "existing/sub/deep", true); err != nil {
+		t.Fatalf("ensureGuestSeedSubdir: %v", err)
+	}
+	want := []string{"existing/sub", "existing/sub/deep"}
+	if strings.Join(chowned, ",") != strings.Join(want, ",") {
+		t.Fatalf("chowned segments = %v, want %v", chowned, want)
+	}
+}
+
+func TestResolveGuestSeedDestChownsAllCreatedSegments(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "parent", "child")
+
+	var chowned []string
+	oldHook := seedChownPathHook
+	seedChownPathHook = func(p string) {
+		chowned = append(chowned, p)
+	}
+	t.Cleanup(func() { seedChownPathHook = oldHook })
+
+	got, err := resolveGuestSeedDest("/work", api.GuestSeedItem{DestGuest: target}, true)
+	if err != nil {
+		t.Fatalf("resolveGuestSeedDest: %v", err)
+	}
+	if got != target {
+		t.Fatalf("got = %q, want %q", got, target)
+	}
+	want := []string{filepath.Join(base, "parent"), target}
+	if strings.Join(chowned, ",") != strings.Join(want, ",") {
+		t.Fatalf("chowned paths = %v, want %v", chowned, want)
+	}
+}
+
+func TestRunGuestSeedGitTracksManagedPID(t *testing.T) {
+	if _, err := findGuestGit(); err != nil {
+		t.Skip("git not installed")
+	}
+	r := &runner{managed: map[int]struct{}{}}
+	var sawManaged bool
+	var trackedPID int
+	starter := func(cmd *exec.Cmd) (func(), error) {
+		release, err := r.startManagedCmd(cmd)
+		if err != nil {
+			return nil, err
+		}
+		trackedPID = cmd.Process.Pid
+		r.mu.Lock()
+		_, sawManaged = r.managed[trackedPID]
+		r.mu.Unlock()
+		return release, nil
+	}
+	if err := runGuestSeedGit(t.Context(), t.TempDir(), false, starter, "init", "--quiet"); err != nil {
+		t.Fatalf("runGuestSeedGit: %v", err)
+	}
+	if !sawManaged || trackedPID <= 0 {
+		t.Fatalf("child pid was not tracked in r.managed during run: saw=%v pid=%d", sawManaged, trackedPID)
+	}
+	r.mu.Lock()
+	_, stillManaged := r.managed[trackedPID]
+	r.mu.Unlock()
+	if stillManaged {
+		t.Fatalf("child pid %d remained in r.managed after cmd.Wait", trackedPID)
 	}
 }

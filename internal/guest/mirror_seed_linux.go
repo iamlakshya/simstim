@@ -3,7 +3,6 @@
 package guest
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +22,30 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
+
+// seedChownRootDirHook and seedChownPathHook are test hooks allowing non-root
+// unit tests to observe which newly created seed directories are chowned to
+// the guest agent account.
+var (
+	seedChownRootDirHook = defaultChownSeedRootDir
+	seedChownPathHook    = chownFileForAgent
+)
+
+func defaultChownSeedRootDir(root *os.Root, rel string) error {
+	if currentEUID() != 0 {
+		return nil
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return fmt.Errorf("open seed subdir %s for chown: %w", rel, err)
+	}
+	err = f.Chown(GuestAgentUID, GuestAgentGID)
+	_ = f.Close()
+	if err != nil {
+		return fmt.Errorf("chown seed subdir %s: %w", rel, err)
+	}
+	return nil
+}
 
 // applyMicroVMSeedStage clones and patches any staged git repositories packed
 // onto the microvm session disk (when the host lacked git) using the guest
@@ -63,7 +86,7 @@ func applyMicroVMSeedStage(sessionMount, workspaceGuest string) error {
 	}()
 
 	for _, item := range items {
-		if err := applyOneGuestSeed(context.Background(), runStage, workspaceGuest, item, true); err != nil {
+		if err := applyOneGuestSeed(context.Background(), runStage, workspaceGuest, item, true, nil); err != nil {
 			return err
 		}
 	}
@@ -79,6 +102,10 @@ func applyMicroVMSeedStage(sessionMount, workspaceGuest string) error {
 // under Landlock and seccomp (decision 0061). Host cleanup removes stageDir
 // once start completes; existing .git folders are skipped for idempotency.
 func applySandboxedSeedStage(ctx context.Context, stageDir, workspaceGuest string) error {
+	return applySandboxedSeedStageWith(ctx, stageDir, workspaceGuest, nil)
+}
+
+func applySandboxedSeedStageWith(ctx context.Context, stageDir, workspaceGuest string, startManaged managedCmdStarter) error {
 	if stageDir == "" {
 		return nil
 	}
@@ -94,7 +121,7 @@ func applySandboxedSeedStage(ctx context.Context, stageDir, workspaceGuest strin
 		if _, serr := os.Stat(filepath.Join(destDir, ".git")); serr == nil {
 			continue
 		}
-		if err := applyOneGuestSeed(ctx, stageDir, workspaceGuest, item, false); err != nil {
+		if err := applyOneGuestSeed(ctx, stageDir, workspaceGuest, item, false, startManaged); err != nil {
 			return err
 		}
 	}
@@ -124,7 +151,7 @@ func readGuestSeedPlan(stageSrc string) ([]api.GuestSeedItem, bool, error) {
 	return items, true, nil
 }
 
-func applyOneGuestSeed(ctx context.Context, stageDir, workspaceGuest string, item api.GuestSeedItem, dropPrivs bool) error {
+func applyOneGuestSeed(ctx context.Context, stageDir, workspaceGuest string, item api.GuestSeedItem, dropPrivs bool, startManaged managedCmdStarter) error {
 	destDir, err := resolveGuestSeedDest(workspaceGuest, item, dropPrivs)
 	if err != nil {
 		return err
@@ -135,13 +162,13 @@ func applyOneGuestSeed(ctx context.Context, stageDir, workspaceGuest string, ite
 	}
 	defer stageRoot.Close()
 
-	if err := checkoutGuestSeedBundle(ctx, stageDir, destDir, item, dropPrivs); err != nil {
+	if err := checkoutGuestSeedBundle(ctx, stageDir, destDir, item, dropPrivs, startManaged); err != nil {
 		return err
 	}
-	if err := configureGuestSeedRepo(ctx, destDir, item, dropPrivs); err != nil {
+	if err := configureGuestSeedRepo(ctx, destDir, item, dropPrivs, startManaged); err != nil {
 		return err
 	}
-	if err := applyGuestSeedPatch(ctx, stageRoot, stageDir, destDir, item.PatchRel, dropPrivs); err != nil {
+	if err := applyGuestSeedPatch(ctx, stageRoot, stageDir, destDir, item.PatchRel, dropPrivs, startManaged); err != nil {
 		return err
 	}
 	if item.UntrackedRel != "" {
@@ -171,11 +198,8 @@ func resolveGuestSeedDest(workspaceGuest string, item api.GuestSeedItem, dropPri
 		if clean == "/" {
 			return "", fmt.Errorf("invalid guest seed dest %q", item.DestGuest)
 		}
-		if err := os.MkdirAll(clean, 0o700); err != nil {
+		if err := mkdirAllNewForAgent(clean, 0o700, dropPrivs); err != nil {
 			return "", fmt.Errorf("create seed destination %s: %w", clean, err)
-		}
-		if dropPrivs {
-			chownFileForAgent(clean)
 		}
 		return clean, nil
 	}
@@ -187,55 +211,78 @@ func resolveGuestSeedDest(workspaceGuest string, item api.GuestSeedItem, dropPri
 		return "", fmt.Errorf("invalid guest seed dest %q", destRel)
 	}
 	destDir := filepath.Join(workspaceGuest, destRel)
-	if err := os.MkdirAll(destDir, 0o700); err != nil {
+	if err := mkdirAllNewForAgent(destDir, 0o700, dropPrivs); err != nil {
 		return "", fmt.Errorf("create seed destination %s: %w", destDir, err)
-	}
-	if dropPrivs {
-		chownFileForAgent(destDir)
 	}
 	return destDir, nil
 }
 
-func checkoutGuestSeedBundle(ctx context.Context, stageDir, destDir string, item api.GuestSeedItem, dropPrivs bool) error {
+func mkdirAllNewForAgent(absDir string, perm fs.FileMode, dropPrivs bool) error {
+	clean := filepath.Clean(absDir)
+	parts := strings.Split(filepath.ToSlash(clean), "/")
+	cur := "/"
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		err := os.Mkdir(cur, perm)
+		if err == nil {
+			if dropPrivs {
+				seedChownPathHook(cur)
+			}
+			continue
+		}
+		if errors.Is(err, fs.ErrExist) {
+			if fi, serr := os.Stat(cur); serr == nil && fi.IsDir() {
+				continue
+			}
+		}
+		return fmt.Errorf("mkdir %s: %w", cur, err)
+	}
+	return nil
+}
+
+func checkoutGuestSeedBundle(ctx context.Context, stageDir, destDir string, item api.GuestSeedItem, dropPrivs bool, startManaged managedCmdStarter) error {
 	bundlePath, err := cleanGuestStagePath(stageDir, item.BundleRel)
 	if err != nil {
 		return err
 	}
-	if err := runGuestSeedGit(ctx, destDir, dropPrivs, "init", "--quiet"); err != nil {
+	if err := runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "init", "--quiet"); err != nil {
 		return err
 	}
 	if item.Detached {
-		if err := runGuestSeedGit(ctx, destDir, dropPrivs, "fetch", "--quiet", "--", bundlePath, "HEAD"); err != nil {
+		if err := runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "fetch", "--quiet", "--", bundlePath, "HEAD"); err != nil {
 			return err
 		}
-		return runGuestSeedGit(ctx, destDir, dropPrivs, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+		return runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "checkout", "--quiet", "--detach", "FETCH_HEAD")
 	}
-	if err := runGuestSeedGit(ctx, destDir, dropPrivs, "fetch", "--quiet", "--", bundlePath, "refs/heads/"+item.Branch); err != nil {
+	if err := runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "fetch", "--quiet", "--", bundlePath, "refs/heads/"+item.Branch); err != nil {
 		return err
 	}
-	return runGuestSeedGit(ctx, destDir, dropPrivs, "checkout", "--quiet", "-f", "-B", item.Branch, "FETCH_HEAD")
+	return runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "checkout", "--quiet", "-f", "-B", item.Branch, "FETCH_HEAD")
 }
 
-func configureGuestSeedRepo(ctx context.Context, destDir string, item api.GuestSeedItem, dropPrivs bool) error {
+func configureGuestSeedRepo(ctx context.Context, destDir string, item api.GuestSeedItem, dropPrivs bool, startManaged managedCmdStarter) error {
 	if item.Origin != "" {
-		if err := runGuestSeedGit(ctx, destDir, dropPrivs, "remote", "add", "--", "origin", item.Origin); err != nil {
+		if err := runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "remote", "add", "--", "origin", item.Origin); err != nil {
 			return err
 		}
 	}
 	if item.UserName != "" {
-		if err := runGuestSeedGit(ctx, destDir, dropPrivs, "config", "--", "user.name", item.UserName); err != nil {
+		if err := runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "config", "--", "user.name", item.UserName); err != nil {
 			return err
 		}
 	}
 	if item.UserEmail != "" {
-		if err := runGuestSeedGit(ctx, destDir, dropPrivs, "config", "--", "user.email", item.UserEmail); err != nil {
+		if err := runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "config", "--", "user.email", item.UserEmail); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func applyGuestSeedPatch(ctx context.Context, stageRoot *os.Root, stageDir, destDir, patchRel string, dropPrivs bool) error {
+func applyGuestSeedPatch(ctx context.Context, stageRoot *os.Root, stageDir, destDir, patchRel string, dropPrivs bool, startManaged managedCmdStarter) error {
 	if patchRel == "" {
 		return nil
 	}
@@ -253,7 +300,7 @@ func applyGuestSeedPatch(ctx context.Context, stageRoot *os.Root, stageDir, dest
 	if st.Size() == 0 {
 		return nil
 	}
-	return runGuestSeedGit(ctx, destDir, dropPrivs, "apply", "--whitespace=nowarn", "--", patchPath)
+	return runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "apply", "--whitespace=nowarn", "--", patchPath)
 }
 
 func cleanGuestStagePath(stageDir, rel string) (string, error) {
@@ -272,7 +319,7 @@ func cleanGuestStageRel(stageDir, rel string) (full, clean string, err error) {
 	return filepath.Join(stageDir, filepath.FromSlash(clean)), clean, nil
 }
 
-func runGuestSeedGit(ctx context.Context, dir string, dropPrivs bool, args ...string) error {
+func runGuestSeedGit(ctx context.Context, dir string, dropPrivs bool, startManaged managedCmdStarter, args ...string) error {
 	gitBin, err := findGuestGit()
 	if err != nil {
 		return fmt.Errorf("find git inside guest image: %w", err)
@@ -287,6 +334,7 @@ func runGuestSeedGit(ctx context.Context, dir string, dropPrivs bool, args ...st
 		"HOME=/tmp",
 		"LANG=C.UTF-8",
 	}
+	cmd.WaitDelay = 2 * time.Second
 	if dropPrivs {
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			Credential: &syscall.Credential{
@@ -296,9 +344,19 @@ func runGuestSeedGit(ctx context.Context, dir string, dropPrivs bool, args ...st
 			},
 		}
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	stderr := &cappedDiscardWriter{limit: maxManagedGitStderrBytes}
+	cmd.Stderr = stderr
+	if startManaged != nil {
+		release, serr := startManaged(cmd)
+		if serr != nil {
+			return fmt.Errorf("guest git %s: %w", strings.Join(args, " "), serr)
+		}
+		err = cmd.Wait()
+		release()
+	} else {
+		err = cmd.Run()
+	}
+	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
@@ -404,11 +462,37 @@ func ensureGuestSeedSubdir(destDir, cwdRel string, dropPrivs bool) error {
 		return fmt.Errorf("open seed dest: %w", err)
 	}
 	defer root.Close()
-	if err := root.MkdirAll(clean, 0o700); err != nil {
-		return fmt.Errorf("create seed subdir %s: %w", clean, err)
-	}
-	if dropPrivs {
-		chownPathForAgent(filepath.Join(destDir, filepath.FromSlash(clean)), "")
+
+	var cur string
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if cur == "" {
+			cur = seg
+		} else {
+			cur += "/" + seg
+		}
+		err := root.Mkdir(cur, 0o700)
+		if err == nil {
+			if dropPrivs {
+				if cerr := seedChownRootDirHook(root, cur); cerr != nil {
+					return cerr
+				}
+			}
+			continue
+		}
+		if errors.Is(err, fs.ErrExist) {
+			fi, lerr := root.Lstat(cur)
+			if lerr != nil {
+				return fmt.Errorf("stat seed subdir %s: %w", cur, lerr)
+			}
+			if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
+				return fmt.Errorf("seed subdir %s is not a directory", cur)
+			}
+			continue
+		}
+		return fmt.Errorf("create seed subdir %s: %w", cur, err)
 	}
 	return nil
 }
