@@ -105,6 +105,13 @@ func TestSeccompBPFEvaluation(t *testing.T) {
 			want:   eperm,
 		},
 		{
+			name:   "clone with bare CLONE_NEWUSER denied",
+			archID: uint32(info.ID),
+			nr:     unix.SYS_CLONE,
+			args:   [6]uint64{unix.CLONE_NEWUSER, 0, 0, 0, 0, 0},
+			want:   eperm,
+		},
+		{
 			name:   "socket AF_UNIX allowed",
 			archID: uint32(info.ID),
 			nr:     unix.SYS_SOCKET,
@@ -119,10 +126,17 @@ func TestSeccompBPFEvaluation(t *testing.T) {
 			want:   eperm,
 		},
 		{
-			name:   "socket AF_NETLINK NETLINK_ROUTE allowed",
+			name:   "socket AF_NETLINK SOCK_DGRAM NETLINK_ROUTE allowed",
 			archID: uint32(info.ID),
 			nr:     unix.SYS_SOCKET,
 			args:   [6]uint64{unix.AF_NETLINK, unix.SOCK_DGRAM, unix.NETLINK_ROUTE},
+			want:   allow,
+		},
+		{
+			name:   "socket AF_NETLINK SOCK_RAW NETLINK_ROUTE allowed",
+			archID: uint32(info.ID),
+			nr:     unix.SYS_SOCKET,
+			args:   [6]uint64{unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_ROUTE},
 			want:   allow,
 		},
 		{

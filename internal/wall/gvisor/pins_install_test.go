@@ -216,3 +216,43 @@ func TestExtractAllowlistedTarBZ2EnforcesAggregateEntryLimit(t *testing.T) {
 		t.Fatalf("extractAllowlistedTarBZ2 with 10005 skipped entries = %v, want entry-limit error", err)
 	}
 }
+
+func TestPinVerificationAndTamperRefusal(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		pin, err := PinForArch(arch)
+		if err != nil {
+			t.Fatalf("PinForArch(%s): %v", arch, err)
+		}
+		if len(pin.TarballSHA256) != 64 || !strings.HasPrefix(pin.TarballURL, "https://storage.googleapis.com/gvisor/releases/release/") {
+			t.Errorf("bad pin for %s: %+v", arch, pin)
+		}
+		for _, bin := range wallpins.GVisorRequiredBinaries() {
+			if len(pin.Binaries[bin]) != 64 {
+				t.Errorf("pin %s missing SHA-256 for %s", arch, bin)
+			}
+		}
+	}
+	if _, err := PinForArch("mips64"); err == nil {
+		t.Error("expected error for unsupported arch")
+	}
+
+	dir := t.TempDir()
+	if _, err := VerifyRuntimeDir(dir, "amd64"); err == nil {
+		t.Error("VerifyRuntimeDir accepted empty directory")
+	}
+	// Write wrong bytes for runsc and verify SHA-256 mismatch is caught.
+	if err := os.WriteFile(filepath.Join(dir, "runsc"), []byte("tampered"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyRuntimeDir(dir, "amd64"); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+		t.Errorf("VerifyRuntimeDir tamper err = %v, want SHA-256 mismatch", err)
+	}
+
+	badTar := filepath.Join(dir, "bad.tar.bz2")
+	if err := os.WriteFile(badTar, []byte("not a valid archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallFromTarball(badTar, filepath.Join(dir, "out"), "amd64"); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+		t.Errorf("InstallFromTarball bad digest err = %v, want SHA-256 mismatch", err)
+	}
+}

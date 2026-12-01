@@ -5,6 +5,7 @@ package gvisor
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -239,5 +241,218 @@ exit 0
 	}
 	if err := sb.Destroy(); err != nil {
 		t.Fatalf("Destroy() = %v, want nil", err)
+	}
+}
+
+func TestFakeRunscSandboxLifecycle(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "work")
+	state := filepath.Join(tmp, "state")
+	helper := filepath.Join(tmp, "bin", brand.HostBinary)
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(helper), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(helper, []byte("ELF"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	argsLog := filepath.Join(tmp, "runsc-args.log")
+	pidFile := filepath.Join(tmp, "fake-runsc.pid")
+	fakeRunsc := filepath.Join(tmp, "fake-runsc")
+	script := `#!/usr/bin/env python3
+import os, signal, socket, sys, time
+with open(` + `"` + argsLog + `"` + `, "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+if "kill" in sys.argv:
+    try:
+        pid = int(open(` + `"` + pidFile + `"` + `).read().strip())
+        os.kill(pid, signal.SIGTERM)
+    except Exception:
+        pass
+    sys.exit(0)
+if "delete" in sys.argv:
+    sys.exit(0)
+open(` + `"` + pidFile + `"` + `, "w").write(str(os.getpid()))
+stopped = False
+def on_term(*_):
+    global stopped
+    stopped = True
+signal.signal(signal.SIGTERM, on_term)
+s = socket.fromfd(3, socket.AF_UNIX, socket.SOCK_STREAM)
+s.sendall(b"GUEST_FD3_OK\n")
+data = s.recv(64)
+if data == b"PING\n":
+    s.sendall(b"PONG\n")
+while not stopped:
+    time.sleep(0.05)
+s.close()
+sys.exit(0)
+`
+	if err := os.WriteFile(fakeRunsc, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	sessDir := filepath.Join(tmp, "sess")
+	rootfs := filepath.Join(tmp, "rootfs")
+	if err := os.MkdirAll(rootfs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sb := NewSandbox(Spec{
+		SessionID:      "fake01",
+		SessionDir:     sessDir,
+		HelperExe:      helper,
+		Rootfs:         rootfs,
+		WorkspaceHost:  ws,
+		WorkspaceGuest: "/work/app",
+		StateHost:      state,
+		StateDirs:      []string{".claude/projects"},
+		RunscPath:      fakeRunsc,
+	})
+	conn, err := sb.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer conn.Close()
+
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 64)
+	n, err := conn.Read(buf)
+	if err != nil || string(buf[:n]) != "GUEST_FD3_OK\n" {
+		t.Fatalf("read fd3 greeting = %q, %v (stderr=%q)", string(buf[:n]), err, sb.Stderr())
+	}
+	if _, err := conn.Write([]byte("PING\n")); err != nil {
+		t.Fatalf("write PING: %v", err)
+	}
+	n, err = conn.Read(buf)
+	if err != nil && !errors.Is(err, io.EOF) {
+		t.Fatalf("read PONG: %v", err)
+	}
+	if string(buf[:n]) != "PONG\n" {
+		t.Fatalf("reply = %q, want PONG", string(buf[:n]))
+	}
+
+	if err := sb.Stop(context.Background(), 3*time.Second); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	ex := sb.Wait()
+	if ex.Code != 0 {
+		t.Fatalf("Wait exit = %+v (stderr=%q)", ex, sb.Stderr())
+	}
+	// Calling Kill or Stop again after exit must return immediately without
+	// invoking runsc kill or signaling any reaped PID.
+	if err := sb.Kill(); err != nil {
+		t.Fatalf("Kill after exit: %v", err)
+	}
+	if err := sb.Stop(context.Background(), time.Second); err != nil {
+		t.Fatalf("Stop after exit: %v", err)
+	}
+	if err := sb.Destroy(); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	for _, gone := range []string{filepath.Join(sessDir, "runsc"), filepath.Join(sessDir, "bundle")} {
+		if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Destroy left %s behind", gone)
+		}
+	}
+	// Kept workspace and state folder survive Destroy.
+	if _, err := os.Stat(ws); err != nil {
+		t.Errorf("workspace disappeared after Destroy: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, ".claude", "projects")); err != nil {
+		t.Errorf("kept state dir disappeared after Destroy: %v", err)
+	}
+
+	logged, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logged), "--network=none --directfs=false --ignore-cgroups --host-uds=none run --bundle") ||
+		!strings.Contains(string(logged), "--pass-fd 3:3 s-fake01") ||
+		!strings.Contains(string(logged), "kill s-fake01 TERM") {
+		t.Errorf("unexpected runsc invocations:\n%s", string(logged))
+	}
+	if strings.Contains(string(logged), "kill s-fake01 KILL") {
+		t.Errorf("Kill after exit should not have invoked runsc kill KILL:\n%s", string(logged))
+	}
+}
+
+func TestKillWhileDeletingSkipsSignalAndWaitsForDone(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "work")
+	state := filepath.Join(tmp, "state")
+	helper := filepath.Join(tmp, "bin", brand.HostBinary)
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(helper), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(helper, []byte("ELF"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	argsLog := filepath.Join(tmp, "args.log")
+	deletingFlag := filepath.Join(tmp, "deleting")
+	fakeRunsc := filepath.Join(tmp, "fake-runsc")
+	script := `#!/usr/bin/env python3
+import os, sys, time
+with open(` + `"` + argsLog + `"` + `, "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+if "delete" in sys.argv:
+    open(` + `"` + deletingFlag + `"` + `, "w").write("1")
+    time.sleep(0.3)
+    sys.exit(0)
+if "kill" in sys.argv:
+    sys.exit(0)
+# Exit immediately so cmd.Wait completes and reap enters runsc delete.
+sys.exit(0)
+`
+	if err := os.WriteFile(fakeRunsc, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	rootfs := filepath.Join(tmp, "rootfs")
+	if err := os.MkdirAll(rootfs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sb := NewSandbox(Spec{
+		SessionID:      "delrace",
+		SessionDir:     filepath.Join(tmp, "sess"),
+		HelperExe:      helper,
+		Rootfs:         rootfs,
+		WorkspaceHost:  ws,
+		WorkspaceGuest: "/work/app",
+		StateHost:      state,
+		RunscPath:      fakeRunsc,
+	})
+	conn, err := sb.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer conn.Close()
+
+	// Wait until reap has finished cmd.Wait (exited closed) and entered runsc delete.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(deletingFlag); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(deletingFlag); err != nil {
+		t.Fatalf("fake runsc delete never started")
+	}
+
+	if err := sb.Kill(); err != nil {
+		t.Fatalf("Kill during delete: %v", err)
+	}
+	logged, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(logged), "kill s-delrace KILL") {
+		t.Errorf("Kill during delete should not have invoked runsc kill KILL:\n%s", string(logged))
 	}
 }
