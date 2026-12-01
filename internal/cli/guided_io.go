@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 
@@ -18,16 +19,20 @@ func (g *guide) prompter() *prompter {
 }
 
 // ask prints a question and reads the answer.
-func (g *guide) ask(q string) (string, error) { return g.prompter().ask(g.ctx, q) }
+func (g *guide) ask(ctx context.Context, q string) (string, error) {
+	return g.prompter().ask(ctx, q)
+}
 
 // yesNo asks a yes-or-no question. An empty answer is def.
-func (g *guide) yesNo(q string, def bool) (bool, error) { return g.prompter().yesNo(g.ctx, q, def) }
+func (g *guide) yesNo(ctx context.Context, q string, def bool) (bool, error) {
+	return g.prompter().yesNo(ctx, q, def)
+}
 
 // pick asks for a number from 1 to n, again until it gets one. With text,
 // any other answer that is not empty comes back as it is.
-func (g *guide) pick(q string, n int, text bool) (int, string, error) {
+func (g *guide) pick(ctx context.Context, q string, n int, text bool) (int, string, error) {
 	for {
-		a, err := g.ask(q)
+		a, err := g.ask(ctx, q)
 		if err != nil {
 			return 0, "", err
 		}

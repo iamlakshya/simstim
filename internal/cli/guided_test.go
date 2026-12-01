@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -91,9 +92,9 @@ func TestTheKeyStepWritesToTheGuide(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	l := &guideLocal{keyLater: "~/.ssh/id_ed25519.pub"}
-	g, out, _ := testGuide(t, context.Background(), guideOpts{}, l, &clienttest.Transport{}, "y\n", true)
+	g, out, _ := testGuide(t, guideOpts{}, l, &clienttest.Transport{}, "y\n", true)
 	var err error
-	stdout, _ := captureOutput(t, func() { err = g.rentKey(&onboard.RentPlan{}) })
+	stdout, _ := captureOutput(t, func() { err = g.rentKey(context.Background(), &onboard.RentPlan{}) })
 	if err != nil || stdout != "" || !strings.Contains(out.String(), "Generating public/private ed25519 key pair.") ||
 		!strings.Contains(out.String(), "fingerprint") {
 		t.Errorf("rentKey: %v\nstdout %q\nthe guide wrote:\n%s", err, stdout, out.String())
@@ -102,13 +103,13 @@ func TestTheKeyStepWritesToTheGuide(t *testing.T) {
 
 // testGuide is a guide that reads in and writes to out. Its sessions only
 // record what they would run, and install what they are told to.
-func testGuide(t *testing.T, ctx context.Context, o guideOpts, l onboard.Local, tr *clienttest.Transport, in string, tty bool) (*guide, *bytes.Buffer, *[]string) {
+func testGuide(t *testing.T, o guideOpts, l onboard.Local, tr *clienttest.Transport, in string, tty bool) (*guide, *bytes.Buffer, *[]string) {
 	t.Helper()
 	var out bytes.Buffer
-	g := newGuide(ctx, o, l)
+	g := newGuide(&IOStreams{In: strings.NewReader(in), Out: &out, ErrOut: &out}, o, l)
 	g.in, g.out, g.tty = strings.NewReader(in), &out, tty
 	var ran []string
-	g.session = func(h client.Host, a onboard.Action) (string, bool, error) {
+	g.session = func(_ context.Context, h client.Host, a onboard.Action) (string, bool, error) {
 		ran = append(ran, h.Name+" "+a.Args.Name)
 		checks := slices.Clone(tr.Agents)
 		switch a.Kind {
@@ -131,8 +132,8 @@ func TestSetupWithFlags(t *testing.T) {
 	_, tr := withFake(t, nil)
 	tr.SetAgents([]api.AgentCheck{readyCheck("claude", "Claude Code", api.LoginYes)})
 	o := guideOpts{create: "fake", name: "box", agents: []string{"codex"}, agentsSet: true, yes: true, noLogin: true}
-	g, out, ran := testGuide(t, context.Background(), o, onboard.System{Providers: providers}, tr, "", false)
-	if err := g.run(); err != nil {
+	g, out, ran := testGuide(t, o, onboard.System{Providers: providers}, tr, "", false)
+	if err := g.run(context.Background()); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if !slices.Equal(*ran, []string{"box install-codex"}) {
@@ -164,8 +165,8 @@ func TestSetupStepByStep(t *testing.T) {
 	// The fake place is not ready, then is; a name; tick Codex; log in to
 	// Claude Code, and not to Codex.
 	in := "2\n\nbox\n2\ny\nn\n"
-	g, out, ran := testGuide(t, context.Background(), guideOpts{}, l, tr, in, true)
-	if err := g.run(); err != nil {
+	g, out, ran := testGuide(t, guideOpts{}, l, tr, in, true)
+	if err := g.run(context.Background()); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if !slices.Equal(*ran, []string{"box install-codex", "box login-claude"}) {
@@ -208,21 +209,22 @@ func TestSetupStopsAndSaysWhatWasDone(t *testing.T) {
 	_, tr := withFake(t, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	g, out, _ := testGuide(t, ctx, guideOpts{}, &guideLocal{}, tr, "", true)
+	g, out, _ := testGuide(t, guideOpts{}, &guideLocal{}, tr, "", true)
 	// The fake place is ready from the second look; the answers run out at
 	// the checklist.
 	g.in = &cancelReader{r: strings.NewReader("2\n\nbox\n"), cancel: cancel}
-	err := g.run()
+	err := g.run(ctx)
 	if !isCancel(err) || !strings.HasPrefix(err.Error(), "Cancelled. Done before that: made the fake machine fake-box, and saved the host box") ||
+		!strings.Contains(err.Error(), brand.Name+" host rm box --destroy deletes it") ||
 		!strings.HasSuffix(err.Error(), ", and saved the host box.") {
 		t.Fatalf("err = %v\n%s", err, out)
 	}
 
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
-	g2, out2, _ := testGuide(t, ctx2, guideOpts{}, &guideLocal{}, tr, "", true)
+	g2, out2, _ := testGuide(t, guideOpts{}, &guideLocal{}, tr, "", true)
 	g2.in = &cancelReader{r: strings.NewReader(""), cancel: cancel2}
-	if err := g2.run(); !isCancel(err) || err.Error() != "Cancelled. Nothing changed." {
+	if err := g2.run(ctx2); !isCancel(err) || err.Error() != "Cancelled. Nothing changed." {
 		t.Fatalf("a stop at the first question: %v\n%s", err, out2)
 	}
 }
@@ -230,17 +232,17 @@ func TestSetupStopsAndSaysWhatWasDone(t *testing.T) {
 func TestSetupNeedsATerminalOrFlags(t *testing.T) {
 	withFake(t, nil)
 	for _, o := range []guideOpts{{}, {host: "box"}, {create: "fake"}} {
-		g, _, _ := testGuide(t, context.Background(), o, &guideLocal{}, &clienttest.Transport{}, "", false)
-		err := g.run()
+		g, _, _ := testGuide(t, o, &guideLocal{}, &clienttest.Transport{}, "", false)
+		err := g.run(context.Background())
 		var ue *client.UserError
 		if !errors.As(err, &ue) || !strings.Contains(ue.Hint, "--yes") || ue.Kind != client.KindNeedsAnswer {
 			t.Errorf("%+v: err = %v", o, err)
 		}
 	}
 	for _, o := range []guideOpts{{host: "a", create: "fake", yes: true}, {create: "nope", yes: true}, {host: "a", agents: []string{"nope"}, agentsSet: true, yes: true}} {
-		g, _, _ := testGuide(t, context.Background(), o, &guideLocal{}, &clienttest.Transport{}, "", false)
+		g, _, _ := testGuide(t, o, &guideLocal{}, &clienttest.Transport{}, "", false)
 		var ue *client.UserError
-		if err := g.run(); !errors.As(err, &ue) || ue.Hint == "" {
+		if err := g.run(context.Background()); !errors.As(err, &ue) || ue.Hint == "" {
 			t.Errorf("%+v: err = %v", o, err)
 		}
 	}
@@ -248,20 +250,21 @@ func TestSetupNeedsATerminalOrFlags(t *testing.T) {
 
 func TestSetupNamedHost(t *testing.T) {
 	withFake(t, nil)
-	g, _, _ := testGuide(t, context.Background(), guideOpts{}, &guideLocal{}, &clienttest.Transport{}, "", false)
-	h, err := g.namedHost("me@vps.example.com:2222")
+	ctx := context.Background()
+	g, _, _ := testGuide(t, guideOpts{}, &guideLocal{}, &clienttest.Transport{}, "", false)
+	h, err := g.namedHost(ctx, "me@vps.example.com:2222")
 	if err != nil || h.Name != "vps.example.com" || h.SSH != "me@vps.example.com:2222" {
 		t.Fatalf("new host = %+v, %v", h, err)
 	}
 	saved := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}
-	_ = client.SaveHost(context.Background(), saved)
-	if h, err := g.namedHost("box"); err != nil || h.Machine == nil {
+	_ = client.SaveHost(ctx, saved)
+	if h, err := g.namedHost(ctx, "box"); err != nil || h.Machine == nil {
 		t.Fatalf("a saved host = %+v, %v", h, err)
 	}
-	_ = client.SaveHost(context.Background(), client.Host{Name: "vps", SSH: "vps"})
+	_ = client.SaveHost(ctx, client.Host{Name: "vps", SSH: "vps"})
 	g.o.name = "vps"
 	var ue *client.UserError
-	if _, err := g.namedHost("me@203.0.113.9"); !errors.As(err, &ue) || !strings.Contains(ue.Msg, "already a host called vps") {
+	if _, err := g.namedHost(ctx, "me@203.0.113.9"); !errors.As(err, &ue) || !strings.Contains(ue.Msg, "already a host called vps") {
 		t.Fatalf("a clash: %v", err)
 	}
 }
@@ -273,8 +276,8 @@ func TestSetupRentWalkThrough(t *testing.T) {
 	// The default user. Enter when the user is made; the check fails, so
 	// Enter again. The default name, and yes to the config lines.
 	in := "n\n\nnot an address\n203.0.113.10\n\n\n\n\ny\n"
-	g, out, _ := testGuide(t, context.Background(), guideOpts{}, l, &clienttest.Transport{}, in, true)
-	h, err := g.rent()
+	g, out, _ := testGuide(t, guideOpts{}, l, &clienttest.Transport{}, in, true)
+	h, err := g.rent(context.Background())
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -305,8 +308,8 @@ func TestSetupRentWalkThrough(t *testing.T) {
 
 	// No to the lines: the user adds them, and the check waits for Enter.
 	l2 := &guideLocal{key: "~/.ssh/id_ed25519.pub", named: map[string]bool{}}
-	g2, out2, _ := testGuide(t, context.Background(), guideOpts{}, l2, &clienttest.Transport{}, "203.0.113.10\nagents\n\nvps\nn\n\n", true)
-	if h, err := g2.rent(); err != nil || h.Name != "vps" {
+	g2, out2, _ := testGuide(t, guideOpts{}, l2, &clienttest.Transport{}, "203.0.113.10\nagents\n\nvps\nn\n\n", true)
+	if h, err := g2.rent(context.Background()); err != nil || h.Name != "vps" {
 		t.Fatalf("%+v %v\n%s", h, err, out2)
 	}
 	if len(l2.added) != 0 || !strings.Contains(out2.String(), "Add them yourself, then press Enter to check: ") || !slices.Contains(l2.sshCalls, "agents@203.0.113.10") {
@@ -338,8 +341,8 @@ func TestSetupOnWalledHostReportsPinnedReleases(t *testing.T) {
 		}
 		o := guideOpts{create: "fake", name: "hb", yes: true}
 		// tty=true with empty input proves setup does not prompt for host installs.
-		g, out, ran := testGuide(t, context.Background(), o, onboard.System{Providers: providers}, tr, "", true)
-		if err := g.run(); err != nil {
+		g, out, ran := testGuide(t, o, onboard.System{Providers: providers}, tr, "", true)
+		if err := g.run(context.Background()); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		if len(*ran) != 0 {
@@ -378,8 +381,8 @@ func TestSetupOnWalledHostReportsPinnedReleases(t *testing.T) {
 			t.Fatal(err)
 		}
 		o := guideOpts{host: "wb", agents: []string{"claude"}, agentsSet: true, yes: true}
-		g, out, ran := testGuide(t, context.Background(), o, onboard.System{Providers: providers}, tr, "", false)
-		if err := g.run(); err != nil {
+		g, out, ran := testGuide(t, o, onboard.System{Providers: providers}, tr, "", false)
+		if err := g.run(context.Background()); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		if len(*ran) != 0 {
@@ -389,4 +392,82 @@ func TestSetupOnWalledHostReportsPinnedReleases(t *testing.T) {
 			t.Errorf("missing --agents walled note in:\n%s", out)
 		}
 	})
+}
+
+func TestSetupYesDoesNotPromptForOptionalRootSteps(t *testing.T) {
+	_, tr := withFake(t, nil)
+	tr.Features = []string{"sandbox", api.FeaturePrepare}
+	tr.Answers = map[string]any{
+		"sandbox.probe": api.CapProbe{
+			OS: "linux", Arch: "amd64", Kernel: "6.12.0", Distro: "Ubuntu 24.04",
+			User: "me", UserManager: true, Linger: true,
+			KVM:      api.KVM{Present: true, Usable: false, Mode: "crw-rw----", Group: "kvm"},
+			MemTotal: 8 << 30, MemForSessions: 6 << 30,
+			Walls: []api.WallProbe{
+				{Driver: "bwrap", Level: api.LevelProcess, OK: true},
+				{Driver: "chv", Level: api.LevelMicroVM, OK: false, Reason: "/dev/kvm not open"},
+			},
+		},
+		"sandbox.prepare": api.PrepareResult{
+			Level: api.LevelProcess, Driver: "bwrap", BootMS: 100,
+			Arch: "amd64", MemTotal: 8 << 30,
+		},
+	}
+	if err := client.SaveHosts(context.Background(), []client.Host{{
+		Name:    "box",
+		Machine: &client.Machine{Provider: "fake", ID: "fake-box"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// With tty=true and empty input, setup --yes must not block or fail on optional root-step prompts.
+	o := guideOpts{host: "box", yes: true, noLogin: true}
+	g, out, _ := testGuide(t, o, onboard.System{Providers: providers}, tr, "", true)
+	if err := g.run(context.Background()); err != nil {
+		t.Fatalf("setup --yes prompted or failed: %v\n%s", err, out)
+	}
+}
+
+func TestWaitEndedReturnsImmediatelyWhenSessionDisappears(t *testing.T) {
+	withFake(t, []client.Session{{ID: "other123", Name: "other", Alive: true, State: api.StateWorking}})
+	h := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}
+	start := time.Now()
+	ended, err := waitEnded(context.Background(), h, "gone1234", 15*time.Second)
+	if err != nil {
+		t.Fatalf("waitEnded: %v", err)
+	}
+	if !ended {
+		t.Fatal("waitEnded = false, want true when session disappeared from list")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("waitEnded took %s for disappeared session, want immediate return", elapsed)
+	}
+}
+
+func TestGuideInSessionUsesConfiguredDetachKey(t *testing.T) {
+	cfgDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("[attach]\ndetach_key = \"ctrl+q\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := client.NewStore(client.Roots{ConfigDir: cfgDir})
+	ctx := client.WithStore(context.Background(), st)
+
+	var out bytes.Buffer
+	g := newGuide(&IOStreams{In: strings.NewReader(""), Out: &out, ErrOut: &out}, guideOpts{}, nil)
+	g.tty = true
+	g.session = func(context.Context, client.Host, onboard.Action) (string, bool, error) { return "s1", true, nil }
+	g.checks = func(context.Context, client.Host) ([]api.AgentCheck, error) {
+		return []api.AgentCheck{readyCheck("claude", "Claude Code", api.LoginYes)}, nil
+	}
+	f := onboard.NewFlow("box", nil, g.log)
+	if err := f.Choose("claude"); err != nil {
+		t.Fatal(err)
+	}
+	f.Start()
+	act := f.Next()
+	if err := g.inSession(ctx, client.Host{Name: "box"}, f, act); err != nil {
+		t.Fatalf("inSession: %v", err)
+	}
+	if !strings.Contains(out.String(), "ctrl+q leaves it running.") {
+		t.Fatalf("inSession did not print configured detach key:\n%s", out.String())
+	}
 }

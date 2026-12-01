@@ -206,10 +206,10 @@ func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, opts ho
 		f := onboard.NewFlow(h.Name, checks, p.changes())
 		f.NoLogin = true
 		if f.Missing() {
-			g := newGuide(ctx, guideOpts{}, nil)
+			g := newGuide(ioFrom(ctx), guideOpts{}, nil)
 			g.in, g.out, g.p, g.tty, g.log = p.in, p.out, p, p.on, p.changes()
 			hostAddGuide(g)
-			if err := g.agents(h, f); err != nil {
+			if err := g.agents(ctx, h, f); err != nil {
 				if isCancel(err) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
 					// The host is saved, maybe its helper and some agents
 					// installed: the cancel says so (cli-spec 6.2, rule 6).

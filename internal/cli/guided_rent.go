@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -13,14 +14,14 @@ import (
 // rent walks through renting a server, one step at a time, as the tutorial
 // does, and returns the host it names. It checks each step it can, and it
 // never rents anything or edits ~/.ssh/config without a yes.
-func (g *guide) rent() (client.Host, error) {
+func (g *guide) rent(ctx context.Context) (client.Host, error) {
 	r := onboard.RentPlan{User: onboard.RentUser, Name: onboard.RentName}
 	step := func(n int) {
 		fmt.Fprintf(g.out, "\nStep %d of %d: %s\n\n", n+1, len(onboard.RentTitles), onboard.RentTitles[n])
 	}
 
 	step(onboard.RentKey)
-	if err := g.rentKey(&r); err != nil {
+	if err := g.rentKey(ctx, &r); err != nil {
 		return client.Host{}, err
 	}
 
@@ -28,7 +29,7 @@ func (g *guide) rent() (client.Host, error) {
 	g.steps(r.ServerSteps())
 	fmt.Fprintln(g.out)
 	for r.Addr == "" {
-		a, err := g.ask("The server's address, such as 203.0.113.10: ")
+		a, err := g.ask(ctx, "The server's address, such as 203.0.113.10: ")
 		if err != nil {
 			return client.Host{}, err
 		}
@@ -41,7 +42,7 @@ func (g *guide) rent() (client.Host, error) {
 
 	step(onboard.RentUserStep)
 	for {
-		a, err := g.ask(fmt.Sprintf("The user's name for your agents [%s]: ", onboard.RentUser))
+		a, err := g.ask(ctx, fmt.Sprintf("The user's name for your agents [%s]: ", onboard.RentUser))
 		if err != nil {
 			return client.Host{}, err
 		}
@@ -55,20 +56,20 @@ func (g *guide) rent() (client.Host, error) {
 	}
 	fmt.Fprintln(g.out)
 	g.steps(r.UserSteps())
-	if err := g.until("ssh "+r.Login()+" works", func() error { return g.local.SSHWorks(g.ctx, r.Login()) },
+	if err := g.until(ctx, "ssh "+r.Login()+" works", func() error { return g.local.SSHWorks(ctx, r.Login()) },
 		"\nPress Enter when it is done, to check that ssh "+r.Login()+" works: "); err != nil {
 		return client.Host{}, err
 	}
 
 	step(onboard.RentNameStep)
-	if err := g.rentName(&r); err != nil {
+	if err := g.rentName(ctx, &r); err != nil {
 		return client.Host{}, err
 	}
 	return client.Host{Name: r.Name, SSH: r.Name}, nil
 }
 
 // rentKey finds the user's SSH key, or offers to make one.
-func (g *guide) rentKey(r *onboard.RentPlan) error {
+func (g *guide) rentKey(ctx context.Context, r *onboard.RentPlan) error {
 	for {
 		r.Key = g.local.PublicKey()
 		g.steps(r.KeySteps())
@@ -76,27 +77,27 @@ func (g *guide) rentKey(r *onboard.RentPlan) error {
 			return nil
 		}
 		fmt.Fprintln(g.out)
-		ok, err := g.yesNo("Run it now?", false)
+		ok, err := g.yesNo(ctx, "Run it now?", false)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			if _, err := g.ask("Make it yourself, then press Enter to check again: "); err != nil {
+			if _, err := g.ask(ctx, "Make it yourself, then press Enter to check again: "); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := g.ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			// A Ctrl+C that came with the yes: make no key.
 			return err
 		}
-		cmd := exec.CommandContext(g.ctx, onboard.KeyArgs[0], onboard.KeyArgs[1:]...)
+		cmd := exec.CommandContext(ctx, onboard.KeyArgs[0], onboard.KeyArgs[1:]...)
 		// What ssh-keygen says is a message, so it goes where the guide
 		// writes, stderr, and never to stdout.
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = g.in, g.out, g.out
 		if err := cmd.Run(); err != nil {
-			if g.ctx.Err() != nil {
-				return g.ctx.Err()
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 			fmt.Fprintf(g.out, "  ✕ ssh-keygen: %v\n", err)
 		} else if g.local.PublicKey() != "" {
@@ -108,9 +109,10 @@ func (g *guide) rentKey(r *onboard.RentPlan) error {
 
 // rentName names the server in ~/.ssh/config, after a yes, and checks that
 // the name reaches it.
-func (g *guide) rentName(r *onboard.RentPlan) error {
+func (g *guide) rentName(ctx context.Context, r *onboard.RentPlan) error {
+	st := client.StoreFromContext(ctx)
 	for {
-		a, err := g.ask(fmt.Sprintf("A name for the server [%s]: ", onboard.RentName))
+		a, err := g.ask(ctx, fmt.Sprintf("A name for the server [%s]: ", onboard.RentName))
 		if err != nil {
 			return err
 		}
@@ -121,7 +123,7 @@ func (g *guide) rentName(r *onboard.RentPlan) error {
 			fmt.Fprintln(g.out, "Use letters, digits, dots, dashes and underscores.")
 			continue
 		}
-		if _, err := client.FindHost(a); err == nil {
+		if _, err := st.FindHost(a); err == nil {
 			fmt.Fprintf(g.out, "There is already a host called %s in %s. Pick another name.\n", a, brand.DisplayName)
 			continue
 		}
@@ -137,12 +139,12 @@ func (g *guide) rentName(r *onboard.RentPlan) error {
 			fmt.Fprintf(g.out, "    %s\n", l)
 		}
 		fmt.Fprintln(g.out)
-		ok, err := g.yesNo("Add them to the end of ~/.ssh/config?", false)
+		ok, err := g.yesNo(ctx, "Add them to the end of ~/.ssh/config?", false)
 		if err != nil {
 			return err
 		}
 		if ok {
-			if err := g.ctx.Err(); err != nil {
+			if err := ctx.Err(); err != nil {
 				// A Ctrl+C that came with the yes: write nothing.
 				return err
 			}
@@ -155,17 +157,17 @@ func (g *guide) rentName(r *onboard.RentPlan) error {
 			first = "Add them yourself, then press Enter to check: "
 		}
 	}
-	return g.until("ssh "+r.Name+" works", func() error { return g.local.SSHWorks(g.ctx, r.Name) }, first)
+	return g.until(ctx, "ssh "+r.Name+" works", func() error { return g.local.SSHWorks(ctx, r.Name) }, first)
 }
 
 // until runs check until it passes. Before each try after a failure, the
 // user presses Enter, or types s to go on without it. first, if set, is
 // asked before the first try.
-func (g *guide) until(what string, check func() error, first string) error {
+func (g *guide) until(ctx context.Context, what string, check func() error, first string) error {
 	q := first
 	for {
 		if q != "" {
-			a, err := g.ask(q)
+			a, err := g.ask(ctx, q)
 			if err != nil {
 				return err
 			}
@@ -175,8 +177,8 @@ func (g *guide) until(what string, check func() error, first string) error {
 			}
 		}
 		err := check()
-		if g.ctx.Err() != nil {
-			return g.ctx.Err()
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if err == nil {
 			fmt.Fprintf(g.out, "  ✓ %s\n", what)

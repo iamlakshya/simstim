@@ -314,7 +314,7 @@ func TestTheGuidedSetupStopsWithItsInputBlocked(t *testing.T) {
 		_, tr := withFake(t, nil)
 		ctx, cancel := context.WithCancel(context.Background())
 		l := &guideLocal{}
-		g, _, _ := testGuide(t, ctx, guideOpts{}, l, tr, "", true)
+		g, _, _ := testGuide(t, guideOpts{}, l, tr, "", true)
 		out := &lockedBuffer{}
 		in := newWaiting(t)
 		g.in, g.out = in, out
@@ -328,7 +328,7 @@ func TestTheGuidedSetupStopsWithItsInputBlocked(t *testing.T) {
 			}
 		}()
 		var err error
-		within(t, "the setup", func() { err = g.run() })
+		within(t, "the setup", func() { err = g.run(ctx) })
 		cancel()
 		// The stop is the cancel of the prompts (cli-spec 6.2, rule 6).
 		if !isCancel(err) || err.Error() != "Cancelled. Nothing changed." || printError(io.Discard, err, nil, false, false) != 130 {
@@ -369,11 +369,11 @@ func TestACancelWithTheYesWritesNoSSHConfig(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	l := &guideLocal{key: "~/.ssh/id_ed25519.pub"}
-	g, out, _ := testGuide(t, ctx, guideOpts{}, l, &clienttest.Transport{}, "", true)
+	g, out, _ := testGuide(t, guideOpts{}, l, &clienttest.Transport{}, "", true)
 	// The address, the default user, Enter for the check, the default
 	// name, and yes to the lines.
 	g.in = &lastByteCancels{text: "203.0.113.10\n\n\n\ny\n", cancel: cancel}
-	if _, err := g.rent(); !errors.Is(err, context.Canceled) {
+	if _, err := g.rent(ctx); !errors.Is(err, context.Canceled) {
 		t.Errorf("rent = %v\n%s", err, out)
 	}
 	if !strings.Contains(out.String(), "Add them to the end of ~/.ssh/config? [y/N]") || len(l.added) != 0 {
@@ -384,13 +384,13 @@ func TestACancelWithTheYesWritesNoSSHConfig(t *testing.T) {
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
 	l2 := &guideLocal{key: "~/.ssh/id_ed25519.pub"}
-	g2, out2, _ := testGuide(t, ctx2, guideOpts{}, l2, &clienttest.Transport{}, "203.0.113.10\n\n\n\ny\n", true)
+	g2, out2, _ := testGuide(t, guideOpts{}, l2, &clienttest.Transport{}, "203.0.113.10\n\n\n\ny\n", true)
 	afterAnswer = func(line string) {
 		if line == "y\n" {
 			cancel2()
 		}
 	}
-	if _, err := g2.rent(); !errors.Is(err, context.Canceled) || len(l2.added) != 0 {
+	if _, err := g2.rent(ctx2); !errors.Is(err, context.Canceled) || len(l2.added) != 0 {
 		t.Errorf("rent = %v, added %q\n%s", err, l2.added, out2)
 	}
 }

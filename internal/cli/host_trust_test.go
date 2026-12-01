@@ -166,8 +166,8 @@ func TestSetupAsksRootControlForNewSSHHost(t *testing.T) {
 		newTestHost(t)
 		tr := &clienttest.Transport{}
 		// Answer y to "Do you control root on this host?", y to install helper, blank for agent checklist.
-		g, out, _ := testGuide(t, context.Background(), guideOpts{host: "my-vps", noLogin: true}, &guideLocal{}, tr, "y\ny\n\n", true)
-		if err := g.run(); err != nil {
+		g, out, _ := testGuide(t, guideOpts{host: "my-vps", noLogin: true}, &guideLocal{}, tr, "y\ny\n\n", true)
+		if err := g.run(context.Background()); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		if !strings.Contains(out.String(), "Do you control root on this host? [y/N]") {
@@ -183,8 +183,8 @@ func TestSetupAsksRootControlForNewSSHHost(t *testing.T) {
 		newTestHost(t)
 		tr := &clienttest.Transport{}
 		// Press Enter (default no) to root-control, y to install helper, blank for agent checklist.
-		g, out, _ := testGuide(t, context.Background(), guideOpts{host: "peer-vps", noLogin: true}, &guideLocal{}, tr, "\ny\n\n", true)
-		if err := g.run(); err != nil {
+		g, out, _ := testGuide(t, guideOpts{host: "peer-vps", noLogin: true}, &guideLocal{}, tr, "\ny\n\n", true)
+		if err := g.run(context.Background()); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		if !strings.Contains(out.String(), "Do you control root on this host? [y/N]") {
@@ -203,8 +203,8 @@ func TestSetupAsksRootControlForNewSSHHost(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		g, out, _ := testGuide(t, context.Background(), guideOpts{host: "kept-vps", noLogin: true}, &guideLocal{}, tr, "y\n\n", true)
-		if err := g.run(); err != nil {
+		g, out, _ := testGuide(t, guideOpts{host: "kept-vps", noLogin: true}, &guideLocal{}, tr, "y\n\n", true)
+		if err := g.run(context.Background()); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		if strings.Contains(out.String(), "Do you control root on this host?") {
@@ -220,8 +220,8 @@ func TestSetupAsksRootControlForNewSSHHost(t *testing.T) {
 		newTestHost(t)
 		tr := &clienttest.Transport{}
 		o := guideOpts{host: "script-vps", yes: true, noLogin: true, trusted: true, trustedSet: true}
-		g, out, _ := testGuide(t, context.Background(), o, &guideLocal{}, tr, "", false)
-		if err := g.run(); err != nil {
+		g, out, _ := testGuide(t, o, &guideLocal{}, tr, "", false)
+		if err := g.run(context.Background()); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		if strings.Contains(out.String(), "Do you control root on this host?") {

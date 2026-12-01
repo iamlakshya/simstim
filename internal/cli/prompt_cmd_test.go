@@ -164,7 +164,7 @@ func TestHostAddCancelAfterAnAgentInstall(t *testing.T) {
 	var installed []agents.Agent
 	defer func() { hostAddGuide = func(*guide) {} }()
 	hostAddGuide = func(g *guide) {
-		g.session = func(_ client.Host, a onboard.Action) (string, bool, error) {
+		g.session = func(_ context.Context, _ client.Host, a onboard.Action) (string, bool, error) {
 			if len(installed) == 1 {
 				// The second install: the request meets the end of the context.
 				return "", false, context.Canceled
@@ -172,7 +172,7 @@ func TestHostAddCancelAfterAnAgentInstall(t *testing.T) {
 			installed = append(installed, a.Agent)
 			return "ss", true, nil
 		}
-		g.checks = func(client.Host) ([]api.AgentCheck, error) {
+		g.checks = func(context.Context, client.Host) ([]api.AgentCheck, error) {
 			var checks []api.AgentCheck
 			for _, a := range installed {
 				checks = append(checks, readyCheck(a.Kind, a.Title, api.LoginYes))

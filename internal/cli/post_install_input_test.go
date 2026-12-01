@@ -68,9 +68,9 @@ func TestGuidedAgentChecksUseNoInputAfterAStuckReader(t *testing.T) {
 	for _, stuck := range []bool{false, true} {
 		t.Run(fmt.Sprint(stuck), func(t *testing.T) {
 			_, h, spy := hostWithInteractiveSpy(t)
-			g := newGuide(context.Background(), guideOpts{}, nil)
+			g := newGuide(nil, guideOpts{}, nil)
 			g.readerStuck = stuck
-			if _, err := g.agentChecks(h); err != nil {
+			if _, err := g.agentChecks(context.Background(), h); err != nil {
 				t.Fatal(err)
 			}
 			if got := spy.flags(); !slices.Equal(got, []bool{!stuck}) {
@@ -215,7 +215,7 @@ func TestGuidedInstallPostCheckUsesItsAttachedReader(t *testing.T) {
 				})
 				_ = keyread.Release(terminal.TTY)
 			})
-			g := newGuide(ctx, guideOpts{}, nil)
+			g := newGuide(ioFrom(ctx), guideOpts{}, nil)
 			var out syncBuffer
 			g.in, g.out, g.tty = terminal.TTY, &out, true
 			flow := onboard.NewFlow(h.Name, nil, g.log)
@@ -232,7 +232,7 @@ func TestGuidedInstallPostCheckUsesItsAttachedReader(t *testing.T) {
 			ended = make(chan struct{})
 			go func() {
 				defer close(ended)
-				result <- g.inSession(h, flow, action)
+				result <- g.inSession(ctx, h, flow, action)
 			}()
 
 			select {

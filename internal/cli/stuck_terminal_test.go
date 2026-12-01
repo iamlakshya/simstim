@@ -122,10 +122,10 @@ func TestGuidedSetupStopsBeforeQuestionWhenInstallerReaderStuck(t *testing.T) {
 	})
 
 	var out syncBuffer
-	g := newGuide(ctx, guideOpts{}, &guideLocal{})
+	g := newGuide(ioFrom(ctx), guideOpts{}, &guideLocal{})
 	g.in, g.out, g.tty = term.TTY, &out, true
 	g.p = &prompter{in: term.TTY, out: &out, on: true, path: brand.Name + " setup"}
-	g.checks = func(client.Host) ([]api.AgentCheck, error) {
+	g.checks = func(context.Context, client.Host) ([]api.AgentCheck, error) {
 		return []api.AgentCheck{
 			readyCheck("claude", "Claude Code", api.LoginNo),
 			readyCheck("codex", "Codex", api.LoginNo),
@@ -145,7 +145,7 @@ func TestGuidedSetupStopsBeforeQuestionWhenInstallerReaderStuck(t *testing.T) {
 	started = true
 	go func() {
 		defer close(ended)
-		done <- g.agents(th.ch, f)
+		done <- g.agents(ctx, th.ch, f)
 	}()
 
 	// Answer the checklist on the real PTY ("2\r" ticks Codex), which caches
