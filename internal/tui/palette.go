@@ -40,6 +40,7 @@ type command struct {
 	short        string // the words in the shortcuts, if not the verb
 	cli          string // CLI command path, such as "host show" or "show --screen"
 	launcherOnly string // reason when the command is launcher-only
+	defaultScope scope  // scope applied to keys from keymap.DefaultCommands
 	keys         []binding
 	firstRun     bool // works on the first-run screen too
 	hidden       bool // kept out of the palette
@@ -192,14 +193,14 @@ func registry() []*command {
 		}
 		return ""
 	}
-	return append([]*command{
-		{noun: "session", verb: "new", short: "new session", cli: "new", keys: []binding{{"n", anywhere}},
+	specs := append([]*command{
+		{noun: "session", verb: "new", short: "new session", cli: "new",
 			why: newSessionReason,
 			run: (*Model).openQuickStart},
 		{noun: "session", verb: "new with the form", short: "new session, with the form", cli: "new",
 			why: newSessionFormReason,
 			run: (*Model).openNewSession},
-		{noun: "session", verb: "attach", cli: "attach", keys: []binding{{"enter", onSessions}},
+		{noun: "session", verb: "attach", cli: "attach", defaultScope: onSessions,
 			why: func(m *Model) string {
 				if m.screen == scrSessions && m.selected() == nil && sessionRows(m.rows()) == 0 {
 					return ""
@@ -207,19 +208,19 @@ func registry() []*command {
 				return needAgent(m)
 			},
 			run: (*Model).attachSelected, instead: (*Model).enterEnded},
-		{noun: "session", verb: "shell", short: "shell in sandbox", cli: "shell", keys: []binding{{"t", onSessions}}, why: needAgent, run: (*Model).openSandboxShell},
-		{noun: "session", verb: "open in editor", short: "open in editor", cli: "open", keys: []binding{{"o", onSessions}}, why: needAgent, run: (*Model).openInEditor},
-		{noun: "session", verb: "policy", short: "policy", cli: "policy ls", keys: []binding{{"p", onSessions}}, why: needAgent, run: (*Model).openPolicySheet},
+		{noun: "session", verb: "shell", short: "shell in sandbox", cli: "shell", defaultScope: onSessions, why: needAgent, run: (*Model).openSandboxShell},
+		{noun: "session", verb: "open in editor", short: "open in editor", cli: "open", defaultScope: onSessions, why: needAgent, run: (*Model).openInEditor},
+		{noun: "session", verb: "policy", short: "policy", cli: "policy ls", defaultScope: onSessions, why: needAgent, run: (*Model).openPolicySheet},
 		{noun: "session", verb: "policy log", short: "policy log", cli: "policy log", why: needWalled, run: (*Model).openPolicyLogSheet},
-		{noun: "session", verb: "peek", short: "peek at the screen", cli: "show --screen", keys: []binding{{"space", onSessions}}, why: needScreen, run: (*Model).openPreview},
+		{noun: "session", verb: "peek", short: "peek at the screen", cli: "show --screen", defaultScope: onSessions, why: needScreen, run: (*Model).openPreview},
 		{noun: "session", verb: "stop", short: "stop session", cli: "stop", why: needAgent, run: (*Model).stopSelected},
-		{noun: "session", verb: "rename", cli: "rename", keys: []binding{{"r", onSessions}, {"f2", onSessions}}, why: needSession, run: (*Model).startRename},
-		{noun: "session", verb: "delete", cli: "rm", keys: []binding{{"d", onSessions}}, why: needSession, run: (*Model).confirmDelete},
-		{noun: "session", verb: "resume", cli: "resume", keys: []binding{{resumeKey, onSessions}}, why: needEnded, run: (*Model).resumeSelected},
-		{noun: "session", verb: "copy attach command", short: "copy attach command", launcherOnly: "copies a command to the clipboard", keys: []binding{{"y", onSessions}}, why: needAgent, run: (*Model).copyAttach},
-		{noun: "session", verb: "next waiting", short: "next waiting session", launcherOnly: "moves the selection", keys: []binding{{"w", anywhere}}, run: (*Model).nextWaiting},
+		{noun: "session", verb: "rename", cli: "rename", defaultScope: onSessions, why: needSession, run: (*Model).startRename},
+		{noun: "session", verb: "delete", cli: "rm", defaultScope: onSessions, why: needSession, run: (*Model).confirmDelete},
+		{noun: "session", verb: "resume", cli: "resume", defaultScope: onSessions, why: needEnded, run: (*Model).resumeSelected},
+		{noun: "session", verb: "copy attach command", short: "copy attach command", launcherOnly: "copies a command to the clipboard", defaultScope: onSessions, why: needAgent, run: (*Model).copyAttach},
+		{noun: "session", verb: "next waiting", short: "next waiting session", launcherOnly: "moves the selection", run: (*Model).nextWaiting},
 
-		{noun: "host", verb: "open", short: "open host", cli: "ls", keys: []binding{{"enter", onHosts}},
+		{noun: "host", verb: "open", short: "open host", cli: "ls", defaultScope: onHosts,
 			why: func(m *Model) string {
 				if m.screen != scrHosts {
 					return "the sessions are open"
@@ -227,9 +228,9 @@ func registry() []*command {
 				return needHost(m)
 			},
 			run: (*Model).openSelectedHost},
-		{noun: "host", verb: "add", short: "add host", cli: "host add", keys: []binding{{"a", anywhere}}, firstRun: true, run: (*Model).openWizard},
-		{noun: "host", verb: "set up", short: "guided setup", cli: "setup", keys: []binding{{"s", anywhere}}, firstRun: true, run: (*Model).openGuide},
-		{noun: "host", verb: "details", short: "host details", cli: "host show", keys: []binding{{"i", anywhere}}, why: needHost,
+		{noun: "host", verb: "add", short: "add host", cli: "host add", firstRun: true, run: (*Model).openWizard},
+		{noun: "host", verb: "set up", short: "guided setup", cli: "setup", firstRun: true, run: (*Model).openGuide},
+		{noun: "host", verb: "details", short: "host details", cli: "host show", why: needHost,
 			run: func(m *Model) tea.Cmd { m.modal = &details{host: m.selectedHost().name()}; return nil }},
 		{noun: "host", verb: "test", cli: "host test", why: needHost, run: func(m *Model) tea.Cmd { return m.testHost(m.selectedHost()) }},
 		{noun: "host", verb: "reconnect", cli: "host test --reconnect", why: needHost, run: func(m *Model) tea.Cmd { return m.reconnect(m.selectedHost()) }},
@@ -245,12 +246,12 @@ func registry() []*command {
 			return ""
 		}, run: func(m *Model) tea.Cmd { m.backToHosts(); return nil }},
 		{noun: "view", verb: "all sessions", cli: "ls", run: func(m *Model) tea.Cmd { m.openHost(nil); return nil }},
-		{noun: "view", verb: "search", short: "search every host", launcherOnly: "changes the view", keys: []binding{{"/", anywhere}}, run: (*Model).openSearch},
-		{noun: "view", verb: "toggle ended", short: "show ended", launcherOnly: "changes the view", keys: []binding{{"alt+e", onSessions}},
+		{noun: "view", verb: "search", short: "search every host", launcherOnly: "changes the view", run: (*Model).openSearch},
+		{noun: "view", verb: "toggle ended", short: "show ended", launcherOnly: "changes the view", defaultScope: onSessions,
 			run: func(m *Model) tea.Cmd { m.hideExited = !m.hideExited; m.syncSel(); return nil }},
-		{noun: "view", verb: "shortcuts", short: "keys", launcherOnly: "changes the view", keys: []binding{{"?", anywhere}}, firstRun: true,
+		{noun: "view", verb: "shortcuts", short: "keys", launcherOnly: "changes the view", firstRun: true,
 			run: func(m *Model) tea.Cmd { m.modal = &helpSheet{}; return nil }},
-		{noun: "view", verb: "commands", launcherOnly: "changes the view", keys: []binding{{"ctrl+o", anywhere}}, firstRun: true, hidden: true,
+		{noun: "view", verb: "commands", launcherOnly: "changes the view", firstRun: true, hidden: true,
 			run: func(m *Model) tea.Cmd { m.modal = &palette{in: newInput("", "")}; return nil }},
 
 		{noun: brand.Name, verb: "settings", launcherOnly: "edits config.toml in an editor", firstRun: true, run: (*Model).openSettings},
@@ -258,9 +259,10 @@ func registry() []*command {
 			run: func(m *Model) tea.Cmd {
 				return m.toast(toastInfo, fmt.Sprintf("%s %s, protocol %s, host helper %s.", brand.DisplayName, version.Version, version.Protocol, m.be.HelperVersion()))
 			}},
-		{noun: brand.Name, verb: "quit", launcherOnly: "quits the launcher", keys: []binding{{"q", anywhere}}, firstRun: true,
+		{noun: brand.Name, verb: "quit", launcherOnly: "quits the launcher", firstRun: true,
 			run: func(*Model) tea.Cmd { return tea.Quit }},
 	}, debugCommands()...)
+	return bindDefaultCommands(specs)
 }
 
 // Palette (docs/contributing/ux-spec.md 2.7): Ctrl+O, a filter line, then "noun  verb" rows

@@ -64,3 +64,20 @@ func TestCommandsSortedAndComplete(t *testing.T) {
 		t.Fatalf("Commands() unexpected peek/preview entries: %v", cmds)
 	}
 }
+
+func TestOldNamesReturnsImmutableCopy(t *testing.T) {
+	cp := OldNames()
+	cp["session: preview"] = "tampered"
+	cp["session: bogus"] = "session: delete"
+
+	cur, ok := OldName("session: preview")
+	if !ok || cur != "session: peek" {
+		t.Fatalf("OldName(session: preview) = %q, %v, want session: peek, true", cur, ok)
+	}
+	if _, ok := OldName("session: bogus"); ok {
+		t.Fatal("mutating OldNames() copy affected package table")
+	}
+	if fresh := OldNames(); fresh["session: preview"] != "session: peek" || len(fresh) != 1 {
+		t.Fatalf("fresh OldNames() = %v", fresh)
+	}
+}

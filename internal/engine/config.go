@@ -277,8 +277,7 @@ func (e *Engine) configLayersForDir(ctx context.Context, dir string) []string {
 }
 
 func mergedOldKeymapNames(extra map[string]string) map[string]string {
-	out := make(map[string]string, len(keymap.OldNames)+len(extra))
-	maps.Copy(out, keymap.OldNames)
+	out := keymap.OldNames()
 	maps.Copy(out, extra)
 	return out
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/keymap"
 )
 
 // checkedSettingsBackend is implemented by backends that report config.toml
@@ -36,7 +37,8 @@ func oldKeymapWarning(km map[string]any) string {
 	if len(used) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%q is now %q in [keymap]", used[0], OldKeymapNames[used[0]])
+	cur, _ := keymap.OldName(used[0])
+	return fmt.Sprintf("%q is now %q in [keymap]", used[0], cur)
 }
 
 // applySettings applies a settings read with sequence number seq. When warn is
