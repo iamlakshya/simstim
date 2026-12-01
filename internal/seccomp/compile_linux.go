@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"syscall"
 
 	goseccomp "github.com/elastic/go-seccomp-bpf"
 	"github.com/elastic/go-seccomp-bpf/arch"
@@ -50,7 +51,15 @@ func CompilePolicy(pol goseccomp.Policy) ([]bpf.RawInstruction, error) {
 		}
 	}
 
-	wantDefault := bpf.RetConstant{Val: uint32(pol.DefaultAction)}
+	if err := pol.Validate(); err != nil {
+		return nil, fmt.Errorf("seccomp: validate policy: %w. Try: check the host architecture and seccomp rules", err)
+	}
+	wantAction := pol.DefaultAction
+	if wantAction == goseccomp.ActionErrno {
+		// go-seccomp-bpf's Program.Ret normalises bare ActionErrno to EPERM.
+		wantAction |= goseccomp.Action(syscall.EPERM)
+	}
+	wantDefault := bpf.RetConstant{Val: uint32(wantAction)}
 	for _, grp := range stages {
 		stage := goseccomp.Policy{
 			DefaultAction: pol.DefaultAction,

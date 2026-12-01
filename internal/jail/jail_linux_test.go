@@ -454,6 +454,49 @@ func TestSeccompBPFVMNoAccumulatorClobber(t *testing.T) {
 	}
 }
 
+func TestCompileSeccompInstructionsPreservesKillThreadAndBareErrnoDefaults(t *testing.T) {
+	info, err := arch.GetInfo("")
+	if err != nil {
+		t.Fatalf("arch.GetInfo: %v", err)
+	}
+	hostArch := uint32(info.ID)
+
+	// ActionKillThread has numeric value 0; CompileSeccompInstructions must
+	// preserve it verbatim rather than falling back to ActionAllow.
+	killPol := seccomp.Policy{
+		DefaultAction: seccomp.ActionKillThread,
+		Syscalls: []seccomp.SyscallGroup{
+			{Action: seccomp.ActionAllow, Names: []string{"write"}},
+		},
+	}
+	killRaw, err := CompileSeccompInstructions(killPol)
+	if err != nil {
+		t.Fatalf("CompileSeccompInstructions(ActionKillThread): %v", err)
+	}
+	if got := runSeccompVM(t, killRaw, makeSeccompData(unix.SYS_GETPID, hostArch)); got != uint32(seccomp.ActionKillThread) {
+		t.Fatalf("ActionKillThread default returned 0x%x, want 0x%x (SECCOMP_RET_KILL_THREAD)", got, uint32(seccomp.ActionKillThread))
+	}
+	if got := runSeccompVM(t, killRaw, makeSeccompData(unix.SYS_WRITE, hostArch)); got != uint32(seccomp.ActionAllow) {
+		t.Fatalf("allowed syscall under ActionKillThread returned 0x%x, want 0x%x", got, uint32(seccomp.ActionAllow))
+	}
+
+	// Bare seccomp.ActionErrno must match go-seccomp-bpf's Program.Ret
+	// normalisation (ActionErrno | EPERM) instead of failing terminator check.
+	errnoPol := seccomp.Policy{
+		DefaultAction: seccomp.ActionErrno,
+		Syscalls: []seccomp.SyscallGroup{
+			{Action: seccomp.ActionAllow, Names: []string{"write"}},
+		},
+	}
+	errnoRaw, err := CompileSeccompInstructions(errnoPol)
+	if err != nil {
+		t.Fatalf("CompileSeccompInstructions(ActionErrno): %v", err)
+	}
+	if got := runSeccompVM(t, errnoRaw, makeSeccompData(unix.SYS_GETPID, hostArch)); got != uint32(actionEPERM) {
+		t.Fatalf("ActionErrno default returned 0x%x, want 0x%x (EPERM)", got, uint32(actionEPERM))
+	}
+}
+
 func TestCommandRefusesLowLandlockABIWithoutUserNS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
