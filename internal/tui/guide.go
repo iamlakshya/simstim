@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -8,10 +9,16 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/onboard"
+)
+
+const (
+	guideCreateTimeout = 15 * time.Minute
+	maxLastLineBytes   = 4 << 10
 )
 
 // The guided setup (docs/contributing/ux-spec.md 2.12): where agents will
@@ -82,6 +89,10 @@ type (
 	rentNameMsg struct {
 		scope   guideScope
 		present bool
+	}
+	rentConfigAddedMsg struct {
+		scope guideScope
+		err   error
 	}
 )
 
@@ -347,8 +358,10 @@ func (g *guide) create(m *Model) tea.Cmd {
 			return nil
 		}
 		defer run.end()
+		cctx, cancel := context.WithTimeout(ctx, guideCreateTimeout)
+		defer cancel()
 		start := clock()
-		h, err := local.Create(ctx, kind, name, out)
+		h, err := local.Create(cctx, kind, name, out)
 		msg := createdMsg{scope: scope, host: h, err: err, took: clock().Sub(start)}
 		run.complete(msg)
 		return msg
@@ -402,6 +415,8 @@ func (g *guide) onMsg(m *Model, msg tea.Msg) tea.Cmd {
 		return g.onRentKey(msg)
 	case rentCheckMsg:
 		return g.onRentCheck(m, msg)
+	case rentConfigAddedMsg:
+		return g.onRentConfigAdded(m, msg)
 	case rentNameMsg:
 		if !g.owns(msg.scope) || g.step != gdRentName || g.run {
 			return nil
@@ -416,26 +431,48 @@ func (g *guide) onMsg(m *Model, msg tea.Msg) tea.Cmd {
 
 // lastLine keeps the last line a provider wrote, for the sheet to show.
 type lastLine struct {
-	mu   sync.Mutex
-	buf  string
-	last string
+	mu    sync.Mutex
+	buf   []byte
+	trunc bool
+	last  string
 }
 
 func (l *lastLine) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.buf += string(p)
-	for {
-		i := strings.IndexByte(l.buf, '\n')
+	rem := p
+	for len(rem) > 0 {
+		i := bytes.IndexAny(rem, "\r\n")
 		if i < 0 {
+			l.appendBounded(rem)
 			break
 		}
-		if s := strings.TrimSpace(l.buf[:i]); s != "" {
+		l.appendBounded(rem[:i])
+		if s := strings.TrimSpace(client.CleanLine(ansi.Strip(string(l.buf)))); s != "" {
 			l.last = s
 		}
-		l.buf = l.buf[i+1:]
+		l.buf = l.buf[:0]
+		l.trunc = false
+		rem = rem[i+1:]
 	}
 	return len(p), nil
+}
+
+func (l *lastLine) appendBounded(p []byte) {
+	if l.trunc || len(p) == 0 {
+		return
+	}
+	room := maxLastLineBytes - len(l.buf)
+	if room <= 0 {
+		l.trunc = true
+		return
+	}
+	if len(p) > room {
+		l.buf = append(l.buf, p[:room]...)
+		l.trunc = true
+		return
+	}
+	l.buf = append(l.buf, p...)
 }
 
 func (l *lastLine) String() string {

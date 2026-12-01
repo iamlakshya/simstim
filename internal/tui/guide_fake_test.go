@@ -13,17 +13,19 @@ import (
 // fakeLocal is the guided setup's computer: what is installed, the SSH key
 // and config, and the machines a provider makes. It records each change.
 type fakeLocal struct {
-	mu        sync.Mutex
-	be        *fakeBackend
-	has       map[string]bool // programs on PATH
-	e2bKey    string
-	sshHosts  []string
-	key       string
-	sshErr    map[string]error // ssh targets that do not work yet
-	added     []string         // lines added to ~/.ssh/config
-	created   []string
-	createErr error
-	block     bool // Create waits for its context to end
+	mu             sync.Mutex
+	be             *fakeBackend
+	has            map[string]bool // programs on PATH
+	e2bKey         string
+	sshHosts       []string
+	key            string
+	sshErr         map[string]error // ssh targets that do not work yet
+	added          []string         // lines added to ~/.ssh/config
+	addErr         error
+	created        []string
+	createErr      error
+	createDeadline bool // Create saw a context deadline
+	block          bool // Create waits for its context to end
 }
 
 func (b *fakeBackend) Local() onboard.Local {
@@ -69,6 +71,9 @@ func (l *fakeLocal) AddSSHHost(lines string) error {
 	l.be.record("ssh config add %q", lines)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.addErr != nil {
+		return l.addErr
+	}
 	l.added = append(l.added, lines)
 	return nil
 }
@@ -84,6 +89,7 @@ func (l *fakeLocal) Create(ctx context.Context, kind, name string, out io.Writer
 	l.be.record("create %s %s", kind, name)
 	fmt.Fprintf(out, "  made a %s machine\n", kind)
 	l.mu.Lock()
+	_, l.createDeadline = ctx.Deadline()
 	err, block := l.createErr, l.block
 	l.created = append(l.created, kind+" "+name)
 	l.mu.Unlock()

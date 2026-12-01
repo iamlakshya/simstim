@@ -136,19 +136,31 @@ func (g *guide) nameServer(m *Model) tea.Cmd {
 func (g *guide) configKey(m *Model, ks string) tea.Cmd {
 	switch {
 	case ks == "y" && !g.present && !g.asked:
+		ctx, scope := g.begin(m)
 		local, lines := m.be.Local(), g.plan.ConfigLines()
-		if err := local.AddSSHHost(lines); err != nil {
-			g.err = &client.UserError{Msg: "could not add the lines to ~/.ssh/config: " + err.Error(), Hint: "Add them yourself, then press enter.", Code: "ssh_config_write"}
-			g.asked = true
-			return nil
-		}
-		g.present = true
-		g.note = "Added to ~/.ssh/config."
-		return g.sshCheck(m, g.plan.Name)
+		return m.bgCmdFrom(ctx, func(context.Context) tea.Msg {
+			return rentConfigAddedMsg{scope: scope, err: local.AddSSHHost(lines)}
+		})
 	case ks == "n" && !g.present:
 		g.asked = true
 	case ks == "enter" && (g.present || g.asked):
 		return g.sshCheck(m, g.plan.Name)
 	}
 	return nil
+}
+
+func (g *guide) onRentConfigAdded(m *Model, msg rentConfigAddedMsg) tea.Cmd {
+	if !g.owns(msg.scope) || !g.run || g.step != gdRentConfig {
+		return nil
+	}
+	g.seq++
+	g.finishOp()
+	if msg.err != nil {
+		g.err = &client.UserError{Msg: "could not add the lines to ~/.ssh/config: " + msg.err.Error(), Hint: "Add them yourself, then press enter.", Code: "ssh_config_write"}
+		g.asked = true
+		return nil
+	}
+	g.present = true
+	g.note = "Added to ~/.ssh/config."
+	return g.sshCheck(m, g.plan.Name)
 }

@@ -1,15 +1,19 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
 func agentReady(kind, title, login string) client.AgentCheck {
@@ -406,5 +410,103 @@ func TestGoldenGuide(t *testing.T) {
 				golden(t, name, v.setup(t, s.w, s.h))
 			})
 		}
+	}
+}
+
+func TestGuideLastLineBoundedAndSanitised(t *testing.T) {
+	var l lastLine
+	_, _ = l.Write([]byte("pulling 10%\rpulling 80%\r"))
+	if got := l.String(); got != "pulling 80%" {
+		t.Fatalf("after CR progress = %q, want %q", got, "pulling 80%")
+	}
+	_, _ = l.Write([]byte("\x1b[31m\x1b]0;evil\x07booting\x1b[0m\n\x1b[2K\r"))
+	if got := l.String(); got != "booting" {
+		t.Fatalf("after ANSI line = %q, want %q", got, "booting")
+	}
+
+	// An oversized chunk with no line endings must stay bounded and recover
+	// when a newline eventually arrives.
+	huge := strings.Repeat("x", maxLastLineBytes*4)
+	_, _ = l.Write([]byte(huge))
+	if len(l.buf) > maxLastLineBytes {
+		t.Fatalf("lastLine buffer grew to %d bytes, want <= %d", len(l.buf), maxLastLineBytes)
+	}
+	_, _ = l.Write([]byte("\nready\n"))
+	if got := l.String(); got != "ready" {
+		t.Fatalf("after recovery = %q, want %q", got, "ready")
+	}
+
+	// createView must also strip escape sequences before rendering.
+	be := newFakeBackend()
+	hs := newHarness(t, be, 80, 24)
+	g := &guide{
+		step:   gdCreate,
+		kind:   "lima",
+		run:    true,
+		checks: []check{{name: "create", state: ckRunning, detail: "with lima"}},
+		out:    &lastLine{last: "\x1b]2;pwn\x07starting vm"},
+	}
+	body, _ := g.createView(hs.m, 60)
+	joined := strings.Join(body, "\n")
+	if strings.Contains(joined, "pwn") || strings.Contains(joined, "\x1b]2;") {
+		t.Fatalf("createView leaked escape sequence into rendered output:\n%q", joined)
+	}
+	if !strings.Contains(joined, "starting vm") {
+		t.Fatalf("createView omitted sanitised progress text:\n%q", joined)
+	}
+}
+
+func TestGuideCreateContextHasDeadline(t *testing.T) {
+	be := newFakeBackend()
+	l := be.Local().(*fakeLocal)
+	hs := newHarness(t, be, 80, 24)
+	hs.key("enter", "3", "enter")
+	l.mu.Lock()
+	gotDeadline := l.createDeadline
+	l.mu.Unlock()
+	if !gotDeadline {
+		t.Fatal("local.Create was called without a context deadline")
+	}
+}
+
+func TestGuideRentConfigAddIsAsyncAndScoped(t *testing.T) {
+	be := newFakeBackend()
+	l := be.Local().(*fakeLocal)
+	l.addErr = errors.New("read-only file")
+	hs := newHarness(t, be, 80, 24)
+	m := hs.m
+	g := &guide{
+		step: gdRentConfig,
+		plan: onboard.RentPlan{Name: "srv", Addr: "203.0.113.10", User: "dev"},
+	}
+	m.modal = g
+
+	cmd := g.key(m, tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if cmd == nil {
+		t.Fatal("pressing y did not schedule an async command")
+	}
+	l.mu.Lock()
+	addedNow := len(l.added)
+	l.mu.Unlock()
+	if addedNow != 0 || !g.run {
+		t.Fatalf("AddSSHHost ran synchronously or guide did not mark run=true (added=%d run=%v)", addedNow, g.run)
+	}
+
+	// Execute the command and verify error handling sets g.asked and g.err.
+	msg := cmd()
+	_ = m.update(msg)
+	if g.run || !g.asked || g.err == nil {
+		t.Fatalf("after failed AddSSHHost: run=%v asked=%v err=%v", g.run, g.asked, g.err)
+	}
+
+	// Stale reply after stepping back must be ignored.
+	l.addErr = nil
+	g.asked, g.err = false, nil
+	staleCmd := g.key(m, tea.KeyPressMsg{Code: 'y', Text: "y"})
+	staleMsg := staleCmd()
+	_ = g.back(m)
+	_ = m.update(staleMsg)
+	if g.step != gdRentName || g.present {
+		t.Fatalf("stale rentConfigAddedMsg mutated stepped-back guide: step=%v present=%v", g.step, g.present)
 	}
 }
