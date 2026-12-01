@@ -187,11 +187,12 @@ func (e *Engine) Provider(name string) (provider.Provider, error) {
 // using only the providers wired into e.
 func (e *Engine) OpenMachine(h client.Host) (client.Lifecycle, error) {
 	if h.Machine == nil {
+		q := client.ShellQuote(h.Name)
 		return nil, &Error{
 			Code:    "not_created",
 			Kind:    client.KindUsage,
 			Message: h.Name + " was not made by `host create`",
-			Try:     Try{Action: "host rm", Args: []string{h.Name}, Text: brand.Name + " host rm " + h.Name + " (forgets a host you added)"},
+			Try:     Try{Action: "host rm", Args: []string{q}, Text: brand.Name + " host rm " + q + " (forgets a host you added)"},
 		}
 	}
 	p, ok := e.providersByName[h.Machine.Provider]

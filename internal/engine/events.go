@@ -158,12 +158,7 @@ func (e *Engine) ResolveWatchTarget(ctx context.Context, req WatchEventsRequest)
 		return WatchTarget{}, err
 	}
 	if len(hosts) == 0 && req.Follow && !req.AllowEmptyHosts {
-		return WatchTarget{}, &Error{
-			Code:    "no_hosts",
-			Kind:    client.KindNotFound,
-			Message: "no hosts yet",
-			Try:     Try{Action: "host add", Args: []string{"<name>"}},
-		}
+		return WatchTarget{}, noHostsError()
 	}
 	return WatchTarget{
 		Hosts:      hosts,
@@ -267,14 +262,18 @@ func (e *Engine) resolveEventHosts(explicit []client.Host, hostName string, expl
 		return nil, false, err
 	}
 	if len(hosts) == 0 && !allowEmpty {
-		return nil, false, &Error{
-			Code:    "no_hosts",
-			Kind:    client.KindFailed,
-			Message: "no hosts yet",
-			Try:     Try{Action: "host add", Args: []string{"<name>"}},
-		}
+		return nil, false, noHostsError()
 	}
 	return hosts, false, nil
+}
+
+func noHostsError() *Error {
+	return &Error{
+		Code:    "no_hosts",
+		Kind:    client.KindFailed,
+		Message: "no hosts yet",
+		Try:     Try{Action: "host add", Args: []string{"<name>"}},
+	}
 }
 
 func (e *Engine) watchHost(ctx context.Context, h client.Host, args api.EventsWatchArgs, emit func(api.WatchEvent) error) error {

@@ -33,19 +33,19 @@ type ExitCode struct {
 // does the reference page that cmd/docgen writes.
 var exitCodes = []ExitCode{
 	{Code: 0, Meaning: "Done.", Examples: "A command did its job. Help printed. An attach ended with a detach, or with the agent's end."},
-	{Code: 1, Kind: client.KindFailed, Meaning: "The command could not do its job.",
+	{Code: client.KindFailed.ExitCode(), Kind: client.KindFailed, Meaning: "The command could not do its job.",
 		Examples: "A host did not answer. The helper failed. No hosts yet. A connection that closed. An error that is not a user error."},
-	{Code: 2, Kind: client.KindUsage, Meaning: "The command line or a config file is wrong.",
+	{Code: client.KindUsage.ExitCode(), Kind: client.KindUsage, Meaning: "The command line or a config file is wrong.",
 		Examples: "An unknown command or flag. A missing or extra argument. A bad value. Two flags that conflict. A name that matches two sessions. A `config.toml` or `hosts.toml` that fails `config check`."},
-	{Code: 3, Kind: client.KindNotFound, Meaning: "A named thing does not exist.",
+	{Code: client.KindNotFound.ExitCode(), Kind: client.KindNotFound, Meaning: "A named thing does not exist.",
 		Examples: "No host, session, agent, provider, template or secret of that name."},
-	{Code: 4, Kind: client.KindNeedsAnswer, Meaning: "The command needs an answer, and input is off.",
+	{Code: client.KindNeedsAnswer.ExitCode(), Kind: client.KindNeedsAnswer, Meaning: "The command needs an answer, and input is off.",
 		Examples: "`host add` without `--yes`. `doctor --fix` without `-y`. A new session's folder that does not exist, without `--mkdir`. `setup` without the flags that answer its questions."},
-	{Code: 5, Kind: client.KindRefused, Meaning: "A policy, wall floor or host check refuses the action.",
+	{Code: client.KindRefused.ExitCode(), Kind: client.KindRefused, Meaning: "A policy, wall floor or host check refuses the action.",
 		Examples: "Starting below a host's wall floor (or at `--wall none`) without `--downgrade`. A host's SSH key changed. A `forward` whose SSH config has a `RemoteForward` or `Tunnel`. A policy lock refuses a grant."},
-	{Code: 124, Kind: client.KindTimeout, Meaning: "A wait ran out of time.",
+	{Code: client.KindTimeout.ExitCode(), Kind: client.KindTimeout, Meaning: "A wait ran out of time.",
 		Examples: "`wait` or `send --wait` reached `--timeout` before the session entered the target state."},
-	{Code: 130, Kind: client.KindCancelled, Meaning: "The user or a signal cancelled.",
+	{Code: client.KindCancelled.ExitCode(), Kind: client.KindCancelled, Meaning: "The user or a signal cancelled.",
 		Examples: "The answer no. Esc or Ctrl+C at a question or in the picker. The end of input at a question. Ctrl+C or SIGTERM outside an attach."},
 }
 
@@ -71,12 +71,7 @@ func ExecExitCodes() []ExecExitCode { return execExitCodes }
 
 // exitCode is the exit code of an error of kind k.
 func exitCode(k client.Kind) int {
-	for _, e := range exitCodes {
-		if e.Code != 0 && e.Kind == k {
-			return e.Code
-		}
-	}
-	return 1
+	return k.ExitCode()
 }
 
 // debugHint is the Try: line of an error that is not a user error.

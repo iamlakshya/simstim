@@ -204,7 +204,7 @@ func applyMergedSandboxCopyAndSeed(res *StartSessionResources, sb api.LayerSandb
 						Msg:  fmt.Sprintf("seed bundle for %s is %d bytes, over sandbox.seed_max (%d bytes)", it.Name, it.Size, n),
 						Hint: "Raise sandbox.seed_max in config.toml or pass --set sandbox.seed_max=<size>.",
 						Code: "seed_too_big",
-						Kind: client.KindUsage,
+						Kind: client.KindRefused,
 					}
 				}
 			}

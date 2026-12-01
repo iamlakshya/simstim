@@ -250,7 +250,10 @@ func (e *Engine) rotateSecrets(h client.Host, liveSessions []client.Session) []s
 }
 
 func validateRemoveHostFlags(req RemoveHostRequest) error {
-	q := client.ShellQuote(req.Host)
+	q := "<host>"
+	if client.ValidHostName(req.Host) {
+		q = client.ShellQuote(req.Host)
+	}
 	if req.Confirm != "" && !req.Destroy && !req.Purge {
 		return &Error{
 			Code:    "bad_value",
@@ -276,11 +279,17 @@ func validateRemoveHostFlags(req RemoveHostRequest) error {
 		}
 	}
 	if req.RootStep != "" && !req.Purge {
+		mode := strings.ToLower(strings.TrimSpace(req.RootStep))
+		switch mode {
+		case "run", "print", "skip":
+		default:
+			mode = "print"
+		}
 		return &Error{
 			Code:    "bad_value",
 			Kind:    client.KindUsage,
 			Message: "--root-step needs --purge",
-			Try:     Try{Action: "host rm", Args: []string{q, "--purge", "--root-step", req.RootStep}},
+			Try:     Try{Action: "host rm", Args: []string{q, "--purge", "--root-step", mode}},
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(req.RootStep)) {

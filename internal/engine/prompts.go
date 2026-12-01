@@ -25,34 +25,38 @@ type Prompt struct {
 // Canonical prompt table entries. A task that adds a prompt adds its row here
 // and to docs/contributing/cli-spec.md 6.2 (verified by TestEveryPromptHasARow).
 var (
-	PromptInstallHelper      = Prompt{ID: "host.add.install_helper", Command: "host add", Flag: "--yes", Field: "install_helper", AnswerKind: AnswerBool}
-	PromptHostKey            = Prompt{ID: "host.add.host_key", Command: "host add", Flag: "--host-key", Field: "host_key", AnswerKind: AnswerString}
-	PromptHostRekey          = Prompt{ID: "host.rekey.confirm", Command: "host rekey", Flag: "--confirm", Field: "confirm", AnswerKind: AnswerString}
-	PromptAddAgents          = Prompt{ID: "host.add.agents", Command: "host add", Flag: "--yes", Field: "skip_agents", AnswerKind: AnswerBool, Keep: true}
-	PromptMakeFolder         = Prompt{ID: "new.mkdir", Command: "new", Flag: "--mkdir", Field: "mkdir", AnswerKind: AnswerBool}
-	PromptSetupScript        = Prompt{ID: "new.setup_script", Command: "new", Flag: "--setup-script", Field: "setup_script", AnswerKind: AnswerBool, Keep: true}
-	PromptRepoGrants         = Prompt{ID: "new.allow", Command: "new", Flag: "--allow", Field: "allow", AnswerKind: AnswerList, Keep: true}
-	PromptAllowWake          = Prompt{ID: "new.allow_wake", Command: "new", Flag: "--allow-wake", Field: "allow_wake", AnswerKind: AnswerBool}
-	PromptFix                = Prompt{ID: "doctor.fix", Command: "doctor", Flag: "-y", Field: "confirm_fixes", AnswerKind: AnswerBool}
-	PromptHostFix            = Prompt{ID: "host.doctor.fix", Command: "host doctor", Flag: "-y", Field: "confirm_fixes", AnswerKind: AnswerBool}
-	PromptDestroy            = Prompt{ID: "host.destroy.confirm", Command: "host destroy", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
-	PromptHostRmDestroy      = Prompt{ID: "host.rm.destroy", Command: "host rm", Flag: "--confirm", Field: "confirm", AnswerKind: AnswerString}
-	PromptHostRmPurge        = Prompt{ID: "host.rm.purge", Command: "host rm", Flag: "--confirm", Field: "confirm", AnswerKind: AnswerString}
-	PromptHostRmDeleteLogins = Prompt{ID: "host.rm.delete_logins", Command: "host rm", Flag: "--delete-logins", Field: "delete_logins", AnswerKind: AnswerBool, Default: false, Keep: true}
-	PromptHostRmRootStep     = Prompt{ID: "host.rm.root_step", Command: "host rm", Flag: "--root-step", Field: "root_step", AnswerKind: AnswerChoice}
-	PromptHostSetTrust       = Prompt{ID: "host.set.trust", Command: "host set", Flag: "--confirm", Field: "confirm", AnswerKind: AnswerString}
-	PromptSetup              = Prompt{ID: "setup.yes", Command: "setup", Flag: "--yes", Field: "yes", AnswerKind: AnswerBool}
-	PromptSSHConfig          = Prompt{ID: "ssh_config.yes", Command: "ssh-config", Flag: "--yes", Field: "yes", AnswerKind: AnswerBool, Keep: true}
-	PromptOpenSSHConfig      = Prompt{ID: "open.ssh_config", Command: "open", Flag: "--yes", Field: "yes", AnswerKind: AnswerBool}
-	PromptCPFlagged          = Prompt{ID: "cp.allow_flagged", Command: "cp", Flag: "--allow-flagged", Field: "allow_flagged", AnswerKind: AnswerBool}
-	PromptPullFlagged        = Prompt{ID: "pull.allow_flagged", Command: "pull", Flag: "--allow-flagged", Field: "allow_flagged", AnswerKind: AnswerBool}
-	PromptDelete             = Prompt{ID: "rm.confirm", Command: "rm", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
-	PromptPrune              = Prompt{ID: "prune.confirm", Command: "prune", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
-	PromptRewind             = Prompt{ID: "rewind.confirm", Command: "rewind", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
-	PromptRestart            = Prompt{ID: "attach.restart", Command: "attach", Flag: "--restart", Field: "restart", AnswerKind: AnswerBool, Default: true}
-	PromptPolicyApply        = Prompt{ID: "policy.apply.confirm", Command: "policy apply", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
-	PromptPolicyLearn        = Prompt{ID: "policy.learn.confirm", Command: "policy learn", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
-	PromptUpgradeHosts       = Prompt{ID: "upgrade.hosts", Command: "upgrade", Flag: "-y", Field: "upgrade_hosts", AnswerKind: AnswerBool, Default: false, Keep: true}
+	PromptInstallHelper         = Prompt{ID: "host.add.install_helper", Command: "host add", Flag: "--yes", Field: "install_helper", AnswerKind: AnswerBool}
+	PromptHostKey               = Prompt{ID: "host.add.host_key", Command: "host add", Flag: "--host-key", Field: "host_key", AnswerKind: AnswerString}
+	PromptHostRekey             = Prompt{ID: "host.rekey.confirm", Command: "host rekey", Flag: "--confirm", Field: "confirm", AnswerKind: AnswerString}
+	PromptAddAgents             = Prompt{ID: "host.add.agents", Command: "host add", Flag: "--yes", Field: "skip_agents", AnswerKind: AnswerBool, Keep: true}
+	PromptAddRootStep           = Prompt{ID: "host.add.root_step", Command: "host add", Flag: "--root-step", Field: "root_step", AnswerKind: AnswerChoice}
+	PromptAddRootStepConfirm    = Prompt{ID: "host.add.root_step_confirm", Command: "host add", Flag: "--root-step", Field: "root_step_confirm", AnswerKind: AnswerString}
+	PromptMakeFolder            = Prompt{ID: "new.mkdir", Command: "new", Flag: "--mkdir", Field: "mkdir", AnswerKind: AnswerBool}
+	PromptSetupScript           = Prompt{ID: "new.setup_script", Command: "new", Flag: "--setup-script", Field: "setup_script", AnswerKind: AnswerBool, Keep: true}
+	PromptRepoGrants            = Prompt{ID: "new.allow", Command: "new", Flag: "--allow", Field: "allow", AnswerKind: AnswerList, Keep: true}
+	PromptAllowWake             = Prompt{ID: "new.allow_wake", Command: "new", Flag: "--allow-wake", Field: "allow_wake", AnswerKind: AnswerBool}
+	PromptFix                   = Prompt{ID: "doctor.fix", Command: "doctor", Flag: "-y", Field: "confirm_fixes", AnswerKind: AnswerBool}
+	PromptHostFix               = Prompt{ID: "host.doctor.fix", Command: "host doctor", Flag: "-y", Field: "confirm_fixes", AnswerKind: AnswerBool}
+	PromptDestroy               = Prompt{ID: "host.destroy.confirm", Command: "host destroy", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
+	PromptHostRmDestroy         = Prompt{ID: "host.rm.destroy", Command: "host rm", Flag: "--confirm", Field: "confirm", AnswerKind: AnswerString}
+	PromptHostRmPurge           = Prompt{ID: "host.rm.purge", Command: "host rm", Flag: "--confirm", Field: "confirm", AnswerKind: AnswerString}
+	PromptHostRmDeleteLogins    = Prompt{ID: "host.rm.delete_logins", Command: "host rm", Flag: "--delete-logins", Field: "delete_logins", AnswerKind: AnswerBool, Default: false, Keep: true}
+	PromptHostRmRootStep        = Prompt{ID: "host.rm.root_step", Command: "host rm", Flag: "--root-step", Field: "root_step", AnswerKind: AnswerChoice}
+	PromptHostRmRootStepRun     = Prompt{ID: "host.rm.root_step_run", Command: "host rm", Flag: "--root-step", Field: "root_step", AnswerKind: AnswerBool}
+	PromptHostRmRootStepConfirm = Prompt{ID: "host.rm.root_step_confirm", Command: "host rm", Flag: "--root-step", Field: "root_step_confirm", AnswerKind: AnswerString}
+	PromptHostSetTrust          = Prompt{ID: "host.set.trust", Command: "host set", Flag: "--confirm", Field: "confirm", AnswerKind: AnswerString}
+	PromptSetup                 = Prompt{ID: "setup.yes", Command: "setup", Flag: "--yes", Field: "yes", AnswerKind: AnswerBool}
+	PromptSSHConfig             = Prompt{ID: "ssh_config.yes", Command: "ssh-config", Flag: "--yes", Field: "yes", AnswerKind: AnswerBool, Keep: true}
+	PromptOpenSSHConfig         = Prompt{ID: "open.ssh_config", Command: "open", Flag: "--yes", Field: "yes", AnswerKind: AnswerBool}
+	PromptCPFlagged             = Prompt{ID: "cp.allow_flagged", Command: "cp", Flag: "--allow-flagged", Field: "allow_flagged", AnswerKind: AnswerBool}
+	PromptPullFlagged           = Prompt{ID: "pull.allow_flagged", Command: "pull", Flag: "--allow-flagged", Field: "allow_flagged", AnswerKind: AnswerBool}
+	PromptDelete                = Prompt{ID: "rm.confirm", Command: "rm", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
+	PromptPrune                 = Prompt{ID: "prune.confirm", Command: "prune", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
+	PromptRewind                = Prompt{ID: "rewind.confirm", Command: "rewind", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
+	PromptRestart               = Prompt{ID: "attach.restart", Command: "attach", Flag: "--restart", Field: "restart", AnswerKind: AnswerBool, Default: true}
+	PromptPolicyApply           = Prompt{ID: "policy.apply.confirm", Command: "policy apply", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
+	PromptPolicyLearn           = Prompt{ID: "policy.learn.confirm", Command: "policy learn", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
+	PromptUpgradeHosts          = Prompt{ID: "upgrade.hosts", Command: "upgrade", Flag: "-y", Field: "upgrade_hosts", AnswerKind: AnswerBool, Default: false, Keep: true}
 )
 
 var promptTable = []Prompt{
@@ -60,6 +64,8 @@ var promptTable = []Prompt{
 	PromptHostKey,
 	PromptHostRekey,
 	PromptAddAgents,
+	PromptAddRootStep,
+	PromptAddRootStepConfirm,
 	PromptMakeFolder,
 	PromptSetupScript,
 	PromptRepoGrants,
@@ -71,6 +77,8 @@ var promptTable = []Prompt{
 	PromptHostRmPurge,
 	PromptHostRmDeleteLogins,
 	PromptHostRmRootStep,
+	PromptHostRmRootStepRun,
+	PromptHostRmRootStepConfirm,
 	PromptHostSetTrust,
 	PromptSetup,
 	PromptSSHConfig,

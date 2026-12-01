@@ -109,11 +109,21 @@ func (e *Engine) confirmHostPurge(ctx context.Context, prev client.Host, req Rem
 		promptText = fmt.Sprintf("This stops %s. Type %s to remove everything %s put on it, or press Enter to keep it:",
 			purgePlural(totalSessions, "session", "sessions"), prev.Name, brand.Name)
 	}
+	qh := client.ShellQuote(prev.Name)
+	retryArgs := []string{qh, "--purge"}
+	if req.Destroy {
+		retryArgs = append(retryArgs, "--destroy")
+	}
+	if req.Force {
+		retryArgs = append(retryArgs, "--force")
+	}
+	retryArgs = append(retryArgs, "--confirm", qh)
 	ans, err := obs.Ask(ctx, Question{
 		Prompt: PromptHostRmPurge,
 		Text:   promptText,
 		Need:   "the typed host name to purge " + prev.Name,
 		Target: prev.Name,
+		Retry:  Try{Action: "host rm", Args: retryArgs},
 	})
 	if err != nil {
 		return false, false, nil, err

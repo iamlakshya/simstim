@@ -20,11 +20,13 @@ func (e *Engine) removeInteractiveCreated(ctx context.Context, prev client.Host,
 		State:   StepRunning,
 		Message: describeCreatedMachine(prev, insp),
 	})
+	q := client.ShellQuote(prev.Name)
 	ans, err := obs.Ask(ctx, Question{
 		Prompt: PromptHostRmDestroy,
 		Text:   fmt.Sprintf("Type %s to delete the machine too, or press Enter to keep it:", prev.Name),
 		Need:   fmt.Sprintf("the typed host name to delete the %s machine %s", prev.Machine.Provider, prev.Machine.ID),
 		Target: prev.Name,
+		Retry:  Try{Action: "host rm", Args: []string{q, "--destroy", "--confirm", q}},
 	})
 	if err != nil {
 		return RemoveHostResult{}, err
@@ -76,15 +78,28 @@ func (e *Engine) removeDestroyCreated(ctx context.Context, prev client.Host, lc 
 	}
 	if req.Confirm == "" {
 		what := fmt.Sprintf("the %s machine %s", prev.Machine.Provider, prev.Machine.ID)
+		qh := client.ShellQuote(prev.Name)
+		args := []string{qh, "--destroy"}
+		if req.Force {
+			args = append(args, "--force")
+		}
+		args = append(args, "--confirm", qh)
 		q := Question{
 			Prompt: PromptHostRmDestroy,
 			Text:   fmt.Sprintf("Type %s to delete the machine, or press Enter to keep it:", prev.Name),
 			Need:   "the typed host name to delete " + what,
 			Target: prev.Name,
+			Retry:  Try{Action: "host rm", Args: args},
 		}
 		if req.ViaDestroy {
+			dArgs := []string{qh}
+			if req.Force {
+				dArgs = append(dArgs, "--force")
+			}
+			dArgs = append(dArgs, "-y")
 			q.Prompt = PromptDestroy
 			q.Need = "a yes to delete " + what
+			q.Retry = Try{Action: "host destroy", Args: dArgs}
 		}
 		ans, err := obs.Ask(ctx, q)
 		if err != nil {

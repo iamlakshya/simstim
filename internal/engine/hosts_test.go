@@ -245,9 +245,31 @@ func TestEngineRemoveHostValidationAndCreatedFlows(t *testing.T) {
 	if !errors.As(err, &na) || na.Flag != "--confirm" || na.Field != "confirm" || na.Question.Target != "box" {
 		t.Fatalf("--destroy NopObserver err = %v, want NeedsAnswer --confirm box", err)
 	}
+	if want := brand.Name + " host rm box --destroy --confirm box"; na.Try.FormatCLI() != want {
+		t.Fatalf("--destroy NopObserver Try = %q, want %q", na.Try.FormatCLI(), want)
+	}
 	_, err = eng.RemoveHost(ctx, RemoveHostRequest{Host: "box", Destroy: true, ViaDestroy: true}, nil)
 	if !errors.As(err, &na) || na.Flag != "-y" || na.Question.Prompt.ID != PromptDestroy.ID {
 		t.Fatalf("host destroy NopObserver err = %v, want NeedsAnswer -y", err)
+	}
+	if want := brand.Name + " host destroy box -y"; na.Try.FormatCLI() != want {
+		t.Fatalf("host destroy NopObserver Try = %q, want %q", na.Try.FormatCLI(), want)
+	}
+	_, err = eng.RemoveHost(ctx, RemoveHostRequest{Host: "box", Purge: true}, nil)
+	if !errors.As(err, &na) || na.Question.Prompt.ID != PromptHostRmPurge.ID {
+		t.Fatalf("--purge NopObserver err = %v, want NeedsAnswer host.rm.purge", err)
+	}
+	if want := brand.Name + " host rm box --purge --confirm box"; na.Try.FormatCLI() != want {
+		t.Fatalf("--purge NopObserver Try = %q, want %q", na.Try.FormatCLI(), want)
+	}
+	// Invalid --root-step without --purge must not echo raw user text in Try.
+	_, err = eng.RemoveHost(ctx, RemoveHostRequest{Host: "-bad; id", RootStep: "bogus; id"}, nil)
+	var badErr *Error
+	if !errors.As(err, &badErr) || badErr.Code != "bad_value" {
+		t.Fatalf("invalid --root-step without --purge err = %v, want bad_value", err)
+	}
+	if want := brand.Name + " host rm <host> --purge --root-step print"; badErr.Try.FormatCLI() != want {
+		t.Fatalf("invalid --root-step Try = %q, want %q", badErr.Try.FormatCLI(), want)
 	}
 
 	// Working session refuses --destroy unless Force.
@@ -385,4 +407,52 @@ func TestEngineRemoveHostPurgeAndPurgeDestroy(t *testing.T) {
 		t.Fatal("lab still saved after purge+destroy")
 	}
 	assertHostRmSchema(t, res)
+}
+
+func TestPurgeRootStepPromptKindsAndRetryHints(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rs := client.RootStepRecord{Host: "box", Steps: []string{"kvm-group"}}
+	script := "#!/bin/sh\necho undo\n"
+	trusted := client.Host{Name: "box", Trusted: true}
+
+	// Non-interactive choice prompt returns runnable NeedsAnswer Try.
+	_, err := resolvePurgeRootStepMode(ctx, trusted, rs, script, "", false, false, NopObserver{})
+	var na *NeedsAnswer
+	if !errors.As(err, &na) || na.Question.Prompt.ID != PromptHostRmRootStep.ID || na.Question.Prompt.AnswerKind != AnswerChoice {
+		t.Fatalf("non-interactive root-step err = %v, want PromptHostRmRootStep (choice)", err)
+	}
+	if want := brand.Name + " host rm box --purge --root-step run"; na.Try.FormatCLI() != want {
+		t.Fatalf("non-interactive root-step Try = %q, want %q", na.Try.FormatCLI(), want)
+	}
+
+	// Interactive yes/no prompt uses PromptHostRmRootStepRun (AnswerBool).
+	var gotBool Question
+	mode, err := resolvePurgeRootStepMode(ctx, trusted, rs, script, "", false, true, FuncObserver{
+		OnAsk: func(_ context.Context, q Question) (Answer, error) {
+			gotBool = q
+			return Answer{Confirmed: false}, nil
+		},
+	})
+	if err != nil || mode != "print" {
+		t.Fatalf("interactive root-step = (%q, %v), want (print, nil)", mode, err)
+	}
+	if gotBool.Prompt.ID != PromptHostRmRootStepRun.ID || gotBool.Prompt.AnswerKind != AnswerBool {
+		t.Fatalf("interactive root-step prompt = %+v, want PromptHostRmRootStepRun (bool)", gotBool.Prompt)
+	}
+
+	// Untrusted interactive confirmation uses PromptHostRmRootStepConfirm (AnswerString).
+	var gotConfirm Question
+	err = runPurgeRootUndo(ctx, client.Host{Name: "lab"}, script, true, true, nil, FuncObserver{
+		OnAsk: func(_ context.Context, q Question) (Answer, error) {
+			gotConfirm = q
+			return Answer{Confirmed: false}, nil
+		},
+	})
+	if !IsCancelled(err) {
+		t.Fatalf("untrusted interactive cancel err = %v, want cancelled", err)
+	}
+	if gotConfirm.Prompt.ID != PromptHostRmRootStepConfirm.ID || gotConfirm.Prompt.AnswerKind != AnswerString || gotConfirm.Target != "lab" {
+		t.Fatalf("untrusted confirm prompt = %+v, want PromptHostRmRootStepConfirm (string, target=lab)", gotConfirm)
+	}
 }

@@ -107,8 +107,13 @@ func TestWatchEventsNoHostsReturnsTypedError(t *testing.T) {
 	eng := newEventsTestEngine(t, "", nil)
 	err := eng.WatchEvents(context.Background(), WatchEventsRequest{}, nil)
 	var ee *Error
-	if !errors.As(err, &ee) || ee.Code != "no_hosts" {
-		t.Fatalf("err = %v, want engine.Error code=no_hosts", err)
+	if !errors.As(err, &ee) || ee.Code != "no_hosts" || ee.Kind != client.KindFailed || ee.ExitCode() != 1 {
+		t.Fatalf("WatchEvents err = %v, want engine.Error code=no_hosts kind=failed exit=1", err)
+	}
+	_, err = eng.ResolveWatchTarget(context.Background(), WatchEventsRequest{Follow: true})
+	var targetErr *Error
+	if !errors.As(err, &targetErr) || targetErr.Code != "no_hosts" || targetErr.Kind != client.KindFailed || targetErr.ExitCode() != 1 {
+		t.Fatalf("ResolveWatchTarget err = %v, want engine.Error code=no_hosts kind=failed exit=1", err)
 	}
 }
 

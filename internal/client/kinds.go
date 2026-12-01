@@ -33,6 +33,26 @@ func (k Kind) String() string {
 	return kindNames[k]
 }
 
+// ExitCode returns the CLI exit code for k (docs/contributing/cli-spec.md 5.1).
+func (k Kind) ExitCode() int {
+	switch k {
+	case KindUsage:
+		return 2
+	case KindNotFound:
+		return 3
+	case KindNeedsAnswer:
+		return 4
+	case KindRefused:
+		return 5
+	case KindTimeout:
+		return 124
+	case KindCancelled:
+		return 130
+	default:
+		return 1
+	}
+}
+
 // HostKind is the kind of an error code that a host sends. An unknown code
 // is KindFailed.
 func HostKind(code string) Kind {

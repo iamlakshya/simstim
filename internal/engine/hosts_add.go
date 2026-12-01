@@ -390,10 +390,12 @@ func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, 
 		},
 	})
 	if !installYes {
+		q := client.ShellQuote(h.Name)
 		ans, err := obs.Ask(ctx, Question{
 			Prompt: PromptInstallHelper,
 			Text:   "Install it?",
 			Need:   "a yes to install the helper on " + h.Name,
+			Retry:  Try{Action: "host add", Args: []string{q, "--yes"}},
 			Detail: map[string]any{
 				"host":       h.Name,
 				"version":    client.HelperVersion(),
@@ -408,7 +410,7 @@ func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, 
 				Code:    "cancelled",
 				Kind:    client.KindCancelled,
 				Message: "cancelled; nothing was installed",
-				Try:     Try{Action: "host add", Args: []string{h.Name}},
+				Try:     Try{Action: "host add", Args: []string{q}},
 			}
 		}
 		if err := ctx.Err(); err != nil {

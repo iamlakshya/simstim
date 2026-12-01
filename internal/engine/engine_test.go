@@ -194,4 +194,105 @@ func TestPromptTableIntegrity(t *testing.T) {
 			t.Errorf("FindPrompt(%q) = (%+v, %v), want %+v", p.ID, got, ok, p)
 		}
 	}
+	wantRootPrompts := map[string]AnswerKind{
+		PromptAddRootStep.ID:           AnswerChoice,
+		PromptAddRootStepConfirm.ID:    AnswerString,
+		PromptHostRmRootStep.ID:        AnswerChoice,
+		PromptHostRmRootStepRun.ID:     AnswerBool,
+		PromptHostRmRootStepConfirm.ID: AnswerString,
+	}
+	for id, wantKind := range wantRootPrompts {
+		got, ok := FindPrompt(id)
+		if !ok {
+			t.Errorf("FindPrompt(%q) = false, want registered prompt", id)
+			continue
+		}
+		if got.AnswerKind != wantKind {
+			t.Errorf("prompt %q AnswerKind = %q, want %q", id, got.AnswerKind, wantKind)
+		}
+	}
+}
+
+func TestExitCodeMatchesClientKindIncludingTimeout(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		kind client.Kind
+		want int
+	}{
+		{client.KindFailed, 1},
+		{client.KindUsage, 2},
+		{client.KindNotFound, 3},
+		{client.KindNeedsAnswer, 4},
+		{client.KindRefused, 5},
+		{client.KindTimeout, 124},
+		{client.KindCancelled, 130},
+	}
+	for _, tc := range cases {
+		if got := ExitCode(tc.kind); got != tc.want {
+			t.Errorf("ExitCode(%v) = %d, want %d", tc.kind, got, tc.want)
+		}
+		ee := &Error{Code: "test", Kind: tc.kind, Message: "msg"}
+		if got := ee.ExitCode(); got != tc.want {
+			t.Errorf("Error.ExitCode(%v) = %d, want %d", tc.kind, got, tc.want)
+		}
+		if got := ee.SchemaError().Exit; got != tc.want {
+			t.Errorf("SchemaError(%v).Exit = %d, want %d", tc.kind, got, tc.want)
+		}
+	}
+}
+
+func TestErrorAsPreservesOuterOverridesOverWrappedUserError(t *testing.T) {
+	t.Parallel()
+	inner := &client.UserError{
+		Msg:  "inner failure",
+		Hint: "inner hint",
+		Code: "inner_code",
+		Kind: client.KindNotFound,
+	}
+	outer := &Error{
+		Code:    "outer_code",
+		Kind:    client.KindFailed,
+		Message: "outer contextual message",
+		Try:     Try{Text: "Run the outer fix."},
+		Err:     inner,
+	}
+	var ue *client.UserError
+	if !errors.As(outer, &ue) {
+		t.Fatal("errors.As(outer, &ue) = false, want true")
+	}
+	if ue.Code != "outer_code" || ue.Kind != client.KindFailed || ue.Msg != "outer contextual message" || ue.Hint != "Run the outer fix." {
+		t.Fatalf("errors.As returned inner/wrong UserError: %+v", ue)
+	}
+}
+
+func TestNeedsAnswerUsesRetryAndQuotesFallbackTarget(t *testing.T) {
+	t.Parallel()
+	// Complete Retry takes precedence over Prompt.Command + Flag.
+	na := NewNeedsAnswer(Question{
+		Prompt: PromptHostRmDestroy,
+		Need:   "confirmation to delete box",
+		Target: "box",
+		Retry:  Try{Action: "host rm", Args: []string{"box", "--destroy", "--confirm", "box"}},
+	})
+	if want := brand.Name + " host rm box --destroy --confirm box"; na.Try.FormatCLI() != want {
+		t.Fatalf("Retry Try = %q, want %q", na.Try.FormatCLI(), want)
+	}
+
+	// Fallback quotes shell metacharacters in Target.
+	naQuoted := NewNeedsAnswer(Question{
+		Prompt: PromptHostRmDestroy,
+		Need:   "confirmation",
+		Target: "box; id",
+	})
+	if want := brand.Name + " host rm --confirm 'box; id'"; naQuoted.Try.FormatCLI() != want {
+		t.Fatalf("quoted fallback Try = %q, want %q", naQuoted.Try.FormatCLI(), want)
+	}
+
+	// OpenMachine quotes unsafe host names in its Try hint.
+	e := New(Deps{})
+	_, err := e.OpenMachine(client.Host{Name: "bad; id"})
+	var ee *Error
+	if !errors.As(err, &ee) || !strings.Contains(ee.Try.FormatCLI(), "'bad; id'") {
+		t.Fatalf("OpenMachine Try = %v, want quoted host name", err)
+	}
 }

@@ -62,6 +62,10 @@ type Question struct {
 	// Choices lists the allowed answers when Prompt.AnswerKind is AnswerChoice
 	// or AnswerList.
 	Choices []string
+	// Retry optionally holds the complete runnable Try command for
+	// non-interactive NeedsAnswer errors, including positional targets and
+	// operation-mode flags.
+	Retry Try
 	// Detail carries optional structured data for adapters that render rich
 	// interactive context (such as setup script or repository grant metadata).
 	Detail map[string]any

@@ -12,26 +12,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
-// Prompt definitions for host add interactive root-step decisions. They are
-// only asked when an interactive adapter is attached (non-interactive runs
-// default to "print" or refuse untrusted root execution directly).
-var (
-	PromptAddRootStep = Prompt{
-		ID:         "host.add.root_step",
-		Command:    "host add",
-		Flag:       "--root-step",
-		Field:      "root_step",
-		AnswerKind: AnswerChoice,
-	}
-	PromptAddRootStepConfirm = Prompt{
-		ID:         "host.add.root_step_confirm",
-		Command:    "host add",
-		Flag:       "--root-step",
-		Field:      "root_step_confirm",
-		AnswerKind: AnswerString,
-	}
-)
-
 // RecordRootStep records a host's applied root steps under e's Store.
 func (e *Engine) RecordRootStep(rec client.RootStepRecord) error {
 	return e.store.RecordRootSteps(rec)
@@ -112,7 +92,9 @@ func (e *Engine) resolveAddRootStepMode(ctx context.Context, h *client.Host, p a
 	ans, err := obs.Ask(ctx, Question{
 		Prompt:  PromptAddRootStep,
 		Text:    fmt.Sprintf("Run it now with sudo on %s? You type your password into sudo, not into %s. [y/N/p=print] ", h.Name, brand.Name),
+		Need:    "how to handle optional root steps on " + h.Name,
 		Choices: []string{"skip", "run", "print"},
+		Retry:   Try{Text: RootStepPrintHint(h.Name, req)},
 		Detail:  map[string]any{"host": h.Name, "plan": plan},
 	})
 	if err != nil {
@@ -241,7 +223,9 @@ func ConfirmUntrustedRootStep(ctx context.Context, h *client.Host, printHint str
 	ans, err := obs.Ask(ctx, Question{
 		Prompt: PromptAddRootStepConfirm,
 		Text:   prompt,
+		Need:   "the typed host name to run the root step on " + hostName,
 		Target: hostName,
+		Retry:  Try{Text: printHint},
 		Detail: map[string]any{"host": hostName, "plan": plan},
 	})
 	if err != nil {

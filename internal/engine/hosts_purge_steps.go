@@ -64,11 +64,13 @@ func resolvePurgeRootStepMode(ctx context.Context, h client.Host, rs client.Root
 	if untrusted {
 		return "print", nil
 	}
+	q := client.ShellQuote(h.Name)
 	if !interactive {
 		ans, err := obs.Ask(ctx, Question{
 			Prompt:  PromptHostRmRootStep,
 			Need:    "how to undo recorded root steps on " + h.Name,
 			Choices: []string{"run", "print", "skip"},
+			Retry:   Try{Action: "host rm", Args: []string{q, "--purge", "--root-step", "run"}},
 		})
 		if err != nil {
 			return "", err
@@ -82,9 +84,10 @@ func resolvePurgeRootStepMode(ctx context.Context, h client.Host, rs client.Root
 		Message: fmt.Sprintf("\nRecorded root steps on %s (%s), undo SHA-256 %s:\n%s", h.Name, strings.Join(rs.Steps, ", "), sha[:12], script),
 	})
 	ans, err := obs.Ask(ctx, Question{
-		Prompt: PromptHostRmRootStep,
+		Prompt: PromptHostRmRootStepRun,
 		Text:   "Run this root undo script with sudo on " + h.Name + "?",
 		Need:   "a yes to run the root undo step on " + h.Name,
+		Retry:  Try{Action: "host rm", Args: []string{q, "--purge", "--root-step", "run"}},
 	})
 	if err != nil {
 		return "", err
@@ -134,10 +137,11 @@ func runPurgeRootUndo(ctx context.Context, h client.Host, script string, untrust
 			}
 		}
 		ans, err := obs.Ask(ctx, Question{
-			Prompt: PromptHostRmRootStep,
+			Prompt: PromptHostRmRootStepConfirm,
 			Text:   fmt.Sprintf("%s is untrusted. Type %s to run the root undo script with sudo, or press Enter to keep it:", h.Name, h.Name),
 			Need:   "the typed host name to run the root undo script on " + h.Name,
 			Target: h.Name,
+			Retry:  Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name), "--purge", "--root-step", "print"}},
 		})
 		if err != nil {
 			return err
@@ -226,6 +230,7 @@ func purgeAgentLogins(ctx context.Context, h client.Host, rawFiles []string, del
 			Prompt: PromptHostRmDeleteLogins,
 			Text:   fmt.Sprintf("Delete these logins on %s?", h.Name),
 			Need:   "a yes to delete agent logins on " + h.Name,
+			Retry:  Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name), "--purge", "--delete-logins"}},
 		})
 		if err != nil {
 			return err

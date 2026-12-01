@@ -64,19 +64,15 @@ func (e *Error) ErrorCode() string { return e.Code }
 // Unwrap returns the underlying error, if any.
 func (e *Error) Unwrap() error { return e.Err }
 
-// As lets callers inspecting *client.UserError match an *Error (or any
-// underlying *client.UserError wrapped in Err) without losing *Error identity.
+// As lets callers inspecting *client.UserError match an *Error using its own
+// Code, Kind, Message, Try and Data without losing *Error overrides.
 func (e *Error) As(target any) bool {
+	if e == nil {
+		return false
+	}
 	t, ok := target.(**client.UserError)
 	if !ok {
 		return false
-	}
-	if e.Err != nil {
-		var ue *client.UserError
-		if errors.As(e.Err, &ue) {
-			*t = ue
-			return true
-		}
 	}
 	*t = e.ToUserError()
 	return true
@@ -96,20 +92,7 @@ func IsCancelled(err error) bool {
 
 // ExitCode maps Kind to the CLI exit code of docs/contributing/cli-spec.md 5.1.
 func ExitCode(k client.Kind) int {
-	switch k {
-	case client.KindUsage:
-		return 2
-	case client.KindNotFound:
-		return 3
-	case client.KindNeedsAnswer:
-		return 4
-	case client.KindRefused:
-		return 5
-	case client.KindCancelled:
-		return 130
-	default:
-		return 1
-	}
+	return k.ExitCode()
 }
 
 // ExitCode returns the CLI exit code for e.Kind.
@@ -190,15 +173,19 @@ func NewNeedsAnswer(q Question) *NeedsAnswer {
 	if cmd != "" {
 		msg = fmt.Sprintf("%s needs %s, and input is off", cmd, need)
 	}
-	var args []string
-	if q.Prompt.Flag != "" {
-		args = append(args, q.Prompt.Flag)
-		switch {
-		case q.Prompt.AnswerKind == AnswerString && q.Target != "":
-			args = append(args, q.Target)
-		case q.Prompt.AnswerKind == AnswerChoice && len(q.Choices) > 0:
-			args = append(args, q.Choices[0])
+	try := q.Retry
+	if try.FormatCLI() == "" {
+		var args []string
+		if q.Prompt.Flag != "" {
+			args = append(args, q.Prompt.Flag)
+			switch {
+			case q.Prompt.AnswerKind == AnswerString && q.Target != "":
+				args = append(args, client.ShellQuote(q.Target))
+			case q.Prompt.AnswerKind == AnswerChoice && len(q.Choices) > 0:
+				args = append(args, client.ShellQuote(q.Choices[0]))
+			}
 		}
+		try = Try{Action: cmd, Args: args}
 	}
 	return &NeedsAnswer{
 		Question: q,
@@ -206,7 +193,7 @@ func NewNeedsAnswer(q Question) *NeedsAnswer {
 		Message:  msg,
 		Flag:     q.Prompt.Flag,
 		Field:    q.Prompt.Field,
-		Try:      Try{Action: cmd, Args: args},
+		Try:      try,
 	}
 }
 

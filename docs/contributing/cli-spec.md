@@ -422,7 +422,7 @@ Try: simstim rm box/abcd2345 -y
 | `host rm --destroy` | The typed name of the machine | Keep it | `--confirm <host>` | Fail |
 | `host rm`, purge (H15) | The typed name of the host | Keep it | `--purge --confirm <host>` | Fail |
 | `host rm`, purge (H15): the agents' logins | `Delete these logins on box? [y/N]` | No | `--delete-logins` | Keep: the logins stay |
-| `host prepare` with optional root changes (H7) | Show the exact root command and run it? | No | `--root-step run` | Fail |
+| `host add`, `host prepare` with optional root changes (H7) | Show the exact root command and run it? | No | `--root-step run` | Fail |
 | `host rm`, purge with optional root changes (H15) | Show the exact root command and run it? | No | `--root-step run` | Fail |
 | `host set … trusted=true` | The typed name of the host | Keep untrusted | `--confirm <host>` | Fail |
 | `host rekey` (H3) | The typed name of the host | Keep the pin | `--confirm <host>` | Fail |
