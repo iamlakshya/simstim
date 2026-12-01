@@ -131,13 +131,9 @@ func withHookSocketPath(env []string, hookSock string) []string {
 // The caller holds h.mu.
 func (h *Holder) applyHook(ev HookEvent) {
 	now := time.Now().UTC()
-	if agent, ok := agents.Find(h.m.Agent.Kind); ok {
-		for _, rule := range agent.HookRules {
-			if rule.Event == ev.Event {
-				h.applyAgentHookRule(rule, ev, now)
-				return
-			}
-		}
+	if rule, ok := agents.FindHookRule(h.m.Agent.Kind, ev.Event); ok {
+		h.applyAgentHookRule(rule, ev, now)
+		return
 	}
 	var p struct {
 		SessionID string `json:"session_id"`
@@ -179,7 +175,9 @@ func (h *Holder) applyAgentHookRule(rule agents.HookEventRule, ev HookEvent, now
 	}
 	if rule.IDField != "" {
 		if id := strField(rule.IDField); id != "" {
-			_ = h.keepAgentID(id, ev.Event, now)
+			if agent, ok := agents.Find(h.m.Agent.Kind); ok && agent.IDPattern != "" {
+				_ = h.keepAgentID(id, ev.Event, now)
+			}
 		}
 	}
 	typeField := rule.TypeField

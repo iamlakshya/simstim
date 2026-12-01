@@ -36,6 +36,14 @@ func userManagerScopeWanted(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("could not ask its systemd user manager whether it runs: %w", err)
 	}
+	return interpretSystemdRunning(out, code)
+}
+
+// interpretSystemdRunning interprets stdout and exit code from
+// `systemctl --user is-system-running`. It returns (true, nil) for running,
+// degraded, or starting, (false, nil) for offline, and an error for any other
+// state or exit code.
+func interpretSystemdRunning(out string, code int) (bool, error) {
 	// is-system-running exits with 1 for a state other than running, and
 	// still prints the state.
 	switch state := strings.TrimSpace(out); {

@@ -23,7 +23,11 @@ func SystemdUser() bool {
 }
 
 func systemdUserContext(ctx context.Context) bool {
-	ok, err := userManagerScopeWanted(ctx)
+	out, code, err := probeSystemdContext(ctx)
+	if err != nil {
+		return false
+	}
+	ok, err := interpretSystemdRunning(out, code)
 	return err == nil && ok
 }
 

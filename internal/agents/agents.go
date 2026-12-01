@@ -439,21 +439,61 @@ type HookEventRule struct {
 	MessageField  string   `json:"message_field,omitempty"`
 }
 
+// FindHookRule returns the agent-defined hook rule matching event, preferring
+// the row for kind and falling back to any row in the agent table that defines
+// that event name (for example when a custom command invokes a known agent's
+// hook).
+func FindHookRule(kind, event string) (HookEventRule, bool) {
+	table, err := loadTableCached()
+	if err != nil {
+		return HookEventRule{}, false
+	}
+	if kind != "" {
+		for _, a := range table {
+			if a.Kind == kind {
+				if r, ok := findHookRuleIn(a.HookRules, event); ok {
+					return r, true
+				}
+				break
+			}
+		}
+	}
+	for _, a := range table {
+		if r, ok := findHookRuleIn(a.HookRules, event); ok {
+			return r, true
+		}
+	}
+	return HookEventRule{}, false
+}
+
+func findHookRuleIn(rules []HookEventRule, event string) (HookEventRule, bool) {
+	for _, r := range rules {
+		if r.Event == event {
+			return cloneHookRule(r), true
+		}
+	}
+	return HookEventRule{}, false
+}
+
+func cloneHookRule(r HookEventRule) HookEventRule {
+	return HookEventRule{
+		Event:         r.Event,
+		TypeField:     r.TypeField,
+		TurnDoneTypes: slices.Clone(r.TurnDoneTypes),
+		PromptTypes:   slices.Clone(r.PromptTypes),
+		NotifyTypes:   slices.Clone(r.NotifyTypes),
+		IDField:       r.IDField,
+		MessageField:  r.MessageField,
+	}
+}
+
 func cloneHookRules(src []HookEventRule) []HookEventRule {
 	if len(src) == 0 {
 		return nil
 	}
 	out := make([]HookEventRule, len(src))
 	for i, r := range src {
-		out[i] = HookEventRule{
-			Event:         r.Event,
-			TypeField:     r.TypeField,
-			TurnDoneTypes: slices.Clone(r.TurnDoneTypes),
-			PromptTypes:   slices.Clone(r.PromptTypes),
-			NotifyTypes:   slices.Clone(r.NotifyTypes),
-			IDField:       r.IDField,
-			MessageField:  r.MessageField,
-		}
+		out[i] = cloneHookRule(r)
 	}
 	return out
 }
