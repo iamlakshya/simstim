@@ -72,14 +72,15 @@ func (m *Model) loadSSHHosts() tea.Cmd {
 }
 
 func (m *Model) resumeAfterAttach(msg attachDoneMsg) tea.Cmd {
-	return m.resumeAfterHandoff(func() tea.Cmd { return m.onAttachEnded(msg) })
+	return m.resumeAfterHandoff(false, func() tea.Cmd { return m.onAttachEnded(msg) })
 }
 
 func (m *Model) resumeAfterExec(msg tea.Msg) tea.Cmd {
-	return m.resumeAfterHandoff(func() tea.Cmd { _, cmd := m.Update(msg); return cmd })
+	_, keepRootExec := msg.(sandboxRootDoneMsg)
+	return m.resumeAfterHandoff(keepRootExec, func() tea.Cmd { _, cmd := m.Update(msg); return cmd })
 }
 
-func (m *Model) resumeAfterHandoff(after func() tea.Cmd) tea.Cmd {
+func (m *Model) resumeAfterHandoff(keepRootExec bool, after func() tea.Cmd) tea.Cmd {
 	m.clearHandoff()
 	m.ticking = false
 	m.preview.inflight = false
@@ -95,7 +96,7 @@ func (m *Model) resumeAfterHandoff(after func() tea.Cmd) tea.Cmd {
 	completed := m.drainHostSaves(false)
 	cmds := []tea.Cmd{
 		completed,
-		m.resumeWizard(),
+		m.resumeWizardWith(keepRootExec),
 		m.resumeGuide(),
 		after(),
 		m.onDebugTick(),

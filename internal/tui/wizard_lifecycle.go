@@ -54,8 +54,15 @@ func (m *Model) onSetup(msg setupMsg) tea.Cmd {
 }
 
 func (m *Model) resumeWizard() tea.Cmd {
+	return m.resumeWizardWith(false)
+}
+
+func (m *Model) resumeWizardWith(keepRootExec bool) tea.Cmd {
 	w, ok := m.modal.(*wizard)
 	if !ok || (!w.run && !w.checking && !w.starting && w.conn == nil) {
+		return nil
+	}
+	if keepRootExec && w.step == wzRootStep && w.run {
 		return nil
 	}
 	checking, act, ended := w.checking, w.checkAct, w.checkEnded

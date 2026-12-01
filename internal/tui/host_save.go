@@ -12,13 +12,14 @@ import (
 )
 
 type hostSavedMsg struct {
-	owner      *wizard
-	seq        int
-	host       client.Host
-	remove     bool
-	removed    engine.RemoveHostResult
-	err        error
-	completion *hostSaveCompletion
+	owner        *wizard
+	seq          int
+	host         client.Host
+	remove       bool
+	removed      engine.RemoveHostResult
+	baselineWarn string
+	err          error
+	completion   *hostSaveCompletion
 }
 
 func (m *Model) applyHostSaved(msg hostSavedMsg) tea.Cmd {
@@ -39,7 +40,7 @@ func (m *Model) applyHostSaved(msg hostSavedMsg) tea.Cmd {
 	return nil
 }
 
-func (m *Model) saveWizardHost(w *wizard, wctx context.Context, seq int, host client.Host) tea.Cmd {
+func (m *Model) saveWizardHost(w *wizard, wctx context.Context, seq int, host client.Host, baseline client.HostBaseline, hasBaseline bool) tea.Cmd {
 	be := m.be
 	return m.bgCmdFrom(wctx, func(ctx context.Context) tea.Msg {
 		msg := hostSavedMsg{owner: w, seq: seq, host: host}
@@ -47,7 +48,17 @@ func (m *Model) saveWizardHost(w *wizard, wctx context.Context, seq int, host cl
 			msg.err = err
 			return msg
 		}
-		msg.err = be.SaveHost(ctx, host)
+		if err := be.SaveHost(ctx, host); err != nil {
+			msg.err = err
+			return msg
+		}
+		if hasBaseline {
+			if bb, ok := be.(wizardBaselineBackend); ok {
+				if err := bb.SaveHostBaseline(host.Name, baseline); err != nil {
+					msg.baselineWarn = fmt.Sprintf("could not save home baseline: %v", err)
+				}
+			}
+		}
 		return msg
 	})
 }

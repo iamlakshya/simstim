@@ -282,6 +282,40 @@ func captureAddBaselineWithWarn(ctx context.Context, s client.Transport, hostNam
 	return b, true
 }
 
+// CaptureHostBaseline captures a host's home-directory baseline before first
+// setup, using the same timeout and Store transport wiring as Engine.AddHost.
+// Shared by the launcher's add-host wizard.
+func (e *Engine) CaptureHostBaseline(ctx context.Context, h client.Host) (client.HostBaseline, bool) {
+	cctx := e.clientCtx(ctx)
+	t, err := client.HostTransport(cctx, h, false)
+	if err != nil {
+		return client.HostBaseline{}, false
+	}
+	return captureAddBaselineWithWarn(cctx, t, h.Name, NoopObserver{})
+}
+
+// InstallHostHelperWithBaseline captures the pre-install home baseline and
+// installs the embedded host helper binary on h using e's Store, matching
+// Engine.AddHost's install sequence.
+func (e *Engine) InstallHostHelperWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, error) {
+	cctx := e.clientCtx(ctx)
+	t, err := client.HostTransport(cctx, h, false)
+	if err != nil {
+		return client.HostBaseline{}, false, err
+	}
+	baseline, hasBaseline := captureAddBaselineWithWarn(cctx, t, h.Name, NoopObserver{})
+	if err := client.Install(cctx, t, p); err != nil {
+		return client.HostBaseline{}, false, err
+	}
+	return baseline, hasBaseline, nil
+}
+
+// SaveHostBaseline persists a captured home-directory baseline for host name
+// under e's Store.
+func (e *Engine) SaveHostBaseline(name string, baseline client.HostBaseline) error {
+	return e.store.SaveBaseline(name, baseline)
+}
+
 func formatPinStepMessage(pin client.PinResult) string {
 	switch pin.Source {
 	case client.PinOnFirstUse:

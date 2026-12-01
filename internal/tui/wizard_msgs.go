@@ -29,6 +29,10 @@ func (w *wizard) onMsg(m *Model, msg tea.Msg) tea.Cmd {
 		return w.onSandboxBoot(m, msg)
 	case sandboxRootDoneMsg:
 		return w.onSandboxRootDone(m, msg)
+	case sandboxRootSavedMsg:
+		return w.onSandboxRootSaved(m, msg)
+	case sandboxRootScriptMsg:
+		return w.onSandboxRootScript(m, msg)
 	case sandboxSavedMsg:
 		return w.onSandboxSaved(m, msg)
 	}
@@ -91,6 +95,10 @@ func (w *wizard) onInstall(m *Model, msg installMsg) tea.Cmd {
 		return nil
 	}
 	w.plat.Installed = true
+	if msg.hasBaseline {
+		w.baseline = msg.baseline
+		w.hasBaseline = true
+	}
 	return w.setup(m)
 }
 
@@ -109,6 +117,10 @@ func (w *wizard) onSetupDone(m *Model, msg setupMsg) tea.Cmd {
 		w.err = w.sshErr(msg.err)
 		return nil
 	}
+	if msg.hasBaseline {
+		w.baseline = msg.baseline
+		w.hasBaseline = true
+	}
 	w.conn = msg.conn
 	info := msg.info
 	w.info = &info
@@ -124,7 +136,7 @@ func (w *wizard) onSetupDone(m *Model, msg setupMsg) tea.Cmd {
 		w.checks = append(w.checks, c)
 	}
 	w.seq++
-	return m.saveWizardHost(w, w.ctx, w.seq, w.host)
+	return m.saveWizardHost(w, w.ctx, w.seq, w.host, w.baseline, w.hasBaseline)
 }
 
 // onSaved adds the saved host to the launcher, then checks its agents.
@@ -137,6 +149,9 @@ func (w *wizard) onSaved(m *Model, msg hostSavedMsg) tea.Cmd {
 	if msg.err != nil {
 		w.err = msg.err
 		return m.dropConn(w.takeConn())
+	}
+	if msg.baselineWarn != "" {
+		w.checks = append(w.checks, check{name: "baseline", state: ckNote, detail: msg.baselineWarn})
 	}
 	w.saved = true
 	conn := w.takeConn()

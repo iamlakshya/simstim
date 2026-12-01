@@ -64,6 +64,12 @@ func (w *wizard) rootStepView(cw int) ([]string, []hint) {
 		)
 		return body, []hint{{"enter", "run with sudo"}, {"esc", "cancel"}}
 	}
+	if w.run {
+		return body, []hint{{"esc", "back"}}
+	}
+	if w.rootPendingSave != nil {
+		return body, []hint{{"enter", "retry saving record"}, {"s", "continue"}, {"esc", "back"}}
+	}
 	if !w.rootStepCanRun() {
 		return body, []hint{{"enter", "print for the owner"}, {"s", "skip"}, {"esc", "back"}}
 	}

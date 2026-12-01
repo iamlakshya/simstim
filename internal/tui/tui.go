@@ -230,6 +230,7 @@ type funcExec struct {
 	errOut  io.Writer
 	li      *launcherInput
 	run     func(in, out *os.File) error
+	runCtx  func(ctx context.Context, in, out *os.File) error
 }
 
 func (f *funcExec) SetStdin(r io.Reader) {
@@ -257,7 +258,11 @@ func (f *funcExec) stderr(out *os.File) io.Writer {
 	return out
 }
 
-func (f *funcExec) Run() (err error) {
+func (f *funcExec) Run() error {
+	return f.runWithContext(context.Background())
+}
+
+func (f *funcExec) runWithContext(ctx context.Context) (err error) {
 	if f.li != nil {
 		if err := f.li.pauseForExec(); err != nil {
 			return resumeInputError(err)
@@ -274,6 +279,9 @@ func (f *funcExec) Run() (err error) {
 	}
 	if out == nil {
 		out = os.Stdout
+	}
+	if f.runCtx != nil {
+		return f.runCtx(ctx, in, out)
 	}
 	return f.run(in, out)
 }

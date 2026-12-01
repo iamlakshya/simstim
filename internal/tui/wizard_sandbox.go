@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os/exec"
 	"time"
@@ -10,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -45,6 +45,7 @@ type sandboxPart struct {
 	rootConfirm      bool
 	rootIn           input
 	rootNote         string
+	rootPendingSave  *client.RootStepRecord
 }
 
 type (
@@ -69,6 +70,18 @@ type (
 	sandboxRootDoneMsg struct {
 		owner *wizard
 		seq   int
+		err   error
+	}
+	sandboxRootSavedMsg struct {
+		owner *wizard
+		seq   int
+		err   error
+	}
+	sandboxRootScriptMsg struct {
+		owner *wizard
+		seq   int
+		path  string
+		sha   string
 		err   error
 	}
 	sandboxSavedMsg struct {
@@ -147,7 +160,17 @@ func runSandboxProbe(ctx context.Context, w *wizard, seq int, be Backend, set *c
 	sp, ok := unclean(conn).(sandboxPreparer)
 	if !ok {
 		dropFresh()
-		return sandboxProbeMsg{owner: w, seq: seq, err: errors.New("host connection does not support sandbox probes"), took: clock().Sub(start)}
+		return sandboxProbeMsg{
+			owner: w,
+			seq:   seq,
+			err: &client.UserError{
+				Msg:  "this host helper does not support sandbox probes",
+				Hint: fmt.Sprintf("Update the host helper with %s host add %s.", brand.Name, client.ShellQuote(hostCfg.Name)),
+				Code: "unsupported",
+				Kind: client.KindFailed,
+			},
+			took: clock().Sub(start),
+		}
 	}
 	probe, err := sp.CapProbe(ctx, "")
 	if err != nil {
@@ -201,22 +224,22 @@ func (w *wizard) onSandboxProbe(m *Model, msg sandboxProbeMsg) tea.Cmd {
 	}
 	w.run = false
 	w.finishOp()
-	var dropCmd tea.Cmd
+	var adoptCmd tea.Cmd
 	if msg.freshConn != nil {
-		if h := m.hostByName(w.host.Name); h != nil && m.conns.adopt(msg.freshConn) {
-			old := h.conn
-			h.conn = msg.freshConn
-			h.status = stOnline
-			h.gen++
-			dropCmd = m.dropConn(old)
+		if h := m.hostByName(w.host.Name); h != nil {
+			if cmd, ok := m.adoptConn(h, msg.freshConn, nil, true, false); ok {
+				adoptCmd = cmd
+			} else {
+				adoptCmd = m.dropConn(msg.freshConn)
+			}
 		} else {
-			dropCmd = m.dropConn(msg.freshConn)
+			adoptCmd = m.dropConn(msg.freshConn)
 		}
 	}
 	if msg.err != nil {
 		w.checks = []check{{name: "probe", state: ckFailed, detail: "sandbox drivers", took: msg.took}}
 		w.err = msg.err
-		return dropCmd
+		return adoptCmd
 	}
 	p := msg.probe
 	w.sandboxProbe = &p
@@ -225,9 +248,9 @@ func (w *wizard) onSandboxProbe(m *Model, msg sandboxProbeMsg) tea.Cmd {
 	w.rootPlan = client.PlanRootSteps(p, msg.rtStatus)
 	w.checks = sandboxProbeChecks(p, w.rootPlan, msg.took)
 	if w.rootPlan.UnlocksLevel != "" && len(w.rootPlan.Steps) > 0 {
-		return dropCmd
+		return adoptCmd
 	}
-	return tea.Batch(dropCmd, w.startSandboxBoot(m))
+	return tea.Batch(adoptCmd, w.startSandboxBoot(m))
 }
 
 func sandboxProbeChecks(p api.CapProbe, plan client.RootStepPlan, took time.Duration) []check {
@@ -275,7 +298,7 @@ func (w *wizard) startSandboxBoot(m *Model) tea.Cmd {
 	if nowLevel == api.LevelNone {
 		w.sandboxVerified = false
 		w.host.WallFloor = api.LevelNone
-		w.host.Prepared = w.buildPreparedRecord(nowLevel, afterRoot, api.PrepareResult{})
+		w.host.Prepared = w.buildPreparedRecord(nowLevel, afterRoot, api.PrepareResult{}, m.now().UTC())
 		return w.saveSandboxHost(m)
 	}
 	h := m.hostByName(w.host.Name)
@@ -288,7 +311,7 @@ func (w *wizard) startSandboxBoot(m *Model) tea.Cmd {
 	if !ok || !sp.HasFeature(api.FeaturePrepare) {
 		w.sandboxVerified = true
 		w.host.WallFloor = nowLevel
-		w.host.Prepared = w.buildPreparedRecord(nowLevel, afterRoot, api.PrepareResult{})
+		w.host.Prepared = w.buildPreparedRecord(nowLevel, afterRoot, api.PrepareResult{}, m.now().UTC())
 		return w.saveSandboxHost(m)
 	}
 	w.checks = appendOrUpdateCheck(w.checks, check{name: "test boot", state: ckRunning, detail: nowLevel + " wall"})
@@ -337,11 +360,11 @@ func (w *wizard) onSandboxBoot(m *Model, msg sandboxBootMsg) tea.Cmd {
 		afterRoot = w.rootPlan.UnlocksLevel
 	}
 	w.host.WallFloor = msg.level
-	w.host.Prepared = w.buildPreparedRecord(msg.level, afterRoot, msg.res)
+	w.host.Prepared = w.buildPreparedRecord(msg.level, afterRoot, msg.res, m.now().UTC())
 	return w.saveSandboxHost(m)
 }
 
-func (w *wizard) buildPreparedRecord(level, afterRoot string, res api.PrepareResult) *client.HostPrepared {
+func (w *wizard) buildPreparedRecord(level, afterRoot string, res api.PrepareResult, at time.Time) *client.HostPrepared {
 	rt := res.Runtime
 	if rt == "" && w.sandboxProbe != nil && len(w.sandboxProbe.Runtimes) > 0 {
 		rt = w.sandboxProbe.Runtimes[len(w.sandboxProbe.Runtimes)-1]
@@ -366,7 +389,7 @@ func (w *wizard) buildPreparedRecord(level, afterRoot string, res api.PrepareRes
 		Runtime:        rt,
 		Arch:           arch,
 		MemTotal:       mem,
-		PreparedAt:     time.Now().UTC(),
+		PreparedAt:     at,
 	}
 }
 

@@ -90,7 +90,7 @@ func (m *Model) runPendingExec(ctx context.Context, in, out *os.File, stuck bool
 		return nil, stuckLauncherBusyError(nil)
 	}
 	pe.command.in, pe.command.out, pe.command.li = in, out, nil
-	err := pe.command.Run()
+	err := pe.command.runWithContext(ctx)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

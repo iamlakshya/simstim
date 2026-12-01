@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -53,6 +54,25 @@ func (w *wizard) rootStepKey(m *Model, k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 	}
+	if w.rootPendingSave != nil {
+		switch ks {
+		case "enter", "r":
+			sb, ok := m.be.(wizardSandboxBackend)
+			if !ok {
+				w.rootPendingSave = nil
+				return w.finishRootStepAfterSave(m)
+			}
+			w.err = nil
+			return w.saveRootStepRecord(m, sb, *w.rootPendingSave)
+		case "p":
+			return w.printRootStepScript(m)
+		case "s":
+			w.err = nil
+			w.rootPendingSave = nil
+			return w.finishRootStepAfterSave(m)
+		}
+		return nil
+	}
 	switch ks {
 	case "enter":
 		if w.rootStepDefaultRun() {
@@ -87,23 +107,47 @@ func (w *wizard) rootStepKey(m *Model, k tea.KeyPressMsg) tea.Cmd {
 
 func (w *wizard) printRootStepScript(m *Model) tea.Cmd {
 	w.err = nil
-	var path, sha string
-	var err error
-	if sb, ok := m.be.(wizardSandboxBackend); ok {
-		path, sha, err = sb.WriteRootScript(w.host.Name, w.rootPlan.Script)
-	} else {
-		dir, _ := os.Getwd()
-		if dir == "" {
-			dir = os.TempDir()
+	ctx, seq := w.beginSandboxOp(m)
+	be, hostName, script := m.be, w.host.Name, w.rootPlan.Script
+	return m.bgCmdFrom(ctx, func(cctx context.Context) tea.Msg {
+		if err := cctx.Err(); err != nil {
+			return sandboxRootScriptMsg{owner: w, seq: seq, err: err}
 		}
-		path, sha, err = client.WriteRootStepScript(dir, w.host.Name, w.rootPlan.Script)
+		var path, sha string
+		var err error
+		if sb, ok := be.(wizardSandboxBackend); ok {
+			path, sha, err = sb.WriteRootScript(hostName, script)
+		} else {
+			dir, wdErr := os.Getwd()
+			if wdErr != nil || dir == "" {
+				return sandboxRootScriptMsg{
+					owner: w,
+					seq:   seq,
+					err: &client.UserError{
+						Msg:  "cannot find the current working folder to write the root script",
+						Hint: "Change to a writable folder and try again.",
+						Code: "write_failed",
+					},
+				}
+			}
+			path, sha, err = client.WriteRootStepScript(dir, hostName, script)
+		}
+		return sandboxRootScriptMsg{owner: w, seq: seq, path: path, sha: sha, err: err}
+	})
+}
+
+func (w *wizard) onSandboxRootScript(m *Model, msg sandboxRootScriptMsg) tea.Cmd {
+	if !w.owns(msg.owner, msg.seq) || w.step != wzRootStep || !w.run {
+		return nil
 	}
-	if err != nil {
-		w.err = err
+	w.run = false
+	w.finishOp()
+	if msg.err != nil {
+		w.err = msg.err
 		return nil
 	}
 	w.rootNote = fmt.Sprintf("Wrote %s (SHA-256 %s). Run on %s: sudo sh %s",
-		path, shortRootSHA(sha), w.host.Name, client.ShellQuote(path))
+		msg.path, shortRootSHA(msg.sha), w.host.Name, client.ShellQuote(msg.path))
 	return nil
 }
 
@@ -118,10 +162,12 @@ func (w *wizard) runRootStepExec(m *Model) tea.Cmd {
 		return nil
 	}
 	w.err = nil
-	ctx, seq := w.beginSandboxOp(m)
+	w.stop()
+	w.run = true
+	seq := w.seq
 	hostCfg, script := w.host, w.rootPlan.Script
-	x := &funcExec{run: func(in, out *os.File) error {
-		cmd, err := sb.RootApplyCmd(ctx, hostCfg, script)
+	x := &funcExec{runCtx: func(execCtx context.Context, in, out *os.File) error {
+		cmd, err := sb.RootApplyCmd(execCtx, hostCfg, script)
 		if err != nil {
 			return err
 		}
@@ -148,7 +194,7 @@ func (w *wizard) onSandboxRootDone(m *Model, msg sandboxRootDoneMsg) tea.Cmd {
 		return nil
 	}
 	if sb, ok := m.be.(wizardSandboxBackend); ok {
-		_ = sb.SaveRootStep(client.RootStepRecord{
+		rec := client.RootStepRecord{
 			Host:         w.host.Name,
 			User:         w.rootPlan.User,
 			Steps:        w.rootPlan.StepIDs(),
@@ -156,8 +202,44 @@ func (w *wizard) onSandboxRootDone(m *Model, msg sandboxRootDoneMsg) tea.Cmd {
 			UndoPath:     w.rootPlan.UndoPath,
 			ScriptSHA256: w.rootPlan.ScriptSHA256,
 			Mode:         "run",
-		})
+		}
+		w.rootPendingSave = &rec
+		return w.saveRootStepRecord(m, sb, rec)
 	}
+	return w.finishRootStepAfterSave(m)
+}
+
+func (w *wizard) saveRootStepRecord(m *Model, sb wizardSandboxBackend, rec client.RootStepRecord) tea.Cmd {
+	ctx, seq := w.beginSandboxOp(m)
+	return m.bgCmdFrom(ctx, func(cctx context.Context) tea.Msg {
+		if err := cctx.Err(); err != nil {
+			return sandboxRootSavedMsg{owner: w, seq: seq, err: err}
+		}
+		return sandboxRootSavedMsg{owner: w, seq: seq, err: sb.SaveRootStep(rec)}
+	})
+}
+
+func (w *wizard) onSandboxRootSaved(m *Model, msg sandboxRootSavedMsg) tea.Cmd {
+	if !w.owns(msg.owner, msg.seq) || w.step != wzRootStep || !w.run {
+		return nil
+	}
+	w.run = false
+	w.finishOp()
+	if msg.err != nil {
+		w.rootNote = "The root step succeeded on " + w.host.Name + ", so sudo will not run again."
+		w.err = &client.UserError{
+			Msg:  fmt.Sprintf("could not record the completed root step for %s: %v", w.host.Name, msg.err),
+			Hint: "Press Enter or r to retry saving the record without rerunning sudo, or s to continue.",
+			Code: "root_step_save_failed",
+		}
+		return nil
+	}
+	w.rootPendingSave = nil
+	w.err = nil
+	return w.finishRootStepAfterSave(m)
+}
+
+func (w *wizard) finishRootStepAfterSave(m *Model) tea.Cmd {
 	if w.rootPlan.NeedsReboot {
 		w.rootNote = "Access starts after the next reboot of " + w.host.Name + "."
 		return w.startSandboxBoot(m)

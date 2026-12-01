@@ -308,25 +308,15 @@ func (m *Model) addHost(host client.Host, conn Conn, info *client.HostInfo) tea.
 			h.conn = nil
 		}
 	}
-	if conn != nil && !m.conns.adopt(conn) {
-		conn = nil
-	}
 	if conn == nil {
 		return tea.Batch(append(cmds, m.dial(h))...)
 	}
-	h.gen++
-	h.conn, h.status, h.err, h.backoff, h.info, h.facts = conn, stOnline, nil, 0, info, nil
-	h.route = ""
-	h.listing, h.pinging, h.doctoring, h.factsing = false, false, false, false
-	h.rtts, h.rtt = nil, rttSpread{} // the host may be reached another way now
-	cmds = append(cmds, m.listSessions(h), m.ping(h), m.fetchFacts(h), m.waitDone(h.name(), h.gen, conn))
-	if routeCmd := m.resolveRoute(h); routeCmd != nil {
-		cmds = append(cmds, routeCmd)
+	h.info = info
+	cmd, ok := m.adoptConn(h, conn, info, true, true)
+	if !ok {
+		return tea.Batch(append(cmds, m.dial(h))...)
 	}
-	if info == nil {
-		cmds = append(cmds, m.doctor(h))
-	}
-	return tea.Batch(cmds...)
+	return tea.Batch(append(cmds, cmd)...)
 }
 
 // removeHost forgets h here. Its sessions keep running on the host.

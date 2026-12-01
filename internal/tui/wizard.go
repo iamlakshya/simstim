@@ -59,17 +59,19 @@ type wizard struct {
 	known   []string
 	pick    int
 
-	host   client.Host
-	plat   client.Platform
-	checks []check
-	err    error
-	run    bool
-	seq    int
-	ctx    context.Context
-	cancel context.CancelFunc
-	conn   Conn
-	info   *client.HostInfo
-	saved  bool
+	host        client.Host
+	plat        client.Platform
+	checks      []check
+	err         error
+	run         bool
+	seq         int
+	ctx         context.Context
+	cancel      context.CancelFunc
+	conn        Conn
+	info        *client.HostInfo
+	baseline    client.HostBaseline
+	hasBaseline bool
+	saved       bool
 
 	// guided is set when the guided setup opened the wizard: the agent
 	// checklist always follows "ready". made is set for a host the setup
@@ -93,19 +95,23 @@ type (
 		took  time.Duration
 	}
 	installMsg struct {
-		owner *wizard
-		seq   int
-		err   error
-		took  time.Duration
+		owner       *wizard
+		seq         int
+		baseline    client.HostBaseline
+		hasBaseline bool
+		err         error
+		took        time.Duration
 	}
 	setupMsg struct {
-		owner *wizard
-		seq   int
-		conn  Conn
-		res   client.SetupResult
-		info  client.HostInfo
-		err   error
-		took  time.Duration
+		owner       *wizard
+		seq         int
+		conn        Conn
+		res         client.SetupResult
+		info        client.HostInfo
+		baseline    client.HostBaseline
+		hasBaseline bool
+		err         error
+		took        time.Duration
 	}
 )
 
@@ -322,12 +328,12 @@ func (w *wizard) submit(m *Model) tea.Cmd {
 
 // cliHint is the command that does the same with prompts allowed.
 func (w *wizard) cliHint() string {
-	s := fmt.Sprintf("%s host add %s", brand.Name, w.host.Name)
+	s := fmt.Sprintf("%s host add %s", brand.Name, client.ShellQuote(w.host.Name))
 	if w.host.SSH != w.host.Name {
-		s += " " + w.host.SSH
+		s += " " + client.ShellQuote(w.host.SSH)
 	}
 	if w.host.SSHConfig != "" {
-		s += " --ssh-config " + w.host.SSHConfig
+		s += " --ssh-config " + client.ShellQuote(w.host.SSHConfig)
 	}
 	return s + " (it can ask for passwords)"
 }
@@ -365,8 +371,15 @@ func (w *wizard) install(m *Model) tea.Cmd {
 		start := clock()
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
-		err := be.Install(cctx, h, p)
-		return installMsg{owner: w, seq: seq, err: err, took: clock().Sub(start)}
+		var baseline client.HostBaseline
+		var hasBaseline bool
+		var err error
+		if bb, ok := be.(wizardBaselineBackend); ok {
+			baseline, hasBaseline, err = bb.InstallWithBaseline(cctx, h, p)
+		} else {
+			err = be.Install(cctx, h, p)
+		}
+		return installMsg{owner: w, seq: seq, baseline: baseline, hasBaseline: hasBaseline, err: err, took: clock().Sub(start)}
 	}))
 }
 
@@ -376,11 +389,19 @@ func (w *wizard) setup(m *Model) tea.Cmd {
 	w.checks = []check{{name: "prepare", state: ckRunning, detail: "linger, terminfo"}}
 	ctx, seq, cleanup := w.begin(m)
 	be, h, set, clock := m.be, w.host, m.conns, m.now
+	needBaseline := !w.hasBaseline
 	idle := w.made && h.Machine != nil && onboard.PowersOffWhenIdle(h.Machine.Provider)
 	return tea.Batch(cleanup, m.bgCmd(func(context.Context) tea.Msg {
 		start := clock()
 		cctx, cancel := wizardSetupContext(ctx)
 		defer cancel()
+		var baseline client.HostBaseline
+		var hasBaseline bool
+		if needBaseline {
+			if bb, ok := be.(wizardBaselineBackend); ok {
+				baseline, hasBaseline = bb.CaptureHostBaseline(cctx, h)
+			}
+		}
 		c, err := dialClean(cctx, be, h)
 		if err != nil {
 			return setupMsg{owner: w, seq: seq, err: err}
@@ -415,6 +436,6 @@ func (w *wizard) setup(m *Model) tea.Cmd {
 			set.drop(c)
 			return setupMsg{owner: w, seq: seq, err: cctx.Err()}
 		}
-		return setupMsg{owner: w, seq: seq, conn: c, res: res, info: info, took: clock().Sub(start)}
+		return setupMsg{owner: w, seq: seq, conn: c, res: res, info: info, baseline: baseline, hasBaseline: hasBaseline, took: clock().Sub(start)}
 	}))
 }

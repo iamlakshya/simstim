@@ -46,6 +46,42 @@ func (m *Model) onConn(msg tea.Msg) tea.Cmd {
 	return nil
 }
 
+// adoptConn installs an already-open connection on h, resetting all per-conn
+// request flags and latency samples and starting initial polls and disconnect
+// monitoring. Returns false if m.conns already dropped or closed conn.
+func (m *Model) adoptConn(h *hostConn, conn Conn, info *client.HostInfo, bumpGen, resolveRoute bool) (tea.Cmd, bool) {
+	if conn == nil || !m.conns.adopt(conn) {
+		return nil, false
+	}
+	var cmds []tea.Cmd
+	if h.conn != nil && h.conn != conn {
+		cmds = append(cmds, m.dropConn(h.conn))
+	}
+	if bumpGen {
+		h.gen++
+	}
+	h.conn, h.status, h.err, h.backoff, h.facts = conn, stOnline, nil, 0, nil
+	h.listing, h.pinging, h.doctoring, h.factsing = false, false, false, false
+	h.rtts, h.rtt = nil, rttSpread{}
+	if info != nil {
+		h.info = info
+	}
+	if resolveRoute {
+		h.route = ""
+		if routeCmd := m.resolveRoute(h); routeCmd != nil {
+			cmds = append(cmds, routeCmd)
+		}
+	}
+	cmds = append(cmds, m.listSessions(h), m.ping(h), m.fetchFacts(h), m.waitDone(h.name(), h.gen, h.conn))
+	if h.info == nil {
+		cmds = append(cmds, m.doctor(h))
+	}
+	if m.previewOpen() && m.preview.key.host == h.name() {
+		cmds = append(cmds, m.peek())
+	}
+	return tea.Batch(cmds...), true
+}
+
 // onDialled takes a finished dial: a live connection, or an error and a retry later.
 func (m *Model) onDialled(msg dialledMsg) tea.Cmd {
 	h := m.hostByName(msg.name)
@@ -64,15 +100,8 @@ func (m *Model) onDialled(msg dialledMsg) tea.Cmd {
 		h.backoff = nextBackoff(h.backoff)
 		return m.after(h.backoff, redialMsg{name: h.name(), gen: h.gen})
 	}
-	if msg.conn != nil && !m.conns.adopt(msg.conn) {
-		return nil
-	}
-	h.conn, h.status, h.err, h.backoff = msg.conn, stOnline, nil, 0
-	cmds := []tea.Cmd{m.listSessions(h), m.ping(h), m.doctor(h), m.fetchFacts(h), m.waitDone(h.name(), h.gen, h.conn)}
-	if m.previewOpen() && m.preview.key.host == h.name() {
-		cmds = append(cmds, m.peek())
-	}
-	return tea.Batch(cmds...)
+	cmd, _ := m.adoptConn(h, msg.conn, nil, false, false)
+	return cmd
 }
 
 // onConnDone notes a lost connection and dials again later.
@@ -86,7 +115,7 @@ func (m *Model) onConnDone(msg connDoneMsg) tea.Cmd {
 	h.listing, h.pinging, h.doctoring, h.factsing = false, false, false, false
 	h.err = &client.UserError{
 		Msg:  "lost the connection to " + h.name(),
-		Hint: fmt.Sprintf("%s host test %s", brand.Name, h.name()),
+		Hint: fmt.Sprintf("%s host test %s", brand.Name, client.ShellQuote(h.name())),
 		Code: "closed",
 	}
 	h.backoff = nextBackoff(h.backoff)

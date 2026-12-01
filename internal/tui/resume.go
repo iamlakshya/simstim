@@ -154,7 +154,7 @@ func (m *Model) stopSelected() tea.Cmd {
 	if !ok {
 		return m.toastErr(&client.UserError{
 			Msg:  "the helper on " + h.name() + " is too old to stop sessions",
-			Hint: brand.Name + " host upgrade " + h.name(),
+			Hint: brand.Name + " host upgrade " + client.ShellQuote(h.name()),
 			Code: "helper_old",
 		})
 	}

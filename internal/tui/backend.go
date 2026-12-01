@@ -208,6 +208,24 @@ func (b realBackend) Install(ctx context.Context, h client.Host, p client.Platfo
 	return b.eng().InstallHostHelper(ctx, h, p)
 }
 
+type wizardBaselineBackend interface {
+	InstallWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, error)
+	CaptureHostBaseline(ctx context.Context, h client.Host) (client.HostBaseline, bool)
+	SaveHostBaseline(name string, baseline client.HostBaseline) error
+}
+
+func (b realBackend) InstallWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, error) {
+	return b.eng().InstallHostHelperWithBaseline(ctx, h, p)
+}
+
+func (b realBackend) CaptureHostBaseline(ctx context.Context, h client.Host) (client.HostBaseline, bool) {
+	return b.eng().CaptureHostBaseline(ctx, h)
+}
+
+func (b realBackend) SaveHostBaseline(name string, baseline client.HostBaseline) error {
+	return b.eng().SaveHostBaseline(name, baseline)
+}
+
 func (realBackend) HelperSize(p client.Platform) (int, bool) {
 	b, ok := helpers.For(p.OS, p.Arch)
 	return len(b), ok

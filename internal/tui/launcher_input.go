@@ -78,7 +78,7 @@ func stuckLauncherAttachError(pa *pendingAttach) error {
 	return stuckLauncherError{
 		UserError: &client.UserError{
 			Msg:  "the terminal's reader from the launcher is still running",
-			Hint: brand.Name + " attach " + pa.host + "/" + pa.id + " (attaches in a new command)",
+			Hint: brand.Name + " attach " + client.CommandTarget(pa.host, pa.id) + " (attaches in a new command)",
 			Code: "terminal_busy",
 		},
 	}
