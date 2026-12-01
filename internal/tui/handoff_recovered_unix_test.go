@@ -12,7 +12,6 @@ package tui
 import (
 	"context"
 	"io"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -79,67 +78,66 @@ func TestRecoveredHandoffWindowPreservesQuitAndJackSelection(t *testing.T) {
 
 		first, next, third := newDemoHeldReader(true), newDemoHeldReader(true), newDemoHeldReader(true)
 		var opens atomic.Int32
-		restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) {
-			switch opens.Add(1) {
-			case 1:
-				return &execCancellableReader{first}, nil
-			case 2:
-				return &execCancellableReader{next}, nil
-			default:
-				return &execCancellableReader{third}, nil
-			}
-		})
-		oldErr, oldProgram := os.Stderr, runProgram
-		os.Stderr = terminal.TTY
-		restoreFiles := SetLauncherFiles(terminal.TTY, terminal.TTY)
 		t.Cleanup(func() {
 			first.unblock()
 			next.unblock()
 			third.unblock()
-			restoreReader()
-			restoreFiles()
-			os.Stderr, runProgram = oldErr, oldProgram
 		})
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		runs := 0
-		runProgram = func(_ context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
-			runs++
-			switch runs {
-			case 1:
-				m := outerModel(pm)
-				hc := m.hostByName("box")
-				hc.sessions, hc.loaded, hc.status = []client.Session{s}, true, stOnline
-				m.screen, m.cur, m.sel, m.autoSel = scrSessions, "box", sessKey{"box", "s2"}, false
-				m.syncSel()
-				_, err := tea.NewProgram(recoveredHandoffDualHandoffModel{Model: pm, m: m, started: first.entered},
-					tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
-				return err
-			case 2:
-				go func() {
-					select {
-					case <-next.entered:
-						next.input <- []byte("q")
-					case <-ctx.Done():
-					}
-				}()
-				_, err := tea.NewProgram(pm, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
-				return err
-			default:
-				go func() {
-					select {
-					case <-third.entered:
-						third.input <- []byte("q")
-					case <-ctx.Done():
-					}
-				}()
-				_, err := tea.NewProgram(pm, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
-				return err
-			}
+		deps := &launcherDeps{
+			in:     terminal.TTY,
+			out:    terminal.TTY,
+			errOut: terminal.TTY,
+			openReader: func(io.Reader) (cancelreader.CancelReader, error) {
+				switch opens.Add(1) {
+				case 1:
+					return &execCancellableReader{first}, nil
+				case 2:
+					return &execCancellableReader{next}, nil
+				default:
+					return &execCancellableReader{third}, nil
+				}
+			},
+			runProgram: func(_ context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
+				runs++
+				switch runs {
+				case 1:
+					m := outerModel(pm)
+					hc := m.hostByName("box")
+					hc.sessions, hc.loaded, hc.status = []client.Session{s}, true, stOnline
+					m.screen, m.cur, m.sel, m.autoSel = scrSessions, "box", sessKey{"box", "s2"}, false
+					m.syncSel()
+					_, err := tea.NewProgram(recoveredHandoffDualHandoffModel{Model: pm, m: m, started: first.entered},
+						tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
+					return err
+				case 2:
+					go func() {
+						select {
+						case <-next.entered:
+							next.input <- []byte("q")
+						case <-ctx.Done():
+						}
+					}()
+					_, err := tea.NewProgram(pm, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
+					return err
+				default:
+					go func() {
+						select {
+						case <-third.entered:
+							third.input <- []byte("q")
+						case <-ctx.Done():
+						}
+					}()
+					_, err := tea.NewProgram(pm, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
+					return err
+				}
+			},
 		}
 
-		if err := runWith(ctx, be, Options{}); err != nil {
+		if err := runWith(ctx, be, Options{deps: deps}); err != nil {
 			t.Fatalf("runWith: %v", err)
 		}
 		if be.attaches.Load() != 0 || runs != 2 {

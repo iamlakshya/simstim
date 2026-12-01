@@ -95,8 +95,9 @@ type (
 func (w *wizard) beginSandboxOp(m *Model) (context.Context, int) {
 	w.stop()
 	w.run = true
-	w.ctx, w.cancel = context.WithCancel(m.backgroundContext())
-	return w.ctx, w.seq
+	ctx, cancel := context.WithCancel(m.backgroundContext())
+	w.cancel = cancel
+	return ctx, w.seq
 }
 
 func (w *wizard) canPrepareSandboxes(conn Conn) bool {

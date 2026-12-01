@@ -7,6 +7,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/keymap"
 )
 
 type settingsFakeBackend struct {
@@ -27,8 +28,8 @@ func TestCheckKey(t *testing.T) {
 		"ctrl+o", "alt+e", "shift+tab", "ctrl+shift+a", "ctrl+alt+shift+x", "ctrl++",
 	}
 	for _, k := range valid {
-		if err := CheckKey(k); err != nil {
-			t.Errorf("CheckKey(%q) = %v, want nil", k, err)
+		if err := keymap.CheckKey(k); err != nil {
+			t.Errorf("keymap.CheckKey(%q) = %v, want nil", k, err)
 		}
 	}
 
@@ -44,16 +45,16 @@ func TestCheckKey(t *testing.T) {
 		"a ",
 	}
 	for _, k := range invalid {
-		if err := CheckKey(k); err == nil {
-			t.Errorf("CheckKey(%q) = nil, want error", k)
+		if err := keymap.CheckKey(k); err == nil {
+			t.Errorf("keymap.CheckKey(%q) = nil, want error", k)
 		}
 	}
 }
 
 func TestKeymapCommandsIncludesKnownCommands(t *testing.T) {
-	cmds := KeymapCommands()
+	cmds := keymap.Commands()
 	if len(cmds) < 10 {
-		t.Fatalf("KeymapCommands returned only %d commands", len(cmds))
+		t.Fatalf("keymap.Commands returned only %d commands", len(cmds))
 	}
 	want := map[string]bool{"session: delete": false, "view: search": false, brand.Name + ": quit": false}
 	for _, c := range cmds {
@@ -63,7 +64,7 @@ func TestKeymapCommandsIncludesKnownCommands(t *testing.T) {
 	}
 	for k, seen := range want {
 		if !seen {
-			t.Errorf("KeymapCommands missing %q", k)
+			t.Errorf("keymap.Commands missing %q", k)
 		}
 	}
 }

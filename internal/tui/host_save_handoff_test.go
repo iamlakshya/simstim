@@ -150,7 +150,7 @@ func hostSaveToastCount(m *Model, text string) int {
 
 func resumeHostSaveFixture(t *testing.T, m *Model, mode string) *progStepper {
 	t.Helper()
-	m.openBg(m.ctx)
+	m.openBg(m.rootContext())
 	ps := newProgStepper(t, m, m)
 	var cmd tea.Cmd
 	if mode == "attach" {
@@ -230,7 +230,7 @@ func TestCommonHostSaveDrainPrecedesResumeCallbacks(t *testing.T) {
 	m, _, h := hostSaveFixture(t)
 	_ = hostSaveReply(t, m.saveHosts(h.host, true)())
 	m.pauseBg()
-	m.openBg(m.ctx)
+	m.openBg(m.rootContext())
 	ps := newProgStepper(t, m, m)
 	cmd := m.resumeAfterHandoff(func() tea.Cmd {
 		if m.hostByName(h.name()) != nil {
@@ -317,7 +317,7 @@ func TestCommonHostSaveCompletionsPreserveOrder(t *testing.T) {
 	_ = hostSaveReply(t, m.saveHosts(first.host, true)())
 	_ = hostSaveReply(t, m.saveHosts(second.host, true)())
 	m.pauseBg()
-	m.openBg(m.ctx)
+	m.openBg(m.rootContext())
 	_ = m.resumeAfterHandoff(func() tea.Cmd { return nil })
 	if len(m.hosts) != 0 || len(m.toasts.shown) < 2 {
 		t.Fatal("not every completed removal was applied")

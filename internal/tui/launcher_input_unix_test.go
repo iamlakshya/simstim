@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -118,22 +117,19 @@ func TestLauncherRefusesAttachHandoffWhenReaderStuckInRealProgram(t *testing.T) 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			term := hosttest.NewTerminal(t, 100, 30)
-			oldErr := os.Stderr
-			os.Stderr = term.TTY
-			restoreFiles := SetLauncherFiles(term.TTY, term.TTY)
-			restoreWait := SetLauncherReleaseWait(15 * time.Millisecond)
-
 			sr := newScriptedLauncherReader(tc.cancels, tc.ignoreCancel)
-			restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) {
-				return sr, nil
-			})
+			deps := &launcherDeps{
+				in:          term.TTY,
+				out:         term.TTY,
+				errOut:      term.TTY,
+				releaseWait: 15 * time.Millisecond,
+				openReader: func(io.Reader) (cancelreader.CancelReader, error) {
+					return sr, nil
+				},
+			}
 			t.Cleanup(func() {
 				sr.letGo()
 				_ = keyread.Release(term.TTY)
-				restoreReader()
-				restoreWait()
-				restoreFiles()
-				os.Stderr = oldErr
 			})
 
 			be := newFakeBackend()
@@ -146,7 +142,7 @@ func TestLauncherRefusesAttachHandoffWhenReaderStuckInRealProgram(t *testing.T) 
 
 			done := make(chan error, 1)
 			go func() {
-				done <- runWith(context.Background(), be, Options{Now: func() time.Time { return now }})
+				done <- runWith(context.Background(), be, Options{Now: func() time.Time { return now }, deps: deps})
 			}()
 
 			term.WaitFor("auth-fix")

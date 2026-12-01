@@ -102,7 +102,7 @@ func TestGuideHandoffWaitsForCreateCleanup(t *testing.T) {
 			t.Fatal("the launcher handed off before the provider cleaned up")
 		}
 		_ = lifecycleWait(t, reply) // the old program drops this reply
-		m.openBg(m.ctx)
+		m.openBg(m.rootContext())
 		_ = m.resumeAfterAttach(attachDoneMsg{host: h.name(), id: "s2", name: "newjob", res: client.AttachResult{Detached: true}})
 		if m.modal != g || g.run || g.err == nil || g.checks[0].state != ckFailed {
 			t.Fatalf("the interrupted guide cannot retry: modal=%T run=%v err=%v checks=%+v", m.modal, g.run, g.err, g.checks)
@@ -147,7 +147,7 @@ func TestGuideUninvokedCreateRetiresWithoutStartingProvider(t *testing.T) {
 					m.Close()
 				case "handoff":
 					m.pauseBg()
-					m.openBg(m.ctx)
+					m.openBg(m.rootContext())
 					_ = m.resumeAfterExec(nil)
 				case "escape":
 					_ = g.back(m)
@@ -180,10 +180,10 @@ func TestGuideDroppedSuccessfulCreateIsRetainedOnce(t *testing.T) {
 				m.Close()
 			case "handoff":
 				m.pauseBg()
-				m.openBg(m.ctx)
+				m.openBg(m.rootContext())
 				_ = m.resumeAfterExec(nil)
 				w, ok := m.modal.(*wizard)
-				if !ok || w.host.Name != "made" || !w.run || w.ctx == nil || w.ctx.Err() != nil {
+				if !ok || w.host.Name != "made" || !w.run || w.cancel == nil || m.backgroundContext().Err() != nil {
 					t.Fatal("resume lost the result or cancelled its newly started wizard")
 				}
 			default:
@@ -211,7 +211,7 @@ func TestGuideDroppedSSHReplyResetsRunningStepAtHandoff(t *testing.T) {
 			g.step, g.plan.Name = step, "server"
 			msg := ownerResult(t, g.sshCheck(m, "server"))
 			m.pauseBg()
-			m.openBg(m.ctx)
+			m.openBg(m.rootContext())
 			_ = m.resumeAfterExec(nil)
 			if g.run || g.err == nil || g.checks[0].state != ckFailed {
 				t.Fatal("the interrupted SSH step cannot retry")

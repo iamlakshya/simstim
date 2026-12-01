@@ -44,29 +44,24 @@ func (n *noopCancelReader) Close() error {
 	return nil
 }
 
-func withFakeLauncherIO(t *testing.T, termFn func(*os.File) bool, progFn func(context.Context, tea.Model, io.Reader, io.Writer) error) string {
+func withFakeLauncherIO(t *testing.T, termFn func(*os.File) bool, progFn func(context.Context, tea.Model, io.Reader, io.Writer) error) (*launcherDeps, string) {
 	t.Helper()
 	errPath := filepath.Join(t.TempDir(), "stderr.txt")
 	errFile, err := os.Create(errPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldErr := os.Stderr
-	oldTerm, oldProg, oldState := isTerminal, runProgram, launcherState
-	launcherState = func(int) (*term.State, error) { return nil, nil }
-	restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) {
-		return newNoopCancelReader(), nil
-	})
-	os.Stderr = errFile
-	isTerminal = termFn
-	runProgram = progFn
-	t.Cleanup(func() {
-		restoreReader()
-		os.Stderr = oldErr
-		isTerminal, runProgram, launcherState = oldTerm, oldProg, oldState
-		_ = errFile.Close()
-	})
-	return errPath
+	t.Cleanup(func() { _ = errFile.Close() })
+	deps := &launcherDeps{
+		errOut:     errFile,
+		isTerminal: termFn,
+		getState:   func(int) (*term.State, error) { return nil, nil },
+		openReader: func(io.Reader) (cancelreader.CancelReader, error) {
+			return newNoopCancelReader(), nil
+		},
+		runProgram: progFn,
+	}
+	return deps, errPath
 }
 
 type progStepper struct {
@@ -158,7 +153,7 @@ func TestLauncherStopsCleanlyWhenAttachReaderStuck(t *testing.T) {
 	be.attach = client.AttachResult{Detached: true, ReaderStuck: true}
 
 	runs := 0
-	errPath := withFakeLauncherIO(t,
+	deps, errPath := withFakeLauncherIO(t,
 		func(*os.File) bool { return true },
 		func(_ context.Context, pm tea.Model, _ io.Reader, _ io.Writer) error {
 			runs++
@@ -178,7 +173,7 @@ func TestLauncherStopsCleanlyWhenAttachReaderStuck(t *testing.T) {
 		},
 	)
 
-	if err := runWith(context.Background(), be, Options{Now: func() time.Time { return now }}); err != nil {
+	if err := runWith(context.Background(), be, Options{Now: func() time.Time { return now }, deps: deps}); err != nil {
 		t.Fatalf("runWith = %v", err)
 	}
 	if runs != 1 {
@@ -212,7 +207,7 @@ func TestLauncherResumesAfterCleanAttachHandoff(t *testing.T) {
 	runs := 0
 	var resumedToast string
 	var connCount int
-	withFakeLauncherIO(t,
+	deps, _ := withFakeLauncherIO(t,
 		func(*os.File) bool { return true },
 		func(_ context.Context, pm tea.Model, _ io.Reader, _ io.Writer) error {
 			runs++
@@ -248,7 +243,7 @@ func TestLauncherResumesAfterCleanAttachHandoff(t *testing.T) {
 		},
 	)
 
-	if err := runWith(context.Background(), be, Options{Now: func() time.Time { return now }}); err != nil {
+	if err := runWith(context.Background(), be, Options{Now: func() time.Time { return now }, deps: deps}); err != nil {
 		t.Fatalf("runWith = %v", err)
 	}
 	if runs != 2 {
@@ -306,7 +301,7 @@ func TestLauncherDropsUnadoptedDialAcrossAttachHandoff(t *testing.T) {
 	runs := 0
 	var connsAfterResume int
 	var slowOnlineAfterResume bool
-	withFakeLauncherIO(t,
+	deps, _ := withFakeLauncherIO(t,
 		func(*os.File) bool { return true },
 		func(_ context.Context, pm tea.Model, _ io.Reader, _ io.Writer) error {
 			runs++
@@ -358,7 +353,7 @@ func TestLauncherDropsUnadoptedDialAcrossAttachHandoff(t *testing.T) {
 		},
 	)
 
-	if err := runWith(context.Background(), be, Options{Now: func() time.Time { return now }}); err != nil {
+	if err := runWith(context.Background(), be, Options{Now: func() time.Time { return now }, deps: deps}); err != nil {
 		t.Fatalf("runWith = %v", err)
 	}
 	if !slowClosedDuringAttach {
@@ -401,7 +396,7 @@ func TestLauncherWaitDoneDoesNotAccumulateAndHandlesCloseDuringAttach(t *testing
 
 	runs := 0
 	var statusAfterClose connStatus
-	withFakeLauncherIO(t,
+	deps, _ := withFakeLauncherIO(t,
 		func(*os.File) bool { return true },
 		func(_ context.Context, pm tea.Model, _ io.Reader, _ io.Writer) error {
 			runs++
@@ -435,7 +430,7 @@ func TestLauncherWaitDoneDoesNotAccumulateAndHandlesCloseDuringAttach(t *testing
 		},
 	)
 
-	if err := runWith(context.Background(), be, Options{Now: func() time.Time { return now }}); err != nil {
+	if err := runWith(context.Background(), be, Options{Now: func() time.Time { return now }, deps: deps}); err != nil {
 		t.Fatalf("runWith = %v", err)
 	}
 	if runs != cycles+1 {
@@ -473,7 +468,7 @@ func TestLauncherRestartsInterruptedDoctorAfterAttachHandoff(t *testing.T) {
 
 	runs := 0
 	var distroAfterResume string
-	withFakeLauncherIO(t,
+	deps, _ := withFakeLauncherIO(t,
 		func(*os.File) bool { return true },
 		func(_ context.Context, pm tea.Model, _ io.Reader, _ io.Writer) error {
 			runs++
@@ -509,7 +504,7 @@ func TestLauncherRestartsInterruptedDoctorAfterAttachHandoff(t *testing.T) {
 		},
 	)
 
-	if err := runWith(context.Background(), be, Options{Now: func() time.Time { return now }}); err != nil {
+	if err := runWith(context.Background(), be, Options{Now: func() time.Time { return now }, deps: deps}); err != nil {
 		t.Fatalf("runWith = %v", err)
 	}
 	if doctorCalls.Load() < 2 {
@@ -525,21 +520,22 @@ func TestLauncherRestartsInterruptedDoctorAfterAttachHandoff(t *testing.T) {
 func TestLauncherChecksStderrAndInputAllowed(t *testing.T) {
 	be := newFakeBackend()
 	runs := 0
-	withFakeLauncherIO(t,
-		func(f *os.File) bool { return f != os.Stderr },
+	var deps *launcherDeps
+	deps, _ = withFakeLauncherIO(t,
+		func(f *os.File) bool { return f != deps.errOut },
 		func(context.Context, tea.Model, io.Reader, io.Writer) error { runs++; return nil },
 	)
-	err := runWith(context.Background(), be, Options{})
+	err := runWith(context.Background(), be, Options{deps: deps})
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "launcher_no_terminal" || ue.Kind != client.KindFailed || runs != 0 {
 		t.Fatalf("redirected stderr: err=%v (code=%v), runs=%d", err, ue, runs)
 	}
 
-	withFakeLauncherIO(t,
+	deps, _ = withFakeLauncherIO(t,
 		func(*os.File) bool { return true },
 		func(context.Context, tea.Model, io.Reader, io.Writer) error { runs++; return nil },
 	)
-	err = runWith(client.WithoutInput(context.Background()), be, Options{})
+	err = runWith(client.WithoutInput(context.Background()), be, Options{deps: deps})
 	ue = nil
 	if !errors.As(err, &ue) || ue.Code != "no_input" || ue.Kind != client.KindNeedsAnswer || runs != 0 {
 		t.Fatalf("WithoutInput: err=%v (ue=%+v), runs=%d", err, ue, runs)

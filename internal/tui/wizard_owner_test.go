@@ -37,7 +37,7 @@ func ownerOnlineHost(t *testing.T, m *Model, be *handoffBackend, h client.Host) 
 	if m.hostByName(h.Name) != nil {
 		return
 	}
-	c, err := be.Dial(m.ctx, h)
+	c, err := be.Dial(m.rootContext(), h)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ type ownerWizardState struct {
 
 func observeOwnerWizard(w *wizard) ownerWizardState {
 	return ownerWizardState{step: w.step, seq: w.seq, host: w.host, run: w.run, checking: w.checking, starting: w.starting, saved: w.saved,
-		contextLive: w.ctx != nil && w.ctx.Err() == nil, waiting: w.waiting, conn: w.conn, checks: append([]check(nil), w.checks...), info: w.info, plat: w.plat, flow: w.flow, err: w.err}
+		contextLive: w.cancel != nil, waiting: w.waiting, conn: w.conn, checks: append([]check(nil), w.checks...), info: w.info, plat: w.plat, flow: w.flow, err: w.err}
 }
 
 func TestWizardRepliesBelongToTheirModal(t *testing.T) {
@@ -212,7 +212,7 @@ func TestWizardRepliesRequireCurrentRequestAndStage(t *testing.T) {
 func TestGenericAndWizardSaveRepliesStaySeparate(t *testing.T) {
 	m, _, w, _, _ := newHandoffCommandModel(t)
 	w.step, w.run = wzReady, true
-	w.ctx, w.cancel = context.WithCancel(m.ctx)
+	_, w.cancel = context.WithCancel(m.rootContext())
 	before := observeOwnerWizard(w)
 	err := &client.UserError{Msg: "generic save failed", Hint: "Try again.", Code: "save_failed"}
 	_ = m.onHostSaved(hostSavedMsg{host: w.host, err: err})

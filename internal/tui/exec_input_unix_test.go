@@ -38,54 +38,53 @@ func TestExecInputFailureQuitsRealProgramAndRestoresTerminal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			oldErr, oldProgram := os.Stderr, runProgram
-			os.Stderr = terminal.TTY
-			restoreFiles := SetLauncherFiles(terminal.TTY, terminal.TTY)
 			reader := newDemoHeldReader(mode != "pause-left-stuck-reader")
 			// This first reader really exits when successful cancellation is
 			// requested, unlike the deliberately stuck reader in the third case.
 			factoryError := errors.New("test input factory failed")
 			var opens, callback atomic.Int32
-			restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) {
-				if opens.Add(1) == 1 {
-					return &execCancellableReader{demoHeldReader: reader}, nil
-				}
-				return nil, factoryError
-			})
 			child := newDemoHeldReader(false)
 			childDone := make(chan struct{})
 			t.Cleanup(func() {
 				reader.unblock()
 				child.unblock()
 				_ = keyread.Release(terminal.TTY)
-				restoreReader()
-				restoreFiles()
-				os.Stderr, runProgram = oldErr, oldProgram
 			})
-			runProgram = func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
-				m := pm.(*framed).m.(*Model)
-				m.handoff = false // exercise the direct tea.Exec adapter independently
-				x := &funcExec{run: func(*os.File, *os.File) error {
-					if mode == "exec-left-stuck-reader" {
-						go func() { defer close(childDone); _, _ = child.Read(make([]byte, 1)) }()
-						<-child.entered
-						keyread.HoldStuck(terminal.TTY, child.Close, childDone, keyread.ErrCannotCancel)
+			deps := &launcherDeps{
+				in:     terminal.TTY,
+				out:    terminal.TTY,
+				errOut: terminal.TTY,
+				openReader: func(io.Reader) (cancelreader.CancelReader, error) {
+					if opens.Add(1) == 1 {
+						return &execCancellableReader{demoHeldReader: reader}, nil
 					}
-					return nil
-				}}
-				first := func() tea.Msg {
-					<-reader.entered
-					return m.execWithInput(x, func(error) tea.Msg {
-						callback.Add(1)
-						return tea.QuitMsg{}
-					})()
-				}
-				_, err := tea.NewProgram(execInitialModel{Model: pm, first: first}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
-				return err
+					return nil, factoryError
+				},
+				runProgram: func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
+					m := pm.(*framed).m.(*Model)
+					m.handoff = false // exercise the direct tea.Exec adapter independently
+					x := &funcExec{run: func(*os.File, *os.File) error {
+						if mode == "exec-left-stuck-reader" {
+							go func() { defer close(childDone); _, _ = child.Read(make([]byte, 1)) }()
+							<-child.entered
+							keyread.HoldStuck(terminal.TTY, child.Close, childDone, keyread.ErrCannotCancel)
+						}
+						return nil
+					}}
+					first := func() tea.Msg {
+						<-reader.entered
+						return m.execWithInput(x, func(error) tea.Msg {
+							callback.Add(1)
+							return tea.QuitMsg{}
+						})()
+					}
+					_, err := tea.NewProgram(execInitialModel{Model: pm, first: first}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
+					return err
+				},
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			err = runWith(ctx, newFakeBackend(), Options{})
+			err = runWith(ctx, newFakeBackend(), Options{deps: deps})
 			var ue *client.UserError
 			wantCode := "terminal_busy"
 			if mode == "factory-fails" {

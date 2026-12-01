@@ -33,9 +33,12 @@ func (g *guide) keyKey(m *Model, ks string) tea.Cmd {
 		if g.plan.Key != "" {
 			return nil
 		}
-		ctx := m.ctx
+		fallbackCtx := m.rootContext()
 		// ssh-keygen asks its own questions, so it gets the terminal.
-		x := &funcExec{run: func(in, out *os.File) error {
+		x := &funcExec{runCtx: func(ctx context.Context, in, out *os.File) error {
+			if ctx == nil || ctx == context.Background() {
+				ctx = fallbackCtx
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}

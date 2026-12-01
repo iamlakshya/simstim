@@ -13,10 +13,7 @@ import (
 	plainscreen "github.com/iamlakshya/simstim/internal/screen"
 )
 
-// PeekBytes is how much of a session's newest output a peek reads.
-const PeekBytes = plainscreen.PeekBytes
-
-const peekBytes = PeekBytes
+const peekBytes = plainscreen.PeekBytes
 
 // previewState is the preview of the selected session.
 type previewState struct {
@@ -170,13 +167,6 @@ type screenShot struct {
 func renderScreen(data []byte, cols, rows int) *screenShot {
 	s := plainscreen.Render(data, cols, rows)
 	return &screenShot{lines: s.Lines, bottom: s.Bottom, blank: s.Blank}
-}
-
-// RenderPlainScreen renders a session's peek bytes with the launcher's terminal
-// model and returns one plain-text line for each row, without escape sequences
-// and without spaces at the ends of lines (docs/contributing/cli-spec.md 9.6).
-func RenderPlainScreen(data []byte, cols, rows int) []string {
-	return plainscreen.RenderPlain(data, cols, rows)
 }
 
 // view returns h rows of w cells: the bottom of the screen, cut to the width.

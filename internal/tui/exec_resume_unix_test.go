@@ -33,21 +33,9 @@ func TestExecResumesKeyboardAfterOrdinaryCommandResult(t *testing.T) {
 			}
 			first, next := newDemoHeldReader(true), newDemoHeldReader(true)
 			var opens atomic.Int32
-			restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) {
-				if opens.Add(1) == 1 {
-					return &execCancellableReader{first}, nil
-				}
-				return &execCancellableReader{next}, nil
-			})
-			oldErr, oldProgram := os.Stderr, runProgram
-			os.Stderr = terminal.TTY
-			restoreFiles := SetLauncherFiles(terminal.TTY, terminal.TTY)
 			t.Cleanup(func() {
 				first.unblock()
 				next.unblock()
-				restoreReader()
-				restoreFiles()
-				os.Stderr, runProgram = oldErr, oldProgram
 			})
 			commandError := errors.New("command failed without breaking input")
 			var wantError error
@@ -55,16 +43,27 @@ func TestExecResumesKeyboardAfterOrdinaryCommandResult(t *testing.T) {
 				wantError = commandError
 			}
 			results := make(chan error, 1)
-			runProgram = func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
-				m := pm.(*framed).m.(*Model)
-				m.handoff = false // exercise the direct tea.Exec adapter independently
-				x := &funcExec{run: func(*os.File, *os.File) error { return wantError }}
-				start := func() tea.Msg {
-					<-first.entered
-					return m.execWithInput(x, func(err error) tea.Msg { results <- err; return nil })()
-				}
-				_, err := tea.NewProgram(execInitialModel{Model: pm, first: start}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
-				return err
+			deps := &launcherDeps{
+				in:     terminal.TTY,
+				out:    terminal.TTY,
+				errOut: terminal.TTY,
+				openReader: func(io.Reader) (cancelreader.CancelReader, error) {
+					if opens.Add(1) == 1 {
+						return &execCancellableReader{first}, nil
+					}
+					return &execCancellableReader{next}, nil
+				},
+				runProgram: func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
+					m := pm.(*framed).m.(*Model)
+					m.handoff = false // exercise the direct tea.Exec adapter independently
+					x := &funcExec{run: func(*os.File, *os.File) error { return wantError }}
+					start := func() tea.Msg {
+						<-first.entered
+						return m.execWithInput(x, func(err error) tea.Msg { results <- err; return nil })()
+					}
+					_, err := tea.NewProgram(execInitialModel{Model: pm, first: start}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
+					return err
+				},
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -81,7 +80,7 @@ func TestExecResumesKeyboardAfterOrdinaryCommandResult(t *testing.T) {
 				case <-ctx.Done():
 				}
 			}()
-			if err := runWith(ctx, newFakeBackend(), Options{}); err != nil {
+			if err := runWith(ctx, newFakeBackend(), Options{deps: deps}); err != nil {
 				t.Fatalf("ordinary command result ended the launcher: %v", err)
 			}
 			<-typed

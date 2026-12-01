@@ -8,6 +8,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/keymap"
+	plainscreen "github.com/iamlakshya/simstim/internal/screen"
 )
 
 func TestKeymapTableMatchesRegistry(t *testing.T) {
@@ -61,18 +62,18 @@ func TestWithKeymap(t *testing.T) {
 }
 
 func TestKeymapPeekAndOldPreviewAlias(t *testing.T) {
-	known := KeymapCommands()
+	known := keymap.Commands()
 	if !slices.Contains(known, "session: peek") {
-		t.Fatalf("KeymapCommands missing session: peek: %v", known)
+		t.Fatalf("keymap.Commands missing session: peek: %v", known)
 	}
 	if slices.Contains(known, "session: preview") {
-		t.Fatalf("KeymapCommands still contains retired session: preview: %v", known)
+		t.Fatalf("keymap.Commands still contains retired session: preview: %v", known)
 	}
 
 	// Retired "session: preview" still rebinds "session: peek".
 	s := client.Settings{Keymap: map[string]any{"session: preview": "p"}}
 	var peekKeys []string
-	for _, e := range Keymap(s) {
+	for _, e := range keymap.Resolve(s.Keymap) {
 		if e.Command == "session: peek" {
 			peekKeys = e.Keys
 		}
@@ -80,14 +81,14 @@ func TestKeymapPeekAndOldPreviewAlias(t *testing.T) {
 	if !slices.Equal(peekKeys, []string{"p"}) {
 		t.Errorf("old alias keys = %v, want [p]", peekKeys)
 	}
-	if used := UsedOldKeymapNames(s.Keymap); !slices.Equal(used, []string{"session: preview"}) {
-		t.Errorf("UsedOldKeymapNames = %v", used)
+	if used := keymap.UsedOldNames(s.Keymap); !slices.Equal(used, []string{"session: preview"}) {
+		t.Errorf("keymap.UsedOldNames = %v", used)
 	}
 
 	// Explicit "session: peek" takes precedence over "session: preview".
 	s.Keymap["session: peek"] = "k"
 	peekKeys = nil
-	for _, e := range Keymap(s) {
+	for _, e := range keymap.Resolve(s.Keymap) {
 		if e.Command == "session: peek" {
 			peekKeys = e.Keys
 		}
@@ -111,7 +112,7 @@ func TestKeymapPeekAndOldPreviewAlias(t *testing.T) {
 
 func TestRenderPlainScreen(t *testing.T) {
 	raw := []byte("\x1b[31mhello world\x1b[0m   \r\n\x1b]8;;https://example.invalid\x07link\x1b]8;;\x07  \r\n日本語\u202e\r\n")
-	lines := RenderPlainScreen(raw, 20, 6)
+	lines := plainscreen.RenderPlain(raw, 20, 6)
 	if len(lines) != 6 {
 		t.Fatalf("len(lines) = %d, want 6", len(lines))
 	}

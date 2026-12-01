@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -32,35 +31,34 @@ func TestLauncherRestoresModeFromBeforeReaderFactory(t *testing.T) {
 			}
 			reader := newDemoHeldReader(mode != "stuck")
 			factoryError := errors.New("factory changed mode then failed")
-			restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) {
-				if _, err := term.MakeRaw(int(terminal.TTY.Fd())); err != nil {
-					return nil, err
-				}
-				if mode == "factory-fails" {
-					return nil, factoryError
-				}
-				if mode == "stuck" {
-					return reader, nil
-				}
-				return &execCancellableReader{reader}, nil
-			})
-			oldErr, oldProgram := os.Stderr, runProgram
-			os.Stderr = terminal.TTY
-			restoreFiles := SetLauncherFiles(terminal.TTY, terminal.TTY)
+			deps := &launcherDeps{
+				in:     terminal.TTY,
+				out:    terminal.TTY,
+				errOut: terminal.TTY,
+				openReader: func(io.Reader) (cancelreader.CancelReader, error) {
+					if _, err := term.MakeRaw(int(terminal.TTY.Fd())); err != nil {
+						return nil, err
+					}
+					if mode == "factory-fails" {
+						return nil, factoryError
+					}
+					if mode == "stuck" {
+						return reader, nil
+					}
+					return &execCancellableReader{reader}, nil
+				},
+				runProgram: func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
+					_, err := tea.NewProgram(execInitialModel{Model: pm, first: func() tea.Msg { <-reader.entered; return tea.QuitMsg{} }}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
+					return err
+				},
+			}
 			t.Cleanup(func() {
 				reader.unblock()
 				_ = keyread.Release(terminal.TTY)
-				restoreReader()
-				restoreFiles()
-				os.Stderr, runProgram = oldErr, oldProgram
 			})
-			runProgram = func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
-				_, err := tea.NewProgram(execInitialModel{Model: pm, first: func() tea.Msg { <-reader.entered; return tea.QuitMsg{} }}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
-				return err
-			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			err = runWith(ctx, newFakeBackend(), Options{})
+			err = runWith(ctx, newFakeBackend(), Options{deps: deps})
 			if mode == "factory-fails" {
 				if !errors.Is(err, factoryError) {
 					t.Fatalf("factory error=%v", err)

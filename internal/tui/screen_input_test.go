@@ -25,7 +25,7 @@ func TestScreenInputErrorsNameTheScreen(t *testing.T) {
 			{"no-input-and-no-terminal", true, false},
 		} {
 			t.Run(what+"/"+tc.name, func(t *testing.T) {
-				withFakeLauncherIO(t, func(*os.File) bool { return tc.terminal }, func(context.Context, tea.Model, io.Reader, io.Writer) error {
+				deps, _ := withFakeLauncherIO(t, func(*os.File) bool { return tc.terminal }, func(context.Context, tea.Model, io.Reader, io.Writer) error {
 					t.Fatal("opened a program with input unavailable")
 					return nil
 				})
@@ -39,9 +39,9 @@ func TestScreenInputErrorsNameTheScreen(t *testing.T) {
 				var err error
 				switch what {
 				case "the demo":
-					err = RunDemo(ctx, true)
+					err = runDemoWith(ctx, true, Options{deps: deps})
 				default:
-					err = runWith(ctx, newFakeBackend(), Options{Switcher: what == "the switcher"})
+					err = runWith(ctx, newFakeBackend(), Options{Switcher: what == "the switcher", deps: deps})
 				}
 				var ue *client.UserError
 				hint := map[string]string{"the launcher": "ls", "the switcher": "flip <host>/<session>", "the demo": "help demo"}[what]

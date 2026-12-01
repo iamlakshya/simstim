@@ -19,7 +19,11 @@ import (
 // RunDemo opens the launcher on sample data. With empty, it shows the
 // first-run screen instead.
 func RunDemo(ctx context.Context, empty bool) error {
-	return runNamed(ctx, newDemoBackend(empty), Options{}, "the demo", brand.Name+" help demo (shows how to try the demo)")
+	return runDemoWith(ctx, empty, Options{})
+}
+
+func runDemoWith(ctx context.Context, empty bool, o Options) error {
+	return runNamed(ctx, newDemoBackend(empty), o, "the demo", brand.Name+" help demo (shows how to try the demo)")
 }
 
 type demoBackend struct {

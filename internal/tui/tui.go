@@ -18,20 +18,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
-	"golang.org/x/term"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-)
-
-var (
-	isTerminal = func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
-	runProgram = func(ctx context.Context, m tea.Model, in io.Reader, out io.Writer) error {
-		if _, err := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out)).Run(); err != nil {
-			return fmt.Errorf("run the launcher: %w", err)
-		}
-		return nil
-	}
 )
 
 // Run opens the launcher, with no providers for the guided setup.
@@ -61,8 +51,9 @@ func runNamed(ctx context.Context, be Backend, o Options, what, hint string) err
 			Kind: client.KindNeedsAnswer,
 		}
 	}
-	in, out := launcherIn(), launcherOut()
-	if !isTerminal(in) || !isTerminal(out) || !isTerminal(os.Stderr) {
+	deps := o.deps.resolve()
+	in, out, errOut := deps.in, deps.out, deps.errOut
+	if !deps.isTerminal(in) || !deps.isTerminal(out) || !deps.isTerminal(errOut) {
 		return &client.UserError{Msg: what + " needs a terminal", Hint: hint, Code: "launcher_no_terminal", Kind: client.KindFailed}
 	}
 	o.Motion = motionOn(be.Settings().UI.Motion, os.Getenv)
@@ -72,7 +63,7 @@ func runNamed(ctx context.Context, be Backend, o Options, what, hint string) err
 	prog := timeFrames(m)
 	resumed := false
 	for {
-		li, err := startLauncherInput(in)
+		li, err := startLauncherInput(in, deps)
 		if err != nil {
 			if resumed {
 				return resumeInputError(err)
@@ -80,7 +71,7 @@ func runNamed(ctx context.Context, be Backend, o Options, what, hint string) err
 			return err
 		}
 		m.stopInput = li.finish
-		err = runProgram(ctx, prog, li, out)
+		err = deps.runProgram(ctx, prog, li, out)
 		stuck := li.finish()
 		li.restoreTerminal()
 		m.pauseBg()
@@ -97,7 +88,7 @@ func runNamed(ctx context.Context, be Backend, o Options, what, hint string) err
 		if m.pendingExec != nil {
 			prog, err = m.runPendingExec(ctx, in, out, stuck)
 		} else {
-			prog, err = m.runPendingAttach(ctx, in, out, stuck)
+			prog, err = m.runPendingAttach(ctx, in, out, errOut, stuck)
 		}
 		if ctx.Err() != nil {
 			return nil
@@ -151,7 +142,7 @@ func (m *Model) needYou() int {
 	n := 0
 	for _, h := range m.hosts {
 		for _, s := range h.sessions {
-			if s.State == "needs_input" {
+			if s.State == api.StateNeedsInput {
 				n++
 			}
 		}
@@ -289,7 +280,6 @@ func (f *funcExec) runWithContext(ctx context.Context) (err error) {
 type pendingAttach struct {
 	opts           client.AttachOptions
 	host, id, name string
-	save           func()
 }
 
 type resumedModel struct {
@@ -320,13 +310,13 @@ func (m *Model) attachTo(h *hostConn, id, name string) tea.Cmd {
 	save := m.remember()
 	var res client.AttachResult
 	var aerr error
-	be, ctx, host := m.be, m.ctx, h.name()
+	be, ctx, host := m.be, m.rootContext(), h.name()
 	save = func(sessions func()) func() {
 		return func() { sessions(); be.RememberLast(host, id, name) }
 	}(save)
 	if m.handoff {
-		m.pendingAttach = &pendingAttach{opts: o, host: host, id: id, name: name, save: save}
-		return tea.Batch(warnCmd, m.quitForHandoff())
+		m.pendingAttach = &pendingAttach{opts: o, host: host, id: id, name: name}
+		return tea.Batch(warnCmd, m.quitForHandoffAfter(save))
 	}
 	x := &funcExec{run: func(in, out *os.File) error {
 		if fresh, warn := readBackendSettings(be); warn == "" {

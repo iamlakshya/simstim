@@ -35,20 +35,19 @@ func TestConcurrentLauncherFinishJoinsTheSameStop(t *testing.T) {
 	terminal := hosttest.NewTerminal(t, 90, 30)
 	held := newDemoHeldReader(false)
 	reader := gatedLauncherCancel{demoHeldReader: held, cancelling: make(chan struct{}), continueCancel: make(chan struct{})}
-	restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) { return reader, nil })
-	oldWait := waitLauncherFinish
 	joined := make(chan struct{})
-	waitLauncherFinish = func(done <-chan struct{}) { close(joined); <-done }
+	deps := launcherDeps{
+		openReader: func(io.Reader) (cancelreader.CancelReader, error) { return reader, nil },
+		waitFinish: func(done <-chan struct{}) { close(joined); <-done },
+	}
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(reader.continueCancel) }) }
 	t.Cleanup(func() {
 		release()
 		held.unblock()
 		_ = keyread.Release(terminal.TTY)
-		restoreReader()
-		waitLauncherFinish = oldWait
 	})
-	li, err := startLauncherInput(terminal.TTY)
+	li, err := startLauncherInput(terminal.TTY, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,9 +89,9 @@ func TestConcurrentLauncherFinishJoinsTheSameStop(t *testing.T) {
 // finished stop must not restore modes over a later terminal owner's raw mode.
 func TestLateLauncherFinishLeavesTheNextOwnerModeAlone(t *testing.T) {
 	terminal := hosttest.NewTerminal(t, 90, 30)
-	restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) { return newNoopCancelReader(), nil })
-	defer restoreReader()
-	li, err := startLauncherInput(terminal.TTY)
+	li, err := startLauncherInput(terminal.TTY, launcherDeps{
+		openReader: func(io.Reader) (cancelreader.CancelReader, error) { return newNoopCancelReader(), nil },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

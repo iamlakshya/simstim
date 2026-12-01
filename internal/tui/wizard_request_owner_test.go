@@ -36,14 +36,16 @@ func TestWizardAgentRequestsGetNewEpochs(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			m, _, w, be, _ := newHandoffCommandModel(t)
 			stale := prepareOwnerWizard(t, m, be, w, kind, true)
-			oldCtx := w.ctx
+			oldCancelled := false
+			origCancel := w.cancel
+			w.cancel = func() { oldCancelled = true; origCancel() }
 			var command tea.Cmd
 			if kind == "agents" {
 				command = w.loadAgents(m)
 			} else {
 				command = w.runAct(m)
 			}
-			if oldCtx.Err() == nil {
+			if !oldCancelled {
 				t.Fatal("new agent request left the old context active")
 			}
 			before := observeOwnerWizard(w)
@@ -72,7 +74,7 @@ func TestWizardHandoffAllowsRetryAndRefreshesInterruptedChecks(t *testing.T) {
 		_ = m.onSetup(first)
 		w.checks = append(w.checks, check{name: "save", state: ckRunning})
 		m.pauseBg()
-		m.openBg(m.ctx)
+		m.openBg(m.rootContext())
 		_ = m.resumeWizard()
 		if w.run || w.checking || w.starting || w.conn != nil || w.err == nil || w.checks[len(w.checks)-1].state != ckFailed {
 			t.Fatal("handoff left setup wedged or pointing to a closed connection")
@@ -87,7 +89,7 @@ func TestWizardHandoffAllowsRetryAndRefreshesInterruptedChecks(t *testing.T) {
 		w.saved, w.step = true, wzReady
 		stale := w.loadAgents(m)
 		m.pauseBg()
-		m.openBg(m.ctx)
+		m.openBg(m.rootContext())
 		fresh := ownerResult(t, m.resumeWizard())
 		if ownerResult(t, stale) != nil {
 			t.Fatal("old deferred check ran after the handoff")
@@ -104,7 +106,7 @@ func TestWizardCloseInvalidatesAgentOperations(t *testing.T) {
 	w.saved, w.step = true, wzDone
 	ctx, _ := w.beginAgentOp(m)
 	_ = w.agentBack(m)
-	if m.modal != nil || ctx.Err() == nil || w.ctx != nil || w.cancel != nil {
+	if m.modal != nil || ctx.Err() == nil || w.cancel != nil {
 		t.Fatal("closing the summary retained its operation owner")
 	}
 }

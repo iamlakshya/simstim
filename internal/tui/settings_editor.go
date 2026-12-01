@@ -121,7 +121,7 @@ func (m *Model) openSettings() tea.Cmd {
 			Code: "editor_failed",
 		})
 	}
-	fallbackCtx := m.ctx
+	fallbackCtx := m.rootContext()
 	x := &funcExec{runCtx: func(execCtx context.Context, in, out *os.File) error {
 		ctx := execCtx
 		if ctx == nil || ctx == context.Background() {

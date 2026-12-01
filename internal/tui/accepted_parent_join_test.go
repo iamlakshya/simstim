@@ -93,7 +93,7 @@ func (b setupContextBackend) RememberSetup(ctx context.Context, host, repo strin
 func TestSetupAnswerPassesCurrentContextAndHashThroughBackend(t *testing.T) {
 	m, h, _, be, _ := newHandoffCommandModel(t)
 	m.pauseBg()
-	m.openBg(m.ctx)
+	m.openBg(m.rootContext())
 	current := m.backgroundContext()
 	entered, release := make(chan setupContextCall, 1), make(chan struct{})
 	var once sync.Once

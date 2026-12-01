@@ -110,7 +110,7 @@ func TestWizardRootStepHandoffSurvivesPauseBgAndResume(t *testing.T) {
 		t.Fatal("expected pendingExec to be queued in handoff mode")
 	}
 
-	// Simulate runNamed: pauseBg cancels m.bgCtx before runPendingExec runs sudo.
+	// Simulate runNamed: pauseBg cancels the background context before runPendingExec runs sudo.
 	m.pauseBg()
 
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)

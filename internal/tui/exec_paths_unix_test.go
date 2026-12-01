@@ -75,37 +75,36 @@ printf 'stdio-ok\n' > "$TEST_EXEC_RECORD"
 			t.Setenv("EDITOR", filepath.Join(h.Root, "bin", "fake-editor"))
 			t.Setenv("VISUAL", "")
 			t.Setenv("PATH", filepath.Join(h.Root, "bin")+":"+os.Getenv("PATH"))
-			oldErr, oldProgram := os.Stderr, runProgram
-			os.Stderr = terminal.TTY
-			restoreFiles := SetLauncherFiles(terminal.TTY, terminal.TTY)
 			reader := newDemoHeldReader(true)
 			var opens, ordinary atomic.Int32
 			resumeFailure := errors.New("entry point reader restart failed")
-			restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) {
-				if opens.Add(1) == 1 {
-					return &execCancellableReader{reader}, nil
-				}
-				return nil, resumeFailure
-			})
 			t.Cleanup(func() {
 				reader.unblock()
-				restoreReader()
-				restoreFiles()
-				os.Stderr, runProgram = oldErr, oldProgram
 			})
 			before, err := term.GetState(int(terminal.TTY.Fd()))
 			if err != nil {
 				t.Fatal(err)
 			}
 			be := newFakeBackend()
-			runProgram = func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
-				model := &execPathModel{Model: pm, action: action, readStarted: reader.entered, ordinary: &ordinary}
-				_, err := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
-				return err
+			deps := &launcherDeps{
+				in:     terminal.TTY,
+				out:    terminal.TTY,
+				errOut: terminal.TTY,
+				openReader: func(io.Reader) (cancelreader.CancelReader, error) {
+					if opens.Add(1) == 1 {
+						return &execCancellableReader{reader}, nil
+					}
+					return nil, resumeFailure
+				},
+				runProgram: func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
+					model := &execPathModel{Model: pm, action: action, readStarted: reader.entered, ordinary: &ordinary}
+					_, err := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
+					return err
+				},
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			err = runWith(ctx, be, Options{})
+			err = runWith(ctx, be, Options{deps: deps})
 			var ue *client.UserError
 			if !errors.As(err, &ue) || ue.Code != "terminal_failed" || !errors.Is(err, resumeFailure) || ordinary.Load() != 0 {
 				t.Fatalf("%s: runWith=%v (ue=%+v), ordinary callbacks=%d", action, err, ue, ordinary.Load())

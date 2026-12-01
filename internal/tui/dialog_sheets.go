@@ -142,9 +142,9 @@ func (d *details) view(m *Model) string {
 	}
 	if now := hostWallNow(h); now != "" {
 		val := now
-		if det.WallFloor != "" && wallLevelRank(now) < wallLevelRank(det.WallFloor) {
+		if det.WallFloor != "" && api.WallLevelRank(now) < api.WallLevelRank(det.WallFloor) {
 			val = sWarning.Render(now + " (below floor " + det.WallFloor + ")")
-		} else if wallLevelRank(now) <= wallLevelRank(api.LevelProcess) {
+		} else if api.WallLevelRank(now) <= api.WallLevelRank(api.LevelProcess) {
 			val = sWarning.Render(now)
 		}
 		body = append(body, field("Sandboxes", val))

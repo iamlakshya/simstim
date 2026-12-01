@@ -1,6 +1,10 @@
 package tui
 
-import tea "charm.land/bubbletea/v2"
+import (
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/iamlakshya/simstim/internal/api"
+)
 
 // onSSHHosts keeps the hosts from the SSH config, for the add-host wizard.
 func (m *Model) onSSHHosts(msg sshHostsMsg) tea.Cmd {
@@ -22,7 +26,7 @@ func (m *Model) needSpin() bool {
 			return true
 		}
 		for _, s := range h.sessions {
-			if s.State == "working" || s.State == "starting" || s.State == "needs_input" {
+			if s.State == api.StateWorking || s.State == api.StateStarting || s.State == api.StateNeedsInput {
 				return true
 			}
 		}

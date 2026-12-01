@@ -65,8 +65,8 @@ type wizard struct {
 	err         error
 	run         bool
 	seq         int
-	ctx         context.Context
 	cancel      context.CancelFunc
+	setupCtx    func(context.Context) (context.Context, context.CancelFunc)
 	conn        Conn
 	info        *client.HostInfo
 	baseline    client.HostBaseline
@@ -393,7 +393,7 @@ func (w *wizard) setup(m *Model) tea.Cmd {
 	idle := w.made && h.Machine != nil && onboard.PowersOffWhenIdle(h.Machine.Provider)
 	return tea.Batch(cleanup, m.bgCmd(func(context.Context) tea.Msg {
 		start := clock()
-		cctx, cancel := wizardSetupContext(ctx)
+		cctx, cancel := w.setupContext(ctx)
 		defer cancel()
 		var baseline client.HostBaseline
 		var hasBaseline bool

@@ -135,8 +135,8 @@ func (w *wizard) onSetupDone(m *Model, msg setupMsg) tea.Cmd {
 		}
 		w.checks = append(w.checks, c)
 	}
-	w.seq++
-	return m.saveWizardHost(w, w.ctx, w.seq, w.host, w.baseline, w.hasBaseline)
+	ctx, seq := w.beginSave(m)
+	return m.saveWizardHost(w, ctx, seq, w.host, w.baseline, w.hasBaseline)
 }
 
 // onSaved adds the saved host to the launcher, then checks its agents.

@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"sync"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
@@ -16,39 +18,58 @@ import (
 	"github.com/iamlakshya/simstim/internal/keyread"
 )
 
-var (
-	launcherIn          = func() *os.File { return os.Stdin }
-	launcherOut         = func() *os.File { return os.Stdout }
-	launcherState       = term.GetState
-	openLauncherReader  = uv.NewCancelReader
-	launcherReleaseWait = 5 * time.Second
-	waitLauncherFinish  = func(done <-chan struct{}) { <-done }
-)
-
-// SetLauncherReader overrides the launcher's CancelReader factory for a test.
-func SetLauncherReader(fn func(io.Reader) (cancelreader.CancelReader, error)) func() {
-	old := openLauncherReader
-	openLauncherReader = fn
-	return func() { openLauncherReader = old }
+// launcherDeps bundles the terminal and Bubble Tea hooks for one RunWith call
+// so tests can inject fakes without mutating package-level globals.
+type launcherDeps struct {
+	in          *os.File
+	out         *os.File
+	errOut      *os.File
+	isTerminal  func(*os.File) bool
+	getState    func(int) (*term.State, error)
+	openReader  func(io.Reader) (cancelreader.CancelReader, error)
+	releaseWait time.Duration
+	waitFinish  func(<-chan struct{})
+	runProgram  func(context.Context, tea.Model, io.Reader, io.Writer) error
 }
 
-// SetLauncherReleaseWait overrides how long the launcher waits for a cancelled
-// input read to exit before treating it as stuck.
-func SetLauncherReleaseWait(d time.Duration) func() {
-	old := launcherReleaseWait
-	launcherReleaseWait = d
-	return func() { launcherReleaseWait = old }
-}
-
-// SetLauncherFiles overrides the input and output terminal files for a test.
-func SetLauncherFiles(in, out *os.File) func() {
-	oldIn, oldOut := launcherIn, launcherOut
-	launcherIn = func() *os.File { return in }
-	launcherOut = func() *os.File { return out }
-	return func() {
-		launcherIn = oldIn
-		launcherOut = oldOut
+func (d *launcherDeps) resolve() launcherDeps {
+	var out launcherDeps
+	if d != nil {
+		out = *d
 	}
+	if out.in == nil {
+		out.in = os.Stdin
+	}
+	if out.out == nil {
+		out.out = os.Stdout
+	}
+	if out.errOut == nil {
+		out.errOut = os.Stderr
+	}
+	if out.isTerminal == nil {
+		out.isTerminal = func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
+	}
+	if out.getState == nil {
+		out.getState = term.GetState
+	}
+	if out.openReader == nil {
+		out.openReader = uv.NewCancelReader
+	}
+	if out.releaseWait <= 0 {
+		out.releaseWait = 5 * time.Second
+	}
+	if out.waitFinish == nil {
+		out.waitFinish = func(done <-chan struct{}) { <-done }
+	}
+	if out.runProgram == nil {
+		out.runProgram = func(ctx context.Context, m tea.Model, in io.Reader, out io.Writer) error {
+			if _, err := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out)).Run(); err != nil {
+				return fmt.Errorf("run the launcher: %w", err)
+			}
+			return nil
+		}
+	}
+	return out
 }
 
 type stuckLauncherError struct {
@@ -92,6 +113,7 @@ func stuckLauncherAttachError(pa *pendingAttach) error {
 type launcherInput struct {
 	in       *os.File
 	original *term.State
+	deps     launcherDeps
 
 	mu         sync.Mutex
 	cr         cancelreader.CancelReader
@@ -103,22 +125,23 @@ type launcherInput struct {
 	finishDone chan struct{}
 }
 
-func startLauncherInput(in *os.File) (*launcherInput, error) {
+func startLauncherInput(in *os.File, deps launcherDeps) (*launcherInput, error) {
+	deps = deps.resolve()
 	if err := keyread.CheckStuck(in); err != nil {
 		return nil, stuckLauncherBusyError(err)
 	}
-	original, err := launcherState(int(in.Fd()))
+	original, err := deps.getState(int(in.Fd()))
 	if err != nil {
 		return nil, fmt.Errorf("save the terminal mode: %w", err)
 	}
-	cr, err := openLauncherReader(in)
+	cr, err := deps.openReader(in)
 	if err != nil {
 		if original != nil {
 			_ = term.Restore(int(in.Fd()), original)
 		}
 		return nil, fmt.Errorf("read the terminal: %w", err)
 	}
-	return &launcherInput{in: in, original: original, cr: cr}, nil
+	return &launcherInput{in: in, original: original, deps: deps, cr: cr}, nil
 }
 
 func (li *launcherInput) Read(p []byte) (int, error) {
@@ -169,7 +192,7 @@ func (li *launcherInput) stopCurrent() bool {
 		case <-done:
 			_ = cr.Close()
 			return false
-		case <-time.After(launcherReleaseWait):
+		case <-time.After(li.deps.releaseWait):
 			cause = keyread.ErrReadGoesOn
 		}
 	} else {
@@ -193,7 +216,7 @@ func (li *launcherInput) finish() bool {
 	if li.finished {
 		done := li.finishDone
 		li.mu.Unlock()
-		waitLauncherFinish(done)
+		li.deps.waitFinish(done)
 		li.mu.Lock()
 		stuck := li.wasStuck
 		li.mu.Unlock()
@@ -222,7 +245,7 @@ func (li *launcherInput) resumeAfterExec() error {
 	if err := keyread.CheckStuck(li.in); err != nil {
 		return stuckLauncherBusyError(err)
 	}
-	cr, err := openLauncherReader(li.in)
+	cr, err := li.deps.openReader(li.in)
 	if err != nil {
 		return fmt.Errorf("read the terminal: %w", err)
 	}

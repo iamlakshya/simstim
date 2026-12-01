@@ -71,8 +71,15 @@ func (r *resumedExecModel) View() tea.View { return r.m.View() }
 // quitForHandoff stops the owned reader in a command before Bubble Tea joins
 // its input loop. The model itself stays responsive during a bounded stop.
 func (m *Model) quitForHandoff() tea.Cmd {
+	return m.quitForHandoffAfter(nil)
+}
+
+func (m *Model) quitForHandoffAfter(beforeStop func()) tea.Cmd {
 	stop := m.stopInput
 	return func() tea.Msg {
+		if beforeStop != nil {
+			beforeStop()
+		}
 		if stop != nil {
 			stop()
 		}
@@ -102,7 +109,7 @@ func (m *Model) runPendingExec(ctx context.Context, in, out *os.File, stuck bool
 	return timeFrames(&resumedExecModel{m: m, done: done}), nil
 }
 
-func (m *Model) runPendingAttach(ctx context.Context, in, out *os.File, stuck bool) (tea.Model, error) {
+func (m *Model) runPendingAttach(ctx context.Context, in, out, errOut *os.File, stuck bool) (tea.Model, error) {
 	pa := m.pendingAttach
 	if pa == nil {
 		return nil, nil
@@ -110,9 +117,6 @@ func (m *Model) runPendingAttach(ctx context.Context, in, out *os.File, stuck bo
 	m.clearHandoff()
 	if stuck {
 		return nil, stuckLauncherAttachError(pa)
-	}
-	if pa.save != nil {
-		pa.save()
 	}
 	if fresh, warn := readBackendSettings(m.be); warn == "" {
 		pa.opts.Settings = fresh
@@ -126,7 +130,10 @@ func (m *Model) runPendingAttach(ctx context.Context, in, out *os.File, stuck bo
 		if err != nil {
 			return nil, err
 		}
-		writeAttachEnd(os.Stderr, pa.name, pa.host, res)
+		if errOut == nil {
+			errOut = os.Stderr
+		}
+		writeAttachEnd(errOut, pa.name, pa.host, res)
 		return nil, nil
 	}
 	m.openBg(ctx)

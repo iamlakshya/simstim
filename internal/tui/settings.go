@@ -34,7 +34,7 @@ func (m *Model) nextSettingsSeq() uint64 {
 
 // oldKeymapWarning returns a notice when km uses a retired keymap name, or "".
 func oldKeymapWarning(km map[string]any) string {
-	used := UsedOldKeymapNames(km)
+	used := keymap.UsedOldNames(km)
 	if len(used) == 0 {
 		return ""
 	}

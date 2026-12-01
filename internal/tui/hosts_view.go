@@ -195,24 +195,11 @@ func hostWallNow(h *hostConn) string {
 	}
 	best := api.LevelNone
 	for _, w := range h.info.Walls {
-		if w.OK && wallLevelRank(w.Level) > wallLevelRank(best) {
+		if w.OK && api.WallLevelRank(w.Level) > api.WallLevelRank(best) {
 			best = w.Level
 		}
 	}
 	return best
-}
-
-func wallLevelRank(level string) int {
-	switch level {
-	case api.LevelMicroVM:
-		return 3
-	case api.LevelGVisor:
-		return 2
-	case api.LevelProcess:
-		return 1
-	default:
-		return 0
-	}
 }
 
 func hostHealthSeg(h *hostConn) (seg, bool) {
@@ -240,17 +227,17 @@ func hostWallSeg(h *hostConn) (seg, bool) {
 	floor := api.CleanText(h.host.WallFloor, 20)
 	now := hostWallNow(h)
 	switch {
-	case now != "" && floor != "" && wallLevelRank(now) < wallLevelRank(floor):
+	case now != "" && floor != "" && api.WallLevelRank(now) < api.WallLevelRank(floor):
 		return seg{now + " (<" + floor + ")", sWarning}, true
 	case now != "":
 		st := sFaint
-		if wallLevelRank(now) <= wallLevelRank(api.LevelProcess) {
+		if api.WallLevelRank(now) <= api.WallLevelRank(api.LevelProcess) {
 			st = sWarning
 		}
 		return seg{now, st}, true
 	case floor != "":
 		st := sFaint
-		if wallLevelRank(floor) <= wallLevelRank(api.LevelProcess) {
+		if api.WallLevelRank(floor) <= api.WallLevelRank(api.LevelProcess) {
 			st = sWarning
 		}
 		return seg{floor, st}, true

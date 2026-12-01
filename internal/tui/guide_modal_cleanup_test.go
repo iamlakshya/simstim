@@ -124,9 +124,12 @@ func TestStartQuestionRetiresPreparedWizardConnection(t *testing.T) {
 				if deliver {
 					save = m.onSetup(msg)
 				}
-				ctx, seq := w.ctx, w.seq
+				cancelled := false
+				origCancel := w.cancel
+				w.cancel = func() { cancelled = true; origCancel() }
+				seq := w.seq
 				cleanup := m.onStarted(lifecycleQuestion(t, m, h, kind))
-				if ctx.Err() != context.Canceled || w.seq == seq || w.run || w.checking || w.starting || w.conn != nil {
+				if !cancelled || w.seq == seq || w.run || w.checking || w.starting || w.conn != nil {
 					t.Fatal("the old wizard kept operation or connection ownership")
 				}
 				executeHandoffCommand(cleanup)
@@ -164,7 +167,7 @@ func TestGuideSuccessDuringCancellationStillPreparesSavedHost(t *testing.T) {
 	if msg.err != nil {
 		t.Fatal(msg.err)
 	}
-	m.openBg(m.ctx)
+	m.openBg(m.rootContext())
 	_ = m.resumeAfterExec(nil)
 	w, ok := m.modal.(*wizard)
 	if !ok || w.host.Name != "made" || !w.run || g.run || len(be.hosts) != 2 {

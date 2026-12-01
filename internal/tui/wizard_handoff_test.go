@@ -54,13 +54,13 @@ func TestWizardAcceptedConnectionSurvivesAttachHandoff(t *testing.T) {
 func TestAddHostRejectsDroppedWizardConnection(t *testing.T) {
 	m, _, _, be, _ := newHandoffCommandModel(t)
 	host := client.Host{Name: "new", SSH: "new"}
-	c, err := be.Dial(m.ctx, host)
+	c, err := be.Dial(m.rootContext(), host)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.conns.addUnadopted(c)
 	m.pauseBg()
-	m.openBg(m.ctx)
+	m.openBg(m.rootContext())
 	cmd := m.addHost(host, c, nil)
 	h := m.hostByName("new")
 	if h == nil || h.conn != nil {
@@ -81,7 +81,7 @@ func TestResumeClearsRenameAfterDroppedReply(t *testing.T) {
 	m.modal = nil
 	m.rename = &renameState{key: sessKey{h.name(), "s1"}, old: "job", busy: true}
 	m.pauseBg()
-	m.openBg(m.ctx)
+	m.openBg(m.rootContext())
 	_ = m.resumeAfterAttach(attachDoneMsg{host: h.name(), id: "s1", name: "job", res: client.AttachResult{Detached: true}})
 	if m.rename != nil {
 		t.Fatal("a dropped rename reply left the resumed launcher busy")
@@ -99,7 +99,7 @@ func TestResumeClearsInterruptedBundle(t *testing.T) {
 		t.Fatal("the bundle did not reach its command-delivery gate")
 	}
 	m.pauseBg()
-	m.openBg(m.ctx)
+	m.openBg(m.rootContext())
 	_ = m.resumeAfterAttach(attachDoneMsg{host: h.name(), id: "s1", name: "job", res: client.AttachResult{Detached: true}})
 	if m.dbg.bundling != nil {
 		t.Fatal("a dropped bundle result left the resumed launcher busy")

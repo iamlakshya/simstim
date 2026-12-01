@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"sort"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -42,11 +41,12 @@ type Options struct {
 	Local onboard.Local
 	// Engine is the shared core from the composition root (0066); nil uses a default.
 	Engine *engine.Engine
+	deps   *launcherDeps
 }
 
 // Model is the launcher: one list at a time, and the dialogs drawn over it.
 type Model struct {
-	ctx         context.Context
+	scope       runScope
 	be          Backend
 	eng         *engine.Engine
 	settings    client.Settings
@@ -135,10 +135,6 @@ type Model struct {
 	pendingExec   *pendingExec
 	stopInput     func() bool
 	inputErr      error
-	bgMu          sync.Mutex
-	bgCtx         context.Context
-	bgCancel      context.CancelFunc
-	bgWG          sync.WaitGroup
 	waiters       atomic.Int32
 	hostSaves     hostSaveCompletions
 }
@@ -158,7 +154,7 @@ type renameState struct {
 // that touches the network runs later, in commands.
 func New(ctx context.Context, be Backend, o Options) *Model {
 	m := &Model{
-		ctx: ctx, be: be, now: o.Now, motion: o.Motion,
+		scope: newRunScope(ctx), be: be, now: o.Now, motion: o.Motion,
 		width: 80, height: 24, dark: true, focused: true,
 		autoSel:       true,
 		attach:        &client.AttachState{},

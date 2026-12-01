@@ -169,7 +169,7 @@ func TestResumeRetiresEveryTransferIntentBeforeCallbacks(t *testing.T) {
 func TestLateAttachCannotHijackQuitAfterExecHandoff(t *testing.T) {
 	be := newFakeBackend()
 	runs, children := 0, 0
-	withFakeLauncherIO(t, func(*os.File) bool { return true }, func(ctx context.Context, pm tea.Model, _ io.Reader, _ io.Writer) error {
+	deps, _ := withFakeLauncherIO(t, func(*os.File) bool { return true }, func(ctx context.Context, pm tea.Model, _ io.Reader, _ io.Writer) error {
 		runs++
 		scenario := &handoffScenarioModel{Model: pm, t: t, phase: runs, exec: true, children: &children}
 		_, err := tea.NewProgram(scenario, tea.WithContext(ctx), tea.WithInput(nil),
@@ -178,7 +178,7 @@ func TestLateAttachCannotHijackQuitAfterExecHandoff(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := runWith(ctx, be, Options{}); err != nil {
+	if err := runWith(ctx, be, Options{deps: deps}); err != nil {
 		t.Fatal(err)
 	}
 	if runs != 2 || children != 1 || len(be.attached) != 0 {
@@ -191,7 +191,7 @@ func TestCleanAttachResumeAllowsOrdinaryQuit(t *testing.T) {
 	be.hosts = []client.Host{{Name: "box", SSH: "box"}}
 	be.state["box"] = &fakeHost{}
 	runs := 0
-	withFakeLauncherIO(t, func(*os.File) bool { return true }, func(ctx context.Context, pm tea.Model, _ io.Reader, _ io.Writer) error {
+	deps, _ := withFakeLauncherIO(t, func(*os.File) bool { return true }, func(ctx context.Context, pm tea.Model, _ io.Reader, _ io.Writer) error {
 		runs++
 		scenario := &handoffScenarioModel{Model: pm, t: t, phase: runs, exec: false}
 		_, err := tea.NewProgram(scenario, tea.WithContext(ctx), tea.WithInput(nil),
@@ -200,7 +200,7 @@ func TestCleanAttachResumeAllowsOrdinaryQuit(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := runWith(ctx, be, Options{}); err != nil {
+	if err := runWith(ctx, be, Options{deps: deps}); err != nil {
 		t.Fatal(err)
 	}
 	if runs != 2 || len(be.attached) != 1 {

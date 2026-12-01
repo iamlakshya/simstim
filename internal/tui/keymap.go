@@ -1,14 +1,6 @@
 package tui
 
-import (
-	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/keymap"
-)
-
-// UsedOldKeymapNames returns the sorted old keymap command names present in km.
-func UsedOldKeymapNames(km map[string]any) []string {
-	return keymap.UsedOldNames(km)
-}
+import "github.com/iamlakshya/simstim/internal/keymap"
 
 // bindDefaultCommands orders launcher command handlers and populates their
 // default key bindings from keymap.DefaultCommands, keeping keymap as the sole
@@ -63,24 +55,4 @@ func withKeymap(cmds []*command, km map[string]any) []*command {
 		}
 	}
 	return cmds
-}
-
-// KeyEntry is one line of the effective keymap.
-type KeyEntry = keymap.Entry
-
-// Keymap returns the effective keymap for the given settings.
-func Keymap(s client.Settings) []KeyEntry {
-	return keymap.Resolve(s.Keymap)
-}
-
-// KeymapCommands returns every launcher command name that [keymap] accepts,
-// in sorted order.
-func KeymapCommands() []string {
-	return keymap.Commands()
-}
-
-// CheckKey checks whether raw is a key string that the launcher's keymap can
-// parse and match against Bubble Tea v2 key presses (docs/contributing/cli-spec.md 13.2).
-func CheckKey(raw string) error {
-	return keymap.CheckKey(raw)
 }

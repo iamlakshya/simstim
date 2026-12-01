@@ -2,30 +2,64 @@ package tui
 
 import (
 	"context"
+	"sync"
 
 	tea "charm.land/bubbletea/v2"
 )
 
+// runScope owns the launcher's root and per-program background contexts without
+// storing context.Context values in struct fields.
+type runScope struct {
+	rootFn func() context.Context
+
+	mu     sync.Mutex
+	bgFn   func() context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func newRunScope(root context.Context) runScope {
+	if root == nil {
+		root = context.Background()
+	}
+	return runScope{rootFn: func() context.Context { return root }}
+}
+
+func (s *runScope) root() context.Context {
+	if s.rootFn != nil {
+		return s.rootFn()
+	}
+	return context.Background()
+}
+
+func (m *Model) rootContext() context.Context {
+	return m.scope.root()
+}
+
 // openBg starts a fresh background command context for one tea.Program run.
 func (m *Model) openBg(parent context.Context) {
-	m.bgMu.Lock()
-	if m.bgCancel != nil {
-		m.bgCancel()
+	if parent == nil {
+		parent = context.Background()
 	}
-	m.bgCtx, m.bgCancel = context.WithCancel(parent)
-	m.bgMu.Unlock()
+	bgCtx, cancel := context.WithCancel(parent)
+	m.scope.mu.Lock()
+	if m.scope.cancel != nil {
+		m.scope.cancel()
+	}
+	m.scope.bgFn, m.scope.cancel = func() context.Context { return bgCtx }, cancel
+	m.scope.mu.Unlock()
 }
 
 // pauseBg cancels and joins all active background commands for the current
 // tea.Program run and closes any dialled connection that Update never adopted.
 func (m *Model) pauseBg() {
-	m.bgMu.Lock()
-	if m.bgCancel != nil {
-		m.bgCancel()
-		m.bgCancel = nil
+	m.scope.mu.Lock()
+	if m.scope.cancel != nil {
+		m.scope.cancel()
+		m.scope.cancel = nil
 	}
-	m.bgMu.Unlock()
-	m.bgWG.Wait()
+	m.scope.mu.Unlock()
+	m.scope.wg.Wait()
 	m.conns.dropUnadopted()
 }
 
@@ -38,26 +72,26 @@ func (m *Model) bgCmd(fn func(context.Context) tea.Msg) tea.Cmd {
 // bgCmdFrom tracks a request whose context also belongs to a modal operation.
 func (m *Model) bgCmdFrom(bgCtx context.Context, fn func(context.Context) tea.Msg) tea.Cmd {
 	return func() tea.Msg {
-		m.bgMu.Lock()
+		m.scope.mu.Lock()
 		if bgCtx.Err() != nil {
-			m.bgMu.Unlock()
+			m.scope.mu.Unlock()
 			return nil
 		}
-		m.bgWG.Add(1)
-		m.bgMu.Unlock()
-		defer m.bgWG.Done()
+		m.scope.wg.Add(1)
+		m.scope.mu.Unlock()
+		defer m.scope.wg.Done()
 		return fn(bgCtx)
 	}
 }
 
 func (m *Model) backgroundContext() context.Context {
-	m.bgMu.Lock()
-	bgCtx := m.bgCtx
-	m.bgMu.Unlock()
-	if bgCtx == nil {
-		bgCtx = m.ctx
+	m.scope.mu.Lock()
+	fn := m.scope.bgFn
+	m.scope.mu.Unlock()
+	if fn != nil {
+		return fn()
 	}
-	return bgCtx
+	return m.rootContext()
 }
 
 func (m *Model) loadSSHHosts() tea.Cmd {

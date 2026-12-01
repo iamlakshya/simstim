@@ -19,10 +19,6 @@ type lastSession = client.LastSession
 
 func loadMemory() memory { return client.LoadSessionCache() }
 
-// RememberLast records a session attached to, so the launcher and
-// the address "-" find it next time.
-func RememberLast(host, id, name string) { client.RememberLast(host, id, name) }
-
 // remember writes the memory in the background: the sessions of every host
 // that answered, each with the time when its list arrived, not the time of
 // the write. A host whose connection failed since keeps that older time,

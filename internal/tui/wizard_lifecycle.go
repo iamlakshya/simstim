@@ -9,7 +9,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
-var wizardSetupContext = func(ctx context.Context) (context.Context, context.CancelFunc) {
+func (w *wizard) setupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if w.setupCtx != nil {
+		return w.setupCtx(ctx)
+	}
 	return context.WithTimeout(ctx, 90*time.Second)
 }
 
@@ -21,7 +24,6 @@ func (w *wizard) finishOp() {
 		w.cancel()
 		w.cancel = nil
 	}
-	w.ctx = nil
 }
 
 func (w *wizard) stop() {
@@ -34,14 +36,24 @@ func (w *wizard) begin(m *Model) (context.Context, int, tea.Cmd) {
 	cleanup := m.dropConn(w.takeConn())
 	w.stop()
 	w.run = true
-	w.ctx, w.cancel = context.WithCancel(m.backgroundContext())
-	return w.ctx, w.seq, cleanup
+	ctx, cancel := context.WithCancel(m.backgroundContext())
+	w.cancel = cancel
+	return ctx, w.seq, cleanup
+}
+
+func (w *wizard) beginSave(m *Model) (context.Context, int) {
+	w.finishOp()
+	w.seq++
+	ctx, cancel := context.WithCancel(m.backgroundContext())
+	w.cancel = cancel
+	return ctx, w.seq
 }
 
 func (w *wizard) beginAgentOp(m *Model) (context.Context, int) {
 	w.stop()
-	w.ctx, w.cancel = context.WithCancel(m.backgroundContext())
-	return w.ctx, w.seq
+	ctx, cancel := context.WithCancel(m.backgroundContext())
+	w.cancel = cancel
+	return ctx, w.seq
 }
 
 // onSetup alone accepts a prepared connection. Every rejected result is

@@ -18,7 +18,7 @@ type shellDoneMsg struct {
 // openShell hands the terminal to an interactive SSH shell on the host.
 func (m *Model) openShell(h *hostConn) tea.Cmd {
 	s := &client.SSH{Host: h.host, Interactive: true}
-	cmd, err := s.Shell(m.ctx)
+	cmd, err := s.Shell(m.rootContext())
 	if err != nil {
 		return m.toastErr(err)
 	}

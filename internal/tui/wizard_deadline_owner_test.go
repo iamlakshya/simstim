@@ -51,14 +51,14 @@ func TestWizardStepDeadlineReportsFailureWhileParentLives(t *testing.T) {
 	for _, point := range []string{"dial", "idle"} {
 		t.Run(point, func(t *testing.T) {
 			m, _, w, be, _ := newHandoffCommandModel(t)
-			oldFactory := wizardSetupContext
 			var deadline *ownerDeadlineContext
-			wizardSetupContext = func(parent context.Context) (context.Context, context.CancelFunc) {
+			var parentCtx context.Context
+			w.setupCtx = func(parent context.Context) (context.Context, context.CancelFunc) {
+				parentCtx = parent
 				deadline = &ownerDeadlineContext{Context: parent, done: make(chan struct{})}
 				stop := context.AfterFunc(parent, func() { deadline.end(context.Canceled) })
 				return deadline, func() { stop(); deadline.end(context.Canceled) }
 			}
-			t.Cleanup(func() { wizardSetupContext = oldFactory })
 			w.host = client.Host{Name: "new", SSH: "new"}
 			if point == "dial" {
 				be.dialHook = func(context.Context, client.Host) { deadline.end(context.DeadlineExceeded) }
@@ -68,8 +68,8 @@ func TestWizardStepDeadlineReportsFailureWhileParentLives(t *testing.T) {
 				m.be = ownerDeadlineBackend{handoffBackend: be, local: ownerDeadlineLocal{Local: be.Local(), expire: func() { deadline.end(context.DeadlineExceeded) }}}
 			}
 			msg, ok := ownerResult(t, w.setup(m)).(setupMsg)
-			if !ok || !errors.Is(msg.err, context.DeadlineExceeded) || w.ctx.Err() != nil {
-				t.Fatalf("step deadline vanished or cancelled parent: %#v parent=%v", msg, w.ctx.Err())
+			if !ok || !errors.Is(msg.err, context.DeadlineExceeded) || parentCtx == nil || parentCtx.Err() != nil {
+				t.Fatalf("step deadline vanished or cancelled parent: %#v parent=%v", msg, parentCtx)
 			}
 			c := be.conns[len(be.conns)-1]
 			t.Cleanup(c.Close)
@@ -85,7 +85,7 @@ func TestWizardStepDeadlineReportsFailureWhileParentLives(t *testing.T) {
 			if w.run || w.err == nil || w.checks[0].state != ckFailed {
 				t.Fatal("step deadline left a perpetual spinner")
 			}
-			wizardSetupContext = oldFactory
+			w.setupCtx = nil
 			be.dialHook = nil
 			retry, ok := ownerResult(t, w.key(m, tea.KeyPressMsg{Code: tea.KeyEnter})).(setupMsg)
 			if !ok || retry.err != nil || retry.conn == nil {

@@ -33,15 +33,17 @@ type PickOptions struct {
 	Refresh func(context.Context) ([]PickRow, error)
 	// In and Out are the terminal.
 	In, Out *os.File
+
+	// stage, if set by a test, is called at each stage of Pick so the test can
+	// deliver a signal or cancel ctx at a chosen point.
+	stage func(string)
 }
 
-// pickSignals close the picker. In raw mode ctrl+c is a key, so these come
-// from outside: kill, a closed terminal, or a quit.
-var pickSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
-
-// pickStage is called at each stage of Pick. Tests send a signal at a
-// stage of their choice.
-var pickStage = func(string) {}
+func (o PickOptions) markStage(at string) {
+	if o.stage != nil {
+		o.stage(at)
+	}
+}
 
 // Pick opens the picker, and returns the row picked. Esc, ctrl+c or a
 // signal give ErrPickCancelled. Hosts that answer with no session give
@@ -61,9 +63,11 @@ var pickStage = func(string) {}
 // ErrPickCancelled.
 func Pick(ctx context.Context, o PickOptions) (PickRow, error) {
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, pickSignals...)
+	// In raw mode ctrl+c is a key, so these signals come from outside: kill,
+	// a closed terminal, or a quit.
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	defer signal.Stop(sigs)
-	pickStage("start")
+	o.markStage("start")
 	keys, err := keyread.For(o.In)
 	if err != nil {
 		return PickRow{}, pickerTerminalReadError(err)
@@ -75,12 +79,12 @@ func Pick(ctx context.Context, o PickOptions) (PickRow, error) {
 	// A panic restores the terminal too, before the handler stops. The
 	// restore runs once: the call below keeps the order of a normal end.
 	defer func() { _ = restore() }()
-	pickStage("raw")
+	o.markStage("raw")
 	var signalled atomic.Bool
 	row, err := pick(ctx, o, keys, sigs, &signalled)
-	pickStage("picked")
+	o.markStage("picked")
 	_ = restore()
-	pickStage("restored")
+	o.markStage("restored")
 	// When Stop returns, any signal that came before it is in sigs.
 	signal.Stop(sigs)
 	select {

@@ -90,54 +90,53 @@ func TestInteractiveCommandsUseOuterTerminalHandoff(t *testing.T) {
 				}
 				first, next := newDemoHeldReader(true), newDemoHeldReader(true)
 				var opens atomic.Int32
-				restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) {
-					if _, err := term.MakeRaw(int(terminal.TTY.Fd())); err != nil {
-						return nil, err
-					}
-					if opens.Add(1) == 1 {
-						return &execCancellableReader{first}, nil
-					}
-					return &execCancellableReader{next}, nil
-				})
-				oldErr, oldProgram := os.Stderr, runProgram
-				os.Stderr = terminal.TTY
-				restoreFiles := SetLauncherFiles(terminal.TTY, terminal.TTY)
 				t.Cleanup(func() {
 					first.unblock()
 					next.unblock()
-					restoreReader()
-					restoreFiles()
-					os.Stderr, runProgram = oldErr, oldProgram
 				})
 				runs := 0
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
-				runProgram = func(_ context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
-					runs++
-					m := outerModel(pm)
-					if runs == 1 {
-						_, err := tea.NewProgram(outerCommandModel{Model: pm, model: m, action: action, started: first.entered, t: t}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
-						first.mu.Lock()
-						reading, closes := first.reading, first.closes
-						first.mu.Unlock()
-						if reading || closes != 1 {
-							t.Errorf("program returned before its owned reader stopped: reading=%v closes=%d", reading, closes)
+				deps := &launcherDeps{
+					in:     terminal.TTY,
+					out:    terminal.TTY,
+					errOut: terminal.TTY,
+					openReader: func(io.Reader) (cancelreader.CancelReader, error) {
+						if _, err := term.MakeRaw(int(terminal.TTY.Fd())); err != nil {
+							return nil, err
 						}
-						return err
-					}
-					if runs != 2 {
-						t.Fatalf("unexpected program %d", runs)
-					}
-					if _, ok := pm.(*framed).m.(*resumedExecModel); !ok {
-						t.Fatalf("resume wraps %T", pm.(*framed).m)
-					}
-					// Init applies the command's result. It must not invalidate a live
-					// Guide's key-generation scope before delivering that result.
-					_, err := tea.NewProgram(execInitialModel{Model: pm, first: func() tea.Msg { <-next.entered; return tea.QuitMsg{} }}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
+						if opens.Add(1) == 1 {
+							return &execCancellableReader{first}, nil
+						}
+						return &execCancellableReader{next}, nil
+					},
+					runProgram: func(_ context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
+						runs++
+						m := outerModel(pm)
+						if runs == 1 {
+							_, err := tea.NewProgram(outerCommandModel{Model: pm, model: m, action: action, started: first.entered, t: t}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
+							first.mu.Lock()
+							reading, closes := first.reading, first.closes
+							first.mu.Unlock()
+							if reading || closes != 1 {
+								t.Errorf("program returned before its owned reader stopped: reading=%v closes=%d", reading, closes)
+							}
+							return err
+						}
+						if runs != 2 {
+							t.Fatalf("unexpected program %d", runs)
+						}
+						if _, ok := pm.(*framed).m.(*resumedExecModel); !ok {
+							t.Fatalf("resume wraps %T", pm.(*framed).m)
+						}
+						// Init applies the command's result. It must not invalidate a live
+						// Guide's key-generation scope before delivering that result.
+						_, err := tea.NewProgram(execInitialModel{Model: pm, first: func() tea.Msg { <-next.entered; return tea.QuitMsg{} }}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
 
-					return err
+						return err
+					},
 				}
-				if err := runWith(ctx, newFakeBackend(), Options{}); err != nil {
+				if err := runWith(ctx, newFakeBackend(), Options{deps: deps}); err != nil {
 					t.Fatalf("ordinary command result ended launcher: %v", err)
 				}
 				if ctx.Err() != nil || runs != 2 || opens.Load() != 2 {
@@ -169,27 +168,26 @@ func TestOuterExecDoesNotStartChildWhenLauncherReaderIsStuck(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := newDemoHeldReader(false)
-	restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) { return reader, nil })
-	oldErr, oldProgram := os.Stderr, runProgram
-	os.Stderr = terminal.TTY
-	restoreFiles := SetLauncherFiles(terminal.TTY, terminal.TTY)
 	t.Cleanup(func() {
 		reader.unblock()
 		_ = keyread.Release(terminal.TTY)
-		restoreReader()
-		restoreFiles()
-		os.Stderr, runProgram = oldErr, oldProgram
 	})
 	var started atomic.Bool
-	runProgram = func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
-		m := outerModel(pm)
-		cmd := m.execWithInput(&funcExec{run: func(*os.File, *os.File) error { started.Store(true); return nil }}, func(error) tea.Msg { return nil })
-		_, err := tea.NewProgram(execInitialModel{Model: pm, first: func() tea.Msg { <-reader.entered; return cmd() }}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
-		return err
+	deps := &launcherDeps{
+		in:         terminal.TTY,
+		out:        terminal.TTY,
+		errOut:     terminal.TTY,
+		openReader: func(io.Reader) (cancelreader.CancelReader, error) { return reader, nil },
+		runProgram: func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
+			m := outerModel(pm)
+			cmd := m.execWithInput(&funcExec{run: func(*os.File, *os.File) error { started.Store(true); return nil }}, func(error) tea.Msg { return nil })
+			_, err := tea.NewProgram(execInitialModel{Model: pm, first: func() tea.Msg { <-reader.entered; return cmd() }}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler()).Run()
+			return err
+		},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err = runWith(ctx, newFakeBackend(), Options{})
+	err = runWith(ctx, newFakeBackend(), Options{deps: deps})
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "terminal_busy" || started.Load() {
 		t.Fatalf("result=%v child started=%v", err, started.Load())
@@ -221,24 +219,26 @@ func (m suspendObservedModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func TestLauncherCtrlZDoesNotInvokeBubbleTeaSuspend(t *testing.T) {
 	terminal := hosttest.NewTerminal(t, 90, 30)
 	reader := newDemoHeldReader(true)
-	restoreReader := SetLauncherReader(func(io.Reader) (cancelreader.CancelReader, error) { return &execCancellableReader{reader}, nil })
-	oldErr, oldProgram := os.Stderr, runProgram
-	os.Stderr = terminal.TTY
-	restoreFiles := SetLauncherFiles(terminal.TTY, terminal.TTY)
-	t.Cleanup(func() { reader.unblock(); restoreReader(); restoreFiles(); os.Stderr, runProgram = oldErr, oldProgram })
+	t.Cleanup(func() { reader.unblock() })
 	keys := make(chan string, 4)
 	var suspends atomic.Int32
 	runs := 0
-	runProgram = func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
-		runs++
-		_, err := tea.NewProgram(suspendObservedModel{Model: pm, keys: keys}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-			if _, ok := msg.(tea.SuspendMsg); ok {
-				suspends.Add(1)
-				return tea.QuitMsg{}
-			}
-			return msg
-		})).Run()
-		return err
+	deps := &launcherDeps{
+		in:         terminal.TTY,
+		out:        terminal.TTY,
+		errOut:     terminal.TTY,
+		openReader: func(io.Reader) (cancelreader.CancelReader, error) { return &execCancellableReader{reader}, nil },
+		runProgram: func(ctx context.Context, pm tea.Model, in io.Reader, out io.Writer) error {
+			runs++
+			_, err := tea.NewProgram(suspendObservedModel{Model: pm, keys: keys}, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out), tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+				if _, ok := msg.(tea.SuspendMsg); ok {
+					suspends.Add(1)
+					return tea.QuitMsg{}
+				}
+				return msg
+			})).Run()
+			return err
+		},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -265,7 +265,7 @@ func TestLauncherCtrlZDoesNotInvokeBubbleTeaSuspend(t *testing.T) {
 			return
 		}
 	}()
-	err := runWith(ctx, newFakeBackend(), Options{})
+	err := runWith(ctx, newFakeBackend(), Options{deps: deps})
 	<-typed
 	if err != nil || ctx.Err() != nil || runs != 1 || suspends.Load() != 0 {
 		t.Fatalf("result=%v context=%v runs=%d suspends=%d", err, ctx.Err(), runs, suspends.Load())

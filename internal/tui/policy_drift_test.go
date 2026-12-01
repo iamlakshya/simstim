@@ -10,6 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/grant"
+	"github.com/iamlakshya/simstim/internal/keymap"
 )
 
 func TestSessionRowAndDetailShowPolicyChangedWhenDrifted(t *testing.T) {
@@ -77,7 +78,7 @@ func TestSessionRowAndDetailShowPolicyChangedWhenDrifted(t *testing.T) {
 }
 
 func TestPaletteIncludesPolicyLockdownUnbound(t *testing.T) {
-	entries := Keymap(client.Settings{})
+	entries := keymap.Resolve(nil)
 	found := false
 	for _, e := range entries {
 		if e.Command == "policy: lockdown" {

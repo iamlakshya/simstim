@@ -95,16 +95,18 @@ func TestPickEndsWhenTheTerminalFails(t *testing.T) {
 // The end of the context after a pick, as the picker ends or after the
 // terminal is restored, is a cancel: never a pick.
 func TestPickCancelAfterAPick(t *testing.T) {
-	defer func() { pickStage = func(string) {} }()
 	for _, stage := range []string{"picked", "restored"} {
 		ctx, cancel := context.WithCancel(context.Background())
-		pickStage = func(at string) {
-			if at == stage {
-				cancel()
-			}
-		}
 		term := newPickTerminal(t)
-		done := runPickIn(ctx, term, PickOptions{Title: "attach", Rows: pickSample()})
+		done := runPickIn(ctx, term, PickOptions{
+			Title: "attach",
+			Rows:  pickSample(),
+			stage: func(at string) {
+				if at == stage {
+					cancel()
+				}
+			},
+		})
 		term.WaitFor("needs-you")
 		term.Type("\r")
 		res := waitPick(t, term, done)
@@ -123,29 +125,31 @@ func TestPickSignalAtEveryStage(t *testing.T) {
 	caught := make(chan os.Signal, 1)
 	signal.Notify(caught, syscall.SIGHUP, syscall.SIGQUIT)
 	defer signal.Stop(caught)
-	defer func() { pickStage = func(string) {} }()
 	for _, stage := range []string{"start", "raw", "picked", "restored"} {
 		for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGQUIT} {
-			pickStage = func(at string) {
-				if at != stage {
-					return
-				}
-				if err := syscall.Kill(os.Getpid(), sig); err != nil {
-					t.Error(err)
-				}
-				// Once the test has the signal, every handler has it.
-				select {
-				case <-caught:
-				case <-time.After(5 * time.Second):
-					t.Error("the signal never came")
-				}
-			}
 			term := newPickTerminal(t)
 			before, err := xterm.GetState(int(term.TTY.Fd()))
 			if err != nil {
 				t.Fatal(err)
 			}
-			done := runPick(term, PickOptions{Title: "attach", Rows: pickSample()})
+			done := runPick(term, PickOptions{
+				Title: "attach",
+				Rows:  pickSample(),
+				stage: func(at string) {
+					if at != stage {
+						return
+					}
+					if err := syscall.Kill(os.Getpid(), sig); err != nil {
+						t.Error(err)
+					}
+					// Once the test has the signal, every handler has it.
+					select {
+					case <-caught:
+					case <-time.After(5 * time.Second):
+						t.Error("the signal never came")
+					}
+				},
+			})
 			if stage == "picked" || stage == "restored" {
 				term.WaitFor("needs-you")
 				term.Type("\r")
