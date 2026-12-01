@@ -11,7 +11,12 @@ import (
 const (
 	defaultFreezeMaxMS = 5000
 	maxFreezeMaxMS     = 60000
+	maxAutoThawRetries = 3
 )
+
+// autoThawRetryDelay is the initial backoff when an auto-thaw ioctl fails;
+// overridable in tests.
+var autoThawRetryDelay = 250 * time.Millisecond
 
 // fsFreezer manages FIFREEZE/FITHAW on the microvm session disk with an
 // auto-thaw watchdog timer so the guest never stays frozen if the supervisor
@@ -21,11 +26,24 @@ type fsFreezer struct {
 	freezeFn  func(path string) (any, error)
 	thawFn    func(handle any) error
 
-	mu     sync.Mutex
-	frozen bool
-	handle any
-	timer  *time.Timer
-	gen    uint64
+	mu              sync.Mutex
+	frozen          bool
+	handle          any
+	timer           *time.Timer
+	gen             uint64
+	thawing         bool
+	thawDone        chan struct{}
+	autoThawRetries int
+	lastAutoThawErr error
+}
+
+func (f *fsFreezer) waitThawingLocked() {
+	for f.thawing {
+		wait := f.thawDone
+		f.mu.Unlock()
+		<-wait
+		f.mu.Lock()
+	}
 }
 
 func newFSFreezer(opts RunOptions) *fsFreezer {
@@ -64,10 +82,13 @@ func (f *fsFreezer) freeze(maxMS int, renew bool) (*FreezeResp, *proto.Error) {
 	dur := time.Duration(maxMS) * time.Millisecond
 
 	f.mu.Lock()
+	f.waitThawingLocked()
 	if f.frozen {
 		if f.timer != nil {
 			f.timer.Stop()
 		}
+		f.autoThawRetries = 0
+		f.lastAutoThawErr = nil
 		f.gen++
 		gen := f.gen
 		f.timer = time.AfterFunc(dur, func() { f.autoThaw(gen) })
@@ -102,6 +123,7 @@ func (f *fsFreezer) freeze(maxMS int, renew bool) (*FreezeResp, *proto.Error) {
 	}
 
 	f.mu.Lock()
+	f.waitThawingLocked()
 	// Handle a concurrent thaw/freeze race cleanly.
 	if f.frozen {
 		f.mu.Unlock()
@@ -114,6 +136,8 @@ func (f *fsFreezer) freeze(maxMS int, renew bool) (*FreezeResp, *proto.Error) {
 	}
 	f.frozen = true
 	f.handle = handle
+	f.autoThawRetries = 0
+	f.lastAutoThawErr = nil
 	f.gen++
 	gen := f.gen
 	f.timer = time.AfterFunc(dur, func() { f.autoThaw(gen) })
@@ -139,6 +163,7 @@ func (f *fsFreezer) thawNow() error {
 		return nil
 	}
 	f.mu.Lock()
+	f.waitThawingLocked()
 	if !f.frozen {
 		f.mu.Unlock()
 		return nil
@@ -148,23 +173,66 @@ func (f *fsFreezer) thawNow() error {
 		f.timer = nil
 	}
 	f.gen++
-	f.frozen = false
 	h := f.handle
-	f.handle = nil
+	f.thawing = true
+	done := make(chan struct{})
+	f.thawDone = done
 	f.mu.Unlock()
-	return f.thawFn(h)
+
+	err := f.thawFn(h)
+
+	f.mu.Lock()
+	f.thawing = false
+	close(done)
+	f.thawDone = nil
+	if err != nil {
+		// Retain frozen ownership and handle so subsequent thaw calls retry
+		// FITHAW instead of falsely reporting success.
+		f.mu.Unlock()
+		return err
+	}
+	f.frozen = false
+	f.handle = nil
+	f.autoThawRetries = 0
+	f.lastAutoThawErr = nil
+	f.mu.Unlock()
+	return nil
 }
 
 func (f *fsFreezer) autoThaw(gen uint64) {
 	f.mu.Lock()
-	if !f.frozen || f.gen != gen {
+	if f.thawing || !f.frozen || f.gen != gen {
 		f.mu.Unlock()
 		return
 	}
 	f.timer = nil
-	f.frozen = false
 	h := f.handle
-	f.handle = nil
+	f.thawing = true
+	done := make(chan struct{})
+	f.thawDone = done
 	f.mu.Unlock()
-	_ = f.thawFn(h)
+
+	err := f.thawFn(h)
+
+	f.mu.Lock()
+	f.thawing = false
+	close(done)
+	f.thawDone = nil
+	if err == nil {
+		f.frozen = false
+		f.handle = nil
+		f.autoThawRetries = 0
+		f.lastAutoThawErr = nil
+		f.mu.Unlock()
+		return
+	}
+	f.lastAutoThawErr = err
+	if f.autoThawRetries < maxAutoThawRetries {
+		f.autoThawRetries++
+		delay := autoThawRetryDelay << (f.autoThawRetries - 1)
+		f.gen++
+		nextGen := f.gen
+		f.timer = time.AfterFunc(delay, func() { f.autoThaw(nextGen) })
+	}
+	f.mu.Unlock()
 }

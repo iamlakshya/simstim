@@ -38,9 +38,9 @@ func thawMountFS(handle any) error {
 	if !ok || f == nil {
 		return nil
 	}
-	defer f.Close()
 	if err := unix.IoctlSetInt(int(f.Fd()), ioctlFITHAW, 0); err != nil && !errors.Is(err, unix.EINVAL) {
 		return fmt.Errorf("FITHAW: %w", err)
 	}
+	_ = f.Close()
 	return nil
 }

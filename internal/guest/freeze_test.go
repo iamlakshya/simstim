@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -340,4 +341,139 @@ func TestGuestRenameForkBranches(t *testing.T) {
 	if got := runGit(workDir, "symbolic-ref", "HEAD"); got != "refs/heads/"+wantHead {
 		t.Fatalf("commit landed on %q, want refs/heads/%s", got, wantHead)
 	}
+}
+
+func TestGuestFreezeFailedThawPreservesHandleAndRetries(t *testing.T) {
+	var thawCalls atomic.Int32
+	ctl, cleanup := startFreezeTestRunner(t, RunOptions{
+		SessionMount: "/fake/session",
+		FreezeFS: func(string) (any, error) {
+			return "handle-retry", nil
+		},
+		ThawFS: func(handle any) error {
+			if handle != "handle-retry" {
+				t.Errorf("thaw handle = %v, want handle-retry", handle)
+			}
+			if thawCalls.Add(1) == 1 {
+				return errors.New("injected EBUSY")
+			}
+			return nil
+		},
+	})
+	defer cleanup()
+
+	r1 := ctlCallTest(t, ctl, 1, "freeze", FreezeReq{MaxMS: 5000})
+	if !r1.OK {
+		t.Fatalf("freeze failed: %+v", r1.Error)
+	}
+
+	// First thaw fails and must keep the freezer in frozen state with its handle.
+	r2 := ctlCallTest(t, ctl, 2, "thaw", map[string]any{})
+	if r2.OK || r2.Error == nil || r2.Error.Code != "freeze_failed" {
+		t.Fatalf("first thaw = %+v, want freeze_failed", r2)
+	}
+	if thawCalls.Load() != 1 {
+		t.Fatalf("thawCalls after first thaw = %d, want 1", thawCalls.Load())
+	}
+
+	// Second thaw must actually invoke ThawFS again and succeed.
+	r3 := ctlCallTest(t, ctl, 3, "thaw", map[string]any{})
+	if !r3.OK {
+		t.Fatalf("second thaw failed: %+v", r3.Error)
+	}
+	if thawCalls.Load() != 2 {
+		t.Fatalf("thawCalls after second thaw = %d, want 2", thawCalls.Load())
+	}
+
+	// Third thaw is now a no-op since the filesystem thawed cleanly.
+	r4 := ctlCallTest(t, ctl, 4, "thaw", map[string]any{})
+	if !r4.OK {
+		t.Fatalf("third thaw failed: %+v", r4.Error)
+	}
+	if thawCalls.Load() != 2 {
+		t.Fatalf("thawCalls after idempotent thaw = %d, want 2", thawCalls.Load())
+	}
+}
+
+func TestGuestFreezeAutoThawRetriesAndRetainsHandleOnFailure(t *testing.T) {
+	oldDelay := autoThawRetryDelay
+	autoThawRetryDelay = 15 * time.Millisecond
+	t.Cleanup(func() { autoThawRetryDelay = oldDelay })
+
+	t.Run("transient failure succeeds on retry", func(t *testing.T) {
+		var thawCalls atomic.Int32
+		succeeded := make(chan struct{}, 1)
+		f := newFSFreezer(RunOptions{
+			SessionMount: "/fake/session",
+			FreezeFS:     func(string) (any, error) { return "h1", nil },
+			ThawFS: func(handle any) error {
+				if handle != "h1" {
+					t.Errorf("handle = %v, want h1", handle)
+				}
+				if thawCalls.Add(1) == 1 {
+					return errors.New("transient thaw error")
+				}
+				succeeded <- struct{}{}
+				return nil
+			},
+		})
+		if _, perr := f.freeze(20, false); perr != nil {
+			t.Fatalf("freeze: %+v", perr)
+		}
+		select {
+		case <-succeeded:
+		case <-time.After(2 * time.Second):
+			t.Fatal("auto-thaw retry did not succeed")
+		}
+		if thawCalls.Load() != 2 {
+			t.Fatalf("thawCalls = %d, want 2", thawCalls.Load())
+		}
+		if err := f.thawNow(); err != nil {
+			t.Fatalf("thawNow after auto-thaw recovery: %v", err)
+		}
+		if thawCalls.Load() != 2 {
+			t.Fatalf("thawCalls after idempotent thawNow = %d, want 2", thawCalls.Load())
+		}
+	})
+
+	t.Run("exhausted auto-thaw retries still allow explicit thaw", func(t *testing.T) {
+		var thawCalls atomic.Int32
+		failAll := atomic.Bool{}
+		failAll.Store(true)
+		doneRetries := make(chan struct{}, 1)
+		f := newFSFreezer(RunOptions{
+			SessionMount: "/fake/session",
+			FreezeFS:     func(string) (any, error) { return "h2", nil },
+			ThawFS: func(handle any) error {
+				if handle != "h2" {
+					t.Errorf("handle = %v, want h2", handle)
+				}
+				n := thawCalls.Add(1)
+				if failAll.Load() {
+					if n == 1+maxAutoThawRetries {
+						doneRetries <- struct{}{}
+					}
+					return errors.New("persistent thaw error")
+				}
+				return nil
+			},
+		})
+		if _, perr := f.freeze(15, false); perr != nil {
+			t.Fatalf("freeze: %+v", perr)
+		}
+		select {
+		case <-doneRetries:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("auto-thaw retries did not exhaust (calls=%d)", thawCalls.Load())
+		}
+
+		// Now allow thaw to succeed and verify explicit thaw still holds the handle.
+		failAll.Store(false)
+		if err := f.thawNow(); err != nil {
+			t.Fatalf("explicit thawNow after exhausted auto-thaw: %v", err)
+		}
+		if want := int32(1 + maxAutoThawRetries + 1); thawCalls.Load() != want {
+			t.Fatalf("thawCalls = %d, want %d", thawCalls.Load(), want)
+		}
+	})
 }
