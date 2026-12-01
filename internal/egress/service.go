@@ -428,9 +428,9 @@ func (e *Engine) checkGitReceivePack(s *policySnapshot, host, repoPath string, b
 	canonRepo := host + "/" + repoPath
 	if !s.hasPushGrant(host, repoPath) {
 		sess := s.session
-		hint := fmt.Sprintf("%s policy allow push %s", brand.Name, canonRepo)
+		hint := fmt.Sprintf("%s policy allow push %s", brand.Name, shellQuote(canonRepo))
 		if sess != "" {
-			hint = fmt.Sprintf("%s policy allow push %s --in %s", brand.Name, canonRepo, sess)
+			hint = fmt.Sprintf("%s policy allow push %s --in %s", brand.Name, shellQuote(canonRepo), shellQuote(sess))
 		}
 		return ServiceDecision{
 			Allowed: false,

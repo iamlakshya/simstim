@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -205,13 +203,10 @@ func gatewayDirectDenyHint(host string) string {
 
 // DenyHint formats the single-line 403 refusal message with its grant command.
 func (e *Engine) DenyHint(host string, port int) string {
-	target := host
-	if port != 0 && port != 443 {
-		target = net.JoinHostPort(host, strconv.Itoa(port))
-	}
+	target := formatHostPortTarget(host, port)
 	sess := e.Session()
 	if sess == "" {
-		return fmt.Sprintf("%s: %s is not allowed. Try: %s policy allow %s", brand.Name, target, brand.Name, target)
+		return fmt.Sprintf("%s: %s is not allowed. Try: %s policy allow %s", brand.Name, target, brand.Name, shellQuote(target))
 	}
-	return fmt.Sprintf("%s: %s is not allowed in %s. Try: %s policy allow %s --in %s", brand.Name, target, sess, brand.Name, target, sess)
+	return fmt.Sprintf("%s: %s is not allowed in %s. Try: %s policy allow %s --in %s", brand.Name, target, sess, brand.Name, shellQuote(target), shellQuote(sess))
 }

@@ -2,9 +2,7 @@ package egress
 
 import (
 	"fmt"
-	"net"
 	"net/netip"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -426,7 +424,7 @@ func hasScopedAllowForHost(s *policySnapshot, host string, port int, now time.Ti
 }
 
 func (e *Engine) denyClassHint(host string, port int, method, canonPath, className string) string {
-	target := formatHostPort(host, port)
+	target := formatHostPortTarget(host, port)
 	label := "read-only host"
 	switch className {
 	case "registry":
@@ -435,26 +433,28 @@ func (e *Engine) denyClassHint(host string, port int, method, canonPath, classNa
 		label = "object store is read-only (GET and HEAD only)"
 	}
 	sess := e.Session()
-	grant := fmt.Sprintf("%q", method+" "+target+"/*")
+	grantArg := shellQuote(method + " " + target + "/*")
 	if sess == "" {
-		return fmt.Sprintf("%s: %s %s at %s is not allowed (%s). Try: %s policy allow %s", brand.Name, method, canonPath, target, label, brand.Name, grant)
+		return fmt.Sprintf("%s: %s %s at %s is not allowed (%s). Try: %s policy allow %s", brand.Name, method, canonPath, target, label, brand.Name, grantArg)
 	}
-	return fmt.Sprintf("%s: %s %s at %s is not allowed in %s (%s). Try: %s policy allow %s --in %s", brand.Name, method, canonPath, target, sess, label, brand.Name, grant, sess)
+	return fmt.Sprintf("%s: %s %s at %s is not allowed in %s (%s). Try: %s policy allow %s --in %s", brand.Name, method, canonPath, target, sess, label, brand.Name, grantArg, shellQuote(sess))
 }
 
 func (e *Engine) denyMethodHint(host string, port int, method, canonPath, reason string) string {
-	target := formatHostPort(host, port)
+	target := formatHostPortTarget(host, port)
 	sess := e.Session()
-	grant := fmt.Sprintf("%q", method+" "+target+canonPath)
+	grantArg := shellQuote(method + " " + target + canonPath)
 	if sess == "" {
-		return fmt.Sprintf("%s: %s %s at %s is not allowed (%s). Try: %s policy allow %s", brand.Name, method, canonPath, target, reason, brand.Name, grant)
+		return fmt.Sprintf("%s: %s %s at %s is not allowed (%s). Try: %s policy allow %s", brand.Name, method, canonPath, target, reason, brand.Name, grantArg)
 	}
-	return fmt.Sprintf("%s: %s %s at %s is not allowed in %s (%s). Try: %s policy allow %s --in %s", brand.Name, method, canonPath, target, sess, reason, brand.Name, grant, sess)
+	return fmt.Sprintf("%s: %s %s at %s is not allowed in %s (%s). Try: %s policy allow %s --in %s", brand.Name, method, canonPath, target, sess, reason, brand.Name, grantArg, shellQuote(sess))
 }
 
-func formatHostPort(host string, port int) string {
-	if port != 0 && port != 443 {
-		return net.JoinHostPort(host, strconv.Itoa(port))
+// shellQuote formats s as a single POSIX shell word without allowing command
+// substitution, globbing or word splitting.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:=@%+,") == "" {
+		return s
 	}
-	return host
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
