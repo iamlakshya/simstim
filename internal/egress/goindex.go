@@ -1,16 +1,10 @@
 package egress
 
 import (
-	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +22,10 @@ const (
 	goIndexPageLimit              = 2000
 )
 
-var errGoIndexCatchUpTimeout = errors.New("index.golang.org did not pass fetch time before timeout")
+var (
+	errGoIndexCatchUpTimeout = errors.New("index.golang.org did not pass fetch time before timeout")
+	errGoIndexClosed         = errors.New("go index mirror closed")
+)
 
 // GoIndexOptions configures an in-memory GoIndexMirror (spec 7.11).
 type GoIndexOptions struct {
@@ -46,6 +43,7 @@ type goIndexEntry struct {
 	Path      string `json:"Path"`
 	Version   string `json:"Version"`
 	Timestamp string `json:"Timestamp"`
+	ts        time.Time
 }
 
 // GoIndexMirror maintains an in-memory rolling mirror of index.golang.org for
@@ -67,19 +65,20 @@ type GoIndexMirror struct {
 	// Go downloads wait for a single sequential walk instead of triggering
 	// parallel scraping and HTTP 429 storms (spec 7.11).
 	seedSem chan struct{}
+	stopCh  chan struct{}
 
-	mu          sync.Mutex
-	seeded      bool
-	windowStart time.Time
-	windowDur   time.Duration
-	lastTS      time.Time
-	entries     map[[16]byte]time.Time
-
-	bgOnce   sync.Once
-	bgCtx    context.Context
-	bgCancel context.CancelFunc
-	bgWG     sync.WaitGroup
-	closed   bool
+	mu             sync.Mutex
+	seeded         bool
+	windowStart    time.Time
+	windowDur      time.Duration
+	lastTS         time.Time
+	lastRefreshErr error
+	entries        map[[16]byte]time.Time
+	bgStarted      bool
+	closed         bool
+	nextCancelID   int
+	cancels        map[int]context.CancelFunc
+	wg             sync.WaitGroup
 }
 
 // NewGoIndexMirror creates a lazy in-memory Go module index mirror.
@@ -116,7 +115,6 @@ func NewGoIndexMirror(opts GoIndexOptions) *GoIndexMirror {
 	if rt == nil {
 		rt = http.DefaultTransport
 	}
-	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &GoIndexMirror{
 		transport:       rt,
 		indexBaseURL:    indexBase,
@@ -128,22 +126,50 @@ func NewGoIndexMirror(opts GoIndexOptions) *GoIndexMirror {
 		refreshInterval: refreshInterval,
 		maxSeedPages:    maxGoIndexPagesPerSeed,
 		seedSem:         make(chan struct{}, 1),
+		stopCh:          make(chan struct{}),
 		entries:         map[[16]byte]time.Time{},
-		bgCtx:           bgCtx,
-		bgCancel:        bgCancel,
+		cancels:         map[int]context.CancelFunc{},
 	}
 }
 
-// Close stops the background refresh loop and frees the in-memory mirror.
+func (m *GoIndexMirror) beginWork(parent context.Context) (context.Context, func(), bool) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(parent)
+	id := m.nextCancelID
+	m.nextCancelID++
+	m.cancels[id] = cancel
+	m.wg.Add(1)
+	m.mu.Unlock()
+	return ctx, func() {
+		cancel()
+		m.mu.Lock()
+		delete(m.cancels, id)
+		m.mu.Unlock()
+		m.wg.Done()
+	}, true
+}
+
+// Close cancels active walks and the background refresh loop, waits for all
+// mirror work to finish, and frees the in-memory mirror.
 func (m *GoIndexMirror) Close() {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
-	m.closed = true
+	if !m.closed {
+		m.closed = true
+		close(m.stopCh)
+		for _, cancel := range m.cancels {
+			cancel()
+		}
+		clear(m.cancels)
+	}
 	m.mu.Unlock()
-	m.bgCancel()
-	m.bgWG.Wait()
+	m.wg.Wait()
 	m.mu.Lock()
 	clear(m.entries)
 	m.mu.Unlock()
@@ -157,16 +183,19 @@ func (m *GoIndexMirror) Check(ctx context.Context, modPath, escMod, version, esc
 	if minAge <= 0 {
 		return time.Time{}, false, nil
 	}
-	if err := m.ensureSeeded(ctx, minAge); err != nil {
+	wctx, finish, ok := m.beginWork(ctx)
+	if !ok {
+		return time.Time{}, false, errGoIndexClosed
+	}
+	defer finish()
+
+	if err := m.ensureSeeded(wctx, minAge); err != nil {
 		return time.Time{}, false, err
 	}
 	key := goIndexKey(modPath, version)
 	now := m.now().UTC()
 	if ts, ok := m.lookup(key); ok {
-		if now.Sub(ts) < minAge {
-			return ts, true, nil
-		}
-		return ts, false, nil
+		return ts, now.Sub(ts) < minAge, nil
 	}
 
 	// Not in the current index window: either it was cached before now-minAge,
@@ -174,10 +203,10 @@ func (m *GoIndexMirror) Check(ctx context.Context, modPath, escMod, version, esc
 	// to force caching (ignoring .info's author-controlled Time field) and wait
 	// for index.golang.org to pass fetchTime (spec 7.11).
 	fetchTime := m.now().UTC()
-	if err := m.probeProxyInfo(ctx, escMod, escVer); err != nil {
+	if err := m.probeProxyInfo(wctx, escMod, escVer); err != nil {
 		return time.Time{}, false, err
 	}
-	if err := m.waitForIndexPass(ctx, key, fetchTime, minAge); err != nil {
+	if err := m.waitForIndexPass(wctx, key, fetchTime, minAge); err != nil {
 		return time.Time{}, false, err
 	}
 	now = m.now().UTC()
@@ -202,6 +231,10 @@ func (m *GoIndexMirror) ensureSeeded(ctx context.Context, minAge time.Duration) 
 	wantStart := now.Add(-minAge)
 
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return errGoIndexClosed
+	}
 	needSeed := m.needsSeedLocked(wantStart, minAge)
 	m.mu.Unlock()
 	if !needSeed {
@@ -211,6 +244,8 @@ func (m *GoIndexMirror) ensureSeeded(ctx context.Context, minAge time.Duration) 
 	select {
 	case m.seedSem <- struct{}{}:
 		defer func() { <-m.seedSem }()
+	case <-m.stopCh:
+		return errGoIndexClosed
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -218,6 +253,10 @@ func (m *GoIndexMirror) ensureSeeded(ctx context.Context, minAge time.Duration) 
 	now = m.now().UTC()
 	wantStart = now.Add(-minAge)
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return errGoIndexClosed
+	}
 	needSeed = m.needsSeedLocked(wantStart, minAge)
 	maxPages := m.maxSeedPages
 	m.mu.Unlock()
@@ -232,6 +271,10 @@ func (m *GoIndexMirror) ensureSeeded(ctx context.Context, minAge time.Duration) 
 		return err
 	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return errGoIndexClosed
+	}
 	if !m.seeded || wantStart.Before(m.windowStart) {
 		m.windowStart = wantStart
 	}
@@ -239,28 +282,37 @@ func (m *GoIndexMirror) ensureSeeded(ctx context.Context, minAge time.Duration) 
 		m.windowDur = minAge
 	}
 	m.seeded = true
-	closed := m.closed
-	m.mu.Unlock()
-
-	if !closed {
-		m.bgOnce.Do(func() {
-			m.bgWG.Add(1)
-			go m.refreshLoop()
-		})
+	if !m.bgStarted {
+		m.bgStarted = true
+		bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
+		id := m.nextCancelID
+		m.nextCancelID++
+		m.cancels[id] = bgCancel
+		m.wg.Add(1)
+		go func() {
+			defer func() {
+				bgCancel()
+				m.mu.Lock()
+				delete(m.cancels, id)
+				m.mu.Unlock()
+				m.wg.Done()
+			}()
+			m.refreshLoop(bgCtx)
+		}()
 	}
+	m.mu.Unlock()
 	return nil
 }
 
-func (m *GoIndexMirror) refreshLoop() {
-	defer m.bgWG.Done()
+func (m *GoIndexMirror) refreshLoop(ctx context.Context) {
 	ticker := time.NewTicker(m.refreshInterval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-m.bgCtx.Done():
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			m.refreshOnce(m.bgCtx)
+			m.refreshOnce(ctx)
 		}
 	}
 }
@@ -270,10 +322,17 @@ func (m *GoIndexMirror) refreshOnce(ctx context.Context) {
 	since := m.lastTS
 	windowDur := m.windowDur
 	m.mu.Unlock()
+	var walkErr error
 	if !since.IsZero() {
 		rctx, cancel := context.WithTimeout(ctx, m.lookupTimeout)
-		_ = m.walkFrom(rctx, since, 10)
+		walkErr = m.walkFrom(rctx, since, 10)
 		cancel()
+	}
+	m.mu.Lock()
+	m.lastRefreshErr = walkErr
+	m.mu.Unlock()
+	if walkErr != nil {
+		return
 	}
 	if windowDur > 0 {
 		now := m.now().UTC()
@@ -281,7 +340,7 @@ func (m *GoIndexMirror) refreshOnce(ctx context.Context) {
 		m.pruneOlderThan(cutoff)
 		newStart := now.Add(-windowDur)
 		m.mu.Lock()
-		if newStart.After(m.windowStart) {
+		if !m.closed && newStart.After(m.windowStart) {
 			m.windowStart = newStart
 		}
 		m.mu.Unlock()
@@ -294,6 +353,10 @@ func (m *GoIndexMirror) waitForIndexPass(ctx context.Context, key [16]byte, fetc
 
 	for {
 		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return errGoIndexClosed
+		}
 		since := m.lastTS
 		if since.IsZero() {
 			since = m.now().UTC().Add(-minAge)
@@ -301,6 +364,9 @@ func (m *GoIndexMirror) waitForIndexPass(ctx context.Context, key [16]byte, fetc
 		m.mu.Unlock()
 
 		if err := m.walkFrom(waitCtx, since, 20); err != nil {
+			if errors.Is(err, errGoIndexClosed) {
+				return err
+			}
 			if waitCtx.Err() != nil {
 				return errGoIndexCatchUpTimeout
 			}
@@ -326,24 +392,6 @@ func (m *GoIndexMirror) waitForIndexPass(ctx context.Context, key [16]byte, fetc
 	}
 }
 
-func (m *GoIndexMirror) probeProxyInfo(ctx context.Context, escMod, escVer string) error {
-	pctx, cancel := context.WithTimeout(ctx, m.lookupTimeout)
-	defer cancel()
-	infoPath := fmt.Sprintf("/%s/@v/%s.info", escMod, escVer)
-	resp, err := doTrustedRegistryGET(pctx, m.transport, m.proxyBaseURL, infoPath, "", "", nil)
-	if err != nil {
-		return fmt.Errorf("fetch proxy .info: %w", err)
-	}
-	defer func() {
-		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
-		_ = resp.Body.Close()
-	}()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("proxy .info returned HTTP %d", resp.StatusCode)
-	}
-	return nil
-}
-
 func (m *GoIndexMirror) walkFrom(ctx context.Context, since time.Time, maxPages int) error {
 	cur := since.UTC()
 	for range maxPages {
@@ -358,12 +406,12 @@ func (m *GoIndexMirror) walkFrom(ctx context.Context, since time.Time, maxPages 
 		}
 		var newest time.Time
 		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return errGoIndexClosed
+		}
 		for _, e := range entries {
-			ts, perr := time.Parse(time.RFC3339Nano, e.Timestamp)
-			if perr != nil {
-				continue
-			}
-			ts = ts.UTC()
+			ts := e.ts
 			if ts.After(newest) {
 				newest = ts
 			}
@@ -384,66 +432,6 @@ func (m *GoIndexMirror) walkFrom(ctx context.Context, since time.Time, maxPages 
 	return fmt.Errorf("go index walk truncated after %d pages before reaching tail", maxPages)
 }
 
-func (m *GoIndexMirror) fetchPage(ctx context.Context, since time.Time) ([]goIndexEntry, error) {
-	query := fmt.Sprintf("since=%s&limit=%d", url.QueryEscape(since.UTC().Format(time.RFC3339Nano)), goIndexPageLimit)
-	for attempt := range 3 {
-		entries, retry, err := m.fetchPageOnce(ctx, query)
-		if !retry {
-			return entries, err
-		}
-		if attempt == 2 {
-			return nil, errors.New("go index rate-limited (HTTP 429)")
-		}
-	}
-	return nil, errors.New("go index rate-limited (HTTP 429)")
-}
-
-func (m *GoIndexMirror) fetchPageOnce(ctx context.Context, query string) ([]goIndexEntry, bool, error) {
-	resp, err := doTrustedRegistryGET(ctx, m.transport, m.indexBaseURL, "/index", "", query, nil)
-	if err != nil {
-		return nil, false, fmt.Errorf("fetch go index: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		wait := parseRetryAfter(resp.Header.Get("Retry-After"))
-		if wait <= 0 {
-			wait = time.Second
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, false, ctx.Err()
-		case <-timer.C:
-			return nil, true, nil
-		}
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("go index returned HTTP %d", resp.StatusCode)
-	}
-
-	sc := bufio.NewScanner(io.LimitReader(resp.Body, maxGoIndexPageBytes))
-	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
-	out := make([]goIndexEntry, 0, 256)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var e goIndexEntry
-		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			continue
-		}
-		if e.Path != "" && e.Version != "" && e.Timestamp != "" {
-			out = append(out, e)
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, false, fmt.Errorf("read go index page: %w", err)
-	}
-	return out, false, nil
-}
-
 func (m *GoIndexMirror) lookup(key [16]byte) (time.Time, bool) {
 	m.mu.Lock()
 	ts, ok := m.entries[key]
@@ -459,19 +447,4 @@ func (m *GoIndexMirror) pruneOlderThan(cutoff time.Time) {
 		}
 	}
 	m.mu.Unlock()
-}
-
-func goIndexKey(modPath, version string) [16]byte {
-	sum := sha256.Sum256([]byte(modPath + "\x00" + version))
-	var k [16]byte
-	copy(k[:], sum[:16])
-	return k
-}
-
-func parseRetryAfter(v string) time.Duration {
-	secs, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || secs <= 0 || secs > 10 {
-		return 0
-	}
-	return time.Duration(secs) * time.Second
 }
