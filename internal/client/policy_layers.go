@@ -27,33 +27,33 @@ func MatchRepoSections(origin string, repos map[string]PolicyLayer) []string {
 	return out
 }
 
+func buildNormalizedLayer(kind api.LayerKind, name string, sb *api.LayerSandbox, net *api.LayerNetwork, cls *api.LayerClassifier, lock *api.Lock) api.Layer {
+	layer := api.Layer{
+		Kind:       kind,
+		Name:       name,
+		Sandbox:    sb,
+		Network:    net,
+		Classifier: cls,
+		Lock:       lock,
+	}
+	layer.Rules = grant.NormalizeLayerRules(layer)
+	return layer
+}
+
 // BuildConfigLayers constructs the ordered []api.Layer stack from raw config.toml
 // (all, matching repo sections, selected profile), hosts.toml (host), and an
 // optional session layer, returning the active profile name and matched repo
 // section names.
 func BuildConfigLayers(s Settings, h *Host, repoOrigin, explicitProfile string, sessionLayer *api.Layer) (layers []api.Layer, activeProfile string, matchedRepos []string, err error) {
-	allLayer := api.Layer{
-		Kind:       api.LayerAll,
-		Sandbox:    settingsSandboxToAPI(s),
-		Network:    settingsNetworkToAPI(s),
-		Classifier: classifierToAPI(&s.Classifier),
-		Lock:       lockToAPI(s.Lock),
-	}
-	allLayer.Rules = grant.NormalizeLayerRules(allLayer)
-	layers = append(layers, allLayer)
+	layers = append(layers, buildNormalizedLayer(
+		api.LayerAll, "", settingsSandboxToAPI(s), settingsNetworkToAPI(s), classifierToAPI(&s.Classifier), lockToAPI(s.Lock),
+	))
 	activeProfile = s.Sandbox.Profile
 
 	if h != nil && h.Name != "" {
-		hostLayer := api.Layer{
-			Kind:       api.LayerHost,
-			Name:       h.Name,
-			Sandbox:    hostSandboxToAPI(h.Sandbox),
-			Network:    policyNetworkToAPI(h.Network),
-			Classifier: classifierToAPI(h.Classifier),
-			Lock:       lockToAPI(h.Lock),
-		}
-		hostLayer.Rules = grant.NormalizeLayerRules(hostLayer)
-		layers = append(layers, hostLayer)
+		layers = append(layers, buildNormalizedLayer(
+			api.LayerHost, h.Name, hostSandboxToAPI(h.Sandbox), policyNetworkToAPI(h.Network), classifierToAPI(h.Classifier), lockToAPI(h.Lock),
+		))
 		if h.Sandbox != nil && h.Sandbox.Profile != "" {
 			activeProfile = h.Sandbox.Profile
 		}
@@ -63,15 +63,9 @@ func BuildConfigLayers(s Settings, h *Host, repoOrigin, explicitProfile string, 
 		matchedRepos = MatchRepoSections(repoOrigin, s.Repos)
 		for _, pat := range matchedRepos {
 			rc := s.Repos[pat]
-			rl := api.Layer{
-				Kind:       api.LayerRepo,
-				Name:       pat,
-				Sandbox:    policySandboxToAPI(&rc.Sandbox),
-				Network:    policyNetworkToAPI(&rc.Network),
-				Classifier: classifierToAPI(rc.Classifier),
-			}
-			rl.Rules = grant.NormalizeLayerRules(rl)
-			layers = append(layers, rl)
+			layers = append(layers, buildNormalizedLayer(
+				api.LayerRepo, pat, policySandboxToAPI(&rc.Sandbox), policyNetworkToAPI(&rc.Network), classifierToAPI(rc.Classifier), nil,
+			))
 			if rc.Sandbox.Profile != "" {
 				activeProfile = rc.Sandbox.Profile
 			}
@@ -82,23 +76,10 @@ func BuildConfigLayers(s Settings, h *Host, repoOrigin, explicitProfile string, 
 		activeProfile = explicitProfile
 	}
 	if activeProfile != "" {
-		pc, ok := s.Profiles[activeProfile]
-		if !ok {
-			return nil, "", nil, &UserError{
-				Msg:  fmt.Sprintf("unknown profile %q", activeProfile),
-				Hint: fmt.Sprintf("Define [profiles.%s] in config.toml or check %s config check.", activeProfile, brand.Name),
-				Code: "profile_not_found",
-				Kind: KindNotFound,
-			}
+		pl, err := buildProfileConfigLayer(s, activeProfile)
+		if err != nil {
+			return nil, "", nil, err
 		}
-		pl := api.Layer{
-			Kind:       api.LayerProfile,
-			Name:       activeProfile,
-			Sandbox:    policySandboxToAPI(&pc.Sandbox),
-			Network:    policyNetworkToAPI(&pc.Network),
-			Classifier: classifierToAPI(pc.Classifier),
-		}
-		pl.Rules = grant.NormalizeLayerRules(pl)
 		layers = append(layers, pl)
 	}
 
@@ -109,6 +90,21 @@ func BuildConfigLayers(s Settings, h *Host, repoOrigin, explicitProfile string, 
 		layers = append(layers, sl)
 	}
 	return layers, activeProfile, matchedRepos, nil
+}
+
+func buildProfileConfigLayer(s Settings, name string) (api.Layer, error) {
+	pc, ok := s.Profiles[name]
+	if !ok {
+		return api.Layer{}, &UserError{
+			Msg:  fmt.Sprintf("unknown profile %q", name),
+			Hint: fmt.Sprintf("Define [profiles.%s] in config.toml or check %s config check.", name, brand.Name),
+			Code: "profile_not_found",
+			Kind: KindNotFound,
+		}
+	}
+	return buildNormalizedLayer(
+		api.LayerProfile, name, policySandboxToAPI(&pc.Sandbox), policyNetworkToAPI(&pc.Network), classifierToAPI(pc.Classifier), nil,
+	), nil
 }
 
 // CheckConfigLayerLock checks whether adding action+target at (layerKind,
@@ -197,37 +193,13 @@ func applySetSandbox(layer *api.Layer, key, val string) error {
 		layer.Sandbox = &api.LayerSandbox{}
 	}
 	sb := layer.Sandbox
+	if applySetSandboxString(sb, key, val) {
+		return nil
+	}
+	if handled, err := applySetSandboxBool(sb, key, val); handled {
+		return err
+	}
 	switch key {
-	case "sandbox.wall":
-		sb.Wall = val
-	case "sandbox.preset":
-		sb.Preset = val
-	case "sandbox.system":
-		sb.System = val
-	case "sandbox.image":
-		sb.Image = val
-	case "sandbox.disk_max":
-		sb.DiskMax = val
-	case "sandbox.idle_stop":
-		sb.IdleStop = val
-	case "sandbox.paste":
-		sb.Paste = val
-	case "sandbox.pull_max":
-		sb.PullMax = val
-	case "sandbox.cp_max":
-		sb.CPMax = val
-	case "sandbox.package_managers":
-		sb.PackageManagers = val
-	case "sandbox.shell":
-		sb.Shell = val
-	case "sandbox.memory":
-		sb.Memory = val
-	case "sandbox.copy_max":
-		sb.CopyMax = val
-	case "sandbox.seed_max":
-		sb.SeedMax = val
-	case "sandbox.max_run":
-		sb.MaxRun = val
 	case "sandbox.cpus":
 		n, err := strconv.Atoi(val)
 		if err != nil || n <= 0 {
@@ -240,42 +212,6 @@ func applySetSandbox(layer *api.Layer, key, val string) error {
 			return &UserError{Msg: fmt.Sprintf("--set sandbox.checkpoints=%q: must be a whole number from 0 to %d", val, api.MaxCheckpoints), Hint: "Pass 0 to turn checkpoints off, or a positive number such as 10.", Code: "bad_value", Kind: KindUsage}
 		}
 		sb.Checkpoints = &n
-	case "sandbox.docker":
-		bp, err := parseSetBool(key, val)
-		if err != nil {
-			return err
-		}
-		sb.Docker = bp
-	case "sandbox.sudo":
-		bp, err := parseSetBool(key, val)
-		if err != nil {
-			return err
-		}
-		sb.Sudo = bp
-	case "sandbox.push":
-		bp, err := parseSetBool(key, val)
-		if err != nil {
-			return err
-		}
-		sb.Push = bp
-	case "sandbox.keep_caches":
-		bp, err := parseSetBool(key, val)
-		if err != nil {
-			return err
-		}
-		sb.KeepCaches = bp
-	case "sandbox.decoys":
-		bp, err := parseSetBool(key, val)
-		if err != nil {
-			return err
-		}
-		sb.Decoys = bp
-	case "sandbox.idle_keep_memory":
-		bp, err := parseSetBool(key, val)
-		if err != nil {
-			return err
-		}
-		sb.IdleKeepMemory = bp
 	case "sandbox.host":
 		raw, err := parseSetHostRule(val)
 		if err != nil {
@@ -298,6 +234,53 @@ func applySetSandbox(layer *api.Layer, key, val string) error {
 		return &UserError{Msg: fmt.Sprintf("--set: unknown setting %q", key), Hint: "Check config.toml keys with " + brand.Name + " config check.", Code: "bad_value", Kind: KindUsage}
 	}
 	return nil
+}
+
+func applySetSandboxString(sb *api.LayerSandbox, key, val string) bool {
+	fields := map[string]*string{
+		"sandbox.wall":             &sb.Wall,
+		"sandbox.preset":           &sb.Preset,
+		"sandbox.system":           &sb.System,
+		"sandbox.image":            &sb.Image,
+		"sandbox.disk_max":         &sb.DiskMax,
+		"sandbox.idle_stop":        &sb.IdleStop,
+		"sandbox.paste":            &sb.Paste,
+		"sandbox.pull_max":         &sb.PullMax,
+		"sandbox.cp_max":           &sb.CPMax,
+		"sandbox.package_managers": &sb.PackageManagers,
+		"sandbox.shell":            &sb.Shell,
+		"sandbox.memory":           &sb.Memory,
+		"sandbox.copy_max":         &sb.CopyMax,
+		"sandbox.seed_max":         &sb.SeedMax,
+		"sandbox.max_run":          &sb.MaxRun,
+	}
+	dst, ok := fields[key]
+	if !ok {
+		return false
+	}
+	*dst = val
+	return true
+}
+
+func applySetSandboxBool(sb *api.LayerSandbox, key, val string) (bool, error) {
+	fields := map[string]**bool{
+		"sandbox.docker":           &sb.Docker,
+		"sandbox.sudo":             &sb.Sudo,
+		"sandbox.push":             &sb.Push,
+		"sandbox.keep_caches":      &sb.KeepCaches,
+		"sandbox.decoys":           &sb.Decoys,
+		"sandbox.idle_keep_memory": &sb.IdleKeepMemory,
+	}
+	dst, ok := fields[key]
+	if !ok {
+		return false, nil
+	}
+	bp, err := parseSetBool(key, val)
+	if err != nil {
+		return true, err
+	}
+	*dst = bp
+	return true, nil
 }
 
 func splitSetList(val string) []string {

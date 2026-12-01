@@ -75,12 +75,7 @@ func StagePullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt
 	}
 	base, _ := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", "HEAD")
 
-	hdr, tmpPath, err := fetchBundleStream(ctx, t, h, s, api.PullBundleArgs{
-		Base:         base,
-		MaxBytes:     opt.MaxBytes,
-		Repo:         opt.Repo,
-		IncludeDirty: opt.IncludeDirty,
-	})
+	hdr, tmpPath, into, srcRef, qTail, err := fetchValidatedPullBundle(ctx, t, h, s, opt, base)
 	if err != nil {
 		return PullBundleResult{}, err
 	}
@@ -89,28 +84,43 @@ func StagePullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt
 			_ = os.Remove(tmpPath)
 		}
 	}()
-
-	into, _, _, err := validatePullHeader(ctx, opt, h, &hdr)
-	if err != nil {
-		return PullBundleResult{}, err
-	}
 	if hdr.Empty {
 		return emptyPullResult(hdr, into), nil
 	}
+	return stageQuarantineAndReview(ctx, h, s, opt, base, hdr, tmpPath, into, srcRef, qTail)
+}
 
+func fetchValidatedPullBundle(ctx context.Context, t Transport, h Host, s *Session, opt PullBundleOptions, base string) (hdr api.PullBundleHeader, tmpPath, into, srcRef, qTail string, err error) {
+	hdr, tmpPath, err = fetchBundleStream(ctx, t, h, s, api.PullBundleArgs{
+		Base: base, MaxBytes: opt.MaxBytes, Repo: opt.Repo, IncludeDirty: opt.IncludeDirty,
+	})
+	if err != nil {
+		return api.PullBundleHeader{}, "", "", "", "", err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup && tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	into, _, _, err = validatePullHeader(ctx, opt, h, &hdr)
+	if err != nil || hdr.Empty {
+		cleanup = err != nil
+		return hdr, tmpPath, into, "", "", err
+	}
 	hdr, tmpPath, err = verifyOrRetryBundle(ctx, t, h, s, opt, hdr, tmpPath)
 	if err != nil {
-		return PullBundleResult{}, err
+		return api.PullBundleHeader{}, "", "", "", "", err
 	}
-	var srcRef, qTail string
 	into, srcRef, qTail, err = validatePullHeader(ctx, opt, h, &hdr)
 	if err != nil {
-		return PullBundleResult{}, err
+		return api.PullBundleHeader{}, "", "", "", "", err
 	}
-	if hdr.Empty {
-		return emptyPullResult(hdr, into), nil
-	}
+	cleanup = false
+	return hdr, tmpPath, into, srcRef, qTail, nil
+}
 
+func stageQuarantineAndReview(ctx context.Context, h Host, s *Session, opt PullBundleOptions, base string, hdr api.PullBundleHeader, tmpPath, into, srcRef, qTail string) (PullBundleResult, error) {
 	qRef := fmt.Sprintf("refs/%s/sessions/%s/%s/%s-%s", brand.Name, h.Name, s.ID, qTail, stageQuarantineNonce())
 	prevQSHAs := sessionQuarantineSHAs(ctx, opt.LocalRepo, h.Name, s.ID)
 
