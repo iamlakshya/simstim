@@ -19,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
@@ -33,7 +34,7 @@ func TestHost2UnitMemoryLimitAndSystemdUserConsistency(t *testing.T) {
 		Limits: Limits{MemoryMax: raw},
 		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: nitro.DriverName},
 	}
-	wantNitro := chv.UnitMemoryMax(normMiB << 20)
+	wantNitro := microvm.UnitMemoryMax(normMiB << 20)
 	if got := unitMemoryLimit(mNitro); got != wantNitro {
 		t.Fatalf("unitMemoryLimit(nitro 1500MiB) = %d, want %d (sandboxDeclaredMemory=%d)", got, wantNitro, sandboxDeclaredMemory(mNitro))
 	}
