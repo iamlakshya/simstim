@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -97,6 +98,19 @@ func answerOnMode(ctx context.Context, in io.Reader, echo io.Writer, q string, h
 	return line, nil
 }
 
+// maxAnswerBytes bounds a single interactive or piped answer (matching
+// keyread.MaxPaste so a full bracketed paste still fits).
+const maxAnswerBytes = keyread.MaxPaste
+
+func answerTooLongError() error {
+	return &client.UserError{
+		Msg:  fmt.Sprintf("answer is longer than %s", client.FormatByteSize(maxAnswerBytes)),
+		Hint: "Enter a shorter answer.",
+		Code: "answer_too_long",
+		Kind: client.KindUsage,
+	}
+}
+
 // readLineOf writes q, and reads one line from in, with its newline: from
 // a terminal in raw mode, or else a byte at a time from in as it is.
 func readLineOf(ctx context.Context, in io.Reader, echo io.Writer, q string, hidden bool) (string, error) {
@@ -105,10 +119,25 @@ func readLineOf(ctx context.Context, in io.Reader, echo io.Writer, q string, hid
 	}
 	_, _ = io.WriteString(echo, q)
 	var line []byte
+	tooLong := false
 	err := keys.ReadUntil(ctx, oneByte{plainInput{in}}, func(b []byte) bool {
+		if len(b) == 0 {
+			return true
+		}
+		if b[0] == '\n' {
+			line = append(line, b...)
+			return false
+		}
+		if len(line)+len(b) > maxAnswerBytes+1 || (b[0] != '\r' && len(line)+len(b) > maxAnswerBytes) {
+			tooLong = true
+			return false
+		}
 		line = append(line, b...)
-		return line[len(line)-1] != '\n'
+		return true
 	})
+	if tooLong {
+		return "", answerTooLongError()
+	}
 	return string(line), err
 }
 
@@ -289,6 +318,10 @@ func editKeys(ctx context.Context, keys *keyread.Reader, echo io.Writer, hidden 
 			return "", fmt.Errorf("read the answer: %w", err)
 		}
 		out, done, cancel := e.key(k)
+		if e.tooLong {
+			fmt.Fprint(echo, "\r\n")
+			return "", answerTooLongError()
+		}
 		if !hidden {
 			fmt.Fprint(echo, out)
 		}
@@ -306,7 +339,20 @@ func editKeys(ctx context.Context, keys *keyread.Reader, echo io.Writer, hidden 
 // lineEditor holds the line that a question reads, and edits it with the
 // keys.
 type lineEditor struct {
-	line []rune
+	line    []rune
+	bytes   int
+	tooLong bool
+}
+
+func (e *lineEditor) byteLen() int {
+	if e.bytes == 0 && len(e.line) > 0 {
+		for _, r := range e.line {
+			if n := utf8.RuneLen(r); n > 0 {
+				e.bytes += n
+			}
+		}
+	}
+	return e.bytes
 }
 
 // key takes one key. It returns what to echo, and whether the line is done
@@ -326,12 +372,23 @@ func (e *lineEditor) key(k keyread.Key) (echo string, done, cancel bool) {
 	case keyread.CtrlW:
 		return e.erase(e.lastWord()), false, false
 	case keyread.Rune:
+		n := max(0, utf8.RuneLen(k.Rune))
+		if e.byteLen()+n > maxAnswerBytes {
+			e.tooLong = true
+			return "", false, false
+		}
 		e.line = append(e.line, k.Rune)
+		e.bytes += n
 		return string(k.Rune), false, false
 	case keyread.Paste:
 		// A paste is text: a line break in it never ends the line.
 		text := keyread.OneLine(k.Text)
+		if e.byteLen()+len(text) > maxAnswerBytes {
+			e.tooLong = true
+			return "", false, false
+		}
 		e.line = append(e.line, []rune(text)...)
+		e.bytes += len(text)
 		return text, false, false
 	case keyread.Other, keyread.CtrlP, keyread.CtrlN, keyread.Up, keyread.Down:
 		// Another key, such as an arrow, does nothing.
@@ -342,12 +399,18 @@ func (e *lineEditor) key(k keyread.Key) (echo string, done, cancel bool) {
 // erase removes the last n runes of the line, and returns what erases them
 // on the screen.
 func (e *lineEditor) erase(n int) string {
+	cur := e.byteLen()
 	var b strings.Builder
 	for ; n > 0 && len(e.line) > 0; n-- {
-		w := max(1, ansi.StringWidth(string(e.line[len(e.line)-1])))
+		r := e.line[len(e.line)-1]
+		w := max(1, ansi.StringWidth(string(r)))
 		e.line = e.line[:len(e.line)-1]
+		if rl := utf8.RuneLen(r); rl > 0 {
+			cur = max(0, cur-rl)
+		}
 		b.WriteString(strings.Repeat("\b", w) + strings.Repeat(" ", w) + strings.Repeat("\b", w))
 	}
+	e.bytes = cur
 	return b.String()
 }
 

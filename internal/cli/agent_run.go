@@ -107,9 +107,20 @@ func runCmd() *cobra.Command {
 			}
 			if strings.HasPrefix(rest[0], "-") && rest[0] != "-" {
 				unparsed(cmd)
+				hint := helpOf(cmd)
+				safe := true
+				for _, w := range rest {
+					if !whole(w) {
+						safe = false
+						break
+					}
+				}
+				if safe {
+					hint = brand.Name + " run claude " + joinWords(rest)
+				}
 				return &client.UserError{
-					Msg:  fmt.Sprintf("run has no flag %s, and the agent's own flags go after its name", rest[0]),
-					Hint: brand.Name + " run claude " + strings.Join(rest, " "),
+					Msg:  fmt.Sprintf("run has no flag %s, and the agent's own flags go after its name", client.CleanLine(rest[0])),
+					Hint: hint,
 					Code: "unknown_flag",
 					Kind: client.KindUsage,
 				}

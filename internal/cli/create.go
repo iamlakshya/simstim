@@ -200,6 +200,14 @@ func applyIdleWithOut(ctx context.Context, w io.Writer, h client.Host) (string, 
 // machineAction runs host start, stop or status for a host that a provider
 // made.
 func machineAction(ctx context.Context, h client.Host, action string) error {
+	return runMachineAction(ctx, h, action, true)
+}
+
+func machineActionQuiet(ctx context.Context, h client.Host, action string) error {
+	return runMachineAction(ctx, h, action, false)
+}
+
+func runMachineAction(ctx context.Context, h client.Host, action string, verbose bool) error {
 	ios := ioFrom(ctx)
 	lc, err := client.OpenMachineContext(ctx, h)
 	if err != nil {
@@ -207,43 +215,43 @@ func machineAction(ctx context.Context, h client.Host, action string) error {
 	}
 	switch action {
 	case "start":
-		if _, err := client.HostTransport(ctx, h, true); err != nil {
+		if _, err := client.HostTransport(ctx, h, verbose); err != nil {
 			return err
 		}
-		fmt.Fprintf(ios.ErrOut, "%s is running.\n", h.Name)
+		if verbose {
+			fmt.Fprintf(ios.ErrOut, "%s is running.\n", h.Name)
+		}
 	case "stop":
 		if err := lc.Stop(ctx); err != nil {
 			return err
 		}
 		(&client.SSH{Host: h}).ExitMaster(ctx)
-		fmt.Fprintf(ios.ErrOut, "%s is stopped. Attaching to one of its sessions starts it again.\n", h.Name)
+		if verbose {
+			fmt.Fprintf(ios.ErrOut, "%s is stopped. Attaching to one of its sessions starts it again.\n", h.Name)
+		}
 	default:
+		if !verbose {
+			return nil
+		}
 		st, err := lc.Status(ctx)
 		if err != nil {
 			return err
 		}
-		b, _ := json.Marshal(map[string]string{"state": st, "provider": h.Machine.Provider, "id": h.Machine.ID})
-		fmt.Fprintln(ios.Out, string(b))
+		b, err := json.Marshal(struct {
+			ID       string `json:"id"`
+			Provider string `json:"provider"`
+			State    string `json:"state"`
+		}{
+			ID:       h.Machine.ID,
+			Provider: h.Machine.Provider,
+			State:    st,
+		})
+		if err != nil {
+			return fmt.Errorf("encode host status: %w", err)
+		}
+		if _, err := ios.Out.Write(jsonSafe(append(b, '\n'))); err != nil {
+			return fmt.Errorf("write host status: %w", err)
+		}
 	}
 	return nil
-}
-
-func machineActionQuiet(ctx context.Context, h client.Host, action string) error {
-	lc, err := client.OpenMachineContext(ctx, h)
-	if err != nil {
-		return err
-	}
-	switch action {
-	case "start":
-		_, err = client.HostTransport(ctx, h, false)
-		return err
-	case "stop":
-		if err := lc.Stop(ctx); err != nil {
-			return err
-		}
-		(&client.SSH{Host: h}).ExitMaster(ctx)
-		return nil
-	default:
-		return nil
-	}
 }

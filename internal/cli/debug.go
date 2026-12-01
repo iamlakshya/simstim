@@ -304,25 +304,30 @@ func debugProfileCmd() *cobra.Command {
 			if d < time.Second || d > diag.ProfileMax {
 				return &client.UserError{Msg: "--for: " + d.String() + " is not between 1s and 5m", Hint: "Pass a time such as 30s or 2m.", Code: "bad_value", Kind: client.KindUsage}
 			}
-			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+			a, err := resolveAddress(cmd, args[0], false)
+			if err != nil {
+				return err
+			}
+			return a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
 				wait := 30 * time.Second
 				if kind == diag.ProfileCPU {
 					wait += d
 					if !asJSON {
-						defer countDown(ioOf(cmd), "Profiling the CPU of "+shown(nameOf(*s)), d)()
+						defer countDown(ioOf(cmd), "Profiling the CPU of "+shown(nameOf(*f.s)), d)()
 					}
 				}
-				// A CPU profile may take longer than the connection's own time.
-				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
+				// Derive the profiling deadline from the command context so
+				// CPU profiles longer than 60s work while Ctrl+C cancels at once.
+				pctx, cancel := context.WithTimeout(ctx, wait)
 				defer cancel()
-				f, err := conn.DebugProfile(ctx, s.ID, kind, d)
+				prof, err := f.conn.DebugProfile(pctx, f.s.ID, kind, d)
 				if err != nil {
 					return err
 				}
 				if asJSON {
-					return printJSONCmd(cmd, mapDebugProfileResult(h.Name, *s, kind, d, f))
+					return printJSONCmd(cmd, mapDebugProfileResult(f.host.Name, *f.s, kind, d, prof))
 				}
-				errPrintf(cmd, "Wrote a %s profile of %s: %s on %s (%s).\n", kind, shown(nameOf(*s)), shown(f.Path), shown(h.Name), client.FormatByteSize(f.Size))
+				errPrintf(cmd, "Wrote a %s profile of %s: %s on %s (%s).\n", kind, shown(nameOf(*f.s)), shown(prof.Path), shown(f.host.Name), client.FormatByteSize(prof.Size))
 				return nil
 			})
 		},

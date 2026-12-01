@@ -1,0 +1,254 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/client/clienttest"
+	"github.com/iamlakshya/simstim/internal/engine"
+	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/keyread"
+	"github.com/iamlakshya/simstim/internal/provider"
+)
+
+type isolatedProvider struct {
+	name string
+	m    *clienttest.Machine
+}
+
+func (p isolatedProvider) Name() string { return p.name }
+
+func (p isolatedProvider) Create(_ context.Context, req provider.Request) (client.Host, error) {
+	return client.Host{Name: req.Name, Machine: &client.Machine{Provider: p.name, ID: p.name + "-" + req.Name}}, nil
+}
+
+func (p isolatedProvider) Open(client.Host) (client.Lifecycle, error) { return p.m, nil }
+
+func TestMachineActionQuietUsesContextProviderAndStatusEscapesJSON(t *testing.T) {
+	tr := &clienttest.Transport{}
+	m := clienttest.NewMachine(client.MachineRunning, tr)
+	// Do NOT call client.RegisterProvider; wire only through app/withApp.
+	p := isolatedProvider{name: "ctxonly", m: m}
+	a := newApp(engine.Deps{
+		Providers: []provider.Provider{p},
+	}, localSessionHooks{})
+
+	var out, errOut bytes.Buffer
+	ctx := withIO(withApp(context.Background(), a), &IOStreams{
+		In:     strings.NewReader(""),
+		Out:    &out,
+		ErrOut: &errOut,
+	})
+	h := client.Host{
+		Name:    "box",
+		Machine: &client.Machine{Provider: "ctxonly", ID: "id-\u202e\x1b[31mevil"},
+	}
+
+	if err := machineActionQuiet(ctx, h, "stop"); err != nil {
+		t.Fatalf("machineActionQuiet(stop) failed with context-wired provider: %v", err)
+	}
+	if err := machineActionQuiet(ctx, h, "start"); err != nil {
+		t.Fatalf("machineActionQuiet(start) failed with context-wired provider: %v", err)
+	}
+	if err := machineAction(ctx, h, "status"); err != nil {
+		t.Fatalf("machineAction(status): %v", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, `"state":"running"`) {
+		t.Fatalf("status output missing compact state: %q", got)
+	}
+	if strings.Contains(got, "\u202e") || strings.Contains(got, "\x1b") {
+		t.Fatalf("status output leaked unescaped bidi/control runes: %q", got)
+	}
+	if !strings.Contains(got, `\u202e`) || !strings.Contains(got, `\u001b`) {
+		t.Fatalf("status output missing jsonSafe escapes: %q", got)
+	}
+}
+
+func TestDebugProfileHonorsCommandCancellation(t *testing.T) {
+	th := newTestHost(t)
+	conn, err := client.Dial(context.Background(), th.ch, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := conn.NewSession(context.Background(), client.NewArgs{
+		Agent: "shell",
+		Argv:  []string{"/bin/sh", "-c", "sleep 30"},
+		Cwd:   th.h.Home,
+		Cols:  80,
+		Rows:  24,
+	})
+	conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(250 * time.Millisecond)
+		cancel()
+	}()
+
+	cmd := Root()
+	var out, errOut bytes.Buffer
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs([]string{"debug", "profile", "box/" + sess.ID, "cpu", "--for", "5s", "--json"})
+
+	start := time.Now()
+	err = cmd.ExecuteContext(ctx)
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("debug profile err = %v, want context.Canceled (elapsed=%s)", err, elapsed)
+	}
+	if elapsed > 2500*time.Millisecond {
+		t.Fatalf("debug profile took %s after cancel, want prompt cancellation", elapsed)
+	}
+}
+
+func TestOldFlagAliasMarksTargetChanged(t *testing.T) {
+	cmd := newCmd()
+	if err := cmd.ParseFlags([]string{"-d", "/destination", "--seed", "."}); err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	if !cmd.Flags().Changed("dir") {
+		t.Fatal("new -d /destination left cmd.Flags().Changed(\"dir\") == false")
+	}
+	got, err := cmd.Flags().GetString("dir")
+	if err != nil || got != "/destination" {
+		t.Fatalf("dir = (%q, %v), want (/destination, nil)", got, err)
+	}
+}
+
+func TestAnswerBuffersEnforceSizeLimit(t *testing.T) {
+	t.Run("plain readLineOf rejects oversize stream without newline", func(t *testing.T) {
+		oversize := strings.Repeat("x", maxAnswerBytes+16)
+		_, err := readLineOf(context.Background(), strings.NewReader(oversize), io.Discard, "", false)
+		var ue *client.UserError
+		if !errors.As(err, &ue) || ue.Code != "answer_too_long" || ue.Kind != client.KindUsage {
+			t.Fatalf("readLineOf oversize err = %v, want UserError answer_too_long", err)
+		}
+	})
+
+	t.Run("plain readLineOf accepts exact maxAnswerBytes with CRLF", func(t *testing.T) {
+		exact := strings.Repeat("a", maxAnswerBytes) + "\r\n"
+		got, err := readLineOf(context.Background(), strings.NewReader(exact), io.Discard, "", false)
+		if err != nil {
+			t.Fatalf("readLineOf exact max err = %v", err)
+		}
+		if got != exact {
+			t.Fatalf("readLineOf exact max len = %d, want %d", len(got), len(exact))
+		}
+	})
+
+	t.Run("lineEditor rejects repeated pastes exceeding maxAnswerBytes", func(t *testing.T) {
+		var e lineEditor
+		chunk := strings.Repeat("p", maxAnswerBytes/2+1)
+		e.key(keyread.Key{Kind: keyread.Paste, Text: chunk})
+		if e.tooLong {
+			t.Fatal("first half-size paste unexpectedly flagged tooLong")
+		}
+		e.key(keyread.Key{Kind: keyread.Paste, Text: chunk})
+		if !e.tooLong {
+			t.Fatal("second paste pushing past maxAnswerBytes did not flag tooLong")
+		}
+	})
+
+	t.Run("lineEditor rejects rune past maxAnswerBytes and accounts for erase", func(t *testing.T) {
+		var e lineEditor
+		e.key(keyread.Key{Kind: keyread.Paste, Text: strings.Repeat("a", maxAnswerBytes)})
+		if e.tooLong {
+			t.Fatal("exact max paste flagged tooLong")
+		}
+		e.key(keyread.Key{Kind: keyread.Backspace})
+		e.key(keyread.Key{Kind: keyread.Rune, Rune: 'b'})
+		if e.tooLong {
+			t.Fatal("replacing erased byte at exact max flagged tooLong")
+		}
+		e.key(keyread.Key{Kind: keyread.Rune, Rune: 'c'})
+		if !e.tooLong {
+			t.Fatal("rune exceeding maxAnswerBytes did not flag tooLong")
+		}
+	})
+}
+
+func TestAgentsLoginTokenDistinguishesNoTerminalFromNoInput(t *testing.T) {
+	hosttest.New(t)
+	// Without --no-input and with non-TTY stdin/stderr -> exit 2 (no_terminal).
+	var ue *client.UserError
+	_, _, err := runApart(t, "agents", "login", "claude", "--token")
+	if !errors.As(err, &ue) || ue.Code != "no_terminal" || ue.Kind != client.KindUsage {
+		t.Fatalf("non-TTY without --no-input = %v, want no_terminal (KindUsage)", err)
+	}
+	// With --no-input -> exit 4 (needs_terminal, KindNeedsAnswer).
+	ue = nil
+	_, _, err = runApart(t, "agents", "login", "claude", "--token", "--no-input")
+	if !errors.As(err, &ue) || ue.Code != "needs_terminal" || ue.Kind != client.KindNeedsAnswer {
+		t.Fatalf("--no-input = %v, want needs_terminal (KindNeedsAnswer)", err)
+	}
+}
+
+func TestExecAndRunHintsQuoteAndValidateInputAndExecUsesIsWalled(t *testing.T) {
+	t.Run("exec missing command uses typedAddress", func(t *testing.T) {
+		hosttest.New(t)
+		var ue *client.UserError
+		_, _, err := runApart(t, "exec", "box/a; id")
+		if !errors.As(err, &ue) || ue.Code != "missing_command" {
+			t.Fatalf("exec bad target err = %v", err)
+		}
+		if strings.Contains(ue.Hint, "box/a; id") || !strings.Contains(ue.Hint, "<host>/<ID>") {
+			t.Fatalf("exec Hint leaked raw shell syntax: %q", ue.Hint)
+		}
+	})
+
+	t.Run("run misplaced agent flag quotes arguments and rejects controls", func(t *testing.T) {
+		hosttest.New(t)
+		var ue *client.UserError
+		_, _, err := runApart(t, "run", "-p", "hello world; id")
+		if !errors.As(err, &ue) || ue.Code != "unknown_flag" {
+			t.Fatalf("run misplaced flag err = %v", err)
+		}
+		want := brand.Name + " run claude -p 'hello world; id'"
+		if ue.Hint != want {
+			t.Fatalf("run Hint = %q, want %q", ue.Hint, want)
+		}
+
+		ue = nil
+		_, _, err = runApart(t, "run", "-p", "bad\x1b[31m")
+		if !errors.As(err, &ue) || ue.Code != "unknown_flag" {
+			t.Fatalf("run control flag err = %v", err)
+		}
+		if strings.Contains(ue.Hint, "bad") || !strings.Contains(ue.Hint, "--help") {
+			t.Fatalf("run Hint should fall back to help on control input, got %q", ue.Hint)
+		}
+	})
+
+	t.Run("exec uses api.IsWalled so Driver=none is rejected", func(t *testing.T) {
+		withFake(t, []client.Session{{
+			ID:    "abcd2345",
+			Name:  "s1",
+			Alive: true,
+			Wall:  &api.WallInfo{Level: api.LevelProcess, Driver: api.LevelNone},
+		}})
+		if err := client.SaveHosts(context.Background(), []client.Host{{
+			Name:    "box",
+			Machine: &client.Machine{Provider: "fake", ID: "fake-box"},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		var ue *client.UserError
+		_, _, err := runApart(t, "exec", "box/abcd2345", "--", "true")
+		if !errors.As(err, &ue) || ue.Code != "not_walled" {
+			t.Fatalf("exec with Driver=none err = %v, want not_walled", err)
+		}
+	})
+}

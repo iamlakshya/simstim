@@ -44,11 +44,17 @@ func runAgentTokenLogin(cmd *cobra.Command, args []string, hostName string) erro
 	}
 	tl := a.Setup.TokenLogin
 	if !tokenLoginTerminal(cmd) {
+		code := "no_terminal"
+		kind := client.KindUsage
+		if inputOff(cmd) {
+			code = "needs_terminal"
+			kind = client.KindNeedsAnswer
+		}
 		return &client.UserError{
 			Msg:  "agents login --token needs an interactive terminal to run " + strings.Join(tl.Command, " "),
 			Hint: fmt.Sprintf("Run %s agents login %s --token in a terminal, or pipe an existing token to %s secret set %s.", brand.Name, a.Kind, brand.Name, tl.SecretEnv),
-			Code: "needs_terminal",
-			Kind: client.KindNeedsAnswer,
+			Code: code,
+			Kind: kind,
 		}
 	}
 	return captureAndStoreAgentToken(cmd, a, tl)

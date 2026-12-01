@@ -191,20 +191,22 @@ func addTimeout(cmd *cobra.Command, p *time.Duration, def time.Duration, usage s
 }
 
 // oldFlagValue writes to the target flag's value so last-flag-wins semantics
-// hold when both the old and new flags appear, and records that the old flag
-// was used so the command warns once.
+// hold when both the old and new flags appear, marks the target flag Changed
+// so callers checking cmd.Flags().Changed(target) see the alias, and records
+// that the old flag was used so the command warns once.
 type oldFlagValue struct {
-	target pflag.Value
+	target *pflag.Flag
 	used   *bool
 }
 
-func (v *oldFlagValue) String() string { return v.target.String() }
-func (v *oldFlagValue) Type() string   { return v.target.Type() }
+func (v *oldFlagValue) String() string { return v.target.Value.String() }
+func (v *oldFlagValue) Type() string   { return v.target.Value.Type() }
 
 func (v *oldFlagValue) Set(s string) error {
-	if err := v.target.Set(s); err != nil {
+	if err := v.target.Value.Set(s); err != nil {
 		return err //nolint:wrapcheck // pflag wraps Set errors in InvalidValueError
 	}
+	v.target.Changed = true
 	*v.used = true
 	return nil
 }
@@ -216,7 +218,7 @@ func addOldFlag(cmd *cobra.Command, targetName, oldName string, used *bool, old 
 	if target == nil {
 		panic("flags.go: missing target flag " + targetName)
 	}
-	cmd.Flags().Var(&oldFlagValue{target: target.Value, used: used}, oldName, "")
+	cmd.Flags().Var(&oldFlagValue{target: target, used: used}, oldName, "")
 	f := cmd.Flags().Lookup(oldName)
 	f.Hidden = true
 	f.NoOptDefVal = target.NoOptDefVal
@@ -230,7 +232,7 @@ func addOldShortFlag(cmd *cobra.Command, targetName, hiddenName, short string, u
 	if target == nil {
 		panic("flags.go: missing target flag " + targetName)
 	}
-	cmd.Flags().VarP(&oldFlagValue{target: target.Value, used: used}, hiddenName, short, "")
+	cmd.Flags().VarP(&oldFlagValue{target: target, used: used}, hiddenName, short, "")
 	f := cmd.Flags().Lookup(hiddenName)
 	f.Hidden = true
 	f.NoOptDefVal = target.NoOptDefVal

@@ -51,7 +51,7 @@ func runExec(cmd *cobra.Command, args []string, timeout time.Duration) error {
 	if dash < 1 || dash >= len(args) {
 		return &client.UserError{
 			Msg:  "exec needs a command after --",
-			Hint: fmt.Sprintf("%s exec %s -- <command>", brand.Name, args[0]),
+			Hint: fmt.Sprintf("%s exec %s -- <command>", brand.Name, typedAddress(args[0])),
 			Code: "missing_command",
 			Kind: client.KindUsage,
 		}
@@ -81,7 +81,7 @@ func runExec(cmd *cobra.Command, args []string, timeout time.Duration) error {
 	}); err != nil {
 		return err
 	}
-	if target.Wall == nil || target.Wall.Level == "" || target.Wall.Level == "none" {
+	if !api.IsWalled(target.Wall) {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("%s on %s has no sandbox wall", shown(nameOf(target)), shown(host.Name)),
 			Hint: "Start a walled session with --wall process, or use ssh to run commands on the host.",
