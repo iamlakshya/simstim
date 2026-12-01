@@ -3,6 +3,7 @@ package image
 import (
 	"archive/tar"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"os"
@@ -10,12 +11,14 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -164,5 +167,64 @@ func TestStorePullAndEnsureRootfs(t *testing.T) {
 	}
 	if _, serr := os.Stat(filepath.Join(storeDir, imgDigest.Hex)); !errors.Is(serr, os.ErrNotExist) {
 		t.Fatalf("image dir survived Remove: %v", serr)
+	}
+}
+
+func TestStoreFindMatchesFindByRefNewestConverted(t *testing.T) {
+	dir := t.TempDir()
+	store := &Store{Dir: dir}
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	writeStored := func(ref, hexDig string, convertedAt, usedAt time.Time) {
+		imgDir := filepath.Join(dir, hexDig)
+		if err := os.MkdirAll(imgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(imgDir, "rootfs.img"), []byte("img"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := api.ImageRecord{
+			Ref:            ref,
+			Digest:         "sha256:" + hexDig,
+			PlatformDigest: "sha256:" + hexDig,
+			Arch:           "amd64",
+			ConvertedAt:    convertedAt,
+			UsedAt:         usedAt,
+		}
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(imgDir, "image.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldHex := strings.Repeat("a", 64)
+	newHex := strings.Repeat("b", 64)
+	// Older conversion was used more recently than its newer replacement.
+	writeStored("example.com/dev:latest", oldHex, now.Add(-2*time.Hour), now.Add(-1*time.Minute))
+	writeStored("example.com/dev:latest", newHex, now.Add(-1*time.Hour), now.Add(-1*time.Hour))
+
+	findRec, _, err := store.Find("example.com/dev:latest", "amd64")
+	if err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	refRec, _, err := store.FindByRef("example.com/dev:latest", "amd64")
+	if err != nil {
+		t.Fatalf("FindByRef: %v", err)
+	}
+	if findRec.PlatformDigest != "sha256:"+newHex || findRec.PlatformDigest != refRec.PlatformDigest {
+		t.Fatalf("Find=%s FindByRef=%s, want both sha256:%s", findRec.PlatformDigest, refRec.PlatformDigest, newHex)
+	}
+
+	// Short Docker library references still resolve to docker.io/library/<ref> by newest ConvertedAt.
+	libOld := strings.Repeat("c", 64)
+	libNew := strings.Repeat("d", 64)
+	writeStored("docker.io/library/ubuntu:24.04", libOld, now.Add(-3*time.Hour), now)
+	writeStored("docker.io/library/ubuntu:24.04", libNew, now.Add(-30*time.Minute), now.Add(-2*time.Hour))
+	gotLib, _, err := store.Find("ubuntu:24.04", "amd64")
+	if err != nil || gotLib.PlatformDigest != "sha256:"+libNew {
+		t.Fatalf("Find(ubuntu:24.04) = (%s, %v), want sha256:%s", gotLib.PlatformDigest, err, libNew)
 	}
 }

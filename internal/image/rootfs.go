@@ -95,7 +95,8 @@ func (s *Store) VerifiedRootfs(query, expectedRootHash string) (api.ImageRecord,
 }
 
 // Find locates a stored image by digest, unambiguous hex prefix, or reference
-// name for arch (when arch is non-empty).
+// name for arch (when arch is non-empty). Reference lookup delegates to
+// FindByRef so every wall picks the newest ConvertedAt image consistently.
 func (s *Store) Find(query, arch string) (api.ImageRecord, string, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
@@ -110,25 +111,24 @@ func (s *Store) Find(query, arch string) (api.ImageRecord, string, error) {
 			return rec, imgPath, nil
 		}
 	}
-	list, err := s.List()
-	if err != nil {
-		return api.ImageRecord{}, "", err
-	}
-	altRef := "docker.io/library/" + q
-	for _, rec := range list {
-		if arch != "" && rec.Arch != "" && rec.Arch != arch {
-			continue
-		}
-		if rec.Ref == q || rec.Ref == altRef {
-			pHex := strings.TrimPrefix(rec.PlatformDigest, "sha256:")
-			return rec, s.ImagePath(pHex), nil
+	rec, imgPath, err := s.FindByRef(q, arch)
+	found := err == nil
+	if alt, altPath, aerr := s.FindByRef("docker.io/library/"+q, arch); aerr == nil {
+		if !found || alt.ConvertedAt.After(rec.ConvertedAt) {
+			rec, imgPath, found = alt, altPath, true
 		}
 	}
-	return api.ImageRecord{}, "", &Error{
-		Code:    CodeNotFound,
-		Message: fmt.Sprintf("no stored image matches %q", q),
-		Hint:    "Run `" + brand.Name + " image pull " + q + " <host>`.",
+	if found {
+		return rec, imgPath, nil
 	}
+	if ie, ok := AsError(err); ok && ie.Code == CodeNotFound {
+		return api.ImageRecord{}, "", &Error{
+			Code:    CodeNotFound,
+			Message: fmt.Sprintf("no stored image matches %q", q),
+			Hint:    "Run `" + brand.Name + " image pull " + q + " <host>`.",
+		}
+	}
+	return api.ImageRecord{}, "", err
 }
 
 // EnsureRootfs returns the verified read-only unpacked rootfs directory for
