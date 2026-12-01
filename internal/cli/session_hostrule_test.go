@@ -460,7 +460,7 @@ sandbox.host = ["mac1", "mac2"]
 
 	// Even when mac1 is unreachable, run reuses the remembered session on mac2.
 	target, sess, reused, hasExisting, err := resolveOrReuseAgentSession(
-		cmd, shellAgent, agentRunOpts{}, client.DefaultSettings(), res.Host, res.Candidates, false, laptopDir, "", "", nil,
+		cmd, shellAgent, agentRunOpts{}, client.DefaultSettings(), client.Settings{}, res.Host, res.Candidates, false, laptopDir, "", "", nil,
 	)
 	if err != nil {
 		t.Fatalf("resolveOrReuseAgentSession (mac1 away): %v", err)
@@ -473,7 +473,7 @@ sandbox.host = ["mac1", "mac2"]
 	// instead of abandoning it and creating a duplicate on mac1.
 	machines["mac1"] = clienttest.NewMachine(client.MachineRunning, trMac1)
 	target, sess, reused, hasExisting, err = resolveOrReuseAgentSession(
-		cmd, shellAgent, agentRunOpts{}, client.DefaultSettings(), res.Host, res.Candidates, false, laptopDir, "", "", nil,
+		cmd, shellAgent, agentRunOpts{}, client.DefaultSettings(), client.Settings{}, res.Host, res.Candidates, false, laptopDir, "", "", nil,
 	)
 	if err != nil {
 		t.Fatalf("resolveOrReuseAgentSession (mac1 back): %v", err)

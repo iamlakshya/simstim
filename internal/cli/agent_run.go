@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"runtime"
@@ -241,7 +240,12 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	if err != nil {
 		return err
 	}
-	settings := client.LoadSettings()
+	// A broken config.toml may hide a lock or policy restriction, so fail
+	// closed before resolving hosts, rules or session startup (same as `new`).
+	settings, rawSettings, err := loadStrictSettingsPair(storeOf(cmd))
+	if err != nil {
+		return err
+	}
 	rawPull := o.pullMode
 	if strings.TrimSpace(rawPull) == "" {
 		rawPull = settings.Sessions.Pull
@@ -250,7 +254,7 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	if err != nil {
 		return fromFlag(err, "pull")
 	}
-	res, err := resolveAgentTargetRes(cmd, a.Kind, o.host)
+	res, err := resolveAgentTargetResWithSettings(cmd, a.Kind, o.host, &rawSettings)
 	if err != nil {
 		return err
 	}
@@ -277,7 +281,7 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 			return err
 		}
 	}
-	h, sess, reused, hasExisting, err := resolveOrReuseAgentSession(cmd, a, o, settings, h, res.Candidates, isAuto, laptopDir, wallLevel, setupMode, agentArgs)
+	h, sess, reused, hasExisting, err := resolveOrReuseAgentSession(cmd, a, o, settings, rawSettings, h, res.Candidates, isAuto, laptopDir, wallLevel, setupMode, agentArgs)
 	if err != nil {
 		return err
 	}
@@ -285,14 +289,14 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 	rememberOnDetach := false
 	if !reused {
 		if sess == nil {
-			chosen, started, err := startAgentFolderCandidates(cmd, res, settings, a, laptopDir, wallLevel, setupMode, o.continueConv, agentArgs)
+			chosen, started, err := startAgentFolderCandidates(cmd, res, settings, rawSettings, a, laptopDir, wallLevel, setupMode, o.continueConv, agentArgs)
 			if err != nil {
 				return err
 			}
 			h, sess = chosen, started
 		}
 		if o.fresh || o.continueConv || len(agentArgs) == 0 {
-			_ = client.RememberFolderSession(client.FolderSession{
+			rememberFolderSessionOrWarn(cmd, client.FolderSession{
 				Folder:    laptopDir,
 				Agent:     a.Kind,
 				Host:      h.Name,
@@ -314,7 +318,7 @@ func resolveOrReuseAgentSession(
 	cmd *cobra.Command,
 	a agents.Agent,
 	o agentRunOpts,
-	settings client.Settings,
+	settings, rawSettings client.Settings,
 	h client.Host,
 	candidates []client.Host,
 	isAuto bool,
@@ -326,7 +330,7 @@ func resolveOrReuseAgentSession(
 	target = h
 	switch {
 	case isAuto:
-		hosts, err = client.LoadHosts()
+		hosts, err = storeOf(cmd).LoadHosts()
 		if err != nil {
 			return client.Host{}, nil, false, false, err
 		}
@@ -352,33 +356,13 @@ func resolveOrReuseAgentSession(
 		}
 	}
 	if isAuto {
-		chosen, started, perr := startAgentAutoSessionOpts(cmd, a, settings, hosts, laptopDir, wallLevel, setupMode, o.continueConv, agentArgs)
+		chosen, started, perr := startAgentAutoSessionOpts(cmd, a, settings, rawSettings, hosts, laptopDir, wallLevel, setupMode, o.continueConv, agentArgs)
 		if perr != nil {
 			return client.Host{}, nil, false, hasExisting, perr
 		}
 		return chosen, started, false, hasExisting, nil
 	}
 	return target, nil, false, hasExisting, nil
-}
-
-func resolveAgentHost(cmd *cobra.Command, agentKind, host string) (client.Host, error) {
-	res, err := resolveAgentTargetRes(cmd, agentKind, host)
-	if err != nil || !res.Auto {
-		return res.Host, err
-	}
-	hosts, err := client.LoadHosts()
-	if err != nil {
-		return client.Host{}, err
-	}
-	chosen, _, resID, err := resolveAgentAutoHost(cmd, agentKind, "", client.LoadSettings(), hosts)
-	if err == nil {
-		ctx := cmd.Context()
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		_ = client.CancelPlacement(context.WithoutCancel(ctx), resID)
-	}
-	return chosen, err
 }
 
 func offerLocalMacHost(cmd *cobra.Command, agentKind string) (client.Host, error) {
@@ -411,7 +395,7 @@ func offerLocalMacHost(cmd *cobra.Command, agentKind string) (client.Host, error
 	if err := setupMac(cmd); err != nil {
 		return client.Host{}, err
 	}
-	return client.FindHost(lima.DefaultMacName)
+	return storeOf(cmd).FindHost(lima.DefaultMacName)
 }
 
 var pullModeItems = []compItem{

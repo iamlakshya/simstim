@@ -226,11 +226,43 @@ func TestRunAutoPicksBestHost(t *testing.T) {
 	}
 	t.Cleanup(func() { autoFetchFacts = origFetch })
 
+	placeRunAuto := func(agentKind, hostFlag string) (client.Host, error) {
+		cmd := Root()
+		cmd.SetContext(context.Background())
+		res, err := resolveAgentTargetRes(cmd, agentKind, hostFlag)
+		if err != nil || !res.Auto {
+			return res.Host, err
+		}
+		allHosts, err := storeOf(cmd).LoadHosts()
+		if err != nil {
+			return client.Host{}, err
+		}
+		settings, _, err := loadStrictSettingsPair(storeOf(cmd))
+		if err != nil {
+			return client.Host{}, err
+		}
+		req, err := client.BuildPlaceRequest(client.PlaceRequestOptions{
+			Settings: settings,
+			Agent:    agentKind,
+		})
+		if err != nil {
+			return client.Host{}, err
+		}
+		out, err := client.Place(cmd.Context(), allHosts, req, autoPlaceHooks(cmd, nil))
+		if err != nil {
+			return client.Host{}, err
+		}
+		if cerr := client.CancelPlacement(context.Background(), out.ReservationID); cerr != nil {
+			t.Fatalf("CancelPlacement: %v", cerr)
+		}
+		return out.Chosen.Host, nil
+	}
+
 	// host default auto picks beta (more room).
 	if err := client.SaveDefaultHost(context.Background(), client.HostAuto); err != nil {
 		t.Fatal(err)
 	}
-	h, err := resolveAgentHost(Root(), "claude", "")
+	h, err := placeRunAuto("claude", "")
 	if err != nil || h.Name != "beta" {
 		t.Fatalf("default=auto = %+v, %v; want beta", h, err)
 	}
@@ -239,7 +271,7 @@ func TestRunAutoPicksBestHost(t *testing.T) {
 	if err := client.SaveDefaultHost(context.Background(), "alpha"); err != nil {
 		t.Fatal(err)
 	}
-	h, err = resolveAgentHost(Root(), "codex", "auto")
+	h, err = placeRunAuto("codex", "auto")
 	if err != nil || h.Name != "beta" {
 		t.Fatalf("--host auto = %+v, %v; want beta", h, err)
 	}
@@ -505,9 +537,9 @@ func TestRunAutoRetriesNoRoomPassesNeedAndWallGVisorOnMicroVMFloor(t *testing.T)
 	ag, _ := agents.Find("claude")
 	cmd := Root()
 	cmd.SetContext(context.Background())
-	chosen, sess, err := startAgentAutoSession(cmd, ag, client.DefaultSettings(), hosts, t.TempDir(), api.LevelGVisor, "", nil)
+	chosen, sess, err := startAgentAutoSessionOpts(cmd, ag, client.DefaultSettings(), client.Settings{}, hosts, t.TempDir(), api.LevelGVisor, "", false, nil)
 	if err != nil {
-		t.Fatalf("startAgentAutoSession: %v", err)
+		t.Fatalf("startAgentAutoSessionOpts: %v", err)
 	}
 	mu.Lock()
 	gotAttempts := attempts

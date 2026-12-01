@@ -5,10 +5,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -251,4 +256,140 @@ func TestExecAndRunHintsQuoteAndValidateInputAndExecUsesIsWalled(t *testing.T) {
 			t.Fatalf("exec with Driver=none err = %v, want not_walled", err)
 		}
 	})
+}
+
+func TestRunRejectsBrokenConfigStrictSettings(t *testing.T) {
+	hosttest.New(t)
+	if err := client.SaveHosts(context.Background(), []client.Host{{Name: "box", SSH: "box"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(client.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Malformed TOML that would silently drop [lock] under permissive LoadSettings.
+	if err := os.WriteFile(filepath.Join(client.ConfigDir(), "config.toml"), []byte("[lock\ndeny = [\"evil.example\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var ue *client.UserError
+	_, _, err := runApart(t, "run", "--host", "box", "claude")
+	if !errors.As(err, &ue) || ue.Code != "bad_config" {
+		t.Fatalf("run with broken config.toml err = %v, want bad_config", err)
+	}
+	if _, err := resolveAgentTargetRes(Root(), "claude", ""); err == nil {
+		t.Fatal("resolveAgentTargetRes succeeded with broken config.toml, want strict error")
+	}
+}
+
+func TestTryReuseFolderSessionDrainsPendingPolicy(t *testing.T) {
+	th := newTestHost(t)
+	conn, err := client.Dial(context.Background(), th.ch, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := conn.NewSession(context.Background(), client.NewArgs{
+		Agent: "shell",
+		Argv:  []string{"/bin/sh", "-c", "sleep 30"},
+		Cwd:   th.h.Home,
+		Cols:  80,
+		Rows:  24,
+	})
+	conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	enable := true
+	if err := client.MarkPolicyPending([]string{th.ch.Name}, true, &enable); err != nil {
+		t.Fatal(err)
+	}
+	if _, pending := client.LoadPolicyPending().Hosts[th.ch.Name]; !pending {
+		t.Fatal("expected pending policy before reuse")
+	}
+
+	sh, _ := agents.Find("shell")
+	cmd := Root()
+	cmd.SetContext(context.Background())
+	reused, err := tryReuseFolderSession(cmd, th.ch, sh, th.h.Home, client.FolderSession{
+		Folder:    th.h.Home,
+		Agent:     sh.Kind,
+		Host:      th.ch.Name,
+		SessionID: sess.ID,
+		Name:      sess.Name,
+	}, "", "")
+	if err != nil || reused == nil || reused.ID != sess.ID {
+		t.Fatalf("tryReuseFolderSession = (%+v, %v), want session %s", reused, err, sess.ID)
+	}
+	if _, pending := client.LoadPolicyPending().Hosts[th.ch.Name]; pending {
+		t.Fatal("tryReuseFolderSession left pending lockdown/policy undrained")
+	}
+}
+
+type failingStopSyncHandle struct {
+	err     error
+	stopped bool
+}
+
+func (f *failingStopSyncHandle) Stop(context.Context) error {
+	f.stopped = true
+	return f.err
+}
+
+func TestAttachAgentSessionWarnsOnSyncStopFailureAndPreservesResult(t *testing.T) {
+	hosttest.New(t)
+	handle := &failingStopSyncHandle{err: errors.New("mutagen terminate failed: daemon busy")}
+	a := newApp(engine.Deps{}, localSessionHooks{
+		StartSync: func(context.Context, *cobra.Command, client.Host, client.Session, string) (localSyncHandle, error) {
+			return handle, nil
+		},
+	})
+	var errOut bytes.Buffer
+	cmd := Root()
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(&errOut)
+	cmd.SetContext(withIO(withApp(context.Background(), a), &IOStreams{
+		In:     strings.NewReader(""),
+		Out:    io.Discard,
+		ErrOut: &errOut,
+	}))
+	sh, _ := agents.Find("shell")
+	err := attachAgentSession(cmd, client.Host{Name: "box"}, client.Session{ID: "abcd2345", Name: "work"}, sh, t.TempDir(), "never", true, false)
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "no_terminal" {
+		t.Fatalf("attachAgentSession err = %v, want preserved attach no_terminal error", err)
+	}
+	if !handle.stopped {
+		t.Fatal("syncHandle.Stop was not called")
+	}
+	if !strings.Contains(errOut.String(), "mutagen terminate failed: daemon busy") || !strings.Contains(errOut.String(), "mutagen sync terminate") {
+		t.Fatalf("stderr missing sync stop warning with concrete recovery Try hint:\n%s", errOut.String())
+	}
+}
+
+func TestRememberFolderSessionOrWarnReportsImmutableAddressOnError(t *testing.T) {
+	hosttest.New(t)
+	// Block folder-sessions.json with a directory so saving fails cleanly.
+	blocking := filepath.Join(client.StateDir(), "folder-sessions.json")
+	if err := os.MkdirAll(blocking, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var errOut bytes.Buffer
+	cmd := Root()
+	cmd.SetErr(&errOut)
+	cmd.SetContext(withIO(context.Background(), &IOStreams{
+		In:     strings.NewReader(""),
+		Out:    io.Discard,
+		ErrOut: &errOut,
+	}))
+	rememberFolderSessionOrWarn(cmd, client.FolderSession{
+		Folder:    t.TempDir(),
+		Agent:     "claude",
+		Host:      "box",
+		SessionID: "abcd2345",
+		Name:      "proj",
+	})
+	got := errOut.String()
+	if !strings.Contains(got, "Warning:") || !strings.Contains(got, "box/abcd2345") || !strings.Contains(got, "Try:") {
+		t.Fatalf("rememberFolderSessionOrWarn stderr = %q, want Warning + box/abcd2345 + Try:", got)
+	}
 }

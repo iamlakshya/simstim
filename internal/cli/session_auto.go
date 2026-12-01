@@ -145,7 +145,7 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 	return reportNewCountResults(cmd, results, "", firstErr, o.asJSON)
 }
 
-func newAutoPlaceHooks(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, rawSettings client.Settings, req client.PlaceRequest) client.PlaceHooks {
+func autoPlaceHooks(cmd *cobra.Command, startFn func(context.Context, client.Candidate) (*client.Session, error)) client.PlaceHooks {
 	return client.PlaceHooks{
 		FetchFacts: autoFetchFacts,
 		FetchFresh: autoFetchFresh,
@@ -161,10 +161,14 @@ func newAutoPlaceHooks(cmd *cobra.Command, m parsedNewMode, o newOpts, settings,
 			say(cmd, "Waking %s…\n", shown(h.Name))
 			return autoWakeHost(ctx, h)
 		},
-		Start: func(_ context.Context, c client.Candidate) (*client.Session, error) {
-			return startNewAutoCandidate(cmd, m, o, settings, rawSettings, req.Need, c) //nolint:contextcheck // startNewAutoCandidate reads cmd.Context(), which is the same context passed to Place
-		},
+		Start: startFn,
 	}
+}
+
+func newAutoPlaceHooks(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, rawSettings client.Settings, req client.PlaceRequest) client.PlaceHooks {
+	return autoPlaceHooks(cmd, func(_ context.Context, c client.Candidate) (*client.Session, error) {
+		return startNewAutoCandidate(cmd, m, o, settings, rawSettings, req.Need, c) //nolint:contextcheck // startNewAutoCandidate reads cmd.Context(), which is the same context passed to Place
+	})
 }
 
 func startNewAutoCandidate(

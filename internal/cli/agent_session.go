@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -13,7 +14,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
-	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -50,6 +50,7 @@ func tryReuseFolderSession(cmd *cobra.Command, h client.Host, a agents.Agent, la
 		}
 		note(cmd, "flags_unused", fmt.Sprintf("Re-attaching to %s on %s; %s applies only with --new.", shownShort(nameOf(*s)), shownShort(h.Name), flagName))
 	}
+	drainPendingPolicyForAttach(ctx, h, conn)
 	if !client.Ended(*s) {
 		if s.CopiesPending {
 			if err := resendPendingCopies(ctx, conn, h, s); err != nil {
@@ -85,7 +86,7 @@ type agentStartAutoOpts struct {
 	baseNeed  api.Need
 }
 
-func startAgentFolderSessionOpts(cmd *cobra.Command, h client.Host, settings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, continueConv bool, agentArgs []string, placedBy, placeReason string, autoOpts *agentStartAutoOpts) (*client.Session, error) {
+func startAgentFolderSessionOpts(cmd *cobra.Command, h client.Host, settings, rawSettings client.Settings, a agents.Agent, laptopDir, wallLevel, setupMode string, continueConv bool, agentArgs []string, placedBy, placeReason string, autoOpts *agentStartAutoOpts) (*client.Session, error) {
 	hooks := localHooksFor(cmd)
 	if hooks.PrepareMirror == nil {
 		hooks.PrepareMirror = defaultPrepareLocalMirror
@@ -105,6 +106,7 @@ func startAgentFolderSessionOpts(cmd *cobra.Command, h client.Host, settings cli
 	res, err := appFrom(cmd).engine.StartAgentFolderSession(ctx, engine.AgentFolderSessionRequest{
 		Host:            h,
 		Settings:        settings,
+		RawSettings:     &rawSettings,
 		Agent:           a,
 		LaptopDir:       laptopDir,
 		DefaultName:     defaultCountBase(laptopDir, a.Kind),
@@ -146,7 +148,9 @@ func attachAgentSession(cmd *cobra.Command, h client.Host, s client.Session, a a
 				defer func() {
 					sctx, scancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), 15*time.Second)
 					defer scancel()
-					_ = syncHandle.Stop(sctx)
+					if serr := syncHandle.Stop(sctx); serr != nil {
+						warnSyncStopFailed(cmd, h, s, serr)
+					}
 				}()
 			}
 		}
@@ -157,7 +161,7 @@ func attachAgentSession(cmd *cobra.Command, h client.Host, s client.Session, a a
 		return err
 	}
 	if rememberOnDetach && res.Detached && res.Ended == nil {
-		_ = client.RememberFolderSession(client.FolderSession{
+		rememberFolderSessionOrWarn(cmd, client.FolderSession{
 			Folder:    laptopDir,
 			Agent:     a.Kind,
 			Host:      h.Name,
@@ -201,6 +205,29 @@ func warnSyncStartFailed(cmd *cobra.Command, err error) {
 	errPrintf(cmd, "Warning: %s. Attaching without live sync.\nTry: %s\n", msg, try)
 }
 
+func warnSyncStopFailed(cmd *cobra.Command, h client.Host, s client.Session, err error) {
+	msg := client.CleanLine(err.Error())
+	try := "Run `mutagen sync list` and `mutagen sync terminate` if files are still syncing."
+	if ue := new(client.UserError); errors.As(err, &ue) {
+		if m := client.CleanLine(ue.Msg); m != "" {
+			msg = m
+		}
+		if t := client.CleanLine(ue.Hint); t != "" {
+			try = t
+		}
+	}
+	errPrintf(cmd, "Warning: live two-way sync for %s on %s did not stop cleanly: %s.\nTry: %s\n",
+		shownShort(nameOf(s)), shownShort(h.Name), msg, try)
+}
+
+func rememberFolderSessionOrWarn(cmd *cobra.Command, rec client.FolderSession) {
+	if err := client.RememberFolderSession(rec); err != nil {
+		target := client.CommandTarget(rec.Host, rec.SessionID)
+		errPrintf(cmd, "Warning: could not save the folder mapping for %s: %s.\nTry: attach directly with %s attach %s.\n",
+			target, client.CleanLine(err.Error()), brand.Name, target)
+	}
+}
+
 func endedExitCode(e *proto.Ended) int {
 	if e == nil {
 		return 0
@@ -217,96 +244,20 @@ func endedExitCode(e *proto.Ended) int {
 	return 0
 }
 
-func agentFolderRepoOrigin(plan *localMirrorPlan) string {
-	if plan != nil && plan.Prep != nil && plan.Prep.Seeds != nil && len(plan.Prep.Seeds.Items) == 1 {
-		return api.NormalizeRepoOrigin(plan.Prep.Seeds.Items[0].Origin)
-	}
-	return ""
-}
-
-func resolveAgentFolderClassifier(settings client.Settings, repoOrigin string) (string, *api.ClassifierConfig) {
-	effUnknown, effCls := client.ResolveEffectiveClassifier(settings, "", repoOrigin)
-	if effUnknown == "classify" || effCls.Judge != "" || effCls.Endpoint != "" || effCls.Command != "" {
-		cp := effCls
-		return effUnknown, &cp
-	}
-	return effUnknown, nil
-}
-
-func buildAgentAutoPlaceRequest(agentKind, wallLevel string, settings client.Settings) (client.PlaceRequest, error) {
-	minLevel, err := client.ResolveAutoMinLevel(settings, wallLevel)
-	if err != nil {
-		return client.PlaceRequest{}, err
-	}
-	mem, cpus, disk, err := client.EffectivePlaceNeed(settings, agentKind, 0, false, 0, false)
-	if err != nil {
-		return client.PlaceRequest{}, err
-	}
-	img := strings.TrimSpace(settings.Sandbox.Image)
-	if img == "" {
-		img = image.DefaultRef + "@" + image.DefaultDigest
-	}
-	secretNames := client.GatewaySecretNames(settings, client.Host{}, agentKind, minLevel, settings.Sandbox.Secrets, nil)
-	sshKeys, err := client.MergeSSHKeyLayers(settings.Sandbox.SSHKeys, nil, nil)
-	if err != nil {
-		return client.PlaceRequest{}, err
-	}
-	return client.PlaceRequest{
-		Settings: settings,
-		Need: api.Need{
-			Memory:   mem,
-			CPUs:     cpus,
-			Disk:     disk,
-			MinLevel: minLevel,
-			Image:    img,
-		},
-		Secrets: append(append([]string(nil), secretNames...), sshKeys...),
-	}, nil
-}
-
-func agentAutoPlaceHooks(cmd *cobra.Command, startFn func(context.Context, client.Candidate) (*client.Session, error)) client.PlaceHooks {
-	return client.PlaceHooks{
-		FetchFacts: autoFetchFacts,
-		FetchFresh: autoFetchFresh,
-		OnWarning: func(msg string) {
-			note(cmd, "prepared_drift", msg)
-		},
-		ConfirmPaidWake: func(h client.Host) (bool, error) {
-			p := prompts(cmd)
-			q := fmt.Sprintf("No awake host can take it. Wake %s (%s, billed while it runs)?", h.Name, h.WakeDescription())
-			return p.confirm(cmd.Context(), qAllowWake, q, "a yes to wake "+h.Name)
-		},
-		Wake: func(ctx context.Context, h client.Host) error {
-			say(cmd, "Waking %s…\n", shown(h.Name))
-			return autoWakeHost(ctx, h)
-		},
-		Start: startFn,
-	}
-}
-
-// startAgentAutoSession places and starts a `run --host auto` session with
-// retry on no_room/busy/draining, runtime delivery and Need propagation.
-func startAgentAutoSession(
-	cmd *cobra.Command,
-	a agents.Agent,
-	settings client.Settings,
-	hosts []client.Host,
-	laptopDir, wallLevel, setupMode string,
-	agentArgs []string,
-) (client.Host, *client.Session, error) {
-	return startAgentAutoSessionOpts(cmd, a, settings, hosts, laptopDir, wallLevel, setupMode, false, agentArgs)
-}
-
 func startAgentAutoSessionOpts(
 	cmd *cobra.Command,
 	a agents.Agent,
-	settings client.Settings,
+	settings, rawSettings client.Settings,
 	hosts []client.Host,
 	laptopDir, wallLevel, setupMode string,
 	continueConv bool,
 	agentArgs []string,
 ) (client.Host, *client.Session, error) {
-	req, err := buildAgentAutoPlaceRequest(a.Kind, wallLevel, settings)
+	req, err := client.BuildPlaceRequest(client.PlaceRequestOptions{
+		Settings: settings,
+		WallFlag: wallLevel,
+		Agent:    a.Kind,
+	})
 	if err != nil {
 		return client.Host{}, nil, err
 	}
@@ -314,8 +265,8 @@ func startAgentAutoSessionOpts(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	out, err := client.Place(ctx, hosts, req, agentAutoPlaceHooks(cmd, func(_ context.Context, c client.Candidate) (*client.Session, error) {
-		return startAgentFolderSessionOpts(cmd, c.Host, settings, a, laptopDir, wallLevel, setupMode, continueConv, agentArgs, client.HostAuto, c.Reason, &agentStartAutoOpts{ //nolint:contextcheck // startAgentFolderSessionOpts reads cmd.Context(), matching Place
+	out, err := client.Place(ctx, hosts, req, autoPlaceHooks(cmd, func(_ context.Context, c client.Candidate) (*client.Session, error) {
+		return startAgentFolderSessionOpts(cmd, c.Host, settings, rawSettings, a, laptopDir, wallLevel, setupMode, continueConv, agentArgs, client.HostAuto, c.Reason, &agentStartAutoOpts{ //nolint:contextcheck // startAgentFolderSessionOpts reads cmd.Context(), matching Place
 			candidate: c,
 			baseNeed:  req.Need,
 		})
@@ -324,24 +275,6 @@ func startAgentAutoSessionOpts(
 		return client.Host{}, nil, err
 	}
 	return out.Chosen.Host, out.Session, nil
-}
-
-// resolveAgentAutoHost picks a host via `new auto` placement for `run` when
-// `--host auto`, DefaultHostEnv()=auto, or `host default auto` is active.
-func resolveAgentAutoHost(cmd *cobra.Command, agentKind, wallLevel string, settings client.Settings, hosts []client.Host) (client.Host, string, string, error) {
-	req, err := buildAgentAutoPlaceRequest(agentKind, wallLevel, settings)
-	if err != nil {
-		return client.Host{}, "", "", err
-	}
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	out, err := client.Place(ctx, hosts, req, agentAutoPlaceHooks(cmd, nil))
-	if err != nil {
-		return client.Host{}, "", "", err
-	}
-	return out.Chosen.Host, out.Chosen.Reason, out.ReservationID, nil
 }
 
 func defaultAutoWakeHost(ctx context.Context, h client.Host) error {

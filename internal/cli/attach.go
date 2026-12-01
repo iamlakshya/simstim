@@ -183,8 +183,12 @@ func resolveAttachAddress(cmd *cobra.Command, args []string, next bool) (address
 	return sessionArg(cmd, args, false)
 }
 
+func drainPendingPolicyForAttach(ctx context.Context, h client.Host, conn *client.Conn) {
+	client.DrainPendingPolicyForHost(ctx, h, conn, nil)
+}
+
 func prepareAttachSession(ctx context.Context, cmd *cobra.Command, f found, restart bool, wakeArgs client.ResumeArgs) (client.Session, error) {
-	client.DrainPendingPolicyForHost(ctx, f.host, f.conn, nil)
+	drainPendingPolicyForAttach(ctx, f.host, f.conn)
 	s := *f.s
 	if s.State == api.StateStopped {
 		r, err := restartAgent(ctx, cmd, f, true, wakeArgs)

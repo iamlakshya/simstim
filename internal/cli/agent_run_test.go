@@ -169,18 +169,18 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		h, err := resolveAgentHost(Root(), "claude", "beta")
-		if err != nil || h.Name != "beta" {
-			t.Fatalf("--host beta = %+v, %v", h, err)
+		res, err := resolveAgentTargetRes(Root(), "claude", "beta")
+		if err != nil || res.Auto || res.Host.Name != "beta" {
+			t.Fatalf("--host beta = %+v, %v", res, err)
 		}
-		h, err = resolveAgentHost(Root(), "claude", "")
-		if err != nil || h.Name != "alpha" {
-			t.Fatalf("hosts.toml default alpha = %+v, %v", h, err)
+		res, err = resolveAgentTargetRes(Root(), "claude", "")
+		if err != nil || res.Auto || res.Host.Name != "alpha" {
+			t.Fatalf("hosts.toml default alpha = %+v, %v", res, err)
 		}
 		t.Setenv(client.DefaultHostEnv(), "beta")
-		h, err = resolveAgentHost(Root(), "codex", "")
-		if err != nil || h.Name != "beta" {
-			t.Fatalf("env default beta = %+v, %v", h, err)
+		res, err = resolveAgentTargetRes(Root(), "codex", "")
+		if err != nil || res.Auto || res.Host.Name != "beta" {
+			t.Fatalf("env default beta = %+v, %v", res, err)
 		}
 	})
 
@@ -188,7 +188,7 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 		hosttest.New(t)
 		t.Setenv(client.DefaultHostEnv(), "")
 		writeConfigFiles(t, "", "default = \"ghost\"\n[[host]]\nname = \"alpha\"\nssh = \"dev@alpha\"\n")
-		_, err := resolveAgentHost(Root(), "claude", "")
+		_, err := resolveAgentTargetRes(Root(), "claude", "")
 		var ue *client.UserError
 		if !errors.As(err, &ue) || ue.Kind != client.KindNotFound || !strings.Contains(ue.Msg, `default host "ghost"`) {
 			t.Fatalf("err = %+v, want KindNotFound for missing default", err)
@@ -201,9 +201,9 @@ func TestResolveAgentHostOrderAndMacOffer(t *testing.T) {
 		if err := client.SaveHosts(context.Background(), []client.Host{{Name: "solo", SSH: "dev@solo"}}); err != nil {
 			t.Fatal(err)
 		}
-		h, err := resolveAgentHost(Root(), "claude", "")
-		if err != nil || h.Name != "solo" {
-			t.Fatalf("sole host = %+v, %v", h, err)
+		res, err := resolveAgentTargetRes(Root(), "claude", "")
+		if err != nil || res.Auto || res.Host.Name != "solo" {
+			t.Fatalf("sole host = %+v, %v", res, err)
 		}
 	})
 

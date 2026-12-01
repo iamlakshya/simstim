@@ -126,22 +126,19 @@ func runNewOnCandidates(cmd *cobra.Command, m parsedNewMode, o newOpts, settings
 	return finishNewSingle(cmd, started.Host, started.Session, o)
 }
 
-func loadRawSettingsBestEffort(st *client.Store) (client.Settings, bool) {
-	s, err := st.LoadSettingsRawStrict()
-	if err != nil {
-		return client.Settings{}, false
-	}
-	return s, true
-}
-
-func resolveAgentHostRule(cmd *cobra.Command, hostFlag string) (*client.MatchedHostRule, error) {
+func resolveAgentHostRule(cmd *cobra.Command, hostFlag string, rawSettings *client.Settings) (*client.MatchedHostRule, error) {
 	if strings.TrimSpace(hostFlag) != "" {
 		return nil, nil
 	}
-	rawSettings, ok := loadRawSettingsBestEffort(storeOf(cmd))
-	if !ok {
-		// Broken config.toml falls back to defaults in run; config check reports errors.
-		return nil, nil
+	var raw client.Settings
+	if rawSettings != nil {
+		raw = *rawSettings
+	} else {
+		var err error
+		raw, err = storeOf(cmd).LoadSettingsRawStrict()
+		if err != nil {
+			return nil, err
+		}
 	}
 	cwd, err := agentGetwd()
 	if err != nil || strings.TrimSpace(cwd) == "" {
@@ -152,7 +149,7 @@ func resolveAgentHostRule(cmd *cobra.Command, hostFlag string) (*client.MatchedH
 		ctx = cmd.Context()
 	}
 	repoOrigin := client.ResolveLaptopRepoOrigin(ctx, nil, cwd)
-	matched, hasRule, err := client.ResolveHostRule(rawSettings, repoOrigin, "", nil)
+	matched, hasRule, err := client.ResolveHostRule(raw, repoOrigin, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -165,8 +162,12 @@ func resolveAgentHostRule(cmd *cobra.Command, hostFlag string) (*client.MatchedH
 // resolveAgentTargetRes picks the target host through client.ResolveHost
 // (decision 0063, isolation spec 14.10.1 and 18.2).
 func resolveAgentTargetRes(cmd *cobra.Command, agentKind, host string) (client.ResolvedHost, error) {
+	return resolveAgentTargetResWithSettings(cmd, agentKind, host, nil)
+}
+
+func resolveAgentTargetResWithSettings(cmd *cobra.Command, agentKind, host string, rawSettings *client.Settings) (client.ResolvedHost, error) {
 	trimmed := strings.TrimSpace(host)
-	rulePtr, err := resolveAgentHostRule(cmd, trimmed)
+	rulePtr, err := resolveAgentHostRule(cmd, trimmed, rawSettings)
 	if err != nil {
 		return client.ResolvedHost{}, err
 	}
@@ -193,7 +194,7 @@ func resolveAgentTargetRes(cmd *cobra.Command, agentKind, host string) (client.R
 func startAgentFolderCandidates(
 	cmd *cobra.Command,
 	res client.ResolvedHost,
-	settings client.Settings,
+	settings, rawSettings client.Settings,
 	a agents.Agent,
 	laptopDir, wallLevel, setupMode string,
 	continueConv bool,
@@ -211,6 +212,7 @@ func startAgentFolderCandidates(
 	started, err := appFrom(cmd).engine.StartAgentFolderSessionCandidates(ctx, engine.AgentFolderSessionRequest{
 		Host:            res.Host,
 		Settings:        settings,
+		RawSettings:     &rawSettings,
 		Agent:           a,
 		LaptopDir:       laptopDir,
 		DefaultName:     defaultCountBase(laptopDir, a.Kind),
