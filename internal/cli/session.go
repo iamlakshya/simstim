@@ -167,7 +167,7 @@ func renameCmd() *cobra.Command {
 				}
 				updated := *s
 				updated.Name = want
-				client.RememberSession(h.Name, updated)
+				storeOf(cmd).RememberSession(h.Name, updated)
 				if asJSON {
 					return printJSONCmd(cmd, mapRenameResult(h.Name, *s, want))
 				}
@@ -351,12 +351,13 @@ func lsCmd() *cobra.Command {
 		Example: "  " + brand.Name + " ls\n  " + brand.Name + " ls my-vps --json",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			hosts, err := client.LoadHosts()
+			st := storeOf(cmd)
+			hosts, err := st.LoadHosts()
 			if err != nil {
 				return err
 			}
 			if len(args) == 1 || hostName != "" {
-				h, err := lsHost(args, hostName)
+				h, err := lsHost(st, args, hostName)
 				if err != nil {
 					return err
 				}
@@ -371,7 +372,7 @@ func lsCmd() *cobra.Command {
 				return printJSONCmd(cmd, mapHostSessionsList(results))
 			}
 			var settingsPtr *client.Settings
-			if rawSettings, cerr := client.LoadSettingsRawStrict(); cerr == nil {
+			if rawSettings, cerr := st.LoadSettingsRawStrict(); cerr == nil {
 				settingsPtr = &rawSettings
 			}
 			hostMap := make(map[string]client.Host, len(hosts))
@@ -389,7 +390,7 @@ func lsCmd() *cobra.Command {
 
 // lsHost is the one host that ls lists: its argument, or --host, which
 // stays as a kept alias. Two different hosts are a usage error.
-func lsHost(args []string, flag string) (client.Host, error) {
+func lsHost(st *client.Store, args []string, flag string) (client.Host, error) {
 	if len(args) == 1 && flag != "" && flag != args[0] {
 		hint := brand.Name + " ls " + args[0]
 		if !client.ValidHostName(args[0]) {
@@ -399,9 +400,9 @@ func lsHost(args []string, flag string) (client.Host, error) {
 			Hint: hint, Code: "two_hosts", Kind: client.KindUsage}
 	}
 	if len(args) == 1 {
-		return client.FindHost(args[0])
+		return st.FindHost(args[0])
 	}
-	h, err := client.FindHost(flag)
+	h, err := st.FindHost(flag)
 	return h, fromFlag(err, "host")
 }
 

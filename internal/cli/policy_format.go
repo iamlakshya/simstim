@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -101,7 +100,7 @@ func verifyPushGrantOnLaptop(cmd *cobra.Command, normRepo string, chosen resolve
 	var token string
 	if !public {
 		if pt, err := client.ParsePushTarget(normRepo); err == nil {
-			token = resolveForgeToken(cmd.Context(), client.LoadSettings(), pt.Host, secretTerminal(cmd))
+			token = resolveForgeToken(cmd.Context(), storeOf(cmd).LoadSettings(), pt.Host, secretTerminal(cmd))
 		}
 	}
 	_, err := checkPushGrant(cmd.Context(), normRepo, client.PushCheckOptions{
@@ -237,38 +236,6 @@ func printPolicyRuleRows(w io.Writer, rules []api.PolicyRule, now time.Time) {
 		}
 		fmt.Fprintf(w, "  %-8s %-6s %-32s %s%s\n", shown(r.ID), shown(r.Action), shown(r.Target), shown(r.Layer), extra)
 	}
-}
-
-func appendModelToolRuleList(rules []api.PolicyRule, layerKind, layerName string, m map[string][]string) []api.PolicyRule {
-	if len(m) == 0 {
-		return rules
-	}
-	layer := layerKind
-	if layerName != "" {
-		layer = layerKind + ":" + layerName
-	}
-	hosts := make([]string, 0, len(m))
-	for h := range m {
-		hosts = append(hosts, h)
-	}
-	slices.Sort(hosts)
-	for _, h := range hosts {
-		tools := append([]string(nil), m[h]...)
-		if len(tools) == 0 {
-			continue
-		}
-		slices.Sort(tools)
-		rules = append(rules, api.PolicyRule{
-			ID:        api.PolicyRuleID(layerKind, layerName, "allow", api.DefaultPolicyDoor, strings.ToLower(strings.TrimSpace(h)), "tools="+strings.Join(tools, ",")),
-			Action:    "allow",
-			Door:      api.DefaultPolicyDoor,
-			Target:    h,
-			Layer:     layer,
-			Tools:     tools,
-			Removable: false,
-		})
-	}
-	return rules
 }
 
 func formatPolicyHeaderVal(name, val, src string) string {

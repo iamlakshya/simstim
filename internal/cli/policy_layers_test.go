@@ -832,7 +832,7 @@ func TestPolicyLayerHintsQuotingValidationAndDryRunLookup(t *testing.T) {
 		}
 	})
 
-	t.Run("policyFromSnapshot preserves lock provenance and tools without duplicating locks", func(t *testing.T) {
+	t.Run("PolicyFromSnapshot preserves lock provenance and tools without duplicating locks", func(t *testing.T) {
 		snapWithLocks := api.PolicySnapshot{
 			Locks: []api.Rule{{ID: "l1", Action: "deny", Door: "net", Target: "evil.example", Layer: api.LayerHost, LayerName: "box", Locked: true}},
 			Rules: []api.PolicyRule{
@@ -840,12 +840,12 @@ func TestPolicyLayerHintsQuotingValidationAndDryRunLookup(t *testing.T) {
 				{ID: "r1", Action: "allow", Door: "net", Target: "api.anthropic.com", Layer: "session", Tools: []string{"web_fetch"}},
 			},
 		}
-		pol := policyFromSnapshot(snapWithLocks)
+		pol := grant.PolicyFromSnapshot(snapWithLocks)
 		if len(pol.Locks) != 1 || pol.Locks[0].Layer != api.LayerHost || pol.Locks[0].LayerName != "box" {
-			t.Fatalf("policyFromSnapshot locks = %+v, want 1 host:box lock", pol.Locks)
+			t.Fatalf("PolicyFromSnapshot locks = %+v, want 1 host:box lock", pol.Locks)
 		}
 		if len(pol.Rules) != 1 || len(pol.Rules[0].Tools) != 1 || pol.Rules[0].Tools[0] != "web_fetch" {
-			t.Fatalf("policyFromSnapshot rules = %+v, want preserved Tools=[web_fetch]", pol.Rules)
+			t.Fatalf("PolicyFromSnapshot rules = %+v, want preserved Tools=[web_fetch]", pol.Rules)
 		}
 
 		snapRulesOnly := api.PolicySnapshot{
@@ -853,9 +853,9 @@ func TestPolicyLayerHintsQuotingValidationAndDryRunLookup(t *testing.T) {
 				{ID: "l2", Action: "deny", Door: "net", Target: "evil.example", Layer: "lock:host:box"},
 			},
 		}
-		pol2 := policyFromSnapshot(snapRulesOnly)
+		pol2 := grant.PolicyFromSnapshot(snapRulesOnly)
 		if len(pol2.Locks) != 1 || pol2.Locks[0].Layer != api.LayerHost || pol2.Locks[0].LayerName != "box" {
-			t.Fatalf("policyFromSnapshot reconstructed locks = %+v, want host:box", pol2.Locks)
+			t.Fatalf("PolicyFromSnapshot reconstructed locks = %+v, want host:box", pol2.Locks)
 		}
 	})
 

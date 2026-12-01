@@ -3,16 +3,12 @@ package cli
 import (
 	"context"
 	"fmt"
-	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -40,7 +36,7 @@ func runNewAuto(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, rawSet
 	if err != nil {
 		return err
 	}
-	hosts, err := client.LoadHosts()
+	hosts, err := storeOf(cmd).LoadHosts()
 	if err != nil {
 		return err
 	}
@@ -65,33 +61,21 @@ func runNewAuto(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, rawSet
 	}
 	if m.nonTTYExec {
 		printHostRuleAttribution(cmd, o.asJSON, nil, outcome.Chosen.Host.Name, m.hostSource, m.hostReason)
-		return finishAutoNonTTYExec(cmd, outcome.Chosen.Host, outcome.Session, m.userArgv, o.rm)
+		return finishNewNonTTYExec(cmd, outcome.Chosen.Host, outcome.Session, m.userArgv, o.rm)
 	}
 	printHostRuleAttribution(cmd, o.asJSON, nil, outcome.Chosen.Host.Name, m.hostSource, m.hostReason)
 	return finishNewSingle(cmd, outcome.Chosen.Host, outcome.Session, o)
 }
 
 func runNewAutoDryRun(cmd *cobra.Command, hosts []client.Host, req client.PlaceRequest, asJSON bool) error {
-	pool, excluded := client.SelectPool(hosts, req)
-	var fetched map[string]client.FactsResult
-	if len(pool) > 0 {
-		fetched = autoFetchFacts(cmd.Context(), pool, client.DefaultFactsDeadline)
+	res := client.EvaluatePlaceDryRun(cmd.Context(), storeOf(cmd), hosts, req, autoFetchFacts)
+	for _, w := range res.Warnings {
+		note(cmd, "prepared_drift", w)
 	}
-	recent, _ := client.LoadPlacements(cmd.Context())
-	cands := client.BuildCandidates(pool, fetched)
-	passed, rej := client.Filter(cands, req.Need, req, recent)
-	for _, r := range rej {
-		if r.Warning != "" {
-			note(cmd, "prepared_drift", r.Warning)
-		}
-	}
-	allRejected := append(append([]client.Candidate(nil), excluded...), rej...)
-	ranked := client.Rank(passed, req.Settings, req.Need, recent, time.Now())
-
 	if asJSON {
-		return printJSONCmd(cmd, mapPlaceDryRun(client.ExplainJSON(ranked, allRejected, req.Need)))
+		return printJSONCmd(cmd, mapPlaceDryRun(client.ExplainJSON(res.Ranked, res.Rejected, req.Need)))
 	}
-	outPrintf(cmd, "%s", client.Explain(ranked, allRejected, req.Need))
+	outPrintf(cmd, "%s", client.Explain(res.Ranked, res.Rejected, req.Need))
 	return nil
 }
 
@@ -133,13 +117,7 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 	if base == "" {
 		base = defaultCountBase(o.dir, o.agent)
 	}
-	type item struct {
-		name    string
-		host    string
-		session *client.Session
-		err     error
-	}
-	results := make([]item, 0, o.count)
+	results := make([]newCountResult, 0, o.count)
 	started := 0
 	var firstErr error
 	for i := 1; i <= o.count; i++ {
@@ -155,47 +133,16 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 			if firstErr == nil {
 				firstErr = err
 			}
-			results = append(results, item{name: sessName, err: err})
+			results = append(results, newCountResult{name: sessName, err: err})
 			continue
 		}
 		started++
-		results = append(results, item{name: sessName, host: out.Chosen.Host.Name, session: out.Session})
+		results = append(results, newCountResult{name: sessName, host: out.Chosen.Host.Name, session: out.Session})
 	}
 	if started == 0 && firstErr != nil {
 		return firstErr
 	}
-	if o.asJSON {
-		out := make([]any, 0, len(results))
-		for _, r := range results {
-			if r.err != nil {
-				out = append(out, countErrorItem{Name: r.name, Error: reportErrorJSON(r.err, cmd)})
-				continue
-			}
-			out = append(out, sessionObject(r.host, *r.session))
-		}
-		if err := printJSONCmd(cmd, out); err != nil {
-			return err
-		}
-		if firstErr != nil {
-			return silentError{code: exitCode(describe(firstErr, cmd).kind)}
-		}
-		return nil
-	}
-	for _, r := range results {
-		if r.err != nil {
-			errPrintf(cmd, "Failed %s: %s.\n", shown(r.name), shown(describe(r.err, cmd).msg))
-			continue
-		}
-		say(cmd, "Started %s/%s (%s, %s).\n", shown(r.host), shown(r.session.ID), shown(r.session.Name), shown(r.session.Agent))
-	}
-	if firstErr != nil {
-		r := describe(firstErr, cmd)
-		if r.try != "" {
-			errPrintf(cmd, "\nTry: %s\n", shown(r.try))
-		}
-		return silentError{code: exitCode(r.kind)}
-	}
-	return nil
+	return reportNewCountResults(cmd, results, "", firstErr, o.asJSON)
 }
 
 func newAutoPlaceHooks(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, rawSettings client.Settings, req client.PlaceRequest) client.PlaceHooks {
@@ -235,9 +182,7 @@ func startNewAutoCandidate(
 		return nil, err
 	}
 	if m.nonTTYExec {
-		req.Argv = []string{"/bin/sh", "-c", "exec sleep 86400"}
-		req.RemoveOnExit = false
-		req.RemoveWaitAttach = false
+		applyNonTTYExecPlaceholderReq(&req)
 	}
 	res, err := appFrom(cmd).engine.StartSession(cmd.Context(), req, sessionObserver(cmd))
 	if err != nil {
@@ -246,36 +191,7 @@ func startNewAutoCandidate(
 	return res.Session, nil
 }
 
-func finishAutoNonTTYExec(cmd *cobra.Command, h client.Host, s *client.Session, userArgv []string, rm bool) error {
-	ios := ioOf(cmd)
-	code, execErr := client.RunSessionExec(cmd.Context(), h, s, joinShellCommand(userArgv), ios.In, ios.Out, ios.ErrOut)
-	if rm {
-		if ferr := finishThrowaway(cmd, h, s.ID); ferr != nil && execErr == nil {
-			execErr = ferr
-		}
-	} else {
-		if serr := stopNonTTYExec(cmd, h, s.ID); serr != nil && execErr == nil {
-			execErr = serr
-		}
-	}
-	if execErr != nil {
-		return execErr
-	}
-	if code != 0 {
-		return silentError{code: code}
-	}
-	return nil
-}
-
 func buildAutoPlaceRequest(cmd *cobra.Command, wallFlag string, o newOpts, settings client.Settings) (client.PlaceRequest, error) {
-	spec, err := client.ParseNeedFlag(o.need)
-	if err != nil {
-		return client.PlaceRequest{}, err
-	}
-	minLevel, err := client.ResolveAutoMinLevel(settings, wallFlag)
-	if err != nil {
-		return client.PlaceRequest{}, err
-	}
 	memFlag, hasMemFlag, err := parseMemoryPairFlags(cmd, o.p114.memory, o.p114.memoryMax)
 	if err != nil {
 		return client.PlaceRequest{}, err
@@ -284,62 +200,19 @@ func buildAutoPlaceRequest(cmd *cobra.Command, wallFlag string, o newOpts, setti
 	if err != nil {
 		return client.PlaceRequest{}, err
 	}
-	sizes, err := client.ResolveSandboxSizes(settings, client.Host{})
-	if err != nil {
-		return client.PlaceRequest{}, err
-	}
-	defCPUs, defMem := agents.DefaultSize(o.agent)
-	mem := sizes.Memory
-	if hasMemFlag {
-		mem = memFlag
-	}
-	if mem <= 0 {
-		if sm, serr := client.SettingsMemoryMax(settings); serr == nil && sm > 0 {
-			mem = sm
-		} else {
-			mem = defMem
-		}
-	}
-	cpus := sizes.CPUs
-	if hasCPUsFlag {
-		cpus = cpusFlag
-	}
-	if cpus <= 0 {
-		cpus = defCPUs
-	}
-	img := strings.TrimSpace(o.image)
-	imgPinned := img != ""
-	if img == "" {
-		img = strings.TrimSpace(settings.Sandbox.Image)
-	}
-	if img == "" {
-		img = image.DefaultRef + "@" + image.DefaultDigest
-	}
-
-	askedSecrets := append(append([]string(nil), settings.Sandbox.Secrets...), o.secrets...)
-	secretNames := client.GatewaySecretNames(settings, client.Host{}, o.agent, minLevel, askedSecrets, o.expose)
-	sshKeys, err := client.MergeSSHKeyLayers(settings.Sandbox.SSHKeys, nil, o.sshKeys)
-	if err != nil {
-		return client.PlaceRequest{}, err
-	}
-	allSecrets := append(append([]string(nil), secretNames...), sshKeys...)
-
-	return client.PlaceRequest{
-		Settings:     settings,
-		MemoryPinned: hasMemFlag,
-		CPUsPinned:   hasCPUsFlag,
-		ImagePinned:  imgPinned,
-		Need: api.Need{
-			Memory:   mem,
-			CPUs:     cpus,
-			Disk:     sizes.DiskMax,
-			Arch:     spec.Arch,
-			MinLevel: minLevel,
-			Image:    img,
-		},
-		Features:    spec.Features,
-		AllowShared: spec.AllowShared,
-		Secrets:     allSecrets,
-		AllowWake:   o.allowWake,
-	}, nil
+	return client.BuildPlaceRequest(client.PlaceRequestOptions{
+		Settings:  settings,
+		WallFlag:  wallFlag,
+		Need:      o.need,
+		Agent:     o.agent,
+		Image:     o.image,
+		Memory:    memFlag,
+		HasMemory: hasMemFlag,
+		CPUs:      cpusFlag,
+		HasCPUs:   hasCPUsFlag,
+		Secrets:   o.secrets,
+		Expose:    o.expose,
+		SSHKeys:   o.sshKeys,
+		AllowWake: o.allowWake,
+	})
 }

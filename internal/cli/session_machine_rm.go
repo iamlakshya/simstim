@@ -30,7 +30,7 @@ func rollbackSessionMachine(ctx context.Context, cmd *cobra.Command, h client.Ho
 		printLeftoverSessionMachine(cmd, h, err)
 		return
 	}
-	_ = client.ForgetHost(bg, h.Name)
+	_ = storeOf(cmd).ForgetHost(bg, h.Name)
 }
 
 func printLeftoverSessionMachine(cmd *cobra.Command, h client.Host, err error) {
@@ -71,7 +71,7 @@ func destroySessionMachine(ctx context.Context, cmd *cobra.Command, h client.Hos
 	if err := destroyMachineIgnoringMissing(dctx, lc); err != nil {
 		return err
 	}
-	if err := client.ForgetHost(dctx, h.Name); err != nil {
+	if err := storeOf(cmd).ForgetHost(dctx, h.Name); err != nil {
 		var ue *client.UserError
 		if !errors.As(err, &ue) || ue.Code != "host_not_found" {
 			return err
@@ -83,11 +83,21 @@ func destroySessionMachine(ctx context.Context, cmd *cobra.Command, h client.Hos
 	return nil
 }
 
-func sessionMachineOwnsSession(h client.Host, s *client.Session) bool {
+func sessionMachineOwnerID(st *client.Store, h client.Host) string {
+	if !h.IsSessionMachine() {
+		return ""
+	}
+	if id := strings.TrimSpace(h.Machine.SessionID); id != "" {
+		return id
+	}
+	return st.LoadSessionMachineOwner(h.Name)
+}
+
+func sessionMachineOwnsSession(st *client.Store, h client.Host, s *client.Session) bool {
 	if !h.IsSessionMachine() || s == nil {
 		return false
 	}
-	if id := strings.TrimSpace(h.Machine.SessionID); id != "" {
+	if id := sessionMachineOwnerID(st, h); id != "" {
 		return s.ID == id
 	}
 	return s.Name == h.Machine.Session
@@ -101,17 +111,19 @@ func isMachineGoneError(err error) bool {
 // rmGoneSessionMachine forgets a per-session machine whose provider machine
 // was already removed, provided a matches the machine's session (spec 21.8 step 9).
 func rmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, a address, yes bool) error {
+	st := storeOf(cmd)
 	h := a.host
 	m := h.Machine
+	ownerID := sessionMachineOwnerID(st, h)
 	matched := false
 	switch {
 	case a.byID:
-		matched = m.SessionID != "" && a.ref == m.SessionID
-	case a.ref == m.Session || (m.SessionID != "" && a.ref == m.SessionID):
+		matched = ownerID != "" && a.ref == ownerID
+	case a.ref == m.Session || (ownerID != "" && a.ref == ownerID):
 		matched = true
 	default:
 		// Also match a cached session on h (for example after a rename).
-		cache := client.LoadSessionCache()
+		cache := st.LoadSessionCache()
 		for _, s := range cache.Sessions[h.Name] {
 			if s.ID == a.ref || s.Name == a.ref {
 				matched = true
@@ -127,7 +139,7 @@ func rmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, a address, ye
 			Kind: client.KindNotFound,
 		}
 	}
-	id := m.SessionID
+	id := ownerID
 	if id == "" {
 		id = m.Session
 	}
@@ -150,16 +162,16 @@ func rmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, a address, ye
 			}
 		}
 	}
-	if m.SessionID != "" {
-		client.ForgetSession(h.Name, m.SessionID)
-		_ = client.ForgetFolderSessionsByID(h.Name, m.SessionID)
+	if ownerID != "" {
+		st.ForgetSession(h.Name, ownerID)
+		_ = client.ForgetFolderSessionsByID(h.Name, ownerID)
 	}
-	cache := client.LoadSessionCache()
+	cache := st.LoadSessionCache()
 	for _, s := range slices.Clone(cache.Sessions[h.Name]) {
-		client.ForgetSession(h.Name, s.ID)
+		st.ForgetSession(h.Name, s.ID)
 		_ = client.ForgetFolderSessionsByID(h.Name, s.ID)
 	}
-	if err := client.ForgetHost(context.WithoutCancel(ctx), h.Name); err != nil {
+	if err := st.ForgetHost(context.WithoutCancel(ctx), h.Name); err != nil {
 		var ue *client.UserError
 		if !errors.As(err, &ue) || ue.Code != "host_not_found" {
 			return err

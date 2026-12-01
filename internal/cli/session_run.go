@@ -103,12 +103,12 @@ func checkNewAttachMode(cmd *cobra.Command, o *newOpts, m *parsedNewMode) error 
 	return attachNeedsATerminal(cmd)
 }
 
-func loadStrictSettingsPair() (client.Settings, client.Settings, error) {
-	settings, err := client.LoadSettingsStrict()
+func loadStrictSettingsPair(st *client.Store) (client.Settings, client.Settings, error) {
+	settings, err := st.LoadSettingsStrict()
 	if err != nil {
 		return client.Settings{}, client.Settings{}, err
 	}
-	rawSettings, err := client.LoadSettingsRawStrict()
+	rawSettings, err := st.LoadSettingsRawStrict()
 	if err != nil {
 		return client.Settings{}, client.Settings{}, err
 	}
@@ -118,7 +118,7 @@ func loadStrictSettingsPair() (client.Settings, client.Settings, error) {
 func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 	// A broken config.toml may hide a lock, so stop before resolving layers or
 	// secrets (isolation spec 8.2 rule 4, cli-spec 13.4).
-	settings, rawSettings, err := loadStrictSettingsPair()
+	settings, rawSettings, err := loadStrictSettingsPair(storeOf(cmd))
 	if err != nil {
 		return err
 	}
@@ -171,7 +171,7 @@ func startOneCountSession(cmd *cobra.Command, eng *engine.Engine, prep *engine.P
 		cc, _ := prep.Conn.(*client.Conn)
 		s, err := startCountSession(cmd, cc, prep.Host, a, prep.Resources)
 		if err == nil && s != nil {
-			client.RememberSession(prep.Host.Name, *s)
+			storeOf(cmd).RememberSession(prep.Host.Name, *s)
 		}
 		return s, err
 	}
@@ -196,12 +196,7 @@ func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSe
 	if base == "" {
 		base = defaultCountBase(o.dir, o.agent)
 	}
-	type item struct {
-		name    string
-		session *client.Session
-		err     error
-	}
-	results := make([]item, 0, o.count)
+	results := make([]newCountResult, 0, o.count)
 	started := 0
 	var firstErr error
 	for i := 1; i <= o.count; i++ {
@@ -212,48 +207,17 @@ func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSe
 			if firstErr == nil {
 				firstErr = err
 			}
-			results = append(results, item{name: sessName, err: err})
+			results = append(results, newCountResult{name: sessName, err: err})
 			continue
 		}
 		if started == 0 && onAdmitted != nil {
 			onAdmitted()
 		}
 		started++
-		results = append(results, item{name: sessName, session: s})
+		results = append(results, newCountResult{name: sessName, host: h.Name, session: s})
 	}
 	if started == 0 && firstErr != nil {
 		return false, firstErr
 	}
-	if o.asJSON {
-		out := make([]any, 0, len(results))
-		for _, r := range results {
-			if r.err != nil {
-				out = append(out, countErrorItem{V: schema.Version, Name: r.name, Error: reportErrorJSON(r.err, cmd)})
-				continue
-			}
-			out = append(out, sessionObject(h.Name, *r.session))
-		}
-		if err := printJSONCmd(cmd, out); err != nil {
-			return true, err
-		}
-		if firstErr != nil {
-			return true, silentError{code: exitCode(describe(firstErr, cmd).kind)}
-		}
-		return true, nil
-	}
-	for _, r := range results {
-		if r.err != nil {
-			errPrintf(cmd, "Failed %s on %s: %s.\n", shown(r.name), shown(h.Name), shown(describe(r.err, cmd).msg))
-			continue
-		}
-		say(cmd, "Started %s/%s (%s, %s).\n", shown(h.Name), shown(r.session.ID), shown(r.session.Name), shown(r.session.Agent))
-	}
-	if firstErr != nil {
-		r := describe(firstErr, cmd)
-		if r.try != "" {
-			errPrintf(cmd, "\nTry: %s\n", shown(r.try))
-		}
-		return true, silentError{code: exitCode(r.kind)}
-	}
-	return true, nil
+	return true, reportNewCountResults(cmd, results, h.Name, firstErr, o.asJSON)
 }

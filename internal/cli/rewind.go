@@ -163,7 +163,7 @@ func executeRewind(ctx context.Context, cmd *cobra.Command, f found, listRes api
 	if err != nil {
 		return decorateRewindOffError(err, f.host.Name)
 	}
-	client.RememberSession(f.host.Name, rw.Session)
+	storeOf(cmd).RememberSession(f.host.Name, rw.Session)
 	if o.asJSON {
 		return printJSONCmd(cmd, schema.RewindResult{
 			V:          schema.Version,

@@ -38,7 +38,7 @@ func resumeCmd() *cobra.Command {
 			"  " + brand.Name + " resume my-vps/auth-fix --detach --json",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := client.LoadSettingsStrict(); err != nil {
+			if _, err := storeOf(cmd).LoadSettingsStrict(); err != nil {
 				return err
 			}
 			if err := beforeAttach(cmd, asJSON, detach); err != nil {
@@ -183,7 +183,7 @@ func refusedRow(ctx context.Context, f found, err error) (*client.Session, bool)
 // hosts.toml gives the host, and those that the user passed. terminal lets
 // a secret's command ask on the terminal.
 func resumeFound(ctx context.Context, cmd *cobra.Command, f found, a client.ResumeArgs, passed []string, terminal bool) (*client.ResumeResult, error) {
-	settings := client.LoadSettings()
+	settings := storeOf(cmd).LoadSettings()
 	names, err := client.ResumeSecrets(f.host, *f.s, passed)
 	if err != nil {
 		var ue *client.UntrustedSecretError

@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -68,11 +67,11 @@ func policyCheckCmd() *cobra.Command {
 			if strings.TrimSpace(in) != "" {
 				return runPolicyCheckSession(cmd, in, door, target, agent, asJSON)
 			}
-			snap, err := localPolicyMergedSnapshot(cmd.Context(), hostName, repo, profile)
+			snap, err := localPolicyMergedSnapshot(cmd, hostName, repo, profile)
 			if err != nil {
 				return err
 			}
-			return emitPolicyCheckDecision(cmd, grant.Decide(policyFromSnapshot(snap), door, target, agent, time.Now()), asJSON)
+			return emitPolicyCheckDecision(cmd, grant.Decide(grant.PolicyFromSnapshot(snap), door, target, agent, time.Now()), asJSON)
 		},
 	}
 	addIn(cmd, &in, "check against this session (<host>/<session>)")
@@ -106,7 +105,7 @@ func runPolicyCheckSession(cmd *cobra.Command, in, door, target, agent string, a
 			if ag == "" {
 				ag = snap.Agent
 			}
-			dec = grant.Decide(policyFromSnapshot(snap), door, target, ag, time.Now())
+			dec = grant.Decide(grant.PolicyFromSnapshot(snap), door, target, ag, time.Now())
 		}
 		return emitPolicyCheckDecision(cmd, dec, asJSON)
 	})
@@ -120,148 +119,12 @@ func emitPolicyCheckDecision(cmd *cobra.Command, dec grant.Decision, asJSON bool
 	return nil
 }
 
-func localPolicyMergedSnapshot(ctx context.Context, hostName, repo, profile string) (api.PolicySnapshot, error) {
-	rawSettings, err := client.LoadSettingsRawStrict()
+func localPolicyMergedSnapshot(cmd *cobra.Command, hostName, repo, profile string) (api.PolicySnapshot, error) {
+	resolvedRepo, err := resolvePolicyRepoFlag(cmd.Context(), repo)
 	if err != nil {
 		return api.PolicySnapshot{}, err
 	}
-	var hostPtr *client.Host
-	floor := ""
-	if strings.TrimSpace(hostName) != "" {
-		h, herr := client.FindHost(strings.TrimSpace(hostName))
-		if herr != nil {
-			return api.PolicySnapshot{}, herr
-		}
-		hostPtr = &h
-		floor = h.WallFloor
-	}
-	repo, err = resolvePolicyRepoFlag(ctx, repo)
-	if err != nil {
-		return api.PolicySnapshot{}, err
-	}
-	layers, activeProfile, matchedRepos, err := client.BuildConfigLayers(rawSettings, hostPtr, repo, strings.TrimSpace(profile), nil)
-	if err != nil {
-		return api.PolicySnapshot{}, err
-	}
-	pol, err := grant.Merge(layers, grant.MergeOptions{Floor: floor, Now: time.Now()})
-	if err != nil {
-		return api.PolicySnapshot{}, grantErrToUser(err)
-	}
-	snap := api.PolicySnapshot{
-		Version:      api.PolicySnapshotVersion,
-		Revision:     1,
-		Level:        pol.Sandbox.Wall,
-		Preset:       pol.Sandbox.Preset,
-		LAN:          pol.Network.LAN,
-		Unknown:      pol.Network.Unknown,
-		Profile:      activeProfile,
-		Repo:         repo,
-		RepoSections: matchedRepos,
-		Hold:         pol.Network.Hold,
-		AskOpen:      pol.Network.AskOpen,
-		RefusalLimit: api.HoldRefusalLimit,
-		Locks:        pol.Locks,
-		ValueSources: pol.ValueSources,
-		LockedKeys:   pol.LockedKeys,
-		Layers:       pol.Layers,
-		Policy:       pol,
-	}
-	rules := make([]api.PolicyRule, 0, len(pol.Locks)+len(pol.Rules))
-	for _, lr := range pol.Locks {
-		rules = append(rules, api.PolicyRule{
-			ID:        lr.ID,
-			Action:    lr.Action,
-			Door:      lr.Door,
-			Target:    lr.Target,
-			Layer:     "lock:" + grant.LayerLabel(lr.Layer, lr.LayerName),
-			Removable: false,
-		})
-	}
-	for _, r := range pol.Rules {
-		rules = append(rules, api.PolicyRule{
-			ID:        r.ID,
-			Action:    r.Action,
-			Door:      r.Door,
-			Target:    r.Target,
-			Layer:     grant.LayerLabel(r.Layer, r.LayerName),
-			Tools:     slices.Clone(r.Tools),
-			Removable: true,
-		})
-	}
-	for _, l := range pol.Layers {
-		if l.Network != nil && len(l.Network.ModelTools) > 0 {
-			rules = appendModelToolRuleList(rules, string(l.Kind), l.Name, l.Network.ModelTools)
-		}
-	}
-	slices.SortStableFunc(rules, func(a, b api.PolicyRule) int {
-		if a.Door != b.Door {
-			return strings.Compare(a.Door, b.Door)
-		}
-		if a.Action != b.Action {
-			if a.Action == "deny" {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	snap.Rules = rules
-	return snap, nil
-}
-
-func policyFromSnapshot(snap api.PolicySnapshot) *api.Policy {
-	if snap.Policy != nil {
-		return snap.Policy
-	}
-	pol := &api.Policy{
-		Sandbox:      api.LayerSandbox{Wall: snap.Level, Preset: snap.Preset, Profile: snap.Profile},
-		Network:      api.LayerNetwork{Unknown: snap.Unknown, LAN: snap.LAN, Hold: snap.Hold, AskOpen: snap.AskOpen},
-		Locks:        slices.Clone(snap.Locks),
-		ValueSources: snap.ValueSources,
-		LockedKeys:   snap.LockedKeys,
-		Layers:       snap.Layers,
-	}
-	hasLocks := len(pol.Locks) > 0
-	for _, r := range snap.Rules {
-		if strings.HasPrefix(r.Layer, "lock") {
-			if hasLocks {
-				continue
-			}
-			rest := strings.TrimPrefix(strings.TrimPrefix(r.Layer, "lock:"), "lock")
-			kind, name, _ := strings.Cut(rest, ":")
-			lk := api.LayerKind(kind)
-			if lk == "" {
-				lk = api.LayerAll
-			}
-			pol.Locks = append(pol.Locks, api.Rule{
-				ID:        r.ID,
-				Action:    r.Action,
-				Door:      r.Door,
-				Target:    r.Target,
-				Layer:     lk,
-				LayerName: name,
-				Locked:    true,
-				Tools:     slices.Clone(r.Tools),
-			})
-			continue
-		}
-		if strings.HasPrefix(r.Layer, "agent:") || strings.HasPrefix(r.Layer, "preset:") || strings.HasPrefix(r.Layer, "built-in:") {
-			continue
-		}
-		kind, name, _ := strings.Cut(r.Layer, ":")
-		pol.Rules = append(pol.Rules, api.Rule{
-			ID:        r.ID,
-			Action:    r.Action,
-			Door:      r.Door,
-			Target:    r.Target,
-			Layer:     api.LayerKind(kind),
-			LayerName: name,
-			Once:      r.Once > 0,
-			ExpiresAt: r.ExpiresAt,
-			Tools:     slices.Clone(r.Tools),
-		})
-	}
-	return pol
+	return client.BuildLocalPolicySnapshot(cmd.Context(), storeOf(cmd), hostName, resolvedRepo, profile, time.Now())
 }
 
 func policyRmCmd() *cobra.Command {
@@ -424,7 +287,7 @@ func policyRefuseCmd() *cobra.Command {
 			"  " + brand.Name + " policy refuse h1 --in my-vps/auth-fix --json",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := client.LoadSettingsRawStrict(); err != nil {
+			if _, err := storeOf(cmd).LoadSettingsRawStrict(); err != nil {
 				return err
 			}
 			if strings.TrimSpace(in) == "" {

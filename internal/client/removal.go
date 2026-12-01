@@ -356,6 +356,7 @@ func (s *Store) cleanupForgottenHost(ctx context.Context, h Host) error {
 		s.DeleteRemovalRecord(h.Name),
 		s.DeleteBaseline(h.Name),
 		s.DeleteRootSteps(h.Name),
+		s.DeleteSessionMachineOwner(h.Name),
 		s.CleanupHostFiles(ctx, h),
 	} {
 		if err != nil {

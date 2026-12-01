@@ -7,7 +7,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 // resolveRemoteRepoOrigin asks the connected host for the git origin of dir via
@@ -26,27 +25,4 @@ var resolveRemoteRepoOrigin = func(ctx context.Context, conn *client.Conn, dir s
 	return api.NormalizeRepoOrigin(info.Origin)
 }
 
-func grantErrToUser(err error) error {
-	if ple, ok := grant.IsPolicyLocked(err); ok {
-		return &client.UserError{
-			Msg:  ple.Message,
-			Hint: ple.Hint,
-			Code: "policy_locked",
-			Kind: client.KindRefused,
-		}
-	}
-	if te, ok := grant.IsTargetError(err); ok {
-		kind := client.KindUsage
-		switch te.Code {
-		case "grant_refused", "grant_wildcard", "grant_idn", "grant_public":
-			kind = client.KindRefused
-		}
-		return &client.UserError{
-			Msg:  te.Message,
-			Hint: te.Hint,
-			Code: te.Code,
-			Kind: kind,
-		}
-	}
-	return err
-}
+func grantErrToUser(err error) error { return client.GrantErrToUser(err) }

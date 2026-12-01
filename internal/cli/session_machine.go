@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +15,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/onboard"
 	"github.com/iamlakshya/simstim/internal/provider"
-	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // validateNewMachineFlag checks `--machine <provider>` and its conflicting
@@ -84,7 +84,7 @@ func runNewMachine(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, raw
 		return err
 	}
 	if m.nonTTYExec {
-		return finishAutoNonTTYExec(cmd, h, s, m.userArgv, o.rm)
+		return finishNewNonTTYExec(cmd, h, s, m.userArgv, o.rm)
 	}
 	return finishNewSingle(cmd, h, s, o)
 }
@@ -108,13 +108,7 @@ func runNewMachineCount(
 	prep *preparedNewP114,
 ) error {
 	base := sessionMachineName(o, prep)
-	type item struct {
-		name    string
-		host    string
-		session *client.Session
-		err     error
-	}
-	results := make([]item, 0, o.count)
+	results := make([]newCountResult, 0, o.count)
 	started := 0
 	var firstErr error
 	for i := 1; i <= o.count; i++ {
@@ -126,48 +120,16 @@ func runNewMachineCount(
 			if firstErr == nil {
 				firstErr = err
 			}
-			results = append(results, item{name: sessName, err: err})
+			results = append(results, newCountResult{name: sessName, err: err})
 			continue
 		}
 		started++
-		results = append(results, item{name: sessName, host: h.Name, session: s})
+		results = append(results, newCountResult{name: sessName, host: h.Name, session: s})
 	}
 	if started == 0 && firstErr != nil {
 		return firstErr
 	}
-	if o.asJSON {
-		out := make([]any, 0, len(results))
-		for _, r := range results {
-			if r.err != nil {
-				out = append(out, countErrorItem{V: schema.Version, Name: r.name, Error: reportErrorJSON(r.err, cmd)})
-				continue
-			}
-			out = append(out, sessionObject(r.host, *r.session))
-		}
-		if err := printJSONCmd(cmd, out); err != nil {
-			return err
-		}
-		if firstErr != nil {
-			return silentError{code: exitCode(describe(firstErr, cmd).kind)}
-		}
-		return nil
-	}
-	errOut := ioOf(cmd).ErrOut
-	for _, r := range results {
-		if r.err != nil {
-			fmt.Fprintf(errOut, "Failed %s: %s.\n", shown(r.name), shown(describe(r.err, cmd).msg))
-			continue
-		}
-		say(cmd, "Started %s/%s (%s, %s).\n", shown(r.host), shown(r.session.ID), shown(r.session.Name), shown(r.session.Agent))
-	}
-	if firstErr != nil {
-		r := describe(firstErr, cmd)
-		if r.try != "" {
-			fmt.Fprintf(errOut, "\nTry: %s\n", shown(r.try))
-		}
-		return silentError{code: exitCode(r.kind)}
-	}
-	return nil
+	return reportNewCountResults(cmd, results, "", firstErr, o.asJSON)
 }
 
 // createAndStartSessionMachine creates one provider machine named m-<sessName>,
@@ -195,14 +157,15 @@ func createAndStartSessionMachine(
 			Kind: client.KindUsage,
 		}
 	}
-	if _, err := client.FindHost(hostName); err == nil {
+	st := storeOf(cmd)
+	if _, err := st.FindHost(hostName); err == nil {
 		return client.Host{}, nil, &client.UserError{
 			Msg:  "there is already a host called " + hostName,
 			Hint: fmt.Sprintf("%s new --machine %s --name <another-name>, or %s host rm %s --destroy", brand.Name, p.Name(), brand.Name, client.ShellQuote(hostName)),
 			Code: "host_exists",
 		}
 	}
-	unlock, err := client.LockHost(ctx, hostName, "new --machine")
+	unlock, err := st.LockHost(ctx, hostName, "new --machine")
 	if err != nil {
 		return client.Host{}, nil, err
 	}
@@ -281,9 +244,7 @@ func createAndStartSessionMachine(
 	}
 	startReq.Resources = prep
 	if m.nonTTYExec {
-		startReq.Argv = []string{"/bin/sh", "-c", "exec sleep 86400"}
-		startReq.RemoveOnExit = false
-		startReq.RemoveWaitAttach = false
+		applyNonTTYExecPlaceholderReq(&startReq)
 	}
 	started, err := appFrom(cmd).engine.StartSession(ctx, startReq, sessionObserver(cmd))
 	if err != nil {
@@ -292,9 +253,19 @@ func createAndStartSessionMachine(
 	h, s := started.Host, started.Session
 	if h.Machine != nil {
 		h.Machine.SessionID = s.ID
-		// cli-spec 5.1 rule 7 keeps SaveHost cancellable; onboard.Create already
-		// saved Machine.Session so rm matches by name if a late cancel drops SessionID.
-		_ = client.SaveHost(ctx, h)
+		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer saveCancel()
+		if err := st.SaveHost(saveCtx, h); err != nil {
+			// Retain an immutable ownership record under the host state dir so
+			// later `rm` still recognises s.ID even if the session is renamed.
+			_ = st.SaveSessionMachineOwner(h.Name, s.ID)
+			return client.Host{}, nil, &client.UserError{
+				Msg:  fmt.Sprintf("started %s/%s (%s), but could not save its session ID to hosts.toml: %v", h.Name, s.ID, s.Name, err),
+				Hint: fmt.Sprintf("Fix %s, attach with `%s attach %s/%s`, or destroy it with `%s host rm %s --destroy`.", st.AbbrevPath(st.HostsPath()), brand.Name, client.ShellWord(h.Name), client.ShellWord(s.ID), brand.Name, client.ShellWord(h.Name)),
+				Code: "machine_save_failed",
+				Kind: client.KindFailed,
+			}
+		}
 	}
 	return h, s, nil
 }

@@ -827,3 +827,58 @@ func TestNewMachineBootFailedRollbackAndDowngradeNone(t *testing.T) {
 			captured.Wall, captured.Downgrade, captured.DowngradedFrom)
 	}
 }
+
+func TestNewMachineSaveHostFailureRetainsOwnerRecord(t *testing.T) {
+	var created *fakeE2BMachine
+	var savedHostsBeforeStart []byte
+	newFakeE2BProvider(t, func(_ int, _ provider.Request, m *fakeE2BMachine) error {
+		created = m
+		m.tr.Answers["sandbox.probe"] = gvisorProbe()
+		m.tr.Answers["sandbox.prepare"] = api.PrepareResult{Level: api.LevelGVisor, Driver: "gvisor", BootMS: 55, Arch: "amd64"}
+		m.tr.OnNew = func(api.NewArgs) {
+			// Snapshot hosts.toml (which lacks session_id), then corrupt it so the
+			// post-start SaveHost fails deterministically on every platform.
+			savedHostsBeforeStart, _ = os.ReadFile(client.HostsPath())
+			_ = os.WriteFile(client.HostsPath(), []byte("[[hosts]\nbroken = [[\n"), 0o600)
+		}
+		return nil
+	})
+
+	_, _, err := runRootCLI(t, "new", "--machine", "e2b", "--name", "work", "--detach")
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "machine_save_failed" {
+		t.Fatalf("err = %#v, want machine_save_failed", err)
+	}
+	if !strings.Contains(ue.Msg, "m-work/abcd2342") {
+		t.Fatalf("error message = %q, want started host/session ID m-work/abcd2342", ue.Msg)
+	}
+	if created == nil || created.stateNow() != client.MachineRunning {
+		t.Fatalf("already-started machine must not be rolled back on SaveHost failure")
+	}
+
+	// Restore pre-start hosts.toml (without session_id) and rename the session:
+	// the fallback owner record under HostStateDir must still identify ownership
+	// so `rm` destroys the provider machine and cleans up the fallback record.
+	if err := os.WriteFile(client.HostsPath(), savedHostsBeforeStart, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := client.FindHost("m-work")
+	if err != nil || h.Machine.SessionID != "" {
+		t.Fatalf("pre-rm host = %+v, err=%v, want empty SessionID", h, err)
+	}
+	if got := client.DefaultStore().LoadSessionMachineOwner("m-work"); got != "abcd2342" {
+		t.Fatalf("LoadSessionMachineOwner(m-work) = %q, want abcd2342", got)
+	}
+
+	created.tr.SetSessions([]client.Session{{ID: "abcd2342", Name: "renamed-work", Agent: "shell", Alive: true}})
+	created.tr.Answers["delete"] = api.DeleteResult{Deleted: true}
+	if _, stderr, err := runRootCLI(t, "rm", "-y", "m-work/renamed-work"); err != nil {
+		t.Fatalf("rm renamed session failed: %v\n%s", err, stderr)
+	}
+	if created.stateNow() != client.MachineMissing {
+		t.Fatalf("machine state after rm of renamed session = %q, want missing", created.stateNow())
+	}
+	if got := client.DefaultStore().LoadSessionMachineOwner("m-work"); got != "" {
+		t.Fatalf("fallback owner record still present after forget: %q", got)
+	}
+}

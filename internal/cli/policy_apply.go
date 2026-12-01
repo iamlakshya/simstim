@@ -42,11 +42,12 @@ func policyApplyCmd() *cobra.Command {
 }
 
 func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
-	rawSettings, err := client.LoadSettingsRawStrict()
+	st := storeOf(cmd)
+	rawSettings, err := st.LoadSettingsRawStrict()
 	if err != nil {
 		return err
 	}
-	hosts, err := client.LoadHosts()
+	hosts, err := st.LoadHosts()
 	if err != nil {
 		return err
 	}
@@ -349,12 +350,13 @@ func runPolicyLockdown(cmd *cobra.Command, hostName string, off bool, confirm st
 			return err
 		}
 	}
-	hosts, err := client.LoadHosts()
+	st := storeOf(cmd)
+	hosts, err := st.LoadHosts()
 	if err != nil {
 		return err
 	}
 	if hostName != "" {
-		h, err := client.FindHost(hostName)
+		h, err := st.FindHost(hostName)
 		if err != nil {
 			return fromFlag(err, "host")
 		}

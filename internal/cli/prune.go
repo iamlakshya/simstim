@@ -76,7 +76,8 @@ func runPrune(cmd *cobra.Command, args []string, stoppedBefore string, dryRun, y
 	if err != nil {
 		return err
 	}
-	hosts, singleHost, err := resolvePruneHosts(args)
+	st := storeOf(cmd)
+	hosts, singleHost, err := resolvePruneHosts(st, args)
 	if err != nil {
 		return err
 	}
@@ -106,7 +107,7 @@ func runPrune(cmd *cobra.Command, args []string, stoppedBefore string, dryRun, y
 	if err != nil {
 		return err
 	}
-	forgetRemovedSessions(results)
+	forgetRemovedSessions(st, results)
 	return outputPruneResult(cmd, results, false, asJSON)
 }
 
@@ -165,25 +166,25 @@ func confirmPrune(cmd *cobra.Command, preview []pruneHostJSON, removable int, as
 	return nil
 }
 
-func forgetRemovedSessions(results []pruneHostJSON) {
+func forgetRemovedSessions(st *client.Store, results []pruneHostJSON) {
 	for _, r := range results {
 		for _, s := range r.Sessions {
 			if s.Action == "removed" {
-				client.ForgetSession(r.Host, s.ID)
+				st.ForgetSession(r.Host, s.ID)
 			}
 		}
 	}
 }
 
-func resolvePruneHosts(args []string) ([]client.Host, bool, error) {
+func resolvePruneHosts(st *client.Store, args []string) ([]client.Host, bool, error) {
 	if len(args) == 1 {
-		h, err := client.FindHost(args[0])
+		h, err := st.FindHost(args[0])
 		if err != nil {
 			return nil, true, err
 		}
 		return []client.Host{h}, true, nil
 	}
-	hosts, err := client.LoadHosts()
+	hosts, err := st.LoadHosts()
 	if err != nil {
 		return nil, false, err
 	}

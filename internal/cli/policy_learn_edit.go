@@ -50,7 +50,7 @@ type learnedRule struct {
 }
 
 func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun, yes, asJSON bool) error {
-	rawSettings, err := client.LoadSettingsRawStrict()
+	rawSettings, err := storeOf(cmd).LoadSettingsRawStrict()
 	if err != nil {
 		return err
 	}

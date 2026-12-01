@@ -176,27 +176,34 @@ func (s *Store) saveSessionCache(c SessionCache) error {
 func RememberSession(host string, s Session) { DefaultStore().RememberSession(host, s) }
 
 // ForgetSession takes the session id, which a command just deleted, out of
-// host's cached list. The time of the list stays.
-func ForgetSession(host, id string) {
-	editList(host, func(list []Session) []Session {
+// host's cached list under s. The time of the list stays.
+func (s *Store) ForgetSession(host, id string) {
+	s.editList(host, func(list []Session) []Session {
 		out := list[:0]
-		for _, s := range list {
-			if s.ID != id {
-				out = append(out, s)
+		for _, sess := range list {
+			if sess.ID != id {
+				out = append(out, sess)
 			}
 		}
 		return out
 	})
 }
 
-// editList changes host's cached list with edit, and saves it.
-func editList(host string, edit func([]Session) []Session) {
-	c := LoadSessionCache()
+// ForgetSession takes the session id, which a command just deleted, out of
+// host's cached list. The time of the list stays.
+func ForgetSession(host, id string) { DefaultStore().ForgetSession(host, id) }
+
+// editList changes host's cached list under s with edit, and saves it.
+func (s *Store) editList(host string, edit func([]Session) []Session) {
+	if s.StateDir() == "" {
+		return
+	}
+	c := s.LoadSessionCache()
 	if c.Sessions == nil {
 		c.Sessions = map[string][]Session{}
 	}
 	c.Sessions[host] = edit(append([]Session(nil), c.Sessions[host]...))
-	_ = saveSessionCache(c)
+	_ = s.saveSessionCache(c)
 }
 
 // saveSessionCache writes the lists of c. It never writes the last

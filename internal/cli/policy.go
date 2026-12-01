@@ -185,7 +185,7 @@ func policyLsCmd() *cobra.Command {
 					return nil
 				})
 			}
-			snap, err := localPolicyMergedSnapshot(cmd.Context(), hostName, repo, profile)
+			snap, err := localPolicyMergedSnapshot(cmd, hostName, repo, profile)
 			if err != nil {
 				return err
 			}

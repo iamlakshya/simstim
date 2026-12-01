@@ -44,6 +44,10 @@ func storeFromContext(ctx context.Context) *Store {
 	return DefaultStore()
 }
 
+// StoreFromContext returns the Store attached to ctx via WithStore, or
+// DefaultStore when none is attached.
+func StoreFromContext(ctx context.Context) *Store { return storeFromContext(ctx) }
+
 // Roots holds the explicit filesystem roots, environment lookup and clock for
 // a Store (decision 0066). Unlike DefaultStore, NewStore never reads process
 // environment variables or os.UserHomeDir; zero fields stay empty.
@@ -205,6 +209,49 @@ func (s *Store) BaselinePath(hostName string) string {
 // RootStepsPath returns the path to a host's root-step record under s.
 func (s *Store) RootStepsPath(hostName string) string {
 	return filepath.Join(s.HostStateDir(hostName), "root-steps.json")
+}
+
+// SessionMachineOwnerPath returns the fallback ownership file path for a
+// per-session provider machine's immutable session ID under s.
+func (s *Store) SessionMachineOwnerPath(hostName string) string {
+	return filepath.Join(s.HostStateDir(hostName), "machine-session.txt")
+}
+
+// SaveSessionMachineOwner stores the immutable owning session ID for a
+// per-session machine under its host state directory so ownership survives even
+// if saving hosts.toml fails after session start.
+func (s *Store) SaveSessionMachineOwner(hostName, sessionID string) error {
+	id := strings.TrimSpace(sessionID)
+	if hostName == "" || id == "" {
+		return nil
+	}
+	return writeFileAtomic(s.SessionMachineOwnerPath(hostName), []byte(id+"\n"))
+}
+
+// LoadSessionMachineOwner returns the fallback immutable session ID recorded
+// for hostName, or "" if none exists or it cannot be read.
+func (s *Store) LoadSessionMachineOwner(hostName string) string {
+	if hostName == "" {
+		return ""
+	}
+	b, err := os.ReadFile(s.SessionMachineOwnerPath(hostName))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// DeleteSessionMachineOwner removes any fallback session-owner record for
+// hostName under s.
+func (s *Store) DeleteSessionMachineOwner(hostName string) error {
+	if hostName == "" {
+		return nil
+	}
+	err := os.Remove(s.SessionMachineOwnerPath(hostName))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // PinPath returns the path to a host's private known_hosts file under s.

@@ -12,7 +12,72 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
+
+type newCountResult struct {
+	name    string
+	host    string
+	session *client.Session
+	err     error
+}
+
+// reportNewCountResults formats JSON or text results for `new --count` across
+// single-host, `new auto`, and `new --machine`, always populating V on error
+// items and returning the exit code of the first failure when any item failed.
+func reportNewCountResults(cmd *cobra.Command, results []newCountResult, fixedHost string, firstErr error, asJSON bool) error {
+	if asJSON {
+		out := make([]any, 0, len(results))
+		for _, r := range results {
+			if r.err != nil {
+				out = append(out, countErrorItem{V: schema.Version, Name: r.name, Error: reportErrorJSON(r.err, cmd)})
+				continue
+			}
+			out = append(out, sessionObject(r.host, *r.session))
+		}
+		if err := printJSONCmd(cmd, out); err != nil {
+			return err
+		}
+		if firstErr != nil {
+			return silentError{code: exitCode(describe(firstErr, cmd).kind)}
+		}
+		return nil
+	}
+	for _, r := range results {
+		if r.err != nil {
+			if fixedHost != "" {
+				errPrintf(cmd, "Failed %s on %s: %s.\n", shown(r.name), shown(fixedHost), shown(describe(r.err, cmd).msg))
+			} else {
+				errPrintf(cmd, "Failed %s: %s.\n", shown(r.name), shown(describe(r.err, cmd).msg))
+			}
+			continue
+		}
+		say(cmd, "Started %s/%s (%s, %s).\n", shown(r.host), shown(r.session.ID), shown(r.session.Name), shown(r.session.Agent))
+	}
+	if firstErr != nil {
+		r := describe(firstErr, cmd)
+		if r.try != "" {
+			errPrintf(cmd, "\nTry: %s\n", shown(r.try))
+		}
+		return silentError{code: exitCode(r.kind)}
+	}
+	return nil
+}
+
+var nonTTYExecPlaceholderArgv = []string{"/bin/sh", "-c", "exec sleep 86400"}
+
+func applyNonTTYExecPlaceholderReq(req *engine.StartSessionRequest) {
+	req.Argv = append([]string(nil), nonTTYExecPlaceholderArgv...)
+	req.RemoveOnExit = false
+	req.RemoveWaitAttach = false
+}
+
+func applyNonTTYExecPlaceholderArgs(a *client.NewArgs) {
+	a.Argv = append([]string(nil), nonTTYExecPlaceholderArgv...)
+	a.RemoveOnExit = false
+	a.RemoveWaitAttach = false
+}
 
 func defaultCountBase(dir, agent string) string {
 	d := strings.TrimSpace(dir)
@@ -183,7 +248,7 @@ func finishThrowaway(cmd *cobra.Command, h client.Host, id string) error {
 		return err
 	}
 	if res.Action == "removed" {
-		client.ForgetSession(h.Name, id)
+		storeOf(cmd).ForgetSession(h.Name, id)
 		conn.Close()
 		if h.IsSessionMachine() {
 			return destroySessionMachine(fctx, cmd, h)

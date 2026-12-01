@@ -61,7 +61,7 @@ func resolveNewHostTarget(cmd *cobra.Command, hostArg string, o newOpts, rawSett
 			rulePtr = &matched
 		}
 	}
-	return client.ResolveHost(client.ResolveHostOptions{
+	return storeOf(cmd).ResolveHost(client.ResolveHostOptions{
 		Arg:     hostArg,
 		Command: "new",
 		Rule:    rulePtr,
@@ -104,11 +104,7 @@ func runNewOnCandidates(cmd *cobra.Command, m parsedNewMode, o newOpts, settings
 		}
 	} else if m.nonTTYExec {
 		runPrepared = func(prep *engine.PreparedSessionStart, onAdmitted func()) (bool, error) {
-			started, serr := eng.StartPreparedSession(cmd.Context(), prep, func(a *client.NewArgs) {
-				a.Argv = []string{"/bin/sh", "-c", "exec sleep 86400"}
-				a.RemoveOnExit = false
-				a.RemoveWaitAttach = false
-			}, obs)
+			started, serr := eng.StartPreparedSession(cmd.Context(), prep, applyNonTTYExecPlaceholderArgs, obs)
 			if serr != nil {
 				return false, serr
 			}
@@ -130,8 +126,8 @@ func runNewOnCandidates(cmd *cobra.Command, m parsedNewMode, o newOpts, settings
 	return finishNewSingle(cmd, started.Host, started.Session, o)
 }
 
-func loadRawSettingsBestEffort() (client.Settings, bool) {
-	s, err := client.LoadSettingsRawStrict()
+func loadRawSettingsBestEffort(st *client.Store) (client.Settings, bool) {
+	s, err := st.LoadSettingsRawStrict()
 	if err != nil {
 		return client.Settings{}, false
 	}
@@ -142,7 +138,7 @@ func resolveAgentHostRule(cmd *cobra.Command, hostFlag string) (*client.MatchedH
 	if strings.TrimSpace(hostFlag) != "" {
 		return nil, nil
 	}
-	rawSettings, ok := loadRawSettingsBestEffort()
+	rawSettings, ok := loadRawSettingsBestEffort(storeOf(cmd))
 	if !ok {
 		// Broken config.toml falls back to defaults in run; config check reports errors.
 		return nil, nil
@@ -174,7 +170,7 @@ func resolveAgentTargetRes(cmd *cobra.Command, agentKind, host string) (client.R
 	if err != nil {
 		return client.ResolvedHost{}, err
 	}
-	res, err := client.ResolveHost(client.ResolveHostOptions{
+	res, err := storeOf(cmd).ResolveHost(client.ResolveHostOptions{
 		Arg:     trimmed,
 		Command: "run",
 		Agent:   agentKind,

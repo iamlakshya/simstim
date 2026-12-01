@@ -126,7 +126,7 @@ func resendPendingCopies(ctx context.Context, conn *client.Conn, h client.Host, 
 	if s == nil || !s.CopiesPending {
 		return nil
 	}
-	settings := client.LoadSettings()
+	settings := client.StoreFromContext(ctx).LoadSettings()
 	sizes, err := client.ResolveSandboxSizes(settings, h)
 	if err != nil {
 		return err

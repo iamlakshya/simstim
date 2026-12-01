@@ -578,3 +578,48 @@ func TestNewAutoCountNoRoomHintLogic(t *testing.T) {
 		t.Errorf("partial stderr = %q, want 'Try: Stop a session you do not need, or new with fewer copies.'", errOut)
 	}
 }
+
+func TestNewAutoCountPartialJSONHasSchemaVersion(t *testing.T) {
+	const gib = int64(1 << 30)
+	_, tr := withFake(t, nil)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	h := client.Host{
+		Name:      "small",
+		WallFloor: api.LevelGVisor,
+		Machine:   &client.Machine{Provider: "fake", ID: "fake-small"},
+	}
+	if err := client.SaveHosts(context.Background(), []client.Host{h}); err != nil {
+		t.Fatal(err)
+	}
+	origFetch := autoFetchFacts
+	autoFetchFacts = func(_ context.Context, _ []client.Host, _ time.Duration) map[string]client.FactsResult {
+		return map[string]client.FactsResult{
+			"small": {
+				Host: h, Awake: true, RTT: 2 * time.Millisecond,
+				Facts: &api.HostFacts{Arch: "amd64", Level: api.LevelGVisor, MemTotal: 4 * gib, Room: 2560 << 20, DiskFree: 40 * gib},
+			},
+		}
+	}
+	t.Cleanup(func() { autoFetchFacts = origFetch })
+
+	tr.NewID = "auto2346"
+	out, errOut, code := mainRun(t, "new", "auto", "--wall", "gvisor", "--memory", "2G", "--count", "2", "--json", "--", "sleep", "60")
+	if code == 0 {
+		t.Fatalf("expected partial failure exit code, got 0: out=%q err=%q", out, errOut)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal([]byte(out), &items); err != nil || len(items) != 2 {
+		t.Fatalf("count --json output = %q, err = %v", out, err)
+	}
+	if err := schema.ValidateCLIOutput("session", items[0]); err != nil {
+		t.Fatalf("item[0] session schema: %v\n%s", err, items[0])
+	}
+	if err := schema.ValidateCLIOutput("count_error", items[1]); err != nil {
+		t.Fatalf("item[1] count_error schema: %v\n%s", err, items[1])
+	}
+	var ce schema.CountError
+	if err := json.Unmarshal(items[1], &ce); err != nil || ce.V != schema.Version {
+		t.Fatalf("count_error = %+v (raw %s), want V=%d", ce, items[1], schema.Version)
+	}
+}
