@@ -4,10 +4,94 @@ package agents
 // Source: https://github.com/MoonshotAI/kimi-code (spec 17.9).
 const kimiSessionIDPattern = `^session_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
 
-// Best-effort agent rows added for spec 17.9. Every install, login and resume
-// command carries a source link; fields that remain unverified stay empty.
-var (
-	copilotAgent = Agent{
+// bestEffortAgents holds every best-effort agent row in table order.
+var bestEffortAgents = []Agent{
+	{
+		Kind: "gemini", Title: "Gemini CLI", Binaries: []string{"gemini"},
+		Launch:       []string{"gemini", "--session-id", "{session_uuid}"},
+		Resume:       []string{"gemini", "--resume", "{agent_session_id}"},
+		Continue:     []string{"gemini", "--resume"},
+		IDCapture:    "choose",
+		Support:      BestEffort, // consumer plans moved to Antigravity CLI
+		ProjectFiles: []string{".gemini/**", "GEMINI.md"},
+		CAEnv:        []string{"NODE_EXTRA_CA_CERTS"},
+		Setup: &Setup{
+			Install: "npm install -g @google/gemini-cli",
+			Source:  "https://github.com/google-gemini/gemini-cli#readme",
+			// The first start offers "Sign in with Google", kept in
+			// ~/.gemini/oauth_creds.json (packages/core/src/config/storage.ts);
+			// the variables: https://www.geminicli.com/docs/get-started/authentication.
+			Login:      "gemini",
+			LoginFiles: []string{"~/.gemini/oauth_creds.json"},
+			LoginEnv:   []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
+		},
+	},
+	{
+		Kind: "amp", Title: "Amp", Binaries: []string{"amp"},
+		Launch:    []string{"amp"},
+		Resume:    []string{"amp", "threads", "continue", "{agent_session_id}"},
+		Continue:  []string{"amp", "threads", "continue", "--last"},
+		IDCapture: "scan",
+		Support:   BestEffort,
+		Setup: &Setup{
+			// `amp login` and AMP_API_KEY: https://ampcode.com/docs/cli.
+			Install:  "curl -fsSL https://ampcode.com/install.sh | bash",
+			Source:   "https://ampcode.com/docs/cli",
+			Paths:    []string{"~/.local/bin/amp", "~/.amp/bin/amp"},
+			Login:    "amp login",
+			LoginEnv: []string{"AMP_API_KEY"},
+		},
+	},
+	{
+		Kind: "cursor", Title: "Cursor CLI", Binaries: []string{"agent", "cursor-agent"},
+		Launch:       []string{"agent"},
+		Resume:       []string{"agent", "--resume", "{agent_session_id}"},
+		Continue:     []string{"agent", "--continue"},
+		IDCapture:    "scan",
+		Support:      BestEffort,
+		ProjectFiles: []string{".cursor/**", ".cursorrules"},
+		Setup: &Setup{
+			// `agent login` and CURSOR_API_KEY:
+			// https://cursor.com/docs/cli/reference/authentication.
+			Install:  "curl https://cursor.com/install -fsS | bash",
+			Source:   "https://cursor.com/docs/cli/installation",
+			Paths:    []string{"~/.local/bin/agent", "~/.local/bin/cursor-agent"},
+			Login:    "agent login",
+			LoginEnv: []string{"CURSOR_API_KEY"},
+		},
+	},
+	{
+		Kind: "aider", Title: "Aider", Binaries: []string{"aider"},
+		Launch:       []string{"aider"},
+		Continue:     []string{"aider", "--restore-chat-history"},
+		IDCapture:    "none",
+		Support:      BestEffort,
+		ProjectFiles: []string{".aider.conf.yml", ".aiderignore"},
+		CAEnv:        []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"},
+		Setup: &Setup{
+			// Aider has no login of its own: it uses the model provider's API key.
+			Install:  "curl -LsSf https://aider.chat/install.sh | sh",
+			Source:   "https://aider.chat/docs/install.html",
+			Paths:    []string{"~/.local/bin/aider"},
+			LoginEnv: []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"},
+		},
+	},
+	{
+		Kind: "goose", Title: "Goose", Binaries: []string{"goose"},
+		Launch:       []string{"goose", "session"},
+		Continue:     []string{"goose", "session", "-r"},
+		IDCapture:    "none",
+		Support:      BestEffort,
+		ProjectFiles: []string{".goosehints"},
+		Setup: &Setup{
+			// `goose configure` sets up a provider and its key.
+			Install: "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+			Source:  "https://goose-docs.ai/docs/getting-started/installation",
+			Paths:   []string{"~/.local/bin/goose"},
+			Login:   "goose configure",
+		},
+	},
+	{
 		Kind: "copilot", Title: "GitHub Copilot CLI", Binaries: []string{"copilot"},
 		// https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference:
 		// --resume takes an optional value, so "=" binds {agent_session_id}.
@@ -52,9 +136,8 @@ var (
 		},
 		// https://docs.github.com/en/copilot/concepts/network-settings
 		CAEnv: []string{"NODE_EXTRA_CA_CERTS"},
-	}
-
-	kiroAgent = Agent{
+	},
+	{
 		Kind: "kiro", Title: "Kiro CLI", Binaries: []string{"kiro-cli"},
 		// https://kiro.dev/docs/reference/cli-commands/ and
 		// https://kiro.dev/docs/cli/chat/session-management/ (verified in
@@ -97,9 +180,8 @@ var (
 			"cognito-identity.us-east-1.amazonaws.com",
 			"cognito-identity.eu-central-1.amazonaws.com",
 		},
-	}
-
-	droidAgent = Agent{
+	},
+	{
 		Kind: "droid", Title: "Factory Droid", Binaries: []string{"droid"},
 		// https://docs.factory.com/droid-cli/cli-reference and `droid --help`
 		// (1.23.0): --resume <id>, --resume --last, and --fork <id>.
@@ -138,9 +220,8 @@ var (
 			"auth.workos.com",
 		},
 		CAEnv: []string{"NODE_EXTRA_CA_CERTS"},
-	}
-
-	piAgent = Agent{
+	},
+	{
 		Kind: "pi", Title: "pi", Binaries: []string{"pi"},
 		// https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/docs/cli.md
 		// and `pi --help` (1.7.0).
@@ -169,9 +250,8 @@ var (
 		},
 		// Fixed egress stays empty because pi's hosts depend on the chosen provider.
 		CAEnv: []string{"NODE_EXTRA_CA_CERTS"},
-	}
-
-	kimiAgent = Agent{
+	},
+	{
 		Kind: "kimi", Title: "Kimi Code", Binaries: []string{"kimi"},
 		// https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command
 		// and `kimi --help` / `kimi fork --help` (2.8.1).
@@ -216,9 +296,8 @@ var (
 				Source: "https://github.com/MoonshotAI/kimi-code",
 			},
 		},
-	}
-
-	vibeAgent = Agent{
+	},
+	{
 		Kind: "vibe", Title: "Mistral Vibe", Binaries: []string{"vibe"},
 		// https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/cli-rust/src/cli.rs
 		Launch:    []string{"vibe"},
@@ -263,5 +342,5 @@ var (
 				Source: "https://github.com/mistralai/mistral-vibe/blob/v3.1.5/vibe/core/platform_auth/_api_key.py",
 			},
 		},
-	}
-)
+	},
+}
