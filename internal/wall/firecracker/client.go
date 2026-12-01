@@ -80,22 +80,42 @@ func (c *Client) GetInstanceInfo(ctx context.Context) (InstanceInfo, error) {
 // SendCtrlAltDel sends PUT /actions {"action_type":"SendCtrlAltDel"} to request
 // a graceful guest shutdown on x86_64.
 func (c *Client) SendCtrlAltDel(ctx context.Context) error {
-	payload := []byte(`{"action_type":"SendCtrlAltDel"}`)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://localhost/actions", bytes.NewReader(payload))
+	return c.doJSON(ctx, http.MethodPut, "/actions", map[string]string{"action_type": "SendCtrlAltDel"}, 5*time.Second)
+}
+
+func (c *Client) doJSON(ctx context.Context, method, endpoint string, payload any, timeout time.Duration) error {
+	raw, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("build firecracker SendCtrlAltDel: %w", err)
+		return fmt.Errorf("encode firecracker %s %s: %w", method, endpoint, err)
+	}
+	tctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(tctx, method, "http://localhost"+endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("build firecracker %s %s: %w", method, endpoint, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient().Do(req)
+	hc := c.httpClientWithTimeout(timeout)
+	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("firecracker SendCtrlAltDel: %w", err)
+		return fmt.Errorf("firecracker %s %s: %w", method, endpoint, err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("firecracker SendCtrlAltDel returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("firecracker %s %s returned HTTP %d: %s", method, endpoint, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
+}
+
+func (c *Client) httpClientWithTimeout(timeout time.Duration) *http.Client {
+	base := c.httpClient()
+	if base.Timeout >= timeout {
+		return base
+	}
+	cp := *base
+	cp.Timeout = timeout
+	return &cp
 }
 
 func (c *Client) httpClient() *http.Client {

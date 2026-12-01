@@ -314,3 +314,113 @@ func TestSandboxStartRestoreReportsSilentSignalExit(t *testing.T) {
 		t.Fatalf("Start err = %v, want signal killed detail", err)
 	}
 }
+
+func TestPauseAndSnapshotResumesOnChmodFailure(t *testing.T) {
+	dir := testhome.TempDir(t, "fcchmod")
+	apiSock := filepath.Join(dir, "fc.sock")
+
+	var (
+		mu    sync.Mutex
+		calls []string
+	)
+	ln, err := net.Listen("unix", apiSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/vm", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		calls = append(calls, r.Method+" /vm "+body["state"])
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/snapshot/create", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		calls = append(calls, r.Method+" /snapshot/create")
+		mu.Unlock()
+		// Create vmstate but omit mem so os.Chmod(mem) fails.
+		_ = os.WriteFile(body["snapshot_path"], []byte("vmstate"), 0o644)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	sb := NewSandbox(SandboxOptions{
+		Config: VMConfig{APISocket: apiSock},
+	})
+	if err := sb.PauseAndSnapshot(context.Background(), filepath.Join(dir, "memory")); err == nil {
+		t.Fatal("PauseAndSnapshot succeeded with missing mem file, want chmod error")
+	}
+	mu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	want := []string{"PATCH /vm Paused", "PUT /snapshot/create", "PATCH /vm Resumed"}
+	if !slices.Equal(gotCalls, want) {
+		t.Fatalf("calls = %v, want %v (VM must resume on chmod error)", gotCalls, want)
+	}
+}
+
+func TestLoadSnapshotWaitsForListeningSocket(t *testing.T) {
+	dir := testhome.TempDir(t, "fcbind")
+	apiSock := filepath.Join(dir, "fc.sock")
+	restoreDir := filepath.Join(dir, "memory")
+	if err := os.MkdirAll(restoreDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(restoreDir, SnapshotStateFile), []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(restoreDir, SnapshotMemoryFile), []byte("m"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Place a non-listening socket path on disk first so os.Stat succeeds
+	// immediately while connect() fails with ECONNREFUSED, simulating the
+	// bind()-before-listen() window.
+	if err := os.WriteFile(apiSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srvReady := make(chan struct{})
+	var srv *http.Server
+	var ln net.Listener
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		_ = os.Remove(apiSock)
+		var lerr error
+		ln, lerr = net.Listen("unix", apiSock)
+		if lerr != nil {
+			return
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("/snapshot/load", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+		srv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+		close(srvReady)
+		_ = srv.Serve(ln)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-srvReady:
+			_ = srv.Close()
+			_ = ln.Close()
+		default:
+		}
+	})
+
+	sb := NewSandbox(SandboxOptions{
+		Config: VMConfig{APISocket: apiSock, RestoreDir: restoreDir},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := sb.loadSnapshot(ctx, sb.opts.Config); err != nil {
+		t.Fatalf("loadSnapshot failed across bind-before-listen window: %v", err)
+	}
+}

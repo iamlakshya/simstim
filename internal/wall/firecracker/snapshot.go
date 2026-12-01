@@ -1,17 +1,13 @@
 package firecracker
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -72,45 +68,10 @@ func (c *Client) LoadSnapshot(ctx context.Context, snapPath, memPath string, res
 	return c.doJSON(ctx, http.MethodPut, "/snapshot/load", body, snapshotAPITimeout)
 }
 
-func (c *Client) doJSON(ctx context.Context, method, endpoint string, payload any, timeout time.Duration) error {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("encode firecracker %s %s: %w", method, endpoint, err)
-	}
-	tctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(tctx, method, "http://localhost"+endpoint, bytes.NewReader(raw))
-	if err != nil {
-		return fmt.Errorf("build firecracker %s %s: %w", method, endpoint, err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	hc := c.httpClientWithTimeout(timeout)
-	resp, err := hc.Do(req)
-	if err != nil {
-		return fmt.Errorf("firecracker %s %s: %w", method, endpoint, err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("firecracker %s %s returned HTTP %d: %s", method, endpoint, resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	return nil
-}
-
-func (c *Client) httpClientWithTimeout(timeout time.Duration) *http.Client {
-	base := c.httpClient()
-	if base.Timeout >= timeout {
-		return base
-	}
-	cp := *base
-	cp.Timeout = timeout
-	return &cp
-}
-
 // PauseAndSnapshot pauses all vCPUs and writes a Firecracker snapshot (vmstate
 // and mem) into destDir with owner-only 0600 file permissions (decision 0067,
-// DX 17). If snapshot creation fails after pausing, it attempts to resume the
-// VM before returning the error.
+// DX 17). If snapshot creation or permission tightening fails after pausing, it
+// attempts to resume the VM before returning the error.
 func (s *Sandbox) PauseAndSnapshot(ctx context.Context, destDir string) error {
 	if err := paths.EnsurePrivateDir(destDir); err != nil {
 		return fmt.Errorf("prepare memory snapshot dir: %w", err)
@@ -119,12 +80,17 @@ func (s *Sandbox) PauseAndSnapshot(ctx context.Context, destDir string) error {
 	if err := cl.PauseVM(ctx); err != nil {
 		return err
 	}
+	completed := false
+	defer func() {
+		if !completed {
+			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = cl.ResumeVM(rctx)
+			rcancel()
+		}
+	}()
 	snapPath := filepath.Join(destDir, SnapshotStateFile)
 	memPath := filepath.Join(destDir, SnapshotMemoryFile)
 	if err := cl.CreateSnapshot(ctx, snapPath, memPath); err != nil {
-		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_ = cl.ResumeVM(rctx)
-		rcancel()
 		return err
 	}
 	for _, p := range []string{snapPath, memPath} {
@@ -132,6 +98,7 @@ func (s *Sandbox) PauseAndSnapshot(ctx context.Context, destDir string) error {
 			return fmt.Errorf("chmod snapshot file %s: %w", filepath.Base(p), err)
 		}
 	}
+	completed = true
 	return nil
 }
 
@@ -190,8 +157,13 @@ func (s *Sandbox) prepareStartFiles(ctx context.Context, cfg VMConfig, restoring
 func (s *Sandbox) loadSnapshot(ctx context.Context, cfg VMConfig) error {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
+	var dialer net.Dialer
 	for {
-		if _, err := os.Stat(cfg.APISocket); err == nil {
+		dctx, dcancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		conn, err := dialer.DialContext(dctx, "unix", cfg.APISocket)
+		dcancel()
+		if err == nil {
+			_ = conn.Close()
 			break
 		}
 		select {
