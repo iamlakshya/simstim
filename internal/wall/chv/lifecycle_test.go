@@ -304,9 +304,13 @@ exit 1
 func TestDriverPrepareErrorsWhenRuntimeMissingAndCarriesDataBlocks(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	tmp := t.TempDir()
+	runDir := filepath.Join(tmp, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
 	// Missing runtime must fail Prepare instead of returning an unbootable sandbox.
 	if _, err := (Driver{}).Prepare(context.Background(), wall.Spec{ID: "prep1"}); err == nil {

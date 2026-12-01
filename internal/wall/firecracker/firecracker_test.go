@@ -430,7 +430,11 @@ func TestClientGetInstanceInfoAndSendCtrlAltDel(t *testing.T) {
 
 func TestDriverOpenAcceptsSessionDirAndStopKillReportErrors(t *testing.T) {
 	tmp := testhome.TempDir(t, "fcopen")
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	runDir := filepath.Join(tmp, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 
@@ -502,9 +506,13 @@ func TestDriverOpenAcceptsSessionDirAndStopKillReportErrors(t *testing.T) {
 func TestDriverPrepareErrorsWhenRuntimeMissingAndCarriesDataBlocks(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	tmp := t.TempDir()
+	runDir := filepath.Join(tmp, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
 	if _, err := (Driver{}).Prepare(context.Background(), wall.Spec{ID: "fcprep1"}); err == nil {
 		t.Fatal("Driver.Prepare succeeded when firecracker runtime is not installed")

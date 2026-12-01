@@ -152,5 +152,8 @@ func (o *OpenedSandbox) checkRunning(ctx context.Context) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return true, err
 	}
+	if tctx.Err() != nil {
+		return true, nil
+	}
 	return false, nil
 }
