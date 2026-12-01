@@ -85,10 +85,13 @@ func normalizeLockdownRecord(rec LaptopLockdownRecord) LaptopLockdownRecord {
 	return rec
 }
 
-// LaptopLockdownEnabled reports whether lockdown is active on this laptop for
+// LaptopLockdownEnabled reports whether lockdown is active under s for
 // hostName (or globally/for any host when hostName is empty).
-func LaptopLockdownEnabled(hostName string) bool {
-	rec, ok := LoadLaptopLockdown()
+func (s *Store) LaptopLockdownEnabled(hostName string) bool {
+	rec, ok, err := s.loadLaptopLockdown()
+	if err != nil {
+		DebugLog().Warn("failed to read laptop lockdown state; failing closed", "err", err)
+	}
 	if !ok || !rec.Enabled {
 		return false
 	}
@@ -101,6 +104,12 @@ func LaptopLockdownEnabled(hostName string) bool {
 		return len(rec.Hosts) > 0
 	}
 	return slices.Contains(rec.Hosts, hostName)
+}
+
+// LaptopLockdownEnabled reports whether lockdown is active on this laptop for
+// hostName (or globally/for any host when hostName is empty).
+func LaptopLockdownEnabled(hostName string) bool {
+	return DefaultStore().LaptopLockdownEnabled(hostName)
 }
 
 // LoadLaptopLockdown reads StateDir()/lockdown.json if present. Any read or

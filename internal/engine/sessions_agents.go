@@ -15,6 +15,7 @@ import (
 type AgentFolderSessionRequest struct {
 	Host            client.Host
 	Settings        client.Settings
+	RawSettings     *client.Settings
 	Agent           agents.Agent
 	LaptopDir       string
 	DefaultName     string
@@ -73,6 +74,23 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	defer conn.Close()
 
 	emitWallNoticeSteps(obs, wallPlan)
+	rawSettings, err := e.resolveAgentFolderRawSettings(req)
+	if err != nil {
+		return nil, err
+	}
+	var planRes *StartSessionResources
+	if plan != nil {
+		planRes = plan.Resources
+	}
+	layerReq := startReq
+	layerReq.Downgrade = wallPlan.Downgraded
+	layerPrep, err := e.prepareSessionLayers(host, rawSettings, layerReq, repoOrigin, wallPlan.Floor, obs)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.reconcileSessionLayers(ctx, clientConnOf(conn), &host, req.Settings, layerReq, &wallPlan, planRes, layerPrep, &sshKeyNames, &values, &secretBinds, obs); err != nil {
+		return nil, err
+	}
 	cwd, name := "~", req.DefaultName
 	if plan != nil && plan.Cwd != "" {
 		cwd = plan.Cwd
@@ -80,7 +98,6 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	if plan != nil && plan.DefaultName != "" {
 		name = plan.DefaultName
 	}
-	effUnknown, clsCfg := resolveAgentFolderClassifier(req.Settings, repoOrigin)
 	var needPtr *api.Need
 	if req.AutoCandidate != nil {
 		need := req.AutoCandidate.Need
@@ -104,12 +121,11 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 		Downgrade:      wallPlan.Downgraded,
 		WallFloor:      wallPlan.Floor,
 		DowngradedFrom: wallPlan.DowngradedFrom,
-		NetworkUnknown: effUnknown,
-		Classifier:     clsCfg,
 		Need:           needPtr,
 		PlacedBy:       req.PlacedBy,
 		PlaceReason:    req.PlaceReason,
 	}, req.Terminal, req.Settings)
+	applyMergedPolicyToNewArgs(&newArgs, layerPrep)
 	if plan != nil && plan.PrepareArgs != nil {
 		plan.PrepareArgs(&newArgs)
 	}
@@ -121,11 +137,7 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 			return nil, EnrichStartFailedError(host.Name, err)
 		}
 	} else {
-		var res *StartSessionResources
-		if plan != nil {
-			res = plan.Resources
-		}
-		created, cerr := e.startWithResources(ctx, conn, host, newArgs, res, startReq, obs)
+		created, cerr := e.startWithResources(ctx, conn, host, newArgs, planRes, startReq, obs)
 		if cerr != nil {
 			return created, cerr
 		}
@@ -145,6 +157,26 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 		WallPlan:     wallPlan,
 		ResolvedArgs: newArgs,
 	}, nil
+}
+
+func (e *Engine) resolveAgentFolderRawSettings(req AgentFolderSessionRequest) (client.Settings, error) {
+	if req.RawSettings != nil {
+		return *req.RawSettings, nil
+	}
+	raw, err := e.store.LoadSettingsRawStrict()
+	if err != nil {
+		return client.Settings{}, err
+	}
+	if raw.Lock == nil && req.Settings.Lock != nil {
+		raw.Lock = req.Settings.Lock
+	}
+	if len(raw.Profiles) == 0 && len(req.Settings.Profiles) > 0 {
+		raw.Profiles = req.Settings.Profiles
+	}
+	if len(raw.Repos) == 0 && len(req.Settings.Repos) > 0 {
+		raw.Repos = req.Settings.Repos
+	}
+	return raw, nil
 }
 
 func (e *Engine) dialAndResolveAgentStart(
@@ -207,13 +239,4 @@ func (e *Engine) dialAndResolveAgentStart(
 		}
 	}
 	return conn, wallPlan, sshKeyNames, values, secretBinds, h, nil
-}
-
-func resolveAgentFolderClassifier(settings client.Settings, repoOrigin string) (string, *api.ClassifierConfig) {
-	effUnknown, effCls := client.ResolveEffectiveClassifier(settings, "", repoOrigin)
-	if effUnknown == "classify" || effCls.Judge != "" || effCls.Endpoint != "" || effCls.Command != "" {
-		cp := effCls
-		return effUnknown, &cp
-	}
-	return effUnknown, nil
 }

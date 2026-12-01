@@ -1,10 +1,13 @@
 package engine
 
 import (
+	"context"
+	"fmt"
 	"slices"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 func applyMergedPolicyToNewArgs(a *client.NewArgs, lp *preparedLayers) {
@@ -73,14 +76,14 @@ func applyMergedPolicySandbox(a *client.NewArgs, sb api.LayerSandbox) {
 	setIfEmpty(&a.PackageManagers, sb.PackageManagers)
 	setIfEmpty(&a.Image, sb.Image)
 	setIfEmpty(&a.Shell, sb.Shell)
-	if !a.KeepSystem && sb.System == "keep" {
-		a.KeepSystem = true
+	if sb.System != "" {
+		a.KeepSystem = sb.System == "keep"
 	}
-	if !a.Docker && sb.Docker != nil && *sb.Docker {
-		a.Docker = true
+	if sb.Docker != nil {
+		a.Docker = *sb.Docker
 	}
-	if !a.Sudo && sb.Sudo != nil && *sb.Sudo {
-		a.Sudo = true
+	if sb.Sudo != nil {
+		a.Sudo = *sb.Sudo
 	}
 	if len(a.Keep) == 0 && len(sb.Keep) > 0 {
 		a.Keep = append([]string(nil), sb.Keep...)
@@ -106,4 +109,106 @@ func setIfEmpty(dst *string, val string) {
 	if *dst == "" && val != "" {
 		*dst = val
 	}
+}
+
+func (e *Engine) earlyMergedResourceSettings(
+	ctx context.Context,
+	h client.Host,
+	settings, rawSettings client.Settings,
+	req StartSessionRequest,
+) (client.Settings, client.Host, error) {
+	sessLayer, err := buildSessionLayer(h, req)
+	if err != nil {
+		return settings, h, err
+	}
+	repoOrigin := ""
+	if len(rawSettings.Repos) > 0 && len(req.SeedDirs) > 0 {
+		repoOrigin = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), req.SeedDirs, "")
+	}
+	layers, _, _, err := client.BuildConfigLayers(rawSettings, &h, repoOrigin, req.Profile, sessLayer)
+	if err != nil {
+		return settings, h, err
+	}
+	pol, err := grant.Merge(layers, grant.MergeOptions{
+		Floor:     h.WallFloor,
+		Downgrade: req.Downgrade,
+		Now:       e.Now(),
+	})
+	if err != nil {
+		return settings, h, grantErrToUser(err)
+	}
+	sb := pol.Sandbox
+	effSettings := settings
+	effHost := cloneHost(h)
+	if sb.CopyMax != "" {
+		effSettings.Sandbox.CopyMax = sb.CopyMax
+	}
+	if sb.SeedMax != "" {
+		effSettings.Sandbox.SeedMax = sb.SeedMax
+	}
+	if len(sb.CopyIn) > 0 {
+		effSettings.Sandbox.CopyIn = slices.Clone(sb.CopyIn)
+		if effHost.Sandbox != nil {
+			sbCopy := *effHost.Sandbox
+			sbCopy.CopyIn = nil
+			effHost.Sandbox = &sbCopy
+		}
+	}
+	return effSettings, effHost, nil
+}
+
+func applyMergedSandboxCopyAndSeed(res *StartSessionResources, sb api.LayerSandbox, copyFlags []string) error {
+	if sb.CopyMax != "" {
+		n, err := api.ParseByteSize(sb.CopyMax, 1<<10)
+		if err != nil {
+			return &client.UserError{
+				Msg:  "sandbox.copy_max in policy: " + err.Error(),
+				Hint: "Set sandbox.copy_max to a size such as 64M.",
+				Code: "bad_config",
+				Kind: client.KindUsage,
+			}
+		}
+		res.CopyMax = n
+	}
+	if len(sb.CopyIn) > 0 {
+		copySpecs := make([]string, 0, len(sb.CopyIn)+len(copyFlags))
+		copySpecs = append(copySpecs, sb.CopyIn...)
+		copySpecs = append(copySpecs, copyFlags...)
+		items, err := client.ParseCopyInSpecs(copySpecs, "")
+		if err != nil {
+			return err
+		}
+		if err := client.ValidateCopyIn(items, res.CopyMax, client.DefaultCopyInMaxEntries); err != nil {
+			return err
+		}
+		res.CopyItems = items
+	} else if sb.CopyMax != "" && len(res.CopyItems) > 0 {
+		if err := client.ValidateCopyIn(res.CopyItems, res.CopyMax, client.DefaultCopyInMaxEntries); err != nil {
+			return err
+		}
+	}
+	if sb.SeedMax != "" {
+		n, err := api.ParseByteSize(sb.SeedMax, 1<<20)
+		if err != nil {
+			return &client.UserError{
+				Msg:  "sandbox.seed_max in policy: " + err.Error(),
+				Hint: "Set sandbox.seed_max to a size such as 512M.",
+				Code: "bad_config",
+				Kind: client.KindUsage,
+			}
+		}
+		if res.Seeds != nil {
+			for _, it := range res.Seeds.Items {
+				if it.Size > n {
+					return &client.UserError{
+						Msg:  fmt.Sprintf("seed bundle for %s is %d bytes, over sandbox.seed_max (%d bytes)", it.Name, it.Size, n),
+						Hint: "Raise sandbox.seed_max in config.toml or pass --set sandbox.seed_max=<size>.",
+						Code: "seed_too_big",
+						Kind: client.KindUsage,
+					}
+				}
+			}
+		}
+	}
+	return nil
 }

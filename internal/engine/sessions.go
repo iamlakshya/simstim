@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -188,11 +189,11 @@ func (e *Engine) PrepareSessionStart(ctx context.Context, req StartSessionReques
 	if err := client.CheckSessionName(checkName); err != nil {
 		return nil, err
 	}
-	h, err := e.resolveStartHost(req)
+	settings, rawSettings, err := e.resolveStartSettings(req)
 	if err != nil {
 		return nil, err
 	}
-	settings, rawSettings, err := e.resolveStartSettings(req)
+	h, err := e.resolveStartHost(ctx, req, rawSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -203,11 +204,11 @@ func (e *Engine) PrepareSessionStart(ctx context.Context, req StartSessionReques
 		return nil, err
 	}
 
-	if err := e.prepareResourcesForStart(ctx, prep, settings, obs); err != nil {
+	if err := e.prepareResourcesForStart(ctx, prep, settings, rawSettings, obs); err != nil {
 		return fail(err)
 	}
 	if req.SkipPolicyLayers {
-		if err := e.prepareSimpleStart(ctx, prep, settings, obs); err != nil {
+		if err := e.prepareSimpleStart(ctx, prep, settings, rawSettings, obs); err != nil {
 			return fail(err)
 		}
 		return prep, nil
@@ -255,14 +256,30 @@ func (e *Engine) StartPreparedSession(ctx context.Context, prep *PreparedSession
 	return res, nil
 }
 
-func (e *Engine) resolveStartHost(req StartSessionRequest) (client.Host, error) {
+func (e *Engine) resolveStartHost(ctx context.Context, req StartSessionRequest, rawSettings client.Settings) (client.Host, error) {
 	if req.Host.Name != "" {
 		return req.Host, nil
 	}
 	if req.HostName != "" {
 		return e.store.FindHost(req.HostName)
 	}
-	resolved, err := e.store.ResolveHost(client.ResolveHostOptions{Command: "new"})
+	setHost, err := extractSetHostRule(req.Sets)
+	if err != nil {
+		return client.Host{}, err
+	}
+	repoOrigin := ""
+	if len(rawSettings.Repos) > 0 {
+		repoOrigin = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), req.SeedDirs, ".")
+	}
+	var rulePtr *client.MatchedHostRule
+	matched, hasRule, err := client.ResolveHostRule(rawSettings, repoOrigin, req.Profile, setHost)
+	if err != nil {
+		return client.Host{}, err
+	}
+	if hasRule {
+		rulePtr = &matched
+	}
+	resolved, err := e.store.ResolveHost(client.ResolveHostOptions{Command: "new", Rule: rulePtr})
 	if err != nil {
 		return client.Host{}, err
 	}
@@ -275,6 +292,28 @@ func (e *Engine) resolveStartHost(req StartSessionRequest) (client.Host, error) 
 		}
 	}
 	return resolved.Host, nil
+}
+
+func extractSetHostRule(sets []string) (any, error) {
+	var tmp api.Layer
+	var set bool
+	for _, expr := range sets {
+		key, _, ok := strings.Cut(expr, "=")
+		if !ok || strings.ToLower(strings.TrimSpace(key)) != "sandbox.host" {
+			continue
+		}
+		if err := client.ApplySetOverride(&tmp, expr); err != nil {
+			return nil, err
+		}
+		set = true
+	}
+	if !set || tmp.Sandbox == nil || len(tmp.Sandbox.Host) == 0 {
+		return nil, nil
+	}
+	if len(tmp.Sandbox.Host) == 1 {
+		return tmp.Sandbox.Host[0], nil
+	}
+	return tmp.Sandbox.Host, nil
 }
 
 func (e *Engine) resolveStartSettings(req StartSessionRequest) (client.Settings, client.Settings, error) {
@@ -296,7 +335,7 @@ func (e *Engine) resolveStartSettings(req StartSessionRequest) (client.Settings,
 	return settings, rawSettings, nil
 }
 
-func (e *Engine) prepareResourcesForStart(ctx context.Context, prep *PreparedSessionStart, settings client.Settings, obs Observer) error {
+func (e *Engine) prepareResourcesForStart(ctx context.Context, prep *PreparedSessionStart, settings, rawSettings client.Settings, obs Observer) error {
 	if prep.Req.Resources != nil {
 		prep.Resources = prep.Req.Resources
 		return nil
@@ -304,7 +343,11 @@ func (e *Engine) prepareResourcesForStart(ctx context.Context, prep *PreparedSes
 	if prep.Req.SkipResources || prep.Req.In != "" || (prep.Req.BaseArgs != nil && prep.Req.BaseArgs.In != "") {
 		return nil
 	}
-	res, err := e.PrepareStartResources(ctx, prep.Host, settings, StartResourceOptions{
+	effSettings, effHost, err := e.earlyMergedResourceSettings(ctx, prep.Host, settings, rawSettings, prep.Req)
+	if err != nil {
+		return err
+	}
+	res, err := e.PrepareStartResources(ctx, effHost, effSettings, StartResourceOptions{
 		Dir:         prep.Req.Dir,
 		DirExplicit: prep.Req.DirExplicit,
 		Worktree:    prep.Req.Worktree,

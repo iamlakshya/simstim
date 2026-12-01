@@ -9,15 +9,16 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
-// prepareSimpleStart handles adapters that pass a pre-built NewArgs without
-// CLI policy-layer stacking (such as the Bubble Tea launcher's new-session form
-// and quick-start line).
-func (e *Engine) prepareSimpleStart(ctx context.Context, prep *PreparedSessionStart, settings client.Settings, obs Observer) error {
+// prepareSimpleStart handles adapters that pass a pre-built NewArgs (such as
+// the Bubble Tea launcher's new-session form and quick-start line) while still
+// enforcing shared policy layers, locks and laptop lockdown.
+func (e *Engine) prepareSimpleStart(ctx context.Context, prep *PreparedSessionStart, settings, rawSettings client.Settings, obs Observer) error {
 	req := prep.Req
 	var a client.NewArgs
 	if req.BaseArgs != nil {
 		a = *req.BaseArgs
 	}
+	explicitWall := firstNonEmpty(req.Wall, a.Wall)
 	a = ApplyTerminalArgs(a, req.Terminal, settings)
 
 	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -29,12 +30,8 @@ func (e *Engine) prepareSimpleStart(ctx context.Context, prep *PreparedSessionSt
 	prep.Conn, prep.OwnedConn = conn, owned
 
 	if !req.WallResolved {
-		wantWall := req.Wall
-		if wantWall == "" {
-			wantWall = a.Wall
-		}
 		downgrade := req.Downgrade || a.Downgrade
-		plan, dp, werr := resolveWallWithMemoProbe(cctx, conn, prep.Host, settings, wantWall, downgrade, req.ReturnQuestions, req.ProbeWall)
+		plan, dp, werr := resolveWallWithMemoProbe(cctx, conn, prep.Host, settings, explicitWall, downgrade, req.ReturnQuestions, req.ProbeWall)
 		if dp != nil {
 			prep.Args = a
 			prep.DowngradePrompt = dp
@@ -51,6 +48,17 @@ func (e *Engine) prepareSimpleStart(ctx context.Context, prep *PreparedSessionSt
 		emitWallNoticeSteps(obs, plan)
 	}
 
+	if a.In == "" {
+		layerReq := simpleLayerRequest(req, a, explicitWall)
+		effectiveFloor := firstNonEmpty(prep.WallPlan.Floor, a.WallFloor, prep.Host.WallFloor)
+		layerPrep, lerr := e.resolveSessionLayers(cctx, clientConnOf(conn), prep.Host, rawSettings, layerReq, prep.Resources, effectiveFloor, obs)
+		if lerr != nil {
+			return lerr
+		}
+		applyMergedPolicyToNewArgs(&a, layerPrep)
+		prep.Layers = layerPrep
+	}
+
 	if a.Secrets == nil {
 		if req.PreFetchedSecrets != nil {
 			a.Secrets = req.PreFetchedSecrets
@@ -64,6 +72,25 @@ func (e *Engine) prepareSimpleStart(ctx context.Context, prep *PreparedSessionSt
 	}
 	prep.Args = a
 	return nil
+}
+
+func simpleLayerRequest(req StartSessionRequest, a client.NewArgs, explicitWall string) StartSessionRequest {
+	lr := req
+	lr.Dir = firstNonEmpty(req.Dir, a.Cwd)
+	lr.Wall = explicitWall
+	lr.Downgrade = req.Downgrade || a.Downgrade
+	lr.Preset = firstNonEmpty(req.Preset, a.Preset)
+	lr.Profile = firstNonEmpty(req.Profile, a.Profile)
+	lr.Image = firstNonEmpty(req.Image, a.Image)
+	lr.Docker = req.Docker || a.Docker
+	lr.KeepSystem = req.KeepSystem || a.KeepSystem
+	if len(lr.Allow) == 0 && len(a.NetworkAllow) > 0 {
+		lr.Allow = a.NetworkAllow
+	}
+	if len(lr.Deny) == 0 && len(a.NetworkDeny) > 0 {
+		lr.Deny = a.NetworkDeny
+	}
+	return lr
 }
 
 func (e *Engine) fetchSimpleSecrets(ctx context.Context, h client.Host, settings client.Settings, req StartSessionRequest) (map[string]api.Secret, error) {

@@ -72,7 +72,7 @@ func (e *Engine) prepareSessionLayers(
 	if err != nil {
 		return nil, err
 	}
-	if client.LaptopLockdownEnabled(h.Name) && !grant.HasLockdownLayer(layers) {
+	if e.store.LaptopLockdownEnabled(h.Name) && !grant.HasLockdownLayer(layers) {
 		layers = append(layers, grant.LockdownLayer())
 	}
 	floor := effectiveFloor
@@ -127,6 +127,16 @@ func buildSessionLayer(h client.Host, req StartSessionRequest) (*api.Layer, erro
 	}
 	if req.Wall != "" {
 		ensureSB().Wall = req.Wall
+	}
+	if req.Image != "" {
+		ensureSB().Image = req.Image
+	}
+	if req.KeepSystem {
+		ensureSB().System = "keep"
+	}
+	if req.Docker {
+		b := true
+		ensureSB().Docker = &b
 	}
 	if req.Preset != "" {
 		p := strings.ToLower(strings.TrimSpace(req.Preset))
@@ -219,7 +229,7 @@ func (e *Engine) reconcileSessionLayers(
 	}
 	sb := lp.policy.Sandbox
 	needResecret := false
-	if sb.Wall != "" && sb.Wall != client.WallAuto && sb.Wall != wallPlan.Level {
+	if wallPlan.Level != "plain" && sb.Wall != "" && sb.Wall != client.WallAuto && sb.Wall != wallPlan.Level {
 		nextPlan, err := client.ResolveWallByName(*h, settings, sb.Wall, req.Downgrade, func() (string, error) {
 			return probeSessionWallFloor(ctx, conn, req.ProbeWall)
 		})
@@ -281,6 +291,9 @@ func (e *Engine) applyMergedSandboxToResources(res *StartSessionResources, sb ap
 		}
 	}
 	if err := applyMergedSandboxLimits(res, sb); err != nil {
+		return err
+	}
+	if err := applyMergedSandboxCopyAndSeed(res, sb, req.CopyFlags); err != nil {
 		return err
 	}
 	if len(sb.Env) > 0 {
