@@ -3,23 +3,17 @@ package client
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/sshserve"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
-	"github.com/iamlakshya/simstim/internal/version"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // ShellOptions configures opening a shell session inside a session's sandbox
@@ -56,79 +50,6 @@ func FindShellSession(list []Session, target Session) (Session, bool) {
 	return best, found
 }
 
-// OpenShellSession finds an existing running shell in target's sandbox (unless
-// opts.New is true) or spawns a new one inside the sandbox. For an unwalled
-// session (level none), it opens a normal host shell session in target.Cwd
-// (isolation spec 6.11). It returns the session and whether a new session was
-// started.
-func OpenShellSession(ctx context.Context, conn *Conn, target Session, opts ShellOptions) (*Session, bool, error) {
-	if opts.Name != "" {
-		if err := CheckSessionName(opts.Name); err != nil {
-			return nil, false, err
-		}
-	}
-	settings := opts.Settings
-	if settings.Attach.DetachKey == "" {
-		settings = LoadSettings()
-	}
-	if !api.UsesSupervisor(target.Wall) {
-		args := UnwalledShellArgs(conn.Host, target, ShellOptions{
-			Name:     opts.Name,
-			Cols:     opts.Cols,
-			Rows:     opts.Rows,
-			Settings: settings,
-		})
-		s, err := conn.NewSession(ctx, args)
-		return s, err == nil, err
-	}
-	if !opts.New {
-		list, err := conn.Sessions(ctx)
-		if err != nil {
-			return nil, false, err
-		}
-		if existing, ok := FindShellSession(list, target); ok {
-			return &existing, false, nil
-		}
-	}
-	if !conn.HasFeature("spawn") {
-		if !api.IsWalled(target.Wall) {
-			args := UnwalledShellArgs(conn.Host, target, ShellOptions{
-				Name:     opts.Name,
-				Cols:     opts.Cols,
-				Rows:     opts.Rows,
-				Settings: settings,
-			})
-			s, err := conn.NewSession(ctx, args)
-			return s, err == nil, err
-		}
-		return nil, false, &UserError{
-			Msg:  "the helper on " + conn.Host.Name + " is too old for shells and commands in a sandbox",
-			Hint: brand.Name + " host add " + conn.Host.Name + " (updates the helper)",
-			Code: "wall_helper_old",
-		}
-	}
-	args := SessionArgs(NewArgs{
-		In:    target.ID,
-		Agent: "shell",
-		Name:  opts.Name,
-		Shell: settings.Sandbox.Shell,
-	}, opts.Cols, opts.Rows, settings)
-	s, err := conn.NewSession(ctx, args)
-	if err != nil && !api.IsWalled(target.Wall) {
-		var ue *UserError
-		if errors.As(err, &ue) && ue.Code == "not_walled" {
-			fallback := UnwalledShellArgs(conn.Host, target, ShellOptions{
-				Name:     opts.Name,
-				Cols:     opts.Cols,
-				Rows:     opts.Rows,
-				Settings: settings,
-			})
-			s, err = conn.NewSession(ctx, fallback)
-		}
-	}
-	return s, err == nil, err
-}
-
 // UnwalledShellArgs builds NewArgs for opening a host shell beside an unwalled
 // session, carrying Wall="none", Downgrade=true, and the host/session floor
 // metadata so G9 records the downgrade, shows !, and emits wall_downgraded.
@@ -139,7 +60,7 @@ func UnwalledShellArgs(h Host, target Session, opts ShellOptions) NewArgs {
 		from = strings.TrimSpace(target.Wall.DowngradedFrom)
 	}
 	if floor == "" || from == "" {
-		df, dfrom := DowngradeForNone(h, wall.None)
+		df, dfrom := DowngradeForNoneName(h, api.LevelNone)
 		if floor == "" {
 			floor = df
 		}
@@ -164,105 +85,16 @@ func UnwalledShellArgs(h Host, target Session, opts ShellOptions) NewArgs {
 // session (Guest side with BridgeOpener and AllowVersionMismatch) and returns
 // the session plus a cleanup function that tears down the link and process.
 func OpenStreamOp(ctx context.Context, h Host, interactive bool, op, requiredFeature string, args, respOut any) (*link.Session, func(), error) {
-	if !helpers.Embedded() {
-		helpers.LoadCached(version.Version, storeFromContext(ctx).CacheDir())
-	}
 	rt, err := routeTo(ctx, h, interactive)
 	if err != nil {
 		return nil, nil, err
 	}
-	remote := bridgeCommand(HelperVersion(), 0, helperDigests())
-	proc, err := rt.t.Start(context.WithoutCancel(ctx), remote)
+	proc, r, err := startBridgeOpWithOptions(ctx, rt.t, h, op, requiredFeature, args, respOut)
 	if err != nil {
 		return nil, nil, err
 	}
-	stdin := proc.Stdin()
-	w := proto.NewWriter(stdin)
-	r := bufio.NewReaderSize(proc.Stdout(), 256<<10)
 
-	abort := func() {
-		_ = stdin.Close()
-		proc.Kill()
-		_ = proc.Wait()
-	}
-
-	if err := w.WriteJSON(proto.THello, proto.Hello{
-		Magic:    proto.Magic,
-		Protocol: version.Protocol,
-		Version:  version.Version,
-		Role:     "client",
-	}); err != nil {
-		return nil, nil, streamBridgeStartError(ctx, h, proc, rt.t.ReachHint(), err)
-	}
-
-	helloF, err := readFrameCtx(ctx, r)
-	if err != nil {
-		return nil, nil, streamBridgeStartError(ctx, h, proc, rt.t.ReachHint(), err)
-	}
-	if helloF.Type != proto.THello {
-		abort()
-		return nil, nil, errors.New("unexpected first frame from host")
-	}
-	var hello proto.Hello
-	if err := json.Unmarshal(helloF.Payload, &hello); err != nil {
-		abort()
-		return nil, nil, fmt.Errorf("read the host's hello: %w", err)
-	}
-	if err := hello.Check(version.Protocol); err != nil {
-		abort()
-		return nil, nil, &UserError{Msg: CleanLine(err.Error()), Hint: brand.Name + " host add " + h.Name + " (reinstalls the helper)", Code: "protocol"}
-	}
-	if requiredFeature != "" && !slices.Contains(hello.Features, requiredFeature) {
-		abort()
-		return nil, nil, &UserError{
-			Msg:  "the helper on " + h.Name + " is too old for " + op,
-			Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
-			Code: "wall_helper_old",
-		}
-	}
-
-	req := proto.Request{ID: 1, Op: op}
-	if args != nil {
-		b, err := json.Marshal(args)
-		if err != nil {
-			abort()
-			return nil, nil, fmt.Errorf("encode %s request: %w", op, err)
-		}
-		req.Args = b
-	}
-	if err := w.WriteJSONCtx(ctx, proto.TRequest, req); err != nil {
-		abort()
-		return nil, nil, err
-	}
-	respF, err := readFrameCtx(ctx, r)
-	if err != nil {
-		abort()
-		return nil, nil, err
-	}
-	if respF.Type != proto.TResponse {
-		abort()
-		return nil, nil, fmt.Errorf("unexpected response frame %#02x for %s", byte(respF.Type), op)
-	}
-	var resp proto.Response
-	if err := json.Unmarshal(respF.Payload, &resp); err != nil {
-		abort()
-		return nil, nil, fmt.Errorf("decode %s response: %w", op, err)
-	}
-	if !resp.OK {
-		abort()
-		if resp.Error != nil {
-			return nil, nil, hostErrorOn(h.Name, resp.Error)
-		}
-		return nil, nil, errors.New("the host refused " + op)
-	}
-	if respOut != nil && len(resp.Result) > 0 {
-		if err := json.Unmarshal(resp.Result, respOut); err != nil {
-			abort()
-			return nil, nil, fmt.Errorf("decode %s result: %w", op, err)
-		}
-	}
-
-	pconn := newProcStreamConn(proc, r, stdin)
+	pconn := &procNetConn{proc: proc, br: r}
 	ls := link.New(pconn, link.Guest, link.Options{
 		Opener:               link.BridgeOpener,
 		AllowVersionMismatch: true,
@@ -299,29 +131,19 @@ func Exec(ctx context.Context, h Host, args api.ExecArgs, stdin io.Reader, stdou
 	}
 	defer func() { _ = st.Close() }()
 
-	doneCh := make(chan struct{})
-	defer close(doneCh)
 	// When ctx cancels (e.g. Ctrl+C), close the stream both ways immediately
 	// so the supervisor closes the guest stream and kills the command.
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = st.Close()
-			cleanup()
-		case <-doneCh:
-		}
-	}()
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = st.Close()
+		cleanup()
+	})
+	defer stopCancel()
 
-	if stdin != nil {
-		go func() {
-			_, _ = io.Copy(st, stdin)
-			_ = st.CloseWrite()
-		}()
-	} else {
-		_ = st.CloseWrite()
-	}
+	stopStdin := startOwnedStdinPump(st, st.CloseWrite, stdin)
+	defer stopStdin()
 
 	code, err := api.ReadExecStream(st, stdout, stderr)
+	stopStdin()
 	if err != nil {
 		if ctx.Err() != nil {
 			return 130, ctx.Err()
@@ -331,7 +153,176 @@ func Exec(ctx context.Context, h Host, args api.ExecArgs, stdin io.Reader, stdou
 	return code, nil
 }
 
-func readFrameCtx(ctx context.Context, r *bufio.Reader) (proto.Frame, error) {
+// RunSessionExec runs one non-interactive command inside session s on host h
+// through the session's exec backend (the supervisor's link stream for walled
+// sessions, or `<helper> ssh-exec` for unwalled sessions), streaming stdout,
+// stderr and optional stdin, and returning the command's exit code (spec 17.6).
+func RunSessionExec(ctx context.Context, h Host, s *Session, command string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	if s == nil {
+		return 1, errors.New("missing session")
+	}
+	t, err := HostTransport(ctx, h, true)
+	if err != nil {
+		return 1, err
+	}
+	backend := &SessionSSHBackend{
+		Host:      h,
+		SessionID: s.ID,
+		Transport: t,
+		Walled:    api.IsWalled(s.Wall),
+	}
+	es, err := backend.StartExec(ctx, api.SSHExecArgs{
+		Command: command,
+		PTY:     false,
+	})
+	if err != nil {
+		return 1, err
+	}
+	return runExecStream(ctx, es, stdin, stdout, stderr)
+}
+
+func runExecStream(ctx context.Context, es sshserve.ExecStream, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	defer es.Close()
+
+	stopCtx := context.AfterFunc(ctx, func() {
+		_ = es.Signal("TERM")
+		_ = es.Close()
+	})
+	defer stopCtx()
+
+	stopStdin := startOwnedStdinPump(es.Stdin(), es.Stdin().Close, stdin)
+	defer stopStdin()
+
+	var (
+		errMu   sync.Mutex
+		pumpErr error
+	)
+	failPump := func(streamName string, err error, src io.Reader) {
+		errMu.Lock()
+		if pumpErr == nil {
+			pumpErr = fmt.Errorf("write %s: %w", streamName, err)
+		}
+		errMu.Unlock()
+		if c, ok := src.(io.Closer); ok {
+			_ = c.Close()
+		}
+		_ = es.Signal("TERM")
+		_ = es.Close()
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		dst := stdout
+		if dst == nil {
+			dst = io.Discard
+		}
+		if _, err := io.Copy(dst, es.Stdout()); err != nil {
+			failPump("stdout", err, es.Stdout())
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		dst := stderr
+		if dst == nil {
+			dst = io.Discard
+		}
+		if _, err := io.Copy(dst, es.Stderr()); err != nil {
+			failPump("stderr", err, es.Stderr())
+		}
+	}()
+
+	code, waitErr := es.Wait()
+	stopStdin()
+	wg.Wait()
+
+	if ctx.Err() != nil {
+		if waitErr != nil {
+			return code, waitErr
+		}
+		return code, ctx.Err()
+	}
+	errMu.Lock()
+	perr := pumpErr
+	errMu.Unlock()
+	if perr != nil {
+		return 1, perr
+	}
+	return code, waitErr
+}
+
+// startOwnedStdinPump copies src into dst in an owned goroutine and returns a
+// stop function that interrupts the read where supported (via SetReadDeadline
+// for pollable files/connections or Close for io.PipeReader) and joins the
+// goroutine before returning.
+func startOwnedStdinPump(dst io.Writer, closeWrite func() error, src io.Reader) func() {
+	if src == nil {
+		if closeWrite != nil {
+			_ = closeWrite()
+		}
+		return func() {}
+	}
+	stopCh := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 32<<10)
+		for {
+			select {
+			case <-stopCh:
+				return
+			default:
+			}
+			n, rerr := src.Read(buf)
+			if n > 0 {
+				select {
+				case <-stopCh:
+					return
+				default:
+				}
+				if _, werr := dst.Write(buf[:n]); werr != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				if errors.Is(rerr, io.EOF) && closeWrite != nil {
+					_ = closeWrite()
+				}
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(stopCh)
+			if closeWrite != nil {
+				_ = closeWrite()
+			}
+			if dl, ok := src.(interface{ SetReadDeadline(time.Time) error }); ok {
+				if dl.SetReadDeadline(time.Now()) == nil {
+					<-done
+					_ = dl.SetReadDeadline(time.Time{})
+					return
+				}
+			}
+			if pr, ok := src.(*io.PipeReader); ok {
+				_ = pr.Close()
+				<-done
+				return
+			}
+			timer := time.NewTimer(250 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-done:
+			case <-timer.C:
+			}
+		})
+	}
+}
+
+func readFrameCtx(ctx context.Context, r *bufio.Reader, onCancel func()) (proto.Frame, error) {
 	type res struct {
 		f   proto.Frame
 		err error
@@ -343,51 +334,12 @@ func readFrameCtx(ctx context.Context, r *bufio.Reader) (proto.Frame, error) {
 	}()
 	select {
 	case <-ctx.Done():
+		if onCancel != nil {
+			onCancel()
+		}
+		<-ch
 		return proto.Frame{}, ctx.Err()
 	case x := <-ch:
 		return x.f, x.err
 	}
 }
-
-type procStreamConn struct {
-	proc   Proc
-	r      *bufio.Reader
-	w      io.WriteCloser
-	once   sync.Once
-	closed chan struct{}
-}
-
-func newProcStreamConn(proc Proc, r *bufio.Reader, w io.WriteCloser) *procStreamConn {
-	return &procStreamConn{proc: proc, r: r, w: w, closed: make(chan struct{})}
-}
-
-func (p *procStreamConn) Read(b []byte) (int, error)  { return p.r.Read(b) }  //nolint:wrapcheck // net.Conn io.Reader pass-through
-func (p *procStreamConn) Write(b []byte) (int, error) { return p.w.Write(b) } //nolint:wrapcheck // net.Conn io.Writer pass-through
-func (p *procStreamConn) Close() error {
-	p.once.Do(func() {
-		close(p.closed)
-		_ = p.w.Close()
-		done := make(chan struct{})
-		go func() {
-			_ = p.proc.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(500 * time.Millisecond):
-			p.proc.Kill()
-			<-done
-		}
-	})
-	return nil
-}
-func (p *procStreamConn) LocalAddr() net.Addr              { return procAddr("client") }
-func (p *procStreamConn) RemoteAddr() net.Addr             { return procAddr("bridge") }
-func (p *procStreamConn) SetDeadline(time.Time) error      { return nil }
-func (p *procStreamConn) SetReadDeadline(time.Time) error  { return nil }
-func (p *procStreamConn) SetWriteDeadline(time.Time) error { return nil }
-
-type procAddr string
-
-func (a procAddr) Network() string { return "stdio" }
-func (a procAddr) String() string  { return string(a) }

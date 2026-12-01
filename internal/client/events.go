@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -82,6 +81,7 @@ func watchEvents(ctx context.Context, h Host, args api.EventsWatchArgs, onReady 
 		}
 		var ev api.WatchEvent
 		if err := json.Unmarshal(line, &ev); err != nil {
+			DebugLog().Debug("drop malformed watch event", "host", h.Name, "err", err)
 			continue
 		}
 		ev.Host = h.Name
@@ -93,70 +93,4 @@ func watchEvents(ctx context.Context, h Host, args api.EventsWatchArgs, onReady 
 		return fmt.Errorf("read events from %s: %w", h.Name, err)
 	}
 	return nil
-}
-
-// RunSessionExec runs one non-interactive command inside session s on host h
-// through the session's exec backend (the supervisor's link stream for walled
-// sessions, or `<helper> ssh-exec` for unwalled sessions), streaming stdout,
-// stderr and optional stdin, and returning the command's exit code (spec 17.6).
-func RunSessionExec(ctx context.Context, h Host, s *Session, command string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	if s == nil {
-		return 1, errors.New("missing session")
-	}
-	t, err := HostTransport(ctx, h, true)
-	if err != nil {
-		return 1, err
-	}
-	backend := &SessionSSHBackend{
-		Host:      h,
-		SessionID: s.ID,
-		Transport: t,
-		Walled:    api.IsWalled(s.Wall),
-	}
-	es, err := backend.StartExec(ctx, api.SSHExecArgs{
-		Command: command,
-		PTY:     false,
-	})
-	if err != nil {
-		return 1, err
-	}
-	defer es.Close()
-
-	stop := context.AfterFunc(ctx, func() {
-		_ = es.Signal("TERM")
-		_ = es.Close()
-	})
-	defer stop()
-
-	if stdin != nil {
-		go func() {
-			_, _ = io.Copy(es.Stdin(), stdin)
-			_ = es.Stdin().Close()
-		}()
-	} else {
-		_ = es.Stdin().Close()
-	}
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		if stdout != nil {
-			_, _ = io.Copy(stdout, es.Stdout())
-		} else {
-			_, _ = io.Copy(io.Discard, es.Stdout())
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		if stderr != nil {
-			_, _ = io.Copy(stderr, es.Stderr())
-		} else {
-			_, _ = io.Copy(io.Discard, es.Stderr())
-		}
-	}()
-
-	code, err := es.Wait()
-	wg.Wait()
-	return code, err
 }

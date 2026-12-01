@@ -49,8 +49,12 @@ type Conn struct {
 	hostArch       string
 	verifiedImages map[string]string
 
-	lastRecv atomic.Int64
-	done     chan struct{}
+	lastRecv  atomic.Int64
+	done      chan struct{}
+	bgCtx     context.Context
+	bgCancel  context.CancelFunc
+	wg        sync.WaitGroup
+	closeOnce sync.Once
 
 	// RoundTrip's pings (roundtrip.go): those waiting for their pong, under
 	// mu, and whether the bridge answers pings at all.
@@ -139,11 +143,32 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 		return nil, err
 	}
 	stdin := proc.Stdin()
+	// Buffer up to 4,096 attach frames so bursty PTY output cannot stall
+	// readLoop and block RPC replies or keep-alive pongs sharing this bridge,
+	// while keeping attach memory bounded.
 	c := &Conn{Host: h, proc: proc, hint: rt.t.ReachHint(), stdin: stdin, w: proto.NewWriter(stdin),
 		pending: map[uint64]chan proto.Response{}, stream: make(chan proto.Frame, 4096), done: make(chan struct{}),
 		tr: newConnTrace(ctx)}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = stdin.Close()
+		proc.Kill()
+	})
+	defer stopCancel()
+
+	abortDial := func() {
+		stopCancel()
+		_ = stdin.Close()
+		c.kill()
+		_ = proc.Wait()
+	}
+
 	r := bufio.NewReaderSize(proc.Stdout(), 256<<10)
 	if err := c.w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "client"}); err != nil {
+		stopCancel()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			abortDial()
+			return nil, ctxErr
+		}
 		return nil, c.startError(ctx, err)
 	}
 	type res struct {
@@ -154,39 +179,60 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 	go func() { f, err := proto.Read(r); first <- res{f, err} }()
 	select {
 	case <-ctx.Done():
-		c.kill()
+		abortDial()
+		<-first
 		return nil, ctx.Err()
 	case x := <-first:
 		if x.err != nil {
+			stopCancel()
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				abortDial()
+				return nil, ctxErr
+			}
 			return nil, c.startError(ctx, x.err)
 		}
 		if x.f.Type != proto.THello {
-			c.kill()
+			abortDial()
 			return nil, errors.New("unexpected first frame from host")
 		}
 		var hello proto.Hello
 		if err := json.Unmarshal(x.f.Payload, &hello); err != nil {
-			c.kill()
+			abortDial()
 			return nil, fmt.Errorf("read the host's hello: %w", err)
 		}
 		if err := hello.Check(version.Protocol); err != nil {
-			c.kill()
+			abortDial()
 			return nil, &UserError{Msg: CleanLine(err.Error()), Hint: brand.Name + " host add " + h.Name + " (reinstalls the helper)", Code: "protocol"}
 		}
 		c.Features = hello.Features
 	}
+	stopCancel()
+	c.bgCtx, c.bgCancel = context.WithCancel(context.WithoutCancel(ctx))
 	c.lastRecv.Store(time.Now().UnixNano())
-	go c.readLoop(r)
-	c.startBridgeDebug(ctx)
+	c.wg.Add(2)
 	go func() {
+		defer c.wg.Done()
+		c.readLoop(r)
+	}()
+	go func() {
+		defer c.wg.Done()
 		_ = proc.Wait()
 		c.fail(ErrClosed)
 	}()
+	c.startBridgeDebug(c.bgCtx)
 	if ka != nil {
-		go c.keepAlive(ka.KeepAlive())
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.keepAlive(ka.KeepAlive())
+		}()
 	}
 	if l, ok := rt.lc.(Leaser); ok {
-		go keepLease(context.WithoutCancel(ctx), c, l, leasePeriod)
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			keepLease(c.bgCtx, c, l, leasePeriod)
+		}()
 	}
 	return c, nil
 }
@@ -206,14 +252,16 @@ func (c *Conn) readLoop(r *bufio.Reader) {
 		switch f.Type {
 		case proto.TResponse:
 			var resp proto.Response
-			if json.Unmarshal(f.Payload, &resp) == nil {
-				c.mu.Lock()
-				ch := c.pending[resp.ID]
-				delete(c.pending, resp.ID)
-				c.mu.Unlock()
-				if ch != nil {
-					ch <- resp
-				}
+			if err := json.Unmarshal(f.Payload, &resp); err != nil {
+				c.fail(fmt.Errorf("decode response frame: %w", err))
+				return
+			}
+			c.mu.Lock()
+			ch := c.pending[resp.ID]
+			delete(c.pending, resp.ID)
+			c.mu.Unlock()
+			if ch != nil {
+				ch <- resp
 			}
 		case proto.TPong:
 			c.pong(f.Payload)
@@ -234,29 +282,75 @@ func (c *Conn) readLoop(r *bufio.Reader) {
 
 func (c *Conn) fail(err error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.err != nil {
+		c.mu.Unlock()
 		return
 	}
 	c.err = err
-	close(c.done)
+	if c.done != nil {
+		close(c.done)
+	}
 	for id, ch := range c.pending {
 		close(ch)
 		delete(c.pending, id)
 	}
+	cancel := c.bgCancel
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
-func (c *Conn) kill() { c.proc.Kill() }
-
-// Close ends the connection.
-func (c *Conn) Close() {
-	_ = c.stdin.Close()
-	select {
-	case <-c.done:
-	case <-time.After(500 * time.Millisecond):
-		c.kill()
+func (c *Conn) closedErr() error {
+	c.mu.Lock()
+	err := c.err
+	c.mu.Unlock()
+	if err != nil {
+		return err
 	}
-	c.fail(ErrClosed)
+	return ErrClosed
+}
+
+func (c *Conn) kill() {
+	if c.proc != nil {
+		c.proc.Kill()
+	}
+}
+
+// Close ends the connection and waits for its owned goroutines and child
+// process to finish.
+func (c *Conn) Close() {
+	c.closeOnce.Do(func() {
+		if c.bgCancel != nil {
+			c.bgCancel()
+		}
+		if c.stdin != nil {
+			_ = c.stdin.Close()
+		}
+		if c.done != nil {
+			timer := time.NewTimer(500 * time.Millisecond)
+			select {
+			case <-c.done:
+			case <-timer.C:
+				c.kill()
+			}
+			timer.Stop()
+		}
+		c.fail(ErrClosed)
+		waitDone := make(chan struct{})
+		go func() {
+			c.wg.Wait()
+			close(waitDone)
+		}()
+		timer := time.NewTimer(500 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-waitDone:
+		case <-timer.C:
+			c.kill()
+			<-waitDone
+		}
+	})
 }
 
 // Done is closed when the connection ends.
@@ -324,7 +418,7 @@ func (c *Conn) Call(ctx context.Context, op string, args any, out any) (err erro
 		return ctx.Err()
 	case resp, ok := <-ch:
 		if !ok {
-			return ErrClosed
+			return c.closedErr()
 		}
 		if !resp.OK {
 			if resp.Error != nil {
@@ -433,7 +527,7 @@ func (c *Conn) Upload(ctx context.Context, session, name string, data []byte) (s
 		return "", ctx.Err()
 	case resp, ok := <-ch:
 		if !ok {
-			return "", ErrClosed
+			return "", c.closedErr()
 		}
 		if !resp.OK {
 			if resp.Error != nil {

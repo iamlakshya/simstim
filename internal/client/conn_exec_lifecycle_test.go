@@ -1,0 +1,324 @@
+package client
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/version"
+)
+
+type blockingWriteCloser struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (b *blockingWriteCloser) Write(_ []byte) (int, error) {
+	<-b.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (b *blockingWriteCloser) Close() error {
+	b.once.Do(func() { close(b.closed) })
+	return nil
+}
+
+type mockLifecycleProc struct {
+	stdin     io.WriteCloser
+	stdout    io.Reader
+	stderr    string
+	killCount atomic.Int32
+	waitCount atomic.Int32
+	exited    chan struct{}
+	closeOnce sync.Once
+	onKill    func()
+}
+
+func (p *mockLifecycleProc) Stdin() io.WriteCloser { return p.stdin }
+func (p *mockLifecycleProc) Stdout() io.Reader     { return p.stdout }
+func (p *mockLifecycleProc) Stderr() string        { return p.stderr }
+func (p *mockLifecycleProc) Kill() {
+	p.killCount.Add(1)
+	if p.onKill != nil {
+		p.onKill()
+	}
+	p.closeOnce.Do(func() { close(p.exited) })
+}
+func (p *mockLifecycleProc) Wait() error {
+	<-p.exited
+	p.waitCount.Add(1)
+	return nil
+}
+
+type mockStartTransport struct {
+	proc Proc
+}
+
+func (m mockStartTransport) Run(context.Context, string, io.Reader) ([]byte, error) {
+	return nil, errors.New("unused")
+}
+func (m mockStartTransport) Start(context.Context, string) (Proc, error) { return m.proc, nil }
+func (m mockStartTransport) ReachHint() string                           { return "check network" }
+
+func TestDialCancelsBlockedHelloWriteAndReapsProcess(t *testing.T) {
+	outR, outW := io.Pipe()
+	bwc := &blockingWriteCloser{closed: make(chan struct{})}
+	proc := &mockLifecycleProc{
+		stdin:  bwc,
+		stdout: outR,
+		stderr: "",
+		exited: make(chan struct{}),
+		onKill: func() {
+			_ = bwc.Close()
+			_ = outW.Close()
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	_, err := dial(ctx, Host{Name: "stuck"}, route{t: mockStartTransport{proc: proc}})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dial blocked hello err = %v, want context.DeadlineExceeded", err)
+	}
+	if proc.killCount.Load() == 0 {
+		t.Fatal("expected proc.Kill() on cancelled hello write")
+	}
+	if proc.waitCount.Load() == 0 {
+		t.Fatal("expected proc.Wait() to reap process on cancelled hello write")
+	}
+
+	// Same check on startBridgeOpWithOptions (shared by OpenStreamOp and openBridgeStream).
+	outR2, outW2 := io.Pipe()
+	bwc2 := &blockingWriteCloser{closed: make(chan struct{})}
+	proc2 := &mockLifecycleProc{
+		stdin:  bwc2,
+		stdout: outR2,
+		stderr: "",
+		exited: make(chan struct{}),
+		onKill: func() {
+			_ = bwc2.Close()
+			_ = outW2.Close()
+		},
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel2()
+	if _, _, err := startBridgeOpWithOptions(ctx2, mockStartTransport{proc: proc2}, Host{Name: "stuck"}, "exec", "spawn", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("startBridgeOpWithOptions blocked hello err = %v, want context.DeadlineExceeded", err)
+	}
+	if proc2.killCount.Load() == 0 || proc2.waitCount.Load() == 0 {
+		t.Fatalf("expected Kill and Wait on cancelled stream hello: kill=%d wait=%d", proc2.killCount.Load(), proc2.waitCount.Load())
+	}
+}
+
+func TestDialUnexpectedFirstFrameReapsProcess(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	defer inR.Close()
+	proc := &mockLifecycleProc{
+		stdin:  inW,
+		stdout: outR,
+		stderr: "",
+		exited: make(chan struct{}),
+		onKill: func() {
+			_ = inW.Close()
+			_ = outW.Close()
+		},
+	}
+	go func() {
+		_, _ = proto.Read(bufio.NewReader(inR))
+		_ = proto.NewWriter(outW).Write(proto.TOutput, []byte("wrong"))
+	}()
+
+	_, err := dial(context.Background(), Host{Name: "badhello"}, route{t: mockStartTransport{proc: proc}})
+	if err == nil || !strings.Contains(err.Error(), "unexpected first frame") {
+		t.Fatalf("dial unexpected first frame err = %v", err)
+	}
+	if proc.waitCount.Load() == 0 {
+		t.Fatal("expected proc.Wait() to reap process on unexpected first frame")
+	}
+}
+
+func TestConnMalformedResponseFailsPendingCall(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	proc := &mockLifecycleProc{
+		stdin:  inW,
+		stdout: outR,
+		stderr: "",
+		exited: make(chan struct{}),
+		onKill: func() {
+			_ = inW.Close()
+			_ = outW.Close()
+		},
+	}
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		br := bufio.NewReader(inR)
+		pw := proto.NewWriter(outW)
+		if _, err := proto.Read(br); err != nil {
+			return
+		}
+		_ = pw.WriteJSON(proto.THello, proto.Hello{
+			Magic:    proto.Magic,
+			Protocol: version.Protocol,
+			Version:  version.Version,
+			Role:     "host",
+		})
+		if _, err := proto.Read(br); err != nil {
+			return
+		}
+		// Send malformed TResponse JSON so readLoop must fail the connection immediately.
+		_ = pw.Write(proto.TResponse, []byte("{not-json"))
+		// Keep stdout open until closed by Kill/Close to verify Call doesn't wait for EOF.
+		<-proc.exited
+		_ = outW.Close()
+	}()
+
+	conn, err := dial(context.Background(), Host{Name: "box"}, route{t: mockStartTransport{proc: proc}})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+
+	callCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err = conn.Call(callCtx, "doctor", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "decode response frame") {
+		t.Fatalf("Call with malformed response = %v, want decode response frame error", err)
+	}
+	conn.Close()
+	if proc.waitCount.Load() == 0 {
+		t.Fatal("Conn.Close did not reap proc.Wait")
+	}
+	<-srvDone
+}
+
+type failingWriter struct {
+	err error
+}
+
+func (f failingWriter) Write([]byte) (int, error) { return 0, f.err }
+
+func TestRunExecStreamPropagatesOutputWriteErrorWithoutDeadlock(t *testing.T) {
+	s2cR, s2cW := io.Pipe()
+	c2sR, c2sW := io.Pipe()
+	defer c2sR.Close()
+
+	closeFn := func() error {
+		_ = s2cW.Close()
+		_ = c2sW.Close()
+		return nil
+	}
+	es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(c2sW), closeFn)
+
+	// Drain client->server frames so Signal("TERM") never blocks.
+	go func() { _, _ = io.Copy(io.Discard, c2sR) }()
+
+	// Stream several stdout chunks followed by TEnded.
+	go func() {
+		pw := proto.NewWriter(s2cW)
+		for range 5 {
+			if err := pw.Write(proto.TOutput, append([]byte{1}, bytes.Repeat([]byte("x"), 1024)...)); err != nil {
+				return
+			}
+		}
+		b, _ := json.Marshal(proto.Ended{ExitCode: 0})
+		_ = pw.Write(proto.TEnded, b)
+	}()
+
+	boom := errors.New("broken stdout pipe")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	code, err := runExecStream(ctx, es, nil, failingWriter{err: boom}, io.Discard)
+	if code != 1 || !errors.Is(err, boom) {
+		t.Fatalf("runExecStream failing stdout = (%d, %v), want (1, %v)", code, err, boom)
+	}
+}
+
+func TestRunExecStreamStopsAndJoinsOpenPollableStdin(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+
+	s2cR, s2cW := io.Pipe()
+	c2sR, c2sW := io.Pipe()
+	defer c2sR.Close()
+	go func() { _, _ = io.Copy(io.Discard, c2sR) }()
+
+	es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(c2sW), func() error {
+		_ = s2cW.Close()
+		_ = c2sW.Close()
+		return nil
+	})
+	go func() {
+		b, _ := json.Marshal(proto.Ended{ExitCode: 0})
+		_ = proto.NewWriter(s2cW).Write(proto.TEnded, b)
+	}()
+
+	code, err := runExecStream(context.Background(), es, pr, io.Discard, io.Discard)
+	if code != 0 || err != nil {
+		t.Fatalf("runExecStream with open stdin = (%d, %v), want (0, nil)", code, err)
+	}
+
+	// Because the stdin pump was stopped and joined (and its deadline cleared),
+	// bytes written now must still arrive intact on pr without being stolen.
+	want := "next-command-input\n"
+	if _, err := io.WriteString(pw, want); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, len(want))
+	if _, err := io.ReadFull(pr, buf); err != nil {
+		t.Fatalf("read after runExecStream failed: %v", err)
+	}
+	if string(buf) != want {
+		t.Fatalf("subsequent read = %q, want %q", buf, want)
+	}
+}
+
+func TestLineLoggerCapsUnterminatedStderrLine(t *testing.T) {
+	ResetFlightRecorder()
+	ll := &lineLogger{}
+	chunk := bytes.Repeat([]byte("A"), 1024)
+	for range 128 {
+		if _, err := ll.Write(chunk); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+	if len(ll.buf) > maxDebugStderrLineBytes {
+		t.Fatalf("lineLogger buffered %d bytes, want <= %d", len(ll.buf), maxDebugStderrLineBytes)
+	}
+	if !ll.truncated {
+		t.Fatal("expected lineLogger.truncated to be true")
+	}
+	if _, err := ll.Write([]byte("\n")); err != nil {
+		t.Fatalf("Write newline: %v", err)
+	}
+	if len(ll.buf) != 0 || ll.truncated {
+		t.Fatalf("after newline: len(buf)=%d truncated=%v, want 0 false", len(ll.buf), ll.truncated)
+	}
+	recs := FlightRecords(10)
+	found := false
+	for _, r := range recs {
+		if strings.Contains(r.Text, "truncated=true") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected truncated=true in flight records, got %+v", recs)
+	}
+}

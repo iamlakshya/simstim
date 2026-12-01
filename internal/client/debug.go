@@ -89,12 +89,38 @@ func StartDebug(o DebugOptions) (string, error) {
 	return path, nil
 }
 
+const (
+	maxOutsideListBytes     = 1 << 20 // 1 MiB cap for outside.txt
+	maxDebugStderrLineBytes = 16 << 10
+)
+
+var outsideListMu sync.Mutex
+
 // noteOutside adds path to the list of debug files outside the debug
 // folder, for the bundle, once.
 func noteOutside(dir, path string) {
+	outsideListMu.Lock()
+	defer outsideListMu.Unlock()
+
 	list := filepath.Join(dir, diag.OutsideList)
-	old, _ := os.ReadFile(list)
+	unlock, err := lockPath(list+".lock", 2*time.Second, true)
+	if err != nil {
+		return
+	}
+	defer unlock()
+
+	var old []byte
+	if rf, err := os.Open(list); err == nil {
+		old, _ = io.ReadAll(io.LimitReader(rf, maxOutsideListBytes+1))
+		_ = rf.Close()
+	}
+	if len(old) > maxOutsideListBytes {
+		return
+	}
 	if slices.Contains(strings.Split(string(old), "\n"), path) {
+		return
+	}
+	if int64(len(old))+int64(len(path))+1 > maxOutsideListBytes {
 		return
 	}
 	f, err := os.OpenFile(list, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -181,7 +207,9 @@ func debugRuntime() *diag.Runtime { return debugRun.Load().Runtime() }
 
 // startBridgeDebug asks the bridge of a new connection to record its side,
 // when the client's debug has a category that a bridge records. It does
-// not wait for the answer, which may come after the dial's ctx ends.
+// not wait for the answer, which may come after the dial's ctx ends, and
+// its goroutine is bound to ctx (the connection's lifetime) and joined by
+// Conn.Close.
 func (c *Conn) startBridgeDebug(ctx context.Context) {
 	run := debugRun.Load()
 	if run == nil {
@@ -192,11 +220,17 @@ func (c *Conn) startBridgeDebug(ctx context.Context) {
 	if cats == 0 || !c.HasFeature(api.FeatureDebug) {
 		return
 	}
+	parent := ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	c.wg.Add(1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer c.wg.Done()
+		callCtx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
 		var st api.DebugState
-		if err := c.Call(ctx, api.OpDebugStart, api.DebugStartArgs{Categories: cats.List()}, &st); err != nil {
+		if err := c.Call(callCtx, api.OpDebugStart, api.DebugStartArgs{Categories: cats.List()}, &st); err != nil {
 			run.Log.Debug("the bridge's debug did not start", diag.CatKey, diag.CatNet, "err", err)
 			return
 		}
@@ -214,27 +248,59 @@ func stderrLines() io.Writer {
 	return &lineLogger{}
 }
 
-// lineLogger writes each line written to it as a debug line.
+// lineLogger writes each line written to it as a debug line, capping partial
+// lines at maxDebugStderrLineBytes so unterminated stderr output cannot grow
+// memory without bound.
 type lineLogger struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu        sync.Mutex
+	buf       []byte
+	truncated bool
 }
 
 func (l *lineLogger) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.buf.Write(p)
-	for {
-		line, err := l.buf.ReadString('\n')
-		if err != nil {
-			// No whole line yet: keep the rest for the next write.
-			l.buf.Reset()
-			l.buf.WriteString(line)
-			return len(p), nil
+	total := len(p)
+	for len(p) > 0 {
+		nl := bytes.IndexByte(p, '\n')
+		if nl < 0 {
+			l.appendCapped(p)
+			break
 		}
-		if line = strings.TrimRight(line, "\r\n"); line != "" {
-			DebugLog().Debug("stderr", diag.CatKey, diag.CatNet, "line", line)
+		l.appendCapped(p[:nl])
+		l.flushLine()
+		p = p[nl+1:]
+	}
+	return total, nil
+}
+
+func (l *lineLogger) appendCapped(seg []byte) {
+	if len(l.buf) >= maxDebugStderrLineBytes {
+		if len(seg) > 0 {
+			l.truncated = true
 		}
+		return
+	}
+	room := maxDebugStderrLineBytes - len(l.buf)
+	if len(seg) > room {
+		l.buf = append(l.buf, seg[:room]...)
+		l.truncated = true
+		return
+	}
+	l.buf = append(l.buf, seg...)
+}
+
+func (l *lineLogger) flushLine() {
+	line := strings.TrimRight(string(l.buf), "\r")
+	truncated := l.truncated
+	l.buf = l.buf[:0]
+	l.truncated = false
+	if truncated {
+		DebugLog().Debug("stderr", diag.CatKey, diag.CatNet, "truncated", true, "line", line+" ... (truncated)")
+		return
+	}
+	if line != "" {
+		DebugLog().Debug("stderr", diag.CatKey, diag.CatNet, "line", line)
 	}
 }
 

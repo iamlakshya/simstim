@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,7 +36,19 @@ func (p *procNetConn) Write(b []byte) (int, error) { return p.proc.Stdin().Write
 func (p *procNetConn) Close() error {
 	p.closeOnce.Do(func() {
 		_ = p.proc.Stdin().Close()
-		p.proc.Kill()
+		done := make(chan struct{})
+		go func() {
+			_ = p.proc.Wait()
+			close(done)
+		}()
+		timer := time.NewTimer(500 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			p.proc.Kill()
+			<-done
+		}
 	})
 	return nil
 }
@@ -198,6 +211,10 @@ func startWalledExec(ctx context.Context, t Transport, h Host, sessionID string,
 // a missing, outdated or digest-mismatched helper returns the same UserError
 // as Dial(WithoutInstall).
 func startBridgeOp(ctx context.Context, t Transport, h Host, op string, args any) (Proc, *bufio.Reader, error) {
+	return startBridgeOpWithOptions(ctx, t, h, op, "", args, nil)
+}
+
+func startBridgeOpWithOptions(ctx context.Context, t Transport, h Host, op, requiredFeature string, args, respOut any) (Proc, *bufio.Reader, error) {
 	if !helpers.Embedded() {
 		helpers.LoadCached(version.Version, storeFromContext(ctx).CacheDir())
 	}
@@ -206,14 +223,17 @@ func startBridgeOp(ctx context.Context, t Transport, h Host, op string, args any
 	if err != nil {
 		return nil, nil, err
 	}
-	stopCancel := context.AfterFunc(ctx, func() { proc.Kill() })
+	cancelProc := func() {
+		_ = proc.Stdin().Close()
+		proc.Kill()
+	}
+	stopCancel := context.AfterFunc(ctx, cancelProc)
 	defer stopCancel()
-	br := bufio.NewReaderSize(proc.Stdout(), 64<<10)
+	br := bufio.NewReaderSize(proc.Stdout(), 256<<10)
 	bw := proto.NewWriter(proc.Stdin())
 	abort := func() {
 		stopCancel()
-		_ = proc.Stdin().Close()
-		proc.Kill()
+		cancelProc()
 		_ = proc.Wait()
 	}
 
@@ -226,7 +246,7 @@ func startBridgeOp(ctx context.Context, t Transport, h Host, op string, args any
 		stopCancel()
 		return nil, nil, streamBridgeStartError(ctx, h, proc, t.ReachHint(), fmt.Errorf("send bridge hello to %s: %w", h.Name, err))
 	}
-	hf, err := readFrameCtx(ctx, br)
+	hf, err := readFrameCtx(ctx, br, cancelProc)
 	if err != nil {
 		stopCancel()
 		return nil, nil, streamBridgeStartError(ctx, h, proc, t.ReachHint(), fmt.Errorf("read bridge hello from %s: %w", h.Name, err))
@@ -244,10 +264,22 @@ func startBridgeOp(ctx context.Context, t Transport, h Host, op string, args any
 		abort()
 		return nil, nil, &UserError{Msg: CleanLine(err.Error()), Hint: brand.Name + " host upgrade " + ShellQuote(h.Name), Code: "protocol"}
 	}
-	rawArgs, err := json.Marshal(args)
-	if err != nil {
+	if requiredFeature != "" && !slices.Contains(hello.Features, requiredFeature) {
 		abort()
-		return nil, nil, fmt.Errorf("encode %s request: %w", op, err)
+		return nil, nil, &UserError{
+			Msg:  "the helper on " + h.Name + " is too old for " + op,
+			Hint: brand.Name + " host upgrade " + ShellQuote(h.Name),
+			Code: "wall_helper_old",
+		}
+	}
+	var rawArgs json.RawMessage
+	if args != nil {
+		b, err := json.Marshal(args)
+		if err != nil {
+			abort()
+			return nil, nil, fmt.Errorf("encode %s request: %w", op, err)
+		}
+		rawArgs = b
 	}
 	if err := bw.WriteJSONCtx(ctx, proto.TRequest, proto.Request{ID: 1, Op: op, Args: rawArgs}); err != nil {
 		abort()
@@ -256,7 +288,7 @@ func startBridgeOp(ctx context.Context, t Transport, h Host, op string, args any
 		}
 		return nil, nil, fmt.Errorf("send %s request to %s: %w", op, h.Name, err)
 	}
-	rf, err := readFrameCtx(ctx, br)
+	rf, err := readFrameCtx(ctx, br, cancelProc)
 	if err != nil {
 		abort()
 		if ctx.Err() != nil {
@@ -287,6 +319,12 @@ func startBridgeOp(ctx context.Context, t Transport, h Host, op string, args any
 		}
 		return nil, nil, fmt.Errorf("%s failed on %s", op, h.Name)
 	}
+	if respOut != nil && len(resp.Result) > 0 {
+		if err := json.Unmarshal(resp.Result, respOut); err != nil {
+			abort()
+			return nil, nil, fmt.Errorf("decode %s result: %w", op, err)
+		}
+	}
 	stopCancel()
 	return proc, br, nil
 }
@@ -310,19 +348,19 @@ func openBridgeStream(ctx context.Context, t Transport, h Host, op string, args 
 	st, err := lnk.Accept(ctx)
 	if err != nil {
 		_ = lnk.Close()
-		_ = proc.Wait()
+		_ = pconn.Close()
 		return nil, nil, fmt.Errorf("open %s stream on %s: %w", op, h.Name, err)
 	}
 	if st.Kind() != wantKind {
 		_ = st.Close()
 		_ = lnk.Close()
-		_ = proc.Wait()
+		_ = pconn.Close()
 		return nil, nil, fmt.Errorf("unexpected stream kind %q from %s (want %q)", st.Kind(), h.Name, wantKind)
 	}
 	closer := closeFunc(func() error {
 		_ = st.Close()
 		_ = lnk.Close()
-		_ = proc.Wait()
+		_ = pconn.Close()
 		return nil
 	})
 	return st, closer, nil
