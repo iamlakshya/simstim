@@ -336,7 +336,7 @@ func (s *Supervisor) acceptLoop() {
 
 func (s *Supervisor) trackConn(c net.Conn) bool {
 	s.connMu.Lock()
-	if s.conns == nil {
+	if s.conns == nil || len(s.conns) >= s.maxConns() {
 		s.connMu.Unlock()
 		_ = c.Close()
 		return false

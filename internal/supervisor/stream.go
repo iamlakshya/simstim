@@ -75,10 +75,7 @@ func (s *Supervisor) handleStreamRequest(sessionID string, conn net.Conn, r *buf
 		return s.handleSSHOpen(sessionID, r, w, req)
 	}
 	fail := func(code, msg, hint string) bool {
-		_ = w.WriteJSON(proto.TResponse, proto.Response{
-			ID:    req.ID,
-			Error: &proto.Error{Code: code, Message: msg, Hint: hint},
-		})
+		writeResponseError(w, req.ID, code, msg, hint)
 		return false
 	}
 	if s.link == nil {
@@ -201,22 +198,27 @@ func (s *Supervisor) handleStreamRequest(sessionID string, conn net.Conn, r *buf
 
 // spliceBridgeStreams relays bytes between cliSt (client-facing link) and
 // guestSt (guest-facing link). A write half-close propagates via CloseWrite; a
-// full close from the client immediately closes guestSt so the guest tears
-// down SFTP or kills an exec command (spec 10.5). When the guest ends first
-// (for example a fast exec command exiting immediately), the supervisor sends
-// CloseWrite and waits up to bridgeDrainGrace for the client to accept, drain
-// and close its stream before tearing down cliLink.
+// full close or disconnect from the client (even after a write half-close)
+// immediately closes guestSt so the guest tears down SFTP or kills an exec
+// command (spec 10.5). When the guest ends first (for example a fast exec
+// command exiting immediately), the supervisor sends CloseWrite and waits up to
+// bridgeDrainGrace for the client to accept, drain and close its stream before
+// tearing down cliLink.
 func spliceBridgeStreams(cliSt, guestSt *link.Stream) {
-	clientDone := make(chan struct{})
+	watchCtx, cancelWatch := context.WithCancel(context.Background())
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		if cliSt.WaitPeerGone(watchCtx) {
+			_ = guestSt.Close()
+		}
+	}()
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		defer close(clientDone)
 		copyOneWay(guestSt, cliSt)
-		if cliSt.PeerGone() {
-			_ = guestSt.Close()
-		}
 	}()
 	go func() {
 		defer wg.Done()
@@ -224,12 +226,14 @@ func spliceBridgeStreams(cliSt, guestSt *link.Stream) {
 		timer := time.NewTimer(bridgeDrainGrace)
 		defer timer.Stop()
 		select {
-		case <-clientDone:
+		case <-watchDone:
 		case <-timer.C:
 			_ = cliSt.Close()
 		}
 	}()
 	wg.Wait()
+	cancelWatch()
+	<-watchDone
 }
 
 func randomStreamID() string {
@@ -300,28 +304,4 @@ func (s *Supervisor) adjustSSHConnections(targetID string, delta int) {
 	if err := s.saveChild(targetID); err != nil {
 		s.log.Warn("child manifest not saved after ssh connection change", "session", targetID, "err", err)
 	}
-}
-
-// saveChild writes a child session's manifest serialized under s.saveMu so
-// concurrent ssh.open/ssh.close saves stay ordered and never overwrite a final
-// stopped or exited child manifest.
-func (s *Supervisor) saveChild(targetID string) error {
-	s.saveMu.Lock()
-	defer s.saveMu.Unlock()
-	if s.closed {
-		return nil
-	}
-	s.mu.Lock()
-	if s.stopping || s.ended {
-		s.mu.Unlock()
-		return nil
-	}
-	sess := s.sessions[targetID]
-	if sess == nil || sess.ended || sess.m == nil {
-		s.mu.Unlock()
-		return nil
-	}
-	cp := snapshotManifest(sess.m)
-	s.mu.Unlock()
-	return cp.Save()
 }

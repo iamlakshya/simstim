@@ -57,6 +57,20 @@ func NewNoneSandbox(id, helperExe string) Sandbox {
 }
 
 func (s *Supervisor) isWallNone() bool {
+	if s.wallNoneSet {
+		return s.wallNone
+	}
+	return s.m != nil && s.m.Wall != nil && s.m.Wall.Driver == none.DriverName
+}
+
+// isWallNoneSafe reports whether the supervisor runs the unwalled "none"
+// driver without requiring the caller to hold s.mu.
+func (s *Supervisor) isWallNoneSafe() bool {
+	if s.wallNoneSet {
+		return s.wallNone
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.m != nil && s.m.Wall != nil && s.m.Wall.Driver == none.DriverName
 }
 

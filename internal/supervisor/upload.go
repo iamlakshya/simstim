@@ -44,15 +44,15 @@ func (s *Supervisor) handleUpload(sessionID string, conn net.Conn, r *bufio.Read
 		return
 	}
 	if u.Size < 0 || u.Size > host.MaxUpload {
-		writeUploadError(w, u.ID, "too_big", "the file is larger than 16 MiB", "Upload a smaller file.")
+		writeResponseError(w, u.ID, "too_big", "the file is larger than 16 MiB", "Upload a smaller file.")
 		return
 	}
-	syncMode := s.isWallNone()
+	syncMode := s.isWallNoneSafe()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	st, err := s.link.Open(ctx, link.KindPut, guest.PutHeader{Session: sessionID, Name: host.SafeName(u.Name), Size: u.Size, Sync: syncMode})
 	cancel()
 	if err != nil {
-		writeUploadError(w, u.ID, "upload", "could not open guest upload stream", "Check that the session is running.")
+		writeResponseError(w, u.ID, "upload", "could not open guest upload stream", "Check that the session is running.")
 		return
 	}
 	committed := false
@@ -67,7 +67,7 @@ func (s *Supervisor) handleUpload(sessionID string, conn net.Conn, r *bufio.Read
 		_ = st.SetReadDeadline(time.Now().Add(5 * time.Second))
 		var ready [1]byte
 		if _, err := io.ReadFull(st, ready[:]); err != nil || ready[0] != 'R' {
-			writeUploadError(w, u.ID, "upload", "the guest did not prepare the upload", "Try again.")
+			writeResponseError(w, u.ID, "upload", "the guest did not prepare the upload", "Try again.")
 			return
 		}
 		_ = st.SetReadDeadline(time.Time{})
@@ -123,16 +123,16 @@ func (s *Supervisor) writeUploadChunk(w *proto.Writer, st *link.Stream, wantID u
 	}
 	n += int64(len(data))
 	if n > host.MaxUpload {
-		writeUploadError(w, wantID, "too_big", "the file is larger than 16 MiB", "Upload a smaller file.")
+		writeResponseError(w, wantID, "too_big", "the file is larger than 16 MiB", "Upload a smaller file.")
 		return n, false
 	}
 	if n > wantSize {
-		writeUploadError(w, wantID, "upload", "the upload was damaged in transit", "Try again.")
+		writeResponseError(w, wantID, "upload", "the upload was damaged in transit", "Try again.")
 		return n, false
 	}
 	_ = st.SetWriteDeadline(time.Now().Add(timeout))
 	if _, err := st.Write(data); err != nil {
-		writeUploadError(w, wantID, "upload", "failed to send upload to the guest", "Try again.")
+		writeResponseError(w, wantID, "upload", "failed to send upload to the guest", "Try again.")
 		return n, false
 	}
 	_, _ = h.Write(data)
@@ -143,56 +143,45 @@ func (s *Supervisor) finishUpload(sessionID string, w *proto.Writer, st *link.St
 	var e proto.UploadEnd
 	if json.Unmarshal(endPayload, &e) != nil || e.ID != u.ID {
 		abortGuestUpload(st, syncMode)
-		writeUploadError(w, u.ID, "upload", "unknown upload", "Try again.")
+		writeResponseError(w, u.ID, "upload", "unknown upload", "Try again.")
 		return true
 	}
 	if n != u.Size || !strings.EqualFold(sum, e.SHA256) {
 		abortGuestUpload(st, syncMode)
-		writeUploadError(w, u.ID, "upload", "the upload was damaged in transit", "Try again.")
+		writeResponseError(w, u.ID, "upload", "the upload was damaged in transit", "Try again.")
 		return true
 	}
 	_ = st.SetDeadline(time.Now().Add(timeout))
 	if syncMode {
 		if _, err := st.Write([]byte{'C'}); err != nil {
-			writeUploadError(w, u.ID, "upload", "could not commit guest upload", "Try again.")
+			writeResponseError(w, u.ID, "upload", "could not commit guest upload", "Try again.")
 			return false
 		}
 	}
 	if err := st.CloseWrite(); err != nil {
-		writeUploadError(w, u.ID, "upload", "could not finish guest upload", "Try again.")
+		writeResponseError(w, u.ID, "upload", "could not finish guest upload", "Try again.")
 		return false
 	}
 	raw, err := io.ReadAll(io.LimitReader(st, 16<<10))
 	if err != nil {
-		writeUploadError(w, u.ID, "upload", "the guest did not confirm the upload", "Try again.")
+		writeResponseError(w, u.ID, "upload", "the guest did not confirm the upload", "Try again.")
 		return false
 	}
 	var resp guest.PutResp
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		writeUploadError(w, u.ID, "upload", "invalid upload reply from guest", "Try again.")
+		writeResponseError(w, u.ID, "upload", "invalid upload reply from guest", "Try again.")
 		return false
 	}
 	if resp.Error != nil {
-		_ = w.WriteJSON(proto.TResponse, proto.Response{
-			ID:    u.ID,
-			Error: cleanGuestError(resp.Error, "upload", "the upload failed", "Try again."),
-		})
+		writeResponse(w, u.ID, nil, cleanGuestError(resp.Error, "upload", "the upload failed", "Try again."))
 		return true
 	}
 	if !strings.EqualFold(resp.SHA256, sum) {
-		writeUploadError(w, u.ID, "upload", "the guest checksum did not match", "Try again.")
+		writeResponseError(w, u.ID, "upload", "the guest checksum did not match", "Try again.")
 		return true
 	}
 	cleanPath := api.CleanText(resp.Path, 512)
 	s.audit.Record(AuditEntry{Event: "upload", Session: sessionID, Detail: host.SafeName(u.Name)})
-	resBytes, _ := json.Marshal(proto.UploadResult{Path: cleanPath})
-	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: u.ID, OK: true, Result: resBytes})
+	writeResponse(w, u.ID, proto.UploadResult{Path: cleanPath}, nil)
 	return true
-}
-
-func writeUploadError(w *proto.Writer, id uint64, code, msg, hint string) {
-	_ = w.WriteJSON(proto.TResponse, proto.Response{
-		ID:    id,
-		Error: &proto.Error{Code: code, Message: msg, Hint: hint},
-	})
 }

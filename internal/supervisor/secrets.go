@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"os"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -109,7 +107,7 @@ func (s *Supervisor) readSecrets(conn net.Conn, want []string, deadline time.Tim
 		return nil, err
 	}
 	if !s.fullPeer(conn) {
-		s.serveLimited(r, w)
+		s.serveLimited(conn, r, w)
 		return nil, errors.New(host.ErrInside().Message)
 	}
 	f, err := proto.Read(r)
@@ -269,48 +267,4 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 		s.applyGuestEventLocked(ev, now, nowUTC)
 	}
 	s.mu.Unlock()
-}
-
-// snapshotManifest returns a copy of m safe to marshal or save after releasing
-// s.mu. Callers must hold s.mu.
-func snapshotManifest(m *host.Manifest) host.Manifest {
-	cp := *m
-	if m.Wall != nil {
-		w := *m.Wall
-		cp.Wall = &w
-	}
-	if m.Usage != nil {
-		cp.Usage = m.Usage.Clone()
-	}
-	if m.Guest != nil {
-		g := *m.Guest
-		g.Ports = slices.Clone(g.Ports)
-		if g.Mem != nil {
-			mem := *g.Mem
-			g.Mem = &mem
-		}
-		cp.Guest = &g
-	}
-	cp.Agent.IDHistory = slices.Clone(m.Agent.IDHistory)
-	cp.Labels = maps.Clone(m.Labels)
-	cp.GrantedPorts = slices.Clone(m.GrantedPorts)
-	cp.MissingSecrets = slices.Clone(m.MissingSecrets)
-	cp.Pulled = slices.Clone(m.Pulled)
-	cp.Held = slices.Clone(m.Held)
-	return cp
-}
-
-// save snapshots the latest manifest under saveMu so concurrent writers never
-// overwrite newer state with a stale copy.
-func (s *Supervisor) save(last bool) error {
-	s.saveMu.Lock()
-	defer s.saveMu.Unlock()
-	if s.closed {
-		return nil
-	}
-	s.mu.Lock()
-	cp := snapshotManifest(s.m)
-	s.mu.Unlock()
-	s.closed = last
-	return cp.Save()
 }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -24,29 +23,38 @@ const (
 	// holder stream (spec 5.3). TOutput and TSnapshot carry raw terminal bytes
 	// up to proto.MaxFrame.
 	maxGuestControlFrame = 64 << 10
+	// sessionHelloTimeout bounds waiting for the client's THello handshake on
+	// the session socket so idle peers cannot pin goroutines or connection slots.
+	sessionHelloTimeout = 5 * time.Second
+	// maxSupervisorConns caps concurrent accepted connections on primary and
+	// child session sockets.
+	maxSupervisorConns = 256
 )
 
-// allowedFromClientAttach lists frame types the supervisor accepts from a
-// connected bridge/client on the session socket while attached (spec 6.3).
-func allowedFromClientAttach(t proto.Type) bool {
-	switch t {
-	case proto.TInput, proto.TResize, proto.TDetach, proto.TTrace, proto.TPing:
-		return true
-	default:
-		return false
+func (s *Supervisor) helloTimeout() time.Duration {
+	if s.helloTimeoutOverride > 0 {
+		return s.helloTimeoutOverride
 	}
+	return sessionHelloTimeout
 }
 
-// allowedFromGuest lists frame types the supervisor forwards from a guest
-// holder stream to the bridge (spec 6.3). Any other type closes the connection.
-func allowedFromGuest(t proto.Type) bool {
-	switch t {
-	case proto.THello, proto.TError, proto.TPong, proto.TResponse,
-		proto.TAttached, proto.TOutput, proto.TSnapshot, proto.TEnded, proto.TEvent:
-		return true
-	default:
-		return false
+func (s *Supervisor) maxConns() int {
+	if s.maxConnsOverride > 0 {
+		return s.maxConnsOverride
 	}
+	return maxSupervisorConns
+}
+
+func writeResponse(w *proto.Writer, id uint64, v any, perr *proto.Error) {
+	resp := proto.Response{ID: id, OK: perr == nil, Error: perr}
+	if perr == nil && v != nil {
+		resp.Result, _ = json.Marshal(v)
+	}
+	_ = w.WriteJSON(proto.TResponse, resp)
+}
+
+func writeResponseError(w *proto.Writer, id uint64, code, msg, hint string) {
+	writeResponse(w, id, nil, &proto.Error{Code: code, Message: msg, Hint: hint})
 }
 
 func (s *Supervisor) fullPeer(conn net.Conn) bool {
@@ -62,6 +70,7 @@ func (s *Supervisor) serveSessionConn(sessionID string, conn net.Conn) {
 	r := bufio.NewReaderSize(conn, 64<<10)
 	w := proto.NewWriter(conn)
 
+	_ = conn.SetDeadline(time.Now().Add(s.helloTimeout()))
 	f, err := proto.Read(r)
 	if err != nil || f.Type != proto.THello {
 		return
@@ -81,8 +90,9 @@ func (s *Supervisor) serveSessionConn(sessionID string, conn net.Conn) {
 	}); err != nil {
 		return
 	}
+	_ = conn.SetDeadline(time.Time{})
 	if !full {
-		s.serveLimited(r, w)
+		s.serveLimited(conn, r, w)
 		return
 	}
 
@@ -125,9 +135,12 @@ func (s *Supervisor) serveSessionConn(sessionID string, conn net.Conn) {
 	}
 }
 
-func (s *Supervisor) serveLimited(r *bufio.Reader, w *proto.Writer) {
+func (s *Supervisor) serveLimited(conn net.Conn, r *bufio.Reader, w *proto.Writer) {
 	refusal := host.ErrInside()
 	for {
+		if conn != nil {
+			_ = conn.SetReadDeadline(time.Now().Add(s.helloTimeout()))
+		}
 		f, err := proto.Read(r)
 		if err != nil {
 			return
@@ -159,85 +172,25 @@ func (s *Supervisor) refuseFrame(dir string, t proto.Type) {
 }
 
 func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Reader, w *proto.Writer, req proto.Request) bool {
-	reply := func(v any, perr *proto.Error) {
-		resp := proto.Response{ID: req.ID, OK: perr == nil, Error: perr}
-		if v != nil {
-			resp.Result, _ = json.Marshal(v)
-		}
-		_ = w.WriteJSON(proto.TResponse, resp)
-	}
 	switch req.Op {
 	case "info":
-		s.mu.Lock()
-		sess := s.sessions[sessionID]
-		if sess == nil {
-			s.mu.Unlock()
-			reply(nil, &proto.Error{Code: "not_found", Message: "session not in sandbox", Hint: "List sessions with ls."})
-			return true
-		}
-		m := snapshotManifest(sess.m)
-		s.mu.Unlock()
-		reply(m, nil)
+		s.handleInfo(sessionID, w, req)
 	case api.OpRename:
-		var args struct {
-			Name string `json:"name"`
-		}
-		if json.Unmarshal(req.Args, &args) != nil || strings.TrimSpace(args.Name) == "" {
-			reply(nil, &proto.Error{Code: "bad_request", Message: "a name is needed", Hint: "Pass a non-empty name."})
-			return true
-		}
-		name := strings.TrimSpace(args.Name)
-		s.mu.Lock()
-		sess := s.sessions[sessionID]
-		if sess == nil {
-			s.mu.Unlock()
-			reply(nil, &proto.Error{Code: "not_found", Message: "session not in sandbox", Hint: "List sessions with ls."})
-			return true
-		}
-		prevName := sess.m.Name
-		sess.m.Name = name
-		s.mu.Unlock()
-		var saveErr error
-		if sessionID == s.id {
-			saveErr = s.save(false)
-		} else {
-			saveErr = s.saveChild(sessionID)
-		}
-		if saveErr != nil {
-			s.mu.Lock()
-			if cur := s.sessions[sessionID]; cur != nil && cur.m != nil && cur.m.Name == name {
-				cur.m.Name = prevName
-			}
-			s.mu.Unlock()
-			reply(nil, &proto.Error{
-				Code:    "save_failed",
-				Message: "could not save renamed session: " + saveErr.Error(),
-				Hint:    "Check disk space and permissions on the host.",
-			})
-			return true
-		}
-		s.audit.Record(AuditEntry{Event: "rename", Session: sessionID, Detail: api.CleanText(name, 100)})
-		reply(api.RenameResult{Name: name}, nil)
+		s.handleRename(sessionID, w, req)
 	case "sockets":
-		reply(host.SocketsState{PeerCheck: s.peerCheck, Version: version.Version}, nil)
+		writeResponse(w, req.ID, host.SocketsState{PeerCheck: s.peerCheck, Version: version.Version}, nil)
 	case "hook":
-		reply(nil, host.ErrNoHooksHere())
+		writeResponse(w, req.ID, nil, host.ErrNoHooksHere())
 		return false
 	case "secrets":
-		reply(nil, &proto.Error{Code: "forbidden", Message: "the session has already started", Hint: "Pass secrets when starting or resuming a session."})
+		writeResponseError(w, req.ID, "forbidden", "the session has already started", "Pass secrets when starting or resuming a session.")
 		return false
 	case api.OpArm:
 		s.handleArm(w, req)
 	case api.OpStop:
 		s.handleStopRequest(w, req)
 	case "kill":
-		if sessionID != s.id {
-			s.killChildSession(sessionID)
-			reply(map[string]bool{"killed": true}, nil)
-			return false
-		}
-		reply(map[string]bool{"killed": true}, nil)
-		go s.requestStop("killed by request", false)
+		return s.handleKill(sessionID, w, req)
 	case api.OpSpawn:
 		s.handleSpawn(w, req)
 	case api.OpExec:
@@ -284,14 +237,76 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 	case api.OpPorts:
 		s.handlePorts(sessionID, w, req)
 	case api.OpDebugStart, api.OpDebugStop, api.OpDebugProfile, api.OpDebugSave:
-		if !s.isWallNone() {
-			reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown request " + req.Op, Hint: "Update the host helper."})
+		if !s.isWallNoneSafe() {
+			writeResponseError(w, req.ID, "unknown_op", "unknown request "+req.Op, "Update the host helper.")
 			return true
 		}
 		s.forwardDebugRequest(sessionID, w, req)
 	default:
-		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown request " + req.Op, Hint: "Update the host helper."})
+		writeResponseError(w, req.ID, "unknown_op", "unknown request "+req.Op, "Update the host helper.")
 	}
+	return true
+}
+
+func (s *Supervisor) handleInfo(sessionID string, w *proto.Writer, req proto.Request) {
+	s.mu.Lock()
+	sess := s.sessions[sessionID]
+	if sess == nil || sess.m == nil {
+		s.mu.Unlock()
+		writeResponseError(w, req.ID, "not_found", "session not in sandbox", "List sessions with ls.")
+		return
+	}
+	m := snapshotManifest(sess.m)
+	s.mu.Unlock()
+	writeResponse(w, req.ID, m, nil)
+}
+
+func (s *Supervisor) handleRename(sessionID string, w *proto.Writer, req proto.Request) {
+	var args struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(req.Args, &args) != nil || strings.TrimSpace(args.Name) == "" {
+		writeResponseError(w, req.ID, "bad_request", "a name is needed", "Pass a non-empty name.")
+		return
+	}
+	name := strings.TrimSpace(args.Name)
+	s.mu.Lock()
+	sess := s.sessions[sessionID]
+	if sess == nil || sess.m == nil {
+		s.mu.Unlock()
+		writeResponseError(w, req.ID, "not_found", "session not in sandbox", "List sessions with ls.")
+		return
+	}
+	prevName := sess.m.Name
+	sess.m.Name = name
+	s.mu.Unlock()
+	var saveErr error
+	if sessionID == s.id {
+		saveErr = s.save(false)
+	} else {
+		saveErr = s.saveChild(sessionID)
+	}
+	if saveErr != nil {
+		s.mu.Lock()
+		if cur := s.sessions[sessionID]; cur != nil && cur.m != nil && cur.m.Name == name {
+			cur.m.Name = prevName
+		}
+		s.mu.Unlock()
+		writeResponseError(w, req.ID, "save_failed", "could not save renamed session: "+saveErr.Error(), "Check disk space and permissions on the host.")
+		return
+	}
+	s.audit.Record(AuditEntry{Event: "rename", Session: sessionID, Detail: api.CleanText(name, 100)})
+	writeResponse(w, req.ID, api.RenameResult{Name: name}, nil)
+}
+
+func (s *Supervisor) handleKill(sessionID string, w *proto.Writer, req proto.Request) bool {
+	if sessionID != s.id {
+		s.killChildSession(sessionID)
+		writeResponse(w, req.ID, map[string]bool{"killed": true}, nil)
+		return false
+	}
+	writeResponse(w, req.ID, map[string]bool{"killed": true}, nil)
+	go s.requestStop("killed by request", false)
 	return true
 }
 
@@ -323,7 +338,7 @@ func (s *Supervisor) openHolderStream(ctx context.Context, sessionID string) (*l
 
 func (s *Supervisor) forwardHolderRequest(sessionID string, w *proto.Writer, req proto.Request) {
 	fail := func(code, msg, hint string) {
-		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: &proto.Error{Code: code, Message: msg, Hint: hint}})
+		writeResponseError(w, req.ID, code, msg, hint)
 	}
 	if req.Op == api.OpSend {
 		var args struct {
@@ -398,111 +413,5 @@ func (s *Supervisor) forwardHolderRequest(sessionID string, w *proto.Writer, req
 		_ = w.WriteJSON(proto.TResponse, resp)
 	default:
 		_ = w.WriteJSON(proto.TResponse, resp)
-	}
-}
-
-// handleAttach pumps frames between conn (the bridge) and a link.KindHolder
-// stream. It enforces the frame-type allowlist in both directions and NEVER
-// reads or modifies TOutput or TSnapshot payloads (byte-exact).
-func (s *Supervisor) handleAttach(sessionID string, conn net.Conn, r *bufio.Reader, w *proto.Writer, attachFrame proto.Frame) {
-	s.attached.Add(1)
-	defer s.attached.Add(-1)
-	var a proto.Attach
-	if json.Unmarshal(attachFrame.Payload, &a) == nil {
-		s.noteAttach(sessionID, a)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	st, hr, hw, err := s.openHolderStream(ctx, sessionID)
-	cancel()
-	if err != nil {
-		_ = w.WriteJSON(proto.TError, proto.Error{Code: "attach_failed", Message: err.Error(), Hint: "List sessions; it may have been stopped."})
-		return
-	}
-	if err := hw.Write(proto.TAttach, attachFrame.Payload); err != nil {
-		_ = st.Close()
-		return
-	}
-	s.everAttached.Store(true)
-
-	var closeOnce sync.Once
-	closeBoth := func() {
-		closeOnce.Do(func() {
-			_ = st.Close()
-			_ = conn.Close()
-		})
-	}
-	defer closeBoth()
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		defer closeBoth()
-		s.pumpGuestToBridge(hr, w)
-	}()
-	go func() {
-		defer wg.Done()
-		defer closeBoth()
-		s.pumpBridgeToGuest(r, w, hw)
-	}()
-	wg.Wait()
-}
-
-// pumpGuestToBridge forwards allowlisted frames from the guest holder stream to
-// the bridge without ever reading or mutating TOutput or TSnapshot payloads.
-func (s *Supervisor) pumpGuestToBridge(hr *bufio.Reader, w *proto.Writer) {
-	for {
-		f, err := proto.Read(hr)
-		if err != nil {
-			return
-		}
-		if !allowedFromGuest(f.Type) {
-			s.refuseFrame("guest", f.Type)
-			return
-		}
-		if f.Type != proto.TOutput && f.Type != proto.TSnapshot && len(f.Payload) > maxGuestControlFrame {
-			s.refuseFrame("guest", f.Type)
-			return
-		}
-		payload := f.Payload
-		if f.Type == proto.TAttached && !s.isWallNone() {
-			payload = markAttachedWalled(payload)
-		}
-		if err := w.Write(f.Type, payload); err != nil {
-			return
-		}
-	}
-}
-
-// pumpBridgeToGuest forwards allowlisted attach frames from the bridge to the
-// guest holder stream.
-func (s *Supervisor) pumpBridgeToGuest(r *bufio.Reader, w, hw *proto.Writer) {
-	for {
-		f, err := proto.Read(r)
-		if err != nil {
-			return
-		}
-		if !allowedFromClientAttach(f.Type) {
-			s.refuseFrame("client", f.Type)
-			return
-		}
-		if !s.forwardAttachFrame(f, w, hw) {
-			return
-		}
-	}
-}
-
-func (s *Supervisor) forwardAttachFrame(f proto.Frame, w, hw *proto.Writer) bool {
-	switch f.Type {
-	case proto.TPing:
-		return w.Write(proto.TPong, f.Payload) == nil
-	case proto.TInput:
-		s.noteTyping(f.Payload)
-		return hw.Write(f.Type, f.Payload) == nil
-	case proto.TDetach:
-		_ = hw.Write(f.Type, f.Payload)
-		return false
-	default:
-		return hw.Write(f.Type, f.Payload) == nil
 	}
 }

@@ -88,9 +88,13 @@ func (o Options) withDefaults() Options {
 
 // Supervisor holds one walled session's trusted state.
 type Supervisor struct {
-	id        string
-	opt       Options
-	log       *slog.Logger
+	id                   string
+	opt                  Options
+	wallNoneSet          bool
+	wallNone             bool
+	helloTimeoutOverride time.Duration
+	maxConnsOverride     int
+	log                  *slog.Logger
 	audit     *auditLog
 	ln        net.Listener
 	peerCheck bool
@@ -229,9 +233,11 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 	defer aud.Close()
 
 	s := &Supervisor{
-		id:         id,
-		opt:        opt,
-		log:        host.NewSessionLogger(lf),
+		id:          id,
+		opt:         opt,
+		wallNoneSet: true,
+		wallNone:    m.Wall != nil && m.Wall.Driver == none.DriverName,
+		log:         host.NewSessionLogger(lf),
 		audit:      aud,
 		sb:         sb,
 		m:          m,
