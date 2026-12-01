@@ -260,39 +260,50 @@ func makeOnce(p string, b []byte) error {
 func writeCacheFile(p string, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
-		return fmt.Errorf("save the session cache: %w", err)
+		return fmt.Errorf("encode %s: %w", filepath.Base(p), err)
 	}
+	return writeFileAtomic(p, b)
+}
+
+// writeFileAtomic writes b to a new private (0600) temporary file beside p and
+// atomically renames it into place.
+func writeFileAtomic(p string, b []byte) error {
 	tmp, err := writeTemp(p, b)
 	if err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, p); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("save the session cache: %w", err)
+		return fmt.Errorf("replace %s: %w", p, err)
 	}
 	return nil
 }
 
-// writeTemp writes b to a new private temporary file beside p, and returns
-// its path. Each writer has its own temporary file, so that two writers,
-// such as the launcher and a command, never rename a half-written one.
+// writeTemp writes b to a new private (0600) temporary file beside p, and
+// returns its path. Each writer has its own temporary file, so that two
+// writers never rename a half-written one.
 func writeTemp(p string, b []byte) (string, error) {
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return "", fmt.Errorf("make %s: %w", filepath.Dir(p), err)
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("make %s: %w", dir, err)
 	}
-	f, err := os.CreateTemp(filepath.Dir(p), filepath.Base(p)+".*.tmp")
+	f, err := os.CreateTemp(dir, filepath.Base(p)+".*.tmp")
 	if err != nil {
-		return "", fmt.Errorf("save the session cache: %w", err)
+		return "", fmt.Errorf("create temp file for %s: %w", filepath.Base(p), err)
 	}
-	_, werr := f.Write(b)
+	tmp := f.Name()
+	werr := f.Chmod(0o600)
+	if werr == nil {
+		_, werr = f.Write(b)
+	}
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
 	if werr != nil {
-		_ = os.Remove(f.Name())
-		return "", fmt.Errorf("save the session cache: %w", werr)
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("write %s: %w", filepath.Base(p), werr)
 	}
-	return f.Name(), nil
+	return tmp, nil
 }
 
 // removeStaleTemps removes the temporary files of the cache that a writer

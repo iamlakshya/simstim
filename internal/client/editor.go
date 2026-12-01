@@ -193,35 +193,7 @@ func ShouldShowEditorNotice() bool {
 // MarkEditorNoticeShown records that the one-time editor trust warning was
 // shown on this laptop.
 func MarkEditorNoticeShown() error {
-	path := EditorNoticePath()
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", dir, err)
-	}
-	f, err := os.CreateTemp(dir, "editor-notice.tmp-*")
-	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	tmp := f.Name()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("chmod %s: %w", path, err)
-	}
-	if _, err := f.WriteString("1\n"); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("close %s: %w", path, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename %s: %w", path, err)
-	}
-	return nil
+	return writeFileAtomic(EditorNoticePath(), []byte("1\n"))
 }
 
 // CheckLocalOpenSSH verifies the local OpenSSH client is not vulnerable to

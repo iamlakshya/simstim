@@ -4,10 +4,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
+
+const (
+	folderSessionsMaxBytes = 4 << 20 // 4 MiB
+	folderSessionsLockWait = 5 * time.Second
+)
+
+var folderSessionsMu sync.Mutex
 
 // FolderSession maps one (laptop folder, agent, host) tuple to its current
 // session on that host (decision 0061).
@@ -153,24 +163,65 @@ func ForgetFolderSessionsByID(host, sessionID string) error {
 	})
 }
 
-func loadFolderSessions() folderSessionsFile {
+func loadFolderSessionsStrict(p string) (folderSessionsFile, error) {
 	var doc folderSessionsFile
-	b, err := os.ReadFile(folderSessionsPath())
-	if err != nil {
-		return doc
+	f, err := os.Open(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return doc, nil
 	}
-	_ = json.Unmarshal(b, &doc)
+	if err != nil {
+		return doc, fmt.Errorf("open folder sessions %s: %w", p, err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, folderSessionsMaxBytes+1))
+	if err != nil {
+		return doc, fmt.Errorf("read folder sessions %s: %w", p, err)
+	}
+	if int64(len(b)) > folderSessionsMaxBytes {
+		return doc, fmt.Errorf("folder sessions %s exceeds %d byte cap", p, folderSessionsMaxBytes)
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return doc, fmt.Errorf("decode folder sessions %s: %w", p, err)
+	}
+	return doc, nil
+}
+
+func loadFolderSessions() folderSessionsFile {
+	doc, err := loadFolderSessionsStrict(folderSessionsPath())
+	if err != nil {
+		DebugLog().Debug("folder sessions unreadable", "err", err)
+		return folderSessionsFile{}
+	}
 	return doc
 }
 
 func updateFolderSessions(edit func(*folderSessionsFile) bool) error {
+	folderSessionsMu.Lock()
+	defer folderSessionsMu.Unlock()
+
 	p := folderSessionsPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return fmt.Errorf("make %s: %w", filepath.Dir(p), err)
 	}
-	doc := loadFolderSessions()
+	unlock, err := lockPath(p+".lock", folderSessionsLockWait, true)
+	if err != nil {
+		return fmt.Errorf("lock folder sessions: %w", err)
+	}
+	defer unlock()
+
+	doc, err := loadFolderSessionsStrict(p)
+	if err != nil {
+		return err
+	}
 	if !edit(&doc) {
 		return nil
 	}
-	return writeCacheFile(p, doc)
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("encode folder sessions: %w", err)
+	}
+	if int64(len(b)) > folderSessionsMaxBytes {
+		return fmt.Errorf("folder sessions exceeds %d byte cap (%d bytes)", folderSessionsMaxBytes, len(b))
+	}
+	return writeFileAtomic(p, b)
 }

@@ -1,8 +1,10 @@
 package client
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -89,5 +91,63 @@ func TestFolderSessionMappingRoundTrip(t *testing.T) {
 	}
 	if _, ok := LookupFolderSession(realDir, "codex", "box"); ok {
 		t.Fatal("codex mapping survived ForgetFolderSession")
+	}
+}
+
+func TestFolderSessionConcurrentUpdatesAndCorruptPreservation(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", base)
+
+	const n = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		dir := filepath.Join(base, fmt.Sprintf("proj-%02d", i))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		wg.Add(1)
+		go func(i int, dir string) {
+			defer wg.Done()
+			errs <- RememberFolderSession(FolderSession{
+				Folder:    dir,
+				Agent:     "claude",
+				Host:      "box",
+				SessionID: fmt.Sprintf("sess%04d", i),
+			})
+		}(i, dir)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent RememberFolderSession: %v", err)
+		}
+	}
+	for i := range n {
+		dir := filepath.Join(base, fmt.Sprintf("proj-%02d", i))
+		got, ok := LookupFolderSession(dir, "claude", "box")
+		if !ok || got.SessionID != fmt.Sprintf("sess%04d", i) {
+			t.Fatalf("lost concurrent folder mapping %d: got=%+v ok=%v", i, got, ok)
+		}
+	}
+
+	// Corrupt JSON must not be silently wiped by a subsequent RememberFolderSession.
+	corrupt := []byte("{broken json")
+	p := folderSessionsPath()
+	if err := os.WriteFile(p, corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RememberFolderSession(FolderSession{
+		Folder:    filepath.Join(base, "proj-00"),
+		Agent:     "claude",
+		Host:      "box",
+		SessionID: "new00001",
+	}); err == nil {
+		t.Fatal("RememberFolderSession succeeded on corrupt folder-sessions.json, want error")
+	}
+	gotRaw, err := os.ReadFile(p)
+	if err != nil || string(gotRaw) != string(corrupt) {
+		t.Fatalf("corrupt folder-sessions.json was modified: %q, %v", gotRaw, err)
 	}
 }

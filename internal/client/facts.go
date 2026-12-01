@@ -332,13 +332,8 @@ func saveFactsCacheUpdates(ctx context.Context, updates map[string]CachedHostFac
 		return
 	}
 	b = append(b, '\n')
-	cachePath := factsCachePath(ctx)
-	tmp, err := writeTemp(cachePath, b)
-	if err != nil {
-		return
-	}
-	if err := os.Rename(tmp, cachePath); err != nil {
-		_ = os.Remove(tmp)
+	if err := writeFileAtomic(factsCachePath(ctx), b); err != nil {
+		DebugLog().Debug("save facts cache failed", "err", err)
 	}
 }
 

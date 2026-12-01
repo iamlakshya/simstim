@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -427,6 +429,24 @@ func TestHealthCacheAndSummary(t *testing.T) {
 	cache = LoadHealthCache()
 	if cache["box"].Draining != "" || len(cache["box"].Health) != 0 {
 		t.Fatalf("after undrain cache = %+v", cache["box"])
+	}
+
+	const n = 20
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			SaveHostHealth(fmt.Sprintf("host-%02d", i), &api.DrainResult{Draining: true, Reason: "maint"}, nil)
+		}(i)
+	}
+	wg.Wait()
+	cache = LoadHealthCache()
+	for i := range n {
+		name := fmt.Sprintf("host-%02d", i)
+		if cache[name].Draining != "maint" {
+			t.Fatalf("concurrent SaveHostHealth lost %s: %+v", name, cache[name])
+		}
 	}
 }
 

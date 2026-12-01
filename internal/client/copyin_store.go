@@ -2,14 +2,21 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 )
 
-const copyInStoreMaxBytes = 1 << 20 // 1 MiB
+const (
+	copyInStoreMaxBytes = 1 << 20 // 1 MiB
+	copyInStoreLockWait = 5 * time.Second
+)
 
 var copyInStoreMu sync.Mutex
 
@@ -27,7 +34,20 @@ func RememberCopyIn(host, sessionID string, specs []string) error {
 	copyInStoreMu.Lock()
 	defer copyInStoreMu.Unlock()
 
-	records := loadCopyInRecordsLocked()
+	dir := StateDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create state folder: %w", err)
+	}
+	unlock, err := lockPath(copyInStorePath()+".lock", copyInStoreLockWait, true)
+	if err != nil {
+		return fmt.Errorf("lock copy-in store: %w", err)
+	}
+	defer unlock()
+
+	records, err := loadCopyInRecordsLocked()
+	if err != nil {
+		return err
+	}
 	records[copyInStoreKey(host, sessionID)] = slices.Clone(specs)
 	return saveCopyInRecordsLocked(records)
 }
@@ -41,7 +61,11 @@ func SavedCopyIn(host, sessionID string) []string {
 	copyInStoreMu.Lock()
 	defer copyInStoreMu.Unlock()
 
-	records := loadCopyInRecordsLocked()
+	records, err := loadCopyInRecordsLocked()
+	if err != nil {
+		DebugLog().Debug("copy-in store unreadable", "err", err)
+		return nil
+	}
 	return slices.Clone(records[copyInStoreKey(host, sessionID)])
 }
 
@@ -53,71 +77,88 @@ func ForgetCopyIn(host, sessionID string) {
 	copyInStoreMu.Lock()
 	defer copyInStoreMu.Unlock()
 
-	records := loadCopyInRecordsLocked()
+	p := copyInStorePath()
+	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	unlock, err := lockPath(p+".lock", copyInStoreLockWait, true)
+	if err != nil {
+		DebugLog().Debug("lock copy-in store failed", "err", err)
+		return
+	}
+	defer unlock()
+
+	records, err := loadCopyInRecordsLocked()
+	if err != nil {
+		DebugLog().Debug("copy-in store unreadable during forget", "err", err)
+		return
+	}
 	key := copyInStoreKey(host, sessionID)
 	if _, ok := records[key]; !ok {
 		return
 	}
 	delete(records, key)
-	_ = saveCopyInRecordsLocked(records)
+	if err := saveCopyInRecordsLocked(records); err != nil {
+		DebugLog().Debug("save copy-in store failed during forget", "err", err)
+	}
 }
 
-func loadCopyInRecordsLocked() map[string][]string {
-	path := copyInStorePath()
-	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > copyInStoreMaxBytes {
-		return map[string][]string{}
+func loadCopyInRecordsLocked() (map[string][]string, error) {
+	p := copyInStorePath()
+	fi, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string][]string{}, nil
 	}
-	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return map[string][]string{}
+		return nil, fmt.Errorf("inspect copy-in store %s: %w", p, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("copy-in store %s is not a regular file", p)
+	}
+	if fi.Size() > copyInStoreMaxBytes {
+		return nil, fmt.Errorf("copy-in store %s exceeds %d byte cap", p, copyInStoreMaxBytes)
+	}
+	root, err := os.OpenRoot(filepath.Dir(p))
+	if err != nil {
+		return nil, fmt.Errorf("open state folder for copy-in store: %w", err)
 	}
 	defer root.Close()
-	b, err := root.ReadFile(filepath.Base(path))
+	f, err := root.Open(filepath.Base(p))
 	if err != nil {
-		return map[string][]string{}
+		if errors.Is(err, fs.ErrNotExist) {
+			return map[string][]string{}, nil
+		}
+		return nil, fmt.Errorf("open copy-in store %s: %w", p, err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, copyInStoreMaxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read copy-in store %s: %w", p, err)
+	}
+	if int64(len(b)) > copyInStoreMaxBytes {
+		return nil, fmt.Errorf("copy-in store %s exceeds %d byte cap", p, copyInStoreMaxBytes)
 	}
 	var records map[string][]string
-	if err := json.Unmarshal(b, &records); err != nil || records == nil {
-		return map[string][]string{}
+	if err := json.Unmarshal(b, &records); err != nil {
+		return nil, fmt.Errorf("decode copy-in store %s: %w", p, err)
 	}
-	return records
+	if records == nil {
+		records = map[string][]string{}
+	}
+	return records, nil
 }
 
 func saveCopyInRecordsLocked(records map[string][]string) error {
-	dir := StateDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create state folder: %w", err)
-	}
 	data, err := json.MarshalIndent(records, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode copy-in records: %w", err)
 	}
-	f, err := os.CreateTemp(dir, ".copy-in-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create copy-in temp file: %w", err)
+	data = append(data, '\n')
+	if int64(len(data)) > copyInStoreMaxBytes {
+		return fmt.Errorf("copy-in store exceeds %d byte cap (%d bytes)", copyInStoreMaxBytes, len(data))
 	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("chmod copy-in temp file: %w", err)
-	}
-	if _, err := f.Write(append(data, '\n')); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write copy-in records: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close copy-in temp file: %w", err)
-	}
-	if err := os.Rename(tmp, copyInStorePath()); err != nil {
+	if err := writeFileAtomic(copyInStorePath(), data); err != nil {
 		return fmt.Errorf("save copy-in records: %w", err)
 	}
-	cleanup = false
 	return nil
 }
