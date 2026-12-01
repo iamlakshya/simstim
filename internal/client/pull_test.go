@@ -1,8 +1,12 @@
 package client
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -82,4 +86,74 @@ func TestShellQuotePullArgs(t *testing.T) {
 			t.Errorf("ShellQuote(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestRunLegacySSHFetchConcurrentOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake git")
+	}
+
+	writeFakeGit := func(t *testing.T, script string) string {
+		t.Helper()
+		binDir := t.TempDir()
+		gitPath := filepath.Join(binDir, "git")
+		if err := os.WriteFile(gitPath, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+			t.Fatalf("write fake git: %v", err)
+		}
+		return binDir
+	}
+
+	t.Run("concurrent_stdout_and_stderr_prefers_stderr_without_race", func(t *testing.T) {
+		binDir := writeFakeGit(t, `
+(
+  i=0
+  while [ "$i" -lt 200 ]; do
+    printf 'stdout-line-%d\n' "$i"
+    i=$((i + 1))
+  done
+) &
+(
+  i=0
+  while [ "$i" -lt 200 ]; do
+    printf 'stderr-boom-%d\n' "$i" >&2
+    i=$((i + 1))
+  done
+) &
+wait
+exit 1
+`)
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		err := runLegacySSHFetch(context.Background(), t.TempDir(), "ssh -o BatchMode=yes", "dev@box:/repo", "+refs/heads/main:refs/test/q", "dev@box")
+		var ue *UserError
+		if !errors.As(err, &ue) {
+			t.Fatalf("err = %v, want *UserError", err)
+		}
+		if ue.Code != "fetch_failed" {
+			t.Fatalf("Code = %q, want fetch_failed", ue.Code)
+		}
+		if !strings.Contains(ue.Msg, "stderr-boom-0") {
+			t.Fatalf("Msg = %q, want stderr output", ue.Msg)
+		}
+		if strings.Contains(ue.Msg, "stdout-line-") {
+			t.Fatalf("Msg = %q, should not mix stdout into stderr message", ue.Msg)
+		}
+		if !strings.Contains(ue.Hint, "ssh dev@box") {
+			t.Fatalf("Hint = %q, want ssh command hint", ue.Hint)
+		}
+	})
+
+	t.Run("falls_back_to_stdout_when_stderr_empty", func(t *testing.T) {
+		binDir := writeFakeGit(t, "printf 'stdout-only failure\\n'\nexit 1\n")
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		err := runLegacySSHFetch(context.Background(), t.TempDir(), "ssh", "dev@box:/repo", "+refs/heads/main:refs/test/q", "dev@box")
+		var ue *UserError
+		if !errors.As(err, &ue) {
+			t.Fatalf("err = %v, want *UserError", err)
+		}
+		if !strings.Contains(ue.Msg, "stdout-only failure") {
+			t.Fatalf("Msg = %q, want stdout fallback", ue.Msg)
+		}
+	})
 }

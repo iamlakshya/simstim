@@ -216,29 +216,8 @@ func PullLegacySSH(ctx context.Context, h Host, s *Session, opt PullBundleOption
 	prevQSHAs := sessionQuarantineSHAs(ctx, opt.LocalRepo, h.Name, s.ID)
 	refspec := "+refs/heads/" + repo.Branch + ":" + qRef
 
-	fetchCmd := exec.CommandContext(ctx, "git",
-		"-C", opt.LocalRepo,
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-		"-c", "transfer.fsckObjects=true",
-		"-c", "fetch.fsckObjects=true",
-		"fetch", "--no-tags", h.SSH+":"+repo.Root, refspec,
-	)
-	fetchCmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+sshCmd)
-	fetchCmd.WaitDelay = 2 * time.Second
-	var outBuf bytes.Buffer
-	fetchCmd.Stdout = &limitedBuffer{buf: &outBuf, max: localGitMaxStderrBytes}
-	fetchCmd.Stderr = &limitedBuffer{buf: &outBuf, max: localGitMaxStderrBytes}
-	if err := fetchCmd.Run(); err != nil {
-		msg := strings.TrimSpace(outBuf.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return PullBundleResult{}, &UserError{
-			Msg:  "git fetch failed: " + CleanLine(msg),
-			Hint: "Check that " + SSHCommand(h.SSH) + " works, then run the git fetch yourself.",
-			Code: "fetch_failed",
-		}
+	if err := runLegacySSHFetch(ctx, opt.LocalRepo, sshCmd, h.SSH+":"+repo.Root, refspec, h.SSH); err != nil {
+		return PullBundleResult{}, err
 	}
 
 	qSHA, err := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", qRef)
@@ -277,4 +256,35 @@ func PullLegacySSH(ctx context.Context, h Host, s *Session, opt PullBundleOption
 		Stat:          stat,
 		Review:        rev,
 	}, nil
+}
+
+func runLegacySSHFetch(ctx context.Context, localRepo, sshCmd, remoteURL, refspec, sshTarget string) error {
+	fetchCmd := exec.CommandContext(ctx, "git",
+		"-C", localRepo,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "transfer.fsckObjects=true",
+		"-c", "fetch.fsckObjects=true",
+		"fetch", "--no-tags", remoteURL, refspec,
+	)
+	fetchCmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+sshCmd)
+	fetchCmd.WaitDelay = 2 * time.Second
+	var stdout, stderr bytes.Buffer
+	fetchCmd.Stdout = &limitedBuffer{buf: &stdout, max: localGitMaxStderrBytes}
+	fetchCmd.Stderr = &limitedBuffer{buf: &stderr, max: localGitMaxStderrBytes}
+	if err := fetchCmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return &UserError{
+			Msg:  "git fetch failed: " + CleanLine(msg),
+			Hint: "Check that " + SSHCommand(sshTarget) + " works, then run the git fetch yourself.",
+			Code: "fetch_failed",
+		}
+	}
+	return nil
 }
