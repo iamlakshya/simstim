@@ -176,26 +176,7 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	m.Agent.Argv = argv
 	now := time.Now().UTC()
 	if !isWalled(m) {
-		// Sessions started before P6.3 had no Wall record; restoring or
-		// resuming them moves them onto the supervisor path via the none driver
-		// (isolation spec 21.6).
-		if m.Wall == nil {
-			m.Wall = &WallRecord{
-				Level:   api.LevelNone,
-				Driver:  none.DriverName,
-				Version: version.Version,
-				At:      now,
-			}
-		} else {
-			wCopy := *m.Wall
-			wCopy.Level = api.LevelNone
-			wCopy.Driver = none.DriverName
-			if wCopy.Version == "" {
-				wCopy.Version = version.Version
-			}
-			m.Wall = &wCopy
-		}
-		m.Env = withHookSocketPath(m.Env, paths.GuestHookSocket(m.ID))
+		ensureUnwalledWallRecord(m, now)
 	}
 	m.RunHook = resumeHook(m)
 	m.Run.BootID = BootID()
@@ -213,28 +194,9 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	delete(m.Labels, MemoryFallbackLabel)
 	m.Labels = withLabel(m.Labels, a.label, now.Format(time.RFC3339Nano))
 	m.Status = Status{State: StateStarting, Since: now, Reason: a.reason + ": " + why}
-	admitted := false
-	if isWalled(m) && m.SandboxOf == "" {
-		lockedDown, lstateErr := hostLockdownState()
-		if lstateErr != nil {
-			return argv, why, UserError("lockdown_unreadable", "cannot read host lockdown state: "+lstateErr.Error(), "Check permissions on lockdown.json in the host state folder.")
-		}
-		if _, lerr := SyncManifestLockdown(m, lockedDown); lerr != nil {
-			return argv, why, lerr
-		}
-		if aerr := admitSandboxWith(m, admitOptions{
-			Verb:         a.admitVerb(),
-			Count:        1,
-			SkipDrain:    a.skipDrain,
-			StatusReason: m.Status.Reason,
-		}); aerr != nil {
-			return argv, why, aerr
-		}
-		admitted = true
-	} else {
-		if err := m.Save(); err != nil {
-			return argv, why, err
-		}
+	admitted, err := admitOrSaveStartAgain(m, a)
+	if err != nil {
+		return argv, why, err
 	}
 	if err := startSessionProc(m); err != nil {
 		if admitted {
@@ -243,14 +205,7 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 		return argv, why, err
 	}
 	if err := deliverSecrets(m.ID, a.secrets); err != nil {
-		stopHolder(m.ID, m)
-		if admitted {
-			releaseAdmittedReservation(m, err)
-		} else {
-			m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
-			m.Status = Status{State: StateErrored, Since: time.Now().UTC(), Source: "host", Reason: err.Error()}
-			_ = m.Save()
-		}
+		cleanupFailedRestart(m, admitted, err)
 		return argv, why, err
 	}
 	// The holder answers on its socket before it starts the agent, as New
@@ -271,6 +226,62 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 		wakeSandboxChildren(m.ID)
 	}
 	return argv, why, nil
+}
+
+func ensureUnwalledWallRecord(m *Manifest, now time.Time) {
+	// Sessions started before P6.3 had no Wall record; restoring or
+	// resuming them moves them onto the supervisor path via the none driver
+	// (isolation spec 21.6).
+	if m.Wall == nil {
+		m.Wall = &WallRecord{
+			Level:   api.LevelNone,
+			Driver:  none.DriverName,
+			Version: version.Version,
+			At:      now,
+		}
+	} else {
+		wCopy := *m.Wall
+		wCopy.Level = api.LevelNone
+		wCopy.Driver = none.DriverName
+		if wCopy.Version == "" {
+			wCopy.Version = version.Version
+		}
+		m.Wall = &wCopy
+	}
+	m.Env = withHookSocketPath(m.Env, paths.GuestHookSocket(m.ID))
+}
+
+func admitOrSaveStartAgain(m *Manifest, a again) (bool, error) {
+	if isWalled(m) && m.SandboxOf == "" {
+		lockedDown, err := hostLockdownState()
+		if err != nil {
+			return false, UserError("lockdown_unreadable", "cannot read host lockdown state: "+err.Error(), "Check permissions on lockdown.json in the host state folder.")
+		}
+		if _, err := SyncManifestLockdown(m, lockedDown); err != nil {
+			return false, err
+		}
+		if err := admitSandboxWith(m, admitOptions{
+			Verb:         a.admitVerb(),
+			Count:        1,
+			SkipDrain:    a.skipDrain,
+			StatusReason: m.Status.Reason,
+		}); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, m.Save()
+}
+
+func cleanupFailedRestart(m *Manifest, admitted bool, cause error) {
+	stopHolder(m.ID, m)
+	if admitted {
+		releaseAdmittedReservation(m, cause)
+		return
+	}
+	m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
+	m.Status = Status{State: StateErrored, Since: time.Now().UTC(), Source: "host", Reason: cause.Error()}
+	_ = m.Save()
 }
 
 // resumeHook is the hook that runs before the agent of m starts again: the

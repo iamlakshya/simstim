@@ -79,56 +79,62 @@ func UnpulledCommits(m *Manifest) (int, error) {
 	}
 	total := 0
 	checked := map[string]bool{}
-	countDir := func(dir, base string, requireRepo bool) error {
-		if dir == "" {
-			return nil
-		}
-		clean := filepath.Clean(dir)
-		if checked[clean] {
-			return nil
-		}
-		checked[clean] = true
-		if _, err := os.Stat(filepath.Join(clean, ".git")); err != nil {
-			if errors.Is(err, os.ErrNotExist) && !requireRepo {
-				return nil
-			}
-			return fmt.Errorf("inspect repository %s: %w", clean, err)
-		}
-		if base == "" && len(m.SeedHeads) > 0 {
-			if sha := m.SeedHeads[hostToGuestPath(m, clean)]; sha != "" {
-				base = sha
-			} else if sha := m.SeedHeads[clean]; sha != "" {
-				base = sha
-			}
-		}
-		ans, err := gitOp(gitOpUnpulledCount, gitOpRequest{
-			Unpulled: &unpulledArgs{Dir: clean, Base: base, Pulled: m.Pulled},
-		})
-		if err != nil {
-			return fmt.Errorf("count unpulled commits in %s: %w", clean, err)
-		}
-		if ans.Count > 0 {
-			total += ans.Count
-		}
-		return nil
-	}
-
 	for _, r := range m.SeedRepos {
-		if err := countDir(r.Dir, r.SeedHead, true); err != nil {
+		n, err := unpulledCommitsInDir(m, checked, r.Dir, r.SeedHead, true)
+		if err != nil {
 			return 0, err
 		}
+		total += n
 	}
 	if m.Git != nil && m.Git.Worktree != "" {
-		if err := countDir(m.Git.Worktree, m.Git.BaseSHA, false); err != nil {
+		n, err := unpulledCommitsInDir(m, checked, m.Git.Worktree, m.Git.BaseSHA, false)
+		if err != nil {
 			return 0, err
 		}
+		total += n
 	}
 	if m.Wall != nil && m.Wall.WorkspaceHost != "" && isInsideWorkDir(m.ID, m.Wall.WorkspaceHost) {
-		if err := countDir(m.Wall.WorkspaceHost, "", false); err != nil {
+		n, err := unpulledCommitsInDir(m, checked, m.Wall.WorkspaceHost, "", false)
+		if err != nil {
 			return 0, err
 		}
+		total += n
 	}
 	return total, nil
+}
+
+func unpulledCommitsInDir(m *Manifest, checked map[string]bool, dir, base string, requireRepo bool) (int, error) {
+	if dir == "" {
+		return 0, nil
+	}
+	clean := filepath.Clean(dir)
+	if checked[clean] {
+		return 0, nil
+	}
+	checked[clean] = true
+	if _, err := os.Stat(filepath.Join(clean, ".git")); err != nil {
+		if errors.Is(err, os.ErrNotExist) && !requireRepo {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("inspect repository %s: %w", clean, err)
+	}
+	if base == "" && len(m.SeedHeads) > 0 {
+		if sha := m.SeedHeads[hostToGuestPath(m, clean)]; sha != "" {
+			base = sha
+		} else if sha := m.SeedHeads[clean]; sha != "" {
+			base = sha
+		}
+	}
+	ans, err := gitOp(gitOpUnpulledCount, gitOpRequest{
+		Unpulled: &unpulledArgs{Dir: clean, Base: base, Pulled: m.Pulled},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count unpulled commits in %s: %w", clean, err)
+	}
+	if ans.Count > 0 {
+		return ans.Count, nil
+	}
+	return 0, nil
 }
 
 func unpulledKeepMessage(name string, n int, err error) string {

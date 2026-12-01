@@ -121,17 +121,20 @@ func New(a NewArgs) (_ *SessionInfo, err error) {
 		return nil, err
 	}
 	m := buildManifest(a, id, name, cwd, kind, argv, env, term, secrets, gi, sessHooks, agent, known, inline, hooks, sessionUUID)
+	return finishNewSession(a, m, gi, repoNotes)
+}
+
+func finishNewSession(a NewArgs, m *Manifest, gi *GitInfo, repoNotes []string) (*SessionInfo, error) {
+	var (
+		info *SessionInfo
+		err  error
+	)
 	if a.DeferStart {
-		info, err := saveDeferredSession(m)
-		if err != nil && gi != nil && !exists(paths.Manifest(id)) {
-			if derr := discardWorktree(gi); derr != nil {
-				err = worktreeStays(err, gi)
-			}
-		}
-		return attachSessionNotes(info, repoNotes), err
+		info, err = saveDeferredSession(m)
+	} else {
+		info, err = startSession(m, a.Secrets)
 	}
-	info, err := startSession(m, a.Secrets)
-	if err != nil && gi != nil && !exists(paths.Manifest(id)) {
+	if err != nil && gi != nil && !exists(paths.Manifest(m.ID)) {
 		if derr := discardWorktree(gi); derr != nil {
 			err = worktreeStays(err, gi)
 		}

@@ -319,7 +319,7 @@ func purgeHostDirs(force, keepWorktrees, keepStateDir bool, res *api.PurgeResult
 	stateDir := filepath.Clean(paths.StateDir())
 	if !force && !keepWorktrees && hasRemainingWorktrees(wtDir) {
 		keepWorktrees = true
-		res.Kept = append(res.Kept, fmt.Sprintf("%s (contains retained worktrees)", homeRel(wtDir, home)))
+		res.Kept = append(res.Kept, homeRel(wtDir, home)+" (contains retained worktrees)")
 	}
 	// Remove helper subdirectories and state/config folders before DataDir
 	// itself (spec 14.12 step 2.5–2.6). Removing DataDir last unlinks our own
@@ -335,55 +335,60 @@ func purgeHostDirs(force, keepWorktrees, keepStateDir bool, res *api.PurgeResult
 	}
 	seen := map[string]bool{}
 	for _, dir := range targets {
-		if dir == "" {
-			continue
-		}
 		clean := filepath.Clean(dir)
-		if seen[clean] {
+		if dir == "" || seen[clean] || !exists(clean) {
 			continue
 		}
 		seen[clean] = true
-		if !exists(clean) {
-			continue
-		}
-		if keepWorktrees && clean == wtDir {
-			continue
-		}
-		if keepStateDir && clean == stateDir {
-			continue
-		}
-		if keepWorktrees && clean == dataDir && strings.HasPrefix(wtDir, dataDir+string(filepath.Separator)) {
-			// Remove non-worktree siblings inside DataDir while preserving WorktreesDir.
-			if entries, err := os.ReadDir(dataDir); err == nil {
-				for _, e := range entries {
-					p := filepath.Join(dataDir, e.Name())
-					if filepath.Clean(p) == wtDir {
-						continue
-					}
-					if err := removeSessionDir(p); err != nil {
-						res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(p, home), err))
-					} else {
-						res.Removed = append(res.Removed, homeRel(p, home))
-					}
-				}
-			}
-			continue
-		}
-		if err := removeSessionDir(clean); err != nil {
-			res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(clean, home), err))
-		} else {
-			res.Removed = append(res.Removed, homeRel(clean, home))
-		}
+		purgeHostTargetDir(clean, wtDir, dataDir, stateDir, home, keepWorktrees, keepStateDir, res)
 	}
-	if home != "" {
-		// Remove empty XDG parent folders created solely for our directories.
-		// os.Remove never removes non-empty directories, so user data stays untouched.
-		for _, dir := range []string{
-			filepath.Dir(paths.DataDir()),
-			filepath.Dir(paths.StateDir()),
-			filepath.Dir(paths.ConfigDir()),
-		} {
-			removeEmptyParents(dir, home)
+	purgeEmptyXDGParents(home)
+}
+
+func purgeHostTargetDir(clean, wtDir, dataDir, stateDir, home string, keepWorktrees, keepStateDir bool, res *api.PurgeResult) {
+	if (keepWorktrees && clean == wtDir) || (keepStateDir && clean == stateDir) {
+		return
+	}
+	if keepWorktrees && clean == dataDir && strings.HasPrefix(wtDir, dataDir+string(filepath.Separator)) {
+		purgeDataDirExceptWorktrees(dataDir, wtDir, home, res)
+		return
+	}
+	if err := removeSessionDir(clean); err != nil {
+		res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(clean, home), err))
+		return
+	}
+	res.Removed = append(res.Removed, homeRel(clean, home))
+}
+
+func purgeDataDirExceptWorktrees(dataDir, wtDir, home string, res *api.PurgeResult) {
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		p := filepath.Join(dataDir, e.Name())
+		if filepath.Clean(p) == wtDir {
+			continue
 		}
+		if err := removeSessionDir(p); err != nil {
+			res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(p, home), err))
+			continue
+		}
+		res.Removed = append(res.Removed, homeRel(p, home))
+	}
+}
+
+func purgeEmptyXDGParents(home string) {
+	if home == "" {
+		return
+	}
+	// Remove empty XDG parent folders created solely for our directories.
+	// os.Remove never removes non-empty directories, so user data stays untouched.
+	for _, dir := range []string{
+		filepath.Dir(paths.DataDir()),
+		filepath.Dir(paths.StateDir()),
+		filepath.Dir(paths.ConfigDir()),
+	} {
+		removeEmptyParents(dir, home)
 	}
 }

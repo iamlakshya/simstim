@@ -74,6 +74,55 @@ func lockSessionWait(id string, d time.Duration) (unlock func(), err error) {
 	return nil, fmt.Errorf("lock session %s: %w", id, err)
 }
 
+// tryFlockOnce attempts one non-blocking exclusive flock on lockPath.
+// It returns retry=true when the lock is busy or the file was unlinked and
+// recreated while acquiring it.
+func tryFlockOnce(lockPath string, verifyInode bool) (unlock func(), retry bool, err error) {
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, false, fmt.Errorf("open lock %s: %w", lockPath, err)
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("flock %s: %w", lockPath, err)
+	}
+	if verifyInode {
+		ok, ierr := lockedFileMatchesPath(f, lockPath)
+		if ierr != nil {
+			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+			_ = f.Close()
+			return nil, false, ierr
+		}
+		if !ok {
+			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+			_ = f.Close()
+			return nil, true, nil
+		}
+	}
+	return func() {
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = f.Close()
+	}, false, nil
+}
+
+func lockedFileMatchesPath(f *os.File, lockPath string) (bool, error) {
+	fstat, ferr := f.Stat()
+	pstat, perr := os.Stat(lockPath)
+	if errors.Is(perr, os.ErrNotExist) {
+		return false, os.ErrNotExist
+	}
+	if ferr != nil {
+		return false, fmt.Errorf("stat locked fd %s: %w", lockPath, ferr)
+	}
+	if perr != nil {
+		return false, fmt.Errorf("stat lock path %s: %w", lockPath, perr)
+	}
+	return os.SameFile(fstat, pstat), nil
+}
+
 // flockPathWait acquires an exclusive non-blocking flock on lockPath, polling
 // until wait elapses or ctx is cancelled. When verifyInode is true, it checks
 // os.SameFile between the locked descriptor and lockPath so a concurrent delete
@@ -84,42 +133,12 @@ func flockPathWait(ctx context.Context, lockPath string, wait, poll time.Duratio
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+		unlock, retry, err := tryFlockOnce(lockPath, verifyInode)
 		if err != nil {
-			return nil, fmt.Errorf("open lock %s: %w", lockPath, err)
+			return nil, err
 		}
-		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			if verifyInode {
-				fstat, ferr := f.Stat()
-				pstat, perr := os.Stat(lockPath)
-				if ferr != nil || perr != nil {
-					_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-					_ = f.Close()
-					if errors.Is(perr, os.ErrNotExist) {
-						return nil, os.ErrNotExist
-					}
-					if ferr != nil {
-						return nil, fmt.Errorf("stat locked fd %s: %w", lockPath, ferr)
-					}
-					return nil, fmt.Errorf("stat lock path %s: %w", lockPath, perr)
-				}
-				if !os.SameFile(fstat, pstat) {
-					// The file was unlinked and recreated while we waited;
-					// release the stale inode and retry on the new path.
-					_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-					_ = f.Close()
-					continue
-				}
-			}
-			return func() {
-				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-				_ = f.Close()
-			}, nil
-		}
-		_ = f.Close()
-		if !errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, fmt.Errorf("flock %s: %w", lockPath, err)
+		if !retry {
+			return unlock, nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr

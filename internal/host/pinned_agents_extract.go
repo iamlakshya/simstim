@@ -205,25 +205,29 @@ func extractTarGzMember(ctx context.Context, archivePath, wantMember, dstPath st
 		if hdr.Size <= 0 || hdr.Size > maxExtractedAgentBytes {
 			return "", 0, UserError("runtime_too_big", fmt.Sprintf("pinned member %q size %d is out of bounds", wantMember, hdr.Size), "Update the host helper.")
 		}
-		out, oerr := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if oerr != nil {
-			return "", 0, fmt.Errorf("create extracted binary: %w", oerr)
-		}
-		h := sha256.New()
-		n, copyErr := io.Copy(io.MultiWriter(out, h), io.LimitReader(tr, maxExtractedAgentBytes+1))
-		closeErr := out.Close()
-		if copyErr != nil {
-			return "", 0, fmt.Errorf("extract %s: %w", wantMember, copyErr)
-		}
-		if closeErr != nil {
-			return "", 0, fmt.Errorf("close extracted %s: %w", wantMember, closeErr)
-		}
-		if n != hdr.Size {
-			return "", 0, UserError("digest_mismatch", fmt.Sprintf("extracted %s was cut short (%d of %d bytes)", wantMember, n, hdr.Size), "Retry.")
-		}
-		return hex.EncodeToString(h.Sum(nil)), n, nil
+		return writeTarRegEntry(tr, hdr.Size, wantMember, dstPath)
 	}
 	return "", 0, UserError("digest_mismatch", fmt.Sprintf("pinned archive member %q was not found in archive", wantMember), "Update the host helper.")
+}
+
+func writeTarRegEntry(tr *tar.Reader, wantSize int64, wantMember, dstPath string) (string, int64, error) {
+	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", 0, fmt.Errorf("create extracted binary: %w", err)
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(out, h), io.LimitReader(tr, maxExtractedAgentBytes+1))
+	closeErr := out.Close()
+	if copyErr != nil {
+		return "", 0, fmt.Errorf("extract %s: %w", wantMember, copyErr)
+	}
+	if closeErr != nil {
+		return "", 0, fmt.Errorf("close extracted %s: %w", wantMember, closeErr)
+	}
+	if n != wantSize {
+		return "", 0, UserError("digest_mismatch", fmt.Sprintf("extracted %s was cut short (%d of %d bytes)", wantMember, n, wantSize), "Retry.")
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
 func cleanTarMember(raw string) (string, error) {

@@ -69,12 +69,12 @@ func (p *pickPump) writeDeadline() time.Duration {
 	return pickWriteTimeout
 }
 
-func (p *pickPump) writeFrame(typ proto.Type, payload []byte) error {
+func (p *pickPump) writeInput(payload []byte) error {
 	if wd, ok := p.conn.(interface{ SetWriteDeadline(time.Time) error }); ok {
 		_ = wd.SetWriteDeadline(time.Now().Add(p.writeDeadline()))
 		defer func() { _ = wd.SetWriteDeadline(time.Time{}) }()
 	}
-	if err := p.w.Write(typ, payload); err != nil {
+	if err := p.w.Write(proto.TInput, payload); err != nil {
 		return fmt.Errorf("write to session: %w", err)
 	}
 	return nil
@@ -129,6 +129,10 @@ func (p *pickPump) run(id string, input <-chan []byte) (pickEnd, error) {
 		}
 		<-readDone
 	}()
+	return p.pumpLoop(frames, input, dt)
+}
+
+func (p *pickPump) pumpLoop(frames <-chan proto.Frame, input <-chan []byte, dt time.Duration) (pickEnd, error) {
 	var flush, detachTimer <-chan time.Time
 	for {
 		select {
@@ -140,29 +144,16 @@ func (p *pickPump) run(id string, input <-chan []byte) (pickEnd, error) {
 				return end, err
 			}
 		case b, ok := <-input:
-			if !ok {
-				if pending := p.filter.Flush(); len(pending) > 0 {
-					if err := p.writeFrame(proto.TInput, pending); err != nil {
-						return pickEnd{}, err
-					}
-				}
-				return pickEnd{}, nil
-			}
-			if err := p.keys(b, dt, &detachTimer); err != nil {
+			done, err := p.handleInput(b, ok, dt, &detachTimer, &flush)
+			if done || err != nil {
 				return pickEnd{}, err
-			}
-			flush = nil
-			if p.filter.Pending() {
-				flush = time.After(pickEscFlush)
 			}
 		case <-detachTimer:
 			return pickEnd{}, nil
 		case <-flush:
 			flush = nil
-			if b := p.filter.Flush(); len(b) > 0 {
-				if err := p.writeFrame(proto.TInput, b); err != nil {
-					return pickEnd{}, err
-				}
+			if err := p.flushPendingInput(); err != nil {
+				return pickEnd{}, err
 			}
 		case <-p.winch:
 			c, r := p.size()
@@ -171,6 +162,27 @@ func (p *pickPump) run(id string, input <-chan []byte) (pickEnd, error) {
 			}
 		}
 	}
+}
+
+func (p *pickPump) handleInput(b []byte, ok bool, dt time.Duration, detachTimer, flush *<-chan time.Time) (bool, error) {
+	if !ok {
+		return true, p.flushPendingInput()
+	}
+	if err := p.keys(b, dt, detachTimer); err != nil {
+		return true, err
+	}
+	*flush = nil
+	if p.filter.Pending() {
+		*flush = time.After(pickEscFlush)
+	}
+	return false, nil
+}
+
+func (p *pickPump) flushPendingInput() error {
+	if pending := p.filter.Flush(); len(pending) > 0 {
+		return p.writeInput(pending)
+	}
+	return nil
 }
 
 func readPickFrames(r *bufio.Reader, quit <-chan struct{}) (<-chan proto.Frame, <-chan struct{}) {
@@ -261,7 +273,7 @@ func (p *pickPump) keys(b []byte, dt time.Duration, detachTimer *<-chan time.Tim
 			}
 			continue
 		}
-		if err := p.writeFrame(proto.TInput, pc.Raw); err != nil {
+		if err := p.writeInput(pc.Raw); err != nil {
 			return err
 		}
 	}
@@ -271,7 +283,7 @@ func (p *pickPump) keys(b []byte, dt time.Duration, detachTimer *<-chan time.Tim
 func (p *pickPump) handleDetachKey(pc keys.Piece, dt time.Duration, detachTimer *<-chan time.Time) error {
 	if pc.Release || pc.Repeat {
 		if !p.swallow {
-			return p.writeFrame(proto.TInput, pc.Raw)
+			return p.writeInput(pc.Raw)
 		}
 		return nil
 	}
@@ -279,7 +291,7 @@ func (p *pickPump) handleDetachKey(pc keys.Piece, dt time.Duration, detachTimer 
 		// Second press within dt: send the key itself to the session.
 		*detachTimer = nil
 		p.swallow = false
-		return p.writeFrame(proto.TInput, pc.Raw)
+		return p.writeInput(pc.Raw)
 	}
 	p.swallow = true
 	*detachTimer = time.After(dt)
