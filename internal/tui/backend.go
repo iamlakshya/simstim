@@ -134,28 +134,30 @@ func (b realBackend) LoadSettings() (client.Settings, string) {
 	return b.eng().LoadSettingsChecked()
 }
 func (realBackend) HelperVersion() string                     { return client.HelperVersion() }
-func (realBackend) Memory() memory                            { return loadMemory() }
-func (realBackend) Remember(lists map[string]client.HostList) { client.RememberLists(lists) }
-func (realBackend) RememberLast(host, id, name string)        { RememberLast(host, id, name) }
-
-func (realBackend) SetupAnswers(host string) client.SetupAnswers {
-	return client.LoadSetupAnswers(host)
+func (b realBackend) Memory() memory                          { return b.eng().Store().LoadSessionCache() }
+func (b realBackend) Remember(lists map[string]client.HostList) { b.eng().Store().RememberLists(lists) }
+func (b realBackend) RememberLast(host, id, name string) {
+	b.eng().Store().RememberLast(host, id, name)
 }
 
-func (realBackend) RememberSetup(ctx context.Context, host, repo string, run bool, hash string) (*client.UserError, error) {
-	return client.RememberSetupContext(ctx, host, repo, run, hash)
+func (b realBackend) SetupAnswers(host string) client.SetupAnswers {
+	return b.eng().Store().LoadSetupAnswers(host)
 }
 
-func (realBackend) GrantAnswers(host string) client.GrantAnswers {
-	return client.LoadGrantAnswers(host)
+func (b realBackend) RememberSetup(ctx context.Context, host, repo string, run bool, hash string) (*client.UserError, error) {
+	return b.eng().Store().RememberSetupContext(ctx, host, repo, run, hash)
 }
 
-func (realBackend) RememberGrants(ctx context.Context, host, repo, hash string, answers map[string]bool) (*client.UserError, error) {
-	return client.RememberGrantsContext(ctx, host, repo, hash, answers)
+func (b realBackend) GrantAnswers(host string) client.GrantAnswers {
+	return b.eng().Store().LoadGrantAnswers(host)
 }
 
-func (realBackend) Secrets(ctx context.Context, h client.Host) (map[string]api.Secret, error) {
-	s := client.LoadSettings()
+func (b realBackend) RememberGrants(ctx context.Context, host, repo, hash string, answers map[string]bool) (*client.UserError, error) {
+	return b.eng().Store().RememberGrantsContext(ctx, host, repo, hash, answers)
+}
+
+func (b realBackend) Secrets(ctx context.Context, h client.Host) (map[string]api.Secret, error) {
+	s := b.eng().Store().LoadSettings()
 	names := client.SecretNames(h, nil)
 	if err := client.CheckPlainSecretsNotSSHKeys(s, names); err != nil {
 		return nil, err
@@ -166,18 +168,19 @@ func (realBackend) Secrets(ctx context.Context, h client.Host) (map[string]api.S
 	return client.FetchSecrets(ctx, s, names, false)
 }
 
-func (realBackend) SessionSecrets(ctx context.Context, h client.Host, names []string) (map[string]api.Secret, error) {
-	s := client.LoadSettings()
+func (b realBackend) SessionSecrets(ctx context.Context, h client.Host, names []string) (map[string]api.Secret, error) {
+	s := b.eng().Store().LoadSettings()
 	if err := client.CheckSecretGrant(s, h, names); err != nil {
 		return nil, err
 	}
 	return client.FetchSecrets(ctx, s, names, false)
 }
 
-func (realBackend) Dial(ctx context.Context, h client.Host) (Conn, error) {
+func (b realBackend) Dial(ctx context.Context, h client.Host) (Conn, error) {
 	// Opening the launcher must not boot every stopped VM or resume every
 	// paused sandbox; it says they are stopped instead.
-	c, err := client.Dial(client.WithoutWake(ctx), h, false)
+	dctx := client.WithStore(client.WithoutWake(ctx), b.eng().Store())
+	c, err := client.Dial(dctx, h, false)
 	if err != nil {
 		return nil, err
 	}
@@ -231,8 +234,8 @@ func (realBackend) RepoOrigin(ctx context.Context) string {
 	return client.ResolveLaptopRepoOrigin(ctx, nil, ".")
 }
 
-func (realBackend) Attach(ctx context.Context, o client.AttachOptions) (client.AttachResult, error) {
-	return client.Attach(ctx, o)
+func (b realBackend) Attach(ctx context.Context, o client.AttachOptions) (client.AttachResult, error) {
+	return client.Attach(client.WithStore(ctx, b.eng().Store()), o)
 }
 
 func (b realBackend) EnsureSandboxRuntime(ctx context.Context, h client.Host, c Conn, arch string, probe *api.CapProbe) (api.RuntimeStatus, string, error) {
@@ -267,7 +270,7 @@ type connSet struct {
 	mu        sync.Mutex
 	conns     map[Conn]struct{}
 	unadopted map[Conn]struct{}
-	dropped   map[Conn]struct{}
+	closing   map[Conn]struct{}
 	closed    bool
 }
 
@@ -275,7 +278,20 @@ func newConnSet() *connSet {
 	return &connSet{
 		conns:     map[Conn]struct{}{},
 		unadopted: map[Conn]struct{}{},
-		dropped:   map[Conn]struct{}{},
+		closing:   map[Conn]struct{}{},
+	}
+}
+
+func isConnDone(c Conn) bool {
+	done := c.Done()
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -316,7 +332,9 @@ func (s *connSet) adopt(c Conn) bool {
 	if s.closed {
 		return false
 	}
-	if _, wasDropped := s.dropped[c]; wasDropped {
+	if _, closing := s.closing[c]; closing || isConnDone(c) {
+		delete(s.unadopted, c)
+		delete(s.conns, c)
 		return false
 	}
 	delete(s.unadopted, c)
@@ -335,13 +353,18 @@ func (s *connSet) dropUnadopted() {
 	for c := range s.unadopted {
 		stale = append(stale, c)
 		delete(s.conns, c)
-		s.dropped[c] = struct{}{}
+		s.closing[c] = struct{}{}
 	}
 	clear(s.unadopted)
 	s.mu.Unlock()
 	for _, c := range stale {
 		c.Close()
 	}
+	s.mu.Lock()
+	for _, c := range stale {
+		delete(s.closing, c)
+	}
+	s.mu.Unlock()
 }
 
 func (s *connSet) count() int {

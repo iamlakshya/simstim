@@ -34,8 +34,12 @@ type folderSessionsFile struct {
 	Entries []FolderSession `json:"entries"`
 }
 
+func folderSessionsPathAt(stateDir string) string {
+	return filepath.Join(stateDir, "folder-sessions.json")
+}
+
 func folderSessionsPath() string {
-	return filepath.Join(StateDir(), "folder-sessions.json")
+	return folderSessionsPathAt(StateDir())
 }
 
 // CanonicalFolder turns dir into a stable absolute path with symlinks resolved
@@ -143,12 +147,13 @@ func ForgetFolderSession(folder, agent, host string) error {
 	})
 }
 
-// ForgetFolderSessionsByID removes any folder mappings pointing to sessionID on host.
-func ForgetFolderSessionsByID(host, sessionID string) error {
+// ForgetFolderSessionsByID removes any folder mappings pointing to sessionID
+// on host under s.
+func (s *Store) ForgetFolderSessionsByID(host, sessionID string) error {
 	if host == "" || sessionID == "" {
 		return nil
 	}
-	return updateFolderSessions(func(doc *folderSessionsFile) bool {
+	return updateFolderSessionsAt(folderSessionsPathAt(s.StateDir()), func(doc *folderSessionsFile) bool {
 		out := doc.Entries[:0]
 		changed := false
 		for _, e := range doc.Entries {
@@ -161,6 +166,11 @@ func ForgetFolderSessionsByID(host, sessionID string) error {
 		doc.Entries = out
 		return changed
 	})
+}
+
+// ForgetFolderSessionsByID delegates to the default Store.
+func ForgetFolderSessionsByID(host, sessionID string) error {
+	return DefaultStore().ForgetFolderSessionsByID(host, sessionID)
 }
 
 func loadFolderSessionsStrict(p string) (folderSessionsFile, error) {
@@ -196,10 +206,13 @@ func loadFolderSessions() folderSessionsFile {
 }
 
 func updateFolderSessions(edit func(*folderSessionsFile) bool) error {
+	return updateFolderSessionsAt(folderSessionsPath(), edit)
+}
+
+func updateFolderSessionsAt(p string, edit func(*folderSessionsFile) bool) error {
 	folderSessionsMu.Lock()
 	defer folderSessionsMu.Unlock()
 
-	p := folderSessionsPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return fmt.Errorf("make %s: %w", filepath.Dir(p), err)
 	}

@@ -100,16 +100,19 @@ func RememberSessions(lists map[string][]Session) {
 }
 
 // RememberLists writes each host's list with the time when it arrived from
-// the host, which the cache keeps as it is. A list older than the one that
-// the cache has for its host changes nothing, and so does one without a
-// time, unless the cache's time is in the future, as after the clock was
-// set back. A host that is not in lists keeps what the cache had.
-func RememberLists(lists map[string]HostList) {
-	c := LoadSessionCache()
+// the host under s, which the cache keeps as it is. A list older than the one
+// that the cache has for its host changes nothing, and so does one without a
+// time, unless the cache's time is in the future, as after the clock was set
+// back. A host that is not in lists keeps what the cache had.
+func (s *Store) RememberLists(lists map[string]HostList) {
+	if s.StateDir() == "" {
+		return
+	}
+	c := s.LoadSessionCache()
 	changed := false
 	for h, l := range lists {
 		old := c.Seen[h]
-		if l.At.IsZero() || l.At.Before(old) && !old.After(cacheNow()) {
+		if l.At.IsZero() || l.At.Before(old) && !old.After(s.now()) {
 			continue
 		}
 		if c.Sessions == nil {
@@ -123,9 +126,12 @@ func RememberLists(lists map[string]HostList) {
 		changed = true
 	}
 	if changed {
-		_ = saveSessionCache(c)
+		_ = s.saveSessionCache(c)
 	}
 }
+
+// RememberLists delegates to the default Store.
+func RememberLists(lists map[string]HostList) { DefaultStore().RememberLists(lists) }
 
 // RememberSession puts the session sess, which a command just started or
 // renamed, in host's cached list under s, in place of the row with its ID.
@@ -242,8 +248,7 @@ func (s *Store) ForgetSessionsByHost(byHost map[string][]string) {
 	}
 }
 
-// ForgetSession takes the session id, which a command just deleted, out of
-// host's cached list. The time of the list stays.
+// ForgetSession delegates to the default Store.
 func ForgetSession(host, id string) { DefaultStore().ForgetSession(host, id) }
 
 // ForgetSessions delegates to the default Store.
@@ -252,18 +257,7 @@ func ForgetSessions(host string, ids []string) { DefaultStore().ForgetSessions(h
 // ForgetSessionsByHost delegates to the default Store.
 func ForgetSessionsByHost(byHost map[string][]string) { DefaultStore().ForgetSessionsByHost(byHost) }
 
-// saveSessionCache writes the lists of c. It never writes the last
-// session, except to keep the one of an older launcher.json when last.json
-// does not exist yet: then it makes last.json, and never replaces one.
-func saveSessionCache(c SessionCache) error {
-	if c.Last != nil {
-		if b, err := json.Marshal(c.Last); err == nil {
-			_ = makeOnce(lastPath(), b)
-		}
-	}
-	removeStaleTemps()
-	return writeCacheFile(cachePath(), SessionCache{Sessions: c.Sessions, Seen: c.Seen})
-}
+func saveSessionCache(c SessionCache) error { return DefaultStore().saveSessionCache(c) }
 
 // LoadLast is the session last attached to under s, for the address "-" and for
 // the launcher's start.
