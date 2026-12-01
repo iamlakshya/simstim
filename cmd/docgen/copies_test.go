@@ -29,67 +29,57 @@ func TestCopyURL(t *testing.T) {
 			t.Errorf("copyURL(%q) = %q, want %q", url, got, want)
 		}
 	}
-	want := "  - tag: link\n    attrs:\n      rel: alternate\n      type: text/markdown\n      href: \"../install.md\"\n"
-	if got := alternate("/how-to/install/", "  "); got != want {
-		t.Errorf("alternate:\n%s\nwant:\n%s", got, want)
+	md, err := withFrontMatter(viewOf("# Install\n\nBody.\n"), page{src: "docs/how-to/install.md", url: "/how-to/install/"}, "https://github.com/o/r")
+	if err != nil {
+		t.Fatalf("withFrontMatter: %v", err)
+	}
+	want := "head:\n  - tag: link\n    attrs:\n      rel: alternate\n      type: text/markdown\n      href: \"../install.md\"\n"
+	if !strings.Contains(md, want) {
+		t.Errorf("withFrontMatter alternate head:\n%s\nwant substring:\n%s", md, want)
 	}
 }
 
-// The link to the copy joins a head list that the page has already, at
-// that list's indent, so the front matter keeps one head key. Comments and
-// blank lines do not end the list. Only a block list can take the link.
-// Each result parses as YAML, with the link as the last item of head.
+// The link to the copy joins a head list that the page has already, so the
+// front matter keeps one head key. Comments and blank lines do not end the
+// list. Only a block list (or empty list/null) can take the link. Each result
+// parses as YAML, with the link as the last item of head.
 func TestJoinHead(t *testing.T) {
-	item := func(ind string) []string {
-		return strings.Split(strings.TrimSuffix(alternate("/how-to/x/", ind), "\n"), "\n")
-	}
-	join := func(lines ...[]string) []string {
-		var out []string
-		for _, l := range lines {
-			out = append(out, l...)
-		}
-		return out
-	}
+	p := page{src: "docs/how-to/x.md", url: "/how-to/x/"}
 	for _, c := range []struct {
 		name  string
-		keep  []string
-		want  []string // nil: check only that it parses
-		items int      // the head list's items after the join, 0: no head
+		front string
+		items int // the head list's items after withFrontMatter
 	}{
-		{"no head", []string{"status: accepted"}, []string{"status: accepted"}, 0},
-		{"an indented list", []string{"head:", "  - tag: meta", "    attrs:", "      name: robots", "status: accepted"},
-			join([]string{"head:", "  - tag: meta", "    attrs:", "      name: robots"}, item("  "), []string{"status: accepted"}), 2},
-		{"a list at the margin", []string{"status: accepted", "head:", "- tag: meta", "  content: x"},
-			join([]string{"status: accepted", "head:", "- tag: meta", "  content: x"}, item("")), 2},
-		{"an empty list", []string{"head: []", "status: accepted"}, join([]string{"head:"}, item("  "), []string{"status: accepted"}), 1},
-		{"a comment on the key", []string{"head: # for the robots", "  - tag: meta", "    content: x", "status: accepted"},
-			join([]string{"head: # for the robots", "  - tag: meta", "    content: x"}, item("  "), []string{"status: accepted"}), 2},
-		{"a comment at the margin before a list at the margin", []string{"head:", "# for the robots", "- tag: meta", "  content: x", "status: accepted"},
-			join([]string{"head:", "# for the robots", "- tag: meta", "  content: x"}, item(""), []string{"status: accepted"}), 2},
-		{"blank lines and comments in the list", []string{"head:", "  - tag: meta", "", "  # the style", "  - tag: style", "    content: x", "", "# the status", "status: accepted"},
-			join([]string{"head:", "  - tag: meta", "", "  # the style", "  - tag: style", "    content: x"}, item("  "), []string{"", "# the status", "status: accepted"}), 3},
-		{"a head with no value", []string{"head:", "", "status: accepted"}, nil, 1},
+		{"no head", "status: accepted", 1},
+		{"an indented list", "head:\n  - tag: meta\n    attrs:\n      name: robots\nstatus: accepted", 2},
+		{"a list at the margin", "status: accepted\nhead:\n- tag: meta\n  content: x", 2},
+		{"an empty list", "head: []\nstatus: accepted", 1},
+		{"a comment on the key", "head: # for the robots\n  - tag: meta\n    content: x\nstatus: accepted", 2},
+		{"a comment at the margin before a list at the margin", "head:\n# for the robots\n- tag: meta\n  content: x\nstatus: accepted", 2},
+		{"blank lines and comments in the list", "head:\n  - tag: meta\n\n  # the style\n  - tag: style\n    content: x\n\n# the status\nstatus: accepted", 3},
+		{"a head with no value", "head:\n\nstatus: accepted", 1},
 	} {
-		got, joined, err := joinHead(c.keep, "/how-to/x/")
-		if err != nil || joined != (c.items > 0) || c.want != nil && strings.Join(got, "\n") != strings.Join(c.want, "\n") {
-			t.Errorf("%s: joined %v, err %v:\n%s\nwant:\n%s", c.name, joined, err, strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+		md, err := withFrontMatter(viewOf("---\n"+c.front+"\n---\n\n# X\n\nText.\n"), p, "https://github.com/o/r")
+		if err != nil {
+			t.Errorf("%s: withFrontMatter err = %v", c.name, err)
+			continue
 		}
-		if c.items > 0 {
-			checkHead(t, c.name, strings.Join(got, "\n"), c.items)
+		fm, _, ok := strings.Cut(strings.TrimPrefix(md, "---\n"), "\n---\n")
+		if !ok {
+			t.Errorf("%s: missing front matter delimiters:\n%s", c.name, md)
+			continue
+		}
+		checkHead(t, c.name, fm, c.items)
+		var m map[string]any
+		if err := yaml.Unmarshal([]byte(fm+"\n"), &m); err != nil || m["status"] != "accepted" {
+			t.Errorf("%s: status was not preserved (%v): %v", c.name, err, m["status"])
 		}
 	}
 	for _, flow := range []string{"head: [{tag: meta}]", "head: [{tag: meta}] # robots"} {
-		if _, _, err := joinHead([]string{flow}, "/how-to/x/"); err == nil || !strings.Contains(err.Error(), "Try:") {
+		if _, err := withFrontMatter(viewOf("---\n"+flow+"\n---\n\n# X\n\nText.\n"), p, "https://github.com/o/r"); err == nil || !strings.Contains(err.Error(), "Try:") {
 			t.Errorf("%s: err %v, want an error with a hint", flow, err)
 		}
 	}
-
-	md, err := withFrontMatter(viewOf("---\nhead: # robots\n# none\n- tag: meta\n  attrs:\n    name: robots\nstatus: accepted\n---\n\n# X\n\nText.\n"), page{src: "docs/how-to/x.md", url: "/how-to/x/"}, "https://github.com/o/r")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fm, _, _ := strings.Cut(strings.TrimPrefix(md, "---\n"), "\n---\n")
-	checkHead(t, "withFrontMatter", fm, 2)
 }
 
 // checkHead parses front matter as YAML, which refuses a key given twice,

@@ -6,7 +6,6 @@ package main
 // into the build as it is.
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -33,70 +32,6 @@ func copyMap(pages map[string]string) map[string]string {
 		copies[src] = copyURL(url)
 	}
 	return copies
-}
-
-// alternate is the item of a page's head list that links the page to its
-// Markdown copy, as llmstxt.org proposes, at the list's indent ind.
-func alternate(url, ind string) string {
-	return ind + "- tag: link\n" + ind + "  attrs:\n" + ind + "    rel: alternate\n" +
-		ind + "    type: text/markdown\n" + ind + "    href: " + quote(relURL(url, copyURL(url))) + "\n"
-}
-
-// joinHead adds the link to the page's copy to the head list that the
-// page's own front matter (keep) has, at that list's indent, and says
-// whether it found one. Two head keys would make the front matter invalid.
-// The head key may carry a comment, and the list may hold blank lines and
-// comments, at the left margin too: none of them ends the list.
-func joinHead(keep []string, url string) ([]string, bool, error) {
-	for i, l := range keep {
-		key, rest, _ := strings.Cut(l, ":")
-		if key != "head" {
-			continue
-		}
-		head := l // the key, with its comment
-		switch yamlValue(rest) {
-		case "":
-		case "[]":
-			head = "head:"
-		default:
-			return nil, false, errors.New("its head front matter is not a block list. Try: write head as a list of items, one \"- tag:\" each")
-		}
-		end := i + 1 // just after the list's last line that is not blank or a comment
-		for j := i + 1; j < len(keep); j++ {
-			if t := strings.TrimSpace(keep[j]); t == "" || strings.HasPrefix(t, "#") {
-				continue
-			}
-			if !strings.HasPrefix(keep[j], " ") && !strings.HasPrefix(keep[j], "-") {
-				break // the next key
-			}
-			end = j + 1
-		}
-		ind := "  "
-		for _, item := range keep[i+1 : end] {
-			if t := strings.TrimLeft(item, " "); strings.HasPrefix(t, "- ") || t == "-" {
-				ind = item[:len(item)-len(t)]
-				break
-			}
-		}
-		out := append(append([]string{}, keep[:i]...), head)
-		out = append(out, keep[i+1:end]...)
-		out = append(out, strings.Split(strings.TrimSuffix(alternate(url, ind), "\n"), "\n")...)
-		return append(out, keep[end:]...), true, nil
-	}
-	return keep, false, nil
-}
-
-// yamlValue is a YAML value as a line of front matter has it, without its
-// comment and spaces.
-func yamlValue(s string) string {
-	s = strings.TrimSpace(s)
-	if strings.HasPrefix(s, "#") {
-		return ""
-	}
-	if i := strings.Index(s, " #"); i >= 0 {
-		s = strings.TrimSpace(s[:i])
-	}
-	return s
 }
 
 // openPublic opens the site's public folder as a root. Everything that
