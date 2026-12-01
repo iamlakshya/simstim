@@ -64,7 +64,7 @@ func (c *Conn) Alerts(ctx context.Context) (AlertsInfo, error) {
 // SetAlerts writes the host's alerts file: the whole file, or with add, new
 // destinations and the settings cfg sets, over what the file has.
 func (c *Conn) SetAlerts(ctx context.Context, cfg AlertsConfig, add bool) (AlertsInfo, error) {
-	if err := CheckAlertGrant(c.Host, cfg, false); err != nil {
+	if err := CheckAlertGrant(c.effectiveHost(), cfg, false); err != nil {
 		return AlertsInfo{}, err
 	}
 	var r AlertsInfo

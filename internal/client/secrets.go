@@ -179,6 +179,32 @@ func (l *limitWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// MarkHostTrusted records that the connected host was marked trusted after
+// dialling, without mutating c.Host concurrently with background lease and RPC
+// readers.
+func (c *Conn) MarkHostTrusted() {
+	if c == nil {
+		return
+	}
+	c.hostTrusted.Store(true)
+}
+
+// IsHostTrusted reports whether the host reached by c is trusted.
+func (c *Conn) IsHostTrusted() bool {
+	if c == nil {
+		return false
+	}
+	return c.Host.Trusted || c.hostTrusted.Load()
+}
+
+func (c *Conn) effectiveHost() Host {
+	h := c.Host
+	if c.hostTrusted.Load() {
+		h.Trusted = true
+	}
+	return h
+}
+
 // RequireSecrets enforces the host trust / on_hosts grant gate for outgoing
 // session secrets and verifies that the host's helper can accept them. It loads
 // config.toml strictly from c's Store so a broken config fails closed instead
@@ -201,7 +227,7 @@ func (c *Conn) RequireSecretsWithSettings(s Settings, a NewArgs) error {
 	if len(a.Secrets) == 0 {
 		return nil
 	}
-	if err := CheckSecretGrant(s, c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+	if err := CheckSecretGrant(s, c.effectiveHost(), sortedSecretKeys(a.Secrets)); err != nil {
 		return err
 	}
 	if c.HasFeature("secrets") {
@@ -232,7 +258,7 @@ func (c *Conn) requireSecretGrantCtx(ctx context.Context, secrets map[string]api
 	if err != nil {
 		return err
 	}
-	return CheckSecretGrant(s, c.Host, sortedSecretKeys(secrets))
+	return CheckSecretGrant(s, c.effectiveHost(), sortedSecretKeys(secrets))
 }
 
 func (c *Conn) requireCredentials(ctx context.Context, a NewArgs, checkSecretFeature bool) error {
@@ -248,7 +274,7 @@ func (c *Conn) requireCredentials(ctx context.Context, a NewArgs, checkSecretFea
 			if err := c.RequireSecretsWithSettings(s, a); err != nil {
 				return err
 			}
-		} else if err := CheckSecretGrant(s, c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+		} else if err := CheckSecretGrant(s, c.effectiveHost(), sortedSecretKeys(a.Secrets)); err != nil {
 			return err
 		}
 	}

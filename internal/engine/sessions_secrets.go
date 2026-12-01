@@ -18,7 +18,7 @@ func (e *Engine) resolveSessionSecrets(
 	ctx context.Context,
 	settings client.Settings,
 	h *client.Host,
-	conn *client.Conn,
+	conn SessionConn,
 	req StartSessionRequest,
 	wallLevel string,
 	lp *preparedLayers,
@@ -158,7 +158,7 @@ func (e *Engine) resolvePreFetchedCredentials(
 	ctx context.Context,
 	settings client.Settings,
 	h *client.Host,
-	conn *client.Conn,
+	conn SessionConn,
 	req StartSessionRequest,
 	secretNames, sshKeyNames []string,
 	excludedSecrets, excludedSSHKeys map[string]bool,
@@ -246,7 +246,7 @@ func (e *Engine) fetchCredentialValues(
 	ctx context.Context,
 	settings client.Settings,
 	h *client.Host,
-	conn *client.Conn,
+	conn SessionConn,
 	secretNames, sshKeyNames []string,
 	excludedSecrets, excludedSSHKeys map[string]bool,
 	secretTTY bool,
@@ -339,12 +339,16 @@ func mergeExcludedMap(dst, src map[string]bool) map[string]bool {
 	return dst
 }
 
+type hostTrustMarker interface {
+	MarkHostTrusted()
+}
+
 func (e *Engine) ensureSecretGrant(
 	ctx context.Context,
 	settings client.Settings,
 	h *client.Host,
 	names []string,
-	conn *client.Conn,
+	conn SessionConn,
 	secretTTY bool,
 	obs Observer,
 ) error {
@@ -381,16 +385,25 @@ func (e *Engine) ensureSecretGrant(
 	return client.CheckSecretGrant(settings, *h, names)
 }
 
-func (e *Engine) markHostTrustedAfterPrompt(ctx context.Context, h *client.Host, conn *client.Conn, obs Observer) error {
-	unlock, err := e.store.LockHost(ctx, h.Name, "host set")
+func (e *Engine) markHostTrustedAfterPrompt(ctx context.Context, h *client.Host, conn SessionConn, obs Observer) error {
+	orig := cloneHost(*h)
+	unlock, err := e.store.LockHost(ctx, orig.Name, "host set")
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	cur, err := e.store.FindHost(h.Name)
+	cur, err := e.store.FindHost(orig.Name)
 	if err != nil {
 		return err
+	}
+	if !sameHostConnectionIdentity(orig, cur) {
+		return &Error{
+			Code:    "host_changed",
+			Kind:    client.KindRefused,
+			Message: fmt.Sprintf("saved host %s changed its connection target after connecting; refusing to mark this connection trusted", orig.Name),
+			Try:     Try{Text: "Run the command again to connect to the updated host and confirm trust."},
+		}
 	}
 	if !cur.Trusted {
 		prev := cloneHost(cur)
@@ -404,10 +417,36 @@ func (e *Engine) markHostTrustedAfterPrompt(ctx context.Context, h *client.Host,
 		emitSayStep(obs, "host.trust_changed", cur.Name+": trusted false → true.")
 	}
 	*h = cur
-	if conn != nil {
-		conn.Host = cur
+	if tm, ok := conn.(hostTrustMarker); ok {
+		tm.MarkHostTrusted()
+	} else if cc := clientConnOf(conn); cc != nil {
+		cc.MarkHostTrusted()
 	}
 	return nil
+}
+
+func sameHostConnectionIdentity(a, b client.Host) bool {
+	if a.Name != b.Name || a.SSH != b.SSH || a.SSHConfig != b.SSHConfig {
+		return false
+	}
+	if (a.Provider == nil) != (b.Provider == nil) {
+		return false
+	}
+	if a.Provider != nil && a.Provider.Script != b.Provider.Script {
+		return false
+	}
+	if (a.Machine == nil) != (b.Machine == nil) {
+		return false
+	}
+	if a.Machine != nil {
+		am, bm := a.Machine, b.Machine
+		if am.Provider != bm.Provider || am.ID != bm.ID || am.User != bm.User ||
+			am.Image != bm.Image || am.Template != bm.Template || am.Created != bm.Created ||
+			am.Session != bm.Session || am.SessionID != bm.SessionID {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *Engine) verifyHostBeforeTrust(ctx context.Context, h client.Host, interactive bool) error {

@@ -32,7 +32,7 @@ func (c *Conn) Resume(ctx context.Context, a ResumeArgs) (*ResumeResult, error) 
 		if err != nil {
 			return nil, err
 		}
-		if err := CheckSecretGrant(s, c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+		if err := CheckSecretGrant(s, c.effectiveHost(), sortedSecretKeys(a.Secrets)); err != nil {
 			return nil, err
 		}
 	}

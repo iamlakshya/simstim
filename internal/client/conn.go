@@ -51,6 +51,7 @@ type Conn struct {
 	onLeaseErr     func(error)
 
 	lastRecv       atomic.Int64
+	hostTrusted    atomic.Bool
 	done           chan struct{}
 	bgCtx          context.Context
 	bgCancel       context.CancelFunc

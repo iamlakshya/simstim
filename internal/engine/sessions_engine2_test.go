@@ -543,3 +543,104 @@ func TestUploadStagedResourcesUsesEngineProviderAndSurfacesCleanupFailure(t *tes
 		t.Fatalf("expected deferred cleanup warning step, got %+v", warnStep)
 	}
 }
+
+func TestMarkHostTrustedRefusesChangedTargetAndAvoidsConnHostRace(t *testing.T) {
+	t.Parallel()
+
+	t.Run("refuses saved SSH target swap before verify or trust", func(t *testing.T) {
+		_, store := newIsolatedEngine(t)
+		saved := client.Host{Name: "box", SSH: "new-target.example", Trusted: false}
+		if err := store.SaveHosts(context.Background(), []client.Host{saved}); err != nil {
+			t.Fatal(err)
+		}
+		var dialed []string
+		eng := New(Deps{
+			Store: store,
+			Dial: func(_ context.Context, h client.Host, _ bool) (SessionConn, error) {
+				dialed = append(dialed, h.SSH)
+				return &stubConn{}, nil
+			},
+		})
+		connected := client.Host{Name: "box", SSH: "old-target.example", Trusted: false}
+		conn := &client.Conn{Host: connected}
+		err := eng.markHostTrustedAfterPrompt(context.Background(), &connected, conn, NopObserver{})
+		var ee *Error
+		if !errors.As(err, &ee) || ee.Code != "host_changed" || ee.Kind != client.KindRefused {
+			t.Fatalf("target swap err = %#v, want host_changed KindRefused", err)
+		}
+		if len(dialed) != 0 {
+			t.Fatalf("verifyHostBeforeTrust dialed swapped target: %v", dialed)
+		}
+		if conn.IsHostTrusted() || connected.Trusted {
+			t.Fatal("connection or host was marked trusted despite target change")
+		}
+		gotSaved, err := store.FindHost("box")
+		if err != nil || gotSaved.Trusted {
+			t.Fatalf("saved host = (%+v, %v), want Trusted=false", gotSaved, err)
+		}
+	})
+
+	t.Run("refuses saved machine ID swap", func(t *testing.T) {
+		_, store := newIsolatedEngine(t)
+		saved := client.Host{Name: "box", Machine: &client.Machine{Provider: "docker", ID: "ctr-new"}}
+		if err := store.SaveHosts(context.Background(), []client.Host{saved}); err != nil {
+			t.Fatal(err)
+		}
+		eng := New(Deps{Store: store})
+		connected := client.Host{Name: "box", Machine: &client.Machine{Provider: "docker", ID: "ctr-old"}}
+		err := eng.markHostTrustedAfterPrompt(context.Background(), &connected, &client.Conn{Host: connected}, NopObserver{})
+		var ee *Error
+		if !errors.As(err, &ee) || ee.Code != "host_changed" {
+			t.Fatalf("machine swap err = %#v, want host_changed", err)
+		}
+	})
+
+	t.Run("marks live Conn trusted without racing concurrent Conn.Host readers", func(t *testing.T) {
+		tr := &clienttest.Transport{Features: []string{"sandbox", "secrets"}}
+		m := clienttest.NewMachine(client.MachineRunning, tr)
+		eng, store := newIsolatedEngine(t, fakeEngineProvider{name: "fake", lc: m})
+		h := client.Host{Name: "box", Trusted: false, Machine: &client.Machine{Provider: "fake", ID: "fake-1"}}
+		if err := store.SaveHosts(context.Background(), []client.Host{h}); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := eng.dialSession(context.Background(), h, false)
+		if err != nil {
+			t.Fatalf("dialSession: %v", err)
+		}
+		defer conn.Close()
+		cc := clientConnOf(conn)
+		if cc == nil {
+			t.Fatal("expected *client.Conn")
+		}
+
+		stop := make(chan struct{})
+		readerDone := make(chan struct{})
+		go func() {
+			defer close(readerDone)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = cc.Host.Name
+					_, _ = cc.Sessions(context.Background())
+				}
+			}
+		}()
+
+		if err := eng.markHostTrustedAfterPrompt(context.Background(), &h, conn, NopObserver{}); err != nil {
+			close(stop)
+			<-readerDone
+			t.Fatalf("markHostTrustedAfterPrompt: %v", err)
+		}
+		close(stop)
+		<-readerDone
+
+		if !h.Trusted || !cc.IsHostTrusted() {
+			t.Fatalf("trusted state after prompt = (h=%v, conn=%v), want both true", h.Trusted, cc.IsHostTrusted())
+		}
+		if err := cc.RequireSecrets(client.NewArgs{Secrets: map[string]api.Secret{"TOK": "val"}}); err != nil {
+			t.Fatalf("RequireSecrets after MarkHostTrusted failed: %v", err)
+		}
+	})
+}

@@ -217,7 +217,7 @@ func (c *Conn) requireSSHKeysWithSettingsAt(s Settings, a NewArgs, cfgPath strin
 	if err := validateSSHKeyNamesAt(s, a.SSHKeys, cfgPath); err != nil {
 		return err
 	}
-	if err := checkSSHKeyGrantAt(s, c.Host, a.SSHKeys, cfgPath); err != nil {
+	if err := checkSSHKeyGrantAt(s, c.effectiveHost(), a.SSHKeys, cfgPath); err != nil {
 		return err
 	}
 	if !c.HasFeature(api.FeatureSSHKey) {

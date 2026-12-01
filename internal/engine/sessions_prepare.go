@@ -195,7 +195,7 @@ func (e *Engine) finalizeFullStart(
 		return err
 	}
 	emitWallNoticeSteps(obs, wallPlan)
-	sshKeyNames, values, secretBinds, err := e.resolveSessionSecrets(dctx, settings, &prep.Host, cc, req, wallPlan.Level, layerPrep, earlyRepoOrigin, obs)
+	sshKeyNames, values, secretBinds, err := e.resolveSessionSecrets(dctx, settings, &prep.Host, conn, req, wallPlan.Level, layerPrep, earlyRepoOrigin, obs)
 	if err != nil {
 		return err
 	}

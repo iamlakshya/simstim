@@ -91,7 +91,7 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 		return nil, err
 	}
 	emitWallNoticeSteps(obs, wallPlan)
-	sshKeyNames, values, secretBinds, err := e.resolveSessionSecrets(ctx, req.Settings, &host, clientConnOf(conn), layerReq, wallPlan.Level, layerPrep, repoOrigin, obs)
+	sshKeyNames, values, secretBinds, err := e.resolveSessionSecrets(ctx, req.Settings, &host, conn, layerReq, wallPlan.Level, layerPrep, repoOrigin, obs)
 	if err != nil {
 		return nil, err
 	}
