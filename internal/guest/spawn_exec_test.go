@@ -231,6 +231,10 @@ func TestGuestKeepFilesSaveAndRestore(t *testing.T) {
 }
 
 func TestPrepareSessionEnvSharesCachesAndBrowserWithExecAndChildren(t *testing.T) {
+	// prepareFirstSessionEnv mutates process HOME; restore it so repeated
+	// runs (-count=3) keep GOPATH/GOMODCACHE intact for later tests.
+	t.Setenv("HOME", os.Getenv("HOME"))
+
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	runDir := filepath.Join(tmp, "run")
