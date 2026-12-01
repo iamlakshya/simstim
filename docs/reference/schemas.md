@@ -70,6 +70,7 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`keymap`](#keymap) | `v1` | `stable` | `array` | `config keymap` | One launcher command and its effective key bindings. |
 | [`config_path`](#config_path) | `v1` | `stable` | `object` | `config path` | Configuration directory and paths to config.toml and hosts.toml. |
 | [`config_check`](#config_check) | `v1` | `stable` | `object` | `config check`, `mcp (config_check)` | Validation report for config.toml and hosts.toml with per-finding locations. |
+| [`secret_set`](#secret_set) | `v1` | `stable` | `object` | `secret set` | Keychain backend metadata and config check status returned by secret set `--json`. |
 | [`version`](#version) | `v1` | `stable` | `object` | `version` | Client version, bridge protocol version and embedded helper version. |
 | [`upgrade`](#upgrade) | `v1` | `stable` | `object` | `upgrade` | Client release upgrade outcome and saved-host helper status returned by upgrade `--json`. |
 | [`schema_list`](#schema_list) | `v1` | `stable` | `object` | `api schema` | Index of all registered machine-readable output and exec-contract schemas. |
@@ -553,6 +554,7 @@ Result of adding or previewing a policy allow or deny rule.
 | --- | --- | --- | --- |
 | `v` | `const 1` | yes | Schema version number (1). |
 | `dry_run` | `boolean` | no | Whether the command previewed without applying. |
+| `failed` | `array<object>` | no | Running sandboxes whose live policy update failed. |
 | `rule` | `object` | yes | Added or previewed policy rule. |
 | `snapshot` | `object` | no | Updated live session policy snapshot. |
 | `unreached` | `array<string>` | no | Hosts that could not be reached and queued for next contact. |
@@ -573,6 +575,7 @@ Result of removing or previewing removal of a policy rule from config or host la
 | --- | --- | --- | --- |
 | `v` | `const 1` | yes | Schema version number (1). |
 | `dry_run` | `boolean` | no | Whether the command previewed without removing. |
+| `failed` | `array<object>` | no | Running sandboxes whose live policy update failed. |
 | `layer` | `string` | yes | Policy layer label. |
 | `removed` | `string` | no | Rule target or ID removed. |
 | `target` | `string` | no | Requested target in dry-run previews. |
@@ -728,6 +731,7 @@ Proposed and written allow rules learned from a session's audit log.
 | --- | --- | --- | --- |
 | `v` | `const 1` | yes | Schema version number (1). |
 | `dry_run` | `boolean` | no | Whether the command previewed without writing. |
+| `failed` | `array<object>` | no | Running sandboxes whose live policy update failed. |
 | `layer` | `string` | yes | Target policy layer label. |
 | `proposals` | `array<object>` | yes | Proposed rules extracted from the audit log. |
 | `session` | `string` | yes | Source session address in host/id form. |
@@ -1534,6 +1538,27 @@ Validation report for config.toml and hosts.toml with per-finding locations.
 | `findings` | `array<object>` | yes | Errors and warnings found. |
 | `layers` | `array<string>` | yes | Active policy layers for the current directory when valid. |
 | `ok` | `boolean` | yes | Whether no errors were found. |
+
+## `secret_set`
+
+Keychain backend metadata and config check status returned by secret set --json.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/secret_set.schema.json`
+- **Version:** `v1` (`stable`)
+- **Top-level shape:** `object`
+- **Commands:** `secret set`
+- **Inspect:** `simstim api schema secret_set`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `account` | `string` | yes | Keychain account label. |
+| `backend` | `string` | yes | OS keychain backend used to store the secret. |
+| `command` | `string` | yes | Lookup command written to [secrets] in config.toml. |
+| `config` | `string` | yes | Abbreviated path to config.toml. |
+| `config_ok` | `boolean` | yes | Whether config check passed after writing the entry. |
+| `name` | `string` | yes | Configured secret environment variable name. |
+| `service` | `string` | yes | Keychain service label. |
 
 ## `version`
 
