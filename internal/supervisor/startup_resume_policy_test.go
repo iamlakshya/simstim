@@ -73,12 +73,13 @@ type fakeProtoErrSandbox struct {
 	perr *proto.Error
 }
 
-func (f *fakeProtoErrSandbox) Start(context.Context) (net.Conn, error) {
+func (f *fakeProtoErrSandbox) Start(ctx context.Context) (net.Conn, error) {
 	supConn, guestConn := net.Pipe()
+	bgCtx := context.WithoutCancel(ctx)
 	go func() {
 		sess := link.New(guestConn, link.Guest, link.Options{})
 		defer func() { _ = sess.Close() }()
-		ctl, err := sess.Accept(context.Background())
+		ctl, err := sess.Accept(bgCtx)
 		if err != nil {
 			return
 		}
@@ -261,7 +262,26 @@ func TestFinishMemoryResumeRegistersChildrenBeforeEarlyEventsAndSetsCtlPorts(t *
 		{Session: primaryID, AgentPID: 101, Cols: 90, Rows: 30, Alive: true, State: api.StateIdle, Source: "hooks"},
 		{Session: childID, AgentPID: 202, Cols: 80, Rows: 24, Alive: true, State: api.StateWorking, Source: "hooks"},
 	}
-	sup.finishMemoryResume(holders[0], holders)
+	// Hold saveMu to verify Codex #6: finishMemoryResume serialises child
+	// manifest persistence through saveChild/saveMu rather than writing unlocked.
+	sup.saveMu.Lock()
+	resumeDone := make(chan struct{})
+	go func() {
+		defer close(resumeDone)
+		sup.finishMemoryResume(holders[0], holders)
+	}()
+	select {
+	case <-resumeDone:
+		sup.saveMu.Unlock()
+		t.Fatal("finishMemoryResume completed while saveMu was held (bypassed saveMu)")
+	case <-time.After(50 * time.Millisecond):
+	}
+	sup.saveMu.Unlock()
+	select {
+	case <-resumeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("finishMemoryResume did not finish after releasing saveMu")
+	}
 
 	if !sup.guestCtlPorts {
 		t.Fatal("finishMemoryResume left guestCtlPorts=false, want true")
@@ -360,8 +380,26 @@ func TestHandlePolicyReloadSyncsLayersAndSurvivesWake(t *testing.T) {
 	raw, _ := json.Marshal(egress.ReloadArgs{
 		PolicyTOML: "[sandbox]\npreset = \"balanced\"\n[network]\nallow = [\"api.example.test\"]\nmodel_budget = 500\nupload_budget = \"32M\"\n",
 	})
+	// Hold policyMu to verify Agy #3 / Codex #5 serialization.
+	sup.policyMu.Lock()
 	var buf bytes.Buffer
-	sup.handlePolicyReload(proto.NewWriter(&buf), proto.Request{ID: 1, Op: "policy.reload", Args: raw})
+	reloadDone := make(chan struct{})
+	go func() {
+		defer close(reloadDone)
+		sup.handlePolicyReload(proto.NewWriter(&buf), proto.Request{ID: 1, Op: "policy.reload", Args: raw})
+	}()
+	select {
+	case <-reloadDone:
+		sup.policyMu.Unlock()
+		t.Fatal("handlePolicyReload completed while policyMu was held")
+	case <-time.After(50 * time.Millisecond):
+	}
+	sup.policyMu.Unlock()
+	select {
+	case <-reloadDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handlePolicyReload did not finish after releasing policyMu")
+	}
 	resp := readSingleResp(t, &buf)
 	if !resp.OK {
 		t.Fatalf("policy.reload failed: %+v", resp.Error)
@@ -383,66 +421,5 @@ func TestHandlePolicyReloadSyncsLayersAndSurvivesWake(t *testing.T) {
 	rebuilt := host.RebuildPolicyTOML(reloaded)
 	if !strings.Contains(rebuilt, "api.example.test") || !strings.Contains(rebuilt, "model_budget = 500") {
 		t.Fatalf("RebuildPolicyTOML after reload lost reloaded policy:\n%s", rebuilt)
-	}
-}
-
-// TestSetupEventsWriteAndCloseOutsideSupervisorMutex verifies Agy #10:
-// setup.log creation/write/close and watch events run after s.mu is released
-// while preserving line redaction, ordering, and post-close immunity.
-func TestSetupEventsWriteAndCloseOutsideSupervisorMutex(t *testing.T) {
-	home := testhome.TempDir(t, "sio-")
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-
-	const id = "sioa2345"
-	m := &host.Manifest{Schema: 1, ID: id, Name: "setup-io", Agent: host.AgentInfo{Kind: "claude"}}
-	if err := m.Save(); err != nil {
-		t.Fatal(err)
-	}
-	aud, err := openAuditLog(paths.AuditLog(id))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = aud.Close() })
-
-	sess := &sandboxSession{id: id, m: m, setupPending: true}
-	sup := &Supervisor{
-		id:       id,
-		log:      slog.New(slog.DiscardHandler),
-		audit:    aud,
-		m:        m,
-		sessions: map[string]*sandboxSession{id: sess},
-	}
-	sup.rememberSecretValues("sk-supersecret-token-value-12345")
-
-	sup.applyGuestEvent(guest.Event{
-		Type:    "setup_output",
-		Session: id,
-		Lines:   []string{"hello sk-supersecret-token-value-12345 world"},
-	})
-	sup.applyGuestEvent(guest.Event{
-		Type:     "setup",
-		Session:  id,
-		ExitCode: 0,
-		Reason:   "setup",
-		Detail:   "setup.sh",
-	})
-	// Subsequent setup_output after setup finishes must be ignored.
-	sup.applyGuestEvent(guest.Event{
-		Type:    "setup_output",
-		Session: id,
-		Lines:   []string{"must-not-appear"},
-	})
-
-	data, err := os.ReadFile(paths.SetupLog(id))
-	if err != nil {
-		t.Fatalf("read setup.log: %v", err)
-	}
-	text := string(data)
-	if strings.Contains(text, "sk-supersecret-token-value-12345") {
-		t.Fatalf("setup.log leaked raw secret:\n%s", text)
-	}
-	if !strings.Contains(text, "hello ") || strings.Contains(text, "must-not-appear") {
-		t.Fatalf("unexpected setup.log contents:\n%s", text)
 	}
 }

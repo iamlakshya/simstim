@@ -183,7 +183,7 @@ func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) {
 		_ = cc.Save()
 	}
 
-	auditEvent := "kill"
+	var auditEvent string
 	stopEventReason := ""
 	switch sr.kind {
 	case stopKindKill, stopKindRemoveOnExit:
@@ -201,6 +201,8 @@ func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) {
 		stopEventReason = "max_run"
 	case stopKindDiskFull:
 		auditEvent = "disk_full_stop"
+	default:
+		auditEvent = "kill"
 	}
 	if stopEventReason != "" {
 		s.emitSandboxStopped(stopEventReason)

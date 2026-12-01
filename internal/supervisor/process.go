@@ -30,10 +30,7 @@ func (p *processSandbox) Freeze(ctx context.Context) error {
 	return p.inner.Freeze(ctx)
 }
 func (p *processSandbox) Thaw() error { return p.inner.Thaw() }
-func (p *processSandbox) Wait() Exit {
-	ex := p.inner.Wait()
-	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
-}
+func (p *processSandbox) Wait() Exit  { return p.inner.Wait() }
 
 // failingSandbox fails closed on Start when a manifest's pinned image rootfs
 // cannot be resolved or verified.

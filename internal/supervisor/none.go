@@ -33,10 +33,7 @@ func (n *noneSandbox) Stderr() string                   { return n.inner.Stderr(
 func (n *noneSandbox) ChildPID() int                    { return n.inner.ChildPID() }
 func (n *noneSandbox) Freeze(ctx context.Context) error { return n.inner.Freeze(ctx) }
 func (n *noneSandbox) Thaw() error                      { return n.inner.Thaw() }
-func (n *noneSandbox) Wait() Exit {
-	ex := n.inner.Wait()
-	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
-}
+func (n *noneSandbox) Wait() Exit                       { return n.inner.Wait() }
 
 // NewNoneSandbox builds an unwalled "none"-driver Sandbox for session id.
 // It opens the persisted spec from Prepare when present and falls back to

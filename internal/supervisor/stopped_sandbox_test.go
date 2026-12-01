@@ -64,12 +64,13 @@ type fakeStoppedSFTPSandbox struct {
 	guestCloseAfter time.Duration
 }
 
-func (f *fakeStoppedSFTPSandbox) Start(context.Context) (net.Conn, error) {
+func (f *fakeStoppedSFTPSandbox) Start(ctx context.Context) (net.Conn, error) {
 	supConn, guestConn := net.Pipe()
+	bgCtx := context.WithoutCancel(ctx)
 	go func() {
 		sess := link.New(guestConn, link.Guest, link.Options{})
 		defer func() { _ = sess.Close() }()
-		st, err := sess.Accept(context.Background())
+		st, err := sess.Accept(bgCtx)
 		if err != nil {
 			return
 		}
@@ -179,7 +180,7 @@ type fakeStoppedBundleSandbox struct {
 func (f *fakeStoppedBundleSandbox) Start(context.Context) (net.Conn, error) {
 	supConn, guestConn := net.Pipe()
 	f.done = make(chan struct{})
-	go func() {
+	go func() { //nolint:contextcheck // guest.RunConn takes no context
 		_ = guest.RunConn(guestConn, f.runDir)
 		_ = guestConn.Close()
 		close(f.done)

@@ -50,31 +50,8 @@ func (s *Supervisor) handlePolicyReload(w *proto.Writer, req proto.Request) {
 			return
 		}
 		reloadTOML = tomlDoc
-	} else if cp.Wall != nil {
-		wallCopy := *cp.Wall
-		wallCopy.PolicyTOML = args.PolicyTOML
-		if cfg.Sandbox.Preset != "" {
-			wallCopy.Preset = string(cfg.Sandbox.Preset)
-		}
-		if cfg.Network.Unknown != "" {
-			wallCopy.Unknown = string(cfg.Network.Unknown)
-		}
-		if cfg.Network.LAN != nil {
-			v := *cfg.Network.LAN
-			wallCopy.NetworkLAN = &v
-		}
-		if cfg.Network.MinReleaseAge != "" {
-			wallCopy.MinReleaseAge = cfg.Network.MinReleaseAge
-		}
-		if cfg.Network.Hold != "" {
-			wallCopy.Hold = cfg.Network.Hold
-		}
-		if cfg.Network.AskOpen != "" {
-			wallCopy.AskOpen = cfg.Network.AskOpen
-		}
-		wallCopy.ModelBudget = cfg.Network.ModelBudget
-		wallCopy.UploadBudget = cfg.Network.UploadBudget
-		cp.Wall = &wallCopy
+	} else {
+		applyUnlayeredPolicyReload(&cp, args.PolicyTOML, cfg)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -100,18 +77,7 @@ func (s *Supervisor) handlePolicyReload(w *proto.Writer, req proto.Request) {
 	if cp.Wall != nil {
 		s.m.Wall = cp.Wall
 	}
-	if newBudget > 0 || s.m.Usage != nil {
-		next := s.m.Usage.Clone()
-		if next == nil {
-			next = &api.SessionUsage{}
-		}
-		next.Budget = newBudget
-		s.m.Usage = next
-		if newBudget == 0 || next.Total.TotalTokens < newBudget {
-			s.budgetAlerted = false
-			s.budgetAlertLimit = 0
-		}
-	}
+	s.updateReloadedUsageLocked(newBudget)
 	s.mu.Unlock()
 
 	_ = s.save(false)
@@ -120,6 +86,52 @@ func (s *Supervisor) handlePolicyReload(w *proto.Writer, req proto.Request) {
 	}
 	s.audit.Record(AuditEntry{Event: "policy_reload", Session: s.id})
 	writeResponse(w, req.ID, nil, nil)
+}
+
+func applyUnlayeredPolicyReload(cp *host.Manifest, rawTOML string, cfg egress.Config) {
+	if cp.Wall == nil {
+		return
+	}
+	wallCopy := *cp.Wall
+	wallCopy.PolicyTOML = rawTOML
+	if cfg.Sandbox.Preset != "" {
+		wallCopy.Preset = string(cfg.Sandbox.Preset)
+	}
+	if cfg.Network.Unknown != "" {
+		wallCopy.Unknown = string(cfg.Network.Unknown)
+	}
+	if cfg.Network.LAN != nil {
+		v := *cfg.Network.LAN
+		wallCopy.NetworkLAN = &v
+	}
+	if cfg.Network.MinReleaseAge != "" {
+		wallCopy.MinReleaseAge = cfg.Network.MinReleaseAge
+	}
+	if cfg.Network.Hold != "" {
+		wallCopy.Hold = cfg.Network.Hold
+	}
+	if cfg.Network.AskOpen != "" {
+		wallCopy.AskOpen = cfg.Network.AskOpen
+	}
+	wallCopy.ModelBudget = cfg.Network.ModelBudget
+	wallCopy.UploadBudget = cfg.Network.UploadBudget
+	cp.Wall = &wallCopy
+}
+
+func (s *Supervisor) updateReloadedUsageLocked(newBudget int64) {
+	if newBudget <= 0 && s.m.Usage == nil {
+		return
+	}
+	next := s.m.Usage.Clone()
+	if next == nil {
+		next = &api.SessionUsage{}
+	}
+	next.Budget = newBudget
+	s.m.Usage = next
+	if newBudget == 0 || next.Total.TotalTokens < newBudget {
+		s.budgetAlerted = false
+		s.budgetAlertLimit = 0
+	}
 }
 
 func layerFromEgressConfig(cfg egress.Config) api.Layer {
@@ -173,7 +185,7 @@ func layerFromEgressConfig(cfg egress.Config) api.Layer {
 		}
 		l.Classifier = lc
 	}
-	var lockDeny []string
+	lockDeny := make([]string, 0, len(cfg.Lock.Deny)+len(cfg.Lock.Network.Deny))
 	lockDeny = append(lockDeny, cfg.Lock.Deny...)
 	lockDeny = append(lockDeny, cfg.Lock.Network.Deny...)
 	if len(lockDeny) > 0 {

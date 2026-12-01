@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/redact"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestApplyGuestSetupOutputWritesSetupLogAndRejectsPostSetupForge(t *testing.T) {
@@ -360,5 +363,93 @@ func TestSupervisorRedactsSetupOutputAndHandleRedact(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("handleRedact missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+// TestSetupEventsWriteAndCloseOutsideSupervisorMutex verifies Agy #10:
+// setup.log creation/write/close and watch events run after s.mu is released
+// while preserving line redaction, ordering, and post-close immunity.
+func TestSetupEventsWriteAndCloseOutsideSupervisorMutex(t *testing.T) {
+	home := testhome.TempDir(t, "sio-")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	const id = "sioa2345"
+	m := &host.Manifest{Schema: 1, ID: id, Name: "setup-io", Agent: host.AgentInfo{Kind: "claude"}}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	aud, err := openAuditLog(paths.AuditLog(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = aud.Close() })
+
+	sess := &sandboxSession{id: id, m: m, setupPending: true}
+	sup := &Supervisor{
+		id:       id,
+		log:      slog.New(slog.DiscardHandler),
+		audit:    aud,
+		m:        m,
+		sessions: map[string]*sandboxSession{id: sess},
+	}
+	sup.rememberSecretValues("sk-supersecret-token-value-12345")
+
+	// Hold sess.setupLogMu so writeSetupLog blocks on it, then verify sup.mu is
+	// immediately acquirable while the setup_output write is waiting on I/O.
+	sess.setupLogMu.Lock()
+	evDone := make(chan struct{})
+	go func() {
+		defer close(evDone)
+		sup.applyGuestEvent(guest.Event{
+			Type:    "setup_output",
+			Session: id,
+			Lines:   []string{"hello sk-supersecret-token-value-12345 world"},
+		})
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		sup.mu.Lock()
+		lines := sess.setupLogLines
+		sup.mu.Unlock()
+		if lines == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			sess.setupLogMu.Unlock()
+			t.Fatal("sup.mu stayed blocked or setupLogLines did not advance while setupLogMu was held")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	sess.setupLogMu.Unlock()
+	select {
+	case <-evDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("applyGuestEvent(setup_output) did not finish after releasing setupLogMu")
+	}
+	sup.applyGuestEvent(guest.Event{
+		Type:     "setup",
+		Session:  id,
+		ExitCode: 0,
+		Reason:   "setup",
+		Detail:   "setup.sh",
+	})
+	// Subsequent setup_output after setup finishes must be ignored.
+	sup.applyGuestEvent(guest.Event{
+		Type:    "setup_output",
+		Session: id,
+		Lines:   []string{"must-not-appear"},
+	})
+
+	data, err := os.ReadFile(paths.SetupLog(id))
+	if err != nil {
+		t.Fatalf("read setup.log: %v", err)
+	}
+	text := string(data)
+	if strings.Contains(text, "sk-supersecret-token-value-12345") {
+		t.Fatalf("setup.log leaked raw secret:\n%s", text)
+	}
+	if !strings.Contains(text, "hello ") || strings.Contains(text, "must-not-appear") {
+		t.Fatalf("unexpected setup.log contents:\n%s", text)
 	}
 }

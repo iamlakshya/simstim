@@ -29,10 +29,7 @@ func (g *gvisorSandbox) Freeze(ctx context.Context) error {
 	return g.inner.Freeze(ctx)
 }
 func (g *gvisorSandbox) Thaw() error { return g.inner.Thaw() }
-func (g *gvisorSandbox) Wait() Exit {
-	ex := g.inner.Wait()
-	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
-}
+func (g *gvisorSandbox) Wait() Exit  { return g.inner.Wait() }
 
 // NewGVisorSandbox builds an upstream-runsc gVisor-wall Sandbox from m backed
 // by the session's verified read-only unpacked image rootfs (decision 0061).

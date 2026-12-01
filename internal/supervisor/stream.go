@@ -62,6 +62,104 @@ func (s *Supervisor) resolveStreamSession(sessionID, argID string) (string, *pro
 	return targetID, nil
 }
 
+type streamOpenSpec struct {
+	kind        link.Kind
+	guestHdr    any
+	cliHdr      any
+	auditEvent  string
+	auditDetail string
+	targetID    string
+	granted     *portGrant
+}
+
+func (s *Supervisor) prepareStreamOpen(sessionID string, conn net.Conn, req proto.Request) (streamOpenSpec, *proto.Error) {
+	switch req.Op {
+	case api.OpSFTP:
+		var a api.SessionStreamArgs
+		if len(req.Args) > 0 {
+			if err := json.Unmarshal(req.Args, &a); err != nil {
+				return streamOpenSpec{}, &proto.Error{Code: "bad_request", Message: "the sftp request is not valid JSON", Hint: "Update the client."}
+			}
+		}
+		targetID, perr := s.resolveStreamSession(sessionID, a.ID)
+		if perr != nil {
+			return streamOpenSpec{}, perr
+		}
+		return streamOpenSpec{
+			kind:       link.KindSFTP,
+			guestHdr:   guest.SFTPHeader{Session: targetID},
+			auditEvent: "sftp_open",
+			targetID:   targetID,
+		}, nil
+	case api.OpSSHExec:
+		var a api.SSHExecStreamArgs
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return streamOpenSpec{}, &proto.Error{Code: "bad_request", Message: "the ssh.exec request is not valid JSON", Hint: "Update the client."}
+		}
+		targetID, perr := s.resolveStreamSession(sessionID, a.ID)
+		if perr != nil {
+			return streamOpenSpec{}, perr
+		}
+		execID := randomStreamID()
+		auditDetail := "shell"
+		if a.Exec.Command != "" {
+			auditDetail = api.CleanText(a.Exec.Command, 120)
+		}
+		return streamOpenSpec{
+			kind:        link.KindExec,
+			guestHdr:    guest.ExecHeader{ID: execID, Session: targetID, Mode: "ssh", SSH: &a.Exec},
+			cliHdr:      guest.ExecHeader{ID: execID},
+			auditEvent:  "exec_open",
+			auditDetail: auditDetail,
+			targetID:    targetID,
+		}, nil
+	case api.OpPort:
+		return s.preparePortStreamOpen(sessionID, conn, req.Args)
+	default:
+		return streamOpenSpec{}, &proto.Error{Code: "unknown_op", Message: "unknown stream request " + req.Op, Hint: "Update the host helper."}
+	}
+}
+
+func (s *Supervisor) preparePortStreamOpen(sessionID string, conn net.Conn, rawArgs json.RawMessage) (streamOpenSpec, *proto.Error) {
+	var a api.PortStreamArgs
+	if err := json.Unmarshal(rawArgs, &a); err != nil || a.Port < 1 || a.Port > 65535 {
+		return streamOpenSpec{}, &proto.Error{Code: "bad_request", Message: "a TCP port between 1 and 65535 is needed", Hint: "Pass a valid port number."}
+	}
+	targetID, perr := s.resolveStreamSession(sessionID, a.ID)
+	if perr != nil {
+		return streamOpenSpec{}, perr
+	}
+	s.portMu.Lock()
+	var granted *portGrant
+	if !s.portsClosed {
+		granted = s.portGrants[a.Port]
+	}
+	s.portMu.Unlock()
+	if granted == nil || !granted.trackIfOpen(conn) {
+		s.mu.Lock()
+		name := s.m.Name
+		if sess := s.sessions[targetID]; sess != nil && sess.m != nil && sess.m.Name != "" {
+			name = sess.m.Name
+		}
+		s.mu.Unlock()
+		s.audit.Record(AuditEntry{Event: "port_refused", Session: targetID, Detail: fmt.Sprintf("port %d not granted", a.Port)})
+		return streamOpenSpec{}, &proto.Error{
+			Code:    "port_not_granted",
+			Message: fmt.Sprintf("port %d is not granted on %s", a.Port, name),
+			Hint:    fmt.Sprintf("%s policy allow port %d (or %s forward)", brand.Name, a.Port, brand.Name),
+		}
+	}
+	return streamOpenSpec{
+		kind:        link.KindPort,
+		guestHdr:    guest.PortHeader{Port: a.Port},
+		cliHdr:      guest.PortHeader{Port: a.Port},
+		auditEvent:  "port_connect",
+		auditDetail: fmt.Sprintf("port %d via ssh-proxy", a.Port),
+		targetID:    targetID,
+		granted:     granted,
+	}, nil
+}
+
 // handleStreamRequest handles streaming ops ("sftp", "ssh.exec", "port",
 // "ssh.open", "pull.bundle") on the session socket per isolation spec 10.5 and
 // 17.7. After sending an OK TResponse, link-framed ops carry internal/link
@@ -82,90 +180,20 @@ func (s *Supervisor) handleStreamRequest(sessionID string, conn net.Conn, r *buf
 		return fail("sandbox_stopped", "the sandbox link is not running", "Resume the session and try again.")
 	}
 
-	var kind link.Kind
-	var guestHdr, cliHdr any
-	var auditEvent, auditDetail string
-	var targetID string
-	var granted *portGrant
-
-	switch req.Op {
-	case api.OpSFTP:
-		var a api.SessionStreamArgs
-		if len(req.Args) > 0 {
-			if err := json.Unmarshal(req.Args, &a); err != nil {
-				return fail("bad_request", "the sftp request is not valid JSON", "Update the client.")
-			}
-		}
-		var perr *proto.Error
-		targetID, perr = s.resolveStreamSession(sessionID, a.ID)
-		if perr != nil {
-			return fail(perr.Code, perr.Message, perr.Hint)
-		}
-		kind = link.KindSFTP
-		guestHdr = guest.SFTPHeader{Session: targetID}
-		auditEvent = "sftp_open"
-	case api.OpSSHExec:
-		var a api.SSHExecStreamArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			return fail("bad_request", "the ssh.exec request is not valid JSON", "Update the client.")
-		}
-		var perr *proto.Error
-		targetID, perr = s.resolveStreamSession(sessionID, a.ID)
-		if perr != nil {
-			return fail(perr.Code, perr.Message, perr.Hint)
-		}
-		execID := randomStreamID()
-		kind = link.KindExec
-		guestHdr = guest.ExecHeader{ID: execID, Session: targetID, Mode: "ssh", SSH: &a.Exec}
-		cliHdr = guest.ExecHeader{ID: execID}
-		auditEvent = "exec_open"
-		if a.Exec.Command != "" {
-			auditDetail = api.CleanText(a.Exec.Command, 120)
-		} else {
-			auditDetail = "shell"
-		}
-	case api.OpPort:
-		var a api.PortStreamArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil || a.Port < 1 || a.Port > 65535 {
-			return fail("bad_request", "a TCP port between 1 and 65535 is needed", "Pass a valid port number.")
-		}
-		var perr *proto.Error
-		targetID, perr = s.resolveStreamSession(sessionID, a.ID)
-		if perr != nil {
-			return fail(perr.Code, perr.Message, perr.Hint)
-		}
-		s.portMu.Lock()
-		if !s.portsClosed {
-			granted = s.portGrants[a.Port]
-		}
-		s.portMu.Unlock()
-		if granted == nil || !granted.trackIfOpen(conn) {
-			s.mu.Lock()
-			name := s.m.Name
-			if sess := s.sessions[targetID]; sess != nil && sess.m != nil && sess.m.Name != "" {
-				name = sess.m.Name
-			}
-			s.mu.Unlock()
-			s.audit.Record(AuditEntry{Event: "port_refused", Session: targetID, Detail: fmt.Sprintf("port %d not granted", a.Port)})
-			return fail("port_not_granted",
-				fmt.Sprintf("port %d is not granted on %s", a.Port, name),
-				fmt.Sprintf("%s policy allow port %d (or %s forward)", brand.Name, a.Port, brand.Name))
-		}
-		defer granted.untrack(conn)
-		kind = link.KindPort
-		guestHdr = guest.PortHeader{Port: a.Port}
-		cliHdr = guest.PortHeader{Port: a.Port}
-		auditEvent = "port_connect"
-		auditDetail = fmt.Sprintf("port %d via ssh-proxy", a.Port)
-	default:
-		return fail("unknown_op", "unknown stream request "+req.Op, "Update the host helper.")
+	spec, perr := s.prepareStreamOpen(sessionID, conn, req)
+	if perr != nil {
+		writeResponse(w, req.ID, nil, perr)
+		return false
+	}
+	if spec.granted != nil {
+		defer spec.granted.untrack(conn)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), streamOpenTimeout)
-	guestSt, err := s.link.Open(ctx, kind, guestHdr)
+	guestSt, err := s.link.Open(ctx, spec.kind, spec.guestHdr)
 	cancel()
 	if err != nil {
-		return fail("session_gone", "could not open guest "+string(kind)+" stream: "+err.Error(), "Check the session status with ls.")
+		return fail("session_gone", "could not open guest "+string(spec.kind)+" stream: "+err.Error(), "Check the session status with ls.")
 	}
 	if err := w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true}); err != nil {
 		_ = guestSt.Close()
@@ -179,16 +207,16 @@ func (s *Supervisor) handleStreamRequest(sessionID string, conn net.Conn, r *buf
 		MaxGuestStreams:      1,
 	})
 	octx, ocancel := context.WithTimeout(context.Background(), streamOpenTimeout)
-	cliSt, err := cliLink.Open(octx, kind, cliHdr)
+	cliSt, err := cliLink.Open(octx, spec.kind, spec.cliHdr)
 	ocancel()
 	if err != nil {
-		s.log.Warn("open client bridge stream failed", "kind", kind, "err", err)
+		s.log.Warn("open client bridge stream failed", "kind", spec.kind, "err", err)
 		_ = guestSt.Close()
 		_ = cliLink.Close()
 		return true
 	}
 
-	s.audit.Record(AuditEntry{Event: auditEvent, Session: targetID, Detail: auditDetail})
+	s.audit.Record(AuditEntry{Event: spec.auditEvent, Session: spec.targetID, Detail: spec.auditDetail})
 	spliceBridgeStreams(cliSt, guestSt)
 	_ = guestSt.Close()
 	_ = cliSt.Close()

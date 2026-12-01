@@ -41,10 +41,7 @@ func (c *chvSandbox) RedialVsock(ctx context.Context) (net.Conn, error) {
 func (c *chvSandbox) SnapshotMeta(m *host.Manifest) host.MemorySnapshotMeta {
 	return buildDriverSnapshotMeta(chv.DriverName, c.vmmVersion, c.toolsRootHash, c.imageRootHash, m)
 }
-func (c *chvSandbox) Wait() Exit {
-	ex := c.inner.Wait()
-	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
-}
+func (c *chvSandbox) Wait() Exit { return c.inner.Wait() }
 
 // firecrackerSandbox adapts *firecracker.Sandbox to the supervisor's Sandbox
 // interface and exposes Firecracker's captured stderr tail and memory snapshot
@@ -74,10 +71,7 @@ func (f *firecrackerSandbox) RedialVsock(ctx context.Context) (net.Conn, error) 
 func (f *firecrackerSandbox) SnapshotMeta(m *host.Manifest) host.MemorySnapshotMeta {
 	return buildDriverSnapshotMeta(firecracker.DriverName, f.vmmVersion, f.toolsRootHash, f.imageRootHash, m)
 }
-func (f *firecrackerSandbox) Wait() Exit {
-	ex := f.inner.Wait()
-	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
-}
+func (f *firecrackerSandbox) Wait() Exit { return f.inner.Wait() }
 
 // nitroSandbox adapts *nitro.Sandbox to the supervisor's Sandbox interface.
 type nitroSandbox struct {
@@ -90,10 +84,7 @@ func (n *nitroSandbox) Stop(ctx context.Context, grace time.Duration) error {
 }
 func (n *nitroSandbox) Kill() error    { return n.inner.Kill() }
 func (n *nitroSandbox) Destroy() error { return n.inner.Destroy() }
-func (n *nitroSandbox) Wait() Exit {
-	ex := n.inner.Wait()
-	return Exit{Code: ex.Code, Signal: ex.Signal, Err: ex.Err}
-}
+func (n *nitroSandbox) Wait() Exit     { return n.inner.Wait() }
 
 func buildDriverSnapshotMeta(driver, vmmVer, toolsHash, imageHash string, m *host.Manifest) host.MemorySnapshotMeta {
 	meta := host.MemorySnapshotMeta{

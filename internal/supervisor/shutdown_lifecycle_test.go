@@ -23,8 +23,9 @@ import (
 )
 
 func TestExitIsAliasForWallExit(t *testing.T) {
-	var w wall.Exit = Exit{Code: 7, Signal: "SIGTERM"}
-	var e Exit = w
+	asWall := func(e Exit) wall.Exit { return e }
+	asSup := func(w wall.Exit) Exit { return w }
+	e := asSup(asWall(Exit{Code: 7, Signal: "SIGTERM"}))
 	if e.Code != 7 || e.Signal != "SIGTERM" {
 		t.Fatalf("Exit alias mismatch: %+v", e)
 	}

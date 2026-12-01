@@ -210,7 +210,7 @@ func TestMicroVMSparseDiskIgnoresApparentSizeButStopsOnLowFreeSpace(t *testing.T
 	}
 }
 
-func startFakeGuestLinkWithSpawn(t *testing.T, sb *fakeSandbox) (*link.Session, *proto.Writer) {
+func startFakeGuestLinkWithSpawn(t *testing.T, sb *fakeSandbox) *proto.Writer {
 	t.Helper()
 	sess := link.New(sb.guestConn, link.Guest, link.Options{})
 	t.Cleanup(func() { _ = sess.Close() })
@@ -257,7 +257,7 @@ func startFakeGuestLinkWithSpawn(t *testing.T, sb *fakeSandbox) (*link.Session, 
 			}
 		}
 	}()
-	return sess, w
+	return w
 }
 
 func TestStopAndIdleStopUpdateChildSessionManifests(t *testing.T) {
@@ -284,7 +284,7 @@ func TestStopAndIdleStopUpdateChildSessionManifests(t *testing.T) {
 				IdleStop:         tc.idleStop,
 				DiskUsageFunc:    func(string) (int64, int64, bool) { return 50 << 30, 100 << 30, true },
 			})
-			_, ctlW := startFakeGuestLinkWithSpawn(t, sb)
+			ctlW := startFakeGuestLinkWithSpawn(t, sb)
 
 			spawnPayload := host.SpawnSocketRequest{
 				Manifest: host.Manifest{
@@ -398,7 +398,7 @@ func TestRemoveOnExitKeptSessionFinalizesChildren(t *testing.T) {
 		StopGrace:        100 * time.Millisecond,
 		DiskUsageFunc:    abundantTestDiskUsage,
 	})
-	_, ctlW := startFakeGuestLinkWithSpawn(t, sb)
+	ctlW := startFakeGuestLinkWithSpawn(t, sb)
 
 	spawnPayload := host.SpawnSocketRequest{
 		Manifest: host.Manifest{

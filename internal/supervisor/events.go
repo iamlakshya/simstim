@@ -196,6 +196,7 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 			sess.dirty = true
 		}
 	}
+	var save bool
 	switch ev.Type {
 	case "heartbeat":
 		s.lastHB = now
@@ -209,12 +210,7 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 			markDirty()
 		}
 	case "agent_id":
-		if s.applyAgentID(sess, ev, nowUTC) {
-			if isPrimary {
-				return true, "", false
-			}
-			return false, targetID, false
-		}
+		save = s.applyAgentID(sess, ev, nowUTC)
 	case "status":
 		s.applyGuestStatus(sess, ev, nowUTC, fx)
 	case "alert":
@@ -232,24 +228,19 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 	case "refs":
 		s.applyGuestRefs(ev, nowUTC)
 	case "debug":
-		if !s.isWallNone() {
-			return false, "", false
-		}
-		if s.applyGuestDebug(sess, ev) {
-			if isPrimary {
-				return true, "", false
-			}
-			return false, targetID, false
+		if s.isWallNone() {
+			save = s.applyGuestDebug(sess, ev)
 		}
 	case "ended":
-		if s.applyGuestEnded(sess, ev, nowUTC, fx) {
-			if isPrimary {
-				return true, "", false
-			}
-			return false, targetID, false
-		}
+		save = s.applyGuestEnded(sess, ev, nowUTC, fx)
 	}
-	return false, "", false
+	if !save {
+		return false, "", false
+	}
+	if isPrimary {
+		return true, "", false
+	}
+	return false, targetID, false
 }
 
 // applyAgentID checks and records an agent session ID reported by the guest.

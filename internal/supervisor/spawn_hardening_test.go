@@ -25,7 +25,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
-func newFakeCtlSupervisor(t *testing.T, id string) (*Supervisor, *link.Stream, *bufio.Reader, *proto.Writer) {
+func newFakeCtlSupervisor(t *testing.T, id string) (*Supervisor, *bufio.Reader, *proto.Writer) {
 	t.Helper()
 	home := testhome.TempDir(t, "spwn-")
 	runDir := filepath.Join(home, "run")
@@ -101,7 +101,7 @@ func newFakeCtlSupervisor(t *testing.T, id string) (*Supervisor, *link.Stream, *
 		sup.wg.Wait()
 	})
 
-	return sup, guestCtl, bufio.NewReader(guestCtl), proto.NewWriter(guestCtl)
+	return sup, bufio.NewReader(guestCtl), proto.NewWriter(guestCtl)
 }
 
 func readSingleResp(t *testing.T, buf *bytes.Buffer) proto.Response {
@@ -119,7 +119,7 @@ func readSingleResp(t *testing.T, buf *bytes.Buffer) proto.Response {
 
 // TestHandleSpawnRejectsInvalidSessionID verifies Agy #6 ID validation.
 func TestHandleSpawnRejectsInvalidSessionID(t *testing.T) {
-	sup, _, _, _ := newFakeCtlSupervisor(t, "spva2345")
+	sup, _, _ := newFakeCtlSupervisor(t, "spva2345")
 	raw, _ := json.Marshal(SpawnPayload{
 		Manifest: host.Manifest{
 			ID:    "../escape",
@@ -138,7 +138,7 @@ func TestHandleSpawnRejectsInvalidSessionID(t *testing.T) {
 // child events buffered before spawn completes are replayed in order) and Agy #6
 // (concurrent duplicate spawn for the same ID is rejected while in flight).
 func TestHandleSpawnBuffersEarlyEventsAndPreventsDuplicate(t *testing.T) {
-	sup, _, gr, gw := newFakeCtlSupervisor(t, "spv22345")
+	sup, gr, gw := newFakeCtlSupervisor(t, "spv22345")
 	const childID = "chld2345"
 
 	inFlight := make(chan struct{})
@@ -232,7 +232,7 @@ func TestHandleSpawnBuffersEarlyEventsAndPreventsDuplicate(t *testing.T) {
 // fresh bounded context and cleans up the pending reservation.
 func TestHandleSpawnRollsBackOnTimeoutInvalidReplyAndDirFailure(t *testing.T) {
 	t.Run("timeout", func(t *testing.T) {
-		sup, _, gr, gw := newFakeCtlSupervisor(t, "spvc2345")
+		sup, gr, gw := newFakeCtlSupervisor(t, "spvc2345")
 		sup.spawnTimeoutOverride = 80 * time.Millisecond
 		const childID = "tmoa2345"
 
@@ -288,7 +288,7 @@ func TestHandleSpawnRollsBackOnTimeoutInvalidReplyAndDirFailure(t *testing.T) {
 	})
 
 	t.Run("invalid_pid_reply", func(t *testing.T) {
-		sup, _, gr, gw := newFakeCtlSupervisor(t, "spvd2345")
+		sup, gr, gw := newFakeCtlSupervisor(t, "spvd2345")
 		const childID = "pida2345"
 
 		killed := make(chan string, 1)
@@ -338,7 +338,7 @@ func TestHandleSpawnRollsBackOnTimeoutInvalidReplyAndDirFailure(t *testing.T) {
 	})
 
 	t.Run("dir_failure", func(t *testing.T) {
-		sup, _, gr, gw := newFakeCtlSupervisor(t, "spve2345")
+		sup, gr, gw := newFakeCtlSupervisor(t, "spve2345")
 		const childID = "dirf2345"
 
 		// Block the child socket directory with a regular file so EnsurePrivateDir fails.
@@ -410,7 +410,7 @@ func (w *trackingWriteCloser) Close() error {
 // TestKillChildSessionClosesSetupLog verifies Codex #12: killChildSession closes
 // the child's open setupLog before removing it from s.sessions.
 func TestKillChildSessionClosesSetupLog(t *testing.T) {
-	sup, _, gr, gw := newFakeCtlSupervisor(t, "spvf2345")
+	sup, gr, gw := newFakeCtlSupervisor(t, "spvf2345")
 	go func() {
 		for {
 			f, err := proto.Read(gr)

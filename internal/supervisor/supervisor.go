@@ -96,15 +96,15 @@ type Supervisor struct {
 	spawnTimeoutOverride time.Duration
 	maxConnsOverride     int
 	log                  *slog.Logger
-	audit     *auditLog
-	ln        net.Listener
-	peerCheck bool
-	sb        Sandbox
-	link      *link.Session
-	ctl       *link.Stream
-	ctlW      *proto.Writer
-	limiter   *eventLimiter
-	alerts    *alerts.Dispatcher
+	audit                *auditLog
+	ln                   net.Listener
+	peerCheck            bool
+	sb                   Sandbox
+	link                 *link.Session
+	ctl                  *link.Stream
+	ctlW                 *proto.Writer
+	limiter              *eventLimiter
+	alerts               *alerts.Dispatcher
 
 	egressMu       sync.Mutex
 	egress         *egress.Client
@@ -239,20 +239,20 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 		wallNoneSet: true,
 		wallNone:    m.Wall != nil && m.Wall.Driver == none.DriverName,
 		log:         host.NewSessionLogger(lf),
-		audit:      aud,
-		sb:         sb,
-		m:          m,
-		sessions:   map[string]*sandboxSession{id: {id: id, m: m}},
-		limiter:    newEventLimiter(MaxCtlEventsPerSec),
-		sshAgent:   newSSHAgentStore(),
-		pending:    map[uint64]ctlPending{},
-		conns:      map[net.Conn]struct{}{},
-		portGrants: map[int]*portGrant{},
-		lastHB:     time.Now(),
-		stopCh:     make(chan stopRequest, 1),
-		doneCh:     make(chan struct{}),
-		ctlDone:    make(chan struct{}),
-		acceptDone: make(chan struct{}),
+		audit:       aud,
+		sb:          sb,
+		m:           m,
+		sessions:    map[string]*sandboxSession{id: {id: id, m: m}},
+		limiter:     newEventLimiter(MaxCtlEventsPerSec),
+		sshAgent:    newSSHAgentStore(),
+		pending:     map[uint64]ctlPending{},
+		conns:       map[net.Conn]struct{}{},
+		portGrants:  map[int]*portGrant{},
+		lastHB:      time.Now(),
+		stopCh:      make(chan stopRequest, 1),
+		doneCh:      make(chan struct{}),
+		ctlDone:     make(chan struct{}),
+		acceptDone:  make(chan struct{}),
 	}
 	s.log.Info("supervisor starting", "session", id, "version", version.Version)
 	defer s.closeAllSetupLogs()
