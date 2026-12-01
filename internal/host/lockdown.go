@@ -297,64 +297,25 @@ func detectNextStartChanges(m *Manifest, prevPol, nextPol *api.Policy) []string 
 	if nextPol == nil || m == nil || m.Wall == nil {
 		return nil
 	}
-	var out []string
-	if nextPol.Sandbox.Wall != "" && nextPol.Sandbox.Wall != "auto" && nextPol.Sandbox.Wall != m.Wall.Level {
-		out = append(out, "sandbox.wall="+nextPol.Sandbox.Wall)
+	changes := grant.DiffNextStartChanges(prevPol, nextPol, grant.RunningWallState{
+		Wall:            m.Wall.Level,
+		Image:           m.Wall.ImageRef,
+		System:          m.Wall.System,
+		PackageManagers: m.Wall.PackageManagers,
+		FromManifest:    true,
+	})
+	if len(changes) == 0 {
+		return nil
 	}
-	if nextPol.Sandbox.Image != "" && nextPol.Sandbox.Image != "default" && nextPol.Sandbox.Image != m.Wall.ImageRef {
-		out = append(out, "sandbox.image="+nextPol.Sandbox.Image)
-	}
-	if nextPol.Sandbox.System != "" && m.Wall.System != "" && nextPol.Sandbox.System != m.Wall.System {
-		out = append(out, "sandbox.system="+nextPol.Sandbox.System)
-	}
-	if nextPol.Sandbox.PackageManagers != "" && m.Wall.PackageManagers != "" && nextPol.Sandbox.PackageManagers != m.Wall.PackageManagers {
-		out = append(out, "sandbox.package_managers="+nextPol.Sandbox.PackageManagers)
-	}
-	if prevPol == nil {
-		return out
-	}
-	if nextPol.Sandbox.Memory != prevPol.Sandbox.Memory && nextPol.Sandbox.Memory != "" {
-		out = append(out, "sandbox.memory="+nextPol.Sandbox.Memory)
-	}
-	if nextPol.Sandbox.DiskMax != prevPol.Sandbox.DiskMax && nextPol.Sandbox.DiskMax != "" {
-		out = append(out, "sandbox.disk_max="+nextPol.Sandbox.DiskMax)
-	}
-	if !equalIntPtr(nextPol.Sandbox.CPUs, prevPol.Sandbox.CPUs) && nextPol.Sandbox.CPUs != nil {
-		out = append(out, fmt.Sprintf("sandbox.cpus=%d", *nextPol.Sandbox.CPUs))
-	}
-	if nextPol.Sandbox.Paste != prevPol.Sandbox.Paste && nextPol.Sandbox.Paste != "" {
-		out = append(out, "sandbox.paste="+nextPol.Sandbox.Paste)
-	}
-	if !slices.Equal(nextPol.Sandbox.Mounts, prevPol.Sandbox.Mounts) {
-		out = append(out, "sandbox.mounts")
-	}
-	if !slices.Equal(nextPol.Sandbox.Secrets, prevPol.Sandbox.Secrets) {
-		out = append(out, "sandbox.secrets")
-	}
-	if !slices.Equal(nextPol.Sandbox.SSHKeys, prevPol.Sandbox.SSHKeys) {
-		out = append(out, "sandbox.ssh_keys")
-	}
-	if prevD, nextD := boolPtrOrDefault(prevPol.Sandbox.Decoys, true), boolPtrOrDefault(nextPol.Sandbox.Decoys, true); prevD != nextD {
-		out = append(out, fmt.Sprintf("sandbox.decoys=%t", nextD))
+	out := make([]string, 0, len(changes))
+	for _, ch := range changes {
+		if ch.NewValue != "" {
+			out = append(out, ch.Field+"="+ch.NewValue)
+		} else {
+			out = append(out, ch.Field)
+		}
 	}
 	return out
-}
-
-func boolPtrOrDefault(p *bool, def bool) bool {
-	if p == nil {
-		return def
-	}
-	return *p
-}
-
-func equalIntPtr(a, b *int) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return *a == *b
 }
 
 func mergeHostLayersWithFloor(layers []api.Layer, floor string, downgrade bool) (*api.Policy, error) {

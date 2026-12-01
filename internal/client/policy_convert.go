@@ -7,23 +7,148 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
+type sandboxLayerInput struct {
+	Wall            string
+	Preset          string
+	Profile         string
+	System          string
+	Image           string
+	DiskMax         string
+	Checkpoints     *int
+	IdleStop        string
+	IdleKeepMemory  *bool
+	Paste           string
+	PullMax         string
+	CPMax           string
+	CPUs            int
+	Docker          *bool
+	Sudo            *bool
+	Push            *bool
+	PackageManagers string
+	Shell           string
+	Memory          string
+	CopyMax         string
+	SeedMax         string
+	KeepCaches      *bool
+	Decoys          *bool
+	MaxRun          string
+	Host            any
+	Mounts          []string
+	Secrets         []string
+	SSHKeys         []string
+	Include         []string
+	Keep            []string
+	CopyIn          []string
+	Caches          []string
+	Env             map[string]string
+}
+
+type networkLayerInput struct {
+	Allow         []string
+	Deny          []string
+	Push          []string
+	Unknown       string
+	LAN           *bool
+	Hold          string
+	AskOpen       string
+	UploadBudget  string
+	MinReleaseAge string
+	ModelBudget   int64
+	ModelTools    map[string][]string
+}
+
+func buildLayerSandbox(in sandboxLayerInput) *api.LayerSandbox {
+	out := &api.LayerSandbox{
+		Wall:            in.Wall,
+		Preset:          in.Preset,
+		Profile:         in.Profile,
+		System:          in.System,
+		Image:           in.Image,
+		DiskMax:         in.DiskMax,
+		Checkpoints:     cloneIntPtr(in.Checkpoints),
+		IdleStop:        in.IdleStop,
+		IdleKeepMemory:  cloneBoolPtrVal(in.IdleKeepMemory),
+		Paste:           in.Paste,
+		PullMax:         in.PullMax,
+		CPMax:           in.CPMax,
+		Docker:          cloneBoolPtr(in.Docker),
+		Sudo:            cloneBoolPtr(in.Sudo),
+		Push:            cloneBoolPtr(in.Push),
+		PackageManagers: in.PackageManagers,
+		Shell:           in.Shell,
+		Memory:          in.Memory,
+		CopyMax:         in.CopyMax,
+		SeedMax:         in.SeedMax,
+		KeepCaches:      cloneBoolPtr(in.KeepCaches),
+		Decoys:          cloneBoolPtr(in.Decoys),
+		MaxRun:          in.MaxRun,
+		Host:            HostRuleStrings(in.Host),
+		Mounts:          slices.Clone(in.Mounts),
+		Secrets:         slices.Clone(in.Secrets),
+		SSHKeys:         slices.Clone(in.SSHKeys),
+		Include:         slices.Clone(in.Include),
+		Keep:            slices.Clone(in.Keep),
+		CopyIn:          slices.Clone(in.CopyIn),
+		Caches:          slices.Clone(in.Caches),
+		Env:             maps.Clone(in.Env),
+	}
+	if in.CPUs > 0 {
+		n := in.CPUs
+		out.CPUs = &n
+	}
+	return out
+}
+
+func buildLayerNetwork(in networkLayerInput) *api.LayerNetwork {
+	out := &api.LayerNetwork{
+		Allow:         slices.Clone(in.Allow),
+		Deny:          slices.Clone(in.Deny),
+		Push:          slices.Clone(in.Push),
+		Unknown:       in.Unknown,
+		LAN:           cloneBoolPtr(in.LAN),
+		Hold:          in.Hold,
+		AskOpen:       in.AskOpen,
+		UploadBudget:  in.UploadBudget,
+		MinReleaseAge: in.MinReleaseAge,
+	}
+	if in.ModelBudget > 0 {
+		v := in.ModelBudget
+		out.ModelBudget = &v
+	}
+	if len(in.ModelTools) > 0 {
+		out.ModelTools = make(map[string][]string, len(in.ModelTools))
+		for k, v := range in.ModelTools {
+			out.ModelTools[k] = slices.Clone(v)
+		}
+	}
+	return out
+}
+
+func trueBoolPtr(v bool) *bool {
+	if !v {
+		return nil
+	}
+	return boolPtr(true)
+}
+
 func hostSandboxToAPI(sb *HostSandbox) *api.LayerSandbox {
 	if sb == nil {
 		return nil
 	}
-	out := &api.LayerSandbox{
+	return buildLayerSandbox(sandboxLayerInput{
 		Wall:            sb.Wall,
 		Preset:          sb.Preset,
 		Profile:         sb.Profile,
 		System:          sb.System,
 		Image:           sb.Image,
 		DiskMax:         sb.DiskMax,
-		Checkpoints:     cloneIntPtr(sb.Checkpoints),
+		Checkpoints:     sb.Checkpoints,
 		IdleStop:        sb.IdleStop,
-		IdleKeepMemory:  cloneBoolPtrVal(sb.IdleKeepMemory),
+		IdleKeepMemory:  sb.IdleKeepMemory,
 		Paste:           sb.Paste,
 		PullMax:         sb.PullMax,
 		CPMax:           sb.CPMax,
+		CPUs:            sb.CPUs,
 		Docker:          sb.Docker,
 		Sudo:            sb.Sudo,
 		Push:            sb.Push,
@@ -33,102 +158,134 @@ func hostSandboxToAPI(sb *HostSandbox) *api.LayerSandbox {
 		CopyMax:         sb.CopyMax,
 		SeedMax:         sb.SeedMax,
 		KeepCaches:      sb.KeepCaches,
-		Decoys:          cloneBoolPtr(sb.Decoys),
+		Decoys:          sb.Decoys,
 		MaxRun:          sb.MaxRun,
-		Host:            HostRuleStrings(sb.Host),
-		Mounts:          slices.Clone(sb.Mounts),
-		Secrets:         slices.Clone(sb.Secrets),
-		SSHKeys:         slices.Clone(sb.SSHKeys),
-		Include:         slices.Clone(sb.Include),
-		Keep:            slices.Clone(sb.Keep),
-		CopyIn:          slices.Clone(sb.CopyIn),
-		Caches:          slices.Clone(sb.Caches),
-		Env:             maps.Clone(sb.Env),
-	}
-	if sb.CPUs > 0 {
-		n := sb.CPUs
-		out.CPUs = &n
-	}
-	return out
+		Host:            sb.Host,
+		Mounts:          sb.Mounts,
+		Secrets:         sb.Secrets,
+		SSHKeys:         sb.SSHKeys,
+		Include:         sb.Include,
+		Keep:            sb.Keep,
+		CopyIn:          sb.CopyIn,
+		Caches:          sb.Caches,
+		Env:             sb.Env,
+	})
 }
 
 func policySandboxToAPI(sb *PolicySandbox) *api.LayerSandbox {
 	if sb == nil {
 		return nil
 	}
-	out := &api.LayerSandbox{
+	return buildLayerSandbox(sandboxLayerInput{
 		Wall:            sb.Wall,
 		Preset:          sb.Preset,
 		Profile:         sb.Profile,
 		System:          sb.System,
 		Image:           sb.Image,
 		DiskMax:         sb.DiskMax,
-		Checkpoints:     cloneIntPtr(sb.Checkpoints),
+		Checkpoints:     sb.Checkpoints,
 		IdleStop:        sb.IdleStop,
-		IdleKeepMemory:  cloneBoolPtrVal(sb.IdleKeepMemory),
+		IdleKeepMemory:  sb.IdleKeepMemory,
 		Paste:           sb.Paste,
 		PullMax:         sb.PullMax,
 		CPMax:           sb.CPMax,
+		CPUs:            sb.CPUs,
+		Docker:          trueBoolPtr(sb.Docker),
+		Sudo:            trueBoolPtr(sb.Sudo),
+		Push:            trueBoolPtr(sb.Push),
 		PackageManagers: sb.PackageManagers,
 		Shell:           sb.Shell,
 		Memory:          sb.Memory,
 		CopyMax:         sb.CopyMax,
 		SeedMax:         sb.SeedMax,
 		KeepCaches:      sb.KeepCaches,
-		Decoys:          cloneBoolPtr(sb.Decoys),
+		Decoys:          sb.Decoys,
 		MaxRun:          sb.MaxRun,
-		Host:            HostRuleStrings(sb.Host),
-		Mounts:          slices.Clone(sb.Mounts),
-		Secrets:         slices.Clone(sb.Secrets),
-		SSHKeys:         slices.Clone(sb.SSHKeys),
-		Include:         slices.Clone(sb.Include),
-		Keep:            slices.Clone(sb.Keep),
-		CopyIn:          slices.Clone(sb.CopyIn),
-		Caches:          slices.Clone(sb.Caches),
-		Env:             maps.Clone(sb.Env),
-	}
-	if sb.CPUs > 0 {
-		n := sb.CPUs
-		out.CPUs = &n
-	}
-	if sb.Docker {
-		out.Docker = boolPtr(true)
-	}
-	if sb.Sudo {
-		out.Sudo = boolPtr(true)
-	}
-	if sb.Push {
-		out.Push = boolPtr(true)
-	}
-	return out
+		Host:            sb.Host,
+		Mounts:          sb.Mounts,
+		Secrets:         sb.Secrets,
+		SSHKeys:         sb.SSHKeys,
+		Include:         sb.Include,
+		Keep:            sb.Keep,
+		CopyIn:          sb.CopyIn,
+		Caches:          sb.Caches,
+		Env:             sb.Env,
+	})
+}
+
+func settingsSandboxToAPI(s Settings) *api.LayerSandbox {
+	sb := s.Sandbox
+	return buildLayerSandbox(sandboxLayerInput{
+		Wall:            sb.Wall,
+		Preset:          sb.Preset,
+		Profile:         sb.Profile,
+		System:          sb.System,
+		Image:           sb.Image,
+		DiskMax:         sb.DiskMax,
+		Checkpoints:     sb.Checkpoints,
+		IdleStop:        sb.IdleStop,
+		IdleKeepMemory:  sb.IdleKeepMemory,
+		Paste:           sb.Paste,
+		PullMax:         sb.PullMax,
+		CPMax:           sb.CPMax,
+		CPUs:            sb.CPUs,
+		Docker:          trueBoolPtr(sb.Docker),
+		Sudo:            trueBoolPtr(sb.Sudo),
+		Push:            trueBoolPtr(sb.Push),
+		PackageManagers: sb.PackageManagers,
+		Shell:           sb.Shell,
+		Memory:          sb.Memory,
+		CopyMax:         sb.CopyMax,
+		SeedMax:         sb.SeedMax,
+		KeepCaches:      sb.KeepCaches,
+		Decoys:          sb.Decoys,
+		MaxRun:          sb.MaxRun,
+		Host:            sb.Host,
+		Mounts:          sb.Mounts,
+		Secrets:         sb.Secrets,
+		SSHKeys:         sb.SSHKeys,
+		Include:         sb.Include,
+		Keep:            sb.Keep,
+		CopyIn:          sb.CopyIn,
+		Caches:          sb.Caches,
+		Env:             sb.Env,
+	})
 }
 
 func policyNetworkToAPI(nw *PolicyNetwork) *api.LayerNetwork {
 	if nw == nil {
 		return nil
 	}
-	out := &api.LayerNetwork{
-		Allow:         slices.Clone(nw.Allow),
-		Deny:          slices.Clone(nw.Deny),
-		Push:          slices.Clone(nw.Push),
+	return buildLayerNetwork(networkLayerInput{
+		Allow:         nw.Allow,
+		Deny:          nw.Deny,
+		Push:          nw.Push,
 		Unknown:       nw.Unknown,
 		LAN:           nw.LAN,
 		Hold:          nw.Hold,
 		AskOpen:       nw.AskOpen,
 		UploadBudget:  nw.UploadBudget,
 		MinReleaseAge: nw.MinReleaseAge,
-	}
-	if nw.ModelBudget > 0 {
-		v := nw.ModelBudget
-		out.ModelBudget = &v
-	}
-	if len(nw.ModelTools) > 0 {
-		out.ModelTools = make(map[string][]string, len(nw.ModelTools))
-		for k, v := range nw.ModelTools {
-			out.ModelTools[k] = slices.Clone(v)
-		}
-	}
-	return out
+		ModelBudget:   nw.ModelBudget,
+		ModelTools:    nw.ModelTools,
+	})
+}
+
+func settingsNetworkToAPI(s Settings) *api.LayerNetwork {
+	nw := s.Network
+	return buildLayerNetwork(networkLayerInput{
+		Allow:         nw.Allow,
+		Deny:          nw.Deny,
+		Push:          nw.Push,
+		Unknown:       nw.Unknown,
+		LAN:           nw.LAN,
+		Hold:          nw.Hold,
+		AskOpen:       nw.AskOpen,
+		UploadBudget:  nw.UploadBudget,
+		MinReleaseAge: nw.MinReleaseAge,
+		ModelBudget:   nw.ModelBudget,
+		ModelTools:    nw.ModelTools,
+	})
 }
 
 func classifierToAPI(cl *ClassifierSettings) *api.LayerClassifier {
@@ -165,9 +322,9 @@ func lockToAPI(lk *LockSettings) *api.Lock {
 			System:          lk.Sandbox.System,
 			Paste:           lk.Sandbox.Paste,
 			PackageManagers: lk.Sandbox.PackageManagers,
-			Sudo:            lk.Sandbox.Sudo,
-			Docker:          lk.Sandbox.Docker,
-			Push:            lk.Sandbox.Push,
+			Sudo:            cloneBoolPtr(lk.Sandbox.Sudo),
+			Docker:          cloneBoolPtr(lk.Sandbox.Docker),
+			Push:            cloneBoolPtr(lk.Sandbox.Push),
 			Checkpoints:     cloneIntPtr(lk.Sandbox.Checkpoints),
 			Decoys:          cloneBoolPtr(lk.Sandbox.Decoys),
 		}
@@ -176,16 +333,24 @@ func lockToAPI(lk *LockSettings) *api.Lock {
 		out.Network = &api.LayerNetwork{
 			Deny:          slices.Clone(lk.Network.Deny),
 			Unknown:       lk.Network.Unknown,
-			LAN:           lk.Network.LAN,
+			LAN:           cloneBoolPtr(lk.Network.LAN),
 			MinReleaseAge: lk.Network.MinReleaseAge,
 			UploadBudget:  lk.Network.UploadBudget,
-			ModelBudget:   lk.Network.ModelBudget,
+			ModelBudget:   cloneInt64Ptr(lk.Network.ModelBudget),
 		}
 	}
 	return out
 }
 
 func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneInt64Ptr(p *int64) *int64 {
 	if p == nil {
 		return nil
 	}

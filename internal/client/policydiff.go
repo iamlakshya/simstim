@@ -19,6 +19,7 @@ type SessionPolicyDiff struct {
 	ChangedLayers []string `json:"changed_layers,omitempty"`
 	LiveChanges   []string `json:"live_changes,omitempty"`
 	NextStart     []string `json:"next_start,omitempty"`
+	MergeError    string   `json:"merge_error,omitempty"`
 }
 
 // DiffSessionLayers compares current laptop config layers against the live
@@ -35,8 +36,13 @@ func DiffSessionLayers(hostName string, sess Session, localLayers, liveLayers []
 		nextLayers = grant.ReplaceConfigLayers(liveLayers, localLayers, nil)
 	}
 	localPol, lerr := grant.Merge(nextLayers, grant.MergeOptions{})
+	if lerr != nil {
+		diff.MergeError = lerr.Error()
+		return diff
+	}
 	livePol, rerr := grant.Merge(liveLayers, grant.MergeOptions{})
-	if lerr != nil || rerr != nil {
+	if rerr != nil {
+		diff.MergeError = rerr.Error()
 		return diff
 	}
 	diff.LiveChanges = diffLivePolicyFields(livePol, localPol)
@@ -113,33 +119,22 @@ func diffLivePolicyFields(oldPol, newPol *api.Policy) []string {
 }
 
 func diffNextStartPolicyFields(oldPol, newPol *api.Policy, runningWall string) []string {
-	var out []string
-	if newPol.Sandbox.Wall != "" && newPol.Sandbox.Wall != "auto" && runningWall != "" && newPol.Sandbox.Wall != runningWall {
-		out = append(out, fmt.Sprintf("sandbox.wall: %s -> %s (at the next start)", runningWall, newPol.Sandbox.Wall))
+	changes := grant.DiffNextStartChanges(oldPol, newPol, grant.RunningWallState{
+		Wall: runningWall,
+	})
+	if len(changes) == 0 {
+		return nil
 	}
-	if oldPol.Sandbox.Image != newPol.Sandbox.Image && newPol.Sandbox.Image != "" {
-		out = append(out, fmt.Sprintf("sandbox.image: %s (at the next start)", newPol.Sandbox.Image))
-	}
-	if oldPol.Sandbox.System != newPol.Sandbox.System && newPol.Sandbox.System != "" {
-		out = append(out, fmt.Sprintf("sandbox.system: %s (at the next start)", newPol.Sandbox.System))
-	}
-	if oldPol.Sandbox.Memory != newPol.Sandbox.Memory && newPol.Sandbox.Memory != "" {
-		out = append(out, fmt.Sprintf("sandbox.memory: %s (at the next start)", newPol.Sandbox.Memory))
-	}
-	if oldPol.Sandbox.PackageManagers != newPol.Sandbox.PackageManagers && newPol.Sandbox.PackageManagers != "" {
-		out = append(out, fmt.Sprintf("sandbox.package_managers: %s (at the next start)", newPol.Sandbox.PackageManagers))
-	}
-	if !slices.Equal(oldPol.Sandbox.Mounts, newPol.Sandbox.Mounts) {
-		out = append(out, "sandbox.mounts (at the next start)")
-	}
-	if !slices.Equal(oldPol.Sandbox.Secrets, newPol.Sandbox.Secrets) {
-		out = append(out, "sandbox.secrets (at the next start)")
-	}
-	if !slices.Equal(oldPol.Sandbox.SSHKeys, newPol.Sandbox.SSHKeys) {
-		out = append(out, "sandbox.ssh_keys (at the next start)")
-	}
-	if boolPtrStr(oldPol.Sandbox.Decoys) != boolPtrStr(newPol.Sandbox.Decoys) {
-		out = append(out, fmt.Sprintf("sandbox.decoys: %s -> %s (at the next start)", boolPtrStr(oldPol.Sandbox.Decoys), boolPtrStr(newPol.Sandbox.Decoys)))
+	out := make([]string, 0, len(changes))
+	for _, ch := range changes {
+		switch {
+		case ch.NewValue == "":
+			out = append(out, ch.Field+" (at the next start)")
+		case ch.Field == "sandbox.wall" || ch.Field == "sandbox.decoys":
+			out = append(out, fmt.Sprintf("%s: %s -> %s (at the next start)", ch.Field, ch.OldValue, ch.NewValue))
+		default:
+			out = append(out, fmt.Sprintf("%s: %s (at the next start)", ch.Field, ch.NewValue))
+		}
 	}
 	return out
 }

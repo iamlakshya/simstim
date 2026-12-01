@@ -190,6 +190,10 @@ func printPolicyApplyDiffs(cmd *cobra.Command, diffs []client.SessionPolicyDiff)
 			header += "  (changed: " + strings.Join(d.ChangedLayers, ", ") + ")"
 		}
 		fmt.Fprintln(out, header)
+		if d.MergeError != "" {
+			fmt.Fprintf(out, "  merge error: %s\n", shown(d.MergeError))
+			continue
+		}
 		for _, ch := range d.LiveChanges {
 			fmt.Fprintf(out, "  %s\n", shown(ch))
 		}

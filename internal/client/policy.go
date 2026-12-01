@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -159,27 +160,9 @@ func AddConfigPolicyDoorRule(ctx context.Context, layerKind, layerName, action, 
 	if door == "" {
 		door = api.DefaultPolicyDoor
 	}
-	var key string
-	switch door {
-	case api.DefaultPolicyDoor:
-		key = action
-	case string(api.DoorPush):
-		if action != "allow" {
-			return "", false, &UserError{
-				Msg:  "push grants are refused by default in config layers",
-				Hint: fmt.Sprintf("Remove an existing push rule with %s policy rm %s.", brand.Name, target),
-				Code: "bad_value",
-				Kind: KindUsage,
-			}
-		}
-		key = "push"
-	default:
-		return "", false, &UserError{
-			Msg:  fmt.Sprintf("unsupported policy door %q", door),
-			Hint: "Use net or push.",
-			Code: "bad_value",
-			Kind: KindUsage,
-		}
+	key, target, err := validateConfigPolicyRule(action, door, target)
+	if err != nil {
+		return "", false, err
 	}
 	unlock, err := lockConfigFile(ctx)
 	if err != nil {
@@ -187,8 +170,11 @@ func AddConfigPolicyDoorRule(ctx context.Context, layerKind, layerName, action, 
 	}
 	defer unlock()
 
-	doc, err := loadConfigMapStrict()
+	doc, s, err := loadConfigMapStrictWithSettings(ctx)
 	if err != nil {
+		return "", false, err
+	}
+	if err := CheckConfigLayerLock(s, nil, api.LayerKind(layerKind), layerName, action, door, target); err != nil {
 		return "", false, err
 	}
 	netTbl, err := ensureLayerNetworkTable(doc, layerKind, layerName)
@@ -219,7 +205,7 @@ func RemoveConfigPolicyRule(ctx context.Context, layerKind, layerName, idOrTarge
 	}
 	defer unlock()
 
-	doc, err := loadConfigMapStrict()
+	doc, _, err := loadConfigMapStrictWithSettings(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -316,10 +302,12 @@ func lockConfigFile(ctx context.Context) (func(), error) {
 }
 
 func lockConfigFileFor(ctx context.Context, what string) (func(), error) {
-	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
-		return nil, fmt.Errorf("make %s: %w", ConfigDir(), err)
+	st := storeFromContext(ctx)
+	cfgDir := st.ConfigDir()
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		return nil, fmt.Errorf("make %s: %w", cfgDir, err)
 	}
-	unlock, err := lockPathContext(ctx, settingsPath()+".lock", 5*time.Second, true)
+	unlock, err := lockPathContext(ctx, st.SettingsPath()+".lock", 5*time.Second, true)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, stoppedBefore(what, err)
@@ -330,35 +318,41 @@ func lockConfigFileFor(ctx context.Context, what string) (func(), error) {
 }
 
 func loadConfigMapStrict() (map[string]any, error) {
-	b, exists, err := ReadConfigFile(settingsPath())
+	doc, _, err := loadConfigMapStrictWithSettings(context.Background())
+	return doc, err
+}
+
+func loadConfigMapStrictWithSettings(ctx context.Context) (map[string]any, Settings, error) {
+	p := storeFromContext(ctx).SettingsPath()
+	b, exists, err := ReadConfigFile(p)
 	if err != nil {
 		var re *ConfigReadError
 		if errors.As(err, &re) {
-			return nil, readErrToUser(re)
+			return nil, Settings{}, readErrToUser(re)
 		}
-		return nil, fmt.Errorf("read %s: %w", settingsPath(), err)
+		return nil, Settings{}, fmt.Errorf("read %s: %w", p, err)
 	}
 	if !exists {
-		return map[string]any{}, nil
+		return map[string]any{}, Settings{}, nil
 	}
 	// Ensure config.toml parses cleanly before mutating it (spec 8.2 rule 4).
 	var check Settings
-	ins, err := DecodeConfigLoose(settingsPath(), b, &check)
+	ins, err := DecodeConfigLoose(p, b, &check)
 	if err != nil {
 		var re *ConfigReadError
 		if errors.As(err, &re) {
-			return nil, readErrToUser(re)
+			return nil, Settings{}, readErrToUser(re)
 		}
-		return nil, tomlError(settingsPath(), err)
+		return nil, Settings{}, tomlError(p, err)
 	}
 	if len(ins.Aliases) > 0 {
-		return nil, aliasError(settingsPath(), ins.Aliases[0])
+		return nil, Settings{}, aliasError(p, ins.Aliases[0])
 	}
 	doc := map[string]any{}
 	if err := tomlv2.Unmarshal(b, &doc); err != nil {
-		return nil, tomlError(settingsPath(), err)
+		return nil, Settings{}, tomlError(p, err)
 	}
-	return doc, nil
+	return doc, check, nil
 }
 
 func saveConfigMap(ctx context.Context, doc map[string]any) error {
@@ -369,38 +363,16 @@ func saveConfigMapFor(ctx context.Context, doc map[string]any, what string) erro
 	if err := ctx.Err(); err != nil {
 		return stoppedBefore(what, err)
 	}
-	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", ConfigDir(), err)
-	}
-	f, err := os.CreateTemp(ConfigDir(), "config.toml.tmp-*")
-	if err != nil {
+	var buf bytes.Buffer
+	if err := tomlv2.NewEncoder(&buf).Encode(doc); err != nil {
 		return fmt.Errorf("save config.toml: %w", err)
 	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
+	if err := writePrivateAtomicContext(ctx, storeFromContext(ctx).SettingsPath(), buf.Bytes()); err != nil {
+		if ctx.Err() != nil {
+			return stoppedBefore(what, ctx.Err())
 		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
 		return fmt.Errorf("save config.toml: %w", err)
 	}
-	if err := tomlv2.NewEncoder(f).Encode(doc); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("save config.toml: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("save config.toml: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return stoppedBefore(what, err)
-	}
-	if err := os.Rename(tmp, settingsPath()); err != nil {
-		return fmt.Errorf("save config.toml: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 

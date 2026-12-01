@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -73,6 +74,7 @@ type PolicyPushFailure struct {
 	Host      string `json:"host"`
 	SessionID string `json:"session_id"`
 	Session   string `json:"session"`
+	Code      string `json:"code,omitempty"`
 	Error     string `json:"error"`
 }
 
@@ -94,7 +96,8 @@ var dialHostForPolicy = func(ctx context.Context, h Host) (*Conn, error) {
 // per host, up to 3 CAS retries on hash_mismatch), recording any unreachable
 // hosts in policy-pending.json (isolation spec 8.8 steps 1 and 3).
 func PushPolicyToHosts(ctx context.Context, hosts []Host, scope PolicyScope, onlyDrifted bool) (PolicyPushResult, error) {
-	s, err := LoadSettingsRawStrict()
+	st := storeFromContext(ctx)
+	s, err := st.LoadSettingsRawStrict()
 	if err != nil {
 		return PolicyPushResult{}, err
 	}
@@ -104,10 +107,12 @@ func PushPolicyToHosts(ctx context.Context, hosts []Host, scope PolicyScope, onl
 	}
 
 	type hostOut struct {
-		host      string
-		unreached bool
-		updated   []PolicyPushUpdate
-		failed    []PolicyPushFailure
+		host         string
+		unreached    bool
+		clearPending bool
+		markPending  bool
+		updated      []PolicyPushUpdate
+		failed       []PolicyPushFailure
 	}
 	outs := make([]hostOut, len(targetHosts))
 	var wg sync.WaitGroup
@@ -117,12 +122,14 @@ func PushPolicyToHosts(ctx context.Context, hosts []Host, scope PolicyScope, onl
 			defer wg.Done()
 			hctx, cancel := context.WithTimeout(ctx, PolicyPushHostTimeout)
 			defer cancel()
-			outs[idx] = pushPolicyToOneHost(hctx, host, s, scope, onlyDrifted)
+			r := pushPolicyToOneHost(hctx, host, s, scope, onlyDrifted)
+			outs[idx] = hostOut(r)
 		}(i, h)
 	}
 	wg.Wait()
 
 	var res PolicyPushResult
+	var toClear, toMark []string
 	for _, o := range outs {
 		if o.unreached {
 			res.Unreached = append(res.Unreached, o.host)
@@ -130,6 +137,11 @@ func PushPolicyToHosts(ctx context.Context, hosts []Host, scope PolicyScope, onl
 		}
 		res.Updated = append(res.Updated, o.updated...)
 		res.Failed = append(res.Failed, o.failed...)
+		if o.clearPending {
+			toClear = append(toClear, o.host)
+		} else if o.markPending {
+			toMark = append(toMark, o.host)
+		}
 	}
 	sort.Strings(res.Unreached)
 	sort.Slice(res.Updated, func(i, j int) bool {
@@ -138,8 +150,20 @@ func PushPolicyToHosts(ctx context.Context, hosts []Host, scope PolicyScope, onl
 		}
 		return res.Updated[i].SessionID < res.Updated[j].SessionID
 	})
-	if len(res.Unreached) > 0 {
-		_ = MarkPolicyPending(res.Unreached, true, nil)
+	var persistErrs []error
+	for _, hostName := range toClear {
+		if perr := st.ClearPolicyPending(ctx, hostName, true, false); perr != nil {
+			persistErrs = append(persistErrs, perr)
+		}
+	}
+	markAll := append(slices.Clone(res.Unreached), toMark...)
+	if len(markAll) > 0 {
+		if perr := st.MarkPolicyPending(ctx, markAll, true, nil); perr != nil {
+			persistErrs = append(persistErrs, perr)
+		}
+	}
+	if len(persistErrs) > 0 {
+		return res, fmt.Errorf("record pending policy state: %w", errors.Join(persistErrs...))
 	}
 	return res, nil
 }
@@ -157,10 +181,12 @@ func filterHostsForScope(hosts []Host, scope PolicyScope) []Host {
 }
 
 func pushPolicyToOneHost(ctx context.Context, h Host, s Settings, scope PolicyScope, onlyDrifted bool) (out struct {
-	host      string
-	unreached bool
-	updated   []PolicyPushUpdate
-	failed    []PolicyPushFailure
+	host         string
+	unreached    bool
+	clearPending bool
+	markPending  bool
+	updated      []PolicyPushUpdate
+	failed       []PolicyPushFailure
 }) {
 	out.host = h.Name
 	conn, err := dialHostForPolicy(ctx, h)
@@ -182,18 +208,22 @@ func pushPolicyToOneHost(ctx context.Context, h Host, s Settings, scope PolicySc
 	out.updated = updated
 	out.failed = failed
 	if allOK || !hasRetryablePolicyFailure(failed) {
-		_ = ClearPolicyPending(h.Name, true, false)
+		out.clearPending = true
 	} else {
-		_ = MarkPolicyPending([]string{h.Name}, true, nil)
+		out.markPending = true
 	}
 	return out
 }
 
 func hasRetryablePolicyFailure(failed []PolicyPushFailure) bool {
 	for _, f := range failed {
-		if !strings.Contains(f.Error, "unknown request") {
-			return true
+		if f.Code == "unknown_op" || f.Code == "wall_helper_old" {
+			continue
 		}
+		if f.Code == "" && strings.Contains(f.Error, "unknown request") {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -225,10 +255,16 @@ func pushPolicyOnConn(ctx context.Context, conn *Conn, h Host, s Settings, sessi
 			mu.Lock()
 			defer mu.Unlock()
 			if ferr != nil {
+				code := ""
+				var ue *UserError
+				if errors.As(ferr, &ue) {
+					code = ue.Code
+				}
 				failed = append(failed, PolicyPushFailure{
 					Host:      h.Name,
 					SessionID: sess.ID,
 					Session:   sess.Name,
+					Code:      code,
 					Error:     ferr.Error(),
 				})
 				return
@@ -241,18 +277,25 @@ func pushPolicyOnConn(ctx context.Context, conn *Conn, h Host, s Settings, sessi
 }
 
 func replaceSessionWithRetry(ctx context.Context, conn *Conn, h Host, s Settings, sess Session) (PolicyPushUpdate, error) {
+	st := storeFromContext(ctx)
 	expected := sess.LayersHash
 	curSettings := s
 	curHost := h
 	for attempt := 0; attempt <= PolicyReplaceMaxRetries; attempt++ {
 		if attempt > 0 {
 			// Re-read laptop files before each CAS retry (spec 8.8 step 1).
-			reloaded, rerr := LoadSettingsRawStrict()
+			reloaded, rerr := st.LoadSettingsRawStrict()
 			if rerr != nil {
 				return PolicyPushUpdate{}, rerr
 			}
 			curSettings = reloaded
-			if fh, ferr := FindHost(h.Name); ferr == nil {
+			fh, ferr := st.FindHost(h.Name)
+			if ferr != nil {
+				var un *UnknownNameError
+				if !errors.As(ferr, &un) {
+					return PolicyPushUpdate{}, ferr
+				}
+			} else {
 				curHost = fh
 			}
 		}
@@ -304,7 +347,8 @@ func DrainPendingPolicyForHost(ctx context.Context, h Host, conn *Conn, sessions
 	if conn == nil || !conn.HasFeature(api.FeaturePolicyReplace) {
 		return 0, nil
 	}
-	pf := LoadPolicyPending()
+	st := storeFromContext(ctx)
+	pf := st.LoadPolicyPending()
 	entry, ok := pf.Hosts[h.Name]
 	if !ok {
 		return 0, nil
@@ -316,18 +360,27 @@ func DrainPendingPolicyForHost(ctx context.Context, h Host, conn *Conn, sessions
 	if entry.Lockdown != nil {
 		en := *entry.Lockdown
 		if res, err := conn.PolicyLockdown(pctx, en); err == nil && len(res.Failed) == 0 {
-			_ = ClearPolicyPending(h.Name, false, true)
+			if cerr := st.ClearPolicyPending(pctx, h.Name, false, true); cerr != nil {
+				DebugLog().Warn("clear pending lockdown state failed", "host", h.Name, "err", cerr)
+			}
 			lockdownApplied = &en
 		}
 	}
 
 	// 2. Pending config layers require a valid config.toml (spec 8.2 rule 4).
 	if entry.Layers {
-		s, err := LoadSettingsRawStrict()
+		s, err := st.LoadSettingsRawStrict()
 		if err != nil {
 			return 0, lockdownApplied
 		}
-		if fh, ferr := FindHost(h.Name); ferr == nil {
+		fh, ferr := st.FindHost(h.Name)
+		if ferr != nil {
+			var un *UnknownNameError
+			if !errors.As(ferr, &un) {
+				DebugLog().Warn("reload host for pending policy drain failed", "host", h.Name, "err", ferr)
+				return 0, lockdownApplied
+			}
+		} else {
 			h = fh
 		}
 		if sessions == nil {
@@ -339,7 +392,9 @@ func DrainPendingPolicyForHost(ctx context.Context, h Host, conn *Conn, sessions
 		updated, _, allOK := pushPolicyOnConn(pctx, conn, h, s, sessions, PolicyScope{Kind: "all"}, false)
 		updatedCount = len(updated)
 		if allOK {
-			_ = ClearPolicyPending(h.Name, true, false)
+			if cerr := st.ClearPolicyPending(pctx, h.Name, true, false); cerr != nil {
+				DebugLog().Warn("clear pending policy layers failed", "host", h.Name, "err", cerr)
+			}
 		}
 	}
 	return updatedCount, lockdownApplied
@@ -366,7 +421,8 @@ type LockdownAllResult struct {
 // unreachable host in policy-pending.json so the next contact applies it
 // (isolation spec 8.8 step 4).
 func ApplyLockdownToHosts(ctx context.Context, hosts []Host, onlyHost string, enable bool) (LockdownAllResult, error) {
-	if err := SetLaptopLockdown(enable, onlyHost); err != nil {
+	st := storeFromContext(ctx)
+	if err := st.SetLaptopLockdown(ctx, enable, onlyHost); err != nil {
 		return LockdownAllResult{}, err
 	}
 	targets := hosts
@@ -402,8 +458,6 @@ func ApplyLockdownToHosts(ctx context.Context, hosts []Host, onlyHost string, en
 			if len(res.Failed) > 0 {
 				hr.Unreached = true
 				hr.Error = fmt.Sprintf("%d sandbox(es) did not update", len(res.Failed))
-			} else {
-				_ = ClearPolicyPending(host.Name, false, true)
 			}
 			results[idx] = hr
 		}(i, h)
@@ -411,15 +465,25 @@ func ApplyLockdownToHosts(ctx context.Context, hosts []Host, onlyHost string, en
 	wg.Wait()
 
 	out := LockdownAllResult{Enabled: enable, Hosts: results}
+	var persistErrs []error
 	for _, r := range results {
 		if r.Unreached {
 			out.Unreached = append(out.Unreached, r.Host)
+			continue
+		}
+		if perr := st.ClearPolicyPending(ctx, r.Host, false, true); perr != nil {
+			persistErrs = append(persistErrs, perr)
 		}
 	}
 	sort.Strings(out.Unreached)
 	if len(out.Unreached) > 0 {
 		en := enable
-		_ = MarkPolicyPending(out.Unreached, false, &en)
+		if perr := st.MarkPolicyPending(ctx, out.Unreached, false, &en); perr != nil {
+			persistErrs = append(persistErrs, perr)
+		}
+	}
+	if len(persistErrs) > 0 {
+		return out, fmt.Errorf("record pending lockdown state: %w", errors.Join(persistErrs...))
 	}
 	return out, nil
 }

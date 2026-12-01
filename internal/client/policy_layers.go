@@ -2,8 +2,6 @@ package client
 
 import (
 	"fmt"
-	"maps"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -407,79 +405,4 @@ func applySetClassifier(layer *api.Layer, key, val string) error {
 		return &UserError{Msg: fmt.Sprintf("--set: unknown setting %q", key), Hint: "Check config.toml keys with " + brand.Name + " config check.", Code: "bad_value", Kind: KindUsage}
 	}
 	return nil
-}
-
-func settingsSandboxToAPI(s Settings) *api.LayerSandbox {
-	sb := s.Sandbox
-	out := &api.LayerSandbox{
-		Wall:            sb.Wall,
-		Preset:          sb.Preset,
-		Profile:         sb.Profile,
-		System:          sb.System,
-		Image:           sb.Image,
-		DiskMax:         sb.DiskMax,
-		Checkpoints:     cloneIntPtr(sb.Checkpoints),
-		IdleStop:        sb.IdleStop,
-		IdleKeepMemory:  cloneBoolPtrVal(sb.IdleKeepMemory),
-		Paste:           sb.Paste,
-		PullMax:         sb.PullMax,
-		CPMax:           sb.CPMax,
-		PackageManagers: sb.PackageManagers,
-		Shell:           sb.Shell,
-		Memory:          sb.Memory,
-		CopyMax:         sb.CopyMax,
-		SeedMax:         sb.SeedMax,
-		KeepCaches:      sb.KeepCaches,
-		Decoys:          cloneBoolPtr(sb.Decoys),
-		MaxRun:          sb.MaxRun,
-		Host:            HostRuleStrings(sb.Host),
-		Mounts:          slices.Clone(sb.Mounts),
-		Secrets:         slices.Clone(sb.Secrets),
-		SSHKeys:         slices.Clone(sb.SSHKeys),
-		Include:         slices.Clone(sb.Include),
-		Keep:            slices.Clone(sb.Keep),
-		CopyIn:          slices.Clone(sb.CopyIn),
-		Caches:          slices.Clone(sb.Caches),
-		Env:             maps.Clone(sb.Env),
-	}
-	if sb.CPUs > 0 {
-		n := sb.CPUs
-		out.CPUs = &n
-	}
-	if sb.Docker {
-		out.Docker = boolPtr(true)
-	}
-	if sb.Sudo {
-		out.Sudo = boolPtr(true)
-	}
-	if sb.Push {
-		out.Push = boolPtr(true)
-	}
-	return out
-}
-
-func settingsNetworkToAPI(s Settings) *api.LayerNetwork {
-	nw := s.Network
-	out := &api.LayerNetwork{
-		Allow:         slices.Clone(nw.Allow),
-		Deny:          slices.Clone(nw.Deny),
-		Push:          slices.Clone(nw.Push),
-		Unknown:       nw.Unknown,
-		LAN:           nw.LAN,
-		Hold:          nw.Hold,
-		AskOpen:       nw.AskOpen,
-		UploadBudget:  nw.UploadBudget,
-		MinReleaseAge: nw.MinReleaseAge,
-	}
-	if nw.ModelBudget > 0 {
-		v := nw.ModelBudget
-		out.ModelBudget = &v
-	}
-	if len(nw.ModelTools) > 0 {
-		out.ModelTools = make(map[string][]string, len(nw.ModelTools))
-		for k, v := range nw.ModelTools {
-			out.ModelTools[k] = slices.Clone(v)
-		}
-	}
-	return out
 }

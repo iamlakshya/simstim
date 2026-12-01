@@ -24,11 +24,19 @@ func AddHostPolicyRule(ctx context.Context, hostName, action, door, rawTarget st
 	if err != nil {
 		return "", "", false, targetErrToUser(err)
 	}
-	s, err := LoadSettingsRawStrict()
+	st := storeFromContext(ctx)
+	s, err := st.LoadSettingsRawStrict()
 	if err != nil {
 		return "", "", false, err
 	}
-	h, err := FindHost(hostName)
+	if !dryRun && ValidHostName(hostName) {
+		unlock, lerr := st.LockHost(ctx, hostName, "policy edit")
+		if lerr != nil {
+			return "", "", false, lerr
+		}
+		defer unlock()
+	}
+	h, err := st.FindHost(hostName)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -48,7 +56,9 @@ func AddHostPolicyRule(ctx context.Context, hostName, action, door, rawTarget st
 			Kind: KindUsage,
 		}
 	}
+	prev := h
 	ruleID = api.PolicyRuleID(string(api.LayerHost), h.Name, action, door, chk.Canonical, "")
+	h.Network = clonePolicyNetwork(h.Network)
 	if h.Network == nil {
 		h.Network = &PolicyNetwork{}
 	}
@@ -63,7 +73,7 @@ func AddHostPolicyRule(ctx context.Context, hostName, action, door, rawTarget st
 	if dryRun || !added {
 		return ruleID, chk.Canonical, added, nil
 	}
-	if err := SaveHost(ctx, h); err != nil {
+	if err := st.SaveHostIfUnchanged(ctx, &prev, h); err != nil {
 		return "", "", false, err
 	}
 	return ruleID, chk.Canonical, true, nil
@@ -76,18 +86,28 @@ func RemoveHostPolicyRule(ctx context.Context, hostName, idOrTarget string, dryR
 	if want == "" {
 		return "", &UserError{Msg: "rule ID or target is empty", Hint: "Pass a rule ID (such as g7k2m4q) or target.", Code: "bad_value", Kind: KindUsage}
 	}
-	h, err := FindHost(hostName)
+	st := storeFromContext(ctx)
+	if !dryRun && ValidHostName(hostName) {
+		unlock, lerr := st.LockHost(ctx, hostName, "policy edit")
+		if lerr != nil {
+			return "", lerr
+		}
+		defer unlock()
+	}
+	h, err := st.FindHost(hostName)
 	if err != nil {
 		return "", err
 	}
 	if h.Network == nil {
 		return "", &UserError{
 			Msg:  fmt.Sprintf("no rule matching %q in host:%s", want, h.Name),
-			Hint: brand.Name + " policy ls --host " + h.Name,
+			Hint: brand.Name + " policy ls --host " + ShellWord(h.Name),
 			Code: "rule_not_found",
 			Kind: KindNotFound,
 		}
 	}
+	prev := h
+	h.Network = clonePolicyNetwork(h.Network)
 	for _, pair := range []struct {
 		action string
 		list   *[]string
@@ -109,7 +129,7 @@ func RemoveHostPolicyRule(ctx context.Context, hostName, idOrTarget string, dryR
 			if dryRun {
 				return removedTarget, nil
 			}
-			if err := SaveHost(ctx, h); err != nil {
+			if err := st.SaveHostIfUnchanged(ctx, &prev, h); err != nil {
 				return "", err
 			}
 			return removedTarget, nil
@@ -117,9 +137,64 @@ func RemoveHostPolicyRule(ctx context.Context, hostName, idOrTarget string, dryR
 	}
 	return "", &UserError{
 		Msg:  fmt.Sprintf("no rule matching %q in host:%s", want, h.Name),
-		Hint: brand.Name + " policy ls --host " + h.Name,
+		Hint: brand.Name + " policy ls --host " + ShellWord(h.Name),
 		Code: "rule_not_found",
 		Kind: KindNotFound,
+	}
+}
+
+func clonePolicyNetwork(nw *PolicyNetwork) *PolicyNetwork {
+	if nw == nil {
+		return nil
+	}
+	cp := *nw
+	cp.Allow = slices.Clone(nw.Allow)
+	cp.Deny = slices.Clone(nw.Deny)
+	cp.Push = slices.Clone(nw.Push)
+	cp.LAN = cloneBoolPtr(nw.LAN)
+	if len(nw.ModelTools) > 0 {
+		cp.ModelTools = make(map[string][]string, len(nw.ModelTools))
+		for k, v := range nw.ModelTools {
+			cp.ModelTools[k] = slices.Clone(v)
+		}
+	}
+	return &cp
+}
+
+func validateConfigPolicyRule(action, door, target string) (key, canonical string, err error) {
+	switch door {
+	case api.DefaultPolicyDoor:
+		chk, cerr := grant.CheckDoorTarget(door, target, action == "deny", false)
+		if cerr != nil {
+			return "", "", targetErrToUser(cerr)
+		}
+		return action, chk.Canonical, nil
+	case string(api.DoorPush):
+		if action != "allow" {
+			return "", "", &UserError{
+				Msg:  "push grants are refused by default in config layers",
+				Hint: fmt.Sprintf("Remove an existing push rule with %s policy rm %s.", brand.Name, ShellWord(target)),
+				Code: "bad_value",
+				Kind: KindUsage,
+			}
+		}
+		_, _, canonPush, perr := api.NormalizePushRepo(target)
+		if perr != nil {
+			return "", "", &UserError{
+				Msg:  perr.Error(),
+				Hint: "Pass a repository such as github.com/owner/repo.",
+				Code: "bad_rule",
+				Kind: KindUsage,
+			}
+		}
+		return "push", canonPush, nil
+	default:
+		return "", "", &UserError{
+			Msg:  fmt.Sprintf("unsupported policy door %q", door),
+			Hint: "Use net or push.",
+			Code: "bad_value",
+			Kind: KindUsage,
+		}
 	}
 }
 

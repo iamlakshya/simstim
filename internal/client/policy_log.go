@@ -36,11 +36,15 @@ func (c *Conn) PolicyLog(ctx context.Context, a api.PolicyLogArgs) (api.PolicyLo
 // and calls emit for each existing and subsequent audit log entry until the
 // stream ends or ctx is cancelled (isolation spec 9.1, 10.5).
 func WatchPolicyLog(ctx context.Context, h Host, args api.PolicyLogArgs, emit func(api.PolicyLogEntry) error) error {
+	return watchBridgeJSONStream(ctx, h, api.OpPolicyLogWatch, args, "policy log", emit)
+}
+
+func watchBridgeJSONStream[T any](ctx context.Context, h Host, op string, args any, label string, emit func(T) error) error {
 	t, err := HostTransport(ctx, h, false)
 	if err != nil {
 		return err
 	}
-	st, closer, err := openBridgeStream(ctx, t, h, api.OpPolicyLogWatch, args, link.KindEvents)
+	st, closer, err := openBridgeStream(ctx, t, h, op, args, link.KindEvents)
 	if err != nil {
 		return err
 	}
@@ -51,23 +55,31 @@ func WatchPolicyLog(ctx context.Context, h Host, args api.PolicyLogArgs, emit fu
 	})
 	defer stop()
 
-	sc := bufio.NewScanner(st)
+	return scanBridgeJSONStream(ctx, st, h.Name, label, emit)
+}
+
+func scanBridgeJSONStream[T any](ctx context.Context, r io.Reader, hostName, label string, emit func(T) error) error {
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 8<<10), 256<<10)
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(line) == 0 {
 			continue
 		}
-		var e api.PolicyLogEntry
-		if err := json.Unmarshal(line, &e); err != nil {
-			continue
+		var entry T
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return &UserError{
+				Msg:  fmt.Sprintf("could not decode %s entry from %s: %v", label, hostName, err),
+				Hint: brand.Name + " host upgrade " + ShellWord(hostName),
+				Code: "protocol",
+			}
 		}
-		if err := emit(e); err != nil {
+		if err := emit(entry); err != nil {
 			return err
 		}
 	}
 	if err := sc.Err(); err != nil && !errors.Is(err, io.EOF) && ctx.Err() == nil {
-		return fmt.Errorf("read policy log from %s: %w", h.Name, err)
+		return fmt.Errorf("read %s from %s: %w", label, hostName, err)
 	}
 	return nil
 }

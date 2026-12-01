@@ -9,28 +9,55 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/grant"
 )
 
+var policyStateMu sync.Mutex
+
+// PolicyLockPath returns <state>/policy.lock under s (spec 8.8 step 1).
+func (s *Store) PolicyLockPath() string { return filepath.Join(s.StateDir(), "policy.lock") }
+
+// PolicyPendingPath returns <state>/policy-pending.json under s (spec 8.8 step 3).
+func (s *Store) PolicyPendingPath() string { return filepath.Join(s.StateDir(), "policy-pending.json") }
+
+// LaptopLockdownPath returns <state>/lockdown.json under s (spec 8.8 step 4).
+func (s *Store) LaptopLockdownPath() string { return filepath.Join(s.StateDir(), "lockdown.json") }
+
 // PolicyLockPath returns ~/.local/state/<name>/policy.lock (spec 8.8 step 1).
-func PolicyLockPath() string { return filepath.Join(StateDir(), "policy.lock") }
+func PolicyLockPath() string { return DefaultStore().PolicyLockPath() }
 
 // PolicyPendingPath returns ~/.local/state/<name>/policy-pending.json (spec 8.8 step 3).
-func PolicyPendingPath() string { return filepath.Join(StateDir(), "policy-pending.json") }
+func PolicyPendingPath() string { return DefaultStore().PolicyPendingPath() }
 
 // LaptopLockdownPath returns ~/.local/state/<name>/lockdown.json (spec 8.8 step 4).
-func LaptopLockdownPath() string { return filepath.Join(StateDir(), "lockdown.json") }
+func LaptopLockdownPath() string { return DefaultStore().LaptopLockdownPath() }
 
 // LockPolicy acquires the exclusive policy.lock file held while writing a
 // policy layer file and pushing policy.replace (spec 8.8 step 1).
 func LockPolicy(ctx context.Context) (func(), error) {
-	if err := os.MkdirAll(StateDir(), 0o700); err != nil {
+	st := storeFromContext(ctx)
+	if err := os.MkdirAll(st.StateDir(), 0o700); err != nil {
 		return nil, fmt.Errorf("create state dir: %w", err)
 	}
-	return lockPathContext(ctx, PolicyLockPath(), 15*time.Second, true)
+	return lockPathContext(ctx, st.PolicyLockPath(), 15*time.Second, true)
+}
+
+func withPolicyStateLock(ctx context.Context, path string, fn func() error) error {
+	policyStateMu.Lock()
+	defer policyStateMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create state dir: %w", err)
+	}
+	unlock, err := lockPathContext(ctx, path+".lock", 10*time.Second, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn()
 }
 
 // LaptopLockdownRecord persists laptop-side lockdown state in StateDir()/lockdown.json.
@@ -76,71 +103,96 @@ func LaptopLockdownEnabled(hostName string) bool {
 	return slices.Contains(rec.Hosts, hostName)
 }
 
-// LoadLaptopLockdown reads StateDir()/lockdown.json if present.
+// LoadLaptopLockdown reads StateDir()/lockdown.json if present. Any read or
+// parse error other than os.ErrNotExist fails closed with global lockdown.
 func LoadLaptopLockdown() (LaptopLockdownRecord, bool) {
-	raw, err := os.ReadFile(LaptopLockdownPath())
+	rec, ok, err := DefaultStore().loadLaptopLockdown()
 	if err != nil {
-		return LaptopLockdownRecord{}, false
+		DebugLog().Warn("failed to read laptop lockdown state; failing closed", "err", err)
+	}
+	return rec, ok
+}
+
+func (s *Store) loadLaptopLockdown() (LaptopLockdownRecord, bool, error) {
+	p := s.LaptopLockdownPath()
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return LaptopLockdownRecord{}, false, nil
+		}
+		return LaptopLockdownRecord{Enabled: true, All: true}, true, fmt.Errorf("read %s: %w", p, err)
 	}
 	var rec LaptopLockdownRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return LaptopLockdownRecord{Enabled: true, All: true}, true
+		return LaptopLockdownRecord{Enabled: true, All: true}, true, fmt.Errorf("parse %s: %w", p, err)
 	}
-	return normalizeLockdownRecord(rec), rec.Enabled
+	return normalizeLockdownRecord(rec), rec.Enabled, nil
 }
 
 // SetLaptopLockdown updates or removes StateDir()/lockdown.json atomically.
 // When hostName is empty, enable/disable applies globally; when hostName is
 // set, only that host is locked down or lifted without clobbering other hosts.
 func SetLaptopLockdown(enable bool, hostName string) error {
-	p := LaptopLockdownPath()
+	return DefaultStore().SetLaptopLockdown(context.Background(), enable, hostName)
+}
+
+// SetLaptopLockdown updates or removes lockdown.json under s atomically under
+// an exclusive lock.
+func (s *Store) SetLaptopLockdown(ctx context.Context, enable bool, hostName string) error {
+	p := s.LaptopLockdownPath()
 	hostName = strings.TrimSpace(hostName)
-	if hostName == "" {
-		if !enable {
+	return withPolicyStateLock(ctx, p, func() error {
+		now := s.now().UTC()
+		if hostName == "" {
+			if !enable {
+				if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("remove %s: %w", p, err)
+				}
+				return nil
+			}
+			return writeStateJSON(ctx, p, LaptopLockdownRecord{
+				Enabled:   true,
+				All:       true,
+				UpdatedAt: now,
+			})
+		}
+		rec, ok, err := s.loadLaptopLockdown()
+		if err != nil {
+			return err
+		}
+		if enable {
+			if ok && rec.All {
+				rec.Excluded = removeStringSorted(rec.Excluded, hostName)
+			} else {
+				rec.Enabled = true
+				rec.All = false
+				rec.Excluded = nil
+				rec.Hosts = addStringSorted(rec.Hosts, hostName)
+			}
+			rec.Host = ""
+			rec.UpdatedAt = now
+			return writeStateJSON(ctx, p, rec)
+		}
+		if !ok || !rec.Enabled {
+			return nil
+		}
+		if rec.All {
+			rec.Excluded = addStringSorted(rec.Excluded, hostName)
+			rec.Host = ""
+			rec.UpdatedAt = now
+			return writeStateJSON(ctx, p, rec)
+		}
+		rec.Hosts = removeStringSorted(rec.Hosts, hostName)
+		if len(rec.Hosts) == 0 {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("remove %s: %w", p, err)
 			}
 			return nil
 		}
-		return writeStateJSON(p, LaptopLockdownRecord{
-			Enabled:   true,
-			All:       true,
-			UpdatedAt: time.Now().UTC(),
-		})
-	}
-	rec, ok := LoadLaptopLockdown()
-	if enable {
-		if ok && rec.All {
-			rec.Excluded = removeStringSorted(rec.Excluded, hostName)
-		} else {
-			rec.Enabled = true
-			rec.All = false
-			rec.Excluded = nil
-			rec.Hosts = addStringSorted(rec.Hosts, hostName)
-		}
 		rec.Host = ""
-		rec.UpdatedAt = time.Now().UTC()
-		return writeStateJSON(p, rec)
-	}
-	if !ok || !rec.Enabled {
-		return nil
-	}
-	if rec.All {
-		rec.Excluded = addStringSorted(rec.Excluded, hostName)
-		rec.Host = ""
-		rec.UpdatedAt = time.Now().UTC()
-		return writeStateJSON(p, rec)
-	}
-	rec.Hosts = removeStringSorted(rec.Hosts, hostName)
-	if len(rec.Hosts) == 0 {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove %s: %w", p, err)
-		}
-		return nil
-	}
-	rec.Host = ""
-	rec.UpdatedAt = time.Now().UTC()
-	return writeStateJSON(p, rec)
+		rec.UpdatedAt = now
+		return writeStateJSON(ctx, p, rec)
+	})
 }
 
 func addStringSorted(list []string, item string) []string {
@@ -170,98 +222,130 @@ type PolicyPendingFile struct {
 	Hosts map[string]PolicyPendingEntry `json:"hosts"`
 }
 
-// LoadPolicyPending reads StateDir()/policy-pending.json (empty when absent).
-func LoadPolicyPending() PolicyPendingFile {
-	raw, err := os.ReadFile(PolicyPendingPath())
+// LoadPolicyPending reads policy-pending.json under s (empty when absent).
+func (s *Store) LoadPolicyPending() PolicyPendingFile {
+	pf, err := loadPolicyPendingStrict(s.PolicyPendingPath())
 	if err != nil {
-		return PolicyPendingFile{Hosts: map[string]PolicyPendingEntry{}}
-	}
-	var pf PolicyPendingFile
-	if err := json.Unmarshal(raw, &pf); err != nil || pf.Hosts == nil {
 		return PolicyPendingFile{Hosts: map[string]PolicyPendingEntry{}}
 	}
 	return pf
 }
 
+// LoadPolicyPending reads StateDir()/policy-pending.json (empty when absent).
+func LoadPolicyPending() PolicyPendingFile {
+	return DefaultStore().LoadPolicyPending()
+}
+
+func loadPolicyPendingStrict(path string) (PolicyPendingFile, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return PolicyPendingFile{Hosts: map[string]PolicyPendingEntry{}}, nil
+		}
+		return PolicyPendingFile{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	var pf PolicyPendingFile
+	if err := json.Unmarshal(raw, &pf); err != nil {
+		return PolicyPendingFile{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if pf.Hosts == nil {
+		pf.Hosts = map[string]PolicyPendingEntry{}
+	}
+	return pf, nil
+}
+
 // MarkPolicyPending records hosts as needing layer and/or lockdown delivery at
-// next contact.
+// next contact under an exclusive lock.
 func MarkPolicyPending(hosts []string, layers bool, lockdown *bool) error {
+	return DefaultStore().MarkPolicyPending(context.Background(), hosts, layers, lockdown)
+}
+
+// MarkPolicyPending records hosts as needing layer and/or lockdown delivery
+// under s, serialized with an exclusive lock.
+func (s *Store) MarkPolicyPending(ctx context.Context, hosts []string, layers bool, lockdown *bool) error {
 	if len(hosts) == 0 {
 		return nil
 	}
-	pf := LoadPolicyPending()
-	now := time.Now().UTC()
-	for _, name := range hosts {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
+	p := s.PolicyPendingPath()
+	return withPolicyStateLock(ctx, p, func() error {
+		pf, err := loadPolicyPendingStrict(p)
+		if err != nil {
+			return err
 		}
-		e := pf.Hosts[name]
-		e.Host = name
-		if layers {
-			e.Layers = true
+		now := s.now().UTC()
+		for _, name := range hosts {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			e := pf.Hosts[name]
+			e.Host = name
+			if layers {
+				e.Layers = true
+			}
+			if lockdown != nil {
+				v := *lockdown
+				e.Lockdown = &v
+			}
+			e.UpdatedAt = now
+			pf.Hosts[name] = e
 		}
-		if lockdown != nil {
-			v := *lockdown
-			e.Lockdown = &v
-		}
-		e.UpdatedAt = now
-		pf.Hosts[name] = e
-	}
-	return savePolicyPending(pf)
+		return savePolicyPending(ctx, p, pf)
+	})
 }
 
-// ClearPolicyPending removes cleared flags for hostName from policy-pending.json.
+// ClearPolicyPending removes cleared flags for hostName from policy-pending.json
+// under an exclusive lock.
 func ClearPolicyPending(hostName string, clearedLayers, clearedLockdown bool) error {
-	pf := LoadPolicyPending()
-	e, ok := pf.Hosts[hostName]
-	if !ok {
-		return nil
-	}
-	if clearedLayers {
-		e.Layers = false
-	}
-	if clearedLockdown {
-		e.Lockdown = nil
-	}
-	if !e.Layers && e.Lockdown == nil {
-		delete(pf.Hosts, hostName)
-	} else {
-		e.UpdatedAt = time.Now().UTC()
-		pf.Hosts[hostName] = e
-	}
-	return savePolicyPending(pf)
+	return DefaultStore().ClearPolicyPending(context.Background(), hostName, clearedLayers, clearedLockdown)
 }
 
-func savePolicyPending(pf PolicyPendingFile) error {
-	p := PolicyPendingPath()
+// ClearPolicyPending removes cleared flags for hostName under s, serialized
+// with an exclusive lock.
+func (s *Store) ClearPolicyPending(ctx context.Context, hostName string, clearedLayers, clearedLockdown bool) error {
+	p := s.PolicyPendingPath()
+	return withPolicyStateLock(ctx, p, func() error {
+		pf, err := loadPolicyPendingStrict(p)
+		if err != nil {
+			return err
+		}
+		e, ok := pf.Hosts[hostName]
+		if !ok {
+			return nil
+		}
+		if clearedLayers {
+			e.Layers = false
+		}
+		if clearedLockdown {
+			e.Lockdown = nil
+		}
+		if !e.Layers && e.Lockdown == nil {
+			delete(pf.Hosts, hostName)
+		} else {
+			e.UpdatedAt = s.now().UTC()
+			pf.Hosts[hostName] = e
+		}
+		return savePolicyPending(ctx, p, pf)
+	})
+}
+
+func savePolicyPending(ctx context.Context, p string, pf PolicyPendingFile) error {
 	if len(pf.Hosts) == 0 {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove %s: %w", p, err)
 		}
 		return nil
 	}
-	return writeStateJSON(p, pf)
+	return writeStateJSON(ctx, p, pf)
 }
 
-func writeStateJSON(path string, v any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create state dir: %w", err)
-	}
+func writeStateJSON(ctx context.Context, path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", path, err)
 	}
 	data = append(data, '\n')
-	tmp := fmt.Sprintf("%s.tmp.%d.%d", path, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename %s: %w", path, err)
-	}
-	return nil
+	return writePrivateAtomicContext(ctx, path, data)
 }
 
 // PolicyScope filters which hosts and running sandboxes a live policy push reaches.
