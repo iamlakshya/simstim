@@ -358,7 +358,7 @@ func (e *Engine) finalizeFullStart(
 	a := buildNewArgsForStart(req, settings, auth.wallPlan, auth.sshKeyNames, auth.values, auth.secretBinds)
 	applyMergedPolicyToNewArgs(&a, layerPrep)
 	if !req.SkipImagePrepare {
-		if err := prepareSessionImage(ctx, cc, settings, auth.wallPlan.Level, req.In, &a, obs); err != nil {
+		if err := prepareSessionImage(e.clientCtx(ctx), cc, settings, auth.wallPlan.Level, req.In, &a, obs); err != nil {
 			return err
 		}
 	}

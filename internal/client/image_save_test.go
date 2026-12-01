@@ -24,7 +24,12 @@ func (s *stubBridgeTransport) Start(ctx context.Context, _ string) (Proc, error)
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	done := make(chan error, 1)
+	stop := context.AfterFunc(ctx, func() {
+		_ = inW.Close()
+		_ = outR.Close()
+	})
 	go func() {
+		defer stop()
 		defer close(done)
 		defer func() { _ = outW.Close() }()
 		br := bufio.NewReader(inR)
@@ -69,11 +74,6 @@ func (s *stubBridgeTransport) Start(ctx context.Context, _ string) (Proc, error)
 			_ = pw.WriteJSON(proto.TResponse, resp)
 		}
 	}()
-	go func() {
-		<-ctx.Done()
-		_ = inW.Close()
-		_ = outR.Close()
-	}()
 	return &pipeBridgeProc{stdin: inW, stdout: outR, done: done}, nil
 }
 
@@ -86,7 +86,7 @@ func (s *stubBridgeTransport) ReachHint() string { return "check stub bridge" }
 func dialStubBridgeConn(t *testing.T, hostName string, features []string, handle func(proto.Request) (any, *proto.Error)) *Conn {
 	t.Helper()
 	tr := &stubBridgeTransport{features: features, handle: handle}
-	conn, err := dial(context.Background(), Host{Name: hostName, SSH: hostName, Trusted: true}, route{t: tr})
+	conn, err := dial(t.Context(), Host{Name: hostName, SSH: hostName, Trusted: true}, route{t: tr})
 	if err != nil {
 		t.Fatalf("dial stub bridge: %v", err)
 	}

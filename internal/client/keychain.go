@@ -141,20 +141,21 @@ func StoreSecretInKeychain(ctx context.Context, name string, value []byte) (Keyc
 	if err != nil {
 		return KeychainResult{}, err
 	}
+	cfgPath := storeFromContext(ctx).SettingsPath()
 	service := KeychainService()
 	switch keychainGOOS {
 	case "darwin":
-		if err := storeMacKeychain(ctx, service, name, value); err != nil {
+		if err := storeMacKeychain(ctx, service, name, value, cfgPath); err != nil {
 			return KeychainResult{}, err
 		}
 	case "linux":
-		if err := storeLinuxKeychain(ctx, service, name, value); err != nil {
+		if err := storeLinuxKeychain(ctx, service, name, value, cfgPath); err != nil {
 			return KeychainResult{}, err
 		}
 	default:
 		return KeychainResult{}, &UserError{
 			Msg:  fmt.Sprintf("storing secrets in the OS keychain is not supported on %s yet", keychainGOOS),
-			Hint: fmt.Sprintf("Add %s = \"<command>\" under [secrets] in %s.", name, settingsPath()),
+			Hint: fmt.Sprintf("Add %s = \"<command>\" under [secrets] in %s.", name, cfgPath),
 			Code: "keychain_unsupported",
 		}
 	}
@@ -198,9 +199,17 @@ func SaveConfigSecret(ctx context.Context, name, command string) (string, error)
 	}
 	defer unlock()
 
-	doc, err := loadConfigMapStrict()
-	if err != nil {
-		return "", err
+	return saveConfigSecretLocked(ctx, nil, name, command)
+}
+
+func saveConfigSecretLocked(ctx context.Context, doc map[string]any, name, command string) (string, error) {
+	st := storeFromContext(ctx)
+	if doc == nil {
+		var err error
+		doc, _, err = st.loadConfigMapStrictWithSettings()
+		if err != nil {
+			return "", err
+		}
 	}
 	secrets := ensureSubTable(doc, "secrets")
 	if tbl, ok := secrets[name].(map[string]any); ok {
@@ -212,24 +221,37 @@ func SaveConfigSecret(ctx context.Context, name, command string) (string, error)
 	if err := saveConfigMapFor(ctx, doc, "save config.toml"); err != nil {
 		return "", err
 	}
-	return settingsPath(), nil
+	return st.SettingsPath(), nil
 }
 
 // StoreAndConfigureSecret verifies config.toml is valid, stores value in the
 // OS keychain, and writes the matching lookup command to [secrets] in
-// config.toml. No secret value is ever written to disk.
+// config.toml under one cross-process config lock so concurrent updates cannot
+// pair one secret value with another lookup command. No secret value is ever
+// written to disk.
 func StoreAndConfigureSecret(ctx context.Context, name string, value []byte) (KeychainResult, error) {
 	if err := ValidateSecretNameAndValue(name, value); err != nil {
 		return KeychainResult{}, err
 	}
-	if _, err := loadConfigMapStrict(); err != nil {
+	if err := ctx.Err(); err != nil {
+		return KeychainResult{}, stoppedBefore("store the secret", err)
+	}
+	unlock, err := lockConfigFileFor(ctx, "save config.toml")
+	if err != nil {
+		return KeychainResult{}, err
+	}
+	defer unlock()
+
+	st := storeFromContext(ctx)
+	doc, _, err := st.loadConfigMapStrictWithSettings()
+	if err != nil {
 		return KeychainResult{}, err
 	}
 	res, err := StoreSecretInKeychain(ctx, name, value)
 	if err != nil {
 		return KeychainResult{}, err
 	}
-	cfgPath, err := SaveConfigSecret(ctx, name, res.Command)
+	cfgPath, err := saveConfigSecretLocked(ctx, doc, name, res.Command)
 	if err != nil {
 		return KeychainResult{}, err
 	}
@@ -237,11 +259,27 @@ func StoreAndConfigureSecret(ctx context.Context, name string, value []byte) (Ke
 	return res, nil
 }
 
-func storeMacKeychain(ctx context.Context, service, name string, value []byte) error {
+func keychainCancelErr(ctx context.Context, err error) error {
+	if err != nil {
+		var se *StoppedError
+		if errors.As(err, &se) {
+			return err
+		}
+		if errors.Is(err, context.Canceled) {
+			return stoppedBefore("store the secret", err)
+		}
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return stoppedBefore("store the secret", ctx.Err())
+	}
+	return nil
+}
+
+func storeMacKeychain(ctx context.Context, service, name string, value []byte, cfgPath string) error {
 	if _, err := keychainLookPath("security"); err != nil {
 		return &UserError{
 			Msg:  "macOS security tool was not found on PATH",
-			Hint: fmt.Sprintf("Check /usr/bin/security, or add %s under [secrets] in %s.", name, settingsPath()),
+			Hint: fmt.Sprintf("Check /usr/bin/security, or add %s under [secrets] in %s.", name, cfgPath),
 			Code: "keychain_unavailable",
 		}
 	}
@@ -259,21 +297,24 @@ func storeMacKeychain(ctx context.Context, service, name string, value []byte) e
 	defer clear(raw)
 
 	stderr, err := keychainRun(ctx, "security", []string{"-i"}, raw)
+	if cerr := keychainCancelErr(ctx, err); cerr != nil {
+		return cerr
+	}
 	if err != nil || macSecurityFailed(stderr) {
 		return &UserError{
 			Msg:  fmt.Sprintf("could not store %s in the macOS Keychain", name),
-			Hint: fmt.Sprintf("Unlock your login keychain (`security unlock-keychain`) and run the command again, or configure %s under [secrets] in %s.", name, settingsPath()),
+			Hint: fmt.Sprintf("Unlock your login keychain (`security unlock-keychain`) and run the command again, or configure %s under [secrets] in %s.", name, cfgPath),
 			Code: "keychain_store_failed",
 		}
 	}
 	return nil
 }
 
-func storeLinuxKeychain(ctx context.Context, service, name string, value []byte) error {
+func storeLinuxKeychain(ctx context.Context, service, name string, value []byte, cfgPath string) error {
 	if _, err := keychainLookPath("secret-tool"); err != nil {
 		return &UserError{
 			Msg:  "secret-tool is not installed",
-			Hint: fmt.Sprintf("Install libsecret-tools (for example `sudo apt install libsecret-tools`), or add %s under [secrets] in %s using your password manager.", name, settingsPath()),
+			Hint: fmt.Sprintf("Install libsecret-tools (for example `sudo apt install libsecret-tools`), or add %s under [secrets] in %s using your password manager.", name, cfgPath),
 			Code: "keychain_unavailable",
 		}
 	}
@@ -283,9 +324,12 @@ func storeLinuxKeychain(ctx context.Context, service, name string, value []byte)
 	label := fmt.Sprintf("%s secret %s", brand.DisplayName, name)
 	args := []string{"store", "--label=" + label, "service", service, "account", name}
 	if _, err := keychainRun(ctx, "secret-tool", args, buf); err != nil {
+		if cerr := keychainCancelErr(ctx, err); cerr != nil {
+			return cerr
+		}
 		return &UserError{
 			Msg:  fmt.Sprintf("could not store %s in the OS keychain with secret-tool", name),
-			Hint: fmt.Sprintf("Make sure a Secret Service daemon (such as GNOME Keyring or KWallet) is running and unlocked, or add %s under [secrets] in %s.", name, settingsPath()),
+			Hint: fmt.Sprintf("Make sure a Secret Service daemon (such as GNOME Keyring or KWallet) is running and unlocked, or add %s under [secrets] in %s.", name, cfgPath),
 			Code: "keychain_store_failed",
 		}
 	}

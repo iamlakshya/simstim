@@ -56,14 +56,22 @@ func (c *Conn) DropSavedImage(ctx context.Context, sessionID, saveID string) err
 }
 
 // CheckSavedImageRef checks before streaming whether ref can be saved on
-// hostName, returning image_exists or image_elsewhere on conflict.
-func CheckSavedImageRef(ref, hostName string, replace bool) error {
-	return clientImageError(image.CheckSavedRefAvailable(ImagesLockPath(), ref, hostName, replace))
+// hostName under s's images.lock, returning image_exists or image_elsewhere on
+// conflict.
+func (s *Store) CheckSavedImageRef(ref, hostName string, replace bool) error {
+	return clientImageError(image.CheckSavedRefAvailable(s.ImagesLockPath(), ref, hostName, replace))
 }
 
-// PinSavedImage records a saved host-local image in images.lock scoped to
+// CheckSavedImageRef checks before streaming whether ref can be saved on
+// hostName in the default Store, returning image_exists or image_elsewhere on
+// conflict.
+func CheckSavedImageRef(ref, hostName string, replace bool) error {
+	return DefaultStore().CheckSavedImageRef(ref, hostName, replace)
+}
+
+// PinSavedImage records a saved host-local image in s's images.lock scoped to
 // hostName via host_id (isolation spec 14.9.5, 21.3 step 10).
-func PinSavedImage(ref, hostName string, rec api.ImageRecord, replace bool) error {
+func (s *Store) PinSavedImage(ref, hostName string, rec api.ImageRecord, replace bool) error {
 	digest := rec.PlatformDigest
 	if digest == "" {
 		digest = rec.Digest
@@ -75,33 +83,51 @@ func PinSavedImage(ref, hostName string, rec api.ImageRecord, replace bool) erro
 		DataBlocks: rec.DataBlocks,
 		RootFrom:   hostName,
 	}
-	_, err := image.PinSaved(ImagesLockPath(), ref, digest, hostName, plat, replace)
+	_, err := image.PinSaved(s.ImagesLockPath(), ref, digest, hostName, plat, replace)
 	return clientImageError(err)
 }
 
-// UnpinSavedImage drops any saved-image pin in images.lock that belongs to
+// PinSavedImage records a saved host-local image in the default Store's
+// images.lock.
+func PinSavedImage(ref, hostName string, rec api.ImageRecord, replace bool) error {
+	return DefaultStore().PinSavedImage(ref, hostName, rec, replace)
+}
+
+// UnpinSavedImage drops any saved-image pin in s's images.lock that belongs to
 // hostName and matches rec's digest. Pins for pulled OCI images and pins saved
 // on other hosts are kept untouched.
-func UnpinSavedImage(hostName string, rec api.ImageRecord) ([]string, error) {
-	dropped, err := image.UnpinSaved(ImagesLockPath(), hostName, rec.PlatformDigest, rec.Digest)
+func (s *Store) UnpinSavedImage(hostName string, rec api.ImageRecord) ([]string, error) {
+	dropped, err := image.UnpinSaved(s.ImagesLockPath(), hostName, rec.PlatformDigest, rec.Digest)
 	return dropped, clientImageError(err)
 }
 
-// ResolvePinnedImageForHost checks images.lock for ref when starting a session
-// on hostName. A host-saved image made on another host fails with
+// UnpinSavedImage drops any saved-image pin in the default Store's images.lock
+// that belongs to hostName and matches rec's digest.
+func UnpinSavedImage(hostName string, rec api.ImageRecord) ([]string, error) {
+	return DefaultStore().UnpinSavedImage(hostName, rec)
+}
+
+// ResolvePinnedImageForHost checks s's images.lock for ref when starting a
+// session on hostName. A host-saved image made on another host fails with
 // image_elsewhere; a saved image made on hostName returns its pinned digest and
 // expected dm-verity root hash.
-func ResolvePinnedImageForHost(ref, hostName string) (digest, rootHash string, err error) {
-	_, digest, rootHash, _, err = resolvePinnedSavedImage(ref, hostName)
+func (s *Store) ResolvePinnedImageForHost(ref, hostName string) (digest, rootHash string, err error) {
+	_, digest, rootHash, _, err = s.resolvePinnedSavedImage(ref, hostName)
 	return digest, rootHash, err
 }
 
-func resolvePinnedSavedImage(ref, hostName string) (savedRef, digest, rootHash string, ok bool, err error) {
+// ResolvePinnedImageForHost checks the default Store's images.lock for ref when
+// starting a session on hostName.
+func ResolvePinnedImageForHost(ref, hostName string) (digest, rootHash string, err error) {
+	return DefaultStore().ResolvePinnedImageForHost(ref, hostName)
+}
+
+func (s *Store) resolvePinnedSavedImage(ref, hostName string) (savedRef, digest, rootHash string, ok bool, err error) {
 	q := strings.TrimSpace(ref)
 	if q == "" || q == "default" || strings.TrimSpace(hostName) == "" {
 		return "", "", "", false, nil
 	}
-	lf, lerr := image.LoadLock(ImagesLockPath())
+	lf, lerr := image.LoadLock(s.ImagesLockPath())
 	if lerr != nil {
 		return "", "", "", false, clientImageError(lerr)
 	}
@@ -126,11 +152,11 @@ func resolvePinnedSavedImage(ref, hostName string) (savedRef, digest, rootHash s
 	return entry.Ref, entry.Digest, rootHash, true, nil
 }
 
-func (c *Conn) withPinnedImage(a NewArgs) (NewArgs, string, error) {
+func (c *Conn) withPinnedImage(ctx context.Context, a NewArgs) (NewArgs, string, error) {
 	if a.In != "" || strings.TrimSpace(a.Image) == "" {
 		return a, "", nil
 	}
-	savedRef, digest, rootHash, ok, err := resolvePinnedSavedImage(a.Image, c.Host.Name)
+	savedRef, digest, rootHash, ok, err := storeFromContext(ctx).resolvePinnedSavedImage(a.Image, c.Host.Name)
 	if err != nil {
 		return a, "", err
 	}
@@ -146,7 +172,7 @@ func (c *Conn) withPinnedImage(a NewArgs) (NewArgs, string, error) {
 	return a, savedRef, nil
 }
 
-func savedImageGoneError(ref, hostName string) *UserError {
+func savedImageGoneError(lockPath, ref, hostName string) *UserError {
 	cleanRef := CleanLine(strings.TrimSpace(ref))
 	if cleanRef == "" {
 		cleanRef = "the image"
@@ -159,10 +185,13 @@ func savedImageGoneError(ref, hostName string) *UserError {
 	} else {
 		hostArg = ShellQuote(cleanHost)
 	}
+	if strings.TrimSpace(lockPath) == "" {
+		lockPath = ImagesLockPath()
+	}
 	return &UserError{
 		Msg: fmt.Sprintf("saved image %s was removed from %s and cannot be pulled", cleanRef, hostLabel),
 		Hint: fmt.Sprintf("Save it again with `%s image save %s/<session> %s --replace`, or drop the pin from %s.",
-			brand.Name, hostArg, ShellQuote(cleanRef), ImagesLockPath()),
+			brand.Name, hostArg, ShellQuote(cleanRef), lockPath),
 		Code: "image_missing",
 		Kind: KindFailed,
 	}
@@ -182,14 +211,14 @@ func hostHasImageDigest(imgs []api.ImageRecord, digest string) bool {
 	return false
 }
 
-func (c *Conn) enrichNewError(savedRef string, err error) error {
+func (c *Conn) enrichNewError(ctx context.Context, savedRef string, err error) error {
 	err = c.enrichDrainError(err)
 	if savedRef == "" || err == nil {
 		return err
 	}
 	var ue *UserError
 	if errors.As(err, &ue) && (ue.Code == image.CodeNotFound || ue.Code == "image_missing") {
-		return savedImageGoneError(savedRef, c.Host.Name)
+		return savedImageGoneError(storeFromContext(ctx).ImagesLockPath(), savedRef, c.Host.Name)
 	}
 	return err
 }
@@ -202,12 +231,16 @@ type SavedImageIndex struct {
 	byHost   map[string][]string
 }
 
-// LoadSavedImageIndex reads images.lock under s once and builds a lookup index
-// of host-saved images. Missing or unreadable files return an empty index.
-func (s *Store) LoadSavedImageIndex() SavedImageIndex {
+// LoadSavedImageIndexStrict reads images.lock under s once and builds a lookup
+// index of host-saved images, returning any lock read or parse error instead
+// of swallowing it. A missing images.lock returns an empty index with nil error.
+func (s *Store) LoadSavedImageIndexStrict() (SavedImageIndex, error) {
 	lf, err := image.LoadLock(s.ImagesLockPath())
-	if err != nil || len(lf.Images) == 0 {
-		return SavedImageIndex{}
+	if err != nil {
+		return SavedImageIndex{}, clientImageError(err)
+	}
+	if len(lf.Images) == 0 {
+		return SavedImageIndex{}, nil
 	}
 	idx := SavedImageIndex{
 		byRef:    make(map[string]string),
@@ -234,6 +267,16 @@ func (s *Store) LoadSavedImageIndex() SavedImageIndex {
 	for host, refs := range idx.byHost {
 		slices.Sort(refs)
 		idx.byHost[host] = refs
+	}
+	return idx, nil
+}
+
+// LoadSavedImageIndex reads images.lock under s once and builds a lookup index
+// of host-saved images. Missing or unreadable files return an empty index.
+func (s *Store) LoadSavedImageIndex() SavedImageIndex {
+	idx, err := s.LoadSavedImageIndexStrict()
+	if err != nil {
+		return SavedImageIndex{}
 	}
 	return idx
 }

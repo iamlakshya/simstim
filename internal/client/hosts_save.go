@@ -87,10 +87,11 @@ func (s *Store) SaveHosts(ctx context.Context, hosts []Host) error {
 }
 
 func (s *Store) lockedSaveHosts(ctx context.Context, hosts []Host) error {
-	var def string
-	if existing, err := s.loadHostsFile(); err == nil {
-		def = preservedDefaultHost(existing.Default, hosts)
+	existing, err := s.loadHostsFile()
+	if err != nil {
+		return err
 	}
+	def := preservedDefaultHost(existing.Default, hosts)
 	return s.lockedSaveHostsFile(ctx, hostsFile{Default: def, Hosts: hosts})
 }
 
@@ -121,7 +122,10 @@ func (s *Store) lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 		_ = f.Close()
 		return saveHostsError(dir, err)
 	}
-	fmt.Fprintf(f, "# Hosts for %s. Edit with `%s host`.\n\n", brand.DisplayName, brand.Name)
+	if _, err := fmt.Fprintf(f, "# Hosts for %s. Edit with `%s host`.\n\n", brand.DisplayName, brand.Name); err != nil {
+		_ = f.Close()
+		return saveHostsError(dir, err)
+	}
 	if err := tomlv2.NewEncoder(f).Encode(hf); err != nil {
 		_ = f.Close()
 		return saveHostsError(dir, err)

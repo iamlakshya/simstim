@@ -72,25 +72,32 @@ func platformDigestFromLaptop(resolved *image.Resolved, entry image.LockEntry, a
 // digest so no host reply can substitute another digest or poison images.lock
 // (spec 20.8). On success it returns the laptop-verified platform digest.
 func VerifyPulledImageRecord(ctx context.Context, pin ImagePinResult, arch string, rec api.ImageRecord) (string, error) {
+	return verifyPulledImageRecord(ctx, pin, "", arch, rec)
+}
+
+func verifyPulledImageRecord(ctx context.Context, pin ImagePinResult, hostName, arch string, rec api.ImageRecord) (string, error) {
 	wantArch := strings.TrimSpace(arch)
 	gotArch := strings.TrimSpace(rec.Arch)
 	if wantArch != "" && gotArch != wantArch {
-		return "", imageDigestMismatchError(pin.Ref, fmt.Sprintf("host returned architecture %q, expected %q", gotArch, wantArch))
+		return "", imageDigestMismatchError(pin.Ref, hostName, fmt.Sprintf("host returned architecture %q, expected %q", gotArch, wantArch))
 	}
 	if wantArch == "" {
 		wantArch = gotArch
 	}
 	gotDigest := strings.TrimSpace(rec.Digest)
-	if pin.Digest != "" && gotDigest != "" && !strings.EqualFold(gotDigest, pin.Digest) {
-		return "", imageDigestMismatchError(pin.Ref, fmt.Sprintf("host returned digest %s, expected pinned %s", gotDigest, pin.Digest))
+	if pin.Digest != "" && !strings.EqualFold(gotDigest, pin.Digest) {
+		if gotDigest == "" {
+			return "", imageDigestMismatchError(pin.Ref, hostName, fmt.Sprintf("host did not return a digest, expected pinned %s", pin.Digest))
+		}
+		return "", imageDigestMismatchError(pin.Ref, hostName, fmt.Sprintf("host returned digest %s, expected pinned %s", gotDigest, pin.Digest))
 	}
-	wantPlat, err := expectedPlatformDigest(ctx, pin, wantArch)
+	wantPlat, err := expectedPlatformDigest(ctx, pin, hostName, wantArch)
 	if err != nil {
 		return "", err
 	}
 	gotPlat := strings.TrimSpace(rec.PlatformDigest)
 	if wantPlat != "" && !strings.EqualFold(gotPlat, wantPlat) {
-		return "", imageDigestMismatchError(pin.Ref, fmt.Sprintf("host returned platform digest %s, expected %s", gotPlat, wantPlat))
+		return "", imageDigestMismatchError(pin.Ref, hostName, fmt.Sprintf("host returned platform digest %s, expected %s", gotPlat, wantPlat))
 	}
 	if wantPlat != "" {
 		return wantPlat, nil
@@ -98,7 +105,7 @@ func VerifyPulledImageRecord(ctx context.Context, pin ImagePinResult, arch strin
 	return gotPlat, nil
 }
 
-func expectedPlatformDigest(ctx context.Context, pin ImagePinResult, arch string) (string, error) {
+func expectedPlatformDigest(ctx context.Context, pin ImagePinResult, hostName, arch string) (string, error) {
 	if pin.IsDefault {
 		if arch == "" {
 			return "", nil
@@ -128,11 +135,11 @@ func expectedPlatformDigest(ctx context.Context, pin ImagePinResult, arch string
 		return strings.TrimSpace(pin.Digest), nil
 	}
 	if arch == "" {
-		return "", imageDigestMismatchError(pin.Ref, "host did not report an architecture for index image")
+		return "", imageDigestMismatchError(pin.Ref, hostName, "host did not report an architecture for index image")
 	}
 	platDigest := strings.TrimSpace(plats[arch])
 	if platDigest == "" {
-		return "", imageDigestMismatchError(pin.Ref, fmt.Sprintf("pinned index %s has no linux/%s manifest", pin.Digest, arch))
+		return "", imageDigestMismatchError(pin.Ref, hostName, fmt.Sprintf("pinned index %s has no linux/%s manifest", pin.Digest, arch))
 	}
 	return platDigest, nil
 }
@@ -141,15 +148,23 @@ func expectedPlatformDigest(ctx context.Context, pin ImagePinResult, arch string
 // ensures the host has that exact pinned digest stored with matching root hash
 // when the host advertises the "images" feature.
 func (c *Conn) PrepareSessionImage(ctx context.Context, settings Settings, ref string) (ImagePinResult, error) {
-	_, _, isDefault := image.ResolveDefault(ref)
+	st := storeFromContext(ctx)
+	canonical, pinnedDefault, isDefault := image.ResolveDefault(ref)
 	if isDefault {
-		return ImagePinResult{Ref: image.DefaultRef, Digest: image.DefaultDigest, IsDefault: true}, nil
+		arch, err := c.cachedHostArch(ctx)
+		if err != nil {
+			return ImagePinResult{}, err
+		}
+		return defaultPinResult(canonical, pinnedDefault, arch), nil
 	}
 	_, policyHash, err := validateImagePolicy(settings)
 	if err != nil {
 		return ImagePinResult{}, err
 	}
-	arch := c.cachedHostArch(ctx)
+	arch, err := c.cachedHostArch(ctx)
+	if err != nil {
+		return ImagePinResult{}, err
+	}
 	pin, err := EnsurePinnedImageForStart(ctx, settings, ref, c.Host.Name, arch)
 	if err != nil {
 		return ImagePinResult{}, err
@@ -161,7 +176,7 @@ func (c *Conn) PrepareSessionImage(ctx context.Context, settings Settings, ref s
 				return ImagePinResult{}, err
 			}
 			if !hostHasImageDigest(imgs, pin.Digest) {
-				return ImagePinResult{}, savedImageGoneError(pin.Ref, c.Host.Name)
+				return ImagePinResult{}, savedImageGoneError(st.ImagesLockPath(), pin.Ref, c.Host.Name)
 			}
 		}
 		c.rememberVerifiedImage(pin.Ref, policyHash)
@@ -188,7 +203,7 @@ func (c *Conn) PrepareSessionImage(ctx context.Context, settings Settings, ref s
 	if err != nil {
 		return ImagePinResult{}, err
 	}
-	verifiedPlat, err := VerifyPulledImageRecord(ctx, pin, arch, rec)
+	verifiedPlat, err := verifyPulledImageRecord(ctx, pin, c.Host.Name, arch, rec)
 	if err != nil {
 		return ImagePinResult{}, err
 	}
@@ -198,7 +213,7 @@ func (c *Conn) PrepareSessionImage(ctx context.Context, settings Settings, ref s
 	if arch != "" {
 		verifiedRec.Arch = arch
 	}
-	if err := RecordImageConversion(pin, c.Host.Name, verifiedRec); err != nil {
+	if err := st.RecordImageConversion(pin, c.Host.Name, verifiedRec); err != nil {
 		return ImagePinResult{}, err
 	}
 	c.rememberVerifiedImage(pin.Digest, policyHash)
@@ -218,7 +233,7 @@ func (c *Conn) ensureSessionImage(ctx context.Context, a NewArgs) (NewArgs, erro
 	if rawImg == "" || rawImg == image.DefaultName {
 		return a, nil
 	}
-	settings, err := LoadSettingsStrict()
+	settings, err := storeFromContext(ctx).LoadSettingsStrict()
 	if err != nil {
 		return a, err
 	}
@@ -237,26 +252,28 @@ func (c *Conn) ensureSessionImage(ctx context.Context, a NewArgs) (NewArgs, erro
 	return a, nil
 }
 
-func (c *Conn) cachedHostArch(ctx context.Context) string {
+func (c *Conn) cachedHostArch(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	arch := c.hostArch
 	c.mu.Unlock()
 	if arch != "" {
-		return arch
+		return arch, nil
 	}
 	if c.Host.Prepared != nil && strings.TrimSpace(c.Host.Prepared.Arch) != "" {
 		arch = strings.TrimSpace(c.Host.Prepared.Arch)
 	} else if c.HasFeature("images") {
-		if info, err := c.Doctor(ctx); err == nil && strings.TrimSpace(info.Arch) != "" {
-			arch = strings.TrimSpace(info.Arch)
+		info, err := c.Doctor(ctx)
+		if err != nil {
+			return "", err
 		}
+		arch = strings.TrimSpace(info.Arch)
 	}
 	if arch != "" {
 		c.mu.Lock()
 		c.hostArch = arch
 		c.mu.Unlock()
 	}
-	return arch
+	return arch, nil
 }
 
 func (c *Conn) rememberVerifiedImage(key, policyHash string) {
@@ -294,21 +311,21 @@ func (c *Conn) hasVerifiedImage(key, policyHash string) bool {
 	return ok && got == policyHash
 }
 
-// RecordImageConversion records a host's conversion root hash in images.lock,
-// or returns digest_mismatch / image_root_mismatch if it differs from the
-// laptop's pin or an earlier host.
-func RecordImageConversion(pin ImagePinResult, hostName string, rec api.ImageRecord) error {
+// RecordImageConversion records a host's conversion root hash in s's
+// images.lock, or returns digest_mismatch / image_root_mismatch if it differs
+// from the laptop's pin or an earlier host.
+func (s *Store) RecordImageConversion(pin ImagePinResult, hostName string, rec api.ImageRecord) error {
 	if pin.IsDefault {
 		return nil
 	}
 	platDigest := strings.TrimSpace(rec.PlatformDigest)
 	if want := strings.TrimSpace(pin.PlatformDigest); want != "" {
 		if platDigest != "" && !strings.EqualFold(platDigest, want) {
-			return imageDigestMismatchError(pin.Ref, fmt.Sprintf("host returned platform digest %s, expected %s", platDigest, want))
+			return imageDigestMismatchError(pin.Ref, hostName, fmt.Sprintf("host returned platform digest %s, expected %s", platDigest, want))
 		}
 		platDigest = want
 	}
-	err := image.RecordPlatform(ImagesLockPath(), pin.Ref, pin.Digest, image.LockPlatform{
+	err := image.RecordPlatform(s.ImagesLockPath(), pin.Ref, pin.Digest, image.LockPlatform{
 		Arch:       strings.TrimSpace(rec.Arch),
 		Digest:     platDigest,
 		RootHash:   rec.RootHash,
@@ -318,14 +335,28 @@ func RecordImageConversion(pin ImagePinResult, hostName string, rec api.ImageRec
 	return clientImageError(err)
 }
 
-func imageDigestMismatchError(ref, detail string) *UserError {
+// RecordImageConversion records a host's conversion root hash in the default
+// Store's images.lock.
+func RecordImageConversion(pin ImagePinResult, hostName string, rec api.ImageRecord) error {
+	return DefaultStore().RecordImageConversion(pin, hostName, rec)
+}
+
+func imageDigestMismatchError(ref, hostName, detail string) *UserError {
 	label := strings.TrimSpace(ref)
 	if label == "" {
 		label = "the image"
 	}
+	refArg := "<ref>"
+	if cleanRef := CleanLine(strings.TrimSpace(ref)); cleanRef != "" {
+		refArg = ShellQuote(cleanRef)
+	}
+	hostArg := "<host>"
+	if cleanHost := CleanLine(strings.TrimSpace(hostName)); cleanHost != "" {
+		hostArg = ShellQuote(cleanHost)
+	}
 	return &UserError{
 		Msg:  fmt.Sprintf("%s does not match its pinned digest: %s", label, detail),
-		Hint: brand.Name + " image pull",
+		Hint: fmt.Sprintf("%s image pull %s %s", brand.Name, refArg, hostArg),
 		Code: image.CodeDigest,
 		Kind: HostKind(image.CodeDigest),
 	}

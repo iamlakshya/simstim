@@ -370,10 +370,17 @@ func routeTo(ctx context.Context, h Host, interactive bool) (route, error) {
 // existed, on its next connection, before the bridge starts.
 func ensureSavedHostPinned(ctx context.Context, h Host, interactive bool) error {
 	st := storeFromContext(ctx)
-	if h.SSH == "" || st.HasPin(h.Name) || !hasSavedHost(st, h.Name) {
+	if h.SSH == "" || st.HasPin(h.Name) {
 		return nil
 	}
-	_, err := PinHostKey(ctx, h, PinOptions{
+	saved, err := hasSavedHost(st, h.Name)
+	if err != nil {
+		return err
+	}
+	if !saved {
+		return nil
+	}
+	_, err = PinHostKey(ctx, h, PinOptions{
 		AcceptFirstUse: h.Machine != nil,
 		Interactive:    interactive,
 	})
@@ -384,17 +391,17 @@ func ensureSavedHostPinned(ctx context.Context, h Host, interactive bool) error 
 	return err
 }
 
-func hasSavedHost(st *Store, name string) bool {
+func hasSavedHost(st *Store, name string) (bool, error) {
 	hosts, err := st.LoadHosts()
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, h := range hosts {
 		if h.Name == name {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // HostTransport returns the transport to h. A machine that a provider made

@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -14,7 +13,7 @@ import (
 )
 
 // ImagesLockPath is the laptop-side image pin file (~/.config/<name>/images.lock).
-func ImagesLockPath() string { return filepath.Join(ConfigDir(), "images.lock") }
+func ImagesLockPath() string { return DefaultStore().ImagesLockPath() }
 
 // imageResolveFunc resolves a non-default reference on the laptop. Tests may
 // replace it with an offline stub.
@@ -147,7 +146,7 @@ func (r ImagePinResult) ApplyToNewArgs(a *NewArgs) {
 // ResolveAndPinImage resolves ref on the laptop and pins it in images.lock
 // using the current config.toml [sandbox.image_policy] settings.
 func ResolveAndPinImage(ctx context.Context, ref, hostName string, update bool) (ImagePinResult, error) {
-	settings, err := LoadSettingsStrict()
+	settings, err := storeFromContext(ctx).LoadSettingsStrict()
 	if err != nil {
 		return ImagePinResult{}, err
 	}
@@ -171,7 +170,7 @@ func ResolveAndPinImageForHost(ctx context.Context, settings Settings, ref, host
 	if err != nil {
 		return ImagePinResult{}, clientImageError(err)
 	}
-	lockPath := ImagesLockPath()
+	lockPath := storeFromContext(ctx).ImagesLockPath()
 	lf, err := image.LoadLock(lockPath)
 	if err != nil {
 		return ImagePinResult{}, clientImageError(err)
@@ -220,7 +219,7 @@ func EnsurePinnedImageForStart(ctx context.Context, settings Settings, ref, host
 		return ImagePinResult{}, err
 	}
 
-	lockPath := ImagesLockPath()
+	lockPath := storeFromContext(ctx).ImagesLockPath()
 	lf, err := image.LoadLock(lockPath)
 	if err != nil {
 		return ImagePinResult{}, clientImageError(err)

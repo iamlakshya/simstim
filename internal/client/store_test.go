@@ -462,7 +462,12 @@ func TestStoreBaselineRootStepsAndWithStoreContext(t *testing.T) {
 	if sshT := NewSSH(ctx, Host{Name: "box", SSH: "dev@box"}, false); sshT.Store != s1 {
 		t.Fatalf("NewSSH(WithStore) Store = %p, want %p", sshT.Store, s1)
 	}
-	if !hasSavedHost(storeFromContext(ctx), "box") || hasSavedHost(s2, "box") {
-		t.Fatal("WithStore host scoping mismatch")
+	has1, err := hasSavedHost(storeFromContext(ctx), "box")
+	if err != nil || !has1 {
+		t.Fatalf("hasSavedHost(s1, box) = (%v, %v), want (true, nil)", has1, err)
+	}
+	has2, err := hasSavedHost(s2, "box")
+	if err != nil || has2 {
+		t.Fatalf("hasSavedHost(s2, box) = (%v, %v), want (false, nil)", has2, err)
 	}
 }

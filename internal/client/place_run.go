@@ -49,6 +49,9 @@ type placeState struct {
 // facts fan-out, locked filter+rank+reserve, optional wake with post-wake
 // re-filter, and up to MaxAutoPlaceAttempts retries on no_room (spec 14.10.5).
 func Place(ctx context.Context, hosts []Host, req PlaceRequest, hooks PlaceHooks) (PlaceOutcome, error) {
+	if req.Store == nil {
+		req.Store = explicitStoreFromContext(ctx)
+	}
 	if len(hosts) == 0 {
 		return PlaceOutcome{}, &UserError{
 			Msg:  "no hosts yet",

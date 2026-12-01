@@ -23,6 +23,7 @@ const (
 
 // PlaceRequest holds all inputs for Filter, Rank and Place.
 type PlaceRequest struct {
+	Store         *Store
 	Settings      Settings
 	Need          api.Need
 	MemoryPinned  bool  // CLI flag explicitly set memory, overriding [host.sandbox]
@@ -230,7 +231,7 @@ func filterOne(c *Candidate, need api.Need, req PlaceRequest, wakeOff bool, infl
 		needsRT = rt
 	}
 	if need.Image != "" {
-		if _, _, err := ResolvePinnedImageForHost(need.Image, c.Host.Name); err != nil {
+		if _, _, err := req.Store.ResolvePinnedImageForHost(need.Image, c.Host.Name); err != nil {
 			c.RejectCode = rejectImage
 			return candidateErrorReason(err), "", false
 		}
