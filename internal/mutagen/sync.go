@@ -15,7 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/sshserve"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 )
 
 const (
@@ -298,7 +298,7 @@ func validateStartOptions(opt StartOptions) error {
 }
 
 func prepareSyncSSH(ctx context.Context, opt StartOptions, dataDir, homesPath string) (binDir, cfgPath string, err error) {
-	if err := sshserve.CheckOpenSSH(ctx, "ssh"); errors.Is(err, sshserve.ErrOldOpenSSH) {
+	if err := sshconfig.CheckOpenSSH(ctx, "ssh"); errors.Is(err, sshconfig.ErrOldOpenSSH) {
 		return "", "", &client.UserError{
 			Msg:  "This ssh passes shell characters in host names to ProxyCommand",
 			Hint: "Update OpenSSH to 9.6 or later.",
@@ -307,7 +307,7 @@ func prepareSyncSSH(ctx context.Context, opt StartOptions, dataDir, homesPath st
 	} else if err != nil {
 		return "", "", fmt.Errorf("check local OpenSSH: %w", err)
 	}
-	key, err := sshserve.EnsureHostKey(opt.StateDir)
+	key, err := sshconfig.EnsureHostKey(opt.StateDir)
 	if err != nil {
 		return "", "", fmt.Errorf("prepare ssh-proxy host key: %w", err)
 	}
@@ -320,9 +320,9 @@ func prepareSyncSSH(ctx context.Context, opt StartOptions, dataDir, homesPath st
 	}
 	proxyBin := opt.ProxyBin
 	if proxyBin == "" && opt.ExePath != "" {
-		proxyBin = client.ShellWord(opt.ExePath)
+		proxyBin = opt.ExePath
 	}
-	cfgPath, _, err = sshserve.WriteFiles(homeDir, key, proxyBin)
+	cfgPath, _, err = sshconfig.WriteFiles(homeDir, key, proxyBin)
 	if err != nil {
 		return "", "", fmt.Errorf("write ssh-proxy config: %w", err)
 	}

@@ -1,4 +1,4 @@
-package sshserve
+package sshconfig
 
 import (
 	"fmt"

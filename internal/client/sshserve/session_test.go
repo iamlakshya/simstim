@@ -8,6 +8,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 type failingWriteChannel struct {
@@ -137,4 +141,89 @@ func TestPumpExecUnblocksOnStdoutWriteError(t *testing.T) {
 	if hasExit && status == 0 {
 		t.Fatalf("pumpExec reported exit status 0 after output copy failure, want non-zero")
 	}
+}
+
+func TestPumpExecWaitErrorAndSignalResizeErrorsAndDimClamp(t *testing.T) {
+	var gotArgs api.SSHExecArgs
+	var be *blockingExec
+	cli, cancel, srvDone := startTestSSHServer(t, &lifecycleBackend{
+		onExec: func(args api.SSHExecArgs) (ExecStream, error) {
+			gotArgs = args
+			if args.Command == "wait-err" {
+				ex := newBlockingExec(0, errors.New("wait failed"))
+				_ = ex.Close()
+				return ex, nil
+			}
+			if args.Command == "neg-exit" {
+				ex := newBlockingExec(-1, nil)
+				_ = ex.Close()
+				return ex, nil
+			}
+			be = newBlockingExec(0, nil)
+			be.resizeErr = errors.New("resize unsupported")
+			be.signalErr = errors.New("signal unsupported")
+			return be, nil
+		},
+	})
+
+	// 1. Wait() error with code 0 must report non-zero exit status (255), never 0.
+	sess1, err := cli.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sess1.Run("wait-err")
+	var exitErr *ssh.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 {
+		t.Fatalf("wait-err Run = %v, want non-zero ExitError", err)
+	}
+	_ = sess1.Close()
+
+	// 2. Negative exit code must report non-zero exit status (255), not wrapped uint32.
+	sess2, err := cli.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sess2.Run("neg-exit")
+	if !errors.As(err, &exitErr) || exitErr.ExitStatus() != 255 {
+		t.Fatalf("neg-exit Run = %v, want exit 255", err)
+	}
+	_ = sess2.Close()
+
+	// 3. Oversized PTY dims clamped; Resize/Signal errors reply false.
+	sess3, err := cli.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess3.RequestPty("xterm", 999999, 888888, ssh.TerminalModes{}); err != nil {
+		t.Fatalf("RequestPty: %v", err)
+	}
+	if err := sess3.Start("live"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if gotArgs.Cols != maxTermDim || gotArgs.Rows != maxTermDim {
+		t.Errorf("PTY dims = (%d, %d), want clamped (%d, %d)", gotArgs.Cols, gotArgs.Rows, maxTermDim, maxTermDim)
+	}
+	ok, err := sess3.SendRequest("window-change", true, ssh.Marshal(struct {
+		Cols, Rows, Width, Height uint32
+	}{123456, 654321, 0, 0}))
+	if err != nil || ok {
+		t.Errorf("window-change with backend error = (%v, %v), want (false, nil)", ok, err)
+	}
+	ok, err = sess3.SendRequest("signal", true, ssh.Marshal(struct{ Name string }{"TERM"}))
+	if err != nil || ok {
+		t.Errorf("signal with backend error = (%v, %v), want (false, nil)", ok, err)
+	}
+	be.mu.Lock()
+	resized := append([][2]int(nil), be.resized...)
+	be.mu.Unlock()
+	if len(resized) != 1 || resized[0] != [2]int{maxTermDim, maxTermDim} {
+		t.Errorf("resized = %v, want [[%d %d]]", resized, maxTermDim, maxTermDim)
+	}
+
+	_ = be.Close()
+	_ = sess3.Wait()
+	_ = sess3.Close()
+	_ = cli.Close()
+	cancel()
+	<-srvDone
 }

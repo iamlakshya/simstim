@@ -160,3 +160,11 @@ func ShellQuote(s string) string {
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// QuoteSSHProxyCommandArg quotes one executable or argument token for an
+// OpenSSH ProxyCommand directive: every '%' is doubled so OpenSSH does not
+// expand percent tokens, and ShellQuote single-quotes the result whenever it
+// is empty or contains characters outside safe unquoted shell words.
+func QuoteSSHProxyCommandArg(s string) string {
+	return ShellQuote(strings.ReplaceAll(s, "%", "%%"))
+}

@@ -9,7 +9,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client/sshserve"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 )
 
 func TestParseEditor(t *testing.T) {
@@ -162,7 +162,7 @@ func TestOpenSessionInEditorNoticeShownOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first OpenSessionInEditor: %v", err)
 	}
-	if res1.Notice != sshserve.TrustNotice {
+	if res1.Notice != sshconfig.TrustNotice {
 		t.Errorf("first Notice = %q, want TrustNotice", res1.Notice)
 	}
 	if gotBin != "/usr/bin/code" || !slices.Equal(gotArgs, []string{"--remote", "ssh-remote+abcd2345.my-vps." + brand.Name, "/home/dev/src/app"}) {

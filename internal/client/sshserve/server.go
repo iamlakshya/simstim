@@ -1,3 +1,7 @@
+// Package sshserve is the client-side SSH server for `ssh-proxy` (spec 17.7).
+// SSH ends in the client on stdio using golang.org/x/crypto/ssh, so editors
+// (VS Code, Cursor, Zed), scp, sftp, rsync and plain ssh reach a session
+// without any SSH daemon listening in the session or on the host.
 package sshserve
 
 import (

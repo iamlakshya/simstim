@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
@@ -290,14 +291,6 @@ func withoutEnvVar(env []string, key string) []string {
 	return out
 }
 
-// quoteSSHProxyCommandArg quotes an executable path for OpenSSH ProxyCommand:
-// doubling '%' to prevent OpenSSH token expansion, then wrapping in POSIX sh
-// single quotes.
-func quoteSSHProxyCommandArg(arg string) string {
-	escaped := strings.ReplaceAll(arg, "%", "%%")
-	return "'" + strings.ReplaceAll(escaped, "'", `'\''`) + "'"
-}
-
 // writeGuestSSHProxyConfig writes a minimal ~/.ssh/config inside a network-
 // isolated process/gvisor sandbox (where ProxyURL is set and direct TCP cannot
 // leave the namespace) so `ssh` and `git push` tunnel through the guest's
@@ -323,7 +316,7 @@ func writeGuestSSHProxyConfig(home, helperExe string, microVM bool) error {
 		}
 		return fmt.Errorf("create ssh config: %w", err)
 	}
-	body := fmt.Sprintf("Host *\n  ProxyCommand %s proxy-connect %%h %%p\n", quoteSSHProxyCommandArg(helperExe))
+	body := fmt.Sprintf("Host *\n  ProxyCommand %s proxy-connect %%h %%p\n", api.QuoteSSHProxyCommandArg(helperExe))
 	if _, err := io.WriteString(f, body); err != nil {
 		_ = f.Close()
 		_ = root.Remove("config")

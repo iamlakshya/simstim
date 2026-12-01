@@ -1,9 +1,4 @@
-// Package sshserve is the client-side SSH server for `ssh-proxy` and the
-// `ssh-config` generator (spec 17.7). SSH ends in the client on stdio using
-// golang.org/x/crypto/ssh, so editors (VS Code, Cursor, Zed), scp, sftp, rsync
-// and plain ssh reach a session without any SSH daemon listening in the
-// session or on the host.
-package sshserve
+package sshconfig
 
 import (
 	"crypto/ed25519"
@@ -27,9 +22,9 @@ func HostKeyPath(stateDir string) string {
 }
 
 func readHostKey(path string) (ssh.Signer, error) {
-	b, err := os.ReadFile(path)
+	b, err := readRegularFileBounded(path, maxHostKeyBytes)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // callers inspect os.ErrNotExist and wrap with context
+		return nil, err
 	}
 	signer, err := ssh.ParsePrivateKey(b)
 	if err != nil {

@@ -108,8 +108,21 @@ func TestWriteGuestSSHProxyConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ~/.ssh/config: %v", err)
 	}
-	if !strings.Contains(string(got), "ProxyCommand '"+helperPath+"' proxy-connect %h %p") {
+	if !strings.Contains(string(got), "ProxyCommand "+helperPath+" proxy-connect %h %p") {
 		t.Fatalf("unexpected ssh config:\n%s", string(got))
+	}
+
+	// Path containing spaces and '%' is single-quoted with '%' doubled.
+	pctHome := t.TempDir()
+	if err := writeGuestSSHProxyConfig(pctHome, "/run/100% tools/init", false); err != nil {
+		t.Fatalf("writeGuestSSHProxyConfig percent path: %v", err)
+	}
+	gotPct, err := os.ReadFile(filepath.Join(pctHome, ".ssh", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotPct), "ProxyCommand '/run/100%% tools/init' proxy-connect %h %p") {
+		t.Fatalf("unexpected percent ssh config:\n%s", string(gotPct))
 	}
 
 	// Existing ~/.ssh/config must not be overwritten.

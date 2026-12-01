@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 )
 
 const (
@@ -24,7 +26,7 @@ func TestServeStdioInheritedBlockingStdinHelper(t *testing.T) {
 		return
 	}
 	mode := os.Getenv(blockingStdioMode)
-	key, err := EnsureHostKey(t.TempDir())
+	key, err := sshconfig.EnsureHostKey(t.TempDir())
 	if err != nil {
 		t.Fatalf("EnsureHostKey: %v", err)
 	}

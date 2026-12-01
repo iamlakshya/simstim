@@ -13,7 +13,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client/sshserve"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 )
 
 // Supported editor CLI names for `open` and `[sessions] editor` (decision 0067).
@@ -46,7 +46,7 @@ type OpenEditorResult struct {
 	Editor    string
 	SSHHost   string
 	Workspace string
-	// Notice holds sshserve.TrustNotice the first time open runs on this laptop.
+	// Notice holds sshconfig.TrustNotice the first time open runs on this laptop.
 	Notice string
 }
 
@@ -142,7 +142,7 @@ func EditorWorkspace(s Session) string {
 
 // EditorSSHHost builds the <id>.<host>.<brand> SSH target for s on hostName.
 func EditorSSHHost(hostName string, s Session) (string, error) {
-	target, err := sshserve.TargetHost(s.ID, hostName)
+	target, err := sshconfig.TargetHost(s.ID, hostName)
 	if err != nil {
 		return "", &UserError{
 			Msg:  fmt.Sprintf("cannot build an SSH host name for %s/%s: %s", hostName, s.ID, err.Error()),
@@ -217,8 +217,8 @@ func markEditorNoticeShownAt(stateDir string) error {
 // CheckLocalOpenSSH verifies the local OpenSSH client is not vulnerable to
 // CVE-2023-51385 before writing ProxyCommand config.
 func CheckLocalOpenSSH(ctx context.Context) error {
-	err := sshserve.CheckOpenSSH(ctx, "ssh")
-	if errors.Is(err, sshserve.ErrOldOpenSSH) {
+	err := sshconfig.CheckOpenSSH(ctx, "ssh")
+	if errors.Is(err, sshconfig.ErrOldOpenSSH) {
 		return &UserError{
 			Msg:  "This ssh passes shell characters in host names to ProxyCommand",
 			Hint: "Update OpenSSH to 9.6 or later.",
@@ -228,9 +228,9 @@ func CheckLocalOpenSSH(ctx context.Context) error {
 	return err
 }
 
-// ProxyBinary returns the client invocation that ssh-config puts in
-// ProxyCommand: brand.Name when the copy on PATH is this executable, or this
-// executable's shell-quoted path otherwise.
+// ProxyBinary returns the raw client executable name or path that ssh-config
+// puts in ProxyCommand: brand.Name when the copy on PATH is this executable,
+// or this executable's unquoted path otherwise.
 func ProxyBinary(look func(string) (string, error)) string {
 	if look == nil {
 		look = exec.LookPath
@@ -242,7 +242,7 @@ func ProxyBinary(look func(string) (string, error)) string {
 	if onPath, err := look(brand.Name); err == nil && sameFile(onPath, exe) {
 		return brand.Name
 	}
-	return ShellWord(exe)
+	return exe
 }
 
 func sameFile(a, b string) bool {
@@ -263,15 +263,22 @@ func SetupSSHConfig(ctx context.Context, home string, look func(string) (string,
 	if err := CheckLocalOpenSSH(ctx); err != nil {
 		return SSHConfigResult{}, err
 	}
-	key, err := sshserve.EnsureHostKey(storeFromContext(ctx).StateDir())
+	key, err := sshconfig.EnsureHostKey(storeFromContext(ctx).StateDir())
 	if err != nil {
 		return SSHConfigResult{}, err
 	}
-	cfgPath, khPath, err := sshserve.WriteFiles(home, key, ProxyBinary(look))
+	cfgPath, khPath, err := sshconfig.WriteFiles(home, key, ProxyBinary(look))
 	if err != nil {
+		if errors.Is(err, sshconfig.ErrInvalidProxyCmd) {
+			return SSHConfigResult{}, &UserError{
+				Msg:  "invalid client executable path for ProxyCommand",
+				Hint: "Move the executable to a path without control characters and run " + brand.Name + " ssh-config again.",
+				Code: "bad_proxy_cmd",
+			}
+		}
 		return SSHConfigResult{}, err
 	}
-	changed, err := sshserve.EnsureInclude(home)
+	changed, err := sshconfig.EnsureInclude(home)
 	if err != nil {
 		return SSHConfigResult{}, err
 	}
@@ -336,7 +343,7 @@ func OpenSessionInEditor(ctx context.Context, host Host, s Session, opts OpenEdi
 	}
 	stateDir := storeFromContext(ctx).StateDir()
 	if shouldShowEditorNoticeAt(stateDir) {
-		res.Notice = sshserve.TrustNotice
+		res.Notice = sshconfig.TrustNotice
 		if err := markEditorNoticeShownAt(stateDir); err != nil {
 			DebugLog().Debug("mark editor notice shown failed", "err", err)
 		}

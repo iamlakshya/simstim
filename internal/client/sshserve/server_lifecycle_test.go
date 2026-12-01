@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,10 +14,11 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 )
 
 func TestServeHandshakeCancelAndTimeout(t *testing.T) {
-	key, err := EnsureHostKey(t.TempDir())
+	key, err := sshconfig.EnsureHostKey(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,89 +61,6 @@ func TestServeHandshakeCancelAndTimeout(t *testing.T) {
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("Serve ignored handshake timeout")
-		}
-	})
-}
-
-func TestServeStdioCancelUnblocksBlockedRead(t *testing.T) {
-	key, err := EnsureHostKey(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Run("pre-handshake with peer holding stdin open", func(t *testing.T) {
-		c2sR, c2sW, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c2sW.Close()
-		s2cR, s2cW, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer s2cR.Close()
-
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() {
-			done <- ServeStdio(ctx, c2sR, s2cW, key, &fakeBackend{})
-		}()
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-		select {
-		case err := <-done:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("ServeStdio = %v, want context.Canceled", err)
-			}
-		case <-time.After(2 * time.Second):
-			_ = c2sR.Close()
-			t.Fatal("ServeStdio stayed blocked on stdin read after cancel")
-		}
-	})
-
-	t.Run("post-handshake with peer holding stdin open", func(t *testing.T) {
-		c2sR, c2sW, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c2sW.Close()
-		s2cR, s2cW, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer s2cR.Close()
-
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() {
-			done <- ServeStdio(ctx, c2sR, s2cW, key, &fakeBackend{})
-		}()
-
-		cliConn := &stdioConn{r: s2cR, w: c2sW}
-		cconn, chans, reqs, err := ssh.NewClientConn(cliConn, "s.h."+brand.Name, &ssh.ClientConfig{
-			User:            "agent",
-			HostKeyCallback: ssh.FixedHostKey(key.PublicKey()),
-		})
-		if err != nil {
-			t.Fatalf("NewClientConn: %v", err)
-		}
-		cli := ssh.NewClient(cconn, chans, reqs)
-		defer cli.Close()
-		// Wait until the server is past handshake and actively serving requests.
-		if _, _, err := cli.SendRequest("ping@test", true, nil); err != nil {
-			t.Fatalf("SendRequest(ping): %v", err)
-		}
-
-		// Cancel without closing c2sW or c2sR from the test.
-		cancel()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("ServeStdio post-handshake cancel = %v, want nil", err)
-			}
-		case <-time.After(2 * time.Second):
-			_ = c2sR.Close()
-			t.Fatal("ServeStdio hung post-handshake after cancel")
 		}
 	})
 }
@@ -216,7 +133,7 @@ func (b *lifecycleBackend) DialPort(_ context.Context, _ string, _ uint32) (io.R
 
 func startTestSSHServer(t *testing.T, backend Backend) (cli *ssh.Client, cancel context.CancelFunc, srvDone <-chan error) {
 	t.Helper()
-	key, err := EnsureHostKey(t.TempDir())
+	key, err := sshconfig.EnsureHostKey(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,91 +278,6 @@ func TestSpliceStreamsUnblocksWhenRemoteClosesFirst(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Serve leaked goroutines after remote-first EOF")
 	}
-}
-
-func TestPumpExecWaitErrorAndSignalResizeErrorsAndDimClamp(t *testing.T) {
-	var gotArgs api.SSHExecArgs
-	var be *blockingExec
-	cli, cancel, srvDone := startTestSSHServer(t, &lifecycleBackend{
-		onExec: func(args api.SSHExecArgs) (ExecStream, error) {
-			gotArgs = args
-			if args.Command == "wait-err" {
-				ex := newBlockingExec(0, errors.New("wait failed"))
-				_ = ex.Close()
-				return ex, nil
-			}
-			if args.Command == "neg-exit" {
-				ex := newBlockingExec(-1, nil)
-				_ = ex.Close()
-				return ex, nil
-			}
-			be = newBlockingExec(0, nil)
-			be.resizeErr = errors.New("resize unsupported")
-			be.signalErr = errors.New("signal unsupported")
-			return be, nil
-		},
-	})
-
-	// 1. Wait() error with code 0 must report non-zero exit status (255), never 0.
-	sess1, err := cli.NewSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = sess1.Run("wait-err")
-	var exitErr *ssh.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 {
-		t.Fatalf("wait-err Run = %v, want non-zero ExitError", err)
-	}
-	_ = sess1.Close()
-
-	// 2. Negative exit code must report non-zero exit status (255), not wrapped uint32.
-	sess2, err := cli.NewSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = sess2.Run("neg-exit")
-	if !errors.As(err, &exitErr) || exitErr.ExitStatus() != 255 {
-		t.Fatalf("neg-exit Run = %v, want exit 255", err)
-	}
-	_ = sess2.Close()
-
-	// 3. Oversized PTY dims clamped; Resize/Signal errors reply false.
-	sess3, err := cli.NewSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := sess3.RequestPty("xterm", 999999, 888888, ssh.TerminalModes{}); err != nil {
-		t.Fatalf("RequestPty: %v", err)
-	}
-	if err := sess3.Start("live"); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	if gotArgs.Cols != maxTermDim || gotArgs.Rows != maxTermDim {
-		t.Errorf("PTY dims = (%d, %d), want clamped (%d, %d)", gotArgs.Cols, gotArgs.Rows, maxTermDim, maxTermDim)
-	}
-	ok, err := sess3.SendRequest("window-change", true, ssh.Marshal(struct {
-		Cols, Rows, Width, Height uint32
-	}{123456, 654321, 0, 0}))
-	if err != nil || ok {
-		t.Errorf("window-change with backend error = (%v, %v), want (false, nil)", ok, err)
-	}
-	ok, err = sess3.SendRequest("signal", true, ssh.Marshal(struct{ Name string }{"TERM"}))
-	if err != nil || ok {
-		t.Errorf("signal with backend error = (%v, %v), want (false, nil)", ok, err)
-	}
-	be.mu.Lock()
-	resized := append([][2]int(nil), be.resized...)
-	be.mu.Unlock()
-	if len(resized) != 1 || resized[0] != [2]int{maxTermDim, maxTermDim} {
-		t.Errorf("resized = %v, want [[%d %d]]", resized, maxTermDim, maxTermDim)
-	}
-
-	_ = be.Close()
-	_ = sess3.Wait()
-	_ = sess3.Close()
-	_ = cli.Close()
-	cancel()
-	<-srvDone
 }
 
 func TestServeConcurrentChannelLimit(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/sshserve"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 )
 
 func setupFakeOpenHooks(t *testing.T, editors ...string) (*string, *[]string) {
@@ -40,14 +40,14 @@ func setupFakeOpenHooks(t *testing.T, editors ...string) (*string, *[]string) {
 
 func configureFakeSSH(t *testing.T, home string) {
 	t.Helper()
-	key, err := sshserve.EnsureHostKey(client.StateDir())
+	key, err := sshconfig.EnsureHostKey(client.StateDir())
 	if err != nil {
 		t.Fatalf("EnsureHostKey: %v", err)
 	}
-	if _, _, err := sshserve.WriteFiles(home, key, brand.Name); err != nil {
+	if _, _, err := sshconfig.WriteFiles(home, key, brand.Name); err != nil {
 		t.Fatalf("WriteFiles: %v", err)
 	}
-	if _, err := sshserve.EnsureInclude(home); err != nil {
+	if _, err := sshconfig.EnsureInclude(home); err != nil {
 		t.Fatalf("EnsureInclude: %v", err)
 	}
 }
@@ -60,7 +60,7 @@ func TestOpenEditorsAndOneTimeNotice(t *testing.T) {
 
 	// First run: auto-detects code, launches Remote-SSH, shows TrustNotice once.
 	errOut := okSaid(t, "open", "box/auth-fix")
-	if !strings.Contains(errOut, sshserve.TrustNotice) {
+	if !strings.Contains(errOut, sshconfig.TrustNotice) {
 		t.Errorf("first open missing TrustNotice:\n%s", errOut)
 	}
 	if !strings.Contains(errOut, "Opened auth-fix on box in code.") {
@@ -74,7 +74,7 @@ func TestOpenEditorsAndOneTimeNotice(t *testing.T) {
 	// Second run with config default [sessions] editor = "cursor": no duplicate TrustNotice.
 	writeConfigFiles(t, "[sessions]\neditor = \"cursor\"\n", "")
 	errOut = okSaid(t, "open", "box/auth-fix")
-	if strings.Contains(errOut, sshserve.TrustNotice) {
+	if strings.Contains(errOut, sshconfig.TrustNotice) {
 		t.Errorf("second open printed TrustNotice again:\n%s", errOut)
 	}
 	if !strings.Contains(errOut, "Opened auth-fix on box in cursor.") {
@@ -110,7 +110,7 @@ exec sh -c "$last"
 		!strings.Contains(got, "Try: "+brand.Name+" open box/"+id+" --no-input --yes") {
 		t.Fatalf("open --no-input without ssh-config: exit %d\n%s", code, got)
 	}
-	if sshserve.IsConfigured(th.h.Home) {
+	if sshconfig.IsConfigured(th.h.Home) {
 		t.Fatal("open --no-input modified ~/.ssh")
 	}
 
@@ -122,7 +122,7 @@ exec sh -c "$last"
 	if err := wait(t, done); !isCancel(err) {
 		t.Fatalf("open cancel = %v, want cancel", err)
 	}
-	if sshserve.IsConfigured(th.h.Home) {
+	if sshconfig.IsConfigured(th.h.Home) {
 		t.Fatal("answering no modified ~/.ssh")
 	}
 
@@ -133,16 +133,16 @@ exec sh -c "$last"
 	if err := wait(t, done); err != nil {
 		t.Fatalf("open confirm yes: %v", err)
 	}
-	if !sshserve.IsConfigured(th.h.Home) {
+	if !sshconfig.IsConfigured(th.h.Home) {
 		t.Fatal("answering yes did not configure ~/.ssh")
 	}
-	if _, _, err := sshserve.Remove(th.h.Home); err != nil {
+	if _, _, err := sshconfig.Remove(th.h.Home); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 
 	// Passing --yes sets up SSH config and launches the editor.
 	errOut := okSaid(t, "open", "box/auth-fix", "--yes", "--no-input")
-	if !sshserve.IsConfigured(th.h.Home) {
+	if !sshconfig.IsConfigured(th.h.Home) {
 		t.Fatal("open --yes did not configure ~/.ssh")
 	}
 	if !strings.Contains(errOut, "Set up SSH configuration for *."+brand.Name+".") ||

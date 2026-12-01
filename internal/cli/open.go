@@ -10,7 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/sshserve"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 )
 
 // openEditorLauncher starts the chosen editor. Tests replace it so tests never
@@ -137,7 +137,7 @@ func ensureOpenSSHConfig(cmd *cobra.Command, hostName, sessionID string, yes boo
 			Code: "no_home",
 		}
 	}
-	if sshserve.IsConfigured(home) {
+	if sshconfig.IsConfigured(home) {
 		return nil
 	}
 	if !yes {

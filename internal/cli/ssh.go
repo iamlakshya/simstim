@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 	"github.com/iamlakshya/simstim/internal/client/sshserve"
 )
 
@@ -52,35 +54,42 @@ func runSSHConfig(cmd *cobra.Command, remove, yes, asJSON bool) error {
 	if err := checkLocalOpenSSH(cmd.Context()); err != nil {
 		return err
 	}
-	key, err := sshserve.EnsureHostKey(storeOf(cmd).StateDir())
+	key, err := sshconfig.EnsureHostKey(storeOf(cmd).StateDir())
 	if err != nil {
 		return err
 	}
-	cfgPath, khPath, err := sshserve.WriteFiles(home, key, proxyBinary())
+	cfgPath, khPath, err := sshconfig.WriteFiles(home, key, proxyBinary())
 	if err != nil {
+		if errors.Is(err, sshconfig.ErrInvalidProxyCmd) {
+			return &client.UserError{
+				Msg:  "invalid client executable path for ProxyCommand",
+				Hint: "Move the executable to a path without control characters and run " + brand.Name + " ssh-config again.",
+				Code: "bad_proxy_cmd",
+			}
+		}
 		return err
 	}
 	say(cmd, "Wrote %s and %s.\n", cfgPath, khPath)
-	say(cmd, "%s\n", sshserve.TrustNotice)
+	say(cmd, "%s\n", sshconfig.TrustNotice)
 	added, present, err := maybeAddSSHInclude(cmd, home, cfgPath, yes)
 	if err != nil {
 		return err
 	}
 	if asJSON {
-		_, _, _, userCfg := sshserve.ConfigPaths(home)
-		return printJSONCmd(cmd, mapSSHConfigWritten(cfgPath, khPath, userCfg, sshserve.IncludeLine(), added, present))
+		_, _, _, userCfg := sshconfig.ConfigPaths(home)
+		return printJSONCmd(cmd, mapSSHConfigWritten(cfgPath, khPath, userCfg, sshconfig.IncludeLine(), added, present))
 	}
 	return nil
 }
 
 func removeSSHConfig(cmd *cobra.Command, home string, asJSON bool) error {
-	remInc, remDir, err := sshserve.Remove(home)
+	remInc, remDir, err := sshconfig.Remove(home)
 	if err != nil {
 		return err
 	}
 	if asJSON {
-		_, cfgPath, khPath, userCfg := sshserve.ConfigPaths(home)
-		return printJSONCmd(cmd, mapSSHConfigRemoved(cfgPath, khPath, userCfg, sshserve.IncludeLine(), remInc, remDir))
+		_, cfgPath, khPath, userCfg := sshconfig.ConfigPaths(home)
+		return printJSONCmd(cmd, mapSSHConfigRemoved(cfgPath, khPath, userCfg, sshconfig.IncludeLine(), remInc, remDir))
 	}
 	if !remInc && !remDir {
 		say(cmd, "Nothing to remove.\n")
@@ -98,35 +107,36 @@ func maybeAddSSHInclude(cmd *cobra.Command, home, cfgPath string, yes bool) (add
 	addInclude := yes
 	if !yes {
 		p := prompts(cmd)
-		ok, perr := p.confirm(cmd.Context(), qSSHConfig, fmt.Sprintf("Add %q to the top of ~/.ssh/config?", sshserve.IncludeLine()), "a yes to edit ~/.ssh/config")
+		ok, perr := p.confirm(cmd.Context(), qSSHConfig, fmt.Sprintf("Add %q to the top of ~/.ssh/config?", sshconfig.IncludeLine()), "a yes to edit ~/.ssh/config")
 		if perr != nil {
 			return false, false, perr
 		}
 		addInclude = ok
 	}
 	if !addInclude {
-		present = sshserve.IsConfigured(home)
+		present = sshconfig.IsConfigured(home)
 		if !present {
-			note(cmd, "ssh_include_skipped", fmt.Sprintf("Left ~/.ssh/config unchanged. Add %q at its top, or run %s ssh-config --yes.", sshserve.IncludeLine(), brand.Name))
+			note(cmd, "ssh_include_skipped", fmt.Sprintf("Left ~/.ssh/config unchanged. Add %q at its top, or run %s ssh-config --yes.", sshconfig.IncludeLine(), brand.Name))
 		}
 		return false, present, nil
 	}
-	changed, err := sshserve.EnsureInclude(home)
+	changed, err := sshconfig.EnsureInclude(home)
 	if err != nil {
 		return false, false, err
 	}
 	if changed {
-		say(cmd, "Added %s to ~/.ssh/config.\n", sshserve.IncludeLine())
+		say(cmd, "Added %s to ~/.ssh/config.\n", sshconfig.IncludeLine())
 	} else {
 		say(cmd, "~/.ssh/config already includes %s.\n", cfgPath)
 	}
 	return changed, true, nil
 }
 
-// proxyBinary is the client that ProxyCommand runs: brand.Name when the copy
-// on PATH is this very executable, so the line survives upgrades in place,
-// and this executable's shell-quoted path otherwise. An older or other copy
-// earlier on PATH would serve the proxy with the wrong version.
+// proxyBinary is the raw client binary name or path that ProxyCommand runs:
+// brand.Name when the copy on PATH is this very executable, so the line
+// survives upgrades in place, and this executable's unquoted path otherwise.
+// An older or other copy earlier on PATH would serve the proxy with the wrong
+// version.
 func proxyBinary() string {
 	return client.ProxyBinary(lookPath)
 }
@@ -154,7 +164,7 @@ func runSSHProxy(cmd *cobra.Command, target string) error {
 		return err
 	}
 	defer cleanup()
-	key, err := sshserve.EnsureHostKey(storeOf(cmd).StateDir())
+	key, err := sshconfig.EnsureHostKey(storeOf(cmd).StateDir())
 	if err != nil {
 		return err
 	}
@@ -163,7 +173,7 @@ func runSSHProxy(cmd *cobra.Command, target string) error {
 }
 
 func openSSHProxyBackend(cmd *cobra.Command, target string) (backend *client.SessionSSHBackend, cleanup func(), err error) {
-	sessRef, hostName, err := sshserve.ParseTarget(target)
+	sessRef, hostName, err := sshconfig.ParseTarget(target)
 	if err != nil {
 		return nil, nil, &client.UserError{
 			Msg:  err.Error(),

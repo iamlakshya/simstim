@@ -19,7 +19,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client/sshserve"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
@@ -53,7 +53,7 @@ func TestProcessWallSystemSSHSCPSFTPAndPortForward(t *testing.T) {
 	if err != nil {
 		t.Skip("sftp not installed")
 	}
-	if err := sshserve.CheckOpenSSH(ctx, realSSH); err != nil {
+	if err := sshconfig.CheckOpenSSH(ctx, realSSH); err != nil {
 		t.Skipf("local ssh does not pass CVE-2023-51385 check: %v", err)
 	}
 

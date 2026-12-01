@@ -10,7 +10,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/sshserve"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 )
 
 // editorOpener is optionally implemented by a Backend to open a session's
@@ -92,7 +92,7 @@ func openSSHConfigDialog(host client.Host, s client.Session, editor string) *con
 		title: "Set up SSH for editors?",
 		lines: []string{
 			fmt.Sprintf("Opening %s on %s in an editor needs SSH configuration for *.%s.", sessionDisplayName(s), client.CleanLine(host.Name), brand.Name),
-			fmt.Sprintf("This writes ~/.ssh/%s/config and adds %q to ~/.ssh/config.", brand.Name, sshserve.IncludeLine()),
+			fmt.Sprintf("This writes ~/.ssh/%s/config and adds %q to ~/.ssh/config.", brand.Name, sshconfig.IncludeLine()),
 		},
 		yes: hint{"enter", "set up and open"},
 		no:  hint{"esc", "cancel"},
@@ -142,7 +142,7 @@ func sessionDisplayName(s client.Session) string {
 
 func (realBackend) SSHConfigReady() bool {
 	home, err := os.UserHomeDir()
-	return err == nil && sshserve.IsConfigured(home)
+	return err == nil && sshconfig.IsConfigured(home)
 }
 
 func (realBackend) SetupSSHConfig(ctx context.Context) error {

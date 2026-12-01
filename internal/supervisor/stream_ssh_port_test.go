@@ -21,6 +21,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 	"github.com/iamlakshya/simstim/internal/client/sshserve"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
@@ -289,7 +290,7 @@ func TestWalledDirectTCPIPPolicyAllowPort(t *testing.T) {
 
 	// Start sshserve over a loopback TCP connection backed by SessionSSHBackend
 	// (net.Pipe is unbuffered so simultaneous SSH version writes would deadlock).
-	hostKey, err := sshserve.EnsureHostKey(t.TempDir())
+	hostKey, err := sshconfig.EnsureHostKey(t.TempDir())
 	if err != nil {
 		t.Fatalf("host key: %v", err)
 	}

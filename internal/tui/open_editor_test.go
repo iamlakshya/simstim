@@ -7,7 +7,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/sshserve"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 )
 
 func (b *fakeBackend) SSHConfigReady() bool {
@@ -54,7 +54,7 @@ func TestOpenInEditorKeyReadyAndNotice(t *testing.T) {
 	hs := sessions(t, 80, 24)
 	hs.be.openEditorRes = client.OpenEditorResult{
 		Editor: client.EditorCursor,
-		Notice: sshserve.TrustNotice,
+		Notice: sshconfig.TrustNotice,
 	}
 
 	hs.key("o")

@@ -33,12 +33,12 @@ func TestProxyBinaryIsTheRunningClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	lookPath = func(string) (string, error) { return other, nil }
-	if got := proxyBinary(); got != shellWord(exe) {
-		t.Errorf("PATH holds another copy: got %q, want this client's path %q", got, shellWord(exe))
+	if got := proxyBinary(); got != exe {
+		t.Errorf("PATH holds another copy: got %q, want this client's path %q", got, exe)
 	}
 
 	lookPath = func(string) (string, error) { return "", errors.New("not found") }
-	if got := proxyBinary(); got != shellWord(exe) {
-		t.Errorf("nothing on PATH: got %q, want %q", got, shellWord(exe))
+	if got := proxyBinary(); got != exe {
+		t.Errorf("nothing on PATH: got %q, want %q", got, exe)
 	}
 }

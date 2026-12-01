@@ -1,4 +1,7 @@
-package sshserve
+// Package sshconfig manages the laptop's SSH configuration, Ed25519 host key,
+// OpenSSH version check, and session target names for `ssh-config`, `open`,
+// Mutagen sync, and `ssh-proxy` (spec 17.7).
+package sshconfig
 
 import (
 	"context"
@@ -12,6 +15,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/filelock"
 )
@@ -26,6 +30,10 @@ const TrustNotice = "Note: VS Code and Cursor run an extension host whose remote
 // ErrOldOpenSSH is returned when the local ssh binary accepts shell characters
 // in a hostname (CVE-2023-51385, fixed in OpenSSH 9.6).
 var ErrOldOpenSSH = errors.New("this ssh passes shell characters in host names to ProxyCommand")
+
+// ErrInvalidProxyCmd is returned by WriteFiles when proxyCmd contains control
+// characters that cannot be written safely to an SSH config directive.
+var ErrInvalidProxyCmd = errors.New("proxy command contains control characters")
 
 // CheckOpenSSH runs `ssh -G` on a hostname containing `$` (CVE-2023-51385).
 // OpenSSH 9.6+ and patched backports reject it with exit code 255.
@@ -80,7 +88,7 @@ func IsConfigured(homeDir string) bool {
 	if !regularFileExists(cfgPath) || !regularFileExists(khPath) {
 		return false
 	}
-	existing, err := os.ReadFile(userCfg)
+	existing, err := readRegularFileBounded(userCfg, maxSSHConfigBytes)
 	if err != nil {
 		return false
 	}
@@ -141,26 +149,7 @@ func stripIncludeLines(content, includeLine string) (updated string, removed boo
 
 func regularFileExists(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
-}
-
-// ConfigBlock builds the SSH config block for *.<brand.Name> (spec 17.7).
-// proxyCmd is the binary invocation (for example brand.Name or an explicit
-// executable path when the binary is not on PATH). Raw paths containing spaces
-// or shell metacharacters are single-quoted automatically; control characters
-// are stripped if ConfigBlock is called directly (WriteFiles rejects them).
-func ConfigBlock(proxyCmd string) string {
-	cmd, err := formatProxyCmd(proxyCmd)
-	if err != nil {
-		cleaned := strings.Map(func(r rune) rune {
-			if r < 0x20 || r == 0x7f {
-				return -1
-			}
-			return r
-		}, proxyCmd)
-		cmd, _ = formatProxyCmd(cleaned)
-	}
-	return renderConfigBlock(cmd)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func renderConfigBlock(safeProxyCmd string) string {
@@ -183,37 +172,20 @@ Host *.%[1]s
 func formatProxyCmd(proxyCmd string) (string, error) {
 	for _, r := range proxyCmd {
 		if r < 0x20 || r == 0x7f {
-			return "", fmt.Errorf("invalid proxy command %q: contains control characters. Try: pass a single executable path without newlines", proxyCmd)
+			return "", fmt.Errorf("%w: %q", ErrInvalidProxyCmd, proxyCmd)
 		}
 	}
 	if proxyCmd == "" {
 		return brand.Name, nil
 	}
-	if strings.Trim(proxyCmd, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:=@%+,") == "" || isSingleQuotedWord(proxyCmd) {
-		return proxyCmd, nil
-	}
-	return "'" + strings.ReplaceAll(proxyCmd, "'", `'\''`) + "'", nil
-}
-
-func isSingleQuotedWord(s string) bool {
-	if len(s) < 2 || s[0] != '\'' || s[len(s)-1] != '\'' {
-		return false
-	}
-	body := s[1 : len(s)-1]
-	for i := 0; i < len(body); i++ {
-		if body[i] != '\'' {
-			continue
-		}
-		if !strings.HasPrefix(body[i:], `'\''`) {
-			return false
-		}
-		i += 3
-	}
-	return true
+	return api.QuoteSSHProxyCommandArg(proxyCmd), nil
 }
 
 // WriteFiles writes ~/.ssh/<name>/config and ~/.ssh/<name>/known_hosts using
-// signer's public key, serialised under the shared SSH config lock.
+// signer's public key, serialised under the shared SSH config lock. proxyCmd is
+// a raw unquoted executable name or path (defaulting to brand.Name when empty);
+// percent signs and shell characters are escaped automatically for OpenSSH
+// ProxyCommand.
 func WriteFiles(homeDir string, signer ssh.Signer, proxyCmd string) (cfgPath, khPath string, err error) {
 	safeCmd, err := formatProxyCmd(proxyCmd)
 	if err != nil {
@@ -259,7 +231,7 @@ func EnsureInclude(homeDir string) (bool, error) {
 	defer unlock()
 
 	line := IncludeLine()
-	existing, err := os.ReadFile(userCfg)
+	existing, err := readRegularFileBounded(userCfg, maxSSHConfigBytes)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("read %s: %w", userCfg, err)
 	}
@@ -307,7 +279,7 @@ func Remove(homeDir string) (removedInclude, removedDir bool, err error) {
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return false, false, fmt.Errorf("stat %s: %w", dir, statErr)
 	}
-	existing, rerr := os.ReadFile(userCfg)
+	existing, rerr := readRegularFileBounded(userCfg, maxSSHConfigBytes)
 	if errors.Is(rerr, os.ErrNotExist) {
 		return false, removedDir, nil
 	}
