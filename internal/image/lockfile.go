@@ -337,28 +337,5 @@ func saveLockLocked(path string, lf LockFile) error {
 	if err := toml.NewEncoder(&buf).Encode(lf); err != nil {
 		return fmt.Errorf("encode images.lock: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".images-*.lock")
-	if err != nil {
-		return fmt.Errorf("create temporary images.lock: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write images.lock: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("sync images.lock: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close images.lock: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("install images.lock: %w", err)
-	}
-	return nil
+	return writeFileAtomic(path, ".images-*.lock", buf.Bytes(), "images.lock")
 }

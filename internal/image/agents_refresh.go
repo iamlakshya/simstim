@@ -1,17 +1,15 @@
 package image
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"github.com/Microsoft/hcsshim/ext4/tar2ext4"
-
-	"github.com/iamlakshya/simstim/internal/api"
 )
 
 // AgentsDiskFormat names the filesystem image format of a built agents disk.
@@ -19,70 +17,6 @@ const (
 	AgentsFormatEROFS = "erofs"
 	AgentsFormatExt4  = "ext4"
 )
-
-// EnsureAgentsDisk returns the newest read-only agents disk for sources,
-// reusing latest.json without rebuilding when its source digest and format
-// still match and the image file exists on disk. When any installed agent was
-// added, updated, replaced (even with identical size and mtime) or removed, it
-// builds and records a new disk (spec 20.4).
-func (s *Store) EnsureAgentsDisk(ctx context.Context, sources []AgentSource, opts AgentsDiskOptions) (rec api.AgentsDiskRecord, rebuilt bool, err error) {
-	maxBytes, maxEntries := agentsDiskCaps(opts)
-	plan, agentKinds, err := collectAgentsPlan(sources, maxBytes, maxEntries)
-	if err != nil {
-		return api.AgentsDiskRecord{}, false, err
-	}
-	defer plan.close()
-
-	_, desiredFormat, err := resolveAgentsBuilder(opts)
-	if err != nil {
-		return api.AgentsDiskRecord{}, false, err
-	}
-	srcDigest := plan.sourceDigest()
-	if latest, ok := s.reusableAgentsDisk(srcDigest, desiredFormat); ok {
-		return latest, false, nil
-	}
-	return s.buildAgentsDiskFromPlan(ctx, plan, agentKinds, srcDigest, opts, true)
-}
-
-func (s *Store) reusableAgentsDisk(srcDigest, desiredFormat string) (api.AgentsDiskRecord, bool) {
-	latest, err := s.LatestAgentsDisk()
-	if err != nil || latest.SourceDigest != srcDigest || latest.Path == "" {
-		return api.AgentsDiskRecord{}, false
-	}
-	gotFormat := latest.Format
-	if gotFormat == "" {
-		gotFormat = AgentsFormatEROFS
-	}
-	if desiredFormat != "" && gotFormat != desiredFormat {
-		return api.AgentsDiskRecord{}, false
-	}
-	fi, serr := os.Stat(latest.Path)
-	if serr != nil || !fi.Mode().IsRegular() {
-		return api.AgentsDiskRecord{}, false
-	}
-	return latest, true
-}
-
-// ResolveAgentsDisk validates digest ("sha256:<hex>" or "<hex>") and returns
-// the read-only disk image path stored under <store>/agents/.
-func (s *Store) ResolveAgentsDisk(digest string) (string, error) {
-	hexDigest := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(digest), "sha256:"))
-	if !isHex64(hexDigest) {
-		return "", agentsDiskError(fmt.Sprintf("invalid agents disk digest %q", digest), "Rebuild the agents disk on the host.", nil)
-	}
-	root, err := os.OpenRoot(s.AgentsDir())
-	if err != nil {
-		return "", agentsDiskError("the host has no agents disk store yet", "Run `agents install` or rebuild the agents disk on the host.", err)
-	}
-	defer root.Close()
-	for _, ext := range []string{".erofs", ".img"} {
-		name := hexDigest + ext
-		if fi, serr := root.Stat(name); serr == nil && fi.Mode().IsRegular() {
-			return filepath.Join(s.AgentsDir(), name), nil
-		}
-	}
-	return "", agentsDiskError(fmt.Sprintf("agents disk sha256:%s is missing from the store", hexDigest), "Rebuild the agents disk on the host.", os.ErrNotExist)
-}
 
 func agentsDiskCaps(opts AgentsDiskOptions) (maxBytes int64, maxEntries int) {
 	maxBytes = opts.MaxBytes
@@ -132,6 +66,50 @@ func findMkfsErofs() (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func runMkfsErofs(ctx context.Context, mkfsBin, outPath string, plan *agentsPlan) error {
+	args := []string{
+		"--tar=f",
+		fmt.Sprintf("--force-uid=%d", agentsUID),
+		fmt.Sprintf("--force-gid=%d", agentsGID),
+		"-U", "clear",
+		"-T", "0",
+		"--mkfs-time",
+		"--preserve-mtime",
+		"--quiet",
+		outPath,
+	}
+	cmd := exec.CommandContext(ctx, mkfsBin, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("open mkfs.erofs pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return agentsDiskError(fmt.Sprintf("start mkfs.erofs: %v", err), "", err)
+	}
+
+	writeErr := writeAgentsTar(ctx, stdin, plan)
+	closeErr := stdin.Close()
+	waitErr := cmd.Wait()
+
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close mkfs.erofs stdin: %w", closeErr)
+	}
+	if waitErr != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = waitErr.Error()
+		}
+		return agentsDiskError("mkfs.erofs failed: "+msg, "", waitErr)
+	}
+	return nil
 }
 
 // runTar2Ext4 builds a deterministic read-only ext4 agents disk (without

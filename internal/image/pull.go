@@ -2,7 +2,6 @@ package image
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +14,8 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 // PullOptions configures registry access for Resolve and Fetch.
@@ -391,14 +392,8 @@ func ParseSHA256(digest string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("digest %q must have a sha256 prefix", digest)
 	}
-	if len(hexPart) != 64 {
-		return "", fmt.Errorf("digest %q must have 64 hex characters", digest)
-	}
-	if hexPart != strings.ToLower(hexPart) {
-		return "", fmt.Errorf("digest %q must be lowercase hex", digest)
-	}
-	if _, err := hex.DecodeString(hexPart); err != nil {
-		return "", fmt.Errorf("digest %q is not valid hex", digest)
+	if !launch.IsLowerSHA256Hex(hexPart) {
+		return "", fmt.Errorf("digest %q must have 64 lowercase hex characters", digest)
 	}
 	return hexPart, nil
 }

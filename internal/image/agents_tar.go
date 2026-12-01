@@ -158,37 +158,9 @@ func (p *agentsPlan) addSource(src AgentSource) error {
 		}
 	}
 
-	binDir := filepath.Dir(resolved)
-	binBase := filepath.Base(resolved)
-	r, err := os.OpenRoot(binDir)
-	if err != nil {
-		return agentsDiskError(fmt.Sprintf("open %s binary folder: %v", src.Kind, err), "", err)
-	}
-	p.roots = append(p.roots, r)
-	fi, err := r.Lstat(binBase)
-	if err != nil || !fi.Mode().IsRegular() {
-		return agentsDiskError(
-			fmt.Sprintf("%s binary %s is not a regular file", src.Kind, resolved),
-			fmt.Sprintf("%s agents install %s <host>", brand.Name, src.Kind),
-			err,
-		)
-	}
 	binTarPath := hostToRootTarPath(resolved)
-	if err := p.ensureParents(binTarPath, src.Kind); err != nil {
-		return err
-	}
-	ctimeNS, ino := statIdentity(fi)
-	if err := p.add(agentTarEntry{
-		name:     binTarPath,
-		typeflag: tar.TypeReg,
-		mode:     int64(fi.Mode().Perm()),
-		size:     fi.Size(),
-		modTime:  fi.ModTime().UTC(),
-		ctimeNS:  ctimeNS,
-		ino:      ino,
-		root:     r,
-		relPath:  binBase,
-	}, src.Kind); err != nil {
+	hint := fmt.Sprintf("%s agents install %s <host>", brand.Name, src.Kind)
+	if err := p.addRegularFile(resolved, binTarPath, 0, src.Kind, hint); err != nil {
 		return err
 	}
 
@@ -230,11 +202,11 @@ func (p *agentsPlan) addPinnedSource(src AgentSource) error {
 			return err
 		}
 		// Place the verified launcher wrapper directly at bin/<binName>.
-		return p.addRegularFile(resolved, "bin/"+binName, 0o555, src.Kind)
+		return p.addRegularFile(resolved, "bin/"+binName, 0o555, src.Kind, "")
 	}
 
 	binTarPath := "pkg/" + src.Kind + "/" + binName
-	if err := p.addRegularFile(resolved, binTarPath, 0o555, src.Kind); err != nil {
+	if err := p.addRegularFile(resolved, binTarPath, 0o555, src.Kind, ""); err != nil {
 		return err
 	}
 	linkPath := "bin/" + binName
@@ -249,7 +221,7 @@ func (p *agentsPlan) addPinnedSource(src AgentSource) error {
 	}, src.Kind)
 }
 
-func (p *agentsPlan) addRegularFile(hostPath, tarPath string, mode int64, kind string) error {
+func (p *agentsPlan) addRegularFile(hostPath, tarPath string, mode int64, kind, notRegularHint string) error {
 	binDir := filepath.Dir(hostPath)
 	binBase := filepath.Base(hostPath)
 	r, err := os.OpenRoot(binDir)
@@ -259,10 +231,13 @@ func (p *agentsPlan) addRegularFile(hostPath, tarPath string, mode int64, kind s
 	p.roots = append(p.roots, r)
 	fi, err := r.Lstat(binBase)
 	if err != nil || !fi.Mode().IsRegular() {
-		return agentsDiskError(fmt.Sprintf("%s binary %s is missing or not a regular file", kind, hostPath), "", err)
+		return agentsDiskError(fmt.Sprintf("%s binary %s is not a regular file", kind, hostPath), notRegularHint, err)
 	}
 	if err := p.ensureParents(tarPath, kind); err != nil {
 		return err
+	}
+	if mode == 0 {
+		mode = int64(fi.Mode().Perm())
 	}
 	ctimeNS, ino := statIdentity(fi)
 	return p.add(agentTarEntry{
