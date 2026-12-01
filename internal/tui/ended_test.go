@@ -480,14 +480,17 @@ func TestDemoHasAnAgentTheMemoryCapStopped(t *testing.T) {
 }
 
 func TestEndedHintsFollowConfiguredKeymap(t *testing.T) {
+	t.Cleanup(func() { commands = registry() })
 	// Rebound resume and delete keys appear in endedSteps, endedHints, endHint and openEnded.
 	be := newFakeBackend()
-	be.settings.Keymap = map[string]any{
+	s1 := client.DefaultSettings()
+	s1.Keymap = map[string]any{
 		"session: resume": "z",
 		"session: delete": "x",
 		"view: commands":  "ctrl+k",
 		"view: shortcuts": "",
 	}
+	be.customSettings = &s1
 	hs := newHarness(t, be, 120, 36)
 	hc := &hostConn{host: client.Host{Name: "my host"}}
 	sess := client.Session{ID: "s1", Name: "job", State: api.StateErrored, OOM: true}
@@ -510,10 +513,12 @@ func TestEndedHintsFollowConfiguredKeymap(t *testing.T) {
 
 	// Unbinding both resume and delete omits them cleanly from hints and openEnded fallback.
 	be2 := newFakeBackend()
-	be2.settings.Keymap = map[string]any{
+	s2 := client.DefaultSettings()
+	s2.Keymap = map[string]any{
 		"session: resume": "",
 		"session: delete": "",
 	}
+	be2.customSettings = &s2
 	hs2 := newHarness(t, be2, 120, 36)
 	if got := hs2.m.endedSteps(hc, sess); len(got) != 0 {
 		t.Fatalf("endedSteps with unbound resume/delete = %+v, want empty", got)
