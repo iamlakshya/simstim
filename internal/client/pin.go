@@ -92,15 +92,25 @@ func HasPin(name string) bool { return DefaultStore().HasPin(name) }
 func (s *Store) RemovePin(ctx context.Context, name string) error {
 	p, err := s.PinPath(name)
 	if err != nil {
-		return nil
+		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return nil
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return &UserError{
+			Msg:  fmt.Sprintf("cannot prepare pinned host key directory %s: %v", dir, err),
+			Hint: fmt.Sprintf("Check permissions on %s and try again.", dir),
+			Code: "cleanup_failed",
+		}
 	}
-	unlock, lerr := lockPathContext(context.WithoutCancel(ctx), p+".lock", 10*time.Second, true)
-	if lerr == nil {
-		defer unlock()
+	unlock, err := lockPathContext(context.WithoutCancel(ctx), p+".lock", 10*time.Second, true)
+	if err != nil {
+		return &UserError{
+			Msg:  fmt.Sprintf("cannot lock pinned host key %s: %v", p, err),
+			Hint: "Wait for the other operation to finish and try again.",
+			Code: "cleanup_failed",
+		}
 	}
+	defer unlock()
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return &UserError{
 			Msg:  fmt.Sprintf("cannot remove pinned host key %s: %v", p, err),
@@ -235,7 +245,7 @@ func PinHostKey(ctx context.Context, h Host, opts PinOptions) (PinResult, error)
 		if err != nil {
 			return PinResult{}, &UserError{
 				Msg:  fmt.Sprintf("cannot read the pinned host key of %s: %v", h.Name, err),
-				Hint: fmt.Sprintf("%s host rekey %s", brand.Name, h.Name),
+				Hint: fmt.Sprintf("%s host rekey %s", brand.Name, ShellWord(h.Name)),
 				Code: "host_key_unreadable",
 				Kind: KindRefused,
 			}
@@ -243,7 +253,7 @@ func PinHostKey(ctx context.Context, h Host, opts PinOptions) (PinResult, error)
 		if wantFP != "" && !slices.Contains(fps, wantFP) {
 			return PinResult{}, &UserError{
 				Msg:  fmt.Sprintf("%s is already pinned to %s, which does not match --host-key %s", h.Name, fps[0], wantFP),
-				Hint: fmt.Sprintf("If you meant to replace the pin: %s host rekey %s --host-key %s", brand.Name, h.Name, wantFP),
+				Hint: fmt.Sprintf("%s host rekey %s --host-key %s", brand.Name, ShellWord(h.Name), ShellWord(wantFP)),
 				Code: "host_key_mismatch",
 				Kind: KindRefused,
 			}
@@ -255,7 +265,7 @@ func PinHostKey(ctx context.Context, h Host, opts PinOptions) (PinResult, error)
 		if err != nil {
 			return PinResult{}, err
 		}
-		return saveNewPin(ctx, h, keys, PinFromFlag)
+		return saveNewPin(ctx, h, keys, wantFP, PinFromFlag)
 	}
 	return pinFromOpenSSH(ctx, h, opts)
 }
@@ -263,7 +273,7 @@ func PinHostKey(ctx context.Context, h Host, opts PinOptions) (PinResult, error)
 // FetchRekeyKeys fetches the current public key(s) from h without touching
 // any existing pin. If wantHostKey is set, only the matching key is returned.
 func FetchRekeyKeys(ctx context.Context, h Host, wantHostKey string) ([]ssh.PublicKey, []string, error) {
-	if _, err := PinPath(h.Name); err != nil {
+	if _, err := storeFromContext(ctx).PinPath(h.Name); err != nil {
 		return nil, nil, err
 	}
 	if wantHostKey != "" {
@@ -291,26 +301,36 @@ func FetchRekeyKeys(ctx context.Context, h Host, wantHostKey string) ([]ssh.Publ
 // writes keys as the new pinned host keys of h, and stops its shared SSH
 // connection so the new pin takes effect immediately.
 func ApplyRekey(ctx context.Context, h Host, keys []ssh.PublicKey) ([]string, error) {
-	if saved, err := FindHost(h.Name); err == nil && saved.Trusted {
+	st := storeFromContext(ctx)
+	saved, err := st.FindHost(h.Name)
+	if err != nil {
+		var un *UnknownNameError
+		if !errors.As(err, &un) {
+			return nil, err
+		}
+	} else if saved.Trusted {
 		updated := saved
 		updated.Trusted = false
-		if err := SaveHostIfUnchanged(ctx, &saved, updated); err != nil {
+		if err := st.SaveHostIfUnchanged(ctx, &saved, updated); err != nil {
 			return nil, err
 		}
 	}
-	if err := writePinFile(ctx, h.Name, keys); err != nil {
+	if err := replacePinFile(ctx, h.Name, keys); err != nil {
 		return nil, err
 	}
-	(&SSH{Host: h}).ExitMaster(ctx)
+	(&SSH{Host: h, Store: explicitStoreFromContext(ctx)}).ExitMaster(ctx)
 	return fingerprintsOf(keys), nil
 }
 
-func saveNewPin(ctx context.Context, h Host, keys []ssh.PublicKey, src PinSource) (PinResult, error) {
-	if err := writePinFile(ctx, h.Name, keys); err != nil {
+func saveNewPin(ctx context.Context, h Host, keys []ssh.PublicKey, wantFP string, src PinSource) (PinResult, error) {
+	fps, created, err := createPinFile(ctx, h.Name, keys, wantFP)
+	if err != nil {
 		return PinResult{}, err
 	}
-	(&SSH{Host: h}).ExitMaster(ctx)
-	fps := fingerprintsOf(keys)
+	if !created {
+		return PinResult{Fingerprint: fps[0], Fingerprints: fps, Source: PinExisting, Created: false}, nil
+	}
+	(&SSH{Host: h, Store: explicitStoreFromContext(ctx)}).ExitMaster(ctx)
 	return PinResult{Fingerprint: fps[0], Fingerprints: fps, Source: src, Created: true}, nil
 }
 
@@ -346,7 +366,7 @@ func pinFromOpenSSH(ctx context.Context, h Host, opts PinOptions) (PinResult, er
 				return PinResult{}, err
 			}
 		}
-		return saveNewPin(ctx, h, keys, PinFromKnownHosts)
+		return saveNewPin(ctx, h, keys, "", PinFromKnownHosts)
 	case trustRevoked:
 		return PinResult{}, revokedError(h)
 	case trustChanged:
@@ -362,18 +382,18 @@ func pinFromOpenSSH(ctx context.Context, h Host, opts PinOptions) (PinResult, er
 			if err != nil {
 				return PinResult{}, err
 			}
-			return saveNewPin(ctx, h, keys, PinOnFirstUse)
+			return saveNewPin(ctx, h, keys, "", PinOnFirstUse)
 		}
 		if opts.Interactive && InputAllowed(ctx) {
 			keys, err := askHostKey(ctx, h)
 			if err != nil {
 				return PinResult{}, err
 			}
-			return saveNewPin(ctx, h, keys, PinOnFirstUse)
+			return saveNewPin(ctx, h, keys, "", PinOnFirstUse)
 		}
 		return PinResult{}, &UserError{
 			Msg:  fmt.Sprintf("the host key of %s is not in your SSH known_hosts, and input is off", h.Name),
-			Hint: fmt.Sprintf("%s host add %s --host-key SHA256:… (or --yes to pin on first use)", brand.Name, h.Name),
+			Hint: fmt.Sprintf("%s host add %s --host-key SHA256:… (or --yes to pin on first use)", brand.Name, ShellWord(h.Name)),
 			Code: "needs_answer",
 			Kind: KindNeedsAnswer,
 		}
@@ -410,7 +430,7 @@ func (s *Store) hostKeyChangedError(h Host, stderr string) *UserError {
 	}
 	return &UserError{
 		Msg:  msg,
-		Hint: fmt.Sprintf("If you reinstalled %s: %s host rekey %s. Otherwise, do not connect.", h.Name, brand.Name, h.Name),
+		Hint: fmt.Sprintf("Run %s host rekey %s only if you reinstalled %s, or do not connect.", brand.Name, ShellWord(h.Name), h.Name),
 		Code: "host_key_changed",
 		Kind: KindRefused,
 	}

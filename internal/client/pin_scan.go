@@ -13,10 +13,21 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
+
+const (
+	pinProbeTimeout  = 30 * time.Second
+	pinProbeMaxBytes = 256 << 10
+)
+
+func pinProbeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, pinProbeTimeout)
+}
 
 type trustStatus int
 
@@ -87,15 +98,23 @@ func tempKnownHostsArgs(h Host, tmpKH, strict string) []string {
 // settings and StrictHostKeyChecking=yes. When trusted and login works, it
 // reads the host's public keys over that verified session.
 func checkUserTrust(ctx context.Context, h Host) ([]ssh.PublicKey, trustStatus, error) {
-	cfg, err := writeWrapper(h)
+	st := storeFromContext(ctx)
+	cfg, err := st.writeWrapper(h)
 	if err != nil {
 		return nil, trustError, err
 	}
-	args := pinProbeArgs(cfg, false, true, "-o", "StrictHostKeyChecking=yes", "-T", "--", h.SSH, "cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null; true")
-	cmd := exec.CommandContext(ctx, "ssh", args...)
+	probeCtx, cancel := pinProbeContext(ctx)
+	defer cancel()
+	probeOpts := pinProbeArgs(cfg, false, true, "-o", "StrictHostKeyChecking=yes")
+	if err := (&SSH{Host: h, Store: explicitStoreFromContext(ctx)}).checkUntrustedSetEnv(probeCtx, probeOpts); err != nil {
+		return nil, trustError, err
+	}
+	args := append(probeOpts, "-T", "--", h.SSH, "cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null; true")
+	cmd := exec.CommandContext(probeCtx, "ssh", args...)
 	cmd.WaitDelay = sshWaitDelay
 	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	cmd.Stdout = &limitedBuffer{buf: &out, max: pinProbeMaxBytes}
+	cmd.Stderr = &limitedBuffer{buf: &errb, max: pinProbeMaxBytes}
 	runErr := cmd.Run()
 	if ctx.Err() != nil {
 		return nil, trustError, ctx.Err()
@@ -106,39 +125,50 @@ func checkUserTrust(ctx context.Context, h Host) ([]ssh.PublicKey, trustStatus, 
 	stderr := errb.String()
 	var ee *exec.ExitError
 	if asExit(runErr, &ee) && ee.ExitCode() == 255 {
-		if st := classifyHostKeyStderr(stderr); st != trustError {
-			return nil, st, nil
+		if status := classifyHostKeyStderr(stderr); status != trustError {
+			return nil, status, nil
 		}
 		if strings.Contains(stderr, "Permission denied") {
 			// OpenSSH only reaches authentication after host-key verification succeeds.
 			return nil, trustTrusted, nil
 		}
 	}
-	return nil, trustError, sshError(h, runErr, stderr)
+	return nil, trustError, st.sshError(h, runErr, stderr)
 }
 
 // checkRevoked checks whether the user's own OpenSSH settings mark the host's
 // key (or the key of alg) as revoked, without logging in.
 func checkRevoked(ctx context.Context, h Host, alg string) error {
-	cfg, err := writeWrapper(h)
+	st := storeFromContext(ctx)
+	cfg, err := st.writeWrapper(h)
 	if err != nil {
 		return err
 	}
+	probeCtx, cancel := pinProbeContext(ctx)
+	defer cancel()
 	extra := []string{"-o", "StrictHostKeyChecking=yes"}
 	if alg != "" {
 		extra = append(extra, "-o", "HostKeyAlgorithms="+alg)
 	}
 	extra = append(extra, "-T", "--", h.SSH, "true")
-	cmd := exec.CommandContext(ctx, "ssh", pinProbeArgs(cfg, true, true, extra...)...)
+	cmd := exec.CommandContext(probeCtx, "ssh", pinProbeArgs(cfg, true, true, extra...)...)
 	cmd.WaitDelay = sshWaitDelay
 	var errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = io.Discard, &errb
-	_ = cmd.Run()
+	cmd.Stdout = io.Discard
+	cmd.Stderr = &limitedBuffer{buf: &errb, max: pinProbeMaxBytes}
+	runErr := cmd.Run()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if classifyHostKeyStderr(errb.String()) == trustRevoked {
 		return revokedError(h)
+	}
+	if probeCtx.Err() != nil {
+		return st.sshError(h, probeCtx.Err(), errb.String())
+	}
+	var ee *exec.ExitError
+	if runErr != nil && !asExit(runErr, &ee) {
+		return st.sshError(h, runErr, errb.String())
 	}
 	return nil
 }
@@ -168,7 +198,8 @@ func classifyHostKeyStderr(stderr string) trustStatus {
 // askHostKey lets OpenSSH ask the user to verify the host key fingerprint at
 // the terminal, writing the approved key into a temporary file without login.
 func askHostKey(ctx context.Context, h Host) ([]ssh.PublicKey, error) {
-	cfg, err := writeWrapper(h)
+	st := storeFromContext(ctx)
+	cfg, err := st.writeWrapper(h)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +215,7 @@ func askHostKey(ctx context.Context, h Host) ([]ssh.PublicKey, error) {
 	cmd.Stdin = StreamsFrom(ctx).In
 	cmd.Stdout = io.Discard
 	var errb bytes.Buffer
-	cmd.Stderr = &errb
+	cmd.Stderr = &limitedBuffer{buf: &errb, max: pinProbeMaxBytes}
 	runErr := cmd.Run()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -196,13 +227,13 @@ func askHostKey(ctx context.Context, h Host) ([]ssh.PublicKey, error) {
 	if strings.Contains(errb.String(), "Host key verification failed") {
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("host key of %s was not accepted", h.Name),
-			Hint: fmt.Sprintf("%s host add %s", brand.Name, h.Name),
+			Hint: fmt.Sprintf("%s host add %s", brand.Name, ShellWord(h.Name)),
 			Code: "cancelled",
 			Kind: KindCancelled,
 		}
 	}
 	if runErr != nil {
-		return nil, sshError(h, runErr, errb.String())
+		return nil, st.sshError(h, runErr, errb.String())
 	}
 	return nil, &UserError{
 		Msg:  "could not read the host key of " + h.Name,
@@ -270,7 +301,7 @@ func keyscanHostKeys(ctx context.Context, h Host) []ssh.PublicKey {
 	if _, err := exec.LookPath("ssh-keyscan"); err != nil {
 		return nil
 	}
-	vals, err := (&SSH{Host: h}).ConfigValues(ctx)
+	vals, err := (&SSH{Host: h, Store: explicitStoreFromContext(ctx)}).ConfigValues(ctx)
 	if err != nil {
 		return nil
 	}
@@ -290,11 +321,13 @@ func keyscanHostKeys(ctx context.Context, h Host) []ssh.PublicKey {
 	defer cancel()
 	cmd := exec.CommandContext(sctx, "ssh-keyscan", args...)
 	cmd.WaitDelay = sshWaitDelay
-	out, err := cmd.Output()
-	if err != nil || len(out) == 0 {
+	var out bytes.Buffer
+	cmd.Stdout = &limitedBuffer{buf: &out, max: pinProbeMaxBytes}
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil || out.Len() == 0 {
 		return nil
 	}
-	return parseKnownHostKeys(out)
+	return parseKnownHostKeys(out.Bytes())
 }
 
 func hasProxy(vals []string) bool {
@@ -310,10 +343,13 @@ func firstVal(vals []string) string {
 }
 
 func scanHostKeyViaSSH(ctx context.Context, h Host, alg string) ([]ssh.PublicKey, error) {
-	cfg, err := writeWrapper(h)
+	st := storeFromContext(ctx)
+	cfg, err := st.writeWrapper(h)
 	if err != nil {
 		return nil, err
 	}
+	probeCtx, cancel := pinProbeContext(ctx)
+	defer cancel()
 	dir, err := os.MkdirTemp("", brand.Name+"-scan-")
 	if err != nil {
 		return nil, fmt.Errorf("make a temporary folder for the host key: %w", err)
@@ -325,10 +361,11 @@ func scanHostKeyViaSSH(ctx context.Context, h Host, alg string) ([]ssh.PublicKey
 		extra = append(extra, "-o", "HostKeyAlgorithms="+alg)
 	}
 	extra = append(extra, "-T", "--", h.SSH, "true")
-	cmd := exec.CommandContext(ctx, "ssh", pinProbeArgs(cfg, true, true, extra...)...)
+	cmd := exec.CommandContext(probeCtx, "ssh", pinProbeArgs(cfg, true, true, extra...)...)
 	cmd.WaitDelay = sshWaitDelay
 	var errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = io.Discard, &errb
+	cmd.Stdout = io.Discard
+	cmd.Stderr = &limitedBuffer{buf: &errb, max: pinProbeMaxBytes}
 	runErr := cmd.Run()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -338,150 +375,11 @@ func scanHostKeyViaSSH(ctx context.Context, h Host, alg string) ([]ssh.PublicKey
 		return keys, nil
 	}
 	if runErr != nil {
-		return nil, sshError(h, runErr, errb.String())
+		return nil, st.sshError(h, runErr, errb.String())
 	}
 	return nil, &UserError{
 		Msg:  "could not fetch a host key from " + h.Name,
 		Hint: SSHCommand(h.SSH) + " (check that this works first)",
 		Code: "unreachable",
 	}
-}
-
-func writePinFile(ctx context.Context, name string, keys []ssh.PublicKey) error {
-	if err := ctx.Err(); err != nil {
-		return stoppedBefore("save the pinned host key", err)
-	}
-	p, err := storeFromContext(ctx).PinPath(name)
-	if err != nil {
-		return err
-	}
-	keys = sortKeys(keys)
-	if len(keys) == 0 {
-		return fmt.Errorf("no host keys to pin for %s", name)
-	}
-	dir := filepath.Dir(p)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", dir, err)
-	}
-	unlock, err := lockPathContext(ctx, p+".lock", 10*time.Second, true)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	alias := HostKeyAlias(name)
-	var b strings.Builder
-	fmt.Fprintf(&b, "# Pinned host key for %s. Managed by %s.\n", name, brand.Name)
-	for _, k := range keys {
-		b.WriteString(knownhosts.Line([]string{alias}, k))
-		b.WriteByte('\n')
-	}
-	tmp, err := os.CreateTemp(dir, ".known_hosts-*")
-	if err != nil {
-		return fmt.Errorf("write the pinned host key: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write the pinned host key: %w", err)
-	}
-	if _, err := tmp.WriteString(b.String()); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write the pinned host key: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write the pinned host key: %w", err)
-	}
-	if err := os.Rename(tmpPath, p); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("save the pinned host key: %w", err)
-	}
-	return nil
-}
-
-func parseKnownHostKeys(data []byte) []ssh.PublicKey {
-	var out []ssh.PublicKey
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 || line[0] == '#' {
-			continue
-		}
-		marker, _, pub, _, _, err := ssh.ParseKnownHosts(line)
-		if err != nil || marker != "" || pub == nil {
-			continue
-		}
-		if cert, ok := pub.(*ssh.Certificate); ok {
-			pub = cert.Key
-		}
-		out = append(out, pub)
-	}
-	return sortKeys(out)
-}
-
-func parseAuthorizedKeys(data []byte) []ssh.PublicKey {
-	var out []ssh.PublicKey
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 || line[0] == '#' {
-			continue
-		}
-		pub, _, _, _, err := ssh.ParseAuthorizedKey(line)
-		if err != nil || pub == nil {
-			continue
-		}
-		if cert, ok := pub.(*ssh.Certificate); ok {
-			pub = cert.Key
-		}
-		out = append(out, pub)
-	}
-	return sortKeys(out)
-}
-
-func sortKeys(keys []ssh.PublicKey) []ssh.PublicKey {
-	seen := map[string]bool{}
-	out := make([]ssh.PublicKey, 0, len(keys))
-	for _, k := range keys {
-		if k == nil {
-			continue
-		}
-		fp := ssh.FingerprintSHA256(k)
-		if !seen[fp] {
-			seen[fp] = true
-			out = append(out, k)
-		}
-	}
-	slices.SortFunc(out, func(a, b ssh.PublicKey) int {
-		if ra, rb := keyRank(a.Type()), keyRank(b.Type()); ra != rb {
-			return ra - rb
-		}
-		return strings.Compare(ssh.FingerprintSHA256(a), ssh.FingerprintSHA256(b))
-	})
-	return out
-}
-
-func keyRank(typ string) int {
-	switch {
-	case typ == ssh.KeyAlgoED25519:
-		return 0
-	case strings.HasPrefix(typ, "ecdsa-"):
-		return 1
-	case typ == ssh.KeyAlgoRSA:
-		return 2
-	default:
-		return 3
-	}
-}
-
-func fingerprintsOf(keys []ssh.PublicKey) []string {
-	out := make([]string, len(keys))
-	for i, k := range keys {
-		out[i] = ssh.FingerprintSHA256(k)
-	}
-	return out
-}
-
-func hasFingerprint(keys []ssh.PublicKey, want string) bool {
-	return slices.Contains(fingerprintsOf(keys), want)
 }
