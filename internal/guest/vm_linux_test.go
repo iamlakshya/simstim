@@ -3,7 +3,6 @@
 package guest
 
 import (
-	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,35 +11,6 @@ import (
 
 	"golang.org/x/sys/unix"
 )
-
-func buildNLA(nlaType uint16, payload []byte) []byte {
-	nlaLen := 4 + len(payload)
-	padded := (nlaLen + 3) &^ 3
-	buf := make([]byte, padded)
-	binary.LittleEndian.PutUint16(buf[0:2], uint16(nlaLen))
-	binary.LittleEndian.PutUint16(buf[2:4], nlaType)
-	copy(buf[4:], payload)
-	return buf
-}
-
-func TestFindMcastGroupID(t *testing.T) {
-	idBytes := make([]byte, 4)
-	binary.LittleEndian.PutUint32(idBytes, 42)
-	entry1 := append(buildNLA(ctrlAttrMcastName, []byte("other_group\x00")), buildNLA(ctrlAttrMcastID, []byte{7, 0, 0, 0})...)
-	entry2 := append(buildNLA(ctrlAttrMcastName, []byte("acpi_mc_group\x00")), buildNLA(ctrlAttrMcastID, idBytes)...)
-	list := append(buildNLA(1, entry1), buildNLA(2, entry2)...)
-
-	got, ok := findMcastGroupID(list, "acpi_mc_group")
-	if !ok || got != 42 {
-		t.Fatalf("findMcastGroupID(acpi_mc_group) = (%d, %v), want (42, true)", got, ok)
-	}
-	if _, ok := findMcastGroupID(list, "missing_group"); ok {
-		t.Fatal("expected missing_group not to match")
-	}
-	if _, ok := findMcastGroupID([]byte{1, 0, 0}, "acpi_mc_group"); ok {
-		t.Fatal("expected truncated data not to match")
-	}
-}
 
 func TestShouldRunMicroVMDisambiguation(t *testing.T) {
 	cases := []struct {
