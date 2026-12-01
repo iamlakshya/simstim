@@ -126,7 +126,11 @@ func (b *builder) hostFacts(ctx context.Context) error {
 		sessionSecrets = append(sessionSecrets, s.Secrets...)
 	}
 	if b.o.Host != nil {
-		b.vals.Secrets = append(b.vals.Secrets, client.ResolveHostSecretValues(ctx, client.LoadSettings(), *b.o.Host, sessionSecrets)...)
+		settings, warn := client.LoadSettingsChecked()
+		if warn != "" {
+			b.res.Notes = append(b.res.Notes, "could not read config.toml ("+warn+"), so configured secret values may not be replaced")
+		}
+		b.vals.Secrets = append(b.vals.Secrets, client.ResolveHostSecretValues(ctx, settings, *b.o.Host, sessionSecrets)...)
 	}
 	var ids []string
 	if b.o.Session != "" {
@@ -245,18 +249,61 @@ func (b *builder) laptopFiles(ctx context.Context) error {
 		return err
 	}
 	dir := client.DebugDir()
-	entries, _ := os.ReadDir(dir)
+	if err := b.laptopDebugFilesWithLimits(ctx, dir, maxHostFiles, maxHostBytes); err != nil {
+		return err
+	}
+	return b.outsideFiles(ctx, dir)
+}
+
+func (b *builder) laptopDebugFilesWithLimits(ctx context.Context, dir string, maxFiles int, maxBytes int64) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			b.res.Notes = append(b.res.Notes, "could not read the laptop debug folder ("+err.Error()+"), so its debug files were left out")
+		}
+		return nil
+	}
+	examined := 0
+	var total int64
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("read the laptop's files: %w", err)
 		}
-		if diag.IsDebugName(e.Name()) {
-			if err := b.putFile("laptop/"+e.Name(), filepath.Join(dir, e.Name())); err != nil {
-				return err
-			}
+		if !diag.IsDebugName(e.Name()) {
+			continue
+		}
+		name := "laptop/" + e.Name()
+		p := filepath.Join(dir, e.Name())
+		if examined >= maxFiles {
+			b.res.Left = append(b.res.Left, Left{Name: name, From: p, Why: fmt.Sprintf("the laptop's debug files reached the bundle's limit of %d files", maxFiles)})
+			b.res.Notes = append(b.res.Notes, fmt.Sprintf("laptop debug files reached the bundle's limit of %d files, so later ones were left out", maxFiles))
+			return nil
+		}
+		if total >= maxBytes {
+			b.res.Left = append(b.res.Left, Left{Name: name, From: p, Why: "the laptop's debug files reached the bundle's size limit"})
+			b.res.Notes = append(b.res.Notes, "laptop debug files reached the bundle's size limit, so later ones were left out")
+			return nil
+		}
+		examined++
+		if err := b.putLaptopFile(name, p, maxBytes, &total); err != nil {
+			return err
 		}
 	}
-	return b.outsideFiles(ctx, dir)
+	return nil
+}
+
+func (b *builder) putLaptopFile(name, path string, maxBytes int64, total *int64) error {
+	data, why := readLaptop(path)
+	if why != "" {
+		b.res.Left = append(b.res.Left, Left{Name: name, From: path, Why: why})
+		return nil
+	}
+	if *total+int64(len(data)) > maxBytes {
+		b.res.Left = append(b.res.Left, Left{Name: name, From: path, Why: "the laptop's debug files reached the bundle's size limit"})
+		return nil
+	}
+	*total += int64(len(data))
+	return b.put(name, data)
 }
 
 // outsideFiles adds the debug files outside the debug folder that
@@ -269,7 +316,13 @@ func (b *builder) outsideFiles(ctx context.Context, dir string) error {
 }
 
 func (b *builder) outsideFilesWithLimits(ctx context.Context, dir string, maxFiles int, maxBytes int64) error {
-	list, _ := diag.ReadPlain(filepath.Join(dir, diag.OutsideList), 1<<20)
+	list, err := diag.ReadPlain(filepath.Join(dir, diag.OutsideList), 1<<20)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			b.res.Notes = append(b.res.Notes, "could not read outside.txt ("+err.Error()+"), so outside debug files were left out")
+		}
+		return nil
+	}
 	n := 0
 	examined := 0
 	var total int64
@@ -366,16 +419,6 @@ func isRecords(data []byte) bool {
 		}
 	}
 	return len(lines) > 0
-}
-
-// putFile reads a file of the laptop, and puts it in the bundle.
-func (b *builder) putFile(name, path string) error {
-	data, why := readLaptop(path)
-	if why != "" {
-		b.res.Left = append(b.res.Left, Left{Name: name, Why: why})
-		return nil
-	}
-	return b.put(name, data)
 }
 
 // readLaptop reads a file of the laptop, or says why it cannot, without

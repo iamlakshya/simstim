@@ -327,7 +327,7 @@ func parseAddr(t string) net.IP {
 
 func (s *Scrubber) replacePhrases(b []byte) []byte {
 	for _, p := range s.phrases {
-		b = s.replaceBounded(b, p, tokenStart, tokenEnd)
+		b = s.replaceBoundedFold(b, p, tokenStart, tokenEnd)
 	}
 	return b
 }

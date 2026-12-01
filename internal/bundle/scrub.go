@@ -4,6 +4,7 @@
 package bundle
 
 import (
+	"bytes"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -163,27 +166,27 @@ type placed struct {
 // Scrubber replaces the private values in the files of one bundle. One
 // value gets the same placeholder in every file.
 type Scrubber struct {
-	secrets   []redact.Rule       // literal secret values, longest first
-	homes     [][]byte            // home folders, longest first
-	homesEsc  []*regexp.Regexp    // the same, in a URL's escapes, in any case
-	folders   []placed            // session folders as paths from ~, longest first
-	keys      []placed            // names of SSH keys, longest first
-	phrases   []placed            // names with a boundary inside, such as a space
-	phraseSet map[string]struct{} // distinct phrase values already added
-	names     map[string]placed   // other names, by their lower case
-	inner     []placed            // the names of hosts, the laptop and users, longest first
-	addrs     map[string]string   // the addresses met so far, and their placeholders
-	nHosts    int                 // the host placeholders given so far
-	nSessions int                 // the session placeholders given so far
-	counts    map[string]int      // replacements by kind
-	ready     bool                // true once NewScrubber finishes its initial sort
+	secrets   []redact.Rule     // literal secret values, longest first
+	homes     [][]byte          // home folders, longest first
+	homesEsc  []*regexp.Regexp  // the same, in a URL's escapes, in any case
+	folders   []placed          // session folders as paths from ~, longest first
+	keys      []placed          // names of SSH keys, longest first
+	phrases   []placed          // names with a boundary inside, such as a space
+	phraseSet map[string]placed // distinct phrase values already added, by lower case
+	names     map[string]placed // other names, by their lower case
+	inner     []placed          // the names of hosts, the laptop and users, longest first
+	addrs     map[string]string // the addresses met so far, and their placeholders
+	nHosts    int               // the host placeholders given so far
+	nSessions int               // the session placeholders given so far
+	counts    map[string]int    // replacements by kind
+	ready     bool              // true once NewScrubber finishes its initial sort
 }
 
 // NewScrubber prepares the replacements of v.
 func NewScrubber(v Values) *Scrubber {
 	s := &Scrubber{
 		secrets:   redact.BuildRules(v.Secrets, redact.Placeholder),
-		phraseSet: map[string]struct{}{},
+		phraseSet: map[string]placed{},
 		names:     map[string]placed{},
 		addrs:     map[string]string{},
 		counts:    map[string]int{},
@@ -193,7 +196,12 @@ func NewScrubber(v Values) *Scrubber {
 			s.homes = append(s.homes, []byte(h))
 		}
 	}
-	sort.SliceStable(s.homes, func(i, j int) bool { return len(s.homes[i]) > len(s.homes[j]) })
+	sort.SliceStable(s.homes, func(i, j int) bool {
+		if len(s.homes[i]) != len(s.homes[j]) {
+			return len(s.homes[i]) > len(s.homes[j])
+		}
+		return string(s.homes[i]) < string(s.homes[j])
+	})
 	s.homes = slices.CompactFunc(s.homes, func(a, b []byte) bool { return string(a) == string(b) })
 	for _, h := range s.homes {
 		s.homesEsc = append(s.homesEsc, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(strings.ReplaceAll(string(h), "/", "%2F"))))
@@ -225,11 +233,11 @@ func NewScrubber(v Values) *Scrubber {
 
 // known reports whether a name has a placeholder already.
 func (s *Scrubber) known(n string) bool {
-	n = strings.TrimSpace(n)
-	if _, ok := s.names[strings.ToLower(n)]; ok {
+	l := strings.ToLower(strings.TrimSpace(n))
+	if _, ok := s.names[l]; ok {
 		return true
 	}
-	_, ok := s.phraseSet[n]
+	_, ok := s.phraseSet[l]
 	return ok
 }
 
@@ -245,9 +253,10 @@ func (s *Scrubber) addName(n, ph, kind string) {
 	if keep(n) || s.known(n) {
 		return
 	}
+	l := strings.ToLower(n)
 	if strings.ContainsAny(n, boundaries) {
 		p := placed{[]byte(n), ph, kind}
-		s.phraseSet[n] = struct{}{}
+		s.phraseSet[l] = p
 		if s.ready {
 			insertLongestFirst(&s.phrases, p)
 		} else {
@@ -256,7 +265,7 @@ func (s *Scrubber) addName(n, ph, kind string) {
 		return
 	}
 	p := placed{[]byte(n), ph, kind}
-	s.names[strings.ToLower(n)] = p
+	s.names[l] = p
 	if kind == KindHost || kind == KindLaptop || kind == KindUser {
 		if s.ready {
 			insertLongestFirst(&s.inner, p)
@@ -264,6 +273,48 @@ func (s *Scrubber) addName(n, ph, kind string) {
 			s.inner = append(s.inner, p)
 		}
 	}
+}
+
+// replaceBoundedFold replaces each case-insensitive occurrence of p.value in b
+// that starts and ends where the two boundary predicates allow.
+func (s *Scrubber) replaceBoundedFold(b []byte, p placed, start func([]byte, int) bool, end func([]byte, int) bool) []byte {
+	needle := bytes.ToLower(p.value)
+	if len(needle) == 0 || !bytes.Contains(bytes.ToLower(b), needle) {
+		return b
+	}
+	lowerRunes := []rune(string(needle))
+	var out []byte
+	i, pos := 0, 0
+	for pos < len(b) {
+		e, ok := matchLowerRunesAt(b, pos, lowerRunes)
+		if ok && start(b, pos) && end(b, e) {
+			out = append(append(out, b[i:pos]...), p.ph...)
+			s.counts[p.kind]++
+			i, pos = e, e
+			continue
+		}
+		_, sz := utf8.DecodeRune(b[pos:])
+		pos += max(sz, 1)
+	}
+	if i == 0 {
+		return b
+	}
+	return append(out, b[i:]...)
+}
+
+func matchLowerRunesAt(b []byte, pos int, lower []rune) (int, bool) {
+	cur := pos
+	for _, want := range lower {
+		if cur >= len(b) {
+			return 0, false
+		}
+		r, sz := utf8.DecodeRune(b[cur:])
+		if unicode.ToLower(r) != want {
+			return 0, false
+		}
+		cur += sz
+	}
+	return cur, true
 }
 
 // addTarget adds a host's name or SSH target, such as user@my-vps:22: the
@@ -287,7 +338,11 @@ func (s *Scrubber) addTarget(t string) {
 
 // hostPlaceholder is a host's placeholder, given now if it has none.
 func (s *Scrubber) hostPlaceholder(h string) string {
-	if p, ok := s.names[strings.ToLower(h)]; ok {
+	l := strings.ToLower(strings.TrimSpace(h))
+	if p, ok := s.names[l]; ok {
+		return p.ph
+	}
+	if p, ok := s.phraseSet[l]; ok {
 		return p.ph
 	}
 	if keep(h) {
