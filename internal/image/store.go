@@ -15,6 +15,7 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 // Store garbage-collection windows from spec 20.2.
@@ -121,7 +122,7 @@ func (s *Store) Get(query string) (api.ImageRecord, string, error) {
 		return api.ImageRecord{}, "", &Error{
 			Code:    CodeNotFound,
 			Message: "image digest is empty",
-			Hint:    "Run `image ls` to see stored images.",
+			Hint:    "Run `" + brand.Name + " image ls` to see stored images.",
 		}
 	}
 	list, err := s.List()
@@ -153,7 +154,7 @@ func (s *Store) Get(query string) (api.ImageRecord, string, error) {
 	return api.ImageRecord{}, "", &Error{
 		Code:    CodeNotFound,
 		Message: fmt.Sprintf("no stored image matches %q", query),
-		Hint:    "List stored images with `image ls`.",
+		Hint:    "List stored images with `" + brand.Name + " image ls`.",
 	}
 }
 
@@ -181,7 +182,7 @@ func (s *Store) Pull(ctx context.Context, req PullRequest) (api.ImageRecord, err
 	}
 
 	// Fast path: reuse an already-stored image under its per-digest lock.
-	if rec, ok, err := s.tryReuseStored(ref, digest, arch, expectedRoot); err != nil {
+	if rec, ok, err := s.tryReuseStored(ctx, ref, digest, arch, expectedRoot); err != nil {
 		return api.ImageRecord{}, err
 	} else if ok {
 		return rec, nil
@@ -191,16 +192,16 @@ func (s *Store) Pull(ctx context.Context, req PullRequest) (api.ImageRecord, err
 	if err != nil {
 		return api.ImageRecord{}, err
 	}
-	return s.InstallImage(ref, digest, platDigest, arch, expectedRoot, img, req.Limits)
+	return s.installImageContext(ctx, ref, digest, platDigest, arch, expectedRoot, img, req.Limits)
 }
 
-func (s *Store) tryReuseStored(ref, digest, arch, expectedRoot string) (api.ImageRecord, bool, error) {
+func (s *Store) tryReuseStored(ctx context.Context, ref, digest, arch, expectedRoot string) (api.ImageRecord, bool, error) {
 	rec, ok, err := s.findStored(digest, arch)
 	if err != nil || !ok {
 		return api.ImageRecord{}, false, err
 	}
 	platHex := strings.TrimPrefix(rec.PlatformDigest, "sha256:")
-	unlock, err := lockFile(s.lockPath(platHex), true)
+	unlock, err := lockFileContext(ctx, s.lockPath(platHex), true)
 	if err != nil {
 		return api.ImageRecord{}, false, err
 	}
@@ -232,6 +233,10 @@ func (s *Store) tryReuseStored(ref, digest, arch, expectedRoot string) (api.Imag
 // InstallImage converts an already-loaded v1.Image into the content-addressed
 // store under its platform digest lock.
 func (s *Store) InstallImage(ref, digest, platformDigest, arch, expectedRootHash string, img v1.Image, lim Limits) (api.ImageRecord, error) {
+	return s.installImageContext(context.Background(), ref, digest, platformDigest, arch, expectedRootHash, img, lim)
+}
+
+func (s *Store) installImageContext(ctx context.Context, ref, digest, platformDigest, arch, expectedRootHash string, img v1.Image, lim Limits) (api.ImageRecord, error) {
 	platHex, err := ParseSHA256(platformDigest)
 	if err != nil {
 		return api.ImageRecord{}, digestMismatch(ref, err.Error(), err)
@@ -246,7 +251,7 @@ func (s *Store) InstallImage(ref, digest, platformDigest, arch, expectedRootHash
 		return api.ImageRecord{}, fmt.Errorf("create image store: %w", err)
 	}
 
-	unlock, err := lockFile(s.lockPath(platHex), true)
+	unlock, err := lockFileContext(ctx, s.lockPath(platHex), true)
 	if err != nil {
 		return api.ImageRecord{}, err
 	}
@@ -260,7 +265,9 @@ func (s *Store) InstallImage(ref, digest, platformDigest, arch, expectedRootHash
 					return api.ImageRecord{}, rootMismatchStored(ref, rec.RootHash, expectedRootHash)
 				}
 				rec.UsedAt = s.now()
-				_ = s.writeRecord(platHex, rec)
+				if err := s.writeRecord(platHex, rec); err != nil {
+					return api.ImageRecord{}, err
+				}
 				return rec, nil
 			}
 		}

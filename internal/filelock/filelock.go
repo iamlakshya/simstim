@@ -1,5 +1,5 @@
 // Package filelock provides bounded, cross-process advisory file locks for
-// client and cache files written by more than one process.
+// client, image, and cache files written by more than one process.
 package filelock
 
 import (

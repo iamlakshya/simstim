@@ -14,8 +14,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/Microsoft/hcsshim/ext4/tar2ext4"
-
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -188,73 +186,18 @@ func convertSaveTar(r io.Reader, imgPath, rfDir string, cfg SaveStageConfig) (sa
 	}
 	defer imgFile.Close()
 
-	prExt4, pwExt4 := io.Pipe()
 	var (
-		prFS   *io.PipeReader
-		pwFS   *io.PipeWriter
-		fsDone chan struct {
-			rec RootfsRecord
-			err error
-		}
-		pipeWriter io.Writer = pwExt4
-	)
-	if rfDir != "" {
-		prFS, pwFS = io.Pipe()
-		pipeWriter = io.MultiWriter(pwExt4, pwFS)
-		fsDone = make(chan struct {
-			rec RootfsRecord
-			err error
-		}, 1)
-		go func() {
-			rec, rerr := ExtractRootfs(prFS, cfg.Ref, rfDir, lim)
-			if rerr == nil {
-				rerr = sealRootfsTop(rfDir)
-			}
-			_ = prFS.Close()
-			fsDone <- struct {
-				rec RootfsRecord
-				err error
-			}{rec: rec, err: rerr}
-		}()
-	}
-
-	type filterRes struct {
 		setuid       map[string]bool
 		skipped      []api.ImageSaveSkipped
 		skippedTotal int
-		err          error
-	}
-	fDone := make(chan filterRes, 1)
-	go func() {
-		su, sk, skTotal, ferr := filterAndScanSaveTar(r, pipeWriter, cfg, lim)
-		_ = pwExt4.CloseWithError(ferr)
-		if pwFS != nil {
-			_ = pwFS.CloseWithError(ferr)
-		}
-		fDone <- filterRes{setuid: su, skipped: sk, skippedTotal: skTotal, err: ferr}
-	}()
-
-	convErr := tar2ext4.Convert(prExt4, imgFile, tar2ext4.AppendDMVerity)
-	if convErr == nil {
-		_, _ = io.Copy(io.Discard, prExt4)
-	}
-	_ = prExt4.Close()
-
-	fRes := <-fDone
-	var rfRec RootfsRecord
-	var fsErr error
-	if fsDone != nil {
-		res := <-fsDone
-		rfRec, fsErr = res.rec, res.err
-	}
-	if fRes.err != nil {
-		return saveConvertOut{}, fRes.err
-	}
-	if convErr != nil {
-		return saveConvertOut{}, badLayer(cfg.Ref, fmt.Sprintf("convert to ext4: %v", convErr), convErr)
-	}
-	if fsErr != nil {
-		return saveConvertOut{}, fsErr
+	)
+	pipeRes := runTarToExt4AndRootfs(cfg.Ref, imgFile, rfDir, lim, true, func(w io.Writer) error {
+		var ferr error
+		setuid, skipped, skippedTotal, ferr = filterAndScanSaveTar(r, w, cfg, lim)
+		return ferr
+	})
+	if err := pickPipeConvertError(cfg.Ref, pipeRes); err != nil {
+		return saveConvertOut{}, err
 	}
 
 	rootHash, dataBlocks, size, err := InspectExt4Verity(imgFile)
@@ -278,10 +221,10 @@ func convertSaveTar(r io.Reader, imgPath, rfDir string, cfg SaveStageConfig) (sa
 		rootHash:     rootHash,
 		dataBlocks:   dataBlocks,
 		size:         size,
-		rfRec:        rfRec,
-		setuidPaths:  fRes.setuid,
-		skipped:      fRes.skipped,
-		skippedTotal: fRes.skippedTotal,
+		rfRec:        pipeRes.rf,
+		setuidPaths:  setuid,
+		skipped:      skipped,
+		skippedTotal: skippedTotal,
 	}, nil
 }
 
@@ -291,6 +234,7 @@ type saveTarFilter struct {
 	ex             *SaveExcluder
 	scanner        *SecretScanner
 	tw             *tar.Writer
+	inStats        FlattenStats
 	stats          FlattenStats
 	seenTargets    map[string]bool
 	droppedTargets map[string]string
@@ -314,6 +258,12 @@ func (f *saveTarFilter) recordSkip(absPath, reason string, isDir bool) {
 }
 
 func (f *saveTarFilter) processEntry(hdr *tar.Header, tr *tar.Reader) error {
+	// Account every incoming tar header (including device nodes and excluded
+	// entries) against Limits before filtering so an untrusted guest cannot
+	// bypass MaxEntries/MaxUncompressedBytes or grow filter maps without bound.
+	if err := accountEntry(&f.inStats, f.lim, f.ref, hdr.Name, hdr.Size); err != nil {
+		return err
+	}
 	cleanName, err := cleanEntryPath(hdr.Name, f.lim.MaxPathBytes, f.ref)
 	if err != nil {
 		return err
@@ -385,6 +335,11 @@ func (f *saveTarFilter) emitEntry(hdr *tar.Header, cleanName string, tr *tar.Rea
 }
 
 func filterAndScanSaveTar(r io.Reader, w io.Writer, cfg SaveStageConfig, lim Limits) (setuid map[string]bool, skipped []api.ImageSaveSkipped, skippedTotal int, err error) {
+	scanner := NewSecretScanner(cfg.Secrets, cfg.Sentinels, cfg.Decoys)
+	defer scanner.Clear()
+	if err := scanner.Validate(); err != nil {
+		return nil, nil, 0, err
+	}
 	f := &saveTarFilter{
 		ref: cfg.Ref,
 		lim: lim,
@@ -395,14 +350,13 @@ func filterAndScanSaveTar(r io.Reader, w io.Writer, cfg SaveStageConfig, lim Lim
 			CacheDirs:      cfg.CacheDirs,
 			DecoyPaths:     cfg.DecoyPaths,
 		}),
-		scanner:        NewSecretScanner(cfg.Secrets, cfg.Sentinels, cfg.Decoys),
+		scanner:        scanner,
 		tw:             tar.NewWriter(w),
 		seenTargets:    map[string]bool{},
 		droppedTargets: map[string]string{},
 		skippedDirs:    map[string]bool{},
 		setuid:         map[string]bool{},
 	}
-	defer f.scanner.Clear()
 
 	tr := tar.NewReader(r)
 	for {

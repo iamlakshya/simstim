@@ -1,6 +1,7 @@
 package image
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
+func (s *Store) incomingLockPath(saveID string) string {
+	return filepath.Join(s.Dir, "incoming", "."+saveID+".lock")
+}
+
 // KeepSaved promotes images/incoming/<saveID> into the content-addressed image
 // store under its rootfs.img SHA-256 digest and returns the installed record
 // and saved metadata (isolation spec 21.3 step 9).
@@ -21,45 +26,22 @@ func (s *Store) KeepSaved(saveID string) (api.ImageRecord, SaveMeta, error) {
 	if err != nil {
 		return api.ImageRecord{}, SaveMeta{}, err
 	}
-	raw, err := os.ReadFile(filepath.Join(stageDir, "save.json"))
+	incDir := filepath.Dir(stageDir)
+	if _, statErr := os.Stat(incDir); errors.Is(statErr, os.ErrNotExist) {
+		return api.ImageRecord{}, SaveMeta{}, savedNotFoundError(saveID)
+	}
+	// Acquire the per-saveID incoming lock before reading or promoting so
+	// pruneIncoming cannot race with KeepSaved.
+	incLockPath := s.incomingLockPath(saveID)
+	unlockInc, err := lockFile(incLockPath, true)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return api.ImageRecord{}, SaveMeta{}, &Error{
-				Code:    CodeNotFound,
-				Message: fmt.Sprintf("staged image save %q was not found or expired", saveID),
-				Hint:    "Run `" + brand.Name + " image save` again.",
-			}
-		}
-		return api.ImageRecord{}, SaveMeta{}, fmt.Errorf("read staged save metadata: %w", err)
+		return api.ImageRecord{}, SaveMeta{}, err
 	}
-	var meta SaveMeta
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		return api.ImageRecord{}, SaveMeta{}, fmt.Errorf("decode staged save metadata: %w", err)
-	}
-	hexDigest, err := ParseSHA256(meta.Digest)
-	if err != nil {
-		return api.ImageRecord{}, SaveMeta{}, digestMismatch(meta.Ref, err.Error(), err)
-	}
+	defer unlockInc()
 
-	stagedImg := filepath.Join(stageDir, "rootfs.img")
-	f, err := os.Open(stagedImg)
+	meta, hexDigest, gotRoot, gotBlocks, gotSize, err := readAndVerifyStagedSave(stageDir, saveID)
 	if err != nil {
-		return api.ImageRecord{}, SaveMeta{}, fmt.Errorf("open staged rootfs.img: %w", err)
-	}
-	gotRoot, gotBlocks, gotSize, ierr := InspectExt4Verity(f)
-	gotSHA, herr := hashFileSHA256(f)
-	_ = f.Close()
-	if ierr != nil {
-		return api.ImageRecord{}, SaveMeta{}, fmt.Errorf("verify staged rootfs.img: %w", ierr)
-	}
-	if herr != nil {
-		return api.ImageRecord{}, SaveMeta{}, herr
-	}
-	if gotSHA != hexDigest {
-		return api.ImageRecord{}, SaveMeta{}, digestMismatch(meta.Ref, fmt.Sprintf("staged image hash %s differs from %s", gotSHA, hexDigest), nil)
-	}
-	if meta.RootHash != "" && !strings.EqualFold(gotRoot, meta.RootHash) {
-		return api.ImageRecord{}, SaveMeta{}, rootMismatch(meta.Ref, gotRoot, meta.RootHash)
+		return api.ImageRecord{}, SaveMeta{}, err
 	}
 
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
@@ -71,24 +53,112 @@ func (s *Store) KeepSaved(saveID string) (api.ImageRecord, SaveMeta, error) {
 	}
 	defer unlock()
 
+	rec, err := s.promoteStagedSaveLocked(stageDir, hexDigest, meta, gotRoot, gotBlocks, gotSize)
+	if err != nil {
+		return api.ImageRecord{}, SaveMeta{}, err
+	}
+	_ = RemoveTree(stageDir)
+	_ = os.Remove(incLockPath)
+	return rec, meta, nil
+}
+
+func savedNotFoundError(saveID string) *Error {
+	return &Error{
+		Code:    CodeNotFound,
+		Message: fmt.Sprintf("staged image save %q was not found or expired", saveID),
+		Hint:    "Run `" + brand.Name + " image save` again.",
+	}
+}
+
+func readAndVerifyStagedSave(stageDir, saveID string) (meta SaveMeta, hexDigest, gotRoot string, gotBlocks uint64, gotSize int64, err error) {
+	raw, err := os.ReadFile(filepath.Join(stageDir, "save.json"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return SaveMeta{}, "", "", 0, 0, savedNotFoundError(saveID)
+		}
+		return SaveMeta{}, "", "", 0, 0, fmt.Errorf("read staged save metadata: %w", err)
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return SaveMeta{}, "", "", 0, 0, fmt.Errorf("decode staged save metadata: %w", err)
+	}
+	hexDigest, err = ParseSHA256(meta.Digest)
+	if err != nil {
+		return SaveMeta{}, "", "", 0, 0, digestMismatch(meta.Ref, err.Error(), err)
+	}
+	stagedImg := filepath.Join(stageDir, "rootfs.img")
+	f, err := os.Open(stagedImg)
+	if err != nil {
+		return SaveMeta{}, "", "", 0, 0, fmt.Errorf("open staged rootfs.img: %w", err)
+	}
+	gotRoot, gotBlocks, gotSize, ierr := InspectExt4Verity(f)
+	gotSHA, herr := hashFileSHA256(f)
+	_ = f.Close()
+	if ierr != nil {
+		return SaveMeta{}, "", "", 0, 0, fmt.Errorf("verify staged rootfs.img: %w", ierr)
+	}
+	if herr != nil {
+		return SaveMeta{}, "", "", 0, 0, herr
+	}
+	if gotSHA != hexDigest {
+		return SaveMeta{}, "", "", 0, 0, digestMismatch(meta.Ref, fmt.Sprintf("staged image hash %s differs from %s", gotSHA, hexDigest), nil)
+	}
+	if meta.RootHash != "" && !strings.EqualFold(gotRoot, meta.RootHash) {
+		return SaveMeta{}, "", "", 0, 0, rootMismatch(meta.Ref, gotRoot, meta.RootHash)
+	}
+	return meta, hexDigest, gotRoot, gotBlocks, gotSize, nil
+}
+
+func (s *Store) promoteStagedSaveLocked(
+	stageDir, hexDigest string,
+	meta SaveMeta,
+	gotRoot string,
+	gotBlocks uint64,
+	gotSize int64,
+) (api.ImageRecord, error) {
 	imgDir := filepath.Join(s.Dir, hexDigest)
 	if err := os.MkdirAll(imgDir, 0o700); err != nil {
-		return api.ImageRecord{}, SaveMeta{}, fmt.Errorf("create image folder: %w", err)
+		return api.ImageRecord{}, fmt.Errorf("create image folder: %w", err)
 	}
+	stagedImg := filepath.Join(stageDir, "rootfs.img")
+	stagedRF := filepath.Join(stageDir, "rootfs")
+	dstImg := s.ImagePath(hexDigest)
+	dstRF := s.RootfsPath(hexDigest)
+	rfRecPath := s.rootfsRecordPath(hexDigest)
+
+	hadImg := pathExists(dstImg)
+	hadRF := pathExists(dstRF)
+	hadRFRec := pathExists(rfRecPath)
+	var movedRF, wroteRFRec, movedImg, committed bool
+	defer func() {
+		if committed {
+			return
+		}
+		if movedImg && !hadImg {
+			if os.Rename(dstImg, stagedImg) != nil {
+				_ = os.Remove(dstImg)
+			}
+		}
+		if wroteRFRec && !hadRFRec {
+			_ = os.Remove(rfRecPath)
+		}
+		if movedRF && !hadRF {
+			//nolint:gosec // G302: restore write bit to move directory back during rollback
+			_ = os.Chmod(dstRF, 0o755)
+			if os.Rename(dstRF, stagedRF) != nil {
+				_ = RemoveTree(dstRF)
+			}
+		}
+	}()
+
 	now := s.now()
 	if meta.HasRootfs {
-		stagedRF := filepath.Join(stageDir, "rootfs")
 		if _, serr := os.Lstat(stagedRF); serr == nil {
 			//nolint:gosec // G302: temporarily restore dir write bit for cross-parent rename before re-sealing read-only
 			_ = os.Chmod(stagedRF, 0o755)
-			dstRF := s.RootfsPath(hexDigest)
 			if err := installRootfsDir(stagedRF, dstRF); err != nil {
-				return api.ImageRecord{}, SaveMeta{}, err
+				return api.ImageRecord{}, err
 			}
-			if err := sealRootfsTop(dstRF); err != nil {
-				_ = RemoveTree(dstRF)
-				return api.ImageRecord{}, SaveMeta{}, err
-			}
+			movedRF = true
 			rfRec := RootfsRecord{
 				PlatformDigest: meta.Digest,
 				RootHash:       gotRoot,
@@ -98,13 +168,15 @@ func (s *Store) KeepSaved(saveID string) (api.ImageRecord, SaveMeta, error) {
 				ExtractedAt:    now,
 			}
 			if err := s.writeRootfsRecord(hexDigest, rfRec); err != nil {
-				return api.ImageRecord{}, SaveMeta{}, err
+				return api.ImageRecord{}, err
 			}
+			wroteRFRec = true
 		}
 	}
-	if err := os.Rename(stagedImg, s.ImagePath(hexDigest)); err != nil {
-		return api.ImageRecord{}, SaveMeta{}, fmt.Errorf("install saved rootfs.img: %w", err)
+	if err := os.Rename(stagedImg, dstImg); err != nil {
+		return api.ImageRecord{}, fmt.Errorf("install saved rootfs.img: %w", err)
 	}
+	movedImg = true
 	rec := api.ImageRecord{
 		Ref:            meta.Ref,
 		Digest:         meta.Digest,
@@ -118,10 +190,15 @@ func (s *Store) KeepSaved(saveID string) (api.ImageRecord, SaveMeta, error) {
 		Saved:          true,
 	}
 	if err := s.writeRecord(hexDigest, rec); err != nil {
-		return api.ImageRecord{}, SaveMeta{}, err
+		return api.ImageRecord{}, err
 	}
-	_ = RemoveTree(stageDir)
-	return rec, meta, nil
+	committed = true
+	return rec, nil
+}
+
+func pathExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
 }
 
 // DropSaved deletes a staged image save under images/incoming/<saveID>.
@@ -130,7 +207,18 @@ func (s *Store) DropSaved(saveID string) error {
 	if err != nil {
 		return err
 	}
-	return RemoveTree(stageDir)
+	if _, statErr := os.Stat(stageDir); errors.Is(statErr, os.ErrNotExist) {
+		return nil
+	}
+	incLockPath := s.incomingLockPath(saveID)
+	unlockInc, err := lockFile(incLockPath, true)
+	if err != nil {
+		return err
+	}
+	defer unlockInc()
+	rerr := RemoveTree(stageDir)
+	_ = os.Remove(incLockPath)
+	return rerr
 }
 
 // FindByRef returns the newest stored image whose Ref matches ref (and Arch
@@ -173,7 +261,8 @@ func (s *Store) FindByRef(ref, arch string) (api.ImageRecord, string, error) {
 }
 
 // pruneIncoming removes staged image saves under images/incoming/ older than
-// pruneKeepArrived (1 hour, spec 14.9.4 & 21.3 step 9).
+// pruneKeepArrived (1 hour, spec 14.9.4 & 21.3 step 9), coordinating with
+// KeepSaved/DropSaved via per-saveID locks.
 func (s *Store) pruneIncoming(now time.Time) {
 	incDir := filepath.Join(s.Dir, "incoming")
 	entries, err := os.ReadDir(incDir)
@@ -181,13 +270,21 @@ func (s *Store) pruneIncoming(now time.Time) {
 		return
 	}
 	for _, e := range entries {
-		p := filepath.Join(incDir, e.Name())
-		fi, serr := os.Stat(p)
-		if serr != nil {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
 			continue
 		}
-		if now.Sub(fi.ModTime()) >= pruneKeepArrived {
-			_ = RemoveTree(p)
+		lockPath := s.incomingLockPath(name)
+		unlock, lerr := lockFileWithWait(context.Background(), lockPath, 10*time.Millisecond, true)
+		if lerr != nil {
+			continue
 		}
+		p := filepath.Join(incDir, name)
+		fi, serr := os.Stat(p)
+		if serr == nil && now.Sub(fi.ModTime()) >= pruneKeepArrived {
+			_ = RemoveTree(p)
+			_ = os.Remove(lockPath)
+		}
+		unlock()
 	}
 }

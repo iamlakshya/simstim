@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/redact"
 	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
@@ -115,8 +116,8 @@ type SaveExcluder struct {
 	helperOpt  string
 }
 
-// privateHomeFolders matches the paste guard's private folders (spec 7.6, 21.3).
-var privateHomeFolders = []string{".ssh", ".aws", ".config", ".gnupg", ".kube", ".docker", "Library/Keychains"}
+// privateHomeFolders shares the paste guard's private folders from internal/redact (spec 7.6, 21.3).
+var privateHomeFolders = redact.PrivateHomeFolders()
 
 // NewSaveExcluder compiles the fixed and session-specific exclusion lists once
 // so filesystem walks and tar filters do not rebuild them per entry.
@@ -290,50 +291,10 @@ func (e *SaveExcluder) matchLoginOrPrivate(rel string) (string, bool) {
 			return "private folder", true
 		}
 	}
-	if isPasteGuardPrivateName(path.Base(rel)) {
+	if redact.IsPrivateName(path.Base(rel)) {
 		return "private file", true
 	}
 	return "", false
-}
-
-// isPasteGuardPrivateName mirrors internal/client/paste_guard.go's privateName
-// rules with Unicode case folding (spec 7.6 & 21.3).
-func isPasteGuardPrivateName(name string) bool {
-	switch {
-	case strings.EqualFold(name, ".env"):
-		return true
-	case foldPrefix(name, ".env.") && !isEnvTemplateName(name):
-		return true
-	case foldSuffix(name, ".pem"):
-		return true
-	case foldSuffix(name, ".key"):
-		return true
-	case foldPrefix(name, "id_"):
-		return true
-	case foldPrefix(name, "credentials"):
-		return true
-	default:
-		return false
-	}
-}
-
-func isEnvTemplateName(name string) bool {
-	for _, t := range []string{".env.example", ".env.sample", ".env.template"} {
-		if strings.EqualFold(name, t) {
-			return true
-		}
-	}
-	return false
-}
-
-func foldPrefix(s, prefix string) bool {
-	r, p := []rune(s), []rune(prefix)
-	return len(r) >= len(p) && strings.EqualFold(string(r[:len(p)]), prefix)
-}
-
-func foldSuffix(s, suffix string) bool {
-	r, p := []rune(s), []rune(suffix)
-	return len(r) >= len(p) && strings.EqualFold(string(r[len(r)-len(p):]), suffix)
 }
 
 // MatchReviewChanges evaluates every path in changes against embedded

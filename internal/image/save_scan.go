@@ -7,11 +7,13 @@ import (
 	"io"
 	"sort"
 	"strings"
+
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 const (
-	minRawSecretScanLen = 4
-	minB64SecretScanLen = 6
+	minRawSecretScanLen = redact.MinSecretLen
+	minB64SecretScanLen = redact.MinSecretLen
 	scanChunkSize       = 64 << 10
 )
 
@@ -24,16 +26,21 @@ type secretNeedle struct {
 // and decoy values in raw form and standard base64 at all three byte alignments
 // (isolation spec 21.3 step 5). Findings never expose secret values.
 type SecretScanner struct {
-	needles []secretNeedle
-	maxLen  int
-	scanBuf []byte
+	needles     []secretNeedle
+	unscannable []string
+	maxLen      int
+	scanBuf     []byte
 }
 
 // NewSecretScanner constructs a streaming scanner from maps of name -> value
-// for secrets, sentinels and decoys. Callers should defer sc.Clear().
+// for secrets, sentinels and decoys. Non-empty values shorter than
+// redact.MinSecretLen are recorded so Validate and CopyAndScan fail closed
+// rather than silently allowing an unscannable secret into a saved image.
+// Callers should defer sc.Clear().
 func NewSecretScanner(groups ...map[string]string) *SecretScanner {
 	sc := &SecretScanner{}
 	seen := map[string]bool{}
+	seenUnscannable := map[string]bool{}
 	for _, g := range groups {
 		if len(g) == 0 {
 			continue
@@ -45,7 +52,14 @@ func NewSecretScanner(groups ...map[string]string) *SecretScanner {
 		sort.Strings(names)
 		for _, name := range names {
 			val := g[name]
+			if len(val) == 0 {
+				continue
+			}
 			if len(val) < minRawSecretScanLen {
+				if !seenUnscannable[name] {
+					seenUnscannable[name] = true
+					sc.unscannable = append(sc.unscannable, name)
+				}
 				continue
 			}
 			for _, form := range secretScanForms([]byte(val)) {
@@ -62,6 +76,20 @@ func NewSecretScanner(groups ...map[string]string) *SecretScanner {
 		}
 	}
 	return sc
+}
+
+// Validate returns an image_secret error if any configured secret, sentinel or
+// decoy value was too short (< redact.MinSecretLen) to scan safely without
+// false positives across an OS root filesystem.
+func (sc *SecretScanner) Validate() error {
+	if sc == nil || len(sc.unscannable) == 0 {
+		return nil
+	}
+	return &Error{
+		Code:    CodeSecret,
+		Message: fmt.Sprintf("secret %s is shorter than %d bytes and cannot be scanned safely, so image save stopped and kept nothing", sc.unscannable[0], minRawSecretScanLen),
+		Hint:    "Unset or replace the short secret with a longer value before saving an image.",
+	}
 }
 
 // secretScanForms returns the raw bytes of val plus its standard base64 forms
@@ -118,9 +146,9 @@ func secretScanForms(val []byte) [][]byte {
 	return out
 }
 
-// Empty reports whether the scanner has no needles to look for.
+// Empty reports whether the scanner has no needles or unscannable secrets.
 func (sc *SecretScanner) Empty() bool {
-	return sc == nil || len(sc.needles) == 0
+	return sc == nil || (len(sc.needles) == 0 && len(sc.unscannable) == 0)
 }
 
 // Clear wipes every secret needle held in memory.
@@ -134,15 +162,20 @@ func (sc *SecretScanner) Clear() {
 	}
 	clear(sc.needles)
 	sc.needles = nil
+	sc.unscannable = nil
 	clear(sc.scanBuf)
 	sc.scanBuf = nil
 	sc.maxLen = 0
 }
 
 // CopyAndScan copies n bytes from r to w while streaming them through the
-// scanner using a sliding overlap window. On match it returns an image_secret
-// *Error naming filePath and the matched secret name (never the value).
+// scanner using a sliding overlap window. On match (or if an unscannable short
+// secret was configured) it returns an image_secret *Error naming only the
+// secret key (never the value).
 func (sc *SecretScanner) CopyAndScan(filePath string, w io.Writer, r io.Reader, n int64) (int64, error) {
+	if err := sc.Validate(); err != nil {
+		return 0, err
+	}
 	if sc.Empty() || n == 0 {
 		copied, err := io.CopyN(w, r, n)
 		if err != nil {
@@ -162,25 +195,11 @@ func (sc *SecretScanner) CopyAndScan(filePath string, w io.Writer, r io.Reader, 
 		want := int(min(n-copied, scanChunkSize))
 		nr, rerr := r.Read(buf[tailLen : tailLen+want])
 		if nr > 0 {
-			window := buf[:tailLen+nr]
-			if matched := sc.matchSlice(window); matched != "" {
-				return copied, imageSecretError(filePath, matched)
-			}
-			nw, werr := w.Write(buf[tailLen : tailLen+nr])
-			copied += int64(nw)
-			if werr != nil {
-				return copied, fmt.Errorf("write %s: %w", filePath, werr)
-			}
-			if nw != nr {
-				return copied, io.ErrShortWrite
-			}
-			if overlap > 0 {
-				if len(window) > overlap {
-					copy(buf[:overlap], window[len(window)-overlap:])
-					tailLen = overlap
-				} else {
-					tailLen = len(window)
-				}
+			nw, nextTail, err := sc.writeCheckedChunk(filePath, w, buf, tailLen, nr, overlap)
+			copied += nw
+			tailLen = nextTail
+			if err != nil {
+				return copied, err
 			}
 		}
 		if rerr != nil {
@@ -191,6 +210,32 @@ func (sc *SecretScanner) CopyAndScan(filePath string, w io.Writer, r io.Reader, 
 		}
 	}
 	return copied, nil
+}
+
+func (sc *SecretScanner) writeCheckedChunk(filePath string, w io.Writer, buf []byte, tailLen, nr, overlap int) (int64, int, error) {
+	window := buf[:tailLen+nr]
+	if matched := sc.matchSlice(window); matched != "" {
+		return 0, tailLen, imageSecretError(filePath, matched)
+	}
+	nw, werr := w.Write(buf[tailLen : tailLen+nr])
+	if werr != nil {
+		return int64(nw), tailLen, fmt.Errorf("write %s: %w", filePath, werr)
+	}
+	if nw != nr {
+		return int64(nw), tailLen, io.ErrShortWrite
+	}
+	return int64(nw), shiftOverlap(buf, window, overlap), nil
+}
+
+func shiftOverlap(buf, window []byte, overlap int) int {
+	if overlap <= 0 {
+		return 0
+	}
+	if len(window) > overlap {
+		copy(buf[:overlap], window[len(window)-overlap:])
+		return overlap
+	}
+	return len(window)
 }
 
 func (sc *SecretScanner) buffer(need int) []byte {

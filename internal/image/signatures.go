@@ -144,15 +144,22 @@ func fetchReferrerIndex(repo name.Repository, digest, hexDigest string, ro []rem
 	// endpoint returns 404, 400 or 406.
 	idx, err := remote.Referrers(repo.Digest(digest), ro...)
 	if err == nil && idx != nil {
-		if im, ierr := idx.IndexManifest(); ierr == nil && len(im.Manifests) > 0 {
+		im, ierr := idx.IndexManifest()
+		if ierr != nil {
+			return nil, fmt.Errorf("read referrers index: %w", ierr)
+		}
+		if len(im.Manifests) > 0 {
 			return im, nil
 		}
-	} else if err != nil && isContextErr(err) {
-		return nil, fmt.Errorf("fetch referrers: %w", err)
+	} else if err != nil {
+		if !isRegistryNotFound(err) && !isUnsupportedReferrerStatus(err) {
+			return nil, fmt.Errorf("fetch referrers: %w", err)
+		}
 	}
 
-	// Explicit fallback to the OCI 1.1 referrers tag schema (sha256-<hex>) for
-	// registries that answer 405/501 or non-standard status codes on /referrers/.
+	// Explicit fallback to the OCI 1.1 referrers tag schema (sha256-<hex>) only
+	// when /referrers/ returned an empty index, 404, or an unsupported status
+	// code (400/405/406/501).
 	tagIdx, terr := remote.Index(repo.Tag("sha256-"+hexDigest), ro...)
 	if terr != nil {
 		if isRegistryNotFound(terr) || isUnsupportedReferrerStatus(terr) {

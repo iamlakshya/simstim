@@ -2,6 +2,7 @@ package image
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -40,15 +41,23 @@ func ConvertImage(img v1.Image, ref, outPath string, opts ConvertOptions) (res C
 	return res, err
 }
 
-type flattenExtractResult struct {
-	stats   FlattenStats
+type pipeConvertResult struct {
 	rf      RootfsRecord
-	flatErr error
+	prodErr error
 	convErr error
 	fsErr   error
 }
 
-func runFlattenAndConvert(img v1.Image, ref string, tmp *os.File, rfStage string, opts ConvertOptions) flattenExtractResult {
+// runTarToExt4AndRootfs fans one tar stream produced by produce out to
+// tar2ext4.Convert and (when rfDir is non-empty) ExtractRootfs concurrently.
+func runTarToExt4AndRootfs(
+	ref string,
+	imgFile *os.File,
+	rfDir string,
+	lim Limits,
+	sealRootfs bool,
+	produce func(w io.Writer) error,
+) pipeConvertResult {
 	prExt4, pwExt4 := io.Pipe()
 	var (
 		prFS   *io.PipeReader
@@ -57,17 +66,20 @@ func runFlattenAndConvert(img v1.Image, ref string, tmp *os.File, rfStage string
 			rec RootfsRecord
 			err error
 		}
-		flatWriter io.Writer = pwExt4
+		pipeWriter io.Writer = pwExt4
 	)
-	if rfStage != "" {
+	if rfDir != "" {
 		prFS, pwFS = io.Pipe()
-		flatWriter = io.MultiWriter(pwExt4, pwFS)
+		pipeWriter = io.MultiWriter(pwExt4, pwFS)
 		fsDone = make(chan struct {
 			rec RootfsRecord
 			err error
 		}, 1)
 		go func() {
-			rec, rerr := ExtractRootfs(prFS, ref, rfStage, opts.Limits)
+			rec, rerr := ExtractRootfs(prFS, ref, rfDir, lim)
+			if rerr == nil && sealRootfs {
+				rerr = sealRootfsTop(rfDir)
+			}
 			_ = prFS.Close()
 			fsDone <- struct {
 				rec RootfsRecord
@@ -76,35 +88,59 @@ func runFlattenAndConvert(img v1.Image, ref string, tmp *os.File, rfStage string
 		}()
 	}
 
-	done := make(chan struct {
-		stats FlattenStats
-		err   error
-	}, 1)
+	prodDone := make(chan error, 1)
 	go func() {
-		stats, ferr := Flatten(img, ref, opts.Limits, flatWriter)
-		_ = pwExt4.CloseWithError(ferr)
+		perr := produce(pipeWriter)
+		_ = pwExt4.CloseWithError(perr)
 		if pwFS != nil {
-			_ = pwFS.CloseWithError(ferr)
+			_ = pwFS.CloseWithError(perr)
 		}
-		done <- struct {
-			stats FlattenStats
-			err   error
-		}{stats: stats, err: ferr}
+		prodDone <- perr
 	}()
 
-	convErr := tar2ext4.Convert(prExt4, tmp, tar2ext4.AppendDMVerity)
+	convErr := tar2ext4.Convert(prExt4, imgFile, tar2ext4.AppendDMVerity)
 	if convErr == nil {
 		_, _ = io.Copy(io.Discard, prExt4)
 	}
 	_ = prExt4.Close()
 
-	flat := <-done
-	out := flattenExtractResult{stats: flat.stats, flatErr: flat.err, convErr: convErr}
+	out := pipeConvertResult{prodErr: <-prodDone, convErr: convErr}
 	if fsDone != nil {
 		fsRes := <-fsDone
 		out.rf, out.fsErr = fsRes.rec, fsRes.err
 	}
 	return out
+}
+
+// pickPipeConvertError chooses the originating error from a dual-pipe fan-out,
+// preferring consumer errors over an io.ErrClosedPipe caused by a failing
+// consumer closing its pipe reader.
+func pickPipeConvertError(ref string, res pipeConvertResult) error {
+	if res.prodErr != nil && !errors.Is(res.prodErr, io.ErrClosedPipe) {
+		return res.prodErr
+	}
+	if res.convErr != nil {
+		return badLayer(ref, fmt.Sprintf("convert to ext4: %v", res.convErr), res.convErr)
+	}
+	if res.fsErr != nil {
+		return res.fsErr
+	}
+	return res.prodErr
+}
+
+type flattenExtractResult struct {
+	stats FlattenStats
+	pipe  pipeConvertResult
+}
+
+func runFlattenAndConvert(img v1.Image, ref string, tmp *os.File, rfStage string, opts ConvertOptions) flattenExtractResult {
+	var stats FlattenStats
+	pipeRes := runTarToExt4AndRootfs(ref, tmp, rfStage, opts.Limits, false, func(w io.Writer) error {
+		var err error
+		stats, err = Flatten(img, ref, opts.Limits, w)
+		return err
+	})
+	return flattenExtractResult{stats: stats, pipe: pipeRes}
 }
 
 // ConvertAndExtractImage flattens img once and writes both the read-only
@@ -138,15 +174,9 @@ func ConvertAndExtractImage(img v1.Image, ref, outPath, rootfsOutDir string, opt
 
 	run := runFlattenAndConvert(img, ref, tmp, rfStage, opts)
 	res.Stats = run.stats
-	rf = run.rf
-	if run.flatErr != nil {
-		return res, rf, run.flatErr
-	}
-	if run.convErr != nil {
-		return res, rf, badLayer(ref, fmt.Sprintf("convert to ext4: %v", run.convErr), run.convErr)
-	}
-	if run.fsErr != nil {
-		return res, rf, run.fsErr
+	rf = run.pipe.rf
+	if err := pickPipeConvertError(ref, run.pipe); err != nil {
+		return res, rf, err
 	}
 
 	if res.Stats.DroppedDevices > 0 && opts.Logger != nil {
