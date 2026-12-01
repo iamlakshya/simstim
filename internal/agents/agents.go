@@ -117,6 +117,22 @@ type Agent struct {
 	// the user's home directory so `run --continue` can carry a local
 	// conversation into a session and `pull` can bring it back (decision 0067).
 	Conversations *ConversationMirror `json:"conversations,omitempty"`
+	// IsShell marks the general-purpose shell row in the agent table so callers
+	// resolve interactive shell commands from table data rather than branching
+	// on agent kind names.
+	IsShell bool `json:"is_shell,omitempty"`
+	// ChildSuffix is the short suffix used when naming a child session of this
+	// agent inside a sandbox (for example "sh" for shell). Empty defaults to Kind.
+	ChildSuffix string `json:"child_suffix,omitempty"`
+}
+
+// ChildNameSuffix returns the short suffix used when naming a child session
+// for this agent inside a sandbox, falling back to Kind when ChildSuffix is empty.
+func (a Agent) ChildNameSuffix() string {
+	if a.ChildSuffix != "" {
+		return a.ChildSuffix
+	}
+	return a.Kind
 }
 
 // Conversation layout identifiers for ConversationMirror.Layout.

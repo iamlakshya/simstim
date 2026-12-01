@@ -108,8 +108,8 @@ func resolveSandboxShell(preferred, rootfs string) string {
 	return "/bin/sh"
 }
 
-func mapJoinedNoneArgv(primary *Manifest, a NewArgs, argv []string, kind string, agent agents.Agent, known, inline bool) ([]string, []string, string, error) {
-	if len(a.Argv) == 0 && kind == "shell" {
+func mapJoinedNoneArgv(primary *Manifest, a NewArgs, argv []string, agent agents.Agent, known, inline bool) ([]string, []string, string, error) {
+	if len(a.Argv) == 0 && known && agent.IsShell {
 		sh := strings.TrimSpace(a.Shell)
 		if sh == "" {
 			sh = LoginShell()
@@ -138,11 +138,11 @@ func mapJoinedAgentArgv(primary *Manifest, a NewArgs) (argv []string, kind strin
 	}
 	inline = a.Inline && known && len(a.Argv) == 0 && agent.Inline.Has()
 	if isWallNone(primary) {
-		argv, hooks, sessionUUID, err = mapJoinedNoneArgv(primary, a, argv, kind, agent, known, inline)
+		argv, hooks, sessionUUID, err = mapJoinedNoneArgv(primary, a, argv, agent, known, inline)
 		if err != nil {
 			return nil, "", agents.Agent{}, false, nil, "", false, err
 		}
-		if len(a.Argv) == 0 && kind == "shell" {
+		if len(a.Argv) == 0 && known && agent.IsShell {
 			inline = false
 		}
 		return argv, kind, agent, known, hooks, sessionUUID, inline, nil
@@ -152,20 +152,8 @@ func mapJoinedAgentArgv(primary *Manifest, a NewArgs) (argv []string, kind strin
 		hookBin = filepath.Join("/run", brand.Name, "tools", "init")
 	}
 
-	if len(a.Argv) == 0 && kind == "shell" {
-		pref := strings.TrimSpace(a.Shell)
-		if pref == "" && primary.Wall != nil {
-			pref = primary.Wall.Shell
-		}
-		if isMicroVM(primary) {
-			if pref == "" {
-				pref = "/bin/sh"
-			}
-			argv = []string{pref}
-		} else {
-			rootfs, _ := ResolveWallRootfs(primary)
-			argv = []string{resolveSandboxShell(pref, rootfs)}
-		}
+	if len(a.Argv) == 0 && known && agent.IsShell {
+		argv = resolveJoinedShellArgv(primary, a)
 		return argv, kind, agent, known, nil, "", false, nil
 	}
 
@@ -183,21 +171,64 @@ func mapJoinedAgentArgv(primary *Manifest, a NewArgs) (argv []string, kind strin
 			pinnedAgentHint(),
 		)
 	}
-	binName := agent.Release.BinaryName(argv[0])
-	guestBin := "/opt/agents/bin/" + binName
+	guestBin, err := resolveJoinedPinnedBinary(primary, agent, argv[0])
+	if err != nil {
+		return nil, "", agents.Agent{}, false, nil, "", false, err
+	}
+	argv[0] = guestBin
+	return argv, kind, agent, known, hooks, sessionUUID, inline, nil
+}
+
+func resolveJoinedShellArgv(primary *Manifest, a NewArgs) []string {
+	pref := strings.TrimSpace(a.Shell)
+	if pref == "" && primary.Wall != nil {
+		pref = primary.Wall.Shell
+	}
 	if isMicroVM(primary) {
-		argv[0] = guestBin
-		return argv, kind, agent, known, hooks, sessionUUID, inline, nil
+		if pref == "" {
+			pref = "/bin/sh"
+		}
+		return []string{pref}
+	}
+	rootfs, _ := ResolveWallRootfs(primary)
+	return []string{resolveSandboxShell(pref, rootfs)}
+}
+
+func resolveJoinedPinnedBinary(primary *Manifest, agent agents.Agent, arg0 string) (string, error) {
+	guestBin := "/opt/agents/bin/" + agent.Release.BinaryName(arg0)
+	if isMicroVM(primary) {
+		if err := checkMicroVMJoinedAgent(primary, agent); err != nil {
+			return "", err
+		}
+		return guestBin, nil
 	}
 	if primary.Wall != nil {
 		for _, wm := range primary.Wall.ExtraRO {
 			if wm.Dest == guestBin {
-				argv[0] = wm.Dest
-				return argv, kind, agent, known, hooks, sessionUUID, inline, nil
+				return wm.Dest, nil
 			}
 		}
 	}
-	return nil, "", agents.Agent{}, false, nil, "", false, UserError(
+	return "", agentNotInSandboxError(primary, agent)
+}
+
+func checkMicroVMJoinedAgent(primary *Manifest, agent agents.Agent) error {
+	if strings.TrimSpace(primary.Agents) == "" {
+		return agentNotInSandboxError(primary, agent)
+	}
+	if _, err := AgentsDiskPath(primary.Agents); err != nil {
+		return agentNotInSandboxError(primary, agent)
+	}
+	if rec, err := ImageStore().LatestAgentsDisk(); err == nil && rec.Digest == primary.Agents {
+		if len(rec.Agents) > 0 && !slices.Contains(rec.Agents, agent.Kind) {
+			return agentNotInSandboxError(primary, agent)
+		}
+	}
+	return nil
+}
+
+func agentNotInSandboxError(primary *Manifest, agent agents.Agent) error {
+	return UserError(
 		"agent_not_in_sandbox",
 		agent.Title+" is not mounted in running sandbox "+primary.Name,
 		"Start a new session with --agent "+agent.Kind+" so its pinned release is cached, then start a fresh sandbox.",

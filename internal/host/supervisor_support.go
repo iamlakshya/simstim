@@ -167,42 +167,16 @@ type MemTickResult struct {
 	ChildOOM bool
 }
 
-// Step updates the memory warning and child OOM state from one tick's sample.
+// Step updates the memory warning and child OOM state from one tick's sample,
+// delegating episode transitions and clear-on-attach handling to memWatch.step.
 func (t *MemTracker) Step(s MemSample, showingMem bool, lastTyped time.Time) MemTickResult {
 	var res MemTickResult
 	if t.reaped {
 		return res
 	}
 	r := memRead{limit: s.Limit, pinned: s.Pinned, hits: s.Hits, kills: s.Kills, stall: s.Stall}
-	rose := r.hits > t.w.hits
-	t.w.hits = r.hits
-	grew := t.w.growth(r)
-	switch {
-	case r.limit <= 0:
-		t.w.on, t.w.mark = false, false
-	case r.kills > t.oomSeen:
-		t.w.on = true
-	case t.w.on && share(r.pinned, r.limit) < memLow:
-		t.w.on, t.w.mark = false, false
-	case !t.w.on && near(r, rose, grew):
-		t.w.on, t.w.mark = true, true
-		t.w.shown, t.w.attach, t.w.typed = time.Time{}, time.Time{}, time.Time{}
-		t.w.usage = memUsage(r.pinned, r.limit)
-		res.Warned = true
-	}
-	if t.w.on {
-		if t.w.mark && showingMem {
-			if t.w.shown.IsZero() {
-				t.w.shown = time.Now()
-			}
-			if at := t.w.attached; at.After(t.w.shown) && !at.Equal(t.w.attach) {
-				t.w.attach, t.w.typed = at, lastTyped
-			} else if !t.w.attach.IsZero() && lastTyped.After(t.w.typed) {
-				t.w.mark = false
-			}
-		}
-		t.w.usage = memUsage(r.pinned, r.limit)
-	}
+	out := t.w.step(r, t.oomSeen, showingMem, lastTyped)
+	res.Warned = out.warned
 	noted := t.oomNoted
 	t.oomNoted = r.kills
 	if noted > t.oomSeen {

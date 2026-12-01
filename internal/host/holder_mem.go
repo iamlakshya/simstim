@@ -223,6 +223,69 @@ func (w *memWatch) growth(r memRead) float64 {
 	return share(r.pinned-old, r.limit)
 }
 
+type memStepResult struct {
+	warned       bool
+	rose         bool
+	grew         float64
+	usageChanged bool
+}
+
+// step advances the memory warning episode and clear-on-attach state for one
+// tick's read. Both Holder.checkMemory and MemTracker.Step call this so
+// unwalled and supervised sessions share identical transition rules.
+func (w *memWatch) step(r memRead, oomSeen int64, showingMem bool, lastTyped time.Time) memStepResult {
+	rose := r.hits > w.hits
+	w.hits = r.hits
+	grew := w.growth(r)
+	var out memStepResult
+	switch {
+	case r.limit <= 0:
+		w.on, w.mark = false, false
+		return out
+	case r.kills > oomSeen:
+		// A kill at the cap that checkOOM has not yet accounted for. It
+		// clears the mark as it claims the kill, without mutating shown/usage.
+		w.on = true
+		return out
+	case w.on && share(r.pinned, r.limit) < memLow:
+		w.on, w.mark = false, false
+		return out
+	case !w.on && near(r, rose, grew):
+		w.on, w.mark = true, true
+		w.shown, w.attach, w.typed = time.Time{}, time.Time{}, time.Time{}
+		w.usage = memUsage(r.pinned, r.limit)
+		out.warned, out.rose, out.grew = true, rose, grew
+	case !w.on:
+		return out
+	}
+	// An episode is under way.
+	w.clearMark(showingMem, lastTyped)
+	if usage := memUsage(r.pinned, r.limit); usage != w.usage {
+		w.usage = usage
+		out.usageChanged = true
+	}
+	return out
+}
+
+// clearMark clears the mark when a person attached after the session showed
+// the warning, and then typed. It looks only while the warning shows: an
+// attach or a key while the agent's question hides it does not count.
+func (w *memWatch) clearMark(showingMem bool, lastTyped time.Time) {
+	if !w.mark || !showingMem {
+		return
+	}
+	if w.shown.IsZero() {
+		w.shown = time.Now()
+	}
+	if at := w.attached; at.After(w.shown) && !at.Equal(w.attach) {
+		w.attach, w.typed = at, lastTyped
+		return
+	}
+	if !w.attach.IsZero() && lastTyped.After(w.typed) {
+		w.mark = false
+	}
+}
+
 // checkMemory starts and ends the warning's episodes from one tick's read,
 // and sends the memory alert when a warning starts. The caller holds h.mu.
 func (h *Holder) checkMemory(r memRead) {
@@ -231,60 +294,16 @@ func (h *Holder) checkMemory(r memRead) {
 		// mode, the supervisor outside the wall owns unit memory checks.
 		return
 	}
-	w := &h.mem
-	rose := r.hits > w.hits
-	w.hits = r.hits
-	grew := w.growth(r)
-	switch {
-	case r.limit <= 0:
-		w.on, w.mark = false, false
-		return
-	case r.kills > h.oomSeen:
-		// A kill at the cap that checkOOM has not yet accounted for. It
-		// clears the mark as it claims the kill.
-		w.on = true
-		return
-	case w.on && share(r.pinned, r.limit) < memLow:
-		w.on, w.mark = false, false
-		return
-	case !w.on && near(r, rose, grew):
-		w.on, w.mark = true, true
-		w.shown, w.attach, w.typed = time.Time{}, time.Time{}, time.Time{}
-		w.usage = memUsage(r.pinned, r.limit)
-		h.log.Info("close to the memory cap", "pinned", r.pinned, "limit", r.limit, "max_rose", rose, "stall", r.stall, "grew", grew)
+	showingMem := h.m.Status.Source == srcMemory
+	out := h.mem.step(r, h.oomSeen, showingMem, h.lastTyped())
+	if out.warned {
+		h.log.Info("close to the memory cap", "pinned", r.pinned, "limit", r.limit, "max_rose", out.rose, "stall", r.stall, "grew", out.grew)
 		h.alertMemory()
-	case !w.on:
-		return
 	}
-	// An episode is under way.
-	h.clearMark()
-	if usage := memUsage(r.pinned, r.limit); usage != w.usage {
+	if out.usageChanged && showingMem {
 		// The numbers in the reason follow the session's memory.
-		w.usage = usage
-		if h.m.Status.Source == srcMemory {
-			h.m.Status.Reason = w.reason()
-			h.dirty = true
-		}
-	}
-}
-
-// clearMark clears the mark when a person attached after the session showed
-// the warning, and then typed. It looks only while the warning shows: an
-// attach or a key while the agent's question hides it does not count. It
-// compares times of typing only with each other, from the alert
-// dispatcher's clock. So a key in the tick in which the holder sees the
-// attach does not count, but the next one does. The caller holds h.mu.
-func (h *Holder) clearMark() {
-	w := &h.mem
-	if !w.mark || h.m.Status.Source != srcMemory {
-		return
-	}
-	if at := w.attached; at.After(w.shown) && !at.Equal(w.attach) {
-		w.attach, w.typed = at, h.lastTyped()
-		return
-	}
-	if !w.attach.IsZero() && h.lastTyped().After(w.typed) {
-		w.mark = false
+		h.m.Status.Reason = h.mem.reason()
+		h.dirty = true
 	}
 }
 

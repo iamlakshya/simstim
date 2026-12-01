@@ -217,8 +217,10 @@ var supportedAgents = []Agent{
 // fallback.
 var shellAgent = Agent{
 	Kind: "shell", Title: "Shell", Binaries: []string{"$SHELL"},
-	Launch:    []string{"$SHELL", "-l"},
-	Continue:  []string{"$SHELL", "-l"},
-	IDCapture: "none",
-	Support:   Supported, // and through it, any program
+	Launch:      []string{"$SHELL", "-l"},
+	Continue:    []string{"$SHELL", "-l"},
+	IDCapture:   "none",
+	Support:     Supported, // and through it, any program
+	IsShell:     true,
+	ChildSuffix: "sh",
 }

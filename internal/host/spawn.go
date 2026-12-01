@@ -290,10 +290,9 @@ func defaultChildName(primaryName, primaryID, kind string) string {
 		used[c.Name] = true
 	}
 	suffix := kind
-	switch kind {
-	case "shell":
-		suffix = "sh"
-	case "":
+	if ag, ok := agents.Find(kind); ok {
+		suffix = ag.ChildNameSuffix()
+	} else if suffix == "" {
 		suffix = "run"
 	}
 	base := primaryName + "-" + suffix
