@@ -1,16 +1,12 @@
 package guest
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/egress"
-	"github.com/iamlakshya/simstim/internal/paths"
 )
 
 // GatewayBaseURL returns the plain-HTTP model gateway base URL that an agent
@@ -79,38 +75,11 @@ func WriteGatewayConfig(homeDir string, env map[string]string, proxyURL string, 
 	if envKey == "" {
 		envKey = gw.DummyEnv
 	}
-	target := filepath.Join(homeDir, gw.ConfigFile)
-	if gw.ConfigEnv != "" {
-		if override := strings.TrimSpace(env[gw.ConfigEnv]); override != "" {
-			target = filepath.Join(override, filepath.Base(gw.ConfigFile))
-		}
-	}
+	target := resolveAgentConfigTarget(homeDir, env, gw.ConfigEnv, gw.ConfigFile)
 	rendered := strings.ReplaceAll(gw.ConfigTmpl, "{base_url}", baseURL)
 	rendered = strings.ReplaceAll(rendered, "{env_key}", envKey)
 	merged := mergeTOMLGatewayConfig(target, []byte(rendered))
-
-	dir := filepath.Clean(filepath.Dir(target))
-	base := filepath.Base(target)
-	if base == "." || base == ".." || strings.ContainsRune(base, filepath.Separator) {
-		return "", fmt.Errorf("guest gateway: invalid config file name %q. Try: check agent ModelGateway.ConfigFile", gw.ConfigFile)
-	}
-	if err := paths.EnsurePrivateDir(dir); err != nil {
-		return "", fmt.Errorf("guest gateway: create config folder for %s: %w. Try: check sandbox home permissions", target, err)
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return "", fmt.Errorf("guest gateway: open config folder %s: %w. Try: check sandbox home permissions", dir, err)
-	}
-	defer func() { _ = root.Close() }()
-	tmpName := base + ".tmp"
-	if err := root.WriteFile(tmpName, merged, 0o600); err != nil {
-		return "", fmt.Errorf("guest gateway: write %s: %w. Try: check sandbox home permissions", target, err)
-	}
-	if err := root.Rename(tmpName, base); err != nil {
-		_ = root.Remove(tmpName)
-		return "", fmt.Errorf("guest gateway: install %s: %w. Try: check sandbox home permissions", target, err)
-	}
-	return filepath.Join(dir, base), nil
+	return writePrivateGuestFile(target, merged, "config")
 }
 
 // applyStartGateway wires an agent's ModelGateway or SubscriptionGateway

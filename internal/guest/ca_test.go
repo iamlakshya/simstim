@@ -145,3 +145,49 @@ func TestApplyStartCAMicroVMPreservesDirMode(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteAtomicRootFileConcurrentAndCleansTempOnError(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	if err := root.Mkdir("sub", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Concurrent atomic writes to the same nested path must never collide on a
+	// fixed temp filename.
+	errCh := make(chan error, 8)
+	for range 8 {
+		go func() {
+			errCh <- writeAtomicRootFile(root, "sub/config.toml", []byte("ok = true\n"), 0o600)
+		}()
+	}
+	for range 8 {
+		if werr := <-errCh; werr != nil {
+			t.Fatalf("concurrent writeAtomicRootFile: %v", werr)
+		}
+	}
+
+	// Failed rename (non-empty directory at target) must remove its temp file.
+	if err := root.Mkdir("blocked", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicRootFile(root, "blocked/child", []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicRootFile(root, "blocked", []byte("data"), 0o600); err == nil {
+		t.Fatal("writeAtomicRootFile over non-empty directory succeeded, want error")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Errorf("leftover temp file after failed writeAtomicRootFile: %s", e.Name())
+		}
+	}
+}

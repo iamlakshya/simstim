@@ -79,13 +79,8 @@ func writeDecoyFileInRoot(root *os.Root, rel string, data []byte) error {
 	if fi, err := root.Lstat(rel); err == nil && !fi.Mode().IsRegular() {
 		return fmt.Errorf("guest decoys: %s is not a regular file", rel)
 	}
-	tmp := rel + ".decoy-tmp"
-	if err := root.WriteFile(tmp, data, 0o600); err != nil {
-		return fmt.Errorf("guest decoys: write %s: %w", rel, err)
-	}
-	if err := root.Rename(tmp, rel); err != nil {
-		_ = root.Remove(tmp)
-		return fmt.Errorf("guest decoys: install %s: %w", rel, err)
+	if err := writeAtomicRootFile(root, rel, data, 0o600); err != nil {
+		return fmt.Errorf("guest decoys: %s: %w", rel, err)
 	}
 	return nil
 }

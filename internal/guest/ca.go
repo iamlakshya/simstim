@@ -6,7 +6,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -172,18 +174,41 @@ func certificateBlocks(data []byte) []byte {
 	}
 }
 
-func writeAtomicRootFile(root *os.Root, name string, data []byte, perm os.FileMode) error {
-	tmp := name + ".tmp"
-	if err := root.WriteFile(tmp, data, perm); err != nil {
+// writeAtomicRootFile writes data to a unique temporary file beside rel inside
+// root using O_CREATE|O_EXCL, sets exact permissions via f.Chmod before close
+// so process umask cannot alter them, removes the temp file on any error, and
+// atomically renames it into place.
+func writeAtomicRootFile(root *os.Root, rel string, data []byte, perm fs.FileMode) error {
+	dir := path.Dir(rel)
+	tmpBase := "." + path.Base(rel) + ".tmp-" + randomHex8()
+	tmp := tmpBase
+	if dir != "." && dir != "" {
+		tmp = dir + "/" + tmpBase
+	}
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", tmp, err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = root.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("write %s: %w", tmp, err)
 	}
-	if err := root.Chmod(tmp, perm); err != nil {
-		_ = root.Remove(tmp)
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("chmod %s: %w", tmp, err)
 	}
-	if err := root.Rename(tmp, name); err != nil {
-		_ = root.Remove(tmp)
-		return fmt.Errorf("install %s: %w", name, err)
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", tmp, err)
 	}
+	if err := root.Rename(tmp, rel); err != nil {
+		return fmt.Errorf("install %s: %w", rel, err)
+	}
+	cleanup = false
 	return nil
 }

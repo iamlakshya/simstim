@@ -141,13 +141,8 @@ func writePrivateGuestFile(target string, data []byte, label string) (string, er
 		return "", fmt.Errorf("guest gateway: open folder %s: %w. Try: check sandbox home permissions", dir, err)
 	}
 	defer func() { _ = root.Close() }()
-	tmpName := base + ".tmp"
-	if err := root.WriteFile(tmpName, data, 0o600); err != nil {
-		return "", fmt.Errorf("guest gateway: write %s: %w. Try: check sandbox home permissions", target, err)
-	}
-	if err := root.Rename(tmpName, base); err != nil {
-		_ = root.Remove(tmpName)
-		return "", fmt.Errorf("guest gateway: install %s: %w. Try: check sandbox home permissions", target, err)
+	if err := writeAtomicRootFile(root, base, data, 0o600); err != nil {
+		return "", fmt.Errorf("guest gateway: %s %s: %w. Try: check sandbox home permissions", label, target, err)
 	}
 	return filepath.Join(dir, base), nil
 }

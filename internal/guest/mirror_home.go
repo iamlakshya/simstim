@@ -125,13 +125,8 @@ func writeMirrorFileInRoot(root *os.Root, rel string, data []byte, mode fs.FileM
 	if fi, err := root.Lstat(rel); err == nil && !fi.Mode().IsRegular() {
 		return fmt.Errorf("guest mirror: %s is not a regular file", rel)
 	}
-	tmp := rel + ".mirror-tmp"
-	if err := root.WriteFile(tmp, data, mode); err != nil {
-		return fmt.Errorf("guest mirror: write %s: %w", rel, err)
-	}
-	if err := root.Rename(tmp, rel); err != nil {
-		_ = root.Remove(tmp)
-		return fmt.Errorf("guest mirror: install %s: %w", rel, err)
+	if err := writeAtomicRootFile(root, rel, data, mode); err != nil {
+		return fmt.Errorf("guest mirror: %s: %w", rel, err)
 	}
 	return nil
 }
