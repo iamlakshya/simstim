@@ -35,7 +35,13 @@ import (
 	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
-func init() {
+func applyTestHooks() func() {
+	origPull := host.WalledPullBundle
+	origSFTP := host.WalledStoppedSFTP
+	origDisk := supervisor.DefaultDiskUsageFunc
+	origSync := host.SkipManifestSync
+	origTick := host.HolderTickInterval
+
 	host.WalledPullBundle = supervisor.PullBundle
 	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTP
 	// Keep harness-started supervisors independent of the test machine's free
@@ -45,6 +51,14 @@ func init() {
 	}
 	host.SkipManifestSync = true
 	host.HolderTickInterval = 100 * time.Millisecond
+
+	return func() {
+		host.WalledPullBundle = origPull
+		host.WalledStoppedSFTP = origSFTP
+		supervisor.DefaultDiskUsageFunc = origDisk
+		host.SkipManifestSync = origSync
+		host.HolderTickInterval = origTick
+	}
 }
 
 // Main runs the tests, or acts as the host helper when the binary was
@@ -78,19 +92,28 @@ func runHelperSubcommand(args []string) bool {
 	}
 	switch args[0] {
 	case "bridge":
+		applyTestHooks()
 		mustRun(host.RunBridge(host.BridgeInput(os.Stdin, args[1:]), os.Stdout))
 		return true
 	case "wall-init":
+		applyTestHooks()
 		mustRun(guest.RunArgs(args[1:]))
 		return true
 	case "keytest":
 		if len(args) == 1 {
+			applyTestHooks()
 			mustRun(host.KeyTest())
 			return true
 		}
 		return false
 	}
 	if len(args) < 2 {
+		return false
+	}
+	switch args[0] {
+	case "holder", "supervise", "egress", "hook", "rm-as-caller", "git-op", "sftp", "ssh-exec", "dial-port", "pull-bundle":
+		applyTestHooks()
+	default:
 		return false
 	}
 	switch args[0] {
@@ -118,8 +141,6 @@ func runHelperSubcommand(args []string) bool {
 		mustRun(host.RunDialPort(args[1:], os.Stdin, os.Stdout))
 	case "pull-bundle":
 		mustRun(host.RunPullBundle(args[1], os.Stdin, os.Stdout))
-	default:
-		return false
 	}
 	return true
 }
@@ -175,8 +196,9 @@ func New(t testing.TB) *Host {
 	// A data race in a holder is written here, and fails the test. The
 	// race detector's pause at exit would slow every holder down.
 	t.Setenv("GORACE", "log_path="+filepath.Join(root, "race")+" atexit_sleep_ms=0")
-	// Registered before the cleanup below, so it is undone after it: the
-	// cleanup deletes the sessions from outside every session too.
+	// Registered before the cleanup below, so they are undone after it: the
+	// cleanup deletes the sessions from outside every session with test hooks active.
+	t.Cleanup(applyTestHooks())
 	outside(t)
 	t.Cleanup(h.cleanup)
 	return h

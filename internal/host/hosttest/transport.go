@@ -32,7 +32,8 @@ func (t *Transport) Remotes() []string {
 }
 
 // Drop ends every open bridge connection at once, as a dropped network
-// would. It returns how many it ended.
+// would, and waits for each in-process helper goroutine to finish. It returns
+// how many connections it ended.
 func (t *Transport) Drop() int {
 	t.mu.Lock()
 	procs := make([]*bridgeProc, 0, len(t.open))
@@ -42,6 +43,9 @@ func (t *Transport) Drop() int {
 	t.mu.Unlock()
 	for _, p := range procs {
 		p.Kill()
+	}
+	for _, p := range procs {
+		<-p.done
 	}
 	return len(procs)
 }
@@ -136,12 +140,13 @@ func runHelperInProcess(remote string, in io.Reader, out io.Writer) error {
 }
 
 // splitRemoteArgs parses whitespace-separated tokens from a POSIX shell
-// command line with optional single-quoted words (as shellWord produces).
+// command line supporting single quotes, double quotes, and backslash escapes
+// (including the '\” sequence produced by shellWord).
 func splitRemoteArgs(s string) []string {
 	var out []string
 	var cur strings.Builder
-	inToken, inSingle := false, false
-	for i := range len(s) {
+	inToken, inSingle, inDouble := false, false, false
+	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
 		case inSingle:
@@ -150,9 +155,36 @@ func splitRemoteArgs(s string) []string {
 			} else {
 				cur.WriteByte(c)
 			}
+		case inDouble:
+			if c == '"' {
+				inDouble = false
+			} else if c == '\\' && i+1 < len(s) {
+				next := s[i+1]
+				if next == '"' || next == '\\' || next == '$' || next == '`' || next == '\n' {
+					cur.WriteByte(next)
+					i++
+				} else {
+					cur.WriteByte(c)
+				}
+			} else {
+				cur.WriteByte(c)
+			}
 		case c == '\'':
 			inSingle = true
 			inToken = true
+		case c == '"':
+			inDouble = true
+			inToken = true
+		case c == '\\':
+			inToken = true
+			if i+1 < len(s) {
+				i++
+				if s[i] != '\n' {
+					cur.WriteByte(s[i])
+				}
+			} else {
+				cur.WriteByte(c)
+			}
 		case c == ' ' || c == '\t' || c == '\n':
 			if inToken {
 				out = append(out, cur.String())
@@ -193,10 +225,7 @@ func (p *bridgeProc) Stderr() string {
 
 func (p *bridgeProc) Wait() error {
 	<-p.done
-	if errors.Is(p.err, errKilled) {
-		return p.err
-	}
-	return nil
+	return p.err
 }
 
 func (p *bridgeProc) Kill() {

@@ -1,11 +1,16 @@
 package hosttest
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -144,6 +149,148 @@ func TestCleanupDeletesPrimaryAndSandboxChildrenCleanly(t *testing.T) {
 	for _, id := range []string{primaryID, child1ID, child2ID, orphanID} {
 		if _, err := os.Stat(paths.SessionDir(id)); !os.IsNotExist(err) {
 			t.Errorf("session dir %s still exists after cleanup (err=%v)", id, err)
+		}
+	}
+}
+
+func TestHosttestNoInitSideEffectsAndScopedRestore(t *testing.T) {
+	if host.SkipManifestSync {
+		t.Fatal("host.SkipManifestSync was already mutated on import")
+	}
+	origTick := host.HolderTickInterval
+	t.Run("inside_new", func(t *testing.T) {
+		New(t)
+		if !host.SkipManifestSync {
+			t.Fatal("host.SkipManifestSync = false inside hosttest.New")
+		}
+		if host.HolderTickInterval != 100*time.Millisecond {
+			t.Fatalf("host.HolderTickInterval = %v, want 100ms", host.HolderTickInterval)
+		}
+	})
+	if host.SkipManifestSync {
+		t.Fatal("host.SkipManifestSync was not restored after hosttest.New cleanup")
+	}
+	if host.HolderTickInterval != origTick {
+		t.Fatalf("host.HolderTickInterval = %v after cleanup, want %v", host.HolderTickInterval, origTick)
+	}
+}
+
+func TestScreenDoesNotLeakGoroutines(t *testing.T) {
+	runtime.GC()
+	before := runtime.NumGoroutine()
+	for range 25 {
+		lines, _ := Screen([]byte("hello\x1b[6nworld"), 40, 5)
+		if len(lines) != 5 || !strings.Contains(lines[0], "helloworld") {
+			t.Fatalf("unexpected Screen lines: %q", lines)
+		}
+	}
+	runtime.GC()
+	time.Sleep(10 * time.Millisecond)
+	after := runtime.NumGoroutine()
+	if after > before+2 {
+		t.Fatalf("Screen leaked goroutines: before=%d after=%d", before, after)
+	}
+}
+
+func TestReapTimeoutKillsAndReapsWithoutLeakingGoroutines(t *testing.T) {
+	runtime.GC()
+	before := runtime.NumGoroutine()
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	pid := cmd.Process.Pid
+	err := Reap(pid, 20*time.Millisecond)
+	if err == nil {
+		t.Fatal("expected timeout error from Reap")
+	}
+	if kerr := syscall.Kill(pid, 0); kerr == nil {
+		t.Fatalf("process %d still alive after Reap timeout", pid)
+	}
+	runtime.GC()
+	time.Sleep(10 * time.Millisecond)
+	after := runtime.NumGoroutine()
+	if after > before+2 {
+		t.Fatalf("Reap leaked goroutines on timeout: before=%d after=%d", before, after)
+	}
+}
+
+func TestTerminalOutputBoundedWithTail(t *testing.T) {
+	term := newTerminalWithLimit(t, 80, 24, 256, false)
+	payload := strings.Repeat("A", 512) + "TAILMARKER"
+	if _, err := term.TTY.Write([]byte(payload)); err != nil {
+		t.Fatalf("write tty: %v", err)
+	}
+	Eventually(t, "bounded terminal tail", func() bool {
+		return term.Overflowed() && strings.Contains(string(term.Output()), "TAILMARKER")
+	})
+	out := term.Output()
+	if len(out) > 256 {
+		t.Fatalf("len(Output) = %d, want <= 256", len(out))
+	}
+	if !strings.HasSuffix(string(out), "TAILMARKER") {
+		t.Fatalf("tail did not preserve end marker: %q", string(out))
+	}
+}
+
+func TestBridgeProcWaitPropagatesHelperError(t *testing.T) {
+	New(t)
+	tr := &Transport{}
+	p, err := tr.Start(context.Background(), "helper sftp nonexistent-session")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	werr := p.Wait()
+	if werr == nil {
+		t.Fatalf("Wait() = nil, want helper error (stderr=%q)", p.Stderr())
+	}
+	if p.Stderr() == "" {
+		t.Fatal("expected non-empty stderr on helper failure")
+	}
+}
+
+func TestTransportDropJoinsHelperGoroutine(t *testing.T) {
+	New(t)
+	tr := &Transport{}
+	p, err := tr.Start(context.Background(), "helper bridge")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	bp := p.(*bridgeProc)
+	if n := tr.Drop(); n != 1 {
+		t.Fatalf("Drop() = %d, want 1", n)
+	}
+	select {
+	case <-bp.done:
+	default:
+		t.Fatal("bridgeProc goroutine still running after Transport.Drop returned")
+	}
+	if open := tr.Open(); open != 0 {
+		t.Fatalf("Open() = %d, want 0", open)
+	}
+}
+
+func TestSplitRemoteArgsPOSIXQuoting(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{
+			in:   `helper sftp 'a'\''b'`,
+			want: []string{"helper", "sftp", "a'b"},
+		},
+		{
+			in:   `helper dial-port "hello \"world\"" path\ with\ spaces`,
+			want: []string{"helper", "dial-port", `hello "world"`, "path with spaces"},
+		},
+		{
+			in:   `helper pull-bundle ''`,
+			want: []string{"helper", "pull-bundle", ""},
+		},
+	}
+	for _, tc := range cases {
+		if got := splitRemoteArgs(tc.in); !slices.Equal(got, tc.want) {
+			t.Errorf("splitRemoteArgs(%q) = %#v, want %#v", tc.in, got, tc.want)
 		}
 	}
 }

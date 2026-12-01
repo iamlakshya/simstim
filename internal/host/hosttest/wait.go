@@ -9,29 +9,40 @@ import (
 )
 
 // Reap waits until the process pid has exited, and reaps it when it is a
-// child of this process. After the timeout it kills the process.
+// child of this process. After the timeout it kills the process and runs a
+// bounded post-kill reap without leaving a background goroutine behind.
 func Reap(pid int, timeout time.Duration) error {
 	if pid <= 0 {
 		return nil
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		var ws syscall.WaitStatus
-		if _, err := syscall.Wait4(pid, &ws, 0, nil); err == nil || !errors.Is(err, syscall.ECHILD) {
-			return
-		}
-		// Not a child of this process: wait until it is gone.
-		for syscall.Kill(pid, 0) == nil {
-			time.Sleep(5 * time.Millisecond)
-		}
-	}()
-	select {
-	case <-done:
+	if waitProcessExit(pid, time.Now().Add(timeout)) {
 		return nil
-	case <-time.After(timeout):
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-		return fmt.Errorf("process %d did not exit within %s", pid, timeout)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = waitProcessExit(pid, time.Now().Add(time.Second))
+	return fmt.Errorf("process %d did not exit within %s", pid, timeout)
+}
+
+func waitProcessExit(pid int, deadline time.Time) bool {
+	for {
+		var ws syscall.WaitStatus
+		wpid, err := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil)
+		switch {
+		case err == nil && wpid == pid:
+			return true
+		case errors.Is(err, syscall.EINTR):
+			continue
+		case errors.Is(err, syscall.ECHILD):
+			if syscall.Kill(pid, 0) != nil {
+				return true
+			}
+		case err != nil:
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
