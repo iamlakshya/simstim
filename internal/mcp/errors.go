@@ -63,6 +63,37 @@ func refusedError(code, msg, tryText string) *engine.Error {
 	}
 }
 
+func busyError() *engine.Error {
+	return &engine.Error{
+		Code:    "busy",
+		Kind:    client.KindFailed,
+		Message: fmt.Sprintf("MCP server already has %d tool calls in flight", MaxInFlight),
+		Try:     engine.Try{Text: "Wait for an in-flight tool call to finish and retry."},
+	}
+}
+
+func normaliseSDKToolError(req sdkmcp.Request, ctr *sdkmcp.CallToolResult) *sdkmcp.CallToolResult {
+	var toolName string
+	if callReq, ok := req.(*sdkmcp.CallToolRequest); ok && callReq != nil && callReq.Params != nil {
+		toolName = callReq.Params.Name
+	}
+	msg := ""
+	for _, c := range ctr.Content {
+		if tc, ok := c.(*sdkmcp.TextContent); ok && strings.TrimSpace(tc.Text) != "" {
+			msg = strings.TrimSpace(tc.Text)
+			break
+		}
+	}
+	if msg == "" {
+		msg = "invalid tool arguments"
+	}
+	hint := "Check the tool input schema and pass valid arguments."
+	if toolName != "" {
+		hint = fmt.Sprintf("Check the input schema for %s and pass valid arguments.", toolName)
+	}
+	return toolErrorResult(invalidArgError(msg, hint))
+}
+
 func confirmRequiredError(tool, need, target, tryText string, kind engine.AnswerKind) *engine.Error {
 	na := &engine.NeedsAnswer{
 		Question: engine.Question{
@@ -87,24 +118,22 @@ func confirmRequiredError(tool, need, target, tryText string, kind engine.Answer
 // the client provides a progressToken, and handles non-interactive prompts
 // using the canonical engine prompt rules.
 type mcpObserver struct {
-	ctx     context.Context
 	session *sdkmcp.ServerSession
 	token   any
 	seq     atomic.Int64
 }
 
-func newMCPObserver(ctx context.Context, req *sdkmcp.CallToolRequest) *mcpObserver {
+func newMCPObserver(req *sdkmcp.CallToolRequest) *mcpObserver {
 	if req == nil || req.Session == nil {
-		return &mcpObserver{ctx: ctx}
+		return &mcpObserver{}
 	}
 	return &mcpObserver{
-		ctx:     ctx,
 		session: req.Session,
 		token:   req.Params.GetProgressToken(),
 	}
 }
 
-func (o *mcpObserver) Step(st engine.Step) {
+func (o *mcpObserver) notify(ctx context.Context, st engine.Step) {
 	if o == nil || o.session == nil || o.token == nil {
 		return
 	}
@@ -115,16 +144,16 @@ func (o *mcpObserver) Step(st engine.Step) {
 		msg = st.ID + ": " + msg
 	}
 	n := o.seq.Add(1)
-	_ = o.session.NotifyProgress(o.ctx, &sdkmcp.ProgressNotificationParams{
+	_ = o.session.NotifyProgress(ctx, &sdkmcp.ProgressNotificationParams{
 		ProgressToken: o.token,
 		Progress:      float64(n),
 		Message:       msg,
 	})
 }
 
-func (o *mcpObserver) Ask(_ context.Context, q engine.Question) (engine.Answer, error) {
+func (o *mcpObserver) Ask(ctx context.Context, q engine.Question) (engine.Answer, error) {
 	if q.Prompt.Keep {
-		o.Step(engine.Step{
+		o.notify(ctx, engine.Step{
 			ID:      q.Prompt.ID,
 			State:   engine.StepSkipped,
 			Message: "Input is off; kept the safe default.",
@@ -132,4 +161,11 @@ func (o *mcpObserver) Ask(_ context.Context, q engine.Question) (engine.Answer, 
 		return engine.Answer{Confirmed: q.Prompt.Default, UsedDefault: true}, nil
 	}
 	return engine.Answer{}, engine.NewNeedsAnswer(q)
+}
+
+func (o *mcpObserver) observer(ctx context.Context) engine.Observer {
+	return engine.FuncObserver{
+		OnStep: func(st engine.Step) { o.notify(ctx, st) },
+		OnAsk:  o.Ask,
+	}
 }

@@ -140,8 +140,8 @@ func (s *Server) handleSessionsStart(ctx context.Context, req *sdkmcp.CallToolRe
 		agentKind = "shell"
 	}
 
-	obs := newMCPObserver(ctx, req)
-	obs.Step(engine.Step{
+	obs := newMCPObserver(req)
+	obs.notify(ctx, engine.Step{
 		ID:      "session.start",
 		State:   engine.StepRunning,
 		Message: "starting session on " + resolved.Host.Name,
@@ -177,11 +177,11 @@ func (s *Server) handleSessionsStart(ctx context.Context, req *sdkmcp.CallToolRe
 			Cols: in.Cols,
 			Rows: in.Rows,
 		},
-	}, obs)
+	}, obs.observer(ctx))
 	if err != nil {
 		return schema.Session{}, err
 	}
-	obs.Step(engine.Step{
+	obs.notify(ctx, engine.Step{
 		ID:      "session.start",
 		State:   engine.StepDone,
 		Message: "started " + res.Host.Name + "/" + res.Session.ID,

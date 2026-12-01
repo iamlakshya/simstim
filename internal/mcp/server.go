@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"slices"
 	"sync"
 
@@ -69,6 +70,7 @@ func New(eng *engine.Engine, version string) *Server {
 		mcpServer: sdkmcp.NewServer(impl, opts),
 		sem:       make(chan struct{}, MaxInFlight),
 	}
+	s.mcpServer.AddReceivingMiddleware(s.toolCallMiddleware)
 	s.registerReadTools()
 	s.registerWriteTools()
 	return s
@@ -87,25 +89,63 @@ func (s *Server) Tools() []ToolMeta {
 
 // Serve serves MCP over newline-delimited JSON-RPC on in and out until in
 // reaches EOF or ctx is cancelled. Nothing listens on a port or Unix socket.
+// Closeable non-stdio streams are closed when ctx is cancelled or the session
+// ends so blocked reads and writes do not leak goroutines or hang shutdown.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	reader := &interruptibleReadCloser{r: in}
+	writer := &jsonSafeWriteCloser{w: out}
+	stopInterrupt := context.AfterFunc(ctx, func() {
+		_ = reader.Close()
+		_ = writer.Close()
+	})
+	defer stopInterrupt()
+
 	transport := &sdkmcp.IOTransport{
-		Reader:        io.NopCloser(in),
-		Writer:        &jsonSafeWriteCloser{w: out},
+		Reader:        reader,
+		Writer:        writer,
 		MaxLineLength: MaxLineBytes,
 	}
 	err := s.mcpServer.Run(ctx, transport)
-	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("serve MCP over stdio: %w", ctxErr)
 	}
 	return fmt.Errorf("serve MCP over stdio: %w", err)
 }
 
-func (s *Server) acquireSlot(ctx context.Context) (func(), error) {
+func (s *Server) tryAcquireSlot() (func(), bool) {
 	select {
 	case s.sem <- struct{}{}:
-		return func() { <-s.sem }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+		return func() { <-s.sem }, true
+	default:
+		return nil, false
+	}
+}
+
+func (s *Server) toolCallMiddleware(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+	return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+		if method != "tools/call" {
+			return next(ctx, method, req)
+		}
+		if err := ctx.Err(); err != nil {
+			return toolErrorResult(err), nil
+		}
+		release, ok := s.tryAcquireSlot()
+		if !ok {
+			return toolErrorResult(busyError()), nil
+		}
+		defer release()
+
+		res, err := next(ctx, method, req)
+		if err != nil {
+			return res, err
+		}
+		if ctr, ok := res.(*sdkmcp.CallToolResult); ok && ctr != nil && ctr.IsError && ctr.StructuredContent == nil {
+			return normaliseSDKToolError(req, ctr), nil
+		}
+		return res, nil
 	}
 }
 
@@ -123,12 +163,6 @@ func addTypedTool[In, Out any](
 	tool.OutputSchema = mustOutputSchema(meta.OutputSchemaName)
 	sdkmcp.AddTool(s.mcpServer, tool, func(ctx context.Context, req *sdkmcp.CallToolRequest, in In) (*sdkmcp.CallToolResult, Out, error) {
 		var zero Out
-		release, err := s.acquireSlot(ctx)
-		if err != nil {
-			return toolErrorResult(err), zero, nil
-		}
-		defer release()
-
 		out, err := fn(ctx, req, in)
 		if err != nil {
 			return toolErrorResult(err), zero, nil
@@ -146,9 +180,38 @@ func serverInstructions() string {
 		"- SECURITY BOUNDARY: MCP tools never widen sandbox walls, network policy or host trust, and never expose or return secret values."
 }
 
+func isProcessStdio(c io.Closer) bool {
+	f, ok := c.(*os.File)
+	if !ok {
+		return false
+	}
+	return f == os.Stdin || f == os.Stdout || f == os.Stderr
+}
+
+type interruptibleReadCloser struct {
+	r         io.Reader
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (r *interruptibleReadCloser) Read(p []byte) (int, error) {
+	return r.r.Read(p)
+}
+
+func (r *interruptibleReadCloser) Close() error {
+	r.closeOnce.Do(func() {
+		if c, ok := r.r.(io.Closer); ok && !isProcessStdio(c) {
+			r.closeErr = c.Close()
+		}
+	})
+	return r.closeErr
+}
+
 type jsonSafeWriteCloser struct {
-	mu sync.Mutex
-	w  io.Writer
+	mu        sync.Mutex
+	w         io.Writer
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func (w *jsonSafeWriteCloser) Write(p []byte) (int, error) {
@@ -162,6 +225,13 @@ func (w *jsonSafeWriteCloser) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (w *jsonSafeWriteCloser) Close() error { return nil }
+func (w *jsonSafeWriteCloser) Close() error {
+	w.closeOnce.Do(func() {
+		if c, ok := w.w.(io.Closer); ok && !isProcessStdio(c) {
+			w.closeErr = c.Close()
+		}
+	})
+	return w.closeErr
+}
 
 func ptrBool(v bool) *bool { return &v }
