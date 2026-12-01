@@ -4,11 +4,11 @@ package sigstoretest
 
 import (
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,14 +20,12 @@ import (
 	protocommon "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
 	protodsse "github.com/sigstore/protobuf-specs/gen/pb-go/dsse"
 	protorekor "github.com/sigstore/protobuf-specs/gen/pb-go/rekor/v1"
-	prototrustroot "github.com/sigstore/protobuf-specs/gen/pb-go/trustroot/v1"
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/testing/ca"
 	"github.com/sigstore/sigstore-go/pkg/tlog"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 )
@@ -309,66 +307,33 @@ func (a *Authority) entityToBundleV03(t *testing.T, ent *ca.TestEntity) []byte {
 }
 
 func marshalTrustedRoot(vs *ca.VirtualSigstore) ([]byte, error) {
-	pb := &prototrustroot.TrustedRoot{
-		MediaType: root.TrustedRootMediaType01,
-	}
-	for _, fcaIface := range vs.FulcioCertificateAuthorities() {
-		fca := fcaIface.(*root.FulcioCertificateAuthority)
-		chain := make([]*protocommon.X509Certificate, 0, len(fca.Intermediates)+1)
-		for _, ic := range fca.Intermediates {
-			chain = append(chain, &protocommon.X509Certificate{RawBytes: ic.Raw})
-		}
-		chain = append(chain, &protocommon.X509Certificate{RawBytes: fca.Root.Raw})
-		pb.CertificateAuthorities = append(pb.CertificateAuthorities, &prototrustroot.CertificateAuthority{
-			Uri:       fca.URI,
-			CertChain: &protocommon.X509CertificateChain{Certificates: chain},
-			ValidFor: &protocommon.TimeRange{
-				Start: timestamppb.New(fca.ValidityPeriodStart),
-				End:   timestamppb.New(fca.ValidityPeriodEnd),
-			},
-		})
-	}
-	for _, tsaIface := range vs.TimestampingAuthorities() {
-		tsa := tsaIface.(*root.SigstoreTimestampingAuthority)
-		chain := make([]*protocommon.X509Certificate, 0, len(tsa.Intermediates)+2)
-		if tsa.Leaf != nil {
-			chain = append(chain, &protocommon.X509Certificate{RawBytes: tsa.Leaf.Raw})
-		}
-		for _, ic := range tsa.Intermediates {
-			chain = append(chain, &protocommon.X509Certificate{RawBytes: ic.Raw})
-		}
-		chain = append(chain, &protocommon.X509Certificate{RawBytes: tsa.Root.Raw})
-		pb.TimestampAuthorities = append(pb.TimestampAuthorities, &prototrustroot.CertificateAuthority{
-			Uri:       tsa.URI,
-			CertChain: &protocommon.X509CertificateChain{Certificates: chain},
-			ValidFor: &protocommon.TimeRange{
-				Start: timestamppb.New(tsa.ValidityPeriodStart),
-				End:   timestamppb.New(tsa.ValidityPeriodEnd),
-			},
-		})
-	}
-	for keyHex, tl := range vs.RekorLogs() {
-		pubBytes, err := x509.MarshalPKIXPublicKey(tl.PublicKey)
-		if err != nil {
-			return nil, err
-		}
+	// VirtualSigstore.RekorLogs populates TransparencyLog.ID with the ASCII hex
+	// map key instead of raw digest bytes; normalise copies before delegating to
+	// sigstore-go's maintained TrustedRoot constructor and JSON marshaler.
+	srcLogs := vs.RekorLogs()
+	tlogs := make(map[string]*root.TransparencyLog, len(srcLogs))
+	for keyHex, tl := range srcLogs {
 		keyID, err := hex.DecodeString(keyHex)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decode Rekor log ID %q: %w", keyHex, err)
 		}
-		pb.Tlogs = append(pb.Tlogs, &prototrustroot.TransparencyLogInstance{
-			BaseUrl:       tl.BaseURL,
-			HashAlgorithm: protocommon.HashAlgorithm_SHA2_256,
-			PublicKey: &protocommon.PublicKey{
-				RawBytes:   pubBytes,
-				KeyDetails: protocommon.PublicKeyDetails_PKIX_ECDSA_P256_SHA_256,
-				ValidFor: &protocommon.TimeRange{
-					Start: timestamppb.New(tl.ValidityPeriodStart),
-					End:   timestamppb.New(tl.ValidityPeriodEnd),
-				},
-			},
-			LogId: &protocommon.LogId{KeyId: keyID},
-		})
+		cp := *tl
+		cp.ID = keyID
+		tlogs[keyHex] = &cp
 	}
-	return protojson.Marshal(pb)
+	tr, err := root.NewTrustedRoot(
+		root.TrustedRootMediaType01,
+		vs.FulcioCertificateAuthorities(),
+		nil,
+		vs.TimestampingAuthorities(),
+		tlogs,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("build trusted root: %w", err)
+	}
+	raw, err := tr.MarshalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("marshal trusted root: %w", err)
+	}
+	return raw, nil
 }
