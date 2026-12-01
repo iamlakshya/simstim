@@ -73,10 +73,13 @@ func handleStart(cfg Config, req startRequest) response {
 	if req.Driver == nitro.DriverName {
 		configName = "nitro-fc.json"
 	}
+	slotsDir := cfg.slotsDir()
 
 	params := vmmLaunchParams{
 		Session:    req.Session,
 		Slot:       lease.acct,
+		SlotIndex:  lease.index,
+		SlotsDir:   slotsDir,
 		CallerGID:  caller.GID,
 		Driver:     req.Driver,
 		VMMPath:    vmmPath,
@@ -89,14 +92,14 @@ func handleStart(cfg Config, req startRequest) response {
 		APISocket:  filepath.Join(sessionDir, "vmm.sock"),
 		VsockSock:  filepath.Join(sessionDir, "vsock.sock"),
 		DiskPath:   diskPath,
-		ConfigPath: filepath.Join(sessionDir, configName),
+		ConfigPath: filepath.Join(slotsDir, slotRunDirName(lease.index), configName),
 		CgroupPath: cgPath,
 		Req:        req,
 	}
 
 	// Write slot record before starting the VMM so a crash leaves a traceable
 	// allocation record for ADR 0043's vacancy/quarantine check.
-	slotsRoot, err := os.OpenRoot(cfg.slotsDir())
+	slotsRoot, err := os.OpenRoot(slotsDir)
 	if err != nil {
 		ops.RemoveCgroup(cgPath, cgIno)
 		return errResp(fmt.Sprintf("open slots dir: %v", err))
@@ -176,6 +179,7 @@ func abortStartedSlot(slotsRoot *os.Root, lease *slotLease, srec slotRecord, ops
 		return
 	}
 	ops.RemoveCgroup(srec.Cgroup, srec.CgroupIno)
+	cleanupSlotRunConfig(slotsRoot, lease.index)
 	srec.Session = ""
 	srec.OwnerUID = 0
 	srec.PID = 0

@@ -25,6 +25,8 @@ type slotAccount struct {
 type vmmLaunchParams struct {
 	Session    string
 	Slot       slotAccount
+	SlotIndex  int
+	SlotsDir   string
 	CallerGID  int
 	Driver     string
 	VMMPath    string

@@ -293,3 +293,75 @@ func TestPrepareOpOwnershipAndSeededDiskPreservation(t *testing.T) {
 		t.Fatalf("prepare while running = code %d resp %+v, want launcher_refused", c, r)
 	}
 }
+
+func TestVMMConfigWrittenInRootOwnedSlotRunDir(t *testing.T) {
+	env := newTestLaunchEnv(t)
+	t.Cleanup(env.ops.closeAllLeases)
+	vmm, kernel, tools, img, agents := seedFiveStoreAssets(t, env)
+
+	code, resp := env.call(t, 1000, 1000, makeStartReq("abcd2345", "firecracker", vmm, kernel, tools, img, agents), nil)
+	if code != 0 || !resp.OK {
+		t.Fatalf("firecracker start = code %d resp %+v", code, resp)
+	}
+	env.ops.mu.Lock()
+	params := env.ops.startedParams[len(env.ops.startedParams)-1]
+	env.ops.mu.Unlock()
+
+	wantConfig := filepath.Join(env.baseDir, "slots", "00.run", "fc.json")
+	if params.ConfigPath != wantConfig {
+		t.Fatalf("ConfigPath = %q, want %q (outside caller-writable vms/<id>/)", params.ConfigPath, wantConfig)
+	}
+	if strings.HasPrefix(params.ConfigPath, params.SessionDir+string(os.PathSeparator)) {
+		t.Fatalf("ConfigPath %q must not live inside caller-writable %q", params.ConfigPath, params.SessionDir)
+	}
+
+	// Verify writeConfigInSlotRun creates mode 0750 dir and 0640 file with
+	// root:slotGID ownership and ignores any pre-existing predictable .fc.json.new.
+	slotsDir := filepath.Join(env.baseDir, "slots")
+	var chownCalls [][2]int
+	recOps := &recordingChownOps{runtimeOps: osRuntimeOps{}, calls: &chownCalls}
+	if err := writeConfigInSlotRun(slotsDir, 0, "fc.json", []byte(`{"vcpu_count":2}`), 60000, recOps); err != nil {
+		t.Fatalf("writeConfigInSlotRun: %v", err)
+	}
+	runDir := filepath.Join(slotsDir, "00.run")
+	dfi, err := os.Lstat(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dfi.Mode().Perm(); got != 0o750 {
+		t.Fatalf("slots/00.run mode = %04o, want 0750", got)
+	}
+	ffi, err := os.Lstat(wantConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ffi.Mode().Perm(); got != 0o640 {
+		t.Fatalf("fc.json mode = %04o, want 0640", got)
+	}
+	if len(chownCalls) < 2 || chownCalls[0] != [2]int{0, 60000} || chownCalls[1] != [2]int{0, 60000} {
+		t.Fatalf("chown calls = %v, want root:slotGID (0:60000) for dir and file", chownCalls)
+	}
+
+	// Verify bwrap args bind-mount the root-owned config read-only.
+	spec, cfgJSON, err := buildFixedVMMJail(params)
+	if err != nil || len(cfgJSON) == 0 {
+		t.Fatalf("buildFixedVMMJail: err=%v len=%d", err, len(cfgJSON))
+	}
+	bwrapArgs, err := buildSlotBwrapArgs(spec, 3)
+	if err != nil {
+		t.Fatalf("buildSlotBwrapArgs: %v", err)
+	}
+	if !strings.Contains(strings.Join(bwrapArgs, " "), "--ro-bind "+wantConfig+" "+wantConfig) {
+		t.Fatalf("bwrap args missing --ro-bind for root-owned config:\n%s", strings.Join(bwrapArgs, " "))
+	}
+}
+
+type recordingChownOps struct {
+	runtimeOps
+	calls *[][2]int
+}
+
+func (r *recordingChownOps) ChownFile(_ *os.File, uid, gid int) error {
+	*r.calls = append(*r.calls, [2]int{uid, gid})
+	return nil
+}

@@ -74,6 +74,7 @@ type SlotInfo struct {
 func slotLockFileName(idx int) string    { return fmt.Sprintf("%02d.lock", idx) }
 func slotCtlLockFileName(idx int) string { return fmt.Sprintf("%02d.ctl.lock", idx) }
 func slotJSONFileName(idx int) string    { return fmt.Sprintf("%02d.json", idx) }
+func slotRunDirName(idx int) string      { return fmt.Sprintf("%02d.run", idx) }
 
 func lockSlotControl(slotsRoot *os.Root, idx int, nonblock bool, ops runtimeOps) (*os.File, error) {
 	name := slotCtlLockFileName(idx)
@@ -135,39 +136,9 @@ func writeSlotRecord(slotsRoot *os.Root, idx int, rec slotRecord, ops runtimeOps
 		return fmt.Errorf("encode slot record %d: %w", idx, err)
 	}
 	raw = append(raw, '\n')
-	name := slotJSONFileName(idx)
-	tmp := "." + name + "." + randomHex8() + ".tmp"
-	f, err := slotsRoot.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		return fmt.Errorf("create slot record temp %s: %w", tmp, err)
+	if err := writeFileAtomicInRoot(slotsRoot, slotJSONFileName(idx), raw, 0o644, 0, 0, ops); err != nil {
+		return fmt.Errorf("write slot record %d: %w", idx, err)
 	}
-	ok := false
-	defer func() {
-		_ = f.Close()
-		if !ok {
-			_ = slotsRoot.Remove(tmp)
-		}
-	}()
-	if _, err := f.Write(raw); err != nil {
-		return fmt.Errorf("write slot record %s: %w", name, err)
-	}
-	if err := f.Chmod(0o644); err != nil {
-		return fmt.Errorf("chmod slot record %s: %w", name, err)
-	}
-	if err := ops.ChownFile(f, 0, 0); err != nil {
-		return fmt.Errorf("chown slot record %s: %w", name, err)
-	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("sync slot record %s: %w", name, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close slot record %s: %w", name, err)
-	}
-	if err := slotsRoot.Rename(tmp, name); err != nil {
-		return fmt.Errorf("rename slot record %s: %w", name, err)
-	}
-	ok = true
-	ops.DirFSync(slotsRoot)
 	return nil
 }
 
@@ -374,6 +345,7 @@ func markSlotVacated(slotsDir string, idx int, sessionID, bootID string, ops run
 	if rec.Cgroup != "" && (bootID == "" || rec.BootID == "" || rec.BootID == bootID) {
 		ops.RemoveCgroup(rec.Cgroup, rec.CgroupIno)
 	}
+	cleanupSlotRunConfig(slotsRoot, idx)
 	rec.Session = ""
 	rec.OwnerUID = 0
 	rec.PID = 0

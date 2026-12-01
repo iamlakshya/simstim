@@ -4,15 +4,20 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 func ensureSubdirInRoot(parentRoot *os.Root, name string, uid, gid int, ops runtimeOps) (*os.Root, error) {
+	return ensureDirModeInRoot(parentRoot, name, uid, gid, os.ModeSetgid|0o770, ops)
+}
+
+func ensureDirModeInRoot(parentRoot *os.Root, name string, uid, gid int, mode os.FileMode, ops runtimeOps) (*os.Root, error) {
 	fi, err := parentRoot.Lstat(name)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("stat %s: %w", name, err)
 		}
-		if merr := parentRoot.Mkdir(name, 0o770); merr != nil && !errors.Is(merr, os.ErrExist) {
+		if merr := parentRoot.Mkdir(name, mode.Perm()); merr != nil && !errors.Is(merr, os.ErrExist) {
 			return nil, fmt.Errorf("mkdir %s: %w", name, merr)
 		}
 	} else if !fi.IsDir() {
@@ -22,7 +27,7 @@ func ensureSubdirInRoot(parentRoot *os.Root, name string, uid, gid int, ops runt
 	if err != nil {
 		return nil, fmt.Errorf("open dir %s: %w", name, err)
 	}
-	if err := chmodChownDirRoot(subRoot, name, uid, gid, ops); err != nil {
+	if err := chmodChownDirRootMode(subRoot, name, uid, gid, mode, ops); err != nil {
 		_ = subRoot.Close()
 		return nil, err
 	}
@@ -33,6 +38,10 @@ func ensureSubdirInRoot(parentRoot *os.Root, name string, uid, gid int, ops runt
 // directory file descriptor inside root (fchown BEFORE fchmod so fchown never
 // strips the setgid bit, and zero raw-path chmod/lchown calls).
 func chmodChownDirRoot(dirRoot *os.Root, label string, uid, gid int, ops runtimeOps) error {
+	return chmodChownDirRootMode(dirRoot, label, uid, gid, os.ModeSetgid|0o770, ops)
+}
+
+func chmodChownDirRootMode(dirRoot *os.Root, label string, uid, gid int, mode os.FileMode, ops runtimeOps) error {
 	df, err := dirRoot.Open(".")
 	if err != nil {
 		return fmt.Errorf("open dir fd %s: %w", label, err)
@@ -45,10 +54,87 @@ func chmodChownDirRoot(dirRoot *os.Root, label string, uid, gid int, ops runtime
 	if err := ops.ChownFile(df, uid, gid); err != nil {
 		return fmt.Errorf("chown %s: %w", label, err)
 	}
-	if err := df.Chmod(os.ModeSetgid | 0o770); err != nil {
+	if err := df.Chmod(mode); err != nil {
 		return fmt.Errorf("chmod %s: %w", label, err)
 	}
 	return nil
+}
+
+// writeFileAtomicInRoot writes raw to name inside root using a random
+// O_CREATE|O_EXCL temporary file, setting ownership before mode, syncing the
+// file, atomically renaming into place, and fsyncing the directory.
+func writeFileAtomicInRoot(root *os.Root, name string, raw []byte, mode os.FileMode, uid, gid int, ops runtimeOps) error {
+	base := filepath.Base(name)
+	if base == "" || base == "." || base == ".." || base != name {
+		return fmt.Errorf("invalid file name %q", name)
+	}
+	tmp := "." + base + "." + randomHex8() + ".tmp"
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return fmt.Errorf("create temp %s: %w", base, err)
+	}
+	ok := false
+	defer func() {
+		_ = f.Close()
+		if !ok {
+			_ = root.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(raw); err != nil {
+		return fmt.Errorf("write %s: %w", base, err)
+	}
+	if err := ops.ChownFile(f, uid, gid); err != nil {
+		return fmt.Errorf("chown %s: %w", base, err)
+	}
+	if err := f.Chmod(mode); err != nil {
+		return fmt.Errorf("chmod %s: %w", base, err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("sync %s: %w", base, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", base, err)
+	}
+	if err := root.Rename(tmp, base); err != nil {
+		return fmt.Errorf("rename %s: %w", base, err)
+	}
+	ok = true
+	ops.DirFSync(root)
+	return nil
+}
+
+// writeConfigInSlotRun writes fc.json / nitro-fc.json inside the root-owned
+// slots/<NN>.run/ directory (mode 0750 root:slotGID, file 0640 root:slotGID)
+// so an unprivileged caller with write access to vms/<id>/ can never unlink
+// or replace the validated VMM configuration before bwrap reads it.
+func writeConfigInSlotRun(slotsDir string, slotIdx int, name string, raw []byte, slotGID int, ops runtimeOps) error {
+	slotsRoot, err := os.OpenRoot(slotsDir)
+	if err != nil {
+		return fmt.Errorf("open slots root: %w", err)
+	}
+	defer slotsRoot.Close()
+
+	runRoot, err := ensureDirModeInRoot(slotsRoot, slotRunDirName(slotIdx), 0, slotGID, 0o750, ops)
+	if err != nil {
+		return err
+	}
+	defer runRoot.Close()
+
+	return writeFileAtomicInRoot(runRoot, filepath.Base(name), raw, 0o640, 0, slotGID, ops)
+}
+
+func cleanupSlotRunConfig(slotsRoot *os.Root, idx int) {
+	if slotsRoot == nil || idx < 0 {
+		return
+	}
+	runRoot, err := slotsRoot.OpenRoot(slotRunDirName(idx))
+	if err != nil {
+		return
+	}
+	defer runRoot.Close()
+	for _, name := range []string{"fc.json", "nitro-fc.json"} {
+		_ = runRoot.Remove(name)
+	}
 }
 
 func prepareSessionVMDir(vmsDir, stagingDir, sessionID string, diskBytes int64, slotUID, callerGID int, ops runtimeOps) error {

@@ -123,7 +123,7 @@ func (o osRuntimeOps) StartJailedVMM(params vmmLaunchParams, lease *slotLease) (
 		return 0, err
 	}
 	if len(cfgJSON) > 0 {
-		if err := writeConfigInSessionRoot(params.VMsDir, params.Session, filepath.Base(params.ConfigPath), cfgJSON, params.Slot.UID, params.CallerGID, o); err != nil {
+		if err := writeConfigInSlotRun(params.SlotsDir, params.SlotIndex, filepath.Base(params.ConfigPath), cfgJSON, params.Slot.GID, o); err != nil {
 			return 0, err
 		}
 	}

@@ -142,39 +142,9 @@ func writeSessionRecord(sessionsDir, id string, rec sessionRecord, ops runtimeOp
 		return fmt.Errorf("encode session record %s: %w", id, err)
 	}
 	raw = append(raw, '\n')
-	name := id + ".json"
-	tmp := "." + name + "." + randomHex8() + ".tmp"
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		return fmt.Errorf("create session record temp %s: %w", tmp, err)
+	if err := writeFileAtomicInRoot(root, id+".json", raw, 0o644, 0, 0, ops); err != nil {
+		return fmt.Errorf("write session record %s: %w", id, err)
 	}
-	ok := false
-	defer func() {
-		_ = f.Close()
-		if !ok {
-			_ = root.Remove(tmp)
-		}
-	}()
-	if _, err := f.Write(raw); err != nil {
-		return fmt.Errorf("write session record %s: %w", name, err)
-	}
-	if err := f.Chmod(0o644); err != nil {
-		return fmt.Errorf("chmod session record %s: %w", name, err)
-	}
-	if err := ops.ChownFile(f, 0, 0); err != nil {
-		return fmt.Errorf("chown session record %s: %w", name, err)
-	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("sync session record %s: %w", name, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close session record %s: %w", name, err)
-	}
-	if err := root.Rename(tmp, name); err != nil {
-		return fmt.Errorf("rename session record %s: %w", name, err)
-	}
-	ok = true
-	ops.DirFSync(root)
 	return nil
 }
 
