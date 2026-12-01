@@ -3,6 +3,7 @@ package lima
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/client"
@@ -19,14 +20,14 @@ func TestCheckMacHost(t *testing.T) {
 	}
 
 	goos, goarch = "darwin", "amd64"
-	if err := CheckMacHost(context.Background()); !errors.As(err, &ue) || ue.Code != "mac_unsupported" {
-		t.Errorf("intel mac = %v, want mac_unsupported", err)
+	if err := CheckMacHost(context.Background()); !errors.As(err, &ue) || ue.Code != "mac_unsupported" || !strings.HasSuffix(ue.Hint, ".") {
+		t.Errorf("intel mac = %+v, want mac_unsupported with trailing full stop", err)
 	}
 
 	goos, goarch = "darwin", "arm64"
 	macOSVersionFunc = func(context.Context) (string, error) { return "14.7.2", nil }
-	if err := CheckMacHost(context.Background()); !errors.As(err, &ue) || ue.Code != "mac_unsupported" {
-		t.Errorf("macOS 14 = %v, want mac_unsupported", err)
+	if err := CheckMacHost(context.Background()); !errors.As(err, &ue) || ue.Code != "mac_unsupported" || !strings.HasSuffix(ue.Hint, ".") {
+		t.Errorf("macOS 14 = %+v, want mac_unsupported with trailing full stop", err)
 	}
 
 	for _, ver := range []string{"15.0", "26.2"} {

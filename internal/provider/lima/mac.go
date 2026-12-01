@@ -37,7 +37,7 @@ func CheckMacHost(ctx context.Context) error {
 	if goarch != "arm64" {
 		return &client.UserError{
 			Msg:  "this Mac cannot be a host: it needs Apple silicon and macOS 15 or later",
-			Hint: "Use a Linux host: " + brand.Name + " host add",
+			Hint: "Use a Linux host: " + brand.Name + " host add.",
 			Code: "mac_unsupported",
 		}
 	}
@@ -49,7 +49,7 @@ func CheckMacHost(ctx context.Context) error {
 	if !ok || major < MinMacOSMajor {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("this Mac cannot be a host: macOS %s is older than macOS %d", strings.TrimSpace(ver), MinMacOSMajor),
-			Hint: "Update macOS to 15 or later, or use a Linux host: " + brand.Name + " host add",
+			Hint: "Update macOS to 15 or later, or use a Linux host: " + brand.Name + " host add.",
 			Code: "mac_unsupported",
 		}
 	}

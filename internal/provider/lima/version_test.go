@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/client"
@@ -92,7 +93,7 @@ func TestCreateWithoutAVersion(t *testing.T) {
 			}
 			_, err := Provider{}.Create(context.Background(), provider.Request{Name: "dev"})
 			var ue *client.UserError
-			if !errors.As(err, &ue) || ue.Hint != "limactl --version" || ue.Msg != `could not read the version of limactl from "`+tc.quoted+`"` {
+			if !errors.As(err, &ue) || ue.Hint != "Run limactl --version and check the output." || ue.Msg != `could not read the version of limactl from "`+tc.quoted+`"` {
 				t.Fatalf("create = %#v", err)
 			}
 			if verbs(calls(t, dir)) != nil {
@@ -108,5 +109,32 @@ func TestCreateWithoutLimactl(t *testing.T) {
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Msg != "limactl is not installed, or not on your PATH" {
 		t.Fatalf("create = %#v", err)
+	}
+}
+
+func TestPinnedLimactlPathAppearsQuotedInHints(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub requires Unix")
+	}
+	dataDir := filepath.Join(t.TempDir(), "my data")
+	t.Setenv("XDG_DATA_HOME", dataDir)
+	bin := PinnedBinary()
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho bad-version\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	qbin := client.ShellQuote(bin)
+
+	_, err := Provider{}.Create(context.Background(), provider.Request{Name: "dev"})
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Hint != "Run "+qbin+" --version and check the output." {
+		t.Fatalf("version hint with pinned limactl = %#v, want quoted %q", err, qbin)
+	}
+
+	c := loopbackCheck("mac", "inst", nil)
+	if c.Fix != "Run "+qbin+" list to see your Lima VMs." {
+		t.Fatalf("loopbackCheck missing-instance Fix = %q, want quoted pinned path %q", c.Fix, qbin)
 	}
 }

@@ -90,13 +90,14 @@ func checkVersion(ctx context.Context) error {
 	if errors.As(err, &userErr) || (err != nil && ctx.Err() != nil) {
 		return err
 	}
+	qbin := quotedLimaCommand()
 	if err != nil {
-		return &client.UserError{Msg: fmt.Sprintf("could not read the version of limactl from %q", client.CleanLine(failure(out, err))), Hint: "limactl --version", Code: "lima_version"}
+		return &client.UserError{Msg: fmt.Sprintf("could not read the version of limactl from %q", client.CleanLine(failure(out, err))), Hint: "Run " + qbin + " --version and check the output.", Code: "lima_version"}
 	}
 	text := strings.TrimSpace(string(out))
 	v, err := parseLimaVersion(text)
 	if err != nil {
-		return &client.UserError{Msg: fmt.Sprintf("could not read the version of limactl from %q", client.CleanLine(text)), Hint: "limactl --version", Code: "lima_version"}
+		return &client.UserError{Msg: fmt.Sprintf("could not read the version of limactl from %q", client.CleanLine(text)), Hint: "Run " + qbin + " --version and check the output.", Code: "lima_version"}
 	}
 	if v.before(minLimaVersion()) {
 		return tooOld(v.text, goos)

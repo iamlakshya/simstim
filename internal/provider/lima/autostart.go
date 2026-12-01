@@ -147,7 +147,7 @@ func EnableAutostart(ctx context.Context, out io.Writer, inst, mode string, expl
 	if _, err := provider.Exec(ctx, install, bin, "autostart", "enable", "--condition=login", "--keep-alive", inst); err != nil {
 		return "", &client.UserError{
 			Msg:  fmt.Sprintf("could not enable autostart for %s: %v", inst, err),
-			Hint: fmt.Sprintf("%s autostart enable --condition=login --keep-alive %s", client.ShellQuote(bin), client.ShellQuote(inst)),
+			Hint: fmt.Sprintf("Run %s autostart enable --condition=login --keep-alive %s.", client.ShellQuote(bin), client.ShellQuote(inst)),
 			Code: "lima_autostart",
 		}
 	}
@@ -215,7 +215,7 @@ func AutostartCheck(_ context.Context, h client.Host) (api.Check, bool) {
 	c := api.Check{ID: "autostart", Name: AutostartName}
 	if want == AutostartOff {
 		c.Detail = fmt.Sprintf("%s still has %s autostart enabled", h.Name, state)
-		c.Fix = fmt.Sprintf("%s autostart disable %s", bin, inst)
+		c.Fix = fmt.Sprintf("Run %s autostart disable %s.", bin, inst)
 		return c, true
 	}
 	switch state {
@@ -225,7 +225,7 @@ func AutostartCheck(_ context.Context, h client.Host) (api.Check, bool) {
 	case AutostartLogin:
 		if want == AutostartBoot {
 			c.Detail = h.Name + " starts at login, not at boot"
-			c.Fix = fmt.Sprintf("%s autostart enable --condition=boot --keep-alive %s", bin, inst)
+			c.Fix = fmt.Sprintf("Run %s autostart enable --condition=boot --keep-alive %s.", bin, inst)
 		} else {
 			c.OK = true
 			c.Detail = h.Name + " starts at login (LaunchAgent via limactl autostart)"
@@ -236,7 +236,7 @@ func AutostartCheck(_ context.Context, h client.Host) (api.Check, bool) {
 			cond = AutostartBoot
 		}
 		c.Detail = h.Name + " is not registered with limactl autostart"
-		c.Fix = fmt.Sprintf("%s autostart enable --condition=%s --keep-alive %s", bin, client.ShellQuote(cond), inst)
+		c.Fix = fmt.Sprintf("Run %s autostart enable --condition=%s --keep-alive %s.", bin, client.ShellQuote(cond), inst)
 	}
 	return c, true
 }
@@ -298,7 +298,7 @@ func waitRunningTimeoutErr(ctx context.Context, inst string) error {
 	}
 	return &client.UserError{
 		Msg:  inst + " did not come back up after enabling autostart",
-		Hint: client.ShellQuote(limaCommand()) + " list",
+		Hint: fmt.Sprintf("Run %s list to check the VM state.", quotedLimaCommand()),
 		Code: "lima_autostart",
 	}
 }

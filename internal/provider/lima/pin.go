@@ -83,6 +83,11 @@ func limaCommand() string {
 	return "limactl"
 }
 
+// quotedLimaCommand returns limaCommand quoted for shell copy-paste in hints.
+func quotedLimaCommand() string {
+	return client.ShellQuote(limaCommand())
+}
+
 // EnsurePinned installs the pinned Lima release into PinnedDir if it is not
 // already present, checking the archive's SHA-256 digest before extracting.
 // It returns the path to the pinned limactl binary.

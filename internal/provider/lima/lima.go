@@ -150,7 +150,7 @@ func (Provider) Create(ctx context.Context, req provider.Request) (client.Host, 
 	if in, err := find(ctx, inst); err != nil {
 		return client.Host{}, err
 	} else if in != nil {
-		return client.Host{}, &client.UserError{Msg: "Lima already has an instance called " + inst, Hint: "Pick another name, or delete the instance with limactl delete " + client.ShellQuote(inst) + ".", Code: "instance_exists"}
+		return client.Host{}, &client.UserError{Msg: "Lima already has an instance called " + inst, Hint: "Pick another name, or delete the instance with " + quotedLimaCommand() + " delete " + client.ShellQuote(inst) + ".", Code: "instance_exists"}
 	}
 	if goos != "darwin" {
 		fmt.Fprintf(out, "  ! Lima with QEMU cannot stop %s from reaching this machine's loopback services.\n", req.Name)
@@ -238,7 +238,7 @@ func discard(ctx context.Context, inst, problem, hint string) error {
 	if _, err := provider.Exec(ctx, install, limaCommand(), "delete", "--force", inst); err != nil {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("%s, and host create could not delete it: %v", problem, err),
-			Hint: "Run limactl delete --force " + client.ShellQuote(inst) + ", then " + lowerLead(hint),
+			Hint: "Run " + quotedLimaCommand() + " delete --force " + client.ShellQuote(inst) + ", then " + lowerLead(hint),
 			Code: "lima_vm",
 		}
 	}

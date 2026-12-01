@@ -58,7 +58,7 @@ func TestLoopbackCheck(t *testing.T) {
 		{b, "absent", false, "box can reach services on your Mac's loopback address", open("absent")},
 		{b, "qemu", false, "Lima with QEMU cannot stop box from reaching this machine's loopback services", "Run untrusted work on a remote host: " + brand.Name + " host add."},
 		{recorded, provider.MachineName("ltest"), false, "box can reach services on your Mac's loopback address", open(provider.MachineName("ltest"))},
-		{b, "nope", false, "Lima has no instance called nope", "limactl list"},
+		{b, "nope", false, "Lima has no instance called nope", "Run limactl list to see your Lima VMs."},
 	} {
 		in, err := parseList(tc.list, tc.inst)
 		if err != nil {
@@ -78,7 +78,7 @@ func TestLoopbackCheck(t *testing.T) {
 	// On a Mac, a new VM uses vz, so the way out is a new host.
 	goos = "darwin"
 	in, _ := parseList(b, "qemu")
-	if c := loopbackCheck("box", "qemu", in); c.OK || c.Fix != "Run "+brand.Name+" host destroy box, then "+brand.Name+" host create lima box." {
+	if c := loopbackCheck("box", "qemu", in); c.OK || c.Fix != "Run "+brand.Name+" host rm box --destroy, then "+brand.Name+" host create lima box." {
 		t.Errorf("a QEMU VM on a Mac: %+v", c)
 	}
 	// Unusual host/instance names are shell-quoted in Fix commands.
@@ -96,7 +96,7 @@ func TestLoopbackCheckReadsLimactl(t *testing.T) {
 	h := client.Host{Name: "dev", Machine: &client.Machine{Provider: "lima", ID: provider.MachineName("dev")}}
 	path := os.Getenv("PATH")
 	t.Setenv("PATH", t.TempDir())
-	if c := LoopbackCheck(ctx, h); c.OK || !strings.HasPrefix(c.Detail, "could not read the VM from limactl: limactl is not installed") || c.Fix != "limactl list --json" {
+	if c := LoopbackCheck(ctx, h); c.OK || !strings.HasPrefix(c.Detail, "could not read the VM from limactl: limactl is not installed") || c.Fix != "Run limactl list --json and check that Lima responds." {
 		t.Errorf("without limactl: %+v", c)
 	}
 	t.Setenv("PATH", path)

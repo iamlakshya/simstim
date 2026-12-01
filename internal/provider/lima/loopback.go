@@ -24,13 +24,14 @@ const LoopbackName = "laptop loopback"
 // for a vz VM with networkOpts.hostLoopback set to false, in settings that
 // the running VM started with.
 func LoopbackCheck(ctx context.Context, h client.Host) api.Check {
+	qbin := quotedLimaCommand()
 	if h.Machine == nil {
-		return api.Check{ID: "laptop-loopback", Name: LoopbackName, Detail: h.Name + " was not made by host create lima", Fix: "limactl list"}
+		return api.Check{ID: "laptop-loopback", Name: LoopbackName, Detail: h.Name + " was not made by host create lima", Fix: "Run " + qbin + " list to see your Lima VMs."}
 	}
 	inst := h.Machine.ID
 	in, err := find(ctx, inst)
 	if err != nil {
-		return api.Check{ID: "laptop-loopback", Name: LoopbackName, Detail: "could not read the VM from limactl: " + err.Error(), Fix: "limactl list --json"}
+		return api.Check{ID: "laptop-loopback", Name: LoopbackName, Detail: "could not read the VM from limactl: " + err.Error(), Fix: "Run " + qbin + " list --json and check that Lima responds."}
 	}
 	c := loopbackCheck(h.Name, inst, in)
 	if in == nil || in.VMType != "vz" {
@@ -39,7 +40,7 @@ func LoopbackCheck(ctx context.Context, h client.Host) api.Check {
 	if !c.OK && ownLoopbackClosed(in.Dir) {
 		// The VM's own lima.yaml closes the path, so override.yaml opens it.
 		qinst := client.ShellQuote(inst)
-		c.Fix = fmt.Sprintf("Remove networkOpts.hostLoopback from %s, then run limactl stop %s, then limactl start %s.", overridePath(), qinst, qinst)
+		c.Fix = fmt.Sprintf("Remove networkOpts.hostLoopback from %s, then run %s stop %s, then %s start %s.", overridePath(), qbin, qinst, qbin, qinst)
 	}
 	if in.Status == "Running" && changedSinceStart(in) {
 		// limactl lists the settings that Lima loads now. A running VM
@@ -49,7 +50,7 @@ func LoopbackCheck(ctx context.Context, h client.Host) api.Check {
 		if c.OK {
 			qinst := client.ShellQuote(inst)
 			c.OK, c.Detail = false, restart
-			c.Fix = fmt.Sprintf("Run limactl stop %s, then limactl start %s.", qinst, qinst)
+			c.Fix = fmt.Sprintf("Run %s stop %s, then %s start %s.", qbin, qinst, qbin, qinst)
 		} else {
 			// The Try that closes the path ends with a restart already.
 			c.Detail = restart + ", and they let " + h.Name + " reach services on your Mac's loopback address"
@@ -121,9 +122,10 @@ func ownLoopbackClosed(dir string) bool {
 // loopbackCheck judges one instance of `limactl list --json`.
 func loopbackCheck(host, inst string, in *instance) api.Check {
 	c := api.Check{ID: "laptop-loopback", Name: LoopbackName}
+	qbin := quotedLimaCommand()
 	switch {
 	case in == nil:
-		c.Detail, c.Fix = "Lima has no instance called "+inst, "limactl list"
+		c.Detail, c.Fix = "Lima has no instance called "+inst, "Run "+qbin+" list to see your Lima VMs."
 	case in.VMType != "vz":
 		driver := in.VMType
 		switch driver {
@@ -137,7 +139,7 @@ func loopbackCheck(host, inst string, in *instance) api.Check {
 		if goos == "darwin" {
 			// On a Mac, a new VM uses vz, which closes the path.
 			qhost := client.ShellQuote(host)
-			c.Fix = "Run " + brand.Name + " host destroy " + qhost + ", then " + brand.Name + " host create lima " + qhost + "."
+			c.Fix = "Run " + brand.Name + " host rm " + qhost + " --destroy, then " + brand.Name + " host create lima " + qhost + "."
 		}
 	case closed(in):
 		c.OK, c.Detail = true, host+" cannot reach services on your Mac's loopback address"
@@ -145,7 +147,7 @@ func loopbackCheck(host, inst string, in *instance) api.Check {
 		// Lima leaves hostLoopback true by default, and older Lima versions omit it.
 		qinst := client.ShellQuote(inst)
 		c.Detail = host + " can reach services on your Mac's loopback address"
-		c.Fix = fmt.Sprintf("Run limactl stop %s, then limactl edit --set '.networkOpts.hostLoopback = false' %s, then limactl start %s.", qinst, qinst, qinst)
+		c.Fix = fmt.Sprintf("Run %s stop %s, then %s edit --set '.networkOpts.hostLoopback = false' %s, then %s start %s.", qbin, qinst, qbin, qinst, qbin, qinst)
 	}
 	return c
 }
