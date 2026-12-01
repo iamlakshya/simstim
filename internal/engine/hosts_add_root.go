@@ -291,7 +291,7 @@ func (e *Engine) CaptureHostBaseline(ctx context.Context, h client.Host) (client
 	if err != nil {
 		return client.HostBaseline{}, false
 	}
-	return captureAddBaselineWithWarn(cctx, t, h.Name, NoopObserver{})
+	return captureAddBaselineWithWarn(cctx, t, h.Name, NopObserver{})
 }
 
 // InstallHostHelperWithBaseline captures the pre-install home baseline and
@@ -303,7 +303,7 @@ func (e *Engine) InstallHostHelperWithBaseline(ctx context.Context, h client.Hos
 	if err != nil {
 		return client.HostBaseline{}, false, err
 	}
-	baseline, hasBaseline := captureAddBaselineWithWarn(cctx, t, h.Name, NoopObserver{})
+	baseline, hasBaseline := captureAddBaselineWithWarn(cctx, t, h.Name, NopObserver{})
 	if err := client.Install(cctx, t, p); err != nil {
 		return client.HostBaseline{}, false, err
 	}

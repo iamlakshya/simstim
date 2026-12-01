@@ -299,10 +299,9 @@ func (m *Model) attachTo(h *hostConn, id, name string) tea.Cmd {
 	if m.handingOff() || m.jacking != nil {
 		return nil
 	}
-	s, warnCmd := m.refreshSettings()
 	name = client.CleanLine(name) // only drawn, in the notices after the attach
 	o := client.AttachOptions{
-		Host: h.host, Session: id, Settings: s, State: m.attach,
+		Host: h.host, Session: id, Settings: m.settings, State: m.attach,
 		// The launcher has let go of the terminal, so SSH may prompt.
 		Interactive: true,
 	}
@@ -316,8 +315,9 @@ func (m *Model) attachTo(h *hostConn, id, name string) tea.Cmd {
 	}(save)
 	if m.handoff {
 		m.pendingAttach = &pendingAttach{opts: o, host: host, id: id, name: name}
-		return tea.Batch(warnCmd, m.quitForHandoffAfter(save))
+		return m.quitForHandoffAfter(save)
 	}
+	_, warnCmd := m.refreshSettings()
 	x := &funcExec{run: func(in, out *os.File) error {
 		if fresh, warn := readBackendSettings(be); warn == "" {
 			o.Settings = fresh

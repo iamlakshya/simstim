@@ -303,12 +303,19 @@ func renderToastWithin(t toast, w, budget int) []string {
 		keep := min(len(msgLines), msgCap)
 		out = append(out, msgLines[:keep]...)
 		if len(msgLines) > keep {
-			out[keep-1] = trunc(out[keep-1], max(w-1, 1)) + sFaint.Render("…")
+			out[keep-1] = appendEllipsis(out[keep-1], w)
 		}
 	}
 	hintLine := hintLines[0]
 	if len(hintLines) > 1 {
-		hintLine = trunc(hintLine, max(w-1, 1)) + sFaint.Render("…")
+		hintLine = appendEllipsis(hintLine, w)
 	}
 	return append(out, hintLine)
+}
+
+func appendEllipsis(line string, w int) string {
+	if cells(line) >= w {
+		return trunc(line, w)
+	}
+	return line + sFaint.Render("…")
 }

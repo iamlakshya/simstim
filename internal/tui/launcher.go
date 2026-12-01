@@ -11,7 +11,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client"
 )
 
 // The launcher (docs/contributing/ux-spec.md 2.2 and 2.3) is one list in one column, with no

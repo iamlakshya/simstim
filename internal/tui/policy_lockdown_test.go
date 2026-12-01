@@ -24,6 +24,9 @@ func newModelHarness(t *testing.T, m *Model, be *fakeBackend) *harness {
 	m.after = func(d time.Duration, msg tea.Msg) tea.Cmd {
 		return func() tea.Msg { return timerMsg{d, msg} }
 	}
+	m.exec = func(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd {
+		return func() tea.Msg { return fn(c.Run()) }
+	}
 	hs := &harness{t: t, m: m, be: be, clock: now, results: make(chan tea.Msg, 4096)}
 	t.Cleanup(m.Close)
 	hs.send(tea.WindowSizeMsg{Width: 100, Height: 24})
@@ -127,7 +130,7 @@ func TestPolicySheetCleansUntrustedHeaderAndDoorText(t *testing.T) {
 		}
 	}
 	raw := ps.view(hs.m)
-	if strings.Contains(raw, "https://evil.example") {
+	if strings.Contains(raw, "\x1b]8;") {
 		t.Errorf("OSC hyperlink survived into policy sheet render:\n%q", raw)
 	}
 }

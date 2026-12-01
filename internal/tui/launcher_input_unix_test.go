@@ -180,7 +180,7 @@ func TestLauncherRefusesAttachHandoffWhenReaderStuckInRealProgram(t *testing.T) 
 			}
 
 			// A second launcher start on the stuck terminal fails before opening a reader.
-			if err2 := runWith(context.Background(), be, Options{Now: func() time.Time { return now }}); !errors.Is(err2, keyread.ErrStuck) {
+			if err2 := runWith(context.Background(), be, Options{Now: func() time.Time { return now }, deps: deps}); !errors.Is(err2, keyread.ErrStuck) {
 				t.Fatalf("second runWith on stuck terminal = %v, want keyread.ErrStuck", err2)
 			}
 

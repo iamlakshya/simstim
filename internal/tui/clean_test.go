@@ -180,8 +180,12 @@ func TestHiddenSecretNameIsRefused(t *testing.T) {
 			t.Fatalf("the resume went on: %q", be.callList())
 		}
 	}
-	if out := plainScreen(hs.m); !strings.Contains(out, "is not a name.") {
-		t.Fatalf("no refusal:\n%s", out)
+	out := plainScreen(hs.m)
+	if !strings.Contains(out, `asks for a secret named "GH_TOKEN\u200b"`) {
+		t.Fatalf("no refusal headline:\n%s", out)
+	}
+	if len(hs.m.toasts.shown) == 0 || !strings.Contains(hs.m.toasts.shown[0].text, "is not a name.") {
+		t.Fatalf("no refusal toast: %+v", hs.m.toasts.shown)
 	}
 	checkClean(t, "the refusal", hs.m.render())
 }

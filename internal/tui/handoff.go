@@ -19,15 +19,14 @@ type runScope struct {
 }
 
 func newRunScope(root context.Context) runScope {
-	if root == nil {
-		root = context.Background()
-	}
 	return runScope{rootFn: func() context.Context { return root }}
 }
 
 func (s *runScope) root() context.Context {
 	if s.rootFn != nil {
-		return s.rootFn()
+		if ctx := s.rootFn(); ctx != nil {
+			return ctx
+		}
 	}
 	return context.Background()
 }
@@ -38,9 +37,6 @@ func (m *Model) rootContext() context.Context {
 
 // openBg starts a fresh background command context for one tea.Program run.
 func (m *Model) openBg(parent context.Context) {
-	if parent == nil {
-		parent = context.Background()
-	}
 	bgCtx, cancel := context.WithCancel(parent)
 	m.scope.mu.Lock()
 	if m.scope.cancel != nil {
@@ -106,15 +102,19 @@ func (m *Model) loadSSHHosts() tea.Cmd {
 }
 
 func (m *Model) resumeAfterAttach(msg attachDoneMsg) tea.Cmd {
-	return m.resumeAfterHandoff(false, func() tea.Cmd { return m.onAttachEnded(msg) })
+	return m.resumeAfterHandoffWith(false, func() tea.Cmd { return m.onAttachEnded(msg) })
 }
 
 func (m *Model) resumeAfterExec(msg tea.Msg) tea.Cmd {
 	_, keepRootExec := msg.(sandboxRootDoneMsg)
-	return m.resumeAfterHandoff(keepRootExec, func() tea.Cmd { _, cmd := m.Update(msg); return cmd })
+	return m.resumeAfterHandoffWith(keepRootExec, func() tea.Cmd { _, cmd := m.Update(msg); return cmd })
 }
 
-func (m *Model) resumeAfterHandoff(keepRootExec bool, after func() tea.Cmd) tea.Cmd {
+func (m *Model) resumeAfterHandoff(after func() tea.Cmd) tea.Cmd {
+	return m.resumeAfterHandoffWith(false, after)
+}
+
+func (m *Model) resumeAfterHandoffWith(keepRootExec bool, after func() tea.Cmd) tea.Cmd {
 	m.clearHandoff()
 	m.ticking = false
 	m.preview.inflight = false

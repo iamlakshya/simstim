@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -25,78 +24,16 @@ func (m *Model) settingsPath() string {
 }
 
 // splitEditorCommand splits a shell-style $VISUAL or $EDITOR string into argv
-// words, honouring single quotes, double quotes and backslash escapes so
-// editor paths containing spaces (for example on macOS) and quoted flags run.
+// words using the shared client shell-word parser so editor paths containing
+// spaces and quoted flags run.
 func splitEditorCommand(raw string) ([]string, error) {
-	var args []string
-	var cur strings.Builder
-	inToken := false
-	var quote byte
-	escaped := false
-
-	for i := range len(raw) {
-		c := raw[i]
-		if escaped {
-			cur.WriteByte(c)
-			inToken = true
-			escaped = false
-			continue
-		}
-		if quote == '\'' {
-			if c == '\'' {
-				quote = 0
-			} else {
-				cur.WriteByte(c)
-			}
-			inToken = true
-			continue
-		}
-		if quote == '"' {
-			switch c {
-			case '"':
-				quote = 0
-			case '\\':
-				if i+1 < len(raw) {
-					next := raw[i+1]
-					if next == '"' || next == '\\' || next == '$' || next == '`' {
-						escaped = true
-						continue
-					}
-				}
-				cur.WriteByte(c)
-			default:
-				cur.WriteByte(c)
-			}
-			inToken = true
-			continue
-		}
-		switch c {
-		case '\\':
-			escaped = true
-			inToken = true
-		case '\'', '"':
-			quote = c
-			inToken = true
-		case ' ', '\t', '\r', '\n':
-			if inToken {
-				args = append(args, cur.String())
-				cur.Reset()
-				inToken = false
-			}
-		default:
-			cur.WriteByte(c)
-			inToken = true
-		}
-	}
-	if escaped || quote != 0 {
+	args, err := client.SplitShellWords(raw)
+	if err != nil {
 		return nil, &client.UserError{
-			Msg:  "the editor command has an unclosed quote or trailing escape",
+			Msg:  "the editor command is not valid: " + err.Error(),
 			Hint: "Fix $VISUAL or $EDITOR so quotes are balanced.",
 			Code: "editor_failed",
 		}
-	}
-	if inToken {
-		args = append(args, cur.String())
 	}
 	return args, nil
 }
@@ -137,7 +74,7 @@ func (m *Model) openSettings() tea.Cmd {
 		}
 		// The user's own editor, from their $VISUAL or $EDITOR; no timeout,
 		// since they edit for as long as they like.
-		cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], path)...) //nolint:gosec // G702: see above
+		cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], path)...) //nolint:gosec // G702: user-configured $VISUAL/$EDITOR parsed via client.SplitShellWords
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, out
 		return cmd.Run()
 	}}

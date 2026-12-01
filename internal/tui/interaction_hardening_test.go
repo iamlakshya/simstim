@@ -40,8 +40,8 @@ func TestSearchMouseClickAndWheelUseSearchResults(t *testing.T) {
 
 	clickRow0 := tea.MouseClickMsg{X: hs.m.geo.x + 2, Y: hs.m.geo.listY, Button: tea.MouseLeft}
 	hs.send(clickRow0)
-	if len(be.attached) != 1 || be.attached[0] != "beta/b1111111" {
-		t.Fatalf("search click from scrHosts attached %v, want [beta/b1111111]", be.attached)
+	if len(be.attached) != 1 || be.attached[0].Host.Name != "beta" || be.attached[0].Session != "b1111111" {
+		t.Fatalf("search click from scrHosts attached %+v, want [beta/b1111111]", be.attached)
 	}
 
 	// 2. Search from scrSessions, wheel moves m.prompt.sel (not m.selIdx), and click attaches result.
@@ -63,8 +63,8 @@ func TestSearchMouseClickAndWheelUseSearchResults(t *testing.T) {
 	// Clicking row 1 (already selected) attaches alpha-two (a2222222).
 	clickRow1 := tea.MouseClickMsg{X: hs2.m.geo.x + 2, Y: hs2.m.geo.listY + 1, Button: tea.MouseLeft}
 	hs2.send(clickRow1)
-	if len(be.attached) != 2 || be.attached[1] != "alpha/a2222222" {
-		t.Fatalf("search click on row 1 attached %v, want second attach alpha/a2222222", be.attached)
+	if len(be.attached) != 2 || be.attached[1].Host.Name != "alpha" || be.attached[1].Session != "a2222222" {
+		t.Fatalf("search click on row 1 attached %+v, want second attach alpha/a2222222", be.attached)
 	}
 }
 

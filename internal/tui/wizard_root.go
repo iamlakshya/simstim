@@ -136,7 +136,7 @@ func (w *wizard) printRootStepScript(m *Model) tea.Cmd {
 	})
 }
 
-func (w *wizard) onSandboxRootScript(m *Model, msg sandboxRootScriptMsg) tea.Cmd {
+func (w *wizard) onSandboxRootScript(msg sandboxRootScriptMsg) tea.Cmd {
 	if !w.owns(msg.owner, msg.seq) || w.step != wzRootStep || !w.run {
 		return nil
 	}

@@ -30,7 +30,7 @@ func (r sessRow) key() sessKey { return sessKey{r.h.name(), r.s.ID} }
 // its cached slice in O(hosts) with zero allocations on navigation or frames.
 type rowsHostStamp struct {
 	h          *hostConn
-	status     hostStatus
+	status     connStatus
 	changes    int
 	ptr        *client.Session
 	length     int

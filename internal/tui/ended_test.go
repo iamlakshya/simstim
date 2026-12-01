@@ -480,7 +480,6 @@ func TestDemoHasAnAgentTheMemoryCapStopped(t *testing.T) {
 }
 
 func TestEndedHintsFollowConfiguredKeymap(t *testing.T) {
-	t.Cleanup(func() { commands = registry() })
 	// Rebound resume and delete keys appear in endedSteps, endedHints, endHint and openEnded.
 	be := newFakeBackend()
 	s1 := client.DefaultSettings()

@@ -213,7 +213,7 @@ func (m *Model) onAnswerSaved(msg answerSavedMsg) tea.Cmd {
 	}
 	form, line := m.waiting(msg.req)
 	if (msg.req.form != nil || msg.req.line != nil) && form == nil && line == nil {
-		m.cancelPlacement(msg.req.resID)
+		cmds = append(cmds, m.cancelPlacement(msg.req.resID))
 		return tea.Batch(cmds...)
 	}
 	cmds = append(cmds, m.startAgain(msg.req))

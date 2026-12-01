@@ -32,7 +32,7 @@ func (w *wizard) onMsg(m *Model, msg tea.Msg) tea.Cmd {
 	case sandboxRootSavedMsg:
 		return w.onSandboxRootSaved(m, msg)
 	case sandboxRootScriptMsg:
-		return w.onSandboxRootScript(m, msg)
+		return w.onSandboxRootScript(msg)
 	case sandboxSavedMsg:
 		return w.onSandboxSaved(m, msg)
 	}

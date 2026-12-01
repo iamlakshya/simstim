@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/onboard"
@@ -287,7 +288,7 @@ type baselineFakeBackend struct {
 
 func (b *baselineFakeBackend) InstallWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, error) {
 	b.installBaselineCalls.Add(1)
-	if err := b.fakeBackend.Install(ctx, h, p); err != nil {
+	if err := b.Install(ctx, h, p); err != nil {
 		return client.HostBaseline{}, false, err
 	}
 	return client.HostBaseline{Files: map[string]string{".bashrc": "abc"}}, true, nil
@@ -390,7 +391,7 @@ func TestWizardCliHintQuotesArgumentsAndProbeErrorAndDetachKeyAndClock(t *testin
 	m.settings.Attach.DetachKey = "ctrl+]"
 	wz.act = onboard.Action{Kind: onboard.ActInstall}
 	wz.act.Agent.Title = "Claude"
-	wz.act.Agent.Setup.Install = "curl ... | sh"
+	wz.act.Agent.Setup = &agents.Setup{Install: "curl ... | sh"}
 	wz.act.Args.Name = "install-claude"
 	_, body, _ := wz.runView(m, 80)
 	joined := strings.Join(body, "\n")

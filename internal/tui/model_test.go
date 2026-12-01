@@ -577,7 +577,7 @@ func TestWizardSSHNeedsThePrompt(t *testing.T) {
 	hs.key("enter")
 	w := hs.m.modal.(*wizard)
 	_, hint := errText(w.err)
-	if want := brand.Name + " host add box me@box.example"; !strings.HasPrefix(hint, want) {
+	if want := brand.Name + " host add box " + client.ShellQuote("me@box.example"); !strings.HasPrefix(hint, want) {
 		t.Fatalf("hint %q, want it to start with %q", hint, want)
 	}
 }

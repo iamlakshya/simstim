@@ -15,13 +15,13 @@ func TestRowsCacheZeroAllocsOnMoveSelAndRebuildsOnChange(t *testing.T) {
 	list := make([]client.Session, 300)
 	for i := range list {
 		list[i] = client.Session{
-			ID:        fmt.Sprintf("s%07d", i),
-			Name:      fmt.Sprintf("work-%03d", i),
-			Agent:     "claude",
-			Cwd:       "/work/app",
-			State:     api.StateIdle,
-			Alive:     true,
-			StartedAt: now.Add(-time.Duration(i) * time.Minute),
+			ID:    fmt.Sprintf("s%07d", i),
+			Name:  fmt.Sprintf("work-%03d", i),
+			Agent: "claude",
+			Cwd:   "/work/app",
+			State: api.StateIdle,
+			Alive: true,
+			Since: now.Add(-time.Duration(i) * time.Minute),
 		}
 	}
 	be.state["box"] = &fakeHost{sessions: list}
@@ -110,11 +110,13 @@ func TestTracesAndActivityPrunedOnDisappearedSessionsAndRemovedHost(t *testing.T
 }
 
 func TestPickerMatchesCachedAcrossNavigation(t *testing.T) {
+	const alpha = "abcdefghijklmnopqrstuvwxyz234567"
 	rows := make([]PickRow, 200)
 	for i := range rows {
+		id := fmt.Sprintf("p2aaaa%c%c", alpha[(i/32)%32], alpha[i%32])
 		rows[i] = PickRow{
 			Host:    "box",
-			Session: client.Session{ID: fmt.Sprintf("p%07d", i), Name: fmt.Sprintf("task-%03d", i), State: api.StateIdle, Alive: true},
+			Session: client.Session{ID: id, Name: fmt.Sprintf("task-%03d", i), State: api.StateIdle, Alive: true},
 		}
 	}
 	p := newPicker("Pick", rows, func() time.Time { return now })
