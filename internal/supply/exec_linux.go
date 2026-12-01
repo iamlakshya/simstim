@@ -164,13 +164,6 @@ func sanitizeMemfdName(name string) string {
 	return b.String()
 }
 
-func shortHex(h string) string {
-	if len(h) > 12 {
-		return h[:12]
-	}
-	return h
-}
-
 func newDigestMismatchError(spec VerifiedSpec, detail string) *DigestMismatchError {
 	label := strings.TrimSpace(spec.Name)
 	if label == "" {

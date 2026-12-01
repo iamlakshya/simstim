@@ -120,3 +120,10 @@ func IsDigestMismatch(err error) bool {
 	var dm *DigestMismatchError
 	return errors.As(err, &dm)
 }
+
+func shortHex(h string) string {
+	if len(h) > 12 {
+		return h[:12]
+	}
+	return h
+}
