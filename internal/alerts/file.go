@@ -2,6 +2,7 @@ package alerts
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -20,6 +22,7 @@ import (
 const (
 	maxAlertsFileBytes = 1 << 20
 	maxTokenFileBytes  = 16 << 10
+	configLockWait     = 5 * time.Second
 )
 
 // readBoundedRegular opens path without blocking on special files, validates
@@ -128,23 +131,66 @@ func readToken(path string) (string, error) {
 	return tok, nil
 }
 
-// Save checks c and writes it to path, mode 0600, so that a reader sees the
-// old file or the new one and never half of one.
-func Save(path string, c api.AlertsConfig) error {
+func configLockPath(path string) string { return path + ".lock" }
+
+func encodeConfig(c api.AlertsConfig) ([]byte, error) {
 	s, err := Check(c)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkTokenFiles(s); err != nil {
-		return err
+		return nil, err
 	}
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "# Alerts for %s sessions on this host: which events to send, and where.\n", brand.DisplayName)
 	fmt.Fprintf(&buf, "# Written by `%s host alerts set`. You may edit it by hand; keep it mode 0600.\n\n", brand.Name)
 	if err := toml.NewEncoder(&buf).Encode(c); err != nil {
-		return fmt.Errorf("encode alerts.toml: %w", err)
+		return nil, fmt.Errorf("encode alerts.toml: %w", err)
 	}
-	return writeFile(path, buf.Bytes())
+	return buf.Bytes(), nil
+}
+
+// Save checks c and writes it to path, mode 0600, under an exclusive lock so
+// concurrent writers cannot clobber one another and a reader always sees the
+// old file or the new one and never half of one.
+func Save(path string, c api.AlertsConfig) error {
+	data, err := encodeConfig(c)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("make %s: %w", dir, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), configLockWait)
+	defer cancel()
+	return withLock(ctx, configLockPath(path), func(*os.File) error {
+		return writeFile(path, data)
+	})
+}
+
+// Update serialises a read-modify-write update to path under an exclusive lock.
+// fn receives the current config (when exists is true) and any read/parse error,
+// and returns the replacement config to validate and publish atomically.
+func Update(path string, fn func(current api.AlertsConfig, exists bool, readErr error) (api.AlertsConfig, error)) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("make %s: %w", dir, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), configLockWait)
+	defer cancel()
+	return withLock(ctx, configLockPath(path), func(*os.File) error {
+		old, exists, readErr := Read(path)
+		next, err := fn(old, exists, readErr)
+		if err != nil {
+			return err
+		}
+		data, err := encodeConfig(next)
+		if err != nil {
+			return err
+		}
+		return writeFile(path, data)
+	})
 }
 
 func writeFile(path string, data []byte) error {

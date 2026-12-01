@@ -57,21 +57,31 @@ func AlertsGet() api.AlertsInfo {
 }
 
 // AlertsSet writes this host's alerts file: the whole of it, or with Add,
-// new destinations and settings over the file's.
+// new destinations and settings over the file's under an exclusive lock.
 func AlertsSet(a api.AlertsSetArgs) (api.AlertsInfo, error) {
 	path := paths.AlertsConfig()
-	c := a.Config
 	if a.Add {
-		old, exists, err := alerts.Read(path)
+		var readFailed bool
+		err := alerts.Update(path, func(old api.AlertsConfig, exists bool, readErr error) (api.AlertsConfig, error) {
+			if readErr != nil {
+				readFailed = true
+				return api.AlertsConfig{}, readErr
+			}
+			if exists {
+				return alerts.Merge(old, a.Config), nil
+			}
+			return a.Config, nil
+		})
 		if err != nil {
-			msg, _ := errorParts(err)
-			return api.AlertsInfo{}, UserError("alerts", "cannot add to the alerts file: "+msg, "Write it whole, without --add, or fix "+homeRelative(path)+".")
+			if readFailed {
+				msg, _ := errorParts(err)
+				return api.AlertsInfo{}, UserError("alerts", "cannot add to the alerts file: "+msg, "Write it whole, without --add, or fix "+homeRelative(path)+".")
+			}
+			return api.AlertsInfo{}, alertsError(err)
 		}
-		if exists {
-			c = alerts.Merge(old, a.Config)
-		}
+		return AlertsGet(), nil
 	}
-	if err := alerts.Save(path, c); err != nil {
+	if err := alerts.Save(path, a.Config); err != nil {
 		return api.AlertsInfo{}, alertsError(err)
 	}
 	return AlertsGet(), nil

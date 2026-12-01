@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -74,4 +75,46 @@ func TestCommandSinkKillsOrphanedChildrenOnErrWaitDelay(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("background child pid %d is still alive after commandSink.send returned", pid)
+}
+
+func TestUpdateSerializesConcurrentMerges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alerts.toml")
+	const n = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			add := api.AlertsConfig{
+				Destinations: []api.AlertDestination{{Type: "command", Run: "echo dest-" + strconv.Itoa(idx)}},
+			}
+			errs <- Update(path, func(old api.AlertsConfig, exists bool, readErr error) (api.AlertsConfig, error) {
+				if readErr != nil {
+					return api.AlertsConfig{}, readErr
+				}
+				if exists {
+					return Merge(old, add), nil
+				}
+				return add, nil
+			})
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent Update failed: %v", err)
+		}
+	}
+	got, exists, err := Read(path)
+	if err != nil || !exists {
+		t.Fatalf("Read = (%+v, %v, %v)", got, exists, err)
+	}
+	if len(got.Destinations) != n {
+		t.Fatalf("got %d destinations after %d concurrent updates, want %d", len(got.Destinations), n, n)
+	}
 }
