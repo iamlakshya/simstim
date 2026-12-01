@@ -731,3 +731,13 @@ func TestSandboxFakeVMMLifecycle(t *testing.T) {
 		t.Errorf("fc.json still exists after Destroy")
 	}
 }
+
+func TestParseVersionSkipsNonSemverPreamble(t *testing.T) {
+	out := "Firecracker build info\nFirecracker v1.18.0\n"
+	if got := ParseVersion(out); got != "1.18.0" {
+		t.Fatalf("ParseVersion(%q) = %q, want %q", out, got, "1.18.0")
+	}
+	if got := ParseVersion("Firecracker build\n"); got != "" {
+		t.Fatalf("ParseVersion(non-semver) = %q, want empty", got)
+	}
+}

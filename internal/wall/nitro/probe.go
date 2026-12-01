@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
@@ -67,13 +65,8 @@ func defaultProbeDeps() ProbeDeps {
 		GuestEFIPath:  DefaultGuestEFIPath,
 		ArtefactFile:  paths.ArtefactFile,
 		VerifySHA256:  microvm.VerifyFileSHA256,
-		CurrentUser: func() string {
-			if u, err := user.Current(); err == nil && u != nil && u.Username != "" {
-				return u.Username
-			}
-			return ""
-		},
-		RunCmd: procrun.RunCmd,
+		CurrentUser:   microvm.DefaultCurrentUser,
+		RunCmd:        procrun.RunCmd,
 	}
 }
 
@@ -172,7 +165,8 @@ func ProbeWith(ctx context.Context, d ProbeDeps) wall.Probe {
 	}
 	ver, verr := probeVMMVersion(ctx, d, vmmPath, facts)
 	if verr != nil {
-		p.Reason = verr.Error()
+		reason, _, _ := strings.Cut(verr.Error(), ". Try:")
+		p.Reason = strings.TrimSpace(reason)
 		p.Fix = brand.HostBinary + " wall install firecracker"
 		return p
 	}
@@ -182,7 +176,7 @@ func ProbeWith(ctx context.Context, d ProbeDeps) wall.Probe {
 	if d.GuestEFIPath != nil {
 		efiPath = d.GuestEFIPath()
 	}
-	if efiPath == "" || !pathExists(d.Stat, efiPath) {
+	if efiPath == "" || !microvm.PathExists(d.Stat, efiPath) {
 		facts["guest_efi"] = "missing"
 		p.Reason = "Nitro Sandboxes require an EFI-stub guest kernel (guest-efi); ELF vmlinux cannot boot Nitro"
 		p.Fix = "install the pinned guest-efi kernel or use a KVM host until Nitro EC2 support is verified"
@@ -231,7 +225,7 @@ func probeDevice(p *wall.Probe, d ProbeDeps) bool {
 				displayUser = "$USER"
 			}
 			p.Reason = fmt.Sprintf("/dev/nitro_enclaves is not open to %s (%v)", displayUser, err)
-			p.Fix = nitroAccessFix(username, hasBin(d.LookPath, "setfacl"))
+			p.Fix = nitroAccessFix(username, microvm.HasBin(d.LookPath, "setfacl"))
 			return false
 		}
 	}
@@ -246,11 +240,11 @@ func probeVMMBinary(p *wall.Probe, d ProbeDeps, pins firecracker.ArchPins) (stri
 	}
 	found := ""
 	if d.ArtefactFile != nil && pins.VMM.SHA256 != "" {
-		if cand := d.ArtefactFile(pins.VMM.SHA256); cand != "" && pathExists(d.Stat, cand) {
+		if cand := d.ArtefactFile(pins.VMM.SHA256); cand != "" && microvm.PathExists(d.Stat, cand) {
 			found = cand
 		}
 	}
-	if found == "" && rp.VMM != "" && pathExists(d.Stat, rp.VMM) {
+	if found == "" && rp.VMM != "" && microvm.PathExists(d.Stat, rp.VMM) {
 		found = rp.VMM
 	}
 	if found == "" {
@@ -282,7 +276,7 @@ func probeVMMVersion(ctx context.Context, d ProbeDeps, vmmPath string, facts map
 	if err != nil {
 		return "", fmt.Errorf("run %s --version: %w", vmmPath, err)
 	}
-	ver := parseFirecrackerVersion(string(out))
+	ver := firecracker.ParseVersion(string(out))
 	if ver == "" {
 		return "", fmt.Errorf("firecracker version output from %s could not be parsed (Nitro requires %s or later)", vmmPath, MinFirecrackerVersion)
 	}
@@ -293,71 +287,17 @@ func probeVMMVersion(ctx context.Context, d ProbeDeps, vmmPath string, facts map
 	return ver, nil
 }
 
-func parseFirecrackerVersion(out string) string {
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Fields(line)
-		for i, f := range fields {
-			if strings.EqualFold(f, "firecracker") && i+1 < len(fields) {
-				cand := strings.TrimPrefix(fields[i+1], "v")
-				if _, err := launch.ParseSemver(cand); err == nil {
-					return cand
-				}
-			}
-		}
-		if len(fields) == 1 {
-			cand := strings.TrimPrefix(fields[0], "v")
-			if _, err := launch.ParseSemver(cand); err == nil {
-				return cand
-			}
-		}
-	}
-	return ""
-}
-
 func nitroAccessFix(username string, hasSetfacl bool) string {
 	if !hasSetfacl {
 		return "install the acl package (sudo dnf install -y acl) so setfacl can grant access to " + wallpins.NitroDevicePath
 	}
 	aclArg := `u:"$USER":rw`
 	if username != "" && username != "$USER" {
-		if shellArg(username) != username || strings.ContainsAny(username, ":/") {
-			aclArg = shellArg("u:" + username + ":rw")
+		if microvm.ShellArg(username) != username || strings.ContainsAny(username, ":/") {
+			aclArg = microvm.ShellArg("u:" + username + ":rw")
 		} else {
 			aclArg = "u:" + username + ":rw"
 		}
 	}
 	return "sudo setfacl -m " + aclArg + " " + wallpins.NitroDevicePath
-}
-
-func pathExists(stat func(string) (os.FileInfo, error), p string) bool {
-	if stat == nil || p == "" {
-		return false
-	}
-	fi, err := stat(p)
-	return err == nil && !fi.IsDir()
-}
-
-func hasBin(lookPath func(string) (string, error), name string) bool {
-	if lookPath == nil {
-		return false
-	}
-	p, err := lookPath(name)
-	return err == nil && p != ""
-}
-
-func shellArg(s string) string {
-	if s != "" && isSafeShellWord(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func isSafeShellWord(s string) bool {
-	for i := range len(s) {
-		c := s[i]
-		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' && c != '-' && c != '.' {
-			return false
-		}
-	}
-	return true
 }

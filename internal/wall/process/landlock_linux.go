@@ -8,6 +8,8 @@ import (
 	"slices"
 
 	"github.com/landlock-lsm/go-landlock/landlock"
+
+	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 // ApplyLandlock enforces filesystem (and, on ABI 6+, IPC scope) confinement on
@@ -69,7 +71,7 @@ func ApplyLandlock(cfg LandlockConfig) error {
 		Scoped:          landlock.V6.Scoped,
 	}.BestEffort()
 	if err := llCfg.Restrict(rules...); err != nil {
-		return fmt.Errorf("apply landlock rules: %w. Try: check the kernel Landlock support with host doctor", err)
+		return fmt.Errorf("apply landlock rules: %w. Try: check kernel Landlock support with %s doctor", err, brand.HostBinary)
 	}
 	return nil
 }

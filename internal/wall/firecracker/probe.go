@@ -171,7 +171,7 @@ func probeVMMVersion(ctx context.Context, d ProbeDeps, vmmPath string, facts map
 			facts["vmm_runnable"] = "false"
 			return "", fmt.Errorf("firecracker --version failed: %w", err)
 		}
-		parsed := parseFirecrackerVersion(string(out))
+		parsed := ParseVersion(string(out))
 		if parsed == "" {
 			facts["vmm_runnable"] = "false"
 			return "", fmt.Errorf("firecracker --version output %q could not be parsed", strings.TrimSpace(string(out)))
@@ -185,12 +185,16 @@ func probeVMMVersion(ctx context.Context, d ProbeDeps, vmmPath string, facts map
 	return ver, nil
 }
 
-func parseFirecrackerVersion(out string) string {
+// ParseVersion extracts the Firecracker semantic version from `firecracker --version` output.
+func ParseVersion(out string) string {
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
 		for i, f := range fields {
 			if strings.EqualFold(f, "firecracker") && i+1 < len(fields) {
-				return strings.TrimPrefix(fields[i+1], "v")
+				cand := strings.TrimPrefix(fields[i+1], "v")
+				if _, err := launch.ParseSemver(cand); err == nil {
+					return cand
+				}
 			}
 		}
 		if len(fields) == 1 {

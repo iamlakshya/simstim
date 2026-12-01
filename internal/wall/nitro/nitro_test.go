@@ -213,11 +213,12 @@ func TestProbeWithScenarios(t *testing.T) {
 		t.Fatalf("unexpected probe facts: %+v", p.Facts)
 	}
 
-	// 2. Firecracker 1.17.0 is too old for Nitro (strictly needs >= 1.18.0).
+	// 2. Firecracker 1.17.0 is too old for Nitro (strictly needs >= 1.18.0) and
+	// Reason must not carry a second embedded Try: hint alongside Fix.
 	dOldFC := baseDeps()
 	dOldFC.RunCmd = func(context.Context, string, ...string) ([]byte, error) { return []byte("Firecracker v1.17.0\n"), nil }
-	if p := ProbeWith(ctx, dOldFC); p.OK || !strings.Contains(p.Reason, "1.18.0") {
-		t.Fatalf("Firecracker 1.17.0 probe = %+v, want refusal naming 1.18.0", p)
+	if p := ProbeWith(ctx, dOldFC); p.OK || !strings.Contains(p.Reason, "1.18.0") || strings.Contains(p.Reason, "Try:") {
+		t.Fatalf("Firecracker 1.17.0 probe = %+v, want refusal naming 1.18.0 without embedded Try:", p)
 	}
 
 	// 3. Device present but unreadable -> actionable setfacl fix.
@@ -481,5 +482,27 @@ func TestAbilitiesSkipsReflinkWhenSessionDiskEmpty(t *testing.T) {
 	sb := NewSandbox(SandboxOptions{Config: firecracker.VMConfig{SessionDiskPath: ""}})
 	if ab := sb.Abilities(); ab.Reflink {
 		t.Fatalf("Abilities().Reflink = true with empty SessionDiskPath, want false")
+	}
+}
+
+func TestDriverPrepareStartReturnsWallUnavailable(t *testing.T) {
+	ctx := context.Background()
+	sb, err := (Driver{}).Prepare(ctx, wall.Spec{ID: "nprep1"})
+	if err != nil {
+		t.Fatalf("Driver.Prepare: %v", err)
+	}
+	_, err = sb.Start(ctx)
+	var ue *UnavailableError
+	if !errors.As(err, &ue) || ue.ErrorCode() != "wall_unavailable" {
+		t.Fatalf("Prepare+Start err = %T (%v), want UnavailableError(wall_unavailable)", err, err)
+	}
+}
+
+func TestNormalizeMemoryMiBHintRecommendsSessionMinimum(t *testing.T) {
+	if _, err := NormalizeMemoryMiB(32 << 20); err == nil || !strings.Contains(err.Error(), "256M") {
+		t.Fatalf("NormalizeMemoryMiB(32M) err = %v, want hint recommending 256M", err)
+	}
+	if _, err := NormalizeMemoryMiB(0); err == nil || !strings.Contains(err.Error(), "256M") {
+		t.Fatalf("NormalizeMemoryMiB(0) err = %v, want hint recommending 256M", err)
 	}
 }

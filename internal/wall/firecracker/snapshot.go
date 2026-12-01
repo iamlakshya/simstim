@@ -72,8 +72,9 @@ func (c *Client) LoadSnapshot(ctx context.Context, snapPath, memPath string, res
 // PauseAndSnapshot pauses all vCPUs and writes a Firecracker snapshot (vmstate
 // and mem) into destDir with owner-only 0600 file permissions (decision 0067,
 // DX 17). If snapshot creation or permission tightening fails after pausing, it
-// attempts to resume the VM before returning the error.
-func (s *Sandbox) PauseAndSnapshot(ctx context.Context, destDir string) error {
+// attempts to resume the VM before returning the error and joins any rollback
+// resume error onto the returned error.
+func (s *Sandbox) PauseAndSnapshot(ctx context.Context, destDir string) (err error) {
 	if err := paths.EnsurePrivateDir(destDir); err != nil {
 		return fmt.Errorf("prepare memory snapshot dir: %w", err)
 	}
@@ -85,7 +86,9 @@ func (s *Sandbox) PauseAndSnapshot(ctx context.Context, destDir string) error {
 	defer func() {
 		if !completed {
 			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = cl.ResumeVM(rctx)
+			if rerr := cl.ResumeVM(rctx); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("rollback resume VM: %w", rerr))
+			}
 			rcancel()
 		}
 	}()

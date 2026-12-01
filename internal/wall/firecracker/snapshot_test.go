@@ -424,3 +424,42 @@ func TestLoadSnapshotWaitsForListeningSocket(t *testing.T) {
 		t.Fatalf("loadSnapshot failed across bind-before-listen window: %v", err)
 	}
 }
+
+func TestPauseAndSnapshotJoinsResumeRollbackError(t *testing.T) {
+	dir := testhome.TempDir(t, "fcresumeerr")
+	apiSock := filepath.Join(dir, "fc.sock")
+
+	ln, err := net.Listen("unix", apiSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/vm", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["state"] == "Resumed" {
+			http.Error(w, "resume exploded", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/snapshot/create", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "disk full during snapshot", http.StatusInternalServerError)
+	})
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	sb := NewSandbox(SandboxOptions{
+		Config: VMConfig{APISocket: apiSock},
+	})
+	err = sb.PauseAndSnapshot(context.Background(), filepath.Join(dir, "memory"))
+	if err == nil {
+		t.Fatal("PauseAndSnapshot succeeded, want joined snapshot and resume errors")
+	}
+	if !strings.Contains(err.Error(), "disk full during snapshot") || !strings.Contains(err.Error(), "resume exploded") {
+		t.Fatalf("PauseAndSnapshot err = %v, want both snapshot and rollback resume errors", err)
+	}
+}

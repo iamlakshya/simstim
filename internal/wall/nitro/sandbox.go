@@ -135,6 +135,12 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	s.started = true
 	s.mu.Unlock()
 
+	if s.opts.Runner == nil {
+		uerr := stubUnavailableError()
+		s.finish(wall.Exit{Code: 1, Err: uerr})
+		return nil, uerr
+	}
+
 	cfg := s.opts.Config
 	cfg.Transport = firecracker.TransportPCI
 	vc, err := BuildVmmConfig(cfg)
@@ -152,12 +158,6 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		vmmBin = firecracker.DefaultRuntimePaths().VMM
 	}
 	js := VMMJailSpec(cfg, vmmBin, argv)
-
-	if s.opts.Runner == nil {
-		uerr := stubUnavailableError()
-		s.finish(wall.Exit{Code: 1, Err: uerr})
-		return nil, uerr
-	}
 
 	conn, err := s.opts.Runner.Start(ctx, vc, argv, js)
 	if err != nil {

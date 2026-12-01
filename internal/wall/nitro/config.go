@@ -7,11 +7,11 @@ package nitro
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
@@ -144,12 +144,13 @@ func VMMJailSpec(cfg firecracker.VMConfig, vmmBin string, vmmArgv []string) jail
 // to a 2 MiB step because Nitro donates whole 2 MiB pages for the sandbox's
 // lifetime).
 func NormalizeMemoryMiB(bytes int64) (int64, error) {
+	minSessionMiB := max(wallpins.NitroMinMemoryMiB, int(api.MinMemoryMax>>20))
 	if bytes <= 0 {
-		return 0, errors.New("nitro memory must be positive. Try: pass at least 64 MiB of guest memory")
+		return 0, fmt.Errorf("nitro memory must be positive. Try: set --memory-max to %dM or higher", minSessionMiB)
 	}
 	mib := (bytes + (1 << 20) - 1) >> 20
 	if mib < wallpins.NitroMinMemoryMiB {
-		return 0, fmt.Errorf("nitro sandbox memory %d MiB is below the %d MiB minimum. Try: raise --memory to at least %dM", mib, wallpins.NitroMinMemoryMiB, wallpins.NitroMinMemoryMiB)
+		return 0, fmt.Errorf("nitro sandbox memory %d MiB is below the %d MiB minimum. Try: set --memory-max to %dM or higher", mib, wallpins.NitroMinMemoryMiB, minSessionMiB)
 	}
 	if rem := mib % wallpins.NitroMemoryStepMiB; rem != 0 {
 		mib += wallpins.NitroMemoryStepMiB - rem

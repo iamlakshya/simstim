@@ -283,7 +283,7 @@ func downloadHTTPS(ctx context.Context, rawURL string, wantSize int64, dst io.Wr
 		return fmt.Errorf("save gVisor archive: %w", err)
 	}
 	if n > limit {
-		return errors.New("gvisor: downloaded archive exceeds size limit")
+		return errors.New("gvisor: downloaded archive exceeds size limit. Try: retry the download")
 	}
 	if wantSize > 0 && n != wantSize {
 		return fmt.Errorf("gvisor: downloaded archive size mismatch (got %d, want %d). Try: retry the download", n, wantSize)

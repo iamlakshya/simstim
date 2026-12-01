@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
@@ -140,7 +141,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	if startErr != nil {
 		_ = cg.Remove()
 		_ = hostFile.Close()
-		return nil, fmt.Errorf("start bubblewrap: %w. Try: install bubblewrap and run host doctor", startErr)
+		return nil, fmt.Errorf("start bubblewrap: %w. Try: install bubblewrap and run %s doctor", startErr, brand.HostBinary)
 	}
 
 	conn, err := net.FileConn(hostFile)
