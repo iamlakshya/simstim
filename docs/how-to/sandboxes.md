@@ -130,7 +130,7 @@ caches = ["!.m2/repository"]
 
 Every walled session (`process`, `gvisor` and `microvm`) plants freshly generated decoy credential files in `/home/agent` at start with mode `0600`. No tool reads them by default, so any outbound request carrying a decoy value signals that something harvested files from the sandbox home.
 
-The built-in decoys are defined in `internal/proto/decoys.toml`:
+The built-in decoys are defined in `internal/decoys/decoys.toml`:
 
 | Name | File | Form | Hosts |
 | --- | --- | --- | --- |
