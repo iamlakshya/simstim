@@ -216,11 +216,13 @@ func NewEngine(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	ap, err := grant.BuiltinAddressPolicy()
+	if err != nil {
+		return nil, fmt.Errorf("egress: built-in address policy: %w", err)
+	}
 	e := &Engine{}
 	e.snap.Store(s)
-	if ap, aerr := grant.BuiltinAddressPolicy(); aerr == nil {
-		e.addrs.Store(ap)
-	}
+	e.addrs.Store(ap)
 	return e, nil
 }
 
@@ -359,10 +361,7 @@ func (e *Engine) Reload(cfg Config) error {
 		return err
 	}
 	if len(cur.locks) > 0 {
-		merged := make([]rule, 0, len(cur.locks)+len(s.locks))
-		merged = append(merged, cur.locks...)
-		merged = append(merged, s.locks...)
-		s.locks = merged
+		s.locks = mergeLocks(cur.locks, s.locks)
 	}
 	if s.sessionID == "" {
 		s.sessionID = cur.sessionID
@@ -462,12 +461,16 @@ func (s *policySnapshot) isDecoyHost(host string) bool {
 // Decide evaluates req under flat deny-wins policy semantics using the shared
 // grant.EvaluateNet evaluator (decision 0064: one source of truth).
 func (e *Engine) Decide(req Request) Decision {
+	addrs, aerr := e.addressPolicy()
+	if aerr != nil {
+		return Decision{Action: ActionDeny, Rule: "range", Why: aerr.Error()}
+	}
 	s := e.snap.Load()
 	res := grant.EvaluateNet(s.netPolicy(nil, false), grant.NetEvalOptions{
 		Host:  req.Host,
 		Port:  req.Port,
 		Now:   e.now(),
-		Addrs: e.addressPolicy(),
+		Addrs: addrs,
 	})
 	if res.Decision.Action == "allow" {
 		mode := ModeSplice

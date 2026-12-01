@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"fmt"
 	"net/netip"
 	"strings"
 
@@ -46,14 +47,17 @@ func (e *Engine) SetAddressPolicy(ap *AddressPolicy) {
 	e.addrs.Store(ap)
 }
 
-func (e *Engine) addressPolicy() *AddressPolicy {
+func (e *Engine) addressPolicy() (*AddressPolicy, error) {
 	if e != nil {
 		if ap := e.addrs.Load(); ap != nil {
-			return ap
+			return ap, nil
 		}
 	}
-	ap, _ := grant.BuiltinAddressPolicy()
-	return ap
+	ap, err := grant.BuiltinAddressPolicy()
+	if err != nil {
+		return nil, fmt.Errorf("egress: built-in address policy: %w", err)
+	}
+	return ap, nil
 }
 
 func (e *Engine) activeOnceRules() []rule {
@@ -100,7 +104,18 @@ func (e *Engine) CheckTarget(door, target, agentOverride string, addrs *AddressP
 		}
 	}
 	if addrs == nil {
-		addrs = e.addressPolicy()
+		var aerr error
+		addrs, aerr = e.addressPolicy()
+		if aerr != nil {
+			return api.PolicyDecision{
+				Action: "deny",
+				Door:   door,
+				Target: cand.Canonical,
+				Rule:   "range",
+				Layer:  "built-in",
+				Reason: aerr.Error(),
+			}
+		}
 	}
 	opts := grant.NetEvalOptions{
 		Host:     cand.Host,
@@ -161,12 +176,12 @@ func (s *Server) CheckPolicy(door, target, agent string) api.PolicyDecision {
 }
 
 func checkLiteralIPRange(addrs *AddressPolicy, host string, allowLAN bool, allowExplicit func(netip.Addr) bool) (string, bool) {
-	if addrs == nil {
-		return "", false
-	}
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
 		return "", false
+	}
+	if addrs == nil {
+		return "egress: address policy unavailable; literal IP addresses are refused. Try: restart the session", true
 	}
 	if rerr := addrs.CheckAddrPolicy(addr.WithZone("").Unmap(), allowLAN, allowExplicit); rerr != nil {
 		return rerr.Error(), true

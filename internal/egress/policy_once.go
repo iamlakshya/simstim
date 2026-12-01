@@ -94,7 +94,10 @@ func (e *Engine) consumeOnce(host string, port int) (string, *policySnapshot, bo
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.snap.Load()
-	addrs := e.addressPolicy()
+	addrs, aerr := e.addressPolicy()
+	if aerr != nil {
+		return "", nil, false
+	}
 	for i := range e.onceRules {
 		or := &e.onceRules[i]
 		if or.remaining <= 0 || or.rule.IsHTTPScoped() || !or.rule.Matches(host, port) {
@@ -117,7 +120,10 @@ func (e *Engine) peekScopedOnce(host string, port int) (string, *policySnapshot,
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.snap.Load()
-	addrs := e.addressPolicy()
+	addrs, aerr := e.addressPolicy()
+	if aerr != nil {
+		return "", nil, false
+	}
 	for _, or := range e.onceRules {
 		if or.remaining <= 0 || !or.rule.IsHTTPScoped() || !or.rule.Matches(host, port) {
 			continue
@@ -134,7 +140,10 @@ func (e *Engine) consumeOnceHTTP(host string, port int, method, canonPath string
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.snap.Load()
-	addrs := e.addressPolicy()
+	addrs, aerr := e.addressPolicy()
+	if aerr != nil {
+		return "", false, nil, false
+	}
 	for i := range e.onceRules {
 		or := &e.onceRules[i]
 		if or.remaining <= 0 || (scopedOnly && !or.rule.IsHTTPScoped()) {

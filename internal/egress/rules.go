@@ -295,7 +295,10 @@ func (e *Engine) decideHTTP(req Request, consumeOnce bool, onceMode Mode) Decisi
 	if s.isGatewayHost(host) {
 		return Decision{Action: ActionDeny, Rule: "gateway:" + host, Why: gatewayDirectDenyHint(host)}
 	}
-	addrs := e.addressPolicy()
+	addrs, aerr := e.addressPolicy()
+	if aerr != nil {
+		return Decision{Action: ActionDeny, Rule: "range", Why: aerr.Error()}
+	}
 	if why, refused := checkLiteralIPRange(addrs, host, true, nil); refused {
 		return Decision{Action: ActionDeny, Rule: "range", Why: why}
 	}

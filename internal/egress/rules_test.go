@@ -265,3 +265,62 @@ func TestHasPathRuleIgnoresExpiredGrants(t *testing.T) {
 		t.Fatalf("HasPathRule at/after expiry = true, want false")
 	}
 }
+
+func TestReloadDeduplicatesLocks(t *testing.T) {
+	cfg := Config{
+		Session: "box/reload-locks",
+		Sandbox: SandboxConfig{Preset: PresetBalanced},
+		Lock: LockConfig{
+			Deny: []string{"evil.example.com", "198.51.100.0/24"},
+		},
+	}
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if got := len(eng.snap.Load().locks); got != 2 {
+		t.Fatalf("initial locks = %d, want 2", got)
+	}
+
+	// Reload 20 times with the same and differently cased locks -> count must stay 2.
+	for range 20 {
+		reloadCfg := cfg
+		reloadCfg.Lock.Deny = []string{"EVIL.example.com", "198.51.100.0/24"}
+		if err := eng.Reload(reloadCfg); err != nil {
+			t.Fatalf("Reload: %v", err)
+		}
+	}
+	if got := len(eng.snap.Load().locks); got != 2 {
+		t.Fatalf("locks after 20 reloads = %d, want 2 (deduplicated)", got)
+	}
+
+	// Removing a lock from config preserves the prior lock, and adding a new one increases count to 3.
+	if err := eng.Reload(Config{
+		Session: "box/reload-locks",
+		Sandbox: SandboxConfig{Preset: PresetBalanced},
+		Lock:    LockConfig{Deny: []string{"newlock.example.com"}},
+	}); err != nil {
+		t.Fatalf("Reload with new lock: %v", err)
+	}
+	if got := len(eng.snap.Load().locks); got != 3 {
+		t.Fatalf("locks after adding new lock = %d, want 3", got)
+	}
+	if dec := eng.Decide(Request{Host: "evil.example.com", Port: 443}); dec.Action != ActionDeny {
+		t.Fatalf("prior lock lost after Reload: %+v", dec)
+	}
+	if dec := eng.Decide(Request{Host: "newlock.example.com", Port: 443}); dec.Action != ActionDeny {
+		t.Fatalf("new lock missing after Reload: %+v", dec)
+	}
+}
+
+func TestCheckLiteralIPRangeFailsClosedWhenAddressPolicyNil(t *testing.T) {
+	for _, ip := range []string{"127.0.0.1", "169.254.169.254", "198.51.100.1", "::1"} {
+		why, refused := checkLiteralIPRange(nil, ip, true, nil)
+		if !refused || why == "" {
+			t.Fatalf("checkLiteralIPRange(nil, %q) = (%q, %v), want fail-closed refusal", ip, why, refused)
+		}
+	}
+	if why, refused := checkLiteralIPRange(nil, "example.com", true, nil); refused || why != "" {
+		t.Fatalf("checkLiteralIPRange(nil, hostname) = (%q, %v), want non-IP pass-through", why, refused)
+	}
+}

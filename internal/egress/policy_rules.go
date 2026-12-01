@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 // HoldTimeout returns the configured per-flow hold timeout for explicit mode
@@ -324,4 +326,40 @@ func formatHostPortTarget(host string, port int) string {
 
 func formatHostPort(host string, port int) string {
 	return formatHostPortTarget(host, port)
+}
+
+type lockRuleKey struct {
+	kind   grant.NetRuleKind
+	host   string
+	prefix netip.Prefix
+	port   int
+	method string
+	path   string
+}
+
+func keyForRule(r rule) lockRuleKey {
+	return lockRuleKey{
+		kind:   r.Kind,
+		host:   r.Host,
+		prefix: r.Prefix,
+		port:   r.Port,
+		method: r.Method,
+		path:   r.Path,
+	}
+}
+
+func mergeLocks(prev, next []rule) []rule {
+	seen := make(map[lockRuleKey]struct{}, len(prev)+len(next))
+	merged := make([]rule, 0, len(prev)+len(next))
+	for _, list := range [][]rule{prev, next} {
+		for _, r := range list {
+			k := keyForRule(r)
+			if _, dup := seen[k]; dup {
+				continue
+			}
+			seen[k] = struct{}{}
+			merged = append(merged, r)
+		}
+	}
+	return merged
 }
