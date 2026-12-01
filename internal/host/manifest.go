@@ -3,6 +3,9 @@ package host
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -362,6 +365,35 @@ type Restart struct {
 	MaxAttempts int    `json:"max_attempts"`
 }
 
+var (
+	manifestKnownOnce sync.Once
+	manifestKnown     map[string]bool
+)
+
+func manifestKnownFields() map[string]bool {
+	manifestKnownOnce.Do(func() {
+		t := reflect.TypeFor[Manifest]()
+		m := make(map[string]bool, t.NumField())
+		for i := range t.NumField() {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			tag := f.Tag.Get("json")
+			if tag == "-" {
+				continue
+			}
+			name, _, _ := strings.Cut(tag, ",")
+			if name == "" {
+				name = f.Name
+			}
+			m[name] = true
+		}
+		manifestKnown = m
+	})
+	return manifestKnown
+}
+
 // UnmarshalJSON keeps unknown fields.
 func (m *Manifest) UnmarshalJSON(b []byte) error {
 	type plain Manifest
@@ -372,16 +404,7 @@ func (m *Manifest) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &all); err != nil {
 		return fmt.Errorf("decode the manifest: %w", err)
 	}
-	known := map[string]bool{"schema": true, "id": true, "name": true, "created_at": true, "updated_at": true,
-		"last_activity_at": true, "last_attached_at": true, "host_version": true, "holder_binary": true,
-		"agent": true, "cwd": true, "env": true, "term": true, "limits": true, "runtime": true, "status": true,
-		"labels": true, "restart": true, "git": true, "setup_hook": true, "resume_hook": true, "stop_hook": true, "run_hook": true,
-		"setup_hash": true, "secrets": true, "missing_secrets": true, "debug_until": true,
-		"wall": true, "guest": true, "image": true, "agents": true, "granted_ports": true, "ssh_connections": true, "usage": true,
-		"host_name": true, "sandbox_name": true, "copy_in": true, "copies_pending": true, "seed_repos": true,
-		"sandbox_of": true, "fork_of": true, "fork_of_name": true, "fork_pending": true,
-		"task": true, "seed_heads": true, "pulled": true, "remove_on_exit": true, "remove_wait_attach": true, "held": true,
-		"layers": true, "policy": true, "repo_sections": true, "placed_by": true, "place_reason": true, "decoy_used": true, "decoy_detail": true}
+	known := manifestKnownFields()
 	for k := range all {
 		if known[k] {
 			delete(all, k)

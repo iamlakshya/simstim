@@ -18,8 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/image"
@@ -355,35 +353,20 @@ func verifyExistingArtefactWithSRI(path, wantHex string, wantSize int64, wantSRI
 
 func lockArtefact(ctx context.Context, shaHex string) (func(), error) {
 	lockPath := filepath.Join(paths.ArtefactsIncomingDir(), shaHex+".lock")
-	deadline := time.Now().Add(pinnedAgentLockTimeout)
-	for {
-		f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("lock artefact %s: %w", shaHex[:12], err)
-		}
-		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			return func() {
-				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-				_ = f.Close()
-			}, nil
-		}
-		_ = f.Close()
-		if !errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, fmt.Errorf("lock artefact %s: %w", shaHex[:12], err)
-		}
-		if ctx.Err() != nil {
-			return nil, UserError("agent_fetch_failed", "timed out waiting for another agent download to finish", "Wait a moment and try again.")
-		}
-		if !time.Now().Before(deadline) {
-			return nil, UserError("busy", "another session is still downloading this agent release", "Wait until it finishes and try again.")
-		}
-		select {
-		case <-ctx.Done():
-			return nil, UserError("agent_fetch_failed", "cancelled while waiting for agent download", "Try again.")
-		case <-time.After(50 * time.Millisecond):
-		}
+	unlock, err := flockPathWait(ctx, lockPath, pinnedAgentLockTimeout, 50*time.Millisecond, true)
+	if err == nil {
+		return unlock, nil
 	}
+	if errors.Is(err, context.Canceled) {
+		return nil, UserError("agent_fetch_failed", "cancelled while waiting for agent download", "Try again.")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, UserError("agent_fetch_failed", "timed out waiting for another agent download to finish", "Wait a moment and try again.")
+	}
+	if errors.Is(err, errLockBusy) {
+		return nil, UserError("busy", "another session is still downloading this agent release", "Wait until it finishes and try again.")
+	}
+	return nil, fmt.Errorf("lock artefact %s: %w", shaHex[:12], err)
 }
 
 func firstBinary(ag agents.Agent) string {

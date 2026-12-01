@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +19,10 @@ const lockFile = "op.lock"
 // renameWait is how long a rename waits for op.lock before saying the
 // session is busy.
 const renameWait = 5 * time.Second
+
+// errLockBusy is returned by flockPathWait when the lock stayed held until the
+// caller's timeout expired.
+var errLockBusy = errors.New("lock busy")
 
 // LockSession takes the exclusive per-session operation lock without waiting.
 func LockSession(id string) (unlock func(), err error) {
@@ -45,36 +50,83 @@ func lockSession(id string) (unlock func(), err error) {
 // something else holds. A rename waits briefly so it serialises cleanly
 // with a delete or a quick start.
 func lockSessionWait(id string, d time.Duration) (unlock func(), err error) {
-	deadline := time.Now().Add(d)
+	if !validID(id) {
+		return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
+	}
+	lockPath := filepath.Join(paths.SessionDir(id), lockFile)
+	unlock, err = flockPathWait(context.Background(), lockPath, d, 20*time.Millisecond, true)
+	if err == nil {
+		return unlock, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
+	}
+	if errors.Is(err, errLockBusy) {
+		return nil, UserError("busy", "session "+id+" is busy: a resume, a restore, a rename or a delete of it runs",
+			"Wait until it ends, then try again.")
+	}
+	return nil, fmt.Errorf("lock session %s: %w", id, err)
+}
+
+// flockPathWait acquires an exclusive non-blocking flock on lockPath, polling
+// until wait elapses or ctx is cancelled. When verifyInode is true, it checks
+// os.SameFile between the locked descriptor and lockPath so a concurrent delete
+// and recreate cannot let two callers hold locks on different inodes.
+func flockPathWait(ctx context.Context, lockPath string, wait, poll time.Duration, verifyInode bool) (func(), error) {
+	if poll <= 0 {
+		poll = 20 * time.Millisecond
+	}
+	deadline := time.Now().Add(wait)
 	for {
-		f, err := os.OpenFile(filepath.Join(paths.SessionDir(id), lockFile), os.O_RDWR|os.O_CREATE, 0o600)
+		f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
-			}
-			return nil, fmt.Errorf("lock session %s: %w", id, err)
+			return nil, fmt.Errorf("open lock %s: %w", lockPath, err)
 		}
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
-			// A delete may have removed the folder while we waited.
-			if _, statErr := os.Stat(paths.SessionDir(id)); errors.Is(statErr, os.ErrNotExist) {
-				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-				f.Close()
-				return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
+			if verifyInode {
+				fstat, ferr := f.Stat()
+				pstat, perr := os.Stat(lockPath)
+				if ferr != nil || perr != nil {
+					_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+					_ = f.Close()
+					if errors.Is(perr, os.ErrNotExist) {
+						return nil, os.ErrNotExist
+					}
+					if ferr != nil {
+						return nil, fmt.Errorf("stat locked fd %s: %w", lockPath, ferr)
+					}
+					return nil, fmt.Errorf("stat lock path %s: %w", lockPath, perr)
+				}
+				if !os.SameFile(fstat, pstat) {
+					// The file was unlinked and recreated while we waited;
+					// release the stale inode and retry on the new path.
+					_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+					_ = f.Close()
+					continue
+				}
 			}
 			return func() {
 				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-				f.Close()
+				_ = f.Close()
 			}, nil
 		}
-		f.Close()
+		_ = f.Close()
 		if !errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, fmt.Errorf("lock session %s: %w", id, err)
+			return nil, fmt.Errorf("flock %s: %w", lockPath, err)
 		}
-		if d <= 0 || !time.Now().Before(deadline) {
-			return nil, UserError("busy", "session "+id+" is busy: a resume, a restore, a rename or a delete of it runs",
-				"Wait until it ends, then try again.")
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
-		time.Sleep(20 * time.Millisecond)
+		if wait <= 0 || !time.Now().Before(deadline) {
+			return nil, errLockBusy
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
 }

@@ -148,36 +148,15 @@ func (s *ResourceSampler) shouldWrite(snap ResourceSnapshot, now time.Time) bool
 
 func writeResourceStats(id string, snap ResourceSnapshot) error {
 	dst := paths.ResourceStats(id)
-	dir := filepath.Dir(dst)
-	if err := paths.EnsurePrivateDir(dir); err != nil {
+	if err := paths.EnsurePrivateDir(filepath.Dir(dst)); err != nil {
 		return err
 	}
 	b, err := json.Marshal(snap)
 	if err != nil {
 		return fmt.Errorf("encode resource stats: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, id+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp resource stats: %w", err)
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
+	if err := writeFileAtomicSync(dst, b, 0o600, false, false); err != nil {
 		return fmt.Errorf("write resource stats: %w", err)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("chmod resource stats: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("close resource stats: %w", err)
-	}
-	if err := os.Rename(tmpName, dst); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("replace resource stats: %w", err)
 	}
 	return nil
 }

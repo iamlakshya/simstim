@@ -2,6 +2,8 @@ package host
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,10 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/paths"
 )
+
+// maxSystemdUnitBytes caps how many bytes helpersInUse reads from any single
+// file in the user's systemd unit folder.
+const maxSystemdUnitBytes = 256 << 10
 
 // procRoot is /proc; tests point it at a fake one.
 var procRoot = "/proc"
@@ -73,9 +79,8 @@ func helpersInUse() map[string]bool {
 			used[v] = true
 		}
 	}
-	entries, _ := os.ReadDir(paths.SessionsDir())
-	for _, e := range entries {
-		if m, err := LoadManifest(e.Name()); err == nil && alive(e.Name()) {
+	for _, id := range listSessionIDs() {
+		if m, err := LoadManifest(id); err == nil && alive(id) {
 			mark(m.HolderBinary)
 		}
 	}
@@ -85,10 +90,14 @@ func helpersInUse() map[string]bool {
 			mark(exe)
 		}
 	}
-	files, _ := os.ReadDir(unitDir())
+	dir := unitDir()
+	files, _ := os.ReadDir(dir)
 	prefix := []byte(bin + "/")
 	for _, f := range files {
-		b, err := os.ReadFile(filepath.Join(unitDir(), f.Name()))
+		if f.IsDir() {
+			continue
+		}
+		b, err := readBoundedFile(filepath.Join(dir, f.Name()), maxSystemdUnitBytes)
 		if err != nil {
 			continue
 		}
@@ -99,6 +108,19 @@ func helpersInUse() map[string]bool {
 		}
 	}
 	return used
+}
+
+func readBoundedFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return b, nil
 }
 
 // versionOf is the version folder that path lies in under bin, or "".

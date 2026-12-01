@@ -181,25 +181,25 @@ func ValidateMemorySnapshot(id string, expect MemorySnapshotExpect) (meta Memory
 	if expect.Driver != "" && meta.Driver != expect.Driver {
 		return meta, fmt.Sprintf("wall driver changed (%s -> %s)", meta.Driver, expect.Driver), false
 	}
-	if expect.Runtime != "" && meta.Runtime != "" && meta.Runtime != expect.Runtime {
+	if expect.Runtime != "" && meta.Runtime != expect.Runtime {
 		return meta, "microvm runtime changed", false
 	}
-	if expect.ToolsRootHash != "" && meta.ToolsRootHash != "" && !strings.EqualFold(meta.ToolsRootHash, expect.ToolsRootHash) {
+	if expect.ToolsRootHash != "" && !strings.EqualFold(meta.ToolsRootHash, expect.ToolsRootHash) {
 		return meta, "host helper tools image changed", false
 	}
-	if expect.ImageRootHash != "" && meta.ImageRootHash != "" && !strings.EqualFold(meta.ImageRootHash, expect.ImageRootHash) {
+	if expect.ImageRootHash != "" && !strings.EqualFold(meta.ImageRootHash, expect.ImageRootHash) {
 		return meta, "root image changed", false
 	}
-	if expect.AgentsDigest != "" && meta.AgentsDigest != "" && !strings.EqualFold(meta.AgentsDigest, expect.AgentsDigest) {
+	if expect.AgentsDigest != "" && !strings.EqualFold(meta.AgentsDigest, expect.AgentsDigest) {
 		return meta, "agents disk changed", false
 	}
-	if expect.CPUs > 0 && meta.CPUs > 0 && meta.CPUs != expect.CPUs {
+	if expect.CPUs > 0 && meta.CPUs != expect.CPUs {
 		return meta, fmt.Sprintf("CPU count changed (%d -> %d)", meta.CPUs, expect.CPUs), false
 	}
-	if expect.MemoryBytes > 0 && meta.MemoryBytes > 0 && meta.MemoryBytes != expect.MemoryBytes {
+	if expect.MemoryBytes > 0 && meta.MemoryBytes != expect.MemoryBytes {
 		return meta, "memory size changed", false
 	}
-	if expect.VsockSocket != "" && meta.VsockSocket != "" && meta.VsockSocket != expect.VsockSocket {
+	if expect.VsockSocket != "" && meta.VsockSocket != expect.VsockSocket {
 		return meta, "runtime socket path changed", false
 	}
 	if why := verifySnapshotFiles(paths.MemorySnapshotDir(id), meta.Driver); why != "" {
@@ -283,37 +283,11 @@ func writeMemorySnapshotMeta(id string, meta MemorySnapshotMeta) error {
 		return fmt.Errorf("encode memory snapshot metadata: %w", err)
 	}
 	p := paths.MemorySnapshotMeta(id)
-	dir := filepath.Dir(p)
-	if err := paths.EnsurePrivateDir(dir); err != nil {
+	if err := paths.EnsurePrivateDir(filepath.Dir(p)); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".memory-meta-*")
-	if err != nil {
-		return fmt.Errorf("create temp memory metadata: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(append(raw, '\n')); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write memory metadata: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("sync memory metadata: %w", err)
-	}
-	_ = tmp.Close()
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("chmod memory metadata: %w", err)
-	}
-	if err := os.Rename(tmpPath, p); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := writeFileAtomicSync(p, append(raw, '\n'), 0o600, true, true); err != nil {
 		return fmt.Errorf("install memory metadata: %w", err)
-	}
-	if d, derr := os.Open(dir); derr == nil {
-		_ = d.Sync()
-		_ = d.Close()
 	}
 	return nil
 }

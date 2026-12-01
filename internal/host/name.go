@@ -22,30 +22,50 @@ var drawID = NewID
 // api.SessionIDAlphabet with at least one digit (cli-spec 9.2).
 func NewID() string { return api.NewSessionID() }
 
+const maxUnusedIDAttempts = 1024
+
+// listSessionIDs returns the valid session directory IDs under paths.SessionsDir().
+func listSessionIDs() []string {
+	entries, err := os.ReadDir(paths.SessionsDir())
+	if err != nil {
+		return nil
+	}
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() && validID(e.Name()) {
+			ids = append(ids, e.Name())
+		}
+	}
+	return ids
+}
+
 // unusedID draws a session ID that no session on this host uses as its ID
 // or, from an older helper, as its name (cli-spec 9.2).
 func unusedID() string {
 	taken := takenIDsAndNames()
-	for {
+	for range maxUnusedIDAttempts {
 		id := drawID()
 		if !taken[id] {
 			return id
 		}
 	}
+	for range maxUnusedIDAttempts {
+		id := NewID()
+		if !taken[id] {
+			return id
+		}
+	}
+	return NewID()
 }
 
 // takenIDsAndNames returns every session ID and session name on this host.
 func takenIDsAndNames() map[string]bool {
-	entries, err := os.ReadDir(paths.SessionsDir())
-	if err != nil {
+	ids := listSessionIDs()
+	if len(ids) == 0 {
 		return nil
 	}
-	taken := make(map[string]bool, len(entries)*2)
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		id := e.Name()
+	taken := make(map[string]bool, len(ids)*2)
+	for _, id := range ids {
 		taken[id] = true
 		if m, err := LoadManifest(id); err == nil && m.Name != "" {
 			taken[m.Name] = true
