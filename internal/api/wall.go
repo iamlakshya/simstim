@@ -1,42 +1,99 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
 
+// WallLevel is how strong a wall is. A higher level is stronger.
+type WallLevel int
+
+const (
+	// WallNone is W0: no wall, as before isolation.
+	WallNone WallLevel = 0
+	// WallProcess is W1: namespaces, Landlock and seccomp on the host kernel,
+	// built with bubblewrap.
+	WallProcess WallLevel = 1
+	// WallGVisor is W2: gVisor's user-space kernel in front of the host kernel.
+	WallGVisor WallLevel = 2
+	// WallMicroVM is W3: a guest kernel on KVM or Nitro.
+	WallMicroVM WallLevel = 3
+)
+
+// ParseLevel reads "none", "process", "gvisor" or "microvm".
+func ParseLevel(s string) (WallLevel, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case LevelNone:
+		return WallNone, nil
+	case LevelProcess:
+		return WallProcess, nil
+	case LevelGVisor:
+		return WallGVisor, nil
+	case LevelMicroVM:
+		return WallMicroVM, nil
+	default:
+		return WallNone, fmt.Errorf("unknown wall level %q (use none, process, gvisor or microvm)", s)
+	}
+}
+
+// String returns the level's name, as users type it.
+func (l WallLevel) String() string {
+	switch l {
+	case WallNone:
+		return LevelNone
+	case WallProcess:
+		return LevelProcess
+	case WallGVisor:
+		return LevelGVisor
+	case WallMicroVM:
+		return LevelMicroVM
+	default:
+		return LevelNone
+	}
+}
+
+// MarshalJSON encodes l as its level name string.
+func (l WallLevel) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(l.String())
+	if err != nil {
+		return nil, fmt.Errorf("encode wall level: %w", err)
+	}
+	return b, nil
+}
+
+// UnmarshalJSON decodes l from its level name string.
+func (l *WallLevel) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("decode wall level: %w", err)
+	}
+	v, err := ParseLevel(s)
+	if err != nil {
+		return err
+	}
+	*l = v
+	return nil
+}
+
 // WallLevelRank returns the strength rank of a canonical wall level
 // (none=0, process=1, gvisor=2, microvm=3), or -1 if unknown.
 func WallLevelRank(s string) int {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case LevelNone:
-		return 0
-	case LevelProcess:
-		return 1
-	case LevelGVisor:
-		return 2
-	case LevelMicroVM:
-		return 3
-	default:
+	lvl, err := ParseLevel(s)
+	if err != nil {
 		return -1
 	}
+	return int(lvl)
 }
 
 // ParseWallLevel validates "none", "process", "gvisor" or "microvm" and
 // returns its canonical name and strength rank (0..3).
 func ParseWallLevel(s string) (canonical string, rank int, err error) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case LevelNone:
-		return LevelNone, 0, nil
-	case LevelProcess:
-		return LevelProcess, 1, nil
-	case LevelGVisor:
-		return LevelGVisor, 2, nil
-	case LevelMicroVM:
-		return LevelMicroVM, 3, nil
-	default:
-		return LevelNone, 0, fmt.Errorf("unknown wall level %q (use none, process, gvisor or microvm)", s)
+	lvl, err := ParseLevel(s)
+	if err != nil {
+		return LevelNone, 0, err
 	}
+	return lvl.String(), int(lvl), nil
 }
 
 // WallProbe is one wall driver's probe result, as the client sees it

@@ -413,8 +413,7 @@ func runWall(args []string) error {
 	if args[0] != "probe" {
 		return usageErr
 	}
-	host.RegisterWallDrivers()
-	probes := wall.ProbeAll(context.Background())
+	probes := wall.ProbeDrivers(context.Background(), host.AllWallDrivers())
 	if hasFlag(args[1:], "--json") {
 		return printJSON(wall.ToAPIProbes(probes))
 	}

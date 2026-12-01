@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 func TestResolveWallDefaultsAndFloors(t *testing.T) {
@@ -20,9 +19,9 @@ func TestResolveWallDefaultsAndFloors(t *testing.T) {
 	// Pinned host floor is used without probing.
 	probed := false
 	h := Host{Name: "devbox", WallFloor: api.LevelProcess}
-	plan, err := ResolveWall(h, s, "", false, func() (wall.Level, error) {
+	plan, err := ResolveWall(h, s, "", false, func() (api.WallLevel, error) {
 		probed = true
-		return wall.MicroVM, nil
+		return api.WallMicroVM, nil
 	})
 	if err != nil {
 		t.Fatalf("ResolveWall pinned: %v", err)
@@ -36,8 +35,8 @@ func TestResolveWallDefaultsAndFloors(t *testing.T) {
 
 	// Unpinned host probes on start, uses best level without pinning, emits notice.
 	hUnpinned := Host{Name: "legacy"}
-	plan, err = ResolveWall(hUnpinned, s, "", false, func() (wall.Level, error) {
-		return wall.GVisor, nil
+	plan, err = ResolveWall(hUnpinned, s, "", false, func() (api.WallLevel, error) {
+		return api.WallGVisor, nil
 	})
 	if err != nil {
 		t.Fatalf("ResolveWall unpinned: %v", err)

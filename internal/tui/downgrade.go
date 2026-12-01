@@ -9,7 +9,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // wallProber is implemented by *client.Conn to probe sandbox levels on hosts
@@ -22,27 +21,27 @@ type wallProber interface {
 // wallFloorProber is implemented by test and demo connections to report a
 // host's probed wall level without building a full CapProbe.
 type wallFloorProber interface {
-	ProbeWallFloor(context.Context) (wall.Level, error)
+	ProbeWallFloor(context.Context) (api.WallLevel, error)
 }
 
-func probeConnWall(ctx context.Context, c Conn) (wall.Level, error) {
+func probeConnWall(ctx context.Context, c Conn) (api.WallLevel, error) {
 	raw := unclean(c)
 	if fp, ok := raw.(wallFloorProber); ok {
 		return fp.ProbeWallFloor(ctx)
 	}
 	if wp, ok := raw.(wallProber); ok {
 		if !wp.HasFeature("sandbox") {
-			return wall.None, nil
+			return api.WallNone, nil
 		}
 		p, err := wp.CapProbe(ctx, "")
 		if err != nil {
-			return wall.None, err
+			return api.WallNone, err
 		}
 		nowName, _ := api.LevelsFor(p, api.RuntimeStatus{})
-		lvl, _ := wall.ParseLevel(nowName)
+		lvl, _ := api.ParseLevel(nowName)
 		return lvl, nil
 	}
-	return wall.Process, nil
+	return api.WallProcess, nil
 }
 
 // Wall row options in the new-session form (isolation spec 9.4).

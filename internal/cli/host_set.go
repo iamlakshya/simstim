@@ -14,7 +14,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 func hostSetCmd() *cobra.Command {
@@ -81,7 +80,7 @@ type hostSetting struct {
 
 type parsedHostSettings struct {
 	items       []hostSetting
-	wantFloor   *wall.Level
+	wantFloor   *api.WallLevel
 	wantIdle    *string
 	wantTrusted *bool
 	wantDrain   *string
@@ -112,7 +111,7 @@ func runHostSet(ctx context.Context, cmd *cobra.Command, p *prompter, name strin
 	if err := confirmRaiseTrust(ctx, p, h, parsed, confirm); err != nil {
 		return err
 	}
-	if parsed.wantFloor != nil && *parsed.wantFloor > wall.None {
+	if parsed.wantFloor != nil && *parsed.wantFloor > api.WallNone {
 		if err := checkFloorSupported(ctx, h, *parsed.wantFloor); err != nil {
 			return err
 		}
@@ -355,7 +354,7 @@ func parseHostSettings(h client.Host, pairs []string) (parsedHostSettings, error
 		}
 		switch {
 		case k == "floor":
-			lvl, perr := wall.ParseLevel(v)
+			lvl, perr := api.ParseLevel(v)
 			if perr != nil {
 				return parsedHostSettings{}, &client.UserError{
 					Msg:  fmt.Sprintf("floor: %v", perr),
@@ -423,7 +422,7 @@ func parseHostSettings(h client.Host, pairs []string) (parsedHostSettings, error
 	return out, nil
 }
 
-func checkFloorSupported(ctx context.Context, h client.Host, want wall.Level) error {
+func checkFloorSupported(ctx context.Context, h client.Host, want api.WallLevel) error {
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	probe, err := probeHostForFloor(dctx, h)
@@ -439,7 +438,7 @@ func checkFloorSupported(ctx context.Context, h client.Host, want wall.Level) er
 		}
 	}
 	bestName, _ := api.LevelsFor(probe, api.RuntimeStatus{})
-	best, _ := wall.ParseLevel(bestName)
+	best, _ := api.ParseLevel(bestName)
 	if want > best {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("%s can run up to %s, so its floor cannot be %s", h.Name, best, want),

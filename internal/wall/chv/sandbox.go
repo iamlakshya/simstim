@@ -25,10 +25,6 @@ const (
 	defaultStopGrace  = 5 * time.Second
 )
 
-func init() {
-	wall.Register(Driver{})
-}
-
 // Driver implements wall.Driver for Cloud Hypervisor microvms (level microvm).
 type Driver struct{}
 

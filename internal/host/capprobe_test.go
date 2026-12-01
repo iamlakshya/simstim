@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
@@ -118,16 +117,15 @@ func TestBuildNitroProbeAndDriverRegistration(t *testing.T) {
 		}
 	}
 
-	// Verify wall.Drivers() registers nitro ahead of chv and firecracker.
-	RegisterWallDrivers()
-	drivers := wall.Drivers()
+	// Verify AllWallDrivers() orders nitro ahead of chv and firecracker.
+	drivers := AllWallDrivers()
 	pos := map[string]int{}
 	for i, d := range drivers {
 		pos[d.Name()] = i
 	}
 	for _, name := range []string{nitro.DriverName, chv.DriverName, firecracker.DriverName} {
 		if _, ok := pos[name]; !ok {
-			t.Fatalf("wall.Drivers() missing %q: %+v", name, pos)
+			t.Fatalf("AllWallDrivers() missing %q: %+v", name, pos)
 		}
 	}
 	if pos[nitro.DriverName] >= pos[chv.DriverName] || pos[chv.DriverName] >= pos[firecracker.DriverName] {

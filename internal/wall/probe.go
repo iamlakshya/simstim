@@ -12,11 +12,11 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
-// ProbeAll runs every registered driver's probe, strongest level first.
-func ProbeAll(ctx context.Context) []Probe {
-	ds := Drivers()
-	out := make([]Probe, 0, len(ds))
-	for _, d := range ds {
+// ProbeDrivers runs every driver's probe in strongest-level-first order.
+func ProbeDrivers(ctx context.Context, ds []Driver) []Probe {
+	ordered := SortDrivers(ds)
+	out := make([]Probe, 0, len(ordered))
+	for _, d := range ordered {
 		out = append(out, d.Probe(ctx))
 	}
 	return out

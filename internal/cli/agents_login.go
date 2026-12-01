@@ -15,7 +15,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // agents login (docs/contributing/cli-spec.md 12.3): the agent's own login,
@@ -183,8 +182,8 @@ func printWalledLoginNote(w io.Writer, h client.Host) {
 	if h.WallFloor == "" {
 		return
 	}
-	lvl, err := wall.ParseLevel(h.WallFloor)
-	if err != nil || lvl <= wall.None {
+	lvl, err := api.ParseLevel(h.WallFloor)
+	if err != nil || lvl <= api.WallNone {
 		return
 	}
 	fmt.Fprintf(w, "Note: %s has sandbox floor %s. Walled sessions never see host login files; add a token under [secrets] in config.toml (such as CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`) and pass it with --secret.\n", h.Name, lvl)

@@ -18,7 +18,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // The golden screens are the same on every platform.
@@ -394,14 +393,14 @@ func (c *fakeConn) host() *fakeHost {
 	return c.be.state[c.name]
 }
 
-func (c *fakeConn) ProbeWallFloor(context.Context) (wall.Level, error) {
+func (c *fakeConn) ProbeWallFloor(context.Context) (api.WallLevel, error) {
 	c.be.mu.Lock()
 	raw := c.host().probedFloor
 	c.be.mu.Unlock()
 	if raw == "" {
-		return wall.Process, nil
+		return api.WallProcess, nil
 	}
-	return wall.ParseLevel(raw)
+	return api.ParseLevel(raw)
 }
 
 func (c *fakeConn) Folders(_ context.Context, prefix string) (client.FoldersResult, error) {

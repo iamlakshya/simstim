@@ -76,31 +76,25 @@ func (f fakeDriver) Probe(context.Context) Probe {
 func (f fakeDriver) Prepare(context.Context, Spec) (Sandbox, error) { return nil, nil }
 func (f fakeDriver) Open(context.Context, string) (Sandbox, error)  { return nil, nil }
 
-func TestDriversOrderingAndProbeAll(t *testing.T) {
-	driversMu.Lock()
-	saved := drivers
-	drivers = map[string]Driver{}
-	driversMu.Unlock()
-	t.Cleanup(func() {
-		driversMu.Lock()
-		drivers = saved
-		driversMu.Unlock()
-	})
-
-	Register(fakeDriver{name: "process", level: Process, ok: true})
-	Register(fakeDriver{name: "chv", level: MicroVM, ok: false})
-	Register(fakeDriver{name: "gvisor", level: GVisor, ok: true})
-
-	ds := Drivers()
-	if len(ds) != 3 || ds[0].Name() != "chv" || ds[1].Name() != "gvisor" || ds[2].Name() != "process" {
-		t.Fatalf("Drivers() = %+v, want [chv gvisor process]", ds)
+func TestDriversOrderingAndProbeDrivers(t *testing.T) {
+	input := []Driver{
+		fakeDriver{name: "process", level: Process, ok: true},
+		fakeDriver{name: "firecracker", level: MicroVM, ok: false},
+		fakeDriver{name: "chv", level: MicroVM, ok: false},
+		fakeDriver{name: "nitro", level: MicroVM, ok: false},
+		fakeDriver{name: "gvisor", level: GVisor, ok: true},
 	}
-	probes := ProbeAll(context.Background())
+
+	ds := SortDrivers(input)
+	if len(ds) != 5 || ds[0].Name() != "nitro" || ds[1].Name() != "chv" || ds[2].Name() != "firecracker" || ds[3].Name() != "gvisor" || ds[4].Name() != "process" {
+		t.Fatalf("SortDrivers() = %+v, want [nitro chv firecracker gvisor process]", ds)
+	}
+	probes := ProbeDrivers(context.Background(), input)
 	if Best(probes) != GVisor {
-		t.Errorf("Best(ProbeAll) = %v, want gvisor", Best(probes))
+		t.Errorf("Best(ProbeDrivers) = %v, want gvisor", Best(probes))
 	}
 	apiProbes := ToAPIProbes(probes)
-	if len(apiProbes) != 3 || apiProbes[0].Level != "microvm" || apiProbes[1].Level != "gvisor" {
+	if len(apiProbes) != 5 || apiProbes[0].Level != "microvm" || apiProbes[3].Level != "gvisor" {
 		t.Errorf("ToAPIProbes = %+v", apiProbes)
 	}
 }

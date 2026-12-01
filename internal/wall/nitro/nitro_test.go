@@ -351,13 +351,8 @@ func TestSandboxStubRefusalAndFakeRunnerLifecycle(t *testing.T) {
 }
 
 func TestDriversOrderNitroAheadOfCHVAndFirecracker(t *testing.T) {
-	// Importing nitro, chv and firecracker registers all three at wall.MicroVM.
-	// Verify nitro precedes chv and firecracker in wall.Drivers().
-	wall.Register(chv.Driver{})
-	wall.Register(firecracker.Driver{})
-	wall.Register(Driver{})
-
-	drivers := wall.Drivers()
+	// Verify nitro precedes chv and firecracker when wall.SortDrivers orders them.
+	drivers := wall.SortDrivers([]wall.Driver{chv.Driver{}, firecracker.Driver{}, Driver{}})
 	pos := map[string]int{}
 	for i, d := range drivers {
 		pos[d.Name()] = i

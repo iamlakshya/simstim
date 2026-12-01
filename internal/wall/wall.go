@@ -4,86 +4,33 @@ package wall
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"net"
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
 // Level is how strong a wall is. A higher level is stronger.
-type Level int
+type Level = api.WallLevel
 
 const (
 	// None is W0: no wall, as before isolation.
-	None Level = 0
+	None = api.WallNone
 	// Process is W1: namespaces, Landlock and seccomp on the host kernel,
 	// built with bubblewrap.
-	Process Level = 1
+	Process = api.WallProcess
 	// GVisor is W2: gVisor's user-space kernel in front of the host kernel.
-	GVisor Level = 2
+	GVisor = api.WallGVisor
 	// MicroVM is W3: a guest kernel on KVM or Nitro.
-	MicroVM Level = 3
+	MicroVM = api.WallMicroVM
 )
 
 // ParseLevel reads "none", "process", "gvisor" or "microvm".
 func ParseLevel(s string) (Level, error) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case api.LevelNone:
-		return None, nil
-	case api.LevelProcess:
-		return Process, nil
-	case api.LevelGVisor:
-		return GVisor, nil
-	case api.LevelMicroVM:
-		return MicroVM, nil
-	default:
-		return None, fmt.Errorf("unknown wall level %q (use none, process, gvisor or microvm)", s)
-	}
-}
-
-// String returns the level's name, as users type it.
-func (l Level) String() string {
-	switch l {
-	case None:
-		return api.LevelNone
-	case Process:
-		return api.LevelProcess
-	case GVisor:
-		return api.LevelGVisor
-	case MicroVM:
-		return api.LevelMicroVM
-	default:
-		return api.LevelNone
-	}
-}
-
-// MarshalJSON encodes l as its level name string.
-func (l Level) MarshalJSON() ([]byte, error) {
-	b, err := json.Marshal(l.String())
-	if err != nil {
-		return nil, fmt.Errorf("encode wall level: %w", err)
-	}
-	return b, nil
-}
-
-// UnmarshalJSON decodes l from its level name string.
-func (l *Level) UnmarshalJSON(b []byte) error {
-	var s string
-	if err := json.Unmarshal(b, &s); err != nil {
-		return fmt.Errorf("decode wall level: %w", err)
-	}
-	v, err := ParseLevel(s)
-	if err != nil {
-		return err
-	}
-	*l = v
-	return nil
+	return api.ParseLevel(s)
 }
 
 // RootMode says whether a sandbox's root file system resets across starts.
@@ -99,10 +46,11 @@ const (
 
 // ImageRef names a pinned guest image for microvm sandboxes.
 type ImageRef struct {
-	Ref      string
-	Digest   string
-	RootHash string
-	Path     string
+	Ref        string
+	Digest     string
+	RootHash   string
+	DataBlocks uint64
+	Path       string
 }
 
 // Mount is one granted host folder in a sandbox.
@@ -209,29 +157,19 @@ func Best(probes []Probe) Level {
 	return best
 }
 
-var (
-	driversMu sync.RWMutex
-	drivers   = map[string]Driver{}
-)
-
-// Register adds a wall driver to this helper's registry.
-func Register(d Driver) {
-	if d == nil || d.Name() == "" {
-		return
-	}
-	driversMu.Lock()
-	drivers[d.Name()] = d
-	driversMu.Unlock()
-}
-
-// Drivers lists the drivers built into this helper, strongest level first.
-func Drivers() []Driver {
-	driversMu.RLock()
-	out := make([]Driver, 0, len(drivers))
-	for _, d := range drivers {
+// SortDrivers returns a copy of ds sorted strongest level first, breaking
+// microvm ties with Nitro ahead of Cloud Hypervisor and Firecracker, and
+// deduplicating by driver name.
+func SortDrivers(ds []Driver) []Driver {
+	seen := make(map[string]bool, len(ds))
+	out := make([]Driver, 0, len(ds))
+	for _, d := range ds {
+		if d == nil || d.Name() == "" || seen[d.Name()] {
+			continue
+		}
+		seen[d.Name()] = true
 		out = append(out, d)
 	}
-	driversMu.RUnlock()
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Level() != out[j].Level() {
 			return out[i].Level() > out[j].Level()

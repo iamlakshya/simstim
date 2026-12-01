@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -31,18 +30,15 @@ import (
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
-var registerWallsOnce sync.Once
-
-// RegisterWallDrivers wires every built-in wall driver into internal/wall's
-// registry explicitly rather than relying on package init() side effects.
-func RegisterWallDrivers() {
-	registerWallsOnce.Do(func() {
-		wall.Register(chv.Driver{})
-		wall.Register(firecracker.Driver{})
-		wall.Register(gvisor.Driver{})
-		wall.Register(nitro.Driver{})
-		wall.Register(none.Driver{})
-		wall.Register(process.Driver{})
+// AllWallDrivers returns the built-in wall drivers in strongest-level-first order.
+func AllWallDrivers() []wall.Driver {
+	return wall.SortDrivers([]wall.Driver{
+		nitro.Driver{},
+		chv.Driver{},
+		firecracker.Driver{},
+		gvisor.Driver{},
+		process.Driver{},
+		none.Driver{},
 	})
 }
 
@@ -104,8 +100,7 @@ func CapabilityProbe(releaseURL string) api.CapProbe {
 		p.ReleaseReachable = &ok
 	}
 
-	RegisterWallDrivers()
-	probes := wall.ProbeAll(ctx)
+	probes := wall.ProbeDrivers(ctx, AllWallDrivers())
 	_ = wall.WriteCache(paths.WallProbes(), BootID(), version.Version, probes)
 	p.Walls = wall.ToAPIProbes(probes)
 	applyProcessFacts(&p, probes)
