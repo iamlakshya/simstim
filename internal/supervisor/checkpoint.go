@@ -228,10 +228,10 @@ func (s *Supervisor) probeCheckpointReflinkDir(sessDir string, ownAccount bool) 
 		if errors.Is(err, os.ErrPermission) {
 			_, fsName := host.ProbeDirReflink(probeDir)
 			switch fsName {
-			case "ext4", "tmpfs", "overlayfs", "f2fs":
-				return false, fsName
-			default:
+			case "btrfs", "xfs":
 				return true, fsName
+			default:
+				return false, fsName
 			}
 		}
 	}
