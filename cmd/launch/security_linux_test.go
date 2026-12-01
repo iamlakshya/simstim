@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestRealEnsureDiskStagedPreservesVMDirMode02770(t *testing.T) {
@@ -775,6 +777,65 @@ func TestCopySizeCapCancellationAndInputDeadlineAndPruneErrors(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(filepath.Join(env.baseDir, "store", "incoming")); err != nil || len(entries) != 0 {
 		t.Fatalf("store/incoming left temp files after input timeout: entries=%d err=%v", len(entries), err)
+	}
+
+	// 2c. Real blocking *os.File pipes (without O_NONBLOCK, mirroring inherited os.Stdin).
+	newBlockingPipe := func(t *testing.T) (*os.File, *os.File) {
+		t.Helper()
+		var fds [2]int
+		if err := unix.Pipe2(fds[:], unix.O_CLOEXEC); err != nil {
+			t.Fatalf("unix.Pipe2: %v", err)
+		}
+		rf := os.NewFile(uintptr(fds[0]), "blocking-stdin")
+		wf := os.NewFile(uintptr(fds[1]), "blocking-writer")
+		t.Cleanup(func() {
+			_ = rf.Close()
+			_ = wf.Close()
+		})
+		if err := rf.SetReadDeadline(time.Now().Add(time.Second)); !errors.Is(err, os.ErrNoDeadline) {
+			t.Fatalf("blocking pipe SetReadDeadline = %v, want os.ErrNoDeadline", err)
+		}
+		return rf, wf
+	}
+
+	// Stalled request line on a real blocking *os.File pipe.
+	br1, _ := newBlockingPipe(t)
+	start1 := time.Now()
+	bresp1 := handleInput(cfg, br1)
+	if elapsed := time.Since(start1); elapsed > 2*time.Second {
+		t.Fatalf("blocking pipe request timeout hung for %s", elapsed)
+	}
+	if bresp1.OK || !strings.Contains(bresp1.Error, "timed out") {
+		t.Fatalf("blocking pipe stalled request = %+v, want input timeout", bresp1)
+	}
+
+	// Stalled post-payload EOF on a real blocking *os.File pipe during store.
+	br2, bw2 := newBlockingPipe(t)
+	go func() {
+		_, _ = bw2.Write(append(append([]byte(nil), rawReq...), '\n'))
+		_, _ = bw2.Write(payload)
+	}()
+	start2 := time.Now()
+	bresp2 := handleInput(cfg, br2)
+	if elapsed := time.Since(start2); elapsed > 2*time.Second {
+		t.Fatalf("blocking pipe store EOF timeout hung for %s", elapsed)
+	}
+	if bresp2.OK || !strings.Contains(bresp2.Error, "timed out") {
+		t.Fatalf("blocking pipe stalled store EOF = %+v, want input timeout", bresp2)
+	}
+	if entries, err := os.ReadDir(filepath.Join(env.baseDir, "store", "incoming")); err != nil || len(entries) != 0 {
+		t.Fatalf("store/incoming left temp files after blocking pipe timeout: entries=%d err=%v", len(entries), err)
+	}
+
+	// Normal complete store over a real blocking *os.File pipe succeeds cleanly.
+	br3, bw3 := newBlockingPipe(t)
+	go func() {
+		_, _ = bw3.Write(append(append([]byte(nil), rawReq...), '\n'))
+		_, _ = bw3.Write(payload)
+		_ = bw3.Close()
+	}()
+	if bresp3 := handleInput(cfg, br3); !bresp3.OK {
+		t.Fatalf("blocking pipe valid store = %+v, want OK", bresp3)
 	}
 
 	// 3. Agy #13: handlePrune surfaces non-ErrNotExist removal failures instead of OK: true.

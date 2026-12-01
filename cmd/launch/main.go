@@ -202,10 +202,9 @@ type closeWithErrorer interface {
 // request line, payload or trailing EOF read cannot hold the root launcher and
 // its staging files open indefinitely.
 type inputDeadlineReader struct {
-	r            io.Reader
-	timeout      time.Duration
-	noSetDL      bool
-	timedOutFlag atomic.Bool
+	r       io.Reader
+	timeout time.Duration
+	noSetDL bool
 }
 
 func newInputDeadlineReader(r io.Reader, timeout time.Duration) io.Reader {
@@ -224,30 +223,30 @@ func (d *inputDeadlineReader) Read(p []byte) (int, error) {
 				return 0, fmt.Errorf("set input read deadline: %w", err)
 			}
 		} else {
-			n, err := d.r.Read(p)
-			if err == nil {
-				return n, nil
-			}
-			if errors.Is(err, io.EOF) {
-				return n, io.EOF
-			}
-			if errors.Is(err, os.ErrDeadlineExceeded) {
-				return n, errInputReadTimedOut
-			}
-			return n, fmt.Errorf("read input: %w", err)
+			return readWithDeadlineError(d.r, p)
 		}
 	}
 
+	if f, ok := d.r.(*os.File); ok {
+		if supported, err := waitFileReadable(f, d.timeout); supported {
+			if err != nil {
+				return 0, err
+			}
+			return readPlainInput(f, p)
+		}
+	}
+
+	var timedOut atomic.Bool
 	var timer *time.Timer
 	switch c := d.r.(type) {
 	case closeWithErrorer:
 		timer = time.AfterFunc(d.timeout, func() {
-			d.timedOutFlag.Store(true)
+			timedOut.Store(true)
 			_ = c.CloseWithError(errInputReadTimedOut)
 		})
 	case io.Closer:
 		timer = time.AfterFunc(d.timeout, func() {
-			d.timedOutFlag.Store(true)
+			timedOut.Store(true)
 			_ = c.Close()
 		})
 	}
@@ -261,8 +260,33 @@ func (d *inputDeadlineReader) Read(p []byte) (int, error) {
 	if errors.Is(err, io.EOF) {
 		return n, io.EOF
 	}
-	if d.timedOutFlag.Load() {
+	if timedOut.Load() {
 		return n, errInputReadTimedOut
+	}
+	return n, fmt.Errorf("read input: %w", err)
+}
+
+func readWithDeadlineError(r io.Reader, p []byte) (int, error) {
+	n, err := r.Read(p)
+	if err == nil {
+		return n, nil
+	}
+	if errors.Is(err, io.EOF) {
+		return n, io.EOF
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return n, errInputReadTimedOut
+	}
+	return n, fmt.Errorf("read input: %w", err)
+}
+
+func readPlainInput(r io.Reader, p []byte) (int, error) {
+	n, err := r.Read(p)
+	if err == nil {
+		return n, nil
+	}
+	if errors.Is(err, io.EOF) {
+		return n, io.EOF
 	}
 	return n, fmt.Errorf("read input: %w", err)
 }
