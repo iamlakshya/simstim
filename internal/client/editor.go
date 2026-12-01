@@ -23,8 +23,8 @@ const (
 	EditorZed    = "zed"
 )
 
-// SupportedEditors lists the supported editors in auto-detection order.
-var SupportedEditors = []string{EditorCode, EditorCursor, EditorZed}
+// SupportedEditors returns the supported editors in auto-detection order.
+func SupportedEditors() []string { return []string{EditorCode, EditorCursor, EditorZed} }
 
 // SSHConfigResult reports the files written by SetupSSHConfig.
 type SSHConfigResult struct {
@@ -79,7 +79,7 @@ func ResolveEditor(flagVal, cfgVal string, look func(string) (string, error)) (n
 	if strings.TrimSpace(cfgVal) != "" {
 		return resolveNamedEditor(cfgVal, true, look)
 	}
-	for _, candidate := range SupportedEditors {
+	for _, candidate := range SupportedEditors() {
 		if path, lerr := look(candidate); lerr == nil {
 			return candidate, path, nil
 		}
@@ -180,20 +180,38 @@ func EditorLaunchArgs(editor, sshHost, workspace string) ([]string, error) {
 // EditorNoticePath is the marker file recording that the one-time editor
 // trust warning has already been shown on this laptop.
 func EditorNoticePath() string {
-	return filepath.Join(StateDir(), "editor-notice-seen")
+	return editorNoticePathAt(StateDir())
+}
+
+func editorNoticePathAt(stateDir string) string {
+	return filepath.Join(stateDir, "editor-notice-seen")
 }
 
 // ShouldShowEditorNotice reports whether the untrusted-repository editor
 // warning has not been shown yet on this laptop.
 func ShouldShowEditorNotice() bool {
-	_, err := os.Stat(EditorNoticePath())
+	return shouldShowEditorNoticeAt(StateDir())
+}
+
+func shouldShowEditorNoticeAt(stateDir string) bool {
+	if stateDir == "" {
+		return false
+	}
+	_, err := os.Stat(editorNoticePathAt(stateDir))
 	return errors.Is(err, os.ErrNotExist)
 }
 
 // MarkEditorNoticeShown records that the one-time editor trust warning was
 // shown on this laptop.
 func MarkEditorNoticeShown() error {
-	return writeFileAtomic(EditorNoticePath(), []byte("1\n"))
+	return markEditorNoticeShownAt(StateDir())
+}
+
+func markEditorNoticeShownAt(stateDir string) error {
+	if stateDir == "" {
+		return nil
+	}
+	return writeFileAtomic(editorNoticePathAt(stateDir), []byte("1\n"))
 }
 
 // CheckLocalOpenSSH verifies the local OpenSSH client is not vulnerable to
@@ -245,7 +263,7 @@ func SetupSSHConfig(ctx context.Context, home string, look func(string) (string,
 	if err := CheckLocalOpenSSH(ctx); err != nil {
 		return SSHConfigResult{}, err
 	}
-	key, err := sshserve.EnsureHostKey(StateDir())
+	key, err := sshserve.EnsureHostKey(storeFromContext(ctx).StateDir())
 	if err != nil {
 		return SSHConfigResult{}, err
 	}
@@ -316,9 +334,12 @@ func OpenSessionInEditor(ctx context.Context, host Host, s Session, opts OpenEdi
 		SSHHost:   sshHost,
 		Workspace: workspace,
 	}
-	if ShouldShowEditorNotice() {
+	stateDir := storeFromContext(ctx).StateDir()
+	if shouldShowEditorNoticeAt(stateDir) {
 		res.Notice = sshserve.TrustNotice
-		_ = MarkEditorNoticeShown()
+		if err := markEditorNoticeShownAt(stateDir); err != nil {
+			DebugLog().Debug("mark editor notice shown failed", "err", err)
+		}
 	}
 	return res, nil
 }

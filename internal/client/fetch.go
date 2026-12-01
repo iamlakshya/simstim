@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -16,10 +15,12 @@ import (
 // checks its signature and checksum, and caches it. A client that embeds its
 // helpers does nothing here.
 func EnsureHelpers(ctx context.Context) error {
-	if helpers.LoadCached(version.Version, CacheDir()) {
+	st := storeFromContext(ctx)
+	cacheDir := st.CacheDir()
+	if helpers.LoadCached(version.Version, cacheDir) {
 		return nil
 	}
-	base := ReleaseURL()
+	base := st.ReleaseURL()
 	if base == "" {
 		return &UserError{
 			Msg:  "this build has no host helpers, and no release to fetch them from",
@@ -27,7 +28,7 @@ func EnsureHelpers(ctx context.Context) error {
 			Code: "no_helper",
 		}
 	}
-	if err := helpers.Fetch(ctx, version.Version, base, CacheDir()); err != nil {
+	if err := helpers.Fetch(ctx, version.Version, base, cacheDir); err != nil {
 		return &UserError{
 			Msg:  "could not fetch the host helpers for " + version.Version + ": " + err.Error(),
 			Hint: "Check your network, or install a release with the installer.",
@@ -37,11 +38,11 @@ func EnsureHelpers(ctx context.Context) error {
 	return nil
 }
 
-// ReleaseURL is where this client's release files are: the environment
+// ReleaseURL is where this client's release files are under s: the environment
 // variable <NAME>_RELEASES_URL (for a mirror), or the GitHub release of the
 // client's version, from its module path. It is empty for a development build.
-func ReleaseURL() string {
-	if v := os.Getenv(brand.Env("RELEASES_URL")); v != "" {
+func (s *Store) ReleaseURL() string {
+	if v := s.Getenv(brand.Env("RELEASES_URL")); v != "" {
 		return v
 	}
 	mod := version.Module()
@@ -50,3 +51,6 @@ func ReleaseURL() string {
 	}
 	return fmt.Sprintf("https://%s/releases/download/v%s", mod, version.Version)
 }
+
+// ReleaseURL delegates to the default Store.
+func ReleaseURL() string { return DefaultStore().ReleaseURL() }

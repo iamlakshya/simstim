@@ -10,7 +10,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/supply"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 const hostClockSkewLimit = 5 * time.Minute
@@ -130,22 +129,22 @@ func evalLevelDriftHealth(h Host, info *HostInfo, probe *api.CapProbe) (api.Heal
 	} else if strings.TrimSpace(h.WallFloor) != "" {
 		expectedRaw = strings.TrimSpace(h.WallFloor)
 	}
-	expected, err := wall.ParseLevel(expectedRaw)
-	if err != nil || expected <= wall.None {
+	expected, expRank, err := api.ParseWallLevel(expectedRaw)
+	if err != nil || expRank <= 0 {
 		return api.Health{}, false
 	}
 	liveRaw := liveWallLevelForHealth(info, probe)
 	if liveRaw == "" {
 		return api.Health{}, false
 	}
-	live, err := wall.ParseLevel(liveRaw)
-	if err != nil || live >= expected {
+	live, liveRank, err := api.ParseWallLevel(liveRaw)
+	if err != nil || liveRank >= expRank {
 		return api.Health{}, false
 	}
 	return api.Health{
 		ID:       "level-drift",
 		Severity: api.HealthBlocksNew,
-		Level:    expected.String(),
+		Level:    expected,
 		Text:     fmt.Sprintf("wall level dropped from %s to %s", expected, live),
 		Try:      brand.Name + " host doctor " + ShellQuote(h.Name),
 	}, true
@@ -166,16 +165,16 @@ func liveWallLevelForHealth(info *HostInfo, probe *api.CapProbe) string {
 	if len(info.Walls) == 0 {
 		return ""
 	}
-	best := wall.None
+	best, bestRank := api.LevelNone, 0
 	for _, wp := range info.Walls {
 		if !wp.OK {
 			continue
 		}
-		if lvl, err := wall.ParseLevel(wp.Level); err == nil && lvl > best {
-			best = lvl
+		if lvl, rank, err := api.ParseWallLevel(wp.Level); err == nil && rank > bestRank {
+			best, bestRank = lvl, rank
 		}
 	}
-	return best.String()
+	return best
 }
 
 func evalRuntimeMissingHealth(h Host, info *HostInfo, probe *api.CapProbe, rt *api.RuntimeStatusResult, manifest api.RuntimeManifest) (api.Health, bool) {

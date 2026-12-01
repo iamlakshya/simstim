@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"time"
 
@@ -172,7 +171,7 @@ func RememberGrantsContext(ctx context.Context, host, repo, hash string, answers
 		return nil, grantTrustStopped(err)
 	}
 	deadline := time.Now().Add(grantTrustWait)
-	if err := lockGrantTrustProcess(ctx, deadline); err != nil {
+	if err := lockProcessMutexContext(ctx, &grantTrustMu, deadline); err != nil {
 		return nil, grantTrustWaitError(err)
 	}
 	defer grantTrustMu.Unlock()
@@ -239,59 +238,7 @@ func saveGrantAnswerContext(ctx context.Context, f grantTrustFile, host, repo, h
 	if err != nil {
 		return fmt.Errorf("save the grant answers: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return grantTrustStopped(err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(grantTrustPath()), ".grant-trust-*.tmp")
-	if err != nil {
-		return fmt.Errorf("make a temporary grant answers file: %w", err)
-	}
-	committed := false
-	defer func() {
-		_ = tmp.Close()
-		if !committed {
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
-		return fmt.Errorf("write %s: %w", tmp.Name(), err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", tmp.Name(), err)
-	}
-	if err := ctx.Err(); err != nil {
-		return grantTrustStopped(err)
-	}
-	if err := os.Rename(tmp.Name(), grantTrustPath()); err != nil {
-		return fmt.Errorf("save the grant answers: %w", err)
-	}
-	committed = true
-	return nil
-}
-
-func lockGrantTrustProcess(ctx context.Context, deadline time.Time) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if grantTrustMu.TryLock() {
-			if err := ctx.Err(); err != nil {
-				grantTrustMu.Unlock()
-				return err
-			}
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			return errLockBusy
-		}
-		timer := time.NewTimer(time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
+	return writeTrustFileContext(ctx, grantTrustPath(), ".grant-trust-*.tmp", append(b, '\n'), grantTrustStopped)
 }
 
 func unreadableGrantTrustFile(err error) *UserError {
@@ -303,33 +250,18 @@ func unreadableGrantTrustFile(err error) *UserError {
 }
 
 func badGrantTrustFileContext(ctx context.Context) (warn *UserError, stuck bool, stopped error) {
-	for i := 0; ; i++ {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-		bad := grantTrustPath() + ".bad"
-		if i > 0 {
-			bad += "." + strconv.Itoa(i)
-		}
-		_, err := os.Lstat(bad)
-		switch {
-		case err == nil:
-			continue
-		case !errors.Is(err, fs.ErrNotExist):
-			return stuckGrantTrustFile(fmt.Errorf("check %s: %w", filepath.Base(bad), err)), true, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-		if err := renameGrantTrust(grantTrustPath(), bad); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return stuckGrantTrustFile(err), true, nil
-		}
-		return &UserError{
-			Msg:  "could not read grant-trust.json, so each repository grant asks again. The old file is now " + filepath.Base(bad) + ".",
-			Hint: "Compare the two files, then delete " + bad + ".",
-			Code: "grant_trust_file",
-		}, false, nil
+	bad, moveErr, stopErr := rotateCorruptFileContext(ctx, grantTrustPath(), renameGrantTrust)
+	if stopErr != nil {
+		return nil, false, stopErr
 	}
+	if moveErr != nil {
+		return stuckGrantTrustFile(moveErr), true, nil
+	}
+	return &UserError{
+		Msg:  "could not read grant-trust.json, so each repository grant asks again. The old file is now " + filepath.Base(bad) + ".",
+		Hint: "Compare the two files, then delete " + bad + ".",
+		Code: "grant_trust_file",
+	}, false, nil
 }
 
 func stuckGrantTrustFile(err error) *UserError {

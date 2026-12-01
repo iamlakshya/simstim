@@ -233,7 +233,7 @@ func sshConfigFix() []localFix {
 	return []localFix{{Fix: Fix{ID: "ssh-configs",
 		Problem: fmt.Sprintf("%d generated SSH config(s) for hosts you removed", len(orphans)),
 		Action:  "remove them; " + brand.Name + " writes a host's config again when it connects",
-		Command: "rm " + strings.Join(orphans, " ")},
+		Command: "rm " + shellQuoteJoin(orphans)},
 		run:   func(ctx context.Context, f *Fix) error { return removeFiles(ctx, orphans, f) },
 		files: len(orphans), what: "generated SSH configs"}}
 }
@@ -259,9 +259,17 @@ func controlSocketFix() []localFix {
 	return []localFix{{Fix: Fix{ID: "control-sockets",
 		Problem: fmt.Sprintf("%d ControlMaster socket(s) whose SSH master has died, which can make connections hang or fail", len(stale)),
 		Action:  "remove them; the next connection starts a new master",
-		Command: "rm " + strings.Join(stale, " ")},
+		Command: "rm " + shellQuoteJoin(stale)},
 		run:   func(ctx context.Context, f *Fix) error { return removeFiles(ctx, stale, f) },
 		files: len(stale), what: "ControlMaster sockets"}}
+}
+
+func shellQuoteJoin(paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = ShellQuote(p)
+	}
+	return strings.Join(quoted, " ")
 }
 
 // RemovedFile is called after each file that a local fix removes. Tests

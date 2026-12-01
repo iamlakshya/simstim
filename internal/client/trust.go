@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"time"
 
@@ -208,31 +207,15 @@ func unreadableTrustFile(err error) *UserError {
 // the warning that says so, and whether the file could not move: a name
 // that cannot be checked, or a move that fails, leaves it in place.
 func badTrustFileContext(ctx context.Context) (warn *UserError, stuck bool, stopped error) {
-	for i := 0; ; i++ {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-		bad := trustPath() + ".bad"
-		if i > 0 {
-			bad += "." + strconv.Itoa(i)
-		}
-		_, err := os.Lstat(bad)
-		switch {
-		case err == nil:
-			continue // keep an older one
-		case !errors.Is(err, fs.ErrNotExist):
-			return stuckTrustFile(fmt.Errorf("check %s: %w", filepath.Base(bad), err)), true, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-		// The file may be gone already: another client moved it.
-		if err := renameTrust(trustPath(), bad); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return stuckTrustFile(err), true, nil
-		}
-		return &UserError{Msg: "could not read setup-trust.json, so each setup script asks again. The old file is now " + filepath.Base(bad) + ".",
-			Hint: "Compare the two files, then delete " + bad + ".", Code: "trust_file"}, false, nil
+	bad, moveErr, stopErr := rotateCorruptFileContext(ctx, trustPath(), renameTrust)
+	if stopErr != nil {
+		return nil, false, stopErr
 	}
+	if moveErr != nil {
+		return stuckTrustFile(moveErr), true, nil
+	}
+	return &UserError{Msg: "could not read setup-trust.json, so each setup script asks again. The old file is now " + filepath.Base(bad) + ".",
+		Hint: "Compare the two files, then delete " + bad + ".", Code: "trust_file"}, false, nil
 }
 
 // stuckTrustFile is the warning about a setup-trust.json that does not
@@ -342,32 +325,5 @@ func saveAnswerContext(ctx context.Context, f trustFile, host, repo string, run 
 	if err != nil {
 		return fmt.Errorf("save the setup answers: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return setupTrustStopped(err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(trustPath()), ".setup-trust-*.tmp")
-	if err != nil {
-		return fmt.Errorf("make a temporary setup answers file: %w", err)
-	}
-	committed := false
-	defer func() {
-		_ = tmp.Close()
-		if !committed {
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
-		return fmt.Errorf("write %s: %w", tmp.Name(), err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", tmp.Name(), err)
-	}
-	if err := ctx.Err(); err != nil {
-		return setupTrustStopped(err)
-	}
-	if err := os.Rename(tmp.Name(), trustPath()); err != nil {
-		return fmt.Errorf("save the answer: %w", err)
-	}
-	committed = true
-	return nil
+	return writeTrustFileContext(ctx, trustPath(), ".setup-trust-*.tmp", append(b, '\n'), setupTrustStopped)
 }

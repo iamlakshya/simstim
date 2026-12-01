@@ -33,7 +33,7 @@ func (c *Conn) Fork(ctx context.Context, a ForkArgs) (*ForkResult, error) {
 		}
 	}
 	if len(a.Secrets) > 0 {
-		if err := CheckSecretGrant(LoadSettings(), c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+		if err := CheckSecretGrant(storeFromContext(ctx).LoadSettings(), c.Host, sortedSecretKeys(a.Secrets)); err != nil {
 			return nil, err
 		}
 	}

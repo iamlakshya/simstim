@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
 	"time"
 )
 
@@ -16,7 +20,7 @@ func RememberSetupContext(ctx context.Context, host, repo string, run bool, hash
 		return nil, setupTrustStopped(err)
 	}
 	deadline := time.Now().Add(trustWait)
-	if err := lockTrustProcess(ctx, deadline); err != nil {
+	if err := lockProcessMutexContext(ctx, &trustMu, deadline); err != nil {
 		return nil, setupTrustWaitError(err)
 	}
 	defer trustMu.Unlock()
@@ -45,14 +49,16 @@ func RememberSetupContext(ctx context.Context, host, repo string, run bool, hash
 	return warn, saveAnswerContext(ctx, f, host, repo, run, hash)
 }
 
-func lockTrustProcess(ctx context.Context, deadline time.Time) error {
+// lockProcessMutexContext acquires mu before deadline while stopping promptly
+// on ctx cancellation. Shared by setup-trust and grant-trust stores.
+func lockProcessMutexContext(ctx context.Context, mu *sync.Mutex, deadline time.Time) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if trustMu.TryLock() {
+		if mu.TryLock() {
 			if err := ctx.Err(); err != nil {
-				trustMu.Unlock()
+				mu.Unlock()
 				return err
 			}
 			return nil
@@ -68,6 +74,70 @@ func lockTrustProcess(ctx context.Context, deadline time.Time) error {
 		case <-timer.C:
 		}
 	}
+}
+
+// rotateCorruptFileContext moves a corrupt trust store at targetPath to the
+// first unused <targetPath>.bad[.N] path while honouring ctx cancellation.
+func rotateCorruptFileContext(ctx context.Context, targetPath string, renameFn func(string, string) error) (badPath string, moveErr error, stopped error) {
+	for i := 0; ; i++ {
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		bad := targetPath + ".bad"
+		if i > 0 {
+			bad += "." + strconv.Itoa(i)
+		}
+		_, err := os.Lstat(bad)
+		switch {
+		case err == nil:
+			continue
+		case !errors.Is(err, fs.ErrNotExist):
+			return "", fmt.Errorf("check %s: %w", filepath.Base(bad), err), nil
+		}
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		if err := renameFn(targetPath, bad); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err, nil
+		}
+		return bad, nil, nil
+	}
+}
+
+// writeTrustFileContext atomically writes data to targetPath via a private
+// temporary file, stopping before publication if ctx is cancelled.
+func writeTrustFileContext(ctx context.Context, targetPath, tmpPattern string, data []byte, onCancel func(error) error) error {
+	if err := ctx.Err(); err != nil {
+		return onCancel(err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(targetPath), tmpPattern)
+	if err != nil {
+		return fmt.Errorf("create temp file for %s: %w", filepath.Base(targetPath), err)
+	}
+	committed := false
+	defer func() {
+		_ = tmp.Close()
+		if !committed {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		return fmt.Errorf("chmod %s: %w", tmp.Name(), err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fmt.Errorf("write %s: %w", tmp.Name(), err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", tmp.Name(), err)
+	}
+	if err := ctx.Err(); err != nil {
+		return onCancel(err)
+	}
+	if err := os.Rename(tmp.Name(), targetPath); err != nil {
+		return fmt.Errorf("save %s: %w", filepath.Base(targetPath), err)
+	}
+	committed = true
+	return nil
 }
 
 func setupTrustWaitError(err error) error {

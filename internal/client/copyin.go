@@ -3,12 +3,12 @@ package client
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/pkg/sftp"
 
@@ -149,50 +149,53 @@ func expandLaptopPath(p, homeDir string) (string, error) {
 func defaultGuestCopyPath(localAbs, homeDir string) string {
 	if homeDir != "" {
 		if rel, err := filepath.Rel(homeDir, localAbs); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return path.Join("/home/agent", filepath.ToSlash(rel))
+			return path.Join(GuestHomeDir, filepath.ToSlash(rel))
 		}
 	}
 	return path.Join("/mnt", filepath.Base(localAbs))
 }
 
 func normalizeGuestCopyPath(raw string) (string, error) {
-	if raw == "" || strings.ContainsRune(raw, 0) || strings.ContainsFunc(raw, unicode.IsControl) {
+	if raw == "" {
 		return "", &UserError{
 			Msg:  fmt.Sprintf("invalid guest path %q", CleanLine(raw)),
-			Hint: "Use an absolute guest path or start it with ~/ (under /home/agent).",
+			Hint: "Use an absolute guest path or start it with ~/ (under " + GuestHomeDir + ").",
+			Code: "bad_value",
+			Kind: KindUsage,
+		}
+	}
+	if err := validateRawRemotePath(raw); err != nil {
+		msg := CleanLine(err.Error())
+		var ue *UserError
+		if errors.As(err, &ue) {
+			msg = ue.Msg
+		}
+		return "", &UserError{
+			Msg:  msg,
+			Hint: "Use an absolute guest path or start it with ~/ (under " + GuestHomeDir + ").",
 			Code: "bad_value",
 			Kind: KindUsage,
 		}
 	}
 	if raw == "~" {
-		return "/home/agent", nil
+		return GuestHomeDir, nil
 	}
 	if rest, ok := strings.CutPrefix(raw, "~/"); ok {
-		raw = "/home/agent/" + rest
+		raw = GuestHomeDir + "/" + rest
 	}
 	if !strings.HasPrefix(raw, "/") {
 		return "", &UserError{
 			Msg:  fmt.Sprintf("guest path %q must be absolute or start with ~/", CleanLine(raw)),
-			Hint: "Pass /home/agent/…, /mnt/…, /work/… or ~/….",
+			Hint: "Pass " + GuestHomeDir + "/…, /mnt/…, /work/… or ~/….",
 			Code: "bad_value",
 			Kind: KindUsage,
-		}
-	}
-	for _, seg := range strings.Split(raw, "/") {
-		if seg == ".." {
-			return "", &UserError{
-				Msg:  fmt.Sprintf("guest path %q must not contain ..", CleanLine(raw)),
-				Hint: "Pass a clean absolute guest path.",
-				Code: "bad_value",
-				Kind: KindUsage,
-			}
 		}
 	}
 	clean := path.Clean(raw)
 	if clean == "/" {
 		return "", &UserError{
 			Msg:  "guest path cannot be /",
-			Hint: "Name a file or folder inside /home/agent, /work or /mnt.",
+			Hint: "Name a file or folder inside " + GuestHomeDir + ", /work or /mnt.",
 			Code: "bad_value",
 			Kind: KindUsage,
 		}
@@ -216,6 +219,69 @@ func itemEntryCount(entries []localEntry, isDir bool) int {
 	return len(entries)
 }
 
+type collectedCopyInItem struct {
+	root         *os.Root
+	st           fs.FileInfo
+	entries      []localEntry
+	entryCount   int
+	plannedBytes int64
+}
+
+func collectCopyInItem(item CopyInItem, totalBytes int64, totalEntries int, maxBytes int64, maxEntries int) (collectedCopyInItem, error) {
+	remEntries := maxEntries - totalEntries
+	if remEntries <= 0 {
+		return collectedCopyInItem{}, copyTooManyEntriesError(maxEntries)
+	}
+	root, abs, topName, st, err := openLocalSource(item.LocalPath)
+	if err != nil {
+		return collectedCopyInItem{}, err
+	}
+	remBytes := maxBytes - totalBytes
+	if remBytes == 0 && !st.IsDir() && st.Size() > 0 {
+		_ = root.Close()
+		return collectedCopyInItem{}, copyTooBigError(totalBytes+st.Size(), maxBytes)
+	}
+	collectMaxBytes := remBytes
+	if collectMaxBytes <= 0 {
+		collectMaxBytes = maxBytes
+	}
+	entries, _, err := collectLocalEntries(root, filepath.Dir(abs), topName, item.LocalPath, st, CopyOptions{
+		MaxBytes:   collectMaxBytes,
+		MaxEntries: remEntries,
+	})
+	if err != nil {
+		_ = root.Close()
+		var ue *UserError
+		if errors.As(err, &ue) && ue.Code == "cp_too_big" {
+			if strings.Contains(ue.Msg, "entries") {
+				return collectedCopyInItem{}, copyTooManyEntriesError(maxEntries)
+			}
+			return collectedCopyInItem{}, copyTooBigError(maxBytes+1, maxBytes)
+		}
+		return collectedCopyInItem{}, err
+	}
+	nEntries := itemEntryCount(entries, st.IsDir())
+	if totalEntries+nEntries > maxEntries {
+		_ = root.Close()
+		return collectedCopyInItem{}, copyTooManyEntriesError(maxEntries)
+	}
+	var plannedBytes int64
+	for _, e := range entries {
+		plannedBytes += e.size
+	}
+	if totalBytes+plannedBytes > maxBytes {
+		_ = root.Close()
+		return collectedCopyInItem{}, copyTooBigError(totalBytes+plannedBytes, maxBytes)
+	}
+	return collectedCopyInItem{
+		root:         root,
+		st:           st,
+		entries:      entries,
+		entryCount:   nEntries,
+		plannedBytes: plannedBytes,
+	}, nil
+}
+
 // ValidateCopyIn checks every item against the paste guard's private-file
 // rules (copy_sensitive) and enforces aggregate byte and entry caps using
 // os.Root before connecting to the host (spec 17.3).
@@ -229,28 +295,13 @@ func ValidateCopyIn(items []CopyInItem, maxBytes int64, maxEntries int) error {
 	var totalBytes int64
 	totalEntries := 0
 	for _, item := range items {
-		root, abs, topName, st, err := openLocalSource(item.LocalPath)
+		col, err := collectCopyInItem(item, totalBytes, totalEntries, maxBytes, maxEntries)
 		if err != nil {
 			return err
 		}
-		entries, _, err := collectLocalEntries(root, filepath.Dir(abs), topName, item.LocalPath, st, CopyOptions{
-			MaxBytes:   maxBytes,
-			MaxEntries: maxEntries,
-		})
-		_ = root.Close()
-		if err != nil {
-			return err
-		}
-		totalEntries += itemEntryCount(entries, st.IsDir())
-		if totalEntries > maxEntries {
-			return copyTooManyEntriesError(maxEntries)
-		}
-		for _, e := range entries {
-			totalBytes += e.size
-		}
-		if totalBytes > maxBytes {
-			return copyTooBigError(totalBytes, maxBytes)
-		}
+		_ = col.root.Close()
+		totalEntries += col.entryCount
+		totalBytes += col.plannedBytes
 	}
 	return nil
 }
@@ -269,48 +320,27 @@ func UploadCopyIn(sc *sftp.Client, items []CopyInItem, maxBytes int64, maxEntrie
 	totalEntries := 0
 	var out []api.CopyInFile
 	for i, item := range items {
-		root, abs, topName, st, err := openLocalSource(item.LocalPath)
+		col, err := collectCopyInItem(item, totalBytes, totalEntries, maxBytes, maxEntries)
 		if err != nil {
 			return nil, err
-		}
-		entries, _, err := collectLocalEntries(root, filepath.Dir(abs), topName, item.LocalPath, st, CopyOptions{
-			MaxBytes:   maxBytes,
-			MaxEntries: maxEntries,
-		})
-		if err != nil {
-			_ = root.Close()
-			return nil, err
-		}
-		nEntries := itemEntryCount(entries, st.IsDir())
-		if totalEntries+nEntries > maxEntries {
-			_ = root.Close()
-			return nil, copyTooManyEntriesError(maxEntries)
-		}
-		var plannedBytes int64
-		for _, e := range entries {
-			plannedBytes += e.size
-		}
-		if totalBytes+plannedBytes > maxBytes {
-			_ = root.Close()
-			return nil, copyTooBigError(totalBytes+plannedBytes, maxBytes)
 		}
 		stageRel := path.Join("copy", strconv.Itoa(i), filepath.Base(item.LocalPath))
 		if err := sc.MkdirAll(path.Dir(stageRel)); err != nil {
-			_ = root.Close()
+			_ = col.root.Close()
 			return nil, fmt.Errorf("create staging folder for %s: %w", item.GuestPath, err)
 		}
 		dstBase, _, err := resolveRemotePath(sc, stageRel, CopyOptions{}, false)
 		if err != nil {
-			_ = root.Close()
+			_ = col.root.Close()
 			return nil, err
 		}
 		remainingBytes := maxBytes - totalBytes
-		_, copiedBytes, err := uploadLocalEntries(sc, root, dstBase, "", st.IsDir(), entries, CopyOptions{
+		_, copiedBytes, err := uploadLocalEntries(sc, col.root, dstBase, "", col.st.IsDir(), col.entries, CopyOptions{
 			Force:      true,
 			MaxBytes:   remainingBytes,
 			MaxEntries: maxEntries - totalEntries,
 		})
-		_ = root.Close()
+		_ = col.root.Close()
 		if err != nil {
 			var ue *UserError
 			if errors.As(err, &ue) && ue.Code == "cp_too_big" {
@@ -319,14 +349,14 @@ func UploadCopyIn(sc *sftp.Client, items []CopyInItem, maxBytes int64, maxEntrie
 			return nil, err
 		}
 		totalBytes += copiedBytes
-		totalEntries += nEntries
+		totalEntries += col.entryCount
 		if totalBytes > maxBytes {
 			return nil, copyTooBigError(totalBytes, maxBytes)
 		}
 		out = append(out, api.CopyInFile{
 			StageRel:  stageRel,
 			GuestPath: item.GuestPath,
-			IsDir:     st.IsDir(),
+			IsDir:     col.st.IsDir(),
 		})
 	}
 	return out, nil

@@ -62,7 +62,7 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 		if _, err := client.ParseEditor(v); err != nil {
 			addBad(ins.Pos("sessions", "editor"),
 				fmt.Sprintf(`sessions.editor must be "code", "cursor" or "zed", not %q`, v),
-				suggestStrings(v, client.SupportedEditors))
+				suggestStrings(v, client.SupportedEditors()))
 		}
 	}
 	if v := s.Sessions.ForwardPorts; v != "" {
