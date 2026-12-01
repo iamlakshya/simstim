@@ -336,7 +336,13 @@ func VerifyReleaseManifest(m ReleaseManifest, assetDir string) error {
 			return err
 		}
 	}
-	return CheckManifestAdvisories(m)
+	if err := CheckManifestAdvisories(m); err != nil {
+		return err
+	}
+	if len(m.Advisories) == 0 {
+		return checkItemsAgainstAdvisories(m.Items, defaultAdvisories)
+	}
+	return nil
 }
 
 func verifyManifestItem(it Item, assetDir string) error {
@@ -348,9 +354,6 @@ func verifyManifestItem(it Item, assetDir string) error {
 	}
 	if it.Kind == "kernel" && strings.TrimSpace(it.SourceURL) == "" {
 		return fmt.Errorf("supply: kernel item %s (%s) is missing source_url. Try: regenerate release-manifest.json", it.Name, it.Arch)
-	}
-	if it.Kind == "vmm" && strings.EqualFold(it.Name, "firecracker") && versionBelow(it.Version, "1.17.0") {
-		return fmt.Errorf("supply: firecracker manifest item version %q is below the 1.17.0 minimum (CVE-2026-122192). Try: pin Firecracker 1.18.0 or later in guest/supply.lock", it.Version)
 	}
 	assetName := it.Asset
 	if assetName == "" {

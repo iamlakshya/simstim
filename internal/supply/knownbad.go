@@ -332,8 +332,12 @@ func CheckManifestAdvisories(m ReleaseManifest) error {
 			return err
 		}
 	}
-	for _, it := range m.Items {
-		for _, adv := range m.Advisories {
+	return checkItemsAgainstAdvisories(m.Items, m.Advisories)
+}
+
+func checkItemsAgainstAdvisories(items []Item, advisories []Advisory) error {
+	for _, it := range items {
+		for _, adv := range advisories {
 			if MatchAdvisory(it.Kind, it.Name, it.Version, adv) {
 				return fmt.Errorf("release: %s %s matches %s. Try: bump the pin in guest/supply.lock", it.Name, it.Version, adv.ID)
 			}

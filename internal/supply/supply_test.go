@@ -313,8 +313,14 @@ func TestBuildAndVerifyReleaseManifest(t *testing.T) {
 		URL:        "https://github.com/example/project/releases/download/v0.6.0/firecracker-1.16.1-linux-amd64",
 		HostKernel: "5.10,6.1,6.18",
 	})
-	if err := VerifyReleaseManifest(badManifest, dir); err == nil || !strings.Contains(err.Error(), "1.17.0") {
-		t.Fatalf("old firecracker manifest verify = %v, want 1.17.0 floor refusal", err)
+	if err := VerifyReleaseManifest(badManifest, dir); err == nil || !strings.Contains(err.Error(), "CVE-2026-122192") || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("old firecracker manifest verify = %v, want CVE-2026-122192 refusal with Try:", err)
+	}
+	// Even a hand-crafted manifest that omits Advisories enforces built-in defaults.
+	badManifestNoAdv := badManifest
+	badManifestNoAdv.Advisories = nil
+	if err := VerifyReleaseManifest(badManifestNoAdv, dir); err == nil || !strings.Contains(err.Error(), "CVE-2026-122192") || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("old firecracker manifest (nil Advisories) = %v, want CVE-2026-122192 refusal with Try:", err)
 	}
 
 	// A launch manifest item MUST have a valid matching launch-<arch>.json
