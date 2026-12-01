@@ -94,7 +94,7 @@ func TestSupervisorPullBundleRunningAndStopped(t *testing.T) {
 	sb := &inProcSandbox{runDir: paths.GuestRuntimeDir(id)}
 	supDone := make(chan error, 1)
 	go func() {
-		supDone <- supervisor.RunWith(id, sb, supervisor.Options{
+		supDone <- runTestSupervisor(id, sb, supervisor.Options{
 			HeartbeatTimeout: 10 * time.Second,
 			TickInterval:     200 * time.Millisecond,
 			StopGrace:        time.Second,

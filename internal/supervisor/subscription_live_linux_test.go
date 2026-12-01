@@ -256,7 +256,7 @@ print("DUMP_OK=1")'`
 		sb := NewProcessSandbox(id, helperBin, m)
 		supDone := make(chan error, 1)
 		go func() {
-			supDone <- RunWith(id, sb, Options{
+			supDone <- runTestSupervisor(id, sb, Options{
 				HeartbeatTimeout: 15 * time.Second,
 				TickInterval:     200 * time.Millisecond,
 				StopGrace:        3 * time.Second,
@@ -460,7 +460,7 @@ except urllib.error.HTTPError as e:
 		sb := NewProcessSandbox(id, helperBin, m)
 		supDone := make(chan error, 1)
 		go func() {
-			supDone <- RunWith(id, sb, Options{
+			supDone <- runTestSupervisor(id, sb, Options{
 				HeartbeatTimeout: 15 * time.Second,
 				TickInterval:     200 * time.Millisecond,
 				StopGrace:        3 * time.Second,
@@ -687,7 +687,7 @@ func TestLiveHostACodexShellWithRealChatGPT(t *testing.T) {
 	sb := NewProcessSandbox(id, helperBin, m)
 	supDone := make(chan error, 1)
 	go func() {
-		supDone <- RunWith(id, sb, Options{
+		supDone <- runTestSupervisor(id, sb, Options{
 			HeartbeatTimeout: 20 * time.Second,
 			TickInterval:     200 * time.Millisecond,
 			StopGrace:        3 * time.Second,

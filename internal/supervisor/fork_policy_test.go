@@ -140,7 +140,7 @@ func TestSupervisorForkLayeredParentInheritsLocksProfilesAndActiveGrants(t *test
 	parentEgressCh := make(chan *egress.Client, 1)
 	parentSupDone := make(chan error, 1)
 	go func() {
-		parentSupDone <- supervisor.RunWith(parentID, parentSB, supervisor.Options{
+		parentSupDone <- runTestSupervisor(parentID, parentSB, supervisor.Options{
 			EgressStarter: func(ctx context.Context, id string, args egress.StartArgs, sink egress.AuditSink) (*egress.Client, func(), error) {
 				cl, stop, err := inProcEgressStarter(ctx, id, args, sink)
 				if err == nil {
@@ -217,7 +217,7 @@ func TestSupervisorForkLayeredParentInheritsLocksProfilesAndActiveGrants(t *test
 	startFakeGuest(childSB)
 	childSupDone := make(chan error, 1)
 	go func() {
-		childSupDone <- supervisor.RunWith(childID, childSB, supervisor.Options{
+		childSupDone <- runTestSupervisor(childID, childSB, supervisor.Options{
 			EgressStarter: inProcEgressStarter,
 		})
 	}()

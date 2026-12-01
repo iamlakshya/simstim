@@ -64,7 +64,7 @@ func TestSupervisorPolicyPersistenceAcrossRestart(t *testing.T) {
 	sb1 := newFakeSandbox(t)
 	done1 := make(chan error, 1)
 	go func() {
-		done1 <- supervisor.RunWith(id, sb1, supervisor.Options{})
+		done1 <- runTestSupervisor(id, sb1, supervisor.Options{})
 		close(done1)
 	}()
 	startFakeGuestLink(t, sb1)

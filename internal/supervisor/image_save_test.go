@@ -170,7 +170,7 @@ func startImageSaveSupervisorWithLayer(t *testing.T, id, level, driver string, c
 
 	done := make(chan error, 1)
 	go func() {
-		done <- supervisor.RunWith(id, sb, opt)
+		done <- runTestSupervisor(id, sb, opt)
 	}()
 	waitForkSock(t, paths.Socket(id))
 	cleanup := func() {

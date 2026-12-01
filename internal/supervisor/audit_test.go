@@ -85,7 +85,7 @@ func TestSupervisorAuditFailureLogsAndEmitsWatchEventWithoutDeadlock(t *testing.
 	var logBuf bytes.Buffer
 	s := &Supervisor{
 		id:     "abcd9876",
-		opt:    Options{HeartbeatTimeout: time.Hour, DiskCheckInterval: time.Hour},
+		opt:    testSupervisorOptions(Options{HeartbeatTimeout: time.Hour, DiskCheckInterval: time.Hour}),
 		log:    slog.New(slog.NewTextHandler(&logBuf, nil)),
 		audit:  aud,
 		m:      &host.Manifest{ID: "abcd9876", Name: "audit-sess", Agent: host.AgentInfo{Kind: "shell"}, Status: host.Status{State: host.StateWorking}},

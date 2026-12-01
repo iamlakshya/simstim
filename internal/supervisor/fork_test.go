@@ -116,7 +116,7 @@ func TestSupervisorForkMicroVMFreezeRenewalAndFailure(t *testing.T) {
 
 		supDone := make(chan error, 1)
 		go func() {
-			supDone <- supervisor.RunWith(parentID, sb, supervisor.Options{
+			supDone <- runTestSupervisor(parentID, sb, supervisor.Options{
 				ForkFreezeMaxMS: 80,
 				ForkCopyFunc: func(_ *host.Manifest, cid string, onProgress func() error) error {
 					if err := paths.EnsurePrivateDir(paths.SessionDir(cid)); err != nil {
@@ -248,7 +248,7 @@ func TestSupervisorForkMicroVMFreezeRenewalAndFailure(t *testing.T) {
 
 		supDone := make(chan error, 1)
 		go func() {
-			supDone <- supervisor.RunWith(parentID, sb, supervisor.Options{
+			supDone <- runTestSupervisor(parentID, sb, supervisor.Options{
 				ForkFreezeMaxMS: 60,
 				ForkCopyFunc: func(_ *host.Manifest, cid string, onProgress func() error) error {
 					if err := paths.EnsurePrivateDir(paths.SessionDir(cid)); err != nil {
@@ -366,7 +366,7 @@ func TestSupervisorForkMicroVMFreezeRenewalAndFailure(t *testing.T) {
 
 		supDone := make(chan error, 1)
 		go func() {
-			supDone <- supervisor.RunWith(parentID, sb, supervisor.Options{
+			supDone <- runTestSupervisor(parentID, sb, supervisor.Options{
 				ForkFreezeMaxMS: 60,
 				ForkCopyFunc: func(_ *host.Manifest, cid string, onProgress func() error) error {
 					if err := paths.EnsurePrivateDir(paths.SessionDir(cid)); err != nil {

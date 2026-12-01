@@ -169,7 +169,7 @@ func TestSupervisorUsagePersistenceBudgetAlertAndReload(t *testing.T) {
 
 	supDone := make(chan error, 1)
 	go func() {
-		supDone <- supervisor.RunWith(id, sb, supervisor.Options{
+		supDone <- runTestSupervisor(id, sb, supervisor.Options{
 			TickInterval:     50 * time.Millisecond,
 			HeartbeatTimeout: 10 * time.Second,
 			AlertsPath:       alertsCfgPath,

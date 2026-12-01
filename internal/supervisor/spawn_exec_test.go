@@ -227,7 +227,7 @@ func TestSupervisorExecOverBridgeLinkStream(t *testing.T) {
 	supClosed := make(chan struct{})
 	go func() {
 		defer close(supClosed)
-		supDone <- RunWith(id, sb, Options{
+		supDone <- runTestSupervisor(id, sb, Options{
 			HeartbeatTimeout: 10 * time.Second,
 			TickInterval:     100 * time.Millisecond,
 			StopGrace:        2 * time.Second,

@@ -62,7 +62,7 @@ func runProcessWallCycle(t *testing.T, id, helperBin string, m *host.Manifest, c
 	sb := NewProcessSandbox(id, helperBin, m)
 	supDone := make(chan error, 1)
 	go func() {
-		supDone <- RunWith(id, sb, Options{
+		supDone <- runTestSupervisor(id, sb, Options{
 			HeartbeatTimeout: 10 * time.Second,
 			TickInterval:     200 * time.Millisecond,
 			StopGrace:        3 * time.Second,

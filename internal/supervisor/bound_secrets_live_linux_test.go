@@ -156,7 +156,7 @@ print("DUMP_OK=1")'; echo "LIVE_AGENT_DONE"; sleep 30`,
 		sb := NewProcessSandbox(id, helperBin, m)
 		supDone := make(chan error, 1)
 		go func() {
-			supDone <- RunWith(id, sb, Options{
+			supDone <- runTestSupervisor(id, sb, Options{
 				HeartbeatTimeout: 15 * time.Second,
 				TickInterval:     200 * time.Millisecond,
 				StopGrace:        3 * time.Second,

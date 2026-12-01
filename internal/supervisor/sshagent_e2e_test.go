@@ -291,7 +291,7 @@ func TestSupervisorSSHKeyEndToEndGitPush(t *testing.T) {
 	sb := NewPlainSandbox(id, helperBin, filepath.Join(tmp, "guest-run"))
 	supDone := make(chan error, 1)
 	go func() {
-		supDone <- RunWith(id, sb, Options{
+		supDone <- runTestSupervisor(id, sb, Options{
 			HeartbeatTimeout: 10 * time.Second,
 			TickInterval:     100 * time.Millisecond,
 			StopGrace:        2 * time.Second,
@@ -442,7 +442,7 @@ func TestSupervisorSSHKeyEndToEndGitPush(t *testing.T) {
 	sb2 := NewPlainSandbox(noKeyID, helperBin, noKeyRun)
 	sup2Done := make(chan error, 1)
 	go func() {
-		sup2Done <- RunWith(noKeyID, sb2, Options{
+		sup2Done <- runTestSupervisor(noKeyID, sb2, Options{
 			HeartbeatTimeout: 10 * time.Second,
 			TickInterval:     100 * time.Millisecond,
 			StopGrace:        2 * time.Second,

@@ -23,7 +23,16 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
-func TestMain(m *testing.M) { hosttest.Main(m) }
+func TestMain(m *testing.M) {
+	// Fail fast if any supervisor test invokes RunWith without Options.DiskUsageFunc
+	// or hosttest.New(t), so tests never silently read the real host filesystem and
+	// flake when a developer machine is under 5% free. Helper child processes and
+	// hosttest.New(t) install their own abundant DefaultDiskUsageFunc hook.
+	supervisor.DefaultDiskUsageFunc = func(path string) (int64, int64, bool) {
+		panic("supervisor test read real host disk for " + path + "; set Options.DiskUsageFunc or use runSupervisorBG / runTestSupervisor")
+	}
+	hosttest.Main(m)
+}
 
 // fakeSandbox connects the supervisor directly to an in-process test guest
 // over a Unix socket pair, so tests can inject forged claims or hostile frames.
@@ -150,6 +159,21 @@ func startFakeGuestLink(t *testing.T, sb *fakeSandbox) (*link.Session, *proto.Wr
 // nearly full developer disk.
 func abundantTestDiskUsage(string) (int64, int64, bool) { return 50 << 30, 100 << 30, true }
 
+// testSupervisorOptions fills Options.DiskUsageFunc with abundantTestDiskUsage
+// when the caller did not set one explicitly.
+func testSupervisorOptions(opt supervisor.Options) supervisor.Options {
+	if opt.DiskUsageFunc == nil {
+		opt.DiskUsageFunc = abundantTestDiskUsage
+	}
+	return opt
+}
+
+// runTestSupervisor invokes supervisor.RunWith with hermetic disk-usage defaults
+// so tests never read the real host filesystem unless they supply DiskUsageFunc.
+func runTestSupervisor(id string, sb supervisor.Sandbox, opt supervisor.Options) error {
+	return supervisor.RunWith(id, sb, testSupervisorOptions(opt))
+}
+
 // diskFullReason returns the session's disk_full stop reason from its manifest
 // or audit log, or "" if the sandbox did not stop for disk_full.
 func diskFullReason(id string) string {
@@ -186,9 +210,7 @@ func formatSupervisorErr(id, op string, err error) string {
 func runSupervisorBG(t *testing.T, id string, sb supervisor.Sandbox, opt supervisor.Options) <-chan error {
 	t.Helper()
 	callerSetDisk := opt.DiskUsageFunc != nil
-	if !callerSetDisk {
-		opt.DiskUsageFunc = abundantTestDiskUsage
-	}
+	opt = testSupervisorOptions(opt)
 	done := make(chan error, 1)
 	go func() {
 		done <- supervisor.RunWith(id, sb, opt)

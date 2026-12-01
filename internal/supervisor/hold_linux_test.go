@@ -154,7 +154,7 @@ func TestSupervisorProcessWallHoldAndApprovalLive(t *testing.T) {
 		sb := NewProcessSandbox(id, helperBin, m)
 		supDone := make(chan error, 1)
 		go func() {
-			supDone <- RunWith(id, sb, Options{
+			supDone <- runTestSupervisor(id, sb, Options{
 				HeartbeatTimeout: 10 * time.Second,
 				TickInterval:     100 * time.Millisecond,
 				StopGrace:        3 * time.Second,

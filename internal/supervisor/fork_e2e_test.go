@@ -64,7 +64,7 @@ func TestSupervisorForkFreezesShellWriterInOwnProcessGroup(t *testing.T) {
 	sb := supervisor.NewPlainSandbox(parentID, helperExe, paths.GuestRuntimeDir(parentID))
 	supDone := make(chan error, 1)
 	go func() {
-		supDone <- supervisor.RunWith(parentID, sb, supervisor.Options{
+		supDone <- runTestSupervisor(parentID, sb, supervisor.Options{
 			ForkCopyFunc: func(parent *host.Manifest, cid string, onProgress func() error) error {
 				st1, err := os.Stat(writerLog)
 				if err != nil {
@@ -270,7 +270,7 @@ fi
 	sb := supervisor.NewPlainSandbox(parentID, helperExe, paths.GuestRuntimeDir(parentID))
 	parentDone := make(chan error, 1)
 	go func() {
-		parentDone <- supervisor.RunWith(parentID, sb, supervisor.Options{Egress: egClient})
+		parentDone <- runTestSupervisor(parentID, sb, supervisor.Options{Egress: egClient})
 	}()
 	waitForkSock(t, paths.Socket(parentID))
 	defer func() {

@@ -248,7 +248,7 @@ func TestSupervisorProcessWallServiceRulesAndMintedSecretLive(t *testing.T) {
 	supClosed := make(chan struct{})
 	go func() {
 		defer close(supClosed)
-		supDone <- RunWith(sessID, sb, Options{
+		supDone <- runTestSupervisor(sessID, sb, Options{
 			HeartbeatTimeout: 10 * time.Second,
 			TickInterval:     200 * time.Millisecond,
 			StopGrace:        3 * time.Second,

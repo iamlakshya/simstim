@@ -118,7 +118,7 @@ func TestProcessWallShellExecMultiSessionAndKeep(t *testing.T) {
 		closed := make(chan struct{})
 		go func() {
 			defer close(closed)
-			done <- RunWith(primaryID, sb, Options{
+			done <- runTestSupervisor(primaryID, sb, Options{
 				HeartbeatTimeout: 10 * time.Second,
 				TickInterval:     200 * time.Millisecond,
 				StopGrace:        3 * time.Second,

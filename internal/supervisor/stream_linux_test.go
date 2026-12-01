@@ -119,7 +119,7 @@ func TestProcessWallSFTPExecAndPullEndToEnd(t *testing.T) {
 	sb := supervisor.NewProcessSandbox(id, helperBin, m)
 	supDone := make(chan error, 1)
 	go func() {
-		supDone <- supervisor.RunWith(id, sb, supervisor.Options{
+		supDone <- runTestSupervisor(id, sb, supervisor.Options{
 			HeartbeatTimeout: 10 * time.Second,
 			TickInterval:     200 * time.Millisecond,
 			StopGrace:        3 * time.Second,
