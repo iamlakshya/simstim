@@ -110,7 +110,7 @@ func TestImageSaveHintsUseBrandPruneAndQuotedStableID(t *testing.T) {
 	home := testhome.TempDir(t, "imsvh-")
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	const id = "imsv2345"
 	m := &Manifest{
 		Schema:   1,

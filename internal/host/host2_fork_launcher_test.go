@@ -32,6 +32,7 @@ func TestHost2CheckSlotAdmissionCountsStartingMicroVMs(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	// 15 slots in use, 1 free slot.
 	slots := make([]LauncherSlotInfo, launch.SlotCount)
@@ -95,6 +96,7 @@ func TestHost2ForkOwnAccountCleanupCallsLauncherDestroyAndKeepsDirOnDestroyError
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 		var mu sync.Mutex
 		var copied, destroyed []string
@@ -161,6 +163,7 @@ func TestHost2ForkOwnAccountCleanupCallsLauncherDestroyAndKeepsDirOnDestroyError
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 		restore := SetSeparateAccountsForTest(true, func(_ context.Context, reqLine []byte, _ io.Reader) (LauncherResp, error) {
 			var env struct {
@@ -231,7 +234,7 @@ func TestHost2ForkOwnAccountCleanupCallsLauncherDestroyAndKeepsDirOnDestroyError
 				t.Setenv("HOME", home)
 				t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 				t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
-				t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+				t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 				var mu sync.Mutex
 				destroyCalls := map[string]int{}
@@ -336,6 +339,7 @@ func TestHost2ForkRefreshesReservationsAndRevalidatesDrainBeforeStart(t *testing
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	parent := &Manifest{
 		Schema: 1, ID: "refr2345", Name: "live-src", Cwd: "/work",
@@ -397,6 +401,7 @@ func TestHost2ForkCopyValidationAndStartTimeoutAndPolicyErrors(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	parent := &Manifest{
 		Schema: 1, ID: "valf2345", Name: "val-src", Cwd: "/work",

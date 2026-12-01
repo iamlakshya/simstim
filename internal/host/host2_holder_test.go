@@ -274,7 +274,7 @@ func TestHost2HolderStopIdempotentAndJoinsTick(t *testing.T) {
 	home := testhome.TempDir(t, "h2stop")
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	oldTick := HolderTickInterval
 	HolderTickInterval = 10 * time.Millisecond
@@ -328,6 +328,7 @@ func TestHost2HolderSaveDoesNotRegressExitedState(t *testing.T) {
 	home := testhome.TempDir(t, "h2save")
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	h := newTestHolderForHost2(t, "save2345")
 	stale := *h.m
@@ -356,6 +357,7 @@ func TestHost2HolderStepAndSetupDoNotHoldMuDuringEventsLock(t *testing.T) {
 	home := testhome.TempDir(t, "h2evlock")
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	if err := paths.EnsurePrivateDir(filepath.Dir(paths.EventsLock())); err != nil {
 		t.Fatal(err)

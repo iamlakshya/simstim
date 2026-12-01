@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func initHost2GitRepo(t *testing.T, blobBytes int) string {
@@ -53,7 +54,7 @@ func TestHost2BundleStreamsIntoStateDirAndEnforcesCapMidStream(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	stateDir := filepath.Join(home, "state")
-	runDir := filepath.Join(home, "run")
+	runDir := testhome.TempDir(t, "rt")
 	t.Setenv("XDG_STATE_HOME", stateDir)
 	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
@@ -149,6 +150,7 @@ func TestHost2GitOpAndPullBundleBoundStdinSizeAndTimeout(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	id := "pull2345"
 	m := &Manifest{Schema: 1, ID: id, Name: "p", Cwd: home}
 	if err := m.Save(); err != nil {

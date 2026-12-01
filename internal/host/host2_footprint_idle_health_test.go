@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
@@ -92,7 +93,7 @@ func TestHost2UnreadableDrainMarkFailsClosedAndFootprintLockBounded(t *testing.T
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +241,7 @@ func TestHost2FactsIncludesLingerAndHealthHintsPunctuated(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 	if err := wall.WriteCache(paths.WallProbes(), BootID(), version.Version, []wall.Probe{
 		{Driver: "process", Level: wall.Process, OK: true},
 	}); err != nil {
