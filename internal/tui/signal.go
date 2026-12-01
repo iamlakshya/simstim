@@ -29,6 +29,37 @@ const (
 	traceSpread = 1.7 // seconds either side of an event
 )
 
+// traceIndex tracks the latest trace event per host and overall so animation
+// scheduling stays O(1) without scanning every session's trace history.
+type traceIndex struct {
+	byHost map[string]time.Time
+	latest time.Time
+}
+
+func (ti *traceIndex) note(host string, at time.Time) {
+	if at.IsZero() {
+		return
+	}
+	if ti.byHost == nil {
+		ti.byHost = make(map[string]time.Time)
+	}
+	if at.After(ti.byHost[host]) {
+		ti.byHost[host] = at
+	}
+	if at.After(ti.latest) {
+		ti.latest = at
+	}
+}
+
+func (m *Model) seedTraces(traces map[sessKey][]time.Time) {
+	m.traces = traces
+	for k, ev := range traces {
+		if n := len(ev); n > 0 {
+			m.traceIdx.note(k.host, ev[n-1])
+		}
+	}
+}
+
 // noteActivity records, for every listed session, a moment of output.
 func (m *Model) noteActivity(h *hostConn, list []client.Session) {
 	now := m.now()
@@ -48,13 +79,21 @@ func (m *Model) noteActivity(h *hostConn, list []client.Session) {
 		for len(ev) > 0 && now.Sub(ev[0]) > traceKeep {
 			ev = ev[1:]
 		}
+		if len(ev) == 0 {
+			delete(m.traces, k)
+			continue
+		}
 		m.traces[k] = ev
+		m.traceIdx.note(h.name(), ev[len(ev)-1])
 	}
 }
 
 // trace draws a session's signal, traceCells wide.
 func (m *Model) trace(k sessKey, st lipgloss.Style) string {
-	ev := m.traces[k]
+	return m.traceEvents(m.traces[k], st)
+}
+
+func (m *Model) traceEvents(ev []time.Time, st lipgloss.Style) string {
 	now := m.now()
 	dots := traceCells * 2
 	var b strings.Builder

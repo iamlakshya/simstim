@@ -105,6 +105,7 @@ type Model struct {
 	logoClock time.Duration
 
 	traces     map[sessKey][]time.Time // moments of output, for each row's trace
+	traceIdx   traceIndex              // latest trace timestamps per host and overall (signal.go)
 	activity   map[sessKey]activity    // what each session is doing, from its screen
 	activityAt time.Time               // when an activity line last changed
 	geo        boxGeo                  // where the launcher's box was last drawn
@@ -192,7 +193,7 @@ func New(ctx context.Context, be Backend, o Options) *Model {
 	if d, ok := be.(interface {
 		demoTraces(time.Time) map[sessKey][]time.Time
 	}); ok {
-		m.traces = d.demoTraces(m.now())
+		m.seedTraces(d.demoTraces(m.now()))
 	}
 	switch {
 	case o.Switcher && len(m.hosts) > 0:
