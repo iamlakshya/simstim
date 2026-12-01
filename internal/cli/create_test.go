@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
 	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 // fakeProvider makes machines that live in memory, reached through a
@@ -32,6 +33,7 @@ func (f fakeProvider) Open(client.Host) (client.Lifecycle, error) { return f.m, 
 func withFake(t *testing.T, sessions []client.Session) (*clienttest.Machine, *clienttest.Transport) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", testhome.TempDir(t, "c"))
 	t.Setenv("TERM", "xterm-256color")
 	tr := &clienttest.Transport{Sessions: sessions}
 	m := clienttest.NewMachine(client.MachineRunning, tr)
