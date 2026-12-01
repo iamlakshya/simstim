@@ -93,7 +93,7 @@ func (st *Store) writeConfig(path, what, hostConfig string, defaults, restrictEn
 			fmt.Fprintf(&b, "Include %q\n", p)
 		}
 	}
-	if p := systemConfig(); exists(p) {
+	if p := st.systemConfig(); exists(p) {
 		fmt.Fprintf(&b, "Include %q\n", p)
 	}
 	if defaults {
@@ -109,21 +109,36 @@ func (st *Store) writeConfig(path, what, hostConfig string, defaults, restrictEn
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", fmt.Errorf("make %s: %w", filepath.Dir(path), err)
 	}
-	if old, err := os.ReadFile(path); err == nil && string(old) == b.String() {
+	want := []byte(b.String())
+	sshConfigMu.Lock()
+	defer sshConfigMu.Unlock()
+	unlock, lerr := lockPath(path+".lock", clipWait, true)
+	if lerr != nil {
+		return "", fmt.Errorf("lock the SSH config %s: %w", path, lerr)
+	}
+	defer unlock()
+	if old, err := readBoundedRegularFile(path, maxSSHConfigBytes); err == nil && bytes.Equal(old, want) {
 		return path, nil
 	}
-	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+	if err := writePrivateAtomic(path, want); err != nil {
 		return path, fmt.Errorf("write the SSH config %s: %w", path, err)
 	}
 	return path, nil
 }
 
+var sshConfigMu sync.Mutex
+
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-// systemConfig is this computer's system SSH config. ssh reads it by
-// itself, but not when -F names another file, so the generated configs
-// include it. Tests replace it.
-var systemConfig = func() string { return systemSSHConfig(runtime.GOOS, os.Getenv) }
+// systemConfig overrides this computer's system SSH config path in tests.
+var systemConfig func() string
+
+func (st *Store) systemConfig() string {
+	if systemConfig != nil {
+		return systemConfig()
+	}
+	return systemSSHConfig(runtime.GOOS, st.Getenv)
+}
 
 // systemSSHConfig is the system SSH config on goos: %ProgramData%\ssh\ssh_config
 // on Windows, and /etc/ssh/ssh_config elsewhere.
@@ -322,24 +337,9 @@ func RemoteHelper(ver string) string {
 	return fmt.Sprintf(`"$HOME/.local/share/%s/bin/%s/%s"`, brand.Name, ver, brand.HostBinary)
 }
 
-// Command builds an ssh command that runs remote (a shell command line) on
-// the host. It carries the bridge (Start) and Run, so it clears the port
-// forwards that a config file names.
-func (s *SSH) Command(ctx context.Context, remote string, extra ...string) (*exec.Cmd, error) {
-	args, err := s.baseArgs()
-	if err != nil {
-		return nil, err
-	}
-	args = append(args, NoPortForwards()...)
-	args = append(args, extra...)
-	args = append(args, "-e", "none", "--", s.Host.SSH, remote)
-	cmd := exec.CommandContext(ctx, "ssh", args...)
-	cmd.WaitDelay = sshWaitDelay
-	return cmd, nil
-}
-
-// Run runs a remote command and returns its stdout. The error includes stderr.
-func (s *SSH) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, error) {
+// checkedCommandOpts builds the shared base ssh options with forwarding cleared
+// and enforces the untrusted-host SetEnv guard before any connecting command.
+func (s *SSH) checkedCommandOpts(ctx context.Context) ([]string, error) {
 	opts, err := s.baseArgs()
 	if err != nil {
 		return nil, err
@@ -348,21 +348,55 @@ func (s *SSH) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, 
 	if err := s.checkUntrustedSetEnv(ctx, opts); err != nil {
 		return nil, err
 	}
-	opts = append(opts, "-T", "-e", "none", "--", s.Host.SSH, remote)
-	cmd := exec.CommandContext(ctx, "ssh", opts...)
+	return opts, nil
+}
+
+// Command builds an ssh command that runs remote (a shell command line) on
+// the host. It carries the bridge (Start) and Run, so it clears the port
+// forwards that a config file names.
+func (s *SSH) Command(ctx context.Context, remote string, extra ...string) (*exec.Cmd, error) {
+	args, err := s.checkedCommandOpts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, extra...)
+	args = append(args, "-e", "none", "--", s.Host.SSH, remote)
+	cmd := exec.CommandContext(ctx, "ssh", args...)
 	cmd.WaitDelay = sshWaitDelay
-	var out, errb bytes.Buffer
+	return cmd, nil
+}
+
+// Run runs a remote command and returns its bounded stdout. The error includes
+// the tail of stderr.
+func (s *SSH) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, error) {
+	opts, err := s.checkedCommandOpts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, "-T", "-e", "none", "--", s.Host.SSH, remote)
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(rctx, "ssh", opts...)
+	cmd.WaitDelay = sshWaitDelay
+	out := &cappedCancelWriter{limit: maxSSHRunStdout, cancel: cancel}
+	errb := &tailCapBuffer{limit: maxSSHRunStderr}
 	cmd.Stdin = stdin
-	cmd.Stdout = &out
-	cmd.Stderr = &errb
+	cmd.Stdout = out
+	cmd.Stderr = errb
 	if s.Interactive {
 		// The user sees what the host writes, as it comes, but cleaned.
 		shown := &cleanWriter{w: StreamsFrom(ctx).Err}
 		defer shown.Flush()
-		cmd.Stderr = io.MultiWriter(&errb, shown)
+		cmd.Stderr = io.MultiWriter(errb, shown)
 	}
 	if err := cmd.Run(); err != nil {
+		if out.overflowed() && ctx.Err() == nil {
+			return out.Bytes(), sshOutputTooLargeError(s.Host.Name, maxSSHRunStdout)
+		}
 		return out.Bytes(), s.store().sshError(s.Host, err, errb.String())
+	}
+	if out.overflowed() {
+		return out.Bytes(), sshOutputTooLargeError(s.Host.Name, maxSSHRunStdout)
 	}
 	return out.Bytes(), nil
 }
@@ -389,7 +423,7 @@ func (s *SSH) controlMasterCmd(ctx context.Context, op string) {
 	if err != nil {
 		return
 	}
-	args = append(args, "-O", op, s.Host.SSH)
+	args = append(args, "-O", op, "--", s.Host.SSH)
 	// A master on a dead connection must not hang the caller for long.
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -409,7 +443,7 @@ func (s *SSH) CheckMaster(ctx context.Context) (running bool, pid int) {
 	if err != nil {
 		return false, 0
 	}
-	args = append(args, "-O", "check", s.Host.SSH)
+	args = append(args, "-O", "check", "--", s.Host.SSH)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ssh", args...)
@@ -451,12 +485,8 @@ func asExit(err error, target **exec.ExitError) bool {
 // Shell builds an interactive ssh command that opens a login shell on the
 // host, with no forwarding.
 func (s *SSH) Shell(ctx context.Context) (*exec.Cmd, error) {
-	args, err := s.baseArgs()
+	args, err := s.checkedCommandOpts(ctx)
 	if err != nil {
-		return nil, err
-	}
-	args = append(args, NoPortForwards()...)
-	if err := s.checkUntrustedSetEnv(ctx, args); err != nil {
 		return nil, err
 	}
 	args = append(args, "-t", "--", s.Host.SSH)

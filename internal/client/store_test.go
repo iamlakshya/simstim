@@ -361,11 +361,11 @@ func TestSSHScopedStorePinsAndHomeDir(t *testing.T) {
 			t.Fatalf("VerboseLog: %v", err)
 		}
 		runs := loggedArgs(t, logPath)
-		if len(runs) != 2 {
-			t.Fatalf("expected 2 fake ssh runs (ConfigValues, VerboseLog), got %d: %q", len(runs), runs)
+		if len(runs) != 3 {
+			t.Fatalf("expected 3 fake ssh runs (ConfigValues, VerboseLog SetEnv check, VerboseLog), got %d: %q", len(runs), runs)
 		}
 		wantWrapper := s.WrapperConfigPath(h)
-		for i, name := range []string{"ConfigValues", "VerboseLog"} {
+		for i, name := range []string{"ConfigValues", "VerboseLog SetEnv check", "VerboseLog"} {
 			if !hasRun(runs[i], []string{"-F", wantWrapper}) {
 				t.Errorf("%s did not use scoped wrapper %s: %q", name, wantWrapper, runs[i])
 			}

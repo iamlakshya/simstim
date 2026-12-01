@@ -19,17 +19,29 @@ func ShellWord(w string) string {
 // it: the target quoted, after "--" when it starts with a dash, so that ssh
 // cannot read it as an option.
 func SSHCommand(target string) string {
-	if strings.HasPrefix(target, "-") {
-		return "ssh -- " + ShellWord(target)
+	clean := CleanPath(target)
+	if strings.HasPrefix(clean, "-") {
+		return "ssh -- " + ShellWord(clean)
 	}
-	return "ssh " + ShellWord(target)
+	return "ssh " + ShellWord(clean)
+}
+
+// sshGCommand is the `ssh -G` diagnostic command line for target, with "--"
+// when the cleaned target begins with a dash.
+func sshGCommand(target string) string {
+	clean := CleanPath(target)
+	if strings.HasPrefix(clean, "-") {
+		return "ssh -G -- " + ShellWord(clean)
+	}
+	return "ssh -G " + ShellWord(clean)
 }
 
 // pathWord is a path as a word of a command: quoted, and after "./" when
 // it starts with a dash, so that no program reads it as an option.
 func pathWord(p string) string {
-	if strings.HasPrefix(p, "-") {
-		p = "./" + p
+	clean := CleanPath(p)
+	if strings.HasPrefix(clean, "-") {
+		clean = "./" + clean
 	}
-	return ShellWord(p)
+	return ShellWord(clean)
 }

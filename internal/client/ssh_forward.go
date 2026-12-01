@@ -2,12 +2,9 @@ package client
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os/exec"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -71,25 +68,9 @@ func forwardSpec(p ForwardPair) (string, error) {
 // nothing, and refuses a forward that would open a way from the host into
 // this computer.
 func (s *SSH) checkForward(ctx context.Context, opts []string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh", slices.Concat(opts, []string{"-G", "--", s.Host.SSH})...)
-	cmd.WaitDelay = sshWaitDelay
-	out, err := cmd.Output()
+	vals, err := s.inspectSSHConfig(ctx, opts, "forward")
 	if err != nil {
-		msg := err.Error()
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-			msg = strings.TrimSpace(string(ee.Stderr))
-		}
-		return &UserError{Msg: fmt.Sprintf("forward cannot check the SSH config for %s: %s", s.Host.Name, msg),
-			Hint: "ssh -G " + ShellWord(s.Host.SSH) + " (check that this works first)", Code: "ssh_failed"}
-	}
-	vals, err := parseConfigValues(out)
-	if err != nil {
-		// A line that is too long to read hides every line after it.
-		return &UserError{Msg: fmt.Sprintf("forward cannot read all of what ssh -G prints for %s, so it cannot check it: %v", s.Host.Name, err),
-			Hint: "Look for a very long line in your SSH config for " + s.Host.SSH + " (ssh -G " + ShellWord(s.Host.SSH) + " prints it).", Code: "ssh_config_read"}
+		return err
 	}
 	if err := forwardRisk(s.Host, vals); err != nil {
 		return err

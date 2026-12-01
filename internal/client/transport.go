@@ -135,12 +135,8 @@ func (l *lockedWriter) String() string {
 // Start runs remote on the host over ssh -T, for the bridge. Through Command,
 // it forwards nothing: no agent, no X11 display and no port.
 func (s *SSH) Start(ctx context.Context, remote string) (Proc, error) {
-	opts, err := s.baseArgs()
+	opts, err := s.checkedCommandOpts(ctx)
 	if err != nil {
-		return nil, err
-	}
-	opts = append(opts, NoPortForwards()...)
-	if err := s.checkUntrustedSetEnv(ctx, opts); err != nil {
 		return nil, err
 	}
 	opts = append(opts, "-T", "-e", "none", "--", s.Host.SSH, remote)

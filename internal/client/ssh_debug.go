@@ -98,12 +98,15 @@ func (s *SSH) VerboseLog(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := slices.Concat([]string{"-F", cfg}, NoForwarding(), pin, NoPortForwards(), OwnConnection(),
-		[]string{"-T", "-o", "BatchMode=yes", "-v", "-E", log, "--", s.Host.SSH, "true"})
+	baseOpts := slices.Concat([]string{"-F", cfg}, NoForwarding(), pin, NoPortForwards(), OwnConnection())
+	if err := s.checkUntrustedSetEnv(ctx, baseOpts); err != nil {
+		return nil, err
+	}
+	args := append(baseOpts, "-T", "-o", "BatchMode=yes", "-v", "-E", log, "--", s.Host.SSH, "true")
 	cmd := exec.CommandContext(ctx, "ssh", args...)
 	cmd.WaitDelay = sshWaitDelay
 	runErr := cmd.Run()
-	b, err := os.ReadFile(log)
+	b, err := readBoundedFilePrefix(log, maxVerboseSSHLogBytes)
 	if err == nil && len(b) > 0 {
 		return b, nil // a connection that failed still has a useful log
 	}
