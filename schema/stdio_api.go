@@ -2,6 +2,8 @@ package schema
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
@@ -69,6 +71,15 @@ type APIEventNotification struct {
 	V              int    `json:"v" jsonschema:"Schema version number (1)."`
 	SubscriptionID string `json:"subscription_id" jsonschema:"Subscription identifier returned by events.watch."`
 	Event          Event  `json:"event" jsonschema:"Session or sandbox event payload (event schema)."`
+}
+
+// APIEventClosedNotification is the parameter payload of `events.closed` server
+// notifications emitted when a live `events.watch` subscription ends on the
+// server without an explicit `events.unwatch` request.
+type APIEventClosedNotification struct {
+	V              int    `json:"v" jsonschema:"Schema version number (1)."`
+	SubscriptionID string `json:"subscription_id" jsonschema:"Subscription identifier returned by events.watch."`
+	Error          *Error `json:"error,omitempty" jsonschema:"Structured failure details when the watch ended with an error."`
 }
 
 // APIHostListResult is returned by the experimental `hosts.list` method.
@@ -203,15 +214,27 @@ type APICancelRequestParams struct {
 
 // APIMethodParamsFor derives discovery parameter metadata directly from the
 // Go parameter struct T so decoding and discovery stay on one source of truth.
+// It panics if T cannot be reflected into a JSON Schema.
 func APIMethodParamsFor[T any]() []APIMethodParam {
-	opts := &jsonschema.ForOptions{
-		TypeSchemas: map[reflect.Type]*jsonschema.Schema{
-			reflect.TypeFor[json.RawMessage](): {},
-		},
+	params, err := APIMethodParamsForErr[T]()
+	if err != nil {
+		panic(fmt.Sprintf("schema.APIMethodParamsFor[%s]: %v", reflect.TypeFor[T](), err))
 	}
-	s, err := jsonschema.ForType(reflect.TypeFor[T](), opts)
-	if err != nil || s == nil || len(s.Properties) == 0 {
-		return nil
+	return params
+}
+
+// APIMethodParamsForErr derives discovery parameter metadata directly from T,
+// returning an error if schema inference fails.
+func APIMethodParamsForErr[T any]() ([]APIMethodParam, error) {
+	s, err := jsonschema.ForType(reflect.TypeFor[T](), schemaForOptions())
+	if err != nil {
+		return nil, fmt.Errorf("infer parameter schema for %s: %w", reflect.TypeFor[T](), err)
+	}
+	if s == nil {
+		return nil, errors.New("inferred nil parameter schema")
+	}
+	if len(s.Properties) == 0 {
+		return nil, nil
 	}
 	normalizeSchema(s)
 	req := make(map[string]bool, len(s.Required))
@@ -226,25 +249,57 @@ func APIMethodParamsFor[T any]() []APIMethodParam {
 	out := make([]APIMethodParam, 0, len(keys))
 	for _, k := range keys {
 		prop := s.Properties[k]
+		desc := prop.Description
+		if desc == "" && prop.Ref != "" {
+			if target := resolveLocalParamRef(s, prop.Ref); target != nil {
+				desc = target.Description
+			}
+		}
 		out = append(out, APIMethodParam{
 			Name:        k,
-			Type:        paramTypeLabel(prop),
+			Type:        paramTypeLabel(s, prop, map[string]bool{}),
 			Required:    req[k],
-			Description: prop.Description,
+			Description: desc,
 		})
 	}
-	return out
+	return out, nil
 }
 
-func paramTypeLabel(s *jsonschema.Schema) string {
+var paramPointerReplacer = strings.NewReplacer("~1", "/", "~0", "~")
+
+func resolveLocalParamRef(root *jsonschema.Schema, ref string) *jsonschema.Schema {
+	if root == nil {
+		return nil
+	}
+	if name, ok := strings.CutPrefix(ref, "#/$defs/"); ok {
+		return root.Defs[paramPointerReplacer.Replace(name)]
+	}
+	if name, ok := strings.CutPrefix(ref, "#/definitions/"); ok {
+		return root.Definitions[paramPointerReplacer.Replace(name)]
+	}
+	return nil
+}
+
+func paramTypeLabel(root, s *jsonschema.Schema, seen map[string]bool) string {
 	if s == nil {
 		return "any"
 	}
+	for s.Ref != "" {
+		if seen[s.Ref] {
+			return "object"
+		}
+		seen[s.Ref] = true
+		target := resolveLocalParamRef(root, s.Ref)
+		if target == nil {
+			return "any"
+		}
+		s = target
+	}
 	if s.Type == "array" && s.Items != nil {
-		return "array<" + paramTypeLabel(s.Items) + ">"
+		return "array<" + paramTypeLabel(root, s.Items, seen) + ">"
 	}
 	if s.Type == "object" && s.AdditionalProperties != nil && len(s.Properties) == 0 {
-		return "map<string," + paramTypeLabel(s.AdditionalProperties) + ">"
+		return "map<string," + paramTypeLabel(root, s.AdditionalProperties, seen) + ">"
 	}
 	if s.Type != "" {
 		return s.Type

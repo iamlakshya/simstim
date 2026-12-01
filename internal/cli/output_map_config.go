@@ -98,13 +98,15 @@ func mapAgentRelease(r *agents.Release) *schema.AgentRelease {
 		for _, k := range keys {
 			p := r.Platforms[k]
 			out.Platforms = append(out.Platforms, schema.AgentReleasePlatform{
-				Platform:      k,
-				URL:           p.URL,
-				SHA256:        p.SHA256,
-				Size:          p.Size,
-				Integrity:     p.Integrity,
-				ArchiveMember: p.ArchiveMember,
-				Entrypoint:    p.Entrypoint,
+				Platform: k,
+				AgentReleaseAsset: schema.AgentReleaseAsset{
+					URL:           p.URL,
+					SHA256:        p.SHA256,
+					Size:          p.Size,
+					Integrity:     p.Integrity,
+					ArchiveMember: p.ArchiveMember,
+					Entrypoint:    p.Entrypoint,
+				},
 			})
 		}
 	}

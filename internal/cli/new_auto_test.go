@@ -615,7 +615,7 @@ func TestNewAutoCountPartialJSONHasSchemaVersion(t *testing.T) {
 	if err := schema.ValidateCLIOutput("session", items[0]); err != nil {
 		t.Fatalf("item[0] session schema: %v\n%s", err, items[0])
 	}
-	if err := schema.ValidateCLIOutput("count_error", items[1]); err != nil {
+	if err := schema.Validate("count_error", items[1]); err != nil {
 		t.Fatalf("item[1] count_error schema: %v\n%s", err, items[1])
 	}
 	var ce schema.CountError

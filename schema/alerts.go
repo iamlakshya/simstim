@@ -53,18 +53,8 @@ type AlertLogEntry struct {
 // AlertLogItem is one top-level item in the array returned by
 // `host alerts log --json`.
 type AlertLogItem struct {
-	V       int       `json:"v" jsonschema:"Schema version number (1)."`
-	Time    time.Time `json:"time" jsonschema:"UTC timestamp of delivery attempt."`
-	Event   string    `json:"event" jsonschema:"Event kind."`
-	Session string    `json:"session,omitempty" jsonschema:"Session name."`
-	ID      string    `json:"id,omitempty" jsonschema:"Session identifier."`
-	Type    string    `json:"type,omitempty" jsonschema:"Destination type."`
-	Target  string    `json:"target,omitempty" jsonschema:"Redacted destination target."`
-	OK      bool      `json:"ok" jsonschema:"Whether delivery succeeded."`
-	Error   string    `json:"error,omitempty" jsonschema:"Delivery error message."`
-	Skipped string    `json:"skipped,omitempty" jsonschema:"Reason the alert was skipped."`
-	MS      int64     `json:"ms,omitempty" jsonschema:"Delivery latency in milliseconds."`
-	Output  string    `json:"output,omitempty" jsonschema:"Truncated command destination output."`
+	V int `json:"v" jsonschema:"Schema version number (1)."`
+	AlertLogEntry
 }
 
 // HostAlertsResult is the output of `host alerts --json`.

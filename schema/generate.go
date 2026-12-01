@@ -58,10 +58,14 @@ func Validate(name string, raw []byte) error {
 	return nil
 }
 
-// ValidateCLIOutput validates a CLI --json payload against the named schema.
-// When raw is a JSON array, each element is validated against the object schema.
+// ValidateCLIOutput validates a CLI --json payload against the named schema,
+// enforcing the entry's registered TopLevel shape (array, object or stream).
 func ValidateCLIOutput(name string, raw []byte) error {
-	rs, err := resolveSchema(name)
+	e, ok := Lookup(name)
+	if !ok {
+		return fmt.Errorf("unknown schema %q", name)
+	}
+	rs, err := resolveEntry(e)
 	if err != nil {
 		return err
 	}
@@ -70,7 +74,22 @@ func ValidateCLIOutput(name string, raw []byte) error {
 	if err := json.Unmarshal(trimmed, &val); err != nil {
 		return fmt.Errorf("decode JSON for schema %q: %w", name, err)
 	}
-	if arr, ok := val.([]any); ok {
+	arr, isArr := val.([]any)
+	switch e.TopLevel {
+	case ShapeObject, ShapeStream:
+		if isArr {
+			return fmt.Errorf("schema %q expects a top-level %s, got JSON array", name, e.TopLevel)
+		}
+	case ShapeArray:
+		if !isArr {
+			return fmt.Errorf("schema %q expects a top-level JSON array, got single value", name)
+		}
+	case ShapeArrayOrObject, ShapeArrayOrStream:
+		// Both JSON arrays and single objects are valid for this entry.
+	default:
+		return fmt.Errorf("schema %q has unknown top-level shape %q", name, e.TopLevel)
+	}
+	if isArr {
 		for i, item := range arr {
 			if err := rs.Validate(item); err != nil {
 				return fmt.Errorf("validate item %d against schema %q: %w", i, name, err)
@@ -85,25 +104,36 @@ func ValidateCLIOutput(name string, raw []byte) error {
 }
 
 func resolveSchema(name string) (*jsonschema.Resolved, error) {
-	s, err := Generate(name)
+	e, ok := Lookup(name)
+	if !ok {
+		return nil, fmt.Errorf("unknown schema %q", name)
+	}
+	return resolveEntry(e)
+}
+
+func resolveEntry(e Entry) (*jsonschema.Resolved, error) {
+	s, err := generateEntry(e)
 	if err != nil {
 		return nil, err
 	}
 	rs, err := s.Resolve(nil)
 	if err != nil {
-		return nil, fmt.Errorf("resolve schema %q: %w", name, err)
+		return nil, fmt.Errorf("resolve schema %q: %w", e.Name, err)
 	}
 	return rs, nil
 }
 
-func generateEntry(e Entry) (*jsonschema.Schema, error) {
-	opts := &jsonschema.ForOptions{
+func schemaForOptions() *jsonschema.ForOptions {
+	return &jsonschema.ForOptions{
 		TypeSchemas: map[reflect.Type]*jsonschema.Schema{
 			reflect.TypeFor[time.Time]():       {Type: "string", Format: "date-time"},
 			reflect.TypeFor[json.RawMessage](): {},
 		},
 	}
-	s, err := jsonschema.ForType(e.goType, opts)
+}
+
+func generateEntry(e Entry) (*jsonschema.Schema, error) {
+	s, err := jsonschema.ForType(e.goType, schemaForOptions())
 	if err != nil {
 		return nil, fmt.Errorf("infer schema %q: %w", e.Name, err)
 	}
@@ -130,7 +160,7 @@ func normalizeSchema(s *jsonschema.Schema) {
 		return
 	}
 	stripNullType(s)
-	if len(s.Properties) > 0 && isFalseSchema(s.AdditionalProperties) {
+	if len(s.Properties) > 0 && IsFalseSchema(s.AdditionalProperties) {
 		s.AdditionalProperties = nil
 	}
 	normalizeSchema(s.Items)
@@ -164,6 +194,17 @@ func stripNullType(s *jsonschema.Schema) {
 	}
 }
 
-func isFalseSchema(s *jsonschema.Schema) bool {
-	return s != nil && s.Not != nil && s.Type == "" && len(s.Types) == 0 && len(s.Properties) == 0
+// IsFalseSchema reports whether s is the JSON Schema boolean false schema
+// (represented by jsonschema-go as &jsonschema.Schema{Not: &jsonschema.Schema{}}).
+func IsFalseSchema(s *jsonschema.Schema) bool {
+	if s == nil || s.Not == nil {
+		return false
+	}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(raw, []byte("false")) ||
+		bytes.Equal(raw, []byte(`{"not":{}}`)) ||
+		bytes.Equal(raw, []byte(`{"not":true}`))
 }

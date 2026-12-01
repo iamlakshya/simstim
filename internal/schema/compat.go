@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
+
+	pub "github.com/iamlakshya/simstim/schema"
 )
 
 // BreakingChange describes one backwards-incompatible change between a stored
@@ -98,8 +100,17 @@ func (c *schemaComparator) add(path, rule, detail string) {
 }
 
 func (c *schemaComparator) compare(path string, oldNode, newNode *jsonschema.Schema) {
-	oldRef, oldResolved := resolveRef(c.oldRoot, oldNode)
-	newRef, newResolved := resolveRef(c.newRoot, newNode)
+	oldRef, oldResolved, oldUnresolved := resolveRef(c.oldRoot, oldNode)
+	newRef, newResolved, newUnresolved := resolveRef(c.newRoot, newNode)
+	if oldUnresolved != "" {
+		c.add(path, "ref_unresolved", fmt.Sprintf("baseline $ref %q could not be resolved", oldUnresolved))
+	}
+	if newUnresolved != "" {
+		c.add(path, "ref_unresolved", fmt.Sprintf("current $ref %q could not be resolved", newUnresolved))
+	}
+	if oldUnresolved != "" || newUnresolved != "" {
+		return
+	}
 	if oldRef != "" || newRef != "" {
 		pair := refPair{oldRef: oldRef, newRef: newRef}
 		if c.visited[pair] {
@@ -120,6 +131,7 @@ func (c *schemaComparator) compare(path string, oldNode, newNode *jsonschema.Sch
 	c.compareProperties(path, oldResolved, newResolved)
 	c.compareItems(path, oldResolved, newResolved)
 	c.compareAdditionalProperties(path, oldResolved, newResolved)
+	c.compareCombinators(path, oldResolved, newResolved)
 }
 
 func (c *schemaComparator) compareScalarRules(path string, oldNode, newNode *jsonschema.Schema) {
@@ -173,6 +185,9 @@ func (c *schemaComparator) compareBounds(path string, oldNode, newNode *jsonsche
 	}
 	if newNode.Pattern != "" && newNode.Pattern != oldNode.Pattern {
 		c.add(path, "constraint_narrowed", fmt.Sprintf("pattern changed from %q to %q", oldNode.Pattern, newNode.Pattern))
+	}
+	if newNode.MultipleOf != nil && (oldNode.MultipleOf == nil || *newNode.MultipleOf != *oldNode.MultipleOf) {
+		c.add(path, "constraint_narrowed", fmt.Sprintf("multipleOf tightened from %s to %v", formatOptFloat(oldNode.MultipleOf), *newNode.MultipleOf))
 	}
 }
 
@@ -255,13 +270,9 @@ func (c *schemaComparator) compareItems(path string, oldNode, newNode *jsonschem
 	c.compare(path+"[]", oldNode.Items, newNode.Items)
 }
 
-func isFalseSchema(s *jsonschema.Schema) bool {
-	return s != nil && s.Not != nil && s.Type == "" && len(s.Types) == 0 && len(s.Properties) == 0
-}
-
 func (c *schemaComparator) compareAdditionalProperties(path string, oldNode, newNode *jsonschema.Schema) {
-	oldFalse := isFalseSchema(oldNode.AdditionalProperties)
-	newFalse := isFalseSchema(newNode.AdditionalProperties)
+	oldFalse := pub.IsFalseSchema(oldNode.AdditionalProperties)
+	newFalse := pub.IsFalseSchema(newNode.AdditionalProperties)
 	if oldFalse {
 		// Opening a previously closed object is additive.
 		if !newFalse && newNode.AdditionalProperties != nil {
@@ -286,7 +297,60 @@ func (c *schemaComparator) compareAdditionalProperties(path string, oldNode, new
 	}
 }
 
-func resolveRef(root, node *jsonschema.Schema) (string, *jsonschema.Schema) {
+func (c *schemaComparator) compareCombinators(path string, oldNode, newNode *jsonschema.Schema) {
+	for _, prop := range sortedKeys(newNode.DependentRequired) {
+		oldDeps := toStringSet(oldNode.DependentRequired[prop])
+		for _, dep := range newNode.DependentRequired[prop] {
+			if !oldDeps[dep] {
+				c.add(path+"."+prop, "constraint_narrowed", fmt.Sprintf("dependentRequired added requirement %q", dep))
+			}
+		}
+	}
+	if newNode.PropertyNames != nil {
+		if oldNode.PropertyNames == nil {
+			c.add(path+".<propertyNames>", "constraint_narrowed", "propertyNames constraint was added")
+		} else {
+			c.compare(path+".<propertyNames>", oldNode.PropertyNames, newNode.PropertyNames)
+		}
+	}
+	if len(oldNode.PrefixItems) != len(newNode.PrefixItems) {
+		c.add(path+"[]", "prefix_items_changed", fmt.Sprintf("prefixItems length changed from %d to %d", len(oldNode.PrefixItems), len(newNode.PrefixItems)))
+	}
+	for i := 0; i < min(len(oldNode.PrefixItems), len(newNode.PrefixItems)); i++ {
+		c.compare(fmt.Sprintf("%s[%d]", path, i), oldNode.PrefixItems[i], newNode.PrefixItems[i])
+	}
+	oldFalse := pub.IsFalseSchema(oldNode)
+	newFalse := pub.IsFalseSchema(newNode)
+	if oldFalse != newFalse {
+		c.add(path, "combinator_changed", "boolean false schema changed")
+	} else if !oldFalse && newNode.Not != nil && (oldNode.Not == nil || canonicalJSON(oldNode.Not) != canonicalJSON(newNode.Not)) {
+		c.add(path, "combinator_changed", "not constraint was added or changed")
+	}
+	c.compareBranchList(path, "allOf", oldNode.AllOf, newNode.AllOf, false)
+	c.compareBranchList(path, "anyOf", oldNode.AnyOf, newNode.AnyOf, true)
+	c.compareBranchList(path, "oneOf", oldNode.OneOf, newNode.OneOf, false)
+}
+
+func (c *schemaComparator) compareBranchList(path, kw string, oldList, newList []*jsonschema.Schema, allowGrow bool) {
+	if len(oldList) == 0 && len(newList) == 0 {
+		return
+	}
+	if len(oldList) == 0 {
+		c.add(path, "combinator_changed", kw+" constraint was introduced")
+		return
+	}
+	if len(newList) < len(oldList) || (!allowGrow && len(newList) > len(oldList)) {
+		c.add(path, "combinator_changed", fmt.Sprintf("%s branch count changed from %d to %d", kw, len(oldList), len(newList)))
+		return
+	}
+	for i := range oldList {
+		c.compare(fmt.Sprintf("%s.%s[%d]", path, kw, i), oldList[i], newList[i])
+	}
+}
+
+var jsonPointerReplacer = strings.NewReplacer("~1", "/", "~0", "~")
+
+func resolveRef(root, node *jsonschema.Schema) (string, *jsonschema.Schema, string) {
 	seen := map[string]bool{}
 	var lastRef string
 	cur := node
@@ -298,11 +362,11 @@ func resolveRef(root, node *jsonschema.Schema) (string, *jsonschema.Schema) {
 		lastRef = cur.Ref
 		target := lookupLocalRef(root, cur.Ref)
 		if target == nil {
-			break
+			return lastRef, nil, cur.Ref
 		}
 		cur = target
 	}
-	return lastRef, cur
+	return lastRef, cur, ""
 }
 
 func lookupLocalRef(root *jsonschema.Schema, ref string) *jsonschema.Schema {
@@ -310,10 +374,10 @@ func lookupLocalRef(root *jsonschema.Schema, ref string) *jsonschema.Schema {
 		return nil
 	}
 	if name, ok := strings.CutPrefix(ref, "#/$defs/"); ok {
-		return root.Defs[name]
+		return root.Defs[jsonPointerReplacer.Replace(name)]
 	}
 	if name, ok := strings.CutPrefix(ref, "#/definitions/"); ok {
-		return root.Definitions[name]
+		return root.Definitions[jsonPointerReplacer.Replace(name)]
 	}
 	return nil
 }

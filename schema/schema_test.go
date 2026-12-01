@@ -320,9 +320,12 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			V: schema.Version, Host: "my-vps", Helper: "0.2.0", Outcome: "unchanged",
 		},
 		"host_doctor": schema.HostDoctorResult{
-			V: schema.Version, Hostname: "my-vps", OS: "linux", Arch: "amd64",
-			CPUs: 4, MemTotal: 8 << 30, DiskFree: 20 << 30, Version: "0.2.0", User: "dev",
-			Agents: map[string]string{}, Checks: []schema.Check{}, MemoryMax: 4 << 30,
+			V: schema.Version,
+			HostInfo: schema.HostInfo{
+				Hostname: "my-vps", OS: "linux", Arch: "amd64",
+				CPUs: 4, MemTotal: 8 << 30, DiskFree: 20 << 30, Version: "0.2.0", User: "dev",
+				Agents: map[string]string{}, Checks: []schema.Check{}, MemoryMax: 4 << 30,
+			},
 			Fixes: &emptyFixes,
 		},
 		"host_restore": schema.HostRestoreResult{
@@ -353,7 +356,8 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			Results: []schema.AlertTestDelivery{{Type: "command", Target: "true", OK: true, MS: 5}},
 		},
 		"alert_log": []schema.AlertLogItem{{
-			V: schema.Version, Time: now, Event: "needs_input", OK: true,
+			V:             schema.Version,
+			AlertLogEntry: schema.AlertLogEntry{Time: now, Event: "needs_input", OK: true},
 		}},
 		"agent": []schema.Agent{{
 			V: schema.Version, Kind: "shell", Title: "Shell",
@@ -458,6 +462,13 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			Event: schema.Event{
 				V: schema.Version, Event: "state_changed", Host: "my-vps",
 				Session: "abcd2345", Time: now, State: "idle",
+			},
+		},
+		"api_events_closed": schema.APIEventClosedNotification{
+			V: schema.Version, SubscriptionID: "sub-1",
+			Error: &schema.Error{
+				Code: "ssh_failed", Kind: "unreachable", Message: "connection lost",
+				Try: "check the host connection", Exit: 1,
 			},
 		},
 		"api_hosts": schema.APIHostListResult{
@@ -645,6 +656,93 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 		if err := schema.Validate(tc.name, []byte(tc.raw)); err == nil {
 			t.Errorf("%s: expected error for invalid payload %s", tc.name, tc.raw)
 		}
+	}
+}
+
+func TestValidateCLIOutputEnforcesTopLevelShape(t *testing.T) {
+	// Object and stream schemas must reject top-level arrays (including []).
+	if err := schema.ValidateCLIOutput("session", []byte(`[]`)); err == nil {
+		t.Error("ValidateCLIOutput(session, []) succeeded, want top-level shape error")
+	}
+	if err := schema.ValidateCLIOutput("doctor_key", []byte(`[]`)); err == nil {
+		t.Error("ValidateCLIOutput(doctor_key, []) succeeded, want top-level shape error")
+	}
+	// Array schemas must reject a single top-level object.
+	singleHost := `{"v":1,"host":"my-vps","sessions":[]}`
+	if err := schema.ValidateCLIOutput("host_sessions", []byte(singleHost)); err == nil {
+		t.Error("ValidateCLIOutput(host_sessions, object) succeeded, want top-level array error")
+	}
+	if err := schema.ValidateCLIOutput("host_sessions", []byte(`[`+singleHost+`]`)); err != nil {
+		t.Errorf("ValidateCLIOutput(host_sessions, array) failed: %v", err)
+	}
+	// Array-or-stream schemas accept both arrays and single objects.
+	singleEvent := `{"v":1,"event":"state_changed","host":"my-vps","session":"abcd2345","time":"2026-11-29T10:00:00Z"}`
+	if err := schema.ValidateCLIOutput("event", []byte(singleEvent)); err != nil {
+		t.Errorf("ValidateCLIOutput(event, object) failed: %v", err)
+	}
+	if err := schema.ValidateCLIOutput("event", []byte(`[`+singleEvent+`]`)); err != nil {
+		t.Errorf("ValidateCLIOutput(event, array) failed: %v", err)
+	}
+}
+
+func TestIsFalseSchema(t *testing.T) {
+	if !schema.IsFalseSchema(&jsonschema.Schema{Not: &jsonschema.Schema{}}) {
+		t.Error("IsFalseSchema({not:{}}) = false, want true")
+	}
+	if schema.IsFalseSchema(&jsonschema.Schema{Not: &jsonschema.Schema{Type: "string"}}) {
+		t.Error("IsFalseSchema({not:{type:string}}) = true, want false")
+	}
+	if schema.IsFalseSchema(&jsonschema.Schema{Not: &jsonschema.Schema{}, Enum: []any{"a"}}) {
+		t.Error("IsFalseSchema({not:{},enum:[a]}) = true, want false")
+	}
+	if schema.IsFalseSchema(&jsonschema.Schema{Type: "string"}) {
+		t.Error("IsFalseSchema({type:string}) = true, want false")
+	}
+	if schema.IsFalseSchema(nil) {
+		t.Error("IsFalseSchema(nil) = true, want false")
+	}
+}
+
+func TestAPIMethodParamsForResolvesRefsTimeAndErrors(t *testing.T) {
+	type nestedFilter struct {
+		Host string `json:"host" jsonschema:"Host filter."`
+	}
+	type sampleParams struct {
+		Since  time.Time    `json:"since" jsonschema:"Cutoff timestamp."`
+		Filter nestedFilter `json:"filter" jsonschema:"Nested filter object."`
+	}
+	params, err := schema.APIMethodParamsForErr[sampleParams]()
+	if err != nil {
+		t.Fatalf("APIMethodParamsForErr[sampleParams]: %v", err)
+	}
+	byName := map[string]schema.APIMethodParam{}
+	for _, p := range params {
+		byName[p.Name] = p
+	}
+	if got := byName["since"].Type; got != "string" {
+		t.Errorf("since.Type = %q, want string", got)
+	}
+	if got := byName["filter"].Type; got != "object" {
+		t.Errorf("filter.Type = %q, want object (not any)", got)
+	}
+
+	type badParams struct {
+		Callback func() `json:"callback"`
+	}
+	if _, err := schema.APIMethodParamsForErr[badParams](); err == nil {
+		t.Error("APIMethodParamsForErr[badParams] succeeded, want inference error")
+	}
+	panicked := false
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		_ = schema.APIMethodParamsFor[badParams]()
+	}()
+	if !panicked {
+		t.Error("APIMethodParamsFor[badParams] did not panic on inference error")
 	}
 }
 

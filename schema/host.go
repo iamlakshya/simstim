@@ -159,30 +159,9 @@ type HostInfo struct {
 // HostDoctorResult is the output of `host doctor --json` and
 // `host doctor --fix -y --json`.
 type HostDoctorResult struct {
-	V             int               `json:"v" jsonschema:"Schema version number (1)."`
-	Hostname      string            `json:"hostname" jsonschema:"Host system hostname."`
-	OS            string            `json:"os" jsonschema:"Host operating system."`
-	Arch          string            `json:"arch" jsonschema:"Host CPU architecture."`
-	Kernel        string            `json:"kernel,omitempty" jsonschema:"Host kernel release."`
-	Distro        string            `json:"distro,omitempty" jsonschema:"Host distribution description."`
-	CPUs          int               `json:"cpus" jsonschema:"Host CPU count."`
-	MemTotal      int64             `json:"mem_total" jsonschema:"Total host memory in bytes."`
-	DiskFree      int64             `json:"disk_free" jsonschema:"Free disk bytes."`
-	Version       string            `json:"version" jsonschema:"Running host helper version."`
-	User          string            `json:"user" jsonschema:"Remote account name."`
-	Route         string            `json:"route,omitempty" jsonschema:"Resolved SSH route description."`
-	Agents        map[string]string `json:"agents" jsonschema:"Installed agent binary paths keyed by kind."`
-	Checks        []Check           `json:"checks" jsonschema:"Host diagnostic checks."`
-	MemoryMax     int64             `json:"memory_max" jsonschema:"Default session memory limit in bytes."`
-	AgentVersions map[string]string `json:"agent_versions,omitempty" jsonschema:"Detected agent versions keyed by kind."`
-	AgentChecks   []AgentCheck      `json:"agent_checks,omitempty" jsonschema:"Detailed agent install and login checks."`
-	Walls         []WallProbe       `json:"walls,omitempty" jsonschema:"Wall driver probe results."`
-	Sandbox       *SandboxProbe     `json:"sandbox,omitempty" jsonschema:"Full sandbox capability probe."`
-	KernelBugs    []KernelBug       `json:"kernel_bugs,omitempty" jsonschema:"Host kernel advisory evaluations."`
-	HostTime      *time.Time        `json:"host_time,omitempty" jsonschema:"Host UTC clock when the report was generated."`
-	Drain         *DrainState       `json:"drain,omitempty" jsonschema:"Host drain state when draining."`
-	Health        []Health          `json:"health,omitempty" jsonschema:"Structured host health items."`
-	Fixes         *[]Fix            `json:"fixes,omitempty" jsonschema:"Applied or manual fixes (present with --fix -y)."`
+	V int `json:"v" jsonschema:"Schema version number (1)."`
+	HostInfo
+	Fixes *[]Fix `json:"fixes,omitempty" jsonschema:"Applied or manual fixes (present with --fix -y)."`
 }
 
 // HostProvider describes a saved host's provider script settings.

@@ -242,29 +242,8 @@ func mapHostInfo(d *client.HostInfo) *schema.HostInfo {
 func mapHostDoctor(d client.HostInfo, fixes []api.Fix, includeFixes bool) schema.HostDoctorResult {
 	info := mapHostInfo(&d)
 	out := schema.HostDoctorResult{
-		V:             schema.Version,
-		Hostname:      info.Hostname,
-		OS:            info.OS,
-		Arch:          info.Arch,
-		Kernel:        info.Kernel,
-		Distro:        info.Distro,
-		CPUs:          info.CPUs,
-		MemTotal:      info.MemTotal,
-		DiskFree:      info.DiskFree,
-		Version:       info.Version,
-		User:          info.User,
-		Route:         info.Route,
-		Agents:        info.Agents,
-		Checks:        info.Checks,
-		MemoryMax:     info.MemoryMax,
-		AgentVersions: info.AgentVersions,
-		AgentChecks:   info.AgentChecks,
-		Walls:         info.Walls,
-		Sandbox:       info.Sandbox,
-		KernelBugs:    info.KernelBugs,
-		HostTime:      info.HostTime,
-		Drain:         info.Drain,
-		Health:        info.Health,
+		V:        schema.Version,
+		HostInfo: *info,
 	}
 	if includeFixes {
 		mapped := mapFixes(fixes)
@@ -389,18 +368,8 @@ func mapAlertLogItems(in []client.AlertLogEntry) []schema.AlertLogItem {
 	out := make([]schema.AlertLogItem, len(entries))
 	for i, e := range entries {
 		out[i] = schema.AlertLogItem{
-			V:       schema.Version,
-			Time:    e.Time,
-			Event:   e.Event,
-			Session: e.Session,
-			ID:      e.ID,
-			Type:    e.Type,
-			Target:  e.Target,
-			OK:      e.OK,
-			Error:   e.Error,
-			Skipped: e.Skipped,
-			MS:      e.MS,
-			Output:  e.Output,
+			V:             schema.Version,
+			AlertLogEntry: e,
 		}
 	}
 	return out
