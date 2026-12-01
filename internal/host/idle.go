@@ -75,10 +75,7 @@ func IdleInterval(after time.Duration) time.Duration {
 
 func idleUnit(kind string) string { return brand.Name + "-idle." + kind }
 
-func userUnitDir() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "systemd", "user")
-}
+func userUnitDir() string { return unitDir() }
 
 func idleStatePath() string { return filepath.Join(paths.StateDir(), "idle.json") }
 

@@ -66,7 +66,9 @@ func deleteSessionLocked(id string, expectedName *string, res *DeleteResult) err
 				"List sessions to check its name, then delete it again.")
 		}
 	}
-	stopHolder(id, m)
+	if err := stopHolderChecked(id, m); err != nil {
+		return err
+	}
 	destroyOwnAccountSession(id, m)
 	if m != nil && m.SandboxOf == "" {
 		childInfos, cerr := deleteSandboxChildren(id)

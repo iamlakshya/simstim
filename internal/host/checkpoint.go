@@ -44,7 +44,7 @@ type CheckpointRecord struct {
 var (
 	checkpointProbeReflink  = ProbeDirReflink
 	checkpointCloneFile     = CloneFileStrict
-	checkpointStopHolder    = stopWalledHolder
+	checkpointStopHolder    = stopWalledHolderChecked
 	checkpointStartAgain    = startAgain
 	checkpointFetchLiveRefs = fetchSupervisorRefs
 	checkpointClock         = time.Now

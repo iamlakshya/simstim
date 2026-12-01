@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -150,12 +150,21 @@ func readyDriverForLevel(probe api.CapProbe, level string) string {
 	return ""
 }
 
+const (
+	prepareMaxManifestErrs = 3
+	prepareMaxMissingErrs  = 5
+)
+
 func waitPrepareBoot(ctx context.Context, id string) error {
 	ticker := time.NewTicker(preparePollInterval)
 	defer ticker.Stop()
+	consecutiveErrs := 0
+	var lastErr error
 	for {
 		m, err := LoadManifest(id)
 		if err == nil {
+			consecutiveErrs = 0
+			lastErr = nil
 			switch {
 			case m.Run.AgentPID != 0:
 				return nil
@@ -172,9 +181,22 @@ func waitPrepareBoot(ctx context.Context, id string) error {
 				}
 				return fmt.Errorf("test sandbox ended in state %s", m.Status.State)
 			}
+		} else {
+			consecutiveErrs++
+			lastErr = err
+			limit := prepareMaxManifestErrs
+			if errors.Is(err, os.ErrNotExist) {
+				limit = prepareMaxMissingErrs
+			}
+			if consecutiveErrs >= limit {
+				return fmt.Errorf("test sandbox manifest unreadable: %w", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
+			if lastErr != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return fmt.Errorf("test sandbox manifest unreadable: %w", lastErr)
+			}
 			return ctx.Err()
 		case <-ticker.C:
 		}
@@ -190,7 +212,7 @@ func cleanupPrepareSession(id string) {
 	// is also stopped cleanly.
 	if SystemdUser() {
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = exec.CommandContext(sctx, "systemctl", "--user", "stop", UnitName(id)).Run()
+		_, _ = systemctl(sctx, "stop", UnitName(id))
 		cancel()
 	}
 	_ = removeSessionDir(paths.SessionDir(id))

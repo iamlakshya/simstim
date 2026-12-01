@@ -1,9 +1,11 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,26 +27,66 @@ type hostLockdownRecord struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// HostLockdownEnabled reports whether host-wide lockdown is currently active on
-// this host (StateDir()/lockdown.json exists with enabled=true).
-func HostLockdownEnabled() bool {
+func lockHostLockdown() (func(), error) {
 	p := paths.LockdownFile()
 	if p == "" {
-		return false
+		return func() {}, nil
+	}
+	if err := paths.EnsurePrivateDir(filepath.Dir(p)); err != nil {
+		return nil, UserError("write", "cannot create state folder: "+err.Error(), "Check permissions on the host state folder.")
+	}
+	unlock, err := flockPathWait(context.Background(), p+".lock", 10*time.Second, 20*time.Millisecond, true)
+	if err != nil {
+		if errors.Is(err, errLockBusy) {
+			return nil, UserError("busy", "another host lockdown change is already running", "Wait a moment and try again.")
+		}
+		return nil, UserError("write", "cannot lock host lockdown state: "+err.Error(), "Check permissions on the host state folder.")
+	}
+	return unlock, nil
+}
+
+// hostLockdownState returns whether host-wide lockdown is active. Only
+// os.ErrNotExist means disabled; any other read error or malformed JSON fails
+// closed (enabled=true) and returns the underlying error.
+func hostLockdownState() (bool, error) {
+	p := paths.LockdownFile()
+	if p == "" {
+		return false, nil
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return false
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return true, fmt.Errorf("read lockdown file %s: %w", p, err)
 	}
 	var rec hostLockdownRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return true // fail closed if lockdown file exists but was truncated
+		return true, fmt.Errorf("parse lockdown file %s: %w", p, err)
 	}
-	return rec.Enabled
+	return rec.Enabled, nil
 }
 
-// SetHostLockdown writes or removes StateDir()/lockdown.json atomically.
+// HostLockdownEnabled reports whether host-wide lockdown is currently active on
+// this host (StateDir()/lockdown.json exists with enabled=true). It fails
+// closed (true) on unreadable or corrupt lockdown files.
+func HostLockdownEnabled() bool {
+	enabled, _ := hostLockdownState()
+	return enabled
+}
+
+// SetHostLockdown writes or removes StateDir()/lockdown.json atomically under
+// the host lockdown lock.
 func SetHostLockdown(enable bool) error {
+	unlock, err := lockHostLockdown()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return setHostLockdownLocked(enable)
+}
+
+func setHostLockdownLocked(enable bool) error {
 	p := paths.LockdownFile()
 	if !enable {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -62,38 +104,35 @@ func SetHostLockdown(enable bool) error {
 	if err != nil {
 		return UserError("write", err.Error(), "Try again.")
 	}
-	data = append(data, '\n')
-	tmp := fmt.Sprintf("%s.tmp.%d", p, os.Getpid())
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return UserError("write", "cannot write lockdown file: "+err.Error(), "Check disk space and permissions on the host.")
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
-		return UserError("write", "cannot save lockdown file: "+err.Error(), "Check permissions on the host state folder.")
+	if err := writeFileAtomicSync(p, append(data, '\n'), 0o600, true, false); err != nil {
+		return UserError("write", "cannot save lockdown file: "+err.Error(), "Check disk space and permissions on the host state folder.")
 	}
 	return nil
 }
 
 // ApplyHostLockdown persists host-wide lockdown state in StateDir()/lockdown.json
 // and applies or lifts the lockdown layer on every running and stopped primary
-// walled sandbox on this host (isolation spec 8.8 step 4).
+// walled sandbox on this host (isolation spec 8.8 step 4). The persist and
+// session-apply steps are serialised under one cross-process lock.
 func ApplyHostLockdown(enable bool) (api.PolicyLockdownResult, error) {
-	if err := SetHostLockdown(enable); err != nil {
+	unlock, err := lockHostLockdown()
+	if err != nil {
+		return api.PolicyLockdownResult{}, err
+	}
+	defer unlock()
+
+	if err := setHostLockdownLocked(enable); err != nil {
 		return api.PolicyLockdownResult{}, err
 	}
 	res := api.PolicyLockdownResult{Enabled: enable}
-	entries, err := os.ReadDir(paths.SessionsDir())
-	if err != nil {
+	if _, err := os.Stat(paths.SessionsDir()); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return res, nil
 		}
 		return res, UserError("read", "cannot list sessions on host: "+err.Error(), "Check the host state folder.")
 	}
-	for _, ent := range entries {
-		if !ent.IsDir() || !validID(ent.Name()) {
-			continue
-		}
-		m, merr := LoadManifest(ent.Name())
+	for _, id := range listSessionIDs() {
+		m, merr := LoadManifest(id)
 		if merr != nil || m.SandboxOf != "" || !isWalled(m) {
 			continue
 		}
@@ -109,8 +148,11 @@ func ApplyHostLockdown(enable bool) (api.PolicyLockdownResult, error) {
 			res.Updated = append(res.Updated, m.ID)
 			continue
 		}
-		if err := syncStoppedManifestLockdown(m.ID, enable); err != nil {
+		updated, serr := syncStoppedManifestLockdown(m.ID, enable)
+		if serr != nil {
 			res.Failed = append(res.Failed, m.ID)
+		} else if updated {
+			res.Updated = append(res.Updated, m.ID)
 		}
 	}
 	return res, nil
@@ -135,15 +177,15 @@ func SyncManifestLockdown(m *Manifest, enable bool) (bool, error) {
 	return true, nil
 }
 
-func syncStoppedManifestLockdown(id string, enable bool) error {
+func syncStoppedManifestLockdown(id string, enable bool) (bool, error) {
 	unlock, err := lockSession(id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	m, merr := LoadManifest(id)
 	if merr != nil || m.SandboxOf != "" || !isWalled(m) {
 		unlock()
-		return nil
+		return false, nil
 	}
 	if alive(m.ID) {
 		unlock()
@@ -152,14 +194,17 @@ func syncStoppedManifestLockdown(id string, enable bool) error {
 			ID:       m.ID,
 			Lockdown: &en,
 		}, 5*time.Second)
-		return rerr
+		return rerr == nil, rerr
 	}
 	defer unlock()
 	changed, err := SyncManifestLockdown(m, enable)
 	if err != nil || !changed {
-		return err
+		return false, err
 	}
-	return m.Save()
+	if err := m.Save(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ReplaceConfigLayersInManifest applies a policy.replace request to a manifest
@@ -331,9 +376,108 @@ func cloneLayers(in []api.Layer) []api.Layer {
 	if len(in) == 0 {
 		return nil
 	}
-	b, _ := json.Marshal(in)
-	var out []api.Layer
-	_ = json.Unmarshal(b, &out)
+	out := make([]api.Layer, len(in))
+	for i, l := range in {
+		out[i] = api.Layer{
+			Kind:       l.Kind,
+			Name:       l.Name,
+			Sandbox:    cloneLayerSandbox(l.Sandbox),
+			Network:    cloneLayerNetwork(l.Network),
+			Classifier: cloneLayerClassifier(l.Classifier),
+			Lock:       cloneLayerLock(l.Lock),
+			Rules:      cloneLayerRules(l.Rules),
+		}
+	}
+	return out
+}
+
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneLayerSandbox(s *api.LayerSandbox) *api.LayerSandbox {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.Checkpoints = clonePtr(s.Checkpoints)
+	cp.IdleKeepMemory = clonePtr(s.IdleKeepMemory)
+	cp.Docker = clonePtr(s.Docker)
+	cp.Sudo = clonePtr(s.Sudo)
+	cp.Push = clonePtr(s.Push)
+	cp.CPUs = clonePtr(s.CPUs)
+	cp.KeepCaches = clonePtr(s.KeepCaches)
+	cp.Decoys = clonePtr(s.Decoys)
+	cp.Host = slices.Clone(s.Host)
+	cp.Mounts = slices.Clone(s.Mounts)
+	cp.Secrets = slices.Clone(s.Secrets)
+	cp.SSHKeys = slices.Clone(s.SSHKeys)
+	cp.Include = slices.Clone(s.Include)
+	cp.Keep = slices.Clone(s.Keep)
+	cp.CopyIn = slices.Clone(s.CopyIn)
+	cp.Caches = slices.Clone(s.Caches)
+	cp.Env = maps.Clone(s.Env)
+	return &cp
+}
+
+func cloneLayerNetwork(n *api.LayerNetwork) *api.LayerNetwork {
+	if n == nil {
+		return nil
+	}
+	cp := *n
+	cp.Allow = slices.Clone(n.Allow)
+	cp.Deny = slices.Clone(n.Deny)
+	cp.Push = slices.Clone(n.Push)
+	cp.LAN = clonePtr(n.LAN)
+	cp.ModelBudget = clonePtr(n.ModelBudget)
+	if len(n.ModelTools) > 0 {
+		cp.ModelTools = make(map[string][]string, len(n.ModelTools))
+		for k, v := range n.ModelTools {
+			cp.ModelTools[k] = slices.Clone(v)
+		}
+	} else {
+		cp.ModelTools = nil
+	}
+	return &cp
+}
+
+func cloneLayerClassifier(c *api.LayerClassifier) *api.LayerClassifier {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.Rate = clonePtr(c.Rate)
+	cp.RDAP = clonePtr(c.RDAP)
+	return &cp
+}
+
+func cloneLayerLock(lk *api.Lock) *api.Lock {
+	if lk == nil {
+		return nil
+	}
+	return &api.Lock{
+		Sandbox:    cloneLayerSandbox(lk.Sandbox),
+		Network:    cloneLayerNetwork(lk.Network),
+		Classifier: cloneLayerClassifier(lk.Classifier),
+		Deny:       slices.Clone(lk.Deny),
+	}
+}
+
+func cloneLayerRules(rules []api.Rule) []api.Rule {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]api.Rule, len(rules))
+	for i, r := range rules {
+		cp := r
+		cp.ExpiresAt = clonePtr(r.ExpiresAt)
+		cp.Tools = slices.Clone(r.Tools)
+		out[i] = cp
+	}
 	return out
 }
 

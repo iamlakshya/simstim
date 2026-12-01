@@ -1,11 +1,8 @@
 package host
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -30,13 +27,9 @@ type RestoreResult = api.RestoreResult
 // A turn that was running is not resumed.
 func Restore(all bool) []RestoreResult {
 	boot := BootID()
-	entries, _ := os.ReadDir(paths.SessionsDir())
 	var out []RestoreResult
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		if r, ok := restoreOne(e.Name(), boot, all); ok {
+	for _, id := range listSessionIDs() {
+		if r, ok := restoreOne(id, boot, all); ok {
 			out = append(out, r)
 		}
 	}
@@ -222,7 +215,11 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	m.Status = Status{State: StateStarting, Since: now, Reason: a.reason + ": " + why}
 	admitted := false
 	if isWalled(m) && m.SandboxOf == "" {
-		if _, lerr := SyncManifestLockdown(m, HostLockdownEnabled()); lerr != nil {
+		lockedDown, lstateErr := hostLockdownState()
+		if lstateErr != nil {
+			return argv, why, UserError("lockdown_unreadable", "cannot read host lockdown state: "+lstateErr.Error(), "Check permissions on lockdown.json in the host state folder.")
+		}
+		if _, lerr := SyncManifestLockdown(m, lockedDown); lerr != nil {
 			return argv, why, lerr
 		}
 		if aerr := admitSandboxWith(m, admitOptions{
@@ -246,6 +243,14 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 		return argv, why, err
 	}
 	if err := deliverSecrets(m.ID, a.secrets); err != nil {
+		stopHolder(m.ID, m)
+		if admitted {
+			releaseAdmittedReservation(m, err)
+		} else {
+			m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
+			m.Status = Status{State: StateErrored, Since: time.Now().UTC(), Source: "host", Reason: err.Error()}
+			_ = m.Save()
+		}
 		return argv, why, err
 	}
 	// The holder answers on its socket before it starts the agent, as New
@@ -436,59 +441,4 @@ func withLabel(l map[string]string, k, v string) map[string]string {
 	}
 	l[k] = v
 	return l
-}
-
-// restoreUnit is the systemd user unit that runs restore at boot.
-func restoreUnit() string { return brand.Name + "-restore.service" }
-
-// restoreUnitText is the restore unit's file.
-func restoreUnitText() string {
-	return fmt.Sprintf(`[Unit]
-Description=Restore %s sessions after a restart
-After=default.target
-
-[Service]
-Type=oneshot
-ExecStart=%s restore
-
-[Install]
-WantedBy=default.target
-`, brand.DisplayName, currentHelper())
-}
-
-// InstallRestoreUnit writes and enables the boot-time restore unit.
-func InstallRestoreUnit() Check {
-	c := Check{ID: "restore-after-restart", Name: "restore after restart"}
-	if !SystemdUser() {
-		c.Detail = "no systemd user manager; sessions are not restored after a restart"
-		return c
-	}
-	home, _ := os.UserHomeDir()
-	dir := filepath.Join(home, ".config", "systemd", "user")
-	unit := restoreUnitText()
-	path := filepath.Join(dir, restoreUnit())
-	before := "absent"
-	if exists(path) {
-		before = "present"
-	}
-	_ = RecordFootprint(FootprintEntry{Kind: FootprintUnit, Target: restoreUnit(), Path: path, Before: before})
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		c.Detail = err.Error()
-		return c
-	}
-	if old, err := os.ReadFile(path); err != nil || string(old) != unit {
-		//nolint:gosec // G306: systemd warns about a unit file that others cannot read; its text is public through systemd anyway
-		if err := os.WriteFile(path, []byte(unit), 0o644); err != nil {
-			c.Detail = err.Error()
-			return c
-		}
-		_ = exec.CommandContext(context.Background(), "systemctl", "--user", "daemon-reload").Run()
-	}
-	out, err := exec.CommandContext(context.Background(), "systemctl", "--user", "enable", restoreUnit()).CombinedOutput()
-	if err != nil {
-		c.Detail = "could not enable it: " + strings.TrimSpace(string(out))
-		return c
-	}
-	c.OK, c.Detail = true, "sessions come back after a host restart"
-	return c
 }

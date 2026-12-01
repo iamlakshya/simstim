@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -48,6 +49,13 @@ func Rewind(a api.RewindArgs) (api.RewindResult, error) {
 	if err != nil {
 		return api.RewindResult{}, err
 	}
+	// Check host drain before stopping the live sandbox or mutating disk and
+	// checkpoints (Agy #4).
+	if isWalled(m) {
+		if err := checkDrain(true); err != nil {
+			return api.RewindResult{}, err
+		}
+	}
 	secrets, err := resumeSecrets(m.Secrets, a.Secrets)
 	if err != nil {
 		return api.RewindResult{}, err
@@ -75,7 +83,9 @@ func Rewind(a api.RewindArgs) (api.RewindResult, error) {
 
 	// Step 2: stop the sandbox cleanly.
 	if alive(m.ID) {
-		checkpointStopHolder(m.ID, m)
+		if _, err := checkpointStopHolder(m.ID, m); err != nil {
+			return api.RewindResult{}, err
+		}
 		if reloaded, rerr := LoadManifest(m.ID); rerr == nil {
 			m = reloaded
 		}
@@ -100,12 +110,14 @@ func Rewind(a api.RewindArgs) (api.RewindResult, error) {
 	if err := m.Save(); err != nil {
 		return api.RewindResult{}, UserError("rewind_failed", "save restored manifest: "+err.Error(), "Check disk space and try again.")
 	}
-	restoreChildAgentStates(m.ID, target)
+	if err := restoreChildAgentStates(m.ID, target); err != nil {
+		return api.RewindResult{}, UserError("rewind_failed", "save restored child manifest: "+err.Error(), "Check disk space and permissions on the host.")
+	}
 
 	_, _, err = checkpointStartAgain(m, again{label: resumedLabel, reason: "started by rewind", secrets: secrets})
 	var refused *proto.Error
 	switch {
-	case errors.As(err, &refused) && (refused.Code == dangerRefused || refused.Code == "digest_mismatch"):
+	case errors.As(err, &refused) && (refused.Code == dangerRefused || refused.Code == "digest_mismatch" || isAdmissionRefusal(refused.Code)):
 		return api.RewindResult{}, refused
 	case err != nil:
 		return api.RewindResult{}, startFailedError(err)
@@ -251,16 +263,14 @@ func snapshotSandboxAgentStates(primary *Manifest) map[string]CheckpointAgentSta
 }
 
 func childManifests(primaryID string) []*Manifest {
-	entries, err := os.ReadDir(paths.SessionsDir())
-	if err != nil {
-		return nil
-	}
+	ids := listSessionIDs()
+	sort.Strings(ids)
 	var out []*Manifest
-	for _, e := range entries {
-		if !e.IsDir() || e.Name() == primaryID {
+	for _, id := range ids {
+		if id == primaryID {
 			continue
 		}
-		cm, err := LoadManifest(e.Name())
+		cm, err := LoadManifest(id)
 		if err != nil || cm.SandboxOf != primaryID {
 			continue
 		}
@@ -288,15 +298,41 @@ func applyCheckpointAgentState(m *Manifest, target CheckpointRecord) {
 	m.Run.RespawnCount = 0
 }
 
-func restoreChildAgentStates(primaryID string, target CheckpointRecord) {
+func restoreChildAgentStates(primaryID string, target CheckpointRecord) error {
 	if len(target.AgentSessions) == 0 {
-		return
+		return nil
 	}
 	for _, cm := range childManifests(primaryID) {
-		if st, ok := target.AgentSessions[cm.ID]; ok {
-			cm.Agent.AgentSessionID = st.AgentSessionID
-			cm.Agent.IDSource = st.IDSource
-			_ = cm.Save()
+		st, ok := target.AgentSessions[cm.ID]
+		if !ok {
+			continue
+		}
+		unlock, err := lockSessionWait(cm.ID, 5*time.Second)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || isProtoErrorCode(err, "not_found") {
+				continue
+			}
+			return fmt.Errorf("lock child session %s: %w", cm.ID, err)
+		}
+		fresh, lerr := LoadManifest(cm.ID)
+		if lerr != nil {
+			unlock()
+			if errors.Is(lerr, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("reload child session %s: %w", cm.ID, lerr)
+		}
+		if fresh.SandboxOf != primaryID {
+			unlock()
+			continue
+		}
+		fresh.Agent.AgentSessionID = st.AgentSessionID
+		fresh.Agent.IDSource = st.IDSource
+		serr := fresh.Save()
+		unlock()
+		if serr != nil {
+			return fmt.Errorf("save child session %s: %w", cm.ID, serr)
 		}
 	}
+	return nil
 }

@@ -3,7 +3,9 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -95,9 +97,18 @@ func Resume(a api.ResumeArgs) (*ResumeResult, error) {
 	if _, _, err := resumeArgv(m); err != nil {
 		return nil, err
 	}
+	// Check host drain for walled sessions before stopping the old holder or
+	// rewriting mirror settings (Agy #4).
+	if isWalled(m) {
+		if err := checkDrain(true); err != nil {
+			return nil, err
+		}
+	}
 	// The session's debug stops with its old holder (holder_debug.go).
 	debugOn := debugUntil(m, alive(id)) != nil
-	stopHolder(id, m)
+	if err := stopHolderChecked(id, m); err != nil {
+		return nil, err
+	}
 	// The old holder saves the manifest a last time as it stops.
 	if m, err = LoadManifest(id); err != nil {
 		return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
@@ -183,13 +194,23 @@ func resumeSecrets(want []string, got map[string]api.Secret) (map[string]api.Sec
 
 // stopWait is how long stopHolder waits for a holder to go, at each step.
 // Tests shorten it.
-var stopWait = 5 * time.Second
+var (
+	stopWait            = 5 * time.Second
+	stopUnitPollTimeout = 3 * time.Second
+)
 
 // stopHolder stops the holder of session id, then its unit, and with the
 // unit every process that the agent left there. m is the session's
 // manifest, or nil when it cannot be read.
 func stopHolder(id string, m *Manifest) {
-	stopHolderOp(id, m, "kill")
+	_, _ = stopHolderOp(id, m, "kill")
+}
+
+// stopHolderChecked is like stopHolder, returning an error if the session's
+// unit or process could not be confirmed stopped.
+func stopHolderChecked(id string, m *Manifest) error {
+	_, err := stopHolderOp(id, m, "kill")
+	return err
 }
 
 // stopWalledHolder asks a walled session's supervisor for a clean stop (ACPI
@@ -197,10 +218,17 @@ func stopHolder(id string, m *Manifest) {
 // sandbox_stopped) before tearing down its systemd unit so no VMM, supervisor
 // or egress process remains. It reports whether the supervisor accepted "stop".
 func stopWalledHolder(id string, m *Manifest) bool {
+	acked, _ := stopHolderOp(id, m, "stop")
+	return acked
+}
+
+// stopWalledHolderChecked is like stopWalledHolder, returning an error if the
+// unit or process could not be confirmed stopped.
+func stopWalledHolderChecked(id string, m *Manifest) (bool, error) {
 	return stopHolderOp(id, m, "stop")
 }
 
-func stopHolderOp(id string, m *Manifest, op string) bool {
+func stopHolderOp(id string, m *Manifest, op string) (bool, error) {
 	wasAlive := alive(id)
 	opAcked := false
 	if wasAlive {
@@ -222,24 +250,32 @@ func stopHolderOp(id string, m *Manifest, op string) bool {
 		// Child sessions share the primary sandbox's unit and supervisor PID;
 		// never stop the shared unit or kill the supervisor when removing a child.
 		os.Remove(paths.Socket(id))
-		return opAcked
+		return opAcked, nil
 	}
+	var stopErr error
 	switch {
 	case m != nil && m.Run.Unit != "":
-		stopUnit(m.Run.Unit)
+		stopErr = stopUnitChecked(m.Run.Unit)
 	case m != nil && m.Run.HolderPID > 0 && m.Run.HolderPID != os.Getpid():
 		if alive(id) {
-			killHolder(m.Run.HolderPID)
+			if !killHolder(m.Run.HolderPID) {
+				stopErr = UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
+			}
 		} else if wasAlive || sameHelperExecutable(m.Run.HolderPID) {
-			waitGone(m.Run.HolderPID, stopWait)
+			if !waitGone(m.Run.HolderPID, stopWait) {
+				stopErr = UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
+			}
 		}
+	}
+	if stopErr != nil {
+		return opAcked, stopErr
 	}
 	os.Remove(paths.Socket(id))
 	os.Remove(paths.HookSocket(id))
 	os.Remove(paths.VMMSocket(id))
 	os.Remove(paths.VsockSocket(id))
 	RemoveResourceStats(id)
-	return opAcked
+	return opAcked, nil
 }
 
 func sameHelperExecutable(pid int) bool {
@@ -250,7 +286,7 @@ func sameHelperExecutable(pid int) bool {
 	if err != nil || self == "" {
 		return false
 	}
-	target, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+	target, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(pid), "exe"))
 	if err != nil {
 		return false
 	}
@@ -262,13 +298,13 @@ func sameHelperExecutable(pid int) bool {
 // the holder is gone, or after stopWait more. The holder saves the manifest
 // and removes its socket as it stops. Both must come before a new holder
 // starts.
-func killHolder(pid int) {
+func killHolder(pid int) bool {
 	_ = syscall.Kill(pid, syscall.SIGTERM)
 	if waitGone(pid, stopWait) {
-		return
+		return true
 	}
 	_ = syscall.Kill(pid, syscall.SIGKILL)
-	waitGone(pid, stopWait)
+	return waitGone(pid, stopWait)
 }
 
 // waitGone waits until the process pid has exited, for timeout at most. It
@@ -301,27 +337,52 @@ func waitGone(pid int, timeout time.Duration) bool {
 // a moment until systemd has unloaded the unit, which --collect asks for, so
 // that a new holder can take its name and nothing is left behind.
 func stopUnit(unit string) {
+	_ = stopUnitChecked(unit)
+}
+
+func stopUnitChecked(unit string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if !systemctlReplaced() && stopUnitViaDBus(ctx, unit) {
-		return
+		return nil
 	}
-	stopUnitCLI(ctx, unit)
+	return stopUnitCLI(ctx, unit)
 }
 
-func stopUnitCLI(ctx context.Context, unit string) {
-	_, _ = systemctl(ctx, "stop", unit)
-	deadline := time.Now().Add(3 * time.Second)
+func stopUnitCLI(ctx context.Context, unit string) error {
+	_, stopErr := systemctl(ctx, "stop", unit)
+	deadline := time.Now().Add(stopUnitPollTimeout)
 	resetTried := false
+	var lastShowErr error
 	for time.Now().Before(deadline) {
 		out, err := systemctl(ctx, "show", unit, "-p", "LoadState", "--value")
-		if err != nil || strings.TrimSpace(string(out)) != "loaded" {
-			return
+		if err == nil {
+			if strings.TrimSpace(string(out)) != "loaded" {
+				return nil
+			}
+			lastShowErr = nil
+			if !resetTried {
+				resetTried = true
+				_, _ = systemctl(ctx, "reset-failed", unit)
+			}
+		} else {
+			lastShowErr = err
 		}
-		if !resetTried {
-			resetTried = true
-			_, _ = systemctl(ctx, "reset-failed", unit)
+		if ctx.Err() != nil {
+			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	cause := lastShowErr
+	if cause == nil {
+		cause = stopErr
+	}
+	if cause != nil {
+		return UserError("stop_failed",
+			fmt.Sprintf("could not confirm systemd unit %s stopped: %v", unit, cause),
+			"Check `systemctl --user status "+unit+"` and try again.")
+	}
+	return UserError("stop_failed",
+		fmt.Sprintf("systemd unit %s is still loaded after stop", unit),
+		"Check `systemctl --user status "+unit+"` and try again.")
 }
