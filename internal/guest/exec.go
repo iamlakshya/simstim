@@ -1,7 +1,6 @@
 package guest
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -74,102 +73,31 @@ func (r *runner) serveExec(ctx context.Context, st *link.Stream) {
 	r.serveCtlExec(ctx, st, hdr)
 }
 
-// serveSSHExec runs an ssh-proxy command or ephemeral shell inside the sandbox
-// over a link.KindExec stream using the session's workspace and guest
-// environment (isolation spec 10.5, 17.7).
-func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHeader) {
-	var args api.SSHExecArgs
-	if hdr.SSH != nil {
-		args = *hdr.SSH
-	}
-	workDir, env := r.sessionContext(hdr.Session)
-	if workDir == "" {
-		workDir, _ = os.Getwd()
-	}
-	if len(env) == 0 {
-		env = os.Environ()
-	}
-	if args.Term != "" {
-		env = withEnvVar(env, "TERM", args.Term)
-	}
+const (
+	execTimeoutWriteGrace = 200 * time.Millisecond
+	execExitWriteTimeout  = 2 * time.Second
+)
 
-	execCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(ctx, func() {
-		cancel()
-		_ = st.Close()
-	})
-	defer stop()
-
-	shell := guestExecShell(env)
-	cgFD := -1
-	closeCG := func() {}
-	if r.opts.MicroVM {
-		cgFD, closeCG = openAgentCgroupFD(r.agentCgroupDir())
-	}
-	defer closeCG()
-
-	buildCmd := func(useCgroup bool) *exec.Cmd {
-		var c *exec.Cmd
-		if args.Command != "" {
-			c = exec.CommandContext(execCtx, shell, "-c", args.Command)
-		} else {
-			c = exec.CommandContext(execCtx, shell)
-		}
-		c.Dir = workDir
-		c.Env = env
-		if r.opts.MicroVM {
-			setAgentExecCredential(c, r.agentGroups())
-			if useCgroup {
-				setCmdCgroupFD(c, cgFD)
-			}
-		}
-		return c
-	}
-	cmd := buildCmd(true)
-
-	hooks := host.ExecHooks{
-		RebuildNoCgroup: func() *exec.Cmd { return buildCmd(false) },
-		Start: func(start func() (int, error)) error {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			pid, err := start()
-			closeCG()
-			if err != nil {
-				return err
-			}
-			if pid > 0 {
-				r.managed[pid] = struct{}{}
-				r.recordExecPGIDLocked(pid)
-				if r.opts.MicroVM {
-					placePIDInAgentCgroup(r.agentCgroupDir(), pid)
-				}
-			}
-			return nil
-		},
-		Reaped: func(pid int) {
-			r.mu.Lock()
-			delete(r.managed, pid)
-			r.releaseExecPGIDLocked(pid)
-			r.mu.Unlock()
-		},
-		AfterEnd: func() {
-			_ = st.Close()
-		},
-	}
-
-	_ = host.ServeSSHExecCmd(cmd, cancel, 1, args, st, bufio.NewReaderSize(st, 64<<10), proto.NewWriter(st), hooks)
+type execStreamWriter struct {
+	st     *link.Stream
+	mu     sync.Mutex
+	failed atomic.Bool
 }
 
-func guestExecShell(env []string) string {
-	for _, kv := range env {
-		if val, ok := strings.CutPrefix(kv, "SHELL="); ok && val != "" {
-			if fi, err := os.Stat(val); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
-				return val
-			}
-		}
+func (w *execStreamWriter) chunk(kind byte, data []byte) error {
+	w.mu.Lock()
+	err := api.WriteExecChunk(w.st, kind, data)
+	w.mu.Unlock()
+	if err != nil {
+		w.failed.Store(true)
 	}
-	return "/bin/sh"
+	return err
+}
+
+func (w *execStreamWriter) exit(code int) {
+	w.mu.Lock()
+	_ = api.WriteExecExit(w.st, code)
+	w.mu.Unlock()
 }
 
 // serveCtlExec runs one registered non-interactive command over a link.KindExec
@@ -186,73 +114,62 @@ func (r *runner) serveCtlExec(ctx context.Context, st *link.Stream, hdr ExecHead
 		return
 	}
 
-	var writeMu sync.Mutex
-	writeChunk := func(kind byte, data []byte) {
-		writeMu.Lock()
-		_ = api.WriteExecChunk(st, kind, data)
-		writeMu.Unlock()
-	}
-	writeExit := func(code int) {
-		writeMu.Lock()
-		_ = api.WriteExecExit(st, code)
-		writeMu.Unlock()
-	}
-
+	sw := &execStreamWriter{st: st}
 	env := r.execBaseEnv(req.Env)
-	exePath, code, err := resolveExecBinary(req.Argv[0], envPath(env))
+	cwd := r.resolveExecCwd(req.Cwd)
+	exePath, code, err := resolveExecBinary(req.Argv[0], envPath(env), cwd)
 	if err != nil {
-		writeChunk(api.ExecRecordStderr, []byte(fmt.Sprintf("%s: %v\n", req.Argv[0], err)))
-		writeExit(code)
+		_ = sw.chunk(api.ExecRecordStderr, []byte(fmt.Sprintf("%s: %v\n", req.Argv[0], err)))
+		sw.exit(code)
 		return
-	}
-
-	cwd := req.Cwd
-	if cwd == "" {
-		r.mu.Lock()
-		cwd = r.baseCwd
-		r.mu.Unlock()
 	}
 
 	cmd, stdinPipe, stdoutPipe, stderrPipe, startErr := r.startCtlExecCmd(ctx, exePath, req.Argv, cwd, env)
 	if startErr != nil {
-		writeChunk(api.ExecRecordStderr, []byte(fmt.Sprintf("%s: %v\n", req.Argv[0], startErr)))
-		writeExit(classifyExecStartErr(startErr))
+		_ = sw.chunk(api.ExecRecordStderr, []byte(fmt.Sprintf("%s: %v\n", req.Argv[0], startErr)))
+		sw.exit(classifyExecStartErr(startErr))
 		return
 	}
-	pid := cmd.Process.Pid
+	r.runCtlExecSession(ctx, st, sw, cmd, stdinPipe, stdoutPipe, stderrPipe, req.TimeoutMS)
+}
 
+func (r *runner) resolveExecCwd(reqCwd string) string {
+	if reqCwd != "" {
+		return reqCwd
+	}
+	r.mu.Lock()
+	cwd := r.baseCwd
+	r.mu.Unlock()
+	return cwd
+}
+
+func (r *runner) runCtlExecSession(
+	ctx context.Context,
+	st *link.Stream,
+	sw *execStreamWriter,
+	cmd *exec.Cmd,
+	stdinPipe io.WriteCloser,
+	stdoutPipe, stderrPipe io.ReadCloser,
+	timeoutMS int64,
+) {
+	pid := cmd.Process.Pid
 	execCtx, cancelExec := context.WithCancel(ctx)
 	defer cancelExec()
 
 	// Forward stdin from the stream into the child; CloseWrite from the client
 	// cleanly closes stdin without killing the running command.
+	stdinDone := make(chan struct{})
 	go func() {
+		defer close(stdinDone)
 		_, _ = io.Copy(stdinPipe, st)
 		_ = stdinPipe.Close()
 	}()
 
 	var timedOut, peerGone atomic.Bool
 	reaped := make(chan struct{})
-	watchDone := r.watchExecControl(ctx, execCtx, st, pid, req.TimeoutMS, reaped, &timedOut, &peerGone)
+	watchDone := r.watchExecControl(ctx, execCtx, st, pid, timeoutMS, reaped, &timedOut, &peerGone)
 
-	var outWG sync.WaitGroup
-	outWG.Add(2)
-	streamPipe := func(pipe io.ReadCloser, kind byte) {
-		defer outWG.Done()
-		buf := make([]byte, 32<<10)
-		for {
-			n, rerr := pipe.Read(buf)
-			if n > 0 {
-				writeChunk(kind, buf[:n])
-			}
-			if rerr != nil {
-				return
-			}
-		}
-	}
-	go streamPipe(stdoutPipe, api.ExecRecordStdout)
-	go streamPipe(stderrPipe, api.ExecRecordStderr)
-
+	outWG := startCtlExecOutputPumps(sw, stdoutPipe, stderrPipe)
 	outWG.Wait()
 	waitErr := cmd.Wait()
 	close(reaped)
@@ -263,18 +180,47 @@ func (r *runner) serveCtlExec(ctx context.Context, st *link.Stream, hdr ExecHead
 
 	cancelExec()
 	<-watchDone
+	_ = st.SetReadDeadline(time.Now())
+	_ = stdinPipe.Close()
+	<-stdinDone
 
-	if peerGone.Load() {
+	if peerGone.Load() || ctx.Err() != nil || sw.failed.Load() {
+		_ = st.SetDeadline(time.Now())
 		return
 	}
-	code = 0
+	code := 0
 	switch {
 	case timedOut.Load():
 		code = 124
 	case waitErr != nil:
 		code = exitCodeFromWaitErr(waitErr)
 	}
-	writeExit(code)
+	_ = st.SetWriteDeadline(time.Now().Add(execExitWriteTimeout))
+	sw.exit(code)
+}
+
+func startCtlExecOutputPumps(sw *execStreamWriter, stdoutPipe, stderrPipe io.ReadCloser) *sync.WaitGroup {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	pump := func(pipe io.ReadCloser, kind byte) {
+		defer wg.Done()
+		buf := make([]byte, 32<<10)
+		for {
+			n, rerr := pipe.Read(buf)
+			if n > 0 {
+				if sw.chunk(kind, buf[:n]) != nil {
+					_ = pipe.Close()
+					return
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}
+	go pump(stdoutPipe, api.ExecRecordStdout)
+	go pump(stderrPipe, api.ExecRecordStderr)
+	return &wg
 }
 
 func (r *runner) watchExecControl(
@@ -301,14 +247,19 @@ func (r *runner) watchExecControl(
 		select {
 		case <-execCtx.Done():
 			if parentCtx.Err() != nil {
+				_ = st.SetDeadline(time.Now())
+				_ = st.Close()
 				killExecGroup(pid, reaped)
 			}
 		case <-timeoutCh:
 			timedOut.Store(true)
+			_ = st.SetWriteDeadline(time.Now().Add(execTimeoutWriteGrace))
 			killExecGroup(pid, reaped)
 		case gone := <-peerCh:
 			if gone {
 				peerGone.Store(true)
+				_ = st.SetDeadline(time.Now())
+				_ = st.Close()
 				killExecGroup(pid, reaped)
 			}
 		}
@@ -410,9 +361,13 @@ func envPath(env []string) string {
 	return "/usr/local/bin:/usr/bin:/bin"
 }
 
-func resolveExecBinary(name, pathEnv string) (string, int, error) {
+func resolveExecBinary(name, pathEnv, cwd string) (string, int, error) {
 	if strings.Contains(name, "/") {
-		fi, err := os.Stat(name)
+		cand := name
+		if !filepath.IsAbs(cand) && cwd != "" {
+			cand = filepath.Join(cwd, cand)
+		}
+		fi, err := os.Stat(cand)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return "", 127, fmt.Errorf("stat %s: %w", name, err)
@@ -425,12 +380,15 @@ func resolveExecBinary(name, pathEnv string) (string, int, error) {
 		if fi.Mode()&0o111 == 0 {
 			return "", 126, os.ErrPermission
 		}
-		return name, 0, nil
+		return absBestEffort(cand), 0, nil
 	}
 	var permErr error
 	for _, dir := range filepath.SplitList(pathEnv) {
 		if dir == "" {
 			dir = "."
+		}
+		if !filepath.IsAbs(dir) && cwd != "" {
+			dir = filepath.Join(cwd, dir)
 		}
 		cand := filepath.Join(dir, name)
 		fi, err := os.Stat(cand)
@@ -445,10 +403,20 @@ func resolveExecBinary(name, pathEnv string) (string, int, error) {
 			permErr = os.ErrPermission
 			continue
 		}
-		return cand, 0, nil
+		return absBestEffort(cand), 0, nil
 	}
 	if permErr != nil {
 		return "", 126, permErr
 	}
 	return "", 127, exec.ErrNotFound
+}
+
+func absBestEffort(p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return p
 }
