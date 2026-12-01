@@ -376,7 +376,9 @@ func TestReconnectTitleIsClean(t *testing.T) {
 	if _, err := a.frame(t.Context(), proto.Frame{Type: proto.TOutput, Payload: proto.EncodeOutput(0, out)}); err != nil {
 		t.Fatal(err)
 	}
-	a.write(t.Context(), a.reconnectTitle())
+	if err := a.write(t.Context(), a.reconnectTitle()); err != nil {
+		t.Fatal(err)
+	}
 	got, err := os.ReadFile(f.Name())
 	if err != nil {
 		t.Fatal(err)

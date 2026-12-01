@@ -92,7 +92,9 @@ func TestUploadAndDropPasteQuoteAndSanitizeRemotePath(t *testing.T) {
 			o:       AttachOptions{Session: "sess1", Out: outFile},
 			tracker: tr,
 		}
-		a.sendUpload(context.Background(), "clip.png", []byte("\x89PNG\r\n\x1a\ndata"))
+		if err := a.sendUpload(context.Background(), "clip.png", []byte("\x89PNG\r\n\x1a\ndata")); err != nil {
+			t.Fatal(err)
+		}
 		got := string(<-inputs)
 		want := "\x1b[200~" + wantWord + " \x1b[201~"
 		if got != want {
@@ -135,10 +137,12 @@ func TestUploadAndDropPasteQuoteAndSanitizeRemotePath(t *testing.T) {
 			},
 		})
 		ctx := WithStore(context.Background(), st)
-		a.paste(ctx, keys.Piece{
+		if err := a.paste(ctx, keys.Piece{
 			Text: []byte(localFile),
 			Raw:  []byte("\x1b[200~" + localFile + "\x1b[201~"),
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		got := string(<-inputs)
 		want := "\x1b[200~" + wantWord + " \x1b[201~"
 		if got != want {

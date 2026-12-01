@@ -19,7 +19,9 @@ func notified(t *testing.T, lists ...[]Session) string {
 	defer f.Close()
 	a := &attacher{o: AttachOptions{Host: Host{Name: "box"}, Session: "mine", Out: f}, obs: newOutputObserver("box")}
 	for _, l := range lists {
-		a.notifyOthers(t.Context(), l)
+		if err := a.notifyOthers(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if a.obs.result().Any() {
 		t.Fatalf("client's own notifications were counted by outputObserver: %+v", a.obs.result())

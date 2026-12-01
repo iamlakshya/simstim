@@ -19,7 +19,10 @@ import (
 // OSC 777 notice per new forward without drawing on the terminal.
 
 const (
-	maxAutoForwardedPorts  = 32
+	maxAutoForwardedPorts = 32
+	// portNoticeBufSize buffers a burst of port-forward notices produced in a
+	// single reconcile pass so the forwarder goroutine never blocks on the
+	// attach loop's non-blocking send.
 	portNoticeBufSize      = 16
 	maxPortForwardFailures = 5
 	maxPortRetryBackoff    = 60 * time.Second

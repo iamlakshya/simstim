@@ -370,12 +370,16 @@ func TestPasteGuardReadsClientWrites(t *testing.T) {
 	setHome(t)
 	a, _ := testAttacher(t)
 	hidden := []byte("\x1b]2;title\x1b]52;c;" + b64("/tmp/other.pdf") + "\a")
-	a.show(t.Context(), hidden)
+	if err := a.show(t.Context(), hidden); err != nil {
+		t.Fatal(err)
+	}
 	a.tracker.Feed(hidden)
 	if bytes.Contains(a.tracker.M.Title, []byte("]52;")) {
 		t.Fatalf("the title holds a clipboard write: %q", a.tracker.M.Title)
 	}
-	a.write(t.Context(), []byte(osc52(victim)))
+	if err := a.write(t.Context(), []byte(osc52(victim))); err != nil {
+		t.Fatal(err)
+	}
 	if !remembersVictim(t.Context(), a.guard) {
 		t.Error("a clipboard write in the client's own bytes was not seen")
 	}
@@ -389,9 +393,13 @@ func TestNoticesWaitForWholeCharacters(t *testing.T) {
 		a, terminal := testAttacher(t)
 		a.o.Host.Name = "box"
 		for i := range len(char) {
-			a.show(t.Context(), []byte(char[i:i+1]))
+			if err := a.show(t.Context(), []byte(char[i:i+1])); err != nil {
+				t.Fatal(err)
+			}
 			if i < len(char)-1 {
-				a.notify(t.Context(), "note")
+				if err := a.notify(t.Context(), "note"); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		got := terminal()
@@ -412,7 +420,9 @@ func TestNoticeIsCleanedNotCut(t *testing.T) {
 	setHome(t)
 	a, terminal := testAttacher(t)
 	a.o.Host.Name = "box"
-	a.notify(t.Context(), "uploaded \x1b]52;c;QUFB\a"+strings.Repeat("/a/long/path.png (3 bytes), ", 100)+"last.png (3 bytes)")
+	if err := a.notify(t.Context(), "uploaded \x1b]52;c;QUFB\a"+strings.Repeat("/a/long/path.png (3 bytes), ", 100)+"last.png (3 bytes)"); err != nil {
+		t.Fatal(err)
+	}
 	got := string(terminal())
 	if strings.Contains(got, "\x1b]52") || strings.Contains(got, "\a") {
 		t.Errorf("the notice holds a control: %q", got)
@@ -426,12 +436,20 @@ func TestNoticesNeverDropUploads(t *testing.T) {
 	setHome(t)
 	a, terminal := testAttacher(t)
 	a.o.Host.Name = "box"
-	a.show(t.Context(), []byte("\x1b[38;2;1"))
-	for i := range 20 {
-		a.notify(t.Context(), fmt.Sprintf("uploaded f%d.png (1 bytes)", i))
-		a.notice(t.Context(), []byte(fmt.Sprintf("\x1b]777;notify;t;other%d\x1b\\", i)), false)
+	if err := a.show(t.Context(), []byte("\x1b[38;2;1")); err != nil {
+		t.Fatal(err)
 	}
-	a.show(t.Context(), []byte(";2;3m"))
+	for i := range 20 {
+		if err := a.notify(t.Context(), fmt.Sprintf("uploaded f%d.png (1 bytes)", i)); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.notice(t.Context(), []byte(fmt.Sprintf("\x1b]777;notify;t;other%d\x1b\\", i)), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.show(t.Context(), []byte(";2;3m")); err != nil {
+		t.Fatal(err)
+	}
 	got := string(terminal())
 	for i := range 20 {
 		if !strings.Contains(got, fmt.Sprintf("uploaded f%d.png", i)) {
@@ -449,11 +467,21 @@ func TestNoticesWaitForGround(t *testing.T) {
 	setHome(t)
 	a, terminal := testAttacher(t)
 	a.o.Host.Name = "box"
-	a.show(t.Context(), []byte("\x1b[38;2;1"))
-	a.notify(t.Context(), "first")
-	a.show(t.Context(), []byte(";2;3mtext \xc3"))
-	a.notify(t.Context(), "second")
-	a.show(t.Context(), []byte("\xa9 more"))
+	if err := a.show(t.Context(), []byte("\x1b[38;2;1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.notify(t.Context(), "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.show(t.Context(), []byte(";2;3mtext \xc3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.notify(t.Context(), "second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.show(t.Context(), []byte("\xa9 more")); err != nil {
+		t.Fatal(err)
+	}
 	got := terminal()
 	want := "\x1b[38;2;1;2;3mtext \xc3\xa9 more"
 	if !bytes.HasPrefix(got, []byte(want)) {
@@ -462,7 +490,9 @@ func TestNoticesWaitForGround(t *testing.T) {
 	if rest := string(got[len(want):]); !strings.Contains(rest, "first") || !strings.Contains(rest, "second") {
 		t.Fatalf("the notices did not follow: %q", rest)
 	}
-	a.notify(t.Context(), "third")
+	if err := a.notify(t.Context(), "third"); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.HasSuffix(terminal(), []byte("third\x1b\\")) {
 		t.Fatal("a notice in ground waited")
 	}

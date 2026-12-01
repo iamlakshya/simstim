@@ -49,12 +49,13 @@ type Conn struct {
 	leaseErr       error
 	onLeaseErr     func(error)
 
-	lastRecv  atomic.Int64
-	done      chan struct{}
-	bgCtx     context.Context
-	bgCancel  context.CancelFunc
-	wg        sync.WaitGroup
-	closeOnce sync.Once
+	lastRecv       atomic.Int64
+	done           chan struct{}
+	bgCtx          context.Context
+	bgCancel       context.CancelFunc
+	wg             sync.WaitGroup
+	closeOnce      sync.Once
+	closeStdinOnce sync.Once
 
 	// RoundTrip's pings (roundtrip.go): those waiting for their pong, under
 	// mu, and whether the bridge answers pings at all.
@@ -312,10 +313,26 @@ func (c *Conn) closedErr() error {
 	return ErrClosed
 }
 
+func (c *Conn) closeStdin() {
+	c.closeStdinOnce.Do(func() {
+		if c.stdin != nil {
+			_ = c.stdin.Close()
+		}
+	})
+}
+
 func (c *Conn) kill() {
 	if c.proc != nil {
 		c.proc.Kill()
 	}
+}
+
+// abortWrite tears down a stalled transport immediately so blocked writes
+// unblock and the attach loop observes Done.
+func (c *Conn) abortWrite() {
+	c.closeStdin()
+	c.kill()
+	c.fail(ErrClosed)
 }
 
 // Close ends the connection and waits for its owned goroutines and child
@@ -325,9 +342,7 @@ func (c *Conn) Close() {
 		if c.bgCancel != nil {
 			c.bgCancel()
 		}
-		if c.stdin != nil {
-			_ = c.stdin.Close()
-		}
+		c.closeStdin()
 		if c.done != nil {
 			timer := time.NewTimer(500 * time.Millisecond)
 			select {
@@ -459,6 +474,11 @@ func (c *Conn) Send(t proto.Type, p []byte) error {
 
 // SendJSON writes a JSON frame.
 func (c *Conn) SendJSON(t proto.Type, v any) error { return c.w.WriteJSON(t, v) }
+
+// SendJSONCtx writes a JSON frame, aborting before the write starts if ctx ends.
+func (c *Conn) SendJSONCtx(ctx context.Context, t proto.Type, v any) error {
+	return c.w.WriteJSONCtx(ctx, t, v)
+}
 
 // drop forgets the request id, which will get no answer.
 func (c *Conn) drop(id uint64) {

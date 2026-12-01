@@ -53,9 +53,11 @@ func RegisterLocalAttach(host, session string) func() {
 		_ = os.Remove(tmpPath)
 		return func() {}
 	}
-	b, err := json.Marshal(localAttachRecord{Host: host, Session: session, PID: pid})
-	if err == nil {
-		_, _ = f.Write(append(b, '\n'))
+	if err := writeLocalAttachRecord(f, localAttachRecord{Host: host, Session: session, PID: pid}); err != nil {
+		_ = os.Remove(tmpPath)
+		_ = unlockFile(f)
+		_ = f.Close()
+		return func() {}
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
@@ -71,6 +73,26 @@ func RegisterLocalAttach(host, session string) func() {
 			_ = f.Close()
 		})
 	}
+}
+
+// attachRecordWriter writes the marshalled presence marker to f. Tests swap it
+// to simulate write errors.
+var attachRecordWriter = func(w io.Writer, b []byte) (int, error) { return w.Write(b) }
+
+func writeLocalAttachRecord(w io.Writer, rec localAttachRecord) error {
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	n, err := attachRecordWriter(w, b)
+	if err != nil {
+		return err
+	}
+	if n != len(b) {
+		return io.ErrShortWrite
+	}
+	return nil
 }
 
 // IsLocallyAttached reports whether any live attach process on this laptop is
