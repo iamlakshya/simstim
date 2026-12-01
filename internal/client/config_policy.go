@@ -65,9 +65,9 @@ type HostSandbox struct {
 	Shell string `toml:"shell,omitempty"`
 	// Keep adds relative home files to keep across starts on this host.
 	Keep []string `toml:"keep,omitempty"`
-	// PullMax overrides sandbox.pull_max for this host.
+	// PullMax overrides sandbox.pull_max for sessions on this host.
 	PullMax string `toml:"pull_max,omitempty"`
-	// CPMax overrides sandbox.cp_max for this host.
+	// CPMax overrides sandbox.cp_max for sessions on this host.
 	CPMax string `toml:"cp_max,omitempty"`
 	// MirrorPrivate overrides sandbox.mirror_private for sessions on this host ("skip" or "refuse").
 	MirrorPrivate string `toml:"mirror_private,omitempty"`

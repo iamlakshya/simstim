@@ -97,7 +97,7 @@ func runBoundedShellCommand(ctx context.Context, command string, allowTerminal b
 	}
 	cmd.WaitDelay = time.Second
 	if runErr := cmd.Run(); runErr != nil {
-		return nil, false, cctx.Err() != nil, runErr
+		return nil, false, cctx.Err() != nil, fmt.Errorf("run shell command: %w", runErr)
 	}
 	if stdout.Len() > limit {
 		return nil, true, false, nil

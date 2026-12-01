@@ -105,10 +105,14 @@ func TestCancelledClipboardOutputAndDetachKeepDurableHistory(t *testing.T) {
 			notice := []byte("\x1b]777;notify;copy;done\x1b\\")
 			a.held = append(a.held, heldNotice{seq: notice, keep: true})
 			reset := a.tracker.M.ResetSequence()
-			a.write(ctx, reset)
+			if err := a.write(ctx, reset); err != nil {
+				t.Fatal(err)
+			}
 			a.endGuard(ctx)
 			title := []byte("\x1b]9;4;0\x1b\\\x1b[23;0t")
-			a.write(ctx, title)
+			if err := a.write(ctx, title); err != nil {
+				t.Fatal(err)
+			}
 			want := append([]byte(data), reset...)
 			if format == "iterm2" {
 				want = append(want, "\x1b]1337;EndCopy\a"...)

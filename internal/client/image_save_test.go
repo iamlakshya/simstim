@@ -163,6 +163,8 @@ func TestSavedImageMissingStartError(t *testing.T) {
 	t.Run("NewSession enriches host not_found on saved image when image vanishes before OpNew", func(t *testing.T) {
 		conn := dialStubBridgeConn(t, "ha", []string{"sandbox"}, func(req proto.Request) (any, *proto.Error) {
 			switch req.Op {
+			case "sandbox.probe":
+				return api.CapProbe{}, nil
 			case api.OpNew:
 				return nil, &proto.Error{
 					Code:    image.CodeNotFound,
@@ -184,6 +186,8 @@ func TestSavedImageMissingStartError(t *testing.T) {
 	t.Run("NewSession enriches host image_missing on saved image queried by bare digest", func(t *testing.T) {
 		conn := dialStubBridgeConn(t, "ha", []string{"sandbox"}, func(req proto.Request) (any, *proto.Error) {
 			switch req.Op {
+			case "sandbox.probe":
+				return api.CapProbe{}, nil
 			case api.OpNew:
 				return nil, &proto.Error{
 					Code:    "image_missing",

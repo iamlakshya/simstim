@@ -36,10 +36,11 @@ func TestClipReadersRejectOverlongHexWithoutPanic(t *testing.T) {
 }
 
 func TestClipJournalAndStateFilesAreBounded(t *testing.T) {
-	origClipMax, origJournalMax, origBaseMax := maxClipFileBytes, maxClipJournalBytes, maxBaselineBytes
+	origClipMax, origJournalMax, origBaseMax, origPause := maxClipFileBytes, maxClipJournalBytes, maxBaselineBytes, clipPauseSave
 	t.Cleanup(func() {
-		maxClipFileBytes, maxClipJournalBytes, maxBaselineBytes = origClipMax, origJournalMax, origBaseMax
+		maxClipFileBytes, maxClipJournalBytes, maxBaselineBytes, clipPauseSave = origClipMax, origJournalMax, origBaseMax, origPause
 	})
+	clipPauseSave = true
 	maxClipFileBytes = 64
 	maxClipJournalBytes = 120
 	maxBaselineBytes = 64

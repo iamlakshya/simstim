@@ -82,12 +82,12 @@ var attachRecordWriter = func(w io.Writer, b []byte) (int, error) { return w.Wri
 func writeLocalAttachRecord(w io.Writer, rec localAttachRecord) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
-		return err
+		return fmt.Errorf("encode local attach record: %w", err)
 	}
 	b = append(b, '\n')
 	n, err := attachRecordWriter(w, b)
 	if err != nil {
-		return err
+		return fmt.Errorf("write local attach record: %w", err)
 	}
 	if n != len(b) {
 		return io.ErrShortWrite

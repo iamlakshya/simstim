@@ -54,6 +54,7 @@ func fakeUploadConn(t *testing.T, remotePath string) (*Conn, <-chan []byte) {
 				_ = bw.WriteJSON(proto.TResponse, proto.Response{ID: end.ID, OK: true, Result: res})
 			case proto.TInput:
 				inputs <- append([]byte(nil), f.Payload...)
+			default:
 			}
 		}
 	}()
