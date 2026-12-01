@@ -39,7 +39,7 @@ var (
 func loadBuiltinPresets() (map[string][]NetRule, map[string][]string, error) {
 	loadPresetsOnce.Do(func() {
 		var pf presetsTOMLFile
-		dec := toml.NewDecoder(bytes.NewReader(rules.PresetsTOML))
+		dec := toml.NewDecoder(bytes.NewReader(rules.PresetsTOML()))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&pf); err != nil {
 			errLoadPresets = fmt.Errorf("egress: decode embedded presets: %w", err)

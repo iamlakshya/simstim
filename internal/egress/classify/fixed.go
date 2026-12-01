@@ -61,7 +61,7 @@ var (
 // DefaultRules returns the compiled embedded rules/classify.toml RuleSet.
 func DefaultRules() (*RuleSet, error) {
 	defaultRulesOnce.Do(func() {
-		defaultRulesVal, errDefaultRules = LoadRules(rules.ClassifyTOML)
+		defaultRulesVal, errDefaultRules = LoadRules(rules.ClassifyTOML())
 	})
 	return defaultRulesVal, errDefaultRules
 }

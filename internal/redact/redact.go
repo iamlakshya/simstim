@@ -68,7 +68,7 @@ var (
 func Patterns() ([]Pattern, error) {
 	patternsOnce.Do(func() {
 		var pf patternFile
-		if err := toml.Unmarshal(rules.SecretPatternsTOML, &pf); err != nil {
+		if err := toml.Unmarshal(rules.SecretPatternsTOML(), &pf); err != nil {
 			errPatterns = fmt.Errorf("redact: decode embedded rules/secrets-patterns.toml: %w", err)
 			return
 		}

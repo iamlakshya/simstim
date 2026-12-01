@@ -4,25 +4,31 @@ package rules
 
 import _ "embed"
 
-// RangesTOML holds the embedded refused IP ranges table (ranges.toml).
-//
 //go:embed ranges.toml
-var RangesTOML []byte
+var rangesTOML string
 
-// PresetsTOML holds the embedded built-in network presets table (presets.toml).
-//
 //go:embed presets.toml
-var PresetsTOML []byte
+var presetsTOML string
 
-// ClassifyTOML holds the embedded fixed-deny rule table for
-// network.unknown = "classify" (isolation spec 7.8).
-//
 //go:embed classify.toml
-var ClassifyTOML []byte
+var classifyTOML string
 
-// SecretPatternsTOML holds the embedded credential token shapes table
-// (secrets-patterns.toml), shared by egress, session logs and debug bundles
-// (decision 0064: one source of truth).
-//
 //go:embed secrets-patterns.toml
-var SecretPatternsTOML []byte
+var secretPatternsTOML string
+
+// RangesTOML returns a fresh copy of the embedded refused IP ranges table
+// (ranges.toml).
+func RangesTOML() []byte { return []byte(rangesTOML) }
+
+// PresetsTOML returns a fresh copy of the embedded built-in network presets
+// table (presets.toml).
+func PresetsTOML() []byte { return []byte(presetsTOML) }
+
+// ClassifyTOML returns a fresh copy of the embedded fixed-deny rule table for
+// network.unknown = "classify" (isolation spec 7.8).
+func ClassifyTOML() []byte { return []byte(classifyTOML) }
+
+// SecretPatternsTOML returns a fresh copy of the embedded credential token
+// shapes table (secrets-patterns.toml), shared by egress, session logs and
+// debug bundles (decision 0064: one source of truth).
+func SecretPatternsTOML() []byte { return []byte(secretPatternsTOML) }

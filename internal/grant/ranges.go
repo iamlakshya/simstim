@@ -52,7 +52,7 @@ var (
 func loadBuiltinRanges() ([]refusedRange, error) {
 	loadRangesOnce.Do(func() {
 		var rf rangesFile
-		dec := toml.NewDecoder(bytes.NewReader(rules.RangesTOML))
+		dec := toml.NewDecoder(bytes.NewReader(rules.RangesTOML()))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&rf); err != nil {
 			errLoadRanges = fmt.Errorf("egress: decode embedded ranges: %w", err)
