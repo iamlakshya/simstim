@@ -45,3 +45,26 @@ func TestCheckName(t *testing.T) {
 		t.Errorf("CheckName(too long) = %q, %q, %v", msg, hint, ok)
 	}
 }
+
+func TestMatchSession(t *testing.T) {
+	list := []SessionInfo{
+		{ID: "zzzz2222", Name: "abcd2345"},
+		{ID: "abcd2346", Name: "frontend"},
+		{ID: "efgh2347", Name: "dup"},
+		{ID: "ijkl2348", Name: "dup"},
+	}
+	if got, _, ok := MatchSession(list, "abcd2345"); ok || got.ID != "" {
+		t.Fatalf("ID-like ref matched name: %+v, ok=%v", got, ok)
+	}
+	if got, _, ok := MatchSession(list, "zzzz2222"); !ok || got.ID != "zzzz2222" {
+		t.Fatalf("exact ID match = %+v, ok=%v", got, ok)
+	}
+	if got, _, ok := MatchSession(list, "frontend"); !ok || got.ID != "abcd2346" {
+		t.Fatalf("unique name match = %+v, ok=%v", got, ok)
+	}
+	if _, matches, ok := MatchSession(list, "dup"); ok || len(matches) != 2 {
+		t.Fatalf("ambiguous match = %+v, ok=%v, want 2 matches", matches, ok)
+	} else if addrs := SessionAddresses("my-vps", matches); strings.Join(addrs, ", ") != "my-vps/efgh2347, my-vps/ijkl2348" {
+		t.Fatalf("SessionAddresses = %v", addrs)
+	}
+}

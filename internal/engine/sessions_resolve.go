@@ -188,22 +188,13 @@ func (e *Engine) openBareSession(ctx context.Context, ref string, allowWake bool
 }
 
 func findSessionInList(list []client.Session, ref, host string) (client.Session, error) {
-	idOnly := api.LooksLikeID(ref)
-	var byName []client.Session
-	for _, s := range list {
-		if s.ID == ref {
-			return s, nil
-		}
-		if !idOnly && s.Name == ref {
-			byName = append(byName, s)
-		}
+	s, matches, ok := api.MatchSession(list, ref)
+	if ok {
+		return s, nil
 	}
-	switch len(byName) {
-	case 1:
-		return byName[0], nil
-	case 0:
+	if len(matches) == 0 {
 		msg := fmt.Sprintf("no session %q on %s", ref, host)
-		if idOnly {
+		if api.LooksLikeID(ref) {
 			msg = fmt.Sprintf("no session has the ID %q on %s", ref, host)
 		}
 		return client.Session{}, &Error{
@@ -212,17 +203,13 @@ func findSessionInList(list []client.Session, ref, host string) (client.Session,
 			Message: msg,
 			Try:     Try{Action: "ls", Args: []string{client.ShellQuote(host)}},
 		}
-	default:
-		addrs := make([]string, len(byName))
-		for i, s := range byName {
-			addrs[i] = host + "/" + s.ID
-		}
-		return client.Session{}, &Error{
-			Code:    "session_ambiguous",
-			Kind:    client.KindUsage,
-			Message: fmt.Sprintf("%d sessions are named %q on %s: %s", len(byName), ref, host, strings.Join(addrs, ", ")),
-			Try:     Try{Text: "Use the immutable address, for example " + brand.Name + " show " + addrs[0] + "."},
-		}
+	}
+	addrs := api.SessionAddresses(host, matches)
+	return client.Session{}, &Error{
+		Code:    "session_ambiguous",
+		Kind:    client.KindUsage,
+		Message: fmt.Sprintf("%d sessions are named %q on %s: %s", len(matches), ref, host, strings.Join(addrs, ", ")),
+		Try:     Try{Text: "Use the immutable address, for example " + brand.Name + " show " + addrs[0] + "."},
 	}
 }
 

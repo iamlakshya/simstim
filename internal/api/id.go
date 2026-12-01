@@ -72,3 +72,33 @@ func CheckName(name string) (msg, hint string, ok bool) {
 	}
 	return "", "", true
 }
+
+// MatchSession resolves ref against list on one host using the session address
+// rules (cli-spec 9.2): an exact ID always matches; a word matching LooksLikeID
+// matches IDs alone; otherwise ref matches session names. When ok is true,
+// match is the unique session. Otherwise matches holds all sessions whose name
+// matched ref (empty when not found, len >= 2 when ambiguous).
+func MatchSession(list []SessionInfo, ref string) (match SessionInfo, matches []SessionInfo, ok bool) {
+	idOnly := LooksLikeID(ref)
+	for _, s := range list {
+		if s.ID == ref {
+			return s, nil, true
+		}
+		if !idOnly && s.Name == ref {
+			matches = append(matches, s)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil, true
+	}
+	return SessionInfo{}, matches, false
+}
+
+// SessionAddresses formats host/<id> immutable addresses for each session in list.
+func SessionAddresses(host string, list []SessionInfo) []string {
+	addrs := make([]string, len(list))
+	for i, s := range list {
+		addrs[i] = host + "/" + s.ID
+	}
+	return addrs
+}

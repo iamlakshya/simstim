@@ -321,26 +321,22 @@ func printable(s string) string { return api.CleanText(s, 4096) }
 // pick finds a session by its ID, or by a name that only it has. A word of
 // the form of an ID finds an ID alone, never a name (cli-spec 9.2).
 func pick(list []client.Session, ref, host string) (client.Session, error) {
-	idOnly := api.LooksLikeID(ref)
-	var byName []client.Session
-	for _, s := range list {
-		if s.ID == ref {
-			return s, nil
-		}
-		if s.Name == ref && !idOnly {
-			byName = append(byName, s)
-		}
+	s, matches, ok := api.MatchSession(list, ref)
+	if ok {
+		return s, nil
 	}
-	switch len(byName) {
-	case 1:
-		return byName[0], nil
-	case 0:
+	if len(matches) == 0 {
 		msg := fmt.Sprintf("no session %q on %s", ref, host)
-		if idOnly {
+		if api.LooksLikeID(ref) {
 			msg = fmt.Sprintf("no session has the ID %q on %s", ref, host)
 		}
 		return client.Session{}, &client.UserError{Msg: msg, Hint: brand.Name + " ls --host " + host, Code: "session_not_found", Kind: client.KindNotFound}
 	}
-	return client.Session{}, &client.UserError{Msg: fmt.Sprintf("%d sessions are named %q on %s", len(byName), ref, host),
-		Hint: "Use the session ID from `" + brand.Name + " ls`.", Code: "session_ambiguous", Kind: client.KindUsage}
+	addrs := api.SessionAddresses(host, matches)
+	return client.Session{}, &client.UserError{
+		Msg:  fmt.Sprintf("%d sessions are named %q on %s: %s", len(matches), ref, host, strings.Join(addrs, ", ")),
+		Hint: "Use the immutable address, for example " + brand.Name + " debug bundle " + addrs[0] + ".",
+		Code: "session_ambiguous",
+		Kind: client.KindUsage,
+	}
 }

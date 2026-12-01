@@ -25,6 +25,12 @@ func TestPickFollowsTheRuleOfAddresses(t *testing.T) {
 			t.Errorf("pick(%q) = %+v, %v, want %s", ref, s, err, want)
 		}
 	}
+	dup := []client.Session{{ID: "abcd2346", Name: "frontend"}, {ID: "efgh2347", Name: "frontend"}}
+	_, err = pick(dup, "frontend", "box")
+	if !errors.As(err, &ue) || ue.Code != "session_ambiguous" ||
+		!strings.Contains(ue.Msg, "box/abcd2346") || !strings.Contains(ue.Msg, "box/efgh2347") {
+		t.Errorf("ambiguous session pick: %v", err)
+	}
 }
 
 // The hint that runs a bundle again names its session by the ID that the
