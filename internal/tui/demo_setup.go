@@ -9,6 +9,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/onboard"
+	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/provider/docker"
+	"github.com/iamlakshya/simstim/internal/provider/e2b"
+	"github.com/iamlakshya/simstim/internal/provider/lima"
 )
 
 // The demo's guided setup: every place looks ready, and nothing is made,
@@ -20,10 +24,11 @@ type demoLocal struct{}
 
 func (demoLocal) Places() []onboard.Place {
 	return onboard.Places(onboard.Probe{
-		GOOS:      "darwin",
-		Has:       func(n string) bool { return n != "limactl" },
-		SSHHosts:  []string{"homelab", "gcp-dev", "hetzner-box", "work-vm", "pi"},
-		Providers: []string{onboard.Lima, onboard.Docker, onboard.E2B},
+		GOOS:             "darwin",
+		Has:              func(n string) bool { return n != "limactl" },
+		SSHHosts:         []string{"homelab", "gcp-dev", "hetzner-box", "work-vm", "pi"},
+		CredentialSource: func(string) string { return "" },
+		Providers:        []provider.Provider{lima.Provider{}, docker.Provider{}, e2b.Provider{}},
 	})
 }
 

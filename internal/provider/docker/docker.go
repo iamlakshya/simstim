@@ -32,6 +32,46 @@ type Provider struct{}
 // Name is "docker".
 func (Provider) Name() string { return "docker" }
 
+// Capabilities declares Docker's lifecycle and onboarding defaults.
+func (Provider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{
+		NamedCleanup:   true,
+		DefaultTrusted: true,
+	}
+}
+
+// DescribePlace describes Docker for the guided setup picker.
+func (Provider) DescribePlace(probe provider.PlaceProbe) provider.PlaceInfo {
+	ready := probe.Has != nil && probe.Has("docker")
+	info := provider.PlaceInfo{
+		Title: "A container, for testing (Docker)",
+		Ready: ready,
+		Note:  "no systemd, so no memory caps",
+	}
+	if !ready {
+		info.Note = "docker is not on your PATH"
+		info.Steps = dockerSteps(probe.GOOS)
+	}
+	return info
+}
+
+// dockerSteps come from Docker's install guides.
+func dockerSteps(goos string) []provider.PlaceStep {
+	onMac := goos == "darwin"
+	onLinux := goos == "linux"
+	either := !onMac && !onLinux
+	var s []provider.PlaceStep
+	if onMac || either {
+		s = append(s, provider.PlaceStep{Say: "On macOS, install Docker Desktop and start it: https://docs.docker.com/desktop/setup/install/mac-install/"})
+	}
+	if onLinux || either {
+		s = append(s,
+			provider.PlaceStep{Say: "On Linux, install Docker Engine for your distribution: https://docs.docker.com/engine/install/"},
+			provider.PlaceStep{Say: "Then let your user run it without sudo: https://docs.docker.com/engine/install/linux-postinstall/"})
+	}
+	return append(s, provider.PlaceStep{Say: "Check that it answers:", Run: "docker info"})
+}
+
 // RunArgs are the docker arguments that start the container: --init reaps
 // detached sessions, and `sleep infinity` keeps it running.
 func RunArgs(container, host, image string) []string {

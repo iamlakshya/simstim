@@ -10,23 +10,37 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/provider"
-	"github.com/iamlakshya/simstim/internal/provider/lima"
 )
 
-// named lists the providers whose machines are named provider.MachineName
-// of the host: a stop can find what they had begun to make, and delete it.
-// An E2B sandbox gets its ID only from E2B's answer.
-var named = map[string]bool{Lima: true, Docker: true}
+const defaultIdleStop = "30m"
+
+func defaultCapabilitiesByName(name string) provider.Capabilities {
+	switch name {
+	case Lima:
+		return provider.Capabilities{NamedCleanup: true, DefaultTrusted: true, DefaultIdleStop: defaultIdleStop}
+	case Docker:
+		return provider.Capabilities{NamedCleanup: true, DefaultTrusted: true}
+	default:
+		return provider.Capabilities{}
+	}
+}
+
+func capabilitiesFor(p provider.Provider) provider.Capabilities {
+	if caps, ok := provider.CapabilitiesOf(p); ok {
+		return caps
+	}
+	return defaultCapabilitiesByName(p.Name())
+}
 
 // PowersOffWhenIdle reports whether a provider's machines stop themselves
 // with the helper's idle timer (VMs), rather than with a lease kept by the
 // client (sandboxes), or not at all (containers).
-func PowersOffWhenIdle(p string) bool { return p == Lima }
+func PowersOffWhenIdle(p string) bool { return defaultCapabilitiesByName(p).DefaultIdleStop != "" }
 
 // DefaultTrusted reports whether hosts created by provider start trusted by
 // default (decision 0062): local VMs and containers run on the user's own
 // machine, whereas hosted providers such as E2B start untrusted.
-func DefaultTrusted(provider string) bool { return provider == Lima || provider == Docker }
+func DefaultTrusted(name string) bool { return defaultCapabilitiesByName(name).DefaultTrusted }
 
 // CheckCreate checks a new host's name and idle time before anything is
 // made.
@@ -39,6 +53,11 @@ func CheckCreate(p provider.Provider, req provider.Request) error {
 	}
 	if _, err := client.FindHost(req.Name); err == nil {
 		return &client.UserError{Msg: "there is already a host called " + req.Name, Hint: brand.Name + " host create " + p.Name() + " <another-name>", Code: "host_exists"}
+	} else {
+		var ue *client.UserError
+		if !errors.As(err, &ue) || ue.Code != "host_not_found" {
+			return err
+		}
 	}
 	return nil
 }
@@ -49,8 +68,9 @@ func CheckCreate(p provider.Provider, req provider.Request) error {
 //
 // If ctx ends while the provider works, as when the user presses Ctrl+C,
 // Create deletes the machine it had begun to make, when the provider names
-// machines after their hosts and no such machine was there before. The
-// error then says what was cleaned up.
+// machines after their hosts and no such machine was there before. If saving
+// hosts.toml fails after p.Create succeeds, Create destroys the newly created
+// machine so it is not orphaned.
 func Create(ctx context.Context, p provider.Provider, req provider.Request) (client.Host, error) {
 	if err := CheckCreate(p, req); err != nil {
 		return client.Host{}, err
@@ -58,9 +78,10 @@ func Create(ctx context.Context, p provider.Provider, req provider.Request) (cli
 	if err := client.DeleteRemovalRecord(req.Name); err != nil {
 		return client.Host{}, err
 	}
+	caps := capabilitiesFor(p)
 	probe := client.Host{Name: req.Name, Machine: &client.Machine{Provider: p.Name(), ID: provider.MachineName(req.Name)}}
 	fresh := false
-	if named[p.Name()] {
+	if caps.NamedCleanup {
 		if lc, err := p.Open(probe); err == nil {
 			st, err := lc.Status(ctx)
 			fresh = err == nil && st == client.MachineMissing
@@ -76,16 +97,16 @@ func Create(ctx context.Context, p provider.Provider, req provider.Request) (cli
 				h.Machine.Session = req.Session
 			}
 		}
-		h.Trusted = DefaultTrusted(p.Name())
+		h.Trusted = caps.DefaultTrusted
 		if req.Trusted != nil {
 			h.Trusted = *req.Trusted
 		}
 		// The machine is made: it is saved, also when a cancel came just
-		// now, so that host destroy finds it. The caller's next step sees
-		// the cancel, and lists the machine among the changes.
-		err = client.SaveHost(context.WithoutCancel(ctx), h)
-	}
-	if err == nil {
+		// now, so that host destroy finds it. If saving fails, destroy the
+		// newly created machine so it is not orphaned.
+		if saveErr := client.SaveHost(context.WithoutCancel(ctx), h); saveErr != nil {
+			return client.Host{}, cleanupAfterSaveFailure(ctx, p, h, saveErr)
+		}
 		return h, nil
 	}
 	if ctx.Err() == nil {
@@ -105,22 +126,52 @@ func Create(ctx context.Context, p provider.Provider, req provider.Request) (cli
 			}
 		}
 		stopped.Msg = fmt.Sprintf("stopped while making %s; the half-made %s machine %s was deleted", req.Name, p.Name(), probe.Machine.ID)
-	case !named[p.Name()]:
+	case !caps.NamedCleanup:
 		stopped.Msg = fmt.Sprintf("stopped while making %s; if %s had begun a machine, it stops by itself when its lease ends", req.Name, p.Name())
 		stopped.Hint = "Check " + p.Name() + "'s own console for a machine labelled " + req.Name + "."
 	}
 	return client.Host{}, stopped
 }
 
+func cleanupAfterSaveFailure(ctx context.Context, p provider.Provider, h client.Host, saveErr error) error {
+	if h.Machine == nil {
+		return saveErr
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	var derr error
+	if lc, oerr := p.Open(h); oerr != nil {
+		derr = oerr
+	} else {
+		derr = lc.Destroy(cctx)
+	}
+	if derr != nil {
+		id := h.Machine.ID
+		return &client.UserError{
+			Msg:  fmt.Sprintf("could not save host %s (%v), and deleting the newly created %s machine %s also failed: %v", h.Name, saveErr, p.Name(), id, derr),
+			Hint: fmt.Sprintf("Delete the %s machine %s with %s's own tools, then fix your host configuration and try again.", p.Name(), id, p.Name()),
+			Code: "save_host_cleanup_failed",
+		}
+	}
+	return saveErr
+}
+
 // SetIdle installs, or with "never" removes, the helper's idle timer on a
 // VM that powers itself off. It returns what the helper says it did.
 func SetIdle(ctx context.Context, h client.Host) (string, error) {
+	return setIdleWithDefault(ctx, h, defaultIdleStop)
+}
+
+func setIdleWithDefault(ctx context.Context, h client.Host, def string) (string, error) {
 	if h.Machine == nil {
 		return "", errors.New(h.Name + " was not made by a provider")
 	}
 	after := h.Machine.IdleStop
 	if after == "" {
-		after = lima.DefaultIdleStop
+		after = def
+	}
+	if after == "" {
+		after = defaultIdleStop
 	}
 	ictx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()

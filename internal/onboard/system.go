@@ -16,7 +16,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/provider"
-	"github.com/iamlakshya/simstim/internal/provider/e2b"
 )
 
 // Local is what the guided setup reads and changes on this computer. System
@@ -47,19 +46,14 @@ type System struct {
 
 var _ Local = System{}
 
-// Places probes this computer: ssh, limactl and docker on PATH, the SSH
-// config's hosts, and an E2B key.
+// Places probes this computer: ssh, the SSH config's hosts, and each provider
+// wired into System.Providers.
 func (s System) Places() []Place {
-	names := make([]string, 0, len(s.Providers))
-	for _, p := range s.Providers {
-		names = append(names, p.Name())
-	}
 	return Places(Probe{
 		GOOS:      runtime.GOOS,
 		Has:       func(n string) bool { _, err := exec.LookPath(n); return err == nil },
 		SSHHosts:  client.SSHConfigHosts(),
-		E2BKey:    e2b.KeyFound(),
-		Providers: names,
+		Providers: s.Providers,
 	})
 }
 
@@ -183,5 +177,19 @@ func (s System) Create(ctx context.Context, kind, name string, out io.Writer) (c
 	return client.Host{}, &client.UserError{Msg: fmt.Sprintf("this build cannot make %s hosts", kind), Hint: "Pick another place.", Code: "unknown_provider"}
 }
 
-// SetIdle sets up idle stop (see SetIdle).
-func (System) SetIdle(ctx context.Context, h client.Host) (string, error) { return SetIdle(ctx, h) }
+// SetIdle sets up idle stop (see SetIdle), using the matching provider's
+// declared default idle stop when available.
+func (s System) SetIdle(ctx context.Context, h client.Host) (string, error) {
+	def := defaultIdleStop
+	if h.Machine != nil {
+		for _, p := range s.Providers {
+			if p.Name() == h.Machine.Provider {
+				if caps, ok := provider.CapabilitiesOf(p); ok && caps.DefaultIdleStop != "" {
+					def = caps.DefaultIdleStop
+				}
+				break
+			}
+		}
+	}
+	return setIdleWithDefault(ctx, h, def)
+}

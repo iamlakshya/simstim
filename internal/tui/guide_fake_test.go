@@ -8,6 +8,10 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/onboard"
+	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/provider/docker"
+	"github.com/iamlakshya/simstim/internal/provider/e2b"
+	"github.com/iamlakshya/simstim/internal/provider/lima"
 )
 
 // fakeLocal is the guided setup's computer: what is installed, the SSH key
@@ -44,9 +48,18 @@ func (l *fakeLocal) Places() []onboard.Place {
 	for k, v := range l.has {
 		has[k] = v
 	}
+	e2bKey := l.e2bKey
 	return onboard.Places(onboard.Probe{
-		GOOS: "darwin", Has: func(n string) bool { return has[n] }, SSHHosts: l.sshHosts, E2BKey: l.e2bKey,
-		Providers: []string{onboard.Lima, onboard.Docker, onboard.E2B},
+		GOOS:     "darwin",
+		Has:      func(n string) bool { return has[n] },
+		SSHHosts: l.sshHosts,
+		CredentialSource: func(name string) string {
+			if name == onboard.E2B {
+				return e2bKey
+			}
+			return ""
+		},
+		Providers: []provider.Provider{lima.Provider{}, docker.Provider{}, e2b.Provider{}},
 	})
 }
 
