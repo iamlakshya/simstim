@@ -46,7 +46,8 @@ exec /bin/sh "$@"
 	goodShell := filepath.Join(dir, "bg-sh")
 	goodScript := `#!/bin/sh
 (sleep 30) &
-eval "$3"
+while [ "$#" -gt 1 ]; do shift; done
+eval "$1"
 `
 	if err := os.WriteFile(goodShell, []byte(goodScript), 0o700); err != nil {
 		t.Fatal(err)

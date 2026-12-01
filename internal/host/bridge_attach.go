@@ -95,7 +95,7 @@ func (b *bridge) relayHolder(conn net.Conn, hr *bufio.Reader) {
 			}
 			b.mu.Unlock()
 			conn.Close()
-			if mine {
+			if mine && !b.closing.Load() {
 				if werr := b.w.WriteJSON(proto.TError, proto.Error{
 					Code:    "session_gone",
 					Message: "the session stopped",
@@ -104,6 +104,10 @@ func (b *bridge) relayHolder(conn net.Conn, hr *bufio.Reader) {
 					b.failTransport()
 				}
 			}
+			return
+		}
+		if b.closing.Load() {
+			conn.Close()
 			return
 		}
 		switch f.Type {

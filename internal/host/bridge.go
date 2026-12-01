@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -84,11 +85,12 @@ var bridgeAttachHandshakeTimeout = 10 * time.Second
 var maxBridgeConcurrentRequests = 32
 
 type bridge struct {
-	w      *proto.Writer
-	rawIn  io.Reader
-	cancel context.CancelFunc
-	reqSem chan struct{}
-	wg     sync.WaitGroup
+	w       *proto.Writer
+	rawIn   io.Reader
+	cancel  context.CancelFunc
+	closing atomic.Bool
+	reqSem  chan struct{}
+	wg      sync.WaitGroup
 
 	// log takes the bridge's debug lines, while its debug is on
 	// (bridge_debug.go).
@@ -152,10 +154,13 @@ func RunBridge(in io.Reader, out io.Writer) error {
 		uploads: map[uint64]*upload{},
 	}
 	liveBridges.Store(b, true)
-	// Orderly shutdown: cancel in-flight ops, close any attached holder socket,
-	// wait for spawned request/attach goroutines, then reclaim uploads and end
-	// bridge debug recording.
+	// Orderly shutdown: stop further replies on the closed connection, cancel
+	// context-aware ops, close any attached holder socket, wait for context-
+	// aware request and attach relay goroutines, then reclaim uploads and end
+	// bridge debug recording. Non-context legacy ops (such as git worktree
+	// creation in OpNew) stay tracked in liveRequests for EndBridge().
 	defer func() {
+		b.closing.Store(true)
 		cancel()
 		b.closeHolder()
 		b.wg.Wait()
@@ -236,13 +241,18 @@ func (b *bridge) dispatchRequest(ctx context.Context, payload []byte, r *bufio.R
 		}
 	}
 	liveRequests.Add(1) // EndBridge waits for it
-	b.wg.Add(1)
+	trackInBridge := isContextBridgeOp(req.Op)
+	if trackInBridge {
+		b.wg.Add(1)
+	}
 	go func() {
 		defer func() {
 			if b.reqSem != nil {
 				<-b.reqSem
 			}
-			b.wg.Done()
+			if trackInBridge {
+				b.wg.Done()
+			}
 			liveRequests.Add(-1)
 		}()
 		b.serve(ctx, req)
@@ -250,8 +260,26 @@ func (b *bridge) dispatchRequest(ctx context.Context, payload []byte, r *bufio.R
 	return false
 }
 
+// isContextBridgeOp reports whether op observes ctx cancellation promptly so
+// RunBridge can join it on disconnect without blocking EndBridge() teardown of
+// non-context legacy git operations (such as OpNew).
+func isContextBridgeOp(op string) bool {
+	switch op {
+	case api.OpSandboxPrepare, api.OpSandboxProbe, api.OpRuntimeFetch,
+		api.OpImagePull, api.OpImageAgents, api.OpImageAgentsEnsure,
+		api.OpDoctor, api.OpSetup, api.OpAgentsCheck, api.OpDoctorFix,
+		api.OpAlertsTest:
+		return true
+	default:
+		return false
+	}
+}
+
 func (b *bridge) reply(id uint64, v any, err error) {
 	b.noteReply(id)
+	if b.closing.Load() {
+		return
+	}
 	resp := proto.Response{ID: id, OK: err == nil}
 	if err != nil {
 		var pe *proto.Error

@@ -195,6 +195,7 @@ func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstR
 		if dstRel != "" {
 			childDst = dstRel + "/" + e.Name()
 		}
+		childGuest := path.Join(guestBase, e.Name())
 		fi, err := srcRoot.Lstat(childSrc)
 		if err != nil {
 			return fmt.Errorf("stat staged %s: %w", childSrc, err)
@@ -206,7 +207,7 @@ func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstR
 			if err := mkdirAllNoSymlinkInRoot(dstRoot, childDst); err != nil {
 				return err
 			}
-			if err := copyDirBetweenRoots(srcRoot, childSrc, dstRoot, childDst, guestBase, walled, sessionID); err != nil {
+			if err := copyDirBetweenRoots(srcRoot, childSrc, dstRoot, childDst, childGuest, walled, sessionID); err != nil {
 				return err
 			}
 			continue
@@ -218,7 +219,7 @@ func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstR
 			return err
 		}
 		if walled {
-			AppendAuditEntry(sessionID, "copy_in", "", "", path.Join(guestBase, childDst))
+			AppendAuditEntry(sessionID, "copy_in", "", "", childGuest)
 		}
 	}
 	return nil
