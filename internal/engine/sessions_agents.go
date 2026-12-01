@@ -87,7 +87,7 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	if err != nil {
 		return nil, err
 	}
-	if err := e.reconcileSessionWallAndResources(ctx, conn, host, req.Settings, layerReq, &wallPlan, planRes, layerPrep, obs); err != nil {
+	if err := e.reconcileSessionWallAndResources(ctx, conn, host, req.Settings, layerReq, &wallPlan, planRes, layerPrep); err != nil {
 		return nil, err
 	}
 	emitWallNoticeSteps(obs, wallPlan)

@@ -354,7 +354,7 @@ func StartMirroredSessionWith(
 	if (a.Continue || (m != nil && m.Conversations != nil)) && !conn.HasFeature(api.FeatureContinue) {
 		return nil, helperOldError(h.Name, "for --continue", "helper_old")
 	}
-	if err := conn.RequireSSHKeys(a); err != nil {
+	if err := conn.RequireSSHKeysContext(ctx, a); err != nil {
 		return nil, err
 	}
 	secrets := a.Secrets

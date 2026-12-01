@@ -223,7 +223,6 @@ func (e *Engine) reconcileSessionWallAndResources(
 	wallPlan *client.WallPlan,
 	res *StartSessionResources,
 	lp *preparedLayers,
-	obs Observer,
 ) error {
 	if req.In != "" || lp == nil || lp.policy == nil {
 		return nil

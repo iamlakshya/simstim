@@ -192,7 +192,7 @@ func (e *Engine) finalizeFullStart(
 	if err != nil {
 		return err
 	}
-	if err := e.reconcileSessionWallAndResources(dctx, conn, prep.Host, settings, req, &wallPlan, prep.Resources, layerPrep, obs); err != nil {
+	if err := e.reconcileSessionWallAndResources(dctx, conn, prep.Host, settings, req, &wallPlan, prep.Resources, layerPrep); err != nil {
 		return err
 	}
 	emitWallNoticeSteps(obs, wallPlan)
