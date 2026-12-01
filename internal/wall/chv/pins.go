@@ -57,9 +57,9 @@ type RuntimePaths struct {
 	Tools    string
 }
 
-// DefaultRuntimePaths returns the default runtime paths under paths.RuntimeArtefactsDir().
+// DefaultRuntimePaths returns the default runtime paths under paths.ArtefactsRuntimeDir().
 func DefaultRuntimePaths() RuntimePaths {
-	return RuntimePathsIn(filepath.Join(paths.RuntimeArtefactsDir(), RuntimeLabel))
+	return RuntimePathsIn(filepath.Join(paths.ArtefactsRuntimeDir(), RuntimeLabel))
 }
 
 // RuntimePathsIn returns the runtime paths rooted at dir.

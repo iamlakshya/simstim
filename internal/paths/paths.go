@@ -182,10 +182,6 @@ func ImagesDir() string { return filepath.Join(DataDir(), "images") }
 // ArtefactsDir holds host runtime files and temporary probe scratch files.
 func ArtefactsDir() string { return filepath.Join(DataDir(), "artefacts") }
 
-// RuntimeArtefactsDir holds pinned microvm runtimes (VMM, ch-remote, guest
-// kernel and tools images) on a host.
-func RuntimeArtefactsDir() string { return filepath.Join(ArtefactsDir(), "runtime") }
-
 // ArtefactsIncomingDir holds incoming artefacts and the sandbox probe's
 // temporary reflink test files (isolation spec 14.3).
 func ArtefactsIncomingDir() string { return filepath.Join(ArtefactsDir(), "incoming") }
@@ -197,7 +193,8 @@ func ArtefactsSHA256Dir() string { return filepath.Join(ArtefactsDir(), "sha256"
 // ArtefactFile returns the content-addressed path of one verified runtime file.
 func ArtefactFile(sha256Hex string) string { return filepath.Join(ArtefactsSHA256Dir(), sha256Hex) }
 
-// ArtefactsRuntimeDir holds installed runtime label records
+// ArtefactsRuntimeDir holds pinned microvm runtimes (VMM, ch-remote, guest
+// kernel and tools images) and installed runtime label records
 // (~/.local/share/<name>/artefacts/runtime/<label>.json, isolation spec 14.5).
 func ArtefactsRuntimeDir() string { return filepath.Join(ArtefactsDir(), "runtime") }
 

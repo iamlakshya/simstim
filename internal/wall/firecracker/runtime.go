@@ -70,7 +70,7 @@ func resolveDefaultRuntimeDir(preferredLabel string) (RuntimeBundle, bool) {
 	if label == "" {
 		label = RuntimeLabel
 	}
-	rp := RuntimePathsIn(filepath.Join(paths.RuntimeArtefactsDir(), label))
+	rp := RuntimePathsIn(filepath.Join(paths.ArtefactsRuntimeDir(), label))
 	for _, p := range []string{rp.VMM, rp.Kernel} {
 		if fi, err := os.Stat(p); err != nil || fi.IsDir() {
 			return RuntimeBundle{}, false

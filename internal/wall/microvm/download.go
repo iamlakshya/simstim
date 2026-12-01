@@ -192,7 +192,7 @@ func EnsureSharedKataKernel(ctx context.Context, dst, arch string, hc *http.Clie
 	if err := paths.EnsurePrivateDir(filepath.Dir(dst)); err != nil {
 		return fmt.Errorf("create kernel directory: %w", err)
 	}
-	chvKernel := filepath.Join(paths.RuntimeArtefactsDir(), wallpins.CHVRuntimeLabel, "vmlinux")
+	chvKernel := filepath.Join(paths.ArtefactsRuntimeDir(), wallpins.CHVRuntimeLabel, "vmlinux")
 	if chvKernel != dst && VerifyFileSHA256(chvKernel, wantSHA) == nil {
 		if err := CopyFileAtomic(chvKernel, dst, 0o444); err == nil && VerifyFileSHA256(dst, wantSHA) == nil {
 			return EnableFSVerityIgnoreUnsupported(dst, 0o444)
