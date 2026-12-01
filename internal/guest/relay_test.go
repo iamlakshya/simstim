@@ -4,13 +4,19 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -140,5 +146,111 @@ func TestReadHolderEventsDropsEventsOnStartFailed(t *testing.T) {
 	}
 	if len(wire.Bytes()) != 0 {
 		t.Fatalf("unexpected ctl frames after start_failed: %d bytes", len(wire.Bytes()))
+	}
+}
+
+func TestServePutChownsAndChmodsOpenFDBeforeRename(t *testing.T) {
+	tmp := t.TempDir()
+	runDir := filepath.Join(tmp, "run")
+	pasteDir := filepath.Join(runDir, "paste")
+	if err := os.MkdirAll(pasteDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(tmp, "victim.txt")
+	if err := os.WriteFile(victim, []byte("root-secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(victim, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := []byte("pasted-image-bytes")
+	sumBytes := sha256.Sum256(payload)
+	sumHex := hex.EncodeToString(sumBytes[:])
+	finalPath := filepath.Join(pasteDir, sumHex[:12]+"-shot.png")
+
+	// Pre-plant a symlink at the destination path pointing to victim.
+	if err := os.Symlink(victim, finalPath); err != nil {
+		t.Fatal(err)
+	}
+
+	origHook := putChownOpenFileHook
+	t.Cleanup(func() { putChownOpenFileHook = origHook })
+
+	var hookCalls int
+	var hookPerm os.FileMode
+	var finalWasStillSymlinkDuringChown bool
+	putChownOpenFileHook = func(f *os.File) error {
+		hookCalls++
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		hookPerm = fi.Mode().Perm()
+		if lfi, lerr := os.Lstat(finalPath); lerr == nil && lfi.Mode()&os.ModeSymlink != 0 {
+			finalWasStillSymlinkDuringChown = true
+		}
+		return nil
+	}
+
+	r := &runner{runDir: runDir, opts: RunOptions{MicroVM: true}}
+	supConn, guestConn := net.Pipe()
+	sup := link.New(supConn, link.Supervisor, link.Options{})
+	gst := link.New(guestConn, link.Guest, link.Options{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		st, err := gst.Accept(ctx)
+		if err == nil {
+			r.servePut(st)
+		}
+	}()
+
+	st, err := sup.Open(ctx, link.KindPut, PutHeader{
+		Name:   "shot.png",
+		Size:   int64(len(payload)),
+		SHA256: sumHex,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.Write(payload)
+	_ = st.CloseWrite()
+	respBytes, _ := io.ReadAll(st)
+	_ = st.Close()
+	<-done
+	_ = sup.Close()
+	_ = gst.Close()
+
+	var resp PutResp
+	if err := json.Unmarshal(respBytes, &resp); err != nil || resp.Error != nil {
+		t.Fatalf("servePut failed: %q err=%v", string(respBytes), err)
+	}
+	if hookCalls != 1 {
+		t.Fatalf("putChownOpenFileHook calls = %d, want 1", hookCalls)
+	}
+	if hookPerm != 0o600 {
+		t.Fatalf("fd mode during chown = %04o, want 0600", hookPerm)
+	}
+	if !finalWasStillSymlinkDuringChown {
+		t.Fatal("expected chown on open temp fd to happen before finalPath rename")
+	}
+	lfi, err := os.Lstat(finalPath)
+	if err != nil || !lfi.Mode().IsRegular() || lfi.Mode().Perm() != 0o600 {
+		t.Fatalf("finalPath lstat = %v (%v), want regular 0600", lfi, err)
+	}
+	gotData, err := os.ReadFile(finalPath)
+	if err != nil || !bytes.Equal(gotData, payload) {
+		t.Fatalf("finalPath content = %q (%v), want %q", string(gotData), err, string(payload))
+	}
+	vfi, err := os.Stat(victim)
+	if err != nil || vfi.Mode().Perm() != 0o644 {
+		t.Fatalf("victim mode = %v (%v), want 0644", vfi, err)
+	}
+	gotVictim, err := os.ReadFile(victim)
+	if err != nil || string(gotVictim) != "root-secret" {
+		t.Fatalf("victim content = %q (%v), want root-secret", string(gotVictim), err)
 	}
 }

@@ -3,6 +3,7 @@ package guest
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
+
+// putChownOpenFileHook lets tests verify that MicroVM paste chown happens on
+// the open file descriptor before publication.
+var putChownOpenFileHook = chownOpenFileForAgent
 
 // serveHolder relays one link.KindHolder stream byte-for-byte to the guest
 // holder's Unix socket. It never inspects or modifies the stream's bytes.
@@ -85,19 +90,24 @@ func (r *runner) servePut(st *link.Stream) {
 		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
 		return
 	}
-	cleanPasteDir(dir, 24*time.Hour)
-
-	f, err := os.CreateTemp(dir, ".upload-*")
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
 		return
 	}
-	tmpPath := f.Name()
+	defer func() { _ = root.Close() }()
+	cleanPasteDir(root, 24*time.Hour)
+
+	tmpName, f, err := createPasteTempFile(root)
+	if err != nil {
+		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
+		return
+	}
 	keep := false
 	defer func() {
 		_ = f.Close()
 		if !keep {
-			_ = os.Remove(tmpPath)
+			_ = root.Remove(tmpName)
 		}
 	}()
 	if hdr.Sync {
@@ -127,32 +137,60 @@ func (r *runner) servePut(st *link.Stream) {
 		reply(PutResp{Error: &proto.Error{Code: "upload", Message: "the upload was damaged in transit", Hint: "Try again."}})
 		return
 	}
+	if err := f.Chmod(0o600); err != nil {
+		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
+		return
+	}
+	if r.opts.MicroVM {
+		if err := putChownOpenFileHook(f); err != nil {
+			reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
+			return
+		}
+	}
 	if err := f.Close(); err != nil {
 		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
 		return
 	}
-	name := host.SafeName(hdr.Name)
-	final := filepath.Join(dir, sum[:12]+"-"+name)
-	if err := os.Rename(tmpPath, final); err != nil {
+	finalName := sum[:12] + "-" + host.SafeName(hdr.Name)
+	if err := root.Rename(tmpName, finalName); err != nil {
 		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
 		return
 	}
-	_ = os.Chmod(final, 0o600)
-	if r.opts.MicroVM {
-		chownFileForAgent(final)
-	}
 	keep = true
-	reply(PutResp{Path: final, SHA256: sum})
+	reply(PutResp{Path: filepath.Join(dir, finalName), SHA256: sum})
 }
 
-func cleanPasteDir(dir string, age time.Duration) {
-	entries, err := os.ReadDir(dir)
+func createPasteTempFile(root *os.Root) (string, *os.File, error) {
+	var raw [8]byte
+	for range 8 {
+		if _, err := rand.Read(raw[:]); err != nil {
+			return "", nil, err
+		}
+		name := ".upload-" + hex.EncodeToString(raw[:])
+		f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if err == nil {
+			return name, f, nil
+		}
+		if !os.IsExist(err) {
+			return "", nil, err
+		}
+	}
+	return "", nil, os.ErrExist
+}
+
+func cleanPasteDir(root *os.Root, age time.Duration) {
+	dirFile, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	entries, err := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
 		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > age {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+			_ = root.Remove(e.Name())
 		}
 	}
 }
