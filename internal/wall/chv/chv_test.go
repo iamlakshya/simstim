@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/jail"
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
@@ -451,6 +452,41 @@ func TestProbeWithScenarios(t *testing.T) {
 			t.Fatalf("probe = %+v", p)
 		}
 	})
+}
+
+func TestVMMJailSpecIsolatesPerSessionSocketDirs(t *testing.T) {
+	rt := testhome.TempDir(t, "chvsock")
+	t.Setenv("XDG_RUNTIME_DIR", rt)
+	sharedParent := filepath.Join(paths.RuntimeDir(), "v")
+
+	sA := paths.VMMSocket("sessA")
+	sB := paths.VMMSocket("sessB")
+	if filepath.Dir(sA) == filepath.Dir(sB) || filepath.Dir(sA) == sharedParent {
+		t.Fatalf("expected disjoint private socket dirs, got %s and %s (shared=%s)", sA, sB, sharedParent)
+	}
+	js := VMMJailSpec(VMConfig{
+		APISocket:   sA,
+		VsockSocket: paths.VsockSocket("sessA"),
+		KernelPath:  "/tmp/vmlinux",
+		Tools:       microvm.DiskVerity{Path: "/tmp/tools.erofs"},
+	}, "/tmp/chv", []string{"--api-socket", "path=" + sA})
+
+	wantDir := paths.VMMSocketDir("sessA")
+	foundOwn := false
+	for _, b := range js.Binds {
+		if b.Src == sharedParent {
+			t.Fatalf("VMMJailSpec exposed shared socket parent %s in %+v", sharedParent, js.Binds)
+		}
+		if b.Src == paths.VMMSocketDir("sessB") {
+			t.Fatalf("VMMJailSpec exposed sibling session socket dir %s", b.Src)
+		}
+		if b.Src == wantDir && b.Mode == jail.BindRW {
+			foundOwn = true
+		}
+	}
+	if !foundOwn {
+		t.Fatalf("VMMJailSpec missing private BindRW on %s: %+v", wantDir, js.Binds)
+	}
 }
 
 type fakeFileInfo struct{ name string }

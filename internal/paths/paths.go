@@ -166,12 +166,17 @@ func MemorySnapshotDir(id string) string { return filepath.Join(SessionDir(id), 
 // snapshot stored in MemorySnapshotDir(id).
 func MemorySnapshotMeta(id string) string { return filepath.Join(SessionDir(id), "memory.json") }
 
+// VMMSocketDir is the private per-session directory under RuntimeDir() holding
+// one microvm session's API and vsock Unix sockets so each VMM jail exposes
+// only its own sockets.
+func VMMSocketDir(id string) string { return filepath.Join(RuntimeDir(), "v", id) }
+
 // VsockSocket is the host-side Unix socket that bridges virtio-vsock for one
 // microvm session. Kept under RuntimeDir() so it fits the Unix socket path limit.
-func VsockSocket(id string) string { return filepath.Join(RuntimeDir(), "v", id+".vsock") }
+func VsockSocket(id string) string { return filepath.Join(VMMSocketDir(id), "vsock") }
 
-// VMMSocket is the Cloud Hypervisor API Unix socket for one microvm session.
-func VMMSocket(id string) string { return filepath.Join(RuntimeDir(), "v", id+".vmm") }
+// VMMSocket is the VMM API Unix socket for one microvm session.
+func VMMSocket(id string) string { return filepath.Join(VMMSocketDir(id), "vmm") }
 
 // BinDir is where versioned helpers are installed.
 func BinDir() string { return filepath.Join(DataDir(), "bin") }

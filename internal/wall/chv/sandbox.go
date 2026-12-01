@@ -360,16 +360,7 @@ func (s *Sandbox) Wait() wall.Exit { return s.proc.Wait() }
 // Destroy removes the VMM API socket and vsock Unix socket after exit.
 // It leaves the session disk intact for resume or explicit session removal.
 func (s *Sandbox) Destroy() error {
-	var firstErr error
-	for _, p := range []string{s.opts.Config.APISocket, s.opts.Config.VsockSocket} {
-		if p == "" {
-			continue
-		}
-		if err := os.Remove(p); err != nil && !os.IsNotExist(err) && firstErr == nil {
-			firstErr = fmt.Errorf("remove %s: %w", p, err)
-		}
-	}
-	return firstErr
+	return microvm.RemoveSocketPaths(s.opts.Config.APISocket, s.opts.Config.VsockSocket)
 }
 
 // Abilities reports optional capabilities of a Cloud Hypervisor sandbox.

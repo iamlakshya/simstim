@@ -492,4 +492,5 @@ func cleanWalledRuntimeFiles(id string) {
 	_ = os.RemoveAll(paths.PortDir(id))
 	_ = os.Remove(paths.VMMSocket(id))
 	_ = os.Remove(paths.VsockSocket(id))
+	_ = os.Remove(paths.VMMSocketDir(id))
 }

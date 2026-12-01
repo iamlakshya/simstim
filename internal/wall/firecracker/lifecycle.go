@@ -103,16 +103,7 @@ func (o *OpenedSandbox) Wait() wall.Exit {
 // Destroy removes the temporary API socket, vsock socket and fc.json while
 // leaving the session disk intact for resume or explicit removal.
 func (o *OpenedSandbox) Destroy() error {
-	var firstErr error
-	for _, p := range []string{o.apiSocket, o.vsockSocket, o.configPath} {
-		if p == "" {
-			continue
-		}
-		if err := os.Remove(p); err != nil && !os.IsNotExist(err) && firstErr == nil {
-			firstErr = fmt.Errorf("remove %s: %w", p, err)
-		}
-	}
-	return firstErr
+	return microvm.RemoveSocketPaths(o.apiSocket, o.vsockSocket, o.configPath)
 }
 
 // Abilities reports optional capabilities of an opened Firecracker handle.

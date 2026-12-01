@@ -122,16 +122,7 @@ func (o *OpenedSandbox) Wait() wall.Exit {
 // Destroy removes the microvm's temporary VMM and vsock sockets while leaving
 // the session disk intact for resume or explicit deletion.
 func (o *OpenedSandbox) Destroy() error {
-	var firstErr error
-	for _, p := range []string{o.apiSocket, o.vsockSocket} {
-		if p == "" {
-			continue
-		}
-		if err := os.Remove(p); err != nil && !os.IsNotExist(err) && firstErr == nil {
-			firstErr = fmt.Errorf("remove %s: %w", p, err)
-		}
-	}
-	return firstErr
+	return microvm.RemoveSocketPaths(o.apiSocket, o.vsockSocket)
 }
 
 // Abilities reports optional capabilities of an opened microvm handle.

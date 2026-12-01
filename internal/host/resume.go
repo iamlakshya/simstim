@@ -274,6 +274,7 @@ func stopHolderOp(id string, m *Manifest, op string) (bool, error) {
 	os.Remove(paths.HookSocket(id))
 	os.Remove(paths.VMMSocket(id))
 	os.Remove(paths.VsockSocket(id))
+	os.Remove(paths.VMMSocketDir(id))
 	RemoveResourceStats(id)
 	return opAcked, nil
 }

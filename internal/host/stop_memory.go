@@ -129,6 +129,7 @@ func stopWalledHolderKeepMemory(id string, m *Manifest) error {
 	_ = os.Remove(paths.HookSocket(id))
 	_ = os.Remove(paths.VMMSocket(id))
 	_ = os.Remove(paths.VsockSocket(id))
+	_ = os.Remove(paths.VMMSocketDir(id))
 	RemoveResourceStats(id)
 	return nil
 }
