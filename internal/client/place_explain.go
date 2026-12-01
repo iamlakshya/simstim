@@ -96,6 +96,19 @@ func Explain(ranked, rejected []Candidate, need api.Need) string {
 	return b.String()
 }
 
+func candidateDisplayRoom(c Candidate) int64 {
+	if c.EffectiveRoomKnown {
+		return c.EffectiveRoom
+	}
+	if c.EffectiveRoom > 0 || c.Verdict != "skipped" {
+		return c.EffectiveRoom
+	}
+	if c.Facts != nil {
+		return c.Facts.Room
+	}
+	return 0
+}
+
 func formatCandidateFacts(c Candidate) (level, room string) {
 	level, room = "—", "—"
 	if c.Facts == nil {
@@ -104,11 +117,8 @@ func formatCandidateFacts(c Candidate) (level, room string) {
 	if c.Facts.Level != "" {
 		level = CleanLine(c.Facts.Level)
 	}
-	roomVal := c.EffectiveRoom
-	if roomVal == 0 && c.Verdict == "skipped" && c.Facts.Room > 0 {
-		roomVal = c.Facts.Room
-	}
-	if c.Facts.MemTotal > 0 || roomVal > 0 {
+	roomVal := candidateDisplayRoom(c)
+	if c.Facts.MemTotal > 0 || c.EffectiveRoomKnown || roomVal > 0 {
 		room = FormatGiBCompact(roomVal)
 	}
 	return level, room
@@ -139,10 +149,7 @@ func ExplainJSON(ranked, rejected []Candidate, need api.Need) PlaceDryRunJSON {
 		}
 		if c.Facts != nil {
 			item.Level = c.Facts.Level
-			item.RoomBytes = c.EffectiveRoom
-			if item.RoomBytes == 0 && c.Verdict == "skipped" {
-				item.RoomBytes = c.Facts.Room
-			}
+			item.RoomBytes = candidateDisplayRoom(c)
 		}
 		if c.Wake == WakeClassAwake && c.RTT > 0 {
 			item.RTTMs = c.RTT.Milliseconds()
@@ -251,7 +258,7 @@ func runnerUpReason(win, c Candidate, prefer map[string]int, pack bool, passCoun
 		if c.Facts != nil && c.Facts.OnBattery {
 			return "on battery"
 		}
-		if c.Facts != nil && (c.Facts.PressureMem >= 10 || c.Facts.PressureCPU >= 50) {
+		if c.Facts != nil && (c.Facts.PressureMem >= pressureMemThreshold || c.Facts.PressureCPU >= pressureCPUThreshold) {
 			return "under pressure"
 		}
 		if passCount > 1 && recentTotal >= 4 && recentCounts[c.Host.Name]*2 > recentTotal {

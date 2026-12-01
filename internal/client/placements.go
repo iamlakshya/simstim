@@ -33,27 +33,31 @@ type placementsDoc struct {
 	Entries []Placement `json:"entries"`
 }
 
-var placeNow = time.Now
-
-func placementsPath() string     { return filepath.Join(CacheDir(), "placements.json") }
-func placementsLockPath() string { return filepath.Join(CacheDir(), "placements.lock") }
+func (s *Store) placementsPath() string     { return filepath.Join(s.CacheDir(), "placements.json") }
+func (s *Store) placementsLockPath() string { return filepath.Join(s.CacheDir(), "placements.lock") }
 
 // LoadPlacements reads non-expired auto placements (within PlacementPenaltyWindow)
-// under the placements lock.
-func LoadPlacements(ctx context.Context) ([]Placement, error) {
+// under the store's placements lock.
+func (s *Store) LoadPlacements(ctx context.Context) ([]Placement, error) {
 	var out []Placement
-	err := withPlacementsLocked(ctx, func(entries []Placement, _ time.Time) ([]Placement, bool, error) {
+	err := s.withPlacementsLocked(ctx, func(entries []Placement, _ time.Time) ([]Placement, bool, error) {
 		out = append([]Placement(nil), entries...)
 		return entries, false, nil
 	})
 	return out, err
 }
 
-// ReservePlacement appends one placement entry to placements.json under the
+// LoadPlacements reads non-expired auto placements (within PlacementPenaltyWindow)
+// under the placements lock for the store carried in ctx (or the default store).
+func LoadPlacements(ctx context.Context) ([]Placement, error) {
+	return storeFromContext(ctx).LoadPlacements(ctx)
+}
+
+// ReservePlacement appends one placement entry to placements.json under s's
 // file lock before calling `new` on host (isolation spec 14.10.5).
-func ReservePlacement(ctx context.Context, host string, memory int64) (Placement, error) {
+func (s *Store) ReservePlacement(ctx context.Context, host string, memory int64) (Placement, error) {
 	var p Placement
-	err := withPlacementsLocked(ctx, func(entries []Placement, now time.Time) ([]Placement, bool, error) {
+	err := s.withPlacementsLocked(ctx, func(entries []Placement, now time.Time) ([]Placement, bool, error) {
 		p = Placement{
 			ID:     newPlacementID(),
 			Host:   host,
@@ -65,13 +69,19 @@ func ReservePlacement(ctx context.Context, host string, memory int64) (Placement
 	return p, err
 }
 
-// CancelPlacement removes placement id from placements.json under the file lock
-// when admission refuses or starting fails.
-func CancelPlacement(ctx context.Context, id string) error {
+// ReservePlacement appends one placement entry to placements.json under the
+// file lock for the store carried in ctx (or the default store).
+func ReservePlacement(ctx context.Context, host string, memory int64) (Placement, error) {
+	return storeFromContext(ctx).ReservePlacement(ctx, host, memory)
+}
+
+// CancelPlacement removes placement id from placements.json under s's file
+// lock when admission refuses or starting fails.
+func (s *Store) CancelPlacement(ctx context.Context, id string) error {
 	if id == "" {
 		return nil
 	}
-	return withPlacementsLocked(ctx, func(entries []Placement, _ time.Time) ([]Placement, bool, error) {
+	return s.withPlacementsLocked(ctx, func(entries []Placement, _ time.Time) ([]Placement, bool, error) {
 		out := make([]Placement, 0, len(entries))
 		removed := false
 		for _, e := range entries {
@@ -85,18 +95,25 @@ func CancelPlacement(ctx context.Context, id string) error {
 	})
 }
 
-func withPlacementsLocked(ctx context.Context, fn func(entries []Placement, now time.Time) (next []Placement, save bool, err error)) error {
-	if err := os.MkdirAll(CacheDir(), 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", CacheDir(), err)
+// CancelPlacement removes placement id from placements.json under the file
+// lock for the store carried in ctx (or the default store).
+func CancelPlacement(ctx context.Context, id string) error {
+	return storeFromContext(ctx).CancelPlacement(ctx, id)
+}
+
+func (s *Store) withPlacementsLocked(ctx context.Context, fn func(entries []Placement, now time.Time) (next []Placement, save bool, err error)) error {
+	dir := s.CacheDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("make %s: %w", dir, err)
 	}
-	unlock, err := lockPathContext(ctx, placementsLockPath(), 5*time.Second, true)
+	unlock, err := lockPathContext(ctx, s.placementsLockPath(), 5*time.Second, true)
 	if err != nil {
 		return fmt.Errorf("lock placements: %w", err)
 	}
 	defer unlock()
 
-	now := placeNow()
-	entries := prunePlacements(readPlacementsUnlocked(), now)
+	now := s.now()
+	entries := prunePlacements(s.readPlacementsUnlocked(), now)
 	next, save, err := fn(entries, now)
 	if err != nil {
 		return err
@@ -104,11 +121,11 @@ func withPlacementsLocked(ctx context.Context, fn func(entries []Placement, now 
 	if !save {
 		return nil
 	}
-	return writePlacementsUnlocked(prunePlacements(next, now))
+	return s.writePlacementsUnlocked(ctx, prunePlacements(next, now))
 }
 
-func readPlacementsUnlocked() []Placement {
-	b, err := os.ReadFile(placementsPath())
+func (s *Store) readPlacementsUnlocked() []Placement {
+	b, err := os.ReadFile(s.placementsPath())
 	if err != nil {
 		return nil
 	}
@@ -119,7 +136,7 @@ func readPlacementsUnlocked() []Placement {
 	return doc.Entries
 }
 
-func writePlacementsUnlocked(entries []Placement) error {
+func (s *Store) writePlacementsUnlocked(ctx context.Context, entries []Placement) error {
 	if entries == nil {
 		entries = []Placement{}
 	}
@@ -128,13 +145,8 @@ func writePlacementsUnlocked(entries []Placement) error {
 		return fmt.Errorf("encode placements: %w", err)
 	}
 	b = append(b, '\n')
-	tmp, err := writeTemp(placementsPath(), b)
-	if err != nil {
+	if err := writePrivateAtomicContext(ctx, s.placementsPath(), b); err != nil {
 		return fmt.Errorf("write placements: %w", err)
-	}
-	if err := os.Rename(tmp, placementsPath()); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("replace placements: %w", err)
 	}
 	return nil
 }

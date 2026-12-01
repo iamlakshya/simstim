@@ -33,6 +33,18 @@ type PlaceOutcome struct {
 	Rejected      []Candidate
 }
 
+type placeState struct {
+	pool         []Host
+	excluded     []Candidate
+	fetched      map[string]FactsResult
+	freshFn      func(context.Context, Host, time.Duration) FactsResult
+	tried        map[string]bool
+	triedReason  map[string]string
+	triedMeta    map[string]Candidate
+	warned       map[string]bool
+	lastRejected []Candidate
+}
+
 // Place runs the complete `new auto` placement flow: pool selection, parallel
 // facts fan-out, locked filter+rank+reserve, optional wake with post-wake
 // re-filter, and up to MaxAutoPlaceAttempts retries on no_room (spec 14.10.5).
@@ -49,6 +61,17 @@ func Place(ctx context.Context, hosts []Host, req PlaceRequest, hooks PlaceHooks
 		return PlaceOutcome{}, noPoolHostError(req.Need, excluded, req.Settings, req.AllowWake)
 	}
 
+	st := newPlaceState(ctx, pool, excluded, req, hooks)
+	for attempt := 1; attempt <= MaxAutoPlaceAttempts; attempt++ {
+		out, retry, err := runPlaceAttempt(ctx, attempt, st, req, hooks)
+		if !retry {
+			return out, err
+		}
+	}
+	return PlaceOutcome{Rejected: st.lastRejected}, noPoolHostError(req.Need, st.lastRejected, req.Settings, req.AllowWake)
+}
+
+func newPlaceState(ctx context.Context, pool []Host, excluded []Candidate, req PlaceRequest, hooks PlaceHooks) *placeState {
 	fetchFn := hooks.FetchFacts
 	if fetchFn == nil {
 		fetchFn = FetchFacts
@@ -57,79 +80,85 @@ func Place(ctx context.Context, hosts []Host, req PlaceRequest, hooks PlaceHooks
 	if freshFn == nil {
 		freshFn = FetchHostFactsFresh
 	}
-
-	fetched := fetchFn(ctx, pool, DefaultFactsDeadline)
-	tried := map[string]bool{}
+	tried := make(map[string]bool, len(req.Exclude))
 	for k, v := range req.Exclude {
 		tried[k] = v
 	}
-	triedReason := map[string]string{}
+	triedReason := make(map[string]string, len(req.ExcludeReason))
 	for k, v := range req.ExcludeReason {
 		triedReason[k] = v
 	}
-	warned := map[string]bool{}
-	lastRejected := excluded
+	return &placeState{
+		pool:         pool,
+		excluded:     excluded,
+		fetched:      fetchFn(ctx, pool, DefaultFactsDeadline),
+		freshFn:      freshFn,
+		tried:        tried,
+		triedReason:  triedReason,
+		triedMeta:    map[string]Candidate{},
+		warned:       map[string]bool{},
+		lastRejected: excluded,
+	}
+}
 
-	for attempt := 1; attempt <= MaxAutoPlaceAttempts; attempt++ {
-		pick, err := pickAndReserveCandidate(ctx, pool, excluded, fetched, req, tried, triedReason, warned, hooks)
-		if len(pick.rejected) > 0 {
-			lastRejected = pick.rejected
-		}
-		if err != nil {
-			return PlaceOutcome{Rejected: lastRejected}, err
-		}
-		chosen, reservation := pick.chosen, pick.reservation
+func runPlaceAttempt(ctx context.Context, attempt int, st *placeState, req PlaceRequest, hooks PlaceHooks) (out PlaceOutcome, retry bool, err error) {
+	pick, err := pickAndReserveCandidate(ctx, st, req, hooks)
+	if len(pick.rejected) > 0 {
+		st.lastRejected = pick.rejected
+	}
+	if err != nil {
+		return PlaceOutcome{Rejected: st.lastRejected}, false, err
+	}
+	chosen, reservation := pick.chosen, pick.reservation
 
-		if chosen.Wake != WakeClassAwake {
-			wokeCand, wokeRes, wakeRej, keepTrying, werr := wakeCandidateAndReserve(ctx, chosen, req, hooks, freshFn, fetched)
-			if werr != nil {
-				return PlaceOutcome{Ranked: pick.ranked, Rejected: lastRejected}, werr
+	if chosen.Wake != WakeClassAwake {
+		wokeCand, wokeRes, wakeRej, keepTrying, werr := wakeCandidateAndReserve(ctx, chosen, req, hooks, st.freshFn, st.fetched)
+		if werr != nil {
+			return PlaceOutcome{Ranked: pick.ranked, Rejected: st.lastRejected}, false, werr
+		}
+		if !keepTrying {
+			st.tried[chosen.Host.Name] = true
+			if wakeRej.Reason != "" {
+				st.triedReason[chosen.Host.Name] = wakeRej.Reason
+				st.triedMeta[chosen.Host.Name] = wakeRej
+				st.lastRejected = append(append([]Candidate(nil), st.lastRejected...), wakeRej)
 			}
-			if !keepTrying {
-				tried[chosen.Host.Name] = true
-				if wakeRej.Reason != "" {
-					triedReason[chosen.Host.Name] = wakeRej.Reason
-					lastRejected = append(append([]Candidate(nil), lastRejected...), wakeRej)
-				}
-				continue
-			}
-			chosen, reservation = wokeCand, wokeRes
+			return PlaceOutcome{}, true, nil
 		}
-
-		if hooks.Start == nil {
-			return PlaceOutcome{
-				Chosen:        chosen,
-				ReservationID: reservation.ID,
-				Attempts:      attempt,
-				Ranked:        pick.ranked,
-				Rejected:      lastRejected,
-			}, nil
-		}
-		sess, serr := hooks.Start(ctx, chosen)
-		if serr == nil {
-			return PlaceOutcome{
-				Chosen:        chosen,
-				Session:       sess,
-				ReservationID: reservation.ID,
-				Attempts:      attempt,
-				Ranked:        pick.ranked,
-				Rejected:      lastRejected,
-			}, nil
-		}
-		if recordStartFailure(ctx, chosen, reservation.ID, serr, fetched, tried, triedReason) {
-			lastRejected = append(append([]Candidate(nil), lastRejected...), Candidate{
-				Host:    chosen.Host,
-				Facts:   chosen.Facts,
-				Wake:    chosen.Wake,
-				Verdict: "skipped",
-				Reason:  triedReason[chosen.Host.Name],
-			})
-			continue
-		}
-		return PlaceOutcome{Chosen: chosen, Attempts: attempt, Ranked: pick.ranked, Rejected: lastRejected}, serr
+		chosen, reservation = wokeCand, wokeRes
 	}
 
-	return PlaceOutcome{Rejected: lastRejected}, noPoolHostError(req.Need, lastRejected, req.Settings, req.AllowWake)
+	if hooks.Start == nil {
+		return PlaceOutcome{
+			Chosen:        chosen,
+			ReservationID: reservation.ID,
+			Attempts:      attempt,
+			Ranked:        pick.ranked,
+			Rejected:      st.lastRejected,
+		}, false, nil
+	}
+	sess, serr := hooks.Start(ctx, chosen)
+	if serr == nil {
+		return PlaceOutcome{
+			Chosen:        chosen,
+			Session:       sess,
+			ReservationID: reservation.ID,
+			Attempts:      attempt,
+			Ranked:        pick.ranked,
+			Rejected:      st.lastRejected,
+		}, false, nil
+	}
+	if recordStartFailure(ctx, chosen, reservation.ID, serr, st.fetched, st.tried, st.triedReason) {
+		st.lastRejected = append(append([]Candidate(nil), st.lastRejected...), Candidate{
+			Host:    chosen.Host,
+			Facts:   chosen.Facts,
+			Wake:    chosen.Wake,
+			Verdict: "skipped",
+			Reason:  st.triedReason[chosen.Host.Name],
+		})
+		return PlaceOutcome{}, true, nil
+	}
+	return PlaceOutcome{Chosen: chosen, Attempts: attempt, Ranked: pick.ranked, Rejected: st.lastRejected}, false, serr
 }
 
 type pickResult struct {
@@ -142,28 +171,27 @@ type pickResult struct {
 // pickAndReserveCandidate atomically evaluates Filter+Rank against
 // placements.json and reserves an awake winner under the same lock so
 // concurrent processes see each other's placements (isolation spec 14.10.5).
-func pickAndReserveCandidate(
-	ctx context.Context,
-	pool []Host,
-	excluded []Candidate,
-	fetched map[string]FactsResult,
-	req PlaceRequest,
-	tried map[string]bool,
-	triedReason map[string]string,
-	warned map[string]bool,
-	hooks PlaceHooks,
-) (pickResult, error) {
+func pickAndReserveCandidate(ctx context.Context, st *placeState, req PlaceRequest, hooks PlaceHooks) (pickResult, error) {
 	var res pickResult
 	var pickErr error
 	attemptReq := req
-	attemptReq.Exclude = tried
-	attemptReq.ExcludeReason = triedReason
+	attemptReq.Exclude = st.tried
+	attemptReq.ExcludeReason = st.triedReason
 
-	err := withPlacementsLocked(ctx, func(entries []Placement, now time.Time) ([]Placement, bool, error) {
+	err := storeFromContext(ctx).withPlacementsLocked(ctx, func(entries []Placement, now time.Time) ([]Placement, bool, error) {
 		attemptReq.Now = now
-		passed, rej := Filter(BuildCandidates(pool, fetched), req.Need, attemptReq, entries)
-		res.rejected = append(append([]Candidate(nil), excluded...), rej...)
-		emitDriftWarnings(rej, warned, hooks.OnWarning)
+		passed, rej := Filter(BuildCandidates(st.pool, st.fetched), req.Need, attemptReq, entries)
+		for i := range rej {
+			if prev, ok := st.triedMeta[rej[i].Host.Name]; ok && rej[i].RejectCode == "" {
+				rej[i].RejectCode = prev.RejectCode
+				if !rej[i].EffectiveRoomKnown && prev.EffectiveRoomKnown {
+					rej[i].EffectiveRoom = prev.EffectiveRoom
+					rej[i].EffectiveRoomKnown = true
+				}
+			}
+		}
+		res.rejected = append(append([]Candidate(nil), st.excluded...), rej...)
+		emitDriftWarnings(rej, st.warned, hooks.OnWarning)
 		res.ranked = Rank(passed, req.Settings, req.Need, entries, now)
 		if len(res.ranked) == 0 {
 			pickErr = noPoolHostError(req.Need, res.rejected, req.Settings, req.AllowWake)
@@ -221,7 +249,7 @@ func wakeCandidateAndReserve(
 	var wakeRej Candidate
 	var accepted bool
 
-	err := withPlacementsLocked(ctx, func(entries []Placement, now time.Time) ([]Placement, bool, error) {
+	err := storeFromContext(ctx).withPlacementsLocked(ctx, func(entries []Placement, now time.Time) ([]Placement, bool, error) {
 		checkReq := req
 		checkReq.Now = now
 		rebuilt := BuildCandidates([]Host{chosen.Host}, map[string]FactsResult{chosen.Host.Name: fr})
@@ -346,7 +374,7 @@ func noPoolHostError(need api.Need, rejected []Candidate, s Settings, allowWake 
 	wakeOff := strings.EqualFold(strings.TrimSpace(s.Placement.Wake), WakeNever) && !allowWake
 	if wakeOff {
 		for _, r := range rejected {
-			if strings.Contains(r.Reason, "waking is off") {
+			if r.RejectCode == rejectWakeOff {
 				return &UserError{
 					Msg:  "no awake host can take this sandbox, and waking is off",
 					Hint: brand.Name + " new auto --allow-wake",
@@ -373,7 +401,7 @@ func noPoolHostError(need api.Need, rejected []Candidate, s Settings, allowWake 
 	var maxRoom int64
 	sawRoomReject := false
 	for _, r := range rejected {
-		if strings.HasPrefix(r.Reason, "only ") && strings.Contains(r.Reason, " free, need ") && !strings.Contains(r.Reason, "disk free") {
+		if r.RejectCode == rejectNoRoom {
 			sawRoomReject = true
 			if r.EffectiveRoom > maxRoom {
 				maxRoom = r.EffectiveRoom
