@@ -176,7 +176,7 @@ func TestTrackConnCapsConcurrentConnections(t *testing.T) {
 
 // TestIsWallNoneSafeConcurrentWithWallReplacement verifies there is no data
 // race when s.m.Wall is replaced under s.mu concurrently with unlocked readers
-// calling isWallNoneSafe / isWallNone (Agy #18).
+// calling isWallNone (Agy #18).
 func TestIsWallNoneSafeConcurrentWithWallReplacement(t *testing.T) {
 	m := &host.Manifest{
 		ID:   "wnrc2345",
@@ -207,7 +207,7 @@ func TestIsWallNoneSafeConcurrentWithWallReplacement(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 500 {
-			if !sup.isWallNone() || !sup.isWallNoneSafe() {
+			if !sup.isWallNone() {
 				t.Error("expected isWallNone=true")
 				return
 			}
@@ -225,8 +225,8 @@ func TestIsWallNoneSafeConcurrentWithWallReplacement(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 500 {
-			if supFallback.isWallNoneSafe() {
-				t.Error("expected isWallNoneSafe=false")
+			if supFallback.isWallNone() {
+				t.Error("expected isWallNone=false")
 				return
 			}
 		}

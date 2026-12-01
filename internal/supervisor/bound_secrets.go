@@ -28,17 +28,18 @@ import (
 // destination routes required by bound secrets in the manifest. Conflicting
 // route slugs never overwrite an existing route's upstream host.
 func (s *Supervisor) gatewayRoutes() []egress.GatewayRouteConfig {
-	routes := egress.DefaultGatewayRoutes(s.m.Agent.Kind)
+	agentKind, wall := s.manifestWall()
+	routes := egress.DefaultGatewayRoutes(agentKind)
 	routeHosts := make(map[string]string, len(routes))
 	for _, r := range routes {
 		if u, err := url.Parse(r.Upstream); err == nil && u.Hostname() != "" {
 			routeHosts[r.Route] = strings.ToLower(u.Hostname())
 		}
 	}
-	if s.m.Wall == nil {
+	if wall == nil {
 		return routes
 	}
-	for _, b := range s.m.Wall.BoundSecrets {
+	for _, b := range wall.BoundSecrets {
 		targets, err := host.BoundSecretRoutes(b)
 		if err != nil {
 			continue
@@ -69,11 +70,12 @@ func (s *Supervisor) gatewayRouteHostMap() map[string]string {
 }
 
 func (s *Supervisor) boundSecretMap() map[string]api.SecretBind {
-	if s.m.Wall == nil || len(s.m.Wall.BoundSecrets) == 0 {
+	_, wall := s.manifestWall()
+	if wall == nil || len(wall.BoundSecrets) == 0 {
 		return nil
 	}
-	out := make(map[string]api.SecretBind, len(s.m.Wall.BoundSecrets))
-	for _, b := range s.m.Wall.BoundSecrets {
+	out := make(map[string]api.SecretBind, len(wall.BoundSecrets))
+	for _, b := range wall.BoundSecrets {
 		out[b.Name] = b
 	}
 	return out
@@ -239,10 +241,11 @@ func (s *Supervisor) splitAndArmSecrets(want []string, received map[string]api.S
 // hostSubscriptionCredential loads the host user's pre-existing subscription
 // login file (such as ~/.codex/auth.json) for arming on the egress gateway.
 func (s *Supervisor) hostSubscriptionCredential() (egress.BoundCredential, bool, error) {
-	if s.m.Wall == nil || s.m.Wall.SubscriptionAuth != "host" {
+	agentKind, wall := s.manifestWall()
+	if wall == nil || wall.SubscriptionAuth != "host" {
 		return egress.BoundCredential{}, false, nil
 	}
-	agent, ok := agents.Find(s.m.Agent.Kind)
+	agent, ok := agents.Find(agentKind)
 	if !ok || agent.SubscriptionGateway == nil {
 		return egress.BoundCredential{}, false, nil
 	}
@@ -315,20 +318,21 @@ func (s *Supervisor) armHostSubscription() string {
 // for this session's agent ModelGateway (such as ANTHROPIC_API_KEY,
 // CLAUDE_CODE_OAUTH_TOKEN or OPENAI_API_KEY), or "" to use the agent's DummyEnv.
 func (s *Supervisor) agentBoundSecretEnv() string {
-	if s.m.Wall == nil || len(s.m.Wall.BoundSecrets) == 0 {
+	agentKind, wall := s.manifestWall()
+	if wall == nil || len(wall.BoundSecrets) == 0 {
 		return ""
 	}
-	agent, ok := agents.Find(s.m.Agent.Kind)
+	agent, ok := agents.Find(agentKind)
 	if !ok || agent.ModelGateway == nil {
 		return ""
 	}
 	gwHost := agent.ModelGateway.UpstreamHost()
-	for _, b := range s.m.Wall.BoundSecrets {
+	for _, b := range wall.BoundSecrets {
 		if binding, matched := agents.FindSecretBinding(agent, b.Name); matched && slices.Contains(binding.Hosts, gwHost) {
 			return b.Name
 		}
 	}
-	for _, b := range s.m.Wall.BoundSecrets {
+	for _, b := range wall.BoundSecrets {
 		if slices.Contains(b.Hosts, gwHost) {
 			return b.Name
 		}
@@ -339,10 +343,11 @@ func (s *Supervisor) agentBoundSecretEnv() string {
 // subscriptionRoute returns the agent's SubscriptionGateway route slug when
 // this session is configured for subscription login (host or client-pushed).
 func (s *Supervisor) subscriptionRoute() string {
-	if s.m.Wall == nil || s.m.Wall.SubscriptionAuth == "" {
+	agentKind, wall := s.manifestWall()
+	if wall == nil || wall.SubscriptionAuth == "" {
 		return ""
 	}
-	agent, ok := agents.Find(s.m.Agent.Kind)
+	agent, ok := agents.Find(agentKind)
 	if !ok || agent.SubscriptionGateway == nil {
 		return ""
 	}
@@ -353,17 +358,18 @@ func (s *Supervisor) subscriptionRoute() string {
 // that are not already covered by the agent's own ModelGateway env or
 // SubscriptionGateway auth file.
 func (s *Supervisor) boundPlaceholders(agentEnv string) []string {
-	if s.m.Wall == nil || len(s.m.Wall.BoundSecrets) == 0 {
+	agentKind, wall := s.manifestWall()
+	if wall == nil || len(wall.BoundSecrets) == 0 {
 		return nil
 	}
 	subSecret := ""
-	if s.subscriptionRoute() != "" {
-		if agent, ok := agents.Find(s.m.Agent.Kind); ok && agent.SubscriptionGateway != nil {
+	if wall.SubscriptionAuth != "" {
+		if agent, ok := agents.Find(agentKind); ok && agent.SubscriptionGateway != nil {
 			subSecret = agent.SubscriptionGateway.SecretEnv
 		}
 	}
 	var out []string
-	for _, b := range s.m.Wall.BoundSecrets {
+	for _, b := range wall.BoundSecrets {
 		if b.Name == "" || b.Name == agentEnv || b.Name == subSecret {
 			continue
 		}

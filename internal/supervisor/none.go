@@ -53,22 +53,26 @@ func NewNoneSandbox(id, helperExe string) Sandbox {
 	}
 }
 
-func (s *Supervisor) isWallNone() bool {
+// isWallNoneLocked reports whether the supervisor runs the unwalled "none"
+// driver. It uses the immutable wallNone cache when set, and otherwise reads
+// s.m.Wall. Caller holds s.mu.
+func (s *Supervisor) isWallNoneLocked() bool {
 	if s.wallNoneSet {
 		return s.wallNone
 	}
 	return s.m != nil && s.m.Wall != nil && s.m.Wall.Driver == none.DriverName
 }
 
-// isWallNoneSafe reports whether the supervisor runs the unwalled "none"
-// driver without requiring the caller to hold s.mu.
-func (s *Supervisor) isWallNoneSafe() bool {
+// isWallNone reports whether the supervisor runs the unwalled "none" driver.
+// It uses the immutable wallNone cache when set, and otherwise acquires s.mu
+// to inspect s.m.Wall. Callers holding s.mu must call isWallNoneLocked.
+func (s *Supervisor) isWallNone() bool {
 	if s.wallNoneSet {
 		return s.wallNone
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.m != nil && s.m.Wall != nil && s.m.Wall.Driver == none.DriverName
+	return s.isWallNoneLocked()
 }
 
 func (s *Supervisor) forwardDebugRequest(sessionID string, w *proto.Writer, req proto.Request) {
@@ -193,7 +197,7 @@ func (s *Supervisor) setDebugUntil(sessionID string, until *time.Time) {
 }
 
 func (s *Supervisor) applyGuestDebug(sess *sandboxSession, ev guest.Event) bool {
-	if !s.isWallNone() || s.ended || sess.ended {
+	if !s.isWallNoneLocked() || s.ended || sess.ended {
 		return false
 	}
 	sess.m.DebugUntil = ev.DebugUntil

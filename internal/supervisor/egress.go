@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -46,10 +47,12 @@ func (s *Supervisor) initEgress() error {
 	profileName, repoName, wsHost := "", "", ""
 	policyTOML := ""
 	dnsMode := egress.DNSMode("")
+	var extraAgents []string
 	if s.m.Wall != nil {
 		profileName = s.m.Wall.Profile
 		repoName = s.m.Wall.Repo
 		wsHost = s.m.Wall.WorkspaceHost
+		extraAgents = slices.Clone(s.m.Wall.ExtraAgents)
 		if len(s.m.Layers) > 0 {
 			var rerr error
 			policyTOML, rerr = host.RebuildPolicyTOML(s.m)
@@ -105,7 +108,7 @@ func (s *Supervisor) initEgress() error {
 	if !grant.HasLockdownLayer(layersCopy) {
 		replayTimedSessionGrants(ctx, s.egress, layersCopy)
 	}
-	for _, extra := range s.m.Wall.ExtraAgents {
+	for _, extra := range extraAgents {
 		s.allowAgentEgress(ctx, extra)
 	}
 	return nil

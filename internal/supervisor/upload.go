@@ -47,7 +47,7 @@ func (s *Supervisor) handleUpload(sessionID string, conn net.Conn, r *bufio.Read
 		writeResponseError(w, u.ID, "too_big", "the file is larger than 16 MiB", "Upload a smaller file.")
 		return
 	}
-	syncMode := s.isWallNoneSafe()
+	syncMode := s.isWallNone()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	st, err := s.link.Open(ctx, link.KindPut, guest.PutHeader{Session: sessionID, Name: host.SafeName(u.Name), Size: u.Size, Sync: syncMode})
 	cancel()

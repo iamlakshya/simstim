@@ -98,7 +98,7 @@ func (s *Supervisor) pumpGuestToBridge(hr *bufio.Reader, w *proto.Writer) {
 			return
 		}
 		payload := f.Payload
-		if f.Type == proto.TAttached && !s.isWallNoneSafe() {
+		if f.Type == proto.TAttached && !s.isWallNone() {
 			payload = markAttachedWalled(payload)
 		}
 		if err := w.Write(f.Type, payload); err != nil {

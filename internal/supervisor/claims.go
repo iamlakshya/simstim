@@ -320,7 +320,7 @@ func (s *Supervisor) handleHoldState(ev egress.HoldStateEvent) {
 					Reason:     s.m.Guest.Reason,
 					FullScreen: s.m.Guest.FullScreen,
 					OOM:        s.m.Status.OOM,
-					Claimed:    !s.isWallNone(),
+					Claimed:    !s.isWallNoneLocked(),
 				}
 			} else {
 				s.m.Status = host.Status{

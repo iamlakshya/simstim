@@ -7,17 +7,32 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/host"
 )
 
+// manifestWall returns the manifest's agent kind and current WallRecord pointer
+// under s.mu. WallRecord values are replaced copy-on-write, so reading fields
+// from the returned pointer after releasing s.mu is race-free.
+func (s *Supervisor) manifestWall() (string, *host.WallRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m == nil {
+		return "", nil
+	}
+	return s.m.Agent.Kind, s.m.Wall
+}
+
 func (s *Supervisor) classifierKeyName() string {
-	if s.m == nil || s.m.Wall == nil {
+	_, wall := s.manifestWall()
+	if wall == nil {
 		return ""
 	}
-	return s.m.Wall.ClassifierKey
+	return wall.ClassifierKey
 }
 
 func (s *Supervisor) isExposedSecret(name string) bool {
-	return s.m != nil && s.m.Wall != nil && slices.Contains(s.m.Wall.ExposedSecrets, name)
+	_, wall := s.manifestWall()
+	return wall != nil && slices.Contains(wall.ExposedSecrets, name)
 }
 
 func (s *Supervisor) armClassifierJudgeKey(received map[string]api.Secret) (string, error) {

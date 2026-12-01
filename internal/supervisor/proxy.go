@@ -237,7 +237,7 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 	case api.OpPorts:
 		s.handlePorts(sessionID, w, req)
 	case api.OpDebugStart, api.OpDebugStop, api.OpDebugProfile, api.OpDebugSave:
-		if !s.isWallNoneSafe() {
+		if !s.isWallNone() {
 			writeResponseError(w, req.ID, "unknown_op", "unknown request "+req.Op, "Update the host helper.")
 			return true
 		}

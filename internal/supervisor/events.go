@@ -131,7 +131,7 @@ func (s *Supervisor) reconcileStatus(memRes host.MemTickResult) {
 			Reason:     s.m.Guest.Reason,
 			FullScreen: s.m.Guest.FullScreen,
 			OOM:        s.m.Status.OOM,
-			Claimed:    !s.isWallNone(),
+			Claimed:    !s.isWallNoneLocked(),
 		}
 		s.dirty = true
 	}
@@ -228,7 +228,7 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 	case "refs":
 		s.applyGuestRefs(ev, nowUTC)
 	case "debug":
-		if s.isWallNone() {
+		if s.isWallNoneLocked() {
 			save = s.applyGuestDebug(sess, ev)
 		}
 	case "ended":
@@ -306,7 +306,7 @@ func (s *Supervisor) applyGuestStatus(sess *sandboxSession, ev guest.Event, nowU
 			Reason:     ev.Reason,
 			FullScreen: ev.FullScreen,
 			OOM:        sess.m.Status.OOM,
-			Claimed:    !s.isWallNone(),
+			Claimed:    !s.isWallNoneLocked(),
 		}
 		if sess.m.Status.OOM && ev.State != host.StateNeedsInput && ev.Reason == "" {
 			sess.m.Status.Reason = api.ReasonChildOOM
@@ -347,7 +347,7 @@ func (s *Supervisor) applyGuestAlert(sess *sandboxSession, ev guest.Event, fx *e
 		if s.alerts != nil {
 			ae := s.makeSessionAlert(sess.m, alerts.NeedsInput)
 			ae.Detail = ev.Detail
-			if !s.isWallNone() {
+			if !s.isWallNoneLocked() {
 				ae.DetailFrom = "guest"
 			}
 			s.alerts.Notify(ae)
@@ -423,11 +423,11 @@ func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUT
 		prevRefs = sess.m.Guest.Refs
 	}
 	src := "guest"
-	if s.isWallNone() {
+	if s.isWallNoneLocked() {
 		src = "process"
 	}
 	oom := sess.m.Status.OOM
-	if s.isWallNone() {
+	if s.isWallNoneLocked() {
 		state, oom = s.applyNoneEndedLocked(sess, code, ev.Signal, nowUTC)
 	} else {
 		if sess.m.Status.Source != host.SrcMemory {
