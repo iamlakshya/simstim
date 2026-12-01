@@ -1,8 +1,6 @@
 package main
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -117,20 +115,10 @@ func fetchOneKernel(ctx context.Context, hc *http.Client, k supply.KernelSpec, a
 		}
 		defer os.Remove(archiveTmp)
 
-		extractDir, err := os.MkdirTemp(outDir, ".kata-extract-*")
-		if err != nil {
-			return fmt.Errorf("supply: create extract directory: %w", err)
-		}
-		defer os.RemoveAll(extractDir)
-
-		out, err := exec.CommandContext(ctx, "tar", "--zstd", "-xf", archiveTmp, "-C", extractDir, k.ArchiveMember, k.ConfigMember).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("supply: extract Kata kernel (%s): %w. Try: ensure tar and zstd are installed", strings.TrimSpace(string(out)), err)
-		}
-		if err := installExtractedPin(filepath.Join(extractDir, filepath.FromSlash(strings.TrimPrefix(k.ArchiveMember, "./"))), kernelDst, ka.SHA256, ka.Size); err != nil {
+		if err := extractAndInstallMember(ctx, archiveTmp, "tar.zst", k.ArchiveMember, kernelDst, ka.Size, ka.SHA256, 0o444); err != nil {
 			return err
 		}
-		if err := installExtractedPin(filepath.Join(extractDir, filepath.FromSlash(strings.TrimPrefix(k.ConfigMember, "./"))), configDst, ka.ConfigSHA256, ka.ConfigSize); err != nil {
+		if err := extractAndInstallMember(ctx, archiveTmp, "tar.zst", k.ConfigMember, configDst, ka.ConfigSize, ka.ConfigSHA256, 0o444); err != nil {
 			return err
 		}
 	}
@@ -201,15 +189,21 @@ func assetPresentAndValid(path, wantSHA string, wantSize int64) bool {
 	return err == nil && gotSize == wantSize && strings.EqualFold(gotSHA, wantSHA)
 }
 
-func installExtractedPin(src, dst, wantSHA string, wantSize int64) error {
-	if !assetPresentAndValid(src, wantSHA, wantSize) {
-		return fmt.Errorf("supply: %s does not match its SHA-256 or size in guest/supply.lock. Try: download it again. If it still differs, stop, and check upstream checksums", filepath.Base(dst))
+func extractAndInstallMember(ctx context.Context, archivePath, format, member, dst string, wantSize int64, wantSHA string, mode os.FileMode) error {
+	stageDir, err := os.MkdirTemp(filepath.Dir(dst), ".supply-extract-*")
+	if err != nil {
+		return fmt.Errorf("supply: create extract staging dir: %w", err)
 	}
-	//nolint:gosec // G302: read-only boot-pair asset (0444)
-	if err := os.Chmod(src, 0o444); err != nil {
+	defer func() { _ = os.RemoveAll(stageDir) }()
+
+	tmpPath := filepath.Join(stageDir, filepath.Base(dst))
+	if err := supply.ExtractVerifiedTarMember(ctx, archivePath, format, member, tmpPath, wantSize, wantSHA); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
 		return fmt.Errorf("supply: chmod %s: %w", dst, err)
 	}
-	if err := os.Rename(src, dst); err != nil {
+	if err := os.Rename(tmpPath, dst); err != nil {
 		return fmt.Errorf("supply: install %s: %w", dst, err)
 	}
 	return nil
@@ -245,80 +239,13 @@ func ensureVerifiedArchiveMember(ctx context.Context, hc *http.Client, pin suppl
 	}
 	defer os.Remove(archiveTmp)
 
-	f, err := os.Open(filepath.Clean(archiveTmp))
-	if err != nil {
-		return fmt.Errorf("supply: open archive %s: %w", filepath.Base(pin.URL), err)
+	format := "tar.gz"
+	if strings.HasSuffix(strings.ToLower(pin.URL), ".tar.zst") {
+		format = "tar.zst"
+	} else if strings.HasSuffix(strings.ToLower(pin.URL), ".tar.bz2") {
+		format = "tar.bz2"
 	}
-	defer f.Close()
-	gr, err := gzip.NewReader(f)
-	if err != nil {
-		return fmt.Errorf("supply: open gzip archive %s: %w", filepath.Base(pin.URL), err)
-	}
-	defer gr.Close()
-
-	wantMember := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(pin.ArchiveMember)), "./")
-	tr := tar.NewReader(gr)
-	for {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("supply: extract %s cancelled: %w", pin.ArchiveMember, err)
-		}
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return fmt.Errorf("supply: archive %s did not contain %s. Try: check guest/supply.lock", filepath.Base(pin.URL), pin.ArchiveMember)
-		}
-		if err != nil {
-			return fmt.Errorf("supply: read archive %s: %w", filepath.Base(pin.URL), err)
-		}
-		if strings.TrimPrefix(filepath.ToSlash(filepath.Clean(hdr.Name)), "./") != wantMember {
-			continue
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			return fmt.Errorf("supply: archive member %s is not a regular file", pin.ArchiveMember)
-		}
-		return writeExtractedBinary(tr, dst, pin.SHA256, pin.Size, mode)
-	}
-}
-
-func writeExtractedBinary(r io.Reader, dst, wantSHA string, wantSize int64, mode os.FileMode) error {
-	limit := wantSize
-	if limit <= 0 || limit > maxSupplyDownloadBytes {
-		limit = maxSupplyDownloadBytes
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".supply-extract-*")
-	if err != nil {
-		return fmt.Errorf("supply: create extracted temp file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r, limit+1))
-	closeErr := tmp.Close()
-	if copyErr != nil {
-		return fmt.Errorf("supply: extract %s: %w", filepath.Base(dst), copyErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("supply: close %s: %w", filepath.Base(dst), closeErr)
-	}
-	if wantSize > 0 && n != wantSize {
-		return fmt.Errorf("supply: extracted %s size is %d bytes, want %d bytes from guest/supply.lock. Try: download it again", filepath.Base(dst), n, wantSize)
-	}
-	gotHex := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(gotHex, wantSHA) {
-		return fmt.Errorf("supply: extracted %s does not match its SHA-256 in guest/supply.lock. Try: download it again", filepath.Base(dst))
-	}
-	if err := os.Chmod(tmpPath, mode); err != nil {
-		return fmt.Errorf("supply: chmod %s: %w", dst, err)
-	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return fmt.Errorf("supply: install %s: %w", dst, err)
-	}
-	cleanup = false
-	return nil
+	return extractAndInstallMember(ctx, archiveTmp, format, pin.ArchiveMember, dst, pin.Size, pin.SHA256, mode)
 }
 
 func downloadVerifiedToTemp(ctx context.Context, hc *http.Client, dir string, pin supply.AssetPin) (string, error) {
@@ -361,6 +288,9 @@ func downloadVerifiedToTemp(ctx context.Context, hc *http.Client, dir string, pi
 	}
 	if closeErr != nil {
 		return "", fmt.Errorf("supply: close %s: %w", tmpPath, closeErr)
+	}
+	if n > limit {
+		return "", fmt.Errorf("supply: %s exceeded maximum download size (%d bytes). Try: check guest/supply.lock", filepath.Base(pin.URL), limit)
 	}
 	if pin.Size > 0 && n != pin.Size {
 		return "", fmt.Errorf("supply: %s size is %d bytes, want %d bytes from guest/supply.lock. Try: download it again", filepath.Base(pin.URL), n, pin.Size)

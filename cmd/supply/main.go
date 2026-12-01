@@ -216,11 +216,9 @@ func runManifest(args []string) error {
 	if err != nil {
 		return err
 	}
-	var arches []string
-	for _, a := range strings.Split(*archesFlag, ",") {
-		if a = strings.TrimSpace(a); a != "" {
-			arches = append(arches, a)
-		}
+	arches, err := parseArches(*archesFlag)
+	if err != nil {
+		return err
 	}
 	label := strings.TrimSpace(*runtimeLabel)
 	if label == "" {

@@ -36,7 +36,11 @@ func runBootTest(ctx context.Context, args []string) error {
 		return err
 	}
 
-	sockDir, err := os.MkdirTemp("/tmp", "chv-boot-*")
+	sockBase := os.TempDir()
+	if len(sockBase) > 64 {
+		sockBase = "/tmp"
+	}
+	sockDir, err := os.MkdirTemp(sockBase, "chv-boot-*")
 	if err != nil {
 		return fmt.Errorf("boot test: create socket dir: %w", err)
 	}

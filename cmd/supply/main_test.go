@@ -492,3 +492,11 @@ func TestVerifyLaunchErrorsCarryTryHint(t *testing.T) {
 		t.Fatalf("verify-launch missing envelope err = %v, want exactly one Try: hint", errMissing)
 	}
 }
+
+func TestRunManifestUsesParseArches(t *testing.T) {
+	lockPath := filepath.Join("..", "..", "guest", "supply.lock")
+	err := run(context.Background(), []string{"manifest", "--lock", lockPath, "--arch", "riscv64"})
+	if err == nil || !strings.Contains(err.Error(), "unsupported architecture") {
+		t.Fatalf("manifest --arch riscv64 = %v, want unsupported architecture error", err)
+	}
+}
