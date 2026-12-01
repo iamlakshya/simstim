@@ -203,3 +203,28 @@ func TestScrubberUsesSharedTokenShapeRedaction(t *testing.T) {
 		t.Fatalf("bundle Check on raw secret = %q, want %q", k, bundle.KindSecret)
 	}
 }
+
+func TestNewScrubberPreservesOrderingAndNumberingAtScale(t *testing.T) {
+	hosts := make([]string, 0, 502)
+	hosts = append(hosts, "alpha", "alpha-long")
+	for i := range 500 {
+		hosts = append(hosts, "hostbox-"+strings.Repeat("x", i%5)+string(rune('a'+i%26))+string(rune('0'+i%10)))
+	}
+	sessions := make([]string, 0, 504)
+	sessions = append(sessions, "api", "first work", "first work", "second work", "first work extra")
+	for i := range 500 {
+		sessions = append(sessions, "sess-"+string(rune('a'+i%26))+"-"+string(rune('a'+(i/26)%26))+"-"+string(rune('0'+i%10)))
+	}
+
+	s := bundle.NewScrubber(bundle.Values{Hosts: hosts, Sessions: sessions})
+	got := string(s.Scrub([]byte("host=alpha-long-1 other=alpha s1=\"first work\" s2=\"first work extra\" s3=\"second work\" ts=box.example-tailnet.ts.net ts2=box.example-tailnet.ts.net-extra")))
+	if strings.Contains(got, "alpha") {
+		t.Fatalf("host names leaked: %s", got)
+	}
+	if !strings.Contains(got, `s1="<session-1>"`) || !strings.Contains(got, `s2="<session-3>"`) || !strings.Contains(got, `s3="<session-2>"`) {
+		t.Fatalf("unexpected session numbering or phrase priority: %s", got)
+	}
+	if strings.Contains(got, "box.example-tailnet.ts.net") {
+		t.Fatalf("dynamic tailnet host leaked: %s", got)
+	}
+}
