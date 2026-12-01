@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -55,7 +56,10 @@ func (s *Supervisor) handlePolicyReplace(w *proto.Writer, req proto.Request) {
 		}
 	}
 
-	s.commitManifestPolicy(&cp)
+	if cerr := s.commitManifestPolicy(&cp); cerr != nil {
+		failPolicyError(w, req.ID, cerr)
+		return
+	}
 	if s.egress != nil {
 		snap = s.enrichPolicySnapshot(snap)
 	} else {
@@ -91,4 +95,64 @@ func (s *Supervisor) handlePolicyReplace(w *proto.Writer, req proto.Request) {
 	}
 	res, _ := json.Marshal(out)
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+}
+
+func (s *Supervisor) commitManifestPolicy(cp *host.Manifest) error {
+	s.mu.Lock()
+	s.mergeManifestPolicyLocked(cp)
+	s.mu.Unlock()
+	saveErr := s.save(false)
+	if saveErr != nil {
+		s.mu.Lock()
+		s.dirty = true
+		s.mu.Unlock()
+	}
+	s.syncPolicyPorts(cp, saveErr == nil)
+	if saveErr != nil {
+		return &proto.Error{
+			Code:    "save_failed",
+			Message: fmt.Sprintf("policy updated in memory, but saving the session manifest failed: %v", saveErr),
+			Hint:    "Check disk space and permissions in the state folder, then retry.",
+		}
+	}
+	return nil
+}
+
+// mergeManifestPolicyLocked applies only policy-owned fields from cp onto the
+// live manifest so concurrent token usage totals and runtime Wall state
+// (checkpoints, extra agents, slot assignment, memory snapshot flags) survive
+// across egress round trips. Caller holds s.mu.
+func (s *Supervisor) mergeManifestPolicyLocked(cp *host.Manifest) {
+	s.m.Layers = cp.Layers
+	s.m.Policy = cp.Policy
+	if len(cp.RepoSections) > 0 {
+		s.m.RepoSections = cp.RepoSections
+	}
+	if cp.Wall != nil {
+		var wCopy host.WallRecord
+		if s.m.Wall != nil {
+			wCopy = *s.m.Wall
+		} else {
+			wCopy = *cp.Wall
+		}
+		wCopy.Preset = cp.Wall.Preset
+		wCopy.Unknown = cp.Wall.Unknown
+		wCopy.NetworkLAN = cp.Wall.NetworkLAN
+		wCopy.Decoys = cp.Wall.Decoys
+		wCopy.MinReleaseAge = cp.Wall.MinReleaseAge
+		wCopy.UploadBudget = cp.Wall.UploadBudget
+		wCopy.Hold = cp.Wall.Hold
+		wCopy.AskOpen = cp.Wall.AskOpen
+		wCopy.ModelBudget = cp.Wall.ModelBudget
+		wCopy.PolicyTOML = cp.Wall.PolicyTOML
+		s.m.Wall = &wCopy
+	}
+	if cp.Usage != nil {
+		next := s.m.Usage.Clone()
+		if next == nil {
+			next = &api.SessionUsage{}
+		}
+		next.Budget = cp.Usage.Budget
+		s.m.Usage = next
+	}
 }

@@ -135,7 +135,10 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 			fail("no_egress", "this session has no egress process", "Start a walled session with network egress enabled.")
 			return
 		}
-		s.commitManifestPolicy(&cp)
+		if cerr := s.commitManifestPolicy(&cp); cerr != nil {
+			failPolicyError(w, req.ID, cerr)
+			return
+		}
 		s.audit.Record(AuditEntry{Event: "policy_" + action, Session: s.id, Detail: policyAuditDetail(door, a.Target)})
 		when := "now"
 		if lockedDown && action == "allow" {
@@ -157,7 +160,10 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 		return
 	}
 	if hasLayers && a.HoldID == "" {
-		s.commitManifestPolicy(&cp)
+		if cerr := s.commitManifestPolicy(&cp); cerr != nil {
+			failPolicyError(w, req.ID, cerr)
+			return
+		}
 	}
 	snap = s.enrichPolicySnapshot(snap)
 	s.audit.Record(AuditEntry{Event: "policy_" + action, Session: s.id, Detail: policyAuditDetail(door, a.Target)})
@@ -300,7 +306,10 @@ func (s *Supervisor) handlePolicyRemove(w *proto.Writer, req proto.Request) {
 			failPolicyError(w, req.ID, err)
 			return
 		}
-		s.commitManifestPolicy(&cp)
+		if cerr := s.commitManifestPolicy(&cp); cerr != nil {
+			failPolicyError(w, req.ID, cerr)
+			return
+		}
 		s.audit.Record(AuditEntry{Event: "policy_rm", Session: s.id, Detail: api.CleanText(a.Target, 200)})
 		res, _ := json.Marshal(host.PolicySnapshotFromManifest(&cp))
 		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
@@ -343,7 +352,10 @@ func (s *Supervisor) handlePolicyRemove(w *proto.Writer, req proto.Request) {
 		return
 	}
 	if manifestRemoved {
-		s.commitManifestPolicy(&cp)
+		if cerr := s.commitManifestPolicy(&cp); cerr != nil {
+			failPolicyError(w, req.ID, cerr)
+			return
+		}
 	}
 	s.audit.Record(AuditEntry{Event: "policy_rm", Session: s.id, Detail: api.CleanText(a.Target, 200)})
 	res, _ := json.Marshal(s.enrichPolicySnapshot(snap))
@@ -409,22 +421,6 @@ func (s *Supervisor) handleHoldAnswer(w *proto.Writer, req proto.Request) {
 	s.audit.Record(AuditEntry{Event: "hold_" + api.CleanText(a.Action, 16), Session: s.id, Detail: api.CleanText(a.HoldID, 64)})
 	res, _ := json.Marshal(s.enrichPolicySnapshot(snap))
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
-}
-
-func (s *Supervisor) commitManifestPolicy(cp *host.Manifest) {
-	s.mu.Lock()
-	s.m.Layers = cp.Layers
-	s.m.Policy = cp.Policy
-	s.m.Wall = cp.Wall
-	if len(cp.RepoSections) > 0 {
-		s.m.RepoSections = cp.RepoSections
-	}
-	if cp.Usage != nil {
-		s.m.Usage = cp.Usage
-	}
-	s.mu.Unlock()
-	_ = s.save(false)
-	s.syncPolicyPorts(cp, true)
 }
 
 func replayTimedSessionGrants(ctx context.Context, eg *egress.Client, layers []api.Layer) {

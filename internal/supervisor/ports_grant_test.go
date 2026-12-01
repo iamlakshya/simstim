@@ -99,7 +99,9 @@ func TestPortGrantSerializesWithPolicyDeny(t *testing.T) {
 	if _, _, err := host.ApplySessionRuleToManifest(&cp, api.PolicyAddArgs{Action: "deny", Door: "port", Target: "8080"}); err != nil {
 		t.Fatal(err)
 	}
-	s.commitManifestPolicy(&cp)
+	if err := s.commitManifestPolicy(&cp); err != nil {
+		t.Fatalf("commitManifestPolicy: %v", err)
+	}
 	s.policyMu.Unlock()
 
 	select {
@@ -130,7 +132,9 @@ func TestPortGrantUpgradesPolicyGrantToRPCOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.commitManifestPolicy(&cp)
+	if err := s.commitManifestPolicy(&cp); err != nil {
+		t.Fatalf("commitManifestPolicy: %v", err)
+	}
 
 	// 2. Explicitly grant the same port via RPC.
 	res, perr := s.grantPort(8081)
@@ -145,7 +149,9 @@ func TestPortGrantUpgradesPolicyGrantToRPCOwnership(t *testing.T) {
 	if _, _, err := host.RemoveSessionRuleFromManifest(&cp2, rule.ID); err != nil {
 		t.Fatal(err)
 	}
-	s.commitManifestPolicy(&cp2)
+	if err := s.commitManifestPolicy(&cp2); err != nil {
+		t.Fatalf("commitManifestPolicy(cp2): %v", err)
+	}
 
 	s.portMu.Lock()
 	g := s.portGrants[8081]
