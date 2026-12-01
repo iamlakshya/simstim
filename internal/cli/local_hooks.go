@@ -128,17 +128,10 @@ func mergeLocalHooks(base, override localSessionHooks) localSessionHooks {
 }
 
 func (h localSessionHooks) toEngine(cmd *cobra.Command) engine.LocalHooks {
-	var cmdApp *app
-	if cmd != nil && appAttached(cmd.Context()) {
-		cmdApp = appFrom(cmd)
-	}
 	var out engine.LocalHooks
 	if h.PrepareMirror != nil {
 		fn := h.PrepareMirror
 		out.PrepareMirror = func(ctx context.Context, obs engine.Observer, host client.Host, settings client.Settings, agent agents.Agent, laptopDir string) (*engine.MirrorPlan, error) {
-			if !appAttached(ctx) && cmdApp != nil {
-				ctx = withApp(ctx, cmdApp)
-			}
 			plan, err := fn(withMirrorObserver(ctx, obs), cmd, host, settings, agent, laptopDir)
 			if err != nil || plan == nil {
 				return nil, err
