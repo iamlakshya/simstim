@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 // ProbeDeps injects host checks so ProbeWith runs cleanly on any OS in unit tests.
@@ -87,9 +88,10 @@ func ProbeWith(ctx context.Context, d ProbeDeps) wall.Probe {
 	if release != "" {
 		facts["kernel"] = release
 	}
-	if kernelOlderThan68(release) {
-		p.Reason = fmt.Sprintf("host kernel %s is older than Linux 6.8 (Cloud Hypervisor minimum)", release)
-		p.Fix = "upgrade the host kernel to Linux 6.8 or later"
+	if wallpins.CHVHostKernelTooOld(release) {
+		minKern := wallpins.CHVMinHostKernel.String()
+		p.Reason = fmt.Sprintf("host kernel %s is older than Linux %s (Cloud Hypervisor minimum)", release, minKern)
+		p.Fix = fmt.Sprintf("upgrade the host kernel to Linux %s or later", minKern)
 		return p
 	}
 
@@ -160,11 +162,6 @@ func probeVMMVersion(ctx context.Context, d ProbeDeps, vmmPath string, facts map
 	}
 	facts["vmm_version"] = ver
 	return ver, nil
-}
-
-func kernelOlderThan68(release string) bool {
-	maj, minVal, ok := api.ParseKernelMajorMinor(release)
-	return ok && (maj < 6 || (maj == 6 && minVal < 8))
 }
 
 func parseCHVVersion(out string) string {

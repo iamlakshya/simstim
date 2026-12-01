@@ -976,3 +976,40 @@ func TestInstallRuntimeBlocksOnLabelLock(t *testing.T) {
 		t.Fatalf("InstallRuntime while label lock held = %v, want context.DeadlineExceeded", err)
 	}
 }
+
+func TestProbeVersionFloorReasonHasNoEmbeddedTryHint(t *testing.T) {
+	tmp := t.TempDir()
+	rp := RuntimePathsIn(tmp)
+	for _, p := range []string{rp.VMM, rp.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := ProbeWith(context.Background(), ProbeDeps{
+		GOOS:          "linux",
+		GOARCH:        "amd64",
+		KernelRelease: func() string { return "6.1.99" },
+		Stat: func(path string) (os.FileInfo, error) {
+			if path == microvm.DevKVMPath || path == "/usr/sbin/mkfs.ext4" {
+				return os.Stat(rp.VMM)
+			}
+			return os.Stat(path)
+		},
+		CheckKVMRW:   func(string) error { return nil },
+		LookPath:     func(string) (string, error) { return "/usr/sbin/mkfs.ext4", nil },
+		RuntimePaths: func() RuntimePaths { return rp },
+		VerifySHA256: func(string, string) error { return nil },
+		RunCmd: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte("Firecracker v1.15.0\n"), nil
+		},
+	})
+	if p.OK {
+		t.Fatalf("ProbeWith below floor succeeded: %+v", p)
+	}
+	if strings.Contains(p.Reason, "Try:") {
+		t.Fatalf("ProbeWith Reason contains embedded Try hint: %q", p.Reason)
+	}
+	if p.Fix == "" {
+		t.Fatal("ProbeWith Fix is empty, want install command")
+	}
+}

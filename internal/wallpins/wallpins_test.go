@@ -185,6 +185,18 @@ func TestWallpinsMatchSupplyLock(t *testing.T) {
 		lock.Kernel.ArchiveMember != kataKernelFile || lock.Kernel.ConfigMember != kataConfigFile {
 		t.Errorf("kernel metadata mismatch against supply.lock: %+v", lock.Kernel)
 	}
+	if got := CHVMinHostKernelConstraint(); got != CHVHostKernel {
+		t.Errorf("CHVMinHostKernelConstraint() = %q, want %q", got, CHVHostKernel)
+	}
+	if got := FirecrackerHostKernelsConstraint(); got != FirecrackerHostKernels {
+		t.Errorf("FirecrackerHostKernelsConstraint() = %q, want %q", got, FirecrackerHostKernels)
+	}
+	if !CHVHostKernelSupported("6.8.0") || CHVHostKernelSupported("6.7.9") || !CHVHostKernelTooOld("6.7.9") || CHVHostKernelTooOld("") {
+		t.Errorf("CHV host kernel predicates disagree with CHVMinHostKernel=%s", CHVMinHostKernel)
+	}
+	if !FirecrackerHostKernelSupported("5.10.220") || !FirecrackerHostKernelSupported("6.1.99") || !FirecrackerHostKernelSupported("6.18.1") || FirecrackerHostKernelSupported("6.12.0") {
+		t.Errorf("FirecrackerHostKernelSupported disagrees with FirecrackerSupportedHostKernels=%v", FirecrackerSupportedHostKernels)
+	}
 
 	for _, v := range lock.VMM {
 		switch v.Name {

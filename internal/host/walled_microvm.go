@@ -19,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 	"github.com/iamlakshya/simstim/internal/wall/process"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 // probeMicroVMWall selects the best ready microvm driver for this host:
@@ -64,8 +65,8 @@ func chooseMicroVMDrivers(nitroP, chvP, fcP wall.Probe, hostName string) (driver
 		rel = strings.TrimSpace(fcP.Facts["kernel"])
 	}
 	maj, minVal, hasKern := api.ParseKernelMajorMinor(rel)
-	chvKernOK := !hasKern || maj > 6 || (maj == 6 && minVal >= 8)
-	fcKernOK := hasKern && firecracker.IsSupportedHostKernel(rel)
+	chvKernOK := !hasKern || wallpins.CHVHostKernelSupported(rel)
+	fcKernOK := hasKern && wallpins.FirecrackerHostKernelSupported(rel)
 	if hasKern && !chvKernOK && !fcKernOK {
 		label := strings.TrimSpace(hostName)
 		if label == "" {
@@ -76,7 +77,7 @@ func chooseMicroVMDrivers(nitroP, chvP, fcP wall.Probe, hostName string) (driver
 			showTarget = "<host>"
 		}
 		return "", "",
-			fmt.Sprintf("%s runs Linux %d.%d, and neither Cloud Hypervisor (6.8 or later) nor Firecracker (5.10, 6.1 or 6.18) supports it", label, maj, minVal),
+			fmt.Sprintf("%s runs Linux %d.%d, and neither Cloud Hypervisor (%s or later) nor Firecracker (%s) supports it", label, maj, minVal, wallpins.CHVMinHostKernel.String(), wallpins.FirecrackerHostKernelsDisplay()),
 			fmt.Sprintf("%s host show %s (shows what this host can run)", brand.Name, showTarget),
 			false
 	}

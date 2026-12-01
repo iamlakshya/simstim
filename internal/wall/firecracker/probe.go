@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 // ProbeDeps injects host checks so ProbeWith runs cleanly on any OS in tests.
@@ -55,13 +55,9 @@ func defaultProbeDeps() ProbeDeps {
 }
 
 // IsSupportedHostKernel reports whether release matches Firecracker's supported
-// host kernel set: Linux 5.10, 6.1 or 6.18 (isolation spec 5.1, 21.5).
+// host kernel set defined in internal/wallpins (isolation spec 5.1, 21.5).
 func IsSupportedHostKernel(release string) bool {
-	maj, minVal, ok := api.ParseKernelMajorMinor(release)
-	if !ok {
-		return false
-	}
-	return (maj == 5 && minVal == 10) || (maj == 6 && (minVal == 1 || minVal == 18))
+	return wallpins.FirecrackerHostKernelSupported(release)
 }
 
 // ProbeWith checks whether this host can boot Firecracker microvms using the
@@ -75,9 +71,10 @@ func ProbeWith(ctx context.Context, d ProbeDeps) wall.Probe {
 		Level:  wall.MicroVM,
 		Facts:  facts,
 	}
+	fcKernels := wallpins.FirecrackerHostKernelsDisplay()
 	if d.GOOS != "linux" {
 		p.Reason = "microvm walls with Firecracker require Linux with KVM"
-		p.Fix = "use a Linux host with /dev/kvm (kernel 5.10, 6.1 or 6.18)"
+		p.Fix = fmt.Sprintf("use a Linux host with /dev/kvm (kernel %s)", fcKernels)
 		return p
 	}
 	pins, err := PinsForArch(d.GOARCH)
@@ -103,11 +100,11 @@ func ProbeWith(ctx context.Context, d ProbeDeps) wall.Probe {
 	if !IsSupportedHostKernel(release) {
 		facts["kernel_supported"] = "false"
 		if release == "" {
-			p.Reason = "host kernel release could not be determined (Firecracker requires Linux 5.10, 6.1 or 6.18)"
+			p.Reason = fmt.Sprintf("host kernel release could not be determined (Firecracker requires Linux %s)", fcKernels)
 		} else {
-			p.Reason = fmt.Sprintf("host kernel %s is not supported by Firecracker (requires Linux 5.10, 6.1 or 6.18)", release)
+			p.Reason = fmt.Sprintf("host kernel %s is not supported by Firecracker (requires Linux %s)", release, fcKernels)
 		}
-		p.Fix = "use a host running Linux 5.10, 6.1 or 6.18 (or 6.8 or later for Cloud Hypervisor)"
+		p.Fix = fmt.Sprintf("use a host running Linux %s (or %s or later for Cloud Hypervisor)", fcKernels, wallpins.CHVMinHostKernel.String())
 		return p
 	}
 	facts["kernel_supported"] = "true"
@@ -134,7 +131,7 @@ func ProbeWith(ctx context.Context, d ProbeDeps) wall.Probe {
 	}
 	ver, verr := probeVMMVersion(ctx, d, rp.VMM, facts)
 	if verr != nil {
-		p.Reason = verr.Error()
+		p.Reason = stripTryHint(verr.Error())
 		p.Fix = brand.HostBinary + " wall install firecracker"
 		return p
 	}
@@ -183,6 +180,16 @@ func probeVMMVersion(ctx context.Context, d ProbeDeps, vmmPath string, facts map
 		return ver, err
 	}
 	return ver, nil
+}
+
+func stripTryHint(msg string) string {
+	if before, _, ok := strings.Cut(msg, ". Try:"); ok {
+		return strings.TrimSpace(before)
+	}
+	if before, _, ok := strings.Cut(msg, " Try:"); ok {
+		return strings.TrimSpace(before)
+	}
+	return msg
 }
 
 // ParseVersion extracts the Firecracker semantic version from `firecracker --version` output.
