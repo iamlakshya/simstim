@@ -5,7 +5,6 @@ package supply
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
@@ -14,14 +13,6 @@ func openRootNoFollow(root *os.Root, name string) (*os.File, error) {
 	f, err := root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open %s with O_NOFOLLOW: %w", name, err)
-	}
-	return f, nil
-}
-
-func openRegularNonBlock(path string) (*os.File, error) {
-	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	return f, nil
 }

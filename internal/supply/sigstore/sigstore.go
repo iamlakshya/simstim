@@ -1,4 +1,7 @@
-package supply
+// Package sigstore verifies OCI 1.1 Sigstore bundles and legacy cosign
+// simple-signing signatures offline against the embedded or user-supplied
+// Sigstore trusted root (isolation spec 20.8).
+package sigstore
 
 import (
 	"bytes"

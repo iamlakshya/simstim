@@ -1,6 +1,6 @@
 # Refresh the image signature trust root
 
-Refresh `internal/supply/trusted_root.json` in each client release change,
+Refresh `internal/supply/sigstore/trusted_root.json` in each client release change,
 before creating its signed tag. Commit the reviewed bytes with the client.
 Ordinary builds use that file unchanged. The installed verifier reads no live
 TUF repository and refreshes no key while checking an image.
@@ -33,8 +33,8 @@ that initial root during a normal release refresh.
 3. Copy the authenticated target without reformatting it:
 
    ```sh
-   cp "$trust_refresh_dir/targets/trusted_root.json" internal/supply/trusted_root.json
-   git diff -- internal/supply/trusted_root.json
+   cp "$trust_refresh_dir/targets/trusted_root.json" internal/supply/sigstore/trusted_root.json
+   git diff -- internal/supply/sigstore/trusted_root.json
    ```
 
    Update the source and retrieval date in `NOTICE`. Keep the Sigstore

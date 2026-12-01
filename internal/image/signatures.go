@@ -15,7 +15,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 )
 
 const (
@@ -74,7 +74,7 @@ func ResolveDigestPlatforms(ctx context.Context, refStr, digest string, opts Pul
 // RegistrySignature is one signature artefact fetched from an OCI registry.
 type RegistrySignature struct {
 	BundleJSON []byte
-	Legacy     *supply.LegacyCosignSignature
+	Legacy     *sigstore.LegacyCosignSignature
 }
 
 // FetchSignatures fetches cosign signatures attached to digest from the OCI
@@ -168,10 +168,10 @@ func fetchReferrerIndex(repo name.Repository, digest, hexDigest string, ro []rem
 }
 
 func isCandidateBundleDescriptor(desc v1.Descriptor) bool {
-	if desc.ArtifactType != "" && !strings.HasPrefix(desc.ArtifactType, supply.SigstoreBundleMediaTypePrefix) {
+	if desc.ArtifactType != "" && !strings.HasPrefix(desc.ArtifactType, sigstore.SigstoreBundleMediaTypePrefix) {
 		return false
 	}
-	if pred := desc.Annotations[supply.BundlePredicateAnnotation]; pred != "" && pred != supply.CosignSignPredicateType {
+	if pred := desc.Annotations[sigstore.BundlePredicateAnnotation]; pred != "" && pred != sigstore.CosignSignPredicateType {
 		return false
 	}
 	return true
@@ -186,7 +186,7 @@ func fetchSingleBundleLayer(manifestRef name.Digest, ro []remote.Option) ([]byte
 	if err != nil {
 		return nil, false, fmt.Errorf("read referrer manifest: %w", err)
 	}
-	if pred := manifest.Annotations[supply.BundlePredicateAnnotation]; pred != "" && pred != supply.CosignSignPredicateType {
+	if pred := manifest.Annotations[sigstore.BundlePredicateAnnotation]; pred != "" && pred != sigstore.CosignSignPredicateType {
 		return nil, false, nil
 	}
 	layers, err := img.Layers()
@@ -200,10 +200,10 @@ func fetchSingleBundleLayer(manifestRef name.Digest, ro []remote.Option) ([]byte
 	if err != nil {
 		return nil, false, fmt.Errorf("read referrer layer media type: %w", err)
 	}
-	if !strings.HasPrefix(string(mt), supply.SigstoreBundleMediaTypePrefix) {
+	if !strings.HasPrefix(string(mt), sigstore.SigstoreBundleMediaTypePrefix) {
 		return nil, false, nil
 	}
-	b, err := readVerifiedLayerBytes(layers[0], supply.MaxSignatureBundleBytes)
+	b, err := readVerifiedLayerBytes(layers[0], sigstore.MaxSignatureBundleBytes)
 	if err != nil {
 		return nil, false, err
 	}
@@ -233,11 +233,11 @@ func fetchLegacySignatures(repo name.Repository, hexDigest string, ro []remote.O
 		if inspected >= maxLegacySigLayers || i >= len(layers) {
 			break
 		}
-		if string(desc.MediaType) != supply.SimpleSigningMediaType {
+		if string(desc.MediaType) != sigstore.SimpleSigningMediaType {
 			continue
 		}
 		inspected++
-		payload, rerr := readVerifiedLayerBytes(layers[i], supply.MaxSignatureBundleBytes)
+		payload, rerr := readVerifiedLayerBytes(layers[i], sigstore.MaxSignatureBundleBytes)
 		if rerr != nil {
 			if isContextErr(rerr) {
 				return nil, rerr
@@ -245,7 +245,7 @@ func fetchLegacySignatures(repo name.Repository, hexDigest string, ro []remote.O
 			continue
 		}
 		out = append(out, RegistrySignature{
-			Legacy: &supply.LegacyCosignSignature{
+			Legacy: &sigstore.LegacyCosignSignature{
 				Payload:              payload,
 				PayloadDigestHex:     desc.Digest.Hex,
 				SignatureB64:         desc.Annotations[cosignAnnotationSig],

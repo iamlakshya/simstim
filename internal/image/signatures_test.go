@@ -20,7 +20,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/static"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 	"github.com/iamlakshya/simstim/internal/supply/sigstoretest"
 )
 
@@ -77,7 +77,7 @@ func newSigTestRegistry(t *testing.T, disableRefAPI bool, refAPIStatus int) *sig
 
 func (tr *sigTestRegistry) pushReferrerBundle(t *testing.T, repoPath, subjectDigest string, bundleJSON []byte, predicateType string, useFallbackTag bool) {
 	t.Helper()
-	layer := static.NewLayer(bundleJSON, types.MediaType(supply.SigstoreBundleMediaTypeV03))
+	layer := static.NewLayer(bundleJSON, types.MediaType(sigstore.SigstoreBundleMediaTypeV03))
 	img := mutate.MediaType(empty.Image, types.OCIManifestSchema1)
 	img = mutate.ConfigMediaType(img, types.MediaType("application/vnd.oci.empty.v1+json"))
 	img, err := mutate.AppendLayers(img, layer)
@@ -88,7 +88,7 @@ func (tr *sigTestRegistry) pushReferrerBundle(t *testing.T, repoPath, subjectDig
 		"dev.sigstore.bundle.content": "dsse-envelope",
 	}
 	if predicateType != "" {
-		annos[supply.BundlePredicateAnnotation] = predicateType
+		annos[sigstore.BundlePredicateAnnotation] = predicateType
 	}
 	img = mutate.Annotations(img, annos).(v1.Image)
 	d, err := img.Digest()
@@ -112,7 +112,7 @@ func (tr *sigTestRegistry) pushReferrerBundle(t *testing.T, repoPath, subjectDig
 		MediaType:    types.OCIManifestSchema1,
 		Size:         int64(len(rawMan)),
 		Digest:       d,
-		ArtifactType: supply.SigstoreBundleMediaTypeV03,
+		ArtifactType: sigstore.SigstoreBundleMediaTypeV03,
 		Annotations:  annos,
 	}
 
@@ -146,9 +146,9 @@ func (tr *sigTestRegistry) pushReferrerBundle(t *testing.T, repoPath, subjectDig
 	}
 }
 
-func (tr *sigTestRegistry) pushLegacySig(t *testing.T, repoPath, subjectDigest string, sig supply.LegacyCosignSignature) {
+func (tr *sigTestRegistry) pushLegacySig(t *testing.T, repoPath, subjectDigest string, sig sigstore.LegacyCosignSignature) {
 	t.Helper()
-	layer := static.NewLayer(sig.Payload, types.MediaType(supply.SimpleSigningMediaType))
+	layer := static.NewLayer(sig.Payload, types.MediaType(sigstore.SimpleSigningMediaType))
 	annos := map[string]string{
 		cosignAnnotationSig:    sig.SignatureB64,
 		cosignAnnotationCert:   sig.CertPEM,
@@ -217,7 +217,7 @@ func TestVerifyImageSignatureReferrersFallbackLegacyAndErrors(t *testing.T) {
 	otherAuth := sigstoretest.NewAuthority(t)
 	wantID := "release@example.com"
 	wantIssuer := "https://accounts.google.com"
-	pol := supply.ImagePolicy{
+	pol := sigstore.ImagePolicy{
 		Identity:    wantID,
 		Issuer:      wantIssuer,
 		TrustedRoot: auth.TrustedRootPath,
@@ -228,7 +228,7 @@ func TestVerifyImageSignatureReferrersFallbackLegacyAndErrors(t *testing.T) {
 	dRef := pushSimpleSingleImage(t, reg.host, "acme/dev:v1")
 	refStr := reg.host + "/acme/dev:v1"
 	reg.pushReferrerBundle(t, "acme/dev", dRef, auth.SignBundleWithPredicate(t, "scanner@example.com", wantIssuer, dRef, "https://spdx.dev/Document"), "https://spdx.dev/Document", false)
-	reg.pushReferrerBundle(t, "acme/dev", dRef, auth.SignBundleV03(t, wantID, wantIssuer, dRef), supply.CosignSignPredicateType, false)
+	reg.pushReferrerBundle(t, "acme/dev", dRef, auth.SignBundleV03(t, wantID, wantIssuer, dRef), sigstore.CosignSignPredicateType, false)
 
 	sig, err := VerifyImageSignature(ctx, refStr, dRef, "amd64", nil, pol, PullOptions{Insecure: true})
 	if err != nil {
@@ -241,7 +241,7 @@ func TestVerifyImageSignatureReferrersFallbackLegacyAndErrors(t *testing.T) {
 	// 2. OCI 1.1 referrers fallback tag schema (sha256-<hex>) when /referrers/ returns 405.
 	regFallback := newSigTestRegistry(t, true, http.StatusMethodNotAllowed)
 	dFallback := pushSimpleSingleImage(t, regFallback.host, "acme/fb:v1")
-	regFallback.pushReferrerBundle(t, "acme/fb", dFallback, auth.SignBundleV03(t, wantID, wantIssuer, dFallback), supply.CosignSignPredicateType, true)
+	regFallback.pushReferrerBundle(t, "acme/fb", dFallback, auth.SignBundleV03(t, wantID, wantIssuer, dFallback), sigstore.CosignSignPredicateType, true)
 
 	sigFB, err := VerifyImageSignature(ctx, regFallback.host+"/acme/fb:v1", dFallback, "amd64", nil, pol, PullOptions{Insecure: true})
 	if err != nil {
@@ -274,7 +274,7 @@ func TestVerifyImageSignatureReferrersFallbackLegacyAndErrors(t *testing.T) {
 
 	// 5. Wrong identity -> image_signature naming actual signer and wanted identity.
 	dWrongID := pushSimpleSingleImage(t, reg.host, "acme/wrongid:v1")
-	reg.pushReferrerBundle(t, "acme/wrongid", dWrongID, auth.SignBundleV03(t, "ci@example.com", wantIssuer, dWrongID), supply.CosignSignPredicateType, false)
+	reg.pushReferrerBundle(t, "acme/wrongid", dWrongID, auth.SignBundleV03(t, "ci@example.com", wantIssuer, dWrongID), sigstore.CosignSignPredicateType, false)
 	_, err = VerifyImageSignature(ctx, reg.host+"/acme/wrongid:v1", dWrongID, "amd64", nil, pol, PullOptions{Insecure: true})
 	ie, ok = AsError(err)
 	if !ok || ie.Code != CodeSignature || !strings.Contains(ie.Message, "ci@example.com") || !strings.Contains(ie.Message, wantID) {
@@ -283,7 +283,7 @@ func TestVerifyImageSignatureReferrersFallbackLegacyAndErrors(t *testing.T) {
 
 	// 6. Unknown Sigstore key -> image_signature hinting to update or set trusted_root.
 	dUnknownKey := pushSimpleSingleImage(t, reg.host, "acme/unknownkey:v1")
-	reg.pushReferrerBundle(t, "acme/unknownkey", dUnknownKey, otherAuth.SignBundleV03(t, wantID, wantIssuer, dUnknownKey), supply.CosignSignPredicateType, false)
+	reg.pushReferrerBundle(t, "acme/unknownkey", dUnknownKey, otherAuth.SignBundleV03(t, wantID, wantIssuer, dUnknownKey), sigstore.CosignSignPredicateType, false)
 	_, err = VerifyImageSignature(ctx, reg.host+"/acme/unknownkey:v1", dUnknownKey, "amd64", nil, pol, PullOptions{Insecure: true})
 	ie, ok = AsError(err)
 	if !ok || ie.Code != CodeSignature || !strings.Contains(ie.Message, "Sigstore key") || !strings.Contains(ie.Hint, "trusted_root") {
@@ -296,7 +296,7 @@ func TestVerifyImageSignatureMultiArchPlatformCoverage(t *testing.T) {
 	auth := sigstoretest.NewAuthority(t)
 	wantID := "release@example.com"
 	wantIssuer := "https://accounts.google.com"
-	pol := supply.ImagePolicy{
+	pol := sigstore.ImagePolicy{
 		Identity:    wantID,
 		Issuer:      wantIssuer,
 		TrustedRoot: auth.TrustedRootPath,
@@ -333,7 +333,7 @@ func TestVerifyImageSignatureMultiArchPlatformCoverage(t *testing.T) {
 	}
 
 	// Sign ONLY the amd64 platform manifest (not the index, not arm64).
-	reg.pushReferrerBundle(t, "acme/multi", amdDigest.String(), auth.SignBundleV03(t, wantID, wantIssuer, amdDigest.String()), supply.CosignSignPredicateType, false)
+	reg.pushReferrerBundle(t, "acme/multi", amdDigest.String(), auth.SignBundleV03(t, wantID, wantIssuer, amdDigest.String()), sigstore.CosignSignPredicateType, false)
 
 	// Passing nil platforms forces ResolveDigestPlatforms by pinned digest.
 	sigAmd, err := VerifyImageSignature(ctx, refStr, idxDigest.String(), "amd64", nil, pol, PullOptions{Insecure: true})
@@ -352,7 +352,7 @@ func TestVerifyImageSignatureMultiArchPlatformCoverage(t *testing.T) {
 	}
 
 	// Now sign the index digest itself -> covers BOTH amd64 and arm64.
-	reg.pushReferrerBundle(t, "acme/multi", idxDigest.String(), auth.SignBundleV03(t, wantID, wantIssuer, idxDigest.String()), supply.CosignSignPredicateType, false)
+	reg.pushReferrerBundle(t, "acme/multi", idxDigest.String(), auth.SignBundleV03(t, wantID, wantIssuer, idxDigest.String()), sigstore.CosignSignPredicateType, false)
 	for _, arch := range []string{"amd64", "arm64"} {
 		sigIdx, err := VerifyImageSignature(ctx, refStr, idxDigest.String(), arch, nil, pol, PullOptions{Insecure: true})
 		if err != nil {

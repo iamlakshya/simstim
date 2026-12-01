@@ -1,4 +1,4 @@
-package supply_test
+package sigstore_test
 
 import (
 	"errors"
@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 	"github.com/iamlakshya/simstim/internal/supply/sigstoretest"
 )
 
 func TestEmbeddedTrustedRootLoads(t *testing.T) {
-	tr, raw, err := supply.LoadTrustedRoot("")
+	tr, raw, err := sigstore.LoadTrustedRoot("")
 	if err != nil {
 		t.Fatalf("LoadTrustedRoot(embedded): %v", err)
 	}
@@ -34,7 +34,7 @@ func TestImagePolicyValidateAndHash(t *testing.T) {
 	auth := sigstoretest.NewAuthority(t)
 
 	// Disabled policy is valid and produces an empty hash.
-	var empty supply.ImagePolicy
+	var empty sigstore.ImagePolicy
 	if empty.Enabled() {
 		t.Fatal("empty policy should be disabled")
 	}
@@ -46,7 +46,7 @@ func TestImagePolicyValidateAndHash(t *testing.T) {
 	}
 
 	// Missing issuer or identity, non-https issuer, and bad trusted_root fail.
-	badCases := []supply.ImagePolicy{
+	badCases := []sigstore.ImagePolicy{
 		{Identity: "release@example.com"},
 		{Issuer: "https://accounts.google.com"},
 		{Identity: "release@example.com", Issuer: "http://accounts.google.com"},
@@ -59,7 +59,7 @@ func TestImagePolicyValidateAndHash(t *testing.T) {
 	}
 
 	// Policy hash changes when identity, issuer, or trusted_root content changes.
-	p1 := supply.ImagePolicy{
+	p1 := sigstore.ImagePolicy{
 		Identity:    "release@example.com",
 		Issuer:      "https://accounts.google.com",
 		TrustedRoot: auth.TrustedRootPath,
@@ -102,7 +102,7 @@ func TestVerifySigstoreBundleAndLegacyOffline(t *testing.T) {
 	wantID := "release@example.com"
 	wantIssuer := "https://accounts.google.com"
 
-	pol := supply.ImagePolicy{
+	pol := sigstore.ImagePolicy{
 		Identity:    wantID,
 		Issuer:      wantIssuer,
 		TrustedRoot: auth.TrustedRootPath,
@@ -110,7 +110,7 @@ func TestVerifySigstoreBundleAndLegacyOffline(t *testing.T) {
 
 	// 1. Valid cosign v3 OCI 1.1 DSSE bundle (Rekor v1 inclusion proof + TSA).
 	bundleV3 := auth.SignBundleV03(t, wantID, wantIssuer, digestA)
-	vs, err := supply.VerifySigstoreBundle(pol, bundleV3, digestA)
+	vs, err := sigstore.VerifySigstoreBundle(pol, bundleV3, digestA)
 	if err != nil {
 		t.Fatalf("VerifySigstoreBundle(v3): %v", err)
 	}
@@ -120,13 +120,13 @@ func TestVerifySigstoreBundleAndLegacyOffline(t *testing.T) {
 
 	// 2. Valid cosign v3 DSSE bundle backed by Rekor v2 + TSA.
 	bundleRekorV2 := auth.SignBundleV03RekorV2(t, wantID, wantIssuer, digestA)
-	if _, err := supply.VerifySigstoreBundle(pol, bundleRekorV2, digestA); err != nil {
+	if _, err := sigstore.VerifySigstoreBundle(pol, bundleRekorV2, digestA); err != nil {
 		t.Fatalf("VerifySigstoreBundle(rekor v2): %v", err)
 	}
 
 	// 3. Valid legacy cosign .sig simple-signing signature.
 	legacy := auth.SignLegacy(t, wantID, wantIssuer, "ghcr.io/acme/dev", digestA)
-	vsLegacy, err := supply.VerifyLegacyCosignSignature(pol, legacy, digestA)
+	vsLegacy, err := sigstore.VerifyLegacyCosignSignature(pol, legacy, digestA)
 	if err != nil {
 		t.Fatalf("VerifyLegacyCosignSignature: %v", err)
 	}
@@ -136,54 +136,54 @@ func TestVerifySigstoreBundleAndLegacyOffline(t *testing.T) {
 
 	// 4. Wrong identity reports SigErrIdentity with actual identity.
 	wrongIDBundle := auth.SignBundleV03(t, "ci@example.com", wantIssuer, digestA)
-	_, err = supply.VerifySigstoreBundle(pol, wrongIDBundle, digestA)
-	var se *supply.ImageSignatureError
-	if !errors.As(err, &se) || se.Kind != supply.SigErrIdentity || se.ActualIdentity != "ci@example.com" {
+	_, err = sigstore.VerifySigstoreBundle(pol, wrongIDBundle, digestA)
+	var se *sigstore.ImageSignatureError
+	if !errors.As(err, &se) || se.Kind != sigstore.SigErrIdentity || se.ActualIdentity != "ci@example.com" {
 		t.Fatalf("wrong identity err = %v (%+v), want SigErrIdentity ci@example.com", err, se)
 	}
 
 	// 5. Wrong issuer reports SigErrIdentity with actual issuer.
 	wrongIssuerBundle := auth.SignBundleV03(t, wantID, "https://token.actions.githubusercontent.com", digestA)
-	_, err = supply.VerifySigstoreBundle(pol, wrongIssuerBundle, digestA)
-	if !errors.As(err, &se) || se.Kind != supply.SigErrIdentity || se.ActualIssuer != "https://token.actions.githubusercontent.com" {
+	_, err = sigstore.VerifySigstoreBundle(pol, wrongIssuerBundle, digestA)
+	if !errors.As(err, &se) || se.Kind != sigstore.SigErrIdentity || se.ActualIssuer != "https://token.actions.githubusercontent.com" {
 		t.Fatalf("wrong issuer err = %v (%+v), want SigErrIdentity wrong issuer", err, se)
 	}
 
 	// 6. Unknown Sigstore key (different trusted_root) reports SigErrUntrustedKey.
 	unknownKeyBundle := otherAuth.SignBundleV03(t, wantID, wantIssuer, digestA)
-	_, err = supply.VerifySigstoreBundle(pol, unknownKeyBundle, digestA)
-	if !errors.As(err, &se) || se.Kind != supply.SigErrUntrustedKey {
+	_, err = sigstore.VerifySigstoreBundle(pol, unknownKeyBundle, digestA)
+	if !errors.As(err, &se) || se.Kind != sigstore.SigErrUntrustedKey {
 		t.Fatalf("unknown key err = %v (%+v), want SigErrUntrustedKey", err, se)
 	}
 	// Also against embedded public-good root:
-	polEmbedded := supply.ImagePolicy{Identity: wantID, Issuer: wantIssuer}
-	_, err = supply.VerifySigstoreBundle(polEmbedded, bundleV3, digestA)
-	if !errors.As(err, &se) || se.Kind != supply.SigErrUntrustedKey {
+	polEmbedded := sigstore.ImagePolicy{Identity: wantID, Issuer: wantIssuer}
+	_, err = sigstore.VerifySigstoreBundle(polEmbedded, bundleV3, digestA)
+	if !errors.As(err, &se) || se.Kind != sigstore.SigErrUntrustedKey {
 		t.Fatalf("embedded root vs test CA err = %v (%+v), want SigErrUntrustedKey", err, se)
 	}
 
 	// 7. Digest mismatch fails for both v3 bundle and legacy .sig.
-	if _, err := supply.VerifySigstoreBundle(pol, bundleV3, digestB); err == nil {
+	if _, err := sigstore.VerifySigstoreBundle(pol, bundleV3, digestB); err == nil {
 		t.Fatal("expected error verifying bundle signed for digestA against digestB")
 	}
-	if _, err := supply.VerifyLegacyCosignSignature(pol, legacy, digestB); err == nil {
+	if _, err := sigstore.VerifyLegacyCosignSignature(pol, legacy, digestB); err == nil {
 		t.Fatal("expected error verifying legacy sig signed for digestA against digestB")
 	}
 
 	// 8. Non-signature attestation predicate (e.g. SPDX) and empty predicateType are rejected.
 	sbomBundle := auth.SignBundleWithPredicate(t, wantID, wantIssuer, digestA, "https://spdx.dev/Document")
-	if _, err := supply.VerifySigstoreBundle(pol, sbomBundle, digestA); err == nil {
+	if _, err := sigstore.VerifySigstoreBundle(pol, sbomBundle, digestA); err == nil {
 		t.Fatal("expected non-signature predicate bundle to be rejected")
 	}
 	emptyPredBundle := auth.SignBundleWithPredicate(t, wantID, wantIssuer, digestA, "")
-	if _, err := supply.VerifySigstoreBundle(pol, emptyPredBundle, digestA); err == nil {
+	if _, err := sigstore.VerifySigstoreBundle(pol, emptyPredBundle, digestA); err == nil {
 		t.Fatal("expected empty predicateType DSSE bundle to be rejected")
 	}
 
 	// 9. Legacy cosign signature with empty SignatureB64 returns a clean error (no %!w(<nil>)).
 	emptySig := legacy
 	emptySig.SignatureB64 = ""
-	if _, err := supply.VerifyLegacyCosignSignature(pol, emptySig, digestA); err == nil {
+	if _, err := sigstore.VerifyLegacyCosignSignature(pol, emptySig, digestA); err == nil {
 		t.Fatal("expected empty legacy signature to be rejected")
 	} else if strings.Contains(err.Error(), "%!w") || strings.Contains(err.Error(), "<nil>") {
 		t.Fatalf("empty legacy signature error has malformed formatting: %q", err.Error())
@@ -193,7 +193,7 @@ func TestVerifySigstoreBundleAndLegacyOffline(t *testing.T) {
 	badPEM := legacy
 	badPEM.CertPEM = strings.Replace(legacy.CertPEM, "BEGIN CERTIFICATE", "BEGIN PUBLIC KEY", 1)
 	badPEM.CertPEM = strings.Replace(badPEM.CertPEM, "END CERTIFICATE", "END PUBLIC KEY", 1)
-	if _, err := supply.VerifyLegacyCosignSignature(pol, badPEM, digestA); err == nil || !strings.Contains(err.Error(), "PEM certificate") {
+	if _, err := sigstore.VerifyLegacyCosignSignature(pol, badPEM, digestA); err == nil || !strings.Contains(err.Error(), "PEM certificate") {
 		t.Fatalf("non-CERTIFICATE leaf PEM err = %v, want PEM certificate error", err)
 	}
 }

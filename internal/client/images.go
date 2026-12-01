@@ -10,7 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/image"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 )
 
 // ImagesLockPath is the laptop-side image pin file (~/.config/<name>/images.lock).
@@ -24,7 +24,7 @@ var imageResolveFunc = func(ctx context.Context, ref string) (*image.Resolved, e
 
 // imageVerifyFunc fetches and verifies cosign signatures for a pinned digest on
 // the laptop. Tests may replace it with an offline stub.
-var imageVerifyFunc = func(ctx context.Context, ref, digest, arch string, platforms map[string]string, policy supply.ImagePolicy) (image.LockSignature, error) {
+var imageVerifyFunc = func(ctx context.Context, ref, digest, arch string, platforms map[string]string, policy sigstore.ImagePolicy) (image.LockSignature, error) {
 	return image.VerifyImageSignature(ctx, ref, digest, arch, platforms, policy, image.PullOptions{Keychain: authn.DefaultKeychain})
 }
 
@@ -286,7 +286,7 @@ func EnsurePinnedImageForStart(ctx context.Context, settings Settings, ref, host
 	}, nil
 }
 
-func ensureExistingPinForStart(ctx context.Context, lockPath string, entry image.LockEntry, arch string, policy supply.ImagePolicy, policyHash string) (ImagePinResult, error) {
+func ensureExistingPinForStart(ctx context.Context, lockPath string, entry image.LockEntry, arch string, policy sigstore.ImagePolicy, policyHash string) (ImagePinResult, error) {
 	if policy.Enabled() {
 		sig, err := verifyIfNeeded(ctx, entry.Ref, entry.Digest, arch, nil, entry, true, policy, policyHash)
 		if err != nil {
@@ -316,7 +316,7 @@ func verifyIfNeeded(
 	platforms map[string]string,
 	existing image.LockEntry,
 	hasExisting bool,
-	policy supply.ImagePolicy,
+	policy sigstore.ImagePolicy,
 	policyHash string,
 ) (*image.LockSignature, error) {
 	if hasExisting && existing.SatisfiesPolicy(arch, policy.Identity, policyHash) {

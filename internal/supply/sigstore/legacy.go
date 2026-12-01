@@ -1,4 +1,4 @@
-package supply
+package sigstore
 
 import (
 	"crypto/sha256"

@@ -1,6 +1,6 @@
-// Package supply loads and validates guest/supply.lock, builds and checks
-// release-manifest.json, and appends or verifies raw dm-verity trees for the
-// microvm boot pair (isolation spec 14.9.1 and 20.1).
+// Package supply manages pinned microvm boot-pair locks, release manifests,
+// verified runtime artefacts, dm-verity and fs-verity checks, and known-bad
+// runtime advisories (isolation spec 14.9.1, 20.1, 20.5 and 20.9).
 package supply
 
 import (

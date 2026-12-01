@@ -31,7 +31,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/image"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 	"github.com/iamlakshya/simstim/internal/supply/sigstoretest"
 )
 
@@ -71,7 +71,7 @@ func newCLISigRegistry(t *testing.T) *cliSigRegistry {
 
 func (r *cliSigRegistry) pushReferrerBundle(t *testing.T, repoPath, subjectDigest string, bundleJSON []byte) {
 	t.Helper()
-	layer := static.NewLayer(bundleJSON, types.MediaType(supply.SigstoreBundleMediaTypeV03))
+	layer := static.NewLayer(bundleJSON, types.MediaType(sigstore.SigstoreBundleMediaTypeV03))
 	img := mutate.MediaType(empty.Image, types.OCIManifestSchema1)
 	img = mutate.ConfigMediaType(img, types.MediaType("application/vnd.oci.empty.v1+json"))
 	img, err := mutate.AppendLayers(img, layer)
@@ -79,8 +79,8 @@ func (r *cliSigRegistry) pushReferrerBundle(t *testing.T, repoPath, subjectDiges
 		t.Fatal(err)
 	}
 	annos := map[string]string{
-		"dev.sigstore.bundle.content":    "dsse-envelope",
-		supply.BundlePredicateAnnotation: supply.CosignSignPredicateType,
+		"dev.sigstore.bundle.content":      "dsse-envelope",
+		sigstore.BundlePredicateAnnotation: sigstore.CosignSignPredicateType,
 	}
 	img = mutate.Annotations(img, annos).(v1.Image)
 	d, _ := img.Digest()
@@ -97,15 +97,15 @@ func (r *cliSigRegistry) pushReferrerBundle(t *testing.T, repoPath, subjectDiges
 		MediaType:    types.OCIManifestSchema1,
 		Size:         int64(len(rawMan)),
 		Digest:       d,
-		ArtifactType: supply.SigstoreBundleMediaTypeV03,
+		ArtifactType: sigstore.SigstoreBundleMediaTypeV03,
 		Annotations:  annos,
 	})
 	r.mu.Unlock()
 }
 
-func (r *cliSigRegistry) pushLegacySig(t *testing.T, repoPath, subjectDigest string, sig supply.LegacyCosignSignature) {
+func (r *cliSigRegistry) pushLegacySig(t *testing.T, repoPath, subjectDigest string, sig sigstore.LegacyCosignSignature) {
 	t.Helper()
-	layer := static.NewLayer(sig.Payload, types.MediaType(supply.SimpleSigningMediaType))
+	layer := static.NewLayer(sig.Payload, types.MediaType(sigstore.SimpleSigningMediaType))
 	annos := map[string]string{
 		"dev.cosignproject.cosign/signature":   sig.SignatureB64,
 		"dev.sigstore.cosign/certificate":      sig.CertPEM,

@@ -318,10 +318,6 @@ func TestRejectsFIFOWithoutHanging(t *testing.T) {
 		})
 		return err
 	})
-	assertRejectsPromptly("LoadTrustedRoot", func() error {
-		_, _, err := LoadTrustedRoot(fifoPath)
-		return err
-	})
 }
 
 func TestDigestMismatchHintRejectsInvalidHostNames(t *testing.T) {

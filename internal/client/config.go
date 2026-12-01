@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 )
 
 // Host is one saved host.
@@ -363,10 +363,10 @@ type ImagePolicySettings struct {
 	TrustedRoot string `toml:"trusted_root"`
 }
 
-// ToSupply converts the config table into a supply.ImagePolicy, expanding a
+// ToSupply converts the config table into a sigstore.ImagePolicy, expanding a
 // leading "~/" on TrustedRoot.
-func (p ImagePolicySettings) ToSupply() supply.ImagePolicy {
-	return supply.ImagePolicy{
+func (p ImagePolicySettings) ToSupply() sigstore.ImagePolicy {
+	return sigstore.ImagePolicy{
 		Identity:    strings.TrimSpace(p.Identity),
 		Issuer:      strings.TrimSpace(p.Issuer),
 		TrustedRoot: ExpandTildePath(p.TrustedRoot),

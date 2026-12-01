@@ -29,7 +29,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 )
 
 // Authority is an ephemeral offline Sigstore instance (Fulcio CA + Rekor + TSA)
@@ -67,7 +67,7 @@ func NewAuthority(t *testing.T) *Authority {
 // Rekor inclusion proof and RFC 3161 timestamp for digest ("sha256:<hex>").
 func (a *Authority) SignBundleV03(t *testing.T, identity, issuer, digest string) []byte {
 	t.Helper()
-	return a.SignBundleWithPredicate(t, identity, issuer, digest, supply.CosignSignPredicateType)
+	return a.SignBundleWithPredicate(t, identity, issuer, digest, sigstore.CosignSignPredicateType)
 }
 
 // SignBundleWithPredicate generates a v0.3 DSSE in-toto bundle with a custom
@@ -86,7 +86,7 @@ func (a *Authority) SignBundleWithPredicate(t *testing.T, identity, issuer, dige
 // by a Rekor v2 tiled hashedrekord inclusion proof and RFC 3161 timestamp.
 func (a *Authority) SignBundleV03RekorV2(t *testing.T, identity, issuer, digest string) []byte {
 	t.Helper()
-	stmtJSON := buildInTotoStatement(t, digest, supply.CosignSignPredicateType)
+	stmtJSON := buildInTotoStatement(t, digest, sigstore.CosignSignPredicateType)
 	ent, err := a.VS.AttestHashedRekordV2(identity, issuer, stmtJSON)
 	if err != nil {
 		t.Fatalf("VirtualSigstore.AttestHashedRekordV2: %v", err)
@@ -96,7 +96,7 @@ func (a *Authority) SignBundleV03RekorV2(t *testing.T, identity, issuer, digest 
 
 // SignLegacy generates a legacy cosign simple-signing payload, certificate,
 // Rekor SET bundle annotation and RFC 3161 timestamp for digest ("sha256:<hex>").
-func (a *Authority) SignLegacy(t *testing.T, identity, issuer, dockerRef, digest string) supply.LegacyCosignSignature {
+func (a *Authority) SignLegacy(t *testing.T, identity, issuer, dockerRef, digest string) sigstore.LegacyCosignSignature {
 	t.Helper()
 	payloadObj := map[string]any{
 		"critical": map[string]any{
@@ -167,7 +167,7 @@ func (a *Authority) SignLegacy(t *testing.T, identity, issuer, dockerRef, digest
 	}
 
 	sum := sha256.Sum256(payload)
-	return supply.LegacyCosignSignature{
+	return sigstore.LegacyCosignSignature{
 		Payload:              payload,
 		PayloadDigestHex:     hex.EncodeToString(sum[:]),
 		SignatureB64:         base64.StdEncoding.EncodeToString(sc.Signature()),

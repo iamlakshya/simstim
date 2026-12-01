@@ -8,7 +8,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/image"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 )
 
 func defaultPinResult(canonical, pinned, arch string) ImagePinResult {
@@ -26,10 +26,10 @@ func defaultPinResult(canonical, pinned, arch string) ImagePinResult {
 	}
 }
 
-func validateImagePolicy(settings Settings) (supply.ImagePolicy, string, error) {
+func validateImagePolicy(settings Settings) (sigstore.ImagePolicy, string, error) {
 	policy := settings.Sandbox.ImagePolicy.ToSupply()
 	if err := policy.Validate(); err != nil {
-		return supply.ImagePolicy{}, "", &UserError{
+		return sigstore.ImagePolicy{}, "", &UserError{
 			Msg:  err.Error(),
 			Hint: brand.Name + " config check",
 			Code: image.CodeSignature,
@@ -38,7 +38,7 @@ func validateImagePolicy(settings Settings) (supply.ImagePolicy, string, error) 
 	}
 	policyHash, err := policy.Hash()
 	if err != nil {
-		return supply.ImagePolicy{}, "", &UserError{
+		return sigstore.ImagePolicy{}, "", &UserError{
 			Msg:  err.Error(),
 			Hint: brand.Name + " config check",
 			Code: image.CodeSignature,

@@ -8,7 +8,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 )
 
 func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLInspection, expandTilde func(string) string) []ConfigFinding {
@@ -100,7 +100,7 @@ func validateSandboxImagePolicy(abbrev string, ip client.ImagePolicySettings, in
 	}
 	if trPath != "" {
 		expanded := expandTilde(trPath)
-		if _, _, err := supply.LoadTrustedRoot(expanded); err != nil {
+		if _, _, err := sigstore.LoadTrustedRoot(expanded); err != nil {
 			addErr("trusted_root", "sandbox.image_policy.trusted_root: "+err.Error())
 		}
 		if id == "" && iss == "" {

@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 )
 
 // VerifyImageSignature fetches and verifies cosign signatures for refStr@digest
@@ -18,7 +18,7 @@ func VerifyImageSignature(
 	ctx context.Context,
 	refStr, digest, arch string,
 	platforms map[string]string,
-	policy supply.ImagePolicy,
+	policy sigstore.ImagePolicy,
 	opts PullOptions,
 ) (LockSignature, error) {
 	policyHash, err := policy.Hash()
@@ -77,40 +77,40 @@ func VerifyImageSignature(
 func verifyOneDigest(
 	ctx context.Context,
 	refStr, targetDigest string,
-	policy supply.ImagePolicy,
+	policy sigstore.ImagePolicy,
 	opts PullOptions,
-) (*supply.VerifiedSignature, *supply.ImageSignatureError, error) {
+) (*sigstore.VerifiedSignature, *sigstore.ImageSignatureError, error) {
 	sigs, err := FetchSignatures(ctx, refStr, targetDigest, opts)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(sigs) == 0 {
-		return nil, &supply.ImageSignatureError{
-			Kind:         supply.SigErrMissing,
+		return nil, &sigstore.ImageSignatureError{
+			Kind:         sigstore.SigErrMissing,
 			WantIdentity: strings.TrimSpace(policy.Identity),
 			WantIssuer:   strings.TrimSpace(policy.Issuer),
 		}, nil
 	}
-	var bestErr *supply.ImageSignatureError
+	var bestErr *sigstore.ImageSignatureError
 	for _, s := range sigs {
 		var (
-			vs   supply.VerifiedSignature
+			vs   sigstore.VerifiedSignature
 			verr error
 		)
 		if s.Legacy != nil {
-			vs, verr = supply.VerifyLegacyCosignSignature(policy, *s.Legacy, targetDigest)
+			vs, verr = sigstore.VerifyLegacyCosignSignature(policy, *s.Legacy, targetDigest)
 		} else {
-			vs, verr = supply.VerifySigstoreBundle(policy, s.BundleJSON, targetDigest)
+			vs, verr = sigstore.VerifySigstoreBundle(policy, s.BundleJSON, targetDigest)
 		}
 		if verr == nil {
 			return &vs, nil, nil
 		}
-		var se *supply.ImageSignatureError
+		var se *sigstore.ImageSignatureError
 		if errors.As(verr, &se) {
 			bestErr = pickBetterSigError(bestErr, se)
 		} else {
-			bestErr = pickBetterSigError(bestErr, &supply.ImageSignatureError{
-				Kind:   supply.SigErrInvalid,
+			bestErr = pickBetterSigError(bestErr, &sigstore.ImageSignatureError{
+				Kind:   sigstore.SigErrInvalid,
 				Detail: verr.Error(),
 				Err:    verr,
 			})
@@ -119,7 +119,7 @@ func verifyOneDigest(
 	return nil, bestErr, nil
 }
 
-func pickBetterSigError(a, b *supply.ImageSignatureError) *supply.ImageSignatureError {
+func pickBetterSigError(a, b *sigstore.ImageSignatureError) *sigstore.ImageSignatureError {
 	if a == nil {
 		return b
 	}
@@ -132,26 +132,26 @@ func pickBetterSigError(a, b *supply.ImageSignatureError) *supply.ImageSignature
 	return a
 }
 
-func sigErrRank(k supply.SigErrorKind) int {
+func sigErrRank(k sigstore.SigErrorKind) int {
 	switch k {
-	case supply.SigErrIdentity:
+	case sigstore.SigErrIdentity:
 		return 4
-	case supply.SigErrUntrustedKey:
+	case sigstore.SigErrUntrustedKey:
 		return 3
-	case supply.SigErrInvalid:
+	case sigstore.SigErrInvalid:
 		return 2
-	case supply.SigErrMissing:
+	case sigstore.SigErrMissing:
 		return 1
 	default:
 		return 0
 	}
 }
 
-func formatSignatureError(refStr, digest string, policy supply.ImagePolicy, se *supply.ImageSignatureError) *Error {
+func formatSignatureError(refStr, digest string, policy sigstore.ImagePolicy, se *sigstore.ImageSignatureError) *Error {
 	label := digestRefLabel(refStr, digest)
 	wantID := strings.TrimSpace(policy.Identity)
 	wantIssuer := strings.TrimSpace(policy.Issuer)
-	if se == nil || se.Kind == supply.SigErrMissing {
+	if se == nil || se.Kind == sigstore.SigErrMissing {
 		return &Error{
 			Code:    CodeSignature,
 			Message: label + " has no signature",
@@ -159,7 +159,7 @@ func formatSignatureError(refStr, digest string, policy supply.ImagePolicy, se *
 		}
 	}
 	switch se.Kind {
-	case supply.SigErrIdentity:
+	case sigstore.SigErrIdentity:
 		if se.ActualIdentity != "" && se.ActualIdentity != wantID {
 			return &Error{
 				Code:    CodeSignature,
@@ -182,7 +182,7 @@ func formatSignatureError(refStr, digest string, policy supply.ImagePolicy, se *
 			Hint:    "Sign it with cosign, or change `[sandbox.image_policy]` in config.toml.",
 			Err:     se,
 		}
-	case supply.SigErrUntrustedKey:
+	case sigstore.SigErrUntrustedKey:
 		return &Error{
 			Code:    CodeSignature,
 			Message: fmt.Sprintf("the signature of %s uses a Sigstore key that this client does not know", label),
