@@ -302,7 +302,7 @@ func appendAccountVerifyAndSummary(b *strings.Builder) {
 	b.WriteString("# 4. Enable systemd linger when systemd is active.\n")
 	b.WriteString("if command -v loginctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then\n")
 	b.WriteString("    if [ ! -f \"/var/lib/systemd/linger/$ACCOUNT\" ]; then\n")
-	b.WriteString("        loginctl enable-linger \"$ACCOUNT\"\n")
+	b.WriteString("        loginctl enable-linger \"$ACCOUNT\" 9>&-\n")
 	b.WriteString("        ENABLED_LINGER=1\n")
 	b.WriteString("        write_state\n")
 	b.WriteString("    fi\n")

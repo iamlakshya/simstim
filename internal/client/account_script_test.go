@@ -827,12 +827,75 @@ func TestAccountScriptLockingTryHintsAndSharedHelpers(t *testing.T) {
 		if strings.Contains(sc, `echo "error:`) {
 			t.Errorf("%s script still contains bare echo \"error: without die/Try:", name)
 		}
+		if strings.Contains(sc, `rm -f -- "$LOCK_FILE"`) {
+			t.Errorf("%s script must not unlink $LOCK_FILE under flock", name)
+		}
 		for _, helper := range []string{"die()", "find_sshd()", "reload_sshd()", "acquire_lock()", "release_lock()"} {
 			if !strings.Contains(sc, helper) {
 				t.Errorf("%s script missing shared helper %s", name, helper)
 			}
 		}
 	}
+
+	// FD 9 (root flock lockfile) must be closed before run_as_account,
+	// reload_sshd and loginctl, and flock lockfile must not be unlinked on exit.
+	t.Run("flock closes FD 9 in children and preserves lockfile inode", func(t *testing.T) {
+		root, binDir := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		fdCheck := `
+if (: >&9) 2>/dev/null || { [ -d "/proc/$$/fd" ] && [ -e "/proc/$$/fd/9" ]; }; then
+  echo "FD 9 leaked to $0" >&2
+  exit 42
+fi
+`
+		runuserHit := filepath.Join(root, "runuser.checked")
+		systemctlHit := filepath.Join(root, "systemctl.checked")
+		loginctlHit := filepath.Join(root, "loginctl.checked")
+		if err := os.WriteFile(filepath.Join(binDir, "runuser"), []byte("#!/bin/sh\n"+fdCheck+": > \""+runuserHit+"\"\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--\" ]; then shift; break; fi\n  shift\ndone\nexec \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "systemctl"), []byte("#!/bin/sh\n"+fdCheck+": > \""+systemctlHit+"\"\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "loginctl"), []byte("#!/bin/sh\n"+fdCheck+": > \""+loginctlHit+"\"\ncase \"$1\" in\n  enable-linger) : > \""+root+"/var/lib/systemd/linger/$2\" ;;\n  disable-linger) rm -f \""+root+"/var/lib/systemd/linger/$2\" ;;\n  terminate-user) ;;\nesac\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		setupPath := filepath.Join(root, "setup.sh")
+		if err := os.WriteFile(setupPath, []byte(rewriteAccountScript(plan.Script, root)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pubPath := filepath.Join(root, "laptop.pub")
+		if err := os.WriteFile(pubPath, []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestLaptopKey1234567890 laptop@example\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runSandboxedScript(t, setupPath, binDir, pubPath); err != nil {
+			t.Fatalf("setup with FD 9 guard failed: %v\n%s", err, out)
+		}
+		for _, hit := range []string{runuserHit, systemctlHit, loginctlHit} {
+			if _, err := os.Stat(hit); err != nil {
+				t.Errorf("expected FD 9 guard stub to run (%s): %v", hit, err)
+			}
+		}
+
+		if _, err := exec.LookPath("flock"); err == nil {
+			lockFile := filepath.Join(root, "var/lib", brand.Name, "account", ".worker.lock")
+			fiSetup, err := os.Stat(lockFile)
+			if err != nil {
+				t.Fatalf("lock file missing after flock setup (was unlinked): %v", err)
+			}
+			undoPath := filepath.Join(root, "var/lib", brand.Name, "account/worker/undo.sh")
+			if out, err := runSandboxedScript(t, undoPath, binDir); err != nil {
+				t.Fatalf("undo with FD 9 guard failed: %v\n%s", err, out)
+			}
+			fiUndo, err := os.Stat(lockFile)
+			if err != nil {
+				t.Fatalf("lock file missing after flock undo (was unlinked): %v", err)
+			}
+			if !os.SameFile(fiSetup, fiUndo) {
+				t.Fatalf("lock file inode changed across setup and undo (unlinked and recreated)")
+			}
+		}
+	})
 
 	// Unreadable public key error prints both Error: and Try:.
 	t.Run("unreadable pubkey prints Error and Try", func(t *testing.T) {
