@@ -300,18 +300,18 @@ func TestResolveWalledCustomCommandMirroredWorkspaceAndTraversal(t *testing.T) {
 	rootfs := t.TempDir()
 	const img = "test-image"
 	// Mirrored laptop workspace path is allowed.
-	got, err := resolveWalledCustomCommand("/Users/alice/repo/scripts/run.sh", "/Users/alice/repo", rootfs, img)
-	if err != nil || got != "/Users/alice/repo/scripts/run.sh" {
+	got, err := resolveWalledCustomCommand("/laptop/repo/scripts/run.sh", "/laptop/repo", rootfs, img)
+	if err != nil || got != "/laptop/repo/scripts/run.sh" {
 		t.Fatalf("mirrored workspace script = (%q, %v)", got, err)
 	}
 	// Traversal out of wsGuest or ./ must be cleaned and rejected when absent from rootfs.
 	for _, bad := range []string{
-		"/Users/alice/repo/../../usr/bin/nonexistent",
+		"/laptop/repo/../../usr/bin/nonexistent",
 		"/work/../../usr/bin/nonexistent",
 		"/opt/agents/../etc/shadow",
 		"./../../usr/bin/nonexistent",
 	} {
-		if got, err := resolveWalledCustomCommand(bad, "/Users/alice/repo", rootfs, img); err == nil {
+		if got, err := resolveWalledCustomCommand(bad, "/laptop/repo", rootfs, img); err == nil {
 			t.Errorf("traversal path %q unexpectedly succeeded with %q", bad, got)
 		}
 	}
@@ -323,8 +323,8 @@ func TestProcessAgentArgvExpandsTildeAgainstGuestHome(t *testing.T) {
 	if len(outDefault) != 1 || outDefault[0] != process.GuestHome+"/bin/tool" {
 		t.Fatalf("default guestHome tilde = %v, want [%s/bin/tool]", outDefault, process.GuestHome)
 	}
-	outMirrored, _, _ := processAgentArgv([]string{"~/bin/tool"}, NewArgs{GuestHome: "/Users/alice"}, agents.Agent{}, false, false, "")
-	if len(outMirrored) != 1 || outMirrored[0] != "/Users/alice/bin/tool" {
-		t.Fatalf("mirrored guestHome tilde = %v, want [/Users/alice/bin/tool]", outMirrored)
+	outMirrored, _, _ := processAgentArgv([]string{"~/bin/tool"}, NewArgs{GuestHome: "/laptop/user"}, agents.Agent{}, false, false, "")
+	if len(outMirrored) != 1 || outMirrored[0] != "/laptop/user/bin/tool" {
+		t.Fatalf("mirrored guestHome tilde = %v, want [/laptop/user/bin/tool]", outMirrored)
 	}
 }
