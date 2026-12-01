@@ -323,3 +323,23 @@ func TestRejectsFIFOWithoutHanging(t *testing.T) {
 		return err
 	})
 }
+
+func TestDigestMismatchHintRejectsInvalidHostNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		host string
+		want string
+	}{
+		{"my-vps", "host upgrade my-vps"},
+		{"box_1.local", "host upgrade box_1.local"},
+		{"-foo", "host upgrade <host>"},
+		{"bad host", "host upgrade <host>"},
+		{"bad;id", "host upgrade <host>"},
+		{"", "host upgrade <host>"},
+	} {
+		err := newDigestMismatchError(VerifiedSpec{Name: "VMM", HostName: tc.host}, "size mismatch")
+		if !strings.HasSuffix(err.Hint, tc.want) {
+			t.Errorf("host %q: Hint = %q, want suffix %q", tc.host, err.Hint, tc.want)
+		}
+	}
+}

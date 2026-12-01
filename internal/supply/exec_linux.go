@@ -174,7 +174,7 @@ func newDigestMismatchError(spec VerifiedSpec, detail string) *DigestMismatchErr
 	hint := brand.Name + " host upgrade <host>"
 	if host != "" {
 		msg = "the " + label + " on " + host + " does not match the digest in this client"
-		hint = brand.Name + " host upgrade " + shellQuoteHost(host)
+		hint = brand.Name + " host upgrade " + safeHostHint(host)
 	}
 	return &DigestMismatchError{
 		Code:   CodeDigestMismatch,
@@ -186,13 +186,16 @@ func newDigestMismatchError(spec VerifiedSpec, detail string) *DigestMismatchErr
 	}
 }
 
-func shellQuoteHost(s string) string {
+func safeHostHint(s string) string {
+	if s == "" || s[0] == '-' {
+		return "<host>"
+	}
 	for i := range len(s) {
 		c := s[i]
 		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
 			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':'
 		if !ok {
-			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+			return "<host>"
 		}
 	}
 	return s
