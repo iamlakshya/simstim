@@ -248,7 +248,8 @@ func WriteRootUndoScript(dir, hostName, script string) (path, sum string, err er
 	return writeRootScriptFile(dir, "root-undo", hostName, script)
 }
 
-func writeRootScriptFile(dir, kind, hostName, script string) (path, sum string, err error) {
+// sanitizeHostFilename turns hostName into a safe single filename component.
+func sanitizeHostFilename(hostName string) string {
 	safe := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
 			return r
@@ -257,8 +258,13 @@ func writeRootScriptFile(dir, kind, hostName, script string) (path, sum string, 
 	}, hostName)
 	safe = strings.Trim(safe, ".")
 	if safe == "" {
-		safe = "host"
+		return "host"
 	}
+	return safe
+}
+
+func writeRootScriptFile(dir, kind, hostName, script string) (path, sum string, err error) {
+	safe := sanitizeHostFilename(hostName)
 	path = filepath.Join(dir, fmt.Sprintf("%s-%s-%s.sh", brand.Name, kind, safe))
 	if err := writePrivateAtomic(path, []byte(script)); err != nil {
 		return "", "", err

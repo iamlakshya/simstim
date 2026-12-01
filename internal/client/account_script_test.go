@@ -804,11 +804,124 @@ func TestAccountScriptIncludeVariantsAccessChecksAndRollbacks(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, err := runSandboxedScript(t, setupPath, binDir, badPub)
-		if err == nil || !strings.Contains(out, "raw OpenSSH public key") {
+		if err == nil || !strings.Contains(out, "raw OpenSSH public key") || !strings.Contains(out, "Try:") {
 			t.Fatalf("bad pubkey: err=%v\n%s", err, out)
 		}
 		if _, statErr := os.Stat(filepath.Join(root, "home/worker")); !os.IsNotExist(statErr) {
 			t.Fatalf("account was created despite invalid pubkey")
 		}
 	})
+}
+
+func TestAccountScriptLockingTryHintsAndSharedHelpers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Linux account script execution is Unix-only")
+	}
+	plan, err := client.BuildAccountScript("my-vps", "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Static checks: no bare "error:" exits left without Try: hints, and shared
+	// find_sshd/reload_sshd/acquire_lock/die helpers appear in both scripts.
+	for name, sc := range map[string]string{"setup": plan.Script, "undo": plan.UndoScript} {
+		if strings.Contains(sc, `echo "error:`) {
+			t.Errorf("%s script still contains bare echo \"error: without die/Try:", name)
+		}
+		for _, helper := range []string{"die()", "find_sshd()", "reload_sshd()", "acquire_lock()", "release_lock()"} {
+			if !strings.Contains(sc, helper) {
+				t.Errorf("%s script missing shared helper %s", name, helper)
+			}
+		}
+	}
+
+	// Unreadable public key error prints both Error: and Try:.
+	t.Run("unreadable pubkey prints Error and Try", func(t *testing.T) {
+		root, binDir := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		setupPath := filepath.Join(root, "setup.sh")
+		if err := os.WriteFile(setupPath, []byte(rewriteAccountScript(plan.Script, root)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runSandboxedScript(t, setupPath, binDir, filepath.Join(root, "missing.pub"))
+		if err == nil || !strings.Contains(out, "Error:") || !strings.Contains(out, "Try:") {
+			t.Fatalf("missing pubkey = (err=%v, out=%q), want Error: and Try:", err, out)
+		}
+	})
+
+	// Concurrent invocation is refused while the per-account lock is held.
+	t.Run("concurrent lock refuses second setup and undo", func(t *testing.T) {
+		root, binDir := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		setupPath := filepath.Join(root, "setup.sh")
+		if err := os.WriteFile(setupPath, []byte(rewriteAccountScript(plan.Script, root)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		undoPath := filepath.Join(root, "undo-direct.sh")
+		if err := os.WriteFile(undoPath, []byte(rewriteAccountScript(plan.UndoScript, root)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Hold the per-account lock via a background flock (or pre-created lock dir
+		// if flock is unavailable on PATH).
+		acctBase := filepath.Join(root, "var/lib", brand.Name, "account")
+		if err := os.MkdirAll(acctBase, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := exec.LookPath("flock"); err == nil {
+			lockFile := filepath.Join(acctBase, ".worker.lock")
+			readyFile := filepath.Join(root, "lock.ready")
+			holdCtx, holdCancel := context.WithCancel(context.Background())
+			defer holdCancel()
+			holder := exec.CommandContext(holdCtx, "sh", "-c",
+				`exec 9>>"$1"; flock -n 9 || exit 2; : > "$2"; sleep 30`, "_", lockFile, readyFile)
+			if err := holder.Start(); err != nil {
+				t.Fatalf("start lock holder: %v", err)
+			}
+			defer func() {
+				holdCancel()
+				_ = holder.Wait()
+			}()
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(readyFile); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if _, err := os.Stat(readyFile); err != nil {
+				t.Fatal("lock holder never acquired lock")
+			}
+
+			out, err := runSandboxedScript(t, setupPath, binDir)
+			if err == nil || !strings.Contains(out, "already running") || !strings.Contains(out, "Try:") {
+				t.Fatalf("contended setup = (err=%v, out=%q), want lock refusal with Try:", err, out)
+			}
+			outUndo, errUndo := runSandboxedScript(t, undoPath, binDir)
+			if errUndo == nil || !strings.Contains(outUndo, "already running") || !strings.Contains(outUndo, "Try:") {
+				t.Fatalf("contended undo = (err=%v, out=%q), want lock refusal with Try:", errUndo, outUndo)
+			}
+		} else {
+			lockDir := filepath.Join(acctBase, ".worker.lock.d")
+			if err := os.Mkdir(lockDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runSandboxedScript(t, setupPath, binDir)
+			if err == nil || !strings.Contains(out, "already running") || !strings.Contains(out, "Try:") {
+				t.Fatalf("contended setup (mkdir fallback) = (err=%v, out=%q)", err, out)
+			}
+		}
+	})
+
+	// Shared filename sanitisation matches between AccountScriptFileName and WriteRootUndoScript.
+	if got := client.AccountScriptFileName("..my/host.."); got != brand.Name+"-account-my-host.sh" {
+		t.Fatalf("AccountScriptFileName(..my/host..) = %q, want %s-account-my-host.sh", got, brand.Name)
+	}
+	if got := client.AccountScriptFileName("..."); got != brand.Name+"-account-host.sh" {
+		t.Fatalf("AccountScriptFileName(...) = %q, want %s-account-host.sh", got, brand.Name)
+	}
+	undoPath, _, err := client.WriteRootUndoScript(t.TempDir(), "..my/host..", "#!/bin/sh\n")
+	if err != nil {
+		t.Fatalf("WriteRootUndoScript: %v", err)
+	}
+	if base := filepath.Base(undoPath); base != brand.Name+"-root-undo-my-host.sh" {
+		t.Fatalf("WriteRootUndoScript basename = %q, want %s-root-undo-my-host.sh", base, brand.Name)
+	}
 }
