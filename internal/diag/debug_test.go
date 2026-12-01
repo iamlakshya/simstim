@@ -376,3 +376,53 @@ func TestFreePathReturnsErrorsAndSuffixesCollisions(t *testing.T) {
 		t.Fatalf("FreePath(notDir) = %q, nil; want error", got)
 	}
 }
+
+func TestRuntimeStopWaitsForAutoSave(t *testing.T) {
+	dir := t.TempDir()
+	run, err := StartRun(AllCats, RunOptions{
+		Path:    filepath.Join(dir, "autosave.jsonl"),
+		Start:   Record{Side: "client"},
+		Runtime: RuntimeOptions{Dir: dir, Max: FolderMax, Prefix: "autosave-", Flight: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := run.Runtime()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	rt.beforeAutoSave = func() {
+		close(entered)
+		<-release
+	}
+
+	rt.AutoSave("test")
+	<-entered
+
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- run.Stop("exit")
+	}()
+
+	select {
+	case err := <-stopped:
+		t.Fatalf("Stop returned before in-flight AutoSave finished (err=%v)", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(release)
+	if err := <-stopped; err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "autosave-"+AutoMark+"flight-*.trace"))
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 auto-saved trace written before Stop returned, got %v", matches)
+	}
+
+	// AutoSave after Stop must not spawn new saves.
+	rt.lastAuto.Store(0)
+	rt.AutoSave("after-stop")
+	matchesAfter, _ := filepath.Glob(filepath.Join(dir, "autosave-"+AutoMark+"flight-*.trace"))
+	if len(matchesAfter) != 1 {
+		t.Fatalf("AutoSave after Stop wrote extra traces: %v", matchesAfter)
+	}
+}

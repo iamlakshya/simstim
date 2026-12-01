@@ -141,7 +141,3 @@ func (s *lineSink) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
-
-// Discard is a logger that writes nothing: the debug lines of a process
-// whose debug is off.
-var Discard = slog.New(slog.DiscardHandler)

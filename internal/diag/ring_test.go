@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
@@ -107,5 +108,19 @@ func TestFormatRecord(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("FormatRecord = %q, missing %q", got, want)
 		}
+	}
+}
+
+func TestBoundRingFieldPreservesUTF8Boundaries(t *testing.T) {
+	// Place a 2-byte UTF-8 rune ('é') straddling byte index maxRingFieldBytes.
+	in := strings.Repeat("a", maxRingFieldBytes-1) + "ééé"
+	r := NewRing(4)
+	r.Add(Record{Ev: EvLog, Text: in})
+	got := r.Last(1)[0].Text
+	if !utf8.ValidString(got) {
+		t.Fatalf("boundRingField produced invalid UTF-8: %q", got)
+	}
+	if !strings.HasSuffix(got, "...") || len(got) > maxRingFieldBytes+3 {
+		t.Fatalf("unexpected bounded text: len=%d got=%q", len(got), got)
 	}
 }

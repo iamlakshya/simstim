@@ -70,7 +70,12 @@ type Runtime struct {
 	fr     *trace.FlightRecorder
 
 	saveMu   sync.Mutex // one save at a time
+	autoMu   sync.Mutex // guards autoDone and autoWG.Add
+	autoDone bool
+	autoWG   sync.WaitGroup
 	lastAuto atomic.Int64
+
+	beforeAutoSave func() // test hook called inside AutoSave goroutine before save
 }
 
 // StartRuntime starts recording into f. A part that cannot start, such as a
@@ -78,7 +83,7 @@ type Runtime struct {
 func StartRuntime(f *File, o RuntimeOptions) *Runtime {
 	ctx, cancel := context.WithCancel(context.Background())
 	if o.Log == nil {
-		o.Log = Discard
+		o.Log = slog.New(slog.DiscardHandler)
 	}
 	r := &Runtime{f: f, o: o, cancel: cancel, done: make(chan struct{})}
 	if o.CPU {
@@ -112,6 +117,10 @@ func (r *Runtime) Stop() error {
 	}
 	r.cancel()
 	<-r.done
+	r.autoMu.Lock()
+	r.autoDone = true
+	r.autoMu.Unlock()
+	r.autoWG.Wait()
 	var errs []error
 	if r.cpu != nil {
 		pprof.StopCPUProfile()
@@ -214,7 +223,21 @@ func (r *Runtime) AutoSave(reason string) {
 	if last != 0 && now-last < int64(AutoSaveEvery) || !r.lastAuto.CompareAndSwap(last, now) {
 		return
 	}
-	go func() { _, _ = r.save(reason, true) }()
+	r.autoMu.Lock()
+	if r.autoDone {
+		r.autoMu.Unlock()
+		return
+	}
+	r.autoWG.Add(1)
+	hook := r.beforeAutoSave
+	r.autoMu.Unlock()
+	go func() {
+		defer r.autoWG.Done()
+		if hook != nil {
+			hook()
+		}
+		_, _ = r.save(reason, true)
+	}()
 }
 
 const maxFreePathAttempts = 10_000

@@ -9,6 +9,7 @@
 package diag
 
 import (
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -157,7 +158,11 @@ type Memory struct {
 	CPUFull int64 `json:"cpu_full"`
 }
 
-var start, startSys = calibrateMono(time.Now, sysMono)
+var (
+	monoOnce sync.Once
+	start    time.Time
+	startSys int64
+)
 
 // calibrateMono pairs Go's monotonic clock with CLOCK_MONOTONIC using tight
 // bracketing so an OS preemption between the two reads at startup cannot leave
@@ -196,5 +201,8 @@ func Now() int64 {
 	if perCallMono {
 		return sysMono()
 	}
+	monoOnce.Do(func() {
+		start, startSys = calibrateMono(time.Now, sysMono)
+	})
 	return startSys + int64(time.Since(start))
 }

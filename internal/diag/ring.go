@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // DefaultRingCap is the number of recent debug records kept in memory by the
@@ -106,7 +107,11 @@ func boundRingField(s string) string {
 	if len(s) <= maxRingFieldBytes {
 		return s
 	}
-	return s[:maxRingFieldBytes] + "..."
+	cut := maxRingFieldBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
 }
 
 // FormatRecord formats one Record as a compact single line relative to origin
