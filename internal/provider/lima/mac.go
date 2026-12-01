@@ -86,7 +86,9 @@ func parseMajorVersion(ver string) (int, bool) {
 }
 
 func readMacOSVersion(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "sw_vers", "-productVersion").Output()
+	cmd := exec.CommandContext(ctx, "sw_vers", "-productVersion")
+	cmd.WaitDelay = subprocessWaitDelay
+	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("sw_vers -productVersion: %w", err)
 	}
@@ -94,7 +96,9 @@ func readMacOSVersion(ctx context.Context) (string, error) {
 }
 
 func readMacHardware(ctx context.Context) (cpus int, memBytes int64, err error) {
-	out, err := exec.CommandContext(ctx, "sysctl", "-n", "hw.ncpu", "hw.memsize").Output()
+	cmd := exec.CommandContext(ctx, "sysctl", "-n", "hw.ncpu", "hw.memsize")
+	cmd.WaitDelay = subprocessWaitDelay
+	out, err := cmd.Output()
 	if err != nil {
 		return 0, 0, fmt.Errorf("sysctl hw.ncpu hw.memsize: %w", err)
 	}

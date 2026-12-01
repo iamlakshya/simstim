@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/provider"
@@ -33,10 +31,7 @@ var (
 		h, _ := os.UserHomeDir()
 		return filepath.Join(h, "Library", "LaunchAgents")
 	}
-	sudoAvailable     = checkSudoNonInteractive
-	terminalAvailable = func() bool {
-		return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd()))
-	}
+	sudoAvailable   = checkSudoNonInteractive
 	bootWaitTimeout = 2 * time.Minute
 	bootWaitPoll    = time.Second
 )
@@ -108,7 +103,7 @@ func EnableAutostart(ctx context.Context, out io.Writer, inst, mode string, expl
 			return "", fmt.Errorf("stop %s before enabling boot autostart: %w", inst, err)
 		}
 		fmt.Fprintf(out, "  Enabling start at boot: %s autostart enable --condition=boot --keep-alive %s\n", bin, inst)
-		if err := runAutostart(ctx, bin, interactive, "autostart", "enable", "--condition=boot", "--keep-alive", inst); err != nil {
+		if err := runAutostart(ctx, out, bin, interactive, "autostart", "enable", "--condition=boot", "--keep-alive", inst); err != nil {
 			bootCmd := fmt.Sprintf("%s autostart enable --condition=boot --keep-alive %s", client.ShellQuote(bin), client.ShellQuote(inst))
 			return "", &client.UserError{
 				Msg:  fmt.Sprintf("could not enable start at boot for %s: %v", inst, err),
@@ -146,7 +141,7 @@ func DisableAutostart(ctx context.Context, inst string) error {
 		return nil
 	}
 	bin := limaCommand()
-	interactive := st == AutostartBoot && client.InputAllowed(ctx) && terminalAvailable()
+	interactive := st == AutostartBoot && client.InputAllowed(ctx) && client.StreamsFrom(ctx).Interactive
 	if st == AutostartBoot && !interactive && !sudoAvailable(ctx) {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("disabling start at boot for %s needs sudo, and input is off", inst),
@@ -154,7 +149,7 @@ func DisableAutostart(ctx context.Context, inst string) error {
 			Code: "autostart_sudo",
 		}
 	}
-	if err := runAutostart(ctx, bin, interactive, "autostart", "disable", inst); err != nil {
+	if err := runAutostart(ctx, nil, bin, interactive, "autostart", "disable", inst); err != nil {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("could not disable autostart for %s: %v", inst, err),
 			Hint: fmt.Sprintf("Run %s autostart disable %s, then destroy the host again.", client.ShellQuote(bin), client.ShellQuote(inst)),
@@ -206,7 +201,9 @@ func AutostartCheck(_ context.Context, h client.Host) (api.Check, bool) {
 	return c, true
 }
 
-func runAutostart(ctx context.Context, bin string, interactive bool, args ...string) error {
+const subprocessWaitDelay = 2 * time.Second
+
+func runAutostart(ctx context.Context, out io.Writer, bin string, interactive bool, args ...string) error {
 	if !interactive {
 		_, err := provider.Exec(ctx, install, bin, args...)
 		return err
@@ -215,10 +212,16 @@ func runAutostart(ctx context.Context, bin string, interactive bool, args ...str
 	if err != nil {
 		return &client.UserError{Msg: bin + " is not installed, or not on your PATH", Hint: install, Code: "tool_missing"}
 	}
+	st := client.StreamsFrom(ctx)
+	errOut := st.Err
+	if errOut == io.Discard && out != nil {
+		errOut = out
+	}
 	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
+	cmd.Stdin = st.In
+	cmd.Stdout = errOut
+	cmd.Stderr = errOut
+	cmd.WaitDelay = subprocessWaitDelay
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("%s %s: %w", bin, args[0], ctx.Err())
@@ -229,24 +232,34 @@ func runAutostart(ctx context.Context, bin string, interactive bool, args ...str
 }
 
 func waitRunning(ctx context.Context, inst string) error {
-	deadline := time.Now().Add(bootWaitTimeout)
+	wctx, cancel := context.WithTimeout(ctx, bootWaitTimeout)
+	defer cancel()
 	for {
-		in, err := find(ctx, inst)
+		in, err := find(wctx, inst)
 		if err == nil && in != nil && state(in.Status) == client.MachineRunning {
 			return nil
 		}
-		if time.Now().After(deadline) {
-			return &client.UserError{
-				Msg:  inst + " did not come back up after enabling autostart",
-				Hint: client.ShellQuote(limaCommand()) + " list",
-				Code: "lima_autostart",
-			}
+		if wctx.Err() != nil {
+			return waitRunningTimeoutErr(ctx, inst)
 		}
+		timer := time.NewTimer(bootWaitPoll)
 		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for %s to start: %w", inst, ctx.Err())
-		case <-time.After(bootWaitPoll):
+		case <-wctx.Done():
+			timer.Stop()
+			return waitRunningTimeoutErr(ctx, inst)
+		case <-timer.C:
 		}
+	}
+}
+
+func waitRunningTimeoutErr(ctx context.Context, inst string) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("wait for %s to start: %w", inst, ctx.Err())
+	}
+	return &client.UserError{
+		Msg:  inst + " did not come back up after enabling autostart",
+		Hint: client.ShellQuote(limaCommand()) + " list",
+		Code: "lima_autostart",
 	}
 }
 
@@ -256,6 +269,8 @@ func checkSudoNonInteractive(ctx context.Context) bool {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	err := exec.CommandContext(cctx, "sudo", "-n", "true").Run()
+	cmd := exec.CommandContext(cctx, "sudo", "-n", "true")
+	cmd.WaitDelay = subprocessWaitDelay
+	err := cmd.Run()
 	return err == nil && !errors.Is(cctx.Err(), context.DeadlineExceeded)
 }

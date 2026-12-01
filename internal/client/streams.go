@@ -14,6 +14,9 @@ type Streams struct {
 	In  io.Reader
 	Out io.Writer
 	Err io.Writer
+	// Interactive reports whether In and Err are attached to interactive
+	// terminals, allowing local subprocesses (such as sudo) to prompt.
+	Interactive bool
 }
 
 type streamsKey struct{}

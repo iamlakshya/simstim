@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -255,8 +256,9 @@ func (Provider) Open(h client.Host) (client.Lifecycle, error) {
 type vm struct {
 	h    client.Host
 	inst string
-	// last is what Status last read while the VM was running, so that
+	// mu guards last, which Status updates while the VM is running so that
 	// Transport need not ask again.
+	mu   sync.Mutex
 	last *instance
 }
 
@@ -271,7 +273,9 @@ func (v *vm) Status(ctx context.Context) (string, error) {
 	}
 	st := state(in.Status)
 	if st == client.MachineRunning {
+		v.mu.Lock()
 		v.last = in
+		v.mu.Unlock()
 	}
 	return st, nil
 }
@@ -316,9 +320,15 @@ func (v *vm) Destroy(ctx context.Context) error {
 // because Lima may pick a new local port.
 func (v *vm) Transport(ctx context.Context, interactive bool) (client.Transport, error) {
 	h := v.h
+	v.mu.Lock()
 	in := v.last
+	v.mu.Unlock()
 	if in == nil {
-		in, _ = find(ctx, v.inst)
+		var err error
+		in, err = find(ctx, v.inst)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if in != nil && in.SSHConfigFile != "" {
 		h.SSHConfig = in.SSHConfigFile

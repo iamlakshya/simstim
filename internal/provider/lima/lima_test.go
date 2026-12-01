@@ -9,7 +9,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -647,5 +649,81 @@ func TestCreateDeletesAVMThatDoesNotStartAgain(t *testing.T) {
 				t.Errorf("VM kept = %v, want %v", serr == nil, tc.kept)
 			}
 		})
+	}
+}
+
+func TestHostAgentLogReadsBoundedTailAndStopsOnReadError(t *testing.T) {
+	dir := t.TempDir()
+	// Write a >2x cap log with the fatal nested refusal only in the tail.
+	prefix := strings.Repeat("x", int(maxHostAgentLogBytes)*2)
+	tail := "\n{\"level\":\"fatal\",\"msg\":\"nested virtualization is not supported on this device\"}\n"
+	if err := os.WriteFile(filepath.Join(dir, "ha.stderr.log"), []byte(prefix+tail), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := hostAgentLog(context.Background(), dir)
+	if int64(len(got)) > maxHostAgentLogBytes {
+		t.Fatalf("len(hostAgentLog) = %d, exceeds cap %d", len(got), maxHostAgentLogBytes)
+	}
+	if !refusal(got) {
+		t.Fatalf("hostAgentLog tail missed refusal line: %q", got[max(0, len(got)-120):])
+	}
+
+	// A non-ENOENT error (ha.stderr.log is a directory) returns immediately
+	// rather than polling for haGrace/haWait.
+	errDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(errDir, "ha.stderr.log"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origWait, origGrace, origPoll := haWait, haGrace, haPoll
+	haWait, haGrace, haPoll = 5*time.Second, 2*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { haWait, haGrace, haPoll = origWait, origGrace, origPoll })
+
+	start := time.Now()
+	if got := hostAgentLog(context.Background(), errDir); got != "" {
+		t.Fatalf("hostAgentLog on unreadable path = %q, want empty", got)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("hostAgentLog polled %v on non-ENOENT read error", elapsed)
+	}
+}
+
+func TestVMTransportPropagatesFindErrorAndStatusRace(t *testing.T) {
+	dir := fakeLima(t, "linux")
+	ctx := context.Background()
+	h, err := Provider{}.Create(ctx, provider.Request{Name: "racevm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc, err := Provider{}.Open(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Concurrent Status and Transport calls must not race on vm.last.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 5 {
+				_, _ = lc.Status(ctx)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 5 {
+				_, _ = lc.Transport(ctx, false)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Fresh lifecycle (last == nil): find error must be propagated, not dropped.
+	t.Setenv("PATH", t.TempDir())
+	fresh, err := Provider{}.Open(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fresh.Transport(ctx, false); err == nil {
+		t.Fatalf("Transport with missing limactl (dir=%s) succeeded, want error", dir)
 	}
 }

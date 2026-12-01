@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -124,9 +125,12 @@ func refusal(text string) bool {
 	return false
 }
 
-// hostAgentLog reads ha.stderr.log of a VM whose start failed. Lima's host
-// agent sends the "exiting" event that ends `limactl start`, then removes
-// ha.pid, and only then logs its error (pkg/hostagent/hostagent.go:424-434,
+// maxHostAgentLogBytes caps each read of ha.stderr.log to its final 64 KiB.
+const maxHostAgentLogBytes = 64 << 10
+
+// hostAgentLog reads the tail of ha.stderr.log of a VM whose start failed.
+// Lima's host agent sends the "exiting" event that ends `limactl start`, then
+// removes ha.pid, and only then logs its error (pkg/hostagent/hostagent.go:424-434,
 // cmd/limactl/hostagent.go:59, cmd/limactl/main.go:56). So the log may not
 // hold the error yet. It is read again until it holds a fatal line, or the
 // host agent's process has gone, or for haGrace after ha.pid has gone, and
@@ -134,26 +138,56 @@ func refusal(text string) bool {
 func hostAgentLog(ctx context.Context, dir string) string {
 	deadline := time.Now().Add(haWait)
 	var gone time.Time
+	var lastLog string
+	logPath := filepath.Join(dir, "ha.stderr.log")
 	for {
 		// The process is checked before the log is read: a log read after
 		// the process has gone is complete.
 		pid, hasPID := haPID(dir)
 		exited := hasPID && !alive(pid)
-		b, _ := os.ReadFile(filepath.Join(dir, "ha.stderr.log"))
-		log := string(b)
+		log, err := readFileTail(logPath, maxHostAgentLogBytes)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				return lastLog
+			}
+		} else {
+			lastLog = log
+		}
 		now := time.Now()
 		if !hasPID && gone.IsZero() {
 			gone = now
 		}
-		if fatal(log) || exited || (!gone.IsZero() && now.Sub(gone) >= haGrace) || now.After(deadline) {
-			return log
+		if fatal(lastLog) || exited || (!gone.IsZero() && now.Sub(gone) >= haGrace) || now.After(deadline) {
+			return lastLog
 		}
+		timer := time.NewTimer(haPoll)
 		select {
 		case <-ctx.Done():
-			return log
-		case <-time.After(haPoll):
+			timer.Stop()
+			return lastLog
+		case <-timer.C:
 		}
 	}
+}
+
+func readFileTail(path string, maxBytes int64) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", path, err)
+	}
+	defer f.Close()
+	if maxBytes > 0 {
+		if info, err := f.Stat(); err == nil && info.Size() > maxBytes {
+			if _, err := f.Seek(-maxBytes, io.SeekEnd); err != nil {
+				return "", fmt.Errorf("seek %s: %w", path, err)
+			}
+		}
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	return string(b), nil
 }
 
 // fatal reports whether a host agent's log holds a fatal line, in the JSON

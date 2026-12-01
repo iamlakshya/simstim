@@ -379,9 +379,15 @@ func TestIOStreamsOverrides(t *testing.T) {
 	if ios.ColorEnabled() {
 		t.Fatal("ColorEnabled() = true with ErrTTY=false, want false")
 	}
+	if ios.ClientStreams().Interactive {
+		t.Fatal("ClientStreams().Interactive = true with ErrTTY=false, want false")
+	}
 	ios.ErrTTY = &tr
 	if !ios.ColorEnabled() {
 		t.Fatal("ColorEnabled() = false with ErrTTY=true, want true")
+	}
+	if !ios.ClientStreams().Interactive {
+		t.Fatal("ClientStreams().Interactive = false with InTTY=true and ErrTTY=true, want true")
 	}
 	t.Setenv("NO_COLOR", "1")
 	if ios.ColorEnabled() {

@@ -157,7 +157,12 @@ func (s *IOStreams) ColorEnabled() bool {
 // ClientStreams converts s into the client.Streams used for local subprocesses.
 func (s *IOStreams) ClientStreams() client.Streams {
 	st := s.normalized()
-	return client.Streams{In: st.In, Out: st.Out, Err: st.ErrOut}
+	return client.Streams{
+		In:          st.In,
+		Out:         st.Out,
+		Err:         st.ErrOut,
+		Interactive: st.IsInTTY() && st.IsErrTTY(),
+	}
 }
 
 func withIO(ctx context.Context, ios *IOStreams) context.Context {
