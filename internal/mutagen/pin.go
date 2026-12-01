@@ -3,11 +3,7 @@
 package mutagen
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +17,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 // PinnedVersion is the exact Mutagen release (MIT) pinned for --sync.
@@ -159,185 +156,64 @@ func pinnedReady(dir, bin string) bool {
 }
 
 func downloadChecked(ctx context.Context, dir, url, wantSHA string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", fmt.Errorf("build Mutagen download request: %w", err)
+	tmpPath, err := supply.DownloadChecked(ctx, pinnedClient, supply.DownloadOptions{
+		URL:         url,
+		Dir:         dir,
+		TempPattern: "mutagen-*.tgz.part",
+		WantSHA256:  wantSHA,
+		MaxBytes:    maxArchiveBytes,
+	})
+	if err == nil {
+		return tmpPath, nil
 	}
-	resp, err := pinnedClient.Do(req)
-	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return "", fmt.Errorf("download Mutagen %s: %w", PinnedVersion, ctx.Err())
-		}
+	var transportErr *supply.DownloadTransportError
+	var statusErr *supply.HTTPStatusError
+	var largeErr *supply.ArchiveTooLargeError
+	var digestErr *supply.ArchiveDigestError
+	switch {
+	case errors.As(err, &transportErr):
 		return "", &client.UserError{
-			Msg:  fmt.Sprintf("could not download Mutagen %s: %v", PinnedVersion, err),
+			Msg:  fmt.Sprintf("could not download Mutagen %s: %v", PinnedVersion, transportErr.Err),
 			Hint: "Check your internet connection and try again, or omit --sync to use pull.",
 			Code: "mutagen_download",
 		}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	case errors.As(err, &statusErr):
 		return "", &client.UserError{
-			Msg:  fmt.Sprintf("downloading Mutagen %s failed with HTTP %d", PinnedVersion, resp.StatusCode),
+			Msg:  fmt.Sprintf("downloading Mutagen %s failed with HTTP %d", PinnedVersion, statusErr.StatusCode),
 			Hint: "Try again later, or omit --sync to use pull.",
 			Code: "mutagen_download",
 		}
-	}
-	f, err := os.CreateTemp(dir, "mutagen-*.tgz.part")
-	if err != nil {
-		return "", fmt.Errorf("create temporary Mutagen archive: %w", err)
-	}
-	tmpPath := f.Name()
-	keep := false
-	defer func() {
-		_ = f.Close()
-		if !keep {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxArchiveBytes+1))
-	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return "", fmt.Errorf("read Mutagen %s archive: %w", PinnedVersion, ctx.Err())
-		}
+	case errors.As(err, &largeErr):
 		return "", &client.UserError{
-			Msg:  fmt.Sprintf("could not download Mutagen %s: %v", PinnedVersion, err),
-			Hint: "Check your internet connection and try again, or omit --sync to use pull.",
-			Code: "mutagen_download",
-		}
-	}
-	if n > maxArchiveBytes {
-		return "", &client.UserError{
-			Msg:  fmt.Sprintf("Mutagen %s archive is larger than %d MiB", PinnedVersion, maxArchiveBytes>>20),
+			Msg:  fmt.Sprintf("Mutagen %s archive is larger than %d MiB", PinnedVersion, largeErr.MaxBytes>>20),
 			Hint: "Do not use this download; check your network and try again.",
 			Code: "mutagen_digest",
 		}
-	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("close temporary Mutagen archive: %w", err)
-	}
-	gotSHA := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(gotSHA, wantSHA) {
+	case errors.As(err, &digestErr):
 		return "", &client.UserError{
-			Msg:  fmt.Sprintf("Mutagen %s archive SHA-256 did not match: got %s, want %s", PinnedVersion, gotSHA, wantSHA),
+			Msg:  fmt.Sprintf("Mutagen %s archive SHA-256 did not match: got %s, want %s", PinnedVersion, digestErr.Got, digestErr.Want),
 			Hint: "Do not use this download; check your network or try again later.",
 			Code: "mutagen_digest",
 		}
+	default:
+		return "", fmt.Errorf("download Mutagen %s: %w", PinnedVersion, err)
 	}
-	keep = true
-	return tmpPath, nil
 }
 
 func extractTarGz(archivePath, dst string) error {
-	f, err := os.Open(filepath.Clean(archivePath))
-	if err != nil {
-		return fmt.Errorf("open archive: %w", err)
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return fmt.Errorf("open gzip stream: %w", err)
-	}
-	defer gz.Close()
-
-	absDst, err := filepath.Abs(dst)
-	if err != nil {
-		return fmt.Errorf("resolve staging folder: %w", err)
-	}
-	root, err := os.OpenRoot(absDst)
-	if err != nil {
-		return fmt.Errorf("open staging folder: %w", err)
-	}
-	defer root.Close()
-
-	tr := tar.NewReader(gz)
-	var totalBytes int64
-	entries := 0
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("read tar entry: %w", err)
-		}
-		entries++
-		if entries > maxArchiveEntries {
-			return fmt.Errorf("archive has more than %d entries", maxArchiveEntries)
-		}
-		rel, err := safeRelPath(hdr.Name)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			continue
-		}
-		n, err := extractEntry(tr, hdr, root, rel, maxExtractedBytes-totalBytes)
-		if err != nil {
-			return err
-		}
-		totalBytes += n
-	}
-}
-
-func safeRelPath(name string) (string, error) {
-	if strings.HasPrefix(name, "/") || strings.HasPrefix(name, `\`) {
-		return "", fmt.Errorf("archive entry %q uses an absolute path", name)
-	}
-	clean := filepath.Clean(name)
-	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || filepath.IsAbs(clean) {
-		return "", fmt.Errorf("archive entry %q escapes its folder", name)
-	}
-	return clean, nil
-}
-
-func extractEntry(r io.Reader, hdr *tar.Header, root *os.Root, rel string, remaining int64) (int64, error) {
-	switch hdr.Typeflag {
-	case tar.TypeDir:
-		if err := root.MkdirAll(rel, 0o750); err != nil {
-			return 0, fmt.Errorf("create directory %s: %w", hdr.Name, err)
-		}
-		return 0, nil
-	case tar.TypeReg:
-		if parent := filepath.Dir(rel); parent != "." {
-			if err := root.MkdirAll(parent, 0o750); err != nil {
-				return 0, fmt.Errorf("create parent for %s: %w", hdr.Name, err)
-			}
-		}
-		if hdr.Size < 0 || hdr.Size > remaining {
-			return 0, fmt.Errorf("archive exceeds %d MiB extracted limit", maxExtractedBytes>>20)
-		}
-		mode := os.FileMode(hdr.Mode & 0o755)
-		if mode == 0 {
-			mode = 0o644
-		}
-		out, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-		if err != nil {
-			return 0, fmt.Errorf("create %s: %w", hdr.Name, err)
-		}
-		n, copyErr := io.Copy(out, io.LimitReader(r, remaining+1))
-		closeErr := out.Close()
-		if copyErr != nil {
-			return 0, fmt.Errorf("write %s: %w", hdr.Name, copyErr)
-		}
-		if closeErr != nil {
-			return 0, fmt.Errorf("close %s: %w", hdr.Name, closeErr)
-		}
-		if n > remaining {
-			return 0, fmt.Errorf("archive exceeds %d MiB extracted limit", maxExtractedBytes>>20)
-		}
-		return n, nil
-	case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
-		return 0, nil
-	default:
-		return 0, fmt.Errorf("unsupported tar entry type %d for %q", hdr.Typeflag, hdr.Name)
-	}
+	return supply.ExtractTarGzDir(archivePath, dst, supply.ExtractTarGzOptions{
+		MaxEntries:    maxArchiveEntries,
+		MaxBytes:      maxExtractedBytes,
+		AllowSymlinks: false,
+	})
 }
 
 func verifyPinnedVersion(ctx context.Context, bin string) error {
 	vctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(vctx, bin, "version").CombinedOutput()
+	cmd := exec.CommandContext(vctx, bin, "version")
+	cmd.WaitDelay = 2 * time.Second
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("check pinned Mutagen %s: %w (%s)", PinnedVersion, err, strings.TrimSpace(string(out)))
 	}

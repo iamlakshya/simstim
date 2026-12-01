@@ -1,11 +1,7 @@
 package lima
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 // PinnedVersion is the exact Lima release pinned for local Mac hosts.
@@ -32,6 +29,8 @@ const maxExtractedBytes = 512 << 20
 
 // maxArchiveEntries caps the number of files extracted from a Lima archive.
 const maxArchiveEntries = 2048
+
+const verifyBinaryTimeout = 10 * time.Second
 
 type pinnedArchive struct {
 	file   string
@@ -144,239 +143,62 @@ func EnsurePinned(ctx context.Context, out io.Writer) (string, error) {
 }
 
 func downloadChecked(ctx context.Context, dir, url, wantSHA string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", fmt.Errorf("build Lima download request: %w", err)
+	tmpPath, err := supply.DownloadChecked(ctx, pinnedClient, supply.DownloadOptions{
+		URL:         url,
+		Dir:         dir,
+		TempPattern: "lima-*.tgz.part",
+		WantSHA256:  wantSHA,
+		MaxBytes:    maxArchiveBytes,
+	})
+	if err == nil {
+		return tmpPath, nil
 	}
-	resp, err := pinnedClient.Do(req)
-	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return "", fmt.Errorf("download Lima %s: %w", PinnedVersion, ctx.Err())
-		}
+	var transportErr *supply.DownloadTransportError
+	var statusErr *supply.HTTPStatusError
+	var largeErr *supply.ArchiveTooLargeError
+	var digestErr *supply.ArchiveDigestError
+	switch {
+	case errors.As(err, &transportErr):
 		return "", &client.UserError{
-			Msg:  fmt.Sprintf("could not download Lima %s: %v", PinnedVersion, err),
+			Msg:  fmt.Sprintf("could not download Lima %s: %v", PinnedVersion, transportErr.Err),
 			Hint: "Check your internet connection and try again, or install Lima " + PinnedVersion + " from https://lima-vm.io/docs/installation/.",
 			Code: "lima_download",
 		}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	case errors.As(err, &statusErr):
 		return "", &client.UserError{
-			Msg:  fmt.Sprintf("downloading Lima %s failed with HTTP %d", PinnedVersion, resp.StatusCode),
+			Msg:  fmt.Sprintf("downloading Lima %s failed with HTTP %d", PinnedVersion, statusErr.StatusCode),
 			Hint: "Try again later, or install Lima " + PinnedVersion + " from https://lima-vm.io/docs/installation/.",
 			Code: "lima_download",
 		}
-	}
-	f, err := os.CreateTemp(dir, "lima-*.tgz.part")
-	if err != nil {
-		return "", fmt.Errorf("make temporary archive: %w", err)
-	}
-	tmpPath := f.Name()
-	keep := false
-	defer func() {
-		_ = f.Close()
-		if !keep {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxArchiveBytes+1))
-	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return "", fmt.Errorf("read Lima %s archive: %w", PinnedVersion, ctx.Err())
-		}
+	case errors.As(err, &largeErr):
 		return "", &client.UserError{
-			Msg:  fmt.Sprintf("could not download Lima %s: %v", PinnedVersion, err),
-			Hint: "Check your internet connection and try again, or install Lima " + PinnedVersion + " from https://lima-vm.io/docs/installation/.",
-			Code: "lima_download",
-		}
-	}
-	if n > maxArchiveBytes {
-		return "", &client.UserError{
-			Msg:  fmt.Sprintf("Lima %s archive is larger than %d MiB", PinnedVersion, maxArchiveBytes>>20),
+			Msg:  fmt.Sprintf("Lima %s archive is larger than %d MiB", PinnedVersion, largeErr.MaxBytes>>20),
 			Hint: "Check the download source and try again.",
 			Code: "lima_digest",
 		}
-	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("close temporary archive: %w", err)
-	}
-	gotSHA := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(gotSHA, wantSHA) {
+	case errors.As(err, &digestErr):
 		return "", &client.UserError{
-			Msg:  fmt.Sprintf("Lima %s archive SHA-256 did not match: got %s, want %s", PinnedVersion, gotSHA, wantSHA),
+			Msg:  fmt.Sprintf("Lima %s archive SHA-256 did not match: got %s, want %s", PinnedVersion, digestErr.Got, digestErr.Want),
 			Hint: "Do not use this download; check your network or try again later.",
 			Code: "lima_digest",
 		}
+	default:
+		return "", fmt.Errorf("download Lima %s: %w", PinnedVersion, err)
 	}
-	keep = true
-	return tmpPath, nil
 }
 
 func extractTarGz(archivePath, dst string) error {
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return fmt.Errorf("open archive: %w", err)
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return fmt.Errorf("open gzip stream: %w", err)
-	}
-	defer gz.Close()
-
-	absDst, err := filepath.Abs(dst)
-	if err != nil {
-		return fmt.Errorf("resolve staging folder: %w", err)
-	}
-	root, err := os.OpenRoot(absDst)
-	if err != nil {
-		return fmt.Errorf("open staging folder: %w", err)
-	}
-	defer root.Close()
-	tr := tar.NewReader(gz)
-	var totalBytes int64
-	entries := 0
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("read tar entry: %w", err)
-		}
-		entries++
-		if entries > maxArchiveEntries {
-			return fmt.Errorf("archive has more than %d entries", maxArchiveEntries)
-		}
-		rel, err := safeRelPath(hdr.Name)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			continue
-		}
-		written, err := extractEntry(tr, hdr, root, rel, maxExtractedBytes-totalBytes)
-		if err != nil {
-			return err
-		}
-		totalBytes += written
-	}
-}
-
-func safeRelPath(name string) (string, error) {
-	if strings.HasPrefix(name, "/") || strings.HasPrefix(name, `\`) {
-		return "", fmt.Errorf("archive entry %q uses an absolute path", name)
-	}
-	clean := filepath.Clean(name)
-	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || filepath.IsAbs(clean) {
-		return "", fmt.Errorf("archive entry %q escapes its folder", name)
-	}
-	return clean, nil
-}
-
-func rejectSymlinkComponents(root *os.Root, rel string) error {
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	cur := ""
-	for _, p := range parts {
-		if cur == "" {
-			cur = p
-		} else {
-			cur += "/" + p
-		}
-		fi, err := root.Lstat(cur)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("stat %s: %w", cur, err)
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("archive entry %q traverses symlink %q", rel, cur)
-		}
-	}
-	return nil
-}
-
-func extractEntry(r io.Reader, hdr *tar.Header, root *os.Root, rel string, remaining int64) (int64, error) {
-	switch hdr.Typeflag {
-	case tar.TypeDir:
-		if err := rejectSymlinkComponents(root, rel); err != nil {
-			return 0, err
-		}
-		if err := root.MkdirAll(rel, 0o750); err != nil {
-			return 0, fmt.Errorf("make directory %s: %w", hdr.Name, err)
-		}
-		return 0, nil
-	case tar.TypeReg:
-		return extractReg(r, hdr, root, rel, remaining)
-	case tar.TypeSymlink:
-		return 0, extractSymlink(hdr, root, rel)
-	case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
-		return 0, nil
-	default:
-		return 0, fmt.Errorf("unsupported tar entry type %d for %q", hdr.Typeflag, hdr.Name)
-	}
-}
-
-func extractReg(r io.Reader, hdr *tar.Header, root *os.Root, rel string, remaining int64) (int64, error) {
-	if err := rejectSymlinkComponents(root, rel); err != nil {
-		return 0, err
-	}
-	if parent := filepath.Dir(rel); parent != "." {
-		if err := root.MkdirAll(parent, 0o750); err != nil {
-			return 0, fmt.Errorf("make parent for %s: %w", hdr.Name, err)
-		}
-	}
-	if hdr.Size < 0 || hdr.Size > remaining {
-		return 0, fmt.Errorf("archive exceeds %d MiB extracted limit", maxExtractedBytes>>20)
-	}
-	mode := os.FileMode(hdr.Mode & 0o755)
-	if mode == 0 {
-		mode = 0o644
-	}
-	out, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return 0, fmt.Errorf("create %s: %w", hdr.Name, err)
-	}
-	n, copyErr := io.Copy(out, io.LimitReader(r, remaining+1))
-	closeErr := out.Close()
-	if copyErr != nil {
-		return 0, fmt.Errorf("write %s: %w", hdr.Name, copyErr)
-	}
-	if closeErr != nil {
-		return 0, fmt.Errorf("close %s: %w", hdr.Name, closeErr)
-	}
-	if n > remaining {
-		return 0, fmt.Errorf("archive exceeds %d MiB extracted limit", maxExtractedBytes>>20)
-	}
-	return n, nil
-}
-
-func extractSymlink(hdr *tar.Header, root *os.Root, rel string) error {
-	if filepath.IsAbs(hdr.Linkname) || strings.HasPrefix(hdr.Linkname, `\`) {
-		return fmt.Errorf("symlink %q points to absolute path %q", hdr.Name, hdr.Linkname)
-	}
-	if err := rejectSymlinkComponents(root, rel); err != nil {
-		return err
-	}
-	resolved := filepath.Clean(filepath.Join(filepath.Dir(rel), hdr.Linkname)) //nolint:gosec // G305: containment inside os.Root and symlink-parent checks are enforced
-	if resolved == ".." || strings.HasPrefix(resolved, ".."+string(filepath.Separator)) || filepath.IsAbs(resolved) {
-		return fmt.Errorf("symlink %q escapes staging folder", hdr.Name)
-	}
-	if parent := filepath.Dir(rel); parent != "." {
-		if err := root.MkdirAll(parent, 0o750); err != nil {
-			return fmt.Errorf("make parent for symlink %s: %w", hdr.Name, err)
-		}
-	}
-	if err := root.Symlink(hdr.Linkname, rel); err != nil {
-		return fmt.Errorf("create symlink %s: %w", hdr.Name, err)
-	}
-	return nil
+	return supply.ExtractTarGzDir(archivePath, dst, supply.ExtractTarGzOptions{
+		MaxEntries:    maxArchiveEntries,
+		MaxBytes:      maxExtractedBytes,
+		AllowSymlinks: true,
+	})
 }
 
 func verifyPinnedBinary(ctx context.Context, bin string) error {
-	out, err := provider.Exec(ctx, install, bin, "--version")
+	vctx, cancel := context.WithTimeout(ctx, verifyBinaryTimeout)
+	defer cancel()
+	out, err := provider.Exec(vctx, install, bin, "--version")
 	if err != nil {
 		return fmt.Errorf("check pinned limactl: %w", err)
 	}
