@@ -140,6 +140,7 @@ func writeResponse(w io.Writer, resp response) {
 }
 
 func main() {
+	version.Resolve()
 	os.Exit(runMain(defaultConfig(), os.Args[1:], os.Stdin, os.Stdout))
 }
 

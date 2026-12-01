@@ -106,6 +106,7 @@ func wireHostDependencies() {
 }
 
 func main() {
+	version.Resolve()
 	wireHostDependencies()
 	os.Exit(runCLI(os.Args[1:], os.Stderr))
 }
