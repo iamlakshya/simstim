@@ -8,13 +8,17 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
-const maxBareLookupConcurrency = 8
+const (
+	maxBareLookupConcurrency = 8
+	defaultWakeDialTimeout   = 5 * time.Minute
+)
 
 type openedSession struct {
 	host    client.Host
@@ -54,28 +58,40 @@ func (e *Engine) openSession(ctx context.Context, rawRef string, allowWake bool)
 	}
 }
 
+func requireSessionLister(conn SessionConn) (sessionLister, error) {
+	if lister, ok := conn.(sessionLister); ok {
+		return lister, nil
+	}
+	return nil, &Error{
+		Code:    "unsupported",
+		Kind:    client.KindFailed,
+		Message: "host connection does not support listing sessions",
+		Try:     Try{Text: "Run against a live host helper connection."},
+	}
+}
+
 func (e *Engine) openSessionOnHost(ctx context.Context, hostName, sessRef string, allowWake bool) (openedSession, error) {
 	h, err := e.store.FindHost(hostName)
 	if err != nil {
 		return openedSession{}, FromError(err)
 	}
 	dialCtx := ctx
-	if !allowWake {
+	dialTimeout := defaultListTimeout
+	if allowWake {
+		dialTimeout = defaultWakeDialTimeout
+	} else {
 		dialCtx = client.WithoutWake(ctx)
 	}
-	conn, err := e.dialSession(dialCtx, h, false)
+	dctx, dcancel := context.WithTimeout(dialCtx, dialTimeout)
+	conn, err := e.dialSession(dctx, h, false)
+	dcancel()
 	if err != nil {
 		return openedSession{}, FromError(err)
 	}
-	lister, ok := conn.(sessionLister)
-	if !ok {
+	lister, err := requireSessionLister(conn)
+	if err != nil {
 		conn.Close()
-		return openedSession{}, &Error{
-			Code:    "unsupported",
-			Kind:    client.KindFailed,
-			Message: "host connection does not support listing sessions",
-			Try:     Try{Text: "Run against a live host helper connection."},
-		}
+		return openedSession{}, err
 	}
 	listCtx, cancel := context.WithTimeout(dialCtx, defaultListTimeout)
 	list, err := lister.Sessions(listCtx)
@@ -115,9 +131,9 @@ func (e *Engine) findBareMatchesOnHost(ctx context.Context, host client.Host, re
 		return nil, err
 	}
 	defer conn.Close()
-	lister, ok := conn.(sessionLister)
-	if !ok {
-		return nil, nil
+	lister, err := requireSessionLister(conn)
+	if err != nil {
+		return nil, err
 	}
 	list, err := lister.Sessions(hctx)
 	if err != nil {
@@ -147,9 +163,14 @@ func (e *Engine) openBareSession(ctx context.Context, ref string, allowWake bool
 		wg       sync.WaitGroup
 	)
 	sem := make(chan struct{}, maxBareLookupConcurrency)
+loop:
 	for _, h := range hosts {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break loop
+		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(host client.Host) {
 			defer wg.Done()
 			defer func() { <-sem }()
@@ -165,6 +186,9 @@ func (e *Engine) openBareSession(ctx context.Context, ref string, allowWake bool
 		}(h)
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return openedSession{}, FromError(err)
+	}
 	slices.SortFunc(matches, func(a, b bareSessionMatch) int {
 		if c := cmp.Compare(a.host.Name, b.host.Name); c != 0 {
 			return c
@@ -175,7 +199,17 @@ func (e *Engine) openBareSession(ctx context.Context, ref string, allowWake bool
 		return cmp.Compare(a.Host, b.Host)
 	})
 	if answered == 0 && len(failures) > 0 {
-		return openedSession{}, FromError(failures[0].Err)
+		if len(failures) == 1 {
+			return openedSession{}, FromError(failures[0].Err)
+		}
+		first := FromError(failures[0].Err)
+		return openedSession{}, &Error{
+			Code:    first.Code,
+			Kind:    first.Kind,
+			Message: fmt.Sprintf("could not check any saved host (%s)", formatFailedHostErrors(failures)),
+			Try:     Try{Text: "Specify <host>/<session>, or run " + brand.Name + " host ls."},
+			Data:    marshalBareLookupFailures(failures),
+		}
 	}
 	return e.resolveBareLookupResult(ctx, ref, allowWake, matches, failures)
 }

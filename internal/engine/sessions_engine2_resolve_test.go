@@ -165,6 +165,128 @@ func TestOpenBareSessionBoundsConcurrencySortsDeterministicallyAndSurfacesFailur
 			t.Fatalf("ShowSession(app).ID = %q, want app", res.Session.ID)
 		}
 	})
+
+	t.Run("qualified openSessionOnHost bounds dial with a deadline", func(t *testing.T) {
+		_, store := newIsolatedEngine(t)
+		if err := store.SaveHosts(context.Background(), []client.Host{{Name: "box", SSH: "box"}}); err != nil {
+			t.Fatalf("SaveHosts: %v", err)
+		}
+		var dialDeadlines []time.Duration
+		eng := New(Deps{
+			Store: store,
+			Dial: func(ctx context.Context, _ client.Host, _ bool) (SessionConn, error) {
+				dl, ok := ctx.Deadline()
+				if !ok {
+					t.Error("dialSession received context with no deadline")
+				} else {
+					dialDeadlines = append(dialDeadlines, time.Until(dl))
+				}
+				return &stubConn{sessions: []client.Session{{ID: "abcd2345", Name: "app", Alive: true}}}, nil
+			},
+		})
+		if opened, err := eng.openSessionOnHost(context.Background(), "box", "abcd2345", false); err != nil {
+			t.Fatalf("openSessionOnHost(!allowWake): %v", err)
+		} else {
+			opened.conn.Close()
+		}
+		if opened, err := eng.openSessionOnHost(context.Background(), "box", "abcd2345", true); err != nil {
+			t.Fatalf("openSessionOnHost(allowWake): %v", err)
+		} else {
+			opened.conn.Close()
+		}
+		if len(dialDeadlines) != 2 || dialDeadlines[0] > defaultListTimeout+time.Second || dialDeadlines[1] < defaultListTimeout {
+			t.Fatalf("dial deadlines = %v, want (~%v, ~%v)", dialDeadlines, defaultListTimeout, defaultWakeDialTimeout)
+		}
+	})
+
+	t.Run("bare lookup returns KindCancelled when cancelled after partial answer", func(t *testing.T) {
+		_, store := newIsolatedEngine(t)
+		if err := store.SaveHosts(context.Background(), []client.Host{
+			{Name: "alpha", SSH: "alpha"},
+			{Name: "beta", SSH: "beta"},
+		}); err != nil {
+			t.Fatalf("SaveHosts: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		alphaDone := make(chan struct{})
+		eng := New(Deps{
+			Store: store,
+			Dial: func(dctx context.Context, h client.Host, _ bool) (SessionConn, error) {
+				if h.Name == "alpha" {
+					defer close(alphaDone)
+					return &stubConn{}, nil
+				}
+				<-alphaDone
+				cancel()
+				<-dctx.Done()
+				return nil, dctx.Err()
+			},
+		})
+		_, err := eng.openBareSession(ctx, "app", false)
+		var ee *Error
+		if !errors.As(err, &ee) || ee.Kind != client.KindCancelled {
+			t.Fatalf("cancelled bare lookup = %#v, want KindCancelled", err)
+		}
+	})
+
+	t.Run("bare lookup when every host fails preserves all failed hosts", func(t *testing.T) {
+		_, store := newIsolatedEngine(t)
+		if err := store.SaveHosts(context.Background(), []client.Host{
+			{Name: "zeta", SSH: "zeta"},
+			{Name: "alpha", SSH: "alpha"},
+		}); err != nil {
+			t.Fatalf("SaveHosts: %v", err)
+		}
+		eng := New(Deps{
+			Store: store,
+			Dial: func(_ context.Context, h client.Host, _ bool) (SessionConn, error) {
+				return nil, fmt.Errorf("%s unreachable", h.Name)
+			},
+		})
+		_, err := eng.openBareSession(context.Background(), "app", false)
+		var ee *Error
+		if !errors.As(err, &ee) {
+			t.Fatalf("expected *Error, got %T: %v", err, err)
+		}
+		if !strings.Contains(ee.Message, "alpha") || !strings.Contains(ee.Message, "zeta") {
+			t.Fatalf("message dropped failed hosts: %q", ee.Message)
+		}
+		var payload struct {
+			FailedHosts []bareLookupFailureEntry `json:"failed_hosts"`
+		}
+		if uerr := json.Unmarshal(ee.Data, &payload); uerr != nil || len(payload.FailedHosts) != 2 ||
+			payload.FailedHosts[0].Host != "alpha" || payload.FailedHosts[1].Host != "zeta" {
+			t.Fatalf("failed_hosts = %q (%v), want [alpha, zeta]", string(ee.Data), uerr)
+		}
+	})
+
+	t.Run("bare lookup records non-sessionLister host as failure", func(t *testing.T) {
+		_, store := newIsolatedEngine(t)
+		if err := store.SaveHosts(context.Background(), []client.Host{
+			{Name: "alpha", SSH: "alpha"},
+			{Name: "beta", SSH: "beta"},
+		}); err != nil {
+			t.Fatalf("SaveHosts: %v", err)
+		}
+		eng := New(Deps{
+			Store: store,
+			Dial: func(_ context.Context, h client.Host, _ bool) (SessionConn, error) {
+				if h.Name == "beta" {
+					return &failingSessionConn{}, nil
+				}
+				return &stubConn{sessions: []client.Session{{ID: "abcd2345", Name: "app", Alive: true}}}, nil
+			},
+		})
+		_, err := eng.openBareSession(context.Background(), "app", false)
+		var ee *Error
+		if !errors.As(err, &ee) || ee.Code != "session_unsure" {
+			t.Fatalf("non-lister host bare lookup = %#v, want session_unsure", err)
+		}
+		if !strings.Contains(ee.Message, "beta") {
+			t.Fatalf("session_unsure message did not name beta: %q", ee.Message)
+		}
+	})
 }
 
 func TestDefaultRenderPlainScreenUsesTerminalEmulator(t *testing.T) {
