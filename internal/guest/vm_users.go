@@ -2,6 +2,7 @@ package guest
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -180,7 +181,10 @@ func configureGuestEtc(rootDir string, cfg vmBootConfig) (dockerGID int, err err
 	}
 
 	passwdPath := filepath.Join(etcDir, "passwd")
-	passwdRaw, _ := os.ReadFile(passwdPath)
+	passwdRaw, err := os.ReadFile(passwdPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("read %s: %w", passwdPath, err)
+	}
 	passwdOut := ensurePasswdEntriesWithHome(string(passwdRaw), shell, cfg.guestHome())
 	//nolint:gosec // G306: /etc/passwd must be mode 0644
 	if err := os.WriteFile(passwdPath, []byte(passwdOut), 0o644); err != nil {
@@ -188,7 +192,10 @@ func configureGuestEtc(rootDir string, cfg vmBootConfig) (dockerGID int, err err
 	}
 
 	groupPath := filepath.Join(etcDir, "group")
-	groupRaw, _ := os.ReadFile(groupPath)
+	groupRaw, err := os.ReadFile(groupPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("read %s: %w", groupPath, err)
+	}
 	groupOut, dockerGID := ensureGroupEntries(string(groupRaw), cfg.Docker)
 	//nolint:gosec // G306: /etc/group must be mode 0644
 	if err := os.WriteFile(groupPath, []byte(groupOut), 0o644); err != nil {
@@ -245,7 +252,11 @@ func configureGuestSudoers(etcDir string, allowSudo bool) error {
 	_ = os.Chmod(agentFile, 0o440)
 
 	sudoersPath := filepath.Join(etcDir, "sudoers")
-	if raw, err := os.ReadFile(sudoersPath); err == nil {
+	raw, err := os.ReadFile(sudoersPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read %s: %w", sudoersPath, err)
+	}
+	if err == nil {
 		s := string(raw)
 		if !strings.Contains(s, "includedir /etc/sudoers.d") {
 			if len(s) > 0 && !strings.HasSuffix(s, "\n") {
