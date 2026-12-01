@@ -1,6 +1,7 @@
 package diag
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -121,11 +122,61 @@ func CreatePrivate(path string) (*os.File, error) {
 		// A turnover between the open and the lock may have removed the new
 		// file: then the path names another file, or none. Open it again.
 		if samePath(f, path) {
+			// The open mode applies only on creation; enforce 0600 on existing files too.
+			if err := f.Chmod(0o600); err != nil {
+				f.Close()
+				return nil, fmt.Errorf("make a debug file private: %w", err)
+			}
 			return f, nil
 		}
 		f.Close()
 	}
 	return nil, fmt.Errorf("create a debug file: %s was removed while opening", filepath.Base(path))
+}
+
+// createUniquePrivate atomically creates a new mode-0600 file in dir named
+// base+ext (or base-2+ext and so on on collision) using O_EXCL so concurrent
+// writers in the same second never overwrite each other.
+func createUniquePrivate(dir, base, ext string) (*os.File, string, error) {
+	if err := EnsureDir(dir); err != nil {
+		return nil, "", err
+	}
+	path := filepath.Join(dir, base+ext)
+	for i := 2; i <= maxFreePathAttempts+1; i++ {
+		f, ok, err := openNewExclusivePrivate(path)
+		if err != nil {
+			return nil, "", err
+		}
+		if ok {
+			return f, path, nil
+		}
+		path = filepath.Join(dir, fmt.Sprintf("%s-%d%s", base, i, ext))
+	}
+	return nil, "", fmt.Errorf("choose a free path in %s: no free name after %d attempts", dir, maxFreePathAttempts)
+}
+
+func openNewExclusivePrivate(path string) (*os.File, bool, error) {
+	for range 16 {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("create a debug file: %w", err)
+		}
+		markInUse(f)
+		if !samePath(f, path) {
+			_ = f.Close()
+			continue
+		}
+		if err := f.Chmod(0o600); err != nil {
+			_ = f.Close()
+			_ = os.Remove(path)
+			return nil, false, fmt.Errorf("make a debug file private: %w", err)
+		}
+		return f, true, nil
+	}
+	return nil, false, fmt.Errorf("create a debug file: %s was removed while opening", filepath.Base(path))
 }
 
 // samePath reports whether path still names the open file f.

@@ -426,3 +426,44 @@ func TestRuntimeStopWaitsForAutoSave(t *testing.T) {
 		t.Fatalf("AutoSave after Stop wrote extra traces: %v", matchesAfter)
 	}
 }
+
+func TestStartRuntimeBoundsCPUProfileBuffer(t *testing.T) {
+	dir := t.TempDir()
+	f, err := Open(filepath.Join(dir, "cpu-bound.jsonl"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	rt := StartRuntime(f, RuntimeOptions{
+		Dir:    dir,
+		Max:    128,
+		Prefix: "bound-",
+		CPU:    true,
+	})
+	if rt.cpu == nil {
+		t.Skip("CPU profiler already active in test process")
+	}
+	// Burn brief CPU so runtime/pprof emits sample data.
+	deadline := time.Now().Add(200 * time.Millisecond)
+	var acc uint64
+	for time.Now().Before(deadline) {
+		for i := range uint64(10_000) {
+			acc += i * i
+		}
+	}
+	_ = acc
+
+	if err := rt.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	data, truncated := rt.cpu.snapshot()
+	if len(data) > 128 {
+		t.Fatalf("CPU profile buffer grew to %d bytes, want <= 128", len(data))
+	}
+	if truncated {
+		if _, err := os.Stat(filepath.Join(dir, "bound-cpu.pprof")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("truncated CPU profile should not write corrupt cpu.pprof, stat err = %v", err)
+		}
+	}
+}
