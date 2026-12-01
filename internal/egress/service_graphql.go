@@ -26,6 +26,25 @@ type graphqlPayload struct {
 	OperationName string         `json:"operationName"`
 }
 
+const (
+	maxGraphQLSelections = 10_000
+	maxGraphQLDepth      = 128
+
+	fragUnvisited uint8 = 0
+	fragVisiting  uint8 = 1
+	fragVerified  uint8 = 2
+)
+
+type graphqlWalkState struct {
+	frags        map[string]*ast.FragmentDefinition
+	fragState    map[string]uint8
+	selections   int
+	vars         map[string]any
+	rules        map[string]graphqlRule
+	branchPrefix string
+	refPrefix    string
+}
+
 // checkGitHubGraphQL parses a GitHub GraphQL HTTP JSON body using
 // vektah/gqlparser/v2 and refuses restricted mutations, visibility edits,
 // workflow file edits and ref writes outside the session's branch prefix
@@ -53,54 +72,73 @@ func checkGitHubGraphQL(body []byte, rules map[string]graphqlRule, branchPrefix,
 
 	frags := make(map[string]*ast.FragmentDefinition, len(doc.Fragments))
 	for _, f := range doc.Fragments {
+		if _, dup := frags[f.Name]; dup {
+			return fmt.Errorf("duplicate GraphQL fragment %q is refused", f.Name)
+		}
 		frags[f.Name] = f
+	}
+	walk := &graphqlWalkState{
+		frags:        frags,
+		fragState:    make(map[string]uint8, len(frags)),
+		vars:         payload.Variables,
+		rules:        rules,
+		branchPrefix: branchPrefix,
+		refPrefix:    refPrefix,
 	}
 	for _, op := range doc.Operations {
 		if op.Operation != ast.Mutation {
 			continue
 		}
-		visited := map[string]bool{}
-		if err := checkMutationSelections(op.SelectionSet, frags, visited, payload.Variables, rules, branchPrefix, refPrefix); err != nil {
+		if err := walk.checkSelections(op.SelectionSet, 0); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkMutationSelections(
-	set ast.SelectionSet,
-	frags map[string]*ast.FragmentDefinition,
-	visited map[string]bool,
-	vars map[string]any,
-	rules map[string]graphqlRule,
-	branchPrefix, refPrefix string,
-) error {
+func (w *graphqlWalkState) checkSelections(set ast.SelectionSet, depth int) error {
+	if depth > maxGraphQLDepth {
+		return errors.New("GraphQL mutation exceeds maximum fragment depth")
+	}
 	for _, sel := range set {
+		w.selections++
+		if w.selections > maxGraphQLSelections {
+			return errors.New("GraphQL mutation exceeds maximum selection count")
+		}
 		switch s := sel.(type) {
 		case *ast.Field:
-			if err := checkGraphQLMutationField(s, vars, rules, branchPrefix, refPrefix); err != nil {
+			if err := checkGraphQLMutationField(s, w.vars, w.rules, w.branchPrefix, w.refPrefix); err != nil {
 				return err
 			}
 		case *ast.InlineFragment:
-			if err := checkMutationSelections(s.SelectionSet, frags, visited, vars, rules, branchPrefix, refPrefix); err != nil {
+			if err := w.checkSelections(s.SelectionSet, depth+1); err != nil {
 				return err
 			}
 		case *ast.FragmentSpread:
-			frag, ok := frags[s.Name]
-			if !ok {
-				return fmt.Errorf("unknown GraphQL fragment %q in mutation is refused", s.Name)
-			}
-			if visited[s.Name] {
-				return fmt.Errorf("cyclic GraphQL fragment %q in mutation is refused", s.Name)
-			}
-			visited[s.Name] = true
-			err := checkMutationSelections(frag.SelectionSet, frags, visited, vars, rules, branchPrefix, refPrefix)
-			delete(visited, s.Name)
-			if err != nil {
+			if err := w.checkFragmentSpread(s.Name, depth+1); err != nil {
 				return err
 			}
 		}
 	}
+	return nil
+}
+
+func (w *graphqlWalkState) checkFragmentSpread(name string, depth int) error {
+	frag, ok := w.frags[name]
+	if !ok {
+		return fmt.Errorf("unknown GraphQL fragment %q in mutation is refused", name)
+	}
+	switch w.fragState[name] {
+	case fragVisiting:
+		return fmt.Errorf("cyclic GraphQL fragment %q in mutation is refused", name)
+	case fragVerified:
+		return nil
+	}
+	w.fragState[name] = fragVisiting
+	if err := w.checkSelections(frag.SelectionSet, depth); err != nil {
+		return err
+	}
+	w.fragState[name] = fragVerified
 	return nil
 }
 
