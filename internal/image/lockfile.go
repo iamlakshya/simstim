@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,9 @@ import (
 
 // LockVersion is the schema version written to images.lock (spec 20.8).
 const LockVersion = 1
+
+// maxLockFileBytes caps how many bytes LoadLock reads from images.lock.
+const maxLockFileBytes int64 = 4 << 20
 
 // LockFile holds laptop-side image pins (images.lock, spec 20.8).
 type LockFile struct {
@@ -47,14 +51,33 @@ type LockPlatform struct {
 }
 
 // LoadLock reads images.lock from path, returning an empty version-1 lock file
-// when path does not exist.
+// when path does not exist. It opens path without blocking on special files,
+// requires a regular file, and enforces maxLockFileBytes.
 func LoadLock(path string) (LockFile, error) {
-	b, err := os.ReadFile(path)
+	f, err := openLockFileReadOnly(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return LockFile{Version: LockVersion}, nil
 	}
 	if err != nil {
 		return LockFile{}, fmt.Errorf("read images.lock: %w", err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return LockFile{}, fmt.Errorf("stat images.lock: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return LockFile{}, fmt.Errorf("read images.lock: %s is not a regular file", path)
+	}
+	if fi.Size() > maxLockFileBytes {
+		return LockFile{}, fmt.Errorf("read images.lock: %s exceeds %d bytes", path, maxLockFileBytes)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxLockFileBytes+1))
+	if err != nil {
+		return LockFile{}, fmt.Errorf("read images.lock: %w", err)
+	}
+	if int64(len(b)) > maxLockFileBytes {
+		return LockFile{}, fmt.Errorf("read images.lock: %s exceeds %d bytes", path, maxLockFileBytes)
 	}
 	var lf LockFile
 	if err := toml.Unmarshal(b, &lf); err != nil {

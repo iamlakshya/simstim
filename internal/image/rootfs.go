@@ -3,6 +3,7 @@ package image
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -155,7 +156,7 @@ func (s *Store) EnsureRootfs(ctx context.Context, req PullRequest) (api.ImageRec
 	}
 
 	// Fast path: check for an already stored image with an unpacked rootfs.
-	if rec, ok, err := s.findForRootfs(req.Ref, digest, arch, isDefault); err != nil {
+	if rec, ok, err := s.findForRootfs(req.Ref, req.Digest, digest, arch, isDefault); err != nil {
 		return api.ImageRecord{}, "", err
 	} else if ok {
 		platHex := strings.TrimPrefix(rec.PlatformDigest, "sha256:")
@@ -172,7 +173,7 @@ func (s *Store) EnsureRootfs(ctx context.Context, req PullRequest) (api.ImageRec
 					return api.ImageRecord{}, "", rootMismatchStored(rec.Ref, rf.RootHash, wantHash)
 				}
 			}
-			s.touchIfStale(platHex, rec)
+			s.touchIfStale(ctx, platHex, rec)
 			return rec, s.RootfsPath(platHex), nil
 		}
 		// Stored rootfs.img exists without an unpacked rootfs/ (for example,
@@ -204,7 +205,10 @@ func (s *Store) EnsureRootfs(ctx context.Context, req PullRequest) (api.ImageRec
 	return rec, s.RootfsPath(platHex), nil
 }
 
-func (s *Store) findForRootfs(rawRef, digest, arch string, isDefault bool) (api.ImageRecord, bool, error) {
+func (s *Store) findForRootfs(rawRef, explicitDigest, digest, arch string, isDefault bool) (api.ImageRecord, bool, error) {
+	if explicitDigest != "" {
+		return s.findStored(explicitDigest, arch)
+	}
 	if isDefault {
 		if dp, err := DefaultForArch(arch); err == nil {
 			if rec, ok, ferr := s.findStored(dp.PlatformDigest, arch); ferr != nil || ok {
@@ -226,12 +230,15 @@ func (s *Store) findForRootfs(rawRef, digest, arch string, isDefault bool) (api.
 	return rec, true, nil
 }
 
-func (s *Store) touchIfStale(platHex string, rec api.ImageRecord) {
+func (s *Store) touchIfStale(ctx context.Context, platHex string, rec api.ImageRecord) {
 	now := s.now()
 	if !rec.UsedAt.IsZero() && now.Sub(rec.UsedAt) < rootfsTouchWindow {
 		return
 	}
-	unlock, err := lockFile(s.lockPath(platHex), true)
+	if ctx.Err() != nil {
+		return
+	}
+	unlock, err := lockFileContext(ctx, s.lockPath(platHex), true)
 	if err != nil {
 		return
 	}
@@ -249,7 +256,7 @@ func (s *Store) unpackStoredImage(ctx context.Context, rec api.ImageRecord, expe
 	if err != nil {
 		return digestMismatch(rec.Ref, err.Error(), err)
 	}
-	unlock, err := lockFile(s.lockPath(platHex), true)
+	unlock, err := lockFileContext(ctx, s.lockPath(platHex), true)
 	if err != nil {
 		return err
 	}
@@ -277,6 +284,21 @@ func (s *Store) unpackStoredImage(ctx context.Context, rec api.ImageRecord, expe
 		return digestMismatch(rec.Ref, fmt.Sprintf("platform manifest %s does not match stored %s", gotPlat, rec.PlatformDigest), nil)
 	}
 
+	rfDest := s.RootfsPath(platHex)
+	rfStageParent := filepath.Dir(rfDest)
+	if err := os.MkdirAll(rfStageParent, 0o700); err != nil {
+		return fmt.Errorf("create rootfs parent directory: %w", err)
+	}
+	rfStage, err := os.MkdirTemp(rfStageParent, ".rootfs-unpack-*")
+	if err != nil {
+		return fmt.Errorf("create rootfs unpack stage: %w", err)
+	}
+	defer func() {
+		if rfStage != "" {
+			_ = RemoveTree(rfStage)
+		}
+	}()
+
 	pr, pw := io.Pipe()
 	errCh := make(chan error, 1)
 	go func() {
@@ -284,28 +306,34 @@ func (s *Store) unpackStoredImage(ctx context.Context, rec api.ImageRecord, expe
 		_ = pw.CloseWithError(ferr)
 		errCh <- ferr
 	}()
-	rfRec, extErr := ExtractRootfs(pr, rec.Ref, s.RootfsPath(platHex), lim)
+	rfRec, extErr := ExtractRootfs(pr, rec.Ref, rfStage, lim)
 	_ = pr.Close()
 	flatErr := <-errCh
-	if flatErr != nil {
-		_ = RemoveTree(s.RootfsPath(platHex))
+	if err := pickUnpackError(flatErr, extErr); err != nil {
+		return err
+	}
+	if err := installRootfsDir(rfStage, rfDest); err != nil {
+		return err
+	}
+	rfStage = ""
+	rfRec.PlatformDigest = rec.PlatformDigest
+	rfRec.RootHash = wantRoot
+	rfRec.ExtractedAt = s.now()
+	if err := s.writeRootfsRecord(platHex, rfRec); err != nil {
+		_ = RemoveTree(rfDest)
+		return err
+	}
+	return nil
+}
+
+func pickUnpackError(flatErr, extErr error) error {
+	if flatErr != nil && !errors.Is(flatErr, io.ErrClosedPipe) {
 		return flatErr
 	}
 	if extErr != nil {
 		return extErr
 	}
-	if err := sealRootfsTop(s.RootfsPath(platHex)); err != nil {
-		_ = RemoveTree(s.RootfsPath(platHex))
-		return err
-	}
-	rfRec.PlatformDigest = rec.PlatformDigest
-	rfRec.RootHash = wantRoot
-	rfRec.ExtractedAt = s.now()
-	if err := s.writeRootfsRecord(platHex, rfRec); err != nil {
-		_ = RemoveTree(s.RootfsPath(platHex))
-		return err
-	}
-	return nil
+	return flatErr
 }
 
 func (s *Store) readRootfsRecord(hexDigest string) (RootfsRecord, error) {
