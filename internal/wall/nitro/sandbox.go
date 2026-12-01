@@ -216,10 +216,18 @@ func (s *Sandbox) Destroy() error {
 // Abilities reports optional sandbox capabilities. Nitro Sandboxes do not
 // support memory freeze/snapshots (spec 11, 21.5).
 func (s *Sandbox) Abilities() wall.Abilities {
+	dir := sessionDiskDir(s.opts.Config.SessionDiskPath)
 	return wall.Abilities{
 		Freeze:  false,
-		Reflink: wall.ProbeReflink(filepath.Dir(s.opts.Config.SessionDiskPath)),
+		Reflink: dir != "" && wall.ProbeReflink(dir),
 	}
+}
+
+func sessionDiskDir(diskPath string) string {
+	if diskPath == "" {
+		return ""
+	}
+	return filepath.Dir(diskPath)
 }
 
 func (s *Sandbox) finish(ex wall.Exit) {
@@ -235,10 +243,14 @@ func (s *Sandbox) finish(ex wall.Exit) {
 	}
 }
 
-func stubUnavailableError() error {
+func stubUnavailableDetails() *UnavailableError {
 	return &UnavailableError{
 		Code:    "wall_unavailable",
 		Message: "the Nitro Sandboxes driver is not yet verified on live EC2 hardware (requires an EC2 instance with --enclave-options Enabled=true, Amazon Linux 2023 kernel6.18 >= " + wallpins.NitroMinAL2023KernelRelease + ", Firecracker >= " + MinFirecrackerVersion + " and the " + wallpins.NitroKernelRuntimeName + " kernel)",
 		Hint:    "use a KVM host (--wall microvm with chv/firecracker) or pass --wall gvisor or --wall process on this EC2 instance until Nitro EC2 acceptance is complete",
 	}
+}
+
+func stubUnavailableError() error {
+	return stubUnavailableDetails()
 }

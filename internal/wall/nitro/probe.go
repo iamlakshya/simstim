@@ -14,6 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
@@ -44,6 +45,10 @@ type ProbeDeps struct {
 	VerifySHA256  func(path, wantHex string) error
 	CurrentUser   func() string
 	RunCmd        func(ctx context.Context, name string, args ...string) ([]byte, error)
+	// LiveExecutionReady mirrors SandboxOptions.Runner != nil: production
+	// builds leave this false until live EC2 execution is enabled, preventing
+	// Probe from advertising a driver whose Start refuses with wall_unavailable.
+	LiveExecutionReady bool
 }
 
 func defaultProbeDeps() ProbeDeps {
@@ -189,6 +194,12 @@ func ProbeWith(ctx context.Context, d ProbeDeps) wall.Probe {
 		return p
 	}
 	facts["guest_efi"] = efiPath
+	if !d.LiveExecutionReady {
+		uerr := stubUnavailableDetails()
+		p.Reason = uerr.Message
+		p.Fix = uerr.Hint
+		return p
+	}
 	p.OK = true
 	return p
 }
@@ -267,20 +278,22 @@ func probeVMMBinary(p *wall.Probe, d ProbeDeps, pins firecracker.ArchPins) (stri
 }
 
 func probeVMMVersion(ctx context.Context, d ProbeDeps, vmmPath string, facts map[string]string) (string, error) {
-	ver := firecracker.PinnedVMMVersion
-	if d.RunCmd != nil {
-		tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		out, err := d.RunCmd(tctx, vmmPath, "--version")
-		cancel()
-		if err == nil {
-			if parsed := parseFirecrackerVersion(string(out)); parsed != "" {
-				ver = parsed
-			}
-		}
+	if d.RunCmd == nil {
+		return "", fmt.Errorf("cannot query %s --version: command runner unavailable", vmmPath)
+	}
+	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	out, err := d.RunCmd(tctx, vmmPath, "--version")
+	cancel()
+	if err != nil {
+		return "", fmt.Errorf("run %s --version: %w", vmmPath, err)
+	}
+	ver := parseFirecrackerVersion(string(out))
+	if ver == "" {
+		return "", fmt.Errorf("firecracker version output from %s could not be parsed (Nitro requires %s or later)", vmmPath, MinFirecrackerVersion)
 	}
 	facts["vmm_version"] = ver
 	if err := CheckVersionFloor(ver); err != nil {
-		return ver, err
+		return "", err
 	}
 	return ver, nil
 }
@@ -290,12 +303,15 @@ func parseFirecrackerVersion(out string) string {
 		fields := strings.Fields(line)
 		for i, f := range fields {
 			if strings.EqualFold(f, "firecracker") && i+1 < len(fields) {
-				return strings.TrimPrefix(fields[i+1], "v")
+				cand := strings.TrimPrefix(fields[i+1], "v")
+				if _, err := launch.ParseSemver(cand); err == nil {
+					return cand
+				}
 			}
 		}
 		if len(fields) == 1 {
 			cand := strings.TrimPrefix(fields[0], "v")
-			if _, _, _, ok := parseSemver(cand); ok {
+			if _, err := launch.ParseSemver(cand); err == nil {
 				return cand
 			}
 		}

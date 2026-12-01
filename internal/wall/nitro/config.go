@@ -10,10 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/jail"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
@@ -158,14 +158,15 @@ func NormalizeMemoryMiB(bytes int64) (int64, error) {
 }
 
 // CheckVersionFloor verifies that ver is Firecracker 1.18.0 or later (the
-// minimum release with Nitro Sandboxes support; spec 21.5).
+// minimum release with Nitro Sandboxes support; spec 21.5). Prereleases of
+// 1.18.0 (such as 1.18.0-rc1) sort below 1.18.0 under SemVer and are refused.
 func CheckVersionFloor(ver string) error {
-	maj, minVal, patch, ok := parseSemver(ver)
-	if !ok {
+	clean := strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	cmp, err := launch.CompareSemver(clean, MinFirecrackerVersion)
+	if err != nil {
 		return fmt.Errorf("firecracker version %q could not be parsed (Nitro requires %s or later). Try: install Firecracker %s or later", ver, MinFirecrackerVersion, MinFirecrackerVersion)
 	}
-	fmaj, fmin, fpatch, _ := parseSemver(MinFirecrackerVersion)
-	if maj < fmaj || (maj == fmaj && minVal < fmin) || (maj == fmaj && minVal == fmin && patch < fpatch) {
+	if cmp < 0 {
 		return fmt.Errorf("firecracker %s is too old for Nitro Sandboxes (requires %s or later). Try: upgrade to Firecracker %s or later", ver, MinFirecrackerVersion, MinFirecrackerVersion)
 	}
 	return nil
@@ -217,32 +218,4 @@ func ClassifyStartError(stderr string, err error) error {
 		}
 	}
 	return err
-}
-
-func parseSemver(raw string) (major, minor, patch int, ok bool) {
-	s := strings.TrimSpace(raw)
-	s = strings.TrimPrefix(s, "v")
-	if i := strings.IndexAny(s, "-+ \t"); i >= 0 {
-		s = s[:i]
-	}
-	parts := strings.Split(s, ".")
-	if len(parts) < 2 || len(parts) > 3 {
-		return 0, 0, 0, false
-	}
-	maj, err := strconv.Atoi(parts[0])
-	if err != nil || maj < 0 {
-		return 0, 0, 0, false
-	}
-	minVal, err := strconv.Atoi(parts[1])
-	if err != nil || minVal < 0 {
-		return 0, 0, 0, false
-	}
-	p := 0
-	if len(parts) == 3 {
-		p, err = strconv.Atoi(parts[2])
-		if err != nil || p < 0 {
-			return 0, 0, 0, false
-		}
-	}
-	return maj, minVal, p, true
 }

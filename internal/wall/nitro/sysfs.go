@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 // SysfsInfo holds the pool and PCIe slot readings parsed from
@@ -69,49 +70,75 @@ func IsSupportedHostKernel(release string, sysfs SysfsInfo) (supported, inferred
 	return false, false
 }
 
-func isAL2023NitroKernel(release string) bool {
+type al2023KernelVersion struct {
+	major int
+	minor int
+	patch int
+	rel1  int
+	rel2  int
+}
+
+func parseAL2023Kernel(release string) (al2023KernelVersion, bool) {
 	s := strings.TrimSpace(release)
-	if s == "" {
-		return false
+	if s == "" || !strings.Contains(s, "amzn2023") {
+		return al2023KernelVersion{}, false
 	}
 	maj, minVal, ok := api.ParseKernelMajorMinor(s)
 	if !ok {
-		return false
-	}
-	if maj > 6 || (maj == 6 && minVal > 18) {
-		return strings.Contains(s, "amzn2023")
-	}
-	if maj != 6 || minVal != 18 {
-		return false
+		return al2023KernelVersion{}, false
 	}
 	verPart, rest, hasDash := strings.Cut(s, "-")
 	parts := strings.Split(verPart, ".")
 	if len(parts) < 3 {
-		return false
+		return al2023KernelVersion{}, false
 	}
 	patch, err := strconv.Atoi(leadingDigits(parts[2]))
 	if err != nil {
+		return al2023KernelVersion{}, false
+	}
+	out := al2023KernelVersion{major: maj, minor: minVal, patch: patch}
+	if hasDash {
+		relParts := strings.Split(rest, ".")
+		if len(relParts) >= 2 {
+			r1, err1 := strconv.Atoi(leadingDigits(relParts[0]))
+			r2, err2 := strconv.Atoi(leadingDigits(relParts[1]))
+			if err1 == nil && err2 == nil {
+				out.rel1 = r1
+				out.rel2 = r2
+			}
+		}
+	}
+	return out, true
+}
+
+func compareAL2023Kernel(a, b al2023KernelVersion) int {
+	for _, pair := range [][2]int{
+		{a.major, b.major},
+		{a.minor, b.minor},
+		{a.patch, b.patch},
+		{a.rel1, b.rel1},
+		{a.rel2, b.rel2},
+	} {
+		if pair[0] < pair[1] {
+			return -1
+		}
+		if pair[0] > pair[1] {
+			return 1
+		}
+	}
+	return 0
+}
+
+func isAL2023NitroKernel(release string) bool {
+	floor, ok := parseAL2023Kernel(wallpins.NitroMinAL2023KernelRelease)
+	if !ok {
 		return false
 	}
-	if !strings.Contains(s, "amzn2023") {
+	got, ok := parseAL2023Kernel(release)
+	if !ok {
 		return false
 	}
-	if patch > 51 {
-		return true
-	}
-	if patch < 51 || !hasDash {
-		return false
-	}
-	relParts := strings.Split(rest, ".")
-	if len(relParts) < 2 {
-		return false
-	}
-	r1, err1 := strconv.Atoi(leadingDigits(relParts[0]))
-	r2, err2 := strconv.Atoi(leadingDigits(relParts[1]))
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return r1 > 120 || (r1 == 120 && r2 >= 162)
+	return compareAL2023Kernel(got, floor) >= 0
 }
 
 func recordSysfsFacts(facts map[string]string, info SysfsInfo) {

@@ -193,12 +193,13 @@ func TestProbeWithScenarios(t *testing.T) {
 			ReadSysfs: func() SysfsInfo {
 				return SysfsInfo{HasMemPool: true, HasPCIeSlots: true, PCIeSlots: 16, MemPoolBytes: 0}
 			},
-			LookPath:     func(name string) (string, error) { return "/usr/sbin/" + name, nil },
-			RuntimePaths: func() firecracker.RuntimePaths { return firecracker.RuntimePathsIn("/opt/fc") },
-			GuestEFIPath: func() string { return "/opt/fc/guest-efi" },
-			VerifySHA256: func(string, string) error { return nil },
-			CurrentUser:  func() string { return "ec2-user" },
-			RunCmd:       func(context.Context, string, ...string) ([]byte, error) { return []byte("Firecracker v1.18.0\n"), nil },
+			LookPath:           func(name string) (string, error) { return "/usr/sbin/" + name, nil },
+			RuntimePaths:       func() firecracker.RuntimePaths { return firecracker.RuntimePathsIn("/opt/fc") },
+			GuestEFIPath:       func() string { return "/opt/fc/guest-efi" },
+			VerifySHA256:       func(string, string) error { return nil },
+			CurrentUser:        func() string { return "ec2-user" },
+			RunCmd:             func(context.Context, string, ...string) ([]byte, error) { return []byte("Firecracker v1.18.0\n"), nil },
+			LiveExecutionReady: true,
 		}
 	}
 
@@ -412,5 +413,77 @@ func TestNitroAccessFixQuoting(t *testing.T) {
 				t.Fatalf("nitroAccessFix(%q, %v) = %q, want %q", tc.user, tc.hasSetfacl, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCheckVersionFloorRejectsPrerelease(t *testing.T) {
+	if err := CheckVersionFloor("1.18.0-rc1"); err == nil {
+		t.Fatal("CheckVersionFloor(1.18.0-rc1) = nil, want error (prerelease < 1.18.0)")
+	}
+	if err := CheckVersionFloor("v1.18.0"); err != nil {
+		t.Fatalf("CheckVersionFloor(v1.18.0) = %v, want nil", err)
+	}
+	if err := CheckVersionFloor("1.19.0-rc1"); err != nil {
+		t.Fatalf("CheckVersionFloor(1.19.0-rc1) = %v, want nil", err)
+	}
+}
+
+func TestProbeVMMVersionErrorsAndDefaultProbeNotReady(t *testing.T) {
+	ctx := context.Background()
+	makeDeps := func() ProbeDeps {
+		return ProbeDeps{
+			GOOS:          "linux",
+			GOARCH:        "amd64",
+			NumCPU:        func() int { return 8 },
+			KernelRelease: func() string { return "6.18.51-120.162.amzn2023.x86_64" },
+			Stat:          func(p string) (os.FileInfo, error) { return fakeFileInfo{name: filepath.Base(p)}, nil },
+			DeviceMeta:    func(string) DeviceMeta { return DeviceMeta{Mode: "crw-rw----", Owner: "root", Group: "root"} },
+			CheckDeviceRW: func(string) error { return nil },
+			ReadSysfs: func() SysfsInfo {
+				return SysfsInfo{HasMemPool: true, HasPCIeSlots: true, PCIeSlots: 16}
+			},
+			LookPath:     func(name string) (string, error) { return "/usr/sbin/" + name, nil },
+			RuntimePaths: func() firecracker.RuntimePaths { return firecracker.RuntimePathsIn("/opt/fc") },
+			GuestEFIPath: func() string { return "/opt/fc/guest-efi" },
+			VerifySHA256: func(string, string) error { return nil },
+			CurrentUser:  func() string { return "ec2-user" },
+			RunCmd:       func(context.Context, string, ...string) ([]byte, error) { return []byte("Firecracker v1.18.0\n"), nil },
+		}
+	}
+
+	// Default production probe must not report OK while Start refuses with Runner == nil.
+	if p := ProbeWith(ctx, makeDeps()); p.OK || !strings.Contains(p.Reason, "not yet verified on live EC2 hardware") {
+		t.Fatalf("default production ProbeWith = %+v, want OK=false with EC2 unavailability reason", p)
+	}
+
+	// Failed --version command (for example noexec) must fail the probe instead
+	// of fabricating the pinned version.
+	dFail := makeDeps()
+	dFail.LiveExecutionReady = true
+	dFail.RunCmd = func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errors.New("fork/exec: permission denied")
+	}
+	if p := ProbeWith(ctx, dFail); p.OK || p.Version != "" || !strings.Contains(p.Reason, "permission denied") {
+		t.Fatalf("failed RunCmd probe = %+v, want OK=false with RunCmd error and empty Version", p)
+	}
+
+	// Unparseable --version output must fail the probe.
+	dBadOut := makeDeps()
+	dBadOut.LiveExecutionReady = true
+	dBadOut.RunCmd = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("not a firecracker version\n"), nil
+	}
+	if p := ProbeWith(ctx, dBadOut); p.OK || p.Version != "" {
+		t.Fatalf("unparseable --version probe = %+v, want OK=false and empty Version", p)
+	}
+}
+
+func TestAbilitiesSkipsReflinkWhenSessionDiskEmpty(t *testing.T) {
+	if got := sessionDiskDir(""); got != "" {
+		t.Fatalf("sessionDiskDir(\"\") = %q, want empty", got)
+	}
+	sb := NewSandbox(SandboxOptions{Config: firecracker.VMConfig{SessionDiskPath: ""}})
+	if ab := sb.Abilities(); ab.Reflink {
+		t.Fatalf("Abilities().Reflink = true with empty SessionDiskPath, want false")
 	}
 }
