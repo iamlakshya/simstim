@@ -3,10 +3,10 @@ package supervisor
 import (
 	"bufio"
 	"context"
-	"fmt"
+	"errors"
 	"io"
 	"net"
-	"os"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/guest"
@@ -14,7 +14,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
 // ServeStoppedSFTP boots a temporary no-agent, no-network, no-secrets sandbox
@@ -30,79 +29,19 @@ func ServeStoppedSFTP(m *host.Manifest, reqID uint64, r *bufio.Reader, out io.Wr
 		})
 		return false
 	}
-	if m == nil || (m.Wall == nil && m.SandboxOf == "") {
-		return fail("bad_request", "session is not walled", "Connect to an unwalled session directly.")
+	ss, perr := openStoppedSandbox(m, "sftp-sb-*", "open SFTP on")
+	if perr != nil {
+		return fail(perr.Code, perr.Message, perr.Hint)
 	}
-	rootID := m.ID
-	if m.SandboxOf != "" {
-		rootID = m.SandboxOf
-	}
-	unlock, err := host.LockSessionWait(rootID, 5*time.Second)
-	if err != nil {
-		return fail("busy", err.Error(), "Wait a moment and try again.")
-	}
-	defer unlock()
+	defer ss.Close()
 
-	reloaded, err := host.LoadManifest(rootID)
-	if err != nil {
-		return fail("not_found", "no session "+rootID, "List sessions with ls.")
-	}
-	if reloaded.Wall == nil {
-		return fail("bad_request", "session is not walled", "Connect to an unwalled session directly.")
-	}
-	probeCtx, probeCancel := context.WithTimeout(context.Background(), time.Second)
-	probeConn, derr := (&net.Dialer{Timeout: time.Second}).DialContext(probeCtx, "unix", paths.Socket(reloaded.ID))
-	probeCancel()
-	if derr == nil {
-		_ = probeConn.Close()
-		return fail("busy", "session "+reloaded.Name+" started while opening SFTP", "Run the command again.")
-	}
-	if isMicroVMDriver(reloaded.Wall.Driver) && (reloaded.Wall.MemoryKept || host.HasMemorySnapshot(reloaded.ID)) {
-		return fail("memory_kept",
-			fmt.Sprintf("session %s has saved memory; cannot open SFTP on its stopped disk without waking it", reloaded.Name),
-			"Resume the session first, or discard saved memory with plain stop before copying files from a stopped session.")
-	}
-	if err := paths.EnsurePrivateDir(paths.RuntimeDir()); err != nil {
-		return fail("sandbox_boot", "could not prepare runtime dir: "+err.Error(), "Check host doctor and try again.")
-	}
-	tmpDir, err := os.MkdirTemp(paths.RuntimeDir(), "sftp-sb-*")
-	if err != nil {
-		return fail("sandbox_boot", "could not create temp sandbox folder: "+err.Error(), "Check host doctor and try again.")
-	}
-	defer os.RemoveAll(tmpDir)
-
-	sb, err := buildBundleSandbox(reloaded, tmpDir)
-	if err != nil {
-		return fail("sandbox_boot", err.Error(), "Check host doctor and try again.")
-	}
-	bootTimeout := 20 * time.Second
-	if isMicroVMDriver(reloaded.Wall.Driver) {
-		bootTimeout = chv.DefaultBootTimeout
-	}
-	bootCtx, bootCancel := context.WithTimeout(context.Background(), bootTimeout)
-	conn, err := sb.Start(bootCtx)
-	bootCancel()
-	if err != nil {
-		_ = sb.Destroy()
-		return fail("sandbox_boot", "could not start temporary SFTP sandbox: "+err.Error(), "Check host doctor and try again.")
-	}
-
-	sess := link.New(conn, link.Supervisor, link.Options{})
-	defer func() {
-		_ = sess.Close()
-		stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = sb.Stop(stopCtx, 2*time.Second)
-		stopCancel()
-		_ = sb.Wait()
-		_ = sb.Destroy()
-	}()
-
+	reloaded := ss.primary
 	workDir := reloaded.Cwd
 	if reloaded.Wall != nil && reloaded.Wall.WorkspaceGuest != "" && workDir == "" {
 		workDir = reloaded.Wall.WorkspaceGuest
 	}
 	octx, ocancel := context.WithTimeout(context.Background(), streamOpenTimeout)
-	guestSt, err := sess.Open(octx, link.KindSFTP, guest.SFTPHeader{Session: reloaded.ID, WorkDir: workDir})
+	guestSt, err := ss.link.Open(octx, link.KindSFTP, guest.SFTPHeader{Session: reloaded.ID, WorkDir: workDir})
 	ocancel()
 	if err != nil {
 		return fail("session_gone", "could not open guest sftp stream: "+err.Error(), "Try again.")
@@ -112,7 +51,8 @@ func ServeStoppedSFTP(m *host.Manifest, reqID uint64, r *bufio.Reader, out io.Wr
 		return true
 	}
 
-	cliLink := link.New(&stdioNetConn{r: r, w: out}, link.Supervisor, link.Options{
+	cliConn := newStdioNetConn(r, out)
+	cliLink := link.New(cliConn, link.Supervisor, link.Options{
 		Opener:               link.BridgeOpener,
 		AllowVersionMismatch: true,
 		MaxSupervisorStreams: 4,
@@ -146,14 +86,57 @@ func ServeStoppedSFTP(m *host.Manifest, reqID uint64, r *bufio.Reader, out io.Wr
 
 // stdioNetConn adapts a bridge's bufio.Reader and io.Writer to net.Conn for
 // splicing a stopped-sandbox link stream without an intermediate socket.
+// Reads flow through an io.Pipe so Close unblocks Read immediately even when
+// the caller's stdin stays open.
 type stdioNetConn struct {
-	r *bufio.Reader
-	w io.Writer
+	pr        *io.PipeReader
+	pw        *io.PipeWriter
+	w         io.Writer
+	closeOnce sync.Once
+	closed    chan struct{}
 }
 
-func (c *stdioNetConn) Read(p []byte) (int, error)  { return c.r.Read(p) }  //nolint:wrapcheck // net.Conn pass-through
-func (c *stdioNetConn) Write(p []byte) (int, error) { return c.w.Write(p) } //nolint:wrapcheck // net.Conn pass-through
-func (c *stdioNetConn) Close() error                { return nil }
+func newStdioNetConn(r *bufio.Reader, w io.Writer) *stdioNetConn {
+	pr, pw := io.Pipe()
+	c := &stdioNetConn{
+		pr:     pr,
+		pw:     pw,
+		w:      w,
+		closed: make(chan struct{}),
+	}
+	go func() {
+		_, err := io.Copy(pw, r)
+		_ = pw.CloseWithError(err)
+	}()
+	return c
+}
+
+func (c *stdioNetConn) Read(p []byte) (int, error) {
+	n, err := c.pr.Read(p)
+	if errors.Is(err, io.ErrClosedPipe) {
+		return n, net.ErrClosed
+	}
+	return n, err //nolint:wrapcheck // net.Conn pass-through
+}
+
+func (c *stdioNetConn) Write(p []byte) (int, error) {
+	select {
+	case <-c.closed:
+		return 0, net.ErrClosed
+	default:
+	}
+	return c.w.Write(p) //nolint:wrapcheck // net.Conn pass-through
+}
+
+func (c *stdioNetConn) Close() error {
+	c.closeOnce.Do(func() {
+		close(c.closed)
+		_ = c.pw.CloseWithError(net.ErrClosed)
+		_ = c.pr.CloseWithError(net.ErrClosed)
+	})
+	return nil
+}
+
 func (c *stdioNetConn) LocalAddr() net.Addr         { return stdioAddr("bridge") }
 func (c *stdioNetConn) RemoteAddr() net.Addr        { return stdioAddr("client") }
 func (c *stdioNetConn) SetDeadline(time.Time) error { return nil }

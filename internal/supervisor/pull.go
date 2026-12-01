@@ -33,7 +33,7 @@ const (
 // agent, no holder, no egress, no secrets, leaving the session stopped), pulls
 // the bundle, and destroys the temporary sandbox.
 func PullBundle(m *host.Manifest, req api.PullBundleArgs, out io.Writer) error {
-	if m == nil || m.Wall == nil || m.Wall.Driver == api.LevelNone || (m.Wall.Driver == "" && (m.Wall.Level == "" || m.Wall.Level == api.LevelNone)) {
+	if m == nil || (!isWalledSandboxManifest(m) && m.SandboxOf == "") {
 		return writePullBundleErr(out, host.UserError("bad_request", "session is not walled", "Update the host helper."))
 	}
 	if req.Base != "" && !isValidGitOID(req.Base) {
@@ -43,20 +43,39 @@ func PullBundle(m *host.Manifest, req api.PullBundleArgs, out io.Writer) error {
 		return err
 	}
 
-	unlock, err := host.LockSessionWait(m.ID, 5*time.Second)
+	rootID := sandboxRootID(m)
+	if !api.ValidSessionID(rootID) {
+		return writePullBundleErr(out, host.UserError("not_found", "no session "+rootID, "List sessions to find its ID."))
+	}
+	unlock, err := host.LockSessionWait(rootID, 5*time.Second)
 	if err != nil {
 		return writePullBundleErr(out, err)
 	}
 	defer unlock()
 
-	reloaded, err := host.LoadManifest(m.ID)
+	primary, err := host.LoadManifest(rootID)
 	if err != nil {
-		return writePullBundleErr(out, host.UserError("not_found", "no session "+m.ID, "List sessions to find its ID."))
+		return writePullBundleErr(out, host.UserError("not_found", "no session "+rootID, "List sessions to find its ID."))
 	}
-	if dialed, err := pullFromRunningSupervisor(reloaded.ID, req, out); dialed {
+	if !isWalledSandboxManifest(primary) {
+		return writePullBundleErr(out, host.UserError("bad_request", "session is not walled", "Update the host helper."))
+	}
+	target := primary
+	if rootID != m.ID {
+		child, cerr := host.LoadManifest(m.ID)
+		if cerr != nil {
+			return writePullBundleErr(out, host.UserError("not_found", "no session "+m.ID, "List sessions to find its ID."))
+		}
+		if child.Wall == nil {
+			wallCopy := *primary.Wall
+			child.Wall = &wallCopy
+		}
+		target = child
+	}
+	if dialed, err := pullFromRunningSupervisor(target.ID, req, out); dialed {
 		return err
 	}
-	return pullFromStoppedSandbox(reloaded, req, out)
+	return pullFromStoppedSandboxLocked(primary, target, req, out)
 }
 
 func pullFromRunningSupervisor(id string, req api.PullBundleArgs, out io.Writer) (dialed bool, err error) {
