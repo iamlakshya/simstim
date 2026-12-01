@@ -90,7 +90,7 @@ func TestTheCancelsExceptionsAreTheCodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"internal/client/machine.go", "internal/onboard/create.go"}; strings.Join(found, " ") != strings.Join(want, " ") {
+	if want := []string{"internal/client/host_cleanup.go", "internal/onboard/create.go"}; strings.Join(found, " ") != strings.Join(want, " ") {
 		t.Errorf("the saves that a cancel does not stop are in %q, want %q", found, want)
 	}
 }
