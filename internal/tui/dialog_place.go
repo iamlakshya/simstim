@@ -8,7 +8,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/image"
@@ -34,16 +33,7 @@ func autoAgentChoices(m *Model) []agentChoice {
 			have[k] = true
 		}
 	}
-	var on, off []agentChoice
-	for _, a := range agents.All() {
-		if have[a.Kind] {
-			on = append(on, agentChoice{a.Kind, true})
-		} else {
-			off = append(off, agentChoice{a.Kind, false})
-		}
-	}
-	on = append(on, agentChoice{otherAgent, true})
-	return append(on, off...)
+	return buildAgentChoices(have, true)
 }
 
 type autoPlacedMsg struct {
@@ -228,24 +218,7 @@ func launcherHostFacts(ctx context.Context, h client.Host, c Conn, info *client.
 		f.MemForSessions = info.MemoryMax
 		f.DiskFree = info.DiskFree
 	}
-	if sp, ok := unclean(c).(capProbeConn); ok && sp.HasFeature("sandbox") {
-		pctx, cancel := context.WithTimeout(ctx, deadline)
-		p, err := sp.CapProbe(pctx, "")
-		cancel()
-		if err == nil {
-			nowLvl, _ := api.LevelsFor(p, api.RuntimeStatus{})
-			f.Level = nowLvl
-			if p.MemForSessions > 0 {
-				f.MemForSessions = p.MemForSessions
-			}
-			if p.DiskFree > 0 {
-				f.DiskFree = p.DiskFree
-			}
-		}
-	} else if f.Level == "" && info != nil && len(info.Walls) > 0 {
-		nowLvl, _ := api.LevelsFor(api.CapProbe{Walls: info.Walls}, api.RuntimeStatus{})
-		f.Level = nowLvl
-	}
+	applyCapProbeFallback(ctx, c, info, deadline, &f)
 	for _, s := range sessions {
 		if s.Alive && !client.Ended(s) && s.SandboxOf == "" && api.IsWalled(s.Wall) {
 			f.Sandboxes++
@@ -254,6 +227,29 @@ func launcherHostFacts(ctx context.Context, h client.Host, c Conn, info *client.
 	}
 	f.Room = max(f.MemForSessions-f.MemReserved, 0)
 	return f, rtt, nil
+}
+
+func applyCapProbeFallback(ctx context.Context, c Conn, info *client.HostInfo, deadline time.Duration, f *api.HostFacts) {
+	sp, ok := unclean(c).(capProbeConn)
+	if !ok || !sp.HasFeature("sandbox") {
+		if f.Level == "" && info != nil && len(info.Walls) > 0 {
+			f.Level, _ = api.LevelsFor(api.CapProbe{Walls: info.Walls}, api.RuntimeStatus{})
+		}
+		return
+	}
+	pctx, cancel := context.WithTimeout(ctx, deadline)
+	p, err := sp.CapProbe(pctx, "")
+	cancel()
+	if err != nil {
+		return
+	}
+	f.Level, _ = api.LevelsFor(p, api.RuntimeStatus{})
+	if p.MemForSessions > 0 {
+		f.MemForSessions = p.MemForSessions
+	}
+	if p.DiskFree > 0 {
+		f.DiskFree = p.DiskFree
+	}
 }
 
 func (m *Model) cancelPlacement(resID string) tea.Cmd {

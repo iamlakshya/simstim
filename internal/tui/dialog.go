@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -60,6 +59,23 @@ type newSession struct {
 
 const labelW = 11
 
+// buildAgentChoices partitions agents.All() into installed choices (plus
+// otherAgent) and, when showMissing is true, trailing uninstalled choices.
+func buildAgentChoices(have map[string]bool, showMissing bool) []agentChoice {
+	var on, off []agentChoice
+	for _, a := range agents.All() {
+		switch {
+		case have[a.Kind]:
+			on = append(on, agentChoice{a.Kind, true})
+		case showMissing:
+			off = append(off, agentChoice{a.Kind, false})
+		}
+	}
+	// "other" runs any command the user types, for agents not in the table.
+	on = append(on, agentChoice{otherAgent, true})
+	return append(on, off...)
+}
+
 // agentChoices lists the agents the host has, in the agent table's order,
 // then the ones it lacks. The shell is always there.
 func agentChoices(info *client.HostInfo) []agentChoice {
@@ -69,18 +85,7 @@ func agentChoices(info *client.HostInfo) []agentChoice {
 			have[k] = true
 		}
 	}
-	var on, off []agentChoice
-	for _, a := range agents.All() {
-		switch {
-		case have[a.Kind]:
-			on = append(on, agentChoice{a.Kind, true})
-		case info != nil:
-			off = append(off, agentChoice{a.Kind, false})
-		}
-	}
-	// "other" runs any command the user types, for agents not in the table.
-	on = append(on, agentChoice{otherAgent, true})
-	return append(on, off...)
+	return buildAgentChoices(have, info != nil)
 }
 
 // otherAgent is the choice that runs a command the user types.
@@ -362,43 +367,57 @@ func (d *newSession) worktreeRow() string {
 	return opt(!d.worktree, "this folder") + "   " + opt(d.worktree, "new worktree")
 }
 
-// agentRow draws the agent choices. The chosen one is the selection bar
-// while the row has focus, and bold when it does not.
-func (d *newSession) agentRow(w int) string {
+// renderChipRow draws a horizontal row of selectable chips within width w,
+// returning the rendered row and the cell width consumed by the drawn chips.
+func renderChipRow(labels []string, selected int, focused bool, w int) (string, int) {
 	var b strings.Builder
 	used := 0
-	var missing []string
-	for i, c := range d.choices {
-		if !c.installed {
-			missing = append(missing, c.kind)
-			continue
-		}
-		chip := " " + c.kind + " "
+	for i, label := range labels {
+		chip := " " + label + " "
 		n := cells(chip)
 		if used+n > w {
 			b.WriteString(sFaint.Render("…"))
 			break
 		}
 		switch {
-		case i == d.ai && d.field == 0:
+		case i == selected && focused:
 			b.WriteString(listRow(true, seg{chip, sBold}))
-		case i == d.ai:
+		case i == selected:
 			b.WriteString(sBold.Render(chip))
 		default:
 			b.WriteString(sFaint.Render(chip))
 		}
 		used += n
 	}
+	return b.String(), used
+}
+
+// agentRow draws the agent choices. The chosen one is the selection bar
+// while the row has focus, and bold when it does not.
+func (d *newSession) agentRow(w int) string {
+	var labels, missing []string
+	sel := -1
+	for i, c := range d.choices {
+		if !c.installed {
+			missing = append(missing, c.kind)
+			continue
+		}
+		if i == d.ai {
+			sel = len(labels)
+		}
+		labels = append(labels, c.kind)
+	}
+	row, used := renderChipRow(labels, sel, d.field == 0, w)
 	if d.finding {
 		if room := w - used - 2; room > 8 {
-			b.WriteString("  " + sFaint.Render(trunc("finding agents…", room)))
+			row += "  " + sFaint.Render(trunc("finding agents…", room))
 		}
 	} else if len(missing) > 0 {
 		if room := w - used - 2; room > 16 {
-			b.WriteString("  " + sFaint.Render(trunc("not installed: "+strings.Join(missing, ", "), room)))
+			row += "  " + sFaint.Render(trunc("not installed: "+strings.Join(missing, ", "), room))
 		}
 	}
-	return b.String()
+	return row
 }
 
 // fetchFolders asks the host for completions of the folder field.
@@ -472,28 +491,4 @@ func (d *newSession) completion() (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// shellDoneMsg reports that an SSH shell on a host ended.
-type shellDoneMsg struct {
-	host string
-	err  error
-}
-
-// openShell hands the terminal to an interactive SSH shell on the host.
-func (m *Model) openShell(h *hostConn) tea.Cmd {
-	s := &client.SSH{Host: h.host, Interactive: true}
-	cmd, err := s.Shell(m.ctx)
-	if err != nil {
-		return m.toastErr(err)
-	}
-	name := h.name()
-	x := &funcExec{run: func(in, out *os.File) error {
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("run the shell: %w", err)
-		}
-		return nil
-	}}
-	return m.execWithInput(x, func(err error) tea.Msg { return shellDoneMsg{host: name, err: err} })
 }

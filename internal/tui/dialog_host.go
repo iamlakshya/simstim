@@ -105,26 +105,8 @@ func (d *newSession) applyHostChoice(m *Model) {
 }
 
 func (d *newSession) hostRow(w int) string {
-	var b strings.Builder
-	used := 0
-	for i, name := range d.hostChoices {
-		chip := " " + name + " "
-		n := cells(chip)
-		if used+n > w {
-			b.WriteString(sFaint.Render("…"))
-			break
-		}
-		switch {
-		case i == d.hi && d.field == 6:
-			b.WriteString(listRow(true, seg{chip, sBold}))
-		case i == d.hi:
-			b.WriteString(sBold.Render(chip))
-		default:
-			b.WriteString(sFaint.Render(chip))
-		}
-		used += n
-	}
-	return b.String()
+	row, _ := renderChipRow(d.hostChoices, d.hi, d.field == 6, w)
+	return row
 }
 
 func (d *newSession) hostReasonLine(w int) string {

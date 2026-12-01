@@ -82,6 +82,9 @@ func (m *Model) quitForHandoff() tea.Cmd {
 
 func (m *Model) runPendingExec(ctx context.Context, in, out *os.File, stuck bool) (tea.Model, error) {
 	pe := m.pendingExec
+	if pe == nil {
+		return nil, nil
+	}
 	m.clearHandoff()
 	if stuck {
 		return nil, stuckLauncherBusyError(nil)

@@ -77,26 +77,12 @@ func (d *newSession) wallChipLabel(choice string) string {
 }
 
 func (d *newSession) wallRow(w int) string {
-	var b strings.Builder
-	used := 0
+	labels := make([]string, len(formWallChoices))
 	for i, c := range formWallChoices {
-		chip := " " + d.wallChipLabel(c) + " "
-		n := cells(chip)
-		if used+n > w {
-			b.WriteString(sFaint.Render("…"))
-			break
-		}
-		switch {
-		case i == d.wi && d.field == 5:
-			b.WriteString(listRow(true, seg{chip, sBold}))
-		case i == d.wi:
-			b.WriteString(sBold.Render(chip))
-		default:
-			b.WriteString(sFaint.Render(chip))
-		}
-		used += n
+		labels[i] = d.wallChipLabel(c)
 	}
-	return b.String()
+	row, _ := renderChipRow(labels, d.wi, d.field == 5, w)
+	return row
 }
 
 // downgradeInfo describes a wall downgrade awaiting confirmation in the

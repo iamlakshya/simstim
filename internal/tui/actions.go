@@ -161,23 +161,27 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 	}))
 }
 
+func (m *Model) shouldShowWallNotice(notice, unpinnedHost string) bool {
+	if notice == "" {
+		return false
+	}
+	if unpinnedHost == "" {
+		return true
+	}
+	if m.unpinnedNoted[unpinnedHost] {
+		return false
+	}
+	m.unpinnedNoted[unpinnedHost] = true
+	return true
+}
+
 // onStarted shows how a start went, and a warning about the user's answers
 // about setup scripts, when they could not be read.
 func (m *Model) onStarted(msg startedMsg) tea.Cmd {
 	cmd := m.showStarted(msg)
 	var cmds []tea.Cmd
-	if msg.wallNotice != "" {
-		show := true
-		if msg.unpinnedHost != "" {
-			if m.unpinnedNoted[msg.unpinnedHost] {
-				show = false
-			} else {
-				m.unpinnedNoted[msg.unpinnedHost] = true
-			}
-		}
-		if show {
-			cmds = append(cmds, m.toast(toastInfo, msg.wallNotice))
-		}
+	if m.shouldShowWallNotice(msg.wallNotice, msg.unpinnedHost) {
+		cmds = append(cmds, m.toast(toastInfo, msg.wallNotice))
 	}
 	if w := msg.warn; w != nil {
 		cmds = append(cmds, m.toastSetupWarn(w))

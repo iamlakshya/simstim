@@ -227,6 +227,7 @@ func drawAt(c *lipgloss.Canvas, s string, x, y int) {
 // funcExec is a tea.ExecCommand that runs a function with the terminal.
 type funcExec struct {
 	in, out *os.File
+	errOut  io.Writer
 	li      *launcherInput
 	run     func(in, out *os.File) error
 }
@@ -247,7 +248,14 @@ func (f *funcExec) SetStdout(w io.Writer) {
 	}
 }
 
-func (f *funcExec) SetStderr(io.Writer) {}
+func (f *funcExec) SetStderr(w io.Writer) { f.errOut = w }
+
+func (f *funcExec) stderr(out *os.File) io.Writer {
+	if f.errOut != nil {
+		return f.errOut
+	}
+	return out
+}
 
 func (f *funcExec) Run() (err error) {
 	if f.li != nil {
