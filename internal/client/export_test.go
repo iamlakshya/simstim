@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 )
 
 // SetLeasePeriod lets tests renew leases faster. It returns a function that
@@ -65,7 +65,7 @@ func SetRequestStage(f func(stage string)) func() {
 
 // SetHelperDigests replaces the helper digest lookup for the rest of a test.
 // It returns a function that puts the old lookup back.
-func SetHelperDigests(fn func() []helpers.HelperDigest) func() {
+func SetHelperDigests(fn func() []hostbinaries.HelperDigest) func() {
 	old := helperDigests
 	helperDigests = fn
 	return func() { helperDigests = old }

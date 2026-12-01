@@ -1,7 +1,9 @@
-package helpers
+package hostbinaries
 
 import (
+	"context"
 	"crypto/sha256"
+	"embed"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -25,10 +27,6 @@ func TestDigestsFromEmbedded(t *testing.T) {
 		if d.SHA256 != want {
 			t.Fatalf("Digests()[%s/%s] = %s, want %s", d.OS, d.Arch, d.SHA256, want)
 		}
-		got, ok := DigestFor(d.OS, d.Arch)
-		if !ok || got != want {
-			t.Fatalf("DigestFor(%q, %q) = (%q, %v), want (%q, true)", d.OS, d.Arch, got, ok, want)
-		}
 	}
 }
 
@@ -38,13 +36,10 @@ func TestLoadCachedAndDigestsFromCache(t *testing.T) {
 	if got := Digests(); len(got) != 0 {
 		t.Fatalf("Digests() with no helpers = %+v, want empty", got)
 	}
-	if _, ok := DigestFor("linux", "amd64"); ok {
-		t.Fatal("DigestFor with no helpers = true, want false")
-	}
 
 	cacheDir := t.TempDir()
 	const ver = "0.9.0-test"
-	if LoadCached(ver, cacheDir) {
+	if LoadCached(context.Background(), ver, cacheDir) {
 		t.Fatal("LoadCached on empty cache = true, want false")
 	}
 
@@ -58,7 +53,7 @@ func TestLoadCachedAndDigestsFromCache(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(helperDir, "host-linux-amd64"), amd64Bytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if LoadCached(ver, cacheDir) {
+	if LoadCached(context.Background(), ver, cacheDir) {
 		t.Fatal("LoadCached accepted incomplete cache without completion marker")
 	}
 	if err := cacheHelpers(helperDir, map[string][]byte{
@@ -69,7 +64,7 @@ func TestLoadCachedAndDigestsFromCache(t *testing.T) {
 		t.Fatalf("cacheHelpers: %v", err)
 	}
 
-	if !LoadCached(ver, cacheDir) {
+	if !LoadCached(context.Background(), ver, cacheDir) {
 		t.Fatal("LoadCached = false, want true")
 	}
 	// Mutating bytes returned by For/VT must not corrupt cached helpers or digests.
@@ -93,12 +88,6 @@ func TestLoadCachedAndDigestsFromCache(t *testing.T) {
 	if digests[1] != (HelperDigest{OS: "linux", Arch: "arm64", SHA256: wantARM64}) {
 		t.Fatalf("digests[1] = %+v, want linux/arm64 %s", digests[1], wantARM64)
 	}
-	if got, ok := DigestFor("linux", "amd64"); !ok || got != wantAMD64 {
-		t.Fatalf("DigestFor(linux, amd64) = (%q, %v), want (%q, true)", got, ok, wantAMD64)
-	}
-	if _, ok := DigestFor("darwin", "arm64"); ok {
-		t.Fatal("DigestFor(darwin, arm64) = true, want false")
-	}
 
 	// Cached metadata stays consistent across repeated calls, returns defensive
 	// copies of slices, and invalidates when fetched helpers change.
@@ -116,15 +105,31 @@ func TestLoadCachedAndDigestsFromCache(t *testing.T) {
 		t.Fatalf("mutating Platforms() corrupted cached slice: %+v", again)
 	}
 
-	fetchMu.Lock()
-	setFetchedLocked(map[string][]byte{"host-linux-amd64": []byte("updated-host-amd64")})
-	fetchMu.Unlock()
+	defaultStore.mu.Lock()
+	defaultStore.setFetchedLocked(map[string][]byte{"host-linux-amd64": []byte("updated-host-amd64")})
+	defaultStore.mu.Unlock()
 	wantUpdated := sha256Hex([]byte("updated-host-amd64"))
-	if got, ok := DigestFor("linux", "amd64"); !ok || got != wantUpdated {
-		t.Fatalf("after update DigestFor = (%q, %v), want (%q, true)", got, ok, wantUpdated)
+	updated := Digests()
+	if len(updated) != 1 || updated[0].SHA256 != wantUpdated {
+		t.Fatalf("after update Digests() = %+v, want linux/amd64 %s", updated, wantUpdated)
 	}
 	if ver2 := Version(); ver2 == "" || ver2 == ver1 {
 		t.Fatalf("after update Version() = %q, want change from %q", ver2, ver1)
+	}
+}
+
+func TestStoreIsolation(t *testing.T) {
+	s1 := NewStore(embed.FS{})
+	s2 := NewStore(embed.FS{})
+	s1.mu.Lock()
+	s1.setFetchedLocked(map[string][]byte{"host-linux-amd64": []byte("store-one")})
+	s1.mu.Unlock()
+
+	if b, ok := s1.For("linux", "amd64"); !ok || string(b) != "store-one" {
+		t.Fatalf("s1.For = (%q, %v), want store-one", b, ok)
+	}
+	if _, ok := s2.For("linux", "amd64"); ok {
+		t.Fatal("s2 observed fetched helpers from isolated s1")
 	}
 }
 

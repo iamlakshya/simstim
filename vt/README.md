@@ -36,12 +36,12 @@ Then check the four fixes against the new commit with the compare API, and run t
 ## Build
 
 ```sh
-just vt                 # both Linux binaries, into internal/client/helpers/vt-linux-{amd64,arm64}
+just vt                 # both Linux binaries, into internal/client/hostbinaries/vt-linux-{amd64,arm64}
 cd vt && zig build      # this machine, Debug, into vt/zig-out/bin/shadow-vt
 cd vt && zig build linux  # both Linux binaries, into vt/zig-out/linux
 ```
 
-`just build` runs `just vt` when Zig 0.17 is installed. Otherwise it prints a note, removes any old build in `internal/client/helpers/`, and goes on without the shadow terminal, so the client never embeds an old pin. `just vt` alone fails with the same note. `just setup` puts the pinned Zig into `.tools/`, or get Zig from <https://ziglang.org/download/>. The first build fetches Ghostty and its dependencies into `vt/zig-pkg/`.
+`just build` runs `just vt` when Zig 0.17 is installed. Otherwise it prints a note, removes any old build in `internal/client/hostbinaries/`, and goes on without the shadow terminal, so the client never embeds an old pin. `just vt` alone fails with the same note. `just setup` puts the pinned Zig into `.tools/`, or get Zig from <https://ziglang.org/download/>. The first build fetches Ghostty and its dependencies into `vt/zig-pkg/`.
 
 The Linux binaries are static (musl) and stripped: about 1.5 MB for amd64 and 1.2 MB for arm64.
 

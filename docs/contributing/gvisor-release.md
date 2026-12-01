@@ -33,7 +33,7 @@ The manifest writer requires both complete closures during release:
 
 ```sh
 go run ./cmd/supply write -release <version> \
-  -gvisor build/gvisor -require-gvisor internal/client/helpers
+  -gvisor build/gvisor -require-gvisor internal/client/hostbinaries
 ```
 
 It derives the current source pin itself. It accepts only the original

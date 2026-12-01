@@ -10,7 +10,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
@@ -227,7 +227,7 @@ func (b realBackend) SaveHostBaseline(name string, baseline client.HostBaseline)
 }
 
 func (realBackend) HelperSize(p client.Platform) (int, bool) {
-	b, ok := helpers.For(p.OS, p.Arch)
+	b, ok := hostbinaries.For(p.OS, p.Arch)
 	return len(b), ok
 }
 

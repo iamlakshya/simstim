@@ -1,4 +1,4 @@
-package helpers
+package hostbinaries
 
 import (
 	"context"
@@ -37,7 +37,7 @@ func tryLoadCacheLocked(ctx context.Context, dir, lockPath string) (map[string][
 		return nil, false
 	}
 	defer unlock()
-	files, err := readDir(dir)
+	files, err := readDir(ctx, dir)
 	if err != nil || !hasHostHelper(files) {
 		return nil, false
 	}
@@ -129,7 +129,7 @@ func writeRootAtomic(root *os.Root, leaf string, data []byte) error {
 	return nil
 }
 
-func readDir(dir string) (map[string][]byte, error) {
+func readDir(ctx context.Context, dir string) (map[string][]byte, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, fmt.Errorf("open helper cache %s: %w", dir, err)
@@ -140,7 +140,7 @@ func readDir(dir string) (map[string][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read helper cache marker: %w", err)
 	}
-	manifestBytes, merr := readBoundedReader(mf, maxChecksumsBytes)
+	manifestBytes, merr := readBounded(ctx, mf, maxChecksumsBytes)
 	_ = mf.Close()
 	if merr != nil {
 		return nil, fmt.Errorf("read helper cache marker: %w", merr)
@@ -161,7 +161,10 @@ func readDir(dir string) (map[string][]byte, error) {
 		if !ok || len(wantSHA) != 64 {
 			return nil, fmt.Errorf("unexpected entry %q in helper cache marker", fields[1])
 		}
-		b, err := readRootFileBounded(root, leaf, maxHelperBytes)
+		if _, dup := files[leaf]; dup {
+			return nil, fmt.Errorf("duplicate entry %q in helper cache marker", leaf)
+		}
+		b, err := readRootFileBounded(ctx, root, leaf, maxHelperBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -177,7 +180,7 @@ func readDir(dir string) (map[string][]byte, error) {
 	return files, nil
 }
 
-func readRootFileBounded(root *os.Root, leaf string, limit int64) ([]byte, error) {
+func readRootFileBounded(ctx context.Context, root *os.Root, leaf string, limit int64) ([]byte, error) {
 	f, err := root.Open(leaf)
 	if err != nil {
 		return nil, fmt.Errorf("open cached helper %s: %w", leaf, err)
@@ -193,7 +196,7 @@ func readRootFileBounded(root *os.Root, leaf string, limit int64) ([]byte, error
 	if info.Size() > limit {
 		return nil, fmt.Errorf("cached helper %s exceeds size limit of %d bytes", leaf, limit)
 	}
-	b, err := readBoundedReader(f, limit)
+	b, err := readBounded(ctx, f, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read cached helper %s: %w", leaf, err)
 	}

@@ -13,7 +13,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -21,7 +21,7 @@ import (
 // changes with every build of the helpers, so running sessions keep their own
 // binary while new sessions use the new one.
 func HelperVersion() string {
-	h := helpers.Version()
+	h := hostbinaries.Version()
 	if h == "" {
 		return version.Version
 	}
@@ -209,7 +209,7 @@ func streamBridgeStartError(ctx context.Context, h Host, proc Proc, hint string,
 
 // helperDigests returns the expected SHA-256 digests of the host helpers for
 // this build (embedded, or loaded from the release cache). Tests replace it.
-var helperDigests = helpers.Digests
+var helperDigests = hostbinaries.Digests
 
 // ensureHelpers ensures host helpers are available before probing a host. Tests replace it.
 var ensureHelpers = EnsureHelpers
@@ -247,7 +247,7 @@ func unameCasePattern(goos, goarch string) string {
 // helperDigestWantShell builds a POSIX shell fragment that sets $want to the
 // expected SHA-256 hex digest for the host's `uname -s`:`uname -m`, or leaves
 // it empty if digests has no entry for this platform.
-func helperDigestWantShell(digests []helpers.HelperDigest) string {
+func helperDigestWantShell(digests []hostbinaries.HelperDigest) string {
 	var b strings.Builder
 	b.WriteString(`want=""; case "$(uname -s):$(uname -m)" in `)
 	for _, d := range digests {
@@ -281,7 +281,7 @@ func sha256CheckShell(wantExpr, pathExpr, onMatch, onMismatch, onNoTool string) 
 // platform and checks whether the matching helper is installed. When digests
 // is non-empty, an installed helper counts as present only when its SHA-256
 // matches the digest for the host's platform.
-func probeCommand(ver string, digests []helpers.HelperDigest) string {
+func probeCommand(ver string, digests []hostbinaries.HelperDigest) string {
 	helper := RemoteHelper(ver)
 	if len(digests) == 0 {
 		return fmt.Sprintf(`uname -sm; test -x %s && echo %s; true`, helper, helperPresentMarker)
@@ -325,7 +325,7 @@ func helperMissingOrOutdatedShell(ver string) []string {
 // helper's bridge. When digests is non-empty, it checks the helper's SHA-256
 // on the host with sha256sum -c (or shasum -a 256 -c) and starts the bridge
 // only when the digest matches (spec 14.9.2).
-func bridgeCommand(ver string, idleExit int, digests []helpers.HelperDigest) string {
+func bridgeCommand(ver string, idleExit int, digests []hostbinaries.HelperDigest) string {
 	args := "bridge"
 	if idleExit > 0 {
 		args = fmt.Sprintf("bridge --idle-exit %d", idleExit)
@@ -385,7 +385,7 @@ func Probe(ctx context.Context, s Transport) (Platform, error) {
 // platformOf reads the system and the machine that uname prints. A value
 // that no helper is built for is kept to show in an error, cleaned and cut
 // short, since it is the host's own text. The supported platforms are
-// linux on amd64 and arm64 (helpers.For).
+// linux on amd64 and arm64 (hostbinaries.For).
 func platformOf(system, machine string) (goos, arch string) {
 	goos = strings.ToLower(system)
 	switch machine {
@@ -417,11 +417,11 @@ func InstallNoPrune(ctx context.Context, s Transport, p Platform) error {
 }
 
 func installHelper(ctx context.Context, s Transport, p Platform, prune bool) error {
-	bin, ok := helpers.For(p.OS, p.Arch)
+	bin, ok := hostbinaries.For(p.OS, p.Arch)
 	if !ok {
 		return &UserError{
 			Msg:  fmt.Sprintf("this build has no %s helper for %s/%s", brand.Name, p.OS, p.Arch),
-			Hint: "Use a Linux host on amd64 or arm64, or run `just build` to embed the helpers.",
+			Hint: "Use a Linux host on amd64 or arm64, or run `just build` to embed the hostbinaries.",
 			Code: "no_helper",
 		}
 	}
@@ -429,7 +429,7 @@ func installHelper(ctx context.Context, s Transport, p Platform, prune bool) err
 		name string
 		data []byte
 	}{{brand.VTBinary, nil}, {brand.HostBinary, bin}}
-	if vt, ok := helpers.VT(p.OS, p.Arch); ok {
+	if vt, ok := hostbinaries.VT(p.OS, p.Arch); ok {
 		files[0].data = vt
 	}
 	ver := HelperVersion()

@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 
 arch="${1:-all}"
 out_dir="${GUEST_OUT_DIR:-build/guest}"
-helper_dir="${GUEST_HELPER_DIR:-internal/client/helpers}"
+helper_dir="${GUEST_HELPER_DIR:-internal/client/hostbinaries}"
 release_ver="${GUEST_RELEASE_VERSION:-0.0.0-dev}"
 module="$(sed -n 's/^module //p' go.mod)"
 base_url="${GUEST_RELEASE_BASE_URL:-https://${module}/releases/download/v${release_ver}}"

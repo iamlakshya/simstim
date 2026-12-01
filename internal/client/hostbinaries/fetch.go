@@ -1,4 +1,4 @@
-package helpers
+package hostbinaries
 
 import (
 	"archive/tar"
@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/filelock"
@@ -22,73 +21,65 @@ import (
 )
 
 const (
-	maxChecksumsBytes     = 1 << 20
-	maxSignatureBytes     = 64 << 10
-	maxBundleBytes        = 128 << 20
-	maxTarEntries         = 64
-	maxTotalExpandedBytes = 256 << 20
+	maxChecksumsBytes = 1 << 20
+	maxSignatureBytes = 64 << 10
+	maxBundleBytes    = 128 << 20
+	maxTarEntries     = 64
+	tarHeaderSlack    = (maxTarEntries + 4) * 1024
 )
 
-// Test hooks for trusted signers and per-helper size cap.
+// Test hooks for trusted signers and size limits.
 var (
-	trusted              = release.Signers
-	maxHelperBytes int64 = 64 << 20
+	trusted                     = release.Signers
+	maxHelperBytes        int64 = 64 << 20
+	maxTotalExpandedBytes int64 = 256 << 20
 )
 
-// fetched holds helpers downloaded from a release, for a client built without
-// them (go install). fetchMu protects only in-memory state; fetchOpMu
-// serialises network/cache fetch operations so readers never stall on I/O.
-var (
-	fetchOpMu  sync.Mutex
-	fetchMu    sync.RWMutex
-	fetched    map[string][]byte
-	fetchedGen uint64
-)
+var errExpandedLimit = errors.New("helper bundle exceeds expanded size limit")
 
-func setFetchedLocked(m map[string][]byte) {
-	fetched = m
-	fetchedGen++
+func (s *Store) acquireFetch(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case s.fetchGate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-s.fetchGate
+			return nil, err
+		}
+		return func() { <-s.fetchGate }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
-
-func hasFetchedHostHelper() bool {
-	fetchMu.RLock()
-	defer fetchMu.RUnlock()
-	return hasHostHelper(fetched)
-}
-
-// Embedded is true when this build carries its helpers.
-func Embedded() bool { return snapshot().embedded }
 
 // LoadCached loads previously verified and completely published helpers from
-// cacheDir into memory without touching the network. It reports whether any
-// host helpers are now available (embedded, already loaded, or loaded from
-// cacheDir).
-func LoadCached(version, cacheDir string) bool {
-	if Embedded() || hasFetchedHostHelper() {
+// cacheDir into s without touching the network. It reports whether any host
+// helpers are now available (embedded, already loaded, or loaded from cacheDir).
+func (s *Store) LoadCached(ctx context.Context, version, cacheDir string) bool {
+	if s.Embedded() || s.hasFetchedHostHelper() {
 		return true
 	}
 	if version == "" || cacheDir == "" {
 		return false
 	}
 	_, dir, lockPath := cachePaths(cacheDir, version)
-	if _, err := os.Stat(dir); err != nil {
+	files, ok := tryLoadCacheLocked(ctx, dir, lockPath)
+	if !ok {
 		return false
 	}
-	unlock, err := filelock.Lock(lockPath, cacheLockWait, false)
-	if err != nil {
-		return false
+	s.mu.Lock()
+	if !hasHostHelper(s.fetched) {
+		s.setFetchedLocked(files)
 	}
-	files, rerr := readDir(dir)
-	unlock()
-	if rerr != nil || !hasHostHelper(files) {
-		return false
-	}
-	fetchMu.Lock()
-	if !hasHostHelper(fetched) {
-		setFetchedLocked(files)
-	}
-	fetchMu.Unlock()
+	s.mu.Unlock()
 	return true
+}
+
+// LoadCached loads previously verified and completely published helpers from
+// cacheDir into memory without touching the network.
+func LoadCached(ctx context.Context, version, cacheDir string) bool {
+	return defaultStore.LoadCached(ctx, version, cacheDir)
 }
 
 func hasHostHelper(files map[string][]byte) bool {
@@ -100,28 +91,30 @@ func hasHostHelper(files map[string][]byte) bool {
 	return false
 }
 
-// Fetch makes sure the helpers are available. A build that embeds them needs
+// Fetch makes sure helpers are available in s. A store that embeds them needs
 // nothing. Otherwise it loads a complete verified set from the cache, or
-// downloads the release bundle for version from base (a GitHub releases URL,
-// such as https://github.com/<owner>/<repo>/releases/download/v<version>),
-// checks its SSH signature and SHA-256, and publishes it atomically in
-// cacheDir under a cross-process lock.
-func Fetch(ctx context.Context, version, base, cacheDir string) error {
-	if Embedded() || hasFetchedHostHelper() {
+// downloads the release bundle for version from base, verifies its SSH
+// signature and SHA-256, and publishes it atomically in cacheDir under a
+// cross-process lock.
+func (s *Store) Fetch(ctx context.Context, version, base, cacheDir string) error {
+	if s.Embedded() || s.hasFetchedHostHelper() {
 		return nil
 	}
-	fetchOpMu.Lock()
-	defer fetchOpMu.Unlock()
-	if hasFetchedHostHelper() {
+	releaseGate, err := s.acquireFetch(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseGate()
+	if s.hasFetchedHostHelper() {
 		return nil
 	}
 
 	parent, dir, lockPath := cachePaths(cacheDir, version)
 	if cacheDir != "" && version != "" {
 		if files, ok := tryLoadCacheLocked(ctx, dir, lockPath); ok {
-			fetchMu.Lock()
-			setFetchedLocked(files)
-			fetchMu.Unlock()
+			s.mu.Lock()
+			s.setFetchedLocked(files)
+			s.mu.Unlock()
 			return nil
 		}
 	}
@@ -144,10 +137,15 @@ func Fetch(ctx context.Context, version, base, cacheDir string) error {
 			return err
 		}
 	}
-	fetchMu.Lock()
-	setFetchedLocked(files)
-	fetchMu.Unlock()
+	s.mu.Lock()
+	s.setFetchedLocked(files)
+	s.mu.Unlock()
 	return nil
+}
+
+// Fetch makes sure the helpers are available in the default store.
+func Fetch(ctx context.Context, version, base, cacheDir string) error {
+	return defaultStore.Fetch(ctx, version, base, cacheDir)
 }
 
 // BundleName is the release asset that holds the helpers for version.
@@ -202,17 +200,6 @@ func httpGet(ctx context.Context, url string, limit int64) ([]byte, error) {
 	return b, nil
 }
 
-func readBoundedReader(r io.Reader, limit int64) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("read payload: %w", err)
-	}
-	if int64(len(b)) > limit {
-		return nil, fmt.Errorf("payload exceeds size limit of %d bytes", limit)
-	}
-	return b, nil
-}
-
 func readBounded(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
 	var out bytes.Buffer
 	buf := make([]byte, 32<<10)
@@ -236,13 +223,31 @@ func readBounded(ctx context.Context, r io.Reader, limit int64) ([]byte, error) 
 	}
 }
 
+type boundedStreamReader struct {
+	r     io.Reader
+	read  int64
+	limit int64
+}
+
+func (b *boundedStreamReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	b.read += int64(n)
+	if b.read > b.limit {
+		return 0, fmt.Errorf("%w (%d bytes)", errExpandedLimit, b.limit)
+	}
+	return n, err //nolint:wrapcheck // pass-through io.Reader for archive/tar
+}
+
 func untar(ctx context.Context, bundle []byte) (map[string][]byte, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(bundle))
 	if err != nil {
 		return nil, fmt.Errorf("open the helper bundle: %w", err)
 	}
 	defer zr.Close()
-	tr := tar.NewReader(zr)
+	tr := tar.NewReader(&boundedStreamReader{
+		r:     zr,
+		limit: maxTotalExpandedBytes + tarHeaderSlack,
+	})
 	files := map[string][]byte{}
 	entries := 0
 	var totalExpanded int64
@@ -275,16 +280,20 @@ func extractTarEntry(ctx context.Context, tr *tar.Reader, h *tar.Header, totalEx
 	if h.Size < 0 {
 		return fmt.Errorf("helper bundle entry %q has negative size", h.Name)
 	}
-	if h.Typeflag != tar.TypeReg {
-		return nil
-	}
 	if h.Size > maxTotalExpandedBytes-*totalExpanded {
-		return fmt.Errorf("helper bundle exceeds expanded size limit of %d bytes", maxTotalExpandedBytes)
+		return fmt.Errorf("%w (%d bytes)", errExpandedLimit, maxTotalExpandedBytes)
+	}
+	if h.Typeflag != tar.TypeReg {
+		*totalExpanded += h.Size
+		return nil
 	}
 	name, keep := tarHelperLeaf(h.Name)
 	if !keep {
 		*totalExpanded += h.Size
 		return nil
+	}
+	if _, dup := files[name]; dup {
+		return fmt.Errorf("helper bundle contains duplicate helper %q", name)
 	}
 	if h.Size > maxHelperBytes {
 		return fmt.Errorf("helper %s exceeds size limit of %d bytes", name, maxHelperBytes)
@@ -295,7 +304,7 @@ func extractTarEntry(ctx context.Context, tr *tar.Reader, h *tar.Header, totalEx
 	}
 	*totalExpanded += int64(len(b))
 	if *totalExpanded > maxTotalExpandedBytes {
-		return fmt.Errorf("helper bundle exceeds expanded size limit of %d bytes", maxTotalExpandedBytes)
+		return fmt.Errorf("%w (%d bytes)", errExpandedLimit, maxTotalExpandedBytes)
 	}
 	files[name] = b
 	return nil

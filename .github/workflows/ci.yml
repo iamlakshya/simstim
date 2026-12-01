@@ -32,10 +32,10 @@ jobs:
       - name: Build the host helpers and the shadow terminal (the client embeds them)
         run: |
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o internal/client/helpers/host-linux-$arch ./cmd/host
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o internal/client/hostbinaries/host-linux-$arch ./cmd/host
           done
           (cd vt && zig build linux)
-          for arch in amd64 arm64; do cp vt/zig-out/linux/shadow-vt-$arch internal/client/helpers/vt-linux-$arch; done
+          for arch in amd64 arm64; do cp vt/zig-out/linux/shadow-vt-$arch internal/client/hostbinaries/vt-linux-$arch; done
       - run: go vet ./...
       - run: go test -race -count=1 ./...
       - name: The link's tests again, over a pipe with no buffer
@@ -109,9 +109,9 @@ jobs:
       - name: Build the client, with the host helper and the shadow terminal
         run: |
           echo "XDG_CONFIG_HOME=$RUNNER_TEMP/config" >> "$GITHUB_ENV"
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o internal/client/helpers/host-linux-amd64 ./cmd/host
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o internal/client/hostbinaries/host-linux-amd64 ./cmd/host
           (cd vt && zig build linux)
-          cp vt/zig-out/linux/shadow-vt-amd64 internal/client/helpers/vt-linux-amd64
+          cp vt/zig-out/linux/shadow-vt-amd64 internal/client/hostbinaries/vt-linux-amd64
           CGO_ENABLED=0 go build -trimpath -o bin/client .
       - name: Create a host in a container
         run: bin/client host create docker ci
@@ -193,7 +193,7 @@ jobs:
       - name: Build the host helpers (the client embeds them)
         run: |
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o internal/client/helpers/host-linux-$arch ./cmd/host
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o internal/client/hostbinaries/host-linux-$arch ./cmd/host
           done
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:

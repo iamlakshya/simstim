@@ -13,7 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
@@ -53,7 +53,7 @@ exit 255
 // with exit code 4 and the flag --yes. Input off also means that SSH asks
 // nothing (BatchMode=yes), and that its own words stay off stderr.
 func TestHostAddNoInputCommand(t *testing.T) {
-	if _, ok := helpers.For("linux", "arm64"); !ok {
+	if _, ok := hostbinaries.For("linux", "arm64"); !ok {
 		t.Skip("this build has no helper for linux/arm64 (run just helpers)")
 	}
 	h := hosttest.New(t)

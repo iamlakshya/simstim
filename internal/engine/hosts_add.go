@@ -8,7 +8,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 )
 
 const (
@@ -334,7 +334,7 @@ func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, 
 			Detail:  map[string]any{"host": h.Name, "version": client.HelperVersion()},
 		})
 	}
-	bin, ok := helpers.For(p.OS, p.Arch)
+	bin, ok := hostbinaries.For(p.OS, p.Arch)
 	if !ok {
 		return &Error{
 			Code:    "no_helper",

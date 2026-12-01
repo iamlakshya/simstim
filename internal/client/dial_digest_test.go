@@ -19,7 +19,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 )
@@ -126,8 +126,8 @@ func TestDialChecksHelperSHA256BeforeBridge(t *testing.T) {
 	home := t.TempDir()
 	ver := client.HelperVersion()
 	helperPath, sentinelPath, goodDigest := writeFakeHelper(t, home, ver)
-	defer client.SetHelperDigests(func() []helpers.HelperDigest {
-		return []helpers.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: goodDigest}}
+	defer client.SetHelperDigests(func() []hostbinaries.HelperDigest {
+		return []hostbinaries.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: goodDigest}}
 	})()
 
 	tr := &shellTransport{home: home}
@@ -221,8 +221,8 @@ func TestDialFailsClosedOnMissingPlatformDigestAndMissingHashTool(t *testing.T) 
 	if runtime.GOOS == "darwin" {
 		otherOS = "linux"
 	}
-	restore := client.SetHelperDigests(func() []helpers.HelperDigest {
-		return []helpers.HelperDigest{{OS: otherOS, Arch: "arm64", SHA256: goodDigest}}
+	restore := client.SetHelperDigests(func() []hostbinaries.HelperDigest {
+		return []hostbinaries.HelperDigest{{OS: otherOS, Arch: "arm64", SHA256: goodDigest}}
 	})
 	h := registerShellHost(t, &shellTransport{home: home})
 	_, err := client.Dial(ctx, h, false)
@@ -244,8 +244,8 @@ func TestDialFailsClosedOnMissingPlatformDigestAndMissingHashTool(t *testing.T) 
 	if err := os.Symlink(unamePath, filepath.Join(emptyBin, "uname")); err != nil {
 		t.Fatal(err)
 	}
-	defer client.SetHelperDigests(func() []helpers.HelperDigest {
-		return []helpers.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: goodDigest}}
+	defer client.SetHelperDigests(func() []hostbinaries.HelperDigest {
+		return []hostbinaries.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: goodDigest}}
 	})()
 	noToolHost := registerShellHost(t, &shellTransport{home: home, path: emptyBin})
 	_, err = client.Dial(ctx, noToolHost, false)
@@ -302,8 +302,8 @@ func TestProbeChecksHelperSHA256(t *testing.T) {
 	if err := os.Remove(helperPath); err != nil {
 		t.Fatal(err)
 	}
-	defer client.SetHelperDigests(func() []helpers.HelperDigest {
-		return []helpers.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: goodDigest}}
+	defer client.SetHelperDigests(func() []hostbinaries.HelperDigest {
+		return []hostbinaries.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: goodDigest}}
 	})()
 
 	p, err := client.Probe(ctx, tr)
@@ -417,7 +417,7 @@ func TestDialDistinguishesHelperMissingFromHelperOutdated(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	checkOutdated := func(label string, digests func() []helpers.HelperDigest) {
+	checkOutdated := func(label string, digests func() []hostbinaries.HelperDigest) {
 		t.Helper()
 		defer client.SetHelperDigests(digests)()
 		h := registerShellHost(t, &shellTransport{home: oldHome})
@@ -443,10 +443,10 @@ func TestDialDistinguishesHelperMissingFromHelperOutdated(t *testing.T) {
 		}
 	}
 
-	checkOutdated("with digests", func() []helpers.HelperDigest {
-		return []helpers.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: oldDigest}}
+	checkOutdated("with digests", func() []hostbinaries.HelperDigest {
+		return []hostbinaries.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: oldDigest}}
 	})
-	checkOutdated("without digests", func() []helpers.HelperDigest { return nil })
+	checkOutdated("without digests", func() []hostbinaries.HelperDigest { return nil })
 
 	// 3. Unsaved host with older helper (install allowed) -> helper_outdated hinting host add.
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "cfg"))

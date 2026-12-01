@@ -14,7 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 )
@@ -79,8 +79,8 @@ var ErrNotInstalled = errors.New("the helper is not installed")
 // resumed when it is stopped, unless ctx comes from WithoutWake.
 func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 	st := storeFromContext(ctx)
-	if !helpers.Embedded() {
-		helpers.LoadCached(version.Version, st.CacheDir())
+	if !hostbinaries.Embedded() {
+		hostbinaries.LoadCached(ctx, version.Version, st.CacheDir())
 	}
 	r, err := routeTo(ctx, h, interactive)
 	if err != nil {

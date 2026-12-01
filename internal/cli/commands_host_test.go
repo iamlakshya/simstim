@@ -14,7 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/provider/lima"
 )
@@ -266,7 +266,7 @@ func TestAddHost(t *testing.T) {
 	// With no helper on the host, add installs this build's, when it has
 	// one for the host's platform.
 	out, err := said(t, func() error { return addHost(ctx, quietPrompts(), added, true) })
-	if _, embedded := helpers.For(runtime.GOOS, runtime.GOARCH); runtime.GOOS == "linux" && embedded {
+	if _, embedded := hostbinaries.For(runtime.GOOS, runtime.GOARCH); runtime.GOOS == "linux" && embedded {
 		if err != nil || !strings.Contains(out, "✓ installed "+brand.HostBinary+" "+client.HelperVersion()) {
 			t.Fatalf("add = %v\n%s", err, out)
 		}
@@ -280,7 +280,7 @@ func TestAddHost(t *testing.T) {
 		// the installed one's SHA-256, so it refuses it instead.
 		th.h.Install(client.HelperVersion(), "")
 		out, err = said(t, func() error { return addHost(ctx, quietPrompts(), added, false) })
-		if helpers.Embedded() {
+		if hostbinaries.Embedded() {
 			if !errors.As(err, &ue) || !strings.Contains(ue.Msg, "no helper for "+runtime.GOOS+"/") {
 				t.Fatalf("add of an unchecked helper = %v\n%s", err, out)
 			}

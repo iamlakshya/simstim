@@ -18,7 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 )
 
 type fakeFailBridgeProc struct {
@@ -377,8 +377,8 @@ func TestStreamingBridgeShellTransportOutdatedHelperNeverInstalls(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	defer client.SetHelperDigests(func() []helpers.HelperDigest {
-		return []helpers.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: oldDigest}}
+	defer client.SetHelperDigests(func() []hostbinaries.HelperDigest {
+		return []hostbinaries.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: oldDigest}}
 	})()
 
 	h := registerShellHost(t, &shellTransport{home: oldHome})
@@ -434,8 +434,8 @@ func TestStreamingBridgeShellTransportOutdatedHelperNeverInstalls(t *testing.T) 
 	if err := os.WriteFile(helperPath, append(orig, '\n'), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	defer client.SetHelperDigests(func() []helpers.HelperDigest {
-		return []helpers.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: goodDigest}}
+	defer client.SetHelperDigests(func() []hostbinaries.HelperDigest {
+		return []hostbinaries.HelperDigest{{OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: goodDigest}}
 	})()
 	hTamper := registerShellHost(t, &shellTransport{home: tamperHome})
 	hTamper.Name = "tampered-ha"

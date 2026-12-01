@@ -20,7 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/testhome"
 )
@@ -438,8 +438,8 @@ func TestMainWarnsInJSON(t *testing.T) {
 func TestHostAddChecklistNoInputCommand(t *testing.T) {
 	th := newTestHost(t)
 	dst := th.h.Install(client.HelperVersion(), "")
-	bin, ok := helpers.For(runtime.GOOS, runtime.GOARCH)
-	if helpers.Embedded() && (!ok || runtime.GOOS != "linux") {
+	bin, ok := hostbinaries.For(runtime.GOOS, runtime.GOARCH)
+	if hostbinaries.Embedded() && (!ok || runtime.GOOS != "linux") {
 		t.Skip("this build has helpers, but none for this platform, so it cannot check the test host's helper")
 	}
 	if ok {

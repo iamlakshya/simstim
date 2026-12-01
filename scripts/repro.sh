@@ -134,9 +134,9 @@ for run in 1 2; do
     done
     (cd "$helper_dir" && sha256_list host-linux-* | awk '{print $1, $2}') >> "$manifest"
   else
-    helper_dir="internal/client/helpers"
+    helper_dir="internal/client/hostbinaries"
     rm -rf vt/.zig-cache vt/zig-out dist
-    rm -f internal/client/helpers/host-linux-* internal/client/helpers/vt-linux-*
+    rm -f internal/client/hostbinaries/host-linux-* internal/client/hostbinaries/vt-linux-*
     GOCACHE="$out/gocache-${run}" ZIG_GLOBAL_CACHE_DIR="$out/zigcache-${run}" \
       goreleaser build --snapshot --clean >"$out/build-${run}.log" 2>&1 ||
       { cat "$out/build-${run}.log" >&2; exit 1; }

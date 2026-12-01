@@ -8,7 +8,7 @@ name := `sed -n 's/^const Name = "\(.*\)"/\1/p' internal/brand/brand.go`
 module := `sed -n 's/^module //p' go.mod`
 version := `git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev`
 ldflags := "-s -w -X " + module + "/internal/version.Version=" + version
-helpers := "internal/client/helpers"
+helpers := "internal/client/hostbinaries"
 # A shell line that sets zig_note when this machine's Zig cannot build the
 # shadow terminal. vt/build.zig.zon pins Zig 0.17.0.
 zig_check := 'have=$(zig version 2>/dev/null || echo "no Zig"); case "$have" in 0.17.*) zig_note="" ;; *) zig_note="The shadow terminal needs Zig 0.17.0, and this machine has $have." ;; esac'

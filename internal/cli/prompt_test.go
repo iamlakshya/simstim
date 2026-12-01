@@ -16,7 +16,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 )
@@ -398,7 +398,7 @@ func TestHostQuestionsWithInputOff(t *testing.T) {
 func TestHostAddAsksBeforeTheHelper(t *testing.T) {
 	_, tr := withFake(t, nil)
 	tr.NoHelper = true
-	if _, ok := helpers.For("linux", "arm64"); !ok {
+	if _, ok := hostbinaries.For("linux", "arm64"); !ok {
 		t.Skip("this build has no helper for linux/arm64 (run just helpers)")
 	}
 	box := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}
@@ -470,7 +470,7 @@ func TestNewSkipsTheSetupScriptWithInputOff(t *testing.T) {
 // Each prompt's text, against a golden file (cli-spec 6.4).
 func TestGoldenPrompts(t *testing.T) {
 	_, tr := withFake(t, nil)
-	if _, ok := helpers.For("linux", "arm64"); !ok {
+	if _, ok := hostbinaries.For("linux", "arm64"); !ok {
 		t.Skip("this build has no helper for linux/arm64 (run just helpers)")
 	}
 	var b strings.Builder

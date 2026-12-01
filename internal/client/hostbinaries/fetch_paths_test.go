@@ -1,4 +1,4 @@
-package helpers
+package hostbinaries
 
 import (
 	"archive/tar"
@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -47,6 +48,31 @@ func TestHelperArchiveUsesCanonicalLeaves(t *testing.T) {
 	}
 }
 
+func TestUntarRejectsDuplicateCanonicalHelpers(t *testing.T) {
+	var bundle bytes.Buffer
+	zip := gzip.NewWriter(&bundle)
+	archive := tar.NewWriter(zip)
+	for _, name := range []string{"host-linux-amd64", "nested/host-linux-amd64"} {
+		body := []byte("host")
+		if err := archive.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Typeflag: tar.TypeReg, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := archive.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zip.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := untar(context.Background(), bundle.Bytes())
+	if err == nil || !strings.Contains(err.Error(), "duplicate helper") {
+		t.Fatalf("untar duplicate canonical helpers = %v, want duplicate helper error", err)
+	}
+}
+
 func TestHelperCacheRejectsUnrecognisedLeaves(t *testing.T) {
 	for _, name := range []string{"../outside", `host-linux-amd64\..\outside`, "host-rogue-arch", "vt-linux-amd64:stream"} {
 		dir := t.TempDir()
@@ -75,5 +101,22 @@ func TestHelperCacheCannotFollowAnOutsideLink(t *testing.T) {
 	got, err := os.ReadFile(outside)
 	if err != nil || string(got) != "kept" {
 		t.Fatalf("outside file = %q, %v, want kept", got, err)
+	}
+}
+
+func TestReadDirRejectsDuplicateManifestEntries(t *testing.T) {
+	dir := t.TempDir()
+	body := []byte("host-binary")
+	if err := os.WriteFile(filepath.Join(dir, "host-linux-amd64"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256Hex(body)
+	manifest := sum + "  host-linux-amd64\n" + sum + "  host-linux-amd64\n"
+	if err := os.WriteFile(filepath.Join(dir, cacheCompleteFile), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := readDir(context.Background(), dir)
+	if err == nil || !strings.Contains(err.Error(), "duplicate entry") {
+		t.Fatalf("readDir duplicate manifest = %v, want duplicate entry error", err)
 	}
 }

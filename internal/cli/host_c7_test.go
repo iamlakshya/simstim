@@ -19,7 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/provider"
@@ -348,7 +348,7 @@ func TestHostUpgradeUnchangedInstalledAndNoPrune(t *testing.T) {
 
 	// 3. host upgrade when helper is missing installs without pruning.
 	tr.NoHelper = true
-	if _, ok := helpers.For("linux", "arm64"); !ok {
+	if _, ok := hostbinaries.For("linux", "arm64"); !ok {
 		t.Skip("this build has no helper for linux/arm64 (run just helpers)")
 	}
 	out, errOut, err := runApart(t, "host", "upgrade", "box", "--json")
@@ -376,7 +376,7 @@ func TestHostUpgradeReinstallsOnDigestMismatchWithoutPrune(t *testing.T) {
 	oldManifest := runtimeManifestFunc
 	runtimeManifestFunc = func() api.RuntimeManifest { return api.RuntimeManifest{} }
 	t.Cleanup(func() { runtimeManifestFunc = oldManifest })
-	bin, ok := helpers.For("linux", runtime.GOARCH)
+	bin, ok := hostbinaries.For("linux", runtime.GOARCH)
 	if !ok || len(bin) == 0 {
 		t.Skip("this build has no embedded helper for linux/" + runtime.GOARCH)
 	}
