@@ -60,16 +60,16 @@ type LaunchEnvelope struct {
 // and 21.9.
 func ValidateLaunchEnvelope(e LaunchEnvelope) error {
 	if e.Role != LaunchRole {
-		return fmt.Errorf("supply: launcher envelope role %q is not %q", e.Role, LaunchRole)
+		return fmt.Errorf("supply: launcher envelope role %q is not %q. Try: regenerate the launcher envelope with cmd/supply launch-envelope", e.Role, LaunchRole)
 	}
 	if e.Arch != "amd64" && e.Arch != "arm64" {
-		return fmt.Errorf("supply: unsupported launcher envelope arch %q", e.Arch)
+		return fmt.Errorf("supply: unsupported launcher envelope arch %q. Try: use amd64 or arm64", e.Arch)
 	}
 	if _, err := ParseSemver(e.Version); err != nil {
 		return err
 	}
 	if !IsLowerSHA256Hex(e.SHA256) {
-		return fmt.Errorf("supply: launcher envelope sha256 %q must be 64 lower-case hex characters", e.SHA256)
+		return fmt.Errorf("supply: launcher envelope sha256 %q must be 64 lower-case hex characters. Try: regenerate the launcher envelope with cmd/supply launch-envelope", e.SHA256)
 	}
 	return nil
 }
@@ -78,20 +78,20 @@ func ValidateLaunchEnvelope(e LaunchEnvelope) error {
 // envelope, refusing unknown fields, duplicate keys and trailing tokens.
 func DecodeLaunchEnvelope(raw []byte) (LaunchEnvelope, error) {
 	if len(raw) == 0 {
-		return LaunchEnvelope{}, errors.New("supply: launcher envelope is empty")
+		return LaunchEnvelope{}, errors.New("supply: launcher envelope is empty. Try: regenerate the launcher envelope with cmd/supply launch-envelope")
 	}
 	if err := RejectDuplicateJSONObjectKeys(raw); err != nil {
-		return LaunchEnvelope{}, fmt.Errorf("supply: launcher envelope: %w", err)
+		return LaunchEnvelope{}, fmt.Errorf("supply: launcher envelope: %w. Try: pass a valid launch-<arch>.json object with unique lowercase keys", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var env LaunchEnvelope
 	if err := dec.Decode(&env); err != nil {
-		return LaunchEnvelope{}, fmt.Errorf("supply: decode launcher envelope: %w", err)
+		return LaunchEnvelope{}, fmt.Errorf("supply: decode launcher envelope: %w. Try: regenerate the launcher envelope with cmd/supply launch-envelope", err)
 	}
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return LaunchEnvelope{}, errors.New("supply: launcher envelope contains trailing data")
+		return LaunchEnvelope{}, errors.New("supply: launcher envelope contains trailing data. Try: pass a single launch-<arch>.json JSON object")
 	}
 	if err := ValidateLaunchEnvelope(env); err != nil {
 		return LaunchEnvelope{}, err
@@ -104,10 +104,10 @@ func DecodeLaunchEnvelope(raw []byte) (LaunchEnvelope, error) {
 func BuildLaunchEnvelope(binaryPath, ver, arch string) (LaunchEnvelope, []byte, error) {
 	sum, size, err := FileDigest(binaryPath)
 	if err != nil {
-		return LaunchEnvelope{}, nil, err
+		return LaunchEnvelope{}, nil, fmt.Errorf("%w. Try: check that the launcher binary exists and is readable", err)
 	}
 	if size <= 0 {
-		return LaunchEnvelope{}, nil, fmt.Errorf("supply: launcher binary %s is empty", binaryPath)
+		return LaunchEnvelope{}, nil, fmt.Errorf("supply: launcher binary %s is empty. Try: rebuild ./cmd/launch before generating the envelope", binaryPath)
 	}
 	env := LaunchEnvelope{
 		Role:    LaunchRole,
@@ -120,7 +120,7 @@ func BuildLaunchEnvelope(binaryPath, ver, arch string) (LaunchEnvelope, []byte, 
 	}
 	raw, err := json.Marshal(env)
 	if err != nil {
-		return LaunchEnvelope{}, nil, fmt.Errorf("supply: encode launcher envelope: %w", err)
+		return LaunchEnvelope{}, nil, fmt.Errorf("supply: encode launcher envelope: %w. Try: check the launcher envelope fields", err)
 	}
 	raw = append(raw, '\n')
 	return env, raw, nil
@@ -145,24 +145,24 @@ func ParseReleaseSigners(signersText string) ([]ssh.PublicKey, error) {
 		}
 		fields := strings.Fields(line)
 		if len(fields) < 3 || fields[0] != "release" {
-			return nil, fmt.Errorf("supply: malformed release signer line %q", line)
+			return nil, fmt.Errorf("supply: malformed release signer line %q. Try: use \"release <key-type> <base64-key>\" in allowed-signers", line)
 		}
 		idx := 1
 		if strings.HasPrefix(fields[idx], "namespaces=") {
 			idx++
 		}
 		if idx+1 >= len(fields) {
-			return nil, fmt.Errorf("supply: release signer line missing public key: %q", line)
+			return nil, fmt.Errorf("supply: release signer line missing public key: %q. Try: check the allowed-signers file format", line)
 		}
 		keyLine := strings.Join(fields[idx:], " ")
 		pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(keyLine))
 		if err != nil {
-			return nil, fmt.Errorf("supply: parse release signer key: %w", err)
+			return nil, fmt.Errorf("supply: parse release signer key: %w. Try: check the SSH public key in allowed-signers", err)
 		}
 		keys = append(keys, pub)
 	}
 	if len(keys) == 0 {
-		return nil, errors.New("supply: no release signer keys configured")
+		return nil, errors.New("supply: no release signer keys configured. Try: pass an allowed-signers file with at least one release key")
 	}
 	return keys, nil
 }
@@ -173,13 +173,13 @@ func ParseReleaseSigners(signersText string) ([]ssh.PublicKey, error) {
 // ssh-keygen.
 func VerifyLaunchEnvelopeSignature(meta, sigPEM []byte, signersText, namespace string) error {
 	if len(meta) == 0 {
-		return errors.New("supply: empty launcher envelope")
+		return errors.New("supply: empty launcher envelope. Try: pass a non-empty launch-<arch>.json file")
 	}
 	if len(sigPEM) == 0 {
-		return errors.New("supply: empty launcher signature")
+		return errors.New("supply: empty launcher signature. Try: sign launch-<arch>.json with ssh-keygen -Y sign or re-download launch-<arch>.json.sig")
 	}
 	if strings.TrimSpace(namespace) == "" {
-		return errors.New("supply: empty signature namespace")
+		return fmt.Errorf("supply: empty signature namespace. Try: pass the launcher namespace (%s)", LaunchNamespace())
 	}
 	keys, err := ParseReleaseSigners(signersText)
 	if err != nil {
@@ -187,20 +187,20 @@ func VerifyLaunchEnvelopeSignature(meta, sigPEM []byte, signersText, namespace s
 	}
 	sig, err := sshsig.Unarmor(sigPEM)
 	if err != nil {
-		return fmt.Errorf("supply: decode launcher sshsig: %w", err)
+		return fmt.Errorf("supply: decode launcher sshsig: %w. Try: pass an ASCII-armored SSH signature file (.sig)", err)
 	}
 	if sig.Namespace != namespace {
-		return fmt.Errorf("supply: launcher signature namespace %q does not match %q", sig.Namespace, namespace)
+		return fmt.Errorf("supply: launcher signature namespace %q does not match %q. Try: sign the envelope with ssh-keygen -Y sign -n %s", sig.Namespace, namespace, namespace)
 	}
 	if sig.HashAlgorithm != sshsig.HashSHA512 && sig.HashAlgorithm != sshsig.HashSHA256 {
-		return fmt.Errorf("supply: unsupported launcher signature hash %q", sig.HashAlgorithm)
+		return fmt.Errorf("supply: unsupported launcher signature hash %q. Try: sign the envelope with sha512 or sha256", sig.HashAlgorithm)
 	}
 	for _, pub := range keys {
 		if err := sshsig.Verify(bytes.NewReader(meta), sig, pub, sig.HashAlgorithm, namespace); err == nil {
 			return nil
 		}
 	}
-	return errors.New("supply: launcher envelope signature did not match any trusted release key")
+	return errors.New("supply: launcher envelope signature did not match any trusted release key. Try: re-download the release files or check the allowed-signers file")
 }
 
 func buildLaunchItem(release, arch, assetDir, baseURL string, require bool) (Item, bool, error) {

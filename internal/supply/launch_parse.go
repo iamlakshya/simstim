@@ -19,15 +19,19 @@ type Semver struct {
 	Prerelease []string
 }
 
+func invalidSemverError(raw string) error {
+	return fmt.Errorf("supply: invalid semantic version %q. Try: use a SemVer 2.0.0 version without a leading \"v\" such as 0.6.0", raw)
+}
+
 // ParseSemver parses a strict SemVer 2.0.0 string without a leading "v".
 func ParseSemver(raw string) (Semver, error) {
 	if raw == "" || strings.HasPrefix(raw, "v") || strings.TrimSpace(raw) != raw {
-		return Semver{}, fmt.Errorf("supply: invalid semantic version %q", raw)
+		return Semver{}, invalidSemverError(raw)
 	}
 	core := raw
 	if before, build, hasBuild := strings.Cut(core, "+"); hasBuild {
 		if before == "" || !validSemverBuild(build) {
-			return Semver{}, fmt.Errorf("supply: invalid semantic version %q", raw)
+			return Semver{}, invalidSemverError(raw)
 		}
 		core = before
 	}
@@ -35,14 +39,14 @@ func ParseSemver(raw string) (Semver, error) {
 	if before, after, hasPre := strings.Cut(core, "-"); hasPre {
 		parts, ok := parseSemverPrerelease(after)
 		if !ok {
-			return Semver{}, fmt.Errorf("supply: invalid semantic version %q", raw)
+			return Semver{}, invalidSemverError(raw)
 		}
 		pre = parts
 		core = before
 	}
 	vals, ok := parseSemverCore(core)
 	if !ok {
-		return Semver{}, fmt.Errorf("supply: invalid semantic version %q", raw)
+		return Semver{}, invalidSemverError(raw)
 	}
 	return Semver{Major: vals[0], Minor: vals[1], Patch: vals[2], Prerelease: pre}, nil
 }

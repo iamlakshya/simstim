@@ -194,8 +194,51 @@ func TestDecodeLaunchEnvelopeRejectsInvalidInputs(t *testing.T) {
 		`{"role":"launch","version":"0.6.0","arch":"amd64","sha256":"` + validSHA + `"} {}`,
 	}
 	for _, raw := range cases {
-		if _, err := supply.DecodeLaunchEnvelope([]byte(raw)); err == nil {
+		_, err := supply.DecodeLaunchEnvelope([]byte(raw))
+		if err == nil {
 			t.Errorf("DecodeLaunchEnvelope(%q) succeeded, want error", raw)
+			continue
+		}
+		if strings.Count(err.Error(), "Try:") != 1 {
+			t.Errorf("DecodeLaunchEnvelope(%q) err = %q, want exactly one Try: hint", raw, err.Error())
+		}
+	}
+}
+
+func TestLaunchVerificationErrorsCarrySingleTryHint(t *testing.T) {
+	signer, signersText := testSSHKeyPair(t)
+	meta := []byte(`{"role":"launch","version":"0.6.0","arch":"amd64","sha256":"` + strings.Repeat("a", 64) + `"}` + "\n")
+	wrongNS, err := sshsig.Sign(bytes.NewReader(meta), signer, sshsig.HashSHA512, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSigner, _ := testSSHKeyPair(t)
+	otherSig, err := sshsig.Sign(bytes.NewReader(meta), otherSigner, sshsig.HashSHA512, supply.LaunchNamespace())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checks := []struct {
+		name string
+		err  error
+	}{
+		{"empty envelope", supply.VerifyLaunchEnvelopeSignature(nil, []byte("sig"), signersText, supply.LaunchNamespace())},
+		{"empty signature", supply.VerifyLaunchEnvelopeSignature(meta, nil, signersText, supply.LaunchNamespace())},
+		{"empty namespace", supply.VerifyLaunchEnvelopeSignature(meta, []byte("sig"), signersText, "")},
+		{"malformed sshsig", supply.VerifyLaunchEnvelopeSignature(meta, []byte("not-a-sig"), signersText, supply.LaunchNamespace())},
+		{"wrong namespace", supply.VerifyLaunchEnvelopeSignature(meta, sshsig.Armor(wrongNS), signersText, supply.LaunchNamespace())},
+		{"untrusted key", supply.VerifyLaunchEnvelopeSignature(meta, sshsig.Armor(otherSig), signersText, supply.LaunchNamespace())},
+		{"empty signers", supply.VerifyLaunchEnvelopeSignature(meta, sshsig.Armor(otherSig), "", supply.LaunchNamespace())},
+		{"malformed signer line", func() error { _, e := supply.ParseReleaseSigners("bad line"); return e }()},
+		{"invalid semver", func() error { _, e := supply.ParseSemver("v1.0.0"); return e }()},
+	}
+	for _, tc := range checks {
+		if tc.err == nil {
+			t.Errorf("%s: expected error, got nil", tc.name)
+			continue
+		}
+		if strings.Count(tc.err.Error(), "Try:") != 1 {
+			t.Errorf("%s: err = %q, want exactly one Try: hint", tc.name, tc.err.Error())
 		}
 	}
 }

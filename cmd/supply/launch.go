@@ -57,24 +57,24 @@ func runVerifyLaunch(args []string) error {
 	binaryPath := fs.String("binary", "", "optional path to static launcher binary to hash-check")
 	signersPath := fs.String("signers", "", "optional allowed-signers file (defaults to embedded release signers)")
 	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse verify-launch flags: %w", err)
+		return fmt.Errorf("supply: parse verify-launch flags: %w. Try: go run ./cmd/supply verify-launch --envelope launch-amd64.json --sig launch-amd64.json.sig", err)
 	}
 	if strings.TrimSpace(*envelopePath) == "" || strings.TrimSpace(*sigPath) == "" {
 		return errors.New("supply: --envelope and --sig are required. Try: pass --envelope launch-amd64.json --sig launch-amd64.json.sig")
 	}
 	meta, err := os.ReadFile(filepath.Clean(*envelopePath))
 	if err != nil {
-		return fmt.Errorf("supply: read envelope: %w", err)
+		return fmt.Errorf("supply: read envelope: %w. Try: check the --envelope path", err)
 	}
 	sig, err := os.ReadFile(filepath.Clean(*sigPath))
 	if err != nil {
-		return fmt.Errorf("supply: read signature: %w", err)
+		return fmt.Errorf("supply: read signature: %w. Try: check the --sig path", err)
 	}
 	signers := helpers.ReleaseSigners
 	if strings.TrimSpace(*signersPath) != "" {
 		rawSigners, err := os.ReadFile(filepath.Clean(*signersPath))
 		if err != nil {
-			return fmt.Errorf("supply: read signers: %w", err)
+			return fmt.Errorf("supply: read signers: %w. Try: check the --signers path", err)
 		}
 		signers = string(rawSigners)
 	}
@@ -88,10 +88,10 @@ func runVerifyLaunch(args []string) error {
 	if strings.TrimSpace(*binaryPath) != "" {
 		sum, _, err := supply.FileDigest(*binaryPath)
 		if err != nil {
-			return err
+			return fmt.Errorf("supply: read launcher binary: %w. Try: check the --binary path", err)
 		}
 		if !strings.EqualFold(sum, env.SHA256) {
-			return fmt.Errorf("supply: binary %s sha256 %s does not match envelope %s", *binaryPath, sum, env.SHA256)
+			return fmt.Errorf("supply: binary %s sha256 %s does not match envelope %s. Try: rebuild the binary or regenerate launch-<arch>.json", *binaryPath, sum, env.SHA256)
 		}
 	}
 	fmt.Printf("supply: verified %s (role=%s version=%s arch=%s namespace=%s)\n",

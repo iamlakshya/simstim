@@ -467,3 +467,28 @@ source = { url = "https://example.invalid/chv-src", sha256 = "%s", size = 5 }
 		}
 	})
 }
+
+func TestVerifyLaunchErrorsCarryTryHint(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "launch-amd64.json")
+	sigPath := filepath.Join(dir, "launch-amd64.json.sig")
+	if err := os.WriteFile(envPath, []byte(`{"role":"launch","version":"0.6.0","arch":"amd64","sha256":"`+strings.Repeat("a", 64)+`"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sigPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := run(context.Background(), []string{"verify-launch", "--envelope", envPath, "--sig", sigPath})
+	if err == nil {
+		t.Fatal("verify-launch with empty signature succeeded, want error")
+	}
+	if strings.Count(err.Error(), "Try:") != 1 {
+		t.Fatalf("verify-launch empty sig err = %q, want exactly one Try: hint", err.Error())
+	}
+
+	errMissing := run(context.Background(), []string{"verify-launch", "--envelope", filepath.Join(dir, "missing.json"), "--sig", sigPath})
+	if errMissing == nil || strings.Count(errMissing.Error(), "Try:") != 1 {
+		t.Fatalf("verify-launch missing envelope err = %v, want exactly one Try: hint", errMissing)
+	}
+}
