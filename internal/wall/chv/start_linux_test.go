@@ -22,6 +22,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func testSHA256Hex(b []byte) string {
@@ -114,7 +115,7 @@ func stageStoredRuntime(t *testing.T, vmmBytes, kernBytes, toolsBytes []byte) Ru
 	kern := writeArt("vmlinux-"+runtime.GOARCH, "kernel", kernBytes, 0o444, true)
 	tools := writeArt("tools-"+runtime.GOARCH+".erofs", "tools", toolsBytes, 0o444, false)
 
-	toolsJSON, _ := json.Marshal(ToolsRecord{
+	toolsJSON, _ := json.Marshal(microvm.ToolsRecord{
 		Path:       paths.ArtefactFile(tools.SHA256),
 		RootHash:   strings.Repeat("a", 64),
 		DataBlocks: 16,
@@ -376,7 +377,7 @@ func TestPrepareLaunchMemfdKernelLayersJailRules(t *testing.T) {
 		KernelPath:  kern,
 		CPUs:        1,
 		MemoryBytes: 512 << 20,
-		Tools: DiskVerity{
+		Tools: microvm.DiskVerity{
 			Path:       tools,
 			RootHash:   strings.Repeat("d", 64),
 			DataBlocks: 8,
@@ -449,7 +450,7 @@ func TestLiveP42VerifiedBoot(t *testing.T) {
 	remBytes := readFile("ch-remote")
 	kernBytes := readFile("vmlinux")
 	toolsBytes := readFile("tools.erofs")
-	var toolsRec ToolsRecord
+	var toolsRec microvm.ToolsRecord
 	if err := json.Unmarshal(readFile("tools.erofs.json"), &toolsRec); err != nil {
 		t.Fatalf("decode tools.erofs.json: %v", err)
 	}
@@ -494,7 +495,7 @@ func TestLiveP42VerifiedBoot(t *testing.T) {
 		tools := put("tools", "tools", toolsBytes, 0o444, false)
 		tools.RootHash = toolsRec.RootHash
 		tools.DataBlocks = toolsRec.DataBlocks
-		tools.Salt = ZeroSaltHex
+		tools.Salt = microvm.ZeroSaltHex
 
 		doc, _ := json.Marshal(api.StoredRuntimeLabel{
 			Runtime: "p42-live",

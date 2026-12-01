@@ -17,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // TestCloudHypervisorLifecycleLiveKVM proves P3.6 on a Linux KVM host (host-a):
@@ -36,13 +37,13 @@ func TestCloudHypervisorLifecycleLiveKVM(t *testing.T) {
 	}
 
 	rp := chv.RuntimePathsIn(mustEnv(t, "CHV_E2E_RUNTIME_DIR"))
-	toolsDisk := chv.DiskVerity{
+	toolsDisk := microvm.DiskVerity{
 		Path:          mustEnv(t, "CHV_E2E_TOOLS_IMG"),
 		RootHash:      mustEnv(t, "CHV_E2E_TOOLS_HASH"),
 		DataBlocks:    mustEnvUint64(t, "CHV_E2E_TOOLS_BLOCKS"),
 		HasSuperblock: false,
 	}
-	rootfsDisk := &chv.DiskVerity{
+	rootfsDisk := &microvm.DiskVerity{
 		Path:          mustEnv(t, "CHV_E2E_ROOTFS_IMG"),
 		RootHash:      mustEnv(t, "CHV_E2E_ROOTFS_HASH"),
 		DataBlocks:    mustEnvUint64(t, "CHV_E2E_ROOTFS_BLOCKS"),
@@ -123,7 +124,7 @@ func TestCloudHypervisorLifecycleLiveKVM(t *testing.T) {
 	}
 
 	// Verify host allocated space (du / st_blocks*512) stays <= diskCap (32 MiB).
-	alloc, apparent, err := chv.VerifySessionDiskCap(sessionDisk, diskCap)
+	alloc, apparent, err := microvm.VerifySessionDiskCap(sessionDisk, diskCap)
 	if err != nil {
 		t.Fatalf("VerifySessionDiskCap after ENOSPC: %v", err)
 	}

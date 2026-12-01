@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/jail"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func TestCHRemoteWrapperAndSandboxLifecycle(t *testing.T) {
@@ -96,7 +97,7 @@ esac
 			KernelPath:   "/tmp/vmlinux",
 			CPUs:         1,
 			MemoryBytes:  512 << 20,
-			Tools: DiskVerity{
+			Tools: microvm.DiskVerity{
 				Path:       "/tmp/tools.erofs",
 				RootHash:   strings.Repeat("a", 64),
 				DataBlocks: 16,
@@ -143,7 +144,7 @@ func TestSandboxEarlyExitAndKillAfterExit(t *testing.T) {
 			KernelPath:  "/tmp/vmlinux",
 			CPUs:        1,
 			MemoryBytes: 512 << 20,
-			Tools: DiskVerity{
+			Tools: microvm.DiskVerity{
 				Path:       "/tmp/tools.erofs",
 				RootHash:   strings.Repeat("b", 64),
 				DataBlocks: 16,
@@ -173,7 +174,7 @@ func TestSandboxEarlyExitAndKillAfterExit(t *testing.T) {
 }
 
 func TestTailBufferCapsAtLimit(t *testing.T) {
-	tb := newTailBuffer(8)
+	tb := microvm.NewTailBuffer(8)
 	_, _ = tb.Write([]byte("12345"))
 	_, _ = tb.Write([]byte("67890"))
 	if got := tb.String(); got != "34567890" {
@@ -205,7 +206,7 @@ func TestSandboxJailsWhenBwrapPathEmpty(t *testing.T) {
 			KernelPath:  "/opt/kernel/vmlinux",
 			CPUs:        1,
 			MemoryBytes: 512 << 20,
-			Tools: DiskVerity{
+			Tools: microvm.DiskVerity{
 				Path:       "/opt/tools/tools.erofs",
 				RootHash:   strings.Repeat("c", 64),
 				DataBlocks: 16,

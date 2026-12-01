@@ -1,8 +1,10 @@
-package chv
+package microvm
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,9 +15,14 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall"
 )
+
+func sha256HexBytes(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
 
 func TestEnsureToolsImageForHelperKeyedUpgradeAndShadowVT(t *testing.T) {
 	// Hide mkfs.erofs so the test uses the pure-Go ext4 fallback deterministically.
@@ -221,9 +228,9 @@ func TestEnsureToolsImageForHelperErrorsExplainWhyAndHowToFix(t *testing.T) {
 		t.Fatal(err)
 	}
 	lockPath := ToolsImagePath(toolsDir, sha) + ".lock"
-	unlock, err := lockToolsFile(ctx, lockPath, true)
+	unlock, err := wall.LockFile(ctx, lockPath, true)
 	if err != nil {
-		t.Fatalf("lockToolsFile: %v", err)
+		t.Fatalf("wall.LockFile: %v", err)
 	}
 	defer unlock()
 
@@ -256,56 +263,5 @@ func TestEnsureToolsImageForHelperErrorsExplainWhyAndHowToFix(t *testing.T) {
 				t.Fatalf("explicit bad mkfs[%d] err = %v, want stderr + Try:", i, err)
 			}
 		}
-	}
-}
-
-func TestResolveRuntimeBundleForHelperMatchesUpgradedHelper(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	tmp := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-
-	rp := DefaultRuntimePaths()
-	if err := os.MkdirAll(rp.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// Install VMM, ch-remote and kernel with NO legacy tools.erofs in rp.Dir.
-	for _, p := range []string{rp.VMM, rp.CHRemote, rp.Kernel} {
-		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	helperA := filepath.Join(tmp, "helper-a")
-	helperB := filepath.Join(tmp, "helper-b")
-	if err := os.WriteFile(helperA, []byte("#!/bin/sh\necho A\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(helperB, []byte("#!/bin/sh\necho B\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	bA, err := ResolveRuntimeBundleForHelper(ctx, "", helperA)
-	if err != nil {
-		t.Fatalf("ResolveRuntimeBundleForHelper(A): %v", err)
-	}
-	shaA, _ := FileSHA256(helperA)
-	if want := ToolsImagePath(paths.ToolsImagesDir(), shaA); bA.Tools.Path != want {
-		t.Fatalf("bA.Tools.Path = %q, want %q", bA.Tools.Path, want)
-	}
-
-	bB, err := ResolveRuntimeBundleForHelper(ctx, "", helperB)
-	if err != nil {
-		t.Fatalf("ResolveRuntimeBundleForHelper(B): %v", err)
-	}
-	shaB, _ := FileSHA256(helperB)
-	if want := ToolsImagePath(paths.ToolsImagesDir(), shaB); bB.Tools.Path != want {
-		t.Fatalf("bB.Tools.Path = %q, want %q", bB.Tools.Path, want)
-	}
-	if bB.Tools.RootHash == bA.Tools.RootHash {
-		t.Fatalf("expected distinct tools images after helper upgrade")
 	}
 }

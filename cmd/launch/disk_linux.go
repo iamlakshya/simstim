@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // stageAndInstallSessionDisk formats a fresh sparse ext4 session disk inside
@@ -34,10 +34,10 @@ func stageAndInstallSessionDisk(sessRoot *os.Root, stagingDir string, sizeBytes 
 	}
 
 	if sizeBytes <= 0 {
-		sizeBytes = chv.DefaultSessionDiskBytes
+		sizeBytes = microvm.DefaultSessionDiskBytes
 	}
-	if sizeBytes < chv.MinSessionDiskBytes {
-		return fmt.Errorf("session disk size %d bytes is below the %d minimum", sizeBytes, chv.MinSessionDiskBytes)
+	if sizeBytes < microvm.MinSessionDiskBytes {
+		return fmt.Errorf("session disk size %d bytes is below the %d minimum", sizeBytes, microvm.MinSessionDiskBytes)
 	}
 
 	mkfsBin, err := findTrustedSystemBinary("mkfs.ext4", []string{"/usr/sbin/mkfs.ext4", "/sbin/mkfs.ext4", "/usr/bin/mkfs.ext4"})

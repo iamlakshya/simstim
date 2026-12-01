@@ -1,13 +1,13 @@
 //go:build !unix
 
-package chv
+package microvm
 
 import (
 	"fmt"
 	"os"
 )
 
-// SessionDiskAllocatedBytes returns the size of path on non-Unix platforms.
+// SessionDiskAllocatedBytes falls back to apparent file size on non-Unix systems.
 func SessionDiskAllocatedBytes(path string) (int64, error) {
 	fi, err := os.Stat(path)
 	if err != nil {

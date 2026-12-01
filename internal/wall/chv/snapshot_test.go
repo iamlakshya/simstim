@@ -3,6 +3,7 @@ package chv
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func TestBuildRestoreArgvAndJailSpec(t *testing.T) {
@@ -23,7 +25,7 @@ func TestBuildRestoreArgvAndJailSpec(t *testing.T) {
 		KernelPath:      "/var/lib/runtime/vmlinux",
 		CPUs:            2,
 		MemoryBytes:     1 << 30,
-		Tools:           DiskVerity{Path: "/var/lib/runtime/tools.erofs", RootHash: strings.Repeat("a", 64), DataBlocks: 64},
+		Tools:           microvm.DiskVerity{Path: "/var/lib/runtime/tools.erofs", RootHash: strings.Repeat("a", 64), DataBlocks: 64},
 		SessionDiskPath: "/var/lib/sessions/sess1/disk.img",
 		RestoreDir:      "/var/lib/sessions/sess1/memory",
 	}
@@ -96,6 +98,7 @@ func TestSandboxPauseAndSnapshotAndRollback(t *testing.T) {
 	t.Run("happy path tightens permissions and shutdown-vmm exits", func(t *testing.T) {
 		dir := t.TempDir()
 		logFile := filepath.Join(dir, "remote.log")
+		shutdownFlag := filepath.Join(dir, "shutdown.flag")
 		fakeRemote := filepath.Join(dir, "ch-remote")
 		script := `#!/bin/sh
 echo "$*" >> ` + logFile + `
@@ -111,7 +114,10 @@ case "$cmd" in
     chmod 0644 "$dest/config.json" "$dest/state.json" "$dest/memory-ranges"
     exit 0
     ;;
-  shutdown-vmm) exit 0 ;;
+  shutdown-vmm)
+    : > ` + shutdownFlag + `
+    exit 0
+    ;;
   *) exit 1 ;;
 esac
 `
@@ -125,7 +131,6 @@ esac
 				APISocket:    filepath.Join(dir, "vm.vmm"),
 			},
 		})
-		close(sb.done)
 
 		dest := filepath.Join(dir, "snap")
 		if err := sb.PauseAndSnapshot(context.Background(), dest); err != nil {
@@ -141,12 +146,12 @@ esac
 			}
 		}
 
-		// Re-open done channel briefly to test ShutdownVMM calling ch-remote shutdown-vmm.
-		sb.done = make(chan struct{})
-		go func() {
-			time.Sleep(50 * time.Millisecond)
-			close(sb.done)
-		}()
+		// Attach a live child process that exits when fake ch-remote runs shutdown-vmm.
+		cmd := exec.Command("sh", "-c", `while [ ! -f "$1" ]; do sleep 0.02; done`, "_", shutdownFlag)
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start fake child: %v", err)
+		}
+		sb.proc.Attach(cmd, nil)
 		if err := sb.ShutdownVMM(context.Background()); err != nil {
 			t.Fatalf("ShutdownVMM: %v", err)
 		}
@@ -220,8 +225,8 @@ func TestPrepareVerifiedLaunchRestoreSkipsKernelAndKeepsDiskFDs(t *testing.T) {
 	cfg := VMConfig{
 		VMMPath:        vmmPath,
 		KernelPath:     kernPath,
-		Tools:          DiskVerity{Path: toolsPath, RootHash: strings.Repeat("a", 64), DataBlocks: 16},
-		Image:          &DiskVerity{Path: imgPath, RootHash: strings.Repeat("b", 64), DataBlocks: 16},
+		Tools:          microvm.DiskVerity{Path: toolsPath, RootHash: strings.Repeat("a", 64), DataBlocks: 16},
+		Image:          &microvm.DiskVerity{Path: imgPath, RootHash: strings.Repeat("b", 64), DataBlocks: 16},
 		AgentsDiskPath: agentsPath,
 		VMMVerify:      &supply.VerifiedSpec{Name: "VMM"},
 		KernelVerify:   &supply.VerifiedSpec{Name: "guest kernel"},

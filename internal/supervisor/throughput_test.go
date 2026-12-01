@@ -14,7 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // BenchmarkOutputThroughput passes framed TOutput bytes through a link socket
@@ -211,20 +211,20 @@ func TestPumpGuestToBridgeThroughputSanity(t *testing.T) {
 	}
 }
 
-type stubTimedSandbox struct{ bt chv.BootTimings }
+type stubTimedSandbox struct{ bt microvm.BootTimings }
 
 func (s stubTimedSandbox) Start(context.Context) (net.Conn, error)   { return nil, nil }
 func (s stubTimedSandbox) Stop(context.Context, time.Duration) error { return nil }
 func (s stubTimedSandbox) Kill() error                               { return nil }
 func (s stubTimedSandbox) Wait() Exit                                { return Exit{} }
 func (s stubTimedSandbox) Destroy() error                            { return nil }
-func (s stubTimedSandbox) BootTimings() chv.BootTimings              { return s.bt }
+func (s stubTimedSandbox) BootTimings() microvm.BootTimings          { return s.bt }
 
 func TestLogBootTimingsIncludesMicroVMSteps(t *testing.T) {
 	var buf bytes.Buffer
 	sup := &Supervisor{
 		log: slog.New(slog.NewTextHandler(&buf, nil)),
-		sb: stubTimedSandbox{bt: chv.BootTimings{
+		sb: stubTimedSandbox{bt: microvm.BootTimings{
 			VMMUp:     12 * time.Millisecond,
 			GuestInit: 450 * time.Millisecond,
 			Total:     462 * time.Millisecond,

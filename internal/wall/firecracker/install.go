@@ -2,16 +2,15 @@ package firecracker
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"runtime"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // InstallOptions configures InstallRuntime for `wall install firecracker` or
@@ -31,7 +30,7 @@ type InstallOptions struct {
 type InstallResult struct {
 	Dir           string
 	Paths         RuntimePaths
-	Tools         *chv.ToolsRecord
+	Tools         *microvm.ToolsRecord
 	Arch          string
 	VMMVersion    string
 	KernelVersion string
@@ -65,9 +64,9 @@ func InstallRuntime(ctx context.Context, opts InstallOptions) (InstallResult, er
 	if err != nil {
 		return InstallResult{}, err
 	}
-	var toolsRec *chv.ToolsRecord
+	var toolsRec *microvm.ToolsRecord
 	if opts.HelperBin != "" {
-		rec, err := chv.EnsureToolsImageForHelper(ctx, opts.HelperBin, chv.ToolsBuildOptions{
+		rec, err := microvm.EnsureToolsImageForHelper(ctx, opts.HelperBin, microvm.ToolsBuildOptions{
 			Dir:               toolsDir,
 			MkfsErofs:         opts.MkfsErofs,
 			AllowExt4Fallback: true,
@@ -93,18 +92,18 @@ func InstallRuntime(ctx context.Context, opts InstallOptions) (InstallResult, er
 	}, nil
 }
 
-func writeRuntimeReceipt(dir, arch string, pins ArchPins, tools *chv.ToolsRecord) error {
+func writeRuntimeReceipt(dir, arch string, pins ArchPins, tools *microvm.ToolsRecord) error {
 	label := filepath.Base(filepath.Clean(dir))
 	doc := struct {
-		Kind          string           `json:"kind"`
-		Runtime       string           `json:"runtime"`
-		Arch          string           `json:"arch"`
-		VMMVersion    string           `json:"vmm_version"`
-		KernelVersion string           `json:"kernel_version"`
-		RecordedAt    time.Time        `json:"recorded_at"`
-		VMMSHA256     string           `json:"vmm_sha256"`
-		KernelSHA256  string           `json:"kernel_sha256"`
-		Tools         *chv.ToolsRecord `json:"tools,omitempty"`
+		Kind          string               `json:"kind"`
+		Runtime       string               `json:"runtime"`
+		Arch          string               `json:"arch"`
+		VMMVersion    string               `json:"vmm_version"`
+		KernelVersion string               `json:"kernel_version"`
+		RecordedAt    time.Time            `json:"recorded_at"`
+		VMMSHA256     string               `json:"vmm_sha256"`
+		KernelSHA256  string               `json:"kernel_sha256"`
+		Tools         *microvm.ToolsRecord `json:"tools,omitempty"`
 	}{
 		Kind:          DriverName,
 		Runtime:       label,
@@ -116,29 +115,9 @@ func writeRuntimeReceipt(dir, arch string, pins ArchPins, tools *chv.ToolsRecord
 		KernelSHA256:  pins.Kernel.KernelSHA256,
 		Tools:         tools,
 	}
-	raw, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode firecracker runtime receipt: %w", err)
-	}
-	raw = append(raw, '\n')
 	receiptPath := filepath.Join(filepath.Dir(filepath.Clean(dir)), label+".json")
-	tmp, err := os.CreateTemp(filepath.Dir(receiptPath), ".fc-receipt-*")
-	if err != nil {
-		return fmt.Errorf("create firecracker runtime receipt: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
+	if err := wall.WriteJSONAtomic(receiptPath, doc, 0o600); err != nil {
 		return fmt.Errorf("write firecracker runtime receipt: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close firecracker runtime receipt: %w", err)
-	}
-	if err := os.Rename(tmpPath, receiptPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("install firecracker runtime receipt: %w", err)
 	}
 	return nil
 }

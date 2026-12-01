@@ -17,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -43,8 +44,8 @@ func validTestConfig(t *testing.T) firecracker.VMConfig {
 		KernelPath:      filepath.Join(dir, "guest-efi"),
 		CPUs:            2,
 		MemoryBytes:     513 << 20, // odd MiB should round up to 514 MiB (2 MiB step)
-		Tools:           chv.DiskVerity{Path: filepath.Join(dir, "tools.erofs"), RootHash: strings.Repeat("a", 64), DataBlocks: 16},
-		Image:           &chv.DiskVerity{Path: filepath.Join(dir, "image.img"), RootHash: strings.Repeat("b", 64), DataBlocks: 32},
+		Tools:           microvm.DiskVerity{Path: filepath.Join(dir, "tools.erofs"), RootHash: strings.Repeat("a", 64), DataBlocks: 16},
+		Image:           &microvm.DiskVerity{Path: filepath.Join(dir, "image.img"), RootHash: strings.Repeat("b", 64), DataBlocks: 32},
 		AgentsDiskPath:  filepath.Join(dir, "agents.erofs"),
 		SessionDiskPath: filepath.Join(dir, "disk.img"),
 	}

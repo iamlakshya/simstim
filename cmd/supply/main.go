@@ -16,7 +16,8 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/supply"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 const usageText = `Usage: go run ./cmd/supply <command> [flags]
@@ -168,12 +169,12 @@ func runBuildTools(ctx context.Context, args []string) error {
 	}
 
 	outPath := filepath.Join(*outDir, supply.ToolsAssetName(*arch))
-	opts := chv.ToolsBuildOptions{Epoch: epoch, MkfsErofs: *mkfsErofs}
+	opts := microvm.ToolsBuildOptions{Epoch: epoch, MkfsErofs: *mkfsErofs}
 	if *vt != "" {
 		opts.ShadowVT = *vt
 		opts.VTName = brand.VTBinary
 	}
-	rec, err := chv.BuildToolsImage(ctx, *helper, outPath, opts)
+	rec, err := microvm.BuildToolsImage(ctx, *helper, outPath, opts)
 	if err != nil {
 		return err
 	}
@@ -222,7 +223,7 @@ func runManifest(args []string) error {
 	}
 	label := strings.TrimSpace(*runtimeLabel)
 	if label == "" {
-		label = chv.RuntimeLabel
+		label = wallpins.CHVRuntimeLabel
 	}
 	out := *outPath
 	if out == "" {

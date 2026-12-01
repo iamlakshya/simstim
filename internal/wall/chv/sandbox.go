@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -17,12 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall"
-)
-
-const (
-	// maxVMMStderrBytes caps retained VMM stderr per spec 20.3 (64 KiB).
-	maxVMMStderrBytes = 64 << 10
-	defaultStopGrace  = 5 * time.Second
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // Driver implements wall.Driver for Cloud Hypervisor microvms (level microvm).
@@ -47,7 +41,7 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 	}
 	rp := DefaultRuntimePaths()
 	var vmmVerify, kernelVerify *supply.VerifiedSpec
-	var tools DiskVerity
+	var tools microvm.DiskVerity
 	if b, err := ResolveRuntimeBundle(""); err == nil {
 		rp.VMM = b.VMM
 		rp.CHRemote = b.CHRemote
@@ -66,7 +60,7 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 	}
 	diskMax := spec.DiskMax
 	if diskMax <= 0 {
-		diskMax = DefaultSessionDiskBytes
+		diskMax = microvm.DefaultSessionDiskBytes
 	}
 	cfg := VMConfig{
 		VMMPath:         rp.VMM,
@@ -84,7 +78,7 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 		PassDiskFDs:     true,
 	}
 	if spec.Image != nil && spec.Image.Path != "" {
-		cfg.Image = &DiskVerity{
+		cfg.Image = &microvm.DiskVerity{
 			Path:          spec.Image.Path,
 			RootHash:      spec.Image.RootHash,
 			HasSuperblock: true,
@@ -96,10 +90,10 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 	}), nil
 }
 
-// Open attaches to a running Cloud Hypervisor microvm by session ID via its
-// VMM API socket (P3.6).
-func (Driver) Open(ctx context.Context, id string) (wall.Sandbox, error) {
-	return openSandbox(ctx, id)
+// Open attaches to a running Cloud Hypervisor microvm by session directory or
+// ID via its VMM API socket (P3.6).
+func (Driver) Open(ctx context.Context, sessionDir string) (wall.Sandbox, error) {
+	return openSandbox(ctx, sessionDir)
 }
 
 // SandboxOptions configures NewSandbox.
@@ -120,44 +114,35 @@ type SandboxOptions struct {
 var jailCommand = jail.Command
 
 // BootTimings records per-phase start durations for a microvm boot (spec 12).
-type BootTimings struct {
-	VMMUp     time.Duration
-	GuestInit time.Duration
-	Total     time.Duration
-}
+type BootTimings = microvm.BootTimings
 
 // Sandbox manages one Cloud Hypervisor microvm process and its sockets.
 type Sandbox struct {
 	opts SandboxOptions
+	proc *microvm.VMMProcess
 
 	mu          sync.Mutex
 	started     bool
-	cmd         *exec.Cmd
-	stderr      *tailBuffer
 	vsockReply  string
 	bootTimings BootTimings
 	vmmMode     supply.VerifyMode
 	kernelMode  supply.VerifyMode
-	exited      chan struct{}
-	done        chan struct{}
-	exit        wall.Exit
 }
 
 // NewSandbox builds a Cloud Hypervisor wall.Sandbox from opts.
 func NewSandbox(opts SandboxOptions) *Sandbox {
 	if opts.BootTimeout <= 0 {
-		opts.BootTimeout = DefaultBootTimeout
+		opts.BootTimeout = microvm.DefaultBootTimeout
 	}
 	if opts.VsockInterval <= 0 {
-		opts.VsockInterval = DefaultVsockRetryInterval
+		opts.VsockInterval = microvm.DefaultVsockRetryInterval
 	}
 	if opts.VsockPort == 0 {
-		opts.VsockPort = DefaultVsockPort
+		opts.VsockPort = microvm.DefaultVsockPort
 	}
 	return &Sandbox{
-		opts:   opts,
-		exited: make(chan struct{}),
-		done:   make(chan struct{}),
+		opts: opts,
+		proc: microvm.NewVMMProcess(),
 	}
 }
 
@@ -185,7 +170,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 			if _, err := os.Stat(cfg.SessionDiskPath); err != nil {
 				return nil, fmt.Errorf("sandbox_boot: session disk missing for memory restore: %w. Try: discard saved memory with stop and resume cold", err)
 			}
-		} else if _, err := EnsureSessionDisk(ctx, cfg.SessionDiskPath, s.opts.SessionDiskBytes, s.opts.MkfsExt4Path); err != nil {
+		} else if _, err := microvm.EnsureSessionDisk(ctx, cfg.SessionDiskPath, s.opts.SessionDiskBytes, s.opts.MkfsExt4Path); err != nil {
 			return nil, err
 		}
 	}
@@ -212,7 +197,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 
-	stderr := newTailBuffer(maxVMMStderrBytes)
+	stderr := microvm.NewTailBuffer(microvm.MaxVMMStderrBytes)
 	var cmd *exec.Cmd
 	jailed := !s.opts.DisableJail
 	if jailed {
@@ -229,7 +214,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	if prep.cfg.SerialConsole {
 		cmd.Stdout = stderr
 	}
-	setProcessGroup(cmd)
+	microvm.SetProcessGroup(cmd)
 
 	tStart := time.Now()
 	startErr := cmd.Start()
@@ -243,13 +228,11 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	tVMMUp := time.Now()
 
 	s.mu.Lock()
-	s.cmd = cmd
-	s.stderr = stderr
 	s.bootTimings = BootTimings{VMMUp: tVMMUp.Sub(tStart), Total: tVMMUp.Sub(tStart)}
 	s.vmmMode = prep.vmmMode
 	s.kernelMode = prep.kernelMode
 	s.mu.Unlock()
-	go s.reap(cmd)
+	s.proc.Attach(cmd, stderr)
 
 	if s.opts.SkipVsock {
 		return nil, nil
@@ -257,16 +240,16 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 
 	bootCtx, cancel := context.WithTimeout(ctx, s.opts.BootTimeout)
 	defer cancel()
-	conn, reply, err := DialVsockRetry(bootCtx, cfg.VsockSocket, s.opts.VsockPort, s.opts.VsockInterval, s.done)
+	conn, reply, err := microvm.DialVsockRetry(bootCtx, cfg.VsockSocket, s.opts.VsockPort, s.opts.VsockInterval, s.proc.Done())
 	if err != nil {
 		exitedEarly := false
 		select {
-		case <-s.done:
+		case <-s.proc.Done():
 			exitedEarly = true
 		default:
 			_ = s.Kill()
 		}
-		if detail := startFailureDetail(stderr.String(), s.exitIf(exitedEarly)); detail != "" {
+		if detail := microvm.StartFailureDetail(stderr.String(), s.proc.ExitIf(exitedEarly)); detail != "" {
 			return nil, fmt.Errorf("sandbox_boot: the VMM exited or failed to boot (%s): %w. Try: run host doctor", detail, err)
 		}
 		return nil, fmt.Errorf("sandbox_boot: %w. Try: run host doctor", err)
@@ -283,45 +266,33 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-func (s *Sandbox) reap(cmd *exec.Cmd) {
-	err := cmd.Wait()
-	close(s.exited)
-	ex := exitFrom(err)
-	s.mu.Lock()
-	s.exit = ex
-	s.mu.Unlock()
-	close(s.done)
-}
-
 // Stop sends an ACPI power-button event via ch-remote, waits up to grace for
 // the VMM to exit cleanly, and falls back to Kill if it does not.
 func (s *Sandbox) Stop(ctx context.Context, grace time.Duration) error {
 	select {
-	case <-s.done:
+	case <-s.proc.Done():
 		return nil
 	default:
 	}
-	s.mu.Lock()
-	cmd := s.cmd
-	s.mu.Unlock()
+	cmd := s.proc.Cmd()
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
 	select {
-	case <-s.exited:
-		<-s.done
+	case <-s.proc.Exited():
+		<-s.proc.Done()
 		return nil
 	default:
 	}
 
 	if grace <= 0 {
-		grace = defaultStopGrace
+		grace = microvm.DefaultStopGrace
 	}
 	if s.opts.Config.CHRemotePath != "" && s.opts.Config.APISocket != "" {
 		_ = PowerButton(ctx, s.opts.Config.CHRemotePath, s.opts.Config.APISocket)
 	} else {
 		select {
-		case <-s.exited:
+		case <-s.proc.Exited():
 		default:
 			_ = cmd.Process.Signal(syscall.SIGTERM)
 		}
@@ -330,7 +301,34 @@ func (s *Sandbox) Stop(ctx context.Context, grace time.Duration) error {
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
 	select {
-	case <-s.done:
+	case <-s.proc.Done():
+		return nil
+	case <-timer.C:
+		return s.Kill()
+	case <-ctx.Done():
+		return s.Kill()
+	}
+}
+
+// ShutdownVMM asks Cloud Hypervisor to exit cleanly without waking paused
+// guest vCPUs (via `ch-remote shutdown-vmm`), falling back to Kill if needed.
+func (s *Sandbox) ShutdownVMM(ctx context.Context) error {
+	select {
+	case <-s.proc.Done():
+		return nil
+	default:
+	}
+	cmd := s.proc.Cmd()
+	if cmd == nil || cmd.Process == nil {
+		return nil
+	}
+	if s.opts.Config.CHRemotePath != "" && s.opts.Config.APISocket != "" {
+		_ = ShutdownVMM(ctx, s.opts.Config.CHRemotePath, s.opts.Config.APISocket)
+	}
+	timer := time.NewTimer(microvm.DefaultStopGrace)
+	defer timer.Stop()
+	select {
+	case <-s.proc.Done():
 		return nil
 	case <-timer.C:
 		return s.Kill()
@@ -340,34 +338,10 @@ func (s *Sandbox) Stop(ctx context.Context, grace time.Duration) error {
 }
 
 // Kill terminates the VMM process group immediately and waits for exit.
-func (s *Sandbox) Kill() error {
-	select {
-	case <-s.done:
-		return nil
-	default:
-	}
-	s.mu.Lock()
-	cmd := s.cmd
-	s.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
-		return nil
-	}
-	select {
-	case <-s.exited:
-	default:
-		killProcessGroup(cmd.Process)
-	}
-	<-s.done
-	return nil
-}
+func (s *Sandbox) Kill() error { return s.proc.Kill() }
 
 // Wait blocks until the VMM exits and returns its exit status.
-func (s *Sandbox) Wait() wall.Exit {
-	<-s.done
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.exit
-}
+func (s *Sandbox) Wait() wall.Exit { return s.proc.Wait() }
 
 // Destroy removes the VMM API socket and vsock Unix socket after exit.
 // It leaves the session disk intact for resume or explicit session removal.
@@ -393,15 +367,7 @@ func (s *Sandbox) Abilities() wall.Abilities {
 }
 
 // Stderr returns the capped (64 KiB) VMM stderr tail captured during the run.
-func (s *Sandbox) Stderr() string {
-	s.mu.Lock()
-	tb := s.stderr
-	s.mu.Unlock()
-	if tb == nil {
-		return ""
-	}
-	return tb.String()
-}
+func (s *Sandbox) Stderr() string { return s.proc.Stderr() }
 
 // VsockReply returns the handshake reply line received from Cloud Hypervisor
 // on CONNECT (for example "OK <host_port>").
@@ -424,62 +390,4 @@ func (s *Sandbox) VerifyModes() (vmmMode, kernelMode supply.VerifyMode) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.vmmMode, s.kernelMode
-}
-
-func exitFrom(err error) wall.Exit {
-	if err == nil {
-		return wall.Exit{}
-	}
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) {
-		return wall.Exit{Code: 1, Err: err}
-	}
-	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return wall.Exit{Code: 128 + int(ws.Signal()), Signal: ws.Signal().String(), Err: err}
-	}
-	return wall.Exit{Code: ee.ExitCode(), Err: err}
-}
-
-func lastNonEmptyLine(s string) string {
-	lines := strings.Split(s, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if t := strings.TrimSpace(lines[i]); t != "" {
-			return t
-		}
-	}
-	return ""
-}
-
-// tailBuffer keeps the last cap bytes written to it (thread-safe).
-type tailBuffer struct {
-	mu  sync.Mutex
-	cap int
-	buf []byte
-}
-
-func newTailBuffer(limit int) *tailBuffer {
-	return &tailBuffer{cap: limit}
-}
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	n := len(p)
-	if n >= t.cap {
-		t.buf = append(t.buf[:0], p[n-t.cap:]...)
-		return n, nil
-	}
-	if len(t.buf)+n > t.cap {
-		drop := len(t.buf) + n - t.cap
-		copy(t.buf, t.buf[drop:])
-		t.buf = t.buf[:len(t.buf)-drop]
-	}
-	t.buf = append(t.buf, p...)
-	return n, nil
-}
-
-func (t *tailBuffer) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return string(t.buf)
 }

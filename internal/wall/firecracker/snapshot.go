@@ -11,7 +11,8 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 const (
@@ -34,10 +35,10 @@ func (c *Client) ResumeVM(ctx context.Context) error {
 
 // CreateSnapshot sends PUT /snapshot/create to dump a paused VM's state and memory.
 func (c *Client) CreateSnapshot(ctx context.Context, snapPath, memPath string) error {
-	if err := checkSafePath("snapshot state", snapPath); err != nil {
+	if err := microvm.CheckSafePath("snapshot state", snapPath); err != nil {
 		return err
 	}
-	if err := checkSafePath("snapshot memory", memPath); err != nil {
+	if err := microvm.CheckSafePath("snapshot memory", memPath); err != nil {
 		return err
 	}
 	body := map[string]string{
@@ -51,10 +52,10 @@ func (c *Client) CreateSnapshot(ctx context.Context, snapPath, memPath string) e
 // LoadSnapshot sends PUT /snapshot/load to restore a Firecracker VM snapshot
 // from snapPath and memPath, optionally resuming vCPUs immediately.
 func (c *Client) LoadSnapshot(ctx context.Context, snapPath, memPath string, resume bool) error {
-	if err := checkSafePath("snapshot state", snapPath); err != nil {
+	if err := microvm.CheckSafePath("snapshot state", snapPath); err != nil {
 		return err
 	}
-	if err := checkSafePath("snapshot memory", memPath); err != nil {
+	if err := microvm.CheckSafePath("snapshot memory", memPath); err != nil {
 		return err
 	}
 	body := map[string]any{
@@ -118,7 +119,7 @@ func (s *Sandbox) ShutdownVMM(_ context.Context) error {
 // resuming a snapshot, which can drop the first connection opened right after
 // PUT /snapshot/load.
 func (s *Sandbox) RedialVsock(ctx context.Context) (net.Conn, error) {
-	conn, _, err := chv.DialVsockRetry(ctx, s.opts.Config.VsockSocket, s.opts.VsockPort, s.opts.VsockInterval, s.done)
+	conn, _, err := microvm.DialVsockRetry(ctx, s.opts.Config.VsockSocket, s.opts.VsockPort, s.opts.VsockInterval, s.proc.Done())
 	return conn, err
 }
 
@@ -128,7 +129,7 @@ func (s *Sandbox) prepareStartFiles(ctx context.Context, cfg VMConfig, restoring
 			if _, err := os.Stat(cfg.SessionDiskPath); err != nil {
 				return nil, fmt.Errorf("sandbox_boot: session disk missing for memory restore: %w. Try: discard saved memory with stop and resume cold", err)
 			}
-		} else if _, err := chv.EnsureSessionDisk(ctx, cfg.SessionDiskPath, s.opts.SessionDiskBytes, s.opts.MkfsExt4Path); err != nil {
+		} else if _, err := microvm.EnsureSessionDisk(ctx, cfg.SessionDiskPath, s.opts.SessionDiskBytes, s.opts.MkfsExt4Path); err != nil {
 			return nil, err
 		}
 	}
@@ -148,7 +149,7 @@ func (s *Sandbox) prepareStartFiles(ctx context.Context, cfg VMConfig, restoring
 	if err != nil {
 		return nil, err
 	}
-	if err := writePrivateFileAtomic(cfg.ConfigPath, rawCfg); err != nil {
+	if err := wall.WriteFileAtomic(cfg.ConfigPath, rawCfg, 0o600); err != nil {
 		return nil, fmt.Errorf("write firecracker config %s: %w", cfg.ConfigPath, err)
 	}
 	return BuildArgv(cfg)
@@ -167,7 +168,7 @@ func (s *Sandbox) loadSnapshot(ctx context.Context, cfg VMConfig) error {
 			break
 		}
 		select {
-		case <-s.done:
+		case <-s.proc.Done():
 			return errors.New("firecracker exited before opening its API socket")
 		case <-ctx.Done():
 			return fmt.Errorf("timed out waiting for Firecracker API socket: %w", ctx.Err())

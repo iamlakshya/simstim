@@ -28,6 +28,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 	"github.com/iamlakshya/simstim/internal/wall/none"
 )
@@ -383,7 +384,7 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 	if bootTimeout <= 0 {
 		bootTimeout = 20 * time.Second
 		if s.m != nil && s.m.Wall != nil && isMicroVMDriver(s.m.Wall.Driver) {
-			bootTimeout = chv.DefaultBootTimeout
+			bootTimeout = microvm.DefaultBootTimeout
 		}
 		if host.HasGuestSeedStage(s.id) && bootTimeout < 2*time.Minute {
 			bootTimeout = 2 * time.Minute

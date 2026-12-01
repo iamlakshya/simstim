@@ -1,4 +1,7 @@
-package chv
+// Package microvm holds shared guest-image, session-disk, dm-verity, vsock,
+// KVM probing, verified launch and VMM process supervision helpers used by
+// microvm wall drivers (Cloud Hypervisor, Firecracker and Nitro) and supply tools.
+package microvm
 
 import (
 	"context"
@@ -10,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 const (
@@ -18,6 +22,10 @@ const (
 	// MinSessionDiskBytes is the smallest ext4 session disk we format (16 MiB).
 	MinSessionDiskBytes int64 = 16 << 20
 )
+
+// beforeFormatSessionDiskHook is called inside EnsureSessionDiskFromDir right
+// before formatting under the per-disk lock; nil in production, set in tests.
+var beforeFormatSessionDiskHook func(path string)
 
 // FindMkfsExt4 locates mkfs.ext4 on PATH or standard sbin directories (on
 // Debian/Ubuntu, /sbin is often omitted from a non-root user's PATH).
@@ -45,7 +53,7 @@ func FindMkfsExt4(lookPath func(string) (string, error), stat func(string) (os.F
 // it untouched and NEVER formats it again. Otherwise it creates a sparse file
 // of sizeBytes (mode 0600) under a temporary name in the same directory,
 // formats it with `mkfs.ext4 -q -F -E root_owner=1000:1000`, and renames it
-// atomically into place so a file at path is always complete.
+// atomically into place under a per-destination lock.
 func EnsureSessionDisk(ctx context.Context, path string, sizeBytes int64, mkfsBin string) (created bool, err error) {
 	return EnsureSessionDiskFromDir(ctx, path, sizeBytes, "", mkfsBin)
 }
@@ -53,18 +61,14 @@ func EnsureSessionDisk(ctx context.Context, path string, sizeBytes int64, mkfsBi
 // EnsureSessionDiskFromDir creates and formats an ext4 session disk at path
 // when absent, optionally pre-populating its filesystem root from sourceDir via
 // `mkfs.ext4 -d` without requiring root privileges (decision 0061).
-// If path already exists as a non-empty regular file, it is left untouched.
+// A per-destination advisory lock serialises the existence check, formatting
+// and atomic install so concurrent callers never overwrite an existing disk.
 func EnsureSessionDiskFromDir(ctx context.Context, path string, sizeBytes int64, sourceDir, mkfsBin string) (created bool, err error) {
-	if fi, statErr := os.Stat(path); statErr == nil {
-		if !fi.Mode().IsRegular() {
-			return false, fmt.Errorf("session disk %s is not a regular file. Try: remove the invalid path and recreate the session", path)
-		}
-		if fi.Size() > 0 {
-			return false, nil
-		}
-		return false, fmt.Errorf("session disk %s is empty (0 bytes). Try: remove the corrupt disk or recreate the session", path)
-	} else if !os.IsNotExist(statErr) {
-		return false, fmt.Errorf("stat session disk %s: %w", path, statErr)
+	cleanPath := filepath.Clean(path)
+	if ok, checkErr := checkExistingSessionDisk(cleanPath); checkErr != nil {
+		return false, checkErr
+	} else if ok {
+		return false, nil
 	}
 
 	if sizeBytes <= 0 {
@@ -80,9 +84,25 @@ func EnsureSessionDiskFromDir(ctx context.Context, path string, sizeBytes int64,
 		}
 	}
 
-	dir := filepath.Dir(path)
+	dir := filepath.Dir(cleanPath)
 	if err := paths.EnsurePrivateDir(dir); err != nil {
 		return false, fmt.Errorf("prepare session disk folder: %w", err)
+	}
+
+	unlock, err := wall.LockFile(ctx, cleanPath+".lock", true)
+	if err != nil {
+		return false, fmt.Errorf("lock session disk %s: %w", cleanPath, err)
+	}
+	defer unlock()
+
+	// Re-check under the exclusive lock so a concurrent creator's disk is kept.
+	if ok, checkErr := checkExistingSessionDisk(cleanPath); checkErr != nil {
+		return false, checkErr
+	} else if ok {
+		return false, nil
+	}
+	if beforeFormatSessionDiskHook != nil {
+		beforeFormatSessionDiskHook(cleanPath)
 	}
 
 	tmp, err := os.CreateTemp(dir, ".disk-*.img")
@@ -122,9 +142,47 @@ func EnsureSessionDiskFromDir(ctx context.Context, path string, sizeBytes int64,
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return false, fmt.Errorf("set session disk permissions: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := os.Rename(tmpPath, cleanPath); err != nil {
 		return false, fmt.Errorf("install session disk: %w", err)
 	}
 	cleanup = false
 	return true, nil
+}
+
+func checkExistingSessionDisk(path string) (exists bool, err error) {
+	fi, statErr := os.Stat(path)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return false, nil
+		}
+		return false, fmt.Errorf("stat session disk %s: %w", path, statErr)
+	}
+	if !fi.Mode().IsRegular() {
+		return false, fmt.Errorf("session disk %s is not a regular file. Try: remove the invalid path and recreate the session", path)
+	}
+	if fi.Size() > 0 {
+		return true, nil
+	}
+	return false, fmt.Errorf("session disk %s is empty (0 bytes). Try: remove the corrupt disk or recreate the session", path)
+}
+
+// VerifySessionDiskCap checks that the session disk at path has apparent size
+// and host allocated blocks (matching `du`) at or below capBytes (spec 17.1).
+func VerifySessionDiskCap(path string, capBytes int64) (allocated, apparent int64, err error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, 0, fmt.Errorf("stat session disk %s: %w", path, err)
+	}
+	apparent = fi.Size()
+	allocated, err = SessionDiskAllocatedBytes(path)
+	if err != nil {
+		return 0, apparent, err
+	}
+	if capBytes > 0 && apparent > capBytes {
+		return allocated, apparent, fmt.Errorf("session disk apparent size %d exceeds disk_max %d", apparent, capBytes)
+	}
+	if capBytes > 0 && allocated > capBytes {
+		return allocated, apparent, fmt.Errorf("session disk allocated size %d exceeds disk_max %d", allocated, capBytes)
+	}
+	return allocated, apparent, nil
 }

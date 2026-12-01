@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -16,12 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
-)
-
-const (
-	maxVMMStderrBytes = 64 << 10
-	defaultStopGrace  = 5 * time.Second
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // Driver implements wall.Driver for Firecracker microvms (level microvm).
@@ -55,7 +49,7 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 	}
 	diskMax := spec.DiskMax
 	if diskMax <= 0 {
-		diskMax = chv.DefaultSessionDiskBytes
+		diskMax = microvm.DefaultSessionDiskBytes
 	}
 	cfg := VMConfig{
 		VMMPath:         rp.VMM,
@@ -69,7 +63,7 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 		Transport:       TransportMMIO,
 	}
 	if spec.Image != nil && spec.Image.Path != "" {
-		cfg.Image = &chv.DiskVerity{
+		cfg.Image = &microvm.DiskVerity{
 			Path:          spec.Image.Path,
 			RootHash:      spec.Image.RootHash,
 			HasSuperblock: true,
@@ -81,9 +75,10 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 	}), nil
 }
 
-// Open attaches to a running Firecracker microvm by session ID via its API socket.
-func (Driver) Open(ctx context.Context, id string) (wall.Sandbox, error) {
-	return openSandbox(ctx, id)
+// Open attaches to a running Firecracker microvm by session directory or ID via
+// its API socket.
+func (Driver) Open(ctx context.Context, sessionDir string) (wall.Sandbox, error) {
+	return openSandbox(ctx, sessionDir)
 }
 
 // SandboxOptions configures NewSandbox.
@@ -106,35 +101,30 @@ var jailCommand = jail.Command
 // Sandbox manages one Firecracker microvm process and its sockets.
 type Sandbox struct {
 	opts SandboxOptions
+	proc *microvm.VMMProcess
 
 	mu         sync.Mutex
 	started    bool
-	cmd        *exec.Cmd
-	stderr     *tailBuffer
 	vsockReply string
-	exited     chan struct{}
-	done       chan struct{}
-	exit       wall.Exit
 }
 
 // NewSandbox builds a Firecracker wall.Sandbox from opts.
 func NewSandbox(opts SandboxOptions) *Sandbox {
 	if opts.BootTimeout <= 0 {
-		opts.BootTimeout = chv.DefaultBootTimeout
+		opts.BootTimeout = microvm.DefaultBootTimeout
 	}
 	if opts.VsockInterval <= 0 {
-		opts.VsockInterval = chv.DefaultVsockRetryInterval
+		opts.VsockInterval = microvm.DefaultVsockRetryInterval
 	}
 	if opts.VsockPort == 0 {
-		opts.VsockPort = chv.DefaultVsockPort
+		opts.VsockPort = microvm.DefaultVsockPort
 	}
 	if !opts.AllowPCI {
 		opts.Config.Transport = TransportMMIO
 	}
 	return &Sandbox{
-		opts:   opts,
-		exited: make(chan struct{}),
-		done:   make(chan struct{}),
+		opts: opts,
+		proc: microvm.NewVMMProcess(),
 	}
 }
 
@@ -166,7 +156,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 
-	stderr := newTailBuffer(maxVMMStderrBytes)
+	stderr := microvm.NewTailBuffer(microvm.MaxVMMStderrBytes)
 	var cmd *exec.Cmd
 	jailed := !s.opts.DisableJail
 	if jailed {
@@ -183,7 +173,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	if cfg.SerialConsole {
 		cmd.Stdout = stderr
 	}
-	setProcessGroup(cmd)
+	microvm.SetProcessGroup(cmd)
 
 	startErr := cmd.Start()
 	if jailed {
@@ -193,11 +183,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, fmt.Errorf("sandbox_boot: start Firecracker: %w. Try: run host doctor to check /dev/kvm and the VMM binary", startErr)
 	}
 
-	s.mu.Lock()
-	s.cmd = cmd
-	s.stderr = stderr
-	s.mu.Unlock()
-	go s.reap(cmd)
+	s.proc.Attach(cmd, stderr)
 
 	bootCtx, cancel := context.WithTimeout(ctx, s.opts.BootTimeout)
 	defer cancel()
@@ -206,12 +192,12 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		if err := s.loadSnapshot(bootCtx, cfg); err != nil {
 			exitedEarly := false
 			select {
-			case <-s.done:
+			case <-s.proc.Done():
 				exitedEarly = true
 			default:
 				_ = s.Kill()
 			}
-			if detail := startFailureDetail(stderr.String(), s.exitIf(exitedEarly)); detail != "" {
+			if detail := microvm.StartFailureDetail(stderr.String(), s.proc.ExitIf(exitedEarly)); detail != "" {
 				return nil, fmt.Errorf("sandbox_boot: restore Firecracker snapshot (%s): %w. Try: discard saved memory with stop and resume cold", detail, err)
 			}
 			return nil, fmt.Errorf("sandbox_boot: restore Firecracker snapshot: %w. Try: discard saved memory with stop and resume cold", err)
@@ -222,16 +208,16 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, nil
 	}
 
-	conn, reply, err := chv.DialVsockRetry(bootCtx, cfg.VsockSocket, s.opts.VsockPort, s.opts.VsockInterval, s.done)
+	conn, reply, err := microvm.DialVsockRetry(bootCtx, cfg.VsockSocket, s.opts.VsockPort, s.opts.VsockInterval, s.proc.Done())
 	if err != nil {
 		exitedEarly := false
 		select {
-		case <-s.done:
+		case <-s.proc.Done():
 			exitedEarly = true
 		default:
 			_ = s.Kill()
 		}
-		if detail := startFailureDetail(stderr.String(), s.exitIf(exitedEarly)); detail != "" {
+		if detail := microvm.StartFailureDetail(stderr.String(), s.proc.ExitIf(exitedEarly)); detail != "" {
 			return nil, fmt.Errorf("sandbox_boot: Firecracker exited or failed to boot (%s): %w. Try: run host doctor", detail, err)
 		}
 		return nil, fmt.Errorf("sandbox_boot: %w. Try: run host doctor", err)
@@ -242,39 +228,27 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-func (s *Sandbox) reap(cmd *exec.Cmd) {
-	err := cmd.Wait()
-	close(s.exited)
-	ex := exitFrom(err)
-	s.mu.Lock()
-	s.exit = ex
-	s.mu.Unlock()
-	close(s.done)
-}
-
 // Stop sends SendCtrlAltDel over Firecracker's API socket (falling back to
 // SIGTERM when unsupported), waits up to grace for clean exit, and kills the
 // process group on timeout.
 func (s *Sandbox) Stop(ctx context.Context, grace time.Duration) error {
 	select {
-	case <-s.done:
+	case <-s.proc.Done():
 		return nil
 	default:
 	}
-	s.mu.Lock()
-	cmd := s.cmd
-	s.mu.Unlock()
+	cmd := s.proc.Cmd()
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
 	select {
-	case <-s.exited:
-		<-s.done
+	case <-s.proc.Exited():
+		<-s.proc.Done()
 		return nil
 	default:
 	}
 	if grace <= 0 {
-		grace = defaultStopGrace
+		grace = microvm.DefaultStopGrace
 	}
 
 	sent := false
@@ -286,7 +260,7 @@ func (s *Sandbox) Stop(ctx context.Context, grace time.Duration) error {
 	}
 	if !sent {
 		select {
-		case <-s.exited:
+		case <-s.proc.Exited():
 		default:
 			_ = cmd.Process.Signal(syscall.SIGTERM)
 		}
@@ -295,7 +269,7 @@ func (s *Sandbox) Stop(ctx context.Context, grace time.Duration) error {
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
 	select {
-	case <-s.done:
+	case <-s.proc.Done():
 		return nil
 	case <-timer.C:
 		return s.Kill()
@@ -305,34 +279,10 @@ func (s *Sandbox) Stop(ctx context.Context, grace time.Duration) error {
 }
 
 // Kill terminates the Firecracker process group immediately and waits for exit.
-func (s *Sandbox) Kill() error {
-	select {
-	case <-s.done:
-		return nil
-	default:
-	}
-	s.mu.Lock()
-	cmd := s.cmd
-	s.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
-		return nil
-	}
-	select {
-	case <-s.exited:
-	default:
-		killProcessGroup(cmd.Process)
-	}
-	<-s.done
-	return nil
-}
+func (s *Sandbox) Kill() error { return s.proc.Kill() }
 
 // Wait blocks until Firecracker exits and returns its exit status.
-func (s *Sandbox) Wait() wall.Exit {
-	<-s.done
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.exit
-}
+func (s *Sandbox) Wait() wall.Exit { return s.proc.Wait() }
 
 // Destroy removes the API socket, vsock socket and fc.json after exit while
 // keeping the session disk intact for resume or explicit removal.
@@ -358,122 +308,11 @@ func (s *Sandbox) Abilities() wall.Abilities {
 }
 
 // Stderr returns the capped (64 KiB) VMM stderr tail captured during the run.
-func (s *Sandbox) Stderr() string {
-	s.mu.Lock()
-	tb := s.stderr
-	s.mu.Unlock()
-	if tb == nil {
-		return ""
-	}
-	return tb.String()
-}
+func (s *Sandbox) Stderr() string { return s.proc.Stderr() }
 
 // VsockReply returns the handshake reply line received on CONNECT.
 func (s *Sandbox) VsockReply() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.vsockReply
-}
-
-func writePrivateFileAtomic(dst string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".fc-cfg-*")
-	if err != nil {
-		return fmt.Errorf("create temp config: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write temp config: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close temp config: %w", err)
-	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("chmod temp config: %w", err)
-	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("install config: %w", err)
-	}
-	return nil
-}
-
-func exitFrom(err error) wall.Exit {
-	if err == nil {
-		return wall.Exit{}
-	}
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) {
-		return wall.Exit{Code: 1, Err: err}
-	}
-	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return wall.Exit{Code: 128 + int(ws.Signal()), Signal: ws.Signal().String(), Err: err}
-	}
-	return wall.Exit{Code: ee.ExitCode(), Err: err}
-}
-
-func (s *Sandbox) exitIf(exited bool) wall.Exit {
-	if !exited {
-		return wall.Exit{}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.exit
-}
-
-func startFailureDetail(stderrText string, ex wall.Exit) string {
-	if line := lastNonEmptyLine(stderrText); line != "" {
-		return line
-	}
-	if ex.Signal != "" {
-		return "signal " + ex.Signal
-	}
-	if ex.Code != 0 {
-		return fmt.Sprintf("exit code %d", ex.Code)
-	}
-	return ""
-}
-
-func lastNonEmptyLine(s string) string {
-	lines := strings.Split(s, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if t := strings.TrimSpace(lines[i]); t != "" {
-			return t
-		}
-	}
-	return ""
-}
-
-type tailBuffer struct {
-	mu  sync.Mutex
-	cap int
-	buf []byte
-}
-
-func newTailBuffer(limit int) *tailBuffer { return &tailBuffer{cap: limit} }
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	n := len(p)
-	if n >= t.cap {
-		t.buf = append(t.buf[:0], p[n-t.cap:]...)
-		return n, nil
-	}
-	if len(t.buf)+n > t.cap {
-		drop := len(t.buf) + n - t.cap
-		copy(t.buf, t.buf[drop:])
-		t.buf = t.buf[:len(t.buf)-drop]
-	}
-	t.buf = append(t.buf, p...)
-	return n, nil
-}
-
-func (t *tailBuffer) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return string(t.buf)
 }

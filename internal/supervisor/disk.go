@@ -10,7 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // defaultDiskFreePercent is the minimum free filesystem percentage required
@@ -71,7 +71,7 @@ func (s *Supervisor) checkDisk(now time.Time) {
 			if ownAccount {
 				diskPath = host.SlotSessionDiskPath(s.id)
 			}
-			if alloc, err := chv.SessionDiskAllocatedBytes(diskPath); err == nil && alloc > diskMax {
+			if alloc, err := microvm.SessionDiskAllocatedBytes(diskPath); err == nil && alloc > diskMax {
 				detail := fmt.Sprintf("session disk allocated %d bytes, above disk_max %d bytes", alloc, diskMax)
 				s.triggerDiskFull(detail)
 				return

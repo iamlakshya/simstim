@@ -22,7 +22,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/testhome"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func sha256HexBytes(b []byte) string {
@@ -614,7 +614,7 @@ func TestPruneRuntimeRemovesOldToolsImagesAndKeepsActive(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeToolsGroup := func(hexDigest string, at time.Time) []string {
-		base := chv.ToolsImagePath(paths.ToolsImagesDir(), hexDigest)
+		base := microvm.ToolsImagePath(paths.ToolsImagesDir(), hexDigest)
 		files := []string{base, base + ".json", base + ".lock"}
 		for _, p := range files {
 			if err := os.WriteFile(p, []byte("tools"), 0o600); err != nil {

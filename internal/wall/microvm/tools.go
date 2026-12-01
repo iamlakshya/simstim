@@ -1,4 +1,4 @@
-package chv
+package microvm
 
 import (
 	"archive/tar"
@@ -20,6 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 const maxToolsExt4Bytes = 256 << 20 // 256 MiB ceiling for fallback ext4 tools image
@@ -104,13 +105,13 @@ func BuildToolsImage(ctx context.Context, helperBin, outPath string, opts ToolsB
 	if helperBin == "" {
 		return ToolsRecord{}, errors.New("tools image requires a static Linux helper binary. Try: build ./cmd/host with CGO_ENABLED=0")
 	}
-	helperSHA, err := fileSHA256(helperBin)
+	helperSHA, err := FileSHA256(helperBin)
 	if err != nil {
 		return ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
 	}
 	var vtSHA string
 	if opts.ShadowVT != "" && opts.VTName != "" {
-		vtSHA, err = fileSHA256(opts.ShadowVT)
+		vtSHA, err = FileSHA256(opts.ShadowVT)
 		if err != nil {
 			return ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
 		}
@@ -198,7 +199,7 @@ func EnsureToolsImageForHelper(ctx context.Context, helperBin string, opts Tools
 	if helperBin == "" {
 		return ToolsRecord{}, errors.New("microvm tools image requires the running host helper binary path. Try: reinstall the host helper with host upgrade")
 	}
-	helperSHA, err := fileSHA256(helperBin)
+	helperSHA, err := FileSHA256(helperBin)
 	if err != nil {
 		return ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
 	}
@@ -227,7 +228,7 @@ func EnsureToolsImage(ctx context.Context, helperBin, outPath string, opts Tools
 	if helperBin == "" {
 		return ToolsRecord{}, errors.New("tools image requires a static Linux helper binary. Try: build ./cmd/host with CGO_ENABLED=0")
 	}
-	helperSHA, err := fileSHA256(helperBin)
+	helperSHA, err := FileSHA256(helperBin)
 	if err != nil {
 		return ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
 	}
@@ -238,7 +239,7 @@ func ensureToolsImageWithSHA(ctx context.Context, helperBin, helperSHA, outPath 
 	var vtSHA string
 	if opts.ShadowVT != "" && opts.VTName != "" {
 		var err error
-		vtSHA, err = fileSHA256(opts.ShadowVT)
+		vtSHA, err = FileSHA256(opts.ShadowVT)
 		if err != nil {
 			return ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
 		}
@@ -252,7 +253,7 @@ func ensureToolsImageWithSHA(ctx context.Context, helperBin, helperSHA, outPath 
 	}
 
 	// Fast path under shared lock so parallel launches reuse an existing image concurrently.
-	unlockSH, err := lockToolsFile(ctx, lockPath, false)
+	unlockSH, err := wall.LockFile(ctx, lockPath, false)
 	if err != nil {
 		return ToolsRecord{}, err
 	}
@@ -264,7 +265,7 @@ func ensureToolsImageWithSHA(ctx context.Context, helperBin, helperSHA, outPath 
 
 	// Slow path: serialise builds under an exclusive lock and re-check in case
 	// another launch finished building while we waited.
-	unlockEX, err := lockToolsFile(ctx, lockPath, true)
+	unlockEX, err := wall.LockFile(ctx, lockPath, true)
 	if err != nil {
 		return ToolsRecord{}, err
 	}
@@ -280,7 +281,7 @@ func ensureToolsImageWithSHA(ctx context.Context, helperBin, helperSHA, outPath 
 	if err != nil {
 		return ToolsRecord{}, err
 	}
-	if err := writeJSONAtomic(metaPath, rec); err != nil {
+	if err := wall.WriteJSONAtomic(metaPath, rec, 0o600); err != nil {
 		return ToolsRecord{}, fmt.Errorf("write microvm tools image metadata %s: %w. Try: check permissions and free disk space under %s", metaPath, err, dir)
 	}
 	return rec, nil
@@ -349,42 +350,6 @@ func buildToolsExt4(ctx context.Context, helperBin, vtBin, vtName string, epoch 
 	}
 	if closeErr != nil {
 		return fmt.Errorf("close ext4 tools image: %w", closeErr)
-	}
-	return nil
-}
-
-func writeJSONAtomic(dst string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode json: %w", err)
-	}
-	b = append(b, '\n')
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".tmp-*.json")
-	if err != nil {
-		return fmt.Errorf("create temp json: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write temp json: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("sync temp json: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close temp json: %w", err)
-	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("chmod temp json: %w", err)
-	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("install json %s: %w", dst, err)
 	}
 	return nil
 }

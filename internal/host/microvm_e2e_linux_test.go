@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // TestMicroVMHostLifecycleLiveKVM exercises the full host.New -> host.Stop ->
@@ -109,7 +110,7 @@ func TestMicroVMHostLifecycleLiveKVM(t *testing.T) {
 	if m1.Wall.IdleStop != "" {
 		t.Fatalf("expected idle_stop off by default, got %q", m1.Wall.IdleStop)
 	}
-	if alloc, _, err := chv.VerifySessionDiskCap(paths.SessionDisk(sid), diskCap); err != nil {
+	if alloc, _, err := microvm.VerifySessionDiskCap(paths.SessionDisk(sid), diskCap); err != nil {
 		t.Fatalf("VerifySessionDiskCap: %v", err)
 	} else {
 		t.Logf("DISK_ALLOC_BYTES=%d cap=%d", alloc, diskCap)

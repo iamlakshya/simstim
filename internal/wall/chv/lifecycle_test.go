@@ -2,8 +2,6 @@ package chv
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func TestDriverOpenAndLifecycleStopDestroy(t *testing.T) {
@@ -43,7 +41,7 @@ func TestDriverOpenAndLifecycleStopDestroy(t *testing.T) {
 	if err := os.WriteFile(toolsPath, []byte("tools"), 0o444); err != nil {
 		t.Fatal(err)
 	}
-	toolsJSON, _ := json.Marshal(ToolsRecord{
+	toolsJSON, _ := json.Marshal(microvm.ToolsRecord{
 		Path:       toolsPath,
 		RootHash:   strings.Repeat("a", 64),
 		DataBlocks: 100,
@@ -118,159 +116,5 @@ exit 1
 	}
 	if _, err := os.Stat(diskPath); err != nil {
 		t.Errorf("session disk %s was removed by Destroy; stop/destroy must preserve it: %v", diskPath, err)
-	}
-}
-
-func TestResolveRuntimeBundleStoredLabel(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-
-	if err := os.MkdirAll(paths.ArtefactsSHA256Dir(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(paths.ArtefactsRuntimeDir(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	writeArt := func(name, kind, payload string) api.RuntimeAsset {
-		sum := sha256.Sum256([]byte(payload))
-		h := hex.EncodeToString(sum[:])
-		p := paths.ArtefactFile(h)
-		if err := os.WriteFile(p, []byte(payload), 0o444); err != nil {
-			t.Fatal(err)
-		}
-		return api.RuntimeAsset{
-			Kind:   kind,
-			Name:   name,
-			Arch:   runtime.GOARCH,
-			SHA256: h,
-			Size:   int64(len(payload)),
-		}
-	}
-
-	vmm := writeArt("cloud-hypervisor-"+runtime.GOARCH, "vmm", "vmm-bytes")
-	rem := writeArt("ch-remote-"+runtime.GOARCH, "ch-remote", "rem-bytes")
-	kern := writeArt("vmlinux-"+runtime.GOARCH, "kernel", "kern-bytes")
-	tools := writeArt("tools-"+runtime.GOARCH+".erofs", "tools", "tools-bytes")
-	toolsJSON, _ := json.Marshal(ToolsRecord{
-		Path:       paths.ArtefactFile(tools.SHA256),
-		RootHash:   strings.Repeat("b", 64),
-		DataBlocks: 512,
-	})
-	if err := os.WriteFile(paths.ArtefactFile(tools.SHA256)+".json", toolsJSON, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	rec := api.StoredRuntimeLabel{
-		Runtime: RuntimeLabel,
-		Items:   []api.RuntimeAsset{vmm, rem, kern, tools},
-	}
-	b, _ := json.Marshal(rec)
-	if err := os.WriteFile(paths.RuntimeLabelFile(RuntimeLabel), b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := ResolveRuntimeBundle(RuntimeLabel)
-	if err != nil {
-		t.Fatalf("ResolveRuntimeBundle: %v", err)
-	}
-	if got.VMM != paths.ArtefactFile(vmm.SHA256) ||
-		got.CHRemote != paths.ArtefactFile(rem.SHA256) ||
-		got.Kernel != paths.ArtefactFile(kern.SHA256) ||
-		got.Tools.Path != paths.ArtefactFile(tools.SHA256) ||
-		got.Tools.DataBlocks != 512 {
-		t.Fatalf("unexpected bundle: %+v", got)
-	}
-	if len(got.Files) != 4 {
-		t.Fatalf("expected 4 referenced artefact files, got %v", got.Files)
-	}
-}
-
-func TestResolveRuntimeBundleStoredLabelInlineToolsAndFSVerity(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-
-	if err := os.MkdirAll(paths.ArtefactsSHA256Dir(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(paths.ArtefactsRuntimeDir(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	writeArt := func(name, kind, payload, fsv string) api.RuntimeAsset {
-		sum := sha256.Sum256([]byte(payload))
-		h := hex.EncodeToString(sum[:])
-		if err := os.WriteFile(paths.ArtefactFile(h), []byte(payload), 0o444); err != nil {
-			t.Fatal(err)
-		}
-		return api.RuntimeAsset{
-			Kind:     kind,
-			Name:     name,
-			Arch:     runtime.GOARCH,
-			SHA256:   h,
-			FSVerity: fsv,
-			Size:     int64(len(payload)),
-		}
-	}
-
-	vmmFSV := strings.Repeat("1", 64)
-	kernFSV := strings.Repeat("2", 64)
-	vmm := writeArt("cloud-hypervisor", "vmm", "vmm-inline-bytes", vmmFSV)
-	rem := writeArt("ch-remote", "vmm", "rem-inline-bytes", "")
-	kern := writeArt("guest", "kernel", "kern-inline-bytes", kernFSV)
-	tools := writeArt("tools", "tools", "tools-inline-bytes", "")
-	tools.RootHash = strings.Repeat("c", 64)
-	tools.DataBlocks = 256
-	tools.Salt = ZeroSaltHex
-
-	rec := api.StoredRuntimeLabel{
-		Runtime: "2026.11.inline",
-		Items:   []api.RuntimeAsset{vmm, rem, kern, tools},
-	}
-	b, _ := json.Marshal(rec)
-	if err := os.WriteFile(paths.RuntimeLabelFile("2026.11.inline"), b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := ResolveRuntimeBundle("2026.11.inline")
-	if err != nil {
-		t.Fatalf("ResolveRuntimeBundle(inline): %v", err)
-	}
-	if got.VMMVerify == nil || got.VMMVerify.FSVerity != vmmFSV || got.VMMVerify.SHA256 != vmm.SHA256 || got.VMMVerify.Size != vmm.Size {
-		t.Fatalf("VMMVerify = %+v", got.VMMVerify)
-	}
-	if got.KernelVerify == nil || got.KernelVerify.FSVerity != kernFSV || got.KernelVerify.SHA256 != kern.SHA256 || got.KernelVerify.Size != kern.Size {
-		t.Fatalf("KernelVerify = %+v", got.KernelVerify)
-	}
-	if got.Tools.RootHash != tools.RootHash || got.Tools.DataBlocks != 256 || got.Tools.Path != paths.ArtefactFile(tools.SHA256) {
-		t.Fatalf("Tools = %+v", got.Tools)
-	}
-}
-
-func TestVerifySessionDiskCapSparseAllocatedBytes(t *testing.T) {
-	mkfs, err := FindMkfsExt4(nil, nil)
-	if err != nil {
-		t.Skip("mkfs.ext4 not available")
-	}
-	disk := filepath.Join(t.TempDir(), "disk.img")
-	const capBytes = 32 << 20
-	created, err := EnsureSessionDisk(context.Background(), disk, capBytes, mkfs)
-	if err != nil || !created {
-		t.Fatalf("EnsureSessionDisk = (%v, %v)", created, err)
-	}
-	alloc, apparent, err := VerifySessionDiskCap(disk, capBytes)
-	if err != nil {
-		t.Fatalf("VerifySessionDiskCap: %v", err)
-	}
-	if apparent != capBytes {
-		t.Fatalf("apparent = %d, want %d", apparent, capBytes)
-	}
-	if alloc <= 0 || alloc >= capBytes {
-		t.Fatalf("sparse ext4 allocated bytes = %d, expected >0 and < %d", alloc, capBytes)
-	}
-	if _, _, err := VerifySessionDiskCap(disk, 1024); err == nil {
-		t.Fatal("VerifySessionDiskCap succeeded with cap smaller than disk")
 	}
 }

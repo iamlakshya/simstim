@@ -10,6 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
@@ -38,13 +39,13 @@ func slotInitArgs(req startRequest) []string {
 // No string from the request ever enters argv unchecked.
 func buildFixedVMMJail(params vmmLaunchParams) (spec jail.Spec, configJSON []byte, err error) {
 	memBytes := params.Req.MemoryMiB << 20
-	tools := chv.DiskVerity{
+	tools := microvm.DiskVerity{
 		Path:          params.ToolsPath,
 		RootHash:      params.Req.ToolsRootHash,
 		DataBlocks:    params.Req.ToolsDataBlocks,
 		HasSuperblock: false,
 	}
-	img := &chv.DiskVerity{
+	img := &microvm.DiskVerity{
 		Path:          params.ImagePath,
 		RootHash:      params.Req.ImageRootHash,
 		DataBlocks:    params.Req.ImageDataBlocks,

@@ -19,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func startFakeVsockServer(t *testing.T, vmsDir string) func() {
@@ -135,8 +136,8 @@ func TestSlotMicroVMSandboxForwardsBootSettingsAndDoesNotMutateManifest(t *testi
 		manifest,
 		vmmPath,
 		kernelPath,
-		chv.DiskVerity{Path: toolsPath, RootHash: strings.Repeat("a", 64), DataBlocks: 10},
-		&chv.DiskVerity{Path: rootfsPath, RootHash: strings.Repeat("b", 64), DataBlocks: 20},
+		microvm.DiskVerity{Path: toolsPath, RootHash: strings.Repeat("a", 64), DataBlocks: 10},
+		&microvm.DiskVerity{Path: rootfsPath, RootHash: strings.Repeat("b", 64), DataBlocks: 20},
 		agentsPath,
 		2,
 		1<<30,

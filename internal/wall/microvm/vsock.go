@@ -1,4 +1,4 @@
-package chv
+package microvm
 
 import (
 	"bufio"
@@ -21,8 +21,8 @@ const (
 	maxVsockReplyBytes = 256
 )
 
-// DialVsock opens one host-initiated vsock stream through Cloud Hypervisor's
-// Unix socket sockPath to guest port (spec 20.3).
+// DialVsock opens one host-initiated vsock stream through a microvm hybrid
+// vsock Unix socket sockPath to guest port (spec 20.3).
 //
 // It writes "CONNECT <port>\n", reads one "OK <host_port>\n" reply line, and
 // returns a net.Conn that transparently replays any bytes already buffered

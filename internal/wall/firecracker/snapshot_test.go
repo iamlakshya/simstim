@@ -18,7 +18,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/testhome"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func TestBuildRestoreArgvAndJailSpec(t *testing.T) {
@@ -30,7 +30,7 @@ func TestBuildRestoreArgvAndJailSpec(t *testing.T) {
 		KernelPath:      "/opt/fc/vmlinux",
 		CPUs:            2,
 		MemoryBytes:     1 << 30,
-		Tools:           chv.DiskVerity{Path: "/opt/fc/tools.erofs", RootHash: strings.Repeat("a", 64), DataBlocks: 64},
+		Tools:           microvm.DiskVerity{Path: "/opt/fc/tools.erofs", RootHash: strings.Repeat("a", 64), DataBlocks: 64},
 		SessionDiskPath: "/tmp/sess/disk.img",
 		RestoreDir:      "/tmp/sess/memory",
 	}

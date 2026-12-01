@@ -14,7 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // SystemdUser reports whether a systemd user manager is running for this user.
@@ -63,13 +63,13 @@ func launchSupervisorContext(ctx context.Context, m *Manifest) error {
 		if err != nil {
 			return err
 		}
-		tctx, cancel := context.WithTimeout(ctx, chv.DefaultBootTimeout)
-		_, err = chv.EnsureToolsImageForHelper(tctx, exe, chv.ToolsBuildOptions{AllowExt4Fallback: true})
+		tctx, cancel := context.WithTimeout(ctx, microvm.DefaultBootTimeout)
+		_, err = microvm.EnsureToolsImageForHelper(tctx, exe, microvm.ToolsBuildOptions{AllowExt4Fallback: true})
 		cancel()
 		if err != nil {
 			return err
 		}
-		return launchSessionProcessContext(ctx, m, "supervise", paths.SupervisorLog(m.ID), 20, 4096, chv.DefaultBootTimeout)
+		return launchSessionProcessContext(ctx, m, "supervise", paths.SupervisorLog(m.ID), 20, 4096, microvm.DefaultBootTimeout)
 	}
 	return launchSessionProcessContext(ctx, m, "supervise", paths.SupervisorLog(m.ID), 30, 4096, 20*time.Second)
 }
@@ -162,7 +162,7 @@ func unitMemoryLimit(m *Manifest) int64 {
 		return 0
 	}
 	if isMicroVM(m) {
-		return chv.UnitMemoryMax(m.Limits.MemoryMax)
+		return microvm.UnitMemoryMax(m.Limits.MemoryMax)
 	}
 	return m.Limits.MemoryMax
 }

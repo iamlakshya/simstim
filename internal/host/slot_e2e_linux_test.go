@@ -21,6 +21,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 const (
@@ -181,12 +182,12 @@ func TestSeparateAccountsRootE2EProbeBinary(t *testing.T) {
 		KernelPath:  filepath.Join(tmp, "vmlinux"),
 		CPUs:        1,
 		MemoryBytes: 256 << 20,
-		Tools: chv.DiskVerity{
+		Tools: microvm.DiskVerity{
 			Path:       filepath.Join(tmp, "tools.erofs"),
 			RootHash:   dummyHash,
 			DataBlocks: 1,
 		},
-		Image: &chv.DiskVerity{
+		Image: &microvm.DiskVerity{
 			Path:          filepath.Join(tmp, "rootfs.img"),
 			RootHash:      dummyHash,
 			DataBlocks:    1,

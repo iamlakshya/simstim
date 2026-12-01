@@ -19,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
@@ -66,7 +67,7 @@ func TestMicroVMUnitMemoryLimitIncludesReserve(t *testing.T) {
 		Limits: Limits{MemoryMax: guestRAM},
 		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
 	}
-	if got, want := unitMemoryLimit(mVM), chv.UnitMemoryMax(guestRAM); got != want {
+	if got, want := unitMemoryLimit(mVM), microvm.UnitMemoryMax(guestRAM); got != want {
 		t.Fatalf("microvm unitMemoryLimit = %d, want %d", got, want)
 	}
 	mProc := &Manifest{
@@ -94,7 +95,7 @@ func TestMicroVMLazyRestoreAfterReboot(t *testing.T) {
 		Name:    "idle-vm",
 		Agent:   AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
 		Cwd:     "/work",
-		Limits:  Limits{MemoryMax: 1 << 30, CPUs: 2, DiskMax: chv.DefaultSessionDiskBytes},
+		Limits:  Limits{MemoryMax: 1 << 30, CPUs: 2, DiskMax: microvm.DefaultSessionDiskBytes},
 		Run:     Runtime{BootID: "previous-boot-id", HolderPID: 99999, Unit: UnitName("vmidle23")},
 		Status:  Status{State: StateIdle, Since: time.Now().UTC()},
 		Restart: Restart{Policy: "resume", MaxAttempts: 3},
@@ -111,7 +112,7 @@ func TestMicroVMLazyRestoreAfterReboot(t *testing.T) {
 		Name:    "stopped-vm",
 		Agent:   AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
 		Cwd:     "/work",
-		Limits:  Limits{MemoryMax: 1 << 30, CPUs: 2, DiskMax: chv.DefaultSessionDiskBytes},
+		Limits:  Limits{MemoryMax: 1 << 30, CPUs: 2, DiskMax: microvm.DefaultSessionDiskBytes},
 		Run:     Runtime{BootID: "previous-boot-id"},
 		Status:  Status{State: StateStopped, Since: time.Now().UTC()},
 		Restart: Restart{Policy: "resume", MaxAttempts: 3},
@@ -215,7 +216,7 @@ func TestNewMicroVMWalledValidationAndManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tb, _ := json.Marshal(chv.ToolsRecord{Path: filepath.Join(rp.Dir, "tools.erofs"), RootHash: strings.Repeat("e", 64), DataBlocks: 64})
+	tb, _ := json.Marshal(microvm.ToolsRecord{Path: filepath.Join(rp.Dir, "tools.erofs"), RootHash: strings.Repeat("e", 64), DataBlocks: 64})
 	if err := os.WriteFile(filepath.Join(rp.Dir, "tools.erofs.json"), tb, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +387,7 @@ func TestChooseMicroVMDriverAndUnsupportedKernelError(t *testing.T) {
 		Limits: Limits{MemoryMax: guestRAM},
 		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: firecracker.DriverName},
 	}
-	if got, want := unitMemoryLimit(mFC), chv.UnitMemoryMax(guestRAM); got != want {
+	if got, want := unitMemoryLimit(mFC), microvm.UnitMemoryMax(guestRAM); got != want {
 		t.Fatalf("firecracker unitMemoryLimit = %d, want %d", got, want)
 	}
 
@@ -422,7 +423,7 @@ func TestChooseMicroVMDriverAndUnsupportedKernelError(t *testing.T) {
 	if !isMicroVM(mNitro) {
 		t.Fatal("isMicroVM(nitro) = false, want true")
 	}
-	if got, want := unitMemoryLimit(mNitro), chv.UnitMemoryMax(guestRAM); got != want {
+	if got, want := unitMemoryLimit(mNitro), microvm.UnitMemoryMax(guestRAM); got != want {
 		t.Fatalf("nitro unitMemoryLimit = %d, want %d", got, want)
 	}
 }

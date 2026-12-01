@@ -24,6 +24,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func setupAdmitTestEnv(t *testing.T, limit int64, probes []wall.Probe) {
@@ -160,8 +161,8 @@ func TestAdmitRefusalsBusyRuntimeLevelNoRoomAndNeedMemory(t *testing.T) {
 		Limits: Limits{MemoryMax: 1 << 30},
 		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
 	}
-	if got := sandboxAdmissionMemory(vm, &api.Need{Memory: 2 << 30}); got != chv.UnitMemoryMax(2<<30) {
-		t.Fatalf("sandboxAdmissionMemory(vm, 2GiB) = %d, want %d", got, chv.UnitMemoryMax(2<<30))
+	if got := sandboxAdmissionMemory(vm, &api.Need{Memory: 2 << 30}); got != microvm.UnitMemoryMax(2<<30) {
+		t.Fatalf("sandboxAdmissionMemory(vm, 2GiB) = %d, want %d", got, microvm.UnitMemoryMax(2<<30))
 	}
 }
 

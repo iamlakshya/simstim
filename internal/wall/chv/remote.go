@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 const (
@@ -55,7 +57,7 @@ func Resume(ctx context.Context, chRemoteBin, apiSocket string) error {
 // Snapshot writes a paused VM's configuration, device state and guest memory
 // to destDir via `ch-remote snapshot file://<destDir>` (decision 0067, DX 17).
 func Snapshot(ctx context.Context, chRemoteBin, apiSocket, destDir string) error {
-	if err := checkSafePath("snapshot directory", destDir); err != nil {
+	if err := microvm.CheckSafePath("snapshot directory", destDir); err != nil {
 		return err
 	}
 	_, err := runCHRemoteTimeout(ctx, snapshotTimeout, chRemoteBin, apiSocket, "snapshot", "file://"+destDir)

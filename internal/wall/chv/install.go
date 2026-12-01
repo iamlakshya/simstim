@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // InstallOptions configures InstallRuntime for `wall install microvm`.
@@ -27,7 +29,7 @@ type InstallOptions struct {
 type InstallResult struct {
 	Dir           string
 	Paths         RuntimePaths
-	Tools         *ToolsRecord
+	Tools         *microvm.ToolsRecord
 	Arch          string
 	VMMVersion    string
 	KernelVersion string
@@ -65,9 +67,9 @@ func InstallRuntime(ctx context.Context, opts InstallOptions) (InstallResult, er
 		return InstallResult{}, err
 	}
 
-	var toolsRec *ToolsRecord
+	var toolsRec *microvm.ToolsRecord
 	if opts.HelperBin != "" {
-		rec, err := EnsureToolsImageForHelper(ctx, opts.HelperBin, ToolsBuildOptions{
+		rec, err := microvm.EnsureToolsImageForHelper(ctx, opts.HelperBin, microvm.ToolsBuildOptions{
 			Dir:               toolsDir,
 			MkfsErofs:         opts.MkfsErofs,
 			AllowExt4Fallback: true,
@@ -95,19 +97,19 @@ func InstallRuntime(ctx context.Context, opts InstallOptions) (InstallResult, er
 	}, nil
 }
 
-func writeRuntimeReceipt(dir, arch string, pins ArchPins, tools *ToolsRecord) error {
+func writeRuntimeReceipt(dir, arch string, pins ArchPins, tools *microvm.ToolsRecord) error {
 	label := filepath.Base(filepath.Clean(dir))
 	doc := struct {
-		Kind          string       `json:"kind"`
-		Runtime       string       `json:"runtime"`
-		Arch          string       `json:"arch"`
-		VMMVersion    string       `json:"vmm_version"`
-		KernelVersion string       `json:"kernel_version"`
-		RecordedAt    time.Time    `json:"recorded_at"`
-		VMMSHA256     string       `json:"vmm_sha256"`
-		CHRemoteSHA   string       `json:"ch_remote_sha256"`
-		KernelSHA256  string       `json:"kernel_sha256"`
-		Tools         *ToolsRecord `json:"tools,omitempty"`
+		Kind          string               `json:"kind"`
+		Runtime       string               `json:"runtime"`
+		Arch          string               `json:"arch"`
+		VMMVersion    string               `json:"vmm_version"`
+		KernelVersion string               `json:"kernel_version"`
+		RecordedAt    time.Time            `json:"recorded_at"`
+		VMMSHA256     string               `json:"vmm_sha256"`
+		CHRemoteSHA   string               `json:"ch_remote_sha256"`
+		KernelSHA256  string               `json:"kernel_sha256"`
+		Tools         *microvm.ToolsRecord `json:"tools,omitempty"`
 	}{
 		Kind:          DriverName,
 		Runtime:       label,
@@ -121,7 +123,7 @@ func writeRuntimeReceipt(dir, arch string, pins ArchPins, tools *ToolsRecord) er
 		Tools:         tools,
 	}
 	receiptPath := filepath.Join(filepath.Dir(filepath.Clean(dir)), label+".json")
-	if err := writeJSONAtomic(receiptPath, doc); err != nil {
+	if err := wall.WriteJSONAtomic(receiptPath, doc, 0o600); err != nil {
 		return fmt.Errorf("write microvm runtime receipt: %w", err)
 	}
 	return nil

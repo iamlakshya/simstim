@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func TestProbeP37ArtefactStoreDigestVirtAndLimaARM64(t *testing.T) {
@@ -29,14 +30,14 @@ func TestProbeP37ArtefactStoreDigestVirtAndLimaARM64(t *testing.T) {
 		remPath := filepath.Join(storeDir, amd64Pins.CHRemote.SHA256)
 		kernPath := filepath.Join(storeDir, amd64Pins.Kernel.KernelSHA256)
 
-		verifiedPath := ""
+		verified := map[string]string{}
 		p := ProbeWith(ctx, ProbeDeps{
 			GOOS:          "linux",
 			GOARCH:        "amd64",
 			KernelRelease: func() string { return "6.12.118+deb13-cloud-amd64" },
 			Stat: func(path string) (os.FileInfo, error) {
 				switch path {
-				case devKVMPath, "/sbin/mkfs.ext4", vmmPath, remPath, kernPath:
+				case microvm.DevKVMPath, "/sbin/mkfs.ext4", vmmPath, remPath, kernPath:
 					return fakeReg, nil
 				default:
 					return nil, os.ErrNotExist
@@ -47,10 +48,7 @@ func TestProbeP37ArtefactStoreDigestVirtAndLimaARM64(t *testing.T) {
 			RuntimePaths: func() RuntimePaths { return RuntimePathsIn("/nonexistent/runtime") },
 			ArtefactFile: func(hex string) string { return filepath.Join(storeDir, hex) },
 			VerifySHA256: func(path, want string) error {
-				verifiedPath = path
-				if want != amd64Pins.VMM.SHA256 {
-					return errors.New("unexpected sha")
-				}
+				verified[path] = want
 				return nil
 			},
 			DetectVirt: func(context.Context) string { return "kvm" },
@@ -64,8 +62,8 @@ func TestProbeP37ArtefactStoreDigestVirtAndLimaARM64(t *testing.T) {
 		if !p.OK || p.Level != wall.MicroVM || p.Version != "55.0" {
 			t.Fatalf("probe = %+v", p)
 		}
-		if verifiedPath != vmmPath {
-			t.Errorf("verifiedPath = %q, want %q", verifiedPath, vmmPath)
+		if verified[vmmPath] != amd64Pins.VMM.SHA256 || verified[remPath] != amd64Pins.CHRemote.SHA256 || verified[kernPath] != amd64Pins.Kernel.KernelSHA256 {
+			t.Errorf("verified = %+v, want vmm, ch-remote and kernel verified", verified)
 		}
 		if p.Facts["virt"] != "kvm" || p.Facts["kvm_api"] != "12" || p.Facts["vmm_sha256"] != amd64Pins.VMM.SHA256 {
 			t.Errorf("facts = %+v", p.Facts)
@@ -80,7 +78,7 @@ func TestProbeP37ArtefactStoreDigestVirtAndLimaARM64(t *testing.T) {
 			KernelRelease: func() string { return "6.12.118+deb13-cloud-amd64" },
 			Stat: func(path string) (os.FileInfo, error) {
 				switch path {
-				case devKVMPath, "/sbin/mkfs.ext4", rp.VMM, rp.CHRemote, rp.Kernel:
+				case microvm.DevKVMPath, "/sbin/mkfs.ext4", rp.VMM, rp.CHRemote, rp.Kernel:
 					return fakeReg, nil
 				default:
 					return nil, os.ErrNotExist
@@ -100,13 +98,52 @@ func TestProbeP37ArtefactStoreDigestVirtAndLimaARM64(t *testing.T) {
 		}
 	})
 
+	t.Run("fails closed when ch-remote or kernel SHA-256 verification fails", func(t *testing.T) {
+		rp := RuntimePathsIn("/opt/runtime")
+		for _, tc := range []struct {
+			name    string
+			badPath string
+		}{
+			{name: "ch-remote", badPath: rp.CHRemote},
+			{name: "kernel", badPath: rp.Kernel},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				p := ProbeWith(ctx, ProbeDeps{
+					GOOS:          "linux",
+					GOARCH:        "amd64",
+					KernelRelease: func() string { return "6.12.118+deb13-cloud-amd64" },
+					Stat: func(path string) (os.FileInfo, error) {
+						switch path {
+						case microvm.DevKVMPath, "/sbin/mkfs.ext4", rp.VMM, rp.CHRemote, rp.Kernel:
+							return fakeReg, nil
+						default:
+							return nil, os.ErrNotExist
+						}
+					},
+					CheckKVMRW:   func(string) error { return nil },
+					LookPath:     func(string) (string, error) { return "", os.ErrNotExist },
+					RuntimePaths: func() RuntimePaths { return rp },
+					VerifySHA256: func(path, _ string) error {
+						if path == tc.badPath {
+							return errors.New("SHA-256 mismatch")
+						}
+						return nil
+					},
+				})
+				if p.OK || !strings.Contains(p.Reason, "SHA-256 verification") {
+					t.Fatalf("probe for bad %s = %+v, want failure", tc.name, p)
+				}
+			})
+		}
+	})
+
 	t.Run("KVM_GET_API_VERSION failure reports unusable kvm", func(t *testing.T) {
 		p := ProbeWith(ctx, ProbeDeps{
 			GOOS:          "linux",
 			GOARCH:        "amd64",
 			KernelRelease: func() string { return "6.12.118+deb13-cloud-amd64" },
 			Stat: func(path string) (os.FileInfo, error) {
-				if path == devKVMPath {
+				if path == microvm.DevKVMPath {
 					return fakeReg, nil
 				}
 				return nil, os.ErrNotExist
@@ -131,7 +168,7 @@ func TestProbeP37ArtefactStoreDigestVirtAndLimaARM64(t *testing.T) {
 			KernelRelease: func() string { return "6.8.0-149-generic" },
 			Stat: func(path string) (os.FileInfo, error) {
 				switch path {
-				case devKVMPath, "/usr/sbin/mkfs.ext4", vmmPath, remPath, kernPath:
+				case microvm.DevKVMPath, "/usr/sbin/mkfs.ext4", vmmPath, remPath, kernPath:
 					return fakeReg, nil
 				default:
 					return nil, os.ErrNotExist

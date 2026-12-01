@@ -23,7 +23,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/version"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // TestFirecrackerLiveBootIsolationAndFidelity boots a real Firecracker v1.18.0
@@ -48,7 +48,7 @@ func TestFirecrackerLiveBootIsolationAndFidelity(t *testing.T) {
 		t.Fatal("FIRECRACKER_BIN, FIRECRACKER_KERNEL, FIRECRACKER_TOOLS and FIRECRACKER_IMAGE must be set")
 	}
 
-	tools, ok := readToolsSidecar(toolsPath)
+	tools, ok := microvm.ReadToolsSidecar(toolsPath)
 	if !ok {
 		t.Fatalf("read tools sidecar for %s failed", toolsPath)
 	}
@@ -61,7 +61,7 @@ func TestFirecrackerLiveBootIsolationAndFidelity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectExt4Verity(%s): %v", imgPath, err)
 	}
-	rootfs := &chv.DiskVerity{
+	rootfs := &microvm.DiskVerity{
 		Path:          imgPath,
 		RootHash:      rootHash,
 		DataBlocks:    dataBlocks,

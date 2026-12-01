@@ -8,25 +8,18 @@
 package firecracker
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -143,220 +136,27 @@ func EnsureRuntime(ctx context.Context, dir, arch string, hc *http.Client) (Runt
 		return RuntimePaths{}, fmt.Errorf("create firecracker runtime directory: %w", err)
 	}
 	if hc == nil {
-		hc = defaultHTTPClient()
+		hc = microvm.DefaultHTTPClient()
 	}
 	rp := RuntimePathsIn(dir)
 	if err := ensurePinnedFirecracker(ctx, hc, rp.VMM, pins.VMM); err != nil {
 		return RuntimePaths{}, err
 	}
-	if err := ensureKernelShared(ctx, rp.Kernel, arch, pins.Kernel.KernelSHA256, hc); err != nil {
+	if err := microvm.EnsureSharedKataKernel(ctx, rp.Kernel, arch, hc); err != nil {
 		return RuntimePaths{}, err
 	}
 	return rp, nil
 }
 
-func ensureKernelShared(ctx context.Context, dst, arch, wantSHA string, hc *http.Client) error {
-	if chv.VerifyFileSHA256(dst, wantSHA) == nil {
-		return nil
-	}
-	// Reuse an already-verified Kata kernel installed by chv when present.
-	chvKernel := chv.DefaultRuntimePaths().Kernel
-	if chvKernel != "" && chvKernel != dst && chv.VerifyFileSHA256(chvKernel, wantSHA) == nil {
-		if err := copyFileAtomic(chvKernel, dst, 0o444); err == nil && chv.VerifyFileSHA256(dst, wantSHA) == nil {
-			return nil
-		}
-	}
-	return chv.EnsureKernel(ctx, dst, arch, hc)
-}
-
 func ensurePinnedFirecracker(ctx context.Context, hc *http.Client, dst string, pin ArchiveBinaryPin) error {
-	if chv.VerifyFileSHA256(dst, pin.SHA256) == nil {
-		return nil
+	if microvm.VerifyFileSHA256(dst, pin.SHA256) == nil {
+		return microvm.EnableFSVerityIgnoreUnsupported(dst, 0o555)
 	}
-	archiveTmp, err := downloadVerifiedArchive(ctx, hc, filepath.Dir(dst), pin)
+	archiveTmp, err := microvm.DownloadVerified(ctx, hc, filepath.Dir(dst), pin.URL, pin.ArchiveSize, 64<<20, pin.ArchiveSHA256)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(archiveTmp)
 
-	return extractVerifiedGzipTarMember(ctx, archiveTmp, dst, pin)
-}
-
-func downloadVerifiedArchive(ctx context.Context, hc *http.Client, dir string, pin ArchiveBinaryPin) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pin.URL, nil)
-	if err != nil {
-		return "", fmt.Errorf("build firecracker download request: %w", err)
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("download %s: %w. Try: check network access to GitHub releases", pin.URL, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download %s returned HTTP %d. Try: check the pinned release URL", pin.URL, resp.StatusCode)
-	}
-	tmp, err := os.CreateTemp(dir, ".fc-fetch-*")
-	if err != nil {
-		return "", fmt.Errorf("create temp download file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	const maxBytes = 64 << 20 // 64 MiB cap
-	limit := pin.ArchiveSize
-	if limit <= 0 || limit > maxBytes {
-		limit = maxBytes
-	}
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, limit+1))
-	closeErr := tmp.Close()
-	if err != nil {
-		return "", fmt.Errorf("write %s: %w", pin.URL, err)
-	}
-	if closeErr != nil {
-		return "", fmt.Errorf("close %s: %w", tmpPath, closeErr)
-	}
-	if pin.ArchiveSize > 0 && n != pin.ArchiveSize {
-		return "", fmt.Errorf("download %s size %d differs from pinned %d. Try: retry the download", pin.URL, n, pin.ArchiveSize)
-	}
-	got := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(got, pin.ArchiveSHA256) {
-		return "", fmt.Errorf("download %s SHA-256 %s differs from pinned %s. Try: retry or check upstream release integrity", pin.URL, got, pin.ArchiveSHA256)
-	}
-	cleanup = false
-	return tmpPath, nil
-}
-
-func extractVerifiedGzipTarMember(ctx context.Context, archivePath, dst string, pin ArchiveBinaryPin) error {
-	f, err := os.Open(filepath.Clean(archivePath))
-	if err != nil {
-		return fmt.Errorf("open firecracker archive: %w", err)
-	}
-	defer f.Close()
-	gr, err := gzip.NewReader(f)
-	if err != nil {
-		return fmt.Errorf("open gzip firecracker archive: %w", err)
-	}
-	defer gr.Close()
-
-	wantMember := cleanTarMember(pin.ArchiveMember)
-	tr := tar.NewReader(gr)
-	for {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("extract firecracker cancelled: %w", err)
-		}
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return fmt.Errorf("firecracker archive did not contain %s. Try: verify guest/supply.lock", pin.ArchiveMember)
-		}
-		if err != nil {
-			return fmt.Errorf("read firecracker archive: %w. Try: retry the download", err)
-		}
-		if cleanTarMember(hdr.Name) != wantMember {
-			continue
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			return fmt.Errorf("firecracker archive member %s is not a regular file", pin.ArchiveMember)
-		}
-		return writeVerifiedBinary(tr, dst, pin)
-	}
-}
-
-func writeVerifiedBinary(r io.Reader, dst string, pin ArchiveBinaryPin) error {
-	const maxBinBytes = 32 << 20
-	limit := pin.Size
-	if limit <= 0 || limit > maxBinBytes {
-		limit = maxBinBytes
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".firecracker-*")
-	if err != nil {
-		return fmt.Errorf("create temp firecracker binary: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(r, limit+1))
-	closeErr := tmp.Close()
-	if copyErr != nil {
-		return fmt.Errorf("extract firecracker binary: %w", copyErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close extracted firecracker binary: %w", closeErr)
-	}
-	if pin.Size > 0 && n != pin.Size {
-		return fmt.Errorf("extracted firecracker binary size %d differs from pinned %d. Try: retry the download", n, pin.Size)
-	}
-	got := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(got, pin.SHA256) {
-		return fmt.Errorf("extracted firecracker binary SHA-256 %s differs from pinned %s. Try: retry or check guest/supply.lock", got, pin.SHA256)
-	}
-	//nolint:gosec // G302: executable firecracker VMM binary
-	if err := os.Chmod(tmpPath, 0o755); err != nil {
-		return fmt.Errorf("chmod firecracker: %w", err)
-	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return fmt.Errorf("install firecracker: %w", err)
-	}
-	cleanup = false
-	return nil
-}
-
-func copyFileAtomic(src, dst string, mode os.FileMode) error {
-	in, err := os.Open(filepath.Clean(src))
-	if err != nil {
-		return fmt.Errorf("open %s: %w", src, err)
-	}
-	defer in.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".fc-copy-*")
-	if err != nil {
-		return fmt.Errorf("create temp copy: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if _, err := io.Copy(tmp, in); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("copy %s: %w", src, err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close %s: %w", tmpPath, err)
-	}
-	if err := os.Chmod(tmpPath, mode); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("chmod %s: %w", dst, err)
-	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("install %s: %w", dst, err)
-	}
-	return nil
-}
-
-func defaultHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout: 5 * time.Minute,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if req.URL.Scheme != "https" {
-				return fmt.Errorf("refusing non-HTTPS redirect to %s", req.URL)
-			}
-			if len(via) >= 10 {
-				return errors.New("too many redirects while downloading runtime")
-			}
-			return nil
-		},
-	}
-}
-
-func cleanTarMember(name string) string {
-	return strings.TrimPrefix(filepath.ToSlash(filepath.Clean(name)), "./")
+	return microvm.ExtractVerifiedTarInstall(ctx, archiveTmp, "tar.gz", pin.ArchiveMember, dst, pin.Size, pin.SHA256, 0o555)
 }

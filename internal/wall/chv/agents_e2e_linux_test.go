@@ -17,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // TestCloudHypervisorAgentsDiskLiveKVM boots a real Cloud Hypervisor microvm
@@ -30,13 +31,13 @@ func TestCloudHypervisorAgentsDiskLiveKVM(t *testing.T) {
 	}
 
 	rp := chv.RuntimePathsIn(mustEnv(t, "CHV_E2E_RUNTIME_DIR"))
-	toolsDisk := chv.DiskVerity{
+	toolsDisk := microvm.DiskVerity{
 		Path:          mustEnv(t, "CHV_E2E_TOOLS_IMG"),
 		RootHash:      mustEnv(t, "CHV_E2E_TOOLS_HASH"),
 		DataBlocks:    mustEnvUint64(t, "CHV_E2E_TOOLS_BLOCKS"),
 		HasSuperblock: false,
 	}
-	rootfsDisk := &chv.DiskVerity{
+	rootfsDisk := &microvm.DiskVerity{
 		Path:          mustEnv(t, "CHV_E2E_ROOTFS_IMG"),
 		RootHash:      mustEnv(t, "CHV_E2E_ROOTFS_HASH"),
 		DataBlocks:    mustEnvUint64(t, "CHV_E2E_ROOTFS_BLOCKS"),

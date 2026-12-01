@@ -16,8 +16,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wall"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/procrun"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
@@ -66,7 +66,7 @@ func defaultProbeDeps() ProbeDeps {
 		RuntimePaths:  firecracker.DefaultRuntimePaths,
 		GuestEFIPath:  DefaultGuestEFIPath,
 		ArtefactFile:  paths.ArtefactFile,
-		VerifySHA256:  chv.VerifyFileSHA256,
+		VerifySHA256:  microvm.VerifyFileSHA256,
 		CurrentUser: func() string {
 			if u, err := user.Current(); err == nil && u != nil && u.Username != "" {
 				return u.Username
@@ -157,7 +157,7 @@ func ProbeWith(ctx context.Context, d ProbeDeps) wall.Probe {
 		return p
 	}
 
-	mkfsPath, mkfsErr := chv.FindMkfsExt4(d.LookPath, d.Stat)
+	mkfsPath, mkfsErr := microvm.FindMkfsExt4(d.LookPath, d.Stat)
 	if mkfsErr != nil {
 		facts["mkfs_ext4"] = "missing"
 		p.Reason = "mkfs.ext4 is not installed (needed to format session disks)"

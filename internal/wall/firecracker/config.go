@@ -2,14 +2,14 @@ package firecracker
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/jail"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // Transport selects the virtio transport passed to Firecracker (spec 21.5).
@@ -24,6 +24,12 @@ const (
 	TransportPCI Transport = "pci"
 )
 
+// ConfigPath returns the path to a session's Firecracker config file
+// (<SessionDir>/fc.json, spec 21.5).
+func ConfigPath(id string) string {
+	return filepath.Join(paths.SessionDir(id), "fc.json")
+}
+
 // VMConfig holds every parameter needed to write <SessionDir>/fc.json and build
 // Firecracker's argv and VMM jail specification (isolation spec 21.5).
 type VMConfig struct {
@@ -34,14 +40,14 @@ type VMConfig struct {
 	KernelPath      string
 	CPUs            int
 	MemoryBytes     int64
-	Tools           chv.DiskVerity
-	Image           *chv.DiskVerity // nil only for tools-only self-test boot
-	AgentsDiskPath  string          // optional read-only EROFS/ext4 agents disk
-	SessionDiskPath string          // optional writable ext4 session disk
-	SerialConsole   bool            // false in normal sessions; true only for boot self-test
-	InitArgs        []string        // defaults to ["wall-init"]
-	Transport       Transport       // defaults to TransportMMIO; firecracker driver forbids TransportPCI
-	RestoreDir      string          // when set, restore VM memory and state from this snapshot directory (DX 17)
+	Tools           microvm.DiskVerity
+	Image           *microvm.DiskVerity // nil only for tools-only self-test boot
+	AgentsDiskPath  string              // optional read-only EROFS/ext4 agents disk
+	SessionDiskPath string              // optional writable ext4 session disk
+	SerialConsole   bool                // false in normal sessions; true only for boot self-test
+	InitArgs        []string            // defaults to ["wall-init"]
+	Transport       Transport           // defaults to TransportMMIO; firecracker driver forbids TransportPCI
+	RestoreDir      string              // when set, restore VM memory and state from this snapshot directory (DX 17)
 }
 
 // VmmConfig is Firecracker's single-file --config-file JSON layout (v1.18.0).
@@ -99,16 +105,16 @@ type EntropyConfig struct{}
 // is tools, /dev/vdb is image (when set), and any agents/session disks follow
 // with explicit --agents-dev/--session-dev flags passed to wall-init.
 func BuildVmmConfig(cfg VMConfig) (VmmConfig, error) {
-	if err := checkSafePath("kernel", cfg.KernelPath); err != nil {
+	if err := microvm.CheckSafePath("kernel", cfg.KernelPath); err != nil {
 		return VmmConfig{}, err
 	}
-	if err := checkSafePath("vsock socket", cfg.VsockSocket); err != nil {
+	if err := microvm.CheckSafePath("vsock socket", cfg.VsockSocket); err != nil {
 		return VmmConfig{}, err
 	}
 	if cfg.CPUs < 1 {
 		return VmmConfig{}, fmt.Errorf("cpus must be at least 1, got %d. Try: set cpus >= 1", cfg.CPUs)
 	}
-	memMiB, err := chv.GuestMemoryMiB(cfg.MemoryBytes)
+	memMiB, err := microvm.GuestMemoryMiB(cfg.MemoryBytes)
 	if err != nil {
 		return VmmConfig{}, err
 	}
@@ -137,7 +143,7 @@ func BuildVmmConfig(cfg VMConfig) (VmmConfig, error) {
 
 	var agentsDev, sessionDev string
 	if cfg.AgentsDiskPath != "" {
-		if err := checkSafePath("agents disk", cfg.AgentsDiskPath); err != nil {
+		if err := microvm.CheckSafePath("agents disk", cfg.AgentsDiskPath); err != nil {
 			return VmmConfig{}, err
 		}
 		agentsDev = virtioBlockDevName(nextIdx)
@@ -152,7 +158,7 @@ func BuildVmmConfig(cfg VMConfig) (VmmConfig, error) {
 		nextIdx++
 	}
 	if cfg.SessionDiskPath != "" {
-		if err := checkSafePath("session disk", cfg.SessionDiskPath); err != nil {
+		if err := microvm.CheckSafePath("session disk", cfg.SessionDiskPath); err != nil {
 			return VmmConfig{}, err
 		}
 		sessionDev = virtioBlockDevName(nextIdx)
@@ -167,7 +173,7 @@ func BuildVmmConfig(cfg VMConfig) (VmmConfig, error) {
 	}
 
 	initArgs := buildInitArgs(cfg.InitArgs, agentsDev, sessionDev)
-	baseCmdline, err := chv.BuildKernelCmdline(chv.VMConfig{
+	baseCmdline, err := microvm.BuildKernelCmdline(microvm.CmdlineConfig{
 		Tools:         cfg.Tools,
 		Image:         cfg.Image,
 		SerialConsole: cfg.SerialConsole,
@@ -190,7 +196,7 @@ func BuildVmmConfig(cfg VMConfig) (VmmConfig, error) {
 			SMT:        false,
 		},
 		Vsock: VsockConfig{
-			GuestCID: chv.DefaultVsockCID,
+			GuestCID: microvm.DefaultVsockCID,
 			UDSPath:  cfg.VsockSocket,
 		},
 		Balloon: &BalloonConfig{
@@ -223,10 +229,10 @@ func MarshalVmmConfig(cfg VMConfig) ([]byte, error) {
 // firecracker driver always leaves Transport at TransportMMIO so --enable-pci
 // is never passed.
 func BuildArgv(cfg VMConfig) ([]string, error) {
-	if err := checkSafePath("config file", cfg.ConfigPath); err != nil {
+	if err := microvm.CheckSafePath("config file", cfg.ConfigPath); err != nil {
 		return nil, err
 	}
-	if err := checkSafePath("api socket", cfg.APISocket); err != nil {
+	if err := microvm.CheckSafePath("api socket", cfg.APISocket); err != nil {
 		return nil, err
 	}
 	tr := cfg.Transport
@@ -250,10 +256,10 @@ func BuildArgv(cfg VMConfig) ([]string, error) {
 // via PUT /snapshot/load (decision 0067, DX 17). No --config-file is passed
 // because the snapshot supplies the full machine and device configuration.
 func BuildRestoreArgv(cfg VMConfig) ([]string, error) {
-	if err := checkSafePath("api socket", cfg.APISocket); err != nil {
+	if err := microvm.CheckSafePath("api socket", cfg.APISocket); err != nil {
 		return nil, err
 	}
-	if err := checkSafePath("restore directory", cfg.RestoreDir); err != nil {
+	if err := microvm.CheckSafePath("restore directory", cfg.RestoreDir); err != nil {
 		return nil, err
 	}
 	tr := cfg.Transport
@@ -276,7 +282,7 @@ func BuildRestoreArgv(cfg VMConfig) ([]string, error) {
 func VMMJailSpec(cfg VMConfig, vmmBin string, vmmArgv []string) jail.Spec {
 	roPaths := make([]string, 0, 6)
 	addRO := func(p string) {
-		if p != "" {
+		if p != "" && !microvm.IsProcFD(p) {
 			roPaths = append(roPaths, p)
 		}
 	}
@@ -346,17 +352,4 @@ func virtioBlockDevName(idx int) string {
 		return ""
 	}
 	return "vd" + letters[idx:idx+1]
-}
-
-func checkSafePath(label, p string) error {
-	if p == "" {
-		return errors.New(label + " path is empty. Try: provide a valid path")
-	}
-	if !filepath.IsAbs(p) {
-		return fmt.Errorf("%s path %q must be absolute. Try: pass an absolute path", label, p)
-	}
-	if strings.ContainsAny(p, ",;\r\n\x00'\"") {
-		return fmt.Errorf("%s path %q contains disallowed characters. Try: move the file to a standard path", label, p)
-	}
-	return nil
 }

@@ -18,7 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func applyDeferredSecrets(m *Manifest, secretNames []string, a api.SessionStartArgs) error {
@@ -86,7 +86,7 @@ func applyDeferredWorkspace(m *Manifest, stageDir string, a api.SessionStartArgs
 // ensureMicroVMDiskFromDir can be overridden in unit tests that do not have
 // mkfs.ext4 or want to inspect the pre-populated session disk directory.
 var ensureMicroVMDiskFromDir = func(ctx context.Context, diskPath string, sizeBytes int64, sourceDir string) error {
-	_, err := chv.EnsureSessionDiskFromDir(ctx, diskPath, sizeBytes, sourceDir, "")
+	_, err := microvm.EnsureSessionDiskFromDir(ctx, diskPath, sizeBytes, sourceDir, "")
 	return err
 }
 
@@ -122,7 +122,7 @@ func seedMicroVMDisk(m *Manifest, stageDir string, seeds []api.SeedRepoSpec, ws 
 	}
 	diskMax := m.Limits.DiskMax
 	if diskMax <= 0 {
-		diskMax = chv.DefaultSessionDiskBytes
+		diskMax = microvm.DefaultSessionDiskBytes
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

@@ -19,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
@@ -61,7 +62,7 @@ func (s *Supervisor) logBootTimings(t0, tSB, tCtl time.Time) {
 		"holder_ms", tDone.Sub(tCtl).Milliseconds(),
 		"total_ms", tDone.Sub(t0).Milliseconds(),
 	}
-	if bt, ok := s.sb.(interface{ BootTimings() chv.BootTimings }); ok {
+	if bt, ok := s.sb.(interface{ BootTimings() microvm.BootTimings }); ok {
 		t := bt.BootTimings()
 		attrs = append(attrs,
 			"vmm_up_ms", t.VMMUp.Milliseconds(),
@@ -186,14 +187,14 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 	}
 	diskMax := m.Limits.DiskMax
 	if diskMax <= 0 {
-		diskMax = chv.DefaultSessionDiskBytes
+		diskMax = microvm.DefaultSessionDiskBytes
 	}
 
 	bwrapPath, _ := exec.LookPath("bwrap")
 
 	initArgs := microVMInitArgs(m.Wall)
 
-	ctx, cancel := context.WithTimeout(context.Background(), chv.DefaultBootTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), microvm.DefaultBootTimeout)
 	defer cancel()
 
 	if m.Wall != nil && m.Wall.OwnAccount {
@@ -266,7 +267,7 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 				},
 				SessionDiskBytes: diskMax,
 				BwrapPath:        bwrapPath,
-				BootTimeout:      chv.DefaultBootTimeout,
+				BootTimeout:      microvm.DefaultBootTimeout,
 			}),
 			vmmVersion:    firecracker.PinnedVMMVersion,
 			toolsRootHash: bundle.Tools.RootHash,
@@ -326,7 +327,7 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 			SessionDiskBytes: diskMax,
 			BwrapPath:        bwrapPath,
 			ExecHelper:       exe,
-			BootTimeout:      chv.DefaultBootTimeout,
+			BootTimeout:      microvm.DefaultBootTimeout,
 		}),
 		vmmVersion:    chv.PinnedVMMVersion,
 		toolsRootHash: bundle.Tools.RootHash,
@@ -334,7 +335,7 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 	}, expect, nil
 }
 
-func resolveMicroVMRootfs(m *host.Manifest) (*chv.DiskVerity, error) {
+func resolveMicroVMRootfs(m *host.Manifest) (*microvm.DiskVerity, error) {
 	if m.Image == nil {
 		return nil, fmt.Errorf("microvm session %s has no root image recorded in its manifest. Try: recreate the session after pulling an image", m.ID)
 	}
@@ -362,7 +363,7 @@ func resolveMicroVMRootfs(m *host.Manifest) (*chv.DiskVerity, error) {
 	if wantHash != "" && !strings.EqualFold(rootHash, wantHash) {
 		return nil, fmt.Errorf("microvm root image %s root hash %s does not match recorded %s. Try: remove and re-pull the image", imgPath, rootHash, wantHash)
 	}
-	return &chv.DiskVerity{
+	return &microvm.DiskVerity{
 		Path:          imgPath,
 		RootHash:      rootHash,
 		DataBlocks:    dataBlocks,

@@ -11,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
@@ -23,8 +24,8 @@ type slotMicroVMSandbox struct {
 	hostName       string
 	vmmPath        string
 	kernelPath     string
-	tools          chv.DiskVerity
-	rootfs         *chv.DiskVerity
+	tools          microvm.DiskVerity
+	rootfs         *microvm.DiskVerity
 	agentsPath     string
 	cpus           int
 	memBytes       int64
@@ -49,8 +50,8 @@ func newSlotMicroVMSandbox(
 	id, driver string,
 	m *host.Manifest,
 	vmmPath, kernelPath string,
-	tools chv.DiskVerity,
-	rootfs *chv.DiskVerity,
+	tools microvm.DiskVerity,
+	rootfs *microvm.DiskVerity,
 	agentsPath string,
 	cpus int,
 	memBytes, diskBytes int64,
@@ -199,7 +200,7 @@ func (s *slotMicroVMSandbox) Start(ctx context.Context) (net.Conn, error) {
 	go s.watchExit(resp.PID, watchDone)
 
 	vsockPath := filepath.Join(resp.VMsDir, "vsock.sock")
-	conn, _, derr := chv.DialVsockRetry(ctx, vsockPath, chv.DefaultVsockPort, chv.DefaultVsockRetryInterval, s.done)
+	conn, _, derr := microvm.DialVsockRetry(ctx, vsockPath, microvm.DefaultVsockPort, microvm.DefaultVsockRetryInterval, s.done)
 	if derr != nil {
 		kctx, kcancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		_ = s.stopViaLauncher(kctx)
@@ -295,7 +296,7 @@ func (s *slotMicroVMSandbox) stopViaLauncher(ctx context.Context) error {
 	return nil
 }
 
-func newMicroVMSlotSandboxFromManifest(ctx context.Context, id, exe, driver, label string, m *host.Manifest, rootfs *chv.DiskVerity, agentsPath string, cpus int, mem, diskMax int64) (Sandbox, error) {
+func newMicroVMSlotSandboxFromManifest(ctx context.Context, id, exe, driver, label string, m *host.Manifest, rootfs *microvm.DiskVerity, agentsPath string, cpus int, mem, diskMax int64) (Sandbox, error) {
 	switch driver {
 	case nitro.DriverName:
 		bundle, err := firecracker.ResolveRuntimeBundleForHelper(ctx, label, exe)

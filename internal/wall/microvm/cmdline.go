@@ -1,0 +1,196 @@
+package microvm
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// ZeroSaltHex is the 32-zero-byte dm-verity salt shared by the tools image and
+// user images (isolation spec 20.1, 20.2, 20.3).
+const ZeroSaltHex = "0000000000000000000000000000000000000000000000000000000000000000"
+
+const (
+	// DefaultVsockCID is the fixed guest vsock CID (spec 20.3).
+	DefaultVsockCID = 3
+	// DefaultVsockPort is the port guest init listens on (spec 20.3).
+	DefaultVsockPort = 1024
+	verityBlockBytes = 4096
+	sectorsPerBlock  = verityBlockBytes / 512
+)
+
+// DiskVerity describes one read-only dm-verity disk passed to the guest kernel.
+type DiskVerity struct {
+	Path          string
+	RootHash      string
+	Salt          string // defaults to ZeroSaltHex
+	DataBlocks    uint64
+	HasSuperblock bool   // false for tools (tree at DataBlocks), true for hcsshim user image (tree at DataBlocks+1)
+	FSType        string // optional: "erofs" (default) or "ext4"; auto-detected from ext4 magic when empty
+}
+
+// CmdlineConfig holds the guest kernel command-line inputs shared by every
+// KVM microvm driver.
+type CmdlineConfig struct {
+	Tools         DiskVerity
+	Image         *DiskVerity
+	SerialConsole bool
+	InitArgs      []string
+}
+
+// BuildKernelCmdline builds the guest kernel command line from cfg (spec 20.3).
+func BuildKernelCmdline(cfg CmdlineConfig) (string, error) {
+	if err := ValidateVerityDisk("tools", cfg.Tools); err != nil {
+		return "", err
+	}
+	toolsSalt := cfg.Tools.Salt
+	if toolsSalt == "" {
+		toolsSalt = ZeroSaltHex
+	}
+	toolsHashStart := cfg.Tools.DataBlocks
+	if cfg.Tools.HasSuperblock {
+		toolsHashStart++
+	}
+	tables := make([]string, 0, 2)
+	waitfor := make([]string, 0, 2)
+	waitfor = append(waitfor, "/dev/vda")
+	tables = append(tables, formatVerityTable("tools", 0, "/dev/vda", cfg.Tools.DataBlocks, toolsHashStart, cfg.Tools.RootHash, toolsSalt))
+
+	if cfg.Image != nil {
+		if err := ValidateVerityDisk("image", *cfg.Image); err != nil {
+			return "", err
+		}
+		imgSalt := cfg.Image.Salt
+		if imgSalt == "" {
+			imgSalt = ZeroSaltHex
+		}
+		imgHashStart := cfg.Image.DataBlocks
+		if cfg.Image.HasSuperblock {
+			imgHashStart++
+		}
+		waitfor = append(waitfor, "/dev/vdb")
+		tables = append(tables, formatVerityTable("image", 1, "/dev/vdb", cfg.Image.DataBlocks, imgHashStart, cfg.Image.RootHash, imgSalt))
+	}
+
+	initArgs := cfg.InitArgs
+	if len(initArgs) == 0 {
+		initArgs = []string{"wall-init"}
+	}
+	for _, a := range initArgs {
+		if err := CheckSafeToken("init arg", a); err != nil {
+			return "", err
+		}
+	}
+
+	parts := []string{"ro"}
+	if cfg.SerialConsole {
+		parts = append(parts, "console=ttyS0")
+	} else {
+		parts = append(parts, "quiet")
+	}
+	parts = append(parts,
+		"root=/dev/dm-0",
+		"rootfstype="+ToolsFSType(cfg.Tools),
+		"init=/init",
+		"dm-mod.waitfor="+strings.Join(waitfor, ","),
+		fmt.Sprintf("dm-mod.create=%q", strings.Join(tables, ";")),
+		"--",
+	)
+	parts = append(parts, initArgs...)
+	return strings.Join(parts, " "), nil
+}
+
+// ToolsFSType returns "erofs" or "ext4" for the tools disk, auto-detecting
+// ext4 magic from d.Path when d.FSType is unset.
+func ToolsFSType(d DiskVerity) string {
+	switch d.FSType {
+	case "erofs", "ext4":
+		return d.FSType
+	}
+	if d.Path != "" && hasExt4Magic(d.Path) {
+		return "ext4"
+	}
+	return "erofs"
+}
+
+func hasExt4Magic(path string) bool {
+	f, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var magic [2]byte
+	const ext4MagicOffset = 1024 + 56
+	if _, err := f.ReadAt(magic[:], ext4MagicOffset); err != nil {
+		return false
+	}
+	return magic[0] == 0x53 && magic[1] == 0xEF
+}
+
+func formatVerityTable(name string, minor int, dev string, dataBlocks, hashStart uint64, rootHash, salt string) string {
+	sectors := dataBlocks * sectorsPerBlock
+	return fmt.Sprintf(
+		"%s,,%d,ro,0 %d verity 1 %s %s %d %d %d %d sha256 %s %s 1 panic_on_corruption",
+		name, minor, sectors, dev, dev, verityBlockBytes, verityBlockBytes, dataBlocks, hashStart, strings.ToLower(rootHash), strings.ToLower(salt),
+	)
+}
+
+// ValidateVerityDisk validates a dm-verity disk descriptor before building
+// kernel command-line tables.
+func ValidateVerityDisk(label string, d DiskVerity) error {
+	if err := CheckSafePath(label+" disk", d.Path); err != nil {
+		return err
+	}
+	if d.DataBlocks == 0 {
+		return fmt.Errorf("%s verity disk has zero data blocks. Try: rebuild or re-pull the %s image", label, label)
+	}
+	if !IsHex64(d.RootHash) {
+		return fmt.Errorf("%s verity root hash %q is not 64 hex digits. Try: rebuild or re-pull the %s image", label, d.RootHash, label)
+	}
+	if d.Salt != "" && !IsHex64(d.Salt) {
+		return fmt.Errorf("%s verity salt %q is not 64 hex digits. Try: check the image metadata", label, d.Salt)
+	}
+	return nil
+}
+
+// IsHex64 reports whether s is exactly 64 hexadecimal characters.
+func IsHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// CheckSafePath validates that p is a non-empty absolute path free of
+// characters that could split VMM comma-delimited arguments or JSON/shell text.
+func CheckSafePath(label, p string) error {
+	if p == "" {
+		return fmt.Errorf("%s path is empty. Try: provide a valid path", label)
+	}
+	if !filepath.IsAbs(p) {
+		return fmt.Errorf("%s path %q must be absolute. Try: pass an absolute path", label, p)
+	}
+	if strings.ContainsAny(p, ",;\r\n\x00'\"") {
+		return fmt.Errorf("%s path %q contains disallowed characters. Try: move the file to a standard path", label, p)
+	}
+	return nil
+}
+
+// CheckSafeToken validates a single kernel command-line / init token.
+func CheckSafeToken(label, s string) error {
+	if s == "" {
+		return errors.New("empty " + label + ". Try: pass non-empty arguments")
+	}
+	if strings.ContainsAny(s, " \t\r\n\x00'\"`;|&") {
+		return fmt.Errorf("%s %q contains disallowed whitespace or shell characters. Try: use plain flag tokens", label, s)
+	}
+	return nil
+}

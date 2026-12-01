@@ -13,8 +13,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -49,7 +49,7 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 	}
 	diskMax := spec.DiskMax
 	if diskMax <= 0 {
-		diskMax = chv.DefaultSessionDiskBytes
+		diskMax = microvm.DefaultSessionDiskBytes
 	}
 	cfg := firecracker.VMConfig{
 		VMMPath:         rp.VMM,
@@ -63,9 +63,10 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 		Transport:       firecracker.TransportPCI,
 	}
 	if spec.Image != nil && spec.Image.Path != "" {
-		cfg.Image = &chv.DiskVerity{
+		cfg.Image = &microvm.DiskVerity{
 			Path:          spec.Image.Path,
 			RootHash:      spec.Image.RootHash,
+			DataBlocks:    spec.Image.DataBlocks,
 			HasSuperblock: true,
 		}
 	}

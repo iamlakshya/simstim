@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
@@ -101,7 +102,7 @@ func waitStartTimeout(m *Manifest) time.Duration {
 		return 2 * time.Minute
 	}
 	if isMicroVM(m) {
-		return chv.DefaultBootTimeout
+		return microvm.DefaultBootTimeout
 	}
 	if isWalled(m) {
 		return walledWaitStartTimeout
@@ -129,7 +130,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if a.DiskMax > 0 && a.DiskMax < chv.MinSessionDiskBytes {
+	if a.DiskMax > 0 && a.DiskMax < microvm.MinSessionDiskBytes {
 		return nil, UserError("bad_disk_max",
 			fmt.Sprintf("microvm session disk cap %d bytes is below the 16 MiB minimum", a.DiskMax),
 			"Set disk_max to 16M or higher.")

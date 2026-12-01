@@ -13,6 +13,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func runBootTest(ctx context.Context, args []string) error {
@@ -137,7 +138,7 @@ func prepareBootConfig(lockPath, absDir, arch string) (chv.VMConfig, error) {
 		MemoryBytes:   512 << 20,
 		SerialConsole: true,
 		InitArgs:      []string{"wall-init", "--self-test"},
-		Tools: chv.DiskVerity{
+		Tools: microvm.DiskVerity{
 			Path:          toolsPath,
 			RootHash:      meta.RootHash,
 			DataBlocks:    meta.DataBlocks,

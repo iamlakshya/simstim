@@ -20,6 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/supervisor"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func TestStopRequestTransitionsToStoppedAndKeepsNoScreen(t *testing.T) {
@@ -139,7 +140,7 @@ func TestIdleStopOffByDefaultAndStopsWhenConfigured(t *testing.T) {
 }
 
 func TestMicroVMSparseDiskIgnoresApparentSizeButStopsOnLowFreeSpace(t *testing.T) {
-	mkfs, err := chv.FindMkfsExt4(nil, nil)
+	mkfs, err := microvm.FindMkfsExt4(nil, nil)
 	if err != nil {
 		t.Skip("mkfs.ext4 not available")
 	}
@@ -157,7 +158,7 @@ func TestMicroVMSparseDiskIgnoresApparentSizeButStopsOnLowFreeSpace(t *testing.T
 		t.Fatal(err)
 	}
 	// Create a real 32 MiB sparse ext4 disk (apparent size == capBytes, allocated << capBytes).
-	if _, err := chv.EnsureSessionDisk(t.Context(), paths.SessionDisk(id), capBytes, mkfs); err != nil {
+	if _, err := microvm.EnsureSessionDisk(t.Context(), paths.SessionDisk(id), capBytes, mkfs); err != nil {
 		t.Fatalf("EnsureSessionDisk: %v", err)
 	}
 

@@ -27,6 +27,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // TestCloudHypervisorLiveKVM runs a real Cloud Hypervisor v55.0 microvm proof
@@ -42,13 +43,13 @@ func TestCloudHypervisorLiveKVM(t *testing.T) {
 	}
 
 	rp := chv.RuntimePathsIn(mustEnv(t, "CHV_E2E_RUNTIME_DIR"))
-	toolsDisk := chv.DiskVerity{
+	toolsDisk := microvm.DiskVerity{
 		Path:          mustEnv(t, "CHV_E2E_TOOLS_IMG"),
 		RootHash:      mustEnv(t, "CHV_E2E_TOOLS_HASH"),
 		DataBlocks:    mustEnvUint64(t, "CHV_E2E_TOOLS_BLOCKS"),
 		HasSuperblock: false,
 	}
-	rootfsDisk := &chv.DiskVerity{
+	rootfsDisk := &microvm.DiskVerity{
 		Path:          mustEnv(t, "CHV_E2E_ROOTFS_IMG"),
 		RootHash:      mustEnv(t, "CHV_E2E_ROOTFS_HASH"),
 		DataBlocks:    mustEnvUint64(t, "CHV_E2E_ROOTFS_BLOCKS"),
@@ -576,7 +577,7 @@ echo "KEEP_BOOT1_DONE"
 	t.Run("qcow2 header on session disk is treated as raw", func(t *testing.T) {
 		dir := t.TempDir()
 		qcowDisk := filepath.Join(dir, "qcow.img")
-		if _, err := chv.EnsureSessionDisk(ctx, qcowDisk, 32<<20, ""); err != nil {
+		if _, err := microvm.EnsureSessionDisk(ctx, qcowDisk, 32<<20, ""); err != nil {
 			t.Fatalf("EnsureSessionDisk: %v", err)
 		}
 		hdr := make([]byte, 512)
@@ -873,7 +874,7 @@ func TestBuildToolsFixture(t *testing.T) {
 	if helper == "" || out == "" {
 		t.Skip("set CHV_BUILD_TOOLS_HELPER and CHV_BUILD_TOOLS_OUT to build a tools fixture")
 	}
-	rec, err := chv.BuildToolsImage(context.Background(), helper, out, chv.ToolsBuildOptions{})
+	rec, err := microvm.BuildToolsImage(context.Background(), helper, out, microvm.ToolsBuildOptions{})
 	if err != nil {
 		t.Fatalf("BuildToolsImage: %v", err)
 	}

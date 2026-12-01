@@ -28,7 +28,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/testhome"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func shaHex(b []byte) string {
@@ -85,8 +85,8 @@ func TestBuildVmmConfigAndArgvNeverEnablesPCIByDefault(t *testing.T) {
 		KernelPath:      "/opt/fc/vmlinux",
 		CPUs:            2,
 		MemoryBytes:     1 << 30,
-		Tools:           chv.DiskVerity{Path: "/opt/fc/tools.erofs", RootHash: toolsHash, DataBlocks: 100, FSType: "erofs"},
-		Image:           &chv.DiskVerity{Path: "/opt/fc/rootfs.img", RootHash: imgHash, DataBlocks: 2048, HasSuperblock: true},
+		Tools:           microvm.DiskVerity{Path: "/opt/fc/tools.erofs", RootHash: toolsHash, DataBlocks: 100, FSType: "erofs"},
+		Image:           &microvm.DiskVerity{Path: "/opt/fc/rootfs.img", RootHash: imgHash, DataBlocks: 2048, HasSuperblock: true},
 		AgentsDiskPath:  "/opt/fc/agents.erofs",
 		SessionDiskPath: "/tmp/sess/disk.img",
 		InitArgs:        []string{"wall-init", "--sudo"},
@@ -137,7 +137,7 @@ func TestBuildVmmConfigAndArgvNeverEnablesPCIByDefault(t *testing.T) {
 	if parsed.MachineConfig.VCPUCount != 2 || parsed.MachineConfig.MemSizeMiB != 1024 || parsed.MachineConfig.SMT {
 		t.Errorf("machine-config = %+v", parsed.MachineConfig)
 	}
-	if parsed.Vsock.GuestCID != chv.DefaultVsockCID || parsed.Vsock.UDSPath != cfg.VsockSocket {
+	if parsed.Vsock.GuestCID != microvm.DefaultVsockCID || parsed.Vsock.UDSPath != cfg.VsockSocket {
 		t.Errorf("vsock = %+v", parsed.Vsock)
 	}
 	if parsed.Balloon == nil || !parsed.Balloon.FreePageReporting || !parsed.Balloon.DeflateOnOOM {
@@ -240,7 +240,7 @@ func TestProbeWithKernelsKVMAndVersionFloor(t *testing.T) {
 			GOARCH:        "amd64",
 			KernelRelease: func() string { return kernel },
 			Stat: func(p string) (os.FileInfo, error) {
-				if p == devKVMPath || p == "/sbin/mkfs.ext4" {
+				if p == microvm.DevKVMPath || p == "/sbin/mkfs.ext4" {
 					return os.Stat(rp.VMM)
 				}
 				return os.Stat(p)
@@ -300,6 +300,18 @@ func TestProbeWithKernelsKVMAndVersionFloor(t *testing.T) {
 		t.Fatalf("probe without prebuilt tools = %+v, want OK with tools=auto", pAuto)
 	}
 
+	// Tampered guest kernel fails probe closed on SHA-256 verification.
+	dBadKern := makeDeps("6.1.120", "Firecracker v1.18.0\n")
+	dBadKern.VerifySHA256 = func(path, _ string) error {
+		if path == rp.Kernel {
+			return errors.New("SHA-256 mismatch")
+		}
+		return nil
+	}
+	if p := ProbeWith(ctx, dBadKern); p.OK || !strings.Contains(p.Reason, "SHA-256 verification") {
+		t.Fatalf("probe with bad kernel SHA-256 = %+v, want failure", p)
+	}
+
 	// Removing kernel fails probe with exact wall install firecracker fix.
 	if err := os.Remove(rp.Kernel); err != nil {
 		t.Fatal(err)
@@ -342,8 +354,8 @@ func TestResolveRuntimeBundleForHelperMatchesUpgradedHelper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveRuntimeBundleForHelper(A): %v", err)
 	}
-	shaA, _ := chv.FileSHA256(helperA)
-	if want := chv.ToolsImagePath(paths.ToolsImagesDir(), shaA); bA.Tools.Path != want {
+	shaA, _ := microvm.FileSHA256(helperA)
+	if want := microvm.ToolsImagePath(paths.ToolsImagesDir(), shaA); bA.Tools.Path != want {
 		t.Fatalf("bA.Tools.Path = %q, want %q", bA.Tools.Path, want)
 	}
 
@@ -351,8 +363,8 @@ func TestResolveRuntimeBundleForHelperMatchesUpgradedHelper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveRuntimeBundleForHelper(B): %v", err)
 	}
-	shaB, _ := chv.FileSHA256(helperB)
-	if want := chv.ToolsImagePath(paths.ToolsImagesDir(), shaB); bB.Tools.Path != want {
+	shaB, _ := microvm.FileSHA256(helperB)
+	if want := microvm.ToolsImagePath(paths.ToolsImagesDir(), shaB); bB.Tools.Path != want {
 		t.Fatalf("bB.Tools.Path = %q, want %q", bB.Tools.Path, want)
 	}
 	if bB.Tools.RootHash == bA.Tools.RootHash {
@@ -549,7 +561,7 @@ func TestSandboxFakeVMMLifecycle(t *testing.T) {
 			KernelPath:  kernelPath,
 			CPUs:        2,
 			MemoryBytes: 512 << 20,
-			Tools:       chv.DiskVerity{Path: toolsPath, RootHash: strings.Repeat("c", 64), DataBlocks: 16, FSType: "erofs"},
+			Tools:       microvm.DiskVerity{Path: toolsPath, RootHash: strings.Repeat("c", 64), DataBlocks: 16, FSType: "erofs"},
 			Transport:   TransportPCI, // must be stripped because AllowPCI is false
 		},
 		DisableJail:   true,

@@ -17,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/gvisor"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
@@ -155,7 +156,7 @@ func bootStoppedSandboxLocked(primary *host.Manifest, tmpPrefix, opDesc string) 
 
 	bootTimeout := 20 * time.Second
 	if isMicroVMDriver(primary.Wall.Driver) {
-		bootTimeout = chv.DefaultBootTimeout
+		bootTimeout = microvm.DefaultBootTimeout
 	}
 	bootCtx, bootCancel := context.WithTimeout(context.Background(), bootTimeout)
 	conn, err := sb.Start(bootCtx)

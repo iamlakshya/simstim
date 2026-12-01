@@ -18,6 +18,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func buildTestZstdTar(t *testing.T, member string, payload []byte) []byte {
@@ -69,10 +70,10 @@ func TestExtractPinnedKernelFromZstdTar(t *testing.T) {
 		KernelSize:    int64(len(kernelBytes)),
 	}
 	dst := filepath.Join(dir, "vmlinux")
-	if err := extractPinnedKernelFromZstdTar(context.Background(), archivePath, dst, pin); err != nil {
-		t.Fatalf("extractPinnedKernelFromZstdTar: %v", err)
+	if err := microvm.ExtractVerifiedTarInstall(context.Background(), archivePath, "tar.zst", pin.ArchiveMember, dst, pin.KernelSize, pin.KernelSHA256, 0o444); err != nil {
+		t.Fatalf("ExtractVerifiedTarInstall: %v", err)
 	}
-	if err := VerifyFileSHA256(dst, pin.KernelSHA256); err != nil {
+	if err := microvm.VerifyFileSHA256(dst, pin.KernelSHA256); err != nil {
 		t.Fatalf("VerifyFileSHA256: %v", err)
 	}
 	fi, err := os.Stat(dst)
@@ -84,7 +85,7 @@ func TestExtractPinnedKernelFromZstdTar(t *testing.T) {
 	badPin := pin
 	badPin.KernelSHA256 = strings.Repeat("0", 64)
 	badDst := filepath.Join(dir, "vmlinux-bad")
-	if err := extractPinnedKernelFromZstdTar(context.Background(), archivePath, badDst, badPin); err == nil || !strings.Contains(err.Error(), "SHA-256") || !strings.Contains(err.Error(), "Try:") {
+	if err := microvm.ExtractVerifiedTarInstall(context.Background(), archivePath, "tar.zst", badPin.ArchiveMember, badDst, badPin.KernelSize, badPin.KernelSHA256, 0o444); err == nil || !strings.Contains(err.Error(), "SHA-256") || !strings.Contains(err.Error(), "Try:") {
 		t.Fatalf("bad SHA-256 err = %v, want SHA-256 error with Try hint", err)
 	}
 	if _, err := os.Stat(badDst); !os.IsNotExist(err) {
@@ -94,7 +95,7 @@ func TestExtractPinnedKernelFromZstdTar(t *testing.T) {
 	// Missing member fails cleanly with Try hint.
 	missingPin := pin
 	missingPin.ArchiveMember = "./opt/kata/share/kata-containers/missing"
-	if err := extractPinnedKernelFromZstdTar(context.Background(), archivePath, filepath.Join(dir, "vmlinux-miss"), missingPin); err == nil || !strings.Contains(err.Error(), "Try:") {
+	if err := microvm.ExtractVerifiedTarInstall(context.Background(), archivePath, "tar.zst", missingPin.ArchiveMember, filepath.Join(dir, "vmlinux-miss"), missingPin.KernelSize, missingPin.KernelSHA256, 0o444); err == nil || !strings.Contains(err.Error(), "Try:") {
 		t.Fatalf("missing member err = %v, want error with Try hint", err)
 	}
 }
@@ -111,12 +112,12 @@ func TestBuildAndEnsureToolsImageExt4FallbackAndCmdlineDetect(t *testing.T) {
 	out := filepath.Join(dir, "tools.erofs")
 
 	// Without AllowExt4Fallback, missing mkfs.erofs still fails with Try hint.
-	if _, err := BuildToolsImage(context.Background(), helper, out, ToolsBuildOptions{}); err == nil || !strings.Contains(err.Error(), "Try:") {
+	if _, err := microvm.BuildToolsImage(context.Background(), helper, out, microvm.ToolsBuildOptions{}); err == nil || !strings.Contains(err.Error(), "Try:") {
 		t.Fatalf("BuildToolsImage without fallback = %v, want error with Try hint", err)
 	}
 
 	// With AllowExt4Fallback, EnsureToolsImage builds verified ext4 + raw dm-verity.
-	rec1, err := EnsureToolsImage(context.Background(), helper, out, ToolsBuildOptions{AllowExt4Fallback: true})
+	rec1, err := microvm.EnsureToolsImage(context.Background(), helper, out, microvm.ToolsBuildOptions{AllowExt4Fallback: true})
 	if err != nil {
 		t.Fatalf("EnsureToolsImage (ext4 fallback): %v", err)
 	}
@@ -129,7 +130,7 @@ func TestBuildAndEnsureToolsImageExt4FallbackAndCmdlineDetect(t *testing.T) {
 
 	// BuildKernelCmdline auto-detects ext4 magic even when DiskVerity.FSType is empty.
 	cmdline, err := BuildKernelCmdline(VMConfig{
-		Tools: DiskVerity{
+		Tools: microvm.DiskVerity{
 			Path:       out,
 			RootHash:   rec1.RootHash,
 			DataBlocks: rec1.DataBlocks,
@@ -147,7 +148,7 @@ func TestBuildAndEnsureToolsImageExt4FallbackAndCmdlineDetect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec2, err := EnsureToolsImage(context.Background(), helper, out, ToolsBuildOptions{AllowExt4Fallback: true})
+	rec2, err := microvm.EnsureToolsImage(context.Background(), helper, out, microvm.ToolsBuildOptions{AllowExt4Fallback: true})
 	if err != nil {
 		t.Fatalf("EnsureToolsImage reuse: %v", err)
 	}
@@ -163,7 +164,7 @@ func TestBuildAndEnsureToolsImageExt4FallbackAndCmdlineDetect(t *testing.T) {
 	if err := os.WriteFile(helper, []byte("#!/bin/sh\necho wall-init-v2-upgraded\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rec3, err := EnsureToolsImage(context.Background(), helper, out, ToolsBuildOptions{AllowExt4Fallback: true})
+	rec3, err := microvm.EnsureToolsImage(context.Background(), helper, out, microvm.ToolsBuildOptions{AllowExt4Fallback: true})
 	if err != nil {
 		t.Fatalf("EnsureToolsImage after helper upgrade: %v", err)
 	}
@@ -270,7 +271,7 @@ func TestInstallRuntimeAndProbeFixCommand(t *testing.T) {
 			GOARCH:        "amd64",
 			KernelRelease: func() string { return "6.12.118+deb13-cloud-amd64" },
 			Stat: func(p string) (os.FileInfo, error) {
-				if p == devKVMPath {
+				if p == microvm.DevKVMPath {
 					return fakeFileInfo{name: "kvm"}, nil
 				}
 				return os.Stat(p)

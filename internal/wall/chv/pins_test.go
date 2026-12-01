@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func TestPinsAndDownloadVerification(t *testing.T) {
@@ -20,7 +21,7 @@ func TestPinsAndDownloadVerification(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PinsForArch(%s): %v", arch, err)
 		}
-		if !isHex64(p.VMM.SHA256) || !isHex64(p.CHRemote.SHA256) || !isHex64(p.Kernel.Archive.SHA256) || !isHex64(p.Kernel.KernelSHA256) {
+		if !microvm.IsHex64(p.VMM.SHA256) || !microvm.IsHex64(p.CHRemote.SHA256) || !microvm.IsHex64(p.Kernel.Archive.SHA256) || !microvm.IsHex64(p.Kernel.KernelSHA256) {
 			t.Fatalf("invalid SHA-256 pins for %s: %+v", arch, p)
 		}
 	}
@@ -49,7 +50,7 @@ func TestPinsAndDownloadVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensurePinnedBinary valid: %v", err)
 	}
-	if err := VerifyFileSHA256(dst, hexSum); err != nil {
+	if err := microvm.VerifyFileSHA256(dst, hexSum); err != nil {
 		t.Fatalf("VerifyFileSHA256: %v", err)
 	}
 

@@ -14,7 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // keepRuntimeLabels is how many of the newest runtime labels the host cache
@@ -362,7 +362,7 @@ func addHelperDigest(p string, seenPaths, keep map[string]bool) error {
 		return nil
 	}
 	seenPaths[clean] = true
-	h, err := chv.FileSHA256(clean)
+	h, err := microvm.FileSHA256(clean)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil

@@ -1,4 +1,4 @@
-package chv
+package microvm
 
 import (
 	"fmt"
@@ -22,8 +22,8 @@ func UnitMemoryMax(guestBytes int64) int64 {
 	return api.MicroVMUnitMemoryMax(guestBytes)
 }
 
-// GuestMemoryMiB validates guestBytes and returns the whole MiB passed to
-// Cloud Hypervisor's --memory size=<n>M flag.
+// GuestMemoryMiB validates guestBytes and returns the whole MiB passed to the
+// VMM's guest memory configuration.
 func GuestMemoryMiB(guestBytes int64) (int64, error) {
 	if guestBytes < api.MinMemoryMax {
 		return 0, fmt.Errorf("guest memory %d MiB is below the 256 MiB minimum. Try: set --memory-max to 256M or higher", guestBytes/mib)

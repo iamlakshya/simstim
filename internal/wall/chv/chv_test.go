@@ -15,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 func TestMemoryMathSpec2010(t *testing.T) {
@@ -38,18 +39,18 @@ func TestMemoryMathSpec2010(t *testing.T) {
 	}
 	for _, tc := range cases {
 		guestBytes := tc.guestMiB << 20
-		if got := Reserve(guestBytes); got != tc.reserveMiB<<20 {
+		if got := microvm.Reserve(guestBytes); got != tc.reserveMiB<<20 {
 			t.Errorf("Reserve(%d MiB) = %d MiB, want %d MiB", tc.guestMiB, got>>20, tc.reserveMiB)
 		}
-		if got := UnitMemoryMax(guestBytes); got != tc.unitMiB<<20 {
+		if got := microvm.UnitMemoryMax(guestBytes); got != tc.unitMiB<<20 {
 			t.Errorf("UnitMemoryMax(%d MiB) = %d MiB, want %d MiB", tc.guestMiB, got>>20, tc.unitMiB)
 		}
-		gotMiB, err := GuestMemoryMiB(guestBytes)
+		gotMiB, err := microvm.GuestMemoryMiB(guestBytes)
 		if err != nil || gotMiB != tc.guestMiB {
 			t.Errorf("GuestMemoryMiB(%d MiB) = (%d, %v)", tc.guestMiB, gotMiB, err)
 		}
 	}
-	if _, err := GuestMemoryMiB(128 << 20); err == nil || !strings.Contains(err.Error(), "Try:") {
+	if _, err := microvm.GuestMemoryMiB(128 << 20); err == nil || !strings.Contains(err.Error(), "Try:") {
 		t.Errorf("expected error with Try hint for 128 MiB, got %v", err)
 	}
 }
@@ -67,14 +68,14 @@ func TestBuildArgvAndCmdlineGolden(t *testing.T) {
 		KernelPath:      "/var/lib/runtime/vmlinux",
 		CPUs:            2,
 		MemoryBytes:     4 << 30,
-		Tools:           DiskVerity{Path: "/var/lib/runtime/tools.erofs", RootHash: toolsHash, DataBlocks: 2048, HasSuperblock: false},
-		Image:           &DiskVerity{Path: "/var/lib/images/abc/rootfs.img", RootHash: imageHash, DataBlocks: 97711, HasSuperblock: true},
+		Tools:           microvm.DiskVerity{Path: "/var/lib/runtime/tools.erofs", RootHash: toolsHash, DataBlocks: 2048, HasSuperblock: false},
+		Image:           &microvm.DiskVerity{Path: "/var/lib/images/abc/rootfs.img", RootHash: imageHash, DataBlocks: 97711, HasSuperblock: true},
 		AgentsDiskPath:  "/var/lib/images/agents/def.erofs",
 		SessionDiskPath: "/var/lib/sessions/sess1/disk.img",
 		SessionDirect:   true,
 	}
 
-	wantCmdline := `ro quiet root=/dev/dm-0 rootfstype=erofs init=/init dm-mod.waitfor=/dev/vda,/dev/vdb dm-mod.create="tools,,0,ro,0 16384 verity 1 /dev/vda /dev/vda 4096 4096 2048 2048 sha256 ` + toolsHash + ` ` + ZeroSaltHex + ` 1 panic_on_corruption;image,,1,ro,0 781688 verity 1 /dev/vdb /dev/vdb 4096 4096 97711 97712 sha256 ` + imageHash + ` ` + ZeroSaltHex + ` 1 panic_on_corruption" -- wall-init`
+	wantCmdline := `ro quiet root=/dev/dm-0 rootfstype=erofs init=/init dm-mod.waitfor=/dev/vda,/dev/vdb dm-mod.create="tools,,0,ro,0 16384 verity 1 /dev/vda /dev/vda 4096 4096 2048 2048 sha256 ` + toolsHash + ` ` + microvm.ZeroSaltHex + ` 1 panic_on_corruption;image,,1,ro,0 781688 verity 1 /dev/vdb /dev/vdb 4096 4096 97711 97712 sha256 ` + imageHash + ` ` + microvm.ZeroSaltHex + ` 1 panic_on_corruption" -- wall-init`
 	gotCmdline, err := BuildKernelCmdline(cfg)
 	if err != nil {
 		t.Fatalf("BuildKernelCmdline: %v", err)
@@ -138,7 +139,7 @@ func TestBuildArgvRejectsBadInputs(t *testing.T) {
 		KernelPath:  "/tmp/vmlinux",
 		CPUs:        1,
 		MemoryBytes: 512 << 20,
-		Tools: DiskVerity{
+		Tools: microvm.DiskVerity{
 			Path:       "/tmp/tools.erofs",
 			RootHash:   strings.Repeat("a", 64),
 			DataBlocks: 10,
@@ -162,14 +163,14 @@ func TestBuildArgvRejectsBadInputs(t *testing.T) {
 }
 
 func TestEnsureSessionDiskNeverReformatsExisting(t *testing.T) {
-	mkfs, err := FindMkfsExt4(nil, nil)
+	mkfs, err := microvm.FindMkfsExt4(nil, nil)
 	if err != nil {
 		t.Skipf("mkfs.ext4 not available: %v", err)
 	}
 	dir := t.TempDir()
 	diskPath := filepath.Join(dir, "disk.img")
 
-	created, err := EnsureSessionDisk(context.Background(), diskPath, MinSessionDiskBytes, mkfs)
+	created, err := microvm.EnsureSessionDisk(context.Background(), diskPath, microvm.MinSessionDiskBytes, mkfs)
 	if err != nil {
 		t.Fatalf("first EnsureSessionDisk: %v", err)
 	}
@@ -180,8 +181,8 @@ func TestEnsureSessionDiskNeverReformatsExisting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat disk: %v", err)
 	}
-	if fi.Size() != MinSessionDiskBytes || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("disk size=%d mode=%o, want %d 0600", fi.Size(), fi.Mode().Perm(), MinSessionDiskBytes)
+	if fi.Size() != microvm.MinSessionDiskBytes || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("disk size=%d mode=%o, want %d 0600", fi.Size(), fi.Mode().Perm(), microvm.MinSessionDiskBytes)
 	}
 
 	// Overwrite first 16 bytes with a sentinel and verify a second call NEVER reformats it.
@@ -195,7 +196,7 @@ func TestEnsureSessionDiskNeverReformatsExisting(t *testing.T) {
 	}
 	_ = f.Close()
 
-	created2, err := EnsureSessionDisk(context.Background(), diskPath, MinSessionDiskBytes, mkfs)
+	created2, err := microvm.EnsureSessionDisk(context.Background(), diskPath, microvm.MinSessionDiskBytes, mkfs)
 	if err != nil {
 		t.Fatalf("second EnsureSessionDisk: %v", err)
 	}
@@ -227,18 +228,18 @@ func TestBuildToolsImageDeterministic(t *testing.T) {
 
 	out1 := filepath.Join(dir, "tools1.erofs")
 	out2 := filepath.Join(dir, "tools2.erofs")
-	rec1, err := BuildToolsImage(context.Background(), fakeInit, out1, ToolsBuildOptions{MkfsErofs: mkfs})
+	rec1, err := microvm.BuildToolsImage(context.Background(), fakeInit, out1, microvm.ToolsBuildOptions{MkfsErofs: mkfs})
 	if err != nil {
 		t.Fatalf("BuildToolsImage 1: %v", err)
 	}
-	rec2, err := BuildToolsImage(context.Background(), fakeInit, out2, ToolsBuildOptions{MkfsErofs: mkfs})
+	rec2, err := microvm.BuildToolsImage(context.Background(), fakeInit, out2, microvm.ToolsBuildOptions{MkfsErofs: mkfs})
 	if err != nil {
 		t.Fatalf("BuildToolsImage 2: %v", err)
 	}
 	if rec1.RootHash != rec2.RootHash || rec1.SHA256 != rec2.SHA256 || rec1.DataBlocks == 0 {
 		t.Fatalf("tools image not deterministic: %+v vs %+v", rec1, rec2)
 	}
-	if len(rec1.RootHash) != 64 || rec1.Salt != ZeroSaltHex {
+	if len(rec1.RootHash) != 64 || rec1.Salt != microvm.ZeroSaltHex {
 		t.Fatalf("unexpected tools verity record: %+v", rec1)
 	}
 }
@@ -294,7 +295,7 @@ func TestDialVsockHandshakeAndRetry(t *testing.T) {
 	vmmDone := make(chan struct{})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, reply, err := DialVsockRetry(ctx, sock, DefaultVsockPort, 10*time.Millisecond, vmmDone)
+	conn, reply, err := microvm.DialVsockRetry(ctx, sock, microvm.DefaultVsockPort, 10*time.Millisecond, vmmDone)
 	if err != nil {
 		t.Fatalf("DialVsockRetry: %v", err)
 	}
@@ -334,7 +335,7 @@ func TestProbeWithScenarios(t *testing.T) {
 			KernelRelease: func() string { return "6.12.118+deb13-cloud-amd64" },
 			Stat: func(p string) (os.FileInfo, error) {
 				switch p {
-				case devKVMPath, "/sbin/mkfs.ext4", rp.VMM, rp.CHRemote, rp.Kernel:
+				case microvm.DevKVMPath, "/sbin/mkfs.ext4", rp.VMM, rp.CHRemote, rp.Kernel:
 					return fakeReg, nil
 				default:
 					return nil, os.ErrNotExist

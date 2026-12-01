@@ -22,6 +22,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
@@ -231,10 +232,10 @@ func TestNewMicroVMSandboxMatchesRunningHelperForCHVAndFirecracker(t *testing.T)
 	if err := os.WriteFile(helperB, []byte("#!/bin/sh\necho helper-B\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	shaA, _ := chv.FileSHA256(helperA)
-	shaB, _ := chv.FileSHA256(helperB)
-	wantA := chv.ToolsImagePath(paths.ToolsImagesDir(), shaA)
-	wantB := chv.ToolsImagePath(paths.ToolsImagesDir(), shaB)
+	shaA, _ := microvm.FileSHA256(helperA)
+	shaB, _ := microvm.FileSHA256(helperB)
+	wantA := microvm.ToolsImagePath(paths.ToolsImagesDir(), shaA)
+	wantB := microvm.ToolsImagePath(paths.ToolsImagesDir(), shaB)
 
 	makeManifest := func(id, driver string) *host.Manifest {
 		return &host.Manifest{
