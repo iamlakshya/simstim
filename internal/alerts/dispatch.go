@@ -107,6 +107,8 @@ type Dispatcher struct {
 	quit     chan struct{}
 	loopDone chan struct{} // closed when loop has drained d.in and exited
 	done     chan struct{} // closed when the last delivery has ended
+	ctx      context.Context
+	cancel   context.CancelFunc
 
 	gen   atomic.Uint64 // counts the session's state changes
 	typed atomic.Int64  // when a person last typed, in Unix nanoseconds
@@ -126,6 +128,8 @@ type Dispatcher struct {
 
 type job struct {
 	ev    Event
+	at    time.Time
+	end   bool
 	set   *Settings
 	sinks []sink
 }
@@ -140,8 +144,12 @@ func (s fileStamp) same(t fileStamp) bool { return s.mod.Equal(t.mod) && s.size 
 // New starts a dispatcher. Close stops it.
 func New(o Options) *Dispatcher {
 	o.fill()
-	d := &Dispatcher{o: o, in: make(chan Event, inQueue), work: make(chan job, workQueue),
-		quit: make(chan struct{}), loopDone: make(chan struct{}), done: make(chan struct{}), sent: map[string]time.Time{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &Dispatcher{
+		o: o, in: make(chan Event, inQueue), work: make(chan job, workQueue),
+		quit: make(chan struct{}), loopDone: make(chan struct{}), done: make(chan struct{}),
+		ctx: ctx, cancel: cancel, sent: map[string]time.Time{},
+	}
 	go d.loop()
 	go d.worker()
 	return d
@@ -178,25 +186,47 @@ func (d *Dispatcher) TypedAt() time.Time {
 }
 
 // Close drops every new event, drains immediate events already queued before
-// Close, cancels any waiting needs_input delay, and waits up to wait for
-// deliveries under way.
+// Close, cancels any waiting needs_input delay, and waits up to wait in total
+// for draining and deliveries under way. Work exceeding the budget is
+// cancelled.
 func (d *Dispatcher) Close(wait time.Duration) {
 	if d.muted.Swap(true) {
 		return
 	}
+	if wait < 0 {
+		wait = 0
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	defer d.cancel()
+
 	close(d.quit)
-	<-d.loopDone
+	select {
+	case <-d.loopDone:
+	case <-timer.C:
+		d.cancel()
+		d.closeWork()
+		return
+	}
+	d.closeWork()
+	select {
+	case <-d.done:
+	case <-timer.C:
+		d.cancel()
+	}
+}
+
+func (d *Dispatcher) closeWork() {
 	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
 	d.closed = true
 	if d.pending != nil {
 		d.pending()
 	}
 	close(d.work)
-	d.mu.Unlock()
-	select {
-	case <-d.done:
-	case <-time.After(wait):
-	}
 }
 
 func (d *Dispatcher) loop() {
@@ -207,6 +237,9 @@ func (d *Dispatcher) loop() {
 			d.handle(ev, false)
 		case <-d.quit:
 			for {
+				if d.ctx.Err() != nil {
+					return
+				}
 				select {
 				case ev := <-d.in:
 					d.handle(ev, true)
@@ -271,23 +304,17 @@ func (d *Dispatcher) fire(ev Event, set *Settings, sinks []sink, immediate bool)
 // each end is new. The host's limit still counts an end.
 func (d *Dispatcher) queue(ev Event, set *Settings, sinks []sink) string {
 	now := d.o.Clock.Now()
+	end := ev.ends() || ev.Event == LinkSilent || ev.Event == SecretMisuse
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
 		return ""
 	}
-	end := ev.ends() || ev.Event == LinkSilent || ev.Event == SecretMisuse
 	if last, ok := d.sent[ev.Event]; ok && !end && now.Sub(last) < sessionGap {
 		return "this session sent one " + ev.Event + " in the last minute"
 	}
-	if !d.o.Limiter.Allow(now) {
-		return fmt.Sprintf("the host sent %d alerts in the last minute", HostLimit)
-	}
 	select {
-	case d.work <- job{ev: prepare(ev, d.o.Host, set), set: set, sinks: sinks}:
-		if !end {
-			d.sent[ev.Event] = now
-		}
+	case d.work <- job{ev: prepare(ev, d.o.Host, set), at: now, end: end, set: set, sinks: sinks}:
 		return ""
 	default:
 		return "too many alerts are waiting to go out"
@@ -311,7 +338,32 @@ func (d *Dispatcher) stale(ev Event, set *Settings) string {
 func (d *Dispatcher) worker() {
 	defer close(d.done)
 	for j := range d.work {
-		deliverAll(&d.o, j.ev, j.set, j.sinks, false)
+		if d.ctx.Err() != nil {
+			return
+		}
+		d.mu.Lock()
+		if last, ok := d.sent[j.ev.Event]; ok && !j.end && j.at.Sub(last) < sessionGap {
+			d.mu.Unlock()
+			d.skip(j.ev, "this session sent one "+j.ev.Event+" in the last minute")
+			continue
+		}
+		d.mu.Unlock()
+		if !d.o.Limiter.Allow(j.at) {
+			if d.ctx.Err() != nil {
+				return
+			}
+			d.skip(j.ev, fmt.Sprintf("the host sent %d alerts in the last minute", HostLimit))
+			continue
+		}
+		if d.ctx.Err() != nil {
+			return
+		}
+		if !j.end {
+			d.mu.Lock()
+			d.sent[j.ev.Event] = j.at
+			d.mu.Unlock()
+		}
+		deliverAll(d.ctx, &d.o, j.ev, j.set, j.sinks, false)
 	}
 }
 
@@ -368,7 +420,7 @@ func prepare(ev Event, host string, set *Settings) Event {
 
 // deliverAll sends ev to each destination that takes it (to every one when
 // all is true), all at once, and logs each result.
-func deliverAll(o *Options, ev Event, set *Settings, sinks []sink, all bool) []api.AlertResult {
+func deliverAll(parentCtx context.Context, o *Options, ev Event, set *Settings, sinks []sink, all bool) []api.AlertResult {
 	results := make([]*api.AlertResult, len(set.Destinations))
 	var wg sync.WaitGroup
 	for i, dst := range set.Destinations {
@@ -379,7 +431,7 @@ func deliverAll(o *Options, ev Event, set *Settings, sinks []sink, all bool) []a
 		go func() {
 			defer wg.Done()
 			start := time.Now()
-			ctx, cancel := context.WithTimeout(context.Background(), deliverTimeout)
+			ctx, cancel := context.WithTimeout(parentCtx, deliverTimeout)
 			out, err := deliver(ctx, sinks[i], ev, o.RetryWait)
 			cancel()
 			r := &api.AlertResult{Type: dst.Type, Target: Target(dst), OK: err == nil, MS: time.Since(start).Milliseconds()}
@@ -388,8 +440,11 @@ func deliverAll(o *Options, ev Event, set *Settings, sinks []sink, all bool) []a
 				o.Logger.Warn("alert not delivered", "event", ev.Event, "type", r.Type, "target", r.Target, "error", r.Error)
 			}
 			results[i] = r
-			_ = o.Log.Append(api.AlertLogEntry{Time: time.Now().UTC(), Event: ev.Event, Session: ev.Session.Name, ID: ev.Session.ID,
-				Type: r.Type, Target: r.Target, OK: r.OK, Error: r.Error, MS: r.MS, Output: out})
+			if parentCtx.Err() == nil {
+				//nolint:contextcheck // DeliveryLog.Append in store.go has no context parameter.
+				_ = o.Log.Append(api.AlertLogEntry{Time: time.Now().UTC(), Event: ev.Event, Session: ev.Session.Name, ID: ev.Session.ID,
+					Type: r.Type, Target: r.Target, OK: r.OK, Error: r.Error, MS: r.MS, Output: out})
+			}
 		}()
 	}
 	wg.Wait()
@@ -419,5 +474,5 @@ func SendNow(o Options, ev Event) ([]api.AlertResult, error) {
 	}
 	ev.at = o.Clock.Now()
 	ev = prepare(ev, o.Host, set)
-	return deliverAll(&o, ev, set, o.sinks(set), true), nil
+	return deliverAll(context.Background(), &o, ev, set, o.sinks(set), true), nil
 }

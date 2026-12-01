@@ -556,3 +556,152 @@ func TestSecretMisuseSkipsRateLimitAndFormatsSummary(t *testing.T) {
 		t.Fatalf("TestEvent(SecretMisuse): %v", err)
 	}
 }
+
+type countingLimiter struct {
+	mu    sync.Mutex
+	calls int
+	delay time.Duration
+	allow bool
+}
+
+func (l *countingLimiter) Allow(time.Time) bool {
+	if l.delay > 0 {
+		time.Sleep(l.delay)
+	}
+	l.mu.Lock()
+	l.calls++
+	allow := l.allow
+	l.mu.Unlock()
+	return allow
+}
+
+func (l *countingLimiter) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.calls
+}
+
+func TestFullWorkQueueDoesNotConsumeHostQuota(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-req.Context().Done():
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "alerts.toml")
+	cfg := strings.ReplaceAll(hookCfg, "URL", srv.URL)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	lim := &countingLimiter{allow: true}
+	d := New(Options{Path: cfgPath, Host: "box", Clock: newFakeClock(), Limiter: lim, Log: log, RetryWait: time.Millisecond})
+	defer func() {
+		close(release)
+		d.Close(time.Second)
+	}()
+
+	endCode := 1
+	mkEnd := func() Event {
+		return Event{Event: Failed, ExitCode: &endCode, Session: Session{ID: "abc123", Name: "s"}}
+	}
+
+	// First event blocks worker in deliverAll.
+	d.Notify(mkEnd())
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker never started first delivery")
+	}
+
+	// Overflow d.work (cap 16) with 25 more end events so at least 9 drop in queue().
+	for range workQueue + 9 {
+		d.Notify(mkEnd())
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	dropped := 0
+	for time.Now().Before(deadline) {
+		entries, _ := log.Tail(100)
+		dropped = 0
+		for _, e := range entries {
+			if strings.Contains(e.Skipped, "too many alerts are waiting") {
+				dropped++
+			}
+		}
+		if dropped >= 9 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if dropped < 9 {
+		t.Fatalf("dropped = %d, want at least 9", dropped)
+	}
+	// Limiter.Allow must have been called only once (for the active delivery),
+	// never for the 9+ events dropped on the full queue.
+	if got := lim.count(); got != 1 {
+		t.Fatalf("Limiter.Allow calls while queue full = %d, want 1", got)
+	}
+}
+
+type slowDrainClock struct {
+	fakeClock
+	sleepOnNow time.Duration
+	armed      sync.Mutex
+	on         bool
+}
+
+func (c *slowDrainClock) Now() time.Time {
+	c.armed.Lock()
+	slow := c.on
+	c.armed.Unlock()
+	if slow {
+		time.Sleep(c.sleepOnNow)
+	}
+	return c.fakeClock.Now()
+}
+
+func TestCloseHonoursWaitBudgetDuringDrainAndSlowLimiter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "alerts.toml")
+	cfg := strings.ReplaceAll(hookCfg, "URL", srv.URL)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	clk := &slowDrainClock{
+		fakeClock:  *newFakeClock(),
+		sleepOnNow: 60 * time.Millisecond,
+	}
+	lim := &countingLimiter{allow: true, delay: 250 * time.Millisecond}
+	d := New(Options{Path: cfgPath, Host: "box", Clock: clk, Limiter: lim, Log: log, RetryWait: time.Millisecond})
+
+	endCode := 1
+	// Queue 6 events before enabling slow drain so loop() has a backlog to drain.
+	for range 6 {
+		d.Notify(Event{Event: Failed, ExitCode: &endCode, Session: Session{ID: "abc123", Name: "s"}})
+	}
+	clk.armed.Lock()
+	clk.on = true
+	clk.armed.Unlock()
+
+	start := time.Now()
+	d.Close(40 * time.Millisecond)
+	elapsed := time.Since(start)
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("Close(40ms) took %s, exceeded wait budget", elapsed)
+	}
+}

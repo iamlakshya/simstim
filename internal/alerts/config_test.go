@@ -349,3 +349,15 @@ func TestCheckAndRedactClickURL(t *testing.T) {
 		t.Errorf("Redact kept click = %q", red.Destinations[0].Click)
 	}
 }
+
+func TestCheckURLCaseInsensitiveLocalhost(t *testing.T) {
+	for _, raw := range []string{
+		"http://LOCALHOST:8080/hook",
+		"http://LocalHost/hook",
+		"HTTPS://ntfy.sh/topic",
+	} {
+		if err := CheckURL(raw, "test"); err != nil {
+			t.Errorf("CheckURL(%q) = %v, want nil", raw, err)
+		}
+	}
+}

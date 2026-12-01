@@ -321,7 +321,7 @@ func CheckURL(raw, where string) error {
 	case "https":
 		return nil
 	case "http":
-		switch u.Hostname() {
+		switch strings.ToLower(u.Hostname()) {
 		case "localhost", "127.0.0.1", "::1":
 			return nil
 		}
