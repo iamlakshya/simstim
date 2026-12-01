@@ -329,6 +329,9 @@ func RunLaptopHooks(ctx context.Context, hooks []HookConfig, ev schema.AlertEven
 
 	var failures []HookFailure
 	for i, h := range hooks {
+		if ctx.Err() != nil {
+			break
+		}
 		if strings.TrimSpace(h.Run) == "" {
 			continue
 		}
@@ -339,6 +342,11 @@ func RunLaptopHooks(ctx context.Context, hooks []HookConfig, ev schema.AlertEven
 		if timeout <= 0 {
 			d, terr := CheckHookTimeout(h.Timeout)
 			if terr != nil {
+				failures = append(failures, HookFailure{
+					Index:   i,
+					Command: h.Run,
+					Err:     fmt.Errorf("invalid timeout %q (%w); using %s", h.Timeout, terr, DefaultLaptopHookTimeout),
+				})
 				d = DefaultLaptopHookTimeout
 			}
 			timeout = d
@@ -365,17 +373,18 @@ func runOneLaptopHook(ctx context.Context, run string, payload []byte, env []str
 		cmd.Dir = dir
 	}
 	cmd.Stdin = bytes.NewReader(payload)
-	out := &hookCappedBuffer{max: maxLaptopHookOutput}
+	var outBuf bytes.Buffer
+	out := &limitedBuffer{buf: &outBuf, max: maxLaptopHookOutput}
 	cmd.Stdout = out
 	cmd.Stderr = out
-	ownHookGroup(cmd)
-	err := cmd.Run()
-	text := strings.TrimSpace(out.String())
+	err := runHookCmd(cmd)
+	text := strings.TrimSpace(out.StringEllipsis())
 	switch {
 	case errors.Is(hctx.Err(), context.DeadlineExceeded):
 		return text, fmt.Errorf("timed out after %s", timeout)
 	case errors.Is(err, exec.ErrWaitDelay):
-		// The hook exited cleanly but left a background child holding stdio.
+		// The hook exited cleanly and its process group was cleaned up after
+		// a background child held stdio open.
 		return text, nil
 	case err != nil:
 		return text, fmt.Errorf("run laptop hook: %w", err)
@@ -408,29 +417,4 @@ func envKeyNorm(k string) string {
 		return strings.ToUpper(k)
 	}
 	return k
-}
-
-// hookCappedBuffer retains at most max bytes and discards the rest so a noisy
-// hook cannot fill memory or block on a full pipe.
-type hookCappedBuffer struct {
-	max int
-	buf bytes.Buffer
-	cut bool
-}
-
-func (c *hookCappedBuffer) Write(p []byte) (int, error) {
-	n := len(p)
-	if room := max(c.max-c.buf.Len(), 0); n > room {
-		c.cut = true
-		p = p[:room]
-	}
-	c.buf.Write(p)
-	return n, nil
-}
-
-func (c *hookCappedBuffer) String() string {
-	if c.cut {
-		return c.buf.String() + "…"
-	}
-	return c.buf.String()
 }

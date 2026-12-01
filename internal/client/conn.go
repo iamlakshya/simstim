@@ -46,6 +46,8 @@ type Conn struct {
 	wallProbes     []api.WallProbe
 	hostArch       string
 	verifiedImages map[string]string
+	leaseErr       error
+	onLeaseErr     func(error)
 
 	lastRecv  atomic.Int64
 	done      chan struct{}
@@ -223,7 +225,7 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
-			c.keepAlive(ka.KeepAlive())
+			c.keepAlive(bgCtx, ka.KeepAlive())
 		}()
 	}
 	if l, ok := rt.lc.(Leaser); ok {

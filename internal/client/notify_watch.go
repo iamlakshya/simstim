@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -34,26 +35,39 @@ type NotifyWatchOptions struct {
 // WatchEventsReconnect holds one streaming `events.watch` connection open per
 // host, reconnecting with exponential backoff after drops or sleep, and
 // refreshing hosts from LoadHosts when watching all saved hosts. It returns
-// nil once ctx is cancelled and all host goroutines have exited.
+// nil once ctx is cancelled and all host goroutines have exited, or the first
+// non-nil error returned by opts.OnEvent after cancelling and joining all
+// watchers.
 func WatchEventsReconnect(ctx context.Context, opts NotifyWatchOptions) error {
 	opts = normalizeNotifyWatchOpts(opts)
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
 	mgr := &hostWatchManager{
-		opts:    opts,
-		cancels: make(map[string]context.CancelFunc),
-		hosts:   make(map[string]Host),
+		opts:      opts,
+		runCancel: runCancel,
+		cancels:   make(map[string]context.CancelFunc),
+		hosts:     make(map[string]Host),
 	}
-	mgr.syncHosts(ctx, opts.Hosts)
+	mgr.syncHosts(runCtx, opts.Hosts)
 
 	if !opts.SingleHost && opts.LoadHosts != nil && opts.RefreshEvery > 0 {
-		mgr.runRefreshLoop(ctx, opts.RefreshEvery)
+		mgr.runRefreshLoop(runCtx, opts.RefreshEvery)
 	} else {
-		<-ctx.Done()
+		<-runCtx.Done()
 	}
 
 	mgr.stopAll()
 	mgr.wg.Wait()
-	return nil
+	return mgr.fatal()
 }
+
+type watchConsumerError struct {
+	err error
+}
+
+func (e watchConsumerError) Error() string { return e.err.Error() }
+func (e watchConsumerError) Unwrap() error { return e.err }
 
 func normalizeNotifyWatchOpts(opts NotifyWatchOptions) NotifyWatchOptions {
 	if opts.Watch == nil {
@@ -75,16 +89,40 @@ func normalizeNotifyWatchOpts(opts NotifyWatchOptions) NotifyWatchOptions {
 }
 
 type hostWatchManager struct {
-	opts    NotifyWatchOptions
-	mu      sync.Mutex
-	cancels map[string]context.CancelFunc
-	hosts   map[string]Host
-	wg      sync.WaitGroup
+	opts      NotifyWatchOptions
+	runCancel context.CancelFunc
+	mu        sync.Mutex
+	fatalErr  error
+	cancels   map[string]context.CancelFunc
+	hosts     map[string]Host
+	wg        sync.WaitGroup
+}
+
+func (m *hostWatchManager) failFatal(err error) {
+	if err == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.fatalErr == nil {
+		m.fatalErr = err
+	}
+	cancel := m.runCancel
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (m *hostWatchManager) fatal() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.fatalErr
 }
 
 func (m *hostWatchManager) runRefreshLoop(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
+	reportedRefreshErr := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -92,8 +130,13 @@ func (m *hostWatchManager) runRefreshLoop(ctx context.Context, every time.Durati
 		case <-t.C:
 			list, err := m.opts.LoadHosts()
 			if err != nil {
+				if !reportedRefreshErr && m.opts.OnError != nil {
+					reportedRefreshErr = true
+					m.opts.OnError("", err)
+				}
 				continue
 			}
+			reportedRefreshErr = false
 			m.syncHosts(ctx, list)
 		}
 	}
@@ -159,10 +202,17 @@ func (m *hostWatchManager) watchHost(ctx context.Context, h Host) {
 			gotEvent = true
 			reportedErr = false
 			if m.opts.OnEvent != nil {
-				return m.opts.OnEvent(ev)
+				if cerr := m.opts.OnEvent(ev); cerr != nil {
+					return watchConsumerError{err: cerr}
+				}
 			}
 			return nil
 		})
+		var ce watchConsumerError
+		if errors.As(err, &ce) {
+			m.failFatal(ce.err)
+			return
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -173,20 +223,9 @@ func (m *hostWatchManager) watchHost(ctx context.Context, h Host) {
 			reportedErr = true
 			m.opts.OnError(h.Name, err)
 		}
-		if !waitWatchBackoff(ctx, backoff) {
+		if sleepContext(ctx, backoff) != nil {
 			return
 		}
 		backoff = min(backoff*2, m.opts.MaxBackoff)
-	}
-}
-
-func waitWatchBackoff(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
 	}
 }

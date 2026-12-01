@@ -16,7 +16,17 @@ func LocalMacHostPowerHealth(ctx context.Context, h Host) (onBattery, sleepOn bo
 	}
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	battOut, _ := exec.CommandContext(pctx, "pmset", "-g", "batt").Output()
-	customOut, _ := exec.CommandContext(pctx, "pmset", "-g").Output()
+	battCmd := exec.CommandContext(pctx, "pmset", "-g", "batt")
+	battCmd.WaitDelay = time.Second
+	battOut, battErr := runBoundedOutput(battCmd, maxLocalCmdOutputBytes)
+	if battErr != nil {
+		DebugLog().Debug("pmset battery check failed", "host", h.Name, "err", battErr)
+	}
+	customCmd := exec.CommandContext(pctx, "pmset", "-g")
+	customCmd.WaitDelay = time.Second
+	customOut, customErr := runBoundedOutput(customCmd, maxLocalCmdOutputBytes)
+	if customErr != nil {
+		DebugLog().Debug("pmset power check failed", "host", h.Name, "err", customErr)
+	}
 	return parseMacPowerStatus(string(battOut), string(customOut))
 }

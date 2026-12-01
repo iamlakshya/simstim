@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
@@ -234,18 +235,29 @@ func EffectivePlaceNeed(s Settings, agentKind string, memOverride int64, hasMemO
 	return mem, cpus, sizes.DiskMax, nil
 }
 
-// withMemoryMax fills a's memory cap from config.toml when the caller left it
-// at 0. It turns MemoryAuto into the 0 that hosts read as their default.
-func withMemoryMax(a NewArgs) (NewArgs, error) {
+// withMemoryMaxContext fills a's memory cap from config.toml under ctx's Store
+// when the caller left it at 0, failing closed when config.toml cannot be read
+// or parsed. It turns MemoryAuto into the 0 that hosts read as their default.
+func withMemoryMaxContext(ctx context.Context, a NewArgs) (NewArgs, error) {
 	switch {
 	case a.MemoryMax < 0:
 		a.MemoryMax = 0
 	case a.MemoryMax == 0:
-		n, err := SettingsMemoryMax(LoadSettings())
+		s, err := storeFromContext(ctx).LoadSettingsStrict()
+		if err != nil {
+			return a, err
+		}
+		n, err := SettingsMemoryMax(s)
 		if err != nil {
 			return a, err
 		}
 		a.MemoryMax = n
 	}
 	return a, nil
+}
+
+// withMemoryMax fills a's memory cap from the default Store's config.toml when
+// the caller left it at 0.
+func withMemoryMax(a NewArgs) (NewArgs, error) {
+	return withMemoryMaxContext(context.Background(), a)
 }

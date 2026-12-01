@@ -13,9 +13,10 @@ func hookShellCommand(ctx context.Context, run string) *exec.Cmd {
 	return exec.CommandContext(ctx, "/bin/sh", "-c", run)
 }
 
-// ownHookGroup runs cmd in its own process group so a timeout kills the hook
-// and any subprocesses it spawned.
-func ownHookGroup(cmd *exec.Cmd) {
+// runHookCmd runs cmd in its own process group and terminates the whole group
+// on timeout, cancellation, ErrWaitDelay or normal exit so background children
+// cannot outlive the hook run.
+func runHookCmd(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -24,4 +25,9 @@ func ownHookGroup(cmd *exec.Cmd) {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = 2 * time.Second
+	err := cmd.Run()
+	if cmd.Process != nil && cmd.Process.Pid > 0 {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	return err
 }

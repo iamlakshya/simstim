@@ -278,7 +278,7 @@ func installLaunchdNotify(ctx context.Context, cfg NotifyServiceConfig, path str
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return NotifyServiceResult{}, serviceWriteErr(stateDir, err)
 	}
-	if err := writeServiceFileAtomic(path, data, 0o600); err != nil {
+	if err := writeServiceFileAtomic(ctx, path, data, 0o600); err != nil {
 		return NotifyServiceResult{}, err
 	}
 	domain := launchdDomain(cfg.UID)
@@ -295,7 +295,13 @@ func installLaunchdNotify(ctx context.Context, cfg NotifyServiceConfig, path str
 
 func uninstallLaunchdNotify(ctx context.Context, cfg NotifyServiceConfig, path string, run func(context.Context, string, ...string) ([]byte, error)) (NotifyServiceResult, error) {
 	domain := launchdDomain(cfg.UID)
-	_, _ = run(ctx, "launchctl", "bootout", domain, path)
+	if out, err := run(ctx, "launchctl", "bootout", domain, path); err != nil && !isLaunchdServiceAbsent(out, err) {
+		return NotifyServiceResult{}, &UserError{
+			Msg:  fmt.Sprintf("could not stop %s: %s", NotifyServiceLabel("darwin"), serviceCmdDetail(out, err)),
+			Hint: fmt.Sprintf("Run `launchctl bootout %s %s` from your login session, then try again.", domain, ShellQuote(path)),
+			Code: "service_remove_failed",
+		}
+	}
 	removed, err := removeServiceFile(path)
 	if err != nil {
 		return NotifyServiceResult{}, err
@@ -308,7 +314,7 @@ func installSystemdNotify(ctx context.Context, cfg NotifyServiceConfig, path str
 	if err != nil {
 		return NotifyServiceResult{}, err
 	}
-	if err := writeServiceFileAtomic(path, data, 0o644); err != nil {
+	if err := writeServiceFileAtomic(ctx, path, data, 0o644); err != nil {
 		return NotifyServiceResult{}, err
 	}
 	unit := NotifyServiceLabel("linux")
@@ -331,13 +337,52 @@ func installSystemdNotify(ctx context.Context, cfg NotifyServiceConfig, path str
 
 func uninstallSystemdNotify(ctx context.Context, path string, run func(context.Context, string, ...string) ([]byte, error)) (NotifyServiceResult, error) {
 	unit := NotifyServiceLabel("linux")
-	_, _ = run(ctx, "systemctl", "--user", "disable", "--now", unit)
+	if out, err := run(ctx, "systemctl", "--user", "disable", "--now", unit); err != nil && !isSystemdUnitAbsent(out, err) {
+		return NotifyServiceResult{}, &UserError{
+			Msg:  fmt.Sprintf("could not stop %s: %s", unit, serviceCmdDetail(out, err)),
+			Hint: fmt.Sprintf("Run `systemctl --user disable --now %s` from your desktop login session, then try again.", unit),
+			Code: "service_remove_failed",
+		}
+	}
 	removed, err := removeServiceFile(path)
 	if err != nil {
 		return NotifyServiceResult{}, err
 	}
-	_, _ = run(ctx, "systemctl", "--user", "daemon-reload")
+	if out, err := run(ctx, "systemctl", "--user", "daemon-reload"); err != nil && removed {
+		DebugLog().Warn("systemctl --user daemon-reload failed after uninstall", "unit", unit, "detail", serviceCmdDetail(out, err))
+	}
 	return NotifyServiceResult{Manager: "systemd", Unit: unit, Path: path, Removed: removed}, nil
+}
+
+func isSystemdUnitAbsent(out []byte, err error) bool {
+	msg := strings.ToLower(string(out) + " " + err.Error())
+	for _, needle := range []string{
+		"does not exist",
+		"not-found",
+		"no such file",
+		"not loaded",
+		"could not be found",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLaunchdServiceAbsent(out []byte, err error) bool {
+	msg := strings.ToLower(string(out) + " " + err.Error())
+	for _, needle := range []string{
+		"could not find service",
+		"no such process",
+		"not loaded",
+		"no such file",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func launchdDomain(uid int) string {
@@ -347,37 +392,13 @@ func launchdDomain(uid int) string {
 	return "gui/" + strconv.Itoa(uid)
 }
 
-func writeServiceFileAtomic(path string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return serviceWriteErr(dir, err)
-	}
-	f, err := os.CreateTemp(dir, ".notify-service-*")
-	if err != nil {
-		return serviceWriteErr(dir, err)
-	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
+func writeServiceFileAtomic(ctx context.Context, path string, data []byte, mode os.FileMode) error {
+	if err := writeAtomicFileMode(ctx, path, data, mode); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return stoppedBefore("write login service", ctx.Err())
 		}
-	}()
-	if err := f.Chmod(mode); err != nil {
-		_ = f.Close()
-		return serviceWriteErr(dir, err)
+		return serviceWriteErr(filepath.Dir(path), err)
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return serviceWriteErr(dir, err)
-	}
-	if err := f.Close(); err != nil {
-		return serviceWriteErr(dir, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return serviceWriteErr(dir, err)
-	}
-	cleanup = false
 	return nil
 }
 
@@ -416,7 +437,7 @@ func runServiceCmd(ctx context.Context, name string, args ...string) ([]byte, er
 	defer cancel()
 	cmd := exec.CommandContext(cctx, name, args...)
 	cmd.WaitDelay = 2 * time.Second
-	out, err := cmd.CombinedOutput()
+	out, err := runBoundedCombinedOutput(cmd, maxLocalCmdOutputBytes)
 	if err != nil {
 		return out, fmt.Errorf("run %s: %w", name, err)
 	}

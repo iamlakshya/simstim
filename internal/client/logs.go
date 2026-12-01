@@ -54,10 +54,30 @@ func NewLogRedactor(values []string) *LogRedactor {
 	return &LogRedactor{rules: redact.BuildRules(values, redact.Placeholder)}
 }
 
+// NewHostLogRedactorStrict loads config.toml strictly under ctx's Store and
+// builds a client-side LogRedactor for h and sessionSecrets.
+func NewHostLogRedactorStrict(ctx context.Context, h Host, sessionSecrets []string) (*LogRedactor, error) {
+	s, err := storeFromContext(ctx).LoadSettingsStrict()
+	if err != nil {
+		return nil, err
+	}
+	vals := ResolveHostSecretValues(ctx, s, h, sessionSecrets)
+	defer clear(vals)
+	return NewLogRedactor(vals), nil
+}
+
 // NewHostLogRedactor resolves non-interactive [secrets] values applicable to h
 // and sessionSecrets from config.toml and returns a client-side LogRedactor.
+// When config.toml cannot be read or parsed, it logs a warning and falls back
+// to built-in credential token-shape rules.
 func NewHostLogRedactor(ctx context.Context, h Host, sessionSecrets []string) *LogRedactor {
-	vals := ResolveHostSecretValues(ctx, LoadSettings(), h, sessionSecrets)
+	st := storeFromContext(ctx)
+	s, err := st.LoadSettingsStrict()
+	if err != nil {
+		DebugLog().Warn("cannot read config.toml for log redaction; using built-in secret rules only", "path", st.SettingsPath(), "err", err)
+		return NewLogRedactor(nil)
+	}
+	vals := ResolveHostSecretValues(ctx, s, h, sessionSecrets)
 	defer clear(vals)
 	return NewLogRedactor(vals)
 }

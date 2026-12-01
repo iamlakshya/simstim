@@ -24,7 +24,11 @@ type NewArgs = api.NewArgs
 
 // TerminalArgs fills the terminal identity of a new session from this terminal.
 func TerminalArgs(a NewArgs, cols, rows int) NewArgs {
-	return SessionArgs(a, cols, rows, LoadSettings())
+	s, warn := DefaultStore().LoadSettingsChecked()
+	if warn != "" {
+		DebugLog().Warn("cannot read config.toml for terminal defaults", "warn", warn)
+	}
+	return SessionArgs(a, cols, rows, s)
 }
 
 // SessionArgs fills the terminal identity and settings-backed defaults of a
@@ -64,7 +68,7 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 	if err := CheckSessionName(a.Name); err != nil {
 		return nil, err
 	}
-	a, err := withMemoryMax(a)
+	a, err := withMemoryMaxContext(ctx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +154,11 @@ func (c *Conn) StartDeferred(ctx context.Context, a api.SessionStartArgs) (*Sess
 		}
 	}
 	if len(a.Secrets) > 0 {
-		if err := CheckSecretGrant(LoadSettings(), c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+		s, err := storeFromContext(ctx).LoadSettingsStrict()
+		if err != nil {
+			return nil, err
+		}
+		if err := CheckSecretGrant(s, c.Host, sortedSecretKeys(a.Secrets)); err != nil {
 			return nil, err
 		}
 	}

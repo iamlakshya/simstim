@@ -201,13 +201,19 @@ func runTailscaleStatus(ctx context.Context) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+const maxLocalCmdOutputBytes = 64 << 10
+
 type limitedBuffer struct {
 	buf *bytes.Buffer
 	max int
+	cut bool
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
 	rem := l.max - l.buf.Len()
+	if len(p) > rem {
+		l.cut = true
+	}
 	if rem > 0 {
 		if len(p) > rem {
 			l.buf.Write(p[:rem])
@@ -216,6 +222,31 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+func (l *limitedBuffer) StringEllipsis() string {
+	s := l.buf.String()
+	if l.cut {
+		return s + "…"
+	}
+	return s
+}
+
+func runBoundedCombinedOutput(cmd *exec.Cmd, maxBytes int) ([]byte, error) {
+	var buf bytes.Buffer
+	w := &limitedBuffer{buf: &buf, max: maxBytes}
+	cmd.Stdout = w
+	cmd.Stderr = w
+	err := cmd.Run()
+	return buf.Bytes(), err
+}
+
+func runBoundedOutput(cmd *exec.Cmd, maxBytes int) ([]byte, error) {
+	var out, stderr bytes.Buffer
+	cmd.Stdout = &limitedBuffer{buf: &out, max: maxBytes}
+	cmd.Stderr = &limitedBuffer{buf: &stderr, max: maxBytes}
+	err := cmd.Run()
+	return out.Bytes(), err
 }
 
 type tailscalePeerJSON struct {

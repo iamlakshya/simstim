@@ -1,10 +1,12 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 
 	tomlv2 "github.com/pelletier/go-toml/v2"
@@ -104,12 +106,37 @@ func (s *Store) lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 	sort.Slice(cp, func(i, j int) bool { return cp[i].Name < cp[j].Name })
 	hf.Hosts = cp
 	dir := s.ConfigDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	var buf bytes.Buffer
+	if _, err := fmt.Fprintf(&buf, "# Hosts for %s. Edit with `%s host`.\n\n", brand.DisplayName, brand.Name); err != nil {
 		return saveHostsError(dir, err)
 	}
-	f, err := os.CreateTemp(dir, "hosts.toml.tmp-*")
-	if err != nil {
+	if err := tomlv2.NewEncoder(&buf).Encode(hf); err != nil {
 		return saveHostsError(dir, err)
+	}
+	if err := writeAtomicFileMode(ctx, s.HostsPath(), buf.Bytes(), 0o600); err != nil {
+		if ctx.Err() != nil {
+			return stoppedBefore("save the hosts", ctx.Err())
+		}
+		return saveHostsError(dir, err)
+	}
+	return nil
+}
+
+// writeAtomicFileMode writes data to dst atomically with permissions mode,
+// refusing to rename if ctx was cancelled before the rename.
+func writeAtomicFileMode(ctx context.Context, dst string, data []byte, mode os.FileMode) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".tmp-*")
+	if err != nil {
+		return err
 	}
 	tmp := f.Name()
 	cleanup := true
@@ -118,26 +145,24 @@ func (s *Store) lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 			_ = os.Remove(tmp)
 		}
 	}()
-	if err := f.Chmod(0o600); err != nil {
+	if err := f.Chmod(mode); err != nil {
 		_ = f.Close()
-		return saveHostsError(dir, err)
+		return err
 	}
-	if _, err := fmt.Fprintf(f, "# Hosts for %s. Edit with `%s host`.\n\n", brand.DisplayName, brand.Name); err != nil {
+	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return saveHostsError(dir, err)
-	}
-	if err := tomlv2.NewEncoder(f).Encode(hf); err != nil {
-		_ = f.Close()
-		return saveHostsError(dir, err)
+		return err
 	}
 	if err := f.Close(); err != nil {
-		return saveHostsError(dir, err)
+		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return stoppedBefore("save the hosts", err)
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
-	if err := os.Rename(tmp, s.HostsPath()); err != nil {
-		return saveHostsError(dir, err)
+	if err := os.Rename(tmp, dst); err != nil {
+		return err
 	}
 	cleanup = false
 	return nil

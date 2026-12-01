@@ -112,7 +112,7 @@ func runNotifyCommand(ctx context.Context, name string, args ...string) error {
 	defer cancel()
 	cmd := exec.CommandContext(cctx, name, args...)
 	cmd.WaitDelay = 2 * time.Second
-	out, err := cmd.CombinedOutput()
+	out, err := runBoundedCombinedOutput(cmd, maxLocalCmdOutputBytes)
 	if err != nil {
 		detail := CleanLine(string(out))
 		if detail != "" {
@@ -162,16 +162,18 @@ func NewNotifyFilter(opts NotifyFilterOptions) *NotifyFilter {
 
 // Evaluate decides whether ev should raise a native desktop notification.
 func (f *NotifyFilter) Evaluate(ev api.WatchEvent) (DesktopNotification, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
 	key := ev.Host + "/" + ev.Session
 	if ev.Event == api.EventStateChanged {
+		f.mu.Lock()
 		f.trackWorkingState(key, ev)
+		f.mu.Unlock()
 		return DesktopNotification{}, false
 	}
 
+	f.mu.Lock()
 	turn := f.consumeTurnDuration(key, ev)
+	f.mu.Unlock()
+
 	if f.suppressed(ev) {
 		return DesktopNotification{}, false
 	}
@@ -183,8 +185,8 @@ func (f *NotifyFilter) trackWorkingState(key string, ev api.WatchEvent) {
 		return
 	}
 	if ev.State == "working" {
-		if len(f.working) >= maxTrackedTurns {
-			clear(f.working)
+		if _, exists := f.working[key]; !exists && len(f.working) >= maxTrackedTurns {
+			f.evictOldestWorking()
 		}
 		ts := ev.Time
 		if ts.IsZero() {
@@ -195,6 +197,22 @@ func (f *NotifyFilter) trackWorkingState(key string, ev api.WatchEvent) {
 	}
 	if ev.State != "idle" {
 		delete(f.working, key)
+	}
+}
+
+func (f *NotifyFilter) evictOldestWorking() {
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for k, ts := range f.working {
+		if first || ts.Before(oldestTime) || (ts.Equal(oldestTime) && k < oldestKey) {
+			oldestKey = k
+			oldestTime = ts
+			first = false
+		}
+	}
+	if !first {
+		delete(f.working, oldestKey)
 	}
 }
 
