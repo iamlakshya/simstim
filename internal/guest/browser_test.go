@@ -3,6 +3,7 @@
 package guest
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -13,7 +14,7 @@ import (
 
 func TestBrowserHelperPrintsURL(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeBrowserHelper(dir); err != nil {
+	if err := writeBrowserHelper(dir, false); err != nil {
 		t.Fatalf("writeBrowserHelper: %v", err)
 	}
 	// Run in a new session with no controlling /dev/tty so the helper falls
@@ -26,6 +27,23 @@ func TestBrowserHelperPrintsURL(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "Open in your browser: https://example.invalid/callback") {
 		t.Fatalf("browser helper output = %q", out)
+	}
+}
+
+func TestWriteBrowserHelperMicroVMExecutableByAgent(t *testing.T) {
+	dir := t.TempDir()
+	oldMask := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(oldMask) })
+
+	if err := writeBrowserHelper(dir, true); err != nil {
+		t.Fatalf("writeBrowserHelper(microVM): %v", err)
+	}
+	fi, err := os.Stat(BrowserHelperPath(dir))
+	if err != nil {
+		t.Fatalf("stat browser helper: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o755 {
+		t.Fatalf("microVM browser helper perm = %#o, want 0755", perm)
 	}
 }
 

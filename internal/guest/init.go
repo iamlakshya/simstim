@@ -2,7 +2,6 @@ package guest
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -105,7 +103,9 @@ type runner struct {
 
 	mu             sync.Mutex
 	ctlW           *proto.Writer
+	initialized    bool
 	holders        map[string]*managedHolder
+	starting       map[string]struct{}
 	managed        map[int]struct{}
 	execPGIDs      map[int]uint64
 	execPGIDSeq    uint64
@@ -158,13 +158,15 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 			return err
 		}
 		defer lockFile.Close()
-	} else {
-		_ = writeBrowserHelper(runDir)
+	} else if err := writeBrowserHelper(runDir, opts.MicroVM); err != nil {
+		_ = conn.Close()
+		return err
 	}
 	r := &runner{
 		runDir:         runDir,
 		opts:           opts,
 		holders:        map[string]*managedHolder{},
+		starting:       map[string]struct{}{},
 		managed:        map[int]struct{}{},
 		execs:          map[string]*pendingExec{},
 		freezer:        newFSFreezer(opts),
@@ -181,7 +183,9 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 	var wg sync.WaitGroup
 	svc, err := startLoopbackServices(runCtx, r, opts, &wg)
 	if err != nil {
+		runCancel()
 		_ = firstSess.Close()
+		wg.Wait()
 		return err
 	}
 
@@ -291,158 +295,5 @@ func (r *runner) handleCtlRequest(ctx context.Context, w *proto.Writer, req prot
 		reply(map[string]any{}, nil)
 	default:
 		r.handleMoreCtl(ctx, reply, req)
-	}
-}
-
-func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-chan struct{}) (*StartResp, *proto.Error) {
-	if err := ctx.Err(); err != nil {
-		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Try again."}
-	}
-	if a.Session == "" {
-		return nil, &proto.Error{Code: "bad_request", Message: "missing session id", Hint: "Pass a session id in start."}
-	}
-	if r.opts.Docker && findDockerd(r.opts.DockerdPaths...) == "" {
-		return nil, &proto.Error{
-			Code:    "docker_missing",
-			Message: "this microvm image has no dockerd",
-			Hint:    "Pass --image with an image that includes Docker, or omit --docker.",
-		}
-	}
-	exe := os.Getenv(brand.Env("GUEST_HELPER"))
-	if exe == "" {
-		var err error
-		exe, err = os.Executable()
-		if err != nil {
-			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the host helper installation."}
-		}
-	}
-	r.mu.Lock()
-	first := len(r.holders) == 0
-	r.mu.Unlock()
-
-	sockPath, hookPath, manifestPath, logPath, err := r.holderPaths(a.Session, first)
-	if err != nil {
-		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check /run permissions inside the sandbox."}
-	}
-
-	agentEnv, perr := r.prepareSessionEnv(ctx, a, first, exe)
-	if perr != nil {
-		return nil, perr
-	}
-	agentEnv = withEnvVar(agentEnv, brand.Env("HOOK_SOCK"), hookPath)
-	agentEnv = withEnvVar(agentEnv, brand.Env("SESSION"), a.Session)
-
-	runHook, runHookKind, skipNote := verifyGuestRunHook(a)
-	notes := append([]string(nil), a.Notes...)
-	if skipNote != "" {
-		notes = append(notes, skipNote)
-	}
-
-	m := host.Manifest{
-		Schema:  1,
-		ID:      a.Session,
-		Name:    a.Name,
-		Agent:   host.AgentInfo{Kind: a.Agent, Argv: a.Argv, AgentSessionID: a.AgentID, IDSource: a.IDSource},
-		Cwd:     a.Cwd,
-		Env:     agentEnv,
-		Term:    host.TermInfo{Term: a.Term, Cols: a.Cols, Rows: a.Rows},
-		RunHook: runHook,
-	}
-	if a.RepoRoot != "" {
-		m.Git = &host.GitInfo{RepoRoot: a.RepoRoot}
-	}
-	applyGuestWallMeta(&m, a, r.opts)
-	startCfg := host.GuestStartConfig{
-		Manifest:    m,
-		SecretEnv:   a.Secrets,
-		Notes:       notes,
-		RunHookKind: runHookKind,
-		WorktreeNew: a.WorktreeNew,
-	}
-	if r.opts.MicroVM && os.Geteuid() == 0 {
-		startCfg.AgentUID = GuestAgentUID
-		startCfg.AgentGID = GuestAgentGID
-		startCfg.AgentGroups = r.agentGroups()
-		startCfg.HolderUID = GuestHolderUID
-		startCfg.HolderGID = GuestHolderGID
-		startCfg.HookGID = GuestAgentGID
-		startCfg.AgentCgroup = r.agentCgroupDir()
-	}
-	cfgBytes, err := json.Marshal(startCfg)
-	if err != nil {
-		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Retry starting the session."}
-	}
-
-	evR, evW, err := os.Pipe()
-	if err != nil {
-		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check file descriptor limits on the host."}
-	}
-
-	//nolint:gosec // G702: exe is set by guest init itself (/run/<brand>/tools/init or os.Executable)
-	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, "holder", a.Session)
-	cmd.Stdin = bytes.NewReader(cfgBytes)
-	devnull, _ := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	if devnull != nil {
-		cmd.Stdout, cmd.Stderr = devnull, devnull
-	}
-	cmd.ExtraFiles = []*os.File{evW}
-	cmd.Env = guestHolderEnv(sockPath, hookPath, manifestPath, logPath, r.opts.WallNone)
-
-	r.mu.Lock()
-	err = cmd.Start()
-	if err == nil {
-		r.managed[cmd.Process.Pid] = struct{}{}
-	}
-	r.mu.Unlock()
-	_ = evW.Close()
-	if devnull != nil {
-		_ = devnull.Close()
-	}
-	if err != nil {
-		_ = evR.Close()
-		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the host helper binary."}
-	}
-
-	mh := &managedHolder{id: a.Session, sock: sockPath, cwd: a.Cwd, workspaceGuest: a.WorkspaceGuest, env: append([]string(nil), agentEnv...), cmd: cmd, done: make(chan struct{})}
-	go func() {
-		_ = cmd.Wait()
-		r.mu.Lock()
-		delete(r.managed, cmd.Process.Pid)
-		r.mu.Unlock()
-		close(mh.done)
-	}()
-
-	started := make(chan host.GuestEvent, 1)
-	go r.readHolderEvents(ctx, a.Session, evR, started, startReplied)
-
-	select {
-	case ev, ok := <-started:
-		if !ok {
-			return nil, &proto.Error{Code: "start_failed", Message: "the guest holder exited before starting the agent", Hint: "Check the session logs."}
-		}
-		if ev.Type == "start_failed" {
-			msg := ev.Reason
-			if msg == "" {
-				msg = "the guest holder could not start the agent"
-			}
-			return nil, &proto.Error{Code: "start_failed", Message: msg, Hint: "Check the session command and logs."}
-		}
-		r.mu.Lock()
-		mh.holderPID = ev.HolderPID
-		mh.agentPID = ev.AgentPID
-		mh.cols = ev.Cols
-		mh.rows = ev.Rows
-		r.holders[a.Session] = mh
-		r.mu.Unlock()
-		if skipNote != "" {
-			r.emitAfterStart(ctx, startReplied, Event{Type: "setup_skipped", Session: a.Session, Detail: a.RunHook, Reason: skipNote})
-		}
-		return &StartResp{HolderPID: ev.HolderPID, AgentPID: ev.AgentPID, Cols: ev.Cols, Rows: ev.Rows, CtlPorts: true}, nil
-	case <-ctx.Done():
-		_ = cmd.Process.Kill()
-		return nil, &proto.Error{Code: "start_failed", Message: ctx.Err().Error(), Hint: "Try again."}
-	case <-time.After(20 * time.Second):
-		_ = cmd.Process.Kill()
-		return nil, &proto.Error{Code: "start_failed", Message: "the guest holder did not start in time", Hint: "Try again."}
 	}
 }

@@ -2,6 +2,7 @@ package guest
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -18,9 +19,17 @@ if [ $# -gt 0 ]; then
 fi
 `
 
-func writeBrowserHelper(runDir string) error {
-	p := BrowserHelperPath(runDir)
-	if err := os.WriteFile(p, []byte(browserHelperScript), 0o700); err != nil { //nolint:gosec // G306: helper must be executable
+func writeBrowserHelper(runDir string, microVM bool) error {
+	perm := fs.FileMode(0o700)
+	if microVM {
+		perm = 0o755
+	}
+	root, err := os.OpenRoot(runDir)
+	if err != nil {
+		return fmt.Errorf("open guest browser helper dir: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := writeAtomicRootFile(root, "browser", []byte(browserHelperScript), perm); err != nil {
 		return fmt.Errorf("write guest browser helper: %w", err)
 	}
 	return nil
