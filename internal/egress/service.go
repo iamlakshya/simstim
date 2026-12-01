@@ -281,7 +281,7 @@ func (e *Engine) AllowPush(rawRepo string) error {
 		return fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing pushes", ErrPolicyLocked, canon, r.Raw)
 	}
 	for _, existing := range cur.pushGrants {
-		if existing.canonical == canon {
+		if strings.EqualFold(existing.canonical, canon) {
 			return nil
 		}
 	}
@@ -304,7 +304,7 @@ func (e *Engine) DenyPush(rawRepo string) error {
 	cur := e.snap.Load()
 	filtered := make([]pushGrant, 0, len(cur.pushGrants))
 	for _, pg := range cur.pushGrants {
-		if pg.canonical != canon {
+		if !strings.EqualFold(pg.canonical, canon) {
 			filtered = append(filtered, pg)
 		}
 	}

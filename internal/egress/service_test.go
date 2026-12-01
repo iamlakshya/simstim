@@ -669,3 +669,39 @@ func TestPushGrantFreshConnectionAfterExhaustedUploadBudget(t *testing.T) {
 		t.Fatalf("transparent granted push = %d %q, want 200", respTrans.StatusCode, string(transBody))
 	}
 }
+
+func TestAllowPushAndDenyPushCaseInsensitive(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session:   "devbox/push-case",
+		SessionID: "cas23456",
+		Sandbox:   SandboxConfig{Preset: PresetBalanced},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	if err := eng.AllowPush("github.com/Acme/App"); err != nil {
+		t.Fatalf("AllowPush mixed case: %v", err)
+	}
+	// Re-adding with different case must deduplicate instead of adding a second grant.
+	if err := eng.AllowPush("github.com/acme/app"); err != nil {
+		t.Fatalf("AllowPush lower case: %v", err)
+	}
+	if got := len(eng.snap.Load().pushGrants); got != 1 {
+		t.Fatalf("pushGrants count after case-variant AllowPush = %d, want 1", got)
+	}
+	if !eng.IsPushAllowed("github.com", "acme/app") {
+		t.Fatalf("IsPushAllowed(acme/app) = false, want true")
+	}
+
+	// Revoking with a different case must remove the grant.
+	if err := eng.DenyPush("github.com/ACME/APP"); err != nil {
+		t.Fatalf("DenyPush upper case: %v", err)
+	}
+	if eng.IsPushAllowed("github.com", "Acme/App") || eng.IsPushAllowed("github.com", "acme/app") {
+		t.Fatalf("push grant survived case-variant DenyPush")
+	}
+	if got := len(eng.snap.Load().pushGrants); got != 0 {
+		t.Fatalf("pushGrants count after DenyPush = %d, want 0", got)
+	}
+}
