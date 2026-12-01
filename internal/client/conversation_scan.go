@@ -3,6 +3,7 @@ package client
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,28 +15,26 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/client/review"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
-// secretPattern pairs a human-readable credential label with a pattern matched
-// against local conversation transcripts before uploading them to a host.
-type secretPattern struct {
-	kind string
-	re   *regexp.Regexp
-}
+// pemPrivateKeyHeaderRe catches bare PEM private-key headers even when the
+// matching END footer is absent or truncated from a transcript; full PEM
+// blocks and all other credential shapes come from redact.Patterns().
+var pemPrivateKeyHeaderRe = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 
-var transcriptSecretPatterns = []secretPattern{
-	{kind: "private key", re: regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)},
-	{kind: "Anthropic API key", re: regexp.MustCompile(`sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{20,}`)},
-	{kind: "Anthropic OAuth token", re: regexp.MustCompile(`sk-ant-oat[0-9]{2}-[A-Za-z0-9_-]{20,}`)},
-	{kind: "OpenAI API key", re: regexp.MustCompile(`sk-(?:proj-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,}T3BlbkFJ[A-Za-z0-9]{20,})`)},
-	{kind: "GitHub token", re: regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})`)},
-	{kind: "AWS access key", re: regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},
-	{kind: "Slack token", re: regexp.MustCompile(`xox[baprs]-[0-9A-Za-z-]{10,}`)},
-}
+// beforeScanConversationFile runs right before opening a local transcript for
+// secret scanning. Nil in production; tests use it to simulate transcript
+// growth between collection and scanning.
+var beforeScanConversationFile func(rel string)
 
 const (
 	jsonlHeaderMaxLines = 10
 	jsonlHeaderMaxBytes = 256 << 10
+
+	convScanChunkSize  = 64 << 10
+	convScanMinOverlap = 1024     // covers all redact.Patterns(), including ~1020-byte PyPI tokens
+	convScanMaxOverlap = 64 << 10 // caps overlap memory while covering PEM keys and long tokens
 )
 
 // readJSONLCWD reads the first few JSON lines from r (bounded) and returns the
@@ -98,40 +97,96 @@ func jsonlMatchesCWD(root *os.Root, rel string, want map[string]bool) (bool, err
 	return want[cwd], nil
 }
 
-// scanConversationSecrets scans each collected conversation file in bounded
-// overlapping chunks for known credential formats and any configured secret
-// values, returning findings without ever including secret values.
-func scanConversationSecrets(root *os.Root, files []ConversationFile, secrets map[string]string) ([]ConversationFinding, error) {
-	var secretNames []string
+type secretNeedle struct {
+	name   string
+	needle []byte
+}
+
+func buildSecretNeedles(secrets map[string]string) ([]secretNeedle, int) {
+	if len(secrets) == 0 {
+		return nil, convScanMinOverlap
+	}
+	names := make([]string, 0, len(secrets))
 	for name, val := range secrets {
-		if len(val) >= 8 {
-			secretNames = append(secretNames, name)
+		if len(val) >= redact.MinSecretLen {
+			names = append(names, name)
 		}
 	}
-	sort.Strings(secretNames)
+	sort.Strings(names)
+	var needles []secretNeedle
+	overlap := convScanMinOverlap
+	for _, name := range names {
+		for _, form := range redact.EscapedForms(secrets[name]) {
+			if len(form) < redact.MinSecretLen {
+				continue
+			}
+			b := []byte(form)
+			needles = append(needles, secretNeedle{name: name, needle: b})
+			if len(b)-1 > overlap {
+				overlap = len(b) - 1
+			}
+		}
+	}
+	if overlap > convScanMaxOverlap {
+		overlap = convScanMaxOverlap
+	}
+	return needles, overlap
+}
 
+func clearSecretNeedles(needles []secretNeedle) {
+	for i := range needles {
+		clear(needles[i].needle)
+		needles[i].needle = nil
+	}
+}
+
+// scanConversationSecrets scans each collected conversation file in bounded
+// overlapping chunks for canonical credential formats (internal/redact) and
+// configured secret values (raw and escaped forms), enforcing ctx and the
+// aggregate byte budget maxBytes without ever including secret values.
+func scanConversationSecrets(ctx context.Context, root *os.Root, files []ConversationFile, maxBytes int64, agentKind string, secrets map[string]string) ([]ConversationFinding, error) {
+	pats, err := redact.Patterns()
+	if err != nil {
+		return nil, fmt.Errorf("load credential patterns: %w", err)
+	}
+	needles, overlap := buildSecretNeedles(secrets)
+	defer clearSecretNeedles(needles)
+
+	remaining := maxBytes
+	var scanned int64
 	var findings []ConversationFinding
 	for _, f := range files {
-		ff, err := scanOneConversationFile(root, f.SrcRel, secrets, secretNames)
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("scan conversation %s: %w", f.SrcRel, err)
+			}
+		}
+		if beforeScanConversationFile != nil {
+			beforeScanConversationFile(f.SrcRel)
+		}
+		ff, n, err := scanOneConversationFile(ctx, root, f.SrcRel, remaining, overlap, pats, needles)
 		if err != nil {
+			if errors.Is(err, errCopyTooBig) {
+				return nil, conversationTooBigError(agentKind, scanned+n, maxBytes)
+			}
 			return nil, err
+		}
+		scanned += n
+		if remaining >= 0 {
+			remaining -= n
 		}
 		findings = append(findings, ff...)
 	}
 	return findings, nil
 }
 
-func scanOneConversationFile(root *os.Root, rel string, secrets map[string]string, secretNames []string) ([]ConversationFinding, error) {
+func scanOneConversationFile(ctx context.Context, root *os.Root, rel string, limit int64, overlap int, pats []redact.Pattern, needles []secretNeedle) ([]ConversationFinding, int64, error) {
 	f, err := root.Open(rel)
 	if err != nil {
-		return nil, fmt.Errorf("scan conversation %s: %w", rel, err)
+		return nil, 0, fmt.Errorf("scan conversation %s: %w", rel, err)
 	}
 	defer f.Close()
 
-	const chunkSize = 64 << 10
-	const overlap = 256
-	buf := make([]byte, chunkSize)
-	var tail []byte
 	seen := map[string]bool{}
 	var findings []ConversationFinding
 	addFinding := func(kind string) {
@@ -141,30 +196,74 @@ func scanOneConversationFile(root *os.Root, rel string, secrets map[string]strin
 		}
 	}
 
+	n, err := scanSlidingStream(ctx, nil, f, rel, limit, overlap, func(window []byte) {
+		for _, pat := range pats {
+			if pat.Re.Match(window) {
+				kind := pat.Description
+				if pat.ID == "private-key-pem" {
+					kind = "private key"
+				}
+				if kind == "" {
+					kind = pat.ID
+				}
+				addFinding(kind)
+			}
+		}
+		if !seen["private key"] && pemPrivateKeyHeaderRe.Match(window) {
+			addFinding("private key")
+		}
+		for _, nd := range needles {
+			if bytes.Contains(window, nd.needle) {
+				addFinding("secret " + nd.name)
+			}
+		}
+	})
+	if err != nil {
+		return nil, n, err
+	}
+	return findings, n, nil
+}
+
+func scanSlidingStream(ctx context.Context, dst io.Writer, src io.Reader, rel string, limit int64, overlap int, onWindow func(window []byte)) (int64, error) {
+	if overlap < 0 {
+		overlap = 0
+	}
+	buf := make([]byte, convScanChunkSize)
+	defer clear(buf)
+	var tail []byte
+	defer func() { clear(tail) }()
+	var written int64
+
 	for {
-		n, rerr := f.Read(buf)
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return written, fmt.Errorf("read conversation %s: %w", rel, err)
+			}
+		}
+		n, rerr := src.Read(buf)
 		if n > 0 {
+			written += int64(n)
+			if limit >= 0 && written > limit {
+				return written, errCopyTooBig
+			}
+			if dst != nil {
+				if _, werr := dst.Write(buf[:n]); werr != nil {
+					return written, fmt.Errorf("write conversation %s: %w", rel, werr)
+				}
+			}
 			window := concatWindow(tail, buf[:n])
-			for _, pat := range transcriptSecretPatterns {
-				if pat.re.Match(window) {
-					addFinding(pat.kind)
-				}
-			}
-			for _, name := range secretNames {
-				if bytes.Contains(window, []byte(secrets[name])) {
-					addFinding("secret " + name)
-				}
-			}
+			onWindow(window)
 			tail = keepTail(tail, window, overlap)
+			clear(window)
 		}
 		if errors.Is(rerr, io.EOF) {
 			break
 		}
 		if rerr != nil {
-			return nil, fmt.Errorf("read conversation %s: %w", rel, rerr)
+			return written, fmt.Errorf("read conversation %s: %w", rel, rerr)
 		}
 	}
-	return findings, nil
+	return written, nil
 }
 
 func concatWindow(tail, chunk []byte) []byte {
@@ -180,66 +279,35 @@ func keepTail(dst, window []byte, overlap int) []byte {
 	return append(dst[:0], window...)
 }
 
-func sortedReviewSecrets(secrets map[string]string, minLen int) []string {
-	var names []string
-	for name, val := range secrets {
-		if len(val) >= minLen {
-			names = append(names, name)
-		}
+func copyAndReviewConvStream(ctx context.Context, dst io.Writer, src io.Reader, rel string, limit int64, secrets map[string]string) ([]review.Finding, int64, error) {
+	needles, overlap := buildSecretNeedles(secrets)
+	defer clearSecretNeedles(needles)
+	sentinel := []byte(review.DefaultSentinelPrefix)
+	if len(sentinel)-1 > overlap {
+		overlap = len(sentinel) - 1
 	}
-	sort.Strings(names)
-	return names
-}
 
-func scanReviewWindow(window, sentinel []byte, rel string, secrets map[string]string, secretNames []string, seen map[string]bool, findings *[]review.Finding) {
+	seen := map[string]bool{}
+	var findings []review.Finding
 	add := func(detail string) {
 		if !seen[detail] {
 			seen[detail] = true
-			*findings = append(*findings, review.Finding{Path: rel, Category: "secrets", Detail: detail})
+			findings = append(findings, review.Finding{Path: rel, Category: "secrets", Detail: detail})
 		}
 	}
-	if len(sentinel) > 0 && bytes.Contains(window, sentinel) {
-		add("contains a session sentinel")
-	}
-	for _, name := range secretNames {
-		if bytes.Contains(window, []byte(secrets[name])) {
-			add("contains secret " + name)
+
+	written, err := scanSlidingStream(ctx, dst, src, rel, limit, overlap, func(window []byte) {
+		if len(sentinel) > 0 && bytes.Contains(window, sentinel) {
+			add("contains a session sentinel")
 		}
-	}
-}
-
-func copyAndReviewConvStream(dst io.Writer, src io.Reader, rel string, limit int64, secrets map[string]string) ([]review.Finding, int64, error) {
-	secretNames := sortedReviewSecrets(secrets, 4)
-	sentinel := []byte(review.DefaultSentinelPrefix)
-
-	const chunkSize = 32 << 10
-	const overlap = 256
-	buf := make([]byte, chunkSize)
-	var tail []byte
-	var written int64
-	seen := map[string]bool{}
-	var findings []review.Finding
-
-	for {
-		n, rerr := src.Read(buf)
-		if n > 0 {
-			written += int64(n)
-			if written > limit {
-				return nil, written, errCopyTooBig
+		for _, nd := range needles {
+			if bytes.Contains(window, nd.needle) {
+				add("contains secret " + nd.name)
 			}
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return nil, written, fmt.Errorf("write conversation %s: %w", rel, werr)
-			}
-			window := concatWindow(tail, buf[:n])
-			scanReviewWindow(window, sentinel, rel, secrets, secretNames, seen, &findings)
-			tail = keepTail(tail, window, overlap)
 		}
-		if errors.Is(rerr, io.EOF) {
-			break
-		}
-		if rerr != nil {
-			return nil, written, fmt.Errorf("read conversation %s: %w", rel, rerr)
-		}
+	})
+	if err != nil {
+		return nil, written, err
 	}
 	return findings, written, nil
 }

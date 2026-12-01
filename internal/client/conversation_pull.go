@@ -282,7 +282,7 @@ func downloadAndCheckConversationFile(sc *sftp.Client, root *os.Root, f remoteCo
 		_ = root.Remove(tmpRel)
 	}
 
-	findings, written, rerr := copyAndReviewConvStream(out, rf, f.destRel, remaining, opt.Secrets)
+	findings, written, rerr := copyAndReviewConvStream(context.Background(), out, rf, f.destRel, remaining, opt.Secrets)
 	if rerr != nil {
 		rmTmp()
 		if errors.Is(rerr, errCopyTooBig) {

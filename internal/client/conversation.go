@@ -1,8 +1,10 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -69,7 +71,7 @@ func (p *PreparedConversation) FindingSummary() string {
 // contents, so callers can fail fast before dialling SSH while scanning
 // transcript bytes only once during PrepareMirrorFolderWithOptions.
 func CheckProjectConversations(homeDir, projectDir, guestCwd, agentKind string, maxBytes int64) error {
-	_, err := collectProjectConversations(homeDir, projectDir, guestCwd, agentKind, maxBytes, nil, false)
+	_, err := collectProjectConversations(context.Background(), homeDir, projectDir, guestCwd, agentKind, maxBytes, nil, false)
 	return err
 }
 
@@ -78,10 +80,16 @@ func CheckProjectConversations(homeDir, projectDir, guestCwd, agentKind string, 
 // It enforces os.OpenRoot(homeDir), paste-guard path checks, size/entry caps,
 // and scans transcripts for pasted secrets (decision 0067).
 func CollectProjectConversations(homeDir, projectDir, guestCwd, agentKind string, maxBytes int64, secrets map[string]string) (*PreparedConversation, error) {
-	return collectProjectConversations(homeDir, projectDir, guestCwd, agentKind, maxBytes, secrets, true)
+	return CollectProjectConversationsContext(context.Background(), homeDir, projectDir, guestCwd, agentKind, maxBytes, secrets)
 }
 
-func collectProjectConversations(homeDir, projectDir, guestCwd, agentKind string, maxBytes int64, secrets map[string]string, scanSecrets bool) (*PreparedConversation, error) {
+// CollectProjectConversationsContext behaves like CollectProjectConversations
+// while honouring ctx cancellation during collection and secret scanning.
+func CollectProjectConversationsContext(ctx context.Context, homeDir, projectDir, guestCwd, agentKind string, maxBytes int64, secrets map[string]string) (*PreparedConversation, error) {
+	return collectProjectConversations(ctx, homeDir, projectDir, guestCwd, agentKind, maxBytes, secrets, true)
+}
+
+func collectProjectConversations(ctx context.Context, homeDir, projectDir, guestCwd, agentKind string, maxBytes int64, secrets map[string]string, scanSecrets bool) (*PreparedConversation, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultCPMaxBytes
 	}
@@ -129,6 +137,7 @@ func collectProjectConversations(homeDir, projectDir, guestCwd, agentKind string
 	defer root.Close()
 
 	c := &convCollector{
+		ctx:        ctx,
 		homeDir:    homeDir,
 		agent:      agent,
 		baseDir:    baseDir,
@@ -161,7 +170,7 @@ func collectProjectConversations(homeDir, projectDir, guestCwd, agentKind string
 
 	var findings []ConversationFinding
 	if scanSecrets {
-		findings, err = scanConversationSecrets(root, c.files, secrets)
+		findings, err = scanConversationSecrets(ctx, root, c.files, maxBytes, agent.Kind, secrets)
 		if err != nil {
 			return nil, err
 		}
@@ -210,16 +219,66 @@ func candidateProjectPaths(projectDir, guestCwd string) []string {
 	return out
 }
 
+const (
+	defaultWalkMaxDepth      = 64
+	defaultMaxSkippedEntries = 256
+	localReadDirBatchSize    = 256
+)
+
 type convCollector struct {
-	homeDir    string
-	agent      agents.Agent
-	baseDir    string
-	maxBytes   int64
-	maxEntries int
-	root       *os.Root
-	files      []ConversationFile
-	totalBytes int64
-	skipped    []string
+	ctx           context.Context
+	homeDir       string
+	agent         agents.Agent
+	baseDir       string
+	maxBytes      int64
+	maxEntries    int
+	visited       int
+	root          *os.Root
+	files         []ConversationFile
+	totalBytes    int64
+	skipped       []string
+	skippedCapped bool
+}
+
+func (c *convCollector) addSkipped(note string) {
+	if len(c.skipped) < defaultMaxSkippedEntries {
+		c.skipped = append(c.skipped, note)
+		return
+	}
+	if !c.skippedCapped {
+		c.skippedCapped = true
+		c.skipped = append(c.skipped, "... (additional skipped entries omitted)")
+	}
+}
+
+func (c *convCollector) recordVisit() error {
+	if c.ctx != nil {
+		if err := c.ctx.Err(); err != nil {
+			return err
+		}
+	}
+	c.visited++
+	if c.visited > c.maxEntries {
+		return &UserError{
+			Msg:  fmt.Sprintf("local %s conversation holds more than %d entries", c.agent.Kind, c.maxEntries),
+			Hint: fmt.Sprintf("Archive older transcripts or start a fresh session with %s run %s.", brand.Name, c.agent.Kind),
+			Code: "cp_too_big",
+			Kind: KindRefused,
+		}
+	}
+	return nil
+}
+
+func (c *convCollector) checkDepth(depth int) error {
+	if depth > defaultWalkMaxDepth {
+		return &UserError{
+			Msg:  fmt.Sprintf("local %s conversation folders exceed maximum depth (%d)", c.agent.Kind, defaultWalkMaxDepth),
+			Hint: fmt.Sprintf("Archive older transcripts or start a fresh session with %s run %s.", brand.Name, c.agent.Kind),
+			Code: "cp_too_big",
+			Kind: KindRefused,
+		}
+	}
+	return nil
 }
 
 func (c *convCollector) collectSlugDir(candidates []string, guestCwd string) error {
@@ -243,25 +302,49 @@ func (c *convCollector) collectSlugDir(candidates []string, guestCwd string) err
 	if srcSlug == "" {
 		return nil
 	}
-	return c.walkSubtree(path.Join(c.baseDir, srcSlug), path.Join(c.baseDir, targetSlug))
+	return c.walkSubtree(path.Join(c.baseDir, srcSlug), path.Join(c.baseDir, targetSlug), 0)
 }
 
-func (c *convCollector) walkSubtree(srcDir, dstDir string) error {
-	entries, err := fs.ReadDir(c.root.FS(), srcDir)
+func forEachRootDirEntry(root *os.Root, dir string, fn func(fs.DirEntry) error) error {
+	f, err := root.Open(dir)
 	if err != nil {
-		return fmt.Errorf("read conversation folder %s: %w", srcDir, err)
+		return fmt.Errorf("read conversation folder %s: %w", dir, err)
 	}
-	for _, e := range entries {
+	defer f.Close()
+	for {
+		batch, rerr := f.ReadDir(localReadDirBatchSize)
+		for _, e := range batch {
+			if err := fn(e); err != nil {
+				return err
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			return nil
+		}
+		if rerr != nil {
+			return fmt.Errorf("read conversation folder %s: %w", dir, rerr)
+		}
+	}
+}
+
+func (c *convCollector) walkSubtree(srcDir, dstDir string, depth int) error {
+	if err := c.checkDepth(depth); err != nil {
+		return err
+	}
+	return forEachRootDirEntry(c.root, srcDir, func(e fs.DirEntry) error {
+		if err := c.recordVisit(); err != nil {
+			return err
+		}
 		name := e.Name()
 		childSrc := srcDir + "/" + name
 		childDst := dstDir + "/" + name
 		fi, err := c.root.Lstat(childSrc)
 		if err != nil {
-			continue
+			return nil
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
-			c.skipped = append(c.skipped, childSrc+" (symbolic link)")
-			continue
+			c.addSkipped(childSrc + " (symbolic link)")
+			return nil
 		}
 		fullLocal := filepath.Join(c.homeDir, filepath.FromSlash(childSrc))
 		if why := CheckSensitiveLocalPath(fullLocal); why != "" {
@@ -273,20 +356,14 @@ func (c *convCollector) walkSubtree(srcDir, dstDir string) error {
 			}
 		}
 		if fi.IsDir() {
-			if err := c.walkSubtree(childSrc, childDst); err != nil {
-				return err
-			}
-			continue
+			return c.walkSubtree(childSrc, childDst, depth+1)
 		}
 		if !fi.Mode().IsRegular() {
-			c.skipped = append(c.skipped, childSrc+" (special file)")
-			continue
+			c.addSkipped(childSrc + " (special file)")
+			return nil
 		}
-		if err := c.addFile(childSrc, childDst, fi.Size()); err != nil {
-			return err
-		}
-	}
-	return nil
+		return c.addFile(childSrc, childDst, fi.Size())
+	})
 }
 
 func (c *convCollector) collectJSONLCWD(candidates []string, suffix string) error {
@@ -298,40 +375,39 @@ func (c *convCollector) collectJSONLCWD(candidates []string, suffix string) erro
 	for _, cand := range candidates {
 		want[cand] = true
 	}
-	return c.walkJSONL(c.baseDir, suffix, want)
+	return c.walkJSONL(c.baseDir, suffix, want, 0)
 }
 
-func (c *convCollector) walkJSONL(dir, suffix string, want map[string]bool) error {
-	entries, err := fs.ReadDir(c.root.FS(), dir)
-	if err != nil {
-		return fmt.Errorf("read conversation folder %s: %w", dir, err)
+func (c *convCollector) walkJSONL(dir, suffix string, want map[string]bool, depth int) error {
+	if err := c.checkDepth(depth); err != nil {
+		return err
 	}
-	for _, e := range entries {
+	return forEachRootDirEntry(c.root, dir, func(e fs.DirEntry) error {
+		if err := c.recordVisit(); err != nil {
+			return err
+		}
 		name := e.Name()
 		child := dir + "/" + name
 		fi, err := c.root.Lstat(child)
 		if err != nil {
-			continue
+			return nil
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
-			c.skipped = append(c.skipped, child+" (symbolic link)")
-			continue
+			c.addSkipped(child + " (symbolic link)")
+			return nil
 		}
 		if fi.IsDir() {
-			if err := c.walkJSONL(child, suffix, want); err != nil {
-				return err
-			}
-			continue
+			return c.walkJSONL(child, suffix, want, depth+1)
 		}
 		if !fi.Mode().IsRegular() {
-			continue
+			return nil
 		}
 		if suffix != "" && !strings.HasSuffix(strings.ToLower(name), strings.ToLower(suffix)) {
-			continue
+			return nil
 		}
 		matched, err := jsonlMatchesCWD(c.root, child, want)
 		if err != nil || !matched {
-			continue
+			return nil
 		}
 		fullLocal := filepath.Join(c.homeDir, filepath.FromSlash(child))
 		if why := CheckSensitiveLocalPath(fullLocal); why != "" {
@@ -342,11 +418,17 @@ func (c *convCollector) walkJSONL(dir, suffix string, want map[string]bool) erro
 				Kind: KindRefused,
 			}
 		}
-		if err := c.addFile(child, child, fi.Size()); err != nil {
-			return err
-		}
+		return c.addFile(child, child, fi.Size())
+	})
+}
+
+func conversationTooBigError(agentKind string, totalBytes, maxBytes int64) error {
+	return &UserError{
+		Msg:  fmt.Sprintf("local %s conversation holds %s, above sandbox.cp_max (%s)", agentKind, formatCopySize(totalBytes), formatCopySize(maxBytes)),
+		Hint: "Raise [sandbox] cp_max in config.toml, or archive older local transcripts.",
+		Code: "cp_too_big",
+		Kind: KindRefused,
 	}
-	return nil
 }
 
 func (c *convCollector) addFile(srcRel, dstRel string, size int64) error {
@@ -369,12 +451,7 @@ func (c *convCollector) addFile(srcRel, dstRel string, size int64) error {
 	}
 	c.totalBytes += size
 	if c.totalBytes > c.maxBytes {
-		return &UserError{
-			Msg:  fmt.Sprintf("local %s conversation holds %s, above sandbox.cp_max (%s)", c.agent.Kind, formatCopySize(c.totalBytes), formatCopySize(c.maxBytes)),
-			Hint: "Raise [sandbox] cp_max in config.toml, or archive older local transcripts.",
-			Code: "cp_too_big",
-			Kind: KindRefused,
-		}
+		return conversationTooBigError(c.agent.Kind, c.totalBytes, c.maxBytes)
 	}
 	c.files = append(c.files, ConversationFile{SrcRel: srcRel, DestRel: cleanDst, Size: size})
 	return nil
