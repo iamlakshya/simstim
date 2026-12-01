@@ -86,11 +86,22 @@ func startRecording(emu *vt.SafeEmulator, lock *sync.Mutex) *recording {
 	return r
 }
 
+// signalStop asks the sampler goroutine to exit without waiting for it.
+// Safe to call more than once.
+func (r *recording) signalStop() {
+	r.stopOnce.Do(func() { close(r.stop) })
+}
+
+// wait blocks until the sampler goroutine has exited.
+func (r *recording) wait() {
+	<-r.done
+}
+
 // stopAndWait stops the sampler goroutine and waits for it to exit. It is
 // safe to call more than once.
 func (r *recording) stopAndWait() {
-	r.stopOnce.Do(func() { close(r.stop) })
-	<-r.done
+	r.signalStop()
+	r.wait()
 }
 
 // output keeps a bounded chunk of the program's output for the cast.

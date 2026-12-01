@@ -88,6 +88,7 @@ type run struct {
 	x, cells int
 	text     strings.Builder
 	look     look
+	isSymbol bool
 }
 
 // svgScreen draws the emulator's screen as a terminal window.
@@ -179,19 +180,14 @@ func rowRuns(emu *vt.SafeEmulator, y, w int) []*run {
 		// the text after it.
 		symbol := len(content) > 1 && !isBoxDrawing(content)
 		last := len(runs) - 1
-		if last < 0 || runs[last].look != lk || symbol || runs[last].symbol() {
-			runs = append(runs, &run{x: x, look: lk})
+		if last < 0 || runs[last].look != lk || symbol || runs[last].isSymbol {
+			runs = append(runs, &run{x: x, look: lk, isSymbol: symbol})
 			last++
 		}
 		runs[last].text.WriteString(content)
 		runs[last].cells += cells
 	}
 	return runs
-}
-
-func (r *run) symbol() bool {
-	t := r.text.String()
-	return len(t) > 1 && r.cells == 1 && !isBoxDrawing(t)
 }
 
 // isBoxDrawing is true for the line characters, which every monospace font

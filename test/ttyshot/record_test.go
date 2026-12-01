@@ -175,3 +175,26 @@ func TestPieceCSSGuardsNonPositiveDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestSVGIsolatesWideGlyphFromFollowingASCII(t *testing.T) {
+	emu := vt.NewSafeEmulator(10, 1)
+	_, _ = emu.Write([]byte("🔒A"))
+	runs := rowRuns(emu, 0, 10)
+	if len(runs) < 2 {
+		t.Fatalf("rowRuns(\"🔒A\") merged into %d run(s); want separate runs for wide glyph and ASCII", len(runs))
+	}
+	if runs[0].text.String() != "🔒" || runs[0].cells != 2 || !runs[0].isSymbol {
+		t.Fatalf("runs[0] = {text:%q cells:%d isSymbol:%v}, want {text:\"🔒\" cells:2 isSymbol:true}",
+			runs[0].text.String(), runs[0].cells, runs[0].isSymbol)
+	}
+	if !strings.HasPrefix(runs[1].text.String(), "A") || runs[1].x != 2 {
+		t.Fatalf("runs[1] = {x:%d text:%q}, want x=2 starting with 'A'", runs[1].x, runs[1].text.String())
+	}
+	rowSVG := svgRows(emu)[0]
+	if strings.Contains(rowSVG, ">🔒A") {
+		t.Fatalf("svgRows merged wide glyph and following ASCII into one <text>:\n%s", rowSVG)
+	}
+	if !strings.Contains(rowSVG, ">🔒</text>") || !strings.Contains(rowSVG, ">A") {
+		t.Fatalf("svgRows missing isolated wide glyph or ASCII <text>:\n%s", rowSVG)
+	}
+}

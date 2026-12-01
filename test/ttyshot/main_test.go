@@ -146,3 +146,37 @@ func TestRunCLIErrorsIncludeTryHint(t *testing.T) {
 		t.Fatalf("bad script = %d, stderr=%q", code, stderr.String())
 	}
 }
+
+func TestCloseDoesNotDeadlockWithRecordingWhenChildIgnoresReplies(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY tests require POSIX")
+	}
+	// Spawn a child that continuously emits terminal DA/DSR queries without
+	// reading its stdin so the PTY input buffer fills and emu.Write stalls
+	// holding tm.mu until close() kills the child and closes ptmx.
+	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c",
+		`stty raw -echo 2>/dev/null || true; while printf '\033[c\033[6n\033[c\033[6n\033[c\033[6n\033[c\033[6n'; do :; done`)
+	tm, err := start(cmd, 80, 24)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if err := tm.do("record", "start"); err != nil {
+		tm.close()
+		t.Fatalf("record start: %v", err)
+	}
+	// Let the child saturate the PTY reply buffer so pump() holds tm.mu.
+	time.Sleep(150 * time.Millisecond)
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		tm.close()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = tm.ptmx.Close()
+		t.Fatal("tm.close() deadlocked with active recording while child ignored terminal replies")
+	}
+}
