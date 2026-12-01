@@ -27,10 +27,9 @@ const CPUsAuto = -1
 const MemorySizes = "512M, 4G, 4Gi, 4GiB, 4GB or 1.5G"
 
 var (
-	// memorySize is a size as systemd reads MemoryMax=: a number and a unit,
-	// K, M, G or T, in powers of 1024. "Gi", "GiB" and "GB" mean the same as
-	// "G".
-	memorySize = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?) ?([kmgt])(?:ib?|b)?$`)
+	// sizeWithUnit matches a non-negative decimal number and a binary unit
+	// suffix (B, K, M, G or T, with optional i/ib/b).
+	sizeWithUnit = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?) ?(b|[kmgt](?:ib?|b)?)$`)
 	// bareNumber is a size without its unit.
 	bareNumber = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?$`)
 	// errSizeTooSmall marks a size that comes to less than one byte.
@@ -41,9 +40,13 @@ var (
 // "4GiB" or "1.5G". Case does not matter. A size needs its unit, and must come
 // to at least one byte.
 func ParseSize(v string) (int64, error) {
+	return parseBinarySize(v, false, false)
+}
+
+func parseBinarySize(v string, allowBytesUnit, allowZero bool) (int64, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
-	m := memorySize.FindStringSubmatch(s)
-	if m == nil {
+	m := sizeWithUnit.FindStringSubmatch(s)
+	if m == nil || (!allowBytesUnit && m[2] == "b") {
 		if bareNumber.MatchString(s) {
 			return 0, fmt.Errorf("%q has no unit", v)
 		}
@@ -53,8 +56,15 @@ func ParseSize(v string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("%q is not a size", v)
 	}
-	shift := 10 * (strings.Index("kmgt", m[2]) + 1)
-	bytes := n * float64(int64(1)<<shift)
+	if n == 0 && allowZero {
+		return 0, nil
+	}
+	var mult float64 = 1
+	if m[2] != "b" {
+		shift := 10 * (strings.IndexByte("kmgt", m[2][0]) + 1)
+		mult = float64(int64(1) << shift)
+	}
+	bytes := n * mult
 	switch {
 	case bytes >= 1<<62:
 		return 0, fmt.Errorf("%q is too big", v)

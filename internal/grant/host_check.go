@@ -44,12 +44,7 @@ type HostCheckResult struct {
 
 // CheckDoor reports whether door is one of the eight policy doors (spec 7).
 func CheckDoor(door string) bool {
-	for _, d := range api.ValidDoors {
-		if d == door {
-			return true
-		}
-	}
-	return false
+	return api.IsValidDoor(door)
 }
 
 // CheckHost validates a network policy target (host, host:port, wildcard,
@@ -111,7 +106,7 @@ func CheckDoorTarget(door, target string, isDeny, allowIDN bool) (HostCheckResul
 		return HostCheckResult{}, &TargetError{
 			Code:    "bad_door",
 			Message: fmt.Sprintf("unknown policy door %q", door),
-			Hint:    "Use one of: " + strings.Join(api.ValidDoors, ", ") + ".",
+			Hint:    "Use one of: " + strings.Join(api.ValidDoors(), ", ") + ".",
 		}
 	}
 	t := strings.TrimSpace(target)

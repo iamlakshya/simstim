@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,8 +35,7 @@ const (
 	EventSessionRemoved  = "session_removed"
 )
 
-// WatchEventKinds lists every event kind emitted by `events.watch` in spec order.
-var WatchEventKinds = []string{
+var watchEventKinds = []string{
 	EventStateChanged,
 	EventNeedsInput,
 	EventTurnDone,
@@ -50,6 +50,17 @@ var WatchEventKinds = []string{
 	EventSetupDone,
 	EventSetupFailed,
 	EventSessionRemoved,
+}
+
+// WatchEventKinds returns a defensive copy of every event kind emitted by
+// `events.watch` in spec order.
+func WatchEventKinds() []string {
+	return slices.Clone(watchEventKinds)
+}
+
+// IsWatchEventKind reports whether kind is a known `events.watch` event kind.
+func IsWatchEventKind(kind string) bool {
+	return slices.Contains(watchEventKinds, kind)
 }
 
 // WatchEvent is one session or sandbox event streamed by `events.watch`

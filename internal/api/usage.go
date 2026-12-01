@@ -3,8 +3,6 @@ package api
 import (
 	"fmt"
 	"maps"
-	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -98,8 +96,6 @@ func UploadBudgetMessage(raw string) string {
 	return fmt.Sprintf(`network.upload_budget is %q, and it must be "0" or a size such as "16M".`, raw)
 }
 
-var uploadBudgetSize = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?) ?(b|[kmgt](?:ib?|b)?)$`)
-
 // ParseUploadBudget validates network.upload_budget (spec 7.2: empty defaults
 // to "16M", "0" disables the cap, and positive sizes use powers of 1024 such
 // as "512K", "16M", "16MiB" or "1G").
@@ -108,38 +104,15 @@ func ParseUploadBudget(raw string) (bytes int64, canonical string, err error) {
 	if trimmed == "" {
 		return DefaultUploadBudgetBytes, DefaultUploadBudget, nil
 	}
-	s := strings.ToLower(trimmed)
-	if s == "0" || s == "0b" || s == "0k" || s == "0m" || s == "0g" {
+	if trimmed == "0" {
 		return 0, "0", nil
 	}
-	m := uploadBudgetSize.FindStringSubmatch(s)
-	if m == nil {
-		return 0, "", fmt.Errorf("%s Try: %s", UploadBudgetMessage(raw), UploadBudgetHint)
-	}
-	n, convErr := strconv.ParseFloat(m[1], 64)
-	if convErr != nil || n < 0 {
+	n, perr := parseBinarySize(trimmed, true, true)
+	if perr != nil {
 		return 0, "", fmt.Errorf("%s Try: %s", UploadBudgetMessage(raw), UploadBudgetHint)
 	}
 	if n == 0 {
 		return 0, "0", nil
 	}
-	unit := m[2]
-	var mult float64 = 1
-	switch unit[0] {
-	case 'b':
-		mult = 1
-	case 'k':
-		mult = 1 << 10
-	case 'm':
-		mult = 1 << 20
-	case 'g':
-		mult = 1 << 30
-	case 't':
-		mult = 1 << 40
-	}
-	val := n * mult
-	if val < 1 || val >= 1<<62 {
-		return 0, "", fmt.Errorf("%s Try: %s", UploadBudgetMessage(raw), UploadBudgetHint)
-	}
-	return int64(val), trimmed, nil
+	return n, trimmed, nil
 }

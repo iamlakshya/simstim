@@ -27,6 +27,8 @@ func TestParseUploadBudget(t *testing.T) {
 		{"  ", DefaultUploadBudgetBytes, DefaultUploadBudget},
 		{"0", 0, "0"},
 		{"0M", 0, "0"},
+		{"0t", 0, "0"},
+		{"0.0GiB", 0, "0"},
 		{"512B", 512, "512B"},
 		{"64K", 64 << 10, "64K"},
 		{"16M", 16 << 20, "16M"},

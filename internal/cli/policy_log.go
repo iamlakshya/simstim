@@ -36,7 +36,7 @@ func policyLogCmd() *cobra.Command {
 		},
 	}
 	addIn(cmd, &in, "the session whose audit log to read")
-	cmd.Flags().StringVar(&door, "door", "", "only entries for one door: "+strings.Join(api.PolicyLogDoors, ", "))
+	cmd.Flags().StringVar(&door, "door", "", "only entries for one door: "+strings.Join(api.PolicyLogDoors(), ", "))
 	addSince(cmd, &since, "only entries newer than a duration (such as 1h) or RFC 3339 timestamp")
 	addFollow(cmd, &follow, "keep watching and print new audit entries as they happen")
 	addJSON(cmd, &asJSON)
@@ -68,7 +68,7 @@ func validatePolicyLogFlags(in, door, since string) (cleanIn, cleanDoor, cleanSi
 	if cleanDoor != "" && !api.ValidPolicyLogDoor(cleanDoor) {
 		return "", "", "", &client.UserError{
 			Msg:  fmt.Sprintf("unknown policy log door %q", cleanDoor),
-			Hint: "Use one of: " + strings.Join(api.PolicyLogDoors, ", ") + ".",
+			Hint: "Use one of: " + strings.Join(api.PolicyLogDoors(), ", ") + ".",
 			Code: "bad_value",
 			Kind: client.KindUsage,
 		}

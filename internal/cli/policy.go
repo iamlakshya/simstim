@@ -146,7 +146,7 @@ func parseDoorAndTarget(args []string) (door, target string, err error) {
 	if !grant.CheckDoor(door) {
 		return "", "", &client.UserError{
 			Msg:  fmt.Sprintf("unsupported policy door %q", args[0]),
-			Hint: "Use one of: " + strings.Join(api.ValidDoors, ", ") + ", or leave out the door for net.",
+			Hint: "Use one of: " + strings.Join(api.ValidDoors(), ", ") + ", or leave out the door for net.",
 			Code: "bad_door",
 			Kind: client.KindUsage,
 		}

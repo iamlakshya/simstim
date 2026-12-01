@@ -84,5 +84,10 @@ func HealthBlocksLevel(h Health, needLevel string) bool {
 	if need == "" {
 		return true
 	}
-	return levelRank(need) >= levelRank(scope)
+	scopeRank := WallLevelRank(CanonicalWallLevel(scope))
+	needRank := WallLevelRank(CanonicalWallLevel(need))
+	if scopeRank < 0 || needRank < 0 {
+		return true
+	}
+	return needRank >= scopeRank
 }

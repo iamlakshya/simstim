@@ -262,3 +262,38 @@ func TestKVMStaleGroup(t *testing.T) {
 		})
 	}
 }
+
+func TestWallLevelRankingAndAliases(t *testing.T) {
+	for _, tc := range []struct {
+		in        string
+		wantCanon string
+		wantRank  int
+	}{
+		{LevelNone, LevelNone, 0},
+		{LevelProcess, LevelProcess, 1},
+		{LevelGVisor, LevelGVisor, 2},
+		{LevelMicroVM, LevelMicroVM, 3},
+		{"vz", LevelMicroVM, -1}, // alias translates via CanonicalWallLevel, not raw WallLevelRank
+		{"unknown", "", -1},
+	} {
+		if got := CanonicalWallLevel(tc.in); got != tc.wantCanon {
+			t.Errorf("CanonicalWallLevel(%q) = %q, want %q", tc.in, got, tc.wantCanon)
+		}
+		if got := WallLevelRank(tc.in); got != tc.wantRank {
+			t.Errorf("WallLevelRank(%q) = %d, want %d", tc.in, got, tc.wantRank)
+		}
+	}
+	if got := WallLevelRank(CanonicalWallLevel("vz")); got != 3 {
+		t.Errorf("WallLevelRank(CanonicalWallLevel(\"vz\")) = %d, want 3", got)
+	}
+	hMicro := Health{Severity: "blocks_new", Level: LevelMicroVM}
+	if !HealthBlocksLevel(hMicro, "vz") {
+		t.Error("HealthBlocksLevel(microvm, vz) = false, want true")
+	}
+	if HealthBlocksLevel(hMicro, LevelGVisor) {
+		t.Error("HealthBlocksLevel(microvm, gvisor) = true, want false")
+	}
+	if !HealthBlocksLevel(Health{Severity: "blocks_new", Level: "future_level"}, LevelProcess) {
+		t.Error("HealthBlocksLevel(unknown scope, process) = false, want fail-closed true")
+	}
+}

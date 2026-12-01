@@ -46,3 +46,35 @@ func TestParseRunDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestVocabularyAccessorsReturnDefensiveCopies(t *testing.T) {
+	doors := ValidDoors()
+	if len(doors) == 0 || !IsValidDoor(doors[0]) {
+		t.Fatalf("ValidDoors() = %v", doors)
+	}
+	origDoor := doors[0]
+	doors[0] = "mutated"
+	if ValidDoors()[0] != origDoor || IsValidDoor("mutated") {
+		t.Fatal("mutating ValidDoors() leaked into package vocabulary")
+	}
+
+	logDoors := PolicyLogDoors()
+	if len(logDoors) == 0 || !ValidPolicyLogDoor(logDoors[0]) {
+		t.Fatalf("PolicyLogDoors() = %v", logDoors)
+	}
+	origLogDoor := logDoors[0]
+	logDoors[0] = "mutated"
+	if PolicyLogDoors()[0] != origLogDoor || ValidPolicyLogDoor("mutated") {
+		t.Fatal("mutating PolicyLogDoors() leaked into package vocabulary")
+	}
+
+	kinds := WatchEventKinds()
+	if len(kinds) == 0 || !IsWatchEventKind(kinds[0]) {
+		t.Fatalf("WatchEventKinds() = %v", kinds)
+	}
+	origKind := kinds[0]
+	kinds[0] = "mutated"
+	if WatchEventKinds()[0] != origKind || IsWatchEventKind("mutated") {
+		t.Fatal("mutating WatchEventKinds() leaked into package vocabulary")
+	}
+}

@@ -86,6 +86,21 @@ func WallLevelRank(s string) int {
 	return int(lvl)
 }
 
+// CanonicalWallLevel translates known wall driver aliases (such as "vz") to
+// their canonical wall level name ("none", "process", "gvisor" or "microvm"),
+// returning "" if s is not a known wall level or alias.
+func CanonicalWallLevel(s string) string {
+	norm := strings.ToLower(strings.TrimSpace(s))
+	if norm == "vz" {
+		norm = LevelMicroVM
+	}
+	lvl, err := ParseLevel(norm)
+	if err != nil {
+		return ""
+	}
+	return lvl.String()
+}
+
 // ParseWallLevel validates "none", "process", "gvisor" or "microvm" and
 // returns its canonical name and strength rank (0..3).
 func ParseWallLevel(s string) (canonical string, rank int, err error) {

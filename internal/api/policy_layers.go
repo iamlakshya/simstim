@@ -1,6 +1,9 @@
 package api
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // LayerKind identifies one policy layer in precedence order (isolation spec 8.2).
 type LayerKind string
@@ -17,8 +20,7 @@ const (
 	LayerLockdown LayerKind = "lockdown"
 )
 
-// ValidDoors lists every policy door word in stable display order.
-var ValidDoors = []string{
+var validDoors = []string{
 	string(DoorNet),
 	string(DoorPush),
 	string(DoorMount),
@@ -27,6 +29,17 @@ var ValidDoors = []string{
 	string(DoorPort),
 	string(DoorPaste),
 	string(DoorDevice),
+}
+
+// ValidDoors returns a defensive copy of every policy door word in stable
+// display order.
+func ValidDoors() []string {
+	return slices.Clone(validDoors)
+}
+
+// IsValidDoor reports whether door is one of the known policy door words.
+func IsValidDoor(door string) bool {
+	return slices.Contains(validDoors, door)
 }
 
 // Rule is a single allow or deny rule from one policy layer (spec 8.2, 9.1).

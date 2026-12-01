@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -35,9 +36,6 @@ const (
 	NetworkSource         = "network"
 	DefaultPolicyDoor     = "net"
 	PolicySnapshotVersion = 1
-	// NoKVMVirtHint is printed by host doctor when /dev/kvm is absent and
-	// /proc/cpuinfo lacks both vmx and svm flags (isolation spec 18.5).
-	NoKVMVirtHint = "give the VM the host's CPU type. On Proxmox: qm set <vmid> --cpu host"
 )
 
 // NetworkUnknownMessage formats the validation error message for network.unknown.
@@ -279,8 +277,13 @@ type PolicyLockdownResult struct {
 	Failed  []string `json:"failed,omitempty"`
 }
 
-// PolicyLogDoors lists the valid --door filter words for policy log (spec 9.1).
-var PolicyLogDoors = []string{"net", "model", "push", "pull", "port", "ssh", "exec", "sftp", "secret", "wall"}
+var policyLogDoors = []string{"net", "model", "push", "pull", "port", "ssh", "exec", "sftp", "secret", "wall"}
+
+// PolicyLogDoors returns a defensive copy of the valid --door filter words for
+// policy log (spec 9.1).
+func PolicyLogDoors() []string {
+	return slices.Clone(policyLogDoors)
+}
 
 // PolicyLogEntry is one line from a walled session's trusted audit log
 // (isolation spec 9.1). It never carries secret values or terminal output.
@@ -316,13 +319,7 @@ type PolicyLogResult struct {
 
 // ValidPolicyLogDoor reports whether door is a known policy log door filter.
 func ValidPolicyLogDoor(door string) bool {
-	d := strings.ToLower(strings.TrimSpace(door))
-	for _, k := range PolicyLogDoors {
-		if k == d {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(policyLogDoors, strings.ToLower(strings.TrimSpace(door)))
 }
 
 // AuditEventDoor maps a supervisor audit event name to its door category for
@@ -370,41 +367,4 @@ func PolicyRuleID(layerKind, layerName, action, door, target, mode string) strin
 	))
 	enc := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
 	return "g" + enc[:6]
-}
-
-// NormalizeRepoOrigin strips scheme, userinfo, scp colon and .git suffix from a
-// git remote URL, putting the host in lower case while keeping the case of the
-// path so it matches [repos."<name>"] keys in config.toml (isolation spec 18.2).
-func NormalizeRepoOrigin(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	hadScheme := false
-	if scheme, rest, ok := strings.Cut(s, "://"); ok {
-		switch strings.ToLower(scheme) {
-		case "https", "http", "ssh", "git":
-			s = rest
-			hadScheme = true
-		}
-	}
-	if !strings.Contains(s, "://") {
-		slash := strings.IndexByte(s, '/')
-		if at := strings.IndexByte(s, '@'); at >= 0 && (slash < 0 || at < slash) {
-			s = s[at+1:]
-		}
-		if !hadScheme {
-			if host, path, hasColon := strings.Cut(s, ":"); hasColon && !strings.Contains(host, "/") {
-				s = host + "/" + strings.TrimPrefix(path, "/")
-			}
-		}
-	}
-	s = strings.TrimSuffix(s, "/")
-	s = strings.TrimSuffix(s, ".git")
-	s = strings.TrimSuffix(s, "/")
-	s = strings.TrimSpace(s)
-	if host, path, ok := strings.Cut(s, "/"); ok {
-		return strings.ToLower(host) + "/" + path
-	}
-	return strings.ToLower(s)
 }

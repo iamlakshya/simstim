@@ -124,7 +124,7 @@ func parsePolicyLogRequest(raw json.RawMessage) (args api.PolicyLogArgs, targetI
 	if door != "" && !api.ValidPolicyLogDoor(door) {
 		return args, "", "", time.Time{}, UserError("bad_value",
 			fmt.Sprintf("unknown policy log door %q", args.Door),
-			"Use one of: "+strings.Join(api.PolicyLogDoors, ", ")+".")
+			"Use one of: "+strings.Join(api.PolicyLogDoors(), ", ")+".")
 	}
 	since, err = parsePolicyLogSince(args.Since, time.Now().UTC())
 	if err != nil {

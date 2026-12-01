@@ -1,5 +1,7 @@
 package api
 
+import "strings"
+
 // GitOpRepoInfo is the host helper's git operation that describes the git
 // repository of a folder. The client runs it over SSH as
 // `<helper> git-op repo.info`, with a RepoInfoArgs on stdin. The helper
@@ -61,4 +63,41 @@ func IsValidGitOID(s string) bool {
 		}
 	}
 	return true
+}
+
+// NormalizeRepoOrigin strips scheme, userinfo, scp colon and .git suffix from a
+// git remote URL, putting the host in lower case while keeping the case of the
+// path so it matches [repos."<name>"] keys in config.toml (isolation spec 18.2).
+func NormalizeRepoOrigin(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	hadScheme := false
+	if scheme, rest, ok := strings.Cut(s, "://"); ok {
+		switch strings.ToLower(scheme) {
+		case "https", "http", "ssh", "git":
+			s = rest
+			hadScheme = true
+		}
+	}
+	if !strings.Contains(s, "://") {
+		slash := strings.IndexByte(s, '/')
+		if at := strings.IndexByte(s, '@'); at >= 0 && (slash < 0 || at < slash) {
+			s = s[at+1:]
+		}
+		if !hadScheme {
+			if host, path, hasColon := strings.Cut(s, ":"); hasColon && !strings.Contains(host, "/") {
+				s = host + "/" + strings.TrimPrefix(path, "/")
+			}
+		}
+	}
+	s = strings.TrimSuffix(s, "/")
+	s = strings.TrimSuffix(s, ".git")
+	s = strings.TrimSuffix(s, "/")
+	s = strings.TrimSpace(s)
+	if host, path, ok := strings.Cut(s, "/"); ok {
+		return strings.ToLower(host) + "/" + path
+	}
+	return strings.ToLower(s)
 }

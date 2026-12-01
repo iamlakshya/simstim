@@ -11,6 +11,10 @@ const (
 	LevelProcess = "process"
 	LevelGVisor  = "gvisor"
 	LevelMicroVM = "microvm"
+
+	// NoKVMVirtHint is printed by host doctor when /dev/kvm is absent and
+	// /proc/cpuinfo lacks both vmx and svm flags (isolation spec 18.5).
+	NoKVMVirtHint = "give the VM the host's CPU type. On Proxmox: qm set <vmid> --cpu host"
 )
 
 // KVM is what the sandbox probe found out about /dev/kvm (isolation spec 14.15).
@@ -207,21 +211,8 @@ func hasMatchingRuntime(p CapProbe, r RuntimeStatus, kind string) bool {
 	return false
 }
 
-func levelRank(level string) int {
-	switch level {
-	case LevelProcess:
-		return 1
-	case LevelGVisor:
-		return 2
-	case LevelMicroVM, "vz":
-		return 3
-	default:
-		return 0
-	}
-}
-
 func strongerLevel(a, b string) string {
-	if levelRank(b) > levelRank(a) {
+	if WallLevelRank(CanonicalWallLevel(b)) > WallLevelRank(CanonicalWallLevel(a)) {
 		return b
 	}
 	return a
