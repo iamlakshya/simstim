@@ -250,3 +250,126 @@ func TestCopyWorktreeIncludeFIFORace(t *testing.T) {
 		})
 	}
 }
+
+func TestCopyWorktreeIncludeBudgetsAndRootError(t *testing.T) {
+	t.Run("unopenable_root_reported", func(t *testing.T) {
+		wt := t.TempDir()
+		s := copyWorktreeInclude(filepath.Join(t.TempDir(), "does-not-exist"), wt)
+		if len(s) != 1 || s[0].Path != includeFile || !strings.Contains(s[0].Why, "repository cannot be opened") {
+			t.Fatalf("skipped = %+v, want repository-open error", s)
+		}
+	})
+
+	t.Run("file_and_total_byte_caps", func(t *testing.T) {
+		base := t.TempDir()
+		root, wt := filepath.Join(base, "repo"), filepath.Join(base, "wt")
+		if err := os.MkdirAll(wt, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		put(t, filepath.Join(root, "a.bin"), strings.Repeat("a", 60), 0o644)
+		put(t, filepath.Join(root, "b.bin"), strings.Repeat("b", 60), 0o644)
+		put(t, filepath.Join(root, "big.bin"), "x", 0o644)
+		if err := os.Truncate(filepath.Join(root, "big.bin"), 200); err != nil {
+			t.Fatal(err)
+		}
+		put(t, filepath.Join(root, includeFile), "big.bin\na.bin\nb.bin\n", 0o644)
+
+		lim := includeLimits{
+			maxDirEntries: 100,
+			maxMatches:    100,
+			maxFileBytes:  100,
+			maxTotalBytes: 100,
+			deadline:      time.Now().Add(time.Minute),
+		}
+		skipped := copyWorktreeIncludeWithLimits(root, wt, lim)
+		why := skipReasons(skipped)
+		if !strings.Contains(why["big.bin"], "per-file copy limit") || !missing(filepath.Join(wt, "big.bin")) {
+			t.Errorf("big.bin skip = %q, missing=%v", why["big.bin"], missing(filepath.Join(wt, "big.bin")))
+		}
+		if missing(filepath.Join(wt, "a.bin")) {
+			t.Error("a.bin should have been copied")
+		}
+		if !strings.Contains(why["b.bin"], "total copy limit") || !missing(filepath.Join(wt, "b.bin")) {
+			t.Errorf("b.bin skip = %q, missing=%v", why["b.bin"], missing(filepath.Join(wt, "b.bin")))
+		}
+	})
+
+	t.Run("file_growing_after_lstat_bounded", func(t *testing.T) {
+		base := t.TempDir()
+		root, wt := filepath.Join(base, "repo"), filepath.Join(base, "wt")
+		if err := os.MkdirAll(wt, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		growPath := filepath.Join(root, "grow.bin")
+		put(t, growPath, "ok", 0o644)
+		put(t, filepath.Join(root, includeFile), "grow.bin\n", 0o644)
+
+		old := afterLstat
+		defer func() { afterLstat = old }()
+		afterLstat = func(name string) {
+			if name == "grow.bin" {
+				_ = os.Truncate(growPath, 500)
+			}
+		}
+		lim := includeLimits{
+			maxDirEntries: 100,
+			maxMatches:    100,
+			maxFileBytes:  64,
+			maxTotalBytes: 1024,
+			deadline:      time.Now().Add(time.Minute),
+		}
+		skipped := copyWorktreeIncludeWithLimits(root, wt, lim)
+		why := skipReasons(skipped)
+		if !strings.Contains(why["grow.bin"], "per-file copy limit") || !missing(filepath.Join(wt, "grow.bin")) {
+			t.Errorf("grow.bin skip = %q, missing=%v", why["grow.bin"], missing(filepath.Join(wt, "grow.bin")))
+		}
+	})
+
+	t.Run("dir_entries_and_match_caps", func(t *testing.T) {
+		base := t.TempDir()
+		root, wt := filepath.Join(base, "repo"), filepath.Join(base, "wt")
+		if err := os.MkdirAll(wt, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 5 {
+			put(t, filepath.Join(root, "many", fmt.Sprintf("f%d.env", i)), "x", 0o644)
+			put(t, filepath.Join(root, "match", fmt.Sprintf("m%d.env", i)), "x", 0o644)
+		}
+		put(t, filepath.Join(root, includeFile), "many/*.env\nmatch/*.env\n", 0o644)
+		lim := includeLimits{
+			maxDirEntries: 3,
+			maxMatches:    2,
+			maxFileBytes:  1024,
+			maxTotalBytes: 4096,
+			deadline:      time.Now().Add(time.Minute),
+		}
+		skipped := copyWorktreeIncludeWithLimits(root, wt, lim)
+		why := skipReasons(skipped)
+		if !strings.Contains(why["many/*.env"], "more than 3 entries") {
+			t.Errorf("many/*.env skip = %q, want entry cap", why["many/*.env"])
+		}
+		// Match cap exercised with higher dir entry cap.
+		lim.maxDirEntries = 10
+		skipped = copyWorktreeIncludeWithLimits(root, wt, lim)
+		why = skipReasons(skipped)
+		if !strings.Contains(why["many/*.env"], "more than 2 paths") {
+			t.Errorf("many/*.env match cap skip = %q", why["many/*.env"])
+		}
+	})
+
+	t.Run("expired_deadline_stops_copy", func(t *testing.T) {
+		base := t.TempDir()
+		root, wt := filepath.Join(base, "repo"), filepath.Join(base, "wt")
+		if err := os.MkdirAll(wt, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		put(t, filepath.Join(root, ".env"), "A=1\n", 0o644)
+		put(t, filepath.Join(root, includeFile), ".env\n", 0o644)
+		lim := defaultIncludeLimits(time.Now())
+		lim.deadline = time.Now().Add(-time.Second)
+		skipped := copyWorktreeIncludeWithLimits(root, wt, lim)
+		if len(skipped) != 1 || !strings.Contains(skipped[0].Why, "deadline") || !missing(filepath.Join(wt, ".env")) {
+			t.Fatalf("expired deadline skipped = %+v, missing=%v", skipped, missing(filepath.Join(wt, ".env")))
+		}
+	})
+}
