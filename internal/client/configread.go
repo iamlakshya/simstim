@@ -121,6 +121,31 @@ func ReadConfigFile(path string) (data []byte, exists bool, err error) {
 	return b, true, nil
 }
 
+// readBoundedRegularFile opens path non-blocking, checks that it is a regular
+// file, and reads at most maxBytes of it. A missing file returns os.ErrNotExist.
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := openConfigNoBlock(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", path, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, fmt.Errorf("%s exceeds %d-byte limit", path, maxBytes)
+	}
+	return b, nil
+}
+
 // configCheckHint is the standard Try: line for config errors.
 func configCheckHint() string { return brand.Name + " config check" }
 

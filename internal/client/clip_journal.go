@@ -40,6 +40,11 @@ func journalPath(path string) string { return path + ".journal" }
 // each reading's selection list.
 const journalKinds = "csx"
 
+// maxClipJournalBytes caps both journal appends on disk and journal reads in
+// memory. When a damaged paste-guard.json prevents merges from truncating the
+// journal, further appends stop at this cap and drops fail closed.
+var maxClipJournalBytes int64 = 1 << 20
+
 // appendJournal appends records of writes to the journal, in their order,
 // in one write: the first of each list at at, and each next one 1 ns later.
 // A time unsure that is not zero adds the record of a reader that lost
@@ -50,13 +55,7 @@ func appendJournal(ctx context.Context, path string, at time.Time, w *clipWrites
 	}
 	var b []byte
 	for k, sums := range w.lists() {
-		for i, s := range sums {
-			b = append(b, journalKinds[k], ' ')
-			b = hex.AppendEncode(b, s[:])
-			b = append(b, ' ')
-			b = strconv.AppendInt(b, at.Add(time.Duration(i)).UnixNano(), 10)
-			b = append(b, '\n')
-		}
+		b = appendJournalList(b, journalKinds[k], sums, at)
 	}
 	if !w.unsure.IsZero() {
 		b = append(b, "u "...)
@@ -68,9 +67,26 @@ func appendJournal(ctx context.Context, path string, at time.Time, w *clipWrites
 		return err
 	}
 	defer unlock()
-	f, err := os.OpenFile(journalPath(path), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	jp := journalPath(path)
+	if fi, serr := os.Lstat(jp); serr == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("journal %s is not a regular file", jp)
+	}
+	f, err := os.OpenFile(jp, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return fmt.Errorf("open the journal: %w", err)
+	}
+	fi, serr := f.Stat()
+	if serr != nil {
+		_ = f.Close()
+		return fmt.Errorf("stat the journal: %w", serr)
+	}
+	if !fi.Mode().IsRegular() {
+		_ = f.Close()
+		return fmt.Errorf("journal %s is not a regular file", jp)
+	}
+	if fi.Size()+int64(len(b)) > maxClipJournalBytes {
+		_ = f.Close()
+		return fmt.Errorf("journal %s reached its %d-byte limit", jp, maxClipJournalBytes)
 	}
 	_, werr := f.Write(b)
 	if err := errors.Join(werr, f.Close()); err != nil {
@@ -79,13 +95,55 @@ func appendJournal(ctx context.Context, path string, at time.Time, w *clipWrites
 	return nil
 }
 
+// appendJournalList encodes one clipWrites list into journal lines. Lists
+// longer than clipKeep are compacted to their newest clipKeep distinct hashes
+// (keeping each hash's latest index timestamp), matching clipSets.addWrites.
+func appendJournalList(b []byte, kind byte, sums [][32]byte, at time.Time) []byte {
+	if len(sums) <= clipKeep {
+		for i, s := range sums {
+			b = appendJournalRecord(b, kind, s, at.Add(time.Duration(i)))
+		}
+		return b
+	}
+	type kept struct {
+		sum [32]byte
+		idx int
+	}
+	seen := make(map[[32]byte]struct{}, clipKeep)
+	tail := make([]kept, 0, clipKeep)
+	for i := len(sums) - 1; i >= 0 && len(tail) < clipKeep; i-- {
+		s := sums[i]
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		tail = append(tail, kept{sum: s, idx: i})
+	}
+	for i := len(tail) - 1; i >= 0; i-- {
+		b = appendJournalRecord(b, kind, tail[i].sum, at.Add(time.Duration(tail[i].idx)))
+	}
+	return b
+}
+
+func appendJournalRecord(b []byte, kind byte, s [32]byte, at time.Time) []byte {
+	b = append(b, kind, ' ')
+	b = hex.AppendEncode(b, s[:])
+	b = append(b, ' ')
+	b = strconv.AppendInt(b, at.UnixNano(), 10)
+	return append(b, '\n')
+}
+
 // openJournal makes sure that the journal can take a write: it opens it to
 // append, and makes it when it is missing.
 func openJournal(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("make %s: %w", filepath.Dir(path), err)
 	}
-	f, err := os.OpenFile(journalPath(path), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	jp := journalPath(path)
+	if fi, serr := os.Lstat(jp); serr == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("journal %s is not a regular file", jp)
+	}
+	f, err := os.OpenFile(jp, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return fmt.Errorf("open the journal: %w", err)
 	}
@@ -99,7 +157,7 @@ func openJournal(path string) error {
 // alone. A last line with no end is a record that a process did not finish
 // writing when it stopped, and counts as no record.
 func readJournal(path string, have *clipSets) error {
-	b, err := os.ReadFile(journalPath(path))
+	b, err := readBoundedRegularFile(journalPath(path), maxClipJournalBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -121,9 +179,12 @@ func readJournal(path string, have *clipSets) error {
 			continue
 		}
 		var s [32]byte
-		n, herr := hex.Decode(s[:], fieldAt(f, 1))
-		at, terr := strconv.ParseInt(string(fieldAt(f, 2)), 10, 64)
-		if len(f) != 3 || len(f[0]) != 1 || herr != nil || n != len(s) || len(f[1]) != 2*len(s) || terr != nil {
+		if len(f) != 3 || len(f[0]) != 1 || len(f[1]) != 2*len(s) {
+			return damaged
+		}
+		n, herr := hex.Decode(s[:], f[1])
+		at, terr := strconv.ParseInt(string(f[2]), 10, 64)
+		if herr != nil || n != len(s) || terr != nil {
 			return damaged
 		}
 		k := strings.IndexByte(journalKinds, f[0][0])
@@ -134,13 +195,6 @@ func readJournal(path string, have *clipSets) error {
 		if t := time.Unix(0, at); t.After(into[s]) {
 			into[s] = t
 		}
-	}
-	return nil
-}
-
-func fieldAt(f [][]byte, i int) []byte {
-	if i < len(f) {
-		return f[i]
 	}
 	return nil
 }

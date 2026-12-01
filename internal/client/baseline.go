@@ -140,11 +140,14 @@ func SaveBaseline(hostName string, b HostBaseline) error {
 	return DefaultStore().SaveBaseline(hostName, b)
 }
 
+// maxBaselineBytes caps saved host baseline JSON snapshots read from disk.
+var maxBaselineBytes int64 = 1 << 20
+
 // LoadBaseline reads host's saved baseline snapshot under s. Returns
 // (zero, false, nil) when no baseline exists.
 func (s *Store) LoadBaseline(hostName string) (HostBaseline, bool, error) {
 	p := s.BaselinePath(hostName)
-	raw, err := os.ReadFile(p)
+	raw, err := readBoundedRegularFile(p, maxBaselineBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return HostBaseline{}, false, nil
 	}

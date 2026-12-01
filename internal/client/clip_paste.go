@@ -3,8 +3,6 @@ package client
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -15,6 +13,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/diag"
 )
+
+// maxClipboardText caps text read from the local clipboard or primary
+// selection when checking whether a paste matches clipboard text.
+const maxClipboardText = 1 << 20
 
 // A paste is not a drag (spec 7.6). A terminal sends a file that the user
 // drags onto it, and the text that the user pastes, the same way: as a
@@ -37,9 +39,13 @@ import (
 // file is a read that failed.
 func clipboardTexts(ctx context.Context) []string {
 	var texts []string
-	if p, set := os.LookupEnv(brand.Env("TEST_CLIPBOARD_TEXT")); set {
-		for _, f := range []string{p, os.Getenv(brand.Env("TEST_PRIMARY_TEXT"))} {
-			if b, err := os.ReadFile(f); f != "" && err == nil { //nolint:gosec // G703: a file the test chose, read only in tests
+	if p, set := lookupEnvFromContext(ctx, brand.Env("TEST_CLIPBOARD_TEXT")); set {
+		primaryPath, _ := lookupEnvFromContext(ctx, brand.Env("TEST_PRIMARY_TEXT"))
+		for _, f := range []string{p, primaryPath} {
+			if f == "" {
+				continue
+			}
+			if b, err := readBoundedRegularFile(f, maxClipboardText); err == nil {
 				texts = append(texts, string(b))
 			}
 		}
@@ -49,11 +55,11 @@ func clipboardTexts(ctx context.Context) []string {
 	defer cancel()
 	board, primary := false, false
 	if err := clipboard.Init(); err == nil {
-		if b, err := clipboard.Read(ctx, clipboard.FmtText); err == nil {
+		if b, err := clipboard.Read(ctx, clipboard.FmtText); err == nil && len(b) <= maxClipboardText {
 			texts, board = append(texts, string(b)), true
 		}
 		if runtime.GOOS == "linux" {
-			if b, err := clipboard.Read(ctx, clipboard.FmtText, clipboard.FromPrimary()); err == nil {
+			if b, err := clipboard.Read(ctx, clipboard.FmtText, clipboard.FromPrimary()); err == nil && len(b) <= maxClipboardText {
 				texts, primary = append(texts, string(b)), true
 			}
 		}
@@ -75,13 +81,10 @@ func clipboardTexts(ctx context.Context) []string {
 	return texts
 }
 
-// toolText returns the output of the first tool that is there and works.
+// toolText returns the bounded output of the first tool that is there and works.
 func toolText(ctx context.Context, tools ...[]string) (string, bool) {
 	for _, argv := range tools {
-		if _, err := exec.LookPath(argv[0]); err != nil {
-			continue
-		}
-		if out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output(); err == nil {
+		if out, ok := runBoundedTool(ctx, maxClipboardText, argv); ok {
 			return string(out), true
 		}
 	}

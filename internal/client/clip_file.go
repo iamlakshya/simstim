@@ -30,9 +30,12 @@ type clipEntry struct {
 	At     int64  `json:"at_ns"` // Unix nanoseconds, from the wall clock: the order of the writes
 }
 
+// maxClipFileBytes caps the paste-guard JSON state file read into memory.
+var maxClipFileBytes int64 = 1 << 20
+
 func readClipFile(path string) (clipSets, error) {
 	have := newClipSets()
-	b, err := os.ReadFile(path)
+	b, err := readBoundedRegularFile(path, maxClipFileBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return have, nil
 	}
@@ -49,7 +52,10 @@ func readClipFile(path string) (clipSets, error) {
 	}{{f.Writes, have.board}, {f.Selections, have.sel[0]}, {f.SelectionsXterm, have.sel[1]}} {
 		for _, e := range part.entries {
 			var s [32]byte
-			if n, err := hex.Decode(s[:], []byte(e.SHA256)); err != nil || n != len(s) || len(e.SHA256) != 2*len(s) {
+			if len(e.SHA256) != 2*len(s) {
+				return clipSets{}, fmt.Errorf("%s is damaged: a hash is not SHA-256", path)
+			}
+			if n, err := hex.Decode(s[:], []byte(e.SHA256)); err != nil || n != len(s) {
 				return clipSets{}, fmt.Errorf("%s is damaged: a hash is not SHA-256", path)
 			}
 			part.into[s] = time.Unix(0, e.At)
