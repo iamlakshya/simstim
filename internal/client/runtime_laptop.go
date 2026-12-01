@@ -285,6 +285,35 @@ func verifyLocalRuntimeFile(cacheDir, wantHex string, wantSize int64) bool {
 	return hex.EncodeToString(h.Sum(nil)) == wantHex
 }
 
+func uploadIncomingArtefact(ctx context.Context, tr Transport, partName string, body io.Reader, marker, errCode, what string) error {
+	steps := []string{
+		"set -e",
+		"umask 077",
+		`case "${XDG_DATA_HOME:-}" in /*) base="$XDG_DATA_HOME" ;; *) base="$HOME/.local/share" ;; esac`,
+		fmt.Sprintf(`d="$base/%s/artefacts/incoming"`, brand.Name),
+		`mkdir -p "$d"`,
+		fmt.Sprintf(`p="$d/"%s`, ShellQuote(partName)),
+		`cat > "$p" || { rm -f "$p"; exit 1; }`,
+		"echo " + marker,
+	}
+	out, err := tr.Run(ctx, strings.Join(steps, "; "), body)
+	if err != nil {
+		return &UserError{
+			Msg:  fmt.Sprintf("could not copy %s to the host: %v", what, err),
+			Hint: tr.ReachHint(),
+			Code: errCode,
+		}
+	}
+	if !strings.Contains(string(out), marker) {
+		return &UserError{
+			Msg:  fmt.Sprintf("copy of %s to the host did not finish: %s", what, tailStderr(string(out))),
+			Hint: tr.ReachHint(),
+			Code: errCode,
+		}
+	}
+	return nil
+}
+
 func uploadRuntimePart(ctx context.Context, tr Transport, localPath string, item api.RuntimeAsset) (string, error) {
 	f, err := os.Open(localPath)
 	if err != nil {
@@ -293,30 +322,8 @@ func uploadRuntimePart(ctx context.Context, tr Transport, localPath string, item
 	defer f.Close()
 
 	partName := item.SHA256 + "." + randomRuntimeHex() + ".part"
-	steps := []string{
-		"set -e",
-		"umask 077",
-		`case "${XDG_DATA_HOME:-}" in /*) base="$XDG_DATA_HOME" ;; *) base="$HOME/.local/share" ;; esac`,
-		fmt.Sprintf(`d="$base/%s/artefacts/incoming"`, brand.Name),
-		`mkdir -p "$d"`,
-		fmt.Sprintf(`p="$d/%s"`, partName),
-		`cat > "$p" || { rm -f "$p"; exit 1; }`,
-		`echo __RUNTIME_UPLOADED__`,
-	}
-	out, err := tr.Run(ctx, strings.Join(steps, "; "), io.LimitReader(f, item.Size))
-	if err != nil {
-		return "", &UserError{
-			Msg:  fmt.Sprintf("could not copy %s to the host: %v", item.Name, err),
-			Hint: tr.ReachHint(),
-			Code: "runtime_fetch_failed",
-		}
-	}
-	if !strings.Contains(string(out), "__RUNTIME_UPLOADED__") {
-		return "", &UserError{
-			Msg:  fmt.Sprintf("copy of %s to the host did not finish: %s", item.Name, tailStderr(string(out))),
-			Hint: tr.ReachHint(),
-			Code: "runtime_fetch_failed",
-		}
+	if err := uploadIncomingArtefact(ctx, tr, partName, io.LimitReader(f, item.Size), "__RUNTIME_UPLOADED__", "runtime_fetch_failed", item.Name); err != nil {
+		return "", err
 	}
 	return partName, nil
 }

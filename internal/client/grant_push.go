@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
+
+const maxForgeResponseBytes = 1 << 20 // 1 MiB
 
 // PushTarget is one canonicalised git repository target for the push door.
 type PushTarget struct {
@@ -99,10 +102,33 @@ func CheckPushGrant(ctx context.Context, rawTarget string, opts PushCheckOptions
 	return PushCheckResult{Target: target, Public: false, Verified: true}, nil
 }
 
+func forgeCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
+	if len(via) > 0 {
+		orig := via[0].URL
+		if strings.EqualFold(orig.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("refusing non-HTTPS redirect to %s", req.URL.Host)
+		}
+		if !strings.EqualFold(req.URL.Host, orig.Host) {
+			return fmt.Errorf("refusing cross-host redirect from %s to %s", orig.Host, req.URL.Host)
+		}
+	}
+	return nil
+}
+
 func queryForgePublic(ctx context.Context, target PushTarget, opts PushCheckOptions) (isPublic, verified bool, err error) {
 	hc := opts.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: 15 * time.Second}
+		hc = &http.Client{
+			Timeout:       15 * time.Second,
+			CheckRedirect: forgeCheckRedirect,
+		}
+	} else if hc.CheckRedirect == nil {
+		clone := *hc
+		clone.CheckRedirect = forgeCheckRedirect
+		hc = &clone
 	}
 	scopeHint := strings.TrimSpace(opts.ScopeHint)
 	if scopeHint == "" {
@@ -127,23 +153,23 @@ func queryForgePublic(ctx context.Context, target PushTarget, opts PushCheckOpti
 	}
 }
 
-func queryGitHubPublic(ctx context.Context, hc *http.Client, target PushTarget, token, baseURL, scopeHint string) (isPublic, verified bool, err error) {
-	if baseURL == "" {
-		baseURL = "https://api.github.com"
-	}
-	endpoint := strings.TrimRight(baseURL, "/") + "/repos/" + target.Path
+func fetchForgeJSON(ctx context.Context, hc *http.Client, endpoint string, headers map[string]string, target PushTarget, forgeName, tokenVar, scopeHint string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return false, false, &UserError{Msg: fmt.Sprintf("build GitHub visibility request: %v", err), Hint: "Check the repository name.", Code: "bad_value", Kind: KindUsage}
+		return &UserError{
+			Msg:  fmt.Sprintf("build %s visibility request: %v", forgeName, err),
+			Hint: "Check the repository name.",
+			Code: "bad_value",
+			Kind: KindUsage,
+		}
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", brand.Name)
-	if strings.TrimSpace(token) != "" {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return false, false, &UserError{
+		return &UserError{
 			Msg:  fmt.Sprintf("could not check whether %s is public: %v", target.Canonical, err),
 			Hint: fmt.Sprintf("Check network access to %s, or pass --public if you intend to push publicly (%s policy allow push %s %s --public)", target.Host, brand.Name, target.Canonical, scopeHint),
 			Code: "grant_public",
@@ -151,27 +177,58 @@ func queryGitHubPublic(ctx context.Context, hc *http.Client, target PushTarget, 
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, maxForgeResponseBytes+1))
+	if rerr != nil {
+		return &UserError{
+			Msg:  fmt.Sprintf("could not read %s response while checking %s: %v", forgeName, target.Canonical, rerr),
+			Hint: fmt.Sprintf("Try again or pass --public (%s policy allow push %s %s --public)", brand.Name, target.Canonical, scopeHint),
+			Code: "grant_public",
+			Kind: KindRefused,
+		}
+	}
+	if len(raw) > maxForgeResponseBytes {
+		return &UserError{
+			Msg:  fmt.Sprintf("%s response while checking %s exceeded %d bytes", forgeName, target.Canonical, maxForgeResponseBytes),
+			Hint: fmt.Sprintf("Try again or pass --public (%s policy allow push %s %s --public)", brand.Name, target.Canonical, scopeHint),
+			Code: "grant_public",
+			Kind: KindRefused,
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
-		hint := fmt.Sprintf("Configure GITHUB_TOKEN in [secrets] so %s can confirm %s is private, or pass --public if it is public (%s policy allow push %s %s --public)", brand.Name, target.Canonical, brand.Name, target.Canonical, scopeHint)
-		return false, false, &UserError{
-			Msg:  fmt.Sprintf("GitHub returned HTTP %d while checking visibility of %s", resp.StatusCode, target.Canonical),
+		hint := fmt.Sprintf("Configure %s in [secrets] so %s can confirm %s is private, or pass --public if it is public (%s policy allow push %s %s --public)", tokenVar, brand.Name, target.Canonical, brand.Name, target.Canonical, scopeHint)
+		return &UserError{
+			Msg:  fmt.Sprintf("%s returned HTTP %d while checking visibility of %s", forgeName, resp.StatusCode, target.Canonical),
 			Hint: hint,
 			Code: "grant_public",
 			Kind: KindRefused,
 		}
 	}
-	var doc struct {
-		Private    *bool  `json:"private"`
-		Visibility string `json:"visibility"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return false, false, &UserError{
-			Msg:  "unexpected GitHub response while checking " + target.Canonical,
+	if err := json.Unmarshal(raw, out); err != nil {
+		return &UserError{
+			Msg:  fmt.Sprintf("unexpected %s response while checking %s", forgeName, target.Canonical),
 			Hint: fmt.Sprintf("Try again or pass --public (%s policy allow push %s %s --public)", brand.Name, target.Canonical, scopeHint),
 			Code: "grant_public",
 			Kind: KindRefused,
 		}
+	}
+	return nil
+}
+
+func queryGitHubPublic(ctx context.Context, hc *http.Client, target PushTarget, token, baseURL, scopeHint string) (isPublic, verified bool, err error) {
+	if baseURL == "" {
+		baseURL = "https://api.github.com"
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + "/repos/" + target.Path
+	headers := map[string]string{"Accept": "application/vnd.github+json"}
+	if tok := strings.TrimSpace(token); tok != "" {
+		headers["Authorization"] = "Bearer " + tok
+	}
+	var doc struct {
+		Private    *bool  `json:"private"`
+		Visibility string `json:"visibility"`
+	}
+	if err := fetchForgeJSON(ctx, hc, endpoint, headers, target, "GitHub", "GITHUB_TOKEN", scopeHint, &doc); err != nil {
+		return false, false, err
 	}
 	if strings.EqualFold(doc.Visibility, "public") || (doc.Private != nil && !*doc.Private) {
 		return true, true, nil
@@ -187,44 +244,15 @@ func queryGitLabPublic(ctx context.Context, hc *http.Client, target PushTarget, 
 		baseURL = "https://gitlab.com"
 	}
 	endpoint := strings.TrimRight(baseURL, "/") + "/api/v4/projects/" + url.PathEscape(target.Path)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return false, false, &UserError{Msg: fmt.Sprintf("build GitLab visibility request: %v", err), Hint: "Check the repository name.", Code: "bad_value", Kind: KindUsage}
-	}
-	req.Header.Set("User-Agent", brand.Name)
-	if strings.TrimSpace(token) != "" {
-		req.Header.Set("PRIVATE-TOKEN", strings.TrimSpace(token))
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return false, false, &UserError{
-			Msg:  fmt.Sprintf("could not check whether %s is public: %v", target.Canonical, err),
-			Hint: fmt.Sprintf("Check network access to %s, or pass --public if you intend to push publicly (%s policy allow push %s %s --public)", target.Host, brand.Name, target.Canonical, scopeHint),
-			Code: "grant_public",
-			Kind: KindRefused,
-		}
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		hint := fmt.Sprintf("Configure GITLAB_TOKEN in [secrets] so %s can confirm %s is private, or pass --public if it is public (%s policy allow push %s %s --public)", brand.Name, target.Canonical, brand.Name, target.Canonical, scopeHint)
-		return false, false, &UserError{
-			Msg:  fmt.Sprintf("GitLab returned HTTP %d while checking visibility of %s", resp.StatusCode, target.Canonical),
-			Hint: hint,
-			Code: "grant_public",
-			Kind: KindRefused,
-		}
+	headers := map[string]string{}
+	if tok := strings.TrimSpace(token); tok != "" {
+		headers["PRIVATE-TOKEN"] = tok
 	}
 	var doc struct {
 		Visibility string `json:"visibility"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return false, false, &UserError{
-			Msg:  "unexpected GitLab response while checking " + target.Canonical,
-			Hint: fmt.Sprintf("Try again or pass --public (%s policy allow push %s %s --public)", brand.Name, target.Canonical, scopeHint),
-			Code: "grant_public",
-			Kind: KindRefused,
-		}
+	if err := fetchForgeJSON(ctx, hc, endpoint, headers, target, "GitLab", "GITLAB_TOKEN", scopeHint, &doc); err != nil {
+		return false, false, err
 	}
 	if strings.EqualFold(doc.Visibility, "public") {
 		return true, true, nil

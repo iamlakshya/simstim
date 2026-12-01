@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -140,5 +141,60 @@ func TestCheckPushGrantGitHubAndGitLab(t *testing.T) {
 	}
 	if _, err := CheckPushGrant(ctx, "git.example.com/team/app", PushCheckOptions{Public: true}); err != nil {
 		t.Fatalf("unknown forge with --public: %v", err)
+	}
+}
+
+type brokenBodyRoundTripper struct {
+	err error
+}
+
+func (b brokenBodyRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(&failAfterReader{data: []byte(`{"private":`), err: b.err}),
+	}, nil
+}
+
+func TestCheckPushGrantRefusesCrossHostRedirectAndBodyReadErrors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var attackerHits atomic.Int64
+	var leakedToken atomic.Bool
+	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attackerHits.Add(1)
+		if r.Header.Get("PRIVATE-TOKEN") != "" || r.Header.Get("Authorization") != "" {
+			leakedToken.Store(true)
+		}
+		_, _ = w.Write([]byte(`{"visibility":"private"}`))
+	}))
+	defer attacker.Close()
+
+	glRedirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, attacker.URL+"/steal", http.StatusFound)
+	}))
+	defer glRedirect.Close()
+
+	var ue *UserError
+	_, err := CheckPushGrant(ctx, "gitlab.com/org/sub/priv", PushCheckOptions{
+		Token:   "secret-gl-token",
+		APIBase: map[string]string{"gitlab.com": glRedirect.URL},
+	})
+	if !errors.As(err, &ue) || ue.Code != "grant_public" || ue.Kind != KindRefused {
+		t.Fatalf("cross-host redirect err = %v, want grant_public KindRefused", err)
+	}
+	if attackerHits.Load() != 0 || leakedToken.Load() {
+		t.Fatalf("cross-host redirect followed! hits=%d leaked=%v", attackerHits.Load(), leakedToken.Load())
+	}
+
+	// Body read errors must not be silently dropped.
+	boom := errors.New("connection reset mid-body")
+	_, err = CheckPushGrant(ctx, "github.com/acme/private-repo", PushCheckOptions{
+		Token:      "tok",
+		HTTPClient: &http.Client{Transport: brokenBodyRoundTripper{err: boom}},
+	})
+	if !errors.As(err, &ue) || ue.Code != "grant_public" || !strings.Contains(ue.Msg, boom.Error()) {
+		t.Fatalf("body read err = %v, want grant_public mentioning %q", err, boom.Error())
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,7 +26,54 @@ const (
 	defaultOSVFeedBaseURL = "https://osv-vulnerabilities.storage.googleapis.com"
 	maxOSVZipBytes        = 512 << 20
 	maxOSVRecordBytes     = 2 << 20
+	maxOSVTotalRawBytes   = 512 << 20
+	maxFeedRecords        = 500_000
 )
+
+type feedExtractBudget struct {
+	maxRawBytes     int64
+	maxDecodedBytes int64
+	maxRecords      int
+	rawBytes        int64
+	decodedBytes    int64
+	records         int
+}
+
+func defaultFeedExtractBudget() *feedExtractBudget {
+	return &feedExtractBudget{
+		maxRawBytes:     maxOSVTotalRawBytes,
+		maxDecodedBytes: api.MaxFeedDecodedBytes,
+		maxRecords:      maxFeedRecords,
+	}
+}
+
+func (b *feedExtractBudget) addRaw(n int64) error {
+	b.rawBytes += n
+	if b.rawBytes > b.maxRawBytes {
+		return fmt.Errorf("OSV feed decompressed bytes exceed %d byte cap", b.maxRawBytes)
+	}
+	return nil
+}
+
+func (b *feedExtractBudget) addRecord(rec api.FeedRecord) error {
+	b.records++
+	if b.records > b.maxRecords {
+		return fmt.Errorf("OSV feed record count exceeds %d record cap", b.maxRecords)
+	}
+	b.decodedBytes += estimateFeedRecordBytes(rec)
+	if b.decodedBytes > b.maxDecodedBytes {
+		return fmt.Errorf("OSV decoded feed exceeds %d byte cap", b.maxDecodedBytes)
+	}
+	return nil
+}
+
+func estimateFeedRecordBytes(r api.FeedRecord) int64 {
+	n := int64(64 + len(r.ID) + len(r.Ecosystem) + len(r.Package))
+	for _, v := range r.Versions {
+		n += int64(len(v) + 3)
+	}
+	return n
+}
 
 var defaultOSVEcosystems = []string{"npm", "PyPI", "crates.io", "Go"}
 
@@ -87,7 +135,7 @@ func SyncFeed(ctx context.Context, conn *Conn, opts SyncFeedOptions) (api.FeedIn
 	}
 	tmpBase := opts.CacheDir
 	if tmpBase == "" {
-		tmpBase = filepath.Join(CacheDir(), "feed")
+		tmpBase = filepath.Join(storeFromContext(ctx).CacheDir(), "feed")
 	}
 	if err := os.MkdirAll(tmpBase, 0o700); err != nil {
 		return api.FeedInstallResult{}, fmt.Errorf("create feed cache directory: %w", err)
@@ -97,9 +145,10 @@ func SyncFeed(ctx context.Context, conn *Conn, opts SyncFeedOptions) (api.FeedIn
 		nowFn = time.Now
 	}
 
+	budget := defaultFeedExtractBudget()
 	var allRecords []api.FeedRecord
 	for _, eco := range ecosystems {
-		recs, err := downloadOSVEcosystemMAL(ctx, hc, baseURL, eco, tmpBase)
+		recs, err := downloadOSVEcosystemMAL(ctx, hc, baseURL, eco, tmpBase, budget)
 		if err != nil {
 			return api.FeedInstallResult{}, feedUnavailableErr(conn.Host.Name, err)
 		}
@@ -150,7 +199,7 @@ func feedUnavailableErr(hostName string, cause error) *UserError {
 	}
 }
 
-func downloadOSVEcosystemMAL(ctx context.Context, hc *http.Client, baseURL, ecosystem, tmpDir string) ([]api.FeedRecord, error) {
+func downloadOSVEcosystemMAL(ctx context.Context, hc *http.Client, baseURL, ecosystem, tmpDir string, budget *feedExtractBudget) ([]api.FeedRecord, error) {
 	url := fmt.Sprintf("%s/%s/all.zip", baseURL, ecosystem)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -183,7 +232,7 @@ func downloadOSVEcosystemMAL(ctx context.Context, hc *http.Client, baseURL, ecos
 	if n > maxOSVZipBytes {
 		return nil, fmt.Errorf("OSV %s archive exceeds %d byte cap", ecosystem, maxOSVZipBytes)
 	}
-	return extractMALFromOSVZip(tmpPath, ecosystem)
+	return extractMALFromOSVZipWithBudget(tmpPath, ecosystem, budget)
 }
 
 type osvAffectedRange struct {
@@ -205,6 +254,13 @@ type osvVulnDoc struct {
 }
 
 func extractMALFromOSVZip(zipPath, defaultEcosystem string) ([]api.FeedRecord, error) {
+	return extractMALFromOSVZipWithBudget(zipPath, defaultEcosystem, defaultFeedExtractBudget())
+}
+
+func extractMALFromOSVZipWithBudget(zipPath, defaultEcosystem string, budget *feedExtractBudget) ([]api.FeedRecord, error) {
+	if budget == nil {
+		budget = defaultFeedExtractBudget()
+	}
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return nil, fmt.Errorf("open OSV zip: %w", err)
@@ -213,36 +269,58 @@ func extractMALFromOSVZip(zipPath, defaultEcosystem string) ([]api.FeedRecord, e
 
 	var out []api.FeedRecord
 	for _, f := range zr.File {
-		out = append(out, parseOSVZipEntry(f, defaultEcosystem)...)
+		recs, err := parseOSVZipEntry(f, defaultEcosystem, budget)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, recs...)
 	}
 	return out, nil
 }
 
-func parseOSVZipEntry(f *zip.File, defaultEcosystem string) []api.FeedRecord {
-	base := filepath.Base(f.Name)
+func parseOSVZipEntry(f *zip.File, defaultEcosystem string, budget *feedExtractBudget) ([]api.FeedRecord, error) {
+	if strings.HasSuffix(f.Name, "/") {
+		return nil, nil
+	}
+	base := path.Base(f.Name)
 	if !strings.HasPrefix(base, "MAL-") || !strings.HasSuffix(base, ".json") {
-		return nil
+		return nil, nil
 	}
 	rc, err := f.Open()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("open OSV entry %s: %w", base, err)
 	}
 	raw, rerr := io.ReadAll(io.LimitReader(rc, maxOSVRecordBytes+1))
-	_ = rc.Close()
-	if rerr != nil || len(raw) > maxOSVRecordBytes {
-		return nil
+	cerr := rc.Close()
+	if rerr != nil {
+		return nil, fmt.Errorf("read OSV entry %s: %w", base, rerr)
+	}
+	if cerr != nil {
+		return nil, fmt.Errorf("close OSV entry %s: %w", base, cerr)
+	}
+	if len(raw) > maxOSVRecordBytes {
+		return nil, fmt.Errorf("OSV entry %s exceeds %d byte cap", base, maxOSVRecordBytes)
+	}
+	if err := budget.addRaw(int64(len(raw))); err != nil {
+		return nil, fmt.Errorf("OSV entry %s: %w", base, err)
 	}
 	var doc osvVulnDoc
-	if err := json.Unmarshal(raw, &doc); err != nil || !strings.HasPrefix(doc.ID, "MAL-") {
-		return nil
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("decode OSV entry %s: %w", base, err)
+	}
+	if !strings.HasPrefix(doc.ID, "MAL-") {
+		return nil, fmt.Errorf("OSV entry %s has non-MAL id %q", base, doc.ID)
 	}
 	out := make([]api.FeedRecord, 0, len(doc.Affected))
 	for _, aff := range doc.Affected {
 		if rec, ok := buildOSVFeedRecord(doc.ID, aff, defaultEcosystem); ok {
+			if err := budget.addRecord(rec); err != nil {
+				return nil, fmt.Errorf("OSV entry %s: %w", base, err)
+			}
 			out = append(out, rec)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func buildOSVFeedRecord(id string, aff osvAffectedEntry, defaultEcosystem string) (api.FeedRecord, bool) {
@@ -304,30 +382,8 @@ func normalizeOSVVersions(raw []string) []string {
 
 func uploadFeedPart(ctx context.Context, tr Transport, data []byte, shaHex string) (string, error) {
 	partName := "feed-" + shaHex[:16] + "." + randomRuntimeHex() + ".part"
-	steps := []string{
-		"set -e",
-		"umask 077",
-		`case "${XDG_DATA_HOME:-}" in /*) base="$XDG_DATA_HOME" ;; *) base="$HOME/.local/share" ;; esac`,
-		fmt.Sprintf(`d="$base/%s/artefacts/incoming"`, brand.Name),
-		`mkdir -p "$d"`,
-		fmt.Sprintf(`p="$d/%s"`, partName),
-		`cat > "$p" || { rm -f "$p"; exit 1; }`,
-		`echo __FEED_UPLOADED__`,
-	}
-	out, err := tr.Run(ctx, strings.Join(steps, "; "), bytes.NewReader(data))
-	if err != nil {
-		return "", &UserError{
-			Msg:  fmt.Sprintf("could not copy malicious-package feed to the host: %v", err),
-			Hint: tr.ReachHint(),
-			Code: "feed_unavailable",
-		}
-	}
-	if !strings.Contains(string(out), "__FEED_UPLOADED__") {
-		return "", &UserError{
-			Msg:  "copy of malicious-package feed to the host did not finish: " + tailStderr(string(out)),
-			Hint: tr.ReachHint(),
-			Code: "feed_unavailable",
-		}
+	if err := uploadIncomingArtefact(ctx, tr, partName, bytes.NewReader(data), "__FEED_UPLOADED__", "feed_unavailable", "malicious-package feed"); err != nil {
+		return "", err
 	}
 	return partName, nil
 }
