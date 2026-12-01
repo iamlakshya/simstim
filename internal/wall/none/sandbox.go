@@ -22,6 +22,10 @@ import (
 
 const maxStderrBytes = 4 << 10
 
+// stderrWaitDelay bounds how long cmd.Wait waits for descendants to close the
+// inherited stderr pipe after guest init itself has exited.
+var stderrWaitDelay = 2 * time.Second
+
 // Spec holds the minimal parameters needed to start guest init in unwalled mode.
 type Spec struct {
 	SessionID string `json:"session_id"`
@@ -38,6 +42,7 @@ type Sandbox struct {
 	mu          sync.Mutex
 	started     bool
 	cmd         *exec.Cmd
+	pgid        int
 	runDir      string
 	stderr      *procrun.BoundedBuffer
 	stoppedPIDs []int
@@ -103,6 +108,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	cmd.Stdin = devnull
 	cmd.Stdout = devnull
 	cmd.Stderr = s.stderr
+	cmd.WaitDelay = stderrWaitDelay
 	cmd.ExtraFiles = []*os.File{guestFile}
 	cmd.Env = guestInitEnv(runDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -125,6 +131,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 
 	s.started = true
 	s.cmd = cmd
+	s.pgid = cmd.Process.Pid
 	s.proc.SetPID(cmd.Process.Pid)
 	s.runDir = runDir
 	go s.reap(cmd)
@@ -137,6 +144,7 @@ func (s *Sandbox) reap(cmd *exec.Cmd) {
 	s.mu.Lock()
 	s.exit = ex
 	s.cmd = nil
+	s.pgid = 0
 	s.mu.Unlock()
 	close(s.done)
 }
@@ -184,10 +192,21 @@ func (s *Sandbox) Kill() error {
 	if !started {
 		return nil
 	}
-	_, _ = s.proc.WithLivePID(s.done, func(pid int) error {
+	ran, _ := s.proc.WithLivePID(s.done, func(pid int) error {
 		wall.KillProcessTree(pid)
 		return nil
 	})
+	if !ran {
+		// Guest init may have exited while a descendant in its process group
+		// still holds stderr open, keeping cmd.Wait blocked. Signal the process
+		// group while s.pgid is still owned (before reap completes cmd.Wait).
+		s.mu.Lock()
+		pgid := s.pgid
+		if pgid > 1 && pgid != syscall.Getpgrp() {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+		s.mu.Unlock()
+	}
 	<-s.done
 	return nil
 }

@@ -321,3 +321,120 @@ func TestNoneSandboxKillTerminatesSetsidDescendantAndPostReapIsSafe(t *testing.T
 		t.Fatalf("Destroy: %v", err)
 	}
 }
+
+func TestNoneSandboxStopAndKillUnblockWhenDescendantHoldsStderr(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("POSIX process-group test")
+	}
+	tmp := testhome.TempDir(t, "nonestderr")
+	pidFile := filepath.Join(tmp, "grandchild.pid")
+	script := filepath.Join(tmp, "fake-wall-init.sh")
+	// Spawn a descendant that inherits stderr (fd 2) and exit leader immediately.
+	body := "#!/bin/sh\n" +
+		"sleep 30 </dev/null >/dev/null &\n" +
+		"echo $! > " + pidFile + "\n" +
+		"exit 0\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatalf("write fake-wall-init.sh: %v", err)
+	}
+
+	ns := NewSandbox(Spec{SessionID: "stderrhold", HelperExe: script, RunDir: filepath.Join(tmp, "run")})
+	conn, err := ns.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer conn.Close()
+
+	var descPID int
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, rerr := os.ReadFile(pidFile); rerr == nil {
+			if p, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil && p > 1 {
+				descPID = p
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if descPID <= 1 {
+		t.Fatalf("descendant PID never written to %s", pidFile)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(descPID, syscall.SIGKILL)
+	})
+
+	// Give leader time to exit so ProcessGuard.Reap enters cmd.Wait() blocked on stderr.
+	waitExited := time.Now().Add(2 * time.Second)
+	for ns.ChildPID() != 0 && time.Now().Before(waitExited) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := ns.Stop(ctx, 100*time.Millisecond); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Fatalf("Stop hung for %v with descendant holding stderr", elapsed)
+	}
+	_ = ns.Wait()
+	reapDeadline := time.Now().Add(time.Second)
+	for time.Now().Before(reapDeadline) {
+		if errors.Is(syscall.Kill(descPID, 0), syscall.ESRCH) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := syscall.Kill(descPID, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("descendant %d survived Stop/Kill (kill(0) = %v)", descPID, err)
+	}
+	if err := ns.Destroy(); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+}
+
+func TestNoneSandboxWaitDelayBoundsDetachedStderrHolder(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux setsid WaitDelay test")
+	}
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not found")
+	}
+	oldDelay := stderrWaitDelay
+	stderrWaitDelay = 150 * time.Millisecond
+	t.Cleanup(func() { stderrWaitDelay = oldDelay })
+
+	tmp := testhome.TempDir(t, "nonedelay")
+	pidFile := filepath.Join(tmp, "detached.pid")
+	script := filepath.Join(tmp, "fake-wall-init.sh")
+	body := "#!/bin/sh\n" +
+		"setsid sleep 30 </dev/null >/dev/null &\n" +
+		"echo $! > " + pidFile + "\n" +
+		"exit 0\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatalf("write fake-wall-init.sh: %v", err)
+	}
+
+	ns := NewSandbox(Spec{SessionID: "waitdelay", HelperExe: script, RunDir: filepath.Join(tmp, "run")})
+	conn, err := ns.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer conn.Close()
+	t.Cleanup(func() {
+		if b, rerr := os.ReadFile(pidFile); rerr == nil {
+			if p, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil && p > 1 {
+				_ = syscall.Kill(-p, syscall.SIGKILL)
+				_ = syscall.Kill(p, syscall.SIGKILL)
+			}
+		}
+		_ = ns.Destroy()
+	})
+
+	start := time.Now()
+	_ = ns.Wait()
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Wait hung for %v despite WaitDelay=%v", elapsed, stderrWaitDelay)
+	}
+}
