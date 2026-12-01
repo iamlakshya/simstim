@@ -208,7 +208,8 @@ func warnSyncStartFailed(cmd *cobra.Command, err error) {
 func warnSyncStopFailed(cmd *cobra.Command, h client.Host, s client.Session, err error) {
 	msg := client.CleanLine(err.Error())
 	try := "Run `mutagen sync list` and `mutagen sync terminate` if files are still syncing."
-	if ue := new(client.UserError); errors.As(err, &ue) {
+	var ue *client.UserError
+	if errors.As(err, &ue) {
 		if m := client.CleanLine(ue.Msg); m != "" {
 			msg = m
 		}
