@@ -55,7 +55,7 @@ func TestPinArgsWinOverSSHConfig(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", spaced)
 
 	sig := genEd25519Signer(t)
-	if err := writePinFile(context.Background(), "box", []ssh.PublicKey{sig.PublicKey()}); err != nil {
+	if _, _, err := createPinFile(context.Background(), "box", []ssh.PublicKey{sig.PublicKey()}, ""); err != nil {
 		t.Fatal(err)
 	}
 	pinPath, err := PinPath("box")
@@ -320,7 +320,7 @@ func TestForwardErrorChangedHostKey(t *testing.T) {
 	sig2 := genEd25519Signer(t)
 	fp1 := ssh.FingerprintSHA256(sig1.PublicKey())
 	fp2 := ssh.FingerprintSHA256(sig2.PublicKey())
-	if err := writePinFile(context.Background(), "box", []ssh.PublicKey{sig1.PublicKey()}); err != nil {
+	if _, _, err := createPinFile(context.Background(), "box", []ssh.PublicKey{sig1.PublicKey()}, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Run a real command that exits 255 to get an authentic *exec.ExitError.

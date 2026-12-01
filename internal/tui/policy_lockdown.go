@@ -34,7 +34,7 @@ func (m *Model) triggerLockdown() tea.Cmd {
 		targets = append(targets, target{name: h.name(), conn: h.conn})
 	}
 	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
-		if err := client.SetLaptopLockdown(true, ""); err != nil {
+		if err := client.DefaultStore().SetLaptopLockdown(bgCtx, true, ""); err != nil {
 			return lockdownDoneMsg{err: err}
 		}
 		type hostRes struct {
@@ -61,7 +61,7 @@ func (m *Model) triggerLockdown() tea.Cmd {
 					outs[idx].unreached = true
 					return
 				}
-				_ = client.ClearPolicyPending(t.name, false, true)
+				_ = client.DefaultStore().ClearPolicyPending(bgCtx, t.name, false, true)
 				outs[idx].updated = len(res.Updated)
 			}(i, t)
 		}
@@ -77,7 +77,7 @@ func (m *Model) triggerLockdown() tea.Cmd {
 		}
 		if len(unreached) > 0 {
 			en := true
-			_ = client.MarkPolicyPending(unreached, false, &en)
+			_ = client.DefaultStore().MarkPolicyPending(bgCtx, unreached, false, &en)
 		}
 		return lockdownDoneMsg{updated: updated, unreached: unreached}
 	})

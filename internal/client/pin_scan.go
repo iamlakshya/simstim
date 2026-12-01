@@ -109,7 +109,7 @@ func checkUserTrust(ctx context.Context, h Host) ([]ssh.PublicKey, trustStatus, 
 	if err := (&SSH{Host: h, Store: explicitStoreFromContext(ctx)}).checkUntrustedSetEnv(probeCtx, probeOpts); err != nil {
 		return nil, trustError, err
 	}
-	args := append(probeOpts, "-T", "--", h.SSH, "cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null; true")
+	args := append(slices.Clone(probeOpts), "-T", "--", h.SSH, "cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null; true")
 	cmd := exec.CommandContext(probeCtx, "ssh", args...)
 	cmd.WaitDelay = sshWaitDelay
 	var out, errb bytes.Buffer

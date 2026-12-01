@@ -17,11 +17,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
-func writePinFile(ctx context.Context, name string, keys []ssh.PublicKey) error {
-	_, _, err := writePinFileLocked(ctx, name, keys, "", false)
-	return err
-}
-
 func createPinFile(ctx context.Context, name string, keys []ssh.PublicKey, wantFP string) ([]string, bool, error) {
 	return writePinFileLocked(ctx, name, keys, wantFP, false)
 }

@@ -326,7 +326,7 @@ func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
-		return nil, err
+		return nil, fmt.Errorf("read bundle header: %w", err)
 	}
 }
 

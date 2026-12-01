@@ -36,14 +36,14 @@ func TestWritePinFileRefusesConflictingExistingPin(t *testing.T) {
 	fp1 := ssh.FingerprintSHA256(k1)
 	fp2 := ssh.FingerprintSHA256(k2)
 
-	if err := writePinFile(ctx, "box", []ssh.PublicKey{k1}); err != nil {
-		t.Fatalf("initial writePinFile: %v", err)
+	if _, _, err := createPinFile(ctx, "box", []ssh.PublicKey{k1}, ""); err != nil {
+		t.Fatalf("initial createPinFile: %v", err)
 	}
 	// Conflicting first-use pin must be refused under the lock without overwriting.
-	err := writePinFile(ctx, "box", []ssh.PublicKey{k2})
+	_, _, err := createPinFile(ctx, "box", []ssh.PublicKey{k2}, "")
 	var ue *UserError
 	if !errors.As(err, &ue) || ue.Code != "host_key_mismatch" || ue.Kind != KindRefused {
-		t.Fatalf("conflicting writePinFile = %v, want host_key_mismatch KindRefused", err)
+		t.Fatalf("conflicting createPinFile = %v, want host_key_mismatch KindRefused", err)
 	}
 	got, err := st.PinnedFingerprints("box")
 	if err != nil || len(got) != 1 || got[0] != fp1 {
@@ -70,8 +70,8 @@ func TestRemovePinFailsWhenLockOrPathFails(t *testing.T) {
 	st := newIsolatedTestStore(t)
 	ctx := WithStore(context.Background(), st)
 	k1 := genEd25519Signer(t).PublicKey()
-	if err := writePinFile(ctx, "box", []ssh.PublicKey{k1}); err != nil {
-		t.Fatalf("writePinFile: %v", err)
+	if _, _, err := createPinFile(ctx, "box", []ssh.PublicKey{k1}, ""); err != nil {
+		t.Fatalf("createPinFile: %v", err)
 	}
 	p, err := st.PinPath("box")
 	if err != nil {
@@ -109,7 +109,7 @@ func TestApplyRekeyPropagatesHostReadErrorAndScopesToStore(t *testing.T) {
 	k1 := genEd25519Signer(t).PublicKey()
 	k2 := genEd25519Signer(t).PublicKey()
 	fp1 := ssh.FingerprintSHA256(k1)
-	if err := writePinFile(ctx, "box", []ssh.PublicKey{k1}); err != nil {
+	if _, _, err := createPinFile(ctx, "box", []ssh.PublicKey{k1}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -157,7 +157,7 @@ func TestCheckUserTrustRefusesUntrustedSetEnv(t *testing.T) {
 	st := newIsolatedTestStore(t)
 	ctx := WithStore(context.Background(), st)
 	cfgPath := filepath.Join(t.TempDir(), "ssh_config")
-	cfg := fmt.Sprintf("Host box\n  HostName 127.0.0.1\n  Port 1\n  SetEnv LEAKED=secret\n")
+	cfg := "Host box\n  HostName 127.0.0.1\n  Port 1\n  SetEnv LEAKED=secret\n"
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestPinHintsFollowSingleSentenceAndQuotingRules(t *testing.T) {
 	k1 := genEd25519Signer(t).PublicKey()
 	k2 := genEd25519Signer(t).PublicKey()
 	fp2 := ssh.FingerprintSHA256(k2)
-	if err := writePinFile(ctx, "box", []ssh.PublicKey{k1}); err != nil {
+	if _, _, err := createPinFile(ctx, "box", []ssh.PublicKey{k1}, ""); err != nil {
 		t.Fatal(err)
 	}
 

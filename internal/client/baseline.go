@@ -225,12 +225,18 @@ func DiffBaseline(before, after HostBaseline, ignoreUnits []string) []string {
 }
 
 func writePrivateAtomic(dst string, data []byte) error {
-	return writePrivateAtomicContext(context.Background(), dst, data)
+	return writePrivateAtomicImpl(dst, data, nil)
 }
 
 func writePrivateAtomicContext(ctx context.Context, dst string, data []byte) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	return writePrivateAtomicImpl(dst, data, ctx.Err)
+}
+
+func writePrivateAtomicImpl(dst string, data []byte, checkCancel func() error) error {
+	if checkCancel != nil {
+		if err := checkCancel(); err != nil {
+			return err
+		}
 	}
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -258,8 +264,10 @@ func writePrivateAtomicContext(ctx context.Context, dst string, data []byte) err
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("write %s: %w", dst, err)
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	if checkCancel != nil {
+		if err := checkCancel(); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		return fmt.Errorf("write %s: %w", dst, err)

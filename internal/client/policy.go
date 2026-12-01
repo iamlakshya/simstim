@@ -170,7 +170,7 @@ func AddConfigPolicyDoorRule(ctx context.Context, layerKind, layerName, action, 
 	}
 	defer unlock()
 
-	doc, s, err := loadConfigMapStrictWithSettings(ctx)
+	doc, s, err := storeFromContext(ctx).loadConfigMapStrictWithSettings()
 	if err != nil {
 		return "", false, err
 	}
@@ -205,7 +205,7 @@ func RemoveConfigPolicyRule(ctx context.Context, layerKind, layerName, idOrTarge
 	}
 	defer unlock()
 
-	doc, _, err := loadConfigMapStrictWithSettings(ctx)
+	doc, _, err := storeFromContext(ctx).loadConfigMapStrictWithSettings()
 	if err != nil {
 		return "", err
 	}
@@ -318,12 +318,12 @@ func lockConfigFileFor(ctx context.Context, what string) (func(), error) {
 }
 
 func loadConfigMapStrict() (map[string]any, error) {
-	doc, _, err := loadConfigMapStrictWithSettings(context.Background())
+	doc, _, err := DefaultStore().loadConfigMapStrictWithSettings()
 	return doc, err
 }
 
-func loadConfigMapStrictWithSettings(ctx context.Context) (map[string]any, Settings, error) {
-	p := storeFromContext(ctx).SettingsPath()
+func (st *Store) loadConfigMapStrictWithSettings() (map[string]any, Settings, error) {
+	p := st.SettingsPath()
 	b, exists, err := ReadConfigFile(p)
 	if err != nil {
 		var re *ConfigReadError

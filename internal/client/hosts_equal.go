@@ -22,49 +22,13 @@ func valuesEqualNilEmpty(a, b reflect.Value) bool {
 	}
 	switch a.Kind() {
 	case reflect.Pointer, reflect.Interface:
-		if a.IsNil() || b.IsNil() {
-			return a.IsNil() && b.IsNil()
-		}
-		return valuesEqualNilEmpty(a.Elem(), b.Elem())
-	case reflect.Slice:
-		if a.Len() != b.Len() {
-			return false
-		}
-		for i := range a.Len() {
-			if !valuesEqualNilEmpty(a.Index(i), b.Index(i)) {
-				return false
-			}
-		}
-		return true
+		return ptrOrIfaceEqualNilEmpty(a, b)
+	case reflect.Slice, reflect.Array:
+		return seqEqualNilEmpty(a, b)
 	case reflect.Map:
-		if a.Len() != b.Len() {
-			return false
-		}
-		iter := a.MapRange()
-		for iter.Next() {
-			bv := b.MapIndex(iter.Key())
-			if !bv.IsValid() || !valuesEqualNilEmpty(iter.Value(), bv) {
-				return false
-			}
-		}
-		return true
+		return mapsEqualNilEmpty(a, b)
 	case reflect.Struct:
-		if a.Type() == timeValueType {
-			return a.Interface().(time.Time).Equal(b.Interface().(time.Time))
-		}
-		for i := range a.NumField() {
-			if !valuesEqualNilEmpty(a.Field(i), b.Field(i)) {
-				return false
-			}
-		}
-		return true
-	case reflect.Array:
-		for i := range a.Len() {
-			if !valuesEqualNilEmpty(a.Index(i), b.Index(i)) {
-				return false
-			}
-		}
-		return true
+		return structsEqualNilEmpty(a, b)
 	case reflect.Bool:
 		return a.Bool() == b.Bool()
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
@@ -78,4 +42,49 @@ func valuesEqualNilEmpty(a, b reflect.Value) bool {
 	default:
 		return reflect.DeepEqual(a.Interface(), b.Interface())
 	}
+}
+
+func ptrOrIfaceEqualNilEmpty(a, b reflect.Value) bool {
+	if a.IsNil() || b.IsNil() {
+		return a.IsNil() && b.IsNil()
+	}
+	return valuesEqualNilEmpty(a.Elem(), b.Elem())
+}
+
+func seqEqualNilEmpty(a, b reflect.Value) bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+	for i := range a.Len() {
+		if !valuesEqualNilEmpty(a.Index(i), b.Index(i)) {
+			return false
+		}
+	}
+	return true
+}
+
+func mapsEqualNilEmpty(a, b reflect.Value) bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+	iter := a.MapRange()
+	for iter.Next() {
+		bv := b.MapIndex(iter.Key())
+		if !bv.IsValid() || !valuesEqualNilEmpty(iter.Value(), bv) {
+			return false
+		}
+	}
+	return true
+}
+
+func structsEqualNilEmpty(a, b reflect.Value) bool {
+	if a.Type() == timeValueType {
+		return a.Interface().(time.Time).Equal(b.Interface().(time.Time))
+	}
+	for i := range a.NumField() {
+		if !valuesEqualNilEmpty(a.Field(i), b.Field(i)) {
+			return false
+		}
+	}
+	return true
 }

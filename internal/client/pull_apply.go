@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -232,7 +233,7 @@ func resolveStagedCommit(staged PullBundleResult) (string, error) {
 		return staged.Head, nil
 	}
 	if staged.QuarantineRef == "" {
-		return "", fmt.Errorf("missing staged commit and quarantine ref")
+		return "", errors.New("missing staged commit and quarantine ref")
 	}
 	return staged.QuarantineRef, nil
 }
