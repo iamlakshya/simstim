@@ -178,11 +178,17 @@ func FetchFromLayout(layoutDir, digest, arch string) (v1.Image, string, error) {
 	if err != nil {
 		return nil, "", digestMismatch(layoutDir, err.Error(), err)
 	}
+	if fi, serr := os.Stat(filepath.Join(layoutDir, "index.json")); serr == nil && fi.Size() > MaxManifestBytes {
+		return nil, "", badLayer(layoutDir, fmt.Sprintf("layout index is %d bytes, over the %d byte limit", fi.Size(), MaxManifestBytes), nil)
+	}
 	if idx, err := p.ImageIndex(); err == nil {
 		img, platDigest, found, ierr := fetchFromLayoutIndex(idx, h, layoutDir, digest, arch)
 		if ierr != nil || found {
 			return img, platDigest, ierr
 		}
+	}
+	if err := checkLayoutBlobLimit(layoutDir, h, MaxManifestBytes, "manifest"); err != nil {
+		return nil, "", err
 	}
 	img, err := p.Image(h)
 	if err != nil {
@@ -213,12 +219,18 @@ func fetchFromLayoutIndex(idx v1.ImageIndex, h v1.Hash, layoutDir, digest, arch 
 			continue
 		}
 		if m.MediaType.IsIndex() {
+			if err := checkLayoutBlobLimit(layoutDir, h, MaxManifestBytes, "nested index"); err != nil {
+				return nil, "", true, err
+			}
 			sub, err := idx.ImageIndex(h)
 			if err != nil {
 				return nil, "", true, badLayer(layoutDir, "could not read nested index", err)
 			}
 			img, plat, err := selectPlatformFromIndex(sub, layoutDir, arch, MaxManifestBytes, layoutDir, nil)
 			return img, plat, true, err
+		}
+		if err := checkLayoutBlobLimit(layoutDir, h, MaxManifestBytes, "manifest"); err != nil {
+			return nil, "", true, err
 		}
 		img, err := idx.Image(h)
 		if err != nil {
@@ -255,8 +267,13 @@ func selectPlatformFromIndex(idx v1.ImageIndex, ref, arch string, maxManifest in
 			Hint:    "Use an image that supports linux/" + arch + ".",
 		}
 	}
-	if match.Size > maxManifest {
-		return nil, "", badLayer(ref, fmt.Sprintf("platform manifest exceeds %d bytes", maxManifest), nil)
+	if match.Size < 0 || match.Size > maxManifest {
+		return nil, "", badLayer(ref, fmt.Sprintf("platform manifest is %d bytes, over the %d byte limit", match.Size, maxManifest), nil)
+	}
+	if layoutDir != "" {
+		if err := checkLayoutBlobLimit(layoutDir, match.Digest, maxManifest, "platform manifest"); err != nil {
+			return nil, "", err
+		}
 	}
 	img, err := idx.Image(match.Digest)
 	if err != nil {
@@ -318,11 +335,21 @@ func checkConfigSizeLimit(img v1.Image, ref string, maxConfig int64, layoutDir s
 	if tr != nil && m.Config.Digest.Hex != "" {
 		tr.capBlob(m.Config.Digest.String(), maxConfig)
 	}
-	if layoutDir != "" && m.Config.Digest.Algorithm != "" && m.Config.Digest.Hex != "" {
-		blobPath := filepath.Join(layoutDir, "blobs", m.Config.Digest.Algorithm, m.Config.Digest.Hex)
-		if fi, serr := os.Stat(blobPath); serr == nil && fi.Size() > maxConfig {
-			return badLayer(ref, fmt.Sprintf("image config is %d bytes, over the %d byte limit", fi.Size(), maxConfig), nil)
+	if layoutDir != "" {
+		if err := checkLayoutBlobLimit(layoutDir, m.Config.Digest, maxConfig, "image config"); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func checkLayoutBlobLimit(layoutDir string, h v1.Hash, limit int64, kind string) error {
+	if layoutDir == "" || h.Algorithm == "" || h.Hex == "" {
+		return nil
+	}
+	blobPath := filepath.Join(layoutDir, "blobs", h.Algorithm, h.Hex)
+	if fi, serr := os.Stat(blobPath); serr == nil && fi.Size() > limit {
+		return badLayer(layoutDir, fmt.Sprintf("%s is %d bytes, over the %d byte limit", kind, fi.Size(), limit), nil)
 	}
 	return nil
 }

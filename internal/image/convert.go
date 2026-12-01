@@ -200,15 +200,10 @@ func ConvertAndExtractImage(img v1.Image, ref, outPath, rootfsOutDir string, opt
 	if err := tmp.Close(); err != nil {
 		return res, rf, fmt.Errorf("close image file: %w", err)
 	}
-	if err := os.Rename(tmpPath, outPath); err != nil {
-		return res, rf, fmt.Errorf("install image file: %w", err)
+	if err := installConvertedOutputs(tmpPath, outPath, rfStage, rootfsOutDir, installRootfsDir); err != nil {
+		return res, rf, err
 	}
-	if rootfsOutDir != "" {
-		if err := installRootfsDir(rfStage, rootfsOutDir); err != nil {
-			return res, rf, err
-		}
-		rfStage = ""
-	}
+	rfStage = ""
 	cleanup = false
 
 	res.RootHash = rootHash
@@ -216,6 +211,41 @@ func ConvertAndExtractImage(img v1.Image, ref, outPath, rootfsOutDir string, opt
 	res.Size = size
 	rf.RootHash = rootHash
 	return res, rf, nil
+}
+
+func installConvertedOutputs(tmpPath, outPath, rfStage, rootfsOutDir string, installDir func(stage, dest string) error) error {
+	dir := filepath.Dir(outPath)
+	var outBackup string
+	var hadPriorOut bool
+	if _, serr := os.Lstat(outPath); serr == nil {
+		hadPriorOut = true
+		outBackup = filepath.Join(dir, ".rootfs-prev-"+filepath.Base(tmpPath))
+		if err := os.Rename(outPath, outBackup); err != nil {
+			return fmt.Errorf("stage existing image file aside: %w", err)
+		}
+	}
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		if hadPriorOut {
+			_ = os.Rename(outBackup, outPath)
+		}
+		return fmt.Errorf("install image file: %w", err)
+	}
+	if rootfsOutDir != "" {
+		if err := installDir(rfStage, rootfsOutDir); err != nil {
+			_ = os.Chmod(outPath, 0o600)
+			if hadPriorOut {
+				_ = os.Rename(outBackup, outPath)
+			} else {
+				_ = os.Remove(outPath)
+			}
+			return err
+		}
+	}
+	if hadPriorOut {
+		_ = os.Chmod(outBackup, 0o600)
+		_ = os.Remove(outBackup)
+	}
+	return nil
 }
 
 // ConvertTar converts a pre-flattened tar stream to an ext4 + dm-verity file in

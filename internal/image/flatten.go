@@ -2,6 +2,8 @@ package image
 
 import (
 	"archive/tar"
+	"bufio"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	"github.com/klauspost/compress/zstd"
 )
 
 // Spec 20.2 caps for image pulls and flattening.
@@ -435,9 +438,59 @@ func (l *cappedLayer) Compressed() (io.ReadCloser, error) {
 }
 
 func (l *cappedLayer) Uncompressed() (io.ReadCloser, error) {
-	rc, err := l.Layer.Uncompressed()
+	compRC, err := l.Compressed()
 	if err != nil {
-		return nil, fmt.Errorf("open uncompressed layer: %w", err)
+		return nil, err
 	}
-	return &budgetReadCloser{rc: rc, budget: l.uncompCap}, nil
+	br := bufio.NewReader(compRC)
+	magic, peekErr := br.Peek(4)
+	if peekErr != nil && !errors.Is(peekErr, io.EOF) && !errors.Is(peekErr, bufio.ErrBufferFull) {
+		_ = compRC.Close()
+		return nil, fmt.Errorf("peek layer compression: %w", peekErr)
+	}
+	var dec io.Reader = br
+	var closeDec func() error
+	switch {
+	case len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b:
+		gz, gerr := gzip.NewReader(br)
+		if gerr != nil {
+			_ = compRC.Close()
+			return nil, fmt.Errorf("open gzip layer: %w", gerr)
+		}
+		dec = gz
+		closeDec = gz.Close
+	case len(magic) >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd:
+		zr, zerr := zstd.NewReader(br)
+		if zerr != nil {
+			_ = compRC.Close()
+			return nil, fmt.Errorf("open zstd layer: %w", zerr)
+		}
+		dec = zr
+		closeDec = func() error { zr.Close(); return nil }
+	}
+	return &budgetReadCloser{
+		rc:     &chainedReadCloser{r: dec, closeDec: closeDec, closeBase: compRC.Close},
+		budget: l.uncompCap,
+	}, nil
+}
+
+type chainedReadCloser struct {
+	r         io.Reader
+	closeDec  func() error
+	closeBase func() error
+}
+
+func (c *chainedReadCloser) Read(p []byte) (int, error) {
+	return c.r.Read(p) //nolint:wrapcheck // preserves io.EOF and layer stream errors for budgetReadCloser
+}
+
+func (c *chainedReadCloser) Close() error {
+	var err1, err2 error
+	if c.closeDec != nil {
+		err1 = c.closeDec()
+	}
+	if c.closeBase != nil {
+		err2 = c.closeBase()
+	}
+	return errors.Join(err1, err2)
 }

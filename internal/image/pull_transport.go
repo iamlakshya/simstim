@@ -39,18 +39,30 @@ func (t *manifestLimitTransport) RoundTrip(req *http.Request) (*http.Response, e
 	return resp, nil
 }
 
+const maxRedirectChainHops = 32
+
 func (t *manifestLimitTransport) requestLimit(req *http.Request, resp *http.Response) (int64, string, bool) {
-	if isManifestRequest(req, resp) {
+	if isManifestResponse(resp) {
 		return t.limit, "manifest", true
 	}
-	if req != nil && req.URL != nil {
-		if _, rest, ok := strings.Cut(req.URL.Path, "/blobs/"); ok && rest != "" {
-			if v, ok := t.blobCaps.Load(rest); ok {
-				if lim, ok := v.(int64); ok && lim > 0 {
-					return lim, "image config", true
-				}
-			}
+	// Walk Go's http.Client redirect chain (req.Response.Request) so HTTP 3xx
+	// redirects to CDN blob/manifest URLs with opaque paths and generic
+	// Content-Type retain their original manifest or image-config cap.
+	cur := req
+	for range maxRedirectChainHops {
+		if cur == nil {
+			break
 		}
+		if lim, kind, ok := t.limitForRequest(cur); ok {
+			return lim, kind, true
+		}
+		if cur.Response == nil {
+			break
+		}
+		if isManifestResponse(cur.Response) {
+			return t.limit, "manifest", true
+		}
+		cur = cur.Response.Request
 	}
 	if resp != nil {
 		ct := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -61,17 +73,29 @@ func (t *manifestLimitTransport) requestLimit(req *http.Request, resp *http.Resp
 	return 0, "", false
 }
 
-func isManifestRequest(req *http.Request, resp *http.Response) bool {
-	if req != nil && req.URL != nil && strings.Contains(req.URL.Path, "/manifests/") {
-		return true
+func (t *manifestLimitTransport) limitForRequest(req *http.Request) (int64, string, bool) {
+	if req == nil || req.URL == nil {
+		return 0, "", false
 	}
-	if resp != nil {
-		ct := strings.ToLower(resp.Header.Get("Content-Type"))
-		if strings.Contains(ct, "manifest") || strings.Contains(ct, "image.index") {
-			return true
+	if strings.Contains(req.URL.Path, "/manifests/") {
+		return t.limit, "manifest", true
+	}
+	if _, rest, ok := strings.Cut(req.URL.Path, "/blobs/"); ok && rest != "" {
+		if v, ok := t.blobCaps.Load(rest); ok {
+			if lim, ok := v.(int64); ok && lim > 0 {
+				return lim, "image config", true
+			}
 		}
 	}
-	return false
+	return 0, "", false
+}
+
+func isManifestResponse(resp *http.Response) bool {
+	if resp == nil {
+		return false
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	return strings.Contains(ct, "manifest") || strings.Contains(ct, "image.index")
 }
 
 type manifestLimitReader struct {
