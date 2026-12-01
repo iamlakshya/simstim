@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -135,7 +136,9 @@ func addWorktree(a *worktreeAddArgs, plan func(*GitInfo)) (*GitInfo, error) {
 	if _, err := git(root, "worktree", "add", "-b", branch, wt, sha); err != nil {
 		return nil, asUserError(err, "worktree", "Check the repository's state with git status.")
 	}
-	_, _ = git(root, "worktree", "lock", "--reason", brand.DisplayName+" session "+a.ID, wt)
+	if _, err := git(root, "worktree", "lock", "--reason", brand.DisplayName+" session "+a.ID, wt); err != nil {
+		return nil, asUserError(err, "worktree", "Check the repository's state with git status.")
+	}
 	return g, nil
 }
 
@@ -168,23 +171,26 @@ func removeWorktreeHere(g *GitInfo) (string, error) {
 		return "", nil
 	}
 	hint := "Check the worktree on the host with git status."
-	_, _ = git(g.RepoRoot, "worktree", "unlock", g.Worktree)
 	dirty, err := git(g.Worktree, "status", "--porcelain")
 	if err != nil {
 		return "", asUserError(err, "worktree", hint)
 	}
-	ahead, err := git(g.RepoRoot, "rev-list", "--count", g.BaseSHA+".."+g.Branch)
+	ahead, err := worktreeRevCount(g.Worktree, worktreeAheadArgs(g.BaseSHA, g.Branch, false)...)
 	if err != nil {
 		return "", asUserError(err, "worktree", hint)
 	}
-	if dirty != "" || ahead != "0" {
+	if dirty != "" || ahead > 0 {
 		return fmt.Sprintf("kept the worktree %s (branch %s): it has %s and %s", g.Worktree, g.Branch,
-			plural(atoi(ahead), "new commit", "new commits"), plural(countLines(dirty), "changed file", "changed files")), nil
+			plural(ahead, "new commit", "new commits"), plural(countLines(dirty), "changed file", "changed files")), nil
 	}
+	// Unlock only after deciding to remove so a kept worktree stays locked.
+	_, _ = git(g.RepoRoot, "worktree", "unlock", g.Worktree)
 	if _, err := git(g.RepoRoot, "worktree", "remove", g.Worktree); err != nil {
 		return "", asUserError(err, "worktree", hint)
 	}
-	_, _ = git(g.RepoRoot, "branch", "-D", g.Branch)
+	if _, err := git(g.RepoRoot, "branch", "-D", g.Branch); err != nil {
+		return fmt.Sprintf("removed the clean worktree, but could not remove branch %s: %v", g.Branch, err), nil
+	}
 	return "removed the clean worktree and its branch", nil
 }
 
@@ -202,15 +208,39 @@ func plural(n int, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
-func atoi(s string) int {
-	n := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0
-		}
-		n = n*10 + int(c-'0')
+func worktreeAheadArgs(baseSHA, branch string, excludeRemotes bool) []string {
+	args := []string{"HEAD"}
+	if branch != "" {
+		args = append(args, branch)
 	}
-	return n
+	args = append(args, "--not", baseSHA)
+	if excludeRemotes {
+		args = append(args, "--remotes")
+	}
+	return args
+}
+
+func worktreeRevCount(dir string, args ...string) (int, error) {
+	out, err := git(dir, append([]string{"rev-list", "--count"}, args...)...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		return 0, fmt.Errorf("parse git rev-list count %q: %w", strings.TrimSpace(out), err)
+	}
+	return n, nil
+}
+
+func orphanLocalCommits(wt string) (int, error) {
+	branch, err := git(wt, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err == nil && branch != "" {
+		return worktreeRevCount(wt, branch, "--not", "--exclude=refs/heads/"+branch, "--branches")
+	}
+	if _, verr := git(wt, "rev-parse", "--verify", "HEAD^{commit}"); verr != nil {
+		return 0, verr
+	}
+	return worktreeRevCount(wt, "HEAD", "--not", "--branches")
 }
 
 // worktreeCheckArgs asks git-op worktree.unsaved to check one worktree for
@@ -240,35 +270,16 @@ func checkWorktreeUnsavedHere(a *worktreeCheckArgs) (string, error) {
 	if _, err := exec.LookPath("git"); err != nil {
 		return "", UserError("no_git", "git is not installed on this host", "Install git on the host, or purge with --force.")
 	}
+	hint := "Check the worktree on the host with git status."
 	dirty, err := git(a.Worktree, "status", "--porcelain")
 	if err != nil {
-		return "", asUserError(err, "worktree", "Check the worktree on the host with git status.")
+		return "", asUserError(err, "worktree", hint)
 	}
 	dirtyCount := countLines(dirty)
 
-	unpushed := 0
-	if a.RepoRoot != "" && a.BaseSHA != "" && a.Branch != "" {
-		out, err := git(a.RepoRoot, "rev-list", "--count", a.BaseSHA+".."+a.Branch, "--not", "--remotes")
-		if err != nil {
-			out, err = git(a.Worktree, "rev-list", "--count", "HEAD", "--not", "--remotes")
-			if err != nil {
-				return "", asUserError(err, "worktree", "Check the worktree on the host with git status.")
-			}
-		}
-		unpushed = atoi(strings.TrimSpace(out))
-	} else {
-		remotes, _ := git(a.Worktree, "remote")
-		if strings.TrimSpace(remotes) != "" {
-			if out, err := git(a.Worktree, "rev-list", "--count", "HEAD", "--not", "--remotes"); err == nil {
-				unpushed = atoi(strings.TrimSpace(out))
-			}
-		} else if dirtyCount == 0 {
-			if branch, err := git(a.Worktree, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && branch != "" {
-				if out, err := git(a.Worktree, "rev-list", "--count", branch, "--not", "--exclude=refs/heads/"+branch, "--branches"); err == nil {
-					unpushed = atoi(strings.TrimSpace(out))
-				}
-			}
-		}
+	unpushed, err := countWorktreeUnpushed(a)
+	if err != nil {
+		return "", asUserError(err, "worktree", hint)
 	}
 
 	var parts []string
@@ -279,4 +290,26 @@ func checkWorktreeUnsavedHere(a *worktreeCheckArgs) (string, error) {
 		parts = append(parts, plural(unpushed, "unpushed commit", "unpushed commits"))
 	}
 	return strings.Join(parts, " and "), nil
+}
+
+func countWorktreeUnpushed(a *worktreeCheckArgs) (int, error) {
+	if a.BaseSHA != "" {
+		if n, err := worktreeRevCount(a.Worktree, worktreeAheadArgs(a.BaseSHA, a.Branch, true)...); err == nil {
+			return n, nil
+		}
+		if a.Branch != "" {
+			if n, err := worktreeRevCount(a.Worktree, "HEAD", "--not", a.BaseSHA, "--remotes"); err == nil {
+				return n, nil
+			}
+		}
+		return worktreeRevCount(a.Worktree, "HEAD", "--not", "--remotes")
+	}
+	remotes, err := git(a.Worktree, "remote")
+	if err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(remotes) != "" {
+		return worktreeRevCount(a.Worktree, "HEAD", "--not", "--remotes")
+	}
+	return orphanLocalCommits(a.Worktree)
 }
