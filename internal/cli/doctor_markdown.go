@@ -63,17 +63,18 @@ func validateDoctorFormat(format string, asJSON, fix bool, hostName string) erro
 }
 
 type doctorMarkdownData struct {
-	Version    string
-	Protocol   string
-	Helper     string
-	ClientOS   string
-	ClientArch string
-	Checks     []api.Check
-	Fixes      []api.Fix
-	Host       *client.Host
-	HostInfo   *client.HostInfo
-	HostFixes  []api.Fix
-	HostErr    string
+	Version      string
+	Protocol     string
+	Helper       string
+	ClientOS     string
+	ClientArch   string
+	Checks       []api.Check
+	Fixes        []api.Fix
+	Host         *client.Host
+	HostInfo     *client.HostInfo
+	HostFixes    []api.Fix
+	HostFixesErr string
+	HostErr      string
 }
 
 func runDoctorMarkdown(cmd *cobra.Command, hostName string) error {
@@ -122,10 +123,13 @@ func gatherHostDoctorForMarkdown(cmd *cobra.Command, h client.Host, data *doctor
 		fctx, fcancel := context.WithTimeout(ctx, 10*time.Second)
 		fixes, ferr := conn.HostFixes(fctx, false, nil)
 		fcancel()
-		if ferr == nil {
-			for i := range fixes {
-				fixes[i].Command = strings.ReplaceAll(fixes[i].Command, "<host>", h.SSH)
+		if ferr != nil {
+			if stopped(cmd.Context()) || errors.Is(ferr, context.Canceled) {
+				return ferr
 			}
+			data.HostFixesErr = describe(ferr, cmd).msg
+		} else {
+			applyHostFixTarget(fixes, h.SSH)
 			data.HostFixes = fixes
 		}
 	}
@@ -141,12 +145,12 @@ func renderDoctorMarkdown(d doctorMarkdownData) string {
 	writeMarkdownChecks(&b, d.Checks)
 	writeMarkdownFixes(&b, "Pending local fixes", d.Fixes)
 	if d.Host != nil {
-		writeMarkdownHostSection(&b, *d.Host, d.HostInfo, d.HostFixes, d.HostErr)
+		writeMarkdownHostSection(&b, *d.Host, d.HostInfo, d.HostFixes, d.HostFixesErr, d.HostErr)
 	}
 	return b.String()
 }
 
-func writeMarkdownHostSection(b *strings.Builder, h client.Host, info *client.HostInfo, fixes []api.Fix, hostErr string) {
+func writeMarkdownHostSection(b *strings.Builder, h client.Host, info *client.HostInfo, fixes []api.Fix, hostFixesErr, hostErr string) {
 	fmt.Fprintf(b, "\n#### Host doctor (`%s`)\n\n", client.CleanLine(h.Name))
 	if hostErr != "" {
 		fmt.Fprintf(b, "- **Error:** %s\n", client.CleanLine(hostErr))
@@ -164,7 +168,11 @@ func writeMarkdownHostSection(b *strings.Builder, h client.Host, info *client.Ho
 	writeMarkdownWalls(b, clean)
 	writeMarkdownKernelBugs(b, clean.KernelBugs)
 	writeMarkdownAgents(b, clean.AgentChecks)
-	writeMarkdownFixes(b, "Pending host fixes", fixes)
+	if hostFixesErr != "" {
+		fmt.Fprintf(b, "\nPending host fixes: unavailable (%s)\n", client.CleanLine(hostFixesErr))
+	} else {
+		writeMarkdownFixes(b, "Pending host fixes", fixes)
+	}
 }
 
 func writeMarkdownHostMeta(b *strings.Builder, h client.Host, clean client.HostInfo) {

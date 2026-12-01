@@ -63,18 +63,6 @@ func eventsCmd() *cobra.Command {
 	return cmd
 }
 
-func completeEventsArg(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	if len(args) != 0 {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
-	if strings.Contains(toComplete, "/") {
-		return completeSessions(cmd, args, toComplete)
-	}
-	hosts, _ := completeHosts(cmd, args, toComplete)
-	sessions := cachedSessionCompletions(cmd, toComplete, "")
-	return append(hosts, sessions...), cobra.ShellCompDirectiveNoFileComp
-}
-
 func runEvents(cmd *cobra.Command, args []string, o eventsOpts) error {
 	if err := validateEventsOpts(cmd, o); err != nil {
 		return err

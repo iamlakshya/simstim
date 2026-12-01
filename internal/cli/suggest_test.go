@@ -98,7 +98,25 @@ func TestTheTryLineFixesTheWordWhereItIs(t *testing.T) {
 func TestSynonymsNameRealCommands(t *testing.T) {
 	root := Root()
 	for parent, words := range synonyms {
+		parentCmd := root
+		if parent != "" {
+			var rest []string
+			var err error
+			parentCmd, rest, err = root.Find(strings.Fields(parent))
+			if err != nil || len(rest) != 0 || parentCmd == root {
+				t.Errorf("synonyms parent %q is not a command", parent)
+				continue
+			}
+		}
 		for typed, target := range words {
+			for _, sub := range parentCmd.Commands() {
+				if sub.Hidden {
+					continue
+				}
+				if sub.Name() == typed || sub.HasAlias(typed) {
+					t.Errorf("the synonym %q under %q shadows real command %q", typed, parent, sub.Name())
+				}
+			}
 			path := append(strings.Fields(parent), strings.Fields(target)...)
 			found, rest, err := root.Find(path)
 			if err != nil || len(rest) != 0 || found == root || found.Hidden {

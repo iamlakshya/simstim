@@ -70,25 +70,7 @@ var (
 		{doctorFormatText, "Plain terminal output (default)"},
 		{doctorFormatMarkdown, "Redacted Markdown block for bug reports"},
 	}
-	alertEventItems = []compItem{
-		{"needs_input", "Agent is waiting for input"},
-		{"egress_blocked", "Sandbox reached a blocked or unknown host"},
-		{"turn_done", "Agent finished a turn"},
-		{"exited", "Agent exited"},
-		{"failed", "Agent failed"},
-		{"oom", "Session hit its memory cap"},
-		{"memory", "Session memory warning"},
-		{"started", "Session started"},
-		{"restored", "Session restored after restart"},
-		{"egress_blocked", "Outbound request blocked or held"},
-		{"sandbox_ready", "Sandbox started and guest init answered"},
-		{"sandbox_stopped", "Sandbox stopped"},
-		{"sandbox_error", "Sandbox failed to start or wall failed"},
-		{"secret_exposed", "Walled session started with an exposed secret"},
-		{"secret_misuse", "Sentinel, foreign credential or decoy used"},
-		{"health_degraded", "Host health degraded"},
-		{"health_recovered", "Host health recovered"},
-	}
+	alertEventItems = buildAlertEventItems()
 	policyDoorItems = []compItem{
 		{"net", "Network and egress policy decisions"},
 		{"model", "Model API gateway and token budget decisions"},
@@ -209,8 +191,10 @@ func argCompletionBindings() []argCompletionBinding {
 		[]string{"image", "ls"},
 	)
 
-	add(completeNewHostArg, []string{"new"})
-	add(completeHostDefaultArg, []string{"host", "default"})
+	add(completeHostOrAutoAt(0),
+		[]string{"new"},
+		[]string{"host", "default"},
+	)
 
 	add(completeSessionAt(0),
 		[]string{"attach"},
@@ -281,9 +265,9 @@ func argCompletionBindings() []argCompletionBinding {
 		argCompletionBinding{path: []string{"image", "pull"}, fn: completeImagePullArgs},
 		argCompletionBinding{path: []string{"image", "rm"}, fn: completeHostAt(1)},
 		argCompletionBinding{path: []string{"debug", "profile"}, fn: completeDebugProfileArgs},
-		argCompletionBinding{path: []string{"debug", "bundle"}, fn: completeDebugBundleArgs},
+		argCompletionBinding{path: []string{"debug", "bundle"}, fn: completeHostOrSessionAt(0)},
 		argCompletionBinding{path: []string{"cp"}, fn: completeCPArgs},
-		argCompletionBinding{path: []string{"events"}, fn: completeEventsArg},
+		argCompletionBinding{path: []string{"events"}, fn: completeHostOrSessionAt(0)},
 	)
 	out = append(out, argCompletionBinding{path: []string{"run"}, fn: completeRunArgs})
 	out = append(out, argCompletionBinding{path: []string{"secret", "set"}, fn: completeSecretAt(0)})
@@ -364,6 +348,7 @@ func flagCompletionBindings() []flagCompletionBinding {
 		{path: []string{"host", "doctor"}, flag: "format", fn: completeFixed(doctorFormatItems)},
 		{path: []string{"run"}, flag: "host", fn: completeHostsWithAuto},
 		{path: []string{"run"}, flag: "wall", fn: completeFixed(wallItems)},
+		{path: []string{"run"}, flag: "pull", fn: completeFixed(pullModeItems)},
 		{path: []string{"open"}, flag: "editor", fn: completeFixed(editorItems)},
 		{path: []string{"wait"}, flag: "until", fn: completeFixed(waitStateItems)},
 		{path: []string{"send"}, flag: "wait", fn: completeFixed(waitStateItems)},
@@ -371,18 +356,22 @@ func flagCompletionBindings() []flagCompletionBinding {
 	return base
 }
 
-func completeNewHostArg(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	if len(args) != 0 {
-		return nil, cobra.ShellCompDirectiveNoFileComp
+func buildAlertEventItems() []compItem {
+	kinds := api.AlertEventKinds()
+	out := make([]compItem, len(kinds))
+	for i, k := range kinds {
+		out[i] = compItem{val: k.Name, desc: k.Summary}
 	}
-	return completeHostsWithAuto(cmd, args, toComplete)
+	return out
 }
 
-func completeHostDefaultArg(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	if len(args) != 0 {
-		return nil, cobra.ShellCompDirectiveNoFileComp
+func completeHostOrAutoAt(pos int) cobra.CompletionFunc {
+	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) != pos {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return completeHostsWithAuto(cmd, args, toComplete)
 	}
-	return completeHostsWithAuto(cmd, args, toComplete)
 }
 
 func completeHostsWithAuto(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
@@ -396,13 +385,7 @@ func completeHostsWithAuto(cmd *cobra.Command, args []string, toComplete string)
 }
 
 func completeNeedFlag(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	prefix := toComplete[:strings.LastIndex(toComplete, ",")+1]
-	seen := map[string]bool{}
-	for _, part := range strings.Split(prefix, ",") {
-		if p := strings.TrimSpace(part); p != "" {
-			seen[p] = true
-		}
-	}
+	prefix, seen := splitCommaPrefix(toComplete)
 	items := []compItem{
 		{val: "arch=amd64", desc: "Require an amd64 host"},
 		{val: "arch=arm64", desc: "Require an arm64 host"},

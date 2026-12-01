@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -399,12 +398,4 @@ func flipCmd() *cobra.Command {
 	}
 	addRestart(cmd, &restart)
 	return cmd
-}
-
-// sentence is s with a capital letter first and a full stop at its end.
-func sentence(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:] + "."
 }

@@ -352,7 +352,6 @@ var synonyms = map[string]map[string]string{
 		"remove":   "rm",
 		"del":      "rm",
 		"connect":  "attach",
-		"open":     "attach",
 		"ssh":      "shell",
 		"create":   "new",
 		"install":  "agents install",

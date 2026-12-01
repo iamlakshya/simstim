@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/schema"
@@ -156,7 +157,7 @@ func alertsSetCmd() *cobra.Command {
 	if oldAlertsTokenCmd != nil {
 		addOldFlag(cmd, "token-command", "token-cmd", &f.usedOldTokenCmd, oldAlertsTokenCmd)
 	}
-	fl.StringSliceVar(&f.events, "events", nil, "the events to send: needs_input, turn_done, exited, failed, oom, memory, started, restored, egress_blocked, secret_misuse, sandbox_ready, sandbox_stopped, sandbox_error, health_degraded, health_recovered")
+	fl.StringSliceVar(&f.events, "events", nil, "the events to send: "+strings.Join(api.AlertEventNames(), ", "))
 	fl.DurationVar(&f.delay, "delay", 0, "how long needs_input waits before it is sent (default 10s)")
 	fl.DurationVar(&f.minTurn, "min-turn", 0, "the shortest turn that sends turn_done (default 1m)")
 	fl.BoolVar(&f.detail, "detail", false, "add the agent's question to needs_input (it can hold code)")

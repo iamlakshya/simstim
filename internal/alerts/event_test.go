@@ -208,6 +208,29 @@ func TestWallDowngradedMetadataMatchesSecurityEvents(t *testing.T) {
 	}
 }
 
+func TestAlertEventCatalogueInSyncWithAPI(t *testing.T) {
+	got := api.AlertEventNames()
+	want := Kinds()
+	if !slices.Equal(got, want) {
+		t.Fatalf("api.AlertEventNames() = %v, want alerts.Kinds() = %v", got, want)
+	}
+	kinds := api.AlertEventKinds()
+	seen := make(map[string]bool, len(kinds))
+	for _, k := range kinds {
+		if k.Name == "" || k.Summary == "" {
+			t.Errorf("incomplete alert event catalogue entry: %+v", k)
+		}
+		if seen[k.Name] {
+			t.Errorf("duplicate alert event catalogue entry %q", k.Name)
+		}
+		seen[k.Name] = true
+	}
+	kinds[0].Name = "mutated"
+	if api.AlertEventKinds()[0].Name == "mutated" {
+		t.Fatal("mutating api.AlertEventKinds() corrupted package state")
+	}
+}
+
 func jsonFieldNames(t reflect.Type) []string {
 	var names []string
 	for f := range t.Fields() {

@@ -165,47 +165,72 @@ func parseAgentPrefix(cmd *cobra.Command, raw []string) (agentArgs []string, sho
 	return rest, false, nil
 }
 
-func splitAgentPrefixArgs(cmd *cobra.Command, fs *pflag.FlagSet, raw []string) (prefix, rest []string, err error) {
+type runPrefixScan struct {
+	prefix      []string
+	rest        []string
+	pendingFlag string // non-empty when raw ends with a value-taking flag awaiting its value
+	stoppedAt   bool   // true when scanning hit "--", a non-flag word (the agent), or an unknown flag
+}
+
+func scanAgentPrefix(fs *pflag.FlagSet, raw []string) runPrefixScan {
+	var res runPrefixScan
 	for i := 0; i < len(raw); i++ {
 		w := raw[i]
 		if w == "--" {
-			return prefix, raw[i+1:], nil
+			res.rest = raw[i+1:]
+			res.stoppedAt = true
+			return res
 		}
 		if w == "-" || !strings.HasPrefix(w, "-") {
-			return prefix, raw[i:], nil
+			res.rest = raw[i:]
+			res.stoppedAt = true
+			return res
 		}
 		if strings.HasPrefix(w, "--") {
 			name, _, hasEq := strings.Cut(w[2:], "=")
 			f := fs.Lookup(name)
 			if f == nil {
-				return prefix, raw[i:], nil
+				res.rest = raw[i:]
+				res.stoppedAt = true
+				return res
 			}
 			if hasEq || f.NoOptDefVal != "" {
-				prefix = append(prefix, w)
+				res.prefix = append(res.prefix, w)
 				continue
 			}
 			if i+1 >= len(raw) {
-				unparsed(cmd)
-				return nil, nil, &client.UserError{
-					Msg:  "--" + f.Name + " needs a value",
-					Hint: helpOf(cmd),
-					Code: "flag_value",
-					Kind: client.KindUsage,
-				}
+				res.pendingFlag = f.Name
+				return res
 			}
-			prefix = append(prefix, w, raw[i+1])
+			res.prefix = append(res.prefix, w, raw[i+1])
 			i++
 			continue
 		}
 		// Short flags: only -h belongs to <brand>; any other short flag (such
 		// as -p or -c) belongs to the agent and starts agentArgs verbatim.
 		if w == "-h" {
-			prefix = append(prefix, w)
+			res.prefix = append(res.prefix, w)
 			continue
 		}
-		return prefix, raw[i:], nil
+		res.rest = raw[i:]
+		res.stoppedAt = true
+		return res
 	}
-	return prefix, nil, nil
+	return res
+}
+
+func splitAgentPrefixArgs(cmd *cobra.Command, fs *pflag.FlagSet, raw []string) (prefix, rest []string, err error) {
+	scan := scanAgentPrefix(fs, raw)
+	if scan.pendingFlag != "" {
+		unparsed(cmd)
+		return nil, nil, &client.UserError{
+			Msg:  "--" + scan.pendingFlag + " needs a value",
+			Hint: helpOf(cmd),
+			Code: "flag_value",
+			Kind: client.KindUsage,
+		}
+	}
+	return scan.prefix, scan.rest, nil
 }
 
 // runFlagChecks checks run's own flags before any host is dialled, and
@@ -408,67 +433,56 @@ var pullModeItems = []compItem{
 // dialling any host: this tool's flags and their values before the agent, the
 // agent's name, and nothing after it (those words belong to the agent).
 func completeRunArgs(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	if len(args) > 0 {
-		switch args[len(args)-1] {
-		case "--host":
-			return completeHostsWithAuto(cmd, args, toComplete)
-		case "--wall":
-			return completeFixed(wallItems)(cmd, args, toComplete)
-		case "--pull":
-			return completeFixed(pullModeItems)(cmd, args, toComplete)
+	cmd.InitDefaultHelpFlag()
+	scan := scanAgentPrefix(cmd.Flags(), args)
+	if scan.stoppedAt {
+		return nil, cobra.ShellCompDirectiveDefault
+	}
+	if scan.pendingFlag != "" {
+		if fn := runFlagValueCompleter(scan.pendingFlag); fn != nil {
+			return fn(cmd, args, toComplete)
 		}
+		return nil, cobra.ShellCompDirectiveDefault
 	}
 	for _, f := range []struct {
 		prefix string
-		fn     cobra.CompletionFunc
-	}{{"--host=", completeHostsWithAuto}, {"--wall=", completeFixed(wallItems)}, {"--pull=", completeFixed(pullModeItems)}} {
+		name   string
+	}{{"--host=", "host"}, {"--wall=", "wall"}, {"--pull=", "pull"}} {
 		if val, ok := strings.CutPrefix(toComplete, f.prefix); ok {
-			items, dir := f.fn(cmd, args, val)
+			items, dir := runFlagValueCompleter(f.name)(cmd, args, val)
 			for i, it := range items {
 				items[i] = f.prefix + it
 			}
 			return items, dir
 		}
 	}
-	if !runArgsBeforeAgent(cmd, args) {
-		return nil, cobra.ShellCompDirectiveDefault
-	}
 	if strings.HasPrefix(toComplete, "-") {
-		return completeFixed([]compItem{
-			{"--host", "Run on this saved host"},
-			{"--new", "Start a new session for this folder"},
-			{"--continue", "Carry this folder's local conversation into a new session"},
-			{"--wall", "Sandbox wall level"},
-			{"--pull", "Pull changes on detach or exit (ask, auto, never)"},
-			{"--sync", "Keep this folder in live two-way sync while attached"},
-		})(cmd, args, toComplete)
+		return completeFixed(runFlagItems(cmd))(cmd, args, toComplete)
 	}
 	return completeAgents(cmd, args, toComplete)
 }
 
-// runArgsBeforeAgent reports whether args hold only this tool's flags, so the
-// next word is the agent's name.
-func runArgsBeforeAgent(cmd *cobra.Command, args []string) bool {
-	fs := cmd.Flags()
-	for i := 0; i < len(args); i++ {
-		w := args[i]
-		if w == "--" || w == "-" || !strings.HasPrefix(w, "-") {
-			return false
-		}
-		if strings.HasPrefix(w, "--") {
-			name, _, hasEq := strings.Cut(w[2:], "=")
-			f := fs.Lookup(name)
-			if f == nil {
-				return false
-			}
-			if !hasEq && f.NoOptDefVal == "" {
-				i++
-			}
-			continue
-		}
-		if w != "-h" {
-			return false
-		}
+func runFlagValueCompleter(name string) cobra.CompletionFunc {
+	switch name {
+	case "host":
+		return completeHostsWithAuto
+	case "wall":
+		return completeFixed(wallItems)
+	case "pull":
+		return completeFixed(pullModeItems)
+	default:
+		return nil
 	}
-	return true
+}
+
+func runFlagItems(cmd *cobra.Command) []compItem {
+	var items []compItem
+	cmd.LocalFlags().VisitAll(func(f *pflag.Flag) {
+		if f.Hidden || f.Name == "help" {
+			return
+		}
+		_, usage := pflag.UnquoteUsage(f)
+		items = append(items, compItem{val: "--" + f.Name, desc: cleanCompDesc(usage)})
+	})
+	return items
 }

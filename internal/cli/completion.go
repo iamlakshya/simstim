@@ -214,13 +214,7 @@ func completeAgentAndHost(agentFn cobra.CompletionFunc) cobra.CompletionFunc {
 }
 
 func completeAgentsList(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	prefix := toComplete[:strings.LastIndex(toComplete, ",")+1]
-	seen := map[string]bool{}
-	for _, part := range strings.Split(prefix, ",") {
-		if p := strings.TrimSpace(part); p != "" {
-			seen[p] = true
-		}
-	}
+	prefix, seen := splitCommaPrefix(toComplete)
 	if seen["none"] {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -301,16 +295,21 @@ func completeDebugProfileArgs(cmd *cobra.Command, args []string, toComplete stri
 	}
 }
 
-func completeDebugBundleArgs(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	if len(args) != 0 {
-		return nil, cobra.ShellCompDirectiveNoFileComp
+func completeHostOrSessionAt(pos int) cobra.CompletionFunc {
+	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) != pos {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		if strings.Contains(toComplete, "/") {
+			return completeSessions(cmd, args, toComplete)
+		}
+		hosts, _ := completeHosts(cmd, args, toComplete)
+		sessions := cachedSessionCompletions(cmd, toComplete, "")
+		out := make([]string, 0, len(hosts)+len(sessions))
+		out = append(out, hosts...)
+		out = append(out, sessions...)
+		return out, cobra.ShellCompDirectiveNoFileComp
 	}
-	hosts, _ := completeHosts(cmd, args, toComplete)
-	sessions := cachedSessionCompletions(cmd, toComplete, "")
-	out := make([]string, 0, len(hosts)+len(sessions))
-	out = append(out, hosts...)
-	out = append(out, sessions...)
-	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
 func completeCPArgs(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
@@ -411,13 +410,7 @@ func completeRepos(cmd *cobra.Command, _ []string, toComplete string) ([]string,
 }
 
 func completeAlertEvents(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	prefix := toComplete[:strings.LastIndex(toComplete, ",")+1]
-	seen := map[string]bool{}
-	for _, part := range strings.Split(prefix, ",") {
-		if p := strings.TrimSpace(part); p != "" {
-			seen[p] = true
-		}
-	}
+	prefix, seen := splitCommaPrefix(toComplete)
 	return completeCommaItems(alertEventItems, prefix, seen, toComplete), cobra.ShellCompDirectiveNoFileComp | cobra.ShellCompDirectiveNoSpace
 }
 
@@ -453,6 +446,17 @@ func matchPrefixedItems(prefix string, items []compItem, toComplete string) []st
 		}
 	}
 	return out
+}
+
+func splitCommaPrefix(toComplete string) (string, map[string]bool) {
+	prefix := toComplete[:strings.LastIndex(toComplete, ",")+1]
+	seen := map[string]bool{}
+	for _, part := range strings.Split(prefix, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			seen[p] = true
+		}
+	}
+	return prefix, seen
 }
 
 func completeCommaItems(items []compItem, prefix string, seen map[string]bool, toComplete string) []string {

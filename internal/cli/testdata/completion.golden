@@ -321,27 +321,32 @@ otlp	OTLP/HTTP log record
 
 === alert events flag after comma ===
 failed,needs_input	Agent is waiting for input
-failed,egress_blocked	Sandbox reached a blocked or unknown host
 failed,turn_done	Agent finished a turn
 failed,exited	Agent exited
 failed,oom	Session hit its memory cap
 failed,memory	Session memory warning
 failed,started	Session started
 failed,restored	Session restored after restart
+failed,link_silent	Guest init stopped sending heartbeats
+failed,model_budget	Session reached its model token budget
+failed,disk_full	Session exceeded disk cap or host disk is low
+failed,wall_downgraded	Session started below its host's wall floor
 failed,egress_blocked	Outbound request blocked or held
+failed,secret_minted	Bound host returned a new credential
+failed,secret_exposed	Walled session started with an exposed secret
+failed,secret_misuse	Sentinel, foreign credential or decoy used
 failed,sandbox_ready	Sandbox started and guest init answered
 failed,sandbox_stopped	Sandbox stopped
 failed,sandbox_error	Sandbox failed to start or wall failed
-failed,secret_exposed	Walled session started with an exposed secret
-failed,secret_misuse	Sentinel, foreign credential or decoy used
 failed,health_degraded	Host health degraded
 failed,health_recovered	Host health recovered
+failed,setup_done	Repository setup script finished
+failed,setup_failed	Repository setup script failed
 :6
 
 === alert test event flag ===
 test	Test alert
 needs_input	Agent is waiting for input
-egress_blocked	Sandbox reached a blocked or unknown host
 turn_done	Agent finished a turn
 exited	Agent exited
 failed	Agent failed
@@ -349,14 +354,21 @@ oom	Session hit its memory cap
 memory	Session memory warning
 started	Session started
 restored	Session restored after restart
+link_silent	Guest init stopped sending heartbeats
+model_budget	Session reached its model token budget
+disk_full	Session exceeded disk cap or host disk is low
+wall_downgraded	Session started below its host's wall floor
 egress_blocked	Outbound request blocked or held
+secret_minted	Bound host returned a new credential
+secret_exposed	Walled session started with an exposed secret
+secret_misuse	Sentinel, foreign credential or decoy used
 sandbox_ready	Sandbox started and guest init answered
 sandbox_stopped	Sandbox stopped
 sandbox_error	Sandbox failed to start or wall failed
-secret_exposed	Walled session started with an exposed secret
-secret_misuse	Sentinel, foreign credential or decoy used
 health_degraded	Host health degraded
 health_recovered	Host health recovered
+setup_done	Repository setup script finished
+setup_failed	Repository setup script failed
 :4
 
 === image pull ref (arg 0) ===

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -227,4 +229,21 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// sentenceCase returns s with its first Unicode rune upper-cased.
+func sentenceCase(s string) string {
+	r, size := utf8.DecodeRuneInString(s)
+	if size == 0 {
+		return s
+	}
+	return string(unicode.ToUpper(r)) + s[size:]
+}
+
+// sentence returns s in sentence case with a trailing full stop.
+func sentence(s string) string {
+	if s == "" {
+		return s
+	}
+	return sentenceCase(s) + "."
 }

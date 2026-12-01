@@ -155,7 +155,7 @@ func runCP(cmd *cobra.Command, target string, fn func(context.Context, client.Ho
 // parseCPSpec checks whether arg has the remote form <host>/<session>:<path>.
 // A local path starting with ./, ../, /, or ~ never counts as remote.
 func parseCPSpec(arg string) (host, session, remotePath string, ok bool) {
-	if strings.HasPrefix(arg, "/") || strings.HasPrefix(arg, "./") || strings.HasPrefix(arg, "../") || strings.HasPrefix(arg, "~") {
+	if isLocalCPPrefix(arg) {
 		return "", "", "", false
 	}
 	left, right, hasColon := strings.Cut(arg, ":")

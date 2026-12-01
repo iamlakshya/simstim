@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -21,7 +23,9 @@ import (
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/keyread"
+	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 type isolatedProvider struct {
@@ -459,5 +463,177 @@ func TestAddressResolutionAndCompletionsUseInjectedStoreAndProviders(t *testing.
 	}
 	if !strings.Contains(out.String(), isoStore.ConfigDir()) {
 		t.Fatalf("config path output = %q, want %q", out.String(), isoStore.ConfigDir())
+	}
+}
+
+func TestAlertEventHelpAndCompletionMatchCanonicalCatalogue(t *testing.T) {
+	root := Root()
+	setCmd, _, err := root.Find([]string{"host", "alerts", "set"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := setCmd.Flags().Lookup("events")
+	if f == nil {
+		t.Fatal("host alerts set missing --events flag")
+	}
+	wantNames := api.AlertEventNames()
+	for _, name := range wantNames {
+		if !strings.Contains(f.Usage, name) {
+			t.Errorf("--events usage %q missing canonical event %q", f.Usage, name)
+		}
+	}
+	if len(alertEventItems) != len(wantNames) {
+		t.Fatalf("len(alertEventItems) = %d, want %d", len(alertEventItems), len(wantNames))
+	}
+	seen := make(map[string]bool, len(alertEventItems))
+	for i, it := range alertEventItems {
+		if it.val != wantNames[i] {
+			t.Errorf("alertEventItems[%d] = %q, want %q", i, it.val, wantNames[i])
+		}
+		if seen[it.val] {
+			t.Errorf("duplicate alertEventItems entry %q", it.val)
+		}
+		seen[it.val] = true
+	}
+}
+
+func TestCompleteRunArgsRespectsAgentBoundaryAndLocalFlags(t *testing.T) {
+	completionFixture(t)
+	cmd := subcommand(Root(), "run")
+	if cmd == nil {
+		t.Fatal("run command missing")
+	}
+	// After the agent name or "--", tool flags like --host/--wall/--pull must
+	// not complete host/wall/pull values for the agent's own arguments.
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		toComplete string
+	}{
+		{"after agent --host space", []string{"claude", "--host"}, ""},
+		{"after agent --host=", []string{"claude"}, "--host="},
+		{"after agent --wall space", []string{"claude", "--wall"}, ""},
+		{"after agent --pull=", []string{"claude"}, "--pull="},
+		{"after -- separator", []string{"--", "--host"}, ""},
+	} {
+		vals, dir := completeRunArgs(cmd, tc.args, tc.toComplete)
+		if len(vals) != 0 || dir != cobra.ShellCompDirectiveDefault {
+			t.Errorf("%s: got (%v, %v), want (empty, Default)", tc.name, vals, dir)
+		}
+	}
+	// Before the agent name, --host completes saved hosts + auto.
+	hosts, _ := completeRunArgs(cmd, []string{"--host"}, "")
+	if joined := strings.Join(hosts, "\n"); !strings.Contains(joined, "atlas\t") || !strings.Contains(joined, "auto\t") {
+		t.Errorf("completeRunArgs(--host '') = %v, want atlas and auto", hosts)
+	}
+	// Before the agent name, "--" derives all non-hidden local flags including
+	// --setup-script and --no-setup-script.
+	flags, _ := completeRunArgs(cmd, nil, "--")
+	joinedFlags := strings.Join(flags, "\n")
+	for _, want := range []string{"--host\t", "--new\t", "--continue\t", "--wall\t", "--pull\t", "--sync\t", "--setup-script\t", "--no-setup-script\t"} {
+		if !strings.Contains(joinedFlags, want) {
+			t.Errorf("completeRunArgs(nil, '--') missing %q in:\n%s", want, joinedFlags)
+		}
+	}
+}
+
+func TestOldNamesOfSubcommandSuggestions(t *testing.T) {
+	newTestHost(t)
+	root := Root()
+	if hostSet := findPath(root, "host", "set"); !strings.Contains(strings.Join(oldNamesOf(hostSet), ","), "idle") {
+		t.Errorf("oldNamesOf(host set) = %v, want idle", oldNamesOf(hostSet))
+	}
+	if hostRm := findPath(root, "host", "rm"); !strings.Contains(strings.Join(oldNamesOf(hostRm), ","), "destroy") {
+		t.Errorf("oldNamesOf(host rm) = %v, want destroy", oldNamesOf(hostRm))
+	}
+	gotIdle, code := lineErr(t, "host", "idl")
+	if code != 2 || !strings.Contains(gotIdle, `Did you mean "set"?`) {
+		t.Errorf("host idl = exit %d:\n%s", code, gotIdle)
+	}
+	gotDestroy, code := lineErr(t, "host", "destro", "box")
+	if code != 2 || !strings.Contains(gotDestroy, `Did you mean "rm"?`) || !strings.Contains(gotDestroy, "Try: "+brand.Name+" host rm box") {
+		t.Errorf("host destro box = exit %d:\n%s", code, gotDestroy)
+	}
+}
+
+func TestDoctorMarkdownReportsHostFixesFailure(t *testing.T) {
+	_, tr := withFake(t, nil)
+	tr.Features = []string{"doctor.fix"}
+	tr.Answers = map[string]any{
+		"doctor": api.HostInfo{
+			Hostname: "prod-fix-host.corp.example",
+			User:     "bob",
+			Distro:   "Debian 13",
+			OS:       "linux",
+			Arch:     "amd64",
+			CPUs:     2,
+			MemTotal: 4 << 30,
+			DiskFree: 10 << 30,
+			Version:  "0.2.0",
+		},
+	}
+	tr.Fail("doctor.fix", &proto.Error{
+		Code:    "bad_request",
+		Message: "fix probe timed out on prod-fix-host.corp.example",
+		Hint:    "retry",
+	})
+	if err := client.SaveHosts(context.Background(), []client.Host{{
+		Name:    "prod-fix-box",
+		Machine: &client.Machine{Provider: "fake", ID: "fake-fix"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, err := runApart(t, "doctor", "--format", "markdown", "--host", "prod-fix-box")
+	if err != nil {
+		t.Fatalf("doctor --format markdown: %v\nstderr:\n%s", err, errOut)
+	}
+	if !strings.Contains(out, "Pending host fixes: unavailable (fix probe timed out on <host-") {
+		t.Errorf("markdown missing redacted HostFixes error note:\n%s", out)
+	}
+	if strings.Contains(out, "prod-fix-host.corp.example") {
+		t.Errorf("markdown leaked hostname in HostFixes error:\n%s", out)
+	}
+}
+
+func TestFixesErrorDataUsesSchemaFix(t *testing.T) {
+	ce := fixesCancelled(nil, context.Canceled)
+	var cancelErr *cancelError
+	if !errors.As(ce, &cancelErr) {
+		t.Fatalf("fixesCancelled err = %T, want *cancelError", ce)
+	}
+	if string(cancelErr.data) != `{"fixes":[]}` {
+		t.Errorf("fixesCancelled(nil) data = %s, want {\"fixes\":[]}", cancelErr.data)
+	}
+
+	_, err := applyAll([]api.Fix{{ID: "linger", Problem: "linger off"}}, func([]string) ([]api.Fix, error) {
+		return []api.Fix{{ID: "linger", Problem: "linger off", Error: "needs root"}}, nil
+	})
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "fix_failed" {
+		t.Fatalf("applyAll err = %v, want fix_failed", err)
+	}
+	var payload struct {
+		Fixes []schema.Fix `json:"fixes"`
+	}
+	if err := json.Unmarshal(ue.Data, &payload); err != nil {
+		t.Fatalf("unmarshal applyAll Data (%s): %v", ue.Data, err)
+	}
+	if len(payload.Fixes) != 1 || payload.Fixes[0].ID != "linger" || payload.Fixes[0].Error != "needs root" {
+		t.Errorf("payload.Fixes = %+v", payload.Fixes)
+	}
+}
+
+func TestSentenceHelpersUTF8Safe(t *testing.T) {
+	if got := sentenceCase("über"); got != "Über" || !utf8.ValidString(got) {
+		t.Errorf("sentenceCase(über) = %q (valid=%v), want Über", got, utf8.ValidString(got))
+	}
+	if got := sentence("über"); got != "Über." || !utf8.ValidString(got) {
+		t.Errorf("sentence(über) = %q (valid=%v), want Über.", got, utf8.ValidString(got))
+	}
+	if got := sentenceCase(""); got != "" {
+		t.Errorf("sentenceCase('') = %q, want empty", got)
+	}
+	if got := sentence(""); got != "" {
+		t.Errorf("sentence('') = %q, want empty", got)
 	}
 }

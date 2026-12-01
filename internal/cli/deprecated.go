@@ -208,14 +208,31 @@ func newPath(cmd *cobra.Command) string {
 	return shortPath(cmd)
 }
 
-// oldNamesOf lists the old names of the command c that still work, such
-// as "kill" for rm. A suggestion counts them as names of c, so a word near
-// an old name suggests the new one: help leaves the old names out.
+// oldNamesOf lists the old names of the command c under its parent that still
+// work, such as "kill" for rm and "idle" for host set. A suggestion counts
+// them as names of c, so a word near an old name suggests the new one: help
+// leaves the old names out.
 func oldNamesOf(c *cobra.Command) []string {
+	path := shortPath(c)
+	parentPrefix := ""
+	if p := c.Parent(); p != nil && p != c.Root() {
+		parentPrefix = shortPath(p) + " "
+	}
 	var out []string
 	for _, o := range oldForms {
-		if o.Kind == "command" && o.New == shortPath(c) {
-			out = append(out, o.Old)
+		if o.Kind != "command" || o.Cmd != path {
+			continue
+		}
+		old := o.Old
+		if parentPrefix != "" {
+			var ok bool
+			old, ok = strings.CutPrefix(old, parentPrefix)
+			if !ok {
+				continue
+			}
+		}
+		if old != "" && !strings.Contains(old, " ") {
+			out = append(out, old)
 		}
 	}
 	return out

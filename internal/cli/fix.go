@@ -13,6 +13,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // fixStage is called at stages of offerFixes: "apply", after its last
@@ -110,6 +111,18 @@ func applyLocal(ctx context.Context, ids []string) ([]api.Fix, error) {
 	return res, nil
 }
 
+type fixesErrorData struct {
+	Fixes []schema.Fix `json:"fixes"`
+}
+
+func marshalFixesErrorData(res []api.Fix) (json.RawMessage, error) {
+	b, err := json.Marshal(fixesErrorData{Fixes: mapFixes(res)})
+	if err != nil {
+		return nil, fmt.Errorf("encode fix error data: %w", err)
+	}
+	return b, nil
+}
+
 // fixesCancelled is the cancel of fixes that a cancel stopped, with the
 // fixes as they ended and the client's error. As every cancel does
 // (cli-spec 6.2, rule 6), it says what was done before it: each fix that
@@ -123,10 +136,9 @@ func fixesCancelled(res []api.Fix, err error) error {
 		done = stopped.Done
 	}
 	ce := &cancelError{msg: cancelLine("Cancelled during the fixes.", done)}
-	if res == nil {
-		res = []api.Fix{}
+	if data, merr := marshalFixesErrorData(res); merr == nil {
+		ce.data = data
 	}
-	ce.data, _ = json.Marshal(map[string]any{"fixes": res})
 	return ce
 }
 
@@ -154,18 +166,22 @@ func applyAll(fixes []api.Fix, apply func(ids []string) ([]api.Fix, error)) ([]a
 		}
 	}
 	if failed > 0 {
-		data, _ := json.Marshal(map[string]any{"fixes": res})
+		data, merr := marshalFixesErrorData(res)
+		if merr != nil {
+			return nil, merr
+		}
 		return nil, &client.UserError{Msg: fmt.Sprintf("%d of %d fixes failed", failed, len(ids)),
 			Hint: "Read the error of each fix in the data: a fix that needs root names the command to run.", Code: "fix_failed", Data: data}
 	}
 	return append([]api.Fix{}, res...), nil
 }
 
-func sentenceCase(s string) string {
-	if s == "" {
-		return s
+// applyHostFixTarget replaces the <host> placeholder in host fix commands
+// with the host's SSH target so interactive and Markdown output stay aligned.
+func applyHostFixTarget(fixes []api.Fix, sshTarget string) {
+	for i := range fixes {
+		fixes[i].Command = strings.ReplaceAll(fixes[i].Command, "<host>", sshTarget)
 	}
-	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // printChecks prints a doctor's checks on rows, and what to try for each
@@ -193,9 +209,7 @@ func fixHost(cmd *cobra.Command, conn *client.Conn, h client.Host, yes bool) err
 	if err != nil {
 		return err
 	}
-	for i := range fixes {
-		fixes[i].Command = strings.ReplaceAll(fixes[i].Command, "<host>", h.SSH)
-	}
+	applyHostFixTarget(fixes, h.SSH)
 	return offerFixes(cmd.Context(), prompts(cmd), qHostFix, fixes, yes, func(ids []string) ([]api.Fix, error) {
 		actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
