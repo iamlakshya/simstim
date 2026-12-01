@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -90,12 +91,14 @@ func (s *Supervisor) writeCtlRequest(ctx context.Context, req proto.Request) err
 
 	ctl := s.ctl
 	var (
-		dlMu      sync.Mutex
-		writeDone bool
-		stopAfter func() bool
+		dlMu        sync.Mutex
+		writeDone   bool
+		hasDeadline bool
+		stopAfter   func() bool
 	)
 	if ctl != nil {
-		if dl, ok := ctx.Deadline(); ok {
+		var dl time.Time
+		if dl, hasDeadline = ctx.Deadline(); hasDeadline {
 			_ = ctl.SetWriteDeadline(dl)
 		} else {
 			_ = ctl.SetWriteDeadline(time.Time{})
@@ -130,6 +133,9 @@ func (s *Supervisor) writeCtlRequest(ctx context.Context, req proto.Request) err
 		}
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
+		}
+		if hasDeadline && errors.Is(err, os.ErrDeadlineExceeded) {
+			return context.DeadlineExceeded
 		}
 		return err
 	}
