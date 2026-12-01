@@ -136,3 +136,84 @@ func TestPickerMatchesCachedAcrossNavigation(t *testing.T) {
 		t.Fatalf("picker navigation allocated %.1f times/op with cached matches, want 0", allocs)
 	}
 }
+
+func TestRowsCacheRefreshesAfterInFlightSettingsReloadAndHostUpdate(t *testing.T) {
+	baseSettings := client.DefaultSettings()
+	baseSettings.Network.Unknown = "ask"
+	host := client.Host{Name: "box", SSH: "dev@box"}
+	sess := client.Session{
+		ID:    "a2aaaaaa",
+		Name:  "walled",
+		Agent: "claude",
+		State: api.StateIdle,
+		Alive: true,
+		Wall:  &api.WallInfo{Level: api.LevelProcess},
+	}
+	_, _, baseHash, err := client.SessionConfigLayers(baseSettings, &host, sess)
+	if err != nil || baseHash == "" {
+		t.Fatalf("SessionConfigLayers(base): hash=%q err=%v", baseHash, err)
+	}
+	sess.LayersHash = baseHash
+
+	be := newFakeBackend()
+	be.customSettings = &baseSettings
+	be.hosts = []client.Host{host}
+	be.state["box"] = &fakeHost{sessions: []client.Session{sess}}
+	hs := newHarness(t, be, 100, 24)
+	hs.key("enter") // open box
+
+	// Initial cached rows show no drift.
+	rowsBefore := hs.m.rows()
+	if len(rowsBefore) != 1 || rowsBefore[0].policyDrifted {
+		t.Fatalf("initial rows = %+v, want 1 non-drifted row", rowsBefore)
+	}
+
+	// Start an async settings reload with updated policy settings, render while
+	// the reload is in flight, then deliver the settingsMsg.
+	updatedSettings := baseSettings
+	updatedSettings.Network.Unknown = "deny"
+	be.mu.Lock()
+	be.customSettings = &updatedSettings
+	be.mu.Unlock()
+
+	reloadCmd := hs.m.reloadSettingsCmd()
+	rowsInFlight := hs.m.rows()
+	if len(rowsInFlight) != 1 || rowsInFlight[0].policyDrifted {
+		t.Fatalf("in-flight rows = %+v, want 1 non-drifted row before settingsMsg arrives", rowsInFlight)
+	}
+	hs.send(reloadCmd())
+	rowsAfter := hs.m.rows()
+	if len(rowsAfter) != 1 || !rowsAfter[0].policyDrifted {
+		t.Fatalf("rows after async settingsMsg = %+v, want policyDrifted=true", rowsAfter)
+	}
+
+	// Updating h.host via wizard.onSandboxSaved or addHost must also invalidate rowCache.
+	_, _, updatedHash, err := client.SessionConfigLayers(updatedSettings, &host, sess)
+	if err != nil || updatedHash == "" {
+		t.Fatalf("SessionConfigLayers(updated): hash=%q err=%v", updatedHash, err)
+	}
+	h := hs.m.hostByName("box")
+	h.sessions[0].LayersHash = updatedHash
+	h.changes++
+	if rowsReset := hs.m.rows(); len(rowsReset) != 1 || rowsReset[0].policyDrifted {
+		t.Fatalf("rows after matching hash = %+v, want policyDrifted=false", rowsReset)
+	}
+
+	driftedHost := host
+	driftedHost.Network = &client.PolicyNetwork{Unknown: "allow"}
+	wz := newWizard()
+	wz.host = driftedHost
+	wz.step = wzSandboxes
+	wz.run = true
+	wz.seq = 3
+	hs.m.modal = wz
+	_ = wz.onSandboxSaved(hs.m, sandboxSavedMsg{owner: wz, seq: 3, host: driftedHost})
+	if rowsSaved := hs.m.rows(); len(rowsSaved) != 1 || !rowsSaved[0].policyDrifted {
+		t.Fatalf("rows after onSandboxSaved host update = %+v, want policyDrifted=true", rowsSaved)
+	}
+
+	_ = hs.m.addHost(host, nil, nil)
+	if rowsAddHost := hs.m.rows(); len(rowsAddHost) != 1 || rowsAddHost[0].policyDrifted {
+		t.Fatalf("rows after addHost host update = %+v, want policyDrifted=false", rowsAddHost)
+	}
+}

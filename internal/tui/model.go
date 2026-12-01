@@ -46,15 +46,16 @@ type Options struct {
 
 // Model is the launcher: one list at a time, and the dialogs drawn over it.
 type Model struct {
-	scope       runScope
-	be          Backend
-	eng         *engine.Engine
-	settings    client.Settings
-	commands    []*command
-	settingsSeq uint64
-	configWarn  string
-	now         func() time.Time
-	motion      bool
+	scope           runScope
+	be              Backend
+	eng             *engine.Engine
+	settings        client.Settings
+	commands        []*command
+	settingsSeq     uint64
+	settingsApplied uint64
+	configWarn      string
+	now             func() time.Time
+	motion          bool
 
 	width, height int
 	dark          bool

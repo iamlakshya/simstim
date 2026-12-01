@@ -71,7 +71,7 @@ func hostStampOf(h *hostConn) rowsHostStamp {
 func (m *Model) rowsCacheValid() bool {
 	c := &m.rowCache
 	if !c.valid || c.screen != m.screen || c.cur != m.cur || c.hideExited != m.hideExited ||
-		c.settings != m.settingsSeq || c.configWarn != m.configWarn || len(c.stamps) != len(m.hosts) {
+		c.settings != m.settingsApplied || c.configWarn != m.configWarn || len(c.stamps) != len(m.hosts) {
 		return false
 	}
 	for i, h := range m.hosts {
@@ -160,7 +160,7 @@ func (m *Model) rows() []sessRow {
 		screen:     m.screen,
 		cur:        m.cur,
 		hideExited: m.hideExited,
-		settings:   m.settingsSeq,
+		settings:   m.settingsApplied,
 		configWarn: m.configWarn,
 		stamps:     stamps,
 		rows:       out,

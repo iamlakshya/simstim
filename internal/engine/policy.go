@@ -138,6 +138,12 @@ func (e *Engine) AddConfigPolicyRule(ctx context.Context, req AddConfigPolicyRul
 	if door == "" {
 		door = api.DefaultPolicyDoor
 	}
+	unlock, err := client.LockPolicy(cctx)
+	if err != nil {
+		return AddConfigPolicyRuleResult{}, FromError(err)
+	}
+	defer unlock()
+
 	rawSettings, err := e.store.LoadSettingsRawStrict()
 	if err != nil {
 		return AddConfigPolicyRuleResult{}, FromError(err)
@@ -145,11 +151,6 @@ func (e *Engine) AddConfigPolicyRule(ctx context.Context, req AddConfigPolicyRul
 	if err := client.CheckConfigLayerLock(rawSettings, nil, api.LayerKind(req.LayerKind), req.LayerName, req.Action, door, req.Target); err != nil {
 		return AddConfigPolicyRuleResult{}, FromError(err)
 	}
-	unlock, err := client.LockPolicy(cctx)
-	if err != nil {
-		return AddConfigPolicyRuleResult{}, FromError(err)
-	}
-	defer unlock()
 
 	ruleID, added, err := client.AddConfigPolicyDoorRule(cctx, req.LayerKind, req.LayerName, req.Action, door, req.Target)
 	if err != nil {

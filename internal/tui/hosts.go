@@ -303,6 +303,7 @@ func (m *Model) addHost(host client.Host, conn Conn, info *client.HostInfo) tea.
 		sort.SliceStable(m.hosts, func(i, j int) bool { return m.hosts[i].name() < m.hosts[j].name() })
 	} else {
 		h.host = host
+		m.rowCache.valid = false
 		if h.conn != nil {
 			cmds = append(cmds, m.dropConn(h.conn))
 			h.conn = nil

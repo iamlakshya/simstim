@@ -73,7 +73,7 @@ func (m *Model) adoptConn(h *hostConn, conn Conn, info *client.HostInfo, bumpGen
 		}
 	}
 	cmds = append(cmds, m.listSessions(h), m.ping(h), m.fetchFacts(h), m.waitDone(h.name(), h.gen, h.conn))
-	if h.info == nil {
+	if info == nil {
 		cmds = append(cmds, m.doctor(h))
 	}
 	if m.previewOpen() && m.preview.key.host == h.name() {

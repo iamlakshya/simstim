@@ -418,6 +418,7 @@ func (w *wizard) onSandboxSaved(m *Model, msg sandboxSavedMsg) tea.Cmd {
 	}
 	if h := m.hostByName(w.host.Name); h != nil {
 		h.host = msg.host
+		m.rowCache.valid = false
 	}
 	return w.finishSandboxesToReady(m)
 }

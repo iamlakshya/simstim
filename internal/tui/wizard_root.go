@@ -166,8 +166,15 @@ func (w *wizard) runRootStepExec(m *Model) tea.Cmd {
 	w.run = true
 	seq := w.seq
 	hostCfg, script := w.host, w.rootPlan.Script
-	x := &funcExec{runCtx: func(execCtx context.Context, in, out *os.File) error {
-		cmd, err := sb.RootApplyCmd(execCtx, hostCfg, script)
+	fallbackCtx := m.rootContext()
+	x := &funcExec{runCtx: func(ctx context.Context, in, out *os.File) error {
+		if ctx == nil || ctx == context.Background() {
+			ctx = fallbackCtx
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cmd, err := sb.RootApplyCmd(ctx, hostCfg, script)
 		if err != nil {
 			return err
 		}

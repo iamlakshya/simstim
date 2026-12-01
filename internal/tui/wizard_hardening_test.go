@@ -399,3 +399,83 @@ func TestWizardCliHintQuotesArgumentsAndProbeErrorAndDetachKeyAndClock(t *testin
 		t.Fatalf("runView did not render custom detach key:\n%s", joined)
 	}
 }
+
+func TestAdoptConnRefreshesDoctorOnReconnectAndFreshConn(t *testing.T) {
+	var doctorCalls atomic.Int32
+	be := newFakeBackend()
+	be.hosts = []client.Host{{Name: "box", SSH: "me@box"}}
+	be.state["box"] = &fakeHost{
+		info:     client.HostInfo{Distro: "Debian 12"},
+		sessions: []client.Session{{ID: "s1", Name: "alpha", State: api.StateIdle}},
+	}
+	be.doctorHook = func(context.Context, string) {
+		doctorCalls.Add(1)
+	}
+	hs := newHarness(t, be, 90, 24)
+
+	h := hs.m.hostByName("box")
+	if h.info == nil || h.info.Distro != "Debian 12" {
+		t.Fatalf("initial h.info = %+v, want Debian 12", h.info)
+	}
+	initialCalls := doctorCalls.Load()
+	if initialCalls < 1 {
+		t.Fatalf("initial doctor calls = %d, want >= 1", initialCalls)
+	}
+
+	// Simulate disconnect (preserving stale h.info) followed by reconnect via onDialled.
+	be.mu.Lock()
+	be.state["box"].info = client.HostInfo{Distro: "Debian 13"}
+	be.mu.Unlock()
+	hs.send(connDoneMsg{name: "box", gen: h.gen})
+	if h.info == nil {
+		t.Fatal("expected onConnDone to preserve h.info while offline")
+	}
+	reconn := &fakeConn{be: be, name: "box", done: make(chan struct{})}
+	if !hs.m.conns.addUnadopted(reconn) {
+		t.Fatal("addUnadopted(reconn) failed")
+	}
+	hs.send(dialledMsg{name: "box", gen: h.gen, conn: reconn})
+	if doctorCalls.Load() <= initialCalls {
+		t.Fatalf("doctor did not run on reconnect: before=%d after=%d", initialCalls, doctorCalls.Load())
+	}
+	if h.info == nil || h.info.Distro != "Debian 13" {
+		t.Fatalf("h.info after reconnect = %+v, want Debian 13", h.info)
+	}
+
+	// Simulate wizard.onSandboxProbe adopting a post-root-step freshConn while h.info != nil.
+	beforeFresh := doctorCalls.Load()
+	be.mu.Lock()
+	be.state["box"].info = client.HostInfo{Distro: "Debian 14"}
+	be.mu.Unlock()
+	fresh := &sandboxFakeConn{
+		Conn:     &fakeConn{be: be, name: "box", done: make(chan struct{})},
+		features: map[string]bool{"sandbox": true},
+		probe: api.CapProbe{
+			OS: "linux", Arch: "amd64",
+			Walls: []api.WallProbe{{Driver: "process", Level: api.LevelProcess, OK: true}},
+		},
+	}
+	if !hs.m.conns.addUnadopted(fresh) {
+		t.Fatal("addUnadopted(fresh) failed")
+	}
+	wz := newWizard()
+	wz.host = h.host
+	wz.step = wzSandboxes
+	wz.run = true
+	wz.seq = 9
+	wz.saved = true
+	hs.m.modal = wz
+	cmd := wz.onSandboxProbe(hs.m, sandboxProbeMsg{
+		owner:     wz,
+		seq:       9,
+		freshConn: fresh,
+		probe:     fresh.probe,
+	})
+	hs.do(cmd)
+	if doctorCalls.Load() <= beforeFresh {
+		t.Fatalf("doctor did not run on freshConn adoption: before=%d after=%d", beforeFresh, doctorCalls.Load())
+	}
+	if h.info == nil || h.info.Distro != "Debian 14" {
+		t.Fatalf("h.info after freshConn adoption = %+v, want Debian 14", h.info)
+	}
+}

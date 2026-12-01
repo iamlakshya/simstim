@@ -59,6 +59,8 @@ func (m *Model) applySettings(s client.Settings, warn string, seq uint64) tea.Cm
 	}
 	oldMotion := m.settings.UI.Motion
 	m.settings = s
+	m.settingsApplied++
+	m.rowCache.valid = false
 	m.commands = withKeymap(registry(), m.settings.Keymap)
 	if oldMotion != "" && s.UI.Motion != oldMotion {
 		m.motion = motionOn(s.UI.Motion, os.Getenv)
