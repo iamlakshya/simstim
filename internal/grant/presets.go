@@ -42,7 +42,7 @@ func loadBuiltinPresets() (map[string][]NetRule, map[string][]string, error) {
 		dec := toml.NewDecoder(bytes.NewReader(rules.PresetsTOML()))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&pf); err != nil {
-			errLoadPresets = fmt.Errorf("egress: decode embedded presets: %w", err)
+			errLoadPresets = fmt.Errorf("grant: decode embedded presets: %w", err)
 			return
 		}
 		rmap := make(map[string][]NetRule, len(pf.Presets))
@@ -53,7 +53,7 @@ func loadBuiltinPresets() (map[string][]NetRule, map[string][]string, error) {
 			for _, e := range pe.Entries {
 				r, err := ParseNetRule(e.Host, false)
 				if err != nil {
-					errLoadPresets = fmt.Errorf("egress: preset %q entry %q: %w", name, e.Host, err)
+					errLoadPresets = fmt.Errorf("grant: preset %q entry %q: %w", name, e.Host, err)
 					return
 				}
 				compiled = append(compiled, r)
@@ -98,7 +98,7 @@ func DefaultGatewayHosts() (map[string]struct{}, error) {
 	for _, h := range agents.ModelHosts() {
 		norm, err := NormalizeNetHost(h)
 		if err != nil {
-			return nil, fmt.Errorf("egress: model host %q: %w", h, err)
+			return nil, fmt.Errorf("grant: model host %q: %w", h, err)
 		}
 		out[norm] = struct{}{}
 	}

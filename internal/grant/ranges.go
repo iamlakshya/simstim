@@ -55,14 +55,14 @@ func loadBuiltinRanges() ([]refusedRange, error) {
 		dec := toml.NewDecoder(bytes.NewReader(rules.RangesTOML()))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&rf); err != nil {
-			errLoadRanges = fmt.Errorf("egress: decode embedded ranges: %w", err)
+			errLoadRanges = fmt.Errorf("grant: decode embedded ranges: %w", err)
 			return
 		}
 		out := make([]refusedRange, 0, len(rf.Ranges))
 		for _, r := range rf.Ranges {
 			pfx, err := ParseCIDR(r.CIDR)
 			if err != nil {
-				errLoadRanges = fmt.Errorf("egress: embedded range %q: %w", r.CIDR, err)
+				errLoadRanges = fmt.Errorf("grant: embedded range %q: %w", r.CIDR, err)
 				return
 			}
 			out = append(out, refusedRange{prefix: pfx, reason: r.Reason, lan: r.LAN})
@@ -156,7 +156,9 @@ func NewAddressPolicy(extraHostAddrs ...netip.Addr) (*AddressPolicy, error) {
 		readHostAddrs:   collectHostAddrs,
 		refreshInterval: defaultHostRefreshInterval,
 	}
-	p.RefreshHostAddrs()
+	if err := p.refreshHostAddrs(); err != nil {
+		return nil, fmt.Errorf("grant: load initial host interface addresses: %w. Try: check host network interface permissions", err)
+	}
 	return p, nil
 }
 
@@ -206,7 +208,9 @@ func NewAddressPolicyWithReader(reader func() ([]netip.Addr, error), refreshInte
 			return out, nil
 		},
 	}
-	p.RefreshHostAddrs()
+	if err := p.refreshHostAddrs(); err != nil {
+		return nil, fmt.Errorf("grant: load initial host interface addresses: %w. Try: check host network interface permissions", err)
+	}
 	return p, nil
 }
 
@@ -236,11 +240,18 @@ func (p *AddressPolicy) RefreshHostAddrs() bool {
 	if p == nil || p.readHostAddrs == nil {
 		return false
 	}
+	return p.refreshHostAddrs() == nil
+}
+
+func (p *AddressPolicy) refreshHostAddrs() error {
+	if p == nil || p.readHostAddrs == nil {
+		return nil
+	}
 	p.refreshMu.Lock()
 	defer p.refreshMu.Unlock()
 	fresh, err := p.readHostAddrs()
 	if err != nil {
-		return false
+		return err
 	}
 	for _, a := range p.extraHosts {
 		fresh[a] = struct{}{}
@@ -249,15 +260,14 @@ func (p *AddressPolicy) RefreshHostAddrs() bool {
 	p.hostAddrs = fresh
 	p.mu.Unlock()
 	p.lastRefresh.Store(time.Now().UnixNano())
-	return true
+	return nil
 }
 
 func (p *AddressPolicy) maybeRefreshHostAddrs() {
 	if p == nil || p.readHostAddrs == nil || p.refreshInterval <= 0 {
 		return
 	}
-	now := time.Now().UnixNano()
-	if now-p.lastRefresh.Load() < p.refreshInterval.Nanoseconds() {
+	if time.Now().UnixNano()-p.lastRefresh.Load() < p.refreshInterval.Nanoseconds() {
 		return
 	}
 	p.refreshMu.Lock()
@@ -298,15 +308,21 @@ func (p *AddressPolicy) loopbackReason(clean netip.Addr) (string, bool) {
 }
 
 func collectHostAddrs() (map[netip.Addr]struct{}, error) {
-	ifaces, err := net.Interfaces()
+	return collectHostAddrsFrom(net.Interfaces, func(ifc net.Interface) ([]net.Addr, error) {
+		return ifc.Addrs()
+	})
+}
+
+func collectHostAddrsFrom(listIfaces func() ([]net.Interface, error), addrsOf func(net.Interface) ([]net.Addr, error)) (map[netip.Addr]struct{}, error) {
+	ifaces, err := listIfaces()
 	if err != nil {
-		return nil, fmt.Errorf("egress: list host interfaces: %w", err)
+		return nil, fmt.Errorf("grant: list host interfaces: %w", err)
 	}
 	out := map[netip.Addr]struct{}{}
 	for _, iface := range ifaces {
-		ifAddrs, err := iface.Addrs()
+		ifAddrs, err := addrsOf(iface)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("grant: read addresses for interface %s: %w", iface.Name, err)
 		}
 		for _, a := range ifAddrs {
 			var ip net.IP
@@ -329,13 +345,18 @@ func collectHostAddrs() (map[netip.Addr]struct{}, error) {
 type RefusedAddrError struct {
 	Addr   netip.Addr
 	Reason string
+	LAN    bool
 }
 
 func (e *RefusedAddrError) Error() string {
-	if e.Reason == "host's own address" {
-		return fmt.Sprintf("egress: address %s refused (%s). Try: connect to another host; the host's own interfaces are always refused", e.Addr, e.Reason)
+	switch {
+	case e.Reason == "host's own address":
+		return fmt.Sprintf("grant: address %s refused (%s). Try: connect to another host; the host's own interfaces are always refused.", e.Addr, e.Reason)
+	case e.LAN:
+		return fmt.Sprintf("grant: address %s refused (%s). Try: allow the address explicitly if it is intended.", e.Addr, e.Reason)
+	default:
+		return fmt.Sprintf("grant: address %s refused (%s). Try: use a public destination; this address range is always refused.", e.Addr, e.Reason)
 	}
-	return fmt.Sprintf("egress: address %s refused (%s). Try: allow the address explicitly if it is intended", e.Addr, e.Reason)
 }
 
 // CheckAddr checks whether addr is safe to dial with private LAN ranges
@@ -379,7 +400,7 @@ func (p *AddressPolicy) CheckPrefixPolicy(pfx netip.Prefix, allowLAN bool, allow
 			continue
 		}
 		if r.prefix.Overlaps(pfx) {
-			return &RefusedAddrError{Addr: pfx.Addr(), Reason: r.reason}
+			return &RefusedAddrError{Addr: pfx.Addr(), Reason: r.reason, LAN: r.lan}
 		}
 	}
 	return nil
@@ -429,7 +450,7 @@ func (p *AddressPolicy) checkAddr(addr netip.Addr, allowLAN bool, allowExplicit 
 			continue
 		}
 		if r.prefix.Contains(clean) {
-			return &RefusedAddrError{Addr: clean, Reason: r.reason}
+			return &RefusedAddrError{Addr: clean, Reason: r.reason, LAN: r.lan}
 		}
 	}
 	return nil
