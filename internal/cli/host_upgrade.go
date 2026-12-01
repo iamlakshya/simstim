@@ -41,7 +41,11 @@ func hostUpgradeCmd() *cobra.Command {
 				}
 				imagesMode = parsed
 			}
-			return runHostUpgrade(cmd.Context(), cmd, args[0], imagesMode, withFeed, asJSON)
+			return runHostUpgrade(cmd.Context(), cmd, args[0], hostUpgradeOpts{
+				imagesMode: imagesMode,
+				withFeed:   withFeed,
+				asJSON:     asJSON,
+			})
 		},
 	}
 	addImages(cmd, &imagesMode, "how runtime files reach the host: auto, host or laptop")
@@ -50,12 +54,19 @@ func hostUpgradeCmd() *cobra.Command {
 	return cmd
 }
 
-func runHostUpgrade(ctx context.Context, cmd *cobra.Command, name, imagesMode string, withFeed, asJSON bool) error {
+type hostUpgradeOpts struct {
+	imagesMode string
+	withFeed   bool
+	asJSON     bool
+	quiet      bool
+}
+
+func runHostUpgrade(ctx context.Context, cmd *cobra.Command, name string, opts hostUpgradeOpts) error {
 	h, err := client.StoreFromContext(ctx).FindHost(name)
 	if err != nil {
 		return err
 	}
-	interactive := !inputOff(cmd)
+	interactive := !opts.quiet && !inputOff(cmd)
 	pctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	s, err := client.HostTransport(pctx, h, interactive)
 	if err != nil {
@@ -87,15 +98,18 @@ func runHostUpgrade(ctx context.Context, cmd *cobra.Command, name, imagesMode st
 
 	var rtRes client.EnsureRuntimeResult
 	var feedRes *api.FeedInstallResult
-	if !p.Installed || hasRuntime || withFeed {
-		rtRes, feedRes, err = syncUpgradeArtifacts(ctx, h, s, p.Arch, manifest, imagesMode, hasRuntime, withFeed, interactive, asJSON)
+	if !p.Installed || hasRuntime || opts.withFeed {
+		rtRes, feedRes, err = syncUpgradeArtifacts(ctx, h, s, p.Arch, manifest, opts.imagesMode, hasRuntime, opts.withFeed, interactive, opts.asJSON || opts.quiet)
 		if err != nil {
 			return err
 		}
 	}
+	if opts.quiet {
+		return nil
+	}
 
 	reportHostUpgrade(cmd, h.Name, ver, outcome, rtRes, feedRes)
-	if asJSON {
+	if opts.asJSON {
 		return printJSONCmd(cmd, mapHostUpgrade(h.Name, ver, outcome, rtRes, feedRes))
 	}
 	return nil

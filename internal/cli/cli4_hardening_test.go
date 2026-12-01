@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -378,5 +379,91 @@ func TestSSHProxyOldHelperHintUsesHostUpgradeAndStore(t *testing.T) {
 	}
 	if want := brand.Name + " host upgrade box"; ue.Hint != want {
 		t.Fatalf("ssh-proxy helper_old Hint = %q, want %q", ue.Hint, want)
+	}
+}
+
+func TestUpgradeArgsRejectsInvalidHostNamesWithoutRepeatingThem(t *testing.T) {
+	root := Root()
+	cmd, _, err := root.Find([]string{"upgrade"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = upgradeArgs(cmd, []string{"my-vps"})
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Hint != brand.Name+" host upgrade my-vps" {
+		t.Fatalf("upgradeArgs(valid) = %#v, want host upgrade my-vps hint", err)
+	}
+
+	for _, bad := range []string{"bad; host", "--evil", "with space"} {
+		err = upgradeArgs(cmd, []string{bad})
+		if !errors.As(err, &ue) || ue.Code != "bad_args" {
+			t.Fatalf("upgradeArgs(%q) = %#v, want bad_args", bad, err)
+		}
+		if strings.Contains(ue.Hint, bad) {
+			t.Fatalf("upgradeArgs(%q) repeated invalid host name in Hint: %q", bad, ue.Hint)
+		}
+		if ue.Hint != helpOf(cmd) {
+			t.Fatalf("upgradeArgs(%q) Hint = %q, want %q", bad, ue.Hint, helpOf(cmd))
+		}
+	}
+}
+
+func TestRunExternalHostUpgradeBoundsStderrAndTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	dir := t.TempDir()
+	noisy := filepath.Join(dir, "noisy.sh")
+	noisyScript := "#!/bin/sh\nhead -c 262144 /dev/zero | tr '\\0' 'x' >&2\necho TAIL_MARKER >&2\nexit 1\n"
+	if err := os.WriteFile(noisy, []byte(noisyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := upgradeCmd()
+	ios := &IOStreams{In: strings.NewReader(""), Out: io.Discard, ErrOut: io.Discard}
+	attachIO(cmd, ios)
+	cmd.SetContext(withApp(withIO(context.Background(), ios), defaultApp()))
+
+	err := runExternalHostUpgrade(context.Background(), cmd, noisy, "box", true, 10*time.Second)
+	if err == nil {
+		t.Fatal("expected noisy external upgrade to fail")
+	}
+	if len(err.Error()) > maxForwardStderrBytes {
+		t.Fatalf("external upgrade stderr len = %d, want <= %d", len(err.Error()), maxForwardStderrBytes)
+	}
+	if !strings.Contains(err.Error(), "TAIL_MARKER") {
+		t.Fatalf("external upgrade stderr lost trailing marker: %q", err.Error()[max(0, len(err.Error())-64):])
+	}
+
+	slow := filepath.Join(dir, "slow.sh")
+	if err := os.WriteFile(slow, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	err = runExternalHostUpgrade(context.Background(), cmd, slow, "box", true, 150*time.Millisecond)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected slow external upgrade to time out")
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("runExternalHostUpgrade blocked %v past 150ms timeout", elapsed)
+	}
+}
+
+func TestDefaultUpgradeHostQuietUsesInjectedStore(t *testing.T) {
+	newTestHost(t) // populates global DefaultStore with "box"
+
+	// Empty isolated Store has no hosts; quiet host upgrade must consult storeOf(cmd).
+	st := client.NewStore(client.Roots{ConfigDir: t.TempDir(), StateDir: t.TempDir(), CacheDir: t.TempDir()})
+	a := newApp(engine.Deps{Store: st}, activeLocalHooks)
+	cmd := upgradeCmd()
+	ios := &IOStreams{In: strings.NewReader(""), Out: io.Discard, ErrOut: io.Discard}
+	attachIO(cmd, ios)
+	cmd.SetContext(withApp(withIO(context.Background(), ios), a))
+
+	err := defaultUpgradeHost(cmd.Context(), cmd, "", false, "box", true)
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "host_not_found" {
+		t.Fatalf("defaultUpgradeHost quiet with empty injected Store = %#v, want host_not_found", err)
 	}
 }

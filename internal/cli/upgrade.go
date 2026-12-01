@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,7 +22,7 @@ var upgradeOptionsHook func(client.UpgradeOptions) client.UpgradeOptions
 
 // upgradeHostExec runs `host upgrade` for one saved host during `upgrade`.
 // Tests may override it to verify invocation without running an external binary.
-var upgradeHostExec = defaultUpgradeHost
+var upgradeHostExec func(context.Context, *cobra.Command, string, bool, string, bool) error
 
 func upgradeCmd() *cobra.Command {
 	var dryRun, yes, asJSON bool
@@ -58,10 +57,18 @@ func upgradeArgs(cmd *cobra.Command, args []string) error {
 	if len(args) == 0 {
 		return nil
 	}
-	if len(args) == 1 {
+	if len(args) == 1 && client.ValidHostName(args[0]) {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("upgrade takes no arguments (to upgrade a host's helper, use host upgrade %s)", args[0]),
 			Hint: fmt.Sprintf("%s host upgrade %s", brand.Name, client.ShellQuote(args[0])),
+			Code: "bad_args",
+			Kind: client.KindUsage,
+		}
+	}
+	if len(args) == 1 {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("upgrade takes no arguments, and got %q", args[0]),
+			Hint: helpOf(cmd),
 			Code: "bad_args",
 			Kind: client.KindUsage,
 		}
@@ -112,7 +119,7 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, targetVersion string, d
 		return err
 	}
 
-	statuses, err := probeSavedHostsForUpgrade(ctx, wantHelper, plan.TargetVersion)
+	statuses, err := probeSavedHostsForUpgrade(ctx, appFromContext(ctx).engine.Store(), wantHelper, plan.TargetVersion)
 	if err != nil {
 		return err
 	}
@@ -150,7 +157,7 @@ func runUpgradeDryRun(ctx context.Context, cmd *cobra.Command, plan client.Upgra
 	if plan.Action == client.UpgradeActionUpToDate {
 		wantHelper = client.HelperVersion()
 	}
-	statuses, err := probeSavedHostsForUpgrade(ctx, wantHelper, plan.TargetVersion)
+	statuses, err := probeSavedHostsForUpgrade(ctx, appFromContext(ctx).engine.Store(), wantHelper, plan.TargetVersion)
 	if err != nil {
 		return err
 	}
@@ -196,14 +203,20 @@ func applyClientUpgrade(
 	say(cmd, "Upgraded %s from %s to %s (%s): signature and checksum verified.\n",
 		brand.Name, plan.CurrentVersion, plan.TargetTag, plan.BinaryPath)
 
-	if info, probeErr := client.ProbeBinaryVersion(ctx, plan.BinaryPath); probeErr == nil && info.Helper != "" {
+	if info, probeErr := client.ProbeBinaryVersion(ctx, plan.BinaryPath); probeErr != nil {
+		note(cmd, "upgrade_probe_failed", fmt.Sprintf("Warning: could not read helper version from upgraded %s (%s); checking hosts against release %s instead.",
+			brand.Name, client.CleanLine(probeErr.Error()), plan.TargetVersion))
+	} else if info.Helper != "" {
 		wantHelper = info.Helper
 	}
 	return client.UpgradeActionUpgraded, wantHelper, true, true, nil
 }
 
-func probeSavedHostsForUpgrade(ctx context.Context, wantHelper, targetVer string) ([]client.HostUpgradeStatus, error) {
-	hosts, err := client.LoadHosts()
+func probeSavedHostsForUpgrade(ctx context.Context, st *client.Store, wantHelper, targetVer string) ([]client.HostUpgradeStatus, error) {
+	if st == nil {
+		st = client.DefaultStore()
+	}
+	hosts, err := st.LoadHosts()
 	if err != nil {
 		return nil, err
 	}
@@ -303,10 +316,14 @@ func maybeUpgradeOutdatedHosts(
 		return nil, nil
 	}
 
+	execHost := defaultUpgradeHost
+	if upgradeHostExec != nil {
+		execHost = upgradeHostExec
+	}
 	var failed []string
 	for _, idx := range needIdx {
 		name := statuses[idx].Host
-		if err := upgradeHostExec(ctx, cmd, execPath, replaced, name, asJSON); err != nil {
+		if err := execHost(ctx, cmd, execPath, replaced, name, asJSON); err != nil {
 			statuses[idx].Status = client.HostUpgradeFailed
 			statuses[idx].Error = err.Error()
 			failed = append(failed, name)
@@ -325,19 +342,24 @@ func maybeUpgradeOutdatedHosts(
 	return failed, nil
 }
 
+const (
+	externalHostUpgradeTimeout   = 20 * time.Minute
+	externalHostUpgradeWaitDelay = 2 * time.Second
+)
+
 func defaultUpgradeHost(ctx context.Context, cmd *cobra.Command, execPath string, replaced bool, hostName string, asJSON bool) error {
 	if replaced {
-		return runExternalHostUpgrade(ctx, cmd, execPath, hostName, asJSON)
+		return runExternalHostUpgrade(ctx, cmd, execPath, hostName, asJSON, externalHostUpgradeTimeout)
 	}
-	if !asJSON {
-		return runHostUpgrade(ctx, cmd, hostName, "", false, false)
-	}
-	return runQuietHostUpgrade(ctx, hostName)
+	return runHostUpgrade(ctx, cmd, hostName, hostUpgradeOpts{quiet: asJSON})
 }
 
-func runExternalHostUpgrade(ctx context.Context, cmd *cobra.Command, execPath, hostName string, asJSON bool) error {
+func runExternalHostUpgrade(ctx context.Context, cmd *cobra.Command, execPath, hostName string, asJSON bool, timeout time.Duration) error {
+	uctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	args := []string{"host", "upgrade", hostName, "--no-input"}
-	sub := exec.CommandContext(ctx, execPath, args...)
+	sub := exec.CommandContext(uctx, execPath, args...)
+	sub.WaitDelay = externalHostUpgradeWaitDelay
 	if !asJSON {
 		ios := ioOf(cmd)
 		sub.Stdout = ios.ErrOut
@@ -347,49 +369,14 @@ func runExternalHostUpgrade(ctx context.Context, cmd *cobra.Command, execPath, h
 		}
 		return nil
 	}
-	var stderr bytes.Buffer
-	sub.Stderr = &stderr
+	stderr := newTailBuffer(maxForwardStderrBytes)
+	sub.Stderr = stderr
 	if err := sub.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg != "" {
 			return errors.New(msg)
 		}
 		return fmt.Errorf("%s host upgrade %s: %w", brand.Name, hostName, err)
-	}
-	return nil
-}
-
-func runQuietHostUpgrade(ctx context.Context, hostName string) error {
-	h, err := client.FindHost(hostName)
-	if err != nil {
-		return err
-	}
-	pctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	s, err := client.HostTransport(pctx, h, false)
-	if err != nil {
-		cancel()
-		return err
-	}
-	p, err := client.Probe(pctx, s)
-	cancel()
-	if err != nil {
-		return err
-	}
-	manifest := runtimeManifestFunc()
-	hasRuntime := (p.OS == "" || p.OS == "linux") && len(manifest.ItemsForArch(p.Arch)) > 0
-	if !p.Installed {
-		ictx, icancel := context.WithTimeout(ctx, 5*time.Minute)
-		err = client.InstallNoPrune(ictx, s, p)
-		icancel()
-		if err != nil {
-			return err
-		}
-	}
-	if !p.Installed || hasRuntime {
-		_, _, err = syncUpgradeArtifacts(ctx, h, s, p.Arch, manifest, "", hasRuntime, false, false, true)
-		if err != nil {
-			return err
-		}
 	}
 	return nil
 }
