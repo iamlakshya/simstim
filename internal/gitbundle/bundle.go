@@ -101,8 +101,10 @@ func (w *LimitedCancelWriter) BytesWritten() int64 {
 
 // CommitsAhead counts commits reachable from head (or base..head when base is
 // an ancestor of head) and reports whether base is an ancestor of head.
-// Only exit code 1 from `git merge-base --is-ancestor` is treated as a negative
-// ancestry result; all other git failures are returned as errors.
+// Exit code 1 from `git rev-parse --verify --quiet <base>^{commit}` (when the
+// laptop's base commit does not exist in dir) or from `git merge-base
+// --is-ancestor` is treated as a negative ancestry result; all other git
+// failures are returned as errors.
 func CommitsAhead(ctx context.Context, ops Ops, dir, base, head string) (commits int, isAncestor bool, err error) {
 	if head == "" {
 		return 0, false, nil
@@ -113,6 +115,13 @@ func CommitsAhead(ctx context.Context, ops Ops, dir, base, head string) (commits
 	}
 	if base == head {
 		return 0, true, nil
+	}
+	if _, code, vErr := ops.Run(ctx, dir, nil, "rev-parse", "--verify", "--quiet", base+"^{commit}"); vErr != nil {
+		if code != 1 {
+			return 0, false, vErr
+		}
+		n, cerr := revListCount(ctx, ops, dir, head)
+		return n, false, cerr
 	}
 	_, code, mErr := ops.Run(ctx, dir, nil, "merge-base", "--is-ancestor", base, head)
 	if mErr != nil {

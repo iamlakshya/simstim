@@ -9,9 +9,43 @@ import (
 )
 
 func TestCommitsAheadDistinguishesNotAncestorFromErrors(t *testing.T) {
-	// 1. merge-base exit 1 -> not ancestor, counts commits on head.
+	// 1. base missing in repo (rev-parse --verify --quiet exit 1) -> not ancestor, counts commits on head.
+	opsMissingBase := Ops{
+		Run: func(_ context.Context, _ string, _ []string, args ...string) (string, int, error) {
+			if args[0] == "rev-parse" {
+				return "", 1, errors.New("exit status 1")
+			}
+			if args[0] == "rev-list" && args[2] == "head-oid" {
+				return "5", 0, nil
+			}
+			return "", 1, errors.New("unexpected args")
+		},
+	}
+	n, isAnc, err := CommitsAhead(context.Background(), opsMissingBase, "/repo", "laptop-only-base", "head-oid")
+	if err != nil || isAnc || n != 5 {
+		t.Fatalf("CommitsAhead(missing base exit 1) = (%d, %v, %v), want (5, false, nil)", n, isAnc, err)
+	}
+
+	// 2. rev-parse exit 128 (corrupt or non-repo) -> real git error propagated.
+	opsRevParseErr := Ops{
+		Run: func(_ context.Context, _ string, _ []string, args ...string) (string, int, error) {
+			if args[0] == "rev-parse" {
+				return "", 128, errors.New("fatal: not a git repository")
+			}
+			t.Fatalf("unexpected command %v after rev-parse exit 128", args)
+			return "", 0, nil
+		},
+	}
+	if _, _, err := CommitsAhead(context.Background(), opsRevParseErr, "/repo", "base-oid", "head-oid"); err == nil {
+		t.Fatal("CommitsAhead(rev-parse exit 128) succeeded, want error")
+	}
+
+	// 3. base exists, merge-base exit 1 -> not ancestor, counts commits on head.
 	opsNotAnc := Ops{
 		Run: func(_ context.Context, _ string, _ []string, args ...string) (string, int, error) {
+			if args[0] == "rev-parse" {
+				return "base-oid", 0, nil
+			}
 			if args[0] == "merge-base" {
 				return "", 1, errors.New("exit status 1")
 			}
@@ -21,16 +55,19 @@ func TestCommitsAheadDistinguishesNotAncestorFromErrors(t *testing.T) {
 			return "", 1, errors.New("unexpected args")
 		},
 	}
-	n, isAnc, err := CommitsAhead(context.Background(), opsNotAnc, "/repo", "base-oid", "head-oid")
+	n, isAnc, err = CommitsAhead(context.Background(), opsNotAnc, "/repo", "base-oid", "head-oid")
 	if err != nil || isAnc || n != 7 {
 		t.Fatalf("CommitsAhead(exit 1) = (%d, %v, %v), want (7, false, nil)", n, isAnc, err)
 	}
 
-	// 2. merge-base exit 128 -> real git error propagated.
+	// 4. base exists, merge-base exit 128 -> real git error propagated.
 	opsCorrupt := Ops{
 		Run: func(_ context.Context, _ string, _ []string, args ...string) (string, int, error) {
+			if args[0] == "rev-parse" {
+				return "base-oid", 0, nil
+			}
 			if args[0] == "merge-base" {
-				return "", 128, errors.New("fatal: Not a valid object name")
+				return "", 128, errors.New("fatal: corrupt object")
 			}
 			t.Fatalf("rev-list should not run after merge-base exit 128")
 			return "", 0, nil
@@ -40,10 +77,10 @@ func TestCommitsAheadDistinguishesNotAncestorFromErrors(t *testing.T) {
 		t.Fatal("CommitsAhead(exit 128) succeeded, want error")
 	}
 
-	// 3. rev-list --count error is propagated instead of converted to 0.
+	// 5. rev-list --count error is propagated instead of converted to 0.
 	opsCountFail := Ops{
 		Run: func(_ context.Context, _ string, _ []string, args ...string) (string, int, error) {
-			if args[0] == "merge-base" {
+			if args[0] == "rev-parse" || args[0] == "merge-base" {
 				return "", 0, nil
 			}
 			return "", 128, errors.New("fatal: bad revision")
