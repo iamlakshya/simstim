@@ -160,7 +160,7 @@ func (e *Engine) ShouldIntercept(rawHost string, port int) (bool, string) {
 	if s.isGatewayHost(host) {
 		return false, "gateway"
 	}
-	if hasScopedRuleForHost(s, host, port, e.now()) {
+	if hasScopedRuleForHost(s, host, port, e.now()) || e.hasActiveScopedOnce(host, port) {
 		return true, "rule"
 	}
 	if _, ok := s.boundHosts[host]; ok {
@@ -194,12 +194,16 @@ func (e *Engine) HasPathRule(rawHost string, port int) bool {
 		return false
 	}
 	s := e.snap.Load()
+	now := e.now()
 	for _, list := range [][]rule{s.locks, s.denies, s.allows, s.grants, s.agentRules} {
 		for _, r := range list {
-			if r.Path != "" && r.Matches(host, port) {
+			if r.IsActive(now) && r.Path != "" && r.Matches(host, port) {
 				return true
 			}
 		}
+	}
+	if e.hasActivePathOnce(host, port) {
+		return true
 	}
 	if s.isPushHost(host) {
 		return true
@@ -252,6 +256,10 @@ func matchScopedHTTPRuleAt(rules []rule, host string, port int, method, canonPat
 // explicit method/path rules and built-in class rules (registries and object
 // stores limited to GET and HEAD by default).
 func (e *Engine) DecideHTTP(req Request) Decision {
+	return e.decideHTTP(req, false, ModeIntercept)
+}
+
+func (e *Engine) decideHTTP(req Request, consumeOnce bool, onceMode Mode) Decision {
 	host, err := normalizeHost(req.Host)
 	if err != nil {
 		return Decision{Action: ActionDeny, Rule: "invalid", Why: err.Error()}
@@ -308,7 +316,7 @@ func (e *Engine) DecideHTTP(req Request) Decision {
 	// agent host, preset or unknown=allow.
 	hostRule, explicitIP, hostAllowed := matchUnscopedHostAllow(s, host, req.Port, now)
 	if !hostAllowed {
-		return e.decideHTTPUnallowedHost(s, host, req.Port, method, canonPath, now)
+		return e.decideHTTPUnallowedHost(s, host, req.Port, method, canonPath, now, consumeOnce, onceMode)
 	}
 	allowLAN := s.preset == PresetOpen && s.lan
 	var allowExp func(netip.Addr) bool
@@ -318,22 +326,32 @@ func (e *Engine) DecideHTTP(req Request) Decision {
 	if why, refused := checkLiteralIPRange(addrs, host, allowLAN, allowExp); refused {
 		return Decision{Action: ActionDeny, Rule: "range", Why: why}
 	}
-	if dec, denied := e.checkHTTPServiceAndClass(s, host, req.Port, method, canonPath); denied {
+	if dec, denied, svcChecked := e.checkHTTPServiceAndClass(s, host, req.Port, method, canonPath); denied {
+		if consumeOnce {
+			if raw, _, snap, ok := e.consumeOnceHTTP(host, req.Port, method, canonPath, true); ok {
+				return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + raw, snap: snap, scopedOnce: true}
+			}
+		}
 		return dec
+	} else {
+		allow := Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: hostRule, serviceChecked: svcChecked}
+		if hostRule == "unknown:allow" {
+			allow.Why = "allowed by unknown=allow"
+		}
+		return allow
 	}
-
-	dec := Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: hostRule}
-	if hostRule == "unknown:allow" {
-		dec.Why = "allowed by unknown=allow"
-	}
-	return dec
 }
 
-func (e *Engine) decideHTTPUnallowedHost(s *policySnapshot, host string, port int, method, canonPath string, now time.Time) Decision {
+func (e *Engine) decideHTTPUnallowedHost(s *policySnapshot, host string, port int, method, canonPath string, now time.Time, consumeOnce bool, onceMode Mode) Decision {
 	if pg, ok := s.matchPushHTTPRequest(host, port, method, canonPath); ok {
 		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "push:" + pg.canonical}
 	}
-	if hasScopedAllowForHost(s, host, port, now) || s.hasPushHostGrant(host) {
+	if consumeOnce {
+		if raw, isScoped, snap, ok := e.consumeOnceHTTP(host, port, method, canonPath, false); ok {
+			return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + raw, snap: snap, scopedOnce: isScoped}
+		}
+	}
+	if hasScopedAllowForHost(s, host, port, now) || e.hasActiveScopedOnce(host, port) || s.hasPushHostGrant(host) {
 		return Decision{
 			Action: ActionDeny,
 			Rule:   "method_path",
@@ -349,7 +367,7 @@ func (e *Engine) decideHTTPUnallowedHost(s *policySnapshot, host string, port in
 	return Decision{Action: ActionDeny, Rule: "unknown:deny", Why: e.DenyHint(host, port)}
 }
 
-func (e *Engine) checkHTTPServiceAndClass(s *policySnapshot, host string, port int, method, canonPath string) (Decision, bool) {
+func (e *Engine) checkHTTPServiceAndClass(s *policySnapshot, host string, port int, method, canonPath string) (Decision, bool, bool) {
 	// Token-minting endpoint denies take precedence over generic read-only class
 	// rules so audit logs and hints cite service:mint specifically.
 	if svc, ok := s.matchService(host); ok {
@@ -359,7 +377,7 @@ func (e *Engine) checkHTTPServiceAndClass(s *policySnapshot, host string, port i
 					Action: ActionDeny,
 					Rule:   "service:mint",
 					Why:    e.denyMethodHint(host, port, method, canonPath, d.reason),
-				}, true
+				}, true, false
 			}
 		}
 	}
@@ -373,16 +391,17 @@ func (e *Engine) checkHTTPServiceAndClass(s *policySnapshot, host string, port i
 			Action: ActionDeny,
 			Rule:   "class:" + cls.name,
 			Why:    e.denyClassHint(host, port, method, canonPath, cls.name),
-		}, true
+		}, true, false
 	}
 	// Static service denies (GitHub REST, token-minting endpoints, registries)
 	// also run here so direct DecideHTTP callers see them immediately.
 	if !e.NeedsServiceBody(host, method, canonPath) {
 		if sdec := e.CheckServiceRequest(host, port, method, canonPath, nil); !sdec.Allowed {
-			return Decision{Action: ActionDeny, Rule: sdec.Rule, Why: sdec.Why}, true
+			return Decision{Action: ActionDeny, Rule: sdec.Rule, Why: sdec.Why}, true, false
 		}
+		return Decision{}, false, true
 	}
-	return Decision{}, false
+	return Decision{}, false, false
 }
 
 func matchUnscopedHostAllow(s *policySnapshot, host string, port int, now time.Time) (ruleName string, explicitIP, allowed bool) {

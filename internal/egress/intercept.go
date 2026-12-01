@@ -119,7 +119,7 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	inspectedBody, hasInspectedBody, sdec, ok := s.checkInterceptService(w, r, target, canon, redactedPath)
+	inspectedBody, hasInspectedBody, sdec, ok := s.checkInterceptService(w, r, target, dec, canon, redactedPath)
 	if !ok {
 		return
 	}
@@ -235,14 +235,14 @@ func (s *Server) decideInterceptRequest(
 	canon CanonRequest,
 	redactedPath string,
 ) (Decision, bool) {
-	dec := s.Engine.DecideHTTP(Request{
+	dec := s.Engine.DecideHTTPForFlow(Request{
 		Host:   target.host,
 		Port:   target.port,
 		Method: canon.Method,
 		Path:   canon.Path,
 		Header: r.Header,
 	})
-	if dec.Action != ActionAllow && (dec.Rule == "unknown:ask" || dec.Rule == "unknown:classify") && target.tunnelDec.Action == ActionAllow {
+	if dec.Action != ActionAllow && s.Engine.mayReuseTunnelDecision(dec, target.tunnelDec) {
 		dec = target.tunnelDec
 		dec.Mode = ModeIntercept
 	}
@@ -272,6 +272,7 @@ func (s *Server) checkInterceptService(
 	w http.ResponseWriter,
 	r *http.Request,
 	target interceptTarget,
+	dec Decision,
 	canon CanonRequest,
 	redactedPath string,
 ) ([]byte, bool, ServiceDecision, bool) {
@@ -279,7 +280,7 @@ func (s *Server) checkInterceptService(
 		bodyBytes []byte
 		hasBody   bool
 	)
-	if s.Engine.NeedsServiceBody(target.host, canon.Method, canon.Path) {
+	if s.Engine.needsServiceBodyForDecision(dec, target.host, canon.Method, canon.Path) {
 		var berr error
 		bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
 		if r.Body != nil {
@@ -300,7 +301,7 @@ func (s *Server) checkInterceptService(
 		}
 		hasBody = true
 	}
-	sdec := s.Engine.CheckServiceRequest(target.host, target.port, canon.Method, canon.Path, bodyBytes)
+	sdec := s.Engine.checkServiceForDecision(dec, target.host, target.port, canon.Method, canon.Path, bodyBytes)
 	if !sdec.Allowed {
 		if !hasBody {
 			drainSmallBody(r)

@@ -92,11 +92,13 @@ type Request struct {
 
 // Decision is the result of evaluating a Request against the session policy.
 type Decision struct {
-	Action Action
-	Mode   Mode
-	Rule   string
-	Why    string
-	snap   *policySnapshot
+	Action         Action
+	Mode           Mode
+	Rule           string
+	Why            string
+	snap           *policySnapshot
+	scopedOnce     bool
+	serviceChecked bool
 }
 
 // Config is the TOML policy document for one walled session.

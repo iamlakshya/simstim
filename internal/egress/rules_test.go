@@ -1,8 +1,13 @@
 package egress
 
 import (
+	"io"
+	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -58,5 +63,205 @@ func TestDenyHintsPOSIXShellQuoting(t *testing.T) {
 	plainHint := plainEng.DenyHint("example.com", 443)
 	if want := brand.Name + " policy allow example.com --in box/s1"; !strings.Contains(plainHint, want) {
 		t.Fatalf("plain DenyHint = %q, want %q", plainHint, want)
+	}
+}
+
+func TestScopedOnceGrantPreservesMethodAndPathScope(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "box/scoped-once",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownDeny},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if err := eng.AllowOnce("GET example.org/read", 1); err != nil {
+		t.Fatalf("AllowOnce: %v", err)
+	}
+
+	if intercept, _ := eng.ShouldIntercept("example.org", 443); !intercept {
+		t.Fatalf("ShouldIntercept(example.org, 443) = false, want true while scoped --once is active")
+	}
+	if !eng.HasPathRule("example.org", 443) {
+		t.Fatalf("HasPathRule(example.org, 443) = false, want true while path-scoped --once is active")
+	}
+
+	// CONNECT must open in ModeIntercept without consuming the scoped --once grant.
+	connDec := eng.DecideForFlow(Request{Host: "example.org", Port: 443, Method: http.MethodConnect})
+	if connDec.Action != ActionAllow || connDec.Mode != ModeIntercept {
+		t.Fatalf("DecideForFlow(CONNECT) = %+v, want allow ModeIntercept", connDec)
+	}
+
+	// Wrong method or wrong path must be denied without consuming the grant.
+	for _, bad := range []Request{
+		{Host: "example.org", Port: 443, Method: http.MethodPost, Path: "/read"},
+		{Host: "example.org", Port: 443, Method: http.MethodGet, Path: "/other"},
+	} {
+		if d := eng.DecideHTTPForFlow(bad); d.Action != ActionDeny || d.Rule != "method_path" {
+			t.Fatalf("DecideHTTPForFlow(%s %s) = %+v, want deny method_path", bad.Method, bad.Path, d)
+		}
+	}
+
+	// Matching HTTP request consumes the single use atomically across concurrent callers.
+	var allowed atomic.Int64
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			d := eng.DecideHTTPForFlow(Request{Host: "example.org", Port: 443, Method: http.MethodGet, Path: "/read"})
+			if d.Action == ActionAllow {
+				allowed.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if got := allowed.Load(); got != 1 {
+		t.Fatalf("concurrent matching scoped --once requests allowed = %d, want 1", got)
+	}
+
+	// After consumption, both HTTP and CONNECT are refused and intercept/path flags clear.
+	if d := eng.DecideHTTPForFlow(Request{Host: "example.org", Port: 443, Method: http.MethodGet, Path: "/read"}); d.Action != ActionDeny {
+		t.Fatalf("second DecideHTTPForFlow after consume = %+v, want deny", d)
+	}
+	if d := eng.DecideForFlow(Request{Host: "example.org", Port: 443, Method: http.MethodConnect}); d.Action != ActionDeny {
+		t.Fatalf("DecideForFlow(CONNECT) after consume = %+v, want deny", d)
+	}
+	if intercept, _ := eng.ShouldIntercept("example.org", 443); intercept {
+		t.Fatalf("ShouldIntercept remained true after scoped --once was consumed")
+	}
+	if eng.HasPathRule("example.org", 443) {
+		t.Fatalf("HasPathRule remained true after scoped --once was consumed")
+	}
+}
+
+func TestScopedOnceEndToEndInterceptTLS(t *testing.T) {
+	for _, unknown := range []UnknownAction{UnknownDeny, UnknownAsk} {
+		t.Run("unknown_"+string(unknown), func(t *testing.T) {
+			h := newInterceptHarness(t, Config{
+				Session:   "devbox/once-e2e",
+				SessionID: "onc23456",
+				Sandbox:   SandboxConfig{Preset: PresetLocked},
+				Network:   NetworkConfig{Unknown: unknown},
+			}, true)
+			if err := h.engine.AllowOnce("GET once-scoped.example/read", 1); err != nil {
+				t.Fatalf("AllowOnce: %v", err)
+			}
+			client := h.client(t, false)
+
+			// Wrong method and wrong path must return 403 and preserve the --once grant.
+			reqPost, _ := http.NewRequest(http.MethodPost, "https://once-scoped.example/read", strings.NewReader("x"))
+			respPost, err := client.Do(reqPost)
+			if err != nil {
+				t.Fatalf("POST /read: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, respPost.Body)
+			_ = respPost.Body.Close()
+			if respPost.StatusCode != http.StatusForbidden {
+				t.Fatalf("POST /read = %d, want 403", respPost.StatusCode)
+			}
+
+			respOther, err := client.Get("https://once-scoped.example/other")
+			if err != nil {
+				t.Fatalf("GET /other: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, respOther.Body)
+			_ = respOther.Body.Close()
+			if respOther.StatusCode != http.StatusForbidden {
+				t.Fatalf("GET /other = %d, want 403", respOther.StatusCode)
+			}
+			if h.upstreamHits.Load() != 0 {
+				t.Fatalf("non-matching requests reached upstream: hits=%d", h.upstreamHits.Load())
+			}
+
+			// Matching GET /read succeeds once.
+			respOK, err := client.Get("https://once-scoped.example/read")
+			if err != nil {
+				t.Fatalf("GET /read: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, respOK.Body)
+			_ = respOK.Body.Close()
+			if respOK.StatusCode != http.StatusOK {
+				t.Fatalf("GET /read = %d, want 200", respOK.StatusCode)
+			}
+			if h.upstreamHits.Load() != 1 {
+				t.Fatalf("upstreamHits = %d, want 1", h.upstreamHits.Load())
+			}
+
+			// A second GET /read over the same keep-alive TLS tunnel must be refused.
+			respSecond, err := client.Get("https://once-scoped.example/read")
+			if err != nil {
+				t.Fatalf("second GET /read: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, respSecond.Body)
+			_ = respSecond.Body.Close()
+			if respSecond.StatusCode != http.StatusForbidden {
+				t.Fatalf("second GET /read = %d, want 403", respSecond.StatusCode)
+			}
+			if h.upstreamHits.Load() != 1 {
+				t.Fatalf("second GET /read reached upstream: hits=%d", h.upstreamHits.Load())
+			}
+		})
+	}
+
+	// Scoped --once also lifts a static service deny exactly once.
+	h := newInterceptHarness(t, Config{
+		Session:   "devbox/once-svc",
+		SessionID: "svc23456",
+		Sandbox:   SandboxConfig{Preset: PresetBalanced},
+	}, true)
+	if err := h.engine.AllowOnce("POST api.github.com/user/repos", 1); err != nil {
+		t.Fatalf("AllowOnce github: %v", err)
+	}
+	client := h.client(t, false)
+	req1, _ := http.NewRequest(http.MethodPost, "https://api.github.com/user/repos", strings.NewReader(`{"name":"a"}`))
+	resp1, err := client.Do(req1)
+	if err != nil {
+		t.Fatalf("first POST /user/repos: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp1.Body)
+	_ = resp1.Body.Close()
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("first POST /user/repos = %d, want 200", resp1.StatusCode)
+	}
+	req2, _ := http.NewRequest(http.MethodPost, "https://api.github.com/user/repos", strings.NewReader(`{"name":"b"}`))
+	resp2, err := client.Do(req2)
+	if err != nil {
+		t.Fatalf("second POST /user/repos: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp2.Body)
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("second POST /user/repos = %d, want 403", resp2.StatusCode)
+	}
+}
+
+func TestHasPathRuleIgnoresExpiredGrants(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "box/path-expiry",
+		Sandbox: SandboxConfig{Preset: PresetBalanced},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	eng.nowFunc = func() time.Time { return now }
+	deadline := now.Add(10 * time.Minute)
+
+	if eng.HasPathRule("registry.npmjs.org", 443) {
+		t.Fatalf("HasPathRule before timed grant = true, want false")
+	}
+	if err := eng.AllowFor("POST registry.npmjs.org/special/*", deadline); err != nil {
+		t.Fatalf("AllowFor: %v", err)
+	}
+	if !eng.HasPathRule("registry.npmjs.org", 443) {
+		t.Fatalf("HasPathRule before expiry = false, want true")
+	}
+	now = deadline
+	if eng.HasPathRule("registry.npmjs.org", 443) {
+		t.Fatalf("HasPathRule at/after expiry = true, want false")
 	}
 }

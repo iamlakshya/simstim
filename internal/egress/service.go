@@ -455,3 +455,27 @@ func (e *Engine) checkGitReceivePack(s *policySnapshot, host, repoPath string, b
 	}
 	return ServiceDecision{Allowed: true, SkipUploadLimit: true}
 }
+
+func (e *Engine) needsServiceBodyForDecision(dec Decision, host, method, canonPath string) bool {
+	if dec.serviceChecked {
+		return false
+	}
+	if dec.scopedOnce {
+		if _, isPush := ExtractGitReceivePackRepo(canonPath); !strings.EqualFold(method, "POST") || !isPush {
+			return false
+		}
+	}
+	return e.NeedsServiceBody(host, method, canonPath)
+}
+
+func (e *Engine) checkServiceForDecision(dec Decision, host string, port int, method, canonPath string, body []byte) ServiceDecision {
+	if dec.serviceChecked {
+		return ServiceDecision{Allowed: true}
+	}
+	if dec.scopedOnce {
+		if _, isPush := ExtractGitReceivePackRepo(canonPath); !strings.EqualFold(method, "POST") || !isPush {
+			return ServiceDecision{Allowed: true}
+		}
+	}
+	return e.CheckServiceRequest(host, port, method, canonPath, body)
+}

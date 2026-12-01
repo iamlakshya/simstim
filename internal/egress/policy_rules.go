@@ -12,12 +12,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
-type onceRule struct {
-	id        string
-	rule      rule
-	remaining int
-}
-
 // HoldTimeout returns the configured per-flow hold timeout for explicit mode
 // (default 20s, spec 7.2).
 func (e *Engine) HoldTimeout() time.Duration {
@@ -67,103 +61,6 @@ func (e *Engine) CheckAllowable(target string) (string, error) {
 		return "", fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
 	}
 	return r.Raw, nil
-}
-
-// AllowOnce adds a one-shot session allow rule with count remaining uses
-// (default 1). Each matching flow atomically consumes one use so two concurrent
-// flows cannot both consume a single --once grant (isolation spec 7.2 & 9.1).
-func (e *Engine) AllowOnce(target string, count int) error {
-	if count <= 0 {
-		count = 1
-	}
-	r, err := parseRule(target, false)
-	if err != nil {
-		return err
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	cur := e.snap.Load()
-	if locked, pat := matchesAnyLock(cur.locks, r); locked {
-		return fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
-	}
-	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
-		return fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
-	}
-	e.onceSeq++
-	id := fmt.Sprintf("once-%d", e.onceSeq)
-	e.onceRules = append(e.onceRules, onceRule{id: id, rule: r, remaining: count})
-	return nil
-}
-
-// DecideForFlow evaluates req and atomically consumes a matching --once rule
-// when no static allow, preset, agent host or deny rule decides first.
-func (e *Engine) DecideForFlow(req Request) Decision {
-	host, err := normalizeHost(req.Host)
-	if err != nil {
-		return Decision{Action: ActionDeny, Rule: "invalid", Why: err.Error()}
-	}
-	if req.Port < 1 || req.Port > 65535 {
-		return Decision{Action: ActionDeny, Rule: "invalid", Why: fmt.Sprintf("invalid port %d", req.Port)}
-	}
-	dec := e.Decide(req)
-	if dec.Action == ActionAllow {
-		return dec
-	}
-	// Only unknown flows may consume a --once rule; locks, denies and gateway
-	// hosts always win.
-	if dec.Rule != "unknown:ask" && dec.Rule != "unknown:deny" && dec.Rule != "unknown:classify" {
-		return dec
-	}
-	if raw, snap, ok := e.consumeOnce(host, req.Port); ok {
-		mode := ModeSplice
-		if intercept, _ := e.ShouldIntercept(host, req.Port); intercept {
-			mode = ModeIntercept
-		}
-		return Decision{Action: ActionAllow, Mode: mode, Rule: "once:" + raw, snap: snap}
-	}
-	return dec
-}
-
-// DecideHTTPForFlow evaluates a plain-HTTP forward-proxy request and consumes
-// a matching --once rule when no static rule matches.
-func (e *Engine) DecideHTTPForFlow(req Request) Decision {
-	host, err := normalizeHost(req.Host)
-	if err != nil {
-		return Decision{Action: ActionDeny, Rule: "invalid", Why: err.Error()}
-	}
-	if req.Port < 1 || req.Port > 65535 {
-		return Decision{Action: ActionDeny, Rule: "invalid", Why: fmt.Sprintf("invalid port %d", req.Port)}
-	}
-	dec := e.DecideHTTP(req)
-	if dec.Action == ActionAllow {
-		return dec
-	}
-	if dec.Rule != "unknown:ask" && dec.Rule != "unknown:deny" && dec.Rule != "unknown:classify" {
-		return dec
-	}
-	if raw, snap, ok := e.consumeOnce(host, req.Port); ok {
-		return Decision{Action: ActionAllow, Mode: ModeHTTP, Rule: "once:" + raw, snap: snap}
-	}
-	return dec
-}
-
-func (e *Engine) consumeOnce(host string, port int) (string, *policySnapshot, bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for i := range e.onceRules {
-		if e.onceRules[i].remaining <= 0 {
-			continue
-		}
-		if e.onceRules[i].rule.Matches(host, port) {
-			raw := e.onceRules[i].rule.Raw
-			e.onceRules[i].remaining--
-			if e.onceRules[i].remaining <= 0 {
-				e.onceRules = append(e.onceRules[:i], e.onceRules[i+1:]...)
-			}
-			return raw, e.snap.Load(), true
-		}
-	}
-	return "", nil, false
 }
 
 // RemoveRule removes a session allow, live grant, session deny or --once rule

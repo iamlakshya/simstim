@@ -108,7 +108,7 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 		return r, denyResp
 	}
 
-	inspectedBody, hasInspectedBody, sdec, denyResp := s.checkHTTPService(r, normHost, port, canon, redactedPath)
+	inspectedBody, hasInspectedBody, sdec, denyResp := s.checkHTTPService(r, normHost, port, dec, canon, redactedPath)
 	if denyResp != nil {
 		return r, denyResp
 	}
@@ -239,12 +239,12 @@ func (s *Server) prepareHTTPRequest(r *http.Request) (string, int, CanonRequest,
 	return normHost, port, canon, redactedPath, nil
 }
 
-func (s *Server) checkHTTPService(r *http.Request, host string, port int, canon CanonRequest, redactedPath string) ([]byte, bool, ServiceDecision, *http.Response) {
+func (s *Server) checkHTTPService(r *http.Request, host string, port int, dec Decision, canon CanonRequest, redactedPath string) ([]byte, bool, ServiceDecision, *http.Response) {
 	var (
 		bodyBytes []byte
 		hasBody   bool
 	)
-	if s.Engine.NeedsServiceBody(host, canon.Method, canon.Path) {
+	if s.Engine.needsServiceBodyForDecision(dec, host, canon.Method, canon.Path) {
 		var berr error
 		bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
 		if r.Body != nil {
@@ -263,7 +263,7 @@ func (s *Server) checkHTTPService(r *http.Request, host string, port int, canon 
 		}
 		hasBody = true
 	}
-	sdec := s.Engine.CheckServiceRequest(host, port, canon.Method, canon.Path, bodyBytes)
+	sdec := s.Engine.checkServiceForDecision(dec, host, port, canon.Method, canon.Path, bodyBytes)
 	if !sdec.Allowed {
 		if !hasBody {
 			drainSmallBody(r)
