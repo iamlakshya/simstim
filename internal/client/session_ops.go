@@ -63,10 +63,7 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.RequireSecrets(a); err != nil {
-		return nil, err
-	}
-	if err := c.RequireSSHKeys(a); err != nil {
+	if err := c.requireCredentials(ctx, a, true); err != nil {
 		return nil, err
 	}
 	if err := c.needMakeFolder(a); err != nil {
@@ -121,19 +118,8 @@ func (c *Conn) StartDeferred(ctx context.Context, a api.SessionStartArgs) (*Sess
 	if err := c.requireFeature(api.FeatureSeed, "for seed bundles and laptop copies", "helper_old"); err != nil {
 		return nil, err
 	}
-	if len(a.Secrets) > 0 {
-		s, err := storeFromContext(ctx).LoadSettingsStrict()
-		if err != nil {
-			return nil, err
-		}
-		if err := CheckSecretGrant(s, c.Host, sortedSecretKeys(a.Secrets)); err != nil {
-			return nil, err
-		}
-	}
-	if len(a.SSHKeys) > 0 {
-		if err := c.RequireSSHKeys(NewArgs{SSHKeys: a.SSHKeys}); err != nil {
-			return nil, err
-		}
+	if err := c.requireCredentials(ctx, NewArgs{Secrets: a.Secrets, SSHKeys: a.SSHKeys}, false); err != nil {
+		return nil, err
 	}
 	var s Session
 	if err := c.Call(ctx, api.OpSessionStart, a, &s); err != nil {

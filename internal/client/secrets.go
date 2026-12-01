@@ -66,7 +66,7 @@ func FetchSecrets(ctx context.Context, s Settings, names []string, terminal bool
 		}
 		if command == "" {
 			return nil, &UserError{Msg: fmt.Sprintf("no secret named %s in config.toml", name),
-				Hint: fmt.Sprintf("Add %s = \"<the command that prints it>\" under [secrets] in %s.", name, settingsPath()), Code: "secret_not_found", Kind: KindNotFound}
+				Hint: fmt.Sprintf("Add %s = \"<the command that prints it>\" under [secrets] in %s.", name, storeFromContext(ctx).SettingsPath()), Code: "secret_not_found", Kind: KindNotFound}
 		}
 		v, err := runSecret(ctx, name, command, terminal)
 		if err != nil {
@@ -97,7 +97,10 @@ func runBoundedShellCommand(ctx context.Context, command string, allowTerminal b
 	}
 	cmd.WaitDelay = time.Second
 	if runErr := cmd.Run(); runErr != nil {
-		return nil, false, cctx.Err() != nil, fmt.Errorf("run shell command: %w", runErr)
+		if ctx.Err() != nil {
+			return nil, false, false, ctx.Err()
+		}
+		return nil, false, errors.Is(cctx.Err(), context.DeadlineExceeded), fmt.Errorf("run shell command: %w", runErr)
 	}
 	if stdout.Len() > limit {
 		return nil, true, false, nil
@@ -112,6 +115,9 @@ func SecretFromCommand(ctx context.Context, line string) (string, error) {
 	hint := "Run the command by hand, and check that it prints only the token."
 	out, overflow, timedOut, err := runBoundedShellCommand(ctx, line, InputAllowed(ctx), maxSecret)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", stoppedBefore("run the token command", ctx.Err())
+		}
 		if timedOut {
 			return "", &UserError{Msg: fmt.Sprintf("the token command did not finish in %s", SecretTimeout), Hint: hint, Code: "token_command"}
 		}
@@ -133,6 +139,9 @@ func runSecret(ctx context.Context, name, command string, terminal bool) (api.Se
 	hint := fmt.Sprintf("Run the command of %s from config.toml yourself, to see what it says.", name)
 	out, overflow, timedOut, err := runBoundedShellCommand(ctx, command, terminal, maxSecret)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", stoppedBefore("read the secret "+name, ctx.Err())
+		}
 		if timedOut {
 			return "", &UserError{Msg: fmt.Sprintf("the command of the secret %s did not finish in %s", name, SecretTimeout), Hint: hint, Code: "secret_command"}
 		}
@@ -171,16 +180,82 @@ func (l *limitWriter) Write(p []byte) (int, error) {
 }
 
 // RequireSecrets enforces the host trust / on_hosts grant gate for outgoing
-// session secrets and verifies that the host's helper can accept them.
+// session secrets and verifies that the host's helper can accept them. It loads
+// config.toml strictly from c's Store so a broken config fails closed instead
+// of dropping on_hosts restrictions.
 func (c *Conn) RequireSecrets(a NewArgs) error {
 	if len(a.Secrets) == 0 {
 		return nil
 	}
-	if err := CheckSecretGrant(LoadSettings(), c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+	s, err := c.store().LoadSettingsStrict()
+	if err != nil {
+		return err
+	}
+	return c.RequireSecretsWithSettings(s, a)
+}
+
+// RequireSecretsWithSettings enforces the host trust / on_hosts grant gate for
+// outgoing session secrets against already-loaded settings s and verifies that
+// the host's helper can accept them.
+func (c *Conn) RequireSecretsWithSettings(s Settings, a NewArgs) error {
+	if len(a.Secrets) == 0 {
+		return nil
+	}
+	if err := CheckSecretGrant(s, c.Host, sortedSecretKeys(a.Secrets)); err != nil {
 		return err
 	}
 	if c.HasFeature("secrets") {
 		return nil
 	}
-	return &UserError{Msg: "the helper on " + c.Host.Name + " is too old for secrets", Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)", Code: "helper_old"}
+	return &UserError{Msg: "the helper on " + c.Host.Name + " is too old for secrets", Hint: brand.Name + " host add " + ShellQuote(c.Host.Name) + " (updates the helper)", Code: "helper_old"}
+}
+
+func (c *Conn) store() *Store {
+	if c != nil && c.Store != nil {
+		return c.Store
+	}
+	return DefaultStore()
+}
+
+func (c *Conn) storeFor(ctx context.Context) *Store {
+	if s := explicitStoreFromContext(ctx); s != nil {
+		return s
+	}
+	return c.store()
+}
+
+func (c *Conn) requireSecretGrantCtx(ctx context.Context, secrets map[string]api.Secret) error {
+	if len(secrets) == 0 {
+		return nil
+	}
+	s, err := c.storeFor(ctx).LoadSettingsStrict()
+	if err != nil {
+		return err
+	}
+	return CheckSecretGrant(s, c.Host, sortedSecretKeys(secrets))
+}
+
+func (c *Conn) requireCredentials(ctx context.Context, a NewArgs, checkSecretFeature bool) error {
+	if len(a.Secrets) == 0 && len(a.SSHKeys) == 0 {
+		return nil
+	}
+	s, err := c.storeFor(ctx).LoadSettingsStrict()
+	if err != nil {
+		return err
+	}
+	if len(a.Secrets) > 0 {
+		if checkSecretFeature {
+			if err := c.RequireSecretsWithSettings(s, a); err != nil {
+				return err
+			}
+		} else if err := CheckSecretGrant(s, c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+			return err
+		}
+	}
+	if len(a.SSHKeys) > 0 {
+		if err := c.requireSSHKeysWithSettingsAt(s, a, c.storeFor(ctx).SettingsPath()); err != nil {
+			return err
+		}
+	}
+	return nil
 }

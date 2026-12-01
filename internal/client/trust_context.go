@@ -12,11 +12,16 @@ import (
 	"time"
 )
 
+const (
+	maxTrustFileBytes = 4 << 20
+	maxCorruptBackups = 1000
+)
+
 // RememberSetupContext keeps the hash-bound answer under the accepted trust
 // locks. Waiting and pre-commit persistence stop when ctx ends. A committed
 // answer stays committed even when cancellation follows its rename.
 func RememberSetupContext(ctx context.Context, host, repo string, run bool, hash string) (warn *UserError, err error) {
-	return DefaultStore().RememberSetupContext(ctx, host, repo, run, hash)
+	return storeFromContext(ctx).RememberSetupContext(ctx, host, repo, run, hash)
 }
 
 // RememberSetupContext keeps the hash-bound setup-script answer under s.
@@ -83,9 +88,10 @@ func lockProcessMutexContext(ctx context.Context, mu *sync.Mutex, deadline time.
 }
 
 // rotateCorruptFileContext moves a corrupt trust store at targetPath to the
-// first unused <targetPath>.bad[.N] path while honouring ctx cancellation.
+// first unused <targetPath>.bad[.N] path (up to maxCorruptBackups) while
+// honouring ctx cancellation.
 func rotateCorruptFileContext(ctx context.Context, targetPath string, renameFn func(string, string) error) (badPath string, moveErr error, stopped error) {
-	for i := 0; ; i++ {
+	for i := 0; i < maxCorruptBackups; i++ {
 		if err := ctx.Err(); err != nil {
 			return "", nil, err
 		}
@@ -108,6 +114,7 @@ func rotateCorruptFileContext(ctx context.Context, targetPath string, renameFn f
 		}
 		return bad, nil, nil
 	}
+	return "", fmt.Errorf("too many corrupt backups for %s (limit %d)", filepath.Base(targetPath), maxCorruptBackups), nil
 }
 
 // writeTrustFileContext atomically writes data to targetPath via a private

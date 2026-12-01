@@ -63,7 +63,11 @@ func (s *Store) cacheTime() time.Time {
 
 // staleTemp is the age after which a temporary file that a writer left,
 // as at a crash, is removed.
-const staleTemp = time.Hour
+const (
+	staleTemp            = time.Hour
+	maxSessionCacheBytes = 16 << 20
+	maxLastSessionBytes  = 1 << 20
+)
 
 // cachePath is a private file in the client's state folder, with the
 // sessions of each host. lastPath, beside it, has the session last
@@ -73,17 +77,17 @@ func lastPath() string  { return filepath.Join(StateDir(), "last.json") }
 
 // LoadSessionCache reads the session cache under s. A launcher.json from before
 // last.json may hold the last session itself: it counts until last.json
-// is written. A file that is missing or does not parse reads as empty.
+// is written. A file that is missing, oversized or does not parse reads as empty.
 func (s *Store) LoadSessionCache() SessionCache {
 	dir := s.StateDir()
 	if dir == "" {
 		return SessionCache{}
 	}
 	var c SessionCache
-	if b, err := os.ReadFile(filepath.Join(dir, "launcher.json")); err == nil {
+	if b, err := readBoundedRegularFile(filepath.Join(dir, "launcher.json"), maxSessionCacheBytes); err == nil {
 		_ = json.Unmarshal(b, &c)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "last.json")); err == nil {
+	if b, err := readBoundedRegularFile(filepath.Join(dir, "last.json"), maxLastSessionBytes); err == nil {
 		var last LastSession
 		if json.Unmarshal(b, &last) == nil {
 			c.Last = &last
@@ -96,15 +100,18 @@ func (s *Store) LoadSessionCache() SessionCache {
 func LoadSessionCache() SessionCache { return DefaultStore().LoadSessionCache() }
 
 // RememberSessions writes the lists that hosts answered with just now to
-// the session cache. A host that is not in lists keeps what the cache had.
-func RememberSessions(lists map[string][]Session) {
-	now := cacheNow().UTC()
+// the session cache under s. A host that is not in lists keeps what the cache had.
+func (s *Store) RememberSessions(lists map[string][]Session) {
+	now := s.cacheTime().UTC()
 	at := make(map[string]HostList, len(lists))
 	for h, l := range lists {
 		at[h] = HostList{Sessions: l, At: now}
 	}
-	RememberLists(at)
+	s.RememberLists(at)
 }
+
+// RememberSessions delegates to the default Store.
+func RememberSessions(lists map[string][]Session) { DefaultStore().RememberSessions(lists) }
 
 // RememberLists writes each host's list with the time when it arrived from
 // the host under s, which the cache keeps as it is. A list older than the one
@@ -179,7 +186,7 @@ func (s *Store) saveSessionCache(c SessionCache) error {
 			_ = makeOnce(lp, b)
 		}
 	}
-	removeStaleTempsAt(cp, lp)
+	removeStaleTempsAt(s.cacheTime(), cp, lp)
 	return writeCacheFile(cp, SessionCache{Sessions: c.Sessions, Seen: c.Seen})
 }
 
@@ -363,7 +370,7 @@ func writeTemp(p string, b []byte) (string, error) {
 // removeStaleTempsAt removes the temporary files of the cache that a writer
 // left, as at a crash, once they are older than staleTemp. A writer that
 // runs now has a newer one.
-func removeStaleTempsAt(paths ...string) {
+func removeStaleTempsAt(now time.Time, paths ...string) {
 	for _, p := range paths {
 		dir, prefix := filepath.Dir(p), filepath.Base(p)+"."
 		entries, err := os.ReadDir(dir)
@@ -376,7 +383,7 @@ func removeStaleTempsAt(paths ...string) {
 				continue
 			}
 			f := filepath.Join(dir, name)
-			if fi, err := os.Stat(f); err == nil && cacheNow().Sub(fi.ModTime()) > staleTemp {
+			if fi, err := os.Stat(f); err == nil && now.Sub(fi.ModTime()) > staleTemp {
 				_ = os.Remove(f)
 			}
 		}

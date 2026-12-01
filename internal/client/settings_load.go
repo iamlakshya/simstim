@@ -1,15 +1,55 @@
 package client
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	tomlv2 "github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
+
+type settingsLoadIssue struct {
+	readErr *ConfigReadError
+	decode  bool
+	err     error
+	alias   *FieldAlias
+}
+
+func (s *Store) readAndDecodeSettings() (out Settings, exists bool, issue *settingsLoadIssue) {
+	path := s.SettingsPath()
+	b, exists, err := ReadConfigFile(path)
+	if err != nil {
+		var re *ConfigReadError
+		if errors.As(err, &re) {
+			return Settings{}, exists, &settingsLoadIssue{readErr: re, err: err}
+		}
+		return Settings{}, exists, &settingsLoadIssue{err: err}
+	}
+	if !exists {
+		return Settings{}, false, nil
+	}
+	ins, err := DecodeConfigLoose(path, b, &out)
+	if err != nil {
+		var re *ConfigReadError
+		if errors.As(err, &re) {
+			return Settings{}, true, &settingsLoadIssue{readErr: re, decode: true, err: err}
+		}
+		return Settings{}, true, &settingsLoadIssue{decode: true, err: err}
+	}
+	if len(ins.Aliases) > 0 {
+		a := ins.Aliases[0]
+		return Settings{}, true, &settingsLoadIssue{alias: &a}
+	}
+	return out, true, nil
+}
+
+func settingsAliasScope(a FieldAlias) string {
+	if a.Table != "" {
+		return "in [" + a.Table + "]"
+	}
+	return "at the top level"
+}
 
 // LoadSettings reads the settings, with defaults for anything missing. If
 // config.toml is unreadable, broken or defines case-folded aliases of one
@@ -25,40 +65,28 @@ func (s *Store) LoadSettings() Settings {
 // used (docs/contributing/cli-spec.md 13.4).
 func (s *Store) LoadSettingsChecked() (Settings, string) {
 	d := DefaultSettings()
-	path := s.SettingsPath()
-	b, exists, err := ReadConfigFile(path)
-	if err != nil {
-		var re *ConfigReadError
-		if errors.As(err, &re) && re.Code == "too_large" {
-			return d, fmt.Sprintf("config.toml %s, so its settings are not used", re.Msg)
+	out, exists, issue := s.readAndDecodeSettings()
+	if issue != nil {
+		switch {
+		case issue.alias != nil:
+			a := *issue.alias
+			return d, fmt.Sprintf("config.toml names %q and %q for the same setting %s, so its settings are not used", a.First, a.Second, settingsAliasScope(a))
+		case issue.readErr != nil:
+			return d, fmt.Sprintf("config.toml %s, so its settings are not used", issue.readErr.Msg)
+		case issue.decode:
+			var de *tomlv2.DecodeError
+			if errors.As(issue.err, &de) {
+				if line, _ := de.Position(); line > 0 {
+					return d, fmt.Sprintf("config.toml has an error on line %d, so its settings are not used", line)
+				}
+			}
+			return d, "config.toml has an error, so its settings are not used"
+		default:
+			return d, "config.toml cannot be read, so its settings are not used"
 		}
-		return d, "config.toml cannot be read, so its settings are not used"
 	}
 	if !exists {
 		return d, ""
-	}
-	var out Settings
-	ins, err := DecodeConfigLoose(path, b, &out)
-	if err != nil {
-		var re *ConfigReadError
-		if errors.As(err, &re) && re.Code == "too_large" {
-			return d, fmt.Sprintf("config.toml %s, so its settings are not used", re.Msg)
-		}
-		var de *tomlv2.DecodeError
-		if errors.As(err, &de) {
-			if line, _ := de.Position(); line > 0 {
-				return d, fmt.Sprintf("config.toml has an error on line %d, so its settings are not used", line)
-			}
-		}
-		return d, "config.toml has an error, so its settings are not used"
-	}
-	if len(ins.Aliases) > 0 {
-		a := ins.Aliases[0]
-		scope := "at the top level"
-		if a.Table != "" {
-			scope = "in [" + a.Table + "]"
-		}
-		return d, fmt.Sprintf("config.toml names %q and %q for the same setting %s, so its settings are not used", a.First, a.Second, scope)
 	}
 	applySettingsDefaults(&out, d)
 	return out, ""
@@ -80,59 +108,42 @@ func (s *Store) LoadSettingsStrict() (Settings, error) {
 // LoadSettingsRawStrict reads config.toml strictly WITHOUT filling built-in
 // defaults so policy layer merging can tell unset keys from explicit values.
 func (s *Store) LoadSettingsRawStrict() (Settings, error) {
-	path := s.SettingsPath()
-	b, exists, err := ReadConfigFile(path)
-	if err != nil {
-		var re *ConfigReadError
-		if errors.As(err, &re) {
+	out, exists, issue := s.readAndDecodeSettings()
+	if issue != nil {
+		switch {
+		case issue.alias != nil:
+			a := *issue.alias
 			return Settings{}, &UserError{
-				Msg:  "config.toml " + re.Msg,
+				Msg:  fmt.Sprintf("config.toml names %q and %q for the same setting %s", a.First, a.Second, settingsAliasScope(a)),
 				Hint: brand.Name + " config check",
-				Code: re.Code,
+				Code: "duplicate_key",
 				Kind: KindUsage,
 			}
-		}
-		return Settings{}, &UserError{
-			Msg:  "config.toml cannot be read: " + err.Error(),
-			Hint: brand.Name + " config check",
-			Code: "bad_config",
-			Kind: KindUsage,
+		case issue.readErr != nil:
+			return Settings{}, &UserError{
+				Msg:  "config.toml " + issue.readErr.Msg,
+				Hint: brand.Name + " config check",
+				Code: issue.readErr.Code,
+				Kind: KindUsage,
+			}
+		case issue.decode:
+			return Settings{}, &UserError{
+				Msg:  "config.toml cannot be parsed: " + issue.err.Error(),
+				Hint: brand.Name + " config check",
+				Code: "bad_config",
+				Kind: KindUsage,
+			}
+		default:
+			return Settings{}, &UserError{
+				Msg:  "config.toml cannot be read: " + issue.err.Error(),
+				Hint: brand.Name + " config check",
+				Code: "bad_config",
+				Kind: KindUsage,
+			}
 		}
 	}
 	if !exists {
 		return Settings{}, nil
-	}
-	var out Settings
-	ins, err := DecodeConfigLoose(path, b, &out)
-	if err != nil {
-		var re *ConfigReadError
-		if errors.As(err, &re) {
-			return Settings{}, &UserError{
-				Msg:  "config.toml " + re.Msg,
-				Hint: brand.Name + " config check",
-				Code: re.Code,
-				Kind: KindUsage,
-			}
-		}
-		return Settings{}, &UserError{
-			Msg:  "config.toml cannot be parsed: " + err.Error(),
-			Hint: brand.Name + " config check",
-			Code: "bad_config",
-			Kind: KindUsage,
-		}
-	}
-	if len(ins.Aliases) > 0 {
-		a := ins.Aliases[0]
-		scope := "at the top level"
-		if a.Table != "" {
-			scope = "in [" + a.Table + "]"
-		}
-		return Settings{}, &UserError{
-			Msg:  fmt.Sprintf("config.toml names %q and %q for the same setting %s", a.First, a.Second, scope),
-			Hint: brand.Name + " config check",
-			Code: "duplicate_key",
-			Kind: KindUsage,
-		}
 	}
 	return out, nil
 }
@@ -176,7 +187,6 @@ func applySettingsDefaults(s *Settings, d Settings) {
 	fill(&s.Sandbox.SeedMax, d.Sandbox.SeedMax)
 	fill(&s.Sandbox.System, d.Sandbox.System)
 	fill(&s.Sandbox.PullMax, d.Sandbox.PullMax)
-	fill(&s.Sandbox.CPMax, d.Sandbox.CPMax)
 	if s.Network.LAN == nil {
 		s.Network.LAN = d.Network.LAN
 	}
@@ -198,30 +208,4 @@ func applySettingsDefaults(s *Settings, d Settings) {
 	fill(&s.Images.Fetch, d.Images.Fetch)
 	fill(&s.Placement.Strategy, d.Placement.Strategy)
 	fill(&s.Placement.Wake, d.Placement.Wake)
-}
-
-// UserError is an error with a suggested next step: the message, and the
-// "Try:" line (docs/contributing/cli-spec.md, section 4).
-type UserError struct {
-	Msg  string
-	Hint string
-	// Code names the error, such as host_not_found. A host sends its own
-	// codes, and the client acts on some of them, such as a repository's
-	// setup script that needs the user's answer. Data carries what the
-	// client needs for that.
-	Code string
-	Data json.RawMessage
-	// Kind sets the exit code. The zero Kind is KindFailed.
-	Kind Kind
-}
-
-func (e *UserError) Error() string { return e.Msg }
-
-// SplitTarget splits "host/session" into its parts.
-func SplitTarget(t string) (host, session string, err error) {
-	host, session, ok := strings.Cut(t, "/")
-	if !ok || host == "" || session == "" {
-		return "", "", &UserError{Msg: fmt.Sprintf("%q is not host/session", t), Hint: brand.Name + " ls", Code: "bad_address", Kind: KindUsage}
-	}
-	return host, session, nil
 }

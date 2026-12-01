@@ -136,13 +136,17 @@ func LoadGrantAnswers(host string) GrantAnswers {
 
 // LoadGrantAnswers reads grant-trust.json for host under s.
 func (s *Store) LoadGrantAnswers(host string) GrantAnswers {
-	grantTrustMu.Lock()
-	defer grantTrustMu.Unlock()
 	st := s.orDefault()
+	deadline := time.Now().Add(grantTrustWait)
+	if err := lockProcessMutexContext(context.Background(), &grantTrustMu, deadline); err != nil {
+		return GrantAnswers{Warning: st.grantTrustLockError("no repository grant is trusted this time", err)}
+	}
+	defer grantTrustMu.Unlock()
 	if _, err := os.Stat(st.StateDir()); errors.Is(err, fs.ErrNotExist) {
 		return GrantAnswers{}
 	}
-	unlock, err := lockPath(st.grantTrustPath()+".lock", grantTrustWait, true)
+	remaining := max(time.Until(deadline), 0)
+	unlock, err := lockPath(st.grantTrustPath()+".lock", remaining, true)
 	if err != nil {
 		return GrantAnswers{Warning: st.grantTrustLockError("no repository grant is trusted this time", err)}
 	}
@@ -179,7 +183,7 @@ func (s *Store) RememberGrants(host, repo, hash string, answers map[string]bool)
 // RememberGrantsContext keeps hash-bound answers under the process and file
 // locks, stopping before commit if ctx is cancelled.
 func RememberGrantsContext(ctx context.Context, host, repo, hash string, answers map[string]bool) (warn *UserError, err error) {
-	return DefaultStore().RememberGrantsContext(ctx, host, repo, hash, answers)
+	return storeFromContext(ctx).RememberGrantsContext(ctx, host, repo, hash, answers)
 }
 
 // RememberGrantsContext keeps hash-bound repository grant answers under s.
@@ -222,7 +226,7 @@ func (s *Store) loadGrantTrustContext(ctx context.Context) (f grantTrustFile, wa
 	if err := ctx.Err(); err != nil {
 		return f, nil, false, err
 	}
-	b, err := os.ReadFile(s.grantTrustPath())
+	b, err := readBoundedRegularFile(s.grantTrustPath(), maxTrustFileBytes)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return f, s.unreadableGrantTrustFile(err), true, nil
 	}

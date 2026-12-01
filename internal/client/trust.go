@@ -163,7 +163,7 @@ func (s *Store) loadTrustContext(ctx context.Context) (f trustFile, warn *UserEr
 	if err := ctx.Err(); err != nil {
 		return f, nil, false, err
 	}
-	b, err := os.ReadFile(s.trustPath())
+	b, err := readBoundedRegularFile(s.trustPath(), maxTrustFileBytes)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return f, s.unreadableTrustFile(err), true, nil
 	}
@@ -271,13 +271,17 @@ func LoadSetupAnswers(host string) SetupAnswers {
 
 // LoadSetupAnswers returns the user's setup-script answers for host under s.
 func (s *Store) LoadSetupAnswers(host string) SetupAnswers {
-	trustMu.Lock()
-	defer trustMu.Unlock()
 	st := s.orDefault()
+	deadline := time.Now().Add(trustWait)
+	if err := lockProcessMutexContext(context.Background(), &trustMu, deadline); err != nil {
+		return SetupAnswers{Warning: st.trustLockError("no setup script is trusted this time", err)}
+	}
+	defer trustMu.Unlock()
 	if _, err := os.Stat(st.StateDir()); errors.Is(err, fs.ErrNotExist) {
 		return SetupAnswers{} // no file yet, so no answers
 	}
-	unlock, err := st.lockTrust()
+	remaining := max(time.Until(deadline), 0)
+	unlock, err := lockPath(st.trustPath()+".lock", remaining, true)
 	if err != nil {
 		return SetupAnswers{Warning: st.trustLockError("no setup script is trusted this time", err)}
 	}

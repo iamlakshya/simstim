@@ -35,14 +35,8 @@ func (c *Conn) Rewind(ctx context.Context, a api.RewindArgs) (api.RewindResult, 
 			Code: "helper_old",
 		}
 	}
-	if len(a.Secrets) > 0 {
-		s, err := storeFromContext(ctx).LoadSettingsStrict()
-		if err != nil {
-			return res, err
-		}
-		if err := CheckSecretGrant(s, c.Host, sortedSecretKeys(a.Secrets)); err != nil {
-			return res, err
-		}
+	if err := c.requireSecretGrantCtx(ctx, a.Secrets); err != nil {
+		return res, err
 	}
 	if err := c.Call(ctx, api.OpRewind, a, &res); err != nil {
 		return res, err

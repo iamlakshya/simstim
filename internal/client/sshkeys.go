@@ -70,9 +70,29 @@ func ResolveSSHKeys(s Settings, h Host, session []string) ([]string, error) {
 	return names, nil
 }
 
+func lookupSSHKeyConfig(s Settings, name, cfgPath string) (SecretConfig, error) {
+	cfg, ok, err := s.SecretConfig(name)
+	if err != nil {
+		return SecretConfig{}, &UserError{Msg: err.Error(), Hint: configCheckHint(), Code: "bad_config", Kind: KindUsage}
+	}
+	if !ok {
+		return SecretConfig{}, &UserError{
+			Msg:  fmt.Sprintf("no secret named %s in config.toml", name),
+			Hint: fmt.Sprintf("Add [secrets.%s] with run = \"<command>\" and kind = \"ssh-key\" in %s.", name, cfgPath),
+			Code: "secret_not_found",
+			Kind: KindNotFound,
+		}
+	}
+	return cfg, nil
+}
+
 // ValidateSSHKeyNames verifies that every name in names is defined in [secrets]
 // with kind = "ssh-key" (spec 7.9, 9.3).
 func ValidateSSHKeyNames(s Settings, names []string) error {
+	return validateSSHKeyNamesAt(s, names, settingsPath())
+}
+
+func validateSSHKeyNamesAt(s Settings, names []string, cfgPath string) error {
 	for _, name := range names {
 		if !ValidSecretName(name) {
 			return &UserError{
@@ -82,14 +102,14 @@ func ValidateSSHKeyNames(s Settings, names []string) error {
 				Kind: KindUsage,
 			}
 		}
-		cfg, ok, err := s.SecretConfig(name)
+		cfg, err := lookupSSHKeyConfig(s, name, cfgPath)
 		if err != nil {
-			return &UserError{Msg: err.Error(), Hint: configCheckHint(), Code: "bad_config", Kind: KindUsage}
+			return err
 		}
-		if !ok || cfg.Run == "" {
+		if cfg.Run == "" {
 			return &UserError{
 				Msg:  fmt.Sprintf("no secret named %s in config.toml", name),
-				Hint: fmt.Sprintf("Add [secrets.%s] with run = \"<command>\" and kind = \"ssh-key\" in %s.", name, settingsPath()),
+				Hint: fmt.Sprintf("Add [secrets.%s] with run = \"<command>\" and kind = \"ssh-key\" in %s.", name, cfgPath),
 				Code: "secret_not_found",
 				Kind: KindNotFound,
 			}
@@ -112,18 +132,13 @@ func ValidateSSHKeyNames(s Settings, names []string) error {
 // explicitly names h.Name. If on_hosts is set, only listed hosts may receive
 // the key even when other hosts are marked trusted.
 func CheckSSHKeyGrant(s Settings, h Host, names []string) error {
+	return checkSSHKeyGrantAt(s, h, names, settingsPath())
+}
+
+func checkSSHKeyGrantAt(s Settings, h Host, names []string, cfgPath string) error {
 	for _, name := range names {
-		_, ok, err := s.SecretConfig(name)
-		if err != nil {
-			return &UserError{Msg: err.Error(), Hint: configCheckHint(), Code: "bad_config", Kind: KindUsage}
-		}
-		if !ok {
-			return &UserError{
-				Msg:  fmt.Sprintf("no secret named %s in config.toml", name),
-				Hint: fmt.Sprintf("Add [secrets.%s] with run = \"<command>\" and kind = \"ssh-key\" in %s.", name, settingsPath()),
-				Code: "secret_not_found",
-				Kind: KindNotFound,
-			}
+		if _, err := lookupSSHKeyConfig(s, name, cfgPath); err != nil {
+			return err
 		}
 	}
 	return CheckSecretGrant(s, h, names)
@@ -176,22 +191,39 @@ func ValidateSSHKeyMaterial(name string, raw api.Secret) error {
 }
 
 // RequireSSHKeys checks the host grant gate and helper capability when a
-// session requests SSH keys (spec 7.9, 14.8.5).
+// session requests SSH keys (spec 7.9, 14.8.5). It loads config.toml strictly
+// from c's Store so a broken config fails closed.
 func (c *Conn) RequireSSHKeys(a NewArgs) error {
 	if len(a.SSHKeys) == 0 {
 		return nil
 	}
-	s := LoadSettings()
-	if err := ValidateSSHKeyNames(s, a.SSHKeys); err != nil {
+	s, err := c.store().LoadSettingsStrict()
+	if err != nil {
 		return err
 	}
-	if err := CheckSSHKeyGrant(s, c.Host, a.SSHKeys); err != nil {
+	return c.RequireSSHKeysWithSettings(s, a)
+}
+
+// RequireSSHKeysWithSettings checks the host grant gate and helper capability
+// against already-loaded settings s.
+func (c *Conn) RequireSSHKeysWithSettings(s Settings, a NewArgs) error {
+	return c.requireSSHKeysWithSettingsAt(s, a, c.store().SettingsPath())
+}
+
+func (c *Conn) requireSSHKeysWithSettingsAt(s Settings, a NewArgs, cfgPath string) error {
+	if len(a.SSHKeys) == 0 {
+		return nil
+	}
+	if err := validateSSHKeyNamesAt(s, a.SSHKeys, cfgPath); err != nil {
+		return err
+	}
+	if err := checkSSHKeyGrantAt(s, c.Host, a.SSHKeys, cfgPath); err != nil {
 		return err
 	}
 	if !c.HasFeature(api.FeatureSSHKey) {
 		return &UserError{
 			Msg:  "the helper on " + c.Host.Name + " is too old for sandbox SSH keys",
-			Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)",
+			Hint: brand.Name + " host add " + ShellQuote(c.Host.Name) + " (updates the helper)",
 			Code: "wall_helper_old",
 		}
 	}

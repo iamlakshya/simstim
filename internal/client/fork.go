@@ -32,10 +32,8 @@ func (c *Conn) Fork(ctx context.Context, a ForkArgs) (*ForkResult, error) {
 			return nil, err
 		}
 	}
-	if len(a.Secrets) > 0 {
-		if err := CheckSecretGrant(storeFromContext(ctx).LoadSettings(), c.Host, sortedSecretKeys(a.Secrets)); err != nil {
-			return nil, err
-		}
+	if err := c.requireSecretGrantCtx(ctx, a.Secrets); err != nil {
+		return nil, err
 	}
 	var res ForkResult
 	if err := c.Call(ctx, api.OpFork, a, &res); err != nil {

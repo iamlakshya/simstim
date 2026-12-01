@@ -28,6 +28,7 @@ var ErrClosed = errors.New("the connection to the host closed")
 type Conn struct {
 	Host     Host
 	Features []string
+	Store    *Store
 
 	proc   Proc
 	hint   string
@@ -147,7 +148,7 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 	// Buffer up to 4,096 attach frames so bursty PTY output cannot stall
 	// readLoop and block RPC replies or keep-alive pongs sharing this bridge,
 	// while keeping attach memory bounded.
-	c := &Conn{Host: h, proc: proc, hint: rt.t.ReachHint(), stdin: stdin, w: proto.NewWriter(stdin),
+	c := &Conn{Host: h, Store: explicitStoreFromContext(ctx), proc: proc, hint: rt.t.ReachHint(), stdin: stdin, w: proto.NewWriter(stdin),
 		pending: map[uint64]chan proto.Response{}, stream: make(chan proto.Frame, 4096), done: make(chan struct{}),
 		tr: newConnTrace(ctx)}
 	stopCancel := context.AfterFunc(ctx, func() {
