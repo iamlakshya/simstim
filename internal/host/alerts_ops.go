@@ -1,11 +1,13 @@
 package host
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -13,6 +15,17 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
+
+const alertsConfigLockWait = 5 * time.Second
+
+func lockAlertsConfig() (func(), error) {
+	lockPath := filepath.Join(filepath.Dir(paths.AlertsConfig()), ".alerts.lock")
+	return lockFileWait(
+		lockPath,
+		alertsConfigLockWait,
+		UserError("busy", "another alerts config change is already running", "Wait a moment, then try again."),
+	)
+}
 
 // alertsRequest answers the bridge's alerts.* requests.
 func alertsRequest(op string, args json.RawMessage) (any, error) {
@@ -27,11 +40,19 @@ func alertsRequest(op string, args json.RawMessage) (any, error) {
 		return AlertsSet(a)
 	case api.OpAlertsTest:
 		var a api.AlertsTestArgs
-		_ = json.Unmarshal(args, &a)
+		if len(bytes.TrimSpace(args)) > 0 {
+			if err := json.Unmarshal(args, &a); err != nil {
+				return nil, UserError("bad_request", "the "+op+" request is not valid JSON", "Update the client.")
+			}
+		}
 		return AlertsTest(a)
 	case api.OpAlertsLog:
 		var a api.AlertsLogArgs
-		_ = json.Unmarshal(args, &a)
+		if len(bytes.TrimSpace(args)) > 0 {
+			if err := json.Unmarshal(args, &a); err != nil {
+				return nil, UserError("bad_request", "the "+op+" request is not valid JSON", "Update the client.")
+			}
+		}
 		return AlertsLog(a)
 	case api.OpAlertsOff:
 		return AlertsOff()
@@ -59,6 +80,11 @@ func AlertsGet() api.AlertsInfo {
 // AlertsSet writes this host's alerts file: the whole of it, or with Add,
 // new destinations and settings over the file's under an exclusive lock.
 func AlertsSet(a api.AlertsSetArgs) (api.AlertsInfo, error) {
+	unlock, err := lockAlertsConfig()
+	if err != nil {
+		return api.AlertsInfo{}, err
+	}
+	defer unlock()
 	path := paths.AlertsConfig()
 	if a.Add {
 		var readFailed bool
@@ -126,7 +152,12 @@ func AlertsLog(a api.AlertsLogArgs) ([]api.AlertLogEntry, error) {
 
 // AlertsOff removes this host's alerts file, which turns alerts off.
 func AlertsOff() (map[string]bool, error) {
-	err := os.Remove(paths.AlertsConfig())
+	unlock, err := lockAlertsConfig()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	err = os.Remove(paths.AlertsConfig())
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return map[string]bool{"removed": false}, nil
@@ -139,6 +170,9 @@ func AlertsOff() (map[string]bool, error) {
 // alertsError turns an alerts error into one the client shows with its hint.
 func alertsError(err error) error {
 	msg, hint := errorParts(err)
+	if hint == "" {
+		hint = "Check " + homeRelative(paths.AlertsConfig()) + " and try again."
+	}
 	return UserError("alerts", msg, hint)
 }
 

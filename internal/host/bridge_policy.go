@@ -1,8 +1,10 @@
 package host
 
 import (
-	"encoding/json"
-	"syscall"
+	"errors"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -14,8 +16,7 @@ import (
 // a walled sandbox is stopped; isolation spec 7.2, 10.4, 10.5 and 10.7).
 func (b *bridge) handlePolicy(req proto.Request) {
 	var idObj api.PolicyListArgs
-	if err := json.Unmarshal(req.Args, &idObj); err != nil {
-		b.reply(req.ID, nil, UserError("bad_request", "the "+req.Op+" request is not valid JSON", "Update the client."))
+	if !b.decodeArgs(req, &idObj) {
 		return
 	}
 	if !validID(idObj.ID) {
@@ -46,7 +47,7 @@ func (b *bridge) handlePolicy(req proto.Request) {
 		b.reply(req.ID, res, nil)
 		return
 	}
-	if liveSessionPID(m) {
+	if liveSessionForPolicy(m) {
 		b.reply(req.ID, nil, err)
 		return
 	}
@@ -63,44 +64,85 @@ func (b *bridge) handlePolicy(req proto.Request) {
 		b.reply(req.ID, CheckPolicyManifest(m, a), nil)
 	case api.OpPolicyAdd:
 		var a api.PolicyAddArgs
-		if uerr := json.Unmarshal(req.Args, &a); uerr != nil {
-			b.reply(req.ID, nil, UserError("bad_request", "invalid policy.add request", "Update the client."))
+		if !b.decodeArgs(req, &a) {
 			return
 		}
-		rule, _, aerr := ApplySessionRuleToManifest(m, a)
-		if aerr != nil {
-			b.reply(req.ID, nil, aerr)
-			return
-		}
-		if serr := m.Save(); serr != nil {
-			b.reply(req.ID, nil, serr)
-			return
-		}
-		b.reply(req.ID, api.PolicyRuleResult{
-			Rule:     rule,
-			When:     "next_start",
-			Snapshot: PolicySnapshotFromManifest(m),
-		}, nil)
+		b.editOfflinePolicy(req, targetID, func(cur *Manifest) (any, error) {
+			rule, _, aerr := ApplySessionRuleToManifest(cur, a)
+			if aerr != nil {
+				return nil, aerr
+			}
+			if serr := cur.Save(); serr != nil {
+				return nil, serr
+			}
+			return api.PolicyRuleResult{
+				Rule:     rule,
+				When:     "next_start",
+				Snapshot: PolicySnapshotFromManifest(cur),
+			}, nil
+		})
 	case api.OpPolicyRm:
 		var a api.PolicyRemoveArgs
-		if uerr := json.Unmarshal(req.Args, &a); uerr != nil {
-			b.reply(req.ID, nil, UserError("bad_request", "invalid policy.rm request", "Update the client."))
+		if !b.decodeArgs(req, &a) {
 			return
 		}
-		if _, _, rerr := RemoveSessionRuleFromManifest(m, a.Target); rerr != nil {
-			b.reply(req.ID, nil, rerr)
-			return
-		}
-		if serr := m.Save(); serr != nil {
-			b.reply(req.ID, nil, serr)
-			return
-		}
-		b.reply(req.ID, PolicySnapshotFromManifest(m), nil)
+		b.editOfflinePolicy(req, targetID, func(cur *Manifest) (any, error) {
+			if _, _, rerr := RemoveSessionRuleFromManifest(cur, a.Target); rerr != nil {
+				return nil, rerr
+			}
+			if serr := cur.Save(); serr != nil {
+				return nil, serr
+			}
+			return PolicySnapshotFromManifest(cur), nil
+		})
 	case api.OpPolicyReplace:
 		b.reply(req.ID, nil, UserError("sandbox_stopped", "session "+m.ID+" is not running", "Policy files will apply when it starts again."))
 	default:
 		b.reply(req.ID, nil, err)
 	}
+}
+
+// editOfflinePolicy serialises stopped-session policy edits under the primary
+// session's lock, reloads the manifest, re-verifies it is still walled and
+// stopped, and saves the updated manifest before unlocking.
+func (b *bridge) editOfflinePolicy(req proto.Request, targetID string, mutate func(cur *Manifest) (any, error)) {
+	unlock, lerr := lockSession(targetID)
+	if lerr != nil {
+		b.reply(req.ID, nil, lerr)
+		return
+	}
+	unlocked := false
+	release := func() {
+		if !unlocked {
+			unlocked = true
+			unlock()
+		}
+	}
+	defer release()
+
+	cur, err := LoadManifest(targetID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			b.reply(req.ID, nil, UserError("not_found", "no session "+targetID, "List sessions with ls."))
+			return
+		}
+		b.reply(req.ID, nil, err)
+		return
+	}
+	if !isWalled(cur) {
+		b.reply(req.ID, nil, UserError("not_walled", "network policy applies only to walled sessions", "Start a walled session with --wall process or --wall gvisor."))
+		return
+	}
+	if liveSessionForPolicy(cur) {
+		// The session started while we waited for the lock; forward live after
+		// releasing op.lock so we never hold it across a supervisor RPC.
+		release()
+		res, herr := HolderRequest(targetID, req.Op, req.Args, 5*time.Second)
+		b.reply(req.ID, res, herr)
+		return
+	}
+	res, err := mutate(cur)
+	b.reply(req.ID, res, err)
 }
 
 func (b *bridge) handlePolicyLockdown(req proto.Request) {
@@ -112,6 +154,38 @@ func (b *bridge) handlePolicyLockdown(req proto.Request) {
 	b.reply(req.ID, res, err)
 }
 
-func liveSessionPID(m *Manifest) bool {
-	return m != nil && m.Run.HolderPID > 0 && syscall.Kill(m.Run.HolderPID, 0) == nil
+// liveSessionForPolicy reports whether m's holder or supervisor appears to be
+// running right now, using socket liveness, current-boot cgroup presence, and
+// verified helper executable identity rather than bare kill(pid, 0).
+func liveSessionForPolicy(m *Manifest) bool {
+	if m == nil {
+		return false
+	}
+	if alive(m.ID) {
+		return true
+	}
+	if boot := BootID(); boot != "" && m.Run.BootID != "" && m.Run.BootID != boot {
+		return false
+	}
+	if m.Run.Unit != "" && unitCgroupExists(m.Run.Unit) {
+		return true
+	}
+	return sameSessionHelperProcess(m)
+}
+
+func sameSessionHelperProcess(m *Manifest) bool {
+	if m == nil || m.Run.HolderPID <= 1 {
+		return false
+	}
+	if sameHelperExecutable(m.Run.HolderPID) {
+		return true
+	}
+	if m.HolderBinary == "" {
+		return false
+	}
+	target, err := os.Readlink("/proc/" + strconv.Itoa(m.Run.HolderPID) + "/exe")
+	if err != nil {
+		return false
+	}
+	return strings.TrimSuffix(target, " (deleted)") == m.HolderBinary
 }

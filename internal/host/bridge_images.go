@@ -2,7 +2,8 @@ package host
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"runtime"
 	"strings"
@@ -22,16 +23,14 @@ func (b *bridge) handleImages(req proto.Request) bool {
 		b.reply(req.ID, list, imageProtoError(err))
 	case api.OpImagePull:
 		var a api.ImagePullArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			b.reply(req.ID, nil, UserError("bad_request", "the image.pull request is not valid JSON", "Update the client."))
+		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		rec, err := PullImage(context.Background(), a)
 		b.reply(req.ID, rec, imageProtoError(err))
 	case api.OpImageRm:
 		var a api.ImageRemoveArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			b.reply(req.ID, nil, UserError("bad_request", "the image.rm request is not valid JSON", "Update the client."))
+		if !b.decodeArgs(req, &a) {
 			return true
 		}
 		rec, err := RemoveImage(a.Digest)
@@ -99,9 +98,23 @@ func PullImage(ctx context.Context, a api.ImagePullArgs) (api.ImageRecord, error
 }
 
 // RemoveImage deletes one stored image unless a non-deleted session still uses
-// it.
+// it. Reference scanning and deletion are serialised with sandbox admission
+// under lockPlace, and session-enumeration errors fail closed.
 func RemoveImage(digest string) (api.ImageRecord, error) {
-	rec, err := ImageStore().Remove(digest, sessionUsingImage)
+	unlock, err := lockPlace()
+	if err != nil {
+		return api.ImageRecord{}, err
+	}
+	defer unlock()
+	manifests, err := loadAllSessionManifests()
+	if err != nil {
+		return api.ImageRecord{}, UserError("sessions_unreadable",
+			"cannot verify which sessions use this image: "+err.Error(),
+			"Check permissions and manifests under "+homeRelative(paths.SessionsDir())+", then try again.")
+	}
+	rec, err := ImageStore().Remove(digest, func(r api.ImageRecord) string {
+		return sessionUsingImageIn(manifests, r)
+	})
 	return rec, imageProtoError(err)
 }
 
@@ -132,9 +145,18 @@ func BuildAgentsDiskFor(ctx context.Context, ensureKinds ...string) (api.AgentsD
 }
 
 // PruneImages removes unreferenced, expired images and old agents disks from
-// the host store.
+// the host store. Reference collection and pruning are serialised with sandbox
+// admission under lockPlace, and session-enumeration errors fail closed.
 func PruneImages() ([]string, error) {
-	imgs, agentDisks := sessionImageRefs()
+	unlock, err := lockPlace()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	imgs, agentDisks, err := sessionImageRefs()
+	if err != nil {
+		return nil, fmt.Errorf("read session image references before prune: %w", err)
+	}
 	return ImageStore().Prune(image.PruneKeep{
 		SessionImages: imgs,
 		DefaultImages: image.DefaultPinnedHexes(),
@@ -142,17 +164,34 @@ func PruneImages() ([]string, error) {
 	})
 }
 
-func sessionUsingImage(rec api.ImageRecord) string {
+func loadAllSessionManifests() ([]*Manifest, error) {
 	entries, err := os.ReadDir(paths.SessionsDir())
 	if err != nil {
-		return ""
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read sessions directory: %w", err)
 	}
+	manifests := make([]*Manifest, 0, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		m, err := LoadManifest(e.Name())
-		if err != nil || m.Image == nil {
+		m, lerr := LoadManifest(e.Name())
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				continue
+			}
+			return nil, fmt.Errorf("read session %s manifest: %w", e.Name(), lerr)
+		}
+		manifests = append(manifests, m)
+	}
+	return manifests, nil
+}
+
+func sessionUsingImageIn(manifests []*Manifest, rec api.ImageRecord) string {
+	for _, m := range manifests {
+		if m == nil || m.Image == nil {
 			continue
 		}
 		if sameDigest(m.Image.PlatformDigest, rec.PlatformDigest) ||
@@ -167,19 +206,12 @@ func sessionUsingImage(rec api.ImageRecord) string {
 	return ""
 }
 
-func sessionImageRefs() (images, agentDisks []string) {
-	entries, err := os.ReadDir(paths.SessionsDir())
+func sessionImageRefs() (images, agentDisks []string, err error) {
+	manifests, err := loadAllSessionManifests()
 	if err != nil {
-		return nil, nil
+		return nil, nil, err
 	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		m, err := LoadManifest(e.Name())
-		if err != nil {
-			continue
-		}
+	for _, m := range manifests {
 		if m.Image != nil {
 			if m.Image.PlatformDigest != "" {
 				images = append(images, m.Image.PlatformDigest)
@@ -192,7 +224,7 @@ func sessionImageRefs() (images, agentDisks []string) {
 			agentDisks = append(agentDisks, m.Agents)
 		}
 	}
-	return images, agentDisks
+	return images, agentDisks, nil
 }
 
 func sameDigest(a, b string) bool {

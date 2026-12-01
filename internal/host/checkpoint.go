@@ -218,11 +218,13 @@ func pruneCheckpointsIn(dir, extraDiskDir string, keep int, protectName string) 
 		return nil
 	}
 	names := make(map[string]struct{})
-	if err := collectCheckpointStems(dir, names, true); err != nil {
+	if err := collectCheckpointStems(dir, names); err != nil {
 		return err
 	}
 	if extraDiskDir != "" {
-		_ = collectCheckpointStems(extraDiskDir, names, false)
+		if err := collectCheckpointStems(extraDiskDir, names); err != nil {
+			return err
+		}
 	}
 	if len(names) == 0 {
 		return nil
@@ -235,12 +237,18 @@ func pruneCheckpointsIn(dir, extraDiskDir string, keep int, protectName string) 
 
 	var extraRoot *os.Root
 	if extraDiskDir != "" {
-		if r, rerr := os.OpenRoot(extraDiskDir); rerr == nil {
+		r, rerr := os.OpenRoot(extraDiskDir)
+		if rerr != nil {
+			if !errors.Is(rerr, os.ErrNotExist) {
+				return fmt.Errorf("open slot checkpoints dir for prune: %w", rerr)
+			}
+		} else {
 			extraRoot = r
 			defer extraRoot.Close()
 		}
 	}
 
+	var pruneErrs []error
 	kept := 0
 	for _, n := range sorted {
 		if n == protectName {
@@ -251,19 +259,32 @@ func pruneCheckpointsIn(dir, extraDiskDir string, keep int, protectName string) 
 			kept++
 			continue
 		}
-		_ = os.Remove(filepath.Join(dir, n+".disk"))
-		_ = os.Remove(filepath.Join(dir, n+".json"))
+		var diskErrs []error
+		if err := os.Remove(filepath.Join(dir, n+".disk")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			diskErrs = append(diskErrs, fmt.Errorf("remove checkpoint disk %s: %w", n, err))
+		}
 		if extraRoot != nil {
-			_ = extraRoot.Remove(n + ".disk")
+			if err := extraRoot.Remove(n + ".disk"); err != nil && !errors.Is(err, os.ErrNotExist) {
+				diskErrs = append(diskErrs, fmt.Errorf("remove slot checkpoint disk %s: %w", n, err))
+			}
+		}
+		if len(diskErrs) > 0 {
+			// Keep the JSON sidecar until its disk image is actually removed so
+			// the checkpoint remains visible and retryable.
+			pruneErrs = append(pruneErrs, diskErrs...)
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, n+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			pruneErrs = append(pruneErrs, fmt.Errorf("remove checkpoint sidecar %s: %w", n, err))
 		}
 	}
-	return nil
+	return errors.Join(pruneErrs...)
 }
 
-func collectCheckpointStems(dir string, names map[string]struct{}, required bool) error {
+func collectCheckpointStems(dir string, names map[string]struct{}) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || !required {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("read checkpoints dir for prune: %w", err)

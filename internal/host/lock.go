@@ -155,3 +155,34 @@ func flockPathWait(ctx context.Context, lockPath string, wait, poll time.Duratio
 		}
 	}
 }
+
+// lockFileWait acquires an exclusive non-blocking flock on lockPath, retrying
+// up to d before returning busyErr. The parent directory is created private
+// (0700) if needed.
+func lockFileWait(lockPath string, d time.Duration, busyErr error) (unlock func(), err error) {
+	if err := paths.EnsurePrivateDir(filepath.Dir(lockPath)); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(d)
+	for {
+		f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("open lock %s: %w", lockPath, err)
+		}
+		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return func() {
+				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+				_ = f.Close()
+			}, nil
+		}
+		_ = f.Close()
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, fmt.Errorf("lock %s: %w", lockPath, err)
+		}
+		if d <= 0 || !time.Now().Before(deadline) {
+			return nil, busyErr
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

@@ -27,11 +27,11 @@ func Facts() api.HostFacts {
 	memForSessions := admitMemoryLimit()
 	// Facts reads without place.lock for a fast, read-only snapshot while
 	// using the same reservation and sandbox-count rules as admission.
-	reserved, sandboxes := reservedSandboxFootprint(boot, "", now)
-	return buildFactsSnapshot(boot, memForSessions, reserved, sandboxes, now)
+	reserved, sandboxes, scanErr := scanReservedSandboxFootprint(boot, "", now)
+	return buildFactsSnapshot(boot, memForSessions, reserved, sandboxes, now, scanErr)
 }
 
-func buildFactsSnapshot(boot string, memForSessions, reserved int64, sandboxes int, now time.Time) api.HostFacts {
+func buildFactsSnapshot(boot string, memForSessions, reserved int64, sandboxes int, now time.Time, scanErr error) api.HostFacts {
 	memTotal := MemTotal()
 	memAvail := meminfoBytes("MemAvailable:")
 
@@ -70,11 +70,11 @@ func buildFactsSnapshot(boot string, memForSessions, reserved int64, sandboxes i
 		Runtimes:       listInstalledRuntimes(filepath.Join(paths.ArtefactsDir(), "runtime")),
 		OnBattery:      onBattery,
 	}
-	f.Draining, f.Health = factsHealth(diskDir, memPSI, onBattery, probes)
+	f.Draining, f.Health = factsHealth(diskDir, memPSI, onBattery, probes, scanErr)
 	return f
 }
 
-func factsHealth(diskDir string, memPSI float64, onBattery bool, probes []wall.Probe) (draining string, health []api.Health) {
+func factsHealth(diskDir string, memPSI float64, onBattery bool, probes []wall.Probe, scanErr error) (draining string, health []api.Health) {
 	now := healthNow().UTC()
 	var drain *DrainMark
 	if mark, ok := readDrainMark(); ok {
@@ -100,6 +100,14 @@ func factsHealth(diskDir string, memPSI float64, onBattery bool, probes []wall.P
 			Severity: api.HealthWarn,
 			Text:     pinErr.Error(),
 			Try:      "update the client and run host upgrade",
+		})
+	}
+	if scanErr != nil {
+		health = append(health, api.Health{
+			ID:       "sessions-unreadable",
+			Severity: api.HealthWarn,
+			Text:     "session reservation snapshot is incomplete: " + scanErr.Error(),
+			Try:      "check permissions and manifests under " + homeRelative(paths.SessionsDir()),
 		})
 	}
 	if onBattery {

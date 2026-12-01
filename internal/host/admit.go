@@ -2,6 +2,7 @@ package host
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -99,21 +100,41 @@ func countsTowardAdmission(other *Manifest, boot string, now time.Time) bool {
 // recently-starting sessions (declared memory for walled sandboxes, live
 // memory usage for unwalled sessions) and counts those walled sandboxes for
 // the current boot (isolation spec 14.10.3 step 5).
+func reservedSandboxFootprint(boot, excludeID string, now time.Time) (reserved int64, sandboxes int) {
+	reserved, sandboxes, _ = scanReservedSandboxFootprint(boot, excludeID, now)
+	return reserved, sandboxes
+}
+
+// scanReservedSandboxFootprint computes the same reservation totals as
+// reservedSandboxFootprint and also reports directory-read or corrupt-manifest
+// failures instead of silently treating unreadable sessions as zero usage.
+// Absence of SessionsDir or a concurrently deleted manifest contributes zero.
 //
 // Admission callers (admitSandbox) must hold lockPlace so reservations are
-// serialised. Facts calls this without lockPlace for a fast, read-only
-// snapshot that agrees with admission on which sessions reserve room.
-func reservedSandboxFootprint(boot, excludeID string, now time.Time) (reserved int64, sandboxes int) {
-	entries, err := os.ReadDir(paths.SessionsDir())
-	if err != nil {
-		return 0, 0
+// serialised and must refuse admission when err is non-nil. Facts calls this
+// without lockPlace and surfaces any err as an explicit health warning.
+func scanReservedSandboxFootprint(boot, excludeID string, now time.Time) (reserved int64, sandboxes int, err error) {
+	entries, rerr := os.ReadDir(paths.SessionsDir())
+	if rerr != nil {
+		if errors.Is(rerr, os.ErrNotExist) {
+			return 0, 0, nil
+		}
+		return 0, 0, fmt.Errorf("read sessions directory: %w", rerr)
 	}
+	var scanErrs []error
 	for _, e := range entries {
 		if !e.IsDir() || e.Name() == excludeID {
 			continue
 		}
-		other, err := LoadManifest(e.Name())
-		if err != nil || !countsTowardAdmission(other, boot, now) {
+		other, lerr := LoadManifest(e.Name())
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				continue
+			}
+			scanErrs = append(scanErrs, fmt.Errorf("session %s: %w", e.Name(), lerr))
+			continue
+		}
+		if !countsTowardAdmission(other, boot, now) {
 			continue
 		}
 		if isWalled(other) {
@@ -125,7 +146,7 @@ func reservedSandboxFootprint(boot, excludeID string, now time.Time) (reserved i
 			reserved += memoryCurrent(other.Run.Unit)
 		}
 	}
-	return reserved, sandboxes
+	return reserved, sandboxes, errors.Join(scanErrs...)
 }
 
 type admitOptions struct {
@@ -170,17 +191,18 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 		scanned   bool
 		reserved  int64
 		sandboxes int
+		scanErr   error
 	)
-	footprint := func() (int64, int) {
+	footprint := func() (int64, int, error) {
 		if !scanned {
-			reserved, sandboxes = reservedSandboxFootprint(boot, m.ID, now)
+			reserved, sandboxes, scanErr = scanReservedSandboxFootprint(boot, m.ID, now)
 			scanned = true
 		}
-		return reserved, sandboxes
+		return reserved, sandboxes, scanErr
 	}
 	freshFacts := func() api.HostFacts {
-		res, cnt := footprint()
-		return buildFactsSnapshot(boot, limit, res, cnt, now)
+		res, cnt, ferr := footprint()
+		return buildFactsSnapshot(boot, limit, res, cnt, now, ferr)
 	}
 
 	if dm, ok := readDrainMark(); ok && (!opts.SkipDrain || dm.Reason == DrainReasonPurge) {
@@ -226,7 +248,12 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 
 	needed := sandboxAdmissionMemory(m, opts.Need)
 	if limit > 0 && needed > 0 {
-		res, cnt := footprint()
+		res, cnt, ferr := footprint()
+		if ferr != nil {
+			return UserError("host_unreadable",
+				"cannot verify active session reservations: "+ferr.Error(),
+				"Check permissions and manifests under "+homeRelative(paths.SessionsDir())+", then try again.")
+		}
 		room := limit - res
 		if needed > room {
 			avail := max(room, 0)
@@ -243,7 +270,7 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 			e := UserError(api.CodeNoRoom,
 				fmt.Sprintf("this host has %s of room left for sessions, and %s needs %s", gibText(avail), m.Name, gibText(needed)),
 				hint)
-			fresh := buildFactsSnapshot(boot, limit, res, cnt, now)
+			fresh := buildFactsSnapshot(boot, limit, res, cnt, now, nil)
 			e.Data, _ = json.Marshal(api.NoRoomData{
 				Avail:   avail,
 				Needed:  needed,

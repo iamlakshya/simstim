@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -69,7 +71,9 @@ func deleteSessionLocked(id string, expectedName *string, res *DeleteResult) err
 	if err := stopHolderChecked(id, m); err != nil {
 		return err
 	}
-	destroyOwnAccountSession(id, m)
+	if err := destroyOwnAccountSession(id, m); err != nil {
+		return err
+	}
 	if m != nil && m.SandboxOf == "" {
 		childInfos, cerr := deleteSandboxChildren(id)
 		res.Sessions = append([]SessionInfo{infoFrom(m, false)}, childInfos...)
@@ -95,13 +99,29 @@ func deleteSessionLocked(id string, expectedName *string, res *DeleteResult) err
 // launcherDestroyFn tears down root-owned OwnAccount slots. Tests may replace it.
 var launcherDestroyFn = LauncherDestroy
 
-func destroyOwnAccountSession(id string, m *Manifest) {
+func destroyOwnAccountSession(id string, m *Manifest) error {
 	if m == nil || m.Wall == nil || !m.Wall.OwnAccount {
-		return
+		return nil
 	}
 	dctx, dcancel := context.WithTimeout(context.Background(), 15*time.Second)
-	_ = launcherDestroyFn(dctx, id)
+	derr := launcherDestroyFn(dctx, id)
 	dcancel()
+	if derr != nil && !launcherSlotConfirmedAbsent(derr, id) {
+		return derr
+	}
+	return nil
+}
+
+func launcherSlotConfirmedAbsent(err error, id string) bool {
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != api.CodeLauncherRefused {
+		return false
+	}
+	if !strings.HasSuffix(pe.Message, fmt.Sprintf(": session %s not found", id)) {
+		return false
+	}
+	_, statErr := os.Lstat(filepath.Join(slotVMsDirFunc(), id))
+	return errors.Is(statErr, os.ErrNotExist)
 }
 
 func recordSessionRemoved(id string, m *Manifest) {

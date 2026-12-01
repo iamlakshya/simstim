@@ -57,31 +57,11 @@ var placeLockWait = 5 * time.Second
 // lockPlace acquires an exclusive flock on paths.PlaceLock(), waiting up to
 // placeLockWait before returning a busy error (isolation spec 14.10.2, 14.12).
 func lockPlace() (unlock func(), err error) {
-	if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(placeLockWait)
-	for {
-		f, err := os.OpenFile(paths.PlaceLock(), os.O_RDWR|os.O_CREATE, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("lock host admission: %w", err)
-		}
-		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			return func() {
-				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-				_ = f.Close()
-			}, nil
-		}
-		_ = f.Close()
-		if !errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, fmt.Errorf("lock host admission: %w", err)
-		}
-		if !time.Now().Before(deadline) {
-			return nil, UserError("busy", "this host is busy with another start or purge", "Try again in a few seconds.")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	return lockFileWait(
+		paths.PlaceLock(),
+		placeLockWait,
+		UserError("busy", "this host is busy with another start or purge", "Try again in a few seconds."),
+	)
 }
 
 // readDrainMark loads drain.json if present.
