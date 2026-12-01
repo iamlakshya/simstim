@@ -351,7 +351,7 @@ func showSize(n int64) string {
 	case n >= 1<<30:
 		return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
 	}
-	return sizeText(n)
+	return client.FormatByteSize(n)
 }
 
 func showSessionPolicy(s client.Session) string {

@@ -11,10 +11,11 @@ import (
 	"github.com/iamlakshya/simstim/internal/keyread"
 )
 
+const demoAttachReleaseWait = 5 * time.Second
+
 var (
-	openDemoAttachReader  = cancelreader.NewReader
-	demoAttachReleaseWait = 5 * time.Second
-	demoReleaseAfter      = time.After
+	openDemoAttachReader = cancelreader.NewReader
+	demoReleaseAfter     = time.After
 )
 
 // demoInput starts another read only after the agent has handled the last

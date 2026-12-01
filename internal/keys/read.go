@@ -5,12 +5,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 	"time"
 )
 
-// ReleaseWait is how long ReadUntil waits for a reader whose Cancel reported
-// success to exit before giving up. Tests may shorten it.
-var ReleaseWait = 5 * time.Second
+const defaultReleaseWait = 5 * time.Second
+
+// releaseWaitNs overrides how long ReadUntil waits for a reader whose Cancel
+// reported success to exit before giving up. Zero means defaultReleaseWait.
+var releaseWaitNs atomic.Int64
+
+func readReleaseWait() time.Duration {
+	if ns := releaseWaitNs.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return defaultReleaseWait
+}
+
+// SetReleaseWait overrides how long ReadUntil waits for a cancelled reader to
+// exit and returns a restore function. Intended for tests.
+func SetReleaseWait(d time.Duration) func() {
+	prev := releaseWaitNs.Swap(int64(d))
+	return func() { releaseWaitNs.Store(prev) }
+}
 
 var afterReadReleaseWait = time.After
 
@@ -47,7 +64,7 @@ func ReadUntil(ctx context.Context, r CancelReader, fn func([]byte) bool) error 
 		if r.Cancel() {
 			select {
 			case <-exited:
-			case <-afterReadReleaseWait(ReleaseWait):
+			case <-afterReadReleaseWait(readReleaseWait()):
 			}
 		}
 	}()

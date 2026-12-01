@@ -272,7 +272,7 @@ func debugSaveCmd() *cobra.Command {
 				if asJSON {
 					return printJSONCmd(cmd, mapDebugSaveResult(h.Name, *s, f))
 				}
-				errPrintf(cmd, "Saved the recent debug record of %s: %s on %s (%s).\n", shown(nameOf(*s)), shown(f.Path), shown(h.Name), sizeText(f.Size))
+				errPrintf(cmd, "Saved the recent debug record of %s: %s on %s (%s).\n", shown(nameOf(*s)), shown(f.Path), shown(h.Name), client.FormatByteSize(f.Size))
 				return nil
 			})
 		},
@@ -322,7 +322,7 @@ func debugProfileCmd() *cobra.Command {
 				if asJSON {
 					return printJSONCmd(cmd, mapDebugProfileResult(h.Name, *s, kind, d, f))
 				}
-				errPrintf(cmd, "Wrote a %s profile of %s: %s on %s (%s).\n", kind, shown(nameOf(*s)), shown(f.Path), shown(h.Name), sizeText(f.Size))
+				errPrintf(cmd, "Wrote a %s profile of %s: %s on %s (%s).\n", kind, shown(nameOf(*s)), shown(f.Path), shown(h.Name), client.FormatByteSize(f.Size))
 				return nil
 			})
 		},
@@ -361,17 +361,5 @@ func countDown(ios *IOStreams, what string, d time.Duration) func() {
 	return func() {
 		close(stop)
 		<-done
-	}
-}
-
-// sizeText is a file's size for people, such as 8.1 MiB.
-func sizeText(n int64) string {
-	switch {
-	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
-	case n >= 1<<10:
-		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
-	default:
-		return fmt.Sprintf("%d bytes", n)
 	}
 }

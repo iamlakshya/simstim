@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -250,6 +251,28 @@ func HookEventEnv(ev schema.AlertEvent, binPath string) []string {
 		out = append(out, brand.Env(kv[0])+"="+strings.ReplaceAll(kv[1], "\x00", ""))
 	}
 	return out
+}
+
+// SelfBin returns the resolved path to the currently running client executable
+// for <BRAND>_BIN, falling back to argv[0] via PATH when needed.
+func SelfBin() string {
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		return exe
+	}
+	if len(os.Args) > 0 && os.Args[0] != "" {
+		if p, err := exec.LookPath(os.Args[0]); err == nil {
+			return p
+		}
+		return os.Args[0]
+	}
+	return ""
+}
+
+// InHookEnv reports whether this process is already executing inside a laptop
+// hook (<BRAND>_IN_HOOK set to a truthy value).
+func InHookEnv() bool {
+	v := strings.TrimSpace(os.Getenv(brand.Env("IN_HOOK")))
+	return v != "" && v != "0" && !strings.EqualFold(v, "false")
 }
 
 // HookRunOptions supplies explicit execution context for RunLaptopHooks so

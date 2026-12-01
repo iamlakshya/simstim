@@ -320,7 +320,7 @@ func (m *Model) onDebugMsg(msg tea.Msg) tea.Cmd {
 	case d.started != nil:
 		return m.onDebugStarted(d)
 	case d.path != "":
-		return m.toastNext(toastSuccess, d.ok, shortPath(localPath(d.path), m.cw()-8))
+		return m.toastNext(toastSuccess, d.ok, shortPath(client.AbbrevPath(d.path), m.cw()-8))
 	case d.ok != "":
 		return m.toast(toastSuccess, d.ok)
 	}
@@ -402,7 +402,7 @@ func (m *Model) debugOnStart() tea.Cmd {
 	if !ok || be.DebugFile() == "" {
 		return nil
 	}
-	return m.toastNext(toastInfo, "Debug is on. The launcher writes to:", shortPath(localPath(be.DebugFile()), m.cw()-8))
+	return m.toastNext(toastInfo, "Debug is on. The launcher writes to:", shortPath(client.AbbrevPath(be.DebugFile()), m.cw()-8))
 }
 
 // appendNew adds v to list, unless it is there.

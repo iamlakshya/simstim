@@ -3,12 +3,9 @@ package tui
 import (
 	"context"
 	"os"
-	"os/exec"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/schema"
@@ -26,27 +23,9 @@ func (realBackend) RunLaptopHooks(ctx context.Context, settings client.Settings,
 	}
 	return client.RunLaptopHooks(ctx, settings.Hooks, ev, client.HookRunOptions{
 		Env:     os.Environ(),
-		BinPath: tuiSelfBin(),
-		InHook:  tuiInHookEnv(),
+		BinPath: client.SelfBin(),
+		InHook:  client.InHookEnv(),
 	})
-}
-
-func tuiSelfBin() string {
-	if exe, err := os.Executable(); err == nil && exe != "" {
-		return exe
-	}
-	if len(os.Args) > 0 && os.Args[0] != "" {
-		if p, err := exec.LookPath(os.Args[0]); err == nil {
-			return p
-		}
-		return os.Args[0]
-	}
-	return ""
-}
-
-func tuiInHookEnv() bool {
-	v := strings.TrimSpace(os.Getenv(brand.Env("IN_HOOK")))
-	return v != "" && v != "0" && !strings.EqualFold(v, "false")
 }
 
 type hookWarnMsg struct {

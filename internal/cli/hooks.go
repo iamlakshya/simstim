@@ -4,12 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
-	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
@@ -34,31 +31,11 @@ func hookCommandFrom(ctx context.Context) *cobra.Command {
 	return cmd
 }
 
-// resolveSelfBin returns the resolved path to the currently running client
-// executable for <BRAND>_BIN, falling back to argv[0] via PATH when needed.
-func resolveSelfBin() string {
-	if exe, err := os.Executable(); err == nil && exe != "" {
-		return exe
-	}
-	if len(os.Args) > 0 && os.Args[0] != "" {
-		if p, err := exec.LookPath(os.Args[0]); err == nil {
-			return p
-		}
-		return os.Args[0]
-	}
-	return ""
-}
-
-func isInHookEnv() bool {
-	v := strings.TrimSpace(os.Getenv(brand.Env("IN_HOOK")))
-	return v != "" && v != "0" && !strings.EqualFold(v, "false")
-}
-
 func cliHookRunOptions() client.HookRunOptions {
 	return client.HookRunOptions{
 		Env:     os.Environ(),
-		BinPath: resolveSelfBin(),
-		InHook:  isInHookEnv(),
+		BinPath: client.SelfBin(),
+		InHook:  client.InHookEnv(),
 	}
 }
 

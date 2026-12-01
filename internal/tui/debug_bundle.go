@@ -2,13 +2,11 @@ package tui
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/iamlakshya/simstim/internal/client"
 )
 
 // debug: bundle writes the bundle of the selected session or host while the
@@ -57,7 +55,7 @@ func (m *Model) debugBundle() tea.Cmd {
 			return debugDoneMsg{err: err, bundled: true}
 		}
 		return debugDoneMsg{ok: "Wrote the bundle. Read it before you share it.",
-			path: res.Path + " · " + sizeText(res.Size), bundled: true}
+			path: res.Path + " · " + client.FormatByteSize(res.Size), bundled: true}
 	}))
 }
 
@@ -78,16 +76,6 @@ func (m *Model) stopBundle() {
 	}
 }
 
-// localPath writes a path on this computer under the home folder from ~.
-func localPath(p string) string {
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if rest, ok := strings.CutPrefix(p, home+string(filepath.Separator)); ok {
-			return "~/" + rest
-		}
-	}
-	return p
-}
-
 // shortPath keeps a path to w cells, so that it fits on one line under a
 // notice: its end, with the file's name, after a ….
 func shortPath(p string, w int) string {
@@ -96,15 +84,4 @@ func shortPath(p string, w int) string {
 		return p
 	}
 	return "…" + string(r[len(r)-(w-1):])
-}
-
-// sizeText is a file's size for people, such as 8.1 MiB.
-func sizeText(n int64) string {
-	switch {
-	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
-	case n >= 1<<10:
-		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
-	}
-	return fmt.Sprintf("%d bytes", n)
 }

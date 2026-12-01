@@ -87,13 +87,13 @@ func runBundle(cmd *cobra.Command, args []string, ssh bool) (*bundle.Result, err
 // printBundle says what the bundle holds: its path and size, each file
 // and its size, the counts of what it replaced, and what it left out.
 func printBundle(w io.Writer, r *bundle.Result) {
-	fmt.Fprintf(w, "Wrote %s (%s), with %d files:\n", tildeHome(r.Path), sizeText(r.Size), len(r.Files))
+	fmt.Fprintf(w, "Wrote %s (%s), with %d files:\n", tildeHome(r.Path), client.FormatByteSize(r.Size), len(r.Files))
 	width := 0
 	for _, f := range r.Files {
 		width = max(width, len(f.Name))
 	}
 	for _, f := range r.Files {
-		fmt.Fprintf(w, "  %-*s  %s\n", width, f.Name, sizeText(f.Size))
+		fmt.Fprintf(w, "  %-*s  %s\n", width, f.Name, client.FormatByteSize(f.Size))
 	}
 	if len(r.Counts) == 0 {
 		fmt.Fprintln(w, "It replaced no private value that it knows.")
@@ -117,7 +117,7 @@ func printBundle(w io.Writer, r *bundle.Result) {
 	if r.Size > bundle.GitHubMax {
 		big := make([]string, 0, 3)
 		for _, f := range r.Largest(3) {
-			big = append(big, fmt.Sprintf("%s (%s)", f.Name, sizeText(f.Size)))
+			big = append(big, fmt.Sprintf("%s (%s)", f.Name, client.FormatByteSize(f.Size)))
 		}
 		fmt.Fprintf(w, "The bundle is %.1f MB, more than the 25 MB that GitHub takes for one file. Its largest files: %s.\n",
 			float64(r.Size)/1e6, strings.Join(big, ", "))

@@ -53,6 +53,19 @@ func HostsPath() string { return DefaultStore().HostsPath() }
 // slashes on every platform (docs/contributing/cli-spec.md 13.5).
 func AbbrevPath(path string) string { return DefaultStore().AbbrevPath(path) }
 
+// FormatByteSize formats a byte count for people, such as "8.1 MiB",
+// "12.0 KiB" or "512 bytes".
+func FormatByteSize(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d bytes", n)
+	}
+}
+
 // ReadConfigFile opens path once, checks that it is a regular file, and reads
 // at most MaxConfigBytes of it. A missing file returns (nil, false, nil).
 func ReadConfigFile(path string) (data []byte, exists bool, err error) {

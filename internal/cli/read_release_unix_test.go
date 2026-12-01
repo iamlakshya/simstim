@@ -23,9 +23,7 @@ import (
 // reports success but leaves its read waiting. The waiting reader stays owned
 // until completion, and the shared registry refuses a competing terminal read.
 func TestTerminalCommandsRestoreModesAfterClaimedCancellation(t *testing.T) {
-	oldWait := keys.ReleaseWait
-	keys.ReleaseWait = 50 * time.Millisecond
-	t.Cleanup(func() { keys.ReleaseWait = oldWait })
+	t.Cleanup(keys.SetReleaseWait(50 * time.Millisecond))
 	for _, command := range []struct {
 		name string
 		run  func(context.Context) error
