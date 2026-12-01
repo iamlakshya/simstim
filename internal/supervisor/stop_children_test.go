@@ -124,7 +124,7 @@ func TestApplyGuestStatusIgnoredWhileStopping(t *testing.T) {
 		Type:   "status",
 		State:  host.StateIdle,
 		Source: "quiet",
-	}, now.Add(time.Second))
+	}, now.Add(time.Second), nil)
 	if m.Status.State != host.StateWorking || m.Status.Source != "start" || s.dirty {
 		t.Fatalf("guest status mutated stopping session: status=%+v dirty=%v", m.Status, s.dirty)
 	}

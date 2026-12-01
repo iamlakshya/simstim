@@ -154,6 +154,9 @@ func (s *Supervisor) finishSandboxExit(ex Exit) {
 	s.wg.Wait()
 	_ = s.sb.Destroy()
 
+	var sandboxErrReason string
+	var sandboxErrCode *int
+	var sandboxErrSig string
 	s.mu.Lock()
 	s.m.GrantedPorts = nil
 	s.m.SSHConnections = 0
@@ -183,11 +186,16 @@ func (s *Supervisor) finishSandboxExit(ex Exit) {
 			s.alertedEnd = true
 			s.alertEnded(code, ex.Signal, oom)
 		}
-		s.emitSandboxErrorLocked(st.Reason, &code, ex.Signal)
+		sandboxErrReason = st.Reason
+		sandboxErrCode = &code
+		sandboxErrSig = ex.Signal
 		s.audit.Record(AuditEntry{Event: "link_error", Session: s.id, ExitCode: &code, Signal: ex.Signal, OOM: oom})
 	}
 	childCopies := s.finalizeChildrenLocked(stopRequest{kind: stopKindKill, reason: "the sandbox exited unexpectedly"}, time.Now().UTC())
 	s.mu.Unlock()
+	if sandboxErrReason != "" {
+		s.emitSandboxError(sandboxErrReason, sandboxErrCode, sandboxErrSig)
+	}
 	s.closeAlerts()
 	_ = s.save(true)
 	for _, cc := range childCopies {
@@ -206,14 +214,10 @@ func (s *Supervisor) finishLinkClosed() {
 	s.finishSandboxExit(s.sb.Wait())
 }
 
-// finishStart records the trusted start metadata from StartResp, logs the
-// start audit event, and replays any guest ctl events that arrived before
-// start completed. All of this happens before the first post-start manifest is
-// written, so an early guest exit can never write StateErrored with AgentPID 0.
-func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
-	now := time.Now()
-	nowUTC := now.UTC()
-	s.mu.Lock()
+// applyStartedRuntimeLocked populates the trusted host runtime metadata shared
+// by cold start (finishStart) and memory restore (finishMemoryResume).
+// Caller holds s.mu.
+func (s *Supervisor) applyStartedRuntimeLocked(agentPID, cols, rows int, nowUTC time.Time) {
 	s.m.RunHook = ""
 	s.m.ForkPending = false
 	s.m.SSHConnections = 0
@@ -221,7 +225,9 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 		s.m.Run.Unit = u
 	}
 	s.m.Run.HolderPID = os.Getpid()
-	s.m.Run.AgentPID = sr.AgentPID
+	if agentPID > 0 {
+		s.m.Run.AgentPID = agentPID
+	}
 	s.m.Run.Socket = paths.Socket(s.id)
 	s.m.Run.BootID = host.BootID()
 	s.m.Run.StartedAt = nowUTC
@@ -229,9 +235,21 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 		s.m.HolderBinary = exe
 	}
 	s.m.HostVersion = version.Version
-	if sr.Cols > 0 && sr.Rows > 0 {
-		s.m.Term.Cols, s.m.Term.Rows = sr.Cols, sr.Rows
+	if cols > 0 && rows > 0 {
+		s.m.Term.Cols, s.m.Term.Rows = cols, rows
 	}
+}
+
+// finishStart records the trusted start metadata from StartResp, logs the
+// start audit event, and replays any guest ctl events that arrived before
+// start completed. All of this happens before the first post-start manifest is
+// written, so an early guest exit can never write StateErrored with AgentPID 0.
+func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
+	now := time.Now()
+	nowUTC := now.UTC()
+	var fx eventSideEffects
+	s.mu.Lock()
+	s.applyStartedRuntimeLocked(sr.AgentPID, sr.Cols, sr.Rows, nowUTC)
 	if s.memoryFallback != "" {
 		if s.m.Labels == nil {
 			s.m.Labels = map[string]string{}
@@ -264,7 +282,8 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 	queued := s.earlyEvents
 	s.earlyEvents = nil
 	for _, ev := range queued {
-		s.applyGuestEventLocked(ev, now, nowUTC)
+		s.applyGuestEventLocked(ev, now, nowUTC, &fx)
 	}
 	s.mu.Unlock()
+	s.runEventSideEffects(&fx)
 }

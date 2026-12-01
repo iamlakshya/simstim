@@ -26,7 +26,7 @@ import (
 func TestIsSafeBundleRefRejectsControlAndBidi(t *testing.T) {
 	good := []string{
 		"refs/heads/main",
-		"refs/simstim/pull-snap-01234567",
+		"refs/test/pull-snap-01234567",
 	}
 	for _, ref := range good {
 		if !isSafeBundleRef(ref) {

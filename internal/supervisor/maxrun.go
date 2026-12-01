@@ -92,9 +92,10 @@ func (s *Supervisor) emitSandboxStopped(reason string) {
 	})
 }
 
-// emitSandboxErrorLocked emits sandbox_error to alerts and the host event
-// stream. Caller holds s.mu.
-func (s *Supervisor) emitSandboxErrorLocked(reason string, code *int, sig string) {
+// emitSandboxError emits sandbox_error to alerts and the host event stream
+// without holding s.mu during host.RecordWatchEvent.
+func (s *Supervisor) emitSandboxError(reason string, code *int, sig string) {
+	s.mu.Lock()
 	if s.alerts != nil {
 		ev := s.makeAlert(alerts.SandboxError)
 		ev.Reason = reason
@@ -102,11 +103,9 @@ func (s *Supervisor) emitSandboxErrorLocked(reason string, code *int, sig string
 		ev.Signal = sig
 		s.alerts.Notify(ev)
 	}
-	host.RecordWatchEvent(api.WatchEvent{
+	s.mu.Unlock()
+	s.recordWatchEvent(api.WatchEvent{
 		Event:    api.EventSandboxError,
-		Session:  s.id,
-		Name:     s.m.Name,
-		Agent:    s.m.Agent.Kind,
 		State:    host.StateErrored,
 		Reason:   reason,
 		ExitCode: code,

@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -19,6 +20,74 @@ const (
 	maxSupervisorSetupOutputEvents = 128
 	maxSupervisorLifecycleExempt   = 16
 )
+
+type setupLogWrite struct {
+	sess *sandboxSession
+	data []byte
+}
+
+// eventSideEffects collects filesystem and cross-process event I/O produced
+// while holding s.mu so it runs strictly after s.mu.Unlock in FIFO order.
+type eventSideEffects struct {
+	setupWrites []setupLogWrite
+	closeLogs   []*sandboxSession
+	watchEvents []api.WatchEvent
+}
+
+func (fx *eventSideEffects) recordWatch(ev api.WatchEvent) {
+	if fx != nil {
+		fx.watchEvents = append(fx.watchEvents, ev)
+	}
+}
+
+func (fx *eventSideEffects) closeSetupLog(sess *sandboxSession) {
+	if fx != nil && sess != nil {
+		fx.closeLogs = append(fx.closeLogs, sess)
+	}
+}
+
+func (s *Supervisor) runEventSideEffects(fx *eventSideEffects) {
+	if fx == nil {
+		return
+	}
+	for _, sw := range fx.setupWrites {
+		s.writeSetupLog(sw.sess, sw.data)
+	}
+	for _, sess := range fx.closeLogs {
+		sess.closeSetupLog()
+	}
+	for _, we := range fx.watchEvents {
+		host.RecordWatchEvent(we)
+	}
+}
+
+func (s *Supervisor) writeSetupLog(sess *sandboxSession, data []byte) {
+	if sess == nil || len(data) == 0 {
+		return
+	}
+	sess.setupLogMu.Lock()
+	defer sess.setupLogMu.Unlock()
+	if sess.setupLogClosed {
+		return
+	}
+	if sess.setupLog == nil {
+		if err := paths.EnsurePrivateDir(paths.SessionDir(sess.id)); err != nil {
+			if s.log != nil {
+				s.log.Warn("setup log dir failed", "session", sess.id, "err", err)
+			}
+			return
+		}
+		lf, err := host.OpenRotatingLog(paths.SetupLog(sess.id))
+		if err != nil {
+			if s.log != nil {
+				s.log.Warn("setup log open failed", "session", sess.id, "err", err)
+			}
+			return
+		}
+		sess.setupLog = lf
+	}
+	_, _ = sess.setupLog.Write(data)
+}
 
 // allowCtlEventFrame applies s.limiter to ordinary guest events while giving
 // pending setup_output batches their own bounded budget and ensuring one-shot
@@ -77,31 +146,16 @@ func (s *Supervisor) hasPendingSetupLocked() bool {
 	return false
 }
 
-// applyGuestSetupOutput appends redacted-on-read setup script output lines to
-// the session's host-side setup.log while a supervisor-approved setup or resume
-// script is pending. Once setup finishes or is skipped, further setup_output
-// events are ignored so agent output can never enter setup.log. Caller holds s.mu.
-func (s *Supervisor) applyGuestSetupOutput(sess *sandboxSession, ev guest.Event, nowUTC time.Time) {
+// applyGuestSetupOutput prepares redacted setup script output lines to append
+// to the session's host-side setup.log while a supervisor-approved setup or
+// resume script is pending. File I/O runs after s.mu is released via fx.
+// Caller holds s.mu.
+func (s *Supervisor) applyGuestSetupOutput(sess *sandboxSession, ev guest.Event, nowUTC time.Time, fx *eventSideEffects) {
 	if s.ended || sess.ended || !sess.setupPending || sess.setupLogTruncated || len(ev.Lines) == 0 {
 		return
 	}
-	if sess.setupLog == nil {
-		if err := paths.EnsurePrivateDir(paths.SessionDir(sess.id)); err != nil {
-			if s.log != nil {
-				s.log.Warn("setup log dir failed", "session", sess.id, "err", err)
-			}
-			return
-		}
-		lf, err := host.OpenRotatingLog(paths.SetupLog(sess.id))
-		if err != nil {
-			if s.log != nil {
-				s.log.Warn("setup log open failed", "session", sess.id, "err", err)
-			}
-			return
-		}
-		sess.setupLog = lf
-	}
 	ts := nowUTC.Format(time.RFC3339Nano)
+	var buf bytes.Buffer
 	for _, raw := range ev.Lines {
 		line := api.CleanText(raw, maxDetailRunes)
 		if strings.TrimSpace(line) == "" {
@@ -111,13 +165,15 @@ func (s *Supervisor) applyGuestSetupOutput(sess *sandboxSession, ev guest.Event,
 		entry := ts + " " + line + "\n"
 		if sess.setupLogLines >= maxSupervisorSetupLogLines || sess.setupLogBytes+int64(len(entry)) > maxSupervisorSetupLogBytes {
 			sess.setupLogTruncated = true
-			_, _ = sess.setupLog.Write([]byte(ts + " [setup output truncated]\n"))
-			return
+			buf.WriteString(ts + " [setup output truncated]\n")
+			break
 		}
-		if n, err := sess.setupLog.Write([]byte(entry)); err == nil {
-			sess.setupLogBytes += int64(n)
-			sess.setupLogLines++
-		}
+		buf.WriteString(entry)
+		sess.setupLogBytes += int64(len(entry))
+		sess.setupLogLines++
+	}
+	if buf.Len() > 0 && fx != nil {
+		fx.setupWrites = append(fx.setupWrites, setupLogWrite{sess: sess, data: buf.Bytes()})
 	}
 }
 
@@ -125,12 +181,14 @@ func (s *Supervisor) applyGuestSetupOutput(sess *sandboxSession, ev guest.Event,
 // setup-status pipe when the supervisor requested a setup or resume script.
 // At most one setup outcome is accepted per session start so a compromised
 // guest cannot forge repeated setup events. Caller holds s.mu.
-func (s *Supervisor) applyGuestSetup(sess *sandboxSession, ev guest.Event) {
+func (s *Supervisor) applyGuestSetup(sess *sandboxSession, ev guest.Event, fx *eventSideEffects) {
 	if s.ended || sess.ended || !sess.setupPending {
 		return
 	}
 	sess.setupPending = false
-	sess.closeSetupLog()
+	if fx != nil {
+		fx.closeLogs = append(fx.closeLogs, sess)
+	}
 	code := ev.ExitCode
 	detail := api.CleanText(ev.Detail, 200)
 	kind := api.CleanText(ev.Reason, 32)
@@ -158,15 +216,17 @@ func (s *Supervisor) applyGuestSetup(sess *sandboxSession, ev guest.Event) {
 		ExitCode: &code,
 		Detail:   detail,
 	})
-	host.RecordWatchEvent(api.WatchEvent{
-		Event:    watchKind,
-		Session:  sess.id,
-		Name:     sess.m.Name,
-		Agent:    sess.m.Agent.Kind,
-		Detail:   detail,
-		Reason:   reason,
-		ExitCode: &code,
-	})
+	if fx != nil {
+		fx.watchEvents = append(fx.watchEvents, api.WatchEvent{
+			Event:    watchKind,
+			Session:  sess.id,
+			Name:     sess.m.Name,
+			Agent:    sess.m.Agent.Kind,
+			Detail:   detail,
+			Reason:   reason,
+			ExitCode: &code,
+		})
+	}
 	if s.alerts != nil {
 		ae := s.makeSessionAlert(sess.m, alertKind)
 		ae.Detail = detail
@@ -179,12 +239,14 @@ func (s *Supervisor) applyGuestSetup(sess *sandboxSession, ev guest.Event) {
 
 // applyGuestSetupSkipped records when guest init skipped a setup or resume
 // script whose SHA-256 no longer matched the approved digest. Caller holds s.mu.
-func (s *Supervisor) applyGuestSetupSkipped(sess *sandboxSession, ev guest.Event) {
+func (s *Supervisor) applyGuestSetupSkipped(sess *sandboxSession, ev guest.Event, fx *eventSideEffects) {
 	if s.ended || sess.ended || !sess.setupPending {
 		return
 	}
 	sess.setupPending = false
-	sess.closeSetupLog()
+	if fx != nil {
+		fx.closeLogs = append(fx.closeLogs, sess)
+	}
 	reason := api.CleanText(ev.Reason, 240)
 	detail := api.CleanText(ev.Detail, 200)
 	if s.log != nil {
@@ -199,8 +261,12 @@ func (s *Supervisor) applyGuestSetupSkipped(sess *sandboxSession, ev guest.Event
 
 func (s *Supervisor) closeAllSetupLogs() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	sessions := make([]*sandboxSession, 0, len(s.sessions))
 	for _, sess := range s.sessions {
+		sessions = append(sessions, sess)
+	}
+	s.mu.Unlock()
+	for _, sess := range sessions {
 		sess.closeSetupLog()
 	}
 }

@@ -81,7 +81,10 @@ func TestSupervisorCHVUsesSyntheticDNSAndProxy(t *testing.T) {
 	if gotArgs.DNSMode != egress.DNSModeSynthetic {
 		t.Errorf("chv egress DNSMode = %q, want %q", gotArgs.DNSMode, egress.DNSModeSynthetic)
 	}
-	req := s.buildStartReq(nil, nil)
+	req, err := s.buildStartReq(nil, nil)
+	if err != nil {
+		t.Fatalf("buildStartReq: %v", err)
+	}
 	if req.ProxyURL != process.GuestProxyURL {
 		t.Errorf("chv StartReq.ProxyURL = %q, want %q", req.ProxyURL, process.GuestProxyURL)
 	}
@@ -113,7 +116,10 @@ func TestSupervisorFirecrackerUsesSyntheticDNSAndProxy(t *testing.T) {
 	if gotArgs.DNSMode != egress.DNSModeSynthetic {
 		t.Errorf("firecracker egress DNSMode = %q, want %q", gotArgs.DNSMode, egress.DNSModeSynthetic)
 	}
-	req := s.buildStartReq(nil, nil)
+	req, err := s.buildStartReq(nil, nil)
+	if err != nil {
+		t.Fatalf("buildStartReq: %v", err)
+	}
 	if req.ProxyURL != process.GuestProxyURL {
 		t.Errorf("firecracker StartReq.ProxyURL = %q, want %q", req.ProxyURL, process.GuestProxyURL)
 	}
@@ -145,7 +151,10 @@ func TestSupervisorNitroUsesSyntheticDNSAndProxy(t *testing.T) {
 	if gotArgs.DNSMode != egress.DNSModeSynthetic {
 		t.Errorf("nitro egress DNSMode = %q, want %q", gotArgs.DNSMode, egress.DNSModeSynthetic)
 	}
-	req := s.buildStartReq(nil, nil)
+	req, err := s.buildStartReq(nil, nil)
+	if err != nil {
+		t.Fatalf("buildStartReq: %v", err)
+	}
 	if req.ProxyURL != process.GuestProxyURL {
 		t.Errorf("nitro StartReq.ProxyURL = %q, want %q", req.ProxyURL, process.GuestProxyURL)
 	}

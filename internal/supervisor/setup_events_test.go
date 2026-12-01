@@ -53,23 +53,25 @@ func TestApplyGuestSetupOutputWritesSetupLogAndRejectsPostSetupForge(t *testing.
 	}
 	defer s.closeAllSetupLogs()
 
+	var fx eventSideEffects
 	s.mu.Lock()
 	s.applyGuestSetupOutput(sess, guest.Event{
 		Type:  "setup_output",
 		Lines: []string{"installing deps", "done with setup"},
-	}, now)
+	}, now, &fx)
 	s.applyGuestSetup(sess, guest.Event{
 		Type:     "setup",
 		ExitCode: 0,
 		Detail:   "/work/app/setup",
 		Reason:   "setup",
-	})
+	}, &fx)
 	// After setup completes, a forged setup_output event must be ignored.
 	s.applyGuestSetupOutput(sess, guest.Event{
 		Type:  "setup_output",
 		Lines: []string{"FORGED_AGENT_OUTPUT"},
-	}, now.Add(time.Second))
+	}, now.Add(time.Second), &fx)
 	s.mu.Unlock()
+	s.runEventSideEffects(&fx)
 
 	raw, err := os.ReadFile(paths.SetupLog(id))
 	if err != nil {
@@ -286,6 +288,7 @@ func TestSupervisorRedactsSetupOutputAndHandleRedact(t *testing.T) {
 	urlEsc := url.QueryEscape(escapedVal)
 	now := time.Date(2026, 11, 29, 17, 30, 0, 0, time.UTC)
 
+	var fx eventSideEffects
 	s.mu.Lock()
 	s.applyGuestSetupOutput(sess, guest.Event{
 		Type:    "setup_output",
@@ -296,9 +299,10 @@ func TestSupervisorRedactsSetupOutputAndHandleRedact(t *testing.T) {
 			"token " + ghp,
 			"key " + ant,
 		},
-	}, now)
-	sess.closeSetupLog()
+	}, now, &fx)
 	s.mu.Unlock()
+	s.runEventSideEffects(&fx)
+	sess.closeSetupLog()
 
 	rawLog, err := os.ReadFile(paths.SetupLog(id))
 	if err != nil {

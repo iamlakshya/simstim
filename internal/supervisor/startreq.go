@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 
@@ -10,7 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
-func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
+func (s *Supervisor) buildStartReq(secretEnv, notes []string) (guest.StartReq, error) {
 	var pkgLevel, minAge, proxyURL, caCertPEM, boundSecretEnv, subscriptionRoute string
 	var gitUserName, gitUserEmail, workspaceGuest string
 	var runHookKind, runHookRoot, runHookSHA string
@@ -26,7 +27,11 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 	if s.egress != nil {
 		caCertPEM = s.egress.CACertPEM()
 	}
-	if loaded, err := host.LoadMirrorHomeFiles(s.id); err == nil && len(loaded) > 0 {
+	loaded, err := host.LoadMirrorHomeFiles(s.id)
+	if err != nil {
+		return guest.StartReq{}, fmt.Errorf("load mirrored home settings: %w. Try: check session mirror permissions or refresh mirrored settings", err)
+	}
+	if len(loaded) > 0 {
 		homeFiles = loaded
 	}
 	if s.m.Wall != nil {
@@ -113,5 +118,5 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) guest.StartReq {
 		ForkFromID:        forkFromID,
 		WallLevel:         wallLevel,
 		ImageRef:          host.SessionImageLabel(s.m),
-	}
+	}, nil
 }

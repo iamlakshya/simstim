@@ -131,7 +131,10 @@ func TestSupervisorCodexSubscriptionCredentialsAndStartReq(t *testing.T) {
 		t.Fatalf("unexpected laptop subscription cred: %+v", subCred)
 	}
 	// buildStartReq sets SubscriptionRoute="chatgpt" and omits CODEX_AUTH_JSON from BoundPlaceholders.
-	startReq := supSecret.buildStartReq(nil, nil)
+	startReq, err := supSecret.buildStartReq(nil, nil)
+	if err != nil {
+		t.Fatalf("buildStartReq: %v", err)
+	}
 	if startReq.SubscriptionRoute != "chatgpt" || startReq.BoundSecretEnv != "" {
 		t.Errorf("startReq subscription=%q boundSecretEnv=%q", startReq.SubscriptionRoute, startReq.BoundSecretEnv)
 	}

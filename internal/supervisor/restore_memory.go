@@ -128,7 +128,7 @@ func (s *Supervisor) connectAndResumeRestoredGuest(bootTimeout time.Duration, co
 		}
 		if !resp.OK {
 			ce := cleanGuestError(resp.Error, "resume_failed", "guest resume after memory restore failed", "Stop and resume the session cold.")
-			return guest.ResumeResp{}, time.Time{}, errors.New(ce.Message)
+			return guest.ResumeResp{}, time.Time{}, ce
 		}
 		var rr guest.ResumeResp
 		if err := json.Unmarshal(resp.Result, &rr); err != nil {
@@ -219,26 +219,28 @@ func resumedHolderStatus(h guest.ResumedHolder, nowUTC time.Time) (host.Status, 
 func (s *Supervisor) finishMemoryResume(primary guest.ResumedHolder, all []guest.ResumedHolder) {
 	now := time.Now()
 	nowUTC := now.UTC()
+
 	s.mu.Lock()
-	s.m.RunHook = ""
-	s.m.ForkPending = false
+	unitName := s.m.Run.Unit
+	s.mu.Unlock()
 	if u := host.OwnUnit(s.id); u != "" {
-		s.m.Run.Unit = u
+		unitName = u
 	}
-	s.m.Run.HolderPID = os.Getpid()
-	if primary.AgentPID > 0 {
-		s.m.Run.AgentPID = primary.AgentPID
+
+	// Prepare resumed child sessions before clearing s.starting so early ctl
+	// events for those children are applied in order rather than dropped as
+	// foreign.
+	prepared := s.prepareResumedChildren(all, unitName, nowUTC)
+
+	var fx eventSideEffects
+	var registered []*sandboxSession
+	s.mu.Lock()
+	if s.ended || s.stopping {
+		s.mu.Unlock()
+		closePreparedChildren(prepared)
+		return
 	}
-	s.m.Run.Socket = paths.Socket(s.id)
-	s.m.Run.BootID = host.BootID()
-	s.m.Run.StartedAt = nowUTC
-	if exe, err := os.Executable(); err == nil {
-		s.m.HolderBinary = exe
-	}
-	s.m.HostVersion = version.Version
-	if primary.Cols > 0 && primary.Rows > 0 {
-		s.m.Term.Cols, s.m.Term.Rows = primary.Cols, primary.Rows
-	}
+	s.applyStartedRuntimeLocked(primary.AgentPID, primary.Cols, primary.Rows, nowUTC)
 	if s.m.Wall != nil {
 		s.m.Wall.MemoryKept = false
 	}
@@ -247,17 +249,20 @@ func (s *Supervisor) finishMemoryResume(primary guest.ResumedHolder, all []guest
 	}
 	s.m.Labels[host.MemoryRestoredLabel] = nowUTC.Format(time.RFC3339Nano)
 	delete(s.m.Labels, host.MemoryFallbackLabel)
-	if !s.ended {
-		st, gc := resumedHolderStatus(primary, nowUTC)
-		st.OOM = s.m.Status.OOM
-		s.m.Status = st
-		if gc != nil {
-			s.m.Guest = gc
-		}
+	st, gc := resumedHolderStatus(primary, nowUTC)
+	st.OOM = s.m.Status.OOM
+	s.m.Status = st
+	if gc != nil {
+		s.m.Guest = gc
+	}
+	for _, child := range prepared {
+		s.sessions[child.id] = child
+		registered = append(registered, child)
 	}
 	s.lastHB = now
 	s.starting = false
-	wallLvl, wallDrv, unitName := "", "", s.m.Run.Unit
+	s.guestCtlPorts = true
+	wallLvl, wallDrv := "", ""
 	if s.m.Wall != nil {
 		wallLvl, wallDrv = s.m.Wall.Level, s.m.Wall.Driver
 	}
@@ -265,35 +270,63 @@ func (s *Supervisor) finishMemoryResume(primary guest.ResumedHolder, all []guest
 	queued := s.earlyEvents
 	s.earlyEvents = nil
 	for _, ev := range queued {
-		s.applyGuestEventLocked(ev, now, nowUTC)
+		s.applyGuestEventLocked(ev, now, nowUTC, &fx)
 	}
 	s.mu.Unlock()
+	s.runEventSideEffects(&fx)
 
+	for _, child := range registered {
+		if err := s.saveChild(child.id); err != nil && s.log != nil {
+			s.log.Warn("resumed child manifest not saved", "session", child.id, "err", err)
+		}
+		go s.acceptChildLoop(child)
+	}
+}
+
+func (s *Supervisor) prepareResumedChildren(all []guest.ResumedHolder, unitName string, nowUTC time.Time) []*sandboxSession {
+	var out []*sandboxSession
 	for _, h := range all {
 		if h.Session == "" || h.Session == s.id || !h.Alive {
 			continue
 		}
-		s.reopenResumedChild(h, unitName, nowUTC)
+		if child := s.prepareResumedChild(h, unitName, nowUTC); child != nil {
+			out = append(out, child)
+		}
+	}
+	return out
+}
+
+func closePreparedChildren(children []*sandboxSession) {
+	for _, child := range children {
+		if child.ln != nil {
+			_ = child.ln.Close()
+		}
+		_ = os.Remove(paths.Socket(child.id))
 	}
 }
 
-func (s *Supervisor) reopenResumedChild(h guest.ResumedHolder, unitName string, nowUTC time.Time) {
+func (s *Supervisor) prepareResumedChild(h guest.ResumedHolder, unitName string, nowUTC time.Time) *sandboxSession {
 	cm, err := host.LoadManifest(h.Session)
 	if err != nil || cm.SandboxOf != s.id {
-		return
+		return nil
 	}
 	sock := paths.Socket(cm.ID)
 	for _, dir := range []string{filepath.Dir(filepath.Dir(sock)), filepath.Dir(sock)} {
 		if err := paths.EnsurePrivateDir(dir); err != nil {
-			s.log.Warn("reopen resumed child socket dir failed", "session", cm.ID, "err", err)
-			return
+			if s.log != nil {
+				s.log.Warn("reopen resumed child socket dir failed", "session", cm.ID, "err", err)
+			}
+			return nil
 		}
 	}
 	ln, err := host.ListenPrivate(sock, "the resumed child session's socket")
 	if err != nil {
-		s.log.Warn("reopen resumed child socket failed", "session", cm.ID, "err", err)
-		return
+		if s.log != nil {
+			s.log.Warn("reopen resumed child socket failed", "session", cm.ID, "err", err)
+		}
+		return nil
 	}
+	cm.SSHConnections = 0
 	cm.Run = host.Runtime{
 		HolderPID: os.Getpid(),
 		AgentPID:  h.AgentPID,
@@ -318,26 +351,12 @@ func (s *Supervisor) reopenResumedChild(h guest.ResumedHolder, unitName string, 
 	if gc != nil {
 		cm.Guest = gc
 	}
-
-	child := &sandboxSession{
+	return &sandboxSession{
 		id:         cm.ID,
 		m:          cm,
 		ln:         ln,
 		acceptDone: make(chan struct{}),
 	}
-	s.mu.Lock()
-	if s.ended || s.stopping {
-		s.mu.Unlock()
-		_ = ln.Close()
-		_ = os.Remove(sock)
-		return
-	}
-	s.sessions[cm.ID] = child
-	savedCopy := snapshotManifest(child.m)
-	s.mu.Unlock()
-
-	_ = savedCopy.Save()
-	go s.acceptChildLoop(child)
 }
 
 const maxLoggedVMMStderrBytes = 8 << 10

@@ -434,7 +434,14 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 	go s.ctlReadLoop()
 	go s.linkAcceptLoop()
 
-	startReq := s.buildStartReq(secretEnv, notes)
+	startReq, err := s.buildStartReq(secretEnv, notes)
+	if err != nil {
+		clear(secretEnv)
+		s.clearDecoyFiles()
+		s.closeAlerts()
+		_ = s.link.Close()
+		return err
+	}
 	if startReq.RunHook != "" {
 		s.mu.Lock()
 		if primary := s.sessions[s.id]; primary != nil {
@@ -457,7 +464,7 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 		s.closeAlerts()
 		_ = s.link.Close()
 		ce := cleanGuestError(resp.Error, "start_failed", "guest start failed", "Check the session logs.")
-		return errors.New(ce.Message)
+		return ce
 	}
 	var sr guest.StartResp
 	if err := json.Unmarshal(resp.Result, &sr); err != nil || sr.AgentPID <= 0 {

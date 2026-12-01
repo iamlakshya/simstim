@@ -271,7 +271,7 @@ func TestStopAndIdleStopUpdateChildSessionManifests(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			hosttest.New(t)
 			pID := "p" + tc.name[:3] + "2345"
-			cID := "c" + tc.name[:3] + "6789"
+			cID := "c" + tc.name[:3] + "67ab"
 			seedWalledManifest(t, pID, "shell")
 
 			sb := newFakeSandbox(t)

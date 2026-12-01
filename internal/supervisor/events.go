@@ -141,6 +141,7 @@ func (s *Supervisor) applyGuestEvent(ev guest.Event) {
 	now := time.Now()
 	nowUTC := now.UTC()
 
+	var fx eventSideEffects
 	s.mu.Lock()
 	if s.starting {
 		if len(s.earlyEvents) < maxEarlyEvents {
@@ -152,9 +153,10 @@ func (s *Supervisor) applyGuestEvent(ev guest.Event) {
 		s.mu.Unlock()
 		return
 	}
-	savePrimary, saveChildID, foreign := s.applyGuestEventLocked(ev, now, nowUTC)
+	savePrimary, saveChildID, foreign := s.applyGuestEventLocked(ev, now, nowUTC, &fx)
 	s.mu.Unlock()
 
+	s.runEventSideEffects(&fx)
 	if foreign && s.log != nil {
 		s.log.Warn("dropped ctl event for foreign session", "event", ev.Type, "session", ev.Session)
 		return
@@ -168,7 +170,7 @@ func (s *Supervisor) applyGuestEvent(ev guest.Event) {
 }
 
 // applyGuestEventLocked applies one validated guest event. Caller holds s.mu.
-func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time) (savePrimary bool, saveChildID string, foreign bool) {
+func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time, fx *eventSideEffects) (savePrimary bool, saveChildID string, foreign bool) {
 	targetID := ev.Session
 	if targetID == "" {
 		targetID = s.id
@@ -214,15 +216,15 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 			return false, targetID, false
 		}
 	case "status":
-		s.applyGuestStatus(sess, ev, nowUTC)
+		s.applyGuestStatus(sess, ev, nowUTC, fx)
 	case "alert":
-		s.applyGuestAlert(sess, ev)
+		s.applyGuestAlert(sess, ev, fx)
 	case "setup_output":
-		s.applyGuestSetupOutput(sess, ev, nowUTC)
+		s.applyGuestSetupOutput(sess, ev, nowUTC, fx)
 	case "setup":
-		s.applyGuestSetup(sess, ev)
+		s.applyGuestSetup(sess, ev, fx)
 	case "setup_skipped":
-		s.applyGuestSetupSkipped(sess, ev)
+		s.applyGuestSetupSkipped(sess, ev, fx)
 	case "ports":
 		s.applyGuestPorts(ev, nowUTC)
 	case "mem":
@@ -240,7 +242,7 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 			return false, targetID, false
 		}
 	case "ended":
-		if s.applyGuestEnded(sess, ev, nowUTC) {
+		if s.applyGuestEnded(sess, ev, nowUTC, fx) {
 			if isPrimary {
 				return true, "", false
 			}
@@ -274,7 +276,7 @@ func (s *Supervisor) applyAgentID(sess *sandboxSession, ev guest.Event, nowUTC t
 
 // applyGuestStatus stores a guest status claim while the sandbox is alive.
 // Caller holds s.mu.
-func (s *Supervisor) applyGuestStatus(sess *sandboxSession, ev guest.Event, nowUTC time.Time) {
+func (s *Supervisor) applyGuestStatus(sess *sandboxSession, ev guest.Event, nowUTC time.Time, fx *eventSideEffects) {
 	if s.ended || s.stopping || sess.ended {
 		return
 	}
@@ -325,7 +327,7 @@ func (s *Supervisor) applyGuestStatus(sess *sandboxSession, ev guest.Event, nowU
 		sess.dirty = true
 	}
 	if prevState != ev.State {
-		host.RecordWatchEvent(api.WatchEvent{
+		fx.recordWatch(api.WatchEvent{
 			Event:   api.EventStateChanged,
 			Session: sess.id,
 			Name:    sess.m.Name,
@@ -338,13 +340,13 @@ func (s *Supervisor) applyGuestStatus(sess *sandboxSession, ev guest.Event, nowU
 }
 
 // applyGuestAlert forwards an allowlisted agent-side alert. Caller holds s.mu.
-func (s *Supervisor) applyGuestAlert(sess *sandboxSession, ev guest.Event) {
+func (s *Supervisor) applyGuestAlert(sess *sandboxSession, ev guest.Event, fx *eventSideEffects) {
 	if s.ended || sess.ended {
 		return
 	}
 	switch ev.Kind {
 	case alerts.NeedsInput:
-		host.RecordWatchEvent(api.WatchEvent{
+		fx.recordWatch(api.WatchEvent{
 			Event:   api.EventNeedsInput,
 			Session: sess.id,
 			Name:    sess.m.Name,
@@ -360,7 +362,7 @@ func (s *Supervisor) applyGuestAlert(sess *sandboxSession, ev guest.Event) {
 			s.alerts.Notify(ae)
 		}
 	case alerts.TurnDone:
-		host.RecordWatchEvent(api.WatchEvent{
+		fx.recordWatch(api.WatchEvent{
 			Event:   api.EventTurnDone,
 			Session: sess.id,
 			Name:    sess.m.Name,
@@ -414,12 +416,12 @@ func (s *Supervisor) applyGuestMem(ev guest.Event, nowUTC time.Time) {
 // guest claim while the sandbox process itself is still alive. Trusted end,
 // OOM reaping, and link_silent teardown happen only when the sandbox exits.
 // Caller holds s.mu.
-func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUTC time.Time) bool {
+func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUTC time.Time, fx *eventSideEffects) bool {
 	if s.ended || s.stopping || sess.ended {
 		return false
 	}
 	sess.setupPending = false
-	sess.closeSetupLog()
+	fx.closeSetupLog(sess)
 	code := ev.ExitCode
 	state := host.StateExited
 	if code != 0 || ev.Signal != "" {
@@ -462,7 +464,7 @@ func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUT
 		UpdatedAt: nowUTC,
 	}
 	s.audit.Record(AuditEntry{Event: "guest_end", Session: sess.id, ExitCode: &code, Signal: ev.Signal})
-	host.RecordWatchEvent(api.WatchEvent{
+	fx.recordWatch(api.WatchEvent{
 		Event:    api.EventEnded,
 		Session:  sess.id,
 		Name:     sess.m.Name,

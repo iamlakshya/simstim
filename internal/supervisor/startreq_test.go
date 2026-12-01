@@ -21,7 +21,10 @@ func TestBuildStartReqPropagatesWallAndImage(t *testing.T) {
 				},
 			},
 		}
-		req := s.buildStartReq(nil, nil)
+		req, err := s.buildStartReq(nil, nil)
+		if err != nil {
+			t.Fatalf("buildStartReq: %v", err)
+		}
 		if req.WallLevel != api.LevelMicroVM {
 			t.Errorf("WallLevel = %q, want %q", req.WallLevel, api.LevelMicroVM)
 		}
@@ -39,7 +42,10 @@ func TestBuildStartReqPropagatesWallAndImage(t *testing.T) {
 				Wall: &host.WallRecord{Level: api.LevelNone, Driver: api.LevelNone},
 			},
 		}
-		req := s.buildStartReq(nil, nil)
+		req, err := s.buildStartReq(nil, nil)
+		if err != nil {
+			t.Fatalf("buildStartReq: %v", err)
+		}
 		if req.WallLevel != api.LevelNone || req.ImageRef != "" {
 			t.Errorf("unwalled req = (level=%q, image=%q), want (none, empty)", req.WallLevel, req.ImageRef)
 		}

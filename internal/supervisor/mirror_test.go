@@ -55,7 +55,10 @@ func TestBuildStartReqIncludesMirroredHomeFilesAndGitIdentity(t *testing.T) {
 	}
 
 	s := &Supervisor{id: id, m: reloaded}
-	req := s.buildStartReq(nil, nil)
+	req, err := s.buildStartReq(nil, nil)
+	if err != nil {
+		t.Fatalf("buildStartReq: %v", err)
+	}
 	if req.WorkspaceGuest != "/Users/me/src/demo" {
 		t.Fatalf("WorkspaceGuest = %q, want /Users/me/src/demo", req.WorkspaceGuest)
 	}

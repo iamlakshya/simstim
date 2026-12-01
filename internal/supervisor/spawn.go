@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
@@ -35,15 +36,25 @@ type sandboxSession struct {
 	ended             bool
 	sshOpen           int
 	setupPending      bool
+	setupLogMu        sync.Mutex
 	setupLog          io.WriteCloser
+	setupLogClosed    bool
 	setupLogBytes     int64
 	setupLogLines     int
 	setupLogTruncated bool
 	acceptDone        chan struct{}
 }
 
+// closeSetupLog closes sess.setupLog under sess.setupLogMu so it can run safely
+// without holding s.mu.
 func (sess *sandboxSession) closeSetupLog() {
-	if sess != nil && sess.setupLog != nil {
+	if sess == nil {
+		return
+	}
+	sess.setupLogMu.Lock()
+	defer sess.setupLogMu.Unlock()
+	sess.setupLogClosed = true
+	if sess.setupLog != nil {
 		_ = sess.setupLog.Close()
 		sess.setupLog = nil
 	}
@@ -61,12 +72,16 @@ func (s *Supervisor) spawnTimeout() time.Duration {
 }
 
 func (s *Supervisor) cancelPendingChild(id string, pending *sandboxSession) {
+	removed := false
 	s.mu.Lock()
 	if s.sessions[id] == pending {
-		pending.closeSetupLog()
 		delete(s.sessions, id)
+		removed = true
 	}
 	s.mu.Unlock()
+	if removed {
+		pending.closeSetupLog()
+	}
 }
 
 func (s *Supervisor) rollbackSpawnedChild(id string, pending *sandboxSession) {
@@ -226,13 +241,18 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	}
 	cm.Status = host.Status{State: host.StateWorking, Since: nowUTC, Source: "spawn"}
 
+	var fx eventSideEffects
 	s.mu.Lock()
 	if s.ended || s.stopping || s.sessions[cm.ID] != pending {
+		removed := false
 		if s.sessions[cm.ID] == pending {
-			pending.closeSetupLog()
 			delete(s.sessions, cm.ID)
+			removed = true
 		}
 		s.mu.Unlock()
+		if removed {
+			pending.closeSetupLog()
+		}
 		_ = ln.Close()
 		_ = os.Remove(sock)
 		s.rollbackSpawnedChild(cm.ID, pending)
@@ -245,10 +265,11 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	queued := pending.earlyEvents
 	pending.earlyEvents = nil
 	for _, ev := range queued {
-		s.applyGuestEventLocked(ev, now, nowUTC)
+		s.applyGuestEventLocked(ev, now, nowUTC, &fx)
 	}
 	savedCopy := snapshotManifest(pending.m)
 	s.mu.Unlock()
+	s.runEventSideEffects(&fx)
 
 	if err := s.saveChild(cm.ID); err != nil && s.log != nil {
 		s.log.Warn("spawned manifest not saved", "session", cm.ID, "err", err)
@@ -284,9 +305,9 @@ func (s *Supervisor) killChildSession(id string) {
 		return
 	}
 	child.ended = true
-	child.closeSetupLog()
 	delete(s.sessions, id)
 	s.mu.Unlock()
+	child.closeSetupLog()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_, _ = s.ctlCall(ctx, "kill_session", guest.KillSessionReq{Session: id, GraceMS: 1000})
@@ -340,7 +361,6 @@ func (s *Supervisor) finalizeChildrenLocked(sr stopRequest, now time.Time) []*ho
 			continue
 		}
 		sess.ended = true
-		sess.closeSetupLog()
 		applyStopToManifest(sess.m, sr, now)
 		cp := snapshotManifest(sess.m)
 		out = append(out, &cp)
