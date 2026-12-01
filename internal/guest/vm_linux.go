@@ -131,7 +131,7 @@ func runMicroVMInit(cfg vmBootConfig) error {
 		return err
 	}
 
-	err = serveMicroVMConn(conn, ln, cfg, mstate, runDir, agentCgroupDir, dockerGID, powerCh)
+	err = serveMicroVMConn(conn, ln, cfg, mstate, runDir, agentCgroupDir, dockerGID, dockerMgr, powerCh)
 	shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))
 	return err
 }
@@ -226,7 +226,7 @@ func acceptMicroVMVsock(ln *vsockListener, powerCh <-chan struct{}) (net.Conn, e
 	return conn, err
 }
 
-func serveMicroVMConn(conn net.Conn, ln *vsockListener, cfg vmBootConfig, mstate vmMountState, runDir, agentCgroupDir string, dockerGID int, powerCh <-chan struct{}) error {
+func serveMicroVMConn(conn net.Conn, ln *vsockListener, cfg vmBootConfig, mstate vmMountState, runDir, agentCgroupDir string, dockerGID int, dockerMgr *dockerManager, powerCh <-chan struct{}) error {
 	doneRun := make(chan struct{})
 	powerDone := make(chan struct{})
 	go func() {

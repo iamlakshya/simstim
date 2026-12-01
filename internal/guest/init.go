@@ -168,7 +168,7 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 		runDir:         runDir,
 		opts:           opts,
 		holders:        map[string]*managedHolder{},
-		starting:       map[string]struct{}{},
+		starting:       map[string]*startingHolder{},
 		managed:        map[int]struct{}{},
 		execs:          map[string]*pendingExec{},
 		freezer:        newFSFreezer(opts),
