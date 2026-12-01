@@ -12,24 +12,34 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/filelock"
+	"github.com/iamlakshya/simstim/internal/release"
 )
 
-// ReleaseSigners are the keys that sign releases' checksums.txt, as
-// allowed-signers lines for ssh-keygen, one line for each key. A signature by
-// any of them passes. During a key rotation the new key is listed beside the
-// old one, until a release that the new key signed ships
-// (docs/contributing/releasing.md). It is the same list as
-// .github/release-signers and install.sh's; a test keeps them equal.
-const ReleaseSigners = `release namespaces="file" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGyv3BRbYeIpUvqwia5q4CuqngP+aUzouWZ8x73U2LOy`
+const (
+	maxChecksumsBytes     = 1 << 20
+	maxSignatureBytes     = 64 << 10
+	maxBundleBytes        = 128 << 20
+	maxTarEntries         = 64
+	maxTotalExpandedBytes = 256 << 20
+)
 
-// fetched holds helpers downloaded from a release, for a client built
-// without them (go install).
+// Test hooks for trusted signers and per-helper size cap.
 var (
+	trusted              = release.Signers
+	maxHelperBytes int64 = 64 << 20
+)
+
+// fetched holds helpers downloaded from a release, for a client built without
+// them (go install). fetchMu protects only in-memory state; fetchOpMu
+// serialises network/cache fetch operations so readers never stall on I/O.
+var (
+	fetchOpMu  sync.Mutex
 	fetchMu    sync.RWMutex
 	fetched    map[string][]byte
 	fetchedGen uint64
@@ -40,30 +50,44 @@ func setFetchedLocked(m map[string][]byte) {
 	fetchedGen++
 }
 
+func hasFetchedHostHelper() bool {
+	fetchMu.RLock()
+	defer fetchMu.RUnlock()
+	return hasHostHelper(fetched)
+}
+
 // Embedded is true when this build carries its helpers.
 func Embedded() bool { return snapshot().embedded }
 
-// LoadCached loads previously verified helpers from cacheDir into memory
-// without touching the network. It reports whether any host helpers are now
-// available (embedded, already loaded, or loaded from cacheDir).
+// LoadCached loads previously verified and completely published helpers from
+// cacheDir into memory without touching the network. It reports whether any
+// host helpers are now available (embedded, already loaded, or loaded from
+// cacheDir).
 func LoadCached(version, cacheDir string) bool {
-	if Embedded() {
-		return true
-	}
-	fetchMu.Lock()
-	defer fetchMu.Unlock()
-	if hasHostHelper(fetched) {
+	if Embedded() || hasFetchedHostHelper() {
 		return true
 	}
 	if version == "" || cacheDir == "" {
 		return false
 	}
-	dir := filepath.Join(cacheDir, "helpers", version)
-	files, err := readDir(dir)
-	if err != nil || !hasHostHelper(files) {
+	_, dir, lockPath := cachePaths(cacheDir, version)
+	if _, err := os.Stat(dir); err != nil {
 		return false
 	}
-	setFetchedLocked(files)
+	unlock, err := filelock.Lock(lockPath, cacheLockWait, false)
+	if err != nil {
+		return false
+	}
+	files, rerr := readDir(dir)
+	unlock()
+	if rerr != nil || !hasHostHelper(files) {
+		return false
+	}
+	fetchMu.Lock()
+	if !hasHostHelper(fetched) {
+		setFetchedLocked(files)
+	}
+	fetchMu.Unlock()
 	return true
 }
 
@@ -77,106 +101,86 @@ func hasHostHelper(files map[string][]byte) bool {
 }
 
 // Fetch makes sure the helpers are available. A build that embeds them needs
-// nothing. Otherwise it loads them from the cache, or downloads the release
-// bundle for version from base (a GitHub releases URL, such as
-// https://github.com/<owner>/<repo>/releases/download/v<version>), checks
-// its signature with ssh-keygen and its SHA-256, and caches it in cacheDir.
+// nothing. Otherwise it loads a complete verified set from the cache, or
+// downloads the release bundle for version from base (a GitHub releases URL,
+// such as https://github.com/<owner>/<repo>/releases/download/v<version>),
+// checks its SSH signature and SHA-256, and publishes it atomically in
+// cacheDir under a cross-process lock.
 func Fetch(ctx context.Context, version, base, cacheDir string) error {
-	if Embedded() {
+	if Embedded() || hasFetchedHostHelper() {
 		return nil
 	}
-	fetchMu.Lock()
-	defer fetchMu.Unlock()
-	if fetched != nil {
+	fetchOpMu.Lock()
+	defer fetchOpMu.Unlock()
+	if hasFetchedHostHelper() {
 		return nil
 	}
-	dir := filepath.Join(cacheDir, "helpers", version)
-	if files, err := readDir(dir); err == nil && len(files) > 0 {
-		setFetchedLocked(files)
-		return nil
+
+	parent, dir, lockPath := cachePaths(cacheDir, version)
+	if cacheDir != "" && version != "" {
+		if files, ok := tryLoadCacheLocked(ctx, dir, lockPath); ok {
+			fetchMu.Lock()
+			setFetchedLocked(files)
+			fetchMu.Unlock()
+			return nil
+		}
 	}
+
 	files, err := download(ctx, version, base)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("cache helpers: %w", err)
-	}
-	if err := cacheHelpers(dir, files); err != nil {
-		return err
-	}
-	setFetchedLocked(files)
-	return nil
-}
-
-// cacheHelpers confines every write to the opened cache, including when a
-// previous cache entry is a link. Names come from the finite helper set.
-func cacheHelpers(dir string, files map[string][]byte) error {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return fmt.Errorf("open the helper cache: %w", err)
-	}
-	defer root.Close()
-	for name, b := range files {
-		leaf, ok := helperLeaf(name)
-		if !ok {
-			return fmt.Errorf("cache helpers: unexpected file name %q", name)
-		}
-		if err := root.WriteFile(leaf, b, 0o600); err != nil {
+	if cacheDir != "" && version != "" {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
 			return fmt.Errorf("cache helpers: %w", err)
 		}
-	}
-	return nil
-}
-
-func readDir(dir string) (map[string][]byte, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", dir, err)
-	}
-	files := map[string][]byte{}
-	for _, e := range entries {
-		if !e.Type().IsRegular() || !isHelper(e.Name()) {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		unlock, err := filelock.LockContext(ctx, lockPath, cacheLockWait, true)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", e.Name(), err)
+			return fmt.Errorf("lock helper cache: %w", err)
 		}
-		files[e.Name()] = b
+		err = publishCacheDir(dir, files)
+		unlock()
+		if err != nil {
+			return err
+		}
 	}
-	return files, nil
+	fetchMu.Lock()
+	setFetchedLocked(files)
+	fetchMu.Unlock()
+	return nil
 }
 
 // BundleName is the release asset that holds the helpers for version.
 func BundleName(version string) string { return "helpers_" + version + ".tar.gz" }
 
 func download(ctx context.Context, version, base string) (map[string][]byte, error) {
-	get := func(name string) ([]byte, error) { return httpGet(ctx, strings.TrimSuffix(base, "/")+"/"+name) }
-	sums, err := get("checksums.txt")
+	get := func(name string, limit int64) ([]byte, error) {
+		return httpGet(ctx, strings.TrimSuffix(base, "/")+"/"+name, limit)
+	}
+	sums, err := get("checksums.txt", maxChecksumsBytes)
 	if err != nil {
 		return nil, err
 	}
-	sig, err := get("checksums.txt.sig")
+	sig, err := get("checksums.txt.sig", maxSignatureBytes)
 	if err != nil {
 		return nil, err
 	}
-	if err := verifySignature(ctx, sums, sig); err != nil {
+	if err := release.VerifyChecksums(ctx, sums, sig, trusted); err != nil {
 		return nil, err
 	}
-	bundle, err := get(BundleName(version))
+	bundle, err := get(BundleName(version), maxBundleBytes)
 	if err != nil {
 		return nil, err
 	}
-	want := checksumOf(sums, BundleName(version))
+	want := release.ChecksumOf(sums, BundleName(version))
 	got := sha256.Sum256(bundle)
 	if want == "" || want != hex.EncodeToString(got[:]) {
 		return nil, errors.New("the helper bundle's checksum does not match the signed checksums.txt")
 	}
-	return untar(bundle)
+	return untar(ctx, bundle)
 }
 
-func httpGet(ctx context.Context, url string) ([]byte, error) {
+func httpGet(ctx context.Context, url string, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -191,75 +195,48 @@ func httpGet(ctx context.Context, url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download %s: %s", url, resp.Status)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	b, err := readBounded(ctx, resp.Body, limit)
 	if err != nil {
 		return nil, fmt.Errorf("download %s: %w", url, err)
 	}
 	return b, nil
 }
 
-// trusted holds the allowed-signers lines; tests replace it.
-var trusted = ReleaseSigners
-
-// verifySignature checks checksums.txt against its SSH signature with
-// ssh-keygen, which every machine with OpenSSH has.
-func verifySignature(ctx context.Context, sums, sig []byte) error {
-	return VerifyChecksums(ctx, sums, sig, trusted)
-}
-
-// VerifyChecksums checks sums against its SSH signature sig using ssh-keygen
-// and signers (allowed-signers lines, defaulting to ReleaseSigners when empty).
-func VerifyChecksums(ctx context.Context, sums, sig []byte, signers string) error {
-	if strings.TrimSpace(signers) == "" {
-		signers = ReleaseSigners
-	}
-	dir, err := os.MkdirTemp("", "verify")
+func readBoundedReader(r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
-		return fmt.Errorf("verify the release: %w", err)
+		return nil, fmt.Errorf("read payload: %w", err)
 	}
-	defer os.RemoveAll(dir)
-	signersFile, sigFile := filepath.Join(dir, "signers"), filepath.Join(dir, "sig")
-	if err := os.WriteFile(signersFile, []byte(signers+"\n"), 0o600); err != nil {
-		return fmt.Errorf("verify the release: %w", err)
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("payload exceeds size limit of %d bytes", limit)
 	}
-	if err := os.WriteFile(sigFile, sig, 0o600); err != nil {
-		return fmt.Errorf("verify the release: %w", err)
-	}
-	cmd := exec.CommandContext(ctx, "ssh-keygen", "-Y", "verify", "-f", signersFile, "-I", "release", "-n", "file", "-s", sigFile)
-	cmd.Stdin = bytes.NewReader(sums)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return errors.New("ssh-keygen not found: install OpenSSH first to verify release signatures")
+	return b, nil
+}
+
+func readBounded(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
+	var out bytes.Buffer
+	buf := make([]byte, 32<<10)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		return fmt.Errorf("the release's signature does not match the release key: %s", strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-func checksumOf(sums []byte, name string) string {
-	return ChecksumOf(sums, name)
-}
-
-// ChecksumOf returns the hex SHA-256 checksum recorded for name in sums, or "".
-func ChecksumOf(sums []byte, name string) string {
-	for _, line := range strings.Split(string(sums), "\n") {
-		f := strings.Fields(line)
-		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == name && isHexSHA256(f[0]) {
-			return strings.ToLower(f[0])
+		n, err := r.Read(buf)
+		if n > 0 {
+			if int64(out.Len())+int64(n) > limit {
+				return nil, fmt.Errorf("payload exceeds size limit of %d bytes", limit)
+			}
+			out.Write(buf[:n])
+		}
+		if errors.Is(err, io.EOF) {
+			return out.Bytes(), nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read payload: %w", err)
 		}
 	}
-	return ""
 }
 
-func isHexSHA256(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
-}
-
-func untar(bundle []byte) (map[string][]byte, error) {
+func untar(ctx context.Context, bundle []byte) (map[string][]byte, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(bundle))
 	if err != nil {
 		return nil, fmt.Errorf("open the helper bundle: %w", err)
@@ -267,7 +244,12 @@ func untar(bundle []byte) (map[string][]byte, error) {
 	defer zr.Close()
 	tr := tar.NewReader(zr)
 	files := map[string][]byte{}
+	entries := 0
+	var totalExpanded int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("extract helper bundle: %w", err)
+		}
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -275,29 +257,55 @@ func untar(bundle []byte) (map[string][]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read the helper bundle: %w", err)
 		}
-		if h.Typeflag != tar.TypeReg || !filepath.IsLocal(h.Name) || strings.Contains(h.Name, `\`) {
-			continue
+		entries++
+		if entries > maxTarEntries {
+			return nil, fmt.Errorf("helper bundle exceeds entry limit of %d", maxTarEntries)
 		}
-		name, ok := helperLeaf(filepath.Base(h.Name))
-		if !ok {
-			continue
+		if err := extractTarEntry(ctx, tr, h, &totalExpanded, files); err != nil {
+			return nil, err
 		}
-		b, err := io.ReadAll(io.LimitReader(tr, 64<<20))
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", name, err)
-		}
-		files[name] = b
 	}
-	if len(files) == 0 {
-		return nil, errors.New("the helper bundle holds no helpers")
+	if !hasHostHelper(files) {
+		return nil, errors.New("the helper bundle holds no host helpers")
 	}
 	return files, nil
 }
 
-// isHelper is true for a host helper's or a shadow terminal's file name.
-func isHelper(name string) bool {
-	_, ok := helperLeaf(name)
-	return ok
+func extractTarEntry(ctx context.Context, tr *tar.Reader, h *tar.Header, totalExpanded *int64, files map[string][]byte) error {
+	if h.Size < 0 {
+		return fmt.Errorf("helper bundle entry %q has negative size", h.Name)
+	}
+	if h.Typeflag != tar.TypeReg {
+		return nil
+	}
+	if h.Size > maxTotalExpandedBytes-*totalExpanded {
+		return fmt.Errorf("helper bundle exceeds expanded size limit of %d bytes", maxTotalExpandedBytes)
+	}
+	name, keep := tarHelperLeaf(h.Name)
+	if !keep {
+		*totalExpanded += h.Size
+		return nil
+	}
+	if h.Size > maxHelperBytes {
+		return fmt.Errorf("helper %s exceeds size limit of %d bytes", name, maxHelperBytes)
+	}
+	b, err := readBounded(ctx, tr, maxHelperBytes)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", name, err)
+	}
+	*totalExpanded += int64(len(b))
+	if *totalExpanded > maxTotalExpandedBytes {
+		return fmt.Errorf("helper bundle exceeds expanded size limit of %d bytes", maxTotalExpandedBytes)
+	}
+	files[name] = b
+	return nil
+}
+
+func tarHelperLeaf(archiveName string) (string, bool) {
+	if !filepath.IsLocal(archiveName) || strings.Contains(archiveName, `\`) {
+		return "", false
+	}
+	return helperLeaf(filepath.Base(archiveName))
 }
 
 // helperLeaf returns a canonical cache name, never an archive path.

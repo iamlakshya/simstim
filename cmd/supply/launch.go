@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/release"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
@@ -71,7 +71,7 @@ func runVerifyLaunch(args []string) error {
 	if err != nil {
 		return fmt.Errorf("supply: read signature: %w. Try: check the --sig path", err)
 	}
-	signers := helpers.ReleaseSigners
+	signers := release.Signers
 	if strings.TrimSpace(*signersPath) != "" {
 		rawSigners, err := os.ReadFile(filepath.Clean(*signersPath))
 		if err != nil {

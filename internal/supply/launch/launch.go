@@ -20,6 +20,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/release"
 )
 
 // Role is the fixed role string carried inside every signed launcher
@@ -148,41 +149,19 @@ func fileSHA256(path string) (string, int64, error) {
 
 // ParseReleaseSigners extracts the trusted SSH public keys from an
 // allowed-signers text block such as .github/release-signers or
-// helpers.ReleaseSigners.
+// release.Signers.
 //
 // The shared allowed-signers file carries namespaces="file" for checksums.txt
-// verification by install.sh and ssh-keygen; ParseReleaseSigners intentionally
-// skips that namespaces= option here because VerifyEnvelopeSignature binds
-// verification directly to its explicit namespace parameter (<brand>-launch)
-// via sshsig.Signature.Namespace and sshsig.Verify, ensuring a "file"
-// signature can never validate as a launcher envelope.
+// verification by install.sh; ParseReleaseSigners delegates to
+// release.ParseSigners, which ignores the namespaces= option because
+// VerifyEnvelopeSignature binds verification directly to its explicit
+// namespace parameter (<brand>-launch) via sshsig.Signature.Namespace and
+// sshsig.Verify, ensuring a "file" signature can never validate as a launcher
+// envelope.
 func ParseReleaseSigners(signersText string) ([]ssh.PublicKey, error) {
-	var keys []ssh.PublicKey
-	for _, line := range strings.Split(signersText, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 3 || fields[0] != "release" {
-			return nil, fmt.Errorf("supply: malformed release signer line %q. Try: use \"release <key-type> <base64-key>\" in allowed-signers", line)
-		}
-		idx := 1
-		if strings.HasPrefix(fields[idx], "namespaces=") {
-			idx++
-		}
-		if idx+1 >= len(fields) {
-			return nil, fmt.Errorf("supply: release signer line missing public key: %q. Try: check the allowed-signers file format", line)
-		}
-		keyLine := strings.Join(fields[idx:], " ")
-		pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(keyLine))
-		if err != nil {
-			return nil, fmt.Errorf("supply: parse release signer key: %w. Try: check the SSH public key in allowed-signers", err)
-		}
-		keys = append(keys, pub)
-	}
-	if len(keys) == 0 {
-		return nil, errors.New("supply: no release signer keys configured. Try: pass an allowed-signers file with at least one release key")
+	keys, err := release.ParseSigners(signersText)
+	if err != nil {
+		return nil, fmt.Errorf("supply: %w", err)
 	}
 	return keys, nil
 }

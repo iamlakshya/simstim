@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/release"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -286,16 +286,16 @@ func DownloadAndVerifyRelease(ctx context.Context, opts UpgradeOptions, plan Upg
 			Code: "download_failed",
 		}
 	}
-	if err := helpers.VerifyChecksums(ctx, sums, sig, opts.Signers); err != nil {
+	if err := release.VerifyChecksums(ctx, sums, sig, opts.Signers); err != nil {
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("release verification failed for %s: %v", plan.TargetTag, err),
-			Hint: "Nothing was installed. Check that OpenSSH ssh-keygen is installed and that you are downloading from an official release.",
+			Hint: "Nothing was installed. Check that you are downloading from an official release and try again.",
 			Code: "signature_invalid",
 			Kind: KindRefused,
 		}
 	}
 
-	wantSHA := helpers.ChecksumOf(sums, plan.ArchiveName)
+	wantSHA := release.ChecksumOf(sums, plan.ArchiveName)
 	if wantSHA == "" {
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("checksums.txt for %s has no entry for %s", plan.TargetTag, plan.ArchiveName),

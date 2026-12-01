@@ -186,7 +186,7 @@ The release key exists only as the secret `RELEASE_SSH_KEY` ([decision 0017](dec
    ```
 
 5. Delete `RELEASE_SSH_KEY` from the repository's secrets, under **Settings**, then **Secrets and variables**, then **Actions**. A workflow from before the gate then reads an empty key.
-6. In one pull request, add the new public key from `private/release-key.pub` as a second `release` line, beside the old one. It goes in `.github/release-signers`, in `RELEASE_SIGNERS` in `install.sh`, and in `ReleaseSigners` in `internal/client/helpers/fetch.go`. A test keeps the three lists equal. Merge it. A release before this merges fails safely, because the job checks its signature against `.github/release-signers`.
+6. In one pull request, add the new public key from `private/release-key.pub` as a second `release` line, beside the old one. It goes in `.github/release-signers`, in `RELEASE_SIGNERS` in `install.sh`, and in `Signers` in `internal/release/release.go`. A test keeps the three lists equal. Merge it. A release before this merges fails safely, because the job checks its signature against `.github/release-signers`.
 7. Publish the next release as usual. The environment's key signs it. Both keys are listed, so `install.sh` and the client accept the older releases and the new one. Say in its notes that a new key signs it, as 0017 asks.
 8. When the tap repository exists, add `HOMEBREW_TAP_TOKEN` to the `release` environment, never to the repository.
 

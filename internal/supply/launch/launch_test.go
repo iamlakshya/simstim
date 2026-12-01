@@ -13,7 +13,7 @@ import (
 	"github.com/hiddeco/sshsig"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/release"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
@@ -170,9 +170,9 @@ func TestVerifyLaunchEnvelopeInteroperatesWithOpenSSHKeygen(t *testing.T) {
 }
 
 func TestParseReleaseSignersParsesEmbeddedSigners(t *testing.T) {
-	keys, err := launch.ParseReleaseSigners(helpers.ReleaseSigners)
+	keys, err := launch.ParseReleaseSigners(release.Signers)
 	if err != nil || len(keys) == 0 {
-		t.Fatalf("ParseReleaseSigners(helpers.ReleaseSigners) = (%d keys, %v)", len(keys), err)
+		t.Fatalf("ParseReleaseSigners(release.Signers) = (%d keys, %v)", len(keys), err)
 	}
 }
 

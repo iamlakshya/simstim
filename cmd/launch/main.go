@@ -14,7 +14,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/release"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/version"
 )
@@ -52,7 +52,7 @@ func defaultConfig() Config {
 		Arch:           runtime.GOARCH,
 		TargetPath:     launch.InstallPath(),
 		SelfPath:       selfPath,
-		Signers:        helpers.ReleaseSigners,
+		Signers:        release.Signers,
 		Namespace:      launch.Namespace(),
 		BaseDir:        launch.SlotStateBaseDir(),
 		SlotCount:      launch.SlotCount,

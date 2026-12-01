@@ -38,8 +38,8 @@ type helperMeta struct {
 
 var meta *helperMeta
 
-// read returns a helper by name: from this build, or else from the helpers
-// Fetch downloaded.
+// read returns a defensive copy of a helper by name: from this build, or else
+// from the helpers Fetch downloaded.
 func read(name string) ([]byte, bool) {
 	fetchMu.RLock()
 	defer fetchMu.RUnlock()
@@ -47,7 +47,10 @@ func read(name string) ([]byte, bool) {
 		return b, true
 	}
 	b, ok := fetched[name]
-	return b, ok && len(b) > 0
+	if !ok || len(b) == 0 {
+		return nil, false
+	}
+	return slices.Clone(b), true
 }
 
 // fsGlob lists helpers by pattern: this build's, or else the fetched ones.
@@ -73,19 +76,25 @@ func allNamesLocked(pattern string) []string {
 	return names
 }
 
-func copyHelperLocked(name string, dst io.Writer) int64 {
+func copyHelperLocked(name string, dst io.Writer) (int64, error) {
 	if f, err := files.Open(name); err == nil {
 		defer f.Close()
 		if st, err := f.Stat(); err == nil && st.Size() > 0 {
-			n, _ := io.Copy(dst, f)
-			return n
+			n, cerr := io.Copy(dst, f)
+			if cerr != nil {
+				return 0, fmt.Errorf("copy embedded helper %s: %w", name, cerr)
+			}
+			return n, nil
 		}
 	}
 	if b := fetched[name]; len(b) > 0 {
-		_, _ = dst.Write(b)
-		return int64(len(b))
+		n, werr := dst.Write(b)
+		if werr != nil {
+			return 0, fmt.Errorf("write cached helper %s: %w", name, werr)
+		}
+		return int64(n), nil
 	}
-	return 0
+	return 0, nil
 }
 
 func snapshot() *helperMeta {
@@ -116,19 +125,23 @@ func computeMetaLocked() *helperMeta {
 
 	verHash := sha256.New()
 	digestBy := make(map[string]string, len(hostNames))
+	hashedCount := 0
 	for _, n := range all {
 		verHash.Write([]byte(n))
 		if strings.HasPrefix(n, "host-") {
 			fh := sha256.New()
-			if copyHelperLocked(n, io.MultiWriter(verHash, fh)) > 0 {
+			if nbytes, err := copyHelperLocked(n, io.MultiWriter(verHash, fh)); err == nil && nbytes > 0 {
 				digestBy[n] = hex.EncodeToString(fh.Sum(nil))
+				hashedCount++
 			}
 			continue
 		}
-		copyHelperLocked(n, verHash)
+		if nbytes, err := copyHelperLocked(n, verHash); err == nil && nbytes > 0 {
+			hashedCount++
+		}
 	}
 	ver := ""
-	if len(all) > 0 {
+	if hashedCount > 0 {
 		ver = hex.EncodeToString(verHash.Sum(nil))[:12]
 	}
 	digests := make([]HelperDigest, 0, len(hostNames))

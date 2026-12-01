@@ -5,111 +5,50 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/hiddeco/sshsig"
+	"golang.org/x/crypto/ssh"
 )
 
-// releaseKey matches the key in an allowed-signers line: its type and its
-// base64 body.
-var releaseKey = regexp.MustCompile(`(?:sk-)?(?:ssh-ed25519|ecdsa-sha2-nistp[0-9]+|ssh-rsa)(?:@openssh\.com)? [A-Za-z0-9+/]+=*`)
-
-// signerKeys returns the keys of the allowed-signers lines in text, skipping
-// comments, and checks that each line trusts its key for release files only.
-func signerKeys(t *testing.T, where, text string) []string {
+func newSigner(t *testing.T) (ssh.Signer, string) {
 	t.Helper()
-	var keys []string
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if !strings.HasPrefix(line, `release namespaces="file" `) {
-			t.Errorf("%s: %q is not a line for the principal release and the namespace file", where, line)
-		}
-		k := releaseKey.FindString(line)
-		if k == "" {
-			t.Errorf("%s: %q holds no key", where, line)
-		}
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
-// The keys in the code are the ones in .github/release-signers and in
-// install.sh: the same list, in all three, also while a rotation lists two.
-func TestReleaseSignersMatchTheRepo(t *testing.T) {
-	code := signerKeys(t, "ReleaseSigners", ReleaseSigners)
-	if len(code) == 0 {
-		t.Fatal("ReleaseSigners holds no key")
-	}
-	b, err := os.ReadFile("../../../.github/release-signers")
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := signerKeys(t, ".github/release-signers", string(b)); !slices.Equal(got, code) {
-		t.Errorf(".github/release-signers lists %q, the code %q", got, code)
-	}
-	b, err = os.ReadFile("../../../install.sh")
+	signer, err := ssh.NewSignerFromKey(priv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, block, ok := strings.Cut(string(b), "\nRELEASE_SIGNERS='")
-	block, _, closed := strings.Cut(block, "'")
-	if !ok || !closed {
-		t.Fatal("install.sh has no RELEASE_SIGNERS='...' block")
-	}
-	if got := signerKeys(t, "install.sh", block); !slices.Equal(got, code) {
-		t.Errorf("install.sh lists %q, the code %q", got, code)
-	}
+	pub := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
+	return signer, `release namespaces="file" ` + pub
 }
 
-// newSigner makes a throwaway key in dir and returns its path and its
-// allowed-signers line for release files.
-func newSigner(t *testing.T, dir, name string) (key, line string) {
-	t.Helper()
-	key = filepath.Join(dir, name)
-	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", key).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	pub, err := os.ReadFile(key + ".pub")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := strings.Fields(string(pub))
-	return key, `release namespaces="file" ` + f[0] + " " + f[1]
-}
-
-// fakeRelease serves a signed release with a helper bundle, signed by a
-// throwaway key that the test trusts instead of the release key.
 func fakeRelease(t *testing.T, version string, tamper bool) *httptest.Server {
 	t.Helper()
-	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skip("needs ssh-keygen")
-	}
-	key, line := newSigner(t, t.TempDir(), "key")
+	signer, line := newSigner(t)
 	old := trusted
 	trusted = line
 	t.Cleanup(func() { trusted = old })
-	return serveRelease(t, version, tamper, key)
+	return serveRelease(t, version, tamper, signer)
 }
 
-// serveRelease serves a release with a helper bundle, whose checksums.txt
-// the key signs.
-func serveRelease(t *testing.T, version string, tamper bool, key string) *httptest.Server {
+func serveRelease(t *testing.T, version string, tamper bool, signer ssh.Signer) *httptest.Server {
 	t.Helper()
-	dir := t.TempDir()
 	var bundle bytes.Buffer
 	zw := gzip.NewWriter(&bundle)
 	tw := tar.NewWriter(zw)
@@ -121,12 +60,11 @@ func serveRelease(t *testing.T, version string, tamper bool, key string) *httpte
 	_ = zw.Close()
 	sum := sha256.Sum256(bundle.Bytes())
 	sums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), BundleName(version))
-	sumsFile := filepath.Join(dir, "checksums.txt")
-	_ = os.WriteFile(sumsFile, []byte(sums), 0o600)
-	if out, err := exec.Command("ssh-keygen", "-q", "-Y", "sign", "-n", "file", "-f", key, sumsFile).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
+	sigObj, err := sshsig.Sign(strings.NewReader(sums), signer, sshsig.HashSHA512, "file")
+	if err != nil {
+		t.Fatal(err)
 	}
-	sig, _ := os.ReadFile(sumsFile + ".sig")
+	sig := sshsig.Armor(sigObj)
 	if tamper {
 		sums = strings.Replace(sums, "  ", "  x", 1)
 	}
@@ -202,28 +140,162 @@ func TestFetchRefusesAChangedRelease(t *testing.T) {
 // While a rotation lists two keys, a release signed by either key installs
 // its helpers, and one signed by a third key does not.
 func TestFetchAcceptsAnyListedKey(t *testing.T) {
-	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skip("needs ssh-keygen")
-	}
-	dir := t.TempDir()
-	oldKey, oldLine := newSigner(t, dir, "old")
-	newKey, newLine := newSigner(t, dir, "new")
-	otherKey, _ := newSigner(t, dir, "other")
+	oldKey, oldLine := newSigner(t)
+	newKey, newLine := newSigner(t)
+	otherKey, _ := newSigner(t)
 	saved := trusted
 	trusted = oldLine + "\n" + newLine
 	t.Cleanup(func() { trusted = saved })
 	for _, c := range []struct {
-		key  string
+		name string
+		key  ssh.Signer
 		pass bool
-	}{{oldKey, true}, {newKey, true}, {otherKey, false}} {
+	}{{"old", oldKey, true}, {"new", newKey, true}, {"other", otherKey, false}} {
 		resetFetched(t)
 		srv := serveRelease(t, "9.9.9", false, c.key)
 		err := Fetch(context.Background(), "9.9.9", srv.URL, t.TempDir())
 		if c.pass && err != nil {
-			t.Errorf("signed by %s: %v", filepath.Base(c.key), err)
+			t.Errorf("signed by %s: %v", c.name, err)
 		}
 		if !c.pass && (err == nil || !strings.Contains(err.Error(), "signature")) {
-			t.Errorf("signed by %s, which is not listed: err = %v, want a signature error", filepath.Base(c.key), err)
+			t.Errorf("signed by %s, which is not listed: err = %v, want a signature error", c.name, err)
 		}
+	}
+}
+
+func TestFetchRejectsPartialOrVTOnlyCacheAndDoesNotBlockReaders(t *testing.T) {
+	resetFetched(t)
+	cache := t.TempDir()
+	dir := filepath.Join(cache, "helpers", "1.2.3")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Partial cache holding only vt-linux-amd64 without .complete must NOT satisfy Fetch.
+	if err := os.WriteFile(filepath.Join(dir, "vt-linux-amd64"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if LoadCached("1.2.3", cache) {
+		t.Fatal("LoadCached accepted partial VT-only cache")
+	}
+	started := make(chan struct{})
+	releaseReq := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-releaseReq
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	fetchDone := make(chan error, 1)
+	go func() {
+		fetchDone <- Fetch(context.Background(), "1.2.3", srv.URL, cache)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Fetch accepted partial VT-only cache instead of downloading")
+	}
+	// Concurrent readers must NOT block while Fetch is performing network I/O.
+	readDone := make(chan struct{})
+	go func() {
+		_ = Embedded()
+		_ = Platforms()
+		_, _ = For("linux", "amd64")
+		close(readDone)
+	}()
+	select {
+	case <-readDone:
+	case <-time.After(time.Second):
+		close(releaseReq)
+		t.Fatal("readers blocked on fetchMu while Fetch was downloading")
+	}
+	close(releaseReq)
+	if err := <-fetchDone; err == nil {
+		t.Fatal("Fetch succeeded despite HTTP 500")
+	}
+}
+
+func TestUntarAndHTTPGetAndReadDirEnforceBounds(t *testing.T) {
+	oldCap := maxHelperBytes
+	maxHelperBytes = 1024
+	t.Cleanup(func() { maxHelperBytes = oldCap })
+
+	makeTar := func(entries []struct{ name, body string }) []byte {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(zw)
+		for _, e := range entries {
+			if err := tw.WriteHeader(&tar.Header{
+				Name: e.name, Mode: 0o600, Size: int64(len(e.body)), Typeflag: tar.TypeReg,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write([]byte(e.body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	// 1. Oversized helper binary in tar must fail rather than silently truncating.
+	oversizedTar := makeTar([]struct{ name, body string }{
+		{"host-linux-amd64", strings.Repeat("A", int(maxHelperBytes)+17)},
+	})
+	if _, err := untar(context.Background(), oversizedTar); err == nil {
+		t.Fatal("untar silently accepted oversized helper entry")
+	}
+
+	// 2. VT-only tar bundle with zero host helpers must fail.
+	vtOnlyTar := makeTar([]struct{ name, body string }{
+		{"vt-linux-amd64", "VT"},
+	})
+	if _, err := untar(context.Background(), vtOnlyTar); err == nil {
+		t.Fatal("untar accepted bundle with no host helper")
+	}
+
+	// 3. Too many tar entries must fail.
+	many := make([]struct{ name, body string }, 0, maxTarEntries+2)
+	for i := range maxTarEntries + 2 {
+		many = append(many, struct{ name, body string }{fmt.Sprintf("extra-%d", i), "x"})
+	}
+	if _, err := untar(context.Background(), makeTar(many)); err == nil {
+		t.Fatal("untar accepted archive exceeding entry limit")
+	}
+
+	// 4. Cancelled context stops untar with context.Canceled.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	goodTar := makeTar([]struct{ name, body string }{{"host-linux-amd64", "HOST"}})
+	if _, err := untar(cctx, goodTar); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled untar = %v, want context.Canceled", err)
+	}
+
+	// 5. httpGet must fail on payloads exceeding limit rather than truncating.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("X"), 2048))
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := httpGet(context.Background(), srv.URL, 1024); err == nil {
+		t.Fatal("httpGet silently truncated oversized response")
+	}
+
+	// 6. readDir must reject cached files exceeding maxHelperBytes.
+	cacheDir := t.TempDir()
+	bigData := bytes.Repeat([]byte("B"), int(maxHelperBytes)+5)
+	if err := cacheHelpers(cacheDir, map[string][]byte{"host-linux-amd64": bigData}); err != nil {
+		t.Fatalf("cacheHelpers: %v", err)
+	}
+	if _, err := readDir(cacheDir); err == nil {
+		t.Fatal("readDir loaded oversized cached helper")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -40,7 +41,7 @@ func TestHelperArchiveUsesCanonicalLeaves(t *testing.T) {
 	if err := zip.Close(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := untar(bundle.Bytes())
+	got, err := untar(context.Background(), bundle.Bytes())
 	if err != nil || len(got) != 2 || string(got["host-linux-amd64"]) != "host" || string(got["vt-linux-arm64"]) != "terminal" {
 		t.Fatalf("archive files = %q, %v, want only the two canonical helpers", got, err)
 	}

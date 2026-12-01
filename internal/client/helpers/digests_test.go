@@ -54,18 +54,32 @@ func TestLoadCachedAndDigestsFromCache(t *testing.T) {
 	}
 	amd64Bytes := []byte("fake-host-linux-amd64")
 	arm64Bytes := []byte("fake-host-linux-arm64")
+	// An incomplete cache (missing .complete marker) must be rejected.
 	if err := os.WriteFile(filepath.Join(helperDir, "host-linux-amd64"), amd64Bytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(helperDir, "host-linux-arm64"), arm64Bytes, 0o600); err != nil {
-		t.Fatal(err)
+	if LoadCached(ver, cacheDir) {
+		t.Fatal("LoadCached accepted incomplete cache without completion marker")
 	}
-	if err := os.WriteFile(filepath.Join(helperDir, "vt-linux-amd64"), []byte("fake-vt"), 0o600); err != nil {
-		t.Fatal(err)
+	if err := cacheHelpers(helperDir, map[string][]byte{
+		"host-linux-amd64": amd64Bytes,
+		"host-linux-arm64": arm64Bytes,
+		"vt-linux-amd64":   []byte("fake-vt"),
+	}); err != nil {
+		t.Fatalf("cacheHelpers: %v", err)
 	}
 
 	if !LoadCached(ver, cacheDir) {
 		t.Fatal("LoadCached = false, want true")
+	}
+	// Mutating bytes returned by For/VT must not corrupt cached helpers or digests.
+	rawAMD64, ok := For("linux", "amd64")
+	if !ok {
+		t.Fatal("For(linux, amd64) = false, want true")
+	}
+	rawAMD64[0] ^= 0xff
+	if again, ok := For("linux", "amd64"); !ok || string(again) != string(amd64Bytes) {
+		t.Fatalf("mutating For() slice corrupted cache: got %q, want %q", again, amd64Bytes)
 	}
 	digests := Digests()
 	if len(digests) != 2 {
