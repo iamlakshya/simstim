@@ -76,7 +76,7 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 		sCopy := s
 		var hookFails []client.HookFailure
 		sctx := withTUIHookSink(ctx, be, &hookFails)
-		res, err := eng.StartSession(sctx, engine.StartSessionRequest{
+		startReq := engine.StartSessionRequest{
 			Host:               host,
 			Conn:               tuiConnAdapter{c: c},
 			Settings:           &sCopy,
@@ -96,10 +96,17 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 				lvl, perr := probeConnWall(pctx, c)
 				return lvl.String(), perr
 			},
-			FetchSecrets:     be.Secrets,
 			LoadSetupAnswers: be.SetupAnswers,
 			LoadGrantAnswers: be.GrantAnswers,
-		}, obs)
+		}
+		if _, isReal := be.(realBackend); isReal {
+			if raw, rerr := eng.Store().LoadSettingsRawStrict(); rerr == nil {
+				startReq.RawSettings = &raw
+			}
+		} else {
+			startReq.FetchSecrets = be.Secrets
+		}
+		res, err := eng.StartSession(sctx, startReq, obs)
 		if res != nil {
 			r.args = res.ResolvedArgs
 			r.answered, r.answers = res.SetupAnswered, res.SetupAnswers

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,15 +12,24 @@ import (
 
 // prepareSimpleStart handles adapters that pass a pre-built NewArgs (such as
 // the Bubble Tea launcher's new-session form and quick-start line) while still
-// enforcing shared policy layers, locks and laptop lockdown.
+// enforcing policy layers, locks, laptop lockdown, gateway secrets, SSH keys
+// and secret bindings through the shared core pipeline (decision 0066).
 func (e *Engine) prepareSimpleStart(ctx context.Context, prep *PreparedSessionStart, settings, rawSettings client.Settings, obs Observer) error {
 	req := prep.Req
 	var a client.NewArgs
 	if req.BaseArgs != nil {
 		a = *req.BaseArgs
 	}
-	explicitWall := firstNonEmpty(req.Wall, a.Wall)
+	if a.Agent == "" {
+		a.Agent = req.Agent
+	}
 	a = ApplyTerminalArgs(a, req.Terminal, settings)
+	effReq := mergeBaseArgsIntoRequest(req, a)
+
+	earlyWall, err := e.earlyWallFromLayers(prep.Host, rawSettings, effReq, prep.Resources)
+	if err != nil {
+		return err
+	}
 
 	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -29,9 +39,15 @@ func (e *Engine) prepareSimpleStart(ctx context.Context, prep *PreparedSessionSt
 	}
 	prep.Conn, prep.OwnedConn = conn, owned
 
+	wallPlan := client.WallPlan{
+		Level:          a.Wall,
+		Downgraded:     a.Downgrade,
+		Floor:          a.WallFloor,
+		DowngradedFrom: a.DowngradedFrom,
+	}
 	if !req.WallResolved {
-		downgrade := req.Downgrade || a.Downgrade
-		plan, dp, werr := resolveWallWithMemoProbe(cctx, conn, prep.Host, settings, explicitWall, downgrade, req.ReturnQuestions, req.ProbeWall)
+		wantWall := firstNonEmpty(effReq.Wall, earlyWall)
+		plan, dp, werr := resolveWallWithMemoProbe(cctx, conn, prep.Host, settings, wantWall, effReq.Downgrade, req.ReturnQuestions, req.ProbeWall)
 		if dp != nil {
 			prep.Args = a
 			prep.DowngradePrompt = dp
@@ -40,72 +56,143 @@ func (e *Engine) prepareSimpleStart(ctx context.Context, prep *PreparedSessionSt
 		if werr != nil {
 			return werr
 		}
-		prep.WallPlan = plan
-		a.Wall = plan.Level
-		a.Downgrade = plan.Downgraded
-		a.WallFloor = plan.Floor
-		a.DowngradedFrom = plan.DowngradedFrom
+		wallPlan = plan
+		applyWallPlanToArgs(&a, plan)
 		emitWallNoticeSteps(obs, plan)
 	}
+	prep.WallPlan = wallPlan
 
-	if a.In == "" {
-		layerReq := simpleLayerRequest(req, a, explicitWall)
-		effectiveFloor := firstNonEmpty(prep.WallPlan.Floor, a.WallFloor, prep.Host.WallFloor)
-		layerPrep, lerr := e.resolveSessionLayers(cctx, clientConnOf(conn), prep.Host, rawSettings, layerReq, prep.Resources, effectiveFloor, obs)
-		if lerr != nil {
-			return lerr
-		}
-		applyMergedPolicyToNewArgs(&a, layerPrep)
-		prep.Layers = layerPrep
+	cc := clientConnOf(conn)
+	effectiveFloor := firstNonEmpty(wallPlan.Floor, a.WallFloor, prep.Host.WallFloor)
+	layerPrep, err := e.resolveSessionLayers(cctx, cc, prep.Host, rawSettings, effReq, prep.Resources, effectiveFloor, obs)
+	if err != nil {
+		return err
 	}
-
-	if a.Secrets == nil {
-		if req.PreFetchedSecrets != nil {
-			a.Secrets = req.PreFetchedSecrets
-		} else {
-			vals, serr := e.fetchSimpleSecrets(cctx, prep.Host, settings, req)
-			if serr != nil {
-				return serr
-			}
-			a.Secrets = vals
-		}
+	if err := e.applySimpleStartLayersAndSecrets(cctx, conn, cc, prep, settings, effReq, &wallPlan, layerPrep, &a, obs); err != nil {
+		return err
+	}
+	applyMergedPolicyToNewArgs(&a, layerPrep)
+	if prep.Host.IsSessionMachine() {
+		applySessionMachineSecrets(&a)
 	}
 	prep.Args = a
+	prep.WallPlan = wallPlan
+	prep.Layers = layerPrep
 	return nil
 }
 
-func simpleLayerRequest(req StartSessionRequest, a client.NewArgs, explicitWall string) StartSessionRequest {
-	lr := req
-	lr.Dir = firstNonEmpty(req.Dir, a.Cwd)
-	lr.Wall = explicitWall
-	lr.Downgrade = req.Downgrade || a.Downgrade
-	lr.Preset = firstNonEmpty(req.Preset, a.Preset)
-	lr.Profile = firstNonEmpty(req.Profile, a.Profile)
-	lr.Image = firstNonEmpty(req.Image, a.Image)
-	lr.Docker = req.Docker || a.Docker
-	lr.KeepSystem = req.KeepSystem || a.KeepSystem
-	if len(lr.Allow) == 0 && len(a.NetworkAllow) > 0 {
-		lr.Allow = a.NetworkAllow
+func (e *Engine) applySimpleStartLayersAndSecrets(
+	ctx context.Context,
+	conn SessionConn,
+	cc *client.Conn,
+	prep *PreparedSessionStart,
+	settings client.Settings,
+	effReq StartSessionRequest,
+	wallPlan *client.WallPlan,
+	layerPrep *preparedLayers,
+	a *client.NewArgs,
+	obs Observer,
+) error {
+	if layerPrep != nil && layerPrep.policy != nil {
+		sb := layerPrep.policy.Sandbox
+		if sb.Wall != "" && sb.Wall != client.WallAuto && sb.Wall != wallPlan.Level && wallPlan.Level != "plain" {
+			nextPlan, err := client.ResolveWallByName(prep.Host, settings, sb.Wall, effReq.Downgrade, func() (string, error) {
+				return probeSessionWallFloor(ctx, conn, prep.Req.ProbeWall)
+			})
+			if err != nil {
+				return err
+			}
+			*wallPlan = nextPlan
+			applyWallPlanToArgs(a, nextPlan)
+			emitWallNoticeSteps(obs, nextPlan)
+		}
+		if err := e.applyMergedSandboxToResources(prep.Resources, sb, effReq); err != nil {
+			return err
+		}
 	}
-	if len(lr.Deny) == 0 && len(a.NetworkDeny) > 0 {
-		lr.Deny = a.NetworkDeny
+	if a.Secrets != nil {
+		return nil
 	}
-	return lr
+	if prep.Req.PreFetchedSecrets != nil {
+		a.Secrets = prep.Req.PreFetchedSecrets
+		if len(a.SecretBinds) == 0 && len(prep.Req.SecretBinds) > 0 {
+			a.SecretBinds = prep.Req.SecretBinds
+		}
+		return nil
+	}
+	secretReq := effReq
+	repoOrigin := ""
+	if layerPrep != nil {
+		repoOrigin = layerPrep.repoOrigin
+		if layerPrep.policy != nil {
+			secretReq.Secrets = mergeStringListUnique(layerPrep.policy.Sandbox.Secrets, effReq.Secrets)
+			secretReq.SSHKeys = mergeStringListUnique(layerPrep.policy.Sandbox.SSHKeys, effReq.SSHKeys)
+			if wallPlan.Level != "" && wallPlan.Level != api.LevelNone && layerPrep.policy.Network.Unknown == "classify" &&
+				layerPrep.policy.Classifier.Judge == api.ClassifierJudgeModel && layerPrep.policy.Classifier.Key != "" &&
+				!slices.Contains(secretReq.Secrets, layerPrep.policy.Classifier.Key) {
+				secretReq.Secrets = append(append([]string(nil), secretReq.Secrets...), layerPrep.policy.Classifier.Key)
+			}
+		}
+	}
+	sshKeyNames, values, binds, err := e.resolveSessionSecrets(ctx, settings, &prep.Host, cc, secretReq, wallPlan.Level, repoOrigin, obs)
+	if err != nil {
+		return err
+	}
+	a.Secrets = values
+	if len(sshKeyNames) > 0 {
+		a.SSHKeys = sshKeyNames
+	}
+	if len(binds) > 0 {
+		a.SecretBinds = binds
+	}
+	return nil
 }
 
-func (e *Engine) fetchSimpleSecrets(ctx context.Context, h client.Host, settings client.Settings, req StartSessionRequest) (map[string]api.Secret, error) {
-	if names := client.SecretNames(h, nil); len(names) > 0 {
-		if err := client.CheckPlainSecretsNotSSHKeys(settings, names); err != nil {
-			return nil, err
-		}
-		if err := client.CheckSecretGrant(settings, h, names); err != nil {
-			return nil, err
-		}
+func applyWallPlanToArgs(a *client.NewArgs, plan client.WallPlan) {
+	a.Wall = plan.Level
+	a.Downgrade = plan.Downgraded
+	a.WallFloor = plan.Floor
+	a.DowngradedFrom = plan.DowngradedFrom
+}
+
+func mergeBaseArgsIntoRequest(req StartSessionRequest, a client.NewArgs) StartSessionRequest {
+	if req.Agent == "" {
+		req.Agent = a.Agent
 	}
-	if req.FetchSecrets != nil {
-		return req.FetchSecrets(ctx, h)
+	if req.Dir == "" {
+		req.Dir = a.Cwd
 	}
-	return client.FetchSecrets(ctx, settings, client.SecretNames(h, nil), req.Terminal.SecretTTY)
+	if req.Wall == "" {
+		req.Wall = a.Wall
+	}
+	req.Downgrade = req.Downgrade || a.Downgrade
+	if req.Preset == "" {
+		req.Preset = a.Preset
+	}
+	if req.Profile == "" {
+		req.Profile = a.Profile
+	}
+	if len(req.Allow) == 0 {
+		req.Allow = a.NetworkAllow
+	}
+	if len(req.Deny) == 0 {
+		req.Deny = a.NetworkDeny
+	}
+	if len(req.Expose) == 0 {
+		req.Expose = a.ExposedSecrets
+	}
+	if len(req.SSHKeys) == 0 {
+		req.SSHKeys = a.SSHKeys
+	}
+	if req.Image == "" {
+		req.Image = a.Image
+	}
+	req.KeepSystem = req.KeepSystem || a.KeepSystem
+	req.Docker = req.Docker || a.Docker
+	if req.In == "" {
+		req.In = a.In
+	}
+	return req
 }
 
 type resolvedStartAuth struct {
@@ -128,9 +215,9 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 		return err
 	}
 
-	dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	conn, owned, err := e.ensureStartConn(dctx, prep.Host, req)
+	dialCtx, dialCancel := context.WithTimeout(ctx, 60*time.Second)
+	conn, owned, err := e.ensureStartConn(dialCtx, prep.Host, req)
+	dialCancel()
 	if err != nil {
 		return err
 	}
@@ -138,15 +225,19 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 
 	cc := clientConnOf(conn)
 	if cc != nil && req.AutoCandidate == nil {
-		client.DrainPendingPolicyForHost(dctx, prep.Host, cc, nil)
+		drainCtx, drainCancel := context.WithTimeout(e.clientCtx(ctx), 60*time.Second)
+		client.DrainPendingPolicyForHost(drainCtx, prep.Host, cc, nil)
+		drainCancel()
 	}
 	if deferWallForRuntime && cc != nil && cc.HasFeature("runtime") {
-		if err := e.ensureCandidateRuntime(ctx, dctx, cc, prep.Host, *req.AutoCandidate, req, obs); err != nil {
+		if err := e.ensureCandidateRuntime(ctx, cc, prep.Host, *req.AutoCandidate, req, obs); err != nil {
 			return err
 		}
 	}
+	prepCtx, prepCancel := context.WithTimeout(ctx, 60*time.Second)
+	defer prepCancel()
 	if !wallResolved {
-		dp, rerr := e.resolvePostDialStart(dctx, prep, conn, cc, settings, askedWall, earlyRepoOrigin, &auth, obs)
+		dp, rerr := e.resolvePostDialStart(prepCtx, prep, conn, cc, settings, askedWall, earlyRepoOrigin, &auth, obs)
 		if dp != nil {
 			prep.DowngradePrompt = dp
 			return nil
@@ -156,7 +247,7 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 		}
 	}
 	emitWallNoticeSteps(obs, auth.wallPlan)
-	return e.finalizeFullStart(ctx, dctx, prep, cc, settings, rawSettings, &auth, obs)
+	return e.finalizeFullStart(ctx, prepCtx, prep, cc, settings, rawSettings, &auth, obs)
 }
 
 func (e *Engine) resolveAskedWall(prep *PreparedSessionStart, rawSettings client.Settings) (string, error) {

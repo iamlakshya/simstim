@@ -23,7 +23,8 @@ func (e *Engine) resolveSessionSecrets(
 ) ([]string, map[string]api.Secret, map[string]api.SecretBind, error) {
 	secretNames := client.GatewaySecretNames(settings, *h, req.Agent, wallLevel, req.Secrets, req.Expose)
 	secretNames = filterExcludedNames(secretNames, excludedSetItems(req.Sets, "sandbox.secrets"))
-	sshKeys := filterExcludedNames(req.SSHKeys, excludedSetItems(req.Sets, "sandbox.ssh_keys"))
+	excludedSSHKeys := excludedSetItems(req.Sets, "sandbox.ssh_keys")
+	cliSSHKeys := filterExcludedNames(req.SSHKeys, excludedSSHKeys)
 	if wallLevel != "" && wallLevel != api.LevelNone {
 		if effUnknown, effCls := client.ResolveEffectiveClassifier(settings, req.Profile, repoOrigin); effUnknown == "classify" &&
 			effCls.Judge == api.ClassifierJudgeModel && effCls.Key != "" && !slices.Contains(secretNames, effCls.Key) {
@@ -33,10 +34,12 @@ func (e *Engine) resolveSessionSecrets(
 	if err := client.CheckPlainSecretsNotSSHKeys(settings, secretNames); err != nil {
 		return nil, nil, nil, err
 	}
-	if err := client.CheckSecretsDefined(settings, secretNames); err != nil {
-		return nil, nil, nil, err
+	if req.FetchSecrets == nil {
+		if err := client.CheckSecretsDefined(settings, secretNames); err != nil {
+			return nil, nil, nil, err
+		}
 	}
-	sshKeyNames, values, err := e.fetchSecretsAndSSHKeys(ctx, settings, h, conn, wallLevel, req.In, secretNames, sshKeys, req.Terminal.SecretTTY, obs)
+	sshKeyNames, values, err := e.fetchSecretsAndSSHKeys(ctx, settings, h, conn, wallLevel, req.In, secretNames, cliSSHKeys, excludedSSHKeys, req.Terminal.SecretTTY, req.FetchSecrets, obs)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -50,7 +53,9 @@ func (e *Engine) fetchSecretsAndSSHKeys(
 	conn *client.Conn,
 	wallLevel, inSession string,
 	secretNames, cliSSHKeys []string,
+	excludedSSHKeys map[string]bool,
 	secretTTY bool,
+	fetchOverride func(context.Context, client.Host) (map[string]api.Secret, error),
 	obs Observer,
 ) ([]string, map[string]api.Secret, error) {
 	var sshKeyNames []string
@@ -74,14 +79,24 @@ func (e *Engine) fetchSecretsAndSSHKeys(
 			if err != nil {
 				return nil, nil, err
 			}
-			if err := client.ValidateSSHKeyNames(settings, sshKeyNames); err != nil {
-				return nil, nil, err
+			sshKeyNames = filterExcludedNames(sshKeyNames, excludedSSHKeys)
+			if fetchOverride == nil || len(sshKeyNames) > 0 {
+				if err := client.ValidateSSHKeyNames(settings, sshKeyNames); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 	}
 	fetchNames := append(append([]string(nil), secretNames...), sshKeyNames...)
 	if err := e.ensureSecretGrant(ctx, settings, h, fetchNames, conn, secretTTY, obs); err != nil {
 		return nil, nil, err
+	}
+	if fetchOverride != nil {
+		values, err := fetchOverride(ctx, *h)
+		if err != nil {
+			return nil, nil, err
+		}
+		return sshKeyNames, values, nil
 	}
 	values, err := client.FetchSecrets(ctx, settings, fetchNames, secretTTY)
 	if err != nil {
@@ -252,7 +267,7 @@ func (e *Engine) upgradeRuntimeOnStart(
 }
 
 func (e *Engine) ensureCandidateRuntime(
-	ctx, dctx context.Context,
+	ctx context.Context,
 	conn *client.Conn,
 	h client.Host,
 	c client.Candidate,
@@ -267,12 +282,12 @@ func (e *Engine) ensureCandidateRuntime(
 	if arch == "" || len(manifest.ItemsForArch(arch)) == 0 {
 		return nil
 	}
-	t, err := client.HostTransport(client.WithMachineOpener(dctx, e.OpenMachine), h, false)
+	rctx, rcancel := context.WithTimeout(e.clientCtx(ctx), 10*time.Minute)
+	defer rcancel()
+	t, err := client.HostTransport(rctx, h, false)
 	if err != nil {
 		return err
 	}
-	rctx, rcancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer rcancel()
 	_, err = client.EnsureRuntime(rctx, conn, client.EnsureRuntimeOptions{
 		Manifest:    manifest,
 		Arch:        arch,

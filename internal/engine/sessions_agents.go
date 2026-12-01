@@ -211,28 +211,30 @@ func (e *Engine) dialAndResolveAgentStart(
 		wallResolved = true
 	}
 
-	dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	conn, err := e.dialSession(dctx, h, true)
+	dialCtx, dialCancel := context.WithTimeout(ctx, 60*time.Second)
+	conn, err := e.dialSession(dialCtx, h, true)
+	dialCancel()
 	if err != nil {
 		return nil, wallPlan, nil, nil, nil, h, err
 	}
 	cc := clientConnOf(conn)
 	if deferWallForRuntime && cc != nil && cc.HasFeature("runtime") {
-		if rerr := e.ensureCandidateRuntime(ctx, dctx, cc, h, *req.AutoCandidate, req, obs); rerr != nil {
+		if rerr := e.ensureCandidateRuntime(ctx, cc, h, *req.AutoCandidate, req, obs); rerr != nil {
 			conn.Close()
 			return nil, wallPlan, nil, nil, nil, h, rerr
 		}
 	}
 	if !wallResolved {
+		prepCtx, prepCancel := context.WithTimeout(ctx, 60*time.Second)
+		defer prepCancel()
 		wallPlan, err = client.ResolveWallByName(h, settings, wallLevel, false, func() (string, error) {
-			return probeSessionWallFloor(dctx, conn, req.ProbeWall)
+			return probeSessionWallFloor(prepCtx, conn, req.ProbeWall)
 		})
 		if err != nil {
 			conn.Close()
 			return nil, wallPlan, nil, nil, nil, h, err
 		}
-		sshKeyNames, values, secretBinds, err = e.resolveSessionSecrets(dctx, settings, &h, cc, req, wallPlan.Level, repoOrigin, obs)
+		sshKeyNames, values, secretBinds, err = e.resolveSessionSecrets(prepCtx, settings, &h, cc, req, wallPlan.Level, repoOrigin, obs)
 		if err != nil {
 			conn.Close()
 			return nil, wallPlan, nil, nil, nil, h, err
