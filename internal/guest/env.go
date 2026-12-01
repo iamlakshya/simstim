@@ -2,10 +2,12 @@ package guest
 
 import (
 	"maps"
+	"os"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/host"
 )
 
@@ -54,4 +56,35 @@ func applyGuestWallMeta(m *host.Manifest, a StartReq, opts RunOptions) {
 	if img := strings.TrimSpace(a.ImageRef); img != "" {
 		m.Image = &host.ManifestImage{Ref: img}
 	}
+}
+
+func guestHolderEnv(sock, hookSock, manifestPath, logPath string, wallNone bool) []string {
+	env := []string{
+		brand.Env("GUEST_SOCKET") + "=" + sock,
+		brand.Env("GUEST_HOOK_SOCKET") + "=" + hookSock,
+		brand.Env("GUEST_MANIFEST") + "=" + manifestPath,
+		brand.Env("GUEST_LOG") + "=" + logPath,
+		brand.Env("GUEST_EVENTS_FD") + "=3",
+	}
+	keys := []string{"PATH", "HOME", "GORACE", "GOCOVERDIR"}
+	if wallNone {
+		keys = append(keys, "TMPDIR", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR")
+	}
+	for _, k := range keys {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
+func withEnvVar(env []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, prefix) {
+			out = append(out, kv)
+		}
+	}
+	return append(out, prefix+val)
 }
