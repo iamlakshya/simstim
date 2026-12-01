@@ -89,6 +89,7 @@ func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool)
 	args = append(args, path)
 
 	ios := ioOf(cmd)
+	//nolint:gosec // user-configured $VISUAL/$EDITOR command parsed via client.SplitShellWords
 	c := exec.CommandContext(cmd.Context(), parts[0], args...)
 	c.Stdin, c.Stdout, c.Stderr = ios.In, ios.Out, ios.ErrOut
 	if err := c.Run(); err != nil {

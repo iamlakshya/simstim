@@ -183,7 +183,7 @@ func refusedRow(ctx context.Context, f found, err error) (*client.Session, bool)
 // hosts.toml gives the host, and those that the user passed. terminal lets
 // a secret's command ask on the terminal.
 func resumeFound(ctx context.Context, cmd *cobra.Command, f found, a client.ResumeArgs, passed []string, terminal bool) (*client.ResumeResult, error) {
-	settings := storeOf(cmd).LoadSettings()
+	settings := client.StoreFromContext(ctx).LoadSettings()
 	names, err := client.ResumeSecrets(f.host, *f.s, passed)
 	if err != nil {
 		var ue *client.UntrustedSecretError

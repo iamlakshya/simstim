@@ -49,7 +49,7 @@ func TestHostWordsAreCleaned(t *testing.T) {
 		t.Errorf("show printed %q", got)
 	}
 	// The question's text when input is off, as the error shows it.
-	p := quietPrompts(context.Background())
+	p := quietPrompts()
 	_, err := askDelete(context.Background(), p, "box", running)
 	if got, _ := reportOf(err); !clean(got) {
 		t.Errorf("the error printed %q", got)

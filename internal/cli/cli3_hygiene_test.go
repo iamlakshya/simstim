@@ -108,7 +108,7 @@ func TestRefreshMirroredResumeArgsSurfacesPrepareError(t *testing.T) {
 		s: &client.Session{
 			ID:    "abcd2345",
 			Agent: "claude",
-			Wall:  &api.WallInfo{Level: api.LevelGVisor, GuestHome: "/home/sandbox"},
+			Wall:  &api.WallInfo{Level: api.LevelGVisor, GuestHome: api.DefaultGuestHome},
 		},
 	}, &args)
 	if err == nil {

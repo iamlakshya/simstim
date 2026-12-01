@@ -81,7 +81,7 @@ func removeSession(cmd *cobra.Command, a address, yes bool) error {
 		asked := false
 		if !yes {
 			var err error
-			if asked, err = confirmDelete(cmd, sessionPrompts(cmd, f.host.Name, f.s.ID), f); err != nil {
+			if asked, err = confirmDelete(ctx, cmd, sessionPrompts(cmd, f.host.Name, f.s.ID), f); err != nil {
 				return err
 			}
 		}
@@ -100,7 +100,7 @@ func removeSession(cmd *cobra.Command, a address, yes bool) error {
 		if err != nil {
 			return err
 		}
-		st := storeOf(cmd)
+		st := client.StoreFromContext(ctx)
 		removedIDs := make([]string, 0, 1+len(res.Sessions))
 		removedIDs = append(removedIDs, f.s.ID)
 		_ = client.ForgetFolderSessionsByID(f.host.Name, f.s.ID)
@@ -175,11 +175,11 @@ func allowOldRmWithoutYes(cmd *cobra.Command, p *prompter) bool {
 // confirmDelete asks before rm deletes the session f found, and reports
 // whether it asked. With input off, rm deletes and warns until the end of
 // its old form, then needs -y (question C-10). The answer no cancels.
-func confirmDelete(cmd *cobra.Command, p *prompter, f found) (bool, error) {
+func confirmDelete(ctx context.Context, cmd *cobra.Command, p *prompter, f found) (bool, error) {
 	if allowOldRmWithoutYes(cmd, p) {
 		return false, nil
 	}
-	ok, err := askDeleteWithChildren(cmd.Context(), p, f.host.Name, *f.s, sandboxChildrenOf(f.list, f.s.ID))
+	ok, err := askDeleteWithChildren(ctx, p, f.host.Name, *f.s, sandboxChildrenOf(f.list, f.s.ID))
 	if err != nil {
 		return true, err
 	}

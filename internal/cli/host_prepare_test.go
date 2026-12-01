@@ -46,7 +46,7 @@ func TestHostAddPrepareMicroVMAndNonKVM(t *testing.T) {
 		ctx := context.Background()
 		h := client.Host{Name: "kvmbox", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-kvm"}}
 		out, err := said(t, func() error {
-			return addHostWithOptions(ctx, quietPrompts(ctx), h, hostAddOpts{installYes: true, skipAgents: true})
+			return addHostWithOptions(ctx, quietPrompts(), h, hostAddOpts{installYes: true, skipAgents: true})
 		})
 		if err != nil {
 			t.Fatalf("addHostWithOptions: %v\n%s", err, out)
@@ -108,7 +108,7 @@ func TestHostAddPrepareMicroVMAndNonKVM(t *testing.T) {
 		ctx := context.Background()
 		h := client.Host{Name: "vps", Machine: &client.Machine{Provider: "fake", ID: "fake-vps"}}
 		out, err := said(t, func() error {
-			return addHostWithOptions(ctx, quietPrompts(ctx), h, hostAddOpts{installYes: true, skipAgents: true})
+			return addHostWithOptions(ctx, quietPrompts(), h, hostAddOpts{installYes: true, skipAgents: true})
 		})
 		if err != nil {
 			t.Fatalf("addHostWithOptions: %v\n%s", err, out)
@@ -182,7 +182,7 @@ func TestHostAddPrepareNoSandboxAndValidation(t *testing.T) {
 	ctx := context.Background()
 	h := client.Host{Name: "plainbox", Machine: &client.Machine{Provider: "fake", ID: "fake-plain"}}
 	out, err := said(t, func() error {
-		return addHostWithOptions(ctx, quietPrompts(ctx), h, hostAddOpts{noSandbox: true, installYes: true, skipAgents: true})
+		return addHostWithOptions(ctx, quietPrompts(), h, hostAddOpts{noSandbox: true, installYes: true, skipAgents: true})
 	})
 	if err != nil {
 		t.Fatalf("addHost --no-sandbox: %v\n%s", err, out)
@@ -250,7 +250,7 @@ func TestHostAddPrepareNoSandboxAndValidation(t *testing.T) {
 		ctx := context.Background()
 		h := client.Host{Name: "ec2", Machine: &client.Machine{Provider: "fake", ID: "fake-ec2"}}
 		out, err := said(t, func() error {
-			return addHostWithOptions(ctx, quietPrompts(ctx), h, hostAddOpts{
+			return addHostWithOptions(ctx, quietPrompts(), h, hostAddOpts{
 				rootStepMode: "print", nitroSlots: 24, installYes: true, skipAgents: true,
 			})
 		})
@@ -291,7 +291,7 @@ func TestHostAddPrepareFailedBootPinsNoFloor(t *testing.T) {
 	ctx := context.Background()
 	h := client.Host{Name: "broken", Machine: &client.Machine{Provider: "fake", ID: "fake-broken"}}
 	out, err := said(t, func() error {
-		return addHostWithOptions(ctx, quietPrompts(ctx), h, hostAddOpts{installYes: true, skipAgents: true})
+		return addHostWithOptions(ctx, quietPrompts(), h, hostAddOpts{installYes: true, skipAgents: true})
 	})
 	if err != nil {
 		t.Fatalf("failed test boot should still save host without fatal error, got: %v\n%s", err, out)
@@ -349,7 +349,7 @@ func TestHostAddPrepareRootStepPrintAndRun(t *testing.T) {
 		ctx := context.Background()
 		h := client.Host{Name: "lab", Machine: &client.Machine{Provider: "fake", ID: "fake-lab"}}
 		out, err := said(t, func() error {
-			return addHostWithOptions(ctx, quietPrompts(ctx), h, hostAddOpts{rootStepMode: "print", installYes: true, skipAgents: true})
+			return addHostWithOptions(ctx, quietPrompts(), h, hostAddOpts{rootStepMode: "print", installYes: true, skipAgents: true})
 		})
 		if err != nil {
 			t.Fatalf("addHost --root-step print: %v\n%s", err, out)
@@ -388,7 +388,7 @@ func TestHostAddPrepareRootStepPrintAndRun(t *testing.T) {
 		ctx := context.Background()
 		h := client.Host{Name: "desk", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-desk"}}
 		out, err := said(t, func() error {
-			return addHostWithOptions(ctx, quietPrompts(ctx), h, hostAddOpts{rootStepMode: "run", installYes: true, skipAgents: true})
+			return addHostWithOptions(ctx, quietPrompts(), h, hostAddOpts{rootStepMode: "run", installYes: true, skipAgents: true})
 		})
 		if err != nil {
 			t.Fatalf("addHost --root-step run: %v\n%s", err, out)
@@ -423,7 +423,7 @@ func TestHostAddPrepareRootStepPrintAndRun(t *testing.T) {
 		ctx := context.Background()
 		h := client.Host{Name: "peer", Trusted: false, Machine: &client.Machine{Provider: "fake", ID: "fake-peer"}}
 		_, err := said(t, func() error {
-			return addHostWithOptions(ctx, quietPrompts(ctx), h, hostAddOpts{rootStepMode: "run", installYes: true, skipAgents: true})
+			return addHostWithOptions(ctx, quietPrompts(), h, hostAddOpts{rootStepMode: "run", installYes: true, skipAgents: true})
 		})
 		var ue *client.UserError
 		if !errors.As(err, &ue) || ue.Kind != client.KindRefused || ue.Code != "root_step_refused" {
@@ -444,7 +444,7 @@ func TestHostAddPrepareRootStepPrintAndRun(t *testing.T) {
 		ctx := context.Background()
 		h := client.Host{Name: "pwbox", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-pw"}}
 		_, err := said(t, func() error {
-			return addHostWithOptions(ctx, quietPrompts(ctx), h, hostAddOpts{rootStepMode: "run", installYes: true, skipAgents: true})
+			return addHostWithOptions(ctx, quietPrompts(), h, hostAddOpts{rootStepMode: "run", installYes: true, skipAgents: true})
 		})
 		var ue *client.UserError
 		if !errors.As(err, &ue) || ue.Code != "sudo_password_required" {
@@ -486,7 +486,7 @@ func TestHostAddPrepareRootStepPrintAndRun(t *testing.T) {
 		var gotChecks []api.AgentCheck
 		out, err := said(t, func() error {
 			var cerr error
-			gotChecks, _, cerr = connectHostWithOptions(ctx, os.Stderr, quietPrompts(ctx), &h, client.PinOptions{AcceptFirstUse: true}, hostAddOpts{rootStepMode: "run", installYes: true, skipAgents: true}, func(string) (bool, error) { return true, nil }, nil)
+			gotChecks, _, cerr = connectHostWithOptions(ctx, os.Stderr, quietPrompts(), &h, client.PinOptions{AcceptFirstUse: true}, hostAddOpts{rootStepMode: "run", installYes: true, skipAgents: true}, func(string) (bool, error) { return true, nil }, nil)
 			return cerr
 		})
 		if err != nil {

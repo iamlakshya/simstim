@@ -225,7 +225,7 @@ func defaultPrepareLocalMirror(_ context.Context, cmd *cobra.Command, h client.H
 			}
 			defer pm.Cleanup()
 			if pm.Conversations != nil {
-				if err := confirmAndNoteCarriedConversation(cmd, host.Name, pm.Conversations); err != nil {
+				if err := confirmAndNoteCarriedConversation(startCtx, cmd, host.Name, pm.Conversations); err != nil {
 					return nil, err
 				}
 			}

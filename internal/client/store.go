@@ -249,7 +249,7 @@ func (s *Store) DeleteSessionMachineOwner(hostName string) error {
 	}
 	err := os.Remove(s.SessionMachineOwnerPath(hostName))
 	if err != nil && !os.IsNotExist(err) {
-		return err
+		return fmt.Errorf("remove session machine owner for %s: %w", hostName, err)
 	}
 	return nil
 }

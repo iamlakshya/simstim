@@ -30,7 +30,7 @@ func rollbackSessionMachine(ctx context.Context, cmd *cobra.Command, h client.Ho
 		printLeftoverSessionMachine(cmd, h, err)
 		return
 	}
-	_ = storeOf(cmd).ForgetHost(bg, h.Name)
+	_ = client.StoreFromContext(bg).ForgetHost(bg, h.Name)
 }
 
 func printLeftoverSessionMachine(cmd *cobra.Command, h client.Host, err error) {
@@ -76,7 +76,7 @@ func destroySessionMachine(ctx context.Context, cmd *cobra.Command, h client.Hos
 	if err := destroyMachineIgnoringMissing(dctx, lc); err != nil {
 		return err
 	}
-	if err := storeOf(cmd).ForgetHost(dctx, h.Name); err != nil {
+	if err := client.StoreFromContext(dctx).ForgetHost(dctx, h.Name); err != nil {
 		var ue *client.UserError
 		if !errors.As(err, &ue) || ue.Code != "host_not_found" {
 			return err
@@ -116,7 +116,7 @@ func isMachineGoneError(err error) bool {
 // rmGoneSessionMachine forgets a per-session machine whose provider machine
 // was already removed, provided a matches the machine's session (spec 21.8 step 9).
 func rmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, a address, yes bool) error {
-	st := storeOf(cmd)
+	st := client.StoreFromContext(ctx)
 	h := a.host
 	m := h.Machine
 	ownerID := sessionMachineOwnerID(st, h)

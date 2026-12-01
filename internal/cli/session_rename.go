@@ -31,7 +31,7 @@ func renameCmd() *cobra.Command {
 				}
 				updated := *s
 				updated.Name = want
-				storeOf(cmd).RememberSession(h.Name, updated)
+				client.StoreFromContext(ctx).RememberSession(h.Name, updated)
 				if asJSON {
 					return printJSONCmd(cmd, mapRenameResult(h.Name, *s, want))
 				}

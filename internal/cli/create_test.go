@@ -68,7 +68,7 @@ func TestCreateThenDestroy(t *testing.T) {
 	wrapper := filepath.Join(client.ConfigDir(), "ssh", "config-box")
 	_ = os.MkdirAll(filepath.Dir(wrapper), 0o700)
 	_ = os.WriteFile(wrapper, []byte("# generated\n"), 0o600)
-	if err := destroyHost(ctx, quietPrompts(ctx), "box", false, true); err != nil {
+	if err := destroyHost(ctx, quietPrompts(), "box", false, true); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(m.Calls(), "destroy") {
@@ -90,7 +90,7 @@ func TestDestroyRefusesWhileASessionWorks(t *testing.T) {
 	if err := saveHost(context.Background(), client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}); err != nil {
 		t.Fatal(err)
 	}
-	err := destroyHost(context.Background(), quietPrompts(context.Background()), "box", false, true)
+	err := destroyHost(context.Background(), quietPrompts(), "box", false, true)
 	var ue *client.UserError
 	if !errors.As(err, &ue) || !strings.Contains(ue.Msg, "busy") || strings.Contains(ue.Msg, "quiet") || !strings.Contains(ue.Hint, "--force") {
 		t.Fatalf("err = %v, want a refusal that names the working session", err)
@@ -98,7 +98,7 @@ func TestDestroyRefusesWhileASessionWorks(t *testing.T) {
 	if slices.Contains(m.Calls(), "destroy") {
 		t.Fatal("destroyed while a session was working")
 	}
-	if err := destroyHost(context.Background(), quietPrompts(context.Background()), "box", true, true); err != nil {
+	if err := destroyHost(context.Background(), quietPrompts(), "box", true, true); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(m.Calls(), "destroy") {
@@ -111,7 +111,7 @@ func TestDestroyNeedsACreatedHost(t *testing.T) {
 	if err := saveHost(context.Background(), client.Host{Name: "mine", SSH: "me@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	err := destroyHost(context.Background(), quietPrompts(context.Background()), "mine", false, true)
+	err := destroyHost(context.Background(), quietPrompts(), "mine", false, true)
 	var ue *client.UserError
 	if !errors.As(err, &ue) || !strings.Contains(ue.Hint, "host rm mine") {
 		t.Fatalf("err = %v", err)

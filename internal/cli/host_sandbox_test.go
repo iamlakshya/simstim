@@ -142,7 +142,7 @@ func TestHostAddPinsBestFloor(t *testing.T) {
 	added.Name = "pinned"
 	added.WallFloor = ""
 	ctx := context.Background()
-	out, err := said(t, func() error { return addHost(ctx, quietPrompts(ctx), added, true) })
+	out, err := said(t, func() error { return addHost(ctx, quietPrompts(), added, true) })
 	if err != nil {
 		t.Fatalf("addHost: %v\n%s", err, out)
 	}
@@ -158,7 +158,7 @@ func TestHostAddPinsBestFloor(t *testing.T) {
 	lower := th.ch
 	lower.Name = "lower"
 	lower.WallFloor = "none"
-	if _, err := said(t, func() error { return addHost(ctx, quietPrompts(ctx), lower, true) }); err != nil {
+	if _, err := said(t, func() error { return addHost(ctx, quietPrompts(), lower, true) }); err != nil {
 		t.Fatalf("addHost --floor none: %v", err)
 	}
 	if h, err := client.FindHost("lower"); err != nil || h.WallFloor != "none" {
@@ -170,7 +170,7 @@ func TestHostAddPinsBestFloor(t *testing.T) {
 	tooHigh := th.ch
 	tooHigh.Name = "too-high"
 	tooHigh.WallFloor = "microvm"
-	highOut, highErr := said(t, func() error { return addHost(ctx, quietPrompts(ctx), tooHigh, true) })
+	highOut, highErr := said(t, func() error { return addHost(ctx, quietPrompts(), tooHigh, true) })
 	var ue *client.UserError
 	if !errors.As(highErr, &ue) || ue.Code != "wall_floor" {
 		t.Fatalf("addHost --floor microvm err = %v, want wall_floor", highErr)

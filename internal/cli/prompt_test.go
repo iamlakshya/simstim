@@ -360,7 +360,7 @@ func TestHostQuestionsWithInputOff(t *testing.T) {
 	if err := saveHost(context.Background(), client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}); err != nil {
 		t.Fatal(err)
 	}
-	p := quietPrompts(context.Background())
+	p := quietPrompts()
 	p.line, p.flagsAt = []string{"host", "destroy", "box"}, 3
 	err := destroyHost(context.Background(), p, "box", false, false)
 	var ue *client.UserError
@@ -390,7 +390,7 @@ func TestHostAddAsksBeforeTheHelper(t *testing.T) {
 		t.Skip("this build has no helper for linux/arm64 (run just helpers)")
 	}
 	box := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}
-	p := quietPrompts(context.Background())
+	p := quietPrompts()
 	p.line, p.flagsAt = []string{"host", "add", "box", "--no-input"}, 4
 	err := addHost(context.Background(), p, box, false)
 	var ue *client.UserError

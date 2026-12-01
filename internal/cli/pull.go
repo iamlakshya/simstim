@@ -50,51 +50,17 @@ func pullCmd() *cobra.Command {
 				return &client.UserError{Msg: "this folder is not in a git repository", Hint: "Run pull again in your clone of the repository.", Code: "not_a_repo"}
 			}
 			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-				var gitRes *client.PullBundleResult
-				if wantGit {
-					var err error
-					gitRes, err = pullGitFromSession(cmd, ctx, h, conn, s, into, repo, force, allowFlagged, includeDirty, apply)
-					if err != nil {
-						return err
-					}
-				}
-				mode := pullModeName(wantGit, apply)
-				if asJSON {
-					var convRes *schema.PullConversationResult
-					if conversation {
-						var err error
-						convRes, err = pullConversationForJSON(ctx, cmd, h, conn, s, "", pullConversationOpts{
-							Mode:         api.PullModeAsk,
-							Explicit:     true,
-							Force:        force,
-							AllowFlagged: allowFlagged,
-						})
-						if err != nil {
-							return err
-						}
-					}
-					firePullLaptopHook(ctx, cmd, h.Name, *s, mode, gitRes)
-					return printJSONCmd(cmd, mapPullResult(h.Name, *s, mode, gitRes, convRes))
-				}
-				var priorChanges []string
-				if gitRes != nil && !gitRes.NothingNew {
-					if apply {
-						priorChanges = append(priorChanges, fmt.Sprintf("applied changes from %s to the working tree", shownShort(nameOf(*s))))
-					} else {
-						priorChanges = append(priorChanges, fmt.Sprintf("updated local branch %s", shownShort(gitRes.Into)))
-					}
-				}
-				if err := offerPullConversation(ctx, cmd, h, conn, s, "", pullConversationOpts{
-					Mode:         api.PullModeAsk,
-					Explicit:     conversation,
-					Force:        force,
-					AllowFlagged: allowFlagged,
-					PriorChanges: priorChanges,
-				}); err != nil {
-					return err
-				}
-				firePullLaptopHook(ctx, cmd, h.Name, *s, mode, gitRes)
-				return nil
+				return runPullWithSession(ctx, cmd, h, conn, s, pullRunOpts{
+					wantGit:      wantGit,
+					into:         into,
+					repo:         repo,
+					force:        force,
+					allowFlagged: allowFlagged,
+					includeDirty: includeDirty,
+					apply:        apply,
+					conversation: conversation,
+					asJSON:       asJSON,
+				})
 			})
 		},
 	}
@@ -107,6 +73,61 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&conversation, "conversation", false, "bring the session's agent conversation back to this laptop without asking (conversation only unless combined with --into, --repo, --include-dirty or --apply)")
 	addJSON(cmd, &asJSON)
 	return cmd
+}
+
+type pullRunOpts struct {
+	wantGit, force, allowFlagged, includeDirty, apply, conversation, asJSON bool
+	into, repo                                                              string
+}
+
+func runPullWithSession(ctx context.Context, cmd *cobra.Command, h client.Host, conn *client.Conn, s *client.Session, o pullRunOpts) error {
+	var gitRes *client.PullBundleResult
+	if o.wantGit {
+		var err error
+		gitRes, err = pullGitFromSession(cmd, ctx, h, conn, s, o.into, o.repo, o.force, o.allowFlagged, o.includeDirty, o.apply)
+		if err != nil {
+			return err
+		}
+	}
+	mode := pullModeName(o.wantGit, o.apply)
+	if o.asJSON {
+		var convRes *schema.PullConversationResult
+		if o.conversation {
+			var err error
+			convRes, err = pullConversationForJSON(ctx, cmd, h, conn, s, "", pullConversationOpts{
+				Mode:         api.PullModeAsk,
+				Explicit:     true,
+				Force:        o.force,
+				AllowFlagged: o.allowFlagged,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		firePullLaptopHook(ctx, cmd, h.Name, *s, mode, gitRes)
+		return printJSONCmd(cmd, mapPullResult(h.Name, *s, mode, gitRes, convRes))
+	}
+	if err := offerPullConversation(ctx, cmd, h, conn, s, "", pullConversationOpts{
+		Mode:         api.PullModeAsk,
+		Explicit:     o.conversation,
+		Force:        o.force,
+		AllowFlagged: o.allowFlagged,
+		PriorChanges: pullPriorChanges(s, gitRes, o.apply),
+	}); err != nil {
+		return err
+	}
+	firePullLaptopHook(ctx, cmd, h.Name, *s, mode, gitRes)
+	return nil
+}
+
+func pullPriorChanges(s *client.Session, gitRes *client.PullBundleResult, apply bool) []string {
+	if gitRes == nil || gitRes.NothingNew {
+		return nil
+	}
+	if apply {
+		return []string{"applied changes from " + shownShort(nameOf(*s)) + " to the working tree"}
+	}
+	return []string{"updated local branch " + shownShort(gitRes.Into)}
 }
 
 func pullModeName(wantGit, apply bool) string {
@@ -184,7 +205,7 @@ func pullGitFromSession(cmd *cobra.Command, ctx context.Context, h client.Host, 
 }
 
 func pullSessionGit(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply, useBundle bool) (*client.PullBundleResult, error) {
-	settings := storeOf(cmd).LoadSettings()
+	settings := client.StoreFromContext(ctx).LoadSettings()
 	maxBytes, _, err := client.CheckPullMax(settings.Sandbox.PullMax)
 	if err != nil {
 		return nil, err

@@ -356,9 +356,6 @@ func (p *prompter) ask(ctx context.Context, q string) (string, error) {
 // askLine is ask with the line as it was typed, except for its line
 // ending.
 func (p *prompter) askLine(ctx context.Context, q string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	a, err := readLine(ctx, p.in, p.out, q)
 	if err == nil && stopped(ctx) {
 		err = errInterrupted

@@ -94,6 +94,10 @@ func TestCLIJSONOutputsValidateAgainstSchemas(t *testing.T) {
 	agentEnded(t, ended)
 	bundleDir := t.TempDir()
 	t.Chdir(bundleDir)
+	// Seed a config policy rule so `policy rm ... --dry-run` finds a matching rule.
+	if _, _, err := client.AddConfigPolicyDoorRule(context.Background(), "all", "", "allow", api.DefaultPolicyDoor, "api.example.com"); err != nil {
+		t.Fatalf("seed policy rule: %v", err)
+	}
 
 	cases := []struct {
 		schemaName string

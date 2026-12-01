@@ -114,7 +114,7 @@ func TestHostAddChecklistRow(t *testing.T) {
 	_, tr := withFake(t, nil)
 	tr.SetAgents([]api.AgentCheck{{Kind: "claude", Title: "Claude Code", Support: "first-class"}})
 	box := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}
-	errOut, err := said(t, func() error { return addHost(context.Background(), quietPrompts(context.Background()), box, false) })
+	errOut, err := said(t, func() error { return addHost(context.Background(), quietPrompts(), box, false) })
 	if err != nil || strings.Contains(errOut, "Type the numbers") || !strings.Contains(errOut, "box is ready.") {
 		t.Fatalf("input off: %v\n%s", err, errOut)
 	}
@@ -143,7 +143,7 @@ func TestHostAddCancelAfterTheInstall(t *testing.T) {
 		}
 	}
 	box := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}
-	errOut, err := said(t, func() error { return addHost(ctx, quietPrompts(ctx), box, true) })
+	errOut, err := said(t, func() error { return addHost(ctx, quietPrompts(), box, true) })
 	if !isCancel(err) || err.Error() != "Cancelled. Done before that: installed the helper on box." {
 		t.Fatalf("a cancel after the install: %v\n%s", err, errOut)
 	}

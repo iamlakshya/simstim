@@ -80,7 +80,7 @@ func sayConv(cmd *cobra.Command, format string, a ...any) {
 // confirmAndNoteCarriedConversation runs the user-facing confirmation when
 // transcript scanning finds potential pasted secrets, and prints the required
 // note that transcripts will live on the host as session data (decision 0067).
-func confirmAndNoteCarriedConversation(cmd *cobra.Command, hostName string, conv *client.PreparedConversation) error {
+func confirmAndNoteCarriedConversation(ctx context.Context, cmd *cobra.Command, hostName string, conv *client.PreparedConversation) error {
 	if conv == nil || len(conv.Files) == 0 {
 		return nil
 	}
@@ -97,7 +97,7 @@ func confirmAndNoteCarriedConversation(cmd *cobra.Command, hostName string, conv
 		}
 		fmt.Fprintf(ioOf(cmd).ErrOut, "Warning: local %s conversation files may hold pasted secrets: %s.\n",
 			conv.AgentKind, client.CleanLine(summary))
-		ok, err := p.yesNo(cmd.Context(), fmt.Sprintf("Copy this conversation to %s anyway?", shownShort(hostName)), false)
+		ok, err := p.yesNo(ctx, fmt.Sprintf("Copy this conversation to %s anyway?", shownShort(hostName)), false)
 		if err != nil {
 			return err
 		}
@@ -208,7 +208,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 		}
 	}
 
-	settings := storeOf(cmd).LoadSettings()
+	settings := client.StoreFromContext(ctx).LoadSettings()
 	maxBytes, _, err := client.CheckCPMax(settings.Sandbox.CPMax)
 	if err != nil {
 		return nil, err

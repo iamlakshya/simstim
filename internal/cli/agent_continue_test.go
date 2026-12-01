@@ -109,7 +109,7 @@ func TestConfirmAndNoteCarriedConversation(t *testing.T) {
 			Files:      []client.ConversationFile{{SrcRel: ".claude/projects/-x/a.jsonl", DestRel: ".claude/projects/-x/a.jsonl", Size: 2048}},
 			Skipped:    []string{".claude/projects/-x/link (symbolic link)"},
 		}
-		if err := confirmAndNoteCarriedConversation(cmd, "my-vps", conv); err != nil {
+		if err := confirmAndNoteCarriedConversation(cmd.Context(), cmd, "my-vps", conv); err != nil {
 			t.Fatalf("confirmAndNoteCarriedConversation clean: %v", err)
 		}
 		got := stderr.String()
@@ -131,7 +131,7 @@ func TestConfirmAndNoteCarriedConversation(t *testing.T) {
 			Files:      []client.ConversationFile{{SrcRel: ".claude/projects/-x/a.jsonl", DestRel: ".claude/projects/-x/a.jsonl", Size: 512}},
 			Findings:   []client.ConversationFinding{{Path: ".claude/projects/-x/a.jsonl", Kind: "Anthropic API key"}},
 		}
-		err := confirmAndNoteCarriedConversation(cmd, "my-vps", conv)
+		err := confirmAndNoteCarriedConversation(cmd.Context(), cmd, "my-vps", conv)
 		var ue *client.UserError
 		if !errors.As(err, &ue) || ue.Code != "copy_sensitive" || !strings.Contains(ue.Msg, "Anthropic API key") {
 			t.Fatalf("secret no-input err = %v, want copy_sensitive", err)

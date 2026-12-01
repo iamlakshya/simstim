@@ -124,22 +124,31 @@ func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun,
 		return cancelled()
 	}
 
-	unlock, err := client.LockPolicy(cmd.Context())
+	written, err := writeLearnedPolicyRules(cmd.Context(), rawSettings, chosen, picked)
 	if err != nil {
 		return err
+	}
+	pushRes, pushErr := pushPolicyAfterFileEdit(cmd.Context(), storeOf(cmd), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
+	return emitPolicyLearnResult(cmd, chosen, sessAddr, proposals, written, pushRes, pushErr, asJSON)
+}
+
+func writeLearnedPolicyRules(ctx context.Context, rawSettings client.Settings, chosen resolvedLayer, picked []learnedRule) ([]schema.PolicyRule, error) {
+	unlock, err := client.LockPolicy(ctx)
+	if err != nil {
+		return nil, err
 	}
 	defer unlock()
 
 	for _, item := range picked {
 		if lerr := client.CheckConfigLayerLock(rawSettings, nil, api.LayerKind(chosen.kind), chosen.name, "allow", api.DefaultPolicyDoor, item.Target); lerr != nil {
-			return lerr
+			return nil, lerr
 		}
 	}
-	var written []schema.PolicyRule
+	written := make([]schema.PolicyRule, 0, len(picked))
 	for _, item := range picked {
-		id, _, werr := client.AddConfigPolicyDoorRule(cmd.Context(), chosen.kind, chosen.name, "allow", api.DefaultPolicyDoor, item.Target)
+		id, _, werr := client.AddConfigPolicyDoorRule(ctx, chosen.kind, chosen.name, "allow", api.DefaultPolicyDoor, item.Target)
 		if werr != nil {
-			return werr
+			return nil, werr
 		}
 		written = append(written, schema.PolicyRule{
 			ID:     id,
@@ -149,7 +158,19 @@ func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun,
 			Layer:  chosen.label(),
 		})
 	}
-	pushRes, pushErr := pushPolicyAfterFileEdit(cmd.Context(), storeOf(cmd), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
+	return written, nil
+}
+
+func emitPolicyLearnResult(
+	cmd *cobra.Command,
+	chosen resolvedLayer,
+	sessAddr string,
+	proposals []learnedRule,
+	written []schema.PolicyRule,
+	pushRes client.PolicyPushResult,
+	pushErr error,
+	asJSON bool,
+) error {
 	if asJSON {
 		if pushErr != nil {
 			return policyPushError(pushErr, pushRes.Failed)

@@ -221,6 +221,34 @@ func RemoveConfigPolicyRule(ctx context.Context, layerKind, layerName, idOrTarge
 			Kind: KindNotFound,
 		}
 	}
+	key, out, removedTarget, ok := matchConfigPolicyRuleRemoval(netTbl, layerKind, layerName, idOrTarget)
+	if !ok {
+		return "", ruleNotFoundError(idOrTarget, layerKind, layerName)
+	}
+	if dryRun {
+		return removedTarget, nil
+	}
+	if len(out) == 0 {
+		delete(netTbl, key)
+	} else {
+		netTbl[key] = out
+	}
+	if err := saveConfigMap(ctx, doc); err != nil {
+		return "", err
+	}
+	return removedTarget, nil
+}
+
+func ruleNotFoundError(idOrTarget, layerKind, layerName string) *UserError {
+	return &UserError{
+		Msg:  fmt.Sprintf("no rule matching %q in %s", idOrTarget, formatLayerLabel(layerKind, layerName)),
+		Hint: brand.Name + " policy ls",
+		Code: "rule_not_found",
+		Kind: KindNotFound,
+	}
+}
+
+func matchConfigPolicyRuleRemoval(netTbl map[string]any, layerKind, layerName, idOrTarget string) (fieldKey string, remaining []string, removed string, found bool) {
 	want := strings.TrimSpace(idOrTarget)
 	_, _, normPush, pushErr := api.NormalizePushRepo(want)
 	fields := []struct {
@@ -234,40 +262,30 @@ func RemoveConfigPolicyRule(ctx context.Context, layerKind, layerName, idOrTarge
 		list := stringSliceFromAny(netTbl[f.key])
 		out := make([]string, 0, len(list))
 		for _, entry := range list {
-			id := api.PolicyRuleID(layerKind, layerName, f.action, f.door, entry, "")
-			matched := entry == want || strings.EqualFold(entry, want) || id == want
-			if !matched && f.door == string(api.DoorPush) && pushErr == nil {
-				if _, _, canonEntry, cerr := api.NormalizePushRepo(entry); cerr == nil && strings.EqualFold(canonEntry, normPush) {
-					matched = true
-				}
-			}
-			if removedTarget == "" && matched {
-				removedTarget = entry
+			if removed == "" && policyRuleEntryMatches(layerKind, layerName, f.action, f.door, entry, want, normPush, pushErr == nil) {
+				removed = entry
 				continue
 			}
 			out = append(out, entry)
 		}
-		if removedTarget != "" {
-			if dryRun {
-				return removedTarget, nil
-			}
-			if len(out) == 0 {
-				delete(netTbl, f.key)
-			} else {
-				netTbl[f.key] = out
-			}
-			if err := saveConfigMap(ctx, doc); err != nil {
-				return "", err
-			}
-			return removedTarget, nil
+		if removed != "" {
+			return f.key, out, removed, true
 		}
 	}
-	return "", &UserError{
-		Msg:  fmt.Sprintf("no rule matching %q in %s", idOrTarget, formatLayerLabel(layerKind, layerName)),
-		Hint: brand.Name + " policy ls",
-		Code: "rule_not_found",
-		Kind: KindNotFound,
+	return "", nil, "", false
+}
+
+func policyRuleEntryMatches(layerKind, layerName, action, door, entry, want, normPush string, hasNormPush bool) bool {
+	id := api.PolicyRuleID(layerKind, layerName, action, door, entry, "")
+	if entry == want || strings.EqualFold(entry, want) || id == want {
+		return true
 	}
+	if door == string(api.DoorPush) && hasNormPush {
+		if _, _, canonEntry, cerr := api.NormalizePushRepo(entry); cerr == nil && strings.EqualFold(canonEntry, normPush) {
+			return true
+		}
+	}
+	return false
 }
 
 // RepoOrigin returns the canonical origin name (host/owner/repo, without scheme
