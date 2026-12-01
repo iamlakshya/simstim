@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"os"
@@ -209,5 +210,53 @@ func TestGuestResumeReportsCachedHolderStatus(t *testing.T) {
 	if h.Session != "sess1234" || !h.Alive || h.State != api.StateNeedsInput ||
 		h.Source != "hook" || h.Reason != "Approve?" || !h.FullScreen {
 		t.Fatalf("resumed holder = %+v, want cached status fields preserved", h)
+	}
+}
+
+func TestHandleResumeReturnsErrorOnThawFailure(t *testing.T) {
+	opts := RunOptions{
+		SessionMount: "/fake/session",
+		FreezeFS:     func(string) (any, error) { return "handle", nil },
+		ThawFS:       func(any) error { return errors.New("FITHAW EIO") },
+	}
+	r := &runner{
+		runDir:  t.TempDir(),
+		opts:    opts,
+		holders: map[string]*managedHolder{},
+		freezer: newFSFreezer(opts),
+	}
+	resp := r.preparePause(PauseReq{FreezeMaxMS: 30000})
+	if !resp.Frozen {
+		t.Fatal("preparePause did not freeze")
+	}
+	_, perr := r.handleResume(context.Background(), ResumeReq{})
+	if perr == nil || perr.Code != "resume_failed" || !strings.Contains(perr.Message, "FITHAW EIO") {
+		t.Fatalf("handleResume on thaw error = %+v, want resume_failed mentioning FITHAW EIO", perr)
+	}
+}
+
+func TestWaitNextConnReturnsWhenAcceptNextFails(t *testing.T) {
+	r := &runner{
+		opts: RunOptions{
+			AcceptNext: func() (net.Conn, error) {
+				return nil, errors.New("vsock accept failed")
+			},
+		},
+		nextConnNotify: make(chan struct{}, 1),
+		stopCh:         make(chan struct{}),
+	}
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := r.waitNextConn(context.Background())
+		done <- ok
+	}()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("waitNextConn returned ok=true after AcceptNext error")
+		}
+	case <-time.After(1 * time.Second):
+		close(r.stopCh)
+		t.Fatal("waitNextConn hung after AcceptNext returned error")
 	}
 }

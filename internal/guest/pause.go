@@ -218,7 +218,13 @@ func (r *runner) cancelPause() *proto.Error {
 // the session CA bundle on disk, and returns all live holders.
 func (r *runner) handleResume(ctx context.Context, req ResumeReq) (*ResumeResp, *proto.Error) {
 	r.paused.Store(false)
-	_ = r.freezer.thawNow()
+	if err := r.freezer.thawNow(); err != nil {
+		return nil, &proto.Error{
+			Code:    "resume_failed",
+			Message: "thaw session filesystem: " + err.Error(),
+			Hint:    "Stop and resume the session cold.",
+		}
+	}
 	if req.HostTimeUnixNano > 0 && r.opts.MicroVM && os.Geteuid() == 0 {
 		setGuestWallTime(req.HostTimeUnixNano)
 	}
@@ -343,12 +349,24 @@ func (r *runner) waitNextConn(ctx context.Context) (net.Conn, bool) {
 		return c, true
 	}
 	r.ensurePauseAcceptor()
+	r.acceptMu.Lock()
+	closed := r.acceptClosed
+	done := r.acceptDone
+	r.acceptMu.Unlock()
+	if closed && done == nil {
+		return nil, false
+	}
 	for {
 		select {
 		case <-r.nextConnNotify:
 			if c, ok := r.takeNextConn(); ok {
 				return c, true
 			}
+		case <-done:
+			if c, ok := r.takeNextConn(); ok {
+				return c, true
+			}
+			return nil, false
 		case <-ctx.Done():
 			return nil, false
 		case <-r.stopCh:
