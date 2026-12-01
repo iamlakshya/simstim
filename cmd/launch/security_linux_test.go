@@ -365,3 +365,98 @@ func (r *recordingChownOps) ChownFile(_ *os.File, uid, gid int) error {
 	*r.calls = append(*r.calls, [2]int{uid, gid})
 	return nil
 }
+
+func TestPruneWaitsForInFlightStartAndDedupRefreshesModTime(t *testing.T) {
+	env := newTestLaunchEnv(t)
+	t.Cleanup(env.ops.closeAllLeases)
+	vmm, kernel, tools, img, agents := seedFiveStoreAssets(t, env)
+
+	// Age all 5 store files past PruneGrace (2h old).
+	shaDir := filepath.Join(env.baseDir, "store", "sha256")
+	oldTime := env.now.Add(-2 * time.Hour)
+	for _, d := range []string{vmm, kernel, tools, img, agents} {
+		if err := os.Chtimes(filepath.Join(shaDir, d), oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Launch prune concurrently while handleStart is between verifyStoreFiles
+	// and writeSessionRecord; store flock must hold prune until start finishes.
+	pruneDone := make(chan response, 1)
+	env.ops.onStartVMM = func(_ vmmLaunchParams) error {
+		go func() {
+			_, presp := env.call(t, 2000, 2000, pruneRequest{Op: opPrune}, nil)
+			pruneDone <- presp
+		}()
+		time.Sleep(60 * time.Millisecond)
+		select {
+		case presp := <-pruneDone:
+			return errors.New("prune completed before start released store lock: " + presp.Error)
+		default:
+		}
+		return nil
+	}
+
+	code, sresp := env.call(t, 1000, 1000, makeStartReq("abcd2345", "chv", vmm, kernel, tools, img, agents), nil)
+	if code != 0 || !sresp.OK {
+		t.Fatalf("start during concurrent prune = code %d resp %+v", code, sresp)
+	}
+	presp := <-pruneDone
+	if !presp.OK || presp.Removed != 0 {
+		t.Fatalf("concurrent prune = %+v, want OK with Removed=0", presp)
+	}
+	for _, d := range []string{vmm, kernel, tools, img, agents} {
+		if _, err := os.Stat(filepath.Join(shaDir, d)); err != nil {
+			t.Fatalf("store file %s disappeared after concurrent prune: %v", d, err)
+		}
+	}
+
+	// Store an extra unreferenced file, age it past PruneGrace, then re-store it
+	// (dedup hit): ModTime must refresh so prune keeps it.
+	extra := []byte("unreferenced-re-stored-asset")
+	extraSHA := shaHex(extra)
+	if c, r := env.call(t, 1000, 1000, storeRequest{Op: opStore, SHA256: extraSHA, Size: int64(len(extra))}, extra); c != 0 || !r.OK {
+		t.Fatalf("initial store extra = code %d resp %+v", c, r)
+	}
+	extraPath := filepath.Join(shaDir, extraSHA)
+	if err := os.Chtimes(extraPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if c, r := env.call(t, 1000, 1000, storeRequest{Op: opStore, SHA256: extraSHA, Size: int64(len(extra))}, extra); c != 0 || !r.OK {
+		t.Fatalf("dedup store extra = code %d resp %+v", c, r)
+	}
+	if c, r := env.call(t, 1000, 1000, pruneRequest{Op: opPrune}, nil); c != 0 || !r.OK || r.Removed != 0 {
+		t.Fatalf("prune after dedup refresh = code %d resp %+v, want Removed=0", c, r)
+	}
+	if _, err := os.Stat(extraPath); err != nil {
+		t.Fatalf("dedup-refreshed store file was pruned: %v", err)
+	}
+}
+
+func TestSessionLockTimesOutWhenHeld(t *testing.T) {
+	sessionsDir := t.TempDir()
+	lockPath := filepath.Join(sessionsDir, "aaaa1111.lock")
+	holder, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Flock(int(holder.Fd()), syscall.LOCK_UN) }()
+
+	start := time.Now()
+	lock, err := lockSession(sessionsDir, "aaaa1111", 80*time.Millisecond, osRuntimeOps{})
+	elapsed := time.Since(start)
+	if lock != nil {
+		lock.unlock()
+		t.Fatal("lockSession acquired already-held lock")
+	}
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("lockSession err = %v, want lock wait timed out", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("lockSession waited %s for 80ms timeout", elapsed)
+	}
+}

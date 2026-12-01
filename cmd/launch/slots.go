@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // slotLease is a concrete unexported native lease minted only by acquireSlot
@@ -76,14 +77,24 @@ func slotCtlLockFileName(idx int) string { return fmt.Sprintf("%02d.ctl.lock", i
 func slotJSONFileName(idx int) string    { return fmt.Sprintf("%02d.json", idx) }
 func slotRunDirName(idx int) string      { return fmt.Sprintf("%02d.run", idx) }
 
-func lockSlotControl(slotsRoot *os.Root, idx int, nonblock bool, ops runtimeOps) (*os.File, error) {
+func lockSlotControl(slotsRoot *os.Root, idx int, nonblock bool, timeout time.Duration, ops runtimeOps) (*os.File, error) {
 	name := slotCtlLockFileName(idx)
 	f, err := slotsRoot.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open slot control lock %s: %w", name, err)
 	}
 	_ = ops.ChownFile(f, 0, 0)
-	if err := ops.Flock(f, true, nonblock); err != nil {
+	if nonblock {
+		if err := ops.Flock(f, true, true); err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("flock slot control lock %s: %w", name, err)
+		}
+		return f, nil
+	}
+	if timeout <= 0 {
+		timeout = defaultLockTimeout
+	}
+	if err := flockWithDeadline(f, true, time.Now().Add(timeout), ops); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("flock slot control lock %s: %w", name, err)
 	}
@@ -189,7 +200,7 @@ type slotAttempt struct {
 }
 
 func tryAcquireOneSlot(cfg Config, slotsRoot *os.Root, idx int, curBoot string, ops runtimeOps) slotAttempt {
-	ctlFile, cerr := lockSlotControl(slotsRoot, idx, true, ops)
+	ctlFile, cerr := lockSlotControl(slotsRoot, idx, true, 0, ops)
 	if cerr != nil {
 		if errors.Is(cerr, syscall.EWOULDBLOCK) || errors.Is(cerr, syscall.EAGAIN) {
 			return slotAttempt{}

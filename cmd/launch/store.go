@@ -21,6 +21,48 @@ import (
 
 var elfMagic = []byte{0x7f, 'E', 'L', 'F'}
 
+// lockStore coordinates store/start (shared lock) and prune (exclusive lock)
+// through a root-owned flock in store/ so prune can never delete a digest
+// while another session start is verifying or publishing its session record.
+func lockStore(storeDir string, exclusive bool, timeout time.Duration, ops runtimeOps) (func(), error) {
+	if timeout <= 0 {
+		timeout = defaultLockTimeout
+	}
+	root, err := os.OpenRoot(storeDir)
+	if err != nil {
+		return nil, fmt.Errorf("open store dir: %w", err)
+	}
+	f, err := root.OpenFile(".store.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("open store lock: %w", err)
+	}
+	_ = ops.ChownFile(f, 0, 0)
+	if err := flockWithDeadline(f, exclusive, time.Now().Add(timeout), ops); err != nil {
+		_ = f.Close()
+		_ = root.Close()
+		return nil, fmt.Errorf("flock store: %w", err)
+	}
+	return func() {
+		_ = ops.Unlock(f)
+		_ = f.Close()
+		_ = root.Close()
+	}, nil
+}
+
+func readRootDirNames(root *os.Root) ([]string, error) {
+	df, err := root.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("open directory handle: %w", err)
+	}
+	names, rerr := df.Readdirnames(-1)
+	_ = df.Close()
+	if rerr != nil {
+		return nil, fmt.Errorf("read directory entries: %w", rerr)
+	}
+	return names, nil
+}
+
 func handleStore(cfg Config, br *bufio.Reader, req storeRequest) response {
 	ops := cfg.runtimeOps()
 	if _, err := resolveCallerIdentity(cfg); err != nil {
@@ -71,9 +113,18 @@ func handleStore(cfg Config, br *bufio.Reader, req storeRequest) response {
 		return errResp(err.Error())
 	}
 
+	unlockStore, err := lockStore(storeDir, false, cfg.lockTimeout(), ops)
+	if err != nil {
+		return errResp(err.Error())
+	}
+	defer unlockStore()
+
 	// If the verified digest is already present in sha256/, keep the existing
-	// read-only inode intact and discard the staging file cleanly.
+	// read-only inode intact, refresh its ModTime so prune grace resets, and
+	// discard the staging file cleanly.
 	if fi, serr := shaRoot.Lstat(req.SHA256); serr == nil && fi.Mode().IsRegular() {
+		now := cfg.now()
+		_ = os.Chtimes(filepath.Join(shaDir, req.SHA256), now, now)
 		_ = inRoot.Remove(tmpName)
 		staged = true
 		return response{OK: true, SHA256: req.SHA256}
@@ -152,6 +203,12 @@ func handlePrune(cfg Config, req pruneRequest) response {
 	if _, err := resolveCallerIdentity(cfg); err != nil {
 		return errCodeResp("launcher_refused", err.Error())
 	}
+	unlockStore, err := lockStore(cfg.storeDir(), true, cfg.lockTimeout(), ops)
+	if err != nil {
+		return errResp(err.Error())
+	}
+	defer unlockStore()
+
 	pinned := make(map[string]bool, len(req.Keep)+16)
 	for _, d := range req.Keep {
 		pinned[d] = true
@@ -170,14 +227,13 @@ func handlePrune(cfg Config, req pruneRequest) response {
 	}
 	defer shaRoot.Close()
 
-	entries, err := os.ReadDir(shaDir)
+	names, err := readRootDirNames(shaRoot)
 	if err != nil {
 		return errResp(fmt.Sprintf("read store sha256 dir: %v", err))
 	}
 	cutoff := cfg.now().Add(-cfg.pruneGrace())
 	removed := 0
-	for _, e := range entries {
-		name := e.Name()
+	for _, name := range names {
 		if !launch.IsLowerSHA256Hex(name) || pinned[name] {
 			continue
 		}
@@ -206,12 +262,11 @@ func collectAllSessionDigests(sessionsDir string, dst map[string]bool) error {
 	}
 	defer sessRoot.Close()
 
-	entries, err := os.ReadDir(sessionsDir)
+	names, err := readRootDirNames(sessRoot)
 	if err != nil {
 		return fmt.Errorf("read sessions dir: %w", err)
 	}
-	for _, e := range entries {
-		name := e.Name()
+	for _, name := range names {
 		if !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
 			continue
 		}

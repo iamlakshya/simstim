@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
@@ -17,7 +18,7 @@ func handleStart(cfg Config, req startRequest) response {
 		return errCodeResp("launcher_refused", err.Error())
 	}
 
-	lock, err := lockSession(cfg.sessionsDir(), req.Session, ops)
+	lock, err := lockSession(cfg.sessionsDir(), req.Session, cfg.lockTimeout(), ops)
 	if err != nil {
 		return errResp(err.Error())
 	}
@@ -33,6 +34,12 @@ func handleStart(cfg Config, req startRequest) response {
 	if hasExisting && existing.Slot != "" && existing.SlotIndex >= 0 && sessionSlotStillRunning(cfg.slotsDir(), existing.SlotIndex, req.Session, ops) {
 		return errCodeResp("launcher_refused", fmt.Sprintf("session %s is already running in slot %s", req.Session, existing.Slot))
 	}
+
+	unlockStore, err := lockStore(cfg.storeDir(), false, cfg.lockTimeout(), ops)
+	if err != nil {
+		return errResp(err.Error())
+	}
+	defer unlockStore()
 
 	vmmPath, kernelPath, toolsPath, imagePath, agentsPath, err := verifyStoreFiles(cfg.storeDir(), req)
 	if err != nil {
@@ -200,7 +207,7 @@ func handlePrepare(cfg Config, req sessionRequest) response {
 		return errCodeResp("launcher_refused", err.Error())
 	}
 
-	lock, err := lockSession(cfg.sessionsDir(), req.Session, ops)
+	lock, err := lockSession(cfg.sessionsDir(), req.Session, cfg.lockTimeout(), ops)
 	if err != nil {
 		return errResp(err.Error())
 	}
@@ -259,7 +266,7 @@ func handleKill(cfg Config, req sessionRequest) response {
 		return errCodeResp("launcher_refused", err.Error())
 	}
 
-	lock, err := lockSession(cfg.sessionsDir(), req.Session, ops)
+	lock, err := lockSession(cfg.sessionsDir(), req.Session, cfg.lockTimeout(), ops)
 	if err != nil {
 		return errResp(err.Error())
 	}
@@ -276,7 +283,7 @@ func handleKill(cfg Config, req sessionRequest) response {
 		return errCodeResp("launcher_refused", fmt.Sprintf("session %s belongs to another user", req.Session))
 	}
 
-	if err := stopSessionSlot(&rec, cfg.slotsDir(), ops); err != nil {
+	if err := stopSessionSlot(&rec, cfg.slotsDir(), cfg.lockTimeout(), ops); err != nil {
 		return errCodeResp("launcher_refused", err.Error())
 	}
 	if err := writeSessionRecord(cfg.sessionsDir(), req.Session, rec, ops); err != nil {
@@ -292,7 +299,7 @@ func handleDestroy(cfg Config, req sessionRequest) response {
 		return errCodeResp("launcher_refused", err.Error())
 	}
 
-	lock, err := lockSession(cfg.sessionsDir(), req.Session, ops)
+	lock, err := lockSession(cfg.sessionsDir(), req.Session, cfg.lockTimeout(), ops)
 	if err != nil {
 		return errResp(err.Error())
 	}
@@ -309,7 +316,7 @@ func handleDestroy(cfg Config, req sessionRequest) response {
 		return errCodeResp("launcher_refused", fmt.Sprintf("session %s belongs to another user", req.Session))
 	}
 
-	if err := stopSessionSlot(&rec, cfg.slotsDir(), ops); err != nil {
+	if err := stopSessionSlot(&rec, cfg.slotsDir(), cfg.lockTimeout(), ops); err != nil {
 		return errCodeResp("launcher_refused", err.Error())
 	}
 
@@ -333,12 +340,12 @@ func handleDestroy(cfg Config, req sessionRequest) response {
 	return response{OK: true}
 }
 
-func stopSessionSlot(rec *sessionRecord, slotsDir string, ops runtimeOps) error {
+func stopSessionSlot(rec *sessionRecord, slotsDir string, lockTimeout time.Duration, ops runtimeOps) error {
 	if rec.Slot == "" && rec.SlotIndex < 0 {
 		return nil
 	}
 	if rec.SlotIndex >= 0 {
-		if err := stopOwnedSlotLocked(rec, slotsDir, ops); err != nil {
+		if err := stopOwnedSlotLocked(rec, slotsDir, lockTimeout, ops); err != nil {
 			return err
 		}
 	}
@@ -352,14 +359,14 @@ func stopSessionSlot(rec *sessionRecord, slotsDir string, ops runtimeOps) error 
 	return nil
 }
 
-func stopOwnedSlotLocked(rec *sessionRecord, slotsDir string, ops runtimeOps) error {
+func stopOwnedSlotLocked(rec *sessionRecord, slotsDir string, lockTimeout time.Duration, ops runtimeOps) error {
 	slotsRoot, err := os.OpenRoot(slotsDir)
 	if err != nil {
 		return fmt.Errorf("open slots dir: %w", err)
 	}
 	defer slotsRoot.Close()
 
-	ctlFile, err := lockSlotControl(slotsRoot, rec.SlotIndex, false, ops)
+	ctlFile, err := lockSlotControl(slotsRoot, rec.SlotIndex, false, lockTimeout, ops)
 	if err != nil {
 		return fmt.Errorf("lock slot control %d: %w", rec.SlotIndex, err)
 	}

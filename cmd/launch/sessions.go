@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
+	"time"
 )
 
 type sessionRecord struct {
@@ -46,11 +48,34 @@ func (l *sessionLock) unlock() {
 	}
 }
 
-// lockSession acquires flock(LOCK_EX) on sessions/<id>.lock and verifies that
-// the locked file descriptor's inode still matches sessions/<id>.lock so that
-// a concurrent destroy cannot create two active locks on different inodes for
-// the same session ID (ADR 0043, isolation spec 21.9).
-func lockSession(sessionsDir, id string, ops runtimeOps) (*sessionLock, error) {
+// flockWithDeadline acquires flock(LOCK_EX|LOCK_NB or LOCK_SH|LOCK_NB) with
+// bounded retries until deadline so a stalled process can never hang another
+// launcher invocation indefinitely.
+func flockWithDeadline(f *os.File, exclusive bool, deadline time.Time, ops runtimeOps) error {
+	for {
+		err := ops.Flock(f, exclusive, true)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			return fmt.Errorf("flock: %w", err)
+		}
+		if !time.Now().Before(deadline) {
+			return errors.New("lock wait timed out")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// lockSession acquires flock(LOCK_EX) on sessions/<id>.lock within timeout and
+// verifies that the locked file descriptor's inode still matches
+// sessions/<id>.lock so that a concurrent destroy cannot create two active
+// locks on different inodes for the same session ID (ADR 0043, spec 21.9).
+func lockSession(sessionsDir, id string, timeout time.Duration, ops runtimeOps) (*sessionLock, error) {
+	if timeout <= 0 {
+		timeout = defaultLockTimeout
+	}
+	deadline := time.Now().Add(timeout)
 	root, err := os.OpenRoot(sessionsDir)
 	if err != nil {
 		return nil, fmt.Errorf("open sessions dir: %w", err)
@@ -63,7 +88,7 @@ func lockSession(sessionsDir, id string, ops runtimeOps) (*sessionLock, error) {
 			return nil, fmt.Errorf("open session lock %s: %w", id, err)
 		}
 		_ = ops.ChownFile(f, 0, 0)
-		if err := ops.Flock(f, true, false); err != nil {
+		if err := flockWithDeadline(f, true, deadline, ops); err != nil {
 			_ = f.Close()
 			_ = root.Close()
 			return nil, fmt.Errorf("flock session %s: %w", id, err)
@@ -84,9 +109,9 @@ func lockSession(sessionsDir, id string, ops runtimeOps) (*sessionLock, error) {
 	return nil, fmt.Errorf("could not acquire stable lock for session %s", id)
 }
 
-func lockTwoSessions(sessionsDir, a, b string, ops runtimeOps) (unlock func(), err error) {
+func lockTwoSessions(sessionsDir, a, b string, timeout time.Duration, ops runtimeOps) (unlock func(), err error) {
 	if a == b {
-		l, err := lockSession(sessionsDir, a, ops)
+		l, err := lockSession(sessionsDir, a, timeout, ops)
 		if err != nil {
 			return nil, err
 		}
@@ -96,11 +121,11 @@ func lockTwoSessions(sessionsDir, a, b string, ops runtimeOps) (unlock func(), e
 	if second < first {
 		first, second = second, first
 	}
-	l1, err := lockSession(sessionsDir, first, ops)
+	l1, err := lockSession(sessionsDir, first, timeout, ops)
 	if err != nil {
 		return nil, err
 	}
-	l2, err := lockSession(sessionsDir, second, ops)
+	l2, err := lockSession(sessionsDir, second, timeout, ops)
 	if err != nil {
 		l1.unlock()
 		return nil, err
@@ -160,7 +185,7 @@ func handleCopy(cfg Config, req copyRequest) response {
 	fromSess, fromRel, fromIsCP := resolveSessionDiskPath(req.From)
 	toSess, toRel, toIsCP := resolveSessionDiskPath(req.To)
 
-	unlock, err := lockTwoSessions(cfg.sessionsDir(), fromSess, toSess, ops)
+	unlock, err := lockTwoSessions(cfg.sessionsDir(), fromSess, toSess, cfg.lockTimeout(), ops)
 	if err != nil {
 		return errResp(err.Error())
 	}

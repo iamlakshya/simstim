@@ -28,15 +28,18 @@ type Config struct {
 	Signers        string
 	Namespace      string
 
-	BaseDir    string
-	SlotCount  int
-	SlotPrefix string
-	CallerUID  int
-	CallerGID  int
-	PruneGrace time.Duration
-	Now        func() time.Time
-	Ops        runtimeOps
+	BaseDir     string
+	SlotCount   int
+	SlotPrefix  string
+	CallerUID   int
+	CallerGID   int
+	PruneGrace  time.Duration
+	LockTimeout time.Duration
+	Now         func() time.Time
+	Ops         runtimeOps
 }
+
+const defaultLockTimeout = 30 * time.Second
 
 func defaultConfig() Config {
 	return Config{
@@ -49,6 +52,7 @@ func defaultConfig() Config {
 		SlotCount:      launch.SlotCount,
 		SlotPrefix:     launch.SlotAccountPrefix(),
 		PruneGrace:     time.Hour,
+		LockTimeout:    defaultLockTimeout,
 		Now:            time.Now,
 		Ops:            defaultRuntimeOps(),
 	}
@@ -86,6 +90,13 @@ func (c Config) pruneGrace() time.Duration {
 		return c.PruneGrace
 	}
 	return time.Hour
+}
+
+func (c Config) lockTimeout() time.Duration {
+	if c.LockTimeout > 0 {
+		return c.LockTimeout
+	}
+	return defaultLockTimeout
 }
 
 func (c Config) now() time.Time {
