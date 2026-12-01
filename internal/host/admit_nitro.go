@@ -2,9 +2,11 @@ package host
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -61,18 +63,27 @@ type nitroFootprint struct {
 	startingBytes int64
 }
 
-func reservedNitroFootprint(boot, excludeID string, now time.Time) nitroFootprint {
+func reservedNitroFootprint(boot, excludeID string, now time.Time) (nitroFootprint, error) {
 	var fp nitroFootprint
 	entries, err := os.ReadDir(paths.SessionsDir())
 	if err != nil {
-		return fp
+		if errors.Is(err, os.ErrNotExist) {
+			return fp, nil
+		}
+		return nitroFootprint{}, fmt.Errorf("read sessions directory for Nitro admission: %w", err)
 	}
 	for _, e := range entries {
-		if !e.IsDir() || e.Name() == excludeID {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || e.Name() == excludeID {
 			continue
 		}
 		other, err := LoadManifest(e.Name())
-		if err != nil || !isNitro(other) || !countsTowardAdmission(other, boot, now) {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nitroFootprint{}, fmt.Errorf("read session %s manifest for Nitro admission: %w", e.Name(), err)
+		}
+		if !isNitro(other) || !countsTowardAdmission(other, boot, now) {
 			continue
 		}
 		fp.usedCPUs += nitroManifestCPUs(other)
@@ -85,7 +96,7 @@ func reservedNitroFootprint(boot, excludeID string, now time.Time) nitroFootprin
 			}
 		}
 	}
-	return fp
+	return fp, nil
 }
 
 // checkNitroAdmission enforces the three AWS Nitro Sandboxes admission limits
@@ -99,7 +110,12 @@ func checkNitroAdmission(m *Manifest, boot string, now time.Time, needed int64) 
 		return nil
 	}
 	st := readNitroAdmitState()
-	fp := reservedNitroFootprint(boot, m.ID, now)
+	fp, err := reservedNitroFootprint(boot, m.ID, now)
+	if err != nil {
+		return UserError("host_unreadable",
+			fmt.Sprintf("could not check existing Nitro sandboxes before admitting %s: %v", m.ID, err),
+			fmt.Sprintf("Inspect %s on the host and run %s doctor.", paths.SessionsDir(), brand.Name))
+	}
 
 	if err := checkNitroVCPUBudget(m, st.HostCPUs, fp.usedCPUs); err != nil {
 		return err

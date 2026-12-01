@@ -3,6 +3,7 @@ package host
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -183,7 +184,7 @@ func sameSessionHelperProcess(m *Manifest) bool {
 	if m.HolderBinary == "" {
 		return false
 	}
-	target, err := os.Readlink("/proc/" + strconv.Itoa(m.Run.HolderPID) + "/exe")
+	target, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(m.Run.HolderPID), "exe"))
 	if err != nil {
 		return false
 	}

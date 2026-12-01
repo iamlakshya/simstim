@@ -50,6 +50,19 @@ func TestAdmitFailsClosedAndFactsWarnsOnCorruptManifest(t *testing.T) {
 		t.Fatalf("admitSandbox err = %#v, want proto.Error{Code:host_unreadable} with hint", err)
 	}
 
+	nitroCand := &Manifest{
+		ID:     "nitr2345",
+		Name:   "nitr",
+		Agent:  AgentInfo{Kind: "shell"},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: "nitro"},
+		Limits: Limits{MemoryMax: 1 << 30, CPUs: 2},
+	}
+	nitroErr := checkNitroAdmission(nitroCand, BootID(), time.Now().UTC(), 1<<30)
+	var npe *proto.Error
+	if !errors.As(nitroErr, &npe) || npe.Code != "host_unreadable" || npe.Hint == "" {
+		t.Fatalf("checkNitroAdmission err = %#v, want proto.Error{Code:host_unreadable} with hint", nitroErr)
+	}
+
 	facts := Facts()
 	found := false
 	for _, h := range facts.Health {

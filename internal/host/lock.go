@@ -163,26 +163,9 @@ func lockFileWait(lockPath string, d time.Duration, busyErr error) (unlock func(
 	if err := paths.EnsurePrivateDir(filepath.Dir(lockPath)); err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(d)
-	for {
-		f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("open lock %s: %w", lockPath, err)
-		}
-		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			return func() {
-				_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-				_ = f.Close()
-			}, nil
-		}
-		_ = f.Close()
-		if !errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, fmt.Errorf("lock %s: %w", lockPath, err)
-		}
-		if d <= 0 || !time.Now().Before(deadline) {
-			return nil, busyErr
-		}
-		time.Sleep(20 * time.Millisecond)
+	unlock, err = flockPathWait(context.Background(), lockPath, d, 20*time.Millisecond, true)
+	if errors.Is(err, errLockBusy) {
+		return nil, busyErr
 	}
+	return unlock, err
 }
