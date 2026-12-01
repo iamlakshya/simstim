@@ -76,6 +76,21 @@ func (s *Supervisor) step() {
 		s.audit.Record(AuditEntry{Event: "link_silent", Session: s.id})
 		s.alertEvent(alerts.LinkSilent)
 	}
+	if aerr, ok := s.audit.TakePendingAlert(); ok {
+		reason := "audit log write failed: " + api.CleanText(aerr.Error(), 120)
+		if s.alerts != nil {
+			ev := s.makeAlert(alerts.HealthDegraded)
+			ev.Reason = reason
+			s.alerts.Notify(ev)
+		}
+		fx.recordWatch(api.WatchEvent{
+			Event:   api.EventSandboxError,
+			Session: s.id,
+			Name:    s.m.Name,
+			Agent:   s.m.Agent.Kind,
+			Reason:  reason,
+		})
+	}
 	dirty := s.dirty
 	s.dirty = false
 	ended := s.ended

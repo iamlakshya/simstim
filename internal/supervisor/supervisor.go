@@ -258,6 +258,7 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 		ctlDone:     make(chan struct{}),
 		acceptDone:  make(chan struct{}),
 	}
+	s.audit.SetErrorHandler(s.handleAuditError)
 	s.log.Info("supervisor starting", "session", id, "version", version.Version)
 	defer s.closeAllSetupLogs()
 	s.recordPreBootMemoryFallback(opt.MemoryFallbackReason)
