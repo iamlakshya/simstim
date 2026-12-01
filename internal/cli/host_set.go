@@ -38,7 +38,7 @@ func hostSetCmd() *cobra.Command {
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) < 2 {
-				h, err := client.FindHost(args[0])
+				h, err := storeOf(cmd).FindHost(args[0])
 				if err != nil {
 					return err
 				}

@@ -51,7 +51,7 @@ func hostUpgradeCmd() *cobra.Command {
 }
 
 func runHostUpgrade(ctx context.Context, cmd *cobra.Command, name, imagesMode string, withFeed, asJSON bool) error {
-	h, err := client.FindHost(name)
+	h, err := storeOf(cmd).FindHost(name)
 	if err != nil {
 		return err
 	}

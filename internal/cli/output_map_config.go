@@ -210,10 +210,6 @@ func mapConfigReport(rep configReport) schema.ConfigCheckResult {
 	return rep.ToSchema()
 }
 
-func imageMadeOn(rec api.ImageRecord, hostName string) string {
-	return imageMadeOnWithIndex(client.DefaultStore().LoadSavedImageIndex(), rec, hostName)
-}
-
 func imageMadeOnWithIndex(idx client.SavedImageIndex, rec api.ImageRecord, hostName string) string {
 	if rec.Saved && hostName != "" {
 		return hostName
@@ -225,14 +221,6 @@ func imageMadeOnWithIndex(idx client.SavedImageIndex, rec api.ImageRecord, hostN
 		return hostName
 	}
 	return ""
-}
-
-func mapImageRecord(rec api.ImageRecord) schema.ImageRecord {
-	return mapImageRecordForHost(rec, "")
-}
-
-func mapImageRecordForHost(rec api.ImageRecord, hostName string) schema.ImageRecord {
-	return mapImageRecordForHostWithIndex(client.DefaultStore().LoadSavedImageIndex(), rec, hostName)
 }
 
 func mapImageRecordForHostWithIndex(idx client.SavedImageIndex, rec api.ImageRecord, hostName string) schema.ImageRecord {
@@ -251,10 +239,6 @@ func mapImageRecordForHostWithIndex(idx client.SavedImageIndex, rec api.ImageRec
 		Saved:          rec.Saved || madeOn != "",
 		MadeOn:         madeOn,
 	}
-}
-
-func mapImageRecordsForHost(in []api.ImageRecord, hostName string) []schema.ImageRecord {
-	return mapImageRecordsForHostWithIndex(client.DefaultStore().LoadSavedImageIndex(), in, hostName)
 }
 
 func mapImageRecordsForHostWithIndex(idx client.SavedImageIndex, in []api.ImageRecord, hostName string) []schema.ImageRecord {
