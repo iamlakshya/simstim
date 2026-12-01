@@ -3,8 +3,10 @@
 package guest
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +16,8 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func writeStubGuestHolder(t *testing.T, dir, name, script string) string {
@@ -261,5 +265,99 @@ while true; do sleep 0.05; done
 	}
 	if got := envLookup(cfg2.Manifest.Env, "BASE_MARKER"); got != "kept" {
 		t.Errorf("sess2222 BASE_MARKER = %q, want kept (baseEnv was wiped)", got)
+	}
+}
+
+func TestStartHolderForwardsEventsAndKeepsSSHAgentAliveAfterReturn(t *testing.T) {
+	t.Setenv("HOME", os.Getenv("HOME"))
+	// Short directory path so ssh-agent.sock stays within Unix socket length limits.
+	tmp := testhome.TempDir(t, "gs")
+	runDir := filepath.Join(tmp, "r")
+	home := filepath.Join(tmp, "h")
+	for _, d := range []string{runDir, home} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Stub emits started immediately, waits briefly so startHolder has returned
+	// and finishStart() has cancelled startCtx, then emits an exited event.
+	stub := writeStubGuestHolder(t, tmp, "stub-holder", `#!/bin/sh
+printf '{"type":"started","holder_pid":%d,"agent_pid":%d,"cols":80,"rows":24}\n' "$$" "$$" >&3
+sleep 0.1
+printf '{"type":"exited","session":"sess3333","code":0}\n' >&3
+`)
+	t.Setenv(brand.Env("GUEST_HELPER"), stub)
+
+	ctlR, ctlW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctlR.Close()
+	defer ctlW.Close()
+
+	runCtx, runCancel := context.WithCancel(t.Context())
+	defer runCancel()
+
+	r := &runner{
+		runDir:         runDir,
+		ctlW:           proto.NewWriter(ctlW),
+		holders:        map[string]*managedHolder{},
+		managed:        map[int]struct{}{},
+		execs:          map[string]*pendingExec{},
+		freezer:        newFSFreezer(RunOptions{}),
+		shutdownDone:   make(chan struct{}),
+		nextConnNotify: make(chan struct{}, 1),
+		stopCh:         make(chan struct{}),
+	}
+	defer func() {
+		r.closeSSHAgent()
+		r.shutdown(time.Second)
+	}()
+
+	replied := make(chan struct{})
+	_, perr := r.startHolder(runCtx, StartReq{
+		Session:  "sess3333",
+		Agent:    "shell",
+		Argv:     []string{"/bin/sh"},
+		Cwd:      tmp,
+		SSHAgent: true,
+		Env:      []string{"HOME=" + home, "PATH=/usr/bin:/bin"},
+	}, replied)
+	close(replied)
+	if perr != nil {
+		t.Fatalf("startHolder failed: %+v", perr)
+	}
+
+	// SSHAgentBridge must remain alive after startHolder returns.
+	agentConn, err := net.DialTimeout("unix", SSHAgentSocketPath(runDir), 2*time.Second)
+	if err != nil {
+		t.Fatalf("ssh-agent socket closed after startHolder returned: %v", err)
+	}
+	_ = agentConn.Close()
+
+	// Post-start holder events must still be forwarded to ctlW after startHolder returns.
+	evCh := make(chan Event, 1)
+	go func() {
+		rd := bufio.NewReader(ctlR)
+		for {
+			f, rerr := proto.Read(rd)
+			if rerr != nil {
+				return
+			}
+			var ev Event
+			if json.Unmarshal(f.Payload, &ev) == nil && ev.Type == "exited" {
+				evCh <- ev
+				return
+			}
+		}
+	}()
+	select {
+	case ev := <-evCh:
+		if ev.Session != "sess3333" {
+			t.Fatalf("exited event session = %q, want sess3333", ev.Session)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for post-start exited event after startHolder returned")
 	}
 }

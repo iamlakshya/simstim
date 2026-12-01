@@ -234,6 +234,10 @@ func (r *runner) OpenAgent(ctx context.Context) (*link.Stream, error) {
 
 func (r *runner) ensureSSHAgent(ctx context.Context) (string, error) {
 	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		return "", errors.New("guest ssh-agent: sandbox is shutting down")
+	}
 	if r.sshAgent != nil {
 		p := r.sshAgent.Path()
 		r.mu.Unlock()
@@ -247,6 +251,11 @@ func (r *runner) ensureSSHAgent(ctx context.Context) (string, error) {
 		return "", err
 	}
 	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		_ = br.Close()
+		return "", errors.New("guest ssh-agent: sandbox is shutting down")
+	}
 	if r.sshAgent != nil {
 		existing := r.sshAgent.Path()
 		r.mu.Unlock()
