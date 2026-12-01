@@ -3,12 +3,9 @@ package grant
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"strconv"
 	"strings"
-
-	"golang.org/x/net/idna"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -60,104 +57,30 @@ func CheckDoor(door string) bool {
 // RFC 1918 addresses (in 10/8, 172.16/12 or 192.168/16) pass CheckHost with
 // Private=true; callers enforce host-trust gating via CheckHostGrantGate.
 func CheckHost(raw string, isDeny, allowIDN bool) (HostCheckResult, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return HostCheckResult{}, &TargetError{
-			Code:    "bad_rule",
-			Message: "network target is empty",
-			Hint:    "Pass a host such as api.example.com or 203.0.113.7:5432.",
-		}
+	parsed, te := parseNetTarget(raw, parseTargetOptions{
+		isDeny:   isDeny,
+		allowIDN: allowIDN,
+	})
+	if te != nil {
+		return HostCheckResult{}, te
 	}
-
-	method, rest, err := splitMethod(s)
-	if err != nil {
-		return HostCheckResult{}, err
+	host := parsed.Host
+	if parsed.Kind == NetRuleWildcardHost {
+		host = "*." + host
 	}
-	targetPart, pathPart, err := splitPath(rest)
-	if err != nil {
-		return HostCheckResult{}, err
-	}
-	hostPart, port, hasPort, err := splitRuleHostPort(targetPart, isDeny)
-	if err != nil {
-		return HostCheckResult{}, err
-	}
-
-	// IP address or CIDR prefix (including RFC 1918 LAN targets).
-	if pfx, ok, err := parseIPOrCIDR(hostPart); err != nil {
-		return HostCheckResult{}, err
-	} else if ok {
-		return HostCheckResult{
-			Canonical: s,
-			Method:    method,
-			Host:      hostPart,
-			Port:      port,
-			HasPort:   hasPort,
-			Path:      pathPart,
-			Prefix:    pfx,
-			IsIP:      true,
-			Private:   isPrivatePrefix(pfx),
-		}, nil
-	}
-
-	wildcard := false
-	rawHost := hostPart
-	if strings.HasPrefix(rawHost, "*.") {
-		wildcard = true
-		rawHost = rawHost[2:]
-	}
-
-	// Detect non-ASCII / internationalised domain names (spec 9.3 grant_idn).
-	asciiHost := rawHost
-	if hasNonASCII(rawHost) {
-		conv, ierr := idna.Lookup.ToASCII(strings.TrimSuffix(rawHost, "."))
-		if ierr != nil || conv == "" {
-			return HostCheckResult{}, &TargetError{
-				Code:    "bad_rule",
-				Message: fmt.Sprintf("%q is not a valid internationalised domain name", rawHost),
-				Hint:    "Pass a valid DNS host name.",
-			}
-		}
-		if !allowIDN {
-			return HostCheckResult{}, &TargetError{
-				Code:    "grant_idn",
-				Message: fmt.Sprintf("%s holds characters that are not Latin; its ASCII form is %s", rawHost, conv),
-				Hint:    "Type the name as you mean it, with --idn.",
-			}
-		}
-		asciiHost = conv
-	}
-
-	norm, err := normalizeHostName(asciiHost)
-	if err != nil {
-		return HostCheckResult{}, err
-	}
-	if wildcard {
-		if _, ipErr := netip.ParseAddr(norm); ipErr == nil {
-			return HostCheckResult{}, &TargetError{
-				Code:    "bad_rule",
-				Message: fmt.Sprintf("wildcard %q cannot match an IP address", raw),
-				Hint:    "Use a CIDR prefix instead, such as 203.0.113.0/24.",
-			}
-		}
-		if !isDeny && IsSharedSuffix(norm) {
-			return HostCheckResult{}, &TargetError{
-				Code:    "grant_wildcard",
-				Message: "*." + norm + " covers sites of many owners",
-				Hint:    "Grant the one host you need, such as myapp." + norm + ".",
-			}
-		}
-		norm = "*." + norm
-	}
-
+	isIP := parsed.Kind == NetRulePrefix
 	return HostCheckResult{
-		Canonical: formatCanonicalTarget(method, norm, port, hasPort, pathPart),
-		Method:    method,
-		Host:      norm,
-		Port:      port,
-		HasPort:   hasPort,
-		Path:      pathPart,
-		Wildcard:  wildcard,
-		ASCIIHost: asciiHost,
+		Canonical: parsed.Canonical,
+		Method:    parsed.Method,
+		Host:      host,
+		Port:      parsed.Port,
+		HasPort:   parsed.HasPort,
+		Path:      parsed.Path,
+		Wildcard:  parsed.Kind == NetRuleWildcardHost,
+		Prefix:    parsed.Prefix,
+		IsIP:      isIP,
+		Private:   isIP && isPrivatePrefix(parsed.Prefix),
+		ASCIIHost: parsed.ASCIIHost,
 	}, nil
 }
 
@@ -233,164 +156,6 @@ func CheckDoorTarget(door, target string, isDeny, allowIDN bool) (HostCheckResul
 	}
 }
 
-func formatCanonicalTarget(method, host string, port int, hasPort bool, path string) string {
-	var b strings.Builder
-	if method != "" {
-		b.WriteString(method)
-		b.WriteByte(' ')
-	}
-	b.WriteString(host)
-	if hasPort && port > 0 {
-		fmt.Fprintf(&b, ":%d", port)
-	}
-	b.WriteString(path)
-	return b.String()
-}
-
-func splitMethod(s string) (method, rest string, err error) {
-	first, after, hasSpace := strings.Cut(s, " ")
-	if !hasSpace {
-		return "", s, nil
-	}
-	after = strings.TrimSpace(after)
-	if after == "" || strings.ContainsAny(after, " \t") {
-		return "", "", &TargetError{
-			Code:    "bad_rule",
-			Message: fmt.Sprintf("invalid network rule %q", s),
-			Hint:    `Use "METHOD host/path" such as "GET api.example.com/v1/*".`,
-		}
-	}
-	m := strings.ToUpper(strings.TrimSpace(first))
-	switch m {
-	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS":
-		return m, after, nil
-	default:
-		return "", "", &TargetError{
-			Code:    "bad_rule",
-			Message: fmt.Sprintf("unsupported HTTP method %q in rule %q", first, s),
-			Hint:    "Use GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS.",
-		}
-	}
-}
-
-func splitPath(s string) (target, pathPat string, err error) {
-	slash := strings.IndexByte(s, '/')
-	if slash < 0 {
-		return s, "", nil
-	}
-	if isCIDRNotation(s) {
-		return s, "", nil
-	}
-	left, right := s[:slash], s[slash:]
-	if left == "" {
-		return "", "", &TargetError{
-			Code:    "bad_rule",
-			Message: fmt.Sprintf("missing host before path in rule %q", s),
-			Hint:    "Name a host before the path, such as api.example.com" + right + ".",
-		}
-	}
-	if strings.ContainsAny(right, "?#\\\r\n\x00") {
-		return "", "", &TargetError{
-			Code:    "bad_rule",
-			Message: fmt.Sprintf("invalid path pattern %q", right),
-			Hint:    "Match canonical paths without query strings, fragments or control characters.",
-		}
-	}
-	for seg := range strings.SplitSeq(right, "/") {
-		if seg == "." || seg == ".." {
-			return "", "", &TargetError{
-				Code:    "bad_rule",
-				Message: fmt.Sprintf("path pattern %q cannot contain '.' or '..'", right),
-				Hint:    "Write a canonical path pattern.",
-			}
-		}
-	}
-	return left, right, nil
-}
-
-func isCIDRNotation(s string) bool {
-	if strings.Count(s, "/") != 1 {
-		return false
-	}
-	hostPart, _, _, err := splitRuleHostPort(s, true)
-	if err != nil {
-		return false
-	}
-	_, err = parseCIDRPrefix(hostPart)
-	return err == nil
-}
-
-func splitRuleHostPort(s string, isDeny bool) (host string, port int, hasPort bool, err error) {
-	defaultPort := 443
-	if isDeny {
-		defaultPort = 0
-	}
-	if strings.HasPrefix(s, "[") {
-		if h, p, serr := net.SplitHostPort(s); serr == nil {
-			pn, perr := parseTCPPort(p)
-			return h, pn, true, perr
-		}
-		if strings.HasSuffix(s, "]") {
-			return s[1 : len(s)-1], defaultPort, false, nil
-		}
-		return "", 0, false, &TargetError{
-			Code:    "bad_rule",
-			Message: fmt.Sprintf("invalid IPv6 target %q", s),
-			Hint:    "Wrap IPv6 addresses in brackets, such as [2001:db8::1]:443.",
-		}
-	}
-	if strings.Count(s, ":") > 1 {
-		return s, defaultPort, false, nil
-	}
-	if i := strings.LastIndexByte(s, ':'); i >= 0 {
-		pn, perr := parseTCPPort(s[i+1:])
-		if perr != nil {
-			return "", 0, false, perr
-		}
-		return s[:i], pn, true, nil
-	}
-	return s, defaultPort, false, nil
-}
-
-func parseTCPPort(s string) (int, error) {
-	p, err := strconv.Atoi(s)
-	if err != nil || p < 1 || p > 65535 {
-		return 0, &TargetError{
-			Code:    "bad_rule",
-			Message: fmt.Sprintf("port %q must be between 1 and 65535", s),
-			Hint:    "Pass a valid TCP port.",
-		}
-	}
-	return p, nil
-}
-
-func parseIPOrCIDR(s string) (netip.Prefix, bool, error) {
-	if strings.ContainsRune(s, '/') {
-		pfx, err := parseCIDRPrefix(s)
-		if err != nil {
-			return netip.Prefix{}, false, err
-		}
-		return pfx, true, nil
-	}
-	if addr, err := netip.ParseAddr(s); err == nil {
-		clean := addr.WithZone("").Unmap()
-		return netip.PrefixFrom(clean, clean.BitLen()), true, nil
-	}
-	return netip.Prefix{}, false, nil
-}
-
-func parseCIDRPrefix(s string) (netip.Prefix, error) {
-	pfx, err := ParseCIDR(s)
-	if err != nil {
-		return netip.Prefix{}, &TargetError{
-			Code:    "bad_rule",
-			Message: fmt.Sprintf("invalid CIDR prefix %q", s),
-			Hint:    "Use CIDR notation such as 203.0.113.0/24.",
-		}
-	}
-	return pfx, nil
-}
-
 func isPrivatePrefix(pfx netip.Prefix) bool {
 	ap, err := loadBuiltinAddrs()
 	if err != nil || ap == nil {
@@ -398,37 +163,6 @@ func isPrivatePrefix(pfx netip.Prefix) bool {
 		return true
 	}
 	return ap.CheckPrefixPolicy(pfx, false, nil) != nil
-}
-
-func normalizeHostName(raw string) (string, error) {
-	s := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
-	if s == "" || len(s) > 253 {
-		return "", &TargetError{
-			Code:    "bad_rule",
-			Message: fmt.Sprintf("invalid host name %q", raw),
-			Hint:    "Pass a valid DNS host name such as api.example.com.",
-		}
-	}
-	for label := range strings.SplitSeq(s, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return "", &TargetError{
-				Code:    "bad_rule",
-				Message: fmt.Sprintf("invalid host name %q", raw),
-				Hint:    "Pass a valid DNS host name such as api.example.com.",
-			}
-		}
-		for i := range len(label) {
-			c := label[i]
-			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
-				return "", &TargetError{
-					Code:    "bad_rule",
-					Message: fmt.Sprintf("invalid host name %q", raw),
-					Hint:    "Pass a valid DNS host name such as api.example.com.",
-				}
-			}
-		}
-	}
-	return s, nil
 }
 
 // IsTargetError reports whether err is a *TargetError and returns it.

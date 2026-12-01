@@ -4,8 +4,6 @@
 package grant
 
 import (
-	"fmt"
-	"net"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -144,141 +142,22 @@ func FormatDisplayParts(host string, port int) (prefix, bold, portSuffix, asciiN
 //   - non-ASCII internationalised host names unless opts.AllowIDN is set
 //     (grant_idn, spec 9.3).
 func CheckTarget(raw string, opts CheckOptions) (string, *CheckError) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", &CheckError{
-			Code: CodeInvalid,
-			Msg:  "target is empty",
-			Hint: "Pass a host such as api.example.com or api.example.com:8443",
-		}
-	}
-	method, targetPart, pathPart, ce := splitTargetMethodPath(s)
-	if ce != nil {
-		return "", ce
-	}
-	hostPart, portStr, hasPort, ce := splitHostPort(targetPart)
-	if ce != nil {
-		return "", ce
-	}
-	if strings.Contains(hostPart, "/") {
-		pfx, perr := ParseCIDR(hostPart)
-		if perr != nil {
-			return "", &CheckError{
-				Code: CodeInvalid,
-				Msg:  fmt.Sprintf("%q is not a valid CIDR range", raw),
-				Hint: "Pass a CIDR prefix such as 203.0.113.0/24",
-			}
-		}
-		return formatCheckedTarget(method, pfx.Masked().String(), portStr, hasPort, pathPart), nil
-	}
-	if addr, aerr := netip.ParseAddr(hostPart); aerr == nil {
-		clean := addr.WithZone("").Unmap().String()
-		if hasPort && strings.Contains(clean, ":") {
-			clean = "[" + clean + "]"
-		}
-		return formatCheckedTarget(method, clean, portStr, hasPort, pathPart), nil
-	}
-	asciiHost, ce := checkTargetHostName(raw, hostPart, opts)
-	if ce != nil {
-		return "", ce
-	}
-	return formatCheckedTarget(method, asciiHost, portStr, hasPort, pathPart), nil
-}
-
-func splitTargetMethodPath(s string) (method, targetPart, pathPart string, ce *CheckError) {
-	m, rest, err := splitMethod(s)
-	if err != nil {
-		return "", "", "", targetErrToCheckErr(err)
-	}
-	if strings.Contains(rest, "://") {
-		return "", "", "", &CheckError{
-			Code: CodeInvalid,
-			Msg:  fmt.Sprintf("%q must be a host name, not a URL with a scheme", s),
-			Hint: "Drop the scheme and pass a host such as api.example.com or GET api.example.com/v1/*",
-		}
-	}
-	tp, pp, err := splitPath(rest)
-	if err != nil {
-		return "", "", "", targetErrToCheckErr(err)
-	}
-	return m, tp, pp, nil
-}
-
-func targetErrToCheckErr(err error) *CheckError {
-	if te, ok := IsTargetError(err); ok {
-		return &CheckError{Code: CodeInvalid, Msg: te.Message, Hint: strings.TrimSuffix(te.Hint, ".")}
-	}
-	return &CheckError{Code: CodeInvalid, Msg: err.Error(), Hint: "Pass a host such as api.example.com"}
-}
-
-func formatCheckedTarget(method, host, portStr string, hasPort bool, pathPart string) string {
-	var b strings.Builder
-	if method != "" {
-		b.WriteString(method)
-		b.WriteByte(' ')
-	}
-	b.WriteString(host)
-	if hasPort {
-		b.WriteByte(':')
-		b.WriteString(portStr)
-	}
-	b.WriteString(pathPart)
-	return b.String()
-}
-
-func checkTargetHostName(raw, hostPart string, opts CheckOptions) (string, *CheckError) {
-	wildcard := false
-	checkHost := hostPart
-	if strings.HasPrefix(checkHost, "*.") {
-		wildcard = true
-		checkHost = checkHost[2:]
-	}
-	trimmed := strings.TrimSuffix(checkHost, ".")
-	if trimmed == "" {
-		return "", &CheckError{
-			Code: CodeInvalid,
-			Msg:  fmt.Sprintf("%q is not a valid host name", raw),
-			Hint: "Pass a host such as api.example.com",
-		}
-	}
-	nonASCII := hasNonASCII(trimmed)
-	asciiHost, aerr := toASCIIHost(trimmed)
-	if aerr != nil {
-		return "", &CheckError{
-			Code: CodeInvalid,
-			Msg:  fmt.Sprintf("%q is not a valid host name", raw),
-			Hint: "Pass a host such as api.example.com",
-		}
-	}
-	if !opts.IsDeny && nonASCII && !opts.AllowIDN {
-		shownASCII := asciiHost
-		if wildcard {
-			shownASCII = "*." + shownASCII
+	parsed, te := parseNetTarget(raw, parseTargetOptions{
+		isDeny:   opts.IsDeny,
+		allowIDN: opts.AllowIDN,
+	})
+	if te != nil {
+		code := te.Code
+		if code == "bad_rule" {
+			code = CodeInvalid
 		}
 		return "", &CheckError{
-			Code: CodeIDN,
-			Msg:  fmt.Sprintf("%s holds characters that are not Latin. Its ASCII form is %s", hostPart, shownASCII),
-			Hint: "Type the name as you mean it, with --idn",
+			Code: code,
+			Msg:  te.Message,
+			Hint: strings.TrimSuffix(te.Hint, "."),
 		}
 	}
-	if wildcard {
-		if _, ipErr := netip.ParseAddr(asciiHost); ipErr == nil {
-			return "", &CheckError{
-				Code: CodeInvalid,
-				Msg:  fmt.Sprintf("wildcard %q cannot match an IP address", raw),
-				Hint: "Use a CIDR prefix instead",
-			}
-		}
-		if !opts.IsDeny && IsSharedSuffix(asciiHost) {
-			return "", &CheckError{
-				Code: CodeWildcard,
-				Msg:  hostPart + " covers sites of many owners",
-				Hint: "Grant the one host you need, such as myapp." + asciiHost,
-			}
-		}
-		asciiHost = "*." + asciiHost
-	}
-	return asciiHost, nil
+	return parsed.Canonical, nil
 }
 
 // Private reports whether target is an IP literal or CIDR range overlapping
@@ -286,25 +165,11 @@ func checkTargetHostName(raw, hostPart string, opts CheckOptions) (string, *Chec
 // allows explicit private LAN grants on trusted hosts only, so CheckTarget
 // and CheckHost do not refuse them directly (isolation spec 5.5).
 func Private(target string) bool {
-	s := strings.TrimSpace(target)
-	if s == "" {
+	parsed, te := parseNetTarget(target, parseTargetOptions{isDeny: true, allowIDN: true})
+	if te != nil || parsed.Kind != NetRulePrefix {
 		return false
 	}
-	if _, rest, err := splitMethod(s); err == nil {
-		s = rest
-	}
-	if targetPart, _, err := splitPath(s); err == nil {
-		s = targetPart
-	}
-	hostPart, _, _, ce := splitHostPort(s)
-	if ce != nil {
-		return false
-	}
-	pfx, ok, err := parseIPOrCIDR(hostPart)
-	if err != nil || !ok {
-		return false
-	}
-	return isPrivatePrefix(pfx)
+	return isPrivatePrefix(parsed.Prefix)
 }
 
 // IsSharedSuffix reports whether domain is itself a public or private shared
@@ -324,74 +189,6 @@ func IsSharedSuffix(domain string) bool {
 		return true
 	}
 	return false
-}
-
-func splitHostPort(s string) (host, portStr string, hasPort bool, ce *CheckError) {
-	if strings.HasPrefix(s, "[") {
-		if h, p, err := net.SplitHostPort(s); err == nil {
-			if err := checkPort(p, s); err != nil {
-				return "", "", false, err
-			}
-			return h, p, true, nil
-		}
-		if strings.HasSuffix(s, "]") {
-			return s[1 : len(s)-1], "", false, nil
-		}
-		return "", "", false, &CheckError{
-			Code: CodeInvalid,
-			Msg:  fmt.Sprintf("invalid IPv6 target %q", s),
-			Hint: "Wrap IPv6 addresses in brackets, such as [2001:db8::1]:443",
-		}
-	}
-	if strings.Count(s, ":") > 1 {
-		return s, "", false, nil
-	}
-	if i := strings.LastIndexByte(s, ':'); i >= 0 {
-		p := s[i+1:]
-		if err := checkPort(p, s); err != nil {
-			return "", "", false, err
-		}
-		return s[:i], p, true, nil
-	}
-	return s, "", false, nil
-}
-
-func checkPort(p, full string) *CheckError {
-	n, err := strconv.Atoi(p)
-	if err != nil || n < 1 || n > 65535 {
-		return &CheckError{
-			Code: CodeInvalid,
-			Msg:  fmt.Sprintf("port %q in %q must be between 1 and 65535", p, full),
-			Hint: "Pass a TCP port between 1 and 65535",
-		}
-	}
-	return nil
-}
-
-func toASCIIHost(s string) (string, error) {
-	if hasNonASCII(s) {
-		a, err := idna.Lookup.ToASCII(s)
-		if err != nil {
-			return "", fmt.Errorf("idna to ASCII: %w", err)
-		}
-		s = a
-	}
-	s = strings.TrimSuffix(strings.ToLower(s), ".")
-	if s == "" || len(s) > 253 {
-		return "", fmt.Errorf("invalid host length %d", len(s))
-	}
-	for label := range strings.SplitSeq(s, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return "", fmt.Errorf("invalid label %q", label)
-		}
-		for i := range len(label) {
-			c := label[i]
-			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
-				return "", fmt.Errorf("invalid character in label %q", label)
-			}
-		}
-	}
-	return s, nil
 }
 
 func hasNonASCII(s string) bool {
