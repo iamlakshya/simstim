@@ -128,7 +128,7 @@ func TestSessionSSHBackendDialPortCancelsAndCapsLine(t *testing.T) {
 		proc := newBlockingStageProc()
 		go func() {
 			chunk := bytes.Repeat([]byte("a"), 8<<10)
-			for i := 0; i < 16; i++ {
+			for range 16 {
 				if _, err := proc.stdoutW.Write(chunk); err != nil {
 					return
 				}

@@ -224,7 +224,7 @@ func TestTrustStoresRespectContextStoreSizeCapRotationCapAndLoadWait(t *testing.
 	if err := os.WriteFile(target, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < maxCorruptBackups; i++ {
+	for i := range maxCorruptBackups {
 		name := target + ".bad"
 		if i > 0 {
 			name += "." + strconv.Itoa(i)

@@ -321,7 +321,7 @@ func seedGitBytes(ctx context.Context, dir string, extraEnv []string, args ...st
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := seedGitCmd(cctx, dir, extraEnv, args...)
-	out, stderr, overflow, err := runBoundedCmdOutput(cctx, cancel, cmd, maxSeedGitStdout, maxSeedGitStderr)
+	out, stderr, overflow, err := runBoundedCmdOutput(cctx, cancel, cmd, maxSeedGitStdout)
 	if overflow {
 		return nil, fmt.Errorf("git output exceeded %s limit", formatCopySize(maxSeedGitStdout))
 	}

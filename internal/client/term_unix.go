@@ -3,6 +3,7 @@
 package client
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"sync"
@@ -20,7 +21,7 @@ func makeRaw(f *os.File) (restore func(), err error) {
 	fd := int(f.Fd())
 	state, err := term.MakeRaw(fd)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("enter raw mode: %w", err)
 	}
 	return func() { _ = term.Restore(fd, state) }, nil
 }

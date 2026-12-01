@@ -102,7 +102,7 @@ func (s *SSH) VerboseLog(ctx context.Context) ([]byte, error) {
 	if err := s.checkUntrustedSetEnv(ctx, baseOpts); err != nil {
 		return nil, err
 	}
-	args := append(baseOpts, "-T", "-o", "BatchMode=yes", "-v", "-E", log, "--", s.Host.SSH, "true")
+	args := slices.Concat(baseOpts, []string{"-T", "-o", "BatchMode=yes", "-v", "-E", log, "--", s.Host.SSH, "true"})
 	cmd := exec.CommandContext(ctx, "ssh", args...)
 	cmd.WaitDelay = sshWaitDelay
 	runErr := cmd.Run()

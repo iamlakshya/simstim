@@ -129,7 +129,7 @@ func hashGitHeadBlob(ctx context.Context, top, oid string, maxBytes int64) (dige
 	errb := &tailCapBuffer{limit: maxSeedGitStderr}
 	cmd.Stderr = errb
 	if err := cmd.Start(); err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("start git cat-file: %w", err)
 	}
 	h := sha256.New()
 	n, copyErr := io.Copy(h, io.LimitReader(stdout, maxBytes+1))
@@ -141,7 +141,7 @@ func hashGitHeadBlob(ctx context.Context, top, oid string, maxBytes int64) (dige
 	}
 	waitErr := cmd.Wait()
 	if copyErr != nil {
-		return "", false, copyErr
+		return "", false, fmt.Errorf("hash git blob: %w", copyErr)
 	}
 	if waitErr != nil {
 		if ctx.Err() != nil {
@@ -150,7 +150,7 @@ func hashGitHeadBlob(ctx context.Context, top, oid string, maxBytes int64) (dige
 		if msg := strings.TrimSpace(errb.String()); msg != "" {
 			return "", false, errors.New(msg)
 		}
-		return "", false, waitErr
+		return "", false, fmt.Errorf("git cat-file: %w", waitErr)
 	}
 	return hex.EncodeToString(h.Sum(nil)), false, nil
 }
@@ -159,7 +159,7 @@ func readGitHeadBlobBounded(ctx context.Context, top, oid string, maxBytes int64
 	bctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := seedGitCmd(bctx, top, nil, "cat-file", "blob", oid)
-	out, stderr, overflow, err := runBoundedCmdOutput(bctx, cancel, cmd, maxBytes, maxSeedGitStderr)
+	out, stderr, overflow, err := runBoundedCmdOutput(bctx, cancel, cmd, maxBytes)
 	if overflow {
 		return nil, true, nil
 	}

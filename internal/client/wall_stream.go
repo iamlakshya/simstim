@@ -298,40 +298,44 @@ func startBridgeOpWithOptions(ctx context.Context, t Transport, h Host, op, requ
 		}
 		return nil, nil, fmt.Errorf("read %s reply from %s: %w", op, h.Name, err)
 	}
-	if rf.Type != proto.TResponse {
+	if err := decodeBridgeOpResponse(h, op, rf, respOut); err != nil {
 		abort()
-		return nil, nil, fmt.Errorf("unexpected response frame %#02x for %s", byte(rf.Type), op)
-	}
-	var resp proto.Response
-	if err := json.Unmarshal(rf.Payload, &resp); err != nil {
-		abort()
-		return nil, nil, fmt.Errorf("decode %s reply from %s: %w", op, h.Name, err)
-	}
-	if !resp.OK {
-		abort()
-		if resp.Error != nil {
-			if resp.Error.Code == "unknown_op" {
-				return nil, nil, &UserError{
-					Msg:  "the helper on " + h.Name + " is too old for walled " + op,
-					Hint: brand.Name + " host upgrade " + ShellQuote(h.Name),
-					Code: "wall_helper_old",
-				}
-			}
-			return nil, nil, hostErrorOn(h.Name, resp.Error)
-		}
-		return nil, nil, fmt.Errorf("%s failed on %s", op, h.Name)
-	}
-	if respOut != nil && len(resp.Result) > 0 {
-		if err := json.Unmarshal(resp.Result, respOut); err != nil {
-			abort()
-			return nil, nil, fmt.Errorf("decode %s result: %w", op, err)
-		}
+		return nil, nil, err
 	}
 	if !stopCancel() && ctx.Err() != nil {
 		abort()
 		return nil, nil, ctx.Err()
 	}
 	return proc, br, nil
+}
+
+func decodeBridgeOpResponse(h Host, op string, rf proto.Frame, respOut any) error {
+	if rf.Type != proto.TResponse {
+		return fmt.Errorf("unexpected response frame %#02x for %s", byte(rf.Type), op)
+	}
+	var resp proto.Response
+	if err := json.Unmarshal(rf.Payload, &resp); err != nil {
+		return fmt.Errorf("decode %s reply from %s: %w", op, h.Name, err)
+	}
+	if !resp.OK {
+		if resp.Error != nil {
+			if resp.Error.Code == "unknown_op" {
+				return &UserError{
+					Msg:  "the helper on " + h.Name + " is too old for walled " + op,
+					Hint: brand.Name + " host upgrade " + ShellQuote(h.Name),
+					Code: "wall_helper_old",
+				}
+			}
+			return hostErrorOn(h.Name, resp.Error)
+		}
+		return fmt.Errorf("%s failed on %s", op, h.Name)
+	}
+	if respOut != nil && len(resp.Result) > 0 {
+		if err := json.Unmarshal(resp.Result, respOut); err != nil {
+			return fmt.Errorf("decode %s result: %w", op, err)
+		}
+	}
+	return nil
 }
 
 // openBridgeStream opens a dedicated bridge connection on t, performs the

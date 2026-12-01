@@ -17,7 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
-func runGitForSeedTest(t *testing.T, dir string, args ...string) string {
+func runGitForSeedTest(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
@@ -31,7 +31,6 @@ func runGitForSeedTest(t *testing.T, dir string, args ...string) string {
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
-	return strings.TrimSpace(string(out))
 }
 
 func initTestSeedRepo(t *testing.T) string {

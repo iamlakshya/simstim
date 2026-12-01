@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -281,9 +282,9 @@ func hashObjectStdin(ctx context.Context, dir string, data []byte) (string, erro
 	defer cancel()
 	cmd := seedGitCmd(cctx, dir, nil, "hash-object", "--no-filters", "-w", "--stdin")
 	cmd.Stdin = bytes.NewReader(data)
-	out, stderr, overflow, err := runBoundedCmdOutput(cctx, cancel, cmd, 4<<10, maxSeedGitStderr)
+	out, stderr, overflow, err := runBoundedCmdOutput(cctx, cancel, cmd, 4<<10)
 	if overflow {
-		return "", fmt.Errorf("git hash-object output exceeded size limit")
+		return "", errors.New("git hash-object output exceeded size limit")
 	}
 	if err != nil {
 		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr))

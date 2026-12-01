@@ -91,7 +91,7 @@ func lockProcessMutexContext(ctx context.Context, mu *sync.Mutex, deadline time.
 // first unused <targetPath>.bad[.N] path (up to maxCorruptBackups) while
 // honouring ctx cancellation.
 func rotateCorruptFileContext(ctx context.Context, targetPath string, renameFn func(string, string) error) (badPath string, moveErr error, stopped error) {
-	for i := 0; i < maxCorruptBackups; i++ {
+	for i := range maxCorruptBackups {
 		if err := ctx.Err(); err != nil {
 			return "", nil, err
 		}

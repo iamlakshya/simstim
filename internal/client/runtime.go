@@ -364,6 +364,44 @@ func probeReleaseReachableForHost(ctx context.Context, conn *Conn, probe *api.Ca
 	return *p.ReleaseReachable
 }
 
+func startRuntimeStatusPoller(ctx context.Context, conn *Conn, out io.Writer, pollEvery time.Duration) func() {
+	if out == nil {
+		return func() {}
+	}
+	pollCtx, stopPoll := context.WithCancel(ctx)
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		ticker := time.NewTicker(pollEvery)
+		defer ticker.Stop()
+		lastBytes := map[string]int64{}
+		for {
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-ticker.C:
+				reqCtx, cancel := context.WithTimeout(pollCtx, 2*time.Second)
+				st, err := conn.RuntimeStatus(reqCtx)
+				cancel()
+				if err != nil {
+					continue
+				}
+				for _, tr := range st.Active {
+					if tr.Bytes > lastBytes[tr.SHA256] {
+						lastBytes[tr.SHA256] = tr.Bytes
+						fmt.Fprintf(out, "  fetching %s (%s / %s)\n",
+							CleanLine(tr.Name), formatRuntimeBytes(tr.Bytes), formatRuntimeBytes(tr.Size))
+					}
+				}
+			}
+		}
+	}()
+	return func() {
+		stopPoll()
+		<-pollDone
+	}
+}
+
 func deliverRuntimeViaHost(
 	ctx context.Context,
 	conn *Conn,
@@ -376,41 +414,7 @@ func deliverRuntimeViaHost(
 		pollEvery = defaultRuntimePollInterval
 	}
 
-	var (
-		stopPoll context.CancelFunc
-		pollDone chan struct{}
-	)
-	if opts.Out != nil {
-		var pollCtx context.Context
-		pollCtx, stopPoll = context.WithCancel(ctx)
-		pollDone = make(chan struct{})
-		go func() {
-			defer close(pollDone)
-			ticker := time.NewTicker(pollEvery)
-			defer ticker.Stop()
-			lastBytes := map[string]int64{}
-			for {
-				select {
-				case <-pollCtx.Done():
-					return
-				case <-ticker.C:
-					reqCtx, cancel := context.WithTimeout(pollCtx, 2*time.Second)
-					st, err := conn.RuntimeStatus(reqCtx)
-					cancel()
-					if err != nil {
-						continue
-					}
-					for _, tr := range st.Active {
-						if tr.Bytes > lastBytes[tr.SHA256] {
-							lastBytes[tr.SHA256] = tr.Bytes
-							fmt.Fprintf(opts.Out, "  fetching %s (%s / %s)\n",
-								CleanLine(tr.Name), formatRuntimeBytes(tr.Bytes), formatRuntimeBytes(tr.Size))
-						}
-					}
-				}
-			}
-		}()
-	}
+	stopPoll := startRuntimeStatusPoller(ctx, conn, opts.Out, pollEvery)
 
 	start := time.Now()
 	installRes, err := conn.RuntimeFetch(ctx, api.RuntimeFetchArgs{
@@ -419,10 +423,7 @@ func deliverRuntimeViaHost(
 		Items:      missing,
 		LabelItems: allItems,
 	})
-	if stopPoll != nil {
-		stopPoll()
-		<-pollDone
-	}
+	stopPoll()
 	if err != nil {
 		return EnsureRuntimeResult{}, err
 	}

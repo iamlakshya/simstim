@@ -32,8 +32,6 @@ type SSH struct {
 
 func (s *SSH) store() *Store { return s.Store.orDefault() }
 
-func home() string { return DefaultStore().HomeDir() }
-
 // wrapperPath is the generated SSH config for one host.
 func wrapperPath(h Host) string { return DefaultStore().WrapperConfigPath(h) }
 

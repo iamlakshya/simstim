@@ -98,9 +98,9 @@ func (t *tailCapBuffer) String() string {
 	return string(t.buf)
 }
 
-func runBoundedCmdOutput(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, maxStdout int64, maxStderr int) (stdout []byte, stderr string, overflow bool, err error) {
+func runBoundedCmdOutput(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, maxStdout int64) (stdout []byte, stderr string, overflow bool, err error) {
 	out := &cappedCancelWriter{limit: maxStdout, cancel: cancel}
-	errb := &tailCapBuffer{limit: maxStderr}
+	errb := &tailCapBuffer{limit: maxSSHRunStderr}
 	cmd.Stdout = out
 	cmd.Stderr = errb
 	err = cmd.Run()
@@ -115,10 +115,14 @@ func runBoundedCmdOutput(ctx context.Context, cancel context.CancelFunc, cmd *ex
 func readBoundedFilePrefix(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, limit))
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return data, nil
 }
 
 func sshOutputTooLargeError(hostName string, limit int64) error {
@@ -137,7 +141,7 @@ func (s *SSH) inspectSSHConfig(ctx context.Context, opts []string, subject strin
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "ssh", slices.Concat(opts, []string{"-G", "--", s.Host.SSH})...)
 	cmd.WaitDelay = sshWaitDelay
-	out, stderr, overflow, err := runBoundedCmdOutput(cctx, cancel, cmd, maxSSHInspectOutput, maxSSHRunStderr)
+	out, stderr, overflow, err := runBoundedCmdOutput(cctx, cancel, cmd, maxSSHInspectOutput)
 	diagCmd := sshGCommand(s.Host.SSH)
 	if err != nil {
 		if ctx.Err() != nil {

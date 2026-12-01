@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"sync"
@@ -28,7 +29,7 @@ func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, fil
 	if f, ok := in.(*os.File); ok && isTerminal(f) {
 		inFile = f
 		if w, h, ok := termSizeChecked(f); ok {
-			ws = &pty.Winsize{Rows: uint16(min(h, 65535)), Cols: uint16(min(w, 65535))}
+			ws = &pty.Winsize{Rows: clampWinsizeDim(h), Cols: clampWinsizeDim(w)}
 		}
 	}
 	filter.SetCols(int(ws.Cols))
@@ -79,6 +80,16 @@ func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, fil
 		return fmt.Errorf("wait %s: %w", argv[0], waitErr)
 	}
 	return nil
+}
+
+func clampWinsizeDim(v int) uint16 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= math.MaxUint16 {
+		return math.MaxUint16
+	}
+	return uint16(v)
 }
 
 func forwardPTYResize(tty, ptmx *os.File, filter *TokenStreamFilter) func() {
