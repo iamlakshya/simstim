@@ -32,6 +32,9 @@ func handleUpdate(cfg Config, r *bufio.Reader, req updateRequest) response {
 	)
 	if cfg.SelfPath != "" {
 		selfID, hasSelf = statFileIdentity(cfg.SelfPath, true)
+		if !hasSelf {
+			return errResp("cannot verify running launcher binary identity")
+		}
 	}
 
 	meta := make([]byte, req.MetaSize)
@@ -160,10 +163,10 @@ func installVerifiedBinary(
 	// has not been replaced since this process started (preventing concurrent
 	// downgrade races between two invocations started from an older version).
 	curID, hasCur := statRootFileIdentity(root, base)
-	if hasInitial && (!hasCur || curID != initialTarget) {
+	if hasInitial != hasCur || (hasInitial && curID != initialTarget) {
 		return errors.New("installed launcher changed concurrently; retry update")
 	}
-	if hasSelf && hasCur && curID != selfID {
+	if hasSelf && (!hasCur || curID != selfID) {
 		return errors.New("installed launcher no longer matches running binary; retry update")
 	}
 

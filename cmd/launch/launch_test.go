@@ -1,18 +1,24 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/hiddeco/sshsig"
 	"golang.org/x/crypto/ssh"
@@ -446,6 +452,49 @@ func TestUpdateInteroperatesWithOpenSSHKeygenSign(t *testing.T) {
 	}
 }
 
+type gatedUpdateReader struct {
+	head     []byte
+	tail     []byte
+	headOff  int
+	tailOff  int
+	atTail   chan struct{}
+	release  chan struct{}
+	signaled bool
+	relOnce  sync.Once
+}
+
+func newGatedUpdateReader(head, tail []byte) *gatedUpdateReader {
+	return &gatedUpdateReader{
+		head:    head,
+		tail:    tail,
+		atTail:  make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (g *gatedUpdateReader) Release() {
+	g.relOnce.Do(func() { close(g.release) })
+}
+
+func (g *gatedUpdateReader) Read(p []byte) (int, error) {
+	if g.headOff < len(g.head) {
+		n := copy(p, g.head[g.headOff:])
+		g.headOff += n
+		return n, nil
+	}
+	if !g.signaled {
+		g.signaled = true
+		close(g.atTail)
+	}
+	<-g.release
+	if g.tailOff < len(g.tail) {
+		n := copy(p, g.tail[g.tailOff:])
+		g.tailOff += n
+		return n, nil
+	}
+	return 0, io.EOF
+}
+
 func TestUpdateRefusesMissingCallerAndConcurrentDowngrade(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "launch")
@@ -494,28 +543,35 @@ func TestUpdateRefusesMissingCallerAndConcurrentDowngrade(t *testing.T) {
 		CallerUID:      1000,
 		CallerGID:      1000,
 	}
-	pr, pw, err := os.Pipe()
+	hdr06, err := json.Marshal(updateRequest{
+		Op: opUpdate, MetaSize: int64(len(meta06)), SigSize: int64(len(sig06)), Size: int64(len(bin06)),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pr.Close()
-	hdr06, _ := json.Marshal(updateRequest{
-		Op: opUpdate, MetaSize: int64(len(meta06)), SigSize: int64(len(sig06)), Size: int64(len(bin06)),
-	})
 	stream06Head := append(append(append(hdr06, '\n'), meta06...), sig06...)
 
-	done06 := make(chan response, 1)
+	gate := newGatedUpdateReader(stream06Head, bin06)
+	var resp06 response
+	done06 := make(chan struct{})
 	go func() {
+		defer close(done06)
 		var out06 bytes.Buffer
-		_ = runMain(cfg, nil, pr, &out06)
-		var r response
-		_ = json.Unmarshal(bytes.TrimSpace(out06.Bytes()), &r)
-		done06 <- r
+		_ = runMain(cfg, nil, gate, &out06)
+		_ = json.Unmarshal(bytes.TrimSpace(out06.Bytes()), &resp06)
 	}()
-	// Write header + meta + sig for 0.6.0 so handleUpdate snapshots 0.5.0's
-	// inode and verifies signature, then blocks reading bin06.
-	if _, err := pw.Write(stream06Head); err != nil {
-		t.Fatal(err)
+	defer func() {
+		gate.Release()
+		<-done06
+	}()
+
+	// Wait until handleUpdate has snapshotted 0.5.0's inode, consumed header +
+	// meta + sig from bufio.Reader, verified the signature, and asked the reader
+	// for the first byte of bin06.
+	select {
+	case <-gate.atTail:
+	case <-done06:
+		t.Fatalf("0.6.0 update exited before payload read: %+v", resp06)
 	}
 
 	// Now install 0.7.0 to completion (replaces target with a new inode).
@@ -526,12 +582,8 @@ func TestUpdateRefusesMissingCallerAndConcurrentDowngrade(t *testing.T) {
 
 	// Release 0.6.0's binary payload; under the directory flock it must see
 	// the changed inode and refuse instead of downgrading.
-	if _, err := pw.Write(bin06); err != nil {
-		t.Fatal(err)
-	}
-	_ = pw.Close()
-
-	resp06 := <-done06
+	gate.Release()
+	<-done06
 	if resp06.OK || !strings.Contains(resp06.Error, "changed concurrently") {
 		t.Fatalf("stale concurrent 0.6.0 update = %+v, want refusal mentioning changed concurrently", resp06)
 	}
@@ -555,5 +607,216 @@ func TestUpdateRefusesMissingCallerAndConcurrentDowngrade(t *testing.T) {
 	var respSelf response
 	if err := json.Unmarshal(bytes.TrimSpace(outSelf.Bytes()), &respSelf); err != nil || respSelf.OK || !strings.Contains(respSelf.Error, "no longer matches running binary") {
 		t.Fatalf("stale SelfPath update resp = %q", outSelf.String())
+	}
+}
+
+func TestUpdateSelfPathFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "launch")
+	origBytes := []byte("\x7fELF-old-launcher-0.5.0")
+	if err := os.WriteFile(target, origBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	signer, signers := makeTestKey(t)
+
+	bin06 := []byte("\x7fELF-launcher-0.6.0")
+	env06 := launch.Envelope{Role: launch.Role, Version: "0.6.0", Arch: "amd64", SHA256: shaHex(bin06)}
+	meta06, sig06 := signEnvelope(t, signer, launch.Namespace(), env06)
+
+	t.Run("unreadable-self-path", func(t *testing.T) {
+		cfg := Config{
+			CurrentVersion: "0.5.0",
+			Arch:           "amd64",
+			TargetPath:     target,
+			SelfPath:       filepath.Join(t.TempDir(), "missing-self"),
+			Signers:        signers,
+			Namespace:      launch.Namespace(),
+			CallerUID:      1000,
+			CallerGID:      1000,
+		}
+		var out bytes.Buffer
+		if code := runMain(cfg, nil, bytes.NewReader(makeUpdateStream(meta06, sig06, bin06)), &out); code != 1 {
+			t.Fatalf("missing SelfPath update exit = %d, want 1 (%s)", code, out.String())
+		}
+		var resp response
+		if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &resp); err != nil || resp.OK || !strings.Contains(resp.Error, "cannot verify running launcher binary identity") {
+			t.Fatalf("missing SelfPath update resp = %q", out.String())
+		}
+		got, err := os.ReadFile(target)
+		if err != nil || !bytes.Equal(got, origBytes) {
+			t.Fatalf("target modified after missing SelfPath refusal: %q (%v)", got, err)
+		}
+	})
+
+	t.Run("missing-target-with-self-path", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires Unix file identity")
+		}
+		missingDir := t.TempDir()
+		missingTarget := filepath.Join(missingDir, "launch")
+		selfCopy := filepath.Join(t.TempDir(), "running-launch-0.5.0")
+		if err := os.WriteFile(selfCopy, origBytes, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfg := Config{
+			CurrentVersion: "0.5.0",
+			Arch:           "amd64",
+			TargetPath:     missingTarget,
+			SelfPath:       selfCopy,
+			Signers:        signers,
+			Namespace:      launch.Namespace(),
+			CallerUID:      1000,
+			CallerGID:      1000,
+		}
+		var out bytes.Buffer
+		if code := runMain(cfg, nil, bytes.NewReader(makeUpdateStream(meta06, sig06, bin06)), &out); code != 1 {
+			t.Fatalf("missing target with SelfPath exit = %d, want 1 (%s)", code, out.String())
+		}
+		var resp response
+		if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &resp); err != nil || resp.OK || !strings.Contains(resp.Error, "no longer matches running binary") {
+			t.Fatalf("missing target with SelfPath resp = %q", out.String())
+		}
+		if _, err := os.Stat(missingTarget); !os.IsNotExist(err) {
+			t.Fatalf("missing target created despite SelfPath mismatch: err=%v", err)
+		}
+	})
+}
+
+func TestHelperLaunchSelfExeLateSnapshot(t *testing.T) {
+	target := os.Getenv("LAUNCH_TEST_LATE_TARGET")
+	if target == "" {
+		t.Skip("subprocess helper")
+	}
+	cfg := defaultConfig()
+	cfg.CurrentVersion = "0.5.0"
+	cfg.Arch = "amd64"
+	cfg.TargetPath = target
+	cfg.Signers = os.Getenv("LAUNCH_TEST_SIGNERS")
+	cfg.Namespace = launch.Namespace()
+	cfg.CallerUID = 1000
+	cfg.CallerGID = 1000
+
+	if _, err := os.Stdout.WriteString("READY\n"); err != nil {
+		os.Exit(2)
+	}
+	_ = runMain(cfg, nil, os.Stdin, os.Stdout)
+	os.Exit(0)
+}
+
+func TestUpdateRefusesLateSnapshotViaProcSelfExe(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux /proc/self/exe")
+	}
+	if got := defaultConfig().SelfPath; got != "/proc/self/exe" {
+		t.Fatalf("defaultConfig().SelfPath = %q, want /proc/self/exe", got)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "launch")
+	copyExecutableFile(t, exe, target)
+
+	signer, signers := makeTestKey(t)
+	bin06 := []byte("\x7fELF-launcher-0.6.0")
+	env06 := launch.Envelope{Role: launch.Role, Version: "0.6.0", Arch: "amd64", SHA256: shaHex(bin06)}
+	meta06, sig06 := signEnvelope(t, signer, launch.Namespace(), env06)
+
+	bin07 := []byte("\x7fELF-launcher-0.7.0")
+	replacement := filepath.Join(dir, "launch-0.7.0")
+	if err := os.WriteFile(replacement, bin07, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, target, "-test.run=^TestHelperLaunchSelfExeLateSnapshot$")
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Env = append(os.Environ(),
+		"LAUNCH_TEST_LATE_TARGET="+target,
+		"LAUNCH_TEST_SIGNERS="+signers,
+	)
+	inW, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	defer func() {
+		_ = inW.Close()
+		if !waited {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+
+	br := bufio.NewReader(outR)
+	readyLine, err := br.ReadString('\n')
+	if err != nil || readyLine != "READY\n" {
+		t.Fatalf("helper readiness = %q (%v), stderr=%s", readyLine, err, stderr.String())
+	}
+
+	// Atomically replace target with 0.7.0 BEFORE sending the 0.6.0 request,
+	// so the already-running 0.5.0 process snapshots initialTarget late (seeing
+	// 0.7.0's inode) while /proc/self/exe still points to the unlinked 0.5.0 inode.
+	if err := os.Rename(replacement, target); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := inW.Write(makeUpdateStream(meta06, sig06, bin06)); err != nil {
+		t.Fatal(err)
+	}
+	if err := inW.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	respLine, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read helper response: %v (stderr=%s)", err, stderr.String())
+	}
+	waited = true
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("helper wait: %v (stderr=%s)", err, stderr.String())
+	}
+	var resp response
+	if err := json.Unmarshal(bytes.TrimSpace([]byte(respLine)), &resp); err != nil {
+		t.Fatalf("decode helper response %q: %v", respLine, err)
+	}
+	if resp.OK || !strings.Contains(resp.Error, "no longer matches running binary") {
+		t.Fatalf("late-snapshot /proc/self/exe update = %+v, want refusal mentioning no longer matches running binary", resp)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(got, bin07) {
+		t.Fatalf("target binary after late-snapshot update = %q (%v), want 0.7.0", got, err)
+	}
+}
+
+func copyExecutableFile(t *testing.T, src, dst string) {
+	t.Helper()
+	in, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
