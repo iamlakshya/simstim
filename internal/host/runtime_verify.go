@@ -39,7 +39,7 @@ var (
 
 func registerTransfer(shaHex, name string, size int64) *activeRuntimeTransfer {
 	t := &activeRuntimeTransfer{
-		id:     randomHex(8),
+		id:     randomHex(),
 		sha256: shaHex,
 		name:   name,
 		size:   size,
@@ -199,10 +199,10 @@ func runtimeFileMode(item api.RuntimeAsset) os.FileMode {
 	return 0o444
 }
 
-func randomHex(nBytes int) string {
-	b := make([]byte, nBytes)
-	if _, err := rand.Read(b); err != nil {
+func randomHex() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
 		return fmt.Sprintf("%x", time.Now().UnixNano())
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b[:])
 }

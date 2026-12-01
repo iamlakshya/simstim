@@ -255,7 +255,7 @@ func fetchPinnedAgentArtefact(ctx context.Context, label string, asset agents.Re
 		return "", UserError("runtime_too_big", fmt.Sprintf("%s is larger than its pinned size (%d > %d bytes)", label, resp.ContentLength, asset.Size), "Update the host helper or check the pinned release.")
 	}
 
-	partPath := filepath.Join(paths.ArtefactsIncomingDir(), asset.SHA256+"."+randomHex(8)+".part")
+	partPath := filepath.Join(paths.ArtefactsIncomingDir(), asset.SHA256+"."+randomHex()+".part")
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", fmt.Errorf("create incoming agent part file: %w", err)

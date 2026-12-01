@@ -73,7 +73,7 @@ func RuntimeStatusReport() api.RuntimeStatusResult {
 // whose bytes no longer match their digest are omitted and repaired by
 // host upgrade.
 func RuntimeStatusReportWith(verify bool, digests []string) api.RuntimeStatusResult {
-	labels := readStoredRuntimeLabels()
+	labels, _ := readStoredRuntimeLabels()
 	runtimes := make([]string, 0, len(labels))
 	for _, l := range labels {
 		runtimes = append(runtimes, l.Runtime)
@@ -174,6 +174,11 @@ func FetchRuntime(ctx context.Context, args api.RuntimeFetchArgs) (api.RuntimeIn
 	if err := ensureArtefactDirs(); err != nil {
 		return api.RuntimeInstallResult{}, err
 	}
+	unlockStore, err := lockRuntimeStore(ctx, false)
+	if err != nil {
+		return api.RuntimeInstallResult{}, err
+	}
+	defer unlockStore()
 
 	res := api.RuntimeInstallResult{
 		Runtime:   args.Runtime,
@@ -194,7 +199,7 @@ func FetchRuntime(ctx context.Context, args api.RuntimeFetchArgs) (api.RuntimeIn
 		assets = append(assets, item)
 	}
 	if args.Runtime != "" {
-		if err := recordRuntimeLabel(args.Runtime, args.Release, assets, args.LabelItems); err != nil {
+		if err := recordRuntimeLabelCtx(ctx, args.Runtime, args.Release, assets, args.LabelItems); err != nil {
 			return api.RuntimeInstallResult{}, err
 		}
 	}
@@ -211,6 +216,11 @@ func InstallRuntime(args api.RuntimeInstallArgs) (api.RuntimeInstallResult, erro
 	if err := ensureArtefactDirs(); err != nil {
 		return api.RuntimeInstallResult{}, err
 	}
+	unlockStore, err := lockRuntimeStore(context.Background(), false)
+	if err != nil {
+		return api.RuntimeInstallResult{}, err
+	}
+	defer unlockStore()
 
 	res := api.RuntimeInstallResult{
 		Runtime:   args.Runtime,
@@ -274,7 +284,7 @@ func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.Runtime
 	partPath := dlPath
 	if item.IsMemberArchive() {
 		defer func() { _ = os.Remove(dlPath) }()
-		extracted := filepath.Join(paths.ArtefactsIncomingDir(), item.SHA256+"."+randomHex(8)+".part")
+		extracted := filepath.Join(paths.ArtefactsIncomingDir(), item.SHA256+"."+randomHex()+".part")
 		if err := supply.ExtractVerifiedTarMember(ctx, dlPath, item.ArchiveFormat, item.ArchiveMember, extracted, item.Size, item.SHA256); err != nil {
 			_ = os.Remove(extracted)
 			return api.RuntimeInstalledFile{}, UserError("digest_mismatch", fmt.Sprintf("could not extract %s: %v", item.Name, err), "Retry with --images laptop or run host upgrade.")
@@ -328,7 +338,7 @@ func downloadRuntimeToIncoming(ctx context.Context, hc *http.Client, name, rawUR
 		return "", UserError("runtime_too_big", fmt.Sprintf("%s is larger than its manifest size (%d > %d bytes)", name, resp.ContentLength, wantSize), "Retry with --images laptop or check the release manifest.")
 	}
 
-	partPath := filepath.Join(paths.ArtefactsIncomingDir(), wantSHA+"."+randomHex(8)+".part")
+	partPath := filepath.Join(paths.ArtefactsIncomingDir(), wantSHA+"."+randomHex()+".part")
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", fmt.Errorf("create incoming part file: %w", err)
