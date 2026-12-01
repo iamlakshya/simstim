@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/alerts"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/diag"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/redact"
@@ -61,6 +65,19 @@ func alertSecrets() []redact.Rule {
 // credentials (such as ~/.codex/auth.json) associated with the session.
 func sessionHostSecrets(m *Manifest) []redact.Rule {
 	return redact.MergeRules(alertSecrets(), hostSubscriptionSecrets(m))
+}
+
+// bundleHostSecrets returns all host-side literal secret redaction rules for a
+// debug bundle covering ids: alerts.toml values plus host-held subscription
+// credentials for every included session.
+func bundleHostSecrets(ids []string) []redact.Rule {
+	rules := alertSecrets()
+	for _, id := range ids {
+		if m, err := LoadManifest(id); err == nil {
+			rules = redact.MergeRules(rules, hostSubscriptionSecrets(m))
+		}
+	}
+	return rules
 }
 
 func hostSubscriptionSecrets(m *Manifest) []redact.Rule {
@@ -143,18 +160,25 @@ const collectMax = 64 << 20
 
 // holdsSecret reports whether the file at path holds a secret value or token
 // shape: for a profile, once gunzipped. The bridge leaves such a binary file
-// out, because it cannot replace a value in it.
+// out, because it cannot replace a value in it. Decompression failures or
+// oversized profiles fail closed (returning true) so unscanned data never
+// leaves the host.
 func holdsSecret(path string, secrets []redact.Rule) bool {
 	b, err := diag.ReadPlain(path, collectMax)
 	if err != nil {
 		return false // debug.read cannot send it either
 	}
 	if strings.HasSuffix(path, ".pprof") {
-		if z, err := gzip.NewReader(bytes.NewReader(b)); err == nil {
-			if plain, err := io.ReadAll(io.LimitReader(z, collectMax)); err == nil {
-				b = plain
-			}
+		z, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return true
 		}
+		plain, readErr := io.ReadAll(io.LimitReader(z, collectMax+1))
+		closeErr := z.Close()
+		if readErr != nil || closeErr != nil || int64(len(plain)) > collectMax {
+			return true
+		}
+		b = plain
 	}
 	for _, s := range secrets {
 		if len(s.Needle) > 0 && bytes.Contains(b, s.Needle) {
@@ -162,4 +186,97 @@ func holdsSecret(path string, secrets []redact.Rule) bool {
 		}
 	}
 	return redact.HasTokenShape(b)
+}
+
+type logFieldSlot struct {
+	entry int
+	key   string
+}
+
+// redactEntriesWithSupervisor asks a running walled session's supervisor to
+// redact entries against its in-memory session secrets without exposing raw
+// secret values over the socket. If the running supervisor fails to redact any
+// batch, it returns an error so unredacted entries are never emitted.
+func redactEntriesWithSupervisor(m *Manifest, entries []api.SessionLogEntry) error {
+	if m == nil || !isWalled(m) || len(entries) == 0 {
+		return nil
+	}
+	supID := m.ID
+	if m.SandboxOf != "" && validID(m.SandboxOf) {
+		supID = m.SandboxOf
+	}
+	if !alive(supID) {
+		return nil
+	}
+	lines, slots := collectLogRedactionSlots(entries)
+	const maxBatchLines = 256
+	const maxBatchBytes = 256 << 10
+	for start := 0; start < len(lines); {
+		end := nextLogRedactBatchEnd(lines, start, maxBatchLines, maxBatchBytes)
+		if err := applySupervisorRedactionBatch(supID, entries, lines[start:end], slots[start:end]); err != nil {
+			return err
+		}
+		start = end
+	}
+	return nil
+}
+
+func collectLogRedactionSlots(entries []api.SessionLogEntry) ([]string, []logFieldSlot) {
+	var lines []string
+	var slots []logFieldSlot
+	for i := range entries {
+		if entries[i].Message != "" {
+			lines = append(lines, entries[i].Message)
+			slots = append(slots, logFieldSlot{entry: i})
+		}
+		if len(entries[i].Fields) == 0 {
+			continue
+		}
+		keys := make([]string, 0, len(entries[i].Fields))
+		for k := range entries[i].Fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if v := entries[i].Fields[k]; v != "" {
+				lines = append(lines, v)
+				slots = append(slots, logFieldSlot{entry: i, key: k})
+			}
+		}
+	}
+	return lines, slots
+}
+
+func nextLogRedactBatchEnd(lines []string, start, maxLines, maxBytes int) int {
+	end, batchBytes := start, 0
+	for end < len(lines) && end-start < maxLines {
+		if end > start && batchBytes+len(lines[end]) > maxBytes {
+			break
+		}
+		batchBytes += len(lines[end])
+		end++
+	}
+	return end
+}
+
+func applySupervisorRedactionBatch(supID string, entries []api.SessionLogEntry, lines []string, slots []logFieldSlot) error {
+	raw, err := HolderRequest(supID, "redact", RedactRequest{Lines: lines}, 2*time.Second)
+	if err != nil {
+		return UserError("redact_failed", fmt.Sprintf("could not redact session logs with the running supervisor: %v", err),
+			"Try again once the session supervisor responds, or inspect logs after the session stops.")
+	}
+	var rep RedactReply
+	if err := json.Unmarshal(raw, &rep); err != nil || len(rep.Lines) != len(slots) {
+		return UserError("redact_failed", "the session supervisor returned an invalid redaction response",
+			"Try again or inspect logs after the session stops.")
+	}
+	for i, redacted := range rep.Lines {
+		slot := slots[i]
+		if slot.key == "" {
+			entries[slot.entry].Message = redacted
+		} else {
+			entries[slot.entry].Fields[slot.key] = redacted
+		}
+	}
+	return nil
 }

@@ -73,12 +73,12 @@ func (b *bridge) collect(a api.DebugCollectArgs) api.DebugCollected {
 	for _, id := range ids {
 		notes = append(notes, collectSession(id, files)...)
 	}
-	secrets := alertSecrets()
+	secrets := bundleHostSecrets(ids)
 	out := api.DebugCollected{Home: home, Notes: notes}
 	for name, f := range files {
-		if !f.text && len(secrets) > 0 && holdsSecret(f.path, secrets) {
+		if !f.text && holdsSecret(f.path, secrets) {
 			delete(files, name)
-			out.Notes = append(out.Notes, name+": left out, because it holds a value of the alerts file")
+			out.Notes = append(out.Notes, name+": left out, because it may hold a secret")
 			continue
 		}
 		size := int64(len(f.data))
