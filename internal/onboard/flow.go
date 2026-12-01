@@ -175,7 +175,7 @@ func (f *Flow) Start() {
 func (f *Flow) Next() Action {
 	f.Start()
 	if len(f.installs) > 0 {
-		a, _ := agents.Find(f.installs[0])
+		a := f.agent(f.installs[0])
 		return Action{Kind: ActInstall, Agent: a, Args: InstallArgs(a), N: f.installN - len(f.installs) + 1, Of: f.installN}
 	}
 	if f.logins == nil && !f.NoLogin {
@@ -188,11 +188,19 @@ func (f *Flow) Next() Action {
 		f.loginsAt = len(f.logins)
 	}
 	if len(f.logins) > 0 {
-		a, _ := agents.Find(f.logins[0])
+		a := f.agent(f.logins[0])
 		args, _ := LoginArgs(a)
 		return Action{Kind: ActLogin, Agent: a, Args: args, N: f.loginsAt - len(f.logins) + 1, Of: f.loginsAt}
 	}
 	return Action{Kind: ActDone}
+}
+
+func (f *Flow) agent(kind string) agents.Agent {
+	if it := f.item(kind); it.Agent.Kind != "" {
+		return it.Agent
+	}
+	a, _ := agents.Find(kind)
+	return a
 }
 
 // NeedsLogin reports whether an item is installed and ready to start, but

@@ -300,3 +300,25 @@ func TestHostAgentsWalledAndUnwalled(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowNextUsesFlowItemAgent(t *testing.T) {
+	f := NewFlow("box", nil, nil)
+	for i := range f.Items {
+		if f.Items[i].Agent.Kind == "codex" {
+			f.Items[i].Agent.Setup.Install = "echo local-codex-installer"
+			f.Toggle(i)
+		}
+	}
+	a := f.Next()
+	if a.Kind != ActInstall || a.Agent.Kind != "codex" {
+		t.Fatalf("Next() = %+v, want install codex", a)
+	}
+	if want := []string{"/bin/sh", "-c", "echo local-codex-installer"}; !slices.Equal(a.Args.Argv, want) {
+		t.Fatalf("Args.Argv = %q, want %q", a.Args.Argv, want)
+	}
+	// The package-wide agent catalogue must remain unmodified.
+	codex, ok := agents.Find("codex")
+	if !ok || codex.Setup.Install == "echo local-codex-installer" {
+		t.Fatalf("global codex.Setup.Install was mutated: %q", codex.Setup.Install)
+	}
+}
