@@ -91,8 +91,8 @@ func StagePullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt
 	return stageQuarantineAndReview(ctx, h, s, opt, base, hdr, tmpPath, into, srcRef, qTail)
 }
 
-func fetchValidatedPullBundle(ctx context.Context, t Transport, h Host, s *Session, opt PullBundleOptions, base string) (hdr api.PullBundleHeader, tmpPath, into, srcRef, qTail string, err error) {
-	hdr, tmpPath, err = fetchBundleStream(ctx, t, h, s, api.PullBundleArgs{
+func fetchValidatedPullBundle(ctx context.Context, t Transport, h Host, s *Session, opt PullBundleOptions, base string) (api.PullBundleHeader, string, string, string, string, error) {
+	hdr, bundlePath, err := fetchBundleStream(ctx, t, h, s, api.PullBundleArgs{
 		Base: base, MaxBytes: opt.MaxBytes, Repo: opt.Repo, IncludeDirty: opt.IncludeDirty,
 	})
 	if err != nil {
@@ -100,25 +100,28 @@ func fetchValidatedPullBundle(ctx context.Context, t Transport, h Host, s *Sessi
 	}
 	cleanup := true
 	defer func() {
-		if cleanup && tmpPath != "" {
-			_ = os.Remove(tmpPath)
+		if cleanup && bundlePath != "" {
+			_ = os.Remove(bundlePath)
 		}
 	}()
-	into, _, _, err = validatePullHeader(ctx, opt, h, &hdr)
-	if err != nil || hdr.Empty {
-		cleanup = err != nil
-		return hdr, tmpPath, into, "", "", err
-	}
-	hdr, tmpPath, err = verifyOrRetryBundle(ctx, t, h, s, opt, hdr, tmpPath)
+	into, _, _, err := validatePullHeader(ctx, opt, h, &hdr)
 	if err != nil {
 		return api.PullBundleHeader{}, "", "", "", "", err
 	}
-	into, srcRef, qTail, err = validatePullHeader(ctx, opt, h, &hdr)
+	if hdr.Empty {
+		cleanup = false
+		return hdr, bundlePath, into, "", "", nil
+	}
+	hdr, bundlePath, err = verifyOrRetryBundle(ctx, t, h, s, opt, hdr, bundlePath)
+	if err != nil {
+		return api.PullBundleHeader{}, "", "", "", "", err
+	}
+	into, srcRef, qTail, err := validatePullHeader(ctx, opt, h, &hdr)
 	if err != nil {
 		return api.PullBundleHeader{}, "", "", "", "", err
 	}
 	cleanup = false
-	return hdr, tmpPath, into, srcRef, qTail, nil
+	return hdr, bundlePath, into, srcRef, qTail, nil
 }
 
 func stageQuarantineAndReview(ctx context.Context, h Host, s *Session, opt PullBundleOptions, base string, hdr api.PullBundleHeader, tmpPath, into, srcRef, qTail string) (PullBundleResult, error) {
