@@ -46,7 +46,7 @@ func imageSaveCmd() *cobra.Command {
 				return err
 			}
 			return a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
-				return runImageSave(cmd, ctx, f, ref, allowFlagged, replace, asJSON)
+				return runImageSave(ctx, cmd, f, ref, allowFlagged, replace, asJSON)
 			})
 		},
 	}
@@ -56,18 +56,19 @@ func imageSaveCmd() *cobra.Command {
 	return cmd
 }
 
-func runImageSave(cmd *cobra.Command, ctx context.Context, f found, ref string, allowFlagged, replace, asJSON bool) error {
+func runImageSave(ctx context.Context, cmd *cobra.Command, f found, ref string, allowFlagged, replace, asJSON bool) error {
+	st := client.StoreFromContext(ctx)
 	hostName := f.host.Name
 	sessName := nameOf(*f.s)
 
-	if err := client.CheckSavedImageRef(ref, hostName, replace); err != nil {
+	if err := st.CheckSavedImageRef(ref, hostName, replace); err != nil {
 		return err
 	}
 	if err := checkSessionReadyForImageSave(hostName, *f.s); err != nil {
 		return err
 	}
 
-	secretsRaw := fetchPullReviewSecrets(ctx, client.LoadSettings(), f.s)
+	secretsRaw := fetchPullReviewSecrets(ctx, st.LoadSettings(), f.s)
 	defer clear(secretsRaw)
 	secrets := make(map[string]api.Secret, len(secretsRaw))
 	for k, v := range secretsRaw {
@@ -87,6 +88,12 @@ func runImageSave(cmd *cobra.Command, ctx context.Context, f found, ref string, 
 	if err != nil {
 		return enrichImageSaveError(err, hostName, sessName)
 	}
+	kept := false
+	defer func() {
+		if !kept {
+			dropStagedImage(ctx, cmd, f.conn, hostName, f.s.ID, stage.SaveID)
+		}
+	}()
 
 	if !asJSON {
 		printImageSaveReview(cmd, stage)
@@ -98,16 +105,14 @@ func runImageSave(cmd *cobra.Command, ctx context.Context, f found, ref string, 
 		if !asJSON && p.on {
 			ok, perr := p.yesNo(ctx, "Save this image with these flagged changes?", false)
 			if perr != nil {
-				dropStagedImage(ctx, f.conn, f.s.ID, stage.SaveID)
 				return perr
 			}
 			approved = ok
 		}
 		if !approved {
-			dropStagedImage(ctx, f.conn, f.s.ID, stage.SaveID)
 			return &client.UserError{
 				Code: image.CodeFlagged,
-				Msg:  "The changes add files that run code at login or at start: " + formatFlaggedPaths(stage.Flagged),
+				Msg:  "the changes add files that run code at login or at start: " + formatFlaggedPaths(stage.Flagged),
 				Hint: fmt.Sprintf("Read them with `%s shell %s/%s`, then add `--allow-flagged`.", brand.Name, client.ShellQuote(hostName), client.ShellQuote(sessName)),
 				Kind: client.KindRefused,
 			}
@@ -120,7 +125,8 @@ func runImageSave(cmd *cobra.Command, ctx context.Context, f found, ref string, 
 	if err != nil {
 		return enrichImageSaveError(err, hostName, sessName)
 	}
-	if err := client.PinSavedImage(ref, hostName, rec, replace); err != nil {
+	kept = true
+	if err := st.PinSavedImage(ref, hostName, rec, replace); err != nil {
 		return err
 	}
 
@@ -144,7 +150,7 @@ func checkSessionReadyForImageSave(hostName string, s client.Session) error {
 		return &client.UserError{
 			Code: image.CodeWall,
 			Msg:  fmt.Sprintf("image save needs a microvm sandbox, and %s runs at %s", client.CleanLine(sessName), client.CleanLine(level)),
-			Hint: fmt.Sprintf("`%s new %s --wall microvm`, set it up there, then save", brand.Name, client.ShellQuote(hostName)),
+			Hint: fmt.Sprintf("Start a microvm session with %s new %s --wall microvm, set it up there, then save.", brand.Name, client.ShellQuote(hostName)),
 			Kind: client.KindFailed,
 		}
 	}
@@ -159,10 +165,13 @@ func checkSessionReadyForImageSave(hostName string, s client.Session) error {
 	return nil
 }
 
-func dropStagedImage(ctx context.Context, conn *client.Conn, sessionID, saveID string) {
+func dropStagedImage(ctx context.Context, cmd *cobra.Command, conn *client.Conn, hostName, sessionID, saveID string) {
 	dropCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cliImageDropTimeout)
 	defer cancel()
-	_ = conn.DropSavedImage(dropCtx, sessionID, saveID)
+	if err := conn.DropSavedImage(dropCtx, sessionID, saveID); err != nil {
+		note(cmd, "image_drop_failed", fmt.Sprintf("could not discard staged image %s on %s: %s",
+			client.CleanLine(saveID), shown(hostName), client.CleanLine(err.Error())))
+	}
 }
 
 func printImageSaveReview(cmd *cobra.Command, stage api.ImageSaveResult) {
@@ -221,7 +230,7 @@ func enrichImageSaveError(err error, hostName, sessName string) error {
 		cp.Hint = fmt.Sprintf("Remove it with `%s shell %s/%s`, then save again.", brand.Name, client.ShellQuote(hostName), client.ShellQuote(sessName))
 		cp.Kind = client.KindRefused
 	case image.CodeWall:
-		cp.Hint = fmt.Sprintf("`%s new %s --wall microvm`, set it up there, then save", brand.Name, client.ShellQuote(hostName))
+		cp.Hint = fmt.Sprintf("Start a microvm session with %s new %s --wall microvm, set it up there, then save.", brand.Name, client.ShellQuote(hostName))
 	case image.CodeNoRoom:
 		if strings.Contains(cp.Hint, "<host>") {
 			cp.Hint = strings.ReplaceAll(cp.Hint, "<host>", client.ShellQuote(hostName))

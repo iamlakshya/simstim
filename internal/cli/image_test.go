@@ -151,3 +151,49 @@ func TestImageCommandsPullListAndRemove(t *testing.T) {
 		t.Errorf("image rm output = %q", rmSaid)
 	}
 }
+
+func TestImageMadeOnPrefersSavedHostOverDigestCollision(t *testing.T) {
+	root := t.TempDir()
+	st := client.NewStore(client.Roots{ConfigDir: root})
+	const sharedDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if err := st.PinSavedImage("devtools-a", "host-a", api.ImageRecord{
+		Ref:            "devtools-a",
+		PlatformDigest: sharedDigest,
+		Arch:           "amd64",
+		RootHash:       "deadbeef",
+		DataBlocks:     4,
+	}, false); err != nil {
+		t.Fatalf("PinSavedImage: %v", err)
+	}
+	idx := st.LoadSavedImageIndex()
+
+	// A host-saved record on host-b with the same digest must attribute to host-b.
+	got := imageMadeOnWithIndex(idx, api.ImageRecord{
+		Ref:            "devtools-b",
+		PlatformDigest: sharedDigest,
+		Saved:          true,
+	}, "host-b")
+	if got != "host-b" {
+		t.Fatalf("imageMadeOnWithIndex(saved on host-b) = %q, want host-b", got)
+	}
+
+	// Non-saved record falls back to images.lock lookup.
+	gotFallback := imageMadeOnWithIndex(idx, api.ImageRecord{
+		Ref:            "devtools-a",
+		PlatformDigest: sharedDigest,
+		Saved:          false,
+	}, "host-b")
+	if gotFallback != "host-a" {
+		t.Fatalf("imageMadeOnWithIndex(lock fallback) = %q, want host-a", gotFallback)
+	}
+}
+
+func TestShortDigestColCleansControlSequences(t *testing.T) {
+	got := shortDigestCol("sha256:abc\x1b[31mdef0123456789")
+	if strings.Contains(got, "\x1b") {
+		t.Fatalf("shortDigestCol left escape sequence: %q", got)
+	}
+	if len(got) > 19 {
+		t.Fatalf("shortDigestCol length = %d, want <= 19 (%q)", len(got), got)
+	}
+}

@@ -14,6 +14,12 @@ import (
 	"github.com/iamlakshya/simstim/internal/image"
 )
 
+const (
+	cliImageDialTimeout    = 60 * time.Second
+	cliImageResolveTimeout = 2 * time.Minute
+	cliImagePullTimeout    = 15 * time.Minute
+)
+
 func imageCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "image",
@@ -39,11 +45,12 @@ func imageLsCmd() *cobra.Command {
 			if len(args) == 1 {
 				hostName = args[0]
 			}
-			h, err := pickHostCmd(cmd, hostName)
+			st := storeOf(cmd)
+			h, err := pickHostFrom(st, hostName)
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+			ctx, cancel := context.WithTimeout(cmd.Context(), cliImageDialTimeout)
 			defer cancel()
 			conn, err := client.Dial(ctx, h, inputOn(cmd))
 			if err != nil {
@@ -54,8 +61,9 @@ func imageLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			idx := st.LoadSavedImageIndex()
 			if asJSON {
-				return printJSONCmd(cmd, mapImageRecordsForHost(list, h.Name))
+				return printJSONCmd(cmd, mapImageRecordsForHostWithIndex(idx, list, h.Name))
 			}
 			if len(list) == 0 {
 				say(cmd, "No images stored on %s.\n", h.Name)
@@ -63,10 +71,10 @@ func imageLsCmd() *cobra.Command {
 			}
 			for _, img := range list {
 				refLabel := client.CleanLine(img.Ref)
-				if madeOn := imageMadeOn(img, h.Name); madeOn != "" {
+				if madeOn := imageMadeOnWithIndex(idx, img, h.Name); madeOn != "" {
 					refLabel += "  (made on " + client.CleanLine(madeOn) + ")"
 				}
-				outPrintf(cmd, "%-19s %-7s %8s  %s\n", shortDigestCol(img.PlatformDigest), img.Arch, formatImageSize(img.Size), refLabel)
+				outPrintf(cmd, "%-19s %-7s %8s  %s\n", shortDigestCol(img.PlatformDigest), client.CleanLine(img.Arch), formatImageSize(img.Size), refLabel)
 			}
 			return nil
 		},
@@ -87,27 +95,34 @@ func imagePullCmd() *cobra.Command {
 			"  " + brand.Name + " image pull ghcr.io/acme/dev:1 my-vps",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			settings, err := client.LoadSettingsStrict()
+			st := storeOf(cmd)
+			settings, err := st.LoadSettingsStrict()
 			if err != nil {
 				return err
 			}
 			ref, hostName := args[0], args[1]
-			h, err := client.FindHost(hostName)
+			h, err := st.FindHost(hostName)
 			if err != nil {
 				return err
 			}
 
-			conn, err := client.Dial(cmd.Context(), h, inputOn(cmd))
+			baseCtx := cmd.Context()
+			dctx, dcancel := context.WithTimeout(baseCtx, cliImageDialTimeout)
+			conn, err := client.Dial(dctx, h, inputOn(cmd))
 			if err != nil {
+				dcancel()
 				return err
 			}
 			defer conn.Close()
 
-			info, err := conn.Doctor(cmd.Context())
+			info, err := conn.Doctor(dctx)
+			dcancel()
 			if err != nil {
 				return err
 			}
-			pin, err := client.ResolveAndPinImageForHost(cmd.Context(), settings, ref, h.Name, info.Arch, update)
+			rctx, rcancel := context.WithTimeout(baseCtx, cliImageResolveTimeout)
+			pin, err := client.ResolveAndPinImageForHost(rctx, settings, ref, h.Name, info.Arch, update)
+			rcancel()
 			if err != nil {
 				return err
 			}
@@ -118,16 +133,20 @@ func imagePullCmd() *cobra.Command {
 			}
 			expectedRoot := expectedRootHash(pin, info.Arch)
 
-			rec, err := conn.PullImage(cmd.Context(), api.ImagePullArgs{
+			pctx, pcancel := context.WithTimeout(baseCtx, cliImagePullTimeout)
+			rec, err := conn.PullImage(pctx, api.ImagePullArgs{
 				Ref:              pin.Ref,
 				Digest:           pin.Digest,
 				Arch:             info.Arch,
 				ExpectedRootHash: expectedRoot,
 			})
+			pcancel()
 			if err != nil {
 				return err
 			}
-			verifiedPlat, err := client.VerifyPulledImageRecord(cmd.Context(), pin, info.Arch, rec)
+			vctx, vcancel := context.WithTimeout(baseCtx, cliImageResolveTimeout)
+			verifiedPlat, err := client.VerifyPulledImageRecord(vctx, pin, info.Arch, rec)
+			vcancel()
 			if err != nil {
 				return err
 			}
@@ -137,11 +156,11 @@ func imagePullCmd() *cobra.Command {
 			if info.Arch != "" {
 				verifiedRec.Arch = info.Arch
 			}
-			if err := client.RecordImageConversion(pin, h.Name, verifiedRec); err != nil {
+			if err := st.RecordImageConversion(pin, h.Name, verifiedRec); err != nil {
 				return err
 			}
 			if asJSON {
-				return printJSONCmd(cmd, mapImageRecord(verifiedRec))
+				return printJSONCmd(cmd, mapImageRecordForHostWithIndex(st.LoadSavedImageIndex(), verifiedRec, ""))
 			}
 			say(cmd, "Stored %s on %s (%s, %s, root %s).\n",
 				client.CleanLine(verifiedRec.Ref), h.Name, shortDigestCol(verifiedRec.PlatformDigest),
@@ -168,12 +187,13 @@ func imageRmCmd() *cobra.Command {
 			"  " + brand.Name + " image rm sha256:ab12cd34 my-vps --json",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			st := storeOf(cmd)
 			digest, hostName := args[0], args[1]
-			h, err := client.FindHost(hostName)
+			h, err := st.FindHost(hostName)
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+			ctx, cancel := context.WithTimeout(cmd.Context(), cliImageDialTimeout)
 			defer cancel()
 			conn, err := client.Dial(ctx, h, inputOn(cmd))
 			if err != nil {
@@ -184,16 +204,16 @@ func imageRmCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			dropped, err := client.UnpinSavedImage(h.Name, rec)
+			dropped, err := st.UnpinSavedImage(h.Name, rec)
 			if err != nil {
 				return &client.UserError{
 					Msg:  fmt.Sprintf("removed %s (%s) from %s, but could not update images.lock: %v", shortDigestCol(rec.PlatformDigest), client.CleanLine(rec.Ref), h.Name, err),
-					Hint: "Drop the stale pin from " + client.ImagesLockPath() + ".",
+					Hint: "Drop the stale pin from " + st.ImagesLockPath() + ".",
 					Code: "images_lock_failed",
 					Kind: client.KindFailed,
 				}
 			}
-			mapped := mapImageRecordForHost(rec, h.Name)
+			mapped := mapImageRecordForHostWithIndex(st.LoadSavedImageIndex(), rec, h.Name)
 			if len(dropped) > 0 {
 				mapped.Saved = true
 				mapped.MadeOn = h.Name
@@ -238,6 +258,7 @@ func expectedRootHash(pin client.ImagePinResult, arch string) string {
 }
 
 func shortDigestCol(d string) string {
+	d = client.CleanLine(d)
 	if len(d) > 19 {
 		return d[:19]
 	}

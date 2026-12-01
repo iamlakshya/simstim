@@ -75,12 +75,16 @@ func validateSinceFlag(raw string) (string, error) {
 	return s, nil
 }
 
+const cliLogsSnapshotTimeout = 60 * time.Second
+
 func runLogsSnapshot(cmd *cobra.Command, a address, since string, asJSON bool) error {
 	return a.open(client.WithoutWake(cmd.Context()), cmd, func(ctx context.Context, f found) error {
-		res, err := f.conn.SessionLogs(ctx, api.SessionLogsArgs{
+		lctx, cancel := context.WithTimeout(ctx, cliLogsSnapshotTimeout)
+		res, err := f.conn.SessionLogs(lctx, api.SessionLogsArgs{
 			ID:    f.s.ID,
 			Since: since,
 		})
+		cancel()
 		if err != nil {
 			return err
 		}

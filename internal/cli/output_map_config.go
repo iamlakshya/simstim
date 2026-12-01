@@ -211,7 +211,14 @@ func mapConfigReport(rep configReport) schema.ConfigCheckResult {
 }
 
 func imageMadeOn(rec api.ImageRecord, hostName string) string {
-	if origin := client.SavedImageOrigin(rec.Ref, rec.PlatformDigest); origin != "" {
+	return imageMadeOnWithIndex(client.DefaultStore().LoadSavedImageIndex(), rec, hostName)
+}
+
+func imageMadeOnWithIndex(idx client.SavedImageIndex, rec api.ImageRecord, hostName string) string {
+	if rec.Saved && hostName != "" {
+		return hostName
+	}
+	if origin := idx.Origin(rec.Ref, rec.PlatformDigest); origin != "" {
 		return origin
 	}
 	if rec.Saved {
@@ -225,7 +232,11 @@ func mapImageRecord(rec api.ImageRecord) schema.ImageRecord {
 }
 
 func mapImageRecordForHost(rec api.ImageRecord, hostName string) schema.ImageRecord {
-	madeOn := imageMadeOn(rec, hostName)
+	return mapImageRecordForHostWithIndex(client.DefaultStore().LoadSavedImageIndex(), rec, hostName)
+}
+
+func mapImageRecordForHostWithIndex(idx client.SavedImageIndex, rec api.ImageRecord, hostName string) schema.ImageRecord {
+	madeOn := imageMadeOnWithIndex(idx, rec, hostName)
 	return schema.ImageRecord{
 		V:              schema.Version,
 		Ref:            rec.Ref,
@@ -243,9 +254,13 @@ func mapImageRecordForHost(rec api.ImageRecord, hostName string) schema.ImageRec
 }
 
 func mapImageRecordsForHost(in []api.ImageRecord, hostName string) []schema.ImageRecord {
+	return mapImageRecordsForHostWithIndex(client.DefaultStore().LoadSavedImageIndex(), in, hostName)
+}
+
+func mapImageRecordsForHostWithIndex(idx client.SavedImageIndex, in []api.ImageRecord, hostName string) []schema.ImageRecord {
 	out := make([]schema.ImageRecord, len(in))
 	for i, rec := range in {
-		out[i] = mapImageRecordForHost(rec, hostName)
+		out[i] = mapImageRecordForHostWithIndex(idx, rec, hostName)
 	}
 	return out
 }

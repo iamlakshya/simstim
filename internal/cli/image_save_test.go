@@ -34,6 +34,8 @@ type fakeSaveSupervisor struct {
 	tarBytes []byte
 	dropped  []string
 	kept     []string
+	failKeep bool
+	failDrop bool
 }
 
 func startFakeMicroVMSupervisor(t *testing.T, id, name string, state *fakeSaveSupervisor) func() {
@@ -171,6 +173,13 @@ func serveFakeSaveConn(c net.Conn, st *fakeSaveSupervisor) {
 		case api.OpImageKeep:
 			var a api.ImageKeepArgs
 			_ = json.Unmarshal(req.Args, &a)
+			st.mu.Lock()
+			failKeep := st.failKeep
+			st.mu.Unlock()
+			if failKeep {
+				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: &proto.Error{Code: "image_save_failed", Message: "keep boom"}})
+				continue
+			}
 			rec, _, err := host.ImageStore().KeepSaved(a.SaveID)
 			if err != nil {
 				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: &proto.Error{Code: "image_save_failed", Message: err.Error()}})
@@ -184,6 +193,13 @@ func serveFakeSaveConn(c net.Conn, st *fakeSaveSupervisor) {
 		case api.OpImageDrop:
 			var a api.ImageDropArgs
 			_ = json.Unmarshal(req.Args, &a)
+			st.mu.Lock()
+			failDrop := st.failDrop
+			st.mu.Unlock()
+			if failDrop {
+				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: &proto.Error{Code: "image_drop_error", Message: "drop boom"}})
+				continue
+			}
 			_ = host.ImageStore().DropSaved(a.SaveID)
 			st.mu.Lock()
 			st.dropped = append(st.dropped, a.SaveID)
@@ -590,4 +606,57 @@ func TestEnrichImageSaveErrors(t *testing.T) {
 			t.Errorf("expected show + resume hint, got %q", ue.Hint)
 		}
 	})
+}
+
+func TestImageSaveDropsStageOnKeepFailureAndReportsDropError(t *testing.T) {
+	newTestHost(t)
+	t.Cleanup(func() { _ = image.RemoveTree(paths.ImagesDir()) })
+
+	sid := host.NewID()
+	st := &fakeSaveSupervisor{
+		changes:  []string{"opt/tools/hello.txt"},
+		tarBytes: makeCLISaveTar(t, map[string]string{"opt/tools/hello.txt": "hello\n"}),
+		failKeep: true,
+	}
+	stopSup := startFakeMicroVMSupervisor(t, sid, "save-keep-fail", st)
+	defer stopSup()
+
+	// When KeepSavedImage fails, deferred cleanup drops the staged image.
+	_, errOut, err := runApart(t, "image", "save", "box/save-keep-fail", "keep-fail")
+	if err == nil || !strings.Contains(err.Error(), "keep boom") {
+		t.Fatalf("image save with failing keep = %v, want keep boom", err)
+	}
+	st.mu.Lock()
+	droppedCount := len(st.dropped)
+	st.mu.Unlock()
+	if droppedCount != 1 {
+		t.Fatalf("dropped stages = %d, want 1 after KeepSavedImage failure", droppedCount)
+	}
+	if strings.Contains(errOut, "could not discard staged image") {
+		t.Fatalf("unexpected drop warning on clean drop:\n%s", errOut)
+	}
+
+	// When DropSavedImage also fails, stderr surfaces a warning (and valid JSON warning in --json mode).
+	st.mu.Lock()
+	st.failDrop = true
+	st.mu.Unlock()
+	_, errOut, err = runApart(t, "image", "save", "box/save-keep-fail", "drop-fail")
+	if err == nil || !strings.Contains(err.Error(), "keep boom") {
+		t.Fatalf("image save with failing keep+drop = %v, want keep boom", err)
+	}
+	if !strings.Contains(errOut, "could not discard staged image") || !strings.Contains(errOut, "drop boom") {
+		t.Fatalf("expected drop failure warning on stderr, got:\n%s", errOut)
+	}
+
+	_, jsonErrOut, err := runApart(t, "image", "save", "box/save-keep-fail", "drop-fail-json", "--json")
+	if err == nil {
+		t.Fatal("expected error in --json mode")
+	}
+	var warnLine schema.WarningLine
+	if uerr := json.Unmarshal([]byte(strings.TrimSpace(jsonErrOut)), &warnLine); uerr != nil {
+		t.Fatalf("expected JSON warning line on stderr, got %q (%v)", jsonErrOut, uerr)
+	}
+	if warnLine.Warning.Code != "image_drop_failed" || !strings.Contains(warnLine.Warning.Message, "drop boom") {
+		t.Fatalf("unexpected warning line: %+v", warnLine)
+	}
 }
