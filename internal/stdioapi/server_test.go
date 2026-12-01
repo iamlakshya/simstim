@@ -665,8 +665,8 @@ func TestEventsWatchFollowNotificationAndBrokenStdoutNoLeak(t *testing.T) {
 	}
 
 	// 2. When writing the events.watch result fails on a broken stdout write,
-	// the subscription is cancelled immediately without leaking a slot even while
-	// stdin remains open.
+	// the subscription is cancelled immediately and Serve stops cleanly with
+	// the write error even while stdin remains open.
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	writeFailed := make(chan struct{})
@@ -678,42 +678,23 @@ func TestEventsWatchFollowNotificationAndBrokenStdoutNoLeak(t *testing.T) {
 		_ = outW.Close()
 		done <- err
 	}()
-	lines := make(chan string, 32)
-	go func() {
-		defer close(lines)
-		sc := bufio.NewScanner(outR)
-		for sc.Scan() {
-			lines <- sc.Text()
-		}
-	}()
-	// First watch response write fails; wait for the failed write, then verify
-	// all MaxSubscriptions slots remain available.
+	// First watch response write fails; Serve must abort cleanly without waiting
+	// for stdin to close.
 	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"events.watch","params":{"host":"my-vps","follow":true}}`+"\n")
 	select {
 	case <-writeFailed:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for failed watch write")
 	}
-	for i := range stdioapi.MaxSubscriptions {
-		_, _ = fmt.Fprintf(inW, `{"jsonrpc":"2.0","id":%d,"method":"events.watch","params":{"host":"my-vps","follow":true}}`+"\n", 100+i)
-		select {
-		case line := <-lines:
-			if strings.Contains(line, `"too_many_subscriptions"`) {
-				t.Fatalf("leaked subscription slot on failed write at i=%d: %s", i, line)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatalf("timed out waiting for subscription %d", i)
-		}
-	}
-	_ = inW.Close()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatalf("broken stdout Serve returned %v", err)
+		if err == nil || !strings.Contains(err.Error(), "broken pipe") {
+			t.Fatalf("broken stdout Serve returned %v, want broken pipe error", err)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Serve hung after writeResult failed on broken stdout")
 	}
+	_ = inW.Close()
 	_ = outR.Close()
 }
 

@@ -15,16 +15,18 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // Protocol limits and standard JSON-RPC 2.0 error codes.
 const (
-	// MaxLineBytes bounds a single inbound JSON-RPC request line (4 MiB).
+	// MaxLineBytes bounds a single inbound or outbound JSON-RPC line (4 MiB).
 	MaxLineBytes = 4 << 20
 	// MaxInFlight bounds concurrent JSON-RPC request handlers.
 	MaxInFlight = 16
@@ -46,8 +48,13 @@ const (
 )
 
 var (
-	errLineTooLong = errors.New("JSON-RPC line exceeds maximum allowed size")
-	nullID         = json.RawMessage("null")
+	errLineTooLong       = errors.New("JSON-RPC line exceeds maximum allowed size")
+	errLineDrainExceeded = errors.New("JSON-RPC oversized line exceeded resynchronisation drain limit")
+	errEncodeMessage     = errors.New("encode JSON-RPC message")
+	errResponseTooLarge  = errors.New("JSON-RPC response exceeds maximum line size")
+	errTransportWrite    = errors.New("write JSON-RPC line")
+	errTransportClosed   = errors.New("JSON-RPC output stream closed")
+	nullID               = json.RawMessage("null")
 )
 
 type rpcRequest struct {
@@ -79,61 +86,136 @@ type rpcError struct {
 func (e *rpcError) Error() string { return e.Message }
 
 type lineWriter struct {
-	mu sync.Mutex
-	w  io.Writer
+	mu          sync.Mutex
+	w           io.Writer
+	maxBytes    int
+	aborted     atomic.Bool
+	abortOnce   sync.Once
+	interrupted atomic.Bool
 }
 
-func (lw *lineWriter) writeJSON(v any) error {
+func (lw *lineWriter) encodeJSON(v any) ([]byte, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
-		return fmt.Errorf("encode JSON-RPC message: %w", err)
+		return nil, fmt.Errorf("%w: %w", errEncodeMessage, err)
 	}
 	safe := api.JSONSafe(raw)
+	limit := lw.maxBytes
+	if limit <= 0 {
+		limit = MaxLineBytes
+	}
+	if len(safe)+1 > limit {
+		return nil, fmt.Errorf("%w (%d bytes, limit %d bytes)", errResponseTooLarge, len(safe)+1, limit)
+	}
 	line := make([]byte, len(safe)+1)
 	copy(line, safe)
 	line[len(safe)] = '\n'
+	return line, nil
+}
 
+func (lw *lineWriter) writeLine(line []byte) error {
+	if lw.aborted.Load() {
+		return errTransportClosed
+	}
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
+	if lw.aborted.Load() {
+		return errTransportClosed
+	}
 	if _, err := lw.w.Write(line); err != nil {
-		return fmt.Errorf("write JSON-RPC line: %w", err)
+		return fmt.Errorf("%w: %w", errTransportWrite, err)
 	}
 	return nil
 }
 
+func (lw *lineWriter) writeJSON(v any) error {
+	line, err := lw.encodeJSON(v)
+	if err != nil {
+		return err
+	}
+	return lw.writeLine(line)
+}
+
+func (lw *lineWriter) abort() bool {
+	lw.aborted.Store(true)
+	lw.abortOnce.Do(func() {
+		lw.interrupted.Store(interruptWriter(lw.w))
+	})
+	return lw.interrupted.Load()
+}
+
+func isTransportWriteError(err error) bool {
+	return errors.Is(err, errTransportWrite)
+}
+
+func interruptReader(r io.Reader) bool {
+	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if d.SetReadDeadline(time.Now()) == nil {
+			return true
+		}
+	}
+	if c, ok := r.(io.Closer); ok {
+		_ = c.Close()
+		return true
+	}
+	return false
+}
+
+func interruptWriter(w io.Writer) bool {
+	interrupted := false
+	if d, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		if d.SetWriteDeadline(time.Now()) == nil {
+			interrupted = true
+		}
+	}
+	if c, ok := w.(io.Closer); ok {
+		_ = c.Close()
+		interrupted = true
+	}
+	return interrupted
+}
+
 // readBoundedLine reads one '\n'-delimited line up to maxBytes. When a line
-// exceeds maxBytes, it drains up to the next '\n' (or EOF) and returns
-// errLineTooLong so the server can reject the oversized message and continue.
-func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
+// exceeds maxBytes, it drains up to maxDrain additional bytes looking for '\n'
+// (or EOF): if found within maxDrain it returns errLineTooLong so the server
+// can reply and continue; otherwise it returns errLineDrainExceeded.
+func readBoundedLine(r *bufio.Reader, maxBytes, maxDrain int) ([]byte, error) {
 	var buf []byte
 	oversized := false
+	drained := 0
+
 	for {
 		chunk, err := r.ReadSlice('\n')
-		if !oversized {
-			if len(buf)+len(chunk) > maxBytes {
-				oversized = true
-				buf = nil
-			} else {
-				buf = append(buf, chunk...)
-			}
+		if oversized {
+			drained += len(chunk)
+		} else if len(buf)+len(chunk) > maxBytes {
+			oversized = true
+			drained = len(buf) + len(chunk) - maxBytes
+			buf = nil
+		} else {
+			buf = append(buf, chunk...)
+		}
+
+		if oversized && drained > maxDrain {
+			return nil, errLineDrainExceeded
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if oversized {
-					return nil, errLineTooLong
-				}
-				if len(buf) == 0 {
-					return nil, io.EOF
-				}
-				return bytes.TrimRight(buf, "\r\n"), nil
+		if err == nil {
+			if oversized {
+				return nil, errLineTooLong
 			}
+			return bytes.TrimRight(buf, "\r\n"), nil
+		}
+		if !errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("read JSON-RPC line: %w", err)
 		}
 		if oversized {
 			return nil, errLineTooLong
+		}
+		if len(buf) == 0 {
+			return nil, io.EOF
 		}
 		return bytes.TrimRight(buf, "\r\n"), nil
 	}
@@ -147,14 +229,17 @@ func validateRequestID(raw json.RawMessage) (id json.RawMessage, hasID bool, err
 	if bytes.Equal(trimmed, nullID) {
 		return nullID, true, &rpcError{
 			Code:    errCodeInvalidRequest,
-			Message: "request id must be a string or number, not null",
+			Message: "request id must be a string or number, not null. Try: set id to a string or integer.",
 		}
 	}
 	switch trimmed[0] {
 	case '"':
 		var s string
 		if uerr := json.Unmarshal(trimmed, &s); uerr != nil {
-			return nullID, true, &rpcError{Code: errCodeInvalidRequest, Message: "invalid string request id"}
+			return nullID, true, &rpcError{
+				Code:    errCodeInvalidRequest,
+				Message: "invalid string request id. Try: set id to a valid JSON string or integer.",
+			}
 		}
 		return trimmed, true, nil
 	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
@@ -162,13 +247,16 @@ func validateRequestID(raw json.RawMessage) (id json.RawMessage, hasID bool, err
 		dec := json.NewDecoder(bytes.NewReader(trimmed))
 		dec.UseNumber()
 		if uerr := dec.Decode(&n); uerr != nil {
-			return nullID, true, &rpcError{Code: errCodeInvalidRequest, Message: "invalid numeric request id"}
+			return nullID, true, &rpcError{
+				Code:    errCodeInvalidRequest,
+				Message: "invalid numeric request id. Try: set id to a valid JSON integer or string.",
+			}
 		}
 		return trimmed, true, nil
 	default:
 		return nullID, true, &rpcError{
 			Code:    errCodeInvalidRequest,
-			Message: "request id must be a string or number",
+			Message: "request id must be a string or number. Try: set id to a JSON string or integer.",
 		}
 	}
 }
@@ -196,7 +284,7 @@ func decodeParams[T any](raw json.RawMessage) (T, *rpcError) {
 	if trimmed[0] != '{' {
 		return zero, &rpcError{
 			Code:    errCodeInvalidParams,
-			Message: "params must be a JSON object",
+			Message: "params must be a JSON object. Try: pass named fields in a JSON object.",
 		}
 	}
 	var out T
@@ -205,19 +293,22 @@ func decodeParams[T any](raw json.RawMessage) (T, *rpcError) {
 	if err := dec.Decode(&out); err != nil {
 		return zero, &rpcError{
 			Code:    errCodeInvalidParams,
-			Message: "invalid params: " + strings.TrimPrefix(err.Error(), "json: "),
+			Message: "invalid params: " + strings.TrimPrefix(err.Error(), "json: ") + ". Try: call api.discover to check the accepted fields.",
 		}
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return zero, &rpcError{
 			Code:    errCodeInvalidParams,
-			Message: "invalid params: unexpected trailing data",
+			Message: "invalid params: unexpected trailing data. Try: send a single JSON object in params.",
 		}
 	}
 	return out, nil
 }
 
-func invalidParamsError(msg string) *rpcError {
+func invalidParamsError(msg, try string) *rpcError {
+	if try != "" {
+		msg = strings.TrimRight(msg, ".") + ". Try: " + try
+	}
 	return &rpcError{
 		Code:    errCodeInvalidParams,
 		Message: msg,
@@ -247,4 +338,82 @@ func newDomainRPCError(se schema.Error) *rpcError {
 		Message: se.Message,
 		Data:    se,
 	}
+}
+
+func (s *Server) deliverResponse(reqID json.RawMessage, res any, err error) bool {
+	if err != nil {
+		s.deliverError(reqID, toRPCError(err))
+		return false
+	}
+	werr := s.writeResult(reqID, res)
+	if werr == nil {
+		return true
+	}
+	switch {
+	case errors.Is(werr, errResponseTooLarge):
+		s.deliverError(reqID, newDomainRPCError(schema.Error{
+			Code:    "response_too_large",
+			Kind:    client.KindFailed.String(),
+			Message: fmt.Sprintf("response exceeds maximum frame size of %d bytes", s.effectiveMaxLineBytes()),
+			Try:     "Narrow the request (for example filter by host or pass a smaller limit or max_bytes).",
+			Exit:    engine.ExitCode(client.KindFailed),
+		}))
+	case errors.Is(werr, errEncodeMessage):
+		s.deliverError(reqID, &rpcError{
+			Code:    errCodeInternalError,
+			Message: "internal error: failed to encode response. Try: retry the request or narrow the query.",
+		})
+	case isTransportWriteError(werr):
+		if !s.writer.aborted.Load() {
+			s.failTransport(werr)
+		}
+	}
+	return false
+}
+
+func (s *Server) deliverError(reqID json.RawMessage, re *rpcError) {
+	werr := s.writeError(reqID, re)
+	if werr == nil {
+		return
+	}
+	if errors.Is(werr, errEncodeMessage) || errors.Is(werr, errResponseTooLarge) {
+		werr = s.writeError(reqID, &rpcError{
+			Code:    errCodeInternalError,
+			Message: "internal error: failed to encode error response. Try: retry the request.",
+		})
+	}
+	if isTransportWriteError(werr) && !s.writer.aborted.Load() {
+		s.failTransport(werr)
+	}
+}
+
+func (s *Server) writeResult(id json.RawMessage, result any) error {
+	return s.writer.writeJSON(rpcResponse{
+		JSONRPC: jsonRPCVersion,
+		ID:      id,
+		Result:  result,
+	})
+}
+
+func (s *Server) writeError(id json.RawMessage, err *rpcError) error {
+	if len(id) == 0 {
+		id = nullID
+	}
+	return s.writer.writeJSON(rpcResponse{
+		JSONRPC: jsonRPCVersion,
+		ID:      id,
+		Error:   err,
+	})
+}
+
+func (s *Server) writeNotification(method string, params any) error {
+	err := s.writer.writeJSON(rpcNotification{
+		JSONRPC: jsonRPCVersion,
+		Method:  method,
+		Params:  params,
+	})
+	if isTransportWriteError(err) && !s.writer.aborted.Load() {
+		s.failTransport(err)
+	}
+	return err
 }

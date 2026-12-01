@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
@@ -68,7 +67,7 @@ func (s *Server) registerMethods() {
 			handleSessionsStop,
 		),
 		experimentalMethod[schema.APIEventsWatchParams](
-			"events.watch", "stream", "api_events_watch", []string{"events.event"},
+			"events.watch", "stream", "api_events_watch", []string{"events.event", "events.closed"},
 			"Read recent session events or open a live events.event notification stream.",
 			handleEventsWatch,
 		),
@@ -155,7 +154,7 @@ func handleHostsRemove(ctx context.Context, call methodCall, raw json.RawMessage
 		return nil, nil, err
 	}
 	if strings.TrimSpace(p.Host) == "" {
-		return nil, nil, invalidParamsError("host is required")
+		return nil, nil, invalidParamsError("host is required", "Pass a saved host name in params.host (call hosts.list to see saved hosts).")
 	}
 	res, rerr := call.server.engine.RemoveHost(ctx, engine.RemoveHostRequest{
 		Host:         p.Host,
@@ -192,7 +191,7 @@ func handleSessionsShow(ctx context.Context, call methodCall, raw json.RawMessag
 		return nil, nil, err
 	}
 	if strings.TrimSpace(p.Session) == "" {
-		return nil, nil, invalidParamsError("session is required")
+		return nil, nil, invalidParamsError("session is required", "Pass a <host>/<id> address or session name in params.session.")
 	}
 	res, serr := call.server.engine.ShowSession(ctx, engine.ShowSessionRequest{Session: p.Session})
 	if serr != nil {
@@ -207,10 +206,10 @@ func handleSessionsPeek(ctx context.Context, call methodCall, raw json.RawMessag
 		return nil, nil, err
 	}
 	if strings.TrimSpace(p.Session) == "" {
-		return nil, nil, invalidParamsError("session is required")
+		return nil, nil, invalidParamsError("session is required", "Pass a <host>/<id> address or session name in params.session.")
 	}
 	if p.MaxBytes < 0 {
-		return nil, nil, invalidParamsError(fmt.Sprintf("max_bytes must be zero or positive, not %d", p.MaxBytes))
+		return nil, nil, invalidParamsError(fmt.Sprintf("max_bytes must be zero or positive, not %d", p.MaxBytes), "Omit max_bytes or pass a positive byte count up to 262144.")
 	}
 	res, perr := call.server.engine.PeekSession(ctx, engine.PeekSessionRequest{
 		Session:  p.Session,
@@ -229,30 +228,17 @@ func handleSessionsStart(ctx context.Context, call methodCall, raw json.RawMessa
 		return nil, nil, err
 	}
 	if p.CPUs < 0 || p.Cols < 0 || p.Rows < 0 {
-		return nil, nil, invalidParamsError("cpus, cols and rows must be zero or positive")
+		return nil, nil, invalidParamsError("cpus, cols and rows must be zero or positive", "Omit those fields or pass positive integers.")
 	}
 	var memBytes int64
 	var memSet bool
 	if m := strings.TrimSpace(p.Memory); m != "" {
 		n, perr := api.ParseSize(m)
 		if perr != nil || n <= 0 {
-			return nil, nil, invalidParamsError(fmt.Sprintf("invalid memory %q (expected a size such as 2G or 512M)", p.Memory))
+			return nil, nil, invalidParamsError(fmt.Sprintf("invalid memory %q (expected a size such as 2G or 512M)", p.Memory), "Pass a positive size such as \"2G\" or \"512M\".")
 		}
 		memBytes = n
 		memSet = true
-	}
-
-	resolved, rerr := s.engine.Store().ResolveHost(client.ResolveHostOptions{Arg: p.Host})
-	if rerr != nil {
-		return nil, nil, rerr
-	}
-	if resolved.Auto {
-		return nil, nil, &engine.Error{
-			Code:    "unsupported",
-			Kind:    client.KindUsage,
-			Message: "sessions.start does not support host \"auto\" yet",
-			Try:     engine.Try{Text: "Pass a saved host name in params.host, or omit host to use the default host."},
-		}
 	}
 
 	var setupMode string
@@ -265,19 +251,13 @@ func handleSessionsStart(ctx context.Context, call methodCall, raw json.RawMessa
 	}
 
 	agentKind := strings.TrimSpace(p.Agent)
-	agentExplicit := agentKind != ""
-	if agentKind == "" {
-		agentKind = "shell"
-	}
-
-	res, serr := s.engine.StartSession(ctx, engine.StartSessionRequest{
-		Host:             resolved.Host,
+	res, serr := s.engine.StartSessionResolved(ctx, p.Host, engine.StartSessionRequest{
 		DialInteractive:  false,
 		Interactive:      false,
 		Downgrade:        false,
 		RemoveWaitAttach: false,
 		Agent:            agentKind,
-		AgentExplicit:    agentExplicit,
+		AgentExplicit:    agentKind != "",
 		AgentArgs:        p.AgentArgs,
 		Argv:             p.Argv,
 		Dir:              p.Dir,
@@ -313,27 +293,38 @@ func handleSessionsStart(ctx context.Context, call methodCall, raw json.RawMessa
 	return engine.MapSession(res.Host.Name, *res.Session), nil, nil
 }
 
+type sessionSendWireParams struct {
+	Session string  `json:"session"`
+	Text    *string `json:"text"`
+	NoEnter bool    `json:"no_enter,omitempty"`
+	Wait    string  `json:"wait,omitempty"`
+	Timeout string  `json:"timeout,omitempty"`
+}
+
 func handleSessionsSend(ctx context.Context, call methodCall, raw json.RawMessage) (any, func(bool), error) {
-	p, err := decodeParams[schema.APISessionSendParams](raw)
+	p, err := decodeParams[sessionSendWireParams](raw)
 	if err != nil {
 		return nil, nil, err
 	}
 	if strings.TrimSpace(p.Session) == "" {
-		return nil, nil, invalidParamsError("session is required")
+		return nil, nil, invalidParamsError("session is required", "Pass a <host>/<id> address or session name in params.session.")
+	}
+	if p.Text == nil {
+		return nil, nil, invalidParamsError("text is required", "Pass params.text as a string (use \"\" to send only Enter).")
 	}
 	var timeout time.Duration
 	var timeoutSet bool
 	if t := strings.TrimSpace(p.Timeout); t != "" {
 		d, perr := time.ParseDuration(t)
 		if perr != nil {
-			return nil, nil, invalidParamsError(fmt.Sprintf("invalid timeout %q: %v", p.Timeout, perr))
+			return nil, nil, invalidParamsError(fmt.Sprintf("invalid timeout %q: %v", p.Timeout, perr), "Pass a Go duration such as \"30s\" or \"5m\".")
 		}
 		timeout = d
 		timeoutSet = true
 	}
 	res, serr := call.server.engine.SendSession(ctx, engine.SendSessionRequest{
 		Session:    p.Session,
-		Text:       p.Text,
+		Text:       *p.Text,
 		NoEnter:    p.NoEnter,
 		Wait:       p.Wait,
 		Timeout:    timeout,
@@ -351,7 +342,7 @@ func handleSessionsStop(ctx context.Context, call methodCall, raw json.RawMessag
 		return nil, nil, err
 	}
 	if strings.TrimSpace(p.Session) == "" {
-		return nil, nil, invalidParamsError("session is required")
+		return nil, nil, invalidParamsError("session is required", "Pass a <host>/<id> address or session name in params.session.")
 	}
 	res, serr := call.server.engine.StopSession(ctx, engine.StopSessionRequest{Session: p.Session})
 	if serr != nil {
@@ -367,10 +358,10 @@ func handleEventsWatch(ctx context.Context, call methodCall, raw json.RawMessage
 		return nil, nil, err
 	}
 	if p.Limit < 0 {
-		return nil, nil, invalidParamsError(fmt.Sprintf("limit must be zero or positive, not %d", p.Limit))
+		return nil, nil, invalidParamsError(fmt.Sprintf("limit must be zero or positive, not %d", p.Limit), "Omit limit or pass a positive event count.")
 	}
 	if p.Follow && !call.hasID {
-		return nil, nil, invalidParamsError("events.watch with follow requires a request id")
+		return nil, nil, invalidParamsError("events.watch with follow requires a request id", "Include a string or numeric JSON-RPC id so you receive the subscription_id.")
 	}
 	target, rerr := s.engine.ResolveWatchTarget(ctx, engine.WatchEventsRequest{
 		Host:    p.Host,
@@ -405,7 +396,7 @@ func handleEventsWatch(ctx context.Context, call methodCall, raw json.RawMessage
 		Following:      true,
 		SubscriptionID: sub.id,
 	}, func(delivered bool) {
-		if !delivered {
+		if !delivered || ctx.Err() != nil {
 			s.stopSubscription(sub.id)
 			return
 		}
@@ -419,7 +410,7 @@ func handleEventsUnwatch(_ context.Context, call methodCall, raw json.RawMessage
 		return nil, nil, err
 	}
 	if strings.TrimSpace(p.SubscriptionID) == "" {
-		return nil, nil, invalidParamsError("subscription_id is required")
+		return nil, nil, invalidParamsError("subscription_id is required", "Pass the subscription_id returned by events.watch.")
 	}
 	stopped := call.server.stopSubscription(p.SubscriptionID)
 	return schema.APIEventsUnwatchResult{

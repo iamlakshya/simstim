@@ -8,12 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/schema"
@@ -25,6 +23,9 @@ type Server struct {
 	// EOFDrainTimeout bounds how long Serve waits for in-flight requests after
 	// stdin reaches EOF. Zero defaults to DefaultEOFDrainTimeout.
 	EOFDrainTimeout time.Duration
+	// MaxLineBytes bounds inbound and outbound JSON-RPC line sizes. Zero
+	// defaults to the package MaxLineBytes constant (4 MiB).
+	MaxLineBytes int
 
 	engine   *engine.Engine
 	version  string
@@ -38,13 +39,21 @@ type Server struct {
 	sem chan struct{}
 
 	inFlightMu sync.Mutex
-	inFlight   map[string]context.CancelFunc
+	inFlight   map[string]*inFlightEntry
 
 	subMu     sync.Mutex
 	subClosed bool
 	subSeq    atomic.Uint64
 	subs      map[string]*eventSubscription
 	subWG     sync.WaitGroup
+
+	fatalMu     sync.Mutex
+	fatalErr    error
+	abortServer context.CancelFunc
+}
+
+type inFlightEntry struct {
+	cancel context.CancelFunc
 }
 
 type methodCall struct {
@@ -54,10 +63,9 @@ type methodCall struct {
 	startSub func(reqCtx context.Context, target engine.WatchTarget) (*eventSubscription, error)
 }
 
-type eventSubscription struct {
-	id      string
-	cancel  context.CancelFunc
-	started chan struct{}
+type readResult struct {
+	line []byte
+	err  error
 }
 
 // New constructs a stdio JSON-RPC Server backed by eng.
@@ -70,22 +78,53 @@ func New(eng *engine.Engine, version, protocol string) *Server {
 		version:  version,
 		protocol: protocol,
 		sem:      make(chan struct{}, MaxInFlight),
-		inFlight: make(map[string]context.CancelFunc),
+		inFlight: make(map[string]*inFlightEntry),
 		subs:     make(map[string]*eventSubscription),
 	}
 	s.registerMethods()
 	return s
 }
 
+func (s *Server) effectiveMaxLineBytes() int {
+	if s.MaxLineBytes > 0 {
+		return s.MaxLineBytes
+	}
+	return MaxLineBytes
+}
+
+func (s *Server) failTransport(err error) {
+	if err == nil {
+		return
+	}
+	s.fatalMu.Lock()
+	if s.fatalErr == nil {
+		s.fatalErr = err
+	}
+	cancel := s.abortServer
+	s.fatalMu.Unlock()
+	if s.writer != nil {
+		s.writer.abort()
+	}
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Server) getFatalErr() error {
+	s.fatalMu.Lock()
+	defer s.fatalMu.Unlock()
+	return s.fatalErr
+}
+
 // Serve reads newline-delimited JSON-RPC 2.0 requests from in and writes
-// JSON-RPC 2.0 responses and notifications to out until in reaches EOF or ctx
-// is cancelled. On EOF, Serve stops reading new requests, closes live event
-// subscriptions, and waits up to EOFDrainTimeout (default
-// DefaultEOFDrainTimeout) for in-flight requests to finish and write their
-// responses before exiting. When ctx is cancelled (for example on SIGINT or
-// SIGTERM), active requests and subscriptions are cancelled immediately and
-// drained before Serve returns.
-func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+// JSON-RPC 2.0 responses and notifications to out until in reaches EOF, ctx
+// is cancelled, or stdout fails fatally. On EOF, Serve stops reading new
+// requests, closes live event subscriptions, and waits up to EOFDrainTimeout
+// (default DefaultEOFDrainTimeout) for in-flight requests to finish and write
+// their responses before exiting. When ctx is cancelled (for example on SIGINT
+// or SIGTERM), stdin reading, active requests, blocked stdout writes and
+// subscriptions are cancelled immediately and drained before Serve returns.
+func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) (retErr error) {
 	srvCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -93,63 +132,122 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	if drainLimit <= 0 {
 		drainLimit = DefaultEOFDrainTimeout
 	}
+	maxBytes := s.effectiveMaxLineBytes()
 
 	s.subMu.Lock()
 	s.subClosed = false
 	s.subMu.Unlock()
 
-	s.writer = &lineWriter{w: out}
-	reader := bufio.NewReaderSize(in, 64<<10)
+	s.fatalMu.Lock()
+	s.fatalErr = nil
+	s.abortServer = cancel
+	s.fatalMu.Unlock()
+
+	s.writer = &lineWriter{w: out, maxBytes: maxBytes}
+	bufSize := min(64<<10, max(16, maxBytes+1))
+	reader := bufio.NewReaderSize(in, bufSize)
+
+	var interruptInOnce sync.Once
+	var readerInterrupted atomic.Bool
+	doInterruptIn := func() {
+		interruptInOnce.Do(func() {
+			if interruptReader(in) {
+				readerInterrupted.Store(true)
+			}
+		})
+	}
+	stopInterrupt := context.AfterFunc(srvCtx, doInterruptIn)
+
+	lineCh := make(chan readResult)
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for {
+			line, err := readBoundedLine(reader, maxBytes, maxBytes)
+			select {
+			case lineCh <- readResult{line: line, err: err}:
+			case <-srvCtx.Done():
+				return
+			}
+			if err != nil && !errors.Is(err, errLineTooLong) {
+				return
+			}
+		}
+	}()
 
 	var reqWG sync.WaitGroup
 	drainOnEOF := false
 	defer func() {
 		s.closeSubscriptions()
 		if drainOnEOF {
-			waitRequestsBounded(ctx, cancel, &reqWG, drainLimit)
+			stopInterrupt()
+			waitRequestsBounded(ctx, cancel, s.writer.abort, &reqWG, drainLimit)
+			cancel()
+			s.closeSubscriptions()
+			waitGroupWithAbort(&s.subWG, s.writer.interrupted.Load())
+			<-readerDone
 		} else {
 			cancel()
-			reqWG.Wait()
+			doInterruptIn()
+			stopInterrupt()
+			interrupted := s.writer.abort()
+			waitGroupWithAbort(&reqWG, interrupted)
+			s.closeSubscriptions()
+			waitGroupWithAbort(&s.subWG, interrupted)
+			if readerInterrupted.Load() {
+				waitChanBounded(readerDone, 200*time.Millisecond)
+			}
 		}
-		cancel()
-		s.closeSubscriptions()
-		s.subWG.Wait()
+		if retErr == nil && ctx.Err() == nil {
+			retErr = s.getFatalErr()
+		}
 	}()
 
 	for {
-		if srvCtx.Err() != nil {
+		select {
+		case <-srvCtx.Done():
 			return nil
-		}
-		line, err := readBoundedLine(reader, MaxLineBytes)
-		if errors.Is(err, io.EOF) {
-			drainOnEOF = true
-			return nil
-		}
-		if errors.Is(err, errLineTooLong) {
-			if werr := s.writeError(nullID, &rpcError{
-				Code:    errCodeInvalidRequest,
-				Message: fmt.Sprintf("request exceeds maximum line size of %d bytes", MaxLineBytes),
-			}); werr != nil {
-				return werr
-			}
-			continue
-		}
-		if err != nil {
+		case res := <-lineCh:
 			if srvCtx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("read JSON-RPC input: %w", err)
-		}
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		if werr := s.handleLine(srvCtx, line, &reqWG); werr != nil {
-			return werr
+			if errors.Is(res.err, io.EOF) {
+				drainOnEOF = true
+				return nil
+			}
+			if errors.Is(res.err, errLineTooLong) {
+				if werr := s.writeError(nullID, &rpcError{
+					Code:    errCodeInvalidRequest,
+					Message: fmt.Sprintf("request exceeds maximum line size of %d bytes. Try: send a smaller JSON-RPC message.", maxBytes),
+				}); werr != nil {
+					return werr
+				}
+				continue
+			}
+			if errors.Is(res.err, errLineDrainExceeded) {
+				_ = s.writeError(nullID, &rpcError{
+					Code:    errCodeInvalidRequest,
+					Message: fmt.Sprintf("request exceeds maximum line size of %d bytes and did not end with a newline. Try: send newline-delimited JSON-RPC messages within the size limit.", maxBytes),
+				})
+				return res.err
+			}
+			if res.err != nil {
+				if srvCtx.Err() != nil {
+					return nil
+				}
+				return fmt.Errorf("read JSON-RPC input: %w", res.err)
+			}
+			if len(bytes.TrimSpace(res.line)) == 0 {
+				continue
+			}
+			if werr := s.handleLine(srvCtx, res.line, &reqWG); werr != nil {
+				return werr
+			}
 		}
 	}
 }
 
-func waitRequestsBounded(ctx context.Context, cancel context.CancelFunc, reqWG *sync.WaitGroup, limit time.Duration) {
+func waitRequestsBounded(ctx context.Context, cancel context.CancelFunc, abortWrite func() bool, reqWG *sync.WaitGroup, limit time.Duration) {
 	done := make(chan struct{})
 	go func() {
 		reqWG.Wait()
@@ -161,10 +259,38 @@ func waitRequestsBounded(ctx context.Context, cancel context.CancelFunc, reqWG *
 	case <-done:
 	case <-ctx.Done():
 		cancel()
-		<-done
+		interrupted := abortWrite != nil && abortWrite()
+		waitDoneAfterAbort(done, interrupted)
 	case <-timer.C:
 		cancel()
+		interrupted := abortWrite != nil && abortWrite()
+		waitDoneAfterAbort(done, interrupted)
+	}
+}
+
+func waitGroupWithAbort(wg *sync.WaitGroup, writerInterrupted bool) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	waitDoneAfterAbort(done, writerInterrupted)
+}
+
+func waitDoneAfterAbort(done <-chan struct{}, writerInterrupted bool) {
+	if writerInterrupted {
 		<-done
+		return
+	}
+	waitChanBounded(done, 200*time.Millisecond)
+}
+
+func waitChanBounded(ch <-chan struct{}, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
 	}
 }
 
@@ -176,14 +302,14 @@ func (s *Server) handleLine(srvCtx context.Context, line []byte, reqWG *sync.Wai
 	if trimmed[0] != '{' {
 		return s.writeError(nullID, &rpcError{
 			Code:    errCodeInvalidRequest,
-			Message: "JSON-RPC message must be a single JSON object (batch arrays are not supported)",
+			Message: "JSON-RPC message must be a single JSON object (batch arrays are not supported). Try: send one JSON object per line.",
 		})
 	}
 	var req rpcRequest
 	if err := json.Unmarshal(trimmed, &req); err != nil {
 		return s.writeError(nullID, &rpcError{
 			Code:    errCodeParseError,
-			Message: "parse error: " + err.Error(),
+			Message: "parse error: " + err.Error() + ". Try: send valid compact JSON on a single line.",
 		})
 	}
 	reqID, hasID, idErr := validateRequestID(req.ID)
@@ -191,12 +317,13 @@ func (s *Server) handleLine(srvCtx context.Context, line []byte, reqWG *sync.Wai
 		return s.writeError(nullID, idErr)
 	}
 	if req.JSONRPC != jsonRPCVersion || req.Method == "" {
+		errID := reqID
 		if !hasID {
-			return nil
+			errID = nullID
 		}
-		return s.writeError(reqID, &rpcError{
+		return s.writeError(errID, &rpcError{
 			Code:    errCodeInvalidRequest,
-			Message: "request requires jsonrpc \"2.0\" and a non-empty method",
+			Message: "request requires jsonrpc \"2.0\" and a non-empty method. Try: set \"jsonrpc\":\"2.0\" and call api.discover to list valid methods.",
 		})
 	}
 
@@ -214,20 +341,39 @@ func (s *Server) handleLine(srvCtx context.Context, line []byte, reqWG *sync.Wai
 		}
 		return s.writeError(reqID, &rpcError{
 			Code:    errCodeMethodNotFound,
-			Message: fmt.Sprintf("unknown method %q", req.Method),
+			Message: fmt.Sprintf("unknown method %q. Try: call api.discover to list supported methods.", req.Method),
 		})
 	}
 
 	select {
 	case s.sem <- struct{}{}:
-	case <-srvCtx.Done():
-		return nil
+	default:
+		if !hasID {
+			return nil
+		}
+		return s.writeError(reqID, newDomainRPCError(schema.Error{
+			Code:    "server_busy",
+			Kind:    client.KindRefused.String(),
+			Message: fmt.Sprintf("maximum of %d concurrent requests reached", MaxInFlight),
+			Try:     "Wait for an in-flight request to finish or cancel one with $/cancelRequest before retrying.",
+			Exit:    engine.ExitCode(client.KindRefused),
+		}))
 	}
 
 	reqCtx, reqCancel := context.WithCancel(srvCtx)
 	idKey, trackCancel := canonicalIDKey(reqID)
+	var entry *inFlightEntry
 	if hasID && trackCancel {
-		s.registerInFlight(idKey, reqCancel)
+		var registered bool
+		entry, registered = s.registerInFlight(idKey, reqCancel)
+		if !registered {
+			reqCancel()
+			<-s.sem
+			return s.writeError(reqID, &rpcError{
+				Code:    errCodeInvalidRequest,
+				Message: fmt.Sprintf("duplicate in-flight request id %s. Try: use a unique id for each concurrent request.", idKey),
+			})
+		}
 	}
 
 	reqWG.Add(1)
@@ -235,8 +381,8 @@ func (s *Server) handleLine(srvCtx context.Context, line []byte, reqWG *sync.Wai
 		defer reqWG.Done()
 		defer func() {
 			reqCancel()
-			if hasID && trackCancel {
-				s.unregisterInFlight(idKey)
+			if entry != nil {
+				s.unregisterInFlight(idKey, entry)
 			}
 			<-s.sem
 		}()
@@ -264,20 +410,22 @@ func (s *Server) runRequest(srvCtx, reqCtx context.Context, spec methodSpec, req
 			if r := recover(); r != nil {
 				err = &rpcError{
 					Code:    errCodeInternalError,
-					Message: fmt.Sprintf("internal error: %v", r),
+					Message: fmt.Sprintf("internal error: %v. Try: retry the request or capture a debug bundle.", r),
 				}
 			}
 		}()
 		res, afterSend, err = spec.handler(reqCtx, call, params)
 	}()
 
+	// Do not activate a live subscription if the watch request was cancelled
+	// just before the server wrote its result.
+	if err == nil && afterSend != nil && reqCtx.Err() != nil {
+		err = reqCtx.Err()
+	}
+
 	delivered := false
 	if hasID {
-		if err != nil {
-			_ = s.writeError(reqID, toRPCError(err))
-		} else if werr := s.writeResult(reqID, res); werr == nil {
-			delivered = true
-		}
+		delivered = s.deliverResponse(reqID, res, err)
 	}
 	if afterSend != nil {
 		afterSend(delivered)
@@ -294,171 +442,28 @@ func (s *Server) handleCancelRequest(params json.RawMessage) {
 		return
 	}
 	s.inFlightMu.Lock()
-	cancel := s.inFlight[key]
+	entry := s.inFlight[key]
 	s.inFlightMu.Unlock()
-	if cancel != nil {
-		cancel()
+	if entry != nil {
+		entry.cancel()
 	}
 }
 
-func (s *Server) registerInFlight(key string, cancel context.CancelFunc) {
+func (s *Server) registerInFlight(key string, cancel context.CancelFunc) (*inFlightEntry, bool) {
 	s.inFlightMu.Lock()
-	s.inFlight[key] = cancel
-	s.inFlightMu.Unlock()
+	defer s.inFlightMu.Unlock()
+	if _, exists := s.inFlight[key]; exists {
+		return nil, false
+	}
+	entry := &inFlightEntry{cancel: cancel}
+	s.inFlight[key] = entry
+	return entry, true
 }
 
-func (s *Server) unregisterInFlight(key string) {
+func (s *Server) unregisterInFlight(key string, entry *inFlightEntry) {
 	s.inFlightMu.Lock()
-	delete(s.inFlight, key)
+	if s.inFlight[key] == entry {
+		delete(s.inFlight, key)
+	}
 	s.inFlightMu.Unlock()
-}
-
-func (s *Server) startSubscription(srvCtx, reqCtx context.Context, target engine.WatchTarget) (*eventSubscription, error) {
-	s.subMu.Lock()
-	if s.subClosed || srvCtx.Err() != nil || reqCtx.Err() != nil {
-		s.subMu.Unlock()
-		if err := reqCtx.Err(); err != nil {
-			return nil, err
-		}
-		if err := srvCtx.Err(); err != nil {
-			return nil, err
-		}
-		return nil, context.Canceled
-	}
-	if len(s.subs) >= MaxSubscriptions {
-		s.subMu.Unlock()
-		return nil, newDomainRPCError(schema.Error{
-			Code:    "too_many_subscriptions",
-			Kind:    client.KindRefused.String(),
-			Message: fmt.Sprintf("maximum of %d concurrent event subscriptions reached", MaxSubscriptions),
-			Try:     "Cancel an existing subscription with events.unwatch before opening another.",
-			Exit:    engine.ExitCode(client.KindRefused),
-		})
-	}
-	id := fmt.Sprintf("sub-%d", s.subSeq.Add(1))
-	subCtx, cancel := context.WithCancel(srvCtx)
-	sub := &eventSubscription{
-		id:      id,
-		cancel:  cancel,
-		started: make(chan struct{}),
-	}
-	s.subs[id] = sub
-	s.subWG.Add(1)
-	s.subMu.Unlock()
-
-	go func() {
-		defer s.subWG.Done()
-		defer func() {
-			cancel()
-			s.subMu.Lock()
-			delete(s.subs, id)
-			s.subMu.Unlock()
-		}()
-		select {
-		case <-sub.started:
-		case <-subCtx.Done():
-			return
-		}
-		_, _ = s.engine.WatchEventsResolved(subCtx, target, func(ev api.WatchEvent) error {
-			return s.writeNotification("events.event", schema.APIEventNotification{
-				V:              schema.Version,
-				SubscriptionID: id,
-				Event:          engine.MapWatchEvent(ev),
-			})
-		})
-	}()
-	return sub, nil
-}
-
-func (s *Server) stopSubscription(id string) bool {
-	s.subMu.Lock()
-	sub, ok := s.subs[id]
-	if ok {
-		delete(s.subs, id)
-	}
-	s.subMu.Unlock()
-	if !ok {
-		return false
-	}
-	sub.cancel()
-	return true
-}
-
-func (s *Server) closeSubscriptions() {
-	s.subMu.Lock()
-	s.subClosed = true
-	all := make([]*eventSubscription, 0, len(s.subs))
-	for _, sub := range s.subs {
-		all = append(all, sub)
-	}
-	clear(s.subs)
-	s.subMu.Unlock()
-	for _, sub := range all {
-		sub.cancel()
-	}
-}
-
-func (s *Server) writeResult(id json.RawMessage, result any) error {
-	return s.writer.writeJSON(rpcResponse{
-		JSONRPC: jsonRPCVersion,
-		ID:      id,
-		Result:  result,
-	})
-}
-
-func (s *Server) writeError(id json.RawMessage, err *rpcError) error {
-	if len(id) == 0 {
-		id = nullID
-	}
-	return s.writer.writeJSON(rpcResponse{
-		JSONRPC: jsonRPCVersion,
-		ID:      id,
-		Error:   err,
-	})
-}
-
-func (s *Server) writeNotification(method string, params any) error {
-	return s.writer.writeJSON(rpcNotification{
-		JSONRPC: jsonRPCVersion,
-		Method:  method,
-		Params:  params,
-	})
-}
-
-// rpcObserver adapts engine.Observer steps into `api.progress` notifications
-// and answers non-interactive prompts using the canonical prompt table rules.
-type rpcObserver struct {
-	server *Server
-	reqID  json.RawMessage
-}
-
-func (o *rpcObserver) Step(st engine.Step) {
-	if o == nil || o.server == nil || o.server.writer == nil {
-		return
-	}
-	var detail map[string]any
-	if len(st.Detail) > 0 {
-		detail = maps.Clone(st.Detail)
-	}
-	_ = o.server.writeNotification("api.progress", schema.APIProgressNotification{
-		V:         schema.Version,
-		RequestID: o.reqID,
-		ID:        st.ID,
-		State:     string(st.State),
-		Message:   st.Message,
-		Detail:    detail,
-	})
-}
-
-func (o *rpcObserver) Ask(_ context.Context, q engine.Question) (engine.Answer, error) {
-	if q.Prompt.Keep {
-		o.Step(engine.Step{
-			ID:      q.Prompt.ID,
-			State:   engine.StepSkipped,
-			Message: "Input is off; kept the safe default.",
-			Detail:  map[string]any{"field": q.Prompt.Field, "default": q.Prompt.Default},
-		})
-		return engine.Answer{Confirmed: q.Prompt.Default, UsedDefault: true}, nil
-	}
-	return engine.Answer{}, engine.NewNeedsAnswer(q)
 }
