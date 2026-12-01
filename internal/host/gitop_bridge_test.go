@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -170,7 +171,7 @@ func TestRemoveCommandRemovesALockedWorktree(t *testing.T) {
 	if !missing(wt) {
 		t.Error("the locked worktree is still there")
 	}
-	if gone, err := branchMissing(repo, branch); err != nil || !gone {
+	if gone, err := branchMissing(context.Background(), repo, branch); err != nil || !gone {
 		t.Errorf("the branch is still there: %v", err)
 	}
 	if strings.Contains(git2(t, repo, "worktree", "list"), "it's a worktree") {
@@ -210,7 +211,7 @@ func TestAFailedAddRemovesItsBranch(t *testing.T) {
 		t.Fatal("makeWorktree made a worktree although its filter failed")
 	}
 	branch := brand.Name + "/x-fail2345"
-	if gone, berr := branchMissing(repo, branch); berr != nil || !gone {
+	if gone, berr := branchMissing(context.Background(), repo, branch); berr != nil || !gone {
 		t.Errorf("the branch %s stays after the add failed with %v (%v)", branch, err, berr)
 	}
 	if list := git2(t, repo, "worktree", "list"); strings.Contains(list, "x-fail2345") {
@@ -233,7 +234,7 @@ func TestAnAddKeepsWhatWasThere(t *testing.T) {
 	if !errors.As(err, &pe) || !strings.Contains(pe.Message, "is already in") || pe.Hint == "" {
 		t.Errorf("makeWorktree with its branch there = %v", err)
 	}
-	if gone, berr := branchMissing(repo, branch); berr != nil || gone {
+	if gone, berr := branchMissing(context.Background(), repo, branch); berr != nil || gone {
 		t.Errorf("the add removed the branch that was there (%v)", berr)
 	}
 	wt := filepath.Join(WorktreesDir(), filepath.Base(repo), "y-have2345")
@@ -273,7 +274,7 @@ func TestEndBridgeRemovesAStoppedAdd(t *testing.T) {
 		t.Fatal("EndBridge returned while the start still ran")
 	}
 	filterGone(t, logLines(pids))
-	if gone, err := branchMissing(repo, brand.Name+"/x-drop2345"); err != nil || !gone {
+	if gone, err := branchMissing(context.Background(), repo, brand.Name+"/x-drop2345"); err != nil || !gone {
 		t.Errorf("the branch of the stopped add stays (%v)", err)
 	}
 	if list := git2(t, repo, "worktree", "list"); strings.Contains(list, "x-drop2345") {
@@ -338,7 +339,7 @@ func TestTheIdleExitStopsGit(t *testing.T) {
 // branchMissing counts a branch as gone only by git's own answer. Outside
 // a repository, git fails in another way, and that is an error.
 func TestBranchMissingOutsideARepository(t *testing.T) {
-	if gone, err := branchMissing(t.TempDir(), "x"); err == nil {
+	if gone, err := branchMissing(context.Background(), t.TempDir(), "x"); err == nil {
 		t.Errorf("branchMissing outside a repository = %v, <nil>", gone)
 	}
 }

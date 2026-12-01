@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -276,14 +277,14 @@ func discardWorktree(g *GitInfo) error {
 // does not know as a worktree yet, under the helper's own worktrees folder,
 // and a branch without a worktree. It fails when the worktree or the branch
 // stays.
-func discardWorktreeHere(g *GitInfo) error {
+func discardWorktreeHere(ctx context.Context, g *GitInfo) error {
 	if g == nil {
 		return nil
 	}
 	hint := "Remove it on the host with git worktree remove --force, then git branch -D."
-	_, _ = git(g.RepoRoot, "worktree", "unlock", g.Worktree)
+	_, _ = gitRun(ctx, g.RepoRoot, "worktree", "unlock", g.Worktree)
 	if _, err := os.Lstat(g.Worktree); err == nil {
-		if _, err := git(g.RepoRoot, "worktree", "remove", "--force", g.Worktree); err != nil {
+		if _, err := gitRun(ctx, g.RepoRoot, "worktree", "remove", "--force", g.Worktree); err != nil {
 			if !strings.HasPrefix(g.Worktree, WorktreesDir()+string(filepath.Separator)) {
 				return asUserError(err, "worktree", hint)
 			}
@@ -292,11 +293,11 @@ func discardWorktreeHere(g *GitInfo) error {
 			}
 		}
 	}
-	_, _ = git(g.RepoRoot, "worktree", "prune")
-	if _, err := git(g.RepoRoot, "branch", "-D", g.Branch); err != nil {
+	_, _ = gitRun(ctx, g.RepoRoot, "worktree", "prune")
+	if _, err := gitRun(ctx, g.RepoRoot, "branch", "-D", g.Branch); err != nil {
 		// Only a branch that git says does not exist is fine. Any other
 		// failure, such as a config that git_hooks refuses, keeps it.
-		if gone, verr := branchMissing(g.RepoRoot, g.Branch); verr != nil || !gone {
+		if gone, verr := branchMissing(ctx, g.RepoRoot, g.Branch); verr != nil || !gone {
 			return asUserError(err, "worktree", hint)
 		}
 	}
@@ -305,12 +306,12 @@ func discardWorktreeHere(g *GitInfo) error {
 
 // branchMissing reports whether git says that the branch does not exist in
 // the repository at dir. It is an error when git cannot tell.
-func branchMissing(dir, branch string) (bool, error) {
-	hooks, err := configHooks(dir)
+func branchMissing(ctx context.Context, dir, branch string) (bool, error) {
+	hooks, err := configHooks(ctx, dir)
 	if err != nil {
 		return false, err
 	}
-	out, code, err := runGit(dir, hooks, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	out, code, err := runGit(ctx, dir, hooks, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	switch {
 	case code == 0:
 		return false, nil

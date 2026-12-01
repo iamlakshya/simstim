@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -192,7 +193,7 @@ func TestSeedCloneHandlesDashValues(t *testing.T) {
 	runGit(srcRepo, "bundle", "create", bundle, "main")
 
 	destDir := filepath.Join(tmp, "cloned")
-	res, err := seedClone(&seedCloneArgs{
+	res, err := seedClone(context.Background(), &seedCloneArgs{
 		BundlePath: bundle,
 		DestDir:    destDir,
 		Branch:     "main",

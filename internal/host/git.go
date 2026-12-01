@@ -1,19 +1,24 @@
 package host
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode"
 
 	"github.com/iamlakshya/simstim/internal/api"
+)
+
+// Subprocess stdout/stderr byte ceilings for buffered host git invocations.
+var (
+	gitMaxStdoutBytes = 16 << 20
+	gitMaxStderrBytes = 256 << 10
 )
 
 // gitHookEvents are the hook events of githooks(5), as of git 2.54.0, and
@@ -52,14 +57,20 @@ var gitVersionRE = regexp.MustCompile(`^git version (\d+)\.(\d+)(\.\d+)?`)
 // switch: only the per-name read guards it, and a session can add a hook
 // after that read. Without git, it says nothing, and the operation says
 // no_git. A version that it cannot read is refused too.
-func gitVersionGate() error {
+func gitVersionGate(ctx context.Context) error {
 	if !haveGit() {
 		return nil
 	}
-	out, err := gitCommand(append(slices.Clone(gitSafe), "version")...).Output()
-	m := gitVersionRE.FindStringSubmatch(strings.TrimSpace(string(out)))
-	if err != nil || m == nil {
-		return UserError(api.CodeGitVersion, fmt.Sprintf("could not read the version of git on this host: %q", firstLine(string(out))),
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := gitCommand(runCtx, append(slices.Clone(gitSafe), "version")...)
+	stdout := newCappedBuffer(4096, cancel)
+	cmd.Stdout = stdout
+	err := cmd.Run()
+	out := stdout.String()
+	m := gitVersionRE.FindStringSubmatch(strings.TrimSpace(out))
+	if err != nil || stdout.Overflowed() || m == nil {
+		return UserError(api.CodeGitVersion, fmt.Sprintf("could not read the version of git on this host: %q", firstLine(out)),
 			"Check git on the host with `git version`, and update it to 2.55 or later.")
 	}
 	if m[1] == "2" && m[2] == "54" {
@@ -85,62 +96,91 @@ func gitArgs(dir string, hooks []string, args ...string) []string {
 	return slices.Concat(gitSafe, off, []string{"-C", dir}, args)
 }
 
-// git runs git with args in the folder dir, and returns what it printed.
-// Only the commands of a git operation call it, in its child (gitop.go).
-// Each command first reads the hooks that git's config defines, which runs
-// nothing, so that it can turn each one off.
+// git runs git with args in dir under context.Background; production git-op
+// handlers call gitRun / gitRunWithEnv with their explicit operation context.
 func git(dir string, args ...string) (string, error) {
-	return gitWithEnv(dir, nil, args...)
+	return gitRun(context.Background(), dir, args...)
 }
 
-func gitWithEnv(dir string, extraEnv []string, args ...string) (string, error) {
-	hooks, err := configHooks(dir)
-	if err != nil {
-		return "", err
-	}
-	out, _, err := runGitEnv(dir, hooks, extraEnv, args...)
+// gitRun runs git with args in the folder dir under ctx, returning its output.
+// Each command first reads the hooks that git's config defines, which runs
+// nothing, so that it can turn each one off.
+func gitRun(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitRunWithEnv(ctx, dir, nil, args...)
+}
+
+func gitRunWithEnv(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
+	out, _, err := gitRunEnvCode(ctx, dir, extraEnv, args...)
 	return out, err
 }
 
-// gitCtx bounds every git command. A git operation's child sets it to the
-// operation's deadline (runGitOpChild), so that the deadline holds in the
-// child itself, also when the bridge that started it has gone. Elsewhere it
-// never ends.
-var gitCtx atomic.Pointer[context.Context]
-
-// gitContext is the context that bounds git commands now.
-func gitContext() context.Context {
-	if p := gitCtx.Load(); p != nil {
-		return *p
+func gitRunEnvCode(ctx context.Context, dir string, extraEnv []string, args ...string) (string, int, error) {
+	hooks, err := configHooks(ctx, dir)
+	if err != nil {
+		return "", -1, err
 	}
-	return context.Background()
+	return runGitEnv(ctx, dir, hooks, extraEnv, args...)
 }
 
-// gitCommand is a git command line under gitContext, whose end kills git.
+// gitStreamEnv streams stdout of git in dir directly into stdout while keeping
+// gitSafe hook protections and a bounded stderr buffer.
+func gitStreamEnv(ctx context.Context, dir string, extraEnv []string, stdout io.Writer, args ...string) error {
+	hooks, err := configHooks(ctx, dir)
+	if err != nil {
+		return err
+	}
+	cmd := gitCommand(ctx, gitArgs(dir, hooks, args...)...)
+	if len(extraEnv) > 0 {
+		cmd.Env = append(cmd.Environ(), extraEnv...)
+	}
+	stderr := newCappedBuffer(gitMaxStderrBytes, nil)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+	}
+	return nil
+}
+
+// gitCommand is a git command line under ctx, whose cancellation kills git.
 // git, and whatever it starts, such as a filter, stay in the process group
 // of the git operation's child, which stops all of them at its deadline
 // (stopOwnProcesses).
-func gitCommand(args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(gitContext(), "git", args...)
+func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.WaitDelay = 2 * time.Second
 	return cmd
 }
 
-// runGit runs git, and returns its output, its exit code and an error that
-// says what git said.
-func runGit(dir string, hooks []string, args ...string) (string, int, error) {
-	return runGitEnv(dir, hooks, nil, args...)
+// runGit runs git under ctx, and returns its output, its exit code and an error
+// that says what git said.
+func runGit(ctx context.Context, dir string, hooks []string, args ...string) (string, int, error) {
+	return runGitEnv(ctx, dir, hooks, nil, args...)
 }
 
-func runGitEnv(dir string, hooks, extraEnv []string, args ...string) (string, int, error) {
-	cmd := gitCommand(gitArgs(dir, hooks, args...)...)
+func runGitEnv(ctx context.Context, dir string, hooks, extraEnv []string, args ...string) (string, int, error) {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := gitCommand(runCtx, gitArgs(dir, hooks, args...)...)
 	if len(extraEnv) > 0 {
 		cmd.Env = append(cmd.Environ(), extraEnv...)
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	s := strings.TrimSpace(string(out))
+	stdout := newCappedBuffer(gitMaxStdoutBytes, cancel)
+	stderr := newCappedBuffer(gitMaxStderrBytes, nil)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	if stdout.Overflowed() {
+		return "", -1, fmt.Errorf("git %s: output exceeded %d byte limit", strings.Join(args, " "), gitMaxStdoutBytes)
+	}
+	s := strings.TrimSpace(stdout.String())
 	if err != nil {
 		code := -1
 		var ee *exec.ExitError
@@ -160,8 +200,8 @@ func runGitEnv(dir string, hooks, extraEnv []string, args ...string) (string, in
 // dir, as `hook.<name>.command` (git 2.54 and later). An older git has none
 // to run. A name that a `-c` option cannot carry, or a config that git
 // cannot read, is an error: git then runs nothing in dir.
-func configHooks(dir string) ([]string, error) {
-	out, code, err := runGit(dir, nil, "config", "-z", "--name-only", "--get-regexp", `^hook\..*\.command$`)
+func configHooks(ctx context.Context, dir string) ([]string, error) {
+	out, code, err := runGit(ctx, dir, nil, "config", "-z", "--name-only", "--get-regexp", `^hook\..*\.command$`)
 	if code == 1 && out == "" {
 		return nil, nil // no such key
 	}

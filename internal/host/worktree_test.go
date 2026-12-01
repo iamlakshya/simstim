@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,7 +51,7 @@ func TestWorktreeDetachedHeadProtectedOnRemoveAndCheck(t *testing.T) {
 	wtGit(t, gi.Worktree, "add", "work.txt")
 	wtGit(t, gi.Worktree, "commit", "-m", "detached commit")
 
-	detail, err := checkWorktreeUnsavedHere(&worktreeCheckArgs{
+	detail, err := checkWorktreeUnsavedHere(context.Background(), &worktreeCheckArgs{
 		RepoRoot: gi.RepoRoot,
 		Worktree: gi.Worktree,
 		Branch:   gi.Branch,
@@ -63,7 +64,7 @@ func TestWorktreeDetachedHeadProtectedOnRemoveAndCheck(t *testing.T) {
 		t.Fatalf("checkWorktreeUnsavedHere = %q, want 1 unpushed commit", detail)
 	}
 
-	note, err := removeWorktreeHere(gi)
+	note, err := removeWorktreeHere(context.Background(), gi)
 	if err != nil {
 		t.Fatalf("removeWorktreeHere: %v", err)
 	}
@@ -89,7 +90,7 @@ func TestWorktreeOrphanDetachedHeadAndErrors(t *testing.T) {
 	}
 	// Detached HEAD at main (already on a branch) has 0 unpushed commits.
 	wtGit(t, gi.Worktree, "checkout", "--detach", "HEAD")
-	detail, err := checkWorktreeUnsavedHere(&worktreeCheckArgs{Worktree: gi.Worktree})
+	detail, err := checkWorktreeUnsavedHere(context.Background(), &worktreeCheckArgs{Worktree: gi.Worktree})
 	if err != nil {
 		t.Fatalf("clean detached check: %v", err)
 	}
@@ -104,7 +105,7 @@ func TestWorktreeOrphanDetachedHeadAndErrors(t *testing.T) {
 	wtGit(t, gi.Worktree, "add", "orphan.txt")
 	wtGit(t, gi.Worktree, "commit", "-m", "orphan commit")
 
-	detail, err = checkWorktreeUnsavedHere(&worktreeCheckArgs{Worktree: gi.Worktree})
+	detail, err = checkWorktreeUnsavedHere(context.Background(), &worktreeCheckArgs{Worktree: gi.Worktree})
 	if err != nil {
 		t.Fatalf("orphan detached commit check: %v", err)
 	}
@@ -120,7 +121,7 @@ func TestWorktreeOrphanDetachedHeadAndErrors(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("0000000000000000000000000000000000000000\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := checkWorktreeUnsavedHere(&worktreeCheckArgs{Worktree: gi.Worktree}); err == nil {
+	if got, err := checkWorktreeUnsavedHere(context.Background(), &worktreeCheckArgs{Worktree: gi.Worktree}); err == nil {
 		t.Fatalf("corrupt HEAD check succeeded with %q, want error", got)
 	}
 }
@@ -136,7 +137,7 @@ func TestRemoveWorktreeReportsFailedBranchDelete(t *testing.T) {
 	otherWT := filepath.Join(t.TempDir(), "other")
 	wtGit(t, repo, "worktree", "add", otherWT, gi.Branch)
 
-	note, err := removeWorktreeHere(gi)
+	note, err := removeWorktreeHere(context.Background(), gi)
 	if err != nil {
 		t.Fatalf("removeWorktreeHere: %v", err)
 	}

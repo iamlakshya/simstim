@@ -2,6 +2,7 @@ package host
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -503,7 +504,7 @@ func TestRepoInfoInTwoWorktrees(t *testing.T) {
 	}
 	// If git cannot check a worktree's branch, removeWorktreeHere keeps it,
 	// and says why with a code and a hint.
-	got, err := removeWorktreeHere(&GitInfo{RepoRoot: repo, Worktree: two.Worktree, Branch: "gone", BaseSHA: two.BaseSHA, CreatedBy: true})
+	got, err := removeWorktreeHere(context.Background(), &GitInfo{RepoRoot: repo, Worktree: two.Worktree, Branch: "gone", BaseSHA: two.BaseSHA, CreatedBy: true})
 	if !errors.As(err, &pe) || pe.Code != "worktree" || pe.Hint == "" || got != "" || missing(two.Worktree) {
 		t.Errorf("removeWorktreeHere with a missing branch = %q, %v", got, err)
 	}

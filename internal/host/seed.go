@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -39,77 +40,77 @@ type seedCloneResult struct {
 // gate, systemd scope and timeout) to clone one uploaded laptop git bundle into
 // DestDir, optionally apply an uncommitted patch, restore its origin URL, and
 // configure user.name / user.email (spec 17.4, decision 0061).
-func seedClone(a *seedCloneArgs) (*seedCloneResult, error) {
+func seedClone(ctx context.Context, a *seedCloneArgs) (*seedCloneResult, error) {
 	if a == nil || a.BundlePath == "" || a.DestDir == "" || (!a.Detached && a.Branch == "") {
 		return nil, UserError("bad_request", "seed.clone needs bundle_path, dest_dir and branch", "Update the client.")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		return nil, UserError("no_git", "git is not installed on this host", "Install git on the host.")
 	}
-	if err := gitVersionGate(); err != nil {
+	if err := gitVersionGate(ctx); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(a.DestDir), 0o700); err != nil {
 		return nil, fmt.Errorf("create seed parent: %w", err)
 	}
-	if err := cloneSeedBundle(a); err != nil {
+	if err := cloneSeedBundle(ctx, a); err != nil {
 		return nil, err
 	}
-	if err := configureSeedRepo(a); err != nil {
+	if err := configureSeedRepo(ctx, a); err != nil {
 		return nil, err
 	}
-	head, err := git(a.DestDir, "rev-parse", "HEAD")
+	head, err := gitRun(ctx, a.DestDir, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, asUserError(err, "seed_failed", "Check the seeded repository.")
 	}
 	return &seedCloneResult{Head: strings.TrimSpace(head)}, nil
 }
 
-func cloneSeedBundle(a *seedCloneArgs) error {
+func cloneSeedBundle(ctx context.Context, a *seedCloneArgs) error {
 	if a.Detached {
-		if _, err := git(filepath.Dir(a.DestDir), "init", "--quiet", "--", a.DestDir); err != nil {
+		if _, err := gitRun(ctx, filepath.Dir(a.DestDir), "init", "--quiet", "--", a.DestDir); err != nil {
 			return asUserError(err, "seed_failed", "Check that git can create folders on this host.")
 		}
-		if _, err := git(a.DestDir, "fetch", "--quiet", "--", a.BundlePath, "HEAD"); err != nil {
+		if _, err := gitRun(ctx, a.DestDir, "fetch", "--quiet", "--", a.BundlePath, "HEAD"); err != nil {
 			return asUserError(err, "seed_failed", "Check that the local repository has commits at HEAD.")
 		}
-		if _, err := git(a.DestDir, "checkout", "--quiet", "--detach", "FETCH_HEAD"); err != nil {
+		if _, err := gitRun(ctx, a.DestDir, "checkout", "--quiet", "--detach", "FETCH_HEAD"); err != nil {
 			return asUserError(err, "seed_failed", "Check the seeded repository.")
 		}
 		if a.Origin != "" {
-			if _, err := git(a.DestDir, "remote", "add", "--", "origin", a.Origin); err != nil {
+			if _, err := gitRun(ctx, a.DestDir, "remote", "add", "--", "origin", a.Origin); err != nil {
 				return asUserError(err, "seed_failed", "Check the origin remote URL of the local repository.")
 			}
 		}
 		return nil
 	}
-	if _, err := git(filepath.Dir(a.DestDir), "clone", "--branch="+a.Branch, "--", a.BundlePath, a.DestDir); err != nil {
+	if _, err := gitRun(ctx, filepath.Dir(a.DestDir), "clone", "--branch="+a.Branch, "--", a.BundlePath, a.DestDir); err != nil {
 		return asUserError(err, "seed_failed", "Check that the local repository has commits on its current branch.")
 	}
 	if a.Origin != "" {
-		if _, err := git(a.DestDir, "remote", "set-url", "--", "origin", a.Origin); err != nil {
+		if _, err := gitRun(ctx, a.DestDir, "remote", "set-url", "--", "origin", a.Origin); err != nil {
 			return asUserError(err, "seed_failed", "Check the origin remote URL of the local repository.")
 		}
 	} else {
-		_, _ = git(a.DestDir, "remote", "remove", "origin")
+		_, _ = gitRun(ctx, a.DestDir, "remote", "remove", "origin")
 	}
 	return nil
 }
 
-func configureSeedRepo(a *seedCloneArgs) error {
+func configureSeedRepo(ctx context.Context, a *seedCloneArgs) error {
 	if a.UserName != "" {
-		if _, err := git(a.DestDir, "config", "--", "user.name", a.UserName); err != nil {
+		if _, err := gitRun(ctx, a.DestDir, "config", "--", "user.name", a.UserName); err != nil {
 			return asUserError(err, "seed_failed", "Check git user.name on your laptop.")
 		}
 	}
 	if a.UserEmail != "" {
-		if _, err := git(a.DestDir, "config", "--", "user.email", a.UserEmail); err != nil {
+		if _, err := gitRun(ctx, a.DestDir, "config", "--", "user.email", a.UserEmail); err != nil {
 			return asUserError(err, "seed_failed", "Check git user.email on your laptop.")
 		}
 	}
 	if a.PatchPath != "" {
 		if st, err := os.Stat(a.PatchPath); err == nil && st.Size() > 0 {
-			if _, err := git(a.DestDir, "apply", "--whitespace=nowarn", "--", a.PatchPath); err != nil {
+			if _, err := gitRun(ctx, a.DestDir, "apply", "--whitespace=nowarn", "--", a.PatchPath); err != nil {
 				return asUserError(err, "seed_failed", "Check the uncommitted changes in your local repository and try again.")
 			}
 		}

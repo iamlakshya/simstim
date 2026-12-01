@@ -17,6 +17,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/gitbundle"
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
@@ -147,14 +148,14 @@ func TestServeBundleStopsBeforeWritingOversizedBundle(t *testing.T) {
 		}
 	}
 
-	// Verify limitedCancelWriter never lets more than limit bytes hit disk.
+	// Verify LimitedCancelWriter never lets more than limit bytes hit disk.
 	var dst bytes.Buffer
 	cancelled := false
-	lw := &limitedCancelWriter{
-		w:         &dst,
-		limit:     limit,
-		onExceed:  func() { cancelled = true },
-		exceedErr: errBundleTooBig,
+	lw := &gitbundle.LimitedCancelWriter{
+		W:         &dst,
+		Limit:     limit,
+		OnExceed:  func() { cancelled = true },
+		ExceedErr: errBundleTooBig,
 	}
 	if _, err := lw.Write(make([]byte, 600)); err != nil {
 		t.Fatalf("first write: %v", err)

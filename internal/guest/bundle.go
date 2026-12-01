@@ -2,22 +2,16 @@ package guest
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/gitbundle"
 	"github.com/iamlakshya/simstim/internal/link"
 )
-
-const emptyTreeOID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 // bundleTimeout caps an entire pull bundle stream; overridable in tests.
 var bundleTimeout = 2 * time.Minute
@@ -189,39 +183,52 @@ func (r *runner) countDirtyFiles(ctx context.Context, root string, env []string)
 	return counter.count()
 }
 
-func (r *runner) countCommitsAhead(ctx context.Context, root string, env []string, base, head string) (commits int, isAncestor bool) {
-	if head == "" {
-		return 0, false
+func (r *runner) bundleOps(env []string) gitbundle.Ops {
+	return gitbundle.Ops{
+		Run: func(ctx context.Context, dir string, extraEnv []string, args ...string) (string, int, error) {
+			runEnv := env
+			for _, kv := range extraEnv {
+				if k, v, ok := cutEnvVar(kv); ok {
+					runEnv = withEnvVar(runEnv, k, v)
+				}
+			}
+			return r.runManagedGitCode(ctx, dir, runEnv, args...)
+		},
+		NewTempIndex: func() (string, func(), error) {
+			tmpDir, err := os.MkdirTemp(r.runDir, "pull-idx-*")
+			if err != nil {
+				return "", nil, fmt.Errorf("create temp git index dir: %w", err)
+			}
+			cleanup := func() { _ = os.RemoveAll(tmpDir) }
+			if r.opts.MicroVM {
+				if err := chownMicroVMDir(tmpDir, GuestAgentUID, GuestAgentGID, 0o700); err != nil {
+					cleanup()
+					return "", nil, fmt.Errorf("prepare temp git index dir: %w", err)
+				}
+			}
+			return filepath.Join(tmpDir, "index"), cleanup, nil
+		},
 	}
-	if base == "" {
-		cnt, err := r.runManagedGit(ctx, root, env, "rev-list", "--count", head)
-		if err != nil {
-			return 0, false
+}
+
+func randomHex8() string { return gitbundle.RandHex8() }
+
+func cutEnvVar(kv string) (k, v string, ok bool) {
+	for i := range len(kv) {
+		if kv[i] == '=' {
+			return kv[:i], kv[i+1:], true
 		}
-		n, _ := strconv.Atoi(strings.TrimSpace(cnt))
-		return n, false
 	}
-	if base == head {
-		return 0, true
-	}
-	if _, err := r.runManagedGit(ctx, root, env, "merge-base", "--is-ancestor", base, head); err != nil {
-		cnt, cerr := r.runManagedGit(ctx, root, env, "rev-list", "--count", head)
-		if cerr != nil {
-			return 0, false
-		}
-		n, _ := strconv.Atoi(strings.TrimSpace(cnt))
-		return n, false
-	}
-	cnt, err := r.runManagedGit(ctx, root, env, "rev-list", "--count", base+".."+head)
-	if err != nil {
-		return 0, true
-	}
-	n, _ := strconv.Atoi(strings.TrimSpace(cnt))
-	return n, true
+	return "", "", false
 }
 
 func (r *runner) writeBundleProbe(ctx context.Context, st *link.Stream, state guestRepoState, env []string, hdr BundleHeader) {
-	commits, isAnc := r.countCommitsAhead(ctx, state.repo.Root, env, hdr.Base, state.head)
+	ops := r.bundleOps(env)
+	commits, isAnc, err := gitbundle.CommitsAhead(ctx, ops, state.repo.Root, hdr.Base, state.head)
+	if err != nil {
+		writeBundleErr(st, "git", err.Error(), "Check the repository in the session with git status.")
+		return
+	}
 	hasDirty := hdr.IncludeDirty && state.repo.Dirty > 0
 	empty := false
 	switch {
@@ -241,9 +248,14 @@ func (r *runner) writeBundleProbe(ctx context.Context, st *link.Stream, state gu
 }
 
 func (r *runner) prepareBundleTarget(ctx context.Context, state guestRepoState, env []string, hdr BundleHeader) (guestBundleTarget, error) {
-	commits, isAnc := r.countCommitsAhead(ctx, state.repo.Root, env, hdr.Base, state.head)
+	ops := r.bundleOps(env)
+	commits, isAnc, err := gitbundle.CommitsAhead(ctx, ops, state.repo.Root, hdr.Base, state.head)
+	if err != nil {
+		return guestBundleTarget{}, err
+	}
 	if !hdr.IncludeDirty || (!state.unborn && !state.detached && state.repo.Dirty == 0) {
-		full, empty := r.resolveBundleMode(ctx, state.repo.Root, env, "refs/heads/"+state.repo.Branch, hdr.Base, state.head, hdr.Full)
+		full := hdr.Full || hdr.Base == "" || !isAnc
+		empty := !full && (hdr.Base == state.head || commits == 0)
 		return guestBundleTarget{
 			ref:        "refs/heads/" + state.repo.Branch,
 			head:       state.head,
@@ -254,7 +266,7 @@ func (r *runner) prepareBundleTarget(ctx context.Context, state guestRepoState, 
 		}, nil
 	}
 
-	targetOID, hasDirty, err := r.snapshotDirtyTree(ctx, state, env)
+	targetOID, hasDirty, err := gitbundle.SnapshotDirtyTree(ctx, ops, state.repo.Root, state.head, state.unborn)
 	if err != nil {
 		return guestBundleTarget{}, err
 	}
@@ -270,14 +282,9 @@ func (r *runner) prepareBundleTarget(ctx context.Context, state guestRepoState, 
 		}, nil
 	}
 
-	snapRef := "refs/" + brand.Name + "/pull-snap-" + randomHex8()
-	if _, err := r.runManagedGit(ctx, state.repo.Root, env, "update-ref", snapRef, targetOID); err != nil {
+	snapRef, cleanup, err := gitbundle.CreateSnapshotRef(ctx, ops, state.repo.Root, targetOID)
+	if err != nil {
 		return guestBundleTarget{}, err
-	}
-	cleanup := func() {
-		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer ccancel()
-		_, _ = r.runManagedGit(cctx, state.repo.Root, env, "update-ref", "-d", snapRef)
 	}
 	full := hdr.Full || hdr.Base == "" || state.unborn || !isAnc
 	return guestBundleTarget{
@@ -290,99 +297,6 @@ func (r *runner) prepareBundleTarget(ctx context.Context, state guestRepoState, 
 		full:       full,
 		cleanup:    cleanup,
 	}, nil
-}
-
-// snapshotDirtyTree stages tracked edits, deletions and non-ignored untracked
-// files into a private temporary index (never modifying .git/index, HEAD or
-// the working tree) and creates a dangling snapshot commit when the resulting
-// tree differs from HEAD^{tree}.
-func (r *runner) snapshotDirtyTree(ctx context.Context, state guestRepoState, env []string) (oid string, hasDirty bool, err error) {
-	tmpDir, err := os.MkdirTemp(r.runDir, "pull-idx-*")
-	if err != nil {
-		return "", false, fmt.Errorf("create temp git index dir: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-	if r.opts.MicroVM {
-		if err := chownMicroVMDir(tmpDir, GuestAgentUID, GuestAgentGID, 0o700); err != nil {
-			return "", false, fmt.Errorf("prepare temp git index dir: %w", err)
-		}
-	}
-	tmpIdx := filepath.Join(tmpDir, "index")
-
-	idxEnv := withEnvVar(env, "GIT_INDEX_FILE", tmpIdx)
-	if !state.unborn {
-		if _, err := r.runManagedGit(ctx, state.repo.Root, idxEnv, "read-tree", "HEAD"); err != nil {
-			return "", false, err
-		}
-	}
-	if _, err := r.runManagedGit(ctx, state.repo.Root, idxEnv, "add", "-A"); err != nil {
-		return "", false, err
-	}
-	treeOID, err := r.runManagedGit(ctx, state.repo.Root, idxEnv, "write-tree")
-	if err != nil {
-		return "", false, err
-	}
-	if state.unborn {
-		if treeOID == emptyTreeOID {
-			return "", false, nil
-		}
-		snap, err := r.commitSnapshotTree(ctx, state.repo.Root, env, treeOID, "")
-		return snap, true, err
-	}
-	headTree, err := r.runManagedGit(ctx, state.repo.Root, env, "rev-parse", "--verify", "HEAD^{tree}")
-	if err != nil {
-		return "", false, err
-	}
-	if treeOID == headTree {
-		return state.head, false, nil
-	}
-	snap, err := r.commitSnapshotTree(ctx, state.repo.Root, env, treeOID, state.head)
-	return snap, true, err
-}
-
-func (r *runner) commitSnapshotTree(ctx context.Context, root string, env []string, treeOID, parentOID string) (string, error) {
-	name, _ := r.runManagedGit(ctx, root, env, "config", "user.name")
-	if name == "" {
-		name = brand.DisplayName
-	}
-	email, _ := r.runManagedGit(ctx, root, env, "config", "user.email")
-	if email == "" {
-		email = "session@localhost"
-	}
-	cenv := withEnvVar(env, "GIT_AUTHOR_NAME", name)
-	cenv = withEnvVar(cenv, "GIT_AUTHOR_EMAIL", email)
-	cenv = withEnvVar(cenv, "GIT_COMMITTER_NAME", name)
-	cenv = withEnvVar(cenv, "GIT_COMMITTER_EMAIL", email)
-
-	args := []string{"commit-tree", treeOID}
-	if parentOID != "" {
-		args = append(args, "-p", parentOID)
-	}
-	args = append(args, "-m", "Uncommitted session changes")
-	return r.runManagedGit(ctx, root, cenv, args...)
-}
-
-func randomHex8() string {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
-}
-
-func (r *runner) resolveBundleMode(ctx context.Context, root string, env []string, ref, base, head string, reqFull bool) (full, empty bool) {
-	full = reqFull || base == ""
-	if full {
-		return true, false
-	}
-	if base == head {
-		return false, true
-	}
-	if _, err := r.runManagedGit(ctx, root, env, "merge-base", "--is-ancestor", base, ref); err == nil {
-		if cnt, cerr := r.runManagedGit(ctx, root, env, "rev-list", "--count", base+".."+ref); cerr == nil && strings.TrimSpace(cnt) == "0" {
-			return false, true
-		}
-		return false, false
-	}
-	return true, false
 }
 
 func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo *api.RepoInfo, env []string, base string, target guestBundleTarget, maxBytes int64) {
@@ -400,18 +314,18 @@ func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo 
 	gctx, gcancel := context.WithCancel(ctx)
 	defer gcancel()
 
-	lw := &limitedCancelWriter{
-		w:         f,
-		limit:     maxBytes,
-		onExceed:  gcancel,
-		exceedErr: errBundleTooBig,
+	lw := &gitbundle.LimitedCancelWriter{
+		W:         f,
+		Limit:     maxBytes,
+		OnExceed:  gcancel,
+		ExceedErr: errBundleTooBig,
 	}
 	args := []string{"bundle", "create", "-", target.ref}
 	if !target.full {
 		args = append(args, "^"+base)
 	}
 	if err := r.runManagedGitStream(gctx, repo.Root, env, lw, args...); err != nil {
-		if lw.isExceeded() {
+		if lw.IsExceeded() {
 			writeBundleErr(st, "pull_too_big",
 				fmt.Sprintf("the git bundle is above the %s limit", formatBundleBytes(maxBytes)),
 				"Push the branch to a shared remote, or raise sandbox.pull_max in config.toml.")
@@ -420,7 +334,7 @@ func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo 
 		writeBundleErr(st, "git", err.Error(), "Check the repository in the session with git status.")
 		return
 	}
-	size := lw.bytesWritten()
+	size := lw.BytesWritten()
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		writeBundleErr(st, "read", "could not rewind bundle file: "+err.Error(), "Try pulling again.")
 		return

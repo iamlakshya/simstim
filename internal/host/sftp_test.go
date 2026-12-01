@@ -283,7 +283,7 @@ func TestBundleCreateIncrementalFullAndEmpty(t *testing.T) {
 	base := gitRun("rev-parse", "HEAD")
 
 	// Same base => empty bundle.
-	emptyRes, err := bundleCreate(&bundleCreateArgs{Dir: repo, Branch: "main", Base: base})
+	emptyRes, err := bundleCreate(context.Background(), &bundleCreateArgs{Dir: repo, Branch: "main", Base: base})
 	if err != nil {
 		t.Fatalf("empty bundleCreate: %v", err)
 	}
@@ -299,7 +299,7 @@ func TestBundleCreateIncrementalFullAndEmpty(t *testing.T) {
 	gitRun("commit", "-q", "-m", "second")
 	head := gitRun("rev-parse", "HEAD")
 
-	incRes, err := bundleCreate(&bundleCreateArgs{Dir: repo, Branch: "main", Base: base})
+	incRes, err := bundleCreate(context.Background(), &bundleCreateArgs{Dir: repo, Branch: "main", Base: base})
 	if err != nil {
 		t.Fatalf("inc bundleCreate: %v", err)
 	}
@@ -308,18 +308,18 @@ func TestBundleCreateIncrementalFullAndEmpty(t *testing.T) {
 		t.Errorf("incRes = %+v", incRes)
 	}
 	// Tiny max_bytes triggers pull_too_big.
-	if _, err := bundleCreate(&bundleCreateArgs{Dir: repo, Branch: "main", Full: true, MaxBytes: 10}); err == nil || !strings.Contains(err.Error(), "above the") {
+	if _, err := bundleCreate(context.Background(), &bundleCreateArgs{Dir: repo, Branch: "main", Full: true, MaxBytes: 10}); err == nil || !strings.Contains(err.Error(), "above the") {
 		t.Errorf("expected pull_too_big, got %v", err)
 	}
 	// Invalid Base commit OIDs and invalid branch names are rejected before git runs.
 	for _, badBase := range []string{"--upload-pack=evil", "not-a-hex-sha", "HEAD~1"} {
-		if _, err := bundleCreate(&bundleCreateArgs{Dir: repo, Branch: "main", Base: badBase}); err == nil || !strings.Contains(err.Error(), "invalid base") {
-			t.Errorf("bundleCreate(Base=%q) = %v, want invalid base error", badBase, err)
+		if _, err := bundleCreate(context.Background(), &bundleCreateArgs{Dir: repo, Branch: "main", Base: badBase}); err == nil || !strings.Contains(err.Error(), "invalid base") {
+			t.Errorf("bundleCreate(context.Background(), Base=%q) = %v, want invalid base error", badBase, err)
 		}
 	}
 	for _, badBranch := range []string{"-flag", "a:b", "a..b"} {
-		if _, err := bundleCreate(&bundleCreateArgs{Dir: repo, Branch: badBranch}); err == nil {
-			t.Errorf("bundleCreate(Branch=%q) succeeded, want error", badBranch)
+		if _, err := bundleCreate(context.Background(), &bundleCreateArgs{Dir: repo, Branch: badBranch}); err == nil {
+			t.Errorf("bundleCreate(context.Background(), Branch=%q) succeeded, want error", badBranch)
 		}
 	}
 	_ = strconv.Itoa(0)

@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,7 +15,7 @@ import (
 // sandboxHostHasGit reports whether the host has a usable git binary for
 // host-side process/gvisor repository seeding. Tests may override it to
 // exercise zero-git host staging inside process and gvisor walls.
-var sandboxHostHasGit = func() bool { return haveGit() && gitVersionGate() == nil }
+var sandboxHostHasGit = func() bool { return haveGit() && gitVersionGate(context.Background()) == nil }
 
 // GuestSeedStageDir returns the session's transient staging folder mounted
 // read-only into process and gVisor walls when the host has no usable git and

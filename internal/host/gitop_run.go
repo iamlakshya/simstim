@@ -122,6 +122,11 @@ func gitTimeoutError(op string, d time.Duration) error {
 		"A filter of the repository may hang. Check them on the host with `git config --show-origin --get-regexp '^filter[.]'`.")
 }
 
+const (
+	gitOpMaxStdoutBytes = 4 << 20
+	gitOpMaxStderrBytes = 256 << 10
+)
+
 // gitOpWithin runs one git operation in its child, in a scope when the host
 // has a systemd user manager, and returns the child's answer. An error in
 // the answer comes back as the error. The child stops git itself at the
@@ -154,8 +159,9 @@ func gitOpWithin(kind *gitOpKind, req gitOpRequest, deadline time.Duration) (git
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), gitScopeEnv+"="+scope)
 	cmd.Stdin = bytes.NewReader(in)
-	var out, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &stderr
+	out := newCappedBuffer(gitOpMaxStdoutBytes, cancel)
+	stderr := newCappedBuffer(gitOpMaxStderrBytes, nil)
+	cmd.Stdout, cmd.Stderr = out, stderr
 	// The child leads a process group of its own, which holds git and its
 	// filters, so that the parent can stop all of them.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -167,6 +173,9 @@ func gitOpWithin(kind *gitOpKind, req gitOpRequest, deadline time.Duration) (git
 	}
 	cmd.WaitDelay = gitOpWaitDelay
 	runErr := cmd.Run()
+	if out.Overflowed() {
+		return gitOpAnswer{}, UserError("git_op", fmt.Sprintf("git-op %s output exceeded %d bytes", op, gitOpMaxStdoutBytes), gitOpHint)
+	}
 	ans, plan, answered := readGitOpAnswers(out.Bytes())
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -223,8 +232,6 @@ func runGitOpChild(kind *gitOpKind, req gitOpRequest, enc *json.Encoder) error {
 	d := kind.deadlineFor(req)
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
-	old := gitCtx.Swap(&ctx)
-	defer gitCtx.Store(old)
 	var mu sync.Mutex
 	answered := false
 	answer := func(a gitOpAnswer) error {
@@ -247,9 +254,12 @@ func runGitOpChild(kind *gitOpKind, req gitOpRequest, enc *json.Encoder) error {
 	})
 	defer stop()
 	var planErr error
-	ans, err := kind.run(req, func(g *GitInfo) {
+	ans, err := kind.run(ctx, req, func(g *GitInfo) {
 		mu.Lock()
 		defer mu.Unlock()
+		if answered {
+			return
+		}
 		planErr = enc.Encode(gitOpAnswer{Plan: g})
 	})
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {

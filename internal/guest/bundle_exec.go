@@ -11,10 +11,10 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/gitbundle"
 	"github.com/iamlakshya/simstim/internal/host"
 )
 
@@ -29,7 +29,7 @@ var (
 	managedGitStdoutLimit int64 = defaultManagedGitStdoutLimit
 
 	errGitOutputLimit = errors.New("git output exceeded limit")
-	errBundleTooBig   = errors.New("git bundle exceeded size limit")
+	errBundleTooBig   = gitbundle.ErrTooBig
 )
 
 type managedCmdStarter func(*exec.Cmd) (func(), error)
@@ -85,58 +85,6 @@ func (w *cappedDiscardWriter) Write(p []byte) (int, error) {
 }
 
 func (w *cappedDiscardWriter) String() string { return w.buf.String() }
-
-// limitedCancelWriter writes up to limit bytes to w, invoking onExceed and
-// returning exceedErr as soon as an additional byte would cross limit.
-type limitedCancelWriter struct {
-	w         io.Writer
-	limit     int64
-	onExceed  func()
-	exceedErr error
-
-	mu       sync.Mutex
-	written  int64
-	exceeded bool
-}
-
-func (w *limitedCancelWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	if w.exceeded {
-		w.mu.Unlock()
-		return 0, w.exceedErr
-	}
-	if w.written+int64(len(p)) > w.limit {
-		w.exceeded = true
-		onExceed := w.onExceed
-		w.mu.Unlock()
-		if onExceed != nil {
-			onExceed()
-		}
-		return 0, w.exceedErr
-	}
-	w.mu.Unlock()
-
-	n, err := w.w.Write(p)
-	w.mu.Lock()
-	w.written += int64(n)
-	w.mu.Unlock()
-	if err != nil {
-		return n, fmt.Errorf("write bounded output: %w", err)
-	}
-	return n, nil
-}
-
-func (w *limitedCancelWriter) isExceeded() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.exceeded
-}
-
-func (w *limitedCancelWriter) bytesWritten() int64 {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.written
-}
 
 // dirtyLineCounter counts non-blank lines from `git status --porcelain` in O(1)
 // memory without buffering the repository's file list.
@@ -203,9 +151,14 @@ func (r *runner) buildManagedGitCmd(ctx context.Context, gitBin, dir string, env
 // races with cmd.Wait, and streaming stdout directly into stdout while capping
 // stderr diagnostics.
 func (r *runner) runManagedGitStream(ctx context.Context, dir string, env []string, stdout io.Writer, args ...string) error {
+	_, err := r.runManagedGitStreamCode(ctx, dir, env, stdout, args...)
+	return err
+}
+
+func (r *runner) runManagedGitStreamCode(ctx context.Context, dir string, env []string, stdout io.Writer, args ...string) (int, error) {
 	gitBin, err := findGuestGit()
 	if err != nil {
-		return fmt.Errorf("git %s: %w", args[0], err)
+		return -1, fmt.Errorf("git %s: %w", args[0], err)
 	}
 	cgFD := -1
 	closeCG := func() {}
@@ -240,7 +193,7 @@ func (r *runner) runManagedGitStream(ctx context.Context, dir string, env []stri
 	}
 	r.mu.Unlock()
 	if err != nil {
-		return fmt.Errorf("git %s: %w", args[0], err)
+		return -1, fmt.Errorf("git %s: %w", args[0], err)
 	}
 	waitErr := cmd.Wait()
 	if pid > 0 {
@@ -249,18 +202,28 @@ func (r *runner) runManagedGitStream(ctx context.Context, dir string, env []stri
 		r.mu.Unlock()
 	}
 	if waitErr != nil {
+		code := -1
+		var ee *exec.ExitError
+		if errors.As(waitErr, &ee) {
+			code = ee.ExitCode()
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = waitErr.Error()
 		}
-		return errors.New("git " + args[0] + ": " + msg)
+		return code, errors.New("git " + args[0] + ": " + msg)
 	}
-	return nil
+	return 0, nil
 }
 
 // runManagedGit runs git inside the sandbox with bounded stdout and stderr,
 // agent privilege separation in MicroVM mode, and PID 1 reaper tracking.
 func (r *runner) runManagedGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	out, _, err := r.runManagedGitCode(ctx, dir, env, args...)
+	return out, err
+}
+
+func (r *runner) runManagedGitCode(ctx context.Context, dir string, env []string, args ...string) (string, int, error) {
 	gctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -269,20 +232,20 @@ func (r *runner) runManagedGit(ctx context.Context, dir string, env []string, ar
 	if limit <= 0 {
 		limit = defaultManagedGitStdoutLimit
 	}
-	lw := &limitedCancelWriter{
-		w:         &stdout,
-		limit:     limit,
-		onExceed:  cancel,
-		exceedErr: errGitOutputLimit,
+	lw := &gitbundle.LimitedCancelWriter{
+		W:         &stdout,
+		Limit:     limit,
+		OnExceed:  cancel,
+		ExceedErr: errGitOutputLimit,
 	}
-	err := r.runManagedGitStream(gctx, dir, env, lw, args...)
-	if lw.isExceeded() {
-		return "", fmt.Errorf("git %s: output exceeded %s limit", args[0], formatBundleBytes(limit))
+	code, err := r.runManagedGitStreamCode(gctx, dir, env, lw, args...)
+	if lw.IsExceeded() {
+		return "", -1, fmt.Errorf("git %s: output exceeded %s limit", args[0], formatBundleBytes(limit))
 	}
 	if err != nil {
-		return "", err
+		return "", code, err
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return strings.TrimSpace(stdout.String()), 0, nil
 }
 
 func writeBundleHeader(w io.Writer, hdr api.PullBundleHeader) bool {

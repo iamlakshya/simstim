@@ -40,7 +40,7 @@ func TestRepoInfoPopulatesNormalizedOrigin(t *testing.T) {
 	runGit("commit", "-q", "-m", "init")
 	runGit("remote", "add", "origin", "git@github.com:acme/demo.git")
 
-	info, err := repoInfo(dir, false)
+	info, err := repoInfo(context.Background(), dir, false)
 	if err != nil {
 		t.Fatalf("repoInfo: %v", err)
 	}

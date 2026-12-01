@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -24,33 +25,33 @@ type unpulledArgs struct {
 // unpulledCount runs inside git-op (with gitSafe: hooks and fsmonitor off,
 // version gate, systemd scope and timeout) to count commits in a.Dir ahead of
 // a.Base and any already-pulled commit OIDs in a.Pulled.
-func unpulledCount(a *unpulledArgs) (int, error) {
+func unpulledCount(ctx context.Context, a *unpulledArgs) (int, error) {
 	if a == nil || a.Dir == "" {
 		return 0, nil
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		return 0, fmt.Errorf("git not installed: %w", err)
 	}
-	if err := gitVersionGate(); err != nil {
+	if err := gitVersionGate(ctx); err != nil {
 		return 0, err
 	}
-	if _, err := git(a.Dir, "rev-parse", "--verify", "HEAD"); err != nil {
+	if _, err := gitRun(ctx, a.Dir, "rev-parse", "--verify", "HEAD"); err != nil {
 		return 0, fmt.Errorf("no HEAD commit: %w", err)
 	}
 	args := []string{"rev-list", "--count", "HEAD"}
 	if a.Base != "" && api.IsValidGitOID(a.Base) {
-		if _, err := git(a.Dir, "cat-file", "-e", a.Base+"^{commit}"); err == nil {
+		if _, err := gitRun(ctx, a.Dir, "cat-file", "-e", a.Base+"^{commit}"); err == nil {
 			args = append(args, "^"+a.Base)
 		}
 	}
 	for _, oid := range a.Pulled {
 		if api.IsValidGitOID(oid) {
-			if _, err := git(a.Dir, "cat-file", "-e", oid+"^{commit}"); err == nil {
+			if _, err := gitRun(ctx, a.Dir, "cat-file", "-e", oid+"^{commit}"); err == nil {
 				args = append(args, "^"+oid)
 			}
 		}
 	}
-	out, err := git(a.Dir, args...)
+	out, err := gitRun(ctx, a.Dir, args...)
 	if err != nil {
 		return 0, err
 	}

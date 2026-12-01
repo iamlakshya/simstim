@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,12 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+// Stdin request decoding bounds for RunGitOp. Tests may shorten them.
+var (
+	gitOpRequestLimit       int64 = 1 << 20
+	gitOpRequestReadTimeout       = 30 * time.Second
 )
 
 // Git on the trusted side (spec 19.3). The helper runs git in folders that
@@ -45,9 +52,9 @@ const (
 type gitOpKind struct {
 	name     string
 	deadline time.Duration
-	// run runs the operation. plan, when it is not nil, gets the worktree
-	// that worktree.add is about to make, before the checkout starts.
-	run func(r gitOpRequest, plan func(*GitInfo)) (gitOpAnswer, error)
+	// run runs the operation under ctx. plan, when it is not nil, gets the
+	// worktree that worktree.add is about to make, before the checkout starts.
+	run func(ctx context.Context, r gitOpRequest, plan func(*GitInfo)) (gitOpAnswer, error)
 }
 
 // gitOpKinds are the git operations, in the order that the usage lists
@@ -55,44 +62,44 @@ type gitOpKind struct {
 // before its first git command that can fire a hook: repo.info only when it
 // counts the changed files, which runs git status.
 var gitOpKinds = []*gitOpKind{
-	{gitOpWorktreeAdd, 10 * time.Minute, func(r gitOpRequest, plan func(*GitInfo)) (a gitOpAnswer, err error) {
-		a.Git, err = addWorktree(r.Add, plan)
+	{gitOpWorktreeAdd, 10 * time.Minute, func(ctx context.Context, r gitOpRequest, plan func(*GitInfo)) (a gitOpAnswer, err error) {
+		a.Git, err = addWorktree(ctx, r.Add, plan)
 		return a, err
 	}},
-	{gitOpWorktreeRemove, time.Minute, func(r gitOpRequest, _ func(*GitInfo)) (gitOpAnswer, error) {
-		if err := gitVersionGate(); err != nil {
+	{gitOpWorktreeRemove, time.Minute, func(ctx context.Context, r gitOpRequest, _ func(*GitInfo)) (gitOpAnswer, error) {
+		if err := gitVersionGate(ctx); err != nil {
 			return gitOpAnswer{}, err
 		}
-		res, err := removeWorktreeHere(r.Git)
+		res, err := removeWorktreeHere(ctx, r.Git)
 		return gitOpAnswer{Result: res}, err
 	}},
-	{gitOpWorktreeDiscard, time.Minute, func(r gitOpRequest, _ func(*GitInfo)) (gitOpAnswer, error) {
-		if err := gitVersionGate(); err != nil {
+	{gitOpWorktreeDiscard, time.Minute, func(ctx context.Context, r gitOpRequest, _ func(*GitInfo)) (gitOpAnswer, error) {
+		if err := gitVersionGate(ctx); err != nil {
 			return gitOpAnswer{}, err
 		}
-		return gitOpAnswer{}, discardWorktreeHere(r.Git)
+		return gitOpAnswer{}, discardWorktreeHere(ctx, r.Git)
 	}},
-	{gitOpWorktreeUnsaved, time.Minute, func(r gitOpRequest, _ func(*GitInfo)) (gitOpAnswer, error) {
-		if err := gitVersionGate(); err != nil {
+	{gitOpWorktreeUnsaved, time.Minute, func(ctx context.Context, r gitOpRequest, _ func(*GitInfo)) (gitOpAnswer, error) {
+		if err := gitVersionGate(ctx); err != nil {
 			return gitOpAnswer{}, err
 		}
-		detail, err := checkWorktreeUnsavedHere(r.WorktreeCheck)
+		detail, err := checkWorktreeUnsavedHere(ctx, r.WorktreeCheck)
 		return gitOpAnswer{Result: detail}, err
 	}},
-	{gitOpRepoInfo, time.Minute, func(r gitOpRequest, _ func(*GitInfo)) (a gitOpAnswer, err error) {
-		a.Repo, err = repoInfo(r.Dir, r.Changes)
+	{gitOpRepoInfo, time.Minute, func(ctx context.Context, r gitOpRequest, _ func(*GitInfo)) (a gitOpAnswer, err error) {
+		a.Repo, err = repoInfo(ctx, r.Dir, r.Changes)
 		return a, err
 	}},
-	{gitOpBundleCreate, 10 * time.Minute, func(r gitOpRequest, _ func(*GitInfo)) (a gitOpAnswer, err error) {
-		a.Bundle, err = bundleCreate(r.Bundle)
+	{gitOpBundleCreate, 10 * time.Minute, func(ctx context.Context, r gitOpRequest, _ func(*GitInfo)) (a gitOpAnswer, err error) {
+		a.Bundle, err = bundleCreate(ctx, r.Bundle)
 		return a, err
 	}},
-	{gitOpSeedClone, 10 * time.Minute, func(r gitOpRequest, _ func(*GitInfo)) (a gitOpAnswer, err error) {
-		a.Seed, err = seedClone(r.Seed)
+	{gitOpSeedClone, 10 * time.Minute, func(ctx context.Context, r gitOpRequest, _ func(*GitInfo)) (a gitOpAnswer, err error) {
+		a.Seed, err = seedClone(ctx, r.Seed)
 		return a, err
 	}},
-	{gitOpUnpulledCount, time.Minute, func(r gitOpRequest, _ func(*GitInfo)) (a gitOpAnswer, err error) {
-		a.Count, err = unpulledCount(r.Unpulled)
+	{gitOpUnpulledCount, time.Minute, func(ctx context.Context, r gitOpRequest, _ func(*GitInfo)) (a gitOpAnswer, err error) {
+		a.Count, err = unpulledCount(ctx, r.Unpulled)
 		return a, err
 	}},
 }
@@ -181,7 +188,7 @@ func RunGitOp(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	op := args[0]
 	var req gitOpRequest
-	if err := json.NewDecoder(stdin).Decode(&req); err != nil {
+	if err := decodeBoundedJSON(stdin, gitOpRequestLimit, gitOpRequestReadTimeout, &req); err != nil {
 		return UserError("bad_request", "git-op "+op+" could not read its request: "+err.Error(),
 			"Send the request as one JSON object on stdin.")
 	}
@@ -200,32 +207,32 @@ func RunGitOp(args []string, stdin io.Reader, stdout io.Writer) error {
 // repoInfo is repo.info, in the git operation's child: the top folder of
 // dir's work tree, its main repository's folder, its branch and, when
 // changes asks, the count of its changed files.
-func repoInfo(dir string, changes bool) (*api.RepoInfo, error) {
+func repoInfo(ctx context.Context, dir string, changes bool) (*api.RepoInfo, error) {
 	if _, err := exec.LookPath("git"); err != nil {
 		return nil, UserError("no_git", "git is not installed on this host", "Install git on the host.")
 	}
-	top, err := git(dir, "rev-parse", "--show-toplevel")
+	top, err := gitRun(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, notARepo(dir, err)
 	}
-	common, err := git(dir, "rev-parse", "--git-common-dir")
+	common, err := gitRun(ctx, dir, "rev-parse", "--git-common-dir")
 	if err != nil {
 		return nil, notARepo(dir, err)
 	}
 	r := &api.RepoInfo{Root: top, Main: mainFolder(dir, common), Branch: "HEAD"}
 	// symbolic-ref names the branch of a repository without commits too.
-	if b, err := git(dir, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && b != "" {
+	if b, err := gitRun(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && b != "" {
 		r.Branch = b
 	}
-	if rawOrigin, err := git(dir, "remote", "get-url", "origin"); err == nil {
+	if rawOrigin, err := gitRun(ctx, dir, "remote", "get-url", "origin"); err == nil {
 		r.Origin = api.NormalizeRepoOrigin(rawOrigin)
 	}
 	if changes {
 		// git status can write the index, which fires a hook.
-		if err := gitVersionGate(); err != nil {
+		if err := gitVersionGate(ctx); err != nil {
 			return nil, err
 		}
-		st, err := git(dir, "status", "--porcelain")
+		st, err := gitRun(ctx, dir, "status", "--porcelain")
 		if err != nil {
 			return nil, asUserError(err, "git", "Check the repository's state on the host with git status.")
 		}

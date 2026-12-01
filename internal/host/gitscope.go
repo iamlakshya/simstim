@@ -85,9 +85,10 @@ func probeSystemdContext(parent context.Context) (string, int, error) {
 		b   []byte
 		err error
 	}
+	const maxProbeBytes = 4096
 	got := make(chan read, 1)
 	go func() {
-		b, err := io.ReadAll(r)
+		b, err := io.ReadAll(io.LimitReader(r, maxProbeBytes))
 		got <- read{b, err}
 	}()
 	waitErr := cmd.Wait()
@@ -171,9 +172,13 @@ func gitScopeCheck() []Check {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	argv := append(scopeArgv(newScopeName()), "true")
-	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.WaitDelay = 2 * time.Second
+	out := newCappedBuffer(64<<10, nil)
+	cmd.Stdout, cmd.Stderr = out, out
+	err = cmd.Run()
 	if err != nil {
-		why := firstLine(string(out))
+		why := firstLine(out.String())
 		if why == "" {
 			why = err.Error()
 		}

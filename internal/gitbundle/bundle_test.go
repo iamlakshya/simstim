@@ -1,0 +1,110 @@
+package gitbundle
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestCommitsAheadDistinguishesNotAncestorFromErrors(t *testing.T) {
+	// 1. merge-base exit 1 -> not ancestor, counts commits on head.
+	opsNotAnc := Ops{
+		Run: func(_ context.Context, _ string, _ []string, args ...string) (string, int, error) {
+			if args[0] == "merge-base" {
+				return "", 1, errors.New("exit status 1")
+			}
+			if args[0] == "rev-list" && args[2] == "head-oid" {
+				return "7", 0, nil
+			}
+			return "", 1, errors.New("unexpected args")
+		},
+	}
+	n, isAnc, err := CommitsAhead(context.Background(), opsNotAnc, "/repo", "base-oid", "head-oid")
+	if err != nil || isAnc || n != 7 {
+		t.Fatalf("CommitsAhead(exit 1) = (%d, %v, %v), want (7, false, nil)", n, isAnc, err)
+	}
+
+	// 2. merge-base exit 128 -> real git error propagated.
+	opsCorrupt := Ops{
+		Run: func(_ context.Context, _ string, _ []string, args ...string) (string, int, error) {
+			if args[0] == "merge-base" {
+				return "", 128, errors.New("fatal: Not a valid object name")
+			}
+			t.Fatalf("rev-list should not run after merge-base exit 128")
+			return "", 0, nil
+		},
+	}
+	if _, _, err := CommitsAhead(context.Background(), opsCorrupt, "/repo", "base-oid", "head-oid"); err == nil {
+		t.Fatal("CommitsAhead(exit 128) succeeded, want error")
+	}
+
+	// 3. rev-list --count error is propagated instead of converted to 0.
+	opsCountFail := Ops{
+		Run: func(_ context.Context, _ string, _ []string, args ...string) (string, int, error) {
+			if args[0] == "merge-base" {
+				return "", 0, nil
+			}
+			return "", 128, errors.New("fatal: bad revision")
+		},
+	}
+	if _, _, err := CommitsAhead(context.Background(), opsCountFail, "/repo", "base-oid", "head-oid"); err == nil {
+		t.Fatal("CommitsAhead(rev-list error) succeeded, want error")
+	}
+}
+
+func TestCreateSnapshotRefCleanupUsesUncancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var cleanupCtxErr error
+	var createdRef, deletedRef string
+	ops := Ops{
+		Run: func(callCtx context.Context, _ string, _ []string, args ...string) (string, int, error) {
+			if args[0] == "update-ref" && args[1] == "-d" {
+				cleanupCtxErr = callCtx.Err()
+				deletedRef = args[2]
+				return "", 0, nil
+			}
+			if args[0] == "update-ref" {
+				createdRef = args[1]
+				return "", 0, nil
+			}
+			return "", 0, nil
+		},
+	}
+	ref, cleanup, err := CreateSnapshotRef(ctx, ops, "/repo", "deadbeef")
+	if err != nil {
+		t.Fatalf("CreateSnapshotRef: %v", err)
+	}
+	if !strings.Contains(ref, "/pull-snap-") || createdRef != ref {
+		t.Fatalf("ref = %q createdRef = %q", ref, createdRef)
+	}
+	cancel()
+	cleanup()
+	if cleanupCtxErr != nil {
+		t.Fatalf("cleanup received cancelled context: %v", cleanupCtxErr)
+	}
+	if deletedRef != ref {
+		t.Fatalf("deletedRef = %q, want %q", deletedRef, ref)
+	}
+}
+
+func TestLimitedCancelWriterStopsAtLimit(t *testing.T) {
+	var dst bytes.Buffer
+	exceeded := 0
+	lw := &LimitedCancelWriter{
+		W:        &dst,
+		Limit:    10,
+		OnExceed: func() { exceeded++ },
+	}
+	if n, err := lw.Write([]byte("123456")); err != nil || n != 6 {
+		t.Fatalf("first write = (%d, %v), want (6, nil)", n, err)
+	}
+	if _, err := lw.Write([]byte("78901")); !errors.Is(err, ErrTooBig) {
+		t.Fatalf("overflow write = %v, want ErrTooBig", err)
+	}
+	if !lw.IsExceeded() || exceeded != 1 || lw.BytesWritten() != 6 || dst.Len() != 6 {
+		t.Fatalf("state after overflow: exceeded=%v calls=%d written=%d buf=%d",
+			lw.IsExceeded(), exceeded, lw.BytesWritten(), dst.Len())
+	}
+}
