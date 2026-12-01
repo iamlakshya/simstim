@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -46,7 +47,7 @@ func (s *Supervisor) ctlCallWithMax(ctx context.Context, op string, args any, ma
 		}
 		req.Args = b
 	}
-	if err := s.ctlW.WriteJSONCtx(ctx, proto.TRequest, req); err != nil {
+	if err := s.writeCtlRequest(ctx, req); err != nil {
 		return proto.Response{}, fmt.Errorf("send ctl %s: %w", op, err)
 	}
 	select {
@@ -57,6 +58,82 @@ func (s *Supervisor) ctlCallWithMax(ctx context.Context, op string, args any, ma
 	case <-ctx.Done():
 		return proto.Response{}, ctx.Err()
 	}
+}
+
+func (s *Supervisor) ctlWriteTurnCh() chan struct{} {
+	s.ctlMu.Lock()
+	if s.ctlWriteTurn == nil {
+		s.ctlWriteTurn = make(chan struct{}, 1)
+	}
+	ch := s.ctlWriteTurn
+	s.ctlMu.Unlock()
+	return ch
+}
+
+// writeCtlRequest writes one control request frame while bounding the
+// underlying stream write by ctx's deadline and cancellation. If a write fails
+// once started, it closes the control link so subsequent calls cannot resume on
+// a partially framed stream.
+func (s *Supervisor) writeCtlRequest(ctx context.Context, req proto.Request) error {
+	turn := s.ctlWriteTurnCh()
+	select {
+	case turn <- struct{}{}:
+	case <-s.ctlDone:
+		return errors.New("ctl stream closed")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-turn }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	ctl := s.ctl
+	var (
+		dlMu      sync.Mutex
+		writeDone bool
+		stopAfter func() bool
+	)
+	if ctl != nil {
+		if dl, ok := ctx.Deadline(); ok {
+			_ = ctl.SetWriteDeadline(dl)
+		} else {
+			_ = ctl.SetWriteDeadline(time.Time{})
+		}
+		stopAfter = context.AfterFunc(ctx, func() {
+			dlMu.Lock()
+			if !writeDone {
+				_ = ctl.SetWriteDeadline(time.Unix(1, 0))
+			}
+			dlMu.Unlock()
+		})
+	}
+
+	err := s.ctlW.WriteJSONCtx(ctx, proto.TRequest, req)
+
+	if ctl != nil {
+		dlMu.Lock()
+		writeDone = true
+		_ = ctl.SetWriteDeadline(time.Time{})
+		dlMu.Unlock()
+		if stopAfter != nil {
+			stopAfter()
+		}
+	}
+	if err != nil {
+		if !errors.Is(err, proto.ErrFrameTooBig) {
+			if s.link != nil {
+				_ = s.link.Close()
+			} else if ctl != nil {
+				_ = ctl.CloseRefused()
+			}
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Supervisor) maxPendingCtlBytes() int {

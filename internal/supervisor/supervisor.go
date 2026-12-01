@@ -114,9 +114,10 @@ type Supervisor struct {
 	policyMu       sync.Mutex
 	sshAgent       *sshAgentStore
 
-	ctlMu   sync.Mutex
-	ctlNext atomic.Uint64
-	pending map[uint64]ctlPending
+	ctlMu        sync.Mutex
+	ctlWriteTurn chan struct{}
+	ctlNext      atomic.Uint64
+	pending      map[uint64]ctlPending
 
 	mu                   sync.Mutex
 	m                    *host.Manifest
