@@ -459,3 +459,33 @@ func TestUnder(t *testing.T) {
 		t.Error("a path is under no root")
 	}
 }
+
+// TestTempDirInShortensALongPrefix checks that a prefix too long for the short
+// base still yields a folder within maxRoot, by falling back to two letters.
+func TestTempDirInShortensALongPrefix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("socket path limits do not apply on Windows")
+	}
+	// ShortTempDir uses /tmp as its short base.
+	shortBase, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		t.Skipf("no /tmp: %v", err)
+	}
+	// A prefix that fills the whole budget can never fit as it is.
+	prefix := strings.Repeat("p", maxRoot)
+	long := filepath.Join(t.TempDir(), strings.Repeat("x", maxRoot))
+	if err := os.MkdirAll(long, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := tempDirIn(long, shortBase, prefix)
+	if err != nil {
+		if len(shortBase)+1+2+10 > maxRoot {
+			t.Skipf("the system temp folder %s is itself too long for a socket path", shortBase)
+		}
+		t.Fatalf("tempDirIn with a long prefix: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if len(dir) > maxRoot || !strings.HasPrefix(filepath.Base(dir), "pp") || strings.HasPrefix(filepath.Base(dir), "ppp") {
+		t.Fatalf("tempDirIn(%q...) = %s (%d bytes), want a two-letter prefix within %d bytes", prefix[:4], dir, len(dir), maxRoot)
+	}
+}

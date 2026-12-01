@@ -252,6 +252,14 @@ func tempDirIn(base, short, prefix string) (string, error) {
 	if dir, err = makeTemp(short, prefix); err != nil {
 		return "", err
 	}
+	// The random suffix varies in length, so a long prefix fits only some of
+	// the time. Before giving up, try once more with a two-letter prefix.
+	if len(dir) > maxRoot && len(prefix) > 2 {
+		_ = os.RemoveAll(dir)
+		if dir, err = makeTemp(short, prefix[:2]); err != nil {
+			return "", err
+		}
+	}
 	if len(dir) > maxRoot {
 		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("make a temporary folder: %s is too long for a socket path in it", dir)
