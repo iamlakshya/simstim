@@ -388,3 +388,84 @@ func TestSessionAdvisoriesHealthPinAgesAndXTVersion(t *testing.T) {
 		t.Fatalf("CheckXTVersionReply = (%+v, %q)", xt, warn.String())
 	}
 }
+
+func dialAdvisoryErrorConn(t *testing.T, probeErr *proto.Error) *Conn {
+	t.Helper()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		defer s2cW.Close()
+		br := bufio.NewReader(c2sR)
+		if f, err := proto.Read(br); err != nil || f.Type != proto.THello {
+			return
+		}
+		w := proto.NewWriter(s2cW)
+		if err := w.WriteJSON(proto.THello, proto.Hello{
+			Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version,
+			Role: "bridge", Features: []string{"sandbox"},
+		}); err != nil {
+			return
+		}
+		for {
+			f, err := proto.Read(br)
+			if err != nil {
+				return
+			}
+			if f.Type != proto.TRequest {
+				continue
+			}
+			var req proto.Request
+			if err := json.Unmarshal(f.Payload, &req); err != nil {
+				return
+			}
+			resp := proto.Response{ID: req.ID, Error: probeErr}
+			if err := w.WriteJSON(proto.TResponse, resp); err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		_ = c2sW.Close()
+		_ = c2sR.Close()
+		_ = s2cR.Close()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := dial(ctx, Host{Name: "my box", SSH: "box"}, route{t: &advisoryFakeTransport{stdin: c2sW, stdout: s2cR, done: done}})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+func TestCheckStartAdvisoriesSurfacesCapProbeErrors(t *testing.T) {
+	restore := OverrideRuntimeManifest(func() api.RuntimeManifest { return api.RuntimeManifest{} })
+	defer restore()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Real probe error must fail closed with advisory_probe_failed and Try: hint.
+	connFail := dialAdvisoryErrorConn(t, &proto.Error{Code: "probe_failed", Message: "kvm stat failed"})
+	err := CheckStartAdvisories(ctx, connFail, NewArgs{Wall: api.LevelMicroVM})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "advisory_probe_failed" || ue.Kind != KindFailed {
+		t.Fatalf("CheckStartAdvisories(probe_failed) = %v, want advisory_probe_failed", err)
+	}
+	if !strings.Contains(ue.Hint, "host doctor 'my box'") {
+		t.Fatalf("Hint = %q, want quoted host doctor hint", ue.Hint)
+	}
+
+	// Unsupported sandbox.probe (unknown_op) degrades explicitly instead of breaking old helpers.
+	connOld := dialAdvisoryErrorConn(t, &proto.Error{Code: "unknown_op", Message: "unknown request sandbox.probe"})
+	if err := CheckStartAdvisories(ctx, connOld, NewArgs{Wall: api.LevelMicroVM}); err != nil {
+		t.Fatalf("CheckStartAdvisories(unknown_op) = %v, want nil", err)
+	}
+}

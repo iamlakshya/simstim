@@ -119,3 +119,19 @@ func TestBaselineCaptureSaveLoadAndDiff(t *testing.T) {
 		t.Fatalf("LoadBaseline after delete = ok:%v err:%v", ok, err)
 	}
 }
+
+func TestBaselineFilesReturnsDefensiveCopy(t *testing.T) {
+	got := client.BaselineFiles()
+	if len(got) == 0 {
+		t.Fatal("BaselineFiles returned empty slice")
+	}
+	orig := got[0]
+	got[0] = "~/tampered"
+	again := client.BaselineFiles()
+	if again[0] != orig {
+		t.Fatalf("mutating BaselineFiles() changed internal slice: got %q, want %q", again[0], orig)
+	}
+	if strings.Contains(client.BaselineProbeCommand(), "tampered") {
+		t.Fatal("BaselineProbeCommand reflected mutation of BaselineFiles()")
+	}
+}

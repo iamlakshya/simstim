@@ -13,9 +13,9 @@ import (
 	"time"
 )
 
-// BaselineFiles are the home-directory startup and SSH files hashed at
+// baselineFiles are the home-directory startup and SSH files hashed at
 // `host add` and checked again at `host rm --purge` (isolation spec 14.12).
-var BaselineFiles = []string{
+var baselineFiles = []string{
 	"~/.bashrc",
 	"~/.profile",
 	"~/.bash_profile",
@@ -24,6 +24,10 @@ var BaselineFiles = []string{
 	"~/.ssh/authorized_keys",
 	"~/.ssh/rc",
 }
+
+// BaselineFiles returns a fresh copy of the home-directory startup and SSH
+// files hashed at `host add` and checked again at `host rm --purge`.
+func BaselineFiles() []string { return slices.Clone(baselineFiles) }
 
 // HostBaseline is the read-only snapshot captured when a host is added and
 // compared against the host after `host rm --purge` (isolation spec 14.12).
@@ -50,7 +54,7 @@ func BaselineProbeCommand() string {
 	b.WriteString(`if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; `)
 	b.WriteString(`elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'; `)
 	b.WriteString(`else cksum "$1" | awk '{print $1":"$2}'; fi; }; `)
-	for _, label := range BaselineFiles {
+	for _, label := range baselineFiles {
 		rel := strings.TrimPrefix(label, "~/")
 		fmt.Fprintf(&b, "echo \"FILE\t%s\t$(hf \"$HOME/%s\")\"; ", label, rel)
 	}
@@ -187,7 +191,7 @@ func DeleteBaseline(hostName string) error { return DefaultStore().DeleteBaselin
 // and after and are not explained by ignoreUnits (isolation spec 14.12).
 func DiffBaseline(before, after HostBaseline, ignoreUnits []string) []string {
 	var changed []string
-	for _, f := range BaselineFiles {
+	for _, f := range baselineFiles {
 		bVal, bOK := before.Files[f]
 		aVal, aOK := after.Files[f]
 		if bOK && aOK && bVal != aVal {
