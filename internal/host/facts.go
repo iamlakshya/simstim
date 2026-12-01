@@ -11,13 +11,21 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
-// powerSupplyRoot is overridden in tests to test on-battery detection.
-var powerSupplyRoot = "/sys/class/power_supply"
+// Test hooks for Facts.
+var (
+	powerSupplyRoot   = "/sys/class/power_supply"
+	factsSystemdProbe = func() (systemdUser, linger bool) {
+		sd := SystemdUser()
+		if sd {
+			return true, lingerOn()
+		}
+		return false, false
+	}
+)
 
 // Facts answers host.facts: a fast, read-only snapshot of this host's wall
 // level, free room, pressure, cached images and health (isolation spec 14.10.2).
@@ -75,33 +83,8 @@ func buildFactsSnapshot(boot string, memForSessions, reserved int64, sandboxes i
 }
 
 func factsHealth(diskDir string, memPSI float64, onBattery bool, probes []wall.Probe, scanErr error) (draining string, health []api.Health) {
-	now := healthNow().UTC()
-	var drain *DrainMark
-	if mark, ok := readDrainMark(); ok {
-		draining = mark.Reason
-		drain = &mark
-	}
-	avail, total, _ := healthDiskUsage(diskDir)
-	pins, pinErr := supply.DefaultRuntimePins()
-	health = EvaluateHealth(HealthInput{
-		Now:             now,
-		Drain:           drain,
-		RebootRequired:  exists(rebootRequiredPath),
-		DiskAvail:       avail,
-		DiskTotal:       total,
-		LargestImage:    largestStoredImageBytes(),
-		MemPSI:          memPSI,
-		RecentVMCrashes: recentVMCrashes(now),
-		RuntimePins:     pins,
-	})
-	if pinErr != nil {
-		health = append(health, api.Health{
-			ID:       "runtime-pins",
-			Severity: api.HealthWarn,
-			Text:     pinErr.Error(),
-			Try:      "update the client and run host upgrade",
-		})
-	}
+	sd, linger := factsSystemdProbe()
+	draining, health = collectHealthSnapshot(diskDir, memPSI, sd, linger)
 	if scanErr != nil {
 		health = append(health, api.Health{
 			ID:       "sessions-unreadable",

@@ -64,39 +64,59 @@ func CollectHealth() []api.Health {
 // CollectHealthWith inspects this host using already-probed systemd and linger
 // state, avoiding duplicate loginctl calls during host.Doctor().
 func CollectHealthWith(sd, linger bool) []api.Health {
+	diskDir := existingAncestor(paths.DataDir())
+	memPSI := readPressure(filepath.Join(procRoot, "pressure", "memory")).some.avg10
+	_, items := collectHealthSnapshot(diskDir, memPSI, sd, linger)
+	return items
+}
+
+// collectHealthSnapshot is the single host health collector shared by
+// CollectHealthWith and factsHealth so doctor and host.facts agree on every
+// health check, including linger and unreadable drain marks.
+func collectHealthSnapshot(diskDir string, memPSI float64, sd, linger bool) (draining string, items []api.Health) {
 	now := healthNow().UTC()
 	var drain *DrainMark
-	if m, ok := readDrainMark(); ok {
+	var drainErr error
+	if m, ok, err := readDrainMark(); err != nil {
+		drainErr = err
+		draining = "unreadable drain mark"
+	} else if ok {
 		drain = &m
+		draining = m.Reason
 	}
-	diskDir := existingAncestor(paths.DataDir())
 	avail, total, _ := healthDiskUsage(diskDir)
-	largest := largestStoredImageBytes()
-	memPSI := readPressure(filepath.Join(procRoot, "pressure", "memory")).some.avg10
-	crashes := recentVMCrashes(now)
 	pins, pinErr := supply.DefaultRuntimePins()
-	items := EvaluateHealth(HealthInput{
+	items = EvaluateHealth(HealthInput{
 		Now:             now,
 		Drain:           drain,
 		RebootRequired:  exists(rebootRequiredPath),
 		DiskAvail:       avail,
 		DiskTotal:       total,
-		LargestImage:    largest,
+		LargestImage:    largestStoredImageBytes(),
 		MemPSI:          memPSI,
-		RecentVMCrashes: crashes,
+		RecentVMCrashes: recentVMCrashes(now),
 		SystemdUser:     sd,
 		LingerOn:        linger,
 		RuntimePins:     pins,
 	})
+	if drainErr != nil {
+		items = append(items, api.Health{
+			ID:       "drain",
+			Severity: api.HealthBlocksNew,
+			Text:     "drain mark is unreadable: " + drainErr.Error(),
+			Try:      "Inspect or remove " + paths.DrainFile() + " on the host.",
+		})
+	}
 	if pinErr != nil {
 		items = append(items, api.Health{
 			ID:       "runtime-pins",
 			Severity: api.HealthWarn,
 			Text:     pinErr.Error(),
-			Try:      "update the client and run host upgrade",
+			Try:      "Update " + brand.Name + " and run " + brand.Name + " host upgrade <host>.",
 		})
 	}
-	return items
+	sortHealth(items)
+	return draining, items
 }
 
 // EvaluateHealth turns host-observable health facts into sorted api.Health
@@ -115,7 +135,7 @@ func EvaluateHealth(in HealthInput) []api.Health {
 			ID:       "reboot",
 			Severity: api.HealthWarn,
 			Text:     "host needs a reboot (/var/run/reboot-required)",
-			Try:      "drain the host, restart it, then clear the drain mark",
+			Try:      "Drain the host, restart it, then clear the drain mark.",
 		})
 	}
 	if h, ok := evalDiskLowHealth(in.DiskAvail, in.DiskTotal, in.LargestImage); ok {
@@ -126,7 +146,7 @@ func EvaluateHealth(in HealthInput) []api.Health {
 			ID:       "memory-pressure",
 			Severity: api.HealthWarn,
 			Text:     fmt.Sprintf("memory pressure is high (some avg10 %.1f%%)", in.MemPSI),
-			Try:      "stop idle sessions on this host",
+			Try:      "Stop idle sessions on this host.",
 		})
 	}
 	if h, ok := evalVMCrashedHealth(in.RecentVMCrashes, now); ok {
@@ -248,7 +268,7 @@ func evalRuntimeEOLHealth(pins []supply.RuntimePinAge, now time.Time) (api.Healt
 		ID:       "runtime-eol",
 		Severity: api.HealthWarn,
 		Text:     strings.Join(past, "; "),
-		Try:      "update " + brand.Name + " and run " + brand.Name + " host upgrade <host>",
+		Try:      "Update " + brand.Name + " and run " + brand.Name + " host upgrade <host>.",
 	}, true
 }
 

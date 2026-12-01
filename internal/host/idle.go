@@ -9,12 +9,72 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
+
+// idleCmdTimeout bounds systemctl and sudo calls made by idle setup and check.
+// Tests may shorten it.
+var idleCmdTimeout = 15 * time.Second
+
+func runIdleCmd(ctx context.Context, name string, args ...string) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, idleCmdTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, name, args...)
+	cmd.WaitDelay = 2 * time.Second
+	out := newCappedBuffer(64<<10, nil)
+	cmd.Stdout, cmd.Stderr = out, out
+	err := cmd.Run()
+	return strings.TrimSpace(out.String()), err
+}
+
+// systemdExecQuote quotes an executable path for a systemd ExecStart= line
+// (systemd.syntax(7)), leaving simple paths unquoted while escaping spaces,
+// quotes, backslashes, and % specifiers.
+func systemdExecQuote(s string) string {
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r", ""), "\n", "")
+	if s == "" {
+		return `""`
+	}
+	needsQuote := false
+	for i := range len(s) {
+		c := s[i]
+		safe := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '/' || c == '.' || c == '_' || c == '-' || c == ':' || c == '@' || c == '+'
+		if !safe {
+			needsQuote = true
+			break
+		}
+	}
+	if !needsQuote {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	b.WriteByte('"')
+	for i := range len(s) {
+		switch s[i] {
+		case '\\', '"':
+			b.WriteByte('\\')
+			b.WriteByte(s[i])
+		case '%':
+			b.WriteString("%%")
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func isSystemdUnitAbsent(out string) bool {
+	low := strings.ToLower(out)
+	return strings.Contains(low, "not exist") || strings.Contains(low, "not found") || strings.Contains(low, "no such file")
+}
 
 // Idle stop, for VMs that a provider made: a systemd user timer runs
 // `<helper> idle check` every few minutes. When no client has been connected
@@ -87,7 +147,7 @@ Description=Power off when %[1]s has been idle for %[2]s
 [Service]
 Type=oneshot
 ExecStart=%[3]s idle check --after %[2]s
-`, brand.DisplayName, after, helper)
+`, brand.DisplayName, after, systemdExecQuote(helper))
 	iv := IdleInterval(after)
 	timer = fmt.Sprintf(`[Unit]
 Description=Check every %[2]s whether %[1]s is idle
@@ -106,11 +166,30 @@ WantedBy=timers.target
 // IdleSetup turns idle stop on with an idle time such as "30m", or off with
 // "never".
 func IdleSetup(after string) (string, error) {
+	ctx := context.Background()
 	if after == "never" {
-		_ = exec.CommandContext(context.Background(), "systemctl", "--user", "disable", "--now", idleUnit("timer")).Run()
-		_ = os.Remove(filepath.Join(userUnitDir(), idleUnit("timer")))
-		_ = os.Remove(filepath.Join(userUnitDir(), idleUnit("service")))
-		_ = exec.CommandContext(context.Background(), "systemctl", "--user", "daemon-reload").Run()
+		unitDir := userUnitDir()
+		timerPath := filepath.Join(unitDir, idleUnit("timer"))
+		servicePath := filepath.Join(unitDir, idleUnit("service"))
+		timerPresent := exists(timerPath)
+		hasSystemd := SystemdUser()
+		if hasSystemd {
+			if out, err := runIdleCmd(ctx, "systemctl", "--user", "disable", "--now", idleUnit("timer")); err != nil {
+				if timerPresent || !isSystemdUnitAbsent(out) {
+					return "", fmt.Errorf("disable the idle timer: %w: %s", err, out)
+				}
+			}
+		}
+		for _, p := range []string{timerPath, servicePath} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", fmt.Errorf("remove idle unit %s: %w", filepath.Base(p), err)
+			}
+		}
+		if hasSystemd {
+			if out, err := runIdleCmd(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
+				return "", fmt.Errorf("systemctl daemon-reload: %w: %s", err, out)
+			}
+		}
 		return "idle stop is off", nil
 	}
 	d, err := time.ParseDuration(after)
@@ -128,7 +207,9 @@ func IdleSetup(after string) (string, error) {
 		if exists(p) {
 			before = "present"
 		}
-		_ = RecordFootprint(FootprintEntry{Kind: FootprintUnit, Target: name, Path: p, Before: before})
+		if err := RecordFootprint(FootprintEntry{Kind: FootprintUnit, Target: name, Path: p, Before: before}); err != nil {
+			return "", fmt.Errorf("record idle unit %s in footprint ledger: %w", name, err)
+		}
 	}
 	if err := os.MkdirAll(unitDir, 0o700); err != nil {
 		return "", fmt.Errorf("make the folder for the idle units: %w", err)
@@ -140,11 +221,11 @@ func IdleSetup(after string) (string, error) {
 		}
 	}
 	_ = os.Remove(idleStatePath()) // start counting now
-	if out, err := exec.CommandContext(context.Background(), "systemctl", "--user", "daemon-reload").CombinedOutput(); err != nil {
-		return "", fmt.Errorf("systemctl daemon-reload: %w: %s", err, strings.TrimSpace(string(out)))
+	if out, err := runIdleCmd(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
+		return "", fmt.Errorf("systemctl daemon-reload: %w: %s", err, out)
 	}
-	if out, err := exec.CommandContext(context.Background(), "systemctl", "--user", "enable", "--now", idleUnit("timer")).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("enable the idle timer: %w: %s", err, strings.TrimSpace(string(out)))
+	if out, err := runIdleCmd(ctx, "systemctl", "--user", "enable", "--now", idleUnit("timer")); err != nil {
+		return "", fmt.Errorf("enable the idle timer: %w: %s", err, out)
 	}
 	if !canPowerOff() {
 		return fmt.Sprintf("idle stop is set to %s, but it cannot power off without passwordless sudo", d), nil
@@ -168,7 +249,8 @@ func idleAfter() time.Duration {
 }
 
 func canPowerOff() bool {
-	return exec.CommandContext(context.Background(), "sudo", "-n", "true").Run() == nil
+	_, err := runIdleCmd(context.Background(), "sudo", "-n", "true")
+	return err == nil
 }
 
 // IdleDoctor is the doctor's line about idle stop, or nil when it is off.
@@ -186,25 +268,47 @@ func IdleDoctor() []Check {
 
 // IdleCheck runs the check once, at now.
 func IdleCheck(after time.Duration, now time.Time) (string, error) {
+	if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
+		return "", err
+	}
+	statePath := idleStatePath()
+	unlock, err := acquireFlockWithContext(context.Background(), statePath+".lock", true, 5*time.Second,
+		"another idle check is running on this host")
+	if err != nil {
+		return "", err
+	}
 	var st IdleState
-	if b, err := os.ReadFile(idleStatePath()); err == nil {
-		_ = json.Unmarshal(b, &st)
+	b, err := os.ReadFile(statePath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			unlock()
+			return "", fmt.Errorf("read idle state: %w", err)
+		}
+	} else if len(strings.TrimSpace(string(b))) > 0 {
+		if err := json.Unmarshal(b, &st); err != nil {
+			unlock()
+			return "", fmt.Errorf("parse idle state %s: %w", statePath, err)
+		}
 	}
 	clients := clientsConnected()
 	working := anySessionWorking()
 	next, off := IdleDecide(now, st, BootID(), clients > 0 || working, after)
-	if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
-		return "", err
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		unlock()
+		return "", fmt.Errorf("encode idle state: %w", err)
 	}
-	if b, err := json.Marshal(next); err == nil {
-		_ = os.WriteFile(idleStatePath(), b, 0o600)
+	if err := writeFileAtomicSynced(statePath, encoded, 0o600); err != nil {
+		unlock()
+		return "", fmt.Errorf("write idle state: %w", err)
 	}
+	unlock()
 	if !off {
 		return fmt.Sprintf("busy %s ago (clients %d, working %v); powers off after %s", now.Sub(next.BusyAt).Round(time.Second), clients, working, after), nil
 	}
-	out, err := exec.CommandContext(context.Background(), "sudo", "-n", "systemctl", "poweroff").CombinedOutput()
+	out, err := runIdleCmd(context.Background(), "sudo", "-n", "systemctl", "poweroff")
 	if err != nil {
-		return "", fmt.Errorf("idle for %s, but could not power off: %w: %s", after, err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("idle for %s, but could not power off: %w: %s", after, err, out)
 	}
 	return fmt.Sprintf("idle for %s: powering off", after), nil
 }
@@ -231,12 +335,17 @@ func clientsConnected() int {
 	if err != nil {
 		return 0
 	}
+	wantUID := os.Getuid()
 	n := 0
 	for _, e := range entries {
 		if e.Name()[0] < '0' || e.Name()[0] > '9' {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(procRoot, e.Name(), "cmdline"))
+		pdir := filepath.Join(procRoot, e.Name())
+		if !procDirOwnedByUID(pdir, wantUID) {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(pdir, "cmdline"))
 		if err != nil {
 			continue
 		}
@@ -245,6 +354,18 @@ func clientsConnected() int {
 		}
 	}
 	return n
+}
+
+func procDirOwnedByUID(pdir string, uid int) bool {
+	st, err := os.Stat(pdir)
+	if err != nil {
+		return false
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	return int(sys.Uid) == uid
 }
 
 // isClientCmdline reports whether a /proc cmdline is the helper's bridge or

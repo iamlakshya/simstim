@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
@@ -25,15 +23,9 @@ const (
 	FootprintTerminfo = "terminfo"
 )
 
-// DrainReasonPurge is the drain reason written during host.purge. While set,
-// every start on the host (walled or unwalled) fails with "draining".
-const DrainReasonPurge = "purge"
-
-// DrainMark is the persisted contents of drain.json on the host.
-type DrainMark struct {
-	Reason string    `json:"reason"`
-	Since  time.Time `json:"since"`
-}
+// footprintLockWait bounds how long RecordFootprint waits to acquire the
+// footprint ledger lock before returning busy. Tests may shorten it.
+var footprintLockWait = 5 * time.Second
 
 // FootprintEntry is one change the host helper made outside its own folders.
 // Entries are undone newest-first during host.purge (isolation spec 14.12).
@@ -50,90 +42,16 @@ type footprintDoc struct {
 	Entries []FootprintEntry `json:"entries"`
 }
 
-// placeLockWait is how long lockPlace waits for place.lock before returning
-// busy. Tests shorten it.
-var placeLockWait = 5 * time.Second
-
-// lockPlace acquires an exclusive flock on paths.PlaceLock(), waiting up to
-// placeLockWait before returning a busy error (isolation spec 14.10.2, 14.12).
-func lockPlace() (unlock func(), err error) {
-	return lockFileWait(
-		paths.PlaceLock(),
-		placeLockWait,
-		UserError("busy", "this host is busy with another start or purge", "Try again in a few seconds."),
-	)
-}
-
-// readDrainMark loads drain.json if present.
-func readDrainMark() (DrainMark, bool) {
-	b, err := os.ReadFile(paths.DrainFile())
-	if err != nil {
-		return DrainMark{}, false
-	}
-	var m DrainMark
-	if json.Unmarshal(b, &m) != nil || strings.TrimSpace(m.Reason) == "" {
-		return DrainMark{}, false
-	}
-	return m, true
-}
-
-// writeDrainMark atomically writes drain.json with the given reason.
-// Callers must hold lockPlace.
-func writeDrainMark(reason string) error {
-	if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
-		return err
-	}
-	doc := DrainMark{Reason: strings.TrimSpace(reason), Since: time.Now().UTC()}
-	b, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode drain mark: %w", err)
-	}
-	b = append(b, '\n')
-	return writeFileAtomic(paths.DrainFile(), b)
-}
-
-// clearDrainMark removes drain.json if present. Callers must hold lockPlace.
-func clearDrainMark() error {
-	err := os.Remove(paths.DrainFile())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove drain mark: %w", err)
-	}
-	return nil
-}
-
-// checkDrain refuses new starts when the host is draining. A drain mark with
-// reason "purge" refuses every start, walled or not (isolation spec 14.12);
-// other drain reasons refuse walled sandboxes (isolation spec 14.11.3).
-func checkDrain(walled bool) error {
-	// Fast path when drain.json does not exist and StateDir has not even been
-	// created yet: avoid creating StateDir on read-only checks.
-	if _, err := os.Stat(paths.DrainFile()); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	unlock, err := lockPlace()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	m, ok := readDrainMark()
-	if !ok {
-		return nil
-	}
-	if m.Reason == DrainReasonPurge {
-		return UserError("draining", "this host is being purged, so it takes no new sessions",
-			"Wait for the purge to finish.")
-	}
-	if walled {
-		return UserError("draining", fmt.Sprintf("this host is draining (%s), so it takes no new sandboxes", m.Reason),
-			brand.Name+" host set <host> drain=off, or pick another host")
-	}
-	return nil
-}
-
 // RecordFootprint appends an entry to footprint.json if no entry with the same
 // kind, target and path is already recorded, preserving the original pre-change
 // state so purge can undo it accurately (isolation spec 14.12).
 func RecordFootprint(e FootprintEntry) error {
+	return RecordFootprintContext(context.Background(), e)
+}
+
+// RecordFootprintContext appends an entry to footprint.json while respecting
+// ctx cancellation and footprintLockWait on the ledger lock.
+func RecordFootprintContext(ctx context.Context, e FootprintEntry) error {
 	if strings.TrimSpace(e.Kind) == "" || strings.TrimSpace(e.Target) == "" {
 		return nil
 	}
@@ -144,15 +62,12 @@ func RecordFootprint(e FootprintEntry) error {
 		return err
 	}
 	lockPath := paths.FootprintFile() + ".lock"
-	lf, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	unlock, err := acquireFlockWithContext(ctx, lockPath, true, footprintLockWait,
+		"another host setup or purge is updating the footprint ledger")
 	if err != nil {
-		return fmt.Errorf("lock footprint ledger: %w", err)
+		return err
 	}
-	defer lf.Close()
-	if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX); err != nil {
-		return fmt.Errorf("lock footprint ledger: %w", err)
-	}
-	defer func() { _ = unix.Flock(int(lf.Fd()), unix.LOCK_UN) }()
+	defer unlock()
 
 	entries, err := readFootprintEntries()
 	if err != nil {
@@ -169,7 +84,7 @@ func RecordFootprint(e FootprintEntry) error {
 		return fmt.Errorf("encode footprint ledger: %w", err)
 	}
 	b = append(b, '\n')
-	return writeFileAtomic(paths.FootprintFile(), b)
+	return writeFileAtomicSynced(paths.FootprintFile(), b, 0o600)
 }
 
 // LoadFootprint reads all entries recorded in footprint.json. Missing files
@@ -191,37 +106,6 @@ func readFootprintEntries() ([]FootprintEntry, error) {
 		return nil, fmt.Errorf("parse footprint ledger: %w", err)
 	}
 	return doc.Entries, nil
-}
-
-func writeFileAtomic(dst string, data []byte) error {
-	dir := filepath.Dir(dst)
-	f, err := os.CreateTemp(dir, filepath.Base(dst)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temp file for %s: %w", dst, err)
-	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("chmod %s: %w", dst, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", dst, err)
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return fmt.Errorf("replace %s: %w", dst, err)
-	}
-	cleanup = false
-	return nil
 }
 
 // terminfoFilesUnder returns the sorted list of regular files under dir

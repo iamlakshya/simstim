@@ -2,6 +2,7 @@ package host
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -15,6 +16,16 @@ import (
 
 const maxDrainReasonRunes = 200
 
+// DrainReasonPurge is the drain reason written during host.purge. While set,
+// every start on the host (walled or unwalled) fails with "draining".
+const DrainReasonPurge = "purge"
+
+// DrainMark is the persisted contents of drain.json on the host.
+type DrainMark struct {
+	Reason string    `json:"reason"`
+	Since  time.Time `json:"since"`
+}
+
 // DrainLogEntry is one JSON line appended to paths.DrainLog() whenever
 // host.drain turns draining on or off (isolation spec 14.11.3, 14.16).
 type DrainLogEntry struct {
@@ -24,10 +35,90 @@ type DrainLogEntry struct {
 	PreviousReason string    `json:"previous_reason,omitempty"`
 }
 
+// readDrainMark loads drain.json if present. Only os.ErrNotExist is treated as
+// an absent drain mark; unreadable files, malformed JSON, and empty reasons
+// return an error so admission callers fail closed.
+func readDrainMark() (DrainMark, bool, error) {
+	b, err := os.ReadFile(paths.DrainFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return DrainMark{}, false, nil
+	}
+	if err != nil {
+		return DrainMark{}, false, fmt.Errorf("read drain mark: %w", err)
+	}
+	var m DrainMark
+	if err := json.Unmarshal(b, &m); err != nil {
+		return DrainMark{}, false, fmt.Errorf("parse drain mark: %w", err)
+	}
+	m.Reason = strings.TrimSpace(m.Reason)
+	if m.Reason == "" {
+		return DrainMark{}, false, errors.New("drain mark has an empty reason")
+	}
+	return m, true, nil
+}
+
+// writeDrainMark atomically writes drain.json with the given reason at now.
+// Callers must hold lockPlace.
+func writeDrainMark(reason string) error {
+	return writeDrainMarkAt(reason, time.Now().UTC())
+}
+
+// clearDrainMark removes drain.json if present. Callers must hold lockPlace.
+func clearDrainMark() error {
+	err := os.Remove(paths.DrainFile())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove drain mark: %w", err)
+	}
+	return nil
+}
+
+func unreadableDrainError(err error) error {
+	return UserError(
+		api.CodeDraining,
+		"cannot read the host drain mark: "+err.Error(),
+		"Inspect or remove "+paths.DrainFile()+" on the host, then try again.",
+	)
+}
+
+// checkDrain refuses new starts when the host is draining or when its drain
+// mark cannot be read. Always acquires place.lock so starts cannot race with a
+// concurrent purge or SetDrain. A drain mark with reason "purge" refuses every
+// start, walled or not (isolation spec 14.12); other drain reasons refuse
+// walled sandboxes (isolation spec 14.11.3).
+func checkDrain(walled bool) error {
+	unlock, err := lockPlace()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	m, ok, err := readDrainMark()
+	if err != nil {
+		return unreadableDrainError(err)
+	}
+	if !ok {
+		return nil
+	}
+	if m.Reason == DrainReasonPurge {
+		return UserError(api.CodeDraining, "this host is being purged, so it takes no new sessions",
+			"Wait for the purge to finish.")
+	}
+	if walled {
+		return UserError(api.CodeDraining, fmt.Sprintf("this host is draining (%s), so it takes no new sandboxes", m.Reason),
+			brand.Name+" host set <host> drain=off, or pick another host")
+	}
+	return nil
+}
+
 // CurrentDrain returns the active drain mark on this host, or nil when not
 // draining. It reads drain.json without creating state folders.
 func CurrentDrain() *api.DrainResult {
-	m, ok := readDrainMark()
+	m, ok, err := readDrainMark()
+	if err != nil {
+		return &api.DrainResult{
+			Draining: true,
+			Reason:   "unreadable drain mark: " + err.Error(),
+		}
+	}
 	if !ok {
 		return nil
 	}
@@ -61,10 +152,13 @@ func SetDrain(on bool, reason string) (api.DrainResult, error) {
 	}
 	defer unlock()
 
-	prev, hadPrev := readDrainMark()
+	prev, hadPrev, err := readDrainMark()
+	if err != nil {
+		return api.DrainResult{}, unreadableDrainError(err)
+	}
 	if hadPrev && prev.Reason == DrainReasonPurge {
 		return api.DrainResult{}, UserError(
-			"draining",
+			api.CodeDraining,
 			"this host is being purged, so its drain mark cannot be changed",
 			"Wait for the purge to finish.",
 		)
@@ -150,7 +244,7 @@ func writeDrainMarkAt(reason string, since time.Time) error {
 		return fmt.Errorf("encode drain mark: %w", err)
 	}
 	b = append(b, '\n')
-	return writeFileAtomic(paths.DrainFile(), b)
+	return writeFileAtomicSynced(paths.DrainFile(), b, 0o600)
 }
 
 func appendDrainLog(entry DrainLogEntry) error {

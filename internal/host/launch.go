@@ -23,12 +23,8 @@ func SystemdUser() bool {
 }
 
 func systemdUserContext(ctx context.Context) bool {
-	out, err := exec.CommandContext(ctx, "systemctl", "--user", "is-system-running").Output()
-	s := strings.TrimSpace(string(out))
-	if err != nil && s == "" {
-		return false
-	}
-	return s == "running" || s == "degraded" || s == "starting"
+	ok, err := userManagerScopeWanted(ctx)
+	return err == nil && ok
 }
 
 // UnitName is the systemd unit of a session.
@@ -124,12 +120,15 @@ func launchSessionProcessContext(ctx context.Context, m *Manifest, subcmd, logPa
 		}
 		args = append(args, exe, subcmd, m.ID)
 		from = logFileSize(logPath)
-		out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput()
-		if err != nil {
+		cmd := exec.CommandContext(ctx, "systemd-run", args...)
+		cmd.WaitDelay = 5 * time.Second
+		out := newCappedBuffer(64<<10, nil)
+		cmd.Stdout, cmd.Stderr = out, out
+		if err := cmd.Run(); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(string(out)))
+			return fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(out.String()))
 		}
 		m.Run.Unit = unit
 	} else {
@@ -154,17 +153,14 @@ func launchSessionProcessContext(ctx context.Context, m *Manifest, subcmd, logPa
 	return waitSocketLogContext(ctx, m.ID, logPath, from, timeout)
 }
 
-// unitMemoryLimit returns the systemd unit MemoryMax for m. On a microvm,
-// m.Limits.MemoryMax is guest RAM and the unit adds Cloud Hypervisor's reserve
-// (128 MiB + ceil(guestRAM/256), isolation spec 20.10, question 80).
+// unitMemoryLimit returns the systemd unit MemoryMax for m, sharing
+// sandboxDeclaredMemory with host admission so Nitro normalization, microVM
+// VMM overhead, and m.Limits.Declared never drift (isolation spec 20.10).
 func unitMemoryLimit(m *Manifest) int64 {
-	if m == nil || m.Limits.MemoryMax <= 0 {
+	if m == nil || (m.Limits.Declared <= 0 && m.Limits.MemoryMax <= 0 && m.Limits.MemoryAsked <= 0) {
 		return 0
 	}
-	if isMicroVM(m) {
-		return microvm.UnitMemoryMax(m.Limits.MemoryMax)
-	}
-	return m.Limits.MemoryMax
+	return sandboxDeclaredMemory(m)
 }
 
 // holderStarted waits until the holder of session id answers. It writes
@@ -211,10 +207,7 @@ func waitSocketLogContext(ctx context.Context, id, logPath string, from int64, t
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			b, _ := os.ReadFile(logPath)
-			if int64(len(b)) >= from { // a log that turned over since starts again at 0
-				b = b[from:]
-			}
+			b, _ := readBoundedTail(logPath, from, 64<<10)
 			if len(strings.TrimSpace(string(b))) > 0 {
 				lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 				return fmt.Errorf("the session did not start: %s", logText(lines[len(lines)-1]))

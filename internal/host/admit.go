@@ -205,7 +205,14 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 		return buildFactsSnapshot(boot, limit, res, cnt, now, ferr)
 	}
 
-	if dm, ok := readDrainMark(); ok && (!opts.SkipDrain || dm.Reason == DrainReasonPurge) {
+	dm, draining, derr := readDrainMark()
+	if derr != nil {
+		e := UserError(api.CodeDraining, "cannot read the host drain mark: "+derr.Error(),
+			"Inspect or remove "+paths.DrainFile()+" on the host, then try again.")
+		attachFactsData(e, freshFacts())
+		return e
+	}
+	if draining && (!opts.SkipDrain || dm.Reason == DrainReasonPurge) {
 		var e *proto.Error
 		if dm.Reason == DrainReasonPurge {
 			e = UserError(api.CodeDraining, "this host is being purged, so it takes no new sessions",
