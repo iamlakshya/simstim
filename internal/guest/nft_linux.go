@@ -126,6 +126,24 @@ func installTransparentNFT(redirectPort uint16, docker bool) error {
 		Family: nftables.TableFamilyIPv4,
 		Name:   "wall_nat",
 	})
+	addNFTNATOutputRules(c, natTable, loIdx, redirectPort, docker)
+	if docker {
+		addNFTNATPreroutingRules(c, natTable, redirectPort)
+	}
+
+	filterTable := c.AddTable(&nftables.Table{
+		Family: nftables.TableFamilyINet,
+		Name:   "wall_filter",
+	})
+	addNFTFilterOutputRules(c, filterTable, loIdx, docker)
+
+	if err := c.Flush(); err != nil {
+		return fmt.Errorf("nftables: flush rules: %w. Try: check CONFIG_NFT_REDIR and CONFIG_NFT_REJECT in the guest kernel", err)
+	}
+	return nil
+}
+
+func addNFTNATOutputRules(c *nftables.Conn, natTable *nftables.Table, loIdx uint32, redirectPort uint16, docker bool) {
 	natOut := c.AddChain(&nftables.Chain{
 		Name:     "output",
 		Table:    natTable,
@@ -133,93 +151,41 @@ func installTransparentNFT(redirectPort uint16, docker bool) error {
 		Hooknum:  nftables.ChainHookOutput,
 		Priority: nftables.ChainPriorityNATDest,
 	})
-	// Skip redirect for loopback interface.
-	c.AddRule(&nftables.Rule{
-		Table: natTable,
-		Chain: natOut,
-		Exprs: []expr.Any{
-			&expr.Meta{Key: expr.MetaKeyOIF, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(loIdx)},
-			&expr.Verdict{Kind: expr.VerdictAccept},
-		},
-	})
-	// Skip redirect for 127.0.0.0/8 (explicit proxy :3128, transparent shim :3129, DNS stub :53).
-	c.AddRule(&nftables.Rule{
-		Table: natTable,
-		Chain: natOut,
-		Exprs: []expr.Any{
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{127}},
-			&expr.Verdict{Kind: expr.VerdictAccept},
-		},
-	})
+	// Skip redirect for loopback interface and 127.0.0.0/8 (explicit proxy :3128,
+	// transparent shim :3129, DNS stub :53), and docker0 when docker is on.
+	c.AddRule(&nftables.Rule{Table: natTable, Chain: natOut, Exprs: nftAcceptOIFExprs(loIdx)})
+	c.AddRule(&nftables.Rule{Table: natTable, Chain: natOut, Exprs: nftAcceptIPv4LoopbackExprs()})
 	if docker {
-		c.AddRule(&nftables.Rule{
-			Table: natTable,
-			Chain: natOut,
-			Exprs: []expr.Any{
-				&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: nftIfName("docker0")},
-				&expr.Verdict{Kind: expr.VerdictAccept},
-			},
-		})
+		c.AddRule(&nftables.Rule{Table: natTable, Chain: natOut, Exprs: nftAcceptOIFNameExprs("docker0")})
 	}
 	// Redirect all remaining IPv4 TCP to the transparent shim port.
+	c.AddRule(&nftables.Rule{Table: natTable, Chain: natOut, Exprs: nftRedirectIPv4TCPExprs(redirectPort)})
+}
+
+func addNFTNATPreroutingRules(c *nftables.Conn, natTable *nftables.Table, redirectPort uint16) {
+	natPre := c.AddChain(&nftables.Chain{
+		Name:     "prerouting",
+		Table:    natTable,
+		Type:     nftables.ChainTypeNAT,
+		Hooknum:  nftables.ChainHookPrerouting,
+		Priority: nftables.ChainPriorityNATDest,
+	})
+	// Container traffic to loopback or Docker's private bridge subnet stays local; all other TCP redirects.
+	c.AddRule(&nftables.Rule{Table: natTable, Chain: natPre, Exprs: nftAcceptIPv4LoopbackExprs()})
 	c.AddRule(&nftables.Rule{
 		Table: natTable,
-		Chain: natOut,
+		Chain: natPre,
 		Exprs: []expr.Any{
-			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
-			&expr.Immediate{Register: 1, Data: binaryutil.BigEndian.PutUint16(redirectPort)},
-			&expr.Redir{RegisterProtoMin: 1},
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 2},
+			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 2, Mask: []byte{0xff, 0xf0}, Xor: []byte{0, 0}},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{172, 16}},
+			&expr.Verdict{Kind: expr.VerdictAccept},
 		},
 	})
+	c.AddRule(&nftables.Rule{Table: natTable, Chain: natPre, Exprs: nftRedirectIPv4TCPExprs(redirectPort)})
+}
 
-	if docker {
-		natPre := c.AddChain(&nftables.Chain{
-			Name:     "prerouting",
-			Table:    natTable,
-			Type:     nftables.ChainTypeNAT,
-			Hooknum:  nftables.ChainHookPrerouting,
-			Priority: nftables.ChainPriorityNATDest,
-		})
-		// Container traffic to loopback or Docker's private bridge subnet stays local; all other TCP redirects.
-		c.AddRule(&nftables.Rule{
-			Table: natTable,
-			Chain: natPre,
-			Exprs: []expr.Any{
-				&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 1},
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{127}},
-				&expr.Verdict{Kind: expr.VerdictAccept},
-			},
-		})
-		c.AddRule(&nftables.Rule{
-			Table: natTable,
-			Chain: natPre,
-			Exprs: []expr.Any{
-				&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 2},
-				&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 2, Mask: []byte{0xff, 0xf0}, Xor: []byte{0, 0}},
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{172, 16}},
-				&expr.Verdict{Kind: expr.VerdictAccept},
-			},
-		})
-		c.AddRule(&nftables.Rule{
-			Table: natTable,
-			Chain: natPre,
-			Exprs: []expr.Any{
-				&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
-				&expr.Immediate{Register: 1, Data: binaryutil.BigEndian.PutUint16(redirectPort)},
-				&expr.Redir{RegisterProtoMin: 1},
-			},
-		})
-	}
-
-	filterTable := c.AddTable(&nftables.Table{
-		Family: nftables.TableFamilyINet,
-		Name:   "wall_filter",
-	})
+func addNFTFilterOutputRules(c *nftables.Conn, filterTable *nftables.Table, loIdx uint32, docker bool) {
 	acceptPolicy := nftables.ChainPolicyAccept
 	filterOut := c.AddChain(&nftables.Chain{
 		Name:     "output",
@@ -229,26 +195,9 @@ func installTransparentNFT(redirectPort uint16, docker bool) error {
 		Priority: nftables.ChainPriorityFilter,
 		Policy:   &acceptPolicy,
 	})
-	// Allow loopback interface.
-	c.AddRule(&nftables.Rule{
-		Table: filterTable,
-		Chain: filterOut,
-		Exprs: []expr.Any{
-			&expr.Meta{Key: expr.MetaKeyOIF, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(loIdx)},
-			&expr.Verdict{Kind: expr.VerdictAccept},
-		},
-	})
+	c.AddRule(&nftables.Rule{Table: filterTable, Chain: filterOut, Exprs: nftAcceptOIFExprs(loIdx)})
 	if docker {
-		c.AddRule(&nftables.Rule{
-			Table: filterTable,
-			Chain: filterOut,
-			Exprs: []expr.Any{
-				&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: nftIfName("docker0")},
-				&expr.Verdict{Kind: expr.VerdictAccept},
-			},
-		})
+		c.AddRule(&nftables.Rule{Table: filterTable, Chain: filterOut, Exprs: nftAcceptOIFNameExprs("docker0")})
 	}
 	// Allow IPv4 127.0.0.0/8.
 	c.AddRule(&nftables.Rule{
@@ -299,11 +248,39 @@ func installTransparentNFT(redirectPort uint16, docker bool) error {
 			},
 		},
 	})
+}
 
-	if err := c.Flush(); err != nil {
-		return fmt.Errorf("nftables: flush rules: %w. Try: check CONFIG_NFT_REDIR and CONFIG_NFT_REJECT in the guest kernel", err)
+func nftAcceptOIFExprs(ifIdx uint32) []expr.Any {
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyOIF, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(ifIdx)},
+		&expr.Verdict{Kind: expr.VerdictAccept},
 	}
-	return nil
+}
+
+func nftAcceptOIFNameExprs(name string) []expr.Any {
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: nftIfName(name)},
+		&expr.Verdict{Kind: expr.VerdictAccept},
+	}
+}
+
+func nftAcceptIPv4LoopbackExprs() []expr.Any {
+	return []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{127}},
+		&expr.Verdict{Kind: expr.VerdictAccept},
+	}
+}
+
+func nftRedirectIPv4TCPExprs(redirectPort uint16) []expr.Any {
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
+		&expr.Immediate{Register: 1, Data: binaryutil.BigEndian.PutUint16(redirectPort)},
+		&expr.Redir{RegisterProtoMin: 1},
+	}
 }
 
 func nftIfName(name string) []byte {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -93,7 +94,6 @@ func runMicroVMInit(cfg vmBootConfig) error {
 		shutdownMicroVM(microVMShutdownConfig{PowerOffReboot: cfg.PowerOffReboot})
 		return err
 	}
-
 	if cfg.SelfTest {
 		return runSelfTest(cfg)
 	}
@@ -106,18 +106,48 @@ func runMicroVMInit(cfg vmBootConfig) error {
 	}
 	_ = os.Setenv("HOME", cfg.guestHome())
 
+	dockerGID, err := prepareMicroVMUserRoot(cfg, mstate)
+	if err != nil {
+		shutdownMicroVM(mstate.shutdownCfg(nil, cfg.PowerOffReboot))
+		return err
+	}
+
+	runDir, agentCgroupDir, dockerMgr := startMicroVMRuntime(cfg, dockerGID)
+	ln, err := listenVsock(vmVsockPort)
+	if err != nil {
+		vmLog("listen vsock %d failed: %v", vmVsockPort, err)
+		shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))
+		return err
+	}
+	defer ln.Close()
+
+	powerCh, stopPower := startMicroVMPowerWatchers()
+	defer stopPower()
+
+	conn, err := acceptMicroVMVsock(ln, powerCh)
+	if err != nil {
+		vmLog("accept vsock failed: %v", err)
+		shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))
+		return err
+	}
+
+	err = serveMicroVMConn(conn, ln, cfg, mstate, runDir, agentCgroupDir, dockerGID, powerCh)
+	shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))
+	return err
+}
+
+func prepareMicroVMUserRoot(cfg vmBootConfig, mstate vmMountState) (int, error) {
 	var dockerGID int
 	if mstate.hasUserRoot {
+		var err error
 		dockerGID, err = configureGuestEtc("/", cfg)
 		if err != nil {
 			vmLog("configure /etc failed: %v", err)
-			shutdownMicroVM(mstate.shutdownCfg(nil, cfg.PowerOffReboot))
-			return err
+			return 0, err
 		}
 		if err := applyMicroVMSeedStage(mstate.sessionMount, cfg.workspaceGuest()); err != nil {
 			vmLog("apply guest seed stage failed: %v", err)
-			shutdownMicroVM(mstate.shutdownCfg(nil, cfg.PowerOffReboot))
-			return err
+			return 0, err
 		}
 	}
 	_ = unix.Sethostname([]byte("sandbox"))
@@ -125,23 +155,25 @@ func runMicroVMInit(cfg vmBootConfig) error {
 	if err := setupMicroVMNetwork(DefaultTransparentPort, cfg.Docker); err != nil {
 		vmLog("setup network failed: %v", err)
 		if mstate.hasUserRoot {
-			shutdownMicroVM(mstate.shutdownCfg(nil, cfg.PowerOffReboot))
-			return err
+			return 0, err
 		}
 		_ = bringUpLoopback()
 	}
+	return dockerGID, nil
+}
 
-	agentCgroupDir, cgErr := configureGuestCgroups(defaultGuestCgroupRoot, "/proc/meminfo", os.Getpid())
+func startMicroVMRuntime(cfg vmBootConfig, dockerGID int) (runDir, agentCgroupDir string, dockerMgr *dockerManager) {
+	var cgErr error
+	agentCgroupDir, cgErr = configureGuestCgroups(defaultGuestCgroupRoot, "/proc/meminfo", os.Getpid())
 	if cgErr != nil {
 		vmLog("configure guest cgroups failed: %v", cgErr)
 	}
 
-	runDir := filepath.Join("/run", brand.Name)
+	runDir = filepath.Join("/run", brand.Name)
 	_ = chownMicroVMDir(runDir, 0, 0, 0o755)
 	_ = chownMicroVMDir(filepath.Join(runDir, "hooks"), GuestHolderUID, GuestAgentGID, 0o750)
 	_ = chownMicroVMDir(filepath.Join(runDir, "paste"), GuestAgentUID, GuestAgentGID, 0o700)
 
-	var dockerMgr *dockerManager
 	if cfg.Docker && findDockerd() != "" {
 		dm, derr := startDockerActivator(context.Background(), dockerOptions{
 			DockerGID: dockerGID,
@@ -153,33 +185,32 @@ func runMicroVMInit(cfg vmBootConfig) error {
 			dockerMgr = dm
 		}
 	}
+	return runDir, agentCgroupDir, dockerMgr
+}
 
-	ln, err := listenVsock(vmVsockPort)
-	if err != nil {
-		vmLog("listen vsock %d failed: %v", vmVsockPort, err)
-		shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))
-		return err
-	}
-	defer ln.Close()
-
-	// Watch ACPI power button (Generic Netlink acpi_event + /dev/input/event*)
-	// and signals so ch-remote power-button cleanly shuts down the guest.
+func startMicroVMPowerWatchers() (<-chan struct{}, func()) {
 	powerCh := make(chan struct{})
 	var powerOnce sync.Once
 	triggerPower := func() {
 		powerOnce.Do(func() { close(powerCh) })
 	}
 	stopACPI := watchACPIPowerButton(triggerPower)
-	defer stopACPI()
 	stopInput := watchInputPowerButton(triggerPower)
-	defer stopInput()
+	return powerCh, func() {
+		stopInput()
+		stopACPI()
+	}
+}
 
+func acceptMicroVMVsock(ln *vsockListener, powerCh <-chan struct{}) (net.Conn, error) {
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT, syscall.SIGPWR)
 	defer signal.Stop(sigCh)
 
 	accepted := make(chan struct{})
+	watchDone := make(chan struct{})
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-powerCh:
 			_ = ln.Close()
@@ -191,15 +222,15 @@ func runMicroVMInit(cfg vmBootConfig) error {
 
 	conn, err := ln.Accept()
 	close(accepted)
-	if err != nil {
-		vmLog("accept vsock failed: %v", err)
-		shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))
-		return err
-	}
+	<-watchDone
+	return conn, err
+}
 
-	// Forward power button press while RunConnWithOptions is active via SIGTERM.
+func serveMicroVMConn(conn net.Conn, ln *vsockListener, cfg vmBootConfig, mstate vmMountState, runDir, agentCgroupDir string, dockerGID int, powerCh <-chan struct{}) error {
 	doneRun := make(chan struct{})
+	powerDone := make(chan struct{})
 	go func() {
+		defer close(powerDone)
 		select {
 		case <-powerCh:
 			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
@@ -207,7 +238,7 @@ func runMicroVMInit(cfg vmBootConfig) error {
 		}
 	}()
 
-	err = RunConnWithOptions(conn, runDir, RunOptions{
+	err := RunConnWithOptions(conn, runDir, RunOptions{
 		Proxy:           true,
 		DNS:             true,
 		Transparent:     true,
@@ -227,7 +258,7 @@ func runMicroVMInit(cfg vmBootConfig) error {
 		ExtraManaged:    dockerMgr.isManagedPID,
 	})
 	close(doneRun)
-	shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))
+	<-powerDone
 	return err
 }
 
