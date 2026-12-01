@@ -65,13 +65,14 @@ func (b *bridge) handleSessionLogs(req proto.Request) {
 		return
 	}
 	capSessionLogEntries(entries)
+	entries = trimEntriesToFrameBudget(entries, proto.MaxFrame-(128<<10))
 	b.reply(req.ID, api.SessionLogsResult{Session: m.ID, Entries: entries}, nil)
 }
 
 // serveSessionLogsWatch serves the streaming `logs.watch` bridge op over
 // internal/link (KindEvents), emitting existing merged entries first and then
 // streaming newly appended redacted lines as files change (DX 11, 0067).
-func (b *bridge) serveSessionLogsWatch(req proto.Request, r *bufio.Reader, out io.Writer) bool {
+func (b *bridge) serveSessionLogsWatch(ctx context.Context, req proto.Request, r *bufio.Reader, out io.Writer) bool {
 	if err := CheckCaller(); err != nil {
 		b.reply(req.ID, nil, err)
 		return false
@@ -107,7 +108,7 @@ func (b *bridge) serveSessionLogsWatch(req proto.Request, r *bufio.Reader, out i
 	})
 	defer cliLink.Close()
 
-	octx, ocancel := context.WithTimeout(context.Background(), 10*time.Second)
+	octx, ocancel := context.WithTimeout(ctx, 10*time.Second)
 	st, err := cliLink.Open(octx, link.KindEvents, args)
 	ocancel()
 	if err != nil {
@@ -131,7 +132,7 @@ func (b *bridge) serveSessionLogsWatch(req proto.Request, r *bufio.Reader, out i
 		_ = paths.EnsurePrivateDir(dir)
 		dirs = append(dirs, dir)
 	}
-	b.streamSessionLogsFollow(cliLink, st, m, states, dirs, secrets, since)
+	b.streamSessionLogsFollow(ctx, cliLink, st, m, states, dirs, secrets, since)
 	return true
 }
 
@@ -316,8 +317,35 @@ func sortMergedLogRecords(recs []mergedLogRecord) {
 	})
 }
 
-func (b *bridge) streamSessionLogsFollow(cliLink *link.Session, st *link.Stream, m *Manifest, states []*sessionLogTailState, dirs []string, secrets []redact.Rule, since time.Time) {
-	ctx, cancel := context.WithCancel(context.Background())
+// trimEntriesToFrameBudget keeps the newest suffix of entries whose JSON
+// representation fits within budget bytes so non-streaming log responses stay
+// well below proto.MaxFrame.
+func trimEntriesToFrameBudget[T any](entries []T, budget int) []T {
+	if len(entries) == 0 || budget <= 0 {
+		return entries
+	}
+	used := 2 // JSON array brackets
+	start := len(entries)
+	for i := len(entries) - 1; i >= 0; i-- {
+		raw, err := json.Marshal(entries[i])
+		if err != nil {
+			continue
+		}
+		need := len(raw) + 1
+		if used+need > budget {
+			break
+		}
+		used += need
+		start = i
+	}
+	if start == 0 {
+		return entries
+	}
+	return slices.Clone(entries[start:])
+}
+
+func (b *bridge) streamSessionLogsFollow(parentCtx context.Context, cliLink *link.Session, st *link.Stream, m *Manifest, states []*sessionLogTailState, dirs []string, secrets []redact.Rule, since time.Time) {
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 	go func() {
 		<-cliLink.Done()

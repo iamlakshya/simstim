@@ -8,16 +8,9 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-// sandboxFeatures are the bridge features for sandboxes, runtime delivery,
-// registry feed updates, host purge, drain, fork, rewind and host facts
-// (isolation spec 6.5, 7.11, 10.5, 14.3, 14.9.3, 14.10, 14.11.3 and 14.12).
-var sandboxFeatures = []string{"sandbox", api.FeaturePrepare, "arm", "runtime", "spawn", "feed", api.FeaturePurge, api.FeatureDrain, api.FeatureFork, api.FeatureRewind, api.FeatureFacts}
-
-func init() { Features = append(Features, sandboxFeatures...) }
-
 // handleSandbox serves sandbox and runtime bridge requests. It reports whether
 // it knew the request.
-func (b *bridge) handleSandbox(req proto.Request) bool {
+func (b *bridge) handleSandbox(ctx context.Context, req proto.Request) bool {
 	switch req.Op {
 	case api.OpSandboxProbe:
 		var a api.SandboxProbeArgs
@@ -26,7 +19,7 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 		}
 		b.reply(req.ID, CapabilityProbe(a.ReleaseURL), nil)
 	case api.OpSandboxPrepare:
-		b.handleSandboxPrepare(req)
+		b.handleSandboxPrepare(ctx, req)
 	case api.OpArm:
 		var a api.ArmArgs
 		if !b.decodeArgs(req, &a) {
@@ -54,7 +47,7 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		res, err := FetchRuntime(context.Background(), a)
+		res, err := FetchRuntime(ctx, a)
 		b.reply(req.ID, res, err)
 	case api.OpRuntimeInstall:
 		var a api.RuntimeInstallArgs
@@ -119,14 +112,10 @@ func (b *bridge) handleSandbox(req proto.Request) bool {
 	return true
 }
 
-func (b *bridge) handleSandboxPrepare(req proto.Request) {
+func (b *bridge) handleSandboxPrepare(ctx context.Context, req proto.Request) {
 	var a api.PrepareArgs
 	if !b.decodeOptionalArgs(req, &a) {
 		return
-	}
-	ctx := b.ctx
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	res, err := PrepareSandbox(ctx, a)
 	b.reply(req.ID, res, err)

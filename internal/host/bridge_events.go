@@ -52,7 +52,7 @@ func (a bridgeAddr) String() string  { return string(a) }
 
 // serveEventsWatch serves the streaming `events.watch` bridge op directly in
 // the bridge using link.KindEvents and link.BridgeOpener (spec 10.5, 17.6).
-func (b *bridge) serveEventsWatch(req proto.Request, r *bufio.Reader, out io.Writer) bool {
+func (b *bridge) serveEventsWatch(ctx context.Context, req proto.Request, r *bufio.Reader, out io.Writer) bool {
 	if err := CheckCaller(); err != nil {
 		b.reply(req.ID, nil, err)
 		return false
@@ -95,7 +95,7 @@ func (b *bridge) serveEventsWatch(req proto.Request, r *bufio.Reader, out io.Wri
 	})
 	defer cliLink.Close()
 
-	octx, ocancel := context.WithTimeout(context.Background(), 10*time.Second)
+	octx, ocancel := context.WithTimeout(ctx, 10*time.Second)
 	st, err := cliLink.Open(octx, link.KindEvents, args)
 	ocancel()
 	if err != nil {
@@ -118,7 +118,7 @@ func (b *bridge) serveEventsWatch(req proto.Request, r *bufio.Reader, out io.Wri
 		return true
 	}
 
-	b.streamEventsFollow(cliLink, st, args.Session, logPath, startOffset, startInode)
+	b.streamEventsFollow(ctx, cliLink, st, args.Session, logPath, startOffset, startInode)
 	return true
 }
 
@@ -131,8 +131,8 @@ type eventsTailer struct {
 	partial   []byte
 }
 
-func (b *bridge) streamEventsFollow(cliLink *link.Session, st *link.Stream, sessionID, logPath string, curOffset int64, curInode uint64) {
-	ctx, cancel := context.WithCancel(context.Background())
+func (b *bridge) streamEventsFollow(parentCtx context.Context, cliLink *link.Session, st *link.Stream, sessionID, logPath string, curOffset int64, curInode uint64) {
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 	go func() {
 		<-cliLink.Done()

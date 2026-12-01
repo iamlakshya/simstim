@@ -14,9 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-func init() { Features = append(Features, "images", api.FeatureImageSave) }
-
-func (b *bridge) handleImages(req proto.Request) bool {
+func (b *bridge) handleImages(ctx context.Context, req proto.Request) bool {
 	switch req.Op {
 	case api.OpImageLs:
 		list, err := ListImages()
@@ -26,7 +24,7 @@ func (b *bridge) handleImages(req proto.Request) bool {
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		rec, err := PullImage(context.Background(), a)
+		rec, err := PullImage(ctx, a)
 		b.reply(req.ID, rec, imageProtoError(err))
 	case api.OpImageRm:
 		var a api.ImageRemoveArgs
@@ -36,10 +34,10 @@ func (b *bridge) handleImages(req proto.Request) bool {
 		rec, err := RemoveImage(a.Digest)
 		b.reply(req.ID, rec, imageProtoError(err))
 	case api.OpImageAgents:
-		rec, err := BuildAgentsDisk(context.Background())
+		rec, err := BuildAgentsDisk(ctx)
 		b.reply(req.ID, rec, imageProtoError(err))
 	case api.OpImageAgentsEnsure:
-		rec, _, err := EnsureAgentsDisk(context.Background())
+		rec, _, err := EnsureAgentsDisk(ctx)
 		b.reply(req.ID, rec, imageProtoError(err))
 	case api.OpImageSave:
 		b.handleImageSave(req)

@@ -2,7 +2,6 @@ package host
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -47,16 +46,14 @@ type bundleFiles struct {
 func (b *bridge) handleBundle(req proto.Request) {
 	if req.Op == api.OpDebugCollect {
 		var a api.DebugCollectArgs
-		if len(req.Args) > 0 && json.Unmarshal(req.Args, &a) != nil {
-			b.reply(req.ID, nil, badDebugArgs())
+		if !b.decodeOptionalArgs(req, &a) {
 			return
 		}
 		b.reply(req.ID, b.collect(a), nil)
 		return
 	}
 	var a api.DebugReadArgs
-	if json.Unmarshal(req.Args, &a) != nil {
-		b.reply(req.ID, nil, badDebugArgs())
+	if !b.decodeArgs(req, &a) {
 		return
 	}
 	v, err := b.readCollected(a)

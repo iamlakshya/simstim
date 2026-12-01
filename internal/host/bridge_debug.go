@@ -1,6 +1,8 @@
 package host
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -24,8 +26,6 @@ import (
 // its connections: the bridge then records each request it serves, each
 // attach and detach, and the size of each upload, until debug.stop or the
 // end of the connection. A session's requests go to its holder.
-
-func init() { Features = append(Features, api.FeatureDebug) }
 
 // holderWait is how long the bridge waits for a holder's answer to a debug
 // request, beyond a CPU profile's own time.
@@ -62,11 +62,11 @@ func stopBridgesDebug(reason string) {
 
 // serve handles one request in its own goroutine. While the bridge's debug
 // is on, the reply records the request's name and how long it took.
-func (b *bridge) serve(req proto.Request) {
+func (b *bridge) serve(ctx context.Context, req proto.Request) {
 	if b.dbg.run.Load() != nil {
 		b.dbg.pending.Store(req.ID, pendingRequest{op: req.Op, start: diag.Now()})
 	}
-	b.handle(req)
+	b.handle(ctx, req)
 }
 
 // noteReply records the request that id answers, before the reply goes,
@@ -106,8 +106,7 @@ func (b *bridge) handleDebug(req proto.Request) bool {
 		ID      string `json:"id"`
 		Seconds int    `json:"seconds"`
 	}
-	if len(req.Args) > 0 && json.Unmarshal(req.Args, &a) != nil {
-		b.reply(req.ID, nil, badDebugArgs())
+	if !b.decodeOptionalArgs(req, &a) {
 		return true
 	}
 	if a.ID == "" && (req.Op == api.OpDebugStart || req.Op == api.OpDebugStop) {
@@ -140,7 +139,11 @@ func (b *bridge) ownDebug(req proto.Request) (api.DebugState, error) {
 		return api.DebugState{}, nil
 	}
 	var a api.DebugStartArgs
-	_ = json.Unmarshal(req.Args, &a)
+	if len(bytes.TrimSpace(req.Args)) > 0 {
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return api.DebugState{}, UserError("bad_request", "the "+req.Op+" request is not valid JSON", "Update the client.")
+		}
+	}
 	cats := diag.CatsOf(a.Categories) & diag.BridgeCats
 	b.dbg.mu.Lock()
 	defer b.dbg.mu.Unlock()

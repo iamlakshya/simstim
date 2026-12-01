@@ -35,13 +35,14 @@ func (b *bridge) handlePolicyLog(req proto.Request) {
 		b.reply(req.ID, nil, err)
 		return
 	}
+	entries = trimEntriesToFrameBudget(entries, proto.MaxFrame-(128<<10))
 	b.reply(req.ID, api.PolicyLogResult{Session: targetID, Entries: entries}, nil)
 }
 
 // servePolicyLogWatch serves the streaming `policy.log.watch` bridge op over
 // internal/link (KindEvents), emitting existing matching audit entries first
 // and then streaming new lines as they are appended to audit.jsonl (spec 9.1).
-func (b *bridge) servePolicyLogWatch(req proto.Request, r *bufio.Reader, out io.Writer) bool {
+func (b *bridge) servePolicyLogWatch(ctx context.Context, req proto.Request, r *bufio.Reader, out io.Writer) bool {
 	if err := CheckCaller(); err != nil {
 		b.reply(req.ID, nil, err)
 		return false
@@ -70,7 +71,7 @@ func (b *bridge) servePolicyLogWatch(req proto.Request, r *bufio.Reader, out io.
 	})
 	defer cliLink.Close()
 
-	octx, ocancel := context.WithTimeout(context.Background(), 10*time.Second)
+	octx, ocancel := context.WithTimeout(ctx, 10*time.Second)
 	st, err := cliLink.Open(octx, link.KindEvents, args)
 	ocancel()
 	if err != nil {
@@ -93,7 +94,7 @@ func (b *bridge) servePolicyLogWatch(req proto.Request, r *bufio.Reader, out io.
 	}
 
 	_ = paths.EnsurePrivateDir(filepath.Dir(logPath))
-	b.streamPolicyLogFollow(cliLink, st, logPath, door, since, startOffset, startInode)
+	b.streamPolicyLogFollow(ctx, cliLink, st, logPath, door, since, startOffset, startInode)
 	return true
 }
 
@@ -224,8 +225,8 @@ type policyLogTailer struct {
 	partial []byte
 }
 
-func (b *bridge) streamPolicyLogFollow(cliLink *link.Session, st *link.Stream, logPath, door string, since time.Time, offset int64, inode uint64) {
-	ctx, cancel := context.WithCancel(context.Background())
+func (b *bridge) streamPolicyLogFollow(parentCtx context.Context, cliLink *link.Session, st *link.Stream, logPath, door string, since time.Time, offset int64, inode uint64) {
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 	go func() {
 		<-cliLink.Done()

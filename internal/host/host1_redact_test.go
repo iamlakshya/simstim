@@ -27,7 +27,8 @@ func TestDebugCollectScansBinaryWithoutAlertsAndFailsClosedOnCorruptPprof(t *tes
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	runDir := testhome.TempDir(t, "rt")
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
 	// No alerts.toml exists, so alertSecrets() is empty.
 	if err := os.MkdirAll(paths.DebugDir(), 0o700); err != nil {
@@ -80,7 +81,8 @@ func TestDebugCollectRedactsHostSubscriptionSecrets(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	runDir := testhome.TempDir(t, "rt")
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
 	opaqueTok := "opaque-sub-token-9876543210-secret"
 	codexDir := filepath.Join(tmp, ".codex")
@@ -127,7 +129,8 @@ func TestSessionLogsFailClosedOnSupervisorRedactionError(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	runDir := testhome.TempDir(t, "rt")
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
 	m := &Manifest{
 		ID:    "redf2345",

@@ -1,7 +1,6 @@
 package host
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -13,8 +12,7 @@ import (
 // client to a walled session's supervisor over its session socket (spec 7.4).
 func (b *bridge) handlePortGrant(req proto.Request) {
 	var a api.PortGrantArgs
-	if err := json.Unmarshal(req.Args, &a); err != nil {
-		b.reply(req.ID, nil, UserError("bad_request", "the "+req.Op+" request is not valid JSON", "Update the client."))
+	if !b.decodeArgs(req, &a) {
 		return
 	}
 	if !validID(a.ID) {

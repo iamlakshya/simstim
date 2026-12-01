@@ -151,7 +151,7 @@ func TestBridgeHostFactsOp(t *testing.T) {
 		done <- json.Unmarshal(f.Payload, &got)
 	}()
 
-	if !br.handleSandbox(proto.Request{ID: 7, Op: api.OpHostFacts}) {
+	if !br.handleSandbox(ctx, proto.Request{ID: 7, Op: api.OpHostFacts}) {
 		t.Fatal("handleSandbox did not handle host.facts")
 	}
 	_ = pw.Close()

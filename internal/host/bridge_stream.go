@@ -31,17 +31,20 @@ func isStreamingOp(op string) bool {
 // After forwarding the supervisor's OK TResponse, it passes all subsequent
 // link frames between client and supervisor unchanged (spec 10.5) and returns
 // true so RunBridge exits when the stream ends.
-func (b *bridge) serveStream(req proto.Request, r *bufio.Reader, out io.Writer) bool {
+func (b *bridge) serveStream(ctx context.Context, req proto.Request, r *bufio.Reader, out io.Writer) bool {
 	switch req.Op {
 	case api.OpEventsWatch:
-		return b.serveEventsWatch(req, r, out)
+		return b.serveEventsWatch(ctx, req, r, out)
 	case api.OpPolicyLogWatch:
-		return b.servePolicyLogWatch(req, r, out)
+		return b.servePolicyLogWatch(ctx, req, r, out)
 	case api.OpLogsWatch:
-		return b.serveSessionLogsWatch(req, r, out)
+		return b.serveSessionLogsWatch(ctx, req, r, out)
 	}
 	var target api.SessionStreamArgs
-	if err := json.Unmarshal(req.Args, &target); err != nil || !validID(target.ID) {
+	if !b.decodeArgs(req, &target) {
+		return false
+	}
+	if !validID(target.ID) {
 		b.reply(req.ID, nil, UserError("not_found", "no session "+target.ID, "List sessions with ls."))
 		return false
 	}
@@ -61,7 +64,7 @@ func (b *bridge) serveStream(req proto.Request, r *bufio.Reader, out io.Writer) 
 
 	rootID := sandboxRootID(m)
 	d := net.Dialer{Timeout: 3 * time.Second}
-	supConn, err := d.DialContext(context.Background(), "unix", paths.Socket(rootID))
+	supConn, err := d.DialContext(ctx, "unix", paths.Socket(rootID))
 	if err != nil {
 		if req.Op == api.OpSFTP && target.AllowStopped && WalledStoppedSFTP != nil {
 			stoppedM := m
@@ -82,20 +85,28 @@ func (b *bridge) serveStream(req proto.Request, r *bufio.Reader, out io.Writer) 
 			"Start or resume the session first."))
 		return false
 	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = supConn.Close() })
+	defer stopCancel()
 	supR, resp, err := handshakeStreamSupervisor(supConn, req)
 	if err != nil {
 		_ = supConn.Close()
 		b.reply(req.ID, nil, err)
 		return false
 	}
-	_ = b.w.WriteJSON(proto.TResponse, resp)
+	if werr := b.w.WriteJSON(proto.TResponse, resp); werr != nil {
+		_ = supConn.Close()
+		b.failTransport()
+		return true
+	}
 	if !resp.OK {
 		_ = supConn.Close()
 		return false
 	}
 
 	// Pass link frames between client and supervisor unchanged (spec 10.5).
+	relayDone := make(chan struct{})
 	go func() {
+		defer close(relayDone)
 		_, _ = io.Copy(supConn, r)
 		if cw, ok := supConn.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
@@ -103,6 +114,13 @@ func (b *bridge) serveStream(req proto.Request, r *bufio.Reader, out io.Writer) 
 	}()
 	_, _ = io.Copy(out, supR)
 	_ = supConn.Close()
+	if c, ok := b.rawIn.(io.Closer); ok {
+		if rd, ok := b.rawIn.(interface{ SetReadDeadline(time.Time) error }); ok {
+			_ = rd.SetReadDeadline(time.Now())
+		}
+		_ = c.Close()
+		<-relayDone
+	}
 	return true
 }
 

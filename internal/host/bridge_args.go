@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -20,5 +21,5 @@ func (b *bridge) decodeArgs(req proto.Request, a any) bool {
 // decodeOptionalArgs is decodeArgs for a request whose arguments may be
 // left out, which keeps a's zero value.
 func (b *bridge) decodeOptionalArgs(req proto.Request, a any) bool {
-	return len(req.Args) == 0 || b.decodeArgs(req, a)
+	return len(bytes.TrimSpace(req.Args)) == 0 || b.decodeArgs(req, a)
 }
