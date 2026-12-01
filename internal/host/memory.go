@@ -203,7 +203,7 @@ func limitSessionsContext(ctx context.Context, limit int64) error {
 	if haveOK && have > 0 {
 		before = strconv.FormatInt(have, 10)
 	}
-	_ = RecordFootprint(FootprintEntry{Kind: FootprintSlice, Target: brand.Slice, Before: before})
+	_ = RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintSlice, Target: brand.Slice, Before: before})
 	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if out, err := systemctl(sctx, sliceLimitArgs(limit)...); err != nil {

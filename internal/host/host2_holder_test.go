@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -31,7 +30,7 @@ func newTestHolderForHost2(t *testing.T, id string) *Holder {
 	t.Helper()
 	return &Holder{
 		id:      id,
-		log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		log:     slog.New(slog.DiscardHandler),
 		ring:    ring.New(64 << 10),
 		clients: map[*hclient]struct{}{},
 		m: &Manifest{
@@ -391,14 +390,18 @@ func TestHost2HolderStepAndSetupDoNotHoldMuDuringEventsLock(t *testing.T) {
 	time.Sleep(40 * time.Millisecond)
 
 	// h.mu must NOT be held while RecordWatchEvent waits on EventsLock.
-	muOK := make(chan struct{})
+	muOK := make(chan string, 1)
 	go func() {
 		h.mu.Lock()
+		st := h.m.Status.State
 		h.mu.Unlock()
-		close(muOK)
+		muOK <- st
 	}()
 	select {
-	case <-muOK:
+	case st := <-muOK:
+		if st == "" {
+			t.Fatal("unexpected empty holder status")
+		}
 	case <-time.After(time.Second):
 		t.Fatal("h.mu remained locked while RecordWatchEvent waited on EventsLock")
 	}

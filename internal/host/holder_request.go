@@ -54,34 +54,8 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 		h.mu.Unlock()
 		reply(api.PeekResult{Data: data, Start: start, Cols: cols, Rows: rows}, nil)
 	case api.OpRename:
-		var args struct {
-			Name string `json:"name"`
-		}
-		if json.Unmarshal(req.Args, &args) != nil || strings.TrimSpace(args.Name) == "" {
-			reply(nil, &proto.Error{Code: "bad_request", Message: "a name is needed", Hint: "Pass a non-empty name for the session."})
-			return
-		}
-		name := strings.TrimSpace(args.Name)
-		if err := checkName(name); err != nil {
-			var perr *proto.Error
-			if errors.As(err, &perr) {
-				reply(nil, perr)
-				return
-			}
-			reply(nil, &proto.Error{Code: "bad_name", Message: err.Error(), Hint: "Choose a different session name and try again."})
-			return
-		}
-		var perr *proto.Error
-		switch err := h.rename(name); {
-		case err == nil:
-			reply(api.RenameResult{Name: name}, nil)
-		case errors.Is(err, errEnding):
-			reply(nil, &proto.Error{Code: "exiting", Message: "the session is ending, so it was not renamed", Hint: "List the sessions to see it."})
-		case errors.As(err, &perr):
-			reply(nil, perr)
-		default:
-			reply(nil, &proto.Error{Code: "save", Message: "cannot save the new name: " + err.Error(), Hint: "Check the host's disk with the host doctor."})
-		}
+		res, perr := h.handleRenameRequest(req.Args)
+		reply(res, perr)
 	case api.OpPorts:
 		h.mu.Lock()
 		unit, pid := h.m.Run.Unit != "", h.m.Run.AgentPID
@@ -123,6 +97,34 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 			return
 		}
 		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown request " + req.Op, Hint: "Update the host helper or client and try again."})
+	}
+}
+
+func (h *Holder) handleRenameRequest(raw json.RawMessage) (any, *proto.Error) {
+	var args struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(raw, &args) != nil || strings.TrimSpace(args.Name) == "" {
+		return nil, &proto.Error{Code: "bad_request", Message: "a name is needed", Hint: "Pass a non-empty name for the session."}
+	}
+	name := strings.TrimSpace(args.Name)
+	if err := checkName(name); err != nil {
+		var perr *proto.Error
+		if errors.As(err, &perr) {
+			return nil, perr
+		}
+		return nil, &proto.Error{Code: "bad_name", Message: err.Error(), Hint: "Choose a different session name and try again."}
+	}
+	var perr *proto.Error
+	switch err := h.rename(name); {
+	case err == nil:
+		return api.RenameResult{Name: name}, nil
+	case errors.Is(err, errEnding):
+		return nil, &proto.Error{Code: "exiting", Message: "the session is ending, so it was not renamed", Hint: "List the sessions to see it."}
+	case errors.As(err, &perr):
+		return nil, perr
+	default:
+		return nil, &proto.Error{Code: "save", Message: "cannot save the new name: " + err.Error(), Hint: "Check the host's disk with the host doctor."}
 	}
 }
 

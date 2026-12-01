@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -43,9 +44,7 @@ func hostBundleDir() string {
 
 func hostBundleOps() gitbundle.Ops {
 	return gitbundle.Ops{
-		Run: func(ctx context.Context, dir string, extraEnv []string, args ...string) (string, int, error) {
-			return gitRunEnvCode(ctx, dir, extraEnv, args...)
-		},
+		Run: gitRunEnvCode,
 		NewTempIndex: func() (string, func(), error) {
 			tmpDir := hostBundleDir()
 			if err := paths.EnsurePrivateDir(tmpDir); err != nil {
@@ -266,7 +265,7 @@ func RunPullBundle(id string, in io.Reader, out io.Writer) error {
 		return writeErr(UserError("not_found", "no session "+id, "List sessions to find its ID."))
 	}
 	var req api.PullBundleArgs
-	if err := decodeBoundedJSON(in, pullBundleRequestLimit, pullBundleReadTimeout, &req); err != nil && err != io.EOF {
+	if err := decodeBoundedJSON(in, pullBundleRequestLimit, pullBundleReadTimeout, &req); err != nil && !errors.Is(err, io.EOF) {
 		return writeErr(UserError("bad_request", "pull-bundle could not read its request: "+err.Error(), "Update the client."))
 	}
 	if isWalled(m) {

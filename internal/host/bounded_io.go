@@ -84,12 +84,12 @@ func readBoundedTail(path string, from, maxBytes int64) ([]byte, error) {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("stat %s: %w", path, err)
 	}
 	size := st.Size()
 	start := from
@@ -102,10 +102,14 @@ func readBoundedTail(path string, from, maxBytes int64) ([]byte, error) {
 	}
 	if start > 0 {
 		if _, err := f.Seek(start, io.SeekStart); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("seek %s: %w", path, err)
 		}
 	}
-	return io.ReadAll(io.LimitReader(f, maxBytes))
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return b, nil
 }
 
 var (
@@ -166,5 +170,8 @@ func decodeBoundedJSON(r io.Reader, maxBytes int64, timeout time.Duration, dst a
 	if len(trimmed) == 0 {
 		return io.EOF
 	}
-	return json.Unmarshal(trimmed, dst)
+	if err := json.Unmarshal(trimmed, dst); err != nil {
+		return fmt.Errorf("decode request json: %w", err)
+	}
+	return nil
 }

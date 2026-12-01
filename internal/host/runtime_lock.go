@@ -82,6 +82,8 @@ func acquireFlockWithContext(ctx context.Context, lockPath string, exclusive boo
 
 // writeFileAtomicSynced writes data to a dot-prefixed temporary file beside
 // dst, fsyncs it before closing, and renames it into place atomically.
+//
+//nolint:unparam // explicit file mode keeps callers self-documenting
 func writeFileAtomicSynced(dst string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(dst)
 	f, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".tmp-*")

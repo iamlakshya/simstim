@@ -205,22 +205,7 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 		return buildFactsSnapshot(boot, limit, res, cnt, now, ferr)
 	}
 
-	dm, draining, derr := readDrainMark()
-	if derr != nil {
-		e := UserError(api.CodeDraining, "cannot read the host drain mark: "+derr.Error(),
-			"Inspect or remove "+paths.DrainFile()+" on the host, then try again.")
-		attachFactsData(e, freshFacts())
-		return e
-	}
-	if draining && (!opts.SkipDrain || dm.Reason == DrainReasonPurge) {
-		var e *proto.Error
-		if dm.Reason == DrainReasonPurge {
-			e = UserError(api.CodeDraining, "this host is being purged, so it takes no new sessions",
-				"Wait for the purge to finish.")
-		} else {
-			e = UserError(api.CodeDraining, fmt.Sprintf("this host is draining (%s), so it takes no new sandboxes", dm.Reason),
-				brand.Name+" host set <host> drain=off, or pick another host")
-		}
+	if e := checkAdmitDrain(opts); e != nil {
 		attachFactsData(e, freshFacts())
 		return e
 	}
@@ -319,6 +304,23 @@ func checkAdmitNeeds(need *api.Need, freshFacts func() api.HostFacts) error {
 		}
 	}
 	return nil
+}
+
+func checkAdmitDrain(opts admitOptions) *proto.Error {
+	dm, draining, derr := readDrainMark()
+	if derr != nil {
+		return UserError(api.CodeDraining, "cannot read the host drain mark: "+derr.Error(),
+			"Inspect or remove "+paths.DrainFile()+" on the host, then try again.")
+	}
+	if !draining || (opts.SkipDrain && dm.Reason != DrainReasonPurge) {
+		return nil
+	}
+	if dm.Reason == DrainReasonPurge {
+		return UserError(api.CodeDraining, "this host is being purged, so it takes no new sessions",
+			"Wait for the purge to finish.")
+	}
+	return UserError(api.CodeDraining, fmt.Sprintf("this host is draining (%s), so it takes no new sandboxes", dm.Reason),
+		brand.Name+" host set <host> drain=off, or pick another host")
 }
 
 // sandboxAdmissionMemory returns the declared memory reservation required for

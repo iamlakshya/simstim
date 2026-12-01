@@ -58,7 +58,7 @@ func TestCodexHookCapturesThreadIDViaAgentTable(t *testing.T) {
 			ID:    "cdxh2345",
 			Agent: AgentInfo{Kind: "codex"},
 		},
-		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		log:      slog.New(slog.DiscardHandler),
 		hookBusy: true,
 	}
 

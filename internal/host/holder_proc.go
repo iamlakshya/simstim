@@ -125,38 +125,8 @@ func (h *Holder) stop(reason string, system bool) {
 		h.stopping = system
 		h.killed = !system
 		h.mu.Unlock()
-		if !exited && h.cmd != nil && h.cmd.Process != nil {
-			pid := h.cmd.Process.Pid
-			if h.guest != nil && h.guest.holderUID > 0 && h.ptmx != nil {
-				// When holder dropped to uid 900 after starting agent as uid 1000,
-				// closing the PTY master makes the kernel deliver SIGHUP across UIDs.
-				_ = h.ptmx.Close()
-			}
-			_ = syscall.Kill(-pid, syscall.SIGHUP)
-			if h.exitedCh != nil {
-				timer := time.NewTimer(3 * time.Second)
-				select {
-				case <-h.exitedCh:
-					exited = true
-				case <-timer.C:
-				}
-				timer.Stop()
-			} else {
-				deadline := time.Now().Add(3 * time.Second)
-				for time.Now().Before(deadline) {
-					h.mu.Lock()
-					exited = h.exited
-					h.mu.Unlock()
-					if exited {
-						break
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
-			}
-			if !exited {
-				_ = syscall.Kill(-pid, syscall.SIGKILL)
-				time.Sleep(100 * time.Millisecond)
-			}
+		if !exited {
+			h.stopAgentProcess()
 		}
 		if h.vt != nil {
 			_ = h.vt.Close()
@@ -184,6 +154,48 @@ func (h *Holder) stop(reason string, system bool) {
 		h.closeGuestEvents()
 		h.closeSockets()
 	})
+}
+
+func (h *Holder) stopAgentProcess() {
+	if h.cmd == nil || h.cmd.Process == nil {
+		return
+	}
+	pid := h.cmd.Process.Pid
+	if h.guest != nil && h.guest.holderUID > 0 && h.ptmx != nil {
+		// When holder dropped to uid 900 after starting agent as uid 1000,
+		// closing the PTY master makes the kernel deliver SIGHUP across UIDs.
+		_ = h.ptmx.Close()
+	}
+	_ = syscall.Kill(-pid, syscall.SIGHUP)
+	if h.waitAgentExit(3 * time.Second) {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	time.Sleep(100 * time.Millisecond)
+}
+
+func (h *Holder) waitAgentExit(timeout time.Duration) bool {
+	if h.exitedCh != nil {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-h.exitedCh:
+			return true
+		case <-timer.C:
+			return false
+		}
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		h.mu.Lock()
+		exited := h.exited
+		h.mu.Unlock()
+		if exited {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
 }
 
 // errEnding is the error of a rename while the holder makes its last save.

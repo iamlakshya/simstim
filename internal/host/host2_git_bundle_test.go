@@ -18,13 +18,13 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-func initHost2GitRepo(t *testing.T, blobBytes int) (repo, head string) {
+func initHost2GitRepo(t *testing.T, blobBytes int) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	repo = t.TempDir()
-	run := func(args ...string) string {
+	repo := t.TempDir()
+	run := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
 		cmd.Env = append(os.Environ(),
@@ -37,7 +37,6 @@ func initHost2GitRepo(t *testing.T, blobBytes int) (repo, head string) {
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
-		return strings.TrimSpace(string(out))
 	}
 	run("init", "-q", "-b", "main")
 	buf := make([]byte, blobBytes)
@@ -47,7 +46,7 @@ func initHost2GitRepo(t *testing.T, blobBytes int) (repo, head string) {
 	}
 	run("add", "blob.bin")
 	run("commit", "-q", "-m", "init")
-	return repo, run("rev-parse", "HEAD")
+	return repo
 }
 
 func TestHost2BundleStreamsIntoStateDirAndEnforcesCapMidStream(t *testing.T) {
@@ -58,7 +57,7 @@ func TestHost2BundleStreamsIntoStateDirAndEnforcesCapMidStream(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", stateDir)
 	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
-	repo, _ := initHost2GitRepo(t, 128<<10)
+	repo := initHost2GitRepo(t, 128<<10)
 
 	// 1. Successful bundle stages under disk-backed StateDir/bundles, never RuntimeDir.
 	res, err := bundleCreate(context.Background(), &bundleCreateArgs{
@@ -169,7 +168,7 @@ func TestHost2GitOpAndPullBundleBoundStdinSizeAndTimeout(t *testing.T) {
 }
 
 func TestHost2RunGitBoundsStdoutAndChildDropsLatePlanAfterTimeout(t *testing.T) {
-	repo, _ := initHost2GitRepo(t, 4096)
+	repo := initHost2GitRepo(t, 4096)
 
 	// 1. runGitEnv stops and fails when stdout exceeds gitMaxStdoutBytes.
 	oldLimit := gitMaxStdoutBytes

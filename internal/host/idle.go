@@ -168,35 +168,13 @@ WantedBy=timers.target
 func IdleSetup(after string) (string, error) {
 	ctx := context.Background()
 	if after == "never" {
-		unitDir := userUnitDir()
-		timerPath := filepath.Join(unitDir, idleUnit("timer"))
-		servicePath := filepath.Join(unitDir, idleUnit("service"))
-		timerPresent := exists(timerPath)
-		hasSystemd := SystemdUser()
-		if hasSystemd {
-			if out, err := runIdleCmd(ctx, "systemctl", "--user", "disable", "--now", idleUnit("timer")); err != nil {
-				if timerPresent || !isSystemdUnitAbsent(out) {
-					return "", fmt.Errorf("disable the idle timer: %w: %s", err, out)
-				}
-			}
-		}
-		for _, p := range []string{timerPath, servicePath} {
-			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return "", fmt.Errorf("remove idle unit %s: %w", filepath.Base(p), err)
-			}
-		}
-		if hasSystemd {
-			if out, err := runIdleCmd(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
-				return "", fmt.Errorf("systemctl daemon-reload: %w: %s", err, out)
-			}
-		}
-		return "idle stop is off", nil
+		return disableIdleStop(ctx)
 	}
 	d, err := time.ParseDuration(after)
 	if err != nil || d < time.Minute {
 		return "", fmt.Errorf("%q is not an idle time: use a duration of a minute or more, such as 30m, or never", after)
 	}
-	if !SystemdUser() {
+	if !systemdUserContext(ctx) {
 		return "", errors.New("idle stop needs a systemd user manager, and this host has none")
 	}
 	service, timer := IdleUnits(currentHelper(), d)
@@ -231,6 +209,32 @@ func IdleSetup(after string) (string, error) {
 		return fmt.Sprintf("idle stop is set to %s, but it cannot power off without passwordless sudo", d), nil
 	}
 	return fmt.Sprintf("powers off after %s with no client connected and no session working", d), nil
+}
+
+func disableIdleStop(ctx context.Context) (string, error) {
+	unitDir := userUnitDir()
+	timerPath := filepath.Join(unitDir, idleUnit("timer"))
+	servicePath := filepath.Join(unitDir, idleUnit("service"))
+	timerPresent := exists(timerPath)
+	hasSystemd := systemdUserContext(ctx)
+	if hasSystemd {
+		if out, err := runIdleCmd(ctx, "systemctl", "--user", "disable", "--now", idleUnit("timer")); err != nil {
+			if timerPresent || !isSystemdUnitAbsent(out) {
+				return "", fmt.Errorf("disable the idle timer: %w: %s", err, out)
+			}
+		}
+	}
+	for _, p := range []string{timerPath, servicePath} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("remove idle unit %s: %w", filepath.Base(p), err)
+		}
+	}
+	if hasSystemd {
+		if out, err := runIdleCmd(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
+			return "", fmt.Errorf("systemctl daemon-reload: %w: %s", err, out)
+		}
+	}
+	return "idle stop is off", nil
 }
 
 // idleAfter reads the idle time from the installed service, or 0 when idle

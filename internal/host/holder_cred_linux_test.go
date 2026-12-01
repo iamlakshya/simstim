@@ -105,7 +105,9 @@ func TestAllThreadsNoNewPrivs(t *testing.T) {
 func TestPlaceGuestAgentInCgroupWritesProcs(t *testing.T) {
 	dir := t.TempDir()
 	procs := filepath.Join(dir, "cgroup.procs")
-	placeGuestAgentInCgroup(4242, &guestConfig{agentCgroup: dir})
+	if err := placeGuestAgentInCgroup(4242, &guestConfig{agentCgroup: dir}); err != nil {
+		t.Fatalf("placeGuestAgentInCgroup: %v", err)
+	}
 	b, err := os.ReadFile(procs)
 	if err != nil {
 		t.Fatalf("read cgroup.procs: %v", err)

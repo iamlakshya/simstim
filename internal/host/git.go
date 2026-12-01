@@ -151,9 +151,6 @@ func gitStreamEnv(ctx context.Context, dir string, extraEnv []string, stdout io.
 // of the git operation's child, which stops all of them at its deadline
 // (stopOwnProcesses).
 func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.WaitDelay = 2 * time.Second
 	return cmd
