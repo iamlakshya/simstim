@@ -76,7 +76,7 @@ func NewHTTPClient() *http.Client {
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			first := via[0].URL
-			if len(via) >= 3 || req.URL.Host != first.Host || (first.Scheme == "https" && req.URL.Scheme != "https") {
+			if len(via) >= 3 || !strings.EqualFold(req.URL.Host, first.Host) || (strings.EqualFold(first.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https")) {
 				return http.ErrUseLastResponse
 			}
 			return nil

@@ -258,6 +258,24 @@ func TestLoadRefusesReadableFiles(t *testing.T) {
 	if _, err := Load(path); err != nil {
 		t.Errorf("Load with a private token file = %v", err)
 	}
+
+	// Permission checks must run before TOML parsing on alerts.toml.
+	corrupt := filepath.Join(dir, "corrupt.toml")
+	if err := os.WriteFile(corrupt, []byte("not = [valid toml\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(corrupt); !errors.As(err, &e) || !strings.Contains(e.Hint, "chmod 600 "+corrupt) {
+		t.Errorf("Load of readable corrupt file = %v, want chmod hint before parse error", err)
+	}
+
+	// Oversized token file is rejected before allocating unbounded memory.
+	bigTok := filepath.Join(dir, "big-token")
+	if err := os.WriteFile(bigTok, []byte(strings.Repeat("x", 32*1024)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readToken(bigTok); !errors.As(err, &e) || !strings.Contains(e.Msg, "larger than") {
+		t.Errorf("readToken(32 KiB) = %v, want size-limit error", err)
+	}
 }
 
 func TestMerge(t *testing.T) {

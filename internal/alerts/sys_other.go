@@ -5,14 +5,23 @@ package alerts
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"time"
 )
 
-// checkPrivate does nothing where files have no Unix modes. Hosts are Linux;
-// this file only lets the package build everywhere.
-func checkPrivate(string) error { return nil }
+// openNonBlock opens path read-only.
+func openNonBlock(path string) (*os.File, error) { return os.Open(path) }
+
+// checkPrivateInfo checks that st is a regular file where files have no Unix
+// modes. Hosts are Linux; this file only lets the package build everywhere.
+func checkPrivateInfo(path string, st fs.FileInfo) error {
+	if !st.Mode().IsRegular() {
+		return &Error{Msg: path + " is not a regular file, so it is not used", Hint: "Use a regular file."}
+	}
+	return nil
+}
 
 // ownGroup gives a command a short time to finish its output after a timeout.
 func ownGroup(cmd *exec.Cmd) { cmd.WaitDelay = 2 * time.Second }

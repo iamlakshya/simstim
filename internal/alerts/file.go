@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -16,13 +17,55 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
+const (
+	maxAlertsFileBytes = 1 << 20
+	maxTokenFileBytes  = 16 << 10
+)
+
+// readBoundedRegular opens path without blocking on special files, validates
+// that the opened descriptor is a regular file (and private when requirePrivate
+// is true), and reads at most maxBytes bytes from that same descriptor.
+func readBoundedRegular(path string, maxBytes int64, requirePrivate bool) ([]byte, error) {
+	f, err := openNonBlock(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", path, err)
+	}
+	if requirePrivate {
+		if err := checkPrivateInfo(path, st); err != nil {
+			return nil, err
+		}
+	} else if !st.Mode().IsRegular() {
+		return nil, &Error{Msg: path + " is not a regular file, so it is not used", Hint: "Use a regular file."}
+	}
+	if st.Size() > maxBytes {
+		return nil, &Error{Msg: fmt.Sprintf("%s is larger than %d bytes", path, maxBytes), Hint: "Keep the file within the size limit."}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, &Error{Msg: fmt.Sprintf("%s is larger than %d bytes", path, maxBytes), Hint: "Keep the file within the size limit."}
+	}
+	return data, nil
+}
+
 // Read returns the config in the file at path, and whether the file exists.
 func Read(path string) (api.AlertsConfig, bool, error) {
-	data, err := os.ReadFile(path)
+	data, err := readBoundedRegular(path, maxAlertsFileBytes, false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return api.AlertsConfig{}, false, nil
 	}
 	if err != nil {
+		var ae *Error
+		if errors.As(err, &ae) {
+			return api.AlertsConfig{}, true, err
+		}
 		return api.AlertsConfig{}, true, fmt.Errorf("read %s: %w", path, err)
 	}
 	c, err := Parse(data)
@@ -32,11 +75,19 @@ func Read(path string) (api.AlertsConfig, bool, error) {
 // Load reads, checks and fills in the file at path. A missing file means
 // alerts are off: it returns nil and no error.
 func Load(path string) (*Settings, error) {
-	c, exists, err := Read(path)
-	if err != nil || !exists {
-		return nil, err
+	data, err := readBoundedRegular(path, maxAlertsFileBytes, true)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
-	if err := checkPrivate(path); err != nil {
+	if err != nil {
+		var ae *Error
+		if errors.As(err, &ae) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	c, err := Parse(data)
+	if err != nil {
 		return nil, err
 	}
 	s, err := Check(c)
@@ -58,14 +109,16 @@ func checkTokenFiles(s *Settings) error {
 	return nil
 }
 
-// readToken reads a token file, which only its owner may read.
+// readToken reads a token file, which must be a private regular file within
+// maxTokenFileBytes.
 func readToken(path string) (string, error) {
 	path = expandHome(path)
-	if err := checkPrivate(path); err != nil {
-		return "", err
-	}
-	b, err := os.ReadFile(path)
+	b, err := readBoundedRegular(path, maxTokenFileBytes, true)
 	if err != nil {
+		var ae *Error
+		if errors.As(err, &ae) {
+			return "", err
+		}
 		return "", &Error{Msg: "cannot read the token file: " + err.Error(), Hint: "Check that " + path + " exists."}
 	}
 	tok := strings.TrimSpace(string(b))

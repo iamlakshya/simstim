@@ -3,6 +3,7 @@ package alerts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -217,6 +218,20 @@ func TestNoRedirectToAnotherHost(t *testing.T) {
 	}
 	if len(otherReqs()) != 0 {
 		t.Error("the redirect was followed to another host")
+	}
+
+	// Same host differing only in ASCII case is allowed by CheckRedirect.
+	c := NewHTTPClient()
+	first, _ := http.NewRequest(http.MethodPost, "https://NTFY.Example.COM/a", nil)
+	next, _ := http.NewRequest(http.MethodPost, "https://ntfy.example.com/b", nil)
+	if err := c.CheckRedirect(next, []*http.Request{first}); err != nil {
+		t.Errorf("case-only host redirect refused: %v", err)
+	}
+	// Mixed-case HTTPS downgrade to HTTP must still be refused.
+	downgrade, _ := http.NewRequest(http.MethodPost, "http://ntfy.example.com/b", nil)
+	firstUpper, _ := http.NewRequest(http.MethodPost, "HTTPS://ntfy.example.com/a", nil)
+	if err := c.CheckRedirect(downgrade, []*http.Request{firstUpper}); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Errorf("HTTPS->http downgrade allowed: %v", err)
 	}
 }
 

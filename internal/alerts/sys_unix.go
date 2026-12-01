@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"syscall"
@@ -14,12 +15,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// checkPrivate fails when a file that may hold a secret can be read by
-// anyone but its owner, or belongs to someone else.
-func checkPrivate(path string) error {
-	st, err := os.Stat(path)
+// openNonBlock opens path read-only without blocking on FIFOs or special files.
+func openNonBlock(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return &Error{Msg: "cannot read " + path + ": " + err.Error(), Hint: "Check that the file exists."}
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// checkPrivateInfo fails when an opened file is not a regular file, can be read
+// by anyone but its owner, or belongs to someone else.
+func checkPrivateInfo(path string, st fs.FileInfo) error {
+	if !st.Mode().IsRegular() {
+		return &Error{Msg: path + " is not a regular file, so it is not used", Hint: "Use a regular file with mode 600."}
 	}
 	if st.Mode().Perm()&0o077 != 0 {
 		return &Error{Msg: fmt.Sprintf("%s can be read by other users (mode %04o), so it is not used", path, st.Mode().Perm()),
