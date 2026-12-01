@@ -2,6 +2,7 @@ package supply
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,14 +132,14 @@ func CompareSemver(a, b string) (int, error) {
 }
 
 func compareParsedSemver(a, b Semver) int {
-	if a.Major != b.Major {
-		return cmpInt(a.Major, b.Major)
+	if c := cmp.Compare(a.Major, b.Major); c != 0 {
+		return c
 	}
-	if a.Minor != b.Minor {
-		return cmpInt(a.Minor, b.Minor)
+	if c := cmp.Compare(a.Minor, b.Minor); c != 0 {
+		return c
 	}
-	if a.Patch != b.Patch {
-		return cmpInt(a.Patch, b.Patch)
+	if c := cmp.Compare(a.Patch, b.Patch); c != 0 {
+		return c
 	}
 	if len(a.Prerelease) == 0 && len(b.Prerelease) == 0 {
 		return 0
@@ -157,34 +158,22 @@ func compareParsedSemver(a, b Semver) int {
 		aNum, bNum := isASCIIAllDigits(pa), isASCIIAllDigits(pb)
 		switch {
 		case aNum && bNum:
-			if len(pa) != len(pb) {
-				return cmpInt(len(pa), len(pb))
+			// parseSemverPrerelease rejects leading zeros on numeric
+			// identifiers, so length followed by lexical order gives exact
+			// arbitrary-precision ordering without integer overflow.
+			if c := cmp.Compare(len(pa), len(pb)); c != 0 {
+				return c
 			}
-			if pa < pb {
-				return -1
-			}
-			return 1
+			return cmp.Compare(pa, pb)
 		case aNum:
 			return -1
 		case bNum:
 			return 1
-		case pa < pb:
-			return -1
 		default:
-			return 1
+			return cmp.Compare(pa, pb)
 		}
 	}
-	return cmpInt(len(a.Prerelease), len(b.Prerelease))
-}
-
-func cmpInt(a, b int) int {
-	if a < b {
-		return -1
-	}
-	if a > b {
-		return 1
-	}
-	return 0
+	return cmp.Compare(len(a.Prerelease), len(b.Prerelease))
 }
 
 // IsLowerSHA256Hex reports whether s is strictly 64 lower-case hex characters
