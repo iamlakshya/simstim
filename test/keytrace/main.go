@@ -14,6 +14,7 @@ import (
 	"bufio"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -25,7 +26,24 @@ import (
 	"github.com/iamlakshya/simstim/internal/diag"
 )
 
-const maxTraceLineBytes = 4 << 20
+const (
+	maxTraceLineBytes    = 4 << 20
+	defaultMaxTraceBytes = 256 << 20
+	defaultMaxTraceRecs  = 2_000_000
+)
+
+// Test hooks for aggregate trace budgets across all input files.
+var (
+	maxTotalTraceBytes = int64(defaultMaxTraceBytes)
+	maxTotalTraceRecs  = defaultMaxTraceRecs
+)
+
+var errTraceBudgetExceeded = errors.New("trace budget exceeded")
+
+type traceBudget struct {
+	bytes   int64
+	records int
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -36,16 +54,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 		writeError(stderr, "keytrace needs at least one debug trace file", "go run ./test/keytrace <client file> [<host file>...]")
 		return 2
 	}
-	files := make([][]diag.Record, 0, len(args))
-	for _, p := range args {
-		recs, err := readFile(p)
+	var budget traceBudget
+	var clientRecs, hostRecs []diag.Record
+	for i, p := range args {
+		recs, err := readFileBounded(p, &budget)
 		if err != nil {
-			writeError(stderr, err.Error(), "Check the trace file path and confirm it contains one JSON record per line.")
+			hint := "Check the trace file path and confirm it contains one JSON record per line."
+			if errors.Is(err, errTraceBudgetExceeded) {
+				hint = "Pass fewer or smaller trace files, or split the trace before analysing it."
+			}
+			writeError(stderr, err.Error(), hint)
 			return 1
 		}
-		files = append(files, recs)
+		if i == 0 {
+			clientRecs = recs
+		} else {
+			hostRecs = append(hostRecs, recs...)
+		}
 	}
-	report(stdout, files[0], slices.Concat(files[1:]...))
+	report(stdout, clientRecs, hostRecs)
 	return 0
 }
 
@@ -54,15 +81,33 @@ func writeError(w io.Writer, msg, hint string) {
 }
 
 func readFile(path string) ([]diag.Record, error) {
+	var budget traceBudget
+	return readFileBounded(path, &budget)
+}
+
+func readFileBounded(path string, budget *traceBudget) ([]diag.Record, error) {
+	rem := maxTotalTraceBytes - budget.bytes
+	if rem < 0 {
+		return nil, fmt.Errorf("read %s: %w (total input exceeds %d bytes)", path, errTraceBudgetExceeded, maxTotalTraceBytes)
+	}
 	f, err := os.Open(path) //nolint:gosec // G703: the user names the file to read
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer f.Close()
+	limit := rem + 1
+	lr := &io.LimitedReader{R: f, N: limit}
 	var out []diag.Record
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(lr)
 	sc.Buffer(make([]byte, 64<<10), maxTraceLineBytes)
 	for n := 1; sc.Scan(); n++ {
+		if budget.bytes+(limit-lr.N) > maxTotalTraceBytes {
+			return nil, fmt.Errorf("read %s: %w (total input exceeds %d bytes)", path, errTraceBudgetExceeded, maxTotalTraceBytes)
+		}
+		budget.records++
+		if budget.records > maxTotalTraceRecs {
+			return nil, fmt.Errorf("%s:%d: %w (total records exceed %d)", path, n, errTraceBudgetExceeded, maxTotalTraceRecs)
+		}
 		var r diag.Record
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
 			return nil, fmt.Errorf("%s:%d: %w", path, n, err)
@@ -71,6 +116,10 @@ func readFile(path string) ([]diag.Record, error) {
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	budget.bytes += limit - lr.N
+	if budget.bytes > maxTotalTraceBytes {
+		return nil, fmt.Errorf("read %s: %w (total input exceeds %d bytes)", path, errTraceBudgetExceeded, maxTotalTraceBytes)
 	}
 	return out, nil
 }

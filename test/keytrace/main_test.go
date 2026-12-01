@@ -215,3 +215,37 @@ func TestRunErrorsIncludeTryHint(t *testing.T) {
 		t.Fatalf("run(missing) = %d, stderr=%q", code, stderr.String())
 	}
 }
+
+func TestRunEnforcesTotalTraceByteAndRecordBudgets(t *testing.T) {
+	origBytes, origRecs := maxTotalTraceBytes, maxTotalTraceRecs
+	t.Cleanup(func() {
+		maxTotalTraceBytes, maxTotalTraceRecs = origBytes, origRecs
+	})
+
+	dir := t.TempDir()
+	line := `{"t":1,"cat":"attach","ev":"key","key":1}` + "\n"
+	f1 := filepath.Join(dir, "a.jsonl")
+	f2 := filepath.Join(dir, "b.jsonl")
+	if err := os.WriteFile(f1, []byte(line+line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte(line+line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Total record budget across multiple files.
+	maxTotalTraceBytes = defaultMaxTraceBytes
+	maxTotalTraceRecs = 3
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{f1, f2}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "total records exceed") || !strings.Contains(stderr.String(), "Try:") {
+		t.Fatalf("record budget = %d, stderr=%q", code, stderr.String())
+	}
+
+	// 2. Total byte budget across multiple files.
+	stderr.Reset()
+	maxTotalTraceRecs = defaultMaxTraceRecs
+	maxTotalTraceBytes = int64(len(line) * 3)
+	if code := run([]string{f1, f2}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "total input exceeds") || !strings.Contains(stderr.String(), "Try:") {
+		t.Fatalf("byte budget = %d, stderr=%q", code, stderr.String())
+	}
+}
