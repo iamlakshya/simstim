@@ -1,6 +1,3 @@
-// Package grant validates and formats network and door grant targets for the
-// CLI, launcher policy sheet and egress policy engine (isolation spec 7.2,
-// 9.3, 9.4).
 package grant
 
 import (
@@ -160,11 +157,11 @@ func CheckTarget(raw string, opts CheckOptions) (string, *CheckError) {
 	return parsed.Canonical, nil
 }
 
-// Private reports whether target is an IP literal or CIDR range overlapping
-// any refused or private LAN range of isolation spec 7.2. The grant gate
-// allows explicit private LAN grants on trusted hosts only, so CheckTarget
-// and CheckHost do not refuse them directly (isolation spec 5.5).
-func Private(target string) bool {
+// isPrivateTarget reports whether target is an IP literal or CIDR range
+// overlapping any refused or private LAN range of isolation spec 7.2. The
+// grant gate allows explicit private LAN grants on trusted hosts only, so
+// CheckTarget and CheckHost do not refuse them directly (isolation spec 5.5).
+func isPrivateTarget(target string) bool {
 	parsed, te := parseNetTarget(target, parseTargetOptions{isDeny: true, allowIDN: true})
 	if te != nil || parsed.Kind != NetRulePrefix {
 		return false

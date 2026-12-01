@@ -2,7 +2,6 @@ package grant
 
 import (
 	"fmt"
-	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -314,36 +313,4 @@ func decideOtherDoorMergedList(p *api.Policy, door, target string) (Decision, bo
 		}
 	}
 	return Decision{}, false
-}
-
-func findBlockingLock(locks []api.Rule, candidateTarget string) (api.Rule, bool, error) {
-	if len(locks) == 0 {
-		return api.Rule{}, false, nil
-	}
-	cand, err := ParseNetRule(candidateTarget, false)
-	if err != nil {
-		return api.Rule{}, false, nil
-	}
-	for _, r := range locks {
-		if r.Door != string(api.DoorNet) {
-			continue
-		}
-		lr, err := ParseNetRule(r.Target, true)
-		if err != nil {
-			return api.Rule{}, false, fmt.Errorf("invalid lock rule %q: %w", r.Target, err)
-		}
-		if locked, _ := MatchesAnyNetLock([]NetRule{lr}, cand); locked {
-			return r, true, nil
-		}
-	}
-	return api.Rule{}, false, nil
-}
-
-// IsPrivateAddr reports whether raw IP string is inside an RFC 1918 / private range.
-func IsPrivateAddr(ip string) bool {
-	a, err := netip.ParseAddr(strings.TrimSpace(ip))
-	if err != nil {
-		return false
-	}
-	return isPrivatePrefix(netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
 }

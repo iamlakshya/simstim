@@ -1,41 +1,15 @@
 package grant
 
 import (
-	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
-
-// PolicyLockedError is returned when a narrower layer, flag or live rule tries
-// to override a locked value or locked deny (isolation spec 8.2 rule 4, 9.3).
-type PolicyLockedError struct {
-	LockLayer string // e.g. "all" or "host:box"
-	Key       string // e.g. "network.deny", "network.unknown", "sandbox.preset"
-	Value     string // locked target or value
-	Attempt   string // attempted target or value
-	Message   string
-	Hint      string
-}
-
-func (e *PolicyLockedError) Error() string {
-	if e.Hint != "" {
-		return e.Message + ". Try: " + e.Hint
-	}
-	return e.Message
-}
-
-// IsPolicyLocked reports whether err is a *PolicyLockedError.
-func IsPolicyLocked(err error) (*PolicyLockedError, bool) {
-	var ple *PolicyLockedError
-	if errors.As(err, &ple) {
-		return ple, true
-	}
-	return nil, false
-}
 
 // MergeOptions supplies runtime context when merging layers.
 type MergeOptions struct {
@@ -148,12 +122,6 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 	return p, nil
 }
 
-type wallTrack struct {
-	configWall    string
-	configWallSrc string
-	sessionWall   string
-}
-
 func mergeOneLayer(p *api.Policy, l api.Layer, opts MergeOptions, now time.Time, lockedVals map[string]string, wt *wallTrack, allRules *[]api.Rule) error {
 	cp := l
 	cp.Rules = NormalizeLayerRules(l)
@@ -196,170 +164,27 @@ func mergeOneLayer(p *api.Policy, l api.Layer, opts MergeOptions, now time.Time,
 	return nil
 }
 
-func collectLocks(origin string, kind api.LayerKind, name string, lk *api.Lock, vals map[string]string, sources map[string]string, lockRules *[]api.Rule) error {
-	var firstErr error
-	setLock := func(key, val string) {
-		if firstErr != nil || val == "" {
-			return
-		}
-		if prev, exists := vals[key]; exists && prev != val {
-			firstErr = newLockedValueError(sources[key], key, prev, val)
-			return
-		}
-		vals[key] = val
-		sources[key] = origin
-	}
-	addDeny := func(targets []string) {
-		for _, target := range targets {
-			if firstErr != nil {
-				return
-			}
-			if _, err := ParseNetRule(target, true); err != nil {
-				firstErr = err
-				return
-			}
-			r := FillRuleID(api.Rule{
-				Action:    "deny",
-				Door:      string(api.DoorNet),
-				Target:    target,
-				Layer:     kind,
-				LayerName: name,
-				Locked:    true,
-			})
-			*lockRules = append(*lockRules, r)
-		}
-	}
-	addDeny(lk.Deny)
-	if lk.Sandbox != nil {
-		sb := lk.Sandbox
-		setLock("sandbox.wall", sb.Wall)
-		setLock("sandbox.preset", sb.Preset)
-		setLock("sandbox.system", sb.System)
-		setLock("sandbox.paste", sb.Paste)
-		setLock("sandbox.package_managers", sb.PackageManagers)
-		if sb.Sudo != nil {
-			setLock("sandbox.sudo", strconv.FormatBool(*sb.Sudo))
-		}
-		if sb.Docker != nil {
-			setLock("sandbox.docker", strconv.FormatBool(*sb.Docker))
-		}
-		if sb.Push != nil {
-			setLock("sandbox.push", strconv.FormatBool(*sb.Push))
-		}
-		if sb.Checkpoints != nil {
-			setLock("sandbox.checkpoints", strconv.Itoa(*sb.Checkpoints))
-		}
-		if sb.Decoys != nil {
-			setLock("sandbox.decoys", strconv.FormatBool(*sb.Decoys))
-		}
-	}
-	if lk.Network != nil {
-		nw := lk.Network
-		setLock("network.unknown", nw.Unknown)
-		if nw.LAN != nil {
-			setLock("network.lan", strconv.FormatBool(*nw.LAN))
-		}
-		setLock("network.min_release_age", nw.MinReleaseAge)
-		setLock("network.upload_budget", nw.UploadBudget)
-		if nw.ModelBudget != nil {
-			setLock("network.model_budget", strconv.FormatInt(*nw.ModelBudget, 10))
-		}
-		addDeny(nw.Deny)
-	}
-	if lk.Classifier != nil {
-		collectClassifierLocks(lk.Classifier, setLock)
-	}
-	return firstErr
-}
-
-func applyLockedScalars(p *api.Policy, lockedVals map[string]string) {
-	for k, v := range lockedVals {
-		src := "lock:" + p.LockedKeys[k]
-		if !applyClassifierLockScalar(&p.Classifier, k, v) {
-			switch k {
-			case "sandbox.wall":
-				p.Sandbox.Wall = v
-			case "sandbox.preset":
-				p.Sandbox.Preset = v
-			case "sandbox.system":
-				p.Sandbox.System = v
-			case "sandbox.paste":
-				p.Sandbox.Paste = v
-			case "sandbox.package_managers":
-				p.Sandbox.PackageManagers = v
-			case "sandbox.sudo":
-				b := v == "true"
-				p.Sandbox.Sudo = &b
-			case "sandbox.docker":
-				b := v == "true"
-				p.Sandbox.Docker = &b
-			case "sandbox.push":
-				b := v == "true"
-				p.Sandbox.Push = &b
-			case "sandbox.checkpoints":
-				if n, err := strconv.Atoi(v); err == nil {
-					p.Sandbox.Checkpoints = &n
-				}
-			case "sandbox.decoys":
-				b := v == "true"
-				p.Sandbox.Decoys = &b
-			case "network.unknown":
-				p.Network.Unknown = v
-			case "network.lan":
-				b := v == "true"
-				p.Network.LAN = &b
-			case "network.min_release_age":
-				p.Network.MinReleaseAge = v
-			case "network.upload_budget":
-				p.Network.UploadBudget = v
-			case "network.model_budget":
-				if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-					p.Network.ModelBudget = &n
-				}
-			}
-		}
-		p.ValueSources[k] = src
-	}
-}
-
-type layerMerger struct {
-	p          *api.Policy
-	origin     string
-	lockedVals map[string]string
-}
-
-func (m *layerMerger) checkScalar(key, val string) error {
-	if val == "" {
+func appendMergedRule(locks []api.Rule, r api.Rule, origin string, now time.Time, allRules *[]api.Rule) error {
+	if r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
 		return nil
 	}
-	if lv, locked := m.lockedVals[key]; locked && lv != val {
-		return newLockedValueError(m.p.LockedKeys[key], key, lv, val)
+	if r.Door == string(api.DoorNet) {
+		if r.Action == "deny" {
+			if _, err := ParseNetRule(r.Target, true); err != nil {
+				return fmt.Errorf("invalid deny rule %q in %s: %w", r.Target, origin, err)
+			}
+		}
+		if r.Action == "allow" {
+			lockRule, blocked, err := findBlockingLock(locks, r.Target)
+			if err != nil {
+				return err
+			}
+			if blocked {
+				return newLockedRuleError(lockRule, r.Target)
+			}
+		}
 	}
-	return nil
-}
-
-func (m *layerMerger) setStr(dst *string, key, val string) error {
-	if val == "" {
-		return nil
-	}
-	if err := m.checkScalar(key, val); err != nil {
-		return err
-	}
-	*dst = val
-	m.p.ValueSources[key] = m.origin
-	return nil
-}
-
-func (m *layerMerger) setBool(dst **bool, key string, val *bool) error {
-	if val == nil {
-		return nil
-	}
-	if err := m.checkScalar(key, strconv.FormatBool(*val)); err != nil {
-		return err
-	}
-	b := *val
-	*dst = &b
-	m.p.ValueSources[key] = m.origin
+	*allRules = append(*allRules, r)
 	return nil
 }
 
@@ -381,6 +206,12 @@ func mergeLayerValues(p *api.Policy, l api.Layer, origin string, lockedVals map[
 		}
 	}
 	return nil
+}
+
+type layerMerger struct {
+	p          *api.Policy
+	origin     string
+	lockedVals map[string]string
 }
 
 func (m *layerMerger) mergeSandbox(sb *api.LayerSandbox) error {
@@ -461,6 +292,31 @@ func (m *layerMerger) mergeSandbox(sb *api.LayerSandbox) error {
 	return nil
 }
 
+// setDecoys merges sandbox.decoys according to decision 0045 and spec 21.7:
+// locks are checked first (refusing any conflict with policy_locked), and
+// among valid layers any explicit false disables decoys so a later true cannot
+// revive an earlier false.
+func (m *layerMerger) setDecoys(val *bool) error {
+	if val == nil {
+		return nil
+	}
+	if err := m.checkScalar("sandbox.decoys", strconv.FormatBool(*val)); err != nil {
+		return err
+	}
+	if !*val {
+		f := false
+		m.p.Sandbox.Decoys = &f
+		m.p.ValueSources["sandbox.decoys"] = m.origin
+		return nil
+	}
+	if m.p.Sandbox.Decoys == nil || *m.p.Sandbox.Decoys {
+		t := true
+		m.p.Sandbox.Decoys = &t
+		m.p.ValueSources["sandbox.decoys"] = m.origin
+	}
+	return nil
+}
+
 func (m *layerMerger) mergeNetwork(nw *api.LayerNetwork) error {
 	for _, pair := range []struct {
 		dst *string
@@ -497,4 +353,118 @@ func (m *layerMerger) mergeNetwork(nw *api.LayerNetwork) error {
 		}
 	}
 	return nil
+}
+
+func (m *layerMerger) mergeClassifier(cl *api.LayerClassifier) error {
+	for _, f := range classifierStrFields {
+		if err := m.setStr(f.ptr(&m.p.Classifier), f.key, *f.ptr(cl)); err != nil {
+			return err
+		}
+	}
+	if cl.Rate != nil {
+		if err := m.checkScalar("classifier.rate", strconv.Itoa(*cl.Rate)); err != nil {
+			return err
+		}
+		r := *cl.Rate
+		m.p.Classifier.Rate = &r
+		m.p.ValueSources["classifier.rate"] = m.origin
+	}
+	if err := m.setBool(&m.p.Classifier.RDAP, "classifier.rdap", cl.RDAP); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (m *layerMerger) setStr(dst *string, key, val string) error {
+	if val == "" {
+		return nil
+	}
+	if err := m.checkScalar(key, val); err != nil {
+		return err
+	}
+	*dst = val
+	m.p.ValueSources[key] = m.origin
+	return nil
+}
+
+func (m *layerMerger) setBool(dst **bool, key string, val *bool) error {
+	if val == nil {
+		return nil
+	}
+	if err := m.checkScalar(key, strconv.FormatBool(*val)); err != nil {
+		return err
+	}
+	b := *val
+	*dst = &b
+	m.p.ValueSources[key] = m.origin
+	return nil
+}
+
+func (m *layerMerger) checkScalar(key, val string) error {
+	if val == "" {
+		return nil
+	}
+	if lv, locked := m.lockedVals[key]; locked && lv != val {
+		return newLockedValueError(m.p.LockedKeys[key], key, lv, val)
+	}
+	return nil
+}
+
+// mergeAdditiveList implements spec 8.2 rule 3: lists add up across layers,
+// and a leading "!" drops an inherited item from the accumulated list.
+func mergeAdditiveList(base, add []string) []string {
+	out := slices.Clone(base)
+	for _, raw := range add {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		if strings.HasPrefix(item, "!") {
+			drop := strings.TrimSpace(item[1:])
+			out = slices.DeleteFunc(out, func(s string) bool { return s == drop })
+			continue
+		}
+		if !slices.Contains(out, item) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func rebuildMergedNetworkLists(p *api.Policy) {
+	var allows, denies, pushes []string
+	for _, r := range p.Rules {
+		if r.Door == string(api.DoorPush) {
+			if r.Action == "allow" && !slices.Contains(pushes, r.Target) {
+				pushes = append(pushes, r.Target)
+			}
+			continue
+		}
+		if r.Door != string(api.DoorNet) {
+			continue
+		}
+		if r.Once {
+			// --once rules are enforced live with atomic single-use consumption,
+			// never as permanent static allows in PolicyTOML.
+			continue
+		}
+		if r.ExpiresAt != nil {
+			// --for rules are enforced live with their exact ExpiresAt deadline,
+			// never as permanent static allows in PolicyTOML.
+			continue
+		}
+		switch r.Action {
+		case "allow":
+			if !slices.Contains(allows, r.Target) {
+				allows = append(allows, r.Target)
+			}
+		case "deny":
+			if !slices.Contains(denies, r.Target) {
+				denies = append(denies, r.Target)
+			}
+		}
+	}
+	p.Network.Allow = allows
+	p.Network.Deny = denies
+	p.Network.Push = pushes
 }

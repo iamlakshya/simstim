@@ -151,8 +151,8 @@ func TestPrivateTargetRanges(t *testing.T) {
 		"GET " + ip4(10, 0, 0, 5) + "/health",
 	}
 	for _, target := range priv {
-		if !Private(target) {
-			t.Errorf("Private(%q) = false, want true", target)
+		if !isPrivateTarget(target) {
+			t.Errorf("isPrivateTarget(%q) = false, want true", target)
 		}
 	}
 
@@ -165,8 +165,8 @@ func TestPrivateTargetRanges(t *testing.T) {
 		"",
 	}
 	for _, target := range pub {
-		if Private(target) {
-			t.Errorf("Private(%q) = true, want false", target)
+		if isPrivateTarget(target) {
+			t.Errorf("isPrivateTarget(%q) = true, want false", target)
 		}
 	}
 }
