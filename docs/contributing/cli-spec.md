@@ -430,6 +430,7 @@ Try: simstim rm box/abcd2345 -y
 | `host prepare` or `host rm` with `--root-step run` on an untrusted host (H7, H15) | The typed name of the host | Keep it | None | Refuse, with exit code 5 (section 5.3) |
 | `new` or `resume` with a secret that does not list an untrusted host in `on_hosts` | `Send CLAUDE_LAB to lab? Its owner can read it. [y/N]` | No | None | Refuse, with exit code 5 (section 5.3) |
 | `new` on a `shared` host with missing runtime files | `Install N updated runtime files on shared host <host>? [y/N]` | No | None | Keep: do not install, and suggest `host upgrade <host>` |
+| `run --continue` when local conversation files may hold pasted secrets | `Copy this conversation to <host> anyway? [y/N]` | No | None | Refuse, with exit code 5 (section 5.3) |
 | `doctor --fix`, `host doctor --fix` | `Fix it? [y/N]` for each fix | No | `-y` | Fail |
 | `setup` | Each question of the guided setup | | `--yes` with `--host` or `--create`, and `--agents` | Fail |
 | A `policy` change without a layer (P1.12) | Which layer | None | A layer flag | Fail (`layer_missing`) |

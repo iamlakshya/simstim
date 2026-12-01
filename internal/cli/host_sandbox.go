@@ -221,8 +221,10 @@ func pkgInstallCommand(distro string, pkgs ...string) string {
 	}
 	joined := strings.Join(mapped, " ")
 	switch {
-	case strings.Contains(low, "debian"), strings.Contains(low, "ubuntu"):
-		return "sudo apt install " + joined
+	case strings.Contains(low, "fedora"), strings.Contains(low, "red hat"), strings.Contains(low, "rhel"),
+		strings.Contains(low, "centos"), strings.Contains(low, "rocky"), strings.Contains(low, "alma"),
+		strings.Contains(low, "amazon"):
+		return "sudo dnf install -y " + joined
 	case strings.Contains(low, "alpine"):
 		return "sudo apk add " + joined
 	case strings.Contains(low, "arch"):
@@ -230,7 +232,7 @@ func pkgInstallCommand(distro string, pkgs ...string) string {
 	case strings.Contains(low, "suse"):
 		return "sudo zypper install -y " + joined
 	default:
-		return "sudo dnf install -y " + joined
+		return "sudo apt install " + joined
 	}
 }
 
@@ -239,14 +241,16 @@ func mapHostPackageName(lowDistro, pkg string) string {
 		return pkg
 	}
 	switch {
-	case strings.Contains(lowDistro, "debian"), strings.Contains(lowDistro, "ubuntu"):
-		return "uidmap"
+	case strings.Contains(lowDistro, "fedora"), strings.Contains(lowDistro, "red hat"), strings.Contains(lowDistro, "rhel"),
+		strings.Contains(lowDistro, "centos"), strings.Contains(lowDistro, "rocky"), strings.Contains(lowDistro, "alma"),
+		strings.Contains(lowDistro, "amazon"), strings.Contains(lowDistro, "suse"):
+		return "shadow-utils"
 	case strings.Contains(lowDistro, "alpine"):
 		return "shadow-uidmap"
 	case strings.Contains(lowDistro, "arch"):
 		return "shadow"
 	default:
-		return "shadow-utils"
+		return "uidmap"
 	}
 }
 
