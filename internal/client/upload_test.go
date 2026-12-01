@@ -34,6 +34,9 @@ func TestUploadsTakeTurns(t *testing.T) {
 	}
 	defer c.Close()
 	id := host.NewID()
+	if err := (&host.Manifest{ID: id, Name: "upload-turns"}).Save(); err != nil {
+		t.Fatal(err)
+	}
 	temps := func() int {
 		matches, _ := filepath.Glob(filepath.Join(paths.PasteDir(id), ".upload-*"))
 		return len(matches)
