@@ -205,10 +205,15 @@ func (s *Server) shutdownServe(
 	s.closeSubscriptions()
 	if drainOnEOF {
 		stopInterrupt()
+		drainDeadline := time.Now().Add(drainLimit)
 		waitRequestsBounded(ctx, cancel, s.writer.abort, reqWG, drainLimit)
 		cancel()
 		s.closeSubscriptions()
-		waitGroupWithAbort(&s.subWG, s.writer.interrupted.Load())
+		if s.writer.aborted.Load() {
+			waitGroupWithAbort(&s.subWG, s.writer.interrupted.Load())
+		} else {
+			waitRequestsBounded(ctx, cancel, s.writer.abort, &s.subWG, max(time.Until(drainDeadline), 10*time.Millisecond))
+		}
 		<-readerDone
 		return
 	}

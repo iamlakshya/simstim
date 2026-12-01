@@ -189,8 +189,8 @@ func (s *EventStream) terminate(err error) {
 }
 
 func (c *Client) registerSubscription(id string, stream *EventStream) {
-	stream.setSubscriptionID(id)
 	c.subMu.Lock()
+	stream.setSubscriptionID(id)
 	c.subs[id] = stream
 	c.subMu.Unlock()
 }

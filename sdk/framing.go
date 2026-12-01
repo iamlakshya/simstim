@@ -70,9 +70,20 @@ func (c *Client) writeJSON(ctx context.Context, v any) error {
 	select {
 	case err := <-req.done:
 		return err
+	default:
+	}
+
+	select {
+	case err := <-req.done:
+		return err
 	case <-ctx.Done():
 		cancelled.Store(true)
-		return ctx.Err()
+		select {
+		case err := <-req.done:
+			return err
+		default:
+			return ctx.Err()
+		}
 	case <-c.closedCh:
 		cancelled.Store(true)
 		select {

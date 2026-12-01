@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -446,4 +447,164 @@ type failNewConn struct {
 
 func (f *failNewConn) NewSession(_ context.Context, _ client.NewArgs) (*client.Session, error) {
 	return nil, f.err
+}
+
+type signalPipeWriter struct {
+	*io.PipeWriter
+	writes     atomic.Int32
+	signalAt   int32
+	signalOnce sync.Once
+	signalled  chan struct{}
+}
+
+func (w *signalPipeWriter) Write(p []byte) (int, error) {
+	if w.writes.Add(1) == w.signalAt {
+		w.signalOnce.Do(func() { close(w.signalled) })
+	}
+	return w.PipeWriter.Write(p)
+}
+
+func TestStdinEOFSubscriptionShutdown(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t, client.Host{Name: "my-vps", SSH: "my-vps"})
+
+	t.Run("eof_aborts_blocked_stdout_in_live_subscription", func(t *testing.T) {
+		t.Parallel()
+		emitNow := make(chan struct{})
+		subExited := make(chan struct{})
+		eng := engine.New(engine.Deps{
+			Store: store,
+			WatchHostEvents: func(ctx context.Context, _ client.Host, _ api.EventsWatchArgs, emit func(api.WatchEvent) error) error {
+				defer close(subExited)
+				select {
+				case <-emitNow:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				return emit(api.WatchEvent{
+					Event:   api.EventTurnDone,
+					Host:    "my-vps",
+					Session: "abcd2345",
+					Time:    time.Now().UTC(),
+				})
+			},
+		})
+
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		defer outR.Close()
+
+		writeStarted := make(chan struct{})
+		sw := &signalPipeWriter{
+			PipeWriter: outW,
+			signalAt:   2, // 1st write = events.watch result, 2nd write = events.event notification
+			signalled:  writeStarted,
+		}
+
+		srv := stdioapi.New(eng, "0.2.0-test", "1.0")
+		srv.EOFDrainTimeout = 100 * time.Millisecond
+		serveDone := make(chan error, 1)
+		go func() {
+			serveDone <- srv.Serve(context.Background(), inR, sw)
+		}()
+
+		// Start a live subscription and consume its response so reqWG drains to 0.
+		if _, err := io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"events.watch","params":{"host":"my-vps","follow":true}}`+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		line, err := bufio.NewReader(outR).ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read events.watch response: %v", err)
+		}
+		var resp wireMsg
+		if err := json.Unmarshal(line, &resp); err != nil || resp.Error != nil {
+			t.Fatalf("events.watch response = %s (err=%v)", line, err)
+		}
+
+		// Stop reading outR and trigger an events.event notification that blocks
+		// inside outW.Write.
+		close(emitNow)
+		select {
+		case <-writeStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("subscription did not attempt to write events.event")
+		}
+
+		// Close stdin (EOF) with no ordinary requests in flight; Serve must abort
+		// blocked stdout after EOFDrainTimeout and join the subscription goroutine.
+		if err := inW.Close(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-serveDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Serve did not finish after stdin EOF with blocked subscription stdout")
+		}
+		select {
+		case <-subExited:
+		default:
+			t.Fatal("Serve returned while live subscription goroutine was still blocked on stdout")
+		}
+	})
+
+	t.Run("eof_waits_for_healthy_subscription_teardown_beyond_200ms", func(t *testing.T) {
+		t.Parallel()
+		watchEntered := make(chan struct{})
+		var subCleanedUp atomic.Bool
+		eng := engine.New(engine.Deps{
+			Store: store,
+			WatchHostEvents: func(ctx context.Context, _ client.Host, _ api.EventsWatchArgs, _ func(api.WatchEvent) error) error {
+				close(watchEntered)
+				<-ctx.Done()
+				time.Sleep(300 * time.Millisecond)
+				subCleanedUp.Store(true)
+				return ctx.Err()
+			},
+		})
+
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		defer outR.Close()
+
+		srv := stdioapi.New(eng, "0.2.0-test", "1.0")
+		srv.EOFDrainTimeout = 2 * time.Second
+		serveDone := make(chan error, 1)
+		go func() {
+			err := srv.Serve(context.Background(), inR, outW)
+			_ = outW.Close()
+			serveDone <- err
+		}()
+
+		if _, err := io.WriteString(inW, `{"jsonrpc":"2.0","id":2,"method":"events.watch","params":{"host":"my-vps","follow":true}}`+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		line, err := bufio.NewReader(outR).ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read events.watch response: %v", err)
+		}
+		var resp wireMsg
+		if err := json.Unmarshal(line, &resp); err != nil || resp.Error != nil {
+			t.Fatalf("events.watch response = %s (err=%v)", line, err)
+		}
+		select {
+		case <-watchEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("subscription goroutine did not enter WatchHostEvents")
+		}
+
+		if err := inW.Close(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-serveDone:
+			if err != nil {
+				t.Fatalf("Serve returned %v, want nil", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Serve did not finish after healthy subscription teardown")
+		}
+		if !subCleanedUp.Load() {
+			t.Fatal("Serve returned before subscription goroutine finished unwinding")
+		}
+	})
 }

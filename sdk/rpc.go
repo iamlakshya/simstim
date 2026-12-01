@@ -161,38 +161,58 @@ func (c *Client) call(
 		Method:  method,
 		Params:  params,
 	}); err != nil {
-		c.abandonPending(idStr, pc, errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
-		pc.finishProgress()
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
-		}
-		return fmt.Errorf("sdk: send %s request: %w. Try: check whether the api --stdio process is still running", method, err)
+		return c.handleCallWriteError(idStr, method, pc, err, out)
 	}
 
 	select {
 	case msg := <-pc.ch:
+		return finishCallResponse(method, pc, msg, out)
+	case <-ctx.Done():
+		removed := c.abandonPending(idStr, pc, true)
+		if !removed {
+			<-pc.ch
+		}
+		pc.finishProgress()
+		if removed {
+			c.sendCancel(ctx, idRaw)
+		}
+		return ctx.Err()
+	case <-c.closedCh:
+		if !c.abandonPending(idStr, pc, false) {
+			return finishCallResponse(method, pc, <-pc.ch, out)
+		}
+		pc.finishProgress()
+		return c.transportError()
+	}
+}
+
+func (c *Client) handleCallWriteError(idStr, method string, pc *pendingCall, err error, out any) error {
+	canceled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if !c.abandonPending(idStr, pc, canceled) {
+		msg := <-pc.ch
 		if done := pc.finishProgress(); done != nil {
 			<-done
 		}
-		return decodeCallResult(method, msg, out)
-	case <-ctx.Done():
-		c.abandonPending(idStr, pc, true)
-		pc.finishProgress()
-		c.sendCancel(ctx, idRaw)
-		return ctx.Err()
-	case <-c.closedCh:
-		c.abandonPending(idStr, pc, false)
-		done := pc.finishProgress()
-		select {
-		case msg := <-pc.ch:
-			if done != nil {
-				<-done
-			}
-			return decodeCallResult(method, msg, out)
-		default:
-			return c.transportError()
+		if canceled {
+			return err
 		}
+		return decodeCallResult(method, msg, out)
 	}
+	pc.finishProgress()
+	if canceled {
+		return err
+	}
+	if strings.Contains(err.Error(), "Try:") {
+		return fmt.Errorf("sdk: send %s request: %w", method, err)
+	}
+	return fmt.Errorf("sdk: send %s request: %w. Try: check whether the api --stdio process is still running", method, err)
+}
+
+func finishCallResponse(method string, pc *pendingCall, msg rpcMessage, out any) error {
+	if done := pc.finishProgress(); done != nil {
+		<-done
+	}
+	return decodeCallResult(method, msg, out)
 }
 
 func decodeCallResult(method string, msg rpcMessage, out any) error {
@@ -208,15 +228,15 @@ func decodeCallResult(method string, msg rpcMessage, out any) error {
 	return nil
 }
 
-func (c *Client) abandonPending(idKey string, pc *pendingCall, trackLate bool) {
+func (c *Client) abandonPending(idKey string, pc *pendingCall, trackLate bool) bool {
 	c.pendingMu.Lock()
 	defer c.pendingMu.Unlock()
 	if c.pending[idKey] != pc {
-		return
+		return false
 	}
 	delete(c.pending, idKey)
 	if !trackLate || pc.onLateResult == nil {
-		return
+		return true
 	}
 	if len(c.abandonedOrder) >= maxAbandonedCalls {
 		oldest := c.abandonedOrder[0]
@@ -225,6 +245,7 @@ func (c *Client) abandonPending(idKey string, pc *pendingCall, trackLate bool) {
 	}
 	c.abandoned[idKey] = pc.onLateResult
 	c.abandonedOrder = append(c.abandonedOrder, idKey)
+	return true
 }
 
 func (c *Client) sendCancel(ctx context.Context, id json.RawMessage) {
