@@ -12,6 +12,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
+// maxNewCount caps the number of sessions started by one `new --count` batch
+// so unchecked values cannot trigger unbounded slice allocation.
+const maxNewCount = 64
+
 // startCountSession optionally overrides session creation in `new --count` for
 // tests that simulate partial refusal.
 var startCountSession func(*cobra.Command, *client.Conn, client.Host, client.NewArgs, *preparedSessionResources) (*client.Session, error)
@@ -40,6 +44,14 @@ func validateNewRequest(cmd *cobra.Command, args []string, o *newOpts, rawSettin
 		return m, &client.UserError{
 			Msg:  fmt.Sprintf("--count: %d must be at least 1", o.count),
 			Hint: "Pass a positive number of sessions, such as --count 4.",
+			Code: "bad_value",
+			Kind: client.KindUsage,
+		}
+	}
+	if m.countMode && o.count > maxNewCount {
+		return m, &client.UserError{
+			Msg:  fmt.Sprintf("--count: %d exceeds the maximum of %d sessions per command", o.count, maxNewCount),
+			Hint: fmt.Sprintf("Pass a count between 1 and %d, such as --count 4.", maxNewCount),
 			Code: "bad_value",
 			Kind: client.KindUsage,
 		}
@@ -104,15 +116,7 @@ func checkNewAttachMode(cmd *cobra.Command, o *newOpts, m *parsedNewMode) error 
 }
 
 func loadStrictSettingsPair(st *client.Store) (client.Settings, client.Settings, error) {
-	settings, err := st.LoadSettingsStrict()
-	if err != nil {
-		return client.Settings{}, client.Settings{}, err
-	}
-	rawSettings, err := st.LoadSettingsRawStrict()
-	if err != nil {
-		return client.Settings{}, client.Settings{}, err
-	}
-	return settings, rawSettings, nil
+	return st.LoadSettingsPairStrict()
 }
 
 func runNew(cmd *cobra.Command, args []string, o newOpts) error {
@@ -139,28 +143,29 @@ func runNew(cmd *cobra.Command, args []string, o newOpts) error {
 }
 
 func finishNewSingle(cmd *cobra.Command, h client.Host, s *client.Session, o newOpts) error {
-	if !o.detach {
-		if !o.rm {
-			return attach(cmd.Context(), h, s.ID, s.Name)
+	if o.detach {
+		if o.asJSON {
+			return printJSONCmd(cmd, sessionObject(h.Name, *s))
 		}
-		res, err := attachResult(cmd.Context(), h, s.ID, s.Name)
-		if err != nil {
-			return err
-		}
-		if res.Ended != nil {
-			if ferr := finishThrowaway(cmd, h, s.ID); ferr != nil {
-				return ferr
-			}
-			if res.Ended.ExitCode != 0 {
-				return silentError{code: res.Ended.ExitCode}
-			}
-		}
+		say(cmd, "Started %s/%s (%s, %s).\n", shown(h.Name), shown(s.ID), shown(s.Name), shown(s.Agent))
 		return nil
 	}
-	if o.asJSON {
-		return printJSONCmd(cmd, sessionObject(h.Name, *s))
+	if !o.rm {
+		return attach(cmd.Context(), h, s.ID, s.Name)
 	}
-	say(cmd, "Started %s/%s (%s, %s).\n", shown(h.Name), shown(s.ID), shown(s.Name), shown(s.Agent))
+	res, err := attachResult(cmd.Context(), h, s.ID, s.Name)
+	if err != nil {
+		return err
+	}
+	if res.Ended == nil {
+		return nil
+	}
+	if ferr := finishThrowaway(cmd, h, s.ID); ferr != nil {
+		return ferr
+	}
+	if res.Ended.ExitCode != 0 {
+		return silentError{code: res.Ended.ExitCode}
+	}
 	return nil
 }
 
@@ -196,7 +201,7 @@ func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSe
 	if base == "" {
 		base = defaultCountBase(o.dir, o.agent)
 	}
-	results := make([]newCountResult, 0, o.count)
+	results := make([]newCountResult, 0, min(max(o.count, 0), maxNewCount))
 	started := 0
 	var firstErr error
 	for i := 1; i <= o.count; i++ {

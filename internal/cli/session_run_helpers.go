@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"path"
 	"strings"
 	"time"
@@ -97,7 +99,7 @@ func defaultCountBase(dir, agent string) string {
 func joinShellCommand(argv []string) string {
 	quoted := make([]string, len(argv))
 	for i, w := range argv {
-		quoted[i] = "'" + strings.ReplaceAll(w, "'", "'\\''") + "'"
+		quoted[i] = client.ShellQuote(w)
 	}
 	return strings.Join(quoted, " ")
 }
@@ -169,25 +171,8 @@ func adjustNewCountNoRoomHint(err error, count, started int, microVM bool) error
 }
 
 func extractNoRoomRoom(err error, data json.RawMessage, defaultMicroVM bool) (avail, needed int64, microVM, hasAvail bool) {
-	if len(data) > 0 {
-		var raw struct {
-			Avail   *int64         `json:"avail"`
-			Needed  int64          `json:"needed"`
-			MicroVM *bool          `json:"microvm"`
-			Facts   *api.HostFacts `json:"facts"`
-		}
-		if json.Unmarshal(data, &raw) == nil {
-			isVM := defaultMicroVM
-			if raw.MicroVM != nil {
-				isVM = *raw.MicroVM
-			}
-			if raw.Avail != nil {
-				return *raw.Avail, raw.Needed, isVM, true
-			}
-			if raw.Facts != nil {
-				return raw.Facts.Room, raw.Needed, isVM || raw.Facts.Level == api.LevelMicroVM, true
-			}
-		}
+	if avail, needed, microVM, hasAvail = extractNoRoomRoomJSON(data, defaultMicroVM); hasAvail {
+		return avail, needed, microVM, true
 	}
 	if f, ok := client.ParseNoRoomFacts(err); ok {
 		return f.Room, 0, defaultMicroVM || f.Level == api.LevelMicroVM, true
@@ -195,23 +180,73 @@ func extractNoRoomRoom(err error, data json.RawMessage, defaultMicroVM bool) (av
 	return 0, 0, defaultMicroVM, false
 }
 
+func extractNoRoomRoomJSON(data json.RawMessage, defaultMicroVM bool) (avail, needed int64, microVM, hasAvail bool) {
+	if len(data) == 0 {
+		return 0, 0, defaultMicroVM, false
+	}
+	var raw struct {
+		Avail   *int64         `json:"avail"`
+		Needed  int64          `json:"needed"`
+		MicroVM *bool          `json:"microvm"`
+		Facts   *api.HostFacts `json:"facts"`
+	}
+	if json.Unmarshal(data, &raw) != nil {
+		return 0, 0, defaultMicroVM, false
+	}
+	isVM := defaultMicroVM
+	if raw.MicroVM != nil {
+		isVM = *raw.MicroVM
+	}
+	if raw.Avail != nil {
+		return *raw.Avail, raw.Needed, isVM, true
+	}
+	if raw.Facts != nil {
+		return raw.Facts.Room, raw.Needed, isVM || raw.Facts.Level == api.LevelMicroVM, true
+	}
+	return 0, 0, isVM, false
+}
+
+type nonTTYExecRunner func(ctx context.Context, h client.Host, s *client.Session, command string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+
+type nonTTYExecCleaner func(cmd *cobra.Command, h client.Host, id string) error
+
 // finishNewNonTTYExec executes userArgv inside an admitted placeholder session
 // when `new ... -- <cmd>` runs without a terminal (such as in CI), cleans up
 // if rm is set, and exits with the command's exit code (isolation spec 17.6).
 func finishNewNonTTYExec(cmd *cobra.Command, h client.Host, s *client.Session, userArgv []string, rm bool) error {
-	ios := ioOf(cmd)
-	code, execErr := client.RunSessionExec(cmd.Context(), h, s, joinShellCommand(userArgv), ios.In, ios.Out, ios.ErrOut)
+	clean := stopNonTTYExec
 	if rm {
-		if ferr := finishThrowaway(cmd, h, s.ID); ferr != nil && execErr == nil {
-			execErr = ferr
+		clean = finishThrowaway
+	}
+	return finishNewNonTTYExecWith(cmd, h, s, userArgv, rm, client.RunSessionExec, clean)
+}
+
+func finishNewNonTTYExecWith(
+	cmd *cobra.Command,
+	h client.Host,
+	s *client.Session,
+	userArgv []string,
+	rm bool,
+	runExec nonTTYExecRunner,
+	clean nonTTYExecCleaner,
+) error {
+	ios := ioOf(cmd)
+	code, execErr := runExec(cmd.Context(), h, s, joinShellCommand(userArgv), ios.In, ios.Out, ios.ErrOut)
+	cleanErr := clean(cmd, h, s.ID)
+	if execErr != nil && cleanErr != nil {
+		action := "stop"
+		if rm {
+			action = "remove"
 		}
-	} else {
-		if serr := stopNonTTYExec(cmd, h, s.ID); serr != nil && execErr == nil {
-			execErr = serr
-		}
+		errPrintf(cmd, "Warning: could not %s session %s after command failure: %s\n",
+			action, shown(h.Name+"/"+s.ID), shown(describe(cleanErr, cmd).msg))
+		return errors.Join(execErr, fmt.Errorf("clean up session %s/%s: %w", h.Name, s.ID, cleanErr))
 	}
 	if execErr != nil {
 		return execErr
+	}
+	if cleanErr != nil {
+		return cleanErr
 	}
 	if code != 0 {
 		return silentError{code: code}

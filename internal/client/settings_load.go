@@ -97,12 +97,20 @@ func (s *Store) LoadSettingsChecked() (Settings, string) {
 // parsed or has an error (isolation spec 8.2 rule 4, cli-spec 13.4). Missing
 // config.toml returns DefaultSettings().
 func (s *Store) LoadSettingsStrict() (Settings, error) {
-	out, err := s.LoadSettingsRawStrict()
+	merged, _, err := s.LoadSettingsPairStrict()
+	return merged, err
+}
+
+// LoadSettingsPairStrict reads and parses config.toml once, returning both
+// default-filled settings and the raw settings without filled defaults.
+func (s *Store) LoadSettingsPairStrict() (merged, raw Settings, err error) {
+	raw, err = s.LoadSettingsRawStrict()
 	if err != nil {
-		return Settings{}, err
+		return Settings{}, Settings{}, err
 	}
-	applySettingsDefaults(&out, DefaultSettings())
-	return out, nil
+	merged = raw
+	applySettingsDefaults(&merged, DefaultSettings())
+	return merged, raw, nil
 }
 
 // LoadSettingsRawStrict reads config.toml strictly WITHOUT filling built-in

@@ -108,7 +108,7 @@ func runNewMachineCount(
 	prep *preparedSessionResources,
 ) error {
 	base := sessionMachineName(o, prep)
-	results := make([]newCountResult, 0, o.count)
+	results := make([]newCountResult, 0, min(max(o.count, 0), maxNewCount))
 	started := 0
 	var firstErr error
 	for i := 1; i <= o.count; i++ {

@@ -3,8 +3,11 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +16,9 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
+	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 func TestSendWaitDoesNotClampToSixtySeconds(t *testing.T) {
@@ -137,5 +143,145 @@ func TestPrintStopTextUsesSessionCommandAndFormatsUnnamedAndDirtyHost(t *testing
 	}
 	if !strings.Contains(unnamed, "Stopped abcd2345 on box") || !strings.Contains(unnamed, "Resume it with "+brand.Name+" ls.") {
 		t.Fatalf("printStopText unnamed output = %q", unnamed)
+	}
+}
+
+func TestValidateNewCountRejectsExcessiveCount(t *testing.T) {
+	newTestHost(t)
+	for _, n := range []string{"65", "1000000000000"} {
+		got, code := lineErr(t, "new", "box", "--count", n, "--detach")
+		if code != 2 || !strings.Contains(got, "exceeds the maximum") {
+			t.Errorf("new --count %s: exit %d\n%s", n, code, got)
+		}
+	}
+}
+
+func TestLoadSettingsPairStrictMatchesSeparateReads(t *testing.T) {
+	cfgDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("[sandbox]\npreset = \"locked\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := client.NewStore(client.Roots{ConfigDir: cfgDir, StateDir: t.TempDir(), CacheDir: t.TempDir()})
+	merged, raw, err := loadStrictSettingsPair(st)
+	if err != nil {
+		t.Fatalf("loadStrictSettingsPair: %v", err)
+	}
+	if raw.Sandbox.Preset != "locked" || merged.Sandbox.Preset != "locked" {
+		t.Fatalf("preset mismatch: merged=%q raw=%q", merged.Sandbox.Preset, raw.Sandbox.Preset)
+	}
+	if raw.Attach.DetachKey != "" {
+		t.Fatalf("raw settings unexpectedly filled default DetachKey=%q", raw.Attach.DetachKey)
+	}
+	if merged.Attach.DetachKey == "" {
+		t.Fatal("merged settings did not fill default DetachKey")
+	}
+}
+
+func TestFinishNewNonTTYExecPreservesAndReportsCleanupFailure(t *testing.T) {
+	for _, rm := range []bool{false, true} {
+		name := "stop"
+		if rm {
+			name = "rm"
+		}
+		t.Run(name, func(t *testing.T) {
+			var errBuf bytes.Buffer
+			cmd := newCmd()
+			ios := &IOStreams{In: strings.NewReader(""), Out: io.Discard, ErrOut: &errBuf}
+			attachIO(cmd, ios)
+			cmd.SetContext(withApp(withIO(context.Background(), ios), defaultApp()))
+
+			execErr := &client.UserError{Msg: "command stream broke", Hint: "Try again.", Code: "exec_failed", Kind: client.KindFailed}
+			cleanErr := errors.New("host unreachable during cleanup")
+			err := finishNewNonTTYExecWith(
+				cmd,
+				client.Host{Name: "box"},
+				&client.Session{ID: "abcd2345", Name: "ci"},
+				[]string{"echo", "hello world"},
+				rm,
+				func(context.Context, client.Host, *client.Session, string, io.Reader, io.Writer, io.Writer) (int, error) {
+					return 1, execErr
+				},
+				func(*cobra.Command, client.Host, string) error {
+					return cleanErr
+				},
+			)
+			if !errors.Is(err, execErr) {
+				t.Fatalf("err = %v, want to preserve execErr", err)
+			}
+			if !errors.Is(err, cleanErr) {
+				t.Fatalf("err = %v, want to preserve cleanErr", err)
+			}
+			if !strings.Contains(errBuf.String(), "box/abcd2345") {
+				t.Fatalf("stderr warning missing retained session address:\n%s", errBuf.String())
+			}
+		})
+	}
+}
+
+func TestResolveInSessionHostMismatchHintQuotesSuffixAndDropsUsePrefix(t *testing.T) {
+	cmd := newCmd()
+	_, err := resolveInSession(context.Background(), cmd, nil, "mybox", "other/task; touch marker")
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "host_mismatch" {
+		t.Fatalf("resolveInSession err = %#v, want host_mismatch", err)
+	}
+	want := brand.Name + " new mybox --in 'task; touch marker'"
+	if ue.Hint != want {
+		t.Fatalf("host_mismatch Hint = %q, want %q", ue.Hint, want)
+	}
+
+	_, err = resolveInSession(context.Background(), cmd, nil, "mybox", "other/--flag")
+	if !errors.As(err, &ue) || ue.Hint != brand.Name+" new mybox --in <session>" {
+		t.Fatalf("host_mismatch flag-like Hint = %#v, want placeholder", ue)
+	}
+}
+
+func TestJoinShellCommandUsesClientShellQuote(t *testing.T) {
+	got := joinShellCommand([]string{"echo", "hello world", "it's"})
+	want := strings.Join([]string{client.ShellQuote("echo"), client.ShellQuote("hello world"), client.ShellQuote("it's")}, " ")
+	if got != want {
+		t.Fatalf("joinShellCommand = %q, want %q", got, want)
+	}
+}
+
+func TestRunShellUsesEngineInjectedStoreNotDefaultStore(t *testing.T) {
+	newTestHost(t)
+	id := newSession(t, "web", "sleep", "60")
+
+	// Global DefaultStore configures /bin/bash; isolated Store configures /bin/sh.
+	if err := os.WriteFile(client.SettingsPath(), []byte("[sandbox]\nshell = \"/bin/bash\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	isoCfg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(isoCfg, "config.toml"), []byte("[sandbox]\nshell = \"/bin/sh\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostsRaw, err := os.ReadFile(client.HostsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(isoCfg, "hosts.toml"), hostsRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := client.NewStore(client.Roots{ConfigDir: isoCfg, StateDir: t.TempDir(), CacheDir: t.TempDir()})
+	a := newApp(engine.Deps{Store: st}, activeLocalHooks)
+
+	var out, errOut bytes.Buffer
+	ios := &IOStreams{In: strings.NewReader(""), Out: &out, ErrOut: &errOut}
+	root := rootWithAppAndIO(a, ios)
+	root.SetArgs([]string{"shell", "box/" + id, "--detach", "--json"})
+	if err := root.ExecuteContext(withIO(withApp(context.Background(), a), ios)); err != nil {
+		t.Fatalf("shell --detach --json failed: %v\nstderr=%s", err, errOut.String())
+	}
+	var sess schema.Session
+	if err := json.Unmarshal(out.Bytes(), &sess); err != nil {
+		t.Fatalf("decode shell --json: %v\n%s", err, out.String())
+	}
+	m, err := host.LoadManifest(sess.ID)
+	if err != nil {
+		t.Fatalf("LoadManifest(%s): %v", sess.ID, err)
+	}
+	if len(m.Agent.Argv) == 0 || m.Agent.Argv[0] != "/bin/sh" {
+		t.Fatalf("shell manifest Argv = %v, want /bin/sh from injected Store (not /bin/bash from DefaultStore)", m.Agent.Argv)
 	}
 }

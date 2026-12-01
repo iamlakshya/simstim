@@ -116,7 +116,7 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 	if base == "" {
 		base = defaultCountBase(o.dir, o.agent)
 	}
-	results := make([]newCountResult, 0, o.count)
+	results := make([]newCountResult, 0, min(max(o.count, 0), maxNewCount))
 	started := 0
 	var firstErr error
 	for i := 1; i <= o.count; i++ {
