@@ -67,13 +67,12 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 		DialInteractive: true,
 		RuntimeManifest: req.RuntimeManifest,
 	}
-	conn, wallPlan, sshKeyNames, values, secretBinds, host, err := e.dialAndResolveAgentStart(ctx, req.Host, req.Settings, startReq, repoOrigin, obs)
+	conn, wallPlan, host, err := e.dialAndResolveAgentStart(ctx, req.Host, req.Settings, startReq, obs)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
 
-	emitWallNoticeSteps(obs, wallPlan)
 	rawSettings, err := e.resolveAgentFolderRawSettings(req)
 	if err != nil {
 		return nil, err
@@ -88,7 +87,12 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	if err != nil {
 		return nil, err
 	}
-	if err := e.reconcileSessionLayers(ctx, clientConnOf(conn), &host, req.Settings, layerReq, &wallPlan, planRes, layerPrep, &sshKeyNames, &values, &secretBinds, obs); err != nil {
+	if err := e.reconcileSessionWallAndResources(ctx, conn, host, req.Settings, layerReq, &wallPlan, planRes, layerPrep, obs); err != nil {
+		return nil, err
+	}
+	emitWallNoticeSteps(obs, wallPlan)
+	sshKeyNames, values, secretBinds, err := e.resolveSessionSecrets(ctx, req.Settings, &host, clientConnOf(conn), layerReq, wallPlan.Level, layerPrep, repoOrigin, obs)
+	if err != nil {
 		return nil, err
 	}
 	cwd, name := "~", req.DefaultName
@@ -176,6 +180,12 @@ func (e *Engine) resolveAgentFolderRawSettings(req AgentFolderSessionRequest) (c
 	if len(raw.Repos) == 0 && len(req.Settings.Repos) > 0 {
 		raw.Repos = req.Settings.Repos
 	}
+	if len(raw.Sandbox.SSHKeys) == 0 && len(req.Settings.Sandbox.SSHKeys) > 0 {
+		raw.Sandbox.SSHKeys = req.Settings.Sandbox.SSHKeys
+	}
+	if len(raw.Sandbox.Secrets) == 0 && len(req.Settings.Sandbox.Secrets) > 0 {
+		raw.Sandbox.Secrets = req.Settings.Sandbox.Secrets
+	}
 	return raw, nil
 }
 
@@ -184,9 +194,8 @@ func (e *Engine) dialAndResolveAgentStart(
 	h client.Host,
 	settings client.Settings,
 	req StartSessionRequest,
-	repoOrigin string,
 	obs Observer,
-) (SessionConn, client.WallPlan, []string, map[string]api.Secret, map[string]api.SecretBind, client.Host, error) {
+) (SessionConn, client.WallPlan, client.Host, error) {
 	wallLevel := req.Wall
 	if req.AutoCandidate != nil && req.AutoBaseNeed != nil {
 		wallLevel = client.ResolveAutoStartWall(*req.AutoCandidate, *req.AutoBaseNeed)
@@ -194,19 +203,12 @@ func (e *Engine) dialAndResolveAgentStart(
 	deferWallForRuntime := req.AutoCandidate != nil && req.AutoCandidate.NeedsRuntime
 
 	var wallPlan client.WallPlan
-	var sshKeyNames []string
-	var values map[string]api.Secret
-	var secretBinds map[string]api.SecretBind
 	var err error
 	wallResolved := false
 	if !deferWallForRuntime && (wallLevel == "plain" || strings.TrimSpace(h.WallFloor) != "") {
 		wallPlan, err = client.ResolveWallByName(h, settings, wallLevel, false, nil)
 		if err != nil {
-			return nil, wallPlan, nil, nil, nil, h, err
-		}
-		sshKeyNames, values, secretBinds, err = e.resolveSessionSecrets(ctx, settings, &h, nil, req, wallPlan.Level, repoOrigin, obs)
-		if err != nil {
-			return nil, wallPlan, nil, nil, nil, h, err
+			return nil, wallPlan, h, err
 		}
 		wallResolved = true
 	}
@@ -215,13 +217,13 @@ func (e *Engine) dialAndResolveAgentStart(
 	conn, err := e.dialSession(dialCtx, h, true)
 	dialCancel()
 	if err != nil {
-		return nil, wallPlan, nil, nil, nil, h, err
+		return nil, wallPlan, h, err
 	}
 	cc := clientConnOf(conn)
 	if deferWallForRuntime && cc != nil && cc.HasFeature("runtime") {
 		if rerr := e.ensureCandidateRuntime(ctx, cc, h, *req.AutoCandidate, req, obs); rerr != nil {
 			conn.Close()
-			return nil, wallPlan, nil, nil, nil, h, rerr
+			return nil, wallPlan, h, rerr
 		}
 	}
 	if !wallResolved {
@@ -232,13 +234,8 @@ func (e *Engine) dialAndResolveAgentStart(
 		})
 		if err != nil {
 			conn.Close()
-			return nil, wallPlan, nil, nil, nil, h, err
-		}
-		sshKeyNames, values, secretBinds, err = e.resolveSessionSecrets(prepCtx, settings, &h, cc, req, wallPlan.Level, repoOrigin, obs)
-		if err != nil {
-			conn.Close()
-			return nil, wallPlan, nil, nil, nil, h, err
+			return nil, wallPlan, h, err
 		}
 	}
-	return conn, wallPlan, sshKeyNames, values, secretBinds, h, nil
+	return conn, wallPlan, h, nil
 }

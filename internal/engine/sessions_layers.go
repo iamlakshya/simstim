@@ -210,63 +210,31 @@ func isNarrowWallSource(src string) bool {
 		src == "session"
 }
 
-func (e *Engine) reconcileSessionLayers(
+func (e *Engine) reconcileSessionWallAndResources(
 	ctx context.Context,
-	conn *client.Conn,
-	h *client.Host,
+	conn SessionConn,
+	h client.Host,
 	settings client.Settings,
 	req StartSessionRequest,
 	wallPlan *client.WallPlan,
 	res *StartSessionResources,
 	lp *preparedLayers,
-	sshKeyNames *[]string,
-	values *map[string]api.Secret,
-	secretBinds *map[string]api.SecretBind,
 	obs Observer,
 ) error {
 	if req.In != "" || lp == nil || lp.policy == nil {
 		return nil
 	}
 	sb := lp.policy.Sandbox
-	needResecret := false
 	if !req.WallResolved && wallPlan.Level != "plain" && sb.Wall != "" && sb.Wall != client.WallAuto && sb.Wall != wallPlan.Level {
-		nextPlan, err := client.ResolveWallByName(*h, settings, sb.Wall, req.Downgrade, func() (string, error) {
+		nextPlan, err := client.ResolveWallByName(h, settings, sb.Wall, req.Downgrade, func() (string, error) {
 			return probeSessionWallFloor(ctx, conn, req.ProbeWall)
 		})
 		if err != nil {
 			return err
 		}
 		*wallPlan = nextPlan
-		emitWallNoticeSteps(obs, nextPlan)
-		needResecret = true
 	}
-	if err := e.applyMergedSandboxToResources(res, sb, req); err != nil {
-		return err
-	}
-	mergedSecrets := mergeStringListUnique(sb.Secrets, req.Secrets)
-	mergedSSHKeys := mergeStringListUnique(sb.SSHKeys, req.SSHKeys)
-	if wallPlan.Level != "" && wallPlan.Level != api.LevelNone && lp.policy.Network.Unknown == "classify" &&
-		lp.policy.Classifier.Judge == api.ClassifierJudgeModel && lp.policy.Classifier.Key != "" {
-		if _, have := (*values)[lp.policy.Classifier.Key]; !have {
-			needResecret = true
-			if !slices.Contains(mergedSecrets, lp.policy.Classifier.Key) {
-				mergedSecrets = append(append([]string(nil), mergedSecrets...), lp.policy.Classifier.Key)
-			}
-		}
-	}
-	if (needResecret || !slices.Equal(mergedSecrets, req.Secrets) || !slices.Equal(mergedSSHKeys, req.SSHKeys)) &&
-		(req.PreFetchedSecrets == nil || req.FetchSecrets == nil) {
-		mergedReq := req
-		mergedReq.PreFetchedSecrets = nil
-		mergedReq.Secrets = mergedSecrets
-		mergedReq.SSHKeys = mergedSSHKeys
-		sk, vals, binds, err := e.resolveSessionSecrets(ctx, settings, h, conn, mergedReq, wallPlan.Level, lp.repoOrigin, obs)
-		if err != nil {
-			return err
-		}
-		*sshKeyNames, *values, *secretBinds = sk, vals, binds
-	}
-	return nil
+	return e.applyMergedSandboxToResources(res, sb, req)
 }
 
 func (e *Engine) applyMergedSandboxToResources(res *StartSessionResources, sb api.LayerSandbox, req StartSessionRequest) error {

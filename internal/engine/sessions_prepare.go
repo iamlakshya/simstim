@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -65,13 +64,6 @@ func normalizeStartRequest(req StartSessionRequest) StartSessionRequest {
 	return req
 }
 
-type resolvedStartAuth struct {
-	wallPlan    client.WallPlan
-	sshKeyNames []string
-	values      map[string]api.Secret
-	secretBinds map[string]api.SecretBind
-}
-
 func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStart, settings, rawSettings client.Settings, obs Observer) error {
 	req := prep.Req
 	askedWall, err := e.resolveAskedWall(prep, rawSettings)
@@ -80,7 +72,7 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 	}
 	earlyRepoOrigin := seedRepoOrigin(prep.Resources)
 	deferWallForRuntime := req.AutoCandidate != nil && req.AutoCandidate.NeedsRuntime
-	auth, wallResolved, dp, err := e.resolvePreDialStart(ctx, prep, settings, askedWall, earlyRepoOrigin, deferWallForRuntime, obs)
+	wallPlan, wallResolved, dp, err := e.resolvePreDialWall(ctx, prep, settings, askedWall, deferWallForRuntime)
 	if dp != nil {
 		if req.BaseArgs != nil {
 			prep.Args = *req.BaseArgs
@@ -114,7 +106,7 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 	prepCtx, prepCancel := context.WithTimeout(ctx, 60*time.Second)
 	defer prepCancel()
 	if !wallResolved {
-		dp, rerr := e.resolvePostDialStart(prepCtx, prep, conn, cc, settings, askedWall, earlyRepoOrigin, &auth, obs)
+		plan, dp, rerr := resolveWallWithMemoProbe(prepCtx, conn, prep.Host, settings, askedWall, req.Downgrade, req.ReturnQuestions, req.ProbeWall)
 		if dp != nil {
 			if req.BaseArgs != nil {
 				prep.Args = *req.BaseArgs
@@ -125,9 +117,9 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 		if rerr != nil {
 			return rerr
 		}
+		wallPlan = plan
 	}
-	emitWallNoticeSteps(obs, auth.wallPlan)
-	return e.finalizeFullStart(ctx, prepCtx, prep, cc, settings, rawSettings, &auth, obs)
+	return e.finalizeFullStart(ctx, prepCtx, prep, conn, cc, settings, rawSettings, wallPlan, earlyRepoOrigin, obs)
 }
 
 func (e *Engine) resolveAskedWall(prep *PreparedSessionStart, rawSettings client.Settings) (string, error) {
@@ -145,27 +137,26 @@ func (e *Engine) resolveAskedWall(prep *PreparedSessionStart, rawSettings client
 	return req.Wall, nil
 }
 
-func (e *Engine) resolvePreDialStart(
+func (e *Engine) resolvePreDialWall(
 	ctx context.Context,
 	prep *PreparedSessionStart,
 	settings client.Settings,
-	askedWall, earlyRepoOrigin string,
+	askedWall string,
 	deferWallForRuntime bool,
-	obs Observer,
-) (resolvedStartAuth, bool, *DowngradePrompt, error) {
+) (client.WallPlan, bool, *DowngradePrompt, error) {
 	req := prep.Req
-	var auth resolvedStartAuth
+	var wallPlan client.WallPlan
 	wallResolved := req.In != "" || req.WallResolved
 	if req.WallResolved {
 		if req.BaseArgs != nil {
-			auth.wallPlan = client.WallPlan{
+			wallPlan = client.WallPlan{
 				Level:          firstNonEmpty(req.BaseArgs.Wall, req.Wall),
 				Downgraded:     req.BaseArgs.Downgrade || req.Downgrade,
 				Floor:          req.BaseArgs.WallFloor,
 				DowngradedFrom: req.BaseArgs.DowngradedFrom,
 			}
 		} else {
-			auth.wallPlan = client.WallPlan{
+			wallPlan = client.WallPlan{
 				Level:      req.Wall,
 				Downgraded: req.Downgrade,
 			}
@@ -174,68 +165,44 @@ func (e *Engine) resolvePreDialStart(
 	if !wallResolved && !deferWallForRuntime && (askedWall == "plain" || strings.TrimSpace(prep.Host.WallFloor) != "") {
 		plan, dp, err := resolveWallWithMemoProbe(ctx, nil, prep.Host, settings, askedWall, req.Downgrade, req.ReturnQuestions, nil)
 		if dp != nil {
-			return auth, false, dp, nil
+			return wallPlan, false, dp, nil
 		}
 		if err != nil {
-			return auth, false, nil, err
+			return wallPlan, false, nil, err
 		}
-		auth.wallPlan = plan
+		wallPlan = plan
 		wallResolved = true
 	}
-	if wallResolved {
-		sk, vals, binds, err := e.resolveSessionSecrets(ctx, settings, &prep.Host, nil, req, auth.wallPlan.Level, earlyRepoOrigin, obs)
-		if err != nil {
-			return auth, false, nil, err
-		}
-		auth.sshKeyNames, auth.values, auth.secretBinds = sk, vals, binds
-	}
-	return auth, wallResolved, nil, nil
-}
-
-func (e *Engine) resolvePostDialStart(
-	dctx context.Context,
-	prep *PreparedSessionStart,
-	conn SessionConn,
-	cc *client.Conn,
-	settings client.Settings,
-	askedWall, earlyRepoOrigin string,
-	auth *resolvedStartAuth,
-	obs Observer,
-) (*DowngradePrompt, error) {
-	req := prep.Req
-	plan, dp, err := resolveWallWithMemoProbe(dctx, conn, prep.Host, settings, askedWall, req.Downgrade, req.ReturnQuestions, req.ProbeWall)
-	if dp != nil || err != nil {
-		return dp, err
-	}
-	auth.wallPlan = plan
-	sk, vals, binds, err := e.resolveSessionSecrets(dctx, settings, &prep.Host, cc, req, plan.Level, earlyRepoOrigin, obs)
-	if err != nil {
-		return nil, err
-	}
-	auth.sshKeyNames, auth.values, auth.secretBinds = sk, vals, binds
-	return nil, nil
+	return wallPlan, wallResolved, nil, nil
 }
 
 func (e *Engine) finalizeFullStart(
 	ctx, dctx context.Context,
 	prep *PreparedSessionStart,
+	conn SessionConn,
 	cc *client.Conn,
 	settings, rawSettings client.Settings,
-	auth *resolvedStartAuth,
+	wallPlan client.WallPlan,
+	earlyRepoOrigin string,
 	obs Observer,
 ) error {
 	req := prep.Req
-	layerPrep, err := e.resolveSessionLayers(dctx, cc, prep.Host, rawSettings, req, prep.Resources, auth.wallPlan.Floor, obs)
+	layerPrep, err := e.resolveSessionLayers(dctx, cc, prep.Host, rawSettings, req, prep.Resources, wallPlan.Floor, obs)
 	if err != nil {
 		return err
 	}
-	if err := e.reconcileSessionLayers(dctx, cc, &prep.Host, settings, req, &auth.wallPlan, prep.Resources, layerPrep, &auth.sshKeyNames, &auth.values, &auth.secretBinds, obs); err != nil {
+	if err := e.reconcileSessionWallAndResources(dctx, conn, prep.Host, settings, req, &wallPlan, prep.Resources, layerPrep, obs); err != nil {
 		return err
 	}
-	a := buildNewArgsForStart(req, settings, auth.wallPlan, auth.sshKeyNames, auth.values, auth.secretBinds)
+	emitWallNoticeSteps(obs, wallPlan)
+	sshKeyNames, values, secretBinds, err := e.resolveSessionSecrets(dctx, settings, &prep.Host, cc, req, wallPlan.Level, layerPrep, earlyRepoOrigin, obs)
+	if err != nil {
+		return err
+	}
+	a := buildNewArgsForStart(req, settings, wallPlan, sshKeyNames, values, secretBinds)
 	applyMergedPolicyToNewArgs(&a, layerPrep)
 	if !req.SkipImagePrepare {
-		if err := prepareSessionImage(e.clientCtx(ctx), cc, settings, auth.wallPlan.Level, req.In, &a, obs); err != nil {
+		if err := prepareSessionImage(e.clientCtx(ctx), cc, settings, wallPlan.Level, req.In, &a, obs); err != nil {
 			return err
 		}
 	}
@@ -253,7 +220,7 @@ func (e *Engine) finalizeFullStart(
 	if req.Setup != "" {
 		a.Setup = req.Setup
 	}
-	prep.Args, prep.WallPlan, prep.Layers = a, auth.wallPlan, layerPrep
+	prep.Args, prep.WallPlan, prep.Layers = a, wallPlan, layerPrep
 	return nil
 }
 

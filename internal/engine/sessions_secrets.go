@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -19,71 +20,110 @@ func (e *Engine) resolveSessionSecrets(
 	h *client.Host,
 	conn *client.Conn,
 	req StartSessionRequest,
-	wallLevel, repoOrigin string,
+	wallLevel string,
+	lp *preparedLayers,
+	repoOrigin string,
 	obs Observer,
 ) ([]string, map[string]api.Secret, map[string]api.SecretBind, error) {
-	secretNames := client.GatewaySecretNames(settings, *h, req.Agent, wallLevel, req.Secrets, req.Expose)
-	secretNames = filterExcludedNames(secretNames, excludedSetItems(req.Sets, "sandbox.secrets"))
-	excludedSSHKeys := excludedSetItems(req.Sets, "sandbox.ssh_keys")
-	cliSSHKeys := filterExcludedNames(req.SSHKeys, excludedSSHKeys)
-	if wallLevel != "" && wallLevel != api.LevelNone {
-		clsSettings := settings
-		if e.store != nil {
-			if _, statErr := os.Stat(e.store.SettingsPath()); statErr == nil {
-				raw, rerr := e.store.LoadSettingsRawStrict()
-				if rerr != nil {
-					return nil, nil, nil, rerr
-				}
-				clsSettings = raw
-			}
-		}
-		effUnknown, effCls, cerr := client.ResolveEffectiveClassifierForHost(clsSettings, h, req.Profile, repoOrigin, req.Sets)
-		if cerr != nil {
-			return nil, nil, nil, cerr
-		}
-		if effUnknown == "classify" &&
-			effCls.Judge == api.ClassifierJudgeModel && effCls.Key != "" && !slices.Contains(secretNames, effCls.Key) {
-			secretNames = append(secretNames, effCls.Key)
-		}
+	if lp != nil && repoOrigin == "" {
+		repoOrigin = lp.repoOrigin
 	}
-	if req.PreFetchedSecrets != nil {
-		binds := req.SecretBinds
-		if binds == nil {
-			binds = client.SecretBindsFor(settings, secretNames)
-		}
-		return slices.Clone(req.SSHKeys), req.PreFetchedSecrets, binds, nil
-	}
-	if err := client.CheckPlainSecretsNotSSHKeys(settings, secretNames); err != nil {
+	secretNames, excludedSecrets, err := e.resolveSessionSecretNames(settings, h, req, wallLevel, lp, repoOrigin)
+	if err != nil {
 		return nil, nil, nil, err
 	}
-	if req.FetchSecrets == nil {
-		if err := client.CheckSecretsDefined(settings, secretNames); err != nil {
-			return nil, nil, nil, err
-		}
+	sshKeyNames, excludedSSHKeys, err := resolveSessionSSHKeyNames(settings, *h, req, wallLevel, lp)
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	sshKeyNames, values, err := e.fetchSecretsAndSSHKeys(ctx, settings, h, conn, wallLevel, req.In, secretNames, cliSSHKeys, excludedSSHKeys, req.Terminal.SecretTTY, req.FetchSecrets, obs)
+	if req.PreFetchedSecrets != nil {
+		return e.resolvePreFetchedCredentials(
+			ctx, settings, h, conn, req,
+			secretNames, sshKeyNames, excludedSecrets, excludedSSHKeys, obs,
+		)
+	}
+	values, err := e.fetchCredentialValues(
+		ctx, settings, h, conn,
+		secretNames, sshKeyNames, excludedSecrets, excludedSSHKeys,
+		req.Terminal.SecretTTY, req.FetchSecrets, obs,
+	)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	return sshKeyNames, values, client.SecretBindsFor(settings, secretNames), nil
 }
 
-func (e *Engine) fetchSecretsAndSSHKeys(
-	ctx context.Context,
+func (e *Engine) resolveSessionSecretNames(
 	settings client.Settings,
 	h *client.Host,
-	conn *client.Conn,
-	wallLevel, inSession string,
-	secretNames, cliSSHKeys []string,
-	excludedSSHKeys map[string]bool,
-	secretTTY bool,
-	fetchOverride func(context.Context, client.Host) (map[string]api.Secret, error),
-	obs Observer,
-) ([]string, map[string]api.Secret, error) {
-	var sshKeyNames []string
-	if inSession == "" {
-		walled := wallLevel != "" && wallLevel != api.LevelNone
-		if !walled && len(cliSSHKeys) > 0 {
+	req StartSessionRequest,
+	wallLevel string,
+	lp *preparedLayers,
+	repoOrigin string,
+) ([]string, map[string]bool, error) {
+	excluded := excludedSetItems(req.Sets, "sandbox.secrets")
+	if lp != nil {
+		excluded = mergeExcludedMap(excluded, excludedPolicyListItems(lp.layers, func(sb *api.LayerSandbox) []string {
+			return sb.Secrets
+		}))
+	}
+	asked := req.Secrets
+	if lp != nil && lp.policy != nil {
+		asked = mergeStringListUnique(lp.policy.Sandbox.Secrets, req.Secrets)
+	}
+	names := client.GatewaySecretNames(settings, *h, req.Agent, wallLevel, asked, req.Expose)
+	names = filterExcludedNames(names, excluded)
+	if wallLevel != "" && wallLevel != api.LevelNone {
+		var effUnknown, effJudge, effKey string
+		if lp != nil && lp.policy != nil {
+			effUnknown = lp.policy.Network.Unknown
+			effJudge = lp.policy.Classifier.Judge
+			effKey = lp.policy.Classifier.Key
+		} else {
+			clsSettings := settings
+			if e.store != nil {
+				if _, statErr := os.Stat(e.store.SettingsPath()); statErr == nil {
+					raw, rerr := e.store.LoadSettingsRawStrict()
+					if rerr != nil {
+						return nil, nil, rerr
+					}
+					clsSettings = raw
+				}
+			}
+			u, cls, cerr := client.ResolveEffectiveClassifierForHost(clsSettings, h, req.Profile, repoOrigin, req.Sets)
+			if cerr != nil {
+				return nil, nil, cerr
+			}
+			effUnknown, effJudge, effKey = u, cls.Judge, cls.Key
+		}
+		if effUnknown == "classify" && effJudge == api.ClassifierJudgeModel &&
+			effKey != "" && !excluded[effKey] && !slices.Contains(names, effKey) {
+			names = append(names, effKey)
+		}
+	}
+	return names, excluded, nil
+}
+
+func resolveSessionSSHKeyNames(
+	settings client.Settings,
+	h client.Host,
+	req StartSessionRequest,
+	wallLevel string,
+	lp *preparedLayers,
+) ([]string, map[string]bool, error) {
+	excluded := excludedSetItems(req.Sets, "sandbox.ssh_keys")
+	if lp != nil {
+		excluded = mergeExcludedMap(excluded, excludedPolicyListItems(lp.layers, func(sb *api.LayerSandbox) []string {
+			return sb.SSHKeys
+		}))
+	}
+	cliSSHKeys := filterExcludedNames(req.SSHKeys, excluded)
+	if req.In != "" {
+		return nil, excluded, nil
+	}
+	walled := wallLevel != "" && wallLevel != api.LevelNone
+	if !walled {
+		if len(cliSSHKeys) > 0 {
 			return nil, nil, &client.UserError{
 				Msg:  "--ssh-key requires a walled session",
 				Hint: "Pass --wall process (or gvisor) to start a sandboxed session.",
@@ -91,46 +131,212 @@ func (e *Engine) fetchSecretsAndSSHKeys(
 				Kind: client.KindUsage,
 			}
 		}
-		if walled {
-			var hostKeys []string
-			if h.Sandbox != nil {
-				hostKeys = h.Sandbox.SSHKeys
+		return nil, excluded, nil
+	}
+	var sshKeyNames []string
+	var err error
+	if lp != nil && lp.policy != nil {
+		// Policy resolution already merged global, host, profile, repo and
+		// session layers (including any "!KEY" exclusions). Do not re-merge
+		// global or host settings, which would restore excluded keys.
+		sshKeyNames, err = client.MergeSSHKeyLayers(lp.policy.Sandbox.SSHKeys, cliSSHKeys)
+	} else {
+		var hostKeys []string
+		if h.Sandbox != nil {
+			hostKeys = h.Sandbox.SSHKeys
+		}
+		sshKeyNames, err = client.MergeSSHKeyLayers(settings.Sandbox.SSHKeys, hostKeys, cliSSHKeys)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	sshKeyNames = filterExcludedNames(sshKeyNames, excluded)
+	return sshKeyNames, excluded, nil
+}
+
+func (e *Engine) resolvePreFetchedCredentials(
+	ctx context.Context,
+	settings client.Settings,
+	h *client.Host,
+	conn *client.Conn,
+	req StartSessionRequest,
+	secretNames, sshKeyNames []string,
+	excludedSecrets, excludedSSHKeys map[string]bool,
+	obs Observer,
+) ([]string, map[string]api.Secret, map[string]api.SecretBind, error) {
+	allowed := make(map[string]bool, len(secretNames)+len(sshKeyNames))
+	for _, n := range secretNames {
+		allowed[n] = true
+	}
+	for _, n := range sshKeyNames {
+		allowed[n] = true
+	}
+	values := make(map[string]api.Secret, len(req.PreFetchedSecrets))
+	for k, v := range req.PreFetchedSecrets {
+		if excludedSecrets[k] || excludedSSHKeys[k] {
+			continue
+		}
+		if req.FetchSecrets == nil && !allowed[k] {
+			continue
+		}
+		values[k] = v
+	}
+	var missingSecrets, missingSSHKeys []string
+	for _, n := range secretNames {
+		if _, ok := values[n]; !ok {
+			missingSecrets = append(missingSecrets, n)
+		}
+	}
+	for _, n := range sshKeyNames {
+		if _, ok := values[n]; !ok {
+			missingSSHKeys = append(missingSSHKeys, n)
+		}
+	}
+	if len(missingSecrets) > 0 || len(missingSSHKeys) > 0 {
+		fetched, err := e.fetchCredentialValues(
+			ctx, settings, h, conn,
+			missingSecrets, missingSSHKeys, excludedSecrets, excludedSSHKeys,
+			req.Terminal.SecretTTY, req.FetchSecrets, obs,
+		)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for k, v := range fetched {
+			if excludedSecrets[k] || excludedSSHKeys[k] {
+				continue
 			}
-			var err error
-			sshKeyNames, err = client.MergeSSHKeyLayers(settings.Sandbox.SSHKeys, hostKeys, cliSSHKeys)
-			if err != nil {
-				return nil, nil, err
+			if req.FetchSecrets == nil && !allowed[k] {
+				continue
 			}
-			sshKeyNames = filterExcludedNames(sshKeyNames, excludedSSHKeys)
-			if fetchOverride == nil || len(sshKeyNames) > 0 {
-				if err := client.ValidateSSHKeyNames(settings, sshKeyNames); err != nil {
-					return nil, nil, err
-				}
-			}
+			values[k] = v
+		}
+	}
+	binds := filterSecretBinds(settings, req.SecretBinds, secretNames, missingSecrets)
+	return sshKeyNames, values, binds, nil
+}
+
+func filterSecretBinds(
+	settings client.Settings,
+	existing map[string]api.SecretBind,
+	secretNames, missingSecrets []string,
+) map[string]api.SecretBind {
+	if existing == nil {
+		return client.SecretBindsFor(settings, secretNames)
+	}
+	allowed := make(map[string]bool, len(secretNames))
+	for _, n := range secretNames {
+		allowed[n] = true
+	}
+	out := make(map[string]api.SecretBind, len(secretNames))
+	for k, v := range existing {
+		if allowed[k] {
+			out[k] = v
+		}
+	}
+	if len(missingSecrets) > 0 {
+		maps.Copy(out, client.SecretBindsFor(settings, missingSecrets))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (e *Engine) fetchCredentialValues(
+	ctx context.Context,
+	settings client.Settings,
+	h *client.Host,
+	conn *client.Conn,
+	secretNames, sshKeyNames []string,
+	excludedSecrets, excludedSSHKeys map[string]bool,
+	secretTTY bool,
+	fetchOverride func(context.Context, client.Host) (map[string]api.Secret, error),
+	obs Observer,
+) (map[string]api.Secret, error) {
+	if err := client.CheckPlainSecretsNotSSHKeys(settings, secretNames); err != nil {
+		return nil, err
+	}
+	if fetchOverride == nil {
+		if err := client.CheckSecretsDefined(settings, secretNames); err != nil {
+			return nil, err
+		}
+	}
+	if fetchOverride == nil || len(sshKeyNames) > 0 {
+		if err := client.ValidateSSHKeyNames(settings, sshKeyNames); err != nil {
+			return nil, err
 		}
 	}
 	fetchNames := append(append([]string(nil), secretNames...), sshKeyNames...)
 	if err := e.ensureSecretGrant(ctx, settings, h, fetchNames, conn, secretTTY, obs); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if fetchOverride != nil {
-		values, err := fetchOverride(ctx, *h)
+		raw, err := fetchOverride(ctx, *h)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		return sshKeyNames, values, nil
+		if len(excludedSecrets) == 0 && len(excludedSSHKeys) == 0 {
+			return raw, nil
+		}
+		filtered := make(map[string]api.Secret, len(raw))
+		for k, v := range raw {
+			if !excludedSecrets[k] && !excludedSSHKeys[k] {
+				filtered[k] = v
+			}
+		}
+		return filtered, nil
 	}
 	values, err := client.FetchSecrets(ctx, settings, fetchNames, secretTTY)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for _, k := range sshKeyNames {
 		if err := client.ValidateSSHKeyMaterial(k, values[k]); err != nil {
 			clear(values)
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	return sshKeyNames, values, nil
+	return values, nil
+}
+
+func excludedPolicyListItems(layers []api.Layer, pick func(*api.LayerSandbox) []string) map[string]bool {
+	var excluded map[string]bool
+	for _, l := range layers {
+		if l.Sandbox == nil {
+			continue
+		}
+		for _, raw := range pick(l.Sandbox) {
+			item := strings.TrimSpace(raw)
+			if item == "" {
+				continue
+			}
+			if rest, ok := strings.CutPrefix(item, "!"); ok {
+				name := strings.TrimSpace(rest)
+				if name != "" {
+					if excluded == nil {
+						excluded = map[string]bool{}
+					}
+					excluded[name] = true
+				}
+				continue
+			}
+			delete(excluded, item)
+		}
+	}
+	return excluded
+}
+
+func mergeExcludedMap(dst, src map[string]bool) map[string]bool {
+	for k, v := range src {
+		if !v {
+			continue
+		}
+		if dst == nil {
+			dst = make(map[string]bool, len(src))
+		}
+		dst[k] = true
+	}
+	return dst
 }
 
 func (e *Engine) ensureSecretGrant(

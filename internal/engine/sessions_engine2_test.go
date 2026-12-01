@@ -94,7 +94,7 @@ func TestResolveSessionSecretsExcludesInheritedSSHKeys(t *testing.T) {
 		Sets:  []string{"sandbox.ssh_keys=!GLOBAL_KEY", "sandbox.ssh_keys=!HOST_KEY"},
 	}
 
-	sshKeyNames, vals, _, err := eng.resolveSessionSecrets(context.Background(), settings, &h, nil, req, api.LevelProcess, "", NopObserver{})
+	sshKeyNames, vals, _, err := eng.resolveSessionSecrets(context.Background(), settings, &h, nil, req, api.LevelProcess, nil, "", NopObserver{})
 	if err != nil {
 		t.Fatalf("resolveSessionSecrets: %v", err)
 	}
@@ -109,6 +109,134 @@ func TestResolveSessionSecretsExcludesInheritedSSHKeys(t *testing.T) {
 	}
 	if len(vals["KEEP_KEY"]) == 0 {
 		t.Fatal("expected KEEP_KEY value to be fetched")
+	}
+}
+
+func TestProfileAndRepoSSHKeyExclusionsAreNotRestored(t *testing.T) {
+	t.Parallel()
+	eng, store := newIsolatedEngine(t)
+	validKeyPath := writeTestKeyFile(t, testEd25519PrivateKeyPEM(t))
+	// Excluded keys exit 1 if fetched, proving policy resolution runs before
+	// credential fetching and does not re-merge lower layers.
+	cfg := `
+[sandbox]
+ssh_keys = ["GLOBAL_DROP", "KEEP_KEY"]
+
+[profiles.restricted.sandbox]
+ssh_keys = ["!GLOBAL_DROP", "!HOST_DROP"]
+
+[secrets.GLOBAL_DROP]
+run = "echo should-not-run; exit 1"
+kind = "ssh-key"
+
+[secrets.HOST_DROP]
+run = "echo should-not-run; exit 1"
+kind = "ssh-key"
+
+[secrets.KEEP_KEY]
+run = "cat ` + validKeyPath + `"
+kind = "ssh-key"
+`
+	if err := os.MkdirAll(store.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.SettingsPath(), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fc := &stubConn{}
+	h := client.Host{
+		Name:      "box",
+		Trusted:   true,
+		WallFloor: api.LevelProcess,
+		Sandbox:   &client.HostSandbox{SSHKeys: []string{"HOST_DROP"}},
+	}
+	res, err := eng.StartSession(context.Background(), StartSessionRequest{
+		Host:          h,
+		Conn:          fc,
+		Agent:         "shell",
+		Profile:       "restricted",
+		SkipResources: true,
+		SkipRemember:  true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("StartSession with profile SSH key exclusions: %v", err)
+	}
+	got := res.ResolvedArgs
+	if !slices.Equal(got.SSHKeys, []string{"KEEP_KEY"}) {
+		t.Fatalf("SSHKeys = %v, want [KEEP_KEY]", got.SSHKeys)
+	}
+	if _, leaked := got.Secrets["GLOBAL_DROP"]; leaked {
+		t.Fatal("profile-excluded GLOBAL_DROP leaked into session secrets")
+	}
+	if _, leaked := got.Secrets["HOST_DROP"]; leaked {
+		t.Fatal("profile-excluded HOST_DROP leaked into session secrets")
+	}
+	if len(got.Secrets["KEEP_KEY"]) == 0 {
+		t.Fatal("expected KEEP_KEY value to be fetched")
+	}
+}
+
+func TestPreFetchedSecretsRespectExclusionsAndFetchOnlyMissing(t *testing.T) {
+	t.Parallel()
+	eng, _ := newIsolatedEngine(t)
+	validKeyPath := writeTestKeyFile(t, testEd25519PrivateKeyPEM(t))
+	settings := client.Settings{
+		Secrets: map[string]any{
+			"DROP_TOK": map[string]any{"run": "echo should-not-fetch; exit 1", "hosts": []any{"drop.example.com"}},
+			"KEEP_TOK": map[string]any{"run": "echo should-not-refetch; exit 1", "hosts": []any{"keep.example.com"}},
+			"NEW_TOK":  map[string]any{"run": "printf newly-fetched", "hosts": []any{"new.example.com"}},
+			"DROP_KEY": map[string]any{"run": "echo should-not-fetch; exit 1", "kind": client.SecretKindSSHKey},
+			"KEEP_KEY": map[string]any{"run": "cat " + client.ShellQuote(validKeyPath), "kind": client.SecretKindSSHKey},
+		},
+	}
+	h := client.Host{Name: "box", Trusted: true}
+	req := StartSessionRequest{
+		Agent:   "shell",
+		Secrets: []string{"DROP_TOK", "KEEP_TOK", "NEW_TOK"},
+		SSHKeys: []string{"DROP_KEY", "KEEP_KEY"},
+		Sets:    []string{"sandbox.secrets=!DROP_TOK", "sandbox.ssh_keys=!DROP_KEY"},
+		PreFetchedSecrets: map[string]api.Secret{
+			"DROP_TOK": "cached-drop-tok",
+			"KEEP_TOK": "cached-keep-tok",
+			"DROP_KEY": "cached-drop-key",
+			"KEEP_KEY": "cached-keep-key",
+			"STALE":    "cached-stale",
+		},
+		SecretBinds: map[string]api.SecretBind{
+			"DROP_TOK": {Hosts: []string{"drop.example.com"}},
+			"KEEP_TOK": {Hosts: []string{"keep.example.com"}},
+		},
+	}
+	sshKeys, vals, binds, err := eng.resolveSessionSecrets(context.Background(), settings, &h, nil, req, api.LevelProcess, nil, "", NopObserver{})
+	if err != nil {
+		t.Fatalf("resolveSessionSecrets: %v", err)
+	}
+	if !slices.Equal(sshKeys, []string{"KEEP_KEY"}) {
+		t.Fatalf("sshKeys = %v, want [KEEP_KEY]", sshKeys)
+	}
+	if _, leaked := vals["DROP_TOK"]; leaked {
+		t.Fatal("excluded DROP_TOK remained in cached values")
+	}
+	if _, leaked := vals["DROP_KEY"]; leaked {
+		t.Fatal("excluded DROP_KEY remained in cached values")
+	}
+	if _, leaked := vals["STALE"]; leaked {
+		t.Fatal("unallowed STALE remained in cached values")
+	}
+	if string(vals["KEEP_TOK"]) != "cached-keep-tok" || string(vals["KEEP_KEY"]) != "cached-keep-key" {
+		t.Fatalf("cached allowed values not preserved: %+v", vals)
+	}
+	if string(vals["NEW_TOK"]) != "newly-fetched" {
+		t.Fatalf("missing NEW_TOK = %q, want newly-fetched", vals["NEW_TOK"])
+	}
+	if _, leaked := binds["DROP_TOK"]; leaked {
+		t.Fatal("excluded DROP_TOK remained in SecretBinds")
+	}
+	if _, ok := binds["KEEP_TOK"]; !ok {
+		t.Fatalf("KEEP_TOK missing from SecretBinds: %+v", binds)
+	}
+	if bind, ok := binds["NEW_TOK"]; !ok || !slices.Contains(bind.Hosts, "new.example.com") {
+		t.Fatalf("NEW_TOK missing from SecretBinds: %+v", binds)
 	}
 }
 
