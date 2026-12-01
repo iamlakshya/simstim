@@ -223,9 +223,3 @@ func fallbackString(val, fallback string) string {
 	}
 	return fallback
 }
-
-func syncWalledString(dst *string, explicit, val string) {
-	if val != "" && (strings.TrimSpace(explicit) != "" || *dst == "") {
-		*dst = val
-	}
-}

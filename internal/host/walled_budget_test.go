@@ -22,10 +22,13 @@ func TestCheckWalledSettingsBudgetsAndPolicyTOML(t *testing.T) {
 		t.Fatalf("ws = %+v", ws)
 	}
 	toml := buildSessionPolicyTOML("balanced", ws)
-	for _, want := range []string{`preset = "balanced"`, `model_budget = 250000`, `upload_budget = "8M"`, `min_release_age = "7d"`} {
-		if !strings.Contains(toml, want) {
-			t.Errorf("policy TOML missing %q:\n%s", want, toml)
-		}
+	cfg, err := egress.ParsePolicy([]byte(toml))
+	if err != nil {
+		t.Fatalf("ParsePolicy(balanced): %v\n%s", err, toml)
+	}
+	if cfg.Sandbox.Preset != egress.PresetBalanced || cfg.Network.ModelBudget != 250000 ||
+		cfg.Network.UploadBudget != "8M" || cfg.Network.MinReleaseAge != "7d" {
+		t.Errorf("parsed policy = %+v\n%s", cfg, toml)
 	}
 
 	// Decision 0060: network.lan = false serialises into [network] and open preset is preserved.
@@ -38,10 +41,12 @@ func TestCheckWalledSettingsBudgetsAndPolicyTOML(t *testing.T) {
 		t.Fatalf("checkWalledSettings(open, lan=false): %v", err)
 	}
 	tomlNoLAN := buildSessionPolicyTOML("open", wsNoLAN)
-	for _, want := range []string{`preset = "open"`, `lan = false`} {
-		if !strings.Contains(tomlNoLAN, want) {
-			t.Errorf("policy TOML missing %q:\n%s", want, tomlNoLAN)
-		}
+	cfgNoLAN, err := egress.ParsePolicy([]byte(tomlNoLAN))
+	if err != nil {
+		t.Fatalf("ParsePolicy(open, lan=false): %v\n%s", err, tomlNoLAN)
+	}
+	if cfgNoLAN.Sandbox.Preset != egress.PresetOpen || cfgNoLAN.Network.LAN == nil || *cfgNoLAN.Network.LAN {
+		t.Errorf("parsed policy = %+v\n%s", cfgNoLAN, tomlNoLAN)
 	}
 
 	if _, err := checkWalledSettings(NewArgs{ModelBudget: -5}); err == nil {

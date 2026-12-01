@@ -3,11 +3,10 @@ package host
 import (
 	"fmt"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 type walledSettings struct {
@@ -34,6 +33,86 @@ func (w walledSettings) classifierKey() string {
 		return ""
 	}
 	return w.classifier.Key
+}
+
+func splitTryHint(err error, fallbackHint string) (string, string) {
+	msg, hint := err.Error(), fallbackHint
+	if before, after, ok := strings.Cut(msg, ". Try: "); ok {
+		return before, after
+	}
+	return msg, hint
+}
+
+func cloneModelToolsMap(src map[string][]string) map[string][]string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(src))
+	for h, tools := range src {
+		if len(tools) > 0 {
+			out[h] = slices.Clone(tools)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func layerClassifierFromConfig(cfg *api.ClassifierConfig) *api.LayerClassifier {
+	if cfg == nil {
+		return nil
+	}
+	c := *cfg
+	lc := &api.LayerClassifier{
+		Judge:      c.Judge,
+		Endpoint:   c.Endpoint,
+		Model:      c.Model,
+		Key:        c.Key,
+		Command:    c.Command,
+		Unsure:     c.Unsure,
+		MaxScope:   c.MaxScope,
+		Timeout:    c.Timeout,
+		RDAP:       cloneBoolPtrHost(c.RDAP),
+		Popularity: c.Popularity,
+	}
+	if c.Rate > 0 {
+		r := c.Rate
+		lc.Rate = &r
+	}
+	return lc
+}
+
+func layerFromWalledSettings(kind api.LayerKind, preset string, ws walledSettings, decoys *bool) api.Layer {
+	if ws.preset != "" {
+		preset = ws.preset
+	}
+	nw := &api.LayerNetwork{
+		Allow:         slices.Clone(ws.allow),
+		Deny:          slices.Clone(ws.deny),
+		Push:          slices.Clone(ws.push),
+		LAN:           cloneBoolPtrHost(ws.lan),
+		Unknown:       ws.unknown,
+		Hold:          ws.hold,
+		AskOpen:       ws.askOpen,
+		MinReleaseAge: ws.minAge,
+		UploadBudget:  ws.uploadBudget,
+		ModelTools:    cloneModelToolsMap(ws.modelTools),
+	}
+	if ws.modelBudget > 0 {
+		v := ws.modelBudget
+		nw.ModelBudget = &v
+	}
+	return api.Layer{
+		Kind: kind,
+		Sandbox: &api.LayerSandbox{
+			Preset:          preset,
+			PackageManagers: ws.pkgLevel,
+			Decoys:          cloneBoolPtrHost(decoys),
+		},
+		Network:    nw,
+		Classifier: layerClassifierFromConfig(ws.classifier),
+	}
 }
 
 func cloneBoolPtrHost(p *bool) *bool {
@@ -103,10 +182,7 @@ func checkWalledSettings(a NewArgs) (walledSettings, error) {
 		}
 		validCls, cerr := api.ValidateClassifierConfig(rawCls, unknown == "classify")
 		if cerr != nil {
-			msg, hint := cerr.Error(), api.ClassifierJudgeHint
-			if before, after, ok := strings.Cut(msg, ". Try: "); ok {
-				msg, hint = before, after
-			}
+			msg, hint := splitTryHint(cerr, api.ClassifierJudgeHint)
 			return walledSettings{}, UserError("classifier_invalid", msg, hint)
 		}
 		classifierCfg = &validCls
@@ -139,10 +215,7 @@ func validateNetworkPushRepos(raw []string) ([]string, error) {
 	for _, entry := range raw {
 		_, _, canon, err := api.NormalizePushRepo(entry)
 		if err != nil {
-			msg, hint := err.Error(), "Pass a repository such as github.com/owner/repo."
-			if before, after, ok := strings.Cut(msg, ". Try: "); ok {
-				msg, hint = before, after
-			}
+			msg, hint := splitTryHint(err, "Pass a repository such as github.com/owner/repo.")
 			return nil, UserError("network_push_invalid", msg, hint)
 		}
 		if !slices.Contains(out, canon) {
@@ -160,10 +233,7 @@ func validateNetworkModelTools(raw map[string][]string) (map[string][]string, er
 	for host, tools := range raw {
 		normHost, err := api.NormalizeModelToolHost(host)
 		if err != nil {
-			msg, hint := err.Error(), "Use a model host such as api.anthropic.com."
-			if before, after, ok := strings.Cut(msg, ". Try: "); ok {
-				msg, hint = before, after
-			}
+			msg, hint := splitTryHint(err, "Use a model host such as api.anthropic.com.")
 			return nil, UserError("model_tools_invalid", msg, hint)
 		}
 		for _, tool := range tools {
@@ -217,124 +287,19 @@ func checkMicroVMOnlyOptions(a NewArgs) error {
 	return nil
 }
 
-// buildSessionPolicyTOML serialises the initial session network policy passed
-// to the egress process on start.
+// buildSessionPolicyTOML serialises flat walledSettings through the canonical
+// grant layer merger and egress TOML encoder.
 func buildSessionPolicyTOML(preset string, ws walledSettings) string {
-	if ws.preset != "" {
-		preset = ws.preset
-	}
-	var b strings.Builder
-	b.WriteString("[sandbox]\n")
-	fmt.Fprintf(&b, "preset = %s\n", strconv.Quote(preset))
-	if ws.pkgLevel != "" {
-		fmt.Fprintf(&b, "package_managers = %s\n", strconv.Quote(ws.pkgLevel))
-	}
-	b.WriteString("\n[network]\n")
-	if ws.lan != nil {
-		fmt.Fprintf(&b, "lan = %t\n", *ws.lan)
-	}
-	if ws.unknown != "" {
-		fmt.Fprintf(&b, "unknown = %s\n", strconv.Quote(ws.unknown))
-	}
-	if ws.hold != "" {
-		fmt.Fprintf(&b, "hold = %s\n", strconv.Quote(ws.hold))
-	}
-	if ws.askOpen != "" {
-		fmt.Fprintf(&b, "ask_open = %s\n", strconv.Quote(ws.askOpen))
-	}
-	if len(ws.allow) > 0 {
-		writeTOMLStringArray(&b, "allow", ws.allow)
-	}
-	if len(ws.deny) > 0 {
-		writeTOMLStringArray(&b, "deny", ws.deny)
-	}
-	if len(ws.push) > 0 {
-		writeTOMLStringArray(&b, "push", ws.push)
-	}
-	if ws.minAge != "" {
-		fmt.Fprintf(&b, "min_release_age = %s\n", strconv.Quote(ws.minAge))
-	}
-	if ws.modelBudget > 0 {
-		fmt.Fprintf(&b, "model_budget = %d\n", ws.modelBudget)
-	}
-	if ws.uploadBudget != "" {
-		fmt.Fprintf(&b, "upload_budget = %s\n", strconv.Quote(ws.uploadBudget))
-	}
-	if len(ws.modelTools) > 0 {
-		hosts := make([]string, 0, len(ws.modelTools))
-		for h := range ws.modelTools {
-			if len(ws.modelTools[h]) > 0 {
-				hosts = append(hosts, h)
-			}
+	layer := layerFromWalledSettings(api.LayerAll, preset, ws, nil)
+	pol, err := grant.Merge([]api.Layer{layer}, grant.MergeOptions{})
+	if err != nil {
+		pol = &api.Policy{
+			Sandbox: *layer.Sandbox,
+			Network: *layer.Network,
 		}
-		if len(hosts) > 0 {
-			sort.Strings(hosts)
-			b.WriteString("\n[network.model_tools]\n")
-			for _, h := range hosts {
-				writeTOMLStringArray(&b, strconv.Quote(h), ws.modelTools[h])
-			}
+		if layer.Classifier != nil {
+			pol.Classifier = *layer.Classifier
 		}
 	}
-	writeClassifierPolicyTOML(&b, ws.classifier)
-	return b.String()
-}
-
-func writeClassifierPolicyTOML(b *strings.Builder, cfg *api.ClassifierConfig) {
-	if cfg == nil {
-		return
-	}
-	c := *cfg
-	b.WriteString("\n[classifier]\n")
-	writeOpt := func(key, val string) {
-		if val != "" {
-			fmt.Fprintf(b, "%s = %s\n", key, strconv.Quote(val))
-		}
-	}
-	writeOpt("judge", c.Judge)
-	writeOpt("endpoint", c.Endpoint)
-	writeOpt("model", c.Model)
-	writeOpt("key", c.Key)
-	writeOpt("command", c.Command)
-	writeOpt("unsure", c.Unsure)
-	writeOpt("max_scope", c.MaxScope)
-	writeOpt("timeout", c.Timeout)
-	if c.Rate > 0 {
-		fmt.Fprintf(b, "rate = %d\n", c.Rate)
-	}
-	if c.RDAP != nil {
-		fmt.Fprintf(b, "rdap = %t\n", *c.RDAP)
-	}
-	writeOpt("popularity", c.Popularity)
-}
-
-func writeTOMLStringArray(b *strings.Builder, key string, vals []string) {
-	b.WriteString(key)
-	b.WriteString(" = [")
-	for i, v := range vals {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteString(strconv.Quote(v))
-	}
-	b.WriteString("]\n")
-}
-
-func syncWalledClassifier(dst *api.LayerClassifier, src api.ClassifierConfig) {
-	syncWalledString(&dst.Judge, "", src.Judge)
-	syncWalledString(&dst.Endpoint, "", src.Endpoint)
-	syncWalledString(&dst.Model, "", src.Model)
-	syncWalledString(&dst.Key, "", src.Key)
-	syncWalledString(&dst.Command, "", src.Command)
-	syncWalledString(&dst.Unsure, "", src.Unsure)
-	syncWalledString(&dst.MaxScope, "", src.MaxScope)
-	syncWalledString(&dst.Timeout, "", src.Timeout)
-	syncWalledString(&dst.Popularity, "", src.Popularity)
-	if dst.Rate == nil && src.Rate > 0 {
-		r := src.Rate
-		dst.Rate = &r
-	}
-	if dst.RDAP == nil && src.RDAP != nil {
-		b := *src.RDAP
-		dst.RDAP = &b
-	}
+	return grant.BuildEgressTOML(pol, "", "")
 }

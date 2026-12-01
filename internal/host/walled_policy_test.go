@@ -253,3 +253,107 @@ func TestPolicyAllowedPortsAndNonEgressSnapshot(t *testing.T) {
 		t.Fatalf("PolicyAllowedPorts under lockdown = %v, want empty", got)
 	}
 }
+
+func TestResolveWalledPolicyRejectsFlatOverrideOfLockedField(t *testing.T) {
+	lanFalse := false
+	lanTrue := true
+	cases := []struct {
+		name string
+		args NewArgs
+	}{
+		{
+			name: "package_managers_locked",
+			args: NewArgs{
+				PackageManagers: "off",
+				Layers: []api.Layer{{
+					Kind: api.LayerAll,
+					Lock: &api.Lock{Sandbox: &api.LayerSandbox{PackageManagers: "strict"}},
+				}},
+			},
+		},
+		{
+			name: "network_lan_locked",
+			args: NewArgs{
+				NetworkLAN: &lanTrue,
+				Layers: []api.Layer{{
+					Kind: api.LayerAll,
+					Lock: &api.Lock{Network: &api.LayerNetwork{LAN: &lanFalse}},
+				}},
+			},
+		},
+		{
+			name: "network_deny_locked",
+			args: NewArgs{
+				NetworkAllow: []string{"evil.example"},
+				Layers: []api.Layer{{
+					Kind: api.LayerAll,
+					Lock: &api.Lock{Network: &api.LayerNetwork{Deny: []string{"evil.example"}}},
+				}},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws, err := checkWalledSettings(tc.args)
+			if err != nil {
+				t.Fatalf("checkWalledSettings: %v", err)
+			}
+			_, err = resolveWalledPolicy(tc.args, "sess", "claude", ws)
+			var pe *proto.Error
+			if !errors.As(err, &pe) || pe.Code != "policy_locked" {
+				t.Fatalf("resolveWalledPolicy err = %v, want policy_locked", err)
+			}
+		})
+	}
+}
+
+func TestResolveWalledPolicyLockdownPreservesFlatSettings(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if err := SetHostLockdown(true); err != nil {
+		t.Fatalf("SetHostLockdown(true): %v", err)
+	}
+	defer func() { _ = SetHostLockdown(false) }()
+
+	args := NewArgs{
+		Preset:          "balanced",
+		PackageManagers: "strict",
+		ModelBudget:     42000,
+		NetworkDeny:     []string{"evil.example"},
+		NetworkAllow:    []string{"allowed.example"},
+		NetworkPush:     []string{"github.com/acme/app"},
+		NetworkModelTools: map[string][]string{
+			"api.anthropic.com": {"web_search"},
+		},
+		NetworkUnknown: "classify",
+		Classifier: &api.ClassifierConfig{
+			Judge:    "model",
+			Endpoint: "http://127.0.0.1:11434/v1",
+			Model:    "qwen2.5:7b",
+			Key:      "JUDGE_KEY",
+		},
+	}
+	ws, err := checkWalledSettings(args)
+	if err != nil {
+		t.Fatalf("checkWalledSettings: %v", err)
+	}
+	rpol, err := resolveWalledPolicy(args, "locked-sess", "claude", ws)
+	if err != nil {
+		t.Fatalf("resolveWalledPolicy: %v", err)
+	}
+	cfg, err := egress.ParsePolicy([]byte(rpol.policyTOML))
+	if err != nil {
+		t.Fatalf("ParsePolicy: %v\n%s", err, rpol.policyTOML)
+	}
+	if cfg.Sandbox.Preset != egress.PresetLocked || cfg.Network.Unknown != egress.UnknownDeny || cfg.Network.LAN == nil || *cfg.Network.LAN {
+		t.Fatalf("lockdown did not tighten preset/unknown/lan: sandbox=%+v network=%+v", cfg.Sandbox, cfg.Network)
+	}
+	if cfg.Sandbox.PackageManagers != "strict" || cfg.Network.ModelBudget != 42000 ||
+		!slices.Contains(cfg.Network.Deny, "evil.example") ||
+		!slices.Contains(cfg.Network.Allow, "allowed.example") ||
+		!slices.Contains(cfg.Network.Push, "github.com/acme/app") ||
+		!slices.Contains(cfg.Network.ModelTools["api.anthropic.com"], "web_search") ||
+		cfg.Classifier.Key != "JUDGE_KEY" {
+		t.Fatalf("lockdown dropped flat settings: sandbox=%+v network=%+v classifier=%+v",
+			cfg.Sandbox, cfg.Network, cfg.Classifier)
+	}
+}

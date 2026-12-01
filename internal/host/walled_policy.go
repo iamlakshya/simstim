@@ -28,62 +28,41 @@ type resolvedWalledPolicy struct {
 	policyTOML    string
 }
 
-// resolveWalledPolicy merges a.Layers (when provided) via internal/grant and
-// produces the initial PolicyTOML for the egress process. When a.Layers is
-// empty (older callers/tests), it preserves the legacy buildSessionPolicyTOML path.
+// resolveWalledPolicy merges a.Layers (or synthesises a canonical LayerAll from
+// flat walledSettings when a.Layers is empty) via internal/grant and produces
+// the initial PolicyTOML for the egress process.
 func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSettings) (resolvedWalledPolicy, error) {
 	lockedDown := HostLockdownEnabled()
-	if len(a.Layers) == 0 && !lockedDown {
-		preset := string(egress.PresetOpen)
-		if ws.preset != "" {
-			preset = ws.preset
-		}
-		return resolvedWalledPolicy{
-			preset:        preset,
-			unknown:       ws.unknown,
-			lan:           ws.lan,
-			decoys:        resolveMergedDecoys(nil, a.Decoys),
-			pkgLevel:      ws.pkgLevel,
-			minAge:        ws.minAge,
-			modelBudget:   ws.modelBudget,
-			uploadBudget:  ws.uploadBudget,
-			hold:          ws.hold,
-			askOpen:       ws.askOpen,
-			classifierKey: ws.classifierKey(),
-			policyTOML:    buildSessionPolicyTOML(preset, ws),
-		}, nil
-	}
 	inLayers := cloneLayers(a.Layers)
-	if len(inLayers) == 0 {
+	synthesised := len(inLayers) == 0
+	if synthesised {
 		preset := string(egress.PresetOpen)
 		if ws.preset != "" {
 			preset = ws.preset
 		}
-		inLayers = []api.Layer{{
-			Kind:    api.LayerAll,
-			Sandbox: &api.LayerSandbox{Preset: preset},
-			Network: &api.LayerNetwork{
-				Unknown:       ws.unknown,
-				LAN:           ws.lan,
-				Hold:          ws.hold,
-				AskOpen:       ws.askOpen,
-				UploadBudget:  ws.uploadBudget,
-				MinReleaseAge: ws.minAge,
-			},
-		}}
+		inLayers = []api.Layer{layerFromWalledSettings(api.LayerAll, preset, ws, a.Decoys)}
 	}
-	if lockedDown && !grant.HasLockdownLayer(inLayers) {
-		inLayers = append(inLayers, grant.LockdownLayer())
-	}
+	hadLockdown := grant.HasLockdownLayer(inLayers)
 	pol, err := mergeHostLayersWithFloor(inLayers, a.WallFloor, a.Downgrade)
 	if err != nil {
-		if ple, ok := grant.IsPolicyLocked(err); ok {
-			return resolvedWalledPolicy{}, UserError("policy_locked", ple.Message, ple.Hint)
-		}
-		return resolvedWalledPolicy{}, UserError("bad_policy", err.Error(), "Check config.toml and hosts.toml with config check.")
+		return resolvedWalledPolicy{}, mapMergePolicyError(err)
 	}
-	if !lockedDown {
-		syncWalledSettingsIntoPolicy(pol, a, ws)
+	needsRemerge := false
+	if !synthesised {
+		if ov, ok := flatOverridesLayer(pol, a, ws); ok {
+			inLayers = appendSessionOverrideLayer(inLayers, ov)
+			needsRemerge = true
+		}
+	}
+	if lockedDown && !hadLockdown {
+		inLayers = append(inLayers, grant.LockdownLayer())
+		needsRemerge = true
+	}
+	if needsRemerge {
+		pol, err = mergeHostLayersWithFloor(inLayers, a.WallFloor, a.Downgrade)
+		if err != nil {
+			return resolvedWalledPolicy{}, mapMergePolicyError(err)
+		}
 	}
 	preset := pol.Sandbox.Preset
 	if preset == "" {
@@ -101,7 +80,7 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 	if derr != nil {
 		return resolvedWalledPolicy{}, derr
 	}
-	tomlDoc := grant.BuildEgressTOML(pol, sessionName, agentKind)
+	tomlDoc := buildEgressTOMLWithDefaults(pol, sessionName, agentKind)
 	if _, perr := egress.ParsePolicy([]byte(tomlDoc)); perr != nil {
 		return resolvedWalledPolicy{}, UserError("bad_policy", perr.Error(), "Check the network allow and deny rules in config.toml.")
 	}
@@ -123,45 +102,152 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 	}, nil
 }
 
-func syncWalledSettingsIntoPolicy(pol *api.Policy, a NewArgs, ws walledSettings) {
-	syncWalledString(&pol.Sandbox.PackageManagers, a.PackageManagers, ws.pkgLevel)
-	syncWalledString(&pol.Network.MinReleaseAge, a.MinReleaseAge, ws.minAge)
-	if ws.modelBudget > 0 && (a.ModelBudget > 0 || pol.Network.ModelBudget == nil) {
-		v := ws.modelBudget
-		pol.Network.ModelBudget = &v
+func mapMergePolicyError(err error) error {
+	if ple, ok := grant.IsPolicyLocked(err); ok {
+		return UserError("policy_locked", ple.Message, ple.Hint)
 	}
-	syncWalledString(&pol.Network.UploadBudget, a.UploadBudget, ws.uploadBudget)
-	syncWalledString(&pol.Network.Hold, a.NetworkHold, ws.hold)
-	syncWalledString(&pol.Network.AskOpen, a.NetworkAskOpen, ws.askOpen)
-	if ws.lan != nil && (a.NetworkLAN != nil || pol.Network.LAN == nil) {
-		v := *ws.lan
-		pol.Network.LAN = &v
-	}
-	if ws.classifier != nil {
-		syncWalledClassifier(&pol.Classifier, *ws.classifier)
-	}
-	syncWalledPushAndTools(pol, ws)
+	return UserError("bad_policy", err.Error(), "Check config.toml and hosts.toml with config check.")
 }
 
-func syncWalledPushAndTools(pol *api.Policy, ws walledSettings) {
-	for _, repo := range ws.push {
-		if !slices.Contains(pol.Network.Push, repo) {
-			pol.Network.Push = append(pol.Network.Push, repo)
+func buildEgressTOMLWithDefaults(pol *api.Policy, sessionName, agentKind string) string {
+	cp := *pol
+	if cp.Sandbox.PackageManagers == "" {
+		cp.Sandbox.PackageManagers = api.DefaultPackageManagers
+	}
+	if cp.Network.MinReleaseAge == "" {
+		cp.Network.MinReleaseAge = api.DefaultMinReleaseAge
+	}
+	if cp.Network.UploadBudget == "" {
+		cp.Network.UploadBudget = api.DefaultUploadBudget
+	}
+	if cp.Network.Hold == "" {
+		cp.Network.Hold = api.DefaultNetworkHold
+	}
+	if cp.Network.AskOpen == "" {
+		cp.Network.AskOpen = api.DefaultNetworkAskOpen
+	}
+	return grant.BuildEgressTOML(&cp, sessionName, agentKind)
+}
+
+func flatOverridesLayer(base *api.Policy, a NewArgs, ws walledSettings) (api.Layer, bool) {
+	var sb api.LayerSandbox
+	var nw api.LayerNetwork
+	hasSB, hasNW := false, false
+	if strings.TrimSpace(a.Preset) != "" && ws.preset != base.Sandbox.Preset {
+		sb.Preset, hasSB = ws.preset, true
+	}
+	if strings.TrimSpace(a.PackageManagers) != "" && ws.pkgLevel != base.Sandbox.PackageManagers {
+		sb.PackageManagers, hasSB = ws.pkgLevel, true
+	}
+	if a.Decoys != nil && (base.Sandbox.Decoys == nil || *base.Sandbox.Decoys != *a.Decoys) {
+		sb.Decoys, hasSB = cloneBoolPtrHost(a.Decoys), true
+	}
+	if strings.TrimSpace(a.NetworkUnknown) != "" && ws.unknown != base.Network.Unknown {
+		nw.Unknown, hasNW = ws.unknown, true
+	}
+	if strings.TrimSpace(a.MinReleaseAge) != "" && ws.minAge != base.Network.MinReleaseAge {
+		nw.MinReleaseAge, hasNW = ws.minAge, true
+	}
+	if a.ModelBudget > 0 && (base.Network.ModelBudget == nil || *base.Network.ModelBudget != ws.modelBudget) {
+		v := ws.modelBudget
+		nw.ModelBudget, hasNW = &v, true
+	}
+	if strings.TrimSpace(a.UploadBudget) != "" && ws.uploadBudget != base.Network.UploadBudget {
+		nw.UploadBudget, hasNW = ws.uploadBudget, true
+	}
+	if strings.TrimSpace(a.NetworkHold) != "" && ws.hold != base.Network.Hold {
+		nw.Hold, hasNW = ws.hold, true
+	}
+	if strings.TrimSpace(a.NetworkAskOpen) != "" && ws.askOpen != base.Network.AskOpen {
+		nw.AskOpen, hasNW = ws.askOpen, true
+	}
+	if a.NetworkLAN != nil && (base.Network.LAN == nil || *base.Network.LAN != *ws.lan) {
+		nw.LAN, hasNW = cloneBoolPtrHost(ws.lan), true
+	}
+	for _, target := range ws.allow {
+		if !slices.Contains(base.Network.Allow, target) {
+			nw.Allow, hasNW = append(nw.Allow, target), true
 		}
 	}
-	if len(ws.modelTools) == 0 {
-		return
+	for _, target := range ws.deny {
+		if !slices.Contains(base.Network.Deny, target) {
+			nw.Deny, hasNW = append(nw.Deny, target), true
+		}
 	}
-	if pol.Network.ModelTools == nil {
-		pol.Network.ModelTools = make(map[string][]string, len(ws.modelTools))
+	for _, repo := range ws.push {
+		if !slices.Contains(base.Network.Push, repo) {
+			nw.Push, hasNW = append(nw.Push, repo), true
+		}
 	}
 	for host, tools := range ws.modelTools {
 		for _, tool := range tools {
-			if !slices.Contains(pol.Network.ModelTools[host], tool) {
-				pol.Network.ModelTools[host] = append(pol.Network.ModelTools[host], tool)
+			if !slices.Contains(base.Network.ModelTools[host], tool) {
+				if nw.ModelTools == nil {
+					nw.ModelTools = map[string][]string{}
+				}
+				nw.ModelTools[host] = append(nw.ModelTools[host], tool)
+				hasNW = true
 			}
 		}
 	}
+	cl, hasCL := diffClassifierOverride(base.Classifier, ws.classifier)
+	if !hasSB && !hasNW && !hasCL {
+		return api.Layer{}, false
+	}
+	layer := api.Layer{Kind: api.LayerSession}
+	if hasSB {
+		layer.Sandbox = &sb
+	}
+	if hasNW {
+		layer.Network = &nw
+	}
+	if hasCL {
+		layer.Classifier = cl
+	}
+	return layer, true
+}
+
+func diffClassifierOverride(base api.LayerClassifier, cfg *api.ClassifierConfig) (*api.LayerClassifier, bool) {
+	if cfg == nil {
+		return nil, false
+	}
+	var out api.LayerClassifier
+	has := false
+	set := func(dst *string, cur, val string) {
+		if val != "" && val != cur {
+			*dst, has = val, true
+		}
+	}
+	set(&out.Judge, base.Judge, cfg.Judge)
+	set(&out.Endpoint, base.Endpoint, cfg.Endpoint)
+	set(&out.Model, base.Model, cfg.Model)
+	set(&out.Key, base.Key, cfg.Key)
+	set(&out.Command, base.Command, cfg.Command)
+	set(&out.Unsure, base.Unsure, cfg.Unsure)
+	set(&out.MaxScope, base.MaxScope, cfg.MaxScope)
+	set(&out.Timeout, base.Timeout, cfg.Timeout)
+	set(&out.Popularity, base.Popularity, cfg.Popularity)
+	if cfg.Rate > 0 && (base.Rate == nil || *base.Rate != cfg.Rate) {
+		r := cfg.Rate
+		out.Rate, has = &r, true
+	}
+	if cfg.RDAP != nil && (base.RDAP == nil || *base.RDAP != *cfg.RDAP) {
+		out.RDAP, has = cloneBoolPtrHost(cfg.RDAP), true
+	}
+	if !has {
+		return nil, false
+	}
+	return &out, true
+}
+
+func appendSessionOverrideLayer(layers []api.Layer, ov api.Layer) []api.Layer {
+	out := cloneLayers(layers)
+	for i := range out {
+		if out[i].Kind == api.LayerLockdown {
+			return slices.Insert(out, i, ov)
+		}
+	}
+	return append(out, ov)
 }
 
 // RebuildPolicyTOML re-merges m.Layers (dropping expired --for rules) and
@@ -173,26 +259,25 @@ func RebuildPolicyTOML(m *Manifest) string {
 	if len(m.Layers) == 0 {
 		return m.Wall.PolicyTOML
 	}
-	pol, err := mergeHostLayersWithFloor(m.Layers, m.Wall.Floor, m.Wall.DowngradedFrom != "")
+	pol, err := mergeManifestLayers(m, m.Layers)
 	if err != nil {
 		return m.Wall.PolicyTOML
-	}
-	if !grant.HasLockdownLayer(m.Layers) {
-		syncWalledSettingsIntoPolicy(pol, NewArgs{}, walledSettings{
-			pkgLevel:     m.Wall.PackageManagers,
-			minAge:       m.Wall.MinReleaseAge,
-			modelBudget:  m.Wall.ModelBudget,
-			uploadBudget: m.Wall.UploadBudget,
-			hold:         m.Wall.Hold,
-			askOpen:      m.Wall.AskOpen,
-			lan:          m.Wall.NetworkLAN,
-		})
 	}
 	sessionLabel := m.ID
 	if m.Name != "" {
 		sessionLabel = m.Name
 	}
-	return grant.BuildEgressTOML(pol, sessionLabel, m.Agent.Kind)
+	return buildEgressTOMLWithDefaults(pol, sessionLabel, m.Agent.Kind)
+}
+
+func mergeManifestLayers(m *Manifest, layers []api.Layer) (*api.Policy, error) {
+	floor := ""
+	downgrade := false
+	if m != nil && m.Wall != nil {
+		floor = m.Wall.Floor
+		downgrade = m.Wall.DowngradedFrom != ""
+	}
+	return mergeHostLayersWithFloor(layers, floor, downgrade)
 }
 
 // PolicySnapshotFromManifest returns a merged PolicySnapshot built directly
@@ -264,7 +349,7 @@ func EnrichPolicySnapshot(snap api.PolicySnapshot, m *Manifest) api.PolicySnapsh
 
 func mergedPolicyForManifest(m *Manifest) *api.Policy {
 	if len(m.Layers) > 0 {
-		if pol, err := mergeHostLayers(m.Layers); err == nil {
+		if pol, err := mergeManifestLayers(m, m.Layers); err == nil {
 			return pol
 		}
 	}
@@ -407,7 +492,7 @@ func ApplySessionRuleToManifest(m *Manifest, a api.PolicyAddArgs) (api.PolicyRul
 	}
 	layers[sessIdx].Rules = append(layers[sessIdx].Rules, rule)
 
-	pol, err := mergeHostLayers(layers)
+	pol, err := mergeManifestLayers(m, layers)
 	if err != nil {
 		if ple, ok := grant.IsPolicyLocked(err); ok {
 			return api.PolicyRule{}, "", UserError("policy_locked", ple.Message, ple.Hint)
@@ -478,7 +563,7 @@ func RemoveSessionRuleFromManifest(m *Manifest, idOrTarget string) (api.Rule, st
 	if removed == 0 {
 		return api.Rule{}, "", UserError("not_found", fmt.Sprintf("no rule matching %q in session %s", key, m.ID), "List rules with policy ls --in <host>/<session>.")
 	}
-	pol, err := mergeHostLayers(layers)
+	pol, err := mergeManifestLayers(m, layers)
 	if err != nil {
 		return api.Rule{}, "", UserError("bad_policy", err.Error(), "Check the session layers.")
 	}
