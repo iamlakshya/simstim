@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 const maxKeepFileSize = 32 << 20 // 32 MiB per kept file
@@ -56,7 +56,7 @@ func (r *runner) restoreKeepFiles() {
 	}
 	defer dstRoot.Close()
 	for _, rel := range files {
-		clean, err := api.CheckKeepPath(rel)
+		clean, err := sandbox.CheckKeepPath(rel)
 		if err != nil {
 			continue
 		}
@@ -97,7 +97,7 @@ func (r *runner) saveKeepFiles() error {
 
 	var errs []error
 	for _, rel := range files {
-		clean, err := api.CheckKeepPath(rel)
+		clean, err := sandbox.CheckKeepPath(rel)
 		if err != nil {
 			continue
 		}

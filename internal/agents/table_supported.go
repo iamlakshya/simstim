@@ -49,10 +49,11 @@ var supportedAgents = []Agent{
 		// renderer, which keeps the conversation in the terminal's scrollback.
 		Inline: Inline{Env: map[string]string{"CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1"}},
 		// "4 GB+ RAM": https://code.claude.com/docs/en/setup#system-requirements.
-		Memory:       4 * GB,
-		InstallDirs:  []string{".local/share/claude"},
-		StateDirs:    []string{".claude/projects"},
-		ProjectFiles: []string{".claude/**", "CLAUDE.md", ".mcp.json"},
+		Memory:              4 * GB,
+		InstallDirs:         []string{".local/share/claude"},
+		StateDirs:           []string{".claude/projects"},
+		RefusedPersistPaths: []string{".claude/settings.json", ".claude/settings.local.json"},
+		ProjectFiles:        []string{".claude/**", "CLAUDE.md", ".mcp.json"},
 		Setup: &Setup{
 			Install: "curl -fsSL https://claude.ai/install.sh | bash",
 			Source:  "https://code.claude.com/docs/en/setup",

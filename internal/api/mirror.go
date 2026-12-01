@@ -40,7 +40,7 @@ func ParseMirrorPrivate(raw string) (string, error) {
 	case MirrorPrivateRefuse:
 		return MirrorPrivateRefuse, nil
 	default:
-		return "", fmt.Errorf(`sandbox.mirror_private must be "skip" or "refuse", not %q. Try: set [sandbox] mirror_private = "skip" or "refuse" in config.toml`, raw)
+		return "", fmt.Errorf(`sandbox.mirror_private must be "skip" or "refuse", not %q. Try: Set [sandbox] mirror_private = "skip" or "refuse" in config.toml.`, raw)
 	}
 }
 
@@ -193,7 +193,7 @@ func CheckGuestHomePath(raw string) (string, error) {
 		return "", err
 	}
 	if clean == "/work" || strings.HasPrefix(clean, "/work/") {
-		return "", fmt.Errorf("guest home %q cannot be under /work. Try: use your laptop home directory", raw)
+		return "", fmt.Errorf("guest home %q cannot be under /work. Try: Use your laptop home directory.", raw)
 	}
 	return clean, nil
 }
@@ -204,7 +204,7 @@ func CheckGuestHomePath(raw string) (string, error) {
 // is allowed; workspace == guestHome or guestHome inside workspace is refused.
 func CheckGuestWorkspacePath(raw, guestHome string) (string, error) {
 	if strings.TrimSpace(raw) == "" {
-		return "", errors.New("guest workspace path is empty. Try: pass an absolute workspace path")
+		return "", errors.New("guest workspace path is empty. Try: Pass an absolute workspace path.")
 	}
 	clean, err := checkCleanGuestAbsPath("guest workspace", raw, false)
 	if err != nil {
@@ -217,10 +217,10 @@ func CheckGuestWorkspacePath(raw, guestHome string) (string, error) {
 		home = path.Clean(home)
 	}
 	if clean == home {
-		return "", fmt.Errorf("guest workspace %q cannot be the same folder as HOME (%s). Try: run inside a project folder", raw, home)
+		return "", fmt.Errorf("guest workspace %q cannot be the same folder as HOME (%s). Try: Run inside a project folder.", raw, home)
 	}
 	if strings.HasPrefix(home, clean+"/") {
-		return "", fmt.Errorf("guest workspace %q cannot contain HOME (%s). Try: run inside a project folder", raw, home)
+		return "", fmt.Errorf("guest workspace %q cannot contain HOME (%s). Try: Run inside a project folder.", raw, home)
 	}
 	return clean, nil
 }
@@ -237,46 +237,36 @@ func CheckGuestCwd(raw, workspace string) (string, error) {
 	}
 	ws := path.Clean(workspace)
 	if clean != ws && !strings.HasPrefix(clean, ws+"/") {
-		return "", fmt.Errorf("guest working directory %q must be inside workspace %q. Try: run from inside the project folder", raw, ws)
+		return "", fmt.Errorf("guest working directory %q must be inside workspace %q. Try: Run from inside the project folder.", raw, ws)
 	}
 	return clean, nil
 }
 
 func checkCleanGuestAbsPath(label, raw string, forbidColon bool) (string, error) {
 	if strings.ContainsRune(raw, 0) || strings.ContainsFunc(raw, unicode.IsControl) {
-		return "", fmt.Errorf("%s %q contains control characters. Try: use a standard folder path", label, CleanText(raw, 120))
+		return "", fmt.Errorf("%s %q contains control characters. Try: Use a standard folder path.", label, CleanText(raw, 120))
 	}
 	if forbidColon && strings.ContainsRune(raw, ':') {
-		return "", fmt.Errorf("%s %q cannot contain ':' characters. Try: use a standard home directory path", label, CleanText(raw, 120))
+		return "", fmt.Errorf("%s %q cannot contain ':' characters. Try: Use a standard home directory path.", label, CleanText(raw, 120))
 	}
 	if !strings.HasPrefix(raw, "/") || strings.ContainsRune(raw, '\\') {
-		return "", fmt.Errorf("%s %q must be a POSIX absolute path. Try: pass a path starting with /", label, CleanText(raw, 120))
+		return "", fmt.Errorf("%s %q must be a POSIX absolute path. Try: Pass a path starting with /.", label, CleanText(raw, 120))
 	}
 	for _, seg := range strings.Split(raw, "/") {
 		if seg == ".." {
-			return "", fmt.Errorf("%s %q must not contain '..' segments. Try: pass a clean absolute path", label, CleanText(raw, 120))
+			return "", fmt.Errorf("%s %q must not contain '..' segments. Try: Pass a clean absolute path.", label, CleanText(raw, 120))
 		}
 	}
 	clean := path.Clean(raw)
 	if protectedGuestExact[clean] {
-		return "", fmt.Errorf("%s %q is a protected directory. Try: use a user home or project directory", label, clean)
+		return "", fmt.Errorf("%s %q is a protected directory. Try: Use a user home or project directory.", label, clean)
 	}
 	for _, pfx := range protectedGuestPrefixes {
 		if clean == pfx || strings.HasPrefix(clean, pfx+"/") {
-			return "", fmt.Errorf("%s %q cannot be inside system directory %s. Try: use a user home or project directory", label, clean, pfx)
+			return "", fmt.Errorf("%s %q cannot be inside system directory %s. Try: Use a user home or project directory.", label, clean, pfx)
 		}
 	}
 	return clean, nil
-}
-
-var refusedMirrorStartupFiles = map[string]bool{
-	".bashrc":       true,
-	".profile":      true,
-	".bash_profile": true,
-	".bash_login":   true,
-	".zshrc":        true,
-	".zprofile":     true,
-	".zshenv":       true,
 }
 
 var refusedMirrorPrivateRoots = map[string]bool{
@@ -302,30 +292,30 @@ var refusedMirrorCredentialNames = map[string]bool{
 // traversal, shell startup scripts, private folders, and credential files.
 func CheckMirrorHomeRelPath(rel string) (string, error) {
 	if rel == "" || strings.ContainsRune(rel, 0) || strings.ContainsRune(rel, '\\') || strings.ContainsFunc(rel, unicode.IsControl) {
-		return "", fmt.Errorf("invalid mirrored home path %q. Try: mirror regular settings paths under HOME", CleanText(rel, 120))
+		return "", fmt.Errorf("invalid mirrored home path %q. Try: Mirror regular settings paths under HOME.", CleanText(rel, 120))
 	}
 	if strings.HasPrefix(rel, "/") {
-		return "", fmt.Errorf("mirrored home path %q must be relative to HOME. Try: pass a path relative to HOME", CleanText(rel, 120))
+		return "", fmt.Errorf("mirrored home path %q must be relative to HOME. Try: Pass a path relative to HOME.", CleanText(rel, 120))
 	}
 	for _, seg := range strings.Split(rel, "/") {
 		if seg == ".." {
-			return "", fmt.Errorf("mirrored home path %q must not contain '..'. Try: pass a clean relative path", CleanText(rel, 120))
+			return "", fmt.Errorf("mirrored home path %q must not contain '..'. Try: Pass a clean relative path.", CleanText(rel, 120))
 		}
 	}
 	clean := path.Clean(rel)
 	if clean == "." || clean == "" || strings.HasPrefix(clean, "../") || clean == ".." {
-		return "", fmt.Errorf("invalid mirrored home path %q. Try: mirror regular settings paths under HOME", CleanText(rel, 120))
+		return "", fmt.Errorf("invalid mirrored home path %q. Try: Mirror regular settings paths under HOME.", CleanText(rel, 120))
 	}
-	if refusedMirrorStartupFiles[clean] {
-		return "", fmt.Errorf("refusing to mirror shell startup file %q. Try: keep shell scripts out of mirrored settings", clean)
+	if IsRefusedStartupPath(clean) {
+		return "", fmt.Errorf("refusing to mirror shell startup file %q. Try: Keep shell scripts out of mirrored settings.", clean)
 	}
 	firstSeg, _, _ := strings.Cut(clean, "/")
 	if refusedMirrorPrivateRoots[firstSeg] {
-		return "", fmt.Errorf("refusing to mirror private folder %q. Try: pass secrets through [secrets] instead", firstSeg)
+		return "", fmt.Errorf("refusing to mirror private folder %q. Try: Pass secrets through [secrets] instead.", firstSeg)
 	}
 	base := strings.ToLower(path.Base(clean))
 	if isRefusedMirrorCredentialName(base) {
-		return "", fmt.Errorf("refusing to mirror credential file %q. Try: authenticate through the model gateway or [secrets]", clean)
+		return "", fmt.Errorf("refusing to mirror credential file %q. Try: Authenticate through the model gateway or [secrets].", clean)
 	}
 	return clean, nil
 }
@@ -351,7 +341,7 @@ func isRefusedMirrorCredentialName(lowerBase string) bool {
 // and credential/path guards.
 func ValidateMirrorHomeFiles(files []HomeFile, cleanDirs []string) error {
 	if len(files) > MaxMirrorHomeFiles {
-		return fmt.Errorf("mirrored settings hold %d files, above the %d-file limit. Try: keep fewer files in agent settings folders", len(files), MaxMirrorHomeFiles)
+		return fmt.Errorf("mirrored settings hold %d files, above the %d-file limit. Try: Keep fewer files in agent settings folders.", len(files), MaxMirrorHomeFiles)
 	}
 	var total int64
 	seen := make(map[string]bool, len(files))
@@ -361,16 +351,16 @@ func ValidateMirrorHomeFiles(files []HomeFile, cleanDirs []string) error {
 			return err
 		}
 		if seen[clean] {
-			return fmt.Errorf("duplicate mirrored home file %q. Try: update the client", clean)
+			return fmt.Errorf("duplicate mirrored home file %q. Try: Update the client.", clean)
 		}
 		seen[clean] = true
 		n := int64(len(f.Data))
 		if n > MaxMirrorHomeFileBytes {
-			return fmt.Errorf("mirrored settings file %q is %d bytes, above the %d-byte limit. Try: keep settings files small", clean, n, MaxMirrorHomeFileBytes)
+			return fmt.Errorf("mirrored settings file %q is %d bytes, above the %d-byte limit. Try: Keep settings files small.", clean, n, MaxMirrorHomeFileBytes)
 		}
 		total += n
 		if total > MaxMirrorHomeTotalBytes {
-			return fmt.Errorf("mirrored settings total %d bytes, above the %d-byte limit. Try: keep agent settings folders small", total, MaxMirrorHomeTotalBytes)
+			return fmt.Errorf("mirrored settings total %d bytes, above the %d-byte limit. Try: Keep agent settings folders small.", total, MaxMirrorHomeTotalBytes)
 		}
 	}
 	for _, d := range cleanDirs {
@@ -455,7 +445,7 @@ func SanitizeMirrorHomeFileData(relPath string, data []byte) ([]byte, error) {
 	}
 	var doc map[string]any
 	if err := toml.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("mirrored TOML setting %q could not be parsed (%w). Try: fix the TOML syntax in %s", CleanText(relPath, 120), err, CleanText(relPath, 120))
+		return nil, fmt.Errorf("mirrored TOML setting %q could not be parsed (%w). Try: Fix the TOML syntax in %s.", CleanText(relPath, 120), err, CleanText(relPath, 120))
 	}
 	if !StripSensitiveTOMLKeys(doc) {
 		return data, nil

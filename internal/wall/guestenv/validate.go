@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 // IsForbiddenHostSource reports whether src is a sensitive host directory
@@ -69,7 +69,7 @@ func ValidateStateDir(wallLabel, rel string) error {
 	if clean == "." || clean == "" || strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
 		return fmt.Errorf("%s: invalid state dir %q. Try: use a relative path under the guest home", wallLabel, rel)
 	}
-	if matched, bad := api.OverlapsRefusedStartupPath(clean); bad {
+	if matched, bad := sandbox.OverlapsRefusedPersistPath(clean); bad {
 		if matched == clean {
 			return fmt.Errorf("%s: refusing to persist startup file %q across starts. Try: keep data folders only", wallLabel, rel)
 		}

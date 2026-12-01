@@ -215,7 +215,7 @@ func validateSpec(spec Spec, fsOps planFS) error {
 		return errors.New("process wall: cache folder must be an absolute path when cache dirs are set. Try: check session cache paths")
 	}
 	for _, rel := range spec.KeepFiles {
-		if _, err := api.CheckKeepPath(rel); err != nil {
+		if _, err := sandbox.CheckKeepPath(rel); err != nil {
 			return fmt.Errorf("process wall: %s (%w). Try: remove startup files from sandbox.keep", api.KeepRefusedCode, err)
 		}
 	}

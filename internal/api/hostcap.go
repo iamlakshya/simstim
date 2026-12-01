@@ -108,9 +108,9 @@ func LevelsFor(p CapProbe, r RuntimeStatus) (now, afterRoot string) {
 
 	now = LevelNone
 	switch {
-	case hasOKWall(p.Walls, LevelMicroVM) || ((p.KVM.Usable || (p.Nitro != nil && p.Nitro.Usable)) && vmm):
+	case microVMReadyNow(p, vmm):
 		now = LevelMicroVM
-	case hasOKWall(p.Walls, LevelGVisor) || (p.UserNS && gvisor):
+	case gvisorReadyNow(p, gvisor):
 		now = LevelGVisor
 	case processReadyNow(p):
 		now = LevelProcess
@@ -144,6 +144,20 @@ func hasWallLevel(walls []WallProbe, level string) bool {
 		}
 	}
 	return false
+}
+
+func microVMReadyNow(p CapProbe, vmm bool) bool {
+	if hasWallLevel(p.Walls, LevelMicroVM) {
+		return hasOKWall(p.Walls, LevelMicroVM)
+	}
+	return (p.KVM.Usable || (p.Nitro != nil && p.Nitro.Usable)) && vmm
+}
+
+func gvisorReadyNow(p CapProbe, gvisor bool) bool {
+	if hasWallLevel(p.Walls, LevelGVisor) {
+		return hasOKWall(p.Walls, LevelGVisor)
+	}
+	return p.UserNS && gvisor
 }
 
 func processReadyNow(p CapProbe) bool {

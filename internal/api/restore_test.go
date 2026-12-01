@@ -1,6 +1,9 @@
 package api
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A restore result prints on one line. A failure with a hint gets a
 // second line that says what to try, for `host restore` and the boot log.
@@ -13,5 +16,25 @@ func TestRestoreResultText(t *testing.T) {
 	want := "abc12345   app                  failed    app did not start again\n    Try: Start a new session.\n"
 	if got := failed.Text(); got != want {
 		t.Errorf("Text() = %q, want %q", got, want)
+	}
+}
+
+func TestRestoreResultTextCleansControlsAndRIS(t *testing.T) {
+	evil := RestoreResult{
+		ID:     "id\x1bc1",
+		Name:   "bad\x1bc\x1b[31mname\x07\u202e",
+		Action: "failed\r\n",
+		Why:    "reason\x1b]0;title\x07\x9b2J",
+		Hint:   "Try\x1bcagain\nnext",
+	}
+	got := evil.Text()
+	for _, bad := range []string{"\x1b", "\x07", "\x9b", "\u202e", "\r"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("RestoreResult.Text() leaked control sequence %q: %q", bad, got)
+		}
+	}
+	// Only the two intentional line-ending newlines should appear.
+	if lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n"); len(lines) != 2 {
+		t.Errorf("RestoreResult.Text() produced %d lines, want 2: %q", len(lines), got)
 	}
 }

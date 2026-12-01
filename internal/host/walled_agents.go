@@ -9,6 +9,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 // allAgentStateDirs returns the deduplicated union of StateDirs across every
@@ -35,7 +36,7 @@ func validateKeepFiles(keep []string) ([]string, error) {
 	}
 	out := make([]string, 0, len(keep))
 	for _, raw := range keep {
-		clean, err := api.CheckKeepPath(raw)
+		clean, err := sandbox.CheckKeepPath(raw)
 		if err != nil {
 			return nil, UserError(api.KeepRefusedCode, err.Error(), "Remove shell startup and hook files (such as .bashrc or .profile) from [sandbox] keep.")
 		}

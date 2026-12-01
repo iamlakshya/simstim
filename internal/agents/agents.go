@@ -7,6 +7,7 @@ package agents
 import (
 	"maps"
 	"slices"
+	"strings"
 )
 
 // Agent describes one agent CLI.
@@ -73,6 +74,11 @@ type Agent struct {
 	// stops so conversations can resume without keeping shell startup scripts
 	// or hooks (isolation spec 7.1).
 	StateDirs []string `json:"state_dirs,omitempty"`
+	// RefusedPersistPaths lists relative files under the guest home that run
+	// hooks or executable configuration when this agent starts, so they must
+	// not persist across sandbox starts via [sandbox] keep, StateDirs or
+	// sandbox.caches (isolation spec 6.11, 7.1).
+	RefusedPersistPaths []string `json:"refused_persist_paths,omitempty"`
 	// ProjectFiles lists repository-relative file or folder patterns that can
 	// direct this agent when opened on the laptop (isolation spec 7.1).
 	ProjectFiles []string `json:"project_files,omitempty"`
@@ -258,6 +264,7 @@ func cloneAgent(a Agent) Agent {
 	}
 	out.InstallDirs = slices.Clone(a.InstallDirs)
 	out.StateDirs = slices.Clone(a.StateDirs)
+	out.RefusedPersistPaths = slices.Clone(a.RefusedPersistPaths)
 	out.ProjectFiles = slices.Clone(a.ProjectFiles)
 	out.Setup = cloneSetup(a.Setup)
 	out.Release = cloneRelease(a.Release)
@@ -347,4 +354,49 @@ func cloneSecretBinding(b SecretBinding) SecretBinding {
 	out := b
 	out.Hosts = slices.Clone(b.Hosts)
 	return out
+}
+
+// RefusedPersistPaths returns the deduplicated list of relative guest-home
+// paths declared by agents as executable hook/config files that must not
+// persist across sandbox starts.
+func RefusedPersistPaths() []string {
+	var out []string
+	for _, a := range All() {
+		for _, p := range a.RefusedPersistPaths {
+			if p != "" && !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// IsRefusedPersistPath reports whether clean (a cleaned POSIX relative path
+// under the guest home) names an agent hook/config file that must not persist
+// across sandbox starts.
+func IsRefusedPersistPath(clean string) bool {
+	if clean == "" || clean == "." {
+		return false
+	}
+	for _, p := range RefusedPersistPaths() {
+		if clean == p {
+			return true
+		}
+	}
+	return false
+}
+
+// OverlapsRefusedPersistPath reports whether clean equals, lies inside, or is
+// an ancestor directory of any agent's refused persistence path.
+func OverlapsRefusedPersistPath(clean string) (string, bool) {
+	if clean == "" || clean == "." {
+		return "", false
+	}
+	prefix := clean + "/"
+	for _, p := range RefusedPersistPaths() {
+		if clean == p || strings.HasPrefix(p, prefix) || strings.HasPrefix(clean, p+"/") {
+			return p, true
+		}
+	}
+	return "", false
 }

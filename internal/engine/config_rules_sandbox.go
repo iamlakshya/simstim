@@ -207,7 +207,7 @@ func validateSandboxLayerFields(
 			label+".shell must be a shell path or command name without control characters", nil))
 	}
 	for _, rel := range sb.Keep {
-		if _, err := api.CheckKeepPath(rel); err != nil {
+		if _, err := sandbox.CheckKeepPath(rel); err != nil {
 			pos := posFor("keep")
 			out = append(out, ConfigFinding{
 				Path:     abbrev,

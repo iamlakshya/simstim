@@ -9,12 +9,13 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/wall/guestenv"
 )
 
 func validateKeepSpec(spec Spec, hostHome string) error {
 	for _, rel := range spec.KeepFiles {
-		if _, err := api.CheckKeepPath(rel); err != nil {
+		if _, err := sandbox.CheckKeepPath(rel); err != nil {
 			return fmt.Errorf("gvisor wall: %s (%w). Try: remove startup files from sandbox.keep", api.KeepRefusedCode, err)
 		}
 	}

@@ -13,8 +13,8 @@ const (
 	DefaultUploadBudget      = "16M"
 	DefaultUploadBudgetBytes = 16 << 20
 
-	ModelBudgetHint  = "Set network.model_budget to 0 (no limit) or a positive integer token count in config.toml"
-	UploadBudgetHint = `Set network.upload_budget to "0" (no limit) or a size such as "16M" in config.toml`
+	ModelBudgetHint  = "Set network.model_budget to 0 (no limit) or a positive integer token count in config.toml."
+	UploadBudgetHint = `Set network.upload_budget to "0" (no limit) or a size such as "16M" in config.toml.`
 )
 
 // TokenUsage holds model token counts reported by a provider response or

@@ -34,11 +34,11 @@ const (
 	ClassifierRefusalLimit       = 5
 	ClassifierRefusalWindow      = 10 * time.Minute
 
-	ClassifierJudgeHint    = `Set [classifier] judge = "none", "model" or "command" in config.toml`
-	ClassifierUnsureHint   = `Set [classifier] unsure = "ask" or "deny" in config.toml`
-	ClassifierMaxScopeHint = `Set [classifier] max_scope = "once" or "session" in config.toml`
-	ClassifierTimeoutHint  = `Set [classifier] timeout = "5s" in config.toml (50ms to 30s)`
-	ClassifierRateHint     = `Set [classifier] rate = 20 in config.toml (1 to 600 calls per minute)`
+	ClassifierJudgeHint    = `Set [classifier] judge = "none", "model" or "command" in config.toml.`
+	ClassifierUnsureHint   = `Set [classifier] unsure = "ask" or "deny" in config.toml.`
+	ClassifierMaxScopeHint = `Set [classifier] max_scope = "once" or "session" in config.toml.`
+	ClassifierTimeoutHint  = `Set [classifier] timeout = "5s" in config.toml (50ms to 30s).`
+	ClassifierRateHint     = `Set [classifier] rate = 20 in config.toml (1 to 600 calls per minute).`
 )
 
 // ClassifierConfig holds the [classifier] settings for network.unknown =
@@ -181,17 +181,17 @@ func CheckClassifierEndpoint(raw string) (string, error) {
 	}
 	u, err := url.Parse(s)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("classifier.endpoint %q is not a valid URL. Try: set an https:// URL or a local http://127.0.0.1:11434/v1 endpoint", raw)
+		return "", fmt.Errorf("classifier.endpoint %q is not a valid URL. Try: Set an https:// URL or a local http://127.0.0.1:11434/v1 endpoint.", raw)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "https" && scheme != "http" {
-		return "", fmt.Errorf("classifier.endpoint %q must use https or http. Try: use https:// for remote APIs or http://127.0.0.1:11434/v1 for a local model", raw)
+		return "", fmt.Errorf("classifier.endpoint %q must use https or http. Try: Use https:// for remote APIs or http://127.0.0.1:11434/v1 for a local model.", raw)
 	}
 	if u.User != nil {
-		return "", fmt.Errorf("classifier.endpoint %q must not embed credentials in the URL. Try: put the secret name in [classifier] key instead", raw)
+		return "", fmt.Errorf("classifier.endpoint %q must not embed credentials in the URL. Try: Put the secret name in [classifier] key instead.", raw)
 	}
 	if scheme == "http" && !IsLoopbackHost(u.Hostname()) {
-		return "", fmt.Errorf("classifier.endpoint %q must use https for non-loopback hosts. Try: change http:// to https://", raw)
+		return "", fmt.Errorf("classifier.endpoint %q must use https for non-loopback hosts. Try: Change http:// to https://.", raw)
 	}
 	return s, nil
 }
@@ -254,23 +254,23 @@ func ValidateClassifierConfig(c ClassifierConfig, requireComplete bool) (Classif
 	out.Popularity = strings.TrimSpace(c.Popularity)
 
 	if strings.ContainsAny(out.Command, "\x00\r\n") {
-		return ClassifierConfig{}, errors.New("classifier.command must not contain control characters. Try: pass an executable path and arguments on one line")
+		return ClassifierConfig{}, errors.New("classifier.command must not contain control characters. Try: Pass an executable path and arguments on one line.")
 	}
 	if strings.ContainsAny(out.Popularity, "\x00\r\n") {
-		return ClassifierConfig{}, errors.New("classifier.popularity must not contain control characters. Try: pass a local rank file path")
+		return ClassifierConfig{}, errors.New("classifier.popularity must not contain control characters. Try: Pass a local rank file path.")
 	}
 	if requireComplete {
 		switch out.Judge {
 		case ClassifierJudgeModel:
 			if out.Endpoint == "" {
-				return ClassifierConfig{}, errors.New(`classifier.judge = "model" requires classifier.endpoint. Try: set endpoint = "http://127.0.0.1:11434/v1" or "https://api.anthropic.com/v1/messages"`)
+				return ClassifierConfig{}, errors.New(`classifier.judge = "model" requires classifier.endpoint. Try: Set endpoint = "http://127.0.0.1:11434/v1" or "https://api.anthropic.com/v1/messages".`)
 			}
 			if out.Model == "" {
-				return ClassifierConfig{}, errors.New(`classifier.judge = "model" requires classifier.model. Try: set model = "qwen2.5:7b" or "claude-haiku-4-5"`)
+				return ClassifierConfig{}, errors.New(`classifier.judge = "model" requires classifier.model. Try: Set model = "qwen2.5:7b" or "claude-haiku-4-5".`)
 			}
 		case ClassifierJudgeCommand:
 			if out.Command == "" {
-				return ClassifierConfig{}, errors.New(`classifier.judge = "command" requires classifier.command. Try: set command to the path of a judge program on the host`)
+				return ClassifierConfig{}, errors.New(`classifier.judge = "command" requires classifier.command. Try: Set command to the path of a judge program on the host.`)
 			}
 		}
 	}

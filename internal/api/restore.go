@@ -14,11 +14,16 @@ type RestoreResult struct {
 }
 
 // Text is the result as `host restore` and the boot-time restore print
-// it: one line, and the hint on a line of its own.
+// it: one line, and the hint on a line of its own. Every interpolated field
+// is cleaned so terminal control sequences (including RIS) are never emitted.
 func (r RestoreResult) Text() string {
-	s := fmt.Sprintf("%-10s %-20s %-9s %s\n", r.ID, r.Name, r.Action, r.Why)
-	if r.Hint != "" {
-		s += "    Try: " + r.Hint + "\n"
+	id := CleanText(r.ID, 64)
+	name := CleanText(r.Name, 256)
+	action := CleanText(r.Action, 64)
+	why := CleanText(r.Why, 512)
+	s := fmt.Sprintf("%-10s %-20s %-9s %s\n", id, name, action, why)
+	if hint := CleanText(r.Hint, 512); hint != "" {
+		s += "    Try: " + hint + "\n"
 	}
 	return s
 }

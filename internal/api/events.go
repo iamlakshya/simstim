@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -131,10 +132,14 @@ func ParseRunDuration(raw string) (time.Duration, error) {
 	}
 	if strings.HasSuffix(s, "d") && !strings.ContainsAny(s[:len(s)-1], "hmsuµn") {
 		n, err := strconv.ParseFloat(strings.TrimSuffix(s, "d"), 64)
-		if err != nil || n <= 0 || n > 3650 {
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n <= 0 || n > 3650 {
 			return 0, fmt.Errorf("%q is not a positive duration such as 1m, 4h or 7d", raw)
 		}
-		return time.Duration(n * float64(24*time.Hour)), nil
+		d := time.Duration(n * float64(24*time.Hour))
+		if d <= 0 {
+			return 0, fmt.Errorf("%q is not a positive duration such as 1m, 4h or 7d", raw)
+		}
+		return d, nil
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil || d <= 0 {

@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 // CheckPackageManagers validates sandbox.package_managers and returns a
@@ -201,7 +202,7 @@ func CheckSandboxKeep(keep []string) ([]string, error) {
 	}
 	out := make([]string, 0, len(keep))
 	for _, raw := range keep {
-		clean, err := api.CheckKeepPath(raw)
+		clean, err := sandbox.CheckKeepPath(raw)
 		if err != nil {
 			return nil, &UserError{
 				Msg:  err.Error(),

@@ -13,6 +13,9 @@ import (
 	"sync"
 
 	tomlv2 "github.com/pelletier/go-toml/v2"
+
+	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 //go:embed caches.toml
@@ -31,21 +34,10 @@ type cachesFile struct {
 	Caches []CacheEntry `toml:"caches"`
 }
 
-// refusedStartupPaths lists shell startup, hook and git config paths that must
-// never persist across sandbox restarts (isolation spec 6.11, 7.1, 17.5).
-var refusedStartupPaths = []string{
-	".bashrc",
-	".profile",
-	".bash_profile",
-	".bash_login",
-	".bash_logout",
-	".zshrc",
-	".zprofile",
-	".zshenv",
-	".zlogin",
-	".zlogout",
-	".claude/settings.json",
-	".claude/settings.local.json",
+// refusedGitConfigPaths lists git configuration paths that must never persist
+// as package caches (isolation spec 6.11, 7.1, 17.5). Shell startup files come
+// from internal/api and agent hook files from internal/agents.
+var refusedGitConfigPaths = []string{
 	".gitconfig",
 	".config/git",
 }
@@ -159,7 +151,10 @@ func ValidateCachePath(rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, root := range refusedStartupPaths {
+	if api.IsRefusedStartupPath(clean) || agents.IsRefusedPersistPath(clean) {
+		return "", fmt.Errorf("cache path %q is a startup or hook file and cannot be kept. Try: list package or build cache folders only", rel)
+	}
+	for _, root := range refusedGitConfigPaths {
 		if hasPrefixPath(clean, root) {
 			return "", fmt.Errorf("cache path %q is a startup or hook file and cannot be kept. Try: list package or build cache folders only", rel)
 		}
@@ -186,7 +181,10 @@ func ValidateCachePath(rel string) (string, error) {
 }
 
 func refusedAncestorOf(clean string) string {
-	for _, list := range [][]string{refusedStartupPaths, refusedExecRoots, refusedCredentialRoots} {
+	if child, ok := OverlapsRefusedPersistPath(clean); ok {
+		return child
+	}
+	for _, list := range [][]string{refusedGitConfigPaths, refusedExecRoots, refusedCredentialRoots} {
 		for _, entry := range list {
 			if hasPrefixPath(entry, clean) {
 				return entry

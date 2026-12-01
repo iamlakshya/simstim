@@ -99,6 +99,9 @@ func ReadExecStream(r io.Reader, stdout, stderr io.Writer) (int, error) {
 		n := binary.LittleEndian.Uint32(hdr[1:])
 		switch tag {
 		case ExecRecordExit:
+			if n > 255 {
+				return 125, fmt.Errorf("exec stream exit code %d exceeds 255", n)
+			}
 			return int(n), nil
 		case ExecRecordStdout:
 			var err error
@@ -140,30 +143,33 @@ func readExecChunk(r io.Reader, n uint32, buf []byte, dst io.Writer) ([]byte, er
 	return buf, nil
 }
 
-// refusedKeepPaths lists shell startup and hook files that [sandbox] keep
-// refuses so a dropper cannot persist across sandbox starts (spec 6.11, 7.1).
-var refusedKeepPaths = map[string]bool{
-	".bashrc":                     true,
-	".bash_profile":               true,
-	".bash_login":                 true,
-	".bash_logout":                true,
-	".profile":                    true,
-	".zshrc":                      true,
-	".zprofile":                   true,
-	".zshenv":                     true,
-	".zlogin":                     true,
-	".zlogout":                    true,
-	".kshrc":                      true,
-	".cshrc":                      true,
-	".tcshrc":                     true,
-	".login":                      true,
-	".config/fish/config.fish":    true,
-	".claude/settings.json":       true,
-	".claude/settings.local.json": true,
+// refusedShellStartupPaths lists shell startup and logout files that must not
+// be mirrored or persisted across sandbox starts (spec 6.11, 7.1). Agent-owned
+// hook config files are declared in internal/agents and enforced alongside this
+// table by internal/sandbox.
+var refusedShellStartupPaths = map[string]bool{
+	".bashrc":                  true,
+	".bash_profile":            true,
+	".bash_login":              true,
+	".bash_logout":             true,
+	".profile":                 true,
+	".zshrc":                   true,
+	".zprofile":                true,
+	".zshenv":                  true,
+	".zlogin":                  true,
+	".zlogout":                 true,
+	".kshrc":                   true,
+	".cshrc":                   true,
+	".tcshrc":                  true,
+	".login":                   true,
+	".config/fish/config.fish": true,
 }
 
-// CheckKeepPath validates one [sandbox] keep entry and returns its normalized
-// relative path under /home/agent, or an error describing why it is refused.
+// CheckKeepPath validates one [sandbox] keep entry against POSIX relative path
+// rules and shell startup files, returning its normalized relative path under
+// /home/agent. Callers validating user-facing sandbox configuration should use
+// sandbox.CheckKeepPath to also enforce agent-specific hook files from
+// internal/agents.
 func CheckKeepPath(raw string) (string, error) {
 	if raw == "" || strings.TrimSpace(raw) != raw {
 		return "", fmt.Errorf("sandbox.keep entry %q must be a relative file path under the home folder", raw)
@@ -179,30 +185,30 @@ func CheckKeepPath(raw string) (string, error) {
 		return "", fmt.Errorf("sandbox.keep refuses %q: path escapes the home folder", raw)
 	}
 	if IsRefusedStartupPath(clean) {
-		return "", fmt.Errorf("sandbox.keep refuses %q because shells or agents run it on start", clean)
+		return "", fmt.Errorf("sandbox.keep refuses %q because shells run it on start", clean)
 	}
 	return clean, nil
 }
 
 // IsRefusedStartupPath reports whether clean (a cleaned POSIX relative path
-// under the guest home) names a shell or agent startup/hook file that must not
-// persist across sandbox starts.
+// under the guest home) names a shell startup or logout file that must not
+// persist across sandbox starts or be mirrored from the laptop.
 func IsRefusedStartupPath(clean string) bool {
-	if refusedKeepPaths[clean] {
+	if refusedShellStartupPaths[clean] {
 		return true
 	}
 	return clean == ".config/fish/conf.d" || strings.HasPrefix(clean, ".config/fish/conf.d/")
 }
 
-// OverlapsRefusedStartupPath reports whether clean is a refused startup path,
-// lies inside a refused startup directory (such as .config/fish/conf.d), or is
-// an ancestor directory containing a refused startup path (such as .claude or
+// OverlapsRefusedStartupPath reports whether clean is a refused shell startup
+// path, lies inside a refused startup directory (such as .config/fish/conf.d),
+// or is an ancestor directory containing a refused startup path (such as
 // .config). When true, it returns the matching startup path.
 func OverlapsRefusedStartupPath(clean string) (string, bool) {
 	if clean == "" || clean == "." {
 		return "", false
 	}
-	if refusedKeepPaths[clean] {
+	if refusedShellStartupPaths[clean] {
 		return clean, true
 	}
 	const fishConfD = ".config/fish/conf.d"
@@ -210,7 +216,7 @@ func OverlapsRefusedStartupPath(clean string) (string, bool) {
 		return fishConfD, true
 	}
 	prefix := clean + "/"
-	for p := range refusedKeepPaths {
+	for p := range refusedShellStartupPaths {
 		if strings.HasPrefix(p, prefix) || strings.HasPrefix(clean, p+"/") {
 			return p, true
 		}

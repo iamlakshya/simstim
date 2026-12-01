@@ -173,6 +173,35 @@ func TestLevelsFor(t *testing.T) {
 			wantAfter: LevelNone,
 		},
 		{
+			name: "failed gvisor probe overrides coarse prerequisites for now",
+			probe: CapProbe{
+				OS: "linux", Arch: "amd64", Kernel: "6.12.0",
+				Bwrap: true, UserNS: true, LandlockABI: 6, Seccomp: true,
+				Walls: []WallProbe{
+					{Driver: "gvisor", Level: LevelGVisor, OK: false, Reason: "runsc smoke test failed"},
+					{Driver: "process", Level: LevelProcess, OK: true},
+				},
+			},
+			runtime:   gvisorRuntime,
+			wantNow:   LevelProcess,
+			wantAfter: LevelGVisor,
+		},
+		{
+			name: "failed microvm probe overrides usable kvm for now",
+			probe: CapProbe{
+				OS: "linux", Arch: "amd64", Kernel: "6.12.0",
+				KVM:   KVM{Present: true, Usable: true},
+				Bwrap: true, UserNS: true, LandlockABI: 6, Seccomp: true,
+				Walls: []WallProbe{
+					{Driver: "chv", Level: LevelMicroVM, OK: false, Reason: "vmm probe failed"},
+					{Driver: "process", Level: LevelProcess, OK: true},
+				},
+			},
+			runtime:   chvRuntime,
+			wantNow:   LevelProcess,
+			wantAfter: LevelMicroVM,
+		},
+		{
 			name: "non-linux host",
 			probe: CapProbe{
 				OS: "darwin", Arch: "arm64",
