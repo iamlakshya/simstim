@@ -381,7 +381,7 @@ func startForkChild(child *Manifest, secrets map[string]api.Secret) (*SessionInf
 		return nil, startFailedError(err)
 	}
 	if err := deliverSecrets(child.ID, secrets); err != nil {
-		_ = deleteSession(child.ID, nil, &DeleteResult{})
+		stopForkHolder(child.ID, child)
 		return nil, secretsFailed(err)
 	}
 	timeout := forkWaitStartTimeoutFunc(child)

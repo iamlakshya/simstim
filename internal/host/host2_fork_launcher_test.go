@@ -16,7 +16,16 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
+
+func freeTestLauncherSlots() []LauncherSlotInfo {
+	slots := make([]LauncherSlotInfo, launch.SlotCount)
+	for i := range slots {
+		slots[i] = LauncherSlotInfo{Slot: launch.SlotAccountName(i + 1), Index: i + 1}
+	}
+	return slots
+}
 
 func TestHost2CheckSlotAdmissionCountsStartingMicroVMs(t *testing.T) {
 	home := t.TempDir()
@@ -101,11 +110,7 @@ func TestHost2ForkOwnAccountCleanupCallsLauncherDestroyAndKeepsDirOnDestroyError
 			defer mu.Unlock()
 			switch env.Op {
 			case launch.OpSlots:
-				slots := make([]LauncherSlotInfo, launch.SlotCount)
-				for i := range slots {
-					slots[i] = LauncherSlotInfo{Slot: launch.SlotAccountName(i + 1), Index: i + 1}
-				}
-				return LauncherResp{OK: true, Slots: slots}, nil
+				return LauncherResp{OK: true, Slots: freeTestLauncherSlots()}, nil
 			case launch.OpCopy:
 				copyCount++
 				copied = append(copied, env.To)
@@ -164,11 +169,7 @@ func TestHost2ForkOwnAccountCleanupCallsLauncherDestroyAndKeepsDirOnDestroyError
 			_ = json.Unmarshal(reqLine, &env)
 			switch env.Op {
 			case launch.OpSlots:
-				slots := make([]LauncherSlotInfo, launch.SlotCount)
-				for i := range slots {
-					slots[i] = LauncherSlotInfo{Slot: launch.SlotAccountName(i + 1), Index: i + 1}
-				}
-				return LauncherResp{OK: true, Slots: slots}, nil
+				return LauncherResp{OK: true, Slots: freeTestLauncherSlots()}, nil
 			case launch.OpCopy:
 				return LauncherResp{OK: true}, nil
 			case launch.OpDestroy:
@@ -216,6 +217,116 @@ func TestHost2ForkOwnAccountCleanupCallsLauncherDestroyAndKeepsDirOnDestroyError
 		}
 		if len(entries) != 2 {
 			t.Fatalf("session dirs = %d, want 2 (parent + orphaned child manifest preserved)", len(entries))
+		}
+	})
+
+	t.Run("deliver_secrets_failure_destroys_slot_once_and_keeps_dir_on_destroy_error", func(t *testing.T) {
+		for _, failDestroy := range []bool{false, true} {
+			name := "destroy_ok"
+			if failDestroy {
+				name = "destroy_err"
+			}
+			t.Run(name, func(t *testing.T) {
+				home := testhome.TempDir(t, "fk")
+				t.Setenv("HOME", home)
+				t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+				t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+				t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+
+				var mu sync.Mutex
+				destroyCalls := map[string]int{}
+				restore := SetSeparateAccountsForTest(true, func(_ context.Context, reqLine []byte, _ io.Reader) (LauncherResp, error) {
+					var env struct {
+						Op      string `json:"op"`
+						Session string `json:"session"`
+					}
+					_ = json.Unmarshal(reqLine, &env)
+					mu.Lock()
+					defer mu.Unlock()
+					switch env.Op {
+					case launch.OpSlots:
+						return LauncherResp{OK: true, Slots: freeTestLauncherSlots()}, nil
+					case launch.OpCopy:
+						return LauncherResp{OK: true}, nil
+					case launch.OpDestroy:
+						destroyCalls[env.Session]++
+						if failDestroy {
+							return LauncherResp{OK: false, Error: "permission denied removing slot disk"}, nil
+						}
+						if destroyCalls[env.Session] > 1 {
+							return LauncherResp{OK: false, Error: "session " + env.Session + " not found"}, nil
+						}
+						return LauncherResp{OK: true}, nil
+					default:
+						return LauncherResp{OK: true}, nil
+					}
+				})
+				defer restore()
+
+				origLimit := admitMemoryLimit
+				admitMemoryLimit = func() int64 { return 16 << 30 }
+				defer func() { admitMemoryLimit = origLimit }()
+
+				var stopped []string
+				origStop := stopForkHolder
+				stopForkHolder = func(id string, _ *Manifest) { stopped = append(stopped, id) }
+				defer func() { stopForkHolder = origStop }()
+
+				// Start succeeds without opening a socket, so deliverSecrets fails immediately.
+				origSup := startSupervisor
+				startSupervisor = func(*Manifest) error { return nil }
+				defer func() { startSupervisor = origSup }()
+
+				parent := &Manifest{
+					Schema: 1, ID: "parn7345", Name: "vm-sec", Cwd: "/work",
+					Limits:  Limits{MemoryMax: 1 << 30},
+					Status:  Status{State: StateStopped, Since: time.Now().UTC()},
+					Agent:   AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+					Secrets: []string{"API_KEY"},
+					Wall:    &WallRecord{Level: api.LevelMicroVM, Driver: "chv", OwnAccount: true, WorkspaceGuest: "/work"},
+				}
+				if err := parent.Save(); err != nil {
+					t.Fatal(err)
+				}
+
+				_, err := Fork(api.ForkArgs{
+					ID:      parent.ID,
+					Secrets: map[string]api.Secret{"API_KEY": api.Secret("sk-test-secret")},
+				})
+				if err == nil {
+					t.Fatal("expected Fork error when deliverSecrets fails")
+				}
+				if len(stopped) != 1 {
+					t.Fatalf("stopForkHolder calls = %v, want 1", stopped)
+				}
+				cid := stopped[0]
+				if got := destroyCalls[cid]; got != 1 {
+					t.Fatalf("LauncherDestroy calls for %s = %d, want exactly 1", cid, got)
+				}
+				entries, rerr := os.ReadDir(paths.SessionsDir())
+				if rerr != nil {
+					t.Fatal(rerr)
+				}
+				if failDestroy {
+					if !strings.Contains(err.Error(), "cleanup failed") || !strings.Contains(err.Error(), "permission denied") {
+						t.Fatalf("error = %q, want cleanup failure detail surfaced", err.Error())
+					}
+					if len(entries) != 2 {
+						t.Fatalf("session dirs = %d, want 2 (parent + preserved child manifest)", len(entries))
+					}
+				} else {
+					var pe *proto.Error
+					if !errors.As(err, &pe) || pe.Code != "secrets_failed" {
+						t.Fatalf("error = %#v, want secrets_failed proto.Error", err)
+					}
+					if strings.Contains(err.Error(), "cleanup failed") {
+						t.Fatalf("unexpected cleanup failure when single destroy succeeded: %q", err.Error())
+					}
+					if len(entries) != 1 {
+						t.Fatalf("session dirs = %d, want 1 (only parent after child cleanup)", len(entries))
+					}
+				}
+			})
 		}
 	})
 }
