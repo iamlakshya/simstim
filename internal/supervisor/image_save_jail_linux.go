@@ -25,6 +25,7 @@ import (
 const (
 	maxSaveConverterStdout = 16 << 20
 	maxSaveConverterStderr = 64 << 10
+	saveTarDrainGrace      = 2 * time.Second
 )
 
 type converterReply struct {
@@ -151,14 +152,43 @@ func runJailedSaveConverter(
 	if waitErr != nil && scopeUnit != "" {
 		host.StopScope(ctx, scopeUnit)
 	}
-	if tarStream != nil {
-		_ = tarStream.Close()
-	}
-	copyErr := <-copyDone
+	copyErr := finishSaveTarCopy(ctx, tarStream, copyDone, waitErr, saveTarDrainGrace)
 	<-writeDone
 
 	stopped := sessionStopped != nil && sessionStopped()
 	return decodeSaveConverterResult(ctx, stdout.Bytes(), stderr.String(), waitErr, copyErr, cfg.Ref, hostLabel, stopped)
+}
+
+// finishSaveTarCopy joins the tarStream -> converter stdin copy goroutine
+// without turning a valid stream's pending FIN into net.ErrClosed. Go's
+// archive/tar.Reader returns io.EOF right after the two 512-byte zero blocks
+// before observing stdin EOF, so on a clean converter exit (waitErr == nil)
+// wait up to grace (or ctx.Done()) for copyDone before closing tarStream.
+func finishSaveTarCopy(ctx context.Context, tarStream io.ReadCloser, copyDone <-chan error, waitErr error, grace time.Duration) error {
+	if tarStream != nil {
+		defer func() { _ = tarStream.Close() }()
+	}
+	if waitErr == nil && tarStream != nil {
+		if grace <= 0 {
+			grace = saveTarDrainGrace
+		}
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case err := <-copyDone:
+			return err
+		case <-ctx.Done():
+			_ = tarStream.Close()
+			return <-copyDone
+		case <-timer.C:
+			_ = tarStream.Close()
+			return <-copyDone
+		}
+	}
+	if tarStream != nil {
+		_ = tarStream.Close()
+	}
+	return <-copyDone
 }
 
 func decodeSaveConverterResult(ctx context.Context, stdoutBytes []byte, stderrText string, waitErr, copyErr error, ref, hostLabel string, stopped bool) (image.SaveMeta, error) {
