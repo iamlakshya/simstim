@@ -99,23 +99,27 @@ func (e *Engine) DecideDNS(rawHost string) Decision {
 	if s.isGatewayHost(host) {
 		return Decision{Action: ActionDeny, Rule: "gateway:" + host, Why: "model host uses gateway route"}
 	}
-	if r, ok := matchAllowedHost(s, s.allows, host); ok {
+	now := e.now()
+	if r, ok := matchActiveAllowedHost(s, s.allows, host, now); ok {
 		return Decision{Action: ActionAllow, Rule: "allow:" + r.Raw}
 	}
-	if r, ok := matchActiveAllowedHost(s, s.grants, host, e.now()); ok {
+	if r, ok := matchActiveAllowedHost(s, s.grants, host, now); ok {
 		return Decision{Action: ActionAllow, Rule: "grant:" + r.Raw}
 	}
-	if _, ok := matchAllowedHost(s, s.agentRules, host); ok {
+	if _, ok := matchActiveAllowedHost(s, s.agentRules, host, now); ok {
 		return Decision{Action: ActionAllow, Rule: "agent:" + s.agent}
 	}
 	if s.preset == PresetOpen {
 		return Decision{Action: ActionAllow, Rule: "preset:open"}
 	}
-	if _, ok := matchAllowedHost(s, s.presetList, host); ok {
+	if _, ok := matchActiveAllowedHost(s, s.presetList, host, now); ok {
 		return Decision{Action: ActionAllow, Rule: "preset:" + string(s.preset)}
 	}
 	if pg, ok := s.matchPushHost(host); ok {
 		return Decision{Action: ActionAllow, Rule: "push:" + pg.canonical}
+	}
+	if r, ok := matchActiveAllowedHost(s, e.activeOnceRules(), host, now); ok {
+		return Decision{Action: ActionAllow, Rule: "once:" + r.Raw}
 	}
 	if s.unknown == UnknownAllow {
 		return Decision{Action: ActionAllow, Rule: "unknown:allow"}

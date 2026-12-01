@@ -62,26 +62,6 @@ func matchHostOnlyDeny(rules []rule, host string) (rule, bool) {
 	return rule{}, false
 }
 
-func matchAllowedHost(s *policySnapshot, list []rule, host string) (rule, bool) {
-	for _, r := range list {
-		if !r.MatchesHost(host) {
-			continue
-		}
-		port := r.Port
-		if port == 0 {
-			port = 443
-		}
-		if _, denied := matchWholeHostRule(s.locks, host, port); denied {
-			continue
-		}
-		if _, denied := matchWholeHostRule(s.denies, host, port); denied {
-			continue
-		}
-		return r, true
-	}
-	return rule{}, false
-}
-
 func matchesAnyLock(locks []rule, candidate rule) (bool, string) {
 	return grant.MatchesAnyNetLock(locks, candidate)
 }

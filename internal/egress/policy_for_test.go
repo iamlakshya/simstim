@@ -123,6 +123,47 @@ network.deny = ["locked.example.com"]
 	}
 }
 
+func TestDecideDNSAllowsOnceWithoutConsuming(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "box/dns-once",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{
+			Unknown: UnknownDeny,
+			Deny:    []string{"denied.example.com:8443"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if dec := eng.DecideDNS("once-dns.example.com"); dec.Action != ActionDeny {
+		t.Fatalf("before AllowOnce DecideDNS = %+v, want deny", dec)
+	}
+	if err := eng.AllowOnce("once-dns.example.com", 1); err != nil {
+		t.Fatalf("AllowOnce: %v", err)
+	}
+	// Repeated DNS lookups must allow without consuming the single --once grant.
+	for i := range 2 {
+		if dec := eng.DecideDNS("once-dns.example.com"); dec.Action != ActionAllow || dec.Rule != "once:once-dns.example.com" {
+			t.Fatalf("DecideDNS lookup %d = %+v, want allow once:once-dns.example.com", i, dec)
+		}
+	}
+	// The actual flow still consumes the single use.
+	if dec := eng.DecideForFlow(Request{Host: "once-dns.example.com", Port: 443}); dec.Action != ActionAllow {
+		t.Fatalf("DecideForFlow after DecideDNS = %+v, want allow", dec)
+	}
+	if dec := eng.DecideDNS("once-dns.example.com"); dec.Action != ActionDeny {
+		t.Fatalf("DecideDNS after flow consumption = %+v, want deny", dec)
+	}
+
+	// Port-specific deny still beats a --once grant on that same port.
+	if err := eng.AllowOnce("denied.example.com:8443", 1); err != nil {
+		t.Fatalf("AllowOnce denied port: %v", err)
+	}
+	if dec := eng.DecideDNS("denied.example.com"); dec.Action != ActionDeny {
+		t.Fatalf("DecideDNS on denied host:port = %+v, want deny", dec)
+	}
+}
+
 func TestGrantPresetAndEgressTOMLParity(t *testing.T) {
 	if got, want := grant.PresetHosts("balanced"), PresetHosts(PresetBalanced); !slices.Equal(got, want) {
 		t.Fatalf("grant.PresetHosts(balanced) = %v, want %v", got, want)
