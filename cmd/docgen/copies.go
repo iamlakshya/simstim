@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -178,6 +177,9 @@ func writeCopies(public *os.Root, pages []page, entries map[string]entry, byURL 
 	copies := copyMap(byURL)
 	for _, p := range pages {
 		v := viewOf(copyLinks(p.md, p.src, p.url, copies, repo))
+		if v.frontErr != nil {
+			return fmt.Errorf("%s: %w", p.src, v.frontErr)
+		}
 		text := "# " + v.title + "\n\n" + strings.TrimLeft(v.body, "\n")
 		if err := writeIn(public, strings.TrimPrefix(copyURL(p.url), "/"), []byte(text)); err != nil {
 			return err
@@ -283,12 +285,4 @@ func tabOf(nav []tab, url string) int {
 		}
 	}
 	return -1
-}
-
-// unquote reads a front matter value written by quote, or a plain one.
-func unquote(s string) string {
-	if u, err := strconv.Unquote(s); err == nil {
-		return u
-	}
-	return strings.Trim(s, `"'`)
 }

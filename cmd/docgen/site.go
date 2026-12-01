@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +10,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"go.yaml.in/yaml/v3"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -125,6 +122,9 @@ func sitePages(docs, out, repo, siteURL string) error {
 	entries := make(map[string]entry, len(all))
 	for _, p := range all {
 		v := viewOf(rewriteLinks(p.md, p.src, p.url, byURL, repo))
+		if v.frontErr != nil {
+			return fmt.Errorf("%s: %w", p.src, v.frontErr)
+		}
 		entries[p.url] = entry{title: v.title, desc: describe(v.body)}
 		if p.dst == "" {
 			continue // the landing page
@@ -208,157 +208,6 @@ func add(pages *[]page, src, dst, md string) error {
 	}
 	*pages = append(*pages, page{src: src, dst: dst, url: url, md: md})
 	return nil
-}
-
-// view is a page as the site shows it. It holds the front matter that the
-// page keeps (apart from the Hugo-only weight), its title from the front
-// matter or the first "# " heading, and its body without that heading,
-// since the site prints the title.
-type view struct {
-	keep  []string
-	title string
-	body  string
-}
-
-// viewOf splits a page's Markdown into its view.
-func viewOf(md string) view {
-	var v view
-	if strings.HasPrefix(md, "---\n") {
-		if end := strings.Index(md[4:], "\n---\n"); end >= 0 {
-			for _, l := range strings.Split(md[4:4+end], "\n") {
-				if t, ok := strings.CutPrefix(l, "title:"); ok {
-					v.title = unquote(strings.TrimSpace(t))
-				} else if !strings.HasPrefix(l, "weight:") {
-					v.keep = append(v.keep, l)
-				}
-			}
-			md = md[4+end+5:]
-		}
-	}
-	title, body := splitTitle(md)
-	if v.title == "" {
-		v.title = title
-	}
-	v.body = body
-	return v
-}
-
-// withFrontMatter gives a page the front matter the site needs: its title,
-// a description from its first paragraph (unless already authored), where its
-// source is, where to suggest a change (unless the page is generated or
-// already authored), and a link to its Markdown copy in its head. Existing
-// YAML keys are merged via yaml.Node so no key is ever emitted twice.
-func withFrontMatter(v view, p page, repo string) (string, error) {
-	keep, joined, err := joinHead(v.keep, p.url)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", p.src, err)
-	}
-	root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-	if len(keep) > 0 {
-		var doc yaml.Node
-		if err := yaml.Unmarshal([]byte(strings.Join(keep, "\n")+"\n"), &doc); err != nil {
-			return "", fmt.Errorf("%s: parse front matter: %w", p.src, err)
-		}
-		if len(doc.Content) > 0 && doc.Content[0].Kind == yaml.MappingNode {
-			root = doc.Content[0]
-		}
-	}
-	deleteYAMLKey(root, "weight")
-	if v.title != "" {
-		deleteYAMLKey(root, "title")
-		prependYAMLKey(root, "title", doubleQuotedYAML(v.title))
-	}
-	if !hasYAMLKey(root, "description") {
-		if d := describe(v.body); d != "" {
-			setYAMLKey(root, "description", doubleQuotedYAML(d))
-		}
-	}
-	setYAMLKey(root, "srcPath", doubleQuotedYAML(p.src))
-	generated := strings.HasPrefix(p.src, "docs/reference/") && p.src != "docs/reference/README.md" || p.src == "docs/project/README.md"
-	if generated {
-		setYAMLKey(root, "editUrl", boolYAML(false))
-		setYAMLKey(root, "generated", boolYAML(true))
-	} else if !hasYAMLKey(root, "editUrl") {
-		setYAMLKey(root, "editUrl", doubleQuotedYAML(repo+"/edit/main/"+p.src))
-	}
-	if !joined {
-		setYAMLKey(root, "head", alternateHeadYAML(p.url))
-	}
-	var fm bytes.Buffer
-	fm.WriteString("---\n")
-	enc := yaml.NewEncoder(&fm)
-	enc.SetIndent(2)
-	if err := enc.Encode(root); err != nil {
-		return "", fmt.Errorf("%s: encode front matter: %w", p.src, err)
-	}
-	if err := enc.Close(); err != nil {
-		return "", fmt.Errorf("%s: close front matter encoder: %w", p.src, err)
-	}
-	fm.WriteString("---\n")
-	return fm.String() + strings.TrimLeft(v.body, "\n"), nil
-}
-
-func doubleQuotedYAML(s string) *yaml.Node {
-	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: s}
-}
-
-func boolYAML(b bool) *yaml.Node {
-	v := "false"
-	if b {
-		v = "true"
-	}
-	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: v}
-}
-
-func plainYAML(s string) *yaml.Node {
-	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s}
-}
-
-func alternateHeadYAML(url string) *yaml.Node {
-	attrs := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
-		plainYAML("rel"), plainYAML("alternate"),
-		plainYAML("type"), plainYAML("text/markdown"),
-		plainYAML("href"), doubleQuotedYAML(relURL(url, copyURL(url))),
-	}}
-	item := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
-		plainYAML("tag"), plainYAML("link"),
-		plainYAML("attrs"), attrs,
-	}}
-	return &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{item}}
-}
-
-func hasYAMLKey(m *yaml.Node, key string) bool {
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			return true
-		}
-	}
-	return false
-}
-
-func deleteYAMLKey(m *yaml.Node, key string) {
-	out := m.Content[:0]
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			continue
-		}
-		out = append(out, m.Content[i], m.Content[i+1])
-	}
-	m.Content = out
-}
-
-func setYAMLKey(m *yaml.Node, key string, val *yaml.Node) {
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			m.Content[i+1] = val
-			return
-		}
-	}
-	m.Content = append(m.Content, plainYAML(key), val)
-}
-
-func prependYAMLKey(m *yaml.Node, key string, val *yaml.Node) {
-	m.Content = append([]*yaml.Node{plainYAML(key), val}, m.Content...)
 }
 
 // splitTitle takes a page's first "# " heading outside code as its title.

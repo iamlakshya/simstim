@@ -176,7 +176,7 @@ func flatten(v reflect.Value, prefix string) map[string]string {
 			}
 		case reflect.String:
 			if fv.String() != "" {
-				out[key] = "`\"" + fv.String() + "\"`"
+				out[key] = "`" + quote(fv.String()) + "`"
 			}
 		case reflect.Bool:
 			out[key] = fmt.Sprintf("`%v`", fv.Bool())
@@ -188,7 +188,7 @@ func flatten(v reflect.Value, prefix string) map[string]string {
 					out[key] = fmt.Sprintf("`%v`", elem.Bool())
 				case reflect.String:
 					if elem.String() != "" {
-						out[key] = "`\"" + elem.String() + "\"`"
+						out[key] = "`" + quote(elem.String()) + "`"
 					}
 				case reflect.Int, reflect.Int64:
 					out[key] = fmt.Sprintf("`%d`", elem.Int())
