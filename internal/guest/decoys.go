@@ -50,7 +50,8 @@ func WriteDecoyFiles(rawHome string, files []proto.DecoyFile) error {
 			return fmt.Errorf("guest decoys: %w", err)
 		}
 		if !allowed[clean] {
-			return fmt.Errorf("guest decoys: %q is not a declared decoy path. Try: Update the host helper.", clean)
+			const updateHint = "Update the host helper."
+			return fmt.Errorf("guest decoys: %q is not a declared decoy path. Try: %s", clean, updateHint)
 		}
 		cleanPaths[i] = clean
 	}

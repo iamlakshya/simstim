@@ -79,7 +79,8 @@ func SanitizeMirrorHomeFileData(relPath string, data []byte) ([]byte, error) {
 	var doc map[string]any
 	if err := tomlv2.Unmarshal(data, &doc); err != nil {
 		cleanRel := api.CleanText(relPath, 120)
-		return nil, fmt.Errorf("mirrored TOML setting %q could not be parsed (%w). Try: Fix the TOML syntax in %s.", cleanRel, err, cleanRel)
+		hint := fmt.Sprintf("Fix the TOML syntax in %s.", cleanRel)
+		return nil, fmt.Errorf("mirrored TOML setting %q could not be parsed (%w). Try: %s", cleanRel, err, hint)
 	}
 	if !StripSensitiveTOMLKeys(doc) {
 		return data, nil

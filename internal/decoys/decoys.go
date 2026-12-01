@@ -98,18 +98,20 @@ func Paths() ([]string, error) {
 // ValidateRelPath checks that rel is a clean, relative file path under guest
 // $HOME with no traversal segments.
 func ValidateRelPath(rel string) (string, error) {
+	const useHomeHint = "Use a relative path under home."
+	const noDotsHint = "Avoid empty, dot or parent segments."
 	raw := strings.TrimSpace(rel)
 	if raw == "" || strings.HasPrefix(raw, "/") || strings.Contains(raw, "\\") || strings.ContainsRune(raw, 0) {
-		return "", fmt.Errorf("decoys: invalid decoy path %q. Try: Use a relative path under home.", rel)
+		return "", fmt.Errorf("decoys: invalid decoy path %q. Try: %s", rel, useHomeHint)
 	}
 	for _, seg := range strings.Split(raw, "/") {
 		if seg == "" || seg == "." || seg == ".." {
-			return "", fmt.Errorf("decoys: invalid decoy path %q. Try: Avoid empty, dot or parent segments.", rel)
+			return "", fmt.Errorf("decoys: invalid decoy path %q. Try: %s", rel, noDotsHint)
 		}
 	}
 	clean := path.Clean(raw)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
-		return "", fmt.Errorf("decoys: invalid decoy path %q. Try: Use a relative path under home.", rel)
+		return "", fmt.Errorf("decoys: invalid decoy path %q. Try: %s", rel, useHomeHint)
 	}
 	return clean, nil
 }

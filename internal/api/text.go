@@ -138,3 +138,7 @@ func ValidSessionID(id string) bool {
 	}
 	return true
 }
+
+func hintError(msg, hint string) error {
+	return fmt.Errorf("%s. Try: %s", strings.TrimSuffix(msg, "."), hint)
+}

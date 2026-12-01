@@ -195,7 +195,7 @@ type interruptibleReadCloser struct {
 }
 
 func (r *interruptibleReadCloser) Read(p []byte) (int, error) {
-	return r.r.Read(p)
+	return r.r.Read(p) //nolint:wrapcheck // transparent io.Reader wrapper must preserve io.EOF and underlying read errors
 }
 
 func (r *interruptibleReadCloser) Close() error {
