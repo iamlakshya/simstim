@@ -1,7 +1,6 @@
 package none
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 const maxStderrBytes = 4 << 10
@@ -36,21 +36,21 @@ type Sandbox struct {
 
 	mu          sync.Mutex
 	started     bool
-	exited      bool
 	cmd         *exec.Cmd
-	childPID    int
 	runDir      string
-	stderr      limitedBuffer
+	stderr      *procrun.BoundedBuffer
 	stoppedPIDs []int
 	done        chan struct{}
 	exit        wall.Exit
+	proc        procrun.ProcessGuard
 }
 
 // NewSandbox builds a Sandbox for spec.
 func NewSandbox(spec Spec) *Sandbox {
 	return &Sandbox{
-		spec: spec,
-		done: make(chan struct{}),
+		spec:   spec,
+		stderr: procrun.NewBoundedBuffer(maxStderrBytes),
+		done:   make(chan struct{}),
 	}
 }
 
@@ -64,6 +64,9 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	defer s.mu.Unlock()
 	if s.started {
 		return nil, errors.New("sandbox already started. Try: stop the session first")
+	}
+	if s.stderr == nil {
+		s.stderr = procrun.NewBoundedBuffer(maxStderrBytes)
 	}
 	helperExe := strings.TrimSpace(s.spec.HelperExe)
 	if helperExe == "" {
@@ -83,14 +86,10 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	if err := paths.EnsurePrivateDir(runDir); err != nil {
 		return nil, err
 	}
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	hostFile, guestFile, err := procrun.SocketpairCLOEXEC()
 	if err != nil {
-		return nil, fmt.Errorf("create link socket pair: %w. Try: check open file limits on the host", err)
+		return nil, err
 	}
-	syscall.CloseOnExec(fds[0])
-	syscall.CloseOnExec(fds[1])
-	hostFile := os.NewFile(uintptr(fds[0]), "link-supervisor")
-	guestFile := os.NewFile(uintptr(fds[1]), "link-guest")
 
 	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
@@ -102,7 +101,7 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), helperExe, "wall-init", "--wall", DriverName)
 	cmd.Stdin = devnull
 	cmd.Stdout = devnull
-	cmd.Stderr = &s.stderr
+	cmd.Stderr = s.stderr
 	cmd.ExtraFiles = []*os.File{guestFile}
 	cmd.Env = guestInitEnv(runDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -125,19 +124,18 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 
 	s.started = true
 	s.cmd = cmd
-	s.childPID = cmd.Process.Pid
+	s.proc.SetPID(cmd.Process.Pid)
 	s.runDir = runDir
 	go s.reap(cmd)
 	return conn, nil
 }
 
 func (s *Sandbox) reap(cmd *exec.Cmd) {
-	err := cmd.Wait()
-	ex := exitFrom(err)
+	err := s.proc.Reap(cmd)
+	ex := procrun.ExitFrom(err)
 	s.mu.Lock()
 	s.exit = ex
-	s.exited = true
-	s.childPID = 0
+	s.cmd = nil
 	s.mu.Unlock()
 	close(s.done)
 }
@@ -150,12 +148,11 @@ func (s *Sandbox) Stop(ctx context.Context, grace time.Duration) error {
 	default:
 	}
 	s.mu.Lock()
-	if !s.started || s.exited || s.cmd == nil || s.cmd.Process == nil {
-		s.mu.Unlock()
-		return nil
-	}
 	cmd := s.cmd
 	s.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
+		return nil
+	}
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	if grace <= 0 {
 		grace = 5 * time.Second
@@ -181,17 +178,15 @@ func (s *Sandbox) Kill() error {
 	default:
 	}
 	s.mu.Lock()
-	if !s.started || s.exited || s.childPID <= 0 {
-		started := s.started
-		s.mu.Unlock()
-		if started {
-			<-s.done
-		}
+	started := s.started
+	s.mu.Unlock()
+	if !started {
 		return nil
 	}
-	pid := s.childPID
-	s.mu.Unlock()
-	wall.KillProcessTree(pid)
+	_, _ = s.proc.WithLivePID(s.done, func(pid int) error {
+		wall.KillProcessTree(pid)
+		return nil
+	})
 	<-s.done
 	return nil
 }
@@ -235,20 +230,25 @@ func (s *Sandbox) Freeze(ctx context.Context) error {
 	default:
 	}
 	s.mu.Lock()
-	if !s.started || s.exited || s.childPID <= 0 {
-		s.mu.Unlock()
+	started := s.started
+	s.mu.Unlock()
+	if !started {
 		return errors.New("sandbox has already exited")
 	}
-	pid := s.childPID
-	s.mu.Unlock()
-	stopped, err := wall.FreezeProcessTree(ctx, pid)
+	var stopped []int
+	ran, err := s.proc.WithLivePID(s.done, func(pid int) error {
+		var ferr error
+		stopped, ferr = wall.FreezeProcessTree(ctx, pid)
+		return ferr
+	})
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	if !s.exited {
-		s.stoppedPIDs = stopped
+	if !ran {
+		return errors.New("sandbox has already exited")
 	}
+	s.mu.Lock()
+	s.stoppedPIDs = stopped
 	s.mu.Unlock()
 	return nil
 }
@@ -258,24 +258,23 @@ func (s *Sandbox) Thaw() error {
 	s.mu.Lock()
 	stopped := s.stoppedPIDs
 	s.stoppedPIDs = nil
-	exited := s.exited
-	pid := s.childPID
 	s.mu.Unlock()
-	if exited || pid <= 0 {
-		return nil
-	}
-	return wall.ThawProcessTree(pid, stopped)
+	_, err := s.proc.WithLivePID(s.done, func(pid int) error {
+		return wall.ThawProcessTree(pid, stopped)
+	})
+	return err
 }
 
-// ChildPID returns the guest init process ID, or 0 before Start.
+// ChildPID returns the guest init process ID, or 0 before Start or after exit.
 func (s *Sandbox) ChildPID() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.childPID
+	return s.proc.PID()
 }
 
 // Stderr returns bounded stderr captured from guest init for diagnostics.
 func (s *Sandbox) Stderr() string {
+	if s.stderr == nil {
+		return ""
+	}
 	return strings.TrimSpace(s.stderr.String())
 }
 
@@ -293,43 +292,4 @@ func guestInitEnv(runDir string) []string {
 		}
 	}
 	return env
-}
-
-func exitFrom(err error) wall.Exit {
-	if err == nil {
-		return wall.Exit{}
-	}
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) {
-		return wall.Exit{Code: 1, Err: err}
-	}
-	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return wall.Exit{Code: 128 + int(ws.Signal()), Signal: ws.Signal().String(), Err: err}
-	}
-	return wall.Exit{Code: ee.ExitCode(), Err: err}
-}
-
-type limitedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	rem := maxStderrBytes - b.buf.Len()
-	if rem > 0 {
-		if len(p) > rem {
-			_, _ = b.buf.Write(p[:rem])
-		} else {
-			_, _ = b.buf.Write(p)
-		}
-	}
-	return len(p), nil
-}
-
-func (b *limitedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }

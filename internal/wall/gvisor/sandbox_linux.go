@@ -18,6 +18,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // Sandbox runs one session's guest init inside upstream runsc (gVisor Sentry)
@@ -33,12 +34,13 @@ type Sandbox struct {
 	bundleDir   string
 	containerID string
 	cmd         *exec.Cmd
-	cgroup      *wall.ChildCgroup
+	cgroup      procrun.CgroupController
 	stoppedPIDs []int
 	exited      chan struct{}
 	done        chan struct{}
 	exit        wall.Exit
-	stderr      lockedBuf
+	proc        procrun.ProcessGuard
+	stderr      procrun.BoundedBuffer
 }
 
 // NewSandbox creates an unstarted gVisor wall sandbox for spec.
@@ -86,14 +88,10 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	hostFile, guestFile, err := procrun.SocketpairCLOEXEC()
 	if err != nil {
-		return nil, fmt.Errorf("create link socket pair: %w. Try: check open file limits on the host", err)
+		return nil, err
 	}
-	syscall.CloseOnExec(fds[0])
-	syscall.CloseOnExec(fds[1])
-	hostFile := os.NewFile(uintptr(fds[0]), "link-supervisor")
-	guestFile := os.NewFile(uintptr(fds[1]), "link-guest")
 
 	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
@@ -102,39 +100,21 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, fmt.Errorf("open /dev/null: %w", err)
 	}
 
-	cg, _ := wall.PrepareChildCgroup("sandbox-" + containerIDFor(s.spec.SessionID))
+	cg, _ := wall.PrepareChildCgroup("sandbox-" + cid)
 	runCtx := context.WithoutCancel(ctx)
-	cmd := exec.CommandContext(runCtx, runscPath, args...)
-	cmd.Stdin = devnull
-	cmd.Stdout = devnull
-	cmd.Stderr = &s.stderr
-	cmd.ExtraFiles = []*os.File{guestFile}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if cg != nil && cg.FD() >= 0 {
-		cmd.SysProcAttr.UseCgroupFD = true
-		cmd.SysProcAttr.CgroupFD = cg.FD()
-	}
-
-	startErr := cmd.Start()
-	if startErr != nil && cg != nil && cmd.SysProcAttr.UseCgroupFD {
-		cg.CloseFD()
-		cmd = exec.CommandContext(runCtx, runscPath, args...)
-		cmd.Stdin = devnull
-		cmd.Stdout = devnull
-		cmd.Stderr = &s.stderr
-		cmd.ExtraFiles = []*os.File{guestFile}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		startErr = cmd.Start()
-		if startErr == nil {
-			if err := cg.AddPID(cmd.Process.Pid); err != nil {
-				_ = cg.Remove()
-				cg = nil
-			}
+	cmd, cg, startErr := procrun.StartWithCgroup("runsc", func(useCgroup bool) *exec.Cmd {
+		c := exec.CommandContext(runCtx, runscPath, args...)
+		c.Stdin = devnull
+		c.Stdout = devnull
+		c.Stderr = &s.stderr
+		c.ExtraFiles = []*os.File{guestFile}
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if useCgroup && cg != nil && cg.FD() >= 0 {
+			c.SysProcAttr.UseCgroupFD = true
+			c.SysProcAttr.CgroupFD = cg.FD()
 		}
-	}
-	if cg != nil {
-		cg.CloseFD()
-	}
+		return c
+	}, cg)
 	_ = devnull.Close()
 	_ = guestFile.Close()
 	if startErr != nil {
@@ -158,7 +138,10 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	s.bundleDir = bundleDir
 	s.containerID = cid
 	s.cmd = cmd
-	s.cgroup = cg
+	s.proc.SetPID(cmd.Process.Pid)
+	if cg != nil {
+		s.cgroup = cg
+	}
 	go s.reap(runCtx, cmd, runscPath, rootDir, cid)
 	return conn, nil
 }
@@ -171,15 +154,16 @@ func (s *Sandbox) resolveRunsc() (string, error) {
 }
 
 func (s *Sandbox) reap(ctx context.Context, cmd *exec.Cmd, runscPath, rootDir, cid string) {
-	err := cmd.Wait()
+	err := s.proc.Reap(cmd)
 	close(s.exited)
-	ex := exitFrom(err)
+	ex := procrun.ExitFrom(err)
 	// Ensure no stale container directory lingers in rootDir after exit.
 	dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	_ = exec.CommandContext(dctx, runscPath, DeleteArgs(rootDir, cid)...).Run()
 	cancel()
 	s.mu.Lock()
 	s.exit = ex
+	s.cmd = nil
 	s.mu.Unlock()
 	close(s.done)
 }
@@ -247,12 +231,12 @@ func (s *Sandbox) killWithContext(ctx context.Context) error {
 	default:
 	}
 	s.mu.Lock()
-	cmd := s.cmd
+	started := s.started
 	runscPath := s.runscPath
 	rootDir := s.rootDir
 	cid := s.containerID
 	s.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
+	if !started {
 		return nil
 	}
 	select {
@@ -264,11 +248,9 @@ func (s *Sandbox) killWithContext(ctx context.Context) error {
 	kctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	_ = exec.CommandContext(kctx, runscPath, KillArgs(rootDir, cid, "KILL")...).Run()
 	cancel()
-	select {
-	case <-s.exited:
-	default:
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
+	_, _ = s.proc.WithLivePID(s.exited, func(pid int) error {
+		return syscall.Kill(-pid, syscall.SIGKILL)
+	})
 	<-s.done
 	return nil
 }
@@ -292,19 +274,32 @@ func (s *Sandbox) Abilities() wall.Abilities {
 // Freeze pauses every process inside the gVisor sandbox via its delegated child
 // cgroup (or process-tree SIGSTOP fallback).
 func (s *Sandbox) Freeze(ctx context.Context) error {
+	select {
+	case <-s.exited:
+		return errors.New("sandbox has already exited")
+	default:
+	}
 	s.mu.Lock()
 	cg := s.cgroup
-	var pid int
-	if s.cmd != nil && s.cmd.Process != nil {
-		pid = s.cmd.Process.Pid
-	}
+	started := s.started
 	s.mu.Unlock()
-	if cg != nil {
-		return cg.Freeze(ctx)
+	if !started {
+		return errors.New("sandbox has not started")
 	}
-	stopped, err := wall.FreezeProcessTree(ctx, pid)
+	if cg != nil {
+		return procrun.FreezeCgroup(ctx, cg)
+	}
+	var stopped []int
+	ran, err := s.proc.WithLivePID(s.exited, func(pid int) error {
+		var ferr error
+		stopped, ferr = wall.FreezeProcessTree(ctx, pid)
+		return ferr
+	})
 	if err != nil {
 		return err
+	}
+	if !ran {
+		return errors.New("sandbox has already exited")
 	}
 	s.mu.Lock()
 	s.stoppedPIDs = stopped
@@ -318,15 +313,14 @@ func (s *Sandbox) Thaw() error {
 	cg := s.cgroup
 	stopped := s.stoppedPIDs
 	s.stoppedPIDs = nil
-	var pid int
-	if s.cmd != nil && s.cmd.Process != nil {
-		pid = s.cmd.Process.Pid
-	}
 	s.mu.Unlock()
 	if cg != nil {
 		return cg.Thaw()
 	}
-	return wall.ThawProcessTree(pid, stopped)
+	_, err := s.proc.WithLivePID(s.exited, func(pid int) error {
+		return wall.ThawProcessTree(pid, stopped)
+	})
+	return err
 }
 
 // Destroy cleans up the transient runsc root and OCI bundle directories in the
@@ -338,7 +332,9 @@ func (s *Sandbox) Destroy() error {
 	cg := s.cgroup
 	s.cgroup = nil
 	s.mu.Unlock()
-	_ = cg.Remove()
+	if cg != nil {
+		_ = cg.Remove()
+	}
 	if rootDir == "" && s.spec.SessionDir != "" {
 		rootDir = filepath.Join(s.spec.SessionDir, "runsc")
 	}
@@ -371,43 +367,4 @@ func containerIDFor(sessionID string) string {
 		return "session"
 	}
 	return "s-" + sb.String()
-}
-
-func exitFrom(err error) wall.Exit {
-	if err == nil {
-		return wall.Exit{}
-	}
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) {
-		return wall.Exit{Code: 1, Err: err}
-	}
-	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return wall.Exit{Code: 128 + int(ws.Signal()), Signal: ws.Signal().String(), Err: err}
-	}
-	return wall.Exit{Code: ee.ExitCode(), Err: err}
-}
-
-type lockedBuf struct {
-	mu sync.Mutex
-	b  strings.Builder
-}
-
-func (l *lockedBuf) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.b.Len() < 8192 {
-		rem := 8192 - l.b.Len()
-		if len(p) > rem {
-			l.b.Write(p[:rem])
-		} else {
-			l.b.Write(p)
-		}
-	}
-	return len(p), nil
-}
-
-func (l *lockedBuf) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
 }
