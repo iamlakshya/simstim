@@ -2,6 +2,7 @@ package e2b
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -20,9 +21,22 @@ var inputWait = 5 * time.Second
 // after its SIGKILL.
 var endWait = 5 * time.Second
 
-// runRead reads a command's output for Run. Tests replace it, to order the
-// read against the end of ctx.
-var runRead = func(p *proc) ([]byte, error) { return io.ReadAll(p.Stdout()) }
+// runRead reads a command's output for Run up to provider.MaxOutputBytes.
+// Tests replace it, to order the read against the end of ctx.
+var runRead = func(p *proc) ([]byte, error) {
+	limit := provider.MaxOutputBytes
+	out, err := io.ReadAll(io.LimitReader(p.Stdout(), limit+1))
+	if err != nil {
+		return out, err //nolint:wrapcheck // caller adds context
+	}
+	if int64(len(out)) > limit {
+		if p.stdoutR != nil {
+			_ = p.stdoutR.CloseWithError(provider.ErrOutputLimit)
+		}
+		return out[:limit], fmt.Errorf("%w (%d bytes)", provider.ErrOutputLimit, limit)
+	}
+	return out, nil
+}
 
 // Run runs remote to its end, with stdin, and returns its stdout. envd keeps
 // a command running when its request drops, so the command does not outlive
@@ -43,6 +57,12 @@ func (e *Envd) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte,
 		p.send(ctx, stdin)
 	}()
 	out, rerr := runRead(p)
+	if errors.Is(rerr, provider.ErrOutputLimit) {
+		// Kill before Wait: if the remote process wrote past the cap on a
+		// chunk boundary and then stopped writing stdout, closing stdoutR
+		// alone will not unblock pump() or terminate the remote command.
+		p.kill(ctx)
+	}
 	werr := p.Wait()
 	// A kill sends no signal when the exit status is known. When ctx has
 	// ended, it waits for the kill that the end of ctx started.
@@ -71,6 +91,8 @@ func (e *Envd) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte,
 		return out, withTail(fmt.Errorf("%w: %w", cause, firstErr(werr, rerr)), tail)
 	case ierr != nil:
 		return out, ierr.withTail(tail)
+	case errors.Is(rerr, provider.ErrOutputLimit):
+		return out, fmt.Errorf("read the command's output: %w", rerr)
 	case werr != nil:
 		return out, withTail(werr, tail)
 	default:
@@ -138,7 +160,7 @@ func (p *proc) send(ctx context.Context, stdin io.Reader) {
 			p.failInput(ctx, &inputError{
 				UserError: &client.UserError{
 					Msg:  fmt.Sprintf("cannot read the input of a command for the sandbox %s: %v", p.e.SandboxID, src.err),
-					Hint: "run the command again",
+					Hint: "Run the command again.",
 					Code: "input_read",
 				},
 				err: src.err,
@@ -149,8 +171,9 @@ func (p *proc) send(ctx context.Context, stdin io.Reader) {
 	if err == nil {
 		err = p.in.Close()
 	}
-	// A failure after a kill started, or after ctx ended, is their doing.
-	if err == nil || p.killing.Load() || ctx.Err() != nil {
+	// A failure after a kill started, after Wait stopped stdin cleanup, or
+	// after ctx ended, is their doing.
+	if err == nil || p.killing.Load() || p.stdinStopped.Load() || ctx.Err() != nil {
 		return
 	}
 	// The command may have ended on its own, before envd passed on its end,

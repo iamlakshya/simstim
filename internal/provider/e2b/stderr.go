@@ -2,13 +2,20 @@ package e2b
 
 import "unicode/utf8"
 
-const stderrTailBytes = 8 << 10
+const (
+	stderrHeadBytes = 8 << 10
+	stderrTailBytes = 8 << 10
+)
 
 func (p *proc) captureStderr(b []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.stderr.Len() < 8192 {
-		p.stderr.Write(b)
+	if rem := stderrHeadBytes - p.stderr.Len(); rem > 0 {
+		if len(b) > rem {
+			p.stderr.Write(b[:rem])
+		} else {
+			p.stderr.Write(b)
+		}
 	}
 	if p.runStderr != nil {
 		p.runStderr.Write(b)

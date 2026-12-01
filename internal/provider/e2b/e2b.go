@@ -109,7 +109,7 @@ func lease(s string, def, never time.Duration) time.Duration {
 
 // BuildHint says how to build, once, a template that suits agents.
 func BuildHint(name string) string {
-	return fmt.Sprintf("build one once: write `FROM e2bdev/base` into e2b.Dockerfile, then run `e2b template create %s --cpu-count 2 --memory-mb 4096`", name)
+	return fmt.Sprintf("Build one once: write `FROM e2bdev/base` into e2b.Dockerfile, then run `e2b template create %s --cpu-count 2 --memory-mb 4096`.", name)
 }
 
 // Create checks the template, then makes a sandbox that pauses (with its
@@ -160,7 +160,7 @@ func checkTemplate(ctx context.Context, a *api, name string, out io.Writer) erro
 		return &client.UserError{Msg: fmt.Sprintf("your E2B team has no template called %q", name), Hint: BuildHint(name), Code: "template_not_found", Kind: client.KindNotFound}
 	}
 	if t.CPUCount < 2 || t.MemoryMB < 4096 {
-		fmt.Fprintf(out, "  Note: the template %s has %d vCPUs and %d MiB of memory; agents want 2 vCPUs and 4 GiB or more. To fix it, %s.\n",
+		fmt.Fprintf(out, "  Note: the template %s has %d vCPUs and %d MiB of memory; agents want 2 vCPUs and 4 GiB or more. %s\n",
 			name, t.CPUCount, t.MemoryMB, BuildHint(name))
 	}
 	return nil

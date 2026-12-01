@@ -157,7 +157,7 @@ func TestEnvdRunFailsWhenItsInputReaderFails(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "in")
 	out, err := e.Run(context.Background(), fmt.Sprintf("cat > %q; echo done", file), &failingReader{part: []byte("part of the input\n")})
 	requireInputClassification(t, err, "input_read")
-	if !errors.Is(err, errDisk) || !strings.HasPrefix(rendered(err), "Error: cannot read the input of a command for the sandbox") || !strings.Contains(rendered(err), "\nTry: run the command again\n") {
+	if !errors.Is(err, errDisk) || !strings.HasPrefix(rendered(err), "Error: cannot read the input of a command for the sandbox") || !strings.Contains(rendered(err), "\nTry: Run the command again.\n") {
 		t.Fatalf("Run = %q, %v, want the reader's error with a hint", out, err)
 	}
 	if strings.Contains(string(out), "done") {

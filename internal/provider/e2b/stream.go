@@ -43,9 +43,7 @@ var watchHook func(stop <-chan struct{})
 // at most 1 MiB plus 64 KiB. A larger buffer makes Close give up early,
 // safely: it sends no EOF, and Run reports no success.
 type streamWriter struct {
-	p *proc
-	// ctx lives as long as the process, and ends when the process is closed.
-	ctx   context.Context
+	p     *proc
 	stall time.Duration
 	pr    *io.PipeReader
 	pw    *io.PipeWriter
@@ -65,8 +63,8 @@ type streamWriter struct {
 
 func newStreamWriter(ctx context.Context, p *proc) *streamWriter {
 	pr, pw := io.Pipe()
-	w := &streamWriter{p: p, ctx: ctx, stall: stallLimit, pr: pr, pw: pw, done: make(chan struct{})}
-	go w.run()
+	w := &streamWriter{p: p, stall: stallLimit, pr: pr, pw: pw, done: make(chan struct{})}
+	go w.run(ctx)
 	first := streamInputRequest{Start: &struct {
 		Process selector `json:"process"`
 	}{Process: selector{Pid: p.pid}}}
@@ -95,25 +93,35 @@ func (m moving) Read(b []byte) (int, error) {
 	return n, err //nolint:wrapcheck // the body passes the pipe's errors on as they are
 }
 
-func (w *streamWriter) run() {
+func (w *streamWriter) run(ctx context.Context) {
 	defer close(w.done)
-	stop := context.AfterFunc(w.ctx, func() {
-		_ = w.pr.CloseWithError(w.ctx.Err())
+	stop := context.AfterFunc(ctx, func() {
+		_ = w.pr.CloseWithError(ctx.Err())
 	})
 	defer stop()
-	defer func() {
-		w.mu.Lock()
-		w.ended = true
-		err := w.err
-		w.mu.Unlock()
-		// A write after the end fails at once instead of waiting for a
-		// request that takes no more.
-		if err == nil {
-			err = io.ErrClosedPipe
+	w.runStream(ctx)
+	w.mu.Lock()
+	w.ended = true
+	err := w.err
+	w.mu.Unlock()
+	// A write after the end fails at once instead of waiting for a request
+	// that takes no more.
+	closeErr := err
+	if closeErr == nil {
+		closeErr = io.ErrClosedPipe
+	}
+	_ = w.pr.CloseWithError(closeErr)
+	if err == nil {
+		eofCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if cerr := w.p.e.unary(eofCtx, "CloseStdin", map[string]selector{"process": {Pid: w.p.pid}}); cerr != nil {
+			w.setErr(fmt.Errorf("send the end of the input: %w", cerr))
 		}
-		_ = w.pr.CloseWithError(err)
-	}()
-	req, err := w.p.e.request(w.ctx, "StreamInput", moving{r: w.pr, w: w}, true)
+	}
+}
+
+func (w *streamWriter) runStream(ctx context.Context) {
+	req, err := w.p.e.request(ctx, "StreamInput", moving{r: w.pr, w: w}, true)
 	if err != nil {
 		w.setErr(err)
 		return
@@ -300,16 +308,19 @@ func (w *streamWriter) Close() error {
 	for {
 		select {
 		case <-w.done:
-			return w.sendEOF()
+			return w.result()
 		case <-t.C:
 		}
 		w.mu.Lock()
-		left := w.left(since)
-		if left > 0 || w.ended {
+		if w.ended {
 			w.mu.Unlock()
-			if left > 0 {
-				t.Reset(left)
-			}
+			<-w.done
+			return w.result()
+		}
+		left := w.left(since)
+		if left > 0 {
+			w.mu.Unlock()
+			t.Reset(left)
 			continue
 		}
 		err := w.stalled()
@@ -319,18 +330,8 @@ func (w *streamWriter) Close() error {
 	}
 }
 
-// sendEOF sends CloseStdin, once the stream has ended well.
-func (w *streamWriter) sendEOF() error {
+func (w *streamWriter) result() error {
 	w.mu.Lock()
-	err := w.err
-	w.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(w.ctx, 30*time.Second)
-	defer cancel()
-	if err := w.p.e.unary(ctx, "CloseStdin", map[string]selector{"process": {Pid: w.p.pid}}); err != nil {
-		return fmt.Errorf("send the end of the input: %w", err)
-	}
-	return nil
+	defer w.mu.Unlock()
+	return w.err
 }

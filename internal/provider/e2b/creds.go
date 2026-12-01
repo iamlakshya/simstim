@@ -1,7 +1,6 @@
 package e2b
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +15,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/provider"
 )
+
+const maxTokenOutputBytes = 64 << 10
 
 // The API key is found when needed and kept in memory only. It is never
 // written, logged or sent to a host.
@@ -63,12 +64,21 @@ func runTokenCommand(ctx context.Context, command string) (string, error) {
 	} else {
 		cmd = exec.CommandContext(ctx, "sh", "-c", command)
 	}
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	cmd.WaitDelay = provider.ExecWaitDelay
+	out := provider.NewLimitedBuffer(maxTokenOutputBytes)
+	errb := provider.NewTailBuffer(provider.MaxStderrBytes)
+	cmd.Stdout, cmd.Stderr = out, errb
 	if client.InputAllowed(ctx) {
 		cmd.Stdin = os.Stdin // a keychain or password manager may ask
 	}
 	if err := cmd.Run(); err != nil {
+		if out.Overflowed() {
+			return "", &client.UserError{
+				Msg:  "the token command wrote too much output",
+				Hint: "Run " + command + " by hand, and check that it prints only the key.",
+				Code: "token_command",
+			}
+		}
 		return "", &client.UserError{
 			Msg:  fmt.Sprintf("the token command failed: %v: %s", err, provider.Tail(errb.String(), 2)),
 			Hint: "Run " + command + " by hand, and check that it prints the key.",

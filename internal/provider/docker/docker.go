@@ -6,12 +6,12 @@
 package docker
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os/exec"
 	"strings"
+	"unicode"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -41,11 +41,40 @@ func RunArgs(container, host, image string) []string {
 // addUser makes DefaultUser with a home folder and bash, when the image can.
 const addUser = `id -u ` + DefaultUser + ` >/dev/null 2>&1 || useradd -m -s /bin/bash ` + DefaultUser
 
+func validateImage(image string) error {
+	if strings.HasPrefix(image, "-") {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("invalid Docker image %q: image names cannot start with '-'", image),
+			Hint: "Pass a container image reference such as " + DefaultImage + ".",
+			Code: "bad_image",
+			Kind: client.KindUsage,
+		}
+	}
+	for _, r := range image {
+		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
+			return &client.UserError{
+				Msg:  fmt.Sprintf("invalid Docker image %q: image names cannot contain spaces or control characters", image),
+				Hint: "Pass a container image reference such as " + DefaultImage + ".",
+				Code: "bad_image",
+				Kind: client.KindUsage,
+			}
+		}
+	}
+	return nil
+}
+
 // Create starts the container and gives it a user like a VM's.
 func (Provider) Create(ctx context.Context, req provider.Request) (client.Host, error) {
 	out := req.Out
 	if out == nil {
 		out = io.Discard
+	}
+	image := req.Image
+	if image == "" {
+		image = DefaultImage
+	}
+	if err := validateImage(image); err != nil {
+		return client.Host{}, err
 	}
 	c := provider.MachineName(req.Name)
 	st, err := inspect(ctx, c)
@@ -54,10 +83,6 @@ func (Provider) Create(ctx context.Context, req provider.Request) (client.Host, 
 	}
 	if st != "" {
 		return client.Host{}, &client.UserError{Msg: "Docker already has a container called " + c, Hint: "Pick another name, or remove the container with docker rm -f " + c + ".", Code: "instance_exists"}
-	}
-	image := req.Image
-	if image == "" {
-		image = DefaultImage
 	}
 	args := RunArgs(c, req.Name, image)
 	fmt.Fprintf(out, "  Starting the container: docker %s\n", strings.Join(args, " "))
@@ -185,11 +210,18 @@ func (t *Transport) Start(ctx context.Context, remote string) (client.Proc, erro
 // Run runs remote in the container to its end and returns its stdout.
 func (t *Transport) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "docker", t.args(remote)...)
-	var out, errb bytes.Buffer
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, &out, &errb
+	cmd.WaitDelay = provider.ExecWaitDelay
+	limit := provider.MaxOutputBytes
+	out := provider.NewLimitedBuffer(limit)
+	errb := provider.NewTailBuffer(provider.MaxStderrBytes)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, out, errb
 	if err := cmd.Run(); err != nil {
-		msg := provider.Tail(errb.String(), 3)
-		if unreachable(0, errb.String()) {
+		if out.Overflowed() {
+			return out.Bytes(), fmt.Errorf("%w (%d bytes)", provider.ErrOutputLimit, limit)
+		}
+		stderr := errb.String()
+		msg := provider.Tail(stderr, 3)
+		if unreachable(0, stderr) {
 			return out.Bytes(), &client.UserError{Msg: fmt.Sprintf("cannot reach the container %s: %s", t.Container, msg), Hint: t.ReachHint(), Code: "unreachable"}
 		}
 		return out.Bytes(), fmt.Errorf("%w: %s", err, msg)

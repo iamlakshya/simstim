@@ -134,11 +134,15 @@ func (e *Envd) request(ctx context.Context, method string, body io.Reader, strea
 	return req, nil
 }
 
+var defaultEnvdClient = &http.Client{
+	Transport: newDefaultTransport(0),
+}
+
 func (e *Envd) client() *http.Client {
 	if e.HTTP != nil {
 		return e.HTTP
 	}
-	return http.DefaultClient
+	return defaultEnvdClient
 }
 
 // unary calls one of envd's unary methods.
@@ -242,14 +246,25 @@ func (e *Envd) start(ctx context.Context, remote string, options startOptions) (
 	}
 	p.stdoutR, p.stdoutW = io.Pipe()
 	if e.Stream {
-		p.in = newStreamWriter(sctx, p)
+		w := newStreamWriter(sctx, p)
+		p.in, p.inDone = w, w.done
 	} else {
-		p.in = newSendWriter(sctx, p)
+		w := newSendWriter(sctx, p)
+		p.in, p.inDone = w, w.done
+	}
+	// A dropped request does not end the process in the sandbox, so the end
+	// of ctx kills it. Guard stopAfter with p.mu because AfterFunc may start
+	// p.Kill immediately if ctx ended just before registration.
+	stopAfter := context.AfterFunc(ctx, p.Kill)
+	p.mu.Lock()
+	if p.killing.Load() {
+		p.mu.Unlock()
+		stopAfter()
+	} else {
+		p.stopAfter = stopAfter
+		p.mu.Unlock()
 	}
 	go p.pump()
-	// A dropped request does not end the process in the sandbox, so the end
-	// of ctx kills it.
-	context.AfterFunc(ctx, p.Kill)
 	return p, nil
 }
 
@@ -274,12 +289,14 @@ func withCause(ctx context.Context, err error) error {
 
 // proc is one command running in the sandbox.
 type proc struct {
-	e      *Envd
-	tag    string
-	pid    uint32
-	body   io.ReadCloser
-	cancel func()
-	in     io.WriteCloser
+	e         *Envd
+	tag       string
+	pid       uint32
+	body      io.ReadCloser
+	cancel    func()
+	stopAfter func() bool
+	in        io.WriteCloser
+	inDone    <-chan struct{}
 
 	stdoutR *io.PipeReader
 	stdoutW *io.PipeWriter
@@ -301,6 +318,9 @@ type proc struct {
 	// killing is set when a kill starts, before it cuts any request, so an
 	// input that fails after it failed because of the kill.
 	killing atomic.Bool
+	// stdinStopped is set once Wait cancels the stdin writer after the
+	// command's stream ends, so send ignores cancellation from Wait's cleanup.
+	stdinStopped atomic.Bool
 }
 
 func (p *proc) Stdin() io.WriteCloser { return p.in }
@@ -395,8 +415,24 @@ func (p *proc) finish(streamErr error) {
 	_ = p.stdoutW.Close()
 }
 
+func (p *proc) unregisterAfter() {
+	p.mu.Lock()
+	stop := p.stopAfter
+	p.stopAfter = nil
+	p.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+}
+
 func (p *proc) Wait() error {
 	<-p.done
+	p.unregisterAfter()
+	p.stdinStopped.Store(true)
+	p.cancel()
+	if p.inDone != nil {
+		<-p.inDone
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.waitErr
@@ -411,10 +447,14 @@ func (p *proc) Kill() { p.kill(context.Background()) }
 func (p *proc) kill(ctx context.Context) {
 	p.killing.Store(true)
 	p.killed.Do(func() {
+		p.unregisterAfter()
 		p.signal(ctx)
 		p.cancel()
 		if p.stdoutR != nil {
 			_ = p.stdoutR.CloseWithError(io.ErrClosedPipe)
+		}
+		if p.inDone != nil {
+			<-p.inDone
 		}
 	})
 }

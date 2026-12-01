@@ -60,7 +60,7 @@ func TestEnvdRunKeepsInputErrorWhenCancellationRacesItsResult(t *testing.T) {
 		t.Fatal("the context was not cancelled during error selection")
 	}
 	msg := rendered(err)
-	if string(out) != "output" || !errors.Is(err, errDisk) || !strings.Contains(msg, "cannot read the input") || !strings.Contains(msg, "source-reason") || !strings.Contains(msg, "\nTry: run the command again") {
+	if string(out) != "output" || !errors.Is(err, errDisk) || !strings.Contains(msg, "cannot read the input") || !strings.Contains(msg, "source-reason") || !strings.Contains(msg, "\nTry: Run the command again.") {
 		t.Fatalf("Run=%q,%v, rendered=%q, want the reader failure, stderr and hint", out, err, msg)
 	}
 	if strings.Contains(err.Error(), "%!w(") {
