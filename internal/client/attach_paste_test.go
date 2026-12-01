@@ -114,8 +114,10 @@ func TestPasteGuardRefusesPrivateFiles(t *testing.T) {
 	if b := waitFile(t, got, "\x00"); string(b) != want+"\x00" {
 		t.Fatalf("the agent got %q, want %q", b, want+"\x00")
 	}
-	out := r.term.WaitFor("did not upload ~/.ssh/id_ed25519: it is in ~/.ssh, a private folder. The paste went in as text. " +
+	r.term.WaitFor("did not upload ~/.ssh/id_ed25519: it is in ~/.ssh, a private folder. The paste went in as text. " +
 		"Try: copy the file to the host yourself.")
+	// The three notices arrive one after another; wait for all of them before counting.
+	out := r.term.WaitForCount("is in ~/.ssh, a private folder", 3)
 	if n := strings.Count(string(out), "is in ~/.ssh, a private folder"); n != 3 {
 		t.Errorf("%d notices of a private folder, want 3: %q", n, out)
 	}

@@ -141,12 +141,19 @@ func (term *Terminal) Clear() {
 // WaitFor waits until the output holds want, and returns the output.
 func (term *Terminal) WaitFor(want string) []byte {
 	term.t.Helper()
+	return term.WaitForCount(want, 1)
+}
+
+// WaitForCount waits until the output holds want at least n times, and
+// returns the output. Use it when several notices arrive one after another.
+func (term *Terminal) WaitForCount(want string, n int) []byte {
+	term.t.Helper()
 	needle := []byte(want)
 	deadline := time.Now().Add(DefaultWaitTimeout)
 	for {
 		term.mu.Lock()
 		overflowed := term.overflowed
-		found := bytes.Contains(term.out, needle)
+		found := bytes.Count(term.out, needle) >= n
 		if overflowed || found || time.Now().After(deadline) {
 			out := bytes.Clone(term.out)
 			limit := term.maxOut
@@ -157,7 +164,7 @@ func (term *Terminal) WaitFor(want string) []byte {
 			if found {
 				return out
 			}
-			term.t.Fatalf("the terminal never showed %q; it shows %q", want, tail(out, 2000))
+			term.t.Fatalf("the terminal never showed %q %d time(s); it shows %q", want, n, tail(out, 2000))
 		}
 		term.mu.Unlock()
 		time.Sleep(10 * time.Millisecond)
