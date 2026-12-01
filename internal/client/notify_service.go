@@ -23,6 +23,7 @@ const notifyServiceCmdTimeout = 15 * time.Second
 // (`launchd` LaunchAgent on macOS, `systemd --user` unit on Linux) that runs
 // `events --follow --notify` at login.
 type NotifyServiceConfig struct {
+	Store        *Store
 	ExePath      string
 	Target       string
 	MinTurn      time.Duration
@@ -60,6 +61,9 @@ func NotifyServicePath(cfg NotifyServiceConfig) (string, error) {
 		goos = runtime.GOOS
 	}
 	home := cfg.HomeDir
+	if home == "" && cfg.Store != nil {
+		home = cfg.Store.HomeDir()
+	}
 	if home == "" {
 		var err error
 		home, err = os.UserHomeDir()
@@ -73,7 +77,7 @@ func NotifyServicePath(cfg NotifyServiceConfig) (string, error) {
 	case "linux":
 		base := cfg.ConfigDir
 		if base == "" {
-			if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" && filepath.IsAbs(xdg) {
+			if xdg := cfg.Store.Getenv("XDG_CONFIG_HOME"); xdg != "" && filepath.IsAbs(xdg) {
 				base = xdg
 			} else {
 				base = filepath.Join(home, ".config")
@@ -119,12 +123,12 @@ func RenderLaunchdPlist(cfg NotifyServiceConfig) ([]byte, error) {
 	}
 	stateDir := cfg.StateDir
 	if stateDir == "" {
-		stateDir = StateDir()
+		stateDir = cfg.Store.StateDir()
 	}
 	logPath := filepath.Join(stateDir, "notify.log")
 	pathEnv := cfg.PathEnv
 	if pathEnv == "" {
-		pathEnv = os.Getenv("PATH")
+		pathEnv = cfg.Store.Getenv("PATH")
 	}
 
 	var b strings.Builder

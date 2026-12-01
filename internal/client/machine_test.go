@@ -66,8 +66,8 @@ func TestDialMissingMachine(t *testing.T) {
 	h := register(t, m)
 	_, err := client.Dial(context.Background(), h, false)
 	var ue *client.UserError
-	if !errors.As(err, &ue) || !strings.Contains(ue.Msg, "is gone") || !strings.Contains(ue.Hint, "host destroy") {
-		t.Fatalf("err = %v, want a user error saying the machine is gone", err)
+	if !errors.As(err, &ue) || !strings.Contains(ue.Msg, "is gone") || !strings.Contains(ue.Hint, "host rm box --destroy") {
+		t.Fatalf("err = %v, want a user error saying the machine is gone with host rm --destroy hint", err)
 	}
 }
 

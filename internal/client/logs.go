@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/redact"
 )
 
@@ -18,12 +17,8 @@ const logSecretResolveTimeout = 3 * time.Second
 // SessionLogs reads merged, redacted host-side logs (holder.log, supervisor.log
 // and setup.log) for one session (DX 11, decision 0067).
 func (c *Conn) SessionLogs(ctx context.Context, a api.SessionLogsArgs) (api.SessionLogsResult, error) {
-	if !c.HasFeature(api.FeatureLogs) {
-		return api.SessionLogsResult{}, &UserError{
-			Msg:  "the helper on " + c.Host.Name + " is too old for logs",
-			Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name),
-			Code: "helper_old",
-		}
+	if err := c.requireFeature(api.FeatureLogs, "for logs", "helper_old"); err != nil {
+		return api.SessionLogsResult{}, err
 	}
 	var out api.SessionLogsResult
 	if err := c.Call(ctx, api.OpLogs, a, &out); err != nil {

@@ -32,15 +32,40 @@ func TerminalArgs(a NewArgs, cols, rows int) NewArgs {
 }
 
 // SessionArgs fills the terminal identity and settings-backed defaults of a
-// new session from s.
+// new session from s using the default Store's environment.
 func SessionArgs(a NewArgs, cols, rows int, s Settings) NewArgs {
-	a.Term = os.Getenv("TERM")
-	a.ColorTerm = os.Getenv("COLORTERM")
-	a.TermProgram = os.Getenv("TERM_PROGRAM")
-	a.TermProgramVersion = os.Getenv("TERM_PROGRAM_VERSION")
+	return SessionArgsFromEnv(a, cols, rows, s, DefaultStore().Getenv)
+}
+
+// SessionArgsFromEnv fills the terminal identity and settings-backed defaults
+// of a new session using getenv for TERM, COLORTERM, TERM_PROGRAM and
+// TERM_PROGRAM_VERSION.
+func SessionArgsFromEnv(a NewArgs, cols, rows int, s Settings, getenv func(string) string) NewArgs {
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	a.Term = getenv("TERM")
+	a.ColorTerm = getenv("COLORTERM")
+	a.TermProgram = getenv("TERM_PROGRAM")
+	a.TermProgramVersion = getenv("TERM_PROGRAM_VERSION")
 	a.Cols, a.Rows = cols, rows
 	a.Inline = a.Inline || s.Agents.Inline
 	return a
+}
+
+func (c *Conn) requireFeature(feature, purpose, code string) error {
+	if c.HasFeature(feature) {
+		return nil
+	}
+	return helperOldError(c.Host.Name, purpose, code)
+}
+
+func helperOldError(hostName, purpose, code string) *UserError {
+	return &UserError{
+		Msg:  "the helper on " + hostName + " is too old " + purpose,
+		Hint: brand.Name + " host upgrade " + ShellQuote(hostName),
+		Code: code,
+	}
 }
 
 // CheckSessionName refuses name, a name that the user gives a session,
@@ -146,12 +171,8 @@ func (c *Conn) detectHostRepoOrigin(ctx context.Context, dir string) string {
 // StartDeferred finishes starting a session that was created with DeferStart
 // after uploading its copy-in files and seed bundles over SFTP.
 func (c *Conn) StartDeferred(ctx context.Context, a api.SessionStartArgs) (*Session, error) {
-	if !c.HasFeature(api.FeatureSeed) {
-		return nil, &UserError{
-			Msg:  "the helper on " + c.Host.Name + " is too old for seed bundles and laptop copies",
-			Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)",
-			Code: "helper_old",
-		}
+	if err := c.requireFeature(api.FeatureSeed, "for seed bundles and laptop copies", "helper_old"); err != nil {
+		return nil, err
 	}
 	if len(a.Secrets) > 0 {
 		s, err := storeFromContext(ctx).LoadSettingsStrict()
@@ -180,12 +201,8 @@ func (c *Conn) StartDeferred(ctx context.Context, a api.SessionStartArgs) (*Sess
 // ApplyCopyIn places staged copy-in files into an existing session (for
 // example on attach after a boot-time restore).
 func (c *Conn) ApplyCopyIn(ctx context.Context, a api.CopyApplyArgs) error {
-	if !c.HasFeature(api.FeatureSeed) {
-		return &UserError{
-			Msg:  "the helper on " + c.Host.Name + " is too old for laptop file copies",
-			Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)",
-			Code: "helper_old",
-		}
+	if err := c.requireFeature(api.FeatureSeed, "for laptop file copies", "helper_old"); err != nil {
+		return err
 	}
 	return c.Call(ctx, api.OpCopyApply, a, nil)
 }
@@ -193,12 +210,8 @@ func (c *Conn) ApplyCopyIn(ctx context.Context, a api.CopyApplyArgs) error {
 // RefreshMirror updates a mirrored session's stored laptop agent settings and
 // git identity on the host so the next start applies fresh copies (decision 0061).
 func (c *Conn) RefreshMirror(ctx context.Context, a api.MirrorRefreshArgs) error {
-	if !c.HasFeature(api.FeatureMirror) {
-		return &UserError{
-			Msg:  "the helper on " + c.Host.Name + " is too old to mirror laptop settings",
-			Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)",
-			Code: "helper_old",
-		}
+	if err := c.requireFeature(api.FeatureMirror, "to mirror laptop settings", "helper_old"); err != nil {
+		return err
 	}
 	return c.Call(ctx, api.OpMirrorRefresh, a, nil)
 }
@@ -206,10 +219,10 @@ func (c *Conn) RefreshMirror(ctx context.Context, a api.MirrorRefreshArgs) error
 // needMakeFolder fails when a start asks the host's helper to make its folder,
 // and the helper is too old to do that. An older helper ignores the request.
 func (c *Conn) needMakeFolder(a NewArgs) error {
-	if !a.MakeFolder || c.HasFeature("mkdir") {
+	if !a.MakeFolder {
 		return nil
 	}
-	return &UserError{Msg: "the helper on " + c.Host.Name + " is too old to make folders", Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)", Code: "helper_old"}
+	return c.requireFeature("mkdir", "to make folders", "helper_old")
 }
 
 // DeleteResult says what deleting a session did.
@@ -374,12 +387,8 @@ func (c *Conn) Facts(ctx context.Context) (api.HostFacts, error) {
 // Drain turns host draining on with reason, or off when on is false
 // (isolation spec 14.11.3).
 func (c *Conn) Drain(ctx context.Context, on bool, reason string) (api.DrainResult, error) {
-	if !c.HasFeature(api.FeatureDrain) {
-		return api.DrainResult{}, &UserError{
-			Msg:  "the helper on " + c.Host.Name + " is too old for host drain",
-			Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name),
-			Code: "helper_old",
-		}
+	if err := c.requireFeature(api.FeatureDrain, "for host drain", "helper_old"); err != nil {
+		return api.DrainResult{}, err
 	}
 	var out api.DrainResult
 	err := c.Call(ctx, api.OpHostDrain, api.DrainArgs{On: on, Reason: reason}, &out)
@@ -389,12 +398,8 @@ func (c *Conn) Drain(ctx context.Context, on bool, reason string) (api.DrainResu
 // CapProbe runs the host's read-only sandbox probe (isolation spec 14.3).
 // A helper without the "sandbox" feature fails with wall_helper_old.
 func (c *Conn) CapProbe(ctx context.Context, releaseURL string) (api.CapProbe, error) {
-	if !c.HasFeature("sandbox") {
-		return api.CapProbe{}, &UserError{
-			Msg:  "the helper on " + c.Host.Name + " is too old for sandboxes",
-			Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)",
-			Code: "wall_helper_old",
-		}
+	if err := c.requireFeature("sandbox", "for sandboxes", "wall_helper_old"); err != nil {
+		return api.CapProbe{}, err
 	}
 	var args any
 	if releaseURL != "" {
@@ -410,12 +415,8 @@ func (c *Conn) CapProbe(ctx context.Context, releaseURL string) (api.CapProbe, e
 // 14.3). A helper without the "sandbox.prepare" feature fails with
 // wall_helper_old.
 func (c *Conn) Prepare(ctx context.Context, a api.PrepareArgs) (api.PrepareResult, error) {
-	if !c.HasFeature(api.FeaturePrepare) {
-		return api.PrepareResult{}, &UserError{
-			Msg:  "the helper on " + c.Host.Name + " is too old for sandbox test boots",
-			Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name),
-			Code: "wall_helper_old",
-		}
+	if err := c.requireFeature(api.FeaturePrepare, "for sandbox test boots", "wall_helper_old"); err != nil {
+		return api.PrepareResult{}, err
 	}
 	var out api.PrepareResult
 	err := c.Call(ctx, api.OpSandboxPrepare, a, &out)
@@ -432,12 +433,21 @@ func (c *Conn) Peek(ctx context.Context, id string, n int) (data []byte, cols, r
 // SetupResult reports what host setup did.
 type SetupResult = api.SetupResult
 
+const setupInfocmpTimeout = 3 * time.Second
+
 // Setup turns on linger and installs this terminal's terminfo on the host.
 func (c *Conn) Setup(ctx context.Context) (SetupResult, error) {
 	args := api.SetupArgs{Linger: true, Terminfo: map[string]string{}}
-	if t := os.Getenv("TERM"); t != "" && t != "xterm-256color" && t != "xterm" {
-		// TERM is passed as one argument to infocmp, never to a shell.
-		if src, err := exec.CommandContext(ctx, "infocmp", "-x", t).Output(); err == nil { //nolint:gosec // G702: see above
+	if t := storeFromContext(ctx).Getenv("TERM"); t != "" && t != "xterm-256color" && t != "xterm" {
+		icCtx, cancel := context.WithTimeout(ctx, setupInfocmpTimeout)
+		// TERM is passed after "--" as one argument to infocmp, never to a shell.
+		cmd := exec.CommandContext(icCtx, "infocmp", "-x", "--", t) //nolint:gosec // G204/G702: see above
+		cmd.WaitDelay = time.Second
+		src, err := runBoundedOutput(cmd, maxLocalCmdOutputBytes)
+		cancel()
+		if err != nil {
+			DebugLog().Debug("infocmp failed; skipping local terminfo upload", "term", t, "err", err)
+		} else if len(src) > 0 {
 			args.Terminfo[t] = string(src)
 		}
 	}
@@ -494,12 +504,8 @@ type PurgeResult = api.PurgeResult
 // Purge removes everything the helper put on the host (isolation spec 14.12).
 // A helper without the "purge" feature fails with wall_helper_old.
 func (c *Conn) Purge(ctx context.Context, a api.PurgeArgs) (PurgeResult, error) {
-	if !c.HasFeature(api.FeaturePurge) {
-		return PurgeResult{}, &UserError{
-			Msg:  "the helper on " + c.Host.Name + " is too old for host rm --purge",
-			Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name),
-			Code: "wall_helper_old",
-		}
+	if err := c.requireFeature(api.FeaturePurge, "for host rm --purge", "wall_helper_old"); err != nil {
+		return PurgeResult{}, err
 	}
 	var res PurgeResult
 	err := c.Call(ctx, api.OpHostPurge, a, &res)

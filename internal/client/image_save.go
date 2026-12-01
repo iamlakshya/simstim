@@ -13,14 +13,7 @@ import (
 )
 
 func (c *Conn) needImageSave() error {
-	if c.HasFeature(api.FeatureImageSave) {
-		return nil
-	}
-	return &UserError{
-		Msg:  "the helper on " + c.Host.Name + " is too old to save images",
-		Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)",
-		Code: "wall_helper_old",
-	}
+	return c.requireFeature(api.FeatureImageSave, "to save images", "wall_helper_old")
 }
 
 // SaveImage streams a running microvm sandbox's root filesystem through the

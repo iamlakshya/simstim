@@ -34,14 +34,7 @@ var imageResolveDigestPlatformsFunc = func(ctx context.Context, ref, digest stri
 }
 
 func (c *Conn) needImages() error {
-	if c.HasFeature("images") {
-		return nil
-	}
-	return &UserError{
-		Msg:  "the helper on " + c.Host.Name + " is too old for session images",
-		Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)",
-		Code: "wall_helper_old",
-	}
+	return c.requireFeature("images", "for session images", "wall_helper_old")
 }
 
 // Images lists the converted session images stored on the host.

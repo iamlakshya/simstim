@@ -229,7 +229,7 @@ func machineAction(ctx context.Context, h client.Host, action string) error {
 }
 
 func machineActionQuiet(ctx context.Context, h client.Host, action string) error {
-	lc, err := client.OpenMachine(h)
+	lc, err := client.OpenMachineContext(ctx, h)
 	if err != nil {
 		return err
 	}

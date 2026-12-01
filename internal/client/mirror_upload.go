@@ -16,7 +16,6 @@ import (
 	"github.com/pkg/sftp"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 func validateMirrorCopyDir(localDir string, maxBytes int64, maxEntries int, mirrorPrivate string) (int64, []string, []string, error) {
@@ -350,18 +349,10 @@ func StartMirroredSessionWith(
 	createSession func(context.Context, NewArgs) (*Session, error),
 ) (*Session, error) {
 	if !conn.HasFeature(api.FeatureMirror) || !conn.HasFeature(api.FeatureSFTP) || !conn.HasFeature(api.FeatureSeed) {
-		return nil, &UserError{
-			Msg:  "the helper on " + h.Name + " is too old to mirror laptop folders",
-			Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
-			Code: "helper_old",
-		}
+		return nil, helperOldError(h.Name, "to mirror laptop folders", "helper_old")
 	}
 	if (a.Continue || (m != nil && m.Conversations != nil)) && !conn.HasFeature(api.FeatureContinue) {
-		return nil, &UserError{
-			Msg:  "the helper on " + h.Name + " is too old for --continue",
-			Hint: brand.Name + " host upgrade " + ShellQuote(h.Name),
-			Code: "helper_old",
-		}
+		return nil, helperOldError(h.Name, "for --continue", "helper_old")
 	}
 	if err := conn.RequireSSHKeys(a); err != nil {
 		return nil, err

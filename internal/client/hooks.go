@@ -29,9 +29,7 @@ const (
 	LaptopHookRm     = "rm"
 )
 
-// LaptopHookEvents lists every event name accepted under [[hooks]].events in
-// config.toml.
-var LaptopHookEvents = []string{
+var laptopHookEvents = []string{
 	LaptopHookDetach,
 	LaptopHookExited,
 	LaptopHookFailed,
@@ -39,6 +37,12 @@ var LaptopHookEvents = []string{
 	LaptopHookStart,
 	LaptopHookStop,
 	LaptopHookRm,
+}
+
+// LaptopHookEventNames returns a copy of every event name accepted under
+// [[hooks]].events in config.toml.
+func LaptopHookEventNames() []string {
+	return slices.Clone(laptopHookEvents)
 }
 
 // Laptop hook runtime bounds.
@@ -67,7 +71,7 @@ type HookConfig struct {
 
 // KnownLaptopHookEvent reports whether name is a supported [[hooks]] event.
 func KnownLaptopHookEvent(name string) bool {
-	return slices.Contains(LaptopHookEvents, name)
+	return slices.Contains(laptopHookEvents, name)
 }
 
 // CheckHookTimeout validates a [[hooks]].timeout value and returns its

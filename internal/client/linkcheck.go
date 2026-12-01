@@ -271,7 +271,11 @@ func MeasureUploadSpeed(ctx context.Context, t Transport, size int64) (LinkSpeed
 		}
 		hint := t.ReachHint()
 		if hint == "" {
-			hint = brand.Name + " host test"
+			target := "<host>"
+			if s, ok := t.(*SSH); ok && ValidHostName(s.Host.Name) {
+				target = ShellQuote(s.Host.Name)
+			}
+			hint = brand.Name + " host test " + target
 		}
 		return LinkSpeed{}, &UserError{
 			Msg:  fmt.Sprintf("upload speed test failed: %v", err),

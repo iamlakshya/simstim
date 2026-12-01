@@ -13,7 +13,7 @@ import (
 )
 
 // Machine records the VM, container or sandbox that `host create` made for a
-// host. `host destroy` deletes it.
+// host. `host rm --destroy` deletes it.
 type Machine struct {
 	// Provider names the provider that made the machine: "lima", "docker"
 	// or "e2b".
@@ -424,7 +424,7 @@ func ensureRunning(ctx context.Context, h Host, lc Lifecycle) error {
 	case MachineMissing:
 		return &UserError{
 			Msg:  fmt.Sprintf("the %s machine of %s (%s) is gone", h.Machine.Provider, h.Name, h.Machine.ID),
-			Hint: brand.Name + " host destroy " + h.Name + " (forgets it)",
+			Hint: brand.Name + " host rm " + ShellQuote(h.Name) + " --destroy (forgets it)",
 			Code: "machine_gone",
 		}
 	}

@@ -330,7 +330,7 @@ func ruleConfigError(label string, err error) error {
 func HostUnknownRuleError(ruleLabel, hostName string) *UserError {
 	return &UserError{
 		Msg:  fmt.Sprintf("the rule for %s names %s, which is not a saved host", ruleLabel, hostName),
-		Hint: fmt.Sprintf("%s host ls, then fix the rule and run %s config check", brand.Name, brand.Name),
+		Hint: fmt.Sprintf("Run %s host ls, fix the rule, then run %s config check.", brand.Name, brand.Name),
 		Code: "host_unknown",
 		Kind: KindUsage,
 	}
@@ -402,7 +402,7 @@ func FormatPassOverNotice(passed []HostPassOver, picked string) string {
 	for i, p := range passed {
 		parts[i] = p.Host + " " + p.Reason
 	}
-	return joinWordsAnd(parts) + ", so " + picked + "."
+	return joinEnglish(parts) + ", so " + picked + "."
 }
 
 // NoHostError builds the spec 18.8 error when every host in a sandbox.host
@@ -422,22 +422,9 @@ func NoHostError(ruleLabel string, passed []HostPassOver, hosts []Host) *UserErr
 		}
 	}
 	return &UserError{
-		Msg:  fmt.Sprintf("no host in the rule for %s can take this session: %s", ruleLabel, joinWordsAnd(parts)),
-		Hint: fmt.Sprintf("%s new %s, to pick a host yourself", brand.Name, alt),
+		Msg:  fmt.Sprintf("no host in the rule for %s can take this session: %s", ruleLabel, joinEnglish(parts)),
+		Hint: fmt.Sprintf("%s new %s (picks a host yourself)", brand.Name, alt),
 		Code: "no_host",
 		Kind: KindFailed,
-	}
-}
-
-func joinWordsAnd(items []string) string {
-	switch len(items) {
-	case 0:
-		return ""
-	case 1:
-		return items[0]
-	case 2:
-		return items[0] + " and " + items[1]
-	default:
-		return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 	}
 }

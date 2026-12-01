@@ -140,8 +140,10 @@ type outputObserver struct {
 	dcs    dcsObserver
 	osc    oscObserver
 
-	osc99Titles  map[string][]byte
-	kitty5113IDs map[string]bool
+	osc99Titles    map[string][]byte
+	osc99Order     []string
+	kitty5113IDs   map[string]bool
+	kitty5113Order []string
 }
 
 func newOutputObserver(hostName string) *outputObserver {

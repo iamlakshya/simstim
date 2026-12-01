@@ -355,7 +355,7 @@ on_hosts = ["mac1", "mac2"]
 		t.Fatalf("all rule hosts failed: exit %d, want 1\n%s", code, got)
 	}
 	if !strings.Contains(got, "no host in the rule for github.com/acme/* can take this session: mac1 is away and mac2 has no room") ||
-		!strings.Contains(got, brand.Name+" new nuc, to pick a host yourself") {
+		!strings.Contains(got, brand.Name+" new nuc (picks a host yourself)") {
 		t.Errorf("no_host error mismatch:\n%s", got)
 	}
 }

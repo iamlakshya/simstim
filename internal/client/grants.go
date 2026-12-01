@@ -140,7 +140,7 @@ func checkSecretHostScope(name string, cfg SecretConfig, ok bool, h Host) (handl
 			hint = fmt.Sprintf("%s new %s, add %q to on_hosts in [secrets.%s], or start without it: --set %s=!%s", brand.Name, first, h.Machine.Provider, name, dropKey, name)
 		}
 		return true, &UserError{
-			Msg:  fmt.Sprintf("%s may go only to %s", name, joinWordsAnd(cfg.OnHosts)),
+			Msg:  fmt.Sprintf("%s may go only to %s", name, joinEnglish(cfg.OnHosts)),
 			Hint: hint,
 			Code: "secret_not_here",
 			Kind: KindRefused,

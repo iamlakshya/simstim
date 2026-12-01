@@ -87,7 +87,8 @@ func validateHooks(abbrev string, hooks []client.HookConfig, ins *client.TOMLIns
 		return nil
 	}
 	var out []ConfigFinding
-	validList := strings.Join(client.LaptopHookEvents, ", ")
+	hookEvents := client.LaptopHookEventNames()
+	validList := strings.Join(hookEvents, ", ")
 	for i, h := range hooks {
 		label := fmt.Sprintf("hooks[%d]", i)
 		if strings.TrimSpace(h.Run) == "" {
@@ -98,7 +99,7 @@ func validateHooks(abbrev string, hooks []client.HookConfig, ins *client.TOMLIns
 			if !client.KnownLaptopHookEvent(ev) {
 				out = append(out, badValueFinding(abbrev, ins.HookPos(i, "events"),
 					fmt.Sprintf("%s has unknown event %q; use one of: %s", label, ev, validList),
-					suggestStrings(ev, client.LaptopHookEvents)))
+					suggestStrings(ev, hookEvents)))
 			}
 		}
 		if strings.TrimSpace(h.Timeout) != "" {
