@@ -54,7 +54,7 @@ func (s *Supervisor) resolveStreamSession(sessionID, argID string) (string, *pro
 	}
 	s.mu.Lock()
 	sess := s.sessions[targetID]
-	ok := sess != nil && sess.m != nil
+	ok := sess != nil && !sess.starting && sess.m != nil
 	s.mu.Unlock()
 	if !ok {
 		return "", &proto.Error{Code: "not_found", Message: "session not in sandbox", Hint: "List sessions with ls."}
@@ -271,11 +271,15 @@ func (s *Supervisor) handleSSHOpen(sessionID string, r *bufio.Reader, w *proto.W
 func (s *Supervisor) resolveSSHTarget(sessionID, id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if id != "" && s.sessions[id] != nil {
-		return id
+	if id != "" {
+		if sess := s.sessions[id]; sess != nil && !sess.starting {
+			return id
+		}
 	}
-	if sessionID != "" && s.sessions[sessionID] != nil {
-		return sessionID
+	if sessionID != "" {
+		if sess := s.sessions[sessionID]; sess != nil && !sess.starting {
+			return sessionID
+		}
 	}
 	return s.id
 }

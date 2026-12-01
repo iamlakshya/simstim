@@ -93,6 +93,7 @@ type Supervisor struct {
 	wallNoneSet          bool
 	wallNone             bool
 	helloTimeoutOverride time.Duration
+	spawnTimeoutOverride time.Duration
 	maxConnsOverride     int
 	log                  *slog.Logger
 	audit     *auditLog

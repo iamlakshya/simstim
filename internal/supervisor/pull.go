@@ -146,7 +146,7 @@ func (s *Supervisor) handlePullBundle(sessionID string, conn net.Conn, w *proto.
 	}
 	s.mu.Lock()
 	sess := s.sessions[sessionID]
-	if sess == nil || sess.m == nil {
+	if sess == nil || sess.starting || sess.m == nil {
 		s.mu.Unlock()
 		return fail("not_found", "session not in sandbox", "List sessions with ls.")
 	}
@@ -194,7 +194,7 @@ func (s *Supervisor) handlePulled(sessionID string, w *proto.Writer, req proto.R
 	}
 	s.mu.Lock()
 	sess := s.sessions[sessionID]
-	if sess == nil || sess.m == nil {
+	if sess == nil || sess.starting || sess.m == nil {
 		s.mu.Unlock()
 		writeResponseError(w, req.ID, "not_found", "session not in sandbox", "List sessions with ls.")
 		return

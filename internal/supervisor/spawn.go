@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -18,10 +19,18 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
+const (
+	defaultSpawnTimeout    = 15 * time.Second
+	spawnRollbackTimeout   = 5 * time.Second
+	spawnRollbackGraceMS   = 1000
+)
+
 type sandboxSession struct {
 	id                string
 	m                 *host.Manifest
 	ln                net.Listener
+	starting          bool
+	earlyEvents       []guest.Event
 	dirty             bool
 	ended             bool
 	sshOpen           int
@@ -44,29 +53,48 @@ func (sess *sandboxSession) closeSetupLog() {
 // share one wire schema.
 type SpawnPayload = host.SpawnSocketRequest
 
-func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
-	reply := func(v any, perr *proto.Error) {
-		resp := proto.Response{ID: req.ID, OK: perr == nil, Error: perr}
-		if v != nil {
-			resp.Result, _ = json.Marshal(v)
-		}
-		_ = w.WriteJSON(proto.TResponse, resp)
+func (s *Supervisor) spawnTimeout() time.Duration {
+	if s.spawnTimeoutOverride > 0 {
+		return s.spawnTimeoutOverride
 	}
+	return defaultSpawnTimeout
+}
+
+func (s *Supervisor) cancelPendingChild(id string, pending *sandboxSession) {
+	s.mu.Lock()
+	if s.sessions[id] == pending {
+		pending.closeSetupLog()
+		delete(s.sessions, id)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Supervisor) rollbackSpawnedChild(id string, pending *sandboxSession) {
+	s.cancelPendingChild(id, pending)
+	if s.ctl == nil {
+		return
+	}
+	killCtx, killCancel := context.WithTimeout(context.Background(), spawnRollbackTimeout)
+	_, _ = s.ctlCall(killCtx, "kill_session", guest.KillSessionReq{Session: id, GraceMS: spawnRollbackGraceMS})
+	killCancel()
+}
+
+func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	var payload SpawnPayload
 	if err := json.Unmarshal(req.Args, &payload); err != nil {
-		reply(nil, &proto.Error{Code: "bad_request", Message: "invalid spawn request", Hint: "Update the host helper."})
+		writeResponseError(w, req.ID, "bad_request", "invalid spawn request", "Update the host helper.")
 		return
 	}
 	defer clear(payload.SecretEnv)
 	s.rememberSecretEnv(payload.SecretEnv)
 
 	cm := payload.Manifest
-	if cm.ID == "" || len(cm.Agent.Argv) == 0 {
-		reply(nil, &proto.Error{Code: "bad_request", Message: "spawn requires a session id and command", Hint: "Update the host helper."})
+	if !api.ValidSessionID(cm.ID) || len(cm.Agent.Argv) == 0 {
+		writeResponseError(w, req.ID, "bad_request", "spawn requires a valid session id and command", "Update the host helper.")
 		return
 	}
 	if cm.SandboxOf != "" && cm.SandboxOf != s.id {
-		reply(nil, &proto.Error{Code: "bad_request", Message: "sandbox_of does not match this sandbox", Hint: "Use the primary session ID."})
+		writeResponseError(w, req.ID, "bad_request", "sandbox_of does not match this sandbox", "Use the primary session ID.")
 		return
 	}
 	cm.SandboxOf = s.id
@@ -74,42 +102,53 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	s.mu.Lock()
 	if s.ended || s.stopping {
 		s.mu.Unlock()
-		reply(nil, &proto.Error{
-			Code:    "sandbox_stopped",
-			Message: "the sandbox is stopped",
-			Hint:    "Wake the sandbox first with resume, then try again.",
-		})
+		writeResponseError(w, req.ID, "sandbox_stopped", "the sandbox is stopped", "Wake the sandbox first with resume, then try again.")
 		return
 	}
 	if _, dup := s.sessions[cm.ID]; dup {
 		s.mu.Unlock()
-		reply(nil, &proto.Error{Code: "bad_request", Message: "session " + cm.ID + " already exists in this sandbox", Hint: "Try again."})
+		writeResponseError(w, req.ID, "bad_request", "session "+cm.ID+" already exists in this sandbox", "Try again.")
 		return
 	}
 	primaryCwd := s.m.Cwd
 	primaryUnit := s.m.Run.Unit
-	primaryWall := s.m.Wall
+	var primaryWallCopy *host.WallRecord
+	if s.m.Wall != nil {
+		wCopy := *s.m.Wall
+		primaryWallCopy = &wCopy
+	}
 	primaryImageRef := host.SessionImageLabel(s.m)
-	s.mu.Unlock()
-
 	if cm.Cwd == "" {
 		cm.Cwd = primaryCwd
 	}
-	if primaryWall != nil && cm.Wall == nil {
-		wCopy := *primaryWall
-		cm.Wall = &wCopy
+	if primaryWallCopy != nil && cm.Wall == nil {
+		cm.Wall = primaryWallCopy
 	}
 	var wallLevel string
 	if cm.Wall != nil {
 		wallLevel = cm.Wall.Level
 	}
+	// Register a pending placeholder before dispatching ctl "spawn" so concurrent
+	// duplicate spawns are rejected and early guest ctl events for this child are
+	// buffered and replayed in order instead of dropped as foreign.
+	placeholderM := snapshotManifest(&cm)
+	placeholderM.Status = host.Status{State: host.StateStarting, Since: time.Now().UTC(), Source: "spawn"}
+	pending := &sandboxSession{
+		id:           cm.ID,
+		m:            &placeholderM,
+		starting:     true,
+		setupPending: cm.RunHook != "",
+		acceptDone:   make(chan struct{}),
+	}
+	s.sessions[cm.ID] = pending
+	s.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), s.spawnTimeout())
 	defer cancel()
 
 	// Allow the joining agent's egress hosts in the running egress process
 	// immediately and persist the extra agent on the primary manifest for wake.
-	if cm.Agent.Kind != "" && cm.Agent.Kind != "shell" {
+	if ag, ok := agents.Find(cm.Agent.Kind); ok && len(ag.Egress) > 0 {
 		s.allowAgentEgress(ctx, cm.Agent.Kind)
 		s.recordExtraAgent(cm.Agent.Kind)
 	}
@@ -136,31 +175,39 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	resp, err := s.ctlCall(ctx, "spawn", spawnReq)
 	clear(spawnReq.Secrets)
 	if err != nil {
-		reply(nil, &proto.Error{Code: "sandbox_stopped", Message: "the sandbox did not answer spawn: " + err.Error(), Hint: "Check ls and resume the sandbox if stopped."})
+		s.rollbackSpawnedChild(cm.ID, pending)
+		writeResponseError(w, req.ID, "sandbox_stopped", "the sandbox did not answer spawn: "+err.Error(), "Check ls and resume the sandbox if stopped.")
 		return
 	}
 	if !resp.OK {
-		reply(nil, cleanGuestError(resp.Error, "spawn_failed", "guest spawn failed", "Check the command and try again."))
+		s.cancelPendingChild(cm.ID, pending)
+		writeResponse(w, req.ID, nil, cleanGuestError(resp.Error, "spawn_failed", "guest spawn failed", "Check the command and try again."))
 		return
 	}
 	var sr guest.SpawnResp
-	_ = json.Unmarshal(resp.Result, &sr)
+	if err := json.Unmarshal(resp.Result, &sr); err != nil || sr.PID <= 0 {
+		s.rollbackSpawnedChild(cm.ID, pending)
+		writeResponseError(w, req.ID, "spawn_failed", "guest spawn reply did not include a valid PID", "Check the session logs and try again.")
+		return
+	}
 
 	sock := paths.Socket(cm.ID)
 	for _, dir := range []string{filepath.Dir(filepath.Dir(sock)), filepath.Dir(sock)} {
 		if err := paths.EnsurePrivateDir(dir); err != nil {
-			reply(nil, &proto.Error{Code: "spawn_failed", Message: err.Error(), Hint: "Check runtime directory permissions."})
+			s.rollbackSpawnedChild(cm.ID, pending)
+			writeResponseError(w, req.ID, "spawn_failed", err.Error(), "Check runtime directory permissions.")
 			return
 		}
 	}
 	ln, err := host.ListenPrivate(sock, "the spawned session's socket")
 	if err != nil {
-		_, _ = s.ctlCall(ctx, "kill_session", guest.KillSessionReq{Session: cm.ID, GraceMS: 1000})
-		reply(nil, &proto.Error{Code: "spawn_failed", Message: err.Error(), Hint: "Try again."})
+		s.rollbackSpawnedChild(cm.ID, pending)
+		writeResponseError(w, req.ID, "spawn_failed", err.Error(), "Try again.")
 		return
 	}
 
-	now := time.Now().UTC()
+	now := time.Now()
+	nowUTC := now.UTC()
 	cm.RunHook = ""
 	cm.Run = host.Runtime{
 		HolderPID: os.Getpid(),
@@ -168,7 +215,7 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 		Unit:      primaryUnit,
 		Socket:    sock,
 		BootID:    host.BootID(),
-		StartedAt: now,
+		StartedAt: nowUTC,
 	}
 	if exe, eerr := os.Executable(); eerr == nil {
 		cm.HolderBinary = exe
@@ -177,34 +224,38 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	if sr.Cols > 0 && sr.Rows > 0 {
 		cm.Term.Cols, cm.Term.Rows = sr.Cols, sr.Rows
 	}
-	cm.Status = host.Status{State: host.StateWorking, Since: now, Source: "spawn"}
-
-	child := &sandboxSession{
-		id:           cm.ID,
-		m:            &cm,
-		ln:           ln,
-		setupPending: spawnReq.RunHook != "",
-		acceptDone:   make(chan struct{}),
-	}
+	cm.Status = host.Status{State: host.StateWorking, Since: nowUTC, Source: "spawn"}
 
 	s.mu.Lock()
-	if s.ended || s.stopping {
+	if s.ended || s.stopping || s.sessions[cm.ID] != pending {
+		if s.sessions[cm.ID] == pending {
+			pending.closeSetupLog()
+			delete(s.sessions, cm.ID)
+		}
 		s.mu.Unlock()
 		_ = ln.Close()
 		_ = os.Remove(sock)
-		reply(nil, &proto.Error{Code: "sandbox_stopped", Message: "the sandbox stopped while starting the session", Hint: "Resume the sandbox and try again."})
+		s.rollbackSpawnedChild(cm.ID, pending)
+		writeResponseError(w, req.ID, "sandbox_stopped", "the sandbox stopped while starting the session", "Resume the sandbox and try again.")
 		return
 	}
-	s.sessions[cm.ID] = child
-	savedCopy := snapshotManifest(child.m)
+	pending.m = &cm
+	pending.ln = ln
+	pending.starting = false
+	queued := pending.earlyEvents
+	pending.earlyEvents = nil
+	for _, ev := range queued {
+		s.applyGuestEventLocked(ev, now, nowUTC)
+	}
+	savedCopy := snapshotManifest(pending.m)
 	s.mu.Unlock()
 
-	if err := s.saveChild(cm.ID); err != nil {
+	if err := s.saveChild(cm.ID); err != nil && s.log != nil {
 		s.log.Warn("spawned manifest not saved", "session", cm.ID, "err", err)
 	}
 	s.audit.Record(AuditEntry{Event: "spawn", Session: cm.ID, Detail: cm.Agent.Kind})
-	go s.acceptChildLoop(child)
-	reply(savedCopy, nil)
+	go s.acceptChildLoop(pending)
+	writeResponse(w, req.ID, savedCopy, nil)
 }
 
 func (s *Supervisor) acceptChildLoop(child *sandboxSession) {
@@ -228,11 +279,12 @@ func (s *Supervisor) acceptChildLoop(child *sandboxSession) {
 func (s *Supervisor) killChildSession(id string) {
 	s.mu.Lock()
 	child := s.sessions[id]
-	if child == nil || id == s.id {
+	if child == nil || id == s.id || child.starting {
 		s.mu.Unlock()
 		return
 	}
 	child.ended = true
+	child.closeSetupLog()
 	delete(s.sessions, id)
 	s.mu.Unlock()
 
@@ -279,15 +331,16 @@ func (s *Supervisor) closeChildSockets() {
 	}
 }
 
-// finalizeChildrenLocked marks all child sessions ended according to sr and
-// returns copies of their manifests to save. Caller holds s.mu.
+// finalizeChildrenLocked marks all committed child sessions ended according to
+// sr and returns copies of their manifests to save. Caller holds s.mu.
 func (s *Supervisor) finalizeChildrenLocked(sr stopRequest, now time.Time) []*host.Manifest {
 	var out []*host.Manifest
 	for id, sess := range s.sessions {
-		if id == s.id {
+		if id == s.id || sess.starting {
 			continue
 		}
 		sess.ended = true
+		sess.closeSetupLog()
 		applyStopToManifest(sess.m, sr, now)
 		cp := snapshotManifest(sess.m)
 		out = append(out, &cp)

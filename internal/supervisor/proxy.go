@@ -251,7 +251,7 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 func (s *Supervisor) handleInfo(sessionID string, w *proto.Writer, req proto.Request) {
 	s.mu.Lock()
 	sess := s.sessions[sessionID]
-	if sess == nil || sess.m == nil {
+	if sess == nil || sess.starting || sess.m == nil {
 		s.mu.Unlock()
 		writeResponseError(w, req.ID, "not_found", "session not in sandbox", "List sessions with ls.")
 		return
@@ -272,7 +272,7 @@ func (s *Supervisor) handleRename(sessionID string, w *proto.Writer, req proto.R
 	name := strings.TrimSpace(args.Name)
 	s.mu.Lock()
 	sess := s.sessions[sessionID]
-	if sess == nil || sess.m == nil {
+	if sess == nil || sess.starting || sess.m == nil {
 		s.mu.Unlock()
 		writeResponseError(w, req.ID, "not_found", "session not in sandbox", "List sessions with ls.")
 		return

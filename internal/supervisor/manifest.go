@@ -66,7 +66,7 @@ func (s *Supervisor) saveChild(targetID string) error {
 		return nil
 	}
 	sess := s.sessions[targetID]
-	if sess == nil || sess.ended || sess.m == nil {
+	if sess == nil || sess.ended || sess.starting || sess.m == nil {
 		s.mu.Unlock()
 		return nil
 	}

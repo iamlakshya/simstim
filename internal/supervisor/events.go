@@ -180,6 +180,12 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 	if sess == nil {
 		return false, "", true
 	}
+	if sess.starting {
+		if len(sess.earlyEvents) < maxEarlyEvents || ev.Type == "setup" || ev.Type == "setup_skipped" || ev.Type == "ended" {
+			sess.earlyEvents = append(sess.earlyEvents, ev)
+		}
+		return false, "", false
+	}
 	isPrimary := targetID == s.id
 	markDirty := func() {
 		if isPrimary {
