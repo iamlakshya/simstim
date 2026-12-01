@@ -1,7 +1,6 @@
 package gvisor
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -10,10 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/wall/guestenv"
 	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
@@ -242,71 +239,35 @@ func PrepareBundle(bundleDir string, spec Spec) (*BundlePlan, error) {
 }
 
 func validateSpec(spec Spec, fsOps bundleFS) error {
-	if strings.TrimSpace(spec.SessionID) == "" {
-		return errors.New("gvisor wall: missing session ID. Try: start sessions through the host helper")
-	}
-	if len(spec.Command) == 0 && !filepath.IsAbs(spec.HelperExe) {
-		return errors.New("gvisor wall: helper executable must be an absolute path. Try: check the host helper installation")
-	}
-	var hostHome string
-	if fsOps.homeDir != nil {
-		hostHome, _ = fsOps.homeDir()
-	}
-	if err := guestenv.ValidateRootfs("gvisor wall", spec.Rootfs, hostHome, fsOps.stat); err != nil {
-		return err
-	}
-	if !filepath.IsAbs(spec.WorkspaceHost) {
-		return errors.New("gvisor wall: host workspace must be an absolute path. Try: pass --dir with a full path")
-	}
-	cleanHost := filepath.Clean(spec.WorkspaceHost)
-	if cleanHost == "/" {
-		return errors.New("gvisor wall: refusing to mount / as the workspace. Try: choose a project directory with --dir")
-	}
-	if hostHome != "" && cleanHost == filepath.Clean(hostHome) {
-		return errors.New("gvisor wall: refusing to mount the host home folder as the workspace. Try: choose a project directory with --dir")
-	}
-	guestHome, err := api.CheckGuestHomePath(spec.GuestHome)
-	if err != nil {
-		return fmt.Errorf("gvisor wall: %w", err)
-	}
-	if _, err := api.CheckGuestWorkspacePath(spec.WorkspaceGuest, guestHome); err != nil {
-		return fmt.Errorf("gvisor wall: %w", err)
-	}
-	for _, rel := range spec.StateDirs {
-		if err := validateStateDir(rel); err != nil {
-			return err
-		}
-	}
-	if len(spec.StateDirs) > 0 && !filepath.IsAbs(spec.StateHost) {
-		return errors.New("gvisor wall: state folder must be an absolute path when state dirs are set. Try: check session state paths")
-	}
-	for _, rel := range spec.CacheDirs {
-		if _, err := sandbox.ValidateCachePath(rel); err != nil {
-			return fmt.Errorf("gvisor wall: %w", err)
-		}
-	}
-	if len(spec.CacheDirs) > 0 && !filepath.IsAbs(spec.CacheHost) {
-		return errors.New("gvisor wall: cache folder must be an absolute path when cache dirs are set. Try: check session cache paths")
-	}
-	if err := validateKeepSpec(spec, hostHome); err != nil {
-		return err
-	}
-	if err := guestenv.ValidateSeedStageHost("gvisor wall", spec.SeedStageHost, hostHome); err != nil {
-		return err
-	}
-	for _, m := range append(slices.Clone(spec.ExtraRO), spec.ExtraRW...) {
-		if !filepath.IsAbs(m.Source) || !filepath.IsAbs(m.Dest) {
-			return fmt.Errorf("gvisor wall: mount %q -> %q must use absolute paths. Try: use full paths", m.Source, m.Dest)
-		}
-		if guestenv.IsForbiddenHostSource(m.Source, hostHome) {
-			return fmt.Errorf("gvisor wall: refusing to mount host folder %q into the sandbox. Try: use the session image and session workspace only", m.Source)
-		}
-	}
-	return nil
+	return guestenv.ValidateMountSpec("gvisor wall", guestenv.MountSpec{
+		SessionID:        spec.SessionID,
+		HelperExe:        spec.HelperExe,
+		RequireHelperExe: len(spec.Command) == 0,
+		Rootfs:           spec.Rootfs,
+		WorkspaceHost:    spec.WorkspaceHost,
+		WorkspaceGuest:   spec.WorkspaceGuest,
+		GuestHome:        spec.GuestHome,
+		StateHost:        spec.StateHost,
+		StateDirs:        spec.StateDirs,
+		CacheHost:        spec.CacheHost,
+		CacheDirs:        spec.CacheDirs,
+		KeepHost:         spec.KeepHost,
+		KeepFiles:        spec.KeepFiles,
+		SeedStageHost:    spec.SeedStageHost,
+		ExtraRO:          fromGVisorMounts(spec.ExtraRO),
+		ExtraRW:          fromGVisorMounts(spec.ExtraRW),
+	}, fsOps.stat, fsOps.homeDir)
 }
 
-func validateStateDir(rel string) error {
-	return guestenv.ValidateStateDir("gvisor wall", rel)
+func fromGVisorMounts(in []Mount) []guestenv.PreparedMount {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]guestenv.PreparedMount, len(in))
+	for i, m := range in {
+		out[i] = guestenv.PreparedMount{Source: m.Source, Dest: m.Dest, ReadOnly: m.ReadOnly}
+	}
+	return out
 }
 
 func syntheticEtcMap(guestHome string) map[string][]byte {

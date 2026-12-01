@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/wall/guestenv"
 )
 
 func TestPrepareBundleSucceedsOnRetryOverReadOnlyEtc(t *testing.T) {
@@ -88,14 +89,14 @@ func TestValidateStateDirRefusesStartupPathsAndAncestors(t *testing.T) {
 		".config/git/config",
 	}
 	for _, rel := range refused {
-		if err := validateStateDir(rel); err == nil {
-			t.Errorf("validateStateDir(%q) = nil, want refusal", rel)
+		if err := guestenv.ValidateStateDir("gvisor wall", rel); err == nil {
+			t.Errorf("ValidateStateDir(%q) = nil, want refusal", rel)
 		}
 	}
 
 	for _, okRel := range []string{".claude/projects", ".codex/sessions", ".local/share/opencode", ".config/opencode"} {
-		if err := validateStateDir(okRel); err != nil {
-			t.Errorf("validateStateDir(%q) = %v, want nil", okRel, err)
+		if err := guestenv.ValidateStateDir("gvisor wall", okRel); err != nil {
+			t.Errorf("ValidateStateDir(%q) = %v, want nil", okRel, err)
 		}
 	}
 }

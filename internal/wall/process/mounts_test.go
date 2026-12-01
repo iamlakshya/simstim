@@ -238,6 +238,22 @@ func TestBuildPlanUsesSessionRootfsNeverHostUsr(t *testing.T) {
 			name: "cache-missing-host-dir",
 			spec: Spec{SessionID: "s1", HelperExe: "/usr/bin/h", Rootfs: rootfs, WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w", CacheDirs: []string{".npm/_cacache"}},
 		},
+		{
+			name: "keep-host-forbidden-home",
+			spec: Spec{SessionID: "s1", HelperExe: "/usr/bin/h", Rootfs: rootfs, WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w", KeepHost: "/home/dev", KeepFiles: []string{".bash_history"}},
+		},
+		{
+			name: "keep-host-forbidden-etc",
+			spec: Spec{SessionID: "s1", HelperExe: "/usr/bin/h", Rootfs: rootfs, WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w", KeepHost: "/etc", KeepFiles: []string{".bash_history"}},
+		},
+		{
+			name: "state-host-forbidden-home",
+			spec: Spec{SessionID: "s1", HelperExe: "/usr/bin/h", Rootfs: rootfs, WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w", StateHost: "/home/dev", StateDirs: []string{".claude/projects"}},
+		},
+		{
+			name: "cache-host-forbidden-root",
+			spec: Spec{SessionID: "s1", HelperExe: "/usr/bin/h", Rootfs: rootfs, WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w", CacheHost: "/", CacheDirs: []string{".npm/_cacache"}},
+		},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -245,6 +261,16 @@ func TestBuildPlanUsesSessionRootfsNeverHostUsr(t *testing.T) {
 				t.Fatalf("buildPlanWithFS(%s) succeeded, want error", tc.name)
 			}
 		})
+	}
+
+	// Failing homeDir resolution must fail closed rather than silently disabling host-home checks.
+	noHomeFS := fsOps
+	noHomeFS.homeDir = func() (string, error) { return "", fs.ErrNotExist }
+	if _, err := buildPlanWithFS(Spec{
+		SessionID: "s1", HelperExe: "/usr/bin/h", Rootfs: rootfs,
+		WorkspaceHost: "/tmp/w", WorkspaceGuest: "/work/w",
+	}, noHomeFS); err == nil || !strings.Contains(err.Error(), "resolve host home") {
+		t.Fatalf("buildPlanWithFS with homeDir error = %v, want resolve host home error", err)
 	}
 }
 

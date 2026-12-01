@@ -3,7 +3,6 @@ package process
 import (
 	"fmt"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/guestenv"
 	"github.com/iamlakshya/simstim/internal/wall/procrun"
@@ -62,15 +61,4 @@ func (s Spec) guestHome() string {
 		return s.GuestHome
 	}
 	return GuestHome
-}
-
-func validateGuestPaths(spec Spec) error {
-	home, err := api.CheckGuestHomePath(spec.GuestHome)
-	if err != nil {
-		return fmt.Errorf("process wall: %w", err)
-	}
-	if _, err := api.CheckGuestWorkspacePath(spec.WorkspaceGuest, home); err != nil {
-		return fmt.Errorf("process wall: %w", err)
-	}
-	return nil
 }

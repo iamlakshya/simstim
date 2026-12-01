@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/wall/guestenv"
 )
 
 func TestValidateStateDirRefusesStartupPathsAndAncestors(t *testing.T) {
@@ -30,8 +32,8 @@ func TestValidateStateDirRefusesStartupPathsAndAncestors(t *testing.T) {
 		".config/git/config",
 	}
 	for _, rel := range refused {
-		if err := validateStateDir(rel); err == nil {
-			t.Errorf("validateStateDir(%q) = nil, want refusal", rel)
+		if err := guestenv.ValidateStateDir("process wall", rel); err == nil {
+			t.Errorf("ValidateStateDir(%q) = nil, want refusal", rel)
 		}
 	}
 
@@ -43,8 +45,8 @@ func TestValidateStateDirRefusesStartupPathsAndAncestors(t *testing.T) {
 		".config/opencode",
 	}
 	for _, rel := range allowed {
-		if err := validateStateDir(rel); err != nil {
-			t.Errorf("validateStateDir(%q) = %v, want nil", rel, err)
+		if err := guestenv.ValidateStateDir("process wall", rel); err != nil {
+			t.Errorf("ValidateStateDir(%q) = %v, want nil", rel, err)
 		}
 	}
 }
