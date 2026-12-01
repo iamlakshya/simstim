@@ -142,7 +142,7 @@ func (o *OpenedSandbox) checkRunning(ctx context.Context) (bool, error) {
 		return true, err
 	}
 	if _, err := os.Stat(o.apiSocket); err != nil {
-		return false, nil //nolint:nilerr // missing VMM socket means microvm is no longer running
+		return false, nil
 	}
 	tctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
