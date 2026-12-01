@@ -95,6 +95,11 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	boundSecrets, exposedSecrets, sshKeys, secretEnv, err := classifyJoinedSandboxSecrets(primary, a, agent, known, secrets)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(secretEnv)
 
 	id := unusedID()
 	name := strings.TrimSpace(a.Name)
@@ -102,13 +107,16 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 		name = defaultChildName(primary.Name, primary.ID, kind)
 	}
 	childEnv, term := buildChildEnv(a, agent, inline, isWallNone(primary))
-	secretEnv := encodeSecretEnv(a.Secrets)
-	defer clear(secretEnv)
 
 	now := time.Now().UTC()
 	var wallCopy *WallRecord
 	if primary.Wall != nil {
 		wc := *primary.Wall
+		if isWalled(primary) {
+			wc.BoundSecrets = boundSecrets
+			wc.ExposedSecrets = exposedSecrets
+			wc.SSHKeys = sshKeys
+		}
 		wallCopy = &wc
 	}
 	cm := &Manifest{
@@ -371,41 +379,6 @@ func stopSandbox(requestedID string, m *Manifest, keepMemory bool) (*StopResult,
 	return &StopResult{Session: reqInfo, Sessions: all}, nil
 }
 
-// wakeSandboxChildren respawns persisted child sessions of primaryID inside
-// its freshly started supervisor (isolation spec 6.11). Agents resume with
-// resumeArgv, custom commands run again, and shells start fresh.
-func wakeSandboxChildren(primaryID string) {
-	children := sandboxChildren(primaryID)
-	for _, child := range children {
-		if alive(child.ID) {
-			continue
-		}
-		if child.Status.State == StateExited && child.Status.Reason == "killed by request" {
-			continue
-		}
-		argv, why, err := resumeArgv(child)
-		if err != nil {
-			warnSession(child.ID, "child session not woken: "+err.Error())
-			continue
-		}
-		dropUnusableID(child)
-		child.Agent.Argv = argv
-		child.Run.BootID = BootID()
-		child.Guest = nil
-		child.Status = Status{State: StateStarting, Since: time.Now().UTC(), Reason: "woken with sandbox: " + why}
-		_ = child.Save()
-
-		if raw, err := HolderRequest(primaryID, api.OpSpawn, SpawnSocketRequest{Manifest: *child}, 15*time.Second); err != nil {
-			warnSession(child.ID, "failed to wake child session in sandbox: "+err.Error())
-		} else {
-			var updated Manifest
-			if json.Unmarshal(raw, &updated) == nil && updated.ID == child.ID {
-				_ = updated.Save()
-			}
-		}
-	}
-}
-
 // deleteSandboxChildren removes all child session directories belonging to
 // primaryID (after the primary supervisor has already been stopped) and returns
 // their SessionInfo summaries.
@@ -419,75 +392,4 @@ func deleteSandboxChildren(primaryID string) []SessionInfo {
 		recordSessionRemoved(c.ID, c)
 	}
 	return out
-}
-
-// resumeChildInSandbox resumes a child session. If the sandbox is stopped, it
-// wakes the primary sandbox (which wakes all children including id); if the
-// sandbox is running, it respawns just this child inside the running sandbox.
-func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*ResumeResult, error) {
-	primaryID := child.SandboxOf
-	if !alive(primaryID) {
-		pres, err := Resume(api.ResumeArgs{
-			ID:             primaryID,
-			MemoryMax:      a.MemoryMax,
-			CPUs:           a.CPUs,
-			DiskMax:        a.DiskMax,
-			IdleStop:       a.IdleStop,
-			IdleKeepMemory: a.IdleKeepMemory,
-			Secrets:        a.Secrets,
-		})
-		if err != nil {
-			return nil, err
-		}
-		reloaded, err := LoadManifest(id)
-		if err != nil {
-			return nil, err
-		}
-		return &ResumeResult{
-			Session:        infoFrom(reloaded, alive(id)),
-			Why:            "woke with its sandbox",
-			MemoryFallback: pres.MemoryFallback,
-		}, nil
-	}
-	if alive(id) && !api.StatusEnded(child.Status.State, child.Status.Source) {
-		return nil, UserError("agent_running", "the agent of "+child.Name+" still runs",
-			"Attach to it. To start it again, quit the agent first, then resume the session.")
-	}
-	secrets, err := resumeSecrets(child.Secrets, a.Secrets)
-	if err != nil {
-		return nil, err
-	}
-	argv, why, err := resumeArgv(child)
-	if err != nil {
-		return nil, err
-	}
-	stopHolder(id, child)
-	if reloaded, rerr := LoadManifest(id); rerr == nil {
-		child = reloaded
-	}
-	dropUnusableID(child)
-	child.Agent.Argv = argv
-	child.Run.BootID = BootID()
-	child.Guest = nil
-	child.Status = Status{State: StateStarting, Since: time.Now().UTC(), Reason: "started again by a resume: " + why}
-	if err := child.Save(); err != nil {
-		return nil, err
-	}
-	var secretEnv []string
-	for k, v := range secrets {
-		secretEnv = append(secretEnv, k+"="+string(v))
-	}
-	defer clear(secretEnv)
-	raw, err := HolderRequest(primaryID, api.OpSpawn, SpawnSocketRequest{
-		Manifest:  *child,
-		SecretEnv: secretEnv,
-	}, 20*time.Second)
-	if err != nil {
-		return nil, UserError("start_failed", err.Error(), "Check the sandbox status with ls.")
-	}
-	var updated Manifest
-	if json.Unmarshal(raw, &updated) == nil && updated.ID == id {
-		child = &updated
-	}
-	return &ResumeResult{Session: infoFrom(child, alive(id)), Why: why}, nil
 }

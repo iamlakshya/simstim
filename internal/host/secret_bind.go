@@ -73,32 +73,17 @@ func resolveProcessSecrets(
 	classifierKey string,
 	sshKeys ...string,
 ) (bound []api.SecretBind, exposedOut []string, sshKeysOut []string, err error) {
-	sshSet := make(map[string]bool, len(sshKeys))
-	for _, n := range sshKeys {
-		trimmed := strings.TrimSpace(n)
-		if trimmed == "" {
-			continue
-		}
-		if !slices.Contains(secretNames, trimmed) {
-			return nil, nil, nil, UserError("bad_secret",
-				"SSH key "+trimmed+" was requested without its key material",
-				"Update the client and try again.")
-		}
-		sshSet[trimmed] = true
+	sshSet, err := buildSSHKeySet(secretNames, sshKeys)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	if len(secretNames) == 0 {
 		return nil, nil, nil, nil
 	}
-	expSet := make(map[string]bool, len(exposed))
-	for _, n := range exposed {
-		if trimmed := strings.TrimSpace(n); trimmed != "" {
-			if sshSet[trimmed] {
-				return nil, nil, nil, UserError("ssh_key_kind",
-					trimmed+" is an SSH key and cannot be exposed in the sandbox environment",
-					"Remove --expose "+trimmed+"; the sandbox's SSH agent serves it without placing the key in the environment.")
-			}
-			expSet[trimmed] = true
-		}
+	clsKey := strings.TrimSpace(classifierKey)
+	expSet, err := buildExposedSecretSet(exposed, sshSet, clsKey)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
 	for _, name := range secretNames {
@@ -106,24 +91,26 @@ func resolveProcessSecrets(
 			sshKeysOut = append(sshKeysOut, name)
 			continue
 		}
+		if clsKey != "" && name == clsKey {
+			b, hasBind, berr := bindClassifierSecretIfOwn(name, agent, known, userBinds)
+			if berr != nil {
+				return nil, nil, nil, berr
+			}
+			if hasBind {
+				bound = append(bound, b)
+			}
+			continue
+		}
 		if expSet[name] {
 			exposedOut = append(exposedOut, name)
 			continue
 		}
-		if ub, ok := userBinds[name]; ok && len(ub.Hosts) > 0 {
-			b, berr := normalizeSecretBind(name, ub, agent, known)
-			if berr != nil {
-				return nil, nil, nil, berr
-			}
-			bound = append(bound, b)
-			continue
+		b, ok, berr := bindRequestedSecret(name, agent, known, userBinds)
+		if berr != nil {
+			return nil, nil, nil, berr
 		}
-		if b, ok := agentSecretBind(name, agent, known); ok {
+		if ok {
 			bound = append(bound, b)
-			continue
-		}
-		if classifierKey != "" && name == classifierKey {
-			// Held strictly in egress memory for the classifier model judge; never enters the sandbox.
 			continue
 		}
 		return nil, nil, nil, UserError(
@@ -138,6 +125,72 @@ func resolveProcessSecrets(
 	sort.Strings(exposedOut)
 	sort.Strings(sshKeysOut)
 	return bound, exposedOut, sshKeysOut, nil
+}
+
+func buildSSHKeySet(secretNames, sshKeys []string) (map[string]bool, error) {
+	sshSet := make(map[string]bool, len(sshKeys))
+	for _, n := range sshKeys {
+		trimmed := strings.TrimSpace(n)
+		if trimmed == "" {
+			continue
+		}
+		if !slices.Contains(secretNames, trimmed) {
+			return nil, UserError("bad_secret",
+				"SSH key "+trimmed+" was requested without its key material",
+				"Update the client and try again.")
+		}
+		sshSet[trimmed] = true
+	}
+	return sshSet, nil
+}
+
+func buildExposedSecretSet(exposed []string, sshSet map[string]bool, clsKey string) (map[string]bool, error) {
+	expSet := make(map[string]bool, len(exposed))
+	for _, n := range exposed {
+		trimmed := strings.TrimSpace(n)
+		if trimmed == "" {
+			continue
+		}
+		if sshSet[trimmed] {
+			return nil, UserError("ssh_key_kind",
+				trimmed+" is an SSH key and cannot be exposed in the sandbox environment",
+				"Remove --expose "+trimmed+"; the sandbox's SSH agent serves it without placing the key in the environment.")
+		}
+		if clsKey != "" && trimmed == clsKey {
+			return nil, UserError("bad_secret",
+				trimmed+" is the egress classifier judge key and cannot be exposed in the sandbox environment",
+				"Remove --expose "+trimmed+"; the egress classifier holds it outside the sandbox.")
+		}
+		expSet[trimmed] = true
+	}
+	return expSet, nil
+}
+
+// bindClassifierSecretIfOwn binds the classifier judge key onto the gateway
+// only when it is also an explicit secret of the current session's own agent
+// (never via FindSecretBindingAnywhere or an unrelated [secrets.NAME]).
+func bindClassifierSecretIfOwn(name string, agent agents.Agent, known bool, userBinds map[string]api.SecretBind) (api.SecretBind, bool, error) {
+	if !known {
+		return api.SecretBind{}, false, nil
+	}
+	if _, ownSecret := agents.FindSecretBinding(agent, name); !ownSecret {
+		return api.SecretBind{}, false, nil
+	}
+	return bindRequestedSecret(name, agent, known, userBinds)
+}
+
+func bindRequestedSecret(name string, agent agents.Agent, known bool, userBinds map[string]api.SecretBind) (api.SecretBind, bool, error) {
+	if ub, ok := userBinds[name]; ok && len(ub.Hosts) > 0 {
+		b, err := normalizeSecretBind(name, ub, agent, known)
+		if err != nil {
+			return api.SecretBind{}, false, err
+		}
+		return b, true, nil
+	}
+	if b, ok := agentSecretBind(name, agent, known); ok {
+		return b, true, nil
+	}
+	return api.SecretBind{}, false, nil
 }
 
 // checkBoundRouteCollisions rejects any route slug collision against built-in

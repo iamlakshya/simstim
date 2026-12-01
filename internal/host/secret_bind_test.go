@@ -351,3 +351,77 @@ func TestStartDeferredRecomputesSubscriptionAuth(t *testing.T) {
 		api.SessionStartArgs{},
 		"host", nil, nil)
 }
+
+func TestResolveProcessSecretsProtectsClassifierJudgeKey(t *testing.T) {
+	claude, ok := agents.Find("claude")
+	if !ok {
+		t.Fatal("claude missing")
+	}
+	codex, ok := agents.Find("codex")
+	if !ok {
+		t.Fatal("codex missing")
+	}
+	shell, ok := agents.Find("shell")
+	if !ok {
+		t.Fatal("shell missing")
+	}
+
+	userBinds := map[string]api.SecretBind{
+		"ANTHROPIC_API_KEY": {Name: "ANTHROPIC_API_KEY", Hosts: []string{"api.anthropic.com"}},
+	}
+
+	// Codex using ANTHROPIC_API_KEY solely as the classifier judge key must NOT
+	// bind it onto the egress gateway even when [secrets.ANTHROPIC_API_KEY] or
+	// another agent's binding exists.
+	bound, exposed, sshKeys, err := resolveProcessSecrets(
+		codex, true,
+		[]string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY"},
+		userBinds, nil, "ANTHROPIC_API_KEY",
+	)
+	if err != nil {
+		t.Fatalf("codex classifier key: %v", err)
+	}
+	if len(bound) != 1 || bound[0].Name != "OPENAI_API_KEY" {
+		t.Fatalf("codex bound = %+v, want only OPENAI_API_KEY (classifier key leaked into gateway)", bound)
+	}
+	if len(exposed) != 0 || len(sshKeys) != 0 {
+		t.Fatalf("codex exposed=%v sshKeys=%v, want empty", exposed, sshKeys)
+	}
+
+	// Shell using ANTHROPIC_API_KEY as classifier judge key must NOT bind it either.
+	bound, exposed, _, err = resolveProcessSecrets(
+		shell, true,
+		[]string{"ANTHROPIC_API_KEY"},
+		userBinds, nil, "ANTHROPIC_API_KEY",
+	)
+	if err != nil {
+		t.Fatalf("shell classifier key: %v", err)
+	}
+	if len(bound) != 0 || len(exposed) != 0 {
+		t.Fatalf("shell bound=%+v exposed=%v, want both empty", bound, exposed)
+	}
+
+	// Dual use by the agent that natively owns the secret (claude + ANTHROPIC_API_KEY)
+	// still binds it for that agent.
+	bound, exposed, _, err = resolveProcessSecrets(
+		claude, true,
+		[]string{"ANTHROPIC_API_KEY"},
+		userBinds, nil, "ANTHROPIC_API_KEY",
+	)
+	if err != nil {
+		t.Fatalf("claude dual-use key: %v", err)
+	}
+	if len(bound) != 1 || bound[0].Name != "ANTHROPIC_API_KEY" || len(exposed) != 0 {
+		t.Fatalf("claude dual-use bound=%+v exposed=%v", bound, exposed)
+	}
+
+	// --expose on the classifier judge key must be refused.
+	var pe *proto.Error
+	if _, _, _, err := resolveProcessSecrets(
+		claude, true,
+		[]string{"JUDGE_KEY"},
+		nil, []string{"JUDGE_KEY"}, "JUDGE_KEY",
+	); !errors.As(err, &pe) || pe.Code != "bad_secret" {
+		t.Fatalf("expose classifier key err = %v, want bad_secret", err)
+	}
+}

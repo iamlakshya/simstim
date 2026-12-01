@@ -1,10 +1,15 @@
 package host
 
 import (
+	"bufio"
+	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
+	"github.com/iamlakshya/simstim/internal/version"
 )
 
 func TestAllAgentStateDirsAndKeepValidation(t *testing.T) {
@@ -192,5 +198,239 @@ func TestResumeChildInSandboxRefusesLiveStatusSequenceError(t *testing.T) {
 				t.Fatalf("live child socket %s was stopped despite agent_running", tc.id)
 			}
 		})
+	}
+}
+
+func listenMockSupervisorSpawn(t *testing.T, id string, failErr *proto.Error) (getReqs func() []SpawnSocketRequest) {
+	t.Helper()
+	sock := paths.Socket(id)
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen %s: %v", sock, err)
+	}
+	var mu sync.Mutex
+	var reqs []SpawnSocketRequest
+	t.Cleanup(func() {
+		_ = ln.Close()
+		_ = os.Remove(sock)
+	})
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				r := bufio.NewReader(conn)
+				w := proto.NewWriter(conn)
+				if _, err := proto.Read(r); err != nil {
+					return
+				}
+				if err := w.WriteJSON(proto.THello, proto.Hello{
+					Magic:    proto.Magic,
+					Protocol: version.Protocol,
+					Version:  version.Version,
+					Role:     "supervisor",
+				}); err != nil {
+					return
+				}
+				f, err := proto.Read(r)
+				if err != nil || f.Type != proto.TRequest {
+					return
+				}
+				var req proto.Request
+				if json.Unmarshal(f.Payload, &req) != nil {
+					return
+				}
+				if req.Op == api.OpSpawn {
+					var sr SpawnSocketRequest
+					_ = json.Unmarshal(req.Args, &sr)
+					mu.Lock()
+					reqs = append(reqs, sr)
+					mu.Unlock()
+					if failErr != nil {
+						_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: false, Error: failErr})
+						return
+					}
+					res, _ := json.Marshal(sr.Manifest)
+					_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+					return
+				}
+				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true})
+			}(c)
+		}
+	}()
+	return func() []SpawnSocketRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(reqs)
+	}
+}
+
+func TestSpawnInSandboxEnforcesSecretIsolation(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	now := time.Now().UTC()
+	pID := NewID()
+	pm := &Manifest{
+		Schema: 1, ID: pID, Name: "walled-app", CreatedAt: now,
+		Agent:  AgentInfo{Kind: "claude", Argv: []string{"claude"}},
+		Cwd:    "/work/app",
+		Status: Status{State: StateWorking, Since: now},
+		Wall: &WallRecord{
+			Level:  api.LevelProcess,
+			Driver: "process",
+			BoundSecrets: []api.SecretBind{{
+				Name:   "ANTHROPIC_API_KEY",
+				Hosts:  []string{"api.anthropic.com"},
+				Header: "x-api-key",
+				Format: "{value}",
+				Route:  "anthropic",
+			}},
+		},
+	}
+	if err := pm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	getReqs := listenMockSupervisorSpawn(t, pID, nil)
+
+	// 1. Unbound secret without --expose fails closed with secret_unbound.
+	var pe *proto.Error
+	if _, err := SpawnInSandbox(NewArgs{
+		In:      pID,
+		Agent:   "shell",
+		Argv:    []string{"/bin/sh"},
+		Secrets: map[string]api.Secret{"UNBOUND_TOKEN": "secret-val"},
+	}); !errors.As(err, &pe) || pe.Code != "secret_unbound" {
+		t.Fatalf("unbound secret err = %v, want secret_unbound", err)
+	}
+
+	// 2. New bound secret not armed on primary is refused instead of leaking into SecretEnv.
+	if _, err := SpawnInSandbox(NewArgs{
+		In:      pID,
+		Agent:   "shell",
+		Argv:    []string{"/bin/sh"},
+		Secrets: map[string]api.Secret{"OPENAI_API_KEY": "sk-openai-secret"},
+	}); !errors.As(err, &pe) || pe.Code != "secret_bound_unsupported" {
+		t.Fatalf("unarmed bound secret err = %v, want secret_bound_unsupported", err)
+	}
+	if got := getReqs(); len(got) != 0 {
+		t.Fatalf("mock supervisor unexpectedly received %d spawn requests on refusal", len(got))
+	}
+
+	// 3. Already-bound primary secret + explicitly exposed secret: only exposed secret enters SecretEnv.
+	info, err := SpawnInSandbox(NewArgs{
+		In:             pID,
+		Agent:          "shell",
+		Argv:           []string{"/bin/sh"},
+		Secrets:        map[string]api.Secret{"ANTHROPIC_API_KEY": "sk-ant-raw", "EXPOSED_TOKEN": "exp-val"},
+		ExposedSecrets: []string{"EXPOSED_TOKEN"},
+	})
+	if err != nil {
+		t.Fatalf("SpawnInSandbox(bound+exposed): %v", err)
+	}
+	reqs := getReqs()
+	if len(reqs) != 1 {
+		t.Fatalf("spawn requests = %d, want 1", len(reqs))
+	}
+	if !slices.Equal(reqs[0].SecretEnv, []string{"EXPOSED_TOKEN=exp-val"}) {
+		t.Fatalf("SecretEnv = %v, want only [EXPOSED_TOKEN=exp-val] (must not leak bound key)", reqs[0].SecretEnv)
+	}
+
+	// 4. Resuming that child while primary is running also never leaks ANTHROPIC_API_KEY into SecretEnv.
+	res, err := Resume(api.ResumeArgs{
+		ID:      info.ID,
+		Secrets: map[string]api.Secret{"ANTHROPIC_API_KEY": "sk-ant-raw", "EXPOSED_TOKEN": "exp-val-2"},
+	})
+	if err != nil {
+		t.Fatalf("Resume(child): %v", err)
+	}
+	if res == nil {
+		t.Fatal("Resume(child) returned nil")
+	}
+	reqs = getReqs()
+	if len(reqs) != 2 {
+		t.Fatalf("spawn requests after resume = %d, want 2", len(reqs))
+	}
+	if !slices.Equal(reqs[1].SecretEnv, []string{"EXPOSED_TOKEN=exp-val-2"}) {
+		t.Fatalf("resume SecretEnv = %v, want only [EXPOSED_TOKEN=exp-val-2]", reqs[1].SecretEnv)
+	}
+}
+
+func TestResumeStoppedPrimaryRoutesSecretsSeparatelyAndWakeMarksError(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	now := time.Now().UTC()
+	pID, cID := NewID(), NewID()
+	pm := &Manifest{
+		Schema: 1, ID: pID, Name: "primary-app", CreatedAt: now,
+		Agent:   AgentInfo{Kind: "claude", Argv: []string{"claude"}},
+		Cwd:     "/work/app",
+		Status:  Status{State: StateStopped, Since: now},
+		Wall:    &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		Secrets: []string{"PRIMARY_ONLY_SECRET"},
+	}
+	cm := &Manifest{
+		Schema: 1, ID: cID, Name: "child-sh", SandboxOf: pID, CreatedAt: now.Add(time.Second),
+		Agent:   AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Cwd:     "/work/app",
+		Status:  Status{State: StateStopped, Since: now},
+		Wall:    &WallRecord{Level: api.LevelProcess, Driver: "process", ExposedSecrets: []string{"CHILD_ONLY_SECRET"}},
+		Secrets: []string{"CHILD_ONLY_SECRET"},
+	}
+	if err := pm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cm.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Supplying only CHILD_ONLY_SECRET reports that the primary sandbox needs PRIMARY_ONLY_SECRET.
+	var pe *proto.Error
+	if _, err := Resume(api.ResumeArgs{
+		ID:      cID,
+		Secrets: map[string]api.Secret{"CHILD_ONLY_SECRET": "child-val"},
+	}); !errors.As(err, &pe) || pe.Code != "secrets_missing" || !strings.Contains(pe.Message, "primary-app") || !strings.Contains(pe.Message, "PRIMARY_ONLY_SECRET") {
+		t.Fatalf("stopped primary resume err = %v, want secrets_missing naming primary-app and PRIMARY_ONLY_SECRET", err)
+	}
+
+	// wakeSandboxChildren must persist StateErrored (not StateStarting) when OpSpawn fails.
+	cFailID := NewID()
+	cFail := &Manifest{
+		Schema: 1, ID: cFailID, Name: "child-fail", SandboxOf: pID, CreatedAt: now.Add(2 * time.Second),
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Cwd:    "/work/app",
+		Status: Status{State: StateStopped, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := cFail.Save(); err != nil {
+		t.Fatal(err)
+	}
+	listenMockSupervisorSpawn(t, pID, &proto.Error{Code: "spawn_failed", Message: "boom"})
+	wakeSandboxChildren(pID)
+	reloaded, err := LoadManifest(cFailID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Status.State != StateErrored || !strings.Contains(reloaded.Status.Reason, "boom") {
+		t.Fatalf("failed wake child state = %+v, want errored with boom", reloaded.Status)
+	}
+	// Child with exposed secrets was skipped rather than woken without secrets.
+	reloadedSec, err := LoadManifest(cID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedSec.Status.State != StateStopped {
+		t.Fatalf("secret-bearing child state after automatic wake = %q, want stopped", reloadedSec.Status.State)
 	}
 }
