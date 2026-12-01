@@ -1,17 +1,13 @@
 package host
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -68,12 +64,16 @@ func setupHooks(a NewArgs, cwd string, gi *GitInfo) (sessionHooks, error) {
 			return h, nil
 		}
 	}
+	return sessionHooks{}, discardWorktreeOnErr(err, gi)
+}
+
+func discardWorktreeOnErr(err error, gi *GitInfo) error {
 	if gi != nil {
 		if derr := discardWorktree(gi); derr != nil {
-			err = worktreeStays(err, gi)
+			return worktreeStays(err, gi)
 		}
 	}
-	return sessionHooks{}, err
+	return err
 }
 
 // repoHooks returns the repository's scripts that a new session runs, by
@@ -170,89 +170,33 @@ func scriptUserError(repo string, err error) error {
 		fmt.Sprintf("Let your user on the host read %s, or start with --no-setup-script.", e.script))
 }
 
-// setupHash reads the setup, resume and stop scripts at a repository's top
-// level through an os.Root there. It returns their paths and their setup
-// hash: the SHA-256 of "v2\nsetup <hex>\nresume <hex>\nstop <hex>\n", where
-// each <hex> is the SHA-256 of a script's bytes, or "none" for a script
-// that is absent (spec 19.2). A script that is not an executable regular
-// file is absent. So is a symlink out of top to nothing, or to a file that
-// is not executable, since neither could run. A script that leaves top
-// through a symlink to an executable file, or through any absolute symlink,
-// which the root refuses, is a *scriptError that is outside. An executable
-// script that cannot be read is a *scriptError too, and so is a top level
-// that cannot be opened.
+// setupHash delegates repository hook inspection to sandbox.InspectScripts so
+// host and client paths share one bounded os.Root implementation (spec 19.2).
 func setupHash(top string) (sessionHooks, error) {
-	var s sessionHooks
-	root, err := os.OpenRoot(top)
-	if err != nil {
-		// A folder that can be searched but not read, such as one of mode
-		// 0111, cannot be opened, but a script in it can still run by its
-		// path. So what it holds is unknown, which is not "no scripts".
-		return sessionHooks{}, &scriptError{top: top, err: err}
-	}
-	defer root.Close()
-	var sums [3]string
-	for i, kind := range []string{"setup", "resume", "stop"} {
-		rel := filepath.Join("."+brand.Name, kind)
-		path := filepath.Join(top, rel)
-		sum, err := scriptSum(root, rel)
-		var unreadable *scriptError
-		switch {
-		case errors.As(err, &unreadable):
-			return sessionHooks{}, unreadable
-		case err != nil && executable(path) != "":
-			// The root refused a script that the plain path finds.
-			return sessionHooks{}, &scriptError{script: rel, outside: true}
-		case err != nil || sum == "":
-			sum = ""
-		case kind == "setup":
-			s.setup = path
-			s.setupSHA = sum
-		case kind == "resume":
-			s.resume = path
-			s.resumeSHA = sum
-		default:
-			s.stop = path
+	res, serr := sandbox.InspectScripts(top)
+	if serr != nil {
+		return sessionHooks{}, &scriptError{
+			script:  serr.Script,
+			top:     serr.Top,
+			outside: serr.Outside,
+			err:     serr.Err,
 		}
-		sums[i] = sum
 	}
-	s.hash = sandbox.ComputeSetupHashV2(sums[0], sums[1], sums[2])
+	s := sessionHooks{
+		hash:      res.Hash,
+		setupSHA:  res.Setup,
+		resumeSHA: res.Resume,
+	}
+	if res.Setup != "" {
+		s.setup = filepath.Join(top, sandbox.SetupScriptRel("setup"))
+	}
+	if res.Resume != "" {
+		s.resume = filepath.Join(top, sandbox.SetupScriptRel("resume"))
+	}
+	if res.Stop != "" {
+		s.stop = filepath.Join(top, sandbox.SetupScriptRel("stop"))
+	}
 	return s, nil
-}
-
-// scriptSum is the hex SHA-256 of the script rel in root, or "" when it is
-// absent or is not an executable regular file. It returns a plain error when
-// the root refuses the path, such as for a symlink out of it, and a
-// *scriptError when an executable script cannot be read.
-func scriptSum(root *os.Root, rel string) (string, error) {
-	st, err := root.Stat(rel)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return "", nil
-	case err != nil:
-		return "", fmt.Errorf("read %s: %w", rel, err)
-	case !st.Mode().IsRegular() || st.Mode()&0o111 == 0:
-		return "", nil
-	}
-	unreadable := func(err error) (string, error) { return "", &scriptError{script: rel, err: err} }
-	// Without blocking: a script swapped for a pipe must not hold the start.
-	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return unreadable(err)
-	}
-	defer f.Close()
-	st, err = f.Stat()
-	switch {
-	case err != nil:
-		return unreadable(err)
-	case !st.Mode().IsRegular() || st.Mode()&0o111 == 0:
-		return "", nil // it changed since the first look, and cannot run
-	}
-	sum := sha256.New()
-	if _, err := io.Copy(sum, f); err != nil {
-		return unreadable(err)
-	}
-	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
 // repoOf finds the repository of dir: its main folder, which every worktree

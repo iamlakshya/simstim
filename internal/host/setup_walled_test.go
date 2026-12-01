@@ -484,3 +484,50 @@ func TestHolderWatchSetupCapsGuestEventJSONBytes(t *testing.T) {
 			res.outputEvents, res.totalLines, res.sawSetup)
 	}
 }
+
+func TestResolveSandboxedSetupHooksRefusalAndWorktreeDiscard(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable bits are not tested on Windows")
+	}
+	alertHome(t)
+	repo := t.TempDir()
+
+	// Part 1: Host repo refusal must NOT fall through to a.RepoSetup.
+	provided := &api.RepoSetupScripts{
+		Repo:        "/laptop/other",
+		Hash:        "deadbeef",
+		HasSetup:    true,
+		SetupSHA256: "deadbeef",
+	}
+	got, err := resolveSandboxedSetupHooks(NewArgs{
+		SetupTrust:  map[string]bool{repo: false},
+		SetupHashes: map[string]string{"/laptop/other": "deadbeef"},
+		RepoSetup:   provided,
+	}, repo, "/work/app", false, nil)
+	if err != nil || got.any() {
+		t.Fatalf("refused host repo fell through to RepoSetup: got=%+v err=%v", got, err)
+	}
+
+	// Part 2: When resolveProvidedWalledSetupHooks prompts/errors, newly created
+	// worktree gi must be discarded before returning.
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	gitRepo := setupRepo(t)
+	gi, err := makeWorktree(gitRepo, "walled-setup", NewID(), "")
+	if err != nil {
+		t.Fatalf("makeWorktree: %v", err)
+	}
+	if _, err := os.Stat(gi.Worktree); err != nil {
+		t.Fatalf("worktree not created: %v", err)
+	}
+	_, err = resolveSandboxedSetupHooks(NewArgs{
+		RepoSetup: provided, // untrusted -> returns setup_trust prompt
+	}, gi.Worktree, "/work/app", false, gi)
+	if err == nil {
+		t.Fatal("expected setup_trust prompt from RepoSetup")
+	}
+	if _, statErr := os.Stat(gi.Worktree); !os.IsNotExist(statErr) {
+		t.Fatalf("worktree %s was not discarded after RepoSetup prompt (stat err = %v)", gi.Worktree, statErr)
+	}
+}

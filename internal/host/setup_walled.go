@@ -55,47 +55,50 @@ func resolveSandboxedSetupHooks(a NewArgs, wsHost, wsGuest string, isScratch boo
 		if a.RepoSetup == nil {
 			return walledSetupHooks{}, nil
 		}
-		return resolveProvidedWalledSetupHooks(a, wsGuest)
-	}
-	h, err := resolveHostWalledSetupHooks(a, wsHost, wsGuest)
-	if err != nil {
-		if gi != nil {
-			if derr := discardWorktree(gi); derr != nil {
-				err = worktreeStays(err, gi)
-			}
+		h, err := resolveProvidedWalledSetupHooks(a, wsGuest)
+		if err != nil {
+			return walledSetupHooks{}, discardWorktreeOnErr(err, gi)
 		}
-		return walledSetupHooks{}, err
+		return h, nil
 	}
-	if !h.any() && a.RepoSetup != nil {
-		return resolveProvidedWalledSetupHooks(a, wsGuest)
+	h, decided, err := resolveHostWalledSetupHooks(a, wsHost, wsGuest)
+	if err != nil {
+		return walledSetupHooks{}, discardWorktreeOnErr(err, gi)
+	}
+	if decided || h.any() || a.RepoSetup == nil {
+		return h, nil
+	}
+	h, err = resolveProvidedWalledSetupHooks(a, wsGuest)
+	if err != nil {
+		return walledSetupHooks{}, discardWorktreeOnErr(err, gi)
 	}
 	return h, nil
 }
 
-func resolveHostWalledSetupHooks(a NewArgs, wsHost, wsGuest string) (walledSetupHooks, error) {
+func resolveHostWalledSetupHooks(a NewArgs, wsHost, wsGuest string) (walledSetupHooks, bool, error) {
 	repo, top, err := repoOf(wsHost)
 	if err != nil {
-		return walledSetupHooks{}, err
+		return walledSetupHooks{}, false, err
 	}
 	run, known := a.SetupTrust[repo]
 	if a.Setup == api.SetupSkip || (a.Setup != api.SetupRun && known && !run) {
-		return walledSetupHooks{}, nil
+		return walledSetupHooks{}, true, nil
 	}
 	s, err := readScripts(top)
 	if err != nil {
-		return walledSetupHooks{}, scriptUserError(repo, err)
+		return walledSetupHooks{}, false, scriptUserError(repo, err)
 	}
 	setupRel, hasSetup := relInsideDir(wsHost, s.setup)
 	resumeRel, hasResume := relInsideDir(wsHost, s.resume)
 	if !hasSetup && !hasResume {
-		return walledSetupHooks{}, nil
+		return walledSetupHooks{}, false, nil
 	}
 	if a.Setup != api.SetupRun && a.SetupHashes[repo] != s.hash {
 		script := s.setup
 		if !hasSetup {
 			script = s.resume
 		}
-		return walledSetupHooks{}, setupQuestionWalled(repo, script, s.hash, a.SetupHashes[repo] != "")
+		return walledSetupHooks{}, false, setupQuestionWalled(repo, script, s.hash, a.SetupHashes[repo] != "")
 	}
 	effResumeRel, effResumeSHA := resumeRel, s.resumeSHA
 	if !hasResume && hasSetup {
@@ -112,7 +115,7 @@ func resolveHostWalledSetupHooks(a NewArgs, wsHost, wsGuest string) (walledSetup
 		hash:        s.hash,
 		setupSHA:    s.setupSHA,
 		resumeSHA:   effResumeSHA,
-	}, nil
+	}, true, nil
 }
 
 // resolveProvidedWalledSetupHooks checks trust and builds guest paths for

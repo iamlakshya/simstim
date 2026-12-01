@@ -361,3 +361,21 @@ func TestResumeHookKeepsTheHostsHookFromAnotherConfigFolder(t *testing.T) {
 		t.Errorf("the log has a line: %s", b)
 	}
 }
+
+func TestSetupHashRejectsOversizedScript(t *testing.T) {
+	alertHome(t)
+	top := t.TempDir()
+	p := script(t, top, "setup", "#!/bin/sh\n", 0o755)
+	if err := os.Truncate(p, 2<<20); err != nil {
+		t.Fatal(err)
+	}
+	var se *scriptError
+	if _, err := setupHash(top); !errors.As(err, &se) || se.outside || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("setupHash oversized = %v, want *scriptError mentioning limit", err)
+	}
+	startFails(t, top, api.CodeSetupUnreadable, func(t *testing.T, name string, pe *proto.Error) {
+		if !strings.Contains(pe.Message, "limit") {
+			t.Errorf("%s: message %q does not mention size limit", name, pe.Message)
+		}
+	})
+}
