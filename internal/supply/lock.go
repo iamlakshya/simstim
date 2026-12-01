@@ -252,7 +252,7 @@ func checkBuilderSpec(b BuilderSpec) error {
 		return fmt.Errorf("supply: [builder].image %q contains whitespace. Try: pin one digest-qualified image reference", img)
 	}
 	repo, digest, ok := strings.Cut(img, "@sha256:")
-	if !ok || strings.TrimSpace(repo) == "" || !isSHA256Hex(digest) {
+	if !ok || strings.TrimSpace(repo) == "" || !IsLowerSHA256Hex(digest) {
 		return fmt.Errorf("supply: [builder].image %q must be pinned by @sha256:<64-hex> digest. Try: use <registry>/<repo>@sha256:<digest> under [builder]", img)
 	}
 	return nil
@@ -297,13 +297,13 @@ func checkKernelSpec(k KernelSpec, pins map[string]Pin) error {
 		if err := checkHTTPSURL("kernel."+arch, ka.URL); err != nil {
 			return err
 		}
-		if !isSHA256Hex(ka.ArchiveSHA256) || ka.ArchiveSize <= 0 {
+		if !IsLowerSHA256Hex(ka.ArchiveSHA256) || ka.ArchiveSize <= 0 {
 			return fmt.Errorf("supply: kernel.%s needs valid archive_sha256 and archive_size > 0. Try: update guest/supply.lock", arch)
 		}
-		if !isSHA256Hex(ka.SHA256) || ka.Size <= 0 {
+		if !IsLowerSHA256Hex(ka.SHA256) || ka.Size <= 0 {
 			return fmt.Errorf("supply: kernel.%s needs valid sha256 and size > 0. Try: update guest/supply.lock", arch)
 		}
-		if !isSHA256Hex(ka.ConfigSHA256) || ka.ConfigSize <= 0 {
+		if !IsLowerSHA256Hex(ka.ConfigSHA256) || ka.ConfigSize <= 0 {
 			return fmt.Errorf("supply: kernel.%s needs valid config_sha256 and config_size > 0. Try: update guest/supply.lock", arch)
 		}
 	}
@@ -352,14 +352,14 @@ func checkAssetPin(label string, a AssetPin) error {
 	if err := checkHTTPSURL(label, a.URL); err != nil {
 		return err
 	}
-	if !isSHA256Hex(a.SHA256) {
+	if !IsLowerSHA256Hex(a.SHA256) {
 		return fmt.Errorf("supply: %s has invalid sha256 %q. Try: use a 64-character lowercase SHA-256 hex digest", label, a.SHA256)
 	}
 	if a.Size <= 0 {
 		return fmt.Errorf("supply: %s size must be positive. Try: set the exact byte size in guest/supply.lock", label)
 	}
 	if a.IsArchive() {
-		if !isSHA256Hex(a.ArchiveSHA256) {
+		if !IsLowerSHA256Hex(a.ArchiveSHA256) {
 			return fmt.Errorf("supply: %s has invalid archive_sha256 %q. Try: use a 64-character lowercase SHA-256 hex digest", label, a.ArchiveSHA256)
 		}
 		if a.ArchiveSize <= 0 {
@@ -390,8 +390,6 @@ func stripLeadingNonDigits(s string) string {
 	}
 	return s
 }
-
-func isSHA256Hex(s string) bool { return len(s) == 64 && isLowerHex(s) }
 
 func isLowerHex(s string) bool {
 	for i := range len(s) {

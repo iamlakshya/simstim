@@ -349,7 +349,7 @@ func verifyManifestItem(it Item, assetDir string) error {
 	if err := checkHTTPSURL(it.Name, it.URL); err != nil {
 		return err
 	}
-	if !isSHA256Hex(it.SHA256) || it.Size <= 0 {
+	if !IsLowerSHA256Hex(it.SHA256) || it.Size <= 0 {
 		return fmt.Errorf("supply: manifest item %s (%s) has invalid digest or size. Try: regenerate release-manifest.json", it.Name, it.Arch)
 	}
 	if it.Kind == "kernel" && strings.TrimSpace(it.SourceURL) == "" {
@@ -398,7 +398,7 @@ func verifyManifestFSVerity(it Item, assetName, path string) error {
 	if it.FSVerity == "" {
 		return nil
 	}
-	if !isSHA256Hex(it.FSVerity) {
+	if !IsLowerSHA256Hex(it.FSVerity) {
 		return fmt.Errorf("supply: manifest item %s (%s) has invalid fsverity digest. Try: regenerate release-manifest.json", it.Name, it.Arch)
 	}
 	gotFSV, _, err := FileFSVerityDigest(path)

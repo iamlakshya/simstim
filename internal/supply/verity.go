@@ -108,7 +108,7 @@ func VerifyRawVerity(path string, dataBlocks uint64, wantRootHash string) (Verit
 		return VerityInfo{}, errors.New("verity: data_blocks must be positive. Try: pass the data_blocks recorded by guest/verity")
 	}
 	wantRoot := strings.ToLower(strings.TrimSpace(wantRootHash))
-	if !isSHA256Hex(wantRoot) {
+	if !IsLowerSHA256Hex(wantRoot) {
 		return VerityInfo{}, fmt.Errorf("verity: invalid root hash %q. Try: pass a 64-character lowercase SHA-256 hex digest", wantRootHash)
 	}
 	clean := filepath.Clean(path)

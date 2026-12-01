@@ -395,7 +395,7 @@ func isUntrustedRootError(err error, b *bundle.Bundle, tr *root.TrustedRoot) boo
 
 func parseSHA256Bytes(digest string) ([]byte, error) {
 	hexPart, ok := strings.CutPrefix(strings.TrimSpace(digest), "sha256:")
-	if !ok || len(hexPart) != 64 || hexPart != strings.ToLower(hexPart) {
+	if !ok || !IsLowerSHA256Hex(hexPart) {
 		return nil, fmt.Errorf("invalid sha256 digest %q", digest)
 	}
 	b, err := hex.DecodeString(hexPart)

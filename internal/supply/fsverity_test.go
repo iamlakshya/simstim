@@ -169,7 +169,7 @@ func TestReleaseManifestIncludesAndVerifiesFSVerity(t *testing.T) {
 		t.Fatalf("BuildReleaseManifest: %v", err)
 	}
 	for _, it := range m.Items {
-		if !isSHA256Hex(it.FSVerity) {
+		if !IsLowerSHA256Hex(it.FSVerity) {
 			t.Fatalf("item %s (%s) missing valid fsverity digest: %+v", it.Name, it.Kind, it)
 		}
 		want, _, err := FileFSVerityDigest(filepath.Join(dir, it.Asset))

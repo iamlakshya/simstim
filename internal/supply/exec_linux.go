@@ -204,7 +204,7 @@ func safeHostHint(s string) string {
 // validateVerifiedSpec normalises and validates spec before opening any file.
 func validateVerifiedSpec(spec VerifiedSpec) (VerifiedSpec, error) {
 	spec.SHA256 = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(spec.SHA256), "sha256:"))
-	if !isSHA256Hex(spec.SHA256) {
+	if !IsLowerSHA256Hex(spec.SHA256) {
 		return VerifiedSpec{}, fmt.Errorf("supply: invalid SHA-256 for %q. Try: update the client", spec.Name)
 	}
 	if spec.Size <= 0 {
@@ -212,7 +212,7 @@ func validateVerifiedSpec(spec VerifiedSpec) (VerifiedSpec, error) {
 	}
 	if strings.TrimSpace(spec.FSVerity) != "" {
 		spec.FSVerity = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(spec.FSVerity), "sha256:"))
-		if !isSHA256Hex(spec.FSVerity) {
+		if !IsLowerSHA256Hex(spec.FSVerity) {
 			return VerifiedSpec{}, fmt.Errorf("supply: invalid fs-verity digest for %q. Try: update the client", spec.Name)
 		}
 	}
