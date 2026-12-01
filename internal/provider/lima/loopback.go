@@ -161,6 +161,9 @@ func closed(in *instance) bool {
 func checkClosed(ctx context.Context, inst string) error {
 	in, err := find(ctx, inst)
 	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
 		return discard(ctx, inst, fmt.Sprintf("could not read the new VM %s from limactl (%v)", inst, err), "run this again")
 	}
 	if in == nil {

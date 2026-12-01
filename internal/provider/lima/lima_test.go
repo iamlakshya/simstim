@@ -130,6 +130,7 @@ case $cmd in
   if [ -f "$FAKE_DIR/version-fails-quiet" ]; then exit 3; fi
   if [ -f "$FAKE_DIR/version" ]; then cat "$FAKE_DIR/version"; else echo "limactl version 2.3.0"; fi ;;
 list)
+  if [ -f "$FAKE_DIR/started" ] && [ -f "$FAKE_DIR/after-start-list-fails" ]; then echo "fake limactl: list failed" >&2; exit 1; fi
   if [ -f "$FAKE_DIR/edited" ] && [ -f "$FAKE_DIR/after-edit-list-fails" ]; then echo "fake limactl: list failed" >&2; exit 1; fi
   if [ -f "$FAKE_DIR/edited" ] && [ -f "$FAKE_DIR/after-edit-list-bad" ]; then echo '{"name":'; exit 0; fi
   if [ -f "$FAKE_DIR/edited" ] && [ -f "$FAKE_DIR/after-edit-list-empty" ]; then exit 0; fi
@@ -144,8 +145,10 @@ list)
     nest="\"nestedVirtualization\":$nest,"
     if [ -f "$FAKE_DIR/edited" ] && [ -f "$FAKE_DIR/after-edit-list-incomplete" ]; then nest=; fi
     nets=; if [ -f "$FAKE_DIR/networks-json" ]; then nets=",\"networks\":$(cat "$FAKE_DIR/networks-json")"; fi
-    printf '{"name":"%s","status":"%s","dir":"%s/%s","vmType":"%s","sshConfigFile":"%s/%s/ssh.config","cpus":2,"config":{%s"networkOpts":{"hostLoopback":%s}%s}}\n' \
-      "$i" "$(cat "$f")" "$FAKE_DIR" "$i" "$vm" "$FAKE_DIR" "$i" "$nest" "$loop" "$nets"
+    sshcfg="$FAKE_DIR/$i/ssh.config"
+    if [ -f "$FAKE_DIR/started" ] && [ -f "$FAKE_DIR/after-start-no-ssh" ]; then sshcfg=""; fi
+    printf '{"name":"%s","status":"%s","dir":"%s/%s","vmType":"%s","sshConfigFile":"%s","cpus":2,"config":{%s"networkOpts":{"hostLoopback":%s}%s}}\n' \
+      "$i" "$(cat "$f")" "$FAKE_DIR" "$i" "$vm" "$sshcfg" "$nest" "$loop" "$nets"
   done ;;
 create)
   for a; do case $a in --name=*) n=${a#--name=} ;; esac; done
@@ -183,7 +186,16 @@ start)
     exit 1
   fi
   echo $$ > "$d/ha.pid"
-  echo Running > "$FAKE_DIR/inst-$n" ;;
+  echo Running > "$FAKE_DIR/inst-$n"
+  touch "$FAKE_DIR/started" ;;
+autostart)
+  sub=$1; shift
+  case $sub in
+  enable)
+    if [ -n "$FAKE_AGENT_DIR" ]; then touch "$FAKE_AGENT_DIR/io.lima-vm.autostart.$n.plist"; fi ;;
+  disable)
+    if [ -n "$FAKE_AGENT_DIR" ]; then rm -f "$FAKE_AGENT_DIR/io.lima-vm.autostart.$n.plist"; fi ;;
+  esac ;;
 stop) rm -f "$FAKE_DIR/$n/ha.pid"; echo Stopped > "$FAKE_DIR/inst-$n" ;;
 delete)
   if [ -f "$FAKE_DIR/delete-fails" ]; then echo "fake limactl: delete failed" >&2; exit 1; fi
@@ -491,12 +503,86 @@ func TestCreateReportsOtherStartFailures(t *testing.T) {
 	if !errors.As(err, &ee) || !strings.HasPrefix(err.Error(), "limactl start: ") || !strings.Contains(ee.Stderr, "exiting, status=") {
 		t.Fatalf("create = %v", err)
 	}
-	if cs := calls(t, dir); !slices.Equal(verbs(cs), []string{"create", "start"}) {
+	inst := provider.MachineName("dev")
+	if cs := calls(t, dir); !slices.Equal(verbs(cs), []string{"create", "start", "delete"}) || !called(cs, "delete", "--force", inst) {
 		t.Errorf("limactl calls after another failure: %q", cs)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, "inst-"+inst)); !os.IsNotExist(serr) {
+		t.Errorf("VM was not rolled back after non-nesting start failure")
 	}
 	if strings.Contains(out.String(), "microvm") {
 		t.Errorf("output:\n%s", out.String())
 	}
+}
+
+func TestCreateRollsBackOnStartCleanupFailureAndFinalLookupErrors(t *testing.T) {
+	inst := provider.MachineName("dev")
+
+	t.Run("start failure reports delete failure alongside original error", func(t *testing.T) {
+		dir := fakeLima(t, "darwin")
+		set(t, dir, "fail-start=start-exiting.stderr", "fail-ha=ha-other.log", "delete-fails")
+		_, err := Provider{}.Create(context.Background(), provider.Request{Name: "dev"})
+		var ee *provider.ExecError
+		if !errors.As(err, &ee) {
+			t.Fatalf("expected original ExecError preserved, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "also failed to clean up "+inst) || !strings.Contains(err.Error(), "delete failed") {
+			t.Fatalf("expected cleanup error joined with original error, got %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		flag string
+	}{
+		{"final find failure", "after-start-list-fails"},
+		{"empty SSHConfigFile", "after-start-no-ssh"},
+	} {
+		t.Run(tc.name+" disables autostart and deletes VM", func(t *testing.T) {
+			dir := fakeLima(t, "darwin")
+			set(t, dir, tc.flag)
+			agentDir := t.TempDir()
+			t.Setenv("FAKE_AGENT_DIR", agentDir)
+			oldAgent, oldDaemon := agentPlistDir, daemonPlistDir
+			agentPlistDir = func() string { return agentDir }
+			daemonPlistDir = func() string { return t.TempDir() }
+			t.Cleanup(func() {
+				agentPlistDir = oldAgent
+				daemonPlistDir = oldDaemon
+			})
+
+			_, err := Provider{}.Create(context.Background(), provider.Request{Name: "dev", Autostart: AutostartLogin})
+			if err == nil {
+				t.Fatal("Create succeeded unexpectedly")
+			}
+			cs := calls(t, dir)
+			if !called(cs, "autostart", "disable", inst) {
+				t.Errorf("expected autostart disable on rollback, calls: %q", cs)
+			}
+			if !called(cs, "delete", "--force", inst) {
+				t.Errorf("expected delete --force on rollback, calls: %q", cs)
+			}
+			if _, serr := os.Stat(filepath.Join(dir, "inst-"+inst)); !os.IsNotExist(serr) {
+				t.Errorf("VM left behind after %s", tc.name)
+			}
+			if AutostartState(inst) != AutostartOff {
+				t.Errorf("autostart left enabled (%q) after %s", AutostartState(inst), tc.name)
+			}
+		})
+	}
+
+	t.Run("checkClosed returns early on cancelled context", func(t *testing.T) {
+		dir := fakeLima(t, "darwin")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := checkClosed(ctx, inst)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("checkClosed(canceled) = %v, want context.Canceled", err)
+		}
+		if cs := calls(t, dir); called(cs, "delete", "--force", inst) {
+			t.Errorf("checkClosed called delete on cancelled context: %q", cs)
+		}
+	})
 }
 
 // When the start again fails, the VM, which no host names, is deleted.

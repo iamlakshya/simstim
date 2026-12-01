@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"runtime"
@@ -164,28 +165,27 @@ func (Provider) Create(ctx context.Context, req provider.Request) (client.Host, 
 			return client.Host{}, err
 		}
 	}
-	if err := startNew(ctx, out, req.Name, inst); err != nil {
-		return client.Host{}, err
+	if discarded, err := startNew(ctx, out, req.Name, inst); err != nil {
+		if discarded {
+			return client.Host{}, err
+		}
+		return client.Host{}, rollbackCreate(ctx, inst, false, err)
 	}
 	autostartMode := ""
 	if req.Autostart != "" && req.Autostart != AutostartOff {
 		var aerr error
 		autostartMode, aerr = EnableAutostart(ctx, out, inst, req.Autostart, req.AutostartExplicit, req.Interactive)
 		if aerr != nil {
-			if ctx.Err() != nil {
-				return client.Host{}, aerr
-			}
-			_ = DisableAutostart(ctx, inst)
-			_, _ = provider.Exec(ctx, install, limaCommand(), "delete", "--force", inst)
-			return client.Host{}, aerr
+			return client.Host{}, rollbackCreate(ctx, inst, true, aerr)
 		}
 	}
 	in, err := find(ctx, inst)
 	if err != nil {
-		return client.Host{}, err
+		return client.Host{}, rollbackCreate(ctx, inst, autostartMode != "", err)
 	}
 	if in == nil || in.SSHConfigFile == "" {
-		return client.Host{}, fmt.Errorf("limactl did not report the SSH config of %s", inst)
+		err := fmt.Errorf("limactl did not report the SSH config of %s", inst)
+		return client.Host{}, rollbackCreate(ctx, inst, autostartMode != "", err)
 	}
 	idle := req.IdleStop
 	if idle == "" {
@@ -205,6 +205,29 @@ func shellLine(args []string) string {
 		q[i] = client.ShellQuote(a)
 	}
 	return strings.Join(q, " ")
+}
+
+// rollbackCreate tears down a half-created VM (and any autostart registration)
+// when Create fails before handing the host over. When ctx is already cancelled,
+// cancellation cleanup belongs to the caller (onboard.Create). Any cleanup
+// error is joined alongside origErr so callers keep the original error type.
+func rollbackCreate(ctx context.Context, inst string, disableAutostart bool, origErr error) error {
+	if ctx.Err() != nil {
+		return origErr
+	}
+	var cleanErrs []error
+	if disableAutostart {
+		if err := DisableAutostart(ctx, inst); err != nil {
+			cleanErrs = append(cleanErrs, err)
+		}
+	}
+	if _, err := provider.Exec(ctx, install, limaCommand(), "delete", "--force", inst); err != nil {
+		cleanErrs = append(cleanErrs, err)
+	}
+	if len(cleanErrs) == 0 {
+		return origErr
+	}
+	return fmt.Errorf("%w (also failed to clean up %s: %w)", origErr, inst, errors.Join(cleanErrs...))
 }
 
 // discard deletes a VM that Create made but cannot hand over, so that no

@@ -34,12 +34,13 @@ var (
 
 // startNew starts a VM that Create made. When Lima refuses nested
 // virtualisation, it turns nesting off and starts the VM once more. If that
-// fails, it deletes the VM, which no host names yet.
-func startNew(ctx context.Context, out io.Writer, host, inst string) error {
+// fails, it deletes the VM and reports discarded=true so Create does not
+// attempt a second delete.
+func startNew(ctx context.Context, out io.Writer, host, inst string) (discarded bool, err error) {
 	fmt.Fprintf(out, "  Starting it: limactl start %s\n", inst)
-	err := startVM(ctx, inst)
+	err = startVM(ctx, inst)
 	if err == nil || !nestedRefused(ctx, inst, err) {
-		return err
+		return false, err
 	}
 	fmt.Fprintf(out, "  This Mac cannot run a VM inside a VM, so %s gets no microvm sandboxes.\n", host)
 	again := brand.Name + " host create lima " + host + " (to try again)"
@@ -47,21 +48,21 @@ func startNew(ctx context.Context, out io.Writer, host, inst string) error {
 	fmt.Fprintf(out, "  Turning nested virtualisation off: limactl %s\n", shellLine(edit))
 	if _, err := provider.Exec(ctx, install, limaCommand(), edit...); err != nil {
 		if ctx.Err() != nil {
-			return err
+			return false, err
 		}
-		return discard(ctx, inst, fmt.Sprintf("Lima could not turn nested virtualisation off for %s (%v)", inst, err), again)
+		return true, discard(ctx, inst, fmt.Sprintf("Lima could not turn nested virtualisation off for %s (%v)", inst, err), again)
 	}
 	if err := checkNestingOff(ctx, inst, again); err != nil {
-		return err
+		return ctx.Err() == nil, err
 	}
 	fmt.Fprintf(out, "  Starting it again: limactl start %s\n", inst)
 	if err := startVM(ctx, inst); err != nil {
 		if ctx.Err() != nil {
-			return err
+			return false, err
 		}
-		return discard(ctx, inst, fmt.Sprintf("%s did not start without nested virtualisation either (%v)", inst, err), again)
+		return true, discard(ctx, inst, fmt.Sprintf("%s did not start without nested virtualisation either (%v)", inst, err), again)
 	}
-	return nil
+	return false, nil
 }
 
 // checkNestingOff reads the instance after the edit. Lima's override.yaml
