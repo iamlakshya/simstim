@@ -2,6 +2,7 @@ package term
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand"
 	"strings"
 	"testing"
@@ -147,5 +148,63 @@ func TestInts(t *testing.T) {
 				t.Fatalf("Ints(%q) = %v", in, got)
 			}
 		}
+	}
+}
+
+func TestTrackerBoundsOSC4Colors(t *testing.T) {
+	tr := NewTracker()
+	for i := 256; i < 1500; i++ {
+		tr.Feed([]byte(fmt.Sprintf("\x1b]4;%d;rgb:00/00/00\x07", i)))
+	}
+	tr.Feed([]byte("\x1b]4;-1;rgb:00/00/00\x07\x1b]4;+1;rgb:00/00/00\x07\x1b]4;abc;rgb:00/00/00\x07\x1b]4;1\x07"))
+	if len(tr.M.Colors) != 0 {
+		t.Fatalf("invalid OSC 4 indices stored %d entries: %v", len(tr.M.Colors), tr.M.Colors)
+	}
+	tr.Feed([]byte("\x1b]4;0;rgb:11/22/33\x07\x1b]4;01;rgb:44/55/66\x07\x1b]4;1;rgb:77/88/99\x07\x1b]4;255;rgb:aa/bb/cc\x07"))
+	if len(tr.M.Colors) != 3 {
+		t.Fatalf("valid OSC 4 indices stored %d entries, want 3: %v", len(tr.M.Colors), tr.M.Colors)
+	}
+	if got := string(tr.M.Colors["4;1"]); got != "\x1b]4;1;rgb:77/88/99\x07" {
+		t.Errorf("canonicalised OSC 4;1 = %q", got)
+	}
+}
+
+func TestTrackerResetsHighlightColors(t *testing.T) {
+	tr := NewTracker()
+	tr.Feed([]byte("\x1b]17;rgb:11/22/33\x07\x1b]19;rgb:44/55/66\x07"))
+	reset := string(tr.M.ResetSequence())
+	for _, want := range []string{"\x1b]117\x1b\\", "\x1b]119\x1b\\"} {
+		if !strings.Contains(reset, want) {
+			t.Errorf("ResetSequence lacks %q: %q", want, reset)
+		}
+	}
+}
+
+func TestTrackerPreservesKittySetFlags(t *testing.T) {
+	tr := NewTracker()
+	tr.Feed([]byte("\x1b[=5u"))
+	if tr.M.KittySetFlags != 5 {
+		t.Fatalf("KittySetFlags = %d, want 5", tr.M.KittySetFlags)
+	}
+	if restore := string(tr.M.RestoreSequence()); !strings.Contains(restore, "\x1b[=5;1u") {
+		t.Errorf("RestoreSequence = %q, want =5;1u", restore)
+	}
+	if reset := string(tr.M.ResetSequence()); !strings.Contains(reset, "\x1b[=0;1u") {
+		t.Errorf("ResetSequence = %q, want =0;1u", reset)
+	}
+	// Mode 2 ORs bits, mode 3 clears bits.
+	tr.Feed([]byte("\x1b[=8;2u\x1b[=1;3u"))
+	if tr.M.KittySetFlags != 12 {
+		t.Fatalf("KittySetFlags after mode 2/3 = %d, want 12", tr.M.KittySetFlags)
+	}
+	if restore := string(tr.M.RestoreSequence()); !strings.Contains(restore, "\x1b[=12;1u") {
+		t.Errorf("RestoreSequence = %q, want =12;1u", restore)
+	}
+	tr.Feed([]byte("\x1b[=0;1u"))
+	if tr.M.KittySetFlags != 0 {
+		t.Fatalf("KittySetFlags after clear = %d, want 0", tr.M.KittySetFlags)
+	}
+	if restore := string(tr.M.RestoreSequence()); strings.Contains(restore, "=0;1u") || strings.Contains(restore, "=1;1u") {
+		t.Errorf("RestoreSequence unexpectedly emitted kitty set after clear: %q", restore)
 	}
 }

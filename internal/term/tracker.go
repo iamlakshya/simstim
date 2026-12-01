@@ -23,8 +23,8 @@ type Modes struct {
 	// Kitty keyboard flag stacks, for the main and the alternate screen.
 	KittyMain []int
 	KittyAlt  []int
-	// KittySet is true when the session used CSI = … u outside any push.
-	KittySet bool
+	// KittySetFlags holds the flags set by CSI = f u outside any push, or 0.
+	KittySetFlags int
 	// ModifyOtherKeys is the xterm modifyOtherKeys level, or -1.
 	ModifyOtherKeys int
 	// CursorShape is the DECSCUSR value, or -1.
@@ -173,10 +173,25 @@ func (t *Tracker) kittyKeys(prefix byte, v []int) {
 			*st = (*st)[:len(*st)-n]
 		}
 	case '=':
-		if f := first(0); len(*st) > 0 {
-			(*st)[len(*st)-1] = f
+		f := first(0)
+		mode := 1
+		if len(v) >= 2 && v[1] > 0 {
+			mode = v[1]
+		}
+		apply := func(cur int) int {
+			switch mode {
+			case 2:
+				return cur | f
+			case 3:
+				return cur &^ f
+			default:
+				return f
+			}
+		}
+		if len(*st) > 0 {
+			(*st)[len(*st)-1] = apply((*st)[len(*st)-1])
 		} else {
-			t.M.KittySet = f != 0
+			t.M.KittySetFlags = apply(t.M.KittySetFlags)
 		}
 	}
 }
@@ -186,10 +201,10 @@ func (t *Tracker) kittyKeys(prefix byte, v []int) {
 func (t *Tracker) softReset() {
 	m := &t.M
 	alt := m.AltScreen
-	main, altStack := m.KittyMain, m.KittyAlt
+	main, altStack, setFlags := m.KittyMain, m.KittyAlt, m.KittySetFlags
 	colors, title := m.Colors, m.Title
 	t.Reset()
-	m.AltScreen, m.KittyMain, m.KittyAlt, m.Colors, m.Title = alt, main, altStack, colors, title
+	m.AltScreen, m.KittyMain, m.KittyAlt, m.KittySetFlags, m.Colors, m.Title = alt, main, altStack, setFlags, colors, title
 }
 
 // escToken handles the keypad modes and RIS.
@@ -220,8 +235,12 @@ func (t *Tracker) oscToken(tok Token) {
 		}
 	case "4":
 		if !bytes.Contains(rest, []byte("?")) {
-			idx, _, _ := bytes.Cut(rest, []byte(";"))
-			m.Colors["4;"+string(idx)] = ended(tok.Raw)
+			idx, val, ok := bytes.Cut(rest, []byte(";"))
+			if ok && len(val) > 0 {
+				if n, ok := parsePaletteIndex(idx); ok {
+					m.Colors["4;"+strconv.Itoa(n)] = ended(tok.Raw)
+				}
+			}
 		}
 	case "104":
 		for k := range m.Colors {
@@ -234,6 +253,24 @@ func (t *Tracker) oscToken(tok Token) {
 	case "22":
 		m.Pointer = len(rest) > 0
 	}
+}
+
+// parsePaletteIndex accepts decimal OSC 4 palette indices 0..255.
+func parsePaletteIndex(idx []byte) (int, bool) {
+	if len(idx) == 0 || len(idx) > 3 {
+		return 0, false
+	}
+	n := 0
+	for _, b := range idx {
+		if b < '0' || b > '9' {
+			return 0, false
+		}
+		n = n*10 + int(b-'0')
+	}
+	if n > 255 {
+		return 0, false
+	}
+	return n, true
 }
 
 // ended is a copy of an OSC sequence to send again, with an ST when an ESC
@@ -262,7 +299,7 @@ func (m *Modes) ResetSequence() []byte {
 	if n := len(m.KittyMain); n > 0 {
 		csi(&b, fmt.Sprintf("<%du", n))
 	}
-	if m.KittySet {
+	if m.KittySetFlags != 0 {
 		csi(&b, "=0;1u")
 	}
 	// Mouse, focus and paste modes: turn all of them off, which is always safe.
@@ -303,7 +340,7 @@ func (m *Modes) ResetSequence() []byte {
 	}
 	csi(&b, "?25h")
 	if len(m.Colors) > 0 {
-		b.WriteString("\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\")
+		b.WriteString("\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b]117\x1b\\\x1b]119\x1b\\")
 	}
 	if m.Pointer {
 		b.WriteString("\x1b]22;\x1b\\")
@@ -319,8 +356,8 @@ func (m *Modes) RestoreSequence() []byte {
 	for _, f := range m.KittyMain {
 		csi(&b, ">"+strconv.Itoa(f)+"u")
 	}
-	if m.KittySet && len(m.KittyMain) == 0 {
-		csi(&b, "=1;1u")
+	if m.KittySetFlags != 0 && len(m.KittyMain) == 0 {
+		csi(&b, fmt.Sprintf("=%d;1u", m.KittySetFlags))
 	}
 	if m.AltScreen {
 		csi(&b, "?1049h")
