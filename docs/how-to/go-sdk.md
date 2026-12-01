@@ -46,7 +46,7 @@ func main() {
 }
 ```
 
-Set `Options.Binary` when the client binary is not on `PATH`, `Options.Env` to point at isolated configuration directories, and `Options.Stderr` to mirror child diagnostics. Use `sdk.NewStreamClient` when you already have an `io.Reader` and `io.WriteCloser` pair (such as an `io.Pipe` in tests).
+Set `Options.Binary` when the client binary is not on `PATH`, `Options.Env` to point at isolated configuration directories, and `Options.Stderr` to mirror child diagnostics. Use `sdk.NewStreamClient` when you already have an `io.Reader` and `io.WriteCloser` pair (such as an `io.Pipe` in tests); pass `StreamOptions.CloseInput` if your `io.Reader` does not implement `io.Closer` or `SetReadDeadline`.
 
 ## Methods
 
@@ -71,13 +71,17 @@ Every method takes a `context.Context` first, an options struct when parameters 
 
 ## Start a session, read its screen and follow events
 
-Long-running calls such as `StartSession` and `RemoveHost` deliver `api.progress` notifications to `OnProgress` (either per call or globally on `Options.OnProgress`). `WatchEvents` returns a bounded `*sdk.EventStream` that reads live `events.event` notifications until you call `stream.Close(ctx)`.
+Long-running calls such as `StartSession` and `RemoveHost` deliver `api.progress` notifications asynchronously to `OnProgress` (per call or globally on `Options.OnProgress`), so callbacks may safely issue other RPCs or call `Close`. Parameter-only options types alias `schema.API*Params` directly, while options structs with SDK-only fields (`StartSessionOptions`, `RemoveHostOptions` and `WatchEventsOptions`) embed their matching `schema.API*Params` struct.
+
+`WatchEvents` returns a bounded `*sdk.EventStream` that reads live `events.event` notifications until you call `stream.Close(ctx)`, call `UnwatchEvents`, or the server sends `events.closed` (in which case `stream.Next` returns `*sdk.RPCError` on failure or `io.EOF` on clean end). Calling `stream.Close` with a cancelled or `nil` context still unwatches the subscription with a short fallback timeout, and retries if a transient unwatch error occurs.
 
 ```go
 sess, err := cl.StartSession(ctx, sdk.StartSessionOptions{
-    Host:  "my-vps",
-    Agent: "claude",
-    Dir:   "/home/dev/app",
+    APISessionStartParams: schema.APISessionStartParams{
+        Host:  "my-vps",
+        Agent: "claude",
+        Dir:   "/home/dev/app",
+    },
     OnProgress: func(step schema.APIProgressNotification) {
         fmt.Println(step.ID, step.State, step.Message)
     },
@@ -86,7 +90,9 @@ if err != nil {
     return err
 }
 
-stream, err := cl.WatchEvents(ctx, sdk.WatchEventsOptions{Session: sess.Address})
+stream, err := cl.WatchEvents(ctx, sdk.WatchEventsOptions{
+    APIEventsWatchParams: schema.APIEventsWatchParams{Session: sess.Address},
+})
 if err != nil {
     return err
 }
@@ -114,16 +120,20 @@ Domain failures from the engine, host or policy return `*sdk.RPCError` with `Cod
 
 ```go
 _, err := cl.RemoveHost(ctx, sdk.RemoveHostOptions{
-    Host:    "my-vps",
-    Destroy: true,
+    APIHostRemoveParams: schema.APIHostRemoveParams{
+        Host:    "my-vps",
+        Destroy: true,
+    },
 })
 if re, ok := sdk.AsRPCError(err); ok && re.IsNeedsAnswer() {
     if na, ok := re.NeedsAnswer(); ok && na.Field == "confirm" {
         // Retry after obtaining explicit confirmation from the user.
         _, err = cl.RemoveHost(ctx, sdk.RemoveHostOptions{
-            Host:    "my-vps",
-            Destroy: true,
-            Confirm: na.Target,
+            APIHostRemoveParams: schema.APIHostRemoveParams{
+                Host:    "my-vps",
+                Destroy: true,
+                Confirm: na.Target,
+            },
         })
     }
 }

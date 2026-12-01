@@ -79,6 +79,7 @@ Every `--json` command and JSON exec contract (provider-script jobs and alert ev
 | [`api_discover`](#api_discover) | `v1` | `experimental` | `object` | `api --stdio (api.discover)` | Capabilities, methods and schema versions advertised by the experimental stdio JSON-RPC API. |
 | [`api_progress`](#api_progress) | `v1` | `experimental` | `stream` | `api --stdio (api.progress)` | Progress step notification emitted during a long-running stdio JSON-RPC call. |
 | [`api_event`](#api_event) | `v1` | `experimental` | `stream` | `api --stdio (events.event)` | Live session or sandbox event notification emitted for an active events.watch subscription. |
+| [`api_events_closed`](#api_events_closed) | `v1` | `experimental` | `stream` | `api --stdio (events.closed)` | Terminal notification emitted when a live events.watch subscription ends on the server. |
 | [`api_hosts`](#api_hosts) | `v1` | `experimental` | `object` | `api --stdio (hosts.list)`, `mcp (hosts_list)` | Saved hosts returned by the experimental hosts.list JSON-RPC method and MCP hosts_list tool. |
 | [`api_sessions`](#api_sessions) | `v1` | `experimental` | `object` | `api --stdio (sessions.list)`, `mcp (sessions_list)` | Per-host session lists returned by the experimental sessions.list JSON-RPC method and MCP sessions_list tool. |
 | [`api_session_peek`](#api_session_peek) | `v1` | `experimental` | `object` | `api --stdio (sessions.peek)`, `mcp (sessions_peek)` | Plain-text screen snapshot returned by the experimental sessions.peek JSON-RPC method and MCP sessions_peek tool, marked untrusted. |
@@ -1731,6 +1732,22 @@ Live session or sandbox event notification emitted for an active events.watch su
 | --- | --- | --- | --- |
 | `v` | `const 1` | yes | Schema version number (1). |
 | `event` | `object` | yes | Session or sandbox event payload (event schema). |
+| `subscription_id` | `string` | yes | Subscription identifier returned by events.watch. |
+
+## `api_events_closed`
+
+Terminal notification emitted when a live events.watch subscription ends on the server.
+
+- **Schema ID:** `https://simstim.dev/schemas/v1/api_events_closed.schema.json`
+- **Version:** `v1` (`experimental`)
+- **Top-level shape:** `stream`
+- **Commands:** `api --stdio (events.closed)`
+- **Inspect:** `simstim api schema api_events_closed`
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `v` | `const 1` | yes | Schema version number (1). |
+| `error` | `object` | no | Structured failure details when the watch ended with an error. |
 | `subscription_id` | `string` | yes | Subscription identifier returned by events.watch. |
 
 ## `api_hosts`

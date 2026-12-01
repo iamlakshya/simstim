@@ -72,7 +72,7 @@ Run `simstim api schema <schema>` to print the Draft 2020-12 JSON Schema for any
 
 Long-running calls such as `sessions.start` and `hosts.remove` emit `api.progress` server notifications while they run. Each notification matches [`api_progress`](../reference/schemas.md#api_progress) and carries the `request_id` of the active call.
 
-To read past events as a snapshot, call `events.watch` with `"follow": false`. To stream live events, call `events.watch` with `"follow": true`. The server replies with a `subscription_id` first, then emits `events.event` notifications matching [`api_event`](../reference/schemas.md#api_event) until you call `events.unwatch` or close stdin:
+To read past events as a snapshot, call `events.watch` with `"follow": false`. To stream live events, call `events.watch` with `"follow": true`. The server replies with a `subscription_id` first, then emits `events.event` notifications matching [`api_event`](../reference/schemas.md#api_event) until you call `events.unwatch`, close stdin, or the upstream watch ends:
 
 ```json
 {"jsonrpc":"2.0","id":2,"method":"events.watch","params":{"host":"my-vps","follow":true}}
@@ -81,19 +81,23 @@ To read past events as a snapshot, call `events.watch` with `"follow": false`. T
 {"jsonrpc":"2.0","id":3,"method":"events.unwatch","params":{"subscription_id":"sub-1"}}
 ```
 
+If a live `events.watch` stream ends on the server without `events.unwatch` (for example after an upstream host error or clean EOF), the server emits one `events.closed` notification matching [`api_events_closed`](../reference/schemas.md#api_events_closed), carrying a structured `error` object when the watch failed.
+
+When `host` is omitted in `sessions.start`, the server resolves profile and repository `sandbox.host` rules and fails over across candidate lists through the shared engine. In `sessions.send`, `text` must be provided as a string (pass `""` to send only Enter).
+
 To cancel an in-flight request without closing the stream, send a `$/cancelRequest` notification naming its request ID:
 
 ```json
 {"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":42}}
 ```
 
-Closing stdin stops live `events.watch` streams without cancelling in-flight requests. The server waits for active requests to finish and write their replies (bounded by each request's timeout and a 30-minute drain cap), then exits. Sending `SIGINT` or `SIGTERM` cancels active requests and subscriptions at once.
+Closing stdin stops live `events.watch` streams without cancelling in-flight requests. The server waits for active requests to finish and write their replies (bounded by each request's timeout and a 30-minute drain cap), then exits. Sending `SIGINT` or `SIGTERM` interrupts stdin reading, cancels active requests and subscriptions, and aborts blocked stdout writes at once.
 
 ## Errors and required confirmations
 
-Protocol and parameter mistakes return standard JSON-RPC 2.0 error codes: `-32700` (parse error), `-32600` (invalid request or oversized line), `-32601` (unknown method), `-32602` (invalid or unknown parameter) and `-32603` (internal error).
+Protocol and parameter mistakes return standard JSON-RPC 2.0 error codes with a `Try:` hint: `-32700` (parse error), `-32600` (invalid request, duplicate in-flight request ID, malformed object without `id` or oversized line), `-32601` (unknown method), `-32602` (invalid or unknown parameter) and `-32603` (internal error).
 
-Engine, host and policy failures return JSON-RPC error code `-32000` with `error.data` holding the same [`error`](../reference/schemas.md#error) object used by `--json` commands (`code`, `kind`, `message`, `try`, `exit`, `suggestions` and optional `data`).
+Engine, host and policy failures return JSON-RPC error code `-32000` with `error.data` holding the same [`error`](../reference/schemas.md#error) object used by `--json` commands (`code`, `kind`, `message`, `try`, `exit`, `suggestions` and optional `data`). When all 16 request slots are busy, new requests fail immediately with `-32000` `server_busy` so `$/cancelRequest` never blocks. Responses that exceed the 4 MiB frame cap return `-32000` `response_too_large`.
 
 When an action needs confirmation—for example `hosts.remove` with `"destroy": true` and no `"confirm"`—the server returns `-32000` with `kind: "needs_answer"`, `exit: 4`, and `error.data.data.field` naming the field to supply when retrying:
 
@@ -130,6 +134,6 @@ When an action needs confirmation—for example `hosts.remove` with `"destroy": 
 - **No wall downgrades or exposed secrets.** `sessions.start` always starts detached and rejects `downgrade` and `expose` parameters. Hosts whose floor refuses unwalled sessions return `-32000` with `code: "wall_floor"` (`exit: 5`).
 - **Reads do not wake stopped hosts.** `hosts.list`, `sessions.list`, `sessions.show`, `sessions.peek` and `events.watch` never start a stopped provider machine.
 - **Screen snapshots are untrusted.** `sessions.peek` renders plain-text screen lines and sets `"untrusted": true` because the session or agent wrote that text.
-- **Escaped stdout and bounded work.** Stdout writes only newline-delimited JSON-RPC 2.0 objects with terminal-unsafe Unicode characters escaped. Inbound lines are capped at 4 MiB, concurrent in-flight requests at 16, and concurrent `events.watch` subscriptions at 16.
+- **Escaped stdout and bounded work.** Stdout writes only newline-delimited JSON-RPC 2.0 objects with terminal-unsafe Unicode characters escaped. Inbound and outbound lines are capped at 4 MiB (with bounded resynchronisation drain on oversized input), concurrent in-flight requests at 16, and concurrent `events.watch` subscriptions at 16.
 
 Go programs can use the v0 [`sdk` package](go-sdk.md) instead of writing JSON-RPC framing by hand.
