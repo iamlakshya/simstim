@@ -30,7 +30,7 @@ func TestFormatTargetHostPortAndIPv6WatchEvents(t *testing.T) {
 		}
 	}
 
-	home := testhome.TempDir(t, "ipv6-watch")
+	home := testhome.TempDir(t, "iw")
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_RUNTIME_DIR", home)
 

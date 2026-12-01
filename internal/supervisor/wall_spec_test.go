@@ -12,7 +12,7 @@ import (
 )
 
 func TestBuildWallCommonSpecAndKeepWiring(t *testing.T) {
-	home := testhome.TempDir(t, "wall-spec")
+	home := testhome.TempDir(t, "ws")
 	t.Setenv("HOME", home)
 
 	mMissing := &host.Manifest{
