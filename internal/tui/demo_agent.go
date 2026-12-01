@@ -126,10 +126,13 @@ func (a *demoAgent) run(ctx context.Context, input *demoInput) {
 			for _, piece := range flt.Feed(k) {
 				switch piece.Kind {
 				case keys.Match:
-					return
+					if !piece.Release {
+						return
+					}
 				case keys.Pass:
-					change = max(change, a.key(piece.Data))
-				case keys.Release:
+					change = max(change, a.key(piece.Raw))
+				case keys.Paste:
+					change = max(change, a.key(piece.Text))
 				}
 			}
 			switch change {
