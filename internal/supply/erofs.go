@@ -2,7 +2,6 @@ package supply
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -72,14 +71,14 @@ func CheckMkfsErofsBinary(ctx context.Context, mkfsPath string) (string, error) 
 		bin = found
 	}
 	out, err := exec.CommandContext(ctx, bin, "--version").CombinedOutput()
-	if err != nil && len(out) == 0 {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", fmt.Errorf("repro: check mkfs.erofs version: %w. Try: retry or check %s", ctxErr, bin)
+	}
+	if err != nil {
 		return "", fmt.Errorf("repro: run %s --version: %w. Try: run guest/build-erofs.sh to build pinned erofs-utils", bin, err)
 	}
 	ver, err := ParseMkfsErofsVersion(string(out))
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.Canceled) {
-			return "", fmt.Errorf("repro: check mkfs.erofs version: %w", ctx.Err())
-		}
 		return "", err
 	}
 	if err := CheckMkfsErofsVersion(ver); err != nil {

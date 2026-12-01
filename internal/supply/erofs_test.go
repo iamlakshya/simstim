@@ -2,6 +2,7 @@ package supply
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -96,6 +97,24 @@ func TestCheckMkfsErofsBinary(t *testing.T) {
 	got, err := CheckMkfsErofsBinary(ctx, newBin)
 	if err != nil || got != "1.9.4" {
 		t.Fatalf("CheckMkfsErofsBinary(1.9.4) = (%q, %v), want (1.9.4, nil)", got, err)
+	}
+
+	failBin := filepath.Join(dir, "mkfs-fail")
+	if err := os.WriteFile(failBin, []byte("#!/bin/sh\necho 'mkfs.erofs (erofs-utils) 1.9.4'\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if ver, err := CheckMkfsErofsBinary(ctx, failBin); err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("CheckMkfsErofsBinary(exit 1 with version output) = (%q, %v), want error with Try:", ver, err)
+	}
+
+	hangBin := filepath.Join(dir, "mkfs-hang")
+	if err := os.WriteFile(hangBin, []byte("#!/bin/sh\necho 'mkfs.erofs (erofs-utils) 1.9.4'\nexec sleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer shortCancel()
+	if ver, err := CheckMkfsErofsBinary(shortCtx, hangBin); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CheckMkfsErofsBinary(cancelled with version output) = (%q, %v), want context.DeadlineExceeded", ver, err)
 	}
 }
 
