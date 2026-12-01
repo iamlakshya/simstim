@@ -9,6 +9,7 @@ package stdioapi
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -180,20 +181,21 @@ func interruptWriter(w io.Writer) bool {
 // (or EOF): if found within maxDrain it returns errLineTooLong so the server
 // can reply and continue; otherwise it returns errLineDrainExceeded.
 func readBoundedLine(r *bufio.Reader, maxBytes, maxDrain int) ([]byte, error) {
-	var buf []byte
+	var buf bytes.Buffer
 	oversized := false
 	drained := 0
 
 	for {
 		chunk, err := r.ReadSlice('\n')
-		if oversized {
+		switch {
+		case oversized:
 			drained += len(chunk)
-		} else if len(buf)+len(chunk) > maxBytes {
+		case buf.Len()+len(chunk) > maxBytes:
 			oversized = true
-			drained = len(buf) + len(chunk) - maxBytes
-			buf = nil
-		} else {
-			buf = append(buf, chunk...)
+			drained = buf.Len() + len(chunk) - maxBytes
+			buf.Reset()
+		default:
+			_, _ = buf.Write(chunk)
 		}
 
 		if oversized && drained > maxDrain {
@@ -206,7 +208,7 @@ func readBoundedLine(r *bufio.Reader, maxBytes, maxDrain int) ([]byte, error) {
 			if oversized {
 				return nil, errLineTooLong
 			}
-			return bytes.TrimRight(buf, "\r\n"), nil
+			return bytes.TrimRight(buf.Bytes(), "\r\n"), nil
 		}
 		if !errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("read JSON-RPC line: %w", err)
@@ -214,10 +216,10 @@ func readBoundedLine(r *bufio.Reader, maxBytes, maxDrain int) ([]byte, error) {
 		if oversized {
 			return nil, errLineTooLong
 		}
-		if len(buf) == 0 {
+		if buf.Len() == 0 {
 			return nil, io.EOF
 		}
-		return bytes.TrimRight(buf, "\r\n"), nil
+		return bytes.TrimRight(buf.Bytes(), "\r\n"), nil
 	}
 }
 
@@ -416,4 +418,60 @@ func (s *Server) writeNotification(method string, params any) error {
 		s.failTransport(err)
 	}
 	return err
+}
+
+func ctxCanceled(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+func waitRequestsBounded(ctx context.Context, cancel context.CancelFunc, abortWrite func() bool, reqWG *sync.WaitGroup, limit time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		reqWG.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		cancel()
+		interrupted := abortWrite != nil && abortWrite()
+		waitDoneAfterAbort(done, interrupted)
+	case <-timer.C:
+		cancel()
+		interrupted := abortWrite != nil && abortWrite()
+		waitDoneAfterAbort(done, interrupted)
+	}
+}
+
+func waitGroupWithAbort(wg *sync.WaitGroup, writerInterrupted bool) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	waitDoneAfterAbort(done, writerInterrupted)
+}
+
+func waitDoneAfterAbort(done <-chan struct{}, writerInterrupted bool) {
+	if writerInterrupted {
+		<-done
+		return
+	}
+	waitChanBounded(done, 200*time.Millisecond)
+}
+
+func waitChanBounded(ch <-chan struct{}, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+	}
 }

@@ -178,7 +178,7 @@ func (c *Client) call(
 	case <-ctx.Done():
 		c.abandonPending(idStr, pc, true)
 		pc.finishProgress()
-		c.sendCancel(idRaw)
+		c.sendCancel(ctx, idRaw)
 		return ctx.Err()
 	case <-c.closedCh:
 		c.abandonPending(idStr, pc, false)
@@ -227,11 +227,11 @@ func (c *Client) abandonPending(idKey string, pc *pendingCall, trackLate bool) {
 	c.abandonedOrder = append(c.abandonedOrder, idKey)
 }
 
-func (c *Client) sendCancel(id json.RawMessage) {
+func (c *Client) sendCancel(ctx context.Context, id json.RawMessage) {
 	if c.isClosed() {
 		return
 	}
-	cancelCtx, cancel := context.WithTimeout(context.Background(), cancelWriteTimeout)
+	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelWriteTimeout)
 	defer cancel()
 	_ = c.writeJSON(cancelCtx, rpcNotification{
 		JSONRPC: jsonRPCVersion,

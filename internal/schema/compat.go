@@ -316,7 +316,7 @@ func (c *schemaComparator) compareCombinators(path string, oldNode, newNode *jso
 	if len(oldNode.PrefixItems) != len(newNode.PrefixItems) {
 		c.add(path+"[]", "prefix_items_changed", fmt.Sprintf("prefixItems length changed from %d to %d", len(oldNode.PrefixItems), len(newNode.PrefixItems)))
 	}
-	for i := 0; i < min(len(oldNode.PrefixItems), len(newNode.PrefixItems)); i++ {
+	for i := range min(len(oldNode.PrefixItems), len(newNode.PrefixItems)) {
 		c.compare(fmt.Sprintf("%s[%d]", path, i), oldNode.PrefixItems[i], newNode.PrefixItems[i])
 	}
 	oldFalse := pub.IsFalseSchema(oldNode)

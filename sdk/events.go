@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/iamlakshya/simstim/schema"
 )
@@ -133,12 +134,8 @@ func (s *EventStream) Close(ctx context.Context) error {
 	if s.remoteClosed {
 		return nil
 	}
-	unwatchCtx := ctx
-	var cancel context.CancelFunc
-	if unwatchCtx == nil || unwatchCtx.Err() != nil {
-		unwatchCtx, cancel = context.WithTimeout(context.Background(), fallbackUnwatchTimeout)
-		defer cancel()
-	}
+	unwatchCtx, cancel := cleanupContext(ctx, fallbackUnwatchTimeout)
+	defer cancel()
 	_, err := s.client.UnwatchEvents(unwatchCtx, UnwatchEventsOptions{SubscriptionID: subID})
 	if err != nil {
 		if s.client.isClosed() {
@@ -261,18 +258,32 @@ func (c *Client) handleEventClosed(raw json.RawMessage) {
 	stream.terminate(termErr)
 }
 
-func (c *Client) unwatchAbandonedAsync(subID string) {
+func (c *Client) unwatchAbandonedAsync(ctx context.Context, subID string) {
 	if subID == "" || c.isClosed() {
 		return
 	}
+	baseCtx := context.WithoutCancel(ctx)
 	c.cleanupWG.Add(1)
 	go func() {
 		defer c.cleanupWG.Done()
 		if c.isClosed() {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), fallbackUnwatchTimeout)
+		unwatchCtx, cancel := context.WithTimeout(baseCtx, fallbackUnwatchTimeout)
 		defer cancel()
-		_, _ = c.UnwatchEvents(ctx, UnwatchEventsOptions{SubscriptionID: subID})
+		_, _ = c.UnwatchEvents(unwatchCtx, UnwatchEventsOptions{SubscriptionID: subID})
 	}()
+}
+
+// cleanupContext returns ctx as-is when live, or derives a bounded non-cancelled
+// cleanup context so teardown RPCs still reach the server after cancellation or
+// when a caller passes nil.
+func cleanupContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		return context.WithTimeout(context.Background(), timeout)
+	}
+	if ctx.Err() != nil {
+		return context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	}
+	return ctx, func() {}
 }

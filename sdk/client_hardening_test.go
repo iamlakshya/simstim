@@ -50,8 +50,7 @@ func TestBlockedWriteHonorsCancelAndClose(t *testing.T) {
 
 func TestOnProgressReentrantRPCAndClose(t *testing.T) {
 	t.Run("reentrant_rpc_inside_on_progress", func(t *testing.T) {
-		var cl *sdk.Client
-		cl = startMockServer(t, func(req mockRPCReq, send func(any)) {
+		cl := startMockServer(t, func(req mockRPCReq, send func(any)) {
 			switch req.Method {
 			case "hosts.remove":
 				send(map[string]any{
@@ -91,8 +90,7 @@ func TestOnProgressReentrantRPCAndClose(t *testing.T) {
 	})
 
 	t.Run("reentrant_close_inside_on_progress", func(t *testing.T) {
-		var cl *sdk.Client
-		cl = startMockServer(t, func(req mockRPCReq, send func(any)) {
+		cl := startMockServer(t, func(req mockRPCReq, send func(any)) {
 			if req.Method != "hosts.remove" {
 				return
 			}
@@ -285,7 +283,7 @@ func TestEventStreamCloseCancelledContextAndRetry(t *testing.T) {
 		cl := startMockServer(t, func(req mockRPCReq, send func(any)) {
 			switch req.Method {
 			case "events.watch":
-				id := "sub-" + string(rune('a'+seq.Add(1)-1))
+				id := "sub-" + string('a'+seq.Add(1)-1)
 				send(map[string]any{
 					"jsonrpc": "2.0", "id": req.ID,
 					"result": schema.APIEventsWatchResult{V: 1, Following: true, SubscriptionID: id},

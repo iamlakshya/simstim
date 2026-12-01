@@ -144,9 +144,6 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) (retErr
 	s.fatalMu.Unlock()
 
 	s.writer = &lineWriter{w: out, maxBytes: maxBytes}
-	bufSize := min(64<<10, max(16, maxBytes+1))
-	reader := bufio.NewReaderSize(in, bufSize)
-
 	var interruptInOnce sync.Once
 	var readerInterrupted atomic.Bool
 	doInterruptIn := func() {
@@ -157,7 +154,24 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) (retErr
 		})
 	}
 	stopInterrupt := context.AfterFunc(srvCtx, doInterruptIn)
+	lineCh, readerDone := startInputReader(srvCtx, in, maxBytes)
 
+	var reqWG sync.WaitGroup
+	drainOnEOF := false
+	defer func() {
+		s.shutdownServe(ctx, cancel, drainOnEOF, drainLimit, stopInterrupt, doInterruptIn, &readerInterrupted, readerDone, &reqWG)
+		if retErr == nil && ctx.Err() == nil {
+			retErr = s.getFatalErr()
+		}
+	}()
+
+	drainOnEOF, retErr = s.serveLoop(srvCtx, lineCh, maxBytes, &reqWG)
+	return retErr
+}
+
+func startInputReader(srvCtx context.Context, in io.Reader, maxBytes int) (<-chan readResult, <-chan struct{}) {
+	bufSize := min(64<<10, max(16, maxBytes+1))
+	reader := bufio.NewReaderSize(in, bufSize)
 	lineCh := make(chan readResult)
 	readerDone := make(chan struct{})
 	go func() {
@@ -174,124 +188,90 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) (retErr
 			}
 		}
 	}()
+	return lineCh, readerDone
+}
 
-	var reqWG sync.WaitGroup
-	drainOnEOF := false
-	defer func() {
+func (s *Server) shutdownServe(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	drainOnEOF bool,
+	drainLimit time.Duration,
+	stopInterrupt func() bool,
+	doInterruptIn func(),
+	readerInterrupted *atomic.Bool,
+	readerDone <-chan struct{},
+	reqWG *sync.WaitGroup,
+) {
+	s.closeSubscriptions()
+	if drainOnEOF {
+		stopInterrupt()
+		waitRequestsBounded(ctx, cancel, s.writer.abort, reqWG, drainLimit)
+		cancel()
 		s.closeSubscriptions()
-		if drainOnEOF {
-			stopInterrupt()
-			waitRequestsBounded(ctx, cancel, s.writer.abort, &reqWG, drainLimit)
-			cancel()
-			s.closeSubscriptions()
-			waitGroupWithAbort(&s.subWG, s.writer.interrupted.Load())
-			<-readerDone
-		} else {
-			cancel()
-			doInterruptIn()
-			stopInterrupt()
-			interrupted := s.writer.abort()
-			waitGroupWithAbort(&reqWG, interrupted)
-			s.closeSubscriptions()
-			waitGroupWithAbort(&s.subWG, interrupted)
-			if readerInterrupted.Load() {
-				waitChanBounded(readerDone, 200*time.Millisecond)
-			}
-		}
-		if retErr == nil && ctx.Err() == nil {
-			retErr = s.getFatalErr()
-		}
-	}()
+		waitGroupWithAbort(&s.subWG, s.writer.interrupted.Load())
+		<-readerDone
+		return
+	}
+	cancel()
+	doInterruptIn()
+	stopInterrupt()
+	interrupted := s.writer.abort()
+	waitGroupWithAbort(reqWG, interrupted)
+	s.closeSubscriptions()
+	waitGroupWithAbort(&s.subWG, interrupted)
+	if readerInterrupted.Load() {
+		waitChanBounded(readerDone, 200*time.Millisecond)
+	}
+}
 
+func (s *Server) serveLoop(srvCtx context.Context, lineCh <-chan readResult, maxBytes int, reqWG *sync.WaitGroup) (bool, error) {
 	for {
 		select {
 		case <-srvCtx.Done():
-			return nil
+			return false, nil
 		case res := <-lineCh:
-			if srvCtx.Err() != nil {
-				return nil
+			if ctxCanceled(srvCtx) {
+				return false, nil
 			}
-			if errors.Is(res.err, io.EOF) {
-				drainOnEOF = true
-				return nil
-			}
-			if errors.Is(res.err, errLineTooLong) {
-				if werr := s.writeError(nullID, &rpcError{
-					Code:    errCodeInvalidRequest,
-					Message: fmt.Sprintf("request exceeds maximum line size of %d bytes. Try: send a smaller JSON-RPC message.", maxBytes),
-				}); werr != nil {
-					return werr
-				}
-				continue
-			}
-			if errors.Is(res.err, errLineDrainExceeded) {
-				_ = s.writeError(nullID, &rpcError{
-					Code:    errCodeInvalidRequest,
-					Message: fmt.Sprintf("request exceeds maximum line size of %d bytes and did not end with a newline. Try: send newline-delimited JSON-RPC messages within the size limit.", maxBytes),
-				})
-				return res.err
-			}
-			if res.err != nil {
-				if srvCtx.Err() != nil {
-					return nil
-				}
-				return fmt.Errorf("read JSON-RPC input: %w", res.err)
-			}
-			if len(bytes.TrimSpace(res.line)) == 0 {
-				continue
-			}
-			if werr := s.handleLine(srvCtx, res.line, &reqWG); werr != nil {
-				return werr
+			drainOnEOF, done, err := s.dispatchReadResult(srvCtx, res, maxBytes, reqWG)
+			if done || err != nil {
+				return drainOnEOF, err
 			}
 		}
 	}
 }
 
-func waitRequestsBounded(ctx context.Context, cancel context.CancelFunc, abortWrite func() bool, reqWG *sync.WaitGroup, limit time.Duration) {
-	done := make(chan struct{})
-	go func() {
-		reqWG.Wait()
-		close(done)
-	}()
-	timer := time.NewTimer(limit)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		cancel()
-		interrupted := abortWrite != nil && abortWrite()
-		waitDoneAfterAbort(done, interrupted)
-	case <-timer.C:
-		cancel()
-		interrupted := abortWrite != nil && abortWrite()
-		waitDoneAfterAbort(done, interrupted)
+func (s *Server) dispatchReadResult(srvCtx context.Context, res readResult, maxBytes int, reqWG *sync.WaitGroup) (drainOnEOF, done bool, err error) {
+	if errors.Is(res.err, io.EOF) {
+		return true, true, nil
 	}
-}
-
-func waitGroupWithAbort(wg *sync.WaitGroup, writerInterrupted bool) {
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	waitDoneAfterAbort(done, writerInterrupted)
-}
-
-func waitDoneAfterAbort(done <-chan struct{}, writerInterrupted bool) {
-	if writerInterrupted {
-		<-done
-		return
+	if errors.Is(res.err, errLineTooLong) {
+		werr := s.writeError(nullID, &rpcError{
+			Code:    errCodeInvalidRequest,
+			Message: fmt.Sprintf("request exceeds maximum line size of %d bytes. Try: send a smaller JSON-RPC message.", maxBytes),
+		})
+		return false, werr != nil, werr
 	}
-	waitChanBounded(done, 200*time.Millisecond)
-}
-
-func waitChanBounded(ch <-chan struct{}, d time.Duration) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ch:
-	case <-timer.C:
+	if errors.Is(res.err, errLineDrainExceeded) {
+		_ = s.writeError(nullID, &rpcError{
+			Code:    errCodeInvalidRequest,
+			Message: fmt.Sprintf("request exceeds maximum line size of %d bytes and did not end with a newline. Try: send newline-delimited JSON-RPC messages within the size limit.", maxBytes),
+		})
+		return false, true, res.err
 	}
+	if res.err != nil {
+		if ctxCanceled(srvCtx) {
+			return false, true, nil
+		}
+		return false, true, fmt.Errorf("read JSON-RPC input: %w", res.err)
+	}
+	if len(bytes.TrimSpace(res.line)) == 0 {
+		return false, false, nil
+	}
+	if werr := s.handleLine(srvCtx, res.line, reqWG); werr != nil {
+		return false, true, werr
+	}
+	return false, false, nil
 }
 
 func (s *Server) handleLine(srvCtx context.Context, line []byte, reqWG *sync.WaitGroup) error {

@@ -219,7 +219,7 @@ func (c *Client) WatchEvents(ctx context.Context, opts WatchEventsOptions) (*Eve
 	onLateResult := func(raw json.RawMessage) {
 		var watchRes schema.APIEventsWatchResult
 		if err := json.Unmarshal(raw, &watchRes); err == nil && watchRes.Following && watchRes.SubscriptionID != "" {
-			c.unwatchAbandonedAsync(watchRes.SubscriptionID)
+			c.unwatchAbandonedAsync(ctx, watchRes.SubscriptionID)
 		}
 	}
 	if err := c.call(ctx, "events.watch", params, nil, onResult, onLateResult, &res); err != nil {
@@ -227,7 +227,7 @@ func (c *Client) WatchEvents(ctx context.Context, opts WatchEventsOptions) (*Eve
 			c.removeSubscription(subID)
 			stream.terminate(err)
 			if !c.isClosed() {
-				unwatchCtx, cancel := context.WithTimeout(context.Background(), fallbackUnwatchTimeout)
+				unwatchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fallbackUnwatchTimeout)
 				_, _ = c.UnwatchEvents(unwatchCtx, UnwatchEventsOptions{SubscriptionID: subID})
 				cancel()
 			}
