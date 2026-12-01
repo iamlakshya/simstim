@@ -147,11 +147,11 @@ type Supervisor struct {
 	askPaused            bool
 	holdRev              uint64
 
-	saveMu         sync.Mutex
-	saveImageMu    sync.Mutex
-	saveActive     int
-	saveClosing    bool
-	saveIdleCh     chan struct{}
+	saveMu          sync.Mutex
+	saveImageMu     sync.Mutex
+	saveActive      int
+	saveClosing     bool
+	saveIdleCh      chan struct{}
 	forkMu          sync.Mutex
 	cpWG            sync.WaitGroup
 	cpClosed        bool
@@ -159,14 +159,14 @@ type Supervisor struct {
 	cpPending       bool
 	cpPendingTurnNS int64
 	lastCheckpoint  time.Time
-	reflinkChecked bool
-	reflinkOK      bool
-	closed         bool
-	closeSockOnce  sync.Once
-	attached       atomic.Int32
-	sshOpen        atomic.Int32
-	everAttached   atomic.Bool
-	idlePauseBusy  atomic.Bool
+	reflinkChecked  bool
+	reflinkOK       bool
+	closed          bool
+	closeSockOnce   sync.Once
+	attached        atomic.Int32
+	sshOpen         atomic.Int32
+	everAttached    atomic.Bool
+	idlePauseBusy   atomic.Bool
 
 	wg     sync.WaitGroup
 	connMu sync.Mutex

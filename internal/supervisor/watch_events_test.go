@@ -1,7 +1,6 @@
 package supervisor
 
 import (
-	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -37,7 +36,7 @@ func TestFormatTargetHostPortAndIPv6WatchEvents(t *testing.T) {
 
 	s := &Supervisor{
 		id:  "abcd3456",
-		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		log: slog.New(slog.DiscardHandler),
 		m:   &host.Manifest{ID: "abcd3456", Name: "ipv6-sess", Agent: host.AgentInfo{Kind: "shell"}},
 	}
 

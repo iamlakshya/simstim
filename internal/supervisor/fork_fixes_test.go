@@ -22,13 +22,13 @@ import (
 
 type stubFreezerSandbox struct{}
 
-func (stubFreezerSandbox) Start(context.Context) (net.Conn, error) { return nil, errors.New("unused") }
+func (stubFreezerSandbox) Start(context.Context) (net.Conn, error)   { return nil, errors.New("unused") }
 func (stubFreezerSandbox) Stop(context.Context, time.Duration) error { return nil }
-func (stubFreezerSandbox) Kill() error                            { return nil }
-func (stubFreezerSandbox) Wait() Exit                             { return Exit{} }
-func (stubFreezerSandbox) Destroy() error                         { return nil }
-func (stubFreezerSandbox) Freeze(context.Context) error           { return nil }
-func (stubFreezerSandbox) Thaw() error                            { return nil }
+func (stubFreezerSandbox) Kill() error                               { return nil }
+func (stubFreezerSandbox) Wait() Exit                                { return Exit{} }
+func (stubFreezerSandbox) Destroy() error                            { return nil }
+func (stubFreezerSandbox) Freeze(context.Context) error              { return nil }
+func (stubFreezerSandbox) Thaw() error                               { return nil }
 
 func TestLegacyForkPreservesTimedGrantDeadlineAndDropsExpiredOrOnce(t *testing.T) {
 	now := time.Now().UTC()

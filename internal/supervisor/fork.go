@@ -72,21 +72,7 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 		return
 	}
 
-	var copiedSlotChildren []string
 	ownAccount := parentSnap.Wall != nil && parentSnap.Wall.OwnAccount
-	cleanupUnfinished := func() {
-		for _, cid := range a.Children {
-			_ = os.RemoveAll(paths.SessionDir(cid))
-		}
-		if ownAccount {
-			for _, cid := range copiedSlotChildren {
-				dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-				_ = host.LauncherDestroy(dctx, cid)
-				dcancel()
-			}
-		}
-	}
-
 	copyFn := s.opt.ForkCopyFunc
 	if copyFn == nil {
 		copyFn = host.CopyForkSessionData
@@ -94,27 +80,14 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 
 	thaw, onProgress, renewStop, renewErr, ferr := s.freezeForFork(ctx, driver)
 	if ferr != nil {
-		cleanupUnfinished()
+		cleanupForkChildren(ctx, a.Children, nil, ownAccount)
 		s.audit.Record(AuditEntry{Event: "fork_failed", Session: s.id, Detail: api.CleanText(ferr.Message, maxDetailRunes)})
 		fail(ferr.Code, ferr.Message, ferr.Hint)
 		return
 	}
 	defer thaw()
 
-	var copyErr error
-	for _, cid := range a.Children {
-		if err := ctx.Err(); err != nil {
-			copyErr = err
-			break
-		}
-		if ownAccount {
-			copiedSlotChildren = append(copiedSlotChildren, cid)
-		}
-		if err := copyFn(&parentSnap, cid, onProgress); err != nil {
-			copyErr = err
-			break
-		}
-	}
+	copiedSlotChildren, copyErr := copyForkChildren(ctx, copyFn, &parentSnap, a.Children, ownAccount, onProgress)
 	if renewStop != nil {
 		renewStop()
 	}
@@ -123,7 +96,7 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 	}
 	thaw()
 	if copyErr != nil {
-		cleanupUnfinished()
+		cleanupForkChildren(ctx, a.Children, copiedSlotChildren, ownAccount)
 		code := "fork_failed"
 		if errors.Is(copyErr, errFreezeRenewFailed) {
 			code = "freeze_failed"
@@ -136,6 +109,43 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 	s.audit.Record(AuditEntry{Event: "fork", Session: s.id, Detail: strings.Join(a.Children, ",")})
 	res, _ := json.Marshal(host.ForkCopyResponse{Copied: true, PolicyTOML: policyTOML, Layers: liveLayers})
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+}
+
+func copyForkChildren(
+	ctx context.Context,
+	copyFn func(parent *host.Manifest, childID string, onProgress func() error) error,
+	parentSnap *host.Manifest,
+	children []string,
+	ownAccount bool,
+	onProgress func() error,
+) ([]string, error) {
+	var copiedSlotChildren []string
+	for _, cid := range children {
+		if err := ctx.Err(); err != nil {
+			return copiedSlotChildren, err
+		}
+		if ownAccount {
+			copiedSlotChildren = append(copiedSlotChildren, cid)
+		}
+		if err := copyFn(parentSnap, cid, onProgress); err != nil {
+			return copiedSlotChildren, err
+		}
+	}
+	return copiedSlotChildren, nil
+}
+
+func cleanupForkChildren(ctx context.Context, children, copiedSlotChildren []string, ownAccount bool) {
+	for _, cid := range children {
+		_ = os.RemoveAll(paths.SessionDir(cid))
+	}
+	if !ownAccount {
+		return
+	}
+	for _, cid := range copiedSlotChildren {
+		dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		_ = host.LauncherDestroy(dctx, cid)
+		dcancel()
+	}
 }
 
 func (s *Supervisor) freezeForFork(ctx context.Context, driver string) (thaw func(), onProgress func() error, renewStop func(), renewErr func() error, perr *proto.Error) {
@@ -358,8 +368,8 @@ func legacyBaseLayersForFork(w *host.WallRecord) ([]api.Layer, bool) {
 		Push:          slices.Clone(cfg.Network.Push),
 		Unknown:       string(cfg.Network.Unknown),
 		LAN:           lan,
-		Hold:          string(cfg.Network.Hold),
-		AskOpen:       string(cfg.Network.AskOpen),
+		Hold:          cfg.Network.Hold,
+		AskOpen:       cfg.Network.AskOpen,
 		UploadBudget:  cfg.Network.UploadBudget,
 		MinReleaseAge: cfg.Network.MinReleaseAge,
 	}

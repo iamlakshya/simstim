@@ -188,6 +188,7 @@ func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) {
 	case stopKindDiskFull:
 		auditEvent = "disk_full_stop"
 	default:
+		// Pause-memory kinds return early via finishPauseMemory above.
 		auditEvent = "kill"
 	}
 	s.finishStoppedTail(sr, stopStart, auditEvent, stopEventReason, false)

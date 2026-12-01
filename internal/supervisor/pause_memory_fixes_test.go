@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -292,7 +291,7 @@ func TestFinishPauseMemoryClearsSecretRulesAndSSHConnections(t *testing.T) {
 	s := &Supervisor{
 		id:          id,
 		opt:         Options{StopGrace: 100 * time.Millisecond},
-		log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		log:         slog.New(slog.DiscardHandler),
 		sb:          sb,
 		link:        ln,
 		m:           m,

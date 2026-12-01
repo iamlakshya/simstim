@@ -277,13 +277,12 @@ func (s *Supervisor) applyAgentID(sess *sandboxSession, ev guest.Event, now, now
 	}
 	sess.m.Agent.AgentSessionID = ev.AgentID
 	sess.m.Agent.IDSource = "hook"
-	hist := append(sess.m.Agent.IDHistory, host.IDEvent{ID: ev.AgentID, Source: ev.IDSource, At: nowUTC})
-	if len(hist) > maxAgentIDHistory {
+	sess.m.Agent.IDHistory = append(sess.m.Agent.IDHistory, host.IDEvent{ID: ev.AgentID, Source: ev.IDSource, At: nowUTC})
+	if len(sess.m.Agent.IDHistory) > maxAgentIDHistory {
 		trimmed := make([]host.IDEvent, maxAgentIDHistory)
-		copy(trimmed, hist[len(hist)-maxAgentIDHistory:])
-		hist = trimmed
+		copy(trimmed, sess.m.Agent.IDHistory[len(sess.m.Agent.IDHistory)-maxAgentIDHistory:])
+		sess.m.Agent.IDHistory = trimmed
 	}
-	sess.m.Agent.IDHistory = hist
 	if sess.id == s.id {
 		s.dirty = true
 	} else {
