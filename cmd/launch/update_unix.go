@@ -44,8 +44,7 @@ func fileIdentityFromInfo(fi os.FileInfo) (fileIdentity, bool) {
 	if !ok || st == nil {
 		return fileIdentity{}, false
 	}
-	//nolint:unconvert // Dev/Ino widths differ across Unix targets (uint64 on Linux, int32/uint64 on Darwin).
-	return fileIdentity{dev: uint64(st.Dev), ino: uint64(st.Ino)}, true
+	return fileIdentityOf(st), true
 }
 
 func flockDirWithDeadline(f *os.File, deadline time.Time) error {

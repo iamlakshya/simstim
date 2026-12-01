@@ -103,26 +103,6 @@ func writeFileAtomicInRoot(root *os.Root, name string, raw []byte, mode os.FileM
 	return nil
 }
 
-// writeConfigInSlotRun writes fc.json / nitro-fc.json inside the root-owned
-// slots/<NN>.run/ directory (mode 0750 root:slotGID, file 0640 root:slotGID)
-// so an unprivileged caller with write access to vms/<id>/ can never unlink
-// or replace the validated VMM configuration before bwrap reads it.
-func writeConfigInSlotRun(slotsDir string, slotIdx int, name string, raw []byte, slotGID int, ops runtimeOps) error {
-	slotsRoot, err := os.OpenRoot(slotsDir)
-	if err != nil {
-		return fmt.Errorf("open slots root: %w", err)
-	}
-	defer slotsRoot.Close()
-
-	runRoot, err := ensureDirModeInRoot(slotsRoot, slotRunDirName(slotIdx), 0, slotGID, 0o750, ops)
-	if err != nil {
-		return err
-	}
-	defer runRoot.Close()
-
-	return writeFileAtomicInRoot(runRoot, filepath.Base(name), raw, 0o640, 0, slotGID, ops)
-}
-
 func cleanupSlotRunConfig(slotsRoot *os.Root, idx int) {
 	if slotsRoot == nil || idx < 0 {
 		return
