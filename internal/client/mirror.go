@@ -175,7 +175,7 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 			return nil, err
 		}
 	} else {
-		if err := populateMirrorCopy(pm, homeDir, absDir, sizes, mirrorPrivate); err != nil {
+		if err := populateMirrorCopy(ctx, pm, homeDir, absDir, sizes, mirrorPrivate); err != nil {
 			return nil, err
 		}
 	}
@@ -253,7 +253,7 @@ func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir,
 	pm.Seed = seed
 	pm.LeftOnLaptop = seed.LeftOnLaptop
 	pm.SandboxFile = sf
-	pm.SetupScripts = sandbox.InspectSetupScripts(wsLocal, top)
+	pm.SetupScripts = sandbox.InspectSetupScriptsContext(ctx, wsLocal, top)
 	if seed.UserName != "" {
 		pm.GitUserName = seed.UserName
 	}
@@ -263,7 +263,7 @@ func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir,
 	return nil
 }
 
-func populateMirrorCopy(pm *PreparedMirror, homeDir, absDir string, sizes SandboxSizes, mirrorPrivate string) error {
+func populateMirrorCopy(ctx context.Context, pm *PreparedMirror, homeDir, absDir string, sizes SandboxSizes, mirrorPrivate string) error {
 	guestHome, wsGuest, guestCwd, err := resolveMirrorGuestPaths(homeDir, absDir, "")
 	if err != nil {
 		return err
@@ -286,7 +286,7 @@ func populateMirrorCopy(pm *PreparedMirror, homeDir, absDir string, sizes Sandbo
 	pm.CopySkipped = skipped
 	pm.LeftOnLaptop = leftBehind
 	pm.SandboxFile = sf
-	pm.SetupScripts = sandbox.InspectSetupScripts(absDir, absDir)
+	pm.SetupScripts = sandbox.InspectSetupScriptsContext(ctx, absDir, absDir)
 	return nil
 }
 

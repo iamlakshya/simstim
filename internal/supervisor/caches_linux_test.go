@@ -222,9 +222,13 @@ func TestSupervisorProcessWallKeptCachesIsolationAndDelete(t *testing.T) {
 		}
 	}
 
+	defaultCaches, err := sandbox.DefaultCachePaths()
+	if err != nil {
+		t.Fatalf("DefaultCachePaths: %v", err)
+	}
 	c1ID, c2ID, c3ID := "ca234567", "cb234567", "cc234567"
-	m1 := newManifest(c1ID, sandbox.DefaultCachePaths())
-	m2 := newManifest(c2ID, sandbox.DefaultCachePaths())
+	m1 := newManifest(c1ID, defaultCaches)
+	m2 := newManifest(c2ID, defaultCaches)
 	m3 := newManifest(c3ID, nil) // keep_caches = false
 
 	// Sandbox 1 Cycle 1: populate caches (including read-only Go mod dir) + write .cargo/bin & .bashrc.
@@ -515,6 +519,10 @@ func TestSupervisorProcessWallNpmPnpmReinstallTiming(t *testing.T) {
 
 	id := "cb234567"
 	now := time.Now().UTC()
+	benchCaches, err := sandbox.DefaultCachePaths()
+	if err != nil {
+		t.Fatalf("DefaultCachePaths: %v", err)
+	}
 	m := &host.Manifest{
 		Schema:    1,
 		ID:        id,
@@ -547,7 +555,7 @@ func TestSupervisorProcessWallNpmPnpmReinstallTiming(t *testing.T) {
 			Preset:         string(egress.PresetLocked),
 			WorkspaceHost:  wsHost,
 			WorkspaceGuest: "/work/bench-proj",
-			CacheDirs:      sandbox.DefaultCachePaths(),
+			CacheDirs:      benchCaches,
 			ExtraRO: []host.WallMount{
 				{Source: nodeRoot, Dest: "/opt/tools/node", ReadOnly: true},
 				{Source: pnpmDir, Dest: "/opt/tools/pnpm", ReadOnly: true},

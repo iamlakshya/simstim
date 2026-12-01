@@ -153,7 +153,11 @@ func NewSaveExcluder(cfg SaveExcludeConfig) *SaveExcluder {
 	for _, c := range cfg.CacheDirs {
 		addCache(c)
 	}
-	for _, c := range sandbox.DefaultCachePaths() {
+	defaults, err := sandbox.DefaultCachePaths()
+	if err != nil {
+		panic("image: load built-in caches.toml: " + err.Error())
+	}
+	for _, c := range defaults {
 		addCache(c)
 	}
 

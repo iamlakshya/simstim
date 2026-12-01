@@ -16,7 +16,7 @@ import (
 // before the holder executes it (decision 0067, spec 19.2). When verification
 // fails, it returns empty hook and a terminal/log note explaining why it was
 // skipped so the agent still starts safely.
-func verifyGuestRunHook(a StartReq) (hook, kind, skipNote string) {
+func verifyGuestRunHook(ctx context.Context, a StartReq) (hook, kind, skipNote string) {
 	if a.RunHook == "" {
 		return "", "", ""
 	}
@@ -38,7 +38,7 @@ func verifyGuestRunHook(a StartReq) (hook, kind, skipNote string) {
 	if !ok || rel == "" {
 		return "", "", fmt.Sprintf("[%s: skipped %s: script path leaves the session workspace]", brand.Name, a.RunHook)
 	}
-	if err := sandbox.VerifyScriptSHA256(root, filepath.FromSlash(rel), a.RunHookSHA256); err != nil {
+	if err := sandbox.VerifyScriptSHA256Context(ctx, root, filepath.FromSlash(rel), a.RunHookSHA256); err != nil {
 		return "", "", fmt.Sprintf("[%s: skipped %s: %v]", brand.Name, a.RunHook, err)
 	}
 	return a.RunHook, kind, ""

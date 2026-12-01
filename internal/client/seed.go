@@ -126,7 +126,7 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 	}
 	var setupScripts *api.RepoSetupScripts
 	if dirty {
-		setupScripts = sandbox.InspectSetupScripts(top, top)
+		setupScripts = sandbox.InspectSetupScriptsContext(ctx, top, top)
 	} else {
 		setupScripts = inspectGitHeadSetupScripts(ctx, top)
 	}

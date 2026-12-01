@@ -100,7 +100,11 @@ func TestSaveExcludePaths(t *testing.T) {
 		"/root/client.key",
 	}
 	// Every default cache path from caches.toml must be excluded.
-	for _, c := range sandbox.DefaultCachePaths() {
+	defaultCaches, err := sandbox.DefaultCachePaths()
+	if err != nil {
+		t.Fatalf("DefaultCachePaths: %v", err)
+	}
+	for _, c := range defaultCaches {
 		mustExclude = append(mustExclude, "/home/dev/"+c+"/entry")
 	}
 	// Every LoginFiles path from the agent table (agents.All) must be excluded.

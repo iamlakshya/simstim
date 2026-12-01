@@ -1,11 +1,15 @@
 package sandbox
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -95,12 +99,57 @@ func TestInspectSetupScriptsEscapingSymlink(t *testing.T) {
 	}
 }
 
+func TestInspectSetupScriptsUnreadableAndLoop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permissions and symlinks are not tested on Windows")
+	}
+
+	t.Run("unreadable directory", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory mode 0000")
+		}
+		repo := t.TempDir()
+		setupPath := filepath.Join(repo, SetupScriptRel("setup"))
+		dotDir := filepath.Dir(setupPath)
+		if err := os.MkdirAll(dotDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(setupPath, []byte("#!/bin/sh\necho hi\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dotDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dotDir, 0o755) })
+
+		got := InspectSetupScripts(repo, repo)
+		if got == nil || got.ErrorCode != api.CodeSetupUnreadable {
+			t.Fatalf("unreadable dir = %+v, want ErrorCode=%s", got, api.CodeSetupUnreadable)
+		}
+	})
+
+	t.Run("symlink loop", func(t *testing.T) {
+		repo := t.TempDir()
+		setupPath := filepath.Join(repo, SetupScriptRel("setup"))
+		if err := os.MkdirAll(filepath.Dir(setupPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("setup", setupPath); err != nil {
+			t.Fatal(err)
+		}
+		got := InspectSetupScripts(repo, repo)
+		if got == nil || got.ErrorCode != api.CodeSetupUnreadable {
+			t.Fatalf("symlink loop = %+v, want ErrorCode=%s", got, api.CodeSetupUnreadable)
+		}
+	})
+}
+
 func TestInspectAndVerifyRejectOversizedSetupScript(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix executable bits are not tracked on Windows")
 	}
-	dir := t.TempDir()
-	setupPath := filepath.Join(dir, SetupScriptRel("setup"))
+	repo := t.TempDir()
+	setupPath := filepath.Join(repo, SetupScriptRel("setup"))
 	if err := os.MkdirAll(filepath.Dir(setupPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +157,8 @@ func TestInspectAndVerifyRejectOversizedSetupScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Truncate(MaxSetupScriptBytes + 4096); err != nil {
+	// Sparse file just over 1 MiB.
+	if err := f.Truncate(MaxSetupScriptBytes + 1); err != nil {
 		_ = f.Close()
 		t.Fatal(err)
 	}
@@ -116,14 +166,50 @@ func TestInspectAndVerifyRejectOversizedSetupScript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, serr := InspectScripts(dir); serr == nil || serr.Outside {
-		t.Fatalf("InspectScripts on oversized script = %+v, want unreadable error", serr)
+	if _, serr := InspectScripts(repo); serr == nil || serr.Outside || !errors.Is(serr, errSetupScriptTooLarge) {
+		t.Fatalf("InspectScripts on oversized script = %+v, want errSetupScriptTooLarge", serr)
 	}
-	got := InspectSetupScripts(dir, dir)
-	if got == nil || got.ErrorCode != api.CodeSetupUnreadable {
-		t.Fatalf("InspectSetupScripts on oversized script = %+v, want ErrorCode=%s", got, api.CodeSetupUnreadable)
+	got := InspectSetupScripts(repo, repo)
+	if got == nil || got.ErrorCode != api.CodeSetupUnreadable || !strings.Contains(got.ErrorMessage, "1 MiB") {
+		t.Fatalf("oversized InspectSetupScripts = %+v, want ErrorCode=%s mentioning 1 MiB", got, api.CodeSetupUnreadable)
 	}
-	if err := VerifyScriptSHA256(dir, SetupScriptRel("setup"), "0000"); err == nil {
-		t.Fatal("VerifyScriptSHA256 accepted oversized script")
+	// Pass the exact SHA-256 of the oversized file so VerifyScriptSHA256 must
+	// reject on size rather than digest mismatch.
+	sum := sha256.Sum256(make([]byte, MaxSetupScriptBytes+1))
+	wantHex := hex.EncodeToString(sum[:])
+	if err := VerifyScriptSHA256(repo, SetupScriptRel("setup"), wantHex); !errors.Is(err, errSetupScriptTooLarge) {
+		t.Fatalf("VerifyScriptSHA256 oversized = %v, want errSetupScriptTooLarge", err)
+	}
+
+	// Streaming helper rejects readers that exceed limit even without Stat size.
+	if _, err := hashBoundedScript(context.Background(), bytes.NewReader(make([]byte, MaxSetupScriptBytes+1)), MaxSetupScriptBytes); !errors.Is(err, errSetupScriptTooLarge) {
+		t.Fatalf("hashBoundedScript oversized = %v, want errSetupScriptTooLarge", err)
+	}
+}
+
+func TestSetupScriptContextCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable bits are not tracked on Windows")
+	}
+	repo := t.TempDir()
+	setupPath := filepath.Join(repo, SetupScriptRel("setup"))
+	if err := os.MkdirAll(filepath.Dir(setupPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("#!/bin/sh\necho hi\n")
+	if err := os.WriteFile(setupPath, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	wantHex := hex.EncodeToString(sum[:])
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if got := InspectSetupScriptsContext(ctx, repo, repo); got == nil || got.ErrorCode != api.CodeSetupUnreadable {
+		t.Fatalf("cancelled InspectSetupScriptsContext = %+v, want ErrorCode=%s", got, api.CodeSetupUnreadable)
+	}
+	if err := VerifyScriptSHA256Context(ctx, repo, SetupScriptRel("setup"), wantHex); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled VerifyScriptSHA256Context = %v, want context.Canceled", err)
 	}
 }

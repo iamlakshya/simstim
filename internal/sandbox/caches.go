@@ -33,21 +33,21 @@ type cachesFile struct {
 
 // refusedStartupPaths lists shell startup, hook and git config paths that must
 // never persist across sandbox restarts (isolation spec 6.11, 7.1, 17.5).
-var refusedStartupPaths = map[string]bool{
-	".bashrc":                     true,
-	".profile":                    true,
-	".bash_profile":               true,
-	".bash_login":                 true,
-	".bash_logout":                true,
-	".zshrc":                      true,
-	".zprofile":                   true,
-	".zshenv":                     true,
-	".zlogin":                     true,
-	".zlogout":                    true,
-	".claude/settings.json":       true,
-	".claude/settings.local.json": true,
-	".gitconfig":                  true,
-	".config/git":                 true,
+var refusedStartupPaths = []string{
+	".bashrc",
+	".profile",
+	".bash_profile",
+	".bash_login",
+	".bash_logout",
+	".zshrc",
+	".zprofile",
+	".zshenv",
+	".zlogin",
+	".zlogout",
+	".claude/settings.json",
+	".claude/settings.local.json",
+	".gitconfig",
+	".config/git",
 }
 
 // refusedExecRoots lists folders that hold executables or toolchains (spec 17.5).
@@ -68,17 +68,6 @@ var refusedExecRoots = []string{
 	".rbenv",
 	".asdf",
 	".mise",
-}
-
-// refusedExecAncestors lists parent folders that contain an executable or
-// configuration subtree, so mounting the whole parent would silently keep
-// executables (for example ".cargo" contains ".cargo/bin").
-var refusedExecAncestors = map[string]string{
-	".cargo":  ".cargo/bin",
-	"go":      "go/bin",
-	".local":  ".local/bin",
-	".yarn":   ".yarn/bin",
-	".config": ".config/git",
 }
 
 // refusedCredentialRoots lists credential or secret folders/files that must
@@ -148,32 +137,32 @@ func DefaultCaches() ([]CacheEntry, error) {
 }
 
 // DefaultCachePaths returns the ordered relative paths from caches.toml.
-func DefaultCachePaths() []string {
+func DefaultCachePaths() ([]string, error) {
 	entries, err := DefaultCaches()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make([]string, len(entries))
 	for i, e := range entries {
 		out[i] = e.Path
 	}
-	return out
+	return out, nil
 }
 
 // ValidateCachePath checks that rel is a safe cache directory relative to
 // /home/agent, refusing absolute paths, traversal, startup files, executable
-// folders (such as .cargo/bin) and credential paths. It returns the clean
-// POSIX relative path.
+// folders (such as .cargo/bin), credential paths, and any ancestor folder that
+// contains one of those forbidden paths. It returns the clean POSIX relative
+// path.
 func ValidateCachePath(rel string) (string, error) {
 	clean, err := validateCleanRelPath(rel)
 	if err != nil {
 		return "", err
 	}
-	if refusedStartupPaths[clean] || hasPrefixPath(clean, ".config/git") {
-		return "", fmt.Errorf("cache path %q is a startup or hook file and cannot be kept. Try: list package or build cache folders only", rel)
-	}
-	if child, ok := refusedExecAncestors[clean]; ok {
-		return "", fmt.Errorf("cache path %q contains executable or config folder %q and cannot be kept. Try: name a cache subfolder instead", rel, child)
+	for _, root := range refusedStartupPaths {
+		if hasPrefixPath(clean, root) {
+			return "", fmt.Errorf("cache path %q is a startup or hook file and cannot be kept. Try: list package or build cache folders only", rel)
+		}
 	}
 	for _, root := range refusedExecRoots {
 		if hasPrefixPath(clean, root) {
@@ -190,7 +179,21 @@ func ValidateCachePath(rel string) (string, error) {
 			return "", fmt.Errorf("cache path %q holds credentials or config and cannot be kept as a cache. Try: remove %q from sandbox.caches", rel, rel)
 		}
 	}
+	if child := refusedAncestorOf(clean); child != "" {
+		return "", fmt.Errorf("cache path %q contains forbidden path %q and cannot be kept. Try: name a cache subfolder instead", rel, child)
+	}
 	return clean, nil
+}
+
+func refusedAncestorOf(clean string) string {
+	for _, list := range [][]string{refusedStartupPaths, refusedExecRoots, refusedCredentialRoots} {
+		for _, entry := range list {
+			if hasPrefixPath(entry, clean) {
+				return entry
+			}
+		}
+	}
+	return ""
 }
 
 // ParseCacheRule parses one sandbox.caches rule: either a relative path to add,

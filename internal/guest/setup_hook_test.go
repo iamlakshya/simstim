@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,12 +24,13 @@ func TestVerifyGuestRunHook(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	inspected := sandbox.InspectSetupScripts(ws, ws)
+	ctx := context.Background()
+	inspected := sandbox.InspectSetupScriptsContext(ctx, ws, ws)
 	if inspected == nil || inspected.SetupSHA256 == "" {
 		t.Fatalf("InspectSetupScripts = %+v", inspected)
 	}
 
-	hook, kind, skip := verifyGuestRunHook(StartReq{
+	hook, kind, skip := verifyGuestRunHook(ctx, StartReq{
 		RunHook:        script,
 		RunHookKind:    "setup",
 		RunHookRoot:    ws,
@@ -43,7 +45,7 @@ func TestVerifyGuestRunHook(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho tampered\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	hook, _, skip = verifyGuestRunHook(StartReq{
+	hook, _, skip = verifyGuestRunHook(ctx, StartReq{
 		RunHook:        script,
 		RunHookKind:    "resume",
 		RunHookRoot:    ws,
@@ -55,7 +57,7 @@ func TestVerifyGuestRunHook(t *testing.T) {
 	}
 
 	// Path outside workspace root must be refused.
-	hook, _, skip = verifyGuestRunHook(StartReq{
+	hook, _, skip = verifyGuestRunHook(ctx, StartReq{
 		RunHook:        "/etc/passwd",
 		RunHookKind:    "setup",
 		RunHookRoot:    ws,

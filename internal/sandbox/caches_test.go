@@ -28,7 +28,10 @@ func TestDefaultCachesTable(t *testing.T) {
 	if len(entries) != len(wantPaths) {
 		t.Fatalf("len(DefaultCaches) = %d, want %d", len(entries), len(wantPaths))
 	}
-	got := DefaultCachePaths()
+	got, err := DefaultCachePaths()
+	if err != nil {
+		t.Fatalf("DefaultCachePaths: %v", err)
+	}
 	if !slices.Equal(got, wantPaths) {
 		t.Fatalf("DefaultCachePaths = %v, want %v", got, wantPaths)
 	}
@@ -103,8 +106,11 @@ func TestValidateCachePathRefusals(t *testing.T) {
 		".zprofile",
 		".zshenv",
 		".claude/settings.json",
+		".claude/settings.local.json",
+		".claude",
 		".gitconfig",
 		".config/git",
+		".config/git/config",
 		".config",
 		".ssh",
 		".ssh/known_hosts",
@@ -130,7 +136,11 @@ func TestResolveCachesLayers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveCaches(true): %v", err)
 	}
-	if !slices.Equal(got, DefaultCachePaths()) {
+	defaults, err := DefaultCachePaths()
+	if err != nil {
+		t.Fatalf("DefaultCachePaths: %v", err)
+	}
+	if !slices.Equal(got, defaults) {
 		t.Fatalf("ResolveCaches(true) = %v", got)
 	}
 

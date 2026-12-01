@@ -49,7 +49,7 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 	agentEnv = withEnvVar(agentEnv, brand.Env("HOOK_SOCK"), hookPath)
 	agentEnv = withEnvVar(agentEnv, brand.Env("SESSION"), a.Session)
 
-	cfgBytes, skipNote, perr := r.marshalHolderStartConfig(a, agentEnv)
+	cfgBytes, skipNote, perr := r.marshalHolderStartConfig(ctx, a, agentEnv)
 	if perr != nil {
 		return nil, perr
 	}
@@ -71,8 +71,8 @@ func guestHelperExecutable() (string, *proto.Error) {
 	return exe, nil
 }
 
-func (r *runner) marshalHolderStartConfig(a StartReq, agentEnv []string) (cfgBytes []byte, skipNote string, perr *proto.Error) {
-	runHook, runHookKind, skipNote := verifyGuestRunHook(a)
+func (r *runner) marshalHolderStartConfig(ctx context.Context, a StartReq, agentEnv []string) (cfgBytes []byte, skipNote string, perr *proto.Error) {
+	runHook, runHookKind, skipNote := verifyGuestRunHook(ctx, a)
 	notes := append([]string(nil), a.Notes...)
 	if skipNote != "" {
 		notes = append(notes, skipNote)

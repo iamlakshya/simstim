@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -17,8 +18,10 @@ import (
 
 // MaxSetupScriptBytes caps the size of any repository hook script read for
 // trust hashing or verification so a large or growing file cannot stall a
-// session start.
-const MaxSetupScriptBytes int64 = 1 << 20 // 1 MiB
+// session start (1 MiB).
+const MaxSetupScriptBytes int64 = MaxRepoFileBytes
+
+var errSetupScriptTooLarge = errors.New("script exceeds the 1 MiB limit")
 
 // InspectedScripts holds the verified hex SHA-256 digests and canonical v2
 // setup hash for the executable repository hooks under one top-level folder.
@@ -76,6 +79,15 @@ func ComputeSetupHashV2(setupHex, resumeHex, stopHex string) string {
 // Both host and client inspection paths delegate here so trust hashing and
 // error classification stay identical.
 func InspectScripts(top string) (InspectedScripts, *SetupScriptError) {
+	return InspectScriptsContext(context.Background(), top)
+}
+
+// InspectScriptsContext is InspectScripts with context cancellation during
+// directory and script hashing.
+func InspectScriptsContext(ctx context.Context, top string) (InspectedScripts, *SetupScriptError) {
+	if err := ctx.Err(); err != nil {
+		return InspectedScripts{}, &SetupScriptError{Top: top, Err: err}
+	}
 	root, err := os.OpenRoot(top)
 	if err != nil {
 		return InspectedScripts{}, &SetupScriptError{Top: top, Err: err}
@@ -86,8 +98,11 @@ func InspectScripts(top string) (InspectedScripts, *SetupScriptError) {
 	kinds := [3]string{"setup", "resume", "stop"}
 	for i, kind := range kinds {
 		rel := SetupScriptRel(kind)
+		if err := ctx.Err(); err != nil {
+			return InspectedScripts{}, &SetupScriptError{Script: rel, Err: err}
+		}
 		full := filepath.Join(top, rel)
-		sum, serr := inspectScriptInRoot(root, rel, full)
+		sum, serr := inspectScriptInRoot(ctx, root, rel, full)
 		if serr != nil {
 			return InspectedScripts{}, serr
 		}
@@ -107,7 +122,13 @@ func InspectScripts(top string) (InspectedScripts, *SetupScriptError) {
 // unreadable scripts are returned lazily on RepoSetupScripts so --no-setup-script
 // and remembered refusals still win before failing the start.
 func InspectSetupScripts(repo, top string) *api.RepoSetupScripts {
-	res, serr := InspectScripts(top)
+	return InspectSetupScriptsContext(context.Background(), repo, top)
+}
+
+// InspectSetupScriptsContext is InspectSetupScripts with context cancellation
+// during directory and script hashing.
+func InspectSetupScriptsContext(ctx context.Context, repo, top string) *api.RepoSetupScripts {
+	res, serr := InspectScriptsContext(ctx, top)
 	if serr != nil {
 		switch {
 		case serr.Outside:
@@ -150,6 +171,15 @@ func InspectSetupScripts(repo, top string) *api.RepoSetupScripts {
 // file (confined to rootDir via os.OpenRoot) within MaxSetupScriptBytes whose
 // SHA-256 matches wantHex.
 func VerifyScriptSHA256(rootDir, rel, wantHex string) error {
+	return VerifyScriptSHA256Context(context.Background(), rootDir, rel, wantHex)
+}
+
+// VerifyScriptSHA256Context is VerifyScriptSHA256 with context cancellation
+// during hashing.
+func VerifyScriptSHA256Context(ctx context.Context, rootDir, rel, wantHex string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("could not hash %s: %w", rel, err)
+	}
 	if strings.TrimSpace(wantHex) == "" {
 		return errors.New("the session kept no script digest to check it against")
 	}
@@ -180,7 +210,10 @@ func VerifyScriptSHA256(rootDir, rel, wantHex string) error {
 	if !st.Mode().IsRegular() || st.Mode()&0o111 == 0 {
 		return errors.New("the script is no longer an executable regular file")
 	}
-	got, err := hashBoundedScript(f, st.Size())
+	if st.Size() > MaxSetupScriptBytes {
+		return fmt.Errorf("could not hash %s: %w", rel, errSetupScriptTooLarge)
+	}
+	got, err := hashBoundedScript(ctx, f, MaxSetupScriptBytes)
 	if err != nil {
 		return fmt.Errorf("could not hash %s: %w", rel, unwrapPathErr(err))
 	}
@@ -190,14 +223,22 @@ func VerifyScriptSHA256(rootDir, rel, wantHex string) error {
 	return nil
 }
 
-func inspectScriptInRoot(root *os.Root, rel, full string) (string, *SetupScriptError) {
+func inspectScriptInRoot(ctx context.Context, root *os.Root, rel, full string) (string, *SetupScriptError) {
 	st, err := root.Stat(rel)
 	switch {
 	case err != nil:
-		if isExecRegularPath(full) {
-			return "", &SetupScriptError{Script: rel, Outside: true}
+		fullSt, serr := os.Stat(full)
+		switch {
+		case serr == nil:
+			if fullSt.Mode().IsRegular() && fullSt.Mode()&0o111 != 0 {
+				return "", &SetupScriptError{Script: rel, Outside: true}
+			}
+			return "", nil
+		case errors.Is(serr, fs.ErrNotExist):
+			return "", nil
+		default:
+			return "", &SetupScriptError{Script: rel, Err: err}
 		}
-		return "", nil
 	case !st.Mode().IsRegular() || st.Mode()&0o111 == 0:
 		return "", nil
 	}
@@ -212,32 +253,40 @@ func inspectScriptInRoot(root *os.Root, rel, full string) (string, *SetupScriptE
 		return "", &SetupScriptError{Script: rel, Err: err}
 	case !st.Mode().IsRegular() || st.Mode()&0o111 == 0:
 		return "", nil
+	case st.Size() > MaxSetupScriptBytes:
+		return "", &SetupScriptError{Script: rel, Err: errSetupScriptTooLarge}
 	}
-	sum, err := hashBoundedScript(f, st.Size())
+	sum, err := hashBoundedScript(ctx, f, MaxSetupScriptBytes)
 	if err != nil {
 		return "", &SetupScriptError{Script: rel, Err: err}
 	}
 	return sum, nil
 }
 
-func hashBoundedScript(f *os.File, size int64) (string, error) {
-	if size > MaxSetupScriptBytes {
-		return "", fmt.Errorf("exceeds the %d byte setup script limit", MaxSetupScriptBytes)
-	}
+func hashBoundedScript(ctx context.Context, r io.Reader, limit int64) (string, error) {
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, MaxSetupScriptBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("read setup script: %w", err)
+	lr := io.LimitReader(r, limit+1)
+	buf := make([]byte, 32<<10)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := lr.Read(buf)
+		if n > 0 {
+			total += int64(n)
+			if total > limit {
+				return "", errSetupScriptTooLarge
+			}
+			_, _ = h.Write(buf[:n])
+		}
+		if errors.Is(err, io.EOF) {
+			return hex.EncodeToString(h.Sum(nil)), nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("read setup script: %w", err)
+		}
 	}
-	if n > MaxSetupScriptBytes {
-		return "", fmt.Errorf("exceeds the %d byte setup script limit", MaxSetupScriptBytes)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func isExecRegularPath(p string) bool {
-	st, err := os.Stat(p)
-	return err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0
 }
 
 func unwrapPathErr(err error) error {
