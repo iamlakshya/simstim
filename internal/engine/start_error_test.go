@@ -68,6 +68,48 @@ func TestEnrichStartFailedErrorDataTextAndTry(t *testing.T) {
 	if same := EnrichStartFailedError("ha", plain); !errors.Is(same, plain) || same.Error() != plain.Error() {
 		t.Fatalf("plain error was altered: got %v, want %v", same, plain)
 	}
+
+	// Invalid host names and untrusted remote d.Address values are never repeated in hints or data.
+	for _, tc := range []struct {
+		name      string
+		host      string
+		remoteAdr string
+		wantAddr  string
+		wantTry   string
+	}{
+		{name: "leading dash host", host: "-evil", wantAddr: id, wantTry: brand.Name + " rm " + id},
+		{name: "shell metachar host", host: "bad;rm", wantAddr: id, wantTry: brand.Name + " rm " + id},
+		{name: "untrusted remote leading dash address", host: "", remoteAdr: "-evil/" + id, wantAddr: id, wantTry: brand.Name + " rm " + id},
+		{name: "untrusted remote mismatched id address", host: "", remoteAdr: "ha/other123", wantAddr: id, wantTry: brand.Name + " rm " + id},
+		{name: "valid remote address when host empty", host: "", remoteAdr: "ha/" + id, wantAddr: "ha/" + id, wantTry: brand.Name + " rm ha/" + id},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(api.StartFailedData{ID: id, Address: tc.remoteAdr})
+			err := EnrichStartFailedError(tc.host, &client.UserError{
+				Msg:  "start failed",
+				Code: "start_failed",
+				Kind: client.KindFailed,
+				Data: raw,
+			})
+			var ee *Error
+			if !errors.As(err, &ee) {
+				t.Fatalf("expected *Error, got %T: %v", err, err)
+			}
+			if ee.Try.FormatCLI() != tc.wantTry {
+				t.Fatalf("Try = %q, want %q", ee.Try.FormatCLI(), tc.wantTry)
+			}
+			var gotData api.StartFailedData
+			if uerr := json.Unmarshal(ee.Data, &gotData); uerr != nil || gotData.Address != tc.wantAddr {
+				t.Fatalf("Data = %q (%v), want Address=%q", string(ee.Data), uerr, tc.wantAddr)
+			}
+			if tc.host != "" && !client.ValidHostName(tc.host) && strings.Contains(ee.Message, tc.host) {
+				t.Fatalf("invalid host %q leaked into Message: %q", tc.host, ee.Message)
+			}
+			if tc.remoteAdr != "" && tc.wantAddr == id && strings.Contains(ee.Message, tc.remoteAdr) {
+				t.Fatalf("untrusted remote address %q leaked into Message: %q", tc.remoteAdr, ee.Message)
+			}
+		})
+	}
 }
 
 type failingSessionConn struct {

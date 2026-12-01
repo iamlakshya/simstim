@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -320,11 +321,24 @@ func TestApplyInSessionResolvesNativelyOverSessionLister(t *testing.T) {
 		t.Fatalf("a.In = %q, want abcd2345", a.In)
 	}
 
-	// Wrong host prefix fails with host_mismatch.
+	// Wrong host prefix fails with host_mismatch and a runnable hint (no leading "Use ").
 	var ue *client.UserError
 	err := applyInSession(context.Background(), fc, "box", StartSessionRequest{In: "other/my-app"}, &a)
 	if !errors.As(err, &ue) || ue.Code != "host_mismatch" {
 		t.Fatalf("host mismatch err = %v, want host_mismatch", err)
+	}
+	if want := brand.Name + " new box --in my-app"; ue.Hint != want {
+		t.Fatalf("host_mismatch hint = %q, want %q", ue.Hint, want)
+	}
+	// Empty remainder or leading-dash remainder emits a complete sentence rather than --in '' or --in -flag.
+	for _, raw := range []string{"other/", "other/-flag"} {
+		err = applyInSession(context.Background(), fc, "box", StartSessionRequest{In: raw}, &a)
+		if !errors.As(err, &ue) || ue.Code != "host_mismatch" {
+			t.Fatalf("host mismatch(%q) err = %v, want host_mismatch", raw, err)
+		}
+		if !strings.HasSuffix(ue.Hint, ".") || strings.Contains(ue.Hint, "--in ''") || strings.Contains(ue.Hint, "-flag") {
+			t.Fatalf("host_mismatch(%q) hint = %q, want imperative sentence ending with '.'", raw, ue.Hint)
+		}
 	}
 
 	// Direct valid session ID works even when conn does not implement sessionLister.
@@ -550,5 +564,50 @@ func TestRegisteredSessionPromptsFolderCancelTryAndInvalidHostHints(t *testing.T
 	}
 	if got := safeSessionAddrHint("my-vps", "abcd2345"); got != "my-vps/abcd2345" {
 		t.Fatalf("safeSessionAddrHint(valid) = %q, want my-vps/abcd2345", got)
+	}
+}
+
+func TestStartAgentLoginRejectsAgentWithoutLoginCommand(t *testing.T) {
+	t.Parallel()
+	var dialCalled bool
+	_, store := newIsolatedEngine(t)
+	eng := New(Deps{
+		Store: store,
+		Dial: func(context.Context, client.Host, bool) (SessionConn, error) {
+			dialCalled = true
+			return &stubConn{}, nil
+		},
+	})
+
+	aider, ok := agents.Find("aider")
+	if !ok {
+		t.Fatal("expected aider in agents catalog")
+	}
+	_, err := eng.StartAgentLogin(context.Background(), AgentLoginRequest{
+		Host:  client.Host{Name: "box"},
+		Agent: aider,
+	}, nil)
+	var ee *Error
+	if !errors.As(err, &ee) || ee.Code != "no_login" || ee.Kind != client.KindUsage {
+		t.Fatalf("StartAgentLogin(aider) = %#v, want Code=no_login Kind=KindUsage", err)
+	}
+	if dialCalled {
+		t.Fatal("StartAgentLogin dialled host despite agent having no login command")
+	}
+	if !strings.Contains(ee.Message, "has no login of its own") || ee.Try.FormatCLI() == "" {
+		t.Fatalf("StartAgentLogin(aider) message/try = (%q, %q)", ee.Message, ee.Try.FormatCLI())
+	}
+
+	// Agent with neither Login nor LoginEnv also fails with no_login and safe host hint.
+	plainAgent := agents.Agent{Kind: "custom", Title: "Custom"}
+	_, err = eng.StartAgentLogin(context.Background(), AgentLoginRequest{
+		Host:  client.Host{Name: "box"},
+		Agent: plainAgent,
+	}, nil)
+	if !errors.As(err, &ee) || ee.Code != "no_login" || ee.Kind != client.KindUsage {
+		t.Fatalf("StartAgentLogin(custom) = %#v, want no_login KindUsage", err)
+	}
+	if want := brand.Name + " run --host box custom"; ee.Try.FormatCLI() != want {
+		t.Fatalf("StartAgentLogin(custom) Try = %q, want %q", ee.Try.FormatCLI(), want)
 	}
 }

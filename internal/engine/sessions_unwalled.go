@@ -232,6 +232,10 @@ type AgentLoginResult struct {
 // session.
 func (e *Engine) StartAgentLogin(ctx context.Context, req AgentLoginRequest, obs Observer) (*AgentLoginResult, error) {
 	obs = SafeObserver(obs)
+	args, ok := onboard.LoginArgs(req.Agent)
+	if !ok {
+		return nil, noLoginError(req.Agent, req.Host.Name)
+	}
 	conn := req.Conn
 	owned := false
 	if conn == nil {
@@ -278,7 +282,6 @@ func (e *Engine) StartAgentLogin(ctx context.Context, req AgentLoginRequest, obs
 	if err != nil {
 		return nil, err
 	}
-	args, _ := onboard.LoginArgs(req.Agent)
 	s, running := FindRunningLoginSession(list, args.Name)
 	if !running {
 		started, err := e.StartUnwalledSession(ctx, UnwalledSessionRequest{
@@ -306,6 +309,43 @@ func (e *Engine) StartAgentLogin(ctx context.Context, req AgentLoginRequest, obs
 		Session: s,
 		Reused:  running,
 	}, nil
+}
+
+func noLoginError(a agents.Agent, hostName string) error {
+	if a.Setup != nil && len(a.Setup.LoginEnv) > 0 {
+		return &Error{
+			Code:    "no_login",
+			Kind:    client.KindUsage,
+			Message: fmt.Sprintf("%s has no login of its own. It reads %s", a.Kind, formatOrList(a.Setup.LoginEnv)),
+			Try:     Try{Text: "Add the key under [secrets] in config.toml, and pass it with --secret."},
+		}
+	}
+	try := Try{Action: "run", Args: []string{"--host", "<host>", a.Kind}}
+	switch {
+	case client.ValidHostName(hostName):
+		try = Try{Action: "run", Args: []string{"--host", client.ShellQuote(hostName), a.Kind}}
+	case strings.TrimSpace(hostName) != "":
+		try = Try{Action: "host ls"}
+	}
+	return &Error{
+		Code:    "no_login",
+		Kind:    client.KindUsage,
+		Message: a.Kind + " has no login of its own, and needs none",
+		Try:     try,
+	}
+}
+
+func formatOrList(xs []string) string {
+	switch len(xs) {
+	case 0:
+		return ""
+	case 1:
+		return xs[0]
+	case 2:
+		return xs[0] + " or " + xs[1]
+	default:
+		return strings.Join(xs[:len(xs)-1], ", ") + " or " + xs[len(xs)-1]
+	}
 }
 
 func checkAgentLoginReady(h client.Host, a agents.Agent, checks []api.AgentCheck) error {

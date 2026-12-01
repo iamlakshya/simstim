@@ -46,21 +46,27 @@ func EnrichStartFailedError(hostName string, err error) error {
 	if ee == nil {
 		return err
 	}
-	cleanHost := strings.TrimSpace(hostName)
-	address := d.ID
-	if cleanHost != "" {
-		address = cleanHost + "/" + d.ID
-	} else if a := strings.TrimSpace(d.Address); a != "" {
-		address = a
-		if h, _, hasSlash := strings.Cut(address, "/"); hasSlash {
-			cleanHost = strings.TrimSpace(h)
+	validHost := ""
+	if cleanHost := strings.TrimSpace(hostName); cleanHost != "" {
+		if client.ValidHostName(cleanHost) {
+			validHost = cleanHost
 		}
+	} else if a := strings.TrimSpace(d.Address); a != "" {
+		if h, sid, hasSlash := strings.Cut(a, "/"); hasSlash && client.ValidHostName(h) && sid == d.ID {
+			validHost = h
+		}
+	}
+	address := d.ID
+	tryArg := d.ID
+	if validHost != "" {
+		address = validHost + "/" + d.ID
+		tryArg = safeSessionAddrHint(validHost, d.ID)
 	}
 	data, _ := json.Marshal(api.StartFailedData{
 		ID:      d.ID,
 		Address: address,
 	})
-	leftNote := formatLeftErroredSessionNote(cleanHost, address)
+	leftNote := formatLeftErroredSessionNote(validHost, address, tryArg)
 	msg := strings.TrimSpace(ee.Message)
 	if !strings.Contains(msg, leftNote) {
 		msg = strings.TrimRight(msg, ".")
@@ -74,18 +80,17 @@ func EnrichStartFailedError(hostName string, err error) error {
 		Code:        ee.Code,
 		Kind:        ee.Kind,
 		Message:     msg,
-		Try:         Try{Action: "rm", Args: []string{client.ShellQuote(address)}},
+		Try:         Try{Action: "rm", Args: []string{tryArg}},
 		Suggestions: ee.Suggestions,
 		Data:        data,
 	}
 }
 
-func formatLeftErroredSessionNote(hostName, address string) string {
-	quoted := client.ShellQuote(address)
+func formatLeftErroredSessionNote(hostName, address, tryArg string) string {
 	if hostName != "" {
 		return fmt.Sprintf("Errored session %s was left on %s; inspect it with `%s show %s` or remove it with `%s rm %s`",
-			address, hostName, brand.Name, quoted, brand.Name, quoted)
+			address, hostName, brand.Name, tryArg, brand.Name, tryArg)
 	}
 	return fmt.Sprintf("Errored session %s was left on the host; inspect it with `%s show %s` or remove it with `%s rm %s`",
-		address, brand.Name, quoted, brand.Name, quoted)
+		address, brand.Name, tryArg, brand.Name, tryArg)
 }

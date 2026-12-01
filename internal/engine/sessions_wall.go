@@ -263,9 +263,14 @@ func resolveInSessionRef(ctx context.Context, conn SessionConn, hostName, raw st
 	ref := strings.TrimSpace(raw)
 	if h, rest, ok := strings.Cut(ref, "/"); ok {
 		if h != hostName {
+			restTrim := strings.TrimSpace(rest)
+			hint := fmt.Sprintf("Pass a session name or ID on %s.", safeHostHintArg(hostName))
+			if restTrim != "" && !strings.HasPrefix(restTrim, "-") && client.ValidHostName(hostName) {
+				hint = fmt.Sprintf("%s new %s --in %s", brand.Name, client.ShellQuote(hostName), client.ShellQuote(restTrim))
+			}
 			return "", &client.UserError{
 				Msg:  fmt.Sprintf("--in %q names host %q, not %q", raw, h, hostName),
-				Hint: fmt.Sprintf("Use %s new %s --in %s", brand.Name, safeHostHintArg(hostName), client.ShellQuote(rest)),
+				Hint: hint,
 				Code: "host_mismatch",
 				Kind: client.KindUsage,
 			}
