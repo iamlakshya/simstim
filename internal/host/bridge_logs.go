@@ -2,13 +2,13 @@ package host
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -95,45 +95,43 @@ func (b *bridge) serveSessionLogsWatch(ctx context.Context, req proto.Request, r
 		return false
 	}
 	capSessionLogEntries(entries)
-	if err := b.w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true}); err != nil {
-		return true
-	}
-
-	conn := newBridgeStdioConn(r, out)
-	cliLink := link.New(conn, link.Supervisor, link.Options{
-		Opener:               link.BridgeOpener(),
-		AllowVersionMismatch: true,
-		MaxSupervisorStreams: 4,
-		MaxGuestStreams:      1,
-	})
-	defer cliLink.Close()
-
-	octx, ocancel := context.WithTimeout(ctx, 10*time.Second)
-	st, err := cliLink.Open(octx, link.KindEvents, args)
-	ocancel()
-	if err != nil {
-		return true
-	}
-	defer st.Close()
-
-	for _, e := range entries {
-		if err := writeSessionLogFrame(st, e); err != nil {
-			return true
-		}
-	}
-	if !args.Follow {
-		_ = st.CloseWrite()
-		return true
-	}
-
 	dirs := make([]string, 0, len(sources))
 	for _, src := range sources {
-		dir := filepath.Dir(src.path)
-		_ = paths.EnsurePrivateDir(dir)
-		dirs = append(dirs, dir)
+		dirs = append(dirs, filepath.Dir(src.path))
 	}
-	b.streamSessionLogsFollow(ctx, cliLink, st, m, states, dirs, secrets, since)
-	return true
+	emitSnapshot := func(st *link.Stream) error {
+		for _, e := range entries {
+			if err := writeSessionLogFrame(st, e); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	onChange := func(st *link.Stream) error {
+		batch := make([]mergedLogRecord, 0, len(states))
+		for _, state := range states {
+			batch = append(batch, state.drain(secrets, since)...)
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		sortMergedLogRecords(batch)
+		followEntries := make([]api.SessionLogEntry, len(batch))
+		for i, rec := range batch {
+			followEntries[i] = rec.entry
+		}
+		if err := redactEntriesWithSupervisor(m, followEntries); err != nil {
+			return err
+		}
+		capSessionLogEntries(followEntries)
+		for _, e := range followEntries {
+			if err := writeSessionLogFrame(st, e); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return b.serveBridgeLinkStream(ctx, req.ID, args, r, out, emitSnapshot, args.Follow, dirs, onChange)
 }
 
 func parseSessionLogsRequest(raw json.RawMessage) (args api.SessionLogsArgs, m *Manifest, since time.Time, err error) {
@@ -167,12 +165,9 @@ func sessionLogSources(m *Manifest) []sessionLogSource {
 }
 
 type sessionLogTailState struct {
-	src               sessionLogSource
-	offset            int64
-	inode             uint64
-	lastTime          time.Time
-	partial           []byte
-	droppingOversized bool
+	src      sessionLogSource
+	tail     boundedFileTailer
+	lastTime time.Time
 }
 
 func readSessionLogEntries(sources []sessionLogSource, secrets []redact.Rule, since time.Time, limit int) ([]api.SessionLogEntry, []*sessionLogTailState, error) {
@@ -197,9 +192,14 @@ func readSessionLogEntries(sources []sessionLogSource, secrets []redact.Rule, si
 		}
 		merged = append(merged, recs...)
 		states = append(states, &sessionLogTailState{
-			src:      src,
-			offset:   offset,
-			inode:    inode,
+			src: src,
+			tail: boundedFileTailer{
+				path:          src.path,
+				offset:        offset,
+				inode:         inode,
+				maxChunkBytes: maxSessionLogFileBytes,
+				maxLineBytes:  maxSessionLogRedactBytes,
+			},
 			lastTime: lt,
 		})
 	}
@@ -231,13 +231,15 @@ func readSessionLogFile(path string, src sessionLogSource, secrets []redact.Rule
 	outTime = lastTime
 	r := bufio.NewReaderSize(io.LimitReader(f, maxSessionLogFileBytes), 64<<10)
 	for {
-		line, rerr := r.ReadBytes('\n')
-		if len(line) > 0 {
-			if line[len(line)-1] == '\n' {
-				offset += int64(len(line))
-			} else if rerr != nil {
+		line, complete, oversized, rawLen, rerr := readBoundedLine(r, maxSessionLogRedactBytes)
+		if rawLen > 0 {
+			if !complete {
 				// Partial trailing line not finished yet; leave offset before it.
 				break
+			}
+			offset += rawLen
+			if oversized {
+				line = []byte(oversizedLogLineNotice + "\n")
 			}
 			if rec, nextTime, ok := decodeSessionLogLine(line, src, secrets, since, outTime, fallbackTime, seq); ok {
 				recs = append(recs, rec)
@@ -344,113 +346,22 @@ func trimEntriesToFrameBudget[T any](entries []T, budget int) []T {
 	return slices.Clone(entries[start:])
 }
 
-func (b *bridge) streamSessionLogsFollow(parentCtx context.Context, cliLink *link.Session, st *link.Stream, m *Manifest, states []*sessionLogTailState, dirs []string, secrets []redact.Rule, since time.Time) {
-	ctx, cancel := context.WithCancel(parentCtx)
-	defer cancel()
-	go func() {
-		<-cliLink.Done()
-		cancel()
-	}()
-	go func() {
-		buf := make([]byte, 64)
-		for {
-			if _, err := st.Read(buf); err != nil {
-				cancel()
-				return
-			}
-		}
-	}()
-	drainAll := func() error {
-		batch := make([]mergedLogRecord, 0, len(states))
-		for _, state := range states {
-			batch = append(batch, state.drain(secrets, since)...)
-		}
-		if len(batch) == 0 {
-			return nil
-		}
-		sortMergedLogRecords(batch)
-		entries := make([]api.SessionLogEntry, len(batch))
-		for i, rec := range batch {
-			entries[i] = rec.entry
-		}
-		if err := redactEntriesWithSupervisor(m, entries); err != nil {
-			return err
-		}
-		capSessionLogEntries(entries)
-		for _, e := range entries {
-			if err := writeSessionLogFrame(st, e); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	_ = watchLogDirs(ctx, dirs, drainAll)
-}
-
 func (s *sessionLogTailState) drain(secrets []redact.Rule, since time.Time) []mergedLogRecord {
-	f, err := diag.OpenPlain(s.src.path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil
-	}
-	ino := fileInode(fi)
-	if (s.inode != 0 && ino != 0 && ino != s.inode) || fi.Size() < s.offset {
-		s.offset = 0
-		s.inode = ino
-		s.partial = nil
-		s.droppingOversized = false
-	}
-	if fi.Size() == s.offset {
-		return nil
-	}
-	if _, err := f.Seek(s.offset, io.SeekStart); err != nil {
-		return nil
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxSessionLogFileBytes))
-	if err != nil && len(data) == 0 {
-		return nil
-	}
-	s.offset += int64(len(data))
-	s.inode = ino
-
-	fallbackTime := fi.ModTime().UTC()
 	var recs []mergedLogRecord
 	seq := 0
-	for len(data) > 0 {
-		idx := bytes.IndexByte(data, '\n')
-		if idx < 0 {
-			if !s.droppingOversized {
-				if len(s.partial)+len(data) > maxSessionLogRedactBytes {
-					s.partial = nil
-					s.droppingOversized = true
-				} else {
-					s.partial = append(s.partial, data...)
-				}
-			}
-			return recs
-		}
-		chunk := data[:idx+1]
-		data = data[idx+1:]
-		var line []byte
-		if s.droppingOversized || len(s.partial)+len(chunk) > maxSessionLogRedactBytes {
-			s.partial = nil
-			s.droppingOversized = false
+	_ = s.tail.drain(func(line []byte, oversized bool, fi os.FileInfo) error {
+		if oversized {
 			line = []byte(oversizedLogLineNotice + "\n")
-		} else {
-			line = append(s.partial, chunk...)
-			s.partial = nil
 		}
+		fallbackTime := fi.ModTime().UTC()
 		if rec, nextTime, ok := decodeSessionLogLine(line, s.src, secrets, since, s.lastTime, fallbackTime, &seq); ok {
 			recs = append(recs, rec)
 			s.lastTime = nextTime
 		} else if !nextTime.IsZero() {
 			s.lastTime = nextTime
 		}
-	}
+		return nil
+	})
 	return recs
 }
 

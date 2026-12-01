@@ -10,10 +10,6 @@ import (
 
 func lockEventsFile(string) func() { return func() {} }
 
-func watchEventsFile(ctx context.Context, _ string, onChange func() error) error {
-	return watchLogDirs(ctx, nil, onChange)
-}
-
 func watchLogDirs(ctx context.Context, _ []string, onChange func() error) error {
 	if err := onChange(); err != nil {
 		return err

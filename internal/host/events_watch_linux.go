@@ -29,13 +29,6 @@ func lockEventsFile(lockPath string) func() {
 	}
 }
 
-// watchEventsFile watches logPath's directory via Linux inotify so newly
-// appended events wake onChange within milliseconds with zero polling
-// (isolation spec 12, 17.6).
-func watchEventsFile(ctx context.Context, logPath string, onChange func() error) error {
-	return watchLogDirs(ctx, []string{filepath.Dir(logPath)}, onChange)
-}
-
 // watchLogDirs watches one or more directories on a single Linux inotify
 // descriptor and invokes onChange whenever any file inside them changes.
 func watchLogDirs(ctx context.Context, dirs []string, onChange func() error) error {
