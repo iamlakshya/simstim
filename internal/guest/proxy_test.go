@@ -59,7 +59,7 @@ func TestProxyRejectsExcessConcurrentConnections(t *testing.T) {
 	}
 	defer c2.Close()
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		select {
 		case <-started:
 		case <-time.After(2 * time.Second):
@@ -137,7 +137,7 @@ func TestTransparentProxyRejectsExcessConcurrentConnections(t *testing.T) {
 	}
 	defer c2.Close()
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		select {
 		case <-started:
 		case <-time.After(2 * time.Second):

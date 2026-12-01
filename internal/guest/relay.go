@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -65,20 +66,7 @@ func (r *runner) servePut(st *link.Stream) {
 		reply(PutResp{Error: &proto.Error{Code: "too_big", Message: "the file is larger than 16 MiB"}})
 		return
 	}
-	dir := filepath.Join(r.runDir, "paste")
-	if r.opts.WallNone && hdr.Session != "" {
-		dir = paths.PasteDir(hdr.Session)
-	}
-	if r.opts.MicroVM {
-		if err := chownMicroVMDir(dir, GuestAgentUID, GuestAgentGID, 0o700); err != nil {
-			reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
-			return
-		}
-	} else if err := paths.EnsurePrivateDir(dir); err != nil {
-		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
-		return
-	}
-	root, err := os.OpenRoot(dir)
+	dir, root, err := r.openPasteRoot(hdr.Session)
 	if err != nil {
 		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
 		return
@@ -98,12 +86,55 @@ func (r *runner) servePut(st *link.Stream) {
 			_ = root.Remove(tmpName)
 		}
 	}()
+
+	res := copyAndVerifyPaste(st, hdr, f)
+	if res.aborted {
+		return
+	}
+	if res.perr != nil {
+		reply(PutResp{Error: res.perr})
+		return
+	}
+	finalName := res.sum[:12] + "-" + host.SafeName(hdr.Name)
+	if err := r.publishPasteFile(root, f, tmpName, finalName); err != nil {
+		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
+		return
+	}
+	keep = true
+	reply(PutResp{Path: filepath.Join(dir, finalName), SHA256: res.sum})
+}
+
+type pasteCopyResult struct {
+	sum     string
+	perr    *proto.Error
+	aborted bool
+}
+
+func (r *runner) openPasteRoot(session string) (string, *os.Root, error) {
+	dir := filepath.Join(r.runDir, "paste")
+	if r.opts.WallNone && session != "" {
+		dir = paths.PasteDir(session)
+	}
+	if r.opts.MicroVM {
+		if err := chownMicroVMDir(dir, GuestAgentUID, GuestAgentGID, 0o700); err != nil {
+			return "", nil, err
+		}
+	} else if err := paths.EnsurePrivateDir(dir); err != nil {
+		return "", nil, fmt.Errorf("create paste dir: %w", err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", nil, fmt.Errorf("open paste dir: %w", err)
+	}
+	return dir, root, nil
+}
+
+func copyAndVerifyPaste(st *link.Stream, hdr PutHeader, f *os.File) pasteCopyResult {
 	if hdr.Sync {
 		if _, err := st.Write([]byte{'R'}); err != nil {
-			return
+			return pasteCopyResult{aborted: true}
 		}
 	}
-
 	h := sha256.New()
 	limit := int64(host.MaxUpload + 1)
 	if hdr.Sync {
@@ -111,48 +142,44 @@ func (r *runner) servePut(st *link.Stream) {
 	}
 	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(st, limit))
 	if err != nil {
-		reply(PutResp{Error: &proto.Error{Code: "upload", Message: "the upload was cut short", Hint: "Try again."}})
-		return
+		return pasteCopyResult{perr: &proto.Error{Code: "upload", Message: "the upload was cut short", Hint: "Try again."}}
 	}
 	if hdr.Sync {
 		var ctrl [1]byte
 		if _, err := io.ReadFull(st, ctrl[:]); err != nil || ctrl[0] != 'C' {
-			return
+			return pasteCopyResult{aborted: true}
 		}
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	if n != hdr.Size || (hdr.SHA256 != "" && !strings.EqualFold(sum, hdr.SHA256)) {
-		reply(PutResp{Error: &proto.Error{Code: "upload", Message: "the upload was damaged in transit", Hint: "Try again."}})
-		return
+		return pasteCopyResult{perr: &proto.Error{Code: "upload", Message: "the upload was damaged in transit", Hint: "Try again."}}
 	}
+	return pasteCopyResult{sum: sum}
+}
+
+func (r *runner) publishPasteFile(root *os.Root, f *os.File, tmpName, finalName string) error {
 	if err := f.Chmod(0o600); err != nil {
-		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
-		return
+		return fmt.Errorf("chmod paste temp file: %w", err)
 	}
 	if r.opts.MicroVM {
 		if err := putChownOpenFileHook(f); err != nil {
-			reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
-			return
+			return err
 		}
 	}
 	if err := f.Close(); err != nil {
-		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
-		return
+		return fmt.Errorf("close paste temp file: %w", err)
 	}
-	finalName := sum[:12] + "-" + host.SafeName(hdr.Name)
 	if err := root.Rename(tmpName, finalName); err != nil {
-		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
-		return
+		return fmt.Errorf("rename paste file: %w", err)
 	}
-	keep = true
-	reply(PutResp{Path: filepath.Join(dir, finalName), SHA256: sum})
+	return nil
 }
 
 func createPasteTempFile(root *os.Root) (string, *os.File, error) {
 	var raw [8]byte
 	for range 8 {
 		if _, err := rand.Read(raw[:]); err != nil {
-			return "", nil, err
+			return "", nil, fmt.Errorf("generate paste temp name: %w", err)
 		}
 		name := ".upload-" + hex.EncodeToString(raw[:])
 		f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
@@ -160,7 +187,7 @@ func createPasteTempFile(root *os.Root) (string, *os.File, error) {
 			return name, f, nil
 		}
 		if !os.IsExist(err) {
-			return "", nil, err
+			return "", nil, fmt.Errorf("create paste temp file: %w", err)
 		}
 	}
 	return "", nil, os.ErrExist

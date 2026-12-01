@@ -190,7 +190,7 @@ func createKeepTempFile(root *os.Root, rel string) (string, *os.File, error) {
 	var raw [8]byte
 	for range 8 {
 		if _, err := rand.Read(raw[:]); err != nil {
-			return "", nil, err
+			return "", nil, fmt.Errorf("generate keep temp name: %w", err)
 		}
 		name := "." + base + ".keep-tmp-" + hex.EncodeToString(raw[:])
 		tmpRel := name
@@ -202,7 +202,7 @@ func createKeepTempFile(root *os.Root, rel string) (string, *os.File, error) {
 			return tmpRel, f, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
-			return "", nil, err
+			return "", nil, fmt.Errorf("create keep temp file %s: %w", tmpRel, err)
 		}
 	}
 	return "", nil, os.ErrExist

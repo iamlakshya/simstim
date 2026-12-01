@@ -2,11 +2,16 @@
 
 package guest
 
-import "os"
+import (
+	"fmt"
+	"os"
+)
 
 func chownOpenFileForAgent(f *os.File) error {
 	if os.Geteuid() == 0 {
-		return f.Chown(GuestAgentUID, GuestAgentGID)
+		if err := f.Chown(GuestAgentUID, GuestAgentGID); err != nil {
+			return fmt.Errorf("chown paste file: %w", err)
+		}
 	}
 	return nil
 }

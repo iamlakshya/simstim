@@ -39,8 +39,7 @@ type SSHAgentBridge struct {
 	path     string
 	listener net.Listener
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	closedCh chan struct{}
 
 	mu     sync.Mutex
 	closed bool
@@ -72,13 +71,11 @@ func ListenSSHAgent(ctx context.Context, opener AgentOpener, path string, microV
 	if microVM && os.Geteuid() == 0 {
 		_ = os.Chown(path, GuestAgentUID, GuestAgentGID)
 	}
-	bctx, cancel := context.WithCancel(context.Background())
 	return &SSHAgentBridge{
 		opener:   opener,
 		path:     path,
 		listener: ln,
-		ctx:      bctx,
-		cancel:   cancel,
+		closedCh: make(chan struct{}),
 		conns:    make(map[net.Conn]struct{}),
 	}, nil
 }
@@ -124,11 +121,21 @@ func (b *SSHAgentBridge) Serve(ctx context.Context) {
 	}
 
 	serveCtx, serveCancel := context.WithCancel(ctx)
-	defer serveCancel()
+	cancelDone := make(chan struct{})
+	go func() {
+		defer close(cancelDone)
+		select {
+		case <-b.closedCh:
+			serveCancel()
+		case <-serveCtx.Done():
+		}
+	}()
+	defer func() {
+		serveCancel()
+		<-cancelDone
+	}()
 	stopCtx := context.AfterFunc(ctx, func() { _, _ = b.closeNoWait() })
 	defer stopCtx()
-	stopBridge := context.AfterFunc(b.ctx, serveCancel)
-	defer stopBridge()
 	defer b.wg.Wait()
 
 	for {
@@ -185,7 +192,7 @@ func (b *SSHAgentBridge) closeNoWait() (chan struct{}, error) {
 	if alreadyClosed {
 		return done, nil
 	}
-	b.cancel()
+	close(b.closedCh)
 	err := b.listener.Close()
 	_ = os.Remove(b.path)
 	for _, c := range conns {

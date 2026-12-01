@@ -61,7 +61,7 @@ func (r *runner) launchTrackedHolder(sessionID string, cmd *exec.Cmd, sockPath, 
 	}
 	if err := cmd.Start(); err != nil {
 		r.mu.Unlock()
-		return nil, err
+		return nil, fmt.Errorf("start holder command: %w", err)
 	}
 	if r.managed == nil {
 		r.managed = map[int]struct{}{}

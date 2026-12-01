@@ -50,13 +50,13 @@ func TestServeSFTPAsAgentPlacesPIDInAgentCgroupAndUnblocksOnCancel(t *testing.T)
 		managed: map[int]struct{}{},
 	}
 
-	sftpCtx, sftpCancel := context.WithCancel(context.Background())
+	sftpCtx, sftpCancel := context.WithCancel(t.Context())
 	defer sftpCancel()
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		st, err := gst.Accept(context.Background())
+		st, err := gst.Accept(sftpCtx)
 		if err != nil {
 			return
 		}
@@ -66,7 +66,7 @@ func TestServeSFTPAsAgentPlacesPIDInAgentCgroupAndUnblocksOnCancel(t *testing.T)
 
 	// Open a stream and intentionally keep it open (peer never writes or closes)
 	// to verify ctx cancellation unblocks cmd.Wait() and its stdin copy goroutine.
-	openCtx, openCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	openCtx, openCancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer openCancel()
 	supStream, err := sup.Open(openCtx, link.KindSFTP, SFTPHeader{WorkDir: tmp})
 	if err != nil {
