@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,46 +59,55 @@ type patternEntry struct {
 }
 
 var (
-	patternsOnce sync.Once
-	patterns     []Pattern
-	errPatterns  error
+	secretPatternsTOML = rules.SecretPatternsTOML
+	patternsOnce       sync.Once
+	patterns           []Pattern
+	errPatterns        error
 )
 
-// Patterns returns the compiled built-in credential token-shape rules loaded
-// from internal/egress/rules/secrets-patterns.toml.
-func Patterns() ([]Pattern, error) {
+func loadPatternsOnce() ([]Pattern, error) {
 	patternsOnce.Do(func() {
-		var pf patternFile
-		if err := toml.Unmarshal(rules.SecretPatternsTOML(), &pf); err != nil {
-			errPatterns = fmt.Errorf("redact: decode embedded rules/secrets-patterns.toml: %w", err)
-			return
-		}
-		out := make([]Pattern, 0, len(pf.Patterns))
-		for _, p := range pf.Patterns {
-			if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Regex) == "" {
-				errPatterns = errors.New("redact: rules/secrets-patterns.toml entry missing id or regex")
-				return
-			}
-			if strings.TrimSpace(p.Source) == "" {
-				errPatterns = fmt.Errorf("redact: rules/secrets-patterns.toml entry %q missing source link", p.ID)
-				return
-			}
-			re, err := regexp.Compile(p.Regex)
-			if err != nil {
-				errPatterns = fmt.Errorf("redact: compile pattern %q: %w", p.ID, err)
-				return
-			}
-			out = append(out, Pattern{
-				ID:          p.ID,
-				Description: p.Description,
-				Source:      p.Source,
-				Re:          re,
-				hints:       patternLiteralHints(p.Regex),
-			})
-		}
-		patterns = out
+		patterns, errPatterns = compilePatterns(secretPatternsTOML())
 	})
 	return patterns, errPatterns
+}
+
+func compilePatterns(raw []byte) ([]Pattern, error) {
+	var pf patternFile
+	if err := toml.Unmarshal(raw, &pf); err != nil {
+		return nil, fmt.Errorf("redact: decode embedded rules/secrets-patterns.toml: %w", err)
+	}
+	out := make([]Pattern, 0, len(pf.Patterns))
+	for _, p := range pf.Patterns {
+		if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Regex) == "" {
+			return nil, errors.New("redact: rules/secrets-patterns.toml entry missing id or regex")
+		}
+		if strings.TrimSpace(p.Source) == "" {
+			return nil, fmt.Errorf("redact: rules/secrets-patterns.toml entry %q missing source link", p.ID)
+		}
+		re, err := regexp.Compile(p.Regex)
+		if err != nil {
+			return nil, fmt.Errorf("redact: compile pattern %q: %w", p.ID, err)
+		}
+		out = append(out, Pattern{
+			ID:          p.ID,
+			Description: p.Description,
+			Source:      p.Source,
+			Re:          re,
+			hints:       patternLiteralHints(p.Regex),
+		})
+	}
+	return out, nil
+}
+
+// Patterns returns a fresh copy of the compiled built-in credential
+// token-shape rules loaded from internal/egress/rules/secrets-patterns.toml.
+func Patterns() ([]Pattern, error) {
+	pats, err := loadPatternsOnce()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(pats), nil
 }
 
 // PlaceholderForPattern returns the bundle-style placeholder for a token-shape
@@ -106,16 +116,16 @@ func PlaceholderForPattern(id string) string {
 	return "<secret:" + id + ">"
 }
 
-// TokenShapes replaces every match of the embedded secrets-patterns.toml rules
-// in b with <secret:<id>> and returns the redacted bytes and match count.
-// Both `logs` and debug bundles call this function.
-func TokenShapes(b []byte) ([]byte, int) {
-	if len(b) == 0 {
-		return b, 0
-	}
-	pats, err := Patterns()
+// TokenShapesChecked replaces every match of the embedded secrets-patterns.toml
+// rules in b with <secret:<id>> and returns the redacted bytes, match count,
+// and any error loading the embedded rules.
+func TokenShapesChecked(b []byte) ([]byte, int, error) {
+	pats, err := loadPatternsOnce()
 	if err != nil {
-		return b, 0
+		return nil, 0, err
+	}
+	if len(b) == 0 {
+		return b, 0, nil
 	}
 	total := 0
 	for _, p := range pats {
@@ -128,25 +138,48 @@ func TokenShapes(b []byte) ([]byte, int) {
 			return ph
 		})
 	}
-	return b, total
+	return b, total, nil
 }
 
-// HasTokenShape reports whether b matches any credential token shape in
-// secrets-patterns.toml.
-func HasTokenShape(b []byte) bool {
-	if len(b) == 0 {
-		return false
-	}
-	pats, err := Patterns()
+// TokenShapes replaces every match of the embedded secrets-patterns.toml rules
+// in b with <secret:<id>> and returns the redacted bytes and match count.
+// Both `logs` and debug bundles call this function. It panics rather than
+// failing open if the embedded pattern rules cannot be loaded.
+func TokenShapes(b []byte) ([]byte, int) {
+	out, n, err := TokenShapesChecked(b)
 	if err != nil {
-		return false
+		panic(err)
+	}
+	return out, n
+}
+
+// HasTokenShapeChecked reports whether b matches any credential token shape in
+// secrets-patterns.toml, returning any error loading the embedded rules.
+func HasTokenShapeChecked(b []byte) (bool, error) {
+	pats, err := loadPatternsOnce()
+	if err != nil {
+		return false, err
+	}
+	if len(b) == 0 {
+		return false, nil
 	}
 	for _, p := range pats {
 		if mayMatchHints(b, p.hints) && p.Re.Match(b) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
+}
+
+// HasTokenShape reports whether b matches any credential token shape in
+// secrets-patterns.toml. It panics rather than failing open if the embedded
+// pattern rules cannot be loaded.
+func HasTokenShape(b []byte) bool {
+	ok, err := HasTokenShapeChecked(b)
+	if err != nil {
+		panic(err)
+	}
+	return ok
 }
 
 // BuildRules turns literal secret values into deduplicated, longest-first

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -105,4 +106,55 @@ func TestClearRulesZeroesNeedles(t *testing.T) {
 			t.Fatalf("needle[%d] = %d after ClearRules, want 0", i, b)
 		}
 	}
+}
+
+func TestPatternsReturnsDefensiveCopy(t *testing.T) {
+	first, err := Patterns()
+	if err != nil || len(first) == 0 {
+		t.Fatalf("Patterns: %v (len=%d)", err, len(first))
+	}
+	origID := first[0].ID
+	clear(first)
+
+	second, err := Patterns()
+	if err != nil || len(second) == 0 {
+		t.Fatalf("second Patterns: %v (len=%d)", err, len(second))
+	}
+	if second[0].ID != origID || second[0].Re == nil {
+		t.Fatalf("mutating returned slice corrupted cached patterns: got %+v, want ID %q", second[0], origID)
+	}
+}
+
+func TestTokenShapesDoesNotFailOpenOnPatternLoadError(t *testing.T) {
+	origTOML := secretPatternsTOML
+	t.Cleanup(func() {
+		secretPatternsTOML = origTOML
+		patternsOnce = sync.Once{}
+		patterns = nil
+		errPatterns = nil
+	})
+	secretPatternsTOML = func() []byte { return []byte("not valid = [toml") }
+	patternsOnce = sync.Once{}
+	patterns = nil
+	errPatterns = nil
+
+	ghp := []byte("ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789")
+	if _, _, err := TokenShapesChecked(ghp); err == nil {
+		t.Fatal("TokenShapesChecked succeeded with invalid embedded TOML")
+	}
+	if _, err := HasTokenShapeChecked(ghp); err == nil {
+		t.Fatal("HasTokenShapeChecked succeeded with invalid embedded TOML")
+	}
+
+	assertPanics := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Fatalf("%s failed open instead of panicking on pattern load error", name)
+			}
+		}()
+		fn()
+	}
+	assertPanics("TokenShapes", func() { _, _ = TokenShapes(ghp) })
+	assertPanics("HasTokenShape", func() { _ = HasTokenShape(ghp) })
 }
