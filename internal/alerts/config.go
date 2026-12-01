@@ -360,3 +360,48 @@ func expandHome(p string) string {
 	}
 	return p
 }
+
+// Merge adds add's destinations to base, and takes each setting add sets.
+func Merge(base, add api.AlertsConfig) api.AlertsConfig {
+	out := base
+	if len(add.Events) > 0 {
+		out.Events = add.Events
+	}
+	if add.Delay != "" {
+		out.Delay = add.Delay
+	}
+	if add.MinTurn != "" {
+		out.MinTurn = add.MinTurn
+	}
+	if add.Detail != nil {
+		out.Detail = add.Detail
+	}
+	if add.QuietWhenTyping != nil {
+		out.QuietWhenTyping = add.QuietWhenTyping
+	}
+	out.Destinations = append(append([]api.AlertDestination(nil), base.Destinations...), add.Destinations...)
+	return out
+}
+
+// WithDefaults fills in each setting c leaves out, so a reader sees what is
+// in effect.
+func WithDefaults(c api.AlertsConfig) api.AlertsConfig {
+	if len(c.Events) == 0 {
+		c.Events = DefaultEvents()
+	}
+	if c.Delay == "" {
+		c.Delay = DefaultDelay.String()
+	}
+	if c.MinTurn == "" {
+		c.MinTurn = DefaultMinTurn.String()
+	}
+	if c.Detail == nil {
+		off := false
+		c.Detail = &off
+	}
+	if c.QuietWhenTyping == nil {
+		on := true
+		c.QuietWhenTyping = &on
+	}
+	return c
+}
