@@ -169,20 +169,6 @@ func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) {
 		}
 	}
 
-	now := time.Now().UTC()
-	s.mu.Lock()
-	_ = s.mem.Reap(s.id)
-	s.m.GrantedPorts = nil
-	s.m.SSHConnections = 0
-	s.ended = true
-	applyStopToManifest(s.m, sr, now)
-	childCopies := s.finalizeChildrenLocked(sr, now)
-	s.mu.Unlock()
-	_ = s.save(true)
-	for _, cc := range childCopies {
-		_ = cc.Save()
-	}
-
 	var auditEvent string
 	stopEventReason := ""
 	switch sr.kind {
@@ -204,12 +190,44 @@ func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) {
 	default:
 		auditEvent = "kill"
 	}
+	s.finishStoppedTail(sr, stopStart, auditEvent, stopEventReason, false)
+}
+
+func (s *Supervisor) finishStoppedTail(sr stopRequest, stopStart time.Time, auditEvent, stopEventReason string, memoryKept bool) {
+	now := time.Now().UTC()
+	s.mu.Lock()
+	_ = s.mem.Reap(s.id)
+	s.m.GrantedPorts = nil
+	s.m.SSHConnections = 0
+	s.ended = true
+	applyStopToManifest(s.m, sr, now)
+	if memoryKept && s.m.Wall != nil {
+		s.m.Wall.MemoryKept = true
+	}
+	childCopies := s.finalizeChildrenLocked(sr, now)
+	if memoryKept {
+		for _, cc := range childCopies {
+			if cc.Wall != nil {
+				cc.Wall.MemoryKept = true
+			}
+		}
+	}
+	s.mu.Unlock()
+	_ = s.save(true)
+	for _, cc := range childCopies {
+		_ = cc.Save()
+	}
+
 	if stopEventReason != "" {
 		s.emitSandboxStopped(stopEventReason)
 	}
 	s.closeAlerts()
 	s.audit.Record(AuditEntry{Event: auditEvent, Session: s.id, Detail: sr.reason})
-	s.log.Info("sandbox stopped", "kind", auditEvent, "stop_ms", time.Since(stopStart).Milliseconds())
+	if memoryKept {
+		s.log.Info("sandbox paused with memory", "kind", auditEvent, "stop_ms", time.Since(stopStart).Milliseconds())
+	} else {
+		s.log.Info("sandbox stopped", "kind", auditEvent, "stop_ms", time.Since(stopStart).Milliseconds())
+	}
 	// Close the session sockets last so callers polling alive(id) (such as
 	// resume, stop or delete) wait until sb.Destroy and the final manifest saves finish.
 	s.closeChildSockets()

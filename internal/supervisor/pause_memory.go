@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -52,11 +53,7 @@ func (s *Supervisor) hasMemorySnapshotRoom(sessDir string, memBytes int64) (avai
 	if memBytes <= 0 {
 		memBytes = 1 << 30
 	}
-	diskFn := s.opt.DiskUsageFunc
-	if diskFn == nil {
-		diskFn = host.DiskUsage
-	}
-	avail, total, known := diskFn(sessDir)
+	avail, total, known := s.diskUsage(sessDir)
 	if !known || total <= 0 {
 		return avail, memBytes, true
 	}
@@ -199,21 +196,73 @@ func (s *Supervisor) prepareMemorySnapshot(forIdle bool) *proto.Error {
 		return &proto.Error{Code: "keep_memory_failed", Message: msg, Hint: "Run stop without --keep-memory if the session cannot pause."}
 	}
 
-	rollbackGuest := func() {
+	failRecovery := func(stage string, recErr error) {
+		s.log.Error("memory pause rollback failed; stopping sandbox", "stage", stage, "err", recErr)
+		s.audit.Record(AuditEntry{
+			Event:   "pause_memory_rollback_failed",
+			Session: s.id,
+			Detail:  api.CleanText(stage+": "+recErr.Error(), maxDetailRunes),
+		})
+		s.mu.Lock()
+		// Keep s.pausing set and mark s.stopping so no tick or RPC treats a
+		// potentially paused VM or frozen guest filesystem as running.
+		s.stopping = true
+		s.maxRunPending = false
+		s.mu.Unlock()
+		go s.requestStopKind(stopKindStop, "memory pause rollback failed ("+stage+")", true)
+	}
+
+	rollbackGuest := func() error {
 		cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, _ = s.ctlCall(cctx, "cancel_pause", map[string]any{})
+		cresp, cerr := s.ctlCall(cctx, "cancel_pause", map[string]any{})
 		ccancel()
+		if cerr != nil {
+			failRecovery("cancel_pause", cerr)
+			return cerr
+		}
+		if !cresp.OK {
+			msg := "guest init refused cancel_pause"
+			if cresp.Error != nil && cresp.Error.Message != "" {
+				msg = cresp.Error.Message
+			}
+			rerr := errors.New(msg)
+			failRecovery("cancel_pause", rerr)
+			return rerr
+		}
 		s.clearPausingState()
+		return nil
+	}
+
+	rollbackVMAndGuest := func() error {
+		rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		rerr := snapSB.ResumeVM(rctx)
+		rcancel()
+		if rerr != nil {
+			failRecovery("resume_vm", rerr)
+			return rerr
+		}
+		return rollbackGuest()
+	}
+
+	recoveryErr := func(primary string, recErr error, defaultHint string) *proto.Error {
+		if recErr != nil {
+			return &proto.Error{
+				Code:    "keep_memory_failed",
+				Message: fmt.Sprintf("%s (recovery failed: %v; stopping sandbox)", primary, recErr),
+				Hint:    "Check ls and resume the sandbox once it finishes stopping.",
+			}
+		}
+		return &proto.Error{Code: "keep_memory_failed", Message: primary, Hint: defaultHint}
 	}
 
 	if err := paths.EnsurePrivateDir(sessDir); err != nil {
-		rollbackGuest()
-		return &proto.Error{Code: "keep_memory_failed", Message: err.Error(), Hint: "Check session folder permissions on the host."}
+		recErr := rollbackGuest()
+		return recoveryErr(err.Error(), recErr, "Check session folder permissions on the host.")
 	}
 	tmpDir, err := os.MkdirTemp(sessDir, ".memory-tmp-*")
 	if err != nil {
-		rollbackGuest()
-		return &proto.Error{Code: "keep_memory_failed", Message: err.Error(), Hint: "Check disk space and permissions on the host."}
+		recErr := rollbackGuest()
+		return recoveryErr(err.Error(), recErr, "Check disk space and permissions on the host.")
 	}
 
 	snapCtx, snapCancel := context.WithTimeout(context.Background(), pauseSnapshotTimeout)
@@ -221,21 +270,15 @@ func (s *Supervisor) prepareMemorySnapshot(forIdle bool) *proto.Error {
 	snapCancel()
 	if snapErr != nil {
 		_ = os.RemoveAll(tmpDir)
-		rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = snapSB.ResumeVM(rctx)
-		rcancel()
-		rollbackGuest()
-		return &proto.Error{Code: "keep_memory_failed", Message: snapErr.Error(), Hint: "Run stop without --keep-memory, or check the supervisor log."}
+		recErr := rollbackVMAndGuest()
+		return recoveryErr(snapErr.Error(), recErr, "Run stop without --keep-memory, or check the supervisor log.")
 	}
 
 	meta := s.buildMemorySnapshotMeta(&snapM)
 	if err := host.InstallMemorySnapshot(s.id, tmpDir, meta); err != nil {
 		_ = os.RemoveAll(tmpDir)
-		rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = snapSB.ResumeVM(rctx)
-		rcancel()
-		rollbackGuest()
-		return &proto.Error{Code: "keep_memory_failed", Message: err.Error(), Hint: "Check disk space and permissions on the host."}
+		recErr := rollbackVMAndGuest()
+		return recoveryErr(err.Error(), recErr, "Check disk space and permissions on the host.")
 	}
 
 	s.mu.Lock()
@@ -303,38 +346,11 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) {
 	}
 	_ = s.sb.Destroy()
 
-	now := time.Now().UTC()
-	s.mu.Lock()
-	_ = s.mem.Reap(s.id)
-	s.m.GrantedPorts = nil
-	s.ended = true
-	applyStopToManifest(s.m, sr, now)
-	if s.m.Wall != nil {
-		s.m.Wall.MemoryKept = true
-	}
-	childCopies := s.finalizeChildrenLocked(sr, now)
-	for _, cc := range childCopies {
-		if cc.Wall != nil {
-			cc.Wall.MemoryKept = true
-		}
-	}
-	s.mu.Unlock()
-	_ = s.save(true)
-	for _, cc := range childCopies {
-		_ = cc.Save()
-	}
-
 	auditEvent := "pause_memory"
 	stopEventReason := "stop"
 	if sr.kind == stopKindIdlePauseMemory {
 		auditEvent = "idle_pause_memory"
 		stopEventReason = "idle_stop"
 	}
-	s.emitSandboxStopped(stopEventReason)
-	s.closeAlerts()
-	s.audit.Record(AuditEntry{Event: auditEvent, Session: s.id, Detail: sr.reason})
-	s.log.Info("sandbox paused with memory", "kind", auditEvent, "stop_ms", time.Since(stopStart).Milliseconds())
-	s.closeChildSockets()
-	s.closeSocket()
-	<-s.acceptDone
+	s.finishStoppedTail(sr, stopStart, auditEvent, stopEventReason, true)
 }

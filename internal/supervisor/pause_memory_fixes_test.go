@@ -1,0 +1,323 @@
+package supervisor
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/guest"
+	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/link"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/redact"
+	"github.com/iamlakshya/simstim/internal/testhome"
+	"github.com/iamlakshya/simstim/internal/version"
+	"github.com/iamlakshya/simstim/internal/wall/chv"
+)
+
+func waitCond(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+type stubRollbackSandbox struct {
+	mu        sync.Mutex
+	guestConn net.Conn
+	done      chan struct{}
+	snapErr   error
+	resumeErr error
+	killed    bool
+}
+
+func newStubRollbackSandbox(snapErr, resumeErr error) *stubRollbackSandbox {
+	return &stubRollbackSandbox{
+		done:      make(chan struct{}),
+		snapErr:   snapErr,
+		resumeErr: resumeErr,
+	}
+}
+
+func (f *stubRollbackSandbox) Start(context.Context) (net.Conn, error) {
+	a, b := net.Pipe()
+	f.mu.Lock()
+	f.guestConn = b
+	f.mu.Unlock()
+	return a, nil
+}
+
+func (f *stubRollbackSandbox) Stop(context.Context, time.Duration) error { return f.Kill() }
+
+func (f *stubRollbackSandbox) Kill() error {
+	f.mu.Lock()
+	if !f.killed {
+		f.killed = true
+		close(f.done)
+		if f.guestConn != nil {
+			_ = f.guestConn.Close()
+		}
+	}
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *stubRollbackSandbox) Destroy() error { return f.Kill() }
+
+func (f *stubRollbackSandbox) Wait() Exit {
+	<-f.done
+	return Exit{}
+}
+
+func (f *stubRollbackSandbox) PauseAndSnapshot(context.Context, string) error {
+	return f.snapErr
+}
+
+func (f *stubRollbackSandbox) ResumeVM(context.Context) error {
+	return f.resumeErr
+}
+
+func (f *stubRollbackSandbox) ShutdownVMM(context.Context) error {
+	return f.Kill()
+}
+
+func startStubRollbackGuest(t *testing.T, sb *stubRollbackSandbox, failCancelPause bool) {
+	t.Helper()
+	var gc net.Conn
+	waitCond(t, 3*time.Second, "sandbox Start called", func() bool {
+		sb.mu.Lock()
+		gc = sb.guestConn
+		sb.mu.Unlock()
+		return gc != nil
+	})
+	sess := link.New(gc, link.Guest, link.Options{})
+	t.Cleanup(func() { _ = sess.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctl, err := sess.Accept(ctx)
+	if err != nil {
+		t.Fatalf("accept ctl: %v", err)
+	}
+	w := proto.NewWriter(ctl)
+	r := bufio.NewReader(ctl)
+	go func() {
+		for {
+			f, err := proto.Read(r)
+			if err != nil {
+				return
+			}
+			if f.Type != proto.TRequest {
+				continue
+			}
+			var req proto.Request
+			if json.Unmarshal(f.Payload, &req) != nil {
+				continue
+			}
+			switch req.Op {
+			case "start":
+				res, _ := json.Marshal(guest.StartResp{HolderPID: 100, AgentPID: 200, Cols: 80, Rows: 24})
+				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+			case "prepare_pause":
+				res, _ := json.Marshal(guest.PauseResp{Frozen: true})
+				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+			case "cancel_pause":
+				if failCancelPause {
+					_ = w.WriteJSON(proto.TResponse, proto.Response{
+						ID:    req.ID,
+						OK:    false,
+						Error: &proto.Error{Code: "thaw_failed", Message: "guest filesystem remained frozen"},
+					})
+				} else {
+					_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
+				}
+			default:
+				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
+			}
+		}
+	}()
+}
+
+func seedRollbackMicroVMManifest(t *testing.T, id string) {
+	t.Helper()
+	now := time.Now().UTC()
+	m := &host.Manifest{
+		Schema:      1,
+		ID:          id,
+		Name:        "rollback-" + id,
+		CreatedAt:   now,
+		HostVersion: version.Version,
+		Agent:       host.AgentInfo{Kind: "shell", Argv: []string{"/bin/sh", "-c", "sleep 60"}},
+		Cwd:         t.TempDir(),
+		Env:         []string{"USER=agent"},
+		Term:        host.TermInfo{Term: "xterm-256color", Cols: 80, Rows: 24},
+		Limits:      host.Limits{CPUs: 2, MemoryMax: 512 << 20},
+		Run:         host.Runtime{Socket: paths.Socket(id), BootID: host.BootID()},
+		Status:      host.Status{State: host.StateStarting, Since: now},
+		Wall:        &host.WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName, Version: "55.0", At: now},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPauseMemoryRollbackFailureStopsSandbox(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		resumeErr       error
+		failCancelPause bool
+		wantStage       string
+	}{
+		{
+			name:      "resume_vm_failed",
+			resumeErr: errors.New("vmm resume ioctl failed"),
+			wantStage: "resume_vm",
+		},
+		{
+			name:            "cancel_pause_failed",
+			failCancelPause: true,
+			wantStage:       "cancel_pause",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := testhome.TempDir(t, "pm-rb")
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_RUNTIME_DIR", home)
+			id := host.NewID()
+			seedRollbackMicroVMManifest(t, id)
+
+			sb := newStubRollbackSandbox(errors.New("snapshot write failed"), tc.resumeErr)
+			done := make(chan error, 1)
+			go func() {
+				done <- RunWith(id, sb, Options{
+					HeartbeatTimeout: 5 * time.Second,
+					TickInterval:     50 * time.Millisecond,
+					StopGrace:        200 * time.Millisecond,
+					DiskUsageFunc:    func(string) (int64, int64, bool) { return 50 << 30, 100 << 30, true },
+				})
+			}()
+			startStubRollbackGuest(t, sb, tc.failCancelPause)
+			waitCond(t, 5*time.Second, "supervisor ready", func() bool {
+				_, err := host.HolderRequest(id, "info", nil, time.Second)
+				return err == nil
+			})
+
+			_, err := host.HolderRequest(id, api.OpStop, api.StopArgs{ID: id, KeepMemory: true}, 5*time.Second)
+			if err == nil || !strings.Contains(err.Error(), "recovery failed") {
+				t.Fatalf("expected recovery failure error, got: %v", err)
+			}
+
+			// Supervisor must stop the sandbox instead of clearing pausing and staying up.
+			select {
+			case runErr := <-done:
+				if runErr != nil {
+					t.Fatalf("RunWith returned error: %v", runErr)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("supervisor stayed running after memory pause rollback failed")
+			}
+
+			m, err := host.LoadManifest(id)
+			if err != nil {
+				t.Fatalf("LoadManifest: %v", err)
+			}
+			if m.Status.State != host.StateStopped {
+				t.Fatalf("manifest state = %q, want %q", m.Status.State, host.StateStopped)
+			}
+			if m.Wall != nil && m.Wall.MemoryKept {
+				t.Fatal("manifest marked MemoryKept=true after failed snapshot rollback")
+			}
+			rawAudit, err := os.ReadFile(paths.AuditLog(id))
+			if err != nil {
+				t.Fatalf("read audit log: %v", err)
+			}
+			if !strings.Contains(string(rawAudit), `"event":"pause_memory_rollback_failed"`) || !strings.Contains(string(rawAudit), tc.wantStage) {
+				t.Fatalf("audit log missing rollback failure for %s:\n%s", tc.wantStage, string(rawAudit))
+			}
+		})
+	}
+}
+
+func TestHasMemorySnapshotRoomUsesDefaultDiskUsageFunc(t *testing.T) {
+	orig := DefaultDiskUsageFunc
+	DefaultDiskUsageFunc = func(string) (int64, int64, bool) {
+		return 128 << 20, 100 << 30, true
+	}
+	t.Cleanup(func() { DefaultDiskUsageFunc = orig })
+
+	s := &Supervisor{}
+	avail, need, ok := s.hasMemorySnapshotRoom(t.TempDir(), 512<<20)
+	if ok {
+		t.Fatalf("hasMemorySnapshotRoom = true (avail=%d need=%d), want false via DefaultDiskUsageFunc", avail, need)
+	}
+	if avail != 128<<20 {
+		t.Fatalf("avail = %d, want %d", avail, 128<<20)
+	}
+}
+
+func TestFinishPauseMemoryClearsSecretRulesAndSSHConnections(t *testing.T) {
+	home := testhome.TempDir(t, "pm-tail")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", home)
+	id := host.NewID()
+	seedRollbackMicroVMManifest(t, id)
+	m, err := host.LoadManifest(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SSHConnections = 2
+
+	a, b := net.Pipe()
+	defer b.Close()
+	ln := link.New(a, link.Supervisor, link.Options{})
+	acceptDone := make(chan struct{})
+	close(acceptDone)
+
+	sb := newStubRollbackSandbox(nil, nil)
+	s := &Supervisor{
+		id:          id,
+		opt:         Options{StopGrace: 100 * time.Millisecond},
+		log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		sb:          sb,
+		link:        ln,
+		m:           m,
+		sessions:    map[string]*sandboxSession{id: {id: id, m: m}},
+		secretRules: []redact.Rule{{Needle: []byte("top-secret"), With: []byte("[REDACTED]")}},
+		doneCh:      make(chan struct{}),
+		acceptDone:  acceptDone,
+		conns:       map[net.Conn]struct{}{},
+		portGrants:  map[int]*portGrant{},
+	}
+
+	s.finishPauseMemory(stopRequest{kind: stopKindPauseMemory, reason: "paused"}, nil)
+
+	s.mu.Lock()
+	rulesLen := len(s.secretRules)
+	sshConns := s.m.SSHConnections
+	memKept := s.m.Wall != nil && s.m.Wall.MemoryKept
+	s.mu.Unlock()
+	if rulesLen != 0 {
+		t.Fatalf("secretRules len = %d after finishPauseMemory, want 0", rulesLen)
+	}
+	if sshConns != 0 {
+		t.Fatalf("SSHConnections = %d after finishPauseMemory, want 0", sshConns)
+	}
+	if !memKept {
+		t.Fatal("MemoryKept = false after finishPauseMemory, want true")
+	}
+}
