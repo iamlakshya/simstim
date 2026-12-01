@@ -3,29 +3,21 @@ package guest
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 const (
-	maxKeepFileSize    = 32 << 20 // 32 MiB per kept file
 	pendingExecTTL     = 30 * time.Second
 	maxPendingExecs    = 64
 	defaultKillGraceMS = 3000
 )
-
-var keepSidecars = []string{"", "-wal", "-shm", "-journal"}
 
 func (r *runner) handleMoreCtl(ctx context.Context, reply func(any, *proto.Error), req proto.Request) {
 	switch req.Op {
@@ -325,138 +317,4 @@ func mergeEnvSlices(base, overrides []string) []string {
 		out = withEnvVar(out, k, v)
 	}
 	return out
-}
-
-func guestHomeDir() string {
-	if h := os.Getenv("HOME"); h != "" {
-		return h
-	}
-	return "/home/agent"
-}
-
-// restoreKeepFiles copies named [sandbox] keep files from <runDir>/keep into
-// the guest home folder without following symlinks (spec 6.11).
-func (r *runner) restoreKeepFiles() {
-	r.mu.Lock()
-	files := append([]string(nil), r.keepFiles...)
-	r.mu.Unlock()
-	if len(files) == 0 {
-		return
-	}
-	keepDir := filepath.Join(r.runDir, "keep")
-	srcRoot, err := os.OpenRoot(keepDir)
-	if err != nil {
-		return
-	}
-	defer srcRoot.Close()
-	dstRoot, err := os.OpenRoot(guestHomeDir())
-	if err != nil {
-		return
-	}
-	defer dstRoot.Close()
-	for _, rel := range files {
-		clean, err := api.CheckKeepPath(rel)
-		if err != nil {
-			continue
-		}
-		for _, suffix := range keepSidecars {
-			_ = copyRegularUnderRoots(srcRoot, dstRoot, clean+suffix)
-		}
-	}
-}
-
-// saveKeepFiles persists named [sandbox] keep files from the guest home folder
-// back into <runDir>/keep on clean sandbox stop without following symlinks.
-func (r *runner) saveKeepFiles() {
-	r.mu.Lock()
-	files := append([]string(nil), r.keepFiles...)
-	r.mu.Unlock()
-	if len(files) == 0 {
-		return
-	}
-	keepDir := filepath.Join(r.runDir, "keep")
-	if _, err := os.Stat(keepDir); err != nil {
-		return
-	}
-	srcRoot, err := os.OpenRoot(guestHomeDir())
-	if err != nil {
-		return
-	}
-	defer srcRoot.Close()
-	dstRoot, err := os.OpenRoot(keepDir)
-	if err != nil {
-		return
-	}
-	defer dstRoot.Close()
-	for _, rel := range files {
-		clean, err := api.CheckKeepPath(rel)
-		if err != nil {
-			continue
-		}
-		for _, suffix := range keepSidecars {
-			_ = copyRegularUnderRoots(srcRoot, dstRoot, clean+suffix)
-		}
-	}
-}
-
-func copyRegularUnderRoots(srcRoot, dstRoot *os.Root, rel string) error {
-	fi, err := srcRoot.Lstat(rel)
-	if err != nil {
-		return fmt.Errorf("stat kept file %s: %w", rel, err)
-	}
-	if !fi.Mode().IsRegular() || fi.Size() > maxKeepFileSize {
-		return nil
-	}
-	src, err := srcRoot.Open(rel)
-	if err != nil {
-		return fmt.Errorf("open kept file %s: %w", rel, err)
-	}
-	defer src.Close()
-	if dir := path.Dir(rel); dir != "." && dir != "" {
-		if err := mkdirAllRoot(dstRoot, dir); err != nil {
-			return err
-		}
-	}
-	// Refuse overwriting a symlink at the destination.
-	if dfi, err := dstRoot.Lstat(rel); err == nil && !dfi.Mode().IsRegular() {
-		return errors.New("destination is not a regular file")
-	}
-	dst, err := dstRoot.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("create kept file %s: %w", rel, err)
-	}
-	_, copyErr := io.Copy(dst, io.LimitReader(src, maxKeepFileSize))
-	closeErr := dst.Close()
-	if copyErr != nil {
-		return fmt.Errorf("copy kept file %s: %w", rel, copyErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close kept file %s: %w", rel, closeErr)
-	}
-	return nil
-}
-
-func mkdirAllRoot(root *os.Root, dir string) error {
-	parts := strings.Split(path.Clean(dir), "/")
-	cur := ""
-	for _, p := range parts {
-		if p == "" || p == "." {
-			continue
-		}
-		if cur == "" {
-			cur = p
-		} else {
-			cur += "/" + p
-		}
-		if fi, err := root.Lstat(cur); err == nil {
-			if !fi.IsDir() {
-				return errors.New("keep parent is not a directory")
-			}
-			continue
-		}
-		if err := root.Mkdir(cur, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("mkdir %s: %w", cur, err)
-		}
-	}
-	return nil
 }

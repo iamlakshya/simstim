@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -139,7 +140,9 @@ func (r *runner) beginShutdown(grace time.Duration) {
 			defer close(r.shutdownDone)
 			_ = r.freezer.thawNow()
 			r.stopHolders(grace)
-			r.saveKeepFiles()
+			if err := r.saveKeepFiles(); err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "wall-init: save keep files: %v\n", err)
+			}
 			r.signalStop()
 		}()
 	})

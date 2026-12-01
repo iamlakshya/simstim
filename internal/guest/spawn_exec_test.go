@@ -184,52 +184,6 @@ func TestGuestExecSemanticsAndClientCloseKill(t *testing.T) {
 	}
 }
 
-func TestGuestKeepFilesSaveAndRestore(t *testing.T) {
-	tmp := t.TempDir()
-	home := filepath.Join(tmp, "home")
-	runDir := filepath.Join(tmp, "run")
-	keepDir := filepath.Join(runDir, "keep")
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(keepDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-
-	// Pre-populate kept .bash_history in <runDir>/keep and a symlink attack.
-	if err := os.WriteFile(filepath.Join(keepDir, ".bash_history"), []byte("echo first\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(keepDir, ".bashrc"), []byte("echo evil\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	r := &runner{
-		runDir:    runDir,
-		keepFiles: []string{".bash_history", ".bashrc"},
-	}
-	r.restoreKeepFiles()
-
-	got, err := os.ReadFile(filepath.Join(home, ".bash_history"))
-	if err != nil || string(got) != "echo first\n" {
-		t.Fatalf("restored .bash_history = %q, %v", string(got), err)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".bashrc")); err == nil {
-		t.Fatal(".bashrc was restored despite refusal list")
-	}
-
-	// Modify .bash_history in guest home, save on stop, verify persistence.
-	if err := os.WriteFile(filepath.Join(home, ".bash_history"), []byte("echo first\necho second\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r.saveKeepFiles()
-	saved, err := os.ReadFile(filepath.Join(keepDir, ".bash_history"))
-	if err != nil || string(saved) != "echo first\necho second\n" {
-		t.Fatalf("saved .bash_history = %q, %v", string(saved), err)
-	}
-}
-
 func TestPrepareSessionEnvSharesCachesAndBrowserWithExecAndChildren(t *testing.T) {
 	// prepareFirstSessionEnv mutates process HOME; restore it so repeated
 	// runs (-count=3) keep GOPATH/GOMODCACHE intact for later tests.
