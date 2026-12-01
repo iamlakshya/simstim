@@ -102,6 +102,7 @@ func Doctor() HostInfo {
 	info.KernelBugs = kbResults
 	info.Checks = append(info.Checks, RuntimePinChecks(time.Now())...)
 	info.Checks = append(info.Checks, kvmVirtCheck(runtime.GOOS, exists("/dev/kvm"), readCPUInfoVirt(filepath.Join(procRoot, "cpuinfo")))...)
+	RegisterWallDrivers()
 	info.Walls = wall.ToAPIProbes(wall.ProbeAll(context.Background()))
 	info.HostTime = time.Now().UTC()
 	info.Drain = CurrentDrain()

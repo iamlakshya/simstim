@@ -363,6 +363,7 @@ func runWall(args []string) error {
 	if args[0] != "probe" {
 		return fmt.Errorf("usage: %s wall <probe [--json] | install <gvisor|microvm|firecracker>>. Try: run %s wall probe or %s wall install microvm", brand.HostBinary, brand.HostBinary, brand.HostBinary)
 	}
+	host.RegisterWallDrivers()
 	probes := wall.ProbeAll(context.Background())
 	if hasFlag(args[1:], "--json") {
 		return printJSON(wall.ToAPIProbes(probes))

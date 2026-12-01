@@ -22,10 +22,6 @@ const DriverName = api.LevelNone
 
 const savedSpecName = "none-wall.json"
 
-func init() {
-	wall.Register(Driver{})
-}
-
 // Driver implements wall.Driver for level None (isolation spec 21.6).
 type Driver struct{}
 

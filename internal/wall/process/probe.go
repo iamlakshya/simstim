@@ -32,10 +32,6 @@ const (
 	appArmorBwrapExtra     = apparmor.BwrapExtra
 )
 
-func init() {
-	wall.Register(Driver{})
-}
-
 // Driver probes and builds W1 process walls backed by bubblewrap.
 type Driver struct{}
 

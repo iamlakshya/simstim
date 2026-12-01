@@ -18,10 +18,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
-func init() {
-	wall.Register(Driver{})
-}
-
 // Driver implements wall.Driver for AWS Nitro Sandboxes (level microvm).
 type Driver struct{}
 

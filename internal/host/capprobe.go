@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -21,14 +22,29 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
-	_ "github.com/iamlakshya/simstim/internal/wall/chv"         // register the Cloud Hypervisor microvm driver
-	_ "github.com/iamlakshya/simstim/internal/wall/firecracker" // register the Firecracker microvm driver
-	_ "github.com/iamlakshya/simstim/internal/wall/gvisor"      // register the upstream runsc gVisor wall driver
-	"github.com/iamlakshya/simstim/internal/wall/nitro"         // register the AWS Nitro Sandboxes microvm driver
-	_ "github.com/iamlakshya/simstim/internal/wall/none"        // register the unwalled none driver
-	_ "github.com/iamlakshya/simstim/internal/wall/process"     // register the bubblewrap process wall driver
+	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/gvisor"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
+	"github.com/iamlakshya/simstim/internal/wall/none"
+	"github.com/iamlakshya/simstim/internal/wall/process"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
+
+var registerWallsOnce sync.Once
+
+// RegisterWallDrivers wires every built-in wall driver into internal/wall's
+// registry explicitly rather than relying on package init() side effects.
+func RegisterWallDrivers() {
+	registerWallsOnce.Do(func() {
+		wall.Register(chv.Driver{})
+		wall.Register(firecracker.Driver{})
+		wall.Register(gvisor.Driver{})
+		wall.Register(nitro.Driver{})
+		wall.Register(none.Driver{})
+		wall.Register(process.Driver{})
+	})
+}
 
 // CapabilityProbe answers sandbox.probe (isolation spec 14.3).
 // It runs every registered wall driver's probe, refreshes StateDir()/walls.json,
@@ -88,6 +104,7 @@ func CapabilityProbe(releaseURL string) api.CapProbe {
 		p.ReleaseReachable = &ok
 	}
 
+	RegisterWallDrivers()
 	probes := wall.ProbeAll(ctx)
 	_ = wall.WriteCache(paths.WallProbes(), BootID(), version.Version, probes)
 	p.Walls = wall.ToAPIProbes(probes)

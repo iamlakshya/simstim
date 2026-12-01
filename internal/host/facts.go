@@ -128,6 +128,7 @@ func factsHealth(diskDir string, memPSI float64, onBattery bool, probes []wall.P
 func factsWallLevel() (string, []wall.Probe) {
 	probes, ok := wall.ReadCache(paths.WallProbes(), BootID(), version.Version)
 	if !ok {
+		RegisterWallDrivers()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		probes = wall.ProbeAll(ctx)
 		cancel()

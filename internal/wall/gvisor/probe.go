@@ -31,10 +31,6 @@ const (
 	procAppArmorUserNS    = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
 )
 
-func init() {
-	wall.Register(Driver{})
-}
-
 // Driver probes and builds W2 gVisor walls backed by pinned upstream runsc.
 type Driver struct{}
 

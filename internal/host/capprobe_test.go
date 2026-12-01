@@ -119,6 +119,7 @@ func TestBuildNitroProbeAndDriverRegistration(t *testing.T) {
 	}
 
 	// Verify wall.Drivers() registers nitro ahead of chv and firecracker.
+	RegisterWallDrivers()
 	drivers := wall.Drivers()
 	pos := map[string]int{}
 	for i, d := range drivers {

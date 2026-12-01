@@ -20,11 +20,14 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
+var driversAfterInit []wall.Driver
+
 func TestMain(m *testing.M) {
 	if len(os.Args) >= 2 && os.Args[1] == "wall-init" {
 		runFakeWallInit(os.Args[2:])
 		os.Exit(0)
 	}
+	driversAfterInit = wall.Drivers()
 	os.Exit(m.Run())
 }
 
@@ -102,7 +105,13 @@ func TestDriverMetadataProbeAndPrepareOpen(t *testing.T) {
 		t.Fatalf("Probe() = %+v, want OK driver=none level=none with version", p)
 	}
 
-	// Registered in wall.Drivers() at the end (lowest level).
+	// Importing none must not mutate wall.Drivers() via init(); registration is explicit.
+	for _, reg := range driversAfterInit {
+		if reg.Name() == DriverName {
+			t.Fatalf("none driver unexpectedly registered during package init: %+v", driversAfterInit)
+		}
+	}
+	wall.Register(d)
 	found := false
 	for _, reg := range wall.Drivers() {
 		if reg.Name() == DriverName && reg.Level() == wall.None {
@@ -111,7 +120,7 @@ func TestDriverMetadataProbeAndPrepareOpen(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("none driver not registered in wall.Drivers(): %+v", wall.Drivers())
+		t.Fatalf("none driver not registered after wall.Register: %+v", wall.Drivers())
 	}
 
 	if _, err := d.Prepare(context.Background(), wall.Spec{}); err == nil || !strings.Contains(err.Error(), "Try:") {
