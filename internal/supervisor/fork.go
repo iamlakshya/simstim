@@ -11,8 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pelletier/go-toml/v2"
-
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/guest"
@@ -74,9 +72,18 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 		return
 	}
 
+	var copiedSlotChildren []string
+	ownAccount := parentSnap.Wall != nil && parentSnap.Wall.OwnAccount
 	cleanupUnfinished := func() {
 		for _, cid := range a.Children {
 			_ = os.RemoveAll(paths.SessionDir(cid))
+		}
+		if ownAccount {
+			for _, cid := range copiedSlotChildren {
+				dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				_ = host.LauncherDestroy(dctx, cid)
+				dcancel()
+			}
 		}
 	}
 
@@ -96,6 +103,13 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 
 	var copyErr error
 	for _, cid := range a.Children {
+		if err := ctx.Err(); err != nil {
+			copyErr = err
+			break
+		}
+		if ownAccount {
+			copiedSlotChildren = append(copiedSlotChildren, cid)
+		}
 		if err := copyFn(&parentSnap, cid, onProgress); err != nil {
 			copyErr = err
 			break
@@ -157,7 +171,12 @@ func (s *Supervisor) freezeForFork(ctx context.Context, driver string) (thaw fun
 			_, _ = s.ctlCall(tctx, "thaw", map[string]any{})
 		}
 		renewStop, renewErr = s.startFreezeRenewer(ctx, maxMS)
-		onProgress = func() error { return renewErr() }
+		onProgress = func() error {
+			if err := renewErr(); err != nil {
+				return err
+			}
+			return ctx.Err()
+		}
 		return thaw, onProgress, renewStop, renewErr, nil
 	}
 	if f, ok := s.sb.(wall.Freezer); ok {
@@ -173,7 +192,7 @@ func (s *Supervisor) freezeForFork(ctx context.Context, driver string) (thaw fun
 		}
 		thawAction = func() { _ = f.Thaw() }
 	}
-	return thaw, nil, nil, nil, nil
+	return thaw, func() error { return ctx.Err() }, nil, nil, nil
 }
 
 var errFreezeRenewFailed = errors.New("microvm freeze renewal failed")
@@ -268,8 +287,8 @@ func (s *Supervisor) snapshotPolicyForFork(ctx context.Context, parent *host.Man
 			haveSnap = true
 		}
 	}
+	now := time.Now()
 	if len(parent.Layers) > 0 {
-		now := time.Now()
 		var liveLayers []api.Layer
 		if haveSnap {
 			liveLayers = host.MergeLiveSessionRulesIntoLayers(parent.Layers, snap.Rules, now)
@@ -284,88 +303,79 @@ func (s *Supervisor) snapshotPolicyForFork(ctx context.Context, parent *host.Man
 		}
 		return tomlDoc, liveLayers, nil
 	}
-	return snapshotLegacyPolicyTOML(parent.Wall, snap, haveSnap), nil, nil
+	return snapshotLegacyPolicyForFork(parent, snap, haveSnap, now)
 }
 
-func snapshotLegacyPolicyTOML(w *host.WallRecord, snap api.PolicySnapshot, haveSnap bool) string {
+func snapshotLegacyPolicyForFork(parent *host.Manifest, snap api.PolicySnapshot, haveSnap bool, now time.Time) (string, []api.Layer, error) {
 	baseTOML := ""
-	if w != nil {
-		baseTOML = w.PolicyTOML
+	if parent.Wall != nil {
+		baseTOML = parent.Wall.PolicyTOML
 	}
 	if !haveSnap {
-		return baseTOML
+		return baseTOML, nil, nil
 	}
+	baseLayers, ok := legacyBaseLayersForFork(parent.Wall)
+	if !ok {
+		return baseTOML, nil, nil
+	}
+	liveLayers := host.MergeLiveSessionRulesIntoLayers(baseLayers, snap.Rules, now)
+	tmp := *parent
+	tmp.Layers = liveLayers
+	tomlDoc, err := host.RebuildPolicyTOML(&tmp)
+	if err != nil {
+		return "", nil, err
+	}
+	return tomlDoc, liveLayers, nil
+}
+
+func legacyBaseLayersForFork(w *host.WallRecord) ([]api.Layer, bool) {
 	var cfg egress.Config
-	if baseTOML != "" {
-		parsed, perr := egress.ParsePolicy([]byte(baseTOML))
-		if perr != nil {
-			return baseTOML
+	if w != nil && w.PolicyTOML != "" {
+		parsed, err := egress.ParsePolicy([]byte(w.PolicyTOML))
+		if err != nil {
+			return nil, false
 		}
 		cfg = parsed
 	}
-	if cfg.Sandbox.Preset == "" && w != nil && w.Preset != "" {
-		cfg.Sandbox.Preset = egress.Preset(w.Preset)
+	preset := string(cfg.Sandbox.Preset)
+	if preset == "" && w != nil && w.Preset != "" {
+		preset = w.Preset
 	}
-	if cfg.Network.LAN == nil && w != nil && w.NetworkLAN != nil {
+	if preset == "" {
+		preset = api.DefaultSandboxPreset
+	}
+	var lan *bool
+	if cfg.Network.LAN != nil {
+		v := *cfg.Network.LAN
+		lan = &v
+	} else if w != nil && w.NetworkLAN != nil {
 		v := *w.NetworkLAN
-		cfg.Network.LAN = &v
+		lan = &v
 	}
-	changed := false
-	for _, r := range snap.Rules {
-		if applySessionRuleForFork(&cfg, r) {
-			changed = true
+	nw := &api.LayerNetwork{
+		Allow:         slices.Clone(cfg.Network.Allow),
+		Deny:          slices.Clone(cfg.Network.Deny),
+		Push:          slices.Clone(cfg.Network.Push),
+		Unknown:       string(cfg.Network.Unknown),
+		LAN:           lan,
+		Hold:          string(cfg.Network.Hold),
+		AskOpen:       string(cfg.Network.AskOpen),
+		UploadBudget:  cfg.Network.UploadBudget,
+		MinReleaseAge: cfg.Network.MinReleaseAge,
+	}
+	if cfg.Network.ModelBudget > 0 {
+		b := cfg.Network.ModelBudget
+		nw.ModelBudget = &b
+	}
+	if len(cfg.Network.ModelTools) > 0 {
+		nw.ModelTools = make(map[string][]string, len(cfg.Network.ModelTools))
+		for k, v := range cfg.Network.ModelTools {
+			nw.ModelTools[k] = slices.Clone(v)
 		}
 	}
-	if !changed {
-		return baseTOML
-	}
-	b, err := toml.Marshal(cfg)
-	if err != nil {
-		return baseTOML
-	}
-	return string(b)
-}
-
-func applySessionRuleForFork(cfg *egress.Config, r api.PolicyRule) bool {
-	if r.Layer != "session" || r.Once > 0 {
-		return false
-	}
-	door := r.Door
-	if door == "" {
-		door = api.DefaultPolicyDoor
-	}
-	switch {
-	case door == string(api.DoorPush) && r.Action == "allow":
-		if slices.Contains(cfg.Network.Push, r.Target) {
-			return false
-		}
-		cfg.Network.Push = append(cfg.Network.Push, r.Target)
-		return true
-	case door == api.DefaultPolicyDoor && len(r.Tools) > 0 && r.Action == "allow":
-		if cfg.Network.ModelTools == nil {
-			cfg.Network.ModelTools = map[string][]string{}
-		}
-		added := false
-		for _, tool := range r.Tools {
-			if !slices.Contains(cfg.Network.ModelTools[r.Target], tool) {
-				cfg.Network.ModelTools[r.Target] = append(cfg.Network.ModelTools[r.Target], tool)
-				added = true
-			}
-		}
-		return added
-	case door == api.DefaultPolicyDoor && r.Action == "allow":
-		if slices.Contains(cfg.Network.Allow, r.Target) {
-			return false
-		}
-		cfg.Network.Allow = append(cfg.Network.Allow, r.Target)
-		return true
-	case door == api.DefaultPolicyDoor && r.Action == "deny":
-		if slices.Contains(cfg.Network.Deny, r.Target) {
-			return false
-		}
-		cfg.Network.Deny = append(cfg.Network.Deny, r.Target)
-		return true
-	default:
-		return false
-	}
+	return []api.Layer{{
+		Kind:    api.LayerAll,
+		Sandbox: &api.LayerSandbox{Preset: preset},
+		Network: nw,
+	}}, true
 }
