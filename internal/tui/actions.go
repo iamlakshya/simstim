@@ -81,13 +81,32 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 			Conn:               tuiConnAdapter{c: c},
 			Settings:           &sCopy,
 			BaseArgs:           &baseArgs,
+			Agent:              r.args.Agent,
+			AgentExplicit:      r.args.Agent != "",
+			AgentArgs:          r.args.AgentArgs,
+			Continue:           r.args.Continue,
+			Argv:               r.args.Argv,
+			Dir:                r.args.Cwd,
+			DirExplicit:        r.args.Cwd != "",
+			MakeFolder:         r.args.MakeFolder,
+			Name:               r.args.Name,
+			Worktree:           r.args.Worktree,
+			Base:               r.args.Base,
+			Inline:             r.args.Inline,
+			Wall:               r.args.Wall,
+			Downgrade:          r.args.Downgrade,
 			WallResolved:       r.wallResolved,
+			Setup:              r.args.Setup,
+			Need:               r.args.Need,
+			PlacedBy:           r.args.PlacedBy,
+			PlaceReason:        r.args.PlaceReason,
+			PreFetchedSecrets:  r.args.Secrets,
+			SecretBinds:        r.args.SecretBinds,
+			SSHKeys:            r.args.SSHKeys,
 			SetupAnswers:       r.answers,
 			SetupAnswered:      r.answered,
 			GrantAnswers:       r.grantAnswers,
 			GrantAnswered:      r.grantAnswered,
-			SkipPolicyLayers:   true,
-			SkipResources:      true,
 			SkipRuntimeUpgrade: true,
 			SkipRemember:       true,
 			ReturnQuestions:    true,
@@ -140,10 +159,6 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 		}
 		return startedMsg{startReq: r, err: err, wallNotice: wallNotice, unpinnedHost: unpinnedHost, hookFails: hookFails}
 	}))
-}
-
-func newSessionTimeout(wallLevel string) time.Duration {
-	return engine.SessionStartTimeout(wallLevel)
 }
 
 // onStarted shows how a start went, and a warning about the user's answers

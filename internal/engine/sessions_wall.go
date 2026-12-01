@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"time"
 
@@ -124,7 +125,7 @@ func buildNewArgsForStart(
 		}
 		needCopy = &need
 	}
-	return ApplyTerminalArgs(client.NewArgs{
+	a := ApplyTerminalArgs(client.NewArgs{
 		Agent: req.Agent, AgentArgs: req.AgentArgs, Continue: req.Continue,
 		Cwd: client.RemotePath(req.Dir), MakeFolder: req.MakeFolder, Name: req.Name,
 		Worktree: req.Worktree, Base: req.Base, Inline: req.Inline,
@@ -136,6 +137,26 @@ func buildNewArgsForStart(
 		RemoveOnExit: req.RemoveOnExit, RemoveWaitAttach: req.RemoveWaitAttach,
 		Need: needCopy, PlacedBy: req.PlacedBy, PlaceReason: req.PlaceReason,
 	}, req.Terminal, settings)
+	if req.BaseArgs != nil {
+		if a.Setup == "" {
+			a.Setup = req.BaseArgs.Setup
+		}
+		a.SetupTrust = maps.Clone(req.BaseArgs.SetupTrust)
+		a.SetupHashes = maps.Clone(req.BaseArgs.SetupHashes)
+		a.GrantHash = req.BaseArgs.GrantHash
+		a.GrantAnswers = maps.Clone(req.BaseArgs.GrantAnswers)
+		if len(req.BaseArgs.GrantTrust) > 0 {
+			gt := make(map[string]client.GrantRecord, len(req.BaseArgs.GrantTrust))
+			for repo, rec := range req.BaseArgs.GrantTrust {
+				gt[repo] = client.GrantRecord{Hash: rec.Hash, Answers: maps.Clone(rec.Answers)}
+			}
+			a.GrantTrust = gt
+		}
+		if !a.MakeFolder {
+			a.MakeFolder = req.BaseArgs.MakeFolder
+		}
+	}
+	return a
 }
 
 func resolveWallWithMemoProbe(

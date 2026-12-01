@@ -210,7 +210,14 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 	}
 	earlyRepoOrigin := seedRepoOrigin(prep.Resources)
 	deferWallForRuntime := req.AutoCandidate != nil && req.AutoCandidate.NeedsRuntime
-	auth, wallResolved, err := e.resolvePreDialStart(ctx, prep, settings, askedWall, earlyRepoOrigin, deferWallForRuntime, obs)
+	auth, wallResolved, dp, err := e.resolvePreDialStart(ctx, prep, settings, askedWall, earlyRepoOrigin, deferWallForRuntime, obs)
+	if dp != nil {
+		if req.BaseArgs != nil {
+			prep.Args = *req.BaseArgs
+		}
+		prep.DowngradePrompt = dp
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -239,6 +246,9 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 	if !wallResolved {
 		dp, rerr := e.resolvePostDialStart(prepCtx, prep, conn, cc, settings, askedWall, earlyRepoOrigin, &auth, obs)
 		if dp != nil {
+			if req.BaseArgs != nil {
+				prep.Args = *req.BaseArgs
+			}
 			prep.DowngradePrompt = dp
 			return nil
 		}
@@ -272,14 +282,25 @@ func (e *Engine) resolvePreDialStart(
 	askedWall, earlyRepoOrigin string,
 	deferWallForRuntime bool,
 	obs Observer,
-) (resolvedStartAuth, bool, error) {
+) (resolvedStartAuth, bool, *DowngradePrompt, error) {
 	req := prep.Req
 	var auth resolvedStartAuth
 	wallResolved := req.In != "" || req.WallResolved
+	if req.WallResolved && req.BaseArgs != nil {
+		auth.wallPlan = client.WallPlan{
+			Level:          req.BaseArgs.Wall,
+			Downgraded:     req.BaseArgs.Downgrade,
+			Floor:          req.BaseArgs.WallFloor,
+			DowngradedFrom: req.BaseArgs.DowngradedFrom,
+		}
+	}
 	if !wallResolved && !deferWallForRuntime && (askedWall == "plain" || strings.TrimSpace(prep.Host.WallFloor) != "") {
-		plan, err := client.ResolveWallByName(prep.Host, settings, askedWall, req.Downgrade, nil)
+		plan, dp, err := resolveWallWithMemoProbe(ctx, nil, prep.Host, settings, askedWall, req.Downgrade, req.ReturnQuestions, nil)
+		if dp != nil {
+			return auth, false, dp, nil
+		}
 		if err != nil {
-			return auth, false, err
+			return auth, false, nil, err
 		}
 		auth.wallPlan = plan
 		wallResolved = true
@@ -287,11 +308,11 @@ func (e *Engine) resolvePreDialStart(
 	if wallResolved {
 		sk, vals, binds, err := e.resolveSessionSecrets(ctx, settings, &prep.Host, nil, req, auth.wallPlan.Level, earlyRepoOrigin, obs)
 		if err != nil {
-			return auth, false, err
+			return auth, false, nil, err
 		}
 		auth.sshKeyNames, auth.values, auth.secretBinds = sk, vals, binds
 	}
-	return auth, wallResolved, nil
+	return auth, wallResolved, nil, nil
 }
 
 func (e *Engine) resolvePostDialStart(

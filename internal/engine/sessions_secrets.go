@@ -31,6 +31,13 @@ func (e *Engine) resolveSessionSecrets(
 			secretNames = append(secretNames, effCls.Key)
 		}
 	}
+	if req.PreFetchedSecrets != nil {
+		binds := req.SecretBinds
+		if binds == nil {
+			binds = client.SecretBindsFor(settings, secretNames)
+		}
+		return slices.Clone(req.SSHKeys), req.PreFetchedSecrets, binds, nil
+	}
 	if err := client.CheckPlainSecretsNotSSHKeys(settings, secretNames); err != nil {
 		return nil, nil, nil, err
 	}

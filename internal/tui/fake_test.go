@@ -66,6 +66,8 @@ type fakeHost struct {
 	folders []string
 	// probedFloor overrides what ProbeWallFloor returns for unpinned hosts.
 	probedFloor string
+	// lastNew records the most recent NewArgs sent to this host.
+	lastNew client.NewArgs
 	// policySnap is the session policy snapshot served to the policy sheet.
 	policySnap      map[string]api.PolicySnapshot
 	policyErr       error
@@ -450,6 +452,7 @@ func (c *fakeConn) NewSession(_ context.Context, a client.NewArgs) (*client.Sess
 	c.be.mu.Lock()
 	defer c.be.mu.Unlock()
 	h := c.host()
+	h.lastNew = a
 	if h.newErr != nil {
 		return nil, h.newErr
 	}

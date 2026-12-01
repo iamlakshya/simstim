@@ -229,7 +229,7 @@ func (e *Engine) reconcileSessionLayers(
 	}
 	sb := lp.policy.Sandbox
 	needResecret := false
-	if wallPlan.Level != "plain" && sb.Wall != "" && sb.Wall != client.WallAuto && sb.Wall != wallPlan.Level {
+	if !req.WallResolved && wallPlan.Level != "plain" && sb.Wall != "" && sb.Wall != client.WallAuto && sb.Wall != wallPlan.Level {
 		nextPlan, err := client.ResolveWallByName(*h, settings, sb.Wall, req.Downgrade, func() (string, error) {
 			return probeSessionWallFloor(ctx, conn, req.ProbeWall)
 		})
@@ -254,8 +254,10 @@ func (e *Engine) reconcileSessionLayers(
 			}
 		}
 	}
-	if needResecret || !slices.Equal(mergedSecrets, req.Secrets) || !slices.Equal(mergedSSHKeys, req.SSHKeys) {
+	if (needResecret || !slices.Equal(mergedSecrets, req.Secrets) || !slices.Equal(mergedSSHKeys, req.SSHKeys)) &&
+		!(req.PreFetchedSecrets != nil && req.FetchSecrets != nil) {
 		mergedReq := req
+		mergedReq.PreFetchedSecrets = nil
 		mergedReq.Secrets = mergedSecrets
 		mergedReq.SSHKeys = mergedSSHKeys
 		sk, vals, binds, err := e.resolveSessionSecrets(ctx, settings, h, conn, mergedReq, wallPlan.Level, lp.repoOrigin, obs)
