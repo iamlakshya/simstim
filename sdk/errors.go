@@ -61,6 +61,9 @@ func (e *RPCError) Error() string {
 			return fmt.Sprintf("%s. Try: %s", strings.TrimSuffix(msg, "."), hint)
 		}
 	}
+	if strings.Contains(msg, "Try:") {
+		return fmt.Sprintf("sdk: rpc error %d: %s", e.Code, msg)
+	}
 	return fmt.Sprintf("sdk: rpc error %d: %s. Try: inspect the request parameters or run api.discover", e.Code, msg)
 }
 

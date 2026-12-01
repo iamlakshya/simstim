@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/provider"
 	"github.com/iamlakshya/simstim/internal/stdioapi"
+	"github.com/iamlakshya/simstim/schema"
 	"github.com/iamlakshya/simstim/sdk"
 )
 
@@ -127,7 +128,9 @@ func TestSDKAgainstRealStdioAPIServer(t *testing.T) {
 	}
 
 	// Destructive remove without confirm must yield structured needs_answer.
-	_, err = cl.RemoveHost(ctx, sdk.RemoveHostOptions{Host: "box", Destroy: true})
+	_, err = cl.RemoveHost(ctx, sdk.RemoveHostOptions{
+		APIHostRemoveParams: schema.APIHostRemoveParams{Host: "box", Destroy: true},
+	})
 	re, ok := sdk.AsRPCError(err)
 	if !ok || !re.IsNeedsAnswer() || re.ExitCode() != 4 {
 		t.Fatalf("RemoveHost(Destroy:true) err = %v, want needs_answer exit 4", err)
@@ -138,7 +141,9 @@ func TestSDKAgainstRealStdioAPIServer(t *testing.T) {
 	}
 
 	// Retry with the confirmation field returned by NeedsAnswer.
-	rmRes, err := cl.RemoveHost(ctx, sdk.RemoveHostOptions{Host: "box", Destroy: true, Confirm: na.Target})
+	rmRes, err := cl.RemoveHost(ctx, sdk.RemoveHostOptions{
+		APIHostRemoveParams: schema.APIHostRemoveParams{Host: "box", Destroy: true, Confirm: na.Target},
+	})
 	if err != nil || rmRes.Host != "box" || rmRes.Action != "destroyed" {
 		t.Fatalf("RemoveHost(destroy+confirm) = (%+v, %v)", rmRes, err)
 	}

@@ -16,6 +16,7 @@ package sdk
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -40,8 +41,13 @@ const (
 	// WatchEvents streams.
 	DefaultEventBuffer = 256
 
-	maxStderrTailBytes = 16 << 10
-	closeWaitTimeout   = 5 * time.Second
+	maxStderrTailBytes     = 16 << 10
+	closeWaitTimeout       = 5 * time.Second
+	childPipeWaitDelay     = time.Second
+	nonCloserReadWait      = 100 * time.Millisecond
+	fallbackUnwatchTimeout = 2 * time.Second
+	cancelWriteTimeout     = 50 * time.Millisecond
+	maxAbandonedCalls      = 64
 )
 
 // Options configures Open when launching the client binary in `api --stdio`
@@ -69,7 +75,9 @@ type Options struct {
 	Stderr io.Writer
 
 	// OnProgress receives `api.progress` notifications for every request on
-	// this client. Per-call OnProgress callbacks also fire when set.
+	// this client. Per-call OnProgress callbacks also fire when set. Callbacks
+	// run asynchronously off the reader goroutine so they may safely issue
+	// RPCs or call Close.
 	OnProgress func(schema.APIProgressNotification)
 
 	// MaxLineBytes caps one inbound JSON-RPC line. Zero uses
@@ -80,12 +88,18 @@ type Options struct {
 // StreamOptions configures NewStreamClient over caller-supplied streams.
 type StreamOptions struct {
 	// OnProgress receives `api.progress` notifications for every request on
-	// this client. Per-call OnProgress callbacks also fire when set.
+	// this client. Per-call OnProgress callbacks also fire when set. Callbacks
+	// run asynchronously off the reader goroutine so they may safely issue
+	// RPCs or call Close.
 	OnProgress func(schema.APIProgressNotification)
 
 	// MaxLineBytes caps one inbound JSON-RPC line. Zero uses
 	// DefaultMaxLineBytes.
 	MaxLineBytes int
+
+	// CloseInput optionally interrupts or closes the in reader during
+	// Client.Close when in does not implement io.Closer or SetReadDeadline.
+	CloseInput func() error
 }
 
 // Client is a multiplexed v0 JSON-RPC 2.0 client for `api --stdio`.
@@ -94,6 +108,7 @@ type StreamOptions struct {
 type Client struct {
 	in           io.Reader
 	out          io.WriteCloser
+	closeInput   func() error
 	cmd          *exec.Cmd
 	procCancel   context.CancelFunc
 	waitCh       chan error
@@ -104,16 +119,25 @@ type Client struct {
 
 	nextID atomic.Uint64
 
-	writeMu sync.Mutex
+	writeCh   chan writeReq
+	writeDone chan struct{}
 
-	pendingMu sync.Mutex
-	pending   map[string]*pendingCall
+	pendingMu      sync.Mutex
+	pending        map[string]*pendingCall
+	abandoned      map[string]func(json.RawMessage)
+	abandonedOrder []string
+
+	globalProgMu     sync.Mutex
+	globalProgCh     chan schema.APIProgressNotification
+	globalProgClosed bool
 
 	subMu sync.Mutex
 	subs  map[string]*EventStream
 
 	discMu     sync.Mutex
 	discovered *schema.APIDiscoverResult
+
+	cleanupWG sync.WaitGroup
 
 	shutdownOnce sync.Once
 	closeOnce    sync.Once
@@ -147,6 +171,7 @@ func Open(ctx context.Context, opts Options) (*Client, error) {
 
 	procCtx, procCancel := context.WithCancel(context.WithoutCancel(ctx))
 	cmd := exec.CommandContext(procCtx, bin, argv...)
+	cmd.WaitDelay = childPipeWaitDelay
 	if opts.Dir != "" {
 		cmd.Dir = opts.Dir
 	}
@@ -158,7 +183,7 @@ func Open(ctx context.Context, opts Options) (*Client, error) {
 
 	// Use explicit os.Pipe pairs rather than cmd.StdinPipe/cmd.StdoutPipe so
 	// concurrent cmd.Wait never closes our pipe ends out from under readLoop
-	// or writeLine before buffered output is drained.
+	// or writeLoop before buffered output is drained.
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		procCancel()
@@ -197,12 +222,13 @@ func Open(ctx context.Context, opts Options) (*Client, error) {
 		close(waitDone)
 	}()
 
-	c := newClient(outR, inW, opts.MaxLineBytes, opts.OnProgress)
+	c := newClient(outR, inW, nil, opts.MaxLineBytes, opts.OnProgress)
 	c.cmd = cmd
 	c.procCancel = procCancel
 	c.waitCh = waitCh
 	c.waitDone = waitDone
 	c.stderr = stderrTail
+	go c.writeLoop()
 	go c.readLoop()
 	return c, nil
 }
@@ -216,21 +242,26 @@ func NewStreamClient(in io.Reader, out io.WriteCloser, opts StreamOptions) (*Cli
 	if opts.MaxLineBytes < 0 {
 		return nil, fmt.Errorf("sdk: MaxLineBytes must be zero or positive, not %d. Try: omit MaxLineBytes or pass a positive byte limit", opts.MaxLineBytes)
 	}
-	c := newClient(in, out, opts.MaxLineBytes, opts.OnProgress)
+	c := newClient(in, out, opts.CloseInput, opts.MaxLineBytes, opts.OnProgress)
+	go c.writeLoop()
 	go c.readLoop()
 	return c, nil
 }
 
-func newClient(in io.Reader, out io.WriteCloser, maxLineBytes int, onProgress func(schema.APIProgressNotification)) *Client {
+func newClient(in io.Reader, out io.WriteCloser, closeInput func() error, maxLineBytes int, onProgress func(schema.APIProgressNotification)) *Client {
 	if maxLineBytes <= 0 {
 		maxLineBytes = DefaultMaxLineBytes
 	}
 	return &Client{
 		in:           in,
 		out:          out,
+		closeInput:   closeInput,
 		maxLineBytes: maxLineBytes,
 		onProgress:   onProgress,
+		writeCh:      make(chan writeReq),
+		writeDone:    make(chan struct{}),
 		pending:      make(map[string]*pendingCall),
+		abandoned:    make(map[string]func(json.RawMessage)),
 		subs:         make(map[string]*EventStream),
 		closedCh:     make(chan struct{}),
 		readDone:     make(chan struct{}),
@@ -239,7 +270,7 @@ func newClient(in io.Reader, out io.WriteCloser, maxLineBytes int, onProgress fu
 
 // Close shuts down the stdio stream, stops any active event subscriptions,
 // waits for the reader goroutine and child process to exit, and releases all
-// resources. Close is safe to call more than once.
+// resources. Close is safe to call more than once and from inside OnProgress.
 func (c *Client) Close() error {
 	if c == nil {
 		return nil
@@ -264,19 +295,23 @@ func (c *Client) Close() error {
 				if closer, ok := c.in.(io.Closer); ok {
 					_ = closer.Close()
 				}
-				<-c.readDone
+				waitChanBounded(c.readDone, closeWaitTimeout)
 			}
 			if closer, ok := c.in.(io.Closer); ok {
 				_ = closer.Close()
 			}
 		} else {
-			if closer, ok := c.in.(io.Closer); ok {
-				_ = closer.Close()
+			interrupted := c.interruptInput()
+			if interrupted {
+				waitChanBounded(c.readDone, closeWaitTimeout)
+			} else {
+				waitChanBounded(c.readDone, nonCloserReadWait)
 			}
-			<-c.readDone
 		}
 
 		c.closeAllStreams(nil)
+		c.closeGlobalProgress()
+		waitGroupBounded(&c.cleanupWG, 200*time.Millisecond)
 
 		if procErr != nil {
 			closeErr = procErr
@@ -287,16 +322,42 @@ func (c *Client) Close() error {
 	return closeErr
 }
 
+func (c *Client) interruptInput() bool {
+	interrupted := false
+	if c.closeInput != nil {
+		_ = c.closeInput()
+		interrupted = true
+	}
+	if d, ok := c.in.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if d.SetReadDeadline(time.Now()) == nil {
+			interrupted = true
+		}
+	}
+	if closer, ok := c.in.(io.Closer); ok {
+		_ = closer.Close()
+		interrupted = true
+	}
+	return interrupted
+}
+
 func (c *Client) shutdownOutput() error {
 	var werr error
 	c.shutdownOnce.Do(func() {
 		close(c.closedCh)
-		c.writeMu.Lock()
+		idleTimer := time.NewTimer(20 * time.Millisecond)
+		select {
+		case <-c.writeDone:
+			idleTimer.Stop()
+		case <-idleTimer.C:
+			if d, ok := c.out.(interface{ SetWriteDeadline(time.Time) error }); ok {
+				_ = d.SetWriteDeadline(time.Now())
+			}
+		}
 		err := c.out.Close()
-		c.writeMu.Unlock()
 		if err != nil && !errors.Is(err, os.ErrClosed) && !errors.Is(err, io.ErrClosedPipe) {
 			werr = fmt.Errorf("sdk: close api --stdio stdin: %w. Try: inspect whether the child process exited early", err)
 		}
+		waitChanBounded(c.writeDone, 200*time.Millisecond)
 	})
 	return werr
 }
@@ -366,6 +427,24 @@ func (c *Client) isClosed() bool {
 	default:
 		return false
 	}
+}
+
+func waitChanBounded(ch <-chan struct{}, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+	}
+}
+
+func waitGroupBounded(wg *sync.WaitGroup, d time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	waitChanBounded(done, d)
 }
 
 // tailBuffer keeps at most max bytes of the most recent stderr output while

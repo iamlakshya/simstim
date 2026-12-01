@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"sync"
@@ -15,7 +16,10 @@ import (
 type EventStream struct {
 	client *Client
 
-	closeOnce sync.Once
+	closeLocalOnce sync.Once
+
+	unwatchMu    sync.Mutex
+	remoteClosed bool
 
 	mu     sync.Mutex
 	subID  string
@@ -46,8 +50,9 @@ func (s *EventStream) SubscriptionID() string {
 }
 
 // Events returns a receive-only channel of live events. The channel closes when
-// the subscription is cancelled, overflows or the client disconnects. Inspect
-// Err after the channel closes to distinguish clean shutdown from failure.
+// the subscription is cancelled, ends on the server, overflows or the client
+// disconnects. Inspect Err after the channel closes to distinguish clean
+// shutdown from failure.
 func (s *EventStream) Events() <-chan schema.Event {
 	if s == nil {
 		return nil
@@ -56,8 +61,8 @@ func (s *EventStream) Events() <-chan schema.Event {
 }
 
 // Next returns the next live event, or blocks until an event arrives, the
-// stream ends or ctx is cancelled. Clean closure returns io.EOF; unexpected
-// disconnection or buffer overflow returns the stream error.
+// stream ends or ctx is cancelled. Clean closure returns io.EOF; server watch
+// failure, unexpected disconnection or buffer overflow returns the stream error.
 func (s *EventStream) Next(ctx context.Context) (schema.Event, error) {
 	if s == nil {
 		return schema.Event{}, io.EOF
@@ -92,7 +97,7 @@ func (s *EventStream) Next(ctx context.Context) (schema.Event, error) {
 }
 
 // Err returns the non-EOF error that terminated the stream, or nil if the
-// stream is still active or closed cleanly via Close.
+// stream is still active or closed cleanly via Close or clean server end.
 func (s *EventStream) Err() error {
 	if s == nil {
 		return nil
@@ -102,29 +107,54 @@ func (s *EventStream) Err() error {
 	return s.err
 }
 
-// Close cancels the live subscription with `events.unwatch` and closes Events.
-// Close is safe to call more than once; subsequent calls are no-ops.
+// Close closes the local Events channel and cancels the live subscription on
+// the server with `events.unwatch`. When ctx is nil or already cancelled, Close
+// uses a short fallback timeout so `defer stream.Close(ctx)` still releases the
+// server subscription. If `events.unwatch` fails transiently, subsequent Close
+// calls retry it; once unwatch succeeds or the server already ended the stream,
+// subsequent Close calls are no-ops.
 func (s *EventStream) Close(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
-	var closeErr error
-	s.closeOnce.Do(func() {
-		subID := s.SubscriptionID()
+	subID := s.SubscriptionID()
+	s.closeLocalOnce.Do(func() {
 		if subID != "" && s.client != nil {
 			s.client.removeSubscription(subID)
 		}
 		s.terminate(nil)
-		if subID == "" || s.client == nil || s.client.isClosed() {
-			return
-		}
-		_, err := s.client.UnwatchEvents(ctx, UnwatchEventsOptions{SubscriptionID: subID})
-		if err != nil && s.client.isClosed() {
-			return
-		}
-		closeErr = err
 	})
-	return closeErr
+	if subID == "" || s.client == nil || s.client.isClosed() {
+		return nil
+	}
+
+	s.unwatchMu.Lock()
+	defer s.unwatchMu.Unlock()
+	if s.remoteClosed {
+		return nil
+	}
+	unwatchCtx := ctx
+	var cancel context.CancelFunc
+	if unwatchCtx == nil || unwatchCtx.Err() != nil {
+		unwatchCtx, cancel = context.WithTimeout(context.Background(), fallbackUnwatchTimeout)
+		defer cancel()
+	}
+	_, err := s.client.UnwatchEvents(unwatchCtx, UnwatchEventsOptions{SubscriptionID: subID})
+	if err != nil {
+		if s.client.isClosed() {
+			s.remoteClosed = true
+			return nil
+		}
+		return err
+	}
+	s.remoteClosed = true
+	return nil
+}
+
+func (s *EventStream) markRemoteClosed() {
+	s.unwatchMu.Lock()
+	s.remoteClosed = true
+	s.unwatchMu.Unlock()
 }
 
 func (s *EventStream) setSubscriptionID(id string) {
@@ -174,6 +204,14 @@ func (c *Client) removeSubscription(id string) {
 	c.subMu.Unlock()
 }
 
+func (c *Client) takeSubscription(id string) *EventStream {
+	c.subMu.Lock()
+	stream := c.subs[id]
+	delete(c.subs, id)
+	c.subMu.Unlock()
+	return stream
+}
+
 func (c *Client) closeAllStreams(err error) {
 	c.subMu.Lock()
 	all := make([]*EventStream, 0, len(c.subs))
@@ -183,6 +221,58 @@ func (c *Client) closeAllStreams(err error) {
 	clear(c.subs)
 	c.subMu.Unlock()
 	for _, st := range all {
+		st.markRemoteClosed()
 		st.terminate(err)
 	}
+}
+
+func (c *Client) handleEvent(raw json.RawMessage) {
+	var notif schema.APIEventNotification
+	if err := json.Unmarshal(raw, &notif); err != nil || notif.SubscriptionID == "" {
+		return
+	}
+	c.subMu.Lock()
+	stream := c.subs[notif.SubscriptionID]
+	c.subMu.Unlock()
+	if stream == nil {
+		return
+	}
+	if !stream.deliver(notif.Event) {
+		c.removeSubscription(notif.SubscriptionID)
+		stream.terminate(ErrStreamOverflow)
+	}
+}
+
+func (c *Client) handleEventClosed(raw json.RawMessage) {
+	var notif schema.APIEventClosedNotification
+	if err := json.Unmarshal(raw, &notif); err != nil || notif.SubscriptionID == "" {
+		return
+	}
+	stream := c.takeSubscription(notif.SubscriptionID)
+	if stream == nil {
+		return
+	}
+	stream.markRemoteClosed()
+	var termErr error
+	if notif.Error != nil {
+		rawData, _ := json.Marshal(notif.Error)
+		termErr = parseRPCError(CodeDomainError, notif.Error.Message, rawData)
+	}
+	stream.terminate(termErr)
+}
+
+func (c *Client) unwatchAbandonedAsync(subID string) {
+	if subID == "" || c.isClosed() {
+		return
+	}
+	c.cleanupWG.Add(1)
+	go func() {
+		defer c.cleanupWG.Done()
+		if c.isClosed() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), fallbackUnwatchTimeout)
+		defer cancel()
+		_, _ = c.UnwatchEvents(ctx, UnwatchEventsOptions{SubscriptionID: subID})
+	}()
 }

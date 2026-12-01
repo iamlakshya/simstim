@@ -286,7 +286,7 @@ func TestAllTypedMethodsAndProgress(t *testing.T) {
 
 	var rmSteps []string
 	rmRes, err := cl.RemoveHost(ctx, sdk.RemoveHostOptions{
-		Host: "box",
+		APIHostRemoveParams: schema.APIHostRemoveParams{Host: "box"},
 		OnProgress: func(p schema.APIProgressNotification) {
 			rmSteps = append(rmSteps, p.ID+":"+p.Message)
 		},
@@ -313,11 +313,13 @@ func TestAllTypedMethodsAndProgress(t *testing.T) {
 	var startSteps []string
 	setupRun := true
 	startRes, err := cl.StartSession(ctx, sdk.StartSessionOptions{
-		Host:        "box",
-		Agent:       "shell",
-		SetupScript: &setupRun,
-		Cols:        100,
-		Rows:        30,
+		APISessionStartParams: schema.APISessionStartParams{
+			Host:        "box",
+			Agent:       "shell",
+			SetupScript: &setupRun,
+			Cols:        100,
+			Rows:        30,
+		},
 		OnProgress: func(p schema.APIProgressNotification) {
 			startSteps = append(startSteps, p.State+":"+p.Message)
 		},
@@ -341,7 +343,9 @@ func TestAllTypedMethodsAndProgress(t *testing.T) {
 		t.Fatalf("ListEvents = (%+v, %v)", snapRes, err)
 	}
 
-	stream, err := cl.WatchEvents(ctx, sdk.WatchEventsOptions{Host: "box"})
+	stream, err := cl.WatchEvents(ctx, sdk.WatchEventsOptions{
+		APIEventsWatchParams: schema.APIEventsWatchParams{Host: "box"},
+	})
 	if err != nil || stream.SubscriptionID() != "sub-9" {
 		t.Fatalf("WatchEvents = (%v, %v)", stream, err)
 	}
@@ -444,7 +448,9 @@ func TestRPCErrorsAndNeedsAnswer(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	_, err := cl.RemoveHost(ctx, sdk.RemoveHostOptions{Host: "my-vps", Destroy: true})
+	_, err := cl.RemoveHost(ctx, sdk.RemoveHostOptions{
+		APIHostRemoveParams: schema.APIHostRemoveParams{Host: "my-vps", Destroy: true},
+	})
 	re, ok := sdk.AsRPCError(err)
 	if !ok {
 		t.Fatalf("RemoveHost err = %T (%v), want *sdk.RPCError", err, err)
@@ -549,7 +555,9 @@ func TestWatchEventsImmediateBurstAndOverflow(t *testing.T) {
 			}
 		})
 
-		stream, err := cl.WatchEvents(context.Background(), sdk.WatchEventsOptions{Host: "box"})
+		stream, err := cl.WatchEvents(context.Background(), sdk.WatchEventsOptions{
+			APIEventsWatchParams: schema.APIEventsWatchParams{Host: "box"},
+		})
 		if err != nil {
 			t.Fatalf("WatchEvents: %v", err)
 		}
@@ -591,7 +599,10 @@ func TestWatchEventsImmediateBurstAndOverflow(t *testing.T) {
 		})
 
 		ctx := context.Background()
-		stream, err := cl.WatchEvents(ctx, sdk.WatchEventsOptions{Host: "box", BufferSize: 2})
+		stream, err := cl.WatchEvents(ctx, sdk.WatchEventsOptions{
+			APIEventsWatchParams: schema.APIEventsWatchParams{Host: "box"},
+			BufferSize:           2,
+		})
 		if err != nil {
 			t.Fatalf("WatchEvents: %v", err)
 		}

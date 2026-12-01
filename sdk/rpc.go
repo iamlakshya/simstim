@@ -1,16 +1,14 @@
 package sdk
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
-	"time"
+	"sync"
 
 	"github.com/iamlakshya/simstim/schema"
 )
@@ -48,9 +46,60 @@ type rpcMessage struct {
 }
 
 type pendingCall struct {
-	ch         chan rpcMessage
-	onProgress func(schema.APIProgressNotification)
-	onResult   func(json.RawMessage)
+	ch           chan rpcMessage
+	onProgress   func(schema.APIProgressNotification)
+	onGlobalProg func(schema.APIProgressNotification)
+	onResult     func(json.RawMessage)
+	onLateResult func(json.RawMessage)
+
+	progMu     sync.Mutex
+	progCh     chan schema.APIProgressNotification
+	progDone   chan struct{}
+	progClosed bool
+}
+
+func (pc *pendingCall) enqueueProgress(notif schema.APIProgressNotification) {
+	if pc.onProgress == nil && pc.onGlobalProg == nil {
+		return
+	}
+	pc.progMu.Lock()
+	if pc.progClosed {
+		pc.progMu.Unlock()
+		return
+	}
+	if pc.progCh == nil {
+		pc.progCh = make(chan schema.APIProgressNotification, 64)
+		pc.progDone = make(chan struct{})
+		go func(ch <-chan schema.APIProgressNotification, done chan struct{}, perCall, global func(schema.APIProgressNotification)) {
+			defer close(done)
+			for p := range ch {
+				if perCall != nil {
+					perCall(p)
+				}
+				if global != nil {
+					global(p)
+				}
+			}
+		}(pc.progCh, pc.progDone, pc.onProgress, pc.onGlobalProg)
+	}
+	select {
+	case pc.progCh <- notif:
+	default:
+	}
+	pc.progMu.Unlock()
+}
+
+func (pc *pendingCall) finishProgress() <-chan struct{} {
+	pc.progMu.Lock()
+	if !pc.progClosed {
+		pc.progClosed = true
+		if pc.progCh != nil {
+			close(pc.progCh)
+		}
+	}
+	done := pc.progDone
+	pc.progMu.Unlock()
+	return done
 }
 
 // Call sends a raw JSON-RPC 2.0 request to `api --stdio` and unmarshals the
@@ -63,7 +112,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	if strings.TrimSpace(method) == "" {
 		return errors.New("sdk: method name is required. Try: call Discover to list supported methods")
 	}
-	return c.call(ctx, method, params, nil, nil, result)
+	return c.call(ctx, method, params, nil, nil, nil, result)
 }
 
 func (c *Client) call(
@@ -72,6 +121,7 @@ func (c *Client) call(
 	params any,
 	onProgress func(schema.APIProgressNotification),
 	onResult func(json.RawMessage),
+	onLateResult func(json.RawMessage),
 	out any,
 ) error {
 	if c == nil {
@@ -90,9 +140,11 @@ func (c *Client) call(
 	idStr := strconv.FormatUint(c.nextID.Add(1), 10)
 	idRaw := json.RawMessage(idStr)
 	pc := &pendingCall{
-		ch:         make(chan rpcMessage, 1),
-		onProgress: onProgress,
-		onResult:   onResult,
+		ch:           make(chan rpcMessage, 1),
+		onProgress:   onProgress,
+		onGlobalProg: c.onProgress,
+		onResult:     onResult,
+		onLateResult: onLateResult,
 	}
 
 	c.pendingMu.Lock()
@@ -103,27 +155,39 @@ func (c *Client) call(
 	c.pending[idStr] = pc
 	c.pendingMu.Unlock()
 
-	if err := c.writeJSON(rpcRequest{
+	if err := c.writeJSON(ctx, rpcRequest{
 		JSONRPC: jsonRPCVersion,
 		ID:      idRaw,
 		Method:  method,
 		Params:  params,
 	}); err != nil {
-		c.removePending(idStr)
+		c.abandonPending(idStr, pc, errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+		pc.finishProgress()
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		return fmt.Errorf("sdk: send %s request: %w. Try: check whether the api --stdio process is still running", method, err)
 	}
 
 	select {
 	case msg := <-pc.ch:
+		if done := pc.finishProgress(); done != nil {
+			<-done
+		}
 		return decodeCallResult(method, msg, out)
 	case <-ctx.Done():
-		c.removePending(idStr)
+		c.abandonPending(idStr, pc, true)
+		pc.finishProgress()
 		c.sendCancel(idRaw)
 		return ctx.Err()
 	case <-c.closedCh:
-		c.removePending(idStr)
+		c.abandonPending(idStr, pc, false)
+		done := pc.finishProgress()
 		select {
 		case msg := <-pc.ch:
+			if done != nil {
+				<-done
+			}
 			return decodeCallResult(method, msg, out)
 		default:
 			return c.transportError()
@@ -144,91 +208,36 @@ func decodeCallResult(method string, msg rpcMessage, out any) error {
 	return nil
 }
 
-func (c *Client) removePending(idKey string) {
+func (c *Client) abandonPending(idKey string, pc *pendingCall, trackLate bool) {
 	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	if c.pending[idKey] != pc {
+		return
+	}
 	delete(c.pending, idKey)
-	c.pendingMu.Unlock()
+	if !trackLate || pc.onLateResult == nil {
+		return
+	}
+	if len(c.abandonedOrder) >= maxAbandonedCalls {
+		oldest := c.abandonedOrder[0]
+		c.abandonedOrder = c.abandonedOrder[1:]
+		delete(c.abandoned, oldest)
+	}
+	c.abandoned[idKey] = pc.onLateResult
+	c.abandonedOrder = append(c.abandonedOrder, idKey)
 }
 
 func (c *Client) sendCancel(id json.RawMessage) {
 	if c.isClosed() {
 		return
 	}
-	_ = c.writeJSON(rpcNotification{
+	cancelCtx, cancel := context.WithTimeout(context.Background(), cancelWriteTimeout)
+	defer cancel()
+	_ = c.writeJSON(cancelCtx, rpcNotification{
 		JSONRPC: jsonRPCVersion,
 		Method:  "$/cancelRequest",
 		Params:  schema.APICancelRequestParams{ID: id},
 	})
-}
-
-func (c *Client) writeJSON(v any) error {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return fmt.Errorf("encode JSON-RPC message: %w", err)
-	}
-	line := make([]byte, len(raw)+1)
-	copy(line, raw)
-	line[len(raw)] = '\n'
-
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if _, err := c.out.Write(line); err != nil {
-		return fmt.Errorf("write JSON-RPC line: %w", err)
-	}
-	return nil
-}
-
-func (c *Client) readLoop() {
-	defer close(c.readDone)
-	reader := bufio.NewReaderSize(c.in, 64<<10)
-	for {
-		line, err := readBoundedLine(reader, c.maxLineBytes)
-		if err != nil {
-			c.finishReader(err)
-			return
-		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
-			continue
-		}
-		var msg rpcMessage
-		if err := json.Unmarshal(trimmed, &msg); err != nil {
-			c.finishReader(fmt.Errorf("sdk: invalid JSON-RPC message from api --stdio: %w. Try: ensure stdout carries only api --stdio traffic", err))
-			return
-		}
-		c.dispatchMessage(msg)
-	}
-}
-
-func (c *Client) finishReader(readErr error) {
-	var termErr error
-	switch {
-	case c.isClosed():
-		termErr = ErrClosed
-	case errors.Is(readErr, io.EOF):
-		if c.waitDone != nil {
-			// Give cmd.Wait a brief moment to finish copying the child's
-			// stderr buffer before reading the diagnostic tail.
-			timer := time.NewTimer(100 * time.Millisecond)
-			select {
-			case <-c.waitDone:
-				timer.Stop()
-			case <-timer.C:
-			}
-		}
-		if tail := c.stderrTail(); tail != "" {
-			termErr = fmt.Errorf("sdk: api --stdio closed stdout unexpectedly (%s). Try: check client logs or reopen the Client", tail)
-		} else {
-			termErr = fmt.Errorf("sdk: api --stdio closed stdout unexpectedly: %w. Try: reopen the Client or inspect Options.Stderr", io.ErrUnexpectedEOF)
-		}
-	case errors.Is(readErr, errLineTooLong):
-		termErr = fmt.Errorf("sdk: inbound JSON-RPC message exceeded %d bytes. Try: increase Options.MaxLineBytes or request a smaller response", c.maxLineBytes)
-	default:
-		termErr = fmt.Errorf("sdk: read from api --stdio: %w. Try: reopen the Client or inspect Options.Stderr", readErr)
-	}
-	c.setCloseErr(termErr)
-	_ = c.shutdownOutput()
-	c.closeAllStreams(termErr)
 }
 
 func (c *Client) dispatchMessage(msg rpcMessage) {
@@ -237,14 +246,23 @@ func (c *Client) dispatchMessage(msg rpcMessage) {
 		c.pendingMu.Lock()
 		pc := c.pending[idKey]
 		delete(c.pending, idKey)
-		c.pendingMu.Unlock()
+		var late func(json.RawMessage)
 		if pc == nil {
+			late = c.abandoned[idKey]
+			delete(c.abandoned, idKey)
+		}
+		c.pendingMu.Unlock()
+		if pc != nil {
+			if msg.Error == nil && pc.onResult != nil {
+				pc.onResult(msg.Result)
+			}
+			pc.finishProgress()
+			pc.ch <- msg
 			return
 		}
-		if msg.Error == nil && pc.onResult != nil {
-			pc.onResult(msg.Result)
+		if late != nil && msg.Error == nil {
+			late(msg.Result)
 		}
-		pc.ch <- msg
 		return
 	}
 	if msg.Method == "" {
@@ -255,6 +273,8 @@ func (c *Client) dispatchMessage(msg rpcMessage) {
 		c.handleProgress(msg.Params)
 	case "events.event":
 		c.handleEvent(msg.Params)
+	case "events.closed":
+		c.handleEventClosed(msg.Params)
 	}
 }
 
@@ -263,82 +283,49 @@ func (c *Client) handleProgress(raw json.RawMessage) {
 	if err := json.Unmarshal(raw, &notif); err != nil {
 		return
 	}
-	var perCall func(schema.APIProgressNotification)
 	if key, ok := canonicalIDKey(notif.RequestID); ok {
 		c.pendingMu.Lock()
-		if pc := c.pending[key]; pc != nil {
-			perCall = pc.onProgress
-		}
+		pc := c.pending[key]
 		c.pendingMu.Unlock()
+		if pc != nil {
+			pc.enqueueProgress(notif)
+			return
+		}
 	}
-	if perCall != nil {
-		perCall(notif)
-	}
-	if c.onProgress != nil {
-		c.onProgress(notif)
-	}
+	c.enqueueGlobalProgress(notif)
 }
 
-func (c *Client) handleEvent(raw json.RawMessage) {
-	var notif schema.APIEventNotification
-	if err := json.Unmarshal(raw, &notif); err != nil || notif.SubscriptionID == "" {
+func (c *Client) enqueueGlobalProgress(notif schema.APIProgressNotification) {
+	if c.onProgress == nil {
 		return
 	}
-	c.subMu.Lock()
-	stream := c.subs[notif.SubscriptionID]
-	c.subMu.Unlock()
-	if stream == nil {
+	c.globalProgMu.Lock()
+	if c.globalProgClosed {
+		c.globalProgMu.Unlock()
 		return
 	}
-	if !stream.deliver(notif.Event) {
-		c.removeSubscription(notif.SubscriptionID)
-		stream.terminate(ErrStreamOverflow)
+	if c.globalProgCh == nil {
+		c.globalProgCh = make(chan schema.APIProgressNotification, 256)
+		go func(ch <-chan schema.APIProgressNotification, fn func(schema.APIProgressNotification)) {
+			for p := range ch {
+				fn(p)
+			}
+		}(c.globalProgCh, c.onProgress)
 	}
+	select {
+	case c.globalProgCh <- notif:
+	default:
+	}
+	c.globalProgMu.Unlock()
 }
 
-func canonicalIDKey(raw json.RawMessage) (string, bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return "", false
+func (c *Client) closeGlobalProgress() {
+	c.globalProgMu.Lock()
+	if !c.globalProgClosed {
+		c.globalProgClosed = true
+		if c.globalProgCh != nil {
+			close(c.globalProgCh)
+		}
 	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, trimmed); err != nil {
-		return "", false
-	}
-	return compact.String(), true
-}
-
-func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
-	var buf []byte
-	oversized := false
-	for {
-		chunk, err := r.ReadSlice('\n')
-		if !oversized {
-			if len(buf)+len(chunk) > maxBytes {
-				oversized = true
-				buf = nil
-			} else {
-				buf = append(buf, chunk...)
-			}
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if oversized {
-					return nil, errLineTooLong
-				}
-				if len(buf) == 0 {
-					return nil, io.EOF
-				}
-				return bytes.TrimRight(buf, "\r\n"), nil
-			}
-			return nil, fmt.Errorf("read JSON-RPC line: %w", err)
-		}
-		if oversized {
-			return nil, errLineTooLong
-		}
-		return bytes.TrimRight(buf, "\r\n"), nil
-	}
+	c.globalProgMu.Unlock()
 }
