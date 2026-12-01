@@ -56,7 +56,9 @@ func configureGuestCgroups(cgroupRoot, meminfoPath string, selfPID int) (string,
 	}
 	if selfPID > 0 {
 		//nolint:gosec // G306: cgroup control files use 0644
-		_ = os.WriteFile(filepath.Join(initDir, "cgroup.procs"), []byte(strconv.Itoa(selfPID)+"\n"), 0o644)
+		if err := os.WriteFile(filepath.Join(initDir, "cgroup.procs"), []byte(strconv.Itoa(selfPID)+"\n"), 0o644); err != nil {
+			return "", fmt.Errorf("move init pid %d into %s: %w", selfPID, initDir, err)
+		}
 	}
 	//nolint:gosec // G306: cgroup control files use 0644
 	if err := os.WriteFile(filepath.Join(cgroupRoot, "cgroup.subtree_control"), []byte("+memory\n"), 0o644); err != nil {
@@ -65,7 +67,9 @@ func configureGuestCgroups(cgroupRoot, meminfoPath string, selfPID int) (string,
 	hasPids := cgroupHasController(cgroupRoot, "pids")
 	if hasPids {
 		//nolint:gosec // G306: cgroup control files use 0644
-		_ = os.WriteFile(filepath.Join(cgroupRoot, "cgroup.subtree_control"), []byte("+pids\n"), 0o644)
+		if err := os.WriteFile(filepath.Join(cgroupRoot, "cgroup.subtree_control"), []byte("+pids\n"), 0o644); err != nil {
+			return "", fmt.Errorf("enable pids controller in %s: %w", cgroupRoot, err)
+		}
 	}
 	agentDir := filepath.Join(cgroupRoot, "agent")
 	//nolint:gosec // G301: cgroup dirs are 0755 root:root so uid 1000 cannot modify limits
@@ -75,14 +79,20 @@ func configureGuestCgroups(cgroupRoot, meminfoPath string, selfPID int) (string,
 	if sample, ok := readGuestMem(meminfoPath, agentDir); ok {
 		if memMax, memHigh := computeAgentMemoryCap(sample.Total); memMax > 0 {
 			//nolint:gosec // G306: cgroup control files use 0644
-			_ = os.WriteFile(filepath.Join(agentDir, "memory.max"), []byte(strconv.FormatInt(memMax, 10)+"\n"), 0o644)
+			if err := os.WriteFile(filepath.Join(agentDir, "memory.max"), []byte(strconv.FormatInt(memMax, 10)+"\n"), 0o644); err != nil {
+				return "", fmt.Errorf("set agent memory.max in %s: %w", agentDir, err)
+			}
 			//nolint:gosec // G306: cgroup control files use 0644
-			_ = os.WriteFile(filepath.Join(agentDir, "memory.high"), []byte(strconv.FormatInt(memHigh, 10)+"\n"), 0o644)
+			if err := os.WriteFile(filepath.Join(agentDir, "memory.high"), []byte(strconv.FormatInt(memHigh, 10)+"\n"), 0o644); err != nil {
+				return "", fmt.Errorf("set agent memory.high in %s: %w", agentDir, err)
+			}
 		}
 	}
 	if hasPids {
 		//nolint:gosec // G306: cgroup control files use 0644
-		_ = os.WriteFile(filepath.Join(agentDir, "pids.max"), []byte(strconv.Itoa(defaultAgentPidsMax)+"\n"), 0o644)
+		if err := os.WriteFile(filepath.Join(agentDir, "pids.max"), []byte(strconv.Itoa(defaultAgentPidsMax)+"\n"), 0o644); err != nil {
+			return "", fmt.Errorf("set agent pids.max in %s: %w", agentDir, err)
+		}
 	}
 	return agentDir, nil
 }
