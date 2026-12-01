@@ -91,6 +91,7 @@ const (
 	uploadBudgetWindow         = time.Hour
 	uploadBudgetPruneThreshold = 256
 	uploadBudgetPruneInterval  = 5 * time.Minute
+	uploadBudgetMaxHosts       = 4096
 )
 
 // errUploadBudgetExceeded signals that a host hit its hourly upload cap.
@@ -151,6 +152,7 @@ type uploadSample struct {
 type UploadBudget struct {
 	mu        sync.Mutex
 	limit     int64
+	maxHosts  int
 	now       func() time.Time
 	lastPrune time.Time
 	hosts     map[string][]uploadSample
@@ -168,9 +170,10 @@ func NewUploadBudgetWithClock(limit int64, now func() time.Time) *UploadBudget {
 		now = time.Now
 	}
 	return &UploadBudget{
-		limit: max(limit, 0),
-		now:   now,
-		hosts: map[string][]uploadSample{},
+		limit:    max(limit, 0),
+		maxHosts: uploadBudgetMaxHosts,
+		now:      now,
+		hosts:    map[string][]uploadSample{},
 	}
 }
 
@@ -205,7 +208,11 @@ func (b *UploadBudget) Remaining(host string) (remaining, used, limit int64, lim
 	if b.limit <= 0 {
 		return 0, 0, 0, false
 	}
-	used = b.usedLocked(host, b.now())
+	now := b.now()
+	used = b.usedLocked(host, now)
+	if _, exists := b.hosts[host]; !exists && b.atHostCapLocked(now) {
+		return 0, b.limit, b.limit, true
+	}
 	rem := max(b.limit-used, 0)
 	return rem, used, b.limit, true
 }
@@ -223,6 +230,9 @@ func (b *UploadBudget) Consume(host string, n int64) (allowed int64, exceeded bo
 	}
 	now := b.now()
 	used = b.usedLocked(host, now)
+	if _, exists := b.hosts[host]; !exists && b.atHostCapLocked(now) {
+		return 0, true, b.limit, b.limit
+	}
 	rem := b.limit - used
 	if rem <= 0 {
 		return 0, true, used, b.limit
@@ -233,6 +243,20 @@ func (b *UploadBudget) Consume(host string, n int64) (allowed int64, exceeded bo
 	}
 	b.recordLocked(host, now, n)
 	return n, false, used + n, b.limit
+}
+
+func (b *UploadBudget) atHostCapLocked(now time.Time) bool {
+	capLimit := b.maxHosts
+	if capLimit <= 0 {
+		capLimit = uploadBudgetMaxHosts
+	}
+	if len(b.hosts) < capLimit {
+		return false
+	}
+	// Reclaim expired host entries before refusing a new host. Never evict
+	// live accounting, which would reset an active host's upload quota.
+	b.pruneStaleHostsLocked(now)
+	return len(b.hosts) >= capLimit
 }
 
 func (b *UploadBudget) usedLocked(host string, now time.Time) int64 {

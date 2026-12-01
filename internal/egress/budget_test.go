@@ -364,6 +364,53 @@ func TestUploadBudgetRollingWindow(t *testing.T) {
 	}
 }
 
+func TestUploadBudgetCapsActiveHostsWithoutResettingQuotas(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	b := NewUploadBudgetWithClock(1024, func() time.Time { return now })
+	b.maxHosts = 3
+
+	for _, h := range []string{"a.example", "b.example", "c.example"} {
+		allowed, exceeded, used, _ := b.Consume(h, 512)
+		if allowed != 512 || exceeded || used != 512 {
+			t.Fatalf("Consume(%s) = (%d, %v, %d), want (512, false, 512)", h, allowed, exceeded, used)
+		}
+	}
+
+	// Fourth distinct host within the 1-hour window is refused without adding to b.hosts.
+	if rem, used, limit, limited := b.Remaining("d.example"); !limited || rem != 0 || used != 1024 || limit != 1024 {
+		t.Fatalf("Remaining(d.example) at cap = (%d, %d, %d, %v), want (0, 1024, 1024, true)", rem, used, limit, limited)
+	}
+	if allowed, exceeded, used, limit := b.Consume("d.example", 64); allowed != 0 || !exceeded || used != 1024 || limit != 1024 {
+		t.Fatalf("Consume(d.example) at cap = (%d, %v, %d, %d), want (0, true, 1024, 1024)", allowed, exceeded, used, limit)
+	}
+	b.mu.Lock()
+	hostCount := len(b.hosts)
+	b.mu.Unlock()
+	if hostCount != 3 {
+		t.Fatalf("host map len at cap = %d, want 3", hostCount)
+	}
+
+	// Existing hosts keep their live accounting (quotas are never reset by cap pressure).
+	if rem, used, _, _ := b.Remaining("a.example"); rem != 512 || used != 512 {
+		t.Fatalf("Remaining(a.example) = (%d, %d), want (512, 512)", rem, used)
+	}
+	if allowed, exceeded, used, _ := b.Consume("a.example", 600); allowed != 512 || !exceeded || used != 1024 {
+		t.Fatalf("Consume(a.example) remaining = (%d, %v, %d), want (512, true, 1024)", allowed, exceeded, used)
+	}
+
+	// After the 1-hour window expires, stale hosts are pruned and new hosts succeed again.
+	now = now.Add(61 * time.Minute)
+	if allowed, exceeded, used, _ := b.Consume("d.example", 64); allowed != 64 || exceeded || used != 64 {
+		t.Fatalf("Consume(d.example) after expiry = (%d, %v, %d), want (64, false, 64)", allowed, exceeded, used)
+	}
+	b.mu.Lock()
+	hostCount = len(b.hosts)
+	b.mu.Unlock()
+	if hostCount != 1 {
+		t.Fatalf("host map len after expiry prune = %d, want 1", hostCount)
+	}
+}
+
 func TestUploadBudgetStopsConnectAndHTTPUploads(t *testing.T) {
 	// P2.7 acceptance: an upload of 20 MiB to a granted paste site stops at 16 MiB
 	// (default upload_budget), and subsequent requests to that host are refused
