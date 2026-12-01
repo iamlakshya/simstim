@@ -204,7 +204,11 @@ func purgeOneSession(id string, force bool, res *api.PurgeResult) (keepWorktree,
 
 	m, _ := LoadManifest(id)
 	stopHolder(id, m)
-	destroyOwnAccountSession(id, m)
+	if derr := destroyOwnAccountSession(id, m); derr != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("session %s slot: %v", id, derr))
+		res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(dir, ""), derr))
+		return false, true
+	}
 	if m != nil && m.SandboxOf == "" && m.Git != nil && m.Git.CreatedBy && exists(m.Git.Worktree) {
 		if force {
 			if _, err := gitOp(gitOpWorktreeDiscard, gitOpRequest{Git: m.Git}); err != nil {

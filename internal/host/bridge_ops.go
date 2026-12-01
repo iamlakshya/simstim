@@ -55,14 +55,14 @@ func (b *bridge) handleMore(ctx context.Context, req proto.Request) bool {
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		err := ApplyCopyIn(a)
+		err := ApplyCopyIn(a) //nolint:contextcheck // ApplyCopyIn uses bounded session lock wait
 		b.reply(req.ID, api.OKResult{OK: true}, err)
 	case api.OpMirrorRefresh:
 		var a api.MirrorRefreshArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		err := RefreshMirror(a)
+		err := RefreshMirror(a) //nolint:contextcheck // RefreshMirror uses bounded session lock wait
 		b.reply(req.ID, api.OKResult{OK: true}, err)
 	case api.OpPrune:
 		var a api.PruneArgs

@@ -80,7 +80,7 @@ func (b *bridge) handleSandbox(ctx context.Context, req proto.Request) bool {
 	case api.OpHostPurge:
 		b.handleHostPurge(req) //nolint:contextcheck // Purge uses bounded internal timeouts
 	case api.OpHostDrain:
-		b.handleHostDrain(req)
+		b.handleHostDrain(req) //nolint:contextcheck // SetDrain uses bounded place.lock wait
 	case api.OpFork:
 		var a api.ForkArgs
 		if !b.decodeArgs(req, &a) {

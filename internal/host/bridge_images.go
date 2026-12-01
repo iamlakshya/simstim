@@ -31,7 +31,7 @@ func (b *bridge) handleImages(ctx context.Context, req proto.Request) bool {
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		rec, err := RemoveImage(a.Digest)
+		rec, err := RemoveImage(a.Digest) //nolint:contextcheck // RemoveImage uses bounded place.lock wait
 		b.reply(req.ID, rec, imageProtoError(err))
 	case api.OpImageAgents:
 		rec, err := BuildAgentsDisk(ctx)

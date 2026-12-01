@@ -163,7 +163,7 @@ func lockFileWait(lockPath string, d time.Duration, busyErr error) (unlock func(
 	if err := paths.EnsurePrivateDir(filepath.Dir(lockPath)); err != nil {
 		return nil, err
 	}
-	unlock, err = flockPathWait(context.Background(), lockPath, d, 20*time.Millisecond, true)
+	unlock, err = flockPathWait(context.Background(), lockPath, d, 20*time.Millisecond, false)
 	if errors.Is(err, errLockBusy) {
 		return nil, busyErr
 	}

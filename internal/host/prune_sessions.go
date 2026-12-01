@@ -390,10 +390,12 @@ func FinishDetachedWalledOnExitWith(id string, beforeRemove func()) (removed boo
 	if n, uerr := UnpulledCommits(m); uerr != nil || n > 0 {
 		return false, unpulledKeepMessage(m.Name, n, uerr)
 	}
+	if derr := destroyOwnAccountSession(id, m); derr != nil {
+		return false, fmt.Sprintf("kept session %s: could not destroy launcher slot (%v)", m.Name, derr)
+	}
 	if beforeRemove != nil {
 		beforeRemove()
 	}
-	destroyOwnAccountSession(id, m)
 	if m.Git != nil {
 		_, _ = removeWorktree(m.Git)
 	}

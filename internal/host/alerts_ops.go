@@ -53,7 +53,7 @@ func alertsRequest(ctx context.Context, op string, args json.RawMessage) (any, e
 		}
 		return AlertsLog(a) //nolint:contextcheck // DeliveryLog.Tail uses bounded internal lock timeout
 	case api.OpAlertsOff:
-		return AlertsOff()
+		return AlertsOff() //nolint:contextcheck // lockAlertsConfig enforces a bounded lock timeout
 	}
 	return nil, UserError("unknown_op", "unknown request "+op, "Update the host helper.")
 }

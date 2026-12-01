@@ -108,7 +108,7 @@ func CapabilityProbeContext(parentCtx context.Context, releaseURL string) api.Ca
 	}
 
 	probes := wall.ProbeDrivers(ctx, AllWallDrivers())
-	_ = wall.WriteCache(paths.WallProbes(), BootID(), version.Version, probes)
+	_ = wall.WriteCache(paths.WallProbes(), BootID(), version.Version, probes) //nolint:contextcheck // wall.WriteCache uses a bounded lock wait
 	p.Walls = wall.ToAPIProbes(probes)
 	applyProcessFacts(&p, probes)
 	return p
