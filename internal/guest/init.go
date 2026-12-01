@@ -105,7 +105,9 @@ type runner struct {
 	ctlW           *proto.Writer
 	initialized    bool
 	holders        map[string]*managedHolder
-	starting       map[string]struct{}
+	starting       map[string]*startingHolder
+	stopping       bool
+	startWG        sync.WaitGroup
 	managed        map[int]struct{}
 	execPGIDs      map[int]uint64
 	execPGIDSeq    uint64

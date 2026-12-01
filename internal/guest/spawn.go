@@ -225,6 +225,7 @@ func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperE
 		r.mu.Lock()
 		r.baseEnv = base
 		r.baseCwd = a.Cwd
+		r.initialized = true
 		r.mu.Unlock()
 		return agentEnv, nil
 	}
@@ -277,6 +278,7 @@ func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperE
 	r.workspaceGuest = a.WorkspaceGuest
 	r.cacheDirs = append([]string(nil), a.CacheDirs...)
 	r.keepFiles = append([]string(nil), a.Keep...)
+	r.initialized = true
 	r.mu.Unlock()
 	r.restoreKeepFiles()
 	if a.ForkFromID != "" {

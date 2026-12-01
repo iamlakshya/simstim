@@ -51,10 +51,9 @@ func TestStartHolderMonotonicInitAndRejectsDuplicateSession(t *testing.T) {
 	t.Setenv(brand.Env("GUEST_HELPER"), fakeBin)
 
 	r := &runner{
-		runDir:   runDir,
-		holders:  map[string]*managedHolder{},
-		starting: map[string]struct{}{},
-		managed:  map[int]struct{}{},
+		runDir:  runDir,
+		holders: map[string]*managedHolder{},
+		managed: map[int]struct{}{},
 	}
 	defer r.stopHolders(time.Second)
 

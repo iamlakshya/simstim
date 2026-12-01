@@ -31,11 +31,11 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 	if perr != nil {
 		return nil, perr
 	}
-	first, releaseStart, perr := r.claimHolderStart(a.Session)
+	startCtx, first, finishStart, perr := r.beginHolderStart(ctx, a.Session)
 	if perr != nil {
 		return nil, perr
 	}
-	defer releaseStart()
+	defer finishStart()
 
 	sockPath, hookPath, manifestPath, logPath, err := r.holderPaths(a.Session, first)
 	if err != nil {
@@ -57,7 +57,7 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 	if perr != nil {
 		return nil, perr
 	}
-	return r.awaitHolderStart(ctx, a, mh, evR, startReplied, skipNote)
+	return r.awaitHolderStart(ctx, startCtx, a, mh, evR, startReplied, skipNote)
 }
 
 func guestHelperExecutable() (string, *proto.Error) {
@@ -69,36 +69,6 @@ func guestHelperExecutable() (string, *proto.Error) {
 		return "", &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the host helper installation."}
 	}
 	return exe, nil
-}
-
-func (r *runner) claimHolderStart(sessionID string) (first bool, release func(), perr *proto.Error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, dup := r.holders[sessionID]; dup {
-		return false, nil, &proto.Error{
-			Code:    "already_exists",
-			Message: "session " + sessionID + " is already running",
-			Hint:    "Use a new session id or stop the existing session first.",
-		}
-	}
-	if r.starting == nil {
-		r.starting = map[string]struct{}{}
-	}
-	if _, dup := r.starting[sessionID]; dup {
-		return false, nil, &proto.Error{
-			Code:    "already_exists",
-			Message: "session " + sessionID + " is already starting",
-			Hint:    "Wait for the session to start or use a different session id.",
-		}
-	}
-	r.starting[sessionID] = struct{}{}
-	first = !r.initialized
-	release = func() {
-		r.mu.Lock()
-		delete(r.starting, sessionID)
-		r.mu.Unlock()
-	}
-	return first, release, nil
 }
 
 func (r *runner) marshalHolderStartConfig(a StartReq, agentEnv []string) (cfgBytes []byte, skipNote string, perr *proto.Error) {
@@ -166,12 +136,7 @@ func (r *runner) launchHolderProcess(
 	cmd.ExtraFiles = []*os.File{evW}
 	cmd.Env = guestHolderEnv(sockPath, hookPath, manifestPath, logPath, r.opts.WallNone)
 
-	r.mu.Lock()
-	err = cmd.Start()
-	if err == nil {
-		r.managed[cmd.Process.Pid] = struct{}{}
-	}
-	r.mu.Unlock()
+	mh, err := r.launchTrackedHolder(a.Session, cmd, sockPath, a.Cwd, a.WorkspaceGuest, agentEnv)
 	_ = evW.Close()
 	if devnull != nil {
 		_ = devnull.Close()
@@ -180,28 +145,12 @@ func (r *runner) launchHolderProcess(
 		_ = evR.Close()
 		return nil, nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the host helper binary."}
 	}
-
-	mh := &managedHolder{
-		id:             a.Session,
-		sock:           sockPath,
-		cwd:            a.Cwd,
-		workspaceGuest: a.WorkspaceGuest,
-		env:            append([]string(nil), agentEnv...),
-		cmd:            cmd,
-		done:           make(chan struct{}),
-	}
-	go func() {
-		_ = cmd.Wait()
-		r.mu.Lock()
-		delete(r.managed, cmd.Process.Pid)
-		r.mu.Unlock()
-		close(mh.done)
-	}()
 	return mh, evR, nil
 }
 
 func (r *runner) awaitHolderStart(
-	ctx context.Context,
+	runCtx context.Context,
+	startCtx context.Context,
 	a StartReq,
 	mh *managedHolder,
 	evR *os.File,
@@ -209,37 +158,35 @@ func (r *runner) awaitHolderStart(
 	skipNote string,
 ) (*StartResp, *proto.Error) {
 	started := make(chan host.GuestEvent, 1)
-	go r.readHolderEvents(ctx, a.Session, evR, started, startReplied)
+	go r.readHolderEvents(runCtx, a.Session, evR, started, startReplied)
 
 	select {
 	case ev, ok := <-started:
 		if !ok {
+			terminateManagedHolder(mh)
 			return nil, &proto.Error{Code: "start_failed", Message: "the guest holder exited before starting the agent", Hint: "Check the session logs."}
 		}
 		if ev.Type == "start_failed" {
+			terminateManagedHolder(mh)
 			msg := ev.Reason
 			if msg == "" {
 				msg = "the guest holder could not start the agent"
 			}
 			return nil, &proto.Error{Code: "start_failed", Message: msg, Hint: "Check the session command and logs."}
 		}
-		r.mu.Lock()
-		mh.holderPID = ev.HolderPID
-		mh.agentPID = ev.AgentPID
-		mh.cols = ev.Cols
-		mh.rows = ev.Rows
-		r.holders[a.Session] = mh
-		r.initialized = true
-		r.mu.Unlock()
+		if !r.registerStartedHolder(a.Session, mh, ev) {
+			terminateManagedHolder(mh)
+			return nil, &proto.Error{Code: "start_failed", Message: "the sandbox is shutting down", Hint: "Start a new session."}
+		}
 		if skipNote != "" {
-			r.emitAfterStart(ctx, startReplied, Event{Type: "setup_skipped", Session: a.Session, Detail: a.RunHook, Reason: skipNote})
+			r.emitAfterStart(runCtx, startReplied, Event{Type: "setup_skipped", Session: a.Session, Detail: a.RunHook, Reason: skipNote})
 		}
 		return &StartResp{HolderPID: ev.HolderPID, AgentPID: ev.AgentPID, Cols: ev.Cols, Rows: ev.Rows, CtlPorts: true}, nil
-	case <-ctx.Done():
-		_ = mh.cmd.Process.Kill()
-		return nil, &proto.Error{Code: "start_failed", Message: ctx.Err().Error(), Hint: "Try again."}
+	case <-startCtx.Done():
+		terminateManagedHolder(mh)
+		return nil, &proto.Error{Code: "start_failed", Message: startCtx.Err().Error(), Hint: "Try again."}
 	case <-time.After(20 * time.Second):
-		_ = mh.cmd.Process.Kill()
+		terminateManagedHolder(mh)
 		return nil, &proto.Error{Code: "start_failed", Message: "the guest holder did not start in time", Hint: "Try again."}
 	}
 }
