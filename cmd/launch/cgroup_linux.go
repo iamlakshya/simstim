@@ -63,17 +63,31 @@ func (o osRuntimeOps) CheckCgroupVacancy(cgroupPath string, wantIno uint64) (boo
 	if !ok || (wantIno != 0 && gotIno != wantIno) {
 		return false, "previous slot cgroup inode changed (replaced path is not evidence of closure)"
 	}
-	if cgroupPopulated(cgroupPath) {
+	pop, perr := cgroupPopulated(cgroupPath)
+	if perr != nil {
+		return false, perr.Error()
+	}
+	if pop {
 		_ = os.WriteFile(filepath.Join(cgroupPath, "cgroup.kill"), []byte("1"), 0o200)
 		deadline := time.Now().Add(500 * time.Millisecond)
-		for time.Now().Before(deadline) && cgroupPopulated(cgroupPath) {
+		for time.Now().Before(deadline) {
+			pop, perr = cgroupPopulated(cgroupPath)
+			if perr != nil {
+				return false, perr.Error()
+			}
+			if !pop {
+				break
+			}
 			time.Sleep(25 * time.Millisecond)
 		}
-		if cgroupPopulated(cgroupPath) {
+		pop, perr = cgroupPopulated(cgroupPath)
+		if perr != nil {
+			return false, perr.Error()
+		}
+		if pop {
 			return false, "previous slot cgroup still has live processes"
 		}
 	}
-	_ = os.Remove(cgroupPath)
 	return true, ""
 }
 
@@ -88,20 +102,31 @@ func (o osRuntimeOps) RemoveCgroup(cgroupPath string, wantIno uint64) {
 	_ = os.Remove(cgroupPath)
 }
 
-func cgroupPopulated(dir string) bool {
+func cgroupPopulated(dir string) (bool, error) {
+	readAny := false
+	var firstErr error
 	if raw, err := os.ReadFile(filepath.Join(dir, "cgroup.procs")); err == nil {
+		readAny = true
 		if len(bytes.TrimSpace(raw)) > 0 {
-			return true
+			return true, nil
 		}
+	} else {
+		firstErr = err
 	}
 	if raw, err := os.ReadFile(filepath.Join(dir, "cgroup.events")); err == nil {
+		readAny = true
 		for _, line := range strings.Split(string(raw), "\n") {
 			if strings.TrimSpace(line) == "populated 1" {
-				return true
+				return true, nil
 			}
 		}
+	} else if firstErr == nil {
+		firstErr = err
 	}
-	return false
+	if !readAny {
+		return true, fmt.Errorf("cannot verify cgroup vacancy: %w", firstErr)
+	}
+	return false, nil
 }
 
 // KillSlotProcesses kills every process of slot uid/gid. It writes cgroup.kill
@@ -130,7 +155,11 @@ func (o osRuntimeOps) KillSlotProcesses(slotName string, uid, gid int, cgroupPat
 	killBin, killBinErr := findTrustedSystemBinary("kill", []string{"/usr/bin/kill", "/bin/kill"})
 	selfPID := os.Getpid()
 	for range 20 {
-		pids := findPIDsByUID(uid, selfPID)
+		pids, serr := findPIDsByUID(uid, selfPID)
+		if serr != nil {
+			time.Sleep(25 * time.Millisecond)
+			continue
+		}
 		if len(pids) == 0 {
 			return nil
 		}
@@ -143,7 +172,11 @@ func (o osRuntimeOps) KillSlotProcesses(slotName string, uid, gid int, cgroupPat
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if rem := findPIDsByUID(uid, selfPID); len(rem) > 0 {
+	rem, serr := findPIDsByUID(uid, selfPID)
+	if serr != nil {
+		return fmt.Errorf("verify slot %s vacancy: %w", slotName, serr)
+	}
+	if len(rem) > 0 {
 		return fmt.Errorf("a process of %s still runs", slotName)
 	}
 	return nil
@@ -177,34 +210,46 @@ func killPIDVerifiedUID(pid, wantUID int) {
 		return
 	}
 	defer func() { _ = unix.Close(pfd) }()
-	if !pidMatchesUID(pid, wantUID) {
+	match, err := pidMatchesUID(pid, wantUID)
+	if err != nil || !match {
 		return
 	}
 	_ = unix.PidfdSendSignal(pfd, syscall.SIGKILL, nil, 0)
 }
 
-func pidMatchesUID(pid, wantUID int) bool {
-	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
+func pidMatchesUID(pid, wantUID int) (bool, error) {
+	return pidMatchesUIDInProc("/proc", pid, wantUID)
+}
+
+func pidMatchesUIDInProc(procRoot string, pid, wantUID int) (bool, error) {
+	raw, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "status"))
 	if err != nil {
-		return false
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read pid %d status: %w", pid, err)
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
 		if after, ok := strings.CutPrefix(line, "Uid:"); ok {
 			for _, field := range strings.Fields(after) {
 				if v, perr := strconv.Atoi(field); perr == nil && v == wantUID {
-					return true
+					return true, nil
 				}
 			}
-			return false
+			return false, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
-func findPIDsByUID(wantUID, skipPID int) []int {
-	entries, err := os.ReadDir("/proc")
+func findPIDsByUID(wantUID, skipPID int) ([]int, error) {
+	return findPIDsByUIDInProc("/proc", wantUID, skipPID)
+}
+
+func findPIDsByUIDInProc(procRoot string, wantUID, skipPID int) ([]int, error) {
+	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("read %s: %w", procRoot, err)
 	}
 	var out []int
 	for _, e := range entries {
@@ -215,9 +260,13 @@ func findPIDsByUID(wantUID, skipPID int) []int {
 		if err != nil || pid <= 0 || pid == skipPID {
 			continue
 		}
-		if pidMatchesUID(pid, wantUID) {
+		match, err := pidMatchesUIDInProc(procRoot, pid, wantUID)
+		if err != nil {
+			return nil, err
+		}
+		if match {
 			out = append(out, pid)
 		}
 	}
-	return out
+	return out, nil
 }

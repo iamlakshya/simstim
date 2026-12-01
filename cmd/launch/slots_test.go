@@ -151,7 +151,6 @@ func (f *fakeRuntimeOps) CheckCgroupVacancy(cgroupPath string, wantIno uint64) (
 	if wantIno != 0 && gotIno != wantIno {
 		return false, "previous slot cgroup inode changed"
 	}
-	delete(f.cgroups, cgroupPath)
 	return true, ""
 }
 func (f *fakeRuntimeOps) RemoveCgroup(cgroupPath string, _ uint64) {

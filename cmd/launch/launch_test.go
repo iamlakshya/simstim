@@ -117,6 +117,8 @@ func TestRefusesArgumentsAndInvalidRequestsWithoutChange(t *testing.T) {
 		TargetPath:     target,
 		Signers:        signers,
 		Namespace:      launch.Namespace(),
+		CallerUID:      1000,
+		CallerGID:      1000,
 	}
 	before := dirSnapshot(t, dir)
 
@@ -223,6 +225,8 @@ func TestUpdateVerificationAndRefusalPaths(t *testing.T) {
 		TargetPath:     target,
 		Signers:        signers,
 		Namespace:      launch.Namespace(),
+		CallerUID:      1000,
+		CallerGID:      1000,
 	}
 	before := dirSnapshot(t, dir)
 
@@ -428,6 +432,8 @@ func TestUpdateInteroperatesWithOpenSSHKeygenSign(t *testing.T) {
 		TargetPath:     target,
 		Signers:        signers,
 		Namespace:      launch.Namespace(),
+		CallerUID:      1000,
+		CallerGID:      1000,
 	}
 	var out bytes.Buffer
 	if code := runMain(cfg, nil, bytes.NewReader(makeUpdateStream(meta, sigPEM, newBin)), &out); code != 0 {
@@ -436,5 +442,117 @@ func TestUpdateInteroperatesWithOpenSSHKeygenSign(t *testing.T) {
 	got, err := os.ReadFile(target)
 	if err != nil || !bytes.Equal(got, newBin) {
 		t.Fatalf("updated binary mismatch: %q (%v)", got, err)
+	}
+}
+
+func TestUpdateRefusesMissingCallerAndConcurrentDowngrade(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "launch")
+	origBytes := []byte("\x7fELF-old-launcher-0.5.0")
+	if err := os.WriteFile(target, origBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	signer, signers := makeTestKey(t)
+
+	bin06 := []byte("\x7fELF-launcher-0.6.0")
+	env06 := launch.Envelope{Role: launch.Role, Version: "0.6.0", Arch: "amd64", SHA256: shaHex(bin06)}
+	meta06, sig06 := signEnvelope(t, signer, launch.Namespace(), env06)
+
+	bin07 := []byte("\x7fELF-launcher-0.7.0")
+	env07 := launch.Envelope{Role: launch.Role, Version: "0.7.0", Arch: "amd64", SHA256: shaHex(bin07)}
+	meta07, sig07 := signEnvelope(t, signer, launch.Namespace(), env07)
+
+	// 1. Missing SUDO_UID and CallerUID == 0 must be refused.
+	t.Setenv("SUDO_UID", "")
+	t.Setenv("SUDO_GID", "")
+	unauthCfg := Config{
+		CurrentVersion: "0.5.0",
+		Arch:           "amd64",
+		TargetPath:     target,
+		Signers:        signers,
+		Namespace:      launch.Namespace(),
+	}
+	var unauthOut bytes.Buffer
+	if code := runMain(unauthCfg, nil, bytes.NewReader(makeUpdateStream(meta06, sig06, bin06)), &unauthOut); code != 1 {
+		t.Fatalf("unauthenticated update exit = %d, want 1 (%s)", code, unauthOut.String())
+	}
+	var unauthResp response
+	if err := json.Unmarshal(unauthOut.Bytes(), &unauthResp); err != nil || unauthResp.Code != "launcher_refused" {
+		t.Fatalf("unauthenticated update resp = %q, want launcher_refused", unauthOut.String())
+	}
+
+	// 2. Two concurrent updates started while 0.5.0 is on disk (0.7.0 and 0.6.0):
+	// both snapshot 0.5.0's inode before 0.7.0 installs, so 0.6.0 must refuse
+	// rather than rolling 0.7.0 back to 0.6.0.
+	cfg := Config{
+		CurrentVersion: "0.5.0",
+		Arch:           "amd64",
+		TargetPath:     target,
+		Signers:        signers,
+		Namespace:      launch.Namespace(),
+		CallerUID:      1000,
+		CallerGID:      1000,
+	}
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	hdr06, _ := json.Marshal(updateRequest{
+		Op: opUpdate, MetaSize: int64(len(meta06)), SigSize: int64(len(sig06)), Size: int64(len(bin06)),
+	})
+	stream06Head := append(append(append(hdr06, '\n'), meta06...), sig06...)
+
+	done06 := make(chan response, 1)
+	go func() {
+		var out06 bytes.Buffer
+		_ = runMain(cfg, nil, pr, &out06)
+		var r response
+		_ = json.Unmarshal(bytes.TrimSpace(out06.Bytes()), &r)
+		done06 <- r
+	}()
+	// Write header + meta + sig for 0.6.0 so handleUpdate snapshots 0.5.0's
+	// inode and verifies signature, then blocks reading bin06.
+	if _, err := pw.Write(stream06Head); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now install 0.7.0 to completion (replaces target with a new inode).
+	var out07 bytes.Buffer
+	if code := runMain(cfg, nil, bytes.NewReader(makeUpdateStream(meta07, sig07, bin07)), &out07); code != 0 {
+		t.Fatalf("0.7.0 update failed: %s", out07.String())
+	}
+
+	// Release 0.6.0's binary payload; under the directory flock it must see
+	// the changed inode and refuse instead of downgrading.
+	if _, err := pw.Write(bin06); err != nil {
+		t.Fatal(err)
+	}
+	_ = pw.Close()
+
+	resp06 := <-done06
+	if resp06.OK || !strings.Contains(resp06.Error, "changed concurrently") {
+		t.Fatalf("stale concurrent 0.6.0 update = %+v, want refusal mentioning changed concurrently", resp06)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(got, bin07) {
+		t.Fatalf("target binary after concurrent update = %q (%v), want 0.7.0", got, err)
+	}
+
+	// 3. Running from an older binary whose SelfPath inode differs from TargetPath
+	// must also refuse sequentially.
+	oldCopy := filepath.Join(t.TempDir(), "old-launch-0.5.0")
+	if err := os.WriteFile(oldCopy, origBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleSelfCfg := cfg
+	staleSelfCfg.SelfPath = oldCopy
+	var outSelf bytes.Buffer
+	if code := runMain(staleSelfCfg, nil, bytes.NewReader(makeUpdateStream(meta06, sig06, bin06)), &outSelf); code != 1 {
+		t.Fatalf("stale SelfPath update exit = %d, want 1 (%s)", code, outSelf.String())
+	}
+	var respSelf response
+	if err := json.Unmarshal(bytes.TrimSpace(outSelf.Bytes()), &respSelf); err != nil || respSelf.OK || !strings.Contains(respSelf.Error, "no longer matches running binary") {
+		t.Fatalf("stale SelfPath update resp = %q", outSelf.String())
 	}
 }

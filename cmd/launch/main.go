@@ -25,6 +25,7 @@ type Config struct {
 	CurrentVersion string
 	Arch           string
 	TargetPath     string
+	SelfPath       string
 	Signers        string
 	Namespace      string
 
@@ -42,10 +43,15 @@ type Config struct {
 const defaultLockTimeout = 30 * time.Second
 
 func defaultConfig() Config {
+	selfPath := ""
+	if runtime.GOOS == "linux" {
+		selfPath = "/proc/self/exe"
+	}
 	return Config{
 		CurrentVersion: version.Version,
 		Arch:           runtime.GOARCH,
 		TargetPath:     launch.InstallPath(),
+		SelfPath:       selfPath,
 		Signers:        helpers.ReleaseSigners,
 		Namespace:      launch.Namespace(),
 		BaseDir:        launch.SlotStateBaseDir(),

@@ -253,6 +253,19 @@ func tryAcquireOneSlot(cfg Config, slotsRoot *os.Root, idx int, curBoot string, 
 		releaseBoth()
 		return slotAttempt{fatal: &slotAcquireError{code: "launcher_refused", msg: kerr.Error()}}
 	}
+	if prevCg != "" {
+		prev.Session = ""
+		prev.OwnerUID = 0
+		prev.PID = 0
+		prev.Cgroup = ""
+		prev.CgroupIno = 0
+		prev.Vacated = true
+		if werr := writeSlotRecord(slotsRoot, idx, prev, ops); werr != nil {
+			releaseBoth()
+			return slotAttempt{skipRefusal: werr.Error()}
+		}
+		ops.RemoveCgroup(prevCg, prevIno)
+	}
 
 	return slotAttempt{
 		lease: &slotLease{
@@ -340,30 +353,34 @@ func handleSlots(cfg Config) response {
 	return response{OK: true, Slots: out}
 }
 
-func markSlotVacated(slotsDir string, idx int, sessionID, bootID string, ops runtimeOps) {
+func markSlotVacated(slotsRoot *os.Root, idx int, sessionID, bootID string, ops runtimeOps) error {
 	if idx < 0 {
-		return
+		return nil
 	}
-	slotsRoot, err := os.OpenRoot(slotsDir)
-	if err != nil {
-		return
-	}
-	defer slotsRoot.Close()
 	rec, ok, err := readSlotRecord(slotsRoot, idx)
-	if err != nil || !ok || rec.Session != sessionID {
-		return
+	if err != nil {
+		return fmt.Errorf("read slot record %d: %w", idx, err)
 	}
-	if rec.Cgroup != "" && (bootID == "" || rec.BootID == "" || rec.BootID == bootID) {
-		ops.RemoveCgroup(rec.Cgroup, rec.CgroupIno)
+	if !ok || rec.Session != sessionID {
+		return nil
 	}
-	cleanupSlotRunConfig(slotsRoot, idx)
+	cgPath, cgIno, recBoot := rec.Cgroup, rec.CgroupIno, rec.BootID
 	rec.Session = ""
 	rec.OwnerUID = 0
 	rec.PID = 0
 	rec.Cgroup = ""
 	rec.CgroupIno = 0
 	rec.Vacated = true
-	_ = writeSlotRecord(slotsRoot, idx, rec, ops)
+	// Commit the vacated slot record BEFORE removing the verified cgroup so a
+	// storage failure never leaves a live record pointing at a deleted cgroup.
+	if err := writeSlotRecord(slotsRoot, idx, rec, ops); err != nil {
+		return err
+	}
+	cleanupSlotRunConfig(slotsRoot, idx)
+	if cgPath != "" && (bootID == "" || recBoot == "" || recBoot == bootID) {
+		ops.RemoveCgroup(cgPath, cgIno)
+	}
+	return nil
 }
 
 func resolveSessionDiskPath(ref string) (sessID, relPath string, isCheckpoint bool) {

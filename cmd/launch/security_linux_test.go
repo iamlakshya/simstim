@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -458,5 +460,75 @@ func TestSessionLockTimesOutWhenHeld(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("lockSession waited %s for 80ms timeout", elapsed)
+	}
+}
+
+func TestCgroupAndProcVacancyChecksFailClosed(t *testing.T) {
+	// A cgroup directory missing both cgroup.procs and cgroup.events must fail
+	// closed (vacant=false) rather than treating read errors as vacant.
+	emptyDir := t.TempDir()
+	_, ino, ok := osRuntimeOps{}.StatDevIno(emptyDir)
+	if !ok {
+		t.Fatal("StatDevIno failed on temp dir")
+	}
+	if vacant, reason := (osRuntimeOps{}).CheckCgroupVacancy(emptyDir, ino); vacant || !strings.Contains(reason, "cannot verify cgroup vacancy") {
+		t.Fatalf("CheckCgroupVacancy(unreadable cgroup) = (%v, %q), want (false, cannot verify cgroup vacancy)", vacant, reason)
+	}
+
+	// Unreadable /proc root must return an error instead of an empty PID list.
+	if _, err := findPIDsByUIDInProc(filepath.Join(t.TempDir(), "missing-proc"), 60000, 1); err == nil {
+		t.Fatal("findPIDsByUIDInProc(missing) returned nil error, want fail-closed error")
+	}
+}
+
+type failChownOnSuffixOps struct {
+	*fakeRuntimeOps
+	suffix string
+}
+
+func (f *failChownOnSuffixOps) ChownFile(file *os.File, uid, gid int) error {
+	if file != nil && strings.Contains(file.Name(), f.suffix) {
+		return errors.New("injected chown failure on " + file.Name())
+	}
+	return f.fakeRuntimeOps.ChownFile(file, uid, gid)
+}
+
+func TestKillPropagatesMarkSlotVacatedFailureWithoutRemovingCgroup(t *testing.T) {
+	env := newTestLaunchEnv(t)
+	t.Cleanup(env.ops.closeAllLeases)
+	vmm, kernel, tools, img, agents := seedFiveStoreAssets(t, env)
+
+	code, sresp := env.call(t, 1000, 1000, makeStartReq("abcd2345", "chv", vmm, kernel, tools, img, agents), nil)
+	if code != 0 || !sresp.OK || sresp.Slot != "test-s00" {
+		t.Fatalf("start = code %d resp %+v", code, sresp)
+	}
+
+	// Inject a storage failure when writing the vacated 00.json record during kill.
+	cfg := env.cfg(1000, 1000)
+	cfg.Ops = &failChownOnSuffixOps{fakeRuntimeOps: env.ops, suffix: "00.json"}
+	raw, _ := json.Marshal(sessionRequest{Op: opKill, Session: "abcd2345"})
+	var out bytes.Buffer
+	kcode := runMain(cfg, nil, bytes.NewReader(append(raw, '\n')), &out)
+	var kresp response
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &kresp); err != nil {
+		t.Fatalf("decode kill resp %q: %v", out.String(), err)
+	}
+	if kcode != 1 || kresp.OK || !strings.Contains(kresp.Error, "vacate slot") {
+		t.Fatalf("kill with failed vacancy write = code %d resp %+v, want refusal", kcode, kresp)
+	}
+
+	// Cgroup must STILL be present (not removed before committing Vacated=true),
+	// so the next slot acquisition verifies vacancy cleanly without quarantining.
+	env.ops.mu.Lock()
+	_, cgStillThere := env.ops.cgroups[sresp.Cgroup]
+	env.ops.mu.Unlock()
+	if !cgStillThere {
+		t.Fatalf("cgroup %s was removed before Vacated=true was committed", sresp.Cgroup)
+	}
+
+	// Starting a new session succeeds on slot 00 without false quarantine.
+	code, resp2 := env.call(t, 1000, 1000, makeStartReq("efgh2345", "chv", vmm, kernel, tools, img, agents), nil)
+	if code != 0 || !resp2.OK || resp2.Slot != "test-s00" {
+		t.Fatalf("subsequent start = code %d resp %+v, want clean reuse of test-s00", code, resp2)
 	}
 }

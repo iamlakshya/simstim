@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
@@ -20,6 +21,19 @@ import (
 // spec 14.4.6, 14.9.2, 21.9). It never executes the candidate binary before
 // replacement and leaves the target untouched on any refusal or I/O error.
 func handleUpdate(cfg Config, r *bufio.Reader, req updateRequest) response {
+	if _, err := resolveCallerIdentity(cfg); err != nil {
+		return errCodeResp("launcher_refused", err.Error())
+	}
+
+	initialTarget, hasInitial := statFileIdentity(cfg.TargetPath, false)
+	var (
+		selfID  fileIdentity
+		hasSelf bool
+	)
+	if cfg.SelfPath != "" {
+		selfID, hasSelf = statFileIdentity(cfg.SelfPath, true)
+	}
+
 	meta := make([]byte, req.MetaSize)
 	if _, err := io.ReadFull(r, meta); err != nil {
 		return errResp("read launcher envelope: " + err.Error())
@@ -52,7 +66,7 @@ func handleUpdate(cfg Config, r *bufio.Reader, req updateRequest) response {
 		return errResp(fmt.Sprintf("candidate version %s is not newer than current version %s", env.Version, curVer))
 	}
 
-	if err := installVerifiedBinary(cfg.TargetPath, r, req.Size, env.SHA256); err != nil {
+	if err := installVerifiedBinary(cfg.TargetPath, r, req.Size, env.SHA256, initialTarget, hasInitial, selfID, hasSelf, cfg.lockTimeout()); err != nil {
 		return errResp(err.Error())
 	}
 	return response{
@@ -62,7 +76,12 @@ func handleUpdate(cfg Config, r *bufio.Reader, req updateRequest) response {
 	}
 }
 
-func installVerifiedBinary(targetPath string, r io.Reader, wantSize int64, wantSHA256 string) error {
+func installVerifiedBinary(
+	targetPath string, r io.Reader, wantSize int64, wantSHA256 string,
+	initialTarget fileIdentity, hasInitial bool,
+	selfID fileIdentity, hasSelf bool,
+	lockTimeout time.Duration,
+) error {
 	cleanTarget := filepath.Clean(targetPath)
 	dir := filepath.Dir(cleanTarget)
 	base := filepath.Base(cleanTarget)
@@ -112,13 +131,13 @@ func installVerifiedBinary(targetPath string, r io.Reader, wantSize int64, wantS
 		return fmt.Errorf("binary sha256 %s does not match signed envelope %s", gotSHA, wantSHA256)
 	}
 
-	if err := f.Chmod(0o755); err != nil {
-		return fmt.Errorf("chmod staged binary: %w", err)
-	}
 	if os.Geteuid() == 0 {
 		if err := f.Chown(0, 0); err != nil {
 			return fmt.Errorf("chown staged binary: %w", err)
 		}
+	}
+	if err := f.Chmod(0o755); err != nil {
+		return fmt.Errorf("chmod staged binary: %w", err)
 	}
 	if err := f.Sync(); err != nil {
 		return fmt.Errorf("sync staged binary: %w", err)
@@ -126,13 +145,32 @@ func installVerifiedBinary(targetPath string, r io.Reader, wantSize int64, wantS
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close staged binary: %w", err)
 	}
+
+	dirFD, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("open launcher directory lock handle: %w", err)
+	}
+	defer dirFD.Close()
+	if err := flockDirWithDeadline(dirFD, time.Now().Add(lockTimeout)); err != nil {
+		return err
+	}
+	defer unlockDir(dirFD)
+
+	// Under the exclusive directory lock, verify the installed launcher binary
+	// has not been replaced since this process started (preventing concurrent
+	// downgrade races between two invocations started from an older version).
+	curID, hasCur := statRootFileIdentity(root, base)
+	if hasInitial && (!hasCur || curID != initialTarget) {
+		return errors.New("installed launcher changed concurrently; retry update")
+	}
+	if hasSelf && hasCur && curID != selfID {
+		return errors.New("installed launcher no longer matches running binary; retry update")
+	}
+
 	if err := root.Rename(tmpName, base); err != nil {
 		return fmt.Errorf("replace launcher binary: %w", err)
 	}
 	installed = true
-	if df, derr := root.Open("."); derr == nil {
-		_ = df.Sync()
-		_ = df.Close()
-	}
+	_ = dirFD.Sync()
 	return nil
 }

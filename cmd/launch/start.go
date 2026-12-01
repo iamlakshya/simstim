@@ -185,15 +185,17 @@ func abortStartedSlot(slotsRoot *os.Root, lease *slotLease, srec slotRecord, ops
 		_ = writeSlotRecord(slotsRoot, lease.index, srec, ops)
 		return
 	}
-	ops.RemoveCgroup(srec.Cgroup, srec.CgroupIno)
-	cleanupSlotRunConfig(slotsRoot, lease.index)
+	cgPath, cgIno := srec.Cgroup, srec.CgroupIno
 	srec.Session = ""
 	srec.OwnerUID = 0
 	srec.PID = 0
 	srec.Cgroup = ""
 	srec.CgroupIno = 0
 	srec.Vacated = true
-	_ = writeSlotRecord(slotsRoot, lease.index, srec, ops)
+	if err := writeSlotRecord(slotsRoot, lease.index, srec, ops); err == nil {
+		cleanupSlotRunConfig(slotsRoot, lease.index)
+		ops.RemoveCgroup(cgPath, cgIno)
+	}
 }
 
 // handlePrepare creates vms/<id>/ (02770 owner:callerGID) and records session
@@ -406,7 +408,9 @@ func stopOwnedSlotLocked(rec *sessionRecord, slotsDir string, lockTimeout time.D
 			return fmt.Errorf("slot %s cgroup not vacant: %s", rec.Slot, reason)
 		}
 	}
-	markSlotVacated(slotsDir, rec.SlotIndex, rec.Session, curBoot, ops)
+	if err := markSlotVacated(slotsRoot, rec.SlotIndex, rec.Session, curBoot, ops); err != nil {
+		return fmt.Errorf("vacate slot %s: %w", rec.Slot, err)
+	}
 	return nil
 }
 
