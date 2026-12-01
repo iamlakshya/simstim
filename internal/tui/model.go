@@ -403,6 +403,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onHookWarn(msg)
 	case setupWarnMsg:
 		return m.toastSetupWarn(msg.warn)
+	case answerSavedMsg:
+		return m.onAnswerSaved(msg)
 	case shellDoneMsg:
 		if msg.err != nil {
 			return m.toastErr(&client.UserError{Msg: "the shell on " + msg.host + " ended with an error: " + msg.err.Error(), Hint: "Open the shell again.", Code: "shell_failed"})

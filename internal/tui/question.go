@@ -182,25 +182,52 @@ func (g *grantAsk) submitChosen(m *Model) tea.Cmd {
 	return g.finish(m, ans)
 }
 
+type answerSavedMsg struct {
+	req  startReq
+	warn *client.UserError
+	err  error
+}
+
+// rememberAndRestart persists a setup or grant answer before restarting the
+// session so a fast attach handoff cannot cancel persistence or drop warnings.
+func (m *Model) rememberAndRestart(r startReq, save func(ctx context.Context) (*client.UserError, error)) tea.Cmd {
+	m.modal = nil
+	if r.form != nil {
+		m.modal = r.form
+	}
+	return m.bgCmd(func(ctx context.Context) tea.Msg {
+		if ctx.Err() != nil {
+			return nil
+		}
+		warn, err := save(ctx)
+		return answerSavedMsg{req: r, warn: warn, err: err}
+	})
+}
+
+func (m *Model) onAnswerSaved(msg answerSavedMsg) tea.Cmd {
+	var cmds []tea.Cmd
+	if msg.err != nil {
+		cmds = append(cmds, m.toastErr(msg.err))
+	} else if msg.warn != nil {
+		cmds = append(cmds, m.toastSetupWarn(msg.warn))
+	}
+	form, line := m.waiting(msg.req)
+	if (msg.req.form != nil || msg.req.line != nil) && form == nil && line == nil {
+		m.cancelPlacement(msg.req.resID)
+		return tea.Batch(cmds...)
+	}
+	cmds = append(cmds, m.startAgain(msg.req))
+	return tea.Batch(cmds...)
+}
+
 func (g *grantAsk) finish(m *Model, ans map[string]bool) tea.Cmd {
 	r := g.startReq
 	r.args = client.AnswerGrants(r.args, g.q, ans)
 	r.grantAnswers = r.grantAnswers.Answered(g.q, ans)
 	be, host, repo, hash := m.be, g.host, g.q.Repo, g.q.Hash
-	remember := m.bgCmd(func(ctx context.Context) tea.Msg {
-		if ctx.Err() != nil {
-			return nil
-		}
-		warn, err := be.RememberGrants(ctx, host, repo, hash, ans)
-		switch {
-		case err != nil:
-			return opDoneMsg{host: host, err: err}
-		case warn != nil:
-			return setupWarnMsg{warn: warn}
-		}
-		return nil
+	return m.rememberAndRestart(r, func(ctx context.Context) (*client.UserError, error) {
+		return be.RememberGrants(ctx, host, repo, hash, ans)
 	})
-	return tea.Batch(remember, m.startAgain(r))
 }
 
 func formatGrantDisplay(raw string) string {

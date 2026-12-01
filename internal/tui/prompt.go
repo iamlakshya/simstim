@@ -163,6 +163,15 @@ func (m *Model) results() []sessRow {
 	return out
 }
 
+// openSearchResult closes the search line, selects r on its host, and attaches.
+func (m *Model) openSearchResult(r sessRow) tea.Cmd {
+	m.prompt = nil
+	m.openHost(r.h)
+	m.sel, m.autoSel = r.key(), false
+	m.syncSel()
+	return m.attachSelected()
+}
+
 func (m *Model) promptKey(k tea.KeyPressMsg) tea.Cmd {
 	p := m.prompt
 	ks := k.String()
@@ -190,12 +199,7 @@ func (m *Model) promptKey(k tea.KeyPressMsg) tea.Cmd {
 			if p.sel >= len(rs) {
 				return nil
 			}
-			r := rs[p.sel]
-			m.prompt = nil
-			m.openHost(r.h)
-			m.sel, m.autoSel = r.key(), false
-			m.syncSel()
-			return m.attachSelected()
+			return m.openSearchResult(rs[p.sel])
 		}
 		if p.in.key(k) {
 			p.sel = 0

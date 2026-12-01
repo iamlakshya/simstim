@@ -107,21 +107,46 @@ func (m *Model) onPaste(text string) tea.Cmd {
 		m.rename.edited = m.rename.edited || m.rename.in.value() != before
 		return nil
 	}
-	id := strings.TrimSpace(text)
-	if _, ref, err := client.SplitTarget(id); err == nil {
-		id = ref
+	raw := strings.TrimSpace(text)
+	hostFilter, ref := "", raw
+	if h, r, err := client.SplitTarget(raw); err == nil {
+		hostFilter, ref = h, r
 	}
+	type pastedMatch struct {
+		h *hostConn
+		s client.Session
+	}
+	var exact, prefix []pastedMatch
 	for _, h := range m.hosts {
+		if hostFilter != "" && h.name() != hostFilter {
+			continue
+		}
 		for _, s := range h.sessions {
-			if s.ID == id || (len(id) >= 4 && strings.HasPrefix(s.ID, id)) {
-				m.openHost(h)
-				m.sel, m.autoSel = sessKey{h.name(), s.ID}, false
-				m.syncSel()
-				return nil
+			if s.ID == ref {
+				exact = append(exact, pastedMatch{h: h, s: s})
+			} else if len(ref) >= 4 && strings.HasPrefix(s.ID, ref) {
+				prefix = append(prefix, pastedMatch{h: h, s: s})
 			}
 		}
 	}
-	return m.toast(toastInfo, fmt.Sprintf("No session with the ID %s.", trunc(id, 24)))
+	matches := exact
+	if len(matches) == 0 {
+		matches = prefix
+	}
+	switch len(matches) {
+	case 1:
+		match := matches[0]
+		m.openHost(match.h)
+		m.sel, m.autoSel = sessKey{match.h.name(), match.s.ID}, false
+		m.syncSel()
+		return nil
+	case 0:
+		return m.toast(toastInfo, fmt.Sprintf("No session with the ID %s.", trunc(raw, 24)))
+	default:
+		return m.toastNext(toastWarning,
+			fmt.Sprintf("More than one session matches %s.", trunc(raw, 24)),
+			"Paste the full host/id target to pick one.")
+	}
 }
 
 // Rename.
@@ -150,6 +175,14 @@ func (m *Model) renameKey(k tea.KeyPressMsg) tea.Cmd {
 		if name == "" || name == r.old || !r.edited || h == nil {
 			m.rename = nil
 			return nil
+		}
+		if err := client.CheckSessionName(name); err != nil {
+			m.rename = nil
+			return m.toastErr(err)
+		}
+		if !h.online() {
+			m.rename = nil
+			return m.toastErr(offlineErr(h))
 		}
 		r.busy = true
 		h.changes++

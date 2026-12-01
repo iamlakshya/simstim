@@ -38,20 +38,9 @@ func (s *setupAsk) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 	// that it changed after the user trusted it.
 	r.args, r.answers = client.AnswerSetup(r.args, s.q, run), r.answers.Answered(s.q, run)
 	be, host, repo, hash := m.be, s.host, s.q.Repo, s.q.Hash
-	remember := m.bgCmd(func(ctx context.Context) tea.Msg {
-		if ctx.Err() != nil {
-			return nil
-		}
-		warn, err := be.RememberSetup(ctx, host, repo, run, hash)
-		switch {
-		case err != nil:
-			return opDoneMsg{host: host, err: err}
-		case warn != nil:
-			return setupWarnMsg{warn: warn}
-		}
-		return nil
+	return m.rememberAndRestart(r, func(ctx context.Context) (*client.UserError, error) {
+		return be.RememberSetup(ctx, host, repo, run, hash)
 	})
-	return tea.Batch(remember, m.startAgain(r))
 }
 
 // setupWarnMsg is a warning about the user's answers file, such as one that
