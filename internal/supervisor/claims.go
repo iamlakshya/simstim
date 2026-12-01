@@ -350,3 +350,72 @@ func (s *Supervisor) handleHoldState(ev egress.HoldStateEvent) {
 		d.Notify(*alertEv)
 	}
 }
+
+func isEarlyLifecycleEvent(evType string) bool {
+	return evType == "setup" || evType == "setup_skipped" || evType == "ended"
+}
+
+// enqueueEarlyEventLocked queues guest ctl events received before finishStart
+// with a hard upper bound and deduplication for one-shot lifecycle events.
+// Caller holds s.mu.
+func (s *Supervisor) enqueueEarlyEventLocked(ev guest.Event) {
+	if !isEarlyLifecycleEvent(ev.Type) {
+		if len(s.earlyEvents) < maxEarlyEvents {
+			s.earlyEvents = append(s.earlyEvents, ev)
+		}
+		return
+	}
+	for i := range s.earlyEvents {
+		if s.earlyEvents[i].Type == ev.Type && s.earlyEvents[i].Session == ev.Session {
+			s.earlyEvents[i] = ev
+			return
+		}
+	}
+	if len(s.earlyEvents) < maxEarlyEvents {
+		s.earlyEvents = append(s.earlyEvents, ev)
+		return
+	}
+	// Evict the oldest non-lifecycle event so a genuine one-shot lifecycle
+	// outcome is never dropped behind an early setup_output burst.
+	for i := range s.earlyEvents {
+		if !isEarlyLifecycleEvent(s.earlyEvents[i].Type) {
+			copy(s.earlyEvents[i:], s.earlyEvents[i+1:])
+			s.earlyEvents[len(s.earlyEvents)-1] = ev
+			return
+		}
+	}
+	if len(s.earlyEvents) < maxEarlyEvents+maxEarlyLifecycleEvents {
+		s.earlyEvents = append(s.earlyEvents, ev)
+	}
+}
+
+// applyGuestPorts records claimed listening ports. Caller holds s.mu.
+func (s *Supervisor) applyGuestPorts(ev guest.Event, nowUTC time.Time) {
+	if s.m.Guest == nil {
+		s.m.Guest = &host.GuestClaims{}
+	}
+	s.m.Guest.Ports = ev.Ports
+	s.m.Guest.UpdatedAt = nowUTC
+	s.dirty = true
+}
+
+// applyGuestMem records the guest's untrusted memory claim. Trusted host
+// cgroup memory limits and warnings remain authoritative. Caller holds s.mu.
+func (s *Supervisor) applyGuestMem(ev guest.Event, nowUTC time.Time) {
+	if s.ended {
+		return
+	}
+	if s.m.Guest == nil {
+		s.m.Guest = &host.GuestClaims{}
+	}
+	s.m.Guest.Mem = &host.GuestMemClaim{
+		Used:      ev.MemUsed,
+		Total:     ev.MemTotal,
+		Available: ev.MemAvailable,
+		AgentRSS:  ev.MemAgentRSS,
+		Overhead:  ev.MemOverhead,
+		OOMKills:  ev.OOMKills,
+	}
+	s.m.Guest.UpdatedAt = nowUTC
+	s.dirty = true
+}

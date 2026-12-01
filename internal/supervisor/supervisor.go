@@ -152,10 +152,13 @@ type Supervisor struct {
 	saveActive     int
 	saveClosing    bool
 	saveIdleCh     chan struct{}
-	forkMu         sync.Mutex
-	cpWG           sync.WaitGroup
-	cpClosed       bool
-	lastCheckpoint time.Time
+	forkMu          sync.Mutex
+	cpWG            sync.WaitGroup
+	cpClosed        bool
+	cpRunning       bool
+	cpPending       bool
+	cpPendingTurnNS int64
+	lastCheckpoint  time.Time
 	reflinkChecked bool
 	reflinkOK      bool
 	closed         bool

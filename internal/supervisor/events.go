@@ -13,7 +13,12 @@ import (
 
 // maxEarlyEvents caps guest ctl events queued before bootSandbox records the
 // trusted start fields, preventing an untrusted guest from growing memory.
-const maxEarlyEvents = 64
+const (
+	maxEarlyEvents          = 64
+	maxEarlyLifecycleEvents = 16
+	maxAgentIDHistory       = 64
+	agentIDSaveMinInterval  = time.Second
+)
 
 func (s *Supervisor) tickLoop() {
 	defer s.wg.Done()
@@ -45,13 +50,14 @@ func (s *Supervisor) step() {
 	if memRes.Warned {
 		s.alertMemory(memRes.Usage)
 	}
+	var fx eventSideEffects
 	if memRes.ChildOOM {
 		s.m.Status.OOM = true
 		if s.m.Status.State != host.StateNeedsInput {
 			s.m.Status.Reason = api.ReasonChildOOM
 		}
 		s.dirty = true
-		host.RecordWatchEvent(api.WatchEvent{
+		fx.recordWatch(api.WatchEvent{
 			Event:   api.EventOOM,
 			Session: s.id,
 			Name:    s.m.Name,
@@ -82,6 +88,7 @@ func (s *Supervisor) step() {
 		childIDs = append(childIDs, id)
 	}
 	s.mu.Unlock()
+	s.runEventSideEffects(&fx)
 	if !ended && dir != "" {
 		s.res.Record(s.id, dir, sample.Current, now)
 	}
@@ -144,12 +151,7 @@ func (s *Supervisor) applyGuestEvent(ev guest.Event) {
 	var fx eventSideEffects
 	s.mu.Lock()
 	if s.starting {
-		if len(s.earlyEvents) < maxEarlyEvents {
-			s.earlyEvents = append(s.earlyEvents, ev)
-		} else if ev.Type == "setup" || ev.Type == "setup_skipped" || ev.Type == "ended" {
-			// Never drop one-shot lifecycle events behind an early setup_output burst.
-			s.earlyEvents = append(s.earlyEvents, ev)
-		}
+		s.enqueueEarlyEventLocked(ev)
 		s.mu.Unlock()
 		return
 	}
@@ -210,7 +212,7 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 			markDirty()
 		}
 	case "agent_id":
-		save = s.applyAgentID(sess, ev, nowUTC)
+		save = s.applyAgentID(sess, ev, now, nowUTC)
 	case "status":
 		s.applyGuestStatus(sess, ev, nowUTC, fx)
 	case "alert":
@@ -244,11 +246,15 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 }
 
 // applyAgentID checks and records an agent session ID reported by the guest.
+// History is capped to maxAgentIDHistory and rapid flips rely on tickLoop's
+// dirty flush rather than rewriting manifest.json synchronously on every flip.
 // Caller holds s.mu.
-func (s *Supervisor) applyAgentID(sess *sandboxSession, ev guest.Event, nowUTC time.Time) bool {
+func (s *Supervisor) applyAgentID(sess *sandboxSession, ev guest.Event, now, nowUTC time.Time) bool {
 	agent, _ := agents.Find(sess.m.Agent.Kind)
 	if err := agent.CheckID(ev.AgentID); err != nil {
-		s.log.Warn("session ID from guest not kept", "session", sess.id, "reason", err.Error(), "kind", sess.m.Agent.Kind)
+		if s.log != nil {
+			s.log.Warn("session ID from guest not kept", "session", sess.id, "reason", err.Error(), "kind", sess.m.Agent.Kind)
+		}
 		return false
 	}
 	if ev.AgentID == sess.m.Agent.AgentSessionID {
@@ -256,12 +262,22 @@ func (s *Supervisor) applyAgentID(sess *sandboxSession, ev guest.Event, nowUTC t
 	}
 	sess.m.Agent.AgentSessionID = ev.AgentID
 	sess.m.Agent.IDSource = "hook"
-	sess.m.Agent.IDHistory = append(sess.m.Agent.IDHistory, host.IDEvent{ID: ev.AgentID, Source: ev.IDSource, At: nowUTC})
+	hist := append(sess.m.Agent.IDHistory, host.IDEvent{ID: ev.AgentID, Source: ev.IDSource, At: nowUTC})
+	if len(hist) > maxAgentIDHistory {
+		trimmed := make([]host.IDEvent, maxAgentIDHistory)
+		copy(trimmed, hist[len(hist)-maxAgentIDHistory:])
+		hist = trimmed
+	}
+	sess.m.Agent.IDHistory = hist
 	if sess.id == s.id {
 		s.dirty = true
 	} else {
 		sess.dirty = true
 	}
+	if !sess.lastAgentIDSave.IsZero() && now.Sub(sess.lastAgentIDSave) < agentIDSaveMinInterval {
+		return false
+	}
+	sess.lastAgentIDSave = now
 	return true
 }
 
@@ -365,42 +381,8 @@ func (s *Supervisor) applyGuestAlert(sess *sandboxSession, ev guest.Event, fx *e
 			ae.Turn = time.Duration(ev.TurnNS)
 			s.alerts.Notify(ae)
 		}
-		if s.shouldTriggerCheckpointLocked() {
-			s.cpWG.Add(1)
-			go s.runCheckpoint(ev.TurnNS)
-		}
+		s.scheduleCheckpointLocked(ev.TurnNS)
 	}
-}
-
-// applyGuestPorts records claimed listening ports. Caller holds s.mu.
-func (s *Supervisor) applyGuestPorts(ev guest.Event, nowUTC time.Time) {
-	if s.m.Guest == nil {
-		s.m.Guest = &host.GuestClaims{}
-	}
-	s.m.Guest.Ports = ev.Ports
-	s.m.Guest.UpdatedAt = nowUTC
-	s.dirty = true
-}
-
-// applyGuestMem records the guest's untrusted memory claim. Trusted host
-// cgroup memory limits and warnings remain authoritative. Caller holds s.mu.
-func (s *Supervisor) applyGuestMem(ev guest.Event, nowUTC time.Time) {
-	if s.ended {
-		return
-	}
-	if s.m.Guest == nil {
-		s.m.Guest = &host.GuestClaims{}
-	}
-	s.m.Guest.Mem = &host.GuestMemClaim{
-		Used:      ev.MemUsed,
-		Total:     ev.MemTotal,
-		Available: ev.MemAvailable,
-		AgentRSS:  ev.MemAgentRSS,
-		Overhead:  ev.MemOverhead,
-		OOMKills:  ev.OOMKills,
-	}
-	s.m.Guest.UpdatedAt = nowUTC
-	s.dirty = true
 }
 
 // applyGuestEnded records an agent exit reported by the untrusted guest as a

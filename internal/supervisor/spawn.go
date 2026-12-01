@@ -42,6 +42,7 @@ type sandboxSession struct {
 	setupLogBytes     int64
 	setupLogLines     int
 	setupLogTruncated bool
+	lastAgentIDSave   time.Time
 	acceptDone        chan struct{}
 }
 

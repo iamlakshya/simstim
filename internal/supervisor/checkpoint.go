@@ -73,11 +73,43 @@ func (s *Supervisor) checkpointLimitLocked() int {
 	return api.DefaultCheckpoints
 }
 
-// runCheckpoint takes one reflinked microvm disk checkpoint following
-// isolation spec 21.2 steps 1–6. Serialised with fork via s.forkMu.
-func (s *Supervisor) runCheckpoint(turnNS int64) {
-	defer s.cpWG.Done()
+// scheduleCheckpointLocked ensures at most one checkpoint goroutine is running
+// or queued behind s.forkMu at any time, coalescing repeated turn_done alerts.
+// Caller holds s.mu.
+func (s *Supervisor) scheduleCheckpointLocked(turnNS int64) {
+	if !s.shouldTriggerCheckpointLocked() {
+		return
+	}
+	if s.cpRunning {
+		s.cpPending = true
+		s.cpPendingTurnNS = turnNS
+		return
+	}
+	s.cpRunning = true
+	s.cpWG.Add(1)
+	go s.runCheckpointLoop(turnNS)
+}
 
+func (s *Supervisor) runCheckpointLoop(turnNS int64) {
+	defer s.cpWG.Done()
+	for {
+		s.runCheckpointOnce(turnNS)
+		s.mu.Lock()
+		if !s.cpPending || s.ended || s.stopping || s.cpClosed {
+			s.cpRunning = false
+			s.cpPending = false
+			s.mu.Unlock()
+			return
+		}
+		turnNS = s.cpPendingTurnNS
+		s.cpPending = false
+		s.mu.Unlock()
+	}
+}
+
+// runCheckpointOnce takes one reflinked microvm disk checkpoint following
+// isolation spec 21.2 steps 1–6. Serialised with fork via s.forkMu.
+func (s *Supervisor) runCheckpointOnce(turnNS int64) {
 	s.forkMu.Lock()
 	defer s.forkMu.Unlock()
 
