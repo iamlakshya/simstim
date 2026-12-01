@@ -103,9 +103,13 @@ func seedRepoOrigin(res *StartSessionResources) string {
 func (e *Engine) PrepareStartResources(ctx context.Context, h client.Host, settings client.Settings, opts StartResourceOptions, obs Observer) (*StartSessionResources, error) {
 	obs = SafeObserver(obs)
 	if opts.SeedDirty && len(opts.SeedDirs) == 0 {
+		hint := brand.Name + " new --seed . --seed-dirty"
+		if h.Name != "" {
+			hint = brand.Name + " new " + safeHostHintArg(h.Name) + " --seed . --seed-dirty"
+		}
 		return nil, &client.UserError{
 			Msg:  "--seed-dirty needs --seed",
-			Hint: brand.Name + " new " + h.Name + " --seed . --seed-dirty",
+			Hint: hint,
 			Code: "bad_flag",
 			Kind: client.KindUsage,
 		}
@@ -263,7 +267,7 @@ func (e *Engine) startWithResources(
 	if cc == nil || !cc.HasFeature(api.FeatureSFTP) || !cc.HasFeature(api.FeatureSeed) {
 		return nil, &client.UserError{
 			Msg:  "the helper on " + h.Name + " is too old for --copy and --seed",
-			Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
+			Hint: brand.Name + " host add " + safeHostHintArg(h.Name) + " (updates the helper)",
 			Code: "helper_old",
 		}
 	}

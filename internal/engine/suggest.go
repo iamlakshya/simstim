@@ -5,17 +5,25 @@ import (
 	"strings"
 )
 
-// suggestStrings returns at most three entries from known that typed may mean
+// NamedSuggestion is one candidate that a typed word may mean: its canonical
+// Name and every alias in Answers that it matches against
+// (docs/contributing/cli-spec.md 4.3).
+type NamedSuggestion struct {
+	Name    string
+	Answers []string
+}
+
+// SuggestNamed returns at most three entries from things that typed may mean
 // (docs/contributing/cli-spec.md 4.3). Case does not count. A word of one or
-// two runes matches only a prefix, and returns none when more than three match.
-// A longer word matches anything within one edit (up to four runes) or two
-// edits. Nearest matches come first, then alphabetical order.
-func suggestStrings(typed string, known []string) []string {
-	if len(known) == 0 {
-		return nil
-	}
+// two runes matches only a thing with an answer that starts with it, and when
+// more than three things match, it returns none. A longer word matches a thing
+// with an answer at most one edit away (for up to four runes) or two edits
+// away; when prefix is true it also matches any answer starting with typed.
+// Each thing counts once by its Name, ordered by nearest real edit distance,
+// then alphabetically.
+func SuggestNamed(typed string, things []NamedSuggestion, prefix bool) []string {
 	low := strings.ToLower(typed)
-	if low == "" {
+	if low == "" || len(things) == 0 {
 		return nil
 	}
 	runes := len([]rune(low))
@@ -29,12 +37,19 @@ func suggestStrings(typed string, known []string) []string {
 		dist int
 	}
 	var list []candidate
-	for _, k := range known {
-		lk := strings.ToLower(k)
-		d := editDistance(low, lk)
-		starts := strings.HasPrefix(lk, low)
-		if starts && short || !short && d <= most {
-			list = append(list, candidate{name: k, dist: d})
+	for _, t := range things {
+		best, near := -1, false
+		for _, a := range t.Answers {
+			la := strings.ToLower(a)
+			d := editDistance(low, la)
+			if best < 0 || d < best {
+				best = d
+			}
+			starts := strings.HasPrefix(la, low)
+			near = near || starts && (short || prefix) || !short && d <= most
+		}
+		if near {
+			list = append(list, candidate{name: t.Name, dist: best})
 		}
 	}
 	if short && len(list) > 3 {
@@ -46,11 +61,29 @@ func suggestStrings(typed string, known []string) []string {
 		}
 		return list[i].name < list[j].name
 	})
-	var out []string
+	out := make([]string, 0, min(len(list), 3))
 	for i := 0; i < len(list) && i < 3; i++ {
 		out = append(out, list[i].name)
 	}
 	return out
+}
+
+// SuggestStrings returns at most three entries from known that typed may mean
+// (docs/contributing/cli-spec.md 4.3) without aliases or long-word prefix
+// matching.
+func SuggestStrings(typed string, known []string) []string {
+	if len(known) == 0 {
+		return nil
+	}
+	things := make([]NamedSuggestion, len(known))
+	for i, k := range known {
+		things[i] = NamedSuggestion{Name: k, Answers: []string{k}}
+	}
+	return SuggestNamed(typed, things, false)
+}
+
+func suggestStrings(typed string, known []string) []string {
+	return SuggestStrings(typed, known)
 }
 
 // editDistance is the Levenshtein distance between a and b.

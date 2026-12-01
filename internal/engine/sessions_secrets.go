@@ -111,15 +111,6 @@ func (e *Engine) fetchSecretsAndSSHKeys(
 	return sshKeyNames, values, nil
 }
 
-// PromptTrustHost is the internal yes/no confirmation used when sending a
-// secret to an untrusted host on an interactive secret terminal.
-var PromptTrustHost = Prompt{
-	ID:         "session.trust_host",
-	AnswerKind: AnswerBool,
-	Default:    false,
-	Keep:       true,
-}
-
 func (e *Engine) ensureSecretGrant(
 	ctx context.Context,
 	settings client.Settings,
@@ -146,6 +137,7 @@ func (e *Engine) ensureSecretGrant(
 			"%s is not marked trusted. It would hold %s in memory, and its root could read it. Mark %s trusted?",
 			h.Name, strings.Join(ue.Secrets, ", "), h.Name,
 		),
+		Need:   fmt.Sprintf("a yes to mark %s trusted for %s", client.CleanLine(h.Name), strings.Join(ue.Secrets, ", ")),
 		Target: h.Name,
 		Detail: map[string]any{"host": h.Name, "secrets": ue.Secrets},
 	})

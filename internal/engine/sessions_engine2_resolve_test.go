@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -314,5 +315,95 @@ func TestShellAndUnwalledWarnOnCorruptConfigAndProbeFailure(t *testing.T) {
 	})
 	if perr == nil || a.WallFloor != "unknown" {
 		t.Fatalf("ApplyUnwalledDowngrade = (%v, floor=%q), want error and unknown floor", perr, a.WallFloor)
+	}
+}
+
+func TestSuggestNamedAndStringsPolicy(t *testing.T) {
+	t.Parallel()
+	things := []NamedSuggestion{
+		{Name: "attach", Answers: []string{"attach", "flip"}},
+		{Name: "status", Answers: []string{"status", "stat"}},
+		{Name: "start", Answers: []string{"start"}},
+		{Name: "stop", Answers: []string{"stop"}},
+		{Name: "show", Answers: []string{"show"}},
+	}
+	if got := SuggestNamed("flp", things, false); len(got) != 1 || got[0] != "attach" {
+		t.Fatalf("SuggestNamed(flp) = %v, want [attach]", got)
+	}
+	// Short 1-2 rune word with >3 prefix matches returns nil.
+	if got := SuggestNamed("s", things, true); len(got) != 0 {
+		t.Fatalf("SuggestNamed(s) = %v, want nil (>3 prefix matches)", got)
+	}
+	// Long-word prefix matching only when prefix=true.
+	if got := SuggestNamed("att", things, false); len(got) != 0 {
+		t.Fatalf("SuggestNamed(att, prefix=false) = %v, want nil", got)
+	}
+	if got := SuggestNamed("att", things, true); len(got) != 1 || got[0] != "attach" {
+		t.Fatalf("SuggestNamed(att, prefix=true) = %v, want [attach]", got)
+	}
+	if got := SuggestStrings("gvisro", []string{"none", "process", "gvisor", "microvm"}); len(got) != 1 || got[0] != "gvisor" {
+		t.Fatalf("SuggestStrings(gvisro) = %v, want [gvisor]", got)
+	}
+}
+
+func TestRegisteredSessionPromptsFolderCancelTryAndInvalidHostHints(t *testing.T) {
+	t.Parallel()
+	eng, _ := newIsolatedEngine(t)
+
+	// Session trust and runtime upgrade prompts are registered in Prompts() and
+	// carry Command, Field, AnswerKind, and Need.
+	for _, want := range []Prompt{PromptTrustHost, PromptUpgradeRuntime} {
+		got, ok := FindPrompt(want.ID)
+		if !ok || got != want || got.Command != "new" || got.Field == "" || !got.Keep {
+			t.Fatalf("FindPrompt(%q) = (%+v, %v), want registered Keep prompt on new", want.ID, got, ok)
+		}
+	}
+	var gotNeed string
+	var gotPromptID string
+	untrusted := client.Host{Name: "lab", Trusted: false}
+	settings := client.Settings{Secrets: map[string]any{"API_KEY": "echo sk"}}
+	_ = eng.ensureSecretGrant(context.Background(), settings, &untrusted, []string{"API_KEY"}, nil, true, FuncObserver{
+		OnAsk: func(_ context.Context, q Question) (Answer, error) {
+			gotPromptID = q.Prompt.ID
+			gotNeed = q.Need
+			return Answer{Confirmed: false}, nil
+		},
+	})
+	if gotPromptID != PromptTrustHost.ID || gotNeed == "" {
+		t.Fatalf("ensureSecretGrant question = (id=%q, need=%q), want %q with non-empty Need", gotPromptID, gotNeed, PromptTrustHost.ID)
+	}
+
+	// Folder-cancel error preserves bare CLI message and sets non-empty Try hint.
+	var args client.NewArgs
+	err := handleFolderAsk(context.Background(), "box", client.FolderQuestion{Folder: "/tmp/missing"}, &args, FuncObserver{
+		OnAsk: func(_ context.Context, _ Question) (Answer, error) {
+			return Answer{Confirmed: false}, nil
+		},
+	})
+	var ee *Error
+	if !errors.As(err, &ee) || ee.Kind != client.KindCancelled || ee.Message != "Cancelled. Nothing changed." {
+		t.Fatalf("folder cancel err = %#v, want cancelled with canonical message", err)
+	}
+	if ee.SchemaError().Try == "" {
+		t.Fatalf("folder cancel SchemaError().Try is empty: %+v", ee.SchemaError())
+	}
+
+	// Invalid and empty host names are suppressed / omitted in hints.
+	_, err = eng.PrepareStartResources(context.Background(), client.Host{Name: ""}, client.Settings{}, StartResourceOptions{SeedDirty: true}, nil)
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Hint != brand.Name+" new --seed . --seed-dirty" {
+		t.Fatalf("empty host hint = %q, want no double space", ue.Hint)
+	}
+	for _, badHost := range []string{"bad;rm -rf /", "-leading-dash", "has space"} {
+		_, err = eng.PrepareStartResources(context.Background(), client.Host{Name: badHost}, client.Settings{}, StartResourceOptions{SeedDirty: true}, nil)
+		if !errors.As(err, &ue) || strings.Contains(ue.Hint, badHost) || !strings.Contains(ue.Hint, "<host>") {
+			t.Fatalf("bad host %q leaked into hint: %q", badHost, ue.Hint)
+		}
+	}
+	if got := safeSessionAddrHint("bad;host", "abcd2345"); got != "<host>/<session>" {
+		t.Fatalf("safeSessionAddrHint(invalid host) = %q, want <host>/<session>", got)
+	}
+	if got := safeSessionAddrHint("my-vps", "abcd2345"); got != "my-vps/abcd2345" {
+		t.Fatalf("safeSessionAddrHint(valid) = %q, want my-vps/abcd2345", got)
 	}
 }

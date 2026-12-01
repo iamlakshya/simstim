@@ -110,7 +110,7 @@ func (e *Engine) StartUnwalledSession(ctx context.Context, req UnwalledSessionRe
 	if s != nil && (req.ValidateSessionID || clientConnOf(conn) != nil) && !api.ValidSessionID(s.ID) {
 		return nil, &client.UserError{
 			Msg:  fmt.Sprintf("%s answered with a session ID that is not one: %+q", req.Host.Name, client.CleanLine(s.ID)),
-			Hint: brand.Name + " host add " + client.ShellQuote(req.Host.Name) + " (reinstalls the helper)",
+			Hint: brand.Name + " host add " + safeHostHintArg(req.Host.Name) + " (reinstalls the helper)",
 			Code: "protocol",
 		}
 	}
@@ -297,7 +297,7 @@ func (e *Engine) StartAgentLogin(ctx context.Context, req AgentLoginRequest, obs
 	if !api.ValidSessionID(s.ID) {
 		return nil, &client.UserError{
 			Msg:  fmt.Sprintf("%s answered with a session ID that is not one: %+q", req.Host.Name, client.CleanLine(s.ID)),
-			Hint: brand.Name + " host add " + client.ShellQuote(req.Host.Name) + " (reinstalls the helper)",
+			Hint: brand.Name + " host add " + safeHostHintArg(req.Host.Name) + " (reinstalls the helper)",
 			Code: "protocol",
 		}
 	}

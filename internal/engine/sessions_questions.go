@@ -178,12 +178,7 @@ func handleFolderAsk(ctx context.Context, host string, q client.FolderQuestion, 
 		return err
 	}
 	if !ans.Confirmed {
-		return &Error{
-			Code:    "cancelled",
-			Kind:    client.KindCancelled,
-			Message: "Cancelled. Nothing changed.",
-			Err:     context.Canceled,
-		}
+		return cancelledError(context.Canceled)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

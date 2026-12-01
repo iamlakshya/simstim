@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -384,82 +383,14 @@ type named struct {
 	answers []string
 }
 
-// suggest returns at most three of things that typed may mean
-// (docs/contributing/cli-spec.md 4.3). Case does not count. A word of one
-// or two runes matches only a thing with a name that starts with it, and
-// when more than three things match, it gets none. A longer word matches a
-// thing with a name at most one edit away, for a word of four runes or
-// fewer, or two edits away. With prefix, it also matches a thing with a
-// name that starts with it. Each thing counts once, by its name. The
-// nearest come first, by the real edit distance, then in alphabetical
-// order.
+// suggest returns at most three of things that typed may mean, delegating to
+// engine.SuggestNamed so the cli-spec.md 4.3 policy lives in one place.
 func suggest(typed string, things []named, prefix bool) []string {
-	low := strings.ToLower(typed)
-	if low == "" {
-		return nil
+	items := make([]engine.NamedSuggestion, len(things))
+	for i, t := range things {
+		items[i] = engine.NamedSuggestion{Name: t.name, Answers: t.answers}
 	}
-	runes := len([]rune(low))
-	short := runes <= 2
-	most := 2
-	if runes <= 4 {
-		most = 1
-	}
-	type candidate struct {
-		name string
-		dist int
-	}
-	var list []candidate
-	for _, t := range things {
-		best, near := -1, false
-		for _, a := range t.answers {
-			la := strings.ToLower(a)
-			d := distance(low, la)
-			if best < 0 || d < best {
-				best = d
-			}
-			starts := strings.HasPrefix(la, low)
-			near = near || starts && (short || prefix) || !short && d <= most
-		}
-		if near {
-			list = append(list, candidate{t.name, best})
-		}
-	}
-	if short && len(list) > 3 {
-		return nil
-	}
-	sort.Slice(list, func(i, j int) bool {
-		if list[i].dist != list[j].dist {
-			return list[i].dist < list[j].dist
-		}
-		return list[i].name < list[j].name
-	})
-	var out []string
-	for i := 0; i < len(list) && i < 3; i++ {
-		out = append(out, list[i].name)
-	}
-	return out
-}
-
-// distance is the Levenshtein distance between a and b.
-func distance(a, b string) int {
-	ra, rb := []rune(a), []rune(b)
-	prev := make([]int, len(rb)+1)
-	cur := make([]int, len(rb)+1)
-	for j := range prev {
-		prev[j] = j
-	}
-	for i := 1; i <= len(ra); i++ {
-		cur[0] = i
-		for j := 1; j <= len(rb); j++ {
-			cost := 1
-			if ra[i-1] == rb[j-1] {
-				cost = 0
-			}
-			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
-		}
-		prev, cur = cur, prev
-	}
-	return prev[len(rb)]
+	return engine.SuggestNamed(typed, items, prefix)
 }
 
 // suggestName gives the suggestions for an unknown name, such as a host's,

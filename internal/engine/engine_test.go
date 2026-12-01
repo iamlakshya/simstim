@@ -181,7 +181,7 @@ func TestPromptTableIntegrity(t *testing.T) {
 			t.Errorf("duplicate prompt ID %q", p.ID)
 		}
 		seenID[p.ID] = true
-		if p.Command == "" || p.Flag == "" {
+		if p.Command == "" || (p.Flag == "" && !p.Keep) {
 			t.Errorf("prompt %q missing Command or Flag: %+v", p.ID, p)
 		}
 		if !snake.MatchString(p.Field) {

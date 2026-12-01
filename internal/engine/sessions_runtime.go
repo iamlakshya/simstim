@@ -10,15 +10,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
-// PromptUpgradeRuntime is the yes/no confirmation used on shared hosts before
-// installing missing runtime files on use.
-var PromptUpgradeRuntime = Prompt{
-	ID:         "session.upgrade_runtime",
-	AnswerKind: AnswerBool,
-	Default:    false,
-	Keep:       true,
-}
-
 func (e *Engine) upgradeRuntimeOnStart(
 	ctx context.Context,
 	conn *client.Conn,
@@ -49,6 +40,7 @@ func (e *Engine) upgradeRuntimeOnStart(
 			ans, err := SafeObserver(obs).Ask(ctx, Question{
 				Prompt: PromptUpgradeRuntime,
 				Text:   fmt.Sprintf("Install %d updated runtime file%s on shared host %s?", len(missing), suffix, h.Name),
+				Need:   fmt.Sprintf("a yes to install %d updated runtime file%s on shared host %s", len(missing), suffix, client.CleanLine(h.Name)),
 				Target: h.Name,
 				Detail: map[string]any{"host": h.Name, "missing_count": len(missing)},
 			})

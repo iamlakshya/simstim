@@ -9,6 +9,8 @@ type Prompt struct {
 	// Command is the CLI command path that asks, such as "host add".
 	Command string
 	// Flag is the CLI flag that answers the question, such as "--yes" or "-y".
+	// Empty only for interactive-only Keep prompts that have "None" in the
+	// prompt table of docs/contributing/cli-spec.md 6.2.
 	Flag string
 	// Field is the API / JSON-RPC / MCP request field that answers the question.
 	Field string
@@ -35,6 +37,8 @@ var (
 	PromptSetupScript           = Prompt{ID: "new.setup_script", Command: "new", Flag: "--setup-script", Field: "setup_script", AnswerKind: AnswerBool, Keep: true}
 	PromptRepoGrants            = Prompt{ID: "new.allow", Command: "new", Flag: "--allow", Field: "allow", AnswerKind: AnswerList, Keep: true}
 	PromptAllowWake             = Prompt{ID: "new.allow_wake", Command: "new", Flag: "--allow-wake", Field: "allow_wake", AnswerKind: AnswerBool}
+	PromptTrustHost             = Prompt{ID: "session.trust_host", Command: "new", Flag: "", Field: "trust_host", AnswerKind: AnswerBool, Default: false, Keep: true}
+	PromptUpgradeRuntime        = Prompt{ID: "session.upgrade_runtime", Command: "new", Flag: "", Field: "upgrade_runtime", AnswerKind: AnswerBool, Default: false, Keep: true}
 	PromptFix                   = Prompt{ID: "doctor.fix", Command: "doctor", Flag: "-y", Field: "confirm_fixes", AnswerKind: AnswerBool}
 	PromptHostFix               = Prompt{ID: "host.doctor.fix", Command: "host doctor", Flag: "-y", Field: "confirm_fixes", AnswerKind: AnswerBool}
 	PromptDestroy               = Prompt{ID: "host.destroy.confirm", Command: "host destroy", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
@@ -70,6 +74,8 @@ var promptTable = []Prompt{
 	PromptSetupScript,
 	PromptRepoGrants,
 	PromptAllowWake,
+	PromptTrustHost,
+	PromptUpgradeRuntime,
 	PromptFix,
 	PromptHostFix,
 	PromptDestroy,

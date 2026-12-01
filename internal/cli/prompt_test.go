@@ -250,16 +250,22 @@ func TestEveryPromptHasARow(t *testing.T) {
 			t.Errorf("%q: no such command", q.Command)
 			continue
 		}
-		var f string
-		if strings.HasPrefix(q.Flag, "--") {
-			if cmd.Flags().Lookup(strings.TrimPrefix(q.Flag, "--")) != nil {
+		if q.Flag == "" {
+			if !q.Keep {
+				t.Errorf("%s (%s): empty Flag is allowed only for Keep prompts", q.Command, q.ID)
+			}
+		} else {
+			var f string
+			if strings.HasPrefix(q.Flag, "--") {
+				if cmd.Flags().Lookup(strings.TrimPrefix(q.Flag, "--")) != nil {
+					f = q.Flag
+				}
+			} else if fl := cmd.Flags().ShorthandLookup(strings.TrimPrefix(q.Flag, "-")); fl != nil {
 				f = q.Flag
 			}
-		} else if fl := cmd.Flags().ShorthandLookup(strings.TrimPrefix(q.Flag, "-")); fl != nil {
-			f = q.Flag
-		}
-		if f == "" {
-			t.Errorf("%s: no flag %s", q.Command, q.Flag)
+			if f == "" {
+				t.Errorf("%s: no flag %s", q.Command, q.Flag)
+			}
 		}
 		found := false
 		for _, r := range rows {
@@ -273,12 +279,18 @@ func TestEveryPromptHasARow(t *testing.T) {
 					names = true
 				}
 			}
-			if names && strings.Contains(cells[4], q.Flag) && strings.Contains(cells[5], map[bool]string{true: "Keep", false: "Fail"}[q.Keep]) {
+			flagMatch := strings.Contains(cells[4], q.Flag)
+			inputOffMatch := strings.Contains(cells[5], map[bool]string{true: "Keep", false: "Fail"}[q.Keep])
+			if q.Flag == "" {
+				flagMatch = strings.Contains(cells[4], "None")
+				inputOffMatch = strings.Contains(cells[5], "Keep") || strings.Contains(cells[5], "Refuse")
+			}
+			if names && flagMatch && inputOffMatch {
 				found = true
 			}
 		}
 		if !found {
-			t.Errorf("the prompt table of cli-spec 6.2 has no row for %s with %s and %q", q.Command, q.Flag, map[bool]string{true: "Keep", false: "Fail"}[q.Keep])
+			t.Errorf("the prompt table of cli-spec 6.2 has no row for %s with %q and %q", q.Command, q.Flag, map[bool]string{true: "Keep", false: "Fail"}[q.Keep])
 		}
 	}
 }
