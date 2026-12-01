@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -221,4 +223,133 @@ func TestGoIndexMirrorMalformedRecordAndOversizedPageFailClosed(t *testing.T) {
 			t.Fatalf("windowStart advanced on failed refresh: got %v, want %v", gotStart, origStart)
 		}
 	})
+}
+
+func TestGoIndexMirrorSerializedSeedPruningAndTruncation(t *testing.T) {
+	var curNow atomic.Int64
+	baseNow := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	curNow.Store(baseNow.UnixNano())
+	nowFn := func() time.Time { return time.Unix(0, curNow.Load()).UTC() }
+
+	var seedHits atomic.Int64
+	seedStarted := make(chan struct{})
+	releaseSeed := make(chan struct{})
+	var seedOnce sync.Once
+
+	idxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/index" {
+			n := seedHits.Add(1)
+			if n == 1 {
+				seedOnce.Do(func() { close(seedStarted) })
+				<-releaseSeed
+				_, _ = fmt.Fprintf(w, `{"Path":"example.com/recent","Version":"v1.0.0","Timestamp":"%s"}`+"\n",
+					baseNow.Add(-24*time.Hour).Format(time.RFC3339Nano))
+				return
+			}
+			// Subsequent refreshes return no new entries.
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer idxSrv.Close()
+
+	m := NewGoIndexMirror(GoIndexOptions{
+		Transport:       idxSrv.Client().Transport,
+		IndexBaseURL:    idxSrv.URL,
+		ProxyBaseURL:    idxSrv.URL,
+		Now:             nowFn,
+		LookupTimeout:   5 * time.Second,
+		RefreshInterval: time.Hour,
+	})
+	defer m.Close()
+
+	// 1. Concurrent first Go downloads serialize seeding -> exactly 1 index walk.
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, tooYoung, err := m.Check(ctx, "example.com/recent", "example.com/recent", "v1.0.0", "v1.0.0", 7*24*time.Hour)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if !tooYoung {
+				errs <- fmt.Errorf("expected tooYoung=true for 1-day-old module")
+			}
+		}()
+	}
+	select {
+	case <-seedStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial seed request")
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(releaseSeed)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Check error: %v", err)
+	}
+	if got := seedHits.Load(); got != 1 {
+		t.Fatalf("concurrent seed hits = %d, want 1", got)
+	}
+
+	// 2. Advancing now by 10 days and running refreshOnce prunes expired entries
+	// and advances windowStart.
+	key := goIndexKey("example.com/recent", "v1.0.0")
+	if _, ok := m.lookup(key); !ok {
+		t.Fatal("expected example.com/recent to be present before pruning")
+	}
+	later := baseNow.Add(10 * 24 * time.Hour)
+	curNow.Store(later.UnixNano())
+	m.refreshOnce(context.Background())
+	if _, ok := m.lookup(key); ok {
+		t.Fatal("expected expired Go index entry to be pruned after now advanced by 10 days")
+	}
+	m.mu.Lock()
+	ws := m.windowStart
+	m.mu.Unlock()
+	if wantWS := later.Add(-7 * 24 * time.Hour); !ws.Equal(wantWS) {
+		t.Fatalf("windowStart after refreshOnce = %v, want %v", ws, wantWS)
+	}
+
+	// 3. Exhausting maxPages returns an explicit truncation error and does not mark seeded.
+	var pageNum atomic.Int64
+	truncSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := pageNum.Add(1)
+		t0 := baseNow.Add(time.Duration(p) * time.Minute)
+		for i := range goIndexPageLimit {
+			_, _ = fmt.Fprintf(w, `{"Path":"example.com/p%d/m%d","Version":"v1.0.0","Timestamp":"%s"}`+"\n",
+				p, i, t0.Add(time.Duration(i)*time.Millisecond).Format(time.RFC3339Nano))
+		}
+	}))
+	defer truncSrv.Close()
+
+	mTrunc := NewGoIndexMirror(GoIndexOptions{
+		Transport:     truncSrv.Client().Transport,
+		IndexBaseURL:  truncSrv.URL,
+		ProxyBaseURL:  truncSrv.URL,
+		Now:           func() time.Time { return baseNow },
+		LookupTimeout: 5 * time.Second,
+	})
+	mTrunc.maxSeedPages = 2
+	defer mTrunc.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := mTrunc.ensureSeeded(ctx, 7*24*time.Hour); err == nil || !strings.Contains(err.Error(), "truncated") {
+		t.Fatalf("ensureSeeded on truncated feed = %v, want truncation error", err)
+	}
+	mTrunc.mu.Lock()
+	wasSeeded := mTrunc.seeded
+	mTrunc.mu.Unlock()
+	if wasSeeded {
+		t.Fatal("mirror marked seeded=true despite hitting maxPages truncation")
+	}
 }
