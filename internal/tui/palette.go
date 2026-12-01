@@ -2,9 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -13,7 +10,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -145,11 +141,49 @@ func (m *Model) runCommand(c *command) tea.Cmd {
 	return c.run(m)
 }
 
-// commands is the registry. It is built in init, because its commands open
-// the palette, which reads the registry.
-var commands []*command
+// cmds returns this model's effective command registry.
+func (m *Model) cmds() []*command {
+	if m.commands == nil {
+		m.commands = withKeymap(registry(), m.settings.Keymap)
+	}
+	return m.commands
+}
 
-func init() { commands = registry() }
+// cmdKey returns the display name of the first effective key bound to command
+// name in this model's keymap, or "" when the command is unbound.
+func (m *Model) cmdKey(name string) string {
+	for _, c := range m.cmds() {
+		if c.name() != name {
+			continue
+		}
+		for _, b := range c.keys {
+			if c.applies(m, b) {
+				return keyName(b.key)
+			}
+		}
+		if len(c.keys) > 0 {
+			return keyName(c.keys[0].key)
+		}
+		return ""
+	}
+	return ""
+}
+
+func (m *Model) cmdMatches(name, ks string) bool {
+	for _, c := range m.cmds() {
+		if c.name() == name {
+			return c.matches(m, ks)
+		}
+	}
+	return false
+}
+
+func (m *Model) appendCmdHint(hs []hint, name, desc string) []hint {
+	if k := m.cmdKey(name); k != "" {
+		return append(hs, hint{k, desc})
+	}
+	return hs
+}
 
 func registry() []*command {
 	needSession := func(m *Model) string {
@@ -285,7 +319,7 @@ func (p *palette) items(m *Model) []paletteItem {
 		score, order int
 	}
 	var list []scored
-	for i, c := range commands {
+	for i, c := range m.cmds() {
 		if c.hidden {
 			continue
 		}
@@ -309,8 +343,9 @@ func (p *palette) paste(s string) { p.in.insert(s); p.sel = 0 }
 
 func (p *palette) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 	items := p.items(m)
-	switch k.String() {
-	case "esc", "ctrl+o":
+	ks := k.String()
+	switch ks {
+	case "esc":
 		m.modal = nil
 	case "up", "ctrl+p":
 		p.sel = max(p.sel-1, 0)
@@ -327,6 +362,10 @@ func (p *palette) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		m.modal = nil
 		return it.c.run(m)
 	default:
+		if m.cmdMatches("view: commands", ks) {
+			m.modal = nil
+			return nil
+		}
 		if p.in.key(k) {
 			p.sel, p.top = 0, 0
 		}
@@ -388,7 +427,7 @@ func (m *Model) helpItems() [][2]string {
 			items = append(items, [2]string{"esc", "back to hosts"})
 		}
 	}
-	for _, c := range commands {
+	for _, c := range m.cmds() {
 		// The sheet leaves out its own key: it is open already.
 		if c.hidden || len(m.hosts) == 0 && !c.firstRun || c.name() == "view: shortcuts" {
 			continue
@@ -408,7 +447,10 @@ func (m *Model) helpItems() [][2]string {
 		}
 		items = append(items, [2]string{strings.Join(keys, " "), words})
 	}
-	return append(items, [2]string{"ctrl+o", "commands"}, [2]string{"ctrl+c ctrl+c", "quit"})
+	if k := m.cmdKey("view: commands"); k != "" {
+		items = append(items, [2]string{k, "commands"})
+	}
+	return append(items, [2]string{"ctrl+c ctrl+c", "quit"})
 }
 
 // helpLines lays the keys out in two columns, or one when narrow.
@@ -440,47 +482,4 @@ func (m *Model) helpLines(cw int) []string {
 		out = append(out, l)
 	}
 	return out
-}
-
-// Settings open in $EDITOR.
-
-type editorDoneMsg struct{ err error }
-
-func (m *Model) openSettings() tea.Cmd {
-	path := filepath.Join(client.ConfigDir(), "config.toml")
-	editor := os.Getenv("VISUAL")
-	if editor == "" {
-		editor = os.Getenv("EDITOR")
-	}
-	if editor == "" {
-		editor = "vi"
-	}
-	argv := strings.Fields(editor)
-	if len(argv) == 0 {
-		return m.toastErr(&client.UserError{
-			Msg:  "the editor command is empty",
-			Hint: "Set $EDITOR or $VISUAL to an editor command.",
-			Code: "editor_failed",
-		})
-	}
-	ctx := m.ctx
-	x := &funcExec{run: func(in, out *os.File) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return fmt.Errorf("make %s: %w", filepath.Dir(path), err)
-		}
-		// The user's own editor, from their $VISUAL or $EDITOR; no timeout,
-		// since they edit for as long as they like.
-		cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], path)...) //nolint:gosec // G702: see above
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, os.Stderr
-		return cmd.Run()
-	}}
-	return m.execWithInput(x, func(err error) tea.Msg {
-		if err != nil {
-			err = &client.UserError{Msg: "the editor failed: " + err.Error(), Hint: "Set $EDITOR, or edit " + path + " by hand.", Code: "editor_failed"}
-		}
-		return editorDoneMsg{err: err}
-	})
 }

@@ -111,6 +111,12 @@ func (m *Model) runPendingAttach(ctx context.Context, in, out *os.File, stuck bo
 	if stuck {
 		return nil, stuckLauncherAttachError(pa)
 	}
+	if pa.save != nil {
+		pa.save()
+	}
+	if fresh, warn := readBackendSettings(m.be); warn == "" {
+		pa.opts.Settings = fresh
+	}
 	pa.opts.In, pa.opts.Out = in, out
 	res, err := m.be.Attach(ctx, pa.opts)
 	if ctx.Err() != nil {

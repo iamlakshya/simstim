@@ -216,7 +216,7 @@ func TestEndedSessionSaysWhyAndWhatNext(t *testing.T) {
 	if len(hs.be.attached) != 0 {
 		t.Fatalf("attached to an agent that has ended: %+v", hs.be.attached)
 	}
-	for _, c := range commands {
+	for _, c := range hs.m.cmds() {
 		if n := c.name(); (n == "session: attach" || n == "session: copy attach command") && c.reason(hs.m) != agentEnded {
 			t.Errorf("the palette offers %q: %q", n, c.reason(hs.m))
 		}
@@ -266,7 +266,7 @@ func TestLostSessionOffersResumeAndRestore(t *testing.T) {
 		if strings.Contains(out, "peek") {
 			t.Errorf("the keys offer a peek without a holder:\n%s", out)
 		}
-		for _, cmd := range commands {
+		for _, cmd := range hs.m.cmds() {
 			if cmd.name() == "session: peek" && cmd.reason(hs.m) == "" {
 				t.Error("the palette offers a peek without a holder")
 			}

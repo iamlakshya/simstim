@@ -289,6 +289,7 @@ func (f *funcExec) runWithContext(ctx context.Context) (err error) {
 type pendingAttach struct {
 	opts           client.AttachOptions
 	host, id, name string
+	save           func()
 }
 
 type resumedModel struct {
@@ -324,11 +325,13 @@ func (m *Model) attachTo(h *hostConn, id, name string) tea.Cmd {
 		return func() { sessions(); be.RememberLast(host, id, name) }
 	}(save)
 	if m.handoff {
-		save()
-		m.pendingAttach = &pendingAttach{opts: o, host: host, id: id, name: name}
+		m.pendingAttach = &pendingAttach{opts: o, host: host, id: id, name: name, save: save}
 		return tea.Batch(warnCmd, m.quitForHandoff())
 	}
 	x := &funcExec{run: func(in, out *os.File) error {
+		if fresh, warn := readBackendSettings(be); warn == "" {
+			o.Settings = fresh
+		}
 		o.In, o.Out = in, out
 		res, aerr = be.Attach(ctx, o)
 		return nil

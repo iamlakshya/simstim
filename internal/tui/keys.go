@@ -42,16 +42,16 @@ func (m *Model) onKey(k tea.KeyPressMsg) tea.Cmd {
 	if len(m.hosts) == 0 && ks == "enter" {
 		return m.openGuide() // the welcome's first key
 	}
+	for _, c := range m.cmds() {
+		if c.matches(m, ks) {
+			return m.runCommand(c)
+		}
+	}
 	if len(m.hosts) > 0 && len(ks) == 1 && ks >= "1" && ks <= "9" {
 		return m.quickOpen(int(ks[0] - '0'))
 	}
 	if len(m.hosts) > 0 && m.navKey(ks) {
 		return nil
-	}
-	for _, c := range commands {
-		if c.matches(m, ks) {
-			return m.runCommand(c)
-		}
 	}
 	return nil
 }

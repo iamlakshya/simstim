@@ -120,17 +120,6 @@ func endWhy(s client.Session) string {
 	}
 }
 
-// commandKey returns the active display key for a launcher command from the
-// effective keymap, or "" when the command is unbound.
-func (m *Model) commandKey(name string) string {
-	for _, c := range commands {
-		if c.name() == name {
-			return c.keyLabel()
-		}
-	}
-	return ""
-}
-
 // endHint is the step to try after an agent ended as e says, as the
 // launcher shows it, or "". After the memory cap stopped the agent, it is
 // the active resume key (when bound) and a runnable help command for a
@@ -140,7 +129,7 @@ func (m *Model) endHint(e *proto.Ended) string {
 	if e == nil || !e.OOM {
 		return ""
 	}
-	if rk := m.commandKey("session: resume"); rk != "" {
+	if rk := m.cmdKey("session: resume"); rk != "" {
 		return "Press " + rk + " to resume, or run " + brand.Name + " resume --help."
 	}
 	return "Run " + brand.Name + " resume --help for a bigger cap."
@@ -154,34 +143,43 @@ func (m *Model) endHint(e *proto.Ended) string {
 // when the user quit the agent, where a delete is more likely. Unbound
 // commands are omitted.
 func (m *Model) endedSteps(h *hostConn, s client.Session) []hint {
-	var resume, del []hint
-	if rk := m.commandKey("session: resume"); rk != "" {
-		resume = []hint{{rk, "resume"}}
+	var resume, del, attach hint
+	if k := m.cmdKey("session: resume"); k != "" {
+		resume = hint{k, "resume"}
 	}
-	if dk := m.commandKey("session: delete"); dk != "" {
-		del = []hint{{dk, "delete"}}
+	if k := m.cmdKey("session: delete"); k != "" {
+		del = hint{k, "delete"}
+	}
+	if k := m.cmdKey("session: attach"); k != "" {
+		attach = hint{k, "wake"}
 	}
 	var out []hint
+	add := func(x hint) {
+		if x.key != "" {
+			out = append(out, x)
+		}
+	}
 	switch {
 	case s.State == api.StateStopped:
-		out = append(out, hint{"enter", "wake"})
-		return append(out, del...)
+		add(attach)
+		add(del)
 	case s.State == api.StateLost:
 		// The resume acts on this session, with one key. It also fetches
 		// the session's secrets again, which a restore cannot, and it works
 		// after restore has used its tries. The restore command brings back
 		// every session that a host restart stopped, so it follows. A
 		// delete would remove the session's ID, which both need.
-		out = append(out, resume...)
+		add(resume)
 		out = append(out, hint{glyphNext, restoreCommand(h)})
-		return append(out, del...)
+		add(del)
 	case client.CleanExit(s):
-		out = append(out, del...)
-		return append(out, resume...)
+		add(del)
+		add(resume)
 	default:
-		out = append(out, resume...)
-		return append(out, del...)
+		add(resume)
+		add(del)
 	}
+	return out
 }
 
 // restoreCommand brings back the sessions on h that lost their holder.
@@ -205,26 +203,23 @@ func stepText(st hint) string {
 // key takes the command's place among the steps.
 func (m *Model) endedHints(h *hostConn, s client.Session) []hint {
 	var hs []hint
+	enterKey := m.cmdKey("session: attach")
 	for _, st := range m.endedSteps(h, s) {
 		switch {
 		case st.key != glyphNext:
 			hs = append(hs, st)
-		case s.State == api.StateLost:
-			hs = append(hs, hint{"enter", "how to restore"})
+		case s.State == api.StateLost && enterKey != "":
+			hs = append(hs, hint{enterKey, "how to restore"})
 		}
 	}
-	if s.Alive {
-		hs = append(hs, hint{"enter", "peek"})
+	if s.Alive && enterKey != "" {
+		hs = append(hs, hint{enterKey, "peek"})
 	}
 	// Rename still works, but it is rare on an agent that has ended, so it
 	// gives its place to the commands.
 	hs = append(hs, hint{"esc", "hosts"})
-	if ck := m.commandKey("view: commands"); ck != "" {
-		hs = append(hs, hint{ck, "commands"})
-	}
-	if sk := m.commandKey("view: shortcuts"); sk != "" {
-		hs = append(hs, hint{sk, "keys"})
-	}
+	hs = m.appendCmdHint(hs, "view: commands", "commands")
+	hs = m.appendCmdHint(hs, "view: shortcuts", "keys")
 	return hs
 }
 
@@ -262,7 +257,7 @@ func (m *Model) openEnded(h *hostConn, s client.Session) tea.Cmd {
 		hint = restoreCommand(h)
 	default:
 		text += ", and its holder has stopped"
-		rk, dk := m.commandKey("session: resume"), m.commandKey("session: delete")
+		rk, dk := m.cmdKey("session: resume"), m.cmdKey("session: delete")
 		switch {
 		case rk != "" && dk != "":
 			hint = "Press " + rk + " to resume it, or " + dk + " to delete it."

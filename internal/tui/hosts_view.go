@@ -12,10 +12,16 @@ import (
 // Hosts.
 
 func (m *Model) hostsView(cw int) listView {
+	hints := make([]hint, 0, 5)
+	hints = m.appendCmdHint(hints, "host: open", "open")
+	hints = append(hints, hint{"1–9", "jump"})
+	hints = m.appendCmdHint(hints, "host: add", "add host")
+	hints = m.appendCmdHint(hints, "view: commands", "commands")
+	hints = m.appendCmdHint(hints, "view: shortcuts", "keys")
 	v := listView{
 		crumb: sFaint.Render("hosts"),
 		facts: m.needFacts(sFaint.Render(plural(len(m.hosts), "host", "hosts"))),
-		hints: []hint{{"enter", "open"}, {"1–9", "jump"}, {"a", "add host"}, {"ctrl+o", "commands"}, {"?", "keys"}},
+		hints: hints,
 	}
 	vh := m.visibleHosts()
 	nameW := 8

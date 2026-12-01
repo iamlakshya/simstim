@@ -235,7 +235,14 @@ func nameWithSSHSegs(name string, w int, st, sshSt lipgloss.Style, q string) []s
 // Sessions.
 
 func (m *Model) sessionsView(cw int) listView {
-	v := listView{hints: []hint{{"enter", "attach"}, {"space", "peek"}, {"r", "rename"}, {"esc", "hosts"}, {"ctrl+o", "commands"}, {"?", "keys"}}}
+	hints := make([]hint, 0, 6)
+	hints = m.appendCmdHint(hints, "session: attach", "attach")
+	hints = m.appendCmdHint(hints, "session: peek", "peek")
+	hints = m.appendCmdHint(hints, "session: rename", "rename")
+	hints = append(hints, hint{"esc", "hosts"})
+	hints = m.appendCmdHint(hints, "view: commands", "commands")
+	hints = m.appendCmdHint(hints, "view: shortcuts", "keys")
+	v := listView{hints: hints}
 	h := m.selectedHost()
 	if h == nil {
 		v.crumb, v.facts = sFaint.Render("all sessions"), m.needFacts(sFaint.Render(plural(len(m.hosts), "host", "hosts")))
@@ -246,10 +253,17 @@ func (m *Model) sessionsView(cw int) listView {
 	rows := m.rows()
 	if sessionRows(rows) == 0 {
 		// With no session to act on, offer only what works here.
-		v.hints = []hint{{"n", "new session"}, {"esc", "hosts"}, {"ctrl+o", "commands"}, {"?", "keys"}}
+		emptyHints := make([]hint, 0, 4)
 		if h != nil && (h.status == stOffline || h.status == stFailed) {
-			v.hints = []hint{{"esc", "hosts"}, {"i", "details"}, {"ctrl+o", "commands"}, {"?", "keys"}}
+			emptyHints = append(emptyHints, hint{"esc", "hosts"})
+			emptyHints = m.appendCmdHint(emptyHints, "host: details", "details")
+		} else {
+			emptyHints = m.appendCmdHint(emptyHints, "session: new", "new session")
+			emptyHints = append(emptyHints, hint{"esc", "hosts"})
 		}
+		emptyHints = m.appendCmdHint(emptyHints, "view: commands", "commands")
+		emptyHints = m.appendCmdHint(emptyHints, "view: shortcuts", "keys")
+		v.hints = emptyHints
 		for _, l := range m.emptyState(cw - 2) {
 			v.rows = append(v.rows, "  "+l)
 		}
@@ -454,41 +468,4 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 		seg{fitRight(fmtAge(m.now().Sub(since(s))), colAge), sFaint}, seg{"  ", sPlain},
 		seg{m.trace(r.key(), traceSt), sPlain})
 	return listRow(selected, segs...)
-}
-
-// emptyState explains an empty sessions list, and what to do next.
-func (m *Model) emptyState(cw int) []string {
-	h := m.selectedHost()
-	if h == nil {
-		loaded, connecting := false, false
-		for _, x := range m.hosts {
-			loaded = loaded || x.loaded
-			connecting = connecting || x.status == stConnecting
-		}
-		var out []string
-		switch {
-		case loaded && m.hideExited:
-			out = append(out, sFaint.Render("No running sessions."), "", keyHint(optKey+"+e", "show ended sessions"))
-		case loaded:
-			out = append(out, sFaint.Render("No sessions yet."), "", keyHint("esc", "pick a host, then n for a new session"))
-		case connecting:
-			out = append(out, sAccent.Render(m.spinner())+" "+m.shimmer("Connecting…"))
-		}
-		for _, x := range m.hosts {
-			if x.status == stOffline || x.status == stFailed {
-				out = append(out, sFaint.Render(trunc(glyphOffline+" "+x.name()+" is offline.", cw)))
-			}
-		}
-		return out
-	}
-	switch {
-	case h.status == stOffline || h.status == stFailed:
-		return m.hostError(h, cw)
-	case !h.loaded:
-		return []string{sAccent.Render(m.spinner()) + " " + m.shimmer(trunc("Connecting to "+h.name()+"…", cw-2))}
-	case len(h.sessions) > 0 && m.hideExited:
-		return []string{sFaint.Render("No running sessions."), "", keyHint(optKey+"+e", "show ended sessions")}
-	default:
-		return []string{sFaint.Render(trunc("No sessions on "+h.name()+" yet.", cw)), "", keyHint("n", "start one from a single line, like: claude ~/src/app")}
-	}
 }

@@ -59,7 +59,7 @@ func (m *Model) applySettings(s client.Settings, warn string, seq uint64) tea.Cm
 	}
 	oldMotion := m.settings.UI.Motion
 	m.settings = s
-	commands = withKeymap(registry(), m.settings.Keymap)
+	m.commands = withKeymap(registry(), m.settings.Keymap)
 	if oldMotion != "" && s.UI.Motion != oldMotion {
 		m.motion = motionOn(s.UI.Motion, os.Getenv)
 	}
@@ -84,12 +84,9 @@ func (m *Model) reloadSettingsCmd() tea.Cmd {
 	})
 }
 
-// refreshSettings re-reads config.toml synchronously before an action that
-// uses settings (attach, start, resume), applying any good update or warning
-// once while keeping the previous good settings on error.
+// refreshSettings returns the model's current settings immediately and
+// schedules an asynchronous reload of config.toml so Update never blocks on
+// disk I/O.
 func (m *Model) refreshSettings() (client.Settings, tea.Cmd) {
-	seq := m.nextSettingsSeq()
-	s, warn := readBackendSettings(m.be)
-	cmd := m.applySettings(s, warn, seq)
-	return m.settings, cmd
+	return m.settings, m.reloadSettingsCmd()
 }

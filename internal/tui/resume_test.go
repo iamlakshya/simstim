@@ -52,7 +52,7 @@ func TestResumeNeedsAnEndedAgent(t *testing.T) {
 	if calls := resumeCalls(hs.be); len(calls) != 0 {
 		t.Fatalf("resumed a live agent: %q", calls)
 	}
-	for _, c := range commands {
+	for _, c := range hs.m.cmds() {
 		if c.name() != "session: resume" {
 			continue
 		}

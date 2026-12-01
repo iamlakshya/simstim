@@ -271,7 +271,17 @@ func (m *Model) askFolders() tea.Cmd {
 func (m *Model) promptLine(w int) string {
 	p := m.prompt
 	if p == nil {
-		return sFaint.Render(glyphPrompt + " / search every host" + sep + "n start a session")
+		var parts []string
+		if k := m.cmdKey("view: search"); k != "" {
+			parts = append(parts, k+" search every host")
+		}
+		if k := m.cmdKey("session: new"); k != "" {
+			parts = append(parts, k+" start a session")
+		}
+		if len(parts) == 0 {
+			return sFaint.Render(glyphPrompt)
+		}
+		return sFaint.Render(glyphPrompt + " " + strings.Join(parts, sep))
 	}
 	label := "search"
 	if p.mode == promptNew {

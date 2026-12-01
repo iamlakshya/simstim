@@ -50,6 +50,7 @@ type Model struct {
 	be          Backend
 	eng         *engine.Engine
 	settings    client.Settings
+	commands    []*command
 	settingsSeq uint64
 	configWarn  string
 	now         func() time.Time
@@ -181,7 +182,7 @@ func New(ctx context.Context, be Backend, o Options) *Model {
 	if m.configWarn == "" {
 		m.configWarn = oldKeymapWarning(m.settings.Keymap)
 	}
-	commands = withKeymap(registry(), m.settings.Keymap)
+	m.commands = withKeymap(registry(), m.settings.Keymap)
 	hosts, err := be.LoadHosts(ctx)
 	m.loadErr = err
 	m.defaultHost = be.DefaultHost()
@@ -418,6 +419,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onAutoPlaced(msg)
 	case shellOpenedMsg:
 		return m.onShellOpened(msg)
+	case editorPreflightMsg:
+		return m.onEditorPreflight(msg)
 	case sessionEditorOpenedMsg:
 		return m.onSessionEditorOpened(msg)
 	case resumedMsg:
@@ -484,17 +487,4 @@ func (m *Model) onAttachEnded(msg attachDoneMsg) tea.Cmd {
 		cmd = tea.Batch(cmd, w.afterAttach(m, msg))
 	}
 	return cmd
-}
-
-// onEditorDone reloads the settings after the editor closes.
-func (m *Model) onEditorDone(msg editorDoneMsg) tea.Cmd {
-	be, seq := m.be, m.nextSettingsSeq()
-	reload := func() tea.Msg {
-		s, warn := readBackendSettings(be)
-		return settingsMsg{s: s, warn: warn, seq: seq}
-	}
-	if msg.err != nil {
-		return tea.Batch(reload, m.toastErr(msg.err))
-	}
-	return reload
 }

@@ -441,7 +441,7 @@ func TestHelpComesFromTheRegistry(t *testing.T) {
 			t.Fatalf("? opened %T", hs.m.modal)
 		}
 		out := plainScreen(hs.m)
-		for _, c := range commands {
+		for _, c := range hs.m.cmds() {
 			for _, b := range c.keys {
 				// The sheet leaves out its own key: it is open already.
 				if !c.hidden && c.applies(hs.m, b) && c.name() != "view: shortcuts" && !strings.Contains(out, keyName(b.key)) {

@@ -21,6 +21,15 @@ type editorOpener interface {
 	OpenSessionInEditor(ctx context.Context, host client.Host, s client.Session, editor string) (client.OpenEditorResult, error)
 }
 
+type editorPreflightMsg struct {
+	host    client.Host
+	session client.Session
+	s       client.Settings
+	warn    string
+	seq     uint64
+	sshOK   bool
+}
+
 type sessionEditorOpenedMsg struct {
 	host    string
 	session string
@@ -47,13 +56,35 @@ func (m *Model) openInEditor() tea.Cmd {
 			Code: "editor_unavailable",
 		})
 	}
-	settings, warnCmd := m.refreshSettings()
-	editor := settings.Sessions.Editor
-	if !opener.SSHConfigReady() {
-		m.modal = openSSHConfigDialog(h.host, *s, editor)
+	be, host, sess, seq := m.be, h.host, *s, m.nextSettingsSeq()
+	return m.bgCmd(func(ctx context.Context) tea.Msg {
+		if ctx.Err() != nil {
+			return nil
+		}
+		settings, warn := readBackendSettings(be)
+		return editorPreflightMsg{
+			host:    host,
+			session: sess,
+			s:       settings,
+			warn:    warn,
+			seq:     seq,
+			sshOK:   opener.SSHConfigReady(),
+		}
+	})
+}
+
+func (m *Model) onEditorPreflight(msg editorPreflightMsg) tea.Cmd {
+	warnCmd := m.applySettings(msg.s, msg.warn, msg.seq)
+	opener, ok := m.be.(editorOpener)
+	if !ok {
 		return warnCmd
 	}
-	return tea.Batch(warnCmd, m.launchSessionEditor(opener, h.host, *s, editor, false))
+	editor := m.settings.Sessions.Editor
+	if !msg.sshOK {
+		m.modal = openSSHConfigDialog(msg.host, msg.session, editor)
+		return warnCmd
+	}
+	return tea.Batch(warnCmd, m.launchSessionEditor(opener, msg.host, msg.session, editor, false))
 }
 
 func openSSHConfigDialog(host client.Host, s client.Session, editor string) *confirm {
