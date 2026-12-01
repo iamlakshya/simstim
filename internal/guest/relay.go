@@ -46,6 +46,12 @@ func (r *runner) serveHolder(ctx context.Context, st *link.Stream) {
 	}
 	defer conn.Close()
 
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+		_ = st.Close()
+	})
+	defer stop()
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {

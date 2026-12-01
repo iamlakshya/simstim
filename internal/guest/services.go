@@ -43,11 +43,6 @@ func startLoopbackServices(ctx context.Context, r *runner, opts RunOptions, wg *
 			return nil, err
 		}
 		svc.proxy = px
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			px.Serve(ctx)
-		}()
 	}
 	if opts.DNS || opts.DNSAddr != "" {
 		dns, err := ListenDNS(ctx, r, opts.DNSAddr)
@@ -56,14 +51,6 @@ func startLoopbackServices(ctx context.Context, r *runner, opts RunOptions, wg *
 			return nil, err
 		}
 		svc.dns = dns
-		if opts.OnDNSReady != nil {
-			opts.OnDNSReady(dns.Addr(), dns.TCPAddr())
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			dns.Serve(ctx)
-		}()
 	}
 	if opts.Transparent || opts.TransparentAddr != "" {
 		addr := opts.TransparentAddr
@@ -76,6 +63,29 @@ func startLoopbackServices(ctx context.Context, r *runner, opts RunOptions, wg *
 			return nil, err
 		}
 		svc.transparent = tp
+	}
+
+	if svc.proxy != nil {
+		px := svc.proxy
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			px.Serve(ctx)
+		}()
+	}
+	if svc.dns != nil {
+		dns := svc.dns
+		if opts.OnDNSReady != nil {
+			opts.OnDNSReady(dns.Addr(), dns.TCPAddr())
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dns.Serve(ctx)
+		}()
+	}
+	if svc.transparent != nil {
+		tp := svc.transparent
 		if opts.OnTransparentReady != nil {
 			opts.OnTransparentReady(tp.Addr())
 		}

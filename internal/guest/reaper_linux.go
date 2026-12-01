@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -20,20 +21,32 @@ func startReaper(isManaged func(pid int) bool) func() {
 	}
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGCHLD)
+	return startReaperLoop(ch, func() { signal.Stop(ch) }, func() { reapOrphans(isManaged) })
+}
+
+func startReaperLoop(ch <-chan os.Signal, stopSig func(), reap func()) func() {
 	done := make(chan struct{})
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		for {
 			select {
 			case <-ch:
-				reapOrphans(isManaged)
+				reap()
 			case <-done:
 				return
 			}
 		}
 	}()
+	var once sync.Once
 	return func() {
-		signal.Stop(ch)
-		close(done)
+		once.Do(func() {
+			if stopSig != nil {
+				stopSig()
+			}
+			close(done)
+		})
+		<-exited
 	}
 }
 

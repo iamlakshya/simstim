@@ -254,3 +254,76 @@ func TestServePutChownsAndChmodsOpenFDBeforeRename(t *testing.T) {
 		t.Fatalf("victim content = %q (%v), want root-secret", string(gotVictim), err)
 	}
 }
+
+func TestServeHolderStopsOnContextCancel(t *testing.T) {
+	tmp := t.TempDir()
+	// Short socket path for Unix socket compatibility.
+	sockPath := filepath.Join(tmp, "h.sock")
+	if len(sockPath) > 90 {
+		sockPath = filepath.Join(os.TempDir(), "ss-h-"+filepath.Base(tmp)+".sock")
+		t.Cleanup(func() { _ = os.Remove(sockPath) })
+	}
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, aerr := ln.Accept()
+		if aerr == nil {
+			accepted <- c
+		}
+	}()
+
+	supConn, guestConn := net.Pipe()
+	sup := link.New(supConn, link.Supervisor, link.Options{})
+	gst := link.New(guestConn, link.Guest, link.Options{})
+	defer func() {
+		_ = sup.Close()
+		_ = gst.Close()
+	}()
+
+	r := &runner{
+		holders: map[string]*managedHolder{
+			"s1": {sock: sockPath},
+		},
+	}
+
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	defer streamCancel()
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		st, aerr := gst.Accept(streamCtx)
+		if aerr == nil {
+			r.serveHolder(streamCtx, st)
+		}
+	}()
+
+	openCtx, openCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer openCancel()
+	supSt, err := sup.Open(openCtx, link.KindHolder, HolderHeader{Session: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer supSt.Close()
+
+	var holderConn net.Conn
+	select {
+	case holderConn = <-accepted:
+		defer holderConn.Close()
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for serveHolder to dial holder socket")
+	}
+
+	// Cancel context while both ends are idle and open.
+	streamCancel()
+
+	select {
+	case <-serveDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("serveHolder hung after context cancellation")
+	}
+}
