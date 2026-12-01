@@ -25,7 +25,7 @@ func (a *attacher) sendUpload(ctx context.Context, name string, data []byte) {
 		return
 	}
 	a.notify(ctx, uploadNotice([]string{name}, []int{len(data)}))
-	a.pasteText([]byte(path + " "))
+	a.pasteText([]byte(ShellWord(path) + " "))
 }
 
 // pasteText sends text the way a paste would arrive.
@@ -97,7 +97,7 @@ func (a *attacher) paste(ctx context.Context, p keys.Piece) {
 			return
 		}
 		names, sizes = append(names, tildePath(f)), append(sizes, len(data))
-		remote = append(remote, shellQuote(path))
+		remote = append(remote, ShellWord(path))
 	}
 	a.pasteText([]byte(strings.Join(remote, " ") + " "))
 }
@@ -178,11 +178,4 @@ func splitShellWords(s string) []string {
 		return nil
 	}
 	return words
-}
-
-func shellQuote(p string) string {
-	if strings.ContainsAny(p, " '\"\\$`") {
-		return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
-	}
-	return p
 }

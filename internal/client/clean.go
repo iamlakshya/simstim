@@ -152,12 +152,15 @@ func CleanSession(s Session) Session {
 	s.DecoyDetail = CleanLine(s.DecoyDetail)
 	s.LayersHash = CleanLine(s.LayersHash)
 	s.RepoSections = cleanLines(s.RepoSections, CleanLine)
+	s.SeedRepos = cleanLines(s.SeedRepos, CleanLine)
 	s.Held = cleanLines(s.Held, CleanLine)
 	s.MissingSecrets = cleanLines(s.MissingSecrets, CleanLine)
 	s.Secrets = cleanLines(s.Secrets, CleanLine)
 	s.BoundSecrets = cleanLines(s.BoundSecrets, CleanLine)
 	s.ExposedSecrets = cleanLines(s.ExposedSecrets, CleanLine)
 	s.SSHKeys = cleanLines(s.SSHKeys, CleanLine)
+	s.Notes = cleanLines(s.Notes, CleanLine)
+	s.LeftOnLaptop = cleanLines(s.LeftOnLaptop, CleanPath)
 	if s.CPUPercent != nil {
 		v := *s.CPUPercent
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
@@ -362,19 +365,7 @@ func CleanHostFacts(f api.HostFacts) api.HostFacts {
 	f.Draining = CleanLine(f.Draining)
 	f.Images = cleanLines(f.Images, CleanLine)
 	f.Runtimes = cleanLines(f.Runtimes, CleanLine)
-	if f.Health != nil {
-		out := make([]api.Health, len(f.Health))
-		for i, h := range f.Health {
-			out[i] = api.Health{
-				ID:       CleanLine(h.ID),
-				Severity: CleanLine(h.Severity),
-				Text:     CleanLine(h.Text),
-				Try:      CleanLine(h.Try),
-				Level:    CleanLine(h.Level),
-			}
-		}
-		f.Health = out
-	}
+	f.Health = CleanHealth(f.Health)
 	return f
 }
 
@@ -469,7 +460,7 @@ func checkSessionID(host, id string) error {
 		return nil
 	}
 	return &UserError{Msg: fmt.Sprintf("%s answered with a session ID that is not one: %+q", host, CleanLine(id)),
-		Hint: brand.Name + " host add " + host + " (reinstalls the helper)", Code: "protocol"}
+		Hint: brand.Name + " host add " + ShellQuote(host) + " (reinstalls the helper)", Code: "protocol"}
 }
 
 // hostError is the error that a host sent in its answer, cleaned to draw.

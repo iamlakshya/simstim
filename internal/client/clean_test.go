@@ -42,27 +42,40 @@ func TestCleanSession(t *testing.T) {
 		CheckpointsPaused: tidy, CheckpointsOff: tidy,
 	}
 	in := Session{ID: dirty, Name: dirty, SandboxOf: dirty, ForkOf: dirty, ForkOfName: dirty, Task: dirty, Agent: dirty, Cwd: dirty, State: dirty, Source: dirty, Reason: dirty,
-		Signal: dirty, Unit: dirty, HostVersion: dirty, Unknown: dirty, Profile: dirty, Repo: dirty, RepoSections: []string{dirty}, PlacedBy: dirty, PlaceReason: dirty, LayersHash: dirty, DecoyDetail: dirty, Held: []string{dirty}, MissingSecrets: []string{dirty}, Secrets: []string{dirty}, SSHKeys: []string{dirty}, Wall: inWall}
+		Signal: dirty, Unit: dirty, HostVersion: dirty, Unknown: dirty, Profile: dirty, Repo: dirty, RepoSections: []string{dirty}, SeedRepos: []string{dirty}, PlacedBy: dirty, PlaceReason: dirty, LayersHash: dirty, DecoyDetail: dirty, Held: []string{dirty}, MissingSecrets: []string{dirty}, Secrets: []string{dirty}, BoundSecrets: []string{dirty}, ExposedSecrets: []string{dirty}, SSHKeys: []string{dirty}, Notes: []string{dirty}, LeftOnLaptop: []string{dirty}, Wall: inWall}
 	got := CleanSession(in)
 	want := Session{ID: tidy, Name: tidy, SandboxOf: tidy, ForkOf: tidy, ForkOfName: tidy, Task: tidy, Agent: tidy, Cwd: tidy, State: tidy, Source: tidy, Reason: tidy,
-		Signal: tidy, Unit: tidy, HostVersion: tidy, Unknown: tidy, Profile: tidy, Repo: tidy, RepoSections: []string{tidy}, PlacedBy: tidy, PlaceReason: tidy, LayersHash: tidy, DecoyDetail: tidy, Held: []string{tidy}, MissingSecrets: []string{tidy}, Secrets: []string{tidy}, SSHKeys: []string{tidy}, Wall: wantWall}
+		Signal: tidy, Unit: tidy, HostVersion: tidy, Unknown: tidy, Profile: tidy, Repo: tidy, RepoSections: []string{tidy}, SeedRepos: []string{tidy}, PlacedBy: tidy, PlaceReason: tidy, LayersHash: tidy, DecoyDetail: tidy, Held: []string{tidy}, MissingSecrets: []string{tidy}, Secrets: []string{tidy}, BoundSecrets: []string{tidy}, ExposedSecrets: []string{tidy}, SSHKeys: []string{tidy}, Notes: []string{tidy}, LeftOnLaptop: []string{tidy}, Wall: wantWall}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("CleanSession = %+v, want %+v", got, want)
 	}
-	if in.Held[0] != dirty || in.MissingSecrets[0] != dirty || in.Secrets[0] != dirty || in.SSHKeys[0] != dirty || in.Wall.Level != dirty || in.Wall.DowngradedFrom != dirty {
+	if in.Held[0] != dirty || in.MissingSecrets[0] != dirty || in.Secrets[0] != dirty || in.BoundSecrets[0] != dirty || in.ExposedSecrets[0] != dirty || in.SSHKeys[0] != dirty || in.SeedRepos[0] != dirty || in.Notes[0] != dirty || in.LeftOnLaptop[0] != dirty || in.Wall.Level != dirty || in.Wall.DowngradedFrom != dirty {
 		t.Fatal("CleanSession changed the host's own row")
 	}
-	// Every string field on Session and WallInfo: a new one must be cleaned too.
+	// Every string and []string field on Session and WallInfo: a new one must be cleaned too.
+	strSliceType := reflect.TypeFor[[]string]()
 	v := reflect.ValueOf(got)
 	for i := range v.NumField() {
-		if f := v.Field(i); f.Kind() == reflect.String && f.String() != tidy {
+		f := v.Field(i)
+		switch {
+		case f.Kind() == reflect.String && f.String() != tidy:
 			t.Errorf("CleanSession leaves %s as %q", v.Type().Field(i).Name, f.String())
+		case f.Type() == strSliceType:
+			if f.Len() == 0 || f.Index(0).String() != tidy {
+				t.Errorf("CleanSession leaves []string field %s as %v", v.Type().Field(i).Name, f.Interface())
+			}
 		}
 	}
 	wv := reflect.ValueOf(*got.Wall)
 	for i := range wv.NumField() {
-		if f := wv.Field(i); f.Kind() == reflect.String && f.String() != tidy {
+		f := wv.Field(i)
+		switch {
+		case f.Kind() == reflect.String && f.String() != tidy:
 			t.Errorf("CleanSession leaves Wall.%s as %q", wv.Type().Field(i).Name, f.String())
+		case f.Type() == strSliceType:
+			if f.Len() == 0 || f.Index(0).String() != tidy {
+				t.Errorf("CleanSession leaves Wall.%s as %v", wv.Type().Field(i).Name, f.Interface())
+			}
 		}
 	}
 	if CleanSessions(nil) != nil || len(CleanSessions([]Session{in})) != 1 {
@@ -389,5 +402,40 @@ func TestCleanSessionCPUPercent(t *testing.T) {
 		if got.CPUPercent != nil {
 			t.Errorf("CleanSession(%v) = %v, want nil", bad, *got.CPUPercent)
 		}
+	}
+}
+
+func TestCleanHostFactsAndCheckSessionID(t *testing.T) {
+	in := api.HostFacts{
+		BootID:   dirty,
+		OS:       dirty,
+		Arch:     dirty,
+		Level:    dirty,
+		Draining: dirty,
+		Images:   []string{dirty},
+		Runtimes: []string{dirty},
+		Health: []api.Health{{
+			ID:       dirty,
+			Severity: dirty,
+			Text:     dirty,
+			Try:      dirty,
+			Level:    dirty,
+		}},
+	}
+	got := CleanHostFacts(in)
+	if len(got.Health) != 1 || got.Health[0].ID != tidy || got.Health[0].Text != tidy || got.Health[0].Try != tidy {
+		t.Fatalf("CleanHostFacts.Health = %+v, want cleaned", got.Health)
+	}
+	if in.Health[0].Text != dirty {
+		t.Fatal("CleanHostFacts mutated input Health")
+	}
+
+	err := checkSessionID("my box;rm -rf /", "bad/id")
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "protocol" {
+		t.Fatalf("checkSessionID = %v, want protocol UserError", err)
+	}
+	if !strings.Contains(ue.Hint, "'my box;rm -rf /'") {
+		t.Fatalf("checkSessionID hint = %q, want shell-quoted host name", ue.Hint)
 	}
 }
