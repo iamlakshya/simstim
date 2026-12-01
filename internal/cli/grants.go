@@ -5,12 +5,80 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
+
+type hostIdentitySnapshot struct {
+	host       client.Host
+	hasPin     bool
+	pinFPs     []string
+	pinReadErr bool
+}
+
+func snapshotHostIdentity(st *client.Store, h client.Host) hostIdentitySnapshot {
+	snap := hostIdentitySnapshot{
+		host:   cloneHost(h),
+		hasPin: st.HasPin(h.Name),
+	}
+	if snap.hasPin {
+		fps, err := st.PinnedFingerprints(h.Name)
+		if err != nil {
+			snap.pinReadErr = true
+		} else {
+			snap.pinFPs = slices.Clone(fps)
+		}
+	}
+	return snap
+}
+
+func hostIdentityChanged(before hostIdentitySnapshot, st *client.Store, after client.Host) bool {
+	if before.host.Name != after.Name ||
+		before.host.SSH != after.SSH ||
+		before.host.SSHConfig != after.SSHConfig ||
+		!sameHostMachine(before.host.Machine, after.Machine) ||
+		!sameHostProvider(before.host.Provider, after.Provider) {
+		return true
+	}
+	nowHasPin := st.HasPin(after.Name)
+	if before.hasPin != nowHasPin {
+		return true
+	}
+	if !nowHasPin {
+		return false
+	}
+	fps, err := st.PinnedFingerprints(after.Name)
+	if before.pinReadErr != (err != nil) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	return !slices.Equal(before.pinFPs, fps)
+}
+
+func sameHostMachine(a, b *client.Machine) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Provider == b.Provider &&
+		a.ID == b.ID &&
+		a.User == b.User &&
+		a.Image == b.Image &&
+		a.Template == b.Template
+}
+
+func sameHostProvider(a, b *client.Provider) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Script == b.Script
+}
 
 // secretPrompter returns a prompter bound to stdin/stderr for secret grant
 // confirmation. Unlike prompts(cmd), it allows asking when stdout is
@@ -38,6 +106,8 @@ func ensureSecretGrant(ctx context.Context, cmd *cobra.Command, settings client.
 	if !errors.As(err, &ue) || !secretTerminal(cmd) {
 		return err
 	}
+	st := client.StoreFromContext(ctx)
+	before := snapshotHostIdentity(st, *h)
 	p := secretPrompter(cmd)
 	prompt := fmt.Sprintf(
 		"%s is not marked trusted. It would hold %s in memory, and its root could read it. Mark %s trusted?",
@@ -50,7 +120,7 @@ func ensureSecretGrant(ctx context.Context, cmd *cobra.Command, settings client.
 	if !ok {
 		return err
 	}
-	if err := markHostTrustedAfterPrompt(ctx, cmd, h, conn); err != nil {
+	if err := markHostTrustedAfterPrompt(ctx, cmd, h, before, conn); err != nil {
 		return err
 	}
 	return client.CheckSecretGrant(settings, *h, names)
@@ -58,16 +128,24 @@ func ensureSecretGrant(ctx context.Context, cmd *cobra.Command, settings client.
 
 // markHostTrustedAfterPrompt persists trusted = true for h using the same lock,
 // pinned-key check and compare-and-swap save path as `host set <host> trusted=true`.
-func markHostTrustedAfterPrompt(ctx context.Context, cmd *cobra.Command, h *client.Host, conn *client.Conn) error {
-	unlock, err := client.LockHost(ctx, h.Name, "host set")
+func markHostTrustedAfterPrompt(ctx context.Context, cmd *cobra.Command, h *client.Host, before hostIdentitySnapshot, conn *client.Conn) error {
+	st := client.StoreFromContext(ctx)
+	unlock, err := st.LockHost(ctx, h.Name, "host set")
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	cur, err := client.FindHost(h.Name)
+	cur, err := st.FindHost(h.Name)
 	if err != nil {
 		return err
+	}
+	if hostIdentityChanged(before, st, cur) {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("%s changed while waiting for trust confirmation; left it untrusted", cur.Name),
+			Hint: fmt.Sprintf("Check %s with %s host show %s and try again.", cur.Name, brand.Name, client.ShellQuote(cur.Name)),
+			Code: "host_changed",
+		}
 	}
 	if !cur.Trusted {
 		prev := cloneHost(cur)
@@ -75,7 +153,7 @@ func markHostTrustedAfterPrompt(ctx context.Context, cmd *cobra.Command, h *clie
 			return err
 		}
 		cur.Trusted = true
-		if err := client.SaveHostIfUnchanged(ctx, &prev, cur); err != nil {
+		if err := st.SaveHostIfUnchanged(ctx, &prev, cur); err != nil {
 			return err
 		}
 		say(cmd, "%s: trusted false → true.\n", cur.Name)

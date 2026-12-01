@@ -51,7 +51,8 @@ func rekeyHost(ctx context.Context, p *prompter, name, hostKey, confirm string) 
 }
 
 func rekeyHostResult(ctx context.Context, p *prompter, name, hostKey, confirm string) (schema.HostRekeyResult, error) {
-	h, err := client.FindHost(name)
+	st := client.StoreFromContext(ctx)
+	h, err := st.FindHost(name)
 	if err != nil {
 		return schema.HostRekeyResult{}, err
 	}
@@ -70,7 +71,14 @@ func rekeyHostResult(ctx context.Context, p *prompter, name, hostKey, confirm st
 			Kind: client.KindUsage,
 		}
 	}
-	oldFPs, oldErr := client.PinnedFingerprints(h.Name)
+	oldHasPin := st.HasPin(h.Name)
+	oldFPs, oldErr := st.PinnedFingerprints(h.Name)
+	before := hostIdentitySnapshot{
+		host:       cloneHost(h),
+		hasPin:     oldHasPin,
+		pinFPs:     validFingerprints(oldFPs, oldErr),
+		pinReadErr: oldHasPin && oldErr != nil,
+	}
 	fctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	keys, newFPs, err := client.FetchRekeyKeys(fctx, h, hostKey)
 	cancel()
@@ -80,7 +88,7 @@ func rekeyHostResult(ctx context.Context, p *prompter, name, hostKey, confirm st
 	switch {
 	case oldErr == nil && len(oldFPs) > 0:
 		fmt.Fprintf(p.out, "Old host key: %s\n", strings.Join(oldFPs, ", "))
-	case !client.HasPin(h.Name):
+	case !oldHasPin:
 		fmt.Fprintf(p.out, "Old host key: none\n")
 	default:
 		fmt.Fprintf(p.out, "Old host key: unreadable (%v)\n", oldErr)
@@ -110,14 +118,22 @@ func rekeyHostResult(ctx context.Context, p *prompter, name, hostKey, confirm st
 			return schema.HostRekeyResult{}, errInterrupted
 		}
 	}
-	unlock, err := client.LockHost(ctx, h.Name, "host rekey")
+	unlock, err := st.LockHost(ctx, h.Name, "host rekey")
 	if err != nil {
 		return schema.HostRekeyResult{}, err
 	}
 	defer unlock()
-	h, err = client.FindHost(h.Name)
+	h, err = st.FindHost(h.Name)
 	if err != nil {
 		return schema.HostRekeyResult{}, err
+	}
+	if hostIdentityChanged(before, st, h) {
+		q := client.ShellQuote(h.Name)
+		return schema.HostRekeyResult{}, &client.UserError{
+			Msg:  fmt.Sprintf("%s changed while waiting to confirm its new host key; kept its current pin", h.Name),
+			Hint: fmt.Sprintf("Inspect %s with %s host show %s and run %s host rekey %s again.", h.Name, brand.Name, q, brand.Name, q),
+			Code: "host_changed",
+		}
 	}
 	wasTrusted := h.Trusted
 	fps, err := client.ApplyRekey(ctx, h, keys)

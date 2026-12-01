@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -9,6 +11,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -276,5 +281,93 @@ func TestForwardCookieNoticeOnUntrustedUnwalledHost(t *testing.T) {
 	out = okSaid(t, "forward", "box/web", "45692:3000")
 	if strings.Contains(out, "localhost shares cookies") {
 		t.Fatalf("trusted unwalled forward unexpectedly printed cookie notice:\n%s", out)
+	}
+}
+
+func TestEnsureSecretGrantRefusesConcurrentHostOrPinChange(t *testing.T) {
+	t.Setenv(noInputEnv, "")
+	root := t.TempDir()
+	st := client.NewStore(client.Roots{
+		ConfigDir: filepath.Join(root, "config"),
+		CacheDir:  filepath.Join(root, "cache"),
+		StateDir:  filepath.Join(root, "state"),
+		HomeDir:   filepath.Join(root, "home"),
+	})
+	ctx := client.WithStore(context.Background(), st)
+	settings := client.Settings{
+		Secrets: map[string]any{
+			"TOK": "echo secret",
+		},
+	}
+
+	makeCmd := func(before func()) *cobra.Command {
+		tty := true
+		var out, errOut bytes.Buffer
+		ios := &IOStreams{
+			In: &hookReader{
+				r:      strings.NewReader("y\n"),
+				before: before,
+			},
+			Out:    &out,
+			ErrOut: &errOut,
+			InTTY:  &tty,
+			ErrTTY: &tty,
+		}
+		cmd := &cobra.Command{Use: "new"}
+		attachIO(cmd, ios)
+		cmd.SetContext(withIO(ctx, ios))
+		return cmd
+	}
+
+	// Case 1: hosts.toml SSH target changes while waiting on the trust prompt.
+	h := client.Host{Name: "box", SSH: "dev@host-a"}
+	if err := st.SaveHosts(ctx, []client.Host{h}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := makeCmd(func() {
+		changed := h
+		changed.SSH = "dev@host-b"
+		if err := st.SaveHosts(ctx, []client.Host{changed}); err != nil {
+			t.Errorf("mutate host: %v", err)
+		}
+	})
+	err := ensureSecretGrant(ctx, cmd, settings, &h, []string{"TOK"}, nil)
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "host_changed" {
+		t.Fatalf("ensureSecretGrant after SSH target change = %v, want host_changed", err)
+	}
+	if cur, ferr := st.FindHost("box"); ferr != nil || cur.Trusted {
+		t.Fatalf("host after SSH target change = %+v, err=%v; want untrusted", cur, ferr)
+	}
+
+	// Case 2: pinned SSH key file changes while waiting on the trust prompt.
+	h = client.Host{Name: "box", SSH: "dev@host-a"}
+	if err := st.SaveHosts(ctx, []client.Host{h}); err != nil {
+		t.Fatal(err)
+	}
+	pinPath, err := st.PinPath("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(pinPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sig1, _ := makeSigner(t)
+	sig2, _ := makeSigner(t)
+	writePin := func(line string) {
+		if err := os.WriteFile(pinPath, []byte(line), 0o600); err != nil {
+			t.Errorf("write pin: %v", err)
+		}
+	}
+	writePin("box " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sig1.PublicKey()))) + "\n")
+	cmd = makeCmd(func() {
+		writePin("box " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sig2.PublicKey()))) + "\n")
+	})
+	err = ensureSecretGrant(ctx, cmd, settings, &h, []string{"TOK"}, nil)
+	if !errors.As(err, &ue) || ue.Code != "host_changed" {
+		t.Fatalf("ensureSecretGrant after pin change = %v, want host_changed", err)
+	}
+	if cur, ferr := st.FindHost("box"); ferr != nil || cur.Trusted {
+		t.Fatalf("host after pin change = %+v, err=%v; want untrusted", cur, ferr)
 	}
 }

@@ -220,3 +220,122 @@ func TestHostRekeyCLI(t *testing.T) {
 	}
 	_ = brand.Name
 }
+
+type hookReader struct {
+	before func()
+	r      *strings.Reader
+	ran    bool
+}
+
+func (h *hookReader) Read(p []byte) (int, error) {
+	if !h.ran {
+		h.ran = true
+		if h.before != nil {
+			h.before()
+		}
+	}
+	return h.r.Read(p)
+}
+
+func TestHostRekeyRefusesConcurrentHostOrPinChange(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("real OpenSSH test requires POSIX ssh")
+	}
+	root := t.TempDir()
+	st := client.NewStore(client.Roots{
+		ConfigDir: filepath.Join(root, "config"),
+		CacheDir:  filepath.Join(root, "cache"),
+		StateDir:  filepath.Join(root, "state"),
+		HomeDir:   filepath.Join(root, "home"),
+	})
+	if err := os.MkdirAll(filepath.Join(root, "home", ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := client.WithStore(context.Background(), st)
+
+	sig1, fp1 := makeSigner(t)
+	sig2, _ := makeSigner(t)
+	sig3, fp3 := makeSigner(t)
+	port1 := startMiniSSH(t, sig1)
+	port2 := startMiniSSH(t, sig2)
+	port3 := startMiniSSH(t, sig3)
+
+	sshCfg := filepath.Join(root, "ssh.config")
+	writeSSHCfg := func(port int) {
+		body := fmt.Sprintf("Host rekeybox\n  HostName 127.0.0.1\n  Port %d\n  User testuser\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n", port)
+		if err := os.WriteFile(sshCfg, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSSHCfg(port1)
+
+	h := client.Host{Name: "box", SSH: "rekeybox", SSHConfig: sshCfg}
+	if err := st.SaveHosts(ctx, []client.Host{h}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PinHostKey(ctx, h, client.PinOptions{HostKey: fp1}); err != nil {
+		t.Fatalf("PinHostKey: %v", err)
+	}
+
+	// Point box at sig2, then mutate hosts.toml while waiting at the confirmation prompt.
+	writeSSHCfg(port2)
+	var out bytes.Buffer
+	p := &prompter{
+		in: &hookReader{
+			r: strings.NewReader("box\n"),
+			before: func() {
+				changed := h
+				changed.SSH = "other-target"
+				if err := st.SaveHosts(ctx, []client.Host{changed}); err != nil {
+					t.Errorf("mutate host: %v", err)
+				}
+			},
+		},
+		out:     &out,
+		on:      true,
+		line:    []string{"host", "rekey", "box"},
+		flagsAt: 3,
+	}
+	err := rekeyHost(ctx, p, "box", "", "")
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "host_changed" {
+		t.Fatalf("rekey after host SSH change = %v, want host_changed", err)
+	}
+	if fps, ferr := st.PinnedFingerprints("box"); ferr != nil || len(fps) != 1 || fps[0] != fp1 {
+		t.Fatalf("pin after host change = %v, %v; want %s", fps, ferr, fp1)
+	}
+
+	// Restore host target and mutate the pinned host key while waiting at the prompt.
+	if err := st.SaveHosts(ctx, []client.Host{h}); err != nil {
+		t.Fatal(err)
+	}
+	writeSSHCfg(port2)
+	out.Reset()
+	p2 := &prompter{
+		in: &hookReader{
+			r: strings.NewReader("box\n"),
+			before: func() {
+				writeSSHCfg(port3)
+				keys, _, ferr := client.FetchRekeyKeys(ctx, h, fp3)
+				if ferr != nil {
+					t.Errorf("FetchRekeyKeys sig3: %v", ferr)
+					return
+				}
+				if _, aerr := client.ApplyRekey(ctx, h, keys); aerr != nil {
+					t.Errorf("ApplyRekey sig3: %v", aerr)
+				}
+			},
+		},
+		out:     &out,
+		on:      true,
+		line:    []string{"host", "rekey", "box"},
+		flagsAt: 3,
+	}
+	err = rekeyHost(ctx, p2, "box", "", "")
+	if !errors.As(err, &ue) || ue.Code != "host_changed" {
+		t.Fatalf("rekey after concurrent pin change = %v, want host_changed", err)
+	}
+	if fps, ferr := st.PinnedFingerprints("box"); ferr != nil || len(fps) != 1 || fps[0] != fp3 {
+		t.Fatalf("pin after concurrent pin change = %v, %v; want %s preserved", fps, ferr, fp3)
+	}
+}
