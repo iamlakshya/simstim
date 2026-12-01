@@ -23,7 +23,7 @@ type newOpts struct {
 	count                                                       int
 	secrets, expose, allow, deny, sshKeys, need                 []string
 	sets, mounts, includes                                      []string
-	p114                                                        newP114Opts
+	resources                                                   sessionResourceOpts
 }
 
 func newCmd() *cobra.Command {
@@ -70,14 +70,14 @@ func newCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&o.worktree, "worktree", "w", false, "give the session its own git worktree and branch")
 	cmd.Flags().BoolVar(&o.inline, "inline", false, "start the agent in its inline mode, so your terminal keeps its scrollback (see agents.inline in config.toml)")
 	cmd.Flags().StringVar(&o.base, "base", "", "the commit or branch the worktree starts from (default: HEAD)")
-	addCPUs(cmd, &o.p114.cpus, 0, "cap the session's CPUs through systemd (default: sandbox.cpus in config.toml)")
-	addMemory(cmd, &o.p114.memory, "", "cap the session's memory: auto, or a `size` such as 4G (default: sandbox.memory or sessions.memory_max in config.toml)")
-	addMemoryMax(cmd, &o.p114.memoryMax, "cap the session's memory: auto, or a `size` such as 4G (default: sessions.memory_max in config.toml)")
-	cmd.Flags().StringArrayVar(&o.p114.envFlags, "env", nil, "set a non-secret environment variable: K=V, or K to read from this laptop (repeatable)")
-	cmd.Flags().StringArrayVar(&o.p114.envFiles, "env-file", nil, "read non-secret K=V or K environment variables from a file on this laptop (repeatable)")
-	cmd.Flags().StringArrayVar(&o.p114.copyFlags, "copy", nil, "copy a file or folder from this laptop into the session over SFTP: <laptop>[:<guest>] (repeatable)")
-	cmd.Flags().StringArrayVar(&o.p114.seedDirs, "seed", nil, "seed the session from a git repository on this laptop as a git bundle (repeatable)")
-	cmd.Flags().BoolVar(&o.p114.seedDirty, "seed-dirty", false, "with --seed, include uncommitted changes and non-ignored untracked files as one commit")
+	addCPUs(cmd, &o.resources.cpus, 0, "cap the session's CPUs through systemd (default: sandbox.cpus in config.toml)")
+	addMemory(cmd, &o.resources.memory, "", "cap the session's memory: auto, or a `size` such as 4G (default: sandbox.memory or sessions.memory_max in config.toml)")
+	addMemoryMax(cmd, &o.resources.memoryMax, "cap the session's memory: auto, or a `size` such as 4G (default: sessions.memory_max in config.toml)")
+	cmd.Flags().StringArrayVar(&o.resources.envFlags, "env", nil, "set a non-secret environment variable: K=V, or K to read from this laptop (repeatable)")
+	cmd.Flags().StringArrayVar(&o.resources.envFiles, "env-file", nil, "read non-secret K=V or K environment variables from a file on this laptop (repeatable)")
+	cmd.Flags().StringArrayVar(&o.resources.copyFlags, "copy", nil, "copy a file or folder from this laptop into the session over SFTP: <laptop>[:<guest>] (repeatable)")
+	cmd.Flags().StringArrayVar(&o.resources.seedDirs, "seed", nil, "seed the session from a git repository on this laptop as a git bundle (repeatable)")
+	cmd.Flags().BoolVar(&o.resources.seedDirty, "seed-dirty", false, "with --seed, include uncommitted changes and non-ignored untracked files as one commit")
 	addSecret(cmd, &o.secrets, "pass a secret from config.toml's [secrets] to the session (repeatable, or comma-separated)")
 	cmd.Flags().StringSliceVar(&o.expose, "expose", nil, "expose a secret from config.toml's [secrets] directly in a walled session's environment (repeatable, or comma-separated)")
 	cmd.Flags().StringSliceVar(&o.sshKeys, "ssh-key", nil, "serve an SSH key from config.toml's [secrets] (kind = \"ssh-key\") in the sandbox's SSH agent (repeatable, or comma-separated)")

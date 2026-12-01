@@ -11,7 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/engine"
 )
 
-type newP114Opts struct {
+type sessionResourceOpts struct {
 	cpus      int
 	memory    string
 	memoryMax string
@@ -22,7 +22,7 @@ type newP114Opts struct {
 	seedDirty bool
 }
 
-type preparedNewP114 = engine.StartSessionResources
+type preparedSessionResources = engine.StartSessionResources
 
 func parseMemoryPairFlags(cmd *cobra.Command, memory, memoryMax string) (int64, bool, error) {
 	hasMem := cmd != nil && cmd.Flags().Changed("memory")
@@ -61,7 +61,7 @@ func parseCPUsFlag(cmd *cobra.Command, cpus int) (int, bool, error) {
 	return cpus, true, nil
 }
 
-func prepareNewP114(cmd *cobra.Command, h client.Host, settings client.Settings, dir string, worktree bool, opts newP114Opts) (*preparedNewP114, error) {
+func prepareSessionResources(cmd *cobra.Command, h client.Host, settings client.Settings, dir string, worktree bool, opts sessionResourceOpts) (*preparedSessionResources, error) {
 	memFlag, hasMemFlag, err := parseMemoryPairFlags(cmd, opts.memory, opts.memoryMax)
 	if err != nil {
 		return nil, err
@@ -90,7 +90,7 @@ func prepareNewP114(cmd *cobra.Command, h client.Host, settings client.Settings,
 	}, sessionObserver(cmd))
 }
 
-func startNewWithP114(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs, prep *preparedNewP114) (*client.Session, error) {
+func startSessionWithResources(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs, prep *preparedSessionResources) (*client.Session, error) {
 	ctx := context.Background()
 	if cmd != nil && cmd.Context() != nil {
 		ctx = cmd.Context()
@@ -118,48 +118,12 @@ func selectSeedSetupScripts(seeds *client.PreparedSeeds) (*api.RepoSetupScripts,
 	return engine.SelectSeedSetupScripts(seeds)
 }
 
-// resendPendingCopies re-uploads configured copy_in files and laptop-saved
-// per-session --copy specs on attach when a boot-time restore ran without a
-// laptop connected (spec 17.3, question 102). It never reads local paths from
-// the remote host's response (G10).
+// resendPendingCopies delegates pending laptop copy-in restoration to Engine
+// and prints any cross-machine warning on the command's error stream.
 func resendPendingCopies(ctx context.Context, conn *client.Conn, h client.Host, s *client.Session) error {
-	if s == nil || !s.CopiesPending {
-		return nil
+	warn, err := appFromContext(ctx).engine.ResendPendingCopies(ctx, conn, h, s)
+	if warn != "" {
+		fmt.Fprintln(ioFrom(ctx).ErrOut, warn)
 	}
-	settings := client.StoreFromContext(ctx).LoadSettings()
-	sizes, err := client.ResolveSandboxSizes(settings, h)
-	if err != nil {
-		return err
-	}
-	var laptopSpecs []string
-	laptopSpecs = append(laptopSpecs, settings.Sandbox.CopyIn...)
-	if h.Sandbox != nil {
-		laptopSpecs = append(laptopSpecs, h.Sandbox.CopyIn...)
-	}
-	laptopSpecs = append(laptopSpecs, client.SavedCopyIn(h.Name, s.ID)...)
-	items, err := client.ParseCopyInSpecs(laptopSpecs, "")
-	if err != nil {
-		return err
-	}
-	if len(items) == 0 {
-		fmt.Fprintf(ioFrom(ctx).ErrOut, "Warning: %s on %s has pending laptop files from another machine; they were not re-sent.\n",
-			client.CleanLine(s.Name), client.CleanLine(h.Name))
-		return nil
-	}
-	if err := client.ValidateCopyIn(items, sizes.CopyMax, client.DefaultCopyInMaxEntries); err != nil {
-		return err
-	}
-	sc, closer, err := client.OpenStageSFTP(ctx, h, s.ID)
-	if err != nil {
-		return err
-	}
-	copyFiles, err := client.UploadCopyIn(sc, items, sizes.CopyMax, client.DefaultCopyInMaxEntries)
-	closeErr := closer.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close staging SFTP connection: %w", closeErr)
-	}
-	return conn.ApplyCopyIn(ctx, api.CopyApplyArgs{ID: s.ID, CopyFiles: copyFiles})
+	return err
 }

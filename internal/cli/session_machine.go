@@ -69,7 +69,7 @@ func runNewMachine(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, raw
 			Session:  "pending",
 		},
 	}
-	prep, err := prepareNewP114(cmd, stub, settings, o.dir, o.worktree, o.p114)
+	prep, err := prepareSessionResources(cmd, stub, settings, o.dir, o.worktree, o.resources)
 	if err != nil {
 		return err
 	}
@@ -89,7 +89,7 @@ func runNewMachine(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, raw
 	return finishNewSingle(cmd, h, s, o)
 }
 
-func sessionMachineName(o newOpts, prep *preparedNewP114) string {
+func sessionMachineName(o newOpts, prep *preparedSessionResources) string {
 	if s := strings.TrimSpace(o.name); s != "" {
 		return s
 	}
@@ -105,7 +105,7 @@ func runNewMachineCount(
 	m parsedNewMode,
 	o newOpts,
 	settings, rawSettings client.Settings,
-	prep *preparedNewP114,
+	prep *preparedSessionResources,
 ) error {
 	base := sessionMachineName(o, prep)
 	results := make([]newCountResult, 0, o.count)
@@ -141,7 +141,7 @@ func createAndStartSessionMachine(
 	m parsedNewMode,
 	o newOpts,
 	settings, rawSettings client.Settings,
-	prep *preparedNewP114,
+	prep *preparedSessionResources,
 	sessName string,
 ) (client.Host, *client.Session, error) {
 	ctx := cmd.Context()

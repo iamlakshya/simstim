@@ -42,11 +42,11 @@ type localMirrorPlan struct {
 	// GuestHome, WorkspaceGuest, GuestCwd, SeedWorkspace or git identity).
 	PrepareArgs func(a *client.NewArgs)
 	// StartSession, when non-nil, starts the session in place of the default
-	// startNewWithP114 path (for example client.StartMirroredSession in T0192).
+	// startSessionWithResources path (for example client.StartMirroredSession in T0192).
 	StartSession func(ctx context.Context, conn *client.Conn, h client.Host, a client.NewArgs) (*client.Session, error)
 	// Prep holds optional copy-in and seed staging data uploaded before
 	// starting the deferred session when StartSession is nil.
-	Prep *preparedNewP114
+	Prep *preparedSessionResources
 	// Cleanup releases any temporary files created while preparing the mirror.
 	Cleanup func()
 }
@@ -227,7 +227,7 @@ func supportsMirrorWall(level string) bool {
 	return engine.SupportsMirrorWall(level)
 }
 
-func applyPreparedP114Sizing(a *client.NewArgs, prep *preparedNewP114) {
+func applyPreparedResourceSizing(a *client.NewArgs, prep *preparedSessionResources) {
 	prep.ApplySizing(a)
 }
 

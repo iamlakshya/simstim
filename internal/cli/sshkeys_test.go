@@ -154,16 +154,16 @@ func TestStartNewWithP114RequiresSSHKeysFeature(t *testing.T) {
 		Host:     client.Host{Name: "old", Trusted: true},
 		Features: []string{api.FeatureSFTP, api.FeatureSeed},
 	}
-	prep := &preparedNewP114{
+	prep := &preparedSessionResources{
 		CopyItems: []client.CopyInItem{{LocalPath: "/tmp/a", GuestPath: "/work/a"}},
 	}
-	_, err := startNewWithP114(newCmd(), conn, conn.Host, client.NewArgs{
+	_, err := startSessionWithResources(newCmd(), conn, conn.Host, client.NewArgs{
 		Wall:    "process",
 		SSHKeys: []string{"DEPLOY_KEY"},
 		Secrets: map[string]api.Secret{"DEPLOY_KEY": "secret"},
 	}, prep)
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "wall_helper_old" {
-		t.Fatalf("startNewWithP114 without ssh-key feature = %#v, want wall_helper_old", err)
+		t.Fatalf("startSessionWithResources without ssh-key feature = %#v, want wall_helper_old", err)
 	}
 }

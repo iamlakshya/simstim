@@ -52,7 +52,7 @@ func resolveNewHostTarget(cmd *cobra.Command, hostArg string, o newOpts, rawSett
 		if cmd != nil && cmd.Context() != nil {
 			ctx = cmd.Context()
 		}
-		repoOrigin := client.ResolveLaptopRepoOrigin(ctx, o.p114.seedDirs, ".")
+		repoOrigin := client.ResolveLaptopRepoOrigin(ctx, o.resources.seedDirs, ".")
 		matched, hasRule, err := client.ResolveHostRule(rawSettings, repoOrigin, o.profile, setHost)
 		if err != nil {
 			return client.ResolvedHost{}, err

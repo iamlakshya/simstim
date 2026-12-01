@@ -1,0 +1,84 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
+)
+
+// pendingCopyInTimeout bounds the full pending copy-in resend (SFTP open,
+// upload, close and ApplyCopyIn RPC) so a stalled host cannot hang attach.
+const pendingCopyInTimeout = 2 * time.Minute
+
+// CopyInApplier is the minimal host-connection contract needed to apply
+// uploaded copy-in files to a restored session.
+type CopyInApplier interface {
+	ApplyCopyIn(ctx context.Context, args api.CopyApplyArgs) error
+}
+
+// ResendPendingCopies re-uploads configured copy_in files and laptop-saved
+// per-session --copy specs on attach when a boot-time restore ran without a
+// laptop connected (spec 17.3, question 102). It never reads local paths from
+// the remote host's response (G10).
+//
+// When no matching laptop specs exist on this machine, it returns a non-empty
+// warning string and nil error so callers can surface it without failing attach.
+func (e *Engine) ResendPendingCopies(ctx context.Context, conn CopyInApplier, h client.Host, s *client.Session) (string, error) {
+	if s == nil || !s.CopiesPending {
+		return "", nil
+	}
+	settings := e.store.LoadSettings()
+	sizes, err := client.ResolveSandboxSizes(settings, h)
+	if err != nil {
+		return "", err
+	}
+	var laptopSpecs []string
+	laptopSpecs = append(laptopSpecs, settings.Sandbox.CopyIn...)
+	if h.Sandbox != nil {
+		laptopSpecs = append(laptopSpecs, h.Sandbox.CopyIn...)
+	}
+	laptopSpecs = append(laptopSpecs, e.store.SavedCopyIn(h.Name, s.ID)...)
+	items, err := client.ParseCopyInSpecs(laptopSpecs, "")
+	if err != nil {
+		return "", err
+	}
+	if len(items) == 0 {
+		return fmt.Sprintf("Warning: %s on %s has pending laptop files from another machine; they were not re-sent.",
+			client.CleanLine(s.Name), client.CleanLine(h.Name)), nil
+	}
+	if err := client.ValidateCopyIn(items, sizes.CopyMax, client.DefaultCopyInMaxEntries); err != nil {
+		return "", err
+	}
+	uctx, ucancel := context.WithTimeout(e.clientCtx(ctx), pendingCopyInTimeout)
+	defer ucancel()
+	sc, closer, err := client.OpenStageSFTP(uctx, h, s.ID)
+	if err != nil {
+		return "", err
+	}
+	stopUpload := context.AfterFunc(uctx, func() { _ = closer.Close() })
+	copyFiles, err := client.UploadCopyIn(sc, items, sizes.CopyMax, client.DefaultCopyInMaxEntries)
+	stopUpload()
+	closeErr := closer.Close()
+	if err != nil {
+		if uctx.Err() != nil {
+			return "", uctx.Err()
+		}
+		return "", err
+	}
+	if closeErr != nil {
+		if uctx.Err() != nil {
+			return "", uctx.Err()
+		}
+		return "", fmt.Errorf("close staging SFTP connection: %w", closeErr)
+	}
+	if err := uctx.Err(); err != nil {
+		return "", err
+	}
+	if err := conn.ApplyCopyIn(uctx, api.CopyApplyArgs{ID: s.ID, CopyFiles: copyFiles}); err != nil {
+		return "", err
+	}
+	return "", nil
+}

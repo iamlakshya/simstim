@@ -215,11 +215,11 @@ func buildCLIStartRequest(
 	autoCand *client.Candidate,
 	autoNeed *api.Need,
 ) (engine.StartSessionRequest, error) {
-	memFlag, hasMemFlag, err := parseMemoryPairFlags(cmd, o.p114.memory, o.p114.memoryMax)
+	memFlag, hasMemFlag, err := parseMemoryPairFlags(cmd, o.resources.memory, o.resources.memoryMax)
 	if err != nil {
 		return engine.StartSessionRequest{}, err
 	}
-	cpusFlag, hasCPUsFlag, err := parseCPUsFlag(cmd, o.p114.cpus)
+	cpusFlag, hasCPUsFlag, err := parseCPUsFlag(cmd, o.resources.cpus)
 	if err != nil {
 		return engine.StartSessionRequest{}, err
 	}
@@ -264,11 +264,11 @@ func buildCLIStartRequest(
 		CPUsSet:           hasCPUsFlag,
 		Memory:            memFlag,
 		MemorySet:         hasMemFlag,
-		EnvFlags:          o.p114.envFlags,
-		EnvFiles:          o.p114.envFiles,
-		CopyFlags:         o.p114.copyFlags,
-		SeedDirs:          o.p114.seedDirs,
-		SeedDirty:         o.p114.seedDirty,
+		EnvFlags:          o.resources.envFlags,
+		EnvFiles:          o.resources.envFiles,
+		CopyFlags:         o.resources.copyFlags,
+		SeedDirs:          o.resources.seedDirs,
+		SeedDirty:         o.resources.seedDirty,
 		Secrets:           o.secrets,
 		Expose:            o.expose,
 		SSHKeys:           o.sshKeys,

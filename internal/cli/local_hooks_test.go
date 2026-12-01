@@ -72,7 +72,7 @@ func TestDefaultPrepareLocalResumePopulatesMirrorRefresh(t *testing.T) {
 
 func TestApplyPreparedP114Sizing(t *testing.T) {
 	var a client.NewArgs
-	prep := &preparedNewP114{
+	prep := &preparedSessionResources{
 		CPUs:     4,
 		MemMax:   2 << 30,
 		DiskMax:  10 << 30,
@@ -80,7 +80,7 @@ func TestApplyPreparedP114Sizing(t *testing.T) {
 		MaxRun:   2 * time.Hour,
 		Env:      map[string]string{"FOO": "bar"},
 	}
-	applyPreparedP114Sizing(&a, prep)
+	applyPreparedResourceSizing(&a, prep)
 	if a.CPUs != 4 || a.MemoryMax != 2<<30 || a.DiskMax != 10<<30 || a.IdleStop != "30m" || a.MaxRunSeconds != 7200 || a.Env["FOO"] != "bar" {
 		t.Fatalf("unexpected sizing result: %+v", a)
 	}

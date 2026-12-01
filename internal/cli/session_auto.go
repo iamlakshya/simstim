@@ -195,11 +195,11 @@ func startNewAutoCandidate(
 }
 
 func buildAutoPlaceRequest(cmd *cobra.Command, wallFlag string, o newOpts, settings client.Settings) (client.PlaceRequest, error) {
-	memFlag, hasMemFlag, err := parseMemoryPairFlags(cmd, o.p114.memory, o.p114.memoryMax)
+	memFlag, hasMemFlag, err := parseMemoryPairFlags(cmd, o.resources.memory, o.resources.memoryMax)
 	if err != nil {
 		return client.PlaceRequest{}, err
 	}
-	cpusFlag, hasCPUsFlag, err := parseCPUsFlag(cmd, o.p114.cpus)
+	cpusFlag, hasCPUsFlag, err := parseCPUsFlag(cmd, o.resources.cpus)
 	if err != nil {
 		return client.PlaceRequest{}, err
 	}

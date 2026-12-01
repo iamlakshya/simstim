@@ -338,7 +338,7 @@ on_hosts = ["mac1", "mac2"]
 	if err != nil {
 		t.Fatal(err)
 	}
-	resSeed, err := resolveNewHostTarget(Root(), "", newOpts{p114: newP114Opts{seedDirs: []string{"../web"}}}, rawSettings)
+	resSeed, err := resolveNewHostTarget(Root(), "", newOpts{resources: sessionResourceOpts{seedDirs: []string{"../web"}}}, rawSettings)
 	if err != nil {
 		t.Fatalf("resolveNewHostTarget(--seed ../web): %v", err)
 	}

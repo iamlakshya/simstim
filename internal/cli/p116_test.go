@@ -197,7 +197,7 @@ func TestNewCountJSONAndPartialRefusal(t *testing.T) {
 	// Simulate host refusal (exit 5, KindRefused) on the 3rd session of a 4-session batch.
 	var calls atomic.Int32
 	orig := startCountSession
-	startCountSession = func(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs, prep *preparedNewP114) (*client.Session, error) {
+	startCountSession = func(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs, prep *preparedSessionResources) (*client.Session, error) {
 		if calls.Add(1) == 3 {
 			return nil, &client.UserError{
 				Msg:  "not enough room on box for " + a.Name,
@@ -206,7 +206,7 @@ func TestNewCountJSONAndPartialRefusal(t *testing.T) {
 				Kind: client.KindRefused,
 			}
 		}
-		return startNewWithP114(cmd, conn, h, a, prep)
+		return startSessionWithResources(cmd, conn, h, a, prep)
 	}
 	t.Cleanup(func() { startCountSession = orig })
 
@@ -237,7 +237,7 @@ func TestNewCountJSONAndPartialRefusal(t *testing.T) {
 	// `new with --memory 768M` and must NOT suggest "fewer copies".
 	const mib int64 = 1 << 20
 	noRoom15, _ := json.Marshal(api.NoRoomData{Avail: 1536 * mib, Needed: 2048 * mib})
-	startCountSession = func(_ *cobra.Command, _ *client.Conn, _ client.Host, a client.NewArgs, _ *preparedNewP114) (*client.Session, error) {
+	startCountSession = func(_ *cobra.Command, _ *client.Conn, _ client.Host, a client.NewArgs, _ *preparedSessionResources) (*client.Session, error) {
 		return nil, &client.UserError{
 			Msg:  "this host has 1.5 GiB of room left for sessions, and " + a.Name + " needs 2.0 GiB",
 			Hint: "Stop a session you do not need, or fork with fewer copies.",
@@ -254,7 +254,7 @@ func TestNewCountJSONAndPartialRefusal(t *testing.T) {
 	// Zero sessions fit with NoRoomData{Avail: 400 MiB}: --count 2 suggests
 	// `new with --memory 400M and fewer copies`.
 	noRoom400, _ := json.Marshal(api.NoRoomData{Avail: 400 * mib, Needed: 2048 * mib})
-	startCountSession = func(_ *cobra.Command, _ *client.Conn, _ client.Host, a client.NewArgs, _ *preparedNewP114) (*client.Session, error) {
+	startCountSession = func(_ *cobra.Command, _ *client.Conn, _ client.Host, a client.NewArgs, _ *preparedSessionResources) (*client.Session, error) {
 		return nil, &client.UserError{
 			Msg:  "this host has 0.4 GiB of room left for sessions, and " + a.Name + " needs 2.0 GiB",
 			Hint: "Stop a session you do not need.",
@@ -270,7 +270,7 @@ func TestNewCountJSONAndPartialRefusal(t *testing.T) {
 
 	// Zero sessions fit with NoRoomData{Avail: 0}: must NOT suggest "fewer copies".
 	noRoomZero, _ := json.Marshal(api.NoRoomData{Avail: 0, Needed: 2048 * mib})
-	startCountSession = func(_ *cobra.Command, _ *client.Conn, _ client.Host, a client.NewArgs, _ *preparedNewP114) (*client.Session, error) {
+	startCountSession = func(_ *cobra.Command, _ *client.Conn, _ client.Host, a client.NewArgs, _ *preparedSessionResources) (*client.Session, error) {
 		return nil, &client.UserError{
 			Msg:  "this host has 0.0 GiB of room left for sessions, and " + a.Name + " needs 2.0 GiB",
 			Hint: "Stop a session you do not need, or fork with fewer copies.",
@@ -286,7 +286,7 @@ func TestNewCountJSONAndPartialRefusal(t *testing.T) {
 
 	// Partial text output also prints the Try: hint to stderr.
 	var textCalls atomic.Int32
-	startCountSession = func(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs, prep *preparedNewP114) (*client.Session, error) {
+	startCountSession = func(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs, prep *preparedSessionResources) (*client.Session, error) {
 		if textCalls.Add(1) == 2 {
 			return nil, &client.UserError{
 				Msg:  "this host has 0.0 GiB of room left for sessions, and " + a.Name + " needs 2.0 GiB",
@@ -296,7 +296,7 @@ func TestNewCountJSONAndPartialRefusal(t *testing.T) {
 				Data: noRoomZero,
 			}
 		}
-		return startNewWithP114(cmd, conn, h, a, prep)
+		return startSessionWithResources(cmd, conn, h, a, prep)
 	}
 	out, errOut, code = mainRun(t, "new", "box", "--wall", "none", "--downgrade", "--name", "part", "--count", "2", "--", "sleep", "60")
 	if code == 0 || !strings.Contains(errOut, "Started box/") || !strings.Contains(errOut, "Try: Stop a session you do not need, or new with fewer copies.") {

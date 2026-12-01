@@ -14,7 +14,7 @@ import (
 
 // startCountSession optionally overrides session creation in `new --count` for
 // tests that simulate partial refusal.
-var startCountSession func(*cobra.Command, *client.Conn, client.Host, client.NewArgs, *preparedNewP114) (*client.Session, error)
+var startCountSession func(*cobra.Command, *client.Conn, client.Host, client.NewArgs, *preparedSessionResources) (*client.Session, error)
 
 type countErrorItem = schema.CountError
 
