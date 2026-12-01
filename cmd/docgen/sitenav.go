@@ -105,6 +105,10 @@ func sidebar(docs string, pages map[string]string) ([]tab, error) {
 	for _, it := range guideItems {
 		contribSeen["docs/"+it.Slug+".md"] = true
 	}
+	decisions, err := decisionItems(filepath.Join(docs, "contributing", "decisions"), pages)
+	if err != nil {
+		return nil, err
+	}
 	projectItems := []item{
 		at("docs/project/README.md", "Overview"),
 		at("CHANGELOG.md", "Changelog"),
@@ -112,10 +116,14 @@ func sidebar(docs string, pages map[string]string) ([]tab, error) {
 		at("SUPPORT.md", "Getting help"),
 		at("SECURITY.md", "Security policy"),
 		{Label: "Contribute", Items: contribute},
-		{Label: "Decision records", Collapsed: true, Items: decisionItems(filepath.Join(docs, "contributing", "decisions"), pages)},
+		{Label: "Decision records", Collapsed: true, Items: decisions},
 		{Label: "Research notes", Collapsed: true, Items: append([]item{at("docs/research/README.md", "All notes")}, research.items("docs/research", pages, nil)...)},
 	}
-	if notes := internalNoteItems(filepath.Join(docs, "contributing"), pages, contribSeen); len(notes) > 0 {
+	notes, err := internalNoteItems(filepath.Join(docs, "contributing"), pages, contribSeen)
+	if err != nil {
+		return nil, err
+	}
+	if len(notes) > 0 {
 		projectItems = append(projectItems, item{Label: "Internal notes", Collapsed: true, Items: notes})
 	}
 	projectItems = append(projectItems, item{Label: "Community", Items: []item{at("GOVERNANCE.md", "Governance"), at("MAINTAINERS.md", "Maintainers"), at("CODE_OF_CONDUCT.md", "Code of conduct")}})
@@ -183,8 +191,11 @@ func checkSidebar(tabs []tab, pages map[string]string) error {
 
 // internalNoteItems lists contributor engineering notes in dir that are not
 // already placed in the main Contribute group, sorted by file name.
-func internalNoteItems(dir string, pages map[string]string, seen map[string]bool) []item {
-	files, _ := filepath.Glob(filepath.Join(dir, "*.md"))
+func internalNoteItems(dir string, pages map[string]string, seen map[string]bool) ([]item, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	if err != nil {
+		return nil, fmt.Errorf("list contributor notes in %s: %w", dir, err)
+	}
 	sort.Strings(files)
 	var out []item
 	for _, f := range files {
@@ -198,7 +209,7 @@ func internalNoteItems(dir string, pages map[string]string, seen map[string]bool
 		}
 		b, err := os.ReadFile(f)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("read contributor note %s: %w", f, err)
 		}
 		title, _ := splitTitle(string(b))
 		if title == "" {
@@ -206,7 +217,7 @@ func internalNoteItems(dir string, pages map[string]string, seen map[string]bool
 		}
 		out = append(out, item{Label: title, Slug: strings.Trim(url, "/")})
 	}
-	return out
+	return out, nil
 }
 
 // commandItems is the command tree as sidebar items: a command with
@@ -229,14 +240,17 @@ func commandItems(c *cobra.Command, pages map[string]string) []item {
 
 // decisionItems lists the decision records, newest last, each by its number
 // and the short part of its title.
-func decisionItems(dir string, pages map[string]string) []item {
+func decisionItems(dir string, pages map[string]string) ([]item, error) {
 	out := []item{{Label: "All records", Slug: strings.Trim(pages["docs/contributing/decisions/README.md"], "/")}}
-	files, _ := filepath.Glob(filepath.Join(dir, "[0-9][0-9][0-9][0-9]-*.md"))
+	files, err := filepath.Glob(filepath.Join(dir, "[0-9][0-9][0-9][0-9]-*.md"))
+	if err != nil {
+		return nil, fmt.Errorf("list decision records in %s: %w", dir, err)
+	}
 	sort.Strings(files)
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("read decision record %s: %w", f, err)
 		}
 		title, _ := splitTitle(string(b))
 		if i := strings.IndexAny(title, ":,"); i > 0 {
@@ -245,7 +259,7 @@ func decisionItems(dir string, pages map[string]string) []item {
 		src := path.Join("docs/contributing/decisions", filepath.Base(f))
 		out = append(out, item{Label: title, Slug: strings.Trim(pages[src], "/")})
 	}
-	return out
+	return out, nil
 }
 
 // link is one link of a README's index: its text, its target relative to

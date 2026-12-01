@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -242,58 +244,140 @@ func viewOf(md string) view {
 }
 
 // withFrontMatter gives a page the front matter the site needs: its title,
-// a description from its first paragraph, where its source is, where to
-// suggest a change (unless the page is generated), and a link to its
-// Markdown copy in its head. Front matter the page has already is kept,
-// apart from the Hugo-only weight. The link joins the page's own head list
-// when it has one.
+// a description from its first paragraph (unless already authored), where its
+// source is, where to suggest a change (unless the page is generated or
+// already authored), and a link to its Markdown copy in its head. Existing
+// YAML keys are merged via yaml.Node so no key is ever emitted twice.
 func withFrontMatter(v view, p page, repo string) (string, error) {
 	keep, joined, err := joinHead(v.keep, p.url)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", p.src, err)
 	}
-	var fm strings.Builder
-	fm.WriteString("---\n")
+	root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	if len(keep) > 0 {
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(strings.Join(keep, "\n")+"\n"), &doc); err != nil {
+			return "", fmt.Errorf("%s: parse front matter: %w", p.src, err)
+		}
+		if len(doc.Content) > 0 && doc.Content[0].Kind == yaml.MappingNode {
+			root = doc.Content[0]
+		}
+	}
+	deleteYAMLKey(root, "weight")
 	if v.title != "" {
-		fm.WriteString("title: " + quote(v.title) + "\n")
+		deleteYAMLKey(root, "title")
+		prependYAMLKey(root, "title", doubleQuotedYAML(v.title))
 	}
-	for _, l := range keep {
-		fm.WriteString(l + "\n")
+	if !hasYAMLKey(root, "description") {
+		if d := describe(v.body); d != "" {
+			setYAMLKey(root, "description", doubleQuotedYAML(d))
+		}
 	}
-	if d := describe(v.body); d != "" {
-		fm.WriteString("description: " + quote(d) + "\n")
-	}
-	fm.WriteString("srcPath: " + quote(p.src) + "\n")
+	setYAMLKey(root, "srcPath", doubleQuotedYAML(p.src))
 	generated := strings.HasPrefix(p.src, "docs/reference/") && p.src != "docs/reference/README.md" || p.src == "docs/project/README.md"
 	if generated {
-		fm.WriteString("editUrl: false\ngenerated: true\n")
-	} else {
-		fm.WriteString("editUrl: " + quote(repo+"/edit/main/"+p.src) + "\n")
+		setYAMLKey(root, "editUrl", boolYAML(false))
+		setYAMLKey(root, "generated", boolYAML(true))
+	} else if !hasYAMLKey(root, "editUrl") {
+		setYAMLKey(root, "editUrl", doubleQuotedYAML(repo+"/edit/main/"+p.src))
 	}
 	if !joined {
-		fm.WriteString("head:\n" + alternate(p.url, "  "))
+		setYAMLKey(root, "head", alternateHeadYAML(p.url))
+	}
+	var fm bytes.Buffer
+	fm.WriteString("---\n")
+	enc := yaml.NewEncoder(&fm)
+	enc.SetIndent(2)
+	if err := enc.Encode(root); err != nil {
+		return "", fmt.Errorf("%s: encode front matter: %w", p.src, err)
+	}
+	if err := enc.Close(); err != nil {
+		return "", fmt.Errorf("%s: close front matter encoder: %w", p.src, err)
 	}
 	fm.WriteString("---\n")
 	return fm.String() + strings.TrimLeft(v.body, "\n"), nil
+}
+
+func doubleQuotedYAML(s string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: s}
+}
+
+func boolYAML(b bool) *yaml.Node {
+	v := "false"
+	if b {
+		v = "true"
+	}
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: v}
+}
+
+func plainYAML(s string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s}
+}
+
+func alternateHeadYAML(url string) *yaml.Node {
+	attrs := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+		plainYAML("rel"), plainYAML("alternate"),
+		plainYAML("type"), plainYAML("text/markdown"),
+		plainYAML("href"), doubleQuotedYAML(relURL(url, copyURL(url))),
+	}}
+	item := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+		plainYAML("tag"), plainYAML("link"),
+		plainYAML("attrs"), attrs,
+	}}
+	return &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{item}}
+}
+
+func hasYAMLKey(m *yaml.Node, key string) bool {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return true
+		}
+	}
+	return false
+}
+
+func deleteYAMLKey(m *yaml.Node, key string) {
+	out := m.Content[:0]
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			continue
+		}
+		out = append(out, m.Content[i], m.Content[i+1])
+	}
+	m.Content = out
+}
+
+func setYAMLKey(m *yaml.Node, key string, val *yaml.Node) {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content[i+1] = val
+			return
+		}
+	}
+	m.Content = append(m.Content, plainYAML(key), val)
+}
+
+func prependYAMLKey(m *yaml.Node, key string, val *yaml.Node) {
+	m.Content = append([]*yaml.Node{plainYAML(key), val}, m.Content...)
 }
 
 // splitTitle takes a page's first "# " heading outside code as its title.
 func splitTitle(md string) (string, string) {
 	var title string
 	var out strings.Builder
-	sc := bufio.NewScanner(strings.NewReader(md))
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	inFence := false
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "```") {
-			inFence = !inFence
-		}
-		if title == "" && !inFence && strings.HasPrefix(line, "# ") {
-			title = strings.TrimSpace(strings.TrimPrefix(line, "# "))
+	var fence fenceState
+	for _, line := range strings.SplitAfter(md, "\n") {
+		if line == "" {
 			continue
 		}
-		out.WriteString(line + "\n")
+		inFence := fence.step(line)
+		trimmedNL := strings.TrimRight(line, "\r\n")
+		if title == "" && !inFence && strings.HasPrefix(trimmedNL, "# ") {
+			title = strings.TrimSpace(strings.TrimPrefix(trimmedNL, "# "))
+			continue
+		}
+		out.WriteString(trimmedNL)
+		out.WriteByte('\n')
 	}
 	return title, out.String()
 }
@@ -309,12 +393,16 @@ func describe(body string) string {
 		text := strings.Join(strings.Fields(para), " ")
 		text = mdLink.ReplaceAllString(text, "$1")
 		text = strings.NewReplacer("`", "", "**", "", "_", "").Replace(text)
-		if len(text) > 200 {
-			if i := strings.Index(text[100:], ". "); i >= 0 && i+101 < 240 {
-				text = text[:i+101]
-			} else {
-				text = text[:197] + "…"
+		runes := []rune(text)
+		if len(runes) > 200 {
+			tail := string(runes[100:])
+			if i := strings.Index(tail, ". "); i >= 0 {
+				cand := string(runes[:100]) + tail[:i+1]
+				if len([]rune(cand)) < 240 {
+					return cand
+				}
 			}
+			return string(runes[:197]) + "…"
 		}
 		return text
 	}
@@ -355,7 +443,11 @@ func siteData(dir string, pages map[string]string, nav []tab) error {
 	allAgents := agents.All()
 	list := make([]agent, 0, len(allAgents))
 	for _, a := range allAgents {
-		list = append(list, agent{Title: a.Title, Kind: a.Kind, Support: string(a.Support), Program: a.Binaries[0]})
+		prog := ""
+		if len(a.Binaries) > 0 {
+			prog = a.Binaries[0]
+		}
+		list = append(list, agent{Title: a.Title, Kind: a.Kind, Support: string(a.Support), Program: prog})
 	}
 	files := map[string]any{
 		"pages":   pages,

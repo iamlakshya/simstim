@@ -37,7 +37,11 @@ func keymapPage() []byte {
 }
 
 // agentsPage lists the agent table.
-func agentsPage() []byte {
+func agentsPage() ([]byte, error) {
+	rules, err := agents.LoadRules()
+	if err != nil {
+		return nil, fmt.Errorf("load agent rules: %w", err)
+	}
 	var b strings.Builder
 	b.WriteString(header("Agents", "4"))
 	fmt.Fprintf(&b, "Any terminal program runs in a session (`%s new <host> -- <command>`). The agents below are rows in the agent table (`internal/agents`), so %s knows how to start and resume them, tell when they need you, wire their model gateway routes and bound secrets, set default egress hosts and sandbox state folders, and flag agent project files during `pull`.\n\n", brand.Name, brand.DisplayName)
@@ -46,7 +50,6 @@ func agentsPage() []byte {
 	b.WriteString("| supported | Tested when the test host has it |\n")
 	b.WriteString("| best-effort | In the table; contributors keep it working |\n\n")
 	b.WriteString("| Agent | `--agent` | Support | Program | Starts with | Resumes with | Forks with | Status from | Inline mode |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
-	rules, _ := agents.LoadRules()
 	for _, a := range agents.All() {
 		var from []string
 		if len(a.Hooks) > 0 {
@@ -87,7 +90,7 @@ func agentsPage() []byte {
 	pinnedReleasesTable(&b)
 	installTable(&b)
 	b.WriteString("\nTo add an agent, add a row to the table and, if it has them, screen rules in `internal/agents/rules/`. See [the contributing guide](../../CONTRIBUTING.md).\n")
-	return []byte(b.String())
+	return []byte(b.String()), nil
 }
 
 // pinnedReleasesTable lists the verified upstream releases pinned in

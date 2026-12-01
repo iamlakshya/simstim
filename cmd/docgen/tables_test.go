@@ -11,7 +11,11 @@ import (
 // its own command when it has one, else with the agent's continue command.
 // It also explains the forms of the rules in its table.
 func TestAgentsPageSaysWhatComesBack(t *testing.T) {
-	page := string(agentsPage())
+	raw, err := agentsPage()
+	if err != nil {
+		t.Fatalf("agentsPage: %v", err)
+	}
+	page := string(raw)
 	for _, want := range []string{
 		"Without a usable ID, a session with a command of its own runs that command again. Any other session runs the agent's continue command.",
 		"unless the session's own command holds the same argument, with the same values.",

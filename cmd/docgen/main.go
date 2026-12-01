@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -47,7 +48,11 @@ func run(out, man, comp string) error {
 	}
 	pages["config.md"] = cfg
 	pages["keymap.md"] = keymapPage()
-	pages["agents.md"] = agentsPage()
+	agentsMD, err := agentsPage()
+	if err != nil {
+		return err
+	}
+	pages["agents.md"] = agentsMD
 	schemas, err := schemasPage()
 	if err != nil {
 		return err
@@ -125,12 +130,5 @@ func repoURL() string {
 }
 
 func quote(s string) string {
-	b := []byte{'"'}
-	for _, r := range s {
-		if r == '"' || r == '\\' {
-			b = append(b, '\\')
-		}
-		b = append(b, string(r)...)
-	}
-	return string(append(b, '"'))
+	return strconv.Quote(s)
 }

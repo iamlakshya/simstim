@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"go.yaml.in/yaml/v3"
@@ -435,5 +436,60 @@ func TestSiteCopies(t *testing.T) {
 	brandJSON, _ := os.ReadFile(filepath.Join(out, "generated", "brand.json"))
 	if !strings.Contains(string(brandJSON), `"description": `) {
 		t.Error("brand.json has no description for the site")
+	}
+}
+
+func TestWithFrontMatterMergesExistingKeysWithoutDuplicates(t *testing.T) {
+	in := "---\ndescription: \"Authored summary\"\neditUrl: false\nsrcPath: \"stale/path.md\"\ncustom: kept\n---\n\n# Page Title\n\nBody paragraph.\n"
+	out, err := withFrontMatter(viewOf(in), page{src: "docs/how-to/x.md", url: "/how-to/x/"}, "https://github.com/o/r")
+	if err != nil {
+		t.Fatalf("withFrontMatter: %v", err)
+	}
+	fm, _, ok := strings.Cut(strings.TrimPrefix(out, "---\n"), "\n---\n")
+	if !ok {
+		t.Fatalf("missing front matter delimiters:\n%s", out)
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal([]byte(fm+"\n"), &m); err != nil {
+		t.Fatalf("merged front matter is invalid YAML (duplicate keys?): %v\n%s", err, fm)
+	}
+	if m["description"] != "Authored summary" {
+		t.Errorf("description = %v, want authored summary preserved", m["description"])
+	}
+	if m["editUrl"] != false {
+		t.Errorf("editUrl = %v, want authored false preserved", m["editUrl"])
+	}
+	if m["srcPath"] != "docs/how-to/x.md" {
+		t.Errorf("srcPath = %v, want generated docs/how-to/x.md", m["srcPath"])
+	}
+	if m["custom"] != "kept" {
+		t.Errorf("custom = %v, want kept", m["custom"])
+	}
+}
+
+func TestDescribeUTF8SafeAndSplitTitleFences(t *testing.T) {
+	// Place a 3-byte em-dash right across byte 197.
+	para := strings.Repeat("a", 196) + "—" + strings.Repeat("b", 40)
+	got := describe(para)
+	if !utf8.ValidString(got) {
+		t.Fatalf("describe split multi-byte UTF-8 rune: %q", got)
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Fatalf("describe = %q, want ellipsis suffix", got)
+	}
+
+	// quote must escape newlines and tabs for YAML safety.
+	if q := quote("a\nb\tc"); strings.ContainsAny(q, "\n\t") {
+		t.Fatalf("quote left raw control bytes: %q", q)
+	}
+
+	// splitTitle must ignore "# " inside ~~~ tilde and 4-backtick fences.
+	md := "~~~sh\n# not a title\n~~~\n\n````md\n```\n# still not a title\n````\n\n# Real Title\n\nBody.\n"
+	title, body := splitTitle(md)
+	if title != "Real Title" {
+		t.Fatalf("splitTitle title = %q, want Real Title", title)
+	}
+	if !strings.Contains(body, "# not a title") || !strings.Contains(body, "# still not a title") {
+		t.Fatalf("splitTitle dropped fenced comments:\n%s", body)
 	}
 }

@@ -42,22 +42,50 @@ func copyLinks(md, src, url string, copies map[string]string, repo string) strin
 	return rewrite(md, func(dest string) string { return resolve(dest, src, from, copies, repo) }, false)
 }
 
+// fenceState tracks CommonMark fenced code blocks (backtick or tilde fences of
+// length >= 3 with up to 3 leading spaces).
+type fenceState struct {
+	ch byte
+	n  int
+}
+
+func (f *fenceState) step(line string) bool {
+	s := strings.TrimRight(line, "\r\n")
+	lead := 0
+	for lead < len(s) && s[lead] == ' ' {
+		lead++
+	}
+	if lead <= 3 && lead < len(s) {
+		ch := s[lead]
+		if ch == '`' || ch == '~' {
+			run := 0
+			for lead+run < len(s) && s[lead+run] == ch {
+				run++
+			}
+			rest := s[lead+run:]
+			if f.ch == 0 {
+				if run >= 3 && (ch == '~' || !strings.ContainsRune(rest, '`')) {
+					f.ch = ch
+					f.n = run
+					return true
+				}
+			} else if ch == f.ch && run >= f.n && strings.Trim(rest, " \t") == "" {
+				f.ch = 0
+				f.n = 0
+				return true
+			}
+		}
+	}
+	return f.ch != 0
+}
+
 // rewrite gives every link of md outside code the destination that fix
 // returns. With htmlImages, a Markdown image becomes an HTML image.
 func rewrite(md string, fix func(string) string, htmlImages bool) string {
 	var out strings.Builder
-	fence := ""
+	var fence fenceState
 	for _, line := range strings.SplitAfter(md, "\n") {
-		trimmed := strings.TrimLeft(line, " ")
-		if fence == "" && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
-			fence = trimmed[:3]
-			out.WriteString(line)
-			continue
-		}
-		if fence != "" {
-			if strings.HasPrefix(trimmed, fence) {
-				fence = ""
-			}
+		if fence.step(line) {
 			out.WriteString(line)
 			continue
 		}

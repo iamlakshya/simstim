@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -21,12 +22,21 @@ type field struct {
 // configPage documents config.toml and hosts.toml from the comments on the
 // Settings, Host, Provider and Machine structs in internal/client.
 func configPage(repo string) ([]byte, error) {
+	clientDir := filepath.Join(repo, "internal", "client")
+	entries, err := os.ReadDir(clientDir)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", clientDir, err)
+	}
 	fset := token.NewFileSet()
 	types := map[string]*ast.StructType{}
-	for _, f := range []string{"config.go", "config_policy.go", "caches.go", "hooks.go", "provider.go", "machine.go", "prepared.go", "place_config.go"} {
-		file, err := parser.ParseFile(fset, filepath.Join(repo, "internal", "client", f), nil, parser.ParseComments)
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(clientDir, name), nil, parser.ParseComments)
 		if err != nil {
-			return nil, fmt.Errorf("parse %s: %w", f, err)
+			return nil, fmt.Errorf("parse %s: %w", name, err)
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
 			if ts, ok := n.(*ast.TypeSpec); ok {
