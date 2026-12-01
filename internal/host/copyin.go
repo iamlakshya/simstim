@@ -1,7 +1,7 @@
 package host
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -73,15 +72,19 @@ func applyStagedCopies(m *Manifest, stageDir string, files []api.CopyInFile) err
 		if err != nil {
 			return err
 		}
-		dst, err := resolveCopyTarget(m, f.GuestPath)
+		baseDir, dstRel, err := resolveCopyTargetRoot(m, f.GuestPath)
 		if err != nil {
 			return err
 		}
-		if err := placeFromStage(stageRoot, rel, dst, f.GuestPath, isWalled(m), m.ID); err != nil {
+		if err := placeFromStage(stageRoot, rel, baseDir, dstRel, f.GuestPath, isWalled(m), m.ID); err != nil {
 			return err
 		}
 		if isSandboxedWall(m) {
-			addProcessCopyMount(m, dst, path.Clean(f.GuestPath))
+			hostDst := baseDir
+			if dstRel != "" && dstRel != "." {
+				hostDst = filepath.Join(baseDir, filepath.FromSlash(dstRel))
+			}
+			addProcessCopyMount(m, hostDst, path.Clean(f.GuestPath))
 		}
 	}
 	return nil
@@ -101,7 +104,7 @@ func addProcessCopyMount(m *Manifest, hostDst, guestPath string) {
 	m.Wall.ExtraRW = append(m.Wall.ExtraRW, WallMount{Source: hostDst, Dest: guestPath})
 }
 
-func placeFromStage(stageRoot *os.Root, stageRel, dst, guestPath string, walled bool, sessionID string) error {
+func placeFromStage(stageRoot *os.Root, stageRel, baseDir, dstRel, guestPath string, walled bool, sessionID string) error {
 	st, err := stageRoot.Lstat(stageRel)
 	if err != nil {
 		return fmt.Errorf("stat staged %s: %w", stageRel, err)
@@ -109,35 +112,76 @@ func placeFromStage(stageRoot *os.Root, stageRel, dst, guestPath string, walled 
 	if st.Mode()&fs.ModeSymlink != 0 {
 		return UserError("cp_path", "refused symbolic link in staged files", "Copy regular files and folders only.")
 	}
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return fmt.Errorf("create target root for %s: %w", guestPath, err)
+	}
+	dstRoot, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return fmt.Errorf("open target root for %s: %w", guestPath, err)
+	}
+	defer dstRoot.Close()
+
 	if !st.IsDir() {
 		if !st.Mode().IsRegular() {
 			return UserError("cp_path", "refused non-regular staged file", "Copy regular files and folders only.")
 		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return fmt.Errorf("create target folder for %s: %w", guestPath, err)
+		if dstRel == "" || dstRel == "." {
+			return UserError("cp_path", fmt.Sprintf("invalid file copy destination %s", api.CleanText(guestPath, 120)),
+				"Name a file path inside /home/agent, /work or /mnt.")
 		}
-		dstRoot, err := os.OpenRoot(filepath.Dir(dst))
-		if err != nil {
-			return fmt.Errorf("open target folder for %s: %w", guestPath, err)
-		}
-		defer dstRoot.Close()
-		if err := copyFileBetweenRoots(stageRoot, stageRel, dstRoot, filepath.Base(dst), st.Mode().Perm()); err != nil {
+		if err := copyFileBetweenRoots(stageRoot, stageRel, dstRoot, dstRel, st.Mode().Perm()); err != nil {
 			return err
 		}
 		if walled {
-			appendCopyInAudit(sessionID, guestPath)
+			AppendAuditEntry(sessionID, "copy_in", "", "", guestPath)
 		}
 		return nil
 	}
-	if err := os.MkdirAll(dst, 0o700); err != nil {
-		return fmt.Errorf("create target folder %s: %w", guestPath, err)
+	if dstRel != "" && dstRel != "." {
+		if err := mkdirAllNoSymlinkInRoot(dstRoot, dstRel); err != nil {
+			return err
+		}
+	} else {
+		dstRel = ""
 	}
-	dstRoot, err := os.OpenRoot(dst)
-	if err != nil {
-		return fmt.Errorf("open target folder %s: %w", guestPath, err)
+	return copyDirBetweenRoots(stageRoot, stageRel, dstRoot, dstRel, guestPath, walled, sessionID)
+}
+
+func mkdirAllNoSymlinkInRoot(root *os.Root, dir string) error {
+	if dir == "" || dir == "." {
+		return nil
 	}
-	defer dstRoot.Close()
-	return copyDirBetweenRoots(stageRoot, stageRel, dstRoot, "", guestPath, walled, sessionID)
+	parts := strings.Split(dir, "/")
+	cur := ""
+	for i, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if i == 0 || cur == "" {
+			cur = seg
+		} else {
+			cur = cur + "/" + seg
+		}
+		st, err := root.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			mkErr := root.Mkdir(cur, 0o700)
+			if mkErr == nil {
+				continue
+			}
+			if !errors.Is(mkErr, fs.ErrExist) {
+				return fmt.Errorf("create folder %s: %w", cur, mkErr)
+			}
+			st, err = root.Lstat(cur)
+		}
+		if err != nil {
+			return fmt.Errorf("inspect folder %s: %w", cur, err)
+		}
+		if st.Mode()&fs.ModeSymlink != 0 || !st.IsDir() {
+			return UserError("cp_path", fmt.Sprintf("refused copy destination %s: symbolic link or non-folder in path", api.CleanText(cur, 120)),
+				"Remove the symbolic link or conflicting entry from the session workspace and try again.")
+		}
+	}
+	return nil
 }
 
 func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel, guestBase string, walled bool, sessionID string) error {
@@ -159,8 +203,8 @@ func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstR
 			continue
 		}
 		if fi.IsDir() {
-			if err := dstRoot.MkdirAll(childDst, 0o700); err != nil {
-				return fmt.Errorf("create folder %s: %w", childDst, err)
+			if err := mkdirAllNoSymlinkInRoot(dstRoot, childDst); err != nil {
+				return err
 			}
 			if err := copyDirBetweenRoots(srcRoot, childSrc, dstRoot, childDst, guestBase, walled, sessionID); err != nil {
 				return err
@@ -174,7 +218,7 @@ func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstR
 			return err
 		}
 		if walled {
-			appendCopyInAudit(sessionID, path.Join(guestBase, childDst))
+			AppendAuditEntry(sessionID, "copy_in", "", "", path.Join(guestBase, childDst))
 		}
 	}
 	return nil
@@ -190,9 +234,17 @@ func copyFileBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dst
 	}
 	defer in.Close()
 	if parent := path.Dir(dstRel); parent != "." {
-		if err := dstRoot.MkdirAll(parent, 0o700); err != nil {
-			return fmt.Errorf("create parent %s: %w", parent, err)
+		if err := mkdirAllNoSymlinkInRoot(dstRoot, parent); err != nil {
+			return err
 		}
+	}
+	if st, err := dstRoot.Lstat(dstRel); err == nil {
+		if st.Mode()&fs.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return UserError("cp_path", fmt.Sprintf("refused copy target %s: existing symbolic link or non-regular file", api.CleanText(dstRel, 120)),
+				"Remove the symbolic link or conflicting entry from the session workspace and try again.")
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("inspect target %s: %w", dstRel, err)
 	}
 	out, err := dstRoot.OpenFile(dstRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
 	if err != nil {
@@ -210,30 +262,41 @@ func copyFileBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dst
 }
 
 func resolveCopyTarget(m *Manifest, guestPath string) (string, error) {
+	baseDir, relPath, err := resolveCopyTargetRoot(m, guestPath)
+	if err != nil {
+		return "", err
+	}
+	if relPath == "" || relPath == "." {
+		return baseDir, nil
+	}
+	return filepath.Join(baseDir, filepath.FromSlash(relPath)), nil
+}
+
+func resolveCopyTargetRoot(m *Manifest, guestPath string) (baseDir, relPath string, err error) {
 	if !strings.HasPrefix(guestPath, "/") || strings.ContainsRune(guestPath, 0) || strings.ContainsFunc(guestPath, unicode.IsControl) {
-		return "", UserError("cp_path", fmt.Sprintf("invalid guest copy path %q", api.CleanText(guestPath, 120)),
+		return "", "", UserError("cp_path", fmt.Sprintf("invalid guest copy path %q", api.CleanText(guestPath, 120)),
 			"Use an absolute path or ~/… for the guest destination.")
 	}
 	clean := path.Clean(guestPath)
 	if clean == "/" || strings.HasPrefix(clean, "/..") {
-		return "", UserError("cp_path", fmt.Sprintf("invalid guest copy path %q", api.CleanText(guestPath, 120)),
+		return "", "", UserError("cp_path", fmt.Sprintf("invalid guest copy path %q", api.CleanText(guestPath, 120)),
 			"Use a file or folder path inside /home/agent, /work or /mnt.")
 	}
 	if m.Wall != nil && m.Wall.WorkspaceHost != "" && m.Wall.WorkspaceGuest != "" {
 		if rest, ok := trimGuestPrefix(clean, m.Wall.WorkspaceGuest); ok {
-			return filepath.Join(m.Wall.WorkspaceHost, filepath.FromSlash(rest)), nil
+			return m.Wall.WorkspaceHost, rest, nil
 		}
 	}
 	for _, guestHome := range []string{m.GuestHome(), api.DefaultGuestHome} {
 		if rest, ok := trimGuestPrefix(clean, guestHome); ok {
 			if isWalled(m) {
-				return filepath.Join(paths.SessionDir(m.ID), "home", filepath.FromSlash(rest)), nil
+				return filepath.Join(paths.SessionDir(m.ID), "home"), rest, nil
 			}
 			h, err := os.UserHomeDir()
 			if err != nil || h == "" {
-				return "", fmt.Errorf("resolve host home directory: %w", err)
+				return "", "", fmt.Errorf("resolve host home directory: %w", err)
 			}
-			return filepath.Join(h, filepath.FromSlash(rest)), nil
+			return h, rest, nil
 		}
 	}
 	if rest, ok := trimGuestPrefix(clean, "/work"); ok {
@@ -241,15 +304,15 @@ func resolveCopyTarget(m *Manifest, guestPath string) (string, error) {
 		if m.Wall != nil && m.Wall.WorkspaceHost != "" {
 			base = m.Wall.WorkspaceHost
 		}
-		return filepath.Join(base, filepath.FromSlash(rest)), nil
+		return base, rest, nil
 	}
 	if rest, ok := trimGuestPrefix(clean, "/mnt"); ok {
-		return filepath.Join(paths.SessionDir(m.ID), "mnt", filepath.FromSlash(rest)), nil
+		return filepath.Join(paths.SessionDir(m.ID), "mnt"), rest, nil
 	}
 	if isWalled(m) {
-		return filepath.Join(paths.SessionDir(m.ID), "files", filepath.FromSlash(strings.TrimPrefix(clean, "/"))), nil
+		return filepath.Join(paths.SessionDir(m.ID), "files"), strings.TrimPrefix(clean, "/"), nil
 	}
-	return filepath.FromSlash(clean), nil
+	return string(filepath.Separator), strings.TrimPrefix(clean, "/"), nil
 }
 
 func trimGuestPrefix(clean, prefix string) (string, bool) {
@@ -260,27 +323,4 @@ func trimGuestPrefix(clean, prefix string) (string, bool) {
 		return rest, true
 	}
 	return "", false
-}
-
-func appendCopyInAudit(sessionID, guestPath string) {
-	f, err := os.OpenFile(paths.AuditLog(sessionID), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	line, err := json.Marshal(struct {
-		Time    string `json:"time"`
-		Event   string `json:"event"`
-		Session string `json:"session"`
-		Detail  string `json:"detail"`
-	}{
-		Time:    time.Now().UTC().Format(time.RFC3339Nano),
-		Event:   "copy_in",
-		Session: sessionID,
-		Detail:  api.CleanText(guestPath, 256),
-	})
-	if err != nil {
-		return
-	}
-	_, _ = f.Write(append(line, '\n'))
 }

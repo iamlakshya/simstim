@@ -298,38 +298,6 @@ func NextCheckpointName(sessionID string, now time.Time) (string, time.Time) {
 	return t.Format(api.CheckpointTimeFormat), t
 }
 
-// AppendAuditEntry appends one trusted JSON audit line to sessionID's
-// audit.jsonl using the same format as the supervisor's audit log.
-func AppendAuditEntry(sessionID, event, wallLevel, driver, detail string) {
-	path := paths.AuditLog(sessionID)
-	if err := paths.EnsurePrivateDir(filepath.Dir(path)); err != nil {
-		return
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	rec := struct {
-		Time    string `json:"time"`
-		Event   string `json:"event"`
-		Session string `json:"session"`
-		Wall    string `json:"wall,omitempty"`
-		Driver  string `json:"driver,omitempty"`
-		Detail  string `json:"detail,omitempty"`
-	}{
-		Time:    time.Now().UTC().Format(time.RFC3339Nano),
-		Event:   event,
-		Session: sessionID,
-		Wall:    wallLevel,
-		Driver:  driver,
-		Detail:  api.CleanText(detail, 500),
-	}
-	if b, err := json.Marshal(rec); err == nil {
-		_, _ = f.Write(append(b, '\n'))
-	}
-}
-
 func effectiveCheckpoints(m *Manifest) int {
 	if !isMicroVM(m) {
 		return 0

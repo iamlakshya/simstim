@@ -50,6 +50,20 @@ func (b *bridge) refuseInside(f proto.Frame, callerErr error) bool {
 		}
 		b.reply(req.ID, nil, pe)
 		return true
+	case proto.TUploadBegin:
+		var u proto.UploadBegin
+		if json.Unmarshal(f.Payload, &u) == nil {
+			b.reply(u.ID, nil, pe)
+		}
+		return true
+	case proto.TUploadChunk:
+		return true
+	case proto.TUploadEnd:
+		var e proto.UploadEnd
+		if json.Unmarshal(f.Payload, &e) == nil {
+			b.reply(e.ID, nil, pe)
+		}
+		return true
 	default:
 		return false
 	}

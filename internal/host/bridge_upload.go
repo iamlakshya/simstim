@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"net"
@@ -25,10 +26,18 @@ import (
 // MaxUpload is the largest file a client may upload.
 const MaxUpload = 16 << 20
 
+const defaultUploadIdle = 2 * time.Minute
+
 // uploadIdle is how long an upload waits for its next frame, in
-// nanoseconds. An upload that waits longer, as one that its client gave up
-// at a cancel, is reclaimed: its file is closed and removed.
+// nanoseconds. Zero falls back to defaultUploadIdle; tests swap it.
 var uploadIdle atomic.Int64
+
+func uploadIdleDuration() time.Duration {
+	if v := uploadIdle.Load(); v > 0 {
+		return time.Duration(v)
+	}
+	return defaultUploadIdle
+}
 
 // afterUploadUntracked runs in tests right after an upload is removed from
 // b.uploads and b.umu is unlocked, before its file is removed or finalised.
@@ -50,17 +59,16 @@ func runBeforeUploadReclaimWait() {
 	}
 }
 
-func init() { uploadIdle.Store(int64(2 * time.Minute)) }
-
 // upload is one upload that has begun and not ended: its temporary file in
 // the session's paste folder, and the hash of what came so far.
 type upload struct {
-	session string
-	name    string
-	size    int64
-	f       *os.File
-	n       int64
-	h       hash.Hash
+	session  string
+	name     string
+	size     int64
+	f        *os.File
+	n        int64
+	h        hash.Hash
+	writeErr error
 	// For walled sessions, the upload streams through the supervisor socket
 	// instead of writing directly to paths.PasteDir on the host.
 	supMu     sync.Mutex
@@ -68,7 +76,7 @@ type upload struct {
 	supW      *proto.Writer
 	supR      *bufio.Reader
 	supFailed atomic.Bool
-	// idle reclaims the upload when no frame of it comes for uploadIdle.
+	// idle reclaims the upload when no frame of it comes for uploadIdleDuration.
 	idle *time.Timer
 }
 
@@ -157,17 +165,22 @@ func (b *bridge) uploadBegin(p []byte) {
 	}
 	fail := func(err error) { b.reply(u.ID, nil, err) }
 	if !validID(u.Session) {
-		fail(UserError("not_found", "no session "+u.Session, ""))
+		fail(UserError("not_found", "no session "+u.Session, "List sessions to find its ID."))
 		return
 	}
 	if u.Size < 0 || u.Size > MaxUpload {
-		fail(UserError("too_big", "the file is larger than 16 MiB", ""))
+		fail(UserError("too_big", "the file is larger than 16 MiB", "Upload a file of 16 MiB or less."))
 		return
 	}
 	// A client sends one upload at a time: one that began before and never
 	// ended, its client gave up.
 	b.reclaimUploads()
-	if m, err := LoadManifest(u.Session); err == nil && usesSupervisor(m) {
+	m, err := LoadManifest(u.Session)
+	if err != nil {
+		fail(UserError("not_found", "no session "+u.Session, "List sessions to find its ID."))
+		return
+	}
+	if usesSupervisor(m) {
 		if b.uploadBeginWalled(u, p, isWallNone(m)) {
 			return
 		}
@@ -192,7 +205,7 @@ func (b *bridge) uploadBegin(p []byte) {
 	up := &upload{session: u.Session, name: safeName(u.Name), size: u.Size, f: f, h: sha256.New()}
 	b.uploads[u.ID] = up
 	b.uploadsWG.Add(1)
-	up.idle = time.AfterFunc(time.Duration(uploadIdle.Load()), func() { b.reclaimUpload(u.ID, up) })
+	up.idle = time.AfterFunc(uploadIdleDuration(), func() { b.reclaimUpload(u.ID, up) })
 	b.umu.Unlock()
 }
 
@@ -207,7 +220,7 @@ func (b *bridge) uploadChunk(p []byte) {
 		b.umu.Unlock()
 		return
 	}
-	u.idle.Reset(time.Duration(uploadIdle.Load()))
+	u.idle.Reset(uploadIdleDuration())
 	u.n += int64(len(data))
 	if u.n > MaxUpload {
 		b.umu.Unlock()
@@ -229,7 +242,11 @@ func (b *bridge) uploadChunk(p []byte) {
 		u.supMu.Unlock()
 		return
 	}
-	_, _ = u.f.Write(data)
+	if u.writeErr == nil {
+		if _, werr := u.f.Write(data); werr != nil {
+			u.writeErr = werr
+		}
+	}
 	_, _ = u.h.Write(data)
 	b.umu.Unlock()
 }
@@ -244,7 +261,7 @@ func (b *bridge) uploadEnd(p []byte) {
 	delete(b.uploads, e.ID)
 	b.umu.Unlock()
 	if u == nil {
-		b.reply(e.ID, nil, UserError("upload", "unknown upload", ""))
+		b.reply(e.ID, nil, UserError("upload", "unknown upload", "Start the upload again."))
 		return
 	}
 	if u.supW != nil {
@@ -253,7 +270,14 @@ func (b *bridge) uploadEnd(p []byte) {
 	}
 	runAfterUploadUntracked()
 	u.idle.Stop()
-	_ = u.f.Close()
+	chmodErr := u.f.Chmod(0o600)
+	closeErr := u.f.Close()
+	if ioErr := errors.Join(u.writeErr, chmodErr, closeErr); ioErr != nil {
+		_ = os.Remove(u.f.Name())
+		b.uploadsWG.Done()
+		b.reply(e.ID, nil, UserError("upload", fmt.Sprintf("could not save upload: %v", ioErr), "Check free disk space on the host and try again."))
+		return
+	}
 	sum := hex.EncodeToString(u.h.Sum(nil))
 	if u.n != u.size || !strings.EqualFold(sum, e.SHA256) {
 		_ = os.Remove(u.f.Name())
@@ -268,7 +292,6 @@ func (b *bridge) uploadEnd(p []byte) {
 		b.reply(e.ID, nil, err)
 		return
 	}
-	_ = os.Chmod(final, 0o600)
 	b.uploadsWG.Done()
 	b.note("upload", int(u.n))
 	b.reply(e.ID, proto.UploadResult{Path: final}, nil)
@@ -358,7 +381,7 @@ func (b *bridge) uploadBeginWalled(u proto.UploadBegin, raw []byte, allowDirectF
 	up := &upload{session: u.Session, name: safeName(u.Name), size: u.Size, supConn: conn, supW: sw, supR: sr}
 	b.uploads[u.ID] = up
 	transferred = true
-	up.idle = time.AfterFunc(time.Duration(uploadIdle.Load()), func() { b.reclaimUpload(u.ID, up) })
+	up.idle = time.AfterFunc(uploadIdleDuration(), func() { b.reclaimUpload(u.ID, up) })
 	b.umu.Unlock()
 	return true
 }

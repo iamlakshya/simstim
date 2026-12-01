@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/feed"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
@@ -22,12 +23,13 @@ const maxFeedUploadBytes = 32 << 20
 // decodes as a valid gzipped OSV feed document, and atomically installs it at
 // paths.FeedFile() (spec 7.11).
 func InstallFeed(args api.FeedInstallArgs) (api.FeedInstallResult, error) {
+	retryHint := fmt.Sprintf("Retry `%s host upgrade --feed`.", brand.Name)
 	normHex, ok := api.NormalizeSHA256Hex(args.SHA256)
 	if !ok {
 		return api.FeedInstallResult{}, UserError("bad_request", "invalid SHA-256 digest for malicious-package feed", "Update the client.")
 	}
 	if args.Size <= 0 || args.Size > maxFeedUploadBytes {
-		return api.FeedInstallResult{}, UserError("bad_request", fmt.Sprintf("invalid feed size %d bytes", args.Size), "Retry `host upgrade --feed`.")
+		return api.FeedInstallResult{}, UserError("bad_request", fmt.Sprintf("invalid feed size %d bytes", args.Size), retryHint)
 	}
 	part := strings.TrimSpace(args.Part)
 	if part == "" || strings.ContainsAny(part, `/\`) || strings.Contains(part, "..") || !strings.HasSuffix(part, ".part") {
@@ -47,25 +49,20 @@ func InstallFeed(args api.FeedInstallArgs) (api.FeedInstallResult, error) {
 	defer func() { _ = inRoot.Close() }()
 
 	partPath := filepath.Join(paths.ArtefactsIncomingDir(), part)
-	removePart := true
-	defer func() {
-		if removePart {
-			_ = os.Remove(partPath)
-		}
-	}()
+	defer func() { _ = os.Remove(partPath) }()
 
 	fi, err := inRoot.Lstat(part)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return api.FeedInstallResult{}, UserError("bad_request", "uploaded feed part is missing on the host", "Retry `host upgrade --feed`.")
+			return api.FeedInstallResult{}, UserError("bad_request", "uploaded feed part is missing on the host", retryHint)
 		}
 		return api.FeedInstallResult{}, fmt.Errorf("stat feed part: %w", err)
 	}
 	if !fi.Mode().IsRegular() {
-		return api.FeedInstallResult{}, UserError("bad_request", "uploaded feed part is not a regular file", "Retry `host upgrade --feed`.")
+		return api.FeedInstallResult{}, UserError("bad_request", "uploaded feed part is not a regular file", retryHint)
 	}
 	if fi.Size() != args.Size {
-		return api.FeedInstallResult{}, UserError("digest_mismatch", fmt.Sprintf("uploaded feed size mismatch (%d != %d bytes)", fi.Size(), args.Size), "Retry `host upgrade --feed`.")
+		return api.FeedInstallResult{}, UserError("digest_mismatch", fmt.Sprintf("uploaded feed size mismatch (%d != %d bytes)", fi.Size(), args.Size), retryHint)
 	}
 
 	f, err := inRoot.Open(part)
@@ -78,25 +75,21 @@ func InstallFeed(args api.FeedInstallArgs) (api.FeedInstallResult, error) {
 		return api.FeedInstallResult{}, fmt.Errorf("read feed part: %w", readErr)
 	}
 	if int64(len(raw)) != args.Size {
-		return api.FeedInstallResult{}, UserError("digest_mismatch", fmt.Sprintf("uploaded feed size mismatch (%d != %d bytes)", len(raw), args.Size), "Retry `host upgrade --feed`.")
+		return api.FeedInstallResult{}, UserError("digest_mismatch", fmt.Sprintf("uploaded feed size mismatch (%d != %d bytes)", len(raw), args.Size), retryHint)
 	}
 	sum := sha256.Sum256(raw)
 	gotHex := hex.EncodeToString(sum[:])
 	if gotHex != normHex {
-		return api.FeedInstallResult{}, UserError("digest_mismatch", fmt.Sprintf("malicious-package feed SHA-256 mismatch (got %s, want %s)", gotHex[:12], normHex[:12]), "Retry `host upgrade --feed`.")
+		return api.FeedInstallResult{}, UserError("digest_mismatch", fmt.Sprintf("malicious-package feed SHA-256 mismatch (got %s, want %s)", gotHex[:12], normHex[:12]), retryHint)
 	}
 	doc, err := feed.ParseBytes(raw)
 	if err != nil {
-		return api.FeedInstallResult{}, UserError("bad_request", fmt.Sprintf("malicious-package feed is invalid: %v", err), "Retry `host upgrade --feed`.")
-	}
-	if err := os.Chmod(partPath, 0o600); err != nil {
-		return api.FeedInstallResult{}, fmt.Errorf("chmod feed file: %w", err)
+		return api.FeedInstallResult{}, UserError("bad_request", fmt.Sprintf("malicious-package feed is invalid: %v", err), retryHint)
 	}
 	dst := paths.FeedFile()
-	if err := os.Rename(partPath, dst); err != nil {
+	if err := writeFileAtomic(dst, raw, 0o600); err != nil {
 		return api.FeedInstallResult{}, fmt.Errorf("install malicious-package feed: %w", err)
 	}
-	removePart = false
 	return api.FeedInstallResult{
 		SHA256: normHex,
 		Size:   args.Size,

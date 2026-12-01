@@ -4,6 +4,7 @@ package host
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -206,8 +207,15 @@ func probeReflink(incomingDir string) bool {
 	return unix.IoctlFileClone(int(dst.Fd()), int(src.Fd())) == nil
 }
 
+const maxRootOwnedFileBytes = 1 << 20 // 1 MiB
+
 func readRootOwnedFile(path string) ([]byte, bool) {
-	fi, err := os.Stat(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
 		return nil, false
 	}
@@ -218,8 +226,8 @@ func readRootOwnedFile(path string) ([]byte, bool) {
 	if fi.Mode().Perm()&0o022 != 0 {
 		return nil, false
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
+	b, err := io.ReadAll(io.LimitReader(f, maxRootOwnedFileBytes+1))
+	if err != nil || int64(len(b)) > maxRootOwnedFileBytes {
 		return nil, false
 	}
 	return b, true
