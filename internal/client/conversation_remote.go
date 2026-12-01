@@ -34,6 +34,12 @@ func listRemoteConversationFiles(sc *sftp.Client, s *Session, agent agents.Agent
 		return nil, "", nil, nil
 	}
 	remoteBase := path.Join(remoteHome, baseDir)
+	if maxBytes <= 0 {
+		maxBytes = DefaultCPMaxBytes
+	}
+	if maxEntries <= 0 {
+		maxEntries = DefaultCPMaxEntries
+	}
 	opt := CopyOptions{
 		MaxBytes:           maxBytes,
 		MaxEntries:         maxEntries,
@@ -84,40 +90,58 @@ func listRemoteSlugDir(sc *sftp.Client, baseDir, remoteBase, remoteCwd, localCwd
 	var out []remoteConvFile
 	var skipped []string
 	var total int64
-	if err := walkRemoteConvDir(sc, srcDir, targetDir, opt, &out, &skipped, &total); err != nil {
+	budget := newConvWalkBudget(opt.MaxEntries)
+	if err := walkRemoteConvDir(sc, srcDir, targetDir, 0, opt, budget, &out, &skipped, &total); err != nil {
 		return nil, targetDir, nil, err
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].destRel < out[j].destRel })
 	return out, targetDir, skipped, nil
 }
 
-func walkRemoteConvDir(sc *sftp.Client, remoteDir, destPrefix string, opt CopyOptions, out *[]remoteConvFile, skipped *[]string, total *int64) error {
+func newConvWalkBudget(maxEntries int) *sftpWalkBudget {
+	if maxEntries <= 0 {
+		maxEntries = DefaultCPMaxEntries
+	}
+	return newSFTPWalkBudget(
+		maxEntries,
+		fmt.Sprintf("session conversation holds more than %d entries", maxEntries),
+		"Copy specific files with cp instead.",
+	)
+}
+
+func walkRemoteConvDir(sc *sftp.Client, remoteDir, destPrefix string, depth int, opt CopyOptions, budget *sftpWalkBudget, out *[]remoteConvFile, skipped *[]string, total *int64) error {
+	if err := budget.checkDepth(depth); err != nil {
+		return err
+	}
 	entries, err := sc.ReadDir(remoteDir)
 	if err != nil {
 		return fmt.Errorf("list %s in session: %w", remoteDir, err)
+	}
+	if err := budget.visit(len(entries)); err != nil {
+		return err
 	}
 	for _, fi := range entries {
 		name := fi.Name()
 		childRemote := path.Join(remoteDir, name)
 		childDest := path.Join(destPrefix, name)
 		if fi.Mode()&fs.ModeSymlink != 0 {
-			*skipped = append(*skipped, childDest+" (symbolic link)")
+			budget.addSkipped(skipped, childDest+" (symbolic link)")
 			continue
 		}
 		if !fi.IsDir() && !fi.Mode().IsRegular() {
-			*skipped = append(*skipped, childDest+" (special file)")
+			budget.addSkipped(skipped, childDest+" (special file)")
 			continue
 		}
 		if err := validateRelEntry(childDest); err != nil {
 			return err
 		}
 		if fi.IsDir() {
-			if err := walkRemoteConvDir(sc, childRemote, childDest, opt, out, skipped, total); err != nil {
+			if err := walkRemoteConvDir(sc, childRemote, childDest, depth+1, opt, budget, out, skipped, total); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := appendRemoteConvFile(childRemote, childDest, fi, opt, out, skipped, total); err != nil {
+		if err := appendRemoteConvFile(childRemote, childDest, fi, opt, budget, out, skipped, total); err != nil {
 			return err
 		}
 	}
@@ -136,31 +160,38 @@ func listRemoteJSONLCWD(sc *sftp.Client, baseDir, remoteBase, remoteCwd, localCw
 	var out []remoteConvFile
 	var skipped []string
 	var total int64
-	if err := walkRemoteJSONLDir(sc, remoteBase, baseDir, suffix, want, opt, &out, &skipped, &total); err != nil {
+	budget := newConvWalkBudget(opt.MaxEntries)
+	if err := walkRemoteJSONLDir(sc, remoteBase, baseDir, suffix, 0, want, opt, budget, &out, &skipped, &total); err != nil {
 		return nil, baseDir, nil, err
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].destRel < out[j].destRel })
 	return out, baseDir, skipped, nil
 }
 
-func walkRemoteJSONLDir(sc *sftp.Client, remoteDir, destPrefix, suffix string, want map[string]bool, opt CopyOptions, out *[]remoteConvFile, skipped *[]string, total *int64) error {
+func walkRemoteJSONLDir(sc *sftp.Client, remoteDir, destPrefix, suffix string, depth int, want map[string]bool, opt CopyOptions, budget *sftpWalkBudget, out *[]remoteConvFile, skipped *[]string, total *int64) error {
+	if err := budget.checkDepth(depth); err != nil {
+		return err
+	}
 	entries, err := sc.ReadDir(remoteDir)
 	if err != nil {
 		return fmt.Errorf("list %s in session: %w", remoteDir, err)
+	}
+	if err := budget.visit(len(entries)); err != nil {
+		return err
 	}
 	for _, fi := range entries {
 		name := fi.Name()
 		childRemote := path.Join(remoteDir, name)
 		childDest := path.Join(destPrefix, name)
 		if fi.Mode()&fs.ModeSymlink != 0 {
-			*skipped = append(*skipped, childDest+" (symbolic link)")
+			budget.addSkipped(skipped, childDest+" (symbolic link)")
 			continue
 		}
 		if err := validateRelEntry(childDest); err != nil {
 			return err
 		}
 		if fi.IsDir() {
-			if err := walkRemoteJSONLDir(sc, childRemote, childDest, suffix, want, opt, out, skipped, total); err != nil {
+			if err := walkRemoteJSONLDir(sc, childRemote, childDest, suffix, depth+1, want, opt, budget, out, skipped, total); err != nil {
 				return err
 			}
 			continue
@@ -174,17 +205,17 @@ func walkRemoteJSONLDir(sc *sftp.Client, remoteDir, destPrefix, suffix string, w
 		if !remoteJSONLMatchesCWD(sc, childRemote, want) {
 			continue
 		}
-		if err := appendRemoteConvFile(childRemote, childDest, fi, opt, out, skipped, total); err != nil {
+		if err := appendRemoteConvFile(childRemote, childDest, fi, opt, budget, out, skipped, total); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func appendRemoteConvFile(remotePath, destRel string, fi fs.FileInfo, opt CopyOptions, out *[]remoteConvFile, skipped *[]string, total *int64) error {
+func appendRemoteConvFile(remotePath, destRel string, fi fs.FileInfo, opt CopyOptions, budget *sftpWalkBudget, out *[]remoteConvFile, skipped *[]string, total *int64) error {
 	cleanDest, perr := api.CheckMirrorHomeRelPath(destRel)
 	if perr != nil {
-		*skipped = append(*skipped, destRel+" (skipped private name)")
+		budget.addSkipped(skipped, destRel+" (skipped private name)")
 		return nil //nolint:nilerr // private names are intentionally skipped rather than failing the copy
 	}
 	if len(*out)+1 > opt.MaxEntries {

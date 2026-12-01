@@ -481,3 +481,37 @@ func TestMkdirAllNoSymlinkConcurrentRace(t *testing.T) {
 		t.Fatalf("concurrent dir created = %v, want [race/child]", created)
 	}
 }
+
+func TestCopyFromSFTPEnforcesVisitedAndDepthBudgets(t *testing.T) {
+	remote := t.TempDir()
+	local := t.TempDir()
+	sc := newTestSFTP(t, remote)
+
+	// 1. Symlinks count against the visited-entry budget so hostile symlink trees fail with cp_too_big.
+	symDir := filepath.Join(remote, "syms")
+	if err := os.MkdirAll(symDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 6 {
+		if err := os.Symlink("/etc/passwd", filepath.Join(symDir, strings.Repeat("s", i+1))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ue *UserError
+	if _, err := CopyFromSFTP(sc, "syms", local, CopyOptions{MaxEntries: 4}); !errors.As(err, &ue) || ue.Code != "cp_too_big" {
+		t.Fatalf("symlink flood = %v, want cp_too_big", err)
+	}
+
+	// 2. Deeply nested folders past defaultWalkMaxDepth fail with cp_too_big.
+	deep := filepath.Join(remote, "deep")
+	cur := deep
+	for range defaultWalkMaxDepth + 2 {
+		cur = filepath.Join(cur, "d")
+	}
+	if err := os.MkdirAll(cur, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CopyFromSFTP(sc, "deep", local, CopyOptions{}); !errors.As(err, &ue) || ue.Code != "cp_too_big" {
+		t.Fatalf("deep nesting = %v, want cp_too_big", err)
+	}
+}

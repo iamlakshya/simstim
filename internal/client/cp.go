@@ -160,7 +160,12 @@ func listRemoteSource(sc *sftp.Client, remotePath string, opt CopyOptions) (stri
 	var skipped []string
 	var totalBytes int64
 	if st.IsDir() {
-		if err := walkSFTP(sc, srcPath, "", opt, &entries, &skipped, &totalBytes); err != nil {
+		budget := newSFTPWalkBudget(
+			opt.MaxEntries,
+			fmt.Sprintf("the copy holds more than %d entries", opt.MaxEntries),
+			"Copy a smaller folder, or use "+brand.Name+" pull for a git repository.",
+		)
+		if err := walkSFTP(sc, srcPath, "", 0, opt, budget, &entries, &skipped, &totalBytes); err != nil {
 			return "", nil, nil, nil, err
 		}
 		return srcPath, st, entries, skipped, nil
@@ -283,10 +288,75 @@ func cleanupStaged(root *os.Root, staged []stagedFile, createdDirs []string) {
 	}
 }
 
-func walkSFTP(sc *sftp.Client, curRemote, curRel string, opt CopyOptions, out *[]remoteEntry, skipped *[]string, total *int64) error {
+type sftpWalkBudget struct {
+	maxDepth      int
+	maxVisited    int
+	visited       int
+	maxSkipped    int
+	skippedCapped bool
+	tooBigMsg     string
+	tooBigHint    string
+}
+
+func newSFTPWalkBudget(maxEntries int, msg, hint string) *sftpWalkBudget {
+	if maxEntries <= 0 {
+		maxEntries = DefaultCPMaxEntries
+	}
+	return &sftpWalkBudget{
+		maxDepth:   defaultWalkMaxDepth,
+		maxVisited: maxEntries,
+		maxSkipped: defaultMaxSkippedEntries,
+		tooBigMsg:  msg,
+		tooBigHint: hint,
+	}
+}
+
+func (b *sftpWalkBudget) checkDepth(depth int) error {
+	if depth > b.maxDepth {
+		return &UserError{
+			Msg:  fmt.Sprintf("the remote folder exceeds the maximum nesting depth (%d)", b.maxDepth),
+			Hint: b.tooBigHint,
+			Code: "cp_too_big",
+			Kind: KindRefused,
+		}
+	}
+	return nil
+}
+
+func (b *sftpWalkBudget) visit(n int) error {
+	b.visited += n
+	if b.visited > b.maxVisited {
+		return &UserError{
+			Msg:  b.tooBigMsg,
+			Hint: b.tooBigHint,
+			Code: "cp_too_big",
+			Kind: KindRefused,
+		}
+	}
+	return nil
+}
+
+func (b *sftpWalkBudget) addSkipped(skipped *[]string, note string) {
+	if len(*skipped) < b.maxSkipped {
+		*skipped = append(*skipped, note)
+		return
+	}
+	if !b.skippedCapped {
+		b.skippedCapped = true
+		*skipped = append(*skipped, "... (additional skipped entries omitted)")
+	}
+}
+
+func walkSFTP(sc *sftp.Client, curRemote, curRel string, depth int, opt CopyOptions, budget *sftpWalkBudget, out *[]remoteEntry, skipped *[]string, total *int64) error {
+	if err := budget.checkDepth(depth); err != nil {
+		return err
+	}
 	list, err := sc.ReadDir(curRemote)
 	if err != nil {
 		return fmt.Errorf("list %s in session: %w", curRemote, err)
+	}
+	if err := budget.visit(len(list)); err != nil {
+		return err
 	}
 	for _, fi := range list {
 		name := fi.Name()
@@ -296,11 +366,11 @@ func walkSFTP(sc *sftp.Client, curRemote, curRel string, opt CopyOptions, out *[
 			childRel = curRel + "/" + name
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
-			*skipped = append(*skipped, childRel+" (symbolic link)")
+			budget.addSkipped(skipped, childRel+" (symbolic link)")
 			continue
 		}
 		if !fi.IsDir() && !fi.Mode().IsRegular() {
-			*skipped = append(*skipped, childRel+" (special file)")
+			budget.addSkipped(skipped, childRel+" (special file)")
 			continue
 		}
 		if len(*out)+1 > opt.MaxEntries {
@@ -313,7 +383,7 @@ func walkSFTP(sc *sftp.Client, curRemote, curRel string, opt CopyOptions, out *[
 		}
 		if fi.IsDir() {
 			*out = append(*out, remoteEntry{remotePath: childRemote, relPath: childRel, isDir: true})
-			if err := walkSFTP(sc, childRemote, childRel, opt, out, skipped, total); err != nil {
+			if err := walkSFTP(sc, childRemote, childRel, depth+1, opt, budget, out, skipped, total); err != nil {
 				return err
 			}
 			continue

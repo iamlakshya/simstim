@@ -206,6 +206,15 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 		}
 	}
 
+	settings := client.LoadSettings()
+	maxBytes, _, err := client.CheckCPMax(settings.Sandbox.CPMax)
+	if err != nil {
+		return nil, err
+	}
+	if maxBytes, err = cpMaxFor(h, maxBytes); err != nil {
+		return nil, err
+	}
+
 	reuseConn := probeSessionConversation == nil && pullSessionConversation == nil && (opt.Explicit || opt.Mode == api.PullModeAuto)
 	var sharedSC *sftp.Client
 	if reuseConn {
@@ -219,7 +228,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 		sharedSC = sc
 	}
 
-	probe, err := runConvProbe(ctx, sharedSC, h, s, localDir)
+	probe, err := runConvProbe(ctx, sharedSC, h, s, localDir, maxBytes)
 	if err != nil {
 		return nil, handleConvProbeError(cmd, h, s, opt, err)
 	}
@@ -254,14 +263,6 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 		return nil, err
 	}
 
-	settings := client.LoadSettings()
-	maxBytes, _, err := client.CheckCPMax(settings.Sandbox.CPMax)
-	if err != nil {
-		return nil, err
-	}
-	if maxBytes, err = cpMaxFor(h, maxBytes); err != nil {
-		return nil, err
-	}
 	secrets := fetchPullReviewSecrets(ctx, settings, s)
 	defer clear(secrets)
 
@@ -288,16 +289,17 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 	return mapPullConversationResult(res, true, upToDate), nil
 }
 
-func runConvProbe(ctx context.Context, sharedSC *sftp.Client, h client.Host, s *client.Session, localDir string) (client.ConversationProbe, error) {
+func runConvProbe(ctx context.Context, sharedSC *sftp.Client, h client.Host, s *client.Session, localDir string, maxBytes int64) (client.ConversationProbe, error) {
+	opt := client.ProbeConversationOptions{MaxBytes: maxBytes}
 	if sharedSC != nil {
-		return client.ProbeSessionConversationOn(sharedSC, s, localDir, "")
+		return client.ProbeSessionConversationOnWithOptions(sharedSC, s, localDir, opt)
 	}
 	pctx, pcancel := context.WithTimeout(ctx, 45*time.Second)
 	defer pcancel()
 	if probeSessionConversation != nil {
 		return probeSessionConversation(pctx, h, s, localDir, "")
 	}
-	return client.ProbeSessionConversation(pctx, h, s, localDir, "")
+	return client.ProbeSessionConversationWithOptions(pctx, h, s, localDir, opt)
 }
 
 func runConvPull(ctx context.Context, sharedSC *sftp.Client, h client.Host, s *client.Session, localDir string, opt client.PullConversationOptions) (client.PullConversationResult, error) {

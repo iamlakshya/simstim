@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -621,5 +623,194 @@ func TestProbeConversationUnchangedNewerMtimeSkipsPromptLoop(t *testing.T) {
 	}
 	if probe2.TotalFiles != 1 || probe2.NewFiles != 1 {
 		t.Fatalf("probe2 (same size, 1 byte modified) = %+v, want TotalFiles=1 NewFiles=1", probe2)
+	}
+
+	// Same byte length, different content, OLDER remote mtime -> must still report updated (no timestamp shortcut).
+	if err := os.Chtimes(remoteFile, baseTime.Add(-10*time.Second), baseTime.Add(-10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	probe3, err := ProbeSessionConversationOn(sc, sess, canonProject, laptopHome)
+	if err != nil {
+		t.Fatalf("ProbeSessionConversationOn modified older mtime: %v", err)
+	}
+	if probe3.TotalFiles != 1 || probe3.NewFiles != 1 {
+		t.Fatalf("probe3 (same size, older mtime, modified bytes) = %+v, want TotalFiles=1 NewFiles=1", probe3)
+	}
+}
+
+func TestPullConversationPreservesConcurrentLocalCreationAndModification(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "race-app")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonProject := CanonicalFolder(project)
+	slug := agents.ConversationSlug(canonProject)
+
+	remoteRoot := t.TempDir()
+	remoteHome := filepath.Join(remoteRoot, "guest-home")
+	remoteDir := filepath.Join(remoteHome, ".claude", "projects", slug)
+	if err := os.MkdirAll(remoteDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sc := newTestSFTP(t, remoteRoot)
+	sess := &Session{
+		ID:    "race2345",
+		Name:  "race-app",
+		Agent: "claude",
+		Cwd:   canonProject,
+		Wall: &api.WallInfo{
+			Level:          api.LevelProcess,
+			GuestHome:      remoteHome,
+			WorkspaceGuest: canonProject,
+		},
+	}
+
+	t.Run("initially absent file created concurrently is not overwritten", func(t *testing.T) {
+		laptopHome := t.TempDir()
+		localDir := filepath.Join(laptopHome, ".claude", "projects", slug)
+		if err := os.WriteFile(filepath.Join(remoteDir, "new.jsonl"), []byte(`{"remote":1}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		origHook := beforeCommitConvHook
+		beforeCommitConvHook = func(destRel string) {
+			if strings.HasSuffix(destRel, "new.jsonl") {
+				_ = os.WriteFile(filepath.Join(localDir, "new.jsonl"), []byte(`{"local":"created-concurrently"}`+"\n"), 0o600)
+			}
+		}
+		t.Cleanup(func() { beforeCommitConvHook = origHook })
+
+		res, err := PullSessionConversationOn(sc, sess, canonProject, PullConversationOptions{HomeDir: laptopHome})
+		if err != nil {
+			t.Fatalf("PullSessionConversationOn: %v", err)
+		}
+		if res.Files != 0 || len(res.Diverged) != 1 {
+			t.Fatalf("res = %+v, want Files=0 Diverged=1", res)
+		}
+		got, err := os.ReadFile(filepath.Join(localDir, "new.jsonl"))
+		if err != nil || string(got) != `{"local":"created-concurrently"}`+"\n" {
+			t.Fatalf("concurrently created file = (%q, %v), want preserved", got, err)
+		}
+	})
+
+	t.Run("initially existing prefix file modified concurrently is not overwritten", func(t *testing.T) {
+		laptopHome := t.TempDir()
+		localDir := filepath.Join(laptopHome, ".claude", "projects", slug)
+		if err := os.MkdirAll(localDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		turn1 := `{"turn":1}` + "\n"
+		if err := os.WriteFile(filepath.Join(localDir, "new.jsonl"), []byte(turn1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(remoteDir, "new.jsonl"), []byte(turn1+`{"turn":"remote"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		localEdited := turn1 + `{"turn":"local-race"}` + "\n"
+		origHook := beforeCommitConvHook
+		beforeCommitConvHook = func(destRel string) {
+			if strings.HasSuffix(destRel, "new.jsonl") {
+				_ = os.WriteFile(filepath.Join(localDir, "new.jsonl"), []byte(localEdited), 0o600)
+			}
+		}
+		t.Cleanup(func() { beforeCommitConvHook = origHook })
+
+		res, err := PullSessionConversationOn(sc, sess, canonProject, PullConversationOptions{HomeDir: laptopHome})
+		if err != nil {
+			t.Fatalf("PullSessionConversationOn: %v", err)
+		}
+		if res.Files != 0 || len(res.Diverged) != 1 {
+			t.Fatalf("res = %+v, want Files=0 Diverged=1", res)
+		}
+		got, err := os.ReadFile(filepath.Join(localDir, "new.jsonl"))
+		if err != nil || string(got) != localEdited {
+			t.Fatalf("concurrently edited file = (%q, %v), want %q", got, err, localEdited)
+		}
+	})
+}
+
+func TestProbeConversationRespectsConfiguredMaxBytesAndWalkBudgets(t *testing.T) {
+	laptopHome := t.TempDir()
+	remoteRoot := t.TempDir()
+	project := filepath.Join(t.TempDir(), "cap-app")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonProject := CanonicalFolder(project)
+	slug := agents.ConversationSlug(canonProject)
+
+	remoteHome := filepath.Join(remoteRoot, "guest-home")
+	remoteDir := filepath.Join(remoteHome, ".claude", "projects", slug)
+	if err := os.MkdirAll(remoteDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(remoteDir, "big.jsonl"), bytes.Repeat([]byte("a"), 200), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sc := newTestSFTP(t, remoteRoot)
+	sess := &Session{
+		ID:    "cap12345",
+		Name:  "cap-app",
+		Agent: "claude",
+		Cwd:   canonProject,
+		Wall: &api.WallInfo{
+			Level:          api.LevelProcess,
+			GuestHome:      remoteHome,
+			WorkspaceGuest: canonProject,
+		},
+	}
+
+	var ue *UserError
+	if _, err := ProbeSessionConversationOnWithOptions(sc, sess, canonProject, ProbeConversationOptions{
+		HomeDir:  laptopHome,
+		MaxBytes: 100,
+	}); !errors.As(err, &ue) || ue.Code != "cp_too_big" {
+		t.Fatalf("probe with MaxBytes=100 = %v, want cp_too_big", err)
+	}
+	probe, err := ProbeSessionConversationOnWithOptions(sc, sess, canonProject, ProbeConversationOptions{
+		HomeDir:  laptopHome,
+		MaxBytes: 500,
+	})
+	if err != nil || probe.TotalFiles != 1 {
+		t.Fatalf("probe with MaxBytes=500 = (%+v, %v), want TotalFiles=1", probe, err)
+	}
+
+	// Empty subdirectories and unmatched JSONL files count against MaxEntries traversal budget.
+	for i := range 6 {
+		if err := os.MkdirAll(filepath.Join(remoteDir, fmt.Sprintf("empty-%d", i)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ProbeSessionConversationOnWithOptions(sc, sess, canonProject, ProbeConversationOptions{
+		HomeDir:    laptopHome,
+		MaxBytes:   500,
+		MaxEntries: 4,
+	}); !errors.As(err, &ue) || ue.Code != "cp_too_big" {
+		t.Fatalf("probe over MaxEntries empty dirs = %v, want cp_too_big", err)
+	}
+}
+
+type failAfterReader struct {
+	data []byte
+	err  error
+}
+
+func (r *failAfterReader) Read(p []byte) (int, error) {
+	if len(r.data) > 0 {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		return n, nil
+	}
+	return 0, r.err
+}
+
+func TestCompareReadersPropagatesTrailingReadError(t *testing.T) {
+	boom := errors.New("boom-io")
+	_, _, err := compareReaders(strings.NewReader("abc"), &failAfterReader{data: []byte("abc"), err: boom}, "a", "b")
+	if !errors.Is(err, boom) {
+		t.Fatalf("compareReaders trailing read err = %v, want %v", err, boom)
+	}
+	eq, pref, err := compareReaders(strings.NewReader("abc"), io.NopCloser(strings.NewReader("abcd")), "a", "b")
+	if err != nil || eq || !pref {
+		t.Fatalf("compareReaders prefix = (eq=%v, pref=%v, err=%v), want (false, true, nil)", eq, pref, err)
 	}
 }
