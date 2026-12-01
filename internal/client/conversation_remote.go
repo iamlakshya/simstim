@@ -3,6 +3,7 @@ package client
 import (
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -292,4 +293,48 @@ func remoteCandidateDirs(s *Session, remoteCwd, localCwd string) []string {
 	}
 	add(localCwd)
 	return out
+}
+
+// UploadConversationStage uploads a PreparedConversation's files under
+// conversations/<DestRel> inside the session's staging SFTP folder.
+func UploadConversationStage(sc *sftp.Client, conv *PreparedConversation, maxBytes int64) (*api.ConversationCopySpec, error) {
+	if conv == nil || len(conv.Files) == 0 {
+		return nil, nil
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultCPMaxBytes
+	}
+	root, err := os.OpenRoot(conv.HomeDir)
+	if err != nil {
+		return nil, fmt.Errorf("open home folder %s: %w", CleanPath(conv.HomeDir), err)
+	}
+	defer root.Close()
+
+	const stageRel = "conversations"
+	if err := sc.MkdirAll(stageRel); err != nil {
+		return nil, fmt.Errorf("create conversation staging folder: %w", err)
+	}
+	remaining := maxBytes
+	for _, cf := range conv.Files {
+		fi, err := root.Lstat(cf.SrcRel)
+		if err != nil || fi.Mode()&fs.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			continue
+		}
+		target := path.Join(stageRel, cf.DestRel)
+		if err := sc.MkdirAll(path.Dir(target)); err != nil {
+			return nil, fmt.Errorf("create staged folder for %s: %w", cf.DestRel, err)
+		}
+		in, err := root.Open(cf.SrcRel)
+		if err != nil {
+			return nil, fmt.Errorf("open conversation file %s: %w", cf.SrcRel, err)
+		}
+		n, werr := writeRemoteFile(sc, target, in, remaining, true)
+		_ = in.Close()
+		if werr != nil {
+			return nil, werr
+		}
+		remaining -= n
+		_ = sc.Chmod(target, 0o600)
+	}
+	return &api.ConversationCopySpec{StageRel: stageRel, MaxBytes: maxBytes}, nil
 }
