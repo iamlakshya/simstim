@@ -16,6 +16,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/keyread"
+	"github.com/iamlakshya/simstim/internal/keys"
 )
 
 // The demo's made-up agent, which an attach shows. It fills the whole
@@ -52,6 +53,14 @@ func (b *demoBackend) Attach(ctx context.Context, o client.AttachOptions) (res c
 	if out == nil {
 		out = os.Stdout
 	}
+	dkSpec := o.Settings.Attach.DetachKey
+	if dkSpec == "" {
+		dkSpec = client.DefaultSettings().Attach.DetachKey
+	}
+	dk, err := keys.Parse(dkSpec)
+	if err != nil {
+		return client.AttachResult{}, &client.UserError{Msg: "bad detach key: " + err.Error(), Hint: "Fix attach.detach_key in the config.", Code: "bad_config", Kind: client.KindUsage}
+	}
 	if err := keyread.CheckStuck(in); err != nil {
 		return client.AttachResult{}, stuckLauncherBusyError(err)
 	}
@@ -71,7 +80,7 @@ func (b *demoBackend) Attach(ctx context.Context, o client.AttachOptions) (res c
 	input.ask()
 	_, _ = io.WriteString(out, "\x1b[?1049h")
 	defer func() { _, _ = io.WriteString(out, "\x1b[?1049l") }()
-	(&demoAgent{s: s, out: out}).run(ctx, input)
+	(&demoAgent{s: s, out: out, detach: keys.New(dk)}).run(ctx, input)
 	return client.AttachResult{Detached: true}, nil
 }
 
@@ -80,6 +89,7 @@ func (b *demoBackend) Attach(ctx context.Context, o client.AttachOptions) (res c
 type demoAgent struct {
 	s          client.Session
 	out        *os.File
+	detach     *keys.Filter
 	cols, rows int
 	input      []rune
 	sent       []string
@@ -98,17 +108,31 @@ const (
 // or a prompt is sent, until the detach key or the end of ctx. A typed key
 // draws only the input line.
 func (a *demoAgent) run(ctx context.Context, input *demoInput) {
+	flt := a.detach
+	if flt == nil {
+		dk, _ := keys.Parse(client.DefaultSettings().Attach.DetachKey)
+		flt = keys.New(dk)
+	}
 	a.draw(false)
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
 		case k, ok := <-input.keys:
-			// Ctrl+\, as a legacy byte or a kitty keyboard sequence.
-			if !ok || bytes.IndexByte(k, 0x1c) >= 0 || bytes.Contains(k, []byte("\x1b[92;5u")) {
+			if !ok {
 				return
 			}
-			switch a.key(k) {
+			change := keyNone
+			for _, piece := range flt.Feed(k) {
+				switch piece.Kind {
+				case keys.Match:
+					return
+				case keys.Pass:
+					change = max(change, a.key(piece.Data))
+				case keys.Release:
+				}
+			}
+			switch change {
 			case keyTyped:
 				_, _ = io.WriteString(a.out, a.inputRow(a.cols, a.rows))
 			case keySent:

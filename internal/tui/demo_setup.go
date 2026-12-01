@@ -30,9 +30,8 @@ func (demoLocal) Places() []onboard.Place {
 func (demoLocal) PublicKey() string       { return "~/.ssh/id_ed25519.pub" }
 func (demoLocal) HasSSHHost(string) bool  { return false }
 func (demoLocal) AddSSHHost(string) error { return nil }
-func (demoLocal) SSHWorks(context.Context, string) error {
-	time.Sleep(400 * time.Millisecond)
-	return nil
+func (demoLocal) SSHWorks(ctx context.Context, _ string) error {
+	return demoWait(ctx, 400*time.Millisecond)
 }
 func (demoLocal) SetIdle(context.Context, client.Host) (string, error) {
 	return "powers off after 30m idle", nil
@@ -41,10 +40,8 @@ func (demoLocal) SetIdle(context.Context, client.Host) (string, error) {
 func (demoLocal) Create(ctx context.Context, kind, name string, out io.Writer) (client.Host, error) {
 	for _, l := range []string{"Starting the container", "Adding the user", "Done"} {
 		fmt.Fprintf(out, "  %s\n", l)
-		select {
-		case <-ctx.Done():
-			return client.Host{}, ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+		if err := demoWait(ctx, 500*time.Millisecond); err != nil {
+			return client.Host{}, err
 		}
 	}
 	return client.Host{Name: name, SSH: name}, nil

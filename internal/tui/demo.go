@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -156,9 +155,28 @@ func (b *demoBackend) Probe(context.Context, client.Host) (client.Platform, erro
 	return client.Platform{OS: "linux", Arch: "amd64"}, nil
 }
 
-func (b *demoBackend) Install(context.Context, client.Host, client.Platform) error {
-	time.Sleep(600 * time.Millisecond)
-	return nil
+func demoWait(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func demoNoSuchSession() error {
+	return &client.UserError{
+		Msg:  "no such session",
+		Hint: "Refresh the list.",
+		Code: "session_not_found",
+		Kind: client.KindNotFound,
+	}
+}
+
+func (b *demoBackend) Install(ctx context.Context, _ client.Host, _ client.Platform) error {
+	return demoWait(ctx, 600*time.Millisecond)
 }
 
 func (b *demoBackend) HelperSize(client.Platform) (int, bool) { return 6_400_000, true }
@@ -219,7 +237,7 @@ func (c *demoConn) Resume(_ context.Context, a client.ResumeArgs) (*client.Resum
 			return &client.ResumeResult{Session: s, Why: "resumed its own session"}, nil
 		}
 	}
-	return nil, errors.New("no such session")
+	return nil, demoNoSuchSession()
 }
 
 func (c *demoConn) Delete(_ context.Context, id string) (client.DeleteResult, error) {
@@ -243,7 +261,7 @@ func (c *demoConn) deleteNamed(id string, want *string) (client.DeleteResult, er
 			return client.DeleteResult{Deleted: true}, nil
 		}
 	}
-	return client.DeleteResult{}, errors.New("no such session")
+	return client.DeleteResult{}, demoNoSuchSession()
 }
 
 func (c *demoConn) RenameSession(_ context.Context, id, name string) error {
@@ -287,7 +305,7 @@ func (c *demoConn) Peek(_ context.Context, id string, _ int) ([]byte, int, int, 
 			return []byte(demoScreen(s, 96, 22)), 96, 22, nil
 		}
 	}
-	return nil, 0, 0, errors.New("no such session")
+	return nil, 0, 0, demoNoSuchSession()
 }
 
 func (c *demoConn) Setup(context.Context) (client.SetupResult, error) {
@@ -356,7 +374,7 @@ func (c *demoConn) Stop(_ context.Context, id string) (*client.StopResult, error
 			return &client.StopResult{Session: s, AlreadyStopped: already}, nil
 		}
 	}
-	return nil, errors.New("no such session")
+	return nil, demoNoSuchSession()
 }
 
 func (c *demoConn) PolicyLog(_ context.Context, a api.PolicyLogArgs) (api.PolicyLogResult, error) {

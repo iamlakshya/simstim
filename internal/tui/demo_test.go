@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/vt"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/keys"
 )
 
 var _ Backend = (*demoBackend)(nil)
@@ -103,4 +105,74 @@ func TestDemoScreenFillsTheTerminal(t *testing.T) {
 			t.Errorf("%s: no status line on the last row: %q", s.Name, bottom)
 		}
 	}
+}
+
+func TestDemoMissingSessionReturnsStructuredUserError(t *testing.T) {
+	ctx := context.Background()
+	be := newDemoBackend(false)
+	c, err := be.Dial(ctx, client.Host{Name: "homelab"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	check := func(op string, err error) {
+		t.Helper()
+		var ue *client.UserError
+		if !errors.As(err, &ue) {
+			t.Fatalf("%s returned %T (%v), want *client.UserError", op, err, err)
+		}
+		if ue.Code != "session_not_found" || ue.Kind != client.KindNotFound || ue.Hint == "" {
+			t.Errorf("%s error = %+v, want code=session_not_found kind=KindNotFound with hint", op, ue)
+		}
+	}
+	_, err = c.Resume(ctx, client.ResumeArgs{ID: "missing"})
+	check("Resume", err)
+	_, err = c.Delete(ctx, "missing")
+	check("Delete", err)
+	_, _, _, err = c.Peek(ctx, "missing", 1024)
+	check("Peek", err)
+	_, err = c.Stop(ctx, "missing")
+	check("Stop", err)
+}
+
+func TestDemoWaitsHonourContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	be := newDemoBackend(false)
+	if err := be.Install(ctx, client.Host{Name: "homelab"}, client.Platform{OS: "linux", Arch: "amd64"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Install with cancelled ctx = %v, want context.Canceled", err)
+	}
+	if err := be.Local().SSHWorks(ctx, "homelab"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SSHWorks with cancelled ctx = %v, want context.Canceled", err)
+	}
+}
+
+func TestDemoAgentUsesKeysFilterForDetach(t *testing.T) {
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = devNull.Close() }()
+
+	// Custom detach key ctrl+] detaches on 0x1d and ignores default 0x1c.
+	dk, err := keys.Parse("ctrl+]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := &demoInput{keys: make(chan []byte, 4), wantRead: make(chan struct{}, 4)}
+	in.keys <- []byte{0x1c}
+	in.keys <- []byte("hi")
+	in.keys <- []byte{0x1d}
+	a := &demoAgent{out: devNull, detach: keys.New(dk)}
+	a.run(context.Background(), in)
+	if got := string(a.input); got != "hi" {
+		t.Fatalf("input before custom detach = %q, want %q (default 0x1c should not detach)", got, "hi")
+	}
+
+	// Default detach key also matches xterm modifyOtherKeys sequence for Ctrl+\.
+	in2 := &demoInput{keys: make(chan []byte, 2), wantRead: make(chan struct{}, 2)}
+	in2.keys <- []byte("\x1b[27;5;92~")
+	a2 := &demoAgent{out: devNull}
+	a2.run(context.Background(), in2)
 }
