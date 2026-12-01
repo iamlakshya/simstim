@@ -129,81 +129,92 @@ func buildEgressTOMLWithDefaults(pol *api.Policy, sessionName, agentKind string)
 }
 
 func flatOverridesLayer(base *api.Policy, a NewArgs, ws walledSettings) (api.Layer, bool) {
-	var sb api.LayerSandbox
-	var nw api.LayerNetwork
-	hasSB, hasNW := false, false
-	if strings.TrimSpace(a.Preset) != "" && ws.preset != base.Sandbox.Preset {
-		sb.Preset, hasSB = ws.preset, true
-	}
-	if strings.TrimSpace(a.PackageManagers) != "" && ws.pkgLevel != base.Sandbox.PackageManagers {
-		sb.PackageManagers, hasSB = ws.pkgLevel, true
-	}
-	if a.Decoys != nil && (base.Sandbox.Decoys == nil || *base.Sandbox.Decoys != *a.Decoys) {
-		sb.Decoys, hasSB = cloneBoolPtrHost(a.Decoys), true
-	}
-	if strings.TrimSpace(a.NetworkUnknown) != "" && ws.unknown != base.Network.Unknown {
-		nw.Unknown, hasNW = ws.unknown, true
-	}
-	if strings.TrimSpace(a.MinReleaseAge) != "" && ws.minAge != base.Network.MinReleaseAge {
-		nw.MinReleaseAge, hasNW = ws.minAge, true
-	}
-	if a.ModelBudget > 0 && (base.Network.ModelBudget == nil || *base.Network.ModelBudget != ws.modelBudget) {
-		v := ws.modelBudget
-		nw.ModelBudget, hasNW = &v, true
-	}
-	if strings.TrimSpace(a.UploadBudget) != "" && ws.uploadBudget != base.Network.UploadBudget {
-		nw.UploadBudget, hasNW = ws.uploadBudget, true
-	}
-	if strings.TrimSpace(a.NetworkHold) != "" && ws.hold != base.Network.Hold {
-		nw.Hold, hasNW = ws.hold, true
-	}
-	if strings.TrimSpace(a.NetworkAskOpen) != "" && ws.askOpen != base.Network.AskOpen {
-		nw.AskOpen, hasNW = ws.askOpen, true
-	}
-	if a.NetworkLAN != nil && (base.Network.LAN == nil || *base.Network.LAN != *ws.lan) {
-		nw.LAN, hasNW = cloneBoolPtrHost(ws.lan), true
-	}
-	for _, target := range ws.allow {
-		if !slices.Contains(base.Network.Allow, target) {
-			nw.Allow, hasNW = append(nw.Allow, target), true
-		}
-	}
-	for _, target := range ws.deny {
-		if !slices.Contains(base.Network.Deny, target) {
-			nw.Deny, hasNW = append(nw.Deny, target), true
-		}
-	}
-	for _, repo := range ws.push {
-		if !slices.Contains(base.Network.Push, repo) {
-			nw.Push, hasNW = append(nw.Push, repo), true
-		}
-	}
-	for host, tools := range ws.modelTools {
-		for _, tool := range tools {
-			if !slices.Contains(base.Network.ModelTools[host], tool) {
-				if nw.ModelTools == nil {
-					nw.ModelTools = map[string][]string{}
-				}
-				nw.ModelTools[host] = append(nw.ModelTools[host], tool)
-				hasNW = true
-			}
-		}
-	}
+	sb, hasSB := diffSandboxOverrides(base.Sandbox, a, ws)
+	nw, hasNW := diffNetworkOverrides(base.Network, a, ws)
 	cl, hasCL := diffClassifierOverride(base.Classifier, ws.classifier)
 	if !hasSB && !hasNW && !hasCL {
 		return api.Layer{}, false
 	}
-	layer := api.Layer{Kind: api.LayerSession}
-	if hasSB {
-		layer.Sandbox = &sb
+	return api.Layer{
+		Kind:       api.LayerSession,
+		Sandbox:    sb,
+		Network:    nw,
+		Classifier: cl,
+	}, true
+}
+
+func diffSandboxOverrides(base api.LayerSandbox, a NewArgs, ws walledSettings) (*api.LayerSandbox, bool) {
+	var sb api.LayerSandbox
+	has := false
+	if strings.TrimSpace(a.Preset) != "" && ws.preset != base.Preset {
+		sb.Preset, has = ws.preset, true
 	}
-	if hasNW {
-		layer.Network = &nw
+	if strings.TrimSpace(a.PackageManagers) != "" && ws.pkgLevel != base.PackageManagers {
+		sb.PackageManagers, has = ws.pkgLevel, true
 	}
-	if hasCL {
-		layer.Classifier = cl
+	if a.Decoys != nil && (base.Decoys == nil || *base.Decoys != *a.Decoys) {
+		sb.Decoys, has = cloneBoolPtrHost(a.Decoys), true
 	}
-	return layer, true
+	if !has {
+		return nil, false
+	}
+	return &sb, true
+}
+
+func diffNetworkOverrides(base api.LayerNetwork, a NewArgs, ws walledSettings) (*api.LayerNetwork, bool) {
+	var nw api.LayerNetwork
+	has := false
+	setStr := func(dst *string, explicit, val, cur string) {
+		if strings.TrimSpace(explicit) != "" && val != cur {
+			*dst, has = val, true
+		}
+	}
+	setStr(&nw.Unknown, a.NetworkUnknown, ws.unknown, base.Unknown)
+	setStr(&nw.MinReleaseAge, a.MinReleaseAge, ws.minAge, base.MinReleaseAge)
+	setStr(&nw.UploadBudget, a.UploadBudget, ws.uploadBudget, base.UploadBudget)
+	setStr(&nw.Hold, a.NetworkHold, ws.hold, base.Hold)
+	setStr(&nw.AskOpen, a.NetworkAskOpen, ws.askOpen, base.AskOpen)
+	if a.ModelBudget > 0 && (base.ModelBudget == nil || *base.ModelBudget != ws.modelBudget) {
+		v := ws.modelBudget
+		nw.ModelBudget, has = &v, true
+	}
+	if a.NetworkLAN != nil && (base.LAN == nil || *base.LAN != *ws.lan) {
+		nw.LAN, has = cloneBoolPtrHost(ws.lan), true
+	}
+	nw.Allow = appendMissingStrings(nw.Allow, base.Allow, ws.allow, &has)
+	nw.Deny = appendMissingStrings(nw.Deny, base.Deny, ws.deny, &has)
+	nw.Push = appendMissingStrings(nw.Push, base.Push, ws.push, &has)
+	nw.ModelTools = diffModelToolOverrides(base.ModelTools, ws.modelTools, &has)
+	if !has {
+		return nil, false
+	}
+	return &nw, true
+}
+
+func appendMissingStrings(dst, base, candidates []string, changed *bool) []string {
+	for _, item := range candidates {
+		if !slices.Contains(base, item) {
+			dst = append(dst, item)
+			*changed = true
+		}
+	}
+	return dst
+}
+
+func diffModelToolOverrides(base, extra map[string][]string, changed *bool) map[string][]string {
+	var out map[string][]string
+	for host, tools := range extra {
+		for _, tool := range tools {
+			if !slices.Contains(base[host], tool) {
+				if out == nil {
+					out = map[string][]string{}
+				}
+				out[host] = append(out[host], tool)
+				*changed = true
+			}
+		}
+	}
+	return out
 }
 
 func diffClassifierOverride(base api.LayerClassifier, cfg *api.ClassifierConfig) (*api.LayerClassifier, bool) {

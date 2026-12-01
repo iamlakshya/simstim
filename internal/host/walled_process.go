@@ -297,78 +297,84 @@ func isGuestSubpath(cleanPath, dir string) bool {
 // mount target. A default "~" (host home), "/", or SeedWorkspace is redirected
 // to a private per-session folder so a process wall never mounts host $HOME.
 func prepareProcessWorkspace(a NewArgs, id, guestHome string) (wsHost, wsGuest string, gi *GitInfo, missing []string, err error) {
-	var customGuest string
-	if strings.TrimSpace(a.WorkspaceGuest) != "" {
-		customGuest, err = resolveMirrorWorkspaceGuest(a.WorkspaceGuest, guestHome)
-		if err != nil {
-			return "", "", nil, nil, err
-		}
+	customGuest, err := resolveOptionalWorkspaceGuest(a.WorkspaceGuest, guestHome)
+	if err != nil {
+		return "", "", nil, nil, err
 	}
 	var createdPrivateDir bool
 	var createdFolders []string
 	var createdGit *GitInfo
 	defer func() {
-		if err == nil {
-			return
-		}
-		if createdGit != nil {
-			_ = rollBackWorktree(createdGit, err)
-		}
-		if createdPrivateDir {
-			_ = os.RemoveAll(paths.WorkDir(id))
-		}
-		if len(createdFolders) > 0 {
-			removeFolders(createdFolders)
+		if err != nil {
+			rollbackProcessWorkspace(id, createdPrivateDir, createdGit, createdFolders, err)
 		}
 	}()
 
-	hostHome, _ := os.UserHomeDir()
-	raw := strings.TrimSpace(a.Cwd)
-	cwd := expandHome(raw)
-	cleanCwd := filepath.Clean(cwd)
-	isDefaultOrHome := a.SeedWorkspace || raw == "" || raw == "~" || cleanCwd == "/" || (hostHome != "" && cleanCwd == filepath.Clean(hostHome))
-	if isDefaultOrHome && !a.Worktree {
+	cwd, isPrivate := resolveProcessCwd(a)
+	if isPrivate && !a.Worktree {
 		wsHost = paths.WorkDir(id)
 		if err = paths.EnsurePrivateDir(wsHost); err != nil {
 			return "", "", nil, nil, err
 		}
 		createdPrivateDir = true
-		wsGuest = "/work/scratch"
-		if customGuest != "" {
-			wsGuest = customGuest
-		}
-		return wsHost, wsGuest, nil, nil, nil
+		return wsHost, fallbackString(customGuest, "/work/scratch"), nil, nil, nil
 	}
-	missing, err = checkFolder(cwd, a.Worktree)
+	missing, createdFolders, err = ensureProcessWorkspaceFolder(cwd, a.Worktree, a.MakeFolder)
 	if err != nil {
 		return "", "", nil, nil, err
 	}
-	if len(missing) > 0 {
-		if !a.MakeFolder {
-			return "", "", nil, nil, folderQuestion(cwd)
-		}
-		if err = makeFolders(cwd); err != nil {
-			return "", "", nil, nil, err
-		}
-		createdFolders = missing
-	}
 	if a.Worktree {
-		n := a.Name
-		if strings.TrimSpace(n) == "" {
-			n = filepath.Base(cwd)
-		}
-		gi, err = makeWorktree(cwd, n, id, a.Base)
+		name := fallbackString(strings.TrimSpace(a.Name), filepath.Base(cwd))
+		gi, err = makeWorktree(cwd, name, id, a.Base)
 		if err != nil {
 			return "", "", nil, nil, err
 		}
 		createdGit = gi
 		cwd = gi.Worktree
 	}
-	wsGuest = process.WorkspaceGuestPath(cwd)
-	if customGuest != "" {
-		wsGuest = customGuest
+	return cwd, fallbackString(customGuest, process.WorkspaceGuestPath(cwd)), gi, missing, nil
+}
+
+func resolveOptionalWorkspaceGuest(raw, guestHome string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", nil
 	}
-	return cwd, wsGuest, gi, missing, nil
+	return resolveMirrorWorkspaceGuest(raw, guestHome)
+}
+
+func resolveProcessCwd(a NewArgs) (cwd string, isDefaultOrHome bool) {
+	hostHome, _ := os.UserHomeDir()
+	raw := strings.TrimSpace(a.Cwd)
+	cwd = expandHome(raw)
+	cleanCwd := filepath.Clean(cwd)
+	isDefaultOrHome = a.SeedWorkspace || raw == "" || raw == "~" || cleanCwd == "/" || (hostHome != "" && cleanCwd == filepath.Clean(hostHome))
+	return cwd, isDefaultOrHome
+}
+
+func ensureProcessWorkspaceFolder(cwd string, worktree, makeFolder bool) (missing, created []string, err error) {
+	missing, err = checkFolder(cwd, worktree)
+	if err != nil || len(missing) == 0 {
+		return missing, nil, err
+	}
+	if !makeFolder {
+		return nil, nil, folderQuestion(cwd)
+	}
+	if err := makeFolders(cwd); err != nil {
+		return nil, nil, err
+	}
+	return missing, missing, nil
+}
+
+func rollbackProcessWorkspace(id string, createdPrivateDir bool, createdGit *GitInfo, createdFolders []string, cause error) {
+	if createdGit != nil {
+		_ = rollBackWorktree(createdGit, cause)
+	}
+	if createdPrivateDir {
+		_ = os.RemoveAll(paths.WorkDir(id))
+	}
+	if len(createdFolders) > 0 {
+		removeFolders(createdFolders)
+	}
 }
 
 func processWalledEnv(a NewArgs, id, guestHome string, extraPathDirs []string, agent agents.Agent, inline bool) (env []string, term string) {

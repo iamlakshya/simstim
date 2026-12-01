@@ -191,55 +191,62 @@ func globRoot(src *os.Root, line, p string, budget *includeBudget) (names []stri
 	elems := strings.Split(p, "/")
 	dirs := []string{"."}
 	for i, elem := range elems {
-		var next []string
-		capped := false
-		for _, dir := range dirs {
-			if budget.timedOut() {
-				skipped = append(skipped, skippedCopy{line, "the copy deadline passed"})
-				return nil, skipped
-			}
-			found, why := globElem(src, dir, elem, budget)
-			if why != "" {
-				skipped = append(skipped, skippedCopy{line, why})
-				continue
-			}
-			if i == len(elems)-1 {
-				for _, name := range found {
-					if len(next) >= budget.lim.maxMatches {
-						capped = true
-						break
-					}
-					next = append(next, name)
-				}
-				if capped {
-					break
-				}
-				continue
-			}
-			for _, name := range found {
-				if len(next) >= budget.lim.maxMatches {
-					capped = true
-					break
-				}
-				st, err := src.Stat(name) // follows a symlink that stays inside
-				switch {
-				case errors.Is(err, fs.ErrNotExist): // a dangling symlink
-				case err != nil:
-					skipped = append(skipped, skippedCopy{line, "its folder " + name + " cannot be read inside the repository: " + err.Error()})
-				case st.IsDir():
-					next = append(next, name)
-				}
-			}
-			if capped {
-				break
-			}
+		isLast := i == len(elems)-1
+		var stepSkips []skippedCopy
+		var timedOut bool
+		dirs, stepSkips, timedOut = globRootLevel(src, line, dirs, elem, isLast, budget)
+		skipped = append(skipped, stepSkips...)
+		if timedOut {
+			return nil, skipped
 		}
-		if capped {
-			skipped = append(skipped, skippedCopy{line, fmt.Sprintf("it matches more than %d paths, so remaining matches were skipped", budget.lim.maxMatches)})
-		}
-		dirs = next
 	}
 	return dirs, skipped
+}
+
+func globRootLevel(src *os.Root, line string, dirs []string, elem string, isLast bool, budget *includeBudget) (next []string, skipped []skippedCopy, timedOut bool) {
+	capped := false
+	for _, dir := range dirs {
+		if budget.timedOut() {
+			return nil, append(skipped, skippedCopy{line, "the copy deadline passed"}), true
+		}
+		found, why := globElem(src, dir, elem, budget)
+		if why != "" {
+			skipped = append(skipped, skippedCopy{line, why})
+			continue
+		}
+		var stepSkips []skippedCopy
+		next, stepSkips, capped = appendGlobMatches(src, line, found, isLast, budget.lim.maxMatches, next)
+		skipped = append(skipped, stepSkips...)
+		if capped {
+			break
+		}
+	}
+	if capped {
+		skipped = append(skipped, skippedCopy{line, fmt.Sprintf("it matches more than %d paths, so remaining matches were skipped", budget.lim.maxMatches)})
+	}
+	return next, skipped, false
+}
+
+func appendGlobMatches(src *os.Root, line string, found []string, isLast bool, limit int, next []string) ([]string, []skippedCopy, bool) {
+	var skipped []skippedCopy
+	for _, name := range found {
+		if len(next) >= limit {
+			return next, skipped, true
+		}
+		if isLast {
+			next = append(next, name)
+			continue
+		}
+		st, err := src.Stat(name) // follows a symlink that stays inside
+		switch {
+		case errors.Is(err, fs.ErrNotExist): // a dangling symlink
+		case err != nil:
+			skipped = append(skipped, skippedCopy{line, "its folder " + name + " cannot be read inside the repository: " + err.Error()})
+		case st.IsDir():
+			next = append(next, name)
+		}
+	}
+	return next, skipped, false
 }
 
 // globElem lists the paths in the folder dir whose names elem, one element
@@ -381,7 +388,7 @@ func copyBounded(dst io.Writer, src io.Reader, maxBytes int64, deadline time.Tim
 			nw, werr := dst.Write(buf[:nr])
 			written += int64(nw)
 			if werr != nil {
-				return written, werr
+				return written, fmt.Errorf("write worktree copy: %w", werr)
 			}
 			if nw != nr {
 				return written, io.ErrShortWrite
@@ -391,7 +398,7 @@ func copyBounded(dst io.Writer, src io.Reader, maxBytes int64, deadline time.Tim
 			return written, nil
 		}
 		if rerr != nil {
-			return written, rerr
+			return written, fmt.Errorf("read worktree source: %w", rerr)
 		}
 	}
 }

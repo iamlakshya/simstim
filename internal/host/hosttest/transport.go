@@ -156,35 +156,14 @@ func splitRemoteArgs(s string) []string {
 				cur.WriteByte(c)
 			}
 		case inDouble:
-			if c == '"' {
-				inDouble = false
-			} else if c == '\\' && i+1 < len(s) {
-				next := s[i+1]
-				if next == '"' || next == '\\' || next == '$' || next == '`' || next == '\n' {
-					cur.WriteByte(next)
-					i++
-				} else {
-					cur.WriteByte(c)
-				}
-			} else {
-				cur.WriteByte(c)
-			}
+			i, inDouble = stepDoubleQuoted(s, i, &cur)
 		case c == '\'':
-			inSingle = true
-			inToken = true
+			inSingle, inToken = true, true
 		case c == '"':
-			inDouble = true
-			inToken = true
+			inDouble, inToken = true, true
 		case c == '\\':
 			inToken = true
-			if i+1 < len(s) {
-				i++
-				if s[i] != '\n' {
-					cur.WriteByte(s[i])
-				}
-			} else {
-				cur.WriteByte(c)
-			}
+			i = stepUnquotedEscape(s, i, &cur)
 		case c == ' ' || c == '\t' || c == '\n':
 			if inToken {
 				out = append(out, cur.String())
@@ -200,6 +179,33 @@ func splitRemoteArgs(s string) []string {
 		out = append(out, cur.String())
 	}
 	return out
+}
+
+func stepDoubleQuoted(s string, i int, cur *strings.Builder) (nextIdx int, stillInDouble bool) {
+	c := s[i]
+	switch {
+	case c == '"':
+		return i, false
+	case c == '\\' && i+1 < len(s):
+		switch next := s[i+1]; next {
+		case '"', '\\', '$', '`', '\n':
+			cur.WriteByte(next)
+			return i + 1, true
+		}
+	}
+	cur.WriteByte(c)
+	return i, true
+}
+
+func stepUnquotedEscape(s string, i int, cur *strings.Builder) int {
+	if i+1 >= len(s) {
+		cur.WriteByte('\\')
+		return i
+	}
+	if s[i+1] != '\n' {
+		cur.WriteByte(s[i+1])
+	}
+	return i + 1
 }
 
 type bridgeProc struct {
