@@ -176,7 +176,11 @@ func extractNPMTarEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, fileCoun
 		return UserError("digest_mismatch", fmt.Sprintf("npm tarball entry %q is outside package/", hdr.Name), "Update the host helper.")
 	}
 	if hdr.Typeflag == tar.TypeDir {
-		if err := mkdirAllInRoot(root, rel); err != nil {
+		*fileCount++
+		if *fileCount > maxExtractedAgentFiles {
+			return UserError("runtime_too_big", "npm tarball exceeds maximum entry count", "Update the host helper.")
+		}
+		if err := root.MkdirAll(rel, 0o700); err != nil {
 			return fmt.Errorf("create npm dir %s: %w", rel, err)
 		}
 		return nil
@@ -192,7 +196,7 @@ func extractNPMTarEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, fileCoun
 		return UserError("runtime_too_big", "npm tarball exceeds maximum uncompressed size", "Update the host helper.")
 	}
 	if dir := path.Dir(rel); dir != "." && dir != "" {
-		if err := mkdirAllInRoot(root, dir); err != nil {
+		if err := root.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create parent dir %s: %w", dir, err)
 		}
 	}
@@ -212,25 +216,6 @@ func extractNPMTarEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, fileCoun
 		return UserError("digest_mismatch", fmt.Sprintf("npm file %s was cut short", rel), "Retry.")
 	}
 	*totalBytes += n
-	return nil
-}
-
-func mkdirAllInRoot(root *os.Root, rel string) error {
-	parts := strings.Split(rel, "/")
-	cur := ""
-	for _, p := range parts {
-		if p == "" || p == "." {
-			continue
-		}
-		if cur == "" {
-			cur = p
-		} else {
-			cur += "/" + p
-		}
-		if err := root.Mkdir(cur, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("mkdir %s: %w", cur, err)
-		}
-	}
 	return nil
 }
 

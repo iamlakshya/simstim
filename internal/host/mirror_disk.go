@@ -322,6 +322,8 @@ func recordMicroVMSeeds(m *Manifest, records []api.SeedRepoRecord) {
 	rebindSeededSetupHooks(m)
 }
 
+const maxBundleHeaderScanBytes = 64 << 10
+
 // parseGitBundleHeadFromRoot parses the plain-text v2/v3 git bundle header in
 // pure Go to read the commit OID for branch (or HEAD when detached) without
 // requiring git on the host.
@@ -333,11 +335,15 @@ func parseGitBundleHeadFromRoot(root *os.Root, rel, branch string, detached bool
 	defer f.Close()
 
 	wantRef := "refs/heads/" + branch
+	allowFallback := false
 	if detached || branch == "" || branch == "HEAD" {
 		wantRef = "HEAD"
+		allowFallback = branch == ""
 	}
-	sc := bufio.NewScanner(io.LimitReader(f, 64<<10))
+	lr := &io.LimitedReader{R: f, N: maxBundleHeaderScanBytes + 1}
+	sc := bufio.NewScanner(lr)
 	first := true
+	sawBlank := false
 	fallback := ""
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), "\r")
@@ -349,6 +355,7 @@ func parseGitBundleHeadFromRoot(root *os.Root, rel, branch string, detached bool
 			continue
 		}
 		if line == "" {
+			sawBlank = true
 			break
 		}
 		if strings.HasPrefix(line, "@") || strings.HasPrefix(line, "-") {
@@ -365,7 +372,13 @@ func parseGitBundleHeadFromRoot(root *os.Root, rel, branch string, detached bool
 			return oid, nil
 		}
 	}
-	if fallback != "" {
+	if err := sc.Err(); err != nil {
+		return "", fmt.Errorf("read git bundle header %s: %w", rel, err)
+	}
+	if !sawBlank && lr.N == 0 {
+		return "", fmt.Errorf("git bundle header in %s exceeds %d-byte limit", rel, maxBundleHeaderScanBytes)
+	}
+	if allowFallback && fallback != "" {
 		return fallback, nil
 	}
 	return "", fmt.Errorf("git bundle %s contains no matching ref %s", rel, wantRef)
@@ -384,13 +397,9 @@ func isHexOID(s string) bool {
 }
 
 func seedMicroVMWorkspaceCopy(m *Manifest, stageDir, workDir string, ws *api.WorkspaceCopySpec) error {
-	rel, err := cleanStageRel(ws.StageRel)
+	stageRoot, rel, err := openValidatedStageDir(stageDir, ws.StageRel, "upload", "workspace")
 	if err != nil {
 		return err
-	}
-	stageRoot, err := os.OpenRoot(stageDir)
-	if err != nil {
-		return UserError("upload", "staged workspace files are missing", "Run the command again.")
 	}
 	defer stageRoot.Close()
 	if err := os.MkdirAll(workDir, 0o700); err != nil {

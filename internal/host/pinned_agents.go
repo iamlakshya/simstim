@@ -177,7 +177,7 @@ func defaultEnsurePinnedAgent(ctx context.Context, ag agents.Agent, arch string)
 			BinaryPath: artefactPath,
 		}, nil
 	case agents.ReleaseTarGz:
-		return materializeTarGzAgent(ag.Kind, ag.Release.Version, binName, asset, artefactPath)
+		return materializeTarGzAgent(ctx, ag.Kind, ag.Release.Version, binName, asset, artefactPath)
 	case agents.ReleaseNPM:
 		return materializeNPMAgent(ag.Kind, ag.Release.Version, binName, asset, artefactPath)
 	default:

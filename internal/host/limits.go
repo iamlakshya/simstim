@@ -23,7 +23,10 @@ func checkNewSessionArgs(a NewArgs) error {
 	if err := checkDiskMax(a.DiskMax); err != nil {
 		return err
 	}
-	return checkUserEnv(a.Env)
+	if err := checkUserEnv(a.Env); err != nil {
+		return err
+	}
+	return checkUserEnv(a.SandboxEnv)
 }
 
 func checkCPUs(cpus int) error {

@@ -3,6 +3,7 @@ package host
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,9 +24,12 @@ const (
 	// maxExtractedAgentBytes caps total uncompressed bytes extracted from a
 	// verified agent release archive.
 	maxExtractedAgentBytes int64 = 1 << 30 // 1 GiB
-	// maxExtractedAgentFiles caps file entries extracted from an npm tarball.
+	// maxExtractedAgentFiles caps entries scanned or extracted from an archive.
 	maxExtractedAgentFiles = 50_000
-	agentMetaFileName      = ".verified.json"
+	// maxTarGzStreamBytes caps total uncompressed bytes scanned across a tar.gz
+	// stream (including skipped members before the target binary).
+	maxTarGzStreamBytes int64 = 2 << 30 // 2 GiB
+	agentMetaFileName         = ".verified.json"
 )
 
 type agentExtractMeta struct {
@@ -82,7 +86,7 @@ func verifyCachedPinnedAgent(ag agents.Agent, asset agents.ReleaseAsset) (Pinned
 	}
 }
 
-func materializeTarGzAgent(kind, version, binName string, asset agents.ReleaseAsset, archivePath string) (PinnedAgent, error) {
+func materializeTarGzAgent(ctx context.Context, kind, version, binName string, asset agents.ReleaseAsset, archivePath string) (PinnedAgent, error) {
 	targetDir := paths.ArtefactAgentDir(kind, asset.SHA256)
 	if pa, ok := verifyExtractedTarGz(targetDir, kind, version, binName, asset.SHA256); ok {
 		return pa, nil
@@ -103,7 +107,7 @@ func materializeTarGzAgent(kind, version, binName string, asset agents.ReleaseAs
 		}
 	}()
 
-	binSHA, binSize, err := extractTarGzMember(archivePath, wantMember, filepath.Join(tmpDir, binName))
+	binSHA, binSize, err := extractTarGzMember(ctx, archivePath, wantMember, filepath.Join(tmpDir, binName))
 	if err != nil {
 		return PinnedAgent{}, err
 	}
@@ -154,7 +158,7 @@ func verifyExtractedTarGz(dir, kind, version, binName, archiveSHA string) (Pinne
 	}, true
 }
 
-func extractTarGzMember(archivePath, wantMember, dstPath string) (shaHex string, size int64, err error) {
+func extractTarGzMember(ctx context.Context, archivePath, wantMember, dstPath string) (shaHex string, size int64, err error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return "", 0, fmt.Errorf("open verified archive: %w", err)
@@ -167,14 +171,29 @@ func extractTarGzMember(archivePath, wantMember, dstPath string) (shaHex string,
 	}
 	defer gz.Close()
 
-	tr := tar.NewReader(gz)
+	lr := &io.LimitedReader{R: gz, N: maxTarGzStreamBytes + 1}
+	tr := tar.NewReader(lr)
+	entries := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", 0, fmt.Errorf("extract %s cancelled: %w", wantMember, err)
+		}
 		hdr, rerr := tr.Next()
 		if errors.Is(rerr, io.EOF) {
+			if lr.N == 0 {
+				return "", 0, UserError("runtime_too_big", "verified archive exceeds maximum uncompressed scan size", "Update the host helper.")
+			}
 			break
 		}
 		if rerr != nil {
+			if lr.N == 0 {
+				return "", 0, UserError("runtime_too_big", "verified archive exceeds maximum uncompressed scan size", "Update the host helper.")
+			}
 			return "", 0, UserError("digest_mismatch", fmt.Sprintf("verified archive is corrupt: %v", rerr), "Remove the cached artefact and retry.")
+		}
+		entries++
+		if entries > maxExtractedAgentFiles {
+			return "", 0, UserError("runtime_too_big", "verified archive exceeds maximum entry count", "Update the host helper.")
 		}
 		cleaned, cerr := cleanTarMember(hdr.Name)
 		if cerr != nil || cleaned != wantMember {
@@ -399,12 +418,7 @@ func installExtractedDir(tmpDir, targetDir string) error {
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return fmt.Errorf("create agent cache parent: %w", err)
 	}
-	if _, err := os.Lstat(targetDir); err == nil {
-		if rerr := removeReadOnlyTree(targetDir); rerr != nil {
-			return rerr
-		}
-	}
-	if err := os.Rename(tmpDir, targetDir); err != nil {
+	if err := swapDirAtomic(tmpDir, targetDir, parent, ".agent-old-"); err != nil {
 		return fmt.Errorf("install extracted agent %s: %w", targetDir, err)
 	}
 	return nil

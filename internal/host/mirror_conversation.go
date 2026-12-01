@@ -1,19 +1,20 @@
 package host
 
 import (
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
-const maxConversationEntries = 10_000
+const (
+	maxConversationEntries = 10_000
+	maxConversationDepth   = 32
+)
 
 // applyMirrorConversationCopy places staged local agent conversation files
 // into a process or gVisor session's persisted StateDirs folder before the
@@ -41,7 +42,7 @@ func applyMirrorConversationCopy(m *Manifest, stageDir string, conv *api.Convers
 		return err
 	}
 	if count > 0 {
-		appendConversationAudit(m.ID, count)
+		AppendAuditEntry(m.ID, "conversation_in", m.Wall.Level, m.Wall.Driver, fmt.Sprintf("files=%d", count))
 	}
 	return nil
 }
@@ -51,8 +52,12 @@ func seedMicroVMConversationCopy(m *Manifest, stageDir, stateDir string, conv *a
 		return nil
 	}
 	allowed := allAgentStateDirs()
-	if m.Wall != nil && len(m.Wall.StateDirs) > 0 {
-		allowed = m.Wall.StateDirs
+	var wallLevel, wallDriver string
+	if m.Wall != nil {
+		wallLevel, wallDriver = m.Wall.Level, m.Wall.Driver
+		if len(m.Wall.StateDirs) > 0 {
+			allowed = m.Wall.StateDirs
+		}
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return fmt.Errorf("create microvm state folder: %w", err)
@@ -62,7 +67,7 @@ func seedMicroVMConversationCopy(m *Manifest, stageDir, stateDir string, conv *a
 		return err
 	}
 	if count > 0 {
-		appendConversationAudit(m.ID, count)
+		AppendAuditEntry(m.ID, "conversation_in", wallLevel, wallDriver, fmt.Sprintf("files=%d", count))
 	}
 	return nil
 }
@@ -75,20 +80,12 @@ func effectiveConversationMaxBytes(maxBytes int64) int64 {
 }
 
 func copyConversationStage(stageDir, stageRel, dstBase string, allowedStateDirs []string, maxBytes int64) (int, error) {
-	rel, err := cleanStageRel(stageRel)
+	stageRoot, rel, err := openValidatedStageDir(stageDir, stageRel, "upload", "conversation")
 	if err != nil {
 		return 0, err
 	}
-	stageRoot, err := os.OpenRoot(stageDir)
-	if err != nil {
-		return 0, UserError("upload", "staged conversation files are missing", "Run the command again.")
-	}
 	defer stageRoot.Close()
 
-	st, err := stageRoot.Lstat(rel)
-	if err != nil || !st.IsDir() || st.Mode()&fs.ModeSymlink != 0 {
-		return 0, UserError("upload", "staged conversation folder is missing", "Run the command again.")
-	}
 	dstRoot, err := os.OpenRoot(dstBase)
 	if err != nil {
 		return 0, fmt.Errorf("open session state folder %s: %w", dstBase, err)
@@ -96,12 +93,18 @@ func copyConversationStage(stageDir, stageRel, dstBase string, allowedStateDirs 
 	defer dstRoot.Close()
 
 	cleanAllowed := normalizeAllowedStateDirs(allowedStateDirs)
-	var files int
-	var totalBytes int64
-	if err := copyConversationWalk(stageRoot, rel, dstRoot, "", cleanAllowed, maxBytes, &files, &totalBytes); err != nil {
+	budget := conversationCopyBudget{maxBytes: maxBytes}
+	if err := copyConversationWalk(stageRoot, rel, dstRoot, "", cleanAllowed, 0, &budget); err != nil {
 		return 0, err
 	}
-	return files, nil
+	return budget.files, nil
+}
+
+type conversationCopyBudget struct {
+	entries    int
+	files      int
+	totalBytes int64
+	maxBytes   int64
 }
 
 func normalizeAllowedStateDirs(dirs []string) []string {
@@ -125,7 +128,12 @@ func insideAllowedStateDir(rel string, allowed []string) bool {
 	return false
 }
 
-func copyConversationWalk(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, allowed []string, maxBytes int64, files *int, totalBytes *int64) error {
+func copyConversationWalk(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, allowed []string, depth int, budget *conversationCopyBudget) error {
+	if depth > maxConversationDepth {
+		return UserError("cp_too_big",
+			fmt.Sprintf("conversation folder exceeds maximum nesting depth (%d)", maxConversationDepth),
+			"Archive older local transcripts or start a fresh session.")
+	}
 	entries, err := fs.ReadDir(srcRoot.FS(), srcRel)
 	if err != nil {
 		return fmt.Errorf("read staged conversation folder %s: %w", srcRel, err)
@@ -144,8 +152,14 @@ func copyConversationWalk(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dst
 		if fi.Mode()&fs.ModeSymlink != 0 {
 			return UserError("cp_path", "refused symbolic link in staged conversation files", "Keep only regular conversation files.")
 		}
+		budget.entries++
+		if budget.entries > maxConversationEntries {
+			return UserError("cp_too_big",
+				fmt.Sprintf("conversation holds more than %d files and folders", maxConversationEntries),
+				"Archive older local transcripts or start a fresh session.")
+		}
 		if fi.IsDir() {
-			if err := copyConversationWalk(srcRoot, childSrc, dstRoot, childDst, allowed, maxBytes, files, totalBytes); err != nil {
+			if err := copyConversationWalk(srcRoot, childSrc, dstRoot, childDst, allowed, depth+1, budget); err != nil {
 				return err
 			}
 			continue
@@ -162,16 +176,11 @@ func copyConversationWalk(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dst
 				fmt.Sprintf("refused staged conversation file %q outside agent state folders", api.CleanText(cleanDst, 120)),
 				"Only files inside the agent's conversation state folders may be carried.")
 		}
-		*files++
-		if *files > maxConversationEntries {
+		budget.files++
+		budget.totalBytes += fi.Size()
+		if budget.totalBytes > budget.maxBytes {
 			return UserError("cp_too_big",
-				fmt.Sprintf("conversation holds more than %d files", maxConversationEntries),
-				"Archive older local transcripts or start a fresh session.")
-		}
-		*totalBytes += fi.Size()
-		if *totalBytes > maxBytes {
-			return UserError("cp_too_big",
-				fmt.Sprintf("conversation exceeds the %d-byte limit", maxBytes),
+				fmt.Sprintf("conversation exceeds the %d-byte limit", budget.maxBytes),
 				"Raise [sandbox] cp_max in config.toml, or archive older local transcripts.")
 		}
 		// Never mark conversation transcripts executable inside the sandbox.
@@ -180,27 +189,4 @@ func copyConversationWalk(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dst
 		}
 	}
 	return nil
-}
-
-func appendConversationAudit(sessionID string, fileCount int) {
-	f, err := os.OpenFile(paths.AuditLog(sessionID), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	line, err := json.Marshal(struct {
-		Time    string `json:"time"`
-		Event   string `json:"event"`
-		Session string `json:"session"`
-		Detail  string `json:"detail"`
-	}{
-		Time:    time.Now().UTC().Format(time.RFC3339Nano),
-		Event:   "conversation_in",
-		Session: sessionID,
-		Detail:  fmt.Sprintf("files=%d", fileCount),
-	})
-	if err != nil {
-		return
-	}
-	_, _ = f.Write(append(line, '\n'))
 }
