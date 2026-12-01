@@ -333,7 +333,7 @@ func filterProtectedUserEnv(env map[string]string) map[string]string {
 	}
 	out := make(map[string]string, len(env))
 	for k, v := range env {
-		if k == "BROWSER" || strings.HasPrefix(k, brand.EnvPrefix) {
+		if k == "BROWSER" || strings.HasPrefix(k, brand.EnvPrefix()) {
 			continue
 		}
 		out[k] = v

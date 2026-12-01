@@ -95,7 +95,7 @@ func AgentEnv(login []string, set map[string]string) []string {
 	out := make([]string, 0, len(login)+len(set))
 	for _, kv := range login {
 		k, _, _ := strings.Cut(kv, "=")
-		if dropKeys[k] || strings.HasPrefix(k, brand.EnvPrefix) {
+		if dropKeys[k] || strings.HasPrefix(k, brand.EnvPrefix()) {
 			continue
 		}
 		if _, ok := set[k]; ok {

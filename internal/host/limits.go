@@ -128,7 +128,7 @@ func applyUserAndIdentityEnvWithBrowser(base []string, userEnv map[string]string
 	}
 	overrides := make(map[string]string, len(userEnv)+6)
 	for k, v := range userEnv {
-		if strings.HasPrefix(k, brand.EnvPrefix) {
+		if strings.HasPrefix(k, brand.EnvPrefix()) {
 			continue
 		}
 		overrides[k] = v
@@ -194,7 +194,7 @@ func filterSandboxEnv(sessionEnv, sandboxEnv map[string]string) map[string]strin
 }
 
 func isProtectedSandboxEnv(k string) bool {
-	return k == "BROWSER" || strings.HasPrefix(k, brand.EnvPrefix)
+	return k == "BROWSER" || strings.HasPrefix(k, brand.EnvPrefix())
 }
 
 func resolveNewCwd(id string, a NewArgs) (cwd string, missing []string, err error) {

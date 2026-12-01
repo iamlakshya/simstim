@@ -455,7 +455,7 @@ func siteData(dir string, pages map[string]string, nav []tab) error {
 		"sidebar": nav,
 		"brand": map[string]string{
 			"name": brand.Name, "displayName": brand.DisplayName, "tagline": brand.Tagline,
-			"hostBinary": brand.HostBinary, "envPrefix": brand.EnvPrefix,
+			"hostBinary": brand.HostBinary, "envPrefix": brand.EnvPrefix(),
 			"description": siteDescription,
 		},
 	}

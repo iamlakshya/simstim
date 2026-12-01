@@ -351,7 +351,7 @@ func TestCompletionNeverDialsOrWritesCache(t *testing.T) {
 // __complete prints nothing of its own on stderr (cli-spec 14.3 rule 6, 14.4).
 func TestCompletionOldNamesNeverCompleteAndStayQuiet(t *testing.T) {
 	configDir, _ := completionFixture(t)
-	t.Setenv(diag.EnvFile, filepath.Join(t.TempDir(), "debug.jsonl"))
+	t.Setenv(diag.EnvFile(), filepath.Join(t.TempDir(), "debug.jsonl"))
 	t.Cleanup(func() { client.StopDebug(io.Discard) })
 	// Also corrupt config.toml to confirm no warning leaks to stderr.
 	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("[broken\n"), 0o600); err != nil {

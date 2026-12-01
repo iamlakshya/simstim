@@ -27,7 +27,7 @@ func addDebugFlags(root *cobra.Command) {
 	f.String("debug", "", "turn on the debug mode, with every category, or with the `categories` listed: "+
 		strings.ReplaceAll(diag.CatList, ",", ", ")+". A list binds only in the = form, such as --debug=net")
 	f.Lookup("debug").NoOptDefVal = diag.CatList
-	f.String("debug-file", "", "write the client's debug records to this `file`. On its own, it turns on every category ("+diag.EnvFile+" does the same)")
+	f.String("debug-file", "", "write the client's debug records to this `file`. On its own, it turns on every category ("+diag.EnvFile()+" does the same)")
 	markSharedFlag(f.Lookup("debug"))
 	markSharedFlag(f.Lookup("debug-file"))
 	_ = root.RegisterFlagCompletionFunc("debug", completeCats(diag.AllCats))
@@ -93,7 +93,7 @@ func startDebug(cmd *cobra.Command, args []string) error {
 	file, _ := flags.GetString("debug-file")
 	set := flags.Changed("debug")
 	if !flags.Changed("debug-file") {
-		file = os.Getenv(diag.EnvFile)
+		file = os.Getenv(diag.EnvFile())
 	}
 	if !set && file == "" {
 		return nil

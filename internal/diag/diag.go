@@ -15,9 +15,9 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
-// EnvFile is the environment variable that turns on the client's trace. Its
-// value is the path of the file to write.
-var EnvFile = brand.Env("DEBUG_FILE")
+// EnvFile returns the environment variable that turns on the client's trace.
+// Its value is the path of the file to write.
+func EnvFile() string { return brand.Env("DEBUG_FILE") }
 
 // Events that every file may hold, whatever its categories: they are about
 // debug itself.

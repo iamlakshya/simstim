@@ -47,8 +47,8 @@ type Resolved struct {
 func Resolve(ctx context.Context, refStr string, opts PullOptions) (*Resolved, error) {
 	canonical, pinned, isDefault := ResolveDefault(refStr)
 	if isDefault {
-		plats := make(map[string]string, len(DefaultPlatforms))
-		for arch, p := range DefaultPlatforms {
+		plats := make(map[string]string, len(defaultPlatforms))
+		for arch, p := range defaultPlatforms {
 			plats[arch] = p.PlatformDigest
 		}
 		return &Resolved{Ref: canonical, Digest: pinned, IsIndex: true, ManifestChecked: true, Platforms: plats}, nil

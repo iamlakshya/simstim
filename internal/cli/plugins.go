@@ -149,7 +149,7 @@ func tryRunPlugin(ctx context.Context, root *cobra.Command, args []string, ios *
 		extraEnv = append(extraEnv, noInputEnv+"=1")
 	}
 	if flags.debugFile != "" {
-		extraEnv = append(extraEnv, diag.EnvFile+"="+flags.debugFile)
+		extraEnv = append(extraEnv, diag.EnvFile()+"="+flags.debugFile)
 	}
 
 	//nolint:gosec // PATH plugin dispatch intentionally executes the user-installed <brand>-<name> binary found on PATH.

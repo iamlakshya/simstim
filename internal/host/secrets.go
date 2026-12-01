@@ -47,7 +47,7 @@ func checkSecrets(s map[string]api.Secret) ([]string, error) {
 		switch {
 		case !envNameRE.MatchString(k):
 			return nil, UserError("bad_secret", fmt.Sprintf("%q cannot name an environment variable", k), "Use letters, digits and underscores, as in OPENAI_API_KEY.")
-		case reservedEnv[k] || strings.HasPrefix(k, brand.EnvPrefix):
+		case reservedEnv[k] || strings.HasPrefix(k, brand.EnvPrefix()):
 			return nil, UserError("bad_secret", fmt.Sprintf("the session sets %s itself, so it cannot be a secret", k), "Rename the secret in config.toml.")
 		case strings.ContainsRune(string(v), 0):
 			return nil, UserError("bad_secret", fmt.Sprintf("the value of %s holds a NUL byte, which no environment can carry", k), "Check what its command prints.")

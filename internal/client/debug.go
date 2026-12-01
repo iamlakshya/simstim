@@ -83,7 +83,7 @@ func StartDebug(o DebugOptions) (string, error) {
 	})
 	if err != nil {
 		return "", &UserError{Msg: "cannot write the debug file: " + err.Error(),
-			Hint: "Pass --debug-file with a file you can write, or unset " + diag.EnvFile + ".", Code: "debug_file"}
+			Hint: "Pass --debug-file with a file you can write, or unset " + diag.EnvFile() + ".", Code: "debug_file"}
 	}
 	if filepath.Dir(path) != dir {
 		noteOutside(dir, path)

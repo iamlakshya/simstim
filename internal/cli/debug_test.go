@@ -60,7 +60,7 @@ func TestTheDebugFlags(t *testing.T) {
 	failsWithHint(t, "--debug: no category disk", "= form", "--debug=disk", "ls")
 
 	env := filepath.Join(t.TempDir(), "env.jsonl")
-	t.Setenv(diag.EnvFile, env)
+	t.Setenv(diag.EnvFile(), env)
 	ok(t, "ls")
 	if p := stopClientDebug(t); p != env || startRecord(t, p).Cats != diag.CatList {
 		t.Errorf("the variable wrote %s", p)
@@ -70,7 +70,7 @@ func TestTheDebugFlags(t *testing.T) {
 	if p := stopClientDebug(t); p != file || startRecord(t, p).Cats != "memory" {
 		t.Errorf("--debug-file wrote %s", p)
 	}
-	t.Setenv(diag.EnvFile, "")
+	t.Setenv(diag.EnvFile(), "")
 	ok(t, "ls")
 	if client.DebugFile() != nil {
 		t.Error("debug is on with no flag and no variable")

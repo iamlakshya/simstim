@@ -32,7 +32,7 @@ const UnitPrefix = Name + "-s-"
 const Slice = Name + ".slice"
 
 // EnvPrefix starts every environment variable the product reads or sets.
-var EnvPrefix = strings.ToUpper(Name) + "_"
+func EnvPrefix() string { return strings.ToUpper(Name) + "_" }
 
 // Env returns the full name of an environment variable, for example Env("SESSION").
-func Env(suffix string) string { return EnvPrefix + suffix }
+func Env(suffix string) string { return EnvPrefix() + suffix }

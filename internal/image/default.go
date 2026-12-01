@@ -2,6 +2,7 @@ package image
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 )
 
@@ -25,10 +26,10 @@ type DefaultPlatform struct {
 	DataBlocks     uint64
 }
 
-// DefaultPlatforms holds the pinned per-architecture check values for the
+// defaultPlatforms holds the pinned per-architecture check values for the
 // default session image. RootHash and DataBlocks are verified check values from
 // converting the pinned digest with go-containerregistry and hcsshim tar2ext4.
-var DefaultPlatforms = map[string]DefaultPlatform{
+var defaultPlatforms = map[string]DefaultPlatform{
 	"amd64": {
 		Arch:           "amd64",
 		PlatformDigest: "sha256:7a8e8efa733d02ed2cf13e2bcc9c249941bf3dd750e043043c734b770404b341",
@@ -43,6 +44,12 @@ var DefaultPlatforms = map[string]DefaultPlatform{
 	},
 }
 
+// DefaultPlatforms returns a copy of the pinned per-architecture records for
+// the default session image.
+func DefaultPlatforms() map[string]DefaultPlatform {
+	return maps.Clone(defaultPlatforms)
+}
+
 // ResolveDefault maps "" or "default" to the pinned official session image.
 // For any other reference it returns ref unchanged with isDefault false.
 func ResolveDefault(ref string) (canonicalRef, pinnedDigest string, isDefault bool) {
@@ -55,7 +62,7 @@ func ResolveDefault(ref string) (canonicalRef, pinnedDigest string, isDefault bo
 
 // DefaultForArch returns the pinned platform record for arch ("amd64" or "arm64").
 func DefaultForArch(arch string) (DefaultPlatform, error) {
-	p, ok := DefaultPlatforms[arch]
+	p, ok := defaultPlatforms[arch]
 	if !ok {
 		return DefaultPlatform{}, &Error{
 			Code:    CodeNotFound,
@@ -69,8 +76,8 @@ func DefaultForArch(arch string) (DefaultPlatform, error) {
 // DefaultPinnedHexes returns the hex platform digests of the default image, so
 // garbage collection keeps the default image in the host store.
 func DefaultPinnedHexes() []string {
-	out := make([]string, 0, len(DefaultPlatforms))
-	for _, p := range DefaultPlatforms {
+	out := make([]string, 0, len(defaultPlatforms))
+	for _, p := range defaultPlatforms {
 		if hex, ok := strings.CutPrefix(p.PlatformDigest, "sha256:"); ok && hex != "" {
 			out = append(out, hex)
 		}

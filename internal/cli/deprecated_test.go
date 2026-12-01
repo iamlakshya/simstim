@@ -92,7 +92,7 @@ func TestWarnOld(t *testing.T) {
 // nothing of its own on stderr, with debug on too: only Cobra's line about
 // the directive, which the shells drop. It fails when completion breaks.
 func TestCompletionOfAnOldFormIsQuiet(t *testing.T) {
-	t.Setenv(diag.EnvFile, filepath.Join(t.TempDir(), "debug.jsonl"))
+	t.Setenv(diag.EnvFile(), filepath.Join(t.TempDir(), "debug.jsonl"))
 	t.Cleanup(func() { client.StopDebug(io.Discard) })
 	quiet := func(errOut string) bool {
 		for _, l := range strings.Split(strings.TrimSpace(errOut), "\n") {

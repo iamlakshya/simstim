@@ -190,3 +190,14 @@ func TestFetchRejectsIndexMismatchedConfigPlatform(t *testing.T) {
 		}
 	})
 }
+
+func TestDefaultPlatformsReturnsClone(t *testing.T) {
+	got := DefaultPlatforms()
+	if len(got) < 2 {
+		t.Fatalf("DefaultPlatforms() = %+v, want amd64 and arm64", got)
+	}
+	delete(got, "amd64")
+	if _, err := DefaultForArch("amd64"); err != nil {
+		t.Fatalf("mutating DefaultPlatforms() map corrupted DefaultForArch: %v", err)
+	}
+}

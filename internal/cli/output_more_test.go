@@ -140,14 +140,14 @@ func TestDebugAnnouncementsAreJSON(t *testing.T) {
 		{"", []string{"--debug-file", file, "version", "--json"}},
 		{file, []string{"version", "--json"}},
 	} {
-		t.Setenv(diag.EnvFile, c.env)
+		t.Setenv(diag.EnvFile(), c.env)
 		out, errOut, code := mainRun(t, c.args...)
 		var warn struct {
 			V       int
 			Warning map[string]string
 		}
 		if code != 0 || !json.Valid([]byte(out)) || json.Unmarshal([]byte(errOut), &warn) != nil || warn.Warning["code"] != "debug_on" {
-			t.Errorf("%s with %s=%q: exit %d\nstdout %q\nstderr %q", c.args, diag.EnvFile, c.env, code, out, errOut)
+			t.Errorf("%s with %s=%q: exit %d\nstdout %q\nstderr %q", c.args, diag.EnvFile(), c.env, code, out, errOut)
 		}
 	}
 	// Any warning that the client writes by itself becomes one JSON line.

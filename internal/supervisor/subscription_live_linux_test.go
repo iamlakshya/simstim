@@ -595,7 +595,7 @@ func TestLiveHostACodexShellWithRealChatGPT(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(subTmp, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(subTmp, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(subTmp, "data"))
-	t.Setenv(brand.EnvPrefix+"_UNIT_MODE", "direct")
+	t.Setenv(brand.EnvPrefix()+"_UNIT_MODE", "direct")
 	img, _ := seedSupervisorTestImage(t, resolved)
 
 	wsHost := filepath.Join(subTmp, "repo")
