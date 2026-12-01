@@ -216,13 +216,18 @@ func ResolveMirrorPrivate(s Settings, h Host) (string, error) {
 }
 
 // checkMirrorEntrySensitive returns why fullLocal is a private file or folder
-// to leave behind/refuse during mirroring, or "" when allowed. A broken
-// non-private symlink returns "" so callers skip it as a normal symlink rather
-// than reporting it as a private file.
+// to leave behind/refuse during mirroring, or "" when allowed. It checks every
+// path segment of name (the workspace-relative path) so nested private
+// directories such as credentials/token.json are caught in both Git and copy
+// modes. A broken non-private symlink returns "" so callers skip it as a normal
+// symlink rather than reporting it as a private file.
 func checkMirrorEntrySensitive(fullLocal, name string, fi fs.FileInfo) string {
+	if why := privateRelPath(name); why != "" {
+		return why
+	}
 	if fi != nil && fi.Mode()&fs.ModeSymlink != 0 {
 		if _, err := filepath.EvalSymlinks(fullLocal); err != nil {
-			return privateName(filepath.Base(name))
+			return ""
 		}
 	}
 	return CheckSensitiveLocalPath(fullLocal)
@@ -321,7 +326,7 @@ func logicalWorkspaceRoot(gitTop, absDir string) (wsRoot, relSub string) {
 		realDir = absDir
 	}
 	rel, err := filepath.Rel(realTop, realDir)
-	if err != nil || rel == "." || rel == "" || strings.HasPrefix(rel, "..") {
+	if err != nil || rel == "." || rel == "" || isRelativeOutside(rel) {
 		return filepath.Clean(absDir), ""
 	}
 	relSlash := filepath.ToSlash(rel)

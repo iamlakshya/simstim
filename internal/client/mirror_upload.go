@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -170,35 +171,24 @@ func uploadMirrorGitSeed(sc *sftp.Client, s *PreparedMirrorSeed, cpMax int64) (a
 		if err := sc.MkdirAll(untrackedRel); err != nil {
 			return api.SeedRepoSpec{}, fmt.Errorf("create untracked staging folder: %w", err)
 		}
-		root, err := os.OpenRoot(s.UntrackedTop)
+		realTop, err := filepath.EvalSymlinks(s.UntrackedTop)
 		if err != nil {
-			return api.SeedRepoSpec{}, fmt.Errorf("open repository %s: %w", s.UntrackedTop, err)
+			return api.SeedRepoSpec{}, fmt.Errorf("resolve repository %s: %w", s.UntrackedTop, err)
 		}
-		defer root.Close()
+		folders, err := privateFolderInfos()
+		if err != nil {
+			return api.SeedRepoSpec{}, fmt.Errorf("check private folders: %w", err)
+		}
 		remaining := cpMax - s.PatchSize
 		if remaining < 0 {
 			remaining = 0
 		}
 		for _, rel := range s.UntrackedFiles {
-			fi, err := root.Lstat(rel)
-			if err != nil || fi.Mode()&fs.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-				continue
-			}
-			target := path.Join(untrackedRel, rel)
-			if err := sc.MkdirAll(path.Dir(target)); err != nil {
-				return api.SeedRepoSpec{}, fmt.Errorf("create staged folder for %s: %w", rel, err)
-			}
-			in, err := root.Open(rel)
-			if err != nil {
-				return api.SeedRepoSpec{}, fmt.Errorf("open untracked %s: %w", rel, err)
-			}
-			n, werr := writeRemoteFile(sc, target, in, remaining, true)
-			_ = in.Close()
+			n, werr := uploadCheckedMirrorFile(sc, realTop, rel, path.Join(untrackedRel, rel), folders, remaining)
 			if werr != nil {
 				return api.SeedRepoSpec{}, werr
 			}
 			remaining -= n
-			_ = sc.Chmod(target, fi.Mode().Perm())
 		}
 	}
 	// Leave UserName/UserEmail unset on SeedRepoSpec for mirrored sessions:
@@ -263,6 +253,14 @@ func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes i
 	if err := sc.MkdirAll(stageRel); err != nil {
 		return fmt.Errorf("create staging workspace: %w", err)
 	}
+	realBase, err := filepath.EvalSymlinks(localDir)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", CleanPath(localDir), err)
+	}
+	folders, err := privateFolderInfos()
+	if err != nil {
+		return fmt.Errorf("check private folders: %w", err)
+	}
 	remaining := maxBytes
 	for _, e := range entries {
 		target := path.Join(stageRel, e.remoteRel)
@@ -272,26 +270,42 @@ func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes i
 			}
 			continue
 		}
-		if err := sc.MkdirAll(path.Dir(target)); err != nil {
-			return fmt.Errorf("create parent for %s: %w", e.remoteRel, err)
-		}
-		fi, err := root.Lstat(e.rootRel)
-		if err != nil || !fi.Mode().IsRegular() {
-			continue
-		}
-		in, err := root.Open(e.rootRel)
-		if err != nil {
-			return fmt.Errorf("open %s: %w", e.rootRel, err)
-		}
-		n, werr := writeRemoteFile(sc, target, in, remaining, true)
-		_ = in.Close()
+		n, werr := uploadCheckedMirrorFile(sc, realBase, e.rootRel, target, folders, remaining)
 		if werr != nil {
 			return werr
 		}
 		remaining -= n
-		_ = sc.Chmod(target, fi.Mode().Perm())
 	}
 	return nil
+}
+
+func uploadCheckedMirrorFile(sc *sftp.Client, realBase, rel, target string, folders []privateFolder, remaining int64) (int64, error) {
+	in, fi, why, err := openRegularNoFollowInBase(realBase, rel, folders)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("open %s: %w", rel, err)
+	}
+	if why != "" {
+		return 0, &UserError{
+			Msg:  fmt.Sprintf("refused to upload %s: %s", CleanPath(rel), why),
+			Hint: "Ensure mirrored workspace files are regular files without symbolic links or private paths, then try again.",
+			Code: "copy_sensitive",
+			Kind: KindRefused,
+		}
+	}
+	if err := sc.MkdirAll(path.Dir(target)); err != nil {
+		_ = in.Close()
+		return 0, fmt.Errorf("create staged folder for %s: %w", rel, err)
+	}
+	n, werr := writeRemoteFile(sc, target, in, remaining, true)
+	_ = in.Close()
+	if werr != nil {
+		return 0, werr
+	}
+	_ = sc.Chmod(target, fi.Mode().Perm())
+	return n, nil
 }
 
 // ApplyMirrorNewArgs populates NewArgs fields for a deferred mirrored session.
@@ -386,12 +400,17 @@ func StartMirroredSessionWith(
 		cleanupDeferred()
 		return nil, err
 	}
+	stopUploadCancel := context.AfterFunc(uctx, func() { _ = closer.Close() })
+	defer stopUploadCancel()
 	var copyFiles []api.CopyInFile
 	if len(m.CopyItems) > 0 {
 		copyFiles, err = UploadCopyIn(sc, m.CopyItems, m.CopyInMax, DefaultCopyInMaxEntries)
 		if err != nil {
 			_ = closer.Close()
 			cleanupDeferred()
+			if uerr := uctx.Err(); uerr != nil {
+				return nil, uerr
+			}
 			return nil, err
 		}
 	}
@@ -400,13 +419,20 @@ func StartMirroredSessionWith(
 	if err == nil && m != nil && m.Conversations != nil {
 		convCopy, err = UploadConversationStage(sc, m.Conversations, m.CopyMax)
 	}
+	stopUploadCancel()
 	closeErr := closer.Close()
 	if err != nil {
 		cleanupDeferred()
+		if uerr := uctx.Err(); uerr != nil {
+			return nil, uerr
+		}
 		return nil, err
 	}
 	if closeErr != nil {
 		cleanupDeferred()
+		if uerr := uctx.Err(); uerr != nil {
+			return nil, uerr
+		}
 		return nil, fmt.Errorf("close staging SFTP connection: %w", closeErr)
 	}
 

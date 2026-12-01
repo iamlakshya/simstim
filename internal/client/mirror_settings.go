@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -52,10 +53,21 @@ func CollectAgentSettings(homeDir, agentKind string) (files []api.HomeFile, clea
 	}
 	defer root.Close()
 
+	realHome, err := filepath.EvalSymlinks(homeDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve home folder %s: %w", CleanPath(homeDir), err)
+	}
+	folders, err := privateFolderInfos()
+	if err != nil {
+		return nil, nil, fmt.Errorf("check private folders: %w", err)
+	}
+
 	col := &mirrorSettingsCollector{
 		homeDir:   homeDir,
+		realHome:  realHome,
 		agentKind: agentKind,
 		root:      root,
+		folders:   folders,
 		seen:      map[string]bool{},
 	}
 	for _, rel := range spec.Files {
@@ -75,19 +87,27 @@ func CollectAgentSettings(homeDir, agentKind string) (files []api.HomeFile, clea
 
 type mirrorSettingsCollector struct {
 	homeDir   string
+	realHome  string
 	agentKind string
 	root      *os.Root
+	folders   []privateFolder
 	seen      map[string]bool
 	files     []api.HomeFile
 	total     int64
 }
 
-func (c *mirrorSettingsCollector) statInRoot(rel string) (fs.FileInfo, bool) {
+func (c *mirrorSettingsCollector) statInRoot(rel string) (fs.FileInfo, bool, error) {
 	fi, err := c.root.Lstat(rel)
-	if err != nil || fi.Mode()&fs.ModeSymlink != 0 {
-		return nil, false
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("inspect mirrored setting %s: %w", rel, err)
 	}
-	return fi, true
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		return nil, false, nil
+	}
+	return fi, true, nil
 }
 
 func (c *mirrorSettingsCollector) addFile(rel string) error {
@@ -95,19 +115,40 @@ func (c *mirrorSettingsCollector) addFile(rel string) error {
 	if perr != nil || c.seen[clean] {
 		return nil //nolint:nilerr // refused or disallowed path is intentionally skipped
 	}
-	fi, ok := c.statInRoot(clean)
+	fi, ok, err := c.statInRoot(clean)
+	if err != nil {
+		return err
+	}
 	if !ok || !fi.Mode().IsRegular() {
 		return nil
 	}
-	if CheckSensitiveLocalPath(filepath.Join(c.homeDir, filepath.FromSlash(clean))) != "" {
+	if privateRelPath(clean) != "" {
 		return nil
 	}
-	if err := c.checkCaps(clean, fi.Size()); err != nil {
+	f, st, why, err := openRegularNoFollowInBase(c.realHome, clean, c.folders)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read mirrored setting %s: %w", clean, err)
+	}
+	if why != "" {
+		return nil
+	}
+	defer f.Close()
+	if err := c.checkCaps(clean, st.Size()); err != nil {
 		return err
 	}
-	data, err := c.root.ReadFile(clean)
+	rem := min(api.MaxMirrorHomeFileBytes, api.MaxMirrorHomeTotalBytes-c.total)
+	if rem < 0 {
+		rem = 0
+	}
+	data, err := io.ReadAll(io.LimitReader(f, rem+1))
 	if err != nil {
 		return fmt.Errorf("read mirrored setting %s: %w", clean, err)
+	}
+	if err := c.checkCaps(clean, int64(len(data))); err != nil {
+		return err
 	}
 	data, err = sandbox.SanitizeMirrorHomeFileData(clean, data)
 	if err != nil {
@@ -121,7 +162,7 @@ func (c *mirrorSettingsCollector) addFile(rel string) error {
 	c.files = append(c.files, api.HomeFile{
 		RelPath: clean,
 		Data:    data,
-		Mode:    uint32(fi.Mode().Perm()),
+		Mode:    uint32(st.Mode().Perm()),
 	})
 	return nil
 }
@@ -155,20 +196,29 @@ func (c *mirrorSettingsCollector) checkCaps(clean string, size int64) error {
 }
 
 func (c *mirrorSettingsCollector) walkDir(rel string) error {
-	fi, ok := c.statInRoot(rel)
+	fi, ok, err := c.statInRoot(rel)
+	if err != nil {
+		return err
+	}
 	if !ok || !fi.IsDir() {
 		return nil
 	}
 	entries, err := fs.ReadDir(c.root.FS(), rel)
 	if err != nil {
-		return nil //nolint:nilerr // unreadable optional settings subdir is skipped
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read mirrored settings folder %s: %w", rel, err)
 	}
 	for _, e := range entries {
 		child := rel + "/" + e.Name()
 		if _, perr := api.CheckMirrorHomeRelPath(child); perr != nil {
 			continue
 		}
-		cfi, ok := c.statInRoot(child)
+		cfi, ok, err := c.statInRoot(child)
+		if err != nil {
+			return err
+		}
 		if !ok {
 			continue
 		}

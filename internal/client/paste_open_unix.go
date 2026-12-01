@@ -3,7 +3,10 @@
 package client
 
 import (
+	"errors"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -65,4 +68,82 @@ func privateHandle(dir *os.File, folders []privateFolder) string {
 		}
 	}
 	return ""
+}
+
+// openRegularNoFollowInBase opens rel strictly beneath already-resolved
+// realBase, traversing every directory component and opening the leaf with
+// O_NOFOLLOW while checking every component against privateName and every
+// opened directory handle against folders. It returns:
+//   - (f, st, "", nil) for an allowed regular file
+//   - (nil, nil, "", fs.ErrNotExist) when rel or an ancestor is absent
+//   - (nil, nil, why, nil) when a symlink, private name/folder or non-regular file refuses upload
+//   - (nil, nil, "", err) on unexpected OS I/O or permission errors
+func openRegularNoFollowInBase(realBase, rel string, folders []privateFolder) (*os.File, fs.FileInfo, string, error) {
+	clean := path.Clean(filepath.ToSlash(rel))
+	if clean == "" || clean == "." || clean == "/" || strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
+		return nil, nil, "path leaves workspace root", nil
+	}
+	parts := strings.Split(clean, "/")
+	dir, err := os.Open(realBase)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if why := privateHandle(dir, folders); why != "" {
+		_ = dir.Close()
+		return nil, nil, why, nil
+	}
+	for _, name := range parts[:len(parts)-1] {
+		if why := privateName(name); why != "" {
+			_ = dir.Close()
+			return nil, nil, why, nil
+		}
+		fd, oerr := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		_ = dir.Close()
+		if oerr != nil {
+			if errors.Is(oerr, unix.ENOENT) {
+				return nil, nil, "", fs.ErrNotExist
+			}
+			if errors.Is(oerr, unix.ELOOP) || errors.Is(oerr, unix.ENOTDIR) {
+				return nil, nil, "changed while the client checked it (" + oerr.Error() + ")", nil
+			}
+			return nil, nil, "", oerr
+		}
+		dir = os.NewFile(uintptr(fd), name)
+		if why := privateHandle(dir, folders); why != "" {
+			_ = dir.Close()
+			return nil, nil, why, nil
+		}
+	}
+	leaf := parts[len(parts)-1]
+	if why := privateName(leaf); why != "" {
+		_ = dir.Close()
+		return nil, nil, why, nil
+	}
+	fd, oerr := unix.Openat(int(dir.Fd()), leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	_ = dir.Close()
+	if oerr != nil {
+		if errors.Is(oerr, unix.ENOENT) {
+			return nil, nil, "", fs.ErrNotExist
+		}
+		if errors.Is(oerr, unix.ELOOP) {
+			return nil, nil, "changed while the client checked it (symbolic link)", nil
+		}
+		return nil, nil, "", oerr
+	}
+	if err := unix.SetNonblock(fd, false); err != nil {
+		_ = unix.Close(fd)
+		return nil, nil, "", err
+	}
+	full := filepath.Join(realBase, filepath.FromSlash(clean))
+	f := os.NewFile(uintptr(fd), full)
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, "", err
+	}
+	if !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, "changed while the client checked it: it is not a regular file", nil
+	}
+	return f, st, "", nil
 }

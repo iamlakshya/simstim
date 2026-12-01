@@ -67,7 +67,7 @@ func buildLayerSandbox(in sandboxLayerInput) *api.LayerSandbox {
 		DiskMax:         in.DiskMax,
 		Checkpoints:     cloneIntPtr(in.Checkpoints),
 		IdleStop:        in.IdleStop,
-		IdleKeepMemory:  cloneBoolPtrVal(in.IdleKeepMemory),
+		IdleKeepMemory:  cloneBoolPtr(in.IdleKeepMemory),
 		Paste:           in.Paste,
 		PullMax:         in.PullMax,
 		CPMax:           in.CPMax,

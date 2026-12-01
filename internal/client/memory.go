@@ -52,6 +52,9 @@ type rawSandboxSizes struct {
 	checkpoints    *int
 	idle           string
 	idleKeepMemory *bool
+	copyMax        string
+	cpMax          string
+	seedMax        string
 	maxRun         string
 }
 
@@ -62,7 +65,10 @@ func mergeRawSandboxSizes(s Settings, h Host) (rawSandboxSizes, error) {
 		disk:           s.Sandbox.DiskMax,
 		checkpoints:    cloneIntPtr(s.Sandbox.Checkpoints),
 		idle:           s.Sandbox.IdleStop,
-		idleKeepMemory: cloneBoolPtrVal(s.Sandbox.IdleKeepMemory),
+		idleKeepMemory: cloneBoolPtr(s.Sandbox.IdleKeepMemory),
+		copyMax:        s.Sandbox.CopyMax,
+		cpMax:          s.Sandbox.CPMax,
+		seedMax:        s.Sandbox.SeedMax,
 		maxRun:         s.Sandbox.MaxRun,
 	}
 	if h.Sandbox != nil {
@@ -85,7 +91,16 @@ func mergeRawSandboxSizes(s Settings, h Host) (rawSandboxSizes, error) {
 			raw.idle = h.Sandbox.IdleStop
 		}
 		if h.Sandbox.IdleKeepMemory != nil {
-			raw.idleKeepMemory = cloneBoolPtrVal(h.Sandbox.IdleKeepMemory)
+			raw.idleKeepMemory = cloneBoolPtr(h.Sandbox.IdleKeepMemory)
+		}
+		if h.Sandbox.CopyMax != "" {
+			raw.copyMax = h.Sandbox.CopyMax
+		}
+		if h.Sandbox.CPMax != "" {
+			raw.cpMax = h.Sandbox.CPMax
+		}
+		if h.Sandbox.SeedMax != "" {
+			raw.seedMax = h.Sandbox.SeedMax
 		}
 		if h.Sandbox.MaxRun != "" {
 			raw.maxRun = h.Sandbox.MaxRun
@@ -112,7 +127,7 @@ func ResolveSandboxSizes(s Settings, h Host) (SandboxSizes, error) {
 	out := SandboxSizes{
 		CPUs:           raw.cpus,
 		Checkpoints:    raw.checkpoints,
-		IdleKeepMemory: cloneBoolPtrVal(raw.idleKeepMemory),
+		IdleKeepMemory: cloneBoolPtr(raw.idleKeepMemory),
 		CopyMax:        DefaultCopyInMaxBytes,
 		CPMax:          DefaultCPMaxBytes,
 		SeedMax:        DefaultSeedMaxBytes,
@@ -141,24 +156,24 @@ func ResolveSandboxSizes(s Settings, h Host) (SandboxSizes, error) {
 		}
 		out.IdleStop = raw.idle
 	}
-	if s.Sandbox.CopyMax != "" {
-		n, err := api.ParseByteSize(s.Sandbox.CopyMax, 1<<10)
+	if raw.copyMax != "" {
+		n, err := api.ParseByteSize(raw.copyMax, 1<<10)
 		if err != nil {
-			return out, &UserError{Msg: "sandbox.copy_max in config.toml: " + err.Error(), Hint: "Set [sandbox] copy_max to a size such as 64M.", Code: "bad_config", Kind: KindUsage}
+			return out, &UserError{Msg: "sandbox.copy_max in config: " + err.Error(), Hint: "Set [sandbox] copy_max to a size such as 64M.", Code: "bad_config", Kind: KindUsage}
 		}
 		out.CopyMax = n
 	}
-	if s.Sandbox.CPMax != "" {
-		n, _, err := CheckCPMax(s.Sandbox.CPMax)
+	if raw.cpMax != "" {
+		n, _, err := CheckCPMax(raw.cpMax)
 		if err != nil {
 			return out, err
 		}
 		out.CPMax = n
 	}
-	if s.Sandbox.SeedMax != "" {
-		n, err := api.ParseByteSize(s.Sandbox.SeedMax, 1<<20)
+	if raw.seedMax != "" {
+		n, err := api.ParseByteSize(raw.seedMax, 1<<20)
 		if err != nil {
-			return out, &UserError{Msg: "sandbox.seed_max in config.toml: " + err.Error(), Hint: "Set [sandbox] seed_max to a size such as 512M.", Code: "bad_config", Kind: KindUsage}
+			return out, &UserError{Msg: "sandbox.seed_max in config: " + err.Error(), Hint: "Set [sandbox] seed_max to a size such as 512M.", Code: "bad_config", Kind: KindUsage}
 		}
 		out.SeedMax = n
 	}
@@ -233,12 +248,4 @@ func withMemoryMax(a NewArgs) (NewArgs, error) {
 		a.MemoryMax = n
 	}
 	return a, nil
-}
-
-func cloneBoolPtrVal(p *bool) *bool {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
 }

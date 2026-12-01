@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -275,7 +276,10 @@ func openDropped(path string) (*os.File, string) {
 	if err != nil {
 		return nil, "could not be checked (" + err.Error() + ")"
 	}
-	folders := privateFolderInfos()
+	folders, err := privateFolderInfos()
+	if err != nil {
+		return nil, "could not be checked (" + err.Error() + ")"
+	}
 	for _, p := range []string{path, resolved} {
 		if why := inPrivateFolder(p, folders); why != "" {
 			return nil, why
@@ -315,7 +319,10 @@ func CheckSensitiveLocalPath(path string) string {
 	if err != nil {
 		return "could not be checked (" + err.Error() + ")"
 	}
-	folders := privateFolderInfos()
+	folders, err := privateFolderInfos()
+	if err != nil {
+		return "could not be checked (" + err.Error() + ")"
+	}
 	for _, p := range []string{path, resolved} {
 		if why := inPrivateFolder(p, folders); why != "" {
 			return why
@@ -338,11 +345,15 @@ func CheckSensitiveLocalPath(path string) string {
 }
 
 // privateFolderInfos finds the private folders that exist. os.Stat follows
-// a folder that is a link, so the identity is that of its target.
-func privateFolderInfos() []privateFolder {
+// a folder that is a link, so the identity is that of its target. If the home
+// folder cannot be resolved, it returns an error so callers fail closed.
+func privateFolderInfos() ([]privateFolder, error) {
 	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("locate home folder: %w", err)
+	}
+	if home == "" {
+		return nil, errors.New("home folder is unavailable")
 	}
 	var out []privateFolder
 	for _, d := range privateFolders {
@@ -350,7 +361,7 @@ func privateFolderInfos() []privateFolder {
 			out = append(out, privateFolder{name: d, info: fi})
 		}
 	}
-	return out
+	return out, nil
 }
 
 // inPrivateFolder says whether path is inside a private folder, by the
@@ -382,6 +393,26 @@ func privateName(name string) string {
 	return "has a private name (" + pattern + ")"
 }
 
+// privateRelPath checks every path component of a workspace-relative path rel
+// against privateName so files nested beneath private directory names (such as
+// credentials/token.json) are matched consistently in both Git and copy modes.
+func privateRelPath(rel string) string {
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if why := privateName(seg); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// isRelativeOutside reports whether rel (as returned by filepath.Rel) escapes
+// above the base directory via a ".." path component.
+func isRelativeOutside(rel string) bool {
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
 // tildePath shortens a path in the home folder to ~/….
 func tildePath(path string) string {
 	h, err := os.UserHomeDir()
@@ -389,7 +420,7 @@ func tildePath(path string) string {
 		return path
 	}
 	rel, err := filepath.Rel(h, path)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if err != nil || rel == "." || isRelativeOutside(rel) {
 		return path
 	}
 	return "~/" + filepath.ToSlash(rel)

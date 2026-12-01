@@ -1,14 +1,18 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
@@ -84,24 +88,9 @@ func prepareMirrorGitSeed(ctx context.Context, top, tmpDir string, seedMax, cpMa
 	} else {
 		diffArgs = append(diffArgs, "HEAD")
 	}
-	patchBytes, err := seedGitBytes(ctx, top, nil, diffArgs...)
+	patchPath, patchSize, err := streamGitDiffToFile(ctx, top, filepath.Join(tmpDir, "uncommitted.patch"), cpMax, diffArgs...)
 	if err != nil {
-		return nil, &UserError{
-			Msg:  fmt.Sprintf("could not diff uncommitted changes in %s: %v", CleanPath(top), CleanLine(err.Error())),
-			Hint: "Check the repository with git status and try again.",
-			Code: "seed_failed",
-		}
-	}
-	var patchPath string
-	patchSize := int64(len(patchBytes))
-	if patchSize > cpMax {
-		return nil, mirrorDirtyTooBigError(patchSize, cpMax)
-	}
-	if patchSize > 0 {
-		patchPath = filepath.Join(tmpDir, "uncommitted.patch")
-		if err := os.WriteFile(patchPath, patchBytes, 0o600); err != nil {
-			return nil, fmt.Errorf("write mirror patch: %w", err)
-		}
+		return nil, err
 	}
 
 	untrackedFiles, skipped, leftUntracked, untrackedBytes, err := collectMirrorUntracked(ctx, top, patchSize, cpMax, mirrorPrivate)
@@ -225,4 +214,103 @@ func mirrorDirtyTooBigError(size, maxBytes int64) error {
 		Code: "cp_too_big",
 		Kind: KindRefused,
 	}
+}
+
+// streamGitDiffToFile streams `git diff --binary` stdout directly to dstPath,
+// cancelling git as soon as output exceeds cpMax so oversized binary changes
+// never accumulate in laptop memory.
+func streamGitDiffToFile(ctx context.Context, top, dstPath string, cpMax int64, diffArgs ...string) (patchPath string, patchSize int64, err error) {
+	dctx, dcancel := context.WithCancel(ctx)
+	defer dcancel()
+
+	cmd := seedGitCmd(dctx, top, nil, diffArgs...)
+	cmd.WaitDelay = 2 * time.Second
+	var errBuf bytes.Buffer
+	cmd.Stderr = &limitedBuffer{buf: &errBuf, max: 64 << 10}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", 0, fmt.Errorf("open git diff pipe: %w", err)
+	}
+	outFile, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", 0, fmt.Errorf("create mirror patch: %w", err)
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(dstPath)
+		}
+	}()
+
+	if err := cmd.Start(); err != nil {
+		_ = outFile.Close()
+		return "", 0, &UserError{
+			Msg:  fmt.Sprintf("could not diff uncommitted changes in %s: %v", CleanPath(top), CleanLine(err.Error())),
+			Hint: "Check the repository with git status and try again.",
+			Code: "seed_failed",
+		}
+	}
+
+	buf := make([]byte, 32<<10)
+	var written int64
+	var readErr, writeErr error
+	exceeded := false
+	for {
+		n, rerr := stdout.Read(buf)
+		if n > 0 {
+			if written+int64(n) > cpMax {
+				written += int64(n)
+				exceeded = true
+				dcancel()
+				_ = stdout.Close()
+				break
+			}
+			if _, werr := outFile.Write(buf[:n]); werr != nil {
+				writeErr = werr
+				dcancel()
+				_ = stdout.Close()
+				break
+			}
+			written += int64(n)
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			readErr = rerr
+			dcancel()
+			break
+		}
+	}
+	closeErr := outFile.Close()
+	waitErr := cmd.Wait()
+
+	if exceeded {
+		return "", 0, mirrorDirtyTooBigError(written, cpMax)
+	}
+	if writeErr != nil {
+		return "", 0, fmt.Errorf("write mirror patch: %w", writeErr)
+	}
+	if closeErr != nil {
+		return "", 0, fmt.Errorf("close mirror patch: %w", closeErr)
+	}
+	if readErr != nil {
+		return "", 0, fmt.Errorf("read git diff in %s: %w", CleanPath(top), readErr)
+	}
+	if waitErr != nil {
+		msg := strings.TrimSpace(errBuf.String())
+		if msg == "" {
+			msg = waitErr.Error()
+		}
+		return "", 0, &UserError{
+			Msg:  fmt.Sprintf("could not diff uncommitted changes in %s: %v", CleanPath(top), CleanLine(msg)),
+			Hint: "Check the repository with git status and try again.",
+			Code: "seed_failed",
+		}
+	}
+	if written == 0 {
+		return "", 0, nil
+	}
+	keep = true
+	return dstPath, written, nil
 }

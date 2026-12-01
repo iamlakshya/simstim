@@ -3,7 +3,10 @@
 package client
 
 import (
+	"errors"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -70,4 +73,51 @@ func finalPath(f *os.File) (string, error) {
 		}
 		buf = make([]uint16, n)
 	}
+}
+
+func openRegularNoFollowInBase(realBase, rel string, folders []privateFolder) (*os.File, fs.FileInfo, string, error) {
+	clean := path.Clean(filepath.ToSlash(rel))
+	if clean == "" || clean == "." || clean == "/" || strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
+		return nil, nil, "path leaves workspace root", nil
+	}
+	if why := privateRelPath(clean); why != "" {
+		return nil, nil, why, nil
+	}
+	root, err := os.OpenRoot(realBase)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	defer root.Close()
+	f, err := root.Open(clean)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, "", fs.ErrNotExist
+		}
+		return nil, nil, "", err
+	}
+	full := filepath.Join(realBase, filepath.FromSlash(clean))
+	if why := checkOpened(f, full, folders); why != "" {
+		_ = f.Close()
+		return nil, nil, why, nil
+	}
+	fp, err := finalPath(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, "could not be checked (" + err.Error() + ")", nil
+	}
+	r, rerr := filepath.Rel(realBase, fp)
+	if rerr != nil || isRelativeOutside(r) {
+		_ = f.Close()
+		return nil, nil, "changed while the client checked it: resolved path leaves workspace root", nil
+	}
+	if why := privateRelPath(r); why != "" {
+		_ = f.Close()
+		return nil, nil, why, nil
+	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, "", err
+	}
+	return f, st, "", nil
 }
