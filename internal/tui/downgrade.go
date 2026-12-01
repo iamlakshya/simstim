@@ -11,13 +11,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
-// wallProber is implemented by *client.Conn to probe sandbox levels on hosts
-// without a saved wall_floor.
-type wallProber interface {
-	HasFeature(string) bool
-	CapProbe(context.Context, string) (api.CapProbe, error)
-}
-
 // wallFloorProber is implemented by test and demo connections to report a
 // host's probed wall level without building a full CapProbe.
 type wallFloorProber interface {
@@ -29,7 +22,7 @@ func probeConnWall(ctx context.Context, c Conn) (api.WallLevel, error) {
 	if fp, ok := raw.(wallFloorProber); ok {
 		return fp.ProbeWallFloor(ctx)
 	}
-	if wp, ok := raw.(wallProber); ok {
+	if wp, ok := raw.(capProbeConn); ok {
 		if !wp.HasFeature("sandbox") {
 			return api.WallNone, nil
 		}
