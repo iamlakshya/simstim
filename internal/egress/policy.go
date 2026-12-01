@@ -24,7 +24,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/grant"
 )
 
-//go:embed rules/presets.toml rules/ranges.toml rules/splice.toml rules/registries.toml rules/object_stores.toml rules/code_hosts.toml rules/feed/malicious.json rules/github.toml rules/npm.toml rules/pypi.toml rules/crates.toml rules/goproxy.toml rules/secrets-patterns.toml
+//go:embed rules/splice.toml rules/registries.toml rules/object_stores.toml rules/code_hosts.toml rules/feed/malicious.json rules/github.toml rules/npm.toml rules/pypi.toml rules/crates.toml rules/goproxy.toml
 var rulesFS embed.FS
 
 // Preset names the built-in network preset of a walled session.
@@ -401,11 +401,8 @@ func (e *Engine) AllowFor(target string, expiresAt time.Time) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	cur := e.snap.Load()
-	if locked, pat := matchesAnyLock(cur.locks, r); locked {
-		return fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
-	}
-	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
-		return fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
+	if err := checkRuleAllowable(cur, target, r); err != nil {
+		return err
 	}
 	next := *cur
 	next.grants = append(append([]rule(nil), cur.grants...), r)

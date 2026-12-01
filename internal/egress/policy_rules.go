@@ -48,6 +48,16 @@ func (e *Engine) AskOpenString() string {
 	return api.DefaultNetworkAskOpen
 }
 
+func checkRuleAllowable(cur *policySnapshot, target string, r rule) error {
+	if locked, pat := matchesAnyLock(cur.locks, r); locked {
+		return fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
+	}
+	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
+		return fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
+	}
+	return nil
+}
+
 // CheckAllowable verifies that target is valid and not blocked by a lock or
 // model gateway host without mutating the policy.
 func (e *Engine) CheckAllowable(target string) (string, error) {
@@ -55,12 +65,8 @@ func (e *Engine) CheckAllowable(target string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cur := e.snap.Load()
-	if locked, pat := matchesAnyLock(cur.locks, r); locked {
-		return "", fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
-	}
-	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
-		return "", fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
+	if err := checkRuleAllowable(e.snap.Load(), target, r); err != nil {
+		return "", err
 	}
 	return r.Raw, nil
 }

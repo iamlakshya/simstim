@@ -26,11 +26,8 @@ func (e *Engine) AllowOnce(target string, count int) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	cur := e.snap.Load()
-	if locked, pat := matchesAnyLock(cur.locks, r); locked {
-		return fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
-	}
-	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
-		return fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
+	if err := checkRuleAllowable(cur, target, r); err != nil {
+		return err
 	}
 	e.onceSeq++
 	id := fmt.Sprintf("once-%d", e.onceSeq)
