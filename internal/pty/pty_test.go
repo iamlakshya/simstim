@@ -114,6 +114,76 @@ func TestStartWithSize(t *testing.T) {
 	}
 }
 
+func TestStartWithSizeCustomStdinAndAllStdio(t *testing.T) {
+	t.Run("custom stdin uses stdout fd for controlling tty", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "IFS= read -r v; printf 'in=%s tty=' \"$v\"; [ -c /dev/tty ] && printf ok >/dev/tty")
+		cmd.Stdin = strings.NewReader("from-pipe\n")
+		ptmx, err := StartWithSize(cmd, &Winsize{Cols: 80, Rows: 24})
+		if err != nil {
+			t.Fatalf("StartWithSize with custom stdin: %v", err)
+		}
+		defer ptmx.Close()
+
+		var out bytes.Buffer
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = io.Copy(&out, ptmx)
+		}()
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("cmd.Wait: %v", err)
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			_ = ptmx.Close()
+			<-done
+		}
+		if !strings.Contains(out.String(), "in=from-pipe tty=ok") {
+			t.Fatalf("output = %q, want in=from-pipe tty=ok", out.String())
+		}
+	})
+
+	t.Run("all stdio overridden uses ExtraFiles fd for controlling tty", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var stdout, stderr bytes.Buffer
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "IFS= read -r v; printf 'out=%s' \"$v\"; printf 'via-ctty\n' >/dev/tty")
+		cmd.Stdin = strings.NewReader("piped\n")
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		ptmx, err := StartWithSize(cmd, &Winsize{Cols: 80, Rows: 24})
+		if err != nil {
+			t.Fatalf("StartWithSize with all stdio set: %v", err)
+		}
+		defer ptmx.Close()
+
+		var ptyOut bytes.Buffer
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = io.Copy(&ptyOut, ptmx)
+		}()
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("cmd.Wait: %v (stderr=%q)", err, stderr.String())
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			_ = ptmx.Close()
+			<-done
+		}
+		if stdout.String() != "out=piped" {
+			t.Fatalf("stdout = %q, want out=piped", stdout.String())
+		}
+		if !strings.Contains(ptyOut.String(), "via-ctty") {
+			t.Fatalf("pty output = %q, want via-ctty", ptyOut.String())
+		}
+	})
+}
+
 func TestStartWithSizeUnderStackShrink(t *testing.T) {
 	trueBin, err := exec.LookPath("true")
 	if err != nil {

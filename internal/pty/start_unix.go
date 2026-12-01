@@ -36,15 +36,28 @@ func StartWithSize(cmd *exec.Cmd, ws *Winsize) (*os.File, error) {
 			return nil, err
 		}
 	}
+	ctty := -1
+	if cmd.Stdin == nil {
+		cmd.Stdin = tty
+		ctty = 0
+	}
 	if cmd.Stdout == nil {
 		cmd.Stdout = tty
+		if ctty < 0 {
+			ctty = 1
+		}
 	}
 	if cmd.Stderr == nil {
 		cmd.Stderr = tty
+		if ctty < 0 {
+			ctty = 2
+		}
 	}
-	if cmd.Stdin == nil {
-		cmd.Stdin = tty
+	if ctty < 0 {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, tty)
+		ctty = 3 + len(cmd.ExtraFiles) - 1
 	}
+	cmd.SysProcAttr.Ctty = ctty
 	if err := cmd.Start(); err != nil {
 		_ = ptmx.Close()
 		return nil, fmt.Errorf("start command on pty: %w", err)
