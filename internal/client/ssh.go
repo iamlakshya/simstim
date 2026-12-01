@@ -110,7 +110,8 @@ func (st *Store) writeConfig(path, what, hostConfig string, defaults, restrictEn
 	want := []byte(b.String())
 	sshConfigMu.Lock()
 	defer sshConfigMu.Unlock()
-	unlock, lerr := lockPath(path+".lock", clipWait, true)
+	lockFile := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".lock")
+	unlock, lerr := lockPath(lockFile, clipWait, true)
 	if lerr != nil {
 		return "", fmt.Errorf("lock the SSH config %s: %w", path, lerr)
 	}

@@ -444,10 +444,10 @@ func TestRunCommandsTurnOffForwarding(t *testing.T) {
 	_, _ = s.CheckMaster(ctx)
 
 	runs := loggedArgs(t, logPath)
-	// An untrusted host checks ssh -G before Start and Run, and the fake ssh
-	// runs where the client shares connections, so ExitMaster and StopMaster
-	// run too.
-	names := []string{"Start-check", "Start", "Run-check", "Run", "VerboseLog", "ConfigValues", "ExitMaster", "StopMaster", "CheckMaster"}
+	// An untrusted host checks ssh -G before Start, Run and VerboseLog, and the
+	// fake ssh runs where the client shares connections, so ExitMaster and
+	// StopMaster run too.
+	names := []string{"Start-check", "Start", "Run-check", "Run", "VerboseLog-check", "VerboseLog", "ConfigValues", "ExitMaster", "StopMaster", "CheckMaster"}
 	if len(runs) != len(names) {
 		t.Fatalf("ssh ran %d times, want %d: %q", len(runs), len(names), runs)
 	}
@@ -456,15 +456,15 @@ func TestRunCommandsTurnOffForwarding(t *testing.T) {
 		switch name {
 		case "ExitMaster", "StopMaster", "CheckMaster":
 			// A control command opens no session, so it needs no
-			// ClearAllForwardings, and it has no "--".
+			// ClearAllForwardings, and ends options with "--" before the host.
 			if !hasRun(args, wantNoForwarding) || hasRun(args, wantNoPorts) {
 				t.Errorf("%s: %q, want %q and no %q", name, args, wantNoForwarding, wantNoPorts)
 			}
 			wantOp := map[string]string{"ExitMaster": "exit", "StopMaster": "stop", "CheckMaster": "check"}[name]
-			if !hasRun(args, []string{"-O", wantOp, "box"}) {
-				t.Errorf("%s: %q, want -O %s box", name, args, wantOp)
+			if !hasRun(args, []string{"-O", wantOp, "--", "box"}) {
+				t.Errorf("%s: %q, want -O %s -- box", name, args, wantOp)
 			}
-		case "VerboseLog":
+		case "VerboseLog", "VerboseLog-check":
 			checkOptions(t, name, args, true)
 			if !hasRun(args, wantOwn) {
 				t.Errorf("%s: %q, want a connection of its own", name, args)
@@ -472,7 +472,7 @@ func TestRunCommandsTurnOffForwarding(t *testing.T) {
 		default:
 			checkOptions(t, name, args, true)
 		}
-		if name != "VerboseLog" && name != "ConfigValues" && filepath.Base(sharedPath(args)) != "nf-%C" {
+		if name != "VerboseLog" && name != "VerboseLog-check" && name != "ConfigValues" && filepath.Base(sharedPath(args)) != "nf-%C" {
 			t.Errorf("%s: %q, want the shared connection's new name", name, args)
 		}
 	}
