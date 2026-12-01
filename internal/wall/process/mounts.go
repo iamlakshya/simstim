@@ -15,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/wall/guestenv"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // Guest paths inside every process-wall sandbox (isolation spec 7.1).
@@ -88,6 +89,7 @@ type Plan struct {
 type planFS struct {
 	lstat    func(string) (fs.FileInfo, error)
 	stat     func(string) (fs.FileInfo, error)
+	readFile func(string) ([]byte, error)
 	readlink func(string) (string, error)
 	readDir  func(string) ([]os.DirEntry, error)
 	lookPath func(string) (string, error)
@@ -97,6 +99,7 @@ type planFS struct {
 var defaultPlanFS = planFS{
 	lstat:    os.Lstat,
 	stat:     os.Stat,
+	readFile: os.ReadFile,
 	readlink: os.Readlink,
 	readDir:  os.ReadDir,
 	lookPath: exec.LookPath,
@@ -126,7 +129,8 @@ func buildPlanWithFS(spec Spec, fsOps planFS) (*Plan, error) {
 	}
 	bwrapPath := spec.BwrapPath
 	if bwrapPath == "" {
-		p, err := fsOps.lookPath("bwrap")
+		appArmorRestrict := procrun.ReadIntEquals(fsOps.readFile, procAppArmorUserNS, 1)
+		p, err := resolveBwrapPath(fsOps.lookPath, fsOps.stat, appArmorRestrict)
 		if err != nil {
 			return nil, errors.New("bubblewrap (bwrap) is not installed. Try: install the bubblewrap package on the host (for example: sudo apt install bubblewrap)")
 		}

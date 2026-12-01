@@ -8,27 +8,13 @@ import (
 	"slices"
 
 	"github.com/landlock-lsm/go-landlock/landlock"
-	"golang.org/x/sys/unix"
 )
-
-// landlockCreateRulesetVersion is LANDLOCK_CREATE_RULESET_VERSION (1 << 0).
-const landlockCreateRulesetVersion = 1
-
-// landlockKernelABI returns the running kernel's Landlock ABI version, or 0
-// when Landlock is disabled or unsupported.
-func landlockKernelABI() int {
-	v, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, landlockCreateRulesetVersion)
-	if errno != 0 {
-		return 0
-	}
-	return int(v)
-}
 
 // ApplyLandlock enforces filesystem (and, on ABI 6+, IPC scope) confinement on
 // the current process and all future children using github.com/landlock-lsm/go-landlock.
 // It fails closed if Landlock is unavailable on the running kernel.
 func ApplyLandlock(cfg LandlockConfig) error {
-	abi := landlockKernelABI()
+	abi := landlockABI()
 	if abi < 1 {
 		return errors.New("landlock is not enabled on this kernel. Try: boot a Linux 5.13 or later kernel with Landlock enabled")
 	}

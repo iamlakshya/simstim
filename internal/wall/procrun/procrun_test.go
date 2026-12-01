@@ -131,3 +131,16 @@ func TestPublishDirAtomicReplacesAndRollsBack(t *testing.T) {
 		t.Fatalf("published dest = %q, err=%v; want \"new\"", gotNew, err)
 	}
 }
+
+func TestRunCmdCapsOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test")
+	}
+	out, err := RunCmd(context.Background(), "/bin/sh", "-c", "dd if=/dev/zero bs=1024 count=200 2>/dev/null | tr '\\0' 'x'")
+	if err != nil {
+		t.Fatalf("RunCmd: %v", err)
+	}
+	if len(out) != defaultRunCmdOutputLimit {
+		t.Fatalf("RunCmd output len = %d, want capped %d", len(out), defaultRunCmdOutputLimit)
+	}
+}

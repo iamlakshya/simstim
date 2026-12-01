@@ -11,6 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 type fakeFileInfo struct{}
@@ -291,8 +292,8 @@ func TestProbeWithScenarios(t *testing.T) {
 		)
 		p := ProbeWith(ctx, d)
 		wantFix := "sudo apparmor_parser -r " + appArmorBwrapRestrict
-		if p.OK || !strings.Contains(p.Reason, "/usr/local/bin/bwrap") || p.Fix != wantFix || strings.Count(p.Fix, "sudo") != 1 {
-			t.Errorf("probe = %+v, want Fix=%q", p, wantFix)
+		if p.OK || p.Facts["bwrap"] != systemBwrapPath || p.Fix != wantFix || strings.Count(p.Fix, "sudo") != 1 {
+			t.Errorf("probe = %+v, want Facts[bwrap]=%q and Fix=%q", p, systemBwrapPath, wantFix)
 		}
 	})
 
@@ -353,7 +354,7 @@ func TestProbeWithScenarios(t *testing.T) {
 			func(string, []string) ([]byte, error) { return nil, errors.New("EPERM") },
 		)
 		p := ProbeWith(ctx, d)
-		conf := "/etc/sysctl.d/50-" + brand.Name + "-userns.conf"
+		conf := "/etc/sysctl.d/50-" + brand.Name + "-userns-max.conf"
 		wantFix := "sudo sh -c 'printf \"user.max_user_namespaces = 15000\\n\" > " + conf + " && sysctl -p " + conf + "'"
 		if p.OK || !strings.Contains(p.Reason, "max_user_namespaces") || p.Fix != wantFix || strings.Count(p.Fix, "sudo") != 1 {
 			t.Errorf("probe = %+v, want Fix=%q", p, wantFix)
@@ -367,7 +368,7 @@ func TestProbeWithScenarios(t *testing.T) {
 			func(string, []string) ([]byte, error) { return nil, errors.New("EPERM") },
 		)
 		p := ProbeWith(ctx, d)
-		conf := "/etc/sysctl.d/50-" + brand.Name + "-userns.conf"
+		conf := "/etc/sysctl.d/50-" + brand.Name + "-userns-clone.conf"
 		wantFix := "sudo sh -c 'printf \"kernel.unprivileged_userns_clone = 1\\n\" > " + conf + " && sysctl -p " + conf + "'"
 		if p.OK || !strings.Contains(p.Reason, "unprivileged_userns_clone") || p.Fix != wantFix || strings.Count(p.Fix, "sudo") != 1 {
 			t.Errorf("probe = %+v, want Fix=%q", p, wantFix)
@@ -462,5 +463,88 @@ func TestLiveProcessProbe(t *testing.T) {
 		if p.Facts["seccomp"] != "true" {
 			t.Errorf("expected seccomp on Linux test runner: %+v", p.Facts)
 		}
+	}
+}
+
+func TestCustomBwrapPrefersSystemBinaryUnderAppArmor(t *testing.T) {
+	d := ProbeDeps{
+		GOOS:          "linux",
+		KernelRelease: func() string { return "6.8.0-45-generic" },
+		LandlockABI:   func() int { return 4 },
+		SeccompOK:     func() bool { return true },
+		ReadFile: func(p string) ([]byte, error) {
+			switch p {
+			case etcOSRelease:
+				return []byte("ID=ubuntu\nVERSION_ID=\"24.04\"\n"), nil
+			case procMaxUserNS:
+				return []byte("31176\n"), nil
+			case procAppArmorUserNS:
+				return []byte("1\n"), nil
+			default:
+				return nil, os.ErrNotExist
+			}
+		},
+		Stat: func(p string) (os.FileInfo, error) {
+			if p == appArmorBwrapRestrict || p == systemBwrapPath {
+				return fakeFileInfo{}, nil
+			}
+			return nil, os.ErrNotExist
+		},
+		LookPath: func(name string) (string, error) {
+			if name == "bwrap" {
+				return "/usr/local/bin/bwrap", nil
+			}
+			if name == "true" {
+				return "/usr/bin/true", nil
+			}
+			return "", errors.New("not found")
+		},
+		RunCmd: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if len(args) == 1 && args[0] == "--version" {
+				return []byte("bubblewrap 0.11.0\n"), nil
+			}
+			if name == systemBwrapPath {
+				return nil, nil
+			}
+			return []byte("bwrap: setting up uid map: Permission denied\n"), errors.New("exit status 1")
+		},
+	}
+	p := ProbeWith(context.Background(), d)
+	if !p.OK || p.Facts["bwrap"] != systemBwrapPath {
+		t.Fatalf("ProbeWith with working %s = %+v, want OK=true using %s", systemBwrapPath, p, systemBwrapPath)
+	}
+}
+
+func TestUserNSSysctlFixesDoNotClobberEachOther(t *testing.T) {
+	f1 := procrun.UserNSSysctlFix("user.max_user_namespaces", "15000")
+	f2 := procrun.UserNSSysctlFix("kernel.unprivileged_userns_clone", "1")
+	extractConf := func(cmd string) string {
+		_, after, ok := strings.Cut(cmd, "> ")
+		if !ok {
+			return ""
+		}
+		conf, _, _ := strings.Cut(after, " ")
+		return conf
+	}
+	c1, c2 := extractConf(f1), extractConf(f2)
+	if c1 == "" || c2 == "" || c1 == c2 {
+		t.Fatalf("sysctl fixes share the same file: c1=%q c2=%q", c1, c2)
+	}
+}
+
+func TestDefaultProbeRunCmdHonoursDeadlineWithDescendantHoldingPipe(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux process-group cancellation test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := defaultProbeDeps().RunCmd(ctx, "/bin/sh", "-c", "sleep 2 & sleep 2")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("RunCmd with expired deadline returned nil error")
+	}
+	if elapsed > 800*time.Millisecond {
+		t.Fatalf("RunCmd blocked for %v past 100ms deadline waiting on descendant pipe", elapsed)
 	}
 }

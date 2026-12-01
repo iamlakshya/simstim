@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -34,7 +33,7 @@ func appArmorBwrapDiagnosis(st probeState, lookPath func(string) (string, error)
 		}
 		if st.hasProfile {
 			reason = fmt.Sprintf("AppArmor blocks %s; the distribution profile covers %s", st.bwrapPath, systemBwrapPath)
-			return reason, "sudo apparmor_parser -r " + st.profilePath
+			return reason, fmt.Sprintf("remove %s or place /usr/bin ahead of it in PATH, then run sudo apparmor_parser -r %s", st.bwrapPath, st.profilePath)
 		}
 	}
 	reason = "Ubuntu's AppArmor user-namespace restriction blocks bubblewrap (kernel.apparmor_restrict_unprivileged_userns = 1)"
@@ -75,11 +74,6 @@ func installBwrapCmd(osInfo osReleaseInfo, lookPath func(string) (string, error)
 		}
 	}
 	return "install the bubblewrap package"
-}
-
-func userNSSysctlFix(key, val string) string {
-	conf := "/etc/sysctl.d/50-" + brand.Name + "-userns.conf"
-	return fmt.Sprintf("sudo sh -c 'printf \"%s = %s\\n\" > %s && sysctl -p %s'", key, val, conf, conf)
 }
 
 func isAptDistro(osInfo osReleaseInfo, lookPath func(string) (string, error)) bool {

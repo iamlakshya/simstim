@@ -10,14 +10,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func kernelRelease() string {
-	var u unix.Utsname
-	if err := unix.Uname(&u); err != nil {
-		return ""
-	}
-	return unix.ByteSliceToString(u.Release[:])
-}
-
 func landlockABI() int {
 	// landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)
 	// returns the highest supported Landlock ABI version without creating

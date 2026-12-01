@@ -326,22 +326,19 @@ func sandboxCgroupName(id string) string {
 func BwrapVersion(ctx context.Context, bwrapPath string) string {
 	if bwrapPath == "" {
 		var err error
-		bwrapPath, err = exec.LookPath("bwrap")
+		appArmorRestrict := procrun.ReadIntEquals(os.ReadFile, procAppArmorUserNS, 1)
+		bwrapPath, err = resolveBwrapPath(exec.LookPath, os.Stat, appArmorRestrict)
 		if err != nil {
 			return ""
 		}
 	}
 	vctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(vctx, bwrapPath, "--version").CombinedOutput()
+	out, err := procrun.RunCmd(vctx, bwrapPath, "--version")
 	if err != nil {
 		return ""
 	}
-	fields := strings.Fields(string(out))
-	if len(fields) >= 2 && strings.EqualFold(fields[0], "bubblewrap") {
-		return fields[1]
-	}
-	return strings.TrimSpace(string(out))
+	return parseBwrapVersion(string(out))
 }
 
 // supportsDisableUserNS reports whether bwrap supports --disable-userns (>= 0.8.0).

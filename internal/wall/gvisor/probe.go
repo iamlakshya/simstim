@@ -19,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/guestenv"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 const (
@@ -77,19 +78,13 @@ func defaultProbeDeps() ProbeDeps {
 	return ProbeDeps{
 		GOOS:          runtime.GOOS,
 		GOARCH:        runtime.GOARCH,
-		KernelRelease: kernelRelease,
+		KernelRelease: procrun.KernelRelease,
 		ReadFile:      os.ReadFile,
 		Stat:          os.Stat,
 		LookPath:      exec.LookPath,
 		FindRunsc:     FindPinnedRunsc,
-		RunCmd: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
-			if err != nil {
-				return out, fmt.Errorf("run %s: %w", name, err)
-			}
-			return out, nil
-		},
-		SmokeRun: runSmokeTest,
+		RunCmd:        procrun.RunCmd,
+		SmokeRun:      runSmokeTest,
 	}
 }
 
@@ -137,7 +132,7 @@ func collectProbeState(ctx context.Context, d ProbeDeps, p *wall.Probe) probeSta
 	facts := p.Facts
 	st := probeState{
 		release:          strings.TrimSpace(d.KernelRelease()),
-		appArmorRestrict: readIntEquals(d.ReadFile, procAppArmorUserNS, 1),
+		appArmorRestrict: procrun.ReadIntEquals(d.ReadFile, procAppArmorUserNS, 1),
 	}
 	if d.ReadFile != nil {
 		if raw, err := d.ReadFile(AppArmorProfilePath()); err == nil {
@@ -145,8 +140,8 @@ func collectProbeState(ctx context.Context, d ProbeDeps, p *wall.Probe) probeSta
 			st.profileText = string(raw)
 		}
 	}
-	st.maxUserNS, st.hasMaxUserNS = readInt(d.ReadFile, procMaxUserNS)
-	st.unprivClone, st.hasUnprivClone = readInt(d.ReadFile, procUnprivUserNSClone)
+	st.maxUserNS, st.hasMaxUserNS = procrun.ReadInt(d.ReadFile, procMaxUserNS)
+	st.unprivClone, st.hasUnprivClone = procrun.ReadInt(d.ReadFile, procUnprivUserNSClone)
 
 	if st.release != "" {
 		facts["kernel"] = st.release
@@ -180,7 +175,7 @@ func collectProbeState(ctx context.Context, d ProbeDeps, p *wall.Probe) probeSta
 		sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if err := d.SmokeRun(sctx, st.runscPath); err != nil {
-			st.smokeErr = firstNonEmptyLine(err.Error())
+			st.smokeErr = procrun.FirstNonEmptyLine(err.Error())
 			facts["smoke_ok"] = "false"
 			if st.smokeErr != "" {
 				facts["smoke_error"] = st.smokeErr
@@ -212,10 +207,10 @@ func diagnoseProbe(p *wall.Probe, st probeState) {
 		p.Fix = brand.HostBinary + " wall install gvisor"
 	case !st.smokeOK && st.hasMaxUserNS && st.maxUserNS == 0:
 		p.Reason = "user namespaces are disabled (user.max_user_namespaces = 0)"
-		p.Fix = userNSSysctlFix("user.max_user_namespaces", "15000")
+		p.Fix = procrun.UserNSSysctlFix("user.max_user_namespaces", "15000")
 	case !st.smokeOK && st.hasUnprivClone && st.unprivClone == 0:
 		p.Reason = "unprivileged user namespaces are disabled (kernel.unprivileged_userns_clone = 0)"
-		p.Fix = userNSSysctlFix("kernel.unprivileged_userns_clone", "1")
+		p.Fix = procrun.UserNSSysctlFix("kernel.unprivileged_userns_clone", "1")
 	case !st.smokeOK && st.appArmorRestrict:
 		p.Reason = "Ubuntu's AppArmor user-namespace restriction blocks runsc (kernel.apparmor_restrict_unprivileged_userns = 1)"
 		if st.profileMatchesRunsc {
@@ -261,7 +256,7 @@ func parseRunscVersion(out string) string {
 			return strings.TrimSpace(rest)
 		}
 	}
-	return firstNonEmptyLine(out)
+	return procrun.FirstNonEmptyLine(out)
 }
 
 // runSmokeTest executes a real runsc smoke container with the exact spec 21.4
@@ -304,9 +299,9 @@ func runSmokeTest(ctx context.Context, runscPath string) error {
 	if err := ValidateRunArgs(args); err != nil {
 		return err
 	}
-	out, err := exec.CommandContext(ctx, runscPath, args...).CombinedOutput()
+	out, err := procrun.RunCmd(ctx, runscPath, args...)
 	if err != nil {
-		msg := firstNonEmptyLine(string(out))
+		msg := procrun.FirstNonEmptyLine(string(out))
 		if msg != "" {
 			return fmt.Errorf("%s (%w)", msg, err)
 		}
@@ -413,43 +408,4 @@ func writeMinimalSmokeBundle(bundleDir string) error {
 		return fmt.Errorf("write smoke config.json: %w", err)
 	}
 	return nil
-}
-
-func userNSSysctlFix(key, val string) string {
-	conf := "/etc/sysctl.d/50-" + brand.Name + "-userns.conf"
-	return fmt.Sprintf("sudo sh -c 'printf \"%s = %s\\n\" > %s && sysctl -p %s'", key, val, conf, conf)
-}
-
-func readString(readFile func(string) ([]byte, error), path string) string {
-	if readFile == nil {
-		return ""
-	}
-	b, err := readFile(path)
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
-
-func readInt(readFile func(string) ([]byte, error), path string) (int, bool) {
-	s := strings.TrimSpace(readString(readFile, path))
-	if s == "" {
-		return 0, false
-	}
-	n, err := strconv.Atoi(s)
-	return n, err == nil
-}
-
-func readIntEquals(readFile func(string) ([]byte, error), path string, want int) bool {
-	v, ok := readInt(readFile, path)
-	return ok && v == want
-}
-
-func firstNonEmptyLine(s string) string {
-	for _, line := range strings.Split(s, "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			return t
-		}
-	}
-	return ""
 }

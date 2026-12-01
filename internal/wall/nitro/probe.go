@@ -18,6 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -56,7 +57,7 @@ func defaultProbeDeps() ProbeDeps {
 		GOOS:          runtime.GOOS,
 		GOARCH:        runtime.GOARCH,
 		NumCPU:        runtime.NumCPU,
-		KernelRelease: kernelRelease,
+		KernelRelease: procrun.KernelRelease,
 		Stat:          os.Stat,
 		DeviceMeta:    readDeviceMeta,
 		CheckDeviceRW: checkNitroRW,
@@ -72,13 +73,7 @@ func defaultProbeDeps() ProbeDeps {
 			}
 			return ""
 		},
-		RunCmd: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
-			if err != nil {
-				return out, fmt.Errorf("run %s: %w", name, err)
-			}
-			return out, nil
-		},
+		RunCmd: procrun.RunCmd,
 	}
 }
 

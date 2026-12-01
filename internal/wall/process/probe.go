@@ -14,6 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -76,19 +77,13 @@ type ProbeDeps struct {
 func defaultProbeDeps() ProbeDeps {
 	return ProbeDeps{
 		GOOS:          runtime.GOOS,
-		KernelRelease: kernelRelease,
+		KernelRelease: procrun.KernelRelease,
 		ReadFile:      os.ReadFile,
 		Stat:          os.Stat,
 		LookPath:      exec.LookPath,
 		LandlockABI:   landlockABI,
 		SeccompOK:     seccompOK,
-		RunCmd: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
-			if err != nil {
-				return out, fmt.Errorf("run %s: %w", name, err)
-			}
-			return out, nil
-		},
+		RunCmd:        procrun.RunCmd,
 	}
 }
 
@@ -135,22 +130,22 @@ func collectProbeState(ctx context.Context, d ProbeDeps, p *wall.Probe) probeSta
 	facts := p.Facts
 	st := probeState{
 		release:          strings.TrimSpace(d.KernelRelease()),
-		osInfo:           parseOSRelease(readString(d.ReadFile, etcOSRelease)),
+		osInfo:           parseOSRelease(procrun.ReadString(d.ReadFile, etcOSRelease)),
 		abi:              d.LandlockABI(),
 		secOK:            d.SeccompOK(),
-		appArmorRestrict: readIntEquals(d.ReadFile, procAppArmorUserNS, 1),
+		appArmorRestrict: procrun.ReadIntEquals(d.ReadFile, procAppArmorUserNS, 1),
 		hasExtraProfile:  pathExists(d.Stat, appArmorBwrapExtra),
 		hasSystemBwrap:   pathExists(d.Stat, systemBwrapPath),
 	}
-	st.maxUserNS, st.hasMaxUserNS = readInt(d.ReadFile, procMaxUserNS)
-	st.unprivClone, st.hasUnprivClone = readInt(d.ReadFile, procUnprivUserNSClone)
+	st.maxUserNS, st.hasMaxUserNS = procrun.ReadInt(d.ReadFile, procMaxUserNS)
+	st.unprivClone, st.hasUnprivClone = procrun.ReadInt(d.ReadFile, procUnprivUserNSClone)
 	if st.release != "" {
 		facts["kernel"] = st.release
 	}
 	facts["landlock_abi"] = strconv.Itoa(st.abi)
 	facts["seccomp"] = strconv.FormatBool(st.secOK)
 	facts["apparmor_userns"] = strconv.FormatBool(st.appArmorRestrict)
-	if readIntEquals(d.ReadFile, procAppArmorUnconfined, 1) {
+	if procrun.ReadIntEquals(d.ReadFile, procAppArmorUnconfined, 1) {
 		facts["apparmor_unconfined"] = "true"
 	}
 
@@ -175,9 +170,21 @@ func findAppArmorProfile(stat func(string) (os.FileInfo, error)) string {
 	}
 }
 
+func resolveBwrapPath(lookPath func(string) (string, error), stat func(string) (os.FileInfo, error), appArmorRestrict bool) (string, error) {
+	if appArmorRestrict && stat != nil {
+		if fi, err := stat(systemBwrapPath); err == nil && !fi.IsDir() {
+			return systemBwrapPath, nil
+		}
+	}
+	if lookPath == nil {
+		return "", os.ErrNotExist
+	}
+	return lookPath("bwrap")
+}
+
 func probeBwrapState(ctx context.Context, d ProbeDeps, p *wall.Probe, st *probeState) {
 	facts := p.Facts
-	bwrapPath, bwrapErr := d.LookPath("bwrap")
+	bwrapPath, bwrapErr := resolveBwrapPath(d.LookPath, d.Stat, st.appArmorRestrict)
 	st.bwrapFound = bwrapErr == nil && bwrapPath != ""
 	st.bwrapPath = bwrapPath
 	var userNSOK bool
@@ -236,10 +243,10 @@ func diagnoseProcessProbe(p *wall.Probe, st probeState, lookPath func(string) (s
 		p.Fix = missingBwrapFix(st.osInfo, lookPath, st.appArmorRestrict, st.hasProfile, st.hasExtraProfile)
 	case !st.bwrapOK && st.hasMaxUserNS && st.maxUserNS == 0:
 		p.Reason = "user namespaces are disabled (user.max_user_namespaces = 0)"
-		p.Fix = userNSSysctlFix("user.max_user_namespaces", "15000")
+		p.Fix = procrun.UserNSSysctlFix("user.max_user_namespaces", "15000")
 	case !st.bwrapOK && st.hasUnprivClone && st.unprivClone == 0:
 		p.Reason = "unprivileged user namespaces are disabled (kernel.unprivileged_userns_clone = 0)"
-		p.Fix = userNSSysctlFix("kernel.unprivileged_userns_clone", "1")
+		p.Fix = procrun.UserNSSysctlFix("kernel.unprivileged_userns_clone", "1")
 	case !st.bwrapOK && st.appArmorRestrict:
 		p.Reason, p.Fix = appArmorBwrapDiagnosis(st, lookPath)
 	case !st.bwrapOK:
@@ -291,7 +298,11 @@ func probeBwrapVersion(ctx context.Context, d ProbeDeps, bwrapPath string) strin
 	if err != nil {
 		return ""
 	}
-	fields := strings.Fields(string(out))
+	return parseBwrapVersion(string(out))
+}
+
+func parseBwrapVersion(out string) string {
+	fields := strings.Fields(out)
 	if len(fields) >= 2 && strings.EqualFold(fields[0], "bubblewrap") {
 		return fields[1]
 	}
@@ -312,7 +323,7 @@ func probeBwrapRun(ctx context.Context, d ProbeDeps, bwrapPath string) (bool, st
 	if err == nil {
 		return true, ""
 	}
-	msg := firstNonEmptyLine(string(out))
+	msg := procrun.FirstNonEmptyLine(string(out))
 	if msg == "" {
 		msg = err.Error()
 	}
@@ -359,44 +370,10 @@ func parseOSRelease(data string) osReleaseInfo {
 	return info
 }
 
-func readString(readFile func(string) ([]byte, error), path string) string {
-	if readFile == nil {
-		return ""
-	}
-	b, err := readFile(path)
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
-
-func readInt(readFile func(string) ([]byte, error), path string) (int, bool) {
-	s := strings.TrimSpace(readString(readFile, path))
-	if s == "" {
-		return 0, false
-	}
-	n, err := strconv.Atoi(s)
-	return n, err == nil
-}
-
-func readIntEquals(readFile func(string) ([]byte, error), path string, want int) bool {
-	v, ok := readInt(readFile, path)
-	return ok && v == want
-}
-
 func pathExists(stat func(string) (os.FileInfo, error), path string) bool {
 	if stat == nil {
 		return false
 	}
 	_, err := stat(path)
 	return err == nil
-}
-
-func firstNonEmptyLine(s string) string {
-	for _, line := range strings.Split(s, "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			return t
-		}
-	}
-	return ""
 }
