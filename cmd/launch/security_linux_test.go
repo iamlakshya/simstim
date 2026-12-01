@@ -4,9 +4,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,7 +179,7 @@ func TestOpenSessionLogAndCopyRefuseFIFOsAndSymlinksWithoutBlocking(t *testing.T
 
 	copyDone := make(chan error, 1)
 	go func() {
-		rf, closer, err := openRegularInSessionVM(vmsRoot, "abcd2345", "session.disk", false, "abcd2345")
+		rf, _, closer, err := openRegularInSessionVM(vmsRoot, "abcd2345", "session.disk", false, "abcd2345", 16<<20)
 		if closer != nil {
 			closer()
 		} else if rf != nil {
@@ -677,6 +679,18 @@ func TestRemoveTreeInRootHandlesDeepTreeWithoutFollowingSymlinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(sessDir, "escape-link")); err != nil {
 		t.Fatal(err)
 	}
+	// Intra-root relative symlink to another session inside vms/ must NEVER be followed.
+	otherSess := filepath.Join(vmsDir, "efgh2345")
+	if err := os.MkdirAll(otherSess, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	otherDisk := filepath.Join(otherSess, "session.disk")
+	if err := os.WriteFile(otherDisk, []byte("other-session-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../efgh2345", filepath.Join(sessDir, "intra-root-link")); err != nil {
+		t.Fatal(err)
+	}
 
 	vmsRoot, err := os.OpenRoot(vmsDir)
 	if err != nil {
@@ -692,6 +706,97 @@ func TestRemoveTreeInRootHandlesDeepTreeWithoutFollowingSymlinks(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(outside); err != nil || string(raw) != "must-stay" {
 		t.Fatalf("outside file altered through symlink: %q (%v)", string(raw), err)
+	}
+	if raw, err := os.ReadFile(otherDisk); err != nil || string(raw) != "other-session-data" {
+		t.Fatalf("other session disk altered through intra-root symlink: %q (%v)", string(raw), err)
+	}
+}
+
+func TestCopySizeCapCancellationAndInputDeadlineAndPruneErrors(t *testing.T) {
+	// 1. Codex #3: sparseCopy enforces maxBytes, snapshots wantSize, and honours ctx cancellation.
+	dir := t.TempDir()
+	src, err := os.Create(filepath.Join(dir, "src.disk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	if _, err := src.Write([]byte("abcdefghij")); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := os.Create(filepath.Join(dir, "dst.disk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+
+	if err := sparseCopy(context.Background(), src, dst, 10, 5); err == nil || !strings.Contains(err.Error(), "exceeds maximum") {
+		t.Fatalf("sparseCopy over maxBytes = %v, want exceeds maximum", err)
+	}
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := sparseCopy(cancelledCtx, src, dst, 10, 100); !errors.Is(err, context.Canceled) {
+		t.Fatalf("sparseCopy with cancelled ctx = %v, want context.Canceled", err)
+	}
+	// Copying with snapshotted wantSize=4 stops at 4 bytes even though src has 10 bytes.
+	if err := sparseCopy(context.Background(), src, dst, 4, 100); err != nil {
+		t.Fatalf("sparseCopy(wantSize=4): %v", err)
+	}
+	got, err := os.ReadFile(dst.Name())
+	if err != nil || string(got) != "abcd" {
+		t.Fatalf("sparseCopy(wantSize=4) wrote %q (err=%v), want \"abcd\"", string(got), err)
+	}
+
+	// 2. Codex #4: stalled request line and stalled post-payload EOF terminate via InputTimeout
+	// and remove staged store temp files cleanly.
+	env := newTestLaunchEnv(t)
+	cfg := env.cfg(1000, 1000)
+	cfg.InputTimeout = 80 * time.Millisecond
+
+	// 2a. Stalled request line.
+	pr1, pw1 := io.Pipe()
+	defer pw1.Close()
+	resp1 := handleInput(cfg, pr1)
+	if resp1.OK || !strings.Contains(resp1.Error, "timed out") {
+		t.Fatalf("stalled request = %+v, want input timeout", resp1)
+	}
+
+	// 2b. Stalled post-payload EOF during store.
+	payload := []byte("hello-store")
+	rawReq, _ := json.Marshal(storeRequest{Op: opStore, SHA256: shaHex(payload), Size: int64(len(payload))})
+	pr2, pw2 := io.Pipe()
+	defer pw2.Close()
+	go func() {
+		_, _ = pw2.Write(append(rawReq, '\n'))
+		_, _ = pw2.Write(payload)
+	}()
+	resp2 := handleInput(cfg, pr2)
+	if resp2.OK || !strings.Contains(resp2.Error, "timed out") {
+		t.Fatalf("stalled store EOF = %+v, want input timeout", resp2)
+	}
+	if entries, err := os.ReadDir(filepath.Join(env.baseDir, "store", "incoming")); err != nil || len(entries) != 0 {
+		t.Fatalf("store/incoming left temp files after input timeout: entries=%d err=%v", len(entries), err)
+	}
+
+	// 3. Agy #13: handlePrune surfaces non-ErrNotExist removal failures instead of OK: true.
+	if os.Geteuid() != 0 {
+		extra := []byte("stale-unremovable")
+		sum := shaHex(extra)
+		if c, r := env.call(t, 1000, 1000, storeRequest{Op: opStore, SHA256: sum, Size: int64(len(extra))}, extra); c != 0 || !r.OK {
+			t.Fatalf("seed stale store file = code %d resp %+v", c, r)
+		}
+		shaDir := filepath.Join(env.baseDir, "store", "sha256")
+		oldTime := env.now.Add(-2 * time.Hour)
+		if err := os.Chtimes(filepath.Join(shaDir, sum), oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(shaDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(shaDir, 0o755) })
+		c, r := env.call(t, 1000, 1000, pruneRequest{Op: opPrune}, nil)
+		if c != 1 || r.OK || !strings.Contains(r.Error, "remove store file") {
+			t.Fatalf("prune on read-only sha256 dir = code %d resp %+v, want remove error", c, r)
+		}
 	}
 }
 

@@ -256,85 +256,11 @@ func chownVMSubdir(root *os.Root, name string, slotUID, callerGID int, ops runti
 }
 
 // removeTreeInRoot deletes name (and its children if it is a directory) inside
-// parent without ever following a symlink, keeping open file descriptors
-// bounded regardless of tree depth.
+// parent via os.Root.RemoveAll, which refuses to follow symlinks (including
+// intra-root relative symlinks swapped during traversal).
 func removeTreeInRoot(parent *os.Root, name string) error {
-	fi, err := parent.Lstat(name)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("stat %s: %w", name, err)
-	}
-	if !fi.IsDir() {
-		if err := parent.Remove(name); err != nil {
-			return fmt.Errorf("remove %s: %w", name, err)
-		}
-		return nil
-	}
-	type frame struct {
-		rel      string
-		expanded bool
-	}
-	stack := []frame{{rel: name}}
-	for len(stack) > 0 {
-		top := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if top.expanded {
-			if err := removeIfExists(parent, top.rel); err != nil {
-				return fmt.Errorf("remove dir %s: %w", top.rel, err)
-			}
-			continue
-		}
-		subdirs, err := removeLeavesAndListSubdirs(parent, top.rel)
-		if err != nil {
-			return err
-		}
-		stack = append(stack, frame{rel: top.rel, expanded: true})
-		for _, sub := range subdirs {
-			stack = append(stack, frame{rel: sub})
-		}
-	}
-	return nil
-}
-
-func removeLeavesAndListSubdirs(parent *os.Root, rel string) ([]string, error) {
-	df, err := parent.Open(rel)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("open dir %s: %w", rel, err)
-	}
-	names, rerr := df.Readdirnames(-1)
-	_ = df.Close()
-	if rerr != nil {
-		return nil, fmt.Errorf("read dir entries %s: %w", rel, rerr)
-	}
-	var subdirs []string
-	for _, child := range names {
-		childRel := filepath.Join(rel, child)
-		cfi, cerr := parent.Lstat(childRel)
-		if cerr != nil {
-			if errors.Is(cerr, os.ErrNotExist) {
-				continue
-			}
-			return nil, fmt.Errorf("stat %s: %w", childRel, cerr)
-		}
-		if cfi.IsDir() {
-			subdirs = append(subdirs, childRel)
-			continue
-		}
-		if err := removeIfExists(parent, childRel); err != nil {
-			return nil, fmt.Errorf("remove %s: %w", childRel, err)
-		}
-	}
-	return subdirs, nil
-}
-
-func removeIfExists(parent *os.Root, rel string) error {
-	if err := parent.Remove(rel); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove %s: %w", rel, err)
+	if err := parent.RemoveAll(name); err != nil {
+		return fmt.Errorf("remove %s: %w", name, err)
 	}
 	return nil
 }

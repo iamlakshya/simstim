@@ -64,7 +64,7 @@ func (osRuntimeOps) FileDevIno(fi os.FileInfo) (dev, ino uint64, ok bool) {
 }
 
 func (o osRuntimeOps) StatDevIno(path string) (dev, ino uint64, ok bool) {
-	fi, err := os.Lstat(filepath.Clean(path)) //nolint:gosec // G703: path comes from root-owned launcher state
+	fi, err := os.Lstat(filepath.Clean(path))
 	if err != nil {
 		return 0, 0, false
 	}
@@ -157,7 +157,7 @@ func (o osRuntimeOps) StartJailedVMM(params vmmLaunchParams, lease *slotLease) (
 
 	var cgFile *os.File
 	if params.CgroupPath != "" {
-		cgFile, _, _, err = openVerifiedCgroupDir(params.CgroupPath, params.CgroupDev, params.CgroupIno, true)
+		cgFile, _, _, err = openVerifiedCgroupDir(params.CgroupPath, params.CgroupDev, params.CgroupIno)
 		if err != nil {
 			return 0, fmt.Errorf("open verified slot cgroup: %w", err)
 		}
@@ -277,11 +277,22 @@ func (osRuntimeOps) ChownFile(f *os.File, uid, gid int) error {
 	return nil
 }
 
-func (osRuntimeOps) CloneOrCopy(src, dst *os.File) error {
+func (osRuntimeOps) CloneOrCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error {
+	if maxBytes > 0 && wantSize > maxBytes {
+		return fmt.Errorf("source disk size %d exceeds maximum %d bytes", wantSize, maxBytes)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := unix.IoctlFileClone(int(dst.Fd()), int(src.Fd())); err == nil {
+		if maxBytes > 0 {
+			if fi, serr := dst.Stat(); serr == nil && fi.Size() > maxBytes {
+				return fmt.Errorf("cloned disk size %d exceeds maximum %d bytes", fi.Size(), maxBytes)
+			}
+		}
 		return nil
 	}
-	return sparseCopy(src, dst)
+	return sparseCopy(ctx, src, dst, wantSize, maxBytes)
 }
 
 func (o osRuntimeOps) EnsureDisk(sessRoot *os.Root, stagingDir string, sizeBytes int64, uid, gid int) error {

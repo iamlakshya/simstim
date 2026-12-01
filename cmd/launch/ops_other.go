@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 )
@@ -39,8 +40,8 @@ func (stubRuntimeOps) StartJailedVMM(vmmLaunchParams, *slotLease) (int, error) {
 	return 0, errors.New("slot launcher requires Linux")
 }
 func (stubRuntimeOps) ChownFile(*os.File, int, int) error { return nil }
-func (stubRuntimeOps) CloneOrCopy(src, dst *os.File) error {
-	return sparseCopy(src, dst)
+func (stubRuntimeOps) CloneOrCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error {
+	return sparseCopy(ctx, src, dst, wantSize, maxBytes)
 }
 func (stubRuntimeOps) EnsureDisk(*os.Root, string, int64, int, int) error {
 	return errors.New("slot launcher requires Linux")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -204,12 +205,22 @@ func handleCopy(cfg Config, req copyRequest) response {
 	if refusal != nil {
 		return *refusal
 	}
+	// Never replace an active session's live session.disk while its VMM is
+	// still running or unvacated; writing a checkpoint file (toIsCP == true)
+	// remains allowed while the source VMM is frozen.
+	if !toIsCP && hasTo {
+		if err := ensurePriorSlotInactive(cfg.slotsDir(), toRec, cfg.lockTimeout(), ops); err != nil {
+			return errCodeResp("launcher_refused", err.Error())
+		}
+	}
 
 	dstUID := 0
 	if hasTo && toRec.SlotUID > 0 {
 		dstUID = toRec.SlotUID
 	}
-	if err := performSessionDiskCopy(cfg, req, fromSess, fromRel, fromIsCP, toSess, toRel, toIsCP, fromRec, hasTo, caller, dstUID, ops); err != nil {
+	cctx, cancel := context.WithTimeout(context.Background(), cfg.copyTimeout())
+	defer cancel()
+	if err := performSessionDiskCopy(cctx, cfg, req, fromSess, fromRel, fromIsCP, toSess, toRel, toIsCP, fromRec, hasTo, caller, dstUID, ops); err != nil {
 		return errResp(err.Error())
 	}
 	return response{OK: true}
@@ -243,7 +254,7 @@ func verifyCopyOwnership(sessionsDir, fromSess, toSess string, callerUID int) (f
 }
 
 func performSessionDiskCopy(
-	cfg Config, req copyRequest,
+	ctx context.Context, cfg Config, req copyRequest,
 	fromSess, fromRel string, fromIsCP bool,
 	toSess, toRel string, toIsCP bool,
 	fromRec sessionRecord, hasTo bool,
@@ -256,7 +267,8 @@ func performSessionDiskCopy(
 	}
 	defer vmsRoot.Close()
 
-	srcFile, closeSrc, err := openRegularInSessionVM(vmsRoot, fromSess, fromRel, fromIsCP, req.From)
+	maxBytes := cfg.maxCopyBytes()
+	srcFile, srcSize, closeSrc, err := openRegularInSessionVM(vmsRoot, fromSess, fromRel, fromIsCP, req.From, maxBytes)
 	if err != nil {
 		return err
 	}
@@ -273,7 +285,7 @@ func performSessionDiskCopy(
 	}
 
 	tmpName := "." + dstBase + "." + randomHex8() + ".tmp"
-	if err := copyFileIntoRootTemp(dstDirRoot, srcFile, tmpName, dstUID, caller.GID, ops); err != nil {
+	if err := copyFileIntoRootTemp(ctx, dstDirRoot, srcFile, srcSize, maxBytes, tmpName, dstUID, caller.GID, ops); err != nil {
 		return fmt.Errorf("copy disk %s -> %s: %w", req.From, req.To, err)
 	}
 
@@ -301,10 +313,10 @@ func performSessionDiskCopy(
 	return nil
 }
 
-func openRegularInSessionVM(vmsRoot *os.Root, sessID, relPath string, isCP bool, ref string) (*os.File, func(), error) {
+func openRegularInSessionVM(vmsRoot *os.Root, sessID, relPath string, isCP bool, ref string, maxBytes int64) (*os.File, int64, func(), error) {
 	sessRoot, err := vmsRoot.OpenRoot(sessID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open source vm dir %s: %w", sessID, err)
+		return nil, 0, nil, fmt.Errorf("open source vm dir %s: %w", sessID, err)
 	}
 	openRoot := sessRoot
 	base := "session.disk"
@@ -313,7 +325,7 @@ func openRegularInSessionVM(vmsRoot *os.Root, sessID, relPath string, isCP bool,
 		cpRoot, err = sessRoot.OpenRoot("checkpoints")
 		if err != nil {
 			_ = sessRoot.Close()
-			return nil, nil, fmt.Errorf("open source checkpoints dir %s: %w", ref, err)
+			return nil, 0, nil, fmt.Errorf("open source checkpoints dir %s: %w", ref, err)
 		}
 		openRoot = cpRoot
 		base = filepath.Base(relPath)
@@ -324,7 +336,7 @@ func openRegularInSessionVM(vmsRoot *os.Root, sessID, relPath string, isCP bool,
 			_ = cpRoot.Close()
 		}
 		_ = sessRoot.Close()
-		return nil, nil, fmt.Errorf("open source disk %s: %w", ref, err)
+		return nil, 0, nil, fmt.Errorf("open source disk %s: %w", ref, err)
 	}
 	fi, serr := f.Stat()
 	if serr != nil || !fi.Mode().IsRegular() {
@@ -333,9 +345,17 @@ func openRegularInSessionVM(vmsRoot *os.Root, sessID, relPath string, isCP bool,
 			_ = cpRoot.Close()
 		}
 		_ = sessRoot.Close()
-		return nil, nil, fmt.Errorf("source disk %s is not a regular file", ref)
+		return nil, 0, nil, fmt.Errorf("source disk %s is not a regular file", ref)
 	}
-	return f, func() {
+	if maxBytes > 0 && fi.Size() > maxBytes {
+		_ = f.Close()
+		if cpRoot != nil {
+			_ = cpRoot.Close()
+		}
+		_ = sessRoot.Close()
+		return nil, 0, nil, fmt.Errorf("source disk %s size %d exceeds maximum %d bytes", ref, fi.Size(), maxBytes)
+	}
+	return f, fi.Size(), func() {
 		_ = f.Close()
 		if cpRoot != nil {
 			_ = cpRoot.Close()
@@ -363,7 +383,7 @@ func openCopyDestDir(vmsRoot *os.Root, toSess, toRel string, toIsCP bool, dstUID
 	}, nil
 }
 
-func copyFileIntoRootTemp(dstDirRoot *os.Root, srcFile *os.File, tmpName string, dstUID, callerGID int, ops runtimeOps) error {
+func copyFileIntoRootTemp(ctx context.Context, dstDirRoot *os.Root, srcFile *os.File, wantSize, maxBytes int64, tmpName string, dstUID, callerGID int, ops runtimeOps) error {
 	dstFile, err := dstDirRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o660)
 	if err != nil {
 		return fmt.Errorf("create temp copy file: %w", err)
@@ -375,7 +395,7 @@ func copyFileIntoRootTemp(dstDirRoot *os.Root, srcFile *os.File, tmpName string,
 			_ = dstDirRoot.Remove(tmpName)
 		}
 	}()
-	if err := ops.CloneOrCopy(srcFile, dstFile); err != nil {
+	if err := ops.CloneOrCopy(ctx, srcFile, dstFile, wantSize, maxBytes); err != nil {
 		return fmt.Errorf("clone or copy disk: %w", err)
 	}
 	if err := ops.ChownFile(dstFile, dstUID, callerGID); err != nil {

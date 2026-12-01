@@ -26,10 +26,10 @@ const maxCgroupControlBytes = 1 << 20
 var errCgroupIdentityMismatch = errors.New("previous slot cgroup inode changed (replaced path is not evidence of closure)")
 
 // openVerifiedCgroupDir opens cgroupPath with O_DIRECTORY|O_NOFOLLOW and
-// verifies its fstat (dev, ino) and optional root ownership on the opened
-// descriptor so subsequent reads/writes use dirfd operations with no TOCTOU.
-func openVerifiedCgroupDir(cgroupPath string, wantDev, wantIno uint64, requireRootOwner bool) (*os.File, uint64, uint64, error) {
-	f, err := os.OpenFile(filepath.Clean(cgroupPath), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+// verifies its fstat (dev, ino) and root ownership (when running as root) on
+// the opened descriptor so subsequent reads/writes use dirfd operations with no TOCTOU.
+func openVerifiedCgroupDir(cgroupPath string, wantDev, wantIno uint64) (*os.File, uint64, uint64, error) {
+	f, err := os.OpenFile(filepath.Clean(cgroupPath), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0) //nolint:gosec // G703: cgroupPath comes from root-owned launcher state
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("open cgroup %s: %w", cgroupPath, err)
 	}
@@ -43,7 +43,7 @@ func openVerifiedCgroupDir(cgroupPath string, wantDev, wantIno uint64, requireRo
 		_ = f.Close()
 		return nil, 0, 0, fmt.Errorf("stat cgroup %s: missing unix stat", cgroupPath)
 	}
-	if requireRootOwner && os.Geteuid() == 0 && st.Uid != 0 {
+	if os.Geteuid() == 0 && st.Uid != 0 {
 		_ = f.Close()
 		return nil, 0, 0, fmt.Errorf("slot cgroup %s is owned by uid %d, not root", cgroupPath, st.Uid)
 	}
@@ -108,7 +108,7 @@ func (o osRuntimeOps) EnsureSubCgroup(slotName, sessionID string) (string, uint6
 	if err := os.Mkdir(sub, 0o750); err != nil { //nolint:gosec // G703: cgroup path built from /proc/self/cgroup + validated IDs
 		return "", 0, 0, fmt.Errorf("create slot sub-cgroup %s: %w", sub, err)
 	}
-	df, dev, ino, err := openVerifiedCgroupDir(sub, 0, 0, true)
+	df, dev, ino, err := openVerifiedCgroupDir(sub, 0, 0)
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("verify slot sub-cgroup %s: %w", sub, err)
 	}
@@ -120,7 +120,7 @@ func (o osRuntimeOps) CheckCgroupVacancy(cgroupPath string, wantDev, wantIno uin
 	if cgroupPath == "" {
 		return true, ""
 	}
-	df, _, _, err := openVerifiedCgroupDir(cgroupPath, wantDev, wantIno, true)
+	df, _, _, err := openVerifiedCgroupDir(cgroupPath, wantDev, wantIno)
 	if err != nil {
 		switch {
 		case errors.Is(err, os.ErrNotExist):
@@ -240,7 +240,7 @@ func (o osRuntimeOps) KillSlotProcesses(slotName string, uid, gid int, cgroupPat
 		return fmt.Errorf("refused invalid gid %d for %s", gid, slotName)
 	}
 	if cgroupPath != "" {
-		if df, _, _, cerr := openVerifiedCgroupDir(cgroupPath, cgroupDev, cgroupIno, true); cerr == nil {
+		if df, _, _, cerr := openVerifiedCgroupDir(cgroupPath, cgroupDev, cgroupIno); cerr == nil {
 			_ = writeCgroupFileAt(int(df.Fd()), "cgroup.kill", []byte("1"))
 			_ = df.Close()
 		}

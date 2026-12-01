@@ -124,7 +124,9 @@ func handleStore(cfg Config, br *bufio.Reader, req storeRequest) response {
 	// discard the staging file cleanly.
 	if fi, serr := shaRoot.Lstat(req.SHA256); serr == nil && fi.Mode().IsRegular() {
 		now := cfg.now()
-		_ = os.Chtimes(filepath.Join(shaDir, req.SHA256), now, now)
+		if cerr := shaRoot.Chtimes(req.SHA256, now, now); cerr != nil {
+			return errResp(fmt.Sprintf("refresh store file timestamp %s: %v", req.SHA256, cerr))
+		}
 		_ = inRoot.Remove(tmpName)
 		staged = true
 		return response{OK: true, SHA256: req.SHA256}
@@ -233,6 +235,7 @@ func handlePrune(cfg Config, req pruneRequest) response {
 	}
 	cutoff := cfg.now().Add(-cfg.pruneGrace())
 	removed := 0
+	var firstRemoveErr error
 	for _, name := range names {
 		if !launch.IsLowerSHA256Hex(name) || pinned[name] {
 			continue
@@ -244,11 +247,18 @@ func handlePrune(cfg Config, req pruneRequest) response {
 		if !fi.ModTime().Before(cutoff) {
 			continue
 		}
-		if err := shaRoot.Remove(name); err == nil {
-			removed++
+		if err := shaRoot.Remove(name); err != nil {
+			if !errors.Is(err, os.ErrNotExist) && firstRemoveErr == nil {
+				firstRemoveErr = fmt.Errorf("remove store file %s: %w", name, err)
+			}
+			continue
 		}
+		removed++
 	}
 	ops.DirFSync(shaRoot)
+	if firstRemoveErr != nil {
+		return response{OK: false, Error: firstRemoveErr.Error(), Removed: removed}
+	}
 	return response{OK: true, Removed: removed}
 }
 

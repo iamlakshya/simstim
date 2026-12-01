@@ -88,7 +88,7 @@ func stageAndInstallSessionDisk(sessRoot *os.Root, stagingDir string, sizeBytes 
 	}
 
 	tmpName := ".session.disk." + randomHex8() + ".tmp"
-	if err := copyFileIntoRootTemp(sessRoot, srcFile, tmpName, uid, gid, ops); err != nil {
+	if err := copyFileIntoRootTemp(ctx, sessRoot, srcFile, sfi.Size(), sizeBytes, tmpName, uid, gid, ops); err != nil {
 		return fmt.Errorf("install session disk: %w", err)
 	}
 	if err := sessRoot.Rename(tmpName, "session.disk"); err != nil {

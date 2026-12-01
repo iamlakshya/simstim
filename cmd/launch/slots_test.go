@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -189,8 +190,8 @@ func (f *fakeRuntimeOps) StartJailedVMM(params vmmLaunchParams, lease *slotLease
 	return f.nextPID, nil
 }
 func (f *fakeRuntimeOps) ChownFile(*os.File, int, int) error { return nil }
-func (f *fakeRuntimeOps) CloneOrCopy(src, dst *os.File) error {
-	return sparseCopy(src, dst)
+func (f *fakeRuntimeOps) CloneOrCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error {
+	return sparseCopy(ctx, src, dst, wantSize, maxBytes)
 }
 func (f *fakeRuntimeOps) EnsureDisk(sessRoot *os.Root, _ string, _ int64, _, _ int) error {
 	return sessRoot.WriteFile("session.disk", []byte("initial-session-disk-bytes"), 0o660)
@@ -478,9 +479,18 @@ func TestCopyForkAndCheckpointsAndSymlinkRefusal(t *testing.T) {
 		t.Errorf("fork copy unexpectedly copied sibling vmm.log")
 	}
 
-	// Mutate session.disk, then rewind via checkpoint copy back onto abcd2345.
+	// Mutate session.disk, verify rewind copy onto running abcd2345 is refused,
+	// then stop abcd2345 and rewind via checkpoint copy back onto abcd2345.
 	if err := os.WriteFile(diskPath, []byte("disk-state-v2"), 0o660); err != nil {
 		t.Fatal(err)
+	}
+	code, resp = env.call(t, 1000, 1000, copyRequest{Op: opCopy, From: cpRef, To: "abcd2345"}, nil)
+	if code != 1 || resp.OK || resp.Code != "launcher_refused" {
+		t.Fatalf("rewind copy onto running session = code %d resp %+v, want launcher_refused", code, resp)
+	}
+	code, resp = env.call(t, 1000, 1000, sessionRequest{Op: opKill, Session: "abcd2345"}, nil)
+	if code != 0 || !resp.OK {
+		t.Fatalf("kill abcd2345 before rewind failed: %+v", resp)
 	}
 	code, resp = env.call(t, 1000, 1000, copyRequest{Op: opCopy, From: cpRef, To: "abcd2345"}, nil)
 	if code != 0 || !resp.OK {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -62,7 +63,7 @@ type runtimeOps interface {
 	KillSlotProcesses(slotName string, uid, gid int, cgroupPath string, cgroupDev, cgroupIno uint64) error
 	StartJailedVMM(params vmmLaunchParams, lease *slotLease) (pid int, err error)
 	ChownFile(f *os.File, uid, gid int) error
-	CloneOrCopy(src, dst *os.File) error
+	CloneOrCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error
 	EnsureDisk(sessRoot *os.Root, stagingDir string, sizeBytes int64, uid, gid int) error
 	DirFSync(root *os.Root)
 }
@@ -105,7 +106,17 @@ func resolveCallerIdentity(cfg Config) (callerIdentity, error) {
 	return callerIdentity{UID: uid, GID: gid}, nil
 }
 
-func sparseCopy(src, dst *os.File) error {
+// sparseCopy copies exactly wantSize bytes (bounded by maxBytes) from src to
+// dst while preserving zero holes and checking ctx cancellation on each chunk.
+// Bounding to the snapshotted size prevents concurrently growing files from
+// consuming unbounded host storage or holding session locks indefinitely.
+func sparseCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error {
+	if wantSize < 0 {
+		return fmt.Errorf("invalid source disk size %d", wantSize)
+	}
+	if maxBytes > 0 && wantSize > maxBytes {
+		return fmt.Errorf("source disk size %d exceeds maximum %d bytes", wantSize, maxBytes)
+	}
 	if _, err := src.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("seek source start: %w", err)
 	}
@@ -114,22 +125,15 @@ func sparseCopy(src, dst *os.File) error {
 	}
 	buf := make([]byte, 128<<10)
 	var hole int64
+	lr := io.LimitReader(src, wantSize)
 	for {
-		n, rerr := src.Read(buf)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, rerr := lr.Read(buf)
 		if n > 0 {
-			chunk := buf[:n]
-			if allZero(chunk) {
-				hole += int64(n)
-			} else {
-				if hole > 0 {
-					if _, serr := dst.Seek(hole, io.SeekCurrent); serr != nil {
-						return fmt.Errorf("seek sparse hole: %w", serr)
-					}
-					hole = 0
-				}
-				if _, werr := dst.Write(chunk); werr != nil {
-					return fmt.Errorf("write copy chunk: %w", werr)
-				}
+			if err := writeSparseChunk(dst, buf[:n], &hole); err != nil {
+				return err
 			}
 		}
 		if errors.Is(rerr, io.EOF) {
@@ -147,6 +151,23 @@ func sparseCopy(src, dst *os.File) error {
 		if err := dst.Truncate(cur + hole); err != nil {
 			return fmt.Errorf("truncate sparse tail: %w", err)
 		}
+	}
+	return nil
+}
+
+func writeSparseChunk(dst *os.File, chunk []byte, hole *int64) error {
+	if allZero(chunk) {
+		*hole += int64(len(chunk))
+		return nil
+	}
+	if *hole > 0 {
+		if _, err := dst.Seek(*hole, io.SeekCurrent); err != nil {
+			return fmt.Errorf("seek sparse hole: %w", err)
+		}
+		*hole = 0
+	}
+	if _, err := dst.Write(chunk); err != nil {
+		return fmt.Errorf("write copy chunk: %w", err)
 	}
 	return nil
 }
