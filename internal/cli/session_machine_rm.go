@@ -34,15 +34,20 @@ func rollbackSessionMachine(ctx context.Context, cmd *cobra.Command, h client.Ho
 }
 
 func printLeftoverSessionMachine(cmd *cobra.Command, h client.Host, err error) {
+	errText := ""
+	if err != nil {
+		errText = client.CleanLine(err.Error())
+	}
+	cleanName := shown(h.Name)
 	if cmd != nil && jsonOn(cmd) {
 		note(cmd, "machine_leftover", fmt.Sprintf(
-			"Could not destroy %s (%s %s): %v. It stays in `host ls` marked `machine`. Try: %s host rm %s --destroy",
-			h.Name, h.Machine.Provider, h.Machine.ID, err, brand.Name, client.ShellQuote(h.Name),
+			"Could not destroy %s (%s %s): %s. It stays in `host ls` marked `machine`. Try: %s host rm %s --destroy",
+			cleanName, shown(h.Machine.Provider), shown(h.Machine.ID), errText, brand.Name, client.ShellQuote(cleanName),
 		))
 		return
 	}
-	fmt.Fprintf(ioOf(cmd).ErrOut, "Could not destroy %s (%s %s): %v. It stays in `host ls` marked `machine`.\nTry: %s host rm %s --destroy\n",
-		h.Name, h.Machine.Provider, h.Machine.ID, err, brand.Name, client.ShellQuote(h.Name))
+	fmt.Fprintf(ioOf(cmd).ErrOut, "Could not destroy %s (%s %s): %s. It stays in `host ls` marked `machine`.\nTry: %s host rm %s --destroy\n",
+		cleanName, shown(h.Machine.Provider), shown(h.Machine.ID), errText, brand.Name, client.ShellQuote(cleanName))
 }
 
 func destroyMachineIgnoringMissing(ctx context.Context, lc client.Lifecycle) error {
@@ -162,15 +167,17 @@ func rmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, a address, ye
 			}
 		}
 	}
+	var ids []string
 	if ownerID != "" {
-		st.ForgetSession(h.Name, ownerID)
+		ids = append(ids, ownerID)
 		_ = client.ForgetFolderSessionsByID(h.Name, ownerID)
 	}
 	cache := st.LoadSessionCache()
 	for _, s := range slices.Clone(cache.Sessions[h.Name]) {
-		st.ForgetSession(h.Name, s.ID)
+		ids = append(ids, s.ID)
 		_ = client.ForgetFolderSessionsByID(h.Name, s.ID)
 	}
+	st.ForgetSessions(h.Name, ids)
 	if err := st.ForgetHost(context.WithoutCancel(ctx), h.Name); err != nil {
 		var ue *client.UserError
 		if !errors.As(err, &ue) || ue.Code != "host_not_found" {

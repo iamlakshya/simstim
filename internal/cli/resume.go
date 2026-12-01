@@ -222,7 +222,9 @@ func resumeFound(ctx context.Context, cmd *cobra.Command, f found, a client.Resu
 		}
 	}
 	a.ID = f.s.ID
-	refreshMirroredResumeArgs(ctx, f, &a)
+	if err := refreshMirroredResumeArgs(ctx, f, &a); err != nil {
+		return nil, err
+	}
 	beforeResume(f)
 	// The host stops the old holder and its unit, then waits for the start.
 	rctx, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -230,17 +232,17 @@ func resumeFound(ctx context.Context, cmd *cobra.Command, f found, a client.Resu
 	return f.conn.Resume(rctx, a)
 }
 
-func refreshMirroredResumeArgs(ctx context.Context, f found, a *client.ResumeArgs) {
+func refreshMirroredResumeArgs(ctx context.Context, f found, a *client.ResumeArgs) error {
 	if f.s == nil || !api.IsWalled(f.s.Wall) || f.s.Wall.GuestHome == "" || !f.conn.HasFeature(api.FeatureMirror) {
 		a.RefreshMirror = false
 		a.HomeFiles = nil
 		a.HomeCleanDirs = nil
 		a.GitUserName = ""
 		a.GitUserEmail = ""
-		return
+		return nil
 	}
 	if a.RefreshMirror {
-		return
+		return nil
 	}
 	localDir := ""
 	if wd, werr := os.Getwd(); werr == nil && f.s.Wall.WorkspaceGuest != "" {
@@ -249,13 +251,16 @@ func refreshMirroredResumeArgs(ctx context.Context, f found, a *client.ResumeArg
 			localDir = wd
 		}
 	}
-	if ref, rerr := client.PrepareMirrorRefresh(ctx, localDir, f.s.Agent); rerr == nil {
-		a.RefreshMirror = true
-		a.HomeFiles = ref.HomeFiles
-		a.HomeCleanDirs = ref.HomeCleanDirs
-		a.GitUserName = ref.GitUserName
-		a.GitUserEmail = ref.GitUserEmail
+	ref, err := client.PrepareMirrorRefresh(ctx, localDir, f.s.Agent)
+	if err != nil {
+		return err
 	}
+	a.RefreshMirror = true
+	a.HomeFiles = ref.HomeFiles
+	a.HomeCleanDirs = ref.HomeCleanDirs
+	a.GitUserName = ref.GitUserName
+	a.GitUserEmail = ref.GitUserEmail
+	return nil
 }
 
 // resumeRunning is resume on a session whose agent still runs: it attaches,

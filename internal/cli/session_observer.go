@@ -59,9 +59,9 @@ func sessionObserver(cmd *cobra.Command) engine.Observer {
 	return engine.FuncObserver{
 		OnStep: func(s engine.Step) {
 			if ev, ok := s.Detail["seed_progress"].(client.SeedProgress); ok {
-				if ev.Kind == client.SeedProgressUntracked && len(ev.Files) > 0 {
+				if !jsonOn(cmd) && ev.Kind == client.SeedProgressUntracked && len(ev.Files) > 0 {
 					errOut := ioOf(cmd).ErrOut
-					fmt.Fprintf(errOut, "Sending %d untracked file(s) from %s:\n", len(ev.Files), ev.Repo)
+					fmt.Fprintf(errOut, "Sending %d untracked file(s) from %s:\n", len(ev.Files), client.CleanLine(ev.Repo))
 					for _, rel := range ev.Files {
 						fmt.Fprintf(errOut, "  + %s\n", client.CleanLine(rel))
 					}
@@ -104,10 +104,10 @@ func askSessionQuestion(ctx context.Context, cmd *cobra.Command, p *prompter, q 
 		return askGrantSessionQuestion(ctx, p, q)
 	case engine.PromptSetupScript.ID:
 		return askSetupSessionQuestion(ctx, p, q)
-	case "session.trust_host":
+	case engine.PromptTrustHost.ID:
 		ok, err := secretPrompter(cmd).yesNo(ctx, q.Text, false)
 		return engine.Answer{Confirmed: ok}, err
-	case "session.upgrade_runtime":
+	case engine.PromptUpgradeRuntime.ID:
 		return askRuntimeUpgradeQuestion(ctx, p, q)
 	default:
 		return p.observer().Ask(ctx, q)

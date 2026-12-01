@@ -83,8 +83,13 @@ func mapHostCreateResult(o hostAddOutcome, idleStop string, elapsed time.Duratio
 	}
 }
 
-func mapHostSetResult(h client.Host, items []hostSetting, oldFloor, oldIdle string, oldTrusted bool, oldLabels map[string]string, drain *api.DrainResult) schema.HostSetResult {
-	changes := make([]schema.HostSetChange, 0, len(items))
+type computedHostSetChange struct {
+	schema.HostSetChange
+	hadOld bool
+}
+
+func computeHostSetChanges(items []hostSetting, oldFloor, oldIdle string, oldTrusted bool, oldLabels map[string]string) []computedHostSetChange {
+	changes := make([]computedHostSetChange, 0, len(items))
 	curFloor := oldFloor
 	curIdle := oldIdle
 	curTrusted := oldTrusted
@@ -92,16 +97,27 @@ func mapHostSetResult(h client.Host, items []hostSetting, oldFloor, oldIdle stri
 	for _, s := range items {
 		switch {
 		case s.key == "floor":
-			changes = append(changes, schema.HostSetChange{Key: s.key, Old: curFloor, New: s.val})
+			changes = append(changes, computedHostSetChange{
+				HostSetChange: schema.HostSetChange{Key: s.key, Old: curFloor, New: s.val},
+				hadOld:        true,
+			})
 			curFloor = s.val
 		case s.key == "idle":
-			changes = append(changes, schema.HostSetChange{Key: s.key, Old: curIdle, New: s.val})
+			changes = append(changes, computedHostSetChange{
+				HostSetChange: schema.HostSetChange{Key: s.key, Old: curIdle, New: s.val},
+				hadOld:        curIdle != "",
+			})
 			curIdle = s.val
 		case s.key == "trusted":
-			changes = append(changes, schema.HostSetChange{Key: s.key, Old: strconv.FormatBool(curTrusted), New: s.val})
+			changes = append(changes, computedHostSetChange{
+				HostSetChange: schema.HostSetChange{Key: s.key, Old: strconv.FormatBool(curTrusted), New: s.val},
+				hadOld:        true,
+			})
 			curTrusted = s.val == "true"
 		case s.key == "drain":
-			changes = append(changes, schema.HostSetChange{Key: s.key, New: s.val})
+			changes = append(changes, computedHostSetChange{
+				HostSetChange: schema.HostSetChange{Key: s.key, New: s.val},
+			})
 		case s.labelKey != "":
 			oldVal, existed := curLabels[s.labelKey]
 			if s.val == "" {
@@ -109,20 +125,29 @@ func mapHostSetResult(h client.Host, items []hostSetting, oldFloor, oldIdle stri
 				if existed {
 					ch.Old = oldVal
 				}
-				changes = append(changes, ch)
+				changes = append(changes, computedHostSetChange{HostSetChange: ch, hadOld: existed})
 				delete(curLabels, s.labelKey)
 			} else {
 				ch := schema.HostSetChange{Key: s.key, New: s.val}
 				if existed {
 					ch.Old = oldVal
 				}
-				changes = append(changes, ch)
+				changes = append(changes, computedHostSetChange{HostSetChange: ch, hadOld: existed})
 				if curLabels == nil {
 					curLabels = map[string]string{}
 				}
 				curLabels[s.labelKey] = s.val
 			}
 		}
+	}
+	return changes
+}
+
+func mapHostSetResult(h client.Host, items []hostSetting, oldFloor, oldIdle string, oldTrusted bool, oldLabels map[string]string, drain *api.DrainResult) schema.HostSetResult {
+	computed := computeHostSetChanges(items, oldFloor, oldIdle, oldTrusted, oldLabels)
+	changes := make([]schema.HostSetChange, len(computed))
+	for i, c := range computed {
+		changes[i] = c.HostSetChange
 	}
 	var idleStop string
 	if h.Machine != nil {

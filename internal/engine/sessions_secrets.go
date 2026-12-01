@@ -96,9 +96,9 @@ func (e *Engine) fetchSecretsAndSSHKeys(
 	return sshKeyNames, values, nil
 }
 
-// promptTrustHost is the internal yes/no confirmation used when sending a
+// PromptTrustHost is the internal yes/no confirmation used when sending a
 // secret to an untrusted host on an interactive secret terminal.
-var promptTrustHost = Prompt{
+var PromptTrustHost = Prompt{
 	ID:         "session.trust_host",
 	AnswerKind: AnswerBool,
 	Default:    false,
@@ -126,7 +126,7 @@ func (e *Engine) ensureSecretGrant(
 		return err
 	}
 	ans, perr := SafeObserver(obs).Ask(ctx, Question{
-		Prompt: promptTrustHost,
+		Prompt: PromptTrustHost,
 		Text: fmt.Sprintf(
 			"%s is not marked trusted. It would hold %s in memory, and its root could read it. Mark %s trusted?",
 			h.Name, strings.Join(ue.Secrets, ", "), h.Name,
@@ -186,9 +186,9 @@ func (e *Engine) verifyHostBeforeTrust(ctx context.Context, h client.Host, inter
 	return nil
 }
 
-// promptUpgradeRuntime is the internal yes/no confirmation used on shared
+// PromptUpgradeRuntime is the internal yes/no confirmation used on shared
 // hosts before installing missing runtime files on use.
-var promptUpgradeRuntime = Prompt{
+var PromptUpgradeRuntime = Prompt{
 	ID:         "session.upgrade_runtime",
 	AnswerKind: AnswerBool,
 	Default:    false,
@@ -223,7 +223,7 @@ func (e *Engine) upgradeRuntimeOnStart(
 				suffix = ""
 			}
 			ans, err := SafeObserver(obs).Ask(ctx, Question{
-				Prompt: promptUpgradeRuntime,
+				Prompt: PromptUpgradeRuntime,
 				Text:   fmt.Sprintf("Install %d updated runtime file%s on shared host %s?", len(missing), suffix, h.Name),
 				Target: h.Name,
 				Detail: map[string]any{"host": h.Name, "missing_count": len(missing)},

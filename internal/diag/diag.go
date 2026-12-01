@@ -19,6 +19,10 @@ import (
 // Its value is the path of the file to write.
 func EnvFile() string { return brand.Env("DEBUG_FILE") }
 
+// EnvCats returns the environment variable carrying debug categories forwarded
+// from leading `--debug` flags (for example across PATH plugin dispatch).
+func EnvCats() string { return brand.Env("DEBUG") }
+
 // Events that every file may hold, whatever its categories: they are about
 // debug itself.
 const (

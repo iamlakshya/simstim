@@ -92,6 +92,12 @@ func startDebug(cmd *cobra.Command, args []string) error {
 	val, _ := flags.GetString("debug")
 	file, _ := flags.GetString("debug-file")
 	set := flags.Changed("debug")
+	if !set {
+		if envVal := strings.TrimSpace(os.Getenv(diag.EnvCats())); envVal != "" {
+			val = envVal
+			set = true
+		}
+	}
 	if !flags.Changed("debug-file") {
 		file = os.Getenv(diag.EnvFile())
 	}

@@ -23,6 +23,8 @@ import (
 type pluginRootFlags struct {
 	noColor   bool
 	noInput   bool
+	hasDebug  bool
+	debug     string
 	debugFile string
 }
 
@@ -98,8 +100,12 @@ func splitLeadingRootFlags(args []string) (pluginRootFlags, []string, bool) {
 				return flags, nil, false
 			}
 			flags.noInput = b
-		case a == "--debug" || strings.HasPrefix(a, "--debug="):
-			// Accepted as a leading root flag; plugins receive the command as-is.
+		case a == "--debug":
+			flags.hasDebug = true
+			flags.debug = diag.CatList
+		case strings.HasPrefix(a, "--debug="):
+			flags.hasDebug = true
+			flags.debug = strings.TrimPrefix(a, "--debug=")
 		case a == "--debug-file":
 			if i+1 >= len(args) {
 				return flags, nil, false
@@ -147,6 +153,19 @@ func tryRunPlugin(ctx context.Context, root *cobra.Command, args []string, ios *
 	}
 	if flags.noInput {
 		extraEnv = append(extraEnv, noInputEnv+"=1")
+	}
+	if flags.hasDebug {
+		if _, err := diag.ParseCats(flags.debug); err != nil {
+			uerr := &client.UserError{
+				Msg:  "--debug: " + err.Error(),
+				Hint: "Pass --debug alone for every category, or a list in the = form, such as --debug=attach,net.",
+				Code: "bad_value",
+				Kind: client.KindUsage,
+			}
+			code := finish(ios.ErrOut, uerr, nil, !flags.noColor && ios.ColorEnabled(), ctx.Err() != nil, false, nil)
+			return code, true
+		}
+		extraEnv = append(extraEnv, diag.EnvCats()+"="+flags.debug)
 	}
 	if flags.debugFile != "" {
 		extraEnv = append(extraEnv, diag.EnvFile()+"="+flags.debugFile)

@@ -137,12 +137,16 @@ func printPolicyHeader(w io.Writer, snap api.PolicySnapshot) {
 		hdr = append(hdr, formatPolicyHeaderVal("unknown", snap.Unknown, snap.ValueSources["network.unknown"]))
 	}
 	if snap.Profile != "" {
-		hdr = append(hdr, "profile: "+snap.Profile)
+		hdr = append(hdr, "profile: "+client.CleanLine(snap.Profile))
 	}
 	if len(snap.RepoSections) > 0 {
-		hdr = append(hdr, "repos: "+strings.Join(snap.RepoSections, ", "))
+		cleaned := make([]string, len(snap.RepoSections))
+		for i, rs := range snap.RepoSections {
+			cleaned[i] = client.CleanLine(rs)
+		}
+		hdr = append(hdr, "repos: "+strings.Join(cleaned, ", "))
 	} else if snap.Repo != "" {
-		hdr = append(hdr, "repo: "+snap.Repo)
+		hdr = append(hdr, "repo: "+client.CleanLine(snap.Repo))
 	}
 	if len(hdr) > 0 {
 		fmt.Fprintln(w, strings.Join(hdr, "  "))
@@ -160,7 +164,7 @@ func printPolicyLockedKeys(w io.Writer, locked map[string]string) {
 	sort.Strings(keys)
 	fmt.Fprintln(w, "\nLocked values:")
 	for _, k := range keys {
-		fmt.Fprintf(w, "  %-24s lock:%s\n", k, locked[k])
+		fmt.Fprintf(w, "  %-24s lock:%s\n", client.CleanLine(k), client.CleanLine(locked[k]))
 	}
 }
 
@@ -232,33 +236,42 @@ func printPolicyRuleRows(w io.Writer, rules []api.PolicyRule, now time.Time) {
 			extra += "  (for:" + rem + ")"
 		}
 		if len(r.Tools) > 0 {
-			extra += fmt.Sprintf("  (tools:%s)", strings.Join(r.Tools, ","))
+			cleaned := make([]string, len(r.Tools))
+			for i, t := range r.Tools {
+				cleaned[i] = shown(t)
+			}
+			extra += fmt.Sprintf("  (tools:%s)", strings.Join(cleaned, ","))
 		}
 		fmt.Fprintf(w, "  %-8s %-6s %-32s %s%s\n", shown(r.ID), shown(r.Action), shown(r.Target), shown(r.Layer), extra)
 	}
 }
 
 func formatPolicyHeaderVal(name, val, src string) string {
+	val = client.CleanLine(val)
 	if src != "" {
-		return fmt.Sprintf("%s: %s (%s)", name, val, src)
+		return fmt.Sprintf("%s: %s (%s)", name, val, client.CleanLine(src))
 	}
 	return name + ": " + val
 }
 
 func printPolicyCheck(w io.Writer, dec grant.Decision) {
+	action := client.CleanLine(dec.Action)
+	door := client.CleanLine(dec.Door)
+	target := client.CleanLine(dec.Target)
+	layer := client.CleanLine(dec.Layer)
 	switch {
 	case dec.RuleID != "":
 		fmt.Fprintf(w, "%s  %s %s  rule=%s (%s)  layer=%s\n",
-			dec.Action, dec.Door, client.CleanLine(dec.Target), dec.RuleID, client.CleanLine(dec.Rule), dec.Layer)
+			action, door, target, client.CleanLine(dec.RuleID), client.CleanLine(dec.Rule), layer)
 	case dec.Rule != "" && showPolicyCheckReason(dec):
 		fmt.Fprintf(w, "%s  %s %s  rule=%s  layer=%s  (%s)\n",
-			dec.Action, dec.Door, client.CleanLine(dec.Target), client.CleanLine(dec.Rule), dec.Layer, client.CleanLine(dec.Reason))
+			action, door, target, client.CleanLine(dec.Rule), layer, client.CleanLine(dec.Reason))
 	case dec.Rule != "":
 		fmt.Fprintf(w, "%s  %s %s  rule=%s  layer=%s\n",
-			dec.Action, dec.Door, client.CleanLine(dec.Target), client.CleanLine(dec.Rule), dec.Layer)
+			action, door, target, client.CleanLine(dec.Rule), layer)
 	default:
 		fmt.Fprintf(w, "%s  %s %s  layer=%s  (%s)\n",
-			dec.Action, dec.Door, client.CleanLine(dec.Target), dec.Layer, client.CleanLine(dec.Reason))
+			action, door, target, layer, client.CleanLine(dec.Reason))
 	}
 	if dec.Note != "" {
 		fmt.Fprintf(w, "note: %s\n", client.CleanLine(dec.Note))

@@ -206,15 +206,19 @@ func rememberLists(results []hostSessions) {
 	client.RememberLists(lists)
 }
 
-// listAll asks every host for its sessions at once. Listing does not boot
-// stopped VMs or resume paused sandboxes.
+// listAll asks every host for its sessions concurrently, bounded to
+// maxHostFanout simultaneous dials. Listing does not boot stopped VMs or
+// resume paused sandboxes.
 func listAll(ctx context.Context, hosts []client.Host) []hostSessions {
 	results := make([]hostSessions, len(hosts))
+	sem := make(chan struct{}, maxHostFanout)
 	var wg sync.WaitGroup
 	for i, h := range hosts {
 		wg.Add(1)
-		go func() {
+		sem <- struct{}{}
+		go func(i int, h client.Host) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			results[i].Host = h.Name
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
@@ -236,7 +240,7 @@ func listAll(ctx context.Context, hosts []client.Host) []hostSessions {
 				results[i].at = time.Now()
 			}
 			results[i].Sessions = list
-		}()
+		}(i, h)
 	}
 	wg.Wait()
 	for i := range results {

@@ -1,12 +1,12 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -319,8 +319,8 @@ func runForward(ctx context.Context, plan forwardPlan) error {
 	if client.InputAllowed(ctx) {
 		c.Stdin = ios.In
 	}
-	var errb bytes.Buffer
-	c.Stdout, c.Stderr = ios.Out, io.MultiWriter(ios.ErrOut, &errb)
+	errb := newTailBuffer(maxForwardStderrBytes)
+	c.Stdout, c.Stderr = ios.Out, io.MultiWriter(ios.ErrOut, errb)
 	releases := make([]func(), 0, len(plan.pairs))
 	for _, p := range plan.pairs {
 		releases = append(releases, client.RegisterActiveForward(plan.host.Name, plan.sessionID, p.Remote, p.Local))
@@ -334,6 +334,45 @@ func runForward(ctx context.Context, plan forwardPlan) error {
 		return client.ForwardError(plan.host, err, errb.String())
 	}
 	return nil
+}
+
+const maxForwardStderrBytes = 64 << 10
+
+// tailBuffer retains at most limit trailing bytes written to it so long-lived
+// forwarding processes cannot accumulate unbounded stderr diagnostics in memory.
+type tailBuffer struct {
+	mu    sync.Mutex
+	limit int
+	buf   []byte
+}
+
+func newTailBuffer(limit int) *tailBuffer {
+	return &tailBuffer{limit: limit}
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if b.limit <= 0 || n == 0 {
+		return n, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n >= b.limit {
+		b.buf = append(b.buf[:0], p[n-b.limit:]...)
+		return n, nil
+	}
+	if excess := len(b.buf) + n - b.limit; excess > 0 {
+		copy(b.buf, b.buf[excess:])
+		b.buf = b.buf[:len(b.buf)-excess]
+	}
+	b.buf = append(b.buf, p...)
+	return n, nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
 }
 
 func remoteHost(addr string) string           { return client.ForwardRemoteHost(addr) }

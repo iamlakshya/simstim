@@ -301,47 +301,30 @@ func appliedBeforeRemote(items []hostSetting, hasRemoteIdle bool) []string {
 }
 
 func printHostSetChanges(cmd *cobra.Command, hostName string, items []hostSetting, oldFloor, oldIdle string, oldTrusted bool, oldLabels map[string]string) {
-	curFloor := oldFloor
-	curIdle := oldIdle
-	curTrusted := oldTrusted
-	curLabels := maps.Clone(oldLabels)
-	for _, s := range items {
+	for _, ch := range computeHostSetChanges(items, oldFloor, oldIdle, oldTrusted, oldLabels) {
 		switch {
-		case s.key == "floor":
-			say(cmd, "%s: floor %s → %s.\n", hostName, curFloor, s.val)
-			curFloor = s.val
-		case s.key == "idle":
-			if curIdle == "" {
-				say(cmd, "%s: idle %s.\n", hostName, s.val)
+		case ch.Key == "floor":
+			say(cmd, "%s: floor %s → %s.\n", hostName, ch.Old, ch.New)
+		case ch.Key == "idle":
+			if !ch.hadOld {
+				say(cmd, "%s: idle %s.\n", hostName, ch.New)
 			} else {
-				say(cmd, "%s: idle %s → %s.\n", hostName, curIdle, s.val)
+				say(cmd, "%s: idle %s → %s.\n", hostName, ch.Old, ch.New)
 			}
-			curIdle = s.val
-		case s.key == "trusted":
-			say(cmd, "%s: trusted %t → %s.\n", hostName, curTrusted, s.val)
-			curTrusted = s.val == "true"
-		case s.key == "drain":
-			if strings.EqualFold(s.val, "off") {
+		case ch.Key == "trusted":
+			say(cmd, "%s: trusted %s → %s.\n", hostName, ch.Old, ch.New)
+		case ch.Key == "drain":
+			if strings.EqualFold(ch.New, "off") {
 				say(cmd, "%s: drain off.\n", hostName)
 			} else {
-				say(cmd, "%s: draining (%s).\n", hostName, s.val)
+				say(cmd, "%s: draining (%s).\n", hostName, ch.New)
 			}
-		case s.labelKey != "":
-			oldVal, existed := curLabels[s.labelKey]
-			switch {
-			case s.val == "":
-				say(cmd, "%s: removed %s.\n", hostName, s.key)
-				delete(curLabels, s.labelKey)
-			case existed:
-				say(cmd, "%s: %s %s → %s.\n", hostName, s.key, oldVal, s.val)
-				curLabels[s.labelKey] = s.val
-			default:
-				say(cmd, "%s: %s %s.\n", hostName, s.key, s.val)
-				if curLabels == nil {
-					curLabels = map[string]string{}
-				}
-				curLabels[s.labelKey] = s.val
-			}
+		case ch.Removed:
+			say(cmd, "%s: removed %s.\n", hostName, ch.Key)
+		case ch.hadOld:
+			say(cmd, "%s: %s %s → %s.\n", hostName, ch.Key, ch.Old, ch.New)
+		default:
+			say(cmd, "%s: %s %s.\n", hostName, ch.Key, ch.New)
 		}
 	}
 }

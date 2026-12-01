@@ -360,29 +360,34 @@ func mapAlertsInfo(info client.AlertsInfo) schema.AlertsInfo {
 	return out
 }
 
+func mapAlertLogEntry(e client.AlertLogEntry) schema.AlertLogEntry {
+	return schema.AlertLogEntry{
+		Time:    e.Time,
+		Event:   e.Event,
+		Session: e.Session,
+		ID:      e.ID,
+		Type:    e.Type,
+		Target:  e.Target,
+		OK:      e.OK,
+		Error:   e.Error,
+		Skipped: e.Skipped,
+		MS:      e.MS,
+		Output:  e.Output,
+	}
+}
+
 func mapAlertLogEntries(in []client.AlertLogEntry) []schema.AlertLogEntry {
 	out := make([]schema.AlertLogEntry, len(in))
 	for i, e := range in {
-		out[i] = schema.AlertLogEntry{
-			Time:    e.Time,
-			Event:   e.Event,
-			Session: e.Session,
-			ID:      e.ID,
-			Type:    e.Type,
-			Target:  e.Target,
-			OK:      e.OK,
-			Error:   e.Error,
-			Skipped: e.Skipped,
-			MS:      e.MS,
-			Output:  e.Output,
-		}
+		out[i] = mapAlertLogEntry(e)
 	}
 	return out
 }
 
 func mapAlertLogItems(in []client.AlertLogEntry) []schema.AlertLogItem {
-	out := make([]schema.AlertLogItem, len(in))
-	for i, e := range in {
+	entries := mapAlertLogEntries(in)
+	out := make([]schema.AlertLogItem, len(entries))
+	for i, e := range entries {
 		out[i] = schema.AlertLogItem{
 			V:       schema.Version,
 			Time:    e.Time,

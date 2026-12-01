@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -203,8 +202,8 @@ func runForwardAndOpen(ctx context.Context, plan forwardPlan, rawURL string) err
 	if client.InputAllowed(cmdCtx) {
 		c.Stdin = ios.In
 	}
-	var errb bytes.Buffer
-	c.Stdout, c.Stderr = ios.Out, io.MultiWriter(ios.ErrOut, &errb)
+	errb := newTailBuffer(maxForwardStderrBytes)
+	c.Stdout, c.Stderr = ios.Out, io.MultiWriter(ios.ErrOut, errb)
 	if err := c.Start(); err != nil {
 		return client.ForwardError(plan.host, err, errb.String())
 	}

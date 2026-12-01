@@ -42,7 +42,7 @@ func rewindCmd() *cobra.Command {
 			if list && len(args) > 1 {
 				return &client.UserError{
 					Msg:  "--list cannot be combined with a checkpoint number",
-					Hint: brand.Name + " rewind " + args[0] + " --list",
+					Hint: brand.Name + " rewind " + typedAddress(args[0]) + " --list",
 					Code: "flags_conflict",
 					Kind: client.KindUsage,
 				}
@@ -53,7 +53,7 @@ func rewindCmd() *cobra.Command {
 				if err != nil || n < 1 {
 					return &client.UserError{
 						Msg:  fmt.Sprintf("checkpoint %q must be a positive whole number", args[1]),
-						Hint: brand.Name + " rewind " + args[0] + " --list",
+						Hint: brand.Name + " rewind " + typedAddress(args[0]) + " --list",
 						Code: "bad_value",
 						Kind: client.KindUsage,
 					}
@@ -210,7 +210,7 @@ func pickCheckpointIndex(ctx context.Context, p *prompter, hostName string, s cl
 func confirmRewind(ctx context.Context, p *prompter, sessName string, idx int, chosen api.CheckpointMeta, currentRefs map[string]string) error {
 	ts := showCheckpointTime(chosen.CreatedAt)
 	if p.on {
-		fmt.Fprintf(p.out, "Checkpoint %d (%s, %s):\n", idx, ts, chosen.Name)
+		fmt.Fprintf(p.out, "Checkpoint %d (%s, %s):\n", idx, ts, shown(chosen.Name))
 		changes := diffCheckpointRefs(currentRefs, chosen.Refs)
 		if len(changes) == 0 {
 			fmt.Fprintln(p.out, "  No branch head changes recorded.")
@@ -286,9 +286,9 @@ func writeCheckpointList(w io.Writer, hostName string, s client.Session, res api
 		}
 		refsSummary := formatCheckpointRefs(cp.Refs)
 		if refsSummary != "" {
-			fmt.Fprintf(w, "  %2d  %-20s  %s  %s\n", idx, showCheckpointTime(cp.CreatedAt), cp.Name, refsSummary)
+			fmt.Fprintf(w, "  %2d  %-20s  %s  %s\n", idx, showCheckpointTime(cp.CreatedAt), shown(cp.Name), refsSummary)
 		} else {
-			fmt.Fprintf(w, "  %2d  %-20s  %s\n", idx, showCheckpointTime(cp.CreatedAt), cp.Name)
+			fmt.Fprintf(w, "  %2d  %-20s  %s\n", idx, showCheckpointTime(cp.CreatedAt), shown(cp.Name))
 		}
 	}
 }
@@ -308,7 +308,7 @@ func formatCheckpointRefs(refs map[string]string) string {
 			parts = append(parts, fmt.Sprintf("+%d more", len(names)-3))
 			break
 		}
-		parts = append(parts, fmt.Sprintf("%s@%s", name, shortOID(refs[name])))
+		parts = append(parts, fmt.Sprintf("%s@%s", shown(name), shown(shortOID(refs[name]))))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -331,13 +331,14 @@ func diffCheckpointRefs(current, target map[string]string) []string {
 	for _, branch := range names {
 		cur, hasCur := current[branch]
 		tgt, hasTgt := target[branch]
+		cleanBranch := shown(branch)
 		switch {
 		case hasCur && hasTgt && cur != tgt:
-			out = append(out, fmt.Sprintf("branch %s: %s -> %s", branch, shortOID(cur), shortOID(tgt)))
+			out = append(out, fmt.Sprintf("branch %s: %s -> %s", cleanBranch, shown(shortOID(cur)), shown(shortOID(tgt))))
 		case hasCur && !hasTgt:
-			out = append(out, fmt.Sprintf("branch %s: %s -> (absent)", branch, shortOID(cur)))
+			out = append(out, fmt.Sprintf("branch %s: %s -> (absent)", cleanBranch, shown(shortOID(cur))))
 		case !hasCur && hasTgt:
-			out = append(out, fmt.Sprintf("branch %s: (absent) -> %s", branch, shortOID(tgt)))
+			out = append(out, fmt.Sprintf("branch %s: (absent) -> %s", cleanBranch, shown(shortOID(tgt))))
 		}
 	}
 	return out

@@ -167,13 +167,15 @@ func confirmPrune(cmd *cobra.Command, preview []pruneHostJSON, removable int, as
 }
 
 func forgetRemovedSessions(st *client.Store, results []pruneHostJSON) {
+	byHost := make(map[string][]string, len(results))
 	for _, r := range results {
 		for _, s := range r.Sessions {
 			if s.Action == "removed" {
-				st.ForgetSession(r.Host, s.ID)
+				byHost[r.Host] = append(byHost[r.Host], s.ID)
 			}
 		}
 	}
+	st.ForgetSessionsByHost(byHost)
 }
 
 func resolvePruneHosts(st *client.Store, args []string) ([]client.Host, bool, error) {

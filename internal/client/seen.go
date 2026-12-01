@@ -178,33 +178,79 @@ func RememberSession(host string, s Session) { DefaultStore().RememberSession(ho
 // ForgetSession takes the session id, which a command just deleted, out of
 // host's cached list under s. The time of the list stays.
 func (s *Store) ForgetSession(host, id string) {
-	s.editList(host, func(list []Session) []Session {
-		out := list[:0]
-		for _, sess := range list {
-			if sess.ID != id {
-				out = append(out, sess)
+	if id == "" {
+		return
+	}
+	s.ForgetSessions(host, []string{id})
+}
+
+// ForgetSessions removes every session ID in ids from host's cached list under
+// s in a single read-modify-write of launcher.json.
+func (s *Store) ForgetSessions(host string, ids []string) {
+	if host == "" || len(ids) == 0 {
+		return
+	}
+	s.ForgetSessionsByHost(map[string][]string{host: ids})
+}
+
+// ForgetSessionsByHost removes the listed session IDs for each host in a
+// single read-modify-write of launcher.json under s.
+func (s *Store) ForgetSessionsByHost(byHost map[string][]string) {
+	if s.StateDir() == "" || len(byHost) == 0 {
+		return
+	}
+	dropByHost := make(map[string]map[string]struct{}, len(byHost))
+	for host, ids := range byHost {
+		if host == "" || len(ids) == 0 {
+			continue
+		}
+		set := make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			if id != "" {
+				set[id] = struct{}{}
 			}
 		}
-		return out
-	})
+		if len(set) > 0 {
+			dropByHost[host] = set
+		}
+	}
+	if len(dropByHost) == 0 {
+		return
+	}
+	c := s.LoadSessionCache()
+	if c.Sessions == nil {
+		return
+	}
+	changed := false
+	for host, drop := range dropByHost {
+		list := c.Sessions[host]
+		if len(list) == 0 {
+			continue
+		}
+		out := make([]Session, 0, len(list))
+		for _, sess := range list {
+			if _, rm := drop[sess.ID]; rm {
+				changed = true
+				continue
+			}
+			out = append(out, sess)
+		}
+		c.Sessions[host] = out
+	}
+	if changed {
+		_ = s.saveSessionCache(c)
+	}
 }
 
 // ForgetSession takes the session id, which a command just deleted, out of
 // host's cached list. The time of the list stays.
 func ForgetSession(host, id string) { DefaultStore().ForgetSession(host, id) }
 
-// editList changes host's cached list under s with edit, and saves it.
-func (s *Store) editList(host string, edit func([]Session) []Session) {
-	if s.StateDir() == "" {
-		return
-	}
-	c := s.LoadSessionCache()
-	if c.Sessions == nil {
-		c.Sessions = map[string][]Session{}
-	}
-	c.Sessions[host] = edit(append([]Session(nil), c.Sessions[host]...))
-	_ = s.saveSessionCache(c)
-}
+// ForgetSessions delegates to the default Store.
+func ForgetSessions(host string, ids []string) { DefaultStore().ForgetSessions(host, ids) }
+
+// ForgetSessionsByHost delegates to the default Store.
+func ForgetSessionsByHost(byHost map[string][]string) { DefaultStore().ForgetSessionsByHost(byHost) }
 
 // saveSessionCache writes the lists of c. It never writes the last
 // session, except to keep the one of an older launcher.json when last.json

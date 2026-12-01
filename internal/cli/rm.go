@@ -101,14 +101,16 @@ func removeSession(cmd *cobra.Command, a address, yes bool) error {
 			return err
 		}
 		st := storeOf(cmd)
-		st.ForgetSession(f.host.Name, f.s.ID)
+		removedIDs := make([]string, 0, 1+len(res.Sessions))
+		removedIDs = append(removedIDs, f.s.ID)
 		_ = client.ForgetFolderSessionsByID(f.host.Name, f.s.ID)
 		stopSessionSync(dctx, f.host.Name, f.s.ID)
 		for _, cs := range res.Sessions {
-			st.ForgetSession(f.host.Name, cs.ID)
+			removedIDs = append(removedIDs, cs.ID)
 			_ = client.ForgetFolderSessionsByID(f.host.Name, cs.ID)
 			stopSessionSync(dctx, f.host.Name, cs.ID)
 		}
+		st.ForgetSessions(f.host.Name, removedIDs)
 		if f.host.IsSessionMachine() && sessionMachineOwnsSession(st, f.host, f.s) {
 			f.conn.Close()
 			if err := destroySessionMachine(dctx, cmd, f.host); err != nil {

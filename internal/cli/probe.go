@@ -151,12 +151,12 @@ func parseTerminalProbeReply(reply []byte) terminalProbeReport {
 			}
 			rep.caps = append(rep.caps, capability{"terminal", "terminal", client.CleanLine(m[1]) + " (known advisory: " + client.AdvisoryIDs(advs) + "; update your terminal)", false})
 		} else {
-			rep.caps = append(rep.caps, capability{"terminal", "terminal", m[1], true})
+			rep.caps = append(rep.caps, capability{"terminal", "terminal", client.CleanLine(m[1]), true})
 		}
 	} else {
 		tp := os.Getenv("TERM_PROGRAM")
 		rep.terminal = tp
-		rep.caps = append(rep.caps, capability{"terminal", "terminal", tp + " (no XTVERSION answer)", true})
+		rep.caps = append(rep.caps, capability{"terminal", "terminal", client.CleanLine(tp) + " (no XTVERSION answer)", true})
 	}
 	if regexp.MustCompile(`\x1b\[\?\d+u`).MatchString(r) {
 		rep.caps = append(rep.caps, capability{"kitty_keyboard", "kitty keyboard protocol", "supported: Shift+Enter and every key reach the agent", true})
@@ -183,8 +183,8 @@ func parseTerminalProbeReply(reply []byte) terminalProbeReport {
 	} else {
 		rep.caps = append(rep.caps, capability{"background_colour", "background colour", "no answer (light or dark cannot be detected)", false})
 	}
-	rep.caps = append(rep.caps, capability{"truecolour", "truecolour", "COLORTERM=" + rep.colorterm, rep.colorterm == "truecolor" || rep.colorterm == "24bit"})
-	rep.caps = append(rep.caps, capability{"term", "TERM", rep.term, rep.term != ""})
+	rep.caps = append(rep.caps, capability{"truecolour", "truecolour", "COLORTERM=" + client.CleanLine(rep.colorterm), rep.colorterm == "truecolor" || rep.colorterm == "24bit"})
+	rep.caps = append(rep.caps, capability{"term", "TERM", client.CleanLine(rep.term), rep.term != ""})
 	return rep
 }
 
