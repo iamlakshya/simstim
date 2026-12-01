@@ -3,11 +3,7 @@
 package gvisor
 
 import (
-	"archive/tar"
-	"compress/bzip2"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +16,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/procrun"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
@@ -179,7 +176,7 @@ func installFromTarballWithPin(ctx context.Context, tarballPath, destDir string,
 		return err
 	}
 
-	unlock, err := procrun.LockFile(ctx, filepath.Join(parent, ".gvisor-install.lock"), true)
+	unlock, err := wall.LockFile(ctx, filepath.Join(parent, ".gvisor-install.lock"), true)
 	if err != nil {
 		return err
 	}
@@ -226,91 +223,28 @@ func installFromTarballWithPin(ctx context.Context, tarballPath, destDir string,
 	return nil
 }
 
-type ctxReader struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (c ctxReader) Read(p []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
-		return 0, err
-	}
-	n, err := c.r.Read(p)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return n, io.EOF
-		}
-		return n, fmt.Errorf("read gVisor archive: %w", err)
-	}
-	return n, nil
-}
-
 func extractAllowlistedTarBZ2(ctx context.Context, tarballPath, stageDir string, want map[string]string) error {
-	f, err := os.Open(tarballPath)
-	if err != nil {
-		return fmt.Errorf("open gVisor archive: %w", err)
-	}
-	defer f.Close()
-
-	tr := tar.NewReader(bzip2.NewReader(ctxReader{ctx: ctx, r: f}))
-	extracted := map[string]bool{}
-	for {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("extract gVisor archive cancelled: %w", err)
-		}
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("read gVisor archive: %w", err)
-		}
-		clean := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(hdr.Name)), "./")
-		wantDigest, ok := want[clean]
+	required := wallpins.GVisorRequiredBinaries()
+	members := make([]supply.TarMemberSpec, 0, len(required))
+	for _, rel := range required {
+		digest, ok := want[rel]
 		if !ok {
-			continue
+			return fmt.Errorf("gvisor: missing pinned digest for required binary %s. Try: update the pinned gVisor release table", rel)
 		}
-		if hdr.Typeflag != tar.TypeReg {
-			return fmt.Errorf("gvisor: archive entry %s is not a regular file", clean)
+		members = append(members, supply.TarMemberSpec{
+			Name:      rel,
+			DstPath:   filepath.Join(stageDir, filepath.FromSlash(rel)),
+			Mode:      0o700,
+			ExactSize: -1,
+			MaxSize:   maxBinaryBytes,
+			WantSHA:   digest,
+		})
+	}
+	if err := supply.ExtractVerifiedTarMembers(ctx, tarballPath, "tar.bz2", members); err != nil {
+		if errors.Is(err, supply.ErrArchiveDigestMismatch) {
+			return fmt.Errorf("gvisor: %w: %v", ErrDigestMismatch, err)
 		}
-		if err := writeVerifiedEntry(ctx, stageDir, clean, tr, wantDigest); err != nil {
-			return err
-		}
-		extracted[clean] = true
-	}
-	for _, rel := range wallpins.GVisorRequiredBinaries() {
-		if !extracted[rel] {
-			return fmt.Errorf("gvisor: archive missing required binary %s", rel)
-		}
-	}
-	return nil
-}
-
-func writeVerifiedEntry(ctx context.Context, stageDir, rel string, r io.Reader, wantDigest string) error {
-	dest := filepath.Join(stageDir, filepath.FromSlash(rel))
-	if err := paths.EnsurePrivateDir(filepath.Dir(dest)); err != nil {
-		return err
-	}
-	out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700) //nolint:gosec // G304: rel is from fixed allowlist inside stageDir
-	if err != nil {
-		return fmt.Errorf("create %s: %w", rel, err)
-	}
-	h := sha256.New()
-	limited := io.LimitReader(ctxReader{ctx: ctx, r: r}, maxBinaryBytes+1)
-	n, copyErr := io.Copy(io.MultiWriter(out, h), limited)
-	closeErr := out.Close()
-	if copyErr != nil {
-		return fmt.Errorf("extract %s: %w", rel, copyErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close %s: %w", rel, closeErr)
-	}
-	if n > maxBinaryBytes {
-		return fmt.Errorf("gvisor: extracted binary %s exceeds size limit", rel)
-	}
-	got := hex.EncodeToString(h.Sum(nil))
-	if got != wantDigest {
-		return fmt.Errorf("gvisor: %w for %s (got %s, want %s)", ErrDigestMismatch, rel, got, wantDigest)
+		return fmt.Errorf("gvisor: %w", err)
 	}
 	return nil
 }
@@ -375,7 +309,7 @@ func writeRuntimeReceipt(runtimeRoot string, pin RuntimePin) error {
 		TarballSHA256: pin.TarballSHA256,
 		Binaries:      pin.Binaries,
 	}
-	if err := procrun.WriteJSONAtomic(runtimeRoot, RuntimeArtifactName+".json", doc, 0o600); err != nil {
+	if err := wall.WriteJSONAtomic(filepath.Join(runtimeRoot, RuntimeArtifactName+".json"), doc, 0o600); err != nil {
 		return fmt.Errorf("write gVisor receipt: %w", err)
 	}
 	return nil

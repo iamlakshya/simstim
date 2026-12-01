@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/wall/procrun"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -148,7 +148,7 @@ func TestInstallFromTarballAtomicLockRetainAndCancel(t *testing.T) {
 	// While the install lock is held by another process/caller, a concurrent
 	// install respects its context deadline instead of racing dest.
 	if runtime.GOOS != "windows" {
-		unlock, err := procrun.LockFile(context.Background(), filepath.Join(parent, ".gvisor-install.lock"), true)
+		unlock, err := wall.LockFile(context.Background(), filepath.Join(parent, ".gvisor-install.lock"), true)
 		if err != nil {
 			t.Fatalf("LockFile: %v", err)
 		}
@@ -159,5 +159,60 @@ func TestInstallFromTarballAtomicLockRetainAndCancel(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("locked install err = %v, want context.DeadlineExceeded", err)
 		}
+	}
+}
+
+func TestExtractAllowlistedTarBZ2EnforcesAggregateEntryLimit(t *testing.T) {
+	bzip2Bin, err := exec.LookPath("bzip2")
+	if err != nil {
+		t.Skip("bzip2 binary not available")
+	}
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	for i := range 10005 {
+		hdr := &tar.Header{
+			Name:     fmt.Sprintf("ignored/%05d.txt", i),
+			Mode:     0o644,
+			Size:     0,
+			Typeflag: tar.TypeReg,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	digests := make(map[string]string)
+	for _, rel := range wallpins.GVisorRequiredBinaries() {
+		body := []byte("bin:" + rel)
+		h := sha256.Sum256(body)
+		digests[rel] = hex.EncodeToString(h[:])
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     rel,
+			Mode:     0o755,
+			Size:     int64(len(body)),
+			Typeflag: tar.TypeReg,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bzip2Bin, "-c")
+	cmd.Stdin = &tarBuf
+	compressed, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("bzip2 compress: %v", err)
+	}
+	tarPath := filepath.Join(t.TempDir(), "many-entries.tar.bz2")
+	if err := os.WriteFile(tarPath, compressed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err = extractAllowlistedTarBZ2(context.Background(), tarPath, t.TempDir(), digests)
+	if err == nil || !strings.Contains(err.Error(), "entries") {
+		t.Fatalf("extractAllowlistedTarBZ2 with 10005 skipped entries = %v, want entry-limit error", err)
 	}
 }

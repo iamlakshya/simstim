@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -55,7 +56,7 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 		HelperExe: spec.Helper,
 		RunDir:    paths.GuestRuntimeDir(spec.ID),
 	}
-	if err := procrun.WriteJSONAtomic(spec.SessionDir, savedSpecName, ns, 0o600); err != nil {
+	if err := wall.WriteJSONAtomic(filepath.Join(spec.SessionDir, savedSpecName), ns, 0o600); err != nil {
 		return nil, fmt.Errorf("save %s: %w. Try: check free space and permissions on the host", savedSpecName, err)
 	}
 	return NewSandbox(ns), nil

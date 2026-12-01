@@ -1,46 +1,64 @@
 package wall
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 )
 
-// WriteFileAtomic writes data to a temporary file beside path with mode perm,
-// syncs and closes it, and atomically renames it over path.
+// WriteFileAtomic writes data to a temporary file beside path inside its
+// parent os.Root with mode perm, syncs and closes it, and atomically renames
+// it over path.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	clean := filepath.Clean(path)
+	dir := filepath.Dir(clean)
+	name := filepath.Base(clean)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return fmt.Errorf("create temp file for %s: %w", path, err)
+		return fmt.Errorf("open %s: %w", dir, err)
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
+	defer root.Close()
+	return WriteRootFileAtomic(root, name, data, perm)
+}
+
+// WriteRootFileAtomic writes data atomically into root/name using a random
+// sibling temp file, explicit Chmod(perm), Sync, Close and Rename.
+func WriteRootFileAtomic(root *os.Root, name string, data []byte, perm os.FileMode) error {
+	var randBuf [8]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		return fmt.Errorf("generate temp name for %s: %w", name, err)
+	}
+	tmp := "." + name + "." + hex.EncodeToString(randBuf[:]) + ".tmp"
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		return fmt.Errorf("create temp file for %s: %w", name, err)
+	}
+	committed := false
 	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
+		if !committed {
+			_ = f.Close()
+			_ = root.Remove(tmp)
 		}
 	}()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp file for %s: %w", path, err)
+	if err := f.Chmod(perm); err != nil {
+		return fmt.Errorf("chmod temp file for %s: %w", name, err)
 	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp file for %s: %w", path, err)
+	if _, err := f.Write(data); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp file for %s: %w", path, err)
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("sync %s: %w", name, err)
 	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp file for %s: %w", path, err)
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", name, err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("rename %s: %w", path, err)
+	if err := root.Rename(tmp, name); err != nil {
+		return fmt.Errorf("commit %s: %w", name, err)
 	}
-	cleanup = false
+	committed = true
 	return nil
 }
 

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 func TestProcessGuardReapsAndBlocksPostExitSignals(t *testing.T) {
@@ -60,7 +62,7 @@ func TestWriteAndReadJSONAtomic(t *testing.T) {
 		N    int    `json:"n"`
 	}
 	want := payload{Name: "alpha", N: 42}
-	if err := WriteJSONAtomic(dir, "spec.json", want, 0o600); err != nil {
+	if err := wall.WriteJSONAtomic(filepath.Join(dir, "spec.json"), want, 0o600); err != nil {
 		t.Fatalf("WriteJSONAtomic: %v", err)
 	}
 	var got payload

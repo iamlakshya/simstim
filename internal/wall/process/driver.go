@@ -2,6 +2,7 @@ package process
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/guestenv"
@@ -31,7 +32,7 @@ func prepareDriver(wspec wall.Spec) (wall.Sandbox, error) {
 	if _, err := BuildPlan(ps); err != nil {
 		return nil, err
 	}
-	if err := procrun.WriteJSONAtomic(wspec.SessionDir, savedSpecName, ps, 0o600); err != nil {
+	if err := wall.WriteJSONAtomic(filepath.Join(wspec.SessionDir, savedSpecName), ps, 0o600); err != nil {
 		return nil, fmt.Errorf("save process wall spec: %w", err)
 	}
 	return NewSandbox(ps), nil

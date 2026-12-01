@@ -34,7 +34,7 @@ func prepareDriver(wspec wall.Spec) (wall.Sandbox, error) {
 	if _, err := BuildBundlePlan(bundleDir, gs); err != nil {
 		return nil, err
 	}
-	if err := procrun.WriteJSONAtomic(wspec.SessionDir, savedSpecName, gs, 0o600); err != nil {
+	if err := wall.WriteJSONAtomic(filepath.Join(wspec.SessionDir, savedSpecName), gs, 0o600); err != nil {
 		return nil, fmt.Errorf("save gvisor wall spec: %w", err)
 	}
 	return NewSandbox(gs), nil
