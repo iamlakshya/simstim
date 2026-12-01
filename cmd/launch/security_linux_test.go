@@ -467,17 +467,140 @@ func TestCgroupAndProcVacancyChecksFailClosed(t *testing.T) {
 	// A cgroup directory missing both cgroup.procs and cgroup.events must fail
 	// closed (vacant=false) rather than treating read errors as vacant.
 	emptyDir := t.TempDir()
-	_, ino, ok := osRuntimeOps{}.StatDevIno(emptyDir)
+	dev, ino, ok := osRuntimeOps{}.StatDevIno(emptyDir)
 	if !ok {
 		t.Fatal("StatDevIno failed on temp dir")
 	}
-	if vacant, reason := (osRuntimeOps{}).CheckCgroupVacancy(emptyDir, ino); vacant || !strings.Contains(reason, "cannot verify cgroup vacancy") {
+	if vacant, reason := (osRuntimeOps{}).CheckCgroupVacancy(emptyDir, dev, ino); vacant || !strings.Contains(reason, "cannot verify cgroup vacancy") {
 		t.Fatalf("CheckCgroupVacancy(unreadable cgroup) = (%v, %q), want (false, cannot verify cgroup vacancy)", vacant, reason)
+	}
+
+	// Empty cgroup.procs with missing cgroup.events MUST fail closed because
+	// cgroup.procs is non-recursive and descendants may still hold processes.
+	if err := os.WriteFile(filepath.Join(emptyDir, "cgroup.procs"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if vacant, reason := (osRuntimeOps{}).CheckCgroupVacancy(emptyDir, dev, ino); vacant || !strings.Contains(reason, "cgroup.events") {
+		t.Fatalf("CheckCgroupVacancy(procs only, missing events) = (%v, %q), want fail-closed on cgroup.events", vacant, reason)
+	}
+
+	// cgroup.events without an explicit "populated 0" line must fail closed.
+	if err := os.WriteFile(filepath.Join(emptyDir, "cgroup.events"), []byte("frozen 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if vacant, reason := (osRuntimeOps{}).CheckCgroupVacancy(emptyDir, dev, ino); vacant || !strings.Contains(reason, "populated 0") {
+		t.Fatalf("CheckCgroupVacancy(events missing populated 0) = (%v, %q), want fail-closed", vacant, reason)
+	}
+
+	// Symlinked cgroup.events inside the directory must be rejected by O_NOFOLLOW.
+	realEvents := filepath.Join(t.TempDir(), "real.events")
+	if err := os.WriteFile(realEvents, []byte("populated 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(emptyDir, "cgroup.events"))
+	if err := os.Symlink(realEvents, filepath.Join(emptyDir, "cgroup.events")); err != nil {
+		t.Fatal(err)
+	}
+	if vacant, _ := (osRuntimeOps{}).CheckCgroupVacancy(emptyDir, dev, ino); vacant {
+		t.Fatal("CheckCgroupVacancy followed symlinked cgroup.events")
+	}
+
+	// Valid empty cgroup.procs + "populated 0" cgroup.events passes only when
+	// both dev and ino match.
+	_ = os.Remove(filepath.Join(emptyDir, "cgroup.events"))
+	if err := os.WriteFile(filepath.Join(emptyDir, "cgroup.events"), []byte("populated 0\nfrozen 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if vacant, reason := (osRuntimeOps{}).CheckCgroupVacancy(emptyDir, dev+1, ino); vacant || !strings.Contains(reason, "inode changed") {
+		t.Fatalf("CheckCgroupVacancy(dev mismatch) = (%v, %q), want identity mismatch", vacant, reason)
+	}
+	if vacant, reason := (osRuntimeOps{}).CheckCgroupVacancy(emptyDir, dev, ino); !vacant {
+		t.Fatalf("CheckCgroupVacancy(vacant cgroup) = (%v, %q), want (true, \"\")", vacant, reason)
+	}
+
+	// Symlinked cgroup directory path must be refused by O_NOFOLLOW.
+	symCg := filepath.Join(t.TempDir(), "sym-cg")
+	if err := os.Symlink(emptyDir, symCg); err != nil {
+		t.Fatal(err)
+	}
+	if vacant, _ := (osRuntimeOps{}).CheckCgroupVacancy(symCg, dev, ino); vacant {
+		t.Fatal("CheckCgroupVacancy followed symlinked cgroup directory")
 	}
 
 	// Unreadable /proc root must return an error instead of an empty PID list.
 	if _, err := findPIDsByUIDInProc(filepath.Join(t.TempDir(), "missing-proc"), 60000, 1); err == nil {
 		t.Fatal("findPIDsByUIDInProc(missing) returned nil error, want fail-closed error")
+	}
+}
+
+func TestSpawnBwrapInCgroupFailsClosedWithoutFallback(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	fakeBin := filepath.Join(t.TempDir(), "fake-bwrap")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n: > "+marker+"\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	logFile, err := os.Create(filepath.Join(t.TempDir(), "vmm.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
+
+	// 1. Missing cgroup descriptor with non-empty cgPath must fail closed.
+	if _, err := spawnBwrapInCgroup(fakeBin, nil, devNull, logFile, nil, nil, "/fake/cg", nil); err == nil {
+		t.Fatal("spawnBwrapInCgroup accepted nil cgFile with non-empty cgPath")
+	}
+
+	// 2. Passing a non-cgroup directory FD causes CLONE_INTO_CGROUP to fail;
+	// spawnBwrapInCgroup must fail closed instead of retrying without UseCgroupFD.
+	notACgroup := t.TempDir()
+	cgFD, err := os.OpenFile(notACgroup, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cgFD.Close()
+	if _, err := spawnBwrapInCgroup(fakeBin, nil, devNull, logFile, nil, nil, notACgroup, cgFD); err == nil {
+		t.Fatal("spawnBwrapInCgroup fell back to spawning without CLONE_INTO_CGROUP")
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("fake bwrap executed despite CLONE_INTO_CGROUP failure (marker stat=%v)", err)
+	}
+}
+
+func TestKillSlotProcessesFallsBackToPIDFDOnKillAllError(t *testing.T) {
+	remaining := map[int]bool{4242: true, 4243: true}
+	var killed []int
+	killAllCalls := 0
+	err := killSlotProcessesLoop(
+		"test-s00", 60000, 1,
+		func() error {
+			killAllCalls++
+			return errors.New("EAGAIN: RLIMIT_NPROC exceeded")
+		},
+		func(pid, wantUID int) {
+			if wantUID == 60000 {
+				killed = append(killed, pid)
+				delete(remaining, pid)
+			}
+		},
+		func(_, _ int) ([]int, error) {
+			var out []int
+			for p := range remaining {
+				out = append(out, p)
+			}
+			return out, nil
+		},
+		func(time.Duration) {},
+	)
+	if err != nil {
+		t.Fatalf("killSlotProcessesLoop with failing killAll: %v", err)
+	}
+	if killAllCalls != 1 || len(killed) != 2 {
+		t.Fatalf("killAllCalls=%d killed=%v, want 1 killAll attempt and 2 pidfd fallback kills", killAllCalls, killed)
 	}
 }
 

@@ -56,6 +56,7 @@ type slotRecord struct {
 	SlotGID          int    `json:"slot_gid,omitempty"`
 	PID              int    `json:"pid,omitempty"`
 	Cgroup           string `json:"cgroup,omitempty"`
+	CgroupDev        uint64 `json:"cgroup_dev,omitempty"`
 	CgroupIno        uint64 `json:"cgroup_ino,omitempty"`
 	BootID           string `json:"boot_id,omitempty"`
 	Vacated          bool   `json:"vacated,omitempty"`
@@ -239,11 +240,11 @@ func tryAcquireOneSlot(cfg Config, slotsRoot *os.Root, idx int, curBoot string, 
 	}
 
 	var prevCg string
-	var prevIno uint64
+	var prevDev, prevIno uint64
 	if hasPrev && curBoot != "" && prev.BootID == curBoot {
-		prevCg, prevIno = prev.Cgroup, prev.CgroupIno
+		prevCg, prevDev, prevIno = prev.Cgroup, prev.CgroupDev, prev.CgroupIno
 	}
-	if kerr := ops.KillSlotProcesses(slotName, acct.UID, acct.GID, prevCg, prevIno); kerr != nil {
+	if kerr := ops.KillSlotProcesses(slotName, acct.UID, acct.GID, prevCg, prevDev, prevIno); kerr != nil {
 		releaseBoth()
 		return slotAttempt{fatal: &slotAcquireError{code: "launcher_refused", msg: kerr.Error()}}
 	}
@@ -252,13 +253,14 @@ func tryAcquireOneSlot(cfg Config, slotsRoot *os.Root, idx int, curBoot string, 
 		prev.OwnerUID = 0
 		prev.PID = 0
 		prev.Cgroup = ""
+		prev.CgroupDev = 0
 		prev.CgroupIno = 0
 		prev.Vacated = true
 		if werr := writeSlotRecord(slotsRoot, idx, prev, ops); werr != nil {
 			releaseBoth()
 			return slotAttempt{skipRefusal: werr.Error()}
 		}
-		ops.RemoveCgroup(prevCg, prevIno)
+		ops.RemoveCgroup(prevCg, prevDev, prevIno)
 	}
 
 	return slotAttempt{
@@ -293,7 +295,7 @@ func checkSlotRecordVacancy(slotsRoot *os.Root, idx int, slotName, curBoot strin
 	// check of the previous allocation's same root-created cgroup and current
 	// kernel boot identity. A missing or changed object is quarantined.
 	if hasPrev && !prev.Vacated && prev.Cgroup != "" && curBoot != "" && prev.BootID == curBoot {
-		if vacant, reason := ops.CheckCgroupVacancy(prev.Cgroup, prev.CgroupIno); !vacant {
+		if vacant, reason := ops.CheckCgroupVacancy(prev.Cgroup, prev.CgroupDev, prev.CgroupIno); !vacant {
 			prev.Quarantined = true
 			prev.QuarantineReason = reason
 			_ = writeSlotRecord(slotsRoot, idx, prev, ops)
@@ -358,11 +360,12 @@ func markSlotVacated(slotsRoot *os.Root, idx int, sessionID, bootID string, ops 
 	if !ok || rec.Session != sessionID {
 		return nil
 	}
-	cgPath, cgIno, recBoot := rec.Cgroup, rec.CgroupIno, rec.BootID
+	cgPath, cgDev, cgIno, recBoot := rec.Cgroup, rec.CgroupDev, rec.CgroupIno, rec.BootID
 	rec.Session = ""
 	rec.OwnerUID = 0
 	rec.PID = 0
 	rec.Cgroup = ""
+	rec.CgroupDev = 0
 	rec.CgroupIno = 0
 	rec.Vacated = true
 	// Commit the vacated slot record BEFORE removing the verified cgroup so a
@@ -372,7 +375,7 @@ func markSlotVacated(slotsRoot *os.Root, idx int, sessionID, bootID string, ops 
 	}
 	cleanupSlotRunConfig(slotsRoot, idx)
 	if cgPath != "" && (bootID == "" || recBoot == "" || recBoot == bootID) {
-		ops.RemoveCgroup(cgPath, cgIno)
+		ops.RemoveCgroup(cgPath, cgDev, cgIno)
 	}
 	return nil
 }

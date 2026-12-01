@@ -25,14 +25,14 @@ func (stubRuntimeOps) LookupSlot(string) (slotAccount, error) {
 	return slotAccount{}, errors.New("slot launcher requires Linux")
 }
 func (stubRuntimeOps) BootID() string { return "" }
-func (stubRuntimeOps) EnsureSubCgroup(string, string) (string, uint64, error) {
-	return "", 0, errors.New("slot launcher requires Linux")
+func (stubRuntimeOps) EnsureSubCgroup(string, string) (string, uint64, uint64, error) {
+	return "", 0, 0, errors.New("slot launcher requires Linux")
 }
-func (stubRuntimeOps) CheckCgroupVacancy(string, uint64) (bool, string) {
+func (stubRuntimeOps) CheckCgroupVacancy(string, uint64, uint64) (bool, string) {
 	return false, "slot launcher requires Linux"
 }
-func (stubRuntimeOps) RemoveCgroup(string, uint64) {}
-func (stubRuntimeOps) KillSlotProcesses(string, int, int, string, uint64) error {
+func (stubRuntimeOps) RemoveCgroup(string, uint64, uint64) {}
+func (stubRuntimeOps) KillSlotProcesses(string, int, int, string, uint64, uint64) error {
 	return errors.New("slot launcher requires Linux")
 }
 func (stubRuntimeOps) StartJailedVMM(vmmLaunchParams, *slotLease) (int, error) {

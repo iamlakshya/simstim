@@ -155,8 +155,12 @@ func (o osRuntimeOps) StartJailedVMM(params vmmLaunchParams, lease *slotLease) (
 	}
 	defer devNull.Close()
 
-	cgFile := openCgroupDirFD(params.CgroupPath)
-	if cgFile != nil {
+	var cgFile *os.File
+	if params.CgroupPath != "" {
+		cgFile, _, _, err = openVerifiedCgroupDir(params.CgroupPath, params.CgroupDev, params.CgroupIno, true)
+		if err != nil {
+			return 0, fmt.Errorf("open verified slot cgroup: %w", err)
+		}
 		defer cgFile.Close()
 	}
 
@@ -205,66 +209,43 @@ func prepareSlotBwrapWithSeccomp(spec jail.Spec) ([]string, *os.File, error) {
 	return inserted, memf, nil
 }
 
-func openCgroupDirFD(cgPath string) *os.File {
-	if cgPath == "" {
-		return nil
-	}
-	f, err := os.OpenFile(cgPath, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return nil
-	}
-	return f
-}
-
 func spawnBwrapInCgroup(
 	bwrapPath string, bwrapArgs []string,
 	devNull, logFile *os.File, extraFiles []*os.File,
 	cred *syscall.Credential, cgPath string, cgFile *os.File,
 ) (int, error) {
-	makeCmd := func(useCgroupFD bool) *exec.Cmd {
-		// VMM intentionally outlives the short-lived launcher process.
-		c := exec.CommandContext(context.Background(), bwrapPath, bwrapArgs...)
-		c.Stdin = devNull
-		c.Stdout = logFile
-		c.Stderr = logFile
-		c.ExtraFiles = extraFiles
-		attr := &syscall.SysProcAttr{
-			Setsid:     true,
-			Credential: cred,
-		}
-		if useCgroupFD && cgFile != nil {
-			attr.UseCgroupFD = true
-			attr.CgroupFD = int(cgFile.Fd())
-		}
-		c.SysProcAttr = attr
-		return c
+	if cgPath != "" && cgFile == nil {
+		return 0, fmt.Errorf("missing verified cgroup descriptor for %s", cgPath)
 	}
+	// VMM intentionally outlives the short-lived launcher process.
+	cmd := exec.CommandContext(context.Background(), bwrapPath, bwrapArgs...)
+	cmd.Stdin = devNull
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.ExtraFiles = extraFiles
+	attr := &syscall.SysProcAttr{
+		Setsid:     true,
+		Credential: cred,
+	}
+	if cgFile != nil {
+		attr.UseCgroupFD = true
+		attr.CgroupFD = int(cgFile.Fd())
+	}
+	cmd.SysProcAttr = attr
 
 	// Set umask 0007 so VMM sockets inside the 02770 slot:callerGID session
 	// directory inherit group read/write for the login user's supervisor
 	// (isolation spec 21.9).
 	prevUmask := syscall.Umask(0o007)
-	cmd := makeCmd(cgFile != nil)
 	startErr := cmd.Start()
-	usedCgroupFD := cgFile != nil && startErr == nil
-	if startErr != nil && cgFile != nil {
-		// Retry without CLONE_INTO_CGROUP on kernels older than 5.7, then move
-		// the child PID into cgroup.procs immediately.
-		cmd = makeCmd(false)
-		startErr = cmd.Start()
-	}
 	syscall.Umask(prevUmask)
 	if startErr != nil {
+		if cgPath != "" {
+			return 0, fmt.Errorf("start jailed vmm in cgroup %s (CLONE_INTO_CGROUP): %w", cgPath, startErr)
+		}
 		return 0, fmt.Errorf("start jailed vmm: %w", startErr)
 	}
 	pid := cmd.Process.Pid
-	if cgPath != "" && !usedCgroupFD {
-		if werr := os.WriteFile(filepath.Join(cgPath, "cgroup.procs"), []byte(strconv.Itoa(pid)), 0o200); werr != nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-			return 0, fmt.Errorf("place jailed vmm in slot cgroup %s: %w", cgPath, werr)
-		}
-	}
 	_ = cmd.Process.Release()
 	return pid, nil
 }

@@ -22,6 +22,7 @@ type sessionRecord struct {
 	SlotGID   int      `json:"slot_gid,omitempty"`
 	PID       int      `json:"pid,omitempty"`
 	Cgroup    string   `json:"cgroup,omitempty"`
+	CgroupDev uint64   `json:"cgroup_dev,omitempty"`
 	CgroupIno uint64   `json:"cgroup_ino,omitempty"`
 	BootID    string   `json:"boot_id,omitempty"`
 	Digests   []string `json:"digests,omitempty"`

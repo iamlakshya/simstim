@@ -127,18 +127,18 @@ func (f *fakeRuntimeOps) LookupSlot(name string) (slotAccount, error) {
 	return slotAccount{Name: name, UID: 60000 + idx, GID: 60000 + idx}, nil
 }
 func (f *fakeRuntimeOps) BootID() string { return f.bootID }
-func (f *fakeRuntimeOps) EnsureSubCgroup(slotName, sessionID string) (string, uint64, error) {
+func (f *fakeRuntimeOps) EnsureSubCgroup(slotName, sessionID string) (string, uint64, uint64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.ensureCgErr != nil {
-		return "", 0, f.ensureCgErr
+		return "", 0, 0, f.ensureCgErr
 	}
 	f.nextCgIno++
 	p := "/fake/cgroup/" + slotName + "-" + sessionID
 	f.cgroups[p] = f.nextCgIno
-	return p, f.nextCgIno, nil
+	return p, 1, f.nextCgIno, nil
 }
-func (f *fakeRuntimeOps) CheckCgroupVacancy(cgroupPath string, wantIno uint64) (bool, string) {
+func (f *fakeRuntimeOps) CheckCgroupVacancy(cgroupPath string, _, wantIno uint64) (bool, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if reason, bad := f.vacancyFail[cgroupPath]; bad {
@@ -153,12 +153,12 @@ func (f *fakeRuntimeOps) CheckCgroupVacancy(cgroupPath string, wantIno uint64) (
 	}
 	return true, ""
 }
-func (f *fakeRuntimeOps) RemoveCgroup(cgroupPath string, _ uint64) {
+func (f *fakeRuntimeOps) RemoveCgroup(cgroupPath string, _, _ uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.cgroups, cgroupPath)
 }
-func (f *fakeRuntimeOps) KillSlotProcesses(slotName string, _, _ int, _ string, _ uint64) error {
+func (f *fakeRuntimeOps) KillSlotProcesses(slotName string, _, _ int, _ string, _, _ uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if reason, bad := f.killFail[slotName]; bad {

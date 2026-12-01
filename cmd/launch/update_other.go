@@ -12,7 +12,7 @@ type fileIdentity struct {
 	ino uint64
 }
 
-func statFileIdentity(string, bool) (fileIdentity, bool)        { return fileIdentity{}, false }
+func statFileIdentity(string, bool) (fileIdentity, bool)         { return fileIdentity{}, false }
 func statRootFileIdentity(*os.Root, string) (fileIdentity, bool) { return fileIdentity{}, false }
-func flockDirWithDeadline(*os.File, time.Time) error            { return nil }
-func unlockDir(*os.File)                                        {}
+func flockDirWithDeadline(*os.File, time.Time) error             { return nil }
+func unlockDir(*os.File)                                         {}

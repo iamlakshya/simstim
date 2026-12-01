@@ -41,6 +41,8 @@ type vmmLaunchParams struct {
 	DiskPath   string
 	ConfigPath string
 	CgroupPath string
+	CgroupDev  uint64
+	CgroupIno  uint64
 	Req        startRequest
 }
 
@@ -54,10 +56,10 @@ type runtimeOps interface {
 	StatDevIno(path string) (dev, ino uint64, ok bool)
 	LookupSlot(name string) (slotAccount, error)
 	BootID() string
-	EnsureSubCgroup(slotName, sessionID string) (path string, ino uint64, err error)
-	CheckCgroupVacancy(cgroupPath string, wantIno uint64) (vacant bool, reason string)
-	RemoveCgroup(cgroupPath string, wantIno uint64)
-	KillSlotProcesses(slotName string, uid, gid int, cgroupPath string, cgroupIno uint64) error
+	EnsureSubCgroup(slotName, sessionID string) (path string, dev, ino uint64, err error)
+	CheckCgroupVacancy(cgroupPath string, wantDev, wantIno uint64) (vacant bool, reason string)
+	RemoveCgroup(cgroupPath string, wantDev, wantIno uint64)
+	KillSlotProcesses(slotName string, uid, gid int, cgroupPath string, cgroupDev, cgroupIno uint64) error
 	StartJailedVMM(params vmmLaunchParams, lease *slotLease) (pid int, err error)
 	ChownFile(f *os.File, uid, gid int) error
 	CloneOrCopy(src, dst *os.File) error

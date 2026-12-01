@@ -72,7 +72,7 @@ func handleStart(cfg Config, req startRequest) response {
 	}
 
 	bootID := ops.BootID()
-	cgPath, cgIno, err := ops.EnsureSubCgroup(lease.acct.Name, req.Session)
+	cgPath, cgDev, cgIno, err := ops.EnsureSubCgroup(lease.acct.Name, req.Session)
 	if err != nil {
 		return errCodeResp("launcher_refused", fmt.Sprintf("create slot cgroup: %v", err))
 	}
@@ -101,6 +101,8 @@ func handleStart(cfg Config, req startRequest) response {
 		DiskPath:   diskPath,
 		ConfigPath: filepath.Join(slotsDir, slotRunDirName(lease.index), configName),
 		CgroupPath: cgPath,
+		CgroupDev:  cgDev,
+		CgroupIno:  cgIno,
 		Req:        req,
 	}
 
@@ -108,7 +110,7 @@ func handleStart(cfg Config, req startRequest) response {
 	// allocation record for ADR 0043's vacancy/quarantine check.
 	slotsRoot, err := os.OpenRoot(slotsDir)
 	if err != nil {
-		ops.RemoveCgroup(cgPath, cgIno)
+		ops.RemoveCgroup(cgPath, cgDev, cgIno)
 		return errResp(fmt.Sprintf("open slots dir: %v", err))
 	}
 	defer slotsRoot.Close()
@@ -121,11 +123,12 @@ func handleStart(cfg Config, req startRequest) response {
 		SlotUID:   lease.acct.UID,
 		SlotGID:   lease.acct.GID,
 		Cgroup:    cgPath,
+		CgroupDev: cgDev,
 		CgroupIno: cgIno,
 		BootID:    bootID,
 	}
 	if err := writeSlotRecord(slotsRoot, lease.index, srec, ops); err != nil {
-		ops.RemoveCgroup(cgPath, cgIno)
+		ops.RemoveCgroup(cgPath, cgDev, cgIno)
 		return errResp(fmt.Sprintf("write slot record: %v", err))
 	}
 
@@ -150,6 +153,7 @@ func handleStart(cfg Config, req startRequest) response {
 		SlotGID:   lease.acct.GID,
 		PID:       pid,
 		Cgroup:    cgPath,
+		CgroupDev: cgDev,
 		CgroupIno: cgIno,
 		BootID:    bootID,
 		Digests:   digests,
@@ -169,10 +173,10 @@ func handleStart(cfg Config, req startRequest) response {
 }
 
 func abortStartedSlot(slotsRoot *os.Root, lease *slotLease, srec slotRecord, ops runtimeOps) {
-	kerr := ops.KillSlotProcesses(lease.acct.Name, lease.acct.UID, lease.acct.GID, srec.Cgroup, srec.CgroupIno)
+	kerr := ops.KillSlotProcesses(lease.acct.Name, lease.acct.UID, lease.acct.GID, srec.Cgroup, srec.CgroupDev, srec.CgroupIno)
 	vacant, reason := true, ""
 	if srec.Cgroup != "" {
-		vacant, reason = ops.CheckCgroupVacancy(srec.Cgroup, srec.CgroupIno)
+		vacant, reason = ops.CheckCgroupVacancy(srec.Cgroup, srec.CgroupDev, srec.CgroupIno)
 	}
 	if kerr != nil || !vacant {
 		srec.Quarantined = true
@@ -185,16 +189,17 @@ func abortStartedSlot(slotsRoot *os.Root, lease *slotLease, srec slotRecord, ops
 		_ = writeSlotRecord(slotsRoot, lease.index, srec, ops)
 		return
 	}
-	cgPath, cgIno := srec.Cgroup, srec.CgroupIno
+	cgPath, cgDev, cgIno := srec.Cgroup, srec.CgroupDev, srec.CgroupIno
 	srec.Session = ""
 	srec.OwnerUID = 0
 	srec.PID = 0
 	srec.Cgroup = ""
+	srec.CgroupDev = 0
 	srec.CgroupIno = 0
 	srec.Vacated = true
 	if err := writeSlotRecord(slotsRoot, lease.index, srec, ops); err == nil {
 		cleanupSlotRunConfig(slotsRoot, lease.index)
-		ops.RemoveCgroup(cgPath, cgIno)
+		ops.RemoveCgroup(cgPath, cgDev, cgIno)
 	}
 }
 
@@ -357,6 +362,7 @@ func stopSessionSlot(rec *sessionRecord, slotsDir string, lockTimeout time.Durat
 	rec.SlotGID = 0
 	rec.PID = 0
 	rec.Cgroup = ""
+	rec.CgroupDev = 0
 	rec.CgroupIno = 0
 	return nil
 }
@@ -389,9 +395,9 @@ func stopOwnedSlotLocked(rec *sessionRecord, slotsDir string, lockTimeout time.D
 	}
 	slotUID, slotGID := resolveSlotIDsForStop(rec, srec, ops)
 	curBoot := ops.BootID()
-	cgPath, cgIno := activeBootCgroup(rec, curBoot)
+	cgPath, cgDev, cgIno := activeBootCgroup(rec, curBoot)
 	if slotUID > 0 {
-		if err := ops.KillSlotProcesses(rec.Slot, slotUID, slotGID, cgPath, cgIno); err != nil {
+		if err := ops.KillSlotProcesses(rec.Slot, slotUID, slotGID, cgPath, cgDev, cgIno); err != nil {
 			srec.Quarantined = true
 			srec.Vacated = false
 			srec.QuarantineReason = err.Error()
@@ -400,7 +406,7 @@ func stopOwnedSlotLocked(rec *sessionRecord, slotsDir string, lockTimeout time.D
 		}
 	}
 	if cgPath != "" {
-		if vacant, reason := ops.CheckCgroupVacancy(cgPath, cgIno); !vacant {
+		if vacant, reason := ops.CheckCgroupVacancy(cgPath, cgDev, cgIno); !vacant {
 			srec.Quarantined = true
 			srec.Vacated = false
 			srec.QuarantineReason = reason
@@ -435,11 +441,11 @@ func resolveSlotIDsForStop(rec *sessionRecord, srec slotRecord, ops runtimeOps) 
 	return uid, gid
 }
 
-func activeBootCgroup(rec *sessionRecord, curBoot string) (string, uint64) {
+func activeBootCgroup(rec *sessionRecord, curBoot string) (string, uint64, uint64) {
 	if curBoot == "" || rec.BootID == "" || rec.BootID == curBoot {
-		return rec.Cgroup, rec.CgroupIno
+		return rec.Cgroup, rec.CgroupDev, rec.CgroupIno
 	}
-	return "", 0
+	return "", 0, 0
 }
 
 func sessionSlotStillRunning(slotsDir string, idx int, sessionID string, ops runtimeOps) bool {
