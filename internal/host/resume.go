@@ -309,7 +309,8 @@ func killHolder(pid int) bool {
 
 // waitGone waits until the process pid has exited, for timeout at most. It
 // reaps the process when it is a child of this one, since a child that is
-// not reaped still answers kill(pid, 0). It reports whether it is gone.
+// not reaped still answers kill(pid, 0). When pid is a zombie owned by another
+// parent, it also counts as exited because the process has already terminated.
 func waitGone(pid int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	wait := 10 * time.Millisecond
@@ -318,7 +319,7 @@ func waitGone(pid int, timeout time.Duration) bool {
 		if p, _ := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil); p == pid {
 			return true
 		}
-		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) || processIsZombie(pid) {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -329,6 +330,26 @@ func waitGone(pid int, timeout time.Duration) bool {
 			wait *= 2
 		}
 	}
+}
+
+// processIsZombie reports whether pid is in Linux zombie or dead state in
+// /proc/<pid>/stat, meaning it has already exited and is only awaiting waitpid
+// from its parent.
+func processIsZombie(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return false
+	}
+	s := string(b)
+	rparen := strings.LastIndexByte(s, ')')
+	if rparen < 0 || rparen+2 >= len(s) {
+		return false
+	}
+	state := s[rparen+2]
+	return state == 'Z' || state == 'X' || state == 'x'
 }
 
 // stopUnit stops a session's unit, with every process in it. On Linux it uses

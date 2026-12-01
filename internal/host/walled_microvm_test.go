@@ -90,12 +90,12 @@ func TestMicroVMLazyRestoreAfterReboot(t *testing.T) {
 	// it cleanly to StateStopped without booting a VMM.
 	mIdle := &Manifest{
 		Schema:  1,
-		ID:      "vmidle01",
+		ID:      "vmidle23",
 		Name:    "idle-vm",
 		Agent:   AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
 		Cwd:     "/work",
 		Limits:  Limits{MemoryMax: 1 << 30, CPUs: 2, DiskMax: chv.DefaultSessionDiskBytes},
-		Run:     Runtime{BootID: "previous-boot-id", HolderPID: 99999, Unit: UnitName("vmidle01")},
+		Run:     Runtime{BootID: "previous-boot-id", HolderPID: 99999, Unit: UnitName("vmidle23")},
 		Status:  Status{State: StateIdle, Since: time.Now().UTC()},
 		Restart: Restart{Policy: "resume", MaxAttempts: 3},
 		Wall:    &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
@@ -107,7 +107,7 @@ func TestMicroVMLazyRestoreAfterReboot(t *testing.T) {
 	// Session 2: explicitly stopped microvm -> stays skipped across reboot.
 	mStopped := &Manifest{
 		Schema:  1,
-		ID:      "vmstop02",
+		ID:      "vmstop24",
 		Name:    "stopped-vm",
 		Agent:   AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
 		Cwd:     "/work",
@@ -126,14 +126,14 @@ func TestMicroVMLazyRestoreAfterReboot(t *testing.T) {
 	for _, r := range results {
 		byID[r.ID] = r
 	}
-	if r := byID["vmidle01"]; r.Action != "stopped" || !strings.Contains(r.Why, "lazy restore") {
-		t.Fatalf("vmidle01 restore = %+v, want Action=stopped lazy restore", r)
+	if r := byID["vmidle23"]; r.Action != "stopped" || !strings.Contains(r.Why, "lazy restore") {
+		t.Fatalf("vmidle23 restore = %+v, want Action=stopped lazy restore", r)
 	}
-	if r := byID["vmstop02"]; r.Action != "skipped" {
-		t.Fatalf("vmstop02 restore = %+v, want Action=skipped", r)
+	if r := byID["vmstop24"]; r.Action != "skipped" {
+		t.Fatalf("vmstop24 restore = %+v, want Action=skipped", r)
 	}
 
-	reloaded, err := LoadManifest("vmidle01")
+	reloaded, err := LoadManifest("vmidle23")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -405,5 +406,38 @@ func TestInstallRestoreUnitAndCleanupPrepareUseSeamAndXDG(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("waitPrepareBoot took %v on corrupt manifest, want fast failure", elapsed)
+	}
+}
+
+func TestProcessIsZombie(t *testing.T) {
+	fakeProc := t.TempDir()
+	oldProc := procRoot
+	procRoot = fakeProc
+	t.Cleanup(func() { procRoot = oldProc })
+
+	cases := []struct {
+		pid  int
+		stat string
+		want bool
+	}{
+		{pid: 101, stat: "101 (host-helper) Z 1 101 101 0 -1\n", want: true},
+		{pid: 102, stat: "102 (proc (with) parens) X 1 102 102 0 -1\n", want: true},
+		{pid: 103, stat: "103 (host-helper) S 1 103 103 0 -1\n", want: false},
+		{pid: 104, stat: "malformed", want: false},
+	}
+	for _, tc := range cases {
+		dir := filepath.Join(fakeProc, strconv.Itoa(tc.pid))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(tc.stat), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := processIsZombie(tc.pid); got != tc.want {
+			t.Errorf("processIsZombie(%d) for %q = %v, want %v", tc.pid, tc.stat, got, tc.want)
+		}
+	}
+	if processIsZombie(0) || processIsZombie(999999) {
+		t.Fatal("processIsZombie returned true for invalid or missing pid")
 	}
 }

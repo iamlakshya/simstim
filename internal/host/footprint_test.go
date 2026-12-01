@@ -16,6 +16,7 @@ import (
 func TestFootprintRecordDeduplicatesAndPreservesInitialBefore(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 
 	if entries, err := LoadFootprint(); err != nil || len(entries) != 0 {
@@ -49,6 +50,7 @@ func TestFootprintRecordDeduplicatesAndPreservesInitialBefore(t *testing.T) {
 func TestDrainMarkBlocksStartsWhilePurgeRuns(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 
 	// Without drain.json, both walled and unwalled pass.
@@ -122,6 +124,7 @@ func TestDrainMarkBlocksStartsWhilePurgeRuns(t *testing.T) {
 func TestUndoFootprintNewestFirstAndSafeTerminfoRemoval(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 
 	// Create two terminfo entries and an unrelated file outside ~/.terminfo.

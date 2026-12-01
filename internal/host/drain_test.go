@@ -146,7 +146,7 @@ func TestDrainAllowsRestoreAndKeepsRunningSession(t *testing.T) {
 	// skipped cleanly rather than refused by drain.
 	m := &Manifest{
 		Schema:    1,
-		ID:        "res11111",
+		ID:        "res22222",
 		Name:      "rebooted",
 		Cwd:       home,
 		Agent:     AgentInfo{Kind: "shell", Argv: []string{"/bin/sh", "-c", "sleep 1"}},
