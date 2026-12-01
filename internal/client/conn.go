@@ -436,6 +436,16 @@ func (c *Conn) Call(ctx context.Context, op string, args any, out any) (err erro
 	}
 }
 
+// HasFeature reports whether the host's helper offers a feature.
+func (c *Conn) HasFeature(name string) bool {
+	for _, f := range c.Features {
+		if f == name {
+			return true
+		}
+	}
+	return false
+}
+
 // Stream returns attach frames.
 func (c *Conn) Stream() <-chan proto.Frame { return c.stream }
 

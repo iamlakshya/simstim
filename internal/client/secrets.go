@@ -77,9 +77,10 @@ func FetchSecrets(ctx context.Context, s Settings, names []string, terminal bool
 	return out, nil
 }
 
-// runSecret runs one secret's command and returns what it printed, less one
-// final line break.
-func runSecret(ctx context.Context, name, command string, terminal bool) (api.Secret, error) {
+// runBoundedShellCommand executes a local shell command with SecretTimeout,
+// WaitDelay, context-carried stdio when allowTerminal is true, and an output
+// cap of limit bytes.
+func runBoundedShellCommand(ctx context.Context, command string, allowTerminal bool, limit int) (out []byte, overflow, timedOut bool, err error) {
 	cctx, cancel := context.WithTimeout(ctx, SecretTimeout)
 	defer cancel()
 	shell := []string{"/bin/sh", "-c", command}
@@ -88,16 +89,51 @@ func runSecret(ctx context.Context, name, command string, terminal bool) (api.Se
 	}
 	cmd := exec.CommandContext(cctx, shell[0], shell[1:]...)
 	var stdout bytes.Buffer
-	cmd.Stdout = &limitWriter{w: &stdout, n: maxSecret}
+	cmd.Stdout = &limitWriter{w: &stdout, n: limit}
 	cmd.Stderr = io.Discard
-	if terminal {
+	if allowTerminal {
 		st := StreamsFrom(ctx)
 		cmd.Stdin, cmd.Stderr = st.In, st.Err
 	}
 	cmd.WaitDelay = time.Second
+	if runErr := cmd.Run(); runErr != nil {
+		return nil, false, cctx.Err() != nil, runErr
+	}
+	if stdout.Len() > limit {
+		return nil, true, false, nil
+	}
+	return stdout.Bytes(), false, false, nil
+}
+
+// SecretFromCommand runs a command line on this machine, such as a keychain
+// read, and returns what it prints, trimmed. The value is never printed: an
+// error says only that the command failed.
+func SecretFromCommand(ctx context.Context, line string) (string, error) {
+	hint := "Run the command by hand, and check that it prints only the token."
+	out, overflow, timedOut, err := runBoundedShellCommand(ctx, line, InputAllowed(ctx), maxSecret)
+	if err != nil {
+		if timedOut {
+			return "", &UserError{Msg: fmt.Sprintf("the token command did not finish in %s", SecretTimeout), Hint: hint, Code: "token_command"}
+		}
+		return "", &UserError{Msg: "the token command failed (" + err.Error() + ")", Hint: hint, Code: "token_command"}
+	}
+	if overflow {
+		return "", &UserError{Msg: "the token command printed more than 64 KiB", Hint: hint, Code: "token_command"}
+	}
+	tok := strings.TrimSpace(string(out))
+	if tok == "" || strings.ContainsAny(tok, "\r\n") || strings.ContainsRune(tok, 0) {
+		return "", &UserError{Msg: "the token command printed nothing, or more than one line", Hint: hint, Code: "token_command"}
+	}
+	return tok, nil
+}
+
+// runSecret runs one secret's command and returns what it printed, less one
+// final line break.
+func runSecret(ctx context.Context, name, command string, terminal bool) (api.Secret, error) {
 	hint := fmt.Sprintf("Run the command of %s from config.toml yourself, to see what it says.", name)
-	if err := cmd.Run(); err != nil {
-		if cctx.Err() != nil {
+	out, overflow, timedOut, err := runBoundedShellCommand(ctx, command, terminal, maxSecret)
+	if err != nil {
+		if timedOut {
 			return "", &UserError{Msg: fmt.Sprintf("the command of the secret %s did not finish in %s", name, SecretTimeout), Hint: hint, Code: "secret_command"}
 		}
 		var ee *exec.ExitError
@@ -106,10 +142,10 @@ func runSecret(ctx context.Context, name, command string, terminal bool) (api.Se
 		}
 		return "", &UserError{Msg: fmt.Sprintf("the command of the secret %s did not run", name), Hint: hint, Code: "secret_command"}
 	}
-	if stdout.Len() > maxSecret {
+	if overflow {
 		return "", &UserError{Msg: fmt.Sprintf("the command of the secret %s printed more than 64 KiB", name), Hint: hint, Code: "secret_command"}
 	}
-	v := strings.TrimSuffix(strings.TrimSuffix(stdout.String(), "\n"), "\r")
+	v := strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r")
 	switch {
 	case v == "":
 		return "", &UserError{Msg: fmt.Sprintf("the command of the secret %s printed nothing", name), Hint: hint, Code: "secret_command"}
