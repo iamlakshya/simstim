@@ -125,22 +125,20 @@ func TestSupervisorGVisorWallEndToEnd(t *testing.T) {
 		if err := m.Save(); err != nil {
 			t.Fatalf("save manifest before cycle: %v", err)
 		}
-		sb := &gvisorSandbox{
-			inner: gvisor.NewSandbox(gvisor.Spec{
-				SessionID:      id,
-				SessionDir:     paths.SessionDir(id),
-				HelperExe:      helperBin,
-				Rootfs:         rfDir,
-				WorkspaceHost:  wsHost,
-				WorkspaceGuest: "/work/myrepo",
-				StateHost:      paths.SessionStateDir(id),
-				StateDirs:      []string{".claude/projects"},
-				ExtraRO:        []gvisor.Mount{{Source: hostCanarySock, Dest: "/opt/agents/canary.sock", ReadOnly: true}},
-				GuestPATH:      "/usr/local/bin:/usr/bin:/bin",
-				ExtraEnv:       []string{brand.Env("GUEST_PROXY") + "=1"},
-				RunscPath:      runscPath,
-			}),
-		}
+		sb := gvisor.NewSandbox(gvisor.Spec{
+			SessionID:      id,
+			SessionDir:     paths.SessionDir(id),
+			HelperExe:      helperBin,
+			Rootfs:         rfDir,
+			WorkspaceHost:  wsHost,
+			WorkspaceGuest: "/work/myrepo",
+			StateHost:      paths.SessionStateDir(id),
+			StateDirs:      []string{".claude/projects"},
+			ExtraRO:        []gvisor.Mount{{Source: hostCanarySock, Dest: "/opt/agents/canary.sock", ReadOnly: true}},
+			GuestPATH:      "/usr/local/bin:/usr/bin:/bin",
+			ExtraEnv:       []string{brand.Env("GUEST_PROXY") + "=1"},
+			RunscPath:      runscPath,
+		})
 		supDone := make(chan error, 1)
 		go func() {
 			supDone <- RunWith(id, sb, Options{

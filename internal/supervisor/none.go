@@ -3,7 +3,6 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"syscall"
 	"time"
 
@@ -17,40 +16,18 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall/none"
 )
 
-// noneSandbox adapts *none.Sandbox (which returns wall.Exit) to the
-// supervisor's Sandbox contract (isolation spec 21.6).
-type noneSandbox struct {
-	inner *none.Sandbox
-}
-
-func (n *noneSandbox) Start(ctx context.Context) (net.Conn, error) { return n.inner.Start(ctx) }
-func (n *noneSandbox) Stop(ctx context.Context, g time.Duration) error {
-	return n.inner.Stop(ctx, g)
-}
-func (n *noneSandbox) Kill() error                      { return n.inner.Kill() }
-func (n *noneSandbox) Destroy() error                   { return n.inner.Destroy() }
-func (n *noneSandbox) Stderr() string                   { return n.inner.Stderr() }
-func (n *noneSandbox) ChildPID() int                    { return n.inner.ChildPID() }
-func (n *noneSandbox) Freeze(ctx context.Context) error { return n.inner.Freeze(ctx) }
-func (n *noneSandbox) Thaw() error                      { return n.inner.Thaw() }
-func (n *noneSandbox) Wait() Exit                       { return n.inner.Wait() }
-
 // NewNoneSandbox builds an unwalled "none"-driver Sandbox for session id.
 // It opens the persisted spec from Prepare when present and falls back to
 // direct construction for manifests upgraded from the pre-P6.3 path.
 func NewNoneSandbox(id, helperExe string) Sandbox {
 	if sb, err := (none.Driver{}).Open(context.Background(), paths.SessionDir(id)); err == nil {
-		if ns, ok := sb.(*none.Sandbox); ok {
-			return &noneSandbox{inner: ns}
-		}
+		return sb
 	}
-	return &noneSandbox{
-		inner: none.NewSandbox(none.Spec{
-			SessionID: id,
-			HelperExe: helperExe,
-			RunDir:    paths.GuestRuntimeDir(id),
-		}),
-	}
+	return none.NewSandbox(none.Spec{
+		SessionID: id,
+		HelperExe: helperExe,
+		RunDir:    paths.GuestRuntimeDir(id),
+	})
 }
 
 // isWallNoneLocked reports whether the supervisor runs the unwalled "none"

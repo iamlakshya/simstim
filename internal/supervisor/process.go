@@ -14,25 +14,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
-// processSandbox adapts *process.Sandbox (which returns wall.Exit) to the
-// supervisor's Sandbox contract and exposes bubblewrap's captured stderr.
-type processSandbox struct {
-	inner *process.Sandbox
-}
-
-func (p *processSandbox) Start(ctx context.Context) (net.Conn, error) { return p.inner.Start(ctx) }
-func (p *processSandbox) Stop(ctx context.Context, g time.Duration) error {
-	return p.inner.Stop(ctx, g)
-}
-func (p *processSandbox) Kill() error    { return p.inner.Kill() }
-func (p *processSandbox) Destroy() error { return p.inner.Destroy() }
-func (p *processSandbox) Stderr() string { return p.inner.Stderr() }
-func (p *processSandbox) Freeze(ctx context.Context) error {
-	return p.inner.Freeze(ctx)
-}
-func (p *processSandbox) Thaw() error { return p.inner.Thaw() }
-func (p *processSandbox) Wait() Exit  { return p.inner.Wait() }
-
 // failingSandbox fails closed on Start when a manifest's pinned image rootfs
 // cannot be resolved or verified.
 type failingSandbox struct {
@@ -149,9 +130,7 @@ func NewProcessSandbox(id, helperExe string, m *host.Manifest) Sandbox {
 	if err != nil {
 		return &failingSandbox{err: err}
 	}
-	return &processSandbox{
-		inner: process.NewSandbox(processSpecFromCommon(id, helperExe, common)),
-	}
+	return process.NewSandbox(processSpecFromCommon(id, helperExe, common))
 }
 
 func envPath(env []string) string {

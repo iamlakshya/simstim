@@ -1,35 +1,13 @@
 package supervisor
 
 import (
-	"context"
-	"net"
 	"slices"
-	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/gvisor"
 )
-
-// gvisorSandbox adapts *gvisor.Sandbox (which returns wall.Exit) to the
-// supervisor's Sandbox contract and exposes runsc's captured stderr.
-type gvisorSandbox struct {
-	inner *gvisor.Sandbox
-}
-
-func (g *gvisorSandbox) Start(ctx context.Context) (net.Conn, error) { return g.inner.Start(ctx) }
-func (g *gvisorSandbox) Stop(ctx context.Context, grace time.Duration) error {
-	return g.inner.Stop(ctx, grace)
-}
-func (g *gvisorSandbox) Kill() error    { return g.inner.Kill() }
-func (g *gvisorSandbox) Destroy() error { return g.inner.Destroy() }
-func (g *gvisorSandbox) Stderr() string { return g.inner.Stderr() }
-func (g *gvisorSandbox) Freeze(ctx context.Context) error {
-	return g.inner.Freeze(ctx)
-}
-func (g *gvisorSandbox) Thaw() error { return g.inner.Thaw() }
-func (g *gvisorSandbox) Wait() Exit  { return g.inner.Wait() }
 
 func gvisorSpecFromCommon(id, helperExe string, common wallCommonSpec) gvisor.Spec {
 	extraRO := make([]gvisor.Mount, 0, len(common.extraRO))
@@ -70,7 +48,5 @@ func NewGVisorSandbox(id, helperExe string, m *host.Manifest) Sandbox {
 	if err != nil {
 		return &failingSandbox{err: err}
 	}
-	return &gvisorSandbox{
-		inner: gvisor.NewSandbox(gvisorSpecFromCommon(id, helperExe, common)),
-	}
+	return gvisor.NewSandbox(gvisorSpecFromCommon(id, helperExe, common))
 }

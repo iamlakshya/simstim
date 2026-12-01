@@ -259,23 +259,21 @@ func newBundleProcessSandbox(m *host.Manifest, helperExe string) (Sandbox, error
 	for _, wm := range layout.extraRW {
 		extraRW = append(extraRW, process.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: false})
 	}
-	return &processSandbox{
-		inner: process.NewSandbox(process.Spec{
-			SessionID:      m.ID,
-			HelperExe:      helperExe,
-			Rootfs:         layout.rootfsDir,
-			WorkspaceHost:  layout.wsHost,
-			WorkspaceGuest: layout.wsGuest,
-			GuestHome:      m.GuestHome(),
-			StateHost:      layout.stateHost,
-			StateDirs:      layout.stateDirs,
-			CacheHost:      paths.SessionCachesDir(m.ID),
-			ExtraRO:        extraRO,
-			ExtraRW:        extraRW,
-			GuestPATH:      envPath(m.Env),
-			ShareNet:       false,
-		}),
-	}, nil
+	return process.NewSandbox(process.Spec{
+		SessionID:      m.ID,
+		HelperExe:      helperExe,
+		Rootfs:         layout.rootfsDir,
+		WorkspaceHost:  layout.wsHost,
+		WorkspaceGuest: layout.wsGuest,
+		GuestHome:      m.GuestHome(),
+		StateHost:      layout.stateHost,
+		StateDirs:      layout.stateDirs,
+		CacheHost:      paths.SessionCachesDir(m.ID),
+		ExtraRO:        extraRO,
+		ExtraRW:        extraRW,
+		GuestPATH:      envPath(m.Env),
+		ShareNet:       false,
+	}), nil
 }
 
 func newBundleGVisorSandbox(m *host.Manifest, helperExe, tmpDir string) (Sandbox, error) {
@@ -291,21 +289,19 @@ func newBundleGVisorSandbox(m *host.Manifest, helperExe, tmpDir string) (Sandbox
 	for _, wm := range layout.extraRW {
 		extraRW = append(extraRW, gvisor.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: false})
 	}
-	return &gvisorSandbox{
-		inner: gvisor.NewSandbox(gvisor.Spec{
-			SessionID:      m.ID,
-			SessionDir:     tmpDir,
-			HelperExe:      helperExe,
-			Rootfs:         layout.rootfsDir,
-			WorkspaceHost:  layout.wsHost,
-			WorkspaceGuest: layout.wsGuest,
-			GuestHome:      m.GuestHome(),
-			StateHost:      layout.stateHost,
-			StateDirs:      layout.stateDirs,
-			CacheHost:      paths.SessionCachesDir(m.ID),
-			ExtraRO:        extraRO,
-			ExtraRW:        extraRW,
-			GuestPATH:      envPath(m.Env),
-		}),
-	}, nil
+	return gvisor.NewSandbox(gvisor.Spec{
+		SessionID:      m.ID,
+		SessionDir:     tmpDir,
+		HelperExe:      helperExe,
+		Rootfs:         layout.rootfsDir,
+		WorkspaceHost:  layout.wsHost,
+		WorkspaceGuest: layout.wsGuest,
+		GuestHome:      m.GuestHome(),
+		StateHost:      layout.stateHost,
+		StateDirs:      layout.stateDirs,
+		CacheHost:      paths.SessionCachesDir(m.ID),
+		ExtraRO:        extraRO,
+		ExtraRW:        extraRW,
+		GuestPATH:      envPath(m.Env),
+	}), nil
 }

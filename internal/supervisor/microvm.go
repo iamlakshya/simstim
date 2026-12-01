@@ -211,26 +211,24 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 		if err != nil {
 			return nil, host.MemorySnapshotExpect{}, err
 		}
-		return &nitroSandbox{
-			inner: nitro.NewSandbox(nitro.SandboxOptions{
-				Config: firecracker.VMConfig{
-					VMMPath:         bundle.VMM,
-					ConfigPath:      filepath.Join(paths.SessionDir(id), "nitro-fc.json"),
-					APISocket:       paths.VMMSocket(id),
-					VsockSocket:     paths.VsockSocket(id),
-					KernelPath:      nitro.DefaultGuestEFIPath(),
-					CPUs:            cpus,
-					MemoryBytes:     mem,
-					Tools:           bundle.Tools,
-					Image:           rootfs,
-					AgentsDiskPath:  agentsPath,
-					SessionDiskPath: paths.SessionDisk(id),
-					InitArgs:        initArgs,
-					Transport:       firecracker.TransportPCI,
-				},
-				SessionDiskBytes: diskMax,
-			}),
-		}, host.MemorySnapshotExpect{}, nil
+		return nitro.NewSandbox(nitro.SandboxOptions{
+			Config: firecracker.VMConfig{
+				VMMPath:         bundle.VMM,
+				ConfigPath:      filepath.Join(paths.SessionDir(id), "nitro-fc.json"),
+				APISocket:       paths.VMMSocket(id),
+				VsockSocket:     paths.VsockSocket(id),
+				KernelPath:      nitro.DefaultGuestEFIPath(),
+				CPUs:            cpus,
+				MemoryBytes:     mem,
+				Tools:           bundle.Tools,
+				Image:           rootfs,
+				AgentsDiskPath:  agentsPath,
+				SessionDiskPath: paths.SessionDisk(id),
+				InitArgs:        initArgs,
+				Transport:       firecracker.TransportPCI,
+			},
+			SessionDiskBytes: diskMax,
+		}), host.MemorySnapshotExpect{}, nil
 	}
 
 	if driver == firecracker.DriverName {
@@ -249,10 +247,7 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 			VsockSocket:   paths.VsockSocket(id),
 		}
 		return &firecrackerSandbox{
-			vmmVersion:    firecracker.PinnedVMMVersion,
-			toolsRootHash: bundle.Tools.RootHash,
-			imageRootHash: imgHash,
-			inner: firecracker.NewSandbox(firecracker.SandboxOptions{
+			Sandbox: firecracker.NewSandbox(firecracker.SandboxOptions{
 				Config: firecracker.VMConfig{
 					VMMPath:         bundle.VMM,
 					ConfigPath:      firecracker.ConfigPath(id),
@@ -273,6 +268,9 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 				BwrapPath:        bwrapPath,
 				BootTimeout:      chv.DefaultBootTimeout,
 			}),
+			vmmVersion:    firecracker.PinnedVMMVersion,
+			toolsRootHash: bundle.Tools.RootHash,
+			imageRootHash: imgHash,
 		}, expect, nil
 	}
 
@@ -305,10 +303,7 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 		VsockSocket:   paths.VsockSocket(id),
 	}
 	return &chvSandbox{
-		vmmVersion:    chv.PinnedVMMVersion,
-		toolsRootHash: bundle.Tools.RootHash,
-		imageRootHash: imgHash,
-		inner: chv.NewSandbox(chv.SandboxOptions{
+		Sandbox: chv.NewSandbox(chv.SandboxOptions{
 			Config: chv.VMConfig{
 				VMMPath:         bundle.VMM,
 				CHRemotePath:    bundle.CHRemote,
@@ -333,6 +328,9 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 			ExecHelper:       exe,
 			BootTimeout:      chv.DefaultBootTimeout,
 		}),
+		vmmVersion:    chv.PinnedVMMVersion,
+		toolsRootHash: bundle.Tools.RootHash,
+		imageRootHash: imgHash,
 	}, expect, nil
 }
 
