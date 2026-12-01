@@ -67,9 +67,13 @@ func sendCmd() *cobra.Command {
 
 func runWait(cmd *cobra.Command, args []string, rawUntil string, timeout time.Duration, asJSON bool) error {
 	if strings.TrimSpace(rawUntil) == "" {
+		addr := "<host>/<session>"
+		if len(args) == 1 {
+			addr = typedAddress(args[0])
+		}
 		return &client.UserError{
 			Msg:  "wait needs --until <state>",
-			Hint: brand.Name + " wait <host>/<session> --until idle",
+			Hint: brand.Name + " wait " + addr + " --until idle",
 			Code: "missing_flag",
 			Kind: client.KindUsage,
 		}
@@ -98,7 +102,13 @@ func runWait(cmd *cobra.Command, args []string, rawUntil string, timeout time.Du
 	})
 }
 
+type sessionWaitFunc func(context.Context, client.Host, *client.Conn, string, client.WaitOptions) (client.Session, error)
+
 func runSend(cmd *cobra.Command, args []string, noEnter bool, rawWait string, timeout time.Duration, asJSON bool) error {
+	return runSendWith(cmd, args, noEnter, rawWait, timeout, asJSON, client.WaitSession)
+}
+
+func runSendWith(cmd *cobra.Command, args []string, noEnter bool, rawWait string, timeout time.Duration, asJSON bool, waitFn sessionWaitFunc) error {
 	var target string
 	if cmd.Flags().Changed("wait") || strings.TrimSpace(rawWait) != "" {
 		var err error
@@ -110,36 +120,49 @@ func runSend(cmd *cobra.Command, args []string, noEnter bool, rawWait string, ti
 			return err
 		}
 	} else if cmd.Flags().Changed("timeout") {
+		addr := typedAddress(args[0])
+		text := "<text>"
+		if args[1] != "" && len(args[1]) <= 80 && whole(args[1]) && !strings.ContainsAny(args[1], "\r\n") {
+			text = client.ShellQuote(args[1])
+		}
 		return &client.UserError{
 			Msg:  "--timeout needs --wait",
-			Hint: brand.Name + " send <host>/<session> <text> --wait idle --timeout 10m",
+			Hint: fmt.Sprintf("%s send %s %s --wait idle --timeout 10m", brand.Name, addr, text),
 			Code: "missing_flag",
 			Kind: client.KindUsage,
 		}
 	}
 
-	return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+	a, err := resolveAddress(cmd, args[0], false)
+	if err != nil {
+		return err
+	}
+	return a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
 		if target == "" {
-			if err := conn.SendText(ctx, s.ID, args[1], !noEnter); err != nil {
+			sctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			defer cancel()
+			if err := f.conn.SendText(sctx, f.s.ID, args[1], !noEnter); err != nil {
 				return err
 			}
 			if asJSON {
-				return printJSONCmd(cmd, sessionObject(h.Name, *s))
+				return printJSONCmd(cmd, sessionObject(f.host.Name, *f.s))
 			}
-			say(cmd, "Sent to %s on %s.\n", shown(nameOf(*s)), shown(h.Name))
+			say(cmd, "Sent to %s on %s.\n", shown(nameOf(*f.s)), shown(f.host.Name))
 			return nil
 		}
-		reached, err := client.WaitSession(ctx, h, conn, s.ID, client.WaitOptions{
+		reached, err := waitFn(ctx, f.host, f.conn, f.s.ID, client.WaitOptions{
 			Target:    target,
 			Timeout:   timeout,
 			AfterSend: true,
-			Initial:   s,
+			Initial:   f.s,
 			BeforeWait: func(bctx context.Context) error {
-				if err := conn.SendText(bctx, s.ID, args[1], !noEnter); err != nil {
+				sctx, cancel := context.WithTimeout(bctx, 60*time.Second)
+				defer cancel()
+				if err := f.conn.SendText(sctx, f.s.ID, args[1], !noEnter); err != nil {
 					return err
 				}
 				if !asJSON {
-					say(cmd, "Sent to %s on %s.\n", shown(nameOf(*s)), shown(h.Name))
+					say(cmd, "Sent to %s on %s.\n", shown(nameOf(*f.s)), shown(f.host.Name))
 				}
 				return nil
 			},
@@ -147,7 +170,7 @@ func runSend(cmd *cobra.Command, args []string, noEnter bool, rawWait string, ti
 		if err != nil {
 			return err
 		}
-		return printWaitResult(cmd, h.Name, reached, asJSON)
+		return printWaitResult(cmd, f.host.Name, reached, asJSON)
 	})
 }
 

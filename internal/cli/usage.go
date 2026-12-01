@@ -152,14 +152,14 @@ func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 // words. A missing word gets the command's usage and its first example.
 func argsError(c *cobra.Command, args []string) error {
 	name, want := shortPath(c), useArgs(c.Use)
-	required := 0
+	var required []string
 	for _, a := range want {
 		if !strings.HasPrefix(a, "[") {
-			required++
+			required = append(required, a)
 		}
 	}
-	if len(args) < required {
-		return missingArgument(c, strings.Join(want[len(args):required], " "))
+	if len(args) < len(required) {
+		return missingArgument(c, strings.Join(required[len(args):], " "))
 	}
 	takes := "no words"
 	if len(want) > 0 {
