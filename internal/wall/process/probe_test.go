@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -546,5 +549,45 @@ func TestDefaultProbeRunCmdHonoursDeadlineWithDescendantHoldingPipe(t *testing.T
 	}
 	if elapsed > 800*time.Millisecond {
 		t.Fatalf("RunCmd blocked for %v past 100ms deadline waiting on descendant pipe", elapsed)
+	}
+}
+
+func TestBwrapSmokeArgsMatchSharedNamespacePolicy(t *testing.T) {
+	args := BwrapSmokeArgs("/bin/true")
+	if !slices.Contains(args, "--unshare-cgroup-try") {
+		t.Fatalf("BwrapSmokeArgs missing --unshare-cgroup-try: %q", args)
+	}
+	if slices.Contains(args, "--unshare-cgroup") {
+		t.Fatalf("BwrapSmokeArgs must not require strict --unshare-cgroup: %q", args)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--unshare-user",
+		"--unshare-ipc",
+		"--unshare-pid",
+		"--unshare-uts",
+		"--unshare-net",
+		"--uid " + strconv.Itoa(GuestUID),
+		"--gid " + strconv.Itoa(GuestGID),
+		"--die-with-parent",
+		"--new-session",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("BwrapSmokeArgs missing %q: %q", want, joined)
+		}
+	}
+}
+
+func TestPathExistsRejectsDirectories(t *testing.T) {
+	dir := t.TempDir()
+	if pathExists(os.Stat, dir) {
+		t.Fatalf("pathExists(%q) = true for directory, want false", dir)
+	}
+	file := filepath.Join(dir, "bwrap")
+	if err := os.WriteFile(file, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !pathExists(os.Stat, file) {
+		t.Fatalf("pathExists(%q) = false for regular file, want true", file)
 	}
 }

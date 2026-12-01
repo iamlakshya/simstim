@@ -1,6 +1,9 @@
 package process
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -111,7 +114,7 @@ func syntheticEtcFiles(shareNet bool, guestHome string) []BindData {
 	return out
 }
 
-func appendWritableMounts(args []string, spec Spec, guestRun, guestHome string, writableRoot bool, fsOps planFS) (outArgs, statePaths, cachePaths []string) {
+func appendWritableMounts(args []string, spec Spec, guestRun, guestHome string, writableRoot bool, fsOps planFS) (outArgs, statePaths, cachePaths []string, err error) {
 	homeTmpBase, homeInTmp := writableTmpBase(guestHome)
 	wsTmpBase, wsInTmp := writableTmpBase(spec.WorkspaceGuest)
 	homeTop := topLevelDir(guestHome)
@@ -125,7 +128,10 @@ func appendWritableMounts(args []string, spec Spec, guestRun, guestHome string, 
 
 	args = append(args, "--tmpfs", "/tmp")
 	if varOverlay {
-		args = appendVarOverlay(args, spec.Rootfs, fsOps)
+		args, err = appendVarOverlay(args, spec.Rootfs, fsOps)
+		if err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	args = append(args,
 		"--tmpfs", "/var/tmp",
@@ -197,18 +203,21 @@ func appendWritableMounts(args []string, spec Spec, guestRun, guestHome string, 
 		args = append(args, "--remount-ro", "/")
 	}
 	args = append(args, "--chdir", spec.WorkspaceGuest)
-	return args, statePaths, cachePaths
+	return args, statePaths, cachePaths, nil
 }
 
-func appendVarOverlay(args []string, rootfs string, fsOps planFS) []string {
+func appendVarOverlay(args []string, rootfs string, fsOps planFS) ([]string, error) {
 	args = append(args, "--perms", "0755", "--tmpfs", "/var")
 	varDir := filepath.Join(filepath.Clean(rootfs), "var")
 	if fsOps.readDir == nil {
-		return args
+		return args, nil
 	}
 	entries, err := fsOps.readDir(varDir)
 	if err != nil {
-		return args
+		if errors.Is(err, fs.ErrNotExist) {
+			return args, nil
+		}
+		return nil, fmt.Errorf("process wall: list session image /var directory %s: %w. Try: re-pull the session image", varDir, err)
 	}
 	for _, e := range entries {
 		name := e.Name()
@@ -218,14 +227,16 @@ func appendVarOverlay(args []string, rootfs string, fsOps planFS) []string {
 		src := filepath.Join(varDir, name)
 		dst := "/var/" + name
 		if e.Type()&os.ModeSymlink != 0 {
-			if target, rerr := fsOps.readlink(src); rerr == nil {
-				args = append(args, "--symlink", target, dst)
+			target, rerr := fsOps.readlink(src)
+			if rerr != nil {
+				return nil, fmt.Errorf("process wall: read symlink %s: %w. Try: re-pull the session image", src, rerr)
 			}
+			args = append(args, "--symlink", target, dst)
 			continue
 		}
 		args = append(args, "--ro-bind", src, dst)
 	}
-	return args
+	return args, nil
 }
 
 func appendHomeSubMounts(args []string, spec Spec, guestRun, guestHome string) (outArgs, statePaths, cachePaths []string) {
@@ -245,31 +256,21 @@ func appendWorkspaceMounts(args []string, spec Spec, layout mountLayout, workRW 
 	case layout.wsInsideHome:
 		args = appendIntermediateDirs(args, layout.guestHome, spec.WorkspaceGuest)
 		args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
-		args = appendWorkExtraMounts(args, workRW)
+		args = appendWorkMounts(args, "", "", workRW)
 	case layout.wsInTmp:
 		args = appendIntermediateDirs(args, layout.wsTmpBase, spec.WorkspaceGuest)
 		args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
-		args = appendWorkExtraMounts(args, workRW)
+		args = appendWorkMounts(args, "", "", workRW)
 	case layout.varOverlay && layout.wsTop == "/var":
 		args = appendIntermediateDirs(args, "/var", spec.WorkspaceGuest)
 		args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
-		args = appendWorkExtraMounts(args, workRW)
+		args = appendWorkMounts(args, "", "", workRW)
 	case layout.wsTop == layout.homeTop && layout.homeParentTmpfs:
 		args = appendIntermediateDirs(args, layout.homeTop, spec.WorkspaceGuest)
 		args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
-		args = appendWorkExtraMounts(args, workRW)
+		args = appendWorkMounts(args, "", "", workRW)
 	case spec.WorkspaceGuest == "/work" || strings.HasPrefix(spec.WorkspaceGuest, "/work/"):
-		if spec.WorkspaceGuest == "/work" && len(workRW) == 0 {
-			args = append(args, "--bind", spec.WorkspaceHost, "/work")
-		} else {
-			args = append(args, "--perms", "0755", "--tmpfs", "/work")
-			args = appendIntermediateDirs(args, "/work", spec.WorkspaceGuest)
-			args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
-			for _, m := range workRW {
-				args = append(args, "--bind", m.Source, m.Dest)
-			}
-			args = append(args, "--remount-ro", "/work")
-		}
+		args = appendWorkMounts(args, spec.WorkspaceHost, spec.WorkspaceGuest, workRW)
 	default:
 		if rootfsHasTopDir(spec.Rootfs, layout.wsTop, fsOps) {
 			if spec.WorkspaceGuest == layout.wsTop {
@@ -284,16 +285,31 @@ func appendWorkspaceMounts(args []string, spec Spec, layout mountLayout, workRW 
 			args = appendIntermediateDirs(args, "/", spec.WorkspaceGuest)
 			args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
 		}
-		args = appendWorkExtraMounts(args, workRW)
+		args = appendWorkMounts(args, "", "", workRW)
 	}
 	return args
 }
 
-func appendWorkExtraMounts(args []string, workRW []Mount) []string {
-	if len(workRW) == 0 {
+// appendWorkMounts mounts /work workspace and extra /work/... binds. A
+// workspace mounted directly at /work stays writable (never overlaid with a
+// tmpfs scaffold or remounted read-only); a /work tmpfs scaffold is mounted
+// and sealed read-only only when /work itself is a parent for child binds.
+func appendWorkMounts(args []string, wsHost, wsGuest string, workRW []Mount) []string {
+	if wsGuest == "/work" {
+		args = append(args, "--bind", wsHost, "/work")
+		for _, m := range workRW {
+			args = append(args, "--bind", m.Source, m.Dest)
+		}
+		return args
+	}
+	if wsGuest == "" && len(workRW) == 0 {
 		return args
 	}
 	args = append(args, "--perms", "0755", "--tmpfs", "/work")
+	if wsGuest != "" {
+		args = appendIntermediateDirs(args, "/work", wsGuest)
+		args = append(args, "--bind", wsHost, wsGuest)
+	}
 	for _, m := range workRW {
 		args = append(args, "--bind", m.Source, m.Dest)
 	}

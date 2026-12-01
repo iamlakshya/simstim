@@ -1,6 +1,7 @@
 package process
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -281,4 +282,86 @@ func TestWorkspaceGuestPath(t *testing.T) {
 	if got := WorkspaceGuestPath("/tmp/..."); got != "/work/workspace" {
 		t.Fatalf("WorkspaceGuestPath dots = %q, want /work/workspace", got)
 	}
+}
+
+func TestBuildPlanDirectWorkWorkspaceWithExtraRWStaysWritable(t *testing.T) {
+	rootfs := "/home/dev/.local/share/tool/images/deadbeef/rootfs"
+	fsOps := fakeFS("/home/dev", []string{rootfs}, []string{"/usr/bin/helper"})
+	plan, err := buildPlanWithFS(Spec{
+		SessionID:      "workdirect",
+		HelperExe:      "/usr/bin/helper",
+		Rootfs:         rootfs,
+		WorkspaceHost:  "/tmp/ws",
+		WorkspaceGuest: "/work",
+		ExtraRW:        []Mount{{Source: "/tmp/extra", Dest: "/work/extra"}},
+	}, fsOps)
+	if err != nil {
+		t.Fatalf("buildPlanWithFS: %v", err)
+	}
+	joined := strings.Join(plan.Args, " ")
+	if !strings.Contains(joined, "--bind /tmp/ws /work --bind /tmp/extra /work/extra") {
+		t.Fatalf("direct /work with ExtraRW missing expected binds:\n%s", joined)
+	}
+	if strings.Contains(joined, "--remount-ro /work") {
+		t.Fatalf("direct /work workspace was remounted read-only:\n%s", joined)
+	}
+	if strings.Contains(joined, "--tmpfs /work") {
+		t.Fatalf("direct /work workspace unexpectedly mounted a /work tmpfs scaffold:\n%s", joined)
+	}
+}
+
+type fakeDirEntry struct {
+	name string
+	mode fs.FileMode
+}
+
+func (e fakeDirEntry) Name() string      { return e.name }
+func (e fakeDirEntry) IsDir() bool       { return e.mode.IsDir() }
+func (e fakeDirEntry) Type() fs.FileMode { return e.mode.Type() }
+func (e fakeDirEntry) Info() (fs.FileInfo, error) {
+	return planFileInfo{name: e.name, mode: e.mode}, nil
+}
+
+func TestBuildPlanVarOverlayPropagatesReadDirAndReadlinkErrors(t *testing.T) {
+	rootfs := "/home/dev/.local/share/tool/images/deadbeef/rootfs"
+	spec := Spec{
+		SessionID:      "varerr",
+		HelperExe:      "/usr/bin/helper",
+		Rootfs:         rootfs,
+		WorkspaceHost:  "/tmp/ws",
+		WorkspaceGuest: "/var/src/app",
+	}
+
+	t.Run("readDir permission error", func(t *testing.T) {
+		fsOps := fakeFS("/home/dev", []string{rootfs}, []string{"/usr/bin/helper"})
+		fsOps.readDir = func(dir string) ([]os.DirEntry, error) {
+			if dir == filepath.Join(rootfs, "var") {
+				return nil, fs.ErrPermission
+			}
+			return nil, os.ErrNotExist
+		}
+		if _, err := buildPlanWithFS(spec, fsOps); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("buildPlanWithFS readDir error = %v, want %v", err, fs.ErrPermission)
+		}
+	})
+
+	t.Run("readlink I/O error", func(t *testing.T) {
+		ioErr := errors.New("input/output error")
+		fsOps := fakeFS("/home/dev", []string{rootfs}, []string{"/usr/bin/helper"})
+		fsOps.readDir = func(dir string) ([]os.DirEntry, error) {
+			if dir == filepath.Join(rootfs, "var") {
+				return []os.DirEntry{fakeDirEntry{name: "run", mode: os.ModeSymlink}}, nil
+			}
+			return nil, os.ErrNotExist
+		}
+		fsOps.readlink = func(p string) (string, error) {
+			if p == filepath.Join(rootfs, "var", "run") {
+				return "", ioErr
+			}
+			return "", os.ErrNotExist
+		}
+		if _, err := buildPlanWithFS(spec, fsOps); !errors.Is(err, ioErr) {
+			t.Fatalf("buildPlanWithFS readlink error = %v, want %v", err, ioErr)
+		}
+	})
 }

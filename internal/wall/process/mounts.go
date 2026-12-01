@@ -154,7 +154,10 @@ func buildPlanWithFS(spec Spec, fsOps planFS) (*Plan, error) {
 	}
 	args = appendHelperAndExtraROMounts(args, spec, helperDir, guestHelper, fsOps)
 
-	args, statePaths, cachePaths := appendWritableMounts(args, spec, guestRun, guestHome, writableRoot, fsOps)
+	args, statePaths, cachePaths, err := appendWritableMounts(args, spec, guestRun, guestHome, writableRoot, fsOps)
+	if err != nil {
+		return nil, err
+	}
 	args = appendEnvArgs(args, spec, guestRun, guestHome, llJSON)
 	args = append(args, "--seccomp", strconv.Itoa(seccompFD))
 	args = append(args, "--", guestHelper, "wall-init")
@@ -203,7 +206,7 @@ func fromProcessMounts(in []Mount) []guestenv.PreparedMount {
 	return out
 }
 
-func namespaceArgs(spec Spec) []string {
+func sharedNamespaceArgs(shareNet bool) []string {
 	args := []string{
 		"--unshare-user",
 		"--unshare-ipc",
@@ -211,16 +214,22 @@ func namespaceArgs(spec Spec) []string {
 		"--unshare-uts",
 		"--unshare-cgroup-try",
 	}
-	if !spec.ShareNet {
+	if !shareNet {
 		args = append(args, "--unshare-net")
 	}
-	args = append(args,
+	return append(args,
 		"--uid", strconv.Itoa(GuestUID),
 		"--gid", strconv.Itoa(GuestGID),
-		"--hostname", brand.Name,
-		"--cap-drop", "ALL",
 		"--die-with-parent",
 		"--new-session",
+	)
+}
+
+func namespaceArgs(spec Spec) []string {
+	args := sharedNamespaceArgs(spec.ShareNet)
+	args = append(args,
+		"--hostname", brand.Name,
+		"--cap-drop", "ALL",
 	)
 	if spec.DisableUserNS {
 		args = append(args, "--disable-userns")

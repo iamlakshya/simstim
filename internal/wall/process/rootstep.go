@@ -20,21 +20,15 @@ func missingBwrapFix(osInfo osReleaseInfo, lookPath func(string) (string, error)
 }
 
 func appArmorBwrapDiagnosis(st probeState, lookPath func(string) (string, error)) (reason, fix string) {
-	if st.bwrapPath != "" && st.bwrapPath != systemBwrapPath {
-		if !st.hasSystemBwrap {
-			reason = fmt.Sprintf("AppArmor blocks %s; install the distribution bubblewrap package at %s", st.bwrapPath, systemBwrapPath)
-			if st.hasProfile {
-				return reason, installBwrapCmd(st.osInfo, lookPath)
-			}
-			if isAptDistro(st.osInfo, lookPath) {
-				return reason, apparmor.InstallCmd(true, st.hasExtraProfile)
-			}
-			return reason, installBwrapCmd(st.osInfo, lookPath) + " (then load your distribution's AppArmor profile for " + systemBwrapPath + ")"
-		}
+	if st.bwrapPath != "" && st.bwrapPath != systemBwrapPath && !st.hasSystemBwrap {
+		reason = fmt.Sprintf("AppArmor blocks %s; install the distribution bubblewrap package at %s", st.bwrapPath, systemBwrapPath)
 		if st.hasProfile {
-			reason = fmt.Sprintf("AppArmor blocks %s; the distribution profile covers %s", st.bwrapPath, systemBwrapPath)
-			return reason, fmt.Sprintf("remove %s or place /usr/bin ahead of it in PATH, then run sudo apparmor_parser -r %s", st.bwrapPath, st.profilePath)
+			return reason, installBwrapCmd(st.osInfo, lookPath)
 		}
+		if isAptDistro(st.osInfo, lookPath) {
+			return reason, apparmor.InstallCmd(true, st.hasExtraProfile)
+		}
+		return reason, installBwrapCmd(st.osInfo, lookPath) + " (then load your distribution's AppArmor profile for " + systemBwrapPath + ")"
 	}
 	reason = "Ubuntu's AppArmor user-namespace restriction blocks bubblewrap (kernel.apparmor_restrict_unprivileged_userns = 1)"
 	switch {

@@ -263,28 +263,18 @@ func kernelOlderThan513(release string) bool {
 }
 
 // BwrapSmokeArgs returns the bubblewrap arguments used to verify that bwrap
-// can create unprivileged user, mount, PID, net, IPC, UTS and cgroup
-// namespaces, map uid/gid 1000, and mount /proc and tmpfs.
+// can create unprivileged user, mount, PID, net, IPC, UTS and best-effort
+// cgroup namespaces, map GuestUID/GuestGID, and mount /proc and tmpfs.
 func BwrapSmokeArgs(trueBin string) []string {
 	if trueBin == "" {
 		trueBin = "/bin/true"
 	}
-	return []string{
-		"--unshare-user",
-		"--unshare-pid",
-		"--unshare-net",
-		"--unshare-ipc",
-		"--unshare-uts",
-		"--unshare-cgroup",
-		"--uid", "1000",
-		"--gid", "1000",
+	return append(sharedNamespaceArgs(false),
 		"--ro-bind", "/", "/",
 		"--proc", "/proc",
 		"--tmpfs", "/tmp",
-		"--die-with-parent",
-		"--new-session",
 		"--", trueBin,
-	}
+	)
 }
 
 func probeBwrapVersion(ctx context.Context, d ProbeDeps, bwrapPath string) string {
@@ -370,6 +360,6 @@ func pathExists(stat func(string) (os.FileInfo, error), path string) bool {
 	if stat == nil {
 		return false
 	}
-	_, err := stat(path)
-	return err == nil
+	fi, err := stat(path)
+	return err == nil && !fi.IsDir()
 }
