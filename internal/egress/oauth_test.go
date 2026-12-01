@@ -1290,7 +1290,7 @@ func TestOAuthExpiredHintsDeriveFromRouteAndCredentialMetadata(t *testing.T) {
 		t.Fatalf("reactive 401 Anthropic envelope missing type/request_id: %s", body2)
 	}
 
-	// 3. Built-in Codex subscription route derives its agent/secret recovery hints from agents.Table.
+	// 3. Built-in Codex subscription route derives its agent/secret recovery hints from the agent table (agents.All).
 	var foundChatGPT bool
 	for _, rc := range DefaultGatewayRoutes("codex") {
 		if rc.Route == "chatgpt" {

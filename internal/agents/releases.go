@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -145,8 +146,13 @@ func (r *Release) SupportedPlatforms() []string {
 }
 
 // PinnedSHA256Hexes returns every lowercase SHA-256 hex digest pinned across
-// Table so host artefact pruning retains all active pinned agent releases.
+// the built-in agent table so host artefact pruning retains all active pinned
+// agent releases.
 func PinnedSHA256Hexes() []string {
+	table, err := loadTableCached()
+	if err != nil {
+		return nil
+	}
 	seen := map[string]bool{}
 	var out []string
 	add := func(h string) {
@@ -157,7 +163,7 @@ func PinnedSHA256Hexes() []string {
 		seen[h] = true
 		out = append(out, h)
 	}
-	for _, a := range Table {
+	for _, a := range table {
 		if a.Release == nil {
 			continue
 		}
@@ -177,31 +183,46 @@ type releaseFile struct {
 	Agents  []Release `toml:"agent"`
 }
 
-func init() {
+var (
+	tableOnce   sync.Once
+	cachedTable []Agent
+	errTable    error
+)
+
+func loadTableCached() ([]Agent, error) {
+	tableOnce.Do(func() {
+		cachedTable, errTable = loadTableFromTOML(builtinTable(), []byte(releasesTOML))
+	})
+	return cachedTable, errTable
+}
+
+func loadTableFromTOML(base []Agent, raw []byte) ([]Agent, error) {
 	var parsed releaseFile
-	if err := toml.Unmarshal([]byte(releasesTOML), &parsed); err != nil {
-		panic(fmt.Sprintf("internal/agents/releases.toml: decode: %v", err))
+	if err := toml.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("internal/agents/releases.toml: decode: %w", err)
 	}
 	if parsed.Version != 1 {
-		panic(fmt.Sprintf("internal/agents/releases.toml: unsupported version %d", parsed.Version))
+		return nil, fmt.Errorf("internal/agents/releases.toml: unsupported version %d", parsed.Version)
 	}
 	byKind := make(map[string]*Release, len(parsed.Agents))
 	for i := range parsed.Agents {
 		rel := parsed.Agents[i]
 		if _, dup := byKind[rel.Kind]; dup {
-			panic(fmt.Sprintf("internal/agents/releases.toml: duplicate agent %q", rel.Kind))
+			return nil, fmt.Errorf("internal/agents/releases.toml: duplicate agent %q", rel.Kind)
 		}
 		byKind[rel.Kind] = &rel
 	}
-	for i := range Table {
-		if rel, ok := byKind[Table[i].Kind]; ok {
-			Table[i].Release = rel
-			delete(byKind, Table[i].Kind)
+	out := cloneAgents(base)
+	for i := range out {
+		if rel, ok := byKind[out[i].Kind]; ok {
+			out[i].Release = cloneRelease(rel)
+			delete(byKind, out[i].Kind)
 		}
 	}
 	if len(byKind) > 0 {
 		unknown := slices.Collect(maps.Keys(byKind))
 		sort.Strings(unknown)
-		panic("internal/agents/releases.toml: unknown agent kind(s): " + strings.Join(unknown, ", "))
+		return nil, fmt.Errorf("internal/agents/releases.toml: unknown agent kind(s): %s", strings.Join(unknown, ", "))
 	}
+	return out, nil
 }

@@ -47,7 +47,7 @@ func agentsPage() []byte {
 	b.WriteString("| best-effort | In the table; contributors keep it working |\n\n")
 	b.WriteString("| Agent | `--agent` | Support | Program | Starts with | Resumes with | Forks with | Status from | Inline mode |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	rules, _ := agents.LoadRules()
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		var from []string
 		if len(a.Hooks) > 0 {
 			from = append(from, "hooks")
@@ -96,7 +96,7 @@ func pinnedReleasesTable(b *strings.Builder) {
 	b.WriteString("\n## Pinned releases for walled sessions\n\n")
 	b.WriteString("Walled sessions (`process`, `gvisor` and `microvm`) never run agent binaries from `~/.local` or the host `PATH`. Instead, the host downloads each pinned release from `internal/agents/releases.toml`, checks its exact byte size and SHA-256 (plus SRI `sha512` integrity for npm tarballs) into `~/.local/share/" + brand.Name + "/artefacts/sha256/`, and mounts it read-only under `/opt/agents/`. `scripts/pins-watch.py` checks these pins daily.\n\n")
 	b.WriteString("| Agent | Version | Format | Platforms |\n| --- | --- | --- | --- |\n")
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Release == nil {
 			continue
 		}
@@ -114,7 +114,7 @@ func approvalsTable(b *strings.Builder) {
 	b.WriteString("- A flag alone, such as `--yolo`, is a switch. `--flag=*` takes one value, any value. `--flag=a|b` takes one value and counts only with one of these, and `--flag!=a|b` with any value but these. `--flag=...` takes a list of values, up to the next argument that starts with `-`. A value can follow `=`, follow a short flag directly, or be the next argument. `{}` stands for a JSON object, so `--settings!={}` refuses a path to a settings file, which the host cannot read.\n")
 	b.WriteString("- A text counts in any argument, in upper or lower case. The host also decodes an argument that is a JSON object, or a `key=value` override with a TOML value, and checks the keys and strings inside. So an escape such as `\\u0062` cannot hide a text. `key!=a|b` is that key with any value but these, and `key=*` is that key with any value.\n\n")
 	b.WriteString("| Agent | Session ID form | Flags | Text |\n| --- | --- | --- | --- |\n")
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.IDPattern == "" && len(a.DangerFlags) == 0 && len(a.DangerText) == 0 {
 			continue
 		}

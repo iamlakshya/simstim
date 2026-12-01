@@ -231,7 +231,7 @@ func TestHostAgentsWalledAndUnwalled(t *testing.T) {
 	gemini, _ := agents.Find("gemini")
 
 	var wantPinned int
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Release != nil {
 			if _, ok := a.Release.AssetFor("linux", "amd64"); ok {
 				wantPinned++

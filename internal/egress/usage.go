@@ -33,7 +33,7 @@ func loadUsagePaths() map[string]map[string]bool {
 			WireOpenAIResponses:   {"/v1/responses": true, "/v1/chat/completions": true},
 			WireOpenAIChat:        {"/v1/chat/completions": true, "/v1/responses": true},
 		}
-		for _, a := range agents.Table {
+		for _, a := range agents.All() {
 			collectGuardUsagePaths(m, a.ModelGuard)
 			if a.SubscriptionGateway != nil {
 				collectGuardUsagePaths(m, a.SubscriptionGateway.Guard)

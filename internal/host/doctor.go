@@ -58,7 +58,7 @@ func Doctor() HostInfo {
 	}
 	path := envValue(login, "PATH")
 	bins := map[string]string{} // the agents' own programs, without the shell
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		for _, b := range a.Binaries {
 			if b == "$SHELL" {
 				info.Agents[a.Kind] = LoginShell()

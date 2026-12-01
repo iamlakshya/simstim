@@ -16,8 +16,8 @@ type GatewayRouteConfig struct {
 	Route     string             `json:"route"`                // e.g. "anthropic", "openai"
 	Upstream  string             `json:"upstream"`             // e.g. "https://api.anthropic.com"
 	Guard     *agents.ModelGuard `json:"guard,omitempty"`      // nil disables model body/path guard for custom routes
-	AgentKind string             `json:"agent_kind,omitempty"` // optional agent kind from agents.Table for recovery hints
-	SecretEnv string             `json:"secret_env,omitempty"` // optional default secret name from agents.Table for recovery hints
+	AgentKind string             `json:"agent_kind,omitempty"` // optional agent kind from the agent table (agents.All) for recovery hints
+	SecretEnv string             `json:"secret_env,omitempty"` // optional default secret name from the agent table (agents.All) for recovery hints
 }
 
 type gatewayRoute struct {
@@ -96,7 +96,7 @@ func DefaultGatewayRoutes(agentKind string) []GatewayRouteConfig {
 			return addAgent(out, seen, a)
 		}
 	}
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		out = addAgent(out, seen, a)
 	}
 	return out

@@ -137,7 +137,7 @@ func NewSaveExcluder(cfg SaveExcludeConfig) *SaveExcluder {
 	for _, s := range cfg.StateDirs {
 		addState(s)
 	}
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		for _, s := range a.StateDirs {
 			addState(s)
 		}
@@ -158,7 +158,7 @@ func NewSaveExcluder(cfg SaveExcludeConfig) *SaveExcluder {
 	}
 
 	loginSeen := map[string]bool{}
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Setup == nil {
 			continue
 		}

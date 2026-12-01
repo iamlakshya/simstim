@@ -70,7 +70,7 @@ func agentChoices(info *client.HostInfo) []agentChoice {
 		}
 	}
 	var on, off []agentChoice
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		switch {
 		case have[a.Kind]:
 			on = append(on, agentChoice{a.Kind, true})

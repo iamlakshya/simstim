@@ -17,7 +17,7 @@ import (
 
 func TestAllAgentStateDirsAndKeepValidation(t *testing.T) {
 	dirs := allAgentStateDirs()
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		for _, want := range a.StateDirs {
 			if !slices.Contains(dirs, want) {
 				t.Errorf("allAgentStateDirs missing %q from agent %s", want, a.Kind)

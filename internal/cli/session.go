@@ -449,8 +449,9 @@ func demoCmd() *cobra.Command {
 // agentKinds lists the agents for help text, from the agent table: "claude,
 // codex, … or shell".
 func agentKinds() string {
-	kinds := make([]string, 0, len(agents.Table))
-	for _, a := range agents.Table {
+	all := agents.All()
+	kinds := make([]string, 0, len(all))
+	for _, a := range all {
 		kinds = append(kinds, a.Kind)
 	}
 	if len(kinds) < 2 {

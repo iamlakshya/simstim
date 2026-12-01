@@ -107,7 +107,7 @@ func pinnedAgentLines(arch string, checks []api.AgentCheck) []Line {
 		byKind[c.Kind] = c
 	}
 	var lines []Line
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Release == nil {
 			continue
 		}

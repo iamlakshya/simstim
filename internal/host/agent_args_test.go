@@ -10,7 +10,7 @@ import (
 func TestAgentArgvAppendsAgentArgsAndKeepsHooks(t *testing.T) {
 	claude, ok := agents.Find("claude")
 	if !ok {
-		t.Fatal("claude missing from agents.Table")
+		t.Fatal("claude missing from the agent table (agents.All)")
 	}
 
 	// Extra prompt arguments append after launch + hooks while keeping --session-id.
@@ -51,7 +51,7 @@ func TestAgentArgvAppendsAgentArgsAndKeepsHooks(t *testing.T) {
 	// Codex keeps --no-daemon, hooks, inline --no-alt-screen and appends AgentArgs.
 	codex, ok := agents.Find("codex")
 	if !ok {
-		t.Fatal("codex missing from agents.Table")
+		t.Fatal("codex missing from the agent table (agents.All)")
 	}
 	aCodex := NewArgs{Agent: "codex", Inline: true, AgentArgs: []string{"exec", "fix tests"}}
 	cOut, cHooks, _ := processAgentArgv(codex.Launch, aCodex, codex, true, true, "/run/bin/hook")

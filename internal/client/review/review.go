@@ -64,7 +64,7 @@ var loadedRules = func() []ruleGroup {
 		cfg.Rules = append(cfg.Rules, ruleGroup{Category: "agent project files"})
 		agentIdx = len(cfg.Rules) - 1
 	}
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		for _, p := range a.ProjectFiles {
 			if !slices.Contains(cfg.Rules[agentIdx].Patterns, p) {
 				cfg.Rules[agentIdx].Patterns = append(cfg.Rules[agentIdx].Patterns, p)

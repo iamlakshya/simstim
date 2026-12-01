@@ -41,8 +41,9 @@ var (
 
 // runAgentKinds returns the agent kinds that `run` takes, in table order.
 func runAgentKinds() []string {
-	kinds := make([]string, 0, len(agents.Table))
-	for _, a := range agents.Table {
+	all := agents.All()
+	kinds := make([]string, 0, len(all))
+	for _, a := range all {
 		if a.Kind != "" {
 			kinds = append(kinds, a.Kind)
 		}

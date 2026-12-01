@@ -16,7 +16,7 @@ import (
 // restart (isolation spec 6.11).
 func allAgentStateDirs() []string {
 	var out []string
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		for _, rel := range a.StateDirs {
 			if rel == "" || slices.Contains(out, rel) {
 				continue

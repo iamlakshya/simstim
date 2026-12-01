@@ -317,7 +317,7 @@ func TestAgentMemoryChecks(t *testing.T) {
 		t.Fatalf("Claude Code asks for %d bytes, want 4 GB", claude.Memory)
 	}
 	installed := map[string]string{"claude": "/home/dev/.local/bin/claude", "shell": "/bin/bash"}
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Memory == 0 {
 			installed[a.Kind] = "/usr/bin/" + a.Kind
 		}

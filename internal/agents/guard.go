@@ -129,6 +129,10 @@ type ModelGuard struct {
 // declared across the built-in agent table. Direct CONNECT to these hosts is
 // always refused so a key planted inside a sandbox cannot bypass the gateway.
 func ModelHosts() []string {
+	table, err := loadTableCached()
+	if err != nil {
+		return nil
+	}
 	seen := map[string]struct{}{}
 	var out []string
 	add := func(h string) {
@@ -141,7 +145,7 @@ func ModelHosts() []string {
 			out = append(out, h)
 		}
 	}
-	for _, a := range Table {
+	for _, a := range table {
 		if a.ModelGuard != nil {
 			for _, h := range a.ModelGuard.Hosts {
 				add(h)
@@ -171,11 +175,11 @@ func FindSecretBinding(a Agent, envName string) (SecretBinding, bool) {
 		return SecretBinding{}, false
 	}
 	if envName == "" {
-		return a.Secrets[0], true
+		return cloneSecretBinding(a.Secrets[0]), true
 	}
 	for _, b := range a.Secrets {
 		if b.Env == envName {
-			return b, true
+			return cloneSecretBinding(b), true
 		}
 	}
 	return SecretBinding{}, false
@@ -188,10 +192,14 @@ func FindSecretBindingAnywhere(envName string) (Agent, SecretBinding, bool) {
 	if envName == "" {
 		return Agent{}, SecretBinding{}, false
 	}
-	for _, a := range Table {
+	table, err := loadTableCached()
+	if err != nil {
+		return Agent{}, SecretBinding{}, false
+	}
+	for _, a := range table {
 		for _, b := range a.Secrets {
 			if b.Env == envName {
-				return a, b, true
+				return cloneAgent(a), cloneSecretBinding(b), true
 			}
 		}
 	}
@@ -205,22 +213,31 @@ func FindGatewayForHost(rawHost string) (Agent, *ModelGateway, bool) {
 	if want == "" {
 		return Agent{}, nil, false
 	}
-	for _, a := range Table {
+	table, err := loadTableCached()
+	if err != nil {
+		return Agent{}, nil, false
+	}
+	for _, a := range table {
 		if a.ModelGateway != nil && a.ModelGateway.UpstreamHost() == want {
-			return a, a.ModelGateway, true
+			cloned := cloneAgent(a)
+			return cloned, cloned.ModelGateway, true
 		}
 	}
 	return Agent{}, nil, false
 }
 
 // FindGatewayRouteForHost returns the built-in gateway route slug for rawHost
-// across both ModelGateway and SubscriptionGateway entries in Table.
+// across both ModelGateway and SubscriptionGateway entries in the table.
 func FindGatewayRouteForHost(rawHost string) (string, bool) {
 	want := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
 	if want == "" {
 		return "", false
 	}
-	for _, a := range Table {
+	table, err := loadTableCached()
+	if err != nil {
+		return "", false
+	}
+	for _, a := range table {
 		if a.ModelGateway != nil && a.ModelGateway.UpstreamHost() == want {
 			return a.ModelGateway.Route, true
 		}
@@ -237,9 +254,14 @@ func FindSubscriptionGatewayBySecret(secretEnv string) (Agent, *SubscriptionGate
 	if secretEnv == "" {
 		return Agent{}, nil, false
 	}
-	for _, a := range Table {
+	table, err := loadTableCached()
+	if err != nil {
+		return Agent{}, nil, false
+	}
+	for _, a := range table {
 		if a.SubscriptionGateway != nil && a.SubscriptionGateway.SecretEnv == secretEnv {
-			return a, a.SubscriptionGateway, true
+			cloned := cloneAgent(a)
+			return cloned, cloned.SubscriptionGateway, true
 		}
 	}
 	return Agent{}, nil, false

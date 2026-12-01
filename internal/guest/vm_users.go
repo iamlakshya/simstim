@@ -147,7 +147,7 @@ func decodeB64Path(enc string) (string, bool) {
 func allAgentStateDirs() []string {
 	seen := map[string]struct{}{}
 	var dirs []string
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		for _, raw := range a.StateDirs {
 			rel := filepath.ToSlash(filepath.Clean(strings.TrimSpace(raw)))
 			if rel == "" || rel == "." || strings.HasPrefix(rel, "/") || rel == ".." || strings.HasPrefix(rel, "../") {

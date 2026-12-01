@@ -38,7 +38,7 @@ func TestRunTakesEveryAgentAndNoAgentIsACommand(t *testing.T) {
 			t.Errorf("run is missing --%s", fl)
 		}
 	}
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if !slices.Contains(runAgentKinds(), a.Kind) {
 			t.Errorf("run does not take agent %q", a.Kind)
 		}

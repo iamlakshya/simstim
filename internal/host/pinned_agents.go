@@ -192,7 +192,7 @@ func defaultCachedPinnedAgents(arch string) []PinnedAgent {
 		arch = runtime.GOARCH
 	}
 	var out []PinnedAgent
-	for _, ag := range agents.Table {
+	for _, ag := range agents.All() {
 		if ag.Release == nil {
 			continue
 		}
@@ -397,7 +397,7 @@ func firstBinary(ag agents.Agent) string {
 
 func pinnedAgentHint() string {
 	var kinds []string
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Release != nil {
 			kinds = append(kinds, a.Kind)
 		}

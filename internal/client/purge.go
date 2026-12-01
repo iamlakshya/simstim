@@ -275,11 +275,11 @@ func RunRootScript(ctx context.Context, h Host, t Transport, script string, inte
 }
 
 // AllowedAgentLoginFiles returns the sorted, deduplicated set of credential
-// file paths declared in agents.Table (all beginning with "~/").
+// file paths declared in the agent table (agents.All) (all beginning with "~/").
 func AllowedAgentLoginFiles() []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Setup == nil {
 			continue
 		}
@@ -295,7 +295,7 @@ func AllowedAgentLoginFiles() []string {
 }
 
 // ValidateAgentLoginFiles checks that every path in files is a known agent
-// login file from agents.Table, refusing anything outside that allowlist so a
+// login file from the agent table (agents.All), refusing anything outside that allowlist so a
 // compromised host can never direct deletion of arbitrary files.
 func ValidateAgentLoginFiles(files []string) ([]string, error) {
 	allowed := map[string]bool{}

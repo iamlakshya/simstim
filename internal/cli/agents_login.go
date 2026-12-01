@@ -113,7 +113,7 @@ func loginAgent(kind, host string) (agents.Agent, error) {
 // login, or the variables that log them in.
 func loginKinds() []string {
 	var out []string
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Setup != nil && (a.Setup.Login != "" || len(a.Setup.LoginEnv) > 0) {
 			out = append(out, a.Kind)
 		}

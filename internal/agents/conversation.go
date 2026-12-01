@@ -34,8 +34,12 @@ func (a Agent) SupportsContinueConversation() bool {
 // ConversationKinds returns the agent kinds in table order that support
 // carrying local conversations with `run --continue`.
 func ConversationKinds() []string {
+	table, err := loadTableCached()
+	if err != nil {
+		return nil
+	}
 	var kinds []string
-	for _, a := range Table {
+	for _, a := range table {
 		if a.SupportsContinueConversation() {
 			kinds = append(kinds, a.Kind)
 		}

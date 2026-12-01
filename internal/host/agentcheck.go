@@ -33,7 +33,7 @@ func AgentChecks() []api.AgentCheck {
 	arch := runtime.GOARCH
 	cachedPinned := cachedPinnedByKind(arch)
 	var list []agents.Agent
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Setup != nil || a.Release != nil {
 			list = append(list, a)
 		}

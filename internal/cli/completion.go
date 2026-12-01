@@ -173,7 +173,7 @@ func sessionCompDesc(s client.Session, seenSuffix string) string {
 }
 
 func completeAgents(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	return completeAgentSlice(agents.Table, toComplete), cobra.ShellCompDirectiveNoFileComp
+	return completeAgentSlice(agents.All(), toComplete), cobra.ShellCompDirectiveNoFileComp
 }
 
 func completeInstallableAgents(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
@@ -182,7 +182,7 @@ func completeInstallableAgents(_ *cobra.Command, _ []string, toComplete string) 
 
 func completeLoginAgents(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	var list []agents.Agent
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Setup != nil && a.Setup.Login != "" {
 			list = append(list, a)
 		}

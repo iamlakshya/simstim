@@ -269,7 +269,7 @@ func startForkChild(child *Manifest, secrets map[string]api.Secret) (*SessionInf
 // forkArgv picks the command for a forked child session (isolation spec 6.5):
 //
 //  1. the agent's Fork command with the parent's agent session ID, when one is
-//     defined (in m.Agent.ForkArgv or agents.Table) and the ID is usable;
+//     defined (in m.Agent.ForkArgv or the agent table (agents.All)) and the ID is usable;
 //  2. the agent's Continue command;
 //  3. the user's own Command, if any;
 //  4. the parent's latest Argv.

@@ -298,7 +298,7 @@ func AgentMemoryChecks(installed map[string]string, total, limit int64) []Check 
 		return nil
 	}
 	var out []Check
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Memory <= 0 || installed[a.Kind] == "" {
 			continue
 		}

@@ -103,8 +103,8 @@ func TestSaveExcludePaths(t *testing.T) {
 	for _, c := range sandbox.DefaultCachePaths() {
 		mustExclude = append(mustExclude, "/home/dev/"+c+"/entry")
 	}
-	// Every LoginFiles path from agents.Table must be excluded.
-	for _, a := range agents.Table {
+	// Every LoginFiles path from the agent table (agents.All) must be excluded.
+	for _, a := range agents.All() {
 		if a.Setup == nil {
 			continue
 		}

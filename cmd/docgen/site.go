@@ -352,8 +352,9 @@ func siteData(dir string, pages map[string]string, nav []tab) error {
 		Support string `json:"support"`
 		Program string `json:"program"`
 	}
-	list := make([]agent, 0, len(agents.Table))
-	for _, a := range agents.Table {
+	allAgents := agents.All()
+	list := make([]agent, 0, len(allAgents))
+	for _, a := range allAgents {
 		list = append(list, agent{Title: a.Title, Kind: a.Kind, Support: string(a.Support), Program: a.Binaries[0]})
 	}
 	files := map[string]any{

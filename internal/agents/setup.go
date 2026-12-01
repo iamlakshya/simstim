@@ -52,10 +52,14 @@ type TokenLogin struct {
 
 // Installable lists the agents that have an install command, in table order.
 func Installable() []Agent {
+	table, err := loadTableCached()
+	if err != nil {
+		return nil
+	}
 	var out []Agent
-	for _, a := range Table {
+	for _, a := range table {
 		if a.Setup != nil && a.Setup.Install != "" {
-			out = append(out, a)
+			out = append(out, cloneAgent(a))
 		}
 	}
 	return out

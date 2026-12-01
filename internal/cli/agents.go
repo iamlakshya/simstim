@@ -41,14 +41,15 @@ func agentsLsCmd() *cobra.Command {
 			"  " + brand.Name + " agents ls --json",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			all := agents.All()
 			if asJSON {
-				return printJSONCmd(cmd, mapAgentsList(agents.Table))
+				return printJSONCmd(cmd, mapAgentsList(all))
 			}
 			titleWidth := 16
-			for _, a := range agents.Table {
+			for _, a := range all {
 				titleWidth = max(titleWidth, len(a.Title))
 			}
-			for _, a := range agents.Table {
+			for _, a := range all {
 				install := "—"
 				if a.Setup != nil && a.Setup.Install != "" {
 					install = a.Setup.Install

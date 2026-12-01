@@ -34,7 +34,7 @@ func autoAgentChoices(m *Model) []agentChoice {
 		}
 	}
 	var on, off []agentChoice
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if have[a.Kind] {
 			on = append(on, agentChoice{a.Kind, true})
 		} else {

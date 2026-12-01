@@ -260,7 +260,7 @@ func existingAgentLoginFiles() []string {
 	}
 	seen := map[string]bool{}
 	var out []string
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Setup == nil {
 			continue
 		}

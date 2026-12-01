@@ -250,7 +250,7 @@ func TestDangersDecodeEscapes(t *testing.T) {
 // No agent's own commands, with its hooks and its inline mode, turn its
 // approvals off, so a restore or a resume never refuses them.
 func TestTheTableIsSafe(t *testing.T) {
-	for _, a := range Table {
+	for _, a := range All() {
 		for _, cmd := range [][]string{a.Launch, a.Resume, a.Continue} {
 			argv := slices.Concat(cmd, a.Hooks, a.Inline.Args)
 			if got := firstDanger(a, argv); got != "" {

@@ -11,7 +11,7 @@ import (
 // form in the table is a regular expression. An ID passes only as a whole.
 // An agent without a form takes no ID.
 func TestValidID(t *testing.T) {
-	for _, a := range Table {
+	for _, a := range All() {
 		if a.IDPattern == "" {
 			if a.Support == FirstClass {
 				t.Errorf("%s: a first-class agent needs the form of its session IDs", a.Kind)
@@ -91,8 +91,9 @@ func TestCodexResumeEndsTheOptions(t *testing.T) {
 }
 
 func TestEveryAgentHasASupportLevel(t *testing.T) {
+	all := All()
 	seen := map[string]bool{}
-	for i, a := range Table {
+	for i, a := range all {
 		switch a.Support {
 		case FirstClass, Supported, BestEffort:
 		default:
@@ -105,8 +106,8 @@ func TestEveryAgentHasASupportLevel(t *testing.T) {
 		if len(a.Launch) == 0 || len(a.Binaries) == 0 {
 			t.Errorf("%s: no launch command or binary", a.Kind)
 		}
-		if i > 0 && rank(a.Support) < rank(Table[i-1].Support) && a.Kind != "shell" {
-			t.Errorf("%s (%s) comes after %s (%s): list the more supported agents first", a.Kind, a.Support, Table[i-1].Kind, Table[i-1].Support)
+		if i > 0 && rank(a.Support) < rank(all[i-1].Support) && a.Kind != "shell" {
+			t.Errorf("%s (%s) comes after %s (%s): list the more supported agents first", a.Kind, a.Support, all[i-1].Kind, all[i-1].Support)
 		}
 	}
 }
@@ -139,7 +140,7 @@ func TestAntigravity(t *testing.T) {
 // The memory that each agent's own docs ask for, where they name it.
 func TestMemory(t *testing.T) {
 	want := map[string]int64{"claude": 4 * GB, "codex": 4 * GB}
-	for _, a := range Table {
+	for _, a := range All() {
 		if a.Memory != want[a.Kind] {
 			t.Errorf("%s asks for %d bytes, want %d", a.Kind, a.Memory, want[a.Kind])
 		}
@@ -151,7 +152,7 @@ func rank(s Support) int {
 }
 
 func TestEveryCheckedAgentCanBeInstalled(t *testing.T) {
-	for _, a := range Table {
+	for _, a := range All() {
 		if (a.Support == FirstClass || a.Support == Supported) && a.Kind != "shell" {
 			if a.Setup == nil || a.Setup.Install == "" || a.Setup.Source == "" || a.Setup.Login == "" {
 				t.Errorf("%s: a first-class or supported agent needs an install command, its source and a login", a.Kind)
@@ -286,7 +287,7 @@ func TestConversationMirrorAndSlug(t *testing.T) {
 			t.Errorf("ConversationSlug(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
-	for _, a := range Table {
+	for _, a := range All() {
 		if a.Conversations == nil {
 			if a.SupportsContinueConversation() {
 				t.Errorf("%s: SupportsContinueConversation() = true without Conversations spec", a.Kind)

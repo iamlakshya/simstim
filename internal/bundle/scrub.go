@@ -123,7 +123,7 @@ var productWords = func() map[string]bool {
 		"bash", "zsh", "fish", "powershell", "concepts", "exit-codes"} {
 		words[strings.ToLower(w)] = true
 	}
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		words[strings.ToLower(a.Kind)] = true
 	}
 	return words

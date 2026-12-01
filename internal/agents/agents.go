@@ -4,7 +4,10 @@
 // add a row here.
 package agents
 
-import "slices"
+import (
+	"maps"
+	"slices"
+)
 
 // Agent describes one agent CLI.
 type Agent struct {
@@ -174,17 +177,158 @@ const (
 	BestEffort Support = "best-effort"
 )
 
-// Table is the built-in agent table, checked against each agent's docs in
-// October 2026. First-class and supported agents come first, followed by
-// best-effort agents and the shell fallback.
-var Table = slices.Concat(supportedAgents, bestEffortAgents, []Agent{shellAgent})
+func builtinTable() []Agent {
+	return slices.Concat(supportedAgents, bestEffortAgents, []Agent{shellAgent})
+}
 
-// Find returns the agent with the given kind.
+// LoadTable returns a defensive copy of the built-in agent catalogue with
+// pinned releases attached from embedded releases.toml. The catalogue is
+// decoded lazily once on first use.
+func LoadTable() ([]Agent, error) {
+	table, err := loadTableCached()
+	if err != nil {
+		return nil, err
+	}
+	return cloneAgents(table), nil
+}
+
+// All returns a read-only copy of the built-in agent table in support-tier
+// order (first-class, supported, best-effort, then shell). Embedded release
+// data is verified by tests; callers that need explicit load errors can use
+// LoadTable.
+func All() []Agent {
+	table, err := loadTableCached()
+	if err != nil {
+		return nil
+	}
+	return cloneAgents(table)
+}
+
+// Find returns a copy of the agent with the given kind.
 func Find(kind string) (Agent, bool) {
-	for _, a := range Table {
+	table, err := loadTableCached()
+	if err != nil {
+		return Agent{}, false
+	}
+	for _, a := range table {
 		if a.Kind == kind {
-			return a, true
+			return cloneAgent(a), true
 		}
 	}
 	return Agent{}, false
+}
+
+func cloneAgents(src []Agent) []Agent {
+	out := make([]Agent, len(src))
+	for i, a := range src {
+		out[i] = cloneAgent(a)
+	}
+	return out
+}
+
+func cloneAgent(a Agent) Agent {
+	out := a
+	out.Binaries = slices.Clone(a.Binaries)
+	out.Launch = slices.Clone(a.Launch)
+	out.Resume = slices.Clone(a.Resume)
+	out.Fork = slices.Clone(a.Fork)
+	out.Continue = slices.Clone(a.Continue)
+	out.Hooks = slices.Clone(a.Hooks)
+	out.DangerFlags = slices.Clone(a.DangerFlags)
+	out.DangerText = slices.Clone(a.DangerText)
+	out.Inline = Inline{
+		Args: slices.Clone(a.Inline.Args),
+		Env:  maps.Clone(a.Inline.Env),
+	}
+	out.InstallDirs = slices.Clone(a.InstallDirs)
+	out.StateDirs = slices.Clone(a.StateDirs)
+	out.ProjectFiles = slices.Clone(a.ProjectFiles)
+	out.Setup = cloneSetup(a.Setup)
+	out.Release = cloneRelease(a.Release)
+	out.Egress = slices.Clone(a.Egress)
+	out.ProxyEnv = maps.Clone(a.ProxyEnv)
+	out.SandboxEnv = maps.Clone(a.SandboxEnv)
+	out.CAEnv = slices.Clone(a.CAEnv)
+	out.Secrets = cloneSecrets(a.Secrets)
+	if a.ModelGateway != nil {
+		gw := *a.ModelGateway
+		out.ModelGateway = &gw
+	}
+	out.ModelGuard = cloneModelGuard(a.ModelGuard)
+	if a.SubscriptionGateway != nil {
+		sg := *a.SubscriptionGateway
+		sg.Guard = cloneModelGuard(a.SubscriptionGateway.Guard)
+		out.SubscriptionGateway = &sg
+	}
+	if a.SettingsMirror != nil {
+		out.SettingsMirror = &SettingsMirror{
+			Files: slices.Clone(a.SettingsMirror.Files),
+			Dirs:  slices.Clone(a.SettingsMirror.Dirs),
+		}
+	}
+	if a.Conversations != nil {
+		cm := *a.Conversations
+		out.Conversations = &cm
+	}
+	return out
+}
+
+func cloneSetup(s *Setup) *Setup {
+	if s == nil {
+		return nil
+	}
+	out := *s
+	out.Paths = slices.Clone(s.Paths)
+	out.LoginStatus = slices.Clone(s.LoginStatus)
+	out.LoginFiles = slices.Clone(s.LoginFiles)
+	out.LoginEnv = slices.Clone(s.LoginEnv)
+	if s.TokenLogin != nil {
+		tl := *s.TokenLogin
+		tl.Command = slices.Clone(s.TokenLogin.Command)
+		out.TokenLogin = &tl
+	}
+	return &out
+}
+
+func cloneRelease(r *Release) *Release {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	out.Platforms = maps.Clone(r.Platforms)
+	if r.Tarball != nil {
+		tb := *r.Tarball
+		out.Tarball = &tb
+	}
+	return &out
+}
+
+func cloneModelGuard(g *ModelGuard) *ModelGuard {
+	if g == nil {
+		return nil
+	}
+	out := *g
+	out.Hosts = slices.Clone(g.Hosts)
+	out.Paths = slices.Clone(g.Paths)
+	out.Files = slices.Clone(g.Files)
+	out.Tools = slices.Clone(g.Tools)
+	out.Search = slices.Clone(g.Search)
+	return &out
+}
+
+func cloneSecrets(src []SecretBinding) []SecretBinding {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]SecretBinding, len(src))
+	for i, b := range src {
+		out[i] = cloneSecretBinding(b)
+	}
+	return out
+}
+
+func cloneSecretBinding(b SecretBinding) SecretBinding {
+	out := b
+	out.Hosts = slices.Clone(b.Hosts)
+	return out
 }
