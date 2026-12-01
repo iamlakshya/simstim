@@ -145,7 +145,7 @@ func tryRunPlugin(ctx context.Context, root *cobra.Command, args []string, ios *
 	extraEnv := []string{
 		brand.Env("API_LEVEL") + "=" + strconv.Itoa(schema.APILevel),
 	}
-	if bin := resolveSelfBin(); bin != "" {
+	if bin := client.SelfBin(); bin != "" {
 		extraEnv = append(extraEnv, brand.Env("BIN")+"="+bin)
 	}
 	if flags.noColor {

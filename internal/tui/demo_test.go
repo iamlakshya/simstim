@@ -132,7 +132,8 @@ func TestDemoMissingSessionReturnsStructuredUserError(t *testing.T) {
 	check("Delete", err)
 	_, _, _, err = c.Peek(ctx, "missing", 1024)
 	check("Peek", err)
-	_, err = c.Stop(ctx, "missing")
+	dc := c.(*demoConn)
+	_, err = dc.Stop(ctx, "missing")
 	check("Stop", err)
 }
 
