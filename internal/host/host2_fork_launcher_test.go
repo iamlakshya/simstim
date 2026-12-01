@@ -371,12 +371,16 @@ func TestHost2ForkRefreshesReservationsAndRevalidatesDrainBeforeStart(t *testing
 		if err != nil {
 			t.Fatalf("load admitted child: %v", err)
 		}
-		time.Sleep(50 * time.Millisecond)
-		after, err := LoadManifest(cid)
-		if err != nil {
-			t.Fatalf("reload child during copy: %v", err)
+		// Wait for the refresher to tick rather than for a fixed time: under a
+		// loaded full suite a 50 ms window sometimes passed with no tick.
+		for deadline := time.Now().Add(5 * time.Second); !sawRefresh && time.Now().Before(deadline); {
+			time.Sleep(5 * time.Millisecond)
+			after, err := LoadManifest(cid)
+			if err != nil {
+				t.Fatalf("reload child during copy: %v", err)
+			}
+			sawRefresh = after.UpdatedAt.After(before.UpdatedAt)
 		}
-		sawRefresh = after.UpdatedAt.After(before.UpdatedAt)
 
 		// Turn drain on while the copy is in flight so pre-start revalidation must refuse.
 		if _, err := SetDrain(true, "maintenance during copy"); err != nil {
