@@ -29,16 +29,37 @@ func EveryByte(n int) []byte {
 // unless every byte comes back unchanged and the command ends well.
 func RoundTrip(t *testing.T, tr client.Transport) {
 	t.Helper()
+	roundTrip(t, tr)
+}
+
+func roundTrip(t testing.TB, tr client.Transport) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p, err := tr.Start(ctx, "cat")
 	if err != nil {
 		t.Fatal(err)
 	}
+	writerDone := make(chan struct{})
+	waited := false
+	defer func() {
+		cancel()
+		if !waited {
+			p.Kill()
+			_ = p.Wait()
+		}
+		_ = p.Stdin().Close()
+		<-writerDone
+	}()
+
 	data := EveryByte(300 << 10)
 	go func() {
+		defer close(writerDone)
 		// Several writes of odd sizes, as frames arrive.
 		for off := 0; off < len(data); {
+			if ctx.Err() != nil {
+				break
+			}
 			end := min(off+1+off%9000, len(data))
 			if _, err := p.Stdin().Write(data[off:end]); err != nil {
 				break
@@ -51,6 +72,7 @@ func RoundTrip(t *testing.T, tr client.Transport) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	waited = true
 	if err := p.Wait(); err != nil {
 		t.Fatalf("wait: %v (stderr %q)", err, p.Stderr())
 	}

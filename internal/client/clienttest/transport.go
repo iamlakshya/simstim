@@ -1,6 +1,3 @@
-// Package clienttest has fakes for tests of code that reaches hosts: a
-// transport that serves a small bridge in the same process, and a machine
-// whose lifecycle is kept in memory. Only tests import it.
 package clienttest
 
 import (
@@ -9,11 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
-	"os/exec"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -21,24 +15,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 )
-
-// WriteScript writes an executable script at path, for a test to run as a
-// fake program. Another process writes it, so this one never holds the
-// file open for writing: a process that this one starts at that moment
-// would keep the open file, and the script's exec would fail with "text
-// file busy".
-func WriteScript(t testing.TB, path, body string) {
-	t.Helper()
-	src := path + ".src"
-	if err := os.WriteFile(src, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if out, err := exec.CommandContext(ctx, "cp", src, path).CombinedOutput(); err != nil {
-		t.Fatalf("write the script %s: %v: %s", path, err, out)
-	}
-}
 
 // Transport serves a fake bridge for Start, and answers the probe for Run.
 type Transport struct {
@@ -140,21 +116,30 @@ func (t *Transport) ReachHint() string { return "check the fake" }
 
 // Run answers the bootstrap probe as a Linux host with the helper installed,
 // or without it when NoHelper is set, and takes an install.
-func (t *Transport) Run(_ context.Context, remote string, stdin io.Reader) ([]byte, error) {
-	t.record(remote)
-	if t.OnRun != nil {
-		t.OnRun(remote)
+func (t *Transport) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	t.record(remote)
+	t.mu.Lock()
+	onRun := t.OnRun
+	t.mu.Unlock()
+	if onRun != nil {
+		onRun(remote)
+	}
+	t.mu.Lock()
+	noHelper := t.NoHelper
+	uname := t.Uname
+	t.mu.Unlock()
 	var stdinText string
 	if stdin != nil {
 		b, _ := io.ReadAll(stdin)
 		stdinText = string(b)
 	}
 	switch {
-	case strings.Contains(remote, "uname -sm") && t.NoHelper:
+	case strings.Contains(remote, "uname -sm") && noHelper:
 		return []byte("Linux aarch64\n"), nil
 	case strings.Contains(remote, "uname -sm"):
-		uname := t.Uname
 		if uname == "" {
 			uname = "Linux aarch64"
 		}
@@ -169,14 +154,21 @@ func (t *Transport) Run(_ context.Context, remote string, stdin io.Reader) ([]by
 	return nil, nil
 }
 
-// Start serves the fake bridge on the returned process's stdio.
-func (t *Transport) Start(_ context.Context, remote string) (client.Proc, error) {
+// Start serves the fake bridge on the returned process's stdio and kills it
+// when ctx ends, matching the client.Transport contract.
+func (t *Transport) Start(ctx context.Context, remote string) (client.Proc, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	t.record(remote)
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	p := &pipeProc{in: inW, out: outR, done: make(chan struct{})}
+	stopCancel := context.AfterFunc(ctx, p.Kill)
+	p.setStopCancel(stopCancel)
 	go func() {
 		defer close(p.done)
+		defer p.stopWatch()
 		t.serve(inR, outW)
 		_ = outW.Close()
 		_ = inR.Close()
@@ -193,7 +185,16 @@ func (t *Transport) serve(in io.Reader, out io.Writer) {
 	if err != nil || f.Type != proto.THello {
 		return
 	}
-	_ = w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "bridge", Features: t.Features})
+	t.mu.Lock()
+	features := append([]string(nil), t.Features...)
+	t.mu.Unlock()
+	_ = w.WriteJSON(proto.THello, proto.Hello{
+		Magic:    proto.Magic,
+		Protocol: version.Protocol,
+		Version:  version.Version,
+		Role:     "bridge",
+		Features: features,
+	})
 	for {
 		f, err := proto.Read(r)
 		if err != nil {
@@ -210,9 +211,10 @@ func (t *Transport) serve(in io.Reader, out io.Writer) {
 			_ = json.Unmarshal(f.Payload, &req)
 			t.mu.Lock()
 			t.requests = append(t.requests, req.Op)
+			onReq := t.OnRequest
 			t.mu.Unlock()
-			if t.OnRequest != nil {
-				t.OnRequest(req.Op)
+			if onReq != nil {
+				onReq(req.Op)
 			}
 			_ = w.WriteJSON(proto.TResponse, t.answer(req))
 		default:
@@ -222,29 +224,38 @@ func (t *Transport) serve(in io.Reader, out io.Writer) {
 }
 
 func (t *Transport) answer(req proto.Request) proto.Response {
-	if req.Op == "new" && t.OnNew != nil {
+	t.mu.Lock()
+	onNew := t.OnNew
+	onDrain := t.OnDrain
+	t.mu.Unlock()
+
+	if req.Op == api.OpNew && onNew != nil {
 		var a api.NewArgs
 		_ = json.Unmarshal(req.Args, &a)
-		t.OnNew(a)
+		onNew(a)
 	}
-	if req.Op == api.OpHostDrain && t.OnDrain != nil {
+	if req.Op == api.OpHostDrain && onDrain != nil {
 		var a api.DrainArgs
 		_ = json.Unmarshal(req.Args, &a)
-		t.OnDrain(a)
+		onDrain(a)
 	}
+
+	// Read fail and custom Answers after callbacks so OnNew/OnDrain can
+	// dynamically clear failures or install replies for the current request.
 	t.mu.Lock()
 	fail := t.fail[req.Op]
+	customAns, hasCustom := t.Answers[req.Op]
 	t.mu.Unlock()
 	if fail != nil {
 		return proto.Response{ID: req.ID, Error: fail}
 	}
-	var v any
-	if a, ok := t.Answers[req.Op]; ok {
-		b, _ := json.Marshal(a)
+	if hasCustom {
+		b, _ := json.Marshal(customAns)
 		return proto.Response{ID: req.ID, OK: true, Result: b}
 	}
+	var v any
 	switch req.Op {
-	case "ls":
+	case api.OpLs:
 		t.mu.Lock()
 		sessions := append([]client.Session(nil), t.Sessions...)
 		t.mu.Unlock()
@@ -252,19 +263,21 @@ func (t *Transport) answer(req proto.Request) proto.Response {
 			sessions = []client.Session{}
 		}
 		v = sessions
-	case "setup":
+	case api.OpSetup:
 		v = api.SetupResult{Steps: []api.Check{{Name: "linger", OK: true, Detail: "already on"}}}
-	case "doctor":
+	case api.OpDoctor:
 		v = api.HostInfo{Distro: "Fake Linux", CPUs: 2, MemTotal: 4 << 30, Agents: map[string]string{"shell": "/bin/sh"}}
-	case "agents.check":
+	case api.OpAgentsCheck:
 		t.mu.Lock()
 		agents := append([]api.AgentCheck{}, t.Agents...)
 		t.mu.Unlock()
 		v = agents
-	case "doctor.fix":
+	case api.OpDoctorFix:
 		var a api.FixArgs
 		_ = json.Unmarshal(req.Args, &a)
+		t.mu.Lock()
 		fixes := append([]api.Fix{}, t.Fixes...)
+		t.mu.Unlock()
 		for i := range fixes {
 			fixes[i].Done = a.Apply
 		}
@@ -278,7 +291,7 @@ func (t *Transport) answer(req proto.Request) proto.Response {
 			res.Since = &now
 		}
 		v = res
-	case "new":
+	case api.OpNew:
 		// A session that runs nothing: the fake only says that it started.
 		var a api.NewArgs
 		_ = json.Unmarshal(req.Args, &a)
@@ -304,6 +317,25 @@ type pipeProc struct {
 	in   *io.PipeWriter
 	out  *io.PipeReader
 	done chan struct{}
+
+	mu         sync.Mutex
+	stopCancel func() bool
+}
+
+func (p *pipeProc) setStopCancel(fn func() bool) {
+	p.mu.Lock()
+	p.stopCancel = fn
+	p.mu.Unlock()
+}
+
+func (p *pipeProc) stopWatch() {
+	p.mu.Lock()
+	fn := p.stopCancel
+	p.stopCancel = nil
+	p.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func (p *pipeProc) Stdin() io.WriteCloser { return p.in }
@@ -311,6 +343,7 @@ func (p *pipeProc) Stdout() io.Reader     { return p.out }
 func (p *pipeProc) Stderr() string        { return "" }
 func (p *pipeProc) Wait() error           { <-p.done; return nil }
 func (p *pipeProc) Kill() {
+	p.stopWatch()
 	_ = p.in.CloseWithError(errors.New("killed"))
 	_ = p.out.CloseWithError(errors.New("killed"))
 }
@@ -320,98 +353,3 @@ type KeepAliveTransport struct{ *Transport }
 
 // KeepAlive is the fake's ping period.
 func (k KeepAliveTransport) KeepAlive() time.Duration { return k.Every }
-
-// Machine is a fake machine: its state lives in memory, and every call is
-// recorded.
-type Machine struct {
-	T client.Transport
-
-	mu      sync.Mutex
-	state   string
-	calls   []string
-	renewed []time.Duration
-	// Busy and Idle are the leases, for LeasedMachine.
-	Busy, Idle time.Duration
-}
-
-// NewMachine returns a machine in the given state.
-func NewMachine(state string, t client.Transport) *Machine {
-	return &Machine{state: state, T: t}
-}
-
-func (m *Machine) call(name string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.calls = append(m.calls, name)
-}
-
-// Calls lists the lifecycle calls so far, in order.
-func (m *Machine) Calls() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]string(nil), m.calls...)
-}
-
-// Renewed lists the leases asked for.
-func (m *Machine) Renewed() []time.Duration {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]time.Duration(nil), m.renewed...)
-}
-
-// SetState sets the state that Status reports.
-func (m *Machine) SetState(s string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.state = s
-}
-
-// Status reports the state.
-func (m *Machine) Status(context.Context) (string, error) {
-	m.call("status")
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.state, nil
-}
-
-// Start makes it running.
-func (m *Machine) Start(context.Context) error {
-	m.call("start")
-	m.SetState(client.MachineRunning)
-	return nil
-}
-
-// Stop makes it stopped.
-func (m *Machine) Stop(context.Context) error {
-	m.call("stop")
-	m.SetState(client.MachineStopped)
-	return nil
-}
-
-// Destroy makes it missing.
-func (m *Machine) Destroy(context.Context) error {
-	m.call("destroy")
-	m.SetState(client.MachineMissing)
-	return nil
-}
-
-// Transport returns T.
-func (m *Machine) Transport(context.Context, bool) (client.Transport, error) {
-	m.call("transport")
-	return m.T, nil
-}
-
-// LeasedMachine is a Machine that is also a client.Leaser.
-type LeasedMachine struct{ *Machine }
-
-// Renew records the lease.
-func (l LeasedMachine) Renew(_ context.Context, d time.Duration) error {
-	l.call("renew")
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.renewed = append(l.renewed, d)
-	return nil
-}
-
-// Leases are Busy and Idle.
-func (l LeasedMachine) Leases() (busy, idle time.Duration) { return l.Busy, l.Idle }
