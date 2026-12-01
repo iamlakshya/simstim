@@ -42,6 +42,8 @@ func waitForPIDFile(t *testing.T, path string, timeout time.Duration) int {
 }
 
 func TestShutdownWaitsForAndStopsInFlightStartHolder(t *testing.T) {
+	// prepareFirstSessionEnv updates process HOME; preserve the test process's HOME.
+	t.Setenv("HOME", os.Getenv("HOME"))
 	tmp := t.TempDir()
 	runDir := filepath.Join(tmp, "run")
 	home := filepath.Join(tmp, "home")
@@ -129,6 +131,8 @@ exec sleep 30
 }
 
 func TestSpawnAfterKillSessionPreservesInitStateAndRejectsDuplicate(t *testing.T) {
+	// prepareFirstSessionEnv updates process HOME; preserve the test process's HOME.
+	t.Setenv("HOME", os.Getenv("HOME"))
 	tmp := t.TempDir()
 	runDir := filepath.Join(tmp, "run")
 	home := filepath.Join(tmp, "home")
