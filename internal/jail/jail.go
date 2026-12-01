@@ -186,9 +186,9 @@ func ConverterSpec(argv, roPaths, rwPaths []string) Spec {
 	}
 }
 
-// GitSpec builds a jail Spec for a host-side git command: no network by
+// gitSpec builds a jail Spec for a host-side git command: no network by
 // default, explicit repository/output binds and the git seccomp profile.
-func GitSpec(argv []string, dir string, roPaths, rwPaths []string) Spec {
+func gitSpec(argv []string, dir string, roPaths, rwPaths []string) Spec {
 	binds := make([]Bind, 0, len(roPaths)+len(rwPaths))
 	for _, p := range roPaths {
 		if p != "" {
@@ -209,10 +209,10 @@ func GitSpec(argv []string, dir string, roPaths, rwPaths []string) Spec {
 	}
 }
 
-// EgressSpec builds a jail Spec for the session egress process: host network
+// egressSpec builds a jail Spec for the session egress process: host network
 // (with TLS roots and DNS config mounted read-only), inherited link files
 // starting at fd 3 and the egress seccomp profile.
-func EgressSpec(argv []string, files []*os.File) Spec {
+func egressSpec(argv []string, files []*os.File) Spec {
 	return Spec{
 		Argv:    slices.Clone(argv),
 		Net:     NetHost,

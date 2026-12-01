@@ -244,7 +244,7 @@ func TestBuildBwrapArgsProfiles(t *testing.T) {
 	})
 
 	t.Run("egress jail keeps host network and mounts TLS and DNS config", func(t *testing.T) {
-		spec := EgressSpec([]string{"/home/user/.local/share/app/bin/helper", "egress", "s1"}, nil)
+		spec := egressSpec([]string{"/home/user/.local/share/app/bin/helper", "egress", "s1"}, nil)
 		args, err := buildBwrapArgsWithFS(spec, 4, false, fsOps)
 		if err != nil {
 			t.Fatalf("buildBwrapArgsWithFS: %v", err)
@@ -266,7 +266,7 @@ func TestBuildBwrapArgsProfiles(t *testing.T) {
 	})
 
 	t.Run("git jail binds repo and sets chdir", func(t *testing.T) {
-		spec := GitSpec(
+		spec := gitSpec(
 			[]string{"git", "bundle", "create", "/tmp/out/seed.bundle", "HEAD"},
 			"/srv/repo",
 			[]string{"/srv/repo"},
@@ -379,8 +379,8 @@ func TestBwrapSupportsDisableUserNS(t *testing.T) {
 		{"garbage", false},
 	}
 	for _, tc := range cases {
-		if got := bwrapSupportsDisableUserNS(tc.ver); got != tc.want {
-			t.Errorf("bwrapSupportsDisableUserNS(%q) = %v, want %v", tc.ver, got, tc.want)
+		if got := BwrapSupportsDisableUserNS(tc.ver); got != tc.want {
+			t.Errorf("BwrapSupportsDisableUserNS(%q) = %v, want %v", tc.ver, got, tc.want)
 		}
 	}
 }

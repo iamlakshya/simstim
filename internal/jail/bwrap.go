@@ -245,7 +245,9 @@ func bwrapSmokeArgs(trueBin string) []string {
 	}
 }
 
-func bwrapSupportsDisableUserNS(ver string) bool {
+// BwrapSupportsDisableUserNS reports whether a bubblewrap version string
+// supports --disable-userns (>= 0.8.0).
+func BwrapSupportsDisableUserNS(ver string) bool {
 	parts := strings.Split(strings.TrimSpace(ver), ".")
 	if len(parts) < 2 {
 		return false

@@ -3,23 +3,20 @@
 package jail
 
 import (
-	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"syscall"
 	"unsafe"
 
 	seccomp "github.com/elastic/go-seccomp-bpf"
-	"github.com/elastic/go-seccomp-bpf/arch"
 	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
+
+	seccompcompile "github.com/iamlakshya/simstim/internal/seccomp"
 )
 
 const (
-	// seccompArchOffset is offsetof(struct seccomp_data, arch).
-	seccompArchOffset = 4
-
 	// cloneNewMask matches every CLONE_NEW* namespace creation flag valid on
 	// clone(2). CLONE_NEWTIME (0x80) is omitted because bits 0..7 are CSIGNAL
 	// on clone(2); unshare(2) and clone3(2) are blocked unconditionally.
@@ -146,71 +143,39 @@ func SeccompPolicy(_ Profile, netMode NetMode) seccomp.Policy {
 	}
 }
 
+// CompileSeccompInstructions compiles pol with a strict host-architecture guard
+// that kills foreign ABIs (such as i386 int 0x80 on amd64 or 32-bit ARM on
+// arm64). Each unconditional syscall list and each individual conditional
+// NameWithConditions rule is assembled as its own stage so seccomp_data.nr is
+// reloaded before every conditional check, preventing go-seccomp-bpf v1.6.0
+// BPF accumulator clobbering across conditional rules.
+func CompileSeccompInstructions(pol seccomp.Policy) ([]bpf.RawInstruction, error) {
+	return seccompcompile.CompilePolicy(pol)
+}
+
+// EncodeSeccompBPF serialises raw BPF instructions as native-endian Linux
+// struct sock_filter records (8 bytes each: u16 code, u8 jt, u8 jf, u32 k).
+func EncodeSeccompBPF(raw []bpf.RawInstruction) []byte {
+	return seccompcompile.EncodeSockFilters(raw)
+}
+
+// CompileSeccompBPF compiles pol with a host-architecture guard and returns
+// native-endian Linux struct sock_filter bytes ready for bwrap --seccomp <fd>.
+func CompileSeccompBPF(pol seccomp.Policy) ([]byte, error) {
+	raw, err := CompileSeccompInstructions(pol)
+	if err != nil {
+		return nil, err
+	}
+	return EncodeSeccompBPF(raw), nil
+}
+
 // SeccompInstructions compiles the seccomp policy for profile and netMode with
-// a strict host-architecture guard that kills foreign ABIs (such as i386
-// int 0x80 on amd64 or 32-bit ARM on arm64). Each SyscallGroup is assembled
-// separately so seccomp_data.nr is reloaded before every conditional syscall
-// check, preventing BPF accumulator clobbering across conditional rules.
+// a strict host-architecture guard.
 func SeccompInstructions(profile Profile, netMode NetMode) ([]bpf.RawInstruction, error) {
 	if !validProfile(profile) {
 		return nil, fmt.Errorf("jail: unknown seccomp profile %q. Try: use vmm, converter, git or egress", profile)
 	}
-	info, err := arch.GetInfo("")
-	if err != nil {
-		return nil, fmt.Errorf("jail seccomp: detect host architecture: %w. Try: run on Linux amd64 or arm64", err)
-	}
-	pol := SeccompPolicy(profile, netMode)
-
-	insts := []bpf.Instruction{
-		bpf.LoadAbsolute{Off: seccompArchOffset, Size: 4},
-		bpf.JumpIf{Cond: bpf.JumpEqual, Val: uint32(info.ID), SkipTrue: 1},
-		bpf.RetConstant{Val: uint32(seccomp.ActionKillProcess)},
-	}
-	// Assemble each unconditional Name list and each individual conditional
-	// NameWithConditions rule as its own stage. go-seccomp-bpf v1.6.0 does not
-	// reload seccomp_data.nr into BPF accumulator A after evaluating argument
-	// conditions, so combining two conditional rules in one Assemble call
-	// clobbers A for the second rule.
-	var stages []seccomp.SyscallGroup
-	for _, grp := range pol.Syscalls {
-		if len(grp.Names) > 0 {
-			stages = append(stages, seccomp.SyscallGroup{
-				Action: grp.Action,
-				Names:  grp.Names,
-			})
-		}
-		for _, nwc := range grp.NamesWithCondtions {
-			stages = append(stages, seccomp.SyscallGroup{
-				Action:             grp.Action,
-				NamesWithCondtions: []seccomp.NameWithConditions{nwc},
-			})
-		}
-	}
-
-	wantAllow := bpf.RetConstant{Val: uint32(seccomp.ActionAllow)}
-	for _, grp := range stages {
-		stage := seccomp.Policy{
-			DefaultAction: seccomp.ActionAllow,
-			Syscalls:      []seccomp.SyscallGroup{grp},
-		}
-		stageInsts, serr := stage.Assemble()
-		if serr != nil {
-			return nil, fmt.Errorf("jail seccomp: assemble policy: %w. Try: check the host architecture and seccomp rules", serr)
-		}
-		if len(stageInsts) == 0 || stageInsts[len(stageInsts)-1] != wantAllow {
-			return nil, errors.New("jail seccomp: unexpected assembled policy terminator. Try: check go-seccomp-bpf version")
-		}
-		// Strip the stage's trailing RET ALLOW so fall-through and non-match
-		// jumps land directly on the next stage, which reloads seccomp_data.nr.
-		insts = append(insts, stageInsts[:len(stageInsts)-1]...)
-	}
-	insts = append(insts, wantAllow)
-
-	raw, err := bpf.Assemble(insts)
-	if err != nil {
-		return nil, fmt.Errorf("jail seccomp: assemble BPF: %w. Try: report this bug with the host architecture", err)
-	}
-	return raw, nil
+	return CompileSeccompInstructions(SeccompPolicy(profile, netMode))
 }
 
 // SeccompBPF returns native-endian Linux struct sock_filter bytes ready for
@@ -220,15 +185,7 @@ func SeccompBPF(profile Profile, netMode NetMode) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var buf bytes.Buffer
-	buf.Grow(len(raw) * 8)
-	for _, ins := range raw {
-		_ = binary.Write(&buf, binary.NativeEndian, ins.Op)
-		buf.WriteByte(ins.Jt)
-		buf.WriteByte(ins.Jf)
-		_ = binary.Write(&buf, binary.NativeEndian, ins.K)
-	}
-	return buf.Bytes(), nil
+	return EncodeSeccompBPF(raw), nil
 }
 
 // installSeccompBPF installs raw into the current OS thread (synchronizing
@@ -255,15 +212,20 @@ func installSeccompBPF(raw []bpf.RawInstruction) error {
 		Len:    uint16(len(filters)),
 		Filter: &filters[0],
 	}
+	defer runtime.KeepAlive(filters)
+	defer runtime.KeepAlive(&prog)
 	//nolint:gosec // G103: seccomp(2) expects a pointer to struct sock_fprog.
 	_, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC, uintptr(unsafe.Pointer(&prog)))
 	if errno == 0 {
 		return nil
 	}
 	if errno == unix.ENOSYS || errno == unix.EINVAL {
+		// Call SYS_PRCTL directly rather than unix.Prctl so the compiler treats
+		// uintptr(unsafe.Pointer(&prog)) under unsafe.Pointer rule 4.
 		//nolint:gosec // G103: PR_SET_SECCOMP expects a pointer to struct sock_fprog.
-		if err := unix.Prctl(unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog)), 0, 0); err != nil {
-			return fmt.Errorf("jail seccomp: install filter via prctl: %w", err)
+		_, _, prErrno := unix.Syscall(unix.SYS_PRCTL, unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog)))
+		if prErrno != 0 {
+			return fmt.Errorf("jail seccomp: install filter via prctl: %w", prErrno)
 		}
 		return nil
 	}

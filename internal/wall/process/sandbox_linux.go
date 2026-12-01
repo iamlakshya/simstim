@@ -9,14 +9,12 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/procrun"
@@ -343,46 +341,9 @@ func BwrapVersion(ctx context.Context, bwrapPath string) string {
 
 // supportsDisableUserNS reports whether bwrap supports --disable-userns (>= 0.8.0).
 func supportsDisableUserNS(ctx context.Context, bwrapPath string) bool {
-	ver := BwrapVersion(ctx, bwrapPath)
-	parts := strings.Split(ver, ".")
-	if len(parts) < 2 {
-		return false
-	}
-	maj, err1 := strconv.Atoi(parts[0])
-	minVal, err2 := strconv.Atoi(parts[1])
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return maj > 0 || minVal >= 8
+	return jail.BwrapSupportsDisableUserNS(BwrapVersion(ctx, bwrapPath))
 }
 
-// memFile creates an anonymous readable file holding data, backed by memfd on
-// Linux (falling back to an unlinked temp file if memfd_create is unavailable).
 func memFile(name string, data []byte) (*os.File, error) {
-	if fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC); err == nil {
-		f := os.NewFile(uintptr(fd), name)
-		if _, werr := f.Write(data); werr != nil {
-			_ = f.Close()
-			return nil, fmt.Errorf("write memfd %s: %w", name, werr)
-		}
-		if _, serr := f.Seek(0, 0); serr != nil {
-			_ = f.Close()
-			return nil, fmt.Errorf("seek memfd %s: %w", name, serr)
-		}
-		return f, nil
-	}
-	f, err := os.CreateTemp("", "wall-"+name+"-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp file %s: %w", name, err)
-	}
-	_ = os.Remove(f.Name())
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("write temp file %s: %w", name, err)
-	}
-	if _, err := f.Seek(0, 0); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("seek temp file %s: %w", name, err)
-	}
-	return f, nil
+	return jail.MemFile(name, data)
 }

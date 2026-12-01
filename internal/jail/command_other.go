@@ -27,6 +27,9 @@ func commandWithDeps(ctx context.Context, s Spec, d deps) (*exec.Cmd, error) {
 	return unsupportedPlatformCommand(ctx, s)
 }
 
+// BwrapVersion returns "" on non-Linux hosts.
+func BwrapVersion(context.Context, string) string { return "" }
+
 // RunExec is a Linux-only internal subcommand stub on other platforms.
 func RunExec(_ []string) error {
 	return errors.New("jail-exec requires Linux. Try: run on a Linux host or inside a Lima VM")

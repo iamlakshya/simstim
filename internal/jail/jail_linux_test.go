@@ -695,7 +695,7 @@ func TestJailNetHostAllowsTCPBothModes(t *testing.T) {
 				d.userns = func(context.Context, string) bool { return false }
 			}
 
-			spec := EgressSpec([]string{
+			spec := egressSpec([]string{
 				selfExe, testProbeSubcmd,
 				"--home", home,
 				"--tcp", tcpAddr,
@@ -916,7 +916,7 @@ func TestJailGitBundleBothModes(t *testing.T) {
 			}
 
 			bundlePath := filepath.Join(outDir, name+".bundle")
-			spec := GitSpec(
+			spec := gitSpec(
 				[]string{gitBin, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "safe.directory=*", "bundle", "create", bundlePath, "HEAD"},
 				repo,
 				[]string{repo},

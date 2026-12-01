@@ -18,6 +18,9 @@ import (
 	"time"
 	"unsafe"
 
+	seccomp "github.com/elastic/go-seccomp-bpf"
+	"github.com/elastic/go-seccomp-bpf/arch"
+	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -39,6 +42,72 @@ func TestSeccompBPFAssembles(t *testing.T) {
 	firstK := binary.NativeEndian.Uint32(raw[4:8])
 	if firstOp != 0x20 || firstK != 4 {
 		t.Fatalf("first BPF inst op=0x%x k=%d, want 0x20/4 (LD arch)", firstOp, firstK)
+	}
+}
+
+func TestSeccompBPFVMNoAccumulatorClobber(t *testing.T) {
+	info, err := arch.GetInfo("")
+	if err != nil {
+		t.Fatalf("arch.GetInfo: %v", err)
+	}
+	rawBytes, err := SeccompBPF()
+	if err != nil {
+		t.Fatalf("SeccompBPF: %v", err)
+	}
+	var insts []bpf.Instruction
+	for i := 0; i < len(rawBytes); i += 8 {
+		r := bpf.RawInstruction{
+			Op: binary.NativeEndian.Uint16(rawBytes[i : i+2]),
+			Jt: rawBytes[i+2],
+			Jf: rawBytes[i+3],
+			K:  binary.NativeEndian.Uint32(rawBytes[i+4 : i+8]),
+		}
+		insts = append(insts, r.Disassemble())
+	}
+	vm, err := bpf.NewVM(insts)
+	if err != nil {
+		t.Fatalf("bpf.NewVM: %v", err)
+	}
+	makeData := func(nr, auditArch uint32, args ...uint64) []byte {
+		buf := make([]byte, 64)
+		binary.BigEndian.PutUint32(buf[0:4], nr)
+		binary.BigEndian.PutUint32(buf[4:8], auditArch)
+		for i := 0; i < len(args) && i < 6; i++ {
+			off := 16 + i*8
+			binary.BigEndian.PutUint32(buf[off:off+4], uint32(args[i]))
+			binary.BigEndian.PutUint32(buf[off+4:off+8], uint32(args[i]>>32))
+		}
+		return buf
+	}
+	hostArch := uint32(info.ID)
+	wantAllow := uint32(seccomp.ActionAllow)
+	wantEPERM := uint32(seccomp.ActionErrno | seccomp.Action(syscall.EPERM))
+	wantENOSYS := uint32(actionENOSYS)
+
+	cases := []struct {
+		name string
+		data []byte
+		want uint32
+	}{
+		{"clone(flags=SYS_SOCKET) allowed", makeData(unix.SYS_CLONE, hostArch, unix.SYS_SOCKET), wantAllow},
+		{"clone(flags=0x80 CSIGNAL) allowed", makeData(unix.SYS_CLONE, hostArch, 0x80), wantAllow},
+		{"clone(CLONE_NEWUSER) refused", makeData(unix.SYS_CLONE, hostArch, unix.CLONE_NEWUSER), wantEPERM},
+		{"clone3 ENOSYS", makeData(unix.SYS_CLONE3, hostArch), wantENOSYS},
+		{"socket(AF_UNIX) allowed", makeData(unix.SYS_SOCKET, hostArch, unix.AF_UNIX, unix.SOCK_STREAM, 0), wantAllow},
+		{"socket(AF_VSOCK) refused", makeData(unix.SYS_SOCKET, hostArch, unix.AF_VSOCK, unix.SOCK_STREAM, 0), wantEPERM},
+		{"socket(AF_NETLINK, NETLINK_ROUTE) allowed", makeData(unix.SYS_SOCKET, hostArch, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_ROUTE), wantAllow},
+		{"socket(AF_NETLINK, NETLINK_AUDIT) refused", makeData(unix.SYS_SOCKET, hostArch, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_AUDIT), wantEPERM},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := vm.Run(tc.data)
+			if err != nil {
+				t.Fatalf("vm.Run: %v", err)
+			}
+			if uint32(got) != tc.want {
+				t.Fatalf("vm.Run = 0x%x, want 0x%x", uint32(got), tc.want)
+			}
+		})
 	}
 }
 

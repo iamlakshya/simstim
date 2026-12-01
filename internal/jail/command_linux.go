@@ -12,12 +12,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
 type deps struct {
@@ -33,7 +32,7 @@ func defaultDeps() deps {
 		fs:          defaultJailFS,
 		userns:      defaultUsernsForPath,
 		landlockABI: landlockKernelABI,
-		bwrapVer:    process.BwrapVersion,
+		bwrapVer:    BwrapVersion,
 		selfExe:     os.Executable,
 	}
 }
@@ -101,7 +100,7 @@ func commandBwrap(ctx context.Context, s Spec, bwrapPath string, d deps) (*exec.
 	if err != nil {
 		return nil, err
 	}
-	secFile, err := memFile("jail-seccomp", bpfBytes)
+	secFile, err := MemFile("jail-seccomp", bpfBytes)
 	if err != nil {
 		return nil, fmt.Errorf("jail: stage seccomp filter: %w", err)
 	}
@@ -113,7 +112,7 @@ func commandBwrap(ctx context.Context, s Spec, bwrapPath string, d deps) (*exec.
 
 	disableUserNS := false
 	if d.bwrapVer != nil {
-		disableUserNS = bwrapSupportsDisableUserNS(d.bwrapVer(ctx, bwrapPath))
+		disableUserNS = BwrapSupportsDisableUserNS(d.bwrapVer(ctx, bwrapPath))
 	}
 
 	launchSpec := s
@@ -233,7 +232,7 @@ func stageExecConfig(cfg execConfig) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("jail: encode exec config: %w", err)
 	}
-	f, err := memFile("jail-config", b)
+	f, err := MemFile("jail-config", b)
 	if err != nil {
 		return nil, fmt.Errorf("jail: stage exec config: %w", err)
 	}
@@ -248,9 +247,32 @@ func closeOwnedExtras(files []*os.File) {
 	}
 }
 
-// memFile creates an anonymous readable file holding data, backed by memfd on
+// BwrapVersion returns the installed bubblewrap version string (for example
+// "0.9.0"), or "" if bwrap is unavailable.
+func BwrapVersion(ctx context.Context, bwrapPath string) string {
+	if bwrapPath == "" {
+		var err error
+		bwrapPath, err = exec.LookPath("bwrap")
+		if err != nil {
+			return ""
+		}
+	}
+	vctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(vctx, bwrapPath, "--version").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) >= 2 && strings.EqualFold(fields[0], "bubblewrap") {
+		return fields[1]
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// MemFile creates an anonymous readable file holding data, backed by memfd on
 // Linux (falling back to an unlinked temp file if memfd_create is unavailable).
-func memFile(name string, data []byte) (*os.File, error) {
+func MemFile(name string, data []byte) (*os.File, error) {
 	if fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC); err == nil {
 		f := os.NewFile(uintptr(fd), name)
 		if _, werr := f.Write(data); werr != nil {

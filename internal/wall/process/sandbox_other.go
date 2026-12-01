@@ -49,6 +49,3 @@ func (*Sandbox) Thaw() error { return nil }
 
 // Stderr returns empty text on non-Linux hosts.
 func (*Sandbox) Stderr() string { return "" }
-
-// BwrapVersion returns "" on non-Linux hosts.
-func BwrapVersion(context.Context, string) string { return "" }
