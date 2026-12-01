@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -30,7 +29,7 @@ func (r *runner) renameForkBranches(ctx context.Context, a StartReq, env []strin
 	if !api.ValidSessionID(parentID) || !api.ValidSessionID(childID) {
 		return nil
 	}
-	if _, err := exec.LookPath("git"); err != nil {
+	if _, err := findGuestGit(); err != nil {
 		return nil
 	}
 

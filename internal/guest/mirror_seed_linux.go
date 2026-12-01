@@ -272,19 +272,6 @@ func cleanGuestStageRel(stageDir, rel string) (full, clean string, err error) {
 	return filepath.Join(stageDir, filepath.FromSlash(clean)), clean, nil
 }
 
-func findGuestGit() (string, error) {
-	for _, p := range []string{"/usr/bin/git", "/usr/local/bin/git", "/bin/git"} {
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
-			return p, nil
-		}
-	}
-	p, err := exec.LookPath("git")
-	if err != nil {
-		return "", fmt.Errorf("look up git: %w", err)
-	}
-	return p, nil
-}
-
 func runGuestSeedGit(ctx context.Context, dir string, dropPrivs bool, args ...string) error {
 	gitBin, err := findGuestGit()
 	if err != nil {

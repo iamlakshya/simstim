@@ -17,10 +17,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
-const (
-	bundleTimeout = 2 * time.Minute
-	emptyTreeOID  = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-)
+const emptyTreeOID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+// bundleTimeout caps an entire pull bundle stream; overridable in tests.
+var bundleTimeout = 2 * time.Minute
 
 type guestRepoState struct {
 	repo     *api.RepoInfo
@@ -63,17 +63,18 @@ func (r *runner) serveBundle(ctx context.Context, st *link.Stream) {
 	}
 
 	workDir, env := r.bundleContext(hdr)
-	gitBin, err := findBundleGit()
-	if err != nil {
+	if _, err := findGuestGit(); err != nil {
 		writeBundleErr(st, "no_git", "git is not installed in the sandbox", "Install git in the sandbox image or on the host.")
 		return
 	}
-	_ = gitBin
 
 	bctx, cancel := context.WithTimeout(ctx, bundleTimeout)
 	defer cancel()
-	stop := context.AfterFunc(ctx, func() {
-		cancel()
+	if dl, ok := bctx.Deadline(); ok {
+		_ = st.SetWriteDeadline(dl)
+	}
+	stop := context.AfterFunc(bctx, func() {
+		_ = st.SetWriteDeadline(time.Now())
 		_ = st.Close()
 	})
 	defer stop()
@@ -181,17 +182,11 @@ func (r *runner) inspectGuestRepo(ctx context.Context, workDir string, env []str
 }
 
 func (r *runner) countDirtyFiles(ctx context.Context, root string, env []string) int {
-	statusOut, err := r.runManagedGit(ctx, root, env, "status", "--porcelain")
-	if err != nil || statusOut == "" {
+	var counter dirtyLineCounter
+	if err := r.runManagedGitStream(ctx, root, env, &counter, "status", "--porcelain"); err != nil {
 		return 0
 	}
-	dirty := 0
-	for _, line := range strings.Split(statusOut, "\n") {
-		if strings.TrimSpace(line) != "" {
-			dirty++
-		}
-	}
-	return dirty
+	return counter.count()
 }
 
 func (r *runner) countCommitsAhead(ctx context.Context, root string, env []string, base, head string) (commits int, isAncestor bool) {
@@ -302,9 +297,17 @@ func (r *runner) prepareBundleTarget(ctx context.Context, state guestRepoState, 
 // the working tree) and creates a dangling snapshot commit when the resulting
 // tree differs from HEAD^{tree}.
 func (r *runner) snapshotDirtyTree(ctx context.Context, state guestRepoState, env []string) (oid string, hasDirty bool, err error) {
-	tmpIdx := filepath.Join(r.runDir, "pull-idx-"+randomHex8())
-	_ = os.Remove(tmpIdx)
-	defer os.Remove(tmpIdx)
+	tmpDir, err := os.MkdirTemp(r.runDir, "pull-idx-*")
+	if err != nil {
+		return "", false, fmt.Errorf("create temp git index dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	if r.opts.MicroVM {
+		if err := chownMicroVMDir(tmpDir, GuestAgentUID, GuestAgentGID, 0o700); err != nil {
+			return "", false, fmt.Errorf("prepare temp git index dir: %w", err)
+		}
+	}
+	tmpIdx := filepath.Join(tmpDir, "index")
 
 	idxEnv := withEnvVar(env, "GIT_INDEX_FILE", tmpIdx)
 	if !state.unborn {
@@ -389,34 +392,39 @@ func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo 
 		return
 	}
 	tmpPath := f.Name()
-	_ = f.Close()
-	defer os.Remove(tmpPath)
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+	}()
 
-	args := []string{"bundle", "create", tmpPath, target.ref}
+	gctx, gcancel := context.WithCancel(ctx)
+	defer gcancel()
+
+	lw := &limitedCancelWriter{
+		w:         f,
+		limit:     maxBytes,
+		onExceed:  gcancel,
+		exceedErr: errBundleTooBig,
+	}
+	args := []string{"bundle", "create", "-", target.ref}
 	if !target.full {
 		args = append(args, "^"+base)
 	}
-	if _, err := r.runManagedGit(ctx, repo.Root, env, args...); err != nil {
+	if err := r.runManagedGitStream(gctx, repo.Root, env, lw, args...); err != nil {
+		if lw.isExceeded() {
+			writeBundleErr(st, "pull_too_big",
+				fmt.Sprintf("the git bundle is above the %s limit", formatBundleBytes(maxBytes)),
+				"Push the branch to a shared remote, or raise sandbox.pull_max in config.toml.")
+			return
+		}
 		writeBundleErr(st, "git", err.Error(), "Check the repository in the session with git status.")
 		return
 	}
-	info, err := os.Stat(tmpPath)
-	if err != nil {
-		writeBundleErr(st, "read", "could not stat bundle file: "+err.Error(), "Try pulling again.")
+	size := lw.bytesWritten()
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		writeBundleErr(st, "read", "could not rewind bundle file: "+err.Error(), "Try pulling again.")
 		return
 	}
-	if info.Size() > maxBytes {
-		writeBundleErr(st, "pull_too_big",
-			fmt.Sprintf("the git bundle is %s, above the %s limit", formatBundleBytes(info.Size()), formatBundleBytes(maxBytes)),
-			"Push the branch to a shared remote, or raise sandbox.pull_max in config.toml.")
-		return
-	}
-	bf, err := os.Open(tmpPath)
-	if err != nil {
-		writeBundleErr(st, "read", "could not open bundle file: "+err.Error(), "Try pulling again.")
-		return
-	}
-	defer bf.Close()
 
 	if !writeBundleHeader(st, api.PullBundleHeader{
 		Repo:       repo,
@@ -426,9 +434,9 @@ func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo 
 		Commits:    target.commits,
 		HasDirty:   target.hasDirty,
 		Full:       target.full,
-		Size:       info.Size(),
+		Size:       size,
 	}) {
 		return
 	}
-	_, _ = io.Copy(st, io.LimitReader(bf, info.Size()))
+	_, _ = io.Copy(st, io.LimitReader(f, size))
 }

@@ -2,7 +2,6 @@ package guest
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -18,7 +17,7 @@ const (
 // (isolation spec 10.3, 21.2). It never runs hooks and bounds both runtime
 // and ref count.
 func (r *runner) collectRefs(ctx context.Context, sessionID string) map[string]string {
-	if _, err := exec.LookPath("git"); err != nil {
+	if _, err := findGuestGit(); err != nil {
 		return nil
 	}
 

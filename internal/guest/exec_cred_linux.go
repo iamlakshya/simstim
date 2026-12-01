@@ -10,8 +10,10 @@ import (
 	"syscall"
 )
 
+var currentEUID = os.Geteuid
+
 func setAgentExecCredential(cmd *exec.Cmd, groups []uint32) {
-	if os.Geteuid() != 0 {
+	if currentEUID() != 0 {
 		return
 	}
 	if cmd.SysProcAttr == nil {
