@@ -120,7 +120,7 @@ func TestOwnAccountCheckpointCloneReturnsSlotDiskForRollback(t *testing.T) {
 		},
 	}
 
-	finalDisk, ok := s.cloneCheckpointDisk(paths.SessionDir(id), paths.CheckpointsDir(id), paths.SessionDisk(id), cpName, true)
+	finalDisk, ok := s.cloneCheckpointDisk(context.Background(), paths.SessionDir(id), paths.CheckpointsDir(id), paths.SessionDisk(id), cpName, true)
 	wantDisk := host.SlotCheckpointDiskPath(id, cpName)
 	if !ok || finalDisk != wantDisk {
 		t.Fatalf("cloneCheckpointDisk(ownAccount) = (%q, %v), want (%q, true)", finalDisk, ok, wantDisk)

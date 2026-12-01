@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -81,12 +82,12 @@ func (s *Supervisor) runCheckpoint(turnNS int64) {
 	defer s.forkMu.Unlock()
 
 	now := s.now()
-	keep, diskMax, wallLevel, driver, ok := s.prepareCheckpointMeta(now)
+	keep, diskMax, wallLevel, driver, ownAccount, ok := s.prepareCheckpointMeta(now)
 	if !ok {
 		return
 	}
 	sessDir := paths.SessionDir(s.id)
-	if !s.ensureCheckpointReflink(sessDir) {
+	if !s.ensureCheckpointReflink(sessDir, ownAccount) {
 		return
 	}
 	if !s.hasCheckpointDiskRoom(sessDir, diskMax) {
@@ -101,7 +102,6 @@ func (s *Supervisor) runCheckpoint(turnNS int64) {
 	s.lastCheckpoint = now
 	pausedCleared := s.m.Wall.CheckpointsPaused != ""
 	s.m.Wall.CheckpointsPaused = ""
-	ownAccount := s.m != nil && s.m.Wall != nil && s.m.Wall.OwnAccount
 	s.mu.Unlock()
 	if pausedCleared {
 		_ = s.save(false)
@@ -124,7 +124,7 @@ func (s *Supervisor) runCheckpoint(turnNS int64) {
 	})
 }
 
-func (s *Supervisor) prepareCheckpointMeta(now time.Time) (keep int, diskMax int64, wallLevel, driver string, ok bool) {
+func (s *Supervisor) prepareCheckpointMeta(now time.Time) (keep int, diskMax int64, wallLevel, driver string, ownAccount, ok bool) {
 	cooldown := s.opt.CheckpointCooldown
 	if cooldown <= 0 {
 		cooldown = defaultCheckpointCooldown
@@ -133,31 +133,27 @@ func (s *Supervisor) prepareCheckpointMeta(now time.Time) (keep int, diskMax int
 	defer s.mu.Unlock()
 
 	if s.ended || s.stopping || s.cpClosed || s.m == nil || s.m.Wall == nil || !isMicroVMDriver(s.m.Wall.Driver) {
-		return 0, 0, "", "", false
+		return 0, 0, "", "", false, false
 	}
 	keep = s.checkpointLimitLocked()
 	if keep <= 0 {
-		return 0, 0, "", "", false
+		return 0, 0, "", "", false, false
 	}
 	// Step 1: at most one checkpoint in 30 seconds.
 	if !s.lastCheckpoint.IsZero() && now.Sub(s.lastCheckpoint) < cooldown {
-		return 0, 0, "", "", false
+		return 0, 0, "", "", false, false
 	}
-	return keep, s.m.Limits.DiskMax, s.m.Wall.Level, s.m.Wall.Driver, true
+	return keep, s.m.Limits.DiskMax, s.m.Wall.Level, s.m.Wall.Driver, s.m.Wall.OwnAccount, true
 }
 
-func (s *Supervisor) ensureCheckpointReflink(sessDir string) bool {
+func (s *Supervisor) ensureCheckpointReflink(sessDir string, ownAccount bool) bool {
 	s.mu.Lock()
 	checked, ok := s.reflinkChecked, s.reflinkOK
 	s.mu.Unlock()
 	if checked {
 		return ok
 	}
-	probeFn := s.opt.ProbeReflinkFunc
-	if probeFn == nil {
-		probeFn = host.ProbeDirReflink
-	}
-	probed, fsName := probeFn(sessDir)
+	probed, fsName := s.probeCheckpointReflinkDir(sessDir, ownAccount)
 	s.mu.Lock()
 	s.reflinkChecked = true
 	s.reflinkOK = probed
@@ -171,6 +167,43 @@ func (s *Supervisor) ensureCheckpointReflink(sessDir string) bool {
 		s.log.Info("checkpoints disabled: reflinks unsupported", "fs", fsName)
 	}
 	return probed
+}
+
+func (s *Supervisor) probeCheckpointReflinkDir(sessDir string, ownAccount bool) (bool, string) {
+	probeDir := sessDir
+	if ownAccount {
+		slotDir := filepath.Dir(host.SlotSessionDiskPath(s.id))
+		if _, err := os.Stat(slotDir); err == nil {
+			probeDir = slotDir
+		}
+	}
+	if s.opt.ProbeReflinkFunc != nil {
+		return s.opt.ProbeReflinkFunc(probeDir)
+	}
+	if ownAccount && probeDir != sessDir {
+		// Slot directories under /var/lib/<brand>/vms/<id> are owned by the
+		// slot account and may not be writable by the unprivileged supervisor.
+		// Only run the write-based FICLONE probe directly when writable; on
+		// permission denial, inspect the filesystem type instead of probing
+		// the unrelated $HOME session directory.
+		f, err := os.CreateTemp(probeDir, ".reflink-access-*")
+		if err == nil {
+			tmp := f.Name()
+			_ = f.Close()
+			_ = os.Remove(tmp)
+			return host.ProbeDirReflink(probeDir)
+		}
+		if errors.Is(err, os.ErrPermission) {
+			_, fsName := host.ProbeDirReflink(probeDir)
+			switch fsName {
+			case "ext4", "tmpfs", "overlayfs", "f2fs":
+				return false, fsName
+			default:
+				return true, fsName
+			}
+		}
+	}
+	return host.ProbeDirReflink(probeDir)
 }
 
 func (s *Supervisor) hasCheckpointDiskRoom(sessDir string, diskMax int64) bool {
@@ -223,7 +256,9 @@ func (s *Supervisor) freezeAndCloneCheckpoint(sessDir string, now time.Time, tur
 		freezeMaxMS = defaultCheckpointFreezeMaxMS
 	}
 	freezeStart := s.now()
-	freezeCtx, freezeCancel := context.WithTimeout(context.Background(), checkpointCtlTimeout)
+	cpCtx, cpCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cpCancel()
+	freezeCtx, freezeCancel := context.WithTimeout(cpCtx, checkpointCtlTimeout)
 	resp, err := s.ctlCall(freezeCtx, "freeze", guest.FreezeReq{MaxMS: freezeMaxMS})
 	freezeCancel()
 	if err != nil || !resp.OK {
@@ -242,9 +277,20 @@ func (s *Supervisor) freezeAndCloneCheckpoint(sessDir string, now time.Time, tur
 	}
 	defer thaw()
 
+	renewStop, renewErr := s.startFreezeRenewer(cpCtx, freezeMaxMS)
+	defer renewStop()
+
 	cpName, cpTime := host.NextCheckpointName(s.id, now)
-	finalDisk, ok := s.cloneCheckpointDisk(sessDir, cpDir, diskPath, cpName, ownAccount)
+	finalDisk, ok := s.cloneCheckpointDisk(cpCtx, sessDir, cpDir, diskPath, cpName, ownAccount)
+	renewStop()
 	if !ok {
+		return "", 0, false
+	}
+	if rerr := renewErr(); rerr != nil {
+		if finalDisk != "" {
+			_ = os.Remove(finalDisk)
+		}
+		s.log.Warn("checkpoint discarded: freeze renewal failed", "err", rerr)
 		return "", 0, false
 	}
 	rec := s.buildCheckpointRecord(cpName, cpTime, turnNS)
@@ -259,11 +305,9 @@ func (s *Supervisor) freezeAndCloneCheckpoint(sessDir string, now time.Time, tur
 	return cpName, s.now().Sub(freezeStart), true
 }
 
-func (s *Supervisor) cloneCheckpointDisk(sessDir, cpDir, diskPath, cpName string, ownAccount bool) (string, bool) {
+func (s *Supervisor) cloneCheckpointDisk(ctx context.Context, sessDir, cpDir, diskPath, cpName string, ownAccount bool) (string, bool) {
 	if ownAccount {
-		cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		err := host.LauncherCopy(cctx, s.id, s.id+"/checkpoints/"+cpName)
-		ccancel()
+		err := host.LauncherCopy(ctx, s.id, s.id+"/checkpoints/"+cpName)
 		if err != nil {
 			s.log.Warn("checkpoint failed: launcher copy", "err", err)
 			return "", false
@@ -369,16 +413,8 @@ func (s *Supervisor) handleRefs(w *proto.Writer, req proto.Request) {
 		}
 	}
 	if len(refs) > 0 {
-		nowUTC := time.Now().UTC()
 		s.mu.Lock()
-		if !s.ended {
-			if s.m.Guest == nil {
-				s.m.Guest = &host.GuestClaims{}
-			}
-			s.m.Guest.Refs = maps.Clone(refs)
-			s.m.LastRefs = maps.Clone(refs)
-			s.m.Guest.UpdatedAt = nowUTC
-		}
+		s.applyGuestRefs(guest.Event{Refs: refs}, s.now().UTC())
 		s.mu.Unlock()
 	} else {
 		s.mu.Lock()

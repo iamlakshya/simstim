@@ -149,7 +149,9 @@ func newCheckpointTestFixture(t *testing.T, keep int, opt Options) *checkpointTe
 			case "freeze":
 				fx.freezes.Add(1)
 				fx.record("freeze")
-				res, _ := json.Marshal(guest.FreezeResp{Frozen: true, MaxMS: 5000})
+				var freq guest.FreezeReq
+				_ = json.Unmarshal(req.Args, &freq)
+				res, _ := json.Marshal(guest.FreezeResp{Frozen: true, Renewed: freq.Renew, MaxMS: 5000})
 				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
 			case "thaw":
 				fx.thaws.Add(1)
