@@ -67,6 +67,72 @@ type slotRecord struct {
 // SlotInfo aliases the canonical slot status entry in internal/supply/launch.
 type SlotInfo = launch.SlotInfo
 
+// isCurrentBoot conservatively treats an unknown current or recorded boot ID
+// as the current boot so an unreadable /proc/sys/kernel/random/boot_id never
+// bypasses quarantine, cgroup vacancy or cleanup checks.
+func isCurrentBoot(recBoot, curBoot string) bool {
+	return curBoot == "" || recBoot == "" || recBoot == curBoot
+}
+
+// ensurePriorSlotInactive verifies under the prior slot's control lock that a
+// session's previously assigned slot is neither running, quarantined, corrupt,
+// nor holding an unvacated cgroup before start, prepare or disk replacement.
+func ensurePriorSlotInactive(slotsDir string, rec sessionRecord, lockTimeout time.Duration, ops runtimeOps) error {
+	if rec.SlotIndex < 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(slotsDir)
+	if err != nil {
+		return fmt.Errorf("open slots dir: %w", err)
+	}
+	defer root.Close()
+
+	ctlFile, err := lockSlotControl(root, rec.SlotIndex, false, lockTimeout, ops)
+	if err != nil {
+		return fmt.Errorf("lock prior slot %d: %w", rec.SlotIndex, err)
+	}
+	defer func() {
+		_ = ops.Unlock(ctlFile)
+		_ = ctlFile.Close()
+	}()
+
+	srec, ok, err := readSlotRecord(root, rec.SlotIndex)
+	if err != nil {
+		return fmt.Errorf("cannot verify prior slot %d for session %s: %w", rec.SlotIndex, rec.Session, err)
+	}
+	if !ok || srec.Vacated || srec.Session != rec.Session {
+		return nil
+	}
+	slotName := srec.Slot
+	if slotName == "" {
+		slotName = rec.Slot
+	}
+	curBoot := ops.BootID()
+	if srec.Quarantined && isCurrentBoot(srec.BootID, curBoot) {
+		return fmt.Errorf("session %s prior slot %s is quarantined: %s", rec.Session, slotName, srec.QuarantineReason)
+	}
+	if f, oerr := root.Open(slotLockFileName(rec.SlotIndex)); oerr == nil {
+		ferr := ops.Flock(f, true, true)
+		if ferr != nil {
+			_ = f.Close()
+			if errors.Is(ferr, syscall.EWOULDBLOCK) || errors.Is(ferr, syscall.EAGAIN) {
+				return fmt.Errorf("session %s is already running in slot %s", rec.Session, slotName)
+			}
+			return fmt.Errorf("probe prior slot %s lock: %w", slotName, ferr)
+		}
+		_ = ops.Unlock(f)
+		_ = f.Close()
+	} else if !errors.Is(oerr, os.ErrNotExist) {
+		return fmt.Errorf("open prior slot %s lock: %w", slotName, oerr)
+	}
+	if srec.Cgroup != "" && isCurrentBoot(srec.BootID, curBoot) {
+		if vacant, reason := ops.CheckCgroupVacancy(srec.Cgroup, srec.CgroupDev, srec.CgroupIno); !vacant {
+			return fmt.Errorf("session %s prior slot %s cgroup is not vacant: %s", rec.Session, slotName, reason)
+		}
+	}
+	return nil
+}
+
 func slotLockFileName(idx int) string    { return fmt.Sprintf("%02d.lock", idx) }
 func slotCtlLockFileName(idx int) string { return fmt.Sprintf("%02d.ctl.lock", idx) }
 func slotJSONFileName(idx int) string    { return fmt.Sprintf("%02d.json", idx) }
@@ -241,7 +307,7 @@ func tryAcquireOneSlot(cfg Config, slotsRoot *os.Root, idx int, curBoot string, 
 
 	var prevCg string
 	var prevDev, prevIno uint64
-	if hasPrev && curBoot != "" && prev.BootID == curBoot {
+	if hasPrev && isCurrentBoot(prev.BootID, curBoot) {
 		prevCg, prevDev, prevIno = prev.Cgroup, prev.CgroupDev, prev.CgroupIno
 	}
 	if kerr := ops.KillSlotProcesses(slotName, acct.UID, acct.GID, prevCg, prevDev, prevIno); kerr != nil {
@@ -288,13 +354,13 @@ func checkSlotRecordVacancy(slotsRoot *os.Root, idx int, slotName, curBoot strin
 		}, ops)
 		return slotRecord{}, false, "slot " + slotName + " quarantined: corrupt slot record"
 	}
-	if hasPrev && prev.Quarantined && (curBoot == "" || prev.BootID == "" || prev.BootID == curBoot) {
+	if hasPrev && prev.Quarantined && isCurrentBoot(prev.BootID, curBoot) {
 		return prev, true, "slot " + slotName + " is quarantined: " + prev.QuarantineReason
 	}
 	// ADR 0043: after acquiring a slot lock, require a fresh native vacancy
 	// check of the previous allocation's same root-created cgroup and current
 	// kernel boot identity. A missing or changed object is quarantined.
-	if hasPrev && !prev.Vacated && prev.Cgroup != "" && curBoot != "" && prev.BootID == curBoot {
+	if hasPrev && !prev.Vacated && prev.Cgroup != "" && isCurrentBoot(prev.BootID, curBoot) {
 		if vacant, reason := ops.CheckCgroupVacancy(prev.Cgroup, prev.CgroupDev, prev.CgroupIno); !vacant {
 			prev.Quarantined = true
 			prev.QuarantineReason = reason
@@ -324,7 +390,7 @@ func handleSlots(cfg Config) response {
 		name := cfg.slotName(idx)
 		info := SlotInfo{Slot: name, Index: idx}
 		if rec, ok, rerr := readSlotRecord(slotsRoot, idx); rerr == nil && ok {
-			if rec.Quarantined && (curBoot == "" || rec.BootID == "" || rec.BootID == curBoot) {
+			if rec.Quarantined && isCurrentBoot(rec.BootID, curBoot) {
 				info.Quarantined = true
 			}
 			info.Session = rec.Session
@@ -374,7 +440,7 @@ func markSlotVacated(slotsRoot *os.Root, idx int, sessionID, bootID string, ops 
 		return err
 	}
 	cleanupSlotRunConfig(slotsRoot, idx)
-	if cgPath != "" && (bootID == "" || recBoot == "" || recBoot == bootID) {
+	if cgPath != "" && isCurrentBoot(recBoot, bootID) {
 		ops.RemoveCgroup(cgPath, cgDev, cgIno)
 	}
 	return nil

@@ -694,3 +694,128 @@ func TestRemoveTreeInRootHandlesDeepTreeWithoutFollowingSymlinks(t *testing.T) {
 		t.Fatalf("outside file altered through symlink: %q (%v)", string(raw), err)
 	}
 }
+
+func TestEmptyBootIDStillChecksVacancyAndPriorSlotSafety(t *testing.T) {
+	env := newTestLaunchEnv(t)
+	t.Cleanup(env.ops.closeAllLeases)
+	vmm, kernel, tools, img, agents := seedFiveStoreAssets(t, env)
+
+	// 1. Agy #4: with empty BootID(), slot 00 with an unvacated missing cgroup
+	// MUST still fail CheckCgroupVacancy and be quarantined instead of reused.
+	env.ops.bootID = ""
+	slotsRoot, err := os.OpenRoot(filepath.Join(env.baseDir, "slots"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slotsRoot.Close()
+	if err := writeSlotRecord(slotsRoot, 0, slotRecord{
+		Slot:      "test-s00",
+		Index:     0,
+		Session:   "aaaa1111",
+		OwnerUID:  1000,
+		Cgroup:    "/fake/cgroup/missing-empty-boot",
+		CgroupIno: 777,
+		BootID:    "",
+		Vacated:   false,
+	}, env.ops); err != nil {
+		t.Fatal(err)
+	}
+	code, resp := env.call(t, 1000, 1000, makeStartReq("bbbb2222", "chv", vmm, kernel, tools, img, agents), nil)
+	if code != 0 || !resp.OK || resp.Slot != "test-s01" {
+		t.Fatalf("start with empty BootID and bad slot00 = code %d resp %+v, want test-s01", code, resp)
+	}
+	rec0, ok, err := readSlotRecord(slotsRoot, 0)
+	if err != nil || !ok || !rec0.Quarantined {
+		t.Fatalf("slot 00 was not quarantined under empty BootID: rec=%+v ok=%v err=%v", rec0, ok, err)
+	}
+
+	// 2. Agy #5: prior slot with unvacated cgroup (even after lock released) or
+	// corrupt slot JSON must refuse a second start/prepare of the same session.
+	env.ops.bootID = "boot-test-1"
+	env.ops.closeAllLeases() // simulate lock dropped without vacating cgroup
+	env.ops.mu.Lock()
+	env.ops.vacancyFail[resp.Cgroup] = "live descendant in cgroup"
+	env.ops.mu.Unlock()
+	if c, r := env.call(t, 1000, 1000, makeStartReq("bbbb2222", "chv", vmm, kernel, tools, img, agents), nil); c != 1 || r.OK || r.Code != "launcher_refused" {
+		t.Fatalf("start with unvacated prior slot = code %d resp %+v, want launcher_refused", c, r)
+	}
+	if c, r := env.call(t, 1000, 1000, sessionRequest{Op: opPrepare, Session: "bbbb2222"}, nil); c != 1 || r.OK || r.Code != "launcher_refused" {
+		t.Fatalf("prepare with unvacated prior slot = code %d resp %+v, want launcher_refused", c, r)
+	}
+	// Corrupt prior slot JSON must also fail closed.
+	if err := os.WriteFile(filepath.Join(env.baseDir, "slots", "01.json"), []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c, r := env.call(t, 1000, 1000, makeStartReq("bbbb2222", "chv", vmm, kernel, tools, img, agents), nil); c != 1 || r.OK || r.Code != "launcher_refused" {
+		t.Fatalf("start with corrupt prior slot = code %d resp %+v, want launcher_refused", c, r)
+	}
+}
+
+func TestStartRecordsOwnershipBeforeVMDirAndStopUsesAuthoritativeSlotRecord(t *testing.T) {
+	env := newTestLaunchEnv(t)
+	t.Cleanup(env.ops.closeAllLeases)
+	vmm, kernel, tools, img, agents := seedFiveStoreAssets(t, env)
+
+	// 1. Agy #6: EnsureSubCgroup fails after prepareSessionVMDir; ownership
+	// record MUST already exist so user 2000 cannot claim it and user 1000 can destroy it.
+	env.ops.ensureCgErr = errors.New("cgroup create failed")
+	code, resp := env.call(t, 1000, 1000, makeStartReq("cccc3333", "chv", vmm, kernel, tools, img, agents), nil)
+	if code != 1 || resp.OK {
+		t.Fatalf("expected failed start, got code %d resp %+v", code, resp)
+	}
+	env.ops.ensureCgErr = nil
+	if c, r := env.call(t, 2000, 2000, makeStartReq("cccc3333", "chv", vmm, kernel, tools, img, agents), nil); c != 1 || r.OK || r.Code != "launcher_refused" {
+		t.Fatalf("other user hijacked failed session: code %d resp %+v", c, r)
+	}
+	if c, r := env.call(t, 1000, 1000, sessionRequest{Op: opDestroy, Session: "cccc3333"}, nil); c != 0 || !r.OK {
+		t.Fatalf("owner could not destroy failed session: code %d resp %+v", c, r)
+	}
+
+	// 2. Agy #10: stopOwnedSlotLocked refuses/quarantines when slotUID <= 0 and
+	// verifies authoritative srec.Cgroup even when session record has empty Cgroup.
+	slotsRoot, err := os.OpenRoot(filepath.Join(env.baseDir, "slots"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slotsRoot.Close()
+	if err := writeSlotRecord(slotsRoot, 2, slotRecord{
+		Slot:      "bad-slot-name",
+		Index:     2,
+		Session:   "dddd4444",
+		OwnerUID:  1000,
+		Cgroup:    "/fake/cgroup/auth-cg",
+		CgroupIno: 888,
+		BootID:    env.ops.bootID,
+	}, env.ops); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSessionRecord(filepath.Join(env.baseDir, "sessions"), "dddd4444", sessionRecord{
+		Session:   "dddd4444",
+		OwnerUID:  1000,
+		OwnerGID:  1000,
+		Slot:      "bad-slot-name",
+		SlotIndex: 2,
+	}, env.ops); err != nil {
+		t.Fatal(err)
+	}
+	if c, r := env.call(t, 1000, 1000, sessionRequest{Op: opKill, Session: "dddd4444"}, nil); c != 1 || r.OK || r.Code != "launcher_refused" {
+		t.Fatalf("kill with unresolvable slot UID = code %d resp %+v, want launcher_refused", c, r)
+	}
+	// With valid slot UID and empty rec.Cgroup, kill must check authoritative srec.Cgroup.
+	if err := writeSlotRecord(slotsRoot, 2, slotRecord{
+		Slot:      "test-s02",
+		Index:     2,
+		Session:   "dddd4444",
+		OwnerUID:  1000,
+		SlotUID:   60002,
+		SlotGID:   60002,
+		Cgroup:    "/fake/cgroup/unvacated-srec",
+		CgroupIno: 889,
+		BootID:    env.ops.bootID,
+	}, env.ops); err != nil {
+		t.Fatal(err)
+	}
+	if c, r := env.call(t, 1000, 1000, sessionRequest{Op: opKill, Session: "dddd4444"}, nil); c != 1 || r.OK || r.Code != "launcher_refused" || !strings.Contains(r.Error, "cgroup") {
+		t.Fatalf("kill ignored authoritative srec.Cgroup: code %d resp %+v, want cgroup refusal", c, r)
+	}
+}
